@@ -1,5 +1,7 @@
 use declaration::Declaration;
 use integer::Integer128;
+use marks;
+use marks::Marks;
 use node::*;
 use operator::*;
 use sources::Sources;
@@ -19,6 +21,7 @@ type Parser = struct {
     bodiless: bool;
     apart: bool;
     origins: Vec(usize);
+    marks: Marks;
 };
 
 impl Parser {
@@ -100,12 +103,14 @@ impl Parser {
     mut method& file() -> usize {
         let items = Vec(usize)::new();
         while self.token().kind != END {
+            let first = self.at;
             if self.is("impl") && (self.ahead(1).kind == WORD || self.ahead_is(1, "<") || self.ahead_is(1, "!")) {
                 self.at += 1;
                 self.attach(&items);
             } else {
                 self.item_into(&mut items, false);
             }
+            self.marks.mark(marks::ITEM, first, self.at, 0);
         }
         self.tree.list(&items)
     }
@@ -144,10 +149,15 @@ impl Parser {
             self.sources.fail(self.tree.nodes.try_index(named).unwrap().at, "`impl {name}` needs `type {name} = struct` above it in this file");
         }
         let fixed = self.fixed(&names, self.declared(items, name, false), self.declared(items, name, true), given, name);
-        while self.eat("where") {
+        let clauses = self.at;
+        while self.is("where") {
+            let clause = self.at;
+            self.at += 1;
             fixed.push(self.bare());
+            self.marks.mark(marks::CLAUSE, clause, self.at, 0);
             fixed.push(self.tree.add(Node { kind: BOOLEAN, at: node.at, payload: Flag { value: true } }));
         }
+        self.marks.mark(marks::CLAUSES, clauses, self.at, 0);
         if fixed.len > 1 {
             if found.kind != STRUCT {
                 self.sources.fail(self.tree.nodes.try_index(named).unwrap().at, "only the `impl` of a struct names some of its instances");
@@ -397,6 +407,7 @@ impl Parser {
     }
 
     mut method& generics(names: &mut Vec(usize), bounds: &mut Vec(usize), defaults: &mut Vec(usize)) {
+        let open = self.at;
         if !self.eat("<") {
             return;
         }
@@ -431,6 +442,7 @@ impl Parser {
             }
         }
         self.angled = outer;
+        self.marks.mark(marks::ANGLE, open, self.at, 0);
     }
 
     mut method& store() -> usize {
@@ -454,6 +466,7 @@ impl Parser {
     }
 
     mut method& applied() -> usize {
+        let open = self.at;
         self.at += 1;
         let outer = self.angled;
         self.angled = true;
@@ -472,6 +485,7 @@ impl Parser {
             }
         }
         self.angled = outer;
+        self.marks.mark(marks::ANGLE, open, self.at, 0);
         self.tree.list(&arguments)
     }
 
@@ -531,9 +545,14 @@ impl Parser {
         self.expect("=");
         let value = self.defined();
         let same = Vec(usize)::new();
-        while self.eat("where") {
+        let clauses = self.at;
+        while self.is("where") {
+            let clause = self.at;
+            self.at += 1;
             same.push(self.bare());
+            self.marks.mark(marks::CLAUSE, clause, self.at, 0);
         }
+        self.marks.mark(marks::CLAUSES, clauses, self.at, 0);
         self.expect(";");
         let declaration = self.template(name, &names, &bounds, &defaults, &same, value, "type", at);
         self.tree.add(Node { kind: FUNCTION, at: at, payload: Function { declaration: declaration } })
@@ -545,15 +564,19 @@ impl Parser {
             items.push(self.tree.item(before, i));
         }
         let variants = Vec(Token)::new();
+        let open = self.at;
         self.expect("\{");
         while !self.eat("\}") {
+            let first = self.at;
             if self.is("impl") {
                 variants.push(*self.ahead(1));
                 self.variant(&mut items);
             } else {
                 self.item_into(&mut items, true);
             }
+            self.marks.mark(marks::ITEM, first, self.at, 0);
         }
+        self.marks.mark(marks::MEMBERS, open, self.at, 0);
         if variants.len != 0 {
             items.push(self.exclusive(variants));
         }
@@ -564,6 +587,7 @@ impl Parser {
         let at = self.position();
         self.at += 1;
         let name = self.name();
+        let open = self.at;
         self.expect("\{");
         let active: usize = NONE;
         let make: usize = NONE;
@@ -572,11 +596,14 @@ impl Parser {
         let get: usize = NONE;
         while !self.eat("\}") {
             let member = self.position();
+            let first = self.at;
             if self.is("fact") {
                 active = Fact::of(&self.tree.expect(self.fact(false), FACT)).value;
+                self.marks.mark(marks::ITEM, first, self.at, 0);
                 continue;
             }
             let item = self.item(true);
+            self.marks.mark(marks::ITEM, first, self.at, 0);
             let found = *self.tree.nodes.try_index(item).unwrap();
             let called = if found.kind == FUNCTION { self.tree.declarations.try_index(Function::of(&found).declaration).unwrap().name } else { "" };
             if called == "make" {
@@ -591,6 +618,7 @@ impl Parser {
                 self.sources.fail(member, "a variant holds `fact active`, `make`, `is`, `take` and `get`");
             }
         }
+        self.marks.mark(marks::MEMBERS, open, self.at, 0);
         if active == NONE || make == NONE || is == NONE {
             self.sources.fail(at, "`impl {name}` needs `fact active`, `make` and `is`");
         }
@@ -732,22 +760,28 @@ impl Parser {
 
     mut method& pattern(at: usize) -> usize {
         self.at += 1;
+        let open = self.at;
         self.expect("\{");
         let names = Vec(Token)::new();
         let payloads = Vec(usize)::new();
         while !self.eat("\}") {
+            let first = self.at;
             names.push(*self.token());
             self.name();
             let payload: usize = NONE;
-            if self.eat("(") {
+            if self.is("(") {
+                self.marks.mark(marks::GLUED, self.at, self.at + 1, 0);
+                self.at += 1;
                 payload = self.expression();
                 self.expect(")");
             }
+            self.marks.mark(marks::ELEMENT, first, self.at, 0);
             payloads.push(payload);
             if !self.is("\}") {
                 self.expect(",");
             }
         }
+        self.marks.mark(marks::PATTERN, open, self.at, 0);
         if names.len == 0 || names.len > 256 {
             self.sources.fail(at, "a pattern has 1 to 256 variants");
         }
@@ -854,6 +888,7 @@ impl Parser {
     }
 
     mut method& matched(at: usize) -> usize {
+        let head = self.at - 1;
         let scrutinee = self.bare();
         let held = Vec(usize)::new();
         let subject = scrutinee;
@@ -861,19 +896,25 @@ impl Parser {
             held.push(self.tree.add(Node { kind: LET, at: at, payload: Let { name: "match", annotation: NONE, value: scrutinee, code: Symbol::of("match").code } }));
             subject = self.tree.named("match", at);
         }
+        self.marks.mark(marks::HEAD, head, self.at, 0);
+        let open = self.at;
         self.expect("\{");
         let tests = Vec(usize)::new();
         let arms = Vec(usize)::new();
         while !self.eat("\}") {
             let arm = self.position();
+            let first = self.at;
             let name = self.name();
             let bound = "_";
-            if self.eat("(") {
+            if self.is("(") {
+                self.marks.mark(marks::GLUED, self.at, self.at + 1, 0);
+                self.at += 1;
                 bound = self.name();
                 self.expect(")");
             }
             self.expect("=>");
             let body = self.expression();
+            self.marks.mark(marks::ARM, first, self.at, 0);
             if !self.eat(",") && !self.is("\}") && self.tree.nodes.try_index(body).unwrap().kind != BLOCK {
                 self.fail("expected `,`, found {self.shown()}");
             }
@@ -893,6 +934,7 @@ impl Parser {
             tests.push(test);
             arms.push(self.tree.block(&statements, body, arm));
         }
+        self.marks.mark(marks::ARMS, open, self.at, 0);
         if arms.len == 0 {
             self.sources.fail(at, "a `match` has at least one arm");
         }
@@ -906,7 +948,9 @@ impl Parser {
 
     mut method& receiver(mutable: bool, at: usize) -> usize {
         let own = self.tree.add(Node { kind: NAME, at: at, payload: Named { name: "Self", code: Symbol::of("Self").code } });
-        if self.eat("&") {
+        if self.is("&") {
+            self.marks.mark(marks::GLUED, self.at, self.at + 1, 0);
+            self.at += 1;
             own = self.tree.add(Node { kind: BORROW, at: at, payload: Borrow { mutable: mutable, constant: false, operand: own } });
         } else if mutable {
             self.fail("expected `&`, found {self.shown()}");
@@ -989,10 +1033,13 @@ impl Parser {
     }
 
     mut method& refined(base: usize, at: usize) -> usize {
+        let clause = self.at;
         self.at += 1;
         let first = self.tree.nodes.len;
         let facts = Vec(usize)::new();
         let value = self.expression();
+        self.marks.mark(marks::CLAUSE, clause, self.at, 0);
+        self.marks.mark(marks::CLAUSES, clause, self.at, 0);
         facts.push(self.tree.stated("", value, at));
         for i in first..self.tree.nodes.len {
             let found = *self.tree.nodes.try_index(i).unwrap();
@@ -1010,16 +1057,19 @@ impl Parser {
 
     mut method& prop(at: usize) -> usize {
         let name = self.name();
+        let open = self.at;
         self.expect("(");
         let parameters = Vec(usize)::new();
         while !self.eat(")") {
             let parameter = self.position();
+            self.marks.mark(marks::ELEMENT, self.at, self.at + 1, 0);
             let word = self.word();
             parameters.push(self.tree.add(Node { kind: BINDING, at: parameter, payload: Binding { name: word.text, value: NONE, code: word.symbol.code } }));
             if !self.is(")") {
                 self.expect(",");
             }
         }
+        self.marks.mark(marks::PARAMS, open, self.at, 0);
         self.expect("=");
         let body = self.expression();
         self.expect(";");
@@ -1070,17 +1120,21 @@ impl Parser {
         let bounds = Vec(usize)::new();
         let defaults = Vec(usize)::new();
         self.generics(&mut names, &mut bounds, &mut defaults);
+        let open = self.at;
         self.expect("(");
         let parameters = Vec(usize)::new();
         if receiver != NONE {
             parameters.push(receiver);
         }
         while !self.eat(")") {
+            let first = self.at;
             parameters.push(self.parameter());
+            self.marks.mark(marks::ELEMENT, first, self.at, 0);
             if !self.is(")") {
                 self.expect(",");
             }
         }
+        self.marks.mark(marks::PARAMS, open, self.at, 0);
         let inferred: usize = NONE;
         if self.is("->") && self.ahead_is(1, "infer") {
             self.at += 2;
@@ -1101,10 +1155,13 @@ impl Parser {
         let requires = Vec(usize)::new();
         let ensures = Vec(usize)::new();
         let same = Vec(usize)::new();
+        let clauses = self.at;
         while self.is("where") || self.is("ensures") {
             let promised = self.is("ensures");
+            let clause = self.at;
             self.at += 1;
             let condition = self.oriented(self.bare());
+            self.marks.mark(marks::CLAUSE, clause, self.at, 0);
             if promised {
                 ensures.push(condition);
             } else if self.equates(condition, &names) {
@@ -1113,12 +1170,19 @@ impl Parser {
                 requires.push(condition);
             }
         }
+        let trust = self.at;
         let trusted = self.eat("by");
         if trusted {
             self.trustme();
+            self.marks.mark(marks::CLAUSE, trust, self.at, 0);
         }
+        let operation = self.at;
         let is_op = self.eat("=");
         let body: usize = if is_op { self.expression() } else if self.bodiless && self.eat(";") { NONE } else { self.block() };
+        if is_op {
+            self.marks.mark(marks::CLAUSE, operation, self.at, 0);
+        }
+        self.marks.mark(marks::CLAUSES, clauses, if is_op { self.at } else { operation }, 0);
         if inferred != NONE && body == NONE {
             self.sources.fail(at, "a trait member writes its result type; a type each `impl` picks is `type Out;`");
         }
@@ -1206,12 +1270,14 @@ impl Parser {
     }
 
     mut method& body() -> Body {
+        let open = self.at;
         self.expect("\{");
         let fields = Vec(usize)::new();
         let facts = Vec(usize)::new();
         let names = Vec(str)::new();
         while !self.eat("\}") {
             let at = self.position();
+            let first = self.at;
             let erased = self.is("ideal") && self.ahead(1).kind == WORD;
             if erased {
                 self.at += 1;
@@ -1229,12 +1295,18 @@ impl Parser {
             let stated = if erased { self.tree.add(Node { kind: UNARY, at: at, payload: Unary { operator: ERASED, operand: annotation } }) } else { annotation };
             fields.push(self.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: name, value: stated, code: Symbol::of(name).code } }));
             self.expect(";");
+            self.marks.mark(marks::STATEMENT, first, self.at, 0);
         }
+        self.marks.mark(marks::FIELDS, open, self.at, 0);
         if self.is("where") && self.ahead_is(1, "\{") {
             self.at += 2;
+            let facts_open = self.at - 1;
             while !self.eat("\}") {
+                let first = self.at;
                 facts.push(self.fact(false));
+                self.marks.mark(marks::STATEMENT, first, self.at, 0);
             }
+            self.marks.mark(marks::FACTS, facts_open, self.at, 0);
         }
         let field_list = self.tree.list(&fields);
         let item_list: usize = if self.eat("impl") { self.members(Tree::EMPTY) } else { Tree::EMPTY };
@@ -1271,12 +1343,16 @@ impl Parser {
         if !self.eat("with") {
             self.fail("expected `with`, found {self.shown()}");
         }
+        let open = self.at;
         self.expect("\{");
         let lines = Vec(usize)::new();
         while !self.eat("\}") {
+            let first = self.at;
             lines.push(self.expression());
             self.expect(";");
+            self.marks.mark(marks::STATEMENT, first, self.at, 0);
         }
+        self.marks.mark(marks::LINES, open, self.at, 0);
         if !self.eat("by") {
             self.fail("expected `by`, found {self.shown()}");
         }
@@ -1291,6 +1367,7 @@ impl Parser {
 
     mut method& block() -> usize {
         let open = self.position();
+        let first = self.at;
         self.expect("\{");
         let statements = Vec(usize)::new();
         let tail: usize = NONE;
@@ -1298,15 +1375,19 @@ impl Parser {
             if self.eat(";") {
                 continue;
             }
+            let start = self.at;
             let statement = self.statement();
             let kind = self.tree.nodes.try_index(statement).unwrap().kind;
             if (kind == UPDATE && self.is("\}")) || (is_expression(kind) && !self.finish_statement(statement)) {
                 tail = statement;
+                self.marks.mark(marks::STATEMENT, start, self.at, 0);
                 self.expect("\}");
                 break;
             }
+            self.marks.mark(marks::STATEMENT, start, self.at, 0);
             statements.push(statement);
         }
+        self.marks.mark(marks::BLOCK, first, self.at, 0);
         let list = self.tree.list(&statements);
         self.tree.add(Node { kind: BLOCK, at: open, payload: Block { statements: list, tail: tail } })
     }
@@ -1374,14 +1455,17 @@ impl Parser {
     }
 
     mut method& unpack(at: usize) -> usize {
+        let open = self.at - 1;
         let names = Vec(usize)::new();
         while !self.eat(")") {
             names.push(self.at);
+            self.marks.mark(marks::ELEMENT, self.at, self.at + 1, 0);
             self.name();
             if !self.is(")") {
                 self.expect(",");
             }
         }
+        self.marks.mark(marks::TUPLE, open, self.at, 0);
         let whole = self.tree.add(Node { kind: LET, at: at, payload: self.bound("", 0) });
         let tuple = self.tree.add(Node { kind: NAME, at: self.position(), payload: Named { name: "", code: Symbol::of("").code } });
         let parts = Vec(usize)::new();
@@ -1398,7 +1482,9 @@ impl Parser {
         members.push(self.tree.add(Node { kind: BINDING, at: start, payload: Binding { name: "0", value: first, code: Symbol::of("0").code } }));
         while !self.eat(")") {
             let member = self.position();
+            let first = self.at;
             let value = self.expression();
+            self.marks.mark(marks::ELEMENT, first, self.at, 0);
             let name = "{members.len}".leak().as_str();
             members.push(self.tree.add(Node { kind: BINDING, at: member, payload: Binding { name: name, value: value, code: Symbol::of(name).code } }));
             if !self.is(")") {
@@ -1433,13 +1519,16 @@ impl Parser {
     }
 
     mut method& loop_while(at: usize) -> usize {
+        let head = self.at - 1;
         let condition = self.bare();
+        self.marks.mark(marks::HEAD, head, self.at, 0);
         let body = self.block();
         self.tree.add(Node { kind: WHILE, at: at, payload: While { condition: condition, body: body } })
     }
 
-    mut method& bracketed(name: str, at: usize) -> Option(usize) {
+    mut method& bracketed(name: str, at: usize, head: usize) -> Option(usize) {
         let start = self.at;
+        let marked = self.marks.items.len;
         if !self.eat("(") {
             return Option(usize)::none();
         }
@@ -1447,29 +1536,34 @@ impl Parser {
         if self.eat("..") {
             let to = self.binary(LOWEST, true);
             if self.eat(")") && self.is("\{") {
+                self.marks.mark(marks::HEAD, head, self.at, 0);
                 let body = self.block();
                 return Option(usize)::some(self.tree.add(Node { kind: FOR, at: at, payload: For { name: name, from: from, to: to, body: body } }));
             }
         }
         self.at = start;
+        self.marks.rewind(marked);
         Option(usize)::none()
     }
 
     mut method& loop_over(at: usize) -> usize {
+        let head = self.at - 1;
         let name = self.name();
         if !self.eat("in") {
             self.fail("expected `in`");
         }
-        let counted = self.bracketed(name, at);
+        let counted = self.bracketed(name, at, head);
         if counted.is_some() {
             return counted.unwrap();
         }
         let from = self.bare();
         if !self.eat("..") {
+            self.marks.mark(marks::HEAD, head, self.at, 0);
             let body = self.block();
             return self.tree.add(Node { kind: EACH, at: at, payload: Each { name: name, iterable: from, body: body } });
         }
         let to = self.bare();
+        self.marks.mark(marks::HEAD, head, self.at, 0);
         let body = self.block();
         self.tree.add(Node { kind: FOR, at: at, payload: For { name: name, from: from, to: to, body: body } })
     }
@@ -1499,6 +1593,7 @@ impl Parser {
     }
 
     mut method& binary(lowest: usize, literals: bool) -> usize {
+        let first = self.at;
         let left = self.cast(literals);
         while true {
             let token = self.token();
@@ -1507,8 +1602,10 @@ impl Parser {
                 break;
             }
             let at = token.at;
+            let sign = self.at;
             self.at += 1;
             let right = self.binary(level(operator) + 1, literals);
+            self.marks.mark(marks::BINARY, first, self.at, sign);
             left = self.tree.add(Node { kind: BINARY, at: at, payload: Binary { operator: operator, left: left, right: right } });
         }
         left
@@ -1550,9 +1647,11 @@ impl Parser {
     }
 
     mut method& arguments() -> usize {
+        let open = self.at - 1;
         let arguments = Vec(usize)::new();
         while !self.eat(")") {
             let at = self.position();
+            let first = self.at;
             let named = self.token().kind == WORD && self.ahead_is(1, ":");
             let name = if named { self.name() } else { "" };
             if named {
@@ -1562,11 +1661,13 @@ impl Parser {
                 }
             }
             let value = self.expression();
+            self.marks.mark(marks::ELEMENT, first, self.at, 0);
             arguments.push(self.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: name, value: value, code: Symbol::of(name).code } }));
             if !self.is(")") {
                 self.expect(",");
             }
         }
+        self.marks.mark(marks::CALL, open, self.at, 0);
         self.tree.list(&arguments)
     }
 
@@ -1580,7 +1681,9 @@ impl Parser {
     }
 
     mut method& postfix(literals: bool) -> usize {
+        let first = self.at;
         let value = self.primary();
+        let primary = self.at;
         while true {
             let at = self.position();
             let symbol = self.token().symbol;
@@ -1601,6 +1704,7 @@ impl Parser {
                 let name = self.name();
                 value = self.tree.add(Node { kind: PATH, at: at, payload: Access { base: value, name: name } });
             } else if symbol == "[" {
+                let open = self.at;
                 self.at += 1;
                 let index = self.binary(LOWEST, true);
                 if self.eat("..") {
@@ -1608,6 +1712,7 @@ impl Parser {
                     index = self.tree.add(Node { kind: BINARY, at: at, payload: Binary { operator: RANGE, left: index, right: to } });
                 }
                 self.expect("]");
+                self.marks.mark(marks::INDEX, open, self.at, 0);
                 value = self.tree.add(Node { kind: INDEX, at: at, payload: Index { base: value, index: index } });
             } else if literals && self.starts_literal(value) {
                 value = self.literal(value, at);
@@ -1617,6 +1722,9 @@ impl Parser {
             } else {
                 break;
             }
+        }
+        if self.at > primary {
+            self.marks.mark(marks::CHAIN, first, self.at, 0);
         }
         value
     }
@@ -1639,18 +1747,22 @@ impl Parser {
     }
 
     mut method& literal(of: usize, at: usize) -> usize {
+        let open = self.at;
         self.at += 1;
         let fields = Vec(usize)::new();
         while !self.eat("\}") {
             let field = self.position();
+            let first = self.at;
             let word = self.word();
             self.expect(":");
             let value = self.expression();
+            self.marks.mark(marks::ELEMENT, first, self.at, 0);
             fields.push(self.tree.add(Node { kind: BINDING, at: field, payload: Binding { name: word.text, value: value, code: word.symbol.code } }));
             if !self.is("\}") {
                 self.expect(",");
             }
         }
+        self.marks.mark(marks::LITERAL, open, self.at, 0);
         let list = self.tree.list(&fields);
         self.tree.add(Node { kind: LITERAL, at: at, payload: Literal { ty: of, fields: list } })
     }
@@ -1697,9 +1809,13 @@ impl Parser {
                 return self.tree.add(Node { kind: UNIT, at: at, payload: () });
             }
             let start = self.position();
+            let open = self.at - 1;
             let inner = self.expression();
             if self.eat(",") {
-                return self.tuple(inner, start, at);
+                self.marks.mark(marks::ELEMENT, open + 1, self.at - 1, 0);
+                let made = self.tuple(inner, start, at);
+                self.marks.mark(marks::TUPLE, open, self.at, 0);
+                return made;
             }
             self.expect(")");
             return inner;
@@ -1736,9 +1852,12 @@ impl Parser {
     }
 
     mut method& list(at: usize) -> usize {
+        let open = self.at - 1;
         let elements = Vec(usize)::new();
         while !self.eat("]") {
+            let first = self.at;
             elements.push(self.expression());
+            self.marks.mark(marks::ELEMENT, first, self.at, 0);
             if elements.len == 1 && self.eat(";") {
                 let count = self.expression();
                 self.expect("]");
@@ -1748,6 +1867,7 @@ impl Parser {
                 self.expect(",");
             }
         }
+        self.marks.mark(marks::ARRAY, open, self.at, 0);
         let list = self.tree.list(&elements);
         self.tree.add(Node { kind: LIST, at: at, payload: Items { items: list } })
     }
@@ -1768,11 +1888,14 @@ impl Parser {
             let body = self.body();
             return self.tree.add(Node { kind: STRUCT, at: at, payload: body });
         }
+        let first = self.at - 1;
         if (word == "fn" && self.is("(")) || (word == "ideal" && self.eat("fn")) {
             let declaration = self.function(word == "ideal", NONE, at);
+            self.marks.mark(marks::CLOSURE, first, self.at, 0);
             return self.tree.add(Node { kind: FUNCTION, at: at, payload: Function { declaration: declaration } });
         }
         if word == "forall" {
+            self.marks.mark(marks::GLUED, self.at, self.at + 1, 0);
             self.expect("(");
             let name = self.name();
             self.expect(":");
@@ -1780,13 +1903,16 @@ impl Parser {
             self.expect(")");
             let guard: usize = if self.eat("where") { self.bare() } else { NONE };
             let body = self.block();
+            self.marks.mark(marks::FORALL, first, self.at, 0);
             return self.tree.add(Node { kind: FORALL, at: at, payload: Forall { name: name, annotation: annotation, guard: guard, body: body } });
         }
         self.tree.add(Node { kind: NAME, at: at, payload: Named { name: text, code: word.code } })
     }
 
     mut method& conditional(at: usize) -> usize {
+        let first = self.at - 1;
         let condition = self.bare();
+        self.marks.mark(marks::HEAD, first, self.at, 0);
         let then = self.block();
         let otherwise: usize = NONE;
         if self.eat("else") {
@@ -1796,6 +1922,7 @@ impl Parser {
                 otherwise = self.block();
             }
         }
+        self.marks.mark(marks::IF, first, self.at, 0);
         self.tree.add(Node { kind: IF, at: at, payload: If { condition: condition, then: then, otherwise: otherwise } })
     }
 }

@@ -1,0 +1,169 @@
+use fmt::command::*;
+use fmt::doc::Doc;
+
+const WIDTH = 100;
+const TAB = 4;
+
+type Printer = struct {
+    out: String;
+    column: usize;
+    indent: usize;
+    pending: bool;
+    broken: Vec(bool);
+    nested: Vec(bool);
+};
+
+impl Printer {
+    fn new() -> Self {
+        Self { out: String::new(), column: 0, indent: 0, pending: true, broken: Vec(bool)::new(), nested: Vec(bool)::new() }
+    }
+
+    method& breaking() -> bool {
+        self.broken.len == 0 || *self.broken.last()
+    }
+
+    method& place() -> usize {
+        if self.pending { self.indent * TAB } else { self.column }
+    }
+
+    mut method& start_text() {
+        if self.pending {
+            for i in 0..self.indent {
+                self.out.push('\t');
+            }
+            self.column = self.indent * TAB;
+            self.pending = false;
+        }
+    }
+
+    mut method& newline() {
+        while self.out.bytes.len != 0 && *self.out.bytes.last() == ' ' {
+            self.out.bytes.pop();
+        }
+        self.out.push('\n');
+        self.pending = true;
+        self.column = 0;
+    }
+
+    mut method& blank() {
+        let length = self.out.bytes.len;
+        if length >= 2 && *self.out.bytes.try_index(length - 1).unwrap() == '\n' && *self.out.bytes.try_index(length - 2).unwrap() == '\n' {
+            return;
+        }
+        self.newline();
+        self.out.push('\n');
+    }
+
+    mut method& text(source: str, from: usize, to: usize, width: usize) {
+        self.start_text();
+        let piece = source.try_slice(from, to).unwrap();
+        self.out.push_str(piece);
+        let last = piece.len;
+        while last > 0 && piece[last - 1] != '\n' {
+            last -= 1;
+        }
+        if last == 0 {
+            self.column += width;
+        } else {
+            self.column = piece.len - last;
+        }
+    }
+}
+
+fn render(doc: &Doc, source: str) -> String {
+    let count = doc.commands.len;
+    let flat = Vec(usize)::filled(0, count + 1);
+    let ends = Vec(usize)::filled(count, count);
+    let open = Vec(usize)::new();
+    for i in 0..count {
+        let command = doc.commands.try_index(i).unwrap();
+        let wide: usize = if command.kind == TEXT { command.width } else if command.kind == SPACE || command.kind == LINE || command.kind == FILL { 1 } else { 0 };
+        *flat.try_index(i + 1).unwrap() = *flat.try_index(i).unwrap() + wide;
+        if command.kind == BEGIN {
+            open.push(i);
+        } else if command.kind == END && open.len != 0 {
+            *ends.try_index(open.pop().unwrap()).unwrap() = i;
+        }
+    }
+    let hard = Vec(usize)::filled(count, count + 1);
+    let after = Vec(usize)::filled(0, count);
+    let run: usize = 0;
+    let i = count;
+    while i > 0 {
+        i -= 1;
+        let command = doc.commands.try_index(i).unwrap();
+        *hard.try_index(i).unwrap() = if command.kind == HARD || command.kind == BLANK { i } else { *hard.try_index(i + 1).unwrap() };
+        if command.kind == TEXT {
+            run += command.width;
+        } else if command.kind == SPACE {
+            run += 1;
+        } else if command.kind == SOFT || command.kind == LINE || command.kind == HARD || command.kind == BLANK || command.kind == FILL {
+            run = 0;
+        } else if command.kind == END {
+            *after.try_index(i).unwrap() = run;
+        }
+    }
+    let printer = Printer::new();
+    for i in 0..count {
+        let command = *doc.commands.try_index(i).unwrap();
+        let kind = command.kind;
+        if kind == TEXT {
+            printer.text(source, command.from, command.to, command.width);
+        } else if kind == SPACE {
+            if !printer.pending {
+                printer.out.push(' ');
+                printer.column += 1;
+            }
+        } else if kind == COMMA {
+            if command.from == 1 || printer.breaking() {
+                printer.start_text();
+                printer.out.push(',');
+                printer.column += 1;
+            }
+        } else if kind == SOFT {
+            if printer.breaking() {
+                printer.newline();
+            }
+        } else if kind == LINE {
+            if printer.breaking() {
+                printer.newline();
+            } else if !printer.pending {
+                printer.out.push(' ');
+                printer.column += 1;
+            }
+        } else if kind == FILL {
+            if printer.breaking() && printer.column + 1 + command.width > WIDTH {
+                printer.newline();
+            } else {
+                printer.out.push(' ');
+                printer.column += 1;
+            }
+        } else if kind == HARD {
+            printer.newline();
+        } else if kind == BLANK {
+            printer.blank();
+        } else if kind == BEGIN {
+            let end = *ends.try_index(i).unwrap();
+            let stop = *hard.try_index(i).unwrap();
+            let fits = if stop < end {
+                printer.place() + *flat.try_index(stop).unwrap() - *flat.try_index(i).unwrap() <= WIDTH
+            } else {
+                printer.place() + *flat.try_index(end).unwrap() - *flat.try_index(i).unwrap() + *after.try_index(end.min(count - 1)).unwrap() <= WIDTH
+            };
+            printer.broken.push(command.from == 1 || !fits);
+        } else if kind == END {
+            printer.broken.pop();
+        } else if kind == NEST {
+            let applied = printer.breaking();
+            if applied {
+                printer.indent += 1;
+            }
+            printer.nested.push(applied);
+        } else if kind == UNNEST {
+            if printer.nested.pop().unwrap() {
+                printer.indent -= 1;
+            }
+        }
+    }
+    printer.out
+}

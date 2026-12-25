@@ -39,7 +39,9 @@ What it gives (status and timings in `editor/LSP_STATUS.md`):
   functions, `ideal`), document and workspace symbols, folding and selection
   ranges.
 
-There is no formatter: the language has no agreed layout to enforce.
+`textDocument/formatting` runs `evergreen fmt` on the buffer (see
+`doc/BASICS.md`): tabs, one call of a broken chain per line, at most 100
+columns. A buffer that does not parse is left alone.
 
 ## Neovim 0.12
 
@@ -48,7 +50,7 @@ dofile('/path/to/evergreen/editor/nvim/treesitter.lua')
 dofile('/path/to/evergreen/editor/nvim/evergreen.lua')
 ```
 
-`evergreen.lua` makes `*.evg` the `evg` filetype and starts
+`evergreen.lua` makes `*.evg` the `evg` filetype, indents it with tabs, and starts
 `build/evergreen-lsp` with `vim.lsp.config`/`vim.lsp.enable`. Set
 `vim.g.evergreen_lsp` first to use a server elsewhere. `treesitter.lua` is
 the highlighting; see its header for building the parser.
@@ -75,6 +77,7 @@ vim.api.nvim_create_autocmd('LspAttach', {
     vim.wo[0][0].foldexpr = 'v:lua.vim.lsp.foldexpr()'
     vim.api.nvim_create_autocmd({ 'CursorHold', 'CursorHoldI' }, { buffer = buffer, callback = vim.lsp.buf.document_highlight })
     vim.api.nvim_create_autocmd('CursorMoved', { buffer = buffer, callback = vim.lsp.buf.clear_references })
+    vim.api.nvim_create_autocmd('BufWritePre', { buffer = buffer, callback = function() vim.lsp.buf.format({ bufnr = buffer, id = client.id }) end })
   end,
 })
 
@@ -83,5 +86,5 @@ vim.api.nvim_set_hl(0, '@lsp.mod.mutable', { underline = true })
 vim.o.statusline = '%f %m%=%{v:lua.vim.lsp.status()} %l:%c'
 ```
 
-`gl` shows a whole diagnostic, including what the prover knew. `'updatetime'`
+The `BufWritePre` line formats on save. `gl` shows a whole diagnostic, including what the prover knew. `'updatetime'`
 sets how soon `CursorHold` highlights.

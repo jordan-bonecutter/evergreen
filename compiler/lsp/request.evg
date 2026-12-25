@@ -8,6 +8,7 @@ use lsp::completion::Completion;
 use lsp::documents::Documents;
 use lsp::finder::Finder;
 use lsp::folding::folding_ranges;
+use lsp::formatting::formatting;
 use lsp::hints::hints;
 use lsp::implementations::implementations;
 use lsp::json::Json;
@@ -33,7 +34,7 @@ use std::str::is_digit;
 const PATIENCE: u64 = 10000;
 
 const TRIGGERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_.:";
-const SERVED = "\"positionEncoding\":\"utf-8\",\"textDocumentSync\":\{\"openClose\":true,\"change\":1\},\"definitionProvider\":true,\"hoverProvider\":true,\"documentSymbolProvider\":true,\"inlayHintProvider\":true,\"codeActionProvider\":\{\"codeActionKinds\":[\"quickfix\",\"refactor.extract\"]\},\"workspaceSymbolProvider\":true,\"foldingRangeProvider\":true,\"selectionRangeProvider\":true,\"typeDefinitionProvider\":true,\"implementationProvider\":true,\"callHierarchyProvider\":true,\"referencesProvider\":true,\"documentHighlightProvider\":true,\"renameProvider\":\{\"prepareProvider\":true\},\"signatureHelpProvider\":\{\"triggerCharacters\":[\"(\",\",\"]\}";
+const SERVED = "\"positionEncoding\":\"utf-8\",\"textDocumentSync\":\{\"openClose\":true,\"change\":1\},\"definitionProvider\":true,\"hoverProvider\":true,\"documentSymbolProvider\":true,\"inlayHintProvider\":true,\"codeActionProvider\":\{\"codeActionKinds\":[\"quickfix\",\"refactor.extract\"]\},\"workspaceSymbolProvider\":true,\"foldingRangeProvider\":true,\"documentFormattingProvider\":true,\"selectionRangeProvider\":true,\"typeDefinitionProvider\":true,\"implementationProvider\":true,\"callHierarchyProvider\":true,\"referencesProvider\":true,\"documentHighlightProvider\":true,\"renameProvider\":\{\"prepareProvider\":true\},\"signatureHelpProvider\":\{\"triggerCharacters\":[\"(\",\",\"]\}";
 
 fn answer(method: str, message: &Json, documents: &Documents, analysis: &Analysis) -> String {
     if method == "initialize" {
@@ -59,6 +60,9 @@ fn answer(method: str, message: &Json, documents: &Documents, analysis: &Analysi
     let saved = read_file(path).or(String::new());
     let live = documents.text(path).or(saved.as_str());
     let found = attempt(method, message, documents, analysis, live, live);
+    if method == "textDocument/formatting" {
+        return found.or("null");
+    }
     if found.is_some() {
         return found.unwrap();
     }
@@ -103,6 +107,9 @@ fn respond(method: str, message: &Json, documents: &Documents, analysis: &Analys
     }
     if method == "textDocument/foldingRange" {
         return folding_ranges(live);
+    }
+    if method == "textDocument/formatting" {
+        return formatting(document_path(message), live);
     }
     if method == "textDocument/selectionRange" {
         let cursors = Vec(usize)::new();

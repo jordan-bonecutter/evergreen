@@ -259,6 +259,22 @@ await check('diagnostics follow unsaved edits', async () => {
   await back;
 });
 
+await check('formatting rewrites the buffer with tabs and leaves a broken one alone', async () => {
+  const messy = 'fn main() {\n  let x: usize = 1;\n    print("{x}\\n");\n}\n';
+  client.change(main, messy);
+  const edits = await client.request('textDocument/formatting', { textDocument: { uri: uri(main) }, options: { tabSize: 4, insertSpaces: false } });
+  assert.equal(edits.length, 1, JSON.stringify(edits));
+  assert.equal(edits[0].newText, 'fn main() {\n\tlet x: usize = 1;\n\tprint("{x}\\n");\n}\n');
+  assert.deepEqual(edits[0].range.end, { line: 4, character: 0 });
+  client.change(main, edits[0].newText);
+  assert.deepEqual(await client.request('textDocument/formatting', { textDocument: { uri: uri(main) }, options: {} }), []);
+  client.change(main, 'fn main() {\n');
+  assert.equal(await client.request('textDocument/formatting', { textDocument: { uri: uri(main) }, options: {} }), null);
+  const restored = settled(client, main, (d) => d.length === 2);
+  client.change(main, mainText);
+  await restored;
+});
+
 await check('the server survives truncated and garbled buffers', async () => {
   for (let cut = 0; cut < mainText.length; cut += 37) {
     const text = mainText.slice(0, cut);

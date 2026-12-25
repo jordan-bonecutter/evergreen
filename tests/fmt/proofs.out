@@ -1,0 +1,69 @@
+use std::alloc::Allocator;
+
+type Counter<T, A: Allocator = Global> = struct {
+	items: Vec<T, A>;
+	ideal seen: Integer;
+	total: usize;
+} where {
+	fact bounded = self.total <= self.items.len;
+};
+
+type Change = pattern { Warmer, Cooler(usize) };
+
+impl<T, A> Counter<T, A> where writable(Self) {
+	fn new_in(alloc: A) -> Self ensures result.total == 0 {
+		Self { items: Vec<T, A>::new_in(alloc), seen: 0, total: 0 }
+	}
+
+	mut method& bump(by: usize)
+		where self.total + by <= self.items.len && by != 0
+		ensures self.total == old(self.total) + by
+		ensures self.items.len == old(self.items.len)
+	{
+		@before;
+		update self.bounded with {
+			self.total <= self.items.len;
+		} by {
+			self.total += by;
+		}
+		fact grew = self.total@before < self.total;
+	}
+
+	method& all_small(limit: usize) -> bool
+		ensures result
+			=> forall(i: Integer) where 0 <= i && i < self.items.len { self.items[i] < limit }
+	{
+		self.items.iter().all(fn(item: &T) -> bool { *item < limit })
+	}
+}
+
+fn copy_bytes(
+	to: &mut array_head(u8 | shape(u8), n: ideal room),
+	from: &array_head(u8, n: ideal count),
+	count: usize,
+	room: usize,
+) where count <= room by {trustme} {
+	copy(to, from, count);
+}
+
+fn choose(change: Change) -> usize {
+	match change {
+		Warmer => 1,
+		Cooler(by) => {
+			let doubled = by * 2;
+			doubled
+		}
+	}
+}
+
+fn walk(items: &Vec(usize)) -> usize {
+	let total: usize = 0;
+	for i in 0..items.len {
+		total += items[i];
+	}
+	items.each(fn(item: &usize) {
+		total += *item;
+		print("{item}\n");
+	});
+	if total > 10 { 10 } else { total }
+}
