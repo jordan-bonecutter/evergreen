@@ -12,7 +12,8 @@ type Ownership = struct {
 	leaves: Vec(Leaf);
 	reach: Vec(u8);
 	cycles: usize;
-	owned: HashMap(usize, bool);
+	open: Vec(usize);
+	closures: HashMap(usize, Span);
 	leads: HashMap(Reach, Span);
 	items: Vec(usize);
 };
@@ -39,7 +40,8 @@ impl Ownership {
 			leaves: Vec(Leaf)::new(),
 			reach: Vec(u8)::new(),
 			cycles: 0,
-			owned: HashMap(usize, bool)::new(),
+			open: Vec(usize)::new(),
+			closures: HashMap(usize, Span)::new(),
 			leads: HashMap(Reach, Span)::new(),
 			items: Vec(usize)::new(),
 		}
@@ -91,6 +93,11 @@ impl Ownership {
 		} else {
 			PLAIN
 		};
+		for i in 0..self.open.len {
+			let key = *self.open.try_index(i).unwrap();
+			*self.reach.try_index(key).unwrap() = if found { UNKNOWN } else { PLAIN };
+		}
+		self.open.clear();
 		found
 	}
 
@@ -134,8 +141,11 @@ impl Ownership {
 		} else if self.cycles == cycles {
 			PLAIN
 		} else {
-			UNKNOWN
+			VISITING
 		};
+		if !found && self.cycles != cycles {
+			self.open.push(key);
+		}
 		found
 	}
 
@@ -291,28 +301,45 @@ impl Ownership {
 	}
 
 	mut method& owns(evaluator: &mut Evaluator, ty: usize, item: usize) -> bool {
-		let key = (ty << 32) | item;
-		let known = self.owned.get(&key);
+		let span = self.closure(evaluator, ty);
+		self.lists(span, item) || self.lists(span, 0)
+	}
+
+	mut method& cycles_to(evaluator: &mut Evaluator, ty: usize, item: usize) -> bool {
+		let span = self.closure(evaluator, ty);
+		item != 0 && self.lists(span, item)
+	}
+
+	method& lists(span: Span, item: usize) -> bool {
+		for i in span.start..span.start + span.count {
+			if *self.items.try_index(i).unwrap() == item {
+				return true;
+			}
+		}
+		false
+	}
+
+	mut method& closure(evaluator: &mut Evaluator, ty: usize) -> Span {
+		let known = self.closures.get(&ty);
 		if known.is_some() {
 			return *known.unwrap();
 		}
 		let reached = Vec(usize)::new();
 		reached.push(ty);
 		let next: usize = 0;
-		while next < reached.len && !reached.contains(&0) {
+		while next < reached.len {
 			let from = reached[next];
-			let items = Vec(usize)::new();
-			self.led(evaluator, from, 0, usize::MAX, &mut items);
-			for i in 0..items.len {
-				if !reached.contains(&items[i]) {
-					reached.push(items[i]);
-				}
-			}
 			next += 1;
+			if from != 0 {
+				self.led(evaluator, from, 0, usize::MAX, &mut reached);
+			}
 		}
-		let found = reached.contains(&item) || reached.contains(&0);
-		self.owned.insert(key, found);
-		found
+		let made = Span { start: self.items.len, count: reached.len };
+		for i in 0..reached.len {
+			self.items.push(reached[i]);
+		}
+		self.closures.insert(ty, made);
+		made
 	}
 
 	mut method& parts(evaluator: &mut Evaluator, ty: usize, apart: bool, at: usize) -> Span {
