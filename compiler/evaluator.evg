@@ -442,7 +442,7 @@ impl Evaluator {
 		}
 		*self.scopes.slots.try_index(slot).unwrap() = Slot { state: Slot::DONE, value: value };
 		let found = *self.tree.nodes.try_index(item).unwrap();
-		if found.kind == CONST {
+		if found.kind == CONST && Let::of(&found).value != NONE {
 			self.check_annotation(Let::of(&found).annotation, scope, value);
 			if value.kind == Value::STRUCT {
 				let of = value.instance_of().of;
@@ -911,7 +911,7 @@ impl Evaluator {
 		}
 		let constant = self.tree.expect(item, CONST);
 		if Let::of(&constant).value == NONE {
-			return self.associated(scope, name, self.at(item));
+			return self.associated(scope, name, Let::of(&constant).annotation, self.at(item));
 		}
 		let annotation = Let::of(&constant).annotation;
 		let value = self.wanted(
@@ -923,7 +923,7 @@ impl Evaluator {
 		value
 	}
 
-	mut method& associated(scope: usize, name: str, at: usize) -> Value {
+	mut method& associated(scope: usize, name: str, bounds: usize, at: usize) -> Value {
 		let own = self.member(scope, "Self", at);
 		if own.is_none() || own.unwrap().kind != Value::TYPE {
 			return self.error(
@@ -937,6 +937,7 @@ impl Evaluator {
 			made.name = "{info.name}::{name}".leak().as_str();
 			made.abstract = true;
 			made.scope = info.scope;
+			made.traits = self.bounded(bounds, scope, made.name, info.scope);
 			let id = self.types.add(made);
 			self.types.set_size(id, 8, 8);
 			return Value::of_type(id);
@@ -960,6 +961,20 @@ impl Evaluator {
 		let given = self.member(info.scope, name, at).unwrap();
 		self.lending = lending;
 		given
+	}
+
+	mut method& bounded(bounds: usize, scope: usize, name: str, home: usize) -> usize {
+		if bounds == NONE {
+			return 0;
+		}
+		let claims = Vec(usize)::new();
+		for i in 0..self.tree.count(bounds) {
+			let bound = self.tree.item(bounds, i);
+			let held = "{name}: {i}".leak().as_str();
+			self.scopes.bind(home, held, Value::of_type(self.type_at(bound, scope)));
+			claims.push(self.tree.named(held, self.at(bound)));
+		}
+		self.tree.list(&claims)
 	}
 
 	mut method& gives(ty: usize, name: str, at: usize) -> bool {
@@ -2109,6 +2124,40 @@ impl Evaluator {
 			);
 		} else if self.types.all.try_index(value.id()).unwrap().subs != 0 {
 			self.choose(scope, value.id(), wanted);
+		} else {
+			self.bounds_met(value.id(), wanted, at);
+		}
+	}
+
+	mut method& bounds_met(ty: usize, wanted: usize, at: usize) {
+		let instance = self.instance(wanted, ty);
+		let list = self.scopes.tables
+			.try_index(self.scopes.all.try_index(instance).unwrap().table)
+			.unwrap().list;
+		for index in 0..self.tree.count(list) {
+			let node = *self.tree.nodes.try_index(self.tree.item(list, index)).unwrap();
+			if node.kind != CONST
+				|| Let::of(&node).value != NONE
+				|| Let::of(&node).annotation == NONE
+			{
+				continue;
+			}
+			let name = Let::of(&node).name;
+			let given = self.member(instance, name, at);
+			if given.is_none() || given.unwrap().kind != Value::TYPE {
+				continue;
+			}
+			let bounds = Let::of(&node).annotation;
+			for i in 0..self.tree.count(bounds) {
+				let bound = self.type_at(self.tree.item(bounds, i), instance);
+				if !self.implements(given.unwrap().id(), bound) {
+					self.error(
+						at,
+						"`{self.types.show(ty)}` implements `{self.types.show(wanted)}`, whose `type {name}` must implement `{self.types.show(bound)}`, and `{self.types.show(given.unwrap().id())}` does not",
+					);
+					return;
+				}
+			}
 		}
 	}
 

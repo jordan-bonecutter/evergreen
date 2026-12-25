@@ -189,6 +189,45 @@ fn fold<I: Iterator, A, F: Call<(A, I::Item), A>>(items: I, start: A, f: F) -> A
 Cost: the parser reads `type Name;` in a trait only; the evaluator looks
 the name up in the implementer when it is asked for.
 
+## Bounds on associated types
+
+```evg
+trait Driver {
+    type Work: Task;
+
+    mut method& work() -> Work;
+}
+
+fn drive<D: Driver>(driver: D) -> D::Work::Out {
+    driver.work().run()
+}
+
+fn numbered<D: Driver>(driver: D) -> usize where D::Work::Out == usize
+```
+
+Jordan's ruling (Q80): yes. The bound is spelled as a parameter's, `type
+Next: Driver + Copy;`.
+
+- **Where `Self` is known**, the type the `impl` gives must implement every
+  bound, refused at the `impl` and at each use where it stands for a
+  bounded parameter: `` `Counter` implements `Driver`, whose `type Work`
+  must implement `Task`, and `usize` does not ``.
+- **Where it is a parameter**, `D::Work` is made as `D` is, an abstract type
+  that claims the bounds, so its members, its own associated types
+  (`D::Work::Out`, as deep as the bounds go) and `where` equations through
+  it work as they do on `D`. A type bounded by its own trait (`type Next:
+  Step;`) is fine: each step is made when it is named.
+- **How.** The parser keeps the bounds in the associated type's
+  annotation. `Evaluator::associated` gives the abstract type the bounds,
+  resolved in the trait and bound under hidden names in the parameter's
+  scope (`bounded`); `Evaluator::bounds_met` checks a known type.
+  `Parser::equates` takes a `where` whose left side is rooted at a
+  parameter however long the path.
+
+`std::ui::android::outside::Outside<W>` lost its parameter: it gives `type
+Work: Future;`, and `run`, `Session` and the rest say `where A::Work::Out
+== M`.
+
 ## `where A::Out == B::Out`
 
 ```evg

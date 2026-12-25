@@ -122,6 +122,11 @@ such a member must have its body in the trait, and no `impl` rewrites it. Its
 `where Self::Item == T` names an associated type of whatever implements the
 trait by one of its own parameters. A parameter bound `<T: Shape + Other>` is checked wherever the generic is applied.
 
+An associated type may be bounded the way a parameter is, `type Work: Task;`.
+Each `impl` must give a type that implements the bound, and through a
+parameter the type is known by it: with `D: Driver`, `driver.work().run()`
+calls `Task`'s member and `D::Work::Out` names `Task`'s associated type.
+
 Two traits may declare a member of the same name, and a type may implement
 both: each trait's members are in that trait's part of the type. A name only
 one of them has is used bare, as before: `x.next()`, `X::Item`. A name two of

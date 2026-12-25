@@ -1474,16 +1474,23 @@ impl Parser {
 			self.at += 1;
 			return self.generic_type(at);
 		}
-		if self.bodiless && self.is("type") && self.ahead_is(2, ";") {
+		if self.bodiless && self.is("type") && (self.ahead_is(2, ";") || self.ahead_is(2, ":")) {
 			self.at += 1;
 			let name = self.name();
-			self.at += 1;
+			let wanted = Vec(usize)::new();
+			if self.eat(":") {
+				wanted.push(self.binary(TIGHTEST, false));
+				while self.eat("+") {
+					wanted.push(self.binary(TIGHTEST, false));
+				}
+			}
+			self.expect(";");
 			return self.tree.add(Node {
 				kind: CONST,
 				at: at,
 				payload: Let {
 					name: name,
-					annotation: NONE,
+					annotation: if wanted.len == 0 { NONE } else { self.tree.list(&wanted) },
 					value: NONE,
 					code: Symbol::of(name).code,
 				},
@@ -1886,10 +1893,18 @@ impl Parser {
 			return false;
 		}
 		let base = self.tree.nodes.try_index(Access::of(left).base).unwrap();
-		self.names(Access::of(left).base, names)
+		self.names(self.root_of(Access::of(left).base), names)
 			|| (base.kind == NAME
 				&& Named::of(base).name == "Self"
 				&& self.names(Binary::of(node).right, names))
+	}
+
+	method& root_of(node: usize) -> usize {
+		let found = self.tree.nodes.try_index(node).unwrap();
+		if found.kind != PATH {
+			return node;
+		}
+		self.root_of(Access::of(found).base)
 	}
 
 	method& calls(node: usize, name: str) -> bool {

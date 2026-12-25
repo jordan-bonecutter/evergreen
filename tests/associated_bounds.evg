@@ -1,0 +1,159 @@
+trait Task {
+	type Out;
+
+	mut method& run() -> Out;
+}
+
+trait Driver {
+	type Work: Task;
+
+	mut method& work() -> Work;
+	method& name() -> usize;
+}
+
+type Count = struct {
+	left: usize;
+};
+
+impl Task for Count {
+	type Out = usize;
+
+	mut method& run() -> usize {
+		let total: usize = 0;
+		while self.left != 0 {
+			total += self.left;
+			self.left -= 1;
+		}
+		total
+	}
+}
+
+type Shout = struct {
+	word: str;
+};
+
+impl Task for Shout {
+	type Out = String;
+
+	mut method& run() -> String {
+		"{self.word}!"
+	}
+}
+
+type Counter = struct {
+	from: usize;
+};
+
+impl Driver for Counter {
+	type Work = Count;
+
+	mut method& work() -> Count {
+		Count { left: self.from }
+	}
+
+	method& name() -> usize {
+		1
+	}
+}
+
+type Shouter = struct {
+	word: str;
+};
+
+impl Driver for Shouter {
+	type Work = Shout;
+
+	mut method& work() -> Shout {
+		Shout { word: self.word }
+	}
+
+	method& name() -> usize {
+		2
+	}
+}
+
+fn drive<D: Driver>(driver: D) -> D::Work::Out {
+	let work = driver.work();
+	work.run()
+}
+
+fn numbered<D: Driver>(driver: D) -> usize where D::Work::Out == usize {
+	let work = driver.work();
+	work.run() + driver.name() * 100
+}
+
+type Held<D: Driver> = struct {
+	driver: D;
+	work: Option<D::Work>;
+};
+
+impl<D> Held<D> {
+	mut method& step() -> Option<D::Work::Out> {
+		if self.work is None {
+			self.work = Option<D::Work>::Some(self.driver.work());
+		}
+		let work = self.work.take();
+		Option<D::Work::Out>::Some(work.run())
+	}
+}
+
+trait Pipe {
+	type Next: Driver + Copy;
+
+	method& next() -> Next;
+}
+
+type Start = struct {
+	from: usize;
+};
+
+impl Pipe for Start {
+	type Next = Counter;
+
+	method& next() -> Counter {
+		Counter { from: self.from }
+	}
+}
+
+fn piped<P: Pipe>(pipe: P) -> P::Next::Work::Out {
+	let next = pipe.next();
+	let again = next;
+	let ignored = next.name();
+	drive(again)
+}
+
+trait Step {
+	type Next: Step;
+
+	method& next() -> Next;
+	method& count() -> usize;
+}
+
+type Down = struct {
+	left: usize;
+};
+
+impl Step for Down {
+	type Next = Down;
+
+	method& next() -> Down {
+		Down { left: self.left - 1 }
+	}
+
+	method& count() -> usize {
+		self.left
+	}
+}
+
+fn third<S: Step>(step: S) -> usize {
+	step.next().next().next().count()
+}
+
+fn main() {
+	print("{drive(Counter { from: 4 })} {drive(Shouter { word: "hey" })}\n");
+	print("{numbered(Counter { from: 3 })}\n");
+	let held = Held<Shouter> { driver: Shouter { word: "on" }, work: Option<Shout>::None() };
+	print("{held.step().unwrap()}\n");
+	print("{piped(Start { from: 5 })}\n");
+	print("{third(Down { left: 9 })}\n");
+}
