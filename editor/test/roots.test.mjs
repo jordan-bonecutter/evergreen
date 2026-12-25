@@ -120,7 +120,7 @@ await check('each program of the compiler is its own root', async (session) => {
 
 await check('a file of examples/ui_native is part of every program there, a linked one too', async (session) => {
   const directory = `${root}/examples/ui_native`;
-  const programs = titles(['main', 'atlas', 'bench', 'damage', 'frame', 'layers', 'pictures'].map((name) => `examples/ui_native/${name}.evg`));
+  const programs = titles(['main', 'atlas', 'bench', 'damage', 'frame', 'layers', 'masks', 'pictures'].map((name) => `examples/ui_native/${name}.evg`));
   assert.equal(await session.open(`${directory}/screen.evg`), 'verified');
   assert.deepEqual(session.checked, programs);
   assert.equal(await session.open(`${directory}/dashboard.evg`), 'verified');

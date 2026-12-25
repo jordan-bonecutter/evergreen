@@ -138,7 +138,7 @@ is compiled with `instantiateStreaming`, falling back to `instantiate`.
 | `row(line, children)`, `column(line, children)`, `stack(place, children)` | a container; see Elements |
 | `text(text, style)`, `icon(icon, size, colour)`, `picture(picture, fit)`, `live(live, fit)` | a leaf; `live` draws a picture Android keeps changing, see Live pictures |
 | `empty()` | an empty stack: nothing drawn, no size of its own, for a spacer (`.width(8.0)`, `.grow()`) or a box that is only its background |
-| `.margin(edges)`, `.width(units)`, `.height(units)`, `.grow()`, `.background(paint)`, `.rounded(paint, radius)`, `.clip()`, `.clip_rounded(radius)`, `.offset(x, y)`, `.opacity(o)` | a new element around this one; see Elements |
+| `.margin(edges)`, `.width(units)`, `.height(units)`, `.grow()`, `.background(paint)`, `.rounded(paint, radius)`, `.clip()`, `.clip_rounded(radius)`, `.offset(x, y)`, `.opacity(o)`, `.mask(mask)`, `.fade(edges)` | a new element around this one; see Elements and Masks |
 | `.on(kind, message)`, `.on_click(message)` | the message for an event, an `On` (below) |
 | `.on_drag(axis, message)` | the message for each phase of a drag along `Axis::Row()` or `Axis::Column()`; see Gestures |
 | `.on_hold(after, message)` | the message once a press has stayed still for `after`, a `Milliseconds` |
@@ -465,6 +465,11 @@ did.
 - `examples/ui/picture`: a picture uploaded, deleted after a frame with an
   empty batch, and a new one made under the deleted texture's number and
   bound (the renderer forgets the deleted bound texture).
+- `examples/ui/masks`: a draw with no mask, a fade over a row whose picture
+  is a second draw under the same mask with no uniforms sent, a draw with no
+  mask again, and five nested masks drawn with the innermost four; its page
+  also prints software pixels, which `uniforms.mjs` compares with the alpha
+  of the recorded uniforms (Masks).
 
 `examples/android_ui/check.sh` also builds `examples/android_ui/web.evg`,
 the stand-in's page with its picture and faces, for the web, and compares
@@ -520,6 +525,7 @@ it needs. `Node<M>`'s `body` is one of:
 | `Clip` | a corner radius, one inside | the box it is given; what is inside is cut at its rectangle, and a `Picture` directly inside at its rounded corners: `.clip()` is square, `.clip_rounded(radius)` rounded |
 | `Offset` | `Shift { x, y }`, one inside | drawn and hit that far away; layout does not move |
 | `Opacity` | 0 to 1, one inside | drawn at that alpha: natively multiplied into each of its quads, so where two overlap the lower shows through, unlike CSS, which fades the drawn group |
+| `Mask` | a `Mask`, one inside | the box it is given; what is drawn in it, its background included, is multiplied by the mask's alpha at each pixel (Masks) |
 
 The shorthands are `Edges::all(x)`, `top(x)`, `bottom(x)`, `left(x)`,
 `right(x)`, `vertical(x)` (top and bottom) and `horizontal(x)` (left and
@@ -591,16 +597,18 @@ someone else chose.
 the wrappers around it that fit one box (`std::ui::fold`). Going inwards
 from a node, the next wrapper joins its element when it sits no further out
 in the box than what has joined so far, content, `Margin` (padding), then
-`Width`, `Height`, `Background` and `Clip` in any order, then `Offset` and
-`Opacity` in either order, then `Grow` (which never joins a `Width` or
-`Height`), each kind once. A node with handlers starts its own element, so
+`Width`, `Height`, `Background` and `Clip` in any order, then `Mask`, then
+`Offset` and `Opacity` in either order, then `Grow` (which never joins a
+`Width` or `Height`), each kind once. So `.offset(x, y).fade(edges)` keeps
+the fade on the box while what is inside it moves, as
+`.offset(x, y).clip()` keeps the clip. A node with handlers starts its own element, so
 its handlers cover exactly its box. Otherwise the wrapper starts an inner
 element whose one child fills it. An element is one `Placed` (its rect,
-margin, paint and its radius, clip and its radius, and fade), so a wrapper
+margin, paint and its radius, clip and its radius, and opacity), so a wrapper
 costs layout, display list and batch nothing of its own.
 `tests/ui_folding.evg` lays out every pair of wrappers in both orders
 natively and prints each box with its paint and radius, clip and radius, and
-fade, then the draws' scissors where a clip cuts an icon, a text or an
+opacity, then the draws' scissors where a clip cuts an icon, a text or an
 offset child, where it cuts nothing, and `Grow` outside a line.
 
 `Clip` scissors to the box's rectangle; its rounded corners cut only a
@@ -610,6 +618,81 @@ its element, so it is the same inside or outside it.
 The batch gives each quad the scissor of only the clips its drawn shape
 crosses (a fill's shape, not its one-pixel anti-aliased edge), so a clip
 that cuts nothing costs no draw.
+
+### Masks
+
+A mask fades what an element draws by an alpha worked out at each pixel
+from the element's own box, with no texture and no offscreen pass:
+
+```evg
+type Mask = pattern { Fade(Edges), Linear(Ramp) };
+type Ramp = struct { axis: Axis; stops: Vec<Stop> };
+type Stop = struct { at: f32; alpha: f32 };
+```
+
+`node.mask(mask)` is a wrapper like `.clip()` and `.opacity(o)`, and
+`node.fade(edges)` is `node.mask(Mask::Fade(edges))`.
+
+- `Fade(edges)`: the alpha is 0 at each side and climbs to 1 at that side's
+  width in from it; a width of 0 fades nothing on that side. A pixel's alpha
+  is the least of its sides' `clamp(distance / width, 0, 1)`, so a corner
+  takes the stronger fade. A list that scrolls under a fading top edge is
+  `.fade(Edges::top(24.0))`.
+- `Linear(ramp)`: `at` runs from 0 at the box's left (`Axis::Row()`) or top
+  (`Axis::Column()`) to 1 at its other side, and the alpha is linear between
+  the stops, the first stop's before it and the last's after it; two stops at
+  the same `at` make a hard step.
+
+`.mask` keeps the first 8 stops, clamps each `at` and `alpha` to 0..1 and
+sorts them by `at`; no stops leave the box whole. A negative fade width is
+0. Nothing panics.
+
+The box is the masked element's own, in units, so a mask moves and scales
+with the element and its density, and it covers what the element draws:
+its background, its content and its children, even those drawn outside it,
+which take the alpha the mask has past its edge (0 at a faded side).
+Nested masks multiply, and opacity multiplies with them. A mask changes
+only pixels: a press lands where a mask leaves nothing drawn, as on any
+box (Touch).
+
+**Four deep.** A draw carries at most four masks, the innermost four
+around it; a fifth mask further out is not applied to what is inside the
+other four, by either renderer: the GLES uniforms hold four and the
+software renderer multiplies the same four, never all of them.
+`examples/ui/masks` nests five, the outermost a mask that would leave
+nothing, and its check (`uniforms.mjs`) works out the alpha the GL
+uniforms it recorded give at 50 pixels and compares each with the software
+renderer's pixel there; `examples/ui_native/masks.evg` checks that five
+draw as their innermost four.
+
+Natively the display list has `Command::Mask(MaskBox)` and `Unmask`
+around the element, as `Clip` and `Opacity` are, and the batch scales the box
+and the fade widths into device pixels and keeps a stack of the masks it
+is inside. A change of that stack ends the draw, as a change of texture or
+scissor does, and each `Draw` records its set (`Masks`, the innermost four
+of the stack). A draw with no mask is drawn as before, by the same program
+with the same calls. The first masked draw links a second program, the
+same shaders with a `v_position` varying (device pixels) and the mask
+term, and a masked live picture a masked copy of the live program; the
+vertex is the same 40 bytes. Its uniforms: `u_mask_count`, and for each of
+the four `u_mask_kind[i]` (0 a fade, 1 a ramp across, 2 down),
+`u_mask_origin[i]`, `u_mask_size[i]` (pixels) and eight
+`u_mask_stops[8i + k]`, each `(at, alpha)`, a ramp's stops padded to eight
+with its last, or a fade's widths as `(top, right)` and `(bottom, left)`.
+A mask's uniforms are sent when a draw's set puts a different mask in its
+slot, and the count when it changes, so a texture change under one mask
+sends none. The masked program takes 46 fragment uniform vectors and the
+masked live program 48, fewer than WebGL2's 224 but more than the 16 GLES2
+promises; where a masked program does not compile or link, a masked draw
+is drawn unmasked. A GPU whose fragment shaders have only `mediump` works
+the mask out in half floats, which hold a position past 2048 pixels only to
+the nearest 2, so there a fade is quantised to steps of 2 pixels or more.
+
+**Cost.** A fade or a ramp is a few instructions a pixel and a draw where
+the set changes; there is no extra pass and no texture. A mask in the shape
+of another node, `.masked_by(node)`, is planned: it will draw that node
+offscreen and sample it, a pass and a texture each, so a mask that is a
+fade or a ramp is written as one.
 
 ### Faces
 
@@ -851,7 +934,8 @@ quad) and `draws: Vec<Draw>`. A `Draw` is a texture (`Atlas` or
 the renderer takes the whole pixels it touches, floor of the left and top
 and ceiling of the right and bottom, each edge on its own), `base` (the
 first vertex, where the attribute pointers start, so a draw never needs
-more than 65536 vertices), `first` index and `count`. A `Vertex` is 40
+more than 65536 vertices), `first` index, `count` and `masks`, the masks it
+is drawn under (Masks). A `Vertex` is 40
 bytes:
 
 | Offset | Attribute | Type | |
