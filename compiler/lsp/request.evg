@@ -5,6 +5,7 @@ use lsp::calls::outgoing_calls;
 use lsp::calls::prepare_calls;
 use lsp::child::Child;
 use lsp::completion::Completion;
+use lsp::discovery::first_root;
 use lsp::documents::Documents;
 use lsp::finder::Finder;
 use lsp::folding::folding_ranges;
@@ -16,8 +17,8 @@ use lsp::json::array;
 use lsp::json::quoted;
 use lsp::knowing::known_at;
 use lsp::location::Location;
-use lsp::project::Project;
 use lsp::references::References;
+use lsp::root::Root;
 use lsp::scan::is_word_byte;
 use lsp::selection::selection_ranges;
 use lsp::signature::signature_help;
@@ -25,8 +26,9 @@ use lsp::tokens::legend;
 use lsp::tokens::semantic_tokens;
 use lsp::uri::path_of;
 use lsp::uri::uri_of;
+use lsp::verdict::Verdict;
+use lsp::verdict::leading;
 use lsp::workspace::workspace_symbols;
-use options::default_home;
 use platform::system::exit;
 use std::fs::read_file;
 use std::str::is_digit;
@@ -36,18 +38,19 @@ const PATIENCE: u64 = 10000;
 const TRIGGERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_.:";
 const SERVED = "\"positionEncoding\":\"utf-8\",\"textDocumentSync\":\{\"openClose\":true,\"change\":1\},\"definitionProvider\":true,\"hoverProvider\":true,\"documentSymbolProvider\":true,\"inlayHintProvider\":true,\"codeActionProvider\":\{\"codeActionKinds\":[\"quickfix\",\"refactor.extract\"]\},\"workspaceSymbolProvider\":true,\"foldingRangeProvider\":true,\"documentFormattingProvider\":true,\"selectionRangeProvider\":true,\"typeDefinitionProvider\":true,\"implementationProvider\":true,\"callHierarchyProvider\":true,\"referencesProvider\":true,\"documentHighlightProvider\":true,\"renameProvider\":\{\"prepareProvider\":true\},\"signatureHelpProvider\":\{\"triggerCharacters\":[\"(\",\",\"]\}";
 
-fn answer(method: str, message: &Json, documents: &Documents, analysis: &Analysis) -> String {
+fn answer(
+	method: str,
+	message: &Json,
+	documents: &Documents,
+	analysis: &Analysis,
+	verdicts: &Vec(Verdict),
+) -> String {
 	if method == "initialize" {
 		return "\{\"capabilities\":\{{SERVED},\"semanticTokensProvider\":\{{legend()},\"full\":true\},\"completionProvider\":\{\"triggerCharacters\":{triggers()}\}\},\"serverInfo\":\{\"name\":\"evergreen\"\}\}";
 	}
 	if method == "workspace/symbol" {
-		let home = if documents.paths.len == 0 {
-			default_home()
-		} else {
-			Project::of(documents.paths[0], documents).home
-		};
 		return workspace_symbols(
-			home,
+			verdicts,
 			message.at("params.query").or(Json::of("\"\"")).string().as_str(),
 			documents,
 		);
@@ -59,7 +62,7 @@ fn answer(method: str, message: &Json, documents: &Documents, analysis: &Analysi
 			return "null";
 		}
 		let rewritten = "\{\"params\":\{\"textDocument\":\{\"uri\":{uri.unwrap().text}\},\"position\":{start.unwrap().text}\}\}";
-		return answer(method, &Json::of(rewritten.as_str()), documents, analysis);
+		return answer(method, &Json::of(rewritten.as_str()), documents, analysis, verdicts);
 	}
 	if message.at("params.textDocument.uri").is_none() {
 		return "null";
@@ -67,7 +70,7 @@ fn answer(method: str, message: &Json, documents: &Documents, analysis: &Analysi
 	let path = document_path(message);
 	let saved = read_file(path).or(String::new());
 	let live = documents.text(path).or(saved.as_str());
-	let found = attempt(method, message, documents, analysis, live, live);
+	let found = attempt(method, message, documents, analysis, verdicts, live, live);
 	if method == "textDocument/formatting" {
 		return found.or("null");
 	}
@@ -82,6 +85,7 @@ fn answer(method: str, message: &Json, documents: &Documents, analysis: &Analysi
 			message,
 			documents,
 			analysis,
+			verdicts,
 			patched(live, line.unwrap().number(), character.unwrap().number()).as_str(),
 			live,
 		);
@@ -95,6 +99,7 @@ fn answer(method: str, message: &Json, documents: &Documents, analysis: &Analysi
 			message,
 			documents,
 			analysis,
+			verdicts,
 			blanked(live, line.unwrap().number()).as_str(),
 			live,
 		);
@@ -102,7 +107,7 @@ fn answer(method: str, message: &Json, documents: &Documents, analysis: &Analysi
 			return found.unwrap();
 		}
 	}
-	attempt(method, message, documents, analysis, saved.as_str(), live).or("null")
+	attempt(method, message, documents, analysis, verdicts, saved.as_str(), live).or("null")
 }
 
 fn triggers() -> String {
@@ -118,12 +123,13 @@ fn attempt(
 	message: &Json,
 	documents: &Documents,
 	analysis: &Analysis,
+	verdicts: &Vec(Verdict),
 	loaded: str,
 	live: str,
 ) -> Option(String) {
 	let child = Child::start();
 	if child.is_inside() {
-		eprint(respond(method, message, documents, analysis, loaded, live));
+		eprint(respond(method, message, documents, analysis, verdicts, loaded, live));
 		exit(0);
 	}
 	let ended = child.collect(PATIENCE);
@@ -135,6 +141,7 @@ fn respond(
 	message: &Json,
 	documents: &Documents,
 	analysis: &Analysis,
+	verdicts: &Vec(Verdict),
 	loaded: str,
 	live: str,
 ) -> String {
@@ -161,7 +168,9 @@ fn respond(
 		}
 		return selection_ranges(document_path(message), live, &cursors);
 	}
-	let finder = Finder::open(document_path(message), loaded, live, documents);
+	let path = document_path(message);
+	let root = root_of(path, documents, verdicts);
+	let finder = Finder::open(path, loaded, live, documents, &root);
 	if method == "textDocument/documentSymbol" {
 		return finder.symbols();
 	}
@@ -169,7 +178,7 @@ fn respond(
 		return semantic_tokens(&mut finder, analysis);
 	}
 	if method == "textDocument/codeAction" {
-		return code_actions(message, &mut finder, documents);
+		return code_actions(message, &mut finder, documents, &root);
 	}
 	if message.at("params.position.line").is_none() {
 		return "null";
@@ -182,11 +191,17 @@ fn respond(
 	}
 	if method == "textDocument/hover" {
 		let shown = finder.hover(at, analysis);
+		if root.kind == Root::PROGRAM && root.path == path && names_main(&finder, at) {
+			shown.push_str(
+				"checked for {root.pairing.platform} on {root.pairing.machine}\n\n".as_str()
+			);
+		}
 		if finder.declaration_at(at).is_some() {
 			let known = known_at(
 				Location { path: finder.source.path, line: line, character: character, length: 0 },
 				documents,
 				analysis,
+				&root,
 			);
 			if known.len() != 0 {
 				shown.push_str(
@@ -206,13 +221,13 @@ fn respond(
 		|| method == "textDocument/rename"
 		|| method == "textDocument/prepareRename"
 	{
-		return referring(method, message, &mut finder, at, analysis, documents);
+		return referring(method, message, &mut finder, at, analysis, documents, &root);
 	}
 	if method == "textDocument/prepareCallHierarchy" {
 		return prepare_calls(&mut finder, at, analysis);
 	}
 	if method == "callHierarchy/incomingCalls" {
-		return incoming_calls(&mut finder, at, analysis, documents);
+		return incoming_calls(&mut finder, at, analysis, documents, &root);
 	}
 	if method == "callHierarchy/outgoingCalls" {
 		return outgoing_calls(&mut finder, at, analysis);
@@ -228,6 +243,7 @@ fn respond(
 				declared.offset_in(text.as_str()),
 				finder.name_of(target.unwrap().node),
 				documents,
+				&root,
 			);
 		}
 		let word = finder.word_span(at);
@@ -237,6 +253,7 @@ fn respond(
 			word.start,
 			finder.live.try_slice(word.start, word.start + word.count).unwrap(),
 			documents,
+			&root,
 		);
 	}
 	if method == "textDocument/typeDefinition" {
@@ -251,8 +268,25 @@ fn respond(
 	"null"
 }
 
-fn code_actions(message: &Json, finder: &mut Finder, documents: &Documents) -> String {
-	let actions = Actions { finder: finder, documents: documents, shown: Vec(String)::new() };
+fn root_of(path: str, documents: &Documents, verdicts: &Vec(Verdict)) -> Root {
+	let known = leading(path, verdicts);
+	if known.is_some() { known.unwrap().root.copy() } else { first_root(path, documents) }
+}
+
+fn names_main(finder: &Finder, at: usize) -> bool {
+	let start = finder.word_span(at).start;
+	start >= 3
+		&& finder.live.try_after(start - 3).unwrap().starts_with("fn main(")
+		&& (start == 3 || finder.live[start - 4] == '\n')
+}
+
+fn code_actions(message: &Json, finder: &mut Finder, documents: &Documents, root: &Root) -> String {
+	let actions = Actions {
+		finder: finder,
+		documents: documents,
+		root: root,
+		shown: Vec(String)::new(),
+	};
 	let diagnostics = message.at("params.context.diagnostics").or(Json::of("[]")).items();
 	for i in 0..diagnostics.len {
 		actions.diagnosed(diagnostics[i]);
@@ -282,6 +316,7 @@ fn referring(
 	at: usize,
 	analysis: &Analysis,
 	documents: &Documents,
+	root: &Root,
 ) -> String {
 	let found = References::at(finder, at, analysis);
 	if found.is_none() {
@@ -307,7 +342,7 @@ fn referring(
 		}
 		return array(&shown);
 	}
-	let places = references.everywhere(finder, analysis, documents);
+	let places = references.everywhere(finder, analysis, documents, root);
 	if method == "textDocument/references" {
 		let declared = message.at("params.context.includeDeclaration").or(Json::of("true")).text
 			== "true";

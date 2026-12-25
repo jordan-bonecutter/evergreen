@@ -1,0 +1,263 @@
+use lsp::documents::Documents;
+use lsp::mentions::mentions_in;
+use lsp::pairing::Pairing;
+use lsp::reached::Reached;
+use lsp::scan::word_position;
+use path::join;
+use path::parent;
+use std::fs::is_directory;
+use std::fs::is_file;
+use std::map::HashMap;
+
+const SEPARATOR = "::";
+
+type Imports = struct {
+	home: str;
+	documents: Documents;
+	texts: HashMap(str, str);
+	mentions: HashMap(str, Vec(str));
+	entries: HashMap(str, Option(str));
+};
+
+impl Imports {
+	fn new(home: str, documents: &Documents) -> Self {
+		Self {
+			home: home,
+			documents: documents.copy(),
+			texts: HashMap(str, str)::new(),
+			mentions: HashMap(str, Vec(str))::new(),
+			entries: HashMap(str, Option(str))::new(),
+		}
+	}
+
+	mut method& text(path: str) -> str {
+		let known = self.texts.get(&path);
+		if known.is_some() {
+			return *known.unwrap();
+		}
+		let text = self.documents.contents(path).leak().as_str();
+		self.texts.insert(path, text);
+		text
+	}
+
+	mut method& program_files(path: str) -> Vec(str) {
+		let reached = Reached::new();
+		reached.reach(path);
+		let at: usize = 0;
+		while at < reached.files.len {
+			self.follow(reached.files[at], parent(path), Pairing::LINUX, false, &mut reached);
+			at += 1;
+		}
+		reached.files
+	}
+
+	mut method& lacking(files: &Vec(str), program: str, pairing: Pairing) -> Vec(str) {
+		let reached = Reached::new();
+		for i in 0..files.len {
+			reached.reach(files[i]);
+		}
+		let own = reached.files.len;
+		reached.reach(join(self.home, "core/prelude.evg"));
+		let at: usize = 0;
+		while at < reached.files.len {
+			let from = if at < own { program } else { "" };
+			self.follow(reached.files[at], from, pairing, true, &mut reached);
+			at += 1;
+		}
+		reached.lacking
+	}
+
+	mut method& directly_lacking(path: str, pairing: Pairing) -> Vec(str) {
+		let reached = Reached::new();
+		self.follow(path, "", pairing, true, &mut reached);
+		reached.lacking
+	}
+
+	mut method& served(files: &Vec(str), pairing: Pairing) -> Vec(str) {
+		let reaches = Vec(Reached)::new();
+		let refused = HashMap(str, bool)::new();
+		for i in 0..files.len {
+			let reached = Reached::new();
+			self.follow(files[i], "", pairing, true, &mut reached);
+			if reached.lacking.len != 0 {
+				refused.insert(files[i], true);
+			}
+			reaches.push(reached);
+		}
+		let before = usize::MAX;
+		while refused.len() != before {
+			before = refused.len();
+			for i in 0..files.len {
+				let needed = &reaches.try_index(i).unwrap().files;
+				for j in 0..needed.len {
+					let spreads = refused.contains(&needed[j]) && !refused.contains(&files[i]);
+					if spreads && !self.optional(needed[j], pairing) {
+						refused.insert(files[i], true);
+					}
+				}
+			}
+		}
+		let kept = Vec(str)::new();
+		for i in 0..files.len {
+			if !refused.contains(&files[i]) {
+				kept.push(files[i]);
+			}
+		}
+		kept
+	}
+
+	mut method& optional(path: str, pairing: Pairing) -> bool {
+		let lacking = self.directly_lacking(path, pairing);
+		lacking.len != 0 && named(&lacking, "machine::") == lacking.len
+	}
+
+	mut method& unknown_in(path: str, program: str) -> usize {
+		let unknown: usize = 0;
+		let mentions = self.mentioned(path);
+		for i in 0..mentions.len {
+			let first = head(mentions[i]);
+			if !is_shared(first) && self.entered(program, first, "").is_none() {
+				unknown += 1;
+			}
+		}
+		unknown
+	}
+
+	mut method& mentioned(path: str) -> Vec(str) {
+		if !self.mentions.contains(&path) {
+			let text = self.text(path);
+			self.mentions.insert(path, mentions_in(text));
+		}
+		self.mentions.index(&path).copy()
+	}
+
+	mut method& follow(
+		path: str,
+		program: str,
+		pairing: Pairing,
+		shared: bool,
+		reached: &mut Reached,
+	) {
+		let mentions = self.mentioned(path);
+		let before = named(&reached.lacking, "machine::");
+		for i in 0..mentions.len {
+			let mention = mentions[i];
+			if is_shared(head(mention)) {
+				if shared {
+					self.enter(mention, "", pairing, reached);
+				}
+			} else if program.len != 0 {
+				if self.entered(program, head(mention), "").is_some() {
+					self.enter(mention, program, pairing, reached);
+				} else {
+					self.enter(self.spelled_out(path, mention), program, pairing, reached);
+				}
+			}
+		}
+		if path.starts_with("{self.home}/platforms/".as_str())
+			&& named(&reached.lacking, "machine::") > before
+		{
+			reached.lack("platform::{path}".leak().as_str());
+		}
+	}
+
+	mut method& spelled_out(path: str, mention: str) -> str {
+		let first = head(mention);
+		if first.len == 0 || first[0] >= 'A' && first[0] <= 'Z' {
+			return mention;
+		}
+		let mentions = self.mentioned(path);
+		let ending = "::{first}";
+		for i in 0..mentions.len {
+			let used = mentions[i];
+			if used.ends_with(ending.as_str()) && head(used) != first {
+				return "{used}{mention.try_after(first.len).unwrap()}".leak().as_str();
+			}
+		}
+		mention
+	}
+
+	mut method& enter(mention: str, program: str, pairing: Pairing, reached: &mut Reached) {
+		let first = head(mention);
+		let directory = program;
+		let top = "";
+		if first == "core" || first == "std" {
+			directory = join(self.home, first);
+		} else if first == "machine" {
+			top = join(self.home, "machines");
+			directory = join(top, pairing.machine);
+		} else if first == "platform" {
+			top = join(self.home, "platforms");
+			directory = join(top, pairing.platform);
+		}
+		let rest = if is_shared(first) { tail(mention) } else { mention };
+		while rest.len != 0 && rest != "*" {
+			let found = self.entered(directory, head(rest), top);
+			if found.is_none() {
+				if top.len != 0 {
+					reached.lack("{first}::{head(rest)}".leak().as_str());
+				}
+				return;
+			}
+			directory = found.unwrap();
+			let module = head(rest);
+			rest = tail(rest);
+			if directory.ends_with(".evg") {
+				reached.reach(directory);
+				let item = head(rest);
+				if top.len != 0
+					&& item.len != 0
+					&& item != "*"
+					&& word_position(self.text(directory), 0, item) == 0
+				{
+					reached.lack("{first}::{module}".leak().as_str());
+				}
+				return;
+			}
+		}
+	}
+
+	mut method& entered(directory: str, name: str, top: str) -> Option(str) {
+		let inner = join(directory, name);
+		let known = self.entries.get(&inner);
+		if known.is_some() {
+			return *known.unwrap();
+		}
+		let file = "{inner}.evg".leak().as_str();
+		let found = if self.documents.text(file).is_some() || is_file(file) {
+			Option(str)::Some(file)
+		} else if is_directory(inner) {
+			Option(str)::Some(inner)
+		} else if top.len != 0 && parent(directory) != top && directory.len > top.len {
+			self.entered(parent(directory), name, top)
+		} else {
+			Option(str)::None()
+		};
+		self.entries.insert(inner, found);
+		found
+	}
+}
+
+fn named(lacking: &Vec(str), prefix: str) -> usize {
+	let count: usize = 0;
+	for i in 0..lacking.len {
+		if lacking[i].starts_with(prefix) {
+			count += 1;
+		}
+	}
+	count
+}
+
+fn is_shared(name: str) -> bool {
+	name == "core" || name == "std" || name == "machine" || name == "platform"
+}
+
+fn head(mention: str) -> str {
+	let end = mention.find_str(SEPARATOR);
+	if end.is_some() { mention.slice(0, end.unwrap()) } else { mention }
+}
+
+fn tail(mention: str) -> str {
+	let end = mention.find_str(SEPARATOR);
+	if end.is_some() { mention.after(end.unwrap() + SEPARATOR.len) } else { "" }
+}

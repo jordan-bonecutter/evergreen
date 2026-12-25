@@ -1,0 +1,265 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Client, position, uri } from './client.mjs';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+const server = resolve(process.argv[2] ?? `${root}/build/evergreen-lsp`);
+const failures = [];
+const linux = 'x86_64-linux on x86_64';
+const web = 'wasm32-web on wasm32';
+
+mkdirSync(`${root}/build`, { recursive: true });
+const inside = mkdtempSync(join(root, 'build/roots-'));
+const outside = mkdtempSync(join(tmpdir(), 'evergreen-roots-'));
+
+class Session {
+  constructor() {
+    this.client = new Client(server, root);
+    this.checked = [];
+    this.shown = new Map();
+    this.times = [];
+    this.client.listeners.push((message) => {
+      if (message.method === '$/progress' && message.params.value.kind === 'report') this.checked.push(message.params.value.message);
+      if (message.method === 'textDocument/publishDiagnostics') {
+        this.shown.set(message.params.uri, message.params.diagnostics.map((d) => d.message));
+        this.times.push([message.params.uri, performance.now()]);
+      }
+    });
+  }
+
+  async settle(act) {
+    this.checked = [];
+    this.times = [];
+    const start = performance.now();
+    const ended = this.client.checked();
+    act();
+    const message = await ended;
+    this.end = performance.now() - start;
+    this.first = this.times.length ? this.times[0][1] - start : null;
+    return message;
+  }
+
+  open(path, text) {
+    return this.settle(() => this.client.open(path, text));
+  }
+
+  change(path, text) {
+    return this.settle(() => this.client.change(path, text));
+  }
+
+  on(path) {
+    return this.shown.get(uri(path)) ?? [];
+  }
+
+  timing() {
+    return `first result ${this.first?.toFixed(0)} ms, all roots ${this.end.toFixed(0)} ms`;
+  }
+}
+
+async function check(name, body) {
+  const session = new Session();
+  try {
+    await session.client.initialize();
+    const note = await body(session);
+    assert.equal((await session.client.shutdown()).code, 0);
+    console.log(`ok ${name}${note ? ` (${note})` : ''}`);
+  } catch (error) {
+    failures.push(name);
+    console.log(`FAIL ${name}: ${error.stack}`);
+    session.client.process.kill();
+  }
+}
+
+function program(base, name, files) {
+  const directory = join(base, name);
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(directory, path)), { recursive: true });
+    writeFileSync(join(directory, path), text);
+  }
+  return directory;
+}
+
+function titles(paths, target = linux) {
+  return paths.map((path) => `${path} for ${target}`);
+}
+
+const shape = 'fn sides() -> usize {\n\t4\n}\n';
+const user = (name) => `use shape::sides;\n\nfn main() {\n\tprint("${name} {sides()}\\n");\n}\n`;
+
+await check('a file of the language server is checked as part of the language server only', async (session) => {
+  assert.equal(await session.open(`${root}/compiler/lsp/uri.evg`), 'verified');
+  assert.deepEqual(session.checked, titles(['compiler/language_server.evg']));
+  return session.timing();
+});
+
+await check('a file of the compiler is checked in every program that includes it, main.evg first', async (session) => {
+  const path = `${root}/compiler/integer.evg`;
+  assert.equal(await session.open(path), 'verified');
+  assert.equal(session.checked[0], `compiler/main.evg for ${linux}`);
+  assert.deepEqual([...session.checked].sort(), titles(['compiler/fmt_check.evg', 'compiler/language_server.evg', 'compiler/main.evg', 'compiler/prover_test.evg']));
+  assert.ok(session.first < session.end / 1.5, session.timing());
+  const timing = session.timing();
+  const text = readFileSync(path, 'utf8');
+  session.client.change(path, `${text}\nfn wrong() -> bool {\n\t1\n}\n`);
+  await session.client.diagnostics(path);
+  assert.match(session.on(path)[0], /expected a Boolean/);
+  assert.equal(await session.change(path, text), 'verified');
+  assert.deepEqual(session.on(path), []);
+  return timing;
+});
+
+await check('each program of the compiler is its own root', async (session) => {
+  for (const name of ['fmt_check', 'prover_test']) {
+    assert.equal(await session.open(`${root}/compiler/${name}.evg`), 'verified');
+    assert.equal(session.checked[0], `compiler/${name}.evg for ${linux}`);
+  }
+});
+
+await check('a file shared by the programs of examples/ui_native, a linked one too', async (session) => {
+  const directory = `${root}/examples/ui_native`;
+  assert.equal(await session.open(`${directory}/screen.evg`), 'verified');
+  assert.deepEqual(session.checked, titles(['main', 'layers', 'pictures'].map((name) => `examples/ui_native/${name}.evg`)));
+  assert.equal(await session.open(`${directory}/dashboard.evg`), 'verified');
+  assert.deepEqual(session.checked, titles(['main', 'bench', 'frame'].map((name) => `examples/ui_native/${name}.evg`)));
+  return session.timing();
+});
+
+await check('one program in one directory', async (session) => {
+  assert.equal(await session.open(`${root}/aoc/2025/day08/evg/circuits.evg`), 'verified');
+  assert.deepEqual(session.checked, titles(['aoc/2025/day08/evg/main.evg']));
+  return session.timing();
+});
+
+await check('opening one of the hundreds of programs in tests/ checks no other', async (session) => {
+  assert.equal(await session.open(`${root}/tests/tuples.evg`), 'verified');
+  assert.deepEqual(session.checked, titles(['tests/tuples.evg']));
+  return session.timing();
+});
+
+await check('the platform modules a program imports choose its target, and hovering `main` names it', async (session) => {
+  const examples = `${root}/examples`;
+  const native = 'android/aarch64/shared/native_activity on aarch64/shared';
+  for (const [name, target] of [['html/counter', web], ['ui/dashboard', web], ['android', native], ['android_ui', native], ['ui_native', linux]]) {
+    assert.equal(await session.open(`${examples}/${name}/main.evg`), 'verified', name);
+    assert.deepEqual(session.checked, titles([`examples/${name}/main.evg`], target));
+  }
+  const path = `${examples}/html/counter/main.evg`;
+  const at = position(readFileSync(path, 'utf8'), 'fn main', 4);
+  const hover = await session.client.at('textDocument/hover', path, at.line, at.character);
+  assert.match(hover.contents.value, /checked for wasm32-web on wasm32/);
+  const text = readFileSync(path, 'utf8').replace('fn main', 'use platform::dmo::open;\n\nfn stray() {\n\topen();\n}\n\nfn main');
+  assert.equal(await session.change(path, text), '1 errors');
+  assert.deepEqual(session.checked, titles(['examples/html/counter/main.evg'], web));
+});
+
+await check('a std file is checked alone, then with the whole library', async (session) => {
+  const path = `${root}/std/cut.evg`;
+  assert.equal(await session.open(path), 'verified');
+  assert.deepEqual(session.checked, [`std/cut.evg for ${linux}`, `the whole library for ${linux}`]);
+  const timing = session.timing();
+  assert.notEqual(await session.change(path, readFileSync(path, 'utf8').replace('before', 'ahead')), 'verified');
+  assert.deepEqual(session.on(path), []);
+  assert.ok([...session.shown].some(([shown, messages]) => shown !== uri(path) && messages.some((m) => m.includes('before'))), JSON.stringify([...session.shown]));
+  assert.equal(await session.change(path, readFileSync(path, 'utf8')), 'verified');
+  assert.ok([...session.shown.values()].every((messages) => messages.length === 0));
+  assert.equal(await session.open(`${root}/std/html/diff.evg`), 'verified');
+  assert.deepEqual(session.checked, [`std/html/diff.evg for ${web}`, `the whole library for ${web}`]);
+  return timing;
+});
+
+for (const [where, base] of [['in the repository', inside], ['in a directory of its own', outside]]) {
+  const short = (title) => title.slice(title.lastIndexOf('/', title.indexOf('.evg for')) + 1);
+  const checkedOn = (session, paths) => assert.deepEqual(session.checked.map(short), titles(paths));
+
+  await check(`two programs share a file ${where}: an error is shown once, and rename changes both`, async (session) => {
+    const directory = program(base, 'shared', { 'shape.evg': shape, 'first.evg': user('first'), 'second.evg': user('second') });
+    const path = `${directory}/shape.evg`;
+    assert.equal(await session.open(path), 'verified');
+    checkedOn(session, ['first.evg', 'second.evg']);
+    assert.equal(await session.change(path, shape.replace('4', 'true')), '1 errors');
+    assert.equal(session.on(path).length, 1);
+    assert.doesNotMatch(session.on(path)[0], /only in/);
+    assert.equal(await session.change(path, shape), 'verified');
+    assert.deepEqual(session.on(path), []);
+    const at = position(shape, 'sides');
+    const edit = await session.client.at('textDocument/rename', path, at.line, at.character, { newName: 'corners' });
+    assert.deepEqual(Object.keys(edit.changes).sort(), ['first', 'second', 'shape'].map((name) => uri(`${directory}/${name}.evg`)));
+    assert.equal(edit.changes[uri(`${directory}/first.evg`)].length, 2);
+    const references = await session.client.at('textDocument/references', path, at.line, at.character, { context: { includeDeclaration: true } });
+    assert.equal(references.length, 5);
+    if (!directory.includes('/build/')) {
+      const symbols = await session.client.request('workspace/symbol', { query: 'sides' });
+      assert.ok(symbols.some((s) => s.location.uri === uri(path)), JSON.stringify(symbols));
+    }
+  });
+
+  await check(`an error in one program only says which ${where}`, async (session) => {
+    const directory = program(base, 'differing', {
+      'shape.evg': `use machine::cpu::*;\n\n${shape}`,
+      'linux.evg': user('linux'),
+      'page.evg': 'use platform::dom::*;\nuse shape::sides;\n\nfn main() {\n\tprint("{sides()}\\n");\n}\n',
+    });
+    const path = `${directory}/shape.evg`;
+    assert.equal(await session.open(path), '1 errors');
+    assert.deepEqual(session.checked.map(short), [`linux.evg for ${linux}`, `page.evg for ${web}`]);
+    assert.equal(session.on(path).length, 1);
+    assert.match(session.on(path)[0], /there is no `cpu` here\nonly in .*page\.evg for wasm32-web on wasm32$/);
+  });
+
+  await check(`a program included by another is checked as itself first ${where}`, async (session) => {
+    const directory = program(base, 'nested', {
+      'inner.evg': 'fn answer() -> usize {\n\t42\n}\n\nfn main() {\n\tprint("{answer()}\\n");\n}\n',
+      'outer.evg': 'use inner::answer;\n\nfn main() {\n\tprint("outer {answer()}\\n");\n}\n',
+    });
+    assert.equal(await session.open(`${directory}/inner.evg`), 'verified');
+    checkedOn(session, ['inner.evg', 'outer.evg']);
+    assert.equal(await session.open(`${directory}/outer.evg`), 'verified');
+    checkedOn(session, ['outer.evg']);
+    const text = readFileSync(`${directory}/inner.evg`, 'utf8').replace('answer() -> usize {\n\t42', 'answer(x: usize) -> usize {\n\tx').replace('{answer()}', '{answer(1)}');
+    assert.equal(await session.change(`${directory}/inner.evg`, text), '1 errors');
+    assert.deepEqual(session.on(`${directory}/inner.evg`), []);
+    assert.equal(session.on(`${directory}/outer.evg`).length, 1);
+  });
+
+  await check(`a new file not yet saved ${where}`, async (session) => {
+    const directory = program(base, 'fresh', { 'main.evg': 'fn main() {\n\tprint("hello\\n");\n}\n', 'parts/old.evg': 'fn one() -> usize {\n\t1\n}\n' });
+    const fresh = `${directory}/parts/fresh.evg`;
+    const main = `${directory}/main.evg`;
+    assert.equal(await session.open(fresh, 'use parts::old::one;\n\nfn two() -> usize {\n\tone() + 1\n}\n'), 'verified');
+    checkedOn(session, ['fresh.evg']);
+    assert.equal(await session.change(fresh, 'fn two() -> bool {\n\t2\n}\n'), '1 errors');
+    assert.equal(session.on(fresh).length, 1);
+    await session.open(main);
+    assert.equal(await session.change(main, 'use parts::fresh::two;\n\nfn main() {\n\tprint("{two()}\\n");\n}\n'), '1 errors');
+    checkedOn(session, ['main.evg']);
+    assert.equal(await session.change(fresh, 'fn two() -> usize {\n\t2\n}\n'), 'verified');
+    checkedOn(session, ['main.evg']);
+    assert.deepEqual(session.on(fresh), []);
+    assert.deepEqual(session.on(main), []);
+  });
+}
+
+await check('an edit in another program does not wait for the roots still being checked', async (session) => {
+  const day = `${root}/aoc/2025/day08/evg/circuits.evg`;
+  session.client.open(`${root}/compiler/integer.evg`);
+  await session.client.diagnostics(`${root}/compiler/integer.evg`);
+  const start = performance.now();
+  const ended = session.client.checked();
+  session.client.open(day);
+  await session.client.diagnostics(day);
+  const waited = performance.now() - start;
+  await ended;
+  assert.ok(waited < 400, `${waited}`);
+  return `first result ${waited.toFixed(0)} ms`;
+});
+
+rmSync(inside, { recursive: true });
+rmSync(outside, { recursive: true });
+if (failures.length) {
+  console.log(`${failures.length} root checks failed: ${failures.join(', ')}`);
+  process.exit(1);
+}
+console.log('root checks pass');

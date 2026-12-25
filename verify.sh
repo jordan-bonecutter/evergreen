@@ -13,6 +13,7 @@ echo "fixed point"
 ./build/stage2 compiler/language_server.evg --check -o build/evergreen-lsp.next
 mv build/evergreen-lsp.next build/evergreen-lsp
 node editor/test/lsp.test.mjs build/evergreen-lsp
+node editor/test/roots.test.mjs build/evergreen-lsp
 if command -v tree-sitter > /dev/null; then
 	bash editor/test/grammar.sh
 else

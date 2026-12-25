@@ -9,6 +9,7 @@ type Report = struct {
 	location: Location;
 	message: str;
 	known: str;
+	related: str;
 };
 
 impl Report {
@@ -36,44 +37,48 @@ impl Report {
 				location: Location { path: fallback, line: 0, character: 0, length: 1 },
 				message: line,
 				known: known.leak().as_str(),
+				related: "[]",
 			};
 		}
 		Self {
 			location: place.unwrap(),
 			message: line.after(colon.unwrap() + 2),
 			known: known.leak().as_str(),
+			related: related(line, documents).leak().as_str(),
 		}
 	}
 
-	method& json(documents: &Documents) -> String {
+	method& is_same(other: &Self) -> bool {
+		self.location.same_place(&other.location) && self.message == other.message
+	}
+
+	method& json(note: str) -> String {
 		let shown = if self.known.len == 0 {
-			"{self.message}"
+			"{self.message}{note}"
 		} else {
-			"{self.message}\nknown here:{self.known}"
+			"{self.message}{note}\nknown here:{self.known}"
 		};
-		"\{\"range\":{self.location.range()},\"severity\":1,\"source\":\"evergreen\",\"message\":{quoted(shown.as_str())},\"relatedInformation\":{self.related(documents)}\}"
+		"\{\"range\":{self.location.range()},\"severity\":1,\"source\":\"evergreen\",\"message\":{quoted(shown.as_str())},\"relatedInformation\":{self.related}\}"
 	}
+}
 
-	method& related(documents: &Documents) -> String {
-		let found = Vec(String)::new();
-		let rest = self.message;
-		let at = rest.find_str(" at /");
-		while at.is_some() {
-			rest = rest.try_after(at.unwrap() + 4).unwrap();
-			let end: usize = 0;
-			while end < rest.len && rest[end] != ' ' && rest[end] != ',' && rest[end] != ';' {
-				end += 1;
-			}
-			let place = placed(rest.try_slice(0, end).unwrap(), documents);
-			if place.is_some() {
-				found.push(
-					"\{\"location\":{place.unwrap().json()},\"message\":\"referred to here\"\}"
-				);
-			}
-			at = rest.find_str(" at /");
+fn related(message: str, documents: &Documents) -> String {
+	let found = Vec(String)::new();
+	let rest = message;
+	let at = rest.find_str(" at /");
+	while at.is_some() {
+		rest = rest.try_after(at.unwrap() + 4).unwrap();
+		let end: usize = 0;
+		while end < rest.len && rest[end] != ' ' && rest[end] != ',' && rest[end] != ';' {
+			end += 1;
 		}
-		array(&found)
+		let place = placed(rest.try_slice(0, end).unwrap(), documents);
+		if place.is_some() {
+			found.push("\{\"location\":{place.unwrap().json()},\"message\":\"referred to here\"\}");
+		}
+		at = rest.find_str(" at /");
 	}
+	array(&found)
 }
 
 fn placed(spelled: str, documents: &Documents) -> Option(Location) {

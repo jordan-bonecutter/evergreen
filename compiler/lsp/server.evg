@@ -4,6 +4,7 @@ use lsp::channel::send;
 use lsp::child::Child;
 use lsp::child::waited;
 use lsp::diagnose::diagnose;
+use lsp::discovery::tell_roots;
 use lsp::documents::Documents;
 use lsp::events::Events;
 use lsp::flag::Flag;
@@ -11,14 +12,18 @@ use lsp::json::Json;
 use lsp::json::array;
 use lsp::json::quoted;
 use lsp::location::Location;
-use lsp::project::key_of;
 use lsp::report::Report;
 use lsp::request::answer;
+use lsp::root::Root;
 use lsp::run::Run;
 use lsp::uri::path_of;
 use lsp::uri::uri_of;
+use lsp::verdict::Verdict;
+use lsp::verdict::agreed;
+use lsp::verdict::leading;
 use platform::system::exit;
 use platform::system::monotonic;
+use std::static_str::StaticStr;
 
 const INPUT = 0;
 const ANALYSIS = 1;
@@ -33,8 +38,9 @@ type Server = struct {
 	queue: Vec(str);
 	due: u64;
 	running: Option(Run);
+	told: Vec<StaticStr>;
 	flagged: Vec(Flag);
-	analyses: Vec(Analysis);
+	verdicts: Vec(Verdict);
 	empty: Analysis;
 	progress: bool;
 	checking: bool;
@@ -51,8 +57,9 @@ impl Server {
 			queue: Vec(str)::new(),
 			due: 0,
 			running: Option(Run)::None(),
+			told: Vec<StaticStr>::new(),
 			flagged: Vec(Flag)::new(),
-			analyses: Vec(Analysis)::new(),
+			verdicts: Vec(Verdict)::new(),
 			empty: Analysis::new(),
 			progress: false,
 			checking: false,
@@ -144,7 +151,13 @@ impl Server {
 		} else if id.is_some() {
 			reply(
 				id.unwrap(),
-				answer(name.as_str(), &message, &self.documents, self.analysis_for(&message)),
+				answer(
+					name.as_str(),
+					&message,
+					&self.documents,
+					self.analysis_for(&message),
+					&self.verdicts,
+				),
 			);
 		}
 	}
@@ -153,77 +166,85 @@ impl Server {
 		let uri = message
 			.at("params.textDocument.uri")
 			.or(message.at("params.item.uri").or(Json::of("\"\"")));
-		let path = path_of(uri.string().as_str());
-		if path.len == 0 {
-			return &self.empty;
-		}
-		let key = key_of(path, &self.documents);
-		for i in 0..self.analyses.len {
-			if self.analyses.try_index(i).unwrap().key == key {
-				return self.analyses.try_index(i).unwrap();
-			}
-		}
-		&self.empty
-	}
-
-	mut method& keep(analysis: Analysis) {
-		for i in 0..self.analyses.len {
-			if self.analyses.try_index(i).unwrap().key == analysis.key {
-				*self.analyses.try_index(i).unwrap() = analysis;
-				return;
-			}
-		}
-		self.analyses.push(analysis);
+		let found = leading(path_of(uri.string().as_str()), &self.verdicts);
+		if found.is_some() { &found.unwrap().analysis } else { &self.empty }
 	}
 
 	mut method& schedule(path: str, delay: u64) {
-		let key = key_of(path, &self.documents);
-		if self.running is Some && self.running.get().key == key {
-			let run = self.running.take();
-			run.child.stop();
-		}
-		if !self.queued(key) {
-			self.queue.push(path);
-		}
-		self.due = monotonic() + delay;
-	}
-
-	method& queued(key: str) -> bool {
+		let queue = Vec(str)::new();
+		queue.push(path);
 		for i in 0..self.queue.len {
-			if key_of(self.queue[i], &self.documents) == key {
-				return true;
+			if !queue.contains(&self.queue[i]) {
+				queue.push(self.queue[i]);
 			}
 		}
-		false
+		if self.running is Some {
+			let run = self.running.take();
+			for i in 0..run.focuses.len {
+				let wanted = run.unfinished(run.focuses[i])
+					&& self.documents.text(run.focuses[i]).is_some();
+				if wanted && !queue.contains(&run.focuses[i]) {
+					queue.push(run.focuses[i]);
+				}
+			}
+			run.child.stop();
+		}
+		self.queue = queue;
+		self.due = monotonic() + delay;
 	}
 
 	mut method& begin_due() {
 		if self.running is Some || self.queue.len == 0 || monotonic() < self.due {
 			return;
 		}
-		let focus = self.queue.remove(0);
-		let key = key_of(focus, &self.documents);
-		self.begin_progress(focus);
-		self.attempt(Run {
-			key: key,
-			focus: focus,
+		self.begin_progress(name_of(self.queue[0]));
+		self.find(Run {
+			focuses: self.queue.take(),
 			snapshot: self.documents.copy(),
+			finding: true,
+			complete: false,
+			roots: Vec(Root)::new(),
+			at: 0,
 			reports: Vec(Report)::new(),
 			child: Child::start(),
 		});
 	}
 
+	mut method& find(run: Run) {
+		if run.child.is_inside() {
+			tell_roots(&run.focuses, &run.snapshot, run.roots.len != 0);
+			exit(0);
+		}
+		self.watch(run);
+	}
+
+	mut method& watch(run: Run) {
+		self.events.watch(run.child.errors, ANALYSIS);
+		self.running = Option(Run)::Some(run);
+	}
+
 	mut method& attempt(run: Run) {
+		if run.at >= run.roots.len {
+			if run.complete {
+				self.end_progress(&run);
+				return;
+			}
+			run.finding = true;
+			run.child = Child::start();
+			self.find(run);
+			return;
+		}
+		let root = run.roots.try_index(run.at).unwrap();
+		run.child = Child::start();
 		if run.child.is_inside() {
 			let spots = Vec(Location)::new();
 			for i in 0..run.reports.len {
 				spots.push(run.reports[i].location);
 			}
-			diagnose(run.focus, &run.snapshot, &spots, Option(Location)::None());
+			diagnose(root, &run.snapshot, &spots, Option(Location)::None());
 			exit(0);
 		}
-		self.events.watch(run.child.errors, ANALYSIS);
-		self.running = Option(Run)::Some(run);
+		self.watch(run);
 	}
 
 	mut method& advance() {
@@ -236,23 +257,49 @@ impl Server {
 			return;
 		}
 		let ended = run.child.end();
-		if ended is Ok {
-			self.publish(&run);
-			let analysis = Analysis::of(run.key, run.snapshot, ended.unwrap());
-			for i in 0..run.reports.len {
-				analysis.spots.push(run.reports[i].location);
+		if run.finding {
+			run.finding = false;
+			let before = self.told.take();
+			let told = kept(&mut before, ended.or(String::new()));
+			self.told = before;
+			let found = Root::all_in(told.as_str());
+			if run.roots.len == 0 {
+				self.renew(&run.focuses);
+				run.complete = found.len == 0;
+			} else {
+				run.complete = true;
+				if found.len != 0 {
+					self.forget(&run.focuses, &found);
+					self.publish(run.roots.last());
+				}
 			}
-			self.keep(analysis);
-			for i in 0..self.refreshes.len {
-				self.asked += 1;
-				send(
-					"\{\"jsonrpc\":\"2.0\",\"id\":\"refresh-{self.asked}\",\"method\":\"{*self.refreshes.try_index(i).unwrap()}\"\}"
-				);
+			for i in 0..found.len {
+				self.adopt(found.try_index(i).unwrap());
+				run.extend(found.try_index(i).unwrap().copy());
 			}
-			self.end_progress(run.reports.len);
+			self.report_progress(&run);
+			self.attempt(run);
 			return;
 		}
-		let report = Report::parse(ended.error().leak().as_str(), run.focus, &run.snapshot);
+		let root = run.roots.try_index(run.at).unwrap();
+		let verdict = self.verdict_of(root);
+		verdict.fresh = true;
+		if ended is Ok {
+			verdict.finished = true;
+			verdict.reports = run.reports.take();
+			if root.leads.len != 0 {
+				let analysis = Analysis::of(run.snapshot.copy(), ended.unwrap());
+				for i in 0..verdict.reports.len {
+					analysis.spots.push(verdict.reports[i].location);
+				}
+				verdict.analysis = analysis;
+				self.refresh();
+			}
+			self.publish(root);
+			self.next(run);
+			return;
+		}
+		let report = Report::parse(ended.error().leak().as_str(), root.path, &run.snapshot);
 		let repeated = false;
 		for i in 0..run.reports.len {
 			repeated = repeated || run.reports[i].location.same_place(&report.location);
@@ -260,24 +307,92 @@ impl Server {
 		if !repeated {
 			run.reports.push(report);
 		}
-		self.publish(&run);
+		verdict.reports = run.reports.copy();
+		self.publish(root);
 		if repeated
 			|| run.reports.len >= MOST_REPORTS
 			|| report.location.line == 0 && report.location.character == 0
 		{
-			self.end_progress(run.reports.len);
+			self.next(run);
 			return;
 		}
-		self.attempt(Run {
-			key: run.key,
-			focus: run.focus,
-			snapshot: run.snapshot,
-			reports: run.reports,
-			child: Child::start(),
-		});
+		self.attempt(run);
 	}
 
-	mut method& begin_progress(focus: str) {
+	mut method& next(run: Run) {
+		run.at += 1;
+		run.reports = Vec(Report)::new();
+		self.report_progress(&run);
+		self.attempt(run);
+	}
+
+	mut method& renew(focuses: &Vec(str)) {
+		for i in 0..self.verdicts.len {
+			let verdict = self.verdicts.try_index(i).unwrap();
+			let leads = Vec(str)::new();
+			for j in 0..verdict.root.leads.len {
+				if !focuses.contains(&verdict.root.leads[j]) {
+					leads.push(verdict.root.leads[j]);
+				}
+			}
+			verdict.root.leads = leads;
+			if verdict.root.includes_any(focuses) {
+				verdict.fresh = false;
+				verdict.finished = false;
+			}
+		}
+		for i in 0..focuses.len {
+			self.flag(focuses[i]).sent = false;
+		}
+	}
+
+	mut method& forget(focuses: &Vec(str), found: &Vec(Root)) {
+		let kept = Vec(Verdict)::new();
+		while self.verdicts.len != 0 {
+			let verdict = self.verdicts.remove(0);
+			let wanted = !verdict.root.includes_any(focuses);
+			for i in 0..found.len {
+				wanted = wanted || found.try_index(i).unwrap().is_same(&verdict.root);
+			}
+			if wanted {
+				kept.push(verdict);
+			}
+		}
+		self.verdicts = kept;
+	}
+
+	mut method& adopt(root: &Root) {
+		for i in 0..self.verdicts.len {
+			let verdict = self.verdicts.try_index(i).unwrap();
+			if verdict.root.is_same(root) {
+				let leads = verdict.root.leads.copy();
+				verdict.root = root.copy();
+				verdict.root.lead(&leads);
+				return;
+			}
+		}
+		self.verdicts.push(Verdict::new(root.copy()));
+	}
+
+	mut method& verdict_of(root: &Root) -> &mut Verdict {
+		for i in 0..self.verdicts.len {
+			if self.verdicts.try_index(i).unwrap().root.is_same(root) {
+				return self.verdicts.try_index(i).unwrap();
+			}
+		}
+		panic("a root without a verdict")
+	}
+
+	mut method& refresh() {
+		for i in 0..self.refreshes.len {
+			self.asked += 1;
+			send(
+				"\{\"jsonrpc\":\"2.0\",\"id\":\"refresh-{self.asked}\",\"method\":\"{*self.refreshes.try_index(i).unwrap()}\"\}"
+			);
+		}
+	}
+
+	mut method& begin_progress(name: str) {
 		if !self.progress || self.checking {
 			return;
 		}
@@ -285,52 +400,126 @@ impl Server {
 		send(
 			"\{\"jsonrpc\":\"2.0\",\"id\":\"{PROGRESS}\",\"method\":\"window/workDoneProgress/create\",\"params\":\{\"token\":\"{PROGRESS}\"\}\}"
 		);
-		send(
-			"\{\"jsonrpc\":\"2.0\",\"method\":\"$/progress\",\"params\":\{\"token\":\"{PROGRESS}\",\"value\":\{\"kind\":\"begin\",\"title\":\"checking\",\"message\":{quoted(name_of(focus))}\}\}\}"
-		);
+		progressed("\"kind\":\"begin\",\"title\":\"checking\",\"message\":{quoted(name)}");
 	}
 
-	mut method& end_progress(reports: usize) {
+	method& report_progress(run: &Run) {
+		if self.checking && run.at < run.roots.len {
+			let title = run.roots.try_index(run.at).unwrap().title();
+			progressed("\"kind\":\"report\",\"message\":{quoted(title.as_str())}");
+		}
+	}
+
+	mut method& end_progress(run: &Run) {
 		if !self.checking || self.queue.len != 0 {
 			return;
 		}
 		self.checking = false;
-		let ending = if reports == 0 { "verified" } else { "{reports} errors".leak().as_str() };
-		send(
-			"\{\"jsonrpc\":\"2.0\",\"method\":\"$/progress\",\"params\":\{\"token\":\"{PROGRESS}\",\"value\":\{\"kind\":\"end\",\"message\":{quoted(ending)}\}\}\}"
-		);
-	}
-
-	mut method& publish(run: &Run) {
-		let uris = Vec(String)::new();
-		uris.push(uri_of(run.focus));
-		for i in 0..run.reports.len {
-			let uri = uri_of(run.reports[i].location.path);
-			if !holds(&uris, uri.as_str()) {
-				uris.push(uri);
-			}
-		}
-		let kept = Vec(Flag)::new();
-		for i in 0..self.flagged.len {
-			let flag = self.flagged.try_index(i).unwrap();
-			if flag.key != run.key {
-				kept.push(Flag { key: flag.key, uri: flag.uri.copy() });
-			} else if !holds(&uris, flag.uri.as_str()) {
-				notify(flag.uri.as_str(), "[]");
-			}
-		}
-		self.flagged = kept;
-		for i in 0..uris.len {
-			let shown = Vec(String)::new();
-			for j in 0..run.reports.len {
-				if uri_of(run.reports[j].location.path) == uris[i] {
-					shown.push(run.reports[j].json(&run.snapshot));
+		let distinct = Vec(Report)::new();
+		for i in 0..run.roots.len {
+			let verdict = self.verdict_of(run.roots.try_index(i).unwrap());
+			let asked = run.focuses.len != 0 && verdict.root.includes(run.focuses[0]);
+			for j in 0..verdict.reports.len {
+				let report = *verdict.reports.try_index(j).unwrap();
+				if asked && !agreed(&distinct, &report) {
+					distinct.push(report);
 				}
 			}
-			notify(uris[i].as_str(), array(&shown));
-			self.flagged.push(Flag { key: run.key, uri: uris[i].copy() });
+		}
+		let ending = if distinct.len == 0 {
+			"verified"
+		} else {
+			"{distinct.len} errors".leak().as_str()
+		};
+		progressed("\"kind\":\"end\",\"message\":{quoted(ending)}");
+	}
+
+	mut method& flag(path: str) -> &mut Flag {
+		for i in 0..self.flagged.len {
+			if self.flagged.try_index(i).unwrap().path == path {
+				return self.flagged.try_index(i).unwrap();
+			}
+		}
+		self.flagged.push(Flag { path: path, diagnostics: "[]", sent: false });
+		self.flagged.last()
+	}
+
+	mut method& publish(root: &Root) {
+		for i in 0..self.verdicts.len {
+			let verdict = self.verdicts.try_index(i).unwrap();
+			for j in 0..verdict.reports.len {
+				self.flag(verdict.reports.try_index(j).unwrap().location.path);
+			}
+		}
+		for i in 0..self.flagged.len {
+			let flag = self.flagged.try_index(i).unwrap();
+			let shown = array(&self.shown(flag.path));
+			if shown.as_str() != flag.diagnostics.as_str()
+				|| !flag.sent && root.includes(flag.path)
+			{
+				notify(uri_of(flag.path).as_str(), shown.as_str());
+				flag.diagnostics = shown;
+				flag.sent = true;
+			}
 		}
 	}
+
+	method& shown(path: str) -> Vec(String) {
+		let renewed = false;
+		for i in 0..self.verdicts.len {
+			let verdict = self.verdicts.try_index(i).unwrap();
+			renewed = renewed
+				|| verdict.fresh && (verdict.root.includes(path) || verdict.reports_on(path));
+		}
+		let shown = Vec(String)::new();
+		let before = Vec(Report)::new();
+		for i in 0..self.verdicts.len {
+			let verdict = self.verdicts.try_index(i).unwrap();
+			for j in 0..verdict.reports.len {
+				let report = verdict.reports[j];
+				if !agreed(&before, &report)
+					&& report.location.path == path
+					&& (verdict.fresh || !renewed)
+				{
+					before.push(report);
+					shown.push(report.json(self.note(&report).as_str()));
+				}
+			}
+		}
+		shown
+	}
+
+	method& note(report: &Report) -> String {
+		let refuted = false;
+		let among = String::new();
+		for i in 0..self.verdicts.len {
+			let verdict = self.verdicts.try_index(i).unwrap();
+			refuted = refuted || verdict.root.kind != Root::LIBRARY && verdict.refutes(report);
+			if verdict.fresh && agreed(&verdict.reports, report) {
+				among.push_str(if among.len() == 0 { "" } else { ", " });
+				among.push_str(verdict.root.title().as_str());
+			}
+		}
+		if refuted { "\nonly in {among}" } else { "" }
+	}
+}
+
+fn kept(before: &mut Vec<StaticStr>, told: String) -> StaticStr {
+	for i in 0..before.len {
+		let known = before[i];
+		if known.as_str() == told.as_str() {
+			return known;
+		}
+	}
+	let kept = told.leak();
+	before.push(kept);
+	kept
+}
+
+fn progressed(value: String) {
+	send(
+		"\{\"jsonrpc\":\"2.0\",\"method\":\"$/progress\",\"params\":\{\"token\":\"{PROGRESS}\",\"value\":\{{value}\}\}\}"
+	);
 }
 
 fn name_of(path: str) -> str {
@@ -341,15 +530,6 @@ fn name_of(path: str) -> str {
 	path.try_after(slash).unwrap()
 }
 
-fn holds(uris: &Vec(String), uri: str) -> bool {
-	for i in 0..uris.len {
-		if uris[i].as_str() == uri {
-			return true;
-		}
-	}
-	false
-}
-
 fn document_path(message: &Json) -> str {
 	path_of(message.at("params.textDocument.uri").unwrap().string().as_str())
 }
@@ -358,7 +538,7 @@ fn reply(id: Json, result: String) {
 	send("\{\"jsonrpc\":\"2.0\",\"id\":{id.text},\"result\":{result}\}");
 }
 
-fn notify(uri: str, diagnostics: String) {
+fn notify(uri: str, diagnostics: str) {
 	send(
 		"\{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":\{\"uri\":{quoted(uri)},\"diagnostics\":{diagnostics}\}\}"
 	);

@@ -7,8 +7,8 @@ use lsp::directory::evergreen_files_in;
 use lsp::documents::Documents;
 use lsp::location::Location;
 use lsp::notes::Notes;
-use lsp::project::Project;
-use lsp::project::key_of;
+use lsp::imports::Imports;
+use lsp::root::Root;
 use lsp::scan::scan;
 use main::entered;
 use main::pointer_size;
@@ -19,32 +19,27 @@ use source::Source;
 use std::map::HashMap;
 use verifier::Verifier;
 
-fn diagnose(focus: str, documents: &Documents, spots: &Vec(Location), probe: Option(Location)) {
-	let project = Project::of(focus, documents);
-	let evaluator = project.evaluator(focus);
+fn diagnose(root: &Root, documents: &Documents, spots: &Vec(Location), probe: Option(Location)) {
+	let evaluator = root.evaluator();
 	for i in 0..documents.paths.len {
 		evaluator.unsaved.insert(
 			documents.paths[i],
 			documents.texts.try_index(i).unwrap().as_str(),
 		);
 	}
-	if project.main.is_none() && !evaluator.roots.owns(focus) {
-		evaluator.roots.library = true;
-		let files = library_files(project.home);
+	if root.kind == Root::LIBRARY {
+		let files = library_files(root, documents);
 		for i in 0..files.len {
 			evaluator.load(files[i], 0);
 		}
+	} else {
+		evaluator.load(root.path, 0);
 	}
 	let machine = evaluator.target_module("machine");
 	evaluator.types.pointer_size = pointer_size(&mut evaluator, machine);
-	let key = key_of(focus, documents);
 	for i in 0..documents.paths.len {
-		let path = documents.paths[i];
-		if key_of(path, documents) == key {
-			let opened = evaluator.load(path, 0);
-			if !evaluator.roots.owns(path) {
-				evaluator.own.push(opened);
-			}
+		if root.kind == Root::PROGRAM && root.includes(documents.paths[i]) {
+			evaluator.load(documents.paths[i], 0);
 		}
 	}
 	let lowering = Lowering::new(&mut evaluator);
@@ -60,8 +55,8 @@ fn diagnose(focus: str, documents: &Documents, spots: &Vec(Location), probe: Opt
 			lowering.watch.skipped.push(skipped.unwrap());
 		}
 	}
-	if project.main.is_some() {
-		let program = lowering.evaluator.load(project.main.unwrap(), 0);
+	if root.kind == Root::PROGRAM {
+		let program = lowering.evaluator.load(root.path, 0);
 		let main = lowering.evaluator.function_named(program, "main", 0);
 		if main.is_some() {
 			lowering.start(entered(lowering.evaluator, main.unwrap()));
@@ -88,23 +83,19 @@ fn absolute(evaluator: &Evaluator, spot: &Location) -> usize {
 	source.unwrap().start + spot.offset_in(source.unwrap().text)
 }
 
-fn library_files(home: str) -> Vec(str) {
+fn library_files(root: &Root, documents: &Documents) -> Vec(str) {
 	let all = Vec(str)::new();
-	evergreen_files(join(home, "core"), &mut all);
-	evergreen_files(join(home, "std"), &mut all);
-	evergreen_files_in(join(home, "platforms/x86_64-linux"), &mut all);
-	evergreen_files_in(join(home, "machines/x86_64"), &mut all);
-	let kept = Vec(str)::new();
-	for i in 0..all.len {
-		let path = all[i];
-		let wide = path.ends_with("/jpeg/colour32.evg")
-			|| path.ends_with("/jpeg/packing.evg")
-			|| path.ends_with("/jpeg/ycc32.evg");
-		if path.find_str("/std/ui/").is_none() && !wide {
-			kept.push(path);
-		}
-	}
-	kept
+	evergreen_files(join(root.home, "core"), &mut all);
+	evergreen_files(join(root.home, "std"), &mut all);
+	evergreen_files_in(
+		join(root.home, "platforms/{root.pairing.platform}".leak().as_str()),
+		&mut all,
+	);
+	evergreen_files_in(
+		join(root.home, "machines/{root.pairing.machine}".leak().as_str()),
+		&mut all,
+	);
+	Imports::new(root.home, documents).served(&all, root.pairing)
 }
 
 fn enclosing(evaluator: &mut Evaluator, spot: &Location) -> Option(usize) {

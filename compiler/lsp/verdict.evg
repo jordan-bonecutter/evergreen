@@ -1,0 +1,63 @@
+use lsp::analysis::Analysis;
+use lsp::report::Report;
+use lsp::root::Root;
+
+type Verdict = struct {
+	root: Root;
+	reports: Vec(Report);
+	finished: bool;
+	fresh: bool;
+	analysis: Analysis;
+};
+
+impl Verdict {
+	fn new(root: Root) -> Self {
+		Self {
+			root: root,
+			reports: Vec(Report)::new(),
+			finished: false,
+			fresh: false,
+			analysis: Analysis::new(),
+		}
+	}
+
+	method& reports_on(path: str) -> bool {
+		for i in 0..self.reports.len {
+			if self.reports.try_index(i).unwrap().location.path == path {
+				return true;
+			}
+		}
+		false
+	}
+
+	method& refutes(report: &Report) -> bool {
+		self.fresh
+			&& self.finished
+			&& self.root.includes(report.location.path)
+			&& !agreed(&self.reports, report)
+	}
+}
+
+fn agreed(reports: &Vec(Report), report: &Report) -> bool {
+	for i in 0..reports.len {
+		if reports.try_index(i).unwrap().is_same(report) {
+			return true;
+		}
+	}
+	false
+}
+
+fn leading(path: str, verdicts: &Vec(Verdict)) -> Option(&Verdict) {
+	for i in 0..verdicts.len {
+		if verdicts.try_index(i).unwrap().root.leads.contains(&path) {
+			return verdicts.try_index(i);
+		}
+	}
+	for i in 0..verdicts.len {
+		let root = &verdicts.try_index(i).unwrap().root;
+		if root.kind == Root::PROGRAM && root.includes(path) {
+			return verdicts.try_index(i);
+		}
+	}
+	Option(&Verdict)::None()
+}
