@@ -9,6 +9,7 @@ use std::ui::native::command::Command;
 use std::ui::native::display_list::DisplayList;
 use std::ui::native::drawn_picture::DrawnPicture;
 use std::ui::native::faces::Faces;
+use std::ui::native::fitted::Fitted;
 use std::ui::native::glyphs::Glyphs;
 use std::ui::native::loaded::Loaded;
 use std::ui::native::rect::Rect;
@@ -16,15 +17,17 @@ use std::ui::native::shape::Shape;
 use std::ui::native::software::render;
 use std::ui::paint::Paint;
 use std::ui::picture::Picture;
-use std::ui::style::written;
 
 const WIDTH: usize = 40;
 const HEIGHT: usize = 20;
 
 fn number(value: f32) -> String {
-	let text = String::new();
-	written(&mut text, value);
-	text
+	let thousandths = (value.abs() * 1000.0 + 0.5).into_u64_trunc();
+	let sign = if value < 0.0 { "-" } else { "" };
+	if thousandths % 1000 == 0 {
+		return "{sign}{thousandths / 1000}";
+	}
+	"{sign}{thousandths / 1000}.{thousandths / 100 % 10}{thousandths / 10 % 10}{thousandths % 10}"
 }
 
 fn shown(rect: Rect) -> String {
@@ -50,10 +53,10 @@ fn quarters() -> Picture {
 
 fn picture(list: &mut DisplayList, picture: &Picture, fit: Fit, within: Rect, radius: f32) {
 	let image = picture.image();
-	let fitted = fit.place(within, image.width, image.height);
+	let fitted = Fitted::of(fit, within, image.width, image.height);
 	list.commands.push(
-		Command::Image(DrawnPicture {
-			picture: list.pictures.len,
+		Command::Picture(DrawnPicture {
+			index: list.pictures.len,
 			rect: fitted.rect,
 			uv: fitted.uv,
 			shape: within,
@@ -100,7 +103,7 @@ fn main() {
 	for draw in batch.draws.iter() {
 		let texture = match draw.texture {
 			Atlas => "atlas".into_string(),
-			Image(index) => "picture {index}",
+			Picture(index) => "picture {index}",
 		};
 		print(
 			"  {texture} clip {shown(draw.clip)} base {draw.base} first {draw.first} count {draw.count}\n"

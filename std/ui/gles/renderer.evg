@@ -14,7 +14,6 @@ use std::ui::native::shaders::VERTEX_SHADER;
 use std::ui::native::texture::Texture;
 use std::ui::native::textures::Textures;
 use std::ui::native::vertex::Vertex;
-use std::ui::image::Image;
 use std::ui::picture::Picture;
 
 const STRIDE = 40;
@@ -31,7 +30,6 @@ type Renderer = struct {
 	alpha: bool;
 	textures: Textures<GlTexture>;
 	gone: Vec<GlTexture>;
-	premultiplied: Vec<u8>;
 };
 
 fn compiled(kind: u32, text: str) -> Option<GlShader> {
@@ -93,20 +91,6 @@ fn sampled(filter: i32) {
 	gles::texture_parameter(gles::TEXTURE_2D, gles::WRAP_T, gles::CLAMP_TO_EDGE);
 }
 
-fn premultiply(image: &Image, into: &mut Vec<u8>) {
-	into.clear();
-	let pixels = &image.pixels;
-	let at: usize = 0;
-	while at < pixels.len && pixels.len - at >= 4 {
-		let alpha = pixels[at + 3].into_u32();
-		for channel in 0..3 {
-			into.push(((pixels[at + channel].into_u32() * alpha + 127) / 255).into_u8_trunc());
-		}
-		into.push(pixels[at + 3]);
-		at += 4;
-	}
-}
-
 fn clipped(draw: &Draw, area: Area, window_height: usize) {
 	let clip = draw.clip;
 	let bottom = area.y.into_i32_trunc() + (clip.y + clip.height).into_i32_trunc();
@@ -136,7 +120,6 @@ impl Renderer {
 			alpha: true,
 			textures: Textures<GlTexture>::new(),
 			gone: Vec<GlTexture>::new(),
-			premultiplied: Vec<u8>::new(),
 		};
 		gles::use_program(program.unwrap());
 		renderer.viewport = uniform(program.unwrap(), "u_viewport\0");
@@ -151,8 +134,7 @@ impl Renderer {
 			gles::enable_attribute(index.into_u32());
 		}
 		gles::generate_texture(&mut renderer.atlas);
-		gles::bind_texture(renderer.atlas);
-		renderer.bound = renderer.atlas;
+		renderer.bind(renderer.atlas);
 		sampled(gles::NEAREST);
 		renderer.reallocate(atlas);
 		gles::blend(gles::ONE, gles::ONE_MINUS_SOURCE_ALPHA);
@@ -165,8 +147,7 @@ impl Renderer {
 		self.size = atlas.size;
 		let pixels = atlas.alpha.len;
 		if atlas.size != 0 && pixels != 0 {
-			gles::bind_texture(self.atlas);
-			self.bound = self.atlas;
+			self.bind(self.atlas);
 			gles::alpha_image(
 				atlas.size,
 				&atlas.alpha.data[0..pixels] as &const array_head(u8),
@@ -193,6 +174,7 @@ impl Renderer {
 		}
 		let (from, to) = (start.unwrap(), end.unwrap());
 		if from < to && to <= atlas.alpha.len {
+			self.bind(self.atlas);
 			gles::alpha_rows(
 				band.top,
 				size,
@@ -202,11 +184,15 @@ impl Renderer {
 		}
 	}
 
-	mut method& show(texture: GlTexture) {
+	mut method& bind(texture: GlTexture) {
 		if texture.name != self.bound.name {
 			gles::bind_texture(texture);
 			self.bound = texture;
 		}
+	}
+
+	mut method& show(texture: GlTexture) {
+		self.bind(texture);
 		let alpha = texture.name == self.atlas.name;
 		if alpha != self.alpha {
 			gles::uniform_1f(self.alpha_only, if alpha { 1.0 } else { 0.0 });
@@ -219,36 +205,34 @@ impl Renderer {
 			Atlas => {
 				return Option<GlTexture>::some(self.atlas);
 			}
-			Image(index) => index,
+			Picture(index) => index,
 		};
 		let found = pictures.try_index(index);
 		if found is None {
 			return Option<GlTexture>::none();
 		}
 		let picture = found.unwrap();
-		let kept = self.textures.find(picture.id);
+		let kept = self.textures.drawn(picture.id);
 		if kept is Some {
 			return kept;
 		}
 		let image = picture.image();
 		let width = image.width.into_usize();
-		if image.size() is None || width > self.most || image.height.into_usize() > self.most {
+		let premultiplied = image.premultiplied();
+		let count = premultiplied.len;
+		if image.checked_len() is None
+			|| width == 0
+			|| width > self.most.min(65536)
+			|| image.height.into_usize() > self.most
+			|| count == 0
+		{
 			return Option<GlTexture>::none();
 		}
-		premultiply(image, &mut self.premultiplied);
 		let made = GlTexture { name: 0 };
 		gles::generate_texture(&mut made);
-		gles::bind_texture(made);
-		self.bound = made;
+		self.bind(made);
 		sampled(gles::LINEAR);
-		let count = self.premultiplied.len;
-		if width != 0 && width <= 65536 && count != 0 {
-			gles::rgba_image(
-				width,
-				&self.premultiplied.data[0..count] as &const array_head(u8),
-				count,
-			);
-		}
+		gles::rgba_image(width, &premultiplied.data[0..count] as &const array_head(u8), count);
 		self.textures.keep(picture.id, made);
 		Option<GlTexture>::some(made)
 	}
@@ -308,7 +292,6 @@ impl Renderer {
 				);
 			}
 		}
-		self.show(self.atlas);
 		self.sweep();
 	}
 }

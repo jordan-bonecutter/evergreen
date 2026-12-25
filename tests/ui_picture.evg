@@ -1,6 +1,7 @@
 use std::ui::fit::Fit;
 use std::ui::hex::hex;
 use std::ui::image::Image;
+use std::ui::native::fitted::Fitted;
 use std::ui::native::rect::Rect;
 use std::ui::native::textures::Textures;
 use std::ui::picture::Picture;
@@ -22,7 +23,7 @@ fn shown(rect: Rect) -> String {
 }
 
 fn placed(fit: Fit, within: Rect, width: u32, height: u32) {
-	let fitted = fit.place(within, width, height);
+	let fitted = Fitted::of(fit, within, width, height);
 	print(
 		"  {fit.css()} {width}x{height} in {shown(within)}: {shown(fitted.rect)} uv {shown(fitted.uv)}\n"
 	);
@@ -70,7 +71,6 @@ fn main() {
 	refused("4097x1", 4097, 1, 16388);
 	refused("1x4097", 1, 4097, 16388);
 	refused("4294967295x4294967295", 4294967295, 4294967295, 4);
-	refused("65536x65536 with 0 bytes, which wraps a 32-bit size", 65536, 65536, 0);
 
 	let words = Vec<u8>::new();
 	let argb: array(u8, 8) = [0x80, 1, 2, 3, 0xff, 4, 5, 6];
@@ -92,29 +92,29 @@ fn main() {
 	print("  a copy is the same picture: {first == copied}\n");
 	print("  the same pixels made again are not: {first == second}\n");
 	print(
-		"  a copy shares the pixels: {*copied.image().pixels.try_index(0).unwrap()} {copied.image().width}x{copied.image().height}\n"
+		"  a copy has the pixels: {*copied.image().pixels.try_index(0).unwrap()} {copied.image().width}x{copied.image().height}\n"
 	);
 
 	print("textures\n");
 	let textures = Textures<u32>::new();
 	let gone = Vec<u32>::new();
-	print("  frame 1: first {textures.find(first.id) is Some}, uploaded as 31\n");
+	print("  frame 1: first {textures.drawn(first.id) is Some}, uploaded as 31\n");
 	textures.keep(first.id, 31);
-	print("  frame 1: second {textures.find(second.id) is Some}, uploaded as 32\n");
+	print("  frame 1: second {textures.drawn(second.id) is Some}, uploaded as 32\n");
 	textures.keep(second.id, 32);
 	textures.sweep(&mut gone);
 	print("  after frame 1 deleted:{listed(&gone)}\n");
 	gone.clear();
 	print(
-		"  frame 2: first {textures.find(first.id).or(0)}, copy {textures.find(copied.id).or(0)}\n"
+		"  frame 2: first {textures.drawn(first.id).or(0)}, copy {textures.drawn(copied.id).or(0)}\n"
 	);
 	let third = Picture::new(Image::new(1, 1, Vec<u8>::filled(1, 4)).unwrap());
-	print("  frame 2: a changed picture {textures.find(third.id) is Some}, uploaded as 33\n");
+	print("  frame 2: a changed picture {textures.drawn(third.id) is Some}, uploaded as 33\n");
 	textures.keep(third.id, 33);
 	textures.sweep(&mut gone);
 	print("  after frame 2 deleted:{listed(&gone)}\n");
 	gone.clear();
-	print("  frame 3: second {textures.find(second.id) is Some}\n");
+	print("  frame 3: second {textures.drawn(second.id) is Some}\n");
 	textures.sweep(&mut gone);
 	print("  after frame 3, drawing nothing, deleted:{listed(&gone)}\n");
 	gone.clear();

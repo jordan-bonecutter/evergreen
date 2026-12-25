@@ -33,19 +33,33 @@ impl Image {
 	}
 
 	fn argb(width: u32, height: u32, words: Vec<u8>) -> Option<Image> {
-		let at: usize = 0;
-		while at < words.len && words.len - at >= 4 {
+		for pixel in 0..words.len / 4 {
+			let at = 4 * pixel;
 			let alpha = words[at];
 			words[at] = words[at + 1];
 			words[at + 1] = words[at + 2];
 			words[at + 2] = words[at + 3];
 			words[at + 3] = alpha;
-			at += 4;
 		}
 		Self::new(width, height, words)
 	}
 
-	method& size() -> Option<usize> {
+	method& premultiplied() -> Vec<u8> {
+		let made = Vec<u8>::with_capacity(self.pixels.len);
+		for pixel in 0..self.pixels.len / 4 {
+			let at = 4 * pixel;
+			let alpha = self.pixels[at + 3].into_u32();
+			for channel in 0..3 {
+				made.push(
+					((self.pixels[at + channel].into_u32() * alpha + 127) / 255).into_u8_trunc()
+				);
+			}
+			made.push(self.pixels[at + 3]);
+		}
+		made
+	}
+
+	method& checked_len() -> Option<usize> {
 		let wanted = bytes(self.width, self.height);
 		if wanted is None || wanted.unwrap() != self.pixels.len {
 			return Option<usize>::none();

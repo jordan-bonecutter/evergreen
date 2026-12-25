@@ -2,6 +2,7 @@ use std::jni::any::Any;
 use std::jni::arguments::Arguments;
 use std::jni::bytes::Bytes;
 use std::jni::env::Env;
+use std::jni::env::MOST;
 use std::jni::local::Local;
 use std::jni::returned::Returned;
 use std::jni::returned::object;
@@ -124,8 +125,8 @@ fn read(env: &const Env, bitmap: &const Local<Any>) -> Result<Image, Thrown> {
 	)
 }
 
-fn decoded(env: &const Env, file: str) -> Result<Image, Thrown> {
-	if file.len > 0x7FFFFFFF {
+fn decoded(env: &const Env, encoded: str) -> Result<Image, Thrown> {
+	if encoded.len > MOST {
 		return Result<Image, Thrown>::err(Thrown::because("too long for a Java array"));
 	}
 	let factory = env.find_class("android/graphics/BitmapFactory");
@@ -136,7 +137,7 @@ fn decoded(env: &const Env, file: str) -> Result<Image, Thrown> {
 	if decode is Err {
 		return Result<Image, Thrown>::err(decode.error());
 	}
-	let bytes = env.bytes(file);
+	let bytes = env.bytes(encoded);
 	if bytes is Err {
 		return Result<Image, Thrown>::err(bytes.error());
 	}
@@ -145,13 +146,11 @@ fn decoded(env: &const Env, file: str) -> Result<Image, Thrown> {
 			.get()
 			.call_static(
 				decode.get(),
-				&Arguments::none().object(bytes.get()).int(0).int(file.len.into_i32()),
+				&Arguments::none().object(bytes.get()).int(0).int(encoded.len.into_i32()),
 			)
 	);
 	if bitmap is Err {
-		return Result<Image, Thrown>::err(
-			Thrown::because("BitmapFactory could not decode the file")
-		);
+		return Result<Image, Thrown>::err(bitmap.error());
 	}
 	read(env, bitmap.get())
 }
