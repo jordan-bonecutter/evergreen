@@ -2,7 +2,11 @@ use area::Area;
 use area::mix;
 use area_id::AreaId;
 use rooted::Rooted;
+use shade::Shade;
+use shadow::Shadow;
+use shadow::shares;
 use std::arena::Arena;
+use std::map::HashMap;
 
 type Areas = struct {
 	all: Arena<Area<Home: self.all>>;
@@ -11,6 +15,9 @@ type Areas = struct {
 	blurs: Vec<AreaId<Home: self.all>>;
 	rooted: Vec(usize);
 	bearings: Vec<Rooted<Home: self.all>>;
+	shadows: Vec(Shadow);
+	named: HashMap(usize, usize);
+	shades: Vec(Shade);
 };
 
 impl Areas {
@@ -47,6 +54,9 @@ impl Areas {
 			blurs: Vec<AreaId<Home: all>>::filled(none, 1),
 			rooted: Vec(usize)::filled(0, 1),
 			bearings: Vec<Rooted<Home: all>>::filled(Rooted<Home: all> { ty: 0, area: none }, 1),
+			shadows: Vec(Shadow)::new(),
+			named: HashMap(usize, usize)::new(),
+			shades: Vec(Shade)::filled(Shade { ty: 0, name: 0 }, 1),
 		}
 	}
 
@@ -101,6 +111,7 @@ impl Areas {
 		let made = self.all.push(area);
 		self.blurs.push(self.none);
 		self.rooted.push(0);
+		self.shades.push(Shade { ty: 0, name: 0 });
 		self.bearings.push(Rooted<Home: self.all> { ty: 0, area: self.none });
 		*self.table.try_index(at).unwrap() = made;
 		if self.all.len() * 2 >= self.table.len {
@@ -186,10 +197,19 @@ impl Areas {
 			if above.depth < LIMIT && how != DEEP {
 				return self.make(parent, how, low, high);
 			}
-			let deep = self.make(parent, DEEP, 0, WHOLE);
+			let deep = self.make(parent, DEEP, if how == DEEP { low } else { 0 }, WHOLE);
 			return if how == DEEP { deep } else { self.child(deep, how, low, high) };
 		}
-		let under = above.under.unwrap();
+		if how == VIEW && above.shaded() {
+			let within = self.shadow(parent).within(low, high - low);
+			return self.cast(parent, within.seen(true));
+		}
+		let under = self.make(
+			self.all.try_index(above.under.unwrap()).unwrap().parent.unwrap(),
+			DEEP,
+			if how == DEEP && above.how == DEEP { low } else { 0 },
+			WHOLE,
+		);
 		if how == BORROWED || how == FROZEN {
 			let frozen = how == FROZEN || self.frozen(parent);
 			return self.make(under, if frozen { FROZEN } else { BORROWED }, 0, WHOLE);
@@ -206,8 +226,11 @@ impl Areas {
 		size: usize,
 	) -> AreaId<Home: self.all> {
 		let whole = *self.all.try_index(area).unwrap();
+		if whole.under.is_some() {
+			return if whole.shaded() { self.tightened(area, low, size) } else { area };
+		}
 		let from = whole.low + low;
-		if whole.under.is_some() || from >= whole.high {
+		if from >= whole.high {
 			return area;
 		}
 		let to = if size >= whole.high - from { whole.high } else { from + size };
@@ -238,19 +261,90 @@ impl Areas {
 		}
 		let low = if found.low > from.low { found.low } else { from.low };
 		let high = if found.high < from.high { found.high } else { from.high };
-		if found.depth < from.depth || high <= low {
+		if found.depth < from.depth || high <= low || found.how == DEEP {
 			return to;
 		}
 		self.narrow(to, low - from.low, high - low)
 	}
 
 	mut method& place(area: AreaId<Home: self.all>) -> AreaId<Home: self.all> {
-		let view = *self.all.try_index(area).unwrap();
+		let view = self.all.try_index(area).unwrap();
 		if view.how == VIEW {
 			self.narrow(view.parent.unwrap(), view.low, view.high - view.low)
+		} else if view.how == DEEP {
+			self.unviewed(area)
 		} else {
 			area
 		}
+	}
+
+	mut method& unviewed(area: AreaId<Home: self.all>) -> AreaId<Home: self.all> {
+		if !self.all.try_index(area).unwrap().shaded() || !self.shadow(area).view {
+			return area;
+		}
+		self.cast(area, self.shadow(area).seen(false))
+	}
+
+	mut method& rootless(area: AreaId<Home: self.all>) -> AreaId<Home: self.all> {
+		self.cast(area, self.shadow(area).rootless())
+	}
+
+	mut method& tightened(
+		area: AreaId<Home: self.all>,
+		low: usize,
+		size: usize,
+	) -> AreaId<Home: self.all> {
+		self.cast(area, self.shadow(area).within(low, size))
+	}
+
+	method& shadow(area: AreaId<Home: self.all>) -> &Shadow {
+		self.shadows.try_index(self.all.try_index(area).unwrap().low - 1).unwrap()
+	}
+
+	mut method& cast(area: AreaId<Home: self.all>, shadow: Shadow) -> AreaId<Home: self.all> {
+		let name = self.name(shadow);
+		self.make(self.all.try_index(area).unwrap().parent.unwrap(), DEEP, name, WHOLE)
+	}
+
+	mut method& name(shadow: Shadow) -> usize {
+		if shadow.items.is_empty() || shadow.items.contains(&0) {
+			return 0;
+		}
+		if !shadow.owner.is_empty()
+			&& (shadow.owner.contains(&0) || shares(&shadow.owner, &shadow.items))
+		{
+			return self.name(shadow.rootless());
+		}
+		let key = shadow.hash();
+		while self.named.get(&key).is_some() {
+			let known = *self.named.get(&key).unwrap();
+			if self.shadows.try_index(known - 1).unwrap().same(&shadow) {
+				return known;
+			}
+			key += 1;
+		}
+		self.shadows.push(shadow);
+		self.named.insert(key, self.shadows.len);
+		self.shadows.len
+	}
+
+	method& amid(base: AreaId<Home: self.all>, area: AreaId<Home: self.all>) -> bool {
+		let found = *self.all.try_index(area).unwrap();
+		if found.how == VIEW {
+			return self.amid(base, found.parent.unwrap());
+		}
+		let above = *self.all.try_index(base).unwrap();
+		let around = self.plain(area);
+		let depth = self.all.try_index(around).unwrap().depth;
+		if found.under.is_none() && depth <= above.depth {
+			return false;
+		}
+		let clear = if depth >= above.depth {
+			found.borrowed <= above.depth
+		} else {
+			above.borrowed <= depth && found.borrowed <= depth
+		};
+		clear && self.joined(base, around)
 	}
 
 	method& hops(area: AreaId<Home: self.all>) -> usize {

@@ -1,8 +1,10 @@
 use evaluator::Evaluator;
 use leaf::Leaf;
+use reach::Reach;
 use span::Span;
 use type_info::TypeInfo;
 use value::Value;
+use std::map::HashMap;
 
 type Ownership = struct {
 	answers: Vec(u8);
@@ -10,6 +12,9 @@ type Ownership = struct {
 	leaves: Vec(Leaf);
 	reach: Vec(u8);
 	cycles: usize;
+	owned: HashMap(usize, bool);
+	leads: HashMap(Reach, Span);
+	items: Vec(usize);
 };
 
 impl Ownership {
@@ -34,6 +39,9 @@ impl Ownership {
 			leaves: Vec(Leaf)::new(),
 			reach: Vec(u8)::new(),
 			cycles: 0,
+			owned: HashMap(usize, bool)::new(),
+			leads: HashMap(Reach, Span)::new(),
+			items: Vec(usize)::new(),
 		}
 	}
 
@@ -209,30 +217,65 @@ impl Ownership {
 		high: usize,
 		found: &mut Vec(usize),
 	) {
-		if !self.owning(evaluator, ty) && !self.lends(evaluator, ty) {
+		let key = Reach { ty: ty, low: low, high: high };
+		let known = self.leads.get(&key);
+		let span = if known.is_some() {
+			*known.unwrap()
+		} else {
+			let items = Vec(usize)::new();
+			self.leading(evaluator, ty, low, high, &mut items);
+			let made = Span { start: self.items.len, count: items.len };
+			for i in 0..items.len {
+				self.items.push(items[i]);
+			}
+			self.leads.insert(key, made);
+			made
+		};
+		for i in span.start..span.start + span.count {
+			let item = *self.items.try_index(i).unwrap();
+			if !found.contains(&item) {
+				found.push(item);
+			}
+		}
+	}
+
+	mut method& leading(
+		evaluator: &mut Evaluator,
+		ty: usize,
+		low: usize,
+		high: usize,
+		found: &mut Vec(usize),
+	) {
+		if evaluator.unsealed(ty) == 0
+			&& !self.owning(evaluator, ty)
+			&& !self.lends(evaluator, ty)
+		{
 			return;
 		}
 		let info = *evaluator.types.all.try_index(ty).unwrap();
-		if info.is_pointer() {
+		if info.abstract || evaluator.unsealed(ty) != 0 {
+			found.push(0);
+		} else if info.is_pointer() {
 			let item = info.of;
 			while evaluator.types.all.try_index(item).unwrap().wraps() {
 				item = evaluator.types.all.try_index(item).unwrap().of;
 			}
-			if low == 0 && !found.contains(&item) {
-				found.push(item);
+			let known: usize = if item == evaluator.types.never { 0 } else { item };
+			if low == 0 && !found.contains(&known) {
+				found.push(known);
 			}
 		} else if info.kind == TypeInfo::ARRAY || info.kind == TypeInfo::ARRAY_HEAD {
 			let stride = evaluator.types.all.try_index(info.of).unwrap().size;
 			let within = stride != 0 && high != 0 && low / stride == (high - 1) / stride;
 			if within {
-				self.led(evaluator, info.of, low % stride, (high - 1) % stride + 1, found);
+				self.leading(evaluator, info.of, low % stride, (high - 1) % stride + 1, found);
 			} else {
-				self.led(evaluator, info.of, 0, stride, found);
+				self.leading(evaluator, info.of, 0, stride, found);
 			}
 		} else if info.kind == TypeInfo::UNION {
 			for i in 0..info.count {
 				let member = *evaluator.types.members.try_index(info.of + i).unwrap();
-				self.led(evaluator, member, low, high, found);
+				self.leading(evaluator, member, low, high, found);
 			}
 		} else if info.kind == TypeInfo::STRUCT {
 			let fields = evaluator.fields(ty, 0);
@@ -241,10 +284,35 @@ impl Ownership {
 				let end = field.offset + evaluator.types.all.try_index(field.ty).unwrap().size;
 				if field.offset < high && low < end {
 					let from = if low > field.offset { low - field.offset } else { 0 };
-					self.led(evaluator, field.ty, from, high.min(end) - field.offset, found);
+					self.leading(evaluator, field.ty, from, high.min(end) - field.offset, found);
 				}
 			}
 		}
+	}
+
+	mut method& owns(evaluator: &mut Evaluator, ty: usize, item: usize) -> bool {
+		let key = (ty << 32) | item;
+		let known = self.owned.get(&key);
+		if known.is_some() {
+			return *known.unwrap();
+		}
+		let reached = Vec(usize)::new();
+		reached.push(ty);
+		let next: usize = 0;
+		while next < reached.len && !reached.contains(&0) {
+			let from = reached[next];
+			let items = Vec(usize)::new();
+			self.led(evaluator, from, 0, usize::MAX, &mut items);
+			for i in 0..items.len {
+				if !reached.contains(&items[i]) {
+					reached.push(items[i]);
+				}
+			}
+			next += 1;
+		}
+		let found = reached.contains(&item) || reached.contains(&0);
+		self.owned.insert(key, found);
+		found
 	}
 
 	mut method& parts(evaluator: &mut Evaluator, ty: usize, apart: bool, at: usize) -> Span {
