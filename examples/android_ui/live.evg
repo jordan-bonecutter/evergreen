@@ -15,6 +15,7 @@ use std::time::duration::Milliseconds;
 use std::time::duration::Nanoseconds;
 use std::time::instant::Instant;
 use std::ui::android::asset::read;
+use std::ui::android::bitmap::decoded;
 use std::ui::android::outside::Outside;
 use std::ui::android::say::say;
 use std::ui::app::App;
@@ -22,6 +23,8 @@ use std::ui::axis::Axis;
 use std::ui::drag::Drag;
 use std::ui::event::Event;
 use std::ui::face::Face;
+use std::ui::hex::hex;
+use std::ui::image::Image;
 use std::ui::motion::easing::Easing;
 use std::ui::motion::tween::Tween;
 use std::ui::native::loaded::Loaded;
@@ -94,6 +97,32 @@ fn bundled(
 		return;
 	}
 	into.push(Loaded { face: face, font: font.unwrap() });
+}
+
+fn art(env: &const Env, activity: &const Local<Any>) -> Option<Image> {
+	let file = read(env, activity, "art.png");
+	if file is Err {
+		let line = "no asset art.png: {file.error().message}\0";
+		say(line.as_str());
+		return Option<Image>::none();
+	}
+	let image = decoded(env, file.unwrap().as_str());
+	if image is Err {
+		let line = "art.png is not a picture: {image.error().message}\0";
+		say(line.as_str());
+		return Option<Image>::none();
+	}
+	let pixels = image.unwrap();
+	let line = "art.png is {pixels.width} by {pixels.height}:".into_string();
+	for byte in 0..pixels.pixels.len {
+		if byte % 4 == 0 {
+			line.push(' ');
+		}
+		hex(&mut line, pixels.pixels[byte]);
+	}
+	line.push('\0');
+	say(line.as_str());
+	Option<Image>::some(pixels)
 }
 
 fn phase(phase: Phase) -> str {
@@ -180,6 +209,10 @@ impl App<Shown> for Live {
 }
 
 impl Outside<Tick> for Live {
+	mut method& created(vm: Vm, env: &const Env, activity: &const Local<Any>) {
+		art(env, activity);
+	}
+
 	mut method& work() -> Option(Tick) {
 		if self.ticking || self.stopped {
 			return Option(Tick)::none();

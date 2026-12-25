@@ -215,6 +215,11 @@ static const struct object stream_class = {0, "java/io/InputStream"};
 static const struct object bytes_class = {0, "[B"};
 static const struct object string_class = {0, "java/lang/String"};
 static const struct object missing_class = {0, "java/io/FileNotFoundException"};
+static const struct object bitmap_class = {0, "android/graphics/Bitmap"};
+static const struct object factory_class = {0, "android/graphics/BitmapFactory"};
+static const struct object int_buffer_class = {0, "java/nio/IntBuffer"};
+static const struct object byte_buffer_class = {0, "java/nio/ByteBuffer"};
+static const struct object ints_class = {0, "[I"};
 static const struct object activity_object = {&activity_class};
 static const struct object assets_object = {&assets_class};
 static const struct object missing_object = {&missing_class, "java.io.FileNotFoundException: Inter-Regular.ttf"};
@@ -224,7 +229,28 @@ static const struct method methods[] = {
 	{&stream_class, "readAllBytes"},
 	{&stream_class, "close"},
 	{&missing_class, "toString"},
+	{&bitmap_class, "getWidth"},
+	{&bitmap_class, "getHeight"},
+	{&bitmap_class, "getPixels"},
+	{&factory_class, "decodeByteArray"},
+	{&int_buffer_class, "allocate"},
+	{&int_buffer_class, "array"},
+	{&int_buffer_class, "put"},
+	{&byte_buffer_class, "allocate"},
+	{&byte_buffer_class, "asIntBuffer"},
+	{&byte_buffer_class, "array"},
 };
+static const unsigned art[6] = {0xFFFF0000, 0xFF00FF00, 0xFF0000FF, 0x80FFFFFF, 0x00000000, 0xFF102030};
+static const unsigned char png[8] = {0x89, 'P', 'N', 'G', 13, 10, 26, 10};
+static const struct object bitmap_object = {&bitmap_class};
+static unsigned ints[64];
+static unsigned char buffer_bytes[256], new_bytes[256];
+static struct object int_buffer_object = {&int_buffer_class};
+static struct object ints_object = {&ints_class};
+static struct object byte_buffer_object = {&byte_buffer_class};
+static struct object view_object = {&int_buffer_class};
+static struct object buffer_array_object = {&bytes_class, 0, buffer_bytes};
+static struct object new_bytes_object = {&bytes_class, 0, new_bytes};
 static unsigned char asset[1 << 20];
 static struct object stream_object = {&stream_class};
 static struct object array_object = {&bytes_class};
@@ -274,7 +300,12 @@ static void no_reference(void *of, void *object) {
 }
 
 static const struct object *find_class(void *of, const char *name) {
-	return same(name, "[B") ? &bytes_class : 0;
+	const struct object *classes[] = {&bytes_class, &int_buffer_class, &byte_buffer_class, &factory_class};
+	for (unsigned i = 0; i < sizeof classes / sizeof classes[0]; i++)
+		if (same(name, classes[i]->text))
+			return classes[i];
+	say("jni: no class %s\n", name);
+	return 0;
 }
 
 static const struct object *object_class(void *of, const struct object *object) {
@@ -298,6 +329,13 @@ static const struct object *call(void *of, const struct object *object, const st
 		return &assets_object;
 	if (same(method->name, "open")) {
 		const char *name = ((const struct object *)arguments[0])->text;
+		if (same(name, "art.png")) {
+			for (unsigned at = 0; at < sizeof png; at++)
+				asset[at] = png[at];
+			stream_object.length = sizeof png;
+			say("jni open %s: %d bytes\n", name, (int)stream_object.length);
+			return &stream_object;
+		}
 		if (!same(name, "Inter-Bold.ttf")) {
 			say("jni open %s: not found\n", name);
 			pending = &missing_object;
@@ -315,8 +353,65 @@ static const struct object *call(void *of, const struct object *object, const st
 	}
 	if (same(method->name, "toString"))
 		return new_string(object->text);
+	if (same(method->name, "decodeByteArray")) {
+		const struct object *file = (const struct object *)arguments[0];
+		int length = (int)arguments[2];
+		say("jni decodeByteArray %d %d bytes\n", (int)arguments[1], length);
+		for (int at = 0; at < (int)sizeof png; at++)
+			if (length < (int)sizeof png || file->bytes[at] != png[at])
+				return 0;
+		return &bitmap_object;
+	}
+	if (same(method->name, "allocate")) {
+		struct object *made = method->class == &int_buffer_class ? &int_buffer_object : &byte_buffer_object;
+		made->length = (int)arguments[0];
+		say("jni %s.allocate %d\n", method->class->text, (int)made->length);
+		return made;
+	}
+	if (same(method->name, "array") && method->class == &int_buffer_class) {
+		ints_object.length = int_buffer_object.length;
+		return &ints_object;
+	}
+	if (same(method->name, "array")) {
+		buffer_array_object.length = byte_buffer_object.length;
+		return &buffer_array_object;
+	}
+	if (same(method->name, "getPixels")) {
+		int offset = (int)arguments[1], stride = (int)arguments[2], x = (int)arguments[3], y = (int)arguments[4], width = (int)arguments[5], height = (int)arguments[6];
+		const struct object *into = (const struct object *)arguments[0];
+		say("jni getPixels into %d ints %d %d %d %d %d %d\n", (int)into->length, offset, stride, x, y, width, height);
+		for (int at = 0; at < 6 && at < into->length && at < 64; at++)
+			ints[at] = art[at];
+		return 0;
+	}
+	if (same(method->name, "asIntBuffer"))
+		return &view_object;
+	if (same(method->name, "put")) {
+		const struct object *from = (const struct object *)arguments[0];
+		say("jni IntBuffer.put %d ints\n", (int)from->length);
+		for (long at = 0; at < from->length && 4 * at + 3 < byte_buffer_object.length && at < 64; at++)
+			for (int byte = 0; byte < 4; byte++)
+				buffer_bytes[4 * at + byte] = (unsigned char)(ints[at] >> (24 - 8 * byte));
+		return &view_object;
+	}
 	say("jni close\n");
 	return 0;
+}
+
+static long call_int(void *of, const struct object *object, const struct method *method, const long *arguments) {
+	int value = same(method->name, "getWidth") ? 3 : same(method->name, "getHeight") ? 2 : 0;
+	say("jni %s %d\n", method->name, value);
+	return value;
+}
+
+static const struct object *new_byte_array(void *of, int length) {
+	new_bytes_object.length = length;
+	return &new_bytes_object;
+}
+
+static void set_byte_region(void *of, const struct object *array, int start, int length, const unsigned char *from) {
+	for (int at = 0; at < length && start + at < (int)sizeof new_bytes; at++)
+		new_bytes[start + at] = from[at];
 }
 
 static unsigned char exception_check(void *of) {
@@ -391,7 +486,12 @@ static void java(struct activity *activity) {
 	env_table[32] = is_instance;
 	env_table[33] = method_id;
 	env_table[36] = call;
+	env_table[51] = call_int;
 	env_table[63] = call;
+	env_table[113] = method_id;
+	env_table[116] = call;
+	env_table[176] = new_byte_array;
+	env_table[208] = set_byte_region;
 	env_table[163] = new_text;
 	env_table[164] = text_length;
 	env_table[171] = array_length;
