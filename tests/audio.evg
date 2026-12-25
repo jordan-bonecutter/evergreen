@@ -2,7 +2,10 @@ use std::audio::Channels;
 use std::audio::Error;
 use std::audio::Frames;
 use std::audio::Rate;
-use std::audio::wav::wav::decode;
+use std::audio::flac::crc::Crc;
+use std::audio::flac::flac::decode_flac;
+use std::audio::wav::wav::decode_wav;
+use audio_files::fixtures::TINY_FLAC;
 
 fn push_u16(to: &mut String, value: usize) {
 	to.push((value & 0xFF).into_u8());
@@ -50,7 +53,7 @@ fn changed(stream: str, at: usize, byte: u8) -> String {
 }
 
 fn summary(file: str) -> String {
-	let decoded = decode(file);
+	let decoded = decode_wav(file);
 	if decoded is Err {
 		return "{decoded.error()}";
 	}
@@ -119,7 +122,7 @@ fn wav() {
 	let decoded: usize = 0;
 	let refused: usize = 0;
 	for length in 0..text.len {
-		if decode(text.slice(0, length)) is Err {
+		if decode_wav(text.slice(0, length)) is Err {
 			refused += 1;
 		} else {
 			decoded += 1;
@@ -134,7 +137,7 @@ fn wav() {
 		state = state ^ (state >> 7);
 		state = state ^ (state << 17);
 		let at = (state % 70).into_usize_trunc();
-		let decoded = decode(changed(text, at, (state >> 32).into_u8_trunc()).as_str());
+		let decoded = decode_wav(changed(text, at, (state >> 32).into_u8_trunc()).as_str());
 		if decoded is Err {
 			let code = decoded.error().code.into_usize();
 			if code < 8 {
@@ -153,7 +156,111 @@ fn wav() {
 	print("\n");
 }
 
+fn tiny_flac() -> String {
+	let data = TINY_FLAC;
+	let copy = String::new();
+	copy.push_str(str { data: &data[0..1359], len: 1359 });
+	copy
+}
+
+fn flac_summary(file: str) -> String {
+	let decoded = decode_flac(file);
+	if decoded is Err {
+		return "{decoded.error()}";
+	}
+	let pcm = decoded.unwrap();
+	let total: i64 = 0;
+	for at in 0..pcm.frames.samples.len {
+		total += pcm.frames.samples[at].into_i64() * (at % 7 + 1).into_i64();
+	}
+	"{pcm.frames.count} frames, {pcm.frames.channels}, {pcm.frames.rate}, {pcm.bits} bits, weighted sum {total}"
+}
+
+fn frame_starts(file: str) -> Vec<usize> {
+	let starts = Vec<usize>::new();
+	for at in 42..file.len {
+		if file.data[at] == 0xFF && at + 1 < file.len && file.data[at + 1] == 0xF8 {
+			starts.push(at);
+		}
+	}
+	starts.push(file.len);
+	starts
+}
+
+fn repaired(file: &mut String, starts: &Vec<usize>, crc: &Crc, at: usize) {
+	for k in 1..starts.len {
+		let from = starts[k - 1];
+		let to = starts[k];
+		let body = file.as_str().try_slice(from, to - 2);
+		if from <= at && at < to && to - from > 8 && body is Some {
+			let sum = crc.sixteen_of((body as Some));
+			let high = file.bytes.try_index(to - 2);
+			if high is Some {
+				*(high as Some) = (sum >> 8).into_u8_trunc();
+			}
+			let low = file.bytes.try_index(to - 1);
+			if low is Some {
+				*(low as Some) = sum.into_u8_trunc();
+			}
+		}
+	}
+}
+
+fn flac() {
+	let file = tiny_flac();
+	let text = file.as_str();
+	print("flac: {flac_summary(text)}\n");
+	print("flac md5 changed: {flac_summary(changed(text, 30, 0).as_str())}\n");
+	print("flac total changed: {flac_summary(changed(text, 25, 0x81).as_str())}\n");
+	print("flac metadata length lies: {flac_summary(changed(text, 6, 0x7F).as_str())}\n");
+	print("flac no stream info: {flac_summary(changed(text, 4, 0x84).as_str())}\n");
+	print("flac channels changed: {flac_summary(changed(text, 20, 0x00).as_str())}\n");
+	print("flac not flac: {flac_summary("fLaX and more")}\n");
+	let decoded: usize = 0;
+	let refused: usize = 0;
+	for length in 0..text.len {
+		if decode_flac(text.slice(0, length)) is Err {
+			refused += 1;
+		} else {
+			decoded += 1;
+		}
+	}
+	print("flac truncated at every length: {decoded} decode, {refused} refused\n");
+	let starts = frame_starts(text);
+	let crc = Crc::new();
+	let codes: array(usize, 8) = [0; 8];
+	let state: u64 = 0x2545F4914F6CDD1D;
+	let clean: usize = 0;
+	for round in 0..3000 {
+		state = state ^ (state << 13);
+		state = state ^ (state >> 7);
+		state = state ^ (state << 17);
+		let at = 42 + (state % 1317).into_usize_trunc();
+		let mutated = changed(text, at, (state >> 32).into_u8_trunc());
+		if round % 2 == 1 {
+			repaired(&mut mutated, &starts, &crc, at);
+		}
+		let decoded = decode_flac(mutated.as_str());
+		if decoded is Err {
+			let code = decoded.error().code.into_usize();
+			if code < 8 {
+				codes[code] += 1;
+			}
+		} else {
+			clean += 1;
+		}
+	}
+	print("3000 mutated flac files, half with their CRCs repaired: {clean} decode");
+	for code in 0..8 {
+		if codes[code] > 0 {
+			print(", {codes[code]} \"{Error { code: code.into_u8() }}\"");
+		}
+	}
+	print("\n");
+}
+
 fn main() {
 	core();
 	wav();
+	flac();
 }

@@ -1,0 +1,76 @@
+use std::env::argument;
+use std::fs::read_file;
+use std::fs::write_file;
+use std::result::Result;
+use std::time::instant::Instant;
+
+fn decode(from: str, to: str) -> Result<(), String> {
+	let file = read_file(from);
+	if file is None {
+		return Result<(), String>::Err("cannot read {from}");
+	}
+	let bytes = file.unwrap();
+	let started = Instant::now();
+	let decoded = sniff(bytes.as_str());
+	let spent = started.elapsed();
+	if decoded is Err {
+		return Result<(), String>::Err("{from}: {decoded.error()}");
+	}
+	let audio = decoded.unwrap();
+	write_file(to, audio.to_i16().little_endian().as_str());
+	print(
+		"{audio.count()} frames, {audio.channels()}, {audio.rate()}, decoded in {spent.into_micros()}\n"
+	);
+	Result<(), String>::Ok(())
+}
+
+fn compare(first: str, second: str) -> Result<(), String> {
+	let a = read_file(first);
+	let b = read_file(second);
+	if a is None || b is None {
+		return Result<(), String>::Err("cannot read both files");
+	}
+	let left = a.unwrap();
+	let right = b.unwrap();
+	let count = left.bytes.len.min(right.bytes.len) / 2;
+	let largest: i64 = 0;
+	let differing: usize = 0;
+	for at in 0..count {
+		let x = sample(left.as_str(), at);
+		let y = sample(right.as_str(), at);
+		let gap = (x - y).abs();
+		if gap > 0 {
+			differing += 1;
+		}
+		largest = largest.max(gap);
+	}
+	print("{largest} {differing} {count} {left.bytes.len / 2} {right.bytes.len / 2}\n");
+	Result<(), String>::Ok(())
+}
+
+fn sample(bytes: str, at: usize) -> i64 {
+	let place = bytes.try_slice(2 * at, 2 * at + 2);
+	if place is None {
+		return 0;
+	}
+	let pair = (place as Some);
+	let word = pair[0].into_u16() | (pair[1].into_u16() << 8);
+	word.into_i16_bits().into_i64()
+}
+
+fn main() -> Result<(), String> {
+	let command = argument(1);
+	let first = argument(2);
+	let second = argument(3);
+	if command is None || first is None || second is None {
+		return Result<(), String>::Err("usage: audio decode FILE OUT.s16 | compare A.s16 B.s16");
+	}
+	let name = command.unwrap();
+	if name == "decode" {
+		return decode(first.unwrap(), second.unwrap());
+	}
+	if name == "compare" {
+		return compare(first.unwrap(), second.unwrap());
+	}
+	Result<(), String>::Err("unknown command {name}")
+}

@@ -1,0 +1,46 @@
+use std::audio::Bits;
+use std::audio::Channels;
+use std::audio::Rate;
+
+type Info = struct {
+	largest: usize;
+	rate: Rate;
+	channels: Channels;
+	depth: u64;
+	total: u64;
+	md5: array(u8, 16);
+} where {
+	fact deep = 4 <= self.depth && self.depth <= 32 && self.largest <= 65535;
+};
+
+impl Info {
+	fn parse(body: str) -> Option(Info) {
+		if body.len < 34 {
+			return Option(Info)::None();
+		}
+		let bits = Bits::over(body);
+		let smallest = bits.read(16).into_usize();
+		let largest = bits.read(16).into_usize().min(65535);
+		bits.read(24);
+		bits.read(24);
+		let rate = Rate::new(bits.read(20));
+		let channels = Channels::new(bits.read(3).into_usize() + 1);
+		let depth = bits.read(5).into_u64() + 1;
+		let total = bits.read_long(36);
+		let md5: array(u8, 16) = [0; 16];
+		for at in 0..16 {
+			md5[at] = bits.read(8).into_u8_trunc();
+		}
+		if rate is None || channels is None || depth < 4 || depth > 32 || largest < smallest {
+			return Option(Info)::None();
+		}
+		Option(Info)::Some(Info {
+			largest: largest,
+			rate: (rate as Some),
+			channels: (channels as Some),
+			depth: depth,
+			total: total,
+			md5: md5,
+		})
+	}
+}

@@ -39,6 +39,21 @@ impl Bits {
 		value
 	}
 
+	mut method& peek(count: u64) -> u32 where 1 <= count && count <= 32 {
+		if self.count < count {
+			self.fill();
+		}
+		(self.word >> (64 - count)).into_u32_trunc()
+	}
+
+	mut method& skip(count: u64) where count <= 32 {
+		if self.count < count {
+			self.fill();
+		}
+		self.word = self.word << count;
+		self.count -= count;
+	}
+
 	mut method& read_long(count: u64) -> u64 where count <= 64 {
 		if count <= 32 {
 			return self.read(count).into_u64();
@@ -83,6 +98,17 @@ impl Bits {
 
 	mut method& align() {
 		self.read(self.count % 8);
+	}
+
+	method& consumed() -> u64 {
+		self.next.into_u64() * 8 + self.padding - self.count
+	}
+
+	fn from_bit(data: str, bit: u64) -> Bits {
+		let byte = (bit / 8).into_usize_trunc().min(data.len);
+		let bits = Bits::over(data.after(byte));
+		bits.read(bit % 8);
+		bits
 	}
 
 	method& position() -> usize {
