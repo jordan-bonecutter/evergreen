@@ -5,24 +5,35 @@ use std::async::future::Future;
 use std::async::sleep::Sleep;
 use std::async::sleep::sleep;
 use std::fs::read_more;
+use std::time::duration::Milliseconds;
 use std::time::duration::Nanoseconds;
 use std::ui::android::outside::Outside;
 use std::ui::app::App;
+use std::ui::axis::Axis;
+use std::ui::drag::Drag;
 use std::ui::event::Event;
 use std::ui::node::Node;
+use std::ui::phase::Phase;
+use std::ui::style::written;
 
 const REMOTE: isize = 0;
 const PERIOD = Nanoseconds { count: 100000000 };
+const HOLD = Milliseconds { count: 300 };
+const TURN: f32 = 100.0;
+const TABS: usize = 6;
 
 type Shown = pattern {
 	Board(Message),
 	Ticked,
+	Swiped,
+	Held,
 };
 
 type Live = struct {
 	board: Dashboard;
 	ticking: bool;
 	remote: bool;
+	stopped: bool;
 };
 
 type Tick = struct {
@@ -40,6 +51,32 @@ impl Future for Tick {
 	}
 }
 
+fn phase(phase: Phase) -> str {
+	match phase {
+		Began => "began",
+		Moved => "moved",
+		Ended => "ended",
+		Cancelled => "cancelled",
+	}
+}
+
+fn shown(value: f32) -> String {
+	let text = String::new();
+	written(&mut text, value);
+	text
+}
+
+impl Live {
+	mut method& swiped(drag: Drag) {
+		print(
+			"swipe {phase(drag.phase)} at {shown(drag.x)} {shown(drag.y)} from {shown(drag.from_x)} {shown(drag.from_y)}\n"
+		);
+		if drag.phase is Ended && drag.x - drag.from_x < -TURN {
+			self.board.chosen = (self.board.chosen + 1) % TABS;
+		}
+	}
+}
+
 impl App<Shown> for Live {
 	mut method& update(message: Shown, event: &Event) {
 		match message {
@@ -47,20 +84,36 @@ impl App<Shown> for Live {
 				self.board.update(inner, event);
 			}
 			Ticked => {
-				self.board.speed += 1;
+				if !self.stopped {
+					self.board.speed += 1;
+				}
 				self.ticking = false;
+			}
+			Swiped => {
+				if event.drag is Some {
+					self.swiped(*event.drag.get());
+				}
+			}
+			Held => {
+				print("held\n");
+				self.board.speed = 0;
+				self.stopped = true;
 			}
 		}
 	}
 
 	method& view() -> Node<Shown> {
-		self.board.view().map(fn(inner: Message) -> Shown { Shown::Board(inner) })
+		self.board
+			.view()
+			.map(fn(inner: Message) -> Shown { Shown::Board(inner) })
+			.on_drag(Axis::Row(), Shown::Swiped())
+			.on_hold(HOLD, Shown::Held())
 	}
 }
 
 impl Outside<Tick> for Live {
 	mut method& work() -> Option(Tick) {
-		if self.ticking {
+		if self.ticking || self.stopped {
 			return Option(Tick)::none();
 		}
 		self.ticking = true;

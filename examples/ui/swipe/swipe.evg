@@ -1,0 +1,98 @@
+use message::Message;
+use std::time::duration::Milliseconds;
+use std::ui::app::App;
+use std::ui::axis::Axis;
+use std::ui::event::Event;
+use std::ui::node::Node;
+use std::ui::phase::Phase;
+use std::ui::style::Style;
+use std::ui::style::written;
+
+const TURN: f32 = 50.0;
+const PAGES: usize = 3;
+
+type Html = Node<Message>;
+
+type Swipe = struct {
+	page: usize;
+	offset: f32;
+	level: f32;
+	resets: usize;
+	bumps: usize;
+};
+
+fn shown(value: f32) -> String {
+	let text = String::new();
+	written(&mut text, value);
+	text
+}
+
+impl Swipe {
+	mut method& swiped(phase: Phase, offset: f32) {
+		match phase {
+			Began => {
+				self.offset = offset;
+			}
+			Moved => {
+				self.offset = offset;
+			}
+			Ended => {
+				if offset < -TURN && self.page + 1 < PAGES {
+					self.page += 1;
+				} else if offset > TURN && self.page > 0 {
+					self.page -= 1;
+				}
+				self.offset = 0.0;
+			}
+			Cancelled => {
+				self.offset = 0.0;
+			}
+		}
+	}
+}
+
+impl App<Message> for Swipe {
+	mut method& update(message: Message, event: &Event) {
+		match message {
+			Swipe => {
+				if event.drag is Some {
+					let drag = *event.drag.get();
+					self.swiped(drag.phase, drag.x - drag.from_x);
+				}
+			}
+			Slide => {
+				if event.drag is Some {
+					self.level = event.drag.get().y.max(0.0).min(200.0);
+				}
+			}
+			Reset => {
+				self.page = 0;
+				self.level = 0.0;
+				self.resets += 1;
+			}
+			Bump => {
+				self.bumps += 1;
+			}
+		}
+	}
+
+	method& view() -> Html {
+		Html::div()
+			.style(Style::new().column().width(300.0).clip())
+			.on_drag(Axis::Row(), Message::Swipe())
+			.on_hold(Milliseconds { count: 500 }, Message::Reset())
+			.with(
+				Html::span(
+					"page {self.page} offset {shown(self.offset)} level {shown(self.level)} resets {self.resets} bumps {self.bumps}"
+				)
+			)
+			.with(Html::div().text("ruler").on_drag(Axis::Column(), Message::Slide()))
+			.with(
+				if self.offset == 0.0 {
+					Html::button("bump").on_click(Message::Bump())
+				} else {
+					Html::span("swiping")
+				}
+			)
+	}
+}

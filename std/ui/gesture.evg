@@ -1,0 +1,219 @@
+use std::time::instant::Instant;
+use std::ui::axis::Axis;
+use std::ui::drag::Drag;
+use std::ui::event::Event;
+use std::ui::on::On;
+use std::ui::phase::Phase;
+use std::ui::target::Target;
+
+const SLOP: f32 = 8.0;
+
+type Press<M: Copy> = struct {
+	pointer: usize;
+	from_x: f32;
+	from_y: f32;
+	x: f32;
+	y: f32;
+	targets: Vec<Target<M>>;
+	hold: Option<(Instant, Target<M>)>;
+	dragging: Option<Target<M>>;
+	moved: bool;
+};
+
+type Gestures<M: Copy> = struct {
+	pressed: usize;
+	press: Option<Press<M>>;
+	spoilt: bool;
+};
+
+fn deepest<M: Copy, F: Call<On, bool>>(targets: &Vec<Target<M>>, wanted: F) -> Option<Target<M>> {
+	let at = targets.len;
+	fact inside = at <= targets.len;
+	while at > 0 {
+		at -= 1;
+		if wanted.call(targets[at].on) {
+			return Option<Target<M>>::some(targets[at]);
+		}
+	}
+	Option<Target<M>>::none()
+}
+
+fn held<M: Copy>(targets: &Vec<Target<M>>, at: Instant) -> Option<(Instant, Target<M>)> {
+	let hold = deepest(targets, fn(on: On) -> bool { on is Hold });
+	if hold is None {
+		return Option<(Instant, Target<M>)>::none();
+	}
+	let target = hold.unwrap();
+	let after = target.on.held();
+	if after is None {
+		return Option<(Instant, Target<M>)>::none();
+	}
+	Option<(Instant, Target<M>)>::some((at.add(after.unwrap().into_nanos()), target))
+}
+
+impl<M> Press<M> {
+	method& dragged(phase: Phase) -> Option<(M, Event)> {
+		let (x, y, from_x, from_y) = (self.x, self.y, self.from_x, self.from_y);
+		self.dragging.map(fn(target: Target<M>) -> (M, Event) {
+			target.told(
+				"drag",
+				Option<Drag>::some(Drag {
+					phase: phase,
+					x: x - target.left,
+					y: y - target.top,
+					from_x: from_x - target.left,
+					from_y: from_y - target.top,
+				}),
+			)
+		})
+	}
+
+	method& slipped(x: f32, y: f32) -> bool {
+		(x - self.from_x).abs() >= SLOP || (y - self.from_y).abs() >= SLOP
+	}
+}
+
+impl<M> Gestures<M> {
+	fn new() -> Self {
+		Self { pressed: 0, press: Option<Press<M>>::none(), spoilt: false }
+	}
+
+	method& presses(pointer: usize) -> bool ensures result => self.press is Some {
+		self.press is Some && self.press.get().pointer == pointer
+	}
+
+	method& deadline() -> Option<Instant> {
+		if self.press is None || self.press.get().hold is None {
+			return Option<Instant>::none();
+		}
+		Option<Instant>::some(self.press.get().hold.get().0)
+	}
+
+	method& moving() -> bool {
+		self.press is Some && self.press.get().moved
+	}
+
+	mut method& press(pointer: usize, x: f32, y: f32, at: Instant, targets: Vec<Target<M>>) {
+		self.another();
+		self.spoilt = false;
+		self.press = Option<Press<M>>::some(Press<M> {
+			pointer: pointer,
+			from_x: x,
+			from_y: y,
+			x: x,
+			y: y,
+			hold: held(&targets, at),
+			targets: targets,
+			dragging: Option<Target<M>>::none(),
+			moved: false,
+		});
+	}
+
+	mut method& another() {
+		self.pressed += 1;
+	}
+
+	method& first() -> bool {
+		self.pressed == 0
+	}
+
+	mut method& move(pointer: usize, x: f32, y: f32) -> Option<(M, Event)> {
+		if !self.presses(pointer) {
+			return Option<(M, Event)>::none();
+		}
+		let press = self.press.get();
+		press.x = x;
+		press.y = y;
+		if press.dragging is Some {
+			press.moved = true;
+			return Option<(M, Event)>::none();
+		}
+		if self.spoilt || !press.slipped(x, y) {
+			return Option<(M, Event)>::none();
+		}
+		self.spoilt = true;
+		press.hold = Option<(Instant, Target<M>)>::none();
+		let axis = if (x - press.from_x).abs() > (y - press.from_y).abs() {
+			Axis::Row()
+		} else {
+			Axis::Column()
+		};
+		press.dragging = deepest(&press.targets, fn(on: On) -> bool { on.drags(axis) });
+		press.dragged(Phase::Began())
+	}
+
+	mut method& frame() -> Option<(M, Event)> {
+		if self.press is None || !self.press.get().moved {
+			return Option<(M, Event)>::none();
+		}
+		let press = self.press.get();
+		press.moved = false;
+		press.dragged(Phase::Moved())
+	}
+
+	mut method& tick(now: Instant) -> Option<(M, Event)> {
+		let due = self.deadline();
+		if due is None || now < due.unwrap() {
+			return Option<(M, Event)>::none();
+		}
+		self.hold()
+	}
+
+	mut method& hold() -> Option<(M, Event)> {
+		if self.press is None || self.press.get().hold is None {
+			return Option<(M, Event)>::none();
+		}
+		self.spoilt = true;
+		let (due, target) = self.press.get().hold.take();
+		Option<(M, Event)>::some(target.told("hold", Option<Drag>::none()))
+	}
+
+	mut method& lift(pointer: usize, x: f32, y: f32) -> Option<(M, Event)> {
+		self.release();
+		if !self.presses(pointer) {
+			return Option<(M, Event)>::none();
+		}
+		let press = self.press.take();
+		press.x = x;
+		press.y = y;
+		if press.dragging is Some {
+			return press.dragged(Phase::Ended());
+		}
+		if self.spoilt || press.slipped(x, y) {
+			self.spoilt = true;
+			return Option<(M, Event)>::none();
+		}
+		deepest(&press.targets, fn(on: On) -> bool { on is Click }).map(fn(target: Target<M>) -> (
+			M,
+			Event,
+		) { target.told("click", Option<Drag>::none()) })
+	}
+
+	mut method& cancel(pointer: usize) -> Option<(M, Event)> {
+		let ours = self.presses(pointer);
+		self.release();
+		if !ours {
+			return Option<(M, Event)>::none();
+		}
+		self.end()
+	}
+
+	mut method& lose() -> Option<(M, Event)> {
+		self.pressed = 0;
+		self.end()
+	}
+
+	mut method& release() {
+		if self.pressed > 0 {
+			self.pressed -= 1;
+		}
+	}
+
+	mut method& end() -> Option<(M, Event)> {
+		if self.press is None {
+			return Option<(M, Event)>::none();
+		}
+		self.spoilt = true;
+		self.press.take().dragged(Phase::Cancelled())
+	}
+}
