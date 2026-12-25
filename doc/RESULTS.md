@@ -1,7 +1,7 @@
 # Results that cannot be written
 
 A closure's type has no name, and a combinator's type holds its closure's
-type, so `then(fill(reader), fn ...)` has a type nobody can write. Two
+type, so `fill(reader).then(fn ...)` has a type nobody can write. Two
 features let a function return one anyway: a result type the body gives,
 and associated types in traits.
 
@@ -13,9 +13,9 @@ fn adder(by: usize) -> infer {
 }
 
 fn turn(reader: Reader) -> infer {
-    then(fill(reader), fn(filled: (Reader, Result<usize, IoError>)) -> infer {
+    fill(reader).then(fn(filled: (Reader, Result<usize, IoError>)) -> infer {
         ...
-        map(write_all(reader, bytes), fn(written: (Reader, Option(IoError))) -> infer { ... })
+        write_all(reader, bytes).map(fn(written: (Reader, Option(IoError))) -> infer { ... })
     })
 }
 ```
@@ -91,7 +91,7 @@ all of it the compiler's own new lines). Moving from "no `->`" to `-> infer`:
 
 ```evg
 fn turn(reader: Reader) -> impl Future {
-    then(fill(reader), fn(filled: (Reader, Result<usize, IoError>)) -> infer { ... })
+    fill(reader).then(fn(filled: (Reader, Result<usize, IoError>)) -> infer { ... })
 }
 
 fn adder(by: usize) -> impl Copy + Call<usize, usize> {
@@ -150,7 +150,7 @@ compiler's own new lines.
 
 ```evg
 fn tick() -> impl Future {
-    map(sleep(PERIOD), fn(woke: Instant) -> Shown { Shown::Ticked() })
+    sleep(PERIOD).map(fn(woke: Instant) -> Shown { Shown::Ticked() })
 }
 
 impl Outside for Running {

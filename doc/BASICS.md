@@ -1266,15 +1266,16 @@ end the wait: `wake_at(time)`, or `wake_on(source, &mut watcher)` for a
 descriptor. A future is polled again only when one of those happens.
 
 Futures are built from others, as plain generic structs with no allocation
-and no dynamic dispatch. A function passed to one is any `Call`:
+and no dynamic dispatch. The first five are `Future`'s own methods, so they
+chain (`sleep(span).map(f).timeout(limit)`). A function passed to one is any `Call`:
 
 | | |
 |---|---|
-| `map(a, f)` | `f` of `a`'s value |
-| `then(a, f)` | `a`, then the future `f` makes from its value |
-| `join(a, b)` | both, as a tuple |
-| `select(a, b)` | whichever is first; the other is dropped |
-| `timeout(a, span)` | `a`'s value, or none after `span` |
+| `a.map(f)` | `f` of `a`'s value |
+| `a.then(f)` | `a`, then the future `f` makes from its value |
+| `a.join(b)` | both, as a tuple |
+| `a.select(b)` | whichever is first; the other is dropped |
+| `a.timeout(span)` | `a`'s value, or none after `span` |
 | `repeat(start, body)` | the loop with a wait in it: `body(state)` is a future of a `Step`, `Step::Again(state)` or `Step::Done(value)` |
 | `OneOf<A, B>::Left(a)`, `Right(b)` | either of two types of future in one type; gives an `Either<A::Out, B::Out>`, a pattern of `Left` and `Right` |
 | `choose(right, state, left, other)` | the `OneOf` of `left(state)` or, when `right`, of `other(state)` |
