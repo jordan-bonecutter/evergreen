@@ -1,0 +1,33 @@
+use platform::atomic::compare_and_swap;
+
+type Slot = struct {
+	word: usize;
+	value: usize | shape(usize);
+} where {
+	fact free = self.word == 0 <=> typeof(self.value) == usize;
+};
+
+fn take(shared: &volatile Slot) -> usize ensures result == 0 => typeof(shared.value) == usize {
+	update shared.free with {
+		typeof(shared.value) == usize;
+	} by {
+		compare_and_swap(&shared.word, 0, 1)
+	}
+}
+
+fn twice(shared: &volatile Slot) -> usize {
+	if take(shared) != 0 {
+		return 1;
+	}
+	update shared.free with {
+		typeof(shared.value) == usize;
+	} by {
+		compare_and_swap(&shared.word, 0, 1)
+	}
+}
+
+fn main() {
+	let five: usize = 5;
+	let slot = Slot { word: 0, value: five };
+	twice(&volatile slot);
+}

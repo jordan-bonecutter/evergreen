@@ -1,0 +1,36 @@
+use std::sync::mutex::Mutex;
+use std::thread::both;
+use std::vec::Vec;
+
+const TIMES: usize = 1000000;
+
+fn count(shared: &volatile Mutex<usize>) -> usize {
+	for i in 0..TIMES {
+		Mutex<usize>::with(shared, fn(total: &mut usize) {
+			*total += 1;
+		});
+	}
+	TIMES
+}
+
+fn main() {
+	let total = Mutex<usize>::new(0);
+	let shared = &volatile total;
+	let done = both(fn() -> usize { count(shared) }, fn() -> usize { count(shared) });
+	let made = Vec<usize>::new();
+	let pushed = both(fn() -> usize {
+		let local = Vec<usize>::new();
+		for i in 0..1000 {
+			local.push(i);
+		}
+		local.len
+	}, fn() -> usize {
+		for i in 0..1000 {
+			made.push(i);
+		}
+		made.len
+	});
+	Mutex<usize>::lock(shared);
+	print("{*Mutex<usize>::get(shared)} of {done.0 + done.1}, {pushed.0 + pushed.1}\n");
+	Mutex<usize>::unlock(shared);
+}
