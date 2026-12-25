@@ -1,0 +1,120 @@
+use std::audio::Bits;
+
+const FIXED: array(i64, 20) = [0, 0, 0, 0, 1, 0, 0, 0, 2, -1, 0, 0, 3, -3, 1, 0, 4, -6, 4, -1];
+
+fn signed_long(bits: &mut Bits, width: u64) -> i64 where width <= 64 {
+	if width == 0 {
+		return 0;
+	}
+	let unused = 64 - width;
+	(bits.read_long(width) << unused).into_i64_bits() >> unused.into_i64()
+}
+
+fn subframe(bits: &mut Bits, planes: &mut Planes, channel: usize, depth: u64) -> bool
+	where channel < planes.count && depth <= 33
+{
+	if bits.flag() {
+		return false;
+	}
+	let kind = bits.read(6).into_usize();
+	let wasted: u64 = 0;
+	if bits.flag() {
+		wasted = bits.unary().into_u64() + 1;
+	}
+	if wasted >= depth {
+		return false;
+	}
+	let width = depth - wasted;
+	let size = planes.size;
+	if kind == 0 {
+		let value = signed_long(bits, width);
+		for index in 0..size {
+			planes.samples[planes.at(channel, index)] = value;
+		}
+	} else if kind == 1 {
+		for index in 0..size {
+			planes.samples[planes.at(channel, index)] = signed_long(bits, width);
+		}
+	} else if kind >= 8 && kind <= 12 {
+		let order = kind - 8;
+		let coefficients: array(i64, 32) = [0; 32];
+		let fixed = FIXED;
+		for at in 0..order {
+			coefficients[at] = fixed[order * 4 + at];
+		}
+		if !predicted(bits, planes, channel, width, order, &coefficients, 0) {
+			return false;
+		}
+	} else if kind >= 32 {
+		let order = kind - 31;
+		let warm = warm_up(bits, planes, channel, width, order);
+		let precision = bits.read(4).into_u64() + 1;
+		let shift = bits.signed(5);
+		if !warm || precision == 16 || shift < 0 {
+			return false;
+		}
+		let coefficients: array(i64, 32) = [0; 32];
+		for at in 0..order.min(32) {
+			coefficients[at] = bits.signed(precision.min(32)).into_i64();
+		}
+		if !lpc(bits, planes, channel, order, &coefficients, shift.into_i64()) {
+			return false;
+		}
+	} else {
+		return false;
+	}
+	if wasted > 0 {
+		for index in 0..size {
+			let at = planes.at(channel, index);
+			planes.samples[at] = planes.samples[at] << wasted.into_i64();
+		}
+	}
+	true
+}
+
+fn warm_up(bits: &mut Bits, planes: &mut Planes, channel: usize, width: u64, order: usize) -> bool
+	where channel < planes.count && width <= 33
+{
+	if order > planes.size {
+		return false;
+	}
+	for index in 0..order {
+		planes.samples[planes.at(channel, index)] = signed_long(bits, width);
+	}
+	true
+}
+
+fn predicted(
+	bits: &mut Bits,
+	planes: &mut Planes,
+	channel: usize,
+	width: u64,
+	order: usize,
+	coefficients: &array(i64, 32),
+	shift: i64,
+) -> bool where channel < planes.count && width <= 33 {
+	warm_up(bits, planes, channel, width, order)
+		&& lpc(bits, planes, channel, order, coefficients, shift)
+}
+
+fn lpc(
+	bits: &mut Bits,
+	planes: &mut Planes,
+	channel: usize,
+	order: usize,
+	coefficients: &array(i64, 32),
+	shift: i64,
+) -> bool where channel < planes.count {
+	if order > 32 || !residual(bits, planes, channel, order) {
+		return false;
+	}
+	let base = planes.at_start(channel);
+	for index in order..planes.size {
+		let sum: i64 = 0;
+		for step in 0..order {
+			sum += coefficients[step] * planes.samples[base + index - 1 - step];
+		}
+		planes.samples[base + index] += sum >> shift;
+	}
+	true
+}

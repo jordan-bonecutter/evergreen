@@ -1,0 +1,50 @@
+use std::wayland::arguments::Arguments;
+use std::wayland::buffer::Buffer;
+use std::wayland::callback::Callback;
+use std::wayland::connection::Connection;
+use std::wayland::message::Message;
+use std::wayland::reader::Reader;
+use std::wayland::surface_event::SurfaceEvent;
+
+type Surface = struct {
+	id: u32;
+};
+
+impl Surface {
+	method& attach(buffer: &Buffer, wire: &mut Connection) {
+		wire.send(self.id, 1, Arguments::new().uint(buffer.id).int(0).int(0));
+	}
+
+	method& frame(wire: &mut Connection) -> Callback {
+		let callback = Callback { id: wire.new_id() };
+		wire.send(self.id, 3, Arguments::new().uint(callback.id));
+		callback
+	}
+
+	method& commit(wire: &mut Connection) {
+		wire.send(self.id, 6, Arguments::new());
+	}
+
+	method& set_buffer_scale(scale: i32, wire: &mut Connection) {
+		wire.send(self.id, 8, Arguments::new().int(scale));
+	}
+
+	method& damage_buffer(x: i32, y: i32, width: i32, height: i32, wire: &mut Connection) {
+		wire.send(self.id, 9, Arguments::new().int(x).int(y).int(width).int(height));
+	}
+
+	fn event(message: &Message) -> Option<SurfaceEvent> {
+		let reader = Reader::of(message);
+		if message.opcode == 0 {
+			return reader
+				.uint()
+				.map(fn(output: u32) -> SurfaceEvent { SurfaceEvent::Entered(output) });
+		}
+		if message.opcode == 1 {
+			return reader
+				.uint()
+				.map(fn(output: u32) -> SurfaceEvent { SurfaceEvent::Left(output) });
+		}
+		Option<SurfaceEvent>::Some(SurfaceEvent::Ignored())
+	}
+}

@@ -48,6 +48,9 @@ fn options() -> Result<Options, String> {
             _ => options.input = argument.into(),
         }
     }
+    if options.input.is_dir() {
+        options.input = options.input.join("main.evg");
+    }
     match options.input.as_os_str().is_empty() {
         true => Err("usage: seed <file.evg> [-o out] [--machine m] [--platform p] [--root dir]".to_owned()),
         false => Ok(options),
@@ -57,6 +60,9 @@ fn options() -> Result<Options, String> {
 fn compile(eval: &mut Eval, input: &Path) -> Res<Vec<u8>> {
     let nowhere = Span { file: 0, at: 0 };
     let module = eval.load(input.to_owned(), nowhere)?;
+    if let Some(dir) = eval.home(module) {
+        eval.package(&dir, nowhere)?;
+    }
     let Some(Value::Fn(main)) = eval.member(module, "main", nowhere)? else { return fail(nowhere, "the program has no `fn main`") };
     let program = lower::lower(eval, main)?;
     register::emit(eval, &program)

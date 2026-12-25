@@ -3,6 +3,8 @@ set -eu
 set -o pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../tree-sitter-evergreen"
 root=$(cd ../.. && pwd)
+export TREE_SITTER_LIBDIR=$root/build/tree-sitter
+mkdir -p "$TREE_SITTER_LIBDIR"
 make --silent
 tree-sitter test > /dev/null 2>&1
 files=$root/build/grammar.files

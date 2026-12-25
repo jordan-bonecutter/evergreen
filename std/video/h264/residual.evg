@@ -1,0 +1,113 @@
+use std::video::h264::stream::Stream;
+
+fn table_for(context: i32) -> usize ensures result <= 4 {
+	if context < 0 {
+		4
+	} else if context < 2 {
+		0
+	} else if context < 4 {
+		1
+	} else if context < 8 {
+		2
+	} else {
+		3
+	}
+}
+
+fn prefix(stream: &mut Stream) -> u32 {
+	let zeros = stream.peek(32).leading_zeros().into_u64();
+	if zeros >= 32 {
+		stream.bad = true;
+		return 0;
+	}
+	stream.skip(zeros + 1);
+	zeros.into_u32_trunc()
+}
+
+fn levels(stream: &mut Stream, total: usize, ones: usize, into: &mut array(i32, 16)) {
+	for at in 0..ones.min(3).min(total) {
+		into[at & 15] = if stream.flag() { -1 } else { 1 };
+	}
+	let suffix_length: u64 = if total > 10 && ones < 3 { 1 } else { 0 };
+	for at in ones.min(total)..total.min(16) {
+		let leading = prefix(stream);
+		let suffix_size: u64 = if leading == 14 && suffix_length == 0 {
+			4
+		} else if leading >= 15 {
+			(leading - 3).into_u64().min(31)
+		} else {
+			suffix_length
+		};
+		let code: i64 = (leading.min(15).into_i64() << suffix_length.min(6).into_i64())
+			+ stream.read(suffix_size.min(31)).into_i64();
+		if leading >= 15 && suffix_length == 0 {
+			code += 15;
+		}
+		if leading >= 16 {
+			code += (1 << (leading - 3).min(40).into_i64()) - 4096;
+		}
+		if at == ones && ones < 3 {
+			code += 2;
+		}
+		let level = if code & 1 == 0 { (code + 2) >> 1 } else { (0 - code - 1) >> 1 };
+		if suffix_length == 0 {
+			suffix_length = 1;
+		}
+		if level.abs() > (3 << (suffix_length - 1).min(6).into_i64()) && suffix_length < 6 {
+			suffix_length += 1;
+		}
+		into[at] = level.max(-1000000).min(1000000).into_i32();
+	}
+}
+
+fn residual_block(
+	stream: &mut Stream,
+	context: i32,
+	start: usize,
+	end: usize,
+	into: &mut array(i32, 16),
+) -> u8
+	where start <= end && end <= 15
+{
+	let max = end - start + 1;
+	let table = table_for(context);
+	let token = stream.code(table).into_usize();
+	let total = token >> 2;
+	let ones = token & 3;
+	if total == 0 {
+		return 0;
+	}
+	if total > max {
+		stream.bad = true;
+		return 0;
+	}
+	let found: array(i32, 16) = [0; 16];
+	levels(stream, total, ones, &mut found);
+	let zeros: usize = 0;
+	if total < max {
+		let zero_table = if table == 4 { 20 + total - 1 } else { 5 + total - 1 };
+		zeros = stream.code(zero_table).into_usize();
+	}
+	if zeros + total > max {
+		stream.bad = true;
+		return 0;
+	}
+	let position = start + total + zeros;
+	for at in 0..total {
+		let run: usize = 0;
+		if at + 1 < total && zeros > 0 {
+			run = stream.code(23 + zeros.min(7) - 1).into_usize();
+			if run > zeros {
+				stream.bad = true;
+				return 0;
+			}
+		} else if at + 1 == total {
+			run = zeros;
+		}
+		zeros -= run;
+		position = position - 1;
+		into[position & 15] = found[at & 15];
+		position = position - run;
+	}
+	total.into_u8_trunc()
+}

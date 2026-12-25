@@ -1,0 +1,123 @@
+use std::crypto::montgomery::Montgomery;
+use std::crypto::montgomery::below;
+use std::crypto::montgomery::is_zero;
+
+const FIELD: Montgomery = Montgomery {
+	modulus: [
+		0xffffffff, 0xffffffff, 0xffffffff, 0x00000000, 0x00000000, 0x00000000, 0x00000001,
+		0xffffffff,
+	],
+	inverse: 0x00000001,
+	square: [
+		0x00000003, 0x00000000, 0xffffffff, 0xfffffffb, 0xfffffffe, 0xffffffff, 0xfffffffd,
+		0x00000004,
+	],
+};
+const B: array(u64, 8) = [
+	0x27d2604b, 0x3bce3c3e, 0xcc53b0f6, 0x651d06b0, 0x769886bc, 0xb3ebbd55, 0xaa3a93e7, 0x5ac635d8,
+];
+const P256_BASE_X: array(u64, 8) = [
+	0xd898c296, 0xf4a13945, 0x2deb33a0, 0x77037d81, 0x63a440f2, 0xf8bce6e5, 0xe12c4247, 0x6b17d1f2,
+];
+const P256_BASE_Y: array(u64, 8) = [
+	0x37bf51f5, 0xcbb64068, 0x6b315ece, 0x2bce3357, 0x7c0f9e16, 0x8ee7eb4a, 0xfe1a7f9b, 0x4fe342e2,
+];
+
+type P256Point = struct {
+	x: array(u64, 8);
+	y: array(u64, 8);
+	z: array(u64, 8);
+};
+
+impl P256Point {
+	fn infinity() -> Self {
+		Self { x: FIELD.one(), y: FIELD.one(), z: [0; 8] }
+	}
+
+	fn base() -> Self {
+		Self { x: FIELD.into(P256_BASE_X), y: FIELD.into(P256_BASE_Y), z: FIELD.one() }
+	}
+
+	fn on_curve(x: array(u64, 8), y: array(u64, 8)) -> Option(Self) {
+		if !below(x, FIELD.modulus) || !below(y, FIELD.modulus) {
+			return Option(Self)::None();
+		}
+		let f = FIELD;
+		let mx = f.into(x);
+		let my = f.into(y);
+		let three_x = f.add(f.add(mx, mx), mx);
+		let right = f.add(f.sub(f.mul(f.mul(mx, mx), mx), three_x), f.into(B));
+		let difference = f.sub(f.mul(my, my), right);
+		if !is_zero(difference) {
+			return Option(Self)::None();
+		}
+		Option(Self)::Some(Self { x: mx, y: my, z: f.one() })
+	}
+
+	method& is_infinity() -> bool {
+		is_zero(self.z)
+	}
+
+	method& affine_x() -> array(u64, 8) {
+		let f = FIELD;
+		let inverse = f.inverse_of(self.z);
+		f.out(f.mul(self.x, f.mul(inverse, inverse)))
+	}
+
+	method& doubled() -> Self {
+		let f = FIELD;
+		if self.is_infinity() || is_zero(self.y) {
+			return Self::infinity();
+		}
+		let delta = f.mul(self.z, self.z);
+		let gamma = f.mul(self.y, self.y);
+		let beta = f.mul(self.x, gamma);
+		let product = f.mul(f.sub(self.x, delta), f.add(self.x, delta));
+		let alpha = f.add(f.add(product, product), product);
+		let beta2 = f.add(beta, beta);
+		let beta4 = f.add(beta2, beta2);
+		let x = f.sub(f.mul(alpha, alpha), f.add(beta4, beta4));
+		let yz = f.add(self.y, self.z);
+		let z = f.sub(f.sub(f.mul(yz, yz), gamma), delta);
+		let gamma_squared = f.mul(gamma, gamma);
+		let gamma2 = f.add(gamma_squared, gamma_squared);
+		let gamma4 = f.add(gamma2, gamma2);
+		let y = f.sub(f.mul(alpha, f.sub(beta4, x)), f.add(gamma4, gamma4));
+		Self { x: x, y: y, z: z }
+	}
+
+	method& plus(other: &Self) -> Self {
+		let f = FIELD;
+		if self.is_infinity() {
+			return *other;
+		}
+		if other.is_infinity() {
+			return *self;
+		}
+		let z1z1 = f.mul(self.z, self.z);
+		let z2z2 = f.mul(other.z, other.z);
+		let u1 = f.mul(self.x, z2z2);
+		let u2 = f.mul(other.x, z1z1);
+		let s1 = f.mul(f.mul(self.y, other.z), z2z2);
+		let s2 = f.mul(f.mul(other.y, self.z), z1z1);
+		let h = f.sub(u2, u1);
+		let lean = f.sub(s2, s1);
+		if is_zero(h) {
+			if is_zero(lean) {
+				return self.doubled();
+			}
+			return Self::infinity();
+		}
+		let h2 = f.add(h, h);
+		let i = f.mul(h2, h2);
+		let j = f.mul(h, i);
+		let r = f.add(lean, lean);
+		let v = f.mul(u1, i);
+		let x = f.sub(f.sub(f.mul(r, r), j), f.add(v, v));
+		let s1j = f.mul(s1, j);
+		let y = f.sub(f.mul(r, f.sub(v, x)), f.add(s1j, s1j));
+		let zz = f.add(self.z, other.z);
+		let z = f.mul(f.sub(f.sub(f.mul(zz, zz), z1z1), z2z2), h);
+		Self { x: x, y: y, z: z }
+	}
+}

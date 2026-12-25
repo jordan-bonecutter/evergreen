@@ -1,0 +1,96 @@
+use std::trig::cos;
+use std::trig::sin;
+
+type Imdct = struct {
+	quarter: usize;
+	fft: Fft;
+	cosines: Vec<f32>;
+	sines: Vec<f32>;
+	real: Vec<f32>;
+	imaginary: Vec<f32>;
+	scale: f32;
+} where {
+	fact sized = self.cosines.len == self.quarter
+		&& self.sines.len == self.quarter
+		&& self.real.len == self.quarter
+		&& self.imaginary.len == self.quarter;
+};
+
+impl Imdct {
+	fn new(bits: u64, scale: f32) -> Imdct where 3 <= bits && bits <= 12 {
+		let length: usize = 1 << bits.into_usize();
+		let quarter = length / 4;
+		let cosines = Vec<f32>::new();
+		let sines = Vec<f32>::new();
+		for k in 0..quarter {
+			let angle = TAU * (k.into_f64() + 0.125) / length.into_f64();
+			cosines.push(cos(angle).into_f32());
+			sines.push(sin(angle).into_f32());
+		}
+		if cosines.len != quarter || sines.len != quarter {
+			panic("an IMDCT table has one entry per quarter point");
+		}
+		Imdct {
+			quarter: quarter,
+			fft: Fft::new(bits - 2),
+			cosines: cosines,
+			sines: sines,
+			real: Vec<f32>::filled(0.0, quarter),
+			imaginary: Vec<f32>::filled(0.0, quarter),
+			scale: scale,
+		}
+	}
+
+	mut method& run(spectrum: &Coefficients, from: usize, out: &mut array(f32, 2048)) {
+		let quarter = self.quarter;
+		if quarter > 512 {
+			return;
+		}
+		let half = 2 * quarter;
+		let eighth = quarter / 2;
+		if from > 1024 || 1024 - from < half || eighth == 0 || 2 * eighth > quarter {
+			return;
+		}
+		for k in 0..quarter {
+			let a = spectrum.values[from + 2 * k];
+			let b = spectrum.values[from + half - 1 - 2 * k];
+			let c = self.cosines[k];
+			let s = self.sines[k];
+			self.real[k] = (a * c + b * s) * self.scale;
+			self.imaginary[k] = (b * c - a * s) * self.scale;
+		}
+		self.fft.run(&mut self.real, &mut self.imaginary);
+		if self.real.len != quarter || self.imaginary.len != quarter {
+			return;
+		}
+		for k in 0..quarter {
+			let c = self.cosines[k];
+			let s = self.sines[k];
+			let r = self.real[k];
+			let i = self.imaginary[k];
+			self.real[k] = r * c + i * s;
+			self.imaginary[k] = i * c - r * s;
+		}
+		for j in 0..eighth {
+			if j + eighth >= quarter {
+				return;
+			}
+			let a = self.real[eighth + j];
+			let b = self.imaginary[eighth - 1 - j];
+			let c = self.imaginary[j];
+			let d = self.real[quarter - 1 - j];
+			let e = self.imaginary[eighth + j];
+			let f = self.real[eighth - 1 - j];
+			let g = self.real[j];
+			let h = self.imaginary[quarter - 1 - j];
+			out[(2 * j) & 2047] = a;
+			out[(2 * j + 1) & 2047] = 0.0 - b;
+			out[(quarter + 2 * j) & 2047] = c;
+			out[(quarter + 2 * j + 1) & 2047] = 0.0 - d;
+			out[(half + 2 * j) & 2047] = e;
+			out[(half + 2 * j + 1) & 2047] = 0.0 - f;
+			out[(half + quarter + 2 * j) & 2047] = 0.0 - g;
+			out[(half + quarter + 2 * j + 1) & 2047] = h;
+		}
+	}
+}

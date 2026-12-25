@@ -22,7 +22,7 @@ Code days and the wasm32 tests.
 | Step | Files | What it does |
 |------|-------|--------------|
 | Parse | `lexer`, `parser`, `tree`, `node` | Source to a flat tree of `Node`s |
-| Evaluate | `evaluator`, `types`, `value`, `builtins` | Runs ideal code: types, constants, the functions an `ideal fn` returns, and the target's own functions. A file is one module however it is named: `load` knows it by its real path, and messages show the name it was first loaded by |
+| Evaluate | `evaluator`, `types`, `value`, `builtins` | Runs ideal code: types, constants, the functions an `ideal fn` returns, and the target's own functions. A file is one module however it is named: `load` knows it by its real path, and messages show the name it was first loaded by. A directory's files without `fn main` are one package (`package`, `packages`): a name a file's own scope lacks is looked up there before the builtins and the prelude, a path step into a directory that finds no file or subdirectory takes the package's item, and a file parsed only for its package turns on the work for `ideal` type parameters (`ideals`) once one of its items is used, not when it is parsed |
 | Lower | `lowering`, `inst`, `routine` | Every function reachable from `main` becomes a routine: instructions over slots in a frame. So does every other function in the program's own files, so that it is checked; `ideal fn`s and what they return are checked where they are used. Contracts, facts and casts become proof instructions between `GHOST` and `REAL`. A field read assumes its struct's facts, except where every fact links a union field's `typeof` to other fields (`Node`, `Value`, `Option`): there only a read of a union field assumes them, and a write, move or lending call through another field assumes them just before it |
 | Check | `check`, `borrows`, `areas`, `ownership`, `summary` | Moves, drops and references. Leaves one summary per routine: what it frees, writes and keeps. Routines that call each other are summarised together until nothing grows, re-checking in each round only those whose callees' summaries grew |
 | Verify | `verifier`, `cell` | Runs each routine symbolically and hands every obligation to the prover. A routine of a generic is run once, with its parameters abstract. A call forgets what it may write behind a `&mut` argument only in the fields its callee's summary writes, directly or through memory they own or borrow. Then strips the proof instructions |
@@ -472,6 +472,11 @@ bits, a float result, a double argument, nine words and nine doubles) and
 calls its own doors through a table it builds, on both machines.
 `examples/android_jni` ran on the emulator (Android 13); its log is in its
 README.
+
+### iOS
+
+`--machine aarch64/shared --platform ios/aarch64` gives a Mach-O executable
+whose every system function is a libSystem import; see `doc/IOS.md`.
 
 ### What an operation computes
 

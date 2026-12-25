@@ -1,0 +1,59 @@
+use std::wayland::message::Message;
+use std::wayland::pointer_event::PointerEvent;
+use std::wayland::reader::Reader;
+
+type Pointer = struct {
+	id: u32;
+};
+
+impl Pointer {
+	fn event(message: &Message) -> Option<PointerEvent> {
+		let reader = Reader::of(message);
+		if message.opcode == 0 {
+			let serial = reader.uint();
+			let surface = reader.uint();
+			let x = reader.fixed();
+			let y = reader.fixed();
+			if serial is None || surface is None || x is None || y is None {
+				return Option<PointerEvent>::None();
+			}
+			return Option<PointerEvent>::Some(
+				PointerEvent::Entered((serial.unwrap(), x.unwrap(), y.unwrap()))
+			);
+		}
+		if message.opcode == 1 {
+			return Option<PointerEvent>::Some(PointerEvent::Left());
+		}
+		if message.opcode == 2 {
+			let time = reader.uint();
+			let x = reader.fixed();
+			let y = reader.fixed();
+			if time is None || x is None || y is None {
+				return Option<PointerEvent>::None();
+			}
+			return Option<PointerEvent>::Some(PointerEvent::Moved((x.unwrap(), y.unwrap())));
+		}
+		if message.opcode == 3 {
+			let serial = reader.uint();
+			let time = reader.uint();
+			let button = reader.uint();
+			let state = reader.uint();
+			if serial is None || time is None || button is None || state is None {
+				return Option<PointerEvent>::None();
+			}
+			return Option<PointerEvent>::Some(
+				PointerEvent::Button((button.unwrap(), state.unwrap() == 1))
+			);
+		}
+		if message.opcode == 4 {
+			let time = reader.uint();
+			let axis = reader.uint();
+			let value = reader.fixed();
+			if time is None || axis is None || value is None {
+				return Option<PointerEvent>::None();
+			}
+			return Option<PointerEvent>::Some(PointerEvent::Axis((axis.unwrap(), value.unwrap())));
+		}
+		Option<PointerEvent>::Some(PointerEvent::Ignored())
+	}
+}

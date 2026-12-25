@@ -1,0 +1,46 @@
+use std::wayland::arguments::Arguments;
+use std::wayland::callback::Callback;
+use std::wayland::connection::Connection;
+use std::wayland::display_event::DisplayEvent;
+use std::wayland::message::Message;
+use std::wayland::reader::Reader;
+use std::wayland::registry::Registry;
+
+const DISPLAY: u32 = 1;
+
+type Display = struct {
+	id: u32;
+};
+
+impl Display {
+	fn sync(wire: &mut Connection) -> Callback {
+		let callback = Callback { id: wire.new_id() };
+		wire.send(DISPLAY, 0, Arguments::new().uint(callback.id));
+		callback
+	}
+
+	fn registry(wire: &mut Connection) -> Registry {
+		let registry = Registry { id: wire.new_id() };
+		wire.send(DISPLAY, 1, Arguments::new().uint(registry.id));
+		registry
+	}
+
+	fn event(message: &Message) -> Option<DisplayEvent> {
+		let reader = Reader::of(message);
+		if message.opcode == 0 {
+			let object = reader.uint();
+			let code = reader.uint();
+			let text = reader.string();
+			if object is None || code is None || text is None {
+				return Option<DisplayEvent>::None();
+			}
+			return Option<DisplayEvent>::Some(
+				DisplayEvent::Refused((object.unwrap(), code.unwrap(), "{text.unwrap()}"))
+			);
+		}
+		if message.opcode == 1 {
+			return reader.uint().map(fn(id: u32) -> DisplayEvent { DisplayEvent::Deleted(id) });
+		}
+		Option<DisplayEvent>::None()
+	}
+}

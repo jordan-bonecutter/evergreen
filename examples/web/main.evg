@@ -1,0 +1,112 @@
+use new_note::NewNote;
+use note::Note;
+use std::json::value::Value;
+use std::net::socket_addr::SocketAddr;
+use std::result::Result;
+use std::web::from_query::FromQuery;
+use std::web::handler0::handler0;
+use std::web::handler1::handler1;
+use std::web::json::Json;
+use std::web::json::json;
+use std::web::json_body::JsonBody;
+use std::web::logging::Logging;
+use std::web::methods::get;
+use std::web::methods::post;
+use std::web::path::Path;
+use std::web::query::Query;
+use std::web::query_map::QueryMap;
+use std::web::reply::Reply;
+use std::web::router::Router;
+use std::web::serve::serve;
+use std::web::status::Status;
+use std::web::text::Text;
+use std::web::text::text;
+use std::web::timing::Timing;
+use std::web::with_status::WithStatus;
+
+type App = struct {
+	visits: u64;
+	notes: Vec<Note>;
+	next: u64;
+};
+
+type Filter = struct {
+	containing: String;
+};
+
+impl FromQuery for Filter {
+	fn from_query(query: &QueryMap) -> Result<Filter, String> {
+		Result<Filter, String>::Ok(Filter { containing: "{query.get("containing").or("")}" })
+	}
+}
+
+fn hello(app: &mut App) -> Text {
+	app.visits += 1;
+	text("hello, visitor {app.visits}\n")
+}
+
+fn greet(app: &mut App, name: Path<String>) -> Text {
+	text("hello, {name.value}\n")
+}
+
+fn list_notes(app: &mut App, filter: Query<Filter>) -> Json<Value> {
+	let listed = Vec<Value>::new();
+	for note in app.notes.iter() {
+		if note.text.as_str().find_str(filter.value.containing.as_str()).is_some() {
+			listed.push(note.to_json());
+		}
+	}
+	json(Value::List(listed))
+}
+
+fn show_note(app: &mut App, id: Path<u64>) -> Reply<Json<Note>, Status> {
+	for note in app.notes.iter() {
+		if note.id == id.value {
+			return Reply<Json<Note>, Status>::Ok(json(note.copy()));
+		}
+	}
+	Reply<Json<Note>, Status>::Err(Status::NOT_FOUND)
+}
+
+fn make_note(app: &mut App, asked: JsonBody<NewNote>) -> WithStatus<Json<Note>> {
+	app.next += 1;
+	let note = Note { id: app.next, text: asked.value.text };
+	app.notes.push(note.copy());
+	Status::CREATED.with(json(note))
+}
+
+fn remove_note(app: &mut App, id: Path<u64>) -> Status {
+	let kept = Vec<Note>::new();
+	let found = false;
+	while app.notes.len != 0 {
+		let note = app.notes.pop().unwrap();
+		if note.id == id.value {
+			found = true;
+		} else {
+			kept.push(note);
+		}
+	}
+	while kept.len != 0 {
+		app.notes.push(kept.pop().unwrap());
+	}
+	if found { Status::NO_CONTENT } else { Status::NOT_FOUND }
+}
+
+fn missing(app: &mut App) -> WithStatus<Text> {
+	Status::NOT_FOUND.with(text("nothing here\n"))
+}
+
+fn main() -> Result<(), String> {
+	let notes = Router<App>::new()
+		.route("/notes", get(handler1(list_notes)).post(handler1(make_note)))
+		.route("/notes/:id", get(handler1(show_note)).delete(handler1(remove_note)));
+	let app = Router<App>::new()
+		.route("/", get(handler0(hello)))
+		.route("/hello/:name", get(handler1(greet)))
+		.nest("/api", notes)
+		.fallback(handler0(missing))
+		.layer(Timing {})
+		.layer(Logging::new())
+		.with_state(App { visits: 0, notes: Vec<Note>::new(), next: 0 });
+	serve(SocketAddr::loopback(0), &mut app)
+}

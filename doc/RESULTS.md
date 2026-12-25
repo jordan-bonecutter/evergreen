@@ -1,7 +1,7 @@
 # Results that cannot be written
 
 A closure's type has no name, and a combinator's type holds its closure's
-type, so `then(fill(reader), fn ...)` has a type nobody can write. Two
+type, so `fill(reader).then(fn ...)` has a type nobody can write. Two
 features let a function return one anyway: a result type the body gives,
 and associated types in traits.
 
@@ -13,9 +13,9 @@ fn adder(by: usize) -> infer {
 }
 
 fn turn(reader: Reader) -> infer {
-    then(fill(reader), fn(filled: (Reader, Result<usize, IoError>)) -> infer {
+    fill(reader).then(fn(filled: (Reader, Result<usize, IoError>)) -> infer {
         ...
-        map(write_all(reader, bytes), fn(written: (Reader, Option(IoError))) -> infer { ... })
+        write_all(reader, bytes).map(fn(written: (Reader, Option(IoError))) -> infer { ... })
     })
 }
 ```
@@ -49,8 +49,8 @@ since `compiler/` and `core/` do not use it.
   for the abstract parameters there, and again for each type it is applied
   to, since each is lowered anyway. `fn twice<F: Call<usize, usize>>(f: F,
   start: usize) -> infer { f(f(start)) }`.
-- **Naming it.** The type still has no name. A caller that must write it,
-  for an `Executor<F, ...>` or a field, takes it as a type parameter:
+- **Naming it.** A caller that must write it, for an `Executor<F, ...>` or
+  a field, writes `returnof(f)` (below) or takes it as a type parameter:
 
   ```evg
   fn serve<E: Future, F: Copy + Call<(Stream, bool), E>>(listener: Listener, reactor: Epoll, echo: F) {
@@ -91,7 +91,7 @@ all of it the compiler's own new lines). Moving from "no `->`" to `-> infer`:
 
 ```evg
 fn turn(reader: Reader) -> impl Future {
-    then(fill(reader), fn(filled: (Reader, Result<usize, IoError>)) -> infer { ... })
+    fill(reader).then(fn(filled: (Reader, Result<usize, IoError>)) -> infer { ... })
 }
 
 fn adder(by: usize) -> impl Copy + Call<usize, usize> {
@@ -146,6 +146,59 @@ Cost: a program without it pays three compares (6804.3M to 6806.6M on the
 old compiler source); self-compile goes from 6805M to 6850M (+0.7%) for the
 compiler's own new lines.
 
+## `returnof(f)`
+
+```evg
+fn tick() -> impl Future {
+    sleep(PERIOD).map(fn(woke: Instant) -> Shown { Shown::Ticked() })
+}
+
+impl Outside for Running {
+    type Work = returnof(tick);
+
+    mut method& work() -> Option(returnof(tick)) { ... Option(returnof(tick))::Some(tick()) }
+}
+
+type Model = struct { step: returnof(adder); held: returnof(kept<u8>); };
+```
+
+Jordan's ruling (Q80, spelling Q87): `returnof(f)` is the type `f` returns,
+written wherever a type is: a field, an associated type, a parameter, a
+result, `Vec<returnof(f)>`, `size_of(returnof(f))`. A generic is named with
+its type arguments, `returnof(kept<u8>)`. Nothing is declared beside `f`.
+
+- With `-> infer` the type is the concrete one the body gives, as callers of
+  `f` see it; with `-> impl Future` it is the opaque `impl Future of f`.
+  Another function's result is another type: `` expected `impl Call<usize,
+  usize> of adder`, found `impl Call<usize, usize> of doubler` ``.
+- A result that names itself through `returnof`, directly or through
+  another function, is refused: `` the result of `ping` names itself through
+  `returnof`, so it has no type ``. A generic named bare is refused:
+  `` `returnof` names a function, and a generic one with its type
+  arguments ``.
+- For now `returnof` is for a program's own functions; in `std`, `core`,
+  `machines` or `platforms` it is refused.
+- Not built: `returnof(kept<T>)` with the caller's own type parameter `T`
+  when `kept` returns `infer` (refused: write `-> impl ...` on `kept`); with
+  `-> impl` it works.
+- **How.** `returnof` is a builtin. A result already worked out is given
+  back. Otherwise the body must be lowered first, and the evaluator, which
+  works types out lazily, cannot ask lowering for that. So when one of the
+  program's own files is read (`Evaluator::named_results`), each
+  `returnof(f)` whose argument resolves at the top of the file puts `f` on
+  a list, with an edge from the function it is written in; the own files
+  reachable by `use` from the entry file are read at the start
+  (`Evaluator::preload`), and lowering compiles the listed functions, each
+  after the ones its own text names, before the next function it lowers
+  (`Lowering::await_definers`). An `-> impl` function's result named before
+  that is a placeholder known by its traits until `Evaluator::seal` writes
+  the body's type into it. Everything else stays lazy.
+
+Cost (instructions, same source, empty proof cache): hello 90.0M to 90.3M,
+AoC day 8 211.3M to 211.8M, self-compile 9042.5M to 9064.4M (+0.24%).
+Reading every module reachable by `use`, std included, cost day 8 +5% and
+was not kept.
+
 ## Associated types
 
 README3, "Traits":
@@ -188,6 +241,48 @@ fn fold<I: Iterator, A, F: Call<(A, I::Item), A>>(items: I, start: A, f: F) -> A
 
 Cost: the parser reads `type Name;` in a trait only; the evaluator looks
 the name up in the implementer when it is asked for.
+
+## Bounds on associated types
+
+```evg
+trait Driver {
+    type Work: Task;
+
+    mut method& work() -> Work;
+}
+
+fn drive<D: Driver>(driver: D) -> D::Work::Out {
+    driver.work().run()
+}
+
+fn numbered<D: Driver>(driver: D) -> usize where D::Work::Out == usize
+```
+
+Jordan's ruling (Q80): yes. The bound is spelled as a parameter's, `type
+Next: Driver + Copy;`.
+
+- **Where `Self` is known**, the type the `impl` gives must implement every
+  bound, refused at the `impl` and at each use where it stands for a
+  bounded parameter: `` `Counter` implements `Driver`, whose `type Work`
+  must implement `Task`, and `usize` does not ``.
+- **Where it is a parameter**, `D::Work` is made as `D` is, an abstract type
+  that claims the bounds, so its members, its own associated types
+  (`D::Work::Out`, as deep as the bounds go) and `where` equations through
+  it work as they do on `D`. A type bounded by its own trait (`type Next:
+  Step;`) is fine: each step is made when it is named.
+- **How.** The parser keeps the bounds in the associated type's
+  annotation. `Evaluator::associated` gives the abstract type the bounds,
+  resolved in the trait and bound under hidden names in the parameter's
+  scope (`bounded`); `Evaluator::bounds_met` checks a known type.
+  `Parser::equates` takes a `where` whose left side is rooted at a
+  parameter however long the path.
+
+`std::ui::android::outside::Outside<W>` lost its parameter: it gives `type
+Work: Future;`, and `run`, `Session` and the rest say `where A::Work::Out
+== M`.
+
+Cost: self-compile 8810.9M to 8824.8M (+0.16%, the compiler's own new
+lines; the old source +0.015%).
 
 ## `where A::Out == B::Out`
 

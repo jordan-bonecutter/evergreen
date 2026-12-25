@@ -1,0 +1,89 @@
+const BEGIN = "-----BEGIN CERTIFICATE-----";
+const END = "-----END CERTIFICATE-----";
+
+fn sextet(byte: u8) -> Option(u32) {
+	if byte >= 'A' && byte <= 'Z' {
+		return Option(u32)::Some((byte - 'A').into_u32());
+	}
+	if byte >= 'a' && byte <= 'z' {
+		return Option(u32)::Some((byte - 'a').into_u32() + 26);
+	}
+	if byte >= '0' && byte <= '9' {
+		return Option(u32)::Some((byte - '0').into_u32() + 52);
+	}
+	if byte == '+' {
+		return Option(u32)::Some(62);
+	}
+	if byte == '/' {
+		return Option(u32)::Some(63);
+	}
+	Option(u32)::None()
+}
+
+fn base64(text: str) -> Option(String) {
+	let bytes = String::new();
+	let group: u32 = 0;
+	let filled: usize = 0;
+	let padding: usize = 0;
+	for at in 0..text.len {
+		let byte = text.data[at];
+		if byte == '\n' || byte == '\r' || byte == ' ' || byte == '\t' {
+			continue;
+		}
+		if byte == '=' {
+			padding += 1;
+			group = group << 6;
+			filled += 1;
+		} else {
+			let value = sextet(byte);
+			if value.is_none() || padding != 0 {
+				return Option(String)::None();
+			}
+			group = (group << 6) | value.unwrap();
+			filled += 1;
+		}
+		if filled == 4 {
+			if padding > 2 {
+				return Option(String)::None();
+			}
+			bytes.push((group >> 16).into_u8_trunc());
+			if padding < 2 {
+				bytes.push((group >> 8).into_u8_trunc());
+			}
+			if padding < 1 {
+				bytes.push(group.into_u8_trunc());
+			}
+			group = 0;
+			filled = 0;
+			if padding != 0 {
+				padding = 3;
+			}
+		}
+	}
+	if filled != 0 {
+		return Option(String)::None();
+	}
+	Option(String)::Some(bytes)
+}
+
+fn certificates(text: str) -> Vec<String> {
+	let found = Vec<String>::new();
+	let rest = text;
+	while true {
+		let start = rest.find_str(BEGIN);
+		if start.is_none() {
+			return found;
+		}
+		let after = rest.try_after(start.unwrap() + BEGIN.len).or("");
+		let end = after.find_str(END);
+		if end.is_none() {
+			return found;
+		}
+		let decoded = base64(after.try_slice(0, end.unwrap()).or(""));
+		if decoded.is_some() {
+			found.push(decoded.unwrap());
+		}
+		rest = after.try_after(end.unwrap() + END.len).or("");
+	}
+	abort("a loop that never ends was left")
+}

@@ -1,0 +1,44 @@
+use std::crypto::digest::Digest;
+use std::crypto::hash::Hash;
+use std::crypto::hkdf::extract;
+use std::crypto::hmac::Hmac;
+use std::crypto::key_schedule::derive_secret;
+use std::crypto::key_schedule::expand_label;
+use std::crypto::sha256::Sha256;
+
+type KeySchedule = struct {
+	secret: Digest;
+};
+
+fn finished(base: &Digest, transcript: &Digest) -> Digest {
+	let key = expand_label<Sha256>(base.as_str(), "finished", "", 32);
+	Hmac<Sha256>::mac(key.as_str(), transcript.as_str())
+}
+
+impl KeySchedule {
+	fn early() -> Self {
+		let zeros: array(u8, 32) = [0; 32];
+		Self { secret: extract<Sha256>("", str { data: &zeros[0..32], len: 32 }) }
+	}
+
+	method& next(keying: str) -> Self {
+		let salt = self.derive("derived", &Sha256::digest(""));
+		Self { secret: extract<Sha256>(salt.as_str(), keying) }
+	}
+
+	fn handshake(shared: str) -> Self {
+		Self::early().next(shared)
+	}
+
+	method& master() -> Self {
+		let zeros: array(u8, 32) = [0; 32];
+		self.next(str { data: &zeros[0..32], len: 32 })
+	}
+
+	method& derive(label: str, transcript: &Digest) -> Digest where label.len <= 249 {
+		let secret = derive_secret<Sha256>(self.secret.as_str(), label, transcript);
+		let text = secret.as_str();
+		fact sized = text.len == transcript.len;
+		Digest::of(text)
+	}
+}

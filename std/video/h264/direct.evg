@@ -1,0 +1,165 @@
+use std::video::h264::around::Around;
+use std::video::h264::around::raster;
+use std::video::h264::info::Info;
+use std::video::h264::motion::eighth;
+use std::video::h264::motion::fill;
+use std::video::h264::motion::neighbour;
+use std::video::h264::motion::predict_motion;
+use std::video::h264::slot::Slot;
+
+type Colocated = struct {
+	reference: i32;
+	x: i32;
+	y: i32;
+	picture: i32;
+};
+
+fn minimum_positive(a: i32, b: i32) -> i32 {
+	if a >= 0 && b >= 0 { a.min(b) } else { a.max(b) }
+}
+
+fn colocated(found: Option(&const Info), x: usize, y: usize) -> Colocated {
+	if found is None {
+		return Colocated { reference: -1, x: 0, y: 0, picture: -1 };
+	}
+	let info = (found as Some);
+	if info.intra() {
+		return Colocated { reference: -1, x: 0, y: 0, picture: -1 };
+	}
+	let sub = eighth(x, y);
+	let list: usize = if info.refs[sub] >= 0 { 0 } else { 1 };
+	let at = (list * 32 + raster(x, y) * 2) % 64;
+	Colocated {
+		reference: info.refs[(list * 4 + sub) % 8].into_i32(),
+		x: info.mvs[at].into_i32(),
+		y: info.mvs[(at + 1) % 64].into_i32(),
+		picture: info.pictures[(list * 4 + sub) % 8],
+	}
+}
+
+fn corner(x: usize, y: usize, inference: bool) -> (usize, usize) {
+	if !inference {
+		return (x, y);
+	}
+	(if x >= 2 { 3 } else { 0 }, if y >= 2 { 3 } else { 0 })
+}
+
+fn spatial(
+	info: &mut Info,
+	around: &Around,
+	found: Option(&const Info),
+	short: bool,
+	subs: array(bool, 4),
+	inference: bool,
+) {
+	let done: array(bool, 16) = [false; 16];
+	let references: array(i32, 2) = [-1, -1];
+	for list in 0..2 {
+		let a = neighbour(info, &done, around, list, -1, 0);
+		let b = neighbour(info, &done, around, list, 0, -1);
+		let c = neighbour(info, &done, around, list, 4, -1);
+		if !c.available {
+			c = neighbour(info, &done, around, list, -1, -1);
+		}
+		references[list] = minimum_positive(
+			a.reference,
+			minimum_positive(b.reference, c.reference),
+		);
+	}
+	let zero = references[0] < 0 && references[1] < 0;
+	if zero {
+		references = [0, 0];
+	}
+	let vectors: array((i32, i32), 2) = [(0, 0), (0, 0)];
+	for list in 0..2 {
+		if !zero && references[list] >= 0 {
+			vectors[list] = predict_motion(
+				info,
+				&done,
+				around,
+				list,
+				0,
+				0,
+				4,
+				references[list],
+				0,
+				0,
+			);
+		}
+	}
+	for row in 0..4 {
+		for column in 0..4 {
+			if subs[eighth(column, row)] {
+				let place = corner(column, row, inference);
+				let col = colocated(found, place.0, place.1);
+				let still = short
+					&& col.reference == 0
+					&& col.x >= -1
+					&& col.x <= 1
+					&& col.y >= -1
+					&& col.y <= 1;
+				for list in 0..2 {
+					let reference = references[list];
+					let mv: (i32, i32) = if zero || reference < 0 || (reference == 0 && still) {
+						(0, 0)
+					} else {
+						vectors[list]
+					};
+					fill(info, list, column, row, 1, 1, reference, mv);
+				}
+			}
+		}
+	}
+}
+
+fn temporal(
+	info: &mut Info,
+	found: Option(&const Info),
+	slots: &Vec(Slot),
+	first: &Vec(usize),
+	later_poc: i64,
+	poc: i64,
+	subs: array(bool, 4),
+	inference: bool,
+) {
+	for row in 0..4 {
+		for column in 0..4 {
+			if subs[eighth(column, row)] {
+				let place = corner(column, row, inference);
+				let col = colocated(found, place.0, place.1);
+				let index: usize = 0;
+				let matched = false;
+				if col.reference >= 0 {
+					for at in 0..first.len {
+						let slot = slots.try_index(first[at]);
+						if !matched && slot is Some && (slot as Some).id == col.picture {
+							index = at;
+							matched = true;
+						}
+					}
+				}
+				let earlier_poc = poc;
+				let chosen = first.try_index(index);
+				if chosen is Some {
+					let slot = slots.try_index(*(chosen as Some));
+					if slot is Some {
+						earlier_poc = (slot as Some).poc;
+					}
+				}
+				let tb = (poc - earlier_poc).max(-128).min(127);
+				let td = (later_poc - earlier_poc).max(-128).min(127);
+				let forward: (i32, i32) = (col.x, col.y);
+				let backward: (i32, i32) = (0, 0);
+				if td != 0 {
+					let half = if td < 0 { (0 - td) / 2 } else { td / 2 };
+					let tx = (16384 + half.min(64)).checked_div(td).or(0);
+					let scale = ((tb * tx + 32) >> 6).max(-1024).min(1023).into_i32_trunc();
+					forward = ((scale * col.x + 128) >> 8, (scale * col.y + 128) >> 8);
+					backward = (forward.0 - col.x, forward.1 - col.y);
+				}
+				fill(info, 0, column, row, 1, 1, index.min(31).into_i32(), forward);
+				fill(info, 1, column, row, 1, 1, 0, backward);
+			}
+		}
+	}
+}

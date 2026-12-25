@@ -1,0 +1,29 @@
+use std::net::dns::resolve;
+use std::net::socket_addr::SocketAddr;
+use std::net::tcp_stream::TcpStream;
+use std::result::Result;
+use std::tls::client::Client;
+use std::tls::tls_error::TlsError;
+use std::tls::tls_error::refuse;
+use std::x509::roots::Roots;
+use std::x509::system_roots::system_roots;
+
+fn connect_with(host: str, port: u16, roots: &Roots) -> Result<Client<TcpStream>, TlsError> {
+	let address = resolve(host);
+	if address.is_none() {
+		return refuse<Client<TcpStream>>(TlsError::NO_ADDRESS);
+	}
+	let stream = TcpStream::connect(SocketAddr { ip: address.unwrap(), port: port });
+	if stream is Err {
+		return Result<Client<TcpStream>, TlsError>::Err(TlsError::io(stream.error()));
+	}
+	Client<TcpStream>::over(stream.unwrap(), host, roots)
+}
+
+fn connect(host: str, port: u16) -> Result<Client<TcpStream>, TlsError> {
+	let roots = system_roots();
+	if !(roots is Some) {
+		return refuse<Client<TcpStream>>(TlsError::NO_ROOTS);
+	}
+	connect_with(host, port, roots.get())
+}

@@ -1,0 +1,160 @@
+use platform::dom::surface;
+use platform::dom::wait;
+use std::fetch::fetch;
+use std::font::font::Font;
+use std::image::format::Format;
+use std::image::image::Image;
+use std::ui::align::Align;
+use std::ui::app::App;
+use std::ui::axis::Axis;
+use std::ui::colour::Colour;
+use std::ui::edges::Edges;
+use std::ui::event::Event;
+use std::ui::gradient::Gradient;
+use std::ui::icon::Icon;
+use std::ui::line::Line;
+use std::ui::mask::Mask;
+use std::ui::native::faces::Faces;
+use std::ui::native::loaded::Loaded;
+use std::ui::native::software::render;
+use std::ui::native::stage::Stage;
+use std::ui::node::Node;
+use std::ui::paint::Paint;
+use std::ui::ramp::Ramp;
+use std::ui::stop::Stop;
+use std::ui::web::run::CANVAS;
+use std::ui::web::screen::Screen;
+
+type Html = Node<u8>;
+
+type Masked = struct {
+	step: u8;
+};
+
+fn solid(colour: Colour, width: f32, height: f32) -> Html {
+	Html::empty().background(Paint::Solid(colour)).height(height).width(width)
+}
+
+fn ramped() -> Mask {
+	Mask::Linear(Ramp {
+		axis: Axis::Column(),
+		stops: Vec<Stop>::new()
+			.with(Stop { at: 0.0, alpha: 0.0 })
+			.with(Stop { at: 1.0, alpha: 1.0 }),
+	})
+}
+
+fn single() -> Html {
+	solid(Colour::rgb(200, 100, 50), 40.0, 20.0)
+		.masked_by(solid(Colour::WHITE, 40.0, 20.0).mask(ramped()).fade(Edges::left(20.0)))
+		.fade(Edges::right(12.0))
+		.opacity(0.5)
+}
+
+fn diamond() -> Icon {
+	Icon { fill: "M16,0L32,16L16,32L0,16Z", line: "", stroke: 0.0, view: 32.0, x: 0.0, y: 0.0 }
+}
+
+fn gradient() -> Html {
+	Html::empty()
+		.background(
+			Paint::Shade(Gradient {
+				from: Colour::WHITE,
+				to: Colour::rgb(40, 40, 40),
+				axis: Axis::Row(),
+			})
+		)
+		.height(24.0)
+		.width(24.0)
+}
+
+fn nested() -> Html {
+	gradient()
+		.masked_by(Html::icon(diamond(), 24.0, Colour::WHITE))
+		.masked_by(solid(Colour::WHITE, 24.0, 24.0).fade(Edges::all(6.0)))
+}
+
+fn in_mask() -> Html {
+	gradient().masked_by(
+		solid(Colour::WHITE, 24.0, 24.0).masked_by(Html::icon(diamond(), 24.0, Colour::WHITE))
+	)
+}
+
+fn wide() -> Html {
+	solid(Colour::WHITE, 800.0, 4.0).masked_by(solid(Colour::WHITE, 800.0, 4.0))
+}
+
+impl App<u8> for Masked {
+	mut method& update(message: u8, event: &Event) {
+		self.step += 1;
+	}
+
+	method& view() -> Html {
+		let children = Vec<Html>::new().with(
+			solid(
+				if self.step == 0 { Colour::rgb(255, 0, 0) } else { Colour::rgb(0, 0, 255) },
+				40.0,
+				20.0,
+			)
+		);
+		if self.step < 2 {
+			children.push(single());
+			children.push(nested());
+			children.push(in_mask());
+			children.push(wide());
+		}
+		children.push(solid(Colour::rgb(0, 255, 0), 40.0, 20.0));
+		Html::column(
+			Line { gap: 0.0, along: Align::Start(), across: Align::Start() },
+			children,
+		).on_click(1)
+	}
+}
+
+fn sampled(stage: &Stage<u8, Masked>) {
+	let image = Image::new(stage.width, stage.height, Format::RGBA).expect("the canvas fits");
+	for at in 0..image.bytes.len {
+		if at % 4 == 3 {
+			image.bytes[at] = 255;
+		}
+	}
+	render(&mut image, &stage.batch, &stage.glyphs.atlas, &stage.list.pictures);
+	for draw in stage.batch.draws.iter() {
+		if draw.texture is Layer && draw.texture as Layer == 0 {
+			let first = *stage.batch.vertices.try_index(draw.base).unwrap();
+			let last = *stage.batch.vertices.try_index(draw.base + 3).unwrap();
+			print(
+				"composite {first.x} {first.y} {last.x} {last.y} {first.u} {first.v} {last.u} {last.v} {first.colour.alpha}\n"
+			);
+		}
+	}
+	for y in 0..5 {
+		let line = String::new();
+		for x in 0..10 {
+			let (across, down) = (4 * x + 1, 21 + 4 * y);
+			let at = (down * stage.width + across) * 4;
+			line.push_str(
+				" {across},{down}={image.bytes.try_index(at).map(fn(red: &u8) -> u8 { *red }).or(0)}".as_str()
+			);
+		}
+		print("software{line}\n");
+	}
+}
+
+fn main() {
+	let font = fetch("../../examples/ui_native/LiberationSans-Regular.ttf").and_then(Font::parse);
+	if font is None || surface(CANVAS) == 0 {
+		return;
+	}
+	let screen = Screen<u8, Masked>::new(
+		Stage<u8, Masked>::new(Masked { step: 0 }, Faces::new(font.unwrap(), Vec<Loaded>::new()))
+	);
+	let told = false;
+	while true {
+		screen.take(wait());
+		if !told && screen.stage.batch.draws.len > 0 {
+			told = true;
+			sampled(&screen.stage);
+		}
+	}
+}

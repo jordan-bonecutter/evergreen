@@ -1,0 +1,26 @@
+use std::crypto::digest::Digest;
+use std::crypto::hash::Hash;
+use std::crypto::hkdf::LONGEST;
+use std::crypto::hkdf::expand;
+
+fn expand_label<H: Hash>(secret: str, label: str, context: str, length: usize) -> String
+	where label.len <= 249 && context.len <= 255 && length <= LONGEST
+	ensures result.bytes.len == length
+{
+	let info = String::new();
+	info.push((length >> 8).into_u8_trunc());
+	info.push((length & 255).into_u8());
+	info.push((6 + label.len).into_u8());
+	info.push_str("tls13 ");
+	info.push_str(label);
+	info.push(context.len.into_u8());
+	info.push_str(context);
+	expand<H>(secret, info.as_str(), length)
+}
+
+fn derive_secret<H: Hash>(secret: str, label: str, transcript: &Digest) -> String
+	where label.len <= 249
+	ensures result.bytes.len == transcript.len
+{
+	expand_label<H>(secret, label, transcript.as_str(), transcript.len)
+}

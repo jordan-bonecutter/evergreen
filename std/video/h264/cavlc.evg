@@ -1,0 +1,190 @@
+use std::video::h264::around::Around;
+use std::video::h264::around::context;
+use std::video::h264::around::raster;
+use std::video::h264::coded::Coded;
+use std::video::h264::dequant::Dequant;
+use std::video::h264::dequant::scale_large;
+use std::video::h264::dequant::scale_small;
+use std::video::h264::info::INTRA_16X16;
+use std::video::h264::info::Info;
+use std::video::h264::residual::residual_block;
+use std::video::h264::scans::ZIGZAG_4X4;
+use std::video::h264::scans::ZIGZAG_8X8;
+use std::video::h264::stream::Stream;
+use std::video::h264::transform::hadamard_4x4;
+
+fn block_x(index: usize) -> usize ensures result < 4 {
+	(index & 4) / 2 + (index & 1)
+}
+
+fn block_y(index: usize) -> usize ensures result < 4 {
+	(index & 8) / 4 + (index & 2) / 2
+}
+
+fn luma_dc(levels: &array(i32, 16), dequant: &Dequant, qp: i32, into: &mut Coded) {
+	let zigzag = ZIGZAG_4X4;
+	let matrix: array(i32, 16) = [0; 16];
+	for scan in 0..16 {
+		matrix[zigzag[scan].into_usize() & 15] = levels[scan];
+	}
+	hadamard_4x4(&mut matrix);
+	let factor = dequant.small_at(0, qp, 0);
+	let shift = qp / 6;
+	for at in 0..16 {
+		let value = if shift >= 6 {
+			(matrix[at] * factor) << (shift - 6)
+		} else {
+			(matrix[at] * factor + (1 << (5 - shift))) >> (6 - shift)
+		};
+		let target = raster(at % 4, at / 4);
+		into.coefficients[target * 16] = value;
+		if value != 0 {
+			into.nonzero[target] = true;
+		}
+	}
+}
+
+fn chroma_dc(
+	levels: &array(i32, 16),
+	dequant: &Dequant,
+	list: usize,
+	qp: i32,
+	component: usize,
+	into: &mut Coded,
+) {
+	let c0 = levels[0];
+	let c1 = levels[1];
+	let c2 = levels[2];
+	let c3 = levels[3];
+	let f: array(i32, 4) = [
+		c0 + c1 + c2 + c3,
+		c0 - c1 + c2 - c3,
+		c0 + c1 - c2 - c3,
+		c0 - c1 - c2 + c3,
+	];
+	let factor = dequant.small_at(list, qp, 0);
+	let shift = (qp / 6).max(0).min(8);
+	for k in 0..4 {
+		let value = ((f[k] * factor) << shift) >> 5;
+		let target = 16 + component.min(1) * 4 + k;
+		into.coefficients[target * 16] = value;
+		if value != 0 {
+			into.nonzero[target] = true;
+		}
+	}
+}
+
+fn residual(stream: &mut Stream, around: &Around, info: &mut Info, dequant: &Dequant) -> Coded {
+	let coded = Coded::new();
+	let intra = info.intra();
+	let whole = info.kind == INTRA_16X16;
+	let qp = info.qp;
+	let zigzag = ZIGZAG_4X4;
+	let zigzag_large = ZIGZAG_8X8;
+	let levels: array(i32, 16) = [0; 16];
+	if whole {
+		let nc = context(
+			around.luma_count(&info.counts, 0, 0, true),
+			around.luma_count(&info.counts, 0, 0, false),
+		);
+		levels = [0; 16];
+		residual_block(stream, nc, 0, 15, &mut levels);
+		luma_dc(&levels, dequant, qp, &mut coded);
+	}
+	let list: usize = if intra { 0 } else { 3 };
+	for index in 0..16 {
+		let x = block_x(index);
+		let y = block_y(index);
+		let r = raster(x, y);
+		info.counts[r] = 0;
+		if info.cbp & (1 << (index / 4).into_u8_trunc()) != 0 {
+			let nc = context(
+				around.luma_count(&info.counts, x, y, true),
+				around.luma_count(&info.counts, x, y, false),
+			);
+			levels = [0; 16];
+			let start: usize = if whole { 1 } else { 0 };
+			let count = residual_block(stream, nc, start, 15, &mut levels);
+			info.counts[r] = count;
+			if count > 0 {
+				if info.transform_8x8 {
+					let large: usize = if intra { 0 } else { 1 };
+					let base = (index / 4) * 64;
+					for scan in 0..16 {
+						if levels[scan] != 0 {
+							let position = zigzag_large[(scan * 4 + index % 4) & 63].into_usize()
+								& 63;
+							coded.coefficients[(base + position) % 384] = scale_large(
+								levels[scan],
+								dequant.large_at(large, qp, position),
+								qp,
+							);
+						}
+					}
+					coded.nonzero[index / 4] = true;
+				} else {
+					for scan in start..16 {
+						if levels[scan] != 0 {
+							let position = zigzag[scan].into_usize() & 15;
+							coded.coefficients[r * 16 + position] = scale_small(
+								levels[scan],
+								dequant.small_at(list, qp, position),
+								qp,
+							);
+						}
+					}
+					coded.nonzero[r] = true;
+				}
+			}
+		}
+	}
+	let chroma = info.cbp >> 4;
+	if chroma != 0 {
+		for component in 0..2 {
+			levels = [0; 16];
+			residual_block(stream, -1, 0, 3, &mut levels);
+			chroma_dc(
+				&levels,
+				dequant,
+				list + 1 + component,
+				info.chroma_qp[component],
+				component,
+				&mut coded,
+			);
+		}
+	}
+	for component in 0..2 {
+		for k in 0..4 {
+			info.counts[16 + component * 4 + k] = 0;
+		}
+	}
+	if chroma == 2 {
+		for component in 0..2 {
+			let qpc = info.chroma_qp[component];
+			for k in 0..4 {
+				let base = 16 + component * 4;
+				let nc = context(
+					around.chroma_count(&info.counts, base, k & 1, k / 2, true),
+					around.chroma_count(&info.counts, base, k & 1, k / 2, false),
+				);
+				levels = [0; 16];
+				let count = residual_block(stream, nc, 1, 15, &mut levels);
+				info.counts[base + k] = count;
+				if count > 0 {
+					for scan in 1..16 {
+						if levels[scan] != 0 {
+							let position = zigzag[scan].into_usize() & 15;
+							coded.coefficients[(base + k) * 16 + position] = scale_small(
+								levels[scan],
+								dequant.small_at(list + 1 + component, qpc, position),
+								qpc,
+							);
+						}
+					}
+					coded.nonzero[base + k] = true;
+				}
+			}
+		}
+	}
+	coded
+}

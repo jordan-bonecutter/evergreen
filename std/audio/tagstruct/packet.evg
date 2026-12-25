@@ -1,0 +1,52 @@
+type Packet = struct {
+	channel: u32;
+	payload: str;
+};
+
+fn header_word(bytes: str, at: usize) -> u32 where at <= 16 && bytes.len >= 20 {
+	let value: u32 = 0;
+	for step in 0..4 {
+		value = (value << 8) | bytes.data[at + step].into_u32();
+	}
+	value
+}
+
+impl Packet {
+	const CONTROL: u32 = 0xFFFFFFFF;
+	const MOST: usize = 4194304;
+
+	fn length(header: str) -> Option(usize) {
+		if header.len < 20 {
+			return Option(usize)::None();
+		}
+		let length = header_word(header, 0).into_usize();
+		if length > Packet::MOST {
+			return Option(usize)::None();
+		}
+		Option(usize)::Some(length)
+	}
+
+	fn parse(bytes: str) -> Option(Packet) {
+		let measured = Packet::length(bytes);
+		if measured is None || bytes.len < 20 {
+			return Option(Packet)::None();
+		}
+		let payload = bytes.try_slice(20, 20 + (measured as Some));
+		if payload is None {
+			return Option(Packet)::None();
+		}
+		Option(Packet)::Some(Packet { channel: header_word(bytes, 4), payload: (payload as Some) })
+	}
+
+	fn audio(channel: u32, samples: str) -> String {
+		let framed = String::new();
+		let header: array(u32, 5) = [samples.len.into_u32_trunc(), channel, 0, 0, 0];
+		for at in 0..5 {
+			for step in 0..4 {
+				framed.push((header[at] >> (24 - 8 * step).into_u32()).into_u8_trunc());
+			}
+		}
+		framed.push_str(samples);
+		framed
+	}
+}

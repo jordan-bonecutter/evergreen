@@ -40,7 +40,11 @@ done
 echo "wasm tests pass"
 bash tests/shared/check.sh "$PWD/build/stage2"
 bash tests/main/check.sh "$PWD/build/stage2"
+bash tests/zone/check.sh "$PWD/build/stage2"
 bash tests/twice/check.sh "$PWD/build/stage2"
+bash tests/ios/check.sh "$PWD/build/stage2"
+bash tests/returnof_std/check.sh "$PWD/build/stage2"
+bash tests/module_where/check.sh "$PWD/build/stage2"
 lacking=
 for flag in avx2 bmi1 bmi2 fma movbe abm f16c; do
 	grep -qw "$flag" /proc/cpuinfo || lacking=$flag

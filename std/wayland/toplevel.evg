@@ -1,0 +1,38 @@
+use std::wayland::arguments::Arguments;
+use std::wayland::connection::Connection;
+use std::wayland::message::Message;
+use std::wayland::reader::Reader;
+use std::wayland::toplevel_event::ToplevelEvent;
+
+type Toplevel = struct {
+	id: u32;
+};
+
+impl Toplevel {
+	method& set_title(title: str, wire: &mut Connection) {
+		wire.send(self.id, 2, Arguments::new().string(title));
+	}
+
+	method& set_app_id(name: str, wire: &mut Connection) {
+		wire.send(self.id, 3, Arguments::new().string(name));
+	}
+
+	fn event(message: &Message) -> Option<ToplevelEvent> {
+		let reader = Reader::of(message);
+		if message.opcode == 0 {
+			let width = reader.int();
+			let height = reader.int();
+			let states = reader.array();
+			if width is None || height is None || states is None {
+				return Option<ToplevelEvent>::None();
+			}
+			return Option<ToplevelEvent>::Some(
+				ToplevelEvent::Configured((width.unwrap(), height.unwrap()))
+			);
+		}
+		if message.opcode == 1 {
+			return Option<ToplevelEvent>::Some(ToplevelEvent::Closed());
+		}
+		Option<ToplevelEvent>::Some(ToplevelEvent::Ignored())
+	}
+}

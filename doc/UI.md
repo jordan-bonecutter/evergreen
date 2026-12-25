@@ -138,7 +138,8 @@ is compiled with `instantiateStreaming`, falling back to `instantiate`.
 | `row(line, children)`, `column(line, children)`, `stack(place, children)` | a container; see Elements |
 | `text(text, style)`, `icon(icon, size, colour)`, `picture(picture, fit)`, `live(live, fit)` | a leaf; `live` draws a picture Android keeps changing, see Live pictures |
 | `empty()` | an empty stack: nothing drawn, no size of its own, for a spacer (`.width(8.0)`, `.grow()`) or a box that is only its background |
-| `.margin(edges)`, `.width(units)`, `.height(units)`, `.grow()`, `.background(paint)`, `.rounded(paint, radius)`, `.clip()`, `.clip_rounded(radius)`, `.offset(x, y)`, `.opacity(o)` | a new element around this one; see Elements |
+| `.margin(edges)`, `.width(units)`, `.height(units)`, `.grow()`, `.background(paint)`, `.rounded(paint, radius)`, `.clip()`, `.clip_rounded(radius)`, `.offset(x, y)`, `.opacity(o)`, `.mask(mask)`, `.fade(edges)` | a new element around this one; see Elements and Masks |
+| `.masked_by(node)` | this node with its alpha multiplied by what `node` draws, each pixel; see Masked by a node |
 | `.on(kind, message)`, `.on_click(message)` | the message for an event, an `On` (below) |
 | `.on_drag(axis, message)` | the message for each phase of a drag along `Axis::Row()` or `Axis::Column()`; see Gestures |
 | `.on_hold(after, message)` | the message once a press has stayed still for `after`, a `Milliseconds` |
@@ -422,7 +423,7 @@ crosses as its bits. The glue keeps a table from numbers to WebGL objects
 (shaders, programs, uniform locations, buffers, textures); a deleted
 texture's number is given to the next object made, as GL gives names, so
 the renderer's forgetting of a deleted bound texture (Pictures) matters on
-the web too.
+the web too. Framebuffers are in the table too (Render targets).
 
 ## Testing
 
@@ -465,6 +466,13 @@ did.
 - `examples/ui/picture`: a picture uploaded, deleted after a frame with an
   empty batch, and a new one made under the deleted texture's number and
   bound (the renderer forgets the deleted bound texture).
+- `examples/ui/masks`: a draw with no mask, a fade over a row whose picture
+  is a second draw under the same mask with no uniforms sent, a draw with no
+  mask again, and five nested masks drawn with the innermost four; its page
+  also prints software pixels, which `uniforms.mjs` compares with the alpha
+  of the recorded uniforms (Masks).
+- `examples/ui/node_masks`: render targets made, bound, composited, reused,
+  made again after a lost context and deleted (Render targets).
 
 `examples/android_ui/check.sh` also builds `examples/android_ui/web.evg`,
 the stand-in's page with its picture and faces, for the web, and compares
@@ -520,6 +528,8 @@ it needs. `Node<M>`'s `body` is one of:
 | `Clip` | a corner radius, one inside | the box it is given; what is inside is cut at its rectangle, and a `Picture` directly inside at its rounded corners: `.clip()` is square, `.clip_rounded(radius)` rounded |
 | `Offset` | `Shift { x, y }`, one inside | drawn and hit that far away; layout does not move |
 | `Opacity` | 0 to 1, one inside | drawn at that alpha: natively multiplied into each of its quads, so where two overlap the lower shows through, unlike CSS, which fades the drawn group |
+| `Mask` | a `Mask`, one inside | the box it is given; what is drawn in it, its background included, is multiplied by the mask's alpha at each pixel (Masks) |
+| `MaskedBy` | the mask, a `Node`, and one inside | the inside's; the mask is laid out in that box too, drawn offscreen and never hit, and what the inside draws is multiplied by its alpha (Masked by a node) |
 
 The shorthands are `Edges::all(x)`, `top(x)`, `bottom(x)`, `left(x)`,
 `right(x)`, `vertical(x)` (top and bottom) and `horizontal(x)` (left and
@@ -591,16 +601,20 @@ someone else chose.
 the wrappers around it that fit one box (`std::ui::fold`). Going inwards
 from a node, the next wrapper joins its element when it sits no further out
 in the box than what has joined so far, content, `Margin` (padding), then
-`Width`, `Height`, `Background` and `Clip` in any order, then `Offset` and
-`Opacity` in either order, then `Grow` (which never joins a `Width` or
-`Height`), each kind once. A node with handlers starts its own element, so
+`Width`, `Height`, `Background` and `Clip` in any order, then `Mask`, then
+`Offset` and `Opacity` in either order, then `Grow` (which never joins a
+`Width` or `Height`), each kind once. `MaskedBy` joins nothing: like a
+`Row`, it is the content of its element, and wrappers outside it join it as
+they would a row. So `.offset(x, y).fade(edges)` keeps
+the fade on the box while what is inside it moves, as
+`.offset(x, y).clip()` keeps the clip. A node with handlers starts its own element, so
 its handlers cover exactly its box. Otherwise the wrapper starts an inner
 element whose one child fills it. An element is one `Placed` (its rect,
-margin, paint and its radius, clip and its radius, and fade), so a wrapper
+margin, paint and its radius, clip and its radius, and opacity), so a wrapper
 costs layout, display list and batch nothing of its own.
 `tests/ui_folding.evg` lays out every pair of wrappers in both orders
 natively and prints each box with its paint and radius, clip and radius, and
-fade, then the draws' scissors where a clip cuts an icon, a text or an
+opacity, then the draws' scissors where a clip cuts an icon, a text or an
 offset child, where it cuts nothing, and `Grow` outside a line.
 
 `Clip` scissors to the box's rectangle; its rounded corners cut only a
@@ -610,6 +624,218 @@ its element, so it is the same inside or outside it.
 The batch gives each quad the scissor of only the clips its drawn shape
 crosses (a fill's shape, not its one-pixel anti-aliased edge), so a clip
 that cuts nothing costs no draw.
+
+### Masks
+
+A mask fades what an element draws by an alpha worked out at each pixel
+from the element's own box, with no texture and no offscreen pass:
+
+```evg
+type Mask = pattern { Fade(Edges), Linear(Ramp) };
+type Ramp = struct { axis: Axis; stops: Vec<Stop> };
+type Stop = struct { at: f32; alpha: f32 };
+```
+
+`node.mask(mask)` is a wrapper like `.clip()` and `.opacity(o)`, and
+`node.fade(edges)` is `node.mask(Mask::Fade(edges))`.
+
+- `Fade(edges)`: the alpha is 0 at each side and climbs to 1 at that side's
+  width in from it; a width of 0 fades nothing on that side. A pixel's alpha
+  is the least of its sides' `clamp(distance / width, 0, 1)`, so a corner
+  takes the stronger fade. A list that scrolls under a fading top edge is
+  `.fade(Edges::top(24.0))`.
+- `Linear(ramp)`: `at` runs from 0 at the box's left (`Axis::Row()`) or top
+  (`Axis::Column()`) to 1 at its other side, and the alpha is linear between
+  the stops, the first stop's before it and the last's after it; two stops at
+  the same `at` make a hard step.
+
+`.mask` keeps the first 8 stops, clamps each `at` and `alpha` to 0..1 and
+sorts them by `at`; no stops leave the box whole. A negative fade width is
+0. Nothing panics.
+
+The box is the masked element's own, in units, so a mask moves and scales
+with the element and its density, and it covers what the element draws:
+its background, its content and its children, even those drawn outside it,
+which take the alpha the mask has past its edge (0 at a faded side).
+Nested masks multiply, and opacity multiplies with them. A mask changes
+only pixels: a press lands where a mask leaves nothing drawn, as on any
+box (Touch).
+
+**Four deep.** A draw carries at most four masks, the innermost four
+around it; a fifth mask further out is not applied to what is inside the
+other four, by either renderer: the GLES uniforms hold four and the
+software renderer multiplies the same four, never all of them.
+`examples/ui/masks` nests five, the outermost a mask that would leave
+nothing, and its check (`uniforms.mjs`) works out the alpha the GL
+uniforms it recorded give at 50 pixels and compares each with the software
+renderer's pixel there; `examples/ui_native/masks.evg` checks that five
+draw as their innermost four.
+
+Natively the display list has `Command::Mask(MaskBox)` and `Unmask`
+around the element, as `Clip` and `Opacity` are, and the batch scales the box
+and the fade widths into device pixels and keeps a stack of the masks it
+is inside. A change of that stack ends the draw, as a change of texture or
+scissor does, and each `Draw` records its set (`Masks`, the innermost four
+of the stack). A draw with no mask is drawn as before, by the same program
+with the same calls. The first masked draw links a second program, the
+same shaders with a `v_position` varying (device pixels) and the mask
+term, and a masked live picture a masked copy of the live program; the
+vertex is the same 40 bytes. Its uniforms: `u_mask_count`, and for each of
+the four `u_mask_kind[i]` (0 a fade, 1 a ramp across, 2 down),
+`u_mask_origin[i]`, `u_mask_size[i]` (pixels) and eight
+`u_mask_stops[8i + k]`, each `(at, alpha)`, a ramp's stops padded to eight
+with its last, or a fade's widths as `(top, right)` and `(bottom, left)`.
+A mask's uniforms are sent when a draw's set puts a different mask in its
+slot, and the count when it changes, so a texture change under one mask
+sends none. The masked program takes 46 fragment uniform vectors and the
+masked live program 48, fewer than WebGL2's 224 but more than the 16 GLES2
+promises; where a masked program does not compile or link, a masked draw
+is drawn unmasked. A GPU whose fragment shaders have only `mediump` works
+the mask out in half floats, which hold a position past 2048 pixels only to
+the nearest 2, so there a fade is quantised to steps of 2 pixels or more.
+
+**Cost.** A fade or a ramp is a few instructions a pixel and a draw where
+the set changes; there is no extra pass and no texture. A mask in the shape
+of another node, `.masked_by(node)` (below), draws offscreen, so a mask
+that is a fade or a ramp is written as one.
+
+### Masked by a node
+
+```evg
+method masked_by(mask: Node<M>) -> Node<M>
+```
+
+`content.masked_by(mask)` multiplies what `content` draws by the alpha
+`mask` draws, at each pixel, premultiplied, so its colour is kept and only
+its coverage changes. An icon over a gradient, a text over a picture or any
+subtree can be the mask; where the mask draws nothing, nothing is drawn.
+
+- It is a wrapper of its own (`Body::MaskedBy`), not a `Mask`: its box is
+  `content`'s, and `mask` is laid out in that box as a stack's child is, a
+  side it does not fix filling the box (a `Stack` with `Place::CENTRE`
+  centres a smaller one).
+- The mask is not interactive: its handlers, `on_frame`s and `every`s are
+  never collected, as a picture's insides are not. Hit testing of `content`
+  is unchanged: a press lands where the mask leaves nothing drawn, as it
+  does under a `Mask`.
+- What is drawn outside the box, by either, is cut, as by a clip.
+- It nests and multiplies with `Mask`s, opacity and other `masked_by`s: the
+  analytic masks and opacity around it apply once, when the result is drawn,
+  and those inside either subtree apply inside it.
+
+**Cost.** Each `masked_by` costs two extra passes a frame, the content into
+one offscreen target and the mask into another, and a composite draw. Use
+`Fade` or `Linear` when they are the shape wanted. The targets are pooled,
+so a page that keeps its masked boxes' sizes allocates nothing after its
+first frame. The pool matches sizes exactly, so a masked box whose size
+changes every frame makes two targets a frame (and frees the last frame's);
+sizes may be bucketed when reading pixels back reuses the pool.
+
+Natively the display list has `Command::Layer(rect)` (the masked box), the
+content's commands, `LayerMask`, the mask's commands and `Unlayer`. The batch
+snaps the box into device pixels and meets it with the clip it is under; a
+layer with nothing left draws nothing. Otherwise it is `layers[n]`, and the
+draws get `Texture::LayerContent(n)` and `Texture::LayerMask`, markers
+with no indices, before each subtree, and the composite after: one quad over
+the layer's box with `Texture::Layer(n)` (numbered so two composites in a
+row, as when a mask holds a `masked_by`, are never merged into one draw), its uv running from (0, 1) at the
+top left to (1, 0) at the bottom right, drawn with the opacity, masks and
+scissor of where the `masked_by` is. Inside a layer the opacity is 1 and no
+mask from outside applies; its box is pushed as a clip, so every scissor
+inside is within it.
+
+`software::render` keeps a stack of scratch `Image`s, two for each open
+layer the size of its box, draws each subtree into its own, and draws the
+composite quad by taking, at each pixel, the content's premultiplied texel
+times the mask's alpha. `examples/ui_native/node_masks.evg` checks that a
+gradient masked by an icon is the gradient times the icon's alpha within 1
+at every pixel, inside a fade, at opacity 0.5, nested in the content and in
+the mask, with fades inside either subtree, under a clip, that only the
+content takes a press, and that a mask that animates makes the page animate
+while its `on_frame` is not collected.
+
+### Render targets
+
+Render targets land with `masked_by`, once, so blur and shadows can be
+built on them later (neither is built). `std::ui::gles::targets` has the
+pool, which the renderer keeps and anything else drawing offscreen can use
+(reading pixels back, for one):
+
+```evg
+type RenderTarget = struct { framebuffer: GlFramebuffer; texture: GlTexture; width: usize; height: usize };
+RenderTargets::new(most) -> RenderTargets
+targets.acquire(width, height) -> Option<RenderTarget>
+targets.bind(target)
+targets.release(target)
+targets.sweep(&mut gone)
+```
+
+A target is a `GL_RGBA` texture, `GL_NEAREST` and `GL_CLAMP_TO_EDGE`, with
+a framebuffer whose colour attachment it is. `acquire` gives a free target
+of exactly that size, or makes one (and binds its framebuffer and texture
+as it does), or `None` when a side is 0 or past `most`
+(`GL_MAX_TEXTURE_SIZE`) or the framebuffer is not complete (then what it
+made is deleted). `release` gives it back for the rest of the frame.
+`sweep`, after each frame, deletes the framebuffers of the targets that
+frame did not acquire and puts their textures in `gone`, which the
+renderer deletes with the pictures' textures. A lost context takes the pool
+with the renderer, as it takes the other textures, and the new renderer
+makes its targets again.
+
+The renderer's layer, in the GL calls: at `LayerContent(n)`, if no layer is
+open it reads `GL_FRAMEBUFFER_BINDING` (the window's framebuffer, 0 but on
+iOS), acquires two targets the size of the box, binds the first, sets the
+viewport so the area's pixels land with the box's top left at the target's
+(`glViewport(-x, h - (480 - y)…)` for a box at `x, y`, `h` high, in a 480
+high area; `u_viewport` is unchanged), and clears it to transparent under a
+scissor of the whole target. `LayerMask` does the same with the second.
+`Layer(n)` binds the framebuffer and viewport it was drawing into before
+(the window's, or the enclosing layer's target), binds the mask's texture
+to unit 1 and the content's to unit 0 (`glActiveTexture`) and draws the quad
+with the composite program, `texture2D(u_texture, v_uv) * texture2D(u_mask,
+v_uv).a` in place of the texel, linked at the first composite (and a masked
+composite program, with the mask term, at the first composite under a
+mask), then releases both targets. A layer whose targets cannot be made is
+not drawn, nor anything inside it.
+
+The GL calls are declared once in `platforms/android/gles.evg` (which iOS
+links to) and `platforms/wasm32-web/gles.evg`, each a `trustme` with its
+contract:
+
+| Function | GL | Contract |
+|---|---|---|
+| `generate_framebuffer(&mut framebuffer)` | `glGenFramebuffers(1, …)` | writes one name into `framebuffer.name`, which it owns |
+| `delete_framebuffer(framebuffer)` | `glDeleteFramebuffers(1, …)` | reads one name from a local; a name GL does not know is ignored |
+| `bind_framebuffer(framebuffer)` | `glBindFramebuffer(GL_FRAMEBUFFER, …)` | any name; 0 is the default framebuffer |
+| `attach_texture(texture)` | `glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, …, 0)` | attaches to the bound framebuffer; a bad name is a GL error, not memory |
+| `framebuffer_complete() -> bool` | `glCheckFramebufferStatus(GL_FRAMEBUFFER)` | true only for `GL_FRAMEBUFFER_COMPLETE` |
+| `active_texture(unit)` | `glActiveTexture(GL_TEXTURE0 + unit)` | `where unit < 8`, the units GLES2 promises a fragment shader |
+| `empty_rgba_image(width, height)` | `glTexImage2D(…, GL_RGBA, …, NULL)` | `where` each side is 1 to 65536; hands GL no memory to read |
+
+`bound_framebuffer()` reads `GL_FRAMEBUFFER_BINDING` through the existing
+`integer` and needs no `trustme`. On the web the glue passes a null
+`ArrayBufferView` for an empty image and gives `glGetIntegerv` the number of
+a WebGL object it returns (0 for the default framebuffer), and a deleted
+framebuffer's number goes back to the table as a texture's does.
+
+`examples/ui/node_masks` records, in its first frame, two 40 by 20 targets
+made for a masked box under a fade and opacity 0.5 (texture, framebuffer,
+attachment and status for each), both passes, the composite drawn by the
+masked composite program with its textures on units 1 and 0, a nested
+pair that makes four 24 by 24 targets, the inner layer composited into the
+outer's content, a box whose mask is itself masked, which reuses those four
+and composites its inner layer into the outer's mask, and an 800 by 4 box;
+then a frame that makes no target (the pool reused), a lost and restored
+context whose first frame makes them again, a ratio of 6 at which the wide
+box is 4800 pixels, past the recorder's `GL_MAX_TEXTURE_SIZE` of 4096, so it
+makes no target and is not drawn, and a frame with no masked box that
+deletes every target. `composite.mjs` takes the mask
+pass's uniforms and viewport, the target's size and the composite quad and
+uniforms from that record, works out what the GL composite gives at 50
+pixels (the mask pass's alpha rounded to 8 bits where the quad's uv lands
+in the target) and compares each with the software renderer's pixel there,
+within 1. A page with no `masked_by` makes exactly the GL calls it made
+before.
 
 ### Faces
 
@@ -846,12 +1072,14 @@ Touches alone: `tests/ui_gestures.evg`; the software renderer:
 ### What the GPU gets
 
 `Batch` is `vertices: Vec<Vertex>`, `indices: Vec<u16>` (two triangles a
-quad) and `draws: Vec<Draw>`. A `Draw` is a texture (`Atlas` or
-`Picture(n)`), a scissor rectangle (whole pixels, as the clips are snapped;
+quad) and `draws: Vec<Draw>`. A `Draw` is a texture (`Atlas`,
+`Picture(n)`, `Live(n)`, or a layer's markers and composite, Masked by a
+node), a scissor rectangle (whole pixels, as the clips are snapped;
 the renderer takes the whole pixels it touches, floor of the left and top
 and ceiling of the right and bottom, each edge on its own), `base` (the
 first vertex, where the attribute pointers start, so a draw never needs
-more than 65536 vertices), `first` index and `count`. A `Vertex` is 40
+more than 65536 vertices), `first` index, `count` and `masks`, the masks it
+is drawn under (Masks). A `Vertex` is 40
 bytes:
 
 | Offset | Attribute | Type | |
@@ -882,7 +1110,8 @@ the top-left fill rule and nearest sampling. It is the reference the GLES
 backend is compared with, and how this is tested without a GPU.
 
 Blur is designed, not built: a `Command::Blur(rect, radius)` would end the
-current draw; the backend copies the rectangle's pixels into a framebuffer,
+current draw; the backend copies the rectangle's pixels into a render
+target from the pool (Render targets),
 runs a horizontal then a vertical pass of a 9-tap Gaussian (radius above 4
 downsamples by 2 first) and draws the result back as an image quad. The
 software backend would do the same two passes over the RGBA buffer.
@@ -1107,13 +1336,13 @@ at the old size asks for another. The page is laid out in the content
 rectangle Android reports (inside the status bar and taskbar), the viewport
 and scissors offset to it, and touches taken back into it.
 
-**Outside.** `run` takes an app that is also `Outside<W>`, where `W` is a
-`Future` whose `Out` is the app's message. Its methods all have defaults:
+**Outside.** `run` takes an app that is also `Outside`, which gives `type
+Work: Future;` whose `Out` is the app's message. Its methods all have defaults:
 
-| `Outside<W>` | |
+| `Outside` | |
 |---|---|
 | `created(vm, env, activity)` | once, when the activity is made and before the first work and listens: JNI to set up; Java reaches the app only through a descriptor it listens to, never by calling into Evergreen |
-| `work() -> Option(W)` | work an update started; asked after every update until none, each run to its message |
+| `work() -> Option(Work)` | work an update started; asked after every update until none, each run to its message |
 | `listens() -> Vec<isize>` | descriptors the model listens to, asked after every update |
 | `faces(vm, env, activity) -> Vec<Loaded>` | the app's fonts, parsed, by `Face`; asked once, when the activity is made, before the session exists |
 | `heard(descriptor)` | one of them is readable; an update with no message |
@@ -1126,7 +1355,7 @@ it is one descriptor. That descriptor and the ones `listens` gives are on the
 main thread's looper (`ALooper_addFd`); a door wakes the session, which
 polls only what woke and never waits. After every update the session takes
 new work, runs what is ready to its messages, and adds and removes listened
-descriptors to match. An app with no work names `std::async::pending::Pending<M>`.
+descriptors to match. An app with no work gives `type Work = Pending<M>;` (`std::async::pending`).
 `examples/android_ui/live.evg` ticks a gauge with `sleep`, reads a tab from
 stdin and stops listening when stdin ends; a swipe left chooses the next tab
 and a hold stops the gauge, whose speed then falls to 0 in 300 ms by `on_frame`
@@ -1216,6 +1445,89 @@ cuts a glyph, differ by up to 226, and every other pixel by at most 8.
 | the frame after a tap | 0.87–0.92M |
 | a redraw with nothing changed | 1.7k |
 | an idle vsync | 0 (none is asked for) |
+
+### Wayland
+
+`examples/wayland` is the counter as a Linux desktop window, all Evergreen
+and no libwayland: `std::ui::wayland::run::run(app, title, font)` connects
+to `$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY`, speaks the wire protocol
+(`std::wayland`, one type per interface) and loops until the window closes
+or Escape is pressed. `system_font()` finds Liberation Sans, DejaVu Sans or
+Noto Sans.
+
+| | |
+|---|---|
+| Window | `xdg_wm_base` → `xdg_surface` → `xdg_toplevel`, server-side decorations when offered; the size the compositor configures, 800×480 when it leaves it to us |
+| Pixels | `software::render` into an RGBA `Image`, copied into one of two `wl_shm` XRGB buffers in a sealed memfd (`std::shared_memory`), the memfd passed with `SCM_RIGHTS`; a buffer is reused only after `wl_buffer.release` |
+| Frames | a frame is drawn after a change, and the next only when the compositor's frame callback is done, so an idle window does nothing and an `on_frame` page runs at its pace |
+| Input | `wl_pointer` left button and motion, and `wl_touch`, go to `Stage::press`, `move`, `lift` in buffer pixels; a hold's deadline is the wait's timeout; Escape closes. The cursor is the compositor's arrow (`wp_cursor_shape_v1`) |
+| Scale | the largest `wl_output` scale among the outputs the surface is on is the buffer scale and the platform scale given to `App::scale` |
+
+The compositor is another process: every message is length-checked, a size
+below 8, not a multiple of 4 or above 4096 ends the connection, and a short
+or lying argument makes that message `Malformed` (`examples/wayland/wire.evg`).
+At 1280×720 the counter renders in 4 ms a frame (2 ms of it clearing and
+copying), the dashboard in 166 ms: the software renderer, not the protocol,
+is the cost.
+
+### X11
+
+`std::ui::x11::run::run(title, start)` is the whole of `main` on an
+x86_64 Linux desktop with an X server (Xorg, or Xwayland under a Wayland
+compositor), and returns a `Result` for `main` to return:
+
+```evg
+fn main() -> Result<(), String> {
+    run("Evergreen counter", fn() -> Counter { Counter { count: 0 } })
+}
+```
+
+There is no libX11 or libxcb: `std::x11` speaks the core protocol over the
+unix socket `DISPLAY` names (`:0` is `/tmp/.X11-unix/X0`; `/path:0` is that
+socket), little-endian. The cookie is the `MIT-MAGIC-COOKIE-1` of
+`$XAUTHORITY` (else `~/.Xauthority`) for this host's name and display, or a
+wild one; with none it asks with no authorization. Everything the server
+sends is decoded totally: the setup, every reply and event is length-checked
+before it is read, and an answer claiming more than 16 MB ends the program
+with an error rather than waiting for it (`tests/x11_wire.evg` cuts the
+setup and an Xauthority file at every byte and lies about lengths).
+
+The window is made on the screen's root visual when it is 24 or 32 bit
+TrueColor with 32-bit pixels (another such visual gets its own colormap),
+with `WM_PROTOCOLS` holding `WM_DELETE_WINDOW`, and `_NET_WM_NAME` and
+`WM_NAME` the title in UTF-8. Frames are `software::render`'s, on black,
+copied into the visual's byte order. With MIT-SHM they go through one
+System V segment (`ShmPutImage`, the next frame drawn after its
+`ShmCompletion`); without it, or when the server refuses the segment, by
+`PutImage` in pieces under the maximum request length. The window is drawn
+only when the page changed, on `Expose` and after a resize
+(`ConfigureNotify`). X11's core protocol has no vsync, so a frame waits for
+a steady 60 Hz tick (16.67 ms after the last); the Present extension is the
+upgrade. Waiting is one `Epoll` on the socket with the tick or a hold's
+deadline as its patience: idle is free.
+
+Button 1 is the one pointer of the stage's `Gestures` (press, motion,
+release), as a finger is on Android; buttons 2 to 7, the wheel among them,
+are ignored, as std::ui has no scroll. Control-Q (the keycodes that
+`GetKeyboardMapping` maps to `q`) and the window manager's close end `run`
+with `Ok`. The scale is the screen's dots per inch, its pixels over its
+millimetres, over 96, to the nearest quarter, from 1 to 4. The platform font
+is the first of Liberation Sans, DejaVu Sans, Noto Sans and Adwaita Sans
+found under `/usr/share/fonts`.
+
+`examples/x11/check.sh` runs the counter against a stand-in server
+(`stand_in.py`): the handshake with a cookie, the window and its
+properties, two frames in `PutImage` pieces, a click counted, a scroll
+ignored and Control-Q; a server refusing a client with no cookie, and one
+lying about a reply's length, each end it with an error. With `DISPLAY`
+set it also opens the real window and `examples/x11/poke.evg` clicks it
+with `SendEvent` and closes it. `build/x11/main` is the counter.
+
+Cost: `examples/x11/bench.evg` draws a page of 48 rounded cards of text
+on a gradient at 1280 by 720 through MIT-SHM, Xwayland on this desktop:
+7 fps. Medians: the stage 0.3 ms, `software::render` 140 ms, the copy
+into the segment 3.8 ms, `ShmPutImage` to its completion 0.4 ms. The
+software renderer, a per-pixel reference, is the whole cost.
 
 ## Gaps
 

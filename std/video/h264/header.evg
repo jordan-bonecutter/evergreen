@@ -1,0 +1,199 @@
+use std::result::Result;
+use std::video::error::Error;
+use std::video::h264::change::Change;
+use std::video::h264::operation::Operation;
+use std::video::h264::pps::Pps;
+use std::video::h264::sets::Sets;
+use std::video::h264::sps::Sps;
+use std::video::h264::stream::Stream;
+use std::video::h264::weights::Weights;
+
+const P: u32 = 0;
+const B: u32 = 1;
+const I: u32 = 2;
+
+type Header = struct {
+	first: usize;
+	kind: u32;
+	picture: usize;
+	frame: u32;
+	idr: bool;
+	reference: bool;
+	idr_id: u32;
+	order_lsb: u32;
+	bottom_delta: i32;
+	deltas: array(i32, 2);
+	direct_spatial: bool;
+	counts: array(usize, 2);
+	changes: array(Vec(Change), 2);
+	weights: Weights;
+	long_term: bool;
+	adaptive: bool;
+	operations: Vec(Operation);
+	cabac_init: u32;
+	qp: i32;
+	deblocking: u32;
+	alpha_offset: i32;
+	beta_offset: i32;
+} where {
+	fact valid = 0 <= self.qp && self.qp <= 51 && self.cabac_init < 3 && self.kind < 3;
+};
+
+type ParsedHeader = Result<Header, Error>;
+
+fn changes(stream: &mut Stream, present: bool) -> Vec(Change) {
+	let found = Vec(Change)::new();
+	if !present || !stream.flag() {
+		return found;
+	}
+	for step in 0..100 {
+		let idc = stream.ue();
+		if idc == 3 || idc > 5 || stream.failed() {
+			return found;
+		}
+		found.push(Change { idc: idc, value: stream.ue() });
+	}
+	stream.bad = true;
+	found
+}
+
+fn operations(stream: &mut Stream) -> Vec(Operation) {
+	let found = Vec(Operation)::new();
+	for step in 0..100 {
+		let kind = stream.ue();
+		if kind == 0 || kind > 6 || stream.failed() {
+			return found;
+		}
+		let difference: u32 = 0;
+		let index: u32 = 0;
+		if kind == 1 || kind == 3 {
+			difference = stream.ue();
+		}
+		if kind == 2 || kind == 3 || kind == 4 || kind == 6 {
+			index = stream.ue();
+		}
+		found.push(Operation { kind: kind, difference: difference, index: index });
+	}
+	stream.bad = true;
+	found
+}
+
+impl Header {
+	fn parse(stream: &mut Stream, unit: u8, reference: bool, sets: &Sets) -> ParsedHeader {
+		let first = stream.ue();
+		let kind = stream.ue_below(10) % 5;
+		let found_pps = sets.picture(stream.ue_below(256).into_usize());
+		if kind > 2 {
+			return ParsedHeader::Err(Error::UNSUPPORTED);
+		}
+		if found_pps is None {
+			return ParsedHeader::Err(Error::ORDER);
+		}
+		let pps = (found_pps as Some);
+		let found_sps = sets.sequence(pps.sequence);
+		if found_sps is None {
+			return ParsedHeader::Err(Error::ORDER);
+		}
+		let sps = (found_sps as Some);
+		let frame = stream.read(sps.frame_bits);
+		let idr = unit == 5;
+		let idr_id: u32 = 0;
+		if idr {
+			idr_id = stream.ue();
+		}
+		let order_lsb: u32 = 0;
+		let bottom_delta: i32 = 0;
+		let deltas: array(i32, 2) = [0, 0];
+		if sps.order_type == 0 {
+			order_lsb = stream.read(sps.order_bits);
+			if pps.field_order {
+				bottom_delta = stream.se();
+			}
+		}
+		if sps.order_type == 1 && !sps.always_zero {
+			deltas[0] = stream.se();
+			if pps.field_order {
+				deltas[1] = stream.se();
+			}
+		}
+		if pps.redundant && stream.ue() != 0 {
+			return ParsedHeader::Err(Error::UNSUPPORTED);
+		}
+		let direct_spatial = kind == B && stream.flag();
+		let counts: array(usize, 2) = [0, 0];
+		if kind != I {
+			counts[0] = pps.references[0].min(32);
+			if kind == B {
+				counts[1] = pps.references[1].min(32);
+			}
+			if stream.flag() {
+				counts[0] = stream.ue_below(32).into_usize() + 1;
+				if kind == B {
+					counts[1] = stream.ue_below(32).into_usize() + 1;
+				}
+			}
+		}
+		let first_changes = changes(stream, kind != I);
+		let second_changes = changes(stream, kind == B);
+		let weights = Weights::none();
+		if (pps.weighted && kind == P) || (pps.bipred == 1 && kind == B) {
+			weights = Weights::parse(stream, counts, if kind == B { 2 } else { 1 });
+		}
+		let long_term = false;
+		let adaptive = false;
+		let found = Vec(Operation)::new();
+		if reference {
+			if idr {
+				stream.skip(1);
+				long_term = stream.flag();
+			} else {
+				adaptive = stream.flag();
+				if adaptive {
+					found = operations(stream);
+				}
+			}
+		}
+		let cabac_init: u32 = 0;
+		if pps.cabac && kind != I {
+			cabac_init = stream.ue_below(3);
+		}
+		let qp = pps.qp + stream.se_within(-51, 51);
+		let deblocking: u32 = 0;
+		let alpha_offset: i32 = 0;
+		let beta_offset: i32 = 0;
+		if pps.deblocking_control {
+			deblocking = stream.ue_below(3);
+			if deblocking != 1 {
+				alpha_offset = stream.se_within(-6, 6) * 2;
+				beta_offset = stream.se_within(-6, 6) * 2;
+			}
+		}
+		if stream.failed() || qp < 0 || qp > 51 {
+			return ParsedHeader::Err(Error::HEADER);
+		}
+		ParsedHeader::Ok(Header {
+			first: first.into_usize(),
+			kind: kind,
+			picture: pps.id,
+			frame: frame,
+			idr: idr,
+			reference: reference,
+			idr_id: idr_id,
+			order_lsb: order_lsb,
+			bottom_delta: bottom_delta,
+			deltas: deltas,
+			direct_spatial: direct_spatial,
+			counts: counts,
+			changes: [first_changes, second_changes],
+			weights: weights,
+			long_term: long_term,
+			adaptive: adaptive,
+			operations: found,
+			cabac_init: cabac_init,
+			qp: qp,
+			deblocking: deblocking,
+			alpha_offset: alpha_offset,
+			beta_offset: beta_offset,
+		})
+	}
+}

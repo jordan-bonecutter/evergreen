@@ -123,6 +123,11 @@ such a member must have its body in the trait, and no `impl` rewrites it. Its
 `where Self::Item == T` names an associated type of whatever implements the
 trait by one of its own parameters. A parameter bound `<T: Shape + Other>` is checked wherever the generic is applied.
 
+An associated type may be bounded the way a parameter is, `type Work: Task;`.
+Each `impl` must give a type that implements the bound, and through a
+parameter the type is known by it: with `D: Driver`, `driver.work().run()`
+calls `Task`'s member and `D::Work::Out` names `Task`'s associated type.
+
 Two traits may declare a member of the same name, and a type may implement
 both: each trait's members are in that trait's part of the type. A name only
 one of them has is used bare, as before: `x.next()`, `X::Item`. A name two of
@@ -189,7 +194,9 @@ be left out. See `doc/LAMBDAS.md`.
 A function that writes `-> infer` returns what its body gives, which is how
 one returns a closure or anything built from one: `fn adder(by: usize) ->
 infer { fn(value: usize) -> infer { value + by } }`. `-> impl Shape` returns
-what the body gives too, and callers may use only what `Shape` declares. See `doc/RESULTS.md`.
+what the body gives too, and callers may use only what `Shape` declares. `returnof(tick)` is the type
+`tick` returns, written wherever a type is (`type Work = returnof(tick);`,
+`returnof(kept<u8>)` for a generic). See `doc/RESULTS.md`.
 
 ```evg
 fn twice<F: Call<usize, usize>>(f: F, start: usize) -> usize { f(f(start)) }
@@ -214,6 +221,7 @@ each(fn(value: usize) { seen.push(value); total += value; }, 5);
 | `A \| B` | raw union: storage for either, no tag; at least one byte, so what is known about each union has its own place. The members are a set: `A \| B \| A` is `A \| B` and `T \| T` is `T` |
 | `&T`, `&mut T`, `&const T` | borrows; see Perfect references |
 | `&volatile T` | a read-only view another thread may change; see Volatile views |
+| `Volatile(T)` | a whole `T` that one thread at a time sees consistent; `consistent(x)`, `inconsistent(x)`; see `doc/LOGIC.md`, A transition |
 | `owned(T)` | a pointer that owns what it points at |
 | `shared(T)` | one of several pointers that own it together |
 | `array_head(T, n: ideal E)` | the first of `E` `T`s; only useful behind a pointer |
@@ -733,6 +741,7 @@ returned, which is why `Rc::get` returns `&const T`.
 
 ### Volatile views
 
+Inconsistent reads are allowed; inconsistent writes are not.
 `&volatile T` is a view of bytes another thread may change: `&volatile x`
 takes one, and a `&mut` is given where one is asked. It is
 read-only and assumes nothing: each read is a fresh number, no fact of the
@@ -914,7 +923,7 @@ read-only data, so there is no need to keep them in a struct.
 Operators are members by name: `add sub mul div rem and or xor shl shr eq ne
 lt le gt ge neg not`. `a + b` is `a.add(b)` on any type that has `add`.
 `!=`, `>`, `<=` and `>=` fall back to `eq` and `lt`. `a[i]` is `*a.index(i)`.
-`&&` and `||` are built in.
+`&&` and `||` are built in. `x op= y` is `x = x op y` for `+ - * / % & | ^ << >>`.
 
 A shift count is taken modulo 32 for an integer of up to 4 bytes and modulo
 64 for one of 8, on every machine: a `u32` or a `u8` 1 shifted left by 33 is 2, as
@@ -924,6 +933,12 @@ An unsigned integer also has `trailing_zeros()` and `leading_zeros()`; 0
 gives the type's width. They are `bsf` and `bsr` on x86_64 (with a
 conditional move for 0), `tzcnt` and `lzcnt` on `x86_64/v3`, and `ctz` and
 `clz` on wasm32.
+
+A `u32` or `u64` has `rotate_left(n)` and `rotate_right(n)`, the count taken
+modulo the width: `rol`/`ror` on x86_64, `ror`/`extr` on aarch64 (left is
+right by `-n`), `rotl`/`rotr` on wasm32.
+`a.mul_high(b)` on a `u64` is the high 64 bits of the product: one `mul` or
+`umulh`, and on wasm32 four multiplies of 32-bit halves.
 
 A literal takes the type its context expects. The type turns it into bytes
 with `ideal fn from_literal(value: Integer) -> list(Byte)`, and a string
@@ -1005,7 +1020,7 @@ and `count_ones` is one `popcnt`. It adds, and `machine::has` says so:
 | | |
 |---|---|
 | `machine::has::BYTE_SHUFFLE` | `machine::shuffle::shuffle_bytes(bytes: u8x16, by: u8x16) -> u8x16`: byte `i` is `bytes[by[i] & 15]`, or 0 when `by[i] >= 128` |
-| `machine::has::WIDE_LANES` | `machine::wide`: `u8x32`, `u16x16`, `u32x8`, `u64x4`, two 16-byte vectors side by side. `splat`, `halves(low: u8x16, high: u8x16)`, `low_half()`, `high_half()` and `+ - & \| ^`. `machine::wide_lanes` has every name of `machine::lanes` and `shuffle_bytes`, each working on the two halves separately; `matching` gives a `u32` |
+| `machine::has::WIDE_LANES` | `machine::wide`: `u8x32`, `u16x16`, `u32x8`, `u64x4`, two 16-byte vectors side by side. `splat`, `halves(low: u8x16, high: u8x16)`, `low_half()`, `high_half()` and `+ - & \| ^`. `machine::wide_lanes` has every name of `machine::lanes` and `shuffle_bytes` with `wide_` in front, each working on the two halves separately; `wide_matching` gives a `u32` |
 
 Both constants are false on `x86_64` and `wasm32`, where those modules do not
 exist, so ask first: `if WIDE_LANES { … } else { … }` compiles one arm. Import
@@ -1015,10 +1030,10 @@ processor when it starts and says what it needs. `tests/wide_lanes.evg` prints
 the same on all three.
 
 Bytes become a vector through a cast of a slice of exactly 16 of them, as
-`std::mem::block` does:
+`std::mem::block_at` does:
 
 ```evg
-fn block(bytes: str, at: usize) -> u8x16 where at <= bytes.len && bytes.len - at >= 16 {
+fn block_at(bytes: str, at: usize) -> u8x16 where at <= bytes.len && bytes.len - at >= 16 {
     *(&bytes.data[at..at + 16] as &const u8x16)
 }
 ```
@@ -1038,10 +1053,22 @@ Files open inside that directory. `usize` is 4 bytes there.
 
 ## Modules
 
-A file is a module. `use std::map::HashMap;` names one item and
-`use std::map::*;` all of them. Paths start at `core`, `std`, `machine`,
-`platform`, or else at the program's own directory. Everything in
-`core/prelude.evg` is visible everywhere.
+A directory is a module, as a Go package is: the items of its `.evg` files
+share one namespace, so a file uses its neighbours' items without a `use`, and
+two files declaring one name are refused. A file holding `fn main` stays out of
+its directory's module; it is a program made of itself and every other file
+there. `use` lines belong to their own file. `use std::time::Date;` names an
+item of a directory's module; while the tree moves over, a file is also still a
+module, so `use std::time::date::Date;` names the same item. Paths start at
+`core`, `std`, `machine`, `platform`, or else at the program's own directory;
+under `machine` and `platform` a narrower directory's file replaces the broader
+one of the same name before the module forms. Everything in
+`core/prelude.evg` is visible everywhere; a name declared in the file comes
+first, then the directory's module, then the prelude.
+
+`evergreen DIRECTORY` compiles `DIRECTORY/main.evg`. `evergreen mod init` starts
+a program in the current directory: it writes a `main.evg` whose `main` returns
+`Result<(), String>`, and refuses when one is already there.
 
 Items are `type Name = ...;`, `const NAME = ...;`, `fn`, `ideal fn` and
 `impl Name { ... }`. In running code `const PIECES: u8 = 200;` is a `u8`, as is
@@ -1097,7 +1124,7 @@ ideal fn Pair(T: type) -> type {
 method too, so a type can share templates:
 
 ```evg
-const format = formatter(Self);
+const format = integer_formatter(Self);
 ```
 
 ## Statements
@@ -1224,27 +1251,41 @@ formatting once did.
 | `std::png::png` | `encode(&image) -> Option(String)`, `decode(file) -> Decoded`. Reads every PNG: 1 to 16 bits, palettes, transparency, interlacing; 16-bit samples keep their high byte |
 | `std::jpeg::jpeg` | `decode(file) -> Decoded`: baseline, extended and progressive Huffman JPEG, grey, YCbCr (chroma subsampled by whole factors), RGB, and CMYK or YCCK (YCCK untested: no tool here writes one) converted to RGB as djpeg does, restarts, one or many scans, 8 or 12 bits a sample. A 12-bit file is decoded at 12 bits (32-bit inverse DCT, 16-bit planes) and each sample is shifted down to 8 bits at the end, matching djpeg's 12-bit output shifted right by 4; 12-bit CMYK, arithmetic and lossless files are refused. Chroma is upsampled smoothly and the pixels match libjpeg-turbo's `djpeg -dct int` byte for byte; `decode_replicated(file)` repeats chroma samples instead and matches `djpeg -dct int -nosmooth`. A progressive file whose scans leave coefficients unknown has its blocks smoothed from their neighbours' DC values, as djpeg does |
 | `std::jpeg::encoder` | `encode(&image, quality, halved, coding) -> Encoded`: baseline JPEG, 4:2:0 (`halved`) or 4:4:4, `Coding::STANDARD` or `OPTIMISED` Huffman tables, or `PROGRESSIVE` (libjpeg's default scan script, optimised tables); the same bytes as libjpeg-turbo's `cjpeg -quality q -sample 2x2/1x1 [-optimize | -progressive]`. `Encoded` (`std::image::encoded`) is `Result<String, Error>`: an empty image, one over 65535 a side, or a quality outside 1 to 100 is an `Error`. File bytes go in as a `str` and come out as a `String`, as in `std::png` |
-| `std::video` | MPEG-1 video (ISO/IEC 11172-2), no `trustme`. `decoder::Decoder::new(stream)`: `next()` gives each frame in display order as a `Result<Frame, Error>`, I, P and B pictures; a damaged stream is an `Error`, never a panic, and pictures are at most 4095 by 2800. `encoder::Encoder::new(width, height, settings)`, `push(&frame)`, `finish()`: an elementary stream (`.m1v`) of I and P pictures with motion search; `settings::Settings::constant(quantiser)` or `targeting(bit_rate)`. `frame::Frame`: `luma`, `cb`, `cr` planes (4:2:0, padded to whole macroblocks), `to_yuv()`; `colour::to_image(&frame)` and `from_image(&image)` convert to and from an RGB `Image` (BT.601). See `examples/video` |
+| `std::video` | MPEG-1 video (ISO/IEC 11172-2), no `trustme`. `decoder::Decoder::new(stream)`: `next()` gives each frame in display order as a `Result<Frame, Error>`, I, P and B pictures; a damaged stream is an `Error`, never a panic, and pictures are at most 4095 by 2800. `encoder::Encoder::new(width, height, settings)`, `push(&frame)`, `finish()`: an elementary stream (`.m1v`) of I and P pictures with motion search; `settings::Settings::constant(quantiser)` or `targeting(bit_rate)`. `frame::Frame`: `luma`, `cb`, `cr` planes (4:2:0, padded to whole macroblocks), `to_yuv()`; `colour::to_image(&frame)` and `from_image(&image)` convert to and from an RGB `Image` (BT.601), `to_rgba` for a `std::ui` `Picture`; `decoder.period()` is the time between frames. `system::elementary(bytes)`: the video of an MPEG-1 system stream (`.mpg`: packs and packets, the first video stream kept, audio skipped) or a bare elementary stream as it is, any bytes giving the video or an `Error`; `system::packed(video)` wraps an elementary stream. See `examples/video`, `examples/video_player` |
+| `std::audio` | Audio, no `trustme`. `Frames<T>`: `channels` (`Channels`, 1 to 8, WAVE order), `rate` (`Rate`, 1 Hz to 768 kHz), `count` and interleaved `samples`, `samples.len == count * channels.count` a fact; `interleaved(samples, channels, rate)`, `at`, `sample`, `put`. `Frames<f32>`: `silent`, `mixed(channels)` (normalised downmix, upmix by role), `resampled(rate)` (linear), `to_i16()` (rounded, clipped); `Frames<i16>`: `to_f32`, `little_endian`. `Pcm`: integer `Frames<i32>` and their `bits`. `Audio` is a pattern of `Integer(Pcm)` and `Float(Frames<f32>)`. Decoders return a `Result` whose `Error` names the fault and never panic on hostile bytes: `wav::wav::decode` (8/16/24/32-bit integer and 32-bit float, `WAVE_FORMAT_EXTENSIBLE`; a data length past the end is cut to the whole frames there); `flac::flac::decode_flac` (a `Pcm` at the stream's depth: fixed and LPC prediction, Rice codes, every channel decorrelation, 4 to 32 bits; each frame's CRC-8 and CRC-16 and the stream's MD5 are checked). `mp3::mp3::decode_mp3` (Layer III of MPEG-1, 2 and 2.5: an `Mp3` of `Frames<f32>` and how many `damaged` frames became silence; the bit reservoir, every block type, mid-side and intensity stereo, ID3v2 skipped, and a LAME or Xing tag's delay and padding trimmed as ffmpeg trims them; within 1 of ffmpeg's 16-bit samples). `aac::aac::decode_aac` (AAC-LC in ADTS, mono or stereo: every window sequence and shape, TNS, pulses, mid-side, intensity and noise substitution with ffmpeg's generator; no SBR or PS, so HE-AAC plays its core at half rate; within 1 of ffmpeg); `aac::aac::Aac::new(rate, channels).block(raw, out)` decodes raw blocks as MP4 holds them. `mp4::mp4::decode_mp4` (the first sound track of an MP4 or M4A: AAC-LC through `Aac`, or ALAC; sample tables placed against the file, one edit list's delay and length applied as ffmpeg applies them); `alac::alac::Alac::new(cookie).packet(data, out)` (Apple Lossless from its published format: adaptive Golomb codes, adaptive prediction, stereo unmixing, shifted low bits, uncompressed frames, 1 to 8 channels in WAVE order; bit for bit with ffmpeg). x86_64-linux only: `pulse::playback::Playback::open(name, channels, rate, muted)`, `write(&frames)` (16-bit), `drain()`, `latency()` (microseconds): a playback stream on the default sink, spoken in the PulseAudio native protocol over `$XDG_RUNTIME_DIR/pulse/native` (PipeWire serves it too) with no client library; `tagstruct` holds its total packet and tag readers. `examples/audio` decodes any of them, plays a tone (`tone`) or a file (`play FILE`) and compares against ffmpeg |
+| `std::download` | wasm32-web only. `download::Download::start(url)` streams a body in the browser (`fetch`, cross-origin under CORS); `progress()` is a `progress::Progress` (`loaded`, `total` from Content-Length, `end`: `end::End::Complete`, `Refused(status)` or `Unreachable`; `fraction()`); `after(seen)` is an `arrival::Arrival`, a `Future` ready once more bytes arrive or the download ends; `bytes()` the body so far; dropping it cancels |
+| `std::video::mp4` | MP4 (ISO/IEC 14496-12) demuxing, no `trustme`. `movie::Movie::parse(file)`: a `Result<Movie, Error>` whose `video` is the first H.264 track (`width`, `height`, `timescale`, `config`: the `avcC` profile, level, NAL length size and parameter sets) with its `samples` in decode order (`data`, `decode` and `present` times, `key`), from `stts`, `ctts`, `stsc`, `stsz`, `stco` or `co64` and `stss`; `others` counts the tracks skipped, such as audio. 64-bit box sizes are read; a box whose size lies is the end of its list, and a sample outside the file is an `Error`. `nals::Nals::over(sample.data, config.length_size)` gives each NAL unit |
+| `std::video::h264` | H.264 (ISO/IEC 14496-10) decoding from the specification, no `trustme`. `std::video::mp4::decoder::Decoder::new(file)`, then `next()` gives each `Frame` in display order as a `Result<Frame, Error>`, like the MPEG-1 decoder. Baseline, Main and High profile 8-bit 4:2:0 progressive pictures up to 4096 a side: CAVLC and CABAC, I, P and B slices, every partition, spatial and temporal direct prediction, explicit and implicit weights, multiple reference pictures with list reordering and marking, the 8x8 transform, scaling matrices, PCM and the deblocking filter, all matching ffmpeg byte for byte; frames come out in picture order. Parameter sets come from the `avcC` box or the samples. Interlaced, 4:2:2, 4:4:4 and high bit depth streams are an `Error` (`UNSUPPORTED`), and so is a damaged stream, never a panic. See `examples/h264` |
 | `std::image::decoded` | `Decoded` is `Result<Image, Error>`; a damaged file is an `Error` (`"{error}"` says what is wrong), never a panic |
 | `std::result` | `Result<T, E>`, a pattern of `Ok(T)` and `Err(E)` (`outcome is Ok`, `match`): `unwrap()` where `self is Ok` is proven, `get()` (a `&T` to the payload, writable when the `Result` is) where it is, `error()` where it is not, `expect(message)`, `or_panic()`, `or`, `map(f)`, `map_error(f)`, `and_then(f)`, `or_else(f)`, `or_with(f)`, `to_option()`; each `f` is a `CallOnce` and the member is the `if` it stands for, with no call left. The payloads may own memory and differ in size |
 | `std::read`, `std::write` | traits: `Read::read(into, room)` fills bytes that are already there, `Write::write(bytes)`, `write_all` |
 | `std::buf_reader`, `std::buf_writer` | `BufReader<R>`, or `BufReader<R, A>`: `fill`, `buffered`, `consume`, `read_byte`, `read_until`. `BufWriter<W>`, or `BufWriter<W, A>`: `write`, `flush` |
-| `std::net` | x86_64-linux only. `ipv4::Ipv4`, `socket_addr::SocketAddr` (`parse`), `tcp_listener::TcpListener` (`bind`, `accept`, `local_addr`), `tcp_stream::TcpStream` (`connect`, `Read`, `Write`, `stop_writing`). A socket closes when dropped |
+| `std::net` | x86_64-linux only. `ipv4::Ipv4`, `socket_addr::SocketAddr` (`parse`), `tcp_listener::TcpListener` (`bind`, `accept`, `local_addr`), `tcp_stream::TcpStream` (`connect`, `Read`, `Write`, `stop_writing`). A socket closes when dropped. `local::connect(path)`, `receive_with_descriptors`, `send_with_descriptors` (a Unix socket, descriptors passed beside the bytes) |
+| `std::shared_memory` | Linux only. `SharedMemory::new(len)`: `len` zero bytes (an error for 0) in a sealed memfd mapped for writing, `bytes` (an `owned(array_head(u8))` of `len`) and `descriptor` to pass to another process; unmapped and closed when dropped |
+| `std::wayland` | Linux only. The Wayland wire protocol over the socket, no libwayland: `connection::Connection` (`open()` from `WAYLAND_DISPLAY`, `new_id`, `send`, `pass` with a descriptor, `flush`, `fill`, `next`), `inbox::Inbox` (a byte stream into `Message`s, a lying size refused), `reader::Reader` (`uint`, `int`, `fixed`, `string`, `array`, each an `Option`), and one type per interface used (`Display`, `Registry`, `Compositor`, `Surface`, `Shm`, `ShmPool`, `Buffer`, `WmBase`, `XdgSurface`, `Toplevel`, `Seat`, `Pointer`, `Keyboard`, `Touch`, `Output`, `CursorShapes`, `Decorations`): requests are methods, `X::event(message)` decodes, `None` when malformed. Errors are `WaylandError` |
+| `std::json` | `parser::parse(text)`: a `Result<Value, JsonError>` (RFC 8259, UTF-8 checked, nesting at most 64 deep, `parse_within(text, depth)` for another limit); never panics. `value::Value` is a pattern of `Null`, `Bool`, `Number` (its text, so `as_u64`, `as_i64` and `as_f64` read it exactly), `Text`, `List`, `Object`: `get(name)`, `at(i)`, `read_text(name)`, `read_u64`, `read_i64`, `read_f64`, `read_bool` (a `ShapeError` naming the member), and `Value::object().with(name, value)` to build; `"{value}"` writes it. Traits `FromJson` and `ToJson` |
 | `std::url` | `url::Url::parse`, `query::Query` (`parse`, `get`), `escape::escape`, `unescape` |
 | `std::http` | no I/O: `Request`, `Response`, `Headers`, `RequestParser` and `ResponseParser` (`feed(bytes)` returns how many it used, `needs_more`, `end`, `finish`), `Limits`. Over any `Read + Write`: `exchange::send`, `serve_connection` with a `Handler`. Over TCP: `server::serve(listener, handler, limits)`, `client::get(url)`, `post(url, kind, body)` |
-| `std::sync` | x86_64-linux only. `mutex::Mutex<T>`: `new(value)`, then through a `&volatile Mutex<T>`: `lock(m)` spins, `try_lock(m)`, `get(m)` gives the `&mut T` while this thread holds it, `unlock(m)`, `with(m, f)` runs `f` on the `&mut T` between the two. A function may return with it locked: nobody can lock it again, and what it holds is not dropped |
+| `std::sync` | x86_64-linux only. `mutex::Mutex<T>` holds a `Volatile(T)`: `new(value)`, then through a `&volatile Mutex<T>`: `lock(m)` spins until this thread's view is consistent, `try_lock(m)`, `get(m)` gives the `&mut T` while it is, `unlock(m)`, `with(m, f)` runs `f` on the `&mut T` between the two; by value, `into_inner()` gives the `T` back and a drop drops it, locked or not. A function may return with it locked: nobody can lock it again |
 | `std::thread` | x86_64-linux only. `both(task, here)` runs `task` on a new thread and `here` on this one, waits for both and gives `(task's result, here's result)`; nothing can outlive the call. Neither may hold a `shared` pointer anywhere (`shares(T)` asks), and the borrow check refuses a writer one of them shares with the other. Each thread allocates from its own lists |
 | `std::async` | waiting without threads; see Async. `future::Future`, `map`, `then`, `join`, `select`, `timeout`, `repeat` with `step::Step`, `one_of::OneOf` with `either::Either`, `sleep`, `executor::Executor`, `block_on`, `virtual_time::VirtualTime`. x86_64-linux only: `epoll::Epoll`, `listener::Listener`, `stream::Stream`, `accept`, `fill`, `write_all` |
-| `std::http::async_server` | x86_64-linux only. `serve(listener, handler, limits, idle, most)`: the same `Handler` as `server::serve`, any number of connections on one thread, each closed after `idle` without progress, at most `most` at once |
-| `std::random` | `fill(bytes, count)`: random bytes from the system (`getrandom`, `random_get`); false when it has none |
+| `std::http::async_server` | x86_64-linux only. `serve_async(listener, handler, limits, idle, most)`: the same `Handler` as `server::serve`, any number of connections on one thread, each closed after `idle` without progress, at most `most` at once |
+| `std::web` | routing in the manner of axum, over `std::http`. `Router<S>::new().route("/users/:id", get(handler1(show)).delete(handler1(remove))).nest("/api", api).fallback(handler0(missing)).layer(Logging::new()).with_state(state)` gives a `Service`, a `Handler`; `serve::serve(address, &mut service)` runs it on `async_server`. A template's segment is literal, `:name` or a last `*name`; a literal beats a `:name`, which beats a `*name`, segment by segment, and a path that matches with the wrong method is a 405 with `Allow`. The router is a chain of generic structs, dispatched statically. A handler is a plain function of `&mut S` and up to three extractors, wrapped by `handler0` … `handler3` (the arity cannot be told under one name): `Path<T>` (`u32`, `u64`, `i64`, `String`), `Params`, `Query<T: FromQuery>`, `JsonBody<T: FromJson>`, `Body`, `HeaderMap`; one that fails answers 400, 415 or 422 instead of calling it. It returns any `IntoResponse` (`std::http::into_response`): `Response`, `text(...)`, `html(...)`, `json(value)` (`Json<T: ToJson>`), `Status::NOT_FOUND`, `Status::CREATED.with(body)`, and `Reply<T, E>`, the `Result` of two of them. A `Layer` has `before(request)`, which may answer instead, and `after(carry, request, &mut response)`; `Logging` and `Timing` (a `Server-Timing` header) ship |
+| `std::random` | `fill_random(bytes, count)`: random bytes from the system (`getrandom`, `random_get`); false when it has none |
 | `std::uuid` | `Uuid`: 16 bytes. `parse` (an `Option`; the 8-4-4-4-12 text only), `"{id}"`, `text` (an `array(u8, 36)`), `version`, `variant`, `v4()`, `v7(unix_milliseconds)`, both an `Option`, and `v4_from(random)`, `v7_from(unix_milliseconds, random)`, `unix_milliseconds`, `==`, `<`, `hash` |
 | `std::regex` | `Regex::compile(pattern)`: RE2 syntax on bytes, matched in time linear in the text (Pike VM, leftmost-first). Gives a `Result<Regex, Error>` (`"{error}"` names the fault and its byte). `is_match`, `find` (a `Span`, `span.of(text)`), `captures` (`get(group)`, an `Option(Span)`), `matches` (`for` every match). Literals, `.`, `[a-z]`, `[^…]`, `[[:alpha:]]`, `\d \w \s` and capitals, `\xHH`, `^ $ \A \z \b \B`, `\|`, `( )`, `(?: )`, `* + ? {n} {n,} {n,m}` and lazy `?`. At most 15 groups and 2048 instructions. No Unicode classes, flags or named groups; `.` and classes match one byte, `\xHH` is a byte |
-| `std::ui` | `app::App<M>` (`update(message, event)`, `view() -> Node<M>`), `node::Node<M>`, `style::Style`, `event::Event`; wasm32-web only: `app::run(app)`, `fetch::fetch(path)`. `std::ui::native`: `Layout`, `DisplayList`, `Batch`, `Glyphs`, `software::render`, the GLES2 shaders, `stage::Stage` (an app and its frame, rebuilt only when changed). Android activity only: `gles::renderer::Renderer`, `android::run::run(start)`. See `doc/UI.md` |
+| `std::ui` | `app::App<M>` (`update(message, event)`, `view() -> Node<M>`), `node::Node<M>`, `style::Style`, `event::Event`; wasm32-web only: `app::run(app)`, `fetch::fetch(path)`, `web::run::run_working(app, font, faces)` for an app that is also a `web::outside::Outside<W>`: each `work()` future runs on the page's `web::browser::Browser` reactor and its result reaches `update`. `std::ui::native`: `Layout`, `DisplayList`, `Batch`, `Glyphs`, `software::render`, the GLES2 shaders, `stage::Stage` (an app and its frame, rebuilt only when changed). Android activity only: `gles::renderer::Renderer`, `android::run::run(start)`. iOS only: `ios::run::run(start)`. x86_64-linux under X11: `x11::run::run(title, start)`, a `Result`. Linux under Wayland: `wayland::run::run(app, title, font)` and `system_font()`. See `doc/UI.md` |
+| `std::x11` | the X11 core protocol over the local socket, with no libX11 or libxcb, every answer decoded totally. `connection::Connection::open()` (from `DISPLAY` and `XAUTHORITY`'s `MIT-MAGIC-COOKIE-1`, else no auth): `setup` (`screen`, its chosen 24 or 32 bit TrueColor `visual`), `send(request)`, `ask(request)` (a `Reply`, events read meanwhile kept), `event()` (an `event::Event`, `None` when nothing is waiting), `id()`. `request::Request::new(opcode, data).card8(…).card16(…).card32(…).text(…)`; `window::Window::open(connection, title, width, height)`, `put(…)` (PutImage in pieces under the request limit); `shm::Shm::open(connection, opcode, bytes)` and `put` (MIT-SHM). `std::shared_memory::SharedMemory::make(len)`: a System V segment |
 | `std::html` | wasm32-web only. `app::App<M>` (`update(message, event)`, `view() -> Element<M>`), `app::run(app)`, `element::Element<M>`: tags, attributes, text and handlers diffed onto the page's DOM, looked after by the page's CSS; `event::Event`, `fetch::fetch(path)`. See `doc/HTML.md` |
 | `std::font` | `font::Font::parse(file)`, which owns the `String`: TrueType (`cmap` 4 and 12, `glyf`, `hmtx`, `kern`), checked; `glyph(character)`, `advance`, `kerning`, `outline`. `pen::Pen`: the glyphs of a line, left to right. `rasterizer::Rasterizer::render(font, glyph, size)`: anti-aliased coverage |
 | `std::time` | see Time |
+| `std::objc` | Objective-C from an iOS program (`--platform ios/aarch64`). `Class::named("UIScreen\0")`, `Selector::named("bounds\0")`; `class.send(selector, &arguments)` and `id.send(…)` return `Result<Returned, Refused>`: each message is checked against the method's type encoding before it is sent, and refused when the receiver has no such method, the arguments differ or the result cannot be carried. `Arguments::none()` `.int`, `.long`, `.word`, `.boolean`, `.double`, `.float`, `.point`, `.rect`, `.object(&id)`, `.class`, `.selector`, `.text("…\0")`, `.nil()`; `Returned`: `object()` (an `Option<Id>`), `long()`, `unsigned()`, `boolean()`, `double()`, `float()`, `point()`, `rect()`. `Id` owns one reference: dropping releases, `clone()` retains, results are retained or adopted by the ARC method families (`alloc`, `new`, `copy`, `init` consumes its receiver). `Definition::new(superclass, "Name\0")`, `.method(selector, door, "types\0")`, `.class_method`, `.protocol`, `.register()` make a class whose methods are doors; in a door `Arrival::here()` gives `receiver()`, `word(i)`, `object(i)`, `double(i)` and `give`. `Pool` is an autorelease pool; `text::string("…\0")` an `NSString`. See `doc/IOS.md` |
 | `std::jni` | Java from an Android activity, with no Java source. `vm::Vm::of(activity)`, `vm.with(fn(env: &const Env) { … })` (the thread is attached for the call); `Env`: `find_class`, `text(str)`, `bytes(str)`, `objects(class, count)`, `activity(activity)`, `frame(capacity, f)`. `Local<K>` is a local reference (`K` is `Any`, `Class`, `Text`, `Bytes` or `Objects`), deleted when dropped and unable to outlive its `Env`: `class`, `is`, `narrow<N>()` (checked), `global()`, `call(method, arguments)`, `get(field)`, `set(field, object)` (the object checked against the field's type); a `Local<Class>` has `instance_method`, `static_method`, `constructor`, `field`, `call_static`, `construct`, `get_static`, `register(name, signature, door)`; `Local<Text>::to_string`, `Local<Bytes>::copy`, `Local<Objects>`: `len`, `item`, `put`. `Global<K>` may be kept; `local(env)`. `Arguments::none().int(1).object(&text)` is checked against the signature at each call, every call returns a `Result<_, Thrown>` holding the exception's text, and a `Returned` is read with `int()`, `long()`, `boolean()`, `float()`, `double()`, `object()`. Java calls in through `doors::Doors`: `load(env, loader, run, invoke)` loads a class written by `dex::dex` at compile time, `door(env, id)` is a `Runnable`, `implement(env, interface, id)` any interface; `dex_loader(env, file, parent)` and `class_from(env, loader, name)` load another class `dex` wrote, whose `Shape` may hold `fields` and `codes`: methods with bytecode bodies (`words`, with `called(k)` naming its `calls` and `read(k)` the shape's `fields`), for work that must run on a thread Evergreen may not, such as a `Binder`'s `onTransact`; a `Coded` named `<init>` or `<clinit>` is a constructor, and a shape that has its own `<init>` and no `natives` gets no `(J)V` constructor or `id` field, so the framework can make it itself, as it makes a `NotificationListenerService` from an APK's `classes.dex`; `arrival::Arrival::here()` in the door gives the `Env` and the arguments. `utf16::encode` and `decode` convert leniently. See `examples/android_jni` |
 | `std::terminated` | `terminated(text)`: whether a `str` ends in a zero byte, proven, for what C reads up to one |
+| `std::crypto` | Primitives for a TLS 1.3 client, from the RFCs, with no `trustme`. `hash::Hash` (`new`, `update`, `finish`, `digest`, `block_size`), implemented by `sha256::Sha256`, `sha384::Sha384` and `sha512::Sha512` (FIPS 180-4); each gives a `digest::Digest` of up to 64 bytes (`as_str`, prints as hex). `hmac::Hmac<H>` (RFC 2104: `new(key)`, `update`, `finish`, `mac`); `hkdf::extract<H>` and `expand<H>` (RFC 5869); `key_schedule::expand_label<H>` and `derive_secret<H>` (RFC 8446 7.1). `chacha20::ChaCha20` (`new(key, nonce)`, `keystream(counter)`, `apply(counter, bytes)`), `poly1305::Poly1305` (`new(key)`, `update`, `finish`, `mac`) and `chacha20_poly1305::ChaCha20Poly1305` (`new(key)`, `seal(nonce, extra, plain)` gives the text and its tag, `open` gives an `Option`), RFC 8439; ChaCha20 runs four blocks at once in `u32x4` lanes. `x25519::x25519(scalar, point)` and `x25519_public_key(secret)` (RFC 7748) over `field25519::Field25519`, five 51-bit limbs whose products are `wide::Wide` pairs of `u64` (`mul_high` where the machine has it). `aes_gcm::AesGcm` (`new(key)` of 16 or 32 bytes, `seal`, `open`; NIST SP 800-38D) over `aes::Aes`, bitsliced four blocks to eight `u64` planes with the Boyar-Peralta S-box circuit, and `ghash::Ghash`, whose carry-less products are integer multiplications of bits four apart: no table is indexed by secret data. `ed25519::ed25519_public_key`, `sign` and `verify_ed25519` (RFC 8032) over `edwards25519::Edwards25519` and `scalar25519::Scalar25519`; `ecdsa_p256::verify_p256(public, digest, r, s)` (FIPS 186-4; the key uncompressed, `r` and `s` raw, not DER) over `p256_point::P256Point` and `montgomery::Montgomery`, 256-bit residues in 32-bit limbs. Signing and secret scalars use ladders and masks; ECDSA verification works on public data and may branch. `hex::encode`, `decode`. Bounds and totality are proven; constant time is by construction and review, not proof: no branch and no load index depends on secret data |
+| `std::crypto` (verification) | `rsa::RsaPublicKey::new(modulus, exponent)` (1024 to 4096 bits, exponent of at most 8 bytes), `verify_pkcs1<H>` and `verify_pss<H>` (salt the digest's length) over `big_modulus::BigModulus`, a Montgomery modulus of up to 128 32-bit limbs; `ecdsa_p384::verify(public, digest, r, s)` over `p384_point::P384Point` on the same modulus. Public keys only, so these branch freely and are not constant time |
+| `std::x509` | `certificate::Certificate::parse(der)`: a `Result<Certificate, X509Error>`, total on any bytes (DER nesting at most 32 deep); validity, subject and issuer, `alt_names` (DNS names), `common_name`, `key` (`PublicKey`: RSA, P-256, P-384, Ed25519 or `Unsupported`), basic constraints, key usage, extended key usage. `chain::verify_chain(presented, roots, host, now)` builds a path of at most 8 to a root, checking time, CA flag, key usage, path length, server purpose and each signature; a host matches a DNS name, or the CN when there are none, by RFC 6125 with one whole left-most `*` label. `roots::Roots` (`new`, `add`, `from_pem`, `add_pem`), `system_roots::system_roots()` reads the first bundle found under `/etc`. Not checked: name constraints (refused when critical), policies, revocation (CRL, OCSP), IP addresses |
+| `std::tls` | A TLS 1.3 client (RFC 8446), x86_64-linux for `connect`. `connect::connect(host, port)` resolves the name (`std::net::dns::resolve`, an A record from `/etc/resolv.conf`'s first IPv4 server), checks the chain against the system roots and returns a `client::Client<TcpStream>`; `connect_with(host, port, &roots)`; `Client<S>::over(stream, host, &roots)` on any `Read + Write`. A `Client` is itself `Read` and `Write` (so `std::http::exchange::send` works over it), `close()` sends close_notify, `suite()` names the cipher suite; a failure is a `TlsError` (`failure`), and a read gives 0 at close_notify. TLS_AES_128_GCM_SHA256 and TLS_CHACHA20_POLY1305_SHA256 with X25519; HelloRetryRequest with a cookie, KeyUpdate, an empty Certificate for a CertificateRequest. No TLS 1.2, resumption, 0-RTT, client certificates or ALPN. Records are length-checked before anything is allocated and a bad peer gets an alert, never a panic. Keys are not wiped after use; constant time is std::crypto's |
 | `core::integer` | `power(T)`, `digit_counter(T)`: `const pow = power(u64);` |
 
 ### Time
@@ -1262,6 +1303,7 @@ mixing them is a type error and none holds a field it does not use.
 | `DateTime` | a `Date` and a `TimeOfDay`, no zone | |
 | `Offset` | minutes east of UTC | `new`, `utc`, `parse` |
 | `OffsetDateTime` | a `DateTime` and its `Offset` | `timestamp`; prints and parses RFC 3339 |
+| `tz::time_zone::TimeZone` | an `Rc` of a zone, cheap to `copy` | `utc`, `fixed(offset)`, `tzif(name, bytes)`, `posix(spec)`, `get(name)`, `system`; `to_offset(at)`, `info(at)` (a `ZoneInfo`: offset, `dst`, abbreviation), `to_ambiguous(local)` (`Unique`, `Gap` or `Fold`), `name`, `is_fallback` |
 
 Facts keep every value valid: a `Date` is any day of the years 0000 to 9999,
 so its only fact is `number <= 3652424`, and `civil()` is proven to give a
@@ -1269,6 +1311,41 @@ year of four digits, a `Month` of 1 to 12 and a day of 1 to 31. A `Timestamp`
 lies between 0000-01-02 and 9999-12-30, so it has a civil date at every
 offset. Whatever takes outside input returns an `Option`. The package has no
 `trustme`.
+
+`std::time::tz` keeps instants and zones apart, as Jiff does. `TimeZone::tzif`
+reads TZif versions 1 to 4 (RFC 8536) from untrusted bytes: a version 2 or
+later file is read from its 64-bit block, its 32-bit header only checked for
+its magic, version and length, and its POSIX footer gives the times past the
+last transition. A file with leap second records (the `right/` zones) is
+refused, since nothing here counts leap seconds. `posix` reads a TZ string with
+the RFC's extensions (`<+0330>-3:30`, `Jn`, `n`, `Mm.w.d/time` with hours from
+-167 to 167). Both refuse what does not add up with a `ZoneError` and never
+panic. An offset keeps whole minutes, so a TZif offset with seconds, such as
+New York's LMT of -4:56:02, is rounded to the nearest minute. `to_ambiguous`
+tests every offset in effect within 25 hours of the local time: two that fit
+are a `Fold`, one is `Unique`, none is a `Gap`.
+
+`database::Database` looks a name up, after checking it is a relative ASCII
+path of at most 255 bytes with no `.` or `..` part. `Database::system()` uses
+the system's own zones where it has them, as Jiff does: `$TZDIR`,
+`/usr/share/zoneinfo` and `/etc/zoneinfo` on Linux and iOS, Android's packed
+`tzdata` file (read at the first lookup that needs it), and the bundled copy
+only on the web and WASI. A file that does not parse is passed over for the
+next place. `Database::bundled()` asks for the bundled copy anywhere. A
+database keeps each zone it finds, so a second `get` of a name shares the
+first one's `Rc`; `TimeZone::get` uses a new `Database` each call.
+`bundled.evg` holds every IANA zone packed as Android packs them, written by
+`tools/tzdata.py` from the host's zoneinfo, with the release and zic's fat or
+slim form in `TZDATA_VERSION` and `TZDATA_FORM`. The compiler decodes it
+(about half a second) only for a program that reaches it, which adds about
+455 KB.
+
+`TimeZone::system()` never fails: `TZ` (a path, a `:name`, a name or a POSIX
+string), then `/etc/localtime`, the `persist.sys.timezone` property in an
+Android shared object, or the browser's zone through the bundled copy and
+otherwise its offset at each instant. When none of these gives a zone it is
+UTC with no name and `is_fallback()` true. `platform::zone::SOURCE` says which
+of these a platform has.
 
 A layout is read by the compiler. `formatter` and `parser` return a function
 that knows the width of its text and where each digit sits:
@@ -1299,15 +1376,16 @@ end the wait: `wake_at(time)`, or `wake_on(source, &mut watcher)` for a
 descriptor. A future is polled again only when one of those happens.
 
 Futures are built from others, as plain generic structs with no allocation
-and no dynamic dispatch. A function passed to one is any `Call`:
+and no dynamic dispatch. The first five are `Future`'s own methods, so they
+chain (`sleep(span).map(f).timeout(limit)`). A function passed to one is any `Call`:
 
 | | |
 |---|---|
-| `map(a, f)` | `f` of `a`'s value |
-| `then(a, f)` | `a`, then the future `f` makes from its value |
-| `join(a, b)` | both, as a tuple |
-| `select(a, b)` | whichever is first; the other is dropped |
-| `timeout(a, span)` | `a`'s value, or none after `span` |
+| `a.map(f)` | `f` of `a`'s value |
+| `a.then(f)` | `a`, then the future `f` makes from its value |
+| `a.join(b)` | both, as a tuple |
+| `a.select(b)` | whichever is first; the other is dropped |
+| `a.timeout(span)` | `a`'s value, or none after `span` |
 | `repeat(start, body)` | the loop with a wait in it: `body(state)` is a future of a `Step`, `Step::Again(state)` or `Step::Done(value)` |
 | `OneOf<A, B>::Left(a)`, `Right(b)` | either of two types of future in one type; gives an `Either<A::Out, B::Out>`, a pattern of `Left` and `Right` |
 | `choose(right, state, left, other)` | the `OneOf` of `left(state)` or, when `right`, of `other(state)` |
@@ -1344,12 +1422,14 @@ platform file other platforms do not have: `std::net` uses
 `platform::sockets`, so a wasm32-wasi program that names it does not compile.
 
 `grep trustme std` is short: the allocator (`std::alloc`: `Global::try_allocate`, `Global::free`, `resize`;
-`free` and `std::box` are proven casts of owned memory; `mem::block`, a 16-byte load, and the 16-byte stores of
+`free` and `std::box` are proven casts of owned memory; `mem::block_at`, a 16-byte load, and the 16-byte stores of
 `mem::initialize` and `zeroed` are proven wide views), `mem::fill` (one `rep stos`
 of a value of 1 byte, or of 2, 4 or 8 where `machine::has::WORD_FILL`; its `where` is
 that size and room for the items, and `*value` refuses a type that is not `Copy`; so
 `Vec::filled` of such a type is one instruction),
-`Global::keep` (a `Leaked<u8>` kept for good as a `StaticStr`: `doc/ALLOCATORS.md`, "Leaking"), and two system views on Linux: `mapped_memory::map_readable` (a
-shared mapping as a `str`) and `net::local::receive_message` (`recvmsg` with one
-buffer and room for passed descriptors), and `std::jni`, whose 49 are the JNI calls themselves. The rest of `std` is checked. What the system promises is stated in `platforms/`, not in
+`Global::keep` (a `Leaked<u8>` kept for good as a `StaticStr`: `doc/ALLOCATORS.md`, "Leaking"), and the system views on Linux: `mapped_memory::map_readable` (a
+shared mapping as a `str`), `net::local::receive_message` (`recvmsg` with one
+buffer and room for passed descriptors), `net::local::send_message` (`sendmsg` of
+one buffer and those descriptors) and `SharedMemory::new` and its `drop` (a sealed
+memfd mapped as `len` zero bytes, and `munmap`), and `std::jni`, whose 49 are the JNI calls themselves. The rest of `std` is checked. What the system promises is stated in `platforms/`, not in
 `std`, except for JNI: `doc/LOGIC.md`, "What is trusted".

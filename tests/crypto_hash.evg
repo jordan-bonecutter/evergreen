@@ -1,0 +1,229 @@
+use std::crypto::hash::Hash;
+use std::crypto::hex::decode;
+use std::crypto::hex::encode;
+use std::crypto::hkdf::expand;
+use std::crypto::hkdf::extract;
+use std::crypto::hmac::Hmac;
+use std::crypto::key_schedule::derive_secret;
+use std::crypto::key_schedule::expand_label;
+use std::crypto::sha256::Sha256;
+use std::crypto::sha384::Sha384;
+use std::crypto::sha512::Sha512;
+
+fn bytes(text: str) -> String {
+	decode(text).expect("not hex: {text}")
+}
+
+fn hashes(text: str) {
+	print("{Sha256::digest(text)}\n{Sha384::digest(text)}\n{Sha512::digest(text)}\n");
+}
+
+fn pieces(count: usize) {
+	let short = Sha256::new();
+	let long = Sha384::new();
+	let longest = Sha512::new();
+	for at in 0..count {
+		short.update("a");
+		long.update("a");
+		longest.update("a");
+	}
+	print("{short.finish()}\n{long.finish()}\n{longest.finish()}\n");
+}
+
+fn million() {
+	let ten = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+	let short = Sha256::new();
+	let long = Sha384::new();
+	let longest = Sha512::new();
+	for at in 0..10000 {
+		short.update(ten);
+		long.update(ten);
+		longest.update(ten);
+	}
+	print("{short.finish()}\n{long.finish()}\n{longest.finish()}\n");
+}
+
+fn cavp256(message: str) {
+	print("{Sha256::digest(bytes(message).as_str())}\n");
+}
+
+fn cavp384(message: str) {
+	print("{Sha384::digest(bytes(message).as_str())}\n");
+}
+
+fn cavp512(message: str) {
+	print("{Sha512::digest(bytes(message).as_str())}\n");
+}
+
+fn macs(key: str, data: str) {
+	let k = bytes(key);
+	let d = bytes(data);
+	print("{Hmac<Sha256>::mac(k.as_str(), d.as_str())}\n");
+	print("{Hmac<Sha384>::mac(k.as_str(), d.as_str())}\n");
+	print("{Hmac<Sha512>::mac(k.as_str(), d.as_str())}\n");
+}
+
+fn macs_truncated(key: str, data: str) {
+	let k = bytes(key);
+	let d = bytes(data);
+	print("{encode(Hmac<Sha256>::mac(k.as_str(), d.as_str()).as_str().slice(0, 16))}\n");
+	print("{encode(Hmac<Sha384>::mac(k.as_str(), d.as_str()).as_str().slice(0, 16))}\n");
+	print("{encode(Hmac<Sha512>::mac(k.as_str(), d.as_str()).as_str().slice(0, 16))}\n");
+}
+
+fn hkdf(keying: str, salt: str, info: str, length: usize) where length <= 255 * 32 {
+	let secret = extract<Sha256>(bytes(salt).as_str(), bytes(keying).as_str());
+	print("{secret}\n");
+	print("{encode(expand<Sha256>(secret.as_str(), bytes(info).as_str(), length).as_str())}\n");
+}
+
+fn tls(shared: str, client_hello: str, server_hello: str) {
+	let zeros: array(u8, 32) = [0; 32];
+	let empty = Sha256::digest("");
+	let early = extract<Sha256>("", str { data: &zeros[0..32], len: 32 });
+	let derive = "derived";
+	let derived = derive_secret<Sha256>(early.as_str(), derive, &empty);
+	let handshake = extract<Sha256>(derived.as_str(), bytes(shared).as_str());
+	let hashing = Sha256::new();
+	hashing.update(bytes(client_hello).as_str());
+	hashing.update(bytes(server_hello).as_str());
+	let hashed = hashing.finish();
+	let client_label = "c hs traffic";
+	let server_label = "s hs traffic";
+	let client = derive_secret<Sha256>(handshake.as_str(), client_label, &hashed);
+	let server = derive_secret<Sha256>(handshake.as_str(), server_label, &hashed);
+	let master = derive_secret<Sha256>(handshake.as_str(), derive, &empty);
+	let key = "key";
+	let iv = "iv";
+	print("{early}
+{encode(derived.as_str())}
+{handshake}
+");
+	print("{encode(client.as_str())}
+{encode(server.as_str())}
+{encode(master.as_str())}
+");
+	print("{encode(expand_label<Sha256>(server.as_str(), key, "", 16).as_str())}
+");
+	print("{encode(expand_label<Sha256>(server.as_str(), iv, "", 12).as_str())}
+");
+}
+
+fn main() {
+	hashes("abc");
+	hashes("");
+	hashes("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq");
+	hashes(
+		"abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu"
+	);
+	pieces(55);
+	pieces(56);
+	pieces(63);
+	pieces(64);
+	pieces(111);
+	pieces(112);
+	pieces(127);
+	pieces(128);
+	pieces(129);
+	million();
+	cavp256("");
+	cavp256("0a27847cdc98bd6f62220b046edd762b");
+	cavp256("09fc1accc230a205e4a208e64a8f204291f581a12756392da4b8c0cf5ef02b95");
+	cavp256(
+		"4eef5107459bddf8f24fc7656fd4896da8711db50400c0164847f692b886ce8d7f4d67395090b3534efd7b0d298da34b"
+	);
+	cavp256(
+		"5a86b737eaea8ee976a0a24da63e7ed7eefad18a101c1211e2b3650c5187c2a8a650547208251f6d4237e661c7bf4c77f335390394c37fa1a9f9be836ac28509"
+	);
+	cavp256(
+		"451101250ec6f26652249d59dc974b7361d571a8101cdfd36aba3b5854d3ae086b5fdd4597721b66e3c0dc5d8c606d9657d0e323283a5217d1f53f2f284f57b85c8a61ac8924711f895c5ed90ef17745ed2d728abd22a5f7a13479a462d71b56c19a74a40b655c58edfe0a188ad2cf46cbf30524f65d423c837dd1ff2bf462ac4198007345bb44dbb7b1c861298cdf61982a833afc728fae1eda2f87aa2c9480858bec"
+	);
+	cavp384("");
+	cavp384("e1bb967b5d379a4aa39050274d09bd93");
+	cavp384("be01e520e69f04174ccf95455b1c81445298264d9adc4958574a52843d95b8ba");
+	cavp384(
+		"b1eeef324b499f19eba322215fe3ce19c9f000b698d2b2dab7145015046cc86d049ee15ad59dcd1564f30112e06444cb"
+	);
+	cavp384(
+		"93035d3a13ae1b06dd033e764aca0124961da79c366c6c756bc4bcc11850a3a8d120854f34290fff7c8d6d83531dbdd1e81cc4ed4246e00bd4113ef451334daa"
+	);
+	cavp384(
+		"54ae030a4e27a05c1ea4a12e69c67544af9b4044cf157dc8cebbe8b2d49f9bc0779077603c90c5c55b891d3ac33b87b65e79e1b19695813718191b3bd8b7e42d5583f7cf1e60f84495b8f869f3719969"
+	);
+	cavp384(
+		"0dc2b226b3431c69a76addc018fcbda22bd72c8ff01ed6549596798bd950f361c489a09c95cee2dcfd6401208ae6368d6630026b417cc4718ccb8b42e8872937de66895fd09142c42f066bf0ef3ab2b03803a8185fb65fc7148c376ddd4bf58a"
+	);
+	cavp384(
+		"f419494c3c6d0727b3395a483a2167182a7252f4fd099c2d4b71b053f94bb8b3adf3b51e8460cfec084ce9415c95798fbae4975c208c544645b54c44d2b97f2ecfce5c805be61f5ba1d35dcc07afdd51a87baa990506668cf710e18be9b0ebf943f366fa29c69f7a6616de72a3353b66"
+	);
+	cavp384(
+		"3bf52cc5ee86b9a0190f390a5c0366a560b557000dbe5115fd9ee11630a62769011575f15881198f227876e8fe685a6939bc8b89fd48a34ec5e71e131462b2886794dffa68ccc6d564733e67ffef25e627c6f4b5460796e3bce67bf58ca6e8e555bc916a8531697ac948b90dc8616f25101db90b50c3d3dbc9e21e42ff387187"
+	);
+	cavp384(
+		"62c6a169b9be02b3d7b471a964fc0bcc72b480d26aecb2ed460b7f50016ddaf04c51218783f3aadfdff5a04ded030d7b3fb7376b61ba30b90e2da921a4470740d63fb99fa16cc8ed81abaf8ce4016e50df81da832070372c24a80890aa3a26fa675710b8fb718266249d496f313c55d0bada101f8f56eeccee4345a8f98f60a36662cfda794900d12f9414fcbdfdeb85388a814996b47e24d5c8086e7a8edcc53d299d0d033e6bb60c58b83d6e8b57f6c258d6081dd10eb942fdf8ec157ec3e75371235a8196eb9d22b1de3a2d30c2abbe0db7650cf6c7159bacbe29b3a93c92100508"
+	);
+	cavp512("");
+	cavp512("cd67bd4054aaa3baa0db178ce232fd5a");
+	cavp512("8ccb08d2a1a282aa8cc99902ecaf0f67a9f21cffe28005cb27fcf129e963f99d");
+	cavp512(
+		"097c9db919515242c99d973acb1dc4ed482768f974eb83b465f9f6c82503372006e4490835e2ec8f92301130bfb790b2"
+	);
+	cavp512(
+		"c1ca70ae1279ba0b918157558b4920d6b7fba8a06be515170f202fafd36fb7f79d69fad745dba6150568db1e2b728504113eeac34f527fc82f2200b462ecbf5d"
+	);
+	cavp512(
+		"e881e3284c79d8f5237e699e4fbca84090c664bb53229f58cb0842b0436710c9b329d98191b8f030e9c1df89b03858c1569c6ff49a7c07c4a23a8a434b0fde13be4f94cb44ee629d5b44d336090d3de6"
+	);
+	cavp512(
+		"2cbbb87511f4948efec3a61b511ededb1dda8b6ecfc0210c11e43a77ee32dc2e374afae4268e3d30427804868232a966b56006d3214037076bf6a265b72135af0fb2ef7909fea2dea412f7717446b276ff153753662b4d4148c02347e3259169"
+	);
+	cavp512(
+		"518985977ee21d2bf622a20567124fcbf11c72df805365835ab3c041f4a9cd8a0ad63c9dee1018aa21a9fa3720f47dc48006f1aa3dba544950f87e627f369bc2793ede21223274492cceb77be7eea50e5a509059929a16d33a9f54796cde5770c74bd3ecc25318503f1a41976407aff2"
+	);
+	cavp512(
+		"fd2203e467574e834ab07c9097ae164532f24be1eb5d88f1af7748ceff0d2c67a21f4e4097f9d3bb4e9fbf97186e0db6db0100230a52b453d421f8ab9c9a6043aa3295ea20d2f06a2f37470d8a99075f1b8a8336f6228cf08b5942fc1fb4299c7d2480e8e82bce175540bdfad7752bc95b577f229515394f3ae5cec870a4b2f8"
+	);
+	cavp512(
+		"4f05600950664d5190a2ebc29c9edb89c20079a4d3e6bc3b27d75e34e2fa3d02768502bd69790078598d5fcf3d6779bfed1284bbe5ad72fb456015181d9587d6e864c940564eaafb4f2fead4346ea09b6877d9340f6b82eb1515880872213da3ad88feba9f4f13817a71d6f90a1a17c43a15c038d988b5b29edffe2d6a062813cedbe852cde302b3e33b696846d2a8e36bd680efcc6cd3f9e9a4c1ae8cac10cc5244d131677140399176ed46700019a004a163806f7fa467fc4e17b4617bbd7641aaff7ff56396ba8c08a8be100b33a20b5daf134a2aefa5e1c3496770dcf6baa4f7bb"
+	);
+	macs("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b", "4869205468657265");
+	macs("4a656665", "7768617420646f2079612077616e7420666f72206e6f7468696e673f");
+	macs(
+		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+	);
+	macs(
+		"0102030405060708090a0b0c0d0e0f10111213141516171819",
+		"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+	);
+	macs_truncated(
+		"0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+		"546573742057697468205472756e636174696f6e",
+	);
+	macs(
+		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		"54657374205573696e67204c6172676572205468616e20426c6f636b2d53697a65204b6579202d2048617368204b6579204669727374",
+	);
+	macs(
+		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		"5468697320697320612074657374207573696e672061206c6172676572207468616e20626c6f636b2d73697a65206b657920616e642061206c6172676572207468616e20626c6f636b2d73697a6520646174612e20546865206b6579206e6565647320746f20626520686173686564206265666f7265206265696e6720757365642062792074686520484d414320616c676f726974686d2e",
+	);
+	hkdf(
+		"0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+		"000102030405060708090a0b0c",
+		"f0f1f2f3f4f5f6f7f8f9",
+		42,
+	);
+	hkdf(
+		"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f",
+		"606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+		"b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff",
+		82,
+	);
+	hkdf("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b", "", "", 42);
+	tls(
+		"8bd4054fb55b9d63fdfbacf9f04b9f0d35e6d63f537563efd46272900f89492d",
+		"010000c00303cb34ecb1e78163ba1c38c6dacb196a6dffa21a8d9912ec18a2ef6283024dece7000006130113031302010000910000000b0009000006736572766572ff01000100000a00140012001d0017001800190100010101020103010400230000003300260024001d002099381de560e4bd43d23d8e435a7dbafeb3c06e51c13cae4d5413691e529aaf2c002b0003020304000d0020001e040305030603020308040805080604010501060102010402050206020202002d00020101001c00024001",
+		"020000560303a6af06a4121860dc5e6e60249cd34c95930c8ac5cb1434dac155772ed3e2692800130100002e00330024001d0020c9828876112095fe66762bdbf7c672e156d6cc253b833df1dd69b1b04e751f0f002b00020304",
+	);
+}

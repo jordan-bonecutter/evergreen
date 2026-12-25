@@ -12,6 +12,7 @@ use std::ui::fold::CONTENT;
 use std::ui::fold::GROW;
 use std::ui::fold::HEIGHT;
 use std::ui::fold::MARGIN;
+use std::ui::fold::MASK;
 use std::ui::fold::OFFSET;
 use std::ui::fold::OPACITY;
 use std::ui::fold::WIDTH;
@@ -22,6 +23,7 @@ use std::ui::icon::Icon;
 use std::ui::line::Line;
 use std::ui::live::Live;
 use std::ui::lined::Lined;
+use std::ui::mask::Mask;
 use std::ui::handlers::Handlers;
 use std::ui::on::On;
 use std::ui::paint::Paint;
@@ -206,6 +208,31 @@ impl<M> Node<M> {
 		)
 	}
 
+	method mask(mask: Mask) -> Self {
+		let below = self.under(MASK);
+		Self::around(
+			Body<M>::Mask(Wrapped<Mask, M> { by: mask.checked(), inside: Box<Node<M>>::new(self) }),
+			MASK,
+			below,
+		)
+	}
+
+	method fade(edges: Edges) -> Self {
+		self.mask(Mask::Fade(edges))
+	}
+
+	method masked_by(mask: Node<M>) -> Self {
+		let animates = (self.kinds | mask.kinds) & ANIMATES;
+		let node = Self::of(
+			Body<M>::MaskedBy(Wrapped<Box<Node<M>>, M> {
+				by: Box<Node<M>>::new(mask),
+				inside: Box<Node<M>>::new(self),
+			})
+		);
+		node.kinds = node.kinds | animates;
+		node
+	}
+
 	mut method& grown() -> &Handlers<M> {
 		if self.handlers is Some {
 			return (&mut self.handlers as Some).get();
@@ -282,6 +309,8 @@ impl<M> Node<M> {
 			Clip(wrapped) => Option<&Node<M>>::Some(wrapped.inside.get()),
 			Offset(wrapped) => Option<&Node<M>>::Some(wrapped.inside.get()),
 			Opacity(wrapped) => Option<&Node<M>>::Some(wrapped.inside.get()),
+			Mask(wrapped) => Option<&Node<M>>::Some(wrapped.inside.get()),
+			MaskedBy(wrapped) => Option<&Node<M>>::Some(wrapped.inside.get()),
 			_ => Option<&Node<M>>::None(),
 		}
 	}
@@ -438,6 +467,11 @@ fn mapped_body<M: Copy, N: Copy, F: Call<M, N>>(body: Body<M>, with: &mut F) -> 
 		Clip(wrapped) => Body<N>::Clip(mapped_wrap<f32, M, N, F>(wrapped, with)),
 		Offset(wrapped) => Body<N>::Offset(mapped_wrap<Shift, M, N, F>(wrapped, with)),
 		Opacity(wrapped) => Body<N>::Opacity(mapped_wrap<f32, M, N, F>(wrapped, with)),
+		Mask(wrapped) => Body<N>::Mask(mapped_wrap<Mask, M, N, F>(wrapped, with)),
+		MaskedBy(wrapped) => Body<N>::MaskedBy(Wrapped<Box<Node<N>>, N> {
+			by: mapped_inside<M, N, F>(wrapped.by, with),
+			inside: mapped_inside<M, N, F>(wrapped.inside, with),
+		}),
 		Text(words) => Body<N>::Text(words),
 		Icon(symbol) => Body<N>::Icon(symbol),
 		Picture(pictured) => Body<N>::Picture(pictured),

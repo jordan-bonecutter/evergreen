@@ -1,0 +1,230 @@
+use std::audio::Bits;
+use std::audio::Error;
+use std::result::Result;
+
+const SINGLE: u32 = 0;
+const PAIR: u32 = 1;
+const LOW: u32 = 3;
+const END: u32 = 7;
+const PLACES: array(usize, 64) = [
+	0, 0, 0, 0, 0, 0, 0, 0,
+	0, 1, 0, 0, 0, 0, 0, 0,
+	2, 0, 1, 0, 0, 0, 0, 0,
+	2, 0, 1, 3, 0, 0, 0, 0,
+	2, 0, 1, 3, 4, 0, 0, 0,
+	2, 0, 1, 4, 5, 3, 0, 0,
+	2, 0, 1, 4, 5, 6, 3, 0,
+	2, 6, 7, 0, 1, 4, 5, 3,
+];
+
+type Done = Result<usize, Error>;
+
+type Alac = struct {
+	cookie: Cookie;
+};
+
+impl Alac {
+	fn new(cookie: Cookie) -> Alac {
+		Alac { cookie: cookie }
+	}
+
+	method& packet(data: str, out: &mut Vec<i32>) -> Done {
+		let bits = Bits::over(data);
+		let channel: usize = 0;
+		let count: usize = 0;
+		let planes = Vec<Vec<i32>>::new();
+		while true {
+			let kind = bits.read(3);
+			if kind == END || bits.is_overrun() {
+				break;
+			}
+			if kind != SINGLE && kind != PAIR && kind != LOW {
+				return Done::Err(Error::UNSUPPORTED);
+			}
+			let channels: usize = if kind == PAIR { 2 } else { 1 };
+			if channel + channels > self.cookie.channels {
+				return Done::Err(Error::DATA);
+			}
+			let element = self.element(&mut bits, channels);
+			if element is Err {
+				return Done::Err(element.error());
+			}
+			let decoded = element.unwrap();
+			if channel != 0 && decoded.samples != count {
+				return Done::Err(Error::DATA);
+			}
+			count = decoded.samples;
+			planes.push(decoded.first);
+			if channels == 2 {
+				planes.push(decoded.second);
+			}
+			channel += channels;
+		}
+		if channel != self.cookie.channels {
+			return Done::Err(Error::DATA);
+		}
+		let places = PLACES;
+		let order: array(usize, 8) = [0; 8];
+		let row = (channel - 1).min(7) * 8;
+		for plane in 0..channel.min(8) {
+			order[places[row + plane] & 7] = plane;
+		}
+		for at in 0..count {
+			for position in 0..channel.min(8) {
+				let samples = planes.try_index(order[position]);
+				if samples is Some {
+					let value = (samples as Some).try_index(at);
+					out.push(if value is Some { *(value as Some) } else { 0 });
+				}
+			}
+		}
+		Done::Ok(count)
+	}
+
+	method& element(bits: &mut Bits, channels: usize) -> Result<Element, Error>
+		where 1 <= channels && channels <= 2
+	{
+		bits.read(4);
+		if bits.read(12) != 0 {
+			return Result<Element, Error>::Err(Error::DATA);
+		}
+		let sized = bits.flag();
+		let shifted = (bits.read(2) & 3).into_u64() * 8;
+		let raw = bits.flag();
+		let samples = if sized { bits.read(32).into_usize() } else { self.cookie.frame };
+		if samples == 0 || samples > self.cookie.frame || shifted >= self.cookie.depth {
+			return Result<Element, Error>::Err(Error::DATA);
+		}
+		if raw {
+			let first = Vec<i32>::new();
+			let second = Vec<i32>::new();
+			for at in 0..samples {
+				first.push(bits.signed(self.cookie.depth));
+				if channels == 2 {
+					second.push(bits.signed(self.cookie.depth));
+				}
+			}
+			if bits.is_overrun() {
+				return Result<Element, Error>::Err(Error::TRUNCATED);
+			}
+			return Result<Element, Error>::Ok(Element {
+				samples: samples,
+				first: first,
+				second: second,
+			});
+		}
+		let width = (self.cookie.depth - shifted + channels.into_u64() - 1).min(32);
+		let mix_shift = bits.read(8);
+		let mix_weight = bits.read(8).into_i32_bits();
+		let modes: array(u32, 2) = [0; 2];
+		let shifts: array(u32, 2) = [0; 2];
+		let factors: array(u32, 2) = [0; 2];
+		let orders: array(usize, 2) = [0; 2];
+		let coefficients: array(i32, 64) = [0; 64];
+		for channel in 0..channels {
+			modes[channel] = bits.read(4);
+			shifts[channel] = bits.read(4);
+			factors[channel] = bits.read(3);
+			let order = (bits.read(5) & 31).into_usize();
+			orders[channel] = order;
+			if order >= samples || shifts[channel] == 0 {
+				return Result<Element, Error>::Err(Error::DATA);
+			}
+			for turn in 0..order {
+				coefficients[channel * 32 + order - 1 - turn] = bits.signed(16);
+			}
+		}
+		let low_bits = Vec<i32>::new();
+		if shifted > 0 {
+			for at in 0..samples * channels {
+				low_bits.push(bits.read(shifted.min(16)).into_i32_bits());
+			}
+		}
+		let made_first = self.plane(
+			bits,
+			samples,
+			width,
+			modes[0],
+			factors[0],
+			orders[0],
+			&coefficients,
+			0,
+			shifts[0],
+		);
+		if made_first is Err {
+			return Result<Element, Error>::Err(made_first.error());
+		}
+		let first = made_first.unwrap();
+		let second = Vec<i32>::new();
+		if channels == 2 {
+			let made_second = self.plane(
+				bits,
+				samples,
+				width,
+				modes[1],
+				factors[1],
+				orders[1],
+				&coefficients,
+				1,
+				shifts[1],
+			);
+			if made_second is Err {
+				return Result<Element, Error>::Err(made_second.error());
+			}
+			second = made_second.unwrap();
+		}
+		if channels == 2 && mix_weight != 0 && first.len == samples && second.len == samples {
+			for at in 0..samples {
+				let a = first[at];
+				let b = second[at];
+				let side = a - ((b * mix_weight) >> mix_shift.min(31).into_i32());
+				first[at] = side + b;
+				second[at] = side;
+			}
+		}
+		if shifted > 0 && first.len == samples {
+			for at in 0..samples {
+				let low = low_bits.try_index(at * channels);
+				first[at] = (first[at] << shifted.into_i32())
+					| if low is Some { *(low as Some) } else { 0 };
+			}
+			if channels == 2 && second.len == samples {
+				for at in 0..samples {
+					let low = low_bits.try_index(at * 2 + 1);
+					second[at] = (second[at] << shifted.into_i32())
+						| if low is Some { *(low as Some) } else { 0 };
+				}
+			}
+		}
+		Result<Element, Error>::Ok(Element { samples: samples, first: first, second: second })
+	}
+
+	method& plane(
+		bits: &mut Bits,
+		samples: usize,
+		width: u64,
+		mode: u32,
+		factor: u32,
+		order: usize,
+		coefficients: &array(i32, 64),
+		channel: usize,
+		shift: u32,
+	) -> Result<Vec<i32>, Error> where width <= 32 && channel < 2 {
+		let errors = residuals(bits, samples, width, &self.cookie, factor);
+		if errors is None {
+			return Result<Vec<i32>, Error>::Err(Error::TRUNCATED);
+		}
+		let found = (errors as Some);
+		if mode == 15 {
+			let none: array(i32, 32) = [0; 32];
+			found = predict(&found, 31, &mut none, 0, width);
+		} else if mode != 0 {
+			return Result<Vec<i32>, Error>::Err(Error::UNSUPPORTED);
+		}
+		let own: array(i32, 32) = [0; 32];
+		for at in 0..32 {
+			own[at] = coefficients[channel * 32 + at];
+		}
+		Result<Vec<i32>, Error>::Ok(predict(&found, order, &mut own, shift, width))
+	}
+}

@@ -105,7 +105,7 @@ ideal fn jump_ahead(past: Integer) -> list(Byte) {
 	[0x0F, 0x85] ++ word(past)
 }
 
-ideal fn counted(bytes: list(Byte), expected: Integer) -> list(Byte) {
+ideal fn measured(bytes: list(Byte), expected: Integer) -> list(Byte) {
 	if bytes.len() != expected {
 		fail("a stub piece is miscounted");
 	}
@@ -130,7 +130,7 @@ ideal fn stub(copy: Integer, bss_end: Integer) -> list(Byte) {
 		+ leave_len;
 	let fail_one = again_at + to_again + JUMP_IF_NOT_ZERO + finish_len;
 	let fail_two = fail_one + 11;
-	let enter = counted(
+	let enter = measured(
 		[0x48, 0x83, 0xEC, 0x58]
 			++ [0x49, 0x89, 0xCE]
 			++ [0x4C, 0x8B, 0x7A, Byte::from(BOOT_SERVICES)],
@@ -138,7 +138,7 @@ ideal fn stub(copy: Integer, bss_end: Integer) -> list(Byte) {
 	);
 	let buffer_lea = again_at + 9 + 5;
 	let sizes_lea = buffer_lea + 7 + 5;
-	let getmap = counted(
+	let getmap = measured(
 		keep_slot(0x40, MAP_PAGES * PAGE - 16)
 			++ [0x48, 0x8D, 0x4C, 0x24, 0x40]
 			++ [0x48, 0x8D, 0x15]
@@ -153,7 +153,7 @@ ideal fn stub(copy: Integer, bss_end: Integer) -> list(Byte) {
 		getmap_len,
 	);
 	let anchor = again_at + getmap_len + JUMP_IF_NOT_ZERO + 7;
-	let myself = counted(
+	let myself = measured(
 		[0x48, 0x8D, 0x05]
 			++ word(0)
 			++ [0x48, 0x2D]
@@ -171,7 +171,7 @@ ideal fn stub(copy: Integer, bss_end: Integer) -> list(Byte) {
 		myself_len,
 	);
 	let header_lea = anchor - 7 + myself_len;
-	let prologue = counted(
+	let prologue = measured(
 		[0x4C, 0x8D, 0x05]
 			++ word(map_slot - header_lea - 7)
 			++ [0x48, 0x8B, 0x44, 0x24, 0x40]
@@ -183,7 +183,7 @@ ideal fn stub(copy: Integer, bss_end: Integer) -> list(Byte) {
 		prologue_len,
 	);
 	let sweep_at = header_lea + 7 + prologue_len - 7;
-	let sweep = counted(
+	let sweep = measured(
 		[0x48, 0x39, 0xCE]
 			++ [0x73, 0x39]
 			++ [0x8B, 0x06]
@@ -208,7 +208,7 @@ ideal fn stub(copy: Integer, bss_end: Integer) -> list(Byte) {
 			++ [0xEB, 0xC2],
 		sweep_len,
 	);
-	let leave = counted(
+	let leave = measured(
 		[0x4C, 0x89, 0xF1]
 			++ [0x48, 0x8B, 0x54, 0x24, 0x48]
 			++ call_service(EXIT_BOOT_SERVICES)
@@ -216,7 +216,7 @@ ideal fn stub(copy: Integer, bss_end: Integer) -> list(Byte) {
 		leave_len,
 	);
 	let payload_lea = again_at + to_again + JUMP_IF_NOT_ZERO + 1;
-	let finish = counted(
+	let finish = measured(
 		[0xFA]
 			++ [0x48, 0x8D, 0x35]
 			++ word(PAYLOAD - STUB - payload_lea - 7)
@@ -237,7 +237,7 @@ ideal fn stub(copy: Integer, bss_end: Integer) -> list(Byte) {
 		finish_len,
 	);
 	let fail = [0x66, 0xBA, 0xF4, 0x00, 0xEE, 0xFA, 0xF4, 0xEB, 0xFD];
-	counted(
+	measured(
 		enter
 			++ getmap
 			++ jump_ahead(fail_one - again_at - getmap_len - JUMP_IF_NOT_ZERO)

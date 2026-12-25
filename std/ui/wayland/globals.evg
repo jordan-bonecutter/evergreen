@@ -1,0 +1,49 @@
+use std::wayland::registry_event::RegistryEvent;
+
+type Globals = struct {
+	compositor: Option<(u32, u32)>;
+	shm: Option<(u32, u32)>;
+	wm_base: Option<(u32, u32)>;
+	seat: Option<(u32, u32)>;
+	cursor_shapes: Option<(u32, u32)>;
+	decorations: Option<(u32, u32)>;
+	outputs: Vec<(u32, u32)>;
+};
+
+impl Globals {
+	fn new() -> Self {
+		Self {
+			compositor: Option<(u32, u32)>::None(),
+			shm: Option<(u32, u32)>::None(),
+			wm_base: Option<(u32, u32)>::None(),
+			seat: Option<(u32, u32)>::None(),
+			cursor_shapes: Option<(u32, u32)>::None(),
+			decorations: Option<(u32, u32)>::None(),
+			outputs: Vec<(u32, u32)>::new(),
+		}
+	}
+
+	mut method& heard(event: RegistryEvent) {
+		if event is Removed {
+			return;
+		}
+		let (name, interface, version) = event as Global;
+		let found = Option<(u32, u32)>::Some((name, version));
+		let text = interface.as_str();
+		if text == "wl_compositor" {
+			self.compositor = found;
+		} else if text == "wl_shm" {
+			self.shm = found;
+		} else if text == "xdg_wm_base" {
+			self.wm_base = found;
+		} else if text == "wl_seat" && self.seat is None {
+			self.seat = found;
+		} else if text == "wp_cursor_shape_manager_v1" {
+			self.cursor_shapes = found;
+		} else if text == "zxdg_decoration_manager_v1" {
+			self.decorations = found;
+		} else if text == "wl_output" {
+			self.outputs.push((name, version));
+		}
+	}
+}

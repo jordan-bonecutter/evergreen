@@ -1,0 +1,262 @@
+use std::audio::Bits;
+use std::audio::Error;
+use std::result::Result;
+
+const ZERO: u8 = 0;
+const ESCAPE: u8 = 11;
+const NOISE: u8 = 13;
+const OPPOSITE: u8 = 14;
+const INTENSITY: u8 = 15;
+
+type Done = Result<(), Error>;
+
+type Stream = struct {
+	info: Info;
+	kinds: array(u8, 512);
+	scales: Vec<i32>;
+	tns: Tns;
+	tns_present: bool;
+	quantized: Quantized;
+	spectrum: Coefficients;
+} where {
+	fact sized = self.scales.len == 512;
+};
+
+fn slot(group: usize, band: usize) -> usize where group < 8 && band < 64 ensures result < 512 {
+	group * 64 + band
+}
+
+impl Stream {
+	fn new() -> Stream {
+		Stream {
+			info: Info::blank(),
+			kinds: [0; 512],
+			scales: Vec<i32>::filled(0, 512),
+			tns: Tns::empty(),
+			tns_present: false,
+			quantized: Quantized::new(),
+			spectrum: Coefficients::new(),
+		}
+	}
+
+	mut method& parse(
+		bits: &mut Bits,
+		shared: Option(Info),
+		rate: usize,
+		tables: &Tables,
+		random: &mut u32,
+	) -> Done
+		where rate < 13
+	{
+		let global = bits.read(8).into_i32_bits();
+		if shared is Some {
+			self.info = (shared as Some);
+		} else {
+			let parsed = Info::parse(bits, rate);
+			if parsed is None {
+				return Done::Err(Error::UNSUPPORTED);
+			}
+			self.info = (parsed as Some);
+		}
+		let sections = self.sections(bits);
+		if sections is Err {
+			return sections;
+		}
+		let scaled = self.scale_factors(bits, global, tables);
+		if scaled is Err {
+			return scaled;
+		}
+		let pulses = Pulses::parse(bits, &self.info);
+		if pulses is None {
+			return Done::Err(Error::DATA);
+		}
+		self.tns_present = bits.flag();
+		if self.tns_present {
+			let parsed = Tns::parse(bits, self.info.short());
+			if parsed is None {
+				return Done::Err(Error::DATA);
+			}
+			self.tns = (parsed as Some);
+		}
+		if bits.flag() {
+			return Done::Err(Error::UNSUPPORTED);
+		}
+		let decoded = self.coefficients(bits, tables);
+		if decoded is Err {
+			return decoded;
+		}
+		(pulses as Some).apply(&mut self.quantized);
+		self.dequantize(tables, random);
+		Done::Ok(())
+	}
+
+	mut method& shape(rate: usize) where rate < 13 {
+		if self.tns_present {
+			self.tns.apply(&mut self.spectrum, &self.info, rate);
+		}
+	}
+
+	mut method& sections(bits: &mut Bits) -> Done {
+		self.kinds = [0; 512];
+		let width: u64 = if self.info.short() { 3 } else { 5 };
+		let escape: usize = if self.info.short() { 7 } else { 31 };
+		let bands = self.info.bands.min(51);
+		for group in 0..self.info.groups.min(8) {
+			let band: usize = 0;
+			while band < bands {
+				let kind = (bits.read(4) & 15).into_u8();
+				if kind == 12 {
+					return Done::Err(Error::DATA);
+				}
+				let length: usize = 0;
+				let more = true;
+				while more {
+					let step = bits.read(width).into_usize();
+					length += step;
+					more = step == escape && length <= bands;
+				}
+				if length == 0 || length > bands - band || bits.is_overrun() {
+					return Done::Err(Error::DATA);
+				}
+				for at in band..band + length {
+					self.kinds[slot(group, at.min(63))] = kind;
+				}
+				band += length;
+			}
+		}
+		Done::Ok(())
+	}
+
+	mut method& scale_factors(bits: &mut Bits, global: i32, tables: &Tables) -> Done {
+		let regular = global;
+		let noise = global - 90;
+		let position: i32 = 0;
+		let first_noise = true;
+		for group in 0..self.info.groups.min(8) {
+			for band in 0..self.info.bands.min(51) {
+				let at = slot(group, band);
+				let kind = self.kinds[at];
+				if kind == ZERO {
+					self.scales[at] = 0;
+				} else if kind == OPPOSITE || kind == INTENSITY {
+					position += tables.scale.decode(bits).into_i32() - 60;
+					self.scales[at] = position.max(-155).min(100);
+				} else if kind == NOISE {
+					if first_noise {
+						noise += bits.read(9).into_i32_bits() - 256;
+						first_noise = false;
+					} else {
+						noise += tables.scale.decode(bits).into_i32() - 60;
+					}
+					self.scales[at] = noise.max(-155).min(100);
+				} else {
+					regular += tables.scale.decode(bits).into_i32() - 60;
+					if regular < 0 || regular > 255 {
+						return Done::Err(Error::DATA);
+					}
+					self.scales[at] = regular;
+				}
+			}
+		}
+		Done::Ok(())
+	}
+
+	mut method& coefficients(bits: &mut Bits, tables: &Tables) -> Done {
+		self.quantized.clear();
+		let window: usize = 0;
+		for group in 0..self.info.groups.min(8) {
+			let length = self.info.lengths[group];
+			for band in 0..self.info.bands.min(51) {
+				let kind = self.kinds[slot(group, band)];
+				if kind != ZERO && kind < NOISE {
+					let book = tables.spectral.try_index((kind - 1).into_usize());
+					if book is None {
+						return Done::Err(Error::DATA);
+					}
+					for step in 0..length {
+						let start = (window + step) * 128 + self.info.offsets[band];
+						let width = self.info.width(band);
+						if start > 1024 || width > 1024 - start {
+							return Done::Err(Error::DATA);
+						}
+						let read = values(
+							bits,
+							(book as Some),
+							kind,
+							&mut self.quantized,
+							start,
+							width,
+						);
+						if !read {
+							return Done::Err(Error::DATA);
+						}
+					}
+				}
+			}
+			window += length;
+		}
+		if bits.is_overrun() {
+			return Done::Err(Error::TRUNCATED);
+		}
+		Done::Ok(())
+	}
+
+	mut method& dequantize(tables: &Tables, random: &mut u32) {
+		self.spectrum.clear();
+		let window: usize = 0;
+		for group in 0..self.info.groups.min(8) {
+			let length = self.info.lengths[group];
+			for band in 0..self.info.bands.min(51) {
+				let at = slot(group, band);
+				let kind = self.kinds[at];
+				let width = self.info.width(band);
+				for step in 0..length {
+					let start = (window + step) * 128 + self.info.offsets[band];
+					if start <= 1024 && width <= 1024 - start {
+						if kind == NOISE {
+							noise_band(
+								&mut self.spectrum,
+								start,
+								width,
+								tables.gains[(self.scales[at] + 200).max(0).min(511).into_usize()],
+								random,
+							);
+						} else if kind != ZERO && kind < NOISE {
+							let gain = tables.gains[(self.scales[at] + 100)
+								.max(0)
+								.min(511)
+								.into_usize()];
+							for line in start..start + width {
+								let value = self.quantized.values[line];
+								let size = tables.powers[value.abs().max(0).min(8206).into_usize()]
+									* gain;
+								self.spectrum.values[line] = if value < 0 {
+									size.neg()
+								} else {
+									size
+								};
+							}
+						}
+					}
+				}
+			}
+			window += length;
+		}
+	}
+}
+
+fn noise_band(spectrum: &mut Coefficients, start: usize, width: usize, gain: f32, random: &mut u32)
+	where start <= 1024 && width <= 1024 - start
+{
+	let energy: f32 = 0.0;
+	for line in start..start + width {
+		*random = *random * 1664525 + 1013904223;
+		let value = (*random).into_i32_bits().into_f32();
+		spectrum.values[line] = value;
+		energy = energy + value * value;
+	}
+	let scale = gain / energy.sqrt();
+	for line in start..start + width {
+		spectrum.values[line] = spectrum.values[line] * scale;
+	}
+}

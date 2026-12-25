@@ -1,0 +1,339 @@
+use std::result::Result;
+use std::time::date_time::DateTime;
+use std::time::timestamp::Timestamp;
+use std::time::tz::database::Database;
+use std::time::tz::packed::Packed;
+use std::time::tz::time_zone::TimeZone;
+use std::time::tz::zone_error::ZoneError;
+use tz_files::build::changed;
+use tz_files::build::copied;
+use tz_files::build::long_changed;
+use tz_files::build::next_random;
+use tz_files::build::slim;
+use tz_files::build::synthetic_packed;
+use tz_files::fixtures::NEW_YORK;
+use tz_files::fixtures::NEW_YORK_V1;
+use tz_files::fixtures::RIGHT_UTC;
+
+const CODES = 14;
+
+fn outcome(bytes: str) -> String {
+	let parsed = TimeZone::tzif(Option<str>::None(), bytes);
+	if parsed is Err {
+		let error = parsed.error();
+		return "{error}";
+	}
+	let zone = parsed.unwrap();
+	let info = zone.info(Timestamp::parse("2024-07-01T12:00:00Z").unwrap());
+	"accepted, {info}"
+}
+
+fn exercised(zone: &TimeZone) -> i64 {
+	let total: i64 = 0;
+	let moments: array(str, 4) = [
+		"0001-01-01T00:00:00Z", "1970-01-01T00:00:00Z", "2024-03-10T07:00:00Z",
+		"9999-12-01T00:00:00Z",
+	];
+	for i in 0..4 {
+		total += zone.to_offset(Timestamp::parse(moments[i]).unwrap()).seconds();
+	}
+	let ambiguous = zone.to_ambiguous(DateTime::parse("2024-03-10T02:30:00").unwrap());
+	total + (if ambiguous is Unique { 1 } else { 0 })
+}
+
+fn tally(codes: &mut array(usize, 15), parsed: Result<TimeZone, ZoneError>) {
+	if parsed is Err {
+		let code = parsed.error().code.into_usize();
+		if code < CODES {
+			codes[code] += 1;
+		}
+		return;
+	}
+	exercised(parsed.get());
+	codes[CODES] += 1;
+}
+
+fn report(label: str, codes: &array(usize, 15)) {
+	print("{label}: {codes[CODES]} accepted");
+	for code in 0..CODES {
+		if codes[code] > 0 {
+			print(", {codes[code]} \"{ZoneError { code: code.into_u8() }}\"");
+		}
+	}
+	print("\n");
+}
+
+fn truncations(label: str, bytes: str) {
+	let codes: array(usize, 15) = [0; 15];
+	for length in 0..bytes.len {
+		tally(&mut codes, TimeZone::tzif(Option<str>::None(), bytes.slice(0, length)));
+	}
+	report(label, &codes);
+}
+
+fn mutations(label: str, bytes: str) {
+	let codes: array(usize, 15) = [0; 15];
+	let state: u64 = 0x2545F4914F6CDD1D;
+	for round in 0..1500 {
+		state = next_random(state);
+		let at = (state % bytes.len.into_u64().max(1)).into_usize_trunc();
+		let mutated = changed(bytes, at, (state >> 32).into_u8_trunc());
+		tally(&mut codes, TimeZone::tzif(Option<str>::None(), mutated.as_str()));
+	}
+	report(label, &codes);
+}
+
+fn packed_outcome(bytes: str) -> usize {
+	let parsed = Packed::parse(bytes);
+	if parsed is Err {
+		return parsed.error().code.into_usize();
+	}
+	let packed = parsed.unwrap();
+	let found: usize = 0;
+	for at in 0..packed.len() {
+		let name = packed.name(at);
+		if name is Some {
+			let zone = packed.find(name.unwrap());
+			if zone is Ok {
+				let parsed_zone = TimeZone::tzif(name, zone.unwrap());
+				if parsed_zone is Ok {
+					exercised(parsed_zone.get());
+					found += 1;
+				}
+			}
+		}
+	}
+	if found == packed.len() { CODES } else { CODES + 1 }
+}
+
+fn packed_report(label: str, codes: &array(usize, 16)) {
+	print("{label}: {codes[CODES]} whole, {codes[CODES + 1]} partly readable");
+	for code in 0..CODES {
+		if codes[code] > 0 {
+			print(", {codes[code]} \"{ZoneError { code: code.into_u8() }}\"");
+		}
+	}
+	print("\n");
+}
+
+fn packed_attacks() {
+	let file = synthetic_packed();
+	let bytes = file.as_str();
+	let codes: array(usize, 16) = [0; 16];
+	for length in 0..bytes.len {
+		let outcome = packed_outcome(bytes.slice(0, length));
+		if outcome < 16 {
+			codes[outcome] += 1;
+		}
+	}
+	packed_report("packed truncated at every length", &codes);
+	let swept: array(usize, 16) = [0; 16];
+	let state: u64 = 0x9E3779B97F4A7C15;
+	for round in 0..1500 {
+		state = next_random(state);
+		let at = (state % bytes.len.into_u64().max(1)).into_usize_trunc();
+		let outcome = packed_outcome(changed(bytes, at, (state >> 32).into_u8_trunc()).as_str());
+		if outcome < 16 {
+			swept[outcome] += 1;
+		}
+	}
+	packed_report("1500 mutated packed files", &swept);
+	let attacks: array(String, 9) = [
+		changed(bytes, 0, 'x'),
+		changed(bytes, 11, 'x'),
+		long_changed(bytes, 12, 10),
+		long_changed(bytes, 12, 200),
+		long_changed(bytes, 16, 0xFFFFFFFF),
+		long_changed(bytes, 20, 0xFFFFFFFF),
+		long_changed(bytes, 16, 24 + 2 * 52 + 7),
+		long_changed(bytes, 24 + 40, 0xFFFFFFF0),
+		long_changed(bytes, 24 + 44, 0xFFFFFFFF),
+	];
+	let labels: array(str, 9) = [
+		"bad magic",
+		"unterminated magic",
+		"index inside the header",
+		"index after the data",
+		"data past the end",
+		"final past the end",
+		"index not whole entries",
+		"entry offset past the end",
+		"entry length past the end",
+	];
+	for i in 0..9 {
+		let parsed = Packed::parse(attacks[i].as_str());
+		if parsed is Err {
+			let error = parsed.error();
+			print("packed {labels[i]}: {error}\n");
+		} else {
+			let found = parsed.unwrap().find("Europe/London");
+			if found is Err {
+				let error = found.error();
+				print("packed {labels[i]}: London: {error}\n");
+			} else {
+				print("packed {labels[i]}: London readable\n");
+			}
+		}
+	}
+}
+
+fn footer(spec: str) -> String {
+	let york: str = NEW_YORK;
+	let end = york.len - 24;
+	let file = copied(york.slice(0, end));
+	file.push_str(spec);
+	file
+}
+
+fn attacks() {
+	let york: str = NEW_YORK;
+	let old: str = NEW_YORK_V1;
+	print("tail of the footer: {york.slice(york.len - 24, york.len).trim()}\n");
+	let times: usize = 236;
+	let kinds_at = 44 + 4 * times;
+	let types_at = kinds_at + times;
+	print("huge time count: {outcome(long_changed(old, 32, 0xFFFFFFFF).as_str())}\n");
+	print("huge character count: {outcome(long_changed(old, 40, 0xFFFFFFFF).as_str())}\n");
+	print("huge leap count: {outcome(long_changed(old, 28, 0x7FFFFFFF).as_str())}\n");
+	print("no types: {outcome(long_changed(old, 36, 0).as_str())}\n");
+	print("257 types: {outcome(long_changed(old, 36, 257).as_str())}\n");
+	print("no characters: {outcome(long_changed(old, 40, 0).as_str())}\n");
+	print("standard flags not one per type: {outcome(long_changed(old, 24, 1).as_str())}\n");
+	print("universal flags not one per type: {outcome(long_changed(old, 20, 2).as_str())}\n");
+	print("bad magic: {outcome(changed(old, 0, 'X').as_str())}\n");
+	print("version 1: {outcome(changed(old, 4, '1').as_str())}\n");
+	print("version 5: {outcome(changed(york, 4, '5').as_str())}\n");
+	print("type index out of range: {outcome(changed(old, kinds_at + 3, 200).as_str())}\n");
+	print("designation index out of range: {outcome(changed(old, types_at + 5, 250).as_str())}\n");
+	print("dst flag 2: {outcome(changed(old, types_at + 4, 2).as_str())}\n");
+	print("offset -2^31: {outcome(long_changed(old, types_at, 0x80000000).as_str())}\n");
+	print("offset of 30 hours: {outcome(long_changed(old, types_at, 108000).as_str())}\n");
+	let first = long_changed(old, 44 + 4 * 10, 0x7FFFFFFF);
+	print("unsorted transitions: {outcome(first.as_str())}\n");
+	let repeated = long_changed(old, 44 + 4 * 11, 0x80000000);
+	print("a transition before the one ahead of it: {outcome(repeated.as_str())}\n");
+	print(
+		"unterminated designations: {outcome(changed(old, types_at + 6 * 6 + 19, 'X').as_str())}\n"
+	);
+	print("a universal flag of 2: {outcome(changed(old, old.len - 1, 2).as_str())}\n");
+	let leaps: str = RIGHT_UTC;
+	print("leap seconds: {outcome(leaps)}\n");
+	let thin = slim(york);
+	print("a v2 file whose v1 header counts nothing: {outcome(thin.as_str())}\n");
+	print("a v2 header after a v3 one: {outcome(changed(york, 4, '3').as_str())}\n");
+	print("unterminated footer: {outcome(york.slice(0, york.len - 1))}\n");
+	print("no footer at all: {outcome(york.slice(0, york.len - 24))}\n");
+	print("empty footer: {outcome(footer("\n\n").as_str())}\n");
+	print("footer without its newline: {outcome(footer("XEST5EDT,M3.2.0,M11.1.0\n").as_str())}\n");
+	print("garbage footer: {outcome(footer("\ngarbage\n").as_str())}\n");
+	print("footer with month 13: {outcome(footer("\nEST5EDT,M13.2.0,M11.1.0\n").as_str())}\n");
+	print("footer with a broken name: {outcome(footer("\n<+03\n").as_str())}\n");
+	print("footer of zero bytes: {outcome(footer("\n\0\n").as_str())}\n");
+	print(
+		"trailing bytes after the footer: {outcome(footer("\nEST5EDT,M3.2.0,M11.1.0\nextra").as_str())}\n"
+	);
+}
+
+fn posix_sweep() {
+	let specs: array(str, 6) = [
+		"PST8PDT,M3.2.0,M11.1.0",
+		"<+0330>-3:30",
+		"IST-2IDT,M3.4.4/26,M10.5.0",
+		"<-03>3<-02>,M3.5.0/-2,M10.5.0/-1",
+		"AAA3BBB,J60/2:30:15,299/-167",
+		"EST5EDT,0/0,J365/25",
+	];
+	let accepted: usize = 0;
+	let refused: usize = 0;
+	let total: i64 = 0;
+	for i in 0..6 {
+		let spec = specs[i];
+		for length in 0..spec.len {
+			let parsed = TimeZone::posix(spec.slice(0, length));
+			if parsed is Ok {
+				total += exercised(parsed.get());
+				accepted += 1;
+			} else {
+				refused += 1;
+			}
+		}
+	}
+	print("POSIX strings truncated at every length: {accepted} accepted, {refused} refused\n");
+	let swept_accepted: usize = 0;
+	let swept_refused: usize = 0;
+	let state: u64 = 0x5DEECE66D;
+	for round in 0..1500 {
+		state = next_random(state);
+		let spec = specs[(state % 6).into_usize_trunc()];
+		state = next_random(state);
+		let at = (state % spec.len.into_u64().max(1)).into_usize_trunc();
+		let mutated = changed(spec, at, (state >> 40).into_u8_trunc());
+		let parsed = TimeZone::posix(mutated.as_str());
+		if parsed is Ok {
+			total += exercised(parsed.get());
+			swept_accepted += 1;
+		} else {
+			swept_refused += 1;
+		}
+	}
+	print("1500 mutated POSIX strings: {swept_accepted} accepted, {swept_refused} refused\n");
+}
+
+fn names() {
+	let database = Database::bundled();
+	let refused: array(str, 9) = [
+		"",
+		"..",
+		"../etc/passwd",
+		"America/../../etc/passwd",
+		"/etc/passwd",
+		"/usr/share/zoneinfo/UTC",
+		"America//New_York",
+		"America/New York",
+		"./UTC",
+	];
+	for i in 0..9 {
+		let found = database.get(refused[i]);
+		if found is Err {
+			let error = found.error();
+			print("\"{refused[i]}\": {error}\n");
+		} else {
+			print("\"{refused[i]}\": found\n");
+		}
+	}
+	let accented = String::new();
+	accented.push_str("Am");
+	accented.push(0xC3);
+	accented.push(0xA9);
+	accented.push_str("rica/Bogota");
+	let foreign = database.get(accented.as_str());
+	if foreign is Err {
+		let error = foreign.error();
+		print("a name with UTF-8 bytes: {error}\n");
+	}
+	let long = String::new();
+	for i in 0..256 {
+		long.push('A');
+	}
+	let overlong = database.get(long.as_str());
+	if overlong is Err {
+		let error = overlong.error();
+		print("a name of 256 bytes: {error}\n");
+	}
+	let missing = database.get("Mars/Olympus_Mons");
+	if missing is Err {
+		let error = missing.error();
+		print("Mars/Olympus_Mons: {error}\n");
+	}
+}
+
+fn main() {
+	attacks();
+	truncations("New York truncated at every length", NEW_YORK);
+	truncations("New York v1 truncated at every length", NEW_YORK_V1);
+	mutations("1500 mutated New York files", NEW_YORK);
+	mutations("1500 mutated New York v1 files", NEW_YORK_V1);
+	packed_attacks();
+	posix_sweep();
+	names();
+}

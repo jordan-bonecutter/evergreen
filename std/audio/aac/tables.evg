@@ -1,0 +1,111 @@
+use std::audio::Codebook;
+use std::audio::four_thirds;
+use std::exp::power_of_two;
+
+const LONG_TABLE: array(usize, 13) = [0, 0, 1, 2, 2, 3, 4, 4, 5, 5, 5, 6, 6];
+const SHORT_TABLE: array(usize, 13) = [7, 7, 7, 8, 8, 8, 9, 9, 10, 10, 10, 11, 11];
+const LONG_BANDS: array(usize, 13) = [41, 41, 47, 49, 49, 51, 47, 47, 43, 43, 43, 40, 40];
+const SHORT_BANDS: array(usize, 13) = [12, 12, 12, 14, 14, 14, 15, 15, 15, 15, 15, 15, 15];
+const TNS_LONG_BANDS: array(usize, 13) = [31, 31, 34, 40, 42, 51, 46, 46, 42, 42, 42, 39, 39];
+const TNS_SHORT_BANDS: array(usize, 13) = [9, 9, 10, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14];
+const RATES: array(u32, 13) = [
+	96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350,
+];
+const QUARTERS: array(f64, 4) = [
+	1.0, 1.18920711500272107, 1.41421356237309505, 1.68179283050742909,
+];
+const POWERS = 8207;
+
+type Tables = struct {
+	spectral: Vec<Codebook>;
+	scale: Codebook;
+	powers: Vec<f32>;
+	gains: Vec<f32>;
+	windows: Windows;
+	long: Imdct;
+	short: Imdct;
+} where {
+	fact sized = self.powers.len == POWERS && self.gains.len == 512;
+};
+
+fn gain(exponent: i64) -> f32 {
+	let floor = if exponent < 0 { (exponent - 3) / 4 } else { exponent / 4 };
+	let rest = (exponent - floor * 4).max(0).min(3).into_usize();
+	let quarters = QUARTERS;
+	(power_of_two(floor) * quarters[rest]).into_f32()
+}
+
+impl Tables {
+	fn new() -> Tables {
+		let tables = Tables {
+			spectral: Vec<Codebook>::new(),
+			scale: Codebook::empty(),
+			powers: Vec<f32>::filled(0.0, POWERS),
+			gains: Vec<f32>::filled(0.0, 512),
+			windows: Windows::new(),
+			long: Imdct::new(11, 1.0 / 33554432.0),
+			short: Imdct::new(8, 1.0 / 4194304.0),
+		};
+		tables.fill_books();
+		for value in 0..POWERS {
+			tables.powers[value] = four_thirds(value.into_f64()).into_f32();
+		}
+		for at in 0..512 {
+			tables.gains[at] = gain(at.into_i64() - 200);
+		}
+		tables
+	}
+
+	mut method& fill_books() {
+		let codes = SPECTRAL_CODES;
+		let lengths = SPECTRAL_LENGTHS;
+		let starts = SPECTRAL_STARTS;
+		for book in 0..11 {
+			let wanted: array(u32, 512) = [0; 512];
+			let sizes: array(u8, 512) = [32; 512];
+			let from = starts[book];
+			let count = (starts[book + 1] - starts[book].min(starts[book + 1])).min(512);
+			for at in 0..count {
+				if from + at < 1241 {
+					wanted[at] = codes[from + at];
+					sizes[at] = lengths[from + at];
+				}
+			}
+			self.spectral.push(Codebook::from_codes(&wanted, &sizes, count));
+		}
+		let scale_codes = SCALE_CODES;
+		let scale_lengths = SCALE_LENGTHS;
+		let wanted: array(u32, 512) = [0; 512];
+		let sizes: array(u8, 512) = [32; 512];
+		for at in 0..121 {
+			wanted[at] = scale_codes[at];
+			sizes[at] = scale_lengths[at];
+		}
+		self.scale = Codebook::from_codes(&wanted, &sizes, 121);
+	}
+}
+
+fn band_offset(rate: usize, short: bool, band: usize) -> usize where rate < 13 {
+	let long_table = LONG_TABLE;
+	let short_table = SHORT_TABLE;
+	let table = if short { short_table[rate] } else { long_table[rate] };
+	let starts = BAND_STARTS;
+	let offsets = BAND_OFFSETS;
+	let at = starts[table.min(11)] + band;
+	if at >= starts[table.min(11) + 1] || at >= 401 {
+		return if short { 128 } else { 1024 };
+	}
+	offsets[at].into_usize()
+}
+
+fn band_count(rate: usize, short: bool) -> usize where rate < 13 {
+	let long = LONG_BANDS;
+	let shorts = SHORT_BANDS;
+	if short { shorts[rate] } else { long[rate] }
+}
+
+fn tns_bands(rate: usize, short: bool) -> usize where rate < 13 {
+	let long = TNS_LONG_BANDS;
+	let shorts = TNS_SHORT_BANDS;
+	if short { shorts[rate] } else { long[rate] }
+}

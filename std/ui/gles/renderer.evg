@@ -1,4 +1,5 @@
 use platform::gl_buffer::GlBuffer;
+use platform::gl_framebuffer::GlFramebuffer;
 use platform::gl_program::GlProgram;
 use platform::gl_shader::GlShader;
 use platform::gl_texture::GlTexture;
@@ -7,11 +8,22 @@ use platform::gles;
 use std::terminated::terminated;
 use std::ui::gles::area::Area;
 use std::ui::gles::external::External;
+use std::ui::gles::targets::RenderTarget;
+use std::ui::gles::targets::RenderTargets;
+use std::ui::gles::targets::sampled;
 use std::ui::native::atlas::Atlas;
 use std::ui::native::batch::Batch;
 use std::ui::native::draw::Draw;
+use std::ui::mask::MOST_STOPS;
+use std::ui::native::masks::DEPTH;
+use std::ui::native::masks::Masks;
+use std::ui::native::shaders::COMPOSITE_FRAGMENT_SHADER;
 use std::ui::native::shaders::FRAGMENT_SHADER;
 use std::ui::native::shaders::LIVE_FRAGMENT_SHADER;
+use std::ui::native::shaders::MASKED_COMPOSITE_FRAGMENT_SHADER;
+use std::ui::native::shaders::MASKED_FRAGMENT_SHADER;
+use std::ui::native::shaders::MASKED_LIVE_FRAGMENT_SHADER;
+use std::ui::native::shaders::MASKED_VERTEX_SHADER;
 use std::ui::native::shaders::VERTEX_SHADER;
 use std::ui::native::texture::Texture;
 use std::ui::native::textures::Textures;
@@ -21,6 +33,7 @@ use std::ui::image::premultiplied;
 use std::ui::picture::Picture;
 
 const STRIDE = 40;
+const UNSHOWN: usize = 0xFFFFFFFF;
 
 type Streaming = struct {
 	program: GlProgram;
@@ -30,22 +43,67 @@ type Streaming = struct {
 	offset: GlUniform;
 };
 
-type Renderer = struct {
+type Shading = struct {
 	program: GlProgram;
-	streaming: Option<Streaming>;
-	tried: bool;
-	live_in_use: bool;
+	viewport: GlUniform;
+	alpha_only: GlUniform;
+	alpha: bool;
+};
+
+type Compositing = struct {
+	program: GlProgram;
+	viewport: GlUniform;
+	mask: GlUniform;
+};
+
+type Frame = struct {
+	x: i32;
+	y: i32;
+	height: i32;
+};
+
+type Pass = struct {
+	content: RenderTarget;
+	mask: RenderTarget;
+	frame: Frame;
+	masking: bool;
+};
+
+type Masking = struct {
+	count: GlUniform;
+	kinds: Vec<GlUniform>;
+	origins: Vec<GlUniform>;
+	sizes: Vec<GlUniform>;
+	stops: Vec<GlUniform>;
+	shown: usize;
+	slots: Vec<usize>;
+};
+
+type Masked<T> = struct {
+	by: T;
+	masking: Masking;
+};
+
+type Renderer = struct {
+	plain: Shading;
+	streaming: Option<Option<Streaming>>;
+	masked: Option<Option<Masked<Shading>>>;
+	masked_live: Option<Option<Masked<Streaming>>>;
+	composite: Option<Option<Compositing>>;
+	masked_composite: Option<Option<Masked<Compositing>>>;
+	using: GlProgram;
 	vertices: GlBuffer;
 	indices: GlBuffer;
 	atlas: GlTexture;
-	viewport: GlUniform;
-	alpha_only: GlUniform;
 	size: usize;
 	most: usize;
 	bound: GlTexture;
-	alpha: bool;
 	textures: Textures<GlTexture>;
 	gone: Vec<GlTexture>;
+	targets: RenderTargets;
+	passes: Vec<Pass>;
+	window: GlFramebuffer;
+	skipped: usize;
 };
 
 fn compiled(kind: u32, text: str) -> Option<GlShader> {
@@ -57,8 +115,8 @@ fn compiled(kind: u32, text: str) -> Option<GlShader> {
 	if status == 0 { Option<GlShader>::None() } else { Option<GlShader>::Some(shader) }
 }
 
-fn linked(text: str) -> Option<GlProgram> {
-	let vertex = compiled(gles::VERTEX_SHADER, VERTEX_SHADER);
+fn linked(vertex_text: str, text: str) -> Option<GlProgram> {
+	let vertex = compiled(gles::VERTEX_SHADER, vertex_text);
 	let fragment = compiled(gles::FRAGMENT_SHADER, text);
 	if vertex is None || fragment is None {
 		return Option<GlProgram>::None();
@@ -100,19 +158,12 @@ fn pointers(base: usize) {
 	gles::attribute(4, 3, gles::FLOAT, 0, STRIDE, at + 28);
 }
 
-fn sampled(filter: i32) {
-	gles::texture_parameter(gles::TEXTURE_2D, gles::MINIFY, filter);
-	gles::texture_parameter(gles::TEXTURE_2D, gles::MAGNIFY, filter);
-	gles::texture_parameter(gles::TEXTURE_2D, gles::WRAP_S, gles::CLAMP_TO_EDGE);
-	gles::texture_parameter(gles::TEXTURE_2D, gles::WRAP_T, gles::CLAMP_TO_EDGE);
-}
-
-fn drawn(draw: &Draw, area: Area, window_height: usize) {
+fn drawn(draw: &Draw, frame: Frame) {
 	let clip = draw.clip.rounded_out();
-	let bottom = area.y.into_i32_trunc() + clip.bottom().into_i32_trunc();
+	let bottom = frame.y + clip.bottom().into_i32_trunc();
 	gles::scissor(
-		area.x.into_i32_trunc() + clip.x.into_i32_trunc(),
-		window_height.into_i32_trunc() - bottom,
+		frame.x + clip.x.into_i32_trunc(),
+		frame.height - bottom,
 		clip.width.into_i32_trunc(),
 		clip.height.into_i32_trunc(),
 	);
@@ -125,8 +176,8 @@ fn drawn(draw: &Draw, area: Area, window_height: usize) {
 	);
 }
 
-fn streaming() -> Option<Streaming> {
-	let program = linked(LIVE_FRAGMENT_SHADER);
+fn streaming(vertex: str, fragment: str) -> Option<Streaming> {
+	let program = linked(vertex, fragment);
 	if program is None {
 		return Option<Streaming>::None();
 	}
@@ -140,34 +191,236 @@ fn streaming() -> Option<Streaming> {
 	})
 }
 
+fn once<T, F: Call<(), Option<T>>>(slot: &mut Option<Option<T>>, make: F) -> Option<&mut T> {
+	if slot is None {
+		*slot = Option<Option<T>>::Some(make());
+	}
+	ready<T>(slot)
+}
+
+fn ready<T>(slot: &mut Option<Option<T>>) -> Option<&mut T> {
+	match slot {
+		Some(linked) => match linked {
+			Some(made) => Option<&mut T>::Some(made),
+			None => Option<&mut T>::None(),
+		},
+		None => Option<&mut T>::None(),
+	}
+}
+
+fn forgotten<T>(slot: &mut Option<Option<Masked<T>>>) {
+	let made = ready<Masked<T>>(slot);
+	if made is Some {
+		made.unwrap().masking.forget();
+	}
+}
+
+fn viewed(frame: Frame, area: Area) {
+	gles::viewport(
+		frame.x,
+		frame.height - (frame.y + area.height.into_i32_trunc()),
+		area.width.into_i32_trunc(),
+		area.height.into_i32_trunc(),
+	);
+}
+
+fn cleared(target: RenderTarget) {
+	gles::scissor(0, 0, target.width.into_i32_trunc(), target.height.into_i32_trunc());
+	gles::clear_color(0.0, 0.0, 0.0, 0.0);
+	gles::clear(gles::COLOR_BUFFER);
+}
+
+fn plain_compositing() -> Option<Compositing> {
+	let program = linked(VERTEX_SHADER, COMPOSITE_FRAGMENT_SHADER);
+	if program is None {
+		return Option<Compositing>::None();
+	}
+	Option<Compositing>::Some(Compositing::of(program.unwrap()))
+}
+
+fn masked_compositing() -> Option<Masked<Compositing>> {
+	let program = linked(MASKED_VERTEX_SHADER, MASKED_COMPOSITE_FRAGMENT_SHADER);
+	if program is None {
+		return Option<Masked<Compositing>>::None();
+	}
+	let made = program.unwrap();
+	Option<Masked<Compositing>>::Some(Masked<Compositing> {
+		by: Compositing::of(made),
+		masking: Masking::of(made),
+	})
+}
+
+impl Compositing {
+	fn of(program: GlProgram) -> Self {
+		Self {
+			program: program,
+			viewport: uniform(program, "u_viewport\0"),
+			mask: uniform(program, "u_mask\0"),
+		}
+	}
+
+	method& readied(area: Area) {
+		gles::uniform_2f(self.viewport, area.width.into_f32(), area.height.into_f32());
+		gles::uniform_1i(self.mask, 1);
+	}
+}
+
+fn plain_streaming() -> Option<Streaming> {
+	streaming(VERTEX_SHADER, LIVE_FRAGMENT_SHADER)
+}
+
+impl Shading {
+	mut method& sampling(alpha: bool) {
+		if alpha != self.alpha {
+			gles::uniform_1f(self.alpha_only, if alpha { 1.0 } else { 0.0 });
+			self.alpha = alpha;
+		}
+	}
+}
+
+fn shading() -> Option<Masked<Shading>> {
+	let program = linked(MASKED_VERTEX_SHADER, MASKED_FRAGMENT_SHADER);
+	if program is None {
+		return Option<Masked<Shading>>::None();
+	}
+	let made = program.unwrap();
+	Option<Masked<Shading>>::Some(Masked<Shading> {
+		by: Shading {
+			program: made,
+			viewport: uniform(made, "u_viewport\0"),
+			alpha_only: uniform(made, "u_alpha_only\0"),
+			alpha: false,
+		},
+		masking: Masking::of(made),
+	})
+}
+
+fn masked_streaming() -> Option<Masked<Streaming>> {
+	let made = streaming(MASKED_VERTEX_SHADER, MASKED_LIVE_FRAGMENT_SHADER);
+	if made is None {
+		return Option<Masked<Streaming>>::None();
+	}
+	Option<Masked<Streaming>>::Some(Masked<Streaming> {
+		by: made.unwrap(),
+		masking: Masking::of(made.unwrap().program),
+	})
+}
+
+impl Masking {
+	fn of(program: GlProgram) -> Self {
+		let masking = Masking {
+			count: uniform(program, "u_mask_count\0"),
+			kinds: Vec<GlUniform>::new(),
+			origins: Vec<GlUniform>::new(),
+			sizes: Vec<GlUniform>::new(),
+			stops: Vec<GlUniform>::new(),
+			shown: 0,
+			slots: Vec<usize>::new(),
+		};
+		for slot in 0..DEPTH {
+			masking.kinds.push(uniform(program, "u_mask_kind[{slot}]\0".as_str()));
+			masking.origins.push(uniform(program, "u_mask_origin[{slot}]\0".as_str()));
+			masking.sizes.push(uniform(program, "u_mask_size[{slot}]\0".as_str()));
+			masking.slots.push(UNSHOWN);
+		}
+		for at in 0..DEPTH * MOST_STOPS {
+			masking.stops.push(uniform(program, "u_mask_stops[{at}]\0".as_str()));
+		}
+		masking
+	}
+
+	mut method& forget() {
+		for slot in 0..self.slots.len {
+			self.slots[slot] = UNSHOWN;
+		}
+	}
+
+	mut method& show(batch: &Batch, masks: Masks) {
+		if masks.count != self.shown {
+			gles::uniform_1f(self.count, masks.count.into_f32());
+			self.shown = masks.count;
+		}
+		for slot in 0..masks.count {
+			let index = batch.sets.try_index(masks.from + slot);
+			let kept = self.slots.try_index(slot);
+			if index is Some && kept is Some && *kept.unwrap() != *index.unwrap() {
+				*kept.unwrap() = *index.unwrap();
+				self.sent(batch, slot, *index.unwrap());
+			}
+		}
+	}
+
+	method& sent(batch: &Batch, slot: usize, index: usize) {
+		let found = batch.masks.try_index(index);
+		if found is None {
+			return;
+		}
+		let mask = *found.unwrap();
+		let at = slot * MOST_STOPS;
+		gles::uniform_1f(*self.kinds.try_index(slot).unwrap(), mask.kind());
+		gles::uniform_2f(*self.origins.try_index(slot).unwrap(), mask.rect.x, mask.rect.y);
+		gles::uniform_2f(*self.sizes.try_index(slot).unwrap(), mask.rect.width, mask.rect.height);
+		if mask.ramp is None {
+			gles::uniform_2f(*self.stops.try_index(at).unwrap(), mask.edges.top, mask.edges.right);
+			gles::uniform_2f(
+				*self.stops.try_index(at + 1).unwrap(),
+				mask.edges.bottom,
+				mask.edges.left,
+			);
+			return;
+		}
+		for step in 0..MOST_STOPS.min(mask.count) {
+			let stop = batch.stops.try_index(mask.first + step);
+			if stop is Some {
+				gles::uniform_2f(
+					*self.stops.try_index(at + step).unwrap(),
+					stop.unwrap().at,
+					stop.unwrap().alpha,
+				);
+			}
+		}
+	}
+}
+
 impl Renderer {
 	fn new(atlas: &mut Atlas) -> Option<Renderer> {
-		let program = linked(FRAGMENT_SHADER);
+		let program = linked(VERTEX_SHADER, FRAGMENT_SHADER);
 		if program is None {
 			return Option<Renderer>::None();
 		}
+		let made = program.unwrap();
+		let most = gles::integer(gles::MAX_TEXTURE_SIZE).max(0).into_usize();
 		let renderer = Renderer {
-			program: program.unwrap(),
-			streaming: Option<Streaming>::None(),
-			tried: false,
-			live_in_use: false,
+			plain: Shading {
+				program: made,
+				viewport: GlUniform { location: -1 },
+				alpha_only: GlUniform { location: -1 },
+				alpha: true,
+			},
+			streaming: Option<Option<Streaming>>::None(),
+			masked: Option<Option<Masked<Shading>>>::None(),
+			masked_live: Option<Option<Masked<Streaming>>>::None(),
+			composite: Option<Option<Compositing>>::None(),
+			masked_composite: Option<Option<Masked<Compositing>>>::None(),
+			using: made,
 			vertices: GlBuffer { name: 0 },
 			indices: GlBuffer { name: 0 },
 			atlas: GlTexture { name: 0 },
-			viewport: GlUniform { location: -1 },
-			alpha_only: GlUniform { location: -1 },
 			size: 0,
-			most: gles::integer(gles::MAX_TEXTURE_SIZE).max(0).into_usize(),
+			most: most,
 			bound: GlTexture { name: 0 },
-			alpha: true,
 			textures: Textures<GlTexture>::new(),
 			gone: Vec<GlTexture>::new(),
+			targets: RenderTargets::new(most),
+			passes: Vec<Pass>::new(),
+			window: GlFramebuffer { name: 0 },
+			skipped: 0,
 		};
-		gles::use_program(program.unwrap());
-		renderer.viewport = uniform(program.unwrap(), "u_viewport\0");
-		gles::uniform_1i(uniform(program.unwrap(), "u_texture\0"), 0);
-		renderer.alpha_only = uniform(program.unwrap(), "u_alpha_only\0");
-		gles::uniform_1f(renderer.alpha_only, 1.0);
+		gles::use_program(made);
+		renderer.plain.viewport = uniform(made, "u_viewport\0");
+		gles::uniform_1i(uniform(made, "u_texture\0"), 0);
+		renderer.plain.alpha_only = uniform(made, "u_alpha_only\0");
+		gles::uniform_1f(renderer.plain.alpha_only, 1.0);
 		gles::generate_buffer(&mut renderer.vertices);
 		gles::generate_buffer(&mut renderer.indices);
 		gles::bind_buffer(gles::ARRAY_BUFFER, renderer.vertices);
@@ -233,13 +486,31 @@ impl Renderer {
 		}
 	}
 
-	mut method& show(texture: GlTexture) {
-		self.bind(texture);
-		let alpha = texture.name == self.atlas.name;
-		if alpha != self.alpha {
-			gles::uniform_1f(self.alpha_only, if alpha { 1.0 } else { 0.0 });
-			self.alpha = alpha;
+	mut method& switch(program: GlProgram) -> bool {
+		if program.name == self.using.name {
+			return false;
 		}
+		gles::use_program(program);
+		self.using = program;
+		true
+	}
+
+	mut method& shade(batch: &Batch, masks: Masks, area: Area) -> &mut Shading {
+		let masked = if masks.count > 0 {
+			once(&mut self.masked, shading)
+		} else {
+			Option<&mut Masked<Shading>>::None()
+		};
+		if masked is None {
+			self.plain();
+			return &mut self.plain;
+		}
+		let held = masked.unwrap();
+		if self.switch(held.by.program) {
+			gles::uniform_2f(held.by.viewport, area.width.into_f32(), area.height.into_f32());
+		}
+		held.masking.show(batch, masks);
+		&mut held.by
 	}
 
 	mut method& texture(texture: Texture, pictures: &Vec<Picture>) -> Option<GlTexture> {
@@ -248,7 +519,7 @@ impl Renderer {
 				return Option<GlTexture>::Some(self.atlas);
 			}
 			Picture(index) => index,
-			Live(index) => {
+			_ => {
 				return Option<GlTexture>::None();
 			}
 		};
@@ -286,15 +557,41 @@ impl Renderer {
 	}
 
 	mut method& plain() {
-		if self.live_in_use {
-			gles::use_program(self.program);
-			self.live_in_use = false;
+		self.switch(self.plain.program);
+	}
+
+	mut method& live(batch: &Batch, masks: Masks, area: Area) -> Option<Streaming> {
+		if masks.count > 0 {
+			let masked = once(&mut self.masked_live, masked_streaming);
+			if masked is Some {
+				let held = masked.unwrap();
+				let chosen = held.by;
+				if self.switch(chosen.program) {
+					gles::uniform_2f(
+						chosen.viewport,
+						area.width.into_f32(),
+						area.height.into_f32(),
+					);
+				}
+				held.masking.show(batch, masks);
+				return Option<Streaming>::Some(chosen);
+			}
 		}
+		let linked = once(&mut self.streaming, plain_streaming);
+		if linked is None {
+			return Option<Streaming>::None();
+		}
+		let plain = *linked.unwrap();
+		if self.switch(plain.program) {
+			gles::uniform_2f(plain.viewport, area.width.into_f32(), area.height.into_f32());
+		}
+		Option<Streaming>::Some(plain)
 	}
 
 	mut method& stream(
 		draw: &Draw,
 		found: Option<&Option<External>>,
+		batch: &Batch,
 		area: Area,
 		window_height: usize,
 	) {
@@ -305,28 +602,140 @@ impl Renderer {
 		if shown is None {
 			return;
 		}
-		if !self.tried {
-			self.streaming = streaming();
-			self.tried = true;
-		}
-		if self.streaming is None {
+		let chosen = self.live(batch, draw.masks, area);
+		if chosen is None {
 			return;
 		}
 		let external = shown.unwrap();
-		let streaming = *self.streaming.get();
-		if !self.live_in_use {
-			gles::use_program(streaming.program);
-			gles::uniform_2f(streaming.viewport, area.width.into_f32(), area.height.into_f32());
-			self.live_in_use = true;
-		}
+		let streaming = chosen.unwrap();
 		gles::uniform_2f(streaming.s, external.s.0, external.s.1);
 		gles::uniform_2f(streaming.t, external.t.0, external.t.1);
 		gles::uniform_2f(streaming.offset, external.offset.0, external.offset.1);
 		gles::bind_texture(gles::TEXTURE_EXTERNAL, external.texture);
-		drawn(draw, area, window_height);
+		drawn(draw, self.frame(area, window_height));
+	}
+
+	method& frame(area: Area, window_height: usize) -> Frame {
+		if self.passes.len > 0 {
+			return self.passes.last().frame;
+		}
+		Frame {
+			x: area.x.into_i32_trunc(),
+			y: area.y.into_i32_trunc(),
+			height: window_height.into_i32_trunc(),
+		}
+	}
+
+	method& framebuffer() -> GlFramebuffer {
+		if self.passes.len == 0 {
+			return self.window;
+		}
+		let top = self.passes.last();
+		if top.masking { top.mask.framebuffer } else { top.content.framebuffer }
+	}
+
+	mut method& open(batch: &Batch, index: usize, area: Area) {
+		let found = batch.layers.try_index(index);
+		if self.skipped > 0 || found is None {
+			self.skipped += 1;
+			return;
+		}
+		let bounds = *found.unwrap();
+		if self.passes.len == 0 {
+			self.window = gles::bound_framebuffer();
+		}
+		let width = bounds.width.into_usize_trunc();
+		let height = bounds.height.into_usize_trunc();
+		let content = self.targets.acquire(width, height);
+		let mask = self.targets.acquire(width, height);
+		self.bound = GlTexture { name: 0 };
+		if content is None || mask is None {
+			if content is Some {
+				self.targets.release(content.unwrap());
+			}
+			if mask is Some {
+				self.targets.release(mask.unwrap());
+			}
+			self.skipped = 1;
+			gles::bind_framebuffer(self.framebuffer());
+			return;
+		}
+		let frame = Frame {
+			x: -bounds.x.into_i32_trunc(),
+			y: -bounds.y.into_i32_trunc(),
+			height: height.into_i32_trunc(),
+		};
+		self.passes.push(Pass {
+			content: content.unwrap(),
+			mask: mask.unwrap(),
+			frame: frame,
+			masking: false,
+		});
+		self.targets.bind(content.unwrap());
+		viewed(frame, area);
+		cleared(content.unwrap());
+	}
+
+	mut method& turn(area: Area) {
+		if self.skipped > 0 || self.passes.len == 0 {
+			return;
+		}
+		let top = self.passes.last();
+		top.masking = true;
+		self.targets.bind(top.mask);
+		viewed(top.frame, area);
+		cleared(top.mask);
+	}
+
+	mut method& close(batch: &Batch, draw: &Draw, area: Area, window_height: usize) {
+		if self.skipped > 0 {
+			self.skipped -= 1;
+			return;
+		}
+		let done = self.passes.pop();
+		if done is None {
+			return;
+		}
+		let pass = done.unwrap();
+		let frame = self.frame(area, window_height);
+		gles::bind_framebuffer(self.framebuffer());
+		viewed(frame, area);
+		if self.compositing(batch, draw.masks, area) {
+			gles::active_texture(1);
+			gles::bind_texture(gles::TEXTURE_2D, pass.mask.texture);
+			gles::active_texture(0);
+			self.bind(pass.content.texture);
+			drawn(draw, frame);
+		}
+		self.targets.release(pass.content);
+		self.targets.release(pass.mask);
+	}
+
+	mut method& compositing(batch: &Batch, masks: Masks, area: Area) -> bool {
+		if masks.count > 0 {
+			let masked = once(&mut self.masked_composite, masked_compositing);
+			if masked is Some {
+				let held = masked.unwrap();
+				if self.switch(held.by.program) {
+					held.by.readied(area);
+				}
+				held.masking.show(batch, masks);
+				return true;
+			}
+		}
+		let plain = once(&mut self.composite, plain_compositing);
+		if plain is None {
+			return false;
+		}
+		let held = plain.unwrap();
+		if self.switch(held.program) {
+			held.readied(area);
+		}
+		true
 	}
 
 	mut method& sweep() {
+		self.targets.sweep(&mut self.gone);
 		self.textures.sweep(&mut self.gone);
 		for texture in self.gone.iter() {
 			if texture.name == self.bound.name {
@@ -335,6 +744,25 @@ impl Renderer {
 			gles::delete_texture(*texture);
 		}
 		self.gone.clear();
+	}
+
+	mut method& picture(
+		draw: &Draw,
+		batch: &Batch,
+		pictures: &Vec<Picture>,
+		area: Area,
+		window_height: usize,
+	) {
+		let texture = self.texture(draw.texture, pictures);
+		if texture is None {
+			return;
+		}
+		let alpha = texture.unwrap().name == self.atlas.name;
+		let frame = self.frame(area, window_height);
+		let shading = self.shade(batch, draw.masks, area);
+		self.bind(texture.unwrap());
+		shading.sampling(alpha);
+		drawn(draw, frame);
 	}
 
 	mut method& draw(
@@ -347,12 +775,12 @@ impl Renderer {
 	) {
 		self.upload(atlas);
 		self.plain();
-		gles::viewport(
-			area.x.into_i32_trunc(),
-			window_height.into_i32_trunc() - (area.y + area.height).into_i32_trunc(),
-			area.width.into_i32_trunc(),
-			area.height.into_i32_trunc(),
-		);
+		forgotten<Shading>(&mut self.masked);
+		forgotten<Streaming>(&mut self.masked_live);
+		forgotten<Compositing>(&mut self.masked_composite);
+		self.passes.clear();
+		self.skipped = 0;
+		viewed(self.frame(area, window_height), area);
 		gles::disable(gles::SCISSOR_TEST);
 		gles::clear_color(0.0, 0.0, 0.0, 1.0);
 		gles::clear(gles::COLOR_BUFFER);
@@ -360,7 +788,7 @@ impl Renderer {
 			self.sweep();
 			return;
 		}
-		gles::uniform_2f(self.viewport, area.width.into_f32(), area.height.into_f32());
+		gles::uniform_2f(self.plain.viewport, area.width.into_f32(), area.height.into_f32());
 		gles::buffer_data<Vertex>(
 			gles::ARRAY_BUFFER,
 			&batch.vertices.data[0..batch.vertices.len] as &const array_head(Vertex),
@@ -373,14 +801,25 @@ impl Renderer {
 		);
 		gles::enable(gles::SCISSOR_TEST);
 		for draw in batch.draws.iter() {
-			if draw.texture is Live {
-				self.stream(draw, externals.try_index(draw.texture as Live), area, window_height);
-			} else {
-				let texture = self.texture(draw.texture, pictures);
-				if texture is Some {
-					self.plain();
-					self.show(texture.unwrap());
-					drawn(draw, area, window_height);
+			match draw.texture {
+				LayerContent(index) => {
+					self.open(batch, index, area);
+				}
+				LayerMask => {
+					self.turn(area);
+				}
+				Layer(index) => {
+					self.close(batch, draw, area, window_height);
+				}
+				Live(index) => {
+					if self.skipped == 0 {
+						self.stream(draw, externals.try_index(index), batch, area, window_height);
+					}
+				}
+				_ => {
+					if self.skipped == 0 {
+						self.picture(draw, batch, pictures, area, window_height);
+					}
 				}
 			}
 		}

@@ -1,0 +1,50 @@
+type Cursor = struct {
+	text: str;
+	at: usize;
+} where {
+	fact inside = self.at <= self.text.len;
+};
+
+impl Cursor {
+	fn new(text: str) -> Self {
+		Self { text: text, at: 0 }
+	}
+
+	method& done() -> bool {
+		self.at == self.text.len
+	}
+
+	method& rest() -> str {
+		self.text.after(self.at)
+	}
+
+	mut method& take(count: usize) -> Option(str) {
+		if count > self.text.len - self.at {
+			return Option(str)::None();
+		}
+		let from = self.at;
+		self.at += count;
+		Option(str)::Some(self.text.slice(from, from + count))
+	}
+
+	mut method& number(width: usize) -> Option(usize) where width <= 3 {
+		let taken = self.take(width);
+		if taken.is_none() {
+			return Option(usize)::None();
+		}
+		let bytes = taken.unwrap();
+		let value: usize = 0;
+		for at in 0..bytes.len {
+			value = (value << 8) | bytes.data[at].into_usize();
+		}
+		Option(usize)::Some(value)
+	}
+
+	mut method& vector(width: usize) -> Option(str) where width <= 3 {
+		let len = self.number(width);
+		if len.is_none() {
+			return Option(str)::None();
+		}
+		self.take(len.unwrap())
+	}
+}

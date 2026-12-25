@@ -124,7 +124,7 @@ class Gl {
     }
     getParameter(parameter) {
         say(`glGetIntegerv ${parameter}`);
-        return 4096;
+        return parameter === 0x8ca6 ? null : 4096;
     }
     clearColor(red, green, blue, alpha) {
         say(`glClearColor ${tenth(red)} ${tenth(green)} ${tenth(blue)} ${tenth(alpha)}`);
@@ -181,13 +181,24 @@ class Gl {
     texParameteri = (target, parameter, value) => say(`glTexParameteri ${target} ${parameter} ${value}`);
     pixelStorei = (parameter, value) => say(`glPixelStorei ${parameter} ${value}`);
     texImage2D(target, level, inner, width, height, border, format, kind, pixels) {
-        const bytes = pixels.subarray(0, width * height * (format === 0x1908 ? 4 : 1));
-        say(`glTexImage2D ${target} ${level} ${inner} ${width} ${height} ${border} ${format} ${kind} ${sum(bytes)}`);
+        const bytes = pixels?.subarray(0, width * height * (format === 0x1908 ? 4 : 1));
+        say(`glTexImage2D ${target} ${level} ${inner} ${width} ${height} ${border} ${format} ${kind} ${bytes ? sum(bytes) : 'empty'}`);
     }
     texSubImage2D(target, level, x, y, width, height, format, kind, pixels) {
         const bytes = pixels.subarray(0, width * height);
         say(`glTexSubImage2D ${target} ${level} ${x} ${y} ${width} ${height} ${format} ${kind} ${sum(bytes)}`);
     }
+    createFramebuffer = () => this.#made('glGenFramebuffers');
+    deleteFramebuffer = (framebuffer) => say(`glDeleteFramebuffers 1 ${framebuffer.name}`);
+    bindFramebuffer = (target, framebuffer) => say(`glBindFramebuffer ${target} ${framebuffer?.name ?? 0}`);
+    framebufferTexture2D(target, attachment, kind, texture, level) {
+        say(`glFramebufferTexture2D ${target} ${attachment} ${kind} ${texture.name} ${level}`);
+    }
+    checkFramebufferStatus(target) {
+        say(`glCheckFramebufferStatus ${target}`);
+        return 0x8cd5;
+    }
+    activeTexture = (unit) => say(`glActiveTexture ${unit}`);
 }
 
 class Canvas extends Element {
@@ -219,6 +230,19 @@ const document = {
 const root = new Element(document, 'main', 'main#0');
 elements.push(root);
 
+const fetches = [];
+const streams = [];
+const streamed = (bytes) => {
+    const stream = { bytes, at: 0, reads: [] };
+    streams.push(stream);
+    return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-length': String(bytes.length) }),
+        arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length),
+        body: { getReader: () => ({ read: () => new Promise((resolve) => stream.reads.push(resolve)), cancel: async () => {} }) },
+    };
+};
 const intervals = new Map();
 const frames = [];
 const watched = [];
@@ -227,12 +251,35 @@ const resized = () => watched.forEach(([seen, canvas]) => {
     const device = { inlineSize: width * host.devicePixelRatio, blockSize: height * host.devicePixelRatio };
     seen([{ contentRect: { width, height }, devicePixelContentBoxSize: [device] }]);
 });
+const summer = (milliseconds) => {
+    const month = new globalThis.Date(milliseconds).getUTCMonth();
+    return month >= 3 && month <= 8;
+};
 const host = {
     devicePixelRatio: 1,
-    fetch: (path) => readFile(new URL(process.env.NO_FILES ? 'missing' : path, pathToFileURL(program))).then(
-        (bytes) => new Response(bytes),
-        () => new Response(null, { status: 404 }),
-    ),
+    Intl: {
+        DateTimeFormat: class {
+            resolvedOptions() {
+                return { timeZone: process.env.FAKE_ZONE ?? 'UTC' };
+            }
+        },
+    },
+    Date: class {
+        constructor(milliseconds) {
+            this.milliseconds = milliseconds;
+        }
+        getTimezoneOffset() {
+            return Number(process.env.FAKE_OFFSET ?? 0) - (summer(this.milliseconds) ? 60 : 0);
+        }
+    },
+    fetch(path) {
+        const found = readFile(new URL(process.env.NO_FILES ? 'missing' : path, pathToFileURL(program))).then(
+            (bytes) => streamed(bytes),
+            () => new Response(null, { status: 404 }),
+        );
+        fetches.push(found);
+        return found;
+    },
     ResizeObserver: class {
         constructor(seen) {
             this.seen = seen;
@@ -289,6 +336,15 @@ const acts = {
     },
     lose: () => canvas().dispatchEvent({ type: 'webglcontextlost', preventDefault: () => say('lost, kept for restoring') }),
     restore: () => canvas().dispatchEvent({ type: 'webglcontextrestored' }),
+    async deliver(count) {
+        await Promise.all(fetches);
+        await settled();
+        streams.forEach((stream) => stream.reads.splice(0).forEach((resolve) => {
+            const value = stream.bytes.subarray(stream.at, stream.at + Number(count));
+            stream.at += value.length;
+            resolve(value.length > 0 ? { done: false, value } : { done: true });
+        }));
+    },
     frame: (milliseconds) => frames.splice(0).forEach((callback) => callback(Number(milliseconds))),
     pass: (_, milliseconds) => intervals.forEach((every, tick) => {
         for (let passed = every; passed <= Number(milliseconds); passed += every) tick();
@@ -297,19 +353,26 @@ const acts = {
 const targeted = new Set(['click', 'input', 'change', 'keydown', 'pass']);
 
 console.log('start');
-run(await readFile(program), root, host).catch((error) => {
-    console.error(error.message);
-    process.exit(1);
-});
-while (root.childNodes.length === 0) await settled();
-await settled();
-console.log(root.html);
-for (const line of script ? (await readFile(script, 'utf8')).split('\n').filter(Boolean) : []) {
-    const [act, ...rest] = line.split(' ');
-    console.log(line);
-    if (targeted.has(act)) acts[act](elements[Number(rest[0])], rest.slice(1).join(' '));
-    else acts[act](rest.join(' '));
+let ended = false;
+run(await readFile(program), root, host).then(
+    () => (ended = true),
+    (error) => {
+        console.error(error.message);
+        process.exit(1);
+    },
+);
+while (!ended && root.childNodes.length === 0) await settled();
+if (root.childNodes.length === 0) process.stdout.write('', () => process.exit(0));
+else {
     await settled();
+    console.log(root.html);
+    for (const line of script ? (await readFile(script, 'utf8')).split('\n').filter(Boolean) : []) {
+        const [act, ...rest] = line.split(' ');
+        console.log(line);
+        if (targeted.has(act)) acts[act](elements[Number(rest[0])], rest.slice(1).join(' '));
+        else await acts[act](rest.join(' '));
+        await settled();
+    }
+    console.log(root.html);
+    process.stdout.write('', () => process.exit(0));
 }
-console.log(root.html);
-process.stdout.write('', () => process.exit(0));

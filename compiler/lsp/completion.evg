@@ -4,7 +4,7 @@ use lsp::finder::is_punct;
 use lsp::finder::is_word;
 use lsp::finder::opening;
 use lsp::finder::type_name;
-use lsp::json::array;
+use lsp::json::json_array;
 use lsp::json::quoted;
 use lsp::scan::is_word_byte;
 use lsp::target::Target;
@@ -13,13 +13,13 @@ use node::*;
 use std::map::HashMap;
 use token::Token;
 
-const METHOD = 2;
+const METHOD_ITEM = 2;
 const FUNCTION_ITEM = 3;
 const FIELD_ITEM = 5;
-const VARIABLE = 6;
+const VARIABLE_ITEM = 6;
 const MODULE = 9;
 const KEYWORD = 14;
-const CONSTANT = 21;
+const CONSTANT_ITEM = 21;
 const STRUCT_ITEM = 22;
 const KEYWORDS = "let fn if else while for in return break continue struct type const use impl method mut ideal where ensures fact prop lemma update with by trustme forall as is infer match pattern true false self Self";
 const ROOTS = "core std machine platform";
@@ -60,7 +60,7 @@ impl Completion {
 		} else {
 			completion.bare(at);
 		}
-		"\{\"isIncomplete\":false,\"items\":{array(&completion.items)}\}"
+		"\{\"isIncomplete\":false,\"items\":{json_array(&completion.items)}\}"
 	}
 
 	mut method& after_dot(tokens: &Vec(Token), dot: usize, at: usize) {
@@ -212,7 +212,7 @@ impl Completion {
 	mut method& bare(at: usize) {
 		let visible = self.finder.visible(at);
 		for i in 0..visible.len {
-			self.add_node(visible[visible.len - 1 - i], VARIABLE);
+			self.add_node(visible[visible.len - 1 - i], VARIABLE_ITEM);
 		}
 		let owner = self.finder.enclosing(at);
 		if owner != NONE {
@@ -308,13 +308,13 @@ impl Completion {
 			return FIELD_ITEM;
 		}
 		if found.kind == FUNCTION {
-			return if self.takes_self(node) { METHOD } else { FUNCTION_ITEM };
+			return if self.takes_self(node) { METHOD_ITEM } else { FUNCTION_ITEM };
 		}
 		let file = self.finder.evaluator.sources.file_at(found.at);
 		if file.text.try_after(found.at - file.start).unwrap().starts_with("type") {
 			STRUCT_ITEM
 		} else {
-			CONSTANT
+			CONSTANT_ITEM
 		}
 	}
 
@@ -391,5 +391,5 @@ fn use_kind(name: str, segments: usize) -> usize {
 	if !capital {
 		return FUNCTION_ITEM;
 	}
-	if name.len > 1 && name[1] >= 'A' && name[1] <= 'Z' { CONSTANT } else { STRUCT_ITEM }
+	if name.len > 1 && name[1] >= 'A' && name[1] <= 'Z' { CONSTANT_ITEM } else { STRUCT_ITEM }
 }

@@ -1,0 +1,58 @@
+use std::wayland::message::Message;
+use std::wayland::reader::Reader;
+use std::wayland::touch_event::TouchEvent;
+
+type Touch = struct {
+	id: u32;
+};
+
+impl Touch {
+	fn event(message: &Message) -> Option<TouchEvent> {
+		let reader = Reader::of(message);
+		if message.opcode == 0 {
+			let serial = reader.uint();
+			let time = reader.uint();
+			let surface = reader.uint();
+			let point = reader.int();
+			let x = reader.fixed();
+			let y = reader.fixed();
+			if serial is None
+				|| time is None
+				|| surface is None
+				|| point is None
+				|| x is None
+				|| y is None
+			{
+				return Option<TouchEvent>::None();
+			}
+			return Option<TouchEvent>::Some(
+				TouchEvent::Down((point.unwrap(), x.unwrap(), y.unwrap()))
+			);
+		}
+		if message.opcode == 1 {
+			let serial = reader.uint();
+			let time = reader.uint();
+			let point = reader.int();
+			if serial is None || time is None || point is None {
+				return Option<TouchEvent>::None();
+			}
+			return Option<TouchEvent>::Some(TouchEvent::Up(point.unwrap()));
+		}
+		if message.opcode == 2 {
+			let time = reader.uint();
+			let point = reader.int();
+			let x = reader.fixed();
+			let y = reader.fixed();
+			if time is None || point is None || x is None || y is None {
+				return Option<TouchEvent>::None();
+			}
+			return Option<TouchEvent>::Some(
+				TouchEvent::Moved((point.unwrap(), x.unwrap(), y.unwrap()))
+			);
+		}
+		if message.opcode == 4 {
+			return Option<TouchEvent>::Some(TouchEvent::Cancelled());
+		}
+		Option<TouchEvent>::Some(TouchEvent::Ignored())
+	}
+}

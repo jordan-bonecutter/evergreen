@@ -1,0 +1,217 @@
+use std::crypto::wide::Wide;
+
+const MASK: u64 = 0x7ffffffffffff;
+
+type Field25519 = struct {
+	limbs: array(u64, 5);
+};
+
+impl Field25519 {
+	fn small(value: u64) -> Self where value <= MASK {
+		Self { limbs: [value, 0, 0, 0, 0] }
+	}
+
+	fn from_bytes(bytes: str) -> Self where bytes.len == 32 {
+		let w0 = little_long(bytes, 0);
+		let w1 = little_long(bytes, 8);
+		let w2 = little_long(bytes, 16);
+		let w3 = little_long(bytes, 24);
+		Self {
+			limbs: [
+				w0 & MASK,
+				((w0 >> 51) | (w1 << 13)) & MASK,
+				((w1 >> 38) | (w2 << 26)) & MASK,
+				((w2 >> 25) | (w3 << 39)) & MASK,
+				(w3 >> 12) & MASK,
+			]
+		}
+	}
+
+	method& to_bytes() -> array(u8, 32) {
+		let h = carried(carried(self.limbs));
+		let g: array(u64, 5) = [0; 5];
+		let carry: u64 = 19;
+		for at in 0..5 {
+			let total = h[at] + carry;
+			g[at] = total & MASK;
+			carry = total >> 51;
+		}
+		let take_g = 0 - carry;
+		for at in 0..5 {
+			h[at] = (h[at] & !take_g) | (g[at] & take_g);
+		}
+		let words: array(u64, 4) = [
+			h[0] | (h[1] << 51),
+			(h[1] >> 13) | (h[2] << 38),
+			(h[2] >> 26) | (h[3] << 25),
+			(h[3] >> 39) | (h[4] << 12),
+		];
+		let out: array(u8, 32) = [0; 32];
+		for at in 0..32 {
+			out[at] = (words[at / 8] >> (8 * (at % 8)).into_u64()).into_u8_trunc();
+		}
+		out
+	}
+
+	method add(other: Self) -> Self {
+		let sum: array(u64, 5) = [0; 5];
+		for at in 0..5 {
+			sum[at] = self.limbs[at] + other.limbs[at];
+		}
+		Self { limbs: carried(sum) }
+	}
+
+	method sub(other: Self) -> Self {
+		let difference: array(u64, 5) = [0; 5];
+		for at in 0..5 {
+			let bias: u64 = if at == 0 { 0xfffffffffffda } else { 0xffffffffffffe };
+			difference[at] = self.limbs[at] + bias - other.limbs[at];
+		}
+		Self { limbs: carried(difference) }
+	}
+
+	method mul(other: Self) -> Self {
+		let a0 = self.limbs[0];
+		let a1 = self.limbs[1];
+		let a2 = self.limbs[2];
+		let a3 = self.limbs[3];
+		let a4 = self.limbs[4];
+		let b0 = other.limbs[0];
+		let b1 = other.limbs[1];
+		let b2 = other.limbs[2];
+		let b3 = other.limbs[3];
+		let b4 = other.limbs[4];
+		let c1 = 19 * b1;
+		let c2 = 19 * b2;
+		let c3 = 19 * b3;
+		let c4 = 19 * b4;
+		let t0 = product(a0, b0)
+			+ product(a1, c4)
+			+ product(a2, c3)
+			+ product(a3, c2)
+			+ product(a4, c1);
+		let t1 = product(a0, b1)
+			+ product(a1, b0)
+			+ product(a2, c4)
+			+ product(a3, c3)
+			+ product(a4, c2);
+		let t2 = product(a0, b2)
+			+ product(a1, b1)
+			+ product(a2, b0)
+			+ product(a3, c4)
+			+ product(a4, c3);
+		let t3 = product(a0, b3)
+			+ product(a1, b2)
+			+ product(a2, b1)
+			+ product(a3, b0)
+			+ product(a4, c4);
+		let t4 = product(a0, b4)
+			+ product(a1, b3)
+			+ product(a2, b2)
+			+ product(a3, b1)
+			+ product(a4, b0);
+		reduced(t0, t1, t2, t3, t4)
+	}
+
+	method neg() -> Self {
+		Self::small(0) - self
+	}
+
+	method& is_odd() -> bool {
+		self.to_bytes()[0] & 1 == 1
+	}
+
+	method& eq(other: Self) -> bool {
+		let mine = self.to_bytes();
+		let theirs = other.to_bytes();
+		let difference: u8 = 0;
+		for at in 0..32 {
+			difference = difference | (mine[at] ^ theirs[at]);
+		}
+		difference == 0
+	}
+
+	method& squared() -> Self {
+		*self * *self
+	}
+
+	method& squared_times(count: usize) -> Self {
+		let value = *self;
+		for at in 0..count {
+			value = value.squared();
+		}
+		value
+	}
+
+	method& inverse() -> Self {
+		let (top, eleven) = chain(*self);
+		top.squared_times(5) * eleven
+	}
+
+	method& power_two_252_minus_3() -> Self {
+		let (top, eleven) = chain(*self);
+		top.squared_times(2) * *self
+	}
+
+	fn swap(a: &mut Self, b: &mut Self, swapped: u64) {
+		let mask = 0 - swapped;
+		for at in 0..5 {
+			let flip = mask & (a.limbs[at] ^ b.limbs[at]);
+			a.limbs[at] = a.limbs[at] ^ flip;
+			b.limbs[at] = b.limbs[at] ^ flip;
+		}
+	}
+}
+
+fn product(a: u64, b: u64) -> Wide {
+	Wide::product(a, b)
+}
+
+fn reduced(t0: Wide, t1: Wide, t2: Wide, t3: Wide, t4: Wide) -> Field25519 {
+	let r0 = t0.low & MASK;
+	let u1 = t1 + Wide { low: t0.shifted(51), high: 0 };
+	let r1 = u1.low & MASK;
+	let u2 = t2 + Wide { low: u1.shifted(51), high: 0 };
+	let r2 = u2.low & MASK;
+	let u3 = t3 + Wide { low: u2.shifted(51), high: 0 };
+	let r3 = u3.low & MASK;
+	let u4 = t4 + Wide { low: u3.shifted(51), high: 0 };
+	let r4 = u4.low & MASK;
+	let folded = Wide::product(u4.shifted(51), 19) + Wide { low: r0, high: 0 };
+	Field25519 { limbs: [folded.low & MASK, r1 + folded.shifted(51), r2, r3, r4] }
+}
+
+fn chain(z: Field25519) -> (Field25519, Field25519) {
+	let z2 = z.squared();
+	let z9 = z2.squared_times(2) * z;
+	let z11 = z9 * z2;
+	let ones_5 = z11.squared() * z9;
+	let ones_10 = ones_5.squared_times(5) * ones_5;
+	let ones_20 = ones_10.squared_times(10) * ones_10;
+	let ones_40 = ones_20.squared_times(20) * ones_20;
+	let ones_50 = ones_40.squared_times(10) * ones_10;
+	let ones_100 = ones_50.squared_times(50) * ones_50;
+	let ones_200 = ones_100.squared_times(100) * ones_100;
+	(ones_200.squared_times(50) * ones_50, z11)
+}
+
+fn little_long(bytes: str, at: usize) -> u64 where at + 8 <= bytes.len {
+	let value: u64 = 0;
+	for k in 0..8 {
+		value = value | (bytes.data[at + k].into_u64() << (8 * k).into_u64());
+	}
+	value
+}
+
+fn carried(limbs: array(u64, 5)) -> array(u64, 5) {
+	let carry: u64 = 0;
+	for at in 0..5 {
+		let total = limbs[at] + carry;
+		limbs[at] = total & MASK;
+		carry = total >> 51;
+	}
+	limbs[0] += 19 * carry;
+	limbs[1] += limbs[0] >> 51;
+	limbs[0] = limbs[0] & MASK;
+	limbs
+}

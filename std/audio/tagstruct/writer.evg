@@ -1,0 +1,101 @@
+type Writer = struct {
+	bytes: String;
+};
+
+impl Writer {
+	fn command(command: u32, tag: u32) -> Writer {
+		let writer = Writer { bytes: String::new() };
+		writer.u32(command);
+		writer.u32(tag);
+		writer
+	}
+
+	mut method& raw32(value: u32) {
+		for step in 0..4 {
+			self.bytes.push((value >> (24 - 8 * step).into_u32()).into_u8_trunc());
+		}
+	}
+
+	mut method& u32(value: u32) {
+		self.bytes.push('L');
+		self.raw32(value);
+	}
+
+	mut method& u8(value: u8) {
+		self.bytes.push('B');
+		self.bytes.push(value);
+	}
+
+	mut method& boolean(value: bool) {
+		self.bytes.push(if value { '1' } else { '0' });
+	}
+
+	mut method& text(value: str) {
+		self.bytes.push('t');
+		self.bytes.push_str(value);
+		self.bytes.push(0);
+	}
+
+	mut method& null() {
+		self.bytes.push('N');
+	}
+
+	mut method& arbitrary(value: str) {
+		self.bytes.push('x');
+		self.raw32(value.len.into_u32_trunc());
+		self.bytes.push_str(value);
+	}
+
+	mut method& sample_spec(format: u8, channels: u8, rate: u32) {
+		self.bytes.push('a');
+		self.bytes.push(format);
+		self.bytes.push(channels);
+		self.raw32(rate);
+	}
+
+	mut method& channel_map(positions: str) {
+		self.bytes.push('m');
+		self.bytes.push(positions.len.min(32).into_u8());
+		for at in 0..positions.len.min(32) {
+			self.bytes.push(positions.data[at]);
+		}
+	}
+
+	mut method& volume(channels: u8, level: u32) {
+		self.bytes.push('v');
+		self.bytes.push(channels);
+		for step in 0..channels {
+			self.raw32(level);
+		}
+	}
+
+	mut method& properties(names: str, value: str) {
+		self.bytes.push('P');
+		self.text(names);
+		self.u32(value.len.into_u32_trunc() + 1);
+		self.bytes.push('x');
+		self.raw32(value.len.into_u32_trunc() + 1);
+		self.bytes.push_str(value);
+		self.bytes.push(0);
+		self.null();
+	}
+
+	mut method& timeval(seconds: u32, micros: u32) {
+		self.bytes.push('T');
+		self.raw32(seconds);
+		self.raw32(micros);
+	}
+
+	method packet() -> String {
+		let framed = String::new();
+		let length = self.bytes.as_str().len.into_u32_trunc();
+		let header: array(u32, 5) = [length, 0xFFFFFFFF, 0, 0, 0];
+		for at in 0..5 {
+			for step in 0..4 {
+				framed.push((header[at] >> (24 - 8 * step).into_u32()).into_u8_trunc());
+			}
+		}
+		framed.push_str(self.bytes.as_str());
+		framed
+	}
+}

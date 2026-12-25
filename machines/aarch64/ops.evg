@@ -1,5 +1,7 @@
+use core::sized_fold;
 use machine::asm::*;
 use machine::register::*;
+use machine::types::is_integer;
 
 ideal fn arithmetic(opcode: Integer) -> fn {
 	ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
@@ -29,7 +31,7 @@ ideal fn multiply(result: Register, a: Register, b: Register) -> list(Byte) {
 	three(MULTIPLY_ADD | (ZR.code << 10), result, a, b)
 }
 
-ideal fn multiply_high(result: Register, a: Register, b: Register) -> list(Byte) {
+ideal fn high_product(result: Register, a: Register, b: Register) -> list(Byte) {
 	three(MULTIPLY_HIGH, result, a, b)
 }
 
@@ -77,7 +79,7 @@ ideal fn shift_right_signed(bytes: Integer) -> fn {
 	}
 }
 
-ideal fn field(signed: Boolean, bytes: Integer, turn: Integer, last: Integer) -> Integer {
+ideal fn bitfield(signed: Boolean, bytes: Integer, turn: Integer, last: Integer) -> Integer {
 	let base = if bytes == 8 { 0xD3400000 } else { 0x53000000 };
 	(if signed { base ^ 0x40000000 } else { base }) | (turn << 16) | (last << 10)
 }
@@ -89,7 +91,7 @@ ideal fn shift_left_constant(bytes: Integer) -> fn {
 		}
 		let bits = if bytes == 8 { 64 } else { 32 };
 		let turns = count % bits;
-		two(field(false, bytes, (bits - turns) % bits, bits - 1 - turns), result, a)
+		two(bitfield(false, bytes, (bits - turns) % bits, bits - 1 - turns), result, a)
 	}
 }
 
@@ -99,7 +101,7 @@ ideal fn shift_right_constant(bytes: Integer) -> fn {
 			return [];
 		}
 		let bits = if bytes == 8 { 64 } else { 32 };
-		two(field(false, bytes, count % bits, bits - 1), result, a)
+		two(bitfield(false, bytes, count % bits, bits - 1), result, a)
 	}
 }
 
@@ -109,7 +111,8 @@ ideal fn shift_right_signed_constant(bytes: Integer) -> fn {
 			return [];
 		}
 		let bits = if bytes == 8 { 64 } else { 32 };
-		sign_extend(X16, a, bytes) ++ two(field(true, bytes, count % bits, bits - 1), result, X16)
+		sign_extend(X16, a, bytes)
+			++ two(bitfield(true, bytes, count % bits, bits - 1), result, X16)
 	}
 }
 
@@ -175,4 +178,34 @@ ideal fn widen_signed(bytes: Integer) -> fn {
 	ideal fn(result: Register, a: Register) -> list(Byte) {
 		sign_extend(result, a, bytes)
 	}
+}
+
+ideal fn rotation(bytes: Integer, left: Boolean) -> fn {
+	ideal fn(result: Register, a: Register, count: Register) -> list(Byte) {
+		if !left {
+			return three(sized(ROTATE_RIGHT, bytes), result, a, count);
+		}
+		three(SUB, X16, ZR, count) ++ three(sized(ROTATE_RIGHT, bytes), result, a, X16)
+	}
+}
+
+ideal fn rotation_constant(bytes: Integer, left: Boolean) -> fn {
+	ideal fn(result: Register, a: Register, count: Integer) -> list(Byte) {
+		let bits = 8 * bytes;
+		let turn = if left { (bits - count % bits) % bits } else { count % bits };
+		let opcode = if bytes == 8 { EXTRACT | WIDE | 0x400000 } else { EXTRACT };
+		three(opcode | (turn << 10), result, a, a)
+	}
+}
+
+ideal fn rotator(T: type, bytes: Integer, left: Boolean) -> fn {
+	if !is_integer(T) || bytes < 4 {
+		fail("only a 32 or 64 bit integer rotates");
+	}
+	fn(value: T, count: T) -> T
+		= register_op(
+			rotation(bytes, left),
+			immediate: rotation_constant(bytes, left),
+			fold: sized_fold::rotated(bytes, left),
+		)
 }

@@ -1,0 +1,57 @@
+use platform::system::add_seals;
+use platform::system::close;
+use platform::system::ftruncate;
+use platform::system::memfd_create;
+use platform::system::mmap;
+use platform::system::munmap;
+use std::io_error::IoError;
+use std::result::Result;
+
+const CLOSE_ON_EXEC = 1;
+const ALLOW_SEALING = 2;
+const SEAL_SHRINK = 2;
+const READ_WRITE = 3;
+const SHARED_MAPPING = 1;
+const UNFIT = 22;
+
+type SharedMemory = struct {
+	descriptor: isize;
+	bytes: owned(array_head(u8, n: ideal self.len));
+	len: usize;
+} where {
+	fact open = self.descriptor >= 0;
+};
+
+impl SharedMemory {
+	fn new(size: usize) -> Result<SharedMemory, IoError> by {trustme} {
+		if size == 0 || size > isize::MAX.into_usize() {
+			return Result<SharedMemory, IoError>::Err(IoError { code: UNFIT });
+		}
+		let name = "evergreen\0";
+		let descriptor = memfd_create(name.data, name.len, CLOSE_ON_EXEC | ALLOW_SEALING);
+		if descriptor < 0 {
+			return Result<SharedMemory, IoError>::Err(IoError::of(descriptor));
+		}
+		let status = ftruncate(descriptor, size.into_isize());
+		if status >= 0 {
+			status = add_seals(descriptor, SEAL_SHRINK);
+		}
+		if status >= 0 {
+			status = mmap(0, size, READ_WRITE, SHARED_MAPPING, descriptor, 0);
+		}
+		if status < 0 {
+			close(descriptor);
+			return Result<SharedMemory, IoError>::Err(IoError::of(status));
+		}
+		Result<SharedMemory, IoError>::Ok(Self {
+			descriptor: descriptor,
+			bytes: status.into_usize() as owned(array_head(u8)),
+			len: size,
+		})
+	}
+
+	method drop() by {trustme} {
+		munmap(self.bytes as usize, self.len);
+		close(self.descriptor);
+	}
+}

@@ -10,8 +10,8 @@ use std::heap::shelf::Shelf;
 use std::mem::replace;
 use std::option::Option;
 
-const STACK = 1 << 23;
-const HEAP = 8 * 64;
+const THREAD_STACK = 1 << 23;
+const THREAD_HEAP = 8 * 64;
 
 const BEGIN: list(Byte) = [
 	0x48, 0x8D, 0x85, 0x10, 0x02, 0x00, 0x00,
@@ -100,13 +100,13 @@ fn both<RA, RB, A: CallOnce<(), RA>, B: CallOnce<(), RB>>(task: A, here: B) -> (
 	where !shares(A) && !shares(B)
 	by {trustme}
 {
-	let low = reserve(STACK);
+	let low = reserve(THREAD_STACK);
 	if low == 0 {
 		out_of_memory();
 	}
-	let fs = low + STACK - 8;
-	*(fs as &mut usize) = fs - HEAP;
-	let shelves = (fs - HEAP) as &mut array(usize, 64);
+	let fs = low + THREAD_STACK - 8;
+	*(fs as &mut usize) = fs - THREAD_HEAP;
+	let shelves = (fs - THREAD_HEAP) as &mut array(usize, 64);
 	for i in 0..64 {
 		shelves[i] = 0;
 	}
@@ -120,7 +120,7 @@ fn both<RA, RB, A: CallOnce<(), RA>, B: CallOnce<(), RB>>(task: A, here: B) -> (
 	let child = Context { stack: 0, heap: fs };
 	let parent_at = &mut parent as usize;
 	let child_at = &mut child as usize;
-	if raw_begin(child_at, fs - HEAP - 8, fs) == 1 {
+	if raw_begin(child_at, fs - THREAD_HEAP - 8, fs) == 1 {
 		run<RA, A>(home as &mut Started<RA, A>);
 		(home as &mut Started<RA, A>).tid = 0;
 		raw_resume(parent_at);
@@ -129,7 +129,7 @@ fn both<RA, RB, A: CallOnce<(), RA>, B: CallOnce<(), RB>>(task: A, here: B) -> (
 	while *(home as &volatile u32) != 0 {
 		raw_switch(parent_at, child_at);
 	}
-	let other = (fs - HEAP) as &mut array(usize, 64);
+	let other = (fs - THREAD_HEAP) as &mut array(usize, 64);
 	for index in SHELVES..64 {
 		let from = &mut other[index] as &mut Shelf;
 		let into = &mut storage()[index] as &mut Shelf;

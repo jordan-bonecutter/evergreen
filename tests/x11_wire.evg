@@ -1,0 +1,279 @@
+use std::x11::address::Address;
+use std::x11::cookie::Cookie;
+use std::x11::event::Event;
+use std::x11::inbox::Inbox;
+use std::x11::request::Request;
+use std::x11::setup::parse;
+
+fn le16(into: &mut String, value: usize) {
+	into.push(value.into_u8_trunc());
+	into.push((value >> 8).into_u8_trunc());
+}
+
+fn le32(into: &mut String, value: usize) {
+	le16(into, value & 0xffff);
+	le16(into, value >> 16);
+}
+
+fn be16(into: &mut String, value: usize) {
+	into.push((value >> 8).into_u8_trunc());
+	into.push(value.into_u8_trunc());
+}
+
+fn zeros(into: &mut String, count: usize) {
+	for at in 0..count {
+		into.push(0);
+	}
+}
+
+fn visual(into: &mut String, id: usize) {
+	le32(into, id);
+	into.push(4);
+	into.push(8);
+	le16(into, 256);
+	le32(into, 0xff0000);
+	le32(into, 0xff00);
+	le32(into, 0xff);
+	zeros(into, 4);
+}
+
+fn body(screens: usize, visuals: usize, vendor: usize) -> String {
+	let into = String::new();
+	le32(&mut into, 12101011);
+	le32(&mut into, 0x4000000);
+	le32(&mut into, 0x1fffff);
+	le32(&mut into, 0);
+	le16(&mut into, vendor);
+	le16(&mut into, 65535);
+	into.push(screens.into_u8_trunc());
+	into.push(2);
+	into.push(0);
+	into.push(0);
+	into.push(32);
+	into.push(32);
+	into.push(8);
+	into.push(255);
+	zeros(&mut into, 4);
+	into.push_str("Test");
+	into.push(24);
+	into.push(32);
+	into.push(32);
+	zeros(&mut into, 5);
+	into.push(1);
+	into.push(1);
+	into.push(32);
+	zeros(&mut into, 5);
+	le32(&mut into, 0x100);
+	le32(&mut into, 0x20);
+	le32(&mut into, 0xffffff);
+	le32(&mut into, 0);
+	le32(&mut into, 0);
+	le16(&mut into, 1920);
+	le16(&mut into, 1080);
+	le16(&mut into, 508);
+	le16(&mut into, 286);
+	le16(&mut into, 1);
+	le16(&mut into, 1);
+	le32(&mut into, 0x21);
+	into.push(0);
+	into.push(0);
+	into.push(24);
+	into.push(2);
+	into.push(32);
+	into.push(0);
+	le16(&mut into, 1);
+	zeros(&mut into, 4);
+	visual(&mut into, 0x22);
+	into.push(24);
+	into.push(0);
+	le16(&mut into, visuals);
+	zeros(&mut into, 4);
+	visual(&mut into, 0x21);
+	into
+}
+
+fn setup(screens: usize, visuals: usize, vendor: usize) -> String {
+	let rest = body(screens, visuals, vendor);
+	let into = String::new();
+	into.push(1);
+	into.push(0);
+	le16(&mut into, 11);
+	le16(&mut into, 0);
+	le16(&mut into, rest.len() / 4);
+	into.push_str(rest.as_str());
+	into
+}
+
+fn told(reply: str) {
+	let parsed = parse(reply, 0);
+	if parsed is Err {
+		print("refused: {parsed.error()}\n");
+		return;
+	}
+	let found = parsed.unwrap();
+	let visual = found.screen.visual;
+	print(
+		"root {found.screen.root} visual {visual.id} depth {visual.depth} red {visual.red} green {visual.green} blue {visual.blue} spare {visual.spare} {found.screen.width}x{found.screen.height} {found.screen.width_mm}x{found.screen.height_mm}mm longest {found.longest} keys {found.first_key}..{found.last_key}\n"
+	);
+}
+
+fn shown(event: Event) -> String {
+	match event {
+		Failed(failure) => "failed {failure.code} on {failure.sequence} major {failure.major}".into_string(),
+		Answered(reply) => "answered {reply.sequence} with {reply.bytes.len()} bytes".into_string(),
+		Key(key) => "key {key.code} state {key.state}".into_string(),
+		Pressed(at) => "pressed {at.button} at {at.x},{at.y}".into_string(),
+		Released(at) => "released {at.button} at {at.x},{at.y}".into_string(),
+		Moved(at) => "moved to {at.x},{at.y}".into_string(),
+		Exposed => "exposed".into_string(),
+		Resized(size) => "resized to {size.width}x{size.height}".into_string(),
+		Message(message) => "message {message.kind} {message.value}".into_string(),
+		Shown => "shown".into_string(),
+		Other => "other".into_string(),
+	}
+}
+
+fn drained(inbox: &mut Inbox) {
+	while true {
+		let next = inbox.next(65);
+		if next is Err {
+			print("broken: {next.error()}\n");
+			return;
+		}
+		let found = next.unwrap();
+		if found is None {
+			return;
+		}
+		print("{shown(found.unwrap())}\n");
+	}
+}
+
+fn packet(code: usize, detail: usize, at: usize, value: usize) -> String {
+	let into = String::new();
+	into.push(code.into_u8_trunc());
+	into.push(detail.into_u8_trunc());
+	le16(&mut into, 7);
+	zeros(&mut into, at - 4);
+	le32(&mut into, value);
+	zeros(&mut into, 28 - at);
+	into
+}
+
+fn entry(into: &mut String, family: usize, address: str, number: str, name: str, data: str) {
+	be16(into, family);
+	be16(into, address.len);
+	into.push_str(address);
+	be16(into, number.len);
+	into.push_str(number);
+	be16(into, name.len);
+	into.push_str(name);
+	be16(into, data.len);
+	into.push_str(data);
+}
+
+fn cookie(file: str) -> String {
+	let found = Cookie::find(file, "here", "0");
+	if found is None { "none".into_string() } else { "cookie {found.unwrap().data}".into_string() }
+}
+
+fn address(display: str) {
+	let found = Address::parse(display);
+	if found is None {
+		print("{display}: none\n");
+		return;
+	}
+	let parsed = found.unwrap();
+	print("{display}: {parsed.path} display {parsed.number} screen {parsed.screen}\n");
+}
+
+fn main() {
+	let whole = setup(1, 1, 4);
+	told(whole.as_str());
+	let refusals: usize = 0;
+	for cut in 0..whole.len() {
+		if parse(whole.as_str().slice(0, cut), 0) is Err {
+			refusals += 1;
+		}
+	}
+	print("{refusals} of {whole.len()} cut answers refused\n");
+	told(setup(255, 1, 4).as_str());
+	told(setup(1, 65535, 4).as_str());
+	told(setup(1, 1, 65535).as_str());
+	told(setup(0, 1, 4).as_str());
+	let failed = String::new();
+	failed.push(0);
+	failed.push(200);
+	zeros(&mut failed, 6);
+	failed.push_str("No protocol\tspecified\n");
+	told(failed.as_str());
+	let inbox = Inbox::new();
+	inbox.push(packet(12, 0, 16, 0).as_str());
+	inbox.push(packet(12, 0, 16, 1).as_str());
+	inbox.push(packet(22, 0, 20, 720 * 65536 + 1280).as_str());
+	inbox.push(packet(4, 1, 24, 40 * 65536 + 30).as_str());
+	inbox.push(packet(6, 0, 24, 0xfffe * 65536 + 0xfffb).as_str());
+	inbox.push(packet(5, 3, 24, 40 * 65536 + 30).as_str());
+	inbox.push(packet(2, 24, 28, 4).as_str());
+	inbox.push(packet(33, 32, 8, 301).as_str());
+	inbox.push(packet(33, 8, 8, 301).as_str());
+	inbox.push(packet(65, 0, 8, 0).as_str());
+	inbox.push(packet(65 + 128, 0, 8, 0).as_str());
+	inbox.push(packet(0, 3, 8, 0).as_str());
+	drained(&mut inbox);
+	let reply = packet(1, 0, 4, 2);
+	let split = reply.as_str();
+	inbox.push(split.try_slice(0, 20).or(""));
+	drained(&mut inbox);
+	inbox.push(split.try_after(20).or(""));
+	drained(&mut inbox);
+	inbox.push("12345678");
+	drained(&mut inbox);
+	inbox.push(packet(34, 0, 8, 0).as_str());
+	drained(&mut inbox);
+	let lying = Inbox::new();
+	lying.push(packet(1, 0, 4, 0xffffffff).as_str());
+	drained(&mut lying);
+	let generic = Inbox::new();
+	generic.push(packet(35, 0, 4, 0x400001).as_str());
+	drained(&mut generic);
+	let file = String::new();
+	entry(&mut file, 256, "elsewhere", "0", "MIT-MAGIC-COOKIE-1", "wrong host");
+	entry(&mut file, 256, "here", "1", "MIT-MAGIC-COOKIE-1", "wrong display");
+	entry(&mut file, 256, "here", "0", "XDM-AUTHORIZATION-1", "wrong name");
+	entry(&mut file, 256, "here", "0", "MIT-MAGIC-COOKIE-1", "right");
+	print("{cookie(file.as_str())}\n");
+	let wild = String::new();
+	entry(&mut wild, 65535, "", "", "MIT-MAGIC-COOKIE-1", "wild");
+	print("{cookie(wild.as_str())}\n");
+	let found: usize = 0;
+	for cut in 0..file.len() {
+		if Cookie::find(file.as_str().slice(0, cut), "here", "0") is Some {
+			found += 1;
+		}
+	}
+	print("{found} of {file.len()} cut files gave a cookie\n");
+	let huge = String::new();
+	be16(&mut huge, 256);
+	be16(&mut huge, 0xffff);
+	huge.push_str("here");
+	print("{cookie(huge.as_str())}\n");
+	address(":0");
+	address(":1.2");
+	address("unix:3");
+	address("/tmp/launch-x/org.xquartz:0");
+	address("remote:0");
+	address(":");
+	address(":0.");
+	address(":a");
+	address("");
+	let request = Request::new(16, 0).card16(5).card16(0).text("ATOMS").sealed(65535);
+	if request is Some {
+		let bytes = request.unwrap();
+		let written = String::new();
+		for at in 0..bytes.len() {
+			written.push_str("{bytes.as_str().data[at]} ".as_str());
+		}
+		print("{written}\n");
+	}
+	print("{Request::new(1, 0).card8(1).sealed(1) is None}\n");
+}

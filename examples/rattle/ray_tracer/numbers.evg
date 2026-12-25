@@ -6,37 +6,105 @@ use vec3::Vec3;
 const EPSILON: f64 = 0.000000001;
 const HALFWAY: f64 = EPSILON / 2.0;
 const TINY: f64 = EPSILON / 32.0;
+const TINY_SQUARE: f64 = TINY * TINY;
+const WORLD: f64 = 4.0;
+const SUNNY: f64 = 3.0;
+const REACH: f64 = 64.0;
+const FAR: f64 = 4294967296.0 * 4294967296.0 * 4.0;
+const LONGEST: f64 = FAR * 2.0;
+const ACROSS: f64 = FAR / 2.0;
+const FARTHEST: f64 = FAR * FAR;
+const STEEP: f64 = TINY / FAR / 4.0;
+const HUGE: f64 = 10000000000000000.0 * 10000000000000000.0 * 10000000000000000.0;
+const BRIGHTEST: f64 = HUGE * HUGE * HUGE * HUGE * HUGE;
+const BRIGHTEST_SUM: f64 = BRIGHTEST * 10000000000000000.0 * 10.0;
 
-fn fixed(number: i16) -> f64 {
+prop unit(v) = v.x >= -1.0 && v.x <= 1.0 && v.y >= -1.0 && v.y <= 1.0 && v.z >= -1.0 && v.z <= 1.0;
+
+prop near(v) = v.x >= -WORLD
+	&& v.x <= WORLD
+	&& v.y >= -WORLD
+	&& v.y <= WORLD
+	&& v.z >= -WORLD
+	&& v.z <= WORLD;
+
+prop aimable(v) = v.x >= -FAR
+	&& v.x <= FAR
+	&& v.y >= -FAR
+	&& v.y <= FAR
+	&& v.z >= -FAR
+	&& v.z <= FAR;
+
+prop up_to(v, high) = v.x >= 0.0
+	&& v.x <= high
+	&& v.y >= 0.0
+	&& v.y <= high
+	&& v.z >= 0.0
+	&& v.z <= high;
+
+prop skewed(c) = c >= -FAR && c <= FAR && (c < 0.0 => c <= -TINY) && (c < 0.0 || c >= TINY);
+
+prop steep(c) = c >= -1.0 && c <= 1.0 && (c < 0.0 => c <= -STEEP) && (c < 0.0 || c >= STEEP);
+
+fn fixed(number: i16) -> f64 ensures result >= -1.0 && result <= 1.0 {
 	number.into_f64() / 32768.0
 }
 
-fn fraction(byte: u8) -> f64 {
+fn fraction(byte: u8) -> f64 ensures result >= 0.0 && result <= 1.0 {
 	byte.into_f64() / 255.0
 }
 
-fn die(face: u16) -> f64 {
+fn die(face: u16) -> f64 ensures result >= 0.0 && result <= 1.0 {
 	(face.into_f64() + 0.5) / 65536.0
 }
 
-fn on_sphere(a: u16, b: u16) -> Vec3 {
+fn on_sphere(a: u16, b: u16) -> Vec3 ensures near(result) {
 	let z = 1.0 - 2.0 * die(a);
 	let radius = (1.0 - z * z).sqrt();
 	let angle = TAU * die(b);
-	Vec3 { x: radius * cos(angle), y: radius * sin(angle), z: z }
+	Vec3 { x: radius * within_one(cos(angle)), y: radius * within_one(sin(angle)), z: z }
 }
 
-fn across(pixel: usize, face: u16, pixels: u16) -> f64 {
+fn within_one(value: f64) -> f64 ensures result >= -1.0 && result <= 1.0 {
+	if value >= -1.0 && value <= 1.0 {
+		return value;
+	}
+	panic("std::trig gave {value}, outside -1 to 1")
+}
+
+fn across(pixel: usize, face: u16, pixels: usize) -> f64
+	where pixels > 0
+	ensures result >= 0.0 && result <= ACROSS
+{
 	(pixel.into_f64() + die(face)) / pixels.into_f64()
 }
 
-fn develop(light: f64) -> u8 {
-	let tone = light / (light + 0.03125);
+fn develop(light: f64) -> u8 where light >= 0.0 && light <= BRIGHTEST_SUM {
+	let tone = 1.0 - 0.03125 / (light + 0.03125);
+	fact toned = tone >= 0.0 && tone <= 1.0;
 	(255.0 * tone + 0.5).into_u8_trunc()
 }
 
-fn nonzero(x: f64) -> f64
-	ensures result < 0.0 || result > 0.0
+fn nonzero(x: f64) -> f64 where x >= -FAR && x <= FAR ensures skewed(result) {
+	if x >= TINY || x <= -TINY {
+		return x;
+	}
+	TINY
+}
+
+fn square(x: f64) -> f64 where skewed(x) ensures result >= TINY_SQUARE && result <= FARTHEST {
+	if x < 0.0 {
+		return x * x;
+	}
+	x * x
+}
+
+fn share(part: f64, length: f64) -> f64
+	where skewed(part) && length > 0.0 && length <= LONGEST
+	ensures steep(result)
 {
-	if x >= TINY || x <= -TINY { x } else { TINY }
+	if part < 0.0 {
+		return (part / length).max(-1.0);
+	}
+	(part / length).min(1.0)
 }

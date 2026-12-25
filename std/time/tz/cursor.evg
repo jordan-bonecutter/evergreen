@@ -1,0 +1,55 @@
+type Cursor = struct {
+	rest: str;
+	failed: bool;
+};
+
+impl Cursor {
+	fn new(bytes: str) -> Self {
+		Self { rest: bytes, failed: false }
+	}
+
+	mut method& skip(count: usize) {
+		self.failed = self.failed || count > self.rest.len;
+		self.rest = self.rest.after(count.min(self.rest.len));
+	}
+
+	mut method& take(count: usize) -> str {
+		let taken = self.rest.slice(0, count.min(self.rest.len));
+		self.skip(count);
+		taken
+	}
+
+	mut method& byte() -> u8 {
+		if self.rest.len < 1 {
+			self.failed = true;
+			return 0;
+		}
+		let value = self.rest.data[0];
+		self.rest = self.rest.after(1);
+		value
+	}
+
+	mut method& long() -> u32 {
+		if self.rest.len < 4 {
+			self.failed = true;
+			self.rest = self.rest.after(self.rest.len);
+			return 0;
+		}
+		let bytes = self.rest;
+		self.rest = self.rest.after(4);
+		(bytes.data[0].into_u32() << 24)
+			| (bytes.data[1].into_u32() << 16)
+			| (bytes.data[2].into_u32() << 8)
+			| bytes.data[3].into_u32()
+	}
+
+	mut method& signed_long() -> i32 {
+		self.long().into_i32_bits()
+	}
+
+	mut method& signed_quad() -> i64 {
+		let high = self.long().into_u64();
+		let low = self.long().into_u64();
+		((high << 32) | low).into_i64_bits()
+	}
+}

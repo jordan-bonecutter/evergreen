@@ -1,4 +1,6 @@
+use core::sized_fold;
 use machine::machine::constant;
+use machine::types::is_integer;
 use machine::wasm::*;
 
 ideal fn arithmetic(opcode: Integer, bytes: Integer) -> list(Byte) {
@@ -75,4 +77,51 @@ ideal fn resize_signed(from: Integer, to: Integer) -> list(Byte) {
 	} else {
 		sign_extend(from)
 	}
+}
+
+ideal fn rotator(T: type, bytes: Integer, left: Boolean) -> fn {
+	if !is_integer(T) || bytes < 4 {
+		fail("only a 32 or 64 bit integer rotates");
+	}
+	fn(value: T, count: T) -> T
+		= stack_op(
+			arithmetic(if left { ROTATE_LEFT } else { ROTATE_RIGHT }, bytes),
+			fold: sized_fold::rotated(bytes, left),
+		)
+}
+
+ideal fn half(local: Integer, high: Boolean) -> list(Byte) {
+	if high {
+		return local_get(local) ++ constant(32, 8) ++ arithmetic(SHIFT_RIGHT, 8);
+	}
+	local_get(local) ++ constant(0xFFFFFFFF, 8) ++ arithmetic(AND, 8)
+}
+
+ideal fn halves_product(high_left: Boolean, high_right: Boolean) -> list(Byte) {
+	half(WIDE_LEFT, high_left) ++ half(WIDE_RIGHT, high_right) ++ arithmetic(MULTIPLY, 8)
+}
+
+ideal fn high_product(bytes: Integer) -> list(Byte) {
+	if bytes < 8 {
+		return DROP ++ DROP ++ constant(0, bytes);
+	}
+	let upper = constant(32, 8) ++ arithmetic(SHIFT_RIGHT, 8);
+	let add = arithmetic(ADD, 8);
+	local_set(WIDE_RIGHT)
+		++ local_set(WIDE_LEFT)
+		++ halves_product(true, false)
+		++ halves_product(false, false)
+		++ upper
+		++ add
+		++ local_tee(WIDE_SCRATCH)
+		++ constant(0xFFFFFFFF, 8)
+		++ arithmetic(AND, 8)
+		++ halves_product(false, true)
+		++ add
+		++ upper
+		++ halves_product(true, true)
+		++ add
+		++ local_get(WIDE_SCRATCH)
+		++ upper
+		++ add
 }

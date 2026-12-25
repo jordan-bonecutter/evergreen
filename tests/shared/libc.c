@@ -38,6 +38,12 @@ int snprintf(char *text, unsigned long size, const char *pattern, ...) {
 	return count;
 }
 
+int __system_property_get(const char *name, char *value) {
+	value[0] = 0;
+	return 0;
+}
+
 const struct import libc[] = {
-	{"abs", abs}, {"strlen", strlen}, {"ldexp", ldexp}, {"qsort", qsort}, {"snprintf", snprintf}, {0, 0},
+	{"abs", abs}, {"strlen", strlen}, {"ldexp", ldexp}, {"qsort", qsort}, {"snprintf", snprintf},
+	{"__system_property_get", __system_property_get}, {0, 0},
 };

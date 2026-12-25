@@ -2,8 +2,8 @@ use machine::foreign::*;
 use machine::types::*;
 use platform::elf::imported;
 
-const LIBRARIES: list(list(Byte)) = ["libc.so", "libm.so"];
-const NAMES: list(list(Byte)) = ["abs", "strlen", "ldexp", "qsort", "snprintf"];
+const LIBC_LIBRARIES: list(list(Byte)) = ["libc.so", "libm.so"];
+const LIBC_NAMES: list(list(Byte)) = ["abs", "strlen", "ldexp", "qsort", "snprintf", "__system_property_get"];
 
 fn abs(value: i32) -> usize
 	by {trustme}
@@ -69,3 +69,18 @@ fn snprintf(
 		result: WORD,
 		clobbers: CLOBBERED,
 	);
+
+fn raw_system_property_get(name: usize, value: usize) -> i32
+	= register_op(
+		foreign(imported("__system_property_get"), "ww"),
+		operands: places("ww"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn system_property_get(name: str, value: &mut array(u8, 92)) -> i32
+	where name.len != 0 && name.data[name.len - 1] == 0
+	by {trustme}
+{
+	raw_system_property_get(name.data as usize, value as usize)
+}

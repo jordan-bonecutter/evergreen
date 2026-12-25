@@ -1,0 +1,73 @@
+use std::audio::Bits;
+
+fn log2(value: u32) -> u32 {
+	if value == 0 {
+		return 0;
+	}
+	31 - value.leading_zeros()
+}
+
+fn scalar(bits: &mut Bits, k: u32, width: u64) -> u32 where width <= 32 {
+	let ones: u32 = 0;
+	while ones < 9 && bits.flag() {
+		ones += 1;
+	}
+	if ones > 8 {
+		return bits.read(width);
+	}
+	if k == 1 || k == 0 {
+		return ones;
+	}
+	let shift = k.min(31).into_u64();
+	let extra = bits.peek(shift);
+	let value = (ones << k.min(31)) - ones;
+	if extra > 1 {
+		bits.skip(shift);
+		value + extra - 1
+	} else {
+		bits.skip(shift - 1);
+		value
+	}
+}
+
+fn residuals(bits: &mut Bits, count: usize, width: u64, cookie: &Cookie, factor: u32) -> Option(
+	Vec<i32>
+)
+	where width <= 32
+{
+	let out = Vec<i32>::filled(0, count);
+	let multiplier = cookie.history_mult * factor / 4;
+	let history = cookie.initial_history;
+	let modifier: u32 = 0;
+	let at: usize = 0;
+	while at < count {
+		let k = log2((history >> 9) + 3).min(cookie.limit);
+		let x = scalar(bits, k, width) + modifier;
+		modifier = 0;
+		out[at] = (x >> 1).into_i32_bits() ^ (0 - (x & 1).into_i32_bits());
+		if x > 0xFFFF {
+			history = 0xFFFF;
+		} else {
+			history = history + x * multiplier - ((history * multiplier) >> 9);
+		}
+		if history < 128 && at + 1 < count {
+			let zero_k = (7 - log2(history).min(7) + ((history + 16) >> 6)).min(cookie.limit);
+			let run = scalar(bits, zero_k, 16).into_usize();
+			let room = count - at - 1;
+			let zeros = run.min(room);
+			for step in 0..zeros {
+				out[at + 1 + step] = 0;
+			}
+			at += zeros;
+			if run <= 0xFFFF {
+				modifier = 1;
+			}
+			history = 0;
+		}
+		at += 1;
+		if bits.is_overrun() {
+			return Option(Vec<i32>)::None();
+		}
+	}
+	Option(Vec<i32>)::Some(out)
+}

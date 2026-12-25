@@ -1,0 +1,107 @@
+use std::image::image::Image;
+use std::result::Result;
+use std::segment::Segment;
+use std::x11::connection::Connection;
+use std::x11::request::Request;
+use std::x11::visual::Visual;
+use std::x11::window::Window;
+use std::x11::window::Z_PIXMAP;
+
+const QUERY_EXTENSION: u8 = 98;
+const SHM_QUERY_VERSION: u8 = 0;
+const SHM_ATTACH: u8 = 1;
+const SHM_DETACH: u8 = 2;
+const SHM_PUT_IMAGE: u8 = 3;
+const SHM_NAME = "MIT-SHM";
+
+type Shm = struct {
+	opcode: u8;
+	xid: u32;
+	memory: Segment;
+};
+
+fn extension(connection: &mut Connection) -> Option<(u8, u8)> {
+	let asked = connection.ask(
+		Request::new(QUERY_EXTENSION, 0)
+			.card16(SHM_NAME.len.into_u16_trunc())
+			.card16(0)
+			.text(SHM_NAME)
+	);
+	if asked is Err {
+		return Option<(u8, u8)>::None();
+	}
+	let reply = asked.unwrap().bytes;
+	let bytes = reply.as_str();
+	if bytes.len < 12 || bytes.data[8] == 0 {
+		return Option<(u8, u8)>::None();
+	}
+	Option<(u8, u8)>::Some((bytes.data[9], bytes.data[10]))
+}
+
+fn painted(from: &Image, into: &mut Segment, visual: &Visual) {
+	let count = from.bytes.len.min(into.len) / 4;
+	for pixel in 0..count {
+		let at = 4 * pixel;
+		into.data[at + visual.red] = from.bytes[at];
+		into.data[at + visual.green] = from.bytes[at + 1];
+		into.data[at + visual.blue] = from.bytes[at + 2];
+		into.data[at + visual.spare] = 255;
+	}
+}
+
+impl Shm {
+	fn open(connection: &mut Connection, opcode: u8, len: usize) -> Option<Shm> {
+		let made = Segment::make(len);
+		if made is None {
+			return Option<Shm>::None();
+		}
+		let memory = made.unwrap();
+		let xid = connection.id();
+		let attached = connection.send(
+			Request::new(opcode, SHM_ATTACH)
+				.card32(xid)
+				.card32(memory.id.into_u32_trunc())
+				.card8(1)
+				.card8(0)
+				.card16(0)
+		);
+		let synced = attached is Ok
+			&& connection.ask(Request::new(opcode, SHM_QUERY_VERSION)) is Ok;
+		memory.remove();
+		if !synced || connection.refused(attached.unwrap()) {
+			return Option<Shm>::None();
+		}
+		Option<Shm>::Some(Shm { opcode: opcode, xid: xid, memory: memory })
+	}
+
+	method& put(
+		connection: &mut Connection,
+		window: &Window,
+		width: u16,
+		height: u16,
+	) -> Result<u16, String> {
+		connection.send(
+			Request::new(self.opcode, SHM_PUT_IMAGE)
+				.card32(window.id)
+				.card32(window.gc)
+				.card16(width)
+				.card16(height)
+				.card16(0)
+				.card16(0)
+				.card16(width)
+				.card16(height)
+				.int16(0)
+				.int16(0)
+				.card8(window.depth)
+				.card8(Z_PIXMAP)
+				.card8(1)
+				.card8(0)
+				.card32(self.xid)
+				.card32(0)
+		)
+	}
+
+	method close(connection: &mut Connection) {
+		connection.send(Request::new(self.opcode, SHM_DETACH).card32(self.xid));
+	}
+}

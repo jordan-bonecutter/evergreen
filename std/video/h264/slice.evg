@@ -1,0 +1,431 @@
+use std::result::Result;
+use std::video::error::Error;
+use std::video::h264::around::Around;
+use std::video::h264::around::raster;
+use std::video::h264::cavlc::block_x;
+use std::video::h264::cavlc::block_y;
+use std::video::h264::cavlc::residual;
+use std::video::h264::coded::Coded;
+use std::video::h264::dequant::Dequant;
+use std::video::h264::header::Header;
+use std::video::h264::header::B;
+use std::video::h264::header::I;
+use std::video::h264::header::P;
+use std::video::h264::info::INTRA_16X16;
+use std::video::h264::info::INTRA_4X4;
+use std::video::h264::info::INTRA_8X8;
+use std::video::h264::info::Info;
+use std::video::h264::info::PCM;
+use std::video::h264::info::INTER;
+use std::video::h264::inter;
+use std::video::h264::inter::derive;
+use std::video::h264::inter::parse_b;
+use std::video::h264::inter::parse_p;
+use std::video::h264::direct::spatial;
+use std::video::h264::direct::temporal;
+use std::video::h264::slot::SHORT;
+use std::video::h264::inter::predict_inter;
+use std::video::h264::intra::reconstruct_intra;
+use std::video::h264::motion::fill;
+use std::video::h264::motion::skipped;
+use std::video::h264::partitions::Partitions;
+use std::video::h264::references::References;
+use std::video::h264::slot::Slot;
+use std::video::h264::picture::Picture;
+use std::video::h264::pps::Pps;
+use std::video::h264::samples::store;
+use std::video::h264::scans::CHROMA_QP;
+use std::video::h264::stream::Stream;
+
+const INTRA_CBP: array(u8, 48) = [
+	47, 31, 15, 0, 23, 27, 29, 30, 7, 11, 13, 14, 39, 43, 45, 46, 16, 3, 5, 10, 12, 19, 21, 26,
+	28, 35, 37, 42, 44, 1, 2, 4, 8, 17, 18, 20, 24, 6, 9, 22, 25, 32, 33, 34, 36, 40, 38, 41,
+];
+const INTER_CBP: array(u8, 48) = [
+	0, 16, 1, 2, 4, 8, 32, 3, 5, 10, 12, 15, 47, 7, 11, 13, 14, 6, 9, 31, 35, 37, 42, 44, 33, 34,
+	36, 40, 39, 43, 45, 46, 17, 18, 20, 24, 19, 21, 26, 28, 23, 27, 29, 30, 22, 25, 38, 41,
+];
+
+type Done = Result<(), Error>;
+
+fn chroma_qp(qp: i32, offset: i32) -> i32 {
+	let table = CHROMA_QP;
+	table[(qp + offset).max(0).min(51).into_usize_trunc() % 52].into_i32()
+}
+
+fn set_qp(info: &mut Info, qp: i32, pps: &Pps) {
+	info.qp = qp;
+	info.chroma_qp[0] = chroma_qp(qp, pps.chroma_offsets[0]);
+	info.chroma_qp[1] = chroma_qp(qp, pps.chroma_offsets[1]);
+}
+
+fn pcm(
+	stream: &mut Stream,
+	picture: &mut Picture,
+	column: usize,
+	row: usize,
+	info: &mut Info,
+	pps: &Pps,
+) {
+	stream.align();
+	for y in 0..16 {
+		for x in 0..16 {
+			store(
+				&mut picture.frame.luma,
+				column * 16 + x,
+				row * 16 + y,
+				(stream.read(8) & 255).into_i32(),
+			);
+		}
+	}
+	for y in 0..8 {
+		for x in 0..8 {
+			store(
+				&mut picture.frame.cb,
+				column * 8 + x,
+				row * 8 + y,
+				(stream.read(8) & 255).into_i32(),
+			);
+		}
+	}
+	for y in 0..8 {
+		for x in 0..8 {
+			store(
+				&mut picture.frame.cr,
+				column * 8 + x,
+				row * 8 + y,
+				(stream.read(8) & 255).into_i32(),
+			);
+		}
+	}
+	info.kind = PCM;
+	info.counts = [16; 24];
+	set_qp(info, 0, pps);
+}
+
+fn intra_modes(stream: &mut Stream, info: &mut Info, around: &Around, pps: &Pps) {
+	let large = info.kind == INTRA_8X8;
+	let count: usize = if large { 4 } else { 16 };
+	for index in 0..count {
+		let x = if large { (index & 1) * 2 } else { block_x(index) };
+		let y = if large { (index / 2) * 2 } else { block_y(index) };
+		let a = around.mode(&info.modes, x, y, true, pps.constrained_intra);
+		let b = around.mode(&info.modes, x, y, false, pps.constrained_intra);
+		let predicted: i32 = if a < 0 || b < 0 { 2 } else { a.min(b) };
+		let mode = predicted;
+		if !stream.flag() {
+			let rest = (stream.read(3) & 7).into_i32();
+			mode = if rest < predicted { rest } else { rest + 1 };
+		}
+		let value = mode.max(0).min(8).into_u8_trunc();
+		if large {
+			info.modes[raster(x, y)] = value;
+			info.modes[raster(x + 1, y)] = value;
+			info.modes[raster(x, y + 1)] = value;
+			info.modes[raster(x + 1, y + 1)] = value;
+		} else {
+			info.modes[raster(x, y)] = value;
+		}
+	}
+}
+
+fn intra_macroblock(
+	stream: &mut Stream,
+	picture: &mut Picture,
+	address: usize,
+	column: usize,
+	row: usize,
+	kind: u32,
+	info: &mut Info,
+	qp: &mut i32,
+	pps: &Pps,
+	dequant: &Dequant,
+) -> Done {
+	let around = Around::of(&picture.infos, address, column, picture.frame.columns, info.slice);
+	info.mb_type = kind.min(255).into_u8_trunc();
+	if kind == 25 {
+		pcm(stream, picture, column, row, info, pps);
+		return Done::Ok(());
+	}
+	if kind > 25 {
+		return Done::Err(Error::DATA);
+	}
+	if kind == 0 {
+		info.kind = INTRA_4X4;
+		if pps.transform_8x8 && stream.flag() {
+			info.kind = INTRA_8X8;
+			info.transform_8x8 = true;
+		}
+		intra_modes(stream, info, &around, pps);
+	} else {
+		info.kind = INTRA_16X16;
+		let chroma = ((kind - 1) / 4) % 3;
+		let luma: u32 = if kind >= 13 { 15 } else { 0 };
+		info.cbp = ((chroma << 4) | luma).into_u8_trunc();
+	}
+	info.chroma_mode = stream.ue_below(4).into_u8_trunc();
+	if info.kind != INTRA_16X16 {
+		let table = INTRA_CBP;
+		info.cbp = table[stream.ue_below(48).into_usize() % 48];
+	}
+	if info.cbp != 0 || info.kind == INTRA_16X16 {
+		let delta = stream.se_within(-26, 25);
+		*qp = (*qp + delta + 52) % 52;
+	}
+	set_qp(info, *qp, pps);
+	let coded = residual(stream, &around, info, dequant);
+	if stream.failed() {
+		return Done::Err(Error::DATA);
+	}
+	reconstruct_intra(
+		&mut picture.frame,
+		column,
+		row,
+		info,
+		&coded,
+		&around,
+		pps.constrained_intra,
+	);
+	Done::Ok(())
+}
+
+type Shared = struct {
+	header: &const Header;
+	pps: &const Pps;
+	dequant: &const Dequant;
+	slots: &const Vec(Slot);
+	references: &const References;
+};
+
+fn directs(info: &mut Info, around: &Around, parts: &Partitions, shared: &Shared, address: usize) {
+	if !parts.direct[0] && !parts.direct[1] && !parts.direct[2] && !parts.direct[3] {
+		return;
+	}
+	let references = shared.references;
+	let found: Option(&const Info) = Option(&const Info)::None();
+	let short = false;
+	let later = references.poc;
+	let first = references.lists[1].try_index(0);
+	if first is Some {
+		let slot = shared.slots.try_index(*(first as Some));
+		if slot is Some {
+			let chosen = (slot as Some);
+			found = chosen.picture.infos.try_index(address);
+			short = chosen.marking == SHORT;
+			later = chosen.poc;
+		}
+	}
+	if references.spatial {
+		spatial(info, around, found, short, parts.direct, references.inference);
+	} else {
+		temporal(
+			info,
+			found,
+			shared.slots,
+			&references.lists[0],
+			later,
+			references.poc,
+			parts.direct,
+			references.inference,
+		);
+	}
+}
+
+fn small_parts(parts: &Partitions, inference: bool) -> bool {
+	if parts.shape != 3 {
+		return false;
+	}
+	for sub in 0..4 {
+		if (parts.direct[sub] && !inference) || (!parts.direct[sub] && parts.sub[sub] != 0) {
+			return true;
+		}
+	}
+	false
+}
+
+fn inter_macroblock(
+	stream: &mut Stream,
+	picture: &mut Picture,
+	address: usize,
+	kind: u32,
+	info: &mut Info,
+	qp: &mut i32,
+	shared: &Shared,
+) -> Done {
+	let columns = picture.frame.columns.max(1);
+	let column = address % columns;
+	let row = address / columns;
+	let around = Around::of(&picture.infos, address, column, columns, info.slice);
+	let parts = Partitions::new();
+	parts.inference = shared.references.inference;
+	info.kind = INTER;
+	info.mb_type = kind.min(255).into_u8_trunc();
+	if shared.header.kind == P {
+		parse_p(stream, kind, shared.header.counts[0], &mut parts);
+	} else {
+		parse_b(stream, kind, shared.header.counts, &mut parts);
+		info.direct16 = kind == 0;
+		info.direct = parts.direct;
+	}
+	directs(info, &around, &parts, shared, address);
+	derive(&parts, info, &around);
+	let table = INTER_CBP;
+	info.cbp = table[stream.ue_below(48).into_usize() % 48];
+	if info.cbp & 15 != 0
+		&& shared.pps.transform_8x8
+		&& !small_parts(&parts, shared.references.inference)
+	{
+		info.transform_8x8 = stream.flag();
+	}
+	if info.cbp != 0 {
+		let delta = stream.se_within(-26, 25);
+		*qp = (*qp + delta + 52) % 52;
+	}
+	set_qp(info, *qp, shared.pps);
+	let coded = residual(stream, &around, info, shared.dequant);
+	if stream.failed() {
+		return Done::Err(Error::DATA);
+	}
+	predict_and_place(picture, address, info, &parts, &coded, shared)
+}
+
+fn predict_and_place(
+	picture: &mut Picture,
+	address: usize,
+	info: &mut Info,
+	parts: &Partitions,
+	coded: &Coded,
+	shared: &Shared,
+) -> Done {
+	let columns = picture.frame.columns.max(1);
+	let column = address % columns;
+	let row = address / columns;
+	let references = shared.references;
+	let predicted = predict_inter(
+		&picture.frame,
+		shared.slots,
+		&references.lists,
+		&references.weights,
+		references.mode,
+		references.poc,
+		info,
+		parts,
+		column,
+		row,
+	);
+	if predicted is None {
+		return Done::Err(Error::DATA);
+	}
+	inter::reconstruct_inter(&mut picture.frame, column, row, info, coded, &(predicted as Some));
+	Done::Ok(())
+}
+
+fn skip_macroblock(
+	picture: &mut Picture,
+	address: usize,
+	info: &mut Info,
+	qp: i32,
+	shared: &Shared,
+) -> Done {
+	let columns = picture.frame.columns.max(1);
+	let column = address % columns;
+	let around = Around::of(&picture.infos, address, column, columns, info.slice);
+	info.kind = INTER;
+	info.skip = true;
+	set_qp(info, qp, shared.pps);
+	let parts = Partitions::new();
+	parts.inference = shared.references.inference;
+	if shared.header.kind == P {
+		let mv = skipped(info, &around);
+		fill(info, 0, 0, 0, 4, 4, 0, mv);
+		parts.refs = [0, 0, 0, 0, -1, -1, -1, -1];
+		parts.uses = [true, true, true, true, false, false, false, false];
+	} else {
+		parts.shape = 3;
+		parts.direct = [true, true, true, true];
+		info.direct16 = true;
+		info.direct = parts.direct;
+		directs(info, &around, &parts, shared, address);
+	}
+	let coded = Coded::new();
+	predict_and_place(picture, address, info, &parts, &coded, shared)
+}
+
+fn fresh_info(slice: u32, header: &Header) -> Info {
+	let info = Info::empty();
+	info.slice = slice;
+	info.filter = header.deblocking;
+	info.alpha = header.alpha_offset;
+	info.beta = header.beta_offset;
+	info
+}
+
+fn keep(picture: &mut Picture, address: usize, info: Info) {
+	let place = picture.infos.try_index(address);
+	if place is Some {
+		*(place as Some) = info;
+	}
+}
+
+fn decode(stream: &mut Stream, picture: &mut Picture, slice: u32, shared: &Shared) -> Done {
+	let header = shared.header;
+	let columns = picture.frame.columns;
+	let total = picture.infos.len;
+	let address = header.first;
+	let qp = header.qp;
+	while true {
+		if header.kind != I {
+			let run = stream.ue();
+			if run.into_usize() > total {
+				return Done::Err(Error::MACROBLOCK);
+			}
+			for step in 0..run {
+				if address >= total {
+					return Done::Err(Error::MACROBLOCK);
+				}
+				let info = fresh_info(slice, header);
+				let done = skip_macroblock(picture, address, &mut info, qp, shared);
+				if done is Err {
+					return done;
+				}
+				keep(picture, address, info);
+				address += 1;
+			}
+			if run > 0 && !stream.more() {
+				return Done::Ok(());
+			}
+		}
+		if address >= total || columns == 0 {
+			return Done::Err(Error::MACROBLOCK);
+		}
+		let info = fresh_info(slice, header);
+		let kind = stream.ue();
+		let first_intra: u32 = if header.kind == P { 5 } else if header.kind == B { 23 } else { 0 };
+		let done = if header.kind != I && kind < first_intra {
+			inter_macroblock(stream, picture, address, kind, &mut info, &mut qp, shared)
+		} else {
+			let intra_kind = kind - first_intra;
+			intra_macroblock(
+				stream,
+				picture,
+				address,
+				address % columns,
+				address / columns,
+				intra_kind,
+				&mut info,
+				&mut qp,
+				shared.pps,
+				shared.dequant,
+			)
+		};
+		if done is Err {
+			return done;
+		}
+		keep(picture, address, info);
+		address += 1;
+		if !stream.more() {
+			return Done::Ok(());
+		}
+	}
+	Done::Ok(())
+}

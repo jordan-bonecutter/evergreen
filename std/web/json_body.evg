@@ -1,0 +1,35 @@
+use std::http::response::Response;
+use std::json::from_json::FromJson;
+use std::json::parser::parse;
+use std::result::Result;
+use std::str::same_ignoring_case;
+use std::str::until;
+use std::web::extract::Extract;
+use std::web::parts::Parts;
+use std::web::rejection::reject;
+
+type JsonBody<T: FromJson> = struct {
+	value: T;
+};
+
+fn is_json(kind: str) -> bool {
+	let media = kind.slice(0, until(kind, ";")).trim();
+	same_ignoring_case(media, "application/json")
+}
+
+impl<T> Extract for JsonBody<T> {
+	fn extract(parts: &Parts) -> Result<JsonBody<T>, Response> {
+		if !is_json(parts.request.headers.get("Content-Type").or("")) {
+			return reject<JsonBody<T>>(415, "the body must be `Content-Type: application/json`");
+		}
+		let parsed = parse(parts.request.body.as_str());
+		if parsed is Err {
+			return reject<JsonBody<T>>(400, "the body is not JSON: {parsed.error()}".as_str());
+		}
+		let value = T::from_json(&parsed.unwrap());
+		if value is Err {
+			return reject<JsonBody<T>>(422, "{value.error()}".as_str());
+		}
+		Result<JsonBody<T>, Response>::Ok(JsonBody<T> { value: value.unwrap() })
+	}
+}

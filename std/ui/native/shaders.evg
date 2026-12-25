@@ -1,4 +1,4 @@
-const VERTEX_SHADER = "attribute vec2 a_position;
+const VERTEX_HEAD = "attribute vec2 a_position;
 attribute vec2 a_uv;
 attribute vec4 a_colour;
 attribute vec2 a_local;
@@ -8,12 +8,24 @@ varying vec2 v_uv;
 varying vec4 v_colour;
 varying vec2 v_local;
 varying vec3 v_shape;
-void main() \{
+";
+
+const VERTEX_BODY = "void main() \{
     gl_Position = vec4(a_position.x / u_viewport.x * 2.0 - 1.0, 1.0 - a_position.y / u_viewport.y * 2.0, 0.0, 1.0);
     v_uv = a_uv;
     v_colour = a_colour;
     v_local = a_local;
     v_shape = a_shape;
+";
+
+const VERTEX_SHADER = VERTEX_HEAD ++ VERTEX_BODY ++ "}
+";
+
+const MASKED_VERTEX_SHADER = VERTEX_HEAD
+	++ "varying vec2 v_position;
+"
+	++ VERTEX_BODY
+	++ "    v_position = a_position;
 }
 ";
 
@@ -31,32 +43,111 @@ varying vec3 v_shape;
 void main() \{
 ";
 
-const SHAPED = "    vec2 q = abs(v_local) - v_shape.xy + v_shape.z;
+const DISTANCE = "    vec2 q = abs(v_local) - v_shape.xy + v_shape.z;
     float distance = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - v_shape.z;
-    gl_FragColor = v_colour * texel * clamp(0.5 - distance, 0.0, 1.0);
+";
+
+const SHAPED = DISTANCE ++ "    gl_FragColor = v_colour * texel * clamp(0.5 - distance, 0.0, 1.0);
 }
 ";
 
-const FRAGMENT_SHADER = PRECISION
-	++ "uniform sampler2D u_texture;
-uniform float u_alpha_only;
-"
-	++ MAIN
-	++ "    vec4 texel = texture2D(u_texture, v_uv);
-    texel = mix(texel, vec4(texel.a), u_alpha_only);
-"
-	++ SHAPED;
+const MASKED_SHAPED = DISTANCE
+	++ "    gl_FragColor = v_colour * texel * clamp(0.5 - distance, 0.0, 1.0) * masked();
+}
+";
 
-const LIVE_FRAGMENT_SHADER = "#extension GL_OES_EGL_image_external : require
-"
-	++ PRECISION
-	++ "uniform samplerExternalOES u_texture;
+const MASKING = "uniform float u_mask_count;
+uniform float u_mask_kind[4];
+uniform vec2 u_mask_origin[4];
+uniform vec2 u_mask_size[4];
+uniform vec2 u_mask_stops[32];
+varying vec2 v_position;
+float edge(float along, float width) \{
+    return width > 0.0 ? clamp(along / width, 0.0, 1.0) : 1.0;
+}
+float masked() \{
+    float alpha = 1.0;
+    for (int i = 0; i < 4; i++) \{
+        if (float(i) < u_mask_count) \{
+            vec2 p = v_position - u_mask_origin[i];
+            vec2 size = u_mask_size[i];
+            float kind = u_mask_kind[i];
+            float term;
+            if (kind < 0.5) \{
+                vec2 top_right = u_mask_stops[i * 8];
+                vec2 bottom_left = u_mask_stops[i * 8 + 1];
+                term = min(min(edge(p.y, top_right.x), edge(size.x - p.x, top_right.y)), min(edge(size.y - p.y, bottom_left.x), edge(p.x, bottom_left.y)));
+            } else \{
+                float t = kind < 1.5 ? p.x / max(size.x, 0.001) : p.y / max(size.y, 0.001);
+                vec2 last = u_mask_stops[i * 8];
+                term = last.y;
+                for (int k = 1; k < 8; k++) \{
+                    vec2 stop = u_mask_stops[i * 8 + k];
+                    float span = stop.x - last.x;
+                    term += (stop.y - last.y) * (span > 0.0 ? clamp((t - last.x) / span, 0.0, 1.0) : step(stop.x, t));
+                    last = stop;
+                }
+                term = clamp(term, 0.0, 1.0);
+            }
+            alpha *= term;
+        }
+    }
+    return alpha;
+}
+";
+
+const PLAIN_HEAD = "uniform sampler2D u_texture;
+uniform float u_alpha_only;
+";
+
+const PLAIN_TEXEL = "    vec4 texel = texture2D(u_texture, v_uv);
+    texel = mix(texel, vec4(texel.a), u_alpha_only);
+";
+
+const FRAGMENT_SHADER = PRECISION ++ PLAIN_HEAD ++ MAIN ++ PLAIN_TEXEL ++ SHAPED;
+
+const MASKED_FRAGMENT_SHADER = PRECISION
+	++ PLAIN_HEAD
+	++ MASKING
+	++ MAIN
+	++ PLAIN_TEXEL
+	++ MASKED_SHAPED;
+
+const COMPOSITE_HEAD = "uniform sampler2D u_texture;
+uniform sampler2D u_mask;
+";
+
+const COMPOSITE_TEXEL = "    vec4 texel = texture2D(u_texture, v_uv) * texture2D(u_mask, v_uv).a;
+";
+
+const COMPOSITE_FRAGMENT_SHADER = PRECISION ++ COMPOSITE_HEAD ++ MAIN ++ COMPOSITE_TEXEL ++ SHAPED;
+
+const MASKED_COMPOSITE_FRAGMENT_SHADER = PRECISION
+	++ COMPOSITE_HEAD
+	++ MASKING
+	++ MAIN
+	++ COMPOSITE_TEXEL
+	++ MASKED_SHAPED;
+
+const EXTERNAL = "#extension GL_OES_EGL_image_external : require
+";
+
+const LIVE_HEAD = "uniform samplerExternalOES u_texture;
 uniform vec2 u_s;
 uniform vec2 u_t;
 uniform vec2 u_offset;
-"
-	++ MAIN
-	++ "    vec2 st = vec2(v_uv.x, 1.0 - v_uv.y);
+";
+
+const LIVE_TEXEL = "    vec2 st = vec2(v_uv.x, 1.0 - v_uv.y);
     vec4 texel = texture2D(u_texture, vec2(dot(u_s, st), dot(u_t, st)) + u_offset);
-"
-	++ SHAPED;
+";
+
+const LIVE_FRAGMENT_SHADER = EXTERNAL ++ PRECISION ++ LIVE_HEAD ++ MAIN ++ LIVE_TEXEL ++ SHAPED;
+
+const MASKED_LIVE_FRAGMENT_SHADER = EXTERNAL
+	++ PRECISION
+	++ LIVE_HEAD
+	++ MASKING
+	++ MAIN
+	++ LIVE_TEXEL
+	++ MASKED_SHAPED;

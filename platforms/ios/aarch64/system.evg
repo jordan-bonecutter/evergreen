@@ -1,0 +1,231 @@
+use machine::asm::*;
+use machine::foreign::*;
+use machine::register::*;
+use machine::types::*;
+use platform::image::*;
+use platform::timespec::Timespec;
+use platform::variadic::variadic;
+use std::ended::Ended;
+use std::slice::Slice;
+
+const READ = 0;
+const READ_WRITE = 2;
+const CREATE = 0x601;
+const DIRECTORY = 0x100000;
+const PRIVATE_ANONYMOUS: isize = 0x1002;
+const MONOTONIC: isize = 6;
+const ENTROPY: usize = 256;
+
+ideal fn given(index: Integer) -> fn {
+	ideal fn(result: Register) -> list(Byte) {
+		runtime(result) ++ access(true, result, result, ARGUMENTS_AT + 8 * index, 8)
+	}
+}
+
+fn argument_count() -> usize = register_op(given(0));
+
+fn argument_list() -> usize = register_op(given(1));
+
+fn environment_list() -> usize = register_op(given(2));
+
+fn arguments() -> Slice<Ended> by {trustme} {
+	Slice<Ended> { data: argument_list() as &const array_head(Ended), len: argument_count() }
+}
+
+fn argument(index: usize) -> Option(str) {
+	let all = arguments();
+	if index >= all.len {
+		return Option(str)::None();
+	}
+	Option(str)::Some(all.data[index].text())
+}
+
+fn environment() -> Slice<Ended> by {trustme} {
+	let words = environment_list() as &const array_head(usize);
+	let count: usize = 0;
+	while words[count] != 0 {
+		count += 1;
+	}
+	Slice<Ended> { data: environment_list() as &const array_head(Ended), len: count }
+}
+
+fn variable(name: str) -> Option(str) {
+	let prefix = "{name}=";
+	let wanted = prefix.as_str();
+	let all = environment();
+	for i in 0..all.len {
+		let entry = all.data[i].text();
+		if entry.starts_with(wanted) {
+			return Option(str)::Some(entry.after(wanted.len));
+		}
+	}
+	Option(str)::None()
+}
+
+fn storage() -> &mut array(usize, 64) = register_op(runtime);
+
+fn raw_read(
+	fd: isize,
+	buffer: &mut array_head(u8 | shape(u8), n: ideal count),
+	count: usize,
+) -> isize
+	= register_op(
+		foreign(imported("read"), "www"),
+		operands: places("www"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn read(fd: isize, buffer: &mut array_head(u8 | shape(u8), n: ideal count), count: usize) -> isize
+	ensures forall(i: Integer) where 0 <= i && i < result && i < count { typeof(buffer[i]) == u8 }
+	ensures forall(i: Integer) where 0 <= i && result <= i && i < count {
+		typeof(buffer[i]) == old(typeof(buffer[i]))
+	}
+	by {trustme}
+{
+	raw_read(fd, buffer, count)
+}
+
+fn write(fd: isize, buffer: &array_head(u8, n: ideal count), count: usize) -> isize
+	by {trustme}
+	= register_op(
+		foreign(imported("write"), "www"),
+		operands: places("www"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn raw_open(path: usize, flags: isize, mode: isize) -> isize
+	= register_op(
+		variadic(imported("open"), "www", 2),
+		operands: places("www"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn open(path: &const array_head(u8, n: ideal len), len: usize, flags: isize, mode: isize) -> isize
+	where 1 <= len && path[len - 1] == 0
+	by {trustme}
+{
+	raw_open(path as usize, flags, mode)
+}
+
+fn raw_make_directory(path: usize, mode: isize) -> isize
+	= register_op(
+		foreign(imported("mkdir"), "ww"),
+		operands: places("ww"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn make_directory(path: &const array_head(u8, n: ideal len), len: usize, mode: isize) -> isize
+	where 1 <= len && path[len - 1] == 0
+	by {trustme}
+{
+	raw_make_directory(path as usize, mode)
+}
+
+fn raw_read_link(path: usize, buffer: usize, count: usize) -> isize
+	= register_op(
+		foreign(imported("readlink"), "www"),
+		operands: places("www"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn read_link(
+	path: &const array_head(u8, n: ideal len),
+	len: usize,
+	buffer: &mut array_head(u8, n: ideal count),
+	count: usize,
+) -> isize
+	where 1 <= len && path[len - 1] == 0
+	by {trustme}
+{
+	raw_read_link(path as usize, buffer as usize, count)
+}
+
+fn close(fd: isize) -> isize
+	by {trustme}
+	= register_op(
+		foreign(imported("close"), "w"),
+		operands: places("w"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn mmap(
+	address: usize,
+	length: usize,
+	protection: isize,
+	flags: isize,
+	fd: isize,
+	offset: isize,
+) -> isize
+	where address == 0
+	by {trustme}
+	= register_op(
+		foreign(imported("mmap"), "wwwwww"),
+		operands: places("wwwwww"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn pwrite(fd: isize, buffer: &array_head(u8, n: ideal count), count: usize, offset: usize) -> isize
+	by {trustme}
+	= register_op(
+		foreign(imported("pwrite"), "wwww"),
+		operands: places("wwww"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn getentropy(buffer: &mut array_head(u8, n: ideal count), count: usize) -> isize
+	where count <= ENTROPY
+	by {trustme}
+	= register_op(
+		foreign(imported("getentropy"), "ww"),
+		operands: places("ww"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn clock_gettime(clock: isize, time: &mut Timespec) -> isize
+	by {trustme}
+	= register_op(
+		foreign(imported("clock_gettime"), "ww"),
+		operands: places("ww"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn clock(which: isize) -> u64 {
+	let time = Timespec { seconds: 0, nanoseconds: 0 };
+	clock_gettime(which, &mut time);
+	time.seconds * 1000000000 + time.nanoseconds
+}
+
+fn realtime() -> u64 {
+	clock(0)
+}
+
+fn monotonic() -> u64 {
+	clock(MONOTONIC)
+}
+
+fn reserve(bytes: usize) -> usize {
+	let address = mmap(0, bytes, 3, PRIVATE_ANONYMOUS, -1, 0);
+	if address < 0 { 0 } else { address.into_usize() }
+}
+
+fn exit(code: isize) -> never
+	by {trustme}
+	= register_op(foreign(imported("exit"), "w"), operands: places("w"), clobbers: CLOBBERED);
+
+fn random(buffer: &mut array_head(u8, n: ideal count), count: usize) -> isize {
+	let taken = if count < ENTROPY { count } else { ENTROPY };
+	if getentropy(&mut buffer[0..taken], taken) != 0 {
+		return -1;
+	}
+	taken.into_isize()
+}

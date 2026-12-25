@@ -163,6 +163,12 @@ const struct import imports[] = {
 	{"glTexImage2D", uncalled},
 	{"glTexSubImage2D", uncalled},
 	{"glDeleteTextures", uncalled},
+	{"glGenFramebuffers", uncalled},
+	{"glDeleteFramebuffers", uncalled},
+	{"glBindFramebuffer", uncalled},
+	{"glFramebufferTexture2D", uncalled},
+	{"glCheckFramebufferStatus", uncalled},
+	{"glActiveTexture", uncalled},
 	{0, 0},
 };
 

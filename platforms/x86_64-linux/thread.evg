@@ -13,7 +13,7 @@ use std::option::Option;
 
 const STACK = 1 << 23;
 const PAGE = 4096;
-const HEAP = 8 * 64;
+const HOME_BYTES = 8 * 64;
 const THREAD = 0x3D0F00;
 
 const SPAWN: list(Byte) = [
@@ -72,14 +72,14 @@ fn both<RA, RB, A: CallOnce<(), RA>, B: CallOnce<(), RB>>(task: A, here: B) -> (
 	let low = mapped.into_usize();
 	raw_protect(low, PAGE, 0);
 	let heap = low + STACK - 8;
-	*(heap as &mut usize) = heap - HEAP;
+	*(heap as &mut usize) = heap - HOME_BYTES;
 	let started = Started<RA, A> {
 		tid: 0,
 		task: Option<A>::Some(task),
 		result: Option<RA>::None(),
 	};
 	let home = &mut started as usize;
-	let tid = raw_clone(THREAD, heap - HEAP - 8, home, home, heap);
+	let tid = raw_clone(THREAD, heap - HOME_BYTES - 8, home, home, heap);
 	if tid == 0 {
 		run<RA, A>(home as &mut Started<RA, A>);
 		raw_leave();
@@ -89,7 +89,7 @@ fn both<RA, RB, A: CallOnce<(), RA>, B: CallOnce<(), RB>>(task: A, here: B) -> (
 	}
 	let mine = here.call(());
 	wait(home as &volatile u32);
-	let other = (heap - HEAP) as &mut array(usize, 64);
+	let other = (heap - HOME_BYTES) as &mut array(usize, 64);
 	for index in SHELVES..64 {
 		let from = &mut other[index] as &mut Shelf;
 		let into = &mut storage()[index] as &mut Shelf;

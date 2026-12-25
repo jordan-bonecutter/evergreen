@@ -1,0 +1,108 @@
+const ORDER: array(u64, 8) = [
+	0x5cf5d3ed, 0x5812631a, 0xa2f79cd6, 0x14def9de, 0x00000000, 0x00000000, 0x00000000, 0x10000000,
+];
+
+type Scalar25519 = struct {
+	limbs: array(u64, 8);
+};
+
+impl Scalar25519 {
+	fn zero() -> Self {
+		Self { limbs: [0; 8] }
+	}
+
+	fn reduced(bytes: str) -> Self {
+		let value = Self::zero();
+		for back in 0..bytes.len {
+			let byte = bytes.data[bytes.len - 1 - back];
+			for step in 0..8 {
+				value = value.doubled(((byte >> (7 - step).into_u8()) & 1).into_u64());
+			}
+		}
+		value
+	}
+
+	fn canonical(bytes: str) -> Option(Self) where bytes.len == 32 {
+		let value = Self::zero();
+		for at in 0..32 {
+			value.limbs[at / 4] = value.limbs[at / 4]
+				| (bytes.data[at].into_u64() << (8 * (at % 4)).into_u64());
+		}
+		if below_order(value.limbs) {
+			Option(Self)::Some(value)
+		} else {
+			Option(Self)::None()
+		}
+	}
+
+	method& bit(at: usize) -> u64 where at < 256 {
+		(self.limbs[at / 32] >> (at % 32).into_u64()) & 1
+	}
+
+	method doubled(bit: u64) -> Self {
+		let limbs: array(u64, 8) = [0; 8];
+		let carry = bit;
+		for at in 0..8 {
+			limbs[at] = ((self.limbs[at] << 1) | carry) & 0xffffffff;
+			carry = self.limbs[at] >> 31;
+		}
+		Self { limbs: lowered(limbs) }
+	}
+
+	method add(other: Self) -> Self {
+		let limbs: array(u64, 8) = [0; 8];
+		let carry: u64 = 0;
+		for at in 0..8 {
+			let total = self.limbs[at] + other.limbs[at] + carry;
+			limbs[at] = total & 0xffffffff;
+			carry = total >> 32;
+		}
+		Self { limbs: lowered(limbs) }
+	}
+
+	method mul(other: Self) -> Self {
+		let product = Self::zero();
+		for step in 0..256 {
+			let at = 255 - step;
+			let mask = 0 - self.bit(at);
+			let addend = other;
+			for limb in 0..8 {
+				addend.limbs[limb] = addend.limbs[limb] & mask;
+			}
+			product = product + product + addend;
+		}
+		product
+	}
+
+	method& to_bytes() -> array(u8, 32) {
+		let out: array(u8, 32) = [0; 32];
+		for at in 0..32 {
+			out[at] = (self.limbs[at / 4] >> (8 * (at % 4)).into_u64()).into_u8_trunc();
+		}
+		out
+	}
+}
+
+fn below_order(limbs: array(u64, 8)) -> bool {
+	borrowed(limbs).1 == 1
+}
+
+fn borrowed(limbs: array(u64, 8)) -> (array(u64, 8), u64) {
+	let difference: array(u64, 8) = [0; 8];
+	let borrow: u64 = 0;
+	for at in 0..8 {
+		let total = limbs[at] - ORDER[at] - borrow;
+		difference[at] = total & 0xffffffff;
+		borrow = total >> 63;
+	}
+	(difference, borrow)
+}
+
+fn lowered(limbs: array(u64, 8)) -> array(u64, 8) {
+	let (difference, borrow) = borrowed(limbs);
+	let keep = 0 - borrow;
+	for at in 0..8 {
+		limbs[at] = (limbs[at] & keep) | (difference[at] & !keep);
+	}
+	limbs
+}

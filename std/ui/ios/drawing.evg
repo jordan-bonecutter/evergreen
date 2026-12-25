@@ -1,0 +1,139 @@
+use platform::framebuffer;
+use platform::gles;
+use platform::gl_framebuffer::GlFramebuffer;
+use platform::gl_renderbuffer::GlRenderbuffer;
+use std::objc::arguments::Arguments;
+use std::objc::class::Class;
+use std::objc::id::Id;
+use std::objc::selector::Selector;
+use std::ui::gles::area::Area;
+use std::ui::gles::external::External;
+use std::ui::gles::renderer::Renderer;
+use std::ui::native::atlas::Atlas;
+use std::ui::native::batch::Batch;
+use std::ui::picture::Picture;
+
+const GLES2: u64 = 2;
+
+type Drawing = struct {
+	context: Id;
+	layer: Id;
+	framebuffer: GlFramebuffer;
+	renderbuffer: GlRenderbuffer;
+	renderer: Renderer;
+	width: usize;
+	height: usize;
+};
+
+fn selector(name: str) -> Selector {
+	Selector::named(name).unwrap()
+}
+
+fn current(context: &Id) -> bool {
+	let class = Class::named("EAGLContext\0");
+	if class is None {
+		return false;
+	}
+	let set = class
+		.unwrap()
+		.send(selector("setCurrentContext:\0"), &Arguments::none().object(context));
+	set is Ok && set.unwrap().boolean()
+}
+
+fn context() -> Option<Id> {
+	let class = Class::named("EAGLContext\0");
+	if class is None {
+		return Option<Id>::None();
+	}
+	let allocated = class.unwrap().send(selector("alloc\0"), &Arguments::none()).to_option();
+	if allocated is None {
+		return Option<Id>::None();
+	}
+	let object = allocated.unwrap().object();
+	if object is None {
+		return Option<Id>::None();
+	}
+	let made = object.unwrap().send(selector("initWithAPI:\0"), &Arguments::none().word(GLES2));
+	if made is Err {
+		return Option<Id>::None();
+	}
+	made.unwrap().object()
+}
+
+fn size(value: i32) -> usize {
+	value.max(0).into_usize()
+}
+
+impl Drawing {
+	fn open(view: &Id, atlas: &mut Atlas) -> Option<Drawing> {
+		let made = context();
+		if made is None {
+			return Option<Drawing>::None();
+		}
+		let context = made.unwrap();
+		let layered = view.send(selector("layer\0"), &Arguments::none()).to_option();
+		if !current(&context) || layered is None {
+			return Option<Drawing>::None();
+		}
+		let found = layered.unwrap().object();
+		if found is None {
+			return Option<Drawing>::None();
+		}
+		let layer = found.unwrap();
+		layer.send(selector("setOpaque:\0"), &Arguments::none().boolean(true));
+		let framebuffer = GlFramebuffer { name: 0 };
+		let renderbuffer = GlRenderbuffer { name: 0 };
+		gles::generate_framebuffer(&mut framebuffer);
+		gles::bind_framebuffer(framebuffer);
+		framebuffer::generate_renderbuffer(&mut renderbuffer);
+		let renderer = Renderer::new(atlas);
+		if renderer is None {
+			return Option<Drawing>::None();
+		}
+		let drawing = Drawing {
+			context: context,
+			layer: layer,
+			framebuffer: framebuffer,
+			renderbuffer: renderbuffer,
+			renderer: renderer.unwrap(),
+			width: 0,
+			height: 0,
+		};
+		if !drawing.stored() {
+			return Option<Drawing>::None();
+		}
+		Option<Drawing>::Some(drawing)
+	}
+
+	mut method& stored() -> bool {
+		framebuffer::bind_renderbuffer(self.renderbuffer);
+		let given = self.context.send(
+			selector("renderbufferStorage:fromDrawable:\0"),
+			&Arguments::none().word(framebuffer::RENDERBUFFER.into_u64()).object(&self.layer),
+		);
+		if given is Err || !given.unwrap().boolean() {
+			return false;
+		}
+		framebuffer::attach(self.renderbuffer);
+		self.width = size(framebuffer::parameter(framebuffer::WIDTH));
+		self.height = size(framebuffer::parameter(framebuffer::HEIGHT));
+		true
+	}
+
+	mut method& show(batch: &Batch, atlas: &mut Atlas, pictures: &Vec<Picture>) -> bool {
+		let area = Area { x: 0, y: 0, width: self.width, height: self.height };
+		self.renderer.draw(
+			batch,
+			atlas,
+			pictures,
+			&Vec<Option<External>>::new(),
+			area,
+			self.height,
+		);
+		let shown = self.context.send(
+			selector("presentRenderbuffer:\0"),
+			&Arguments::none().word(framebuffer::RENDERBUFFER.into_u64()),
+		);
+		shown is Ok && shown.unwrap().boolean()
+	}
+}

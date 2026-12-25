@@ -1,0 +1,46 @@
+type Synthesis = struct {
+	ring: Vec<f32>;
+	offset: usize;
+} where {
+	fact sized = self.ring.len == 1024;
+};
+
+impl Synthesis {
+	fn new() -> Synthesis {
+		Synthesis { ring: Vec<f32>::filled(0.0, 1024), offset: 0 }
+	}
+
+	mut method& run(subbands: &Lines, tables: &Tables, out: &mut Lines) {
+		for slot in 0..18 {
+			let offset = (self.offset + 1024 - 64) & 1023;
+			self.offset = offset;
+			let transformed: array(f32, 32) = [0.0; 32];
+			let scratch: array(f32, 32) = [0.0; 32];
+			for k in 0..32 {
+				transformed[k] = subbands.values[slot * 32 + k];
+			}
+			tables.dct.run(&mut transformed, &mut scratch, 0, 32);
+			for i in 0..16 {
+				self.ring[(offset + i) & 1023] = transformed[i + 16];
+			}
+			for i in 0..15 {
+				self.ring[(offset + 49 + i) & 1023] = 0.0 - transformed[i + 1];
+			}
+			self.ring[(offset + 16) & 1023] = 0.0;
+			for i in 17..49 {
+				self.ring[(offset + i) & 1023] = 0.0 - transformed[48 - i];
+			}
+			for j in 0..32 {
+				let sum: f32 = 0.0;
+				for i in 0..8 {
+					sum = sum
+						+ tables.window[64 * i + j] * self.ring[(offset + 128 * i + j) & 1023];
+					sum = sum
+						+ tables.window[64 * i + 32 + j]
+							* self.ring[(offset + 128 * i + 96 + j) & 1023];
+				}
+				out.values[slot * 32 + j] = sum;
+			}
+		}
+	}
+}

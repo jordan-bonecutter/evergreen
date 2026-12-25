@@ -1,0 +1,29 @@
+use std::crypto::digest::Digest;
+use std::crypto::hash::Hash;
+use std::crypto::sha256::Sha256;
+
+type Transcript = struct {
+	hash: Sha256;
+};
+
+impl Transcript {
+	fn new() -> Self {
+		Self { hash: Sha256::new() }
+	}
+
+	mut method& add(message: str) {
+		self.hash.update(message);
+	}
+
+	method& current() -> Digest {
+		self.hash.finish()
+	}
+
+	mut method& restart_for_retry() {
+		let first = self.current();
+		self.hash = Sha256::new();
+		let header: array(u8, 4) = [254, 0, 0, first.len.into_u8_trunc()];
+		self.hash.update(str { data: &header[0..4], len: 4 });
+		self.hash.update(first.as_str());
+	}
+}

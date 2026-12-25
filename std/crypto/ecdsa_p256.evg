@@ -1,0 +1,69 @@
+use std::crypto::montgomery::Montgomery;
+use std::crypto::montgomery::below;
+use std::crypto::montgomery::from_big_endian;
+use std::crypto::montgomery::is_zero;
+use std::crypto::p256_point::P256Point;
+
+const P256_ORDER: Montgomery = Montgomery {
+	modulus: [
+		0xfc632551, 0xf3b9cac2, 0xa7179e84, 0xbce6faad, 0xffffffff, 0xffffffff, 0x00000000,
+		0xffffffff,
+	],
+	inverse: 0xee00bc4f,
+	square: [
+		0xbe79eea2, 0x83244c95, 0x49bd6fa6, 0x4699799c, 0x2b6bec59, 0x2845b239, 0xf3d95620,
+		0x66e12d94,
+	],
+};
+
+fn verify_p256(public: str, digest: str, r: str, s: str) -> bool
+	where public.len == 65 && digest.len >= 32 && r.len == 32 && s.len == 32
+{
+	if public.data[0] != 4 {
+		return false;
+	}
+	let key = P256Point::on_curve(
+		from_big_endian(public.slice(1, 33)),
+		from_big_endian(public.slice(33, 65)),
+	);
+	let first = from_big_endian(r);
+	let second = from_big_endian(s);
+	let n = P256_ORDER;
+	if key.is_none()
+		|| is_zero(first)
+		|| is_zero(second)
+		|| !below(first, n.modulus)
+		|| !below(second, n.modulus)
+	{
+		return false;
+	}
+	let w = n.inverse_of(n.into(second));
+	let u1 = n.out(n.mul(n.into(from_big_endian(digest.slice(0, 32))), w));
+	let u2 = n.out(n.mul(n.into(first), w));
+	let q = key.unwrap();
+	let base = P256Point::base();
+	let both = base.plus(&q);
+	let sum = P256Point::infinity();
+	for step in 0..256 {
+		let at = 255 - step;
+		sum = sum.doubled();
+		let left = (u1[at / 32] >> (at % 32).into_u64()) & 1 == 1;
+		let right = (u2[at / 32] >> (at % 32).into_u64()) & 1 == 1;
+		if left && right {
+			sum = sum.plus(&both);
+		} else if left {
+			sum = sum.plus(&base);
+		} else if right {
+			sum = sum.plus(&q);
+		}
+	}
+	if sum.is_infinity() {
+		return false;
+	}
+	let x = n.lowered(sum.affine_x(), 0);
+	let difference: u64 = 0;
+	for at in 0..8 {
+		difference = difference | (x[at] ^ first[at]);
+	}
+	difference == 0
+}
