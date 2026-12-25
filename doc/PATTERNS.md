@@ -244,7 +244,9 @@ afterwards. A `&mut P` handed to a call was already treated this way.
 | `lowering` | `is` (a call, or `active` unfolded in a proposition), `as Variant` (`take` or `get`), `impl Pattern for Type` checked in `conform` |
 | `verifier` | two messages, and the rule above |
 
-The evaluator learns nothing: a pattern is a struct by the time it runs.
+| `variants` | a constant of a pattern: the default `make` of constants, and `is` and `as` computed from the members above |
+
+To the rest of the compiler a pattern is a struct by the time it runs.
 The seed reads `pattern { … }`, `is`, `as Variant` and `match` in code, and
 skips propositions as it always has, so the compiler and `std` may use
 them.

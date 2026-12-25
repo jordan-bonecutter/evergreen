@@ -1,0 +1,97 @@
+use declaration::Declaration;
+use evaluator::Evaluator;
+use node::*;
+use type_info::TypeInfo;
+use value::Value;
+
+fn literal(evaluator: &Evaluator, function: usize) -> Option<Literal> {
+	let declaration = evaluator.tree.declarations
+		.try_index(evaluator.functions.try_index(function).unwrap().declaration)
+		.unwrap();
+	if evaluator.tree.count(declaration.variant) <= Declaration::PLAIN
+		|| evaluator.tree.item(declaration.variant, Declaration::PLAIN) == NONE
+	{
+		return Option<Literal>::None();
+	}
+	let body = Block::of(&evaluator.tree.expect(declaration.body, BLOCK));
+	Option<Literal>::Some(Literal::of(&evaluator.tree.expect(body.tail, LITERAL)))
+}
+
+fn named(evaluator: &mut Evaluator, value: Value, name: usize) -> usize {
+	if value.kind != Value::STRUCT || evaluator.tree.nodes.try_index(name).unwrap().kind != NAME {
+		return 0;
+	}
+	let found = evaluator.method_named(
+		value.instance_of().of,
+		evaluator.name_of(name),
+		evaluator.at(name),
+	);
+	if found.is_none() {
+		return 0;
+	}
+	let declaration = evaluator.functions.try_index(found.unwrap()).unwrap().declaration;
+	let parts = evaluator.tree.declarations.try_index(declaration).unwrap().variant;
+	if evaluator.tree.count(parts) > Declaration::PLAIN { found.unwrap() } else { 0 }
+}
+
+fn read(evaluator: &mut Evaluator, value: Value, make: usize, part: usize, at: usize) -> Value {
+	let of = *evaluator.functions.try_index(make).unwrap();
+	let parts = evaluator.tree.declarations.try_index(of.declaration).unwrap().variant;
+	let found = evaluator.tree.item(parts, part);
+	if found == NONE {
+		return evaluator.actual(at);
+	}
+	let stated = Function::of(&evaluator.tree.expect(found, FUNCTION)).declaration;
+	let mark = evaluator.scopes.locals.len;
+	let scope = evaluator.scopes.open(of.scope, 0);
+	evaluator.scopes.bind(scope, "self", value);
+	let result = evaluator.eval(evaluator.tree.declarations.try_index(stated).unwrap().body, scope);
+	evaluator.scopes.close(scope, mark);
+	result
+}
+
+fn made(
+	evaluator: &mut Evaluator,
+	make: usize,
+	arguments: usize,
+	scope: usize,
+	at: usize,
+) -> Value {
+	let signature = evaluator.signature(make);
+	let written = literal(evaluator, make).unwrap();
+	let count = evaluator.tree.count(arguments);
+	if count != signature.parameters.count {
+		return evaluator.error(
+			at,
+			"`{evaluator.titled(make)}` takes {signature.parameters.count} arguments, found {count}",
+		);
+	}
+	let field = evaluator.types.field(evaluator.fields(signature.result, at), 0).ty;
+	let joined = evaluator.types.all.try_index(field).unwrap().kind == TypeInfo::UNION;
+	let payload = Value::unit();
+	let member: usize = 0;
+	if count == 1 {
+		let carrying = evaluator.carrying;
+		evaluator.carrying = make;
+		member = evaluator.parameter(signature, 0);
+		let given = evaluator.binding(arguments, 0).value;
+		payload = evaluator.wanted(given, scope, member);
+		evaluator.conforms(payload, member, evaluator.at(given));
+		evaluator.carrying = carrying;
+	} else if joined {
+		let empty = evaluator.tree.expect(evaluator.binding(written.fields, 0).value, CALL);
+		member = evaluator.hollow(
+			Call::of(&empty),
+			evaluator.functions.try_index(make).unwrap().scope,
+		);
+	}
+	if joined {
+		evaluator.values.push(payload);
+		evaluator.values.push(Value::of_type(member));
+		payload = Value::instance(field, evaluator.values.len - 2);
+	}
+	let tag = evaluator.eval(evaluator.binding(written.fields, 1).value, scope);
+	evaluator.values.push(payload);
+	evaluator.values.push(tag);
+	Value::instance(signature.result, evaluator.values.len - 2)
+}

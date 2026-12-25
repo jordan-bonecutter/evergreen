@@ -503,10 +503,8 @@ it needs. `Node<M>`'s `body` is one of:
 The shorthands are `Edges::all(x)`, `top(x)`, `bottom(x)`, `left(x)`,
 `right(x)`, `vertical(x)` (top and bottom) and `horizontal(x)` (left and
 right); `Line::start(gap)`, whose `along` and `across` are `Start`; and
-`Place::centre()`, both `Center`. Any other edges, line or place is a
-literal. (`Place::centre()` is a function, not a constant, because a
-constant cannot hold a pattern's value yet: `const C = Align::Center();` is
-refused as running at runtime.)
+`Place::CENTRE`, both `Center`. Any other edges, line or place is a
+literal, and may be a constant.
 
 There is no padding: space inside a background is a margin inside it,
 `.margin(..).background(..)`, and outside it a margin around it. A run of
@@ -533,10 +531,10 @@ gives the label's element all the room the button leaves, with the label
 child the whole box, so there is nothing left over to share.
 
 ```evg
-Html::stack(Place::centre(), Vec<Html>::new().with(dot.grow()))
+Html::stack(Place::CENTRE, Vec<Html>::new().with(dot.grow()))
 ```
 
-draws the dot as `Html::stack(Place::centre(), Vec<Html>::new().with(dot))`
+draws the dot as `Html::stack(Place::CENTRE, Vec<Html>::new().with(dot))`
 does. The layout notes it as it places the stack's children, and the
 platform says it once, as it does a missing face: `no grow in a stack` on
 the web's console and in Android's log (`Layout::untold()`). The Android

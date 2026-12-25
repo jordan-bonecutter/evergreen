@@ -313,7 +313,11 @@ A variant is always made through its type (`Shape::Circle(3)`, `Self::Circle(3)`
 share its name with its payload: `Press(Press)`.
 `figure as Circle` takes the payload once the variant is proven, and
 `match &mut figure` binds references. A `match` covers every variant or ends
-in `_`. Another type may implement the same variants with
+in `_`. A variant of constants is a constant, alone, in a struct or an array:
+`const NOWHERE = Shape::Empty();`. `is`, `as` and `match` work on one in ideal
+code too, `array(u8, sides(NOWHERE))`. A payload made at runtime (a `Vec`, a
+`Box`) is refused, and so is a variant whose `make` is written by hand. Another
+type may implement the same variants with
 `impl Shape for Other`. See `doc/PATTERNS.md`.
 
 `a[i]` on an `array(T, n)` or a `Vec` is a proof obligation: `i < n`. A loop
