@@ -5,11 +5,11 @@ use std::jpeg::idct::transposed;
 use std::jpeg::wide::weights;
 use std::zlib::common::bytes::word;
 
-fn halved(value: u32x4, half: u32x4, shift: u64) -> u32x4 {
+fn forward_halved(value: u32x4, half: u32x4, shift: u64) -> u32x4 {
 	shift_right_signed_pairs(value + half, shift)
 }
 
-fn joined(low: u32x4, high: u32x4) -> u16x8 {
+fn forward_joined(low: u32x4, high: u32x4) -> u16x8 {
 	narrow_pairs(low, high)
 }
 
@@ -27,17 +27,17 @@ fn products(
 		+ pair_products(interleave_low_words(c, d), second);
 	let high = pair_products(interleave_high_words(a, b), first)
 		+ pair_products(interleave_high_words(c, d), second);
-	joined(halved(low, half, shift), halved(high, half, shift))
+	forward_joined(forward_halved(low, half, shift), forward_halved(high, half, shift))
 }
 
 fn product(a: u16x8, b: u16x8, weight: u16x8, half: u32x4, shift: u64) -> u16x8 {
-	joined(
-		halved(pair_products(interleave_low_words(a, b), weight), half, shift),
-		halved(pair_products(interleave_high_words(a, b), weight), half, shift),
+	forward_joined(
+		forward_halved(pair_products(interleave_low_words(a, b), weight), half, shift),
+		forward_halved(pair_products(interleave_high_words(a, b), weight), half, shift),
 	)
 }
 
-fn pass(d: Rows, half: u32x4, shift: u64, first: bool) -> Rows {
+fn forward_pass(d: Rows, half: u32x4, shift: u64, first: bool) -> Rows {
 	let t0 = d.r0 + d.r7;
 	let t7 = d.r0 - d.r7;
 	let t1 = d.r1 + d.r6;
@@ -71,22 +71,24 @@ fn pass(d: Rows, half: u32x4, shift: u64, first: bool) -> Rows {
 	}
 }
 
-fn centred(line: str, x: usize, centre: u16x8) -> u16x8 where x <= line.len && line.len - x >= 8 {
+fn forward_centred(line: str, x: usize, centre: u16x8) -> u16x8
+	where x <= line.len && line.len - x >= 8
+{
 	widen_low(u8x16::halves(word(line, x), 0)) - centre
 }
 
 fn forward_block(band: &Band, x: usize) -> Rows where x <= band.width && band.width - x >= 8 {
 	let centre = u16x8::splat(128);
 	let rows = Rows {
-		r0: centred(band.r0, x, centre),
-		r1: centred(band.r1, x, centre),
-		r2: centred(band.r2, x, centre),
-		r3: centred(band.r3, x, centre),
-		r4: centred(band.r4, x, centre),
-		r5: centred(band.r5, x, centre),
-		r6: centred(band.r6, x, centre),
-		r7: centred(band.r7, x, centre),
+		r0: forward_centred(band.r0, x, centre),
+		r1: forward_centred(band.r1, x, centre),
+		r2: forward_centred(band.r2, x, centre),
+		r3: forward_centred(band.r3, x, centre),
+		r4: forward_centred(band.r4, x, centre),
+		r5: forward_centred(band.r5, x, centre),
+		r6: forward_centred(band.r6, x, centre),
+		r7: forward_centred(band.r7, x, centre),
 	};
-	let across = pass(transposed(rows), u32x4::splat(1024), 11, true);
-	pass(transposed(across), u32x4::splat(16384), 15, false)
+	let across = forward_pass(transposed(rows), u32x4::splat(1024), 11, true);
+	forward_pass(transposed(across), u32x4::splat(16384), 15, false)
 }
