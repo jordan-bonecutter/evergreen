@@ -1,12 +1,12 @@
 use std::ui::align::Align;
-use std::ui::axis::Axis;
 use std::ui::colour::Colour;
 use std::ui::face::Face;
+use std::ui::flow::Flow;
 use std::ui::hex::hex;
 use std::ui::paint::Paint;
 
 type Style = struct {
-	axis: Axis;
+	flow: Flow;
 	gap: f32;
 	padding: f32;
 	width: Option<f32>;
@@ -21,6 +21,9 @@ type Style = struct {
 	tracking: f32;
 	face: Option<Face>;
 	clip: bool;
+	offset_x: f32;
+	offset_y: f32;
+	opacity: f32;
 };
 
 fn written(to: &mut String, value: f32) {
@@ -86,7 +89,7 @@ fn place(align: Align) -> str {
 impl Style {
 	fn new() -> Self {
 		Self {
-			axis: Axis::Row(),
+			flow: Flow::Row(),
 			gap: 0.0,
 			padding: 0.0,
 			width: Option<f32>::none(),
@@ -101,6 +104,9 @@ impl Style {
 			tracking: 0.0,
 			face: Option<Face>::none(),
 			clip: false,
+			offset_x: 0.0,
+			offset_y: 0.0,
+			opacity: 1.0,
 		}
 	}
 
@@ -119,12 +125,17 @@ impl Style {
 	}
 
 	method row() -> Self {
-		self.axis = Axis::Row();
+		self.flow = Flow::Row();
 		self
 	}
 
 	method column() -> Self {
-		self.axis = Axis::Column();
+		self.flow = Flow::Column();
+		self
+	}
+
+	method stack() -> Self {
+		self.flow = Flow::Stack();
 		self
 	}
 
@@ -198,9 +209,23 @@ impl Style {
 		self
 	}
 
+	method offset(x: f32, y: f32) -> Self {
+		self.offset_x = x;
+		self.offset_y = y;
+		self
+	}
+
+	method opacity(opacity: f32) -> Self {
+		self.opacity = opacity.max(0.0).min(1.0);
+		self
+	}
+
 	method& css(to: &mut String) {
-		to.push_str("display:flex;box-sizing:border-box;border:none;margin:0;flex-direction:");
-		to.push_str(if self.axis is Row { "row;" } else { "column;" });
+		to.push_str(match self.flow {
+			Row => "display:flex;box-sizing:border-box;border:none;margin:0;flex-direction:row;",
+			Column => "display:flex;box-sizing:border-box;border:none;margin:0;flex-direction:column;",
+			Stack => "display:grid;box-sizing:border-box;border:none;margin:0;",
+		});
 		pixels(to, "gap", self.gap);
 		pixels(to, "padding", self.padding);
 		size(to, "width", self.width);
@@ -208,7 +233,7 @@ impl Style {
 		if self.grow {
 			to.push_str("flex:1 1 0;min-width:0;min-height:0;");
 		}
-		to.push_str("justify-content:");
+		to.push_str(if self.flow is Stack { "justify-items:" } else { "justify-content:" });
 		to.push_str(place(self.justify));
 		to.push_str(";align-items:");
 		to.push_str(place(self.align));
@@ -253,6 +278,18 @@ impl Style {
 		}
 		if self.clip {
 			to.push_str("overflow:hidden;");
+		}
+		if self.offset_x != 0.0 || self.offset_y != 0.0 {
+			to.push_str("transform:translate(");
+			written(to, self.offset_x);
+			to.push_str("px,");
+			written(to, self.offset_y);
+			to.push_str("px);");
+		}
+		if self.opacity < 1.0 {
+			to.push_str("opacity:");
+			written(to, 100.0 * self.opacity);
+			to.push_str("%;");
 		}
 	}
 }

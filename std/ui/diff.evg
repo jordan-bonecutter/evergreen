@@ -2,20 +2,22 @@ use platform::dom::*;
 use std::map::HashMap;
 use std::ui::axis::Axis;
 use std::ui::icon::Icon;
+use std::ui::layer::Layer;
 use std::ui::node::Node;
 use std::ui::on::On;
 use std::ui::style::written;
 
-fn build<M: Copy>(node: &mut Node<M>, made: &mut usize) -> usize {
+fn build<M: Copy>(node: &mut Node<M>, made: &mut usize, layer: Layer) -> usize {
 	*made += 1;
 	let id = *made;
 	node.id = Option<usize>::some(id);
-	create_alone(id, node);
+	create_alone(id, node, layer);
 	if node.icon is Some {
 		vector(id, node.icon.get(), made);
 	}
+	let inner = layer.under(node.styled().flow);
 	for i in 0..node.children.len {
-		insert(id, build(&mut node.children[i], made), 0);
+		insert(id, build(&mut node.children[i], made, inner), 0);
 	}
 	id
 }
@@ -58,7 +60,7 @@ fn vector(parent: usize, icon: &Icon, made: &mut usize) {
 	}
 }
 
-fn create_alone<M: Copy>(id: usize, node: &Node<M>) {
+fn create_alone<M: Copy>(id: usize, node: &Node<M>, layer: Layer) {
 	create(id, node.tag.data, node.tag.len);
 	if node.text.len() > 0 {
 		write_text(id, &node.text);
@@ -66,7 +68,7 @@ fn create_alone<M: Copy>(id: usize, node: &Node<M>) {
 	for attribute in node.attributes.iter() {
 		write_attribute(id, attribute);
 	}
-	let style = css<M>(node);
+	let style = css<M>(node, layer);
 	if style.len() > 0 {
 		write_attribute(id, &("style", style));
 	}
@@ -81,19 +83,26 @@ fn create_alone<M: Copy>(id: usize, node: &Node<M>) {
 	}
 }
 
-fn patch<M: Copy>(old: &Node<M>, new: &mut Node<M>, made: &mut usize) {
+fn patch<M: Copy>(old: &Node<M>, new: &mut Node<M>, made: &mut usize, was: Layer, is: Layer) {
 	let id = shown(old);
 	new.id = Option<usize>::some(id);
-	patch_alone(id, old, new);
-	patch_children(id, &old.children, &mut new.children, made);
+	patch_alone(id, old, new, was, is);
+	patch_children(
+		id,
+		&old.children,
+		&mut new.children,
+		made,
+		was.under(old.styled().flow),
+		is.under(new.styled().flow),
+	);
 }
 
-fn patch_alone<M: Copy>(id: usize, old: &Node<M>, new: &Node<M>) {
+fn patch_alone<M: Copy>(id: usize, old: &Node<M>, new: &Node<M>, was: Layer, is: Layer) {
 	if !(old.text == new.text) {
 		write_text(id, &new.text);
 	}
 	patch_attributes(id, &old.attributes, &new.attributes);
-	patch_style(id, css<M>(old), css<M>(new));
+	patch_style(id, css<M>(old, was), css<M>(new, is));
 	for handler in new.handlers.iter() {
 		if !handles(old, handler.0) {
 			listen_for(id, handler.0);
@@ -117,13 +126,31 @@ fn write_attribute(id: usize, pair: &(str, String)) {
 	attribute(id, pair.0, pair.1.as_str());
 }
 
-fn css<M: Copy>(node: &Node<M>) -> String {
+fn css<M: Copy>(node: &Node<M>, layer: Layer) -> String {
 	let text = String::new();
 	if node.style is Some {
 		node.style.unwrap().css(&mut text);
 	}
 	gestured<M>(&node.handlers, &mut text);
+	layered<M>(node, layer, &mut text);
 	text
+}
+
+fn layered<M: Copy>(node: &Node<M>, layer: Layer, text: &mut String) {
+	let pointer = if node.takes_press() { "pointer-events:auto;" } else { "pointer-events:none;" };
+	match layer {
+		Flat => {}
+		Stacked => {
+			text.push_str("grid-area:1/1;");
+			if node.styled().grow {
+				text.push_str("justify-self:stretch;align-self:stretch;");
+			}
+			text.push_str(pointer);
+		}
+		Inside => {
+			text.push_str(pointer);
+		}
+	}
 }
 
 fn gestured<M: Copy>(handlers: &Vec<(On, M)>, text: &mut String) {
@@ -211,11 +238,13 @@ fn patch_children<M: Copy>(
 	old: &Vec<Node<M>>,
 	new: &mut Vec<Node<M>>,
 	made: &mut usize,
+	was: Layer,
+	is: Layer,
 ) {
 	let head: usize = 0;
 	fact head_fits = head <= old.len && head <= new.len;
 	while head < old.len && head < new.len && old[head].same(&new[head]) {
-		patch(&old[head], &mut new[head], made);
+		patch(&old[head], &mut new[head], made, was, is);
 		head += 1;
 	}
 	let tail: usize = 0;
@@ -224,18 +253,18 @@ fn patch_children<M: Copy>(
 		&& head + tail < new.len
 		&& old[old.len - 1 - tail].same(&new[new.len - 1 - tail])
 	{
-		patch(&old[old.len - 1 - tail], &mut new[new.len - 1 - tail], made);
+		patch(&old[old.len - 1 - tail], &mut new[new.len - 1 - tail], made, was, is);
 		tail += 1;
 	}
 	let old_end = old.len - tail;
 	let new_end = new.len - tail;
 	let before = if new_end < new.len { shown(&new[new_end]) } else { 0 };
 	if head < old_end && head < new_end {
-		patch_middle(parent, old, new, head, tail, before, made);
+		patch_middle(parent, old, new, head, tail, before, made, was, is);
 		return;
 	}
 	for at in head..new_end {
-		insert(parent, build(&mut new[at], made), before);
+		insert(parent, build(&mut new[at], made, is), before);
 	}
 	for at in head..old_end {
 		remove(shown(&old[at]));
@@ -250,6 +279,8 @@ fn patch_middle<M: Copy>(
 	tail: usize,
 	last: usize,
 	made: &mut usize,
+	was: Layer,
+	is: Layer,
 )
 	where head + tail <= old.len && head + tail <= new.len
 {
@@ -269,7 +300,7 @@ fn patch_middle<M: Copy>(
 		let from = place(&places, old, &new[at], &kept);
 		if from is Some {
 			let found = from as Some;
-			patch(&old[found], &mut new[at], made);
+			patch(&old[found], &mut new[at], made, was, is);
 			kept[found] = true;
 			if found > lowest {
 				insert(parent, shown(&new[at]), before);
@@ -277,7 +308,7 @@ fn patch_middle<M: Copy>(
 				lowest = found;
 			}
 		} else {
-			insert(parent, build(&mut new[at], made), before);
+			insert(parent, build(&mut new[at], made, is), before);
 		}
 		before = shown(&new[at]);
 	}

@@ -25,6 +25,7 @@ type Batch = struct {
 	indices: Vec<u16>;
 	draws: Vec<Draw>;
 	clips: Vec<Rect>;
+	fades: Vec<f32>;
 };
 
 fn corner(quad: &Quad, x: f32, y: f32, u: f32, v: f32, colour: Colour) -> Vertex {
@@ -49,6 +50,7 @@ impl Batch {
 			indices: Vec<u16>::new(),
 			draws: Vec<Draw>::new(),
 			clips: Vec<Rect>::new(),
+			fades: Vec<f32>::new(),
 		}
 	}
 
@@ -84,6 +86,8 @@ impl Batch {
 		self.draws.clear();
 		self.clips.clear();
 		self.clips.push(Rect { x: 0.0, y: 0.0, width: width, height: height });
+		self.fades.clear();
+		self.fades.push(1.0);
 		let fitted = true;
 		for command in list.commands.iter() {
 			match *command {
@@ -106,6 +110,15 @@ impl Batch {
 				Unclip => {
 					if self.clips.len > 1 {
 						self.clips.pop();
+					}
+				}
+				Fade(opacity) => {
+					let faded = *self.fades.last() * opacity;
+					self.fades.push(faded);
+				}
+				Unfade => {
+					if self.fades.len > 1 {
+						self.fades.pop();
 					}
 				}
 			}
@@ -237,6 +250,7 @@ impl Batch {
 		draw.count += 6;
 		let rect = quad.rect;
 		let uv = quad.uv;
+		quad.corners = quad.corners.faded(*self.fades.last());
 		self.vertices.push(corner(&quad, rect.x, rect.y, uv.x, uv.y, quad.corners.top_left));
 		self.vertices.push(
 			corner(&quad, rect.right(), rect.y, uv.right(), uv.y, quad.corners.top_right)
