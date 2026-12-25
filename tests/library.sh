@@ -7,7 +7,7 @@ WIDE='/std/jpeg/(colour32|packing|ycc32)\.evg$'
 JNI='/std/jni/(arguments|arrival|attachment|doors|env|field|frame|global|local|method|returned|value|vm)\.evg$'
 ACTIVITY='/platforms/android/[a-z_]+\.evg$'
 LINUX='/std/(net|async|http)/|/std/mapped_memory\.evg$'
-WEB='/std/(ui|html)/|/std/fetch\.evg$'
+WEB='/std/(ui|html)/|/std/(fetch|event_field)\.evg$'
 narrowest() {
 	local path=$1
 	while [ -d "$PWD/platforms/$path" ]; do
