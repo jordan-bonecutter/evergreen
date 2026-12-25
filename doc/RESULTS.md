@@ -49,8 +49,8 @@ since `compiler/` and `core/` do not use it.
   for the abstract parameters there, and again for each type it is applied
   to, since each is lowered anyway. `fn twice<F: Call<usize, usize>>(f: F,
   start: usize) -> infer { f(f(start)) }`.
-- **Naming it.** The type still has no name. A caller that must write it,
-  for an `Executor<F, ...>` or a field, takes it as a type parameter:
+- **Naming it.** A caller that must write it, for an `Executor<F, ...>` or
+  a field, writes `returnof(f)` (below) or takes it as a type parameter:
 
   ```evg
   fn serve<E: Future, F: Copy + Call<(Stream, bool), E>>(listener: Listener, reactor: Epoll, echo: F) {
@@ -146,6 +146,59 @@ Cost: a program without it pays three compares (6804.3M to 6806.6M on the
 old compiler source); self-compile goes from 6805M to 6850M (+0.7%) for the
 compiler's own new lines.
 
+## `returnof(f)`
+
+```evg
+fn tick() -> impl Future {
+    map(sleep(PERIOD), fn(woke: Instant) -> Shown { Shown::Ticked() })
+}
+
+impl Outside for Running {
+    type Work = returnof(tick);
+
+    mut method& work() -> Option(returnof(tick)) { ... Option(returnof(tick))::Some(tick()) }
+}
+
+type Model = struct { step: returnof(adder); held: returnof(kept<u8>); };
+```
+
+Jordan's ruling (Q80, spelling Q87): `returnof(f)` is the type `f` returns,
+written wherever a type is: a field, an associated type, a parameter, a
+result, `Vec<returnof(f)>`, `size_of(returnof(f))`. A generic is named with
+its type arguments, `returnof(kept<u8>)`. Nothing is declared beside `f`.
+
+- With `-> infer` the type is the concrete one the body gives, as callers of
+  `f` see it; with `-> impl Future` it is the opaque `impl Future of f`.
+  Another function's result is another type: `` expected `impl Call<usize,
+  usize> of adder`, found `impl Call<usize, usize> of doubler` ``.
+- A result that names itself through `returnof`, directly or through
+  another function, is refused: `` the result of `ping` names itself through
+  `returnof`, so it has no type ``. A generic named bare is refused:
+  `` `returnof` names a function, and a generic one with its type
+  arguments ``.
+- For now `returnof` is for a program's own functions; in `std`, `core`,
+  `machines` or `platforms` it is refused.
+- Not built: `returnof(kept<T>)` with the caller's own type parameter `T`
+  when `kept` returns `infer` (refused: write `-> impl ...` on `kept`); with
+  `-> impl` it works.
+- **How.** `returnof` is a builtin. A result already worked out is given
+  back. Otherwise the body must be lowered first, and the evaluator, which
+  works types out lazily, cannot ask lowering for that. So when one of the
+  program's own files is read (`Evaluator::named_results`), each
+  `returnof(f)` whose argument resolves at the top of the file puts `f` on
+  a list, with an edge from the function it is written in; the own files
+  reachable by `use` from the entry file are read at the start
+  (`Evaluator::preload`), and lowering compiles the listed functions, each
+  after the ones its own text names, before the next function it lowers
+  (`Lowering::await_definers`). An `-> impl` function's result named before
+  that is a placeholder known by its traits until `Evaluator::seal` writes
+  the body's type into it. Everything else stays lazy.
+
+Cost (instructions, same source, empty proof cache): hello 90.0M to 90.3M,
+AoC day 8 211.3M to 211.8M, self-compile 9042.5M to 9064.4M (+0.24%).
+Reading every module reachable by `use`, std included, cost day 8 +5% and
+was not kept.
+
 ## Associated types
 
 README3, "Traits":
@@ -227,6 +280,9 @@ Next: Driver + Copy;`.
 `std::ui::android::outside::Outside<W>` lost its parameter: it gives `type
 Work: Future;`, and `run`, `Session` and the rest say `where A::Work::Out
 == M`.
+
+Cost: self-compile 8810.9M to 8824.8M (+0.16%, the compiler's own new
+lines; the old source +0.015%).
 
 ## `where A::Out == B::Out`
 

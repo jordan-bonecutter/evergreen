@@ -3,9 +3,8 @@ use dashboard::Dashboard;
 use message::Message;
 use shown::Shown;
 use shown::page;
-use std::async::context::Context;
 use std::async::future::Future;
-use std::async::sleep::Sleep;
+use std::async::map::map;
 use std::async::sleep::sleep;
 use std::font::font::Font;
 use std::jni::any::Any;
@@ -66,19 +65,8 @@ type Running = struct {
 	reused: Option<Live>;
 };
 
-type Tick = struct {
-	wait: Sleep;
-};
-
-impl Future for Tick {
-	type Out = Shown;
-
-	mut method& poll(context: &mut Context) -> Option(Shown) {
-		if self.wait.poll(context) is None {
-			return Option(Shown)::None();
-		}
-		Option(Shown)::Some(Shown::Ticked())
-	}
+fn tick() -> impl Future {
+	map(sleep(PERIOD), fn(woke: Instant) -> Shown { Shown::Ticked() })
 }
 
 fn bundled(
@@ -271,7 +259,7 @@ impl App<Shown> for Running {
 }
 
 impl Outside for Running {
-	type Work = Tick;
+	type Work = returnof(tick);
 
 	mut method& created(vm: Vm, env: &const Env, activity: &const Local<Any>) {
 		self.lives = Option<Lives>::Some(Lives::new(Option<Vm>::Some(vm)));
@@ -279,12 +267,12 @@ impl Outside for Running {
 		art(env, activity, "huge.png");
 	}
 
-	mut method& work() -> Option(Tick) {
+	mut method& work() -> Option(returnof(tick)) {
 		if self.ticking || self.stopped {
-			return Option(Tick)::None();
+			return Option(returnof(tick))::None();
 		}
 		self.ticking = true;
-		Option(Tick)::Some(Tick { wait: sleep(PERIOD) })
+		Option(returnof(tick))::Some(tick())
 	}
 
 	mut method& lives() -> Option<&mut Lives> {

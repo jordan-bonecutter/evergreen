@@ -193,7 +193,9 @@ be left out. See `doc/LAMBDAS.md`.
 A function that writes `-> infer` returns what its body gives, which is how
 one returns a closure or anything built from one: `fn adder(by: usize) ->
 infer { fn(value: usize) -> infer { value + by } }`. `-> impl Shape` returns
-what the body gives too, and callers may use only what `Shape` declares. See `doc/RESULTS.md`.
+what the body gives too, and callers may use only what `Shape` declares. `returnof(tick)` is the type
+`tick` returns, written wherever a type is (`type Work = returnof(tick);`,
+`returnof(kept<u8>)` for a generic). See `doc/RESULTS.md`.
 
 ```evg
 fn twice<F: Call<usize, usize>>(f: F, start: usize) -> usize { f(f(start)) }
