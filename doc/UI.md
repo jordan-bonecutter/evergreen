@@ -488,23 +488,24 @@ missing face, and prints the faces, positions and tiles.
 A picture is an image the app has in memory, such as album art or an app's
 icon, drawn into a box. Nothing in the tree makes one yet (below).
 
-**`std::ui::image::Image`** is `struct { width: u32; height: u32; pixels:
-Vec<u8>; }`: RGBA, a byte a channel, rows top down, alpha straight (not
+**Pixels.** A picture's image is a `std::image::image::Image` in the
+`Format::RGBA` format: a byte a channel, rows top down, alpha straight (not
 premultiplied), which is what Android's `Bitmap.getPixels` and the web's
-`ImageData` hold. `Image::new(width, height, pixels)` is an `Option`, empty
-for a side of 0 or past `MOST_SIDE`, 4096, or pixels that are not
-`width × height × 4` bytes; the product is taken with `checked_mul`, so it
-cannot wrap on wasm32. Its fields are open, so whoever reads the pixels
-checks their length again (`checked_len()`, `colour(x, y)`); `premultiplied()` is a copy with each channel times alpha, rounded. `Image::argb(width,
-height, words)` takes big-endian ARGB words, Java's colours as a
-`ByteBuffer` writes them, and turns each into RGBA in place.
+`ImageData` hold. `std::ui::image` has functions over it:
+`rgba(width, height, pixels)` is an `Option`, empty for a side of 0 or past
+`MOST_SIDE`, 4096, or pixels that `Image::from_bytes` refuses;
+`bgra(width, height, pixels)` swaps the blue and red of each pixel first,
+for Java's ARGB ints as a little-endian machine stores them; `drawable(image)`
+is the byte length when the image is RGBA, its sides 1 to 4096 and its bytes
+`width × height × 4` (the fields are open, so whoever draws checks again);
+`premultiplied(image)` is a copy with each colour times alpha, rounded; and
+`colour(image, x, y)` one pixel, checked.
 
-**`std::ui::picture::Picture`** is `struct { id: u64; image: Rc(Image); }`.
-`Picture::new(image)` takes its identity from the platform's random bytes
-(and panics without them); `copy()` is the same picture and shares the
-pixels; `==` compares identities, never pixels, so the same pixels made into
-a picture twice are two pictures. An app keeps its pictures in its model and
-copies them into each view.
+**`std::ui::picture::Picture`** is `struct { image: Rc(Image); }`.
+`Picture::new(image)` shares it; `copy()` is the same picture; `==` is
+`Rc::same`, never the pixels, so the same pixels made into a picture twice
+are two pictures. `address()` is the `Rc`'s. An app keeps its pictures in
+its model and copies them into each view.
 
 **`std::ui::fit::Fit`** is `Fill`, `Contain` or `Cover`, and natively
 `Fitted::of(fit, box, width, height)` (`std::ui::native::fitted`) is a
@@ -529,14 +530,21 @@ picture is cut only where it reaches the box's rounded corners, as a canvas
 with `border-radius` is. Every picture is a draw of its own.
 `software::render` samples it nearest, premultiplying each texel.
 
-The GLES renderer keeps a `std::ui::native::textures::Textures<GlTexture>`,
-the textures drawn in the last frame by the picture's identity. A picture's
-first draw uploads `image.premultiplied()` as a `GL_RGBA` texture, `GL_LINEAR` and `GL_CLAMP_TO_EDGE`;
+The GLES renderer keeps a `std::ui::native::textures::Textures<GlTexture>`:
+the textures drawn in the last frame, each beside a copy of its picture and
+found by the picture's `address()`. The copy keeps the `Rc` alive, so no
+other picture can be made at that address while its texture is kept. A
+picture's first draw checks its size and then uploads
+`premultiplied(image)` as a `GL_RGBA` texture, `GL_LINEAR` and `GL_CLAMP_TO_EDGE`;
 later frames find it. A picture with a side past `GL_MAX_TEXTURE_SIZE`, or
 whose pixels are not its size, is not drawn. After each frame the textures
-that frame did not draw are deleted (`glDeleteTextures`), so a picture that
-leaves the page, or changes and so is a new picture, frees its texture
-the next frame. A lost context takes them all with it, and the new renderer
+that frame did not draw are deleted (`glDeleteTextures`) with their copies,
+so a picture that leaves the page, or changes and so is a new picture,
+frees its texture the next frame, and one that comes back is uploaded again.
+A deleted texture that was bound is forgotten as bound, since GL may give
+its name to the next one made. An upload that fails with
+`GL_OUT_OF_MEMORY` is not noticed: the picture draws black until it leaves
+the page. A lost context takes them all with it, and the new renderer
 uploads each again when it is drawn. A texture is bound only when it is
 not bound already, the atlas before its rows are uploaded, and
 `u_alpha_only` is set only when a draw changes between the atlas and a
@@ -549,32 +557,42 @@ absolute`, `object-fit` the fit's and `border-radius:inherit`; nothing is
 written as HTML. `paint` copies the pixels into an `ImageData`, and
 refuses rather than throws on a length that is not `width × height × 4` or a
 canvas of another size. `run.mjs` prints each `putImageData` with the bytes;
-`examples/ui/canvas` paints a 2×1 picture through `painted`.
+`examples/ui/canvas` paints a 2×1 picture through `painted`. Setting a
+canvas's `width` or `height`, even to what it was, clears it, so a
+`Node::picture` kept by the diff must not write them again unless it
+paints again.
 
 **Android.** `std::ui::android::bitmap::read(env, bitmap) ->
 Result<Image, Thrown>` reads an `android.graphics.Bitmap` from an update or
 `created`: `getWidth` and `getHeight`, each refused past 4096 or below 1,
 then `IntBuffer.allocate(w × h).array()` for `getPixels(ints, 0, w, 0, 0, w,
-h)`, which gives straight ARGB in sRGB whatever the bitmap's config, and
-`ByteBuffer.allocate(4 × w × h)`, `asIntBuffer().put(ints)` and `array()` to
-bring them over as bytes, turned by `Image::argb`. Every reference it makes is
-local and deleted when it is dropped; nothing new is trusted, only the
-existing JNI calls. A `HARDWARE` bitmap throws from `getPixels`, which comes
-back as the `Thrown`; `bitmap.copy(Bitmap.Config.ARGB_8888, false)` first
-reads it. `decoded(env, file)` hands a PNG or JPEG's bytes to
-`BitmapFactory.decodeByteArray` first. `examples/android_ui/live.evg`
-decodes `art.png` from its assets in `created`; the stand-in serves eight
-bytes of a PNG signature as `art.png` and a 3×2 bitmap for them, and logs
-each call and the pixels the app read.
+h)`, which gives straight ARGB in sRGB whatever the bitmap's config, copied
+out with `GetIntArrayRegion` (`Local<Ints>::native_bytes`, the one new
+trusted JNI call) and turned by `bgra`. A 4096×4096 bitmap costs a 64 MB
+`int[]` on the Java heap and 64 MB here at once. Every reference it makes is
+local and deleted when it is dropped. A `HARDWARE` bitmap throws from
+`getPixels`, which comes back as the `Thrown`;
+`bitmap.copy(Bitmap.Config.ARGB_8888, false)` first reads it.
+
+`decoded(env, encoded)` decodes a PNG or JPEG's bytes with
+`BitmapFactory.decodeByteArray`, measuring first: a
+`BitmapFactory.Options` with `inJustDecodeBounds` set (through
+`Class.getField` and `Field.setBoolean`) gives `outWidth` and `outHeight`,
+and a side past 4096 is refused before any pixel is decoded. A `null`
+bitmap is "BitmapFactory could not decode the bytes"; an exception comes
+back as itself. `Local::call_named(name, signature, arguments)` looks a
+method up on the object's class and calls it, which `asset::read` uses too.
+`examples/android_ui/live.evg` decodes `art.png` and `huge.png` from its
+assets in `created`; the stand-in serves a PNG signature as each, measures
+`art.png` 3×2 and `huge.png` 30000×30000, and logs each call, the pixels of
+the first and the refusal of the second.
 
 **Not yet: `Node::picture(picture, fit)`.** A node that holds a `Picture`
-holds a `shared` pointer, and two limits of the checker then refuse
-`std::ui`: after `old[head].same(&new[head])`, `old.len` behind the `&Vec`
-is forgotten, since a call handed a `shared` pointer forgets what any `&T`
-points at, so `patch_children` cannot index `old[head]`; and inside
-`mapped<M, N, F>`, clearing a `Vec<Node<M>>` asks to prove that no item
-needs a drop, as if `Node<M>` might not. Tests:
-`tests/ui_picture.evg` (fits, refusals, identity, the texture cache, ARGB),
+holds a `shared` pointer, and the checker then forgets `old.len` behind
+`patch_children`'s `&Vec` after `old[head].same(&new[head])`, since a call
+handed a `shared` pointer forgets what any `&T` points at; it waits for that
+to be fixed. Tests:
+`tests/ui_picture.evg` (fits, refusals, identity, the texture cache, BGRA),
 `examples/ui_native/pictures.evg` (a hand-made display list: the batch's
 draws and quads with a clip and an opacity, and the software renderer's
 pixels), `examples/ui/canvas` and the stand-in's trace of `bitmap::decoded`.

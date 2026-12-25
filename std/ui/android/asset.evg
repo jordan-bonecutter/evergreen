@@ -8,37 +8,30 @@ use std::jni::thrown::Thrown;
 use std::result::Result;
 
 fn read(env: &const Env, activity: &const Local<Any>, name: str) -> Result<String, Thrown> {
-	let assets = activity
-		.class()
-		.instance_method("getAssets", "()Landroid/content/res/AssetManager;");
-	if assets is Err {
-		return Result<String, Thrown>::err(assets.error());
-	}
-	let manager = object(activity.call(assets.get(), &Arguments::none()));
+	let manager = object(
+		activity.call_named("getAssets", "()Landroid/content/res/AssetManager;", &Arguments::none())
+	);
 	if manager is Err {
 		return Result<String, Thrown>::err(manager.error());
 	}
-	let open = manager
-		.get()
-		.class()
-		.instance_method("open", "(Ljava/lang/String;)Ljava/io/InputStream;");
 	let path = env.text(name);
-	if open is Err {
-		return Result<String, Thrown>::err(open.error());
-	}
 	if path is Err {
 		return Result<String, Thrown>::err(path.error());
 	}
-	let stream = object(manager.get().call(open.get(), &Arguments::none().object(path.get())));
+	let stream = object(
+		manager
+			.get()
+			.call_named(
+				"open",
+				"(Ljava/lang/String;)Ljava/io/InputStream;",
+				&Arguments::none().object(path.get()),
+			)
+	);
 	if stream is Err {
 		return Result<String, Thrown>::err(stream.error());
 	}
 	let bytes = all(stream.get());
-	let close = stream.get().class().instance_method("close", "()V");
-	if close is Err {
-		return Result<String, Thrown>::err(close.error());
-	}
-	let closed = stream.get().call(close.get(), &Arguments::none());
+	let closed = stream.get().call_named("close", "()V", &Arguments::none());
 	if closed is Err {
 		return Result<String, Thrown>::err(closed.error());
 	}
@@ -46,11 +39,7 @@ fn read(env: &const Env, activity: &const Local<Any>, name: str) -> Result<Strin
 }
 
 fn all(stream: &const Local<Any>) -> Result<String, Thrown> {
-	let read = stream.class().instance_method("readAllBytes", "()[B");
-	if read is Err {
-		return Result<String, Thrown>::err(read.error());
-	}
-	let array = object(stream.call(read.get(), &Arguments::none()));
+	let array = object(stream.call_named("readAllBytes", "()[B", &Arguments::none()));
 	if array is Err {
 		return Result<String, Thrown>::err(array.error());
 	}
