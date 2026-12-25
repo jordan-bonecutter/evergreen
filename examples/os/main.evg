@@ -2,6 +2,8 @@ use platform::frame::Frame;
 use platform::interrupts::*;
 use platform::system::take_frame;
 use std::mem::forget;
+use std::sync::mutex::Mutex;
+use std::thread::both;
 
 const HUNDRED_HERTZ: u16 = 100;
 
@@ -35,4 +37,26 @@ fn main() {
 		print(".");
 	}
 	print(" ten timer ticks\n");
+	let total = Mutex<usize>::new(0);
+	let shared = &volatile total;
+	let counted = both(fn() -> usize {
+		let mine = Vec<usize>::new();
+		for i in 0..1000 {
+			mine.push(i);
+			Mutex<usize>::with(shared, fn(sum: &mut usize) {
+				*sum += 1;
+			});
+		}
+		mine.len
+	}, fn() -> usize {
+		for i in 0..1000 {
+			Mutex<usize>::with(shared, fn(sum: &mut usize) {
+				*sum += 1;
+			});
+		}
+		1000
+	});
+	Mutex<usize>::lock(shared);
+	print("two threads counted to {*Mutex<usize>::get(shared)} of {counted.0 + counted.1}\n");
+	Mutex<usize>::unlock(shared);
 }

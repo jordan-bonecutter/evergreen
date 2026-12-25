@@ -32,7 +32,7 @@ library x86_64/shared x86_64-linux/shared "$WEB|$JNI|$WIDE|$STATIC"
 library aarch64 android/aarch64 "$WEB|$JNI|$ACTIVITY|$WIDE|$STATIC"
 library aarch64/shared android/aarch64/shared/native_activity "$WEB|$WIDE|$STATIC"
 library x86_64/shared android/x86_64/shared/native_activity "$WEB|$WIDE|$STATIC"
-library x86_64 x86_64-pc "$WEB|$JNI|$LINUX|$WIDE|$METAL|$STATIC"
+library x86_64 x86_64-pc "$WEB|$JNI|$LINUX|$WIDE|$METAL"
 library wasm32 wasm32-wasi "$WEB|$JNI|$LINUX|$WIDE|$STATIC"
 library wasm32 wasm32-web "/std/(env|fs)\.evg$|/std/ui/android/|$JNI|$LINUX|$WIDE|$STATIC"
 root=build/untyped

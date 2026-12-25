@@ -30,14 +30,23 @@ on Linux's KVM, so `verify.sh` boots it on every run.
   once against the PIT and set in hertz, and it only counts: `tick_every`,
   `ticks`, `wait_for_interrupt`. No Evergreen code runs inside an interrupt.
   The two old interrupt controllers stay remapped and fully masked.
+- **Threads.** `std::thread::both` runs a pair. The task gets a new stack
+  with its own heap at the top, begun by copying the caller's frame as
+  Linux's clone does; switching is one operation that saves six registers,
+  moves the stack and the heap base, and returns where the other left off.
+  The one processor runs the pair in turn: the caller's own work first, then
+  the task until it finishes. `std::sync::Mutex` works unchanged.
 
 ## What is trusted
 
-`grep trustme platforms/x86_64-pc` is the list, nine functions:
+`grep trustme platforms/x86_64-pc` is the list, twelve functions:
 `serial_out`, `serial_in` (COM1's eight registers, which touch no memory),
 `exit`, `free_memory` (the boot loader's map is true), `reserve` and
 `take_frame` (hand out memory nobody else holds), `ticks`,
-`wait_for_interrupt` and `tick_every` (the timer only increments a counter).
+`wait_for_interrupt` and `tick_every` (the timer only increments a counter),
+`both` (a fresh stack and heap handed to one task, merged back when it ends),
+and `compare_and_swap` and `atomic_store` (one instruction each, atomic), the
+same two words as on Linux.
 Below them are raw operations no other code may call: port and memory-mapped
 in and out, the platform's own words, and, waiting for their first caller,
 loading the page tables (`mov cr3`) and forgetting one translation (`invlpg`).
@@ -60,11 +69,11 @@ Plus the boot bytes, as on Linux.
    started by their own startup messages, one heap per processor through FS
    as on Linux. `std::sync::Mutex` already works on plain memory; waiting
    becomes a pause instead of a futex.
-4. **A scheduler.** A thread is a stack it owns and the registers it saved.
-   Switching threads is one trusted operation (save six registers, change
-   stacks), as `std::thread` already returns twice on Linux. The timer
-   interrupt still only records that time passed; the scheduler, in Evergreen,
-   decides who runs next.
+4. **A scheduler.** The pair of `std::thread::both` exists and switching is
+   already one operation; what remains is taking turns before a task ends: a
+   run queue, a yield the locks and waits call, and the timer tick asking the
+   running thread to step aside. The timer interrupt still only records that
+   time passed; the scheduler, in Evergreen, decides who runs next.
 5. **Devices.** virtio over PCI, as QEMU offers them: block (a file system),
    network (`std::net`), GPU (`std::ui`'s software renderer straight to a
    screen). One trusted rule per device: a buffer given to the device belongs
