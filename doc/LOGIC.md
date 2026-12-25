@@ -1129,7 +1129,8 @@ Believed and not checked by anything:
   `std::ui::android` is where it becomes a `Window`. Making these unforgeable
   needs a decision about handles (board Q55).
 - `std::alloc` takes the number `reserve` returns for the address of that
-  many fresh bytes, inside its trusted functions.
+  many fresh bytes, in `carve`; its other claims are listed in
+  `doc/ALLOCATORS.md`.
 - `Global::keep` (`std/alloc.evg`): the global allocator never frees what
   a `Leaked<u8>` owns, so the `StaticStr` it returns borrows nothing. That
   the owner came from `Global` is not checked (`doc/ALLOCATORS.md`).
