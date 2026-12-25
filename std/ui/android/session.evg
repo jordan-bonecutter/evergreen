@@ -5,10 +5,16 @@ use platform::egl_display::EglDisplay;
 use platform::input;
 use platform::input_event::InputEvent;
 use platform::input_queue::InputQueue;
+use platform::looper;
 use platform::window::Window;
+use std::async::driven::Driven;
+use std::async::future::Future;
 use std::ui::android::doors::FRAME;
+use std::ui::android::doors::HEARD;
 use std::ui::android::doors::INPUT;
+use std::ui::android::doors::WORKED;
 use std::ui::android::drawing::Drawing;
+use std::ui::android::outside::Outside;
 use std::ui::android::say::say;
 use std::ui::app::App;
 use std::ui::gles::area::Area;
@@ -16,7 +22,7 @@ use std::ui::native::stage::Stage;
 
 const SLOP: f32 = 24.0;
 
-type Session<M: Copy, A: App<M>> = struct {
+type Session<M: Copy, W: Future, A: App<M> + Outside<W>> = struct {
     stage: Stage<M, A>;
     display: EglDisplay;
     window: Option<Window>;
@@ -24,16 +30,18 @@ type Session<M: Copy, A: App<M>> = struct {
     queue: Option<InputQueue>;
     content: Option<ContentRect>;
     down: Option<(f32, f32)>;
+    tasks: Driven<W>;
+    listening: Vec<isize>;
     posted: bool;
     ended: bool;
-};
+} where W::Out == M;
 
 fn near(from: (f32, f32), x: f32, y: f32) -> bool {
     (from.0 - x).abs() < SLOP && (from.1 - y).abs() < SLOP
 }
 
-impl<M, A> Session<M, A> {
-    fn new(stage: Stage<M, A>) -> Self {
+impl<M, W, A> Session<M, W, A> {
+    fn new(stage: Stage<M, A>, tasks: Driven<W>) -> Self {
         Self {
             stage: stage,
             display: egl::display(),
@@ -42,6 +50,8 @@ impl<M, A> Session<M, A> {
             queue: Option<InputQueue>::none(),
             content: Option<ContentRect>::none(),
             down: Option<(f32, f32)>::none(),
+            tasks: tasks,
+            listening: Vec<isize>::new(),
             posted: false,
             ended: false,
         }
@@ -164,11 +174,72 @@ impl<M, A> Session<M, A> {
             let from = self.down.take();
             let origin = self.origin();
             if near(from, input::x(event), input::y(event)) && self.stage.tap(from.0 - origin.0, from.1 - origin.1) {
-                self.ask(address);
+                self.settle(address);
             }
         } else if action == input::CANCEL {
             self.down = Option<(f32, f32)>::none();
         }
         true
+    }
+
+    mut method& start(address: usize) {
+        let found = input::looper();
+        if found is Some {
+            looper::add(found.unwrap(), self.tasks.descriptor(), WORKED, address);
+        }
+        self.settle(address);
+    }
+
+    mut method& settle(address: usize) {
+        while true {
+            let work = self.stage.app.work();
+            while work is Some {
+                self.tasks.spawn(work.unwrap());
+                work = self.stage.app.work();
+            }
+            let done = self.tasks.ready();
+            if done is None {
+                break;
+            }
+            self.stage.tell(done.unwrap());
+        }
+        let found = input::looper();
+        if found is Some {
+            let on = found.unwrap();
+            let wanted = self.stage.app.listens();
+            for i in 0..self.listening.len {
+                if !wanted.contains(&self.listening[i]) {
+                    looper::remove(on, self.listening[i]);
+                }
+            }
+            for i in 0..wanted.len {
+                if !self.listening.contains(&wanted[i]) {
+                    looper::add(on, wanted[i], HEARD, address);
+                }
+            }
+            self.listening = wanted;
+        }
+        if self.stage.changed && self.drawing is Some {
+            self.ask(address);
+        }
+    }
+
+    mut method& hear(descriptor: isize, address: usize) {
+        self.stage.app.heard(descriptor);
+        self.stage.changed = true;
+        self.settle(address);
+    }
+
+    mut method& forget() {
+        let found = input::looper();
+        if found is None {
+            return;
+        }
+        let on = found.unwrap();
+        for i in 0..self.listening.len {
+            looper::remove(on, self.listening[i]);
+        }
+        self.listening.clear();
+        looper::remove(on, self.tasks.descriptor());
     }
 }

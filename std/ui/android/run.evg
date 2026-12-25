@@ -8,9 +8,12 @@ use platform::instance::release;
 use platform::window::Window;
 use std::alloc::make;
 use std::alloc::unmake;
+use std::async::driven::Driven;
+use std::async::future::Future;
 use std::font::font::Font;
 use std::fs::read_file;
 use std::ui::android::doors::*;
+use std::ui::android::outside::Outside;
 use std::ui::android::say::say;
 use std::ui::android::session::Session;
 use std::ui::app::App;
@@ -31,7 +34,7 @@ fn system_font() -> Option<Font> {
     Option<Font>::none()
 }
 
-fn created<M: Copy, A: App<M>, F: CallOnce<(), A>>(address: usize, start: F) {
+fn created<M: Copy, W: Future, A: App<M> + Outside<W>, F: CallOnce<(), A>>(address: usize, start: F) where W::Out == M {
     if address == 0 {
         return;
     }
@@ -53,69 +56,98 @@ fn created<M: Copy, A: App<M>, F: CallOnce<(), A>>(address: usize, start: F) {
     callbacks.input_queue_created = door(QUEUE_CREATED);
     callbacks.input_queue_destroyed = door(QUEUE_DESTROYED);
     callbacks.content_rectangle_changed = door(CONTENT_CHANGED);
+    let tasks = Driven<W>::new();
+    if tasks is Err {
+        say("no tasks\0");
+        return;
+    }
     let stage = Stage<M, A>::new(start(), font.unwrap());
-    activity.instance = keep<Session<M, A>>(make(Session<M, A>)(Session<M, A>::new(stage)));
+    let address = keep<Session<M, W, A>>(make(Session<M, W, A>)(Session<M, W, A>::new(stage, tasks.unwrap())));
+    activity.instance = address;
+    if address != 0 {
+        held<Session<M, W, A>>(address).start(address);
+    }
     say("created\0");
 }
 
-fn destroyed<M: Copy, A: App<M>>(address: usize) where address != 0 {
-    let session = held<Session<M, A>>(address);
+fn destroyed<M: Copy, W: Future, A: App<M> + Outside<W>>(address: usize) where W::Out == M {
+    if address == 0 {
+        return;
+    }
+    let session = held<Session<M, W, A>>(address);
     session.deafen();
+    session.forget();
     session.window_destroyed();
     if session.posted {
         session.ended = true;
     } else {
-        let gone = unmake(Session<M, A>)(release<Session<M, A>>(address));
+        let gone = unmake(Session<M, W, A>)(release<Session<M, W, A>>(address));
     }
 }
 
-fn frame<M: Copy, A: App<M>>(address: usize) {
+fn frame<M: Copy, W: Future, A: App<M> + Outside<W>>(address: usize) where W::Out == M {
     if address == 0 {
         return;
     }
-    let session = held<Session<M, A>>(address);
+    let session = held<Session<M, W, A>>(address);
     if session.ended {
-        let gone = unmake(Session<M, A>)(release<Session<M, A>>(address));
+        let gone = unmake(Session<M, W, A>)(release<Session<M, W, A>>(address));
         return;
     }
     session.frame(address);
 }
 
-fn run<M: Copy, A: App<M>, F: CallOnce<(), A>>(start: F) {
+fn run<M: Copy, W: Future, A: App<M> + Outside<W>, F: CallOnce<(), A>>(start: F) where W::Out == M {
     let entry = entered();
     if entry == CREATED {
-        created<M, A, F>(register_argument(0), start);
+        created<M, W, A, F>(register_argument(0), start);
         return;
     }
     if entry == FRAME {
-        frame<M, A>(register_argument(1));
+        frame<M, W, A>(register_argument(1));
+        return;
+    }
+    if entry == HEARD {
+        let address = register_argument(2);
+        if address != 0 {
+            held<Session<M, W, A>>(address).hear(register_argument(0).into_i32_trunc().into_isize(), address);
+        }
+        answer(1);
+        return;
+    }
+    if entry == WORKED {
+        let address = register_argument(2);
+        if address != 0 {
+            held<Session<M, W, A>>(address).settle(address);
+        }
+        answer(1);
         return;
     }
     if entry == INPUT {
         let address = register_argument(2);
         if address != 0 {
-            held<Session<M, A>>(address).input(address);
+            held<Session<M, W, A>>(address).input(address);
         }
         answer(1);
         return;
     }
     let activity = register_argument(0);
     if activity != 0 {
-        called<M, A>(entry, Activity::at(activity));
+        called<M, W, A>(entry, Activity::at(activity));
     }
 }
 
-fn called<M: Copy, A: App<M>>(entry: usize, activity: &mut Activity) {
+fn called<M: Copy, W: Future, A: App<M> + Outside<W>>(entry: usize, activity: &mut Activity) where W::Out == M {
     let address = activity.instance;
     if address == 0 {
         return;
     }
     if entry == DESTROYED {
         activity.instance = 0;
-        destroyed<M, A>(address);
+        destroyed<M, W, A>(address);
         return;
     }
-    let session = held<Session<M, A>>(address);
+    let session = held<Session<M, W, A>>(address);
     if entry == WINDOW_CREATED {
         session.open(Window { address: register_argument(1) }, address);
     } else if entry == WINDOW_RESIZED || entry == REDRAW_NEEDED {
