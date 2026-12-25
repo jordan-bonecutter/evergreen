@@ -241,6 +241,15 @@ for operands that differ only in one number of the same sign and bit length, and
 neither a multiple of the access size, differ only where that number sits as
 1, 2, 4 or 8 little-endian bytes, later numbers of that class are written
 there without asking; `--check` asks anyway and stops if the bytes differ.
+
+`--check` also follows every path of every finished routine (`unwritten`,
+`written`): a slot read where some path has not written it is a compiler error,
+naming the routine, the slot and where the slot comes from. It knows what a test
+of a flag or a tag says about what was written, so a payload read in the arm its
+tag allows passes. The bytes of a union and padding (`Storage::vague`) may be
+passed on unwritten. `clash` asks the same walk whether a value from before a
+loop is read inside it after another slot took its register. `verify.sh` checks
+everything it compiles.
 (Without the multiple, an aarch64 `str w1, [x0, #1169]` was written as the
 scaled form two aligned offsets had taught.) `doc/BASICS.md` shows how a
 machine defines an operator.

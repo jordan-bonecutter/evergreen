@@ -17,7 +17,7 @@ done
 "$work/bench" batch 2 | cmp - "$here/bench.out"
 "$work/damage" | cmp - "$here/damage.out"
 "$work/atlas" | cmp - "$here/atlas.out"
-"$compiler" main.evg --root "$root" --machine aarch64 --platform android/aarch64 -o "$work/arm64"
+"$compiler" main.evg --root "$root" --machine aarch64 --platform android/aarch64 ${CHECK:+--check} -o "$work/arm64"
 arm=$(command -v qemu-aarch64 || command -v qemu-aarch64-static || true)
 if [ -n "$arm" ]; then
 	for scene in counter dashboard text; do

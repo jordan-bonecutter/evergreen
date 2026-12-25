@@ -7,7 +7,7 @@ mkdir -p "$out"
 failed=0
 for source in tests/*.evg; do
 	name=$(basename "$source" .evg)
-	if ! "$compiler" "$source" -o "$out/$name"; then
+	if ! "$compiler" "$source" --check -o "$out/$name"; then
 		echo "FAIL $name: does not compile"
 		failed=1
 	elif ! "$out/$name" | cmp -s - "tests/$name.out"; then

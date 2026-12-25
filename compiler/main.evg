@@ -27,6 +27,7 @@ use selects::choose;
 use stack_backend;
 use std::env::argument;
 use std::fs::write_executable;
+use unwritten::unwritten;
 use value::Value;
 use verifier::Verifier;
 use words::part;
@@ -71,7 +72,7 @@ fn main() {
 	if registers {
 		part(lowering.evaluator, &mut lowering.program);
 	}
-	spread(&mut lowering.program);
+	spread(lowering.evaluator, &mut lowering.program);
 	settle(&mut lowering.program);
 	let returns = reuse(
 		lowering.evaluator,
@@ -87,6 +88,9 @@ fn main() {
 	if registers {
 		choose(lowering.evaluator, &mut lowering.program);
 	}
+	if options.check {
+		sound(&evaluator, &lowering.program);
+	}
 	let bytes = emit(&mut evaluator, &lowering.program, machine, options.check);
 	if options.stamp {
 		stamp(&mut bytes);
@@ -94,6 +98,20 @@ fn main() {
 	let image = String { bytes: bytes };
 	if !write_executable(options.output, image.as_str()) {
 		stop("cannot write {options.output}");
+	}
+}
+
+fn sound(evaluator: &Evaluator, program: &Program) {
+	let returns = returners(&program.routines);
+	for index in 0..program.routines.len {
+		let routine = program.routines.try_index(index).unwrap();
+		let found = unwritten(evaluator, program, routine, &returns);
+		if found.is_some() {
+			evaluator.fail(
+				routine.slots.try_index(found.unwrap()).unwrap().at,
+				"compiler error: routine {index} reads slot {found.unwrap()} before anything writes it",
+			);
+		}
 	}
 }
 
