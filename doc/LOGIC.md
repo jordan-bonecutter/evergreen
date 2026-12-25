@@ -393,6 +393,20 @@ and the other does not, both agree on the items afterwards
 (`tests/values_move.evg`). A store through a slice `&mut run[low..high]` keeps
 the items below `low` in the same way.
 
+Moving the whole `Vec` keeps what is known of its items, with no text: into
+another variable, a struct field, an argument or the result
+(`tests/moved_vec.evg`):
+
+```evg
+if v[0] == 7 {
+    let held = Held { run: v };
+    fact still = held.run[0] == 7;
+}
+```
+
+What an item points at is forgotten here too, and `std::mem::replace` promises
+nothing of what it returns.
+
 ### 5. Named propositions
 
 ```evg

@@ -1398,18 +1398,45 @@ impl Verifier {
 		self.aim(moved, Spot { region: region, offset: old.offset });
 		let kept: usize = 0;
 		for i in 0..self.cells.len {
-			let cell = self.cells[i];
-			if cell.region == old.region {
-				cell.region = region;
-				self.exposed.try_index(region).unwrap().held += 1;
+			let cell = *self.cells.try_index(i).unwrap();
+			let lives = self.followed(cell.region, old.region, region);
+			let moves = lives != cell.region;
+			if moves {
+				cell.region = lives;
+				self.exposed.try_index(lives).unwrap().held += 1;
 			}
-			if cell.region != region || !self.homed(cell) {
+			if !moves || !self.homed(cell) {
 				*self.cells.try_index(kept).unwrap() = cell;
 				kept += 1;
 			}
 		}
 		self.cells.truncate(kept);
 		moved
+	}
+
+	mut method& followed(region: usize, from: usize, to: usize) -> usize {
+		if region == from {
+			return to;
+		}
+		let exposure = *self.exposed.try_index(region).unwrap();
+		if exposure.origin.of == 0 {
+			return region;
+		}
+		let home = self.followed(exposure.origin.array.region, from, to);
+		if home == exposure.origin.array.region {
+			return region;
+		}
+		exposure.origin.array.region = home;
+		for i in to + 1..self.exposed.len {
+			if self.exposed.try_index(i).unwrap().origin == exposure.origin {
+				return i;
+			}
+		}
+		exposure.held = 0;
+		exposure.planes = self.zone(exposure.origin.array, exposure.origin.size);
+		self.exposed.push(exposure);
+		self.aim(self.prover.fresh("element"), Spot { region: self.exposed.len - 1, offset: 0 });
+		self.exposed.len - 1
 	}
 
 	method& homed(cell: Cell) -> bool {
