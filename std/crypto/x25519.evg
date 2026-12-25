@@ -1,0 +1,48 @@
+use std::crypto::field25519::Field25519;
+
+const A24: u64 = 121665;
+
+fn x25519(scalar: str, point: str) -> array(u8, 32) where scalar.len == 32 && point.len == 32 {
+	let k: array(u8, 32) = [0; 32];
+	for at in 0..32 {
+		k[at] = scalar.data[at];
+	}
+	k[0] = k[0] & 248;
+	k[31] = (k[31] & 127) | 64;
+	let x1 = Field25519::from_bytes(point);
+	let x2 = Field25519::small(1);
+	let z2 = Field25519::small(0);
+	let x3 = x1;
+	let z3 = Field25519::small(1);
+	let a24 = Field25519::small(A24);
+	let swapped: u64 = 0;
+	for step in 0..255 {
+		let at = 254 - step;
+		let bit = ((k[at / 8] >> (at % 8).into_u8()) & 1).into_u64();
+		Field25519::swap(&mut x2, &mut x3, swapped ^ bit);
+		Field25519::swap(&mut z2, &mut z3, swapped ^ bit);
+		swapped = bit;
+		let a = x2 + z2;
+		let aa = a.squared();
+		let b = x2 - z2;
+		let bb = b.squared();
+		let e = aa - bb;
+		let c = x3 + z3;
+		let d = x3 - z3;
+		let da = d * a;
+		let cb = c * b;
+		x3 = (da + cb).squared();
+		z3 = x1 * (da - cb).squared();
+		x2 = aa * bb;
+		z2 = e * (aa + a24 * e);
+	}
+	Field25519::swap(&mut x2, &mut x3, swapped);
+	Field25519::swap(&mut z2, &mut z3, swapped);
+	(x2 * z2.inverse()).to_bytes()
+}
+
+fn x25519_public_key(secret: str) -> array(u8, 32) where secret.len == 32 {
+	let base: array(u8, 32) = [0; 32];
+	base[0] = 9;
+	x25519(secret, str { data: &base[0..32], len: 32 })
+}

@@ -672,6 +672,15 @@ impl Backend {
 		self.put(self.start, 1);
 	}
 
+	mut method& trail(size: usize) {
+		let platform = self.evaluator.target_module("platform");
+		let trailer = self.evaluator.function_named(platform, "trailer", 0);
+		if trailer.is_some() {
+			self.count(size);
+			self.put(trailer.unwrap(), 1);
+		}
+	}
+
 	mut method& routines() {
 		let starts = Vec(usize)::new();
 		for i in 0..self.program.routines.len {
@@ -888,7 +897,7 @@ impl Backend {
 		} else {
 			first = self.fetch(asked.from, asked.size, FIRST);
 		}
-		if leaves(routine, test) {
+		if arm_leaves(routine, test) {
 			self.exit(
 				encoder,
 				Option(usize)::Some(first),
@@ -946,7 +955,7 @@ impl Backend {
 			return false;
 		}
 		for i in home.first..home.last + 1 {
-			if reads(routine, &self.program.arguments, i, slot)
+			if reads_slot(routine, &self.program.arguments, i, slot)
 				&& (i == 0
 					|| routine.insts.try_index(i).unwrap().kind != Inst::IF
 					|| !writes_whole(routine, i - 1, slot))
@@ -1870,7 +1879,7 @@ fn taken(routine: &Routine, at: usize) -> bool {
 	branch.kind == Inst::BRANCH && branch.number != 0
 }
 
-fn leaves(routine: &Routine, at: usize) -> bool {
+fn arm_leaves(routine: &Routine, at: usize) -> bool {
 	if at + 3 >= routine.insts.len
 		|| routine.insts.try_index(at + 1).unwrap().kind != Inst::ELSE
 		|| routine.insts.try_index(at + 3).unwrap().kind != Inst::END
@@ -1881,7 +1890,7 @@ fn leaves(routine: &Routine, at: usize) -> bool {
 	branch.kind == Inst::BRANCH && branch.number != 0
 }
 
-fn reads(routine: &Routine, arguments: &Vec(Sized), at: usize, slot: usize) -> bool {
+fn reads_slot(routine: &Routine, arguments: &Vec(Sized), at: usize, slot: usize) -> bool {
 	let inst = routine.insts.try_index(at).unwrap();
 	if inst.kind == Inst::OP || inst.kind == Inst::CALL {
 		for i in 0..inst.count {
@@ -1946,7 +1955,7 @@ fn study(
 	known.field.is_none() || known.predicts(bytes, span, transfer.offset)
 }
 
-fn emit(evaluator: &mut Evaluator, program: &Program, checking: bool) -> Vec(u8) {
+fn emit_registers(evaluator: &mut Evaluator, program: &Program, checking: bool) -> Vec(u8) {
 	let backend = Backend::new(evaluator, program, checking);
 	let header = backend.placeholder(
 		backend.header,
@@ -1954,9 +1963,11 @@ fn emit(evaluator: &mut Evaluator, program: &Program, checking: bool) -> Vec(u8)
 		Option(usize)::None(),
 		0,
 	);
+	let begun = backend.code.len;
 	backend.entry();
 	backend.routines();
 	backend.data();
 	backend.land(header, backend.code.len);
+	backend.trail(backend.code.len - begun);
 	backend.code.take()
 }

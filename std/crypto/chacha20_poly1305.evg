@@ -1,0 +1,58 @@
+use std::crypto::aes_gcm::TAG;
+use std::crypto::chacha20::ChaCha20;
+use std::crypto::poly1305::Poly1305;
+
+type ChaCha20Poly1305 = struct {
+	key: array(u8, 32);
+};
+
+impl ChaCha20Poly1305 {
+	fn new(key: str) -> Self where key.len == 32 {
+		let bytes: array(u8, 32) = [0; 32];
+		for at in 0..32 {
+			bytes[at] = key.data[at];
+		}
+		Self { key: bytes }
+	}
+
+	method& seal(nonce: str, extra: str, plain: str) -> String where nonce.len == 12 {
+		let cipher = ChaCha20::new(str { data: &self.key[0..32], len: 32 }, nonce);
+		let sealed = cipher.apply(1, plain);
+		let tag = tag(&cipher, extra, sealed.as_str());
+		sealed.push_str(str { data: &tag[0..TAG], len: TAG });
+		sealed
+	}
+
+	method& open(nonce: str, extra: str, sealed: str) -> Option(String) where nonce.len == 12 {
+		if sealed.len < TAG {
+			return Option(String)::None();
+		}
+		let text = sealed.slice(0, sealed.len - TAG);
+		let cipher = ChaCha20::new(str { data: &self.key[0..32], len: 32 }, nonce);
+		let expected = tag(&cipher, extra, text);
+		let difference: u8 = 0;
+		for at in 0..TAG {
+			difference = difference | (expected[at] ^ sealed.data[text.len + at]);
+		}
+		if difference != 0 {
+			return Option(String)::None();
+		}
+		Option(String)::Some(cipher.apply(1, text))
+	}
+}
+
+fn tag(cipher: &ChaCha20, extra: str, text: str) -> array(u8, 16) {
+	let stream = cipher.keystream(0);
+	let poly = Poly1305::new(str { data: &stream[0..32], len: 32 });
+	poly.update(extra);
+	poly.pad_to_block();
+	poly.update(text);
+	poly.pad_to_block();
+	let lengths: array(u8, 16) = [0; 16];
+	for at in 0..8 {
+		lengths[at] = (extra.len.into_u64() >> (8 * at).into_u64()).into_u8_trunc();
+		lengths[8 + at] = (text.len.into_u64() >> (8 * at).into_u64()).into_u8_trunc();
+	}
+	poly.update(str { data: &lengths[0..16], len: 16 });
+	poly.finish()
+}

@@ -1,0 +1,55 @@
+use std::http::response::Response;
+use std::url::parameter::Parameter;
+use std::web::found::Found;
+use std::web::routes::Routes;
+use std::web::routes::better;
+use std::web::target::Target;
+use std::web::template::Template;
+
+type Nest<S, R: Routes<S>, N: Routes<S>> = struct {
+	prefix: Template;
+	inner: N;
+	base: usize;
+	size: usize;
+	rest: R;
+};
+
+impl<S, R, N> Routes<S> for Nest<S, R, N> {
+	method& size() -> usize {
+		self.size
+	}
+
+	method& best(target: &Target, from: usize) -> Option(Found) {
+		let rest = self.rest.best(target, from);
+		let mine = self.prefix.prefixed(&target.segments, from);
+		if mine is None {
+			return rest;
+		}
+		let inner = self.inner.best(target, from + self.prefix.pieces.len);
+		if inner is None {
+			return rest;
+		}
+		let chosen = inner.unwrap();
+		better(
+			rest,
+			Option(Found)::Some(Found {
+				score: mine.unwrap() | chosen.score,
+				id: self.base + chosen.id,
+			}),
+		)
+	}
+
+	mut method& answer(
+		id: usize,
+		target: &Target,
+		from: usize,
+		state: &mut S,
+		params: &mut Vec<Parameter>,
+	) -> Option(Response) {
+		if id < self.base {
+			return self.rest.answer(id, target, from, state, params);
+		}
+		self.prefix.capture(&target.segments, from, params);
+		self.inner.answer(id - self.base, target, from + self.prefix.pieces.len, state, params)
+	}
+}

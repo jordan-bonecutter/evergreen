@@ -6,9 +6,10 @@ EVG=${EVG:-build/stage2}
 WIDE='/std/jpeg/(colour32|packing|ycc32)\.evg$'
 JNI='/std/jni/(arguments|arrival|attachment|doors|env|field|frame|global|local|method|returned|value|vm)\.evg$'
 ACTIVITY='/platforms/android/[a-z_]+\.evg$'
-LINUX='/std/(net|async|http)/|/std/mapped_memory\.evg$'
+LINUX='/std/(net|async|http)/|/std/mapped_memory\.evg$|/std/web/serve\.evg$'
 STATIC='/std/sync/|/std/thread\.evg$'
 WEB='/std/(ui|html)/|/std/(fetch|event_field)\.evg$'
+OBJC='/std/objc/'
 narrowest() {
 	local path=$1
 	while [ -d "$PWD/platforms/$path" ]; do
@@ -25,25 +26,26 @@ library() {
 		find "$PWD/machines/$1" -maxdepth 1 -name '*.evg'
 	} | sort -u | grep -Ev "$3" | xargs "$EVG" --library --root "$PWD" --machine "$1" --platform "$2"
 }
-library x86_64 x86_64-linux "$WEB|$JNI|$WIDE"
-library x86_64/v3 x86_64-linux "$WEB|$JNI"
-library x86_64/shared x86_64-linux/shared "$WEB|$JNI|$WIDE|$STATIC"
-library aarch64 android/aarch64 "$WEB|$JNI|$ACTIVITY|$WIDE|$STATIC"
-library aarch64/shared android/aarch64/shared/native_activity "$WEB|$WIDE|$STATIC"
-library x86_64/shared android/x86_64/shared/native_activity "$WEB|$WIDE|$STATIC"
-library wasm32 wasm32-wasi "$WEB|$JNI|$LINUX|$WIDE|$STATIC"
-library wasm32 wasm32-web "/std/(env|fs)\.evg$|/std/ui/android/|$JNI|$LINUX|$WIDE|$STATIC"
+library x86_64 x86_64-linux "$WEB|$JNI|$WIDE|$OBJC"
+library x86_64/v3 x86_64-linux "$WEB|$JNI|$OBJC"
+library x86_64/shared x86_64-linux/shared "$WEB|$JNI|$WIDE|$STATIC|$OBJC"
+library aarch64 android/aarch64 "$WEB|$JNI|$ACTIVITY|$WIDE|$STATIC|$OBJC"
+library aarch64/shared android/aarch64/shared/native_activity "$WEB|$WIDE|$STATIC|$OBJC"
+library x86_64/shared android/x86_64/shared/native_activity "$WEB|$WIDE|$STATIC|$OBJC"
+library wasm32 wasm32-wasi "$WEB|$JNI|$LINUX|$WIDE|$STATIC|$OBJC"
+library wasm32 wasm32-web "/std/(env|fs)\.evg$|/std/ui/(android|ios)/|$JNI|$LINUX|$WIDE|$STATIC|$OBJC"
+library aarch64/shared ios/aarch64 "$WEB|$JNI|$LINUX|$WIDE|$STATIC"
 root=build/untyped
 rm -rf "$root"
 mkdir -p "$root"
 cp -r core std machines platforms "$root"
 sed -i 's/^\tlet filled: usize = 0;/\tlet filled = 0;/' "$root/std/random.evg"
-wanted="$root/std/random.evg:4:15: this number needs a type, as in \`let x: u64 = 1;\`, needed by \`fill\` called at tests/library/untyped.evg:5:6"
+wanted="$root/std/random.evg:4:15: this number needs a type, as in \`let x: u64 = 1;\`, needed by \`fill_random\` called at tests/library/untyped.evg:5:13"
 if [ "$("$EVG" --root "$root" tests/library/untyped.evg -o build/untyped/out 2>&1)" != "$wanted" ]; then
 	echo "FAIL library/untyped: a number without a type in the library is not reported where it stands"
 	exit 1
 fi
-cp tests/library/spill.evg "$root/std/spill.evg"
+cp tests/library/std/spill.evg "$root/std/spill.evg"
 "$EVG" --root "$root" tests/library/spilled_numbers.evg --check -o build/untyped/numbers
 [ "$(build/untyped/numbers)" = 2 ]
 wanted="tests/library/spilled_writers.evg:6:17: \`same\` moves values of \`T\` in a way a \`&mut\` cannot be, and here \`T\` is \`&mut usize\`: at $root/std/spill.evg:4:12 two references passed to this call reach \`items\`, and one of them can write to it"

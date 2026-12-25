@@ -1160,7 +1160,7 @@ assumes about the outside world:
   door Java entered, and that an `Attachment` or `Frame` made by hand
   (`Vm::attach`, `Env::push`) stays on its thread and is dropped in order;
   `Vm::with` and `Env::frame` do both.
-- `log::write`: the system reads the tag and the text up to their first
+- `log::write_log`: the system reads the tag and the text up to their first
   zero bytes, which the `where` puts inside the slices.
 
 - In `activity/`, each function that hands a handle's number to Android

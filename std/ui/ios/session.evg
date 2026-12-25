@@ -1,0 +1,124 @@
+use std::objc::arguments::Arguments;
+use std::objc::id::Id;
+use std::objc::selector::Selector;
+use std::time::instant::Instant;
+use std::ui::app::App;
+use std::ui::event::Event;
+use std::ui::ios::doors::*;
+use std::ui::ios::drawing::Drawing;
+use std::ui::ios::drawing::selector;
+use std::ui::native::stage::Stage;
+
+type Session<M: Copy, A: App<M>> = struct {
+	stage: Stage<M, A>;
+	window: Id;
+	view: Id;
+	link: Option<Id>;
+	drawing: Option<Drawing>;
+	scale: f32;
+	width: usize;
+	height: usize;
+	active: bool;
+};
+
+impl<M, A> Session<M, A> {
+	fn new(stage: Stage<M, A>, window: Id, view: Id, scale: f32) -> Self {
+		Self {
+			stage: stage,
+			window: window,
+			view: view,
+			link: Option<Id>::None(),
+			drawing: Option<Drawing>::None(),
+			scale: scale,
+			width: 0,
+			height: 0,
+			active: true,
+		}
+	}
+
+	mut method& laid_out() {
+		if self.drawing is None {
+			self.drawing = Drawing::open(&self.view, &mut self.stage.glyphs.atlas);
+			if self.drawing is Some {
+				self.stage.most = self.stage.most.min(self.drawing.get().renderer.most);
+			}
+		} else if !self.drawing.get().stored() {
+			self.drawing = Option<Drawing>::None();
+		}
+		if self.drawing is Some {
+			self.width = self.drawing.get().width;
+			self.height = self.drawing.get().height;
+		}
+		self.stage.changed = true;
+	}
+
+	mut method& frame(now: Instant) {
+		if !self.active {
+			return;
+		}
+		self.stage.answer(self.stage.gestures.frame());
+		self.stage.answer(self.stage.gestures.tick(now));
+		self.stage.tick(now);
+		let changed = self.stage.frame(self.width, self.height, self.scale);
+		if self.drawing is None || !changed && self.stage.list.lives.len == 0 {
+			return;
+		}
+		self.drawing
+			.get()
+			.show(&self.stage.batch, &mut self.stage.glyphs.atlas, &self.stage.list.pictures);
+	}
+
+	mut method& touches(phase: usize, touches: Option<Id>) {
+		if touches is None {
+			return;
+		}
+		if phase == CANCELLED {
+			self.stage.lose();
+			return;
+		}
+		let all = touches.unwrap().send(selector("allObjects\0"), &Arguments::none());
+		if all is Err {
+			return;
+		}
+		let list = all.unwrap().object();
+		if list is None {
+			return;
+		}
+		let array = list.unwrap();
+		let count = array.send(selector("count\0"), &Arguments::none());
+		if count is Err {
+			return;
+		}
+		for i in 0..count.unwrap().unsigned() {
+			let item = array.send(selector("objectAtIndex:\0"), &Arguments::none().word(i));
+			if item is Ok {
+				let touch = item.unwrap().object();
+				if touch is Some {
+					self.touch(phase, &touch.unwrap());
+				}
+			}
+		}
+	}
+
+	mut method& touch(phase: usize, touch: &Id) {
+		let located = touch.send(
+			selector("locationInView:\0"),
+			&Arguments::none().object(&self.view),
+		);
+		if located is Err {
+			return;
+		}
+		let point = located.unwrap().point();
+		let x = point.x.into_f32() * self.scale;
+		let y = point.y.into_f32() * self.scale;
+		let pointer = touch.word();
+		let told = if phase == BEGAN {
+			self.stage.press(pointer, x, y, Instant::now())
+		} else if phase == MOVED {
+			self.stage.move(pointer, x, y)
+		} else {
+			self.stage.lift(pointer, x, y)
+		};
+		self.stage.answer(told);
+	}
+}

@@ -1,0 +1,48 @@
+use core::mach_o::executable;
+use machine::asm::*;
+use machine::foreign::*;
+use machine::machine::call;
+use machine::machine::jump;
+use machine::register::*;
+use platform::image::*;
+
+ideal fn found() -> list(Byte) {
+	access(true, X16, X17, 0, 8)
+		++ three(ADD, X17, X17, X16)
+		++ access(false, X17, X28, RUNTIME_AT, 8)
+		++ access(true, X16, X28, DOOR_AT, 8)
+}
+
+ideal fn remembered() -> list(Byte) {
+	let bytes: list(Byte) = [];
+	for i in 0..3 {
+		bytes = bytes
+			++ access(false, Register { code: i, float: false }, X17, ARGUMENTS_AT + 8 * i, 8);
+	}
+	jump_on_set(X16, bytes.len()) ++ bytes
+}
+
+ideal fn start(main: Integer) -> list(Byte) {
+	let stubs: list(Byte) = [];
+	for i in 0..DOORS {
+		stubs = stubs ++ mov_ri(X16, i) ++ jump(DOOR * (DOORS - i) - 8);
+	}
+	let enter = stubs ++ add_ri(SP, SP, -RECORD) ++ kept(false) ++ add_ri(X28, SP, 0) ++ arrived();
+	let known = enter ++ address_ahead(X17, -8 - enter.len()) ++ found() ++ remembered();
+	let ready = known ++ located(known.len(), 0, DOORS_AT);
+	ready
+		++ call(main - ready.len() - 4)
+		++ access(true, X0, SP, RESULT_AT, 8)
+		++ access(true, V0, SP, RESULT_AT, 8)
+		++ kept(true)
+		++ add_ri(SP, SP, RECORD)
+		++ RETURN
+}
+
+ideal fn header(code_size: Integer) -> list(Byte) {
+	executable::header(IMAGE, code_size)
+}
+
+ideal fn trailer(code_size: Integer) -> list(Byte) {
+	executable::trailer(IMAGE, code_size)
+}

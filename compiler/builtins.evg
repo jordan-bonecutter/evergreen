@@ -18,7 +18,7 @@ fn builtin_table(types: &mut Types) -> HashMap(str, Value) {
 	table.insert("never", Value::of_type(types.never));
 	table.insert("owned", Value::builtin(builtin::OWNED));
 	table.insert("shared", Value::builtin(builtin::SHARED));
-	table.insert("list", Value::builtin(builtin::LIST));
+	table.insert("list", Value::builtin(builtin::LIST_TYPE));
 	table.insert("array_head", Value::builtin(builtin::ARRAY_HEAD));
 	table.insert("array", Value::builtin(builtin::ARRAY));
 	table.insert("shape", Value::builtin(builtin::SHAPE));
@@ -42,13 +42,13 @@ fn builtin_call(
 	at: usize,
 ) -> Value {
 	if code == builtin::FAIL {
-		return fail(evaluator, arguments, scope, at);
+		return builtin_fail(evaluator, arguments, scope, at);
 	}
 	if code == builtin::REGISTER_OP {
-		return register_op(evaluator, arguments, scope, at);
+		return builtin_register_op(evaluator, arguments, scope, at);
 	}
 	if code == builtin::STACK_OP {
-		return stack_op(evaluator, arguments, scope, at);
+		return builtin_stack_op(evaluator, arguments, scope, at);
 	}
 	if code == builtin::BYTE_FROM || code == builtin::INTEGER_FROM {
 		return from(evaluator, code, arguments, scope, at);
@@ -59,7 +59,7 @@ fn builtin_call(
 	let first = evaluator.binding(arguments, 0).value;
 	let of = evaluator.type_at(first, scope);
 	if code == builtin::ARRAY {
-		return array(evaluator, of, arguments, scope, at);
+		return builtin_array(evaluator, of, arguments, scope, at);
 	}
 	let asks = code == builtin::HAS_MEMBER
 		|| code == builtin::NEEDS_DROP
@@ -86,7 +86,7 @@ fn builtin_call(
 		return Value::boolean(info.mutable && (info.kind == TypeInfo::REF || info.root != 0));
 	}
 	if code == builtin::HAS_MEMBER {
-		return has_member(evaluator, of, arguments, scope, at);
+		return builtin_has_member(evaluator, of, arguments, scope, at);
 	}
 	if code == builtin::NEEDS_DROP {
 		let standing = evaluator.standing;
@@ -105,7 +105,7 @@ fn of_type(evaluator: &mut Evaluator, code: usize, of: usize, at: usize) -> Valu
 	if code == builtin::SHARED {
 		return Value::of_type(evaluator.types.pointer(TypeInfo::SHARED, of, false));
 	}
-	if code == builtin::LIST {
+	if code == builtin::LIST_TYPE {
 		return Value::of_type(evaluator.types.sequence(TypeInfo::LIST, of, 0));
 	}
 	if code == builtin::ARRAY_HEAD {
@@ -124,7 +124,13 @@ fn of_type(evaluator: &mut Evaluator, code: usize, of: usize, at: usize) -> Valu
 	evaluator.fail(at, "unknown builtin")
 }
 
-fn array(evaluator: &mut Evaluator, of: usize, arguments: usize, scope: usize, at: usize) -> Value {
+fn builtin_array(
+	evaluator: &mut Evaluator,
+	of: usize,
+	arguments: usize,
+	scope: usize,
+	at: usize,
+) -> Value {
 	if evaluator.tree.count(arguments) == 1 {
 		return evaluator.error(at, "`array` takes a type and a count");
 	}
@@ -169,7 +175,7 @@ fn shares(evaluator: &mut Evaluator, ty: usize, seen: &mut Vec(usize)) -> bool {
 	false
 }
 
-fn has_member(
+fn builtin_has_member(
 	evaluator: &mut Evaluator,
 	of: usize,
 	arguments: usize,
@@ -187,7 +193,7 @@ fn has_member(
 	Value::boolean(evaluator.type_member(of, text.leak().as_str(), at).is_some())
 }
 
-fn fail(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: usize) -> Value {
+fn builtin_fail(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: usize) -> Value {
 	let base = evaluator.pending.len;
 	evaluator.arguments(arguments, scope);
 	let message = String::new();
@@ -218,7 +224,12 @@ fn from(
 	value
 }
 
-fn register_op(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: usize) -> Value {
+fn builtin_register_op(
+	evaluator: &mut Evaluator,
+	arguments: usize,
+	scope: usize,
+	at: usize,
+) -> Value {
 	let op = OpInfo {
 		emit: Value::unit(),
 		operands: Value::list(0, 0),
@@ -297,7 +308,7 @@ fn cornered(evaluator: &mut Evaluator, value: Value, op: &mut OpInfo) -> bool {
 	true
 }
 
-fn stack_op(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: usize) -> Value {
+fn builtin_stack_op(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: usize) -> Value {
 	let op = OpInfo {
 		emit: Value::unit(),
 		operands: Value::list(0, 0),

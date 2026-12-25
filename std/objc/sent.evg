@@ -1,0 +1,159 @@
+use platform::objc::*;
+use std::ended::Ended;
+use std::objc::arguments::Arguments;
+use std::objc::encoding::types;
+use std::objc::family::*;
+use std::objc::id::Id;
+use std::objc::refused::Refused;
+use std::objc::returned::Returned;
+use std::objc::selector::Selector;
+use std::objc::value::*;
+use std::result::Result;
+
+const WORDS: usize = 6;
+const FLOATS: usize = 4;
+
+fn spelled(kinds: &Vec<u8>, text: str) -> bool {
+	if kinds.len != text.len {
+		return false;
+	}
+	for i in 0..text.len {
+		if kinds[i] != text[i] {
+			return false;
+		}
+	}
+	true
+}
+
+fn encoded(method: usize) -> Option<Vec<Vec<u8>>> by {trustme} {
+	let word = type_encoding(method);
+	if word == 0 {
+		return Option<Vec<Vec<u8>>>::None();
+	}
+	types((*(&word as &const Ended)).text())
+}
+
+fn refused(message: str) -> Result<Returned, Refused> {
+	Result<Returned, Refused>::Err(Refused::because(message))
+}
+
+fn sent(receiver: usize, selector: Selector, arguments: &Arguments) -> Result<Returned, Refused>
+	by {trustme}
+{
+	if receiver == 0 {
+		return refused("a message to nil");
+	}
+	let method = instance_method(object_class(receiver), selector.word());
+	if method == 0 {
+		return refused("the receiver has no method of that name");
+	}
+	let parsed = encoded(method);
+	if parsed is None {
+		return refused("the method's type encoding cannot be read");
+	}
+	let all = parsed.unwrap();
+	if all.len < 3 || !spelled(&all[1], "@") || !spelled(&all[2], ":") {
+		return refused("the method's type encoding is not a method's");
+	}
+	let wanted = Vec<u8>::new();
+	for i in 3..all.len {
+		for j in 0..all[i].len {
+			wanted.push(all[i][j]);
+		}
+	}
+	let values = &arguments.values;
+	if wanted.len != values.len {
+		return refused("the arguments are not the method's");
+	}
+	let words: array(usize, WORDS) = [0; WORDS];
+	let floats: array(f64, FLOATS) = [0.0; FLOATS];
+	let word_count: usize = 0;
+	let float_count: usize = 0;
+	for i in 0..values.len {
+		let value = &values[i];
+		if value.kind != wanted[i] {
+			return refused("the arguments are not the method's");
+		}
+		if value.kind == 'd' || value.kind == 'f' {
+			if float_count >= FLOATS {
+				return refused("a message takes at most four floats");
+			}
+			floats[float_count] = double_of(value.bits);
+			float_count += 1;
+		} else {
+			if word_count >= WORDS {
+				return refused("a message takes at most six words besides its receiver");
+			}
+			words[word_count] = value.word().into_usize();
+			word_count += 1;
+		}
+	}
+	let result = &all[0];
+	let family = selector.family;
+	if family == CONSUMING {
+		retain(receiver);
+	}
+	let returned = Returned { word: 0, floats: [0.0; FLOATS], object: Option<Id>::None() };
+	if result.len == 0 || spelled(result, "i") || spelled(result, "@") {
+		returned.word = send(
+			receiver,
+			selector.word(),
+			words[0],
+			words[1],
+			words[2],
+			words[3],
+			words[4],
+			words[5],
+			floats[0],
+			floats[1],
+			floats[2],
+			floats[3],
+		).into_u64();
+	} else if spelled(result, "d") || spelled(result, "f") {
+		let value = send_float(
+			receiver,
+			selector.word(),
+			words[0],
+			words[1],
+			words[2],
+			words[3],
+			words[4],
+			words[5],
+			floats[0],
+			floats[1],
+			floats[2],
+			floats[3],
+		);
+		returned.floats[0] = value;
+		returned.word = double_bits(value);
+	} else if spelled(result, "dd") || spelled(result, "ddd") || spelled(result, "dddd") {
+		send_quad(
+			receiver,
+			selector.word(),
+			words[0],
+			words[1],
+			words[2],
+			words[3],
+			words[4],
+			words[5],
+			floats[0],
+			floats[1],
+			floats[2],
+			floats[3],
+			&mut returned.floats as usize,
+		);
+	} else {
+		if family == CONSUMING {
+			release(receiver);
+		}
+		return refused("the method returns what a message cannot carry");
+	}
+	if spelled(result, "@") {
+		returned.object = if family == BORROWED {
+			Id::retained(returned.word.into_usize())
+		} else {
+			Id::adopted(returned.word.into_usize())
+		};
+	}
+	Result<Returned, Refused>::Ok(returned)
+}

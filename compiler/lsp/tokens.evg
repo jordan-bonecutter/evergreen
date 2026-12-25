@@ -9,11 +9,11 @@ use token::PUNCT;
 use token::Token;
 use token::WORD;
 
-const PARAMETER: usize = 0;
-const VARIABLE: usize = 1;
-const PROPERTY: usize = 2;
-const FUNCTION: usize = 3;
-const METHOD: usize = 4;
+const PARAMETER_TOKEN: usize = 0;
+const VARIABLE_TOKEN: usize = 1;
+const PROPERTY_TOKEN: usize = 2;
+const FUNCTION_TOKEN: usize = 3;
+const METHOD_TOKEN: usize = 4;
 const DECLARATION: usize = 1;
 const MUTABLE: usize = 2;
 const TRUSTED: usize = 4;
@@ -105,12 +105,12 @@ fn mutated(finder: &Finder, tokens: &Vec(Token), binders: &Chains) -> Vec(bool) 
 	let marks = Vec(bool)::filled(false, finder.binders.len);
 	for i in 0..tokens.len {
 		let token = tokens[i];
-		let lent = i >= 2 && is_punct(tokens, i - 1, "mut") && is_punct(tokens, i - 2, "&");
+		let lent = i >= 2 && token_is(tokens, i - 1, "mut") && token_is(tokens, i - 2, "&");
 		let written = i + 1 < tokens.len
 			&& tokens.try_index(i + 1).unwrap().kind == PUNCT
 			&& is_assignment(tokens.try_index(i + 1).unwrap().text)
-			&& !is_punct(tokens, i - 1, "let");
-		if token.kind == WORD && (lent || written) && !is_punct(tokens, i - 1, ".") {
+			&& !token_is(tokens, i - 1, "let");
+		if token.kind == WORD && (lent || written) && !token_is(tokens, i - 1, ".") {
 			let binder = binder_at(finder, binders, token.text, token.at);
 			if binder.is_some() {
 				*marks.try_index(binder.unwrap()).unwrap() = true;
@@ -130,18 +130,18 @@ fn classify(
 	mutated: &Vec(bool),
 ) -> Option(usize) {
 	let token = *tokens.try_index(i).unwrap();
-	let after_dot = is_punct(tokens, i - 1, ".");
-	let called = is_punct(tokens, i + 1, "(");
+	let after_dot = token_is(tokens, i - 1, ".");
+	let called = token_is(tokens, i + 1, "(");
 	if token.text[0] >= 'A' && token.text[0] <= 'Z' {
 		return Option(usize)::None();
 	}
-	if is_punct(tokens, i - 1, "fn") {
-		return Option(usize)::Some(FUNCTION * 16 + DECLARATION);
+	if token_is(tokens, i - 1, "fn") {
+		return Option(usize)::Some(FUNCTION_TOKEN * 16 + DECLARATION);
 	}
-	if is_punct(tokens, i - 1, "method")
-		|| is_punct(tokens, i - 2, "method") && is_punct(tokens, i - 1, "&")
+	if token_is(tokens, i - 1, "method")
+		|| token_is(tokens, i - 2, "method") && token_is(tokens, i - 1, "&")
 	{
-		return Option(usize)::Some(METHOD * 16 + DECLARATION);
+		return Option(usize)::Some(METHOD_TOKEN * 16 + DECLARATION);
 	}
 	if called {
 		let open = tokens.try_index(i + 1).unwrap().at - finder.source.start;
@@ -158,12 +158,14 @@ fn classify(
 		} else {
 			0
 		};
-		return Option(usize)::Some((if after_dot { METHOD } else { FUNCTION }) * 16 + modifiers);
+		return Option(usize)::Some(
+			(if after_dot { METHOD_TOKEN } else { FUNCTION_TOKEN }) * 16 + modifiers
+		);
 	}
 	if after_dot {
-		return Option(usize)::Some(PROPERTY * 16);
+		return Option(usize)::Some(PROPERTY_TOKEN * 16);
 	}
-	if is_punct(tokens, i - 1, "::") || is_punct(tokens, i + 1, "::") {
+	if token_is(tokens, i - 1, "::") || token_is(tokens, i + 1, "::") {
 		return Option(usize)::None();
 	}
 	let binder = binder_at(finder, binders, token.text, token.at);
@@ -172,7 +174,11 @@ fn classify(
 	}
 	let found = *finder.binders.try_index(binder.unwrap()).unwrap();
 	let node = *finder.evaluator.tree.nodes.try_index(found.node).unwrap();
-	let kind = if node.kind == LET || finder.binds(found.node) { VARIABLE } else { PARAMETER };
+	let kind = if node.kind == LET || finder.binds(found.node) {
+		VARIABLE_TOKEN
+	} else {
+		PARAMETER_TOKEN
+	};
 	let declaring = token.at <= found.named && token.at + token.text.len >= found.named
 		|| node.kind != LET && token.at == node.at;
 	let modifiers = (if declaring { DECLARATION } else { 0 })
@@ -180,7 +186,7 @@ fn classify(
 	Option(usize)::Some(kind * 16 + modifiers)
 }
 
-fn is_punct(tokens: &Vec(Token), index: usize, text: str) -> bool {
+fn token_is(tokens: &Vec(Token), index: usize, text: str) -> bool {
 	index < tokens.len && tokens.index(index).text == text
 }
 

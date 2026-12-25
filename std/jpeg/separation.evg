@@ -3,7 +3,7 @@ use std::image::image::Image;
 use std::jpeg::memory::store_word;
 use std::jpeg::raster::Raster;
 use std::jpeg::rgb::*;
-use std::mem::block;
+use std::mem::block_at;
 use std::zlib::common::bytes::word;
 
 fn coloured(row: str, at: usize) -> (u64, u64, u64) where at <= row.len && row.len - at >= 26 {
@@ -58,8 +58,8 @@ fn colour_row(
 		let g = row[at + 1].into_i64();
 		let b = row[at + 2].into_i64();
 		bytes[luma + x] = luma_of(r, g, b);
-		bytes[blue + x] = blue_of(r, g, b);
-		bytes[red + x] = red_of(r, g, b);
+		bytes[blue + x] = blue_difference(r, g, b);
+		bytes[red + x] = red_difference(r, g, b);
 		x += 1;
 		at += channels;
 	}
@@ -73,7 +73,7 @@ fn colour_row(
 	}
 }
 
-fn grey_row(
+fn grey_from_channels(
 	row: str,
 	channels: usize,
 	width: usize,
@@ -140,7 +140,7 @@ fn separated(image: &Image, grey: bool, stride: usize, rows: usize) -> Raster {
 		let red = blue + plane;
 		if row.is_some() && luma <= raster.bytes.len && raster.bytes.len - luma >= stride {
 			if grey {
-				grey_row(row.unwrap(), channels, width, &mut raster.bytes, luma, stride);
+				grey_from_channels(row.unwrap(), channels, width, &mut raster.bytes, luma, stride);
 			} else if blue <= raster.bytes.len
 				&& raster.bytes.len - blue >= stride
 				&& red <= raster.bytes.len
@@ -191,8 +191,8 @@ fn halved(full: &Raster, first: usize, rows: usize, height: usize) -> Raster {
 			&& at <= samples.len
 			&& samples.len - at >= 16
 		{
-			let upper = words_of_bytes(block(samples, at));
-			let lower = words_of_bytes(block(samples, bottom));
+			let upper = words_of_bytes(block_at(samples, at));
+			let lower = words_of_bytes(block_at(samples, bottom));
 			let total = (upper & mask)
 				+ shift_right_words(upper, 8)
 				+ (lower & mask)
