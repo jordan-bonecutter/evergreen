@@ -1,0 +1,372 @@
+use std::font::axes::Axes;
+use std::font::axes::MOST_AXES;
+use std::font::axis::Axis;
+use std::font::budget::Budget;
+use std::font::cursor::Cursor;
+use std::font::delta::Delta;
+use std::font::glyph_variations::GlyphVariations;
+use std::font::outline::Outline;
+use std::font::outline_point::OutlinePoint;
+use std::font::refill::refill;
+use std::font::tables::Tables;
+use std::font::tuple::Tuple;
+
+const SHARED_POINTS: u16 = 0x8000;
+const COUNT: u16 = 0x0fff;
+const EMBEDDED: u16 = 0x8000;
+const INTERMEDIATE: u16 = 0x4000;
+const PRIVATE_POINTS: u16 = 0x2000;
+const INDEX: u16 = 0x0fff;
+const POINT_WORDS: u8 = 0x80;
+const POINT_RUN: u8 = 0x7f;
+const DELTA_ZEROS: u8 = 0x80;
+const DELTA_WORDS: u8 = 0x40;
+const DELTA_LONGS: u8 = 0xc0;
+const DELTA_RUN: u8 = 0x3f;
+
+type Variations = struct {
+	axes: Axes;
+	glyphs: GlyphVariations;
+	coordinates: array(i16, MOST_AXES);
+	moved: bool;
+};
+
+fn numbers(cursor: &mut Cursor, total: usize, into: &mut Vec<usize>) {
+	into.clear();
+	let first = cursor.byte().into_usize();
+	if first == 0 {
+		for point in 0..total {
+			into.push(point);
+		}
+		return;
+	}
+	let count = if first & 0x80 != 0 {
+		((first & 0x7f) << 8) | cursor.byte().into_usize()
+	} else {
+		first
+	};
+	let point: usize = 0;
+	while into.len < count && !cursor.failed {
+		let control = cursor.byte();
+		let run = (control & POINT_RUN).into_usize() + 1;
+		for time in 0..run.min(count - into.len) {
+			point += if control & POINT_WORDS != 0 {
+				cursor.word().into_usize()
+			} else {
+				cursor.byte().into_usize()
+			};
+			into.push(point);
+		}
+	}
+}
+
+fn packed(cursor: &mut Cursor, count: usize, into: &mut Vec<f32>) {
+	into.clear();
+	while into.len < count && !cursor.failed {
+		let control = cursor.byte();
+		let run = (control & DELTA_RUN).into_usize() + 1;
+		for time in 0..run.min(count - into.len) {
+			let value: i32 = 0;
+			if control & DELTA_LONGS == DELTA_LONGS {
+				value = cursor.signed_long();
+			} else if control & DELTA_WORDS != 0 {
+				value = cursor.signed_word().into_i32();
+			} else if control & DELTA_ZEROS == 0 {
+				value = (cursor.byte().into_i8_trunc()).into_i32();
+			}
+			into.push(value.into_f32());
+		}
+	}
+}
+
+fn paired(
+	listed: &Vec<usize>,
+	chunk: &mut Cursor,
+	total: usize,
+	budget: &mut Budget,
+) -> Option<Vec<(usize, Delta)>> {
+	let x = Vec<f32>::new();
+	let y = Vec<f32>::new();
+	packed(chunk, listed.len, &mut x);
+	packed(chunk, listed.len, &mut y);
+	if chunk.failed
+		|| x.len != listed.len
+		|| y.len != listed.len
+		|| !budget.spend(total + listed.len)
+	{
+		return Option<Vec<(usize, Delta)>>::none();
+	}
+	let deltas = Vec<(usize, Delta)>::with_capacity(listed.len);
+	for at in 0..listed.len {
+		deltas.push((listed[at], Delta { x: x[at], y: y[at] }));
+	}
+	Option<Vec<(usize, Delta)>>::some(deltas)
+}
+
+fn region(
+	coordinates: &array(i16, MOST_AXES),
+	count: usize,
+	peak: str,
+	start: str,
+	end: str,
+	intermediate: bool,
+) -> f64 {
+	let peaks = Cursor::new(peak);
+	let starts = Cursor::new(start);
+	let ends = Cursor::new(end);
+	let scalar: f64 = 1.0;
+	for axis in 0..count.min(MOST_AXES) {
+		let top = peaks.signed_word().into_i32();
+		let low = if intermediate { starts.signed_word().into_i32() } else { top.min(0) };
+		let high = if intermediate { ends.signed_word().into_i32() } else { top.max(0) };
+		let at = coordinates[axis].into_i32();
+		if top == 0 || low > top || top > high || (low < 0 && high > 0) || at == top {
+			continue;
+		}
+		if at <= low || at >= high {
+			return 0.0;
+		}
+		if at < top {
+			scalar *= (at - low).into_f64() / (top - low).into_f64();
+		} else {
+			scalar *= (high - at).into_f64() / (high - top).into_f64();
+		}
+	}
+	if peaks.failed || starts.failed || ends.failed { 0.0 } else { scalar }
+}
+
+fn shifted(at: f32, from: f32, to: f32, moved_from: f32, moved_to: f32) -> f32 {
+	if from == to {
+		return if moved_from == moved_to { moved_from } else { 0.0 };
+	}
+	if from > to {
+		return shifted(at, to, from, moved_to, moved_from);
+	}
+	if at <= from {
+		return moved_from;
+	}
+	if at >= to {
+		return moved_to;
+	}
+	moved_from + (at - from) * (moved_to - moved_from) / (to - from)
+}
+
+fn untouched(
+	points: &Vec<OutlinePoint>,
+	first: usize,
+	start: usize,
+	end: usize,
+	from: usize,
+	to: usize,
+	local: &mut Vec<Delta>,
+) {
+	let around = fn(at: usize) -> usize { if at == end { start } else { at + 1 } };
+	let left = points.try_index(first + from);
+	let right = points.try_index(first + to);
+	let moved_left = local.try_index(from);
+	let moved_right = local.try_index(to);
+	if left is None || right is None || moved_left is None || moved_right is None {
+		return;
+	}
+	let a = *left.unwrap();
+	let b = *right.unwrap();
+	let da = *moved_left.unwrap();
+	let db = *moved_right.unwrap();
+	let at = around(from);
+	while at != to {
+		let point = points.try_index(first + at);
+		let moved = local.try_index(at);
+		if point is None || moved is None {
+			return;
+		}
+		let original = *point.unwrap();
+		*moved.unwrap() = Delta {
+			x: shifted(original.x, a.x, b.x, da.x, db.x),
+			y: shifted(original.y, a.y, b.y, da.y, db.y),
+		};
+		at = around(at);
+	}
+}
+
+fn interpolate(
+	points: &Vec<OutlinePoint>,
+	first: usize,
+	start: usize,
+	end: usize,
+	touched: &Vec<bool>,
+	local: &mut Vec<Delta>,
+) {
+	if start > end || end >= touched.len {
+		return;
+	}
+	let begin = start;
+	while begin <= end && !touched[begin] {
+		begin += 1;
+	}
+	if begin > end {
+		return;
+	}
+	let last = begin;
+	let at = begin;
+	fact inside = at <= end;
+	for step in start..end + 1 {
+		at = if at == end { start } else { at + 1 };
+		if touched[at] {
+			untouched(points, first, start, end, last, at, local);
+			last = at;
+		}
+	}
+}
+
+impl Variations {
+	fn of(found: &Tables) -> Option<Variations> {
+		let axes = found
+			.find("fvar")
+			.and_then(fn(table: str) -> Option<Axes> { Axes::of(table, found.find("avar")) });
+		if axes is None {
+			return Option<Variations>::none();
+		}
+		let count = axes.get().count;
+		found
+			.find("gvar")
+			.and_then(fn(table: str) -> Option<GlyphVariations> {
+				GlyphVariations::of(table, count)
+			})
+			.map(fn(glyphs: GlyphVariations) -> Variations {
+				Variations {
+					axes: axes.unwrap(),
+					glyphs: glyphs,
+					coordinates: [0; MOST_AXES],
+					moved: false,
+				}
+			})
+	}
+
+	method& varied(axes: &Vec<Axis>) -> Variations {
+		let coordinates = self.coordinates;
+		for axis in axes.iter() {
+			for at in 0..self.axes.count.min(MOST_AXES) {
+				if self.axes.tagged(at, axis.tag) {
+					coordinates[at] = self.axes.normalised(at, axis.value);
+				}
+			}
+		}
+		let moved = false;
+		for at in 0..MOST_AXES {
+			moved = moved || coordinates[at] != 0;
+		}
+		Variations { axes: self.axes, glyphs: self.glyphs, coordinates: coordinates, moved: moved }
+	}
+
+	method& tuples(glyph: u16, total: usize, budget: &mut Budget) -> Option<Vec<Tuple>> {
+		let tuples = Vec<Tuple>::new();
+		let found = self.glyphs.find(glyph);
+		if found is None || found.get().len == 0 {
+			return Option<Vec<Tuple>>::some(tuples);
+		}
+		let data = found.unwrap();
+		let header = Cursor::new(data);
+		let counted = header.word();
+		let serialized = data.try_after(header.word().into_usize());
+		if serialized is None {
+			return Option<Vec<Tuple>>::none();
+		}
+		let body = Cursor::new(serialized.unwrap());
+		let shared = Vec<usize>::new();
+		if counted & SHARED_POINTS != 0 {
+			numbers(&mut body, total, &mut shared);
+		}
+		let listed = Vec<usize>::new();
+		let size = 2 * self.glyphs.axes;
+		for index in 0..(counted & COUNT).into_usize() {
+			let bytes = header.word().into_usize();
+			let flags = header.word();
+			let peak = if flags & EMBEDDED != 0 {
+				Option<str>::some(header.take(size))
+			} else {
+				self.glyphs.peak((flags & INDEX).into_usize())
+			};
+			let intermediate = flags & INTERMEDIATE != 0;
+			let start = if intermediate { header.take(size) } else { "" };
+			let end = if intermediate { header.take(size) } else { "" };
+			let chunk = Cursor::new(body.take(bytes));
+			if peak is None || header.failed || body.failed {
+				return Option<Vec<Tuple>>::none();
+			}
+			let scalar = region(
+				&self.coordinates,
+				self.axes.count,
+				peak.unwrap(),
+				start,
+				end,
+				intermediate,
+			);
+			if scalar == 0.0 {
+				continue;
+			}
+			let private = flags & PRIVATE_POINTS != 0;
+			if private {
+				numbers(&mut chunk, total, &mut listed);
+			}
+			let deltas = paired(if private { &listed } else { &shared }, &mut chunk, total, budget);
+			if deltas is None {
+				return Option<Vec<Tuple>>::none();
+			}
+			tuples.push(Tuple { scalar: scalar, deltas: deltas.unwrap() });
+		}
+		Option<Vec<Tuple>>::some(tuples)
+	}
+
+	method& deltas(
+		glyph: u16,
+		count: usize,
+		outline: &Outline,
+		first: usize,
+		contours: usize,
+		budget: &mut Budget,
+	) -> Option<Vec<Delta>> {
+		let total = count + 4;
+		let tuples = self.tuples(glyph, total, budget);
+		if tuples is None || tuples.get().len == 0 {
+			return tuples.map(fn(empty: Vec<Tuple>) -> Vec<Delta> { Vec<Delta>::new() });
+		}
+		let still = Delta { x: 0.0, y: 0.0 };
+		let sum = Vec<Delta>::filled(still, total);
+		let local = Vec<Delta>::filled(still, total);
+		let touched = Vec<bool>::filled(false, total);
+		for tuple in tuples.get().iter() {
+			refill(&mut local, still, total);
+			refill(&mut touched, false, total);
+			for at in 0..tuple.deltas.len {
+				let entry = tuple.deltas[at];
+				if entry.0 < local.len && entry.0 < touched.len {
+					local[entry.0] = entry.1;
+					touched[entry.0] = true;
+				}
+			}
+			let start = first;
+			for at in contours..outline.ends.len {
+				let end = outline.ends[at];
+				if end >= start {
+					interpolate(
+						&outline.points,
+						first,
+						start - first,
+						end - first,
+						&touched,
+						&mut local,
+					);
+				}
+				start = end + 1;
+			}
+			let scale = tuple.scalar.into_f32();
+			for at in 0..total.min(local.len).min(sum.len) {
+				sum[at] = Delta {
+					x: sum[at].x + scale * local[at].x,
+					y: sum[at].y + scale * local[at].y,
+				};
+			}
+		}
+		Option<Vec<Delta>>::some(sum)
+	}
+}

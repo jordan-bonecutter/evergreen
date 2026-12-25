@@ -1,0 +1,46 @@
+use std::font::big::long;
+use std::font::big::word;
+use std::font::locations::Locations;
+
+type GlyphVariations = struct {
+	axes: usize;
+	shared: str;
+	places: Locations;
+	data: str;
+};
+
+impl GlyphVariations {
+	fn of(table: str, axes: usize) -> Option<GlyphVariations> {
+		if table.len < 20 || word(table, 0) != 1 || word(table, 4).into_usize() != axes {
+			return Option<GlyphVariations>::none();
+		}
+		let size = 2 * axes * word(table, 6).into_usize();
+		let shared = table
+			.try_after(long(table, 8).into_usize())
+			.and_then(fn(rest: str) -> Option<str> { rest.try_slice(0, size) });
+		let places = Locations::of(
+			table.after(20),
+			word(table, 14) & 1 != 0,
+			word(table, 12).into_usize(),
+		);
+		let data = table.try_after(long(table, 16).into_usize());
+		if shared is None || places is None || data is None {
+			return Option<GlyphVariations>::none();
+		}
+		Option<GlyphVariations>::some(GlyphVariations {
+			axes: axes,
+			shared: shared.unwrap(),
+			places: places.unwrap(),
+			data: data.unwrap(),
+		})
+	}
+
+	method& find(glyph: u16) -> Option<str> {
+		self.places.find(glyph, self.data)
+	}
+
+	method& peak(index: usize) -> Option<str> {
+		let size = 2 * self.axes;
+		self.shared.try_slice(index * size, index * size + size)
+	}
+}

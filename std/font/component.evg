@@ -1,0 +1,63 @@
+use std::font::cursor::Cursor;
+
+const WORDS: u16 = 1;
+const OFFSETS: u16 = 2;
+const SCALE: u16 = 8;
+const MORE: u16 = 32;
+const TWO_SCALES: u16 = 64;
+const MATRIX: u16 = 128;
+
+type Component = struct {
+	flags: u16;
+	glyph: u16;
+	dx: f32;
+	dy: f32;
+	xx: f32;
+	xy: f32;
+	yx: f32;
+	yy: f32;
+};
+
+fn fraction(cursor: &mut Cursor) -> f32 {
+	cursor.signed_word().into_f32() / 16384.0
+}
+
+fn offset(cursor: &mut Cursor, flags: u16) -> f32 {
+	if flags & WORDS != 0 {
+		cursor.signed_word().into_f32()
+	} else {
+		(cursor.byte().into_i8_trunc()).into_f32()
+	}
+}
+
+impl Component {
+	fn read(cursor: &mut Cursor) -> Component {
+		let flags = cursor.word();
+		let glyph = cursor.word();
+		let dx = offset(cursor, flags);
+		let dy = offset(cursor, flags);
+		let part = Component {
+			flags: flags,
+			glyph: glyph,
+			dx: dx,
+			dy: dy,
+			xx: 1.0,
+			xy: 0.0,
+			yx: 0.0,
+			yy: 1.0,
+		};
+		if flags & SCALE != 0 {
+			part.xx = fraction(cursor);
+			part.yy = part.xx;
+		} else if flags & TWO_SCALES != 0 {
+			part.xx = fraction(cursor);
+			part.yy = fraction(cursor);
+		} else if flags & MATRIX != 0 {
+			part.xx = fraction(cursor);
+			part.xy = fraction(cursor);
+			part.yx = fraction(cursor);
+			part.yy = fraction(cursor);
+		}
+		part
+	}
+}

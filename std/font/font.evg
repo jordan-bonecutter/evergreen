@@ -1,30 +1,16 @@
+use std::font::axis::Axis;
 use std::font::big::signed_word;
 use std::font::big::word;
 use std::font::character_map::CharacterMap;
-use std::font::cursor::Cursor;
 use std::font::kerning::Kerning;
 use std::font::locations::Locations;
 use std::font::metrics::Metrics;
 use std::font::outline::Outline;
-use std::font::outline_point::OutlinePoint;
+use std::font::shapes::Shapes;
 use std::font::tables::Tables;
-
-const ON_CURVE: u8 = 1;
-const X_SHORT: u8 = 2;
-const Y_SHORT: u8 = 4;
-const REPEAT: u8 = 8;
-const X_SAME: u8 = 16;
-const Y_SAME: u8 = 32;
-
-const WORDS: u16 = 1;
-const OFFSETS: u16 = 2;
-const SCALE: u16 = 8;
-const MORE: u16 = 32;
-const TWO_SCALES: u16 = 64;
-const MATRIX: u16 = 128;
-
-const DEEPEST = 8;
-const MOST_PARTS = 256;
+use std::font::true_type::TrueType;
+use std::font::variations::Variations;
+use std::rc::Rc;
 
 type Font = struct {
 	units: f32;
@@ -33,15 +19,10 @@ type Font = struct {
 	gap: f32;
 	characters: CharacterMap;
 	metrics: Metrics;
-	locations: Locations;
-	glyphs: str;
-	kerning: Option<Kerning>;
+	shapes: Shapes;
+	kerning: Option<Rc(Kerning)>;
 	ascii: array(u16, 128);
 };
-
-fn fraction(cursor: &mut Cursor) -> f32 {
-	cursor.signed_word().into_f32() / 16384.0
-}
 
 impl Font {
 	fn parse(file: str) -> Option<Font> {
@@ -89,15 +70,36 @@ impl Font {
 			gap: signed_word(line, 8).into_f32(),
 			characters: characters.unwrap(),
 			metrics: metrics.unwrap(),
-			locations: locations.unwrap(),
-			glyphs: glyphs.unwrap(),
-			kerning: found.find("kern").and_then(Kerning::of),
+			shapes: Shapes::TrueType(TrueType {
+				locations: locations.unwrap(),
+				glyphs: glyphs.unwrap(),
+				variations: Variations::of(&found),
+			}),
+			kerning: found.find("kern").and_then(Kerning::of).map(Rc(Kerning)::new),
 			ascii: [0; 128],
 		};
 		for character in 0..128 {
 			font.ascii[character] = font.characters.glyph(character.into_u32());
 		}
 		Option<Font>::some(font)
+	}
+
+	method& varied(axes: &Vec<Axis>) -> Font {
+		Font {
+			units: self.units,
+			ascent: self.ascent,
+			descent: self.descent,
+			gap: self.gap,
+			characters: self.characters,
+			metrics: self.metrics,
+			shapes: self.shapes.varied(axes),
+			kerning: if self.kerning is Some {
+				Option<Rc(Kerning)>::some(self.kerning.get().copy())
+			} else {
+				Option<Rc(Kerning)>::none()
+			},
+			ascii: self.ascii,
+		}
 	}
 
 	method& glyph(character: u32) -> u16 {
@@ -116,146 +118,20 @@ impl Font {
 	}
 
 	method& advance(glyph: u16) -> f32 {
-		self.metrics.advance(glyph).into_f32()
+		let total = self.metrics.advance(glyph).into_f64()
+			+ self.shapes.advance_change(glyph)
+			+ 0.5;
+		if total < 1.0 { 0.0 } else { total.into_i64_trunc().into_f32() }
 	}
 
 	method& kerning(left: u16, right: u16) -> f32 {
 		if self.kerning is None {
 			return 0.0;
 		}
-		self.kerning.get().between(left, right).into_f32()
+		self.kerning.get().get().between(left, right).into_f32()
 	}
 
 	method& outline(glyph: u16, into: &mut Outline) -> bool {
-		into.clear();
-		let parts: usize = MOST_PARTS;
-		self.append(glyph, into, 0, &mut parts)
+		self.shapes.outline(glyph, into)
 	}
-
-	method& append(glyph: u16, into: &mut Outline, depth: usize, parts: &mut usize) -> bool {
-		let found = self.locations.find(glyph, self.glyphs);
-		if found is None || depth > DEEPEST {
-			return false;
-		}
-		let data = found.unwrap();
-		if data.len == 0 {
-			return true;
-		}
-		let cursor = Cursor::new(data);
-		let contours = cursor.signed_word();
-		cursor.skip(8);
-		if contours < 0 {
-			return self.compound(&mut cursor, into, depth, parts);
-		}
-		simple(&mut cursor, contours.into_usize(), into)
-	}
-
-	method& compound(
-		cursor: &mut Cursor,
-		into: &mut Outline,
-		depth: usize,
-		parts: &mut usize,
-	) -> bool {
-		let more = true;
-		while more {
-			if *parts == 0 {
-				return false;
-			}
-			*parts -= 1;
-			let flags = cursor.word();
-			let part = cursor.word();
-			let dx: f32 = 0.0;
-			let dy: f32 = 0.0;
-			if flags & WORDS != 0 {
-				dx = cursor.signed_word().into_f32();
-				dy = cursor.signed_word().into_f32();
-			} else {
-				dx = (cursor.byte().into_i8_trunc()).into_f32();
-				dy = (cursor.byte().into_i8_trunc()).into_f32();
-			}
-			let xx: f32 = 1.0;
-			let xy: f32 = 0.0;
-			let yx: f32 = 0.0;
-			let yy: f32 = 1.0;
-			if flags & SCALE != 0 {
-				xx = fraction(cursor);
-				yy = xx;
-			} else if flags & TWO_SCALES != 0 {
-				xx = fraction(cursor);
-				yy = fraction(cursor);
-			} else if flags & MATRIX != 0 {
-				xx = fraction(cursor);
-				xy = fraction(cursor);
-				yx = fraction(cursor);
-				yy = fraction(cursor);
-			}
-			if cursor.failed || flags & OFFSETS == 0 {
-				return false;
-			}
-			let first = into.points.len;
-			if !self.append(part, into, depth + 1, parts) {
-				return false;
-			}
-			for at in first..into.points.len {
-				let point = into.points[at];
-				into.points[at] = OutlinePoint {
-					x: xx * point.x + yx * point.y + dx,
-					y: xy * point.x + yy * point.y + dy,
-					on: point.on,
-				};
-			}
-			more = flags & MORE != 0;
-		}
-		true
-	}
-}
-
-fn simple(cursor: &mut Cursor, contours: usize, into: &mut Outline) -> bool {
-	let first = into.points.len;
-	let count: usize = 0;
-	for contour in 0..contours {
-		let end = cursor.word().into_usize() + 1;
-		if end < count {
-			return false;
-		}
-		count = end;
-		into.ends.push(first + end - 1);
-	}
-	cursor.skip(cursor.word().into_usize());
-	let flags = Vec<u8>::with_capacity(count);
-	while flags.len < count && !cursor.failed {
-		let flag = cursor.byte();
-		let repeats = if flag & REPEAT != 0 { cursor.byte().into_usize() + 1 } else { 1 };
-		for time in 0..repeats {
-			flags.push(flag);
-		}
-	}
-	if cursor.failed || flags.len != count {
-		return false;
-	}
-	let x: i32 = 0;
-	for flag in flags.iter() {
-		x += delta(cursor, *flag, X_SHORT, X_SAME);
-		into.points.push(OutlinePoint { x: x.into_f32(), y: 0.0, on: *flag & ON_CURVE != 0 });
-	}
-	let y: i32 = 0;
-	for at in 0..flags.len {
-		y += delta(cursor, flags[at], Y_SHORT, Y_SAME);
-		let point = into.points.try_index(first + at);
-		if point is Some {
-			point.unwrap().y = y.into_f32();
-		}
-	}
-	!cursor.failed
-}
-
-fn delta(cursor: &mut Cursor, flag: u8, short: u8, same: u8) -> i32 {
-	if flag & short != 0 {
-		let size = cursor.byte().into_i32();
-		return if flag & same != 0 { size } else { -size };
-	}
-	if flag & same != 0 {
-		return 0;
-	}
-	cursor.signed_word().into_i32()
 }
