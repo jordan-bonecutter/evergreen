@@ -1,0 +1,53 @@
+use std::float::fixed;
+use std::float::number;
+use std::float::text::write;
+use std::float::width::DOUBLE;
+use std::float::width::SINGLE;
+use std::float::width::Width;
+
+ideal fn width_of(T: type) -> Width {
+	if size_of(T) == 8 { DOUBLE } else { SINGLE }
+}
+
+ideal fn bits_of(T: type) -> fn {
+	fn(value: T) -> u64 {
+		let run: array(T, 1) = [value];
+		if size_of(T) == 8 {
+			*(&run[0..1] as &const u64)
+		} else {
+			(*(&run[0..1] as &const u32)).into_u64()
+		}
+	}
+}
+
+ideal fn formatter(T: type) -> fn {
+	fn(value: T, to: &mut String) {
+		write(to, bits_of(T)(value), width_of(T));
+	}
+}
+
+ideal fn parser(T: type) -> fn {
+	fn(text: str) -> Option(T) {
+		let bits = number::parse(text, width_of(T));
+		if bits is None {
+			return Option(T)::None();
+		}
+		if size_of(T) == 8 {
+			let run: array(u64, 1) = [bits.unwrap()];
+			Option(T)::Some(*(&run[0..1] as &const T))
+		} else {
+			let run: array(u32, 1) = [bits.unwrap().into_u32_trunc()];
+			Option(T)::Some(*(&run[0..1] as &const T))
+		}
+	}
+}
+
+ideal fn fixer(T: type) -> fn {
+	fn(value: T, decimals: usize) -> String {
+		if size_of(T) == 8 {
+			fixed::fixed(bits_of(T)(value), decimals)
+		} else {
+			fixed::fixed(bits_of(f64)(value.into_f64()), decimals)
+		}
+	}
+}

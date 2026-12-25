@@ -1,0 +1,33 @@
+const TOP_BIT: u64 = 1 << 63;
+const LOW_HALF: u64 = 0xffffffff;
+
+type Wide = struct {
+	high: u64;
+	low: u64;
+};
+
+impl Wide {
+	fn product(a: u64, b: u64) -> Self {
+		let left = (a >> 32) * (b & LOW_HALF);
+		let right = (a & LOW_HALF) * (b >> 32);
+		let middle = (((a & LOW_HALF) * (b & LOW_HALF)) >> 32) + (left & LOW_HALF) + right;
+		Self { high: (a >> 32) * (b >> 32) + (left >> 32) + (middle >> 32), low: a * b }
+	}
+
+	method plus(more: u64) -> Self {
+		let low = self.low + more;
+		Self { high: if low < more { self.high + 1 } else { self.high }, low: low }
+	}
+
+	#[no_inline]
+	method times(by: u64) -> Self {
+		Self::product(self.high, by).plus(Self::product(self.low, by).high)
+	}
+
+	method lifted() -> Self {
+		if self.high >= TOP_BIT {
+			return self;
+		}
+		Self { high: (self.high << 1) | (self.low >> 63), low: self.low << 1 }
+	}
+}

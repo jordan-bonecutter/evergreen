@@ -10,29 +10,6 @@ use std::ui::motion::tween::Tween;
 
 const START = Instant { nanoseconds: 5000000000 };
 
-fn thousandths(value: f64) -> String {
-	let text = String::new();
-	if value < 0.0 {
-		text.push('-');
-	}
-	let whole = (value.abs() * 1000.0 + 0.5).into_u64_trunc();
-	(whole / 1000).format(&mut text);
-	text.push('.');
-	let rest = whole % 1000;
-	if rest < 100 {
-		text.push('0');
-	}
-	if rest < 10 {
-		text.push('0');
-	}
-	rest.format(&mut text);
-	text
-}
-
-fn shown(value: f32) -> String {
-	thousandths(value.into_f64())
-}
-
 fn after(milliseconds: i64) -> Instant {
 	START.add(Milliseconds { count: milliseconds }.into_nanos())
 }
@@ -40,7 +17,7 @@ fn after(milliseconds: i64) -> Instant {
 fn curve(name: str, easing: Easing) {
 	print("{name}:");
 	for step in 0..11 {
-		print(" {shown(easing.at(step.into_f32() / 10.0))}");
+		print(" {easing.at(step.into_f32() / 10.0).fixed(3)}");
 	}
 	let rising = true;
 	let last: f32 = 0.0;
@@ -60,7 +37,7 @@ fn easings() {
 	let steep = Easing { x1: 0.0, y1: 1.0, x2: 0.0, y2: 1.0 };
 	curve("steep", steep);
 	print(
-		"outside: {shown(Easing::GLIDE.at(-1.0))} {shown(Easing::GLIDE.at(2.0))}, linear 0.3 is {shown(Easing::LINEAR.at(0.3))}\n"
+		"outside: {Easing::GLIDE.at(-1.0).fixed(3)} {Easing::GLIDE.at(2.0).fixed(3)}, linear 0.3 is {Easing::LINEAR.at(0.3).fixed(3)}\n"
 	);
 }
 
@@ -76,7 +53,7 @@ fn tweens() {
 	for at in 0..7 {
 		let milliseconds = moments[at];
 		let now = after(milliseconds);
-		print("tween at {milliseconds}ms: {shown(tween.at(now))} done {tween.done(now)}\n");
+		print("tween at {milliseconds}ms: {tween.at(now).fixed(3)} done {tween.done(now)}\n");
 	}
 	let glide = Tween {
 		from: 0.0,
@@ -85,7 +62,7 @@ fn tweens() {
 		duration: Milliseconds { count: 300 }.into_nanos(),
 		easing: Easing::GLIDE,
 	};
-	print("glide at 150ms: {shown(glide.at(after(150)))}\n");
+	print("glide at 150ms: {glide.at(after(150)).fixed(3)}\n");
 	let instant = Tween {
 		from: 0.0,
 		to: 1.0,
@@ -93,7 +70,7 @@ fn tweens() {
 		duration: Nanoseconds { count: 0 },
 		easing: Easing::LINEAR,
 	};
-	print("no duration: {shown(instant.at(START))} done {instant.done(START)}\n");
+	print("no duration: {instant.at(START).fixed(3)} done {instant.done(START)}\n");
 }
 
 fn settled(spring: &Spring) -> i64 {
@@ -112,7 +89,7 @@ fn sampled(spring: &Spring, per_second: i64, into: &mut Vec<f32>) {
 
 fn springs() {
 	print(
-		"exp: {thousandths(exp(0.0))} {thousandths(exp(1.0))} {thousandths(exp(-1.0) * 1000.0)} {thousandths(exp(-20.0) * 1000000000.0)} {exp(-800.0) == 0.0}\n"
+		"exp: {exp(0.0).fixed(3)} {exp(1.0).fixed(3)} {(exp(-1.0) * 1000.0).fixed(3)} {(exp(-20.0) * 1000000000.0).fixed(3)} {exp(-800.0) == 0.0}\n"
 	);
 	let spring = Spring::resting(0.0, START, 20.0).retarget(START, 1.0);
 	let moments: array(i64, 5) = [0, 50, 100, 200, 400];
@@ -120,7 +97,7 @@ fn springs() {
 		let milliseconds = moments[at];
 		let now = after(milliseconds);
 		print(
-			"spring at {milliseconds}ms: {shown(spring.at(now))} moving {shown(spring.velocity(now))} done {spring.done(now)}\n"
+			"spring at {milliseconds}ms: {spring.at(now).fixed(3)} moving {spring.velocity(now).fixed(3)} done {spring.done(now)}\n"
 		);
 	}
 	print(
@@ -140,11 +117,11 @@ fn springs() {
 	let now = after(80);
 	let turned = spring.retarget(now, -2.0);
 	print(
-		"retargeted at 80ms: position {(turned.at(now) - spring.at(now)).abs() < 0.00001}, velocity {(turned.velocity(now) - spring.velocity(now)).abs() < 0.0001}, heads to {shown(turned.at(after(2000)))}\n"
+		"retargeted at 80ms: position {(turned.at(now) - spring.at(now)).abs() < 0.00001}, velocity {(turned.velocity(now) - spring.velocity(now)).abs() < 0.0001}, heads to {turned.at(after(2000)).fixed(3)}\n"
 	);
 	let thrown = Spring { target: 0.0, from: 0.0, from_velocity: 5.0, start: START, k: 20.0 };
 	print(
-		"at its target but moving: done {thrown.done(START)}, peak {shown(thrown.at(after(50)))}\n"
+		"at its target but moving: done {thrown.done(START)}, peak {thrown.at(after(50)).fixed(3)}\n"
 	);
 }
 

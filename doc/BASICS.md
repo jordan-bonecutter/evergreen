@@ -235,6 +235,14 @@ A number changes type with a member named for the type it becomes:
 | floats | `into_f32()`, `into_f64()` | the nearest float of the other width |
 | floats | `into_u8_trunc()` … `into_isize_trunc()` | the whole part, when it fits the type and `i64`; otherwise what the machine gives: on x86_64 the low bits of `i64::MIN`, on aarch64 and wasm32 those of the nearest `i64` (0 for NaN) |
 
+Floats have text too, `f32` and `f64` alike:
+
+| | |
+|---|---|
+| `"{x}"`, `x.format(&mut text)` | the shortest decimal that reads back as exactly `x`: `0.1`, `1234.5`, `1` (no `.0`), `-0`, `inf`, `-inf`, `NaN`. From `1e21` up and below `0.000001` it has an exponent, `1.5e300`, `1e-7`, so it is at most 25 characters |
+| `x.fixed(2)` | a `String` with that many decimals, `3.14`, rounded from the exact value; a tie goes away from zero. `0.125.fixed(2)` is `0.13`, and `1.005.fixed(2)` is `1.00`, because the `f64` is a little below 1.005 |
+| `f64::parse(text)`, `f32::parse(text)` | `Option<f64>`: a sign, digits with at most one point, an exponent (`1e-3`), or `inf`, `NaN`. The nearest float, a tie to the even one, whatever the number of digits; `1e400` is `inf`. Anything else is `None`, spaces and the empty text too |
+
 `as` between numbers is refused and names the members; `7 as u8` still says
 a literal's type. The verifier knows `%` by a positive number is below it and
 `&` is at most either side, so `(n % 10).into_u8()` and `(n & 0xFF).into_u8()`

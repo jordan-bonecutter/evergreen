@@ -1,0 +1,190 @@
+use std::float::natural::BILLION;
+use std::float::natural::Natural;
+use std::float::power::power;
+use std::float::power::twos;
+use std::float::wide::TOP_BIT;
+use std::float::width::Width;
+use std::str::is_digit;
+
+const FIRST_DIGITS: usize = 19;
+const MOST_DIGITS: usize = 800;
+const FARTHEST: i64 = 1000000000000000;
+
+type Number = struct {
+	mantissa: str;
+	digits: usize;
+	first: u64;
+	tens: i64;
+};
+
+fn signed(text: str) -> (bool, str) {
+	if text.starts_with("-") {
+		return (true, text.after(1));
+	}
+	if text.starts_with("+") {
+		return (false, text.after(1));
+	}
+	(false, text)
+}
+
+fn power_after(text: str) -> Option<i64> {
+	let (negative, digits) = signed(text);
+	if digits.len == 0 {
+		return Option<i64>::None();
+	}
+	let size: i64 = 0;
+	for i in 0..digits.len {
+		if !is_digit(digits.data[i]) {
+			return Option<i64>::None();
+		}
+		if size < FARTHEST {
+			size = size * 10 + (digits.data[i] - '0').into_i64();
+		}
+	}
+	Option<i64>::Some(if negative { -size } else { size })
+}
+
+impl Number {
+	fn read(text: str) -> Option<Self> {
+		let end: usize = 0;
+		let digits: usize = 0;
+		let first: u64 = 0;
+		let decimals: i64 = 0;
+		let pointed = false;
+		fact within = end <= text.len;
+		while end < text.len && text.data[end] != 'e' && text.data[end] != 'E' {
+			let byte = text.data[end];
+			if byte == '.' && !pointed {
+				pointed = true;
+			} else if is_digit(byte) {
+				if pointed {
+					decimals += 1;
+				}
+				if digits > 0 || byte != '0' {
+					if digits < FIRST_DIGITS {
+						first = first * 10 + (byte - '0').into_u64();
+					}
+					digits += 1;
+				}
+			} else {
+				return Option<Self>::None();
+			}
+			end += 1;
+		}
+		if end == pointed.into_usize() {
+			return Option<Self>::None();
+		}
+		let power = if end == text.len {
+			Option<i64>::Some(0)
+		} else {
+			power_after(text.after(end + 1))
+		};
+		if power is None {
+			return Option<Self>::None();
+		}
+		Option<Self>::Some(Self {
+			mantissa: text.slice(0, end),
+			digits: digits,
+			first: first,
+			tens: power.unwrap() - decimals,
+		})
+	}
+
+	method& whole() -> Natural {
+		let value = Natural::of(0);
+		let taken: usize = 0;
+		let group: u32 = 0;
+		let step: u32 = 1;
+		for i in 0..self.mantissa.len {
+			let byte = self.mantissa.data[i];
+			if is_digit(byte) && (taken > 0 || byte != '0') && taken < MOST_DIGITS {
+				taken += 1;
+				group = group * 10 + (byte - '0').into_u32();
+				step *= 10;
+				if step == BILLION {
+					value.grow(step, group);
+					group = 0;
+					step = 1;
+				}
+			}
+		}
+		value.grow(step, group);
+		if self.digits > MOST_DIGITS {
+			value.grow(10, 1);
+		}
+		value
+	}
+
+	method& past_middle(below: u64, half: i64) -> bool {
+		let extra = if self.digits > MOST_DIGITS {
+			self.digits.into_i64_trunc() - MOST_DIGITS.into_i64() - 1
+		} else {
+			0
+		};
+		let tens = self.tens + extra;
+		let value = self.whole();
+		let middle = Natural::of(2 * below + 1);
+		if tens >= 0 {
+			value.raise(5, tens.into_u64_trunc());
+		} else {
+			middle.raise(5, (-tens).into_u64_trunc());
+		}
+		if tens >= half {
+			value.raise(2, (tens - half).into_u64_trunc());
+		} else {
+			middle.raise(2, (half - tens).into_u64_trunc());
+		}
+		if below % 2 == 1 { !middle.above(&value) } else { value.above(&middle) }
+	}
+
+	method& nearest(width: Width) -> u64 {
+		let cut = self.digits > FIRST_DIGITS;
+		let tens = self.tens + if cut { (self.digits - FIRST_DIGITS).into_i64_trunc() } else { 0 };
+		if self.first == 0 || tens < -342 {
+			return 0;
+		}
+		if tens > 308 {
+			return width.infinity();
+		}
+		let empty = self.first.leading_zeros();
+		let product = power(tens).times(self.first << empty);
+		let top = twos(tens) + 64 - empty.into_i64_trunc() - (product.high < TOP_BIT).into_i64();
+		let stored = top + 1 - width.fraction.into_i64() - width.lowest;
+		if stored >= width.highest.into_i64() {
+			return width.infinity();
+		}
+		let least = 63 - width.fraction.into_i64();
+		let lost = if stored < 1 { least + 1 - stored } else { least };
+		if lost > 65 {
+			return 0;
+		}
+		let bits = product.lifted().high >> 1;
+		let half: u64 = 1 << (lost - 2).into_u64_trunc();
+		let below = (bits >> 1) >> (lost - 2).into_u64_trunc();
+		let rest = bits & (2 * half - 1);
+		let up = if rest > half {
+			true
+		} else if rest < half - if cut { 32 } else { 1 } {
+			false
+		} else {
+			self.past_middle(below, top - 64 + lost)
+		};
+		((stored.max(1) - 1).into_u64_trunc() << width.fraction) + below + up.into_u64()
+	}
+}
+
+fn parse(text: str, width: Width) -> Option<u64> {
+	if text == "NaN" {
+		return Option<u64>::Some(width.infinity() + (1 << (width.fraction - 1)));
+	}
+	let (negative, size) = signed(text);
+	let sign: u64 = if negative { (width.highest + 1) << width.fraction } else { 0 };
+	if size == "inf" {
+		return Option<u64>::Some(sign + width.infinity());
+	}
+	let number = Number::read(size);
+	if number is None {
+		return Option<u64>::None();
+	}
+	Option<u64>::Some(sign + number.unwrap().nearest(width))
+}
