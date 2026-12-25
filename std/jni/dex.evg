@@ -81,7 +81,7 @@ ideal fn direct(code: Coded) -> Boolean {
 ideal fn flags(code: Coded) -> Integer {
 	if code.name == CLASS_CONSTRUCTOR {
 		STATIC_CONSTRUCTOR
-	} else if direct(code) {
+	} else if code.name == CONSTRUCTOR {
 		PUBLIC_CONSTRUCTOR
 	} else {
 		PUBLIC
@@ -89,15 +89,33 @@ ideal fn flags(code: Coded) -> Integer {
 }
 
 ideal fn numbered(shape: Shape) -> Boolean {
-	if shape.natives.len() != 0 {
-		return true;
-	}
+	let own = false;
 	for i in 0..shape.codes.len() {
-		if shape.codes[i].name == CONSTRUCTOR {
-			return false;
+		let code = shape.codes[i];
+		if code.name == CLASS_CONSTRUCTOR && (code.returns != VOID || code.takes.len() != 0) {
+			fail("`<clinit>` takes nothing and returns `V`");
+		}
+		if code.name == CONSTRUCTOR {
+			if code.returns != VOID {
+				fail("`<init>` returns `V`");
+			}
+			if shape.natives.len() != 0 && code.takes == [LONG] {
+				fail("the class's doors already make `<init>(J)V`");
+			}
+			own = true;
 		}
 	}
-	true
+	shape.natives.len() != 0 || !own
+}
+
+ideal fn constructors(shape: Shape) -> Integer {
+	let count = 0;
+	for i in 0..shape.codes.len() {
+		if direct(shape.codes[i]) {
+			count = count + 1;
+		}
+	}
+	count
 }
 
 ideal fn own_fields(shape: Shape) -> list(Field) {
@@ -475,16 +493,10 @@ ideal fn constructor(shape: Shape) -> list(Byte) {
 ideal fn class_data(shape: Shape) -> list(Byte) {
 	let all = methods(shape);
 	let kept = fields(shape);
-	let constructors = 0;
-	for j in 0..shape.codes.len() {
-		if direct(shape.codes[j]) {
-			constructors = constructors + 1;
-		}
-	}
 	let bytes = uleb(0)
 		++ uleb(kept.len())
-		++ uleb(constructors + if numbered(shape) { 1 } else { 0 })
-		++ uleb(shape.natives.len() + shape.codes.len() - constructors);
+		++ uleb(constructors(shape) + if numbered(shape) { 1 } else { 0 })
+		++ uleb(shape.natives.len() + shape.codes.len() - constructors(shape));
 	let previous = 0;
 	for i in 0..kept.len() {
 		let access = if numbered(shape) && i == field_named(shape, ID) {
@@ -503,9 +515,6 @@ ideal fn class_data(shape: Shape) -> list(Byte) {
 		}
 		for j in 0..shape.codes.len() {
 			if direct(shape.codes[j]) && all[i] == coded(shape, j) {
-				if numbered(shape) && all[i] == made(shape) {
-					fail("the class's doors already make `<init>(J)V`");
-				}
 				bytes = bytes
 					++ uleb(i - last)
 					++ uleb(flags(shape.codes[j]))
