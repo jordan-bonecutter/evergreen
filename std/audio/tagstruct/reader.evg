@@ -1,0 +1,123 @@
+type Reader = struct {
+	data: str;
+	at: usize;
+	failed: bool;
+} where {
+	fact inside = self.at <= self.data.len;
+};
+
+impl Reader {
+	fn over(data: str) -> Reader {
+		Reader { data: data, at: 0, failed: false }
+	}
+
+	mut method& byte() -> u8 {
+		if self.at >= self.data.len {
+			self.failed = true;
+			return 0;
+		}
+		let value = self.data.data[self.at];
+		self.at += 1;
+		value
+	}
+
+	mut method& raw32() -> u32 {
+		let value: u32 = 0;
+		for step in 0..4 {
+			value = (value << 8) | self.byte().into_u32();
+		}
+		value
+	}
+
+	mut method& expect(tag: u8) -> bool {
+		if self.byte() != tag {
+			self.failed = true;
+			return false;
+		}
+		true
+	}
+
+	mut method& u32() -> u32 {
+		if !self.expect('L') {
+			return 0;
+		}
+		self.raw32()
+	}
+
+	mut method& u64() -> u64 {
+		if !self.expect('R') {
+			return 0;
+		}
+		let high = self.raw32().into_u64();
+		(high << 32) | self.raw32().into_u64()
+	}
+
+	mut method& usec() -> u64 {
+		if !self.expect('U') {
+			return 0;
+		}
+		let high = self.raw32().into_u64();
+		(high << 32) | self.raw32().into_u64()
+	}
+
+	mut method& s64() -> i64 {
+		if !self.expect('r') {
+			return 0;
+		}
+		let high = self.raw32().into_u64();
+		((high << 32) | self.raw32().into_u64()).into_i64_bits()
+	}
+
+	mut method& boolean() -> bool {
+		let tag = self.byte();
+		if tag != '1' && tag != '0' {
+			self.failed = true;
+		}
+		tag == '1'
+	}
+
+	mut method& text() -> str {
+		let tag = self.byte();
+		if tag == 'N' {
+			return "";
+		}
+		if tag != 't' {
+			self.failed = true;
+			return "";
+		}
+		let rest = self.data.after(self.at);
+		let end = rest.find(0);
+		if end is None {
+			self.failed = true;
+			self.at = self.data.len;
+			return "";
+		}
+		let length = (end as Some);
+		self.at += length + 1;
+		rest.slice(0, length)
+	}
+
+	mut method& timeval() {
+		if self.expect('T') {
+			self.raw32();
+			self.raw32();
+		}
+	}
+
+	mut method& sample_spec() {
+		if self.expect('a') {
+			self.byte();
+			self.byte();
+			self.raw32();
+		}
+	}
+
+	mut method& channel_map() {
+		if self.expect('m') {
+			let count = self.byte();
+			for step in 0..count {
+				self.byte();
+			}
+		}
+	}
+}

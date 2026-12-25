@@ -1,0 +1,212 @@
+use platform::system::variable;
+use std::audio::tagstruct::packet::Packet;
+use std::audio::tagstruct::reader::Reader;
+use std::audio::tagstruct::writer::Writer;
+use std::fs::read_file;
+use std::net::local::connect;
+use std::net::socket::Socket;
+use std::result::Result;
+
+const ERROR: u32 = 0;
+const REPLY: u32 = 2;
+const CREATE_PLAYBACK_STREAM: u32 = 3;
+const AUTH: u32 = 8;
+const SET_CLIENT_NAME: u32 = 9;
+const DRAIN_PLAYBACK_STREAM: u32 = 12;
+const GET_PLAYBACK_LATENCY: u32 = 14;
+const REQUEST: u32 = 61;
+const VERSION: u32 = 13;
+
+type Client = struct {
+	socket: Socket;
+	tag: u32;
+	pending: String;
+	granted: usize;
+};
+
+fn socket_path() -> Option(String) {
+	let runtime = variable("XDG_RUNTIME_DIR");
+	if runtime is None {
+		return Option(String)::None();
+	}
+	Option(String)::Some("{(runtime as Some)}/pulse/native")
+}
+
+fn cookie() -> String {
+	let home = variable("HOME");
+	let found = if home is None {
+		Option(String)::None()
+	} else {
+		read_file("{(home as Some)}/.config/pulse/cookie".as_str())
+	};
+	if found is Some {
+		let held = (found as Some);
+		if held.as_str().len == 256 {
+			return held;
+		}
+	}
+	let blank = String::new();
+	for step in 0..256 {
+		blank.push(0);
+	}
+	blank
+}
+
+impl Client {
+	fn open(name: str) -> Result<Client, String> {
+		let path = socket_path();
+		if path is None {
+			return Result<Client, String>::Err(
+				"XDG_RUNTIME_DIR is not set, so there is no sound server to find"
+			);
+		}
+		let where_ = (path as Some);
+		let opened = connect(where_.as_str());
+		if opened is Err {
+			return Result<Client, String>::Err("{where_}: {opened.error()}");
+		}
+		let client = Client { socket: opened.unwrap(), tag: 0, pending: String::new(), granted: 0 };
+		let auth = Writer::command(AUTH, client.next_tag());
+		auth.u32(VERSION);
+		auth.arbitrary(cookie().as_str());
+		let authorised = client.call(auth);
+		if authorised is Err {
+			return Result<Client, String>::Err(authorised.error());
+		}
+		let naming = Writer::command(SET_CLIENT_NAME, client.next_tag());
+		naming.properties("application.name", name);
+		let named = client.call(naming);
+		if named is Err {
+			return Result<Client, String>::Err(named.error());
+		}
+		Result<Client, String>::Ok(client)
+	}
+
+	mut method& next_tag() -> u32 {
+		self.tag += 1;
+		self.tag
+	}
+
+	mut method& send(bytes: str) -> Result<(), String> {
+		let rest = bytes;
+		while rest.len > 0 {
+			let sent = self.socket.send(rest);
+			if sent is Err {
+				return Result<(), String>::Err("sending to the sound server: {sent.error()}");
+			}
+			let count = sent.unwrap();
+			if count == 0 || count > rest.len {
+				return Result<(), String>::Err("the sound server stopped taking bytes");
+			}
+			rest = rest.after(count);
+		}
+		Result<(), String>::Ok(())
+	}
+
+	mut method& fill(wanted: usize) -> Result<(), String> {
+		let room: array(u8, 4096) = [0; 4096];
+		while self.pending.as_str().len < wanted {
+			let received = self.socket.receive(&mut room[0..4096], 4096);
+			if received is Err {
+				return Result<(), String>::Err("reading from the sound server: {received.error()}");
+			}
+			let count = received.unwrap().min(4096);
+			if count == 0 {
+				return Result<(), String>::Err("the sound server closed the connection");
+			}
+			self.pending.push_str(str { data: &room[0..count], len: count });
+		}
+		Result<(), String>::Ok(())
+	}
+
+	mut method& packet() -> Result<Reply, String> {
+		let header = self.fill(20);
+		if header is Err {
+			return Result<Reply, String>::Err(header.error());
+		}
+		let measured = Packet::length(self.pending.as_str());
+		if measured is None {
+			return Result<Reply, String>::Err(
+				"the sound server sent a packet too large to be true"
+			);
+		}
+		let whole = self.fill(20 + (measured as Some));
+		if whole is Err {
+			return Result<Reply, String>::Err(whole.error());
+		}
+		let parsed = Packet::parse(self.pending.as_str());
+		if parsed is None {
+			return Result<Reply, String>::Err("the sound server sent a damaged packet");
+		}
+		let found = (parsed as Some);
+		let body = String::new();
+		body.push_str(found.payload);
+		let channel = found.channel;
+		let rest = String::new();
+		rest.push_str(
+			self.pending.as_str().after((20 + found.payload.len).min(self.pending.as_str().len))
+		);
+		self.pending = rest;
+		if channel != Packet::CONTROL {
+			return Result<Reply, String>::Ok(Reply { command: 0xFFFFFFFF, tag: 0, body: body });
+		}
+		let reader = Reader::over(body.as_str());
+		let command = reader.u32();
+		let tag = reader.u32();
+		if reader.failed {
+			return Result<Reply, String>::Err("the sound server sent a packet with no command");
+		}
+		Result<Reply, String>::Ok(Reply { command: command, tag: tag, body: body })
+	}
+
+	mut method& call(request: Writer) -> Result<Reply, String> {
+		let tag = self.tag;
+		let sent = self.send(request.packet().as_str());
+		if sent is Err {
+			return Result<Reply, String>::Err(sent.error());
+		}
+		let next = self.packet();
+		while next is Ok {
+			let reply = next.unwrap();
+			if reply.command == REQUEST {
+				self.requested(&reply);
+			} else if reply.tag == tag && reply.command == REPLY {
+				return Result<Reply, String>::Ok(reply);
+			} else if reply.tag == tag && reply.command == ERROR {
+				let reader = Reader::over(reply.body.as_str());
+				reader.u32();
+				reader.u32();
+				return Result<Reply, String>::Err(
+					"the sound server refused the request: error {reader.u32()}"
+				);
+			}
+			next = self.packet();
+		}
+		next
+	}
+
+	mut method& wait_for_room() -> Result<(), String> {
+		while self.granted == 0 {
+			let next = self.packet();
+			if next is Err {
+				return Result<(), String>::Err(next.error());
+			}
+			let reply = next.unwrap();
+			if reply.command == REQUEST {
+				self.requested(&reply);
+			}
+		}
+		Result<(), String>::Ok(())
+	}
+
+	mut method& requested(reply: &Reply) {
+		let reader = Reader::over(reply.body.as_str());
+		reader.u32();
+		reader.u32();
+		reader.u32();
+		let bytes = reader.u32().into_usize();
+		if !reader.failed {
+			self.granted = (self.granted + bytes).min(Packet::MOST);
+		}
+	}
+}

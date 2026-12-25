@@ -99,13 +99,37 @@ fn sample(bytes: str, at: usize) -> i64 {
 	word.into_i16_bits().into_i64()
 }
 
+fn played(path: str) -> Result<(), String> {
+	let file = read_file(path);
+	if file is None {
+		return Result<(), String>::Err("cannot read {path}");
+	}
+	let bytes = file.unwrap();
+	let decoded = sniff(bytes.as_str());
+	if decoded is Err {
+		return Result<(), String>::Err("{path}: {decoded.error()}");
+	}
+	let audio = decoded.unwrap();
+	print("playing {audio.count()} frames, {audio.channels()}, {audio.rate()}\n");
+	play(path, audio.to_f32(), false)
+}
+
 fn main() -> Result<(), String> {
 	let command = argument(1);
+	if command is Some && (command as Some) == "tone" {
+		return play("Evergreen tone", tone(2, 440.0), false);
+	}
+	if command is Some && (command as Some) == "quiet" {
+		return play("Evergreen check", tone(1, 440.0), true);
+	}
+	if command is Some && (command as Some) == "play" && argument(2) is Some {
+		return played(argument(2).unwrap());
+	}
 	let first = argument(2);
 	let second = argument(3);
 	if command is None || first is None || second is None {
 		return Result<(), String>::Err(
-			"usage: audio decode FILE OUT.s16 | wide FILE OUT.s32 | compare A.s16 B.s16 | compare_wide A.s32 B.s32"
+			"usage: audio tone | quiet | play FILE | decode FILE OUT.s16 | wide FILE OUT.s32 | compare A.s16 B.s16 | compare_wide A.s32 B.s32"
 		);
 	}
 	let name = command.unwrap();

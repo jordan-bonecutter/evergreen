@@ -7,6 +7,10 @@ rm -rf "$work"
 mkdir -p "$work"
 (cd "$here" && "$compiler" main.evg ${CHECK:+--check} -o "$work/audio")
 cd "$work"
+if [ -S "${XDG_RUNTIME_DIR:-/nonexistent}/pulse/native" ]; then
+	timeout 20 ./audio quiet > quiet.log
+	echo "audio: a muted second of tone went to the default sink: $(cat quiet.log)"
+fi
 if ! command -v ffmpeg > /dev/null; then
 	echo "audio ok: built; no ffmpeg here to make and compare files"
 	exit 0

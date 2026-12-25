@@ -12,6 +12,9 @@ use audio_files::fixtures::TINY_ALAC;
 use audio_files::fixtures::TINY_FLAC;
 use audio_files::fixtures::TINY_M4A;
 use std::audio::mp4::mp4::decode_mp4;
+use std::audio::tagstruct::packet::Packet;
+use std::audio::tagstruct::reader::Reader;
+use std::audio::tagstruct::writer::Writer;
 use std::audio::mp3::mp3::decode_mp3;
 
 fn push_u16(to: &mut String, value: usize) {
@@ -527,6 +530,71 @@ fn mp4() {
 	mp4_attacks("m4a", lossy, 150);
 }
 
+fn read_everything(bytes: str) -> String {
+	let reader = Reader::over(bytes);
+	let command = reader.u32();
+	let tag = reader.u32();
+	let name = reader.text();
+	let flag = reader.boolean();
+	let wide = reader.u64();
+	let signed = reader.s64();
+	let time = reader.usec();
+	reader.sample_spec();
+	reader.channel_map();
+	reader.timeval();
+	"{command} {tag} {name} {flag} {wide} {signed} {time} failed {reader.failed} at {reader.at}"
+}
+
+fn pulse() {
+	let request = Writer::command(3, 7);
+	request.text("Evergreen");
+	request.boolean(true);
+	let framed = request.packet();
+	let parsed = Packet::parse(framed.as_str());
+	if parsed is Some {
+		let found = (parsed as Some);
+		print(
+			"packet: channel {found.channel}, {found.payload.len} bytes: {read_everything(found.payload)}\n"
+		);
+	}
+	let whole = framed.as_str();
+	print("short packet: {Packet::parse(whole.slice(0, whole.len / 2)).is_some()}\n");
+	print("lying length: {Packet::parse(changed(framed.as_str(), 0, 0x7F).as_str()).is_some()}\n");
+	let unterminated = Writer::command(2, 1);
+	unterminated.bytes.push_str("tabc");
+	print("unterminated text: {read_everything(unterminated.bytes.as_str())}\n");
+	print("empty: {read_everything("")}\n");
+	let state: u64 = 0x1234567890ABCDEF;
+	let failures: usize = 0;
+	for round in 0..500 {
+		let noise = String::new();
+		let length = (round % 40).into_u64();
+		for step in 0..length {
+			state = state ^ (state << 13);
+			state = state ^ (state >> 7);
+			state = state ^ (state << 17);
+			let pick = state % 8;
+			let byte: u8 = if pick == 0 {
+				'L'
+			} else if pick == 1 {
+				't'
+			} else if pick == 2 {
+				'R'
+			} else {
+				(state >> 24).into_u8_trunc()
+			};
+			noise.push(byte);
+		}
+		let reader = Reader::over(noise.as_str());
+		read_everything(noise.as_str());
+		reader.text();
+		if reader.failed || Packet::parse(noise.as_str()).is_none() {
+			failures += 1;
+		}
+	}
+	print("500 random tag streams read without a panic, {failures} of them refused somewhere\n");
+}
+
 fn main() {
 	core();
 	wav();
@@ -534,4 +602,5 @@ fn main() {
 	mp3();
 	aac();
 	mp4();
+	pulse();
 }
