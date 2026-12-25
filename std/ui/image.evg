@@ -1,0 +1,75 @@
+use std::image::format::Format;
+use std::image::image::Image;
+use std::ui::colour::Colour;
+
+const MOST_SIDE: usize = 4096;
+
+fn rgba(width: usize, height: usize, pixels: Vec<u8>) -> Option<Image> {
+	if width == 0 || height == 0 || width > MOST_SIDE || height > MOST_SIDE {
+		return Option<Image>::none();
+	}
+	Image::from_bytes(width, height, Format::RGBA, pixels)
+}
+
+fn bgra(width: usize, height: usize, pixels: Vec<u8>) -> Option<Image> {
+	for pixel in 0..pixels.len / 4 {
+		let at = 4 * pixel;
+		let blue = pixels[at];
+		pixels[at] = pixels[at + 2];
+		pixels[at + 2] = blue;
+	}
+	rgba(width, height, pixels)
+}
+
+fn drawable(image: &Image) -> Option<usize> {
+	let wanted = image.width
+		.checked_mul(image.height)
+		.and_then(fn(count: usize) -> Option<usize> { count.checked_mul(4) });
+	if image.format.channels != 4
+		|| image.width == 0
+		|| image.height == 0
+		|| image.width > MOST_SIDE
+		|| image.height > MOST_SIDE
+		|| wanted is None
+		|| wanted.unwrap() != image.bytes.len
+	{
+		return Option<usize>::none();
+	}
+	wanted
+}
+
+fn premultiplied(image: &Image) -> Vec<u8> {
+	let pixels = &image.bytes;
+	let made = Vec<u8>::with_capacity(pixels.len);
+	for pixel in 0..pixels.len / 4 {
+		let at = 4 * pixel;
+		let alpha = pixels[at + 3].into_u32();
+		for channel in 0..3 {
+			made.push(((pixels[at + channel].into_u32() * alpha + 127) / 255).into_u8_trunc());
+		}
+		made.push(pixels[at + 3]);
+	}
+	made
+}
+
+fn colour(image: &Image, x: usize, y: usize) -> Option<Colour> {
+	let row = y.checked_mul(image.width);
+	if drawable(image) is None
+		|| x >= image.width
+		|| y >= image.height
+		|| row is None
+		|| row.unwrap() > usize::MAX - x
+	{
+		return Option<Colour>::none();
+	}
+	let found = (row.unwrap() + x).checked_mul(4);
+	if found is None {
+		return Option<Colour>::none();
+	}
+	let at = found.unwrap();
+	let pixels = &image.bytes;
+	if at > pixels.len || pixels.len - at < 4 {
+		return Option<Colour>::none();
+	}
+	Option<Colour>::some(Colour::rgba(pixels[at], pixels[at + 1], pixels[at + 2], pixels[at + 3]))
+}

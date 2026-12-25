@@ -9,6 +9,7 @@ use std::jni::class::Class;
 use std::jni::env::*;
 use std::jni::field::Field;
 use std::jni::global::Global;
+use std::jni::ints::Ints;
 use std::jni::kind::Kind;
 use std::jni::machine::Machine;
 use std::jni::member::Member;
@@ -115,6 +116,18 @@ impl<K> Local<K> {
 
 	method& call(method: &const Method, arguments: &const Arguments) -> Result<Returned, Thrown> {
 		method.invoke(self.env, Option<&const Local<Any>>::some(self.any()), arguments)
+	}
+
+	method& call_named(
+		name: str,
+		signature: str,
+		arguments: &const Arguments,
+	) -> Result<Returned, Thrown> {
+		let method = self.class().instance_method(name, signature);
+		if method is Err {
+			return Result<Returned, Thrown>::err(method.error());
+		}
+		self.call(method.get(), arguments)
 	}
 
 	method& get(field: &const Field) -> Result<Returned, Thrown> {
@@ -278,6 +291,19 @@ impl Local<Bytes> {
 		call5(env.function(GET_BYTES), env.word(), self.word(), 0, length, &mut bytes[0] as usize);
 		bytes.truncate(length);
 		String { bytes: bytes }
+	}
+}
+
+impl Local<Ints> {
+	method& native_bytes() -> Vec<u8> by {trustme} {
+		let env = self.env;
+		let length = call2(env.function(ARRAY_LENGTH), env.word(), self.word())
+			.into_u32()
+			.into_usize();
+		let bytes = Vec<u8>::filled(0, 4 * length + 4);
+		call5(env.function(GET_INTS), env.word(), self.word(), 0, length, &mut bytes[0] as usize);
+		bytes.truncate(4 * length);
+		bytes
 	}
 }
 

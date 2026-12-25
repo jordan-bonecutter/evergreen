@@ -1,0 +1,220 @@
+use std::image::image::Image;
+use std::jni::any::Any;
+use std::jni::arguments::Arguments;
+use std::jni::class::Class;
+use std::jni::env::Env;
+use std::jni::env::MOST;
+use std::jni::ints::Ints;
+use std::jni::local::Local;
+use std::jni::returned::object;
+use std::jni::thrown::Thrown;
+use std::result::Result;
+use std::ui::image::MOST_SIDE;
+use std::ui::image::bgra;
+
+fn bounded(value: i32) -> Result<usize, Thrown>
+	ensures result is Ok => (result as Ok) <= MOST_SIDE
+{
+	if value <= 0 || value.into_isize() > MOST_SIDE.into_isize() {
+		return Result<usize, Thrown>::err(Thrown {
+			message: "a bitmap {value} pixels wide or high is not 1 to {MOST_SIDE}"
+		});
+	}
+	Result<usize, Thrown>::ok(value.into_usize())
+}
+
+fn side(bitmap: &const Local<Any>, name: str) -> Result<usize, Thrown>
+	ensures result is Ok => (result as Ok) <= MOST_SIDE
+{
+	let returned = bitmap.call_named(name, "()I", &Arguments::none());
+	if returned is Err {
+		return Result<usize, Thrown>::err(returned.error());
+	}
+	bounded(returned.get().int())
+}
+
+fn read(env: &const Env, bitmap: &const Local<Any>) -> Result<Image, Thrown> {
+	let width = side(bitmap, "getWidth");
+	if width is Err {
+		return Result<Image, Thrown>::err(width.error());
+	}
+	let height = side(bitmap, "getHeight");
+	if height is Err {
+		return Result<Image, Thrown>::err(height.error());
+	}
+	let (across, down) = (width.unwrap(), height.unwrap());
+	let counted = across.checked_mul(down);
+	if counted is None || counted.unwrap() > MOST_SIDE * MOST_SIDE {
+		return Result<Image, Thrown>::err(Thrown::because("a bitmap too large to read"));
+	}
+	let buffers = env.find_class("java/nio/IntBuffer");
+	if buffers is Err {
+		return Result<Image, Thrown>::err(buffers.error());
+	}
+	let allocate = buffers.get().static_method("allocate", "(I)Ljava/nio/IntBuffer;");
+	if allocate is Err {
+		return Result<Image, Thrown>::err(allocate.error());
+	}
+	let buffer = object(
+		buffers
+			.get()
+			.call_static(allocate.get(), &Arguments::none().int(counted.unwrap().into_i32()))
+	);
+	if buffer is Err {
+		return Result<Image, Thrown>::err(buffer.error());
+	}
+	let ints = object(buffer.get().call_named("array", "()[I", &Arguments::none()));
+	if ints is Err {
+		return Result<Image, Thrown>::err(ints.error());
+	}
+	let pixels = bitmap.call_named(
+		"getPixels",
+		"([IIIIIII)V",
+		&Arguments::none()
+			.object(ints.get())
+			.int(0)
+			.int(across.into_i32())
+			.int(0)
+			.int(0)
+			.int(across.into_i32())
+			.int(down.into_i32()),
+	);
+	if pixels is Err {
+		return Result<Image, Thrown>::err(pixels.error());
+	}
+	let words = ints.get().narrow<Ints>();
+	if words is None {
+		return Result<Image, Thrown>::err(Thrown::because("IntBuffer.array gave no int array"));
+	}
+	bgra(across, down, words.get().native_bytes()).ok_or(
+		Thrown::because("the bitmap's pixels are not width by height")
+	)
+}
+
+fn decoded(env: &const Env, encoded: str) -> Result<Image, Thrown> {
+	if encoded.len > MOST {
+		return Result<Image, Thrown>::err(Thrown::because("too long for a Java array"));
+	}
+	let factory = env.find_class("android/graphics/BitmapFactory");
+	if factory is Err {
+		return Result<Image, Thrown>::err(factory.error());
+	}
+	let decode = factory
+		.get()
+		.static_method(
+			"decodeByteArray",
+			"([BIILandroid/graphics/BitmapFactory$Options;)Landroid/graphics/Bitmap;",
+		);
+	if decode is Err {
+		return Result<Image, Thrown>::err(decode.error());
+	}
+	let options_class = env.find_class("android/graphics/BitmapFactory$Options");
+	if options_class is Err {
+		return Result<Image, Thrown>::err(options_class.error());
+	}
+	let made = options_class.get().constructor("()V");
+	if made is Err {
+		return Result<Image, Thrown>::err(made.error());
+	}
+	let options = options_class.get().construct(made.get(), &Arguments::none());
+	if options is Err {
+		return Result<Image, Thrown>::err(options.error());
+	}
+	let name = env.text("inJustDecodeBounds");
+	if name is Err {
+		return Result<Image, Thrown>::err(name.error());
+	}
+	let bounds_only = object(
+		options_class
+			.get()
+			.call_named(
+				"getField",
+				"(Ljava/lang/String;)Ljava/lang/reflect/Field;",
+				&Arguments::none().object(name.get()),
+			)
+	);
+	if bounds_only is Err {
+		return Result<Image, Thrown>::err(bounds_only.error());
+	}
+	let bytes = env.bytes(encoded);
+	if bytes is Err {
+		return Result<Image, Thrown>::err(bytes.error());
+	}
+	let setting = bounds_only
+		.get()
+		.call_named(
+			"setBoolean",
+			"(Ljava/lang/Object;Z)V",
+			&Arguments::none().object(options.get()).boolean(true),
+		);
+	if setting is Err {
+		return Result<Image, Thrown>::err(setting.error());
+	}
+	let measured = factory
+		.get()
+		.call_static(
+			decode.get(),
+			&Arguments::none()
+				.object(bytes.get())
+				.int(0)
+				.int(encoded.len.into_i32())
+				.object(options.get()),
+		);
+	if measured is Err {
+		return Result<Image, Thrown>::err(measured.error());
+	}
+	let width = measure(options_class.get(), options.get(), "outWidth");
+	if width is Err {
+		return Result<Image, Thrown>::err(width.error());
+	}
+	let height = measure(options_class.get(), options.get(), "outHeight");
+	if height is Err {
+		return Result<Image, Thrown>::err(height.error());
+	}
+	let unset = bounds_only
+		.get()
+		.call_named(
+			"setBoolean",
+			"(Ljava/lang/Object;Z)V",
+			&Arguments::none().object(options.get()).boolean(false),
+		);
+	if unset is Err {
+		return Result<Image, Thrown>::err(unset.error());
+	}
+	let decoded = factory
+		.get()
+		.call_static(
+			decode.get(),
+			&Arguments::none()
+				.object(bytes.get())
+				.int(0)
+				.int(encoded.len.into_i32())
+				.object(options.get()),
+		);
+	if decoded is Err {
+		return Result<Image, Thrown>::err(decoded.error());
+	}
+	let bitmap = decoded.unwrap().object();
+	if bitmap is None {
+		return Result<Image, Thrown>::err(
+			Thrown::because("BitmapFactory could not decode the bytes")
+		);
+	}
+	read(env, &bitmap.unwrap())
+}
+
+fn measure(
+	class: &const Local<Class>,
+	options: &const Local<Any>,
+	name: str,
+) -> Result<usize, Thrown> {
+	let field = class.field(name, "I", false);
+	if field is Err {
+		return Result<usize, Thrown>::err(field.error());
+	}
+	let value = options.get(field.get());
+	if value is Err {
+		return Result<usize, Thrown>::err(value.error());
+	}
+	bounded(value.get().int())
+}

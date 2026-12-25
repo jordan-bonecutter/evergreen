@@ -264,6 +264,7 @@ the page.
 | `capture(pointer)` | the root takes that pointer (`setPointerCapture`), unless it holds it already |
 | `request(path) -> status`, `body_len() -> len`, `body_read(into, len)` | fetches a file, suspending like `wait`; 0 when nothing answered |
 | `timer(node, milliseconds)` | queues a `tick` on the node at that period; 0 stops it |
+| `paint(node, width, height, pixels, len)` | puts RGBA pixels into a `canvas` with `putImageData`, unless `len` is 0 or not `width × height × 4` or the canvas is not that size |
 | `frame()` | queues one `frame` on the root at the next `requestAnimationFrame`, its timestamp in nanoseconds as its `now` field; asked again before it comes, it is still one |
 | `wait() -> node` | suspends until an event is queued |
 | `event_field(name) -> len`, `event_read(into, len)` | a field of that event, or of its target, as text; `path` is the node, left, top (`getBoundingClientRect`) and horizontal and vertical scale of the target and each element above it that is a node; the scale is the drawn size over `offsetWidth` and `offsetHeight`, or the nearest ancestor's when those are 0 or missing (inline, hidden, `svg`), else 1 |
@@ -481,11 +482,134 @@ batch (695k to 743k), by the same count; its pixels are unchanged.
 `Liberation Sans 700`, so one page has two faces of the same glyphs and one
 missing face, and prints the faces, positions and tiles.
 
+### Pictures
+
+A picture is an image the app has in memory, such as album art or an app's
+icon, drawn into a box by `Node::picture` (below).
+
+**Pixels.** A picture's image is a `std::image::image::Image` in the
+`Format::RGBA` format: a byte a channel, rows top down, alpha straight (not
+premultiplied), which is what Android's `Bitmap.getPixels` and the web's
+`ImageData` hold. `std::ui::image` has functions over it:
+`rgba(width, height, pixels)` is an `Option`, empty for a side of 0 or past
+`MOST_SIDE`, 4096, or pixels that `Image::from_bytes` refuses;
+`bgra(width, height, pixels)` swaps the blue and red of each pixel first,
+for Java's ARGB ints as a little-endian machine stores them; `drawable(image)`
+is the byte length when the image is RGBA, its sides 1 to 4096 and its bytes
+`width × height × 4` (the fields are open, so whoever draws checks again);
+`premultiplied(image)` is a copy with each colour times alpha, rounded; and
+`colour(image, x, y)` one pixel, checked.
+
+**`std::ui::picture::Picture`** is `struct { image: Rc(Image); }`.
+`Picture::new(image)` shares it; `copy()` is the same picture; `==` is
+`Rc::same`, never the pixels, so the same pixels made into a picture twice
+are two pictures. `address()` is the `Rc`'s. An app keeps its pictures in
+its model and copies them into each view.
+
+**`std::ui::fit::Fit`** is `Fill`, `Contain` or `Cover`, and natively
+`Fitted::of(fit, box, width, height)` (`std::ui::native::fitted`) is a
+`Fitted { rect, uv }`: where the
+picture is drawn and which part of it, in texture coordinates. Both centre:
+
+| `Fit` | `rect` | `uv` | CSS `object-fit` |
+|---|---|---|---|
+| `Fill` | the box | all of it | `fill` |
+| `Contain` | the largest rectangle of the picture's shape in the box | all of it | `contain` |
+| `Cover` | the box | the largest part of the box's shape | `cover` |
+
+A 400×100 picture contained in a 200×100 box at 10,20 is drawn at 10,45,
+200×50; covering it, it shows `uv` 0.25,0 by 0.5×1 (`tests/ui_picture.evg`).
+
+**Native.** `Command::Picture(DrawnPicture { index, rect, uv, shape, radius
+})`, where `index` indexes `DisplayList::pictures`, which holds a copy of
+each picture of the frame. The batch makes it one quad with the texture
+`Picture(index)`, cut by the clip and faded by the opacity around it like any
+other quad; `shape` is the node's box and `radius` rounds it, so a contained
+picture is cut only where it reaches the box's rounded corners, as a canvas
+with `border-radius` is. Every picture is a draw of its own.
+`software::render` samples it nearest, premultiplying each texel.
+
+The GLES renderer keeps a `std::ui::native::textures::Textures<GlTexture>`:
+the textures drawn in the last frame, each beside a copy of its picture and
+found by the picture's `address()`. The copy keeps the `Rc` alive, so no
+other picture can be made at that address while its texture is kept. A
+picture's first draw checks its size and then uploads
+`premultiplied(image)` as a `GL_RGBA` texture, `GL_LINEAR` and `GL_CLAMP_TO_EDGE`;
+later frames find it. A picture with a side past `GL_MAX_TEXTURE_SIZE`, or
+whose pixels are not its size, is not drawn. After each frame the textures
+that frame did not draw are deleted (`glDeleteTextures`) with their copies,
+so a picture that leaves the page, or changes and so is a new picture,
+frees its texture the next frame, and one that comes back is uploaded again.
+A deleted texture that was bound is forgotten as bound, since GL may give
+its name to the next one made. An upload that fails with
+`GL_OUT_OF_MEMORY` is not noticed: the picture draws black until it leaves
+the page. A lost context takes them all with it, and the new renderer
+uploads each again when it is drawn. A texture is bound only when it is
+not bound already, the atlas before its rows are uploaded, and
+`u_alpha_only` is set only when a draw changes between the atlas and a
+picture.
+
+**Web.** `std::ui::painted::painted(parent, picture, fit, made)` makes a
+`canvas` of the image's size inside `parent`, gives it the pixels once
+through the `paint` import, and stretches it over the parent with `position:
+absolute`, `object-fit` the fit's and `border-radius:inherit`; nothing is
+written as HTML. `paint` copies the pixels into an `ImageData`, and
+refuses rather than throws on a length that is not `width × height × 4` or a
+canvas of another size. `run.mjs` prints each `putImageData` with the bytes;
+`examples/ui/canvas` paints a 2×1 picture through `painted`. Setting a
+canvas's `width` or `height`, even to what it was, clears it, so a
+`Node::picture` kept by the diff must not write them again unless it
+paints again.
+
+**Android.** `std::ui::android::bitmap::read(env, bitmap) ->
+Result<Image, Thrown>` reads an `android.graphics.Bitmap` from an update or
+`created`: `getWidth` and `getHeight`, each refused past 4096 or below 1,
+then `IntBuffer.allocate(w × h).array()` for `getPixels(ints, 0, w, 0, 0, w,
+h)`, which gives straight ARGB in sRGB whatever the bitmap's config, copied
+out with `GetIntArrayRegion` (`Local<Ints>::native_bytes`, the one new
+trusted JNI call) and turned by `bgra`. A 4096×4096 bitmap costs a 64 MB
+`int[]` on the Java heap and 64 MB here at once. Every reference it makes is
+local and deleted when it is dropped. A `HARDWARE` bitmap throws from
+`getPixels`, which comes back as the `Thrown`;
+`bitmap.copy(Bitmap.Config.ARGB_8888, false)` first reads it.
+
+`decoded(env, encoded)` decodes a PNG or JPEG's bytes with
+`BitmapFactory.decodeByteArray`, measuring first: a
+`BitmapFactory.Options` with `inJustDecodeBounds` set (through
+`Class.getField` and `Field.setBoolean`) gives `outWidth` and `outHeight`,
+and a side past 4096 is refused before any pixel is decoded. A `null`
+bitmap is "BitmapFactory could not decode the bytes"; an exception comes
+back as itself. `Local::call_named(name, signature, arguments)` looks a
+method up on the object's class and calls it, which `asset::read` uses too.
+`examples/android_ui/live.evg` decodes `art.png` and `huge.png` from its
+assets in `created`; the stand-in serves a PNG signature as each, measures
+`art.png` 3×2 and `huge.png` 30000×30000, and logs each call, the pixels of
+the first and the refusal of the second.
+
+**`Node::picture(picture, fit)`** is a node that draws the picture over its
+box, after its background: it has no size of its own, so its style or its
+parent gives it one (a fixed `width` and `height`, `grow`, or a stretching
+parent), and natively `radius` rounds it while a clipping parent cuts it.
+On the web the node is written with `position:relative` and holds the
+canvas. Two nodes are the same to the diff only with the same picture
+(`Rc::same`) and fit, so a changed picture makes a new canvas.
+
+Tests: `tests/ui_picture.evg` (fits, refusals, identity, the texture cache,
+BGRA); `examples/ui_native/pictures.evg` (a hand-made display list with a
+clip and an opacity, and a page with a node's picture rounded by its radius
+and one cut by its parent's clip: the batch's draws and quads and the
+software renderer's pixels); `examples/ui/canvas`; and the stand-in, whose
+live app puts `art.png` in a corner of its page except on tab 4: its trace
+shows the picture uploaded once as RGBA, bound with `u_alpha_only` 0 and the
+atlas bound again with 1 in each frame, its texture deleted after the frame
+that chose tab 4, uploaded again when a swipe leaves it, and once more in
+each new context.
+
 ### What the GPU gets
 
 `Batch` is `vertices: Vec<Vertex>`, `indices: Vec<u16>` (two triangles a
 quad) and `draws: Vec<Draw>`. A `Draw` is a texture (`Atlas` or
-`Image(n)`), a scissor rectangle (rounded to whole pixels), `base` (the
+`Picture(n)`), a scissor rectangle (rounded to whole pixels), `base` (the
 first vertex, where the attribute pointers start, so a draw never needs
 more than 65536 vertices), `first` index and `count`. A `Vertex` is 40
 bytes:
@@ -509,8 +633,7 @@ and 0 for an image (`GL_RGBA`, premultiplied when uploaded). Blend with
 the atlas, so boxes, gradients and text share one draw. A gradient is its
 two colours on the quad's corners; colours are interpolated premultiplied.
 Glyph quads are placed on whole pixels, so atlas texels map one to one.
-`Command::Image` draws an image rectangle with rounded corners; nothing in
-the tree makes one yet. `glyphs.atlas.take_dirty()` gives the rows written
+`Command::Picture` draws a picture (see Pictures). `glyphs.atlas.take_dirty()` gives the rows written
 since the last upload, for one `glTexSubImage2D` (GLES2 cannot upload part
 of a row).
 
@@ -708,7 +831,7 @@ type. The wasm32-web `run(app)` is untouched. Three layers:
 | | |
 |---|---|
 | `std::ui::native::stage::Stage<M, A>` | platform-free: the app, its `Faces`, its page, `Layout`, `DisplayList`, `Batch`, `Glyphs`. `frame(width, height)` rebuilds only when the model changed (`view()` again) or the size did (layout again), and says whether it did; `press(pointer, x, y, at)` gives `Layout::under` to its `Gestures`, and `answer` hands what they told to `App::update` |
-| `std::ui::gles::renderer::Renderer` | GLES2: links the shader pair, binds attributes 0 to 4, one vertex and one index buffer streamed each frame, the atlas a `GL_ALPHA` texture uploaded whole when made and then only `take_dirty()`'s rows, a scissor and a `glDrawElements` per `Draw`, premultiplied blending. `Image` draws are skipped |
+| `std::ui::gles::renderer::Renderer` | GLES2: links the shader pair, binds attributes 0 to 4, one vertex and one index buffer streamed each frame, the atlas a `GL_ALPHA` texture uploaded whole when made and then only `take_dirty()`'s rows, a scissor and a `glDrawElements` per `Draw`, premultiplied blending. A picture's draw binds its texture, uploaded on its first draw (see Pictures) |
 | `std::ui::android` | the doors: `Session` (window, EGL surface and context, input queue, content rectangle), `Drawing` (what lives and dies with a GL context) |
 
 **Frames.** A frame is asked of `AChoreographer` only when something changed:

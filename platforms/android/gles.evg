@@ -19,7 +19,9 @@ const UNSIGNED_BYTE: u32 = 0x1401;
 const UNSIGNED_SHORT: u32 = 0x1403;
 const FLOAT: u32 = 0x1406;
 const ALPHA: u32 = 0x1906;
+const RGBA: u32 = 0x1908;
 const NEAREST: i32 = 0x2600;
+const LINEAR: i32 = 0x2601;
 const MAGNIFY: u32 = 0x2800;
 const MINIFY: u32 = 0x2801;
 const WRAP_S: u32 = 0x2802;
@@ -320,6 +322,17 @@ fn generate_texture(texture: &mut GlTexture) by {trustme} {
 	raw_generate_textures(1, &mut texture.name as usize);
 }
 
+fn raw_delete_textures(count: i32, names: usize)
+	= register_op(
+		foreign(imported("glDeleteTextures"), "ww"),
+		operands: places("ww"),
+		clobbers: CLOBBERED,
+	);
+
+fn delete_texture(texture: GlTexture) by {trustme} {
+	raw_delete_textures(1, &texture.name as usize);
+}
+
 fn raw_bind_texture(target: u32, texture: u32)
 	= register_op(
 		foreign(imported("glBindTexture"), "ww"),
@@ -377,6 +390,33 @@ fn alpha_image(width: usize, pixels: &const array_head(u8, n: ideal count), coun
 		(count / width).into_i32(),
 		0,
 		ALPHA,
+		UNSIGNED_BYTE,
+		pixels as usize,
+	);
+}
+
+fn rgba_image(
+	width: usize,
+	height: usize,
+	pixels: &const array_head(u8, n: ideal count),
+	count: usize,
+)
+	where width != 0
+		&& height != 0
+		&& width <= 65536
+		&& height <= 65536
+		&& width * height * 4 <= count
+	by {trustme}
+{
+	pixel_store(UNPACK_ALIGNMENT, 1);
+	raw_texture_image(
+		TEXTURE_2D,
+		0,
+		RGBA.into_i32(),
+		width.into_i32(),
+		height.into_i32(),
+		0,
+		RGBA,
 		UNSIGNED_BYTE,
 		pixels as usize,
 	);

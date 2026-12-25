@@ -1,0 +1,51 @@
+use std::ui::fit::Fit;
+use std::ui::native::rect::Rect;
+
+const WHOLE = Rect { x: 0.0, y: 0.0, width: 1.0, height: 1.0 };
+
+type Fitted = struct {
+	rect: Rect;
+	uv: Rect;
+};
+
+fn centred(within: Rect, width: f32, height: f32) -> Rect {
+	Rect {
+		x: within.x + 0.5 * (within.width - width),
+		y: within.y + 0.5 * (within.height - height),
+		width: width,
+		height: height,
+	}
+}
+
+impl Fitted {
+	fn of(fit: Fit, within: Rect, width: usize, height: usize) -> Fitted {
+		let across = width.into_f32();
+		let down = height.into_f32();
+		if width == 0 || height == 0 || !(within.width > 0.0) || !(within.height > 0.0) {
+			return Fitted {
+				rect: Rect { x: within.x, y: within.y, width: 0.0, height: 0.0 },
+				uv: WHOLE,
+			};
+		}
+		let wider = across * within.height > down * within.width;
+		match fit {
+			Fill => Fitted { rect: within, uv: WHOLE },
+			Contain => Fitted {
+				rect: if wider {
+					centred(within, within.width, down * within.width / across)
+				} else {
+					centred(within, across * within.height / down, within.height)
+				},
+				uv: WHOLE,
+			},
+			Cover => Fitted {
+				rect: within,
+				uv: if wider {
+					centred(WHOLE, down * within.width / (across * within.height), 1.0)
+				} else {
+					centred(WHOLE, 1.0, across * within.height / (down * within.width))
+				},
+			},
+		}
+	}
+}

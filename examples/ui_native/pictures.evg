@@ -1,0 +1,182 @@
+use screen::Screen;
+use std::font::font::Font;
+use std::fs::read_file;
+use std::ui::colour::Colour;
+use std::ui::fit::Fit;
+use std::ui::image::rgba;
+use std::image::image::Image;
+use std::ui::native::batch::Batch;
+use std::ui::native::command::Command;
+use std::ui::native::display_list::DisplayList;
+use std::ui::native::drawn_picture::DrawnPicture;
+use std::ui::native::faces::Faces;
+use std::ui::native::fitted::Fitted;
+use std::ui::native::glyphs::Glyphs;
+use std::ui::native::loaded::Loaded;
+use std::ui::native::rect::Rect;
+use std::ui::native::shape::Shape;
+use std::ui::node::Node;
+use std::ui::native::software::render;
+use std::ui::paint::Paint;
+use std::ui::picture::Picture;
+use std::ui::style::Style;
+
+type Html = Node<u8>;
+
+const WIDTH: usize = 40;
+const HEIGHT: usize = 20;
+
+fn number(value: f32) -> String {
+	let thousandths = (value.abs() * 1000.0 + 0.5).into_u64_trunc();
+	let sign = if value < 0.0 { "-" } else { "" };
+	if thousandths % 1000 == 0 {
+		return "{sign}{thousandths / 1000}";
+	}
+	"{sign}{thousandths / 1000}.{thousandths / 100 % 10}{thousandths / 10 % 10}{thousandths % 10}"
+}
+
+fn shown(rect: Rect) -> String {
+	"{number(rect.x)},{number(rect.y)} {number(rect.width)}x{number(rect.height)}"
+}
+
+fn quarters() -> Picture {
+	let pixels = Vec<u8>::new();
+	let colours: array(Colour, 4) = [
+		Colour::rgb(255, 0, 0),
+		Colour::rgb(0, 255, 0),
+		Colour::rgb(0, 0, 255),
+		Colour::rgba(255, 255, 255, 128),
+	];
+	for at in 0..4 {
+		pixels.push(colours[at].red);
+		pixels.push(colours[at].green);
+		pixels.push(colours[at].blue);
+		pixels.push(colours[at].alpha);
+	}
+	Picture::new(rgba(2, 2, pixels).expect("2 by 2 is 16 bytes"))
+}
+
+fn picture(list: &mut DisplayList, picture: &Picture, fit: Fit, within: Rect, radius: f32) {
+	let image = picture.image();
+	let fitted = Fitted::of(fit, within, image.width, image.height);
+	list.commands.push(
+		Command::Picture(DrawnPicture {
+			index: list.pictures.len,
+			rect: fitted.rect,
+			uv: fitted.uv,
+			shape: within,
+			radius: radius,
+		})
+	);
+	list.pictures.push(picture.copy());
+}
+
+fn traced(batch: &Batch, target: &Image) {
+	print("draws\n");
+	for draw in batch.draws.iter() {
+		let texture = match draw.texture {
+			Atlas => "atlas".into_string(),
+			Picture(index) => "picture {index}",
+		};
+		print(
+			"  {texture} clip {shown(draw.clip)} base {draw.base} first {draw.first} count {draw.count}\n"
+		);
+	}
+	print("quads\n");
+	for quad in 0..batch.vertices.len / 4 {
+		let first = *batch.vertices.try_index(4 * quad).unwrap();
+		let last = *batch.vertices.try_index(4 * quad + 3).unwrap();
+		print(
+			"  {quad}: {number(first.x)},{number(first.y)} to {number(last.x)},{number(last.y)} uv {number(first.u)},{number(first.v)} to {number(last.u)},{number(last.v)} colour {first.colour.red} {first.colour.green} {first.colour.blue} {first.colour.alpha} radius {number(first.radius)}\n"
+		);
+	}
+	print("pixels\n");
+	for y in 0..8 {
+		let line = String::new();
+		for x in 0..WIDTH {
+			let at = (y * WIDTH + x) * 4;
+			let red = *target.bytes.try_index(at).unwrap();
+			let green = *target.bytes.try_index(at + 1).unwrap();
+			let blue = *target.bytes.try_index(at + 2).unwrap();
+			line.push(
+				if red == 0 && green == 0 && blue == 0 {
+					'.'
+				} else if red > 200 && green < 50 && blue < 50 {
+					'R'
+				} else if green > 200 && red < 50 && blue < 50 {
+					'G'
+				} else if blue > 200 && red < 50 && green < 50 {
+					'B'
+				} else if red > 100 && green > 100 && blue > 100 && red < 140 {
+					'w'
+				} else if red < 140 && green < 50 && blue < 50 {
+					'r'
+				} else if green < 140 && red < 50 && blue < 50 {
+					'g'
+				} else if blue < 140 && red < 50 && green < 50 {
+					'b'
+				} else {
+					'?'
+				}
+			);
+		}
+		print("  {line}\n");
+	}
+}
+
+fn main() {
+	let file = read_file("LiberationSans-Regular.ttf").expect("the font is beside the program");
+	let faces = Faces::new(Font::parse(file).expect("the font parses"), Vec<Loaded>::new());
+	let art = quarters();
+	let list = DisplayList::new();
+	list.commands.push(
+		Command::Fill(Shape {
+			rect: Rect { x: 0.0, y: 0.0, width: 40.0, height: 20.0 },
+			radius: 0.0,
+			paint: Paint::Solid(Colour::BLACK),
+		})
+	);
+	picture(&mut list, &art, Fit::Fill(), Rect { x: 0.0, y: 0.0, width: 8.0, height: 8.0 }, 0.0);
+	list.commands.push(Command::Clip(Rect { x: 10.0, y: 0.0, width: 6.0, height: 6.0 }));
+	picture(&mut list, &art, Fit::Cover(), Rect { x: 10.0, y: 0.0, width: 8.0, height: 4.0 }, 0.0);
+	list.commands.push(Command::Unclip());
+	list.commands.push(Command::Fade(0.5));
+	picture(
+		&mut list,
+		&art,
+		Fit::Contain(),
+		Rect { x: 20.0, y: 0.0, width: 8.0, height: 4.0 },
+		0.0,
+	);
+	list.commands.push(Command::Unfade());
+	picture(&mut list, &art, Fit::Fill(), Rect { x: 30.0, y: 0.0, width: 8.0, height: 8.0 }, 4.0);
+
+	let glyphs = Glyphs::new(512);
+	let batch = Batch::new();
+	batch.build(&list, &mut faces, &mut glyphs, WIDTH.into_f32(), HEIGHT.into_f32(), 4096);
+	let target = Screen::new(WIDTH, HEIGHT).picture();
+	render(&mut target, &batch, &glyphs.atlas, &list.pictures);
+	traced(&batch, &target);
+	print("  the faded red: {*target.bytes.try_index((WIDTH + 22) * 4).unwrap()}\n");
+
+	let page = Html::div()
+		.style(Style::new().width(40.0).height(20.0).background(Paint::Solid(Colour::BLACK)))
+		.with(
+			Html::picture(art.copy(), Fit::Fill()).style(
+				Style::new().width(12.0).height(12.0).radius(6.0).clip()
+			)
+		)
+		.with(
+			Html::div()
+				.style(Style::new().width(10.0).height(10.0).clip())
+				.with(
+					Html::picture(art.copy(), Fit::Fill()).style(
+						Style::new().width(16.0).height(16.0).radius(4.0).offset(-3.0, -3.0)
+					)
+				)
+		);
+	let screen = Screen::new(WIDTH, HEIGHT);
+	screen.frame<u8>(&page, &mut faces);
+	print("a node's picture rounded by its radius, and one cut by its parent's clip\n");
+	traced(&screen.batch, &screen.picture());
+}

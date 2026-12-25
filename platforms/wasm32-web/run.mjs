@@ -161,11 +161,33 @@ class Element {
     }
 }
 
+class Canvas extends Element {
+    #size = { width: 300, height: 150 };
+    get width() {
+        return this.#size.width;
+    }
+    set width(width) {
+        this.#size.width = Number(width);
+        say(`set ${this.name} width=${this.#size.width}`);
+    }
+    get height() {
+        return this.#size.height;
+    }
+    set height(height) {
+        this.#size.height = Number(height);
+        say(`set ${this.name} height=${this.#size.height}`);
+    }
+    getContext(kind) {
+        const pixels = ({ data, width, height }) => [...data].map((byte) => byte.toString(16).padStart(2, '0')).join('').replace(/(.{8})/g, '$1 ').trim();
+        return kind === '2d' && { putImageData: (image, x, y) => say(`paint ${this.name} ${image.width}x${image.height} at ${x},${y}: ${pixels(image)}`) };
+    }
+}
+
 const elements = [];
 const captures = new Map();
 const document = {
     createElement(tag) {
-        const element = new Element(document, tag, `${tag}#${elements.length}`, elements.length);
+        const element = new (tag === 'canvas' ? Canvas : Element)(document, tag, `${tag}#${elements.length}`, elements.length);
         elements.push(element);
         say(`create ${element.name}`);
         return element;
@@ -186,6 +208,11 @@ const host = {
     Event: class {
         constructor(type) {
             this.type = type;
+        }
+    },
+    ImageData: class {
+        constructor(data, width, height) {
+            Object.assign(this, { data, width, height });
         }
     },
     setInterval(tick, milliseconds) {

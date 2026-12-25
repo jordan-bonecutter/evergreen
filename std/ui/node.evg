@@ -1,8 +1,10 @@
 use std::mem::replace;
 use std::time::duration::Milliseconds;
 use std::ui::axis::Axis;
+use std::ui::fit::Fit;
 use std::ui::icon::Icon;
 use std::ui::on::On;
+use std::ui::picture::Picture;
 use std::ui::style::Style;
 
 type Node<M: Copy> = struct {
@@ -17,6 +19,7 @@ type Node<M: Copy> = struct {
 	id: Option<usize>;
 	style: Option<Style>;
 	icon: Option<Icon>;
+	picture: Option<(Picture, Fit)>;
 };
 
 impl<M> Node<M> {
@@ -33,6 +36,7 @@ impl<M> Node<M> {
 			id: Option<usize>::none(),
 			style: Option<Style>::none(),
 			icon: Option<Icon>::none(),
+			picture: Option<(Picture, Fit)>::none(),
 		}
 	}
 
@@ -51,6 +55,12 @@ impl<M> Node<M> {
 	fn icon(icon: Icon) -> Self {
 		let node = Self::new("icon");
 		node.icon = Option<Icon>::some(icon);
+		node
+	}
+
+	fn picture(picture: Picture, fit: Fit) -> Self {
+		let node = Self::new("picture");
+		node.picture = Option<(Picture, Fit)>::some((picture, fit));
 		node
 	}
 
@@ -157,6 +167,7 @@ impl<M> Node<M> {
 			&& self.key is Some == other.key is Some
 			&& self.key.or(0) == other.key.or(0)
 			&& drawn(self.icon) == drawn(other.icon)
+			&& pictured(&self.picture, &other.picture)
 	}
 
 	method& frames() -> Vec<M> {
@@ -223,9 +234,17 @@ fn mapped<M: Copy, N: Copy, F: Call<M, N>>(node: Node<M>, with: &mut F) -> Node<
 		id: node.id,
 		style: node.style,
 		icon: node.icon,
+		picture: node.picture,
 	}
 }
 
 fn drawn(icon: Option<Icon>) -> u64 {
 	if icon is Some { icon.get().hash() } else { 0 }
+}
+
+fn pictured(one: &Option<(Picture, Fit)>, other: &Option<(Picture, Fit)>) -> bool {
+	if one is None || other is None {
+		return one is None && other is None;
+	}
+	one.get().0 == other.get().0 && one.get().1 == other.get().1
 }
