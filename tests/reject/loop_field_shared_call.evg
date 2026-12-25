@@ -1,0 +1,51 @@
+use std::box::Box;
+use std::rc::Rc;
+
+type Tally = struct {
+	n: usize;
+};
+
+type Sh = struct {
+	p: shared(Tally);
+};
+
+fn share(n: usize) -> Sh {
+	Sh { p: Box<Tally>::new(Tally { n: n }).leak() as shared(Tally) }
+}
+
+fn same(s: &Sh) -> Sh {
+	Sh { p: s.p }
+}
+
+type Held = struct {
+	mark: Sh;
+	twin: Sh;
+	drawn: Option<usize>;
+	mine: Tally;
+};
+
+fn set(mark: &Sh) {
+	mark.p.n = 9;
+}
+
+fn give(t: &mut Tally) {
+	t.n = 9;
+}
+
+fn run(h: &mut Held) {
+	h.mark.p.n = 1;
+	h.twin.p.n = 1;
+	h.mine.n = 1;
+	h.drawn = Option<usize>::some(1);
+	for at in 0..2 {
+		set(&h.mark);
+	}
+	fact still = h.twin.p.n == 1;
+}
+
+fn main() {
+	let t = share(3);
+	run(&mut Held { mark: same(&t), twin: t, drawn: Option<usize>::none(), mine: Tally { n: 1 } });
+	print("ok\n");
+	abort("done");
+}

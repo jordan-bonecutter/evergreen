@@ -114,8 +114,7 @@ impl Verifier {
 
 	const CALM = 0;
 	const STORED = 1;
-	const SPILLED = 2;
-	const STIRRED = 3;
+	const STIRRED = 2;
 	const IDEAL = 7;
 	const FAR = 1 << 62;
 	const BOUNDS = 1 << 40;
@@ -1705,8 +1704,7 @@ impl Verifier {
 			let cell = *self.cells.try_index(i).unwrap();
 			let other = cell.region != region
 				&& cell.kind != Cell::SHARES
-				&& self.exposed.try_index(cell.region).unwrap().shared
-				&& !self.spared(region, cell);
+				&& self.exposed.try_index(cell.region).unwrap().shared;
 			if other && cell.region != last {
 				if self.borrows.planes.len == mark {
 					written = self.zone(Spot { region: region, offset: from }, to - from);
@@ -1715,7 +1713,7 @@ impl Verifier {
 				hit = self.touching(written, self.exposed.try_index(last).unwrap().planes)
 					&& !self.distinct(region, last);
 			}
-			if other && hit {
+			if other && hit && !self.spared(region, cell) {
 				self.unsettle(cell.region, cell.offset, cell.offset + cell.size);
 			} else {
 				*self.cells.try_index(kept).unwrap() = cell;
@@ -4423,8 +4421,7 @@ impl Verifier {
 		let depth: usize = 1;
 		let at = start + 1;
 		let reached: usize = CALM;
-		let wipes = Vec(Wipe)::new();
-		let grown = Vec(Landing)::new();
+		let landed = Vec(Landing)::new();
 		while depth != 0 {
 			let inst = *self.lowering.program.routines
 				.try_index(self.current)
@@ -4462,13 +4459,13 @@ impl Verifier {
 			} else if (inst.kind == Inst::TAG || inst.kind == Inst::IDEALIZE) && inst.count == 0 {
 				self.clear(inst.pointer.slot, 0, FAR);
 			}
-			let level: usize = if inst.kind == Inst::TAG
-				|| inst.kind == Inst::SHARE
+			let level: usize = if inst.kind == Inst::SHARE
 				|| inst.kind == Inst::REHOUSE
+				|| (inst.kind == Inst::TAG && self.lowering.kind(inst.ty) == TypeInfo::ARRAY_HEAD)
 			{
 				STIRRED
 			} else {
-				self.reaching(start, at, inst, &mut wipes, &mut grown)
+				self.reaching(start, at, inst, &mut landed)
 			};
 			reached = if level > reached { level } else { reached };
 			at += 1;
@@ -4478,39 +4475,18 @@ impl Verifier {
 		if stored {
 			self.settled.clear();
 		}
-		let into = Spot { region: FAR, offset: 0 };
-		if reached == STORED {
-			let held = self.found(
-				Spot { region: wipes.try_index(0).unwrap().region, offset: 0 },
-				self.lowering.evaluator.types.pointer_size,
-				Cell::VALUE,
-			);
-			if held.is_some() && self.aimed(held.unwrap().term) {
-				into = self.target(held.unwrap().term);
-				for i in 0..self.cells.len {
-					let cell = *self.cells.try_index(i).unwrap();
-					if cell.region == into.region
-						&& cell.offset >= into.offset
-						&& self.aimed(cell.term)
-					{
-						wipes.push(Wipe {
-							region: into.region,
-							from: cell.offset - into.offset,
-							to: cell.offset + cell.size - into.offset,
-						});
-					}
-				}
-				for i in 0..wipes.len {
-					let wipe = *wipes.try_index(i).unwrap();
-					self.forget(into.region, into.offset + wipe.from, into.offset + wipe.to);
-				}
+		for i in 0..landed.len {
+			landed[i] = self.settle(landed[i]);
+		}
+		for i in 0..landed.len {
+			if !landed[i].grows {
+				self.wash(landed[i]);
 			}
 		}
 		self.borrows.follow();
 		for region in 0..self.exposed.len {
 			let exposure = *self.exposed.try_index(region).unwrap();
-			if region != into.region
-				&& exposure.shared
+			if exposure.shared
 				&& !exposure.frozen
 				&& (stirred || (stored && (exposure.planes.count == 0 || self.swept(region))))
 			{
@@ -4518,13 +4494,63 @@ impl Verifier {
 			}
 		}
 		self.borrows.spilled.clear();
-		for i in 0..grown.len {
-			if !grown[i].behind {
-				self.rise(Spot { region: grown[i].base, offset: grown[i].offset });
-			} else if into.region != FAR {
-				self.rise(into.shifted(grown[i].offset));
+		for i in 0..landed.len {
+			if landed[i].grows && landed[i].base != FAR {
+				self.rise(Spot { region: landed[i].base, offset: landed[i].offset });
 			}
 		}
+	}
+
+	mut method& settle(to: Landing) -> Landing {
+		if to.base == FAR || !to.behind {
+			return to;
+		}
+		let held = self.found(
+			Spot { region: to.base, offset: 0 },
+			self.lowering.evaluator.types.pointer_size,
+			Cell::VALUE,
+		);
+		if held is None
+			|| !self.aimed(held.unwrap().term)
+			|| self.exposed.try_index(to.base).unwrap().shared
+		{
+			to.base = FAR;
+			return to;
+		}
+		let target = self.target(held.unwrap().term);
+		to.base = target.region;
+		to.offset += target.offset;
+		to
+	}
+
+	mut method& wash(to: Landing) {
+		if to.base == FAR {
+			self.spill(self.spot(to.through), self.lowering.evaluator.types.pointer_size);
+			return;
+		}
+		let at: usize = 0;
+		while to.behind && at < self.cells.len {
+			let cell = self.cells[at];
+			if cell.region == to.base && self.aimed(cell.term) {
+				self.forget(cell.region, cell.offset, cell.offset + cell.size);
+			} else {
+				at += 1;
+			}
+		}
+		let step = self.borrows.word_size;
+		let word: usize = 0;
+		while word < 64 {
+			let from = word * step;
+			while word < 64 && (to.words >> word) & 1 != 0 {
+				word += 1;
+			}
+			let end = if word == 64 { to.size } else { (word * step).min(to.size) };
+			if from < end {
+				self.clear(to.base, to.offset + from, to.offset + end);
+			}
+			word += 1;
+		}
+		self.spill(Spot { region: to.base, offset: to.offset }, to.size);
 	}
 
 	mut method& rise(length: Spot) {
@@ -4538,23 +4564,30 @@ impl Verifier {
 		self.write(length, self.lowering.known.word, after);
 	}
 
-	method& landing(start: usize, at: usize, place: Place, offset: usize) -> Option(Landing) {
+	method& landing(start: usize, at: usize, place: Place, offset: usize) -> Landing {
 		let insts = &self.lowering.program.routines.try_index(self.current).unwrap().insts;
 		let open = self.moving();
+		let to = Landing {
+			base: FAR,
+			offset: 0,
+			size: 0,
+			words: usize::MAX,
+			through: place,
+			behind: false,
+			grows: false,
+		};
 		while open && at > start {
 			at -= 1;
 			let inst = *insts.try_index(at).unwrap();
 			if (inst.writes() || inst.kind >= Inst::NUMBER) && inst.to.slot == place.slot {
 				let plain = inst.to == place && !self.exposed.try_index(place.slot).unwrap().shared;
 				if plain && inst.kind == Inst::ADDRESS {
-					return Option(Landing)::some(Landing {
-						base: inst.from.slot,
-						offset: inst.from.offset + offset,
-						behind: false,
-					});
+					to.base = inst.from.slot;
+					to.offset = inst.from.offset + offset;
+					return to;
 				}
 				if !plain || inst.kind != Inst::OFFSET {
-					return Option(Landing)::none();
+					return to;
 				}
 				offset += inst.offset;
 				place = inst.pointer;
@@ -4566,55 +4599,22 @@ impl Verifier {
 			|| !self.moving()
 			|| self.exposed.try_index(place.slot).unwrap().shared
 		{
-			return Option(Landing)::none();
+			return to;
 		}
-		Option(Landing)::some(Landing { base: place.slot, offset: offset, behind: true })
+		to.base = place.slot;
+		to.offset = offset;
+		to.behind = true;
+		to
 	}
 
-	method& confines(to: Landing, size: usize, words: usize, wipes: &mut Vec(Wipe)) -> bool {
-		if size == FAR || (wipes.len != 0 && wipes[0].region != to.base) {
-			return false;
-		}
-		let step = self.borrows.word_size;
-		wipes.push(Wipe { region: to.base, from: to.offset, to: to.offset });
-		if words == usize::MAX {
-			wipes.push(Wipe { region: to.base, from: to.offset, to: to.offset + size });
-			return true;
-		}
-		for word in 0..64 {
-			let from = word * step;
-			if (words >> word) & 1 != 0 && from < size {
-				let end = if word == 63 { size } else { (from + step).min(size) };
-				wipes.push(Wipe { region: to.base, from: to.offset + from, to: to.offset + end });
-			}
-		}
-		true
-	}
-
-	mut method& brush(to: Landing, size: usize, words: usize) {
-		let wipes = Vec(Wipe)::new();
-		self.confines(to, size, words, &mut wipes);
-		for i in 1..wipes.len {
-			self.clear(to.base, wipes[i].from, wipes[i].to);
-		}
-		self.spill(Spot { region: to.base, offset: to.offset }, size);
-	}
-
-	mut method& reaching(
-		start: usize,
-		at: usize,
-		inst: Inst,
-		wipes: &mut Vec(Wipe),
-		grown: &mut Vec(Landing),
-	) -> usize {
-		if inst.kind == Inst::STORE || (inst.kind == Inst::IDEALIZE && inst.count == 1) {
-			self.spill(self.spot(inst.pointer), self.lowering.evaluator.types.pointer_size);
-			let size = if inst.kind == Inst::STORE { inst.size } else { self.extent(inst.ty) };
+	mut method& reaching(start: usize, at: usize, inst: Inst, landed: &mut Vec(Landing)) -> usize {
+		if inst.kind == Inst::STORE
+			|| ((inst.kind == Inst::IDEALIZE || inst.kind == Inst::TAG) && inst.count == 1)
+		{
 			let to = self.landing(start, at, inst.pointer, inst.offset);
-			let fits = to is Some
-				&& to.unwrap().behind
-				&& self.confines(to.unwrap(), size, usize::MAX, wipes);
-			return if fits { STORED } else { SPILLED };
+			to.size = if inst.kind == Inst::STORE { inst.size } else { self.extent(inst.ty) };
+			landed.push(to);
+			return STORED;
 		}
 		if inst.kind != Inst::CALL && inst.kind != Inst::OP {
 			return CALM;
@@ -4641,30 +4641,25 @@ impl Verifier {
 				self.settled.clear();
 			}
 			if far && written && pointer {
-				let words = self.borrows.words(inst.number, i);
-				let size = self.reach(self.lowering.pointee(argument.ty));
 				let to = self.landing(start, at, argument.place, 0);
-				let within = to is Some && words != usize::MAX && size != FAR && !self.erased;
+				to.words = self.borrows.words(inst.number, i);
+				to.size = self.reach(self.lowering.pointee(argument.ty));
+				if to.size == FAR || self.erased {
+					to.base = FAR;
+				}
 				let floors = self.borrows.floors(inst.number, i);
-				for j in 0..(if within { floors.len } else { 0 }) {
-					let length = to.unwrap();
+				for j in 0..(if to.words != usize::MAX { floors.len } else { 0 }) {
+					let length = to;
 					length.offset += floors[j].length * self.borrows.word_size;
-					grown.push(length);
-					words = words & !(1 << floors[j].length);
+					length.grows = true;
+					landed.push(length);
+					to.words = to.words & !(1 << floors[j].length);
 				}
-				if within && !to.unwrap().behind {
-					self.brush(to.unwrap(), size, words);
-				} else {
-					self.spill(self.spot(argument.place), self.borrows.word_size);
-				}
-				let fits = reached != SPILLED
-					&& to is Some
-					&& to.unwrap().behind
-					&& self.confines(to.unwrap(), size, words, wipes);
-				reached = if fits { STORED } else { SPILLED };
+				landed.push(to);
+				reached = STORED;
 			} else if far && written {
 				self.handed(self.spot(argument.place), argument.ty);
-				reached = SPILLED;
+				reached = STORED;
 			}
 		}
 		reached
