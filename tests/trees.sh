@@ -6,6 +6,7 @@ mkdir -p build/tests
 failed=0
 
 each() {
+	local i
 	for ((i = 1; i <= $1; i++)); do
 		printf "$2\n" "${@:3}" | sed "s/#/$i/g"
 	done
@@ -88,6 +89,18 @@ END
 	printf '%s\n}\n' "$2"
 }
 
+cycle() {
+	for ((i = 1; i <= $1; i++)); do
+		printf 'type Kind%d = struct {\n\tname: String;\n' "$i"
+		each "$1" '\tof#: Vec<Kind#>;'
+		printf '};\n\nfn walk%d(kind: &mut Kind%d) {\n\tkind.name = "walked";\n' "$i" "$i"
+		each "$1" '\tfor i in 0..kind.of#.len {\n\t\twalk#(kind.of#.try_index(i).unwrap());\n\t}'
+		printf '}\n\n'
+	done
+	printf 'fn main() {\n\tlet kinds = Vec<Kind1>::new();\n'
+	printf '\tfor i in 0..kinds.len {\n\t\twalk1(kinds.try_index(i).unwrap());\n\t}\n}\n'
+}
+
 used='	print("{deepest(&tree).name} {walked(&tree).count}\n");
 	rename(&mut tree);
 	let found = Vec<str>::new();
@@ -115,6 +128,11 @@ line=$(grep -n '^	for name in' build/tests/tree_kept.evg | cut -d: -f1)
 expected="build/tests/tree_kept.evg:$line:2: this reference refers to \`tree\`, whose storage has been moved, dropped, reallocated or freed"
 if [ "$(timeout 60 "$compiler" build/tests/tree_kept.evg -o build/tests/tree_kept 2>&1)" != "$expected" ]; then
 	echo "FAIL trees: names kept over a rename are not refused with: $expected"
+	failed=1
+fi
+cycle 8 > build/tests/cycle.evg
+if ! timeout 60 "$compiler" build/tests/cycle.evg --check -o build/tests/cycle; then
+	echo "FAIL trees: 8 types that hold each other do not compile within a minute"
 	failed=1
 fi
 [ "$failed" = 0 ] && echo "trees of 32 variants compile"

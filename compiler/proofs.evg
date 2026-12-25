@@ -406,6 +406,7 @@ impl Proofs {
 				return Digest::back(back);
 			}
 		}
+		let place = self.stack.len;
 		self.stack.push(key);
 		let reach = replace(usize)(&mut self.reach, usize::MAX);
 		let sound = replace(bool)(&mut self.sound, true);
@@ -419,13 +420,16 @@ impl Proofs {
 			self.rule(lowering, borrows, key / KINDS, &mut made);
 		}
 		let done = made.sealed();
-		self.stack.pop();
-		if key % KINDS == TYPE && self.sound && self.reach >= self.stack.len {
+		let closed = self.reach >= place;
+		if closed {
+			self.stack.truncate(place);
+		}
+		if key % KINDS == TYPE && self.sound && closed {
 			self.alone(lowering, key, done);
 		}
 		if !self.sound {
 			*self.memo.try_index(key).unwrap() = Digest::unsound();
-		} else if self.reach >= self.stack.len {
+		} else if closed {
 			*self.memo.try_index(key).unwrap() = done;
 		}
 		self.sound = self.sound && sound;
