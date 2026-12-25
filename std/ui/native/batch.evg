@@ -9,6 +9,9 @@ use std::ui::native::drawn_picture::DrawnPicture;
 use std::ui::native::faces::Faces;
 use std::ui::native::glyphs::Glyphs;
 use std::ui::native::lookup::Lookup;
+use std::ui::native::mask_box::MaskBox;
+use std::ui::native::masks::DEPTH;
+use std::ui::native::masks::Masks;
 use std::ui::native::quad::Quad;
 use std::ui::native::rect::Rect;
 use std::ui::native::run::Run;
@@ -16,6 +19,7 @@ use std::ui::native::shape::Shape;
 use std::ui::native::texture::Texture;
 use std::ui::native::tile::Tile;
 use std::ui::native::vertex::Vertex;
+use std::ui::stop::Stop;
 
 const FAR: f32 = 16384.0;
 const MOST_VERTICES = 65532;
@@ -27,7 +31,12 @@ type Batch = struct {
 	clips: Vec<Rect>;
 	cuts: Vec<Rect>;
 	screen: Rect;
-	fades: Vec<f32>;
+	opacities: Vec<f32>;
+	masks: Vec<MaskBox>;
+	stops: Vec<Stop>;
+	masking: Vec<usize>;
+	sets: Vec<usize>;
+	set: Masks;
 	scale: f32;
 };
 
@@ -55,7 +64,12 @@ impl Batch {
 			clips: Vec<Rect>::new(),
 			cuts: Vec<Rect>::new(),
 			screen: Rect::EMPTY,
-			fades: Vec<f32>::new(),
+			opacities: Vec<f32>::new(),
+			masks: Vec<MaskBox>::new(),
+			stops: Vec<Stop>::new(),
+			masking: Vec<usize>::new(),
+			sets: Vec<usize>::new(),
+			set: Masks::NONE,
 			scale: 1.0,
 		}
 	}
@@ -97,8 +111,16 @@ impl Batch {
 		self.cuts.clear();
 		self.screen = Rect { x: 0.0, y: 0.0, width: width, height: height };
 		self.clips.push(self.screen);
-		self.fades.clear();
-		self.fades.push(1.0);
+		self.opacities.clear();
+		self.opacities.push(1.0);
+		self.masks.clear();
+		self.stops.clear();
+		for stop in list.stops.iter() {
+			self.stops.push(*stop);
+		}
+		self.masking.clear();
+		self.sets.clear();
+		self.set = Masks::NONE;
 		let fitted = true;
 		for command in list.commands.iter() {
 			match *command {
@@ -129,18 +151,38 @@ impl Batch {
 						self.cuts.pop();
 					}
 				}
-				Fade(opacity) => {
-					let faded = *self.fades.last() * opacity;
-					self.fades.push(faded);
+				Opacity(opacity) => {
+					let faded = *self.opacities.last() * opacity;
+					self.opacities.push(faded);
 				}
-				Unfade => {
-					if self.fades.len > 1 {
-						self.fades.pop();
+				Unopacity => {
+					if self.opacities.len > 1 {
+						self.opacities.pop();
+					}
+				}
+				Mask(boxed) => {
+					self.masking.push(self.masks.len);
+					self.masks.push(boxed.scaled(self.scale));
+					self.remasked();
+				}
+				Unmask => {
+					if self.masking.len > 0 {
+						self.masking.pop();
+						self.remasked();
 					}
 				}
 			}
 		}
 		fitted
+	}
+
+	mut method& remasked() {
+		let count = self.masking.len.min(DEPTH);
+		let from = self.sets.len;
+		for at in self.masking.len - count..self.masking.len {
+			self.sets.push(*self.masking.try_index(at).unwrap());
+		}
+		self.set = Masks { from: from, count: count };
 	}
 
 	mut method& shape(shape: Shape, white: f32) {
@@ -263,13 +305,17 @@ impl Batch {
 		if !fresh {
 			let last = self.draws.last();
 			used = self.vertices.len - last.base;
-			fresh = last.texture != texture || last.clip != scissor || used > MOST_VERTICES;
+			fresh = last.texture != texture
+				|| last.clip != scissor
+				|| last.masks != self.set
+				|| used > MOST_VERTICES;
 		}
 		if fresh {
 			used = 0;
 			self.draws.push(Draw {
 				texture: texture,
 				clip: scissor,
+				masks: self.set,
 				base: self.vertices.len,
 				first: self.indices.len,
 				count: 0,
@@ -280,7 +326,7 @@ impl Batch {
 		draw.count += 6;
 		let rect = quad.rect;
 		let uv = quad.uv;
-		quad.corners = quad.corners.faded(*self.fades.last());
+		quad.corners = quad.corners.faded(*self.opacities.last());
 		self.vertices.push(corner(&quad, rect.x, rect.y, uv.x, uv.y, quad.corners.top_left));
 		self.vertices.push(
 			corner(&quad, rect.right(), rect.y, uv.right(), uv.y, quad.corners.top_right)

@@ -1,22 +1,26 @@
 use std::font::glyph_at::GlyphAt;
 use std::ui::fold::bottom;
+use std::ui::fold::mask_of;
 use std::ui::native::command::Command;
 use std::ui::native::drawn_icon::DrawnIcon;
 use std::ui::native::drawn_picture::DrawnPicture;
 use std::ui::native::faces::Faces;
 use std::ui::native::fitted::Fitted;
 use std::ui::native::layout::Layout;
+use std::ui::native::mask_box::MaskBox;
 use std::ui::native::run::Run;
 use std::ui::native::shape::Shape;
 use std::ui::live::Live;
 use std::ui::node::Node;
 use std::ui::picture::Picture;
+use std::ui::stop::Stop;
 
 type DisplayList = struct {
 	commands: Vec<Command>;
 	glyphs: Vec<GlyphAt>;
 	pictures: Vec<Picture>;
 	lives: Vec<Live>;
+	stops: Vec<Stop>;
 };
 
 fn paint<M: Copy>(
@@ -27,8 +31,12 @@ fn paint<M: Copy>(
 	faces: &Faces,
 ) {
 	let placed = layout.boxes.try_index(index).unwrap();
-	if placed.fade < 1.0 {
-		list.commands.push(Command::Fade(placed.fade));
+	if placed.opacity < 1.0 {
+		list.commands.push(Command::Opacity(placed.opacity));
+	}
+	let mask = mask_of<M>(top);
+	if mask is Some {
+		list.commands.push(Command::Mask(MaskBox::of(mask.unwrap(), placed.rect, &mut list.stops)));
 	}
 	if !(placed.paint is Clear) {
 		list.commands.push(
@@ -118,8 +126,11 @@ fn paint<M: Copy>(
 	if placed.clip {
 		list.commands.push(Command::Unclip());
 	}
-	if placed.fade < 1.0 {
-		list.commands.push(Command::Unfade());
+	if mask is Some {
+		list.commands.push(Command::Unmask());
+	}
+	if placed.opacity < 1.0 {
+		list.commands.push(Command::Unopacity());
 	}
 }
 
@@ -130,6 +141,7 @@ impl DisplayList {
 			glyphs: Vec<GlyphAt>::new(),
 			pictures: Vec<Picture>::new(),
 			lives: Vec<Live>::new(),
+			stops: Vec<Stop>::new(),
 		}
 	}
 
@@ -138,6 +150,7 @@ impl DisplayList {
 		self.glyphs.clear();
 		self.pictures.clear();
 		self.lives.clear();
+		self.stops.clear();
 		paint<M>(self, page, 0, layout, faces);
 	}
 }

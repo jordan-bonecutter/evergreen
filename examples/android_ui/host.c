@@ -1029,7 +1029,7 @@ int main(int argc, char **argv) {
 	tap(UP, 340, 400);
 	listener(0, 1, listener_data);
 	frame();
-	say("-- tap Lights: a live picture of 64 by 32 on an external texture, drawn by the external program\n");
+	say("-- tap Lights: a live picture of 64 by 32 on an external texture and a box beside it under one fade, drawn by the masked external and masked plain programs, each sent the fade once a frame\n");
 	tap(DOWN, 430, 763);
 	tap(UP, 430, 763);
 	listener(0, 1, listener_data);

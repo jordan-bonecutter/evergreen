@@ -1,4 +1,5 @@
 use std::ui::folded::Folded;
+use std::ui::mask::Mask;
 use std::ui::node::Node;
 
 const MARGIN: u16 = 1;
@@ -11,11 +12,14 @@ const OPACITY: u16 = 64;
 const GROW: u16 = 128;
 const CONTENT: u16 = 256;
 const ANIMATES: u16 = 512;
+const MASK: u16 = 1024;
 
 fn level(kinds: u16) -> u8 {
 	if kinds & GROW != 0 {
-		4
+		5
 	} else if kinds & (OFFSET | OPACITY) != 0 {
+		4
+	} else if kinds & MASK != 0 {
 		3
 	} else if kinds & (WIDTH | HEIGHT | BACKGROUND | CLIP) != 0 {
 		2
@@ -63,7 +67,7 @@ fn gathered<M: Copy>(node: &Node<M>, into: &mut Folded) -> &Node<M> {
 			into.shift = offset.by;
 		}
 		Opacity(opacity) => {
-			into.fade = opacity.by;
+			into.opacity = opacity.by;
 		}
 		_ => {}
 	}
@@ -75,6 +79,23 @@ fn gathered<M: Copy>(node: &Node<M>, into: &mut Folded) -> &Node<M> {
 		return node;
 	}
 	gathered<M>(inside.unwrap(), into)
+}
+
+fn mask_of<M: Copy>(top: &Node<M>) -> Option<&Mask> {
+	match &top.body {
+		Mask(wrapped) => {
+			return Option<&Mask>::Some(&wrapped.by);
+		}
+		_ => {}
+	}
+	if !top.joined {
+		return Option<&Mask>::None();
+	}
+	let inside = top.inside();
+	if inside is None {
+		return Option<&Mask>::None();
+	}
+	mask_of<M>(inside.unwrap())
 }
 
 fn bottom<M: Copy>(top: &Node<M>) -> &Node<M> {

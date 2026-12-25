@@ -1,0 +1,41 @@
+use std::font::floor::clamp;
+use std::ui::edges::Edges;
+use std::ui::ramp::Ramp;
+use std::ui::stop::Stop;
+
+const MOST_STOPS: usize = 8;
+
+type Mask = pattern {
+	Fade(Edges),
+	Linear(Ramp),
+};
+
+fn sorted(stops: &Vec<Stop>) -> Vec<Stop> {
+	let kept = Vec<Stop>::with_capacity(stops.len.min(MOST_STOPS));
+	for stop in stops.iter() {
+		if kept.len == MOST_STOPS {
+			return kept;
+		}
+		let at = clamp(stop.at, 0.0, 1.0);
+		let place = kept.len;
+		while place > 0 && kept.try_index(place - 1).unwrap().at > at {
+			place -= 1;
+		}
+		kept.insert(place, Stop { at: at, alpha: clamp(stop.alpha, 0.0, 1.0) });
+	}
+	kept
+}
+
+impl Mask {
+	method checked() -> Mask {
+		match self {
+			Fade(edges) => Mask::Fade(Edges {
+				top: edges.top.max(0.0),
+				right: edges.right.max(0.0),
+				bottom: edges.bottom.max(0.0),
+				left: edges.left.max(0.0),
+			}),
+			Linear(ramp) => Mask::Linear(Ramp { axis: ramp.axis, stops: sorted(&ramp.stops) }),
+		}
+	}
+}

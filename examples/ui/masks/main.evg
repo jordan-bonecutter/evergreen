@@ -1,0 +1,138 @@
+use platform::dom::surface;
+use platform::dom::wait;
+use std::fetch::fetch;
+use std::font::font::Font;
+use std::image::format::Format;
+use std::image::image::Image;
+use std::ui::align::Align;
+use std::ui::app::App;
+use std::ui::axis::Axis;
+use std::ui::colour::Colour;
+use std::ui::edges::Edges;
+use std::ui::event::Event;
+use std::ui::fit::Fit;
+use std::ui::image::rgba;
+use std::ui::line::Line;
+use std::ui::mask::Mask;
+use std::ui::native::faces::Faces;
+use std::ui::native::loaded::Loaded;
+use std::ui::native::software::render;
+use std::ui::native::stage::Stage;
+use std::ui::node::Node;
+use std::ui::paint::Paint;
+use std::ui::picture::Picture;
+use std::ui::ramp::Ramp;
+use std::ui::stop::Stop;
+use std::ui::web::run::CANVAS;
+use std::ui::web::screen::Screen;
+
+type Html = Node<u8>;
+
+type Masked = struct {
+	art: Picture;
+};
+
+fn solid(colour: Colour, width: f32, height: f32) -> Html {
+	Html::empty().background(Paint::Solid(colour)).height(height).width(width)
+}
+
+fn ramp(axis: Axis, stops: Vec<(f32, f32)>) -> Mask {
+	let made = Vec<Stop>::new();
+	for stop in stops.iter() {
+		made.push(Stop { at: stop.0, alpha: stop.1 });
+	}
+	Mask::Linear(Ramp { axis: axis, stops: made })
+}
+
+fn quarters() -> Picture {
+	let pixels = Vec<u8>::new();
+	for at in 0..4 {
+		pixels.push(255);
+		pixels.push(if at % 2 == 0 { 255 } else { 128 });
+		pixels.push(64);
+		pixels.push(255);
+	}
+	Picture::new(rgba(2, 2, pixels).expect("2 by 2 is 16 bytes"))
+}
+
+fn deep() -> Html {
+	solid(Colour::WHITE, 40.0, 20.0)
+		.fade(Edges::all(10.0))
+		.mask(ramp(Axis::Row(), Vec<(f32, f32)>::new().with((0.0, 0.2)).with((1.0, 1.0))))
+		.mask(
+			ramp(
+				Axis::Column(),
+				Vec<(f32, f32)>::new().with((0.0, 1.0)).with((0.5, 0.6)).with((1.0, 1.0)),
+			)
+		)
+		.fade(Edges { top: 0.0, right: 20.0, bottom: 0.0, left: 0.0 })
+		.mask(ramp(Axis::Row(), Vec<(f32, f32)>::new().with((0.0, 0.0))))
+}
+
+impl App<u8> for Masked {
+	mut method& update(message: u8, event: &Event) {}
+
+	method& view() -> Html {
+		Html::column(
+			Line { gap: 0.0, along: Align::Start(), across: Align::Start() },
+			Vec<Html>::new()
+				.with(solid(Colour::rgb(255, 0, 0), 40.0, 20.0))
+				.with(
+					Html::row(
+						Line::start(0.0),
+						Vec<Html>::new()
+							.with(solid(Colour::WHITE, 20.0, 20.0))
+							.with(
+								Html::picture(self.art.copy(), Fit::Fill()).height(20.0).width(20.0)
+							),
+					)
+						.background(Paint::Solid(Colour::rgb(128, 128, 128)))
+						.fade(Edges::all(4.0))
+				)
+				.with(solid(Colour::rgb(0, 255, 0), 40.0, 20.0))
+				.with(deep()),
+		)
+	}
+}
+
+fn sampled(stage: &Stage<u8, Masked>) {
+	let image = Image::new(stage.width, stage.height, Format::RGBA).expect("the canvas fits");
+	for at in 0..image.bytes.len {
+		if at % 4 == 3 {
+			image.bytes[at] = 255;
+		}
+	}
+	render(&mut image, &stage.batch, &stage.glyphs.atlas, &stage.list.pictures);
+	for y in 0..5 {
+		let line = String::new();
+		for x in 0..10 {
+			let (across, down) = (4 * x + 1, 61 + 4 * y);
+			let at = (down * stage.width + across) * 4;
+			line.push_str(
+				" {across},{down}={image.bytes.try_index(at).map(fn(red: &u8) -> u8 { *red }).or(0)}".as_str()
+			);
+		}
+		print("software{line}\n");
+	}
+}
+
+fn main() {
+	let font = fetch("../../examples/ui_native/LiberationSans-Regular.ttf").and_then(Font::parse);
+	if font is None || surface(CANVAS) == 0 {
+		return;
+	}
+	let screen = Screen<u8, Masked>::new(
+		Stage<u8, Masked>::new(
+			Masked { art: quarters() },
+			Faces::new(font.unwrap(), Vec<Loaded>::new()),
+		)
+	);
+	let told = false;
+	while true {
+		screen.take(wait());
+		if !told && screen.stage.batch.draws.len > 0 {
+			told = true;
+			sampled(&screen.stage);
+		}
+	}
+}
