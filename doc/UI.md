@@ -542,28 +542,30 @@ byte and with random bytes overwritten, and draws from each what it can.
 and a length. A `Part` is made only by `Part::of(file)` and
 `part.slice(start, len)` (or `after(start)`), which refuse a range outside
 the part they cut, so a table pointing past the file is refused where the
-file says it. `bytes()` lends the part as a `str`, read once at the top of
-`outline`, `advance`, `glyph` and the other readers; it checks the range
-against the file again, a second line of defence that panics with the
-range and the file's size, because the fields are open and the fact cannot
-be stated (a struct's fact does not read through the `Rc`). `varied` and
-`featured` share the file through the `Rc`; dropping the last `Font` frees
-it. Nothing borrows the file and nothing leaks it.
+file says it. `bytes()` lends the part as a `str`, once per call of each
+reader (per component of a compound glyph); it checks the range against the
+file again, a second line of defence that panics with the range and the
+file's size, because the fields are open and the fact cannot be stated (a
+struct's fact does not read through the `Rc`). The advances of `hmtx` are
+copied once into an `Rc(Vec<u16>)`, so `advance` reads no `Part`.
+`varied`, `featured` and `copy` share the file and the advances through
+their `Rc`s; dropping the last `Font` frees them. Nothing borrows the file
+and nothing leaks it.
 
 An OpenType font with CFF outlines (`OTTO` with a version 1 `CFF ` table)
-parses too: its `Shapes` is `Compact`, holding the `CFF ` table and where its
-CharStrings, global and local subroutine `INDEX`es are; advances still come from `hmtx` and
-`varied` returns it unchanged. A glyph's Type 2 charstring is run for every
-path operator (the line, curve and flex families), `callsubr` and
-`callgsubr` with the spec's bias, `return`, `endchar`, the stem hints and
-`hintmask`/`cntrmask`, whose mask bytes are skipped by the stems counted so
-far, and a width before the first operator. Each point is `On`,
-`Quadratic` (TrueType) or `Cubic` (CFF, always in pairs between on-curve
-points); the rasterizer refuses a contour with a lone `Cubic` control or
-quadratic and cubic controls mixed. A charstring may run 2^16 steps,
-subroutines nest 10 deep, its operand stack holds 48 and a glyph has at most
-2^14 points, else the glyph is refused; so is one drawing before a moveto,
-ending without `endchar`, using the deprecated `seac` form of
+parses too: its `Shapes` is `Compact`, holding the `CFF ` table and where
+its CharStrings, global and local subroutine `INDEX`es are; advances still
+come from `hmtx` and `varied` returns it unchanged. A glyph's Type 2
+charstring is run for every path operator (the line, curve and flex
+families), `callsubr` and `callgsubr` with the spec's bias, `return`,
+`endchar`, the stem hints and `hintmask`/`cntrmask`, whose mask bytes are
+skipped by the stems counted so far, and a width before the first operator.
+Each point is `On`, `Quadratic` (TrueType) or `Cubic` (CFF, always in pairs
+between on-curve points); the rasterizer refuses a contour with a lone
+`Cubic` control or quadratic and cubic controls mixed. A charstring may run
+2^16 steps, subroutines nest 10 deep, its operand stack holds 48 and a glyph
+has at most 2^14 points, else the glyph is refused; so is one drawing before
+a moveto, ending without `endchar`, using the deprecated `seac` form of
 `endchar` (four arguments) or the arithmetic and storage operators. A
 CID-keyed font (`ROS`), a charstring type other than 2 and `CFF2` do not
 parse. `tests/font_compact.evg` checks a font built in the test against
@@ -764,7 +766,8 @@ a drag. No scroll, fling, pressed state, keys or IME.
 **Font.** Read at start from `/system/fonts/RobotoStatic-Regular.ttf`, then
 `Roboto-Regular.ttf` (the variable one: its default outlines are `glyf`),
 `NotoSans-Regular.ttf`, `DroidSans.ttf`; the first that `Font::parse`
-accepts, owned by the `Font` in the session and freed with it. None bundled; with none the app logs `no font` and draws nothing.
+accepts, owned by the `Font` in the session and freed with it. None
+bundled; with none the app logs `no font` and draws nothing.
 That is the platform font of Faces; the app's own faces come from
 `Outside::faces(vm, env, activity)`, asked once when the activity is made:
 `run` attaches to the Java VM once, asks `start`, then `faces`, makes the

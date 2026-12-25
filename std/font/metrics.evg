@@ -1,29 +1,33 @@
 use std::font::big::word;
 use std::font::part::Part;
+use std::rc::Rc;
 
 type Metrics = struct {
-	data: Part;
-	count: usize;
-} where {
-	fact held = 1 <= self.count && 4 * self.count <= self.data.len;
+	advances: Rc(Vec<u16>);
 };
 
 impl Metrics {
 	fn of(data: Part, count: usize) -> Option<Metrics> {
-		if count == 0 || count > data.len / 4 {
+		let bytes = data.bytes();
+		if count == 0 || count > bytes.len / 4 {
 			return Option<Metrics>::none();
 		}
-		Option<Metrics>::some(Metrics { data: data, count: count })
+		let advances = Vec<u16>::with_capacity(count);
+		for at in 0..count {
+			advances.push(word(bytes, 4 * at));
+		}
+		Option<Metrics>::some(Metrics { advances: Rc(Vec<u16>)::new(advances) })
 	}
 
 	method& copy() -> Metrics {
-		let data = self.data.copy();
-		Metrics { data: data, count: self.count }
+		Metrics { advances: self.advances.copy() }
 	}
 
 	method& advance(glyph: u16) -> u16 {
-		let data = self.data.bytes();
-		let at = (glyph.into_usize()).min(self.count - 1);
-		word(data, 4 * at)
+		let all = self.advances.get();
+		if all.len == 0 {
+			return 0;
+		}
+		all[glyph.into_usize().min(all.len - 1)]
 	}
 }
