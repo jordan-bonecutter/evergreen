@@ -81,6 +81,11 @@ type Evaluator = struct {
 	seeking: usize;
 	sealed: HashMap(usize, usize);
 	seals: Vec(usize);
+	opaques: HashMap(usize, usize);
+	awaited: Vec(usize);
+	unfilled: HashMap(usize, usize);
+	working: Vec(usize);
+	needs: Vec(usize);
 	implementers: Vec(usize);
 	items: HashMap(usize, usize);
 	named: HashMap(usize, usize);
@@ -144,6 +149,11 @@ impl Evaluator {
 			seeking: 0,
 			sealed: HashMap(usize, usize)::new(),
 			seals: Vec(usize)::new(),
+			opaques: HashMap(usize, usize)::new(),
+			awaited: Vec(usize)::new(),
+			unfilled: HashMap(usize, usize)::new(),
+			working: Vec(usize)::new(),
+			needs: Vec(usize)::new(),
 			implementers: Vec(usize)::new(),
 			items: HashMap(usize, usize)::new(),
 			named: HashMap(usize, usize)::new(),
@@ -485,11 +495,140 @@ impl Evaluator {
 			origins: Vec(usize)::new(),
 			marks: Marks::off(),
 		};
+		let first = self.tree.nodes.len;
 		let items = parser.file();
 		let table = self.unrepeated(self.scopes.table(&self.tree, items, false));
 		let scope = self.scopes.open(0, table);
 		self.packages.ideal.insert(scope, parser.ideal);
+		if self.roots.owns(path) {
+			self.named_results(first, items, scope);
+		}
 		scope
+	}
+
+	mut method& named_results(first: usize, items: usize, scope: usize) {
+		for i in first..self.tree.nodes.len {
+			let call = *self.tree.nodes.try_index(i).unwrap();
+			if call.kind != CALL || self.tree.count(Call::of(&call).arguments) != 1 {
+				continue;
+			}
+			let callee = *self.tree.nodes.try_index(Call::of(&call).callee).unwrap();
+			if callee.kind != NAME || Named::of(&callee).name != "returnof" {
+				continue;
+			}
+			let argument = self.binding(Call::of(&call).arguments, 0).value;
+			if !self.resolvable(argument, scope) {
+				continue;
+			}
+			let found = self.eval(argument, scope);
+			if found.kind != Value::FUNCTION {
+				continue;
+			}
+			self.awaited.push(found.id());
+			let around = self.around(items, i, scope);
+			if around != 0 {
+				self.needs.push(around);
+				self.needs.push(found.id());
+			}
+		}
+	}
+
+	mut method& around(items: usize, node: usize, scope: usize) -> usize {
+		let before: usize = 0;
+		for i in 0..self.tree.count(items) {
+			let item = self.tree.item(items, i);
+			if before < node && node <= item {
+				let found = *self.tree.nodes.try_index(item).unwrap();
+				if found.kind != FUNCTION {
+					return 0;
+				}
+				let named = self.member(
+					scope,
+					self.tree.declarations
+						.try_index(Function::of(&found).declaration)
+						.unwrap().name,
+					found.at,
+				);
+				return if named.is_some() && named.unwrap().kind == Value::FUNCTION {
+					named.unwrap().id()
+				} else {
+					0
+				};
+			}
+			before = item;
+		}
+		0
+	}
+
+	mut method& resolvable(node: usize, scope: usize) -> bool {
+		let found = *self.tree.nodes.try_index(node).unwrap();
+		if found.kind == NAME {
+			let name = Named::of(&found).name;
+			return self.member(scope, name, found.at).is_some()
+				|| self.builtins.get(&name).is_some()
+				|| self.member(self.prelude_scope(found.at), name, found.at).is_some();
+		}
+		if found.kind != CALL || !self.resolvable(Call::of(&found).callee, scope) {
+			return false;
+		}
+		for i in 0..self.tree.count(Call::of(&found).arguments) {
+			if !self.resolvable(self.binding(Call::of(&found).arguments, i).value, scope) {
+				return false;
+			}
+		}
+		true
+	}
+
+	mut method& preload(first: usize) {
+		let seen = HashMap(usize, bool)::new();
+		let waiting = Vec(usize)::new();
+		waiting.push(first);
+		seen.insert(first, true);
+		while waiting.len != 0 {
+			let scope = waiting.pop_last();
+			let list = self.scopes.tables
+				.try_index(self.scopes.all.try_index(scope).unwrap().table)
+				.unwrap().list;
+			for i in 0..self.tree.count(list) {
+				let found = *self.tree.nodes.try_index(self.tree.item(list, i)).unwrap();
+				if found.kind != USE {
+					continue;
+				}
+				let reached = self.reached(Use::of(&found).path, found.at);
+				if reached != 0 && seen.get(&reached).is_none() {
+					seen.insert(reached, true);
+					waiting.push(reached);
+				}
+			}
+		}
+	}
+
+	mut method& reached(path: usize, at: usize) -> usize {
+		let first = self.name_of(self.tree.item(path, 0));
+		if first == "std" || first == "core" || first == "machine" || first == "platform" {
+			return 0;
+		}
+		let value = self.root(first, at);
+		let i: usize = 1;
+		while value.is_some()
+			&& value.unwrap().kind == Value::DIRECTORY
+			&& i < self.tree.count(path)
+		{
+			let directory = value.unwrap().path();
+			let name = self.name_of(self.tree.item(path, i));
+			value = self.enter(directory, name, at);
+			if value.is_none() {
+				let package = self.package(directory, at);
+				let found = self.packages.items.get(&Declared { package: package, name: name });
+				return if found.is_some() { *found.unwrap() } else { 0 };
+			}
+			i += 1;
+		}
+		if value.is_some() && value.unwrap().kind == Value::MODULE {
+			value.unwrap().id()
+		} else {
+			0
+		}
 	}
 
 	method& text_of(path: str, at: usize) -> str {
@@ -572,7 +711,7 @@ impl Evaluator {
 		}
 		*self.scopes.slots.try_index(slot).unwrap() = Slot { state: Slot::DONE, value: value };
 		let found = *self.tree.nodes.try_index(item).unwrap();
-		if found.kind == CONST {
+		if found.kind == CONST && Let::of(&found).value != NONE {
 			self.check_annotation(Let::of(&found).annotation, scope, value);
 			if value.kind == Value::STRUCT {
 				let of = value.instance_of().of;
@@ -1041,7 +1180,7 @@ impl Evaluator {
 		}
 		let constant = self.tree.expect(item, CONST);
 		if Let::of(&constant).value == NONE {
-			return self.associated(scope, name, self.at(item));
+			return self.associated(scope, name, Let::of(&constant).annotation, self.at(item));
 		}
 		let annotation = Let::of(&constant).annotation;
 		let value = self.wanted(
@@ -1053,7 +1192,7 @@ impl Evaluator {
 		value
 	}
 
-	mut method& associated(scope: usize, name: str, at: usize) -> Value {
+	mut method& associated(scope: usize, name: str, bounds: usize, at: usize) -> Value {
 		let own = self.member(scope, "Self", at);
 		if own.is_none() || own.unwrap().kind != Value::TYPE {
 			return self.error(
@@ -1062,11 +1201,15 @@ impl Evaluator {
 			);
 		}
 		let info = *self.types.all.try_index(own.unwrap().id()).unwrap();
+		if info.abstract && self.waits(own.unwrap().id()) {
+			return self.later(own.unwrap().id(), at);
+		}
 		if info.abstract {
 			let made = TypeInfo::new(TypeInfo::MADE);
 			made.name = "{info.name}::{name}".leak().as_str();
 			made.abstract = true;
 			made.scope = info.scope;
+			made.traits = self.bounded(bounds, scope, made.name, info.scope);
 			let id = self.types.add(made);
 			self.types.set_size(id, 8, 8);
 			return Value::of_type(id);
@@ -1090,6 +1233,20 @@ impl Evaluator {
 		let given = self.member(info.scope, name, at).unwrap();
 		self.lending = lending;
 		given
+	}
+
+	mut method& bounded(bounds: usize, scope: usize, name: str, home: usize) -> usize {
+		if bounds == NONE {
+			return 0;
+		}
+		let claims = Vec(usize)::new();
+		for i in 0..self.tree.count(bounds) {
+			let bound = self.tree.item(bounds, i);
+			let held = "{name}: {i}".leak().as_str();
+			self.scopes.bind(home, held, Value::of_type(self.type_at(bound, scope)));
+			claims.push(self.tree.named(held, self.at(bound)));
+		}
+		self.tree.list(&claims)
 	}
 
 	mut method& gives(ty: usize, name: str, at: usize) -> bool {
@@ -1916,10 +2073,17 @@ impl Evaluator {
 		if self.tree.count(bounds) == 0 || of == self.types.never {
 			return of;
 		}
-		let made = self.types.add(*self.types.all.try_index(of).unwrap());
+		let waiting = self.opaques.get(&id);
+		let made = if waiting.is_some() {
+			*waiting.unwrap()
+		} else {
+			self.types.add(*self.types.all.try_index(of).unwrap())
+		};
+		if waiting.is_some() {
+			*self.types.all.try_index(made).unwrap() = *self.types.all.try_index(of).unwrap();
+		}
 		let start = self.seals.len;
 		self.seals.push(of);
-		let name = "impl";
 		for i in 0..self.tree.count(bounds) {
 			let wanted = self.type_at(self.tree.item(bounds, i), scope);
 			if !self.implements(of, wanted) {
@@ -1928,6 +2092,23 @@ impl Evaluator {
 					"`{self.tree.declarations.try_index(declaration).unwrap().name}` returns `impl {self.types.show(wanted)}`, and its body gives a `{self.types.show(of)}`, which does not implement it",
 				);
 			}
+			self.seals.push(wanted);
+		}
+		let name = self.sealed_name(id);
+		self.types.all.try_index(made).unwrap().name = name;
+		self.seals.push(0);
+		self.sealed.insert(made, start);
+		self.opaques.insert(id, made);
+		made
+	}
+
+	mut method& sealed_name(id: usize) -> str {
+		let declaration = self.functions.try_index(id).unwrap().declaration;
+		let scope = self.functions.try_index(id).unwrap().scope;
+		let bounds = self.tree.declarations.try_index(declaration).unwrap().inferred;
+		let name = "impl";
+		for i in 0..self.tree.count(bounds) {
+			let wanted = self.type_at(self.tree.item(bounds, i), scope);
 			name = (if i == 0 {
 				"impl {self.types.show(wanted)}"
 			} else {
@@ -1935,16 +2116,79 @@ impl Evaluator {
 			})
 				.leak()
 				.as_str();
-			self.seals.push(wanted);
 		}
-		self.types.all
-			.try_index(made)
-			.unwrap().name = "{name} of {self.tree.declarations.try_index(declaration).unwrap().name}{self.applied_to(scope)}"
+		"{name} of {self.tree.declarations.try_index(declaration).unwrap().name}{self.applied_to(scope)}"
 			.leak()
-			.as_str();
-		self.seals.push(0);
-		self.sealed.insert(made, start);
+			.as_str()
+	}
+
+	mut method& returnof(arguments: usize, scope: usize, at: usize) -> Value {
+		if !self.owned(scope) {
+			return self.fail(at, "`returnof` is for a program's own functions for now");
+		}
+		let named = self.eval(self.binding(arguments, 0).value, scope);
+		if named.kind != Value::FUNCTION
+			|| self.tree.declarations
+				.try_index(self.functions.try_index(named.id()).unwrap().declaration)
+				.unwrap().generic
+		{
+			return self.fail(
+				at,
+				"`returnof` names a function, and a generic one with its type arguments: `returnof(kept<u8>)`",
+			);
+		}
+		let known = self.signature(named.id()).result;
+		if known != 0 {
+			return Value::of_type(known);
+		}
+		let declaration = *self.tree.declarations
+			.try_index(self.functions.try_index(named.id()).unwrap().declaration)
+			.unwrap();
+		if self.tree.count(declaration.inferred) != 0 {
+			return Value::of_type(self.opaque(named.id()));
+		}
+		if self.working.contains(&named.id()) {
+			self.fail(
+				at,
+				"`returnof({declaration.name})` asks what the body of `{declaration.name}` gives while that body is worked out; a result that names itself has no type",
+			);
+		}
+		self.fail(
+			at,
+			"`returnof` of a function that returns `infer`, named with this function's own type parameters, is not built yet; write `-> impl ...` on `{declaration.name}`",
+		)
+	}
+
+	mut method& opaque(id: usize) -> usize {
+		let known = self.opaques.get(&id);
+		if known.is_some() {
+			return *known.unwrap();
+		}
+		let declaration = self.functions.try_index(id).unwrap().declaration;
+		let info = TypeInfo::new(TypeInfo::MADE);
+		info.name = self.sealed_name(id);
+		info.abstract = true;
+		info.scope = self.functions.try_index(id).unwrap().scope;
+		info.traits = self.tree.declarations.try_index(declaration).unwrap().inferred;
+		let made = self.types.add(info);
+		self.opaques.insert(id, made);
+		self.unfilled.insert(made, id);
+		self.awaited.push(id);
 		made
+	}
+
+	method& waits(ty: usize) -> bool {
+		self.unfilled.len() != 0
+			&& self.unfilled.get(&ty).is_some()
+			&& self.sealed.get(&ty).is_none()
+	}
+
+	mut method& later(ty: usize, at: usize) -> Value {
+		let id = *self.unfilled.get(&ty).unwrap();
+		self.error(
+			at,
+			"`{self.types.show(ty)}` is what the body of `{self.tree.declarations.try_index(self.functions.try_index(id).unwrap().declaration).unwrap().name}` gives, and it is asked for while that body is worked out; a result that names itself has no type",
+		)
 	}
 
 	method& applied_to(scope: usize) -> String {
@@ -2243,6 +2487,40 @@ impl Evaluator {
 			);
 		} else if self.types.all.try_index(value.id()).unwrap().subs != 0 {
 			self.choose(scope, value.id(), wanted);
+		} else {
+			self.bounds_met(value.id(), wanted, at);
+		}
+	}
+
+	mut method& bounds_met(ty: usize, wanted: usize, at: usize) {
+		let instance = self.instance(wanted, ty);
+		let list = self.scopes.tables
+			.try_index(self.scopes.all.try_index(instance).unwrap().table)
+			.unwrap().list;
+		for index in 0..self.tree.count(list) {
+			let node = *self.tree.nodes.try_index(self.tree.item(list, index)).unwrap();
+			if node.kind != CONST
+				|| Let::of(&node).value != NONE
+				|| Let::of(&node).annotation == NONE
+			{
+				continue;
+			}
+			let name = Let::of(&node).name;
+			let given = self.member(instance, name, at);
+			if given.is_none() || given.unwrap().kind != Value::TYPE {
+				continue;
+			}
+			let bounds = Let::of(&node).annotation;
+			for i in 0..self.tree.count(bounds) {
+				let bound = self.type_at(self.tree.item(bounds, i), instance);
+				if !self.implements(given.unwrap().id(), bound) {
+					self.error(
+						at,
+						"`{self.types.show(ty)}` implements `{self.types.show(wanted)}`, whose `type {name}` must implement `{self.types.show(bound)}`, and `{self.types.show(given.unwrap().id())}` does not",
+					);
+					return;
+				}
+			}
 		}
 	}
 
@@ -2785,6 +3063,9 @@ impl Evaluator {
 	}
 
 	mut method& layout(id: usize, at: usize) -> usize {
+		if !self.measure(id) && self.waits(id) {
+			self.later(id, at);
+		}
 		if !self.measure(id) {
 			self.error(at, "`{self.types.show(id)}` has no size");
 		}
