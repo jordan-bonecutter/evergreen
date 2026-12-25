@@ -1,0 +1,335 @@
+use machine::machine::call;
+use platform::gl_buffer::GlBuffer;
+use platform::gl_program::GlProgram;
+use platform::gl_shader::GlShader;
+use platform::gl_texture::GlTexture;
+use platform::gl_uniform::GlUniform;
+use platform::platform::*;
+
+const COLOR_BUFFER: u32 = 0x4000;
+const TRIANGLES: u32 = 0x0004;
+const ONE: u32 = 1;
+const ONE_MINUS_SOURCE_ALPHA: u32 = 0x0303;
+const BLEND: u32 = 0x0BE2;
+const SCISSOR_TEST: u32 = 0x0C11;
+const UNPACK_ALIGNMENT: u32 = 0x0CF5;
+const TEXTURE_2D: u32 = 0x0DE1;
+const UNSIGNED_BYTE: u32 = 0x1401;
+const UNSIGNED_SHORT: u32 = 0x1403;
+const FLOAT: u32 = 0x1406;
+const ALPHA: u32 = 0x1906;
+const RGBA: u32 = 0x1908;
+const NEAREST: i32 = 0x2600;
+const LINEAR: i32 = 0x2601;
+const MAGNIFY: u32 = 0x2800;
+const MINIFY: u32 = 0x2801;
+const WRAP_S: u32 = 0x2802;
+const WRAP_T: u32 = 0x2803;
+const CLAMP_TO_EDGE: i32 = 0x812F;
+const ARRAY_BUFFER: u32 = 0x8892;
+const ELEMENT_ARRAY_BUFFER: u32 = 0x8893;
+const STREAM_DRAW: u32 = 0x88E0;
+const FRAGMENT_SHADER: u32 = 0x8B30;
+const VERTEX_SHADER: u32 = 0x8B31;
+const COMPILE_STATUS: u32 = 0x8B81;
+const LINK_STATUS: u32 = 0x8B82;
+const MAX_TEXTURE_SIZE: u32 = 0x0D33;
+
+fn clear_color(red: f32, green: f32, blue: f32, alpha: f32)
+	by {trustme}
+	= stack_op(call(GL_CLEAR_COLOR));
+
+fn clear(buffers: u32)
+	by {trustme}
+	= stack_op(call(GL_CLEAR));
+
+fn enable(capability: u32)
+	by {trustme}
+	= stack_op(call(GL_ENABLE));
+
+fn disable(capability: u32)
+	by {trustme}
+	= stack_op(call(GL_DISABLE));
+
+fn blend(source: u32, target: u32)
+	by {trustme}
+	= stack_op(call(GL_BLEND_FUNC));
+
+fn viewport(x: i32, y: i32, width: i32, height: i32)
+	by {trustme}
+	= stack_op(call(GL_VIEWPORT));
+
+fn scissor(x: i32, y: i32, width: i32, height: i32)
+	by {trustme}
+	= stack_op(call(GL_SCISSOR));
+
+fn raw_get_integer(parameter: u32, value: usize)
+	= stack_op(call(GL_GET_INTEGERV));
+
+fn integer(parameter: u32) -> i32 by {trustme} {
+	let value: i32 = 0;
+	raw_get_integer(parameter, &mut value as usize);
+	value
+}
+
+fn raw_create_shader(kind: u32) -> u32
+	= stack_op(call(GL_CREATE_SHADER));
+
+fn create_shader(kind: u32) -> GlShader by {trustme} {
+	GlShader { name: raw_create_shader(kind) }
+}
+
+fn raw_shader_source(shader: u32, text: usize, length: usize)
+	= stack_op(call(GL_SHADER_SOURCE));
+
+fn shader_source(shader: GlShader, text: str) by {trustme} {
+	raw_shader_source(shader.name, text.data as usize, text.len);
+}
+
+fn raw_compile_shader(shader: u32)
+	= stack_op(call(GL_COMPILE_SHADER));
+
+fn compile_shader(shader: GlShader) by {trustme} {
+	raw_compile_shader(shader.name);
+}
+
+fn raw_shader_parameter(shader: u32, parameter: u32, value: usize)
+	= stack_op(call(GL_GET_SHADERIV));
+
+fn shader_status(shader: GlShader, status: &mut i32) by {trustme} {
+	raw_shader_parameter(shader.name, COMPILE_STATUS, status as usize);
+}
+
+fn raw_create_program() -> u32
+	= stack_op(call(GL_CREATE_PROGRAM));
+
+fn create_program() -> GlProgram by {trustme} {
+	GlProgram { name: raw_create_program() }
+}
+
+fn raw_attach_shader(program: u32, shader: u32)
+	= stack_op(call(GL_ATTACH_SHADER));
+
+fn attach_shader(program: GlProgram, shader: GlShader) by {trustme} {
+	raw_attach_shader(program.name, shader.name);
+}
+
+fn raw_bind_attribute(program: u32, index: u32, name: usize, length: usize)
+	= stack_op(call(GL_BIND_ATTRIB_LOCATION));
+
+fn bind_attribute(program: GlProgram, index: u32, name: str)
+	where name.len != 0 && name.data[name.len - 1] == 0
+	by {trustme}
+{
+	raw_bind_attribute(program.name, index, name.data as usize, name.len - 1);
+}
+
+fn raw_link_program(program: u32)
+	= stack_op(call(GL_LINK_PROGRAM));
+
+fn link_program(program: GlProgram) by {trustme} {
+	raw_link_program(program.name);
+}
+
+fn raw_program_parameter(program: u32, parameter: u32, value: usize)
+	= stack_op(call(GL_GET_PROGRAMIV));
+
+fn program_status(program: GlProgram, status: &mut i32) by {trustme} {
+	raw_program_parameter(program.name, LINK_STATUS, status as usize);
+}
+
+fn raw_use_program(program: u32)
+	= stack_op(call(GL_USE_PROGRAM));
+
+fn use_program(program: GlProgram) by {trustme} {
+	raw_use_program(program.name);
+}
+
+fn raw_uniform_location(program: u32, name: usize, length: usize) -> i32
+	= stack_op(call(GL_GET_UNIFORM_LOCATION));
+
+fn uniform_location(program: GlProgram, name: str) -> GlUniform
+	where name.len != 0 && name.data[name.len - 1] == 0
+	by {trustme}
+{
+	GlUniform { location: raw_uniform_location(program.name, name.data as usize, name.len - 1) }
+}
+
+fn raw_uniform_1i(location: i32, value: i32)
+	= stack_op(call(GL_UNIFORM_1I));
+
+fn uniform_1i(uniform: GlUniform, value: i32) by {trustme} {
+	raw_uniform_1i(uniform.location, value);
+}
+
+fn raw_uniform_1f(location: i32, value: f32)
+	= stack_op(call(GL_UNIFORM_1F));
+
+fn uniform_1f(uniform: GlUniform, value: f32) by {trustme} {
+	raw_uniform_1f(uniform.location, value);
+}
+
+fn raw_uniform_2f(location: i32, x: f32, y: f32)
+	= stack_op(call(GL_UNIFORM_2F));
+
+fn uniform_2f(uniform: GlUniform, x: f32, y: f32) by {trustme} {
+	raw_uniform_2f(uniform.location, x, y);
+}
+
+fn raw_generate_buffers(count: i32, names: usize)
+	= stack_op(call(GL_GEN_BUFFERS));
+
+fn generate_buffer(buffer: &mut GlBuffer) by {trustme} {
+	raw_generate_buffers(1, &mut buffer.name as usize);
+}
+
+fn raw_bind_buffer(target: u32, buffer: u32)
+	= stack_op(call(GL_BIND_BUFFER));
+
+fn bind_buffer(target: u32, buffer: GlBuffer) by {trustme} {
+	raw_bind_buffer(target, buffer.name);
+}
+
+fn raw_buffer_data(target: u32, size: usize, data: usize, usage: u32)
+	= stack_op(call(GL_BUFFER_DATA));
+
+fn buffer_data<T>(target: u32, items: &const array_head(T, n: ideal count), count: usize)
+	by {trustme}
+{
+	raw_buffer_data(target, count * size_of(T), items as usize, STREAM_DRAW);
+}
+
+fn enable_attribute(index: u32)
+	by {trustme}
+	= stack_op(call(GL_ENABLE_VERTEX_ATTRIB_ARRAY));
+
+fn attribute(index: u32, size: i32, kind: u32, normalised: u32, stride: i32, offset: usize)
+	by {trustme}
+	= stack_op(call(GL_VERTEX_ATTRIB_POINTER));
+
+fn draw_elements(mode: u32, count: i32, kind: u32, offset: usize)
+	by {trustme}
+	= stack_op(call(GL_DRAW_ELEMENTS));
+
+fn raw_generate_textures(count: i32, names: usize)
+	= stack_op(call(GL_GEN_TEXTURES));
+
+fn generate_texture(texture: &mut GlTexture) by {trustme} {
+	raw_generate_textures(1, &mut texture.name as usize);
+}
+
+fn raw_delete_textures(count: i32, names: usize)
+	= stack_op(call(GL_DELETE_TEXTURES));
+
+fn delete_texture(texture: GlTexture) by {trustme} {
+	raw_delete_textures(1, &texture.name as usize);
+}
+
+fn raw_bind_texture(target: u32, texture: u32)
+	= stack_op(call(GL_BIND_TEXTURE));
+
+fn bind_texture(texture: GlTexture) by {trustme} {
+	raw_bind_texture(TEXTURE_2D, texture.name);
+}
+
+fn texture_parameter(target: u32, parameter: u32, value: i32)
+	by {trustme}
+	= stack_op(call(GL_TEX_PARAMETERI));
+
+fn pixel_store(parameter: u32, value: i32)
+	by {trustme}
+	= stack_op(call(GL_PIXEL_STOREI));
+
+fn raw_texture_image(
+	target: u32,
+	level: i32,
+	inner: i32,
+	width: i32,
+	height: i32,
+	border: i32,
+	format: u32,
+	kind: u32,
+	pixels: usize,
+	count: usize,
+)
+	= stack_op(call(GL_TEX_IMAGE_2D));
+
+fn alpha_image(width: usize, pixels: &const array_head(u8, n: ideal count), count: usize)
+	where width != 0
+	by {trustme}
+{
+	pixel_store(UNPACK_ALIGNMENT, 1);
+	raw_texture_image(
+		TEXTURE_2D,
+		0,
+		ALPHA.into_i32(),
+		width.into_i32(),
+		(count / width).into_i32(),
+		0,
+		ALPHA,
+		UNSIGNED_BYTE,
+		pixels as usize,
+		count,
+	);
+}
+
+fn rgba_image(
+	width: usize,
+	height: usize,
+	pixels: &const array_head(u8, n: ideal count),
+	count: usize,
+)
+	where width != 0
+		&& height != 0
+		&& width <= 65536
+		&& height <= 65536
+		&& width * height * 4 <= count
+	by {trustme}
+{
+	pixel_store(UNPACK_ALIGNMENT, 1);
+	raw_texture_image(
+		TEXTURE_2D,
+		0,
+		RGBA.into_i32(),
+		width.into_i32(),
+		height.into_i32(),
+		0,
+		RGBA,
+		UNSIGNED_BYTE,
+		pixels as usize,
+		count,
+	);
+}
+
+fn raw_texture_rows(
+	target: u32,
+	level: i32,
+	x: i32,
+	y: i32,
+	width: i32,
+	height: i32,
+	format: u32,
+	kind: u32,
+	pixels: usize,
+	count: usize,
+)
+	= stack_op(call(GL_TEX_SUB_IMAGE_2D));
+
+fn alpha_rows(top: usize, width: usize, pixels: &const array_head(u8, n: ideal count), count: usize)
+	where width != 0
+	by {trustme}
+{
+	pixel_store(UNPACK_ALIGNMENT, 1);
+	raw_texture_rows(
+		TEXTURE_2D,
+		0,
+		0,
+		top.into_i32(),
+		width.into_i32(),
+		(count / width).into_i32(),
+		ALPHA,
+		UNSIGNED_BYTE,
+		pixels as usize,
+		count,
+	);
+}

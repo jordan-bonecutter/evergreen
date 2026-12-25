@@ -4,42 +4,45 @@ export async function run(program, root, host = globalThis) {
     const nodes = new Map([[0, root]]);
     const ids = new WeakMap([[root, 0]]);
     const timers = new Map();
-    const pressed = new Map();
     const events = [];
     const decoder = new TextDecoder();
-    let memory, wake, event, field, body, line = '', framing = false;
+    const objects = new Map([[0, null]]);
+    const bits = new DataView(new ArrayBuffer(4));
+    let memory, wake, event, field, body, line = '', framing = false, canvas, gl, named = 0, size;
     const bytes = (at, len) => new Uint8Array(memory.buffer, at, len);
     const text = (at, len) => decoder.decode(bytes(at, len));
-    const repeats = (last, id, pointerId) => last?.id === id && last.happened.type === 'pointermove' && last.happened.pointerId === pointerId;
-    const deliver = (happened) => {
-        const id = ids.get(happened.currentTarget);
+    const float = (word) => (bits.setInt32(0, word), bits.getFloat32(0));
+    const store = (at, value) => new DataView(memory.buffer).setInt32(at, value, true);
+    const freed = [];
+    const name = (object) => {
+        const number = freed.pop() ?? ++named;
+        objects.set(number, object);
+        return number;
+    };
+    const queue = (id, happened) => {
+        const last = events.at(-1)?.happened;
         const { type, pointerId } = happened;
-        if (type === 'pointerdown') pressed.set(pointerId, happened.target);
-        if (type === 'pointerup' || type === 'pointercancel') pressed.delete(pointerId);
-        if (type === 'pointermove' && repeats(events.at(-1), id, pointerId)) events.pop();
+        if ((type === 'pointermove' || type === 'size') && last?.type === type && last.pointerId === pointerId) events.pop();
         events.push({ id, happened });
         wake?.();
     };
-    const capture = (pointer) => {
-        try {
-            if (!root.hasPointerCapture(pointer)) root.setPointerCapture(pointer);
-        } catch {}
+    const deliver = (happened) => queue(ids.get(happened.currentTarget), happened);
+    const pointed = (happened) => {
+        const box = canvas.getBoundingClientRect();
+        const { type, pointerId, button } = happened;
+        if (type === 'pointerdown') canvas.setPointerCapture(pointerId);
+        queue(0, { type, pointerId, button, x: (happened.clientX - box.left) * canvas.width / box.width, y: (happened.clientY - box.top) * canvas.height / box.height });
     };
-    const scale = (element, side) => {
-        for (let at = element; at?.getBoundingClientRect; at = at.parentNode) {
-            const drawn = at.getBoundingClientRect()[side.toLowerCase()];
-            if (at[`offset${side}`] > 0 && drawn > 0) return drawn / at[`offset${side}`];
-        }
-        return 1;
-    };
-    const path = (element) => {
-        const places = [];
-        for (let at = element; at; at = at.parentNode) {
-            if (!ids.has(at)) continue;
-            const box = at.getBoundingClientRect();
-            places.push(ids.get(at), box.left, box.top, scale(at, 'Width'), scale(at, 'Height'));
-        }
-        return places.join(' ');
+    const sized = ([seen]) => {
+        const scale = host.devicePixelRatio ?? 1;
+        const device = seen.devicePixelContentBoxSize?.[0];
+        const width = Math.round(device ? device.inlineSize : seen.contentRect.width * scale);
+        const height = Math.round(device ? device.blockSize : seen.contentRect.height * scale);
+        if (size === `${width}x${height}`) return;
+        size = `${width}x${height}`;
+        canvas.width = width;
+        canvas.height = height;
+        queue(0, { type: 'size', width, height });
     };
     const forget = (node) => {
         const id = ids.get(node);
@@ -90,12 +93,10 @@ export async function run(program, root, host = globalThis) {
         insert: (parent, child, before) => nodes.get(parent).insertBefore(nodes.get(child), before === 0 ? null : nodes.get(before)),
         remove(id) {
             const node = nodes.get(id);
-            pressed.forEach((target, pointer) => node.contains(target) && capture(pointer));
             node.remove();
             forget(node);
         },
         listen: (id, name, len) => nodes.get(id).addEventListener(text(name, len), deliver),
-        capture,
         reveal(id) {
             const node = nodes.get(id);
             Promise.resolve().then(() => node.scrollIntoView({ block: 'start' }));
@@ -104,7 +105,7 @@ export async function run(program, root, host = globalThis) {
             host.clearInterval(timers.get(id));
             timers.delete(id);
             if (milliseconds > 0) {
-                timers.set(id, host.setInterval(() => nodes.get(id).dispatchEvent(new host.Event('tick')), milliseconds));
+                timers.set(id, host.setInterval(() => queue(id, { type: 'tick', target: nodes.get(id) }), milliseconds));
             }
         },
         frame() {
@@ -112,15 +113,28 @@ export async function run(program, root, host = globalThis) {
             framing = true;
             host.requestAnimationFrame((time) => {
                 framing = false;
-                events.push({ id: 0, happened: { type: 'frame', now: String(Math.round(time * 1e6)) } });
-                wake?.();
+                queue(0, { type: 'frame', now: String(Math.round(time * 1e6)) });
             });
         },
-        paint(id, width, height, at, len) {
-            const node = nodes.get(id);
-            if (len === 0 || len !== width * height * 4 || node?.width !== width || node.height !== height) return;
-            const pixels = new Uint8ClampedArray(bytes(at, len));
-            node.getContext('2d')?.putImageData(new host.ImageData(pixels, width, height), 0, 0);
+        surface() {
+            canvas = document.createElement('canvas');
+            canvas.setAttribute('style', 'display:block;width:100%;height:100%;touch-action:none;user-select:none;-webkit-user-select:none');
+            gl = canvas.getContext('webgl2', { alpha: false, depth: false, stencil: false, antialias: false });
+            if (!gl) return 0;
+            root.insertBefore(canvas, null);
+            ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'].forEach((type) => canvas.addEventListener(type, pointed));
+            canvas.addEventListener('webglcontextlost', (lost) => {
+                lost.preventDefault();
+                queue(0, { type: 'lost' });
+            });
+            canvas.addEventListener('webglcontextrestored', () => {
+                objects.clear();
+                objects.set(0, null);
+                freed.length = 0;
+                queue(0, { type: 'restored' });
+            });
+            new host.ResizeObserver(sized).observe(canvas, { box: 'device-pixel-content-box' });
+            return 1;
         },
         wait: new WebAssembly.Suspending(async () => {
             while (events.length === 0) await new Promise((resolve) => (wake = resolve));
@@ -130,7 +144,7 @@ export async function run(program, root, host = globalThis) {
         }),
         event_field(name, len) {
             const key = text(name, len);
-            field = new TextEncoder().encode(String(key === 'path' ? path(event.target) : event[key] ?? event.target?.[key] ?? ''));
+            field = new TextEncoder().encode(String(event[key] ?? event.target?.[key] ?? ''));
             return field.length;
         },
         event_read: (at, len) => bytes(at, len).set(field.subarray(0, len)),
@@ -146,6 +160,49 @@ export async function run(program, root, host = globalThis) {
         }),
         body_len: () => body.length,
         body_read: (at, len) => bytes(at, len).set(body.subarray(0, len)),
+        glClearColor: (red, green, blue, alpha) => gl.clearColor(float(red), float(green), float(blue), float(alpha)),
+        glClear: (buffers) => gl.clear(buffers),
+        glEnable: (capability) => gl.enable(capability),
+        glDisable: (capability) => gl.disable(capability),
+        glBlendFunc: (source, target) => gl.blendFunc(source, target),
+        glViewport: (x, y, width, height) => gl.viewport(x, y, width, height),
+        glScissor: (x, y, width, height) => gl.scissor(x, y, width, height),
+        glGetIntegerv: (parameter, at) => store(at, gl.getParameter(parameter)),
+        glCreateShader: (kind) => name(gl.createShader(kind)),
+        glShaderSource: (shader, at, len) => gl.shaderSource(objects.get(shader), text(at, len)),
+        glCompileShader: (shader) => gl.compileShader(objects.get(shader)),
+        glGetShaderiv: (shader, parameter, at) => store(at, gl.getShaderParameter(objects.get(shader), parameter) ? 1 : 0),
+        glCreateProgram: () => name(gl.createProgram()),
+        glAttachShader: (program, shader) => gl.attachShader(objects.get(program), objects.get(shader)),
+        glBindAttribLocation: (program, index, at, len) => gl.bindAttribLocation(objects.get(program), index, text(at, len)),
+        glLinkProgram: (program) => gl.linkProgram(objects.get(program)),
+        glGetProgramiv: (program, parameter, at) => store(at, gl.getProgramParameter(objects.get(program), parameter) ? 1 : 0),
+        glUseProgram: (program) => gl.useProgram(objects.get(program)),
+        glGetUniformLocation(program, at, len) {
+            const location = gl.getUniformLocation(objects.get(program), text(at, len));
+            return location === null ? -1 : name(location);
+        },
+        glUniform1i: (location, value) => gl.uniform1i(objects.get(location), value),
+        glUniform1f: (location, value) => gl.uniform1f(objects.get(location), float(value)),
+        glUniform2f: (location, x, y) => gl.uniform2f(objects.get(location), float(x), float(y)),
+        glGenBuffers: (count, at) => store(at, name(gl.createBuffer())),
+        glBindBuffer: (target, buffer) => gl.bindBuffer(target, objects.get(buffer)),
+        glBufferData: (target, size, at, usage) => gl.bufferData(target, bytes(at, size), usage),
+        glEnableVertexAttribArray: (index) => gl.enableVertexAttribArray(index),
+        glVertexAttribPointer: (index, size, kind, normalised, stride, offset) => gl.vertexAttribPointer(index, size, kind, normalised, stride, offset),
+        glDrawElements: (mode, count, kind, offset) => gl.drawElements(mode, count, kind, offset),
+        glGenTextures: (count, at) => store(at, name(gl.createTexture())),
+        glDeleteTextures(count, at) {
+            const texture = new DataView(memory.buffer).getInt32(at, true);
+            gl.deleteTexture(objects.get(texture));
+            objects.delete(texture);
+            freed.push(texture);
+        },
+        glBindTexture: (target, texture) => gl.bindTexture(target, objects.get(texture)),
+        glTexParameteri: (target, parameter, value) => gl.texParameteri(target, parameter, value),
+        glPixelStorei: (parameter, value) => gl.pixelStorei(parameter, value),
+        glTexImage2D: (target, level, inner, width, height, border, format, kind, at, len) => gl.texImage2D(target, level, inner, width, height, border, format, kind, bytes(at, len)),
+        glTexSubImage2D: (target, level, x, y, width, height, format, kind, at, len) => gl.texSubImage2D(target, level, x, y, width, height, format, kind, bytes(at, len)),
     };
     const { instance } = await instantiate(program, { web });
     memory = instance.exports.memory;

@@ -4,13 +4,11 @@ use std::ui::axis::Axis;
 use std::ui::body::Body;
 use std::ui::colour::Colour;
 use std::ui::edges::Edges;
-use std::ui::element::Element;
 use std::ui::fit::Fit;
 use std::ui::fold::ANIMATES;
 use std::ui::fold::BACKGROUND;
 use std::ui::fold::CLIP;
 use std::ui::fold::CONTENT;
-use std::ui::fold::ELEMENT;
 use std::ui::fold::GROW;
 use std::ui::fold::HEIGHT;
 use std::ui::fold::MARGIN;
@@ -35,6 +33,8 @@ use std::ui::text_style::TextStyle;
 use std::ui::words::Words;
 use std::ui::wrapped::Wrapped;
 
+const LONGEST: i64 = 0x7FFFFFFF;
+
 type Node<M: Copy> = struct {
 	body: Body<M>;
 	more: Option<Box<More<M>>>;
@@ -44,8 +44,7 @@ type Node<M: Copy> = struct {
 
 impl<M> Node<M> {
 	fn of(body: Body<M>) -> Self {
-		let kinds = if body is Element { ELEMENT } else { CONTENT };
-		Self { body: body, more: Option<Box<More<M>>>::None(), kinds: kinds, joined: false }
+		Self { body: body, more: Option<Box<More<M>>>::None(), kinds: CONTENT, joined: false }
 	}
 
 	fn holding(body: Body<M>) -> Self {
@@ -89,10 +88,6 @@ impl<M> Node<M> {
 
 	fn picture(picture: Picture, fit: Fit) -> Self {
 		Self::of(Body<M>::Picture(Pictured { picture: picture, fit: fit }))
-	}
-
-	fn element(element: Element<M>) -> Self {
-		Self::holding(Body<M>::Element(Box<Element<M>>::new(element)))
 	}
 
 	method margin(edges: Edges) -> Self {
@@ -184,16 +179,6 @@ impl<M> Node<M> {
 		}
 	}
 
-	method& key_of() -> Option<usize> {
-		let extra = self.extra();
-		if extra is None { Option<usize>::None() } else { extra.unwrap().key }
-	}
-
-	method& id() -> Option<usize> {
-		let extra = self.extra();
-		if extra is None { Option<usize>::None() } else { extra.unwrap().id }
-	}
-
 	method& any_handler<F: Call<On, bool>>(wanted: F) -> bool {
 		let extra = self.extra();
 		if extra is None {
@@ -207,16 +192,6 @@ impl<M> Node<M> {
 		false
 	}
 
-	method key(key: usize) -> Self {
-		self.grown().key = Option<usize>::Some(key);
-		self
-	}
-
-	method reveal() -> Self {
-		self.grown().revealed = true;
-		self
-	}
-
 	method on(kind: On, message: M) -> Self {
 		if kind is Frame {
 			self.kinds = self.kinds | ANIMATES;
@@ -227,18 +202,6 @@ impl<M> Node<M> {
 
 	method on_click(message: M) -> Self {
 		self.on(On::Click(), message)
-	}
-
-	method on_input(message: M) -> Self {
-		self.on(On::Input(), message)
-	}
-
-	method on_change(message: M) -> Self {
-		self.on(On::Change(), message)
-	}
-
-	method on_keydown(message: M) -> Self {
-		self.on(On::Key(), message)
 	}
 
 	method on_drag(axis: Axis, message: M) -> Self {
@@ -282,7 +245,6 @@ impl<M> Node<M> {
 			Row(lined) => Option<&Vec<Node<M>>>::Some(&lined.children),
 			Column(lined) => Option<&Vec<Node<M>>>::Some(&lined.children),
 			Stack(stacked) => Option<&Vec<Node<M>>>::Some(&stacked.children),
-			Element(element) => Option<&Vec<Node<M>>>::Some(&element.get().children),
 			_ => Option<&Vec<Node<M>>>::None(),
 		}
 	}
@@ -299,6 +261,31 @@ impl<M> Node<M> {
 
 	method& animates() -> bool {
 		self.kinds & ANIMATES != 0
+	}
+
+	method& ticking(into: &mut Vec<(usize, M)>) {
+		let extra = self.extra();
+		if extra is Some {
+			for handler in extra.unwrap().handlers.iter() {
+				let count = match handler.0 {
+					Tick(every) => every.count,
+					_ => 0,
+				};
+				if count > 0 {
+					into.push((count.min(LONGEST).into_usize(), handler.1));
+				}
+			}
+		}
+		let inside = self.inside();
+		if inside is Some {
+			inside.unwrap().ticking(into);
+		}
+		let children = self.children();
+		if children is Some {
+			for child in children.unwrap().iter() {
+				child.ticking(into);
+			}
+		}
 	}
 
 	method& framed(into: &mut Vec<M>) {
@@ -324,32 +311,6 @@ impl<M> Node<M> {
 			}
 		}
 	}
-
-	method& message(target: usize, event: str) -> Option<M> {
-		let extra = self.extra();
-		if extra is Some && extra.unwrap().id is Some && extra.unwrap().id.unwrap() == target {
-			for handler in extra.unwrap().handlers.iter() {
-				if handler.0.name() == event {
-					return Option<M>::Some(handler.1);
-				}
-			}
-			return Option<M>::None();
-		}
-		let inside = self.inside();
-		if inside is Some {
-			return inside.unwrap().message(target, event);
-		}
-		let children = self.children();
-		if children is Some {
-			for child in children.unwrap().iter() {
-				let found = child.message(target, event);
-				if found is Some {
-					return found;
-				}
-			}
-		}
-		Option<M>::None()
-	}
 }
 
 fn moving<M: Copy>(node: &const Node<M>) -> bool {
@@ -366,14 +327,7 @@ fn mapped<M: Copy, N: Copy, F: Call<M, N>>(node: Node<M>, with: &mut F) -> Node<
 		for handler in kept.handlers.iter() {
 			handlers.push((handler.0, with.call(handler.1)));
 		}
-		more = Option<Box<More<N>>>::Some(
-			Box<More<N>>::new(More<N> {
-				handlers: handlers,
-				key: kept.key,
-				revealed: kept.revealed,
-				id: kept.id,
-			})
-		);
+		more = Option<Box<More<N>>>::Some(Box<More<N>>::new(More<N> { handlers: handlers }));
 	}
 	Node<N> {
 		body: mapped_body<M, N, F>(node.body, with),
@@ -439,16 +393,5 @@ fn mapped_body<M: Copy, N: Copy, F: Call<M, N>>(body: Body<M>, with: &mut F) -> 
 		Text(words) => Body<N>::Text(words),
 		Icon(symbol) => Body<N>::Icon(symbol),
 		Picture(pictured) => Body<N>::Picture(pictured),
-		Element(boxed) => {
-			let element = boxed.unwrap();
-			Body<N>::Element(
-				Box<Element<N>>::new(Element<N> {
-					tag: element.tag,
-					attributes: element.attributes,
-					text: element.text,
-					children: mapped_all<M, N, F>(element.children, with),
-				})
-			)
-		}
 	}
 }
