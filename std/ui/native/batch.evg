@@ -1,11 +1,11 @@
 use std::font::floor::floor;
-use std::font::font::Font;
 use std::ui::colour::Colour;
 use std::ui::native::command::Command;
 use std::ui::native::corners::Corners;
 use std::ui::native::display_list::DisplayList;
 use std::ui::native::draw::Draw;
 use std::ui::native::drawn_icon::DrawnIcon;
+use std::ui::native::faces::Faces;
 use std::ui::native::glyphs::Glyphs;
 use std::ui::native::lookup::Lookup;
 use std::ui::native::picture::Picture;
@@ -54,17 +54,17 @@ impl Batch {
 
 	mut method& build(
 		list: &DisplayList,
-		font: &Font,
+		faces: &mut Faces,
 		glyphs: &mut Glyphs,
 		width: f32,
 		height: f32,
 		most: usize,
 	) -> bool {
-		if self.fill(list, font, glyphs, width, height) {
+		if self.fill(list, faces, glyphs, width, height) {
 			return true;
 		}
 		glyphs.clear();
-		while !self.fill(list, font, glyphs, width, height) {
+		while !self.fill(list, faces, glyphs, width, height) {
 			if !glyphs.grow(most) {
 				return false;
 			}
@@ -74,7 +74,7 @@ impl Batch {
 
 	mut method& fill(
 		list: &DisplayList,
-		font: &Font,
+		faces: &mut Faces,
 		glyphs: &mut Glyphs,
 		width: f32,
 		height: f32,
@@ -91,7 +91,7 @@ impl Batch {
 					self.shape(shape, glyphs.atlas.white());
 				}
 				Text(run) => {
-					fitted = self.text(run, list, font, glyphs) && fitted;
+					fitted = self.text(run, list, faces, glyphs) && fitted;
 				}
 				Icon(drawn) => {
 					fitted = self.icon(drawn, glyphs) && fitted;
@@ -164,13 +164,14 @@ impl Batch {
 		);
 	}
 
-	mut method& text(run: Run, list: &DisplayList, font: &Font, glyphs: &mut Glyphs) -> bool {
+	mut method& text(run: Run, list: &DisplayList, faces: &mut Faces, glyphs: &mut Glyphs) -> bool {
+		let font = faces.sized(run.sized);
 		let corners = Corners::solid(run.colour);
 		let baseline = floor(run.baseline + 0.5);
 		let fitted = true;
 		for at in run.first..run.first + run.count {
 			let glyph = *list.glyphs.try_index(at).unwrap();
-			match glyphs.find(font, glyph.glyph, run.size) {
+			match glyphs.find(font, run.sized, glyph.glyph) {
 				Blank => {}
 				Full => {
 					fitted = false;

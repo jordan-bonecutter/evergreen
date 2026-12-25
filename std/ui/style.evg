@@ -1,6 +1,8 @@
 use std::ui::align::Align;
 use std::ui::axis::Axis;
 use std::ui::colour::Colour;
+use std::ui::face::Face;
+use std::ui::hex::hex;
 use std::ui::paint::Paint;
 
 type Style = struct {
@@ -17,6 +19,7 @@ type Style = struct {
 	colour: Colour;
 	font_size: f32;
 	tracking: f32;
+	face: Option<Face>;
 	clip: bool;
 };
 
@@ -37,6 +40,32 @@ fn pixels(to: &mut String, name: str, value: f32) {
 	to.push(':');
 	written(to, value.max(0.0));
 	to.push_str("px;");
+}
+
+fn plain(byte: u8) -> bool {
+	byte >= 0x80
+		|| byte >= 'a' && byte <= 'z'
+		|| byte >= 'A' && byte <= 'Z'
+		|| byte >= '0' && byte <= '9'
+		|| byte == ' '
+		|| byte == '-'
+		|| byte == '_'
+		|| byte == '.'
+}
+
+fn quoted(to: &mut String, text: str) {
+	to.push('"');
+	for at in 0..text.len {
+		let byte = text[at];
+		if plain(byte) {
+			to.push(byte);
+		} else {
+			to.push('\\');
+			hex(to, byte);
+			to.push(' ');
+		}
+	}
+	to.push('"');
 }
 
 fn size(to: &mut String, name: str, size: Option<f32>) {
@@ -70,6 +99,7 @@ impl Style {
 			colour: Colour::BLACK,
 			font_size: 16.0,
 			tracking: 0.0,
+			face: Option<Face>::none(),
 			clip: false,
 		}
 	}
@@ -158,6 +188,11 @@ impl Style {
 		self
 	}
 
+	method face(face: Face) -> Self {
+		self.face = Option<Face>::some(face);
+		self
+	}
+
 	method clip() -> Self {
 		self.clip = true;
 		self
@@ -207,6 +242,13 @@ impl Style {
 		to.push_str("letter-spacing:");
 		written(to, self.tracking);
 		to.push_str("px;");
+		if self.face is Some {
+			to.push_str("font-family:");
+			quoted(to, self.face.get().family);
+			to.push_str(";font-weight:");
+			self.face.get().weight.format(to);
+			to.push(';');
+		}
 		if self.clip {
 			to.push_str("overflow:hidden;");
 		}

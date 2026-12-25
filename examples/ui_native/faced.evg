@@ -1,0 +1,43 @@
+use screen::Screen;
+use std::font::font::Font;
+use std::ui::face::Face;
+use std::ui::native::faces::Faces;
+use std::ui::native::loaded::Loaded;
+use std::ui::node::Node;
+use std::ui::style::Style;
+
+const SECOND = Face { family: "Liberation Sans", weight: 700 };
+const NOWHERE = Face { family: "Nowhere", weight: 400 };
+
+fn page() -> Node<isize> {
+	Node<isize>::div()
+		.with(Node<isize>::span("AVA"))
+		.with(Node<isize>::span("AVA").style(Style::of("span").face(SECOND)))
+		.with(Node<isize>::span("AV").style(Style::of("span").face(NOWHERE)))
+}
+
+fn faced(file: str) {
+	let loaded = Vec<Loaded>::new();
+	loaded.push(Loaded { face: SECOND, font: Font::parse(file).expect("the font parses") });
+	let faces = Faces::new(Font::parse(file).expect("the font parses"), loaded);
+	let screen = Screen::new(160, 80);
+	for frame in 0..2 {
+		screen.frame<isize>(&page(), &mut faces);
+		let missing = faces.untold();
+		while missing is Some {
+			print("frame {frame}: no face {missing.get().family} {missing.get().weight}\n");
+			missing = faces.untold();
+		}
+	}
+	for placed in screen.layout.boxes.iter() {
+		if placed.count > 0 {
+			print("face {placed.sized.index}:");
+			for at in placed.first..placed.first + placed.count {
+				let shaped = *screen.layout.glyphs.try_index(at).unwrap();
+				print(" {shaped.glyph}@{(shaped.x * 100.0).into_i64_trunc()}");
+			}
+			print("\n");
+		}
+	}
+	print("{screen.glyphs.tiles.len()} glyphs in the atlas\n");
+}

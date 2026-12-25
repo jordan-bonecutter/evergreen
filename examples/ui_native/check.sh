@@ -14,6 +14,7 @@ for scene in counter dashboard text; do
 	"$work/main" "$scene" | cmp - "$here/$scene.png"
 done
 "$work/main" tap | cmp - "$here/tap.out"
+"$work/main" faces | cmp - "$here/faces.out"
 "$work/bench" batch 2 | cmp - "$here/bench.out"
 "$work/damage" | cmp - "$here/damage.out"
 "$work/atlas" | cmp - "$here/atlas.out"
@@ -24,5 +25,6 @@ if [ -n "$arm" ]; then
 		"$arm" "$work/arm64" "$scene" | cmp - "$here/$scene.png"
 	done
 	"$arm" "$work/arm64" tap | cmp - "$here/tap.out"
+	"$arm" "$work/arm64" faces | cmp - "$here/faces.out"
 fi
 echo "ui_native ok"
