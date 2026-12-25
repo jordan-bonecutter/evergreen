@@ -21,6 +21,8 @@ use routine::Routine;
 use sized::Sized;
 use span::Span;
 use storage::Storage;
+use owed::Owed;
+use probe::Probe;
 use summary::Summary;
 use writing::Writing;
 use tie::Tie;
@@ -86,6 +88,7 @@ impl Proofs {
 		| (1 << Inst::ITEMS)
 		| (1 << Inst::VACANT)
 		| (1 << Inst::CHANGED)
+		| (1 << Inst::WRITES)
 		| (1 << Inst::FRAME);
 	const ODD = (1 << Inst::LITERAL)
 		| (1 << Inst::DATA_ADDRESS)
@@ -671,10 +674,16 @@ impl Proofs {
 			hops: 0,
 			written: into.word(summary.written),
 			blind: into.flag(summary.blind),
+			shares: into.flag(summary.shares),
 			version: 0,
 			seen: 0,
 			counted: into.word(summary.counted),
 			places: Vec(Writing)::new(),
+			probed: false,
+			probes: Vec(Probe)::new(),
+			code: Vec(Inst)::new(),
+			named: into.word(summary.named),
+			owed: Vec(Owed)::new(),
 			rough: Vec(usize)::new(),
 			floors: Vec(Floor)::new(),
 			frees: Vec(Freed)::new(),
@@ -692,6 +701,26 @@ impl Proofs {
 			let place = *borrows.summaries.try_index(index).unwrap().places.try_index(i).unwrap();
 			into.join(self.area(borrows, place.area));
 			let seen = Writing { area: place.area, guard: into.word(place.guard) };
+		}
+		let probes = borrows.summaries.try_index(index).unwrap().probes.len;
+		into.take(probes);
+		for i in 0..probes {
+			let probe = *borrows.summaries.try_index(index).unwrap().probes.try_index(i).unwrap();
+			let seen = Probe {
+				at: 0,
+				test: probe.test,
+				code: Span { start: 0, count: into.word(probe.code.count) },
+				stated: into.flag(probe.stated),
+			};
+			self.inst(lowering, borrows, &probe.test, into);
+			for j in 0..probe.code.count {
+				let inst = *borrows.summaries
+					.try_index(index)
+					.unwrap().code
+					.try_index(probe.code.start + j)
+					.unwrap();
+				self.inst(lowering, borrows, &inst, into);
+			}
 		}
 		let counted = borrows.summaries.try_index(index).unwrap().counted;
 		for i in 0..counted {

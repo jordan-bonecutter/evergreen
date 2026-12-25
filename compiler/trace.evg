@@ -7,7 +7,7 @@ fn trace(lowering: &mut Lowering, borrows: &mut Borrows) {
 		if borrows.summaries.try_index(index).unwrap().written == 0 {
 			continue;
 		}
-		let text = "{lowering.name(*lowering.queue.try_index(index).unwrap())} writes";
+		let text = "{lowering.name(*lowering.queue.try_index(index).unwrap())} modifies";
 		if borrows.summaries.try_index(index).unwrap().counted == 0 {
 			text.push_str(" everything it is handed");
 		}
@@ -29,8 +29,31 @@ fn trace(lowering: &mut Lowering, borrows: &mut Borrows) {
 			);
 			text.push_str(if i == 0 { " " } else { ", " });
 			text.push_str(shown.as_str());
-			if place.guard != 0 {
-				text.push_str(" if {place.guard}".as_str());
+			let probes = borrows.summaries.try_index(index).unwrap().probes.len;
+			for k in 0..probes.min(32) {
+				for holds in 0..2 {
+					if (place.guard >> (2 * k + holds)) & 1 != 0 {
+						let probe = *borrows.summaries
+							.try_index(index)
+							.unwrap().probes
+							.try_index(k)
+							.unwrap();
+						let code = &borrows.summaries.try_index(index).unwrap().code;
+						let at = if probe.code.count == 0 {
+							probe.test.at
+						} else {
+							code.try_index(probe.code.start + probe.code.count - 1).unwrap().at
+						};
+						let truth = if holds == 0 { "holds" } else { "fails" };
+						if probe.stated {
+							text.push_str(" if its stated condition {truth}".as_str());
+						} else {
+							text.push_str(
+								" if the test at {lowering.evaluator.sources.place(at)} {truth}".as_str()
+							);
+						}
+					}
+				}
 			}
 		}
 		eprint("{text}\n");

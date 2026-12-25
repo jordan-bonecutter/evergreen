@@ -42,6 +42,7 @@ use stretch::Stretch;
 use std::map::HashMap;
 use std::mem::replace;
 use term::Term;
+use touched::Touched;
 use type_info::TypeInfo;
 use wipe::Wipe;
 use wrap::Wrap;
@@ -73,6 +74,10 @@ type Verifier = struct {
 	writes: Vec(Write);
 	atoms: Vec(Atom);
 	shift: usize;
+	operations: Vec(usize);
+	preset: usize;
+	contracted: usize;
+	stated: Vec(usize);
 	leaving: usize;
 	live: bool;
 	base: usize;
@@ -161,6 +166,10 @@ impl Verifier {
 			writes: Vec(Write)::new(),
 			atoms: Vec(Atom)::new(),
 			shift: 0,
+			operations: Vec(usize)::new(),
+			preset: 0,
+			contracted: 0,
+			stated: Vec(usize)::new(),
 			leaving: 0,
 			live: true,
 			base: 0,
@@ -476,6 +485,7 @@ impl Verifier {
 		self.viewed = self.prover.function("viewed");
 		self.prefix = self.prover.function("prefix");
 		self.shift = self.prover.function("shift");
+		self.operations.clear();
 		self.shifts.clear();
 		self.writes.clear();
 		self.atoms.clear();
@@ -520,6 +530,7 @@ impl Verifier {
 		self.eager = false;
 		self.heeding = false;
 		self.current = index;
+		self.stated.clear();
 		self.locals = self.lowering.program.routines.try_index(index).unwrap().slots.len;
 		self.lives.measure(
 			self.lowering.program.routines.try_index(index).unwrap(),
@@ -562,10 +573,38 @@ impl Verifier {
 			} else if inst.kind == Inst::RESUME {
 				self.suspended.pop();
 			} else if self.live {
+				if !self.borrows.summaries.try_index(index).unwrap().owed.is_empty() {
+					self.owes(inst, i);
+				}
 				self.step(inst);
 			}
 			if self.cells.len >= limit {
 				limit = self.prune(i);
+			}
+		}
+	}
+
+	mut method& owes(inst: Inst, at: usize) {
+		let owed = self.borrows.summaries.try_index(self.current).unwrap().owed.copy();
+		for i in 0..owed.len {
+			if owed[i].inst == at {
+				let goal = self.guarded(owed[i].guard, &self.stated.copy());
+				let calling = if owed[i].calling != 0 && inst.kind == Inst::CALL {
+					let tests = self.probes(inst, owed[i].calling);
+					self.guarded(owed[i].calling, &tests)
+				} else {
+					0
+				};
+				if goal == 0 {
+					continue;
+				}
+				let wanted = if calling == 0 { goal } else { self.prover.implies(calling, goal) };
+				if !self.prover.prove(wanted) {
+					self.lowering.fail(
+						inst.at,
+						"this writes a place that the `modifies` of this function names only under a condition, which may not hold here",
+					);
+				}
 			}
 		}
 	}
@@ -1005,7 +1044,7 @@ impl Verifier {
 		}
 	}
 
-	mut method& passed(spot: Spot, ty: usize, callee: usize, slot: usize) {
+	mut method& passed(spot: Spot, ty: usize, callee: usize, slot: usize, tests: &Vec(usize)) {
 		let info = *self.lowering.evaluator.types.all.try_index(ty).unwrap();
 		let at = self.find(spot, info.size, Cell::VALUE);
 		let whole = self.borrows.whole(callee, slot)
@@ -1027,6 +1066,10 @@ impl Verifier {
 				self.handed(spot, ty);
 				return;
 			}
+			let guard = self.guarded(places[i].guard, tests);
+			if guard != 0 && self.prover.prove(self.prover.not(guard)) {
+				continue;
+			}
 			let level = *self.borrows.areas.all.try_index(self.borrows.areas.at(chain[0])).unwrap();
 			let deep = level.how == Areas::DEEP;
 			let pieces = self.unlaned(
@@ -1042,9 +1085,10 @@ impl Verifier {
 						from: pieces[j].low,
 						to: pieces[j].high,
 						ty: info.of,
+						guard: guard,
 					});
 				} else {
-					self.walk(target, info.of, &chain, 0, pieces[j], &mut cuts);
+					self.walk(target, info.of, &chain, 0, pieces[j], guard, &mut cuts);
 				}
 			}
 		}
@@ -1054,8 +1098,112 @@ impl Verifier {
 				self.yielded(target, info.of, pointer);
 				surrendered = true;
 			}
-			self.overwrite(cuts[i].spot, cuts[i].from, cuts[i].to, cuts[i].ty);
+			self.cut(cuts[i]);
 		}
+	}
+
+	mut method& cut(cut: Cut) {
+		let kept = Vec(Cell)::new();
+		let count: usize = if cut.guard == 0 { 0 } else { self.cells.len };
+		for i in 0..count {
+			let cell = *self.cells.try_index(i).unwrap();
+			if cell.kind == Cell::VALUE
+				&& cell.within(
+					cut.spot.region,
+					cut.spot.offset + cut.from,
+					cut.spot.offset + cut.to,
+				)
+			{
+				kept.push(cell);
+			}
+		}
+		self.overwrite(cut.spot, cut.from, cut.to, cut.ty);
+		for i in 0..kept.len {
+			let cell = kept[i];
+			let after = self.fresh(cell.ty);
+			self.know(
+				self.prover.implies(self.prover.not(cut.guard), self.prover.equal(after, cell.term))
+			);
+			cell.term = after;
+			self.remember(cell);
+		}
+	}
+
+	mut method& guarded(guard: usize, tests: &Vec(usize)) -> usize {
+		let term: usize = 0;
+		for k in 0..tests.len.min(32) {
+			for holds in 0..2 {
+				if (guard >> (2 * k + holds)) & 1 != 0 && tests[k] != 0 {
+					let literal = if holds == 0 {
+						tests[k]
+					} else {
+						self.prover.not(tests[k])
+					};
+					term = if term == 0 { literal } else { self.prover.both(term, literal) };
+				}
+			}
+		}
+		term
+	}
+
+	mut method& probes(inst: Inst, wanted: usize) -> Vec(usize) {
+		let terms = Vec(usize)::new();
+		let callee = inst.number;
+		let count = self.borrows.summaries.try_index(callee).unwrap().probes.len;
+		if count == 0 || wanted == 0 {
+			return terms;
+		}
+		let windows = Vec(Spot)::new();
+		for i in 0..inst.count {
+			windows.push(
+				self.spot(self.lowering.program.arguments.try_index(inst.list + i).unwrap().place)
+			);
+		}
+		let slots = self.lowering.program.routines.try_index(callee).unwrap().slots.len;
+		let windows = replace(Vec(Spot))(&mut self.windows, windows);
+		let base = replace(usize)(&mut self.base, self.region(slots, false));
+		let live = self.live;
+		for i in 0..count {
+			let probe = *self.borrows.summaries
+				.try_index(callee)
+				.unwrap().probes
+				.try_index(i)
+				.unwrap();
+			if (wanted >> (2 * i.min(31))) & 3 == 0 {
+				terms.push(0);
+				continue;
+			}
+			if probe.stated {
+				terms.push(
+					if probe.at != 0 && probe.at <= self.windows.len {
+						self.read(self.windows[probe.at - 1], self.lowering.known.boolean)
+					} else if self.contracted == 0 {
+						0
+					} else {
+						self.read(
+							Spot { region: self.contracted + probe.at, offset: 0 },
+							self.lowering.known.boolean,
+						)
+					}
+				);
+				continue;
+			}
+			for j in 0..probe.code.count {
+				self.step(
+					*self.borrows.summaries
+						.try_index(callee)
+						.unwrap().code
+						.try_index(probe.code.start + j)
+						.unwrap()
+				);
+			}
+			terms.push(self.decided_by(probe.test));
+		}
+		self.retire(self.base, slots);
+		self.windows = windows;
+		self.base = base;
+		self.live = live;
+		terms
 	}
 
 	mut method& walk(
@@ -1064,6 +1212,7 @@ impl Verifier {
 		chain: &Vec(usize),
 		i: usize,
 		piece: Stretch,
+		guard: usize,
 		cuts: &mut Vec(Cut),
 	) where i + 1 < chain.len {
 		let next = *self.borrows.areas.all.try_index(self.borrows.areas.at(chain[i + 1])).unwrap();
@@ -1088,10 +1237,10 @@ impl Verifier {
 		}
 		if i + 2 == chain.len {
 			self.handed_range(target, of, low, high);
-			cuts.push(Cut { spot: target, from: low, to: high, ty: of });
+			cuts.push(Cut { spot: target, from: low, to: high, ty: of, guard: guard });
 			return;
 		}
-		self.walk(target, of, chain, i + 1, Stretch { low: low, high: high }, cuts);
+		self.walk(target, of, chain, i + 1, Stretch { low: low, high: high }, guard, cuts);
 	}
 
 	mut method& pointed(ty: usize, offset: usize) -> usize {
@@ -1330,6 +1479,24 @@ impl Verifier {
 		self.frame(0);
 		self.promise(self.current, false, true);
 		self.base = 0;
+		let probes = self.borrows.summaries.try_index(self.current).unwrap().probes.len;
+		for i in 0..probes {
+			let probe = *self.borrows.summaries
+				.try_index(self.current)
+				.unwrap().probes
+				.try_index(i)
+				.unwrap();
+			self.stated.push(
+				if probe.stated {
+					self.read(
+						Spot { region: self.entry + probe.at, offset: 0 },
+						self.lowering.known.boolean,
+					)
+				} else {
+					0
+				}
+			);
+		}
 	}
 
 	mut method& promise(index: usize, late: bool, trusting: bool) {
@@ -4094,12 +4261,85 @@ impl Verifier {
 		if rule.is_some() {
 			self.obey(inst, rule.unwrap());
 		}
+		let modeled = self.modeled(inst);
 		let promise = self.pledge(inst.number);
-		let term = if promise != 0 { self.granted(inst, promise - 1) } else { 0 };
+		self.preset = modeled;
+		let term = if promise != 0 { self.granted(inst, promise - 1) } else { modeled };
+		self.preset = 0;
 		if term == 0 {
 			self.disturb(inst);
 		} else {
 			self.write(self.spot(inst.to), inst.ty, term);
+		}
+	}
+
+	mut method& modeled(inst: Inst) -> usize {
+		let op = *self.lowering.evaluator.ops.try_index(inst.number).unwrap();
+		if op.raw
+			|| self.model(inst.ty) != NUMERIC
+			|| inst.count == 0
+			|| self.lowering.evaluator.type_member(inst.ty, "MIN", 0).is_none()
+		{
+			return 0;
+		}
+		let operands = Vec(usize)::new();
+		let constant = self.unsigned(inst.ty);
+		for i in 0..inst.count {
+			let argument = *self.lowering.program.arguments.try_index(inst.list + i).unwrap();
+			let model = self.model(argument.ty);
+			if model != NUMERIC && model != LOGICAL {
+				return 0;
+			}
+			let term = self.read(self.spot(argument.place), argument.ty);
+			let value = self.prover.valued(term);
+			constant = constant
+				&& model == NUMERIC
+				&& self.unsigned(argument.ty)
+				&& value.is_some()
+				&& value.unwrap() >= 0;
+			operands.push(term);
+		}
+		if constant {
+			let folded = self.folded(inst, &operands);
+			if folded != 0 {
+				return folded;
+			}
+		}
+		while self.operations.len <= inst.number {
+			self.operations.push(0);
+		}
+		if self.operations[inst.number] == 0 {
+			self.operations[inst.number] = self.prover.function("operation");
+		}
+		let term = self.prover.apply(self.operations[inst.number], &operands);
+		let range = self.range(inst.ty);
+		self.know(self.prover.at_most(range.low, term));
+		self.know(self.prover.at_most(term, range.high));
+		term
+	}
+
+	mut method& unsigned(ty: usize) -> bool {
+		let low = self.lowering.evaluator.type_member(ty, "MIN", 0);
+		low.is_some() && !low.unwrap().number().is_negative() && self.model(ty) == NUMERIC
+	}
+
+	mut method& folded(inst: Inst, operands: &Vec(usize)) -> usize {
+		if operands.len != 2 {
+			return 0;
+		}
+		let name = self.lowering.name(
+			self.lowering.evaluator.ops.try_index(inst.number).unwrap().function
+		);
+		let left = self.prover.valued(operands[0]).unwrap();
+		let right = self.prover.valued(operands[1]).unwrap();
+		if name == "and" {
+			self.prover.number(left & right)
+		} else if name == "or" {
+			self.prover.number(left | right)
+		} else if name == "xor" {
+			self.prover.number(left ^ right)
+		} else {
+			0
 		}
 	}
 
@@ -4170,7 +4410,7 @@ impl Verifier {
 				*self.terms.try_index(step.to.slot).unwrap() = self.lettered(step);
 			} else if step.kind == Inst::RELATE {
 				if result == 0 && (step.from.slot == 0 || step.pointer.slot == 0) {
-					result = self.fresh(inst.ty);
+					result = if self.preset != 0 { self.preset } else { self.fresh(inst.ty) };
 					*self.terms.try_index(0).unwrap() = result;
 				}
 				*self.terms.try_index(step.to.slot).unwrap() = self.related(
@@ -4406,7 +4646,9 @@ impl Verifier {
 		self.promise(inst.number, false, false);
 		let frame = replace(usize)(&mut self.base, 0);
 		let kept = self.windows.take();
+		self.contracted = frame;
 		self.disturb(inst);
+		self.contracted = 0;
 		self.windows = kept;
 		self.base = frame;
 		self.promise(inst.number, true, true);
@@ -4443,6 +4685,20 @@ impl Verifier {
 	}
 
 	mut method& stir(inst: Inst) {
+		let wanted: usize = 0;
+		if inst.kind == Inst::CALL {
+			let places = &self.borrows.summaries.try_index(inst.number).unwrap().places;
+			for i in 0..places.len {
+				wanted = wanted | places[i].guard;
+			}
+		}
+		let tests = if inst.kind == Inst::CALL {
+			self.probes(inst, wanted)
+		} else {
+			Vec(usize)::new()
+		};
+		let touched = Vec(Touched)::new();
+		let narrow = inst.kind == Inst::CALL && self.touches(inst.number, &mut touched);
 		for i in 0..inst.count {
 			let argument = *self.lowering.program.arguments.try_index(inst.list + i).unwrap();
 			if inst.kind != Inst::CALL {
@@ -4452,11 +4708,15 @@ impl Verifier {
 					self.handed(self.spot(argument.place), argument.ty);
 				}
 			} else if self.borrows.written(inst.number, i) {
-				self.passed(self.spot(argument.place), argument.ty, inst.number, i);
+				self.passed(self.spot(argument.place), argument.ty, inst.number, i, &tests);
 			}
 			if self.lowering.sharing(argument.ty) {
 				self.stale(FAR, true, 0);
-				self.stale(FAR, false, argument.ty);
+				if !narrow {
+					self.stale(FAR, false, argument.ty);
+				} else {
+					self.spare(&touched, argument.ty);
+				}
 			}
 		}
 		self.release();
@@ -4464,6 +4724,129 @@ impl Verifier {
 		let to = self.spot(inst.to);
 		self.clear(to.region, to.offset, to.offset + self.reach(inst.ty));
 		self.live = !self.lowering.is_never(inst.ty);
+	}
+
+	mut method& touches(callee: usize, touched: &mut Vec(Touched)) -> bool {
+		let summary = self.borrows.summaries.try_index(callee).unwrap();
+		if summary.shares || summary.blind || summary.counted == 0 || !self.bodied(callee) {
+			return false;
+		}
+		let count = self.lowering.program.routines.try_index(callee).unwrap().slots.len;
+		for slot in 0..summary.counted.min(count) {
+			if self.borrows.written(callee, slot) && self.borrows.whole(callee, slot) {
+				return false;
+			}
+		}
+		if summary.counted < count && summary.written >> summary.counted.min(63) != 0 {
+			return false;
+		}
+		let places = summary.places.copy();
+		for i in 0..places.len {
+			let area = self.borrows.areas.at(places[i].area);
+			let root = *self.borrows.areas.all.try_index(area).unwrap();
+			let chain = self.borrows.chain(area);
+			if root.slot >= count {
+				return false;
+			}
+			let ty = self.lowering.program.routines
+				.try_index(callee)
+				.unwrap().slots
+				.try_index(root.slot)
+				.unwrap().ty;
+			let at = self.borrows.areas.all
+				.try_index(self.borrows.areas.above(area, 0))
+				.unwrap().low;
+			for j in 0..chain.len {
+				let level = *self.borrows.areas.all
+					.try_index(self.borrows.areas.at(chain[j]))
+					.unwrap();
+				let pointer = self.pointed(ty, at);
+				if pointer == 0 || level.how == Areas::DEEP {
+					return false;
+				}
+				let info = *self.lowering.evaluator.types.all.try_index(pointer).unwrap();
+				ty = info.of;
+				if info.kind == TypeInfo::SHARED {
+					if j + 1 != chain.len {
+						return false;
+					}
+					touched.push(Touched {
+						ty: ty,
+						low: level.low,
+						high: level.high.min(self.reach(ty)),
+					});
+				}
+				at = level.low;
+			}
+		}
+		true
+	}
+
+	method& bodied(index: usize) -> bool {
+		let function = *self.lowering.queue.try_index(index).unwrap();
+		let declaration = self.lowering.evaluator.functions
+			.try_index(function)
+			.unwrap().declaration;
+		self.lowering.evaluator.tree.declarations.try_index(declaration).unwrap().body != 0
+			&& !self.lowering.trusts(index)
+	}
+
+	mut method& spare(touched: &Vec(Touched), handed: usize) {
+		let kept: usize = 0;
+		for i in 0..self.cells.len {
+			let cell = *self.cells.try_index(i).unwrap();
+			let model = self.model(cell.ty);
+			let number = cell.kind == Cell::VALUE && (model == NUMERIC || model == LOGICAL);
+			if number
+				&& self.exposed.try_index(cell.region).unwrap().remote
+				&& !self.unshared(cell.region, handed)
+				&& !self.untouched(cell, touched)
+			{
+				self.wiped.push(Wipe {
+					region: cell.region,
+					from: cell.offset,
+					to: cell.offset + cell.size,
+					aimed: false,
+				});
+				self.unsettle(cell.region, 0, FAR);
+			} else {
+				*self.cells.try_index(kept).unwrap() = cell;
+				kept += 1;
+			}
+		}
+		self.cells.truncate(kept);
+	}
+
+	mut method& untouched(cell: Cell, touched: &Vec(Touched)) -> bool {
+		if touched.is_empty() {
+			return true;
+		}
+		let held = self.exposed.try_index(cell.region).unwrap().planes;
+		if held.count == 0 || self.exposed.try_index(cell.region).unwrap().origin.of != 0 {
+			return false;
+		}
+		for i in 0..held.count {
+			let plane = *self.borrows.planes.try_index(held.start + i).unwrap();
+			if plane.at == 0 {
+				return false;
+			}
+			let area = *self.borrows.areas.all.try_index(plane).unwrap();
+			if area.under.is_some() || area.low != 0 || area.depth == 0 {
+				return false;
+			}
+			let ty = self.borrows.beneath_type(self.lowering, plane);
+			if ty == 0 {
+				return false;
+			}
+			for j in 0..touched.len {
+				let apart = cell.offset + cell.size <= touched[j].low
+					|| touched[j].high <= cell.offset;
+				if !self.lowering.alike(ty, touched[j].ty) || !apart {
+					return false;
+				}
+			}
+		}
+		true
 	}
 
 	mut method& release() {
