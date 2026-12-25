@@ -38,6 +38,9 @@ type Batch = struct {
 	sets: Vec<usize>;
 	set: Masks;
 	scale: f32;
+	layers: Vec<Rect>;
+	layering: Vec<Option<usize>>;
+	floors: Vec<usize>;
 };
 
 fn corner(quad: &Quad, x: f32, y: f32, u: f32, v: f32, colour: Colour) -> Vertex {
@@ -71,6 +74,9 @@ impl Batch {
 			sets: Vec<usize>::new(),
 			set: Masks::NONE,
 			scale: 1.0,
+			layers: Vec<Rect>::new(),
+			layering: Vec<Option<usize>>::new(),
+			floors: Vec<usize>::new(),
 		}
 	}
 
@@ -121,6 +127,9 @@ impl Batch {
 		self.masking.clear();
 		self.sets.clear();
 		self.set = Masks::NONE;
+		self.layers.clear();
+		self.layering.clear();
+		self.floors.clear();
 		let fitted = true;
 		for command in list.commands.iter() {
 			match *command {
@@ -171,13 +180,84 @@ impl Batch {
 						self.remasked();
 					}
 				}
+				Layer(rect) => {
+					self.layer(rect);
+				}
+				LayerMask => {
+					if self.layering.len > 0 && *self.layering.last() is Some {
+						self.marker(Texture::LayerMask());
+					}
+				}
+				Unlayer => {
+					self.unlayer();
+				}
 			}
 		}
 		fitted
 	}
 
+	mut method& layer(rect: Rect) {
+		let bounds = rect.snapped(self.scale).meet(self.clips.last());
+		self.clips.push(bounds);
+		self.cuts.push(bounds);
+		self.opacities.push(1.0);
+		self.floors.push(self.masking.len);
+		self.remasked();
+		if bounds.width < 1.0 || bounds.height < 1.0 {
+			self.layering.push(Option<usize>::None());
+			return;
+		}
+		self.layering.push(Option<usize>::Some(self.layers.len));
+		self.marker(Texture::LayerContent(self.layers.len));
+		self.layers.push(bounds);
+	}
+
+	mut method& unlayer() {
+		let open = self.layering.pop();
+		if open is None {
+			return;
+		}
+		self.clips.pop();
+		self.cuts.pop();
+		self.opacities.pop();
+		self.floors.pop();
+		self.remasked();
+		let index = open.unwrap();
+		if index is None {
+			return;
+		}
+		let at = index.unwrap();
+		let bounds = *self.layers.try_index(at).unwrap();
+		self.push(
+			Texture::Layer(at),
+			Quad {
+				rect: bounds,
+				uv: Rect { x: 0.0, y: 1.0, width: 1.0, height: -1.0 },
+				corners: Corners::solid(Colour::WHITE),
+				shape: bounds,
+				radius: 0.0,
+			},
+		);
+	}
+
+	mut method& marker(texture: Texture) {
+		self.draws.push(Draw {
+			texture: texture,
+			clip: self.screen,
+			masks: Masks::NONE,
+			base: self.vertices.len,
+			first: self.indices.len,
+			count: 0,
+		});
+	}
+
 	mut method& remasked() {
-		let count = self.masking.len.min(DEPTH);
+		let floor = if self.floors.len > 0 {
+			(*self.floors.last()).min(self.masking.len)
+		} else {
+			0
+		};
+		let count = (self.masking.len - floor).min(DEPTH);
 		let from = self.sets.len;
 		for at in self.masking.len - count..self.masking.len {
 			self.sets.push(*self.masking.try_index(at).unwrap());

@@ -68,5 +68,9 @@ const struct import gles_imports[] = {
 	{"glUniform2f", quiet},
 	{"glUseProgram", quiet},
 	{"glVertexAttribPointer", quiet},
+	{"glDeleteFramebuffers", quiet},
+	{"glFramebufferTexture2D", quiet},
+	{"glCheckFramebufferStatus", quiet},
+	{"glActiveTexture", quiet},
 	{0, 0},
 };

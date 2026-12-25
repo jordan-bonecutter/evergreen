@@ -221,6 +221,18 @@ impl<M> Node<M> {
 		self.mask(Mask::Fade(edges))
 	}
 
+	method masked_by(mask: Node<M>) -> Self {
+		let animates = (self.kinds | mask.kinds) & ANIMATES;
+		let node = Self::of(
+			Body<M>::MaskedBy(Wrapped<Box<Node<M>>, M> {
+				by: Box<Node<M>>::new(mask),
+				inside: Box<Node<M>>::new(self),
+			})
+		);
+		node.kinds = node.kinds | animates;
+		node
+	}
+
 	mut method& grown() -> &Handlers<M> {
 		if self.handlers is Some {
 			return (&mut self.handlers as Some).get();
@@ -298,6 +310,7 @@ impl<M> Node<M> {
 			Offset(wrapped) => Option<&Node<M>>::Some(wrapped.inside.get()),
 			Opacity(wrapped) => Option<&Node<M>>::Some(wrapped.inside.get()),
 			Mask(wrapped) => Option<&Node<M>>::Some(wrapped.inside.get()),
+			MaskedBy(wrapped) => Option<&Node<M>>::Some(wrapped.inside.get()),
 			_ => Option<&Node<M>>::None(),
 		}
 	}
@@ -455,6 +468,10 @@ fn mapped_body<M: Copy, N: Copy, F: Call<M, N>>(body: Body<M>, with: &mut F) -> 
 		Offset(wrapped) => Body<N>::Offset(mapped_wrap<Shift, M, N, F>(wrapped, with)),
 		Opacity(wrapped) => Body<N>::Opacity(mapped_wrap<f32, M, N, F>(wrapped, with)),
 		Mask(wrapped) => Body<N>::Mask(mapped_wrap<Mask, M, N, F>(wrapped, with)),
+		MaskedBy(wrapped) => Body<N>::MaskedBy(Wrapped<Box<Node<N>>, N> {
+			by: mapped_inside<M, N, F>(wrapped.by, with),
+			inside: mapped_inside<M, N, F>(wrapped.inside, with),
+		}),
 		Text(words) => Body<N>::Text(words),
 		Icon(symbol) => Body<N>::Icon(symbol),
 		Picture(pictured) => Body<N>::Picture(pictured),

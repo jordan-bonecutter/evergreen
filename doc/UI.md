@@ -139,6 +139,7 @@ is compiled with `instantiateStreaming`, falling back to `instantiate`.
 | `text(text, style)`, `icon(icon, size, colour)`, `picture(picture, fit)`, `live(live, fit)` | a leaf; `live` draws a picture Android keeps changing, see Live pictures |
 | `empty()` | an empty stack: nothing drawn, no size of its own, for a spacer (`.width(8.0)`, `.grow()`) or a box that is only its background |
 | `.margin(edges)`, `.width(units)`, `.height(units)`, `.grow()`, `.background(paint)`, `.rounded(paint, radius)`, `.clip()`, `.clip_rounded(radius)`, `.offset(x, y)`, `.opacity(o)`, `.mask(mask)`, `.fade(edges)` | a new element around this one; see Elements and Masks |
+| `.masked_by(node)` | this node with its alpha multiplied by what `node` draws, each pixel; see Masked by a node |
 | `.on(kind, message)`, `.on_click(message)` | the message for an event, an `On` (below) |
 | `.on_drag(axis, message)` | the message for each phase of a drag along `Axis::Row()` or `Axis::Column()`; see Gestures |
 | `.on_hold(after, message)` | the message once a press has stayed still for `after`, a `Milliseconds` |
@@ -422,7 +423,7 @@ crosses as its bits. The glue keeps a table from numbers to WebGL objects
 (shaders, programs, uniform locations, buffers, textures); a deleted
 texture's number is given to the next object made, as GL gives names, so
 the renderer's forgetting of a deleted bound texture (Pictures) matters on
-the web too.
+the web too. Framebuffers are in the table too (Render targets).
 
 ## Testing
 
@@ -470,6 +471,8 @@ did.
   mask again, and five nested masks drawn with the innermost four; its page
   also prints software pixels, which `uniforms.mjs` compares with the alpha
   of the recorded uniforms (Masks).
+- `examples/ui/node_masks`: render targets made, bound, composited, reused,
+  made again after a lost context and deleted (Render targets).
 
 `examples/android_ui/check.sh` also builds `examples/android_ui/web.evg`,
 the stand-in's page with its picture and faces, for the web, and compares
@@ -526,6 +529,7 @@ it needs. `Node<M>`'s `body` is one of:
 | `Offset` | `Shift { x, y }`, one inside | drawn and hit that far away; layout does not move |
 | `Opacity` | 0 to 1, one inside | drawn at that alpha: natively multiplied into each of its quads, so where two overlap the lower shows through, unlike CSS, which fades the drawn group |
 | `Mask` | a `Mask`, one inside | the box it is given; what is drawn in it, its background included, is multiplied by the mask's alpha at each pixel (Masks) |
+| `MaskedBy` | the mask, a `Node`, and one inside | the inside's; the mask is laid out in that box too, drawn offscreen and never hit, and what the inside draws is multiplied by its alpha (Masked by a node) |
 
 The shorthands are `Edges::all(x)`, `top(x)`, `bottom(x)`, `left(x)`,
 `right(x)`, `vertical(x)` (top and bottom) and `horizontal(x)` (left and
@@ -599,7 +603,9 @@ from a node, the next wrapper joins its element when it sits no further out
 in the box than what has joined so far, content, `Margin` (padding), then
 `Width`, `Height`, `Background` and `Clip` in any order, then `Mask`, then
 `Offset` and `Opacity` in either order, then `Grow` (which never joins a
-`Width` or `Height`), each kind once. So `.offset(x, y).fade(edges)` keeps
+`Width` or `Height`), each kind once. `MaskedBy` joins nothing: like a
+`Row`, it is the content of its element, and wrappers outside it join it as
+they would a row. So `.offset(x, y).fade(edges)` keeps
 the fade on the box while what is inside it moves, as
 `.offset(x, y).clip()` keeps the clip. A node with handlers starts its own element, so
 its handlers cover exactly its box. Otherwise the wrapper starts an inner
@@ -690,9 +696,146 @@ the nearest 2, so there a fade is quantised to steps of 2 pixels or more.
 
 **Cost.** A fade or a ramp is a few instructions a pixel and a draw where
 the set changes; there is no extra pass and no texture. A mask in the shape
-of another node, `.masked_by(node)`, is planned: it will draw that node
-offscreen and sample it, a pass and a texture each, so a mask that is a
-fade or a ramp is written as one.
+of another node, `.masked_by(node)` (below), draws offscreen, so a mask
+that is a fade or a ramp is written as one.
+
+### Masked by a node
+
+```evg
+method masked_by(mask: Node<M>) -> Node<M>
+```
+
+`content.masked_by(mask)` multiplies what `content` draws by the alpha
+`mask` draws, at each pixel, premultiplied, so its colour is kept and only
+its coverage changes. An icon over a gradient, a text over a picture or any
+subtree can be the mask; where the mask draws nothing, nothing is drawn.
+
+- It is a wrapper of its own (`Body::MaskedBy`), not a `Mask`: its box is
+  `content`'s, and `mask` is laid out in that box as a stack's child is, a
+  side it does not fix filling the box (a `Stack` with `Place::CENTRE`
+  centres a smaller one).
+- The mask is not interactive: its handlers, `on_frame`s and `every`s are
+  never collected, as a picture's insides are not. Hit testing of `content`
+  is unchanged: a press lands where the mask leaves nothing drawn, as it
+  does under a `Mask`.
+- What is drawn outside the box, by either, is cut, as by a clip.
+- It nests and multiplies with `Mask`s, opacity and other `masked_by`s: the
+  analytic masks and opacity around it apply once, when the result is drawn,
+  and those inside either subtree apply inside it.
+
+**Cost.** Each `masked_by` costs two extra passes a frame, the content into
+one offscreen target and the mask into another, and a composite draw. Use
+`Fade` or `Linear` when they are the shape wanted. The targets are pooled,
+so a page that keeps its masked boxes' sizes allocates nothing after its
+first frame. The pool matches sizes exactly, so a masked box whose size
+changes every frame makes two targets a frame (and frees the last frame's);
+sizes may be bucketed when reading pixels back reuses the pool.
+
+Natively the display list has `Command::Layer(rect)` (the masked box), the
+content's commands, `LayerMask`, the mask's commands and `Unlayer`. The batch
+snaps the box into device pixels and meets it with the clip it is under; a
+layer with nothing left draws nothing. Otherwise it is `layers[n]`, and the
+draws get `Texture::LayerContent(n)` and `Texture::LayerMask`, markers
+with no indices, before each subtree, and the composite after: one quad over
+the layer's box with `Texture::Layer(n)` (numbered so two composites in a
+row, as when a mask holds a `masked_by`, are never merged into one draw), its uv running from (0, 1) at the
+top left to (1, 0) at the bottom right, drawn with the opacity, masks and
+scissor of where the `masked_by` is. Inside a layer the opacity is 1 and no
+mask from outside applies; its box is pushed as a clip, so every scissor
+inside is within it.
+
+`software::render` keeps a stack of scratch `Image`s, two for each open
+layer the size of its box, draws each subtree into its own, and draws the
+composite quad by taking, at each pixel, the content's premultiplied texel
+times the mask's alpha. `examples/ui_native/node_masks.evg` checks that a
+gradient masked by an icon is the gradient times the icon's alpha within 1
+at every pixel, inside a fade, at opacity 0.5, nested in the content and in
+the mask, with fades inside either subtree, under a clip, that only the
+content takes a press, and that a mask that animates makes the page animate
+while its `on_frame` is not collected.
+
+### Render targets
+
+Render targets land with `masked_by`, once, so blur and shadows can be
+built on them later (neither is built). `std::ui::gles::targets` has the
+pool, which the renderer keeps and anything else drawing offscreen can use
+(reading pixels back, for one):
+
+```evg
+type RenderTarget = struct { framebuffer: GlFramebuffer; texture: GlTexture; width: usize; height: usize };
+RenderTargets::new(most) -> RenderTargets
+targets.acquire(width, height) -> Option<RenderTarget>
+targets.bind(target)
+targets.release(target)
+targets.sweep(&mut gone)
+```
+
+A target is a `GL_RGBA` texture, `GL_NEAREST` and `GL_CLAMP_TO_EDGE`, with
+a framebuffer whose colour attachment it is. `acquire` gives a free target
+of exactly that size, or makes one (and binds its framebuffer and texture
+as it does), or `None` when a side is 0 or past `most`
+(`GL_MAX_TEXTURE_SIZE`) or the framebuffer is not complete (then what it
+made is deleted). `release` gives it back for the rest of the frame.
+`sweep`, after each frame, deletes the framebuffers of the targets that
+frame did not acquire and puts their textures in `gone`, which the
+renderer deletes with the pictures' textures. A lost context takes the pool
+with the renderer, as it takes the other textures, and the new renderer
+makes its targets again.
+
+The renderer's layer, in the GL calls: at `LayerContent(n)`, if no layer is
+open it reads `GL_FRAMEBUFFER_BINDING` (the window's framebuffer, 0 but on
+iOS), acquires two targets the size of the box, binds the first, sets the
+viewport so the area's pixels land with the box's top left at the target's
+(`glViewport(-x, h - (480 - y)…)` for a box at `x, y`, `h` high, in a 480
+high area; `u_viewport` is unchanged), and clears it to transparent under a
+scissor of the whole target. `LayerMask` does the same with the second.
+`Layer(n)` binds the framebuffer and viewport it was drawing into before
+(the window's, or the enclosing layer's target), binds the mask's texture
+to unit 1 and the content's to unit 0 (`glActiveTexture`) and draws the quad
+with the composite program, `texture2D(u_texture, v_uv) * texture2D(u_mask,
+v_uv).a` in place of the texel, linked at the first composite (and a masked
+composite program, with the mask term, at the first composite under a
+mask), then releases both targets. A layer whose targets cannot be made is
+not drawn, nor anything inside it.
+
+The GL calls are declared once in `platforms/android/gles.evg` (which iOS
+links to) and `platforms/wasm32-web/gles.evg`, each a `trustme` with its
+contract:
+
+| Function | GL | Contract |
+|---|---|---|
+| `generate_framebuffer(&mut framebuffer)` | `glGenFramebuffers(1, …)` | writes one name into `framebuffer.name`, which it owns |
+| `delete_framebuffer(framebuffer)` | `glDeleteFramebuffers(1, …)` | reads one name from a local; a name GL does not know is ignored |
+| `bind_framebuffer(framebuffer)` | `glBindFramebuffer(GL_FRAMEBUFFER, …)` | any name; 0 is the default framebuffer |
+| `attach_texture(texture)` | `glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, …, 0)` | attaches to the bound framebuffer; a bad name is a GL error, not memory |
+| `framebuffer_complete() -> bool` | `glCheckFramebufferStatus(GL_FRAMEBUFFER)` | true only for `GL_FRAMEBUFFER_COMPLETE` |
+| `active_texture(unit)` | `glActiveTexture(GL_TEXTURE0 + unit)` | `where unit < 8`, the units GLES2 promises a fragment shader |
+| `empty_rgba_image(width, height)` | `glTexImage2D(…, GL_RGBA, …, NULL)` | `where` each side is 1 to 65536; hands GL no memory to read |
+
+`bound_framebuffer()` reads `GL_FRAMEBUFFER_BINDING` through the existing
+`integer` and needs no `trustme`. On the web the glue passes a null
+`ArrayBufferView` for an empty image and gives `glGetIntegerv` the number of
+a WebGL object it returns (0 for the default framebuffer), and a deleted
+framebuffer's number goes back to the table as a texture's does.
+
+`examples/ui/node_masks` records, in its first frame, two 40 by 20 targets
+made for a masked box under a fade and opacity 0.5 (texture, framebuffer,
+attachment and status for each), both passes, the composite drawn by the
+masked composite program with its textures on units 1 and 0, a nested
+pair that makes four 24 by 24 targets, the inner layer composited into the
+outer's content, a box whose mask is itself masked, which reuses those four
+and composites its inner layer into the outer's mask, and an 800 by 4 box;
+then a frame that makes no target (the pool reused), a lost and restored
+context whose first frame makes them again, a ratio of 6 at which the wide
+box is 4800 pixels, past the recorder's `GL_MAX_TEXTURE_SIZE` of 4096, so it
+makes no target and is not drawn, and a frame with no masked box that
+deletes every target. `composite.mjs` takes the mask
+pass's uniforms and viewport, the target's size and the composite quad and
+uniforms from that record, works out what the GL composite gives at 50
+pixels (the mask pass's alpha rounded to 8 bits where the quad's uv lands
+in the target) and compares each with the software renderer's pixel there,
+within 1. A page with no `masked_by` makes exactly the GL calls it made
+before.
 
 ### Faces
 
@@ -929,8 +1072,9 @@ Touches alone: `tests/ui_gestures.evg`; the software renderer:
 ### What the GPU gets
 
 `Batch` is `vertices: Vec<Vertex>`, `indices: Vec<u16>` (two triangles a
-quad) and `draws: Vec<Draw>`. A `Draw` is a texture (`Atlas` or
-`Picture(n)`), a scissor rectangle (whole pixels, as the clips are snapped;
+quad) and `draws: Vec<Draw>`. A `Draw` is a texture (`Atlas`,
+`Picture(n)`, `Live(n)`, or a layer's markers and composite, Masked by a
+node), a scissor rectangle (whole pixels, as the clips are snapped;
 the renderer takes the whole pixels it touches, floor of the left and top
 and ceiling of the right and bottom, each edge on its own), `base` (the
 first vertex, where the attribute pointers start, so a draw never needs
@@ -966,7 +1110,8 @@ the top-left fill rule and nearest sampling. It is the reference the GLES
 backend is compared with, and how this is tested without a GPU.
 
 Blur is designed, not built: a `Command::Blur(rect, radius)` would end the
-current draw; the backend copies the rectangle's pixels into a framebuffer,
+current draw; the backend copies the rectangle's pixels into a render
+target from the pool (Render targets),
 runs a horizontal then a vertical pass of a 9-tap Gaussian (radius above 4
 downsamples by 2 first) and draws the result back as an image quad. The
 software backend would do the same two passes over the RGBA buffer.
