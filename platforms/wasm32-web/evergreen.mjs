@@ -4,14 +4,30 @@ export async function run(program, root, host = globalThis) {
     const nodes = new Map([[0, root]]);
     const ids = new WeakMap([[root, 0]]);
     const timers = new Map();
+    const pressed = new Map();
     const events = [];
     const decoder = new TextDecoder();
     let memory, wake, event, field, body, line = '';
     const bytes = (at, len) => new Uint8Array(memory.buffer, at, len);
     const text = (at, len) => decoder.decode(bytes(at, len));
+    const repeats = (last, id, pointerId) => last?.id === id && last.happened.type === 'pointermove' && last.happened.pointerId === pointerId;
     const deliver = (happened) => {
-        events.push({ id: ids.get(happened.currentTarget), happened });
+        const id = ids.get(happened.currentTarget);
+        const { type, pointerId } = happened;
+        if (type === 'pointerdown') pressed.set(pointerId, happened.target);
+        if (type === 'pointerup' || type === 'pointercancel') pressed.delete(pointerId);
+        if (type === 'pointermove' && repeats(events.at(-1), id, pointerId)) events.pop();
+        events.push({ id, happened });
         wake?.();
+    };
+    const path = (element) => {
+        const places = [];
+        for (let at = element; at; at = at.parentNode) {
+            if (!ids.has(at)) continue;
+            const box = at.getBoundingClientRect();
+            places.push(ids.get(at), box.left, box.top);
+        }
+        return places.join(' ');
     };
     const forget = (node) => {
         const id = ids.get(node);
@@ -62,6 +78,12 @@ export async function run(program, root, host = globalThis) {
         insert: (parent, child, before) => nodes.get(parent).insertBefore(nodes.get(child), before === 0 ? null : nodes.get(before)),
         remove(id) {
             const node = nodes.get(id);
+            pressed.forEach((target, pointer) => {
+                if (!node.contains(target)) return;
+                try {
+                    root.setPointerCapture(pointer);
+                } catch {}
+            });
             node.remove();
             forget(node);
         },
@@ -85,7 +107,7 @@ export async function run(program, root, host = globalThis) {
         }),
         event_field(name, len) {
             const key = text(name, len);
-            field = new TextEncoder().encode(String(event[key] ?? event.target?.[key] ?? ''));
+            field = new TextEncoder().encode(String(key === 'path' ? path(event.target) : event[key] ?? event.target?.[key] ?? ''));
             return field.length;
         },
         event_read: (at, len) => bytes(at, len).set(field.subarray(0, len)),

@@ -91,6 +91,8 @@ command, `doc std::vec`.
 | `.with(child)` | adds a child |
 | `.key(key)` | names it among its siblings, so a list that is reordered or filtered moves its elements and keeps their state |
 | `.on(kind, message)`, `.on_click`, `.on_input`, `.on_change`, `.on_keydown` | the message for an event, an `On` (below) |
+| `.on_drag(axis, message)` | the message for each phase of a drag along `Axis::Row()` or `Axis::Column()`; see Gestures |
+| `.on_hold(after, message)` | the message once a press has stayed still for `after`, a `Milliseconds` |
 | `.every(period, message)` | the message again and again while the node is on the page |
 | `.reveal()` | scrolls the element into view when it is made, not when it is kept |
 | `.style(style)` | a `Style`, the layout and paint both backends understand; see Native rendering |
@@ -105,6 +107,8 @@ A handler is an `On` and a message beside it: `handlers: Vec<(On, M)>`.
 | `Change` | `change` | |
 | `Key` | `keydown` | |
 | `Tick` | `tick`, made by `every` | |
+| `Drag(Axis)` | pointer events at the root | touches |
+| `Hold(Milliseconds)` | pointer events at the root and a timer | touches and the `Driven` timer |
 
 `std::ui::fetch::fetch(path)` waits for a file of the page's own site, as
 `wait` waits for an event, and gives its bytes as an `Option<String>`, empty
@@ -113,7 +117,44 @@ unless the answer was 2xx. `run` takes the `program` as an `ArrayBuffer` or a
 back to `instantiate`.
 
 `Event` is what the browser said: `value`, the text of the element the event
-came from, and `key`, the key of a keyboard event.
+came from, and `key`, the key of a keyboard event. `drag` is
+`Option<Drag>`, set for a drag's message.
+
+### Gestures
+
+A press ends as exactly one of a click, a hold or a drag, by one recogniser,
+`std::ui::gesture::Gestures<M>`, that both backends feed: pointer events and
+times in, `(M, Event)` out, with no platform in it (`tests/ui_gestures.evg`).
+
+- **Down.** Nothing captures. The nodes under the press and their handlers
+  are copied, each with its origin then, as `Target`s.
+- **Slop.** Once the pointer has moved `SLOP`, 8 pixels, along either axis,
+  the press is no longer a click or a hold, and the deepest node under the
+  press whose `on_drag` axis is the movement's larger one captures it until
+  release. A vertical ruler in a stage swiped sideways: vertical movement
+  drags the ruler, horizontal the stage. With no such node nothing is sent.
+- **Hold.** The deepest `on_hold` under the press fires once the press has
+  stayed inside the slop for its `after`; then the press is neither a click
+  nor a drag.
+- **Drag.** The message of the node that captured and its origin are kept, so
+  every later phase goes to them even when a frame draws the tree again or
+  the node is gone. `Drag { phase, x, y, from_x, from_y }`: the pointer and
+  the press in the node's space as it was at the press, `phase` one of
+  `Began`, `Moved`, `Ended`, `Cancelled`. Moves are sent at most once a frame,
+  the latest. A cancel, a lost window or input queue, sends `Cancelled` to a
+  drag that began; no drag is left open. A release past the slop with no move
+  before it is nothing.
+- **One pointer.** The first finger down is the press; another neither
+  starts nor ends anything, and a press starts again only when all are up.
+
+On the web the root listens for `pointerdown`, `pointermove`, `pointerup`,
+`pointercancel` and `tick` (its own timer for a hold), so a drag survives
+its element being replaced. Clicks are still the browser's, so keys and
+disabled buttons behave as before, but a pointer's click (`detail` above
+0) after a press that became a hold or a drag, or passed the slop, is
+dropped. A node with `on_drag` is written with `touch-action:pan-y` (rows),
+`pan-x` (columns) or `none` (both), so the browser scrolls only the other
+way, and `user-select:none` with `on_drag` or `on_hold`.
 
 `type Html = Node<Message>;` saves writing the message type at every element.
 
@@ -139,8 +180,12 @@ and nothing is re-entered. Without JSPI the same loop would need the browser
 to call into the program for each event, with the model kept in static memory
 behind a `trustme`.
 
-The glue is 115 lines and knows nothing about the framework. A node is a
+The glue is 139 lines and knows nothing about the framework. A node is a
 number the program picks; 0 is the element the page is mounted on.
+Consecutive `pointermove`s still queued for one node and pointer are one, the
+latest. A pointer pressed on an element that is removed while it is down is
+captured by the root (`setPointerCapture`), so its moves and release still
+reach the page.
 
 | Import | Does |
 |---|---|
@@ -154,7 +199,7 @@ number the program picks; 0 is the element the page is mounted on.
 | `request(path) -> status`, `body_len() -> len`, `body_read(into, len)` | fetches a file, suspending like `wait`; 0 when nothing answered |
 | `timer(node, milliseconds)` | queues a `tick` on the node at that period; 0 stops it |
 | `wait() -> node` | suspends until an event is queued |
-| `event_field(name) -> len`, `event_read(into, len)` | a field of that event, or of its target, as text |
+| `event_field(name) -> len`, `event_read(into, len)` | a field of that event, or of its target, as text; `path` is the node, left and top (`getBoundingClientRect`) of the target and each element above it that is a node |
 
 `write`, `exit`, `clock` and `random` make `print`, `panic`, `std::time` and
 `std::random` work; output goes to the console.
@@ -182,10 +227,12 @@ mixed text wants a `span`.
 ## Testing
 
 `platforms/wasm32-web/run.mjs program.wasm script` runs a program under node
-against a small fake DOM, plays a script of events (`click 4`, `input 2
-milk`, `keydown 2 Enter`, `change 14`, `pass 0 300` for time), and prints
+against a small fake DOM, plays a script of events (`click 4`, `click 4 1`
+for a pointer's click, `input 2 milk`, `keydown 2 Enter`, `change 14`,
+`pointerdown 3 10 20`, `pointermove 3 40 20 2` for pointer 2,
+`pointerup 3 40 20`, `pointercancel 3`, `pass 0 300` for time), and prints
 every DOM operation and the final page. The numbers are the ones the fake
-DOM gives elements as they are made. `examples/ui/check.sh` compares the
+DOM gives elements as they are made; element `n` is at left `n`, top `n / 2`. `examples/ui/check.sh` compares the
 output of each example with its `expected`, and `verify.sh` runs it.
 
 ## Native rendering
@@ -308,10 +355,12 @@ SIL Open Font License 1.1 (`LICENSE-LiberationSans`).
 
 ### Touch
 
-`layout.hit<M>(&page, x, y, On::Click())` finds the deepest box under the point
-whose node handles the event, or the nearest ancestor that does, and
-returns its message with an `Event` whose `target` is the node's number in
-the tree's order, ready for `App::update`. Later siblings are on top.
+`layout.under<M>(&page, x, y)` gives the handlers of every box under the
+point, outermost first, each a `Target` with its message, its node's
+number in the tree's order and its box's origin; later siblings are on top.
+`layout.hit<M>(&page, x, y, On::Click())` is the last of them that handles
+the event, with an `Event` whose `target` is that number, ready for
+`App::update`.
 
 ### Cost
 
@@ -345,7 +394,7 @@ type. The wasm32-web `run(app)` is untouched. Three layers:
 
 | | |
 |---|---|
-| `std::ui::native::stage::Stage<M, A>` | platform-free: the app, its page, `Layout`, `DisplayList`, `Batch`, `Glyphs`. `frame(width, height)` rebuilds only when the model changed (`view()` again) or the size did (layout again), and says whether it did; `tap(x, y)` is `Layout::hit` then `App::update` |
+| `std::ui::native::stage::Stage<M, A>` | platform-free: the app, its page, `Layout`, `DisplayList`, `Batch`, `Glyphs`. `frame(width, height)` rebuilds only when the model changed (`view()` again) or the size did (layout again), and says whether it did; `press(pointer, x, y, at)` gives `Layout::under` to its `Gestures`, and `answer` hands what they told to `App::update` |
 | `std::ui::gles::renderer::Renderer` | GLES2: links the shader pair, binds attributes 0 to 4, one vertex and one index buffer streamed each frame, the atlas a `GL_ALPHA` texture uploaded whole when made and then only `take_dirty()`'s rows, a scissor and a `glDrawElements` per `Draw`, premultiplied blending. `Image` draws are skipped |
 | `std::ui::android` | the doors: `Session` (window, EGL surface and context, input queue, content rectangle), `Drawing` (what lives and dies with a GL context) |
 
@@ -382,12 +431,18 @@ polls only what woke and never waits. After every update the session takes
 new work, runs what is ready to its messages, and adds and removes listened
 descriptors to match. An app with no work names `std::async::pending::Pending<M>`.
 `examples/android_ui/live.evg` ticks a gauge with `sleep`, reads a tab from
-stdin and stops listening when stdin ends.
+stdin and stops listening when stdin ends; a swipe left chooses the next tab
+and a hold stops the gauge.
 
 **Touch.** The input queue is attached to the main thread's looper, so events
-arrive through a door, not by polling. A tap is a down and an up within 24
-pixels of it, hit at the down; `preDispatch` first, every event finished. No
-drag, scroll, fling, long press, multi-touch, pressed state, keys or IME.
+arrive through a door, not by polling; `preDispatch` first, every event
+finished. `DOWN`, `MOVE`, `UP`, `CANCEL`, and `POINTER_DOWN` and `POINTER_UP`
+with the pointer's index from the action, go to the stage's `Gestures`
+(Gestures, above); the first finger is index 0 while it is down. A hold's
+deadline is an alarm in the `Driven` timer (`Driven::alarm`), and the session
+asks the recogniser for it whenever that wakes it. A drag's moves are kept
+until the frame, which sends the latest. A lost window or input queue cancels
+a drag. No scroll, fling, pressed state, keys or IME.
 
 **Font.** Read at start from `/system/fonts/RobotoStatic-Regular.ttf`, then
 `Roboto-Regular.ttf` (the variable one: its default outlines are `glyf`),
@@ -398,7 +453,7 @@ made). None bundled; with none the app logs `no font` and draws nothing.
 **Units.** Layout is in physical pixels: no density scaling.
 
 ```sh
-./examples/android_ui/check.sh build/stage2      # the stand-in for Android under qemu: GL calls of frames, taps, a drag, a rotation, a window lost and back
+./examples/android_ui/check.sh build/stage2      # the stand-in for Android under qemu: GL calls of frames, taps, a drag, a rotation, a window lost and back, a hold, swipes, a second finger and cancels
 ./examples/android_ui/apk.sh build/stage2        # build/android_ui/apk/evergreen.apk, arm64-v8a
 ./examples/android_ui/emulator.sh build/stage2 emulator-5582
 ```

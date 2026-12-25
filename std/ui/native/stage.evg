@@ -1,12 +1,14 @@
 use std::font::font::Font;
+use std::time::instant::Instant;
 use std::ui::app::App;
+use std::ui::drag::Drag;
 use std::ui::event::Event;
+use std::ui::gesture::Gestures;
 use std::ui::native::batch::Batch;
 use std::ui::native::display_list::DisplayList;
 use std::ui::native::glyphs::Glyphs;
 use std::ui::native::layout::Layout;
 use std::ui::node::Node;
-use std::ui::on::On;
 
 const ATLAS = 512;
 const MOST = 4096;
@@ -23,6 +25,7 @@ type Stage<M: Copy, A: App<M>> = struct {
 	width: usize;
 	height: usize;
 	changed: bool;
+	gestures: Gestures<M>;
 };
 
 impl<M, A> Stage<M, A> {
@@ -39,6 +42,7 @@ impl<M, A> Stage<M, A> {
 			width: 0,
 			height: 0,
 			changed: true,
+			gestures: Gestures<M>::new(),
 		}
 	}
 
@@ -65,22 +69,21 @@ impl<M, A> Stage<M, A> {
 		true
 	}
 
-	mut method& tap(x: f32, y: f32) -> bool {
-		let hit = self.layout.hit<M>(&self.page, x, y, On::Click());
-		if hit is None {
+	mut method& press(pointer: usize, x: f32, y: f32, at: Instant) {
+		self.gestures.press(pointer, x, y, at, self.layout.under<M>(&self.page, x, y));
+	}
+
+	mut method& answer(told: Option<(M, Event)>) -> bool {
+		if told is None {
 			return false;
 		}
-		let (message, event) = hit.unwrap();
+		let (message, event) = told.unwrap();
 		self.app.update(message, &event);
 		self.changed = true;
 		true
 	}
 
 	mut method& tell(message: M) {
-		self.app.update(
-			message,
-			&Event { target: 0, kind: String::new(), value: String::new(), key: String::new() },
-		);
-		self.changed = true;
+		self.answer(Option<(M, Event)>::some((message, Event::of(0, "", Option<Drag>::none()))));
 	}
 }

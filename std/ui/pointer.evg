@@ -1,0 +1,147 @@
+use platform::dom::listen;
+use platform::dom::timer;
+use std::time::instant::Instant;
+use std::ui::event::Event;
+use std::ui::event::field;
+use std::ui::gesture::Gestures;
+use std::ui::node::Node;
+use std::ui::target::Target;
+
+const LONGEST: i64 = 0x7FFFFFFF;
+const KINDS = "pointerdown pointermove pointerup pointercancel tick";
+
+fn listen_at_root() {
+	for kind in KINDS.split(' ') {
+		listen(0, kind.data, kind.len);
+	}
+}
+
+fn number(text: str) -> f32 {
+	let negative = text.starts_with("-");
+	let value: f32 = 0.0;
+	let scale: f32 = 1.0;
+	let fraction = false;
+	let first: usize = if negative { 1 } else { 0 };
+	for i in first..text.len {
+		let byte = text.data[i];
+		if byte == '.' {
+			fraction = true;
+		} else if byte >= '0' && byte <= '9' {
+			let digit = (byte - '0').into_usize().into_f32();
+			if fraction {
+				scale *= 0.1;
+				value += digit * scale;
+			} else {
+				value = value * 10.0 + digit;
+			}
+		} else {
+			return 0.0;
+		}
+	}
+	if negative { -value } else { value }
+}
+
+fn places(path: String) -> Vec<(usize, f32, f32)> {
+	let words = Vec<str>::new();
+	for word in path.as_str().split(' ') {
+		words.push(word);
+	}
+	let places = Vec<(usize, f32, f32)>::new();
+	for at in 0..words.len / 3 {
+		places.push(
+			(
+				usize::parse(words[3 * at]).or(0),
+				number(words[3 * at + 1]),
+				number(words[3 * at + 2]),
+			)
+		);
+	}
+	places
+}
+
+fn gather<M: Copy>(
+	node: &Node<M>,
+	places: &Vec<(usize, f32, f32)>,
+	at: usize,
+	found: &mut Vec<Target<M>>,
+)
+	where at < places.len
+{
+	let (id, x, y) = places[at];
+	if node.id is None || node.id.unwrap() != id {
+		return;
+	}
+	for handler in node.handlers.iter() {
+		if !handler.0.listened() {
+			found.push(Target<M> { on: handler.0, message: handler.1, node: id, left: x, top: y });
+		}
+	}
+	if at == 0 {
+		return;
+	}
+	for child in node.children.iter() {
+		gather<M>(child, places, at - 1, found);
+	}
+}
+
+fn targets<M: Copy>(page: &Node<M>) -> Vec<Target<M>> {
+	let places = places(field("path"));
+	let found = Vec<Target<M>>::new();
+	if places.len > 0 {
+		gather<M>(page, &places, places.len - 1, &mut found);
+	}
+	found
+}
+
+fn pointed<M: Copy>(page: &Node<M>, gestures: &mut Gestures<M>, event: &Event) -> Option<(
+	M,
+	Event,
+)> {
+	let kind = event.kind.as_str();
+	if kind == "tick" {
+		timer(0, 0);
+		return gestures.hold();
+	}
+	let pointer = usize::parse(field("pointerId").as_str()).or(0);
+	let x = number(field("clientX").as_str());
+	let y = number(field("clientY").as_str());
+	if kind == "pointermove" {
+		let began = gestures.move(pointer, x, y);
+		if began is Some {
+			return began;
+		}
+		return gestures.frame();
+	}
+	if kind == "pointercancel" {
+		return gestures.cancel(pointer);
+	}
+	if !(field("button") == "0") {
+		return Option<(M, Event)>::none();
+	}
+	if kind == "pointerup" {
+		return gestures.lift(pointer, x, y);
+	}
+	let lost = if gestures.presses(pointer) { gestures.lose() } else { Option<(M, Event)>::none() };
+	if !gestures.first() {
+		gestures.another();
+		return lost;
+	}
+	let now = Instant::now();
+	gestures.press(pointer, x, y, now, targets<M>(page));
+	let due = gestures.deadline();
+	if due is Some {
+		timer(
+			0,
+			((due.unwrap() - now).count / 1000000).max(1).min(LONGEST).into_u32_trunc().into_usize(),
+		);
+	}
+	lost
+}
+
+fn swallowed<M: Copy>(gestures: &Gestures<M>, event: &Event) -> bool {
+	if !gestures.spoilt || !(event.kind == "click") {
+		return false;
+	}
+	let detail = field("detail");
+	detail.len() > 0 && !(detail == "0")
+}

@@ -39,8 +39,19 @@ class Element {
     attributes = new Map();
     listeners = new Map();
     state = { value: '', checked: false };
-    constructor(ownerDocument, tag, name) {
-        Object.assign(this, { ownerDocument, tag, name });
+    constructor(ownerDocument, tag, name, index) {
+        Object.assign(this, { ownerDocument, tag, name, index });
+    }
+    getBoundingClientRect() {
+        return { left: this.index, top: this.index / 2 };
+    }
+    contains(other) {
+        for (let node = other; node; node = node.parentNode) if (node === this) return true;
+        return false;
+    }
+    setPointerCapture(pointer) {
+        captures.set(pointer, this);
+        say(`capture ${pointer} on ${this.name}`);
     }
     get firstChild() {
         return this.childNodes[0] ?? null;
@@ -108,16 +119,17 @@ class Element {
 }
 
 const elements = [];
+const captures = new Map();
 const document = {
     createElement(tag) {
-        const element = new Element(document, tag, `${tag}#${elements.length}`);
+        const element = new Element(document, tag, `${tag}#${elements.length}`, elements.length);
         elements.push(element);
         say(`create ${element.name}`);
         return element;
     },
     createTextNode: (data) => new Text(data),
 };
-const root = new Element(document, 'main', 'main#0');
+const root = new Element(document, 'main', 'main#0', 0);
 elements.push(root);
 
 const intervals = new Map();
@@ -142,8 +154,22 @@ const host = {
 };
 
 const settled = () => new Promise((resolve) => setImmediate(resolve));
+const pointed = (element, type, id, fields) => {
+    const pointerId = Number(id || 1);
+    const target = captures.get(pointerId) ?? element;
+    if (type === 'pointerup' || type === 'pointercancel') captures.delete(pointerId);
+    target.dispatchEvent({ type, pointerId, bubbles: true, ...fields });
+};
+const pointer = (type, button) => (element, place) => {
+    const [x, y, id] = place.split(' ');
+    pointed(element, type, id, { clientX: Number(x), clientY: Number(y), button });
+};
 const acts = {
-    click: (element) => element.dispatchEvent({ type: 'click', bubbles: true }),
+    click: (element, detail) => element.dispatchEvent({ type: 'click', bubbles: true, ...(detail && { detail: Number(detail) }) }),
+    pointerdown: pointer('pointerdown', 0),
+    pointermove: pointer('pointermove', -1),
+    pointerup: pointer('pointerup', 0),
+    pointercancel: (element, id) => pointed(element, 'pointercancel', id, {}),
     input(element, value) {
         element.state.value = value;
         element.dispatchEvent({ type: 'input', bubbles: true });

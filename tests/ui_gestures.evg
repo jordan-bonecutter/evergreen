@@ -1,0 +1,154 @@
+use std::time::duration::Milliseconds;
+use std::time::duration::Nanoseconds;
+use std::time::instant::Instant;
+use std::ui::axis::Axis;
+use std::ui::event::Event;
+use std::ui::gesture::Gestures;
+use std::ui::on::On;
+use std::ui::phase::Phase;
+use std::ui::style::written;
+use std::ui::target::Target;
+
+const STAGE: usize = 1;
+const RULER: usize = 2;
+const BUTTON: usize = 3;
+const HELD: usize = 4;
+
+fn phase(phase: Phase) -> str {
+	match phase {
+		Began => "began",
+		Moved => "moved",
+		Ended => "ended",
+		Cancelled => "cancelled",
+	}
+}
+
+fn number(value: f32) -> String {
+	let text = String::new();
+	written(&mut text, value);
+	text
+}
+
+fn show(label: str, told: Option<(usize, Event)>) {
+	if told is None {
+		print("{label}: nothing\n");
+		return;
+	}
+	let (message, event) = told.unwrap();
+	print("{label}: {message} {event.kind} on {event.target}");
+	if event.drag is Some {
+		let drag = *event.drag.get();
+		print(
+			" {phase(drag.phase)} at {number(drag.x)} {number(drag.y)} from {number(drag.from_x)} {number(drag.from_y)}"
+		);
+	}
+	print("\n");
+}
+
+fn target(on: On, message: usize, node: usize, x: f32, y: f32) -> Target<usize> {
+	Target<usize> { on: on, message: message, node: node, left: x, top: y }
+}
+
+fn page(ruler: bool) -> Vec<Target<usize>> {
+	let targets = Vec<Target<usize>>::new();
+	targets.push(target(On::Drag(Axis::Row()), STAGE, 1, 0.0, 0.0));
+	targets.push(target(On::Hold(Milliseconds { count: 500 }), HELD, 1, 0.0, 0.0));
+	if ruler {
+		targets.push(target(On::Drag(Axis::Column()), RULER, 5, 100.0, 20.0));
+	}
+	targets.push(target(On::Click(), BUTTON, 7, 110.0, 30.0));
+	targets
+}
+
+fn after(start: Instant, milliseconds: i64) -> Instant {
+	start.add(Nanoseconds { count: milliseconds * 1000000 })
+}
+
+fn main() {
+	let start = Instant { nanoseconds: 1000000000 };
+	let gestures = Gestures<usize>::new();
+
+	print("-- a tap\n");
+	gestures.press(0, 120.0, 40.0, start, page(true));
+	show("lift", gestures.lift(0, 121.0, 41.0));
+
+	print("-- inside the slop both ways\n");
+	gestures.press(0, 120.0, 40.0, start, page(true));
+	show("right 7", gestures.move(0, 127.0, 40.0));
+	show("down 7", gestures.move(0, 120.0, 47.0));
+	show("lift", gestures.lift(0, 113.0, 33.0));
+
+	print("-- past the slop sideways: the stage, not the ruler\n");
+	gestures.press(0, 120.0, 40.0, start, page(true));
+	show("right 9, down 3", gestures.move(0, 129.0, 43.0));
+	show("frame", gestures.frame());
+	show("right 20", gestures.move(0, 140.0, 43.0));
+	show("right 30", gestures.move(0, 150.0, 45.0));
+	show("frame", gestures.frame());
+	show("frame", gestures.frame());
+	show("lift", gestures.lift(0, 151.0, 45.0));
+
+	print("-- past the slop downwards: the ruler, not the stage\n");
+	gestures.press(0, 120.0, 40.0, start, page(true));
+	show("down 9, right 2", gestures.move(0, 122.0, 49.0));
+	show("down 30", gestures.move(0, 122.0, 70.0));
+	show("frame", gestures.frame());
+	show("lift", gestures.lift(0, 122.0, 72.0));
+
+	print("-- past the slop downwards with no ruler: nothing, and no click\n");
+	gestures.press(0, 120.0, 40.0, start, page(false));
+	show("down 9", gestures.move(0, 120.0, 49.0));
+	show("back", gestures.move(0, 120.0, 40.0));
+	show("lift", gestures.lift(0, 120.0, 40.0));
+
+	print("-- released past the slop without a move\n");
+	gestures.press(0, 120.0, 40.0, start, page(true));
+	show("lift", gestures.lift(0, 160.0, 40.0));
+
+	print("-- a hold, then no drag and no click\n");
+	gestures.press(0, 120.0, 40.0, start, page(true));
+	print("due in {(gestures.deadline().unwrap() - start).count / 1000000} ms\n");
+	show("at 499 ms", gestures.tick(after(start, 499)));
+	show("at 500 ms", gestures.tick(after(start, 500)));
+	show("at 900 ms", gestures.tick(after(start, 900)));
+	show("right 40", gestures.move(0, 160.0, 40.0));
+	show("lift", gestures.lift(0, 120.0, 40.0));
+
+	print("-- a drag, then no hold\n");
+	gestures.press(0, 120.0, 40.0, start, page(true));
+	show("right 10", gestures.move(0, 130.0, 40.0));
+	print("due {gestures.deadline() is Some}\n");
+	show("at 600 ms", gestures.tick(after(start, 600)));
+	show("lift", gestures.lift(0, 130.0, 40.0));
+
+	print("-- cancelled before the slop, and during a drag\n");
+	gestures.press(0, 120.0, 40.0, start, page(true));
+	show("cancel", gestures.cancel(0));
+	gestures.press(0, 120.0, 40.0, start, page(true));
+	show("right 10", gestures.move(0, 130.0, 40.0));
+	show("right 20", gestures.move(0, 140.0, 40.0));
+	show("cancel", gestures.cancel(0));
+	show("lift after", gestures.lift(0, 140.0, 40.0));
+
+	print("-- the window is lost during a drag\n");
+	gestures.press(0, 120.0, 40.0, start, page(true));
+	show("down 10", gestures.move(0, 120.0, 50.0));
+	show("lost", gestures.lose());
+	show("frame", gestures.frame());
+
+	print("-- a second finger starts and ends nothing\n");
+	gestures.press(0, 120.0, 40.0, start, page(true));
+	gestures.another();
+	show("second moves", gestures.move(1, 60.0, 10.0));
+	show("second lifts", gestures.lift(1, 60.0, 10.0));
+	show("first moves", gestures.move(0, 140.0, 40.0));
+	gestures.another();
+	show("first lifts", gestures.lift(0, 150.0, 40.0));
+	print("first {gestures.first()}\n");
+	gestures.another();
+	show("third lifts", gestures.lift(3, 120.0, 40.0));
+	show("second lifts", gestures.lift(2, 10.0, 10.0));
+	print("first {gestures.first()}\n");
+	gestures.press(4, 120.0, 40.0, start, page(true));
+	show("a new press lifts", gestures.lift(4, 120.0, 40.0));
+}
