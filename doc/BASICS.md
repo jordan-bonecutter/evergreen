@@ -994,7 +994,7 @@ and `count_ones` is one `popcnt`. It adds, and `machine::has` says so:
 | | |
 |---|---|
 | `machine::has::BYTE_SHUFFLE` | `machine::shuffle::shuffle_bytes(bytes: u8x16, by: u8x16) -> u8x16`: byte `i` is `bytes[by[i] & 15]`, or 0 when `by[i] >= 128` |
-| `machine::has::WIDE_LANES` | `machine::wide`: `u8x32`, `u16x16`, `u32x8`, `u64x4`, two 16-byte vectors side by side. `splat`, `halves(low: u8x16, high: u8x16)`, `low_half()`, `high_half()` and `+ - & \| ^`. `machine::wide_lanes` has every name of `machine::lanes` and `shuffle_bytes`, each working on the two halves separately; `matching` gives a `u32` |
+| `machine::has::WIDE_LANES` | `machine::wide`: `u8x32`, `u16x16`, `u32x8`, `u64x4`, two 16-byte vectors side by side. `splat`, `halves(low: u8x16, high: u8x16)`, `low_half()`, `high_half()` and `+ - & \| ^`. `machine::wide_lanes` has every name of `machine::lanes` and `shuffle_bytes` with `wide_` in front, each working on the two halves separately; `wide_matching` gives a `u32` |
 
 Both constants are false on `x86_64` and `wasm32`, where those modules do not
 exist, so ask first: `if WIDE_LANES { … } else { … }` compiles one arm. Import
@@ -1004,10 +1004,10 @@ processor when it starts and says what it needs. `tests/wide_lanes.evg` prints
 the same on all three.
 
 Bytes become a vector through a cast of a slice of exactly 16 of them, as
-`std::mem::block` does:
+`std::mem::block_at` does:
 
 ```evg
-fn block(bytes: str, at: usize) -> u8x16 where at <= bytes.len && bytes.len - at >= 16 {
+fn block_at(bytes: str, at: usize) -> u8x16 where at <= bytes.len && bytes.len - at >= 16 {
     *(&bytes.data[at..at + 16] as &const u8x16)
 }
 ```
@@ -1027,10 +1027,22 @@ Files open inside that directory. `usize` is 4 bytes there.
 
 ## Modules
 
-A file is a module. `use std::map::HashMap;` names one item and
-`use std::map::*;` all of them. Paths start at `core`, `std`, `machine`,
-`platform`, or else at the program's own directory. Everything in
-`core/prelude.evg` is visible everywhere.
+A directory is a module, as a Go package is: the items of its `.evg` files
+share one namespace, so a file uses its neighbours' items without a `use`, and
+two files declaring one name are refused. A file holding `fn main` stays out of
+its directory's module; it is a program made of itself and every other file
+there. `use` lines belong to their own file. `use std::time::Date;` names an
+item of a directory's module; while the tree moves over, a file is also still a
+module, so `use std::time::date::Date;` names the same item. Paths start at
+`core`, `std`, `machine`, `platform`, or else at the program's own directory;
+under `machine` and `platform` a narrower directory's file replaces the broader
+one of the same name before the module forms. Everything in
+`core/prelude.evg` is visible everywhere; a name declared in the file comes
+first, then the directory's module, then the prelude.
+
+`evergreen DIRECTORY` compiles `DIRECTORY/main.evg`. `evergreen mod init` starts
+a program in the current directory: it writes a `main.evg` whose `main` returns
+`Result<(), String>`, and refuses when one is already there.
 
 Items are `type Name = ...;`, `const NAME = ...;`, `fn`, `ideal fn` and
 `impl Name { ... }`. In running code `const PIECES: u8 = 200;` is a `u8`, as is
@@ -1086,7 +1098,7 @@ ideal fn Pair(T: type) -> type {
 method too, so a type can share templates:
 
 ```evg
-const format = formatter(Self);
+const format = integer_formatter(Self);
 ```
 
 ## Statements
@@ -1227,9 +1239,9 @@ formatting once did.
 | `std::sync` | x86_64-linux only. `mutex::Mutex<T>`: `new(value)`, then through a `&volatile Mutex<T>`: `lock(m)` spins, `try_lock(m)`, `get(m)` gives the `&mut T` while this thread holds it, `unlock(m)`, `with(m, f)` runs `f` on the `&mut T` between the two. A function may return with it locked: nobody can lock it again, and what it holds is not dropped |
 | `std::thread` | x86_64-linux only. `both(task, here)` runs `task` on a new thread and `here` on this one, waits for both and gives `(task's result, here's result)`; nothing can outlive the call. Neither may hold a `shared` pointer anywhere (`shares(T)` asks), and the borrow check refuses a writer one of them shares with the other. Each thread allocates from its own lists |
 | `std::async` | waiting without threads; see Async. `future::Future`, `map`, `then`, `join`, `select`, `timeout`, `repeat` with `step::Step`, `one_of::OneOf` with `either::Either`, `sleep`, `executor::Executor`, `block_on`, `virtual_time::VirtualTime`. x86_64-linux only: `epoll::Epoll`, `listener::Listener`, `stream::Stream`, `accept`, `fill`, `write_all` |
-| `std::http::async_server` | x86_64-linux only. `serve(listener, handler, limits, idle, most)`: the same `Handler` as `server::serve`, any number of connections on one thread, each closed after `idle` without progress, at most `most` at once |
+| `std::http::async_server` | x86_64-linux only. `serve_async(listener, handler, limits, idle, most)`: the same `Handler` as `server::serve`, any number of connections on one thread, each closed after `idle` without progress, at most `most` at once |
 | `std::web` | routing in the manner of axum, over `std::http`. `Router<S>::new().route("/users/:id", get(handler1(show)).delete(handler1(remove))).nest("/api", api).fallback(handler0(missing)).layer(Logging::new()).with_state(state)` gives a `Service`, a `Handler`; `serve::serve(address, &mut service)` runs it on `async_server`. A template's segment is literal, `:name` or a last `*name`; a literal beats a `:name`, which beats a `*name`, segment by segment, and a path that matches with the wrong method is a 405 with `Allow`. The router is a chain of generic structs, dispatched statically. A handler is a plain function of `&mut S` and up to three extractors, wrapped by `handler0` … `handler3` (the arity cannot be told under one name): `Path<T>` (`u32`, `u64`, `i64`, `String`), `Params`, `Query<T: FromQuery>`, `JsonBody<T: FromJson>`, `Body`, `HeaderMap`; one that fails answers 400, 415 or 422 instead of calling it. It returns any `IntoResponse` (`std::http::into_response`): `Response`, `text(...)`, `html(...)`, `json(value)` (`Json<T: ToJson>`), `Status::NOT_FOUND`, `Status::CREATED.with(body)`, and `Reply<T, E>`, the `Result` of two of them. A `Layer` has `before(request)`, which may answer instead, and `after(carry, request, &mut response)`; `Logging` and `Timing` (a `Server-Timing` header) ship |
-| `std::random` | `fill(bytes, count)`: random bytes from the system (`getrandom`, `random_get`); false when it has none |
+| `std::random` | `fill_random(bytes, count)`: random bytes from the system (`getrandom`, `random_get`); false when it has none |
 | `std::uuid` | `Uuid`: 16 bytes. `parse` (an `Option`; the 8-4-4-4-12 text only), `"{id}"`, `text` (an `array(u8, 36)`), `version`, `variant`, `v4()`, `v7(unix_milliseconds)`, both an `Option`, and `v4_from(random)`, `v7_from(unix_milliseconds, random)`, `unix_milliseconds`, `==`, `<`, `hash` |
 | `std::regex` | `Regex::compile(pattern)`: RE2 syntax on bytes, matched in time linear in the text (Pike VM, leftmost-first). Gives a `Result<Regex, Error>` (`"{error}"` names the fault and its byte). `is_match`, `find` (a `Span`, `span.of(text)`), `captures` (`get(group)`, an `Option(Span)`), `matches` (`for` every match). Literals, `.`, `[a-z]`, `[^…]`, `[[:alpha:]]`, `\d \w \s` and capitals, `\xHH`, `^ $ \A \z \b \B`, `\|`, `( )`, `(?: )`, `* + ? {n} {n,} {n,m}` and lazy `?`. At most 15 groups and 2048 instructions. No Unicode classes, flags or named groups; `.` and classes match one byte, `\xHH` is a byte |
 | `std::ui` | `app::App<M>` (`update(message, event)`, `view() -> Node<M>`), `node::Node<M>`, `style::Style`, `event::Event`; wasm32-web only: `app::run(app)`, `fetch::fetch(path)`. `std::ui::native`: `Layout`, `DisplayList`, `Batch`, `Glyphs`, `software::render`, the GLES2 shaders, `stage::Stage` (an app and its frame, rebuilt only when changed). Android activity only: `gles::renderer::Renderer`, `android::run::run(start)`. iOS only: `ios::run::run(start)`. Linux under Wayland: `wayland::run::run(app, title, font)` and `system_font()`. See `doc/UI.md` |
@@ -1239,7 +1251,7 @@ formatting once did.
 | `std::objc` | Objective-C from an iOS program (`--platform ios/aarch64`). `Class::named("UIScreen\0")`, `Selector::named("bounds\0")`; `class.send(selector, &arguments)` and `id.send(…)` return `Result<Returned, Refused>`: each message is checked against the method's type encoding before it is sent, and refused when the receiver has no such method, the arguments differ or the result cannot be carried. `Arguments::none()` `.int`, `.long`, `.word`, `.boolean`, `.double`, `.float`, `.point`, `.rect`, `.object(&id)`, `.class`, `.selector`, `.text("…\0")`, `.nil()`; `Returned`: `object()` (an `Option<Id>`), `long()`, `unsigned()`, `boolean()`, `double()`, `float()`, `point()`, `rect()`. `Id` owns one reference: dropping releases, `clone()` retains, results are retained or adopted by the ARC method families (`alloc`, `new`, `copy`, `init` consumes its receiver). `Definition::new(superclass, "Name\0")`, `.method(selector, door, "types\0")`, `.class_method`, `.protocol`, `.register()` make a class whose methods are doors; in a door `Arrival::here()` gives `receiver()`, `word(i)`, `object(i)`, `double(i)` and `give`. `Pool` is an autorelease pool; `text::string("…\0")` an `NSString`. See `doc/IOS.md` |
 | `std::jni` | Java from an Android activity, with no Java source. `vm::Vm::of(activity)`, `vm.with(fn(env: &const Env) { … })` (the thread is attached for the call); `Env`: `find_class`, `text(str)`, `bytes(str)`, `objects(class, count)`, `activity(activity)`, `frame(capacity, f)`. `Local<K>` is a local reference (`K` is `Any`, `Class`, `Text`, `Bytes` or `Objects`), deleted when dropped and unable to outlive its `Env`: `class`, `is`, `narrow<N>()` (checked), `global()`, `call(method, arguments)`, `get(field)`, `set(field, object)` (the object checked against the field's type); a `Local<Class>` has `instance_method`, `static_method`, `constructor`, `field`, `call_static`, `construct`, `get_static`, `register(name, signature, door)`; `Local<Text>::to_string`, `Local<Bytes>::copy`, `Local<Objects>`: `len`, `item`, `put`. `Global<K>` may be kept; `local(env)`. `Arguments::none().int(1).object(&text)` is checked against the signature at each call, every call returns a `Result<_, Thrown>` holding the exception's text, and a `Returned` is read with `int()`, `long()`, `boolean()`, `float()`, `double()`, `object()`. Java calls in through `doors::Doors`: `load(env, loader, run, invoke)` loads a class written by `dex::dex` at compile time, `door(env, id)` is a `Runnable`, `implement(env, interface, id)` any interface; `dex_loader(env, file, parent)` and `class_from(env, loader, name)` load another class `dex` wrote, whose `Shape` may hold `fields` and `codes`: methods with bytecode bodies (`words`, with `called(k)` naming its `calls` and `read(k)` the shape's `fields`), for work that must run on a thread Evergreen may not, such as a `Binder`'s `onTransact`; a `Coded` named `<init>` or `<clinit>` is a constructor, and a shape that has its own `<init>` and no `natives` gets no `(J)V` constructor or `id` field, so the framework can make it itself, as it makes a `NotificationListenerService` from an APK's `classes.dex`; `arrival::Arrival::here()` in the door gives the `Env` and the arguments. `utf16::encode` and `decode` convert leniently. See `examples/android_jni` |
 | `std::terminated` | `terminated(text)`: whether a `str` ends in a zero byte, proven, for what C reads up to one |
-| `std::crypto` | Primitives for a TLS 1.3 client, from the RFCs, with no `trustme`. `hash::Hash` (`new`, `update`, `finish`, `digest`, `block_size`), implemented by `sha256::Sha256`, `sha384::Sha384` and `sha512::Sha512` (FIPS 180-4); each gives a `digest::Digest` of up to 64 bytes (`as_str`, prints as hex). `hmac::Hmac<H>` (RFC 2104: `new(key)`, `update`, `finish`, `mac`); `hkdf::extract<H>` and `expand<H>` (RFC 5869); `key_schedule::expand_label<H>` and `derive_secret<H>` (RFC 8446 7.1). `chacha20::ChaCha20` (`new(key, nonce)`, `keystream(counter)`, `apply(counter, bytes)`), `poly1305::Poly1305` (`new(key)`, `update`, `finish`, `mac`) and `chacha20_poly1305::ChaCha20Poly1305` (`new(key)`, `seal(nonce, extra, plain)` gives the text and its tag, `open` gives an `Option`), RFC 8439; ChaCha20 runs four blocks at once in `u32x4` lanes. `x25519::x25519(scalar, point)` and `public_key(secret)` (RFC 7748) over `field25519::Field25519`, five 51-bit limbs whose products are `wide::Wide` pairs of `u64` (`mul_high` where the machine has it). `aes_gcm::AesGcm` (`new(key)` of 16 or 32 bytes, `seal`, `open`; NIST SP 800-38D) over `aes::Aes`, bitsliced four blocks to eight `u64` planes with the Boyar-Peralta S-box circuit, and `ghash::Ghash`, whose carry-less products are integer multiplications of bits four apart: no table is indexed by secret data. `ed25519::public_key`, `sign` and `verify` (RFC 8032) over `edwards25519::Edwards25519` and `scalar25519::Scalar25519`; `ecdsa_p256::verify(public, digest, r, s)` (FIPS 186-4; the key uncompressed, `r` and `s` raw, not DER) over `p256_point::P256Point` and `montgomery::Montgomery`, 256-bit residues in 32-bit limbs. Signing and secret scalars use ladders and masks; ECDSA verification works on public data and may branch. `hex::encode`, `decode`. Bounds and totality are proven; constant time is by construction and review, not proof: no branch and no load index depends on secret data |
+| `std::crypto` | Primitives for a TLS 1.3 client, from the RFCs, with no `trustme`. `hash::Hash` (`new`, `update`, `finish`, `digest`, `block_size`), implemented by `sha256::Sha256`, `sha384::Sha384` and `sha512::Sha512` (FIPS 180-4); each gives a `digest::Digest` of up to 64 bytes (`as_str`, prints as hex). `hmac::Hmac<H>` (RFC 2104: `new(key)`, `update`, `finish`, `mac`); `hkdf::extract<H>` and `expand<H>` (RFC 5869); `key_schedule::expand_label<H>` and `derive_secret<H>` (RFC 8446 7.1). `chacha20::ChaCha20` (`new(key, nonce)`, `keystream(counter)`, `apply(counter, bytes)`), `poly1305::Poly1305` (`new(key)`, `update`, `finish`, `mac`) and `chacha20_poly1305::ChaCha20Poly1305` (`new(key)`, `seal(nonce, extra, plain)` gives the text and its tag, `open` gives an `Option`), RFC 8439; ChaCha20 runs four blocks at once in `u32x4` lanes. `x25519::x25519(scalar, point)` and `x25519_public_key(secret)` (RFC 7748) over `field25519::Field25519`, five 51-bit limbs whose products are `wide::Wide` pairs of `u64` (`mul_high` where the machine has it). `aes_gcm::AesGcm` (`new(key)` of 16 or 32 bytes, `seal`, `open`; NIST SP 800-38D) over `aes::Aes`, bitsliced four blocks to eight `u64` planes with the Boyar-Peralta S-box circuit, and `ghash::Ghash`, whose carry-less products are integer multiplications of bits four apart: no table is indexed by secret data. `ed25519::ed25519_public_key`, `sign` and `verify_ed25519` (RFC 8032) over `edwards25519::Edwards25519` and `scalar25519::Scalar25519`; `ecdsa_p256::verify_p256(public, digest, r, s)` (FIPS 186-4; the key uncompressed, `r` and `s` raw, not DER) over `p256_point::P256Point` and `montgomery::Montgomery`, 256-bit residues in 32-bit limbs. Signing and secret scalars use ladders and masks; ECDSA verification works on public data and may branch. `hex::encode`, `decode`. Bounds and totality are proven; constant time is by construction and review, not proof: no branch and no load index depends on secret data |
 | `core::integer` | `power(T)`, `digit_counter(T)`: `const pow = power(u64);` |
 
 ### Time
@@ -1339,7 +1351,7 @@ platform file other platforms do not have: `std::net` uses
 `platform::sockets`, so a wasm32-wasi program that names it does not compile.
 
 `grep trustme std` is short: the allocator (`std::alloc`: `Global::try_allocate`, `Global::free`, `resize`;
-`free` and `std::box` are proven casts of owned memory; `mem::block`, a 16-byte load, and the 16-byte stores of
+`free` and `std::box` are proven casts of owned memory; `mem::block_at`, a 16-byte load, and the 16-byte stores of
 `mem::initialize` and `zeroed` are proven wide views), `mem::fill` (one `rep stos`
 of a value of 1 byte, or of 2, 4 or 8 where `machine::has::WORD_FILL`; its `where` is
 that size and room for the items, and `*value` refuses a type that is not `Copy`; so

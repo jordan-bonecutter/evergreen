@@ -7,6 +7,8 @@ use builtins::builtin_table;
 use builtins::writes;
 use closure::Closure;
 use declaration::Declaration;
+use declared::Declared;
+use directory::evergreen_files_in;
 use encode::encode;
 use field::Field;
 use flow;
@@ -25,6 +27,8 @@ use mention::Mention;
 use node::*;
 use op_info::OpInfo;
 use operator::*;
+use packages::Packages;
+use packages::defines_main;
 use parser::Parser;
 use path::join;
 use path::parent;
@@ -35,6 +39,7 @@ use scopes::Scopes;
 use scopes::item_name;
 use signature::Signature;
 use slot::Slot;
+use spelling::Spelling;
 use sources::Sources;
 use span::Span;
 use std::fs::is_directory;
@@ -79,6 +84,7 @@ type Evaluator = struct {
 	implementers: Vec(usize);
 	items: HashMap(usize, usize);
 	named: HashMap(usize, usize);
+	spellings: HashMap(usize, Spelling);
 	adopted: Vec(Applied);
 	marks: HashMap(usize, bool);
 	templates: HashMap(usize, usize);
@@ -86,6 +92,7 @@ type Evaluator = struct {
 	ops: Vec(OpInfo);
 	modules: HashMap(str, usize);
 	own: Vec(usize);
+	packages: Packages;
 	builtins: HashMap(str, Value);
 	memo: Memo;
 	resolved: HashMap(Mention, Remembered);
@@ -140,6 +147,7 @@ impl Evaluator {
 			implementers: Vec(usize)::new(),
 			items: HashMap(usize, usize)::new(),
 			named: HashMap(usize, usize)::new(),
+			spellings: HashMap(usize, Spelling)::new(),
 			adopted: Vec(Applied)::new(),
 			marks: HashMap(usize, bool)::new(),
 			templates: HashMap(usize, usize)::new(),
@@ -147,6 +155,7 @@ impl Evaluator {
 			ops: Vec(OpInfo)::new(),
 			modules: HashMap(str, usize)::new(),
 			own: Vec(usize)::new(),
+			packages: Packages::new(),
 			builtins: builtins,
 			memo: Memo::new(),
 			resolved: HashMap(Mention, Remembered)::new(),
@@ -316,6 +325,28 @@ impl Evaluator {
 	}
 
 	mut method& load(path: str, at: usize) -> usize {
+		let scope = self.opened(path, at);
+		if self.roots.owns(path) && !self.own.contains(&scope) {
+			self.own.push(scope);
+		}
+		scope
+	}
+
+	mut method& opened(path: str, at: usize) -> usize {
+		let scope = self.unused(path, at);
+		self.used(scope);
+		scope
+	}
+
+	mut method& used(scope: usize) {
+		let ideal = self.packages.ideal.get(&scope);
+		if ideal.is_some() && *ideal.unwrap() {
+			self.ideals += 1;
+			self.packages.ideal.insert(scope, false);
+		}
+	}
+
+	mut method& unused(path: str, at: usize) -> usize {
 		let found = self.modules.get(&path);
 		if found.is_some() {
 			return *found.unwrap();
@@ -325,10 +356,110 @@ impl Evaluator {
 		let scope = if known.is_some() { *known.unwrap() } else { self.parsed(path, at) };
 		self.modules.insert(path, scope);
 		self.modules.insert(place, scope);
-		if self.roots.owns(path) && !self.own.contains(&scope) {
-			self.own.push(scope);
+		if !self.packages.paths.contains(&scope) {
+			self.packages.paths.insert(scope, path);
 		}
 		scope
+	}
+
+	mut method& package(directory: str, at: usize) -> usize {
+		let home = self.roots.package_home(directory);
+		let known = self.packages.numbers.get(&home);
+		if known.is_some() {
+			return *known.unwrap();
+		}
+		let package = self.packages.numbers.len() + 1;
+		self.packages.numbers.insert(home, package);
+		let files = self.package_files(home);
+		for i in 0..files.len {
+			if !defines_main(self.text_of(files[i], at)) {
+				let scope = self.unused(files[i], at);
+				if !self.roots.library && self.roots.owns(files[i]) && !self.own.contains(&scope) {
+					self.used(scope);
+					self.own.push(scope);
+				}
+				self.declare(package, scope);
+			}
+		}
+		package
+	}
+
+	method& package_files(home: str) -> Vec(str) {
+		let files = Vec(str)::new();
+		let named = HashMap(str, bool)::new();
+		let directory = home;
+		let more = true;
+		while more {
+			let listed = if directory.len == 0 { "." } else { directory };
+			let found = Vec(str)::new();
+			evergreen_files_in(listed, &mut found);
+			found.sort();
+			for i in 0..found.len {
+				let name = found[i].after(usize::min(listed.len + 1, found[i].len));
+				if !named.contains(&name) {
+					named.insert(name, true);
+					files.push(join(directory, name));
+				}
+			}
+			more = self.roots.narrows(directory);
+			directory = parent(directory);
+		}
+		files
+	}
+
+	mut method& declare(package: usize, scope: usize) {
+		let list = self.scopes.tables
+			.try_index(self.scopes.all.try_index(scope).unwrap().table)
+			.unwrap().list;
+		for i in 0..self.tree.count(list) {
+			let item = self.tree.item(list, i);
+			if self.tree.nodes.try_index(item).unwrap().kind != USE {
+				let name = item_name(&self.tree, item);
+				let key = Declared { package: package, name: name };
+				let earlier = self.packages.items.get(&key);
+				if earlier.is_some() {
+					let first = *self.packages.paths.index(earlier.unwrap());
+					self.fail(
+						self.at(item),
+						"`{name}` is declared in {first} and again here; the files of a directory are one module, with one item of each name",
+					);
+				}
+				self.packages.items.insert(key, scope);
+			}
+		}
+	}
+
+	mut method& package_member(file: usize, name: str, at: usize) -> Option(Value) {
+		let known = self.packages.homes.get(&file);
+		if known.is_some() {
+			return self.package_item(*known.unwrap(), name, file, at);
+		}
+		let path = self.packages.paths.get(&file);
+		if path.is_none() {
+			return Option(Value)::None();
+		}
+		let package = self.package(parent(*path.unwrap()), at);
+		self.packages.homes.insert(file, package);
+		self.package_item(package, name, file, at)
+	}
+
+	mut method& directory_member(directory: str, name: str, besides: usize, at: usize) -> Option(
+		Value
+	) {
+		let package = self.package(directory, at);
+		self.package_item(package, name, besides, at)
+	}
+
+	mut method& package_item(package: usize, name: str, besides: usize, at: usize) -> Option(
+		Value
+	) {
+		let found = self.packages.items.get(&Declared { package: package, name: name });
+		let declaring = if found.is_some() { *found.unwrap() } else { 0 };
+		if declaring == 0 || declaring == besides || self.is_qualified(declaring, name) {
+			return Option(Value)::None();
+		}
+		self.used(declaring);
+		self.member(declaring, name, at)
 	}
 
 	mut method& parsed(path: str, at: usize) -> usize {
@@ -355,11 +486,10 @@ impl Evaluator {
 			marks: Marks::off(),
 		};
 		let items = parser.file();
-		if parser.ideal {
-			self.ideals += 1;
-		}
 		let table = self.unrepeated(self.scopes.table(&self.tree, items, false));
-		self.scopes.open(0, table)
+		let scope = self.scopes.open(0, table);
+		self.packages.ideal.insert(scope, parser.ideal);
+		scope
 	}
 
 	method& text_of(path: str, at: usize) -> str {
@@ -967,6 +1097,7 @@ impl Evaluator {
 		let given = if scope == 0 { Option(Value)::None() } else { self.member(scope, name, at) };
 		given.is_some()
 			&& (given.unwrap().kind == Value::TYPE
+				|| given.unwrap().kind == Value::UNIT
 				|| (given.unwrap().kind == Value::FUNCTION && self.bare(given.unwrap().id())))
 	}
 
@@ -1076,6 +1207,9 @@ impl Evaluator {
 		let found = Option(Value)::None();
 		if value.kind == Value::DIRECTORY {
 			found = self.enter(value.path(), name, at);
+			if found.is_none() {
+				found = self.directory_member(value.path(), name, 0, at);
+			}
 		}
 		if value.kind == Value::MODULE {
 			found = self.member(value.id(), name, at);
@@ -1443,7 +1577,7 @@ impl Evaluator {
 		for i in 0..count {
 			let given = self.fixing(fixed, self.binding(parameters, i).name);
 			if given != 0 {
-				let value = self.eval(given, outer);
+				let value = self.argument(given, outer);
 				self.scopes.bind(outer, self.binding(parameters, i).name, value);
 				self.pending.push(value);
 				continue;
@@ -1981,8 +2115,8 @@ impl Evaluator {
 			if second != 0
 				&& !same(
 					self,
-					self.eval(self.tree.item(one, next + 1), scope),
-					self.eval(second, scope),
+					self.argument(self.tree.item(one, next + 1), scope),
+					self.argument(second, scope),
 					self.at(second),
 				)
 			{
@@ -2169,6 +2303,7 @@ impl Evaluator {
 
 	mut method& lookup(scope: usize, name: str, at: usize) -> Value {
 		let inner = scope;
+		let file: usize = 0;
 		while inner != 0 {
 			if !self.is_qualified(inner, name) {
 				let found = self.member(inner, name, at);
@@ -2176,7 +2311,12 @@ impl Evaluator {
 					return found.unwrap();
 				}
 			}
+			file = inner;
 			inner = self.scopes.all.try_index(inner).unwrap().parent;
+		}
+		let shared = self.package_member(file, name, at);
+		if shared.is_some() {
+			return shared.unwrap();
 		}
 		if name.starts_with(CORE) {
 			return self.lookup(0, name.after(CORE.len), at);
@@ -2900,14 +3040,13 @@ impl Evaluator {
 	mut method& arguments(list: usize, scope: usize) -> usize {
 		let count = self.tree.count(list);
 		for i in 0..count {
-			let value = self.eval(self.binding(list, i).value, scope);
-			if value.kind == Value::FUNCTION {
-				self.pending.push(self.plain(value, 0));
-			} else {
-				self.pending.push(value);
-			}
+			self.pending.push(self.argument(self.binding(list, i).value, scope));
 		}
 		count
+	}
+
+	mut method& argument(node: usize, scope: usize) -> Value {
+		self.plain(self.eval(node, scope), 0)
 	}
 
 	mut method& collect(base: usize) -> Value {
@@ -3575,6 +3714,123 @@ impl Evaluator {
 		text.leak().as_str()
 	}
 
+	method& contrast(ty: usize, other: usize) -> String {
+		let shown = self.types.show(ty);
+		if ty == other || shown != self.types.show(other) {
+			return shown;
+		}
+		let mine = self.spellings.get(&ty);
+		let theirs = self.spellings.get(&other);
+		if mine.is_some()
+			&& theirs.is_some()
+			&& mine.unwrap().declaration == theirs.unwrap().declaration
+			&& mine.unwrap().arguments.count == theirs.unwrap().arguments.count
+		{
+			return self.contrast_arguments(*mine.unwrap(), *theirs.unwrap());
+		}
+		let info = *self.types.all.try_index(ty).unwrap();
+		let against = *self.types.all.try_index(other).unwrap();
+		let unnamed = info.name.len == 0
+			&& against.name.len == 0
+			&& info.root == 0
+			&& against.root == 0;
+		if unnamed
+			&& info.kind == against.kind
+			&& info.count == against.count
+			&& (info.is_tuple() || info.kind == TypeInfo::UNION)
+		{
+			let text = String::new();
+			text.push_str(if info.is_tuple() { "(" } else { "" });
+			for i in 0..info.count {
+				if i != 0 {
+					text.push_str(if info.kind == TypeInfo::UNION { " | " } else { ", " });
+				}
+				text.push_str(
+					self.contrast(
+						*self.types.members.try_index(info.of + i).unwrap(),
+						*self.types.members.try_index(against.of + i).unwrap(),
+					)
+						.as_str()
+				);
+			}
+			text.push_str(
+				if info.is_tuple() { if info.count == 1 { ",)" } else { ")" } } else { "" }
+			);
+			return text;
+		}
+		if unnamed
+			&& info.kind == TypeInfo::REF
+			&& against.kind == TypeInfo::REF
+			&& info.mutable == against.mutable
+			&& info.volatile == against.volatile
+			&& info.constant == against.constant
+		{
+			let held = self.contrast(info.of, against.of);
+			return if info.mutable {
+				"&mut {held}"
+			} else if info.volatile {
+				"&volatile {held}"
+			} else if info.constant {
+				"&const {held}"
+			} else {
+				"&{held}"
+			};
+		}
+		let home = self.home(ty);
+		if home.len() == 0 { shown } else { "{home}::{shown}" }
+	}
+
+	method& contrast_arguments(mine: Spelling, theirs: Spelling) -> String {
+		let end = usize::max(mine.written, theirs.written);
+		for i in end..mine.arguments.count {
+			let one = *self.values.try_index(mine.arguments.start + i).unwrap();
+			let two = *self.values.try_index(theirs.arguments.start + i).unwrap();
+			if one.kind != two.kind || (one.kind == Value::TYPE && one.id() != two.id()) {
+				end = i + 1;
+			}
+		}
+		let declaration = self.tree.declarations.try_index(mine.declaration).unwrap();
+		let text = "{declaration.name}";
+		if declaration.generic && end == 0 {
+			return text;
+		}
+		text.push(if declaration.generic { '<' } else { '(' });
+		for i in 0..end {
+			if i != 0 {
+				text.push_str(", ");
+			}
+			let one = *self.values.try_index(mine.arguments.start + i).unwrap();
+			let two = *self.values.try_index(theirs.arguments.start + i).unwrap();
+			if one.kind == Value::TYPE && two.kind == Value::TYPE {
+				text.push_str(self.contrast(one.id(), two.id()).as_str());
+			} else if declaration.generic && one.kind == Value::NAMED {
+				text.push_str(
+					"{self.binding(declaration.parameters, i).name}: {self.spelled(one)}".as_str()
+				);
+			} else {
+				self.show(one, &mut text);
+			}
+		}
+		text.push(if declaration.generic { '>' } else { ')' });
+		text
+	}
+
+	method& home(ty: usize) -> String {
+		let scope = self.types.all.try_index(ty).unwrap().scope;
+		while scope != 0 {
+			let list = self.scopes.tables
+				.try_index(self.scopes.all.try_index(scope).unwrap().table)
+				.unwrap().list;
+			if self.tree.count(list) != 0 {
+				return self.roots.spoken(
+					self.sources.file_at(self.at(self.tree.item(list, 0))).path
+				);
+			}
+			scope = self.scopes.all.try_index(scope).unwrap().parent;
+		}
+		""
+	}
+
 	mut method& call(id: usize, count: usize, at: usize) -> Value {
 		let base = self.pending.len - count;
 		let value = self.checked(id, base, at);
@@ -3699,7 +3955,7 @@ impl Evaluator {
 		self.expected = expected;
 		self.applied = applied;
 		self.lending = lending;
-		if self.flow == flow::RETURN {
+		if self.flow == flow::RETURNING {
 			value = self.returned;
 			self.flow = flow::NEXT;
 		}
@@ -3721,7 +3977,22 @@ impl Evaluator {
 			self.fail(at, "`break` outside of a loop");
 		}
 		if value.kind == Value::TYPE {
-			self.name_type(value, self.call_name(declaration, base, self.written(id, base)));
+			let written = self.written(id, base);
+			let name = self.call_name(declaration, base, written);
+			self.name_type(value, name);
+			if self.types.all.try_index(value.id()).unwrap().name == name {
+				self.spellings.insert(
+					value.id(),
+					Spelling {
+						declaration: declaration,
+						arguments: Span { start: self.values.len, count: self.pending.len - base },
+						written: written - base,
+					},
+				);
+				for i in base..self.pending.len {
+					self.values.push(*self.pending.try_index(i).unwrap());
+				}
+			}
 		}
 		if memoizable {
 			self.memo.insert(key, hash, value, self.types.merges != merges);
@@ -3790,8 +4061,8 @@ impl Evaluator {
 
 	mut method& turn(body: usize, scope: usize) -> bool {
 		self.block(body, scope);
-		let again = self.flow == flow::NEXT || self.flow == flow::CONTINUE;
-		if self.flow == flow::BREAK || self.flow == flow::CONTINUE {
+		let again = self.flow == flow::NEXT || self.flow == flow::CONTINUING;
+		if self.flow == flow::BREAKING || self.flow == flow::CONTINUING {
 			self.flow = flow::NEXT;
 		}
 		again
@@ -3813,9 +4084,9 @@ impl Evaluator {
 		} else if kind == EACH {
 			self.each(Each::of(&found), scope);
 		} else if kind == BREAK {
-			self.flow = flow::BREAK;
+			self.flow = flow::BREAKING;
 		} else if kind == CONTINUE {
-			self.flow = flow::CONTINUE;
+			self.flow = flow::CONTINUING;
 		} else if kind == RETURN {
 			self.return_statement(Return::of(&found), scope);
 		} else if kind == UPDATE {
@@ -3857,7 +4128,7 @@ impl Evaluator {
 		};
 		if self.flow != flow::RUNTIME {
 			self.returned = value;
-			self.flow = flow::RETURN;
+			self.flow = flow::RETURNING;
 		}
 	}
 
@@ -4128,8 +4399,8 @@ impl Evaluator {
 			} else {
 				same(
 					self,
-					self.eval(self.tree.item(only, next), outer),
-					self.eval(self.tree.item(only, next + 1), outer),
+					self.argument(self.tree.item(only, next), outer),
+					self.argument(self.tree.item(only, next + 1), outer),
 					self.at(self.tree.item(only, next)),
 				)
 			};
