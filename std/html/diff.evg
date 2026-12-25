@@ -3,6 +3,8 @@ use std::html::element::Element;
 use std::html::on::On;
 use std::map::HashMap;
 
+const LONGEST: i64 = 0x7FFFFFFF;
+
 fn build<M: Copy>(element: &mut Element<M>, made: &mut usize) -> usize {
 	*made += 1;
 	let id = *made;
@@ -25,8 +27,9 @@ fn create_alone<M: Copy>(id: usize, element: &Element<M>) {
 	for handler in element.handlers.iter() {
 		listen_for(id, handler.0);
 	}
-	if element.period is Some {
-		timer(id, element.period.unwrap());
+	let every = period(element);
+	if every > 0 {
+		timer(id, every);
 	}
 	if element.revealed {
 		reveal(id);
@@ -50,8 +53,8 @@ fn patch_alone<M: Copy>(id: usize, old: &Element<M>, new: &Element<M>) {
 			listen_for(id, handler.0);
 		}
 	}
-	if old.period.or(0) != new.period.or(0) {
-		timer(id, new.period.or(0));
+	if period(old) != period(new) {
+		timer(id, period(new));
 	}
 }
 
@@ -72,6 +75,18 @@ fn listen_for(id: usize, kind: On) {
 
 fn handles<M: Copy>(element: &Element<M>, kind: On) -> bool {
 	element.handlers.iter().any(fn(handler: &(On, M)) -> bool { handler.0.name() == kind.name() })
+}
+
+fn period<M: Copy>(element: &Element<M>) -> usize {
+	for handler in element.handlers.iter() {
+		if handler.0 is Tick {
+			let count = (handler.0 as Tick).count;
+			if count > 0 {
+				return count.min(LONGEST).into_usize();
+			}
+		}
+	}
+	0
 }
 
 fn value_of(attributes: &Vec<(str, String)>, name: str, hint: usize) -> Option<&const String> {
