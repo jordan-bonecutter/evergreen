@@ -1,0 +1,240 @@
+use std::result::Result;
+use std::time::date::Date;
+use std::time::date_time::DateTime;
+use std::time::duration::Nanoseconds;
+use std::time::month::Month;
+use std::time::offset::Offset;
+use std::time::offset_date_time::OffsetDateTime;
+use std::time::offset_date_time::fraction;
+use std::time::time_of_day::TimeOfDay;
+use std::time::timestamp::Timestamp;
+use std::time::tz::database::Database;
+use std::time::tz::time_zone::TimeZone;
+use std::time::weekday::Weekday;
+use std::time::zoned_error::ZonedError;
+
+type Zoned = struct {
+	timestamp: Timestamp;
+	zone: TimeZone;
+	datetime: DateTime;
+	offset: Offset;
+};
+
+fn rounds_to(given: Offset, found: Offset, by_minute: bool) -> bool {
+	by_minute && found.rounded() == given
+}
+
+fn zone_named(database: &mut Database, name: str) -> Result<TimeZone, ZonedError> {
+	if name.starts_with("+") || name.starts_with("-") {
+		let offset = Offset::parse(name);
+		if offset.is_none() {
+			return Result<TimeZone, ZonedError>::Err(ZonedError::Syntax());
+		}
+		return Result<TimeZone, ZonedError>::Ok(TimeZone::fixed(offset.unwrap()));
+	}
+	let found = database.get(name);
+	if found is Err && name == "UTC" {
+		return Result<TimeZone, ZonedError>::Ok(TimeZone::utc());
+	}
+	if found is Err {
+		return Result<TimeZone, ZonedError>::Err(ZonedError::Zone(found.error()));
+	}
+	Result<TimeZone, ZonedError>::Ok(found.unwrap())
+}
+
+fn zone_annotation(annotations: str) -> Option(str) {
+	let zone = Option(str)::None();
+	let left = annotations;
+	while left.len != 0 {
+		if left.data[0] != '[' {
+			return Option(str)::None();
+		}
+		let inner = left.after(1);
+		let close = inner.find(']');
+		if close is None {
+			return Option(str)::None();
+		}
+		let content = inner.slice(0, close.unwrap());
+		left = inner.after(close.unwrap() + 1);
+		let critical = content.starts_with("!");
+		let body = if critical { content.after(1) } else { content };
+		let equals = body.find('=');
+		if body.len == 0 || body.find('[') is Some {
+			return Option(str)::None();
+		}
+		if zone is None {
+			if equals is Some {
+				return Option(str)::None();
+			}
+			zone = Option(str)::Some(body);
+		} else if critical
+			|| equals is None
+			|| equals.unwrap() == 0
+			|| equals.unwrap() + 1 == body.len
+		{
+			return Option(str)::None();
+		}
+	}
+	zone
+}
+
+fn agreeing(given: OffsetDateTime, by_minute: bool, zone: TimeZone) -> Result<Zoned, ZonedError> {
+	let wanted = given.offset;
+	let found = match zone.to_ambiguous(given.local) {
+		Unique(offset) => if wanted == offset || rounds_to(wanted, offset, by_minute) {
+			Option(Offset)::Some(offset)
+		} else {
+			Option(Offset)::None()
+		},
+		Gap(shift) => Option(Offset)::None(),
+		Fold(shift) => if wanted == shift.before {
+			Option(Offset)::Some(shift.before)
+		} else if wanted == shift.after {
+			Option(Offset)::Some(shift.after)
+		} else if rounds_to(wanted, shift.before, by_minute) {
+			Option(Offset)::Some(shift.before)
+		} else if rounds_to(wanted, shift.after, by_minute) {
+			Option(Offset)::Some(shift.after)
+		} else {
+			Option(Offset)::None()
+		},
+	};
+	if found.is_none() {
+		return Result<Zoned, ZonedError>::Err(ZonedError::Conflict(wanted));
+	}
+	Zoned::from_local(given.local, found.unwrap(), zone)
+}
+
+impl Zoned {
+	fn new(at: Timestamp, zone: TimeZone) -> Zoned {
+		let offset = zone.to_offset(at);
+		Zoned { timestamp: at, datetime: at.local(offset), offset: offset, zone: zone }
+	}
+
+	fn from_local(local: DateTime, offset: Offset, zone: TimeZone) -> Result<Zoned, ZonedError> {
+		let at = OffsetDateTime { local: local, offset: offset }.timestamp();
+		if at.is_none() {
+			return Result<Zoned, ZonedError>::Err(ZonedError::Range());
+		}
+		Result<Zoned, ZonedError>::Ok(Zoned::new(at.unwrap(), zone))
+	}
+
+	fn now() -> Zoned {
+		Zoned::new(Timestamp::now(), TimeZone::system())
+	}
+
+	fn parse(text: str) -> Result<Zoned, ZonedError> {
+		let database = Database::system();
+		Zoned::parse_with(&mut database, text)
+	}
+
+	fn parse_with(database: &mut Database, text: str) -> Result<Zoned, ZonedError> {
+		let open = text.find('[');
+		if open is None {
+			return Result<Zoned, ZonedError>::Err(ZonedError::Syntax());
+		}
+		let head = text.slice(0, open.unwrap());
+		let name = zone_annotation(text.after(open.unwrap()));
+		let given = OffsetDateTime::parse(head);
+		if name is None || given.is_none() {
+			return Result<Zoned, ZonedError>::Err(ZonedError::Syntax());
+		}
+		let zone = zone_named(database, name.unwrap());
+		if zone is Err {
+			return Result<Zoned, ZonedError>::Err(zone.error());
+		}
+		let moment = given.unwrap();
+		if head.ends_with("Z") || head.ends_with("-00:00") {
+			return Zoned::from_local(moment.local, moment.offset, zone.unwrap());
+		}
+		let sign: u8 = if head.len < 9 { 0 } else { head.data[head.len - 9] };
+		agreeing(moment, sign != '+' && sign != '-', zone.unwrap())
+	}
+
+	method& copy() -> Zoned {
+		Zoned {
+			timestamp: self.timestamp,
+			zone: self.zone.copy(),
+			datetime: self.datetime,
+			offset: self.offset,
+		}
+	}
+
+	method& timestamp() -> Timestamp {
+		self.timestamp
+	}
+
+	method& zone() -> &TimeZone {
+		&self.zone
+	}
+
+	method& offset() -> Offset {
+		self.offset
+	}
+
+	method& datetime() -> DateTime {
+		self.datetime
+	}
+
+	method& date() -> Date {
+		self.datetime.date
+	}
+
+	method& time() -> TimeOfDay {
+		self.datetime.time
+	}
+
+	method& year() -> usize {
+		self.datetime.date.year()
+	}
+
+	method& month() -> Month {
+		self.datetime.date.month()
+	}
+
+	method& day() -> usize {
+		self.datetime.date.day()
+	}
+
+	method& hour() -> usize {
+		self.datetime.time.hour.into_usize()
+	}
+
+	method& minute() -> usize {
+		self.datetime.time.minute.into_usize()
+	}
+
+	method& second() -> usize {
+		self.datetime.time.second.into_usize()
+	}
+
+	method& weekday() -> Weekday {
+		self.datetime.date.weekday()
+	}
+
+	method& with_zone(zone: TimeZone) -> Zoned {
+		Zoned::new(self.timestamp, zone)
+	}
+
+	method& checked_add(span: Nanoseconds) -> Option(Zoned) {
+		let at = self.timestamp.try_add(span);
+		if at.is_none() {
+			return Option(Zoned)::None();
+		}
+		Option(Zoned)::Some(Zoned::new(at.unwrap(), self.zone.copy()))
+	}
+
+	method& format(to: &mut String) {
+		self.datetime.format(to);
+		fraction(self.datetime.time.nanosecond.into_usize(), to);
+		self.offset.format_minutes(to);
+		to.push('[');
+		let name = self.zone.name();
+		if name is Some {
+			to.push_str(name.unwrap());
+		} else {
+			self.offset.format_clock(to);
+		}
+		to.push(']');
+	}
+}

@@ -1301,15 +1301,17 @@ mixing them is a type error and none holds a field it does not use.
 | `Date` | a day number | `new(year, month, day)`, `civil`, `weekday`, `epoch_day`, `add_days`, `-` is `Days` |
 | `TimeOfDay` | hour, minute, second, nanosecond | `new`, `second_of_day` |
 | `DateTime` | a `Date` and a `TimeOfDay`, no zone | |
-| `Offset` | minutes east of UTC | `new`, `utc`, `parse` |
-| `OffsetDateTime` | a `DateTime` and its `Offset` | `timestamp`; prints and parses RFC 3339 |
+| `Offset` | seconds east of UTC, at most 25:59:59 either way | `new(minutes)`, `from_seconds`, `utc`, `seconds`, `rounded` (to the nearest minute, half away from zero, clamped to ±25:59); `parse` reads `Z`, `±hh:mm` and `±hh:mm:ss`; prints its seconds when it has some |
+| `OffsetDateTime` | a `DateTime` and its `Offset` | `timestamp`; prints and parses RFC 3339, printing the offset rounded to the minute, and `Z` when that is zero |
+| `Zoned` | a `Timestamp`, its `TimeZone`, and the `DateTime` and `Offset` they give | `now`, `new(at, zone)`, `DateTime::to_zoned(zone, choose)`, `from_local(local, offset, zone)`, `with_zone`, `checked_add`; `timestamp`, `zone`, `offset`, `datetime`, `date`, `time`, `year` … `second`, `weekday`; prints and parses RFC 9557 |
 | `tz::time_zone::TimeZone` | an `Rc` of a zone, cheap to `copy` | `utc`, `fixed(offset)`, `tzif(name, bytes)`, `posix(spec)`, `get(name)`, `system`; `to_offset(at)`, `info(at)` (a `ZoneInfo`: offset, `dst`, abbreviation), `to_ambiguous(local)` (`Unique`, `Gap` or `Fold`), `name`, `is_fallback` |
 
 Facts keep every value valid: a `Date` is any day of the years 0000 to 9999,
 so its only fact is `number <= 3652424`, and `civil()` is proven to give a
 year of four digits, a `Month` of 1 to 12 and a day of 1 to 31. A `Timestamp`
-lies between 0000-01-02 and 9999-12-30, so it has a civil date at every
-offset. Whatever takes outside input returns an `Option`. The package has no
+lies between 0000-01-02T01:59:59Z and 9999-12-30T22:00:00Z, 25:59:59 inside the
+calendar's ends as Jiff's is, so it has a civil date at every offset. Whatever
+takes outside input returns an `Option` or a `Result`. The package has no
 `trustme`.
 
 `std::time::tz` keeps instants and zones apart, as Jiff does. `TimeZone::tzif`
@@ -1320,9 +1322,9 @@ last transition. A file with leap second records (the `right/` zones) is
 refused, since nothing here counts leap seconds. `posix` reads a TZ string with
 the RFC's extensions (`<+0330>-3:30`, `Jn`, `n`, `Mm.w.d/time` with hours from
 -167 to 167). Both refuse what does not add up with a `ZoneError` and never
-panic. An offset keeps whole minutes, so a TZif offset with seconds, such as
-New York's LMT of -4:56:02, is rounded to the nearest minute. `to_ambiguous`
-tests every offset in effect within 25 hours of the local time: two that fit
+panic. An offset keeps its seconds, so New York's LMT is exactly -4:56:02 and
+Monrovia's -0:44:30 is not rounded. `to_ambiguous`
+tests every offset in effect within 26 hours of the local time: two that fit
 are a `Fold`, one is `Unique`, none is a `Gap`.
 
 `database::Database` looks a name up, after checking it is a relative ASCII
@@ -1346,6 +1348,38 @@ Android shared object, or the browser's zone through the bundled copy and
 otherwise its offset at each instant. When none of these gives a zone it is
 UTC with no name and `is_fallback()` true. `platform::zone::SOURCE` says which
 of these a platform has.
+
+A `Zoned` is an instant in a zone, as Jiff's is: it keeps the civil
+`DateTime` and `Offset` of its `Timestamp` in its `TimeZone`, worked out once
+when it is made, so its accessors only read. `DateTime::to_zoned(zone, choose)`
+picks an offset for a local time with a `Disambiguation`, Jiff's four:
+`Compatible` moves a time in a gap forward by the gap's length and takes the
+earlier of a fold, `Earlier` and `Later` take that one of either, and `Reject`
+gives `ZonedError::Gap` or `Fold`. `with_zone` is the same instant elsewhere,
+and `from_local(local, offset, zone)` is the instant of `local` at `offset`
+shown in `zone`, whatever offset the zone has there. `checked_add` adds a `Nanoseconds` to the instant, so a day of 24 hours across
+a change of offset lands on a different wall clock time
+(2024-03-09T12:00-05:00 plus 24 hours in New York is 2024-03-10T13:00-04:00);
+calendar arithmetic that keeps the wall clock is not here yet.
+
+A `Zoned` prints as RFC 9557, `2024-03-10T03:30:00-04:00[America/New_York]`,
+the offset rounded to the minute. A zone with no name (a fixed offset, a POSIX
+rule, the browser's offsets or the fallback) is written as its exact offset at
+that instant, `+05:30[+05:30]` or `+05:30[+05:30:15]`, so the instant comes
+back whole. `parse` looks the name up in a new `Database::system()` each call,
+so text parsed often should go through `parse_with` and a database kept
+between calls; `UTC` is always found. The text needs exactly one zone
+annotation, which may be critical (`[!America/New_York]`); later `[key=value]`
+annotations are skipped unless they are critical, and anything else in
+brackets (a second zone, `[]`, `[!]`, brackets inside brackets, an `=` in the
+zone) is `ZonedError::Syntax`. Inside brackets an offset is `±hh:mm`, or
+`±hh:mm:ss` as this library prints an offset with seconds. The zone wins and
+the offset must agree with it, as Jiff's default does: an offset that is not
+one the zone has at that local time (including any offset in a gap) is
+`ZonedError::Conflict`. An offset written without seconds also agrees with a
+zone's offset that rounds to it (Temporal's minute matching); one written with
+seconds must be exact. `Z` and `-00:00` mean the local offset is unknown
+(RFC 9557): the instant is exact and the zone only shows it.
 
 A layout is read by the compiler. `formatter` and `parser` return a function
 that knows the width of its text and where each digit sits:
