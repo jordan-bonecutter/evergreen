@@ -279,6 +279,22 @@ its table's length; there is no `trustme`. A glyph's outline is read with a
 a compound glyph may nest 8 deep and have 256 parts in all.
 `examples/ui_native/damage.evg` parses the font cut short at every 4093rd
 byte and with random bytes overwritten, and draws from each what it can.
+
+A variable TrueType font (`fvar` and `gvar`, with `avar` if present) parses
+as its default instance. `font.varied(&axes)` takes a `Vec<Axis>` of tags
+and user values (`Axis { tag: "wght", value: 600.0 }`) and returns a `Font`
+sharing the file, with only its normalised coordinates new (and a copy of
+the `kern` cache, if the font has one): each value is
+clamped to the axis's range, normalised, mapped through `avar` and rounded
+to 2.14 as other engines do; unknown tags are ignored and a static font comes
+back unchanged. An outline adds each `gvar` tuple's deltas scaled by its
+region (intermediate regions too), inferring untouched points of a contour
+as the spec's IUP does, moving a compound glyph's parts by their offsets,
+and `advance` adds the phantom points' delta (no `HVAR`). A glyph's tuples
+may cost 2^20 points of work in all, else the glyph is refused; malformed
+variation data refuses the glyph or, when its record cannot be found,
+leaves it unvaried. `tests/font_variations.evg` checks a small font built in
+the test against fontTools' numbers and survives it cut short and damaged.
 `Rasterizer::render(font, glyph, size)` flattens the quadratic curves and
 accumulates each line's signed area into a row of cells, as font-rs does,
 for exact anti-aliased coverage, which `Glyphs` copies into an 8-bit alpha
@@ -290,7 +306,7 @@ for low glyph numbers, a binary search beyond). So scripts that need
 shaping are out: Arabic, Hebrew and every right-to-left script, Indic
 scripts, Thai, Khmer, Myanmar, and combining marks placed by `GPOS`;
 ligatures, `GPOS` kerning, hinting, subpixel positions, CFF (`.otf`)
-outlines, variable fonts and colour emoji are not read. Latin, Greek and
+outlines and colour emoji are not read. Latin, Greek and
 Cyrillic in a TrueType font are drawn as the font says.
 
 `examples/ui_native/LiberationSans-Regular.ttf` is Liberation Sans 2.1.5, unmodified,
