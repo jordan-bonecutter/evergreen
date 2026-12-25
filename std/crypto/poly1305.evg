@@ -61,10 +61,9 @@ impl Poly1305 {
 			);
 		}
 		fact inside = at <= bytes.len;
-		while bytes.len - at >= 16 {
-			self.sum = absorb(self.sum, self.r, bytes, at, 1 << 24);
-			at += 16;
-		}
+		let blocks = (bytes.len - at) / 16;
+		self.sum = absorb_blocks(self.sum, self.r, bytes, at, blocks, 1 << 24);
+		at += 16 * blocks;
 		let rest = bytes.len - at;
 		for k in 0..rest {
 			self.block[k] = bytes.data[at + k];
@@ -137,21 +136,53 @@ fn little_word(bytes: str, at: usize) -> u32 where at + 4 <= bytes.len {
 fn absorb(h: array(u64, 5), r: array(u64, 5), bytes: str, at: usize, high: u32) -> array(u64, 5)
 	where at + 16 <= bytes.len
 {
-	h[0] += (little_word(bytes, at) & 0x3ffffff).into_u64();
-	h[1] += ((little_word(bytes, at + 3) >> 2) & 0x3ffffff).into_u64();
-	h[2] += ((little_word(bytes, at + 6) >> 4) & 0x3ffffff).into_u64();
-	h[3] += ((little_word(bytes, at + 9) >> 6) & 0x3ffffff).into_u64();
-	h[4] += ((little_word(bytes, at + 12) >> 8) | high).into_u64();
-	let product: array(u64, 5) = [0; 5];
-	for k in 0..5 {
-		let total: u64 = 0;
-		for i in 0..5 {
-			let factor = if i <= k { r[k - i] } else { 5 * r[k + 5 - i] };
-			total += h[i] * factor;
-		}
-		product[k] = total;
+	absorb_blocks(h, r, bytes, at, 1, high)
+}
+
+fn absorb_blocks(
+	h: array(u64, 5),
+	r: array(u64, 5),
+	bytes: str,
+	from: usize,
+	count: usize,
+	high: u32,
+) -> array(u64, 5)
+	where from + 16 * count <= bytes.len
+{
+	let r0 = r[0];
+	let r1 = r[1];
+	let r2 = r[2];
+	let r3 = r[3];
+	let r4 = r[4];
+	let s1 = 5 * r1;
+	let s2 = 5 * r2;
+	let s3 = 5 * r3;
+	let s4 = 5 * r4;
+	let h0 = h[0];
+	let h1 = h[1];
+	let h2 = h[2];
+	let h3 = h[3];
+	let h4 = h[4];
+	for block in 0..count {
+		let at = from + 16 * block;
+		h0 += (little_word(bytes, at) & 0x3ffffff).into_u64();
+		h1 += ((little_word(bytes, at + 3) >> 2) & 0x3ffffff).into_u64();
+		h2 += ((little_word(bytes, at + 6) >> 4) & 0x3ffffff).into_u64();
+		h3 += ((little_word(bytes, at + 9) >> 6) & 0x3ffffff).into_u64();
+		h4 += ((little_word(bytes, at + 12) >> 8) | high).into_u64();
+		let d0 = h0 * r0 + h1 * s4 + h2 * s3 + h3 * s2 + h4 * s1;
+		let d1 = h0 * r1 + h1 * r0 + h2 * s4 + h3 * s3 + h4 * s2 + (d0 >> 26);
+		let d2 = h0 * r2 + h1 * r1 + h2 * r0 + h3 * s4 + h4 * s3 + (d1 >> 26);
+		let d3 = h0 * r3 + h1 * r2 + h2 * r1 + h3 * r0 + h4 * s4 + (d2 >> 26);
+		let d4 = h0 * r4 + h1 * r3 + h2 * r2 + h3 * r1 + h4 * r0 + (d3 >> 26);
+		let folded = (d0 & LIMB) + 5 * (d4 >> 26);
+		h0 = folded & LIMB;
+		h1 = (d1 & LIMB) + (folded >> 26);
+		h2 = d2 & LIMB;
+		h3 = d3 & LIMB;
+		h4 = d4 & LIMB;
 	}
-	carried(product)
+	[h0, h1, h2, h3, h4]
 }
 
 fn carried(d: array(u64, 5)) -> array(u64, 5) {
