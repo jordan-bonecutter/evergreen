@@ -1,0 +1,157 @@
+use std::crypto::hash::Hash;
+use std::crypto::hex::decode;
+use std::crypto::hex::encode;
+use std::crypto::hkdf::expand;
+use std::crypto::hkdf::extract;
+use std::crypto::hmac::Hmac;
+use std::crypto::key_schedule::derive_secret;
+use std::crypto::key_schedule::expand_label;
+use std::crypto::sha256::Sha256;
+use std::crypto::sha384::Sha384;
+use std::crypto::sha512::Sha512;
+
+fn bytes(text: str) -> String {
+	decode(text).expect("not hex: {text}")
+}
+
+fn hashes(text: str) {
+	print("{Sha256::digest(text)}\n{Sha384::digest(text)}\n{Sha512::digest(text)}\n");
+}
+
+fn pieces(count: usize) {
+	let short = Sha256::new();
+	let long = Sha384::new();
+	let longest = Sha512::new();
+	for at in 0..count {
+		short.update("a");
+		long.update("a");
+		longest.update("a");
+	}
+	print("{short.finish()}\n{long.finish()}\n{longest.finish()}\n");
+}
+
+fn million() {
+	let ten = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+	let short = Sha256::new();
+	let long = Sha384::new();
+	let longest = Sha512::new();
+	for at in 0..10000 {
+		short.update(ten);
+		long.update(ten);
+		longest.update(ten);
+	}
+	print("{short.finish()}\n{long.finish()}\n{longest.finish()}\n");
+}
+
+fn macs(key: str, data: str) {
+	let k = bytes(key);
+	let d = bytes(data);
+	print("{Hmac<Sha256>::mac(k.as_str(), d.as_str())}\n");
+	print("{Hmac<Sha384>::mac(k.as_str(), d.as_str())}\n");
+	print("{Hmac<Sha512>::mac(k.as_str(), d.as_str())}\n");
+}
+
+fn macs_truncated(key: str, data: str) {
+	let k = bytes(key);
+	let d = bytes(data);
+	print("{encode(Hmac<Sha256>::mac(k.as_str(), d.as_str()).as_str().slice(0, 16))}\n");
+	print("{encode(Hmac<Sha384>::mac(k.as_str(), d.as_str()).as_str().slice(0, 16))}\n");
+	print("{encode(Hmac<Sha512>::mac(k.as_str(), d.as_str()).as_str().slice(0, 16))}\n");
+}
+
+fn hkdf(keying: str, salt: str, info: str, length: usize) where length <= 255 * 32 {
+	let secret = extract<Sha256>(bytes(salt).as_str(), bytes(keying).as_str());
+	print("{secret}\n");
+	print("{encode(expand<Sha256>(secret.as_str(), bytes(info).as_str(), length).as_str())}\n");
+}
+
+fn tls(shared: str, client_hello: str, server_hello: str) {
+	let zeros: array(u8, 32) = [0; 32];
+	let empty = Sha256::digest("");
+	let early = extract<Sha256>("", str { data: &zeros[0..32], len: 32 });
+	let derive = "derived";
+	let derived = derive_secret<Sha256>(early.as_str(), derive, &empty);
+	let handshake = extract<Sha256>(derived.as_str(), bytes(shared).as_str());
+	let hashing = Sha256::new();
+	hashing.update(bytes(client_hello).as_str());
+	hashing.update(bytes(server_hello).as_str());
+	let hashed = hashing.finish();
+	let client_label = "c hs traffic";
+	let server_label = "s hs traffic";
+	let client = derive_secret<Sha256>(handshake.as_str(), client_label, &hashed);
+	let server = derive_secret<Sha256>(handshake.as_str(), server_label, &hashed);
+	let master = derive_secret<Sha256>(handshake.as_str(), derive, &empty);
+	let key = "key";
+	let iv = "iv";
+	print("{early}
+{encode(derived.as_str())}
+{handshake}
+");
+	print("{encode(client.as_str())}
+{encode(server.as_str())}
+{encode(master.as_str())}
+");
+	print("{encode(expand_label<Sha256>(server.as_str(), key, "", 16).as_str())}
+");
+	print("{encode(expand_label<Sha256>(server.as_str(), iv, "", 12).as_str())}
+");
+}
+
+fn main() {
+	hashes("abc");
+	hashes("");
+	hashes("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq");
+	hashes(
+		"abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu"
+	);
+	pieces(55);
+	pieces(56);
+	pieces(63);
+	pieces(64);
+	pieces(111);
+	pieces(112);
+	pieces(127);
+	pieces(128);
+	pieces(129);
+	million();
+	macs("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b", "4869205468657265");
+	macs("4a656665", "7768617420646f2079612077616e7420666f72206e6f7468696e673f");
+	macs(
+		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+	);
+	macs(
+		"0102030405060708090a0b0c0d0e0f10111213141516171819",
+		"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+	);
+	macs_truncated(
+		"0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+		"546573742057697468205472756e636174696f6e",
+	);
+	macs(
+		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		"54657374205573696e67204c6172676572205468616e20426c6f636b2d53697a65204b6579202d2048617368204b6579204669727374",
+	);
+	macs(
+		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		"5468697320697320612074657374207573696e672061206c6172676572207468616e20626c6f636b2d73697a65206b657920616e642061206c6172676572207468616e20626c6f636b2d73697a6520646174612e20546865206b6579206e6565647320746f20626520686173686564206265666f7265206265696e6720757365642062792074686520484d414320616c676f726974686d2e",
+	);
+	hkdf(
+		"0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+		"000102030405060708090a0b0c",
+		"f0f1f2f3f4f5f6f7f8f9",
+		42,
+	);
+	hkdf(
+		"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f",
+		"606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+		"b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff",
+		82,
+	);
+	hkdf("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b", "", "", 42);
+	tls(
+		"8bd4054fb55b9d63fdfbacf9f04b9f0d35e6d63f537563efd46272900f89492d",
+		"010000c00303cb34ecb1e78163ba1c38c6dacb196a6dffa21a8d9912ec18a2ef6283024dece7000006130113031302010000910000000b0009000006736572766572ff01000100000a00140012001d0017001800190100010101020103010400230000003300260024001d002099381de560e4bd43d23d8e435a7dbafeb3c06e51c13cae4d5413691e529aaf2c002b0003020304000d0020001e040305030603020308040805080604010501060102010402050206020202002d00020101001c00024001",
+		"020000560303a6af06a4121860dc5e6e60249cd34c95930c8ac5cb1434dac155772ed3e2692800130100002e00330024001d0020c9828876112095fe66762bdbf7c672e156d6cc253b833df1dd69b1b04e751f0f002b00020304",
+	);
+}

@@ -1,0 +1,182 @@
+use std::crypto::digest::Digest;
+use std::crypto::hash::Hash;
+
+const BLOCK = 128;
+
+const ROUNDS: array(u64, 80) = [
+	0x428a2f98d728ae22, 0x7137449123ef65cd, 0xb5c0fbcfec4d3b2f, 0xe9b5dba58189dbbc,
+	0x3956c25bf348b538, 0x59f111f1b605d019, 0x923f82a4af194f9b, 0xab1c5ed5da6d8118,
+	0xd807aa98a3030242, 0x12835b0145706fbe, 0x243185be4ee4b28c, 0x550c7dc3d5ffb4e2,
+	0x72be5d74f27b896f, 0x80deb1fe3b1696b1, 0x9bdc06a725c71235, 0xc19bf174cf692694,
+	0xe49b69c19ef14ad2, 0xefbe4786384f25e3, 0x0fc19dc68b8cd5b5, 0x240ca1cc77ac9c65,
+	0x2de92c6f592b0275, 0x4a7484aa6ea6e483, 0x5cb0a9dcbd41fbd4, 0x76f988da831153b5,
+	0x983e5152ee66dfab, 0xa831c66d2db43210, 0xb00327c898fb213f, 0xbf597fc7beef0ee4,
+	0xc6e00bf33da88fc2, 0xd5a79147930aa725, 0x06ca6351e003826f, 0x142929670a0e6e70,
+	0x27b70a8546d22ffc, 0x2e1b21385c26c926, 0x4d2c6dfc5ac42aed, 0x53380d139d95b3df,
+	0x650a73548baf63de, 0x766a0abb3c77b2a8, 0x81c2c92e47edaee6, 0x92722c851482353b,
+	0xa2bfe8a14cf10364, 0xa81a664bbc423001, 0xc24b8b70d0f89791, 0xc76c51a30654be30,
+	0xd192e819d6ef5218, 0xd69906245565a910, 0xf40e35855771202a, 0x106aa07032bbd1b8,
+	0x19a4c116b8d2d0c8, 0x1e376c085141ab53, 0x2748774cdf8eeb99, 0x34b0bcb5e19b48a8,
+	0x391c0cb3c5c95a63, 0x4ed8aa4ae3418acb, 0x5b9cca4f7763e373, 0x682e6ff3d6b2b8a3,
+	0x748f82ee5defb2fc, 0x78a5636f43172f60, 0x84c87814a1f0ab72, 0x8cc702081a6439ec,
+	0x90befffa23631e28, 0xa4506cebde82bde9, 0xbef9a3f7b2c67915, 0xc67178f2e372532b,
+	0xca273eceea26619c, 0xd186b8c721c0c207, 0xeada7dd6cde0eb1e, 0xf57d4f7fee6ed178,
+	0x06f067aa72176fba, 0x0a637dc5a2c898a6, 0x113f9804bef90dae, 0x1b710b35131c471b,
+	0x28db77f523047d84, 0x32caab7b40c72493, 0x3c9ebe0a15c9bebc, 0x431d67c49c100d4c,
+	0x4cc5d4becb3e42b6, 0x597f299cfc657e2a, 0x5fcb6fab3ad6faec, 0x6c44198c4a475817,
+];
+
+const START: array(u64, 8) = [
+	0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1,
+	0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179,
+];
+
+type Sha512 = struct {
+	state: array(u64, 8);
+	block: array(u8, BLOCK);
+	filled: usize;
+	length: u64;
+} where {
+	fact partial = self.filled < 128;
+};
+
+impl Sha512 {
+	fn starting(state: array(u64, 8)) -> Self {
+		Self { state: state, block: [0; BLOCK], filled: 0, length: 0 }
+	}
+
+	method finish_words() -> array(u64, 8) {
+		let state = self.state;
+		let block = self.block;
+		block[self.filled] = 0x80;
+		for at in self.filled + 1..BLOCK {
+			block[at] = 0;
+		}
+		if self.filled >= BLOCK - 16 {
+			state = compress(state, str { data: &block[0..BLOCK], len: BLOCK }, 0);
+			block = [0; BLOCK];
+		}
+		let low = self.length << 3;
+		let high = self.length >> 61;
+		for at in 0..8 {
+			block[BLOCK - 16 + at] = (high >> (56 - 8 * at).into_u64()).into_u8_trunc();
+			block[BLOCK - 8 + at] = (low >> (56 - 8 * at).into_u64()).into_u8_trunc();
+		}
+		compress(state, str { data: &block[0..BLOCK], len: BLOCK }, 0)
+	}
+}
+
+impl Hash for Sha512 {
+	fn new() -> Self {
+		Self::starting(START)
+	}
+
+	fn block_size() -> usize ensures result == 128 {
+		128
+	}
+
+	mut method& update(bytes: str) {
+		self.length += bytes.len.into_u64_trunc();
+		let at: usize = 0;
+		let filled = self.filled;
+		if filled != 0 {
+			fact taking = at <= bytes.len && filled <= BLOCK;
+			while at < bytes.len && filled < BLOCK {
+				self.block[filled] = bytes.data[at];
+				filled += 1;
+				at += 1;
+			}
+			if filled < BLOCK {
+				self.filled = filled;
+				return;
+			}
+			self.state = compress(self.state, str { data: &self.block[0..BLOCK], len: BLOCK }, 0);
+		}
+		fact inside = at <= bytes.len;
+		while bytes.len - at >= BLOCK {
+			self.state = compress(self.state, bytes, at);
+			at += BLOCK;
+		}
+		let rest = bytes.len - at;
+		for k in 0..rest {
+			self.block[k] = bytes.data[at + k];
+		}
+		self.filled = rest;
+	}
+
+	method finish() -> Digest ensures result.len == 64 {
+		digest_of(self.finish_words(), 64)
+	}
+}
+
+fn digest_of(state: array(u64, 8), len: usize) -> Digest where len <= 64 ensures result.len == len {
+	let out: array(u8, 64) = [0; 64];
+	for at in 0..len {
+		out[at] = (state[at / 8] >> (56 - 8 * (at % 8)).into_u64()).into_u8_trunc();
+	}
+	Digest { bytes: out, len: len }
+}
+
+fn rotate(x: u64, by: u64) -> u64 {
+	(x >> by) | (x << (64 - by))
+}
+
+fn word(bytes: str, at: usize) -> u64 where at + 8 <= bytes.len {
+	let value: u64 = 0;
+	for k in 0..8 {
+		value = (value << 8) | bytes.data[at + k].into_u64();
+	}
+	value
+}
+
+fn compress(state: array(u64, 8), bytes: str, at: usize) -> array(u64, 8)
+	where at + BLOCK <= bytes.len
+{
+	let schedule: array(u64, 80) = [0; 80];
+	for i in 0..16 {
+		schedule[i] = word(bytes, at + 8 * i);
+	}
+	for i in 16..80 {
+		let early = schedule[i - 15];
+		let late = schedule[i - 2];
+		let low = rotate(early, 1) ^ rotate(early, 8) ^ (early >> 7);
+		let high = rotate(late, 19) ^ rotate(late, 61) ^ (late >> 6);
+		schedule[i] = high + schedule[i - 7] + low + schedule[i - 16];
+	}
+	let a = state[0];
+	let b = state[1];
+	let c = state[2];
+	let d = state[3];
+	let e = state[4];
+	let f = state[5];
+	let g = state[6];
+	let h = state[7];
+	for i in 0..80 {
+		let chosen = (e & f) ^ (!e & g);
+		let first = h
+			+ (rotate(e, 14) ^ rotate(e, 18) ^ rotate(e, 41))
+			+ chosen
+			+ ROUNDS[i]
+			+ schedule[i];
+		let majority = (a & b) ^ (a & c) ^ (b & c);
+		let second = (rotate(a, 28) ^ rotate(a, 34) ^ rotate(a, 39)) + majority;
+		h = g;
+		g = f;
+		f = e;
+		e = d + first;
+		d = c;
+		c = b;
+		b = a;
+		a = first + second;
+	}
+	[
+		state[0] + a,
+		state[1] + b,
+		state[2] + c,
+		state[3] + d,
+		state[4] + e,
+		state[5] + f,
+		state[6] + g,
+		state[7] + h,
+	]
+}
