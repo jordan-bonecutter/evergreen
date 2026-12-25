@@ -1,0 +1,38 @@
+use std::box::Box;
+use std::io::print;
+
+type Deep = struct { n: usize; name: String; };
+type Far = struct { n: usize; name: String; };
+fn deep(n: usize) -> Deep {
+	Deep { n: n, name: "deep" }
+}
+fn far(n: usize) -> Far {
+	Far { n: n, name: "far" }
+}
+fn over() -> never {
+	abort("done")
+}
+
+type Sh = struct { p: shared(Deep); };
+trait Act { method& act(); }
+impl Act for Sh {
+	method& act() {
+		self.p.n = 9;
+	}
+}
+fn hide(rc: &const Sh) -> impl Act {
+	Sh { p: rc.p }
+}
+fn run(seen: &const Deep, rc: &const Sh) -> never {
+	let hidden = hide(rc);
+	let before = seen.n;
+	hidden.act();
+	fact held = seen.n == before;
+	print("{before} {seen.n}\n");
+	over()
+}
+fn main() {
+	let rc = Sh { p: Box<Deep>::new(deep(3)).leak() as shared(Deep) };
+	let other = far(4);
+	run(&*rc.p, &rc);
+}

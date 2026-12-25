@@ -1,0 +1,226 @@
+use std::box::Box;
+use std::io::print;
+use std::rc::Rc;
+use platform::system::exit;
+
+type Sh<T> = struct { p: shared(T); } impl {
+	fn new(value: T) -> Self {
+		Self { p: Box<T>::new(value).leak() as shared(T) }
+	}
+};
+type Deep = struct { n: usize; name: String; };
+type Far = struct { n: usize; name: String; };
+type Outer = struct { mid: Deep; name: String; };
+type Bag = struct { n: usize; items: Vec<Sh<Deep>>; };
+type One = struct { n: usize; next: Option<Sh<Two>>; };
+type Two = struct { n: usize; next: Option<Sh<One>>; };
+type Cup<T> = struct { n: usize; more: Vec<T>; };
+type Stamp<In: ideal Far> = struct { n: usize; name: String; };
+type Small = Deep where self.n < 10;
+type Link = struct { n: usize; next: Option<Box<Link>>; };
+type Eye = struct { n: usize; at: &const Far; };
+type Guard = struct { target: &mut Deep; };
+type Pair = struct { a: usize; b: usize; };
+type Held = struct { shared: Rc(String); } impl {
+	method& same(other: &Held) -> bool {
+		true
+	}
+};
+
+trait Act { method& act(); }
+type Sharer = struct { rc: Sh<Deep>; };
+impl Act for Sharer {
+	method& act() {
+		self.rc.p.n = 9;
+	}
+}
+
+fn twin(rc: &const Sh<Deep>) -> Sh<Deep> {
+	Sh<Deep> { p: rc.p }
+}
+fn deep(n: usize) -> Deep {
+	Deep { n: n, name: "deep" }
+}
+fn hidden(rc: &const Sh<Deep>) -> impl Act {
+	Sharer { rc: twin(rc) }
+}
+
+fn first(items: &Vec<Held>, other: &Held) -> bool {
+	if items.len == 0 {
+		return false;
+	}
+	items[0].same(other) && items[0].same(other)
+}
+
+fn depth(seen: &const Far, outer: &const Sh<Outer>) {
+	let before = seen.n;
+	set_mid(outer);
+	fact held = seen.n == before;
+	print("depth {seen.n}\n");
+}
+fn set_mid(outer: &const Sh<Outer>) {
+	outer.p.mid.n = 8;
+}
+
+fn set_bag(bag: &const Sh<Bag>) {
+	if bag.p.items.len > 0 {
+		bag.p.items[0].p.n = 9;
+	}
+}
+fn through_vec(seen: &const Far, bag: &const Sh<Bag>) {
+	let before = seen.n;
+	set_bag(bag);
+	fact held = seen.n == before;
+	print("vec {seen.n}\n");
+}
+
+fn set_next(one: &const Sh<One>) {
+	if one.p.next is Some {
+		one.p.next.get().p.n = 9;
+	}
+}
+fn each_other(seen: &const Far, one: &const Sh<One>) {
+	let before = seen.n;
+	set_next(one);
+	fact held = seen.n == before;
+	print("each other {seen.n}\n");
+}
+
+fn called<F: Call<(), ()>>(seen: &const Far, act: F) {
+	let before = seen.n;
+	act.call();
+	fact held = seen.n == before;
+	print("called {seen.n}\n");
+}
+fn acted<T: Act>(seen: &const Far, act: &const T) {
+	let before = seen.n;
+	act.act();
+	fact held = seen.n == before;
+	print("acted {seen.n}\n");
+}
+fn sealed(seen: &const Far, rc: &const Sh<Deep>) -> never {
+	let shown = Sharer { rc: twin(rc) };
+	acted(seen, &shown);
+	let act = hidden(rc);
+	let before = seen.n;
+	act.act();
+	fact held = seen.n == before;
+	print("sealed {seen.n}\n");
+	exit(0)
+}
+
+fn set(rc: &const Sh<Deep>) {
+	rc.p.n = 9;
+}
+fn cups<T>(
+	seen: &const Cup<T>,
+	other: &const Cup<Far>,
+	rc: &const Sh<Cup<Deep>>,
+	one: &const Sh<Deep>,
+) {
+	let before = other.n;
+	set_cup(rc);
+	fact held = other.n == before;
+	let first = seen.n;
+	set(one);
+	fact kept = seen.n == first;
+	print("cups {seen.n} {other.n}\n");
+}
+fn set_cup(rc: &const Sh<Cup<Deep>>) {
+	rc.p.n = 9;
+}
+
+fn stamps(one: &const Far, seen: &const Stamp<In: one>, rc: &const Sh<Deep>) {
+	let before = seen.n;
+	set(rc);
+	fact held = seen.n == before;
+	print("stamps {seen.n}\n");
+}
+fn small(seen: &const Small, rc: &const Sh<One>) {
+	let before = (*seen as Deep).n;
+	set_next(rc);
+	fact held = (*seen as Deep).n == before;
+	print("small {before}\n");
+}
+fn holders(seen: Option<&const Far>, eye: &mut Eye, rc: &const Sh<Deep>) where seen is Some {
+	let at = seen.unwrap();
+	let before = at.n;
+	let looked = eye.at.n;
+	set(rc);
+	fact held = at.n == before && eye.at.n == looked;
+	print("holders {at.n} {eye.at.n}\n");
+}
+fn two_shared(seen: &const Sh<Far>, rc: &const Sh<Deep>) {
+	let before = seen.p.n;
+	set(rc);
+	fact held = seen.p.n == before;
+	print("two shared {seen.p.n}\n");
+}
+fn looped(seen: &const Far, link: &const Link, pair: &const Pair, rc: &const Sh<Deep>) {
+	let before = seen.n;
+	let length = link.n;
+	for i in 0..3 {
+		set(rc);
+	}
+	fact held = seen.n == before && link.n == length;
+	print("looped {seen.n} {link.n} {pair.a}\n");
+}
+fn plain(pair: &const Pair, rc: &const Sh<u64>) {
+	let before = pair.a;
+	bump(rc);
+	fact held = pair.a == before;
+	print("plain {pair.a}\n");
+}
+fn bump(rc: &const Sh<u64>) {
+	*rc.p = 5;
+}
+
+fn poked(guard: shared(Guard)) where share_count(guard) == 1 {
+	let last = Box<Guard>::adopt(guard as owned(Guard)).unwrap();
+	last.target.n = 5;
+}
+fn guarded(target: &mut Deep, seen: &const Far) {
+	let guard = Box<Guard>::new(Guard { target: target }).leak() as shared(Guard);
+	let before = seen.n;
+	poked(guard);
+	fact held = seen.n == before;
+	print("guarded {seen.n}\n");
+}
+
+fn main() {
+	let far = Far { n: 4, name: "far" };
+	let rc = Sh<Deep>::new(deep(3));
+	let items = Vec<Held>::new();
+	items.push(Held { shared: Rc(String)::new("a") });
+	print("first {first(&items, &Held { shared: Rc(String)::new("b") })}\n");
+	let outer = Sh<Outer>::new(Outer { mid: deep(3), name: "outer" });
+	depth(&far, &outer);
+	let shares = Vec<Sh<Deep>>::new();
+	shares.push(twin(&rc));
+	let bag = Sh<Bag>::new(Bag { n: 1, items: shares });
+	through_vec(&far, &bag);
+	let two = Sh<Two>::new(Two { n: 1, next: Option<Sh<One>>::none() });
+	let one = Sh<One>::new(One { n: 1, next: Option<Sh<Two>>::some(two) });
+	each_other(&far, &one);
+	called(&far, fn() {
+		set(&rc);
+	});
+	let bytes = Cup<u8> { n: 6, more: Vec<u8>::new() };
+	let fars = Cup<Far> { n: 7, more: Vec<Far>::new() };
+	let deeps = Sh<Cup<Deep>>::new(Cup<Deep> { n: 1, more: Vec<Deep>::new() });
+	cups<u8>(&bytes, &fars, &deeps, &rc);
+	stamps(&far, &Stamp<In: far> { n: 8, name: "stamp" }, &rc);
+	let tiny = Deep { n: 2, name: "tiny" } as Small;
+	small(&tiny, &one);
+	let eye = Eye { n: 1, at: &far };
+	holders(Option<&const Far>::some(&far), &mut eye, &rc);
+	let other = Sh<Far>::new(Far { n: 3, name: "x" });
+	two_shared(&other, &rc);
+	let pair = Pair { a: 1, b: 2 };
+	looped(&far, &Link { n: 2, next: Option<Box<Link>>::none() }, &pair, &rc);
+	let count = Sh<u64>::new(1);
+	plain(&pair, &count);
+	let owned = deep(1);
+	guarded(&mut owned, &far);
+	sealed(&far, &rc);
+}

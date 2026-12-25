@@ -325,7 +325,7 @@ What `keep` cannot check is that the `Leaked` came from `Global`: an owner
 built from another allocator's `Block` is accepted, as `Vec<u8>::adopt` and
 a `Vec` written as a struct literal accept it ("What take5 lacks", 1).
 
-`examples/ui/docs` needed no leak: its two `main`s hold the `String`s.
+`examples/html/docs` needed no leak: its two `main`s hold the `String`s.
 
 ## Questions
 

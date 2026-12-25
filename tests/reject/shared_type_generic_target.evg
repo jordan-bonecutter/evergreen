@@ -1,0 +1,34 @@
+use std::box::Box;
+use std::io::print;
+
+type Deep = struct { n: usize; name: String; };
+type Far = struct { n: usize; name: String; };
+fn deep(n: usize) -> Deep {
+	Deep { n: n, name: "deep" }
+}
+fn far(n: usize) -> Far {
+	Far { n: n, name: "far" }
+}
+fn over() -> never {
+	abort("done")
+}
+
+trait Poked { fn poke(rc: &const shared(Self)); }
+impl Poked for Deep {
+	fn poke(rc: &const shared(Deep)) {
+		rc.n = 9;
+	}
+}
+type Sh<T: Poked> = struct { p: shared(T); };
+fn run<T: Poked>(seen: &const Deep, rc: &const Sh<T>) {
+	let before = seen.n;
+	T::poke(&rc.p);
+	fact held = seen.n == before;
+	print("{before} {seen.n}\n");
+}
+fn main() {
+	let rc = Sh<Deep> { p: Box<Deep>::new(deep(3)).leak() as shared(Deep) };
+	let other = far(4);
+	run<Deep>(&*rc.p, &rc);
+	over();
+}

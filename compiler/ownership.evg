@@ -23,6 +23,9 @@ impl Ownership {
 	const ARRAYS = 4;
 	const WRITES = 5;
 	const ALIASES = 6;
+	const STORES = 7;
+	const OWNS = 1;
+	const LENT = 2;
 
 	fn new() -> Self {
 		Self {
@@ -57,6 +60,10 @@ impl Ownership {
 		self.finds(evaluator, ty, WRITES)
 	}
 
+	mut method& stores(evaluator: &mut Evaluator, ty: usize) -> bool {
+		self.finds(evaluator, ty, STORES)
+	}
+
 	mut method& aliases(evaluator: &mut Evaluator, ty: usize) -> bool {
 		self.finds(evaluator, ty, ALIASES)
 	}
@@ -71,12 +78,16 @@ impl Ownership {
 
 	mut method& finds(evaluator: &mut Evaluator, ty: usize, seeks: usize) -> bool {
 		let found = self.reaches(evaluator, ty, seeks);
-		*self.reach.try_index(ty * 6 + seeks - 1).unwrap() = if found { OWNING } else { PLAIN };
+		*self.reach.try_index(ty * STORES + seeks - 1).unwrap() = if found {
+			OWNING
+		} else {
+			PLAIN
+		};
 		found
 	}
 
 	mut method& reaches(evaluator: &mut Evaluator, ty: usize, seeks: usize) -> bool {
-		let key = ty * 6 + seeks - 1;
+		let key = ty * STORES + seeks - 1;
 		while self.reach.len <= key {
 			self.reach.push(UNKNOWN);
 		}
@@ -89,9 +100,10 @@ impl Ownership {
 		let cycles = self.cycles;
 		self.reach[key] = VISITING;
 		let info = *evaluator.types.all.try_index(ty).unwrap();
+		let writes = seeks == WRITES || seeks == STORES;
 		let wanted: usize = if seeks == SHARES || seeks == ALIASES {
 			TypeInfo::SHARED
-		} else if seeks == LENDS || seeks == WRITES {
+		} else if seeks == LENDS || writes {
 			TypeInfo::REF
 		} else if seeks == FLEXES {
 			TypeInfo::UNION
@@ -100,13 +112,14 @@ impl Ownership {
 		};
 		let unknown = info.abstract
 			&& seeks != SHARES
+			&& seeks != STORES
 			&& (seeks == LENDS || seeks == ALIASES || !evaluator.copies(ty));
 		let loose = seeks == ALIASES
 			&& info.kind == TypeInfo::REF
 			&& (!info.mutable || info.of == evaluator.types.never);
 		let found = unknown
 			|| loose
-			|| (info.kind == wanted && (seeks != WRITES || info.mutable))
+			|| (info.kind == wanted && (!writes || info.mutable))
 			|| self.any(evaluator, ty, seeks);
 		*self.reach.try_index(key).unwrap() = if found {
 			OWNING
@@ -118,35 +131,75 @@ impl Ownership {
 		found
 	}
 
+	mut method& stored(evaluator: &mut Evaluator, ty: usize, within: bool, seen: &mut Vec(usize)) {
+		let key = ty * 2 + within.into_usize();
+		if seen.contains(&key) {
+			return;
+		}
+		seen.push(key);
+		let info = *evaluator.types.all.try_index(ty).unwrap();
+		if info.is_pointer() || info.wraps() {
+			self.stored(evaluator, info.of, within || info.kind == TypeInfo::SHARED, seen);
+		}
+		for i in 0..evaluator.parts(ty) {
+			self.stored(evaluator, evaluator.part(ty, i), within, seen);
+		}
+	}
+
 	mut method& any(evaluator: &mut Evaluator, ty: usize, seeks: usize) -> bool {
 		let info = *evaluator.types.all.try_index(ty).unwrap();
 		let through = (seeks == SHARES
 			|| seeks == LENDS
-			|| (seeks == WRITES && info.kind != TypeInfo::REF))
+			|| ((seeks == WRITES || seeks == STORES) && info.kind != TypeInfo::REF))
 			&& info.is_pointer();
 		if info.kind == TypeInfo::ARRAY || info.kind == TypeInfo::ARRAY_HEAD || through {
 			return self.reaches(evaluator, info.of, seeks);
 		}
+		for i in 0..evaluator.parts(ty) {
+			if self.reaches(evaluator, evaluator.part(ty, i), seeks) {
+				return true;
+			}
+		}
+		false
+	}
+
+	mut method& bits(evaluator: &mut Evaluator, ty: usize, offset: usize) -> usize {
+		let info = *evaluator.types.all.try_index(ty).unwrap();
+		if info.kind == TypeInfo::OWNED || info.kind == TypeInfo::SHARED {
+			return OWNS;
+		}
+		if info.kind == TypeInfo::REF {
+			return LENT;
+		}
+		if info.kind == TypeInfo::ARRAY {
+			let stride = evaluator.types.all.try_index(info.of).unwrap().size;
+			if stride != 0 {
+				return self.bits(evaluator, info.of, offset % stride);
+			}
+		}
+		let found: usize = 0;
 		if info.kind == TypeInfo::UNION {
 			for i in 0..info.count {
-				if self.reaches(
-					evaluator,
-					*evaluator.types.members.try_index(info.of + i).unwrap(),
-					seeks,
-				) {
-					return true;
-				}
+				found = found
+					| self.bits(
+						evaluator,
+						*evaluator.types.members.try_index(info.of + i).unwrap(),
+						offset,
+					);
 			}
 		}
 		if info.kind == TypeInfo::STRUCT {
 			let fields = evaluator.fields(ty, 0);
 			for i in 0..fields.count {
-				if self.reaches(evaluator, evaluator.types.field(fields, i).ty, seeks) {
-					return true;
+				let field = evaluator.types.field(fields, i);
+				if field.offset <= offset
+					&& offset < field.offset + evaluator.types.all.try_index(field.ty).unwrap().size
+				{
+					found = self.bits(evaluator, field.ty, offset - field.offset);
 				}
 			}
 		}
-		false
+		found
 	}
 
 	mut method& parts(evaluator: &mut Evaluator, ty: usize, apart: bool, at: usize) -> Span {

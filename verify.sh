@@ -13,6 +13,11 @@ echo "fixed point"
 ./build/stage2 compiler/language_server.evg --check -o build/evergreen-lsp.next
 mv build/evergreen-lsp.next build/evergreen-lsp
 node editor/test/lsp.test.mjs build/evergreen-lsp
+if command -v tree-sitter > /dev/null; then
+	bash editor/test/grammar.sh
+else
+	echo "editor grammar skipped: no tree-sitter"
+fi
 ./build/stage2 compiler/fmt_check.evg -o build/fmt-check
 bash tests/fmt/check.sh "$PWD/build/stage2" "$PWD/build/fmt-check"
 EVG=build/stage2 bash tests/run.sh
@@ -32,6 +37,7 @@ done
 echo "wasm tests pass"
 bash tests/shared/check.sh "$PWD/build/stage2"
 bash tests/main/check.sh "$PWD/build/stage2"
+bash tests/twice/check.sh "$PWD/build/stage2"
 lacking=
 for flag in avx2 bmi1 bmi2 fma movbe abm f16c; do
 	grep -qw "$flag" /proc/cpuinfo || lacking=$flag

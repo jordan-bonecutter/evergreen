@@ -16,11 +16,13 @@ use inst::Inst;
 use instance_key::InstanceKey;
 use inst::little_endian;
 use integer::Integer128;
+use local::Local;
 use loop::Loop;
 use node::*;
 use operand::Operand;
 use operator::*;
 use ownership::Ownership;
+use ownership::destructor;
 use pair::Pair;
 use paused::Paused;
 use place::Place;
@@ -59,6 +61,7 @@ type Lowering = struct {
 	last: usize;
 	raw: usize;
 	ownership: Ownership;
+	aliased: HashMap(usize, bool);
 	known: WellKnown;
 	nothing: Operand;
 	diverged: Operand;
@@ -158,6 +161,7 @@ impl Lowering {
 		Self {
 			raw: evaluator.types.pointer(TypeInfo::REF, evaluator.types.never, true),
 			ownership: Ownership::new(),
+			aliased: HashMap(usize, bool)::new(),
 			known: WellKnown::find(evaluator),
 			nothing: Operand::frame(evaluator.types.unit, Place::none(), false),
 			diverged: Operand::frame(evaluator.types.never, Place::none(), false),
@@ -1531,6 +1535,55 @@ impl Lowering {
 		0
 	}
 
+	mut method& writer(function: usize) -> Option(Local) {
+		let inner = self.evaluator.functions.try_index(function).unwrap().scope;
+		while inner != 0 {
+			let scope = *self.evaluator.scopes.all.try_index(inner).unwrap();
+			let local = if self.evaluator.templates.contains(&inner) { scope.locals } else { 0 };
+			while local != 0 {
+				let found = *self.evaluator.scopes.locals.try_index(local).unwrap();
+				if found.value.kind == Value::TYPE && self.stores(found.value.id()) {
+					return Option(Local)::some(found);
+				}
+				local = found.next;
+			}
+			inner = scope.parent;
+		}
+		Option(Local)::none()
+	}
+
+	mut method& unmoved(index: usize, at: usize, message: String) -> never {
+		let writer = self.writer(*self.queue.try_index(index).unwrap());
+		if writer.is_none() {
+			self.fail(at, message);
+		}
+		let called = *self.queue.try_index(index).unwrap();
+		let routine = index;
+		let site = at;
+		let caller: usize = 0;
+		while caller < routine {
+			let above = self.call_site(caller, routine);
+			caller += 1;
+			if above != 0 {
+				let given = self.writer(*self.queue.try_index(routine).unwrap());
+				if given.is_some() {
+					writer = given;
+					called = *self.queue.try_index(routine).unwrap();
+				}
+				site = above;
+				routine = caller - 1;
+				let settled = self.writer(*self.queue.try_index(routine).unwrap()).is_none()
+					&& self.evaluator.roots.owns(self.evaluator.sources.file_at(site).path);
+				caller = if settled { routine } else { 0 };
+			}
+		}
+		let named = writer.unwrap();
+		self.fail(
+			site,
+			"`{self.spoken(called, site)}` moves values of `{named.name}` in a way a `&mut` cannot be, and here `{named.name}` is `{self.show(named.value.id())}`: at {self.evaluator.sources.place(at)} {message}",
+		)
+	}
+
 	method& show(ty: usize) -> String {
 		let shown = self.evaluator.types.show(ty);
 		if self.evaluator.ideals == 0 {
@@ -1867,6 +1920,15 @@ impl Lowering {
 			.try_index(self.evaluator.functions.try_index(id).unwrap().declaration)
 			.unwrap();
 		let signature = self.evaluator.signature(id);
+		if self.evaluator.tree.count(declaration.requires) != 0
+			&& signature.parameters.count == 1
+			&& destructor(self.evaluator, self.evaluator.parameter(signature, 0)) == id
+		{
+			self.fail(
+				self.evaluator.at(self.evaluator.tree.item(declaration.requires, 0)),
+				"a `drop` cannot have a `where`: it also runs where nobody can prove it; state it as a `fact` of `{self.show(self.evaluator.parameter(signature, 0))}`",
+			);
+		}
 		let modified = self.evaluator.tree.count(declaration.modifies);
 		let stated = modified
 			+ self.evaluator.tree.count(declaration.requires)
@@ -3528,8 +3590,135 @@ impl Lowering {
 		self.ownership.writes(self.evaluator, ty)
 	}
 
-	mut method& aliases(ty: usize) -> bool {
-		self.ownership.aliases(self.evaluator, ty)
+	mut method& stores(ty: usize) -> bool {
+		self.ownership.stores(self.evaluator, ty)
+	}
+
+	mut method& aliases(ty: usize, handed: usize) -> bool {
+		if handed == 0 || !self.ownership.aliases(self.evaluator, ty) {
+			return self.ownership.aliases(self.evaluator, ty);
+		}
+		let key = (ty << 32) | handed;
+		let known = self.aliased.get(&key);
+		if known.is_some() {
+			return *known.unwrap();
+		}
+		let stored = Vec(usize)::new();
+		self.ownership.stored(self.evaluator, handed, false, &mut stored);
+		let found = self.lends_stored(ty, &stored);
+		self.aliased.insert(key, found);
+		found
+	}
+
+	mut method& lends_stored(ty: usize, stored: &Vec(usize)) -> bool {
+		let info = *self.evaluator.types.all.try_index(ty).unwrap();
+		if info.is_pointer() {
+			return (info.kind == TypeInfo::REF && self.is_never(info.of))
+				|| (info.kind != TypeInfo::OWNED
+					&& !info.mutable
+					&& self.may_store(stored, info.of));
+		}
+		if info.wraps() {
+			return self.lends_stored(info.of, stored);
+		}
+		for i in 0..self.evaluator.parts(ty) {
+			if self.lends_stored(self.evaluator.part(ty, i), stored) {
+				return true;
+			}
+		}
+		info.abstract
+	}
+
+	mut method& may_store(stored: &Vec(usize), ty: usize) -> bool {
+		let info = *self.evaluator.types.all.try_index(ty).unwrap();
+		let inner = if info.wraps() { info.of } else { self.evaluator.refined(ty) };
+		if inner != 0 {
+			return self.may_store(stored, inner);
+		}
+		for i in 0..(if info.kind == TypeInfo::UNION { info.count } else { 0 }) {
+			if self.may_store(stored, self.evaluator.part(ty, i)) {
+				return true;
+			}
+		}
+		if info.kind != TypeInfo::STRUCT {
+			return info.kind != TypeInfo::UNION;
+		}
+		let viewed = self.any_bytes(ty, 0);
+		for i in 0..stored.len {
+			if stored[i] % 2 == 1 && self.meets(stored[i] / 2, ty, viewed) {
+				return true;
+			}
+		}
+		false
+	}
+
+	mut method& meets(one: usize, other: usize, viewed: bool) -> bool {
+		let info = *self.evaluator.types.all.try_index(one).unwrap();
+		let with = *self.evaluator.types.all.try_index(other).unwrap();
+		if info.kind != TypeInfo::STRUCT {
+			let run = info.kind == TypeInfo::ARRAY || info.kind == TypeInfo::ARRAY_HEAD;
+			return info.abstract || self.is_never(one) || (viewed && run);
+		}
+		info.body == with.body && info.count == with.count && self.may_equal(one, other)
+	}
+
+	mut method& same_bytes(ty: usize) -> usize {
+		let info = *self.evaluator.types.all.try_index(ty).unwrap();
+		if info.kind == TypeInfo::SHAPE {
+			return info.of;
+		}
+		let base = self.evaluator.refined(ty);
+		if base != 0 { base } else { self.evaluator.unsealed(ty) }
+	}
+
+	mut method& may_equal(one: usize, other: usize) -> bool {
+		if self.same_bytes(one) != 0 {
+			return self.may_equal(self.same_bytes(one), other);
+		}
+		if self.same_bytes(other) != 0 {
+			return self.may_equal(one, self.same_bytes(other));
+		}
+		let info = *self.evaluator.types.all.try_index(one).unwrap();
+		let with = *self.evaluator.types.all.try_index(other).unwrap();
+		if one == other
+			|| info.abstract
+			|| with.abstract
+			|| info.kind == TypeInfo::UNION
+			|| with.kind == TypeInfo::UNION
+			|| self.evaluator.carries(one)
+			|| self.evaluator.carries(other)
+		{
+			return true;
+		}
+		if info.kind != with.kind || info.kind == TypeInfo::MADE {
+			return false;
+		}
+		if info.is_pointer() || info.wraps() {
+			return self.may_equal(info.of, with.of);
+		}
+		if info.body != with.body || info.count != with.count {
+			return false;
+		}
+		let home = self.evaluator.template_of(one);
+		let against = self.evaluator.template_of(other);
+		if home == 0 || against == 0 {
+			return true;
+		}
+		let left = self.evaluator.scopes.all.try_index(home).unwrap().locals;
+		let right = self.evaluator.scopes.all.try_index(against).unwrap().locals;
+		while left != 0 && right != 0 {
+			let first = *self.evaluator.scopes.locals.try_index(left).unwrap();
+			let second = *self.evaluator.scopes.locals.try_index(right).unwrap();
+			if first.value.kind == Value::TYPE
+				&& second.value.kind == Value::TYPE
+				&& !self.may_equal(first.value.id(), second.value.id())
+			{
+				return false;
+			}
+			left = first.next;
+			right = second.next;
+		}
+		true
 	}
 
 	mut method& fragile(ty: usize) -> bool {
@@ -3540,11 +3729,27 @@ impl Lowering {
 		self.ownership.arrayed(self.evaluator, ty)
 	}
 
+	mut method& bits(ty: usize, offset: usize) -> usize {
+		self.ownership.bits(self.evaluator, ty, offset)
+	}
+
+	mut method& ambiguous(operand: Operand) -> bool {
+		let slot = self.slots.try_index(operand.place.slot).unwrap().ty;
+		slot != operand.ty
+			&& self.bits(slot, operand.place.offset) == Ownership::OWNS | Ownership::LENT
+	}
+
 	mut method& peek(operand: Operand, at: usize) -> Place {
-		if !operand.indirect {
+		if !operand.indirect && !self.ambiguous(operand) {
 			return operand.place;
 		}
 		let to = self.slot(self.raw, at);
+		if !operand.indirect {
+			let owns = self.bits(operand.ty, 0) == Ownership::OWNS;
+			let size = self.evaluator.types.pointer_size;
+			self.emit(Inst::pointer(to, operand.place, size, owns), self.raw, at);
+			return to;
+		}
 		let inst = Inst::load(to, operand.place, operand.offset, self.evaluator.types.pointer_size);
 		inst.number = operand.ty;
 		self.emit(inst, self.raw, at);
@@ -5568,7 +5773,18 @@ impl Lowering {
 				"nothing checks a cast from `{self.show(value.ty)}` to `{self.show(target)}`, so it needs a `by \{trustme\}` function",
 			);
 		}
-		let plain = lent || (!self.owning(value.ty) && !self.owning(target));
+		let plain = !self.owning(value.ty) && !self.owning(target);
+		if lent {
+			let pointer = value.retyped(target);
+			if value.indirect {
+				self.taken(pointer, at);
+			}
+			pointer.place = self.peek(value, at);
+			pointer.offset = 0;
+			pointer.indirect = false;
+			pointer.view = false;
+			return pointer;
+		}
 		if plain && self.size(target, at) <= self.size(value.ty, at) {
 			if !inward {
 				return if self.narrows(value.ty, target) {

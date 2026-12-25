@@ -3,7 +3,8 @@
 
 parser/evergreen.so: src/parser.c
 	mkdir -p parser
-	tree-sitter build --output $@
+	tree-sitter build --output $@.next
+	mv $@.next $@
 
 src/parser.c: grammar.js
 	tree-sitter generate

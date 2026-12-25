@@ -23,13 +23,13 @@ library() {
 		find "$PWD/machines/$1" -maxdepth 1 -name '*.evg'
 	} | sort -u | grep -Ev "$3" | xargs "$EVG" --library --root "$PWD" --machine "$1" --platform "$2"
 }
-library x86_64 x86_64-linux "/std/ui/|$JNI|$WIDE"
-library x86_64/v3 x86_64-linux "/std/ui/|$JNI"
-library x86_64/shared x86_64-linux/shared "/std/ui/|$JNI|$WIDE"
-library aarch64 android/aarch64 "/std/ui/|$JNI|$ACTIVITY|$WIDE"
-library aarch64/shared android/aarch64/shared/native_activity "/std/ui/|$WIDE"
-library x86_64/shared android/x86_64/shared/native_activity "/std/ui/|$WIDE"
-library wasm32 wasm32-wasi "/std/ui/|$JNI|$LINUX|$WIDE"
+library x86_64 x86_64-linux "/std/(ui|html)/|$JNI|$WIDE"
+library x86_64/v3 x86_64-linux "/std/(ui|html)/|$JNI"
+library x86_64/shared x86_64-linux/shared "/std/(ui|html)/|$JNI|$WIDE"
+library aarch64 android/aarch64 "/std/(ui|html)/|$JNI|$ACTIVITY|$WIDE"
+library aarch64/shared android/aarch64/shared/native_activity "/std/(ui|html)/|$WIDE"
+library x86_64/shared android/x86_64/shared/native_activity "/std/(ui|html)/|$WIDE"
+library wasm32 wasm32-wasi "/std/(ui|html)/|$JNI|$LINUX|$WIDE"
 library wasm32 wasm32-web "/std/(env|fs)\.evg$|/std/ui/(android|gles)/|$JNI|$LINUX|$WIDE"
 root=build/untyped
 rm -rf "$root"
@@ -39,6 +39,14 @@ sed -i 's/^\tlet filled: usize = 0;/\tlet filled = 0;/' "$root/std/random.evg"
 wanted="$root/std/random.evg:4:15: this number needs a type, as in \`let x: u64 = 1;\`, needed by \`fill\` called at tests/library/untyped.evg:5:6"
 if [ "$("$EVG" --root "$root" tests/library/untyped.evg -o build/untyped/out 2>&1)" != "$wanted" ]; then
 	echo "FAIL library/untyped: a number without a type in the library is not reported where it stands"
+	exit 1
+fi
+cp tests/library/spill.evg "$root/std/spill.evg"
+"$EVG" --root "$root" tests/library/spilled_numbers.evg --check -o build/untyped/numbers
+[ "$(build/untyped/numbers)" = 2 ]
+wanted="tests/library/spilled_writers.evg:6:17: \`same\` moves values of \`T\` in a way a \`&mut\` cannot be, and here \`T\` is \`&mut usize\`: at $root/std/spill.evg:4:12 two references passed to this call reach \`items\`, and one of them can write to it"
+if [ "$("$EVG" --root "$root" tests/library/spilled_writers.evg -o build/untyped/out 2>&1)" != "$wanted" ]; then
+	echo "FAIL library/spilled_writers: a type only the library asks for is not borrow-checked"
 	exit 1
 fi
 echo "the library is verified"

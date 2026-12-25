@@ -22,7 +22,7 @@ Code days and the wasm32 tests.
 | Step | Files | What it does |
 |------|-------|--------------|
 | Parse | `lexer`, `parser`, `tree`, `node` | Source to a flat tree of `Node`s |
-| Evaluate | `evaluator`, `types`, `value`, `builtins` | Runs ideal code: types, constants, the functions an `ideal fn` returns, and the target's own functions |
+| Evaluate | `evaluator`, `types`, `value`, `builtins` | Runs ideal code: types, constants, the functions an `ideal fn` returns, and the target's own functions. A file is one module however it is named: `load` knows it by its real path, and messages show the name it was first loaded by |
 | Lower | `lowering`, `inst`, `routine` | Every function reachable from `main` becomes a routine: instructions over slots in a frame. So does every other function in the program's own files, so that it is checked; `ideal fn`s and what they return are checked where they are used. Contracts, facts and casts become proof instructions between `GHOST` and `REAL`. A field read assumes its struct's facts, except where every fact links a union field's `typeof` to other fields (`Node`, `Value`, `Option`): there only a read of a union field assumes them, and a write, move or lending call through another field assumes them just before it |
 | Check | `check`, `borrows`, `areas`, `ownership`, `summary` | Moves, drops and references. Leaves one summary per routine: what it frees, writes and keeps. Routines that call each other are summarised together until nothing grows, re-checking in each round only those whose callees' summaries grew |
 | Verify | `verifier`, `cell` | Runs each routine symbolically and hands every obligation to the prover. A routine of a generic is run once, with its parameters abstract. A call forgets what it may write behind a `&mut` argument only in the fields its callee's summary writes, directly or through memory they own or borrow. Then strips the proof instructions |
@@ -60,6 +60,14 @@ that may own, lend and write, it has only its bounds' members, and
 `size_of(T)` and `needs_drop(T)` lower to unknown values, so both arms of an
 `if` on them are verified. What it calls is lowered for the same `T`, so the
 summaries the proof relies on cover what any type could do.
+
+One thing about `T` is left to the types that are used: whether what it holds
+writes. `made.push(items.pop_last())` passes the borrow check for the abstract
+`T`, though for `&mut usize` the two arguments may reach one number. The borrow
+check runs for every type, whichever proof it shares, and refuses
+`turned<&mut usize>` at the call that asks for it
+(`tests/reject/generic_moves_writers`). A write through such a `T` is still
+counted as one in the summary.
 
 The verifier then skips a routine of `Vec<usize>` when the same declaration
 was verified in the abstract instance. It does not skip, and so verifies the
