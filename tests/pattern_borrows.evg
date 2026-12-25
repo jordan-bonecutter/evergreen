@@ -1,0 +1,130 @@
+use std::box::Box;
+
+type Label = struct {
+	name: str;
+};
+
+type Words = struct {
+	text: String;
+	label: Label;
+};
+
+type Held = struct {
+	data: owned(u64);
+};
+
+impl Held {
+	method drop() {
+		Box<u64>::adopt(self.data);
+	}
+}
+
+type Element = struct {
+	tag: str;
+	keys: Vec<u64>;
+	class: String;
+	children: Vec<Node>;
+};
+
+type Body = pattern {
+	Named(str),
+	Text(Words),
+	Many(Vec<Node>),
+	Boxed(Box<Node>),
+	Marked(Element),
+};
+
+type Node = struct {
+	body: Body;
+	size: u64;
+};
+
+type Either = pattern {
+	Kept(Box<u64>),
+	Lent(&const u64),
+};
+
+fn named(name: str) -> Node {
+	Node { body: Body::Named(name), size: 1 }
+}
+
+fn boxed(inner: Node) -> Node {
+	let size = inner.size;
+	Node { body: Body::Boxed(Box<Node>::new(inner)), size: size + 1 }
+}
+
+fn pair(left: Node, right: Node) -> Node {
+	let size = left.size + right.size;
+	let nodes = Vec<Node>::new();
+	nodes.push(left);
+	nodes.push(right);
+	Node { body: Body::Many(nodes), size: size + 1 }
+}
+
+fn marked(tag: str, child: Node) -> Node {
+	let size = child.size;
+	let children = Vec<Node>::new();
+	children.push(child);
+	Node {
+		body: Body::Marked(Element {
+			tag: tag,
+			keys: Vec<u64>::new(),
+			class: "wide",
+			children: children,
+		}),
+		size: size + 1,
+	}
+}
+
+fn names(node: &Node, into: &mut String) {
+	match &node.body {
+		Named(name) => into.push_str(*name),
+		Text(words) => {
+			into.push_str(words.text.as_str());
+			into.push_str(words.label.name);
+		}
+		Many(nodes) => {
+			for i in 0..nodes.len {
+				names(&nodes[i], into);
+			}
+		}
+		Boxed(inner) => names(inner.get(), into),
+		Marked(element) => {
+			into.push_str(element.tag);
+			for i in 0..element.children.len {
+				names(&element.children[i], into);
+			}
+		}
+	}
+}
+
+fn first(node: Node) -> str {
+	match node.body {
+		Named(name) => name,
+		Text(words) => words.label.name,
+		Many(nodes) => first(nodes.pop().unwrap()),
+		Boxed(inner) => first(inner.unwrap()),
+		Marked(element) => element.tag,
+	}
+}
+
+fn read(either: Either, other: &const u64) -> &const u64 {
+	match either {
+		Kept(held) => other,
+		Lent(at) => at,
+	}
+}
+
+fn main() {
+	let text = Node { body: Body::Text(Words { text: "t", label: Label { name: "l" } }), size: 1 };
+	let tree = boxed(marked("m", boxed(pair(boxed(named("a")), pair(text, named("b"))))));
+	let into = String::new();
+	names(&tree, &mut into);
+	print("{into} {tree.size}\n");
+	print("{first(tree)} {first(boxed(boxed(named("deep"))))}\n");
+	let three: u64 = 3;
+	let four: u64 = 4;
+	print("{*read(Either::Lent(&three), &four)} {*read(Either::Kept(Box<u64>::new(5)), &four)}\n");
+	let held = Held { data: Box<u64>::new(6).leak() };
+	print("{*(held.data as &u64)}\n");
+}

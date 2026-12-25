@@ -3540,11 +3540,27 @@ impl Lowering {
 		self.ownership.arrayed(self.evaluator, ty)
 	}
 
+	mut method& bits(ty: usize, offset: usize) -> usize {
+		self.ownership.bits(self.evaluator, ty, offset)
+	}
+
+	mut method& ambiguous(operand: Operand) -> bool {
+		let slot = self.slots.try_index(operand.place.slot).unwrap().ty;
+		slot != operand.ty
+			&& self.bits(slot, operand.place.offset) == Ownership::OWNS | Ownership::LENT
+	}
+
 	mut method& peek(operand: Operand, at: usize) -> Place {
-		if !operand.indirect {
+		if !operand.indirect && !self.ambiguous(operand) {
 			return operand.place;
 		}
 		let to = self.slot(self.raw, at);
+		if !operand.indirect {
+			let owns = self.bits(operand.ty, 0) == Ownership::OWNS;
+			let size = self.evaluator.types.pointer_size;
+			self.emit(Inst::pointer(to, operand.place, size, owns), self.raw, at);
+			return to;
+		}
 		let inst = Inst::load(to, operand.place, operand.offset, self.evaluator.types.pointer_size);
 		inst.number = operand.ty;
 		self.emit(inst, self.raw, at);
@@ -5568,7 +5584,15 @@ impl Lowering {
 				"nothing checks a cast from `{self.show(value.ty)}` to `{self.show(target)}`, so it needs a `by \{trustme\}` function",
 			);
 		}
-		let plain = lent || (!self.owning(value.ty) && !self.owning(target));
+		let plain = !self.owning(value.ty) && !self.owning(target);
+		if lent {
+			let pointer = value.retyped(target);
+			pointer.place = self.peek(value, at);
+			pointer.offset = 0;
+			pointer.indirect = false;
+			pointer.view = false;
+			return pointer;
+		}
 		if plain && self.size(target, at) <= self.size(value.ty, at) {
 			if !inward {
 				return if self.narrows(value.ty, target) {
