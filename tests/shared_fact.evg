@@ -1,5 +1,4 @@
-use std::alloc::make;
-use std::alloc::unmake;
+use std::box::Box;
 use std::counted::Counted;
 use std::rc::Rc;
 
@@ -25,7 +24,7 @@ fn main() {
     let outer = Rc(Rc(u64))::new(second.copy());
     print("{peek(&first.payload)} {*outer.get().get()} {outer.payload.count}\n");
 
-    let fresh = make(Counted(u8))(Counted(u8) { data: 9, count: 1 });
+    let fresh = Box<Counted(u8)>::new(Counted(u8) { data: 9, count: 1 }).leak();
     fresh.count = 1;
     let both = Both { payload: fresh as shared(Counted(u8)), extra: 3 };
     let seen: u8 = 0;
@@ -35,10 +34,10 @@ fn main() {
         both.payload.count = 1;
     }
     print("{seen} {both.extra} {both.payload.count}\n");
-    unmake(Counted(u8))(both.payload as owned(Counted(u8)));
+    Box<Counted(u8)>::adopt(both.payload as owned(Counted(u8))).unwrap();
 
-    let free = make(Counted(bool))(Counted(bool) { data: true, count: 9 }) as shared(Counted(bool));
+    let free = Box<Counted(bool)>::new(Counted(bool) { data: true, count: 9 }).leak() as shared(Counted(bool));
     free.count = 4;
     print("{free.count}\n");
-    unmake(Counted(bool))(free as owned(Counted(bool)));
+    Box<Counted(bool)>::adopt(free as owned(Counted(bool))).unwrap();
 }

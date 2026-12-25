@@ -1,7 +1,7 @@
-use std::alloc::allocate;
-use std::alloc::make;
-use std::alloc::release;
-use std::alloc::unmake;
+use std::alloc::Allocator;
+use std::alloc::Global;
+use std::alloc::block;
+use std::box::Box;
 
 type Noisy = struct {
     id: usize;
@@ -17,7 +17,7 @@ type Nothing = struct {
 };
 
 fn boxed<T>(value: T) -> owned(T) {
-    let memory = allocate(size_of(T)) as owned(T | shape(T));
+    let memory = Global {}.try_allocate(size_of(T)).or_panic().data as owned(T | shape(T));
     *memory = value;
     memory as owned(T)
 }
@@ -25,27 +25,27 @@ fn boxed<T>(value: T) -> owned(T) {
 fn opened<T>(memory: owned(T)) -> T {
     let hole = memory as owned(T | shape(T));
     let value = *hole as T;
-    release(hole as owned(array_head(u8 | shape(u8))), size_of(T));
+    Global {}.free(block(hole as owned(array_head(u8 | shape(u8))), size_of(T)));
     value
 }
 
 fn summed(count: usize) -> u64 where count < 1000 {
-    let items = allocate(count * 8) as owned(array_head(u64 | shape(u64), n: ideal count));
+    let items = Global {}.try_allocate(count * 8).or_panic().data as owned(array_head(u64 | shape(u64), n: ideal count));
     let total: u64 = 0;
     for i in 0..count {
         items[i] = i.into_u64();
         total += items[i] as u64;
     }
-    release(items as owned(array_head(u8 | shape(u8))), count * 8);
+    Global {}.free(block(items as owned(array_head(u8 | shape(u8))), count * 8));
     total
 }
 
 fn main() {
     let noisy = opened<Noisy>(boxed<Noisy>(Noisy { id: 9 }));
     print("{noisy.id} {opened<u8>(boxed<u8>(4))} {summed(10)}\n");
-    let nothings = allocate(0) as owned(array_head(Nothing | shape(Nothing), n: ideal 1000));
+    let nothings = Global {}.try_allocate(0).or_panic().data as owned(array_head(Nothing | shape(Nothing), n: ideal 1000));
     nothings[999] = Nothing {};
-    release(nothings as owned(array_head(u8 | shape(u8))), 0);
-    let kept = make(Noisy)(Noisy { id: 3 }) as owned(Noisy | shape(Noisy)) as owned(Noisy);
-    print("{unmake(Noisy)(kept).id}\n");
+    Global {}.free(block(nothings as owned(array_head(u8 | shape(u8))), 0));
+    let kept = Box<Noisy>::new(Noisy { id: 3 }).leak() as owned(Noisy | shape(Noisy)) as owned(Noisy);
+    print("{Box<Noisy>::adopt(kept).unwrap().id}\n");
 }
