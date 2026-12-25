@@ -1,0 +1,54 @@
+use std::crypto::digest::Digest;
+use std::crypto::hash::Hash;
+
+type Hmac<H: Hash> = struct {
+	inner: H;
+	outer: H;
+};
+
+impl<H> Hmac<H> {
+	fn new(key: str) -> Self {
+		let block = H::block_size();
+		let zeroed: array(u8, 128) = [0; 128];
+		if key.len > block {
+			let short = H::digest(key);
+			for at in 0..short.len {
+				zeroed[at] = short.bytes[at];
+			}
+		} else {
+			for at in 0..key.len {
+				zeroed[at] = key.data[at];
+			}
+		}
+		let inner = H::new();
+		let outer = H::new();
+		let inner_pad = masked(zeroed, 0x36);
+		let outer_pad = masked(zeroed, 0x5c);
+		inner.update(str { data: &inner_pad[0..block], len: block });
+		outer.update(str { data: &outer_pad[0..block], len: block });
+		Self { inner: inner, outer: outer }
+	}
+
+	fn mac(key: str, bytes: str) -> Digest ensures 32 <= result.len {
+		let hmac = Self::new(key);
+		hmac.update(bytes);
+		hmac.finish()
+	}
+
+	mut method& update(bytes: str) {
+		self.inner.update(bytes);
+	}
+
+	method finish() -> Digest ensures 32 <= result.len {
+		let outer = self.outer;
+		outer.update(self.inner.finish().as_str());
+		outer.finish()
+	}
+}
+
+fn masked(key: array(u8, 128), mask: u8) -> array(u8, 128) {
+	for at in 0..128 {
+		key[at] = key[at] ^ mask;
+	}
+	key
+}

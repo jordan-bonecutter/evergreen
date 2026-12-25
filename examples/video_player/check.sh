@@ -7,7 +7,7 @@ root=$(cd "$here/../.." && pwd)
 work=$root/build/ui
 mkdir -p "$work"
 cd "$here"
-"$compiler" sample.evg --root "$root" ${CHECK:+--check} -o "$work/video_sample"
+"$compiler" sample/main.evg --root "$root" ${CHECK:+--check} -o "$work/video_sample"
 "$work/video_sample" "$work/sample.mpg"
 for program in main local; do
 	"$compiler" $program.evg --machine wasm32 --platform wasm32-web --root "$root" ${CHECK:+--check} -o "$work/video_player_$program.wasm"

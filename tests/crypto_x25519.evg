@@ -1,0 +1,69 @@
+use std::crypto::hex::decode;
+use std::crypto::hex::encode;
+use std::crypto::x25519::x25519_public_key;
+use std::crypto::x25519::x25519;
+
+fn key(text: str) -> array(u8, 32) {
+	let bytes = decode(text).expect("not hex: {text}");
+	let view = bytes.as_str();
+	if view.len != 32 {
+		panic("an X25519 key is 32 bytes");
+	}
+	let out: array(u8, 32) = [0; 32];
+	for at in 0..32 {
+		out[at] = view.data[at];
+	}
+	out
+}
+
+fn show(bytes: array(u8, 32)) {
+	print("{encode(str { data: &bytes[0..32], len: 32 })}\n");
+}
+
+fn exchange(scalar: str, point: str) {
+	let k = key(scalar);
+	let u = key(point);
+	show(x25519(str { data: &k[0..32], len: 32 }, str { data: &u[0..32], len: 32 }));
+}
+
+fn iterated() {
+	let k: array(u8, 32) = [0; 32];
+	k[0] = 9;
+	let u = k;
+	for round in 0..1000 {
+		let next = x25519(str { data: &k[0..32], len: 32 }, str { data: &u[0..32], len: 32 });
+		u = k;
+		k = next;
+		if round == 0 {
+			show(k);
+		}
+	}
+	show(k);
+}
+
+fn agreement(alice: str, bob: str) {
+	let a = key(alice);
+	let b = key(bob);
+	let alice_public = x25519_public_key(str { data: &a[0..32], len: 32 });
+	let bob_public = x25519_public_key(str { data: &b[0..32], len: 32 });
+	show(alice_public);
+	show(bob_public);
+	show(x25519(str { data: &a[0..32], len: 32 }, str { data: &bob_public[0..32], len: 32 }));
+	show(x25519(str { data: &b[0..32], len: 32 }, str { data: &alice_public[0..32], len: 32 }));
+}
+
+fn main() {
+	exchange(
+		"a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4",
+		"e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c",
+	);
+	exchange(
+		"4b66e9d4d1b4673c5ad22691957d6af5c11b6421e0ea01d42ca4169e7918ba0d",
+		"e5210f12786811d3f4b7959d0538ae2c31dbe7106fc03c3efc4cd549c715a493",
+	);
+	iterated();
+	agreement(
+		"77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+		"5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb",
+	);
+}
