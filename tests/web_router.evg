@@ -1,0 +1,266 @@
+use std::http::handler::Handler;
+use std::http::request::Request;
+use std::http::response::Response;
+use std::json::from_json::FromJson;
+use std::json::shape_error::ShapeError;
+use std::json::value::Value;
+use std::result::Result;
+use std::web::body::Body;
+use std::web::from_query::FromQuery;
+use std::web::handler0::handler0;
+use std::web::handler1::handler1;
+use std::web::handler2::handler2;
+use std::web::header_map::HeaderMap;
+use std::web::json_body::JsonBody;
+use std::web::layer::Layer;
+use std::web::methods::get;
+use std::web::methods::post;
+use std::web::params::Params;
+use std::web::path::Path;
+use std::web::query::Query;
+use std::web::query_map::QueryMap;
+use std::web::router::Router;
+use std::web::text::Text;
+use std::web::text::text;
+
+type Hits = struct {
+	count: u64;
+};
+
+type Search = struct {
+	words: String;
+	page: u64;
+};
+
+impl FromQuery for Search {
+	fn from_query(query: &QueryMap) -> Result<Search, String> {
+		let words = query.read_text("q");
+		if words is Err {
+			return Result<Search, String>::Err(words.error());
+		}
+		let page = query.get("page").or("1");
+		let number = u64::parse(page);
+		if number is None {
+			return Result<Search, String>::Err("`page` is not a whole number");
+		}
+		Result<Search, String>::Ok(Search { words: words.unwrap(), page: number.unwrap() })
+	}
+}
+
+type Point = struct {
+	x: i64;
+	y: i64;
+};
+
+impl FromJson for Point {
+	fn from_json(value: &Value) -> Result<Point, ShapeError> {
+		let x = value.read_i64("x");
+		let y = value.read_i64("y");
+		if x is Err {
+			return Result<Point, ShapeError>::Err(x.error());
+		}
+		if y is Err {
+			return Result<Point, ShapeError>::Err(y.error());
+		}
+		Result<Point, ShapeError>::Ok(Point { x: x.unwrap(), y: y.unwrap() })
+	}
+}
+
+type Guard = struct {};
+
+type Passed = struct {};
+
+impl Layer for Guard {
+	type Carry = Passed;
+
+	mut method& before(request: &Request) -> Result<Passed, Response> {
+		if request.headers.get("X-Block").is_some() {
+			return Result<Passed, Response>::Err(Response::text(403, "blocked\n"));
+		}
+		Result<Passed, Response>::Ok(Passed {})
+	}
+
+	mut method& after(carry: Passed, request: &Request, response: &mut Response) {
+		response.headers.add("X-Guarded", "yes");
+	}
+}
+
+fn root(hits: &mut Hits) -> Text {
+	hits.count += 1;
+	text("root {hits.count}")
+}
+
+fn new_user(hits: &mut Hits) -> Text {
+	text("the form for a new user")
+}
+
+fn user(hits: &mut Hits, id: Path<u32>) -> Text {
+	text("user {id.value}")
+}
+
+fn remove(hits: &mut Hits, id: Path<u32>) -> Text {
+	text("removed {id.value}")
+}
+
+fn named(hits: &mut Hits, name: Path<String>) -> Text {
+	text("named [{name.value}]")
+}
+
+fn signed(hits: &mut Hits, n: Path<i64>) -> Text {
+	text("signed {n.value}")
+}
+
+fn post_of(hits: &mut Hits, params: Params) -> Text {
+	text("user {params.text("id").or("?")} post {params.text("post").or("?")}")
+}
+
+fn file(hits: &mut Hits, path: Path<String>) -> Text {
+	text("file {path.value}")
+}
+
+fn either(hits: &mut Hits, params: Params) -> Text {
+	text("any {params.text("thing").or("?")} then x")
+}
+
+fn ping(hits: &mut Hits) -> Text {
+	text("pong")
+}
+
+fn version(hits: &mut Hits, params: Params) -> Text {
+	text("api {params.text("v").or("?")} item {params.text("item").or("?")}")
+}
+
+fn api_missing(hits: &mut Hits) -> Text {
+	text("no such api")
+}
+
+fn search(hits: &mut Hits, query: Query<Search>) -> Text {
+	text("search [{query.value.words}] page {query.value.page}")
+}
+
+fn echo(hits: &mut Hits, headers: HeaderMap, body: Body) -> Text {
+	text("{headers.get("X-Name").or("nobody")} said {body.text}")
+}
+
+fn moved(hits: &mut Hits, point: JsonBody<Point>) -> Text {
+	text("moved to {point.value.x},{point.value.y}")
+}
+
+fn trailing(hits: &mut Hits) -> Text {
+	text("with a slash")
+}
+
+fn show(response: Response) {
+	print("{response.status} {response.body.as_str().trim()}");
+	let allow = response.headers.get("Allow");
+	if allow is Some {
+		print(" [Allow: {allow.unwrap()}]");
+	}
+	if response.headers.get("X-Guarded").is_some() {
+		print(" [guarded]");
+	}
+	print("\n");
+}
+
+fn main() {
+	let api = Router<Hits>::new()
+		.route("/ping", get(handler0(ping)))
+		.route("/:v/items/:item", get(handler1(version)))
+		.fallback(handler0(api_missing));
+	let service = Router<Hits>::new()
+		.route("/", get(handler0(root)))
+		.route("/users/:id", get(handler1(user)).delete(handler1(remove)))
+		.route("/users/new", get(handler0(new_user)))
+		.route("/users/:id/posts/:post", get(handler1(post_of)))
+		.route("/names/:name", get(handler1(named)))
+		.route("/signed/:n", get(handler1(signed)))
+		.route("/files/*path", get(handler1(file)))
+		.route("/:thing/x", get(handler1(either)))
+		.nest("/api", api)
+		.route("/search", get(handler1(search)))
+		.route("/echo", post(handler2(echo)))
+		.route("/move", post(handler1(moved)))
+		.route("/trail/", get(handler0(trailing)))
+		.layer(Guard {})
+		.with_state(Hits { count: 0 });
+	let asked: array(str, 30) = [
+		"GET /",
+		"GET /?x=1",
+		"HEAD /",
+		"POST /",
+		"GET /users/7",
+		"GET /users/new",
+		"DELETE /users/7",
+		"PUT /users/7",
+		"GET /users/4294967296",
+		"GET /users/-1",
+		"GET /users/+1",
+		"GET /users/abc",
+		"GET /users/",
+		"GET /users/7/posts/9",
+		"GET /names/two%20words",
+		"GET /names/a%2Fb",
+		"GET /names/%zz",
+		"GET /signed/-12",
+		"GET /signed/+12",
+		"GET /files/a/b/c.txt",
+		"GET /files",
+		"GET /api/x",
+		"GET /users/x",
+		"GET /api/ping",
+		"GET /api/v2/items/5",
+		"GET /api/nothing",
+		"GET /trail/",
+		"GET /trail",
+		"GET /missing",
+		"GET *",
+	];
+	for at in 0..30 {
+		let line = asked[at];
+		let space = std::str::until(line, " ");
+		let request = Request::new(line.slice(0, space), line.after((space + 1).min(line.len)));
+		print("{line} -> ");
+		show(service.handle(&request));
+	}
+	let blocked = Request::new("GET", "/");
+	blocked.headers.add("X-Block", "1");
+	print("blocked -> ");
+	show(service.handle(&blocked));
+	let searches: array(str, 5) = [
+		"/search?q=evergreen",
+		"/search?q=a+b%21&page=3",
+		"/search?page=2",
+		"/search?q=x&page=two",
+		"/search?q=%zz",
+	];
+	for at in 0..5 {
+		print("{searches[at]} -> ");
+		show(service.handle(&Request::new("GET", searches[at])));
+	}
+	let echoed = Request::new("POST", "/echo");
+	echoed.headers.add("x-name", "Ada");
+	echoed.body.push_str("hello");
+	print("echo -> ");
+	show(service.handle(&echoed));
+	let bodies: array(str, 7) = [
+		"\{\"x\": 3, \"y\": -4}",
+		"\{\"x\": 3}",
+		"\{\"x\": 3, \"y\": 1.5}",
+		"\{\"x\": 3, \"y\": 99999999999999999999}",
+		"\{\"x\": ",
+		"[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[",
+		"not json",
+	];
+	for at in 0..7 {
+		let request = Request::new("POST", "/move");
+		request.headers.add("Content-Type", "application/json; charset=utf-8");
+		request.body.push_str(bodies[at]);
+		print("move {bodies[at]} -> ");
+		show(service.handle(&request));
+	}
+	let plain = Request::new("POST", "/move");
+	plain.body.push_str("\{\"x\": 1, \"y\": 2}");
+	print("move without a type -> ");
+	show(service.handle(&plain));
+	print("root was hit {service.state.count} times\n");
+}

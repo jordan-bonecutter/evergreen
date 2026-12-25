@@ -1,0 +1,62 @@
+use platform::objc::object_class;
+use platform::objc::release;
+use platform::objc::retain;
+use std::mem::forget;
+use std::objc::arguments::Arguments;
+use std::objc::class::Class;
+use std::objc::reference::Reference;
+use std::objc::refused::Refused;
+use std::objc::returned::Returned;
+use std::objc::selector::Selector;
+use std::objc::sent::sent;
+use std::result::Result;
+
+type Id = struct {
+	reference: Reference;
+};
+
+impl Drop for Id {
+	method drop() by {trustme} {
+		release(self.word());
+	}
+}
+
+impl Id {
+	fn adopted(word: usize) -> Option<Id> by {trustme} {
+		if word == 0 {
+			return Option<Id>::None();
+		}
+		let slot: usize | Reference = word;
+		Option<Id>::Some(Id { reference: slot as Reference })
+	}
+
+	fn retained(word: usize) -> Option<Id> by {trustme} {
+		if word == 0 {
+			return Option<Id>::None();
+		}
+		Id::adopted(retain(word))
+	}
+
+	method& word() -> usize by {trustme} {
+		*(&self.reference as &const usize)
+	}
+
+	method& clone() -> Id by {trustme} {
+		let slot: usize | Reference = retain(self.word());
+		Id { reference: slot as Reference }
+	}
+
+	method& class() -> Class by {trustme} {
+		Class::at(object_class(self.word())).unwrap()
+	}
+
+	method& send(selector: Selector, arguments: &Arguments) -> Result<Returned, Refused> {
+		sent(self.word(), selector, arguments)
+	}
+
+	method leak() -> usize {
+		let word = self.word();
+		forget(Id)(self);
+		word
+	}
+}

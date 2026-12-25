@@ -1,0 +1,48 @@
+type Writer = struct {
+	bytes: Vec(u8);
+	word: u64;
+	count: u64;
+};
+
+impl Writer {
+	fn new() -> Writer {
+		Writer { bytes: Vec(u8)::new(), word: 0, count: 0 }
+	}
+
+	mut method& put(value: u32, length: u64) where length <= 32 {
+		let one: u64 = 1;
+		self.word = (self.word << length) | (value.into_u64() & ((one << length) - 1));
+		self.count += length;
+		while self.count >= 8 && self.count <= 64 {
+			self.count -= 8;
+			self.bytes.push((self.word >> self.count).into_u8_trunc());
+		}
+	}
+
+	mut method& flag(on: bool) {
+		self.put(on.into_u32(), 1);
+	}
+
+	mut method& align() {
+		if self.count > 0 && self.count < 8 {
+			self.put(0, 8 - self.count);
+		}
+	}
+
+	mut method& start(code: u8) {
+		self.align();
+		self.bytes.push(0);
+		self.bytes.push(0);
+		self.bytes.push(1);
+		self.bytes.push(code);
+	}
+
+	method& size() -> usize {
+		self.bytes.len * 8 + self.count.into_usize_trunc()
+	}
+
+	mut method& take() -> String {
+		self.align();
+		String { bytes: self.bytes.take() }
+	}
+}

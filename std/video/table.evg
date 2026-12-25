@@ -1,0 +1,54 @@
+use std::video::bits::Bits;
+
+type Table = struct {
+	width: u64;
+	zeros: u64;
+	mask: usize;
+	entries: Vec(u32);
+} where {
+	fact sized = 1 <= self.width
+		&& self.width <= 12
+		&& self.zeros <= 8
+		&& self.entries.len == self.mask + 1;
+};
+
+impl Table {
+	fn of(codes: &array_head(u32, n: ideal count), count: usize, width: u64, zeros: u64) -> Table
+		where 1 <= width && width <= 12 && zeros <= 8
+	{
+		let one: usize = 1;
+		let mask = ((one << width.into_usize()) - 1) & 4095;
+		let entries = Vec(u32)::filled(0, mask + 1);
+		let at: usize = 0;
+		while at < count && count - at >= 3 {
+			let code = codes[at];
+			let length = codes[at + 1].into_u64();
+			let value = codes[at + 2];
+			at += 3;
+			if length > zeros
+				&& length - zeros <= width
+				&& (code >> (length - zeros).into_u32_trunc()) == 0
+			{
+				let spare = width - (length - zeros);
+				let first = (code << spare.into_u32_trunc()).into_usize();
+				let last = first + (1 << spare.into_usize());
+				for slot in first..last {
+					entries[slot & mask] = (value << 8) | length.into_u32_trunc();
+				}
+			}
+		}
+		Table { width: width, zeros: zeros, mask: mask, entries: entries }
+	}
+
+	method& look(bits: &Bits) -> u32 {
+		self.entries[bits.peek(self.width + self.zeros).into_usize() & self.mask]
+	}
+}
+
+fn length(entry: u32) -> u64 {
+	(entry & 255).into_u64()
+}
+
+fn value(entry: u32) -> u32 {
+	entry >> 8
+}

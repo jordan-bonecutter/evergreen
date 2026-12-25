@@ -1,9 +1,27 @@
 use std::font::coverage::Coverage;
+use std::font::nonzero::Nonzero;
 use std::ui::native::band::Band;
 use std::ui::native::shelf::Shelf;
 
 const WHITE = 2;
 const GUTTER = 1;
+
+ideal fn copier(Source: type) -> fn {
+	fn(self: &mut Atlas, source: &Source, x: usize, y: usize) {
+		for row in 0..source.height {
+			let at = (y + row) * self.size + x;
+			let count = source.width;
+			if at <= self.alpha.len && self.alpha.len - at >= count && count > 0 {
+				source.alpha(
+					row,
+					&mut self.alpha.data[at..at + count] as &mut array_head(u8),
+					count,
+				);
+			}
+		}
+		self.touch(y, source.height);
+	}
+}
 
 type Atlas = struct {
 	size: usize;
@@ -92,19 +110,12 @@ impl Atlas {
 		Option<(usize, usize)>::Some((0, y))
 	}
 
-	mut method& copy(coverage: &Coverage, x: usize, y: usize) {
-		for row in 0..coverage.height {
-			let at = (y + row) * self.size + x;
-			let count = coverage.width;
-			if at <= self.alpha.len && self.alpha.len - at >= count && count > 0 {
-				coverage.alpha(
-					row,
-					&mut self.alpha.data[at..at + count] as &mut array_head(u8),
-					count,
-				);
-			}
-		}
-		let band = Band { top: y, bottom: y + coverage.height };
+	const copy = copier(Coverage);
+
+	const copy_nonzero = copier(Nonzero);
+
+	mut method& touch(y: usize, height: usize) {
+		let band = Band { top: y, bottom: y + height };
 		self.dirty = Option<Band>::Some(
 			if self.dirty is Some { self.dirty.unwrap().join(band) } else { band }
 		);

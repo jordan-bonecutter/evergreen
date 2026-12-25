@@ -1,0 +1,138 @@
+const LOW: u64 = 0xffffffff;
+
+type Montgomery = struct {
+	modulus: array(u64, 8);
+	inverse: u64;
+	square: array(u64, 8);
+};
+
+impl Montgomery {
+	method& mul(a: array(u64, 8), b: array(u64, 8)) -> array(u64, 8) {
+		let t: array(u64, 10) = [0; 10];
+		for i in 0..8 {
+			let carry: u64 = 0;
+			for j in 0..8 {
+				let total = t[j] + a[j] * b[i] + carry;
+				t[j] = total & LOW;
+				carry = total >> 32;
+			}
+			let top = t[8] + carry;
+			t[8] = top & LOW;
+			t[9] = top >> 32;
+			let factor = (t[0] * self.inverse) & LOW;
+			carry = (t[0] + factor * self.modulus[0]) >> 32;
+			for j in 1..8 {
+				let total = t[j] + factor * self.modulus[j] + carry;
+				t[j - 1] = total & LOW;
+				carry = total >> 32;
+			}
+			top = t[8] + carry;
+			t[7] = top & LOW;
+			t[8] = t[9] + (top >> 32);
+		}
+		let value: array(u64, 8) = [0; 8];
+		for at in 0..8 {
+			value[at] = t[at];
+		}
+		self.lowered(value, t[8])
+	}
+
+	method& add(a: array(u64, 8), b: array(u64, 8)) -> array(u64, 8) {
+		let sum: array(u64, 8) = [0; 8];
+		let carry: u64 = 0;
+		for at in 0..8 {
+			let total = a[at] + b[at] + carry;
+			sum[at] = total & LOW;
+			carry = total >> 32;
+		}
+		self.lowered(sum, carry)
+	}
+
+	method& sub(a: array(u64, 8), b: array(u64, 8)) -> array(u64, 8) {
+		let difference: array(u64, 8) = [0; 8];
+		let borrow: u64 = 0;
+		for at in 0..8 {
+			let total = a[at] - b[at] - borrow;
+			difference[at] = total & LOW;
+			borrow = total >> 63;
+		}
+		let mask = 0 - borrow;
+		let carry: u64 = 0;
+		for at in 0..8 {
+			let total = difference[at] + (self.modulus[at] & mask) + carry;
+			difference[at] = total & LOW;
+			carry = total >> 32;
+		}
+		difference
+	}
+
+	method& lowered(value: array(u64, 8), top: u64) -> array(u64, 8) {
+		let difference: array(u64, 8) = [0; 8];
+		let borrow: u64 = 0;
+		for at in 0..8 {
+			let total = value[at] - self.modulus[at] - borrow;
+			difference[at] = total & LOW;
+			borrow = total >> 63;
+		}
+		let keep = 0 - (borrow & (1 - top));
+		for at in 0..8 {
+			value[at] = (value[at] & keep) | (difference[at] & !keep);
+		}
+		value
+	}
+
+	method& into(value: array(u64, 8)) -> array(u64, 8) {
+		self.mul(value, self.square)
+	}
+
+	method& out(value: array(u64, 8)) -> array(u64, 8) {
+		let one: array(u64, 8) = [0; 8];
+		one[0] = 1;
+		self.mul(value, one)
+	}
+
+	method& one() -> array(u64, 8) {
+		let one: array(u64, 8) = [0; 8];
+		one[0] = 1;
+		self.into(one)
+	}
+
+	method& inverse_of(value: array(u64, 8)) -> array(u64, 8) {
+		let exponent = self.modulus;
+		exponent[0] -= 2;
+		let result = self.one();
+		for step in 0..256 {
+			let at = 255 - step;
+			result = self.mul(result, result);
+			if (exponent[at / 32] >> (at % 32).into_u64()) & 1 == 1 {
+				result = self.mul(result, value);
+			}
+		}
+		result
+	}
+}
+
+fn from_big_endian(bytes: str) -> array(u64, 8) where bytes.len == 32 {
+	let limbs: array(u64, 8) = [0; 8];
+	for at in 0..32 {
+		let limb = (31 - at) / 4;
+		limbs[limb] = limbs[limb] | (bytes.data[at].into_u64() << (8 * ((31 - at) % 4)).into_u64());
+	}
+	limbs
+}
+
+fn is_zero(value: array(u64, 8)) -> bool {
+	let any: u64 = 0;
+	for at in 0..8 {
+		any = any | value[at];
+	}
+	any == 0
+}
+
+fn below(value: array(u64, 8), bound: array(u64, 8)) -> bool {
+	let borrow: u64 = 0;
+	for at in 0..8 {
+		borrow = (value[at] - bound[at] - borrow) >> 63;
+	}
+	borrow == 1
+}

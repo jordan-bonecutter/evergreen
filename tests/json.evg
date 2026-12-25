@@ -1,0 +1,146 @@
+use std::json::from_json::FromJson;
+use std::json::parser::parse;
+use std::json::parser::parse_within;
+use std::json::shape_error::ShapeError;
+use std::json::to_json::ToJson;
+use std::json::value::Value;
+use std::result::Result;
+
+type User = struct {
+	id: u64;
+	name: String;
+	admin: bool;
+};
+
+impl FromJson for User {
+	fn from_json(value: &Value) -> Result<User, ShapeError> {
+		let id = value.read_u64("id");
+		let name = value.read_text("name");
+		let admin = value.read_bool("admin");
+		if id is Err {
+			return Result<User, ShapeError>::Err(id.error());
+		}
+		if name is Err {
+			return Result<User, ShapeError>::Err(name.error());
+		}
+		if admin is Err {
+			return Result<User, ShapeError>::Err(admin.error());
+		}
+		Result<User, ShapeError>::Ok(User {
+			id: id.unwrap(),
+			name: name.unwrap(),
+			admin: admin.unwrap(),
+		})
+	}
+}
+
+impl ToJson for User {
+	method& to_json() -> Value {
+		Value::object()
+			.with("id", Value::uint(self.id))
+			.with("name", Value::text(self.name.as_str()))
+			.with("admin", Value::Bool(self.admin))
+	}
+}
+
+fn show(text: str) {
+	let parsed = parse(text);
+	if parsed is Ok {
+		print("ok {parsed.unwrap()}\n");
+	} else {
+		print("refused: {parsed.error()}\n");
+	}
+}
+
+fn user(text: str) {
+	let parsed = parse(text);
+	if parsed is Err {
+		print("refused: {parsed.error()}\n");
+		return;
+	}
+	let decoded = User::from_json(&parsed.unwrap());
+	if decoded is Err {
+		print("refused: {decoded.error()}\n");
+		return;
+	}
+	print("user {decoded.unwrap().to_json()}\n");
+}
+
+fn repeated(byte: u8, count: usize) -> String {
+	let text = String::new();
+	for at in 0..count {
+		text.push(byte);
+	}
+	text
+}
+
+fn main() {
+	show(" \{ \"a\" : [1, -2.5e3, 0, -0, 1E+2, true, false, null], \"b\": \{\} , \"c\": [] } ");
+	show("\"\\\" \\\\ \\/ \\b \\f \\n \\r \\t \\u0041 \\u00e9 \\u20ac \\ud83d\\ude00\"");
+	show("\"tab\tinside\"");
+	show("");
+	show("   ");
+	show("[");
+	show("[1,]");
+	show("\{\"a\" 1}");
+	show("\{\"a\":1,}");
+	show("\{1:2}");
+	show("01");
+	show("-");
+	show("1.");
+	show(".5");
+	show("1e");
+	show("+1");
+	show("tru");
+	show("nul");
+	show("\"\\ud800\"");
+	show("\"\\udc00\"");
+	show("\"\\ud800\\u0041\"");
+	show("\"\\x\"");
+	show("\"\\u12\"");
+	show("\"open");
+	show("1 2");
+	show("[1] x");
+	let control: String = "\"a";
+	control.push(1);
+	control.push('"');
+	show(control.as_str());
+	let broken: String = "\"";
+	broken.push(255);
+	broken.push('"');
+	show(broken.as_str());
+	show(repeated('[', 1000000).as_str());
+	show(repeated('\{', 1000000).as_str());
+	let nested = repeated('[', 64);
+	nested.push_str(repeated(']', 64).as_str());
+	print("64 deep: {parse(nested.as_str()) is Ok}\n");
+	let deeper: String = "[";
+	deeper.push_str(nested.as_str());
+	deeper.push(']');
+	print(
+		"65 deep: {parse(deeper.as_str()) is Ok}, within 65: {parse_within(deeper.as_str(), 65) is Ok}\n"
+	);
+	let document: str = "\{\"id\": 12, \"name\": \"Ada\", \"tags\": [\"x\", \"\\u00e9\"], \"admin\": false}";
+	let truncated: usize = 0;
+	for cut in 0..document.len {
+		if parse(document.slice(0, cut)) is Err {
+			truncated += 1;
+		}
+	}
+	print("every one of {document.len} truncations refused: {truncated == document.len}\n");
+	let huge = parse(
+		"[99999999999999999999, -9223372036854775809, 18446744073709551615, 1e400, 1.5]"
+	).or(Value::list());
+	print(
+		"u64 {huge.at(0).unwrap().as_u64().is_some()} i64 {huge.at(1).unwrap().as_i64().is_some()} max {huge.at(2).unwrap().as_u64().or(0)}\n"
+	);
+	print(
+		"f64 {huge.at(3).unwrap().as_f64().or(0.0)} {huge.at(4).unwrap().as_f64().or(0.0)} i64 of 1.5 {huge.at(4).unwrap().as_i64().is_some()}\n"
+	);
+	print("nan {Value::float(0.0 / 0.0)} inf {Value::float(1.0 / 0.0)} {Value::int(-3)}\n");
+	user("\{\"id\": 7, \"name\": \"Grace \\\"G\\\"\", \"admin\": true}");
+	user("\{\"id\": -7, \"name\": \"x\", \"admin\": true}");
+	user("\{\"id\": 7, \"admin\": true}");
+	user("\{\"id\": 7, \"name\": \"x\", \"admin\": 1}");
+	user("[1, 2]");
+}
