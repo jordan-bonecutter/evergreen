@@ -16,6 +16,7 @@ use inst::Inst;
 use instance_key::InstanceKey;
 use inst::little_endian;
 use integer::Integer128;
+use local::Local;
 use loop::Loop;
 use node::*;
 use operand::Operand;
@@ -1530,6 +1531,55 @@ impl Lowering {
 			}
 		}
 		0
+	}
+
+	mut method& writer(function: usize) -> Option(Local) {
+		let inner = self.evaluator.functions.try_index(function).unwrap().scope;
+		while inner != 0 {
+			let scope = *self.evaluator.scopes.all.try_index(inner).unwrap();
+			let local = if self.evaluator.templates.contains(&inner) { scope.locals } else { 0 };
+			while local != 0 {
+				let found = *self.evaluator.scopes.locals.try_index(local).unwrap();
+				if found.value.kind == Value::TYPE && self.stores(found.value.id()) {
+					return Option(Local)::some(found);
+				}
+				local = found.next;
+			}
+			inner = scope.parent;
+		}
+		Option(Local)::none()
+	}
+
+	mut method& unmoved(index: usize, at: usize, message: String) -> never {
+		let writer = self.writer(*self.queue.try_index(index).unwrap());
+		if writer.is_none() {
+			self.fail(at, message);
+		}
+		let called = *self.queue.try_index(index).unwrap();
+		let routine = index;
+		let site = at;
+		let caller: usize = 0;
+		while caller < routine {
+			let above = self.call_site(caller, routine);
+			caller += 1;
+			if above != 0 {
+				let given = self.writer(*self.queue.try_index(routine).unwrap());
+				if given.is_some() {
+					writer = given;
+					called = *self.queue.try_index(routine).unwrap();
+				}
+				site = above;
+				routine = caller - 1;
+				let settled = self.writer(*self.queue.try_index(routine).unwrap()).is_none()
+					&& self.evaluator.roots.owns(self.evaluator.sources.file_at(site).path);
+				caller = if settled { routine } else { 0 };
+			}
+		}
+		let named = writer.unwrap();
+		self.fail(
+			site,
+			"`{self.spoken(called, site)}` moves values of `{named.name}` in a way a `&mut` cannot be, and here `{named.name}` is `{self.show(named.value.id())}`: at {self.evaluator.sources.place(at)} {message}",
+		)
 	}
 
 	method& show(ty: usize) -> String {
@@ -3536,6 +3586,10 @@ impl Lowering {
 
 	mut method& writes(ty: usize) -> bool {
 		self.ownership.writes(self.evaluator, ty)
+	}
+
+	mut method& stores(ty: usize) -> bool {
+		self.ownership.stores(self.evaluator, ty)
 	}
 
 	mut method& aliases(ty: usize) -> bool {
@@ -5597,6 +5651,9 @@ impl Lowering {
 		let plain = !self.owning(value.ty) && !self.owning(target);
 		if lent {
 			let pointer = value.retyped(target);
+			if value.indirect {
+				self.taken(pointer, at);
+			}
 			pointer.place = self.peek(value, at);
 			pointer.offset = 0;
 			pointer.indirect = false;

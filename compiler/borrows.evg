@@ -2114,6 +2114,7 @@ impl Borrows {
 						origin: whole,
 						ty: argument.ty,
 						writes: true,
+						sure: true,
 					},
 					mark,
 				);
@@ -2145,7 +2146,8 @@ impl Borrows {
 					self.areas.all.try_index(one.origin).unwrap().slot,
 					false,
 				);
-				lowering.fail(
+				lowering.unmoved(
+					self.current,
 					inst.at,
 					"two references passed to this call reach {target}, and one of them can write to it",
 				);
@@ -2191,6 +2193,14 @@ impl Borrows {
 		if argument < self.doubted.len { self.doubted[argument] } else { 0 }
 	}
 
+	mut method& writing(
+		lowering: &mut Lowering,
+		from: Passed<Home: self.areas.all>,
+		ty: usize,
+	) -> bool {
+		ty == 0 || (if from.sure { lowering.stores(ty) } else { lowering.writes(ty) })
+	}
+
 	mut method& reaching(lowering: &mut Lowering, from: Passed<Home: self.areas.all>, mark: usize) {
 		for i in mark..self.found.len {
 			let lent = *self.found.try_index(i).unwrap();
@@ -2203,7 +2213,7 @@ impl Borrows {
 				&& info.kind == TypeInfo::REF
 				&& self.areas.all.try_index(lent.holder).unwrap().under.is_none();
 			let can = spot.writes
-				&& (if pointer { info.mutable } else { spot.ty == 0 || lowering.writes(spot.ty) });
+				&& (if pointer { info.mutable } else { self.writing(lowering, from, spot.ty) });
 			let origin = self.areas.place(lent.origin);
 			let entry = Passed<Home: self.areas.all> {
 				via: from.via,
@@ -2211,6 +2221,7 @@ impl Borrows {
 				origin: origin,
 				ty: if pointer { info.of } else { 0 },
 				writes: can,
+				sure: from.sure,
 			};
 			let at = self.passed.len;
 			for j in 0..self.passed.len {
@@ -2250,6 +2261,7 @@ impl Borrows {
 				origin: area,
 				ty: ty,
 				writes: from.writes,
+				sure: from.sure,
 			};
 		}
 		let above = self.typed(lowering, from, found.parent.unwrap());
@@ -2258,13 +2270,14 @@ impl Borrows {
 			&& (info.kind == TypeInfo::OWNED || info.kind == TypeInfo::SHARED);
 		let borrowed = found.how == Areas::BORROWED && info.kind == TypeInfo::REF;
 		if above.ty == 0 || (!owned && !borrowed) {
-			let writes = above.writes && (above.ty == 0 || lowering.writes(above.ty));
+			let writes = above.writes && self.writing(lowering, from, above.ty);
 			return Passed<Home: self.areas.all> {
 				via: from.via,
 				holder: area,
 				origin: area,
 				ty: 0,
 				writes: writes,
+				sure: from.sure,
 			};
 		}
 		let ty = self.reference(lowering, info.of, found.low, found.high - found.low);
@@ -2274,6 +2287,7 @@ impl Borrows {
 			origin: area,
 			ty: ty,
 			writes: above.writes && (owned || info.mutable),
+			sure: from.sure,
 		}
 	}
 
@@ -2329,6 +2343,7 @@ impl Borrows {
 				origin: base,
 				ty: if loose { 0 } else { entry.ty },
 				writes: entry.writes,
+				sure: entry.sure,
 			},
 			mark,
 		);
@@ -2368,7 +2383,7 @@ impl Borrows {
 			{
 				let place = self.typed(lowering, other, spot);
 				let lends = place.ty == 0 || lowering.lends(place.ty);
-				let writes = place.writes && (place.ty == 0 || lowering.writes(place.ty));
+				let writes = place.writes && self.writing(lowering, one, place.ty);
 				if lends && (one.writes || writes) {
 					return true;
 				}
@@ -2377,7 +2392,7 @@ impl Borrows {
 				&& self.areas.within(spot, other.origin)
 			{
 				let lends = other.ty == 0 || lowering.lends(other.ty);
-				let writes = other.writes && (other.ty == 0 || lowering.writes(other.ty));
+				let writes = other.writes && self.writing(lowering, one, other.ty);
 				if lends && (one.writes || writes) {
 					return true;
 				}
@@ -2512,6 +2527,7 @@ impl Borrows {
 			origin: whole,
 			ty: ty,
 			writes: true,
+			sure: false,
 		};
 		let parent = found.parent.unwrap();
 		let still = self.frozen(lowering, from, parent, false);

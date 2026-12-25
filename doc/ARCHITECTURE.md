@@ -61,6 +61,14 @@ that may own, lend and write, it has only its bounds' members, and
 `if` on them are verified. What it calls is lowered for the same `T`, so the
 summaries the proof relies on cover what any type could do.
 
+One thing about `T` is left to the types that are used: whether what it holds
+writes. `made.push(items.pop_last())` passes the borrow check for the abstract
+`T`, though for `&mut usize` the two arguments may reach one number. The borrow
+check runs for every type, whichever proof it shares, and refuses
+`turned<&mut usize>` at the call that asks for it
+(`tests/reject/generic_moves_writers`). A write through such a `T` is still
+counted as one in the summary.
+
 The verifier then skips a routine of `Vec<usize>` when the same declaration
 was verified in the abstract instance. It does not skip, and so verifies the
 routine for that type as before, when:
