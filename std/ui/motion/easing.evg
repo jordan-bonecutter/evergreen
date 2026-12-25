@@ -1,0 +1,44 @@
+const HALVINGS: usize = 40;
+
+type Easing = struct {
+	x1: f32;
+	y1: f32;
+	x2: f32;
+	y2: f32;
+};
+
+impl Easing {
+	const LINEAR = Easing { x1: 0.0, y1: 0.0, x2: 1.0, y2: 1.0 };
+	const EASE_OUT = Easing { x1: 0.0, y1: 0.0, x2: 0.2, y2: 1.0 };
+	const GLIDE = Easing { x1: 0.2, y1: 0.9, x2: 0.2, y2: 1.0 };
+	const DOCK = Easing { x1: 0.2, y1: 0.8, x2: 0.2, y2: 1.0 };
+
+	method at(progress: f32) -> f32 {
+		if progress <= 0.0 {
+			return 0.0;
+		}
+		if progress >= 1.0 {
+			return 1.0;
+		}
+		bezier(self.y1, self.y2, parameter_at(self, progress.into_f64())).into_f32()
+	}
+}
+
+fn bezier(first: f32, second: f32, t: f64) -> f64 {
+	let rest = 1.0 - t;
+	3.0 * rest * t * (rest * first.into_f64() + t * second.into_f64()) + t * t * t
+}
+
+fn parameter_at(easing: Easing, x: f64) -> f64 {
+	let low: f64 = 0.0;
+	let high: f64 = 1.0;
+	for halving in 0..HALVINGS {
+		let middle = (low + high) * 0.5;
+		if bezier(easing.x1, easing.x2, middle) < x {
+			low = middle;
+		} else {
+			high = middle;
+		}
+	}
+	(low + high) * 0.5
+}

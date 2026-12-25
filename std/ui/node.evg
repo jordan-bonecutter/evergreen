@@ -129,6 +129,10 @@ impl<M> Node<M> {
 		self.on(On::Hold(after), message)
 	}
 
+	method on_frame(message: M) -> Self {
+		self.on(On::Frame(), message)
+	}
+
 	method every(period: Milliseconds, message: M) -> Self
 		where period.count > 0 && period.count <= usize::MAX
 	{
@@ -149,6 +153,28 @@ impl<M> Node<M> {
 			&& self.key is Some == other.key is Some
 			&& self.key.or(0) == other.key.or(0)
 			&& drawn(self.icon) == drawn(other.icon)
+	}
+
+	method& frames() -> Vec<M> {
+		let found = Vec<M>::new();
+		self.framed(&mut found);
+		found
+	}
+
+	method& animates() -> bool {
+		self.handlers.iter().any(fn(handler: &(On, M)) -> bool { handler.0 is Frame })
+			|| self.children.iter().any(fn(child: &Node<M>) -> bool { child.animates() })
+	}
+
+	method& framed(into: &mut Vec<M>) {
+		for handler in self.handlers.iter() {
+			if handler.0 is Frame {
+				into.push(handler.1);
+			}
+		}
+		for child in self.children.iter() {
+			child.framed(into);
+		}
 	}
 
 	method& message(target: usize, event: str) -> Option<M> {

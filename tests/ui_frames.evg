@@ -1,0 +1,167 @@
+use std::font::font::Font;
+use std::time::instant::Instant;
+use std::ui::app::App;
+use std::ui::event::Event;
+use std::ui::native::faces::Faces;
+use std::ui::native::loaded::Loaded;
+use std::ui::native::stage::Stage;
+use std::ui::node::Node;
+
+const FRAMES: usize = 3;
+
+type Light = pattern { Start, Left, Right };
+
+type Html = Node<Light>;
+
+type Lights = struct {
+	frames: usize;
+	left: Option<Instant>;
+	right: Option<Instant>;
+};
+
+impl App<Light> for Lights {
+	mut method& update(message: Light, event: &Event) {
+		match message {
+			Start => {
+				self.frames = FRAMES;
+			}
+			Left => {
+				self.left = Option<Instant>::some(event.now);
+				self.frames -= 1;
+			}
+			Right => {
+				self.right = Option<Instant>::some(event.now);
+			}
+		}
+	}
+
+	method& view() -> Html {
+		let left = Html::span("left");
+		let right = Html::span("right");
+		if self.frames > 0 {
+			left = left.on_frame(Light::Left());
+			right = right.on_frame(Light::Right());
+		}
+		Html::div().with(left).with(right).with(Html::button("start").on_click(Light::Start()))
+	}
+}
+
+fn hex(to: &mut String, digits: str) {
+	let value: u8 = 0;
+	let half = false;
+	for at in 0..digits.len {
+		let digit = digits.data[at];
+		let nibble: u8 = if digit >= '0' as u8 && digit <= '9' as u8 {
+			digit - '0' as u8
+		} else if digit >= 'a' as u8 && digit <= 'f' as u8 {
+			digit - 'a' as u8 + 10
+		} else {
+			16
+		};
+		if nibble < 16 {
+			value = (value << 4) | nibble;
+			if half {
+				to.push(value);
+				value = 0;
+			}
+			half = !half;
+		}
+	}
+}
+
+fn word(to: &mut String, value: usize) {
+	to.push((value >> 8).into_u8_trunc());
+	to.push(value.into_u8_trunc());
+}
+
+fn long(to: &mut String, value: usize) {
+	word(to, value >> 16);
+	word(to, value & 0xffff);
+}
+
+fn tiny() -> String {
+	let tables = Vec<(str, str)>::new();
+	tables.push(
+		(
+			"cmap",
+			"0000 0001 0003 0001 0000000c 0004 0020 0000 0004 0004 0001 0000 0044 ffff 0000 0041 ffff ffc0 0001 0000 0000",
+		)
+	);
+	tables.push(
+		(
+			"glyf",
+			"0002 0000 0000 01f4 02bc 0003 0006 0000 01 01 01 01 01 00 01 0000 0000 01f4 0000 fe70 0096 0096 0000 02bc 0000 fd44 0064 012c fed4 00 ffff 0000 0000 044c 02bc 0023 0001 0000 0000 0003 0001 0258 0000 0001 0000 0000 012c 01f4 0003 0000 01 01 01 01 0000 0000 012c 0000 0000 01f4 0000 fe0c 0001 0000 0000 012c 01f4 0003 0000 01 01 01 01 0000 0000 012c 0000 0000 01f4 0000 fe0c",
+		)
+	);
+	tables.push(
+		(
+			"head",
+			"00010000 00000000 00000000 5f0f3cf5 0000 03e8 0000000000000000 0000000000000000 0000 0000 044c 02bc 0000 0008 0002 0000 0000",
+		)
+	);
+	tables.push(
+		(
+			"hhea",
+			"00010000 0320 ff38 0000 04b0 0000 0000 044c 0001 0000 0000 0000 0000 0000 0000 0000 0005",
+		)
+	);
+	tables.push(("hmtx", "01f4 0000 0258 0000 04b0 0000 0190 0000 0190 0000"));
+	tables.push(("loca", "0000 0000 001a 0027 0038 0049"));
+	tables.push(("maxp", "00005000 0005"));
+	let file = String::new();
+	long(&mut file, 0x10000);
+	word(&mut file, tables.len);
+	hex(&mut file, "0000 0000 0000");
+	let bodies = Vec<String>::new();
+	for table in tables.iter() {
+		let body = String::new();
+		hex(&mut body, table.1);
+		bodies.push(body);
+	}
+	let offset = 12 + 16 * tables.len;
+	for at in 0..tables.len {
+		file.push_str(tables[at].0);
+		long(&mut file, 0);
+		long(&mut file, offset);
+		let length = bodies.try_index(at).map(fn(body: &String) -> usize { body.len() }).or(0);
+		long(&mut file, length);
+		offset += (length + 3) / 4 * 4;
+	}
+	for body in bodies.iter() {
+		file.push_str(body.as_str());
+		while file.len() % 4 != 0 {
+			file.push(0);
+		}
+	}
+	file
+}
+
+fn shown(at: Option<Instant>) -> String {
+	if at is None { "never" } else { "{at.unwrap().nanoseconds}" }
+}
+
+fn main() {
+	let font = Font::parse(tiny().leak().as_str()).expect("the tiny font parses");
+	let stage = Stage<Light, Lights>::new(
+		Lights { frames: 0, left: Option<Instant>::none(), right: Option<Instant>::none() },
+		Faces::new(font, Vec<Loaded>::new()),
+	);
+	print("first frame drawn {stage.frame(320, 80)}, again {stage.frame(320, 80)}\n");
+	print(
+		"idle: animating {stage.animating()}, a vsync updates {stage.tick(Instant { nanoseconds: 1 })}, draws {stage.frame(320, 80)}\n"
+	);
+	stage.tell(Light::Start());
+	print("started: animating before the frame {stage.animating()}, ");
+	print("drawn {stage.frame(320, 80)}, animating {stage.animating()}\n");
+	let vsync: u64 = 16000000;
+	while stage.animating() {
+		let ticked = stage.tick(Instant { nanoseconds: vsync });
+		print(
+			"vsync {vsync}: updated {ticked}, left {shown(stage.app.left)} right {shown(stage.app.right)}, drawn {stage.frame(320, 80)} then {stage.frame(320, 80)}, animating {stage.animating()}\n"
+		);
+		vsync += 16000000;
+	}
+	print(
+		"settled: a vsync updates {stage.tick(Instant { nanoseconds: vsync })}, draws {stage.frame(320, 80)}\n"
+	);
+}

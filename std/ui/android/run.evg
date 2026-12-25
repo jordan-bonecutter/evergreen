@@ -13,6 +13,7 @@ use std::font::font::Font;
 use std::fs::read_file;
 use std::jni::attachment::Attachment;
 use std::jni::vm::Vm;
+use std::time::instant::Instant;
 use std::ui::android::doors::*;
 use std::ui::android::outside::Outside;
 use std::ui::android::say::say;
@@ -130,7 +131,9 @@ fn destroyed<M: Copy, W: Future, A: App<M> + Outside<W>>(address: usize) where W
 	}
 }
 
-fn frame<M: Copy, W: Future, A: App<M> + Outside<W>>(address: usize) where W::Out == M {
+fn frame<M: Copy, W: Future, A: App<M> + Outside<W>>(address: usize, now: Instant)
+	where W::Out == M
+{
 	if address == 0 {
 		return;
 	}
@@ -139,7 +142,7 @@ fn frame<M: Copy, W: Future, A: App<M> + Outside<W>>(address: usize) where W::Ou
 		let gone = Box<Session<M, W, A>>::adopt(release<Session<M, W, A>>(address));
 		return;
 	}
-	session.frame(address);
+	session.frame(now, address);
 }
 
 fn run<M: Copy, W: Future, A: App<M> + Outside<W>, F: CallOnce<(), A>>(start: F) where W::Out == M {
@@ -149,7 +152,10 @@ fn run<M: Copy, W: Future, A: App<M> + Outside<W>, F: CallOnce<(), A>>(start: F)
 		return;
 	}
 	if entry == FRAME {
-		frame<M, W, A>(register_argument(1));
+		frame<M, W, A>(
+			register_argument(1),
+			Instant { nanoseconds: register_argument(0).into_u64() },
+		);
 		return;
 	}
 	if entry == HEARD {

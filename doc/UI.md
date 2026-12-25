@@ -94,6 +94,7 @@ command, `doc std::vec`.
 | `.on_drag(axis, message)` | the message for each phase of a drag along `Axis::Row()` or `Axis::Column()`; see Gestures |
 | `.on_hold(after, message)` | the message once a press has stayed still for `after`, a `Milliseconds` |
 | `.every(period, message)` | the message again and again while the node is on the page |
+| `.on_frame(message)` | the message at every frame the page draws while the node is on it; see Frames and motion |
 | `.reveal()` | scrolls the element into view when it is made, not when it is kept |
 | `.style(style)` | a `Style`, the layout and paint both backends understand; see Native rendering |
 | `.map(with)` | the same tree with each message passed through `with`, so a part with messages of its own sits in a page of another |
@@ -109,6 +110,7 @@ A handler is an `On` and a message beside it: `handlers: Vec<(On, M)>`.
 | `Tick` | `tick`, made by `every` | |
 | `Drag(Axis)` | pointer events at the root | touches |
 | `Hold(Milliseconds)` | pointer events at the root and a timer | touches and the `Driven` timer |
+| `Frame` | `requestAnimationFrame`, made by `on_frame` | `AChoreographer` |
 
 `std::ui::fetch::fetch(path)` waits for a file of the page's own site, as
 `wait` waits for an event, and gives its bytes as an `Option<String>`, empty
@@ -118,7 +120,65 @@ back to `instantiate`.
 
 `Event` is what the browser said: `value`, the text of the element the event
 came from, and `key`, the key of a keyboard event. `drag` is
-`Option<Drag>`, set for a drag's message.
+`Option<Drag>`, set for a drag's message. `now` is a
+`std::time::instant::Instant`: for a frame's message the frame's time, for
+any other when the event was taken.
+
+### Frames and motion
+
+`.on_frame(message)` asks for a message at every frame while the node is on
+the page. All the `on_frame` messages of one frame, in the tree's order, get
+the same `Event`, whose `now` is the frame's time, and then the page is drawn
+once. Natively `now` is the vsync `AChoreographer` gives its callback; on the
+web the `requestAnimationFrame` timestamp; both are on the clock of
+`Instant::now()`.
+
+**Idle is free.** A frame is asked for only while some node of the page
+drawn last has `on_frame`, and natively only while there is a window and a
+surface to draw on. A page without one asks for nothing, so an app animates
+by putting `on_frame` on a node while something moves and leaving it off
+when it settles; the frame after that is the last. On the web a frame asked
+for just before the page lost its last `on_frame` still comes once and finds
+nothing to tell. `tests/ui_frames.evg` checks the stage, the Android stand-in
+and `examples/ui/slide` the platforms.
+
+`std::ui::motion` is plain data and functions of time, with no platform in
+it (`tests/ui_motion.evg`). A value is never stepped frame by frame: it is
+worked out from `now`, so a frame rate or a dropped frame changes nothing
+but which instants are drawn.
+
+| | |
+|---|---|
+| `easing::Easing { x1, y1, x2, y2 }` | a CSS `cubic-bezier`; `at(progress)` is 0 at or below 0 and 1 at or above 1, and finds the curve's parameter for the progress by halving it 40 times in `f64`, so it is robust for any control points. `LINEAR`, `EASE_OUT` (0, 0, .2, 1), `GLIDE` (.2, .9, .2, 1), `DOCK` (.2, .8, .2, 1) |
+| `tween::Tween { from, to, start, duration, easing }` | `at(now)`: `from` before `start`, `to` once `duration` (`Nanoseconds`) has passed, eased between; `done(now)` |
+| `spring::Spring { target, from, from_velocity, start, k }` | critically damped, in closed form: `at(now)` is `target + (a + (v + k·a)·t)·e^(−k·t)` with `a = from − target`, `v = from_velocity`, `t` the seconds since `start`, `k` in radians a second. `velocity(now)`, `done(now)` once within 0.001 of the target and slower than 0.001·`k` a second, `retarget(now, target)` a spring from the position and velocity at `now`, so both stay continuous. `Spring::resting(position, start, k)` |
+| `mix::mix(from, to, amount)` | a `Colour` between two, interpolated premultiplied as CSS does, `amount` clamped to 0..1 |
+
+`std::exp::exp(x)` is the `f64` exponential the spring needs. A model keeps
+its tween or spring and samples it in `update` with `event.now`, as
+`examples/android_ui/live.evg` does; starting
+one at the first frame's `now` rather than at the tap's makes the first
+frame drawn its start:
+
+```evg
+mut method& fell(now: Instant) {
+	let tween = match self.fall {
+		Falling(tween) => tween,
+		Asked => Tween {
+			from: self.board.speed.into_f32(),
+			to: 0.0,
+			start: now,
+			duration: FALL.into_nanos(),
+			easing: Easing::GLIDE,
+		},
+		Still => {
+			return;
+		}
+	};
+	self.board.speed = (tween.at(now) + 0.5).into_usize_trunc();
+	self.fall = if tween.done(now) { Fall::Still() } else { Fall::Falling(tween) };
+}
+```
 
 ### Gestures
 
@@ -186,7 +246,7 @@ and nothing is re-entered. Without JSPI the same loop would need the browser
 to call into the program for each event, with the model kept in static memory
 behind a `trustme`.
 
-The glue is 140 lines and knows nothing about the framework. A node is a
+The glue is 160 lines and knows nothing about the framework. A node is a
 number the program picks; 0 is the element the page is mounted on.
 Consecutive `pointermove`s still queued for one node and pointer are one, the
 latest. A pointer pressed on an element that is removed while it is down is
@@ -205,6 +265,7 @@ the page.
 | `capture(pointer)` | the root takes that pointer (`setPointerCapture`), unless it holds it already |
 | `request(path) -> status`, `body_len() -> len`, `body_read(into, len)` | fetches a file, suspending like `wait`; 0 when nothing answered |
 | `timer(node, milliseconds)` | queues a `tick` on the node at that period; 0 stops it |
+| `frame()` | queues one `frame` on the root at the next `requestAnimationFrame`, its timestamp in nanoseconds as its `now` field; asked again before it comes, it is still one |
 | `wait() -> node` | suspends until an event is queued |
 | `event_field(name) -> len`, `event_read(into, len)` | a field of that event, or of its target, as text; `path` is the node, left, top (`getBoundingClientRect`) and horizontal and vertical scale of the target and each element above it that is a node; the scale is the drawn size over `offsetWidth` and `offsetHeight`, or the nearest ancestor's when those are 0 or missing (inline, hidden, `svg`), else 1 |
 
@@ -237,7 +298,7 @@ mixed text wants a `span`.
 against a small fake DOM, plays a script of events (`click 4`, `click 4 1`
 for a pointer's click, `input 2 milk`, `keydown 2 Enter`, `change 14`,
 `pointerdown 3 10 20`, `pointermove 3 40 20 2` for pointer 2,
-`pointerup 3 40 20`, `pointerup outside 400 20` on an element off the page, `scale 0 0.25` for a transform on an element, `pointercancel 3`, `pass 0 300` for time), and prints
+`pointerup 3 40 20`, `pointerup outside 400 20` on an element off the page, `scale 0 0.25` for a transform on an element, `pointercancel 3`, `pass 0 300` for time, `frame 0 1000` to run the frames asked for at 1000 ms), and prints
 every DOM operation and the final page. The numbers are the ones the fake
 DOM gives elements as they are made; element `n` is at left `n`, top `n / 2`, 100 by 50 times its scale and its ancestors'. `examples/ui/check.sh` compares the
 output of each example with its `expected`, and `verify.sh` runs it.
@@ -516,6 +577,24 @@ nodes, 669 glyphs, 224 quads, 3 draws.
 | a frame, all four | 840k |
 | rasterizing 100 glyphs at 32px, read out of the cells | 3.48M |
 
+`examples/ui_native/frame.evg` times an animated frame end to end: the
+dashboard's speed climbs by a `Tween` driven by `on_frame`, a frame each
+16.7 ms, and each frame is timed with `Instant::now()` around the stage's
+steps: the `on_frame` updates, `view()`, `Layout::run`, `DisplayList::build`
+and `Batch::build` (natively there is no diff; GL calls are not counted).
+`frame [frames] [font.ttf]`, 600 frames and Liberation Sans beside it by
+default, after 10 not counted; built for a device with `--machine aarch64
+--platform android/aarch64`. On a desktop x86_64 (microseconds):
+
+| 600 frames, 210 boxes, 670 glyphs | median | mean | max |
+|---|---:|---:|---:|
+| the `on_frame` update | 1.8 | 1.8 | 3.8 |
+| `view()` | 41.6 | 41.6 | 92.3 |
+| `Layout::run` | 23.5 | 23.7 | 49.1 |
+| `DisplayList::build` | 6.7 | 6.8 | 10.4 |
+| `Batch::build` | 30.1 | 30.5 | 51.0 |
+| a frame | 103.8 | 104.3 | 157.4 |
+
 ### Android
 
 `examples/android_ui` is the dashboard as an Android app, all Evergreen:
@@ -540,7 +619,9 @@ type. The wasm32-web `run(app)` is untouched. Three layers:
 
 **Frames.** A frame is asked of `AChoreographer` only when something changed:
 a tap that hit a handler, a new window or context, a resize, a redraw Android
-asks for. An idle app is asked for nothing and runs nothing. A redraw with
+asks for, or while the page has `on_frame` and a surface. A frame gives the
+latest drag move, then the `on_frame` messages with the vsync's time, then
+draws. An idle app is asked for nothing and runs nothing. A redraw with
 nothing changed issues the GL calls again and builds nothing.
 
 **Surfaces.** A destroyed window takes its surface and context with it; a new
@@ -573,7 +654,9 @@ new work, runs what is ready to its messages, and adds and removes listened
 descriptors to match. An app with no work names `std::async::pending::Pending<M>`.
 `examples/android_ui/live.evg` ticks a gauge with `sleep`, reads a tab from
 stdin and stops listening when stdin ends; a swipe left chooses the next tab
-and a hold stops the gauge.
+and a hold stops the gauge, whose speed then falls to 0 in 300 ms by `on_frame`
+and a `Tween`. The stand-in's vsyncs are 100 ms apart, so the fall is four
+frames, and the vsync after it finds no frame asked for.
 
 **Touch.** The input queue is attached to the main thread's looper, so events
 arrive through a door, not by polling; `preDispatch` first, every event
@@ -622,7 +705,7 @@ the platform font.
 **Units.** Layout is in physical pixels: no density scaling.
 
 ```sh
-./examples/android_ui/check.sh build/stage2      # the stand-in for Android under qemu: GL calls of frames, taps, a drag, a rotation, a window lost and back, a hold, swipes, a second finger and cancels
+./examples/android_ui/check.sh build/stage2      # the stand-in for Android under qemu: GL calls of frames, taps, a drag, a rotation, a window lost and back, a hold and the fall it animates, swipes, a second finger and cancels
 ./examples/android_ui/apk.sh build/stage2        # build/android_ui/apk/evergreen.apk, arm64-v8a
 ./examples/android_ui/emulator.sh build/stage2 emulator-5582
 ```

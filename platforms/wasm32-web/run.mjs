@@ -143,6 +143,7 @@ const outside = new Element(document, 'body', 'body#outside', -1);
 elements.push(root);
 
 const intervals = new Map();
+const frames = [];
 const host = {
     fetch: (path) => readFile(new URL(path, pathToFileURL(program))).then(
         (bytes) => new Response(bytes),
@@ -157,6 +158,10 @@ const host = {
         intervals.set(tick, milliseconds);
         say(`timer every ${milliseconds}ms`);
         return tick;
+    },
+    requestAnimationFrame(callback) {
+        frames.push(callback);
+        say('frame asked');
     },
     clearInterval(tick) {
         if (intervals.delete(tick)) say('timer off');
@@ -192,6 +197,7 @@ const acts = {
     scale(element, scale) {
         element.scale = Number(scale);
     },
+    frame: (_, milliseconds) => frames.splice(0).forEach((callback) => callback(Number(milliseconds))),
     pass: (_, milliseconds) => intervals.forEach((every, tick) => {
         for (let passed = every; passed <= Number(milliseconds); passed += every) tick();
     }),

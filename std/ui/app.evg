@@ -1,3 +1,4 @@
+use platform::dom::frame;
 use std::ui::diff::patch;
 use std::ui::event::Event;
 use std::ui::gesture::Gestures;
@@ -17,9 +18,16 @@ fn root<M: Copy>() -> Node<M> {
 	page
 }
 
-fn handled<M: Copy>(page: &Node<M>, gestures: &mut Gestures<M>) -> (M, Event) {
+fn handled<M: Copy>(page: &Node<M>, gestures: &mut Gestures<M>) -> (Vec<M>, Event) {
 	while true {
 		let event = Event::next();
+		if event.kind == "frame" {
+			let frames = page.frames();
+			if frames.len > 0 {
+				return (frames, event);
+			}
+			continue;
+		}
 		let message = if event.target == 0 {
 			pointed<M>(page, gestures, &event)
 		} else if swallowed<M>(gestures, &event) {
@@ -29,7 +37,10 @@ fn handled<M: Copy>(page: &Node<M>, gestures: &mut Gestures<M>) -> (M, Event) {
 				.map(fn(message: M) -> (M, Event) { (message, event) })
 		};
 		if message is Some {
-			return message.unwrap();
+			let (message, event) = message.unwrap();
+			let messages = Vec<M>::new();
+			messages.push(message);
+			return (messages, event);
 		}
 	}
 	abort("a loop that never ends was left")
@@ -44,7 +55,12 @@ fn run<M: Copy, A: App<M>>(app: A) {
 		let next = root<M>().with(app.view());
 		patch(&page, &mut next, &mut made);
 		page = next;
-		let (message, event) = handled(&page, &mut gestures);
-		app.update(message, &event);
+		if page.animates() {
+			frame();
+		}
+		let (messages, event) = handled(&page, &mut gestures);
+		for message in messages.iter() {
+			app.update(*message, &event);
+		}
 	}
 }
