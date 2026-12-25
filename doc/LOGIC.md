@@ -535,6 +535,12 @@ local whose field is assigned by name when it holds an array or an `ideal`
 field or the field is a union. The pointers beside a written field are
 forgotten, which costs knowledge but never soundness.
 
+Where paths meet after a `continue` or a `break`, each value is known by the
+path that was taken, exactly as after an `if` and its `else`: with
+`if skip { continue; } v.push(i); count += 1;` the loop keeps
+`v.len == count`. Two such jumps in one body are a branch inside a branch,
+which the prover's depth may not reach.
+
 **`update`.** An invariant has to break for a moment: in `Rc::clone` the
 count is bumped before the new share exists. `update` marks that window.
 

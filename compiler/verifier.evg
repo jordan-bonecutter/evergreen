@@ -4694,68 +4694,62 @@ impl Verifier {
 		if kind == Inst::IF && !self.forks.try_index(top).unwrap().split {
 			self.otherwise();
 		}
-		if kind == Inst::BLOCK && self.live && self.forks.try_index(top).unwrap().arrived {
-			self.arrive(top);
-		}
 		let fork = self.forks.pop().unwrap();
+		let paths = fork.paths.take();
 		if kind == Inst::IF && fork.entered {
 			self.join(fork);
-		} else if kind == Inst::BLOCK && fork.arrived {
-			self.rewind(fork.mark, fork.assumed, fork.known);
-			for i in 0..fork.kept.len {
-				self.assume(fork.kept[i]);
-			}
-			self.adopt(fork.cells);
-			self.live = true;
+		}
+		while paths.len != 0 {
+			self.join(paths.pop().unwrap());
 		}
 	}
 
 	mut method& arrive(at: usize) {
-		let start = self.forks.try_index(at).unwrap().assumed;
-		if !self.forks.try_index(at).unwrap().arrived {
-			let kept = Vec(usize)::new();
-			for i in start..self.assumed.len {
-				kept.push(self.assumed[i]);
-			}
-			self.forks.try_index(at).unwrap().arrived = true;
-			self.forks.try_index(at).unwrap().kept = kept;
-			self.forks.try_index(at).unwrap().cells = self.cells.copy();
-			return;
+		let block = self.forks.try_index(at).unwrap();
+		let path = Fork::new(
+			Inst::BLOCK,
+			true,
+			block.mark,
+			block.assumed,
+			block.known,
+			block.wiped,
+		);
+		for i in path.assumed..self.assumed.len {
+			path.kept.push(self.assumed[i]);
 		}
-		let common: usize = 0;
-		while common < self.forks.try_index(at).unwrap().kept.len
-			&& start + common < self.assumed.len
-			&& *self.forks.try_index(at).unwrap().kept.try_index(common).unwrap()
-				== *self.assumed.try_index(start + common).unwrap()
-		{
-			common += 1;
-		}
-		self.forks.try_index(at).unwrap().kept.truncate(common);
-		let agreed = Vec(Cell)::new();
-		for i in 0..self.forks.try_index(at).unwrap().cells.len {
-			let cell = *self.forks.try_index(at).unwrap().cells.try_index(i).unwrap();
-			let found = self.twin(i, cell);
-			if found < self.cells.len && self.cells[found].term == cell.term {
-				agreed.push(cell);
-			}
-		}
-		self.forks.try_index(at).unwrap().cells = agreed;
+		path.cells = self.cells.copy();
+		path.arrived = true;
+		block.paths.push(path);
 	}
 
 	mut method& join(fork: Fork) {
 		let other = self.live;
 		let both = fork.arrived && other;
-		let no = self.prover.not(fork.condition);
 		let lasting = Vec(usize)::new();
 		for i in fork.assumed..self.assumed.len {
 			lasting.push(self.assumed[i]);
 		}
+		let common: usize = 0;
+		if both && fork.kind == Inst::BLOCK {
+			let most = fork.kept.len.min(lasting.len);
+			while common < most && fork.kept[common] == lasting[common] {
+				common += 1;
+			}
+			fork.condition = if common < most
+				&& fork.kept[common] == self.prover.not(lasting[common])
+			{
+				fork.kept[common]
+			} else {
+				self.fresh(self.lowering.known.boolean)
+			};
+		}
+		let no = self.prover.not(fork.condition);
 		self.rewind(fork.mark, fork.assumed, fork.known);
 		self.live = fork.arrived || other;
 		for i in 0..fork.kept.len {
 			if fork.arrived {
 				self.assume(
-					if both {
+					if both && i >= common {
 						self.prover.implies(fork.condition, fork.kept[i])
 					} else {
 						fork.kept[i]
@@ -4763,29 +4757,31 @@ impl Verifier {
 				);
 			}
 		}
-		for i in 0..lasting.len {
+		for i in common..lasting.len {
 			if other {
 				self.assume(if both { self.prover.implies(no, lasting[i]) } else { lasting[i] });
 			}
 		}
 		if both {
-			self.merge(fork.condition, no, &fork.cells);
+			self.merge(&fork, no);
 		} else if fork.arrived {
 			self.adopt(fork.cells);
 		}
 	}
 
-	mut method& merge(condition: usize, no: usize, then: &Vec(Cell)) {
+	mut method& merge(fork: &Fork, no: usize) {
 		let merged = Vec(Cell)::new();
-		for i in 0..then.len {
-			let cell = then[i];
+		for i in 0..fork.cells.len {
+			let cell = fork.cells[i];
 			let found = self.twin(i, cell);
 			if found < self.cells.len && self.model(self.cells[found].ty) == self.model(cell.ty) {
 				let other = self.cells.try_index(found).unwrap().term;
 				if other == cell.term {
 					merged.push(cell);
-				} else if cell.kind != Cell::VALUES {
-					cell.term = self.blend(condition, no, cell, other);
+				} else if cell.kind != Cell::VALUES
+					&& (fork.kind == Inst::IF || !(self.aimed(cell.term) || self.aimed(other)))
+				{
+					cell.term = self.blend(fork.condition, no, cell, other);
 					merged.push(cell);
 				}
 			}
