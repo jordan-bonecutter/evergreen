@@ -1,0 +1,93 @@
+use core::bytes::*;
+use platform::layout::*;
+
+const PRESENT: Integer = 0x1;
+const WRITABLE: Integer = 0x2;
+const LARGE: Integer = 0x80;
+const NO_EXECUTE: Integer = 1 << 63;
+const READ_ONLY: Integer = PRESENT | NO_EXECUTE;
+const READ_WRITE: Integer = PRESENT | WRITABLE | NO_EXECUTE;
+const RUNNABLE: Integer = PRESENT;
+const TABLE: Integer = PRESENT | WRITABLE;
+const ENTRIES: Integer = 512;
+
+const TOP: Integer = TABLES;
+const DIRECTORY_POINTERS: Integer = TABLES + PAGE;
+const FIRST_DIRECTORY: Integer = TABLES + 2 * PAGE;
+const LOW: Integer = TABLES + 6 * PAGE;
+const IMAGE: Integer = TABLES + 7 * PAGE;
+const LOW_SLOT: Integer = 0;
+const IMAGE_SLOT: Integer = LOAD_ADDRESS / LARGE_PAGE;
+
+ideal fn guard(loaded: Integer) -> Integer {
+	(loaded + PAGE - 1) / PAGE * PAGE
+}
+
+ideal fn stack_end(loaded: Integer) -> Integer {
+	guard(loaded) + PAGE + STACK
+}
+
+ideal fn access(address: Integer, loaded: Integer) -> Integer {
+	if address == 0 || address == guard(loaded) {
+		0
+	} else if address < LOAD_ADDRESS {
+		READ_WRITE
+	} else if address < RUNTIME {
+		RUNNABLE
+	} else if address < INTERRUPTS {
+		READ_WRITE
+	} else if address < FAULT_STACK {
+		READ_ONLY
+	} else if address < TABLES {
+		READ_WRITE
+	} else if address < CODE_ADDRESS {
+		READ_ONLY
+	} else if address < loaded {
+		RUNNABLE
+	} else {
+		READ_WRITE
+	}
+}
+
+ideal fn mapped(address: Integer, loaded: Integer) -> list(Byte) {
+	let kind = access(address, loaded);
+	entry(if kind == 0 { 0 } else { address | kind })
+}
+
+ideal fn small_pages(first: Integer, loaded: Integer) -> list(Byte) {
+	let bytes: list(Byte) = [];
+	for i in 0..ENTRIES {
+		bytes = bytes ++ mapped(first + i * PAGE, loaded);
+	}
+	bytes
+}
+
+ideal fn directory(slot: Integer) -> list(Byte) {
+	if slot == LOW_SLOT {
+		return entry(LOW | TABLE);
+	}
+	if IMAGE_SLOT <= slot && slot < IMAGE_SLOT + IMAGE_TABLES {
+		return entry((IMAGE + (slot - IMAGE_SLOT) * PAGE) | TABLE);
+	}
+	entry(slot * LARGE_PAGE | LARGE | READ_WRITE)
+}
+
+ideal fn tables(loaded: Integer) -> list(Byte) {
+	if stack_end(loaded) > LOAD_ADDRESS + IMAGE_TABLES * LARGE_PAGE {
+		fail("the image and its stack must fit in the pages mapped one by one");
+	}
+	let top = entry(DIRECTORY_POINTERS | TABLE) ++ zeros(PAGE - 8);
+	let pointers: list(Byte) = [];
+	for i in 0..DIRECTORIES {
+		pointers = pointers ++ entry((FIRST_DIRECTORY + i * PAGE) | TABLE);
+	}
+	let directories: list(Byte) = [];
+	for slot in 0..DIRECTORIES * ENTRIES {
+		directories = directories ++ directory(slot);
+	}
+	let pages = small_pages(0, loaded);
+	for i in 0..IMAGE_TABLES {
+		pages = pages ++ small_pages(LOAD_ADDRESS + i * LARGE_PAGE, loaded);
+	}
+	top ++ pointers ++ zeros(PAGE - pointers.len()) ++ directories ++ pages
+}

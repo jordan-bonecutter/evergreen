@@ -6,6 +6,8 @@ const EXCEPTIONS: Integer = 32;
 const LINES: Integer = 16;
 const GATE_SIZE: Integer = 7;
 const INTERRUPT_GATE: Integer = 0x8E;
+const FAULT_STACK_INDEX: Integer = 1;
+const INTERRUPTED_STACK: Integer = 0;
 
 const SAVE_RAX: list(Byte) = [0x50];
 const RESTORE_RAX: list(Byte) = [0x58];
@@ -86,10 +88,10 @@ ideal fn gates() -> list(Byte) {
 	exception_gates() ++ fault(message_at()) ++ MESSAGE ++ [0] ++ tick() ++ RETURN_FROM_INTERRUPT
 }
 
-ideal fn descriptor(handler: Integer) -> list(Byte) {
+ideal fn descriptor(handler: Integer, stack: Integer) -> list(Byte) {
 	little_endian(handler & 0xFFFF, 2)
 		++ little_endian(CODE_SELECTOR, 2)
-		++ [0, Byte::from(INTERRUPT_GATE)]
+		++ [Byte::from(stack), Byte::from(INTERRUPT_GATE)]
 		++ little_endian((handler >> 16) & 0xFFFF, 2)
 		++ word(handler >> 32)
 		++ word(0)
@@ -98,11 +100,11 @@ ideal fn descriptor(handler: Integer) -> list(Byte) {
 ideal fn interrupt_table() -> list(Byte) {
 	let bytes: list(Byte) = [];
 	for vector in 0..EXCEPTIONS {
-		bytes = bytes ++ descriptor(GATES + GATE_SIZE * vector);
+		bytes = bytes ++ descriptor(GATES + GATE_SIZE * vector, FAULT_STACK_INDEX);
 	}
-	bytes = bytes ++ descriptor(tick_at());
+	bytes = bytes ++ descriptor(tick_at(), INTERRUPTED_STACK);
 	for line in 1..LINES {
-		bytes = bytes ++ descriptor(ignore_at());
+		bytes = bytes ++ descriptor(ignore_at(), INTERRUPTED_STACK);
 	}
 	bytes ++ zeros(PAGE - bytes.len())
 }

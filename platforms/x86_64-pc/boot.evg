@@ -10,10 +10,12 @@ const SAVES_VECTOR_STATE: Integer = 0x200;
 const VECTOR_EXCEPTIONS: Integer = 0x400;
 const EXTENDED_FEATURES: Integer = 0xC0000080;
 const LONG_MODE: Integer = 0x100;
+const NO_EXECUTE_ENABLE: Integer = 0x800;
 const FS_BASE: Integer = 0xC0000100;
 const PAGING: Integer = 0x80000000;
 const MONITORS_COPROCESSOR: Integer = 0x2;
 const PROTECTED: Integer = 0x1;
+const WRITE_PROTECT: Integer = 0x10000;
 const EMULATES_COPROCESSOR: Integer = 0x4;
 const TASK_SWITCHED: Integer = 0x8;
 const FAR_JUMP_SIZE: Integer = 7;
@@ -60,6 +62,10 @@ ideal fn load_interrupts(address: Integer) -> list(Byte) {
 	[0x0F, 0x01, 0x1C, 0x25] ++ word(address)
 }
 
+ideal fn load_task(selector: Integer) -> list(Byte) {
+	set32(RAX, selector) ++ [0x0F, 0x00, 0xD8]
+}
+
 ideal fn far_jump(selector: Integer, address: Integer) -> list(Byte) {
 	[0xEA] ++ word(address) ++ little_endian(selector, 2)
 }
@@ -77,13 +83,17 @@ ideal fn protected_mode() -> list(Byte) {
 	let vectors = PHYSICAL_ADDRESS_EXTENSION | SAVES_VECTOR_STATE | VECTOR_EXCEPTIONS;
 	let features = from_control(RAX, 4) ++ OR_EAX ++ word(vectors) ++ to_control(4, RAX);
 	let tables = set32(RAX, TABLES) ++ to_control(3, RAX);
-	let long = set32(RCX, EXTENDED_FEATURES) ++ READ_MSR ++ OR_EAX ++ word(LONG_MODE) ++ WRITE_MSR;
+	let long = set32(RCX, EXTENDED_FEATURES)
+		++ READ_MSR
+		++ OR_EAX
+		++ word(LONG_MODE | NO_EXECUTE_ENABLE)
+		++ WRITE_MSR;
 	let kept = 0xFFFFFFFF - EMULATES_COPROCESSOR - TASK_SWITCHED;
 	let paging = from_control(RAX, 0)
 		++ AND_EAX
 		++ word(kept)
 		++ OR_EAX
-		++ word(PAGING | MONITORS_COPROCESSOR | PROTECTED)
+		++ word(PAGING | WRITE_PROTECT | MONITORS_COPROCESSOR | PROTECTED)
 		++ to_control(0, RAX);
 	handoff ++ load_descriptors(DESCRIPTOR_POINTER) ++ features ++ tables ++ long ++ paging
 }
@@ -98,7 +108,13 @@ ideal fn long_mode() -> list(Byte) {
 	let stack = mov_ri(RAX, MULTIBOOT) ++ load(RSP, RAX, 24, 4);
 	let end = mov_ri(RAX, HANDOFF) ++ store(RSP, RAX, 16, 8);
 	let heap = set32(RCX, FS_BASE) ++ set32(RAX, HEAP) ++ ZERO_RDX ++ WRITE_MSR;
-	segments(DATA_SELECTOR) ++ unused ++ stack ++ end ++ heap ++ load_interrupts(INTERRUPT_POINTER)
+	segments(DATA_SELECTOR)
+		++ unused
+		++ stack
+		++ end
+		++ heap
+		++ load_interrupts(INTERRUPT_POINTER)
+		++ load_task(TASK_SELECTOR)
 }
 
 ideal fn interrupt_controllers() -> list(Byte) {

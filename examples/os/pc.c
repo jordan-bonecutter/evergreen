@@ -9,7 +9,7 @@
 #include <unistd.h>
 
 enum { MEMORY = 256 << 20, RECORD = 0x9000, MAP = 0x9100, SEARCHED = 8192 };
-enum { COM1 = 0x3F8, LINE_STATUS = COM1 + 5, DEBUG_EXIT = 0xF4 };
+enum { COM1 = 0x3F8, LINE_CONTROL = COM1 + 3, LINE_STATUS = COM1 + 5, DIVISOR_LATCH = 0x80, DEBUG_EXIT = 0xF4 };
 
 struct multiboot {
 	uint32_t magic, flags, checksum, header, load, load_end, bss_end, entry;
@@ -143,13 +143,17 @@ int main(int argc, char **argv) {
 	regs.rflags = 2;
 	if (ioctl(cpu, KVM_SET_REGS, &regs) < 0)
 		fail("KVM_SET_REGS");
+	uint8_t line_control = 0;
 	for (;;) {
 		if (ioctl(cpu, KVM_RUN, 0) < 0)
 			fail("KVM_RUN");
 		if (run->exit_reason == KVM_EXIT_IO) {
 			uint8_t *data = (uint8_t *)run + run->io.data_offset;
-			if (run->io.direction == KVM_EXIT_IO_OUT && run->io.port == COM1) {
-				fwrite(data, 1, run->io.count * run->io.size, stdout);
+			if (run->io.direction == KVM_EXIT_IO_OUT && run->io.port == LINE_CONTROL) {
+				line_control = data[0];
+			} else if (run->io.direction == KVM_EXIT_IO_OUT && run->io.port == COM1) {
+				if (!(line_control & DIVISOR_LATCH))
+					fwrite(data, 1, run->io.count * run->io.size, stdout);
 			} else if (run->io.direction == KVM_EXIT_IO_OUT && run->io.port == DEBUG_EXIT) {
 				fflush(stdout);
 				return (data[0] << 1) | 1;

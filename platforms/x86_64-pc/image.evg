@@ -1,23 +1,20 @@
 use core::bytes::*;
 use platform::gates::*;
 use platform::layout::*;
+use platform::tables::*;
 
 const BOOT_MAGIC: Integer = 0x1BADB002;
 const WANTS_MEMORY_MAP: Integer = 0x2;
 const GIVES_ADDRESSES: Integer = 0x10000;
 
-const PRESENT_WRITABLE: Integer = 0x3;
-const LARGE: Integer = 0x80;
-
-const CODE_DESCRIPTOR: Integer = 0x00AF9A000000FFFF;
-const DATA_DESCRIPTOR: Integer = 0x00CF92000000FFFF;
+const CODE_DESCRIPTOR: Integer = 0x00AF9B000000FFFF;
+const DATA_DESCRIPTOR: Integer = 0x00CF93000000FFFF;
+const TASK_STATE_SIZE: Integer = 104;
+const AVAILABLE_TASK: Integer = 0x89;
+const FAULT_STACK_SLOT: Integer = 36;
 
 ideal fn until(bytes: list(Byte), address: Integer) -> list(Byte) {
 	bytes ++ zeros(address - LOAD_ADDRESS - bytes.len())
-}
-
-ideal fn round_up(value: Integer, step: Integer) -> Integer {
-	(value + step - 1) / step * step
 }
 
 ideal fn multiboot(loaded: Integer, end: Integer) -> list(Byte) {
@@ -32,45 +29,36 @@ ideal fn multiboot(loaded: Integer, end: Integer) -> list(Byte) {
 		++ word(CODE_ADDRESS)
 }
 
+ideal fn task_descriptor() -> list(Byte) {
+	little_endian(TASK_STATE_SIZE - 1, 2)
+		++ little_endian(TASK_STATE & 0xFFFFFF, 3)
+		++ [Byte::from(AVAILABLE_TASK), 0, Byte::from((TASK_STATE >> 24) & 0xFF)]
+		++ word(TASK_STATE >> 32)
+		++ word(0)
+}
+
 ideal fn descriptors() -> list(Byte) {
-	entry(0) ++ entry(CODE_DESCRIPTOR) ++ entry(DATA_DESCRIPTOR)
+	entry(0) ++ entry(CODE_DESCRIPTOR) ++ entry(DATA_DESCRIPTOR) ++ task_descriptor()
+}
+
+ideal fn task_state() -> list(Byte) {
+	zeros(FAULT_STACK_SLOT)
+		++ entry(FAULT_STACK + PAGE)
+		++ zeros(TASK_STATE_SIZE - 2 - FAULT_STACK_SLOT - 8)
+		++ little_endian(TASK_STATE_SIZE, 2)
 }
 
 ideal fn pointer(size: Integer, address: Integer) -> list(Byte) {
 	little_endian(size - 1, 2) ++ entry(address)
 }
 
-ideal fn top_table() -> list(Byte) {
-	entry((TABLES + PAGE) | PRESENT_WRITABLE) ++ zeros(PAGE - 8)
-}
-
-ideal fn directory_table() -> list(Byte) {
-	let bytes: list(Byte) = [];
-	for i in 0..DIRECTORIES {
-		bytes = bytes ++ entry((TABLES + (2 + i) * PAGE) | PRESENT_WRITABLE);
-	}
-	bytes ++ zeros(PAGE - bytes.len())
-}
-
-ideal fn directories() -> list(Byte) {
-	let bytes: list(Byte) = [];
-	for i in 0..DIRECTORIES * 512 {
-		bytes = bytes ++ entry(i * LARGE_PAGE | LARGE | PRESENT_WRITABLE);
-	}
-	bytes
-}
-
 ideal fn image(code_size: Integer) -> list(Byte) {
 	let loaded = CODE_ADDRESS + code_size;
-	let end = round_up(loaded, PAGE) + STACK;
-	let boot = until([], MULTIBOOT) ++ multiboot(loaded, end);
-	let segments = until(boot, DESCRIPTORS) ++ descriptors();
-	let segment_pointer = until(segments, DESCRIPTOR_POINTER) ++ pointer(3 * 8, DESCRIPTORS);
+	let boot = until([], MULTIBOOT) ++ multiboot(loaded, stack_end(loaded));
+	let segment_pointer = until(boot, DESCRIPTOR_POINTER) ++ pointer(5 * 8, DESCRIPTORS);
 	let pointers = until(segment_pointer, INTERRUPT_POINTER) ++ pointer(PAGE, INTERRUPTS);
 	let heap = until(until(pointers, GATES) ++ gates(), HEAP) ++ entry(RUNTIME);
-	until(heap, INTERRUPTS)
-		++ interrupt_table()
-		++ top_table()
-		++ directory_table()
-		++ directories()
+	let segments = until(heap, DESCRIPTORS) ++ descriptors();
+	let task = until(segments, TASK_STATE) ++ task_state();
+	until(until(task, INTERRUPTS) ++ interrupt_table(), TABLES) ++ tables(loaded)
 }
