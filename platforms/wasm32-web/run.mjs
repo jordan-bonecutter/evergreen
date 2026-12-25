@@ -211,4 +211,4 @@ for (const line of script ? (await readFile(script, 'utf8')).split('\n').filter(
     await settled();
 }
 console.log(root.html);
-process.exit(0);
+process.stdout.write('', () => process.exit(0));
