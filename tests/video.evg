@@ -1,0 +1,221 @@
+use std::video::coding::Coding;
+use std::video::decoder::Decoder;
+use std::video::error::Error;
+use std::video::frame::Frame;
+use std::video::header::Header;
+use std::video::sequence::Sequence;
+use video_files::fixtures::TINY;
+use video_files::fixtures::TINY_DECODED;
+
+type Outcome = struct {
+	frames: usize;
+	checksum: u64;
+	error: Option(Error);
+};
+
+fn bytes(text: str) -> String {
+	let copy = String::new();
+	copy.push_str(text);
+	copy
+}
+
+fn tiny() -> String {
+	let data = TINY;
+	bytes(str { data: &data[0..770], len: 770 })
+}
+
+fn changed(stream: str, at: usize, byte: u8) -> String {
+	let copy = bytes(stream);
+	*copy.bytes.try_index(at).unwrap() = byte;
+	copy
+}
+
+fn checksum(frame: &Frame) -> u64 {
+	let yuv = frame.to_yuv();
+	let total: u64 = 0;
+	for at in 0..yuv.bytes.len {
+		total += (at % 251 + 1).into_u64() * yuv.bytes[at].into_u64();
+	}
+	total
+}
+
+fn outcome(stream: str) -> Outcome {
+	let decoder = Decoder::new(stream);
+	let frames: usize = 0;
+	let total: u64 = 0;
+	let next = decoder.next();
+	while next.is_some() {
+		let decoded = next.unwrap();
+		if decoded is Err {
+			return Outcome {
+				frames: frames,
+				checksum: total,
+				error: Option(Error)::Some(decoded.error()),
+			};
+		}
+		total += checksum(decoded.get());
+		frames += 1;
+		next = decoder.next();
+	}
+	Outcome { frames: frames, checksum: total, error: Option(Error)::None() }
+}
+
+fn show(name: str, stream: str) {
+	let seen = outcome(stream);
+	if seen.error.is_some() {
+		print("{name}: {seen.frames} frames, then: {seen.error.unwrap()}\n");
+	} else {
+		print("{name}: {seen.frames} frames\n");
+	}
+}
+
+fn refused(payload: str) -> String {
+	let parsed = Sequence::parse(payload);
+	if parsed is Err { "{parsed.error()}" } else { "accepted" }
+}
+
+fn unpictured(payload: str) -> String {
+	let parsed = Header::parse(payload);
+	if parsed is Err { "{parsed.error()}" } else { "accepted" }
+}
+
+fn headers() {
+	let sequence: array(u8, 8) = [0x14, 0x00, 0xF0, 0x13, 0xFF, 0xFF, 0xE0, 0x18];
+	let parsed = Sequence::parse(str { data: &sequence[0..8], len: 8 });
+	if parsed is Ok {
+		let found = parsed.unwrap();
+		print(
+			"sequence: {found.width}x{found.height}, {found.columns}x{found.rows} macroblocks, rate {found.rate}, intra[0] {found.intra[0]}, intra[63] {found.intra[63]}\n"
+		);
+	}
+	print("short sequence: {refused(str { data: &sequence[0..7], len: 7 })}\n");
+	let zero = sequence;
+	zero[0] = 0;
+	zero[1] = 0;
+	print("zero width: {refused(str { data: &zero[0..8], len: 8 })}\n");
+	let rate = sequence;
+	rate[3] = 0x19;
+	print("rate 9: {refused(str { data: &rate[0..8], len: 8 })}\n");
+	let marker = sequence;
+	marker[6] = 0xC0;
+	print("no marker: {refused(str { data: &marker[0..8], len: 8 })}\n");
+	let tall = sequence;
+	tall[1] = 0x0F;
+	tall[2] = 0xFF;
+	print("4095 rows: {refused(str { data: &tall[0..8], len: 8 })}\n");
+	let loaded = sequence;
+	loaded[7] = 0x1A;
+	print("loads a matrix it lacks: {refused(str { data: &loaded[0..8], len: 8 })}\n");
+	let predicted: array(u8, 5) = [0x00, 0x50, 0xFF, 0xFF, 0xA0];
+	let header = Header::parse(str { data: &predicted[0..5], len: 5 });
+	if header is Ok {
+		let found = header.unwrap();
+		if found.coding is Predicted {
+			let reach = found.coding as Predicted;
+			print(
+				"picture: temporal {found.temporal}, predicted, f_code {reach.code}, full {reach.full}\n"
+			);
+		}
+	}
+	let unreachable = predicted;
+	unreachable[3] = 0xFC;
+	unreachable[4] = 0;
+	print("f_code 0: {unpictured(str { data: &unreachable[0..5], len: 5 })}\n");
+	let dc = predicted;
+	dc[1] = 0x60;
+	print("D picture: {unpictured(str { data: &dc[0..5], len: 5 })}\n");
+	print("short picture: {unpictured(str { data: &predicted[0..3], len: 3 })}\n");
+}
+
+fn compared() {
+	let stream = tiny();
+	let decoded_data = TINY_DECODED;
+	let reference = bytes(str { data: &decoded_data[0..6144], len: 6144 });
+	let decoder = Decoder::new(stream.as_str());
+	let at: usize = 0;
+	let next = decoder.next();
+	while next.is_some() {
+		let decoded = next.unwrap();
+		if decoded is Err {
+			print("tiny: {decoded.error()}\n");
+			return;
+		}
+		let frame = decoded.unwrap();
+		let yuv = frame.to_yuv();
+		let largest: usize = 0;
+		let squares: u64 = 0;
+		for offset in 0..yuv.bytes.len {
+			let place = at + offset;
+			let wanted: u8 = if place < reference.bytes.len { reference.bytes[place] } else { 0 };
+			let found = yuv.bytes[offset];
+			let gap = if found > wanted { found - wanted } else { wanted - found };
+			largest = largest.max(gap.into_usize());
+			squares += gap.into_u64() * gap.into_u64();
+		}
+		print(
+			"tiny frame {at / yuv.bytes.len.max(1)}: {frame.width}x{frame.height}, at most {largest} from ffmpeg, squared error {squares}\n"
+		);
+		at += yuv.bytes.len;
+		next = decoder.next();
+	}
+	print("tiny: {at} bytes of {reference.bytes.len} compared\n");
+}
+
+fn attacks() {
+	let stream = tiny();
+	let text = stream.as_str();
+	show("tiny", text);
+	show("empty", "");
+	show("text", "hello, this is not a video");
+	show("sequence error code", changed(text, 3, 0xB4).as_str());
+	let huge = changed(changed(changed(text, 4, 0xFF).as_str(), 5, 0xFF).as_str(), 6, 0xFF);
+	show("4095 by 4095", huge.as_str());
+	let wide = changed(changed(changed(text, 4, 0x7D).as_str(), 5, 0x03).as_str(), 6, 0xE8);
+	show("2000 by 1000", wide.as_str());
+	show("zero width", changed(changed(text, 4, 0).as_str(), 5, 0).as_str());
+	show("MPEG-2 extension", changed(text, 15, 0xB5).as_str());
+	show("slice below the picture", changed(text, 31, 0x20).as_str());
+	show("first picture lost", changed(text, 23, 0xB2).as_str());
+	let decoded: usize = 0;
+	let refused: usize = 0;
+	for length in 0..text.len {
+		if outcome(text.slice(0, length)).error.is_some() {
+			refused += 1;
+		} else {
+			decoded += 1;
+		}
+	}
+	print("truncated at every length: {decoded} decode, {refused} refused\n");
+	let codes: array(usize, 10) = [0; 10];
+	let state: u64 = 0x9E3779B97F4A7C15;
+	let clean: usize = 0;
+	for round in 0..1500 {
+		state = state ^ (state << 13);
+		state = state ^ (state >> 7);
+		state = state ^ (state << 17);
+		let at = (state % 770).into_usize();
+		let mutated = changed(text, at, (state >> 32).into_u8_trunc());
+		let seen = outcome(mutated.as_str());
+		if seen.error.is_some() {
+			let code = seen.error.unwrap().code.into_usize();
+			if code < 10 {
+				codes[code] += 1;
+			}
+		} else {
+			clean += 1;
+		}
+	}
+	print("1500 mutated streams: {clean} decode");
+	for code in 0..10 {
+		if codes[code] > 0 {
+			print(", {codes[code]} \"{Error { code: code.into_u8() }}\"");
+		}
+	}
+	print("\n");
+}
+
+fn main() {
+	headers();
+	compared();
+	attacks();
+}

@@ -1,0 +1,177 @@
+use machine::lanes::*;
+use std::mem::block;
+use std::video::found::Found;
+use std::video::mean::half;
+use std::video::plane::Plane;
+use std::video::prediction::wide;
+use std::video::vector::Vector;
+
+const REACH: i32 = 15;
+
+fn total(sums: u64x2) -> u32 {
+	(sums.low_half() + sums.high_half()).min(0xFFFFFFFF).into_u32()
+}
+
+fn cost(
+	source: &Plane,
+	x: usize,
+	y: usize,
+	reference: &Plane,
+	left: usize,
+	top: usize,
+	across: bool,
+	down: bool,
+) -> u32
+	where x <= source.width
+		&& source.width - x >= 16
+		&& y <= source.height
+		&& source.height - y >= 16
+		&& left < reference.width
+		&& reference.width - left >= 16 + across.into_usize()
+		&& top < reference.height
+		&& reference.height - top >= 16 + down.into_usize()
+{
+	let sums = u64x2::splat(0);
+	let here = source.bytes();
+	let there = reference.bytes();
+	if across && down {
+		for row in 0..16 {
+			let made = wide(reference, left, top + row, true, true);
+			sums = sums + byte_distances(block(here, source.at(x, y + row)), made);
+		}
+	} else if across {
+		for row in 0..16 {
+			let at = reference.at(left, top + row);
+			let made = half(block(there, at), block(there, at + 1));
+			sums = sums + byte_distances(block(here, source.at(x, y + row)), made);
+		}
+	} else if down {
+		for row in 0..16 {
+			let made = half(
+				block(there, reference.at(left, top + row)),
+				block(there, reference.at(left, top + row + 1)),
+			);
+			sums = sums + byte_distances(block(here, source.at(x, y + row)), made);
+		}
+	} else {
+		for row in 0..16 {
+			let made = block(there, reference.at(left, top + row));
+			sums = sums + byte_distances(block(here, source.at(x, y + row)), made);
+		}
+	}
+	total(sums)
+}
+
+fn shifted(base: usize, offset: i32) -> Option(usize) where base <= 65536 {
+	let at = base.into_i64() + offset.into_i64();
+	if at < 0 || at > 65536 {
+		return Option(usize)::None();
+	}
+	Option(usize)::Some(at.into_usize())
+}
+
+fn tried(source: &Plane, reference: &Plane, x: usize, y: usize, motion: Vector) -> Option(u32)
+	where x <= source.width
+		&& source.width - x >= 16
+		&& y <= source.height
+		&& source.height - y >= 16
+		&& x <= 65536
+		&& y <= 65536
+{
+	if motion.x < -2 * REACH
+		|| motion.x > 2 * REACH + 1
+		|| motion.y < -2 * REACH
+		|| motion.y > 2 * REACH + 1
+	{
+		return Option(u32)::None();
+	}
+	let across = motion.x & 1 == 1;
+	let down = motion.y & 1 == 1;
+	let left = shifted(x, motion.x >> 1);
+	let top = shifted(y, motion.y >> 1);
+	if left.is_none() || top.is_none() {
+		return Option(u32)::None();
+	}
+	let column = left.unwrap();
+	let row = top.unwrap();
+	if column >= reference.width
+		|| reference.width - column < 16 + across.into_usize()
+		|| row >= reference.height
+		|| reference.height - row < 16 + down.into_usize()
+	{
+		return Option(u32)::None();
+	}
+	Option(u32)::Some(cost(source, x, y, reference, column, row, across, down))
+}
+
+fn penalty(motion: Vector, predicted: Vector) -> u32 {
+	(4 * ((motion.x - predicted.x).abs() + (motion.y - predicted.y).abs())).into_u32_trunc()
+}
+
+fn better(
+	found: Found,
+	source: &Plane,
+	reference: &Plane,
+	x: usize,
+	y: usize,
+	motion: Vector,
+	predicted: Vector,
+) -> Found
+	where x <= source.width
+		&& source.width - x >= 16
+		&& y <= source.height
+		&& source.height - y >= 16
+		&& x <= 65536
+		&& y <= 65536
+{
+	let measured = tried(source, reference, x, y, motion);
+	if measured.is_none() {
+		return found;
+	}
+	let distortion = measured.unwrap();
+	let cost = distortion + penalty(motion, predicted);
+	if cost < found.cost {
+		Found { motion: motion, cost: cost, distortion: distortion }
+	} else {
+		found
+	}
+}
+
+fn search(source: &Plane, reference: &Plane, x: usize, y: usize, predicted: Vector) -> Found
+	where x <= source.width
+		&& source.width - x >= 16
+		&& y <= source.height
+		&& source.height - y >= 16
+		&& x <= 65536
+		&& y <= 65536
+{
+	let none = Found { motion: Vector::ZERO, cost: 0xFFFFFFFF, distortion: 0xFFFFFFFF };
+	let best = better(none, source, reference, x, y, Vector::ZERO, predicted);
+	let guess = Vector { x: predicted.x & -2, y: predicted.y & -2 };
+	best = better(best, source, reference, x, y, guess, predicted);
+	let step: i32 = 16;
+	while step >= 2 {
+		let centre = best.motion;
+		for dy in 0..3 {
+			for dx in 0..3 {
+				let motion = Vector {
+					x: centre.x + (dx.into_i32_trunc() - 1) * step,
+					y: centre.y + (dy.into_i32_trunc() - 1) * step,
+				};
+				best = better(best, source, reference, x, y, motion, predicted);
+			}
+		}
+		step = step / 2;
+	}
+	let centre = best.motion;
+	for dy in 0..3 {
+		for dx in 0..3 {
+			let motion = Vector {
+				x: centre.x + dx.into_i32_trunc() - 1,
+				y: centre.y + dy.into_i32_trunc() - 1,
+			};
+			best = better(best, source, reference, x, y, motion, predicted);
+		}
+	}
+	best
+}

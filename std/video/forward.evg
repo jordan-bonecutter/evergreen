@@ -1,0 +1,45 @@
+use machine::lanes::*;
+use std::jpeg::forward::product;
+use std::jpeg::forward::products;
+use std::jpeg::idct::Rows;
+use std::jpeg::idct::transposed;
+use std::jpeg::memory::store_row;
+use std::jpeg::wide::weights;
+
+fn pass(d: Rows) -> Rows {
+	let half = u32x4::splat(4096);
+	let t0 = d.r0 + d.r7;
+	let t7 = d.r0 - d.r7;
+	let t1 = d.r1 + d.r6;
+	let t6 = d.r1 - d.r6;
+	let t2 = d.r2 + d.r5;
+	let t5 = d.r2 - d.r5;
+	let t3 = d.r3 + d.r4;
+	let t4 = d.r3 - d.r4;
+	let t10 = t0 + t3;
+	let t13 = t0 - t3;
+	let t11 = t1 + t2;
+	let t12 = t1 - t2;
+	Rows {
+		r0: t10 + t11,
+		r1: products(t4, t7, weights(2260, 11363), t6, t5, weights(9633, 6437), half, 13),
+		r2: product(t13, t12, weights(10703, 4433), half, 13),
+		r3: products(t4, t7, weights(-6436, 9633), t6, t5, weights(-2259, -11362), half, 13),
+		r4: t10 - t11,
+		r5: products(t4, t7, weights(9633, 6437), t6, t5, weights(-11362, 2261), half, 13),
+		r6: product(t13, t12, weights(4433, -10704), half, 13),
+		r7: products(t4, t7, weights(-11363, 2260), t6, t5, weights(-6436, 9633), half, 13),
+	}
+}
+
+fn forward(rows: Rows, coefficients: &mut array(i16, 64)) {
+	let out = pass(transposed(pass(transposed(rows))));
+	store_row(coefficients, 0, out.r0);
+	store_row(coefficients, 8, out.r1);
+	store_row(coefficients, 16, out.r2);
+	store_row(coefficients, 24, out.r3);
+	store_row(coefficients, 32, out.r4);
+	store_row(coefficients, 40, out.r5);
+	store_row(coefficients, 48, out.r6);
+	store_row(coefficients, 56, out.r7);
+}
