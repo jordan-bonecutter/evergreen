@@ -36,90 +36,105 @@ const FIRST_BYTE_OUT: Integer = 0x0E013C00;
 const NINTH_BYTE_OUT: Integer = 0x0E113C00;
 
 ideal fn of_lane(opcode: Integer, lane: Integer) -> Integer {
-    opcode | (scale(lane) << 22)
+	opcode | (scale(lane) << 22)
 }
 
 ideal fn lanewise(opcode: Integer, lane: Integer) -> fn {
-    ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
-        three(of_lane(opcode, lane), result, a, b)
-    }
+	ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
+		three(of_lane(opcode, lane), result, a, b)
+	}
 }
 
 ideal fn repeated(lane: Integer, to: Register, value: Register) -> list(Byte) {
-    two(REPEAT | ((1 << scale(lane)) << 16), to, value)
+	two(REPEAT | ((1 << scale(lane)) << 16), to, value)
 }
 
 ideal fn spread(lane: Integer) -> fn {
-    ideal fn(result: Register, value: Register) -> list(Byte) {
-        repeated(lane, result, value)
-    }
+	ideal fn(result: Register, value: Register) -> list(Byte) {
+		repeated(lane, result, value)
+	}
 }
 
 ideal fn joined(result: Register, low: Register, high: Register) -> list(Byte) {
-    two(LOW_WORD_IN, result, low) ++ two(HIGH_WORD_IN, result, high)
+	two(LOW_WORD_IN, result, low) ++ two(HIGH_WORD_IN, result, high)
 }
 
 ideal fn low_bits(result: Register, a: Register) -> list(Byte) {
-    two(LOW_WORD_OUT, result, a)
+	two(LOW_WORD_OUT, result, a)
 }
 
 ideal fn high_bits(result: Register, a: Register) -> list(Byte) {
-    two(HIGH_WORD_OUT, result, a)
+	two(HIGH_WORD_OUT, result, a)
 }
 
 ideal fn alone(opcode: Integer) -> fn {
-    ideal fn(result: Register, a: Register) -> list(Byte) {
-        two(opcode, result, a)
-    }
+	ideal fn(result: Register, a: Register) -> list(Byte) {
+		two(opcode, result, a)
+	}
 }
 
 ideal fn sums_of_eight(result: Register, a: Register) -> list(Byte) {
-    two(of_lane(ADD_NEIGHBOURS_WIDER, 1), V30, a) ++ two(of_lane(ADD_NEIGHBOURS_WIDER, 2), V30, V30) ++ two(of_lane(ADD_NEIGHBOURS_WIDER, 4), result, V30)
+	two(of_lane(ADD_NEIGHBOURS_WIDER, 1), V30, a)
+		++ two(of_lane(ADD_NEIGHBOURS_WIDER, 2), V30, V30)
+		++ two(of_lane(ADD_NEIGHBOURS_WIDER, 4), result, V30)
 }
 
 ideal fn wide_products(opcode: Integer, a: Register, b: Register) -> list(Byte) {
-    three(of_lane(opcode, 2), V30, a, b) ++ three(of_lane(opcode | UPPER_HALVES, 2), V31, a, b)
+	three(of_lane(opcode, 2), V30, a, b) ++ three(of_lane(opcode | UPPER_HALVES, 2), V31, a, b)
 }
 
 ideal fn products_in_pairs(result: Register, a: Register, b: Register) -> list(Byte) {
-    wide_products(PRODUCTS_OF_LOW_SIGNED, a, b) ++ three(of_lane(ADD_NEIGHBOURS, 4), result, V30, V31)
+	wide_products(PRODUCTS_OF_LOW_SIGNED, a, b)
+		++ three(of_lane(ADD_NEIGHBOURS, 4), result, V30, V31)
 }
 
 ideal fn upper_words(opcode: Integer) -> fn {
-    ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
-        wide_products(opcode, a, b) ++ two(NARROW_UPPER_WORDS, result, V30) ++ two(NARROW_UPPER_WORDS | UPPER_HALVES, result, V31)
-    }
+	ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
+		wide_products(opcode, a, b)
+			++ two(NARROW_UPPER_WORDS, result, V30)
+			++ two(NARROW_UPPER_WORDS | UPPER_HALVES, result, V31)
+	}
 }
 
 ideal fn narrowed(opcode: Integer, lane: Integer) -> fn {
-    ideal fn(result: Register, low: Register, high: Register) -> list(Byte) {
-        two(of_lane(opcode, lane), V30, low) ++ two(of_lane(opcode | UPPER_HALVES, lane), V30, high) ++ moved(result, V30)
-    }
+	ideal fn(result: Register, low: Register, high: Register) -> list(Byte) {
+		two(of_lane(opcode, lane), V30, low)
+			++ two(of_lane(opcode | UPPER_HALVES, lane), V30, high)
+			++ moved(result, V30)
+	}
 }
 
 ideal fn equal_bytes(result: Register, a: Register, b: Register) -> list(Byte) {
-    let bits = three(EQUAL_LANES, V30, a, b) ++ two(SHIFT_RIGHT_LANES | (9 << 16), V30, V30);
-    let gathered = two(ADD_SHIFTED_RIGHT | (25 << 16), V30, V30) ++ two(ADD_SHIFTED_RIGHT | (50 << 16), V30, V30) ++ two(ADD_SHIFTED_RIGHT | (100 << 16), V30, V30);
-    bits ++ gathered ++ two(FIRST_BYTE_OUT, result, V30) ++ two(NINTH_BYTE_OUT, X16, V30) ++ three(OR | (8 << 10), result, result, X16)
+	let bits = three(EQUAL_LANES, V30, a, b) ++ two(SHIFT_RIGHT_LANES | (9 << 16), V30, V30);
+	let gathered = two(ADD_SHIFTED_RIGHT | (25 << 16), V30, V30)
+		++ two(ADD_SHIFTED_RIGHT | (50 << 16), V30, V30)
+		++ two(ADD_SHIFTED_RIGHT | (100 << 16), V30, V30);
+	bits
+		++ gathered
+		++ two(FIRST_BYTE_OUT, result, V30)
+		++ two(NINTH_BYTE_OUT, X16, V30)
+		++ three(OR | (8 << 10), result, result, X16)
 }
 
 ideal fn lane_shift(opcode: Integer, lane: Integer, left: Boolean) -> fn {
-    ideal fn(result: Register, a: Register, count: Register) -> list(Byte) {
-        let capped = mov_ri(X17, 8 * lane) ++ compare(count, X17, 8) ++ select(BELOW, X16, count, X17);
-        let turned: list(Byte) = if left { [] } else { three(SUB, X16, ZR, X16) };
-        capped ++ turned ++ repeated(lane, V31, X16) ++ three(of_lane(opcode, lane), result, a, V31)
-    }
+	ideal fn(result: Register, a: Register, count: Register) -> list(Byte) {
+		let capped = mov_ri(X17, 8 * lane)
+			++ compare(count, X17, 8)
+			++ select(BELOW, X16, count, X17);
+		let turned: list(Byte) = if left { [] } else { three(SUB, X16, ZR, X16) };
+		capped ++ turned ++ repeated(lane, V31, X16) ++ three(of_lane(opcode, lane), result, a, V31)
+	}
 }
 
 ideal fn lane_shift_constant(opcode: Integer, lane: Integer, left: Boolean) -> fn {
-    ideal fn(result: Register, a: Register, count: Integer) -> list(Byte) {
-        if count >= 8 * lane || (count == 0 && !left) {
-            return [];
-        }
-        two(opcode | ((if left { 8 * lane + count } else { 16 * lane - count }) << 16), result, a)
-    }
+	ideal fn(result: Register, a: Register, count: Integer) -> list(Byte) {
+		if count >= 8 * lane || (count == 0 && !left) {
+			return [];
+		}
+		two(opcode | ((if left { 8 * lane + count } else { 16 * lane - count }) << 16), result, a)
+	}
 }
 
 ideal fn retyped(result: Register, a: Register) -> list(Byte) {
-    moved(result, a)
+	moved(result, a)
 }

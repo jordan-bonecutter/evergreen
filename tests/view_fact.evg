@@ -1,128 +1,137 @@
 prop ascii(bytes, count) = count == 0 || (bytes[count - 1] < 128 && ascii(bytes, count - 1));
 
 type Ascii = struct {
-    data: &const array_head(u8, n: ideal self.len);
-    len: usize;
+	data: &const array_head(u8, n: ideal self.len);
+	len: usize;
 } where {
-    fact plain = ascii(self.data, self.len);
+	fact plain = ascii(self.data, self.len);
 };
 
 type Line = struct {
-    text: Ascii;
-    number: usize;
+	text: Ascii;
+	number: usize;
 };
 
-fn plain(data: &const array_head(u8, n: ideal len), len: usize) -> bool ensures result => ascii(data, len) {
-    let at: usize = 0;
-    fact inside = at <= len;
-    fact so_far = ascii(data, at);
-    while at < len {
-        if data[at] >= 128 {
-            return false;
-        }
-        at += 1;
-    }
-    true
+fn plain(data: &const array_head(u8, n: ideal len), len: usize) -> bool
+	ensures result => ascii(data, len)
+{
+	let at: usize = 0;
+	fact inside = at <= len;
+	fact so_far = ascii(data, at);
+	while at < len {
+		if data[at] >= 128 {
+			return false;
+		}
+		at += 1;
+	}
+	true
 }
 
 impl Ascii {
-    fn checked(data: &const array_head(u8, n: ideal len), len: usize) -> Option(Ascii) {
-        if plain(data, len) { Option(Ascii)::some(Ascii { data: data, len: len }) } else { Option(Ascii)::none() }
-    }
+	fn checked(data: &const array_head(u8, n: ideal len), len: usize) -> Option(Ascii) {
+		if plain(data, len) {
+			Option(Ascii)::some(Ascii { data: data, len: len })
+		} else {
+			Option(Ascii)::none()
+		}
+	}
 
-    method& last() -> u8 where self.len > 0 ensures result < 128 {
-        self.data[self.len - 1]
-    }
+	method& last() -> u8 where self.len > 0 ensures result < 128 {
+		self.data[self.len - 1]
+	}
 }
 
 fn last(text: Ascii) -> u8 where text.len > 0 ensures result < 128 {
-    text.data[text.len - 1]
+	text.data[text.len - 1]
 }
 
 fn of_line(line: Line) -> u8 where line.text.len > 0 ensures result < 128 {
-    last(line.text)
+	last(line.text)
 }
 
 fn first(lines: &Vec(Ascii)) -> u8 ensures result < 128 {
-    let found = lines.try_index(0);
-    if found.is_none() {
-        return 0;
-    }
-    let text = *found.unwrap();
-    if text.len == 0 {
-        return 0;
-    }
-    last(text)
+	let found = lines.try_index(0);
+	if found.is_none() {
+		return 0;
+	}
+	let text = *found.unwrap();
+	if text.len == 0 {
+		return 0;
+	}
+	last(text)
 }
 
-fn suffix(bytes: &const array_head(u8, n: ideal room), room: usize) -> u8 where room >= 4 ensures result < 128 {
-    if !plain(&bytes[1..room], room - 1) {
-        return 0;
-    }
-    last(Ascii { data: &bytes[1..room], len: room - 1 })
+fn suffix(bytes: &const array_head(u8, n: ideal room), room: usize) -> u8
+	where room >= 4
+	ensures result < 128
+{
+	if !plain(&bytes[1..room], room - 1) {
+		return 0;
+	}
+	last(Ascii { data: &bytes[1..room], len: room - 1 })
 }
 
 fn run(bytes: &mut array_head(u8, n: ideal room), room: usize) where room >= 4 {
-    if !plain(&bytes[0..room - 1], room - 1) {
-        print("not ascii\n");
-        return;
-    }
-    let text = Ascii { data: &bytes[0..room - 1], len: room - 1 };
-    bytes[room - 1] = 0xff;
-    print("{last(text)}\n");
-    let copy = text;
-    print("{copy.last()}\n");
-    print("{of_line(Line { text: copy, number: 1 })}\n");
-    let lines = Vec(Ascii)::new();
-    lines.push(text);
-    print("{first(&lines)}\n");
-    let again = Ascii::checked(bytes, room);
-    if again.is_some() {
-        let whole = again.unwrap();
-        if whole.len > 0 {
-            print("{last(whole)}\n");
-        }
-    }
+	if !plain(&bytes[0..room - 1], room - 1) {
+		print("not ascii\n");
+		return;
+	}
+	let text = Ascii { data: &bytes[0..room - 1], len: room - 1 };
+	bytes[room - 1] = 0xff;
+	print("{last(text)}\n");
+	let copy = text;
+	print("{copy.last()}\n");
+	print("{of_line(Line { text: copy, number: 1 })}\n");
+	let lines = Vec(Ascii)::new();
+	lines.push(text);
+	print("{first(&lines)}\n");
+	let again = Ascii::checked(bytes, room);
+	if again.is_some() {
+		let whole = again.unwrap();
+		if whole.len > 0 {
+			print("{last(whole)}\n");
+		}
+	}
 }
 
 fn spoiled(bytes: &mut array_head(u8, n: ideal room), room: usize) where room >= 4 {
-    if !plain(bytes, room) {
-        return;
-    }
-    let text = Ascii { data: bytes, len: room };
-    bytes[0] = 0xff;
-    print("{text.len} {text.data[0]}\n");
+	if !plain(bytes, room) {
+		return;
+	}
+	let text = Ascii { data: bytes, len: room };
+	bytes[0] = 0xff;
+	print("{text.len} {text.data[0]}\n");
 }
 
 fn middle(bytes: &mut array_head(u8, n: ideal room), room: usize) where room >= 4 {
-    if !plain(&bytes[1..room - 1], room - 2) {
-        return;
-    }
-    let text = Ascii { data: &bytes[1..room - 1], len: room - 2 };
-    bytes[0] = 0xff;
-    bytes[room - 1] = 0xff;
-    print("{last(text)}\n");
+	if !plain(&bytes[1..room - 1], room - 2) {
+		return;
+	}
+	let text = Ascii { data: &bytes[1..room - 1], len: room - 2 };
+	bytes[0] = 0xff;
+	bytes[room - 1] = 0xff;
+	print("{last(text)}\n");
 }
 
 type Cursor = struct {
-    at: usize;
-    end: &const usize;
+	at: usize;
+	end: &const usize;
 } where {
-    fact inside = self.at <= *self.end;
+	fact inside = self.at <= *self.end;
 };
 
 fn left(cursor: Cursor) -> usize {
-    *cursor.end - cursor.at
+	*cursor.end - cursor.at
 }
 
 fn main() {
-    let end: usize = 4;
-    let cursor = Cursor { at: 1, end: &end };
-    print("{left(cursor)}\n");
-    let bytes: array(u8, 4) = [97, 98, 99, 100];
-    print("{suffix(&bytes[0..4], 4)}\n");
-    run(&mut bytes[0..4], 4);
-    spoiled(&mut bytes[0..4], 4);
-    let more: array(u8, 4) = [97, 98, 99, 100];
-    middle(&mut more[0..4], 4);
+	let end: usize = 4;
+	let cursor = Cursor { at: 1, end: &end };
+	print("{left(cursor)}\n");
+	let bytes: array(u8, 4) = [97, 98, 99, 100];
+	print("{suffix(&bytes[0..4], 4)}\n");
+	run(&mut bytes[0..4], 4);
+	spoiled(&mut bytes[0..4], 4);
+	let more: array(u8, 4) = [97, 98, 99, 100];
+	middle(&mut more[0..4], 4);
 }

@@ -1,73 +1,75 @@
 use connection::Connection;
 
 type Circuits = struct {
-    parent: Vec(usize);
-    size: Vec(usize);
-    count: usize;
+	parent: Vec(usize);
+	size: Vec(usize);
+	count: usize;
 };
 
 impl Circuits {
-    fn new(members: usize) -> Self {
-        let parent = Vec(usize)::with_capacity(members);
-        for member in 0..members {
-            parent.push(member);
-        }
-        Self { parent: parent, size: Vec(usize)::filled(1, members), count: members }
-    }
+	fn new(members: usize) -> Self {
+		let parent = Vec(usize)::with_capacity(members);
+		for member in 0..members {
+			parent.push(member);
+		}
+		Self { parent: parent, size: Vec(usize)::filled(1, members), count: members }
+	}
 
-    fn joined(members: usize, connections: &Vec(Connection), made: usize) -> Self {
-        let circuits = Self::new(members);
-        for i in 0..usize::min(made, connections.len()) {
-            circuits.join(connections.try_index(i).unwrap());
-        }
-        circuits
-    }
+	fn joined(members: usize, connections: &Vec(Connection), made: usize) -> Self {
+		let circuits = Self::new(members);
+		for i in 0..usize::min(made, connections.len()) {
+			circuits.join(connections.try_index(i).unwrap());
+		}
+		circuits
+	}
 
-    fn completed_by(members: usize, connections: &Vec(Connection)) -> Connection {
-        let circuits = Self::new(members);
-        for connection in connections.iter() {
-            if circuits.join(connection) && circuits.count == 1 {
-                return *connection;
-            }
-        }
-        panic("the boxes never form one circuit")
-    }
+	fn completed_by(members: usize, connections: &Vec(Connection)) -> Connection {
+		let circuits = Self::new(members);
+		for connection in connections.iter() {
+			if circuits.join(connection) && circuits.count == 1 {
+				return *connection;
+			}
+		}
+		panic("the boxes never form one circuit")
+	}
 
-    mut method& find(member: usize) -> usize {
-        let root = member;
-        while *self.parent.try_index(root).unwrap() != root {
-            *self.parent.try_index(root).unwrap() = *self.parent.try_index(*self.parent.try_index(root).unwrap()).unwrap();
-            root = *self.parent.try_index(root).unwrap();
-        }
-        root
-    }
+	mut method& find(member: usize) -> usize {
+		let root = member;
+		while *self.parent.try_index(root).unwrap() != root {
+			*self.parent.try_index(root).unwrap() = *self.parent
+				.try_index(*self.parent.try_index(root).unwrap())
+				.unwrap();
+			root = *self.parent.try_index(root).unwrap();
+		}
+		root
+	}
 
-    mut method& join(connection: &Connection) -> bool {
-        let first_root = self.find(connection.from);
-        let second_root = self.find(connection.to);
-        if first_root == second_root {
-            return false;
-        }
-        *self.parent.try_index(second_root).unwrap() = first_root;
-        *self.size.try_index(first_root).unwrap() += *self.size.try_index(second_root).unwrap();
-        self.count -= 1;
-        true
-    }
+	mut method& join(connection: &Connection) -> bool {
+		let first_root = self.find(connection.from);
+		let second_root = self.find(connection.to);
+		if first_root == second_root {
+			return false;
+		}
+		*self.parent.try_index(second_root).unwrap() = first_root;
+		*self.size.try_index(first_root).unwrap() += *self.size.try_index(second_root).unwrap();
+		self.count -= 1;
+		true
+	}
 
-    method& sizes_largest_first() -> Vec(usize) {
-        let sizes = Vec(usize)::new();
-        for member in 0..self.parent.len() {
-            if *self.parent.try_index(member).unwrap() == member {
-                sizes.push(*self.size.try_index(member).unwrap());
-            }
-        }
-        sizes.sort_descending();
-        sizes
-    }
+	method& sizes_largest_first() -> Vec(usize) {
+		let sizes = Vec(usize)::new();
+		for member in 0..self.parent.len() {
+			if *self.parent.try_index(member).unwrap() == member {
+				sizes.push(*self.size.try_index(member).unwrap());
+			}
+		}
+		sizes.sort_descending();
+		sizes
+	}
 
-    method& product_of_three_largest() -> usize {
-        let sizes = self.sizes_largest_first();
-        sizes.truncate(3);
-        sizes.iter().fold(1, fn(product: usize, size: &usize) -> usize { product * *size })
-    }
+	method& product_of_three_largest() -> usize {
+		let sizes = self.sizes_largest_first();
+		sizes.truncate(3);
+		sizes.iter().fold(1, fn(product: usize, size: &usize) -> usize { product * *size })
+	}
 }

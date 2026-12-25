@@ -5,68 +5,72 @@ use std::font::big::word;
 const NEAR = 256;
 
 type Kerning = struct {
-    pairs: str;
-    count: usize;
-    near: Vec<i16>;
+	pairs: str;
+	count: usize;
+	near: Vec<i16>;
 } where {
-    fact held = 6 * self.count <= self.pairs.len;
-    fact square = self.near.len == NEAR * NEAR;
+	fact held = 6 * self.count <= self.pairs.len;
+	fact square = self.near.len == NEAR * NEAR;
 };
 
 impl Kerning {
-    fn of(table: str) -> Option<Kerning> {
-        if table.len < 18 || word(table, 0) != 0 || word(table, 8) & 0xff07 != 1 {
-            return Option<Kerning>::none();
-        }
-        let found = word(table, 10).into_usize();
-        let pairs = table.after(18);
-        if found > pairs.len / 6 {
-            return Option<Kerning>::none();
-        }
-        let kerning = Kerning { pairs: pairs, count: found, near: Vec<i16>::filled(0, NEAR * NEAR) };
-        for at in 0..found {
-            let pair = kerning.pair(at);
-            let left = (pair >> 16).into_usize();
-            let right = (pair & 0xffff).into_usize();
-            if left < NEAR && right < NEAR {
-                kerning.near[left * NEAR + right] = kerning.value(at);
-            }
-        }
-        Option<Kerning>::some(kerning)
-    }
+	fn of(table: str) -> Option<Kerning> {
+		if table.len < 18 || word(table, 0) != 0 || word(table, 8) & 0xff07 != 1 {
+			return Option<Kerning>::none();
+		}
+		let found = word(table, 10).into_usize();
+		let pairs = table.after(18);
+		if found > pairs.len / 6 {
+			return Option<Kerning>::none();
+		}
+		let kerning = Kerning {
+			pairs: pairs,
+			count: found,
+			near: Vec<i16>::filled(0, NEAR * NEAR),
+		};
+		for at in 0..found {
+			let pair = kerning.pair(at);
+			let left = (pair >> 16).into_usize();
+			let right = (pair & 0xffff).into_usize();
+			if left < NEAR && right < NEAR {
+				kerning.near[left * NEAR + right] = kerning.value(at);
+			}
+		}
+		Option<Kerning>::some(kerning)
+	}
 
-    method& between(left: u16, right: u16) -> i16 {
-        if left < NEAR as u16 && right < NEAR as u16 {
-            return self.near[left.into_usize() * NEAR + right.into_usize()];
-        }
-        self.search(left, right)
-    }
+	method& between(left: u16, right: u16) -> i16 {
+		if left < NEAR as u16 && right < NEAR as u16 {
+			return self.near[left.into_usize() * NEAR + right.into_usize()];
+		}
+		self.search(left, right)
+	}
 
-    method& search(left: u16, right: u16) -> i16 {
-        let wanted = ((left.into_u32()) << 16) | right.into_u32();
-        let low: usize = 0;
-        let high = self.count;
-        fact inside = high <= self.count;
-        while low < high {
-            let middle = low + (high - low) / 2;
-            let pair = self.pair(middle);
-            if pair == wanted {
-                return self.value(middle);
-            }
-            if pair < wanted {
-                low = middle + 1;
-            } else {
-                high = middle;
-            }
-        }
-        0
-    }
+	method& search(left: u16, right: u16) -> i16 {
+		let wanted = ((left.into_u32()) << 16) | right.into_u32();
+		let low: usize = 0;
+		let high = self.count;
+		fact inside = high <= self.count;
+		while low < high {
+			let middle = low + (high - low) / 2;
+			let pair = self.pair(middle);
+			if pair == wanted {
+				return self.value(middle);
+			}
+			if pair < wanted {
+				low = middle + 1;
+			} else {
+				high = middle;
+			}
+		}
+		0
+	}
 
-    method& pair(at: usize) -> u32 where at < self.count {
-        long(self.pairs, 6 * at)
-    }
+	method& pair(at: usize) -> u32 where at < self.count {
+		long(self.pairs, 6 * at)
+	}
 
-    method& value(at: usize) -> i16 where at < self.count {
-        signed_word(self.pairs, 6 * at + 4)
-    }
+	method& value(at: usize) -> i16 where at < self.count {
+		signed_word(self.pairs, 6 * at + 4)
+	}
 }

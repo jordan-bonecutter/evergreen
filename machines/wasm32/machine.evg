@@ -1,73 +1,94 @@
 use machine::wasm::*;
 
 ideal fn pointer_size() -> Integer {
-    4
+	4
 }
 
 ideal fn enter(frame: Integer) -> list(Byte) {
-    [2, 2, I32, 1, I64] ++ global_get(STACK_POINTER) ++ constant(frame, 4) ++ [SUB] ++ local_tee(FRAME) ++ global_set(STACK_POINTER)
+	[2, 2, I32, 1, I64]
+		++ global_get(STACK_POINTER)
+		++ constant(frame, 4)
+		++ [SUB]
+		++ local_tee(FRAME)
+		++ global_set(STACK_POINTER)
 }
 
 ideal fn leave(frame: Integer) -> list(Byte) {
-    local_get(FRAME) ++ constant(frame, 4) ++ [ADD] ++ global_set(STACK_POINTER) ++ RETURN
+	local_get(FRAME) ++ constant(frame, 4) ++ [ADD] ++ global_set(STACK_POINTER) ++ RETURN
 }
 
 ideal fn frame() -> list(Byte) {
-    local_get(FRAME)
+	local_get(FRAME)
 }
 
 ideal fn constant(value: Integer, size: Integer) -> list(Byte) {
-    if size == 8 {
-        [0x42] ++ signed_leb128(wrapped(value, 64))
-    } else {
-        [0x41] ++ signed_leb128(wrapped(value, 32))
-    }
+	if size == 8 {
+		[0x42] ++ signed_leb128(wrapped(value, 64))
+	} else {
+		[0x41] ++ signed_leb128(wrapped(value, 32))
+	}
 }
 
 ideal fn load(offset: Integer, size: Integer) -> list(Byte) {
-    let opcode = if size == 8 { 0x29 } else if size == 4 { 0x28 } else if size == 2 { 0x2F } else { 0x2D };
-    [Byte::from(opcode), 0] ++ leb128(offset)
+	let opcode = if size == 8 {
+		0x29
+	} else if size == 4 {
+		0x28
+	} else if size == 2 {
+		0x2F
+	} else {
+		0x2D
+	};
+	[Byte::from(opcode), 0] ++ leb128(offset)
 }
 
 ideal fn store(offset: Integer, size: Integer) -> list(Byte) {
-    let opcode = if size == 8 { 0x37 } else if size == 4 { 0x36 } else if size == 2 { 0x3B } else { 0x3A };
-    [Byte::from(opcode), 0] ++ leb128(offset)
+	let opcode = if size == 8 {
+		0x37
+	} else if size == 4 {
+		0x36
+	} else if size == 2 {
+		0x3B
+	} else {
+		0x3A
+	};
+	[Byte::from(opcode), 0] ++ leb128(offset)
 }
 
 ideal fn offset(by: Integer) -> list(Byte) {
-    if by == 0 { [] } else { constant(by, 4) ++ [ADD] }
+	if by == 0 { [] } else { constant(by, 4) ++ [ADD] }
 }
 
 ideal fn element(stride: Integer, index_size: Integer) -> list(Byte) {
-    let index = if index_size == 8 { WRAP } else { [] };
-    let scaled = if stride == 1 { [] } else { constant(stride, 4) ++ [MULTIPLY] };
-    index ++ scaled ++ [ADD]
+	let index = if index_size == 8 { WRAP } else { [] };
+	let scaled = if stride == 1 { [] } else { constant(stride, 4) ++ [MULTIPLY] };
+	index ++ scaled ++ [ADD]
 }
 
 ideal fn call(routine: Integer) -> list(Byte) {
-    [0x10] ++ leb128(routine)
+	[0x10] ++ leb128(routine)
 }
 
 ideal fn block() -> list(Byte) {
-    [0x02, 0x40]
+	[0x02, 0x40]
 }
 
 ideal fn loop() -> list(Byte) {
-    [0x03, 0x40]
+	[0x03, 0x40]
 }
 
 ideal fn test() -> list(Byte) {
-    [0x04, 0x40]
+	[0x04, 0x40]
 }
 
 ideal fn otherwise() -> list(Byte) {
-    [0x05]
+	[0x05]
 }
 
 ideal fn end() -> list(Byte) {
-    [0x0B]
+	[0x0B]
 }
 
 ideal fn branch(depth: Integer) -> list(Byte) {
-    [0x0C] ++ leb128(depth)
+	[0x0C] ++ leb128(depth)
 }

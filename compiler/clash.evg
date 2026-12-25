@@ -5,127 +5,170 @@ use inst::Inst;
 use routine::Routine;
 use sized::Sized;
 
-fn clash(homes: &Homes, routine: &Routine, arguments: &Vec(Sized), returns: &Vec(bool), bytes: &Vec(u8)) -> Option(usize) {
-    let owners = Vec(usize)::new();
-    for i in 0..homes.loops.len {
-        let start = homes.loops[i].start;
-        let end = start + homes.loops[i].count - 1;
-        owners.clear();
-        for slot in 0..homes.slots.len {
-            let home = &homes.slots[slot];
-            if home.register.is_some() {
-                let register = home.register.unwrap();
-                while owners.len <= register {
-                    owners.push(0);
-                }
-                if home.first <= end && home.last >= start {
-                    *owners.try_index(register).unwrap() += 1;
-                }
-            }
-        }
-        for slot in 0..homes.slots.len {
-            let home = &homes.slots[slot];
-            if home.register.is_some() && !(home.first <= start && home.last >= end) && *owners.try_index(home.register.unwrap()).unwrap() > (home.first <= end && home.last >= start).into_usize() && around(routine, arguments, returns, bytes, &homes.slots, slot, start, end) {
-                return Option(usize)::some(slot);
-            }
-        }
-    }
-    Option(usize)::none()
+fn clash(
+	homes: &Homes,
+	routine: &Routine,
+	arguments: &Vec(Sized),
+	returns: &Vec(bool),
+	bytes: &Vec(u8),
+) -> Option(usize) {
+	let owners = Vec(usize)::new();
+	for i in 0..homes.loops.len {
+		let start = homes.loops[i].start;
+		let end = start + homes.loops[i].count - 1;
+		owners.clear();
+		for slot in 0..homes.slots.len {
+			let home = &homes.slots[slot];
+			if home.register.is_some() {
+				let register = home.register.unwrap();
+				while owners.len <= register {
+					owners.push(0);
+				}
+				if home.first <= end && home.last >= start {
+					*owners.try_index(register).unwrap() += 1;
+				}
+			}
+		}
+		for slot in 0..homes.slots.len {
+			let home = &homes.slots[slot];
+			if home.register.is_some()
+				&& !(home.first <= start && home.last >= end)
+				&& *owners.try_index(home.register.unwrap()).unwrap()
+					> (home.first <= end && home.last >= start).into_usize()
+				&& around(routine, arguments, returns, bytes, &homes.slots, slot, start, end)
+			{
+				return Option(usize)::some(slot);
+			}
+		}
+	}
+	Option(usize)::none()
 }
 
-fn around(routine: &Routine, arguments: &Vec(Sized), returns: &Vec(bool), bytes: &Vec(u8), homes: &Vec(HomeSlot), slot: usize, start: usize, end: usize) -> bool {
-    let slots = routine.slots.len;
-    let carry = Carry::start(slots, slot);
-    let written = false;
-    let exposed = false;
-    let kinds = Vec(usize)::new();
-    let entries = Vec(Carry)::new();
-    let thens = Vec(Carry)::new();
-    let exits = Vec(Carry)::new();
-    for at in start + 1..end {
-        let inst = *routine.insts.try_index(at).unwrap();
-        exposed = exposed || uses(&inst, arguments, &carry);
-        if inst.writes() && inst.to.slot < slots {
-            written = written || inst.to.slot == slot;
-            carry.write(&inst, routine, bytes, homes);
-        }
-        if exposed && written {
-            return true;
-        }
-        if exposed {
-            return rewritten(routine, slot, at + 1, end);
-        }
-        if inst.opens() {
-            kinds.push(inst.kind);
-            entries.push(carry.copy());
-            thens.push(Carry::dead());
-            exits.push(Carry::dead());
-            if inst.kind == Inst::IF && inst.from.slot < slots {
-                carry.taken(inst.from.slot);
-            }
-        } else if inst.kind == Inst::ELSE && kinds.len != 0 {
-            *thens.try_index(thens.len - 1).unwrap() = carry.copy();
-            carry = entries.try_index(entries.len - 1).unwrap().copy();
-            *kinds.try_index(kinds.len - 1).unwrap() = Inst::ELSE;
-        } else if inst.kind == Inst::END && kinds.len != 0 {
-            let kind = kinds.pop().unwrap();
-            let entry = entries.pop().unwrap();
-            let then = thens.pop().unwrap();
-            let exit = exits.pop().unwrap();
-            if kind == Inst::LOOP {
-                carry = entry;
-            } else {
-                carry.join(if kind == Inst::IF { &entry } else if kind == Inst::ELSE { &then } else { &exit });
-            }
-        } else if inst.kind == Inst::BRANCH {
-            if inst.number < kinds.len {
-                exits.try_index(kinds.len - 1 - inst.number).unwrap().join(&carry);
-            }
-            carry = Carry::dead();
-        } else if inst.kind == Inst::RETURN || inst.kind == Inst::CALL && !*returns.try_index(inst.number).unwrap() {
-            carry = Carry::dead();
-        }
-        if !exposed && !carry.carries() && !carried(&entries) && !carried(&thens) && !carried(&exits) {
-            return false;
-        }
-    }
-    exposed && written
+fn around(
+	routine: &Routine,
+	arguments: &Vec(Sized),
+	returns: &Vec(bool),
+	bytes: &Vec(u8),
+	homes: &Vec(HomeSlot),
+	slot: usize,
+	start: usize,
+	end: usize,
+) -> bool {
+	let slots = routine.slots.len;
+	let carry = Carry::start(slots, slot);
+	let written = false;
+	let exposed = false;
+	let kinds = Vec(usize)::new();
+	let entries = Vec(Carry)::new();
+	let thens = Vec(Carry)::new();
+	let exits = Vec(Carry)::new();
+	for at in start + 1..end {
+		let inst = *routine.insts.try_index(at).unwrap();
+		exposed = exposed || uses(&inst, arguments, &carry);
+		if inst.writes() && inst.to.slot < slots {
+			written = written || inst.to.slot == slot;
+			carry.write(&inst, routine, bytes, homes);
+		}
+		if exposed && written {
+			return true;
+		}
+		if exposed {
+			return rewritten(routine, slot, at + 1, end);
+		}
+		if inst.opens() {
+			kinds.push(inst.kind);
+			entries.push(carry.copy());
+			thens.push(Carry::dead());
+			exits.push(Carry::dead());
+			if inst.kind == Inst::IF && inst.from.slot < slots {
+				carry.taken(inst.from.slot);
+			}
+		} else if inst.kind == Inst::ELSE && kinds.len != 0 {
+			*thens.try_index(thens.len - 1).unwrap() = carry.copy();
+			carry = entries.try_index(entries.len - 1).unwrap().copy();
+			*kinds.try_index(kinds.len - 1).unwrap() = Inst::ELSE;
+		} else if inst.kind == Inst::END && kinds.len != 0 {
+			let kind = kinds.pop().unwrap();
+			let entry = entries.pop().unwrap();
+			let then = thens.pop().unwrap();
+			let exit = exits.pop().unwrap();
+			if kind == Inst::LOOP {
+				carry = entry;
+			} else {
+				carry.join(
+					if kind == Inst::IF {
+						&entry
+					} else if kind == Inst::ELSE {
+						&then
+					} else {
+						&exit
+					}
+				);
+			}
+		} else if inst.kind == Inst::BRANCH {
+			if inst.number < kinds.len {
+				exits.try_index(kinds.len - 1 - inst.number).unwrap().join(&carry);
+			}
+			carry = Carry::dead();
+		} else if inst.kind == Inst::RETURN
+			|| inst.kind == Inst::CALL && !*returns.try_index(inst.number).unwrap()
+		{
+			carry = Carry::dead();
+		}
+		if !exposed
+			&& !carry.carries()
+			&& !carried(&entries)
+			&& !carried(&thens)
+			&& !carried(&exits)
+		{
+			return false;
+		}
+	}
+	exposed && written
 }
 
 fn rewritten(routine: &Routine, slot: usize, from: usize, end: usize) -> bool {
-    for at in from..end {
-        let inst = routine.insts.try_index(at).unwrap();
-        if inst.writes() && inst.to.slot == slot {
-            return true;
-        }
-    }
-    false
+	for at in from..end {
+		let inst = routine.insts.try_index(at).unwrap();
+		if inst.writes() && inst.to.slot == slot {
+			return true;
+		}
+	}
+	false
 }
 
 fn carried(carries: &Vec(Carry)) -> bool {
-    for i in 0..carries.len {
-        if carries.try_index(i).unwrap().carries() {
-            return true;
-        }
-    }
-    false
+	for i in 0..carries.len {
+		if carries.try_index(i).unwrap().carries() {
+			return true;
+		}
+	}
+	false
 }
 
 fn uses(inst: &Inst, arguments: &Vec(Sized), slots: &Carry) -> bool {
-    let kind = inst.kind;
-    if kind == Inst::OP || kind == Inst::CALL {
-        for i in 0..inst.count {
-            if marked(slots, arguments.try_index(inst.list + i).unwrap().place.slot) {
-                return true;
-            }
-        }
-        return false;
-    }
-    let pointer = kind == Inst::LOAD || kind == Inst::OFFSET || kind == Inst::STORE || kind == Inst::ELEMENT || kind == Inst::SELECT;
-    let from = kind == Inst::STORE || kind == Inst::ELEMENT || kind == Inst::SELECT || kind == Inst::IF || kind == Inst::RETURN;
-    (pointer && marked(slots, inst.pointer.slot)) || (from && marked(slots, inst.from.slot))
+	let kind = inst.kind;
+	if kind == Inst::OP || kind == Inst::CALL {
+		for i in 0..inst.count {
+			if marked(slots, arguments.try_index(inst.list + i).unwrap().place.slot) {
+				return true;
+			}
+		}
+		return false;
+	}
+	let pointer = kind == Inst::LOAD
+		|| kind == Inst::OFFSET
+		|| kind == Inst::STORE
+		|| kind == Inst::ELEMENT
+		|| kind == Inst::SELECT;
+	let from = kind == Inst::STORE
+		|| kind == Inst::ELEMENT
+		|| kind == Inst::SELECT
+		|| kind == Inst::IF
+		|| kind == Inst::RETURN;
+	(pointer && marked(slots, inst.pointer.slot)) || (from && marked(slots, inst.from.slot))
 }
 
 fn marked(carry: &Carry, slot: usize) -> bool {
-    carry.maybe(slot)
+	carry.maybe(slot)
 }

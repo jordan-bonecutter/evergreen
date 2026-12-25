@@ -11,55 +11,61 @@ use std::regex::slot::SLOTS;
 use std::regex::span::Span;
 
 type Regex = struct {
-    program: Program;
+	program: Program;
 };
 
 impl Regex {
-    fn compile(pattern: str) -> Result<Regex, Error> {
-        let parser = Parser::new(pattern);
-        let tree = parser.parse();
-        if parser.error.is_some() {
-            return Result<Regex, Error>::err(parser.error.unwrap());
-        }
-        let program = Compiler::compile(&tree, parser.groups);
-        if program.is_none() {
-            return Result<Regex, Error>::err(Error { kind: TOO_LARGE, at: pattern.len });
-        }
-        Result<Regex, Error>::ok(Regex { program: program.unwrap() })
-    }
+	fn compile(pattern: str) -> Result<Regex, Error> {
+		let parser = Parser::new(pattern);
+		let tree = parser.parse();
+		if parser.error.is_some() {
+			return Result<Regex, Error>::err(parser.error.unwrap());
+		}
+		let program = Compiler::compile(&tree, parser.groups);
+		if program.is_none() {
+			return Result<Regex, Error>::err(Error { kind: TOO_LARGE, at: pattern.len });
+		}
+		Result<Regex, Error>::ok(Regex { program: program.unwrap() })
+	}
 
-    method& groups() -> usize {
-        self.program.groups
-    }
+	method& groups() -> usize {
+		self.program.groups
+	}
 
-    method& is_match(text: str) -> bool {
-        self.find(text).is_some()
-    }
+	method& is_match(text: str) -> bool {
+		self.find(text).is_some()
+	}
 
-    method& find(text: str) -> Option(Span) {
-        let slots = Machine(2)::new().run(&self.program, text, 0);
-        if slots.is_none() {
-            return Option(Span)::none();
-        }
-        let found = slots.unwrap();
-        Span::between(found[0], found[1])
-    }
+	method& find(text: str) -> Option(Span) {
+		let slots = Machine(2)::new().run(&self.program, text, 0);
+		if slots.is_none() {
+			return Option(Span)::none();
+		}
+		let found = slots.unwrap();
+		Span::between(found[0], found[1])
+	}
 
-    method& captures(text: str) -> Option(Captures) {
-        let slots = Machine(SLOTS)::new().run(&self.program, text, 0);
-        if slots.is_none() {
-            return Option(Captures)::none();
-        }
-        let found = slots.unwrap();
-        let groups = Vec(Option(Span))::new();
-        let count = self.program.groups;
-        for group in 0..count {
-            groups.push(Span::between(found[2 * group], found[2 * group + 1]));
-        }
-        Option(Captures)::some(Captures { groups: groups })
-    }
+	method& captures(text: str) -> Option(Captures) {
+		let slots = Machine(SLOTS)::new().run(&self.program, text, 0);
+		if slots.is_none() {
+			return Option(Captures)::none();
+		}
+		let found = slots.unwrap();
+		let groups = Vec(Option(Span))::new();
+		let count = self.program.groups;
+		for group in 0..count {
+			groups.push(Span::between(found[2 * group], found[2 * group + 1]));
+		}
+		Option(Captures)::some(Captures { groups: groups })
+	}
 
-    method& matches(text: str) -> Matches {
-        Matches { program: &self.program, text: text, machine: Machine(2)::new(), at: 0, last: Option(usize)::none() }
-    }
+	method& matches(text: str) -> Matches {
+		Matches {
+			program: &self.program,
+			text: text,
+			machine: Machine(2)::new(),
+			at: 0,
+			last: Option(usize)::none(),
+		}
+	}
 }

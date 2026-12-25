@@ -6,87 +6,113 @@ use lsp::scan::word_length;
 use std::str::is_digit;
 
 type Report = struct {
-    location: Location;
-    message: str;
-    known: str;
+	location: Location;
+	message: str;
+	known: str;
 };
 
 impl Report {
-    fn parse(errors: str, fallback: str, documents: &Documents) -> Self {
-        let known = String::new();
-        let line = "the check failed without a message";
-        let found = false;
-        for each in errors.lines() {
-            if each.starts_with("K\t") {
-                known.push_str("\n  ");
-                known.push_str(each.try_after(2).unwrap());
-            } else if !found {
-                line = each;
-                found = true;
-            }
-        }
-        let colon = line.find_str(": ");
-        let place: Option(Location) = if colon.is_some() { placed(line.slice(0, colon.unwrap()), documents) } else { Option(Location)::none() };
-        if place.is_none() {
-            return Self { location: Location { path: fallback, line: 0, character: 0, length: 1 }, message: line, known: known.leak().as_str() };
-        }
-        Self { location: place.unwrap(), message: line.after(colon.unwrap() + 2), known: known.leak().as_str() }
-    }
+	fn parse(errors: str, fallback: str, documents: &Documents) -> Self {
+		let known = String::new();
+		let line = "the check failed without a message";
+		let found = false;
+		for each in errors.lines() {
+			if each.starts_with("K\t") {
+				known.push_str("\n  ");
+				known.push_str(each.try_after(2).unwrap());
+			} else if !found {
+				line = each;
+				found = true;
+			}
+		}
+		let colon = line.find_str(": ");
+		let place: Option(Location) = if colon.is_some() {
+			placed(line.slice(0, colon.unwrap()), documents)
+		} else {
+			Option(Location)::none()
+		};
+		if place.is_none() {
+			return Self {
+				location: Location { path: fallback, line: 0, character: 0, length: 1 },
+				message: line,
+				known: known.leak().as_str(),
+			};
+		}
+		Self {
+			location: place.unwrap(),
+			message: line.after(colon.unwrap() + 2),
+			known: known.leak().as_str(),
+		}
+	}
 
-    method& json(documents: &Documents) -> String {
-        let shown = if self.known.len == 0 { "{self.message}" } else { "{self.message}\nknown here:{self.known}" };
-        "\{\"range\":{self.location.range()},\"severity\":1,\"source\":\"evergreen\",\"message\":{quoted(shown.as_str())},\"relatedInformation\":{self.related(documents)}\}"
-    }
+	method& json(documents: &Documents) -> String {
+		let shown = if self.known.len == 0 {
+			"{self.message}"
+		} else {
+			"{self.message}\nknown here:{self.known}"
+		};
+		"\{\"range\":{self.location.range()},\"severity\":1,\"source\":\"evergreen\",\"message\":{quoted(shown.as_str())},\"relatedInformation\":{self.related(documents)}\}"
+	}
 
-    method& related(documents: &Documents) -> String {
-        let found = Vec(String)::new();
-        let rest = self.message;
-        let at = rest.find_str(" at /");
-        while at.is_some() {
-            rest = rest.try_after(at.unwrap() + 4).unwrap();
-            let end: usize = 0;
-            while end < rest.len && rest[end] != ' ' && rest[end] != ',' && rest[end] != ';' {
-                end += 1;
-            }
-            let place = placed(rest.try_slice(0, end).unwrap(), documents);
-            if place.is_some() {
-                found.push("\{\"location\":{place.unwrap().json()},\"message\":\"referred to here\"\}");
-            }
-            at = rest.find_str(" at /");
-        }
-        array(&found)
-    }
+	method& related(documents: &Documents) -> String {
+		let found = Vec(String)::new();
+		let rest = self.message;
+		let at = rest.find_str(" at /");
+		while at.is_some() {
+			rest = rest.try_after(at.unwrap() + 4).unwrap();
+			let end: usize = 0;
+			while end < rest.len && rest[end] != ' ' && rest[end] != ',' && rest[end] != ';' {
+				end += 1;
+			}
+			let place = placed(rest.try_slice(0, end).unwrap(), documents);
+			if place.is_some() {
+				found.push(
+					"\{\"location\":{place.unwrap().json()},\"message\":\"referred to here\"\}"
+				);
+			}
+			at = rest.find_str(" at /");
+		}
+		array(&found)
+	}
 }
 
 fn placed(spelled: str, documents: &Documents) -> Option(Location) {
-    let parts = spelled.cut(':');
-    if parts.is_none() {
-        return Option(Location)::none();
-    }
-    let numbers = parts.unwrap().after.cut(':');
-    if numbers.is_none() || !all_digits(numbers.unwrap().before) || !all_digits(numbers.unwrap().after) {
-        return Option(Location)::none();
-    }
-    let row = usize::parse(numbers.unwrap().before);
-    let column = usize::parse(numbers.unwrap().after);
-    if row.is_none() || column.is_none() || row.unwrap() == 0 || column.unwrap() == 0 {
-        return Option(Location)::none();
-    }
-    let location = Location { path: parts.unwrap().before, line: row.unwrap() - 1, character: column.unwrap() - 1, length: 1 };
-    let text = documents.contents(location.path);
-    let at = location.offset_in(text.as_str());
-    location.length = if at < text.len() { word_length(text.as_str(), at) } else { 1 };
-    Option(Location)::some(location)
+	let parts = spelled.cut(':');
+	if parts.is_none() {
+		return Option(Location)::none();
+	}
+	let numbers = parts.unwrap().after.cut(':');
+	if numbers.is_none()
+		|| !all_digits(numbers.unwrap().before)
+		|| !all_digits(numbers.unwrap().after)
+	{
+		return Option(Location)::none();
+	}
+	let row = usize::parse(numbers.unwrap().before);
+	let column = usize::parse(numbers.unwrap().after);
+	if row.is_none() || column.is_none() || row.unwrap() == 0 || column.unwrap() == 0 {
+		return Option(Location)::none();
+	}
+	let location = Location {
+		path: parts.unwrap().before,
+		line: row.unwrap() - 1,
+		character: column.unwrap() - 1,
+		length: 1,
+	};
+	let text = documents.contents(location.path);
+	let at = location.offset_in(text.as_str());
+	location.length = if at < text.len() { word_length(text.as_str(), at) } else { 1 };
+	Option(Location)::some(location)
 }
 
 fn all_digits(text: str) -> bool {
-    if text.len == 0 {
-        return false;
-    }
-    for i in 0..text.len {
-        if !is_digit(text[i]) {
-            return false;
-        }
-    }
-    true
+	if text.len == 0 {
+		return false;
+	}
+	for i in 0..text.len {
+		if !is_digit(text[i]) {
+			return false;
+		}
+	}
+	true
 }

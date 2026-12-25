@@ -6,65 +6,97 @@ const MAP: Integer = 1;
 const MAP_38: Integer = 2;
 const MAP_3A: Integer = 3;
 
-ideal fn vex(size: Integer, kind: Integer, map: Integer, wide: Boolean, reg: Integer, first: Register, rm: Register) -> list(Byte) {
-    let long = if size == 32 { 4 } else { 0 };
-    let last = ((15 - first.code) << 3) | long | kind;
-    let high = ((reg >> 3) ^ 1) << 7;
-    if map == MAP && !wide && rm.code < 8 {
-        return [0xC5, Byte::from(high | last)];
-    }
-    let width = if wide { 0x80 } else { 0 };
-    [0xC4, Byte::from(high | 0x40 | (((rm.code >> 3) ^ 1) << 5) | map), Byte::from(width | last)]
+ideal fn vex(
+	size: Integer,
+	kind: Integer,
+	map: Integer,
+	wide: Boolean,
+	reg: Integer,
+	first: Register,
+	rm: Register,
+) -> list(Byte) {
+	let long = if size == 32 { 4 } else { 0 };
+	let last = ((15 - first.code) << 3) | long | kind;
+	let high = ((reg >> 3) ^ 1) << 7;
+	if map == MAP && !wide && rm.code < 8 {
+		return [0xC5, Byte::from(high | last)];
+	}
+	let width = if wide { 0x80 } else { 0 };
+	[0xC4, Byte::from(high | 0x40 | (((rm.code >> 3) ^ 1) << 5) | map), Byte::from(width | last)]
 }
 
-ideal fn sized(size: Integer, kind: Integer, map: Integer, opcode: Byte, to: Register, first: Register, from: Register) -> list(Byte) {
-    vex(size, kind, map, false, to.code, first, from) ++ [opcode] ++ direct(to.code, from)
+ideal fn sized(
+	size: Integer,
+	kind: Integer,
+	map: Integer,
+	opcode: Byte,
+	to: Register,
+	first: Register,
+	from: Register,
+) -> list(Byte) {
+	vex(size, kind, map, false, to.code, first, from) ++ [opcode] ++ direct(to.code, from)
 }
 
 ideal fn plain(kind: Integer, opcode: Byte, to: Register, from: Register) -> list(Byte) {
-    sized(16, kind, MAP, opcode, to, XMM0, from)
+	sized(16, kind, MAP, opcode, to, XMM0, from)
 }
 
 ideal fn moved(to: Register, from: Register, size: Integer) -> list(Byte) {
-    if to.code == from.code { [] } else { sized(size, PACKED, MAP, 0x28, to, XMM0, from) }
+	if to.code == from.code { [] } else { sized(size, PACKED, MAP, 0x28, to, XMM0, from) }
 }
 
-ideal fn combined(kind: Integer, opcode: Byte, result: Register, a: Register, b: Register) -> list(Byte) {
-    sized(16, kind, MAP, opcode, result, a, b)
+ideal fn combined(kind: Integer, opcode: Byte, result: Register, a: Register, b: Register) -> list(
+	Byte
+) {
+	sized(16, kind, MAP, opcode, result, a, b)
 }
 
 ideal fn merged(kind: Integer, opcode: Byte, to: Register, from: Register) -> list(Byte) {
-    sized(16, kind, MAP, opcode, to, from, from)
+	sized(16, kind, MAP, opcode, to, from, from)
 }
 
-ideal fn shifted_lanes(size: Integer, group: Byte, way: Integer, result: Register, a: Register, count: Integer) -> list(Byte) {
-    vex(size, LANES, MAP, false, way, result, a) ++ [group] ++ direct(way, a) ++ [Byte::from(count)]
+ideal fn shifted_lanes(
+	size: Integer,
+	group: Byte,
+	way: Integer,
+	result: Register,
+	a: Register,
+	count: Integer,
+) -> list(Byte) {
+	vex(size, LANES, MAP, false, way, result, a) ++ [group] ++ direct(way, a) ++ [Byte::from(count)]
 }
 
-ideal fn shifted(group: Byte, way: Integer, result: Register, a: Register, count: Integer) -> list(Byte) {
-    shifted_lanes(16, group, way, result, a, count)
+ideal fn shifted(group: Byte, way: Integer, result: Register, a: Register, count: Integer) -> list(
+	Byte
+) {
+	shifted_lanes(16, group, way, result, a, count)
 }
 
 ideal fn through(opcode: Byte, value: Register, base: Register, size: Integer) -> list(Byte) {
-    vex(size, scalar(size), MAP, false, value.code, XMM0, base) ++ [opcode] ++ indirect(value, base)
+	vex(size, scalar(size), MAP, false, value.code, XMM0, base) ++ [opcode] ++ indirect(value, base)
 }
 
 ideal fn ahead(to: Register, size: Integer, distance: Integer) -> list(Byte) {
-    vex(size, if size == 8 { DOUBLE } else { PACKED }, MAP, false, to.code, XMM0, RAX) ++ [0x10, Byte::from(((to.code & 7) << 3) | 5)] ++ immediate(distance)
+	vex(size, if size == 8 { DOUBLE } else { PACKED }, MAP, false, to.code, XMM0, RAX)
+		++ [0x10, Byte::from(((to.code & 7) << 3) | 5)]
+		++ immediate(distance)
 }
 
 ideal fn to_float(to: Register, from: Register, bytes: Integer) -> list(Byte) {
-    vex(16, LANES, MAP, bytes == 8, to.code, XMM0, from) ++ [0x6E] ++ direct(to.code, from)
+	vex(16, LANES, MAP, bytes == 8, to.code, XMM0, from) ++ [0x6E] ++ direct(to.code, from)
 }
 
 ideal fn from_float(to: Register, from: Register, bytes: Integer) -> list(Byte) {
-    vex(16, LANES, MAP, bytes == 8, from.code, XMM0, to) ++ [0x7E] ++ direct(from.code, to)
+	vex(16, LANES, MAP, bytes == 8, from.code, XMM0, to) ++ [0x7E] ++ direct(from.code, to)
 }
 
 ideal fn to_integer(kind: Integer, to: Register, from: Register) -> list(Byte) {
-    vex(16, kind, MAP, true, to.code, XMM0, from) ++ [0x2C] ++ direct(to.code, from)
+	vex(16, kind, MAP, true, to.code, XMM0, from) ++ [0x2C] ++ direct(to.code, from)
 }
 
 ideal fn from_integer(kind: Integer, to: Register, from: Register) -> list(Byte) {
-    combined(PACKED, 0x57, to, to, to) ++ vex(16, kind, MAP, true, to.code, to, from) ++ [0x2A] ++ direct(to.code, from)
+	combined(PACKED, 0x57, to, to, to)
+		++ vex(16, kind, MAP, true, to.code, to, from)
+		++ [0x2A]
+		++ direct(to.code, from)
 }

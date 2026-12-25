@@ -32,96 +32,113 @@ use verifier::Verifier;
 use words::part;
 
 fn main() {
-    if argument(1).is_some() && argument(1).unwrap() == "fmt" {
-        tool::run();
-    }
-    let options = Options::read();
-    let evaluator = Evaluator::new(Roots {
-        core: join(options.home, "core"),
-        std: join(options.home, "std"),
-        machines: join(options.home, "machines"),
-        machine: join(options.home, "machines/{options.machine}".leak().as_str()),
-        platforms: join(options.home, "platforms"),
-        platform: join(options.home, "platforms/{options.platform}".leak().as_str()),
-        program: parent(options.input),
-        library: options.library,
-    });
-    let machine = evaluator.target_module("machine");
-    evaluator.types.pointer_size = pointer_size(&mut evaluator, machine);
-    let registers = evaluator.member(machine, "registers", 0).is_some();
-    let lowering = Lowering::new(&mut evaluator);
-    if options.library {
-        for index in 0..options.inputs.len {
-            lowering.evaluator.load(*options.inputs.try_index(index).unwrap(), 0);
-        }
-    } else {
-        lowering.start(entry(lowering.evaluator, options.input));
-    }
-    let check = Check::new(&mut lowering);
-    check.all();
-    let proofs = Proofs::open(options.compiler);
-    Verifier::new(&mut lowering, &mut check.borrows, &mut proofs).all();
-    proofs.proven.save();
-    if options.library {
-        return;
-    }
-    Inline::new(&mut lowering.program, lowering.apart()).all();
-    thread(lowering.evaluator, &mut lowering.program);
-    localize(&mut lowering.program);
-    if registers {
-        part(lowering.evaluator, &mut lowering.program);
-    }
-    spread(&mut lowering.program);
-    settle(&mut lowering.program);
-    let returns = reuse(lowering.evaluator, &mut lowering.program, options.folds, returners(&lowering.program.routines));
-    sweep(lowering.evaluator, &mut lowering.program);
-    decide(lowering.evaluator, &mut lowering.program, returns);
-    reduce(lowering.evaluator, &mut lowering.program);
-    sink(lowering.evaluator, &mut lowering.program);
-    forward(lowering.evaluator, &mut lowering.program);
-    if registers {
-        choose(lowering.evaluator, &mut lowering.program);
-    }
-    let bytes = emit(&mut evaluator, &lowering.program, machine, options.check);
-    if options.stamp {
-        stamp(&mut bytes);
-    }
-    let image = String { bytes: bytes };
-    if !write_executable(options.output, image.as_str()) {
-        stop("cannot write {options.output}");
-    }
+	if argument(1).is_some() && argument(1).unwrap() == "fmt" {
+		tool::run();
+	}
+	let options = Options::read();
+	let evaluator = Evaluator::new(Roots {
+		core: join(options.home, "core"),
+		std: join(options.home, "std"),
+		machines: join(options.home, "machines"),
+		machine: join(options.home, "machines/{options.machine}".leak().as_str()),
+		platforms: join(options.home, "platforms"),
+		platform: join(options.home, "platforms/{options.platform}".leak().as_str()),
+		program: parent(options.input),
+		library: options.library,
+	});
+	let machine = evaluator.target_module("machine");
+	evaluator.types.pointer_size = pointer_size(&mut evaluator, machine);
+	let registers = evaluator.member(machine, "registers", 0).is_some();
+	let lowering = Lowering::new(&mut evaluator);
+	if options.library {
+		for index in 0..options.inputs.len {
+			lowering.evaluator.load(*options.inputs.try_index(index).unwrap(), 0);
+		}
+	} else {
+		lowering.start(entry(lowering.evaluator, options.input));
+	}
+	let check = Check::new(&mut lowering);
+	check.all();
+	let proofs = Proofs::open(options.compiler);
+	Verifier::new(&mut lowering, &mut check.borrows, &mut proofs).all();
+	proofs.proven.save();
+	if options.library {
+		return;
+	}
+	Inline::new(&mut lowering.program, lowering.apart()).all();
+	thread(lowering.evaluator, &mut lowering.program);
+	localize(&mut lowering.program);
+	if registers {
+		part(lowering.evaluator, &mut lowering.program);
+	}
+	spread(&mut lowering.program);
+	settle(&mut lowering.program);
+	let returns = reuse(
+		lowering.evaluator,
+		&mut lowering.program,
+		options.folds,
+		returners(&lowering.program.routines),
+	);
+	sweep(lowering.evaluator, &mut lowering.program);
+	decide(lowering.evaluator, &mut lowering.program, returns);
+	reduce(lowering.evaluator, &mut lowering.program);
+	sink(lowering.evaluator, &mut lowering.program);
+	forward(lowering.evaluator, &mut lowering.program);
+	if registers {
+		choose(lowering.evaluator, &mut lowering.program);
+	}
+	let bytes = emit(&mut evaluator, &lowering.program, machine, options.check);
+	if options.stamp {
+		stamp(&mut bytes);
+	}
+	let image = String { bytes: bytes };
+	if !write_executable(options.output, image.as_str()) {
+		stop("cannot write {options.output}");
+	}
 }
 
 fn entry(evaluator: &mut Evaluator, input: str) -> usize {
-    let program = evaluator.load(input, 0);
-    let main = evaluator.function_named(program, "main", 0);
-    if main.is_none() {
-        stop("the program has no `fn main`");
-    }
-    entered(evaluator, main.unwrap())
+	let program = evaluator.load(input, 0);
+	let main = evaluator.function_named(program, "main", 0);
+	if main.is_none() {
+		stop("the program has no `fn main`");
+	}
+	entered(evaluator, main.unwrap())
 }
 
 fn entered(evaluator: &mut Evaluator, main: usize) -> usize {
-    if evaluator.signature(main).result == evaluator.types.unit {
-        return main;
-    }
-    let finish = evaluator.function_named(evaluator.load(join(evaluator.roots.std, "finish.evg"), 0), "finish", 0);
-    evaluator.pending.push(Value::of_type(evaluator.item_type(main)));
-    evaluator.call(finish.unwrap(), 1, evaluator.tree.declarations.try_index(evaluator.functions.try_index(main).unwrap().declaration).unwrap().at).id()
+	if evaluator.signature(main).result == evaluator.types.unit {
+		return main;
+	}
+	let finish = evaluator.function_named(
+		evaluator.load(join(evaluator.roots.std, "finish.evg"), 0),
+		"finish",
+		0,
+	);
+	evaluator.pending.push(Value::of_type(evaluator.item_type(main)));
+	evaluator
+		.call(
+			finish.unwrap(),
+			1,
+			evaluator.tree.declarations
+				.try_index(evaluator.functions.try_index(main).unwrap().declaration)
+				.unwrap().at,
+		)
+		.id()
 }
 
 fn pointer_size(evaluator: &mut Evaluator, machine: usize) -> usize {
-    let size = evaluator.call(evaluator.target_function(machine, "pointer_size"), 0, 0);
-    if size.kind != Value::INTEGER {
-        stop("`pointer_size` must return an Integer");
-    }
-    size.number().low.into_usize()
+	let size = evaluator.call(evaluator.target_function(machine, "pointer_size"), 0, 0);
+	if size.kind != Value::INTEGER {
+		stop("`pointer_size` must return an Integer");
+	}
+	size.number().low.into_usize()
 }
 
 fn emit(evaluator: &mut Evaluator, program: &Program, machine: usize, checking: bool) -> Vec(u8) {
-    if evaluator.member(machine, "registers", 0).is_some() {
-        backend::emit(evaluator, program, checking)
-    } else {
-        stack_backend::emit(evaluator, program)
-    }
+	if evaluator.member(machine, "registers", 0).is_some() {
+		backend::emit(evaluator, program, checking)
+	} else {
+		stack_backend::emit(evaluator, program)
+	}
 }

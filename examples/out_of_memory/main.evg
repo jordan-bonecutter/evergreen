@@ -7,45 +7,50 @@ use std::out_of_memory::OutOfMemory;
 use std::result::Result;
 
 type Limited = struct {
-    left: usize;
-    inner: Global;
+	left: usize;
+	inner: Global;
 };
 
 impl Allocator for Limited {
-    mut method& try_allocate(bytes: usize) -> Result<Block, OutOfMemory> ensures result is Ok => (result as Ok).bytes == bytes {
-        if bytes > self.left {
-            return Result<Block, OutOfMemory>::err(OutOfMemory {});
-        }
-        self.left -= bytes;
-        self.inner.try_allocate(bytes)
-    }
+	mut method& try_allocate(bytes: usize) -> Result<Block, OutOfMemory>
+		ensures result is Ok => (result as Ok).bytes == bytes
+	{
+		if bytes > self.left {
+			return Result<Block, OutOfMemory>::err(OutOfMemory {});
+		}
+		self.left -= bytes;
+		self.inner.try_allocate(bytes)
+	}
 
-    mut method& try_resize(old: Block, wanted: usize) -> Result<Block, NotResized> where old.bytes <= wanted ensures result is Ok => (result as Ok).bytes == wanted {
-        if wanted - old.bytes > self.left {
-            return Result<Block, NotResized>::err(NotResized { block: old });
-        }
-        self.left -= wanted - old.bytes;
-        self.inner.try_resize(old, wanted)
-    }
+	mut method& try_resize(old: Block, wanted: usize) -> Result<Block, NotResized>
+		where old.bytes <= wanted
+		ensures result is Ok => (result as Ok).bytes == wanted
+	{
+		if wanted - old.bytes > self.left {
+			return Result<Block, NotResized>::err(NotResized { block: old });
+		}
+		self.left -= wanted - old.bytes;
+		self.inner.try_resize(old, wanted)
+	}
 
-    mut method& free(old: Block) {
-        self.inner.free(old);
-    }
+	mut method& free(old: Block) {
+		self.inner.free(old);
+	}
 }
 
 fn main() {
-    let mode = argument(1);
-    if mode.is_some() && mode.unwrap() == "limited" {
-        let items = Vec<u64, Limited>::new_in(Limited { left: 4096, inner: Global {} });
-        for i in 0..1000 {
-            items.push(i);
-            if i % 100 == 0 {
-                print("{items.len}\n");
-            }
-        }
-    } else {
-        print("asking\n");
-        let items = Vec<u64>::with_capacity(usize::MAX / 16);
-        print("{items.len}\n");
-    }
+	let mode = argument(1);
+	if mode.is_some() && mode.unwrap() == "limited" {
+		let items = Vec<u64, Limited>::new_in(Limited { left: 4096, inner: Global {} });
+		for i in 0..1000 {
+			items.push(i);
+			if i % 100 == 0 {
+				print("{items.len}\n");
+			}
+		}
+	} else {
+		print("asking\n");
+		let items = Vec<u64>::with_capacity(usize::MAX / 16);
+		print("{items.len}\n");
+	}
 }

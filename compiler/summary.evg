@@ -3,63 +3,77 @@ use roster::Roster;
 use tie::Tie;
 
 type Summary = struct {
-    status: usize;
-    low: usize;
-    hops: usize;
-    written: usize;
-    blind: bool;
-    version: usize;
-    seen: usize;
-    words: Vec(usize);
-    through: Vec(usize);
-    frees: Vec(Freed);
-    ties: Vec(Tie);
-    slots: Vec(usize);
-    roster: Roster;
+	status: usize;
+	low: usize;
+	hops: usize;
+	written: usize;
+	blind: bool;
+	version: usize;
+	seen: usize;
+	words: Vec(usize);
+	through: Vec(usize);
+	frees: Vec(Freed);
+	ties: Vec(Tie);
+	slots: Vec(usize);
+	roster: Roster;
 };
 
 impl Summary {
-    const NEW = 0;
-    const ACTIVE = 1;
-    const WAITING = 2;
-    const DONE = 3;
+	const NEW = 0;
+	const ACTIVE = 1;
+	const WAITING = 2;
+	const DONE = 3;
 
-    fn new() -> Self {
-        Self { status: NEW, low: usize::MAX, hops: 0, written: 0, blind: false, version: 0, seen: 0, words: Vec(usize)::new(), through: Vec(usize)::new(), frees: Vec(Freed)::new(), ties: Vec(Tie)::new(), slots: Vec(usize)::filled(0, 8), roster: Roster::new() }
-    }
+	fn new() -> Self {
+		Self {
+			status: NEW,
+			low: usize::MAX,
+			hops: 0,
+			written: 0,
+			blind: false,
+			version: 0,
+			seen: 0,
+			words: Vec(usize)::new(),
+			through: Vec(usize)::new(),
+			frees: Vec(Freed)::new(),
+			ties: Vec(Tie)::new(),
+			slots: Vec(usize)::filled(0, 8),
+			roster: Roster::new(),
+		}
+	}
 
-    mut method& tie(tie: Tie) -> bool {
-        let mask = self.slots.len - 1;
-        let at = tie.hash() & mask;
-        while *self.slots.try_index(at).unwrap() != 0 {
-            let known = *self.ties.try_index(*self.slots.try_index(at).unwrap() - 1).unwrap();
-            if known.holder == tie.holder && known.origin == tie.origin {
-                return false;
-            }
-            at = (at + 1) & mask;
-        }
-        self.ties.push(tie);
-        self.roster.add(tie);
-        *self.slots.try_index(at).unwrap() = self.ties.len;
-        if self.ties.len * 2 >= self.slots.len {
-            self.grow();
-        }
-        true
-    }
+	mut method& tie(tie: Tie) -> bool {
+		let mask = self.slots.len - 1;
+		let at = tie.hash() & mask;
+		while *self.slots.try_index(at).unwrap() != 0 {
+			let known = *self.ties.try_index(*self.slots.try_index(at).unwrap() - 1).unwrap();
+			if known.holder == tie.holder && known.origin == tie.origin {
+				return false;
+			}
+			at = (at + 1) & mask;
+		}
+		self.ties.push(tie);
+		self.roster.add(tie);
+		*self.slots.try_index(at).unwrap() = self.ties.len;
+		if self.ties.len * 2 >= self.slots.len {
+			self.grow();
+		}
+		true
+	}
 
-    mut method& grow() {
-        self.slots = Vec(usize)::filled(0, self.slots.len * 2);
-        let mask = self.slots.len - 1;
-        for i in 0..self.ties.len {
-            let at = self.ties[i].hash() & mask;
-            while *self.slots.try_index(at).unwrap() != 0 {
-                at = (at + 1) & mask;
-            }
-            *self.slots.try_index(at).unwrap() = i + 1;
-        }
-    }
+	mut method& grow() {
+		self.slots = Vec(usize)::filled(0, self.slots.len * 2);
+		let mask = self.slots.len - 1;
+		for i in 0..self.ties.len {
+			let at = self.ties[i].hash() & mask;
+			while *self.slots.try_index(at).unwrap() != 0 {
+				at = (at + 1) & mask;
+			}
+			*self.slots.try_index(at).unwrap() = i + 1;
+		}
+	}
 
-    method& size() -> usize {
-        self.frees.len + self.ties.len + self.hops
-    }
+	method& size() -> usize {
+		self.frees.len + self.ties.len + self.hops
+	}
 }

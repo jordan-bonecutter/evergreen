@@ -1,99 +1,131 @@
 const SHORT = 8;
 
 ideal fn sorter(T: type, A: type, less: fn) -> fn {
-    let sort = fn(items: &mut array_head(T | shape(T), n: ideal len), len: usize, spare: &mut array_head(T | shape(T), n: ideal room), room: usize)
-        where len <= room
-        where forall(i: Integer) where 0 <= i && i < len { typeof(items[i]) == T }
-        where !needs_drop(T) || forall(i: Integer) where 0 <= i && i < room { typeof(spare[i]) != T }
-        ensures forall(i: Integer) where 0 <= i && i < len { typeof(items[i]) == T }
-        ensures !needs_drop(T) || forall(i: Integer) where 0 <= i && i < room { typeof(spare[i]) != T }
-    {
-        if len <= SHORT {
-            let sorted: usize = 1;
-            fact whole = forall(i: Integer) where 0 <= i && i < len { typeof(items[i]) == T };
-            fact unused = !needs_drop(T) || forall(i: Integer) where 0 <= i && i < room { typeof(spare[i]) != T };
-            while sorted < len {
-                let at = sorted;
-                fact inside = at <= sorted && sorted < len;
-                fact still = forall(i: Integer) where 0 <= i && i < len { typeof(items[i]) == T };
-                fact idle = !needs_drop(T) || forall(i: Integer) where 0 <= i && i < room { typeof(spare[i]) != T };
-                while at > 0 && less(&items[at] as &const T, &items[at - 1] as &const T) {
-                    let held = items[at] as T;
-                    items[at] = items[at - 1] as T;
-                    fact rest = forall(i: Integer) where 0 <= i && i < len && i != at - 1 { typeof(items[i]) == T };
-                    items[at - 1] = held;
-                    at -= 1;
-                }
-                sorted += 1;
-            }
-            return;
-        }
-        let half = len / 2;
-        sort(&mut items[0..half], half, spare, room);
-        sort(&mut items[half..len], len - half, spare, room);
-        let saved: usize = 0;
-        fact left = forall(i: Integer) where saved <= i && i < len { typeof(items[i]) == T };
-        fact kept = saved <= half && forall(i: Integer) where 0 <= i && i < saved { typeof(spare[i]) == T };
-        fact moved = !needs_drop(T) || forall(i: Integer) where 0 <= i && i < saved { typeof(items[i]) != T };
-        fact room_left = !needs_drop(T) || forall(i: Integer) where saved <= i && i < room { typeof(spare[i]) != T };
-        while saved < half {
-            spare[saved] = items[saved];
-            saved += 1;
-        }
-        let low: usize = 0;
-        let high = half;
-        let to: usize = 0;
-        fact behind = to + half == low + high && high <= len && low <= half;
-        fact merged = forall(i: Integer) where 0 <= i && i < to { typeof(items[i]) == T };
-        fact ahead = forall(i: Integer) where high <= i && i < len { typeof(items[i]) == T };
-        fact unmerged = forall(i: Integer) where low <= i && i < half { typeof(spare[i]) == T };
-        fact gap = !needs_drop(T) || forall(i: Integer) where to <= i && i < high { typeof(items[i]) != T };
-        fact taken = !needs_drop(T) || forall(i: Integer) where 0 <= i && i < room && (i < low || half <= i) { typeof(spare[i]) != T };
-        while low < half && high < len {
-            if needs_drop(T) {
-                if less(&items[high] as &const T, &spare[low] as &const T) {
-                    items[to] = items[high] as T;
-                    high += 1;
-                    to += 1;
-                    continue;
-                }
-                items[to] = spare[low] as T;
-                low += 1;
-                to += 1;
-                continue;
-            }
-            let right = less(&items[high] as &const T, &spare[low] as &const T);
-            let step = right.into_usize();
-            fact chosen = step <= 1;
-            let next = if right { items[high] as T } else { spare[low] as T };
-            high += step;
-            low += 1 - step;
-            fact below = forall(i: Integer) where 0 <= i && i < to { typeof(items[i]) == T };
-            items[to] = next;
-            to += 1;
-        }
-        let count = half - low;
-        let copied: usize = 0;
-        fact rest = to + count == high && high <= len && low + count == half && half <= room && copied <= count;
-        fact filled = forall(i: Integer) where 0 <= i && i < to + copied { typeof(items[i]) == T };
-        fact after = forall(i: Integer) where high <= i && i < len { typeof(items[i]) == T };
-        fact left_over = forall(i: Integer) where low + copied <= i && i < half { typeof(spare[i]) == T };
-        fact hole = !needs_drop(T) || forall(i: Integer) where to + copied <= i && i < high { typeof(items[i]) != T };
-        fact returned = !needs_drop(T) || forall(i: Integer) where 0 <= i && i < low + copied { typeof(spare[i]) != T };
-        fact beyond = !needs_drop(T) || forall(i: Integer) where half <= i && i < room { typeof(spare[i]) != T };
-        while copied < count {
-            items[to + copied] = spare[low + copied] as T;
-            copied += 1;
-        }
-    };
-    fn(items: &mut Vec<T, A>) {
-        if items.len < 2 {
-            return;
-        }
-        let spare = Vec(T)::with_capacity(items.len);
-        update spare.initialized_up_to_length with {} by {
-            sort(&mut items.data[0..items.len], items.len, &mut spare.data[0..spare.capacity], spare.capacity);
-            spare.data[0..spare.capacity] = shape(T);
-        }
-    }
+	let sort = fn(
+		items: &mut array_head(T | shape(T), n: ideal len),
+		len: usize,
+		spare: &mut array_head(T | shape(T), n: ideal room),
+		room: usize,
+	)
+		where len <= room
+		where forall(i: Integer) where 0 <= i && i < len { typeof(items[i]) == T }
+		where !needs_drop(T)
+			|| forall(i: Integer) where 0 <= i && i < room { typeof(spare[i]) != T }
+		ensures forall(i: Integer) where 0 <= i && i < len { typeof(items[i]) == T }
+		ensures !needs_drop(T)
+			|| forall(i: Integer) where 0 <= i && i < room { typeof(spare[i]) != T }
+	{
+		if len <= SHORT {
+			let sorted: usize = 1;
+			fact whole = forall(i: Integer) where 0 <= i && i < len { typeof(items[i]) == T };
+			fact unused = !needs_drop(T)
+				|| forall(i: Integer) where 0 <= i && i < room { typeof(spare[i]) != T };
+			while sorted < len {
+				let at = sorted;
+				fact inside = at <= sorted && sorted < len;
+				fact still = forall(i: Integer) where 0 <= i && i < len { typeof(items[i]) == T };
+				fact idle = !needs_drop(T)
+					|| forall(i: Integer) where 0 <= i && i < room { typeof(spare[i]) != T };
+				while at > 0 && less(&items[at] as &const T, &items[at - 1] as &const T) {
+					let held = items[at] as T;
+					items[at] = items[at - 1] as T;
+					fact rest = forall(i: Integer) where 0 <= i && i < len && i != at - 1 {
+						typeof(items[i]) == T
+					};
+					items[at - 1] = held;
+					at -= 1;
+				}
+				sorted += 1;
+			}
+			return;
+		}
+		let half = len / 2;
+		sort(&mut items[0..half], half, spare, room);
+		sort(&mut items[half..len], len - half, spare, room);
+		let saved: usize = 0;
+		fact left = forall(i: Integer) where saved <= i && i < len { typeof(items[i]) == T };
+		fact kept = saved <= half
+			&& forall(i: Integer) where 0 <= i && i < saved { typeof(spare[i]) == T };
+		fact moved = !needs_drop(T)
+			|| forall(i: Integer) where 0 <= i && i < saved { typeof(items[i]) != T };
+		fact room_left = !needs_drop(T)
+			|| forall(i: Integer) where saved <= i && i < room { typeof(spare[i]) != T };
+		while saved < half {
+			spare[saved] = items[saved];
+			saved += 1;
+		}
+		let low: usize = 0;
+		let high = half;
+		let to: usize = 0;
+		fact behind = to + half == low + high && high <= len && low <= half;
+		fact merged = forall(i: Integer) where 0 <= i && i < to { typeof(items[i]) == T };
+		fact ahead = forall(i: Integer) where high <= i && i < len { typeof(items[i]) == T };
+		fact unmerged = forall(i: Integer) where low <= i && i < half { typeof(spare[i]) == T };
+		fact gap = !needs_drop(T)
+			|| forall(i: Integer) where to <= i && i < high { typeof(items[i]) != T };
+		fact taken = !needs_drop(T)
+			|| forall(i: Integer) where 0 <= i && i < room && (i < low || half <= i) {
+				typeof(spare[i]) != T
+			};
+		while low < half && high < len {
+			if needs_drop(T) {
+				if less(&items[high] as &const T, &spare[low] as &const T) {
+					items[to] = items[high] as T;
+					high += 1;
+					to += 1;
+					continue;
+				}
+				items[to] = spare[low] as T;
+				low += 1;
+				to += 1;
+				continue;
+			}
+			let right = less(&items[high] as &const T, &spare[low] as &const T);
+			let step = right.into_usize();
+			fact chosen = step <= 1;
+			let next = if right { items[high] as T } else { spare[low] as T };
+			high += step;
+			low += 1 - step;
+			fact below = forall(i: Integer) where 0 <= i && i < to { typeof(items[i]) == T };
+			items[to] = next;
+			to += 1;
+		}
+		let count = half - low;
+		let copied: usize = 0;
+		fact rest = to + count == high
+			&& high <= len
+			&& low + count == half
+			&& half <= room
+			&& copied <= count;
+		fact filled = forall(i: Integer) where 0 <= i && i < to + copied { typeof(items[i]) == T };
+		fact after = forall(i: Integer) where high <= i && i < len { typeof(items[i]) == T };
+		fact left_over = forall(i: Integer) where low + copied <= i && i < half {
+			typeof(spare[i]) == T
+		};
+		fact hole = !needs_drop(T)
+			|| forall(i: Integer) where to + copied <= i && i < high { typeof(items[i]) != T };
+		fact returned = !needs_drop(T)
+			|| forall(i: Integer) where 0 <= i && i < low + copied { typeof(spare[i]) != T };
+		fact beyond = !needs_drop(T)
+			|| forall(i: Integer) where half <= i && i < room { typeof(spare[i]) != T };
+		while copied < count {
+			items[to + copied] = spare[low + copied] as T;
+			copied += 1;
+		}
+	};
+	fn(items: &mut Vec<T, A>) {
+		if items.len < 2 {
+			return;
+		}
+		let spare = Vec(T)::with_capacity(items.len);
+		update spare.initialized_up_to_length with {} by {
+			sort(
+				&mut items.data[0..items.len],
+				items.len,
+				&mut spare.data[0..spare.capacity],
+				spare.capacity,
+			);
+			spare.data[0..spare.capacity] = shape(T);
+		}
+	}
 }

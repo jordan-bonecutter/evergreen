@@ -1,76 +1,80 @@
 use exact::Exact;
 
 type Linear = struct {
-    constant: isize;
-    coefficients: Vec(isize);
-    atoms: Vec(usize);
-    fits: bool;
+	constant: isize;
+	coefficients: Vec(isize);
+	atoms: Vec(usize);
+	fits: bool;
 };
 
 impl Linear {
-    fn new() -> Self {
-        Self { constant: 0, coefficients: Vec(isize)::new(), atoms: Vec(usize)::new(), fits: true }
-    }
+	fn new() -> Self {
+		Self { constant: 0, coefficients: Vec(isize)::new(), atoms: Vec(usize)::new(), fits: true }
+	}
 
-    mut method& clear() {
-        self.constant = 0;
-        self.coefficients.clear();
-        self.atoms.clear();
-        self.fits = true;
-    }
+	mut method& clear() {
+		self.constant = 0;
+		self.coefficients.clear();
+		self.atoms.clear();
+		self.fits = true;
+	}
 
-    mut method& shift(factor: isize, amount: isize) {
-        let shifted = Exact::combined(self.constant, factor, amount);
-        self.constant = shifted.value;
-        self.fits = self.fits && shifted.fits;
-    }
+	mut method& shift(factor: isize, amount: isize) {
+		let shifted = Exact::combined(self.constant, factor, amount);
+		self.constant = shifted.value;
+		self.fits = self.fits && shifted.fits;
+	}
 
-    mut method& add(factor: isize, coefficient: isize, atom: usize) {
-        let at = self.atoms.len;
-        while at > 0 && *self.atoms.try_index(at - 1).unwrap() > atom {
-            at -= 1;
-        }
-        if at == 0 || *self.atoms.try_index(at - 1).unwrap() != atom {
-            self.atoms.insert(at, atom);
-            self.coefficients.insert(at, 0);
-            at += 1;
-        }
-        let total = Exact::combined(*self.coefficients.try_index(at - 1).unwrap(), factor, coefficient);
-        *self.coefficients.try_index(at - 1).unwrap() = total.value;
-        self.fits = self.fits && total.fits && total.value != isize::MIN;
-        if total.value == 0 {
-            self.atoms.remove(at - 1);
-            self.coefficients.remove(at - 1);
-        }
-    }
+	mut method& add(factor: isize, coefficient: isize, atom: usize) {
+		let at = self.atoms.len;
+		while at > 0 && *self.atoms.try_index(at - 1).unwrap() > atom {
+			at -= 1;
+		}
+		if at == 0 || *self.atoms.try_index(at - 1).unwrap() != atom {
+			self.atoms.insert(at, atom);
+			self.coefficients.insert(at, 0);
+			at += 1;
+		}
+		let total = Exact::combined(
+			*self.coefficients.try_index(at - 1).unwrap(),
+			factor,
+			coefficient,
+		);
+		*self.coefficients.try_index(at - 1).unwrap() = total.value;
+		self.fits = self.fits && total.fits && total.value != isize::MIN;
+		if total.value == 0 {
+			self.atoms.remove(at - 1);
+			self.coefficients.remove(at - 1);
+		}
+	}
 
-    method& divisor() -> isize {
-        let divisor: isize = 0;
-        for i in 0..self.coefficients.len {
-            if divisor == 1 {
-                return 1;
-            }
-            let rest = self.coefficients[i].abs();
-            while rest > 0 {
-                let remainder = divisor % rest;
-                divisor = rest;
-                rest = remainder;
-            }
-        }
-        divisor
-    }
+	method& divisor() -> isize {
+		let divisor: isize = 0;
+		for i in 0..self.coefficients.len {
+			if divisor == 1 {
+				return 1;
+			}
+			let rest = self.coefficients[i].abs();
+			while rest > 0 {
+				let remainder = divisor % rest;
+				divisor = rest;
+				rest = remainder;
+			}
+		}
+		divisor
+	}
 
-    mut method& tighten() {
-        if !self.fits {
-            return;
-        }
-        let divisor = self.divisor();
-        if divisor < 2 {
-            return;
-        }
-        for i in 0..self.coefficients.len {
-            self.coefficients[i] = self.coefficients[i] / divisor;
-        }
-        self.constant = self.constant / divisor + (self.constant % divisor > 0).into_isize();
-    }
+	mut method& tighten() {
+		if !self.fits {
+			return;
+		}
+		let divisor = self.divisor();
+		if divisor < 2 {
+			return;
+		}
+		for i in 0..self.coefficients.len {
+			self.coefficients[i] = self.coefficients[i] / divisor;
+		}
+		self.constant = self.constant / divisor + (self.constant % divisor > 0).into_isize();
+	}
 }

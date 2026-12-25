@@ -4,279 +4,301 @@ use std::map::HashMap;
 use type_info::TypeInfo;
 
 type Types = struct {
-    all: Vec(TypeInfo);
-    members: Vec(usize);
-    fields: Vec(Field);
-    claimed: Vec(usize);
-    interned: HashMap(Vec(usize), usize);
-    key: Vec(usize);
-    merges: usize;
-    ideals: usize;
-    unit: usize;
-    never: usize;
-    pointer_size: usize;
+	all: Vec(TypeInfo);
+	members: Vec(usize);
+	fields: Vec(Field);
+	claimed: Vec(usize);
+	interned: HashMap(Vec(usize), usize);
+	key: Vec(usize);
+	merges: usize;
+	ideals: usize;
+	unit: usize;
+	never: usize;
+	pointer_size: usize;
 };
 
 impl Types {
-    fn new() -> Self {
-        let types = Self { all: Vec(TypeInfo)::new(), members: Vec(usize)::new(), fields: Vec(Field)::new(), claimed: Vec(usize)::new(), interned: HashMap(Vec(usize), usize)::new(), key: Vec(usize)::new(), merges: 0, ideals: 0, unit: 0, never: 0, pointer_size: 0 };
-        types.all.push(TypeInfo::new(TypeInfo::NEVER));
-        types.unit = types.simple(TypeInfo::UNIT);
-        types.never = types.simple(TypeInfo::NEVER);
-        types
-    }
+	fn new() -> Self {
+		let types = Self {
+			all: Vec(TypeInfo)::new(),
+			members: Vec(usize)::new(),
+			fields: Vec(Field)::new(),
+			claimed: Vec(usize)::new(),
+			interned: HashMap(Vec(usize), usize)::new(),
+			key: Vec(usize)::new(),
+			merges: 0,
+			ideals: 0,
+			unit: 0,
+			never: 0,
+			pointer_size: 0,
+		};
+		types.all.push(TypeInfo::new(TypeInfo::NEVER));
+		types.unit = types.simple(TypeInfo::UNIT);
+		types.never = types.simple(TypeInfo::NEVER);
+		types
+	}
 
-    mut method& add(info: TypeInfo) -> usize {
-        self.all.push(info);
-        self.all.len - 1
-    }
+	mut method& add(info: TypeInfo) -> usize {
+		self.all.push(info);
+		self.all.len - 1
+	}
 
-    mut method& intern(info: TypeInfo) -> usize {
-        self.key.clear();
-        self.key.push(info.kind);
-        self.key.push(info.of);
-        self.key.push(info.count);
-        self.key.push(info.grant());
-        let found = self.interned.get(&self.key);
-        if found.is_some() {
-            return *found.unwrap();
-        }
-        self.add_keyed(info)
-    }
+	mut method& intern(info: TypeInfo) -> usize {
+		self.key.clear();
+		self.key.push(info.kind);
+		self.key.push(info.of);
+		self.key.push(info.count);
+		self.key.push(info.grant());
+		let found = self.interned.get(&self.key);
+		if found.is_some() {
+			return *found.unwrap();
+		}
+		self.add_keyed(info)
+	}
 
-    mut method& add_keyed(info: TypeInfo) -> usize {
-        self.interned.insert(self.key.copy(), self.all.len);
-        self.add(info)
-    }
+	mut method& add_keyed(info: TypeInfo) -> usize {
+		self.interned.insert(self.key.copy(), self.all.len);
+		self.add(info)
+	}
 
-    mut method& simple(kind: usize) -> usize {
-        let info = TypeInfo::new(kind);
-        if kind == TypeInfo::UNIT || kind == TypeInfo::NEVER {
-            info.state = TypeInfo::SIZED;
-        }
-        self.intern(info)
-    }
+	mut method& simple(kind: usize) -> usize {
+		let info = TypeInfo::new(kind);
+		if kind == TypeInfo::UNIT || kind == TypeInfo::NEVER {
+			info.state = TypeInfo::SIZED;
+		}
+		self.intern(info)
+	}
 
-    mut method& pointer(kind: usize, to: usize, mutable: bool) -> usize {
-        let info = TypeInfo::new(kind);
-        info.of = to;
-        info.mutable = mutable;
-        info.size = self.pointer_size;
-        info.alignment = self.pointer_size;
-        info.state = TypeInfo::SIZED;
-        self.intern(info)
-    }
+	mut method& pointer(kind: usize, to: usize, mutable: bool) -> usize {
+		let info = TypeInfo::new(kind);
+		info.of = to;
+		info.mutable = mutable;
+		info.size = self.pointer_size;
+		info.alignment = self.pointer_size;
+		info.state = TypeInfo::SIZED;
+		self.intern(info)
+	}
 
-    mut method& lent(to: usize, grant: usize) -> usize {
-        let info = TypeInfo::new(TypeInfo::REF);
-        info.of = to;
-        info.mutable = grant == TypeInfo::MUTABLE;
-        info.constant = grant == TypeInfo::CONSTANT;
-        info.size = self.pointer_size;
-        info.alignment = self.pointer_size;
-        info.state = TypeInfo::SIZED;
-        self.intern(info)
-    }
+	mut method& lent(to: usize, grant: usize) -> usize {
+		let info = TypeInfo::new(TypeInfo::REF);
+		info.of = to;
+		info.mutable = grant == TypeInfo::MUTABLE;
+		info.constant = grant == TypeInfo::CONSTANT;
+		info.size = self.pointer_size;
+		info.alignment = self.pointer_size;
+		info.state = TypeInfo::SIZED;
+		self.intern(info)
+	}
 
-    mut method& variant(base: usize, grant: usize) -> usize {
-        self.key.clear();
-        self.key.push(TypeInfo::VARIANT);
-        self.key.push(base);
-        self.key.push(grant);
-        let found = self.interned.get(&self.key);
-        if found.is_some() {
-            return *found.unwrap();
-        }
-        let info = *self.all.try_index(base).unwrap();
-        info.root = base;
-        info.mutable = grant == TypeInfo::MUTABLE;
-        info.constant = grant == TypeInfo::CONSTANT;
-        info.state = TypeInfo::UNMEASURED;
-        info.fields = Span { start: 0, count: 0 };
-        info.usual = 0;
-        info.asked = true;
-        info.holder = false;
-        info.sifted = false;
-        info.carrier = false;
-        self.add_keyed(info)
-    }
+	mut method& variant(base: usize, grant: usize) -> usize {
+		self.key.clear();
+		self.key.push(TypeInfo::VARIANT);
+		self.key.push(base);
+		self.key.push(grant);
+		let found = self.interned.get(&self.key);
+		if found.is_some() {
+			return *found.unwrap();
+		}
+		let info = *self.all.try_index(base).unwrap();
+		info.root = base;
+		info.mutable = grant == TypeInfo::MUTABLE;
+		info.constant = grant == TypeInfo::CONSTANT;
+		info.state = TypeInfo::UNMEASURED;
+		info.fields = Span { start: 0, count: 0 };
+		info.usual = 0;
+		info.asked = true;
+		info.holder = false;
+		info.sifted = false;
+		info.carrier = false;
+		self.add_keyed(info)
+	}
 
-    method& root(id: usize) -> usize {
-        let root = self.all.try_index(id).unwrap().root;
-        if root == 0 { id } else { root }
-    }
+	method& root(id: usize) -> usize {
+		let root = self.all.try_index(id).unwrap().root;
+		if root == 0 { id } else { root }
+	}
 
-    mut method& sequence(kind: usize, of: usize, count: usize) -> usize {
-        let info = TypeInfo::new(kind);
-        info.of = of;
-        info.count = count;
-        self.intern(info)
-    }
+	mut method& sequence(kind: usize, of: usize, count: usize) -> usize {
+		let info = TypeInfo::new(kind);
+		info.of = of;
+		info.count = count;
+		self.intern(info)
+	}
 
-    mut method& shape(of: usize) -> usize {
-        if self.all.try_index(of).unwrap().kind == TypeInfo::SHAPE { of } else { self.sequence(TypeInfo::SHAPE, of, 0) }
-    }
+	mut method& shape(of: usize) -> usize {
+		if self.all.try_index(of).unwrap().kind == TypeInfo::SHAPE {
+			of
+		} else {
+			self.sequence(TypeInfo::SHAPE, of, 0)
+		}
+	}
 
-    method& vacancy(union: usize) -> usize {
-        let info = self.all.try_index(union).unwrap();
-        for i in 0..info.count {
-            let member = *self.members.try_index(info.of + i).unwrap();
-            if self.all.try_index(member).unwrap().kind == TypeInfo::SHAPE {
-                return member;
-            }
-        }
-        if self.has_member(union, self.unit) { self.unit } else { 0 }
-    }
+	method& vacancy(union: usize) -> usize {
+		let info = self.all.try_index(union).unwrap();
+		for i in 0..info.count {
+			let member = *self.members.try_index(info.of + i).unwrap();
+			if self.all.try_index(member).unwrap().kind == TypeInfo::SHAPE {
+				return member;
+			}
+		}
+		if self.has_member(union, self.unit) { self.unit } else { 0 }
+	}
 
-    mut method& union(left: usize, right: usize) -> usize {
-        self.key.clear();
-        self.key.push(TypeInfo::UNION);
-        self.flatten(left);
-        self.flatten(right);
-        if self.key.len == 2 {
-            return *self.key.last();
-        }
-        let found = self.interned.get(&self.key);
-        if found.is_some() {
-            return *found.unwrap();
-        }
-        let info = TypeInfo::new(TypeInfo::UNION);
-        info.of = self.members.len;
-        info.count = self.key.len - 1;
-        for i in 1..self.key.len {
-            self.members.push(*self.key.try_index(i).unwrap());
-        }
-        self.add_keyed(info)
-    }
+	mut method& union(left: usize, right: usize) -> usize {
+		self.key.clear();
+		self.key.push(TypeInfo::UNION);
+		self.flatten(left);
+		self.flatten(right);
+		if self.key.len == 2 {
+			return *self.key.last();
+		}
+		let found = self.interned.get(&self.key);
+		if found.is_some() {
+			return *found.unwrap();
+		}
+		let info = TypeInfo::new(TypeInfo::UNION);
+		info.of = self.members.len;
+		info.count = self.key.len - 1;
+		for i in 1..self.key.len {
+			self.members.push(*self.key.try_index(i).unwrap());
+		}
+		self.add_keyed(info)
+	}
 
-    mut method& tuple() -> usize {
-        let found = self.interned.get(&self.key);
-        if found.is_some() {
-            return *found.unwrap();
-        }
-        let info = TypeInfo::new(TypeInfo::STRUCT);
-        info.of = self.members.len;
-        info.count = self.key.len - 1;
-        for i in 1..self.key.len {
-            self.members.push(*self.key.try_index(i).unwrap());
-        }
-        self.add_keyed(info)
-    }
+	mut method& tuple() -> usize {
+		let found = self.interned.get(&self.key);
+		if found.is_some() {
+			return *found.unwrap();
+		}
+		let info = TypeInfo::new(TypeInfo::STRUCT);
+		info.of = self.members.len;
+		info.count = self.key.len - 1;
+		for i in 1..self.key.len {
+			self.members.push(*self.key.try_index(i).unwrap());
+		}
+		self.add_keyed(info)
+	}
 
-    mut method& flatten(id: usize) {
-        let info = *self.all.try_index(id).unwrap();
-        let single = info.kind != TypeInfo::UNION;
-        let count: usize = if single { 1 } else { info.count };
-        for i in 0..count {
-            let member = if single { id } else { *self.members.try_index(info.of + i).unwrap() };
-            if self.listed(member) {
-                self.merges = self.merges + 1;
-            } else {
-                self.key.push(member);
-            }
-        }
-    }
+	mut method& flatten(id: usize) {
+		let info = *self.all.try_index(id).unwrap();
+		let single = info.kind != TypeInfo::UNION;
+		let count: usize = if single { 1 } else { info.count };
+		for i in 0..count {
+			let member = if single { id } else { *self.members.try_index(info.of + i).unwrap() };
+			if self.listed(member) {
+				self.merges = self.merges + 1;
+			} else {
+				self.key.push(member);
+			}
+		}
+	}
 
-    method& listed(member: usize) -> bool {
-        for i in 1..self.key.len {
-            if *self.key.try_index(i).unwrap() == member {
-                return true;
-            }
-        }
-        false
-    }
+	method& listed(member: usize) -> bool {
+		for i in 1..self.key.len {
+			if *self.key.try_index(i).unwrap() == member {
+				return true;
+			}
+		}
+		false
+	}
 
-    mut method& set_size(id: usize, size: usize, alignment: usize) {
-        self.all.try_index(id).unwrap().size = size;
-        self.all.try_index(id).unwrap().alignment = alignment;
-        self.all.try_index(id).unwrap().state = TypeInfo::SIZED;
-    }
+	mut method& set_size(id: usize, size: usize, alignment: usize) {
+		self.all.try_index(id).unwrap().size = size;
+		self.all.try_index(id).unwrap().alignment = alignment;
+		self.all.try_index(id).unwrap().state = TypeInfo::SIZED;
+	}
 
-    method& field(fields: Span, index: usize) -> Field {
-        *self.fields.try_index(fields.start + index).unwrap()
-    }
+	method& field(fields: Span, index: usize) -> Field {
+		*self.fields.try_index(fields.start + index).unwrap()
+	}
 
-    method& has_member(union: usize, member: usize) -> bool {
-        let info = self.all.try_index(union).unwrap();
-        for i in 0..info.count {
-            if *self.members.try_index(info.of + i).unwrap() == member {
-                return true;
-            }
-        }
-        false
-    }
+	method& has_member(union: usize, member: usize) -> bool {
+		let info = self.all.try_index(union).unwrap();
+		for i in 0..info.count {
+			if *self.members.try_index(info.of + i).unwrap() == member {
+				return true;
+			}
+		}
+		false
+	}
 
-    method& show(id: usize) -> String {
-        let info = self.all.try_index(id).unwrap();
-        let kind = info.kind;
-        if info.root != 0 {
-            return "{self.show(info.root)} over {if info.mutable { "&mut" } else { "&const" }}";
-        }
-        if info.name.len != 0 {
-            return "{info.name}";
-        }
-        if kind == TypeInfo::MADE {
-            return "make_type";
-        }
-        if info.is_tuple() {
-            let shown = "({self.show(*self.members.try_index(info.of).unwrap())},";
-            for i in 1..info.count {
-                shown.push_str(if i == 1 { " " } else { ", " });
-                shown.push_str(self.show(*self.members.try_index(info.of + i).unwrap()).as_str());
-            }
-            shown.push_str(")");
-            return shown;
-        }
-        if kind == TypeInfo::STRUCT {
-            return "struct";
-        }
-        if kind == TypeInfo::UNION {
-            let shown = self.show(*self.members.try_index(info.of).unwrap());
-            for i in 1..info.count {
-                shown.push_str(" | ");
-                shown.push_str(self.show(*self.members.try_index(info.of + i).unwrap()).as_str());
-            }
-            return shown;
-        }
-        if kind == TypeInfo::REF {
-            return if info.mutable { "&mut {self.show(info.of)}" } else if info.constant { "&const {self.show(info.of)}" } else { "&{self.show(info.of)}" };
-        }
-        if kind == TypeInfo::OWNED {
-            return "owned({self.show(info.of)})";
-        }
-        if kind == TypeInfo::SHARED {
-            return "shared({self.show(info.of)})";
-        }
-        if kind == TypeInfo::ARRAY_HEAD {
-            return "array_head({self.show(info.of)})";
-        }
-        if kind == TypeInfo::ARRAY {
-            return "array({self.show(info.of)}, {info.count})";
-        }
-        if kind == TypeInfo::SHAPE {
-            return "shape({self.show(info.of)})";
-        }
-        if kind == TypeInfo::UNIT {
-            return "()";
-        }
-        if kind == TypeInfo::NEVER {
-            return "never";
-        }
-        if kind == TypeInfo::INTEGER {
-            return "Integer";
-        }
-        if kind == TypeInfo::BOOLEAN {
-            return "Boolean";
-        }
-        if kind == TypeInfo::BYTE {
-            return "Byte";
-        }
-        if kind == TypeInfo::TYPE {
-            return "type";
-        }
-        if kind == TypeInfo::FN {
-            return "fn";
-        }
-        "list({self.show(info.of)})"
-    }
+	method& show(id: usize) -> String {
+		let info = self.all.try_index(id).unwrap();
+		let kind = info.kind;
+		if info.root != 0 {
+			return "{self.show(info.root)} over {if info.mutable { "&mut" } else { "&const" }}";
+		}
+		if info.name.len != 0 {
+			return "{info.name}";
+		}
+		if kind == TypeInfo::MADE {
+			return "make_type";
+		}
+		if info.is_tuple() {
+			let shown = "({self.show(*self.members.try_index(info.of).unwrap())},";
+			for i in 1..info.count {
+				shown.push_str(if i == 1 { " " } else { ", " });
+				shown.push_str(self.show(*self.members.try_index(info.of + i).unwrap()).as_str());
+			}
+			shown.push_str(")");
+			return shown;
+		}
+		if kind == TypeInfo::STRUCT {
+			return "struct";
+		}
+		if kind == TypeInfo::UNION {
+			let shown = self.show(*self.members.try_index(info.of).unwrap());
+			for i in 1..info.count {
+				shown.push_str(" | ");
+				shown.push_str(self.show(*self.members.try_index(info.of + i).unwrap()).as_str());
+			}
+			return shown;
+		}
+		if kind == TypeInfo::REF {
+			return if info.mutable {
+				"&mut {self.show(info.of)}"
+			} else if info.constant {
+				"&const {self.show(info.of)}"
+			} else {
+				"&{self.show(info.of)}"
+			};
+		}
+		if kind == TypeInfo::OWNED {
+			return "owned({self.show(info.of)})";
+		}
+		if kind == TypeInfo::SHARED {
+			return "shared({self.show(info.of)})";
+		}
+		if kind == TypeInfo::ARRAY_HEAD {
+			return "array_head({self.show(info.of)})";
+		}
+		if kind == TypeInfo::ARRAY {
+			return "array({self.show(info.of)}, {info.count})";
+		}
+		if kind == TypeInfo::SHAPE {
+			return "shape({self.show(info.of)})";
+		}
+		if kind == TypeInfo::UNIT {
+			return "()";
+		}
+		if kind == TypeInfo::NEVER {
+			return "never";
+		}
+		if kind == TypeInfo::INTEGER {
+			return "Integer";
+		}
+		if kind == TypeInfo::BOOLEAN {
+			return "Boolean";
+		}
+		if kind == TypeInfo::BYTE {
+			return "Byte";
+		}
+		if kind == TypeInfo::TYPE {
+			return "type";
+		}
+		if kind == TypeInfo::FN {
+			return "fn";
+		}
+		"list({self.show(info.of)})"
+	}
 }

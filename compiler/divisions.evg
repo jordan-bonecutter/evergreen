@@ -9,180 +9,249 @@ use storage::Storage;
 use well_known::prelude_type;
 
 type Divisions = struct {
-    word: usize;
-    high: usize;
-    sub: usize;
-    add: usize;
-    shr: usize;
-    and: usize;
-    mul: usize;
-    routine: usize;
-    like: Inst;
-    output: Vec(Inst);
+	word: usize;
+	high: usize;
+	sub: usize;
+	add: usize;
+	shr: usize;
+	and: usize;
+	mul: usize;
+	routine: usize;
+	like: Inst;
+	output: Vec(Inst);
 };
 
 impl Divisions {
-    fn new(evaluator: &mut Evaluator) -> Self {
-        let word = prelude_type(evaluator, "usize");
-        Self {
-            word: word,
-            high: op_named(evaluator, word, "mul_high"),
-            sub: op_named(evaluator, word, "sub"),
-            add: op_named(evaluator, word, "add"),
-            shr: op_named(evaluator, word, "shr"),
-            and: op_named(evaluator, word, "and"),
-            mul: op_named(evaluator, word, "mul"),
-            routine: 0,
-            like: Inst::mark(Inst::OP),
-            output: Vec(Inst)::new(),
-        }
-    }
+	fn new(evaluator: &mut Evaluator) -> Self {
+		let word = prelude_type(evaluator, "usize");
+		Self {
+			word: word,
+			high: op_named(evaluator, word, "mul_high"),
+			sub: op_named(evaluator, word, "sub"),
+			add: op_named(evaluator, word, "add"),
+			shr: op_named(evaluator, word, "shr"),
+			and: op_named(evaluator, word, "and"),
+			mul: op_named(evaluator, word, "mul"),
+			routine: 0,
+			like: Inst::mark(Inst::OP),
+			output: Vec(Inst)::new(),
+		}
+	}
 
-    method& ready(evaluator: &Evaluator) -> bool {
-        evaluator.types.all.try_index(self.word).unwrap().size == 8 && self.sub != 0 && self.add != 0 && self.shr != 0 && self.and != 0 && self.mul != 0
-    }
+	method& ready(evaluator: &Evaluator) -> bool {
+		evaluator.types.all.try_index(self.word).unwrap().size == 8
+			&& self.sub != 0
+			&& self.add != 0
+			&& self.shr != 0
+			&& self.and != 0
+			&& self.mul != 0
+	}
 
-    method& divides(evaluator: &Evaluator, program: &Program, insts: &Vec(Inst), at: usize) -> bool {
-        let inst = insts.try_index(at).unwrap();
-        if inst.kind != Inst::OP || inst.count != 2 || at == 0 {
-            return false;
-        }
-        let op = evaluator.ops.try_index(inst.number).unwrap();
-        let literal = insts.try_index(at - 1).unwrap();
-        if (!op.quotient && !op.remainder) || literal.kind != Inst::LITERAL || literal.count > 8 || program.arguments.try_index(inst.list + 1).unwrap().place != literal.to {
-            return false;
-        }
-        let divisor = little_endian(&program.bytes, literal.list, literal.count);
-        divisor != 0 && (self.high != 0 || divisor & (divisor - 1) == 0)
-    }
+	method& divides(
+		evaluator: &Evaluator,
+		program: &Program,
+		insts: &Vec(Inst),
+		at: usize,
+	) -> bool {
+		let inst = insts.try_index(at).unwrap();
+		if inst.kind != Inst::OP || inst.count != 2 || at == 0 {
+			return false;
+		}
+		let op = evaluator.ops.try_index(inst.number).unwrap();
+		let literal = insts.try_index(at - 1).unwrap();
+		if (!op.quotient && !op.remainder)
+			|| literal.kind != Inst::LITERAL
+			|| literal.count > 8
+			|| program.arguments.try_index(inst.list + 1).unwrap().place != literal.to
+		{
+			return false;
+		}
+		let divisor = little_endian(&program.bytes, literal.list, literal.count);
+		divisor != 0 && (self.high != 0 || divisor & (divisor - 1) == 0)
+	}
 
-    mut method& reduce(evaluator: &Evaluator, program: &mut Program, index: usize) {
-        let found = false;
-        for at in 0..program.routines.try_index(index).unwrap().insts.len {
-            found = found || self.divides(evaluator, program, &program.routines.try_index(index).unwrap().insts, at);
-        }
-        if !found {
-            return;
-        }
-        self.routine = index;
-        let insts = program.routines.try_index(index).unwrap().insts.take();
-        let read = reads(&insts, &program.arguments, program.routines.try_index(index).unwrap().slots.len);
-        for at in 0..insts.len {
-            if !self.divides(evaluator, program, &insts, at) {
-                self.output.push(insts[at]);
-                continue;
-            }
-            if *read.try_index(insts.try_index(at - 1).unwrap().to.slot).unwrap() == 1 {
-                self.output.pop();
-            }
-            self.like = insts[at];
-            self.divide(program, little_endian(&program.bytes, insts.try_index(at - 1).unwrap().list, insts.try_index(at - 1).unwrap().count), evaluator.ops.try_index(insts[at].number).unwrap().quotient);
-        }
-        program.routines.try_index(index).unwrap().insts = self.output.take();
-    }
+	mut method& reduce(evaluator: &Evaluator, program: &mut Program, index: usize) {
+		let found = false;
+		for at in 0..program.routines.try_index(index).unwrap().insts.len {
+			found = found
+				|| self.divides(
+					evaluator,
+					program,
+					&program.routines.try_index(index).unwrap().insts,
+					at,
+				);
+		}
+		if !found {
+			return;
+		}
+		self.routine = index;
+		let insts = program.routines.try_index(index).unwrap().insts.take();
+		let read = reads(
+			&insts,
+			&program.arguments,
+			program.routines.try_index(index).unwrap().slots.len,
+		);
+		for at in 0..insts.len {
+			if !self.divides(evaluator, program, &insts, at) {
+				self.output.push(insts[at]);
+				continue;
+			}
+			if *read.try_index(insts.try_index(at - 1).unwrap().to.slot).unwrap() == 1 {
+				self.output.pop();
+			}
+			self.like = insts[at];
+			self.divide(
+				program,
+				little_endian(
+					&program.bytes,
+					insts.try_index(at - 1).unwrap().list,
+					insts.try_index(at - 1).unwrap().count,
+				),
+				evaluator.ops.try_index(insts[at].number).unwrap().quotient,
+			);
+		}
+		program.routines.try_index(index).unwrap().insts = self.output.take();
+	}
 
-    mut method& divide(program: &mut Program, divisor: u64, quotient: bool) {
-        let value = *program.arguments.try_index(self.like.list).unwrap();
-        let result = Sized { place: self.like.to, size: self.like.size, ty: self.like.ty };
-        let levels = halvings(divisor);
-        if divisor & (divisor - 1) == 0 {
-            let easier: u64 = if quotient { levels } else { divisor - 1 };
-            let operand = self.literal(program, easier);
-            self.operate(program, if quotient { self.shr } else { self.and }, value, operand, result);
-            return;
-        }
-        let two = Integer128::from(1) << Integer128::from(levels + 1);
-        let magic = ((two - Integer128::from(divisor)) << Integer128::from(64)) / Integer128::from(divisor) + Integer128::from(1);
-        let multiplier = self.literal(program, magic.low);
-        let estimate = self.fresh(program);
-        self.operate(program, self.high, value, multiplier, estimate);
-        let rest = self.fresh(program);
-        self.operate(program, self.sub, value, estimate, rest);
-        let half = self.fresh(program);
-        let one = self.literal(program, 1);
-        self.operate(program, self.shr, rest, one, half);
-        let sum = self.fresh(program);
-        self.operate(program, self.add, half, estimate, sum);
-        let whole = if quotient { result } else { self.fresh(program) };
-        let shift = self.literal(program, levels);
-        self.operate(program, self.shr, sum, shift, whole);
-        if !quotient {
-            let product = self.fresh(program);
-            let times = self.literal(program, divisor);
-            self.operate(program, self.mul, whole, times, product);
-            self.operate(program, self.sub, value, product, result);
-        }
-    }
+	mut method& divide(program: &mut Program, divisor: u64, quotient: bool) {
+		let value = *program.arguments.try_index(self.like.list).unwrap();
+		let result = Sized { place: self.like.to, size: self.like.size, ty: self.like.ty };
+		let levels = halvings(divisor);
+		if divisor & (divisor - 1) == 0 {
+			let easier: u64 = if quotient { levels } else { divisor - 1 };
+			let operand = self.literal(program, easier);
+			self.operate(
+				program,
+				if quotient { self.shr } else { self.and },
+				value,
+				operand,
+				result,
+			);
+			return;
+		}
+		let two = Integer128::from(1) << Integer128::from(levels + 1);
+		let magic = ((two - Integer128::from(divisor)) << Integer128::from(64))
+			/ Integer128::from(divisor)
+			+ Integer128::from(1);
+		let multiplier = self.literal(program, magic.low);
+		let estimate = self.fresh(program);
+		self.operate(program, self.high, value, multiplier, estimate);
+		let rest = self.fresh(program);
+		self.operate(program, self.sub, value, estimate, rest);
+		let half = self.fresh(program);
+		let one = self.literal(program, 1);
+		self.operate(program, self.shr, rest, one, half);
+		let sum = self.fresh(program);
+		self.operate(program, self.add, half, estimate, sum);
+		let whole = if quotient { result } else { self.fresh(program) };
+		let shift = self.literal(program, levels);
+		self.operate(program, self.shr, sum, shift, whole);
+		if !quotient {
+			let product = self.fresh(program);
+			let times = self.literal(program, divisor);
+			self.operate(program, self.mul, whole, times, product);
+			self.operate(program, self.sub, value, product, result);
+		}
+	}
 
-    mut method& fresh(program: &mut Program) -> Sized {
-        program.routines.try_index(self.routine).unwrap().slots.push(Storage { size: 8, alignment: 8, incoming: Option(usize)::none(), ty: self.word, name: "", at: self.like.at });
-        Sized { place: Place { slot: program.routines.try_index(self.routine).unwrap().slots.len - 1, offset: 0 }, size: 8, ty: self.word }
-    }
+	mut method& fresh(program: &mut Program) -> Sized {
+		program.routines
+			.try_index(self.routine)
+			.unwrap().slots
+			.push(Storage {
+				size: 8,
+				alignment: 8,
+				incoming: Option(usize)::none(),
+				ty: self.word,
+				name: "",
+				at: self.like.at,
+			});
+		Sized {
+			place: Place {
+				slot: program.routines.try_index(self.routine).unwrap().slots.len - 1,
+				offset: 0,
+			},
+			size: 8,
+			ty: self.word,
+		}
+	}
 
-    mut method& literal(program: &mut Program, value: u64) -> Sized {
-        let slot = self.fresh(program);
-        let inst = Inst::literal(slot.place, program.bytes.len, 8);
-        inst.at = self.like.at;
-        for i in 0..8 {
-            program.bytes.push((value >> (i.into_u64() * 8)).into_u8_trunc());
-        }
-        self.output.push(inst);
-        slot
-    }
+	mut method& literal(program: &mut Program, value: u64) -> Sized {
+		let slot = self.fresh(program);
+		let inst = Inst::literal(slot.place, program.bytes.len, 8);
+		inst.at = self.like.at;
+		for i in 0..8 {
+			program.bytes.push((value >> (i.into_u64() * 8)).into_u8_trunc());
+		}
+		self.output.push(inst);
+		slot
+	}
 
-    mut method& operate(program: &mut Program, op: usize, left: Sized, right: Sized, result: Sized) {
-        let inst = self.like;
-        inst.number = op;
-        inst.list = program.arguments.len;
-        inst.to = result.place;
-        inst.size = result.size;
-        inst.ty = result.ty;
-        program.arguments.push(left);
-        program.arguments.push(right);
-        self.output.push(inst);
-    }
+	mut method& operate(
+		program: &mut Program,
+		op: usize,
+		left: Sized,
+		right: Sized,
+		result: Sized,
+	) {
+		let inst = self.like;
+		inst.number = op;
+		inst.list = program.arguments.len;
+		inst.to = result.place;
+		inst.size = result.size;
+		inst.ty = result.ty;
+		program.arguments.push(left);
+		program.arguments.push(right);
+		self.output.push(inst);
+	}
 }
 
 fn op_named(evaluator: &mut Evaluator, ty: usize, name: str) -> usize {
-    let found = evaluator.method_named(ty, name, 0);
-    if found.is_some() { evaluator.op_of(found.unwrap()) } else { 0 }
+	let found = evaluator.method_named(ty, name, 0);
+	if found.is_some() { evaluator.op_of(found.unwrap()) } else { 0 }
 }
 
 fn halvings(divisor: u64) -> u64 {
-    let count: u64 = 0;
-    while divisor >> count > 1 {
-        count += 1;
-    }
-    count
+	let count: u64 = 0;
+	while divisor >> count > 1 {
+		count += 1;
+	}
+	count
 }
 
 fn reads(insts: &Vec(Inst), arguments: &Vec(Sized), slots: usize) -> Vec(usize) {
-    let count = Vec(usize)::filled(0, slots);
-    for at in 0..insts.len {
-        let inst = insts.index(at);
-        let kind = inst.kind;
-        if kind == Inst::OP || kind == Inst::CALL {
-            for i in 0..inst.count {
-                *count.try_index(arguments.try_index(inst.list + i).unwrap().place.slot).unwrap() += 1;
-            }
-        } else if kind == Inst::ADDRESS || (kind == Inst::COPY && inst.size != 0) || kind == Inst::IF || kind == Inst::RETURN {
-            *count.try_index(inst.from.slot).unwrap() += 1;
-        } else if kind == Inst::LOAD || kind == Inst::OFFSET {
-            *count.try_index(inst.pointer.slot).unwrap() += 1;
-        } else if kind == Inst::STORE || kind == Inst::ELEMENT {
-            *count.try_index(inst.pointer.slot).unwrap() += 1;
-            *count.try_index(inst.from.slot).unwrap() += 1;
-        }
-    }
-    count
+	let count = Vec(usize)::filled(0, slots);
+	for at in 0..insts.len {
+		let inst = insts.index(at);
+		let kind = inst.kind;
+		if kind == Inst::OP || kind == Inst::CALL {
+			for i in 0..inst.count {
+				*count
+					.try_index(arguments.try_index(inst.list + i).unwrap().place.slot)
+					.unwrap() += 1;
+			}
+		} else if kind == Inst::ADDRESS
+			|| (kind == Inst::COPY && inst.size != 0)
+			|| kind == Inst::IF
+			|| kind == Inst::RETURN
+		{
+			*count.try_index(inst.from.slot).unwrap() += 1;
+		} else if kind == Inst::LOAD || kind == Inst::OFFSET {
+			*count.try_index(inst.pointer.slot).unwrap() += 1;
+		} else if kind == Inst::STORE || kind == Inst::ELEMENT {
+			*count.try_index(inst.pointer.slot).unwrap() += 1;
+			*count.try_index(inst.from.slot).unwrap() += 1;
+		}
+	}
+	count
 }
 
 fn reduce(evaluator: &mut Evaluator, program: &mut Program) {
-    let divisions = Divisions::new(evaluator);
-    if !divisions.ready(evaluator) {
-        return;
-    }
-    for index in 0..program.routines.len {
-        divisions.reduce(evaluator, program, index);
-    }
+	let divisions = Divisions::new(evaluator);
+	if !divisions.ready(evaluator) {
+		return;
+	}
+	for index in 0..program.routines.len {
+		divisions.reduce(evaluator, program, index);
+	}
 }

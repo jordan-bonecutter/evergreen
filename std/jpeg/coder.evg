@@ -13,171 +13,187 @@ const MOST_HELD: usize = 937;
 const CHUNK: u64 = 0x00FFFFFFFFFFFFFF;
 
 type Coder = struct {
-    sink: Sink;
-    counting: bool;
-    luma: Counts;
-    chroma: Counts;
-    tables: Vec(Codes);
-    run: u64;
-    held: Vec(u64);
-    held_size: usize;
-    spread: Spread;
+	sink: Sink;
+	counting: bool;
+	luma: Counts;
+	chroma: Counts;
+	tables: Vec(Codes);
+	run: u64;
+	held: Vec(u64);
+	held_size: usize;
+	spread: Spread;
 };
 
 fn span(start: usize, end: usize) -> u64 {
-    let all: u64 = 0xFFFFFFFFFFFFFFFF;
-    (all >> (63 - (end & 63)).into_u64()) & (all << (start & 63).into_u64())
+	let all: u64 = 0xFFFFFFFFFFFFFFFF;
+	(all >> (63 - (end & 63)).into_u64()) & (all << (start & 63).into_u64())
 }
 
 fn value_at(coded: &Coded, at: u64) -> i64 {
-    coded.block[(ZIGZAG[(at & 63).into_usize()] & 63).into_usize()].into_i64()
+	coded.block[(ZIGZAG[(at & 63).into_usize()] & 63).into_usize()].into_i64()
 }
 
 impl Coder {
-    fn new(sink: Sink) -> Coder {
-        let tables = Vec(Codes)::new();
-        for i in 0..4 {
-            tables.push(Codes::of(""));
-        }
-        Coder { sink: sink, counting: true, luma: Counts::new(), chroma: Counts::new(), tables: tables, run: 0, held: Vec(u64)::new(), held_size: 0, spread: Spread::new() }
-    }
+	fn new(sink: Sink) -> Coder {
+		let tables = Vec(Codes)::new();
+		for i in 0..4 {
+			tables.push(Codes::of(""));
+		}
+		Coder {
+			sink: sink,
+			counting: true,
+			luma: Counts::new(),
+			chroma: Counts::new(),
+			tables: tables,
+			run: 0,
+			held: Vec(u64)::new(),
+			held_size: 0,
+			spread: Spread::new(),
+		}
+	}
 
-    mut method& symbol(table: usize, ac: bool, symbol: usize) {
-        let at = symbol & 255;
-        if self.counting {
-            let counts = if table == 0 { &mut self.luma } else { &mut self.chroma };
-            if ac {
-                counts.ac[at] += 1;
-            } else {
-                counts.dc[at] += 1;
-            }
-            return;
-        }
-        let codes = self.tables.try_index((2 * table + ac.into_usize()) & 3).unwrap();
-        let code = codes.codes[at].into_u64();
-        let size = codes.sizes[at].into_u64();
-        self.sink.put(code, size);
-    }
+	mut method& symbol(table: usize, ac: bool, symbol: usize) {
+		let at = symbol & 255;
+		if self.counting {
+			let counts = if table == 0 { &mut self.luma } else { &mut self.chroma };
+			if ac {
+				counts.ac[at] += 1;
+			} else {
+				counts.dc[at] += 1;
+			}
+			return;
+		}
+		let codes = self.tables.try_index((2 * table + ac.into_usize()) & 3).unwrap();
+		let code = codes.codes[at].into_u64();
+		let size = codes.sizes[at].into_u64();
+		self.sink.put(code, size);
+	}
 
-    mut method& bits(value: u64, size: u64) {
-        if !self.counting && size > 0 {
-            let one: u64 = 1;
-            self.sink.put(value & ((one << size) - 1), size);
-        }
-    }
+	mut method& bits(value: u64, size: u64) {
+		if !self.counting && size > 0 {
+			let one: u64 = 1;
+			self.sink.put(value & ((one << size) - 1), size);
+		}
+	}
 
-    mut method& flush_run(table: usize) {
-        if self.run == 0 {
-            return;
-        }
-        let size = magnitude(self.run.into_i64_trunc()) - 1;
-        self.symbol(table, true, (size << 4).into_usize_trunc());
-        self.bits(self.run, size);
-        self.run = 0;
-        let held = self.held.take();
-        for at in 0..held.len {
-            let chunk = held[at];
-            self.bits(chunk & CHUNK, chunk >> 56);
-        }
-        self.held = held;
-        self.held.clear();
-        self.held_size = 0;
-    }
+	mut method& flush_run(table: usize) {
+		if self.run == 0 {
+			return;
+		}
+		let size = magnitude(self.run.into_i64_trunc()) - 1;
+		self.symbol(table, true, (size << 4).into_usize_trunc());
+		self.bits(self.run, size);
+		self.run = 0;
+		let held = self.held.take();
+		for at in 0..held.len {
+			let chunk = held[at];
+			self.bits(chunk & CHUNK, chunk >> 56);
+		}
+		self.held = held;
+		self.held.clear();
+		self.held_size = 0;
+	}
 
-    mut method& hold(corrections: u64, count: u64) {
-        if count > 56 {
-            self.held.push((corrections >> 56) | ((count - 56) << 56));
-            self.held.push((corrections & CHUNK) | (56 << 56));
-        } else if count > 0 {
-            self.held.push((corrections & CHUNK) | (count << 56));
-        }
-        self.held_size += count.into_usize_trunc();
-    }
+	mut method& hold(corrections: u64, count: u64) {
+		if count > 56 {
+			self.held.push((corrections >> 56) | ((count - 56) << 56));
+			self.held.push((corrections & CHUNK) | (56 << 56));
+		} else if count > 0 {
+			self.held.push((corrections & CHUNK) | (count << 56));
+		}
+		self.held_size += count.into_usize_trunc();
+	}
 
-    mut method& dc_first(coded: &Coded, table: usize, last: &mut i64, low: u64) {
-        let value = (coded.block[0].into_i64()) >> low.into_i64_trunc();
-        let difference = value - *last;
-        *last = value;
-        let size = magnitude(difference);
-        self.symbol(table, false, size.into_usize_trunc());
-        self.bits(low_bits(difference, size), size);
-    }
+	mut method& dc_first(coded: &Coded, table: usize, last: &mut i64, low: u64) {
+		let value = (coded.block[0].into_i64()) >> low.into_i64_trunc();
+		let difference = value - *last;
+		*last = value;
+		let size = magnitude(difference);
+		self.symbol(table, false, size.into_usize_trunc());
+		self.bits(low_bits(difference, size), size);
+	}
 
-    mut method& dc_refine(coded: &Coded, low: u64) {
-        self.bits(((coded.block[0].into_i64()) >> low.into_i64_trunc()).into_u64_trunc(), 1);
-    }
+	mut method& dc_refine(coded: &Coded, low: u64) {
+		self.bits(((coded.block[0].into_i64()) >> low.into_i64_trunc()).into_u64_trunc(), 1);
+	}
 
-    mut method& ac_first(coded: &Coded, table: usize, start: usize, end: usize, low: u64) {
-        let (nonzero, ones) = shifted_masks(&coded.block, low);
-        let rest = self.spread.zigzag(nonzero) & span(start, end);
-        let previous = start.into_u64() - 1;
-        while rest != 0 {
-            let at = rest.trailing_zeros();
-            rest = rest & (rest - 1);
-            let value = value_at(coded, at);
-            let shifted = (if value < 0 { -value } else { value }) >> low.into_i64_trunc();
-            self.flush_run(table);
-            let run = at - previous - 1;
-            while run > 15 {
-                self.symbol(table, true, 0xf0);
-                run -= 16;
-            }
-            let bits = magnitude(shifted);
-            self.symbol(table, true, ((run << 4) | bits).into_usize_trunc());
-            self.bits(if value < 0 { !(shifted.into_u64_trunc()) } else { shifted.into_u64_trunc() }, bits);
-            previous = at;
-        }
-        if previous < end.into_u64() {
-            self.run += 1;
-            if self.run == LONGEST_RUN {
-                self.flush_run(table);
-            }
-        }
-    }
+	mut method& ac_first(coded: &Coded, table: usize, start: usize, end: usize, low: u64) {
+		let (nonzero, ones) = shifted_masks(&coded.block, low);
+		let rest = self.spread.zigzag(nonzero) & span(start, end);
+		let previous = start.into_u64() - 1;
+		while rest != 0 {
+			let at = rest.trailing_zeros();
+			rest = rest & (rest - 1);
+			let value = value_at(coded, at);
+			let shifted = (if value < 0 { -value } else { value }) >> low.into_i64_trunc();
+			self.flush_run(table);
+			let run = at - previous - 1;
+			while run > 15 {
+				self.symbol(table, true, 0xf0);
+				run -= 16;
+			}
+			let bits = magnitude(shifted);
+			self.symbol(table, true, ((run << 4) | bits).into_usize_trunc());
+			self.bits(
+				if value < 0 { !(shifted.into_u64_trunc()) } else { shifted.into_u64_trunc() },
+				bits,
+			);
+			previous = at;
+		}
+		if previous < end.into_u64() {
+			self.run += 1;
+			if self.run == LONGEST_RUN {
+				self.flush_run(table);
+			}
+		}
+	}
 
-    mut method& ac_refine(coded: &Coded, table: usize, start: usize, end: usize, low: u64) {
-        let range = span(start, end);
-        let (nonzero, ones) = shifted_masks(&coded.block, low);
-        let fresh = self.spread.zigzag(ones) & range;
-        let last: u64 = if fresh == 0 { 0 } else { 63 - fresh.leading_zeros() };
-        let corrections: u64 = 0;
-        let count: u64 = 0;
-        let previous = start.into_u64() - 1;
-        let run: u64 = 0;
-        let rest = self.spread.zigzag(nonzero) & range;
-        while rest != 0 {
-            let at = rest.trailing_zeros();
-            let bit = rest & (0 - rest);
-            rest = rest ^ bit;
-            run += at - previous - 1;
-            previous = at;
-            while run > 15 && at <= last {
-                self.flush_run(table);
-                self.symbol(table, true, 0xf0);
-                run -= 16;
-                self.bits(corrections, count);
-                count = 0;
-            }
-            let value = value_at(coded, at);
-            if fresh & bit == 0 {
-                corrections = (corrections << 1) | (((if value < 0 { -value } else { value }) >> low.into_i64_trunc()).into_u64_trunc() & 1);
-                count += 1;
-                continue;
-            }
-            self.flush_run(table);
-            self.symbol(table, true, ((run << 4) | 1).into_usize_trunc());
-            self.bits(if value < 0 { 0 } else { 1 }, 1);
-            self.bits(corrections, count);
-            count = 0;
-            run = 0;
-        }
-        run += end.into_u64() - previous;
-        if run > 0 || count > 0 {
-            self.run += 1;
-            self.hold(corrections, count);
-            if self.run == LONGEST_RUN || self.held_size > MOST_HELD {
-                self.flush_run(table);
-            }
-        }
-    }
+	mut method& ac_refine(coded: &Coded, table: usize, start: usize, end: usize, low: u64) {
+		let range = span(start, end);
+		let (nonzero, ones) = shifted_masks(&coded.block, low);
+		let fresh = self.spread.zigzag(ones) & range;
+		let last: u64 = if fresh == 0 { 0 } else { 63 - fresh.leading_zeros() };
+		let corrections: u64 = 0;
+		let count: u64 = 0;
+		let previous = start.into_u64() - 1;
+		let run: u64 = 0;
+		let rest = self.spread.zigzag(nonzero) & range;
+		while rest != 0 {
+			let at = rest.trailing_zeros();
+			let bit = rest & (0 - rest);
+			rest = rest ^ bit;
+			run += at - previous - 1;
+			previous = at;
+			while run > 15 && at <= last {
+				self.flush_run(table);
+				self.symbol(table, true, 0xf0);
+				run -= 16;
+				self.bits(corrections, count);
+				count = 0;
+			}
+			let value = value_at(coded, at);
+			if fresh & bit == 0 {
+				corrections = (corrections << 1)
+					| (((if value < 0 { -value } else { value })
+						>> low.into_i64_trunc()).into_u64_trunc()
+						& 1);
+				count += 1;
+				continue;
+			}
+			self.flush_run(table);
+			self.symbol(table, true, ((run << 4) | 1).into_usize_trunc());
+			self.bits(if value < 0 { 0 } else { 1 }, 1);
+			self.bits(corrections, count);
+			count = 0;
+			run = 0;
+		}
+		run += end.into_u64() - previous;
+		if run > 0 || count > 0 {
+			self.run += 1;
+			self.hold(corrections, count);
+			if self.run == LONGEST_RUN || self.held_size > MOST_HELD {
+				self.flush_run(table);
+			}
+		}
+	}
 }

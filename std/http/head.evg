@@ -9,133 +9,133 @@ use std::split::Split;
 use std::str::is_digit;
 
 fn is_token_byte(byte: u8) -> bool {
-    let letter = (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z');
-    let marks: str = "!#$%&'*+-.^_`|~";
-    letter || is_digit(byte) || marks.find(byte).is_some()
+	let letter = (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z');
+	let marks: str = "!#$%&'*+-.^_`|~";
+	letter || is_digit(byte) || marks.find(byte).is_some()
 }
 
 fn is_token(text: str) -> bool {
-    for at in 0..text.len {
-        if !is_token_byte(text.data[at]) {
-            return false;
-        }
-    }
-    text.len != 0
+	for at in 0..text.len {
+		if !is_token_byte(text.data[at]) {
+			return false;
+		}
+	}
+	text.len != 0
 }
 
 fn is_visible(text: str) -> bool {
-    for at in 0..text.len {
-        let byte = text.data[at];
-        if byte <= ' ' || byte == 127 {
-            return false;
-        }
-    }
-    true
+	for at in 0..text.len {
+		let byte = text.data[at];
+		if byte <= ' ' || byte == 127 {
+			return false;
+		}
+	}
+	true
 }
 
 fn is_value(text: str) -> bool {
-    for at in 0..text.len {
-        let byte = text.data[at];
-        if (byte < ' ' && byte != '\t') || byte == 127 {
-            return false;
-        }
-    }
-    true
+	for at in 0..text.len {
+		let byte = text.data[at];
+		if (byte < ' ' && byte != '\t') || byte == 127 {
+			return false;
+		}
+	}
+	true
 }
 
 fn line_of(raw: str) -> str {
-    if raw.len != 0 && raw.data[raw.len - 1] == '\r' { raw.slice(0, raw.len - 1) } else { raw }
+	if raw.len != 0 && raw.data[raw.len - 1] == '\r' { raw.slice(0, raw.len - 1) } else { raw }
 }
 
 fn after(text: str, at: usize) -> str where at <= text.len {
-    text.after((at + 1).min(text.len))
+	text.after((at + 1).min(text.len))
 }
 
 fn version(text: str) -> Result<u8, HttpError> {
-    if !text.starts_with("HTTP/") {
-        return refuse<u8>(HttpError::BAD_START_LINE);
-    }
-    if text == "HTTP/1.1" {
-        return Result<u8, HttpError>::ok(1);
-    }
-    if text == "HTTP/1.0" {
-        return Result<u8, HttpError>::ok(0);
-    }
-    refuse<u8>(HttpError::BAD_VERSION)
+	if !text.starts_with("HTTP/") {
+		return refuse<u8>(HttpError::BAD_START_LINE);
+	}
+	if text == "HTTP/1.1" {
+		return Result<u8, HttpError>::ok(1);
+	}
+	if text == "HTTP/1.0" {
+		return Result<u8, HttpError>::ok(0);
+	}
+	refuse<u8>(HttpError::BAD_VERSION)
 }
 
 fn parse_headers(lines: &mut Split) -> Result<Headers, HttpError> {
-    let headers = Headers::new();
-    for raw in lines {
-        let line = line_of(raw);
-        let colon = until(line, ":");
-        let name = line.slice(0, colon);
-        let value = after(line, colon).trim();
-        if line.len == 0 {
-            return Result<Headers, HttpError>::ok(headers);
-        }
-        if colon == line.len || !is_token(name) || !is_value(value) {
-            return refuse<Headers>(HttpError::BAD_HEADER);
-        }
-        headers.add(name, value);
-    }
-    Result<Headers, HttpError>::ok(headers)
+	let headers = Headers::new();
+	for raw in lines {
+		let line = line_of(raw);
+		let colon = until(line, ":");
+		let name = line.slice(0, colon);
+		let value = after(line, colon).trim();
+		if line.len == 0 {
+			return Result<Headers, HttpError>::ok(headers);
+		}
+		if colon == line.len || !is_token(name) || !is_value(value) {
+			return refuse<Headers>(HttpError::BAD_HEADER);
+		}
+		headers.add(name, value);
+	}
+	Result<Headers, HttpError>::ok(headers)
 }
 
 fn parse_request(text: str) -> Result<Request, HttpError> {
-    let lines = text.split('\n');
-    let line = line_of(lines.next().or(""));
-    let method = line.slice(0, until(line, " "));
-    let rest = after(line, method.len);
-    let target = rest.slice(0, until(rest, " "));
-    let minor = version(after(rest, target.len));
-    if !is_token(method) || target.len == 0 || !is_visible(target) {
-        return refuse<Request>(HttpError::BAD_START_LINE);
-    }
-    if minor is Err {
-        return refuse<Request>(minor.error().kind);
-    }
-    let headers = parse_headers(&mut lines);
-    if headers is Err {
-        return refuse<Request>(headers.error().kind);
-    }
-    let request = Request::new(method, target);
-    request.minor = minor.unwrap();
-    request.headers = headers.unwrap();
-    Result<Request, HttpError>::ok(request)
+	let lines = text.split('\n');
+	let line = line_of(lines.next().or(""));
+	let method = line.slice(0, until(line, " "));
+	let rest = after(line, method.len);
+	let target = rest.slice(0, until(rest, " "));
+	let minor = version(after(rest, target.len));
+	if !is_token(method) || target.len == 0 || !is_visible(target) {
+		return refuse<Request>(HttpError::BAD_START_LINE);
+	}
+	if minor is Err {
+		return refuse<Request>(minor.error().kind);
+	}
+	let headers = parse_headers(&mut lines);
+	if headers is Err {
+		return refuse<Request>(headers.error().kind);
+	}
+	let request = Request::new(method, target);
+	request.minor = minor.unwrap();
+	request.headers = headers.unwrap();
+	Result<Request, HttpError>::ok(request)
 }
 
 fn parse_status(text: str) -> Option(u16) {
-    if text.len != 3 || !is_digit(text.data[0]) || text.data[0] == '0' {
-        return Option(u16)::none();
-    }
-    u16::parse(text)
+	if text.len != 3 || !is_digit(text.data[0]) || text.data[0] == '0' {
+		return Option(u16)::none();
+	}
+	u16::parse(text)
 }
 
 fn parse_response(text: str) -> Result<Response, HttpError> {
-    let lines = text.split('\n');
-    let line = line_of(lines.next().or(""));
-    let minor = version(line.slice(0, until(line, " ")));
-    let rest = after(line, until(line, " "));
-    let code = parse_status(rest.slice(0, until(rest, " ")));
-    let reason = after(rest, until(rest, " "));
-    if minor is Err {
-        return refuse<Response>(minor.error().kind);
-    }
-    if code.is_none() || !is_value(reason) {
-        return refuse<Response>(HttpError::BAD_START_LINE);
-    }
-    let status = code.unwrap();
-    if status < 100 || status > 999 {
-        return refuse<Response>(HttpError::BAD_START_LINE);
-    }
-    let headers = parse_headers(&mut lines);
-    if headers is Err {
-        return refuse<Response>(headers.error().kind);
-    }
-    let response = Response::new(status);
-    response.reason = "{reason}";
-    response.minor = minor.unwrap();
-    response.headers = headers.unwrap();
-    Result<Response, HttpError>::ok(response)
+	let lines = text.split('\n');
+	let line = line_of(lines.next().or(""));
+	let minor = version(line.slice(0, until(line, " ")));
+	let rest = after(line, until(line, " "));
+	let code = parse_status(rest.slice(0, until(rest, " ")));
+	let reason = after(rest, until(rest, " "));
+	if minor is Err {
+		return refuse<Response>(minor.error().kind);
+	}
+	if code.is_none() || !is_value(reason) {
+		return refuse<Response>(HttpError::BAD_START_LINE);
+	}
+	let status = code.unwrap();
+	if status < 100 || status > 999 {
+		return refuse<Response>(HttpError::BAD_START_LINE);
+	}
+	let headers = parse_headers(&mut lines);
+	if headers is Err {
+		return refuse<Response>(headers.error().kind);
+	}
+	let response = Response::new(status);
+	response.reason = "{reason}";
+	response.minor = minor.unwrap();
+	response.headers = headers.unwrap();
+	Result<Response, HttpError>::ok(response)
 }

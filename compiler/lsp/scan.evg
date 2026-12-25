@@ -2,76 +2,81 @@ use lexer::is_letter;
 use std::str::is_digit;
 
 fn scan(text: str, from: usize, stops: str) -> usize {
-    let depth: usize = 0;
-    let at = from;
-    while at < text.len {
-        let byte = text[at];
-        if depth == 0 && stops.find(byte).is_some() {
-            return at;
-        }
-        if "([\{".find(byte).is_some() {
-            depth += 1;
-        } else if ")]\}".find(byte).is_some() {
-            if depth == 0 {
-                return at;
-            }
-            depth -= 1;
-        }
-        at = past(text, at);
-    }
-    text.len
+	let depth: usize = 0;
+	let at = from;
+	while at < text.len {
+		let byte = text[at];
+		if depth == 0 && stops.find(byte).is_some() {
+			return at;
+		}
+		if "([\{".find(byte).is_some() {
+			depth += 1;
+		} else if ")]\}".find(byte).is_some() {
+			if depth == 0 {
+				return at;
+			}
+			depth -= 1;
+		}
+		at = past(text, at);
+	}
+	text.len
 }
 
 fn past(text: str, at: usize) -> usize {
-    if text[at] == '"' {
-        return string_end(text, at);
-    }
-    if text[at] == '\'' {
-        return usize::min(text.len, at + if at + 1 < text.len && text[at + 1] == '\\' { 4 } else { 3 });
-    }
-    if text.after(at).starts_with("//") {
-        let end = text.after(at).find('\n');
-        return if end.is_none() { text.len } else { at + end.unwrap() };
-    }
-    at + 1
+	if text[at] == '"' {
+		return string_end(text, at);
+	}
+	if text[at] == '\'' {
+		return usize::min(
+			text.len,
+			at + if at + 1 < text.len && text[at + 1] == '\\' { 4 } else { 3 },
+		);
+	}
+	if text.after(at).starts_with(
+		"//"
+	) {
+		let end = text.after(at).find('\n');
+		return if end.is_none() { text.len } else { at + end.unwrap() };
+	}
+	at + 1
 }
 
 fn string_end(text: str, open: usize) -> usize {
-    let at = open + 1;
-    while at < text.len && text[at] != '"' {
-        if text[at] == '\\' {
-            at += 2;
-        } else if text[at] == '{' {
-            at = scan(text, at + 1, "") + 1;
-        } else {
-            at += 1;
-        }
-    }
-    usize::min(text.len, at + 1)
+	let at = open + 1;
+	while at < text.len && text[at] != '"' {
+		if text[at] == '\\' {
+			at += 2;
+		} else if text[at] == '{' {
+			at = scan(text, at + 1, "") + 1;
+		} else {
+			at += 1;
+		}
+	}
+	usize::min(text.len, at + 1)
 }
 
 fn word_position(text: str, from: usize, word: str) -> usize {
-    let rest = from;
-    let found = text.try_after(rest).unwrap().find_str(word);
-    while found.is_some() && word.len != 0 {
-        let at = rest + found.unwrap();
-        if !is_word_byte(text, at - 1) && !is_word_byte(text, at + word.len) {
-            return at;
-        }
-        rest = at + word.len;
-        found = text.try_after(rest).unwrap().find_str(word);
-    }
-    from
+	let rest = from;
+	let found = text.try_after(rest).unwrap().find_str(word);
+	while found.is_some() && word.len != 0 {
+		let at = rest + found.unwrap();
+		if !is_word_byte(text, at - 1) && !is_word_byte(text, at + word.len) {
+			return at;
+		}
+		rest = at + word.len;
+		found = text.try_after(rest).unwrap().find_str(word);
+	}
+	from
 }
 
 fn word_length(text: str, from: usize) -> usize {
-    let at = from;
-    while is_word_byte(text, at) {
-        at += 1;
-    }
-    usize::max(1, at - from)
+	let at = from;
+	while is_word_byte(text, at) {
+		at += 1;
+	}
+	usize::max(1, at - from)
 }
 
 fn is_word_byte(text: str, at: usize) -> bool {
-    at < text.len && (is_letter(text[at]) || is_digit(text[at]))
+	at < text.len && (is_letter(text[at]) || is_digit(text[at]))
 }

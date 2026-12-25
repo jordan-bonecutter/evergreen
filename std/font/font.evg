@@ -27,215 +27,235 @@ const DEEPEST = 8;
 const MOST_PARTS = 256;
 
 type Font = struct {
-    units: f32;
-    ascent: f32;
-    descent: f32;
-    gap: f32;
-    characters: CharacterMap;
-    metrics: Metrics;
-    locations: Locations;
-    glyphs: str;
-    kerning: Option<Kerning>;
-    ascii: array(u16, 128);
+	units: f32;
+	ascent: f32;
+	descent: f32;
+	gap: f32;
+	characters: CharacterMap;
+	metrics: Metrics;
+	locations: Locations;
+	glyphs: str;
+	kerning: Option<Kerning>;
+	ascii: array(u16, 128);
 };
 
 fn fraction(cursor: &mut Cursor) -> f32 {
-    cursor.signed_word().into_f32() / 16384.0
+	cursor.signed_word().into_f32() / 16384.0
 }
 
 impl Font {
-    fn parse(file: str) -> Option<Font> {
-        let tables = Tables::of(file);
-        if tables is None {
-            return Option<Font>::none();
-        }
-        let found = tables.unwrap();
-        let head = found.find("head");
-        let shape = found.find("hhea");
-        let most = found.find("maxp");
-        let advances = found.find("hmtx");
-        let places = found.find("loca");
-        let glyphs = found.find("glyf");
-        let characters = found.find("cmap").and_then(CharacterMap::of);
-        if head is None || shape is None || most is None || advances is None || places is None || glyphs is None || characters is None {
-            return Option<Font>::none();
-        }
-        let header = head.unwrap();
-        let line = shape.unwrap();
-        let limits = most.unwrap();
-        if header.len < 54 || line.len < 36 || limits.len < 6 || word(header, 18) == 0 {
-            return Option<Font>::none();
-        }
-        let metrics = Metrics::of(advances.unwrap(), word(line, 34).into_usize());
-        let locations = Locations::of(places.unwrap(), signed_word(header, 50) == 1, word(limits, 4).into_usize());
-        if metrics is None || locations is None {
-            return Option<Font>::none();
-        }
-        let font = Font {
-            units: word(header, 18).into_f32(),
-            ascent: signed_word(line, 4).into_f32(),
-            descent: signed_word(line, 6).into_f32(),
-            gap: signed_word(line, 8).into_f32(),
-            characters: characters.unwrap(),
-            metrics: metrics.unwrap(),
-            locations: locations.unwrap(),
-            glyphs: glyphs.unwrap(),
-            kerning: found.find("kern").and_then(Kerning::of),
-            ascii: [0; 128],
-        };
-        for character in 0..128 {
-            font.ascii[character] = font.characters.glyph(character.into_u32());
-        }
-        Option<Font>::some(font)
-    }
+	fn parse(file: str) -> Option<Font> {
+		let tables = Tables::of(file);
+		if tables is None {
+			return Option<Font>::none();
+		}
+		let found = tables.unwrap();
+		let head = found.find("head");
+		let shape = found.find("hhea");
+		let most = found.find("maxp");
+		let advances = found.find("hmtx");
+		let places = found.find("loca");
+		let glyphs = found.find("glyf");
+		let characters = found.find("cmap").and_then(CharacterMap::of);
+		if head is None
+			|| shape is None
+			|| most is None
+			|| advances is None
+			|| places is None
+			|| glyphs is None
+			|| characters is None
+		{
+			return Option<Font>::none();
+		}
+		let header = head.unwrap();
+		let line = shape.unwrap();
+		let limits = most.unwrap();
+		if header.len < 54 || line.len < 36 || limits.len < 6 || word(header, 18) == 0 {
+			return Option<Font>::none();
+		}
+		let metrics = Metrics::of(advances.unwrap(), word(line, 34).into_usize());
+		let locations = Locations::of(
+			places.unwrap(),
+			signed_word(header, 50) == 1,
+			word(limits, 4).into_usize(),
+		);
+		if metrics is None || locations is None {
+			return Option<Font>::none();
+		}
+		let font = Font {
+			units: word(header, 18).into_f32(),
+			ascent: signed_word(line, 4).into_f32(),
+			descent: signed_word(line, 6).into_f32(),
+			gap: signed_word(line, 8).into_f32(),
+			characters: characters.unwrap(),
+			metrics: metrics.unwrap(),
+			locations: locations.unwrap(),
+			glyphs: glyphs.unwrap(),
+			kerning: found.find("kern").and_then(Kerning::of),
+			ascii: [0; 128],
+		};
+		for character in 0..128 {
+			font.ascii[character] = font.characters.glyph(character.into_u32());
+		}
+		Option<Font>::some(font)
+	}
 
-    method& glyph(character: u32) -> u16 {
-        if character < 128 {
-            return self.ascii[character.into_usize()];
-        }
-        self.characters.glyph(character)
-    }
+	method& glyph(character: u32) -> u16 {
+		if character < 128 {
+			return self.ascii[character.into_usize()];
+		}
+		self.characters.glyph(character)
+	}
 
-    method& line_height(size: f32) -> f32 {
-        (self.ascent - self.descent + self.gap) * size / self.units
-    }
+	method& line_height(size: f32) -> f32 {
+		(self.ascent - self.descent + self.gap) * size / self.units
+	}
 
-    method& baseline(size: f32) -> f32 {
-        (self.ascent + 0.5 * self.gap) * size / self.units
-    }
+	method& baseline(size: f32) -> f32 {
+		(self.ascent + 0.5 * self.gap) * size / self.units
+	}
 
-    method& advance(glyph: u16) -> f32 {
-        self.metrics.advance(glyph).into_f32()
-    }
+	method& advance(glyph: u16) -> f32 {
+		self.metrics.advance(glyph).into_f32()
+	}
 
-    method& kerning(left: u16, right: u16) -> f32 {
-        if self.kerning is None {
-            return 0.0;
-        }
-        self.kerning.get().between(left, right).into_f32()
-    }
+	method& kerning(left: u16, right: u16) -> f32 {
+		if self.kerning is None {
+			return 0.0;
+		}
+		self.kerning.get().between(left, right).into_f32()
+	}
 
-    method& outline(glyph: u16, into: &mut Outline) -> bool {
-        into.clear();
-        let parts: usize = MOST_PARTS;
-        self.append(glyph, into, 0, &mut parts)
-    }
+	method& outline(glyph: u16, into: &mut Outline) -> bool {
+		into.clear();
+		let parts: usize = MOST_PARTS;
+		self.append(glyph, into, 0, &mut parts)
+	}
 
-    method& append(glyph: u16, into: &mut Outline, depth: usize, parts: &mut usize) -> bool {
-        let found = self.locations.find(glyph, self.glyphs);
-        if found is None || depth > DEEPEST {
-            return false;
-        }
-        let data = found.unwrap();
-        if data.len == 0 {
-            return true;
-        }
-        let cursor = Cursor::new(data);
-        let contours = cursor.signed_word();
-        cursor.skip(8);
-        if contours < 0 {
-            return self.compound(&mut cursor, into, depth, parts);
-        }
-        simple(&mut cursor, contours.into_usize(), into)
-    }
+	method& append(glyph: u16, into: &mut Outline, depth: usize, parts: &mut usize) -> bool {
+		let found = self.locations.find(glyph, self.glyphs);
+		if found is None || depth > DEEPEST {
+			return false;
+		}
+		let data = found.unwrap();
+		if data.len == 0 {
+			return true;
+		}
+		let cursor = Cursor::new(data);
+		let contours = cursor.signed_word();
+		cursor.skip(8);
+		if contours < 0 {
+			return self.compound(&mut cursor, into, depth, parts);
+		}
+		simple(&mut cursor, contours.into_usize(), into)
+	}
 
-    method& compound(cursor: &mut Cursor, into: &mut Outline, depth: usize, parts: &mut usize) -> bool {
-        let more = true;
-        while more {
-            if *parts == 0 {
-                return false;
-            }
-            *parts -= 1;
-            let flags = cursor.word();
-            let part = cursor.word();
-            let dx: f32 = 0.0;
-            let dy: f32 = 0.0;
-            if flags & WORDS != 0 {
-                dx = cursor.signed_word().into_f32();
-                dy = cursor.signed_word().into_f32();
-            } else {
-                dx = (cursor.byte().into_i8_trunc()).into_f32();
-                dy = (cursor.byte().into_i8_trunc()).into_f32();
-            }
-            let xx: f32 = 1.0;
-            let xy: f32 = 0.0;
-            let yx: f32 = 0.0;
-            let yy: f32 = 1.0;
-            if flags & SCALE != 0 {
-                xx = fraction(cursor);
-                yy = xx;
-            } else if flags & TWO_SCALES != 0 {
-                xx = fraction(cursor);
-                yy = fraction(cursor);
-            } else if flags & MATRIX != 0 {
-                xx = fraction(cursor);
-                xy = fraction(cursor);
-                yx = fraction(cursor);
-                yy = fraction(cursor);
-            }
-            if cursor.failed || flags & OFFSETS == 0 {
-                return false;
-            }
-            let first = into.points.len;
-            if !self.append(part, into, depth + 1, parts) {
-                return false;
-            }
-            for at in first..into.points.len {
-                let point = into.points[at];
-                into.points[at] = OutlinePoint { x: xx * point.x + yx * point.y + dx, y: xy * point.x + yy * point.y + dy, on: point.on };
-            }
-            more = flags & MORE != 0;
-        }
-        true
-    }
+	method& compound(
+		cursor: &mut Cursor,
+		into: &mut Outline,
+		depth: usize,
+		parts: &mut usize,
+	) -> bool {
+		let more = true;
+		while more {
+			if *parts == 0 {
+				return false;
+			}
+			*parts -= 1;
+			let flags = cursor.word();
+			let part = cursor.word();
+			let dx: f32 = 0.0;
+			let dy: f32 = 0.0;
+			if flags & WORDS != 0 {
+				dx = cursor.signed_word().into_f32();
+				dy = cursor.signed_word().into_f32();
+			} else {
+				dx = (cursor.byte().into_i8_trunc()).into_f32();
+				dy = (cursor.byte().into_i8_trunc()).into_f32();
+			}
+			let xx: f32 = 1.0;
+			let xy: f32 = 0.0;
+			let yx: f32 = 0.0;
+			let yy: f32 = 1.0;
+			if flags & SCALE != 0 {
+				xx = fraction(cursor);
+				yy = xx;
+			} else if flags & TWO_SCALES != 0 {
+				xx = fraction(cursor);
+				yy = fraction(cursor);
+			} else if flags & MATRIX != 0 {
+				xx = fraction(cursor);
+				xy = fraction(cursor);
+				yx = fraction(cursor);
+				yy = fraction(cursor);
+			}
+			if cursor.failed || flags & OFFSETS == 0 {
+				return false;
+			}
+			let first = into.points.len;
+			if !self.append(part, into, depth + 1, parts) {
+				return false;
+			}
+			for at in first..into.points.len {
+				let point = into.points[at];
+				into.points[at] = OutlinePoint {
+					x: xx * point.x + yx * point.y + dx,
+					y: xy * point.x + yy * point.y + dy,
+					on: point.on,
+				};
+			}
+			more = flags & MORE != 0;
+		}
+		true
+	}
 }
 
 fn simple(cursor: &mut Cursor, contours: usize, into: &mut Outline) -> bool {
-    let first = into.points.len;
-    let count: usize = 0;
-    for contour in 0..contours {
-        let end = cursor.word().into_usize() + 1;
-        if end < count {
-            return false;
-        }
-        count = end;
-        into.ends.push(first + end - 1);
-    }
-    cursor.skip(cursor.word().into_usize());
-    let flags = Vec<u8>::with_capacity(count);
-    while flags.len < count && !cursor.failed {
-        let flag = cursor.byte();
-        let repeats = if flag & REPEAT != 0 { cursor.byte().into_usize() + 1 } else { 1 };
-        for time in 0..repeats {
-            flags.push(flag);
-        }
-    }
-    if cursor.failed || flags.len != count {
-        return false;
-    }
-    let x: i32 = 0;
-    for flag in flags.iter() {
-        x += delta(cursor, *flag, X_SHORT, X_SAME);
-        into.points.push(OutlinePoint { x: x.into_f32(), y: 0.0, on: *flag & ON_CURVE != 0 });
-    }
-    let y: i32 = 0;
-    for at in 0..flags.len {
-        y += delta(cursor, flags[at], Y_SHORT, Y_SAME);
-        let point = into.points.try_index(first + at);
-        if point is Some {
-            point.unwrap().y = y.into_f32();
-        }
-    }
-    !cursor.failed
+	let first = into.points.len;
+	let count: usize = 0;
+	for contour in 0..contours {
+		let end = cursor.word().into_usize() + 1;
+		if end < count {
+			return false;
+		}
+		count = end;
+		into.ends.push(first + end - 1);
+	}
+	cursor.skip(cursor.word().into_usize());
+	let flags = Vec<u8>::with_capacity(count);
+	while flags.len < count && !cursor.failed {
+		let flag = cursor.byte();
+		let repeats = if flag & REPEAT != 0 { cursor.byte().into_usize() + 1 } else { 1 };
+		for time in 0..repeats {
+			flags.push(flag);
+		}
+	}
+	if cursor.failed || flags.len != count {
+		return false;
+	}
+	let x: i32 = 0;
+	for flag in flags.iter() {
+		x += delta(cursor, *flag, X_SHORT, X_SAME);
+		into.points.push(OutlinePoint { x: x.into_f32(), y: 0.0, on: *flag & ON_CURVE != 0 });
+	}
+	let y: i32 = 0;
+	for at in 0..flags.len {
+		y += delta(cursor, flags[at], Y_SHORT, Y_SAME);
+		let point = into.points.try_index(first + at);
+		if point is Some {
+			point.unwrap().y = y.into_f32();
+		}
+	}
+	!cursor.failed
 }
 
 fn delta(cursor: &mut Cursor, flag: u8, short: u8, same: u8) -> i32 {
-    if flag & short != 0 {
-        let size = cursor.byte().into_i32();
-        return if flag & same != 0 { size } else { -size };
-    }
-    if flag & same != 0 {
-        return 0;
-    }
-    cursor.signed_word().into_i32()
+	if flag & short != 0 {
+		let size = cursor.byte().into_i32();
+		return if flag & same != 0 { size } else { -size };
+	}
+	if flag & same != 0 {
+		return 0;
+	}
+	cursor.signed_word().into_i32()
 }

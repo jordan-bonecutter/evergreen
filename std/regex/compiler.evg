@@ -13,159 +13,164 @@ use std::regex::set_id::SetId;
 use std::regex::slot::GROUPS;
 
 type Compiler = struct {
-    insts: Vec(Inst);
-    sets: Vec(ByteSet);
-    emitted: usize;
-    named: usize;
-    full: bool;
+	insts: Vec(Inst);
+	sets: Vec(ByteSet);
+	emitted: usize;
+	named: usize;
+	full: bool;
 } where {
-    fact every_pc = self.insts.len == LIMIT;
-    fact every_set = self.sets.len == SETS;
-    fact counted = self.emitted <= LIMIT && self.named <= SETS;
+	fact every_pc = self.insts.len == LIMIT;
+	fact every_set = self.sets.len == SETS;
+	fact counted = self.emitted <= LIMIT && self.named <= SETS;
 };
 
 impl Compiler {
-    fn compile(tree: &Node, groups: usize) -> Option(Program) {
-        if groups > GROUPS {
-            return Option(Program)::none();
-        }
-        let compiler = Self {
-            insts: Vec(Inst)::filled(Inst::fail(), LIMIT),
-            sets: Vec(ByteSet)::filled(ByteSet::empty(), SETS),
-            emitted: 0,
-            named: 0,
-            full: false,
-        };
-        let matched = compiler.emit(Inst::matched());
-        let start = compiler.node(tree, matched);
-        if compiler.full {
-            return Option(Program)::none();
-        }
-        Option(Program)::some(Program { insts: compiler.insts, sets: compiler.sets, start: start, groups: groups })
-    }
+	fn compile(tree: &Node, groups: usize) -> Option(Program) {
+		if groups > GROUPS {
+			return Option(Program)::none();
+		}
+		let compiler = Self {
+			insts: Vec(Inst)::filled(Inst::fail(), LIMIT),
+			sets: Vec(ByteSet)::filled(ByteSet::empty(), SETS),
+			emitted: 0,
+			named: 0,
+			full: false,
+		};
+		let matched = compiler.emit(Inst::matched());
+		let start = compiler.node(tree, matched);
+		if compiler.full {
+			return Option(Program)::none();
+		}
+		Option(Program)::some(Program {
+			insts: compiler.insts,
+			sets: compiler.sets,
+			start: start,
+			groups: groups,
+		})
+	}
 
-    mut method& emit(inst: Inst) -> Pc {
-        if self.emitted == LIMIT {
-            self.full = true;
-            return Pc::first();
-        }
-        let pc = Pc { at: self.emitted.into_u16() };
-        self.insts[self.emitted] = inst;
-        self.emitted += 1;
-        pc
-    }
+	mut method& emit(inst: Inst) -> Pc {
+		if self.emitted == LIMIT {
+			self.full = true;
+			return Pc::first();
+		}
+		let pc = Pc { at: self.emitted.into_u16() };
+		self.insts[self.emitted] = inst;
+		self.emitted += 1;
+		pc
+	}
 
-    mut method& name(set: &ByteSet) -> Option(SetId) {
-        for at in 0..self.named {
-            if self.sets[at] == *set {
-                return Option(SetId)::some(SetId { at: at.into_u8() });
-            }
-        }
-        if self.named == SETS {
-            return Option(SetId)::none();
-        }
-        let id = SetId { at: self.named.into_u8() };
-        self.sets[self.named] = *set;
-        self.named += 1;
-        Option(SetId)::some(id)
-    }
+	mut method& name(set: &ByteSet) -> Option(SetId) {
+		for at in 0..self.named {
+			if self.sets[at] == *set {
+				return Option(SetId)::some(SetId { at: at.into_u8() });
+			}
+		}
+		if self.named == SETS {
+			return Option(SetId)::none();
+		}
+		let id = SetId { at: self.named.into_u8() };
+		self.sets[self.named] = *set;
+		self.named += 1;
+		Option(SetId)::some(id)
+	}
 
-    mut method& node(node: &Node, next: Pc) -> Pc {
-        if self.full {
-            return next;
-        }
-        if node.kind == LITERAL {
-            self.emit(Inst::byte(node.held as u8, next))
-        } else if node.kind == CLASS {
-            let set = node.held as ByteSet;
-            self.class(&set, next)
-        } else if node.kind == ASSERT {
-            self.emit(Inst::look(node.held as Look, next))
-        } else if node.kind == SEQUENCE {
-            self.sequence(&node.parts, next)
-        } else if node.kind == CHOICE {
-            self.choice(&node.parts, next)
-        } else if node.kind == CAPTURE {
-            self.capture(node.held as Group, &node.parts, next)
-        } else if node.kind == REPEATED {
-            self.repeated(node.held as Repeat, &node.parts, next)
-        } else {
-            next
-        }
-    }
+	mut method& node(node: &Node, next: Pc) -> Pc {
+		if self.full {
+			return next;
+		}
+		if node.kind == LITERAL {
+			self.emit(Inst::byte(node.held as u8, next))
+		} else if node.kind == CLASS {
+			let set = node.held as ByteSet;
+			self.class(&set, next)
+		} else if node.kind == ASSERT {
+			self.emit(Inst::look(node.held as Look, next))
+		} else if node.kind == SEQUENCE {
+			self.sequence(&node.parts, next)
+		} else if node.kind == CHOICE {
+			self.choice(&node.parts, next)
+		} else if node.kind == CAPTURE {
+			self.capture(node.held as Group, &node.parts, next)
+		} else if node.kind == REPEATED {
+			self.repeated(node.held as Repeat, &node.parts, next)
+		} else {
+			next
+		}
+	}
 
-    mut method& class(set: &ByteSet, next: Pc) -> Pc {
-        let id = self.name(set);
-        if id.is_none() {
-            self.full = true;
-            return next;
-        }
-        self.emit(Inst::set(id.unwrap(), next))
-    }
+	mut method& class(set: &ByteSet, next: Pc) -> Pc {
+		let id = self.name(set);
+		if id.is_none() {
+			self.full = true;
+			return next;
+		}
+		self.emit(Inst::set(id.unwrap(), next))
+	}
 
-    mut method& sequence(parts: &Vec(Node), next: Pc) -> Pc {
-        let entry = next;
-        let at = parts.len;
-        fact inside = at <= parts.len;
-        while at > 0 {
-            at -= 1;
-            entry = self.node(parts.index(at), entry);
-        }
-        entry
-    }
+	mut method& sequence(parts: &Vec(Node), next: Pc) -> Pc {
+		let entry = next;
+		let at = parts.len;
+		fact inside = at <= parts.len;
+		while at > 0 {
+			at -= 1;
+			entry = self.node(parts.index(at), entry);
+		}
+		entry
+	}
 
-    mut method& choice(parts: &Vec(Node), next: Pc) -> Pc {
-        if parts.len == 0 {
-            return next;
-        }
-        let at = parts.len - 1;
-        let entry = self.node(parts.index(at), next);
-        fact inside = at < parts.len;
-        while at > 0 {
-            at -= 1;
-            let branch = self.node(parts.index(at), next);
-            entry = self.emit(Inst::split(branch, entry));
-        }
-        entry
-    }
+	mut method& choice(parts: &Vec(Node), next: Pc) -> Pc {
+		if parts.len == 0 {
+			return next;
+		}
+		let at = parts.len - 1;
+		let entry = self.node(parts.index(at), next);
+		fact inside = at < parts.len;
+		while at > 0 {
+			at -= 1;
+			let branch = self.node(parts.index(at), next);
+			entry = self.emit(Inst::split(branch, entry));
+		}
+		entry
+	}
 
-    mut method& capture(group: Group, body: &Vec(Node), next: Pc) -> Pc {
-        let close = self.emit(Inst::save(group.close, next));
-        let inside = self.sequence(body, close);
-        self.emit(Inst::save(group.open, inside))
-    }
+	mut method& capture(group: Group, body: &Vec(Node), next: Pc) -> Pc {
+		let close = self.emit(Inst::save(group.close, next));
+		let inside = self.sequence(body, close);
+		self.emit(Inst::save(group.open, inside))
+	}
 
-    mut method& repeated(repeat: Repeat, body: &Vec(Node), next: Pc) -> Pc {
-        let entry = next;
-        let copies = repeat.min;
-        if repeat.more.is_some() {
-            for extra in 0..repeat.more.unwrap() {
-                let once = self.sequence(body, entry);
-                entry = self.emit(fork(repeat.greedy, once, next));
-            }
-        } else if repeat.min > 0 {
-            entry = self.looped(repeat.greedy, body, next).body;
-            copies -= 1;
-        } else if all_match_empty(body) {
-            let once = self.looped(repeat.greedy, body, next).body;
-            entry = self.emit(fork(repeat.greedy, once, next));
-        } else {
-            entry = self.looped(repeat.greedy, body, next).again;
-        }
-        for copy in 0..copies {
-            entry = self.sequence(body, entry);
-        }
-        entry
-    }
+	mut method& repeated(repeat: Repeat, body: &Vec(Node), next: Pc) -> Pc {
+		let entry = next;
+		let copies = repeat.min;
+		if repeat.more.is_some() {
+			for extra in 0..repeat.more.unwrap() {
+				let once = self.sequence(body, entry);
+				entry = self.emit(fork(repeat.greedy, once, next));
+			}
+		} else if repeat.min > 0 {
+			entry = self.looped(repeat.greedy, body, next).body;
+			copies -= 1;
+		} else if all_match_empty(body) {
+			let once = self.looped(repeat.greedy, body, next).body;
+			entry = self.emit(fork(repeat.greedy, once, next));
+		} else {
+			entry = self.looped(repeat.greedy, body, next).again;
+		}
+		for copy in 0..copies {
+			entry = self.sequence(body, entry);
+		}
+		entry
+	}
 
-    mut method& looped(greedy: bool, body: &Vec(Node), next: Pc) -> Loop {
-        let again = self.emit(Inst::fail());
-        let once = self.sequence(body, again);
-        self.insts[again.at.into_usize()] = fork(greedy, once, next);
-        Loop { again: again, body: once }
-    }
+	mut method& looped(greedy: bool, body: &Vec(Node), next: Pc) -> Loop {
+		let again = self.emit(Inst::fail());
+		let once = self.sequence(body, again);
+		self.insts[again.at.into_usize()] = fork(greedy, once, next);
+		Loop { again: again, body: once }
+	}
 }
 
 fn fork(greedy: bool, body: Pc, past: Pc) -> Inst {
-    if greedy { Inst::split(body, past) } else { Inst::split(past, body) }
+	if greedy { Inst::split(body, past) } else { Inst::split(past, body) }
 }

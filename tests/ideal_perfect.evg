@@ -1,54 +1,57 @@
 type Cursor = struct {
-    items: &Vec<usize>;
-    at: usize;
-    ideal seen: Integer;
+	items: &Vec<usize>;
+	at: usize;
+	ideal seen: Integer;
 } where {
-    fact counted = self.seen == self.at;
+	fact counted = self.seen == self.at;
 };
 
 impl Cursor {
-    fn over(items: &Vec<usize>) -> Cursor ensures result.seen == 0 {
-        Cursor { items: items, at: 0, seen: 0 }
-    }
+	fn over(items: &Vec<usize>) -> Cursor ensures result.seen == 0 {
+		Cursor { items: items, at: 0, seen: 0 }
+	}
 
-    mut method& next() -> Option(&usize) ensures self.seen <= old(self.seen) + 1 ensures self.seen >= old(self.seen) {
-        if self.at >= self.items.len {
-            return Option(&usize)::none();
-        }
-        let at = self.at;
-        update self.counted with {} by {
-            self.at += 1;
-            self.seen = self.seen + 1;
-        }
-        Option(&usize)::some(&self.items[at])
-    }
+	mut method& next() -> Option(&usize)
+		ensures self.seen <= old(self.seen) + 1
+		ensures self.seen >= old(self.seen)
+	{
+		if self.at >= self.items.len {
+			return Option(&usize)::none();
+		}
+		let at = self.at;
+		update self.counted with {} by {
+			self.at += 1;
+			self.seen = self.seen + 1;
+		}
+		Option(&usize)::some(&self.items[at])
+	}
 }
 
 impl Cursor where writable(Self) {
-    mut method& put(value: usize) ensures self.seen == old(self.seen) {
-        self.items.push(value);
-    }
+	mut method& put(value: usize) ensures self.seen == old(self.seen) {
+		self.items.push(value);
+	}
 }
 
 fn keep(cursor: Cursor) -> Cursor ensures result.seen == cursor.seen {
-    cursor
+	cursor
 }
 
 fn main() {
-    let values = Vec<usize>::filled(1, 3);
-    let writer = Cursor::over(&mut values);
-    *writer.next().unwrap() = 5;
-    fact one = writer.seen <= 1;
-    writer.put(8);
-    fact still = writer.seen <= 1;
-    let kept = keep(writer);
-    fact moved = kept.seen <= 1;
-    *kept.next().unwrap() += 2;
-    fact two = kept.seen <= 2 && kept.seen == kept.at;
-    let reader = Cursor::over(&values);
-    let sum = *reader.next().unwrap() + *reader.next().unwrap();
-    fact read = reader.seen <= 2;
-    let built = Cursor { items: &values, at: 2, seen: 2 };
-    fact made = built.seen == 2;
-    print("{sum} {values.len} {built.at}\n");
+	let values = Vec<usize>::filled(1, 3);
+	let writer = Cursor::over(&mut values);
+	*writer.next().unwrap() = 5;
+	fact one = writer.seen <= 1;
+	writer.put(8);
+	fact still = writer.seen <= 1;
+	let kept = keep(writer);
+	fact moved = kept.seen <= 1;
+	*kept.next().unwrap() += 2;
+	fact two = kept.seen <= 2 && kept.seen == kept.at;
+	let reader = Cursor::over(&values);
+	let sum = *reader.next().unwrap() + *reader.next().unwrap();
+	fact read = reader.seen <= 2;
+	let built = Cursor { items: &values, at: 2, seen: 2 };
+	fact made = built.seen == 2;
+	print("{sum} {values.len} {built.at}\n");
 }

@@ -4,113 +4,113 @@ const ONES: u64 = 0x0101010101010101;
 const HIGHS: u64 = 0x8080808080808080;
 
 type Sink = struct {
-    out: String;
-    at: usize;
-    buffer: u64;
-    free: u64;
-    full: array(u64, 32);
+	out: String;
+	at: usize;
+	buffer: u64;
+	free: u64;
+	full: array(u64, 32);
 };
 
 fn spare(count: usize) -> String {
-    String { bytes: zeroed(count) }
+	String { bytes: zeroed(count) }
 }
 
 impl Sink {
-    fn after(head: String, room: usize) -> Sink {
-        let at = head.len();
-        let out = head;
-        out.push_str(spare(room + 64).as_str());
-        Sink { out: out, at: at, buffer: 0, free: 64, full: [0; 32] }
-    }
+	fn after(head: String, room: usize) -> Sink {
+		let at = head.len();
+		let out = head;
+		out.push_str(spare(room + 64).as_str());
+		Sink { out: out, at: at, buffer: 0, free: 64, full: [0; 32] }
+	}
 
-    mut method& room() ensures self.at <= self.out.bytes.len && self.out.bytes.len - self.at >= 16 {
-        if self.at > self.out.bytes.len || self.out.bytes.len - self.at < 16 {
-            self.out.push_str(spare(self.out.bytes.len + 64).as_str());
-            if self.at > self.out.bytes.len || self.out.bytes.len - self.at < 16 {
-                panic("the JPEG writer lost its place");
-            }
-        }
-    }
+	mut method& room() ensures self.at <= self.out.bytes.len && self.out.bytes.len - self.at >= 16 {
+		if self.at > self.out.bytes.len || self.out.bytes.len - self.at < 16 {
+			self.out.push_str(spare(self.out.bytes.len + 64).as_str());
+			if self.at > self.out.bytes.len || self.out.bytes.len - self.at < 16 {
+				panic("the JPEG writer lost its place");
+			}
+		}
+	}
 
-    mut method& byte(value: u8) {
-        self.room();
-        self.out.bytes[self.at] = value;
-        self.at += 1;
-        if value == 0xff {
-            self.out.bytes[self.at] = 0;
-            self.at += 1;
-        }
-    }
+	mut method& byte(value: u8) {
+		self.room();
+		self.out.bytes[self.at] = value;
+		self.at += 1;
+		if value == 0xff {
+			self.out.bytes[self.at] = 0;
+			self.at += 1;
+		}
+	}
 
-    mut method& word(value: u64) {
-        let inverted = !value;
-        if ((inverted - ONES) & !inverted & HIGHS) != 0 {
-            for k in 0..8 {
-                self.byte((value >> (56 - 8 * k.into_u64())).into_u8_trunc());
-            }
-            return;
-        }
-        self.room();
-        let at = self.at;
-        self.out.bytes[at] = (value >> 56).into_u8_trunc();
-        self.out.bytes[at + 1] = (value >> 48).into_u8_trunc();
-        self.out.bytes[at + 2] = (value >> 40).into_u8_trunc();
-        self.out.bytes[at + 3] = (value >> 32).into_u8_trunc();
-        self.out.bytes[at + 4] = (value >> 24).into_u8_trunc();
-        self.out.bytes[at + 5] = (value >> 16).into_u8_trunc();
-        self.out.bytes[at + 6] = (value >> 8).into_u8_trunc();
-        self.out.bytes[at + 7] = value.into_u8_trunc();
-        self.at = at + 8;
-    }
+	mut method& word(value: u64) {
+		let inverted = !value;
+		if ((inverted - ONES) & !inverted & HIGHS) != 0 {
+			for k in 0..8 {
+				self.byte((value >> (56 - 8 * k.into_u64())).into_u8_trunc());
+			}
+			return;
+		}
+		self.room();
+		let at = self.at;
+		self.out.bytes[at] = (value >> 56).into_u8_trunc();
+		self.out.bytes[at + 1] = (value >> 48).into_u8_trunc();
+		self.out.bytes[at + 2] = (value >> 40).into_u8_trunc();
+		self.out.bytes[at + 3] = (value >> 32).into_u8_trunc();
+		self.out.bytes[at + 4] = (value >> 24).into_u8_trunc();
+		self.out.bytes[at + 5] = (value >> 16).into_u8_trunc();
+		self.out.bytes[at + 6] = (value >> 8).into_u8_trunc();
+		self.out.bytes[at + 7] = value.into_u8_trunc();
+		self.at = at + 8;
+	}
 
-    mut method& drain(count: usize) {
-        for at in 0..count.min(32) {
-            self.word(self.full[at]);
-        }
-    }
+	mut method& drain(count: usize) {
+		for at in 0..count.min(32) {
+			self.word(self.full[at]);
+		}
+	}
 
-    mut method& put(code: u64, size: u64) {
-        if size < self.free {
-            self.buffer = (self.buffer << size) | code;
-            self.free -= size;
-            return;
-        }
-        let over = size - self.free;
-        self.word((self.buffer << self.free) | (code >> over));
-        self.buffer = code;
-        self.free = 64 - over;
-    }
+	mut method& put(code: u64, size: u64) {
+		if size < self.free {
+			self.buffer = (self.buffer << size) | code;
+			self.free -= size;
+			return;
+		}
+		let over = size - self.free;
+		self.word((self.buffer << self.free) | (code >> over));
+		self.buffer = code;
+		self.free = 64 - over;
+	}
 
-    mut method& align() {
-        let used = 64 - self.free;
-        let padding = (8 - used % 8) % 8;
-        let one: u64 = 1;
-        let bits = (self.buffer << padding) | ((one << padding) - 1);
-        let count = (used + padding) / 8;
-        for k in 0..count {
-            self.byte((bits >> (8 * (count - 1 - k))).into_u8_trunc());
-        }
-        self.buffer = 0;
-        self.free = 64;
-    }
+	mut method& align() {
+		let used = 64 - self.free;
+		let padding = (8 - used % 8) % 8;
+		let one: u64 = 1;
+		let bits = (self.buffer << padding) | ((one << padding) - 1);
+		let count = (used + padding) / 8;
+		for k in 0..count {
+			self.byte((bits >> (8 * (count - 1 - k))).into_u8_trunc());
+		}
+		self.buffer = 0;
+		self.free = 64;
+	}
 
-    mut method& raw(value: u8) {
-        self.room();
-        self.out.bytes[self.at] = value;
-        self.at += 1;
-    }
+	mut method& raw(value: u8) {
+		self.room();
+		self.out.bytes[self.at] = value;
+		self.at += 1;
+	}
 
-    mut method& segment(bytes: str) {
-        for k in 0..bytes.len {
-            self.raw(bytes[k]);
-        }
-    }
+	mut method& segment(bytes: str) {
+		for k in 0..bytes.len {
+			self.raw(bytes[k]);
+		}
+	}
 
-    mut method& finish() -> String {
-        self.align();
-        self.raw(0xff);
-        self.raw(0xd9);
-        self.out.bytes.truncate(self.at);
-        String { bytes: self.out.bytes.take() }
-    }
+	mut method& finish() -> String {
+		self.align();
+		self.raw(0xff);
+		self.raw(0xd9);
+		self.out.bytes.truncate(self.at);
+		String { bytes: self.out.bytes.take() }
+	}
 }

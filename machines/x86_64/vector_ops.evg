@@ -17,57 +17,63 @@ const BYTE_DISTANCES: Byte = 0xF6;
 const SWAP_HALVES: Byte = 0x4E;
 
 ideal fn lane_add(lane: Integer) -> Byte {
-    if lane == 8 { 0xD4 } else { Byte::from(0xFC + lane / 2) }
+	if lane == 8 { 0xD4 } else { Byte::from(0xFC + lane / 2) }
 }
 
 ideal fn lane_sub(lane: Integer) -> Byte {
-    if lane == 8 { 0xFB } else { Byte::from(0xF8 + lane / 2) }
+	if lane == 8 { 0xFB } else { Byte::from(0xF8 + lane / 2) }
 }
 
 ideal fn lanewise(opcode: Byte) -> fn {
-    ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
-        combined(LANES, opcode, result, a, b)
-    }
+	ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
+		combined(LANES, opcode, result, a, b)
+	}
 }
 
 ideal fn zeroed(to: Register) -> list(Byte) {
-    combined(LANES, VECTOR_XOR, to, to, to)
+	combined(LANES, VECTOR_XOR, to, to, to)
 }
 
 ideal fn against_zero(opcode: Byte) -> fn {
-    ideal fn(result: Register, a: Register) -> list(Byte) {
-        zeroed(XMM1) ++ combined(LANES, opcode, result, a, XMM1)
-    }
+	ideal fn(result: Register, a: Register) -> list(Byte) {
+		zeroed(XMM1) ++ combined(LANES, opcode, result, a, XMM1)
+	}
 }
 
 ideal fn doubled(opcode: Byte, lanes: Register) -> list(Byte) {
-    combined(LANES, opcode, lanes, lanes, lanes)
+	combined(LANES, opcode, lanes, lanes, lanes)
 }
 
 ideal fn spread(lane: Integer) -> fn {
-    ideal fn(result: Register, value: Register) -> list(Byte) {
-        let bytes: list(Byte) = if lane == 1 { doubled(BYTES_TO_WORDS, result) } else { [] };
-        let words: list(Byte) = if lane <= 2 { doubled(WORDS_TO_PAIRS, result) } else { [] };
-        let rest = if lane == 8 { doubled(HALVES_TO_WHOLE, result) } else { plain(LANES, SHUFFLE, result, result) ++ [0] };
-        to_float(result, value, 8) ++ bytes ++ words ++ rest
-    }
+	ideal fn(result: Register, value: Register) -> list(Byte) {
+		let bytes: list(Byte) = if lane == 1 { doubled(BYTES_TO_WORDS, result) } else { [] };
+		let words: list(Byte) = if lane <= 2 { doubled(WORDS_TO_PAIRS, result) } else { [] };
+		let rest = if lane == 8 {
+			doubled(HALVES_TO_WHOLE, result)
+		} else {
+			plain(LANES, SHUFFLE, result, result) ++ [0]
+		};
+		to_float(result, value, 8) ++ bytes ++ words ++ rest
+	}
 }
 
 ideal fn joined(result: Register, low: Register, high: Register) -> list(Byte) {
-    let spare = if result.code == XMM0.code { XMM1 } else { XMM0 };
-    to_float(result, low, 8) ++ to_float(spare, high, 8) ++ combined(LANES, HALVES_TO_WHOLE, result, result, spare)
+	let spare = if result.code == XMM0.code { XMM1 } else { XMM0 };
+	to_float(result, low, 8)
+		++ to_float(spare, high, 8)
+		++ combined(LANES, HALVES_TO_WHOLE, result, result, spare)
 }
 
 ideal fn low_bits(result: Register, a: Register) -> list(Byte) {
-    from_float(result, a, 8)
+	from_float(result, a, 8)
 }
 
 ideal fn high_bits(result: Register, a: Register) -> list(Byte) {
-    plain(LANES, SHUFFLE, XMM1, a) ++ [SWAP_HALVES] ++ from_float(result, XMM1, 8)
+	plain(LANES, SHUFFLE, XMM1, a) ++ [SWAP_HALVES] ++ from_float(result, XMM1, 8)
 }
 
 ideal fn equal_bytes(result: Register, a: Register, b: Register) -> list(Byte) {
-    combined(LANES, EQUAL_BYTES, XMM0, a, b) ++ plain(LANES, TOP_BITS, result, XMM0)
+	combined(LANES, EQUAL_BYTES, XMM0, a, b) ++ plain(LANES, TOP_BITS, result, XMM0)
 }
 
 const MULTIPLY_HIGH: Byte = 0xE5;
@@ -87,20 +93,20 @@ const SHIFT_LEFT_LANES = 6;
 const SHIFT_RIGHT_LANES = 2;
 
 ideal fn retyped(result: Register, a: Register) -> list(Byte) {
-    moved(result, a, 16)
+	moved(result, a, 16)
 }
 
 ideal fn lane_shift(opcode: Byte) -> fn {
-    ideal fn(result: Register, a: Register, count: Register) -> list(Byte) {
-        to_float(XMM1, count, 8) ++ combined(LANES, opcode, result, a, XMM1)
-    }
+	ideal fn(result: Register, a: Register, count: Register) -> list(Byte) {
+		to_float(XMM1, count, 8) ++ combined(LANES, opcode, result, a, XMM1)
+	}
 }
 
 ideal fn lane_shift_constant(group: Byte, way: Integer, bits: Integer) -> fn {
-    ideal fn(result: Register, a: Register, count: Integer) -> list(Byte) {
-        if count >= bits {
-            return [];
-        }
-        shifted(group, way, result, a, count)
-    }
+	ideal fn(result: Register, a: Register, count: Integer) -> list(Byte) {
+		if count >= bits {
+			return [];
+		}
+		shifted(group, way, result, a, count)
+	}
 }

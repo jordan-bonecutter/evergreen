@@ -5,89 +5,102 @@ use std::time::time_of_day::TimeOfDay;
 use std::time::timestamp::Timestamp;
 
 type OffsetDateTime = struct {
-    local: DateTime;
-    offset: Offset;
+	local: DateTime;
+	offset: Offset;
 };
 
 fn fraction_digits(nanosecond: usize) -> usize ensures result <= 9 {
-    if nanosecond % 1000000 == 0 {
-        return 3;
-    }
-    if nanosecond % 1000 == 0 {
-        return 6;
-    }
-    9
+	if nanosecond % 1000000 == 0 {
+		return 3;
+	}
+	if nanosecond % 1000 == 0 {
+		return 6;
+	}
+	9
 }
 
 fn fraction(nanosecond: usize, to: &mut String) {
-    if nanosecond == 0 {
-        return;
-    }
-    let shown = fraction_digits(nanosecond);
-    let text: array(u8, 10) = ['.'; 10];
-    let left = nanosecond;
-    for i in 0..9 {
-        text[9 - i] = '0' + (left % 10).into_u8();
-        left /= 10;
-    }
-    to.push_str(str { data: &text[0..1 + shown], len: 1 + shown });
+	if nanosecond == 0 {
+		return;
+	}
+	let shown = fraction_digits(nanosecond);
+	let text: array(u8, 10) = ['.'; 10];
+	let left = nanosecond;
+	for i in 0..9 {
+		text[9 - i] = '0' + (left % 10).into_u8();
+		left /= 10;
+	}
+	to.push_str(str { data: &text[0..1 + shown], len: 1 + shown });
 }
 
-fn digits_end(text: str, from: usize) -> usize where from <= text.len ensures from <= result && result <= text.len {
-    let at = from;
-    fact inside = from <= at && at <= text.len;
-    while at < text.len && is_digit(text.data[at]) {
-        at += 1;
-    }
-    at
+fn digits_end(text: str, from: usize) -> usize
+	where from <= text.len
+	ensures from <= result && result <= text.len
+{
+	let at = from;
+	fact inside = from <= at && at <= text.len;
+	while at < text.len && is_digit(text.data[at]) {
+		at += 1;
+	}
+	at
 }
 
 fn nanoseconds(digits: str) -> usize {
-    let nanosecond: usize = 0;
-    let scale: usize = 100000000;
-    for i in 0..digits.len {
-        nanosecond += (digits.data[i] - '0').into_usize() * scale;
-        scale /= 10;
-    }
-    nanosecond
+	let nanosecond: usize = 0;
+	let scale: usize = 100000000;
+	for i in 0..digits.len {
+		nanosecond += (digits.data[i] - '0').into_usize() * scale;
+		scale /= 10;
+	}
+	nanosecond
 }
 
 impl OffsetDateTime {
-    method& timestamp() -> Option(Timestamp) {
-        let seconds = self.local.date.epoch_day() * 86400 + self.local.time.second_of_day().into_i64() - self.offset.seconds();
-        Timestamp::from_unix(seconds, self.local.time.nanosecond.into_usize())
-    }
+	method& timestamp() -> Option(Timestamp) {
+		let seconds = self.local.date.epoch_day() * 86400
+			+ self.local.time.second_of_day().into_i64()
+			- self.offset.seconds();
+		Timestamp::from_unix(seconds, self.local.time.nanosecond.into_usize())
+	}
 
-    method& eq(other: Self) -> bool {
-        self.local == other.local && self.offset == other.offset
-    }
+	method& eq(other: Self) -> bool {
+		self.local == other.local && self.offset == other.offset
+	}
 
-    method& format(to: &mut String) {
-        self.local.format(to);
-        fraction(self.local.time.nanosecond.into_usize(), to);
-        self.offset.format(to);
-    }
+	method& format(to: &mut String) {
+		self.local.format(to);
+		fraction(self.local.time.nanosecond.into_usize(), to);
+		self.offset.format(to);
+	}
 
-    fn parse(text: str) -> Option(OffsetDateTime) {
-        if text.len < 20 {
-            return Option(OffsetDateTime)::none();
-        }
-        let local = DateTime::parse(str { data: &text.data[0..19], len: 19 });
-        if local.is_none() {
-            return Option(OffsetDateTime)::none();
-        }
-        let whole = local.unwrap();
-        let end = if text.data[19] == '.' { digits_end(text, 20) } else { 19 };
-        if end == 20 {
-            return Option(OffsetDateTime)::none();
-        }
-        let nanosecond = if end > 20 { nanoseconds(text.slice(20, end)) } else { 0 };
-        let rest = text.after(end);
-        let time = TimeOfDay::new(whole.time.hour.into_usize(), whole.time.minute.into_usize(), whole.time.second.into_usize(), nanosecond);
-        let offset = Offset::parse(rest);
-        if time.is_none() || offset.is_none() {
-            return Option(OffsetDateTime)::none();
-        }
-        Option(OffsetDateTime)::some(OffsetDateTime { local: DateTime { date: whole.date, time: time.unwrap() }, offset: offset.unwrap() })
-    }
+	fn parse(text: str) -> Option(OffsetDateTime) {
+		if text.len < 20 {
+			return Option(OffsetDateTime)::none();
+		}
+		let local = DateTime::parse(str { data: &text.data[0..19], len: 19 });
+		if local.is_none() {
+			return Option(OffsetDateTime)::none();
+		}
+		let whole = local.unwrap();
+		let end = if text.data[19] == '.' { digits_end(text, 20) } else { 19 };
+		if end == 20 {
+			return Option(OffsetDateTime)::none();
+		}
+		let nanosecond = if end > 20 { nanoseconds(text.slice(20, end)) } else { 0 };
+		let rest = text.after(end);
+		let time = TimeOfDay::new(
+			whole.time.hour.into_usize(),
+			whole.time.minute.into_usize(),
+			whole.time.second.into_usize(),
+			nanosecond,
+		);
+		let offset = Offset::parse(rest);
+		if time.is_none() || offset.is_none() {
+			return Option(OffsetDateTime)::none();
+		}
+		Option(OffsetDateTime)::some(OffsetDateTime {
+			local: DateTime { date: whole.date, time: time.unwrap() },
+			offset: offset.unwrap(),
+		})
+	}
 }

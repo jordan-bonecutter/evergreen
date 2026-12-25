@@ -1,42 +1,43 @@
 type Codes = struct {
-    codes: array(u16, 256);
-    sizes: array(u8, 256);
-    small: array(u64, 512);
-    spec: String;
+	codes: array(u16, 256);
+	sizes: array(u8, 256);
+	small: array(u64, 512);
+	spec: String;
 };
 
 impl Codes {
-    fn of(spec: str) -> Codes {
-        let made = Codes { codes: [0; 256], sizes: [0; 256], small: [0; 512], spec: String::new() };
-        made.spec.push_str(spec);
-        if spec.len < 16 {
-            return made;
-        }
-        let code: u32 = 0;
-        let at: usize = 16;
-        for length in 1..17 {
-            for i in 0..spec.data[length - 1] {
-                if at < spec.len {
-                    let symbol = spec.data[at].into_usize();
-                    made.codes[symbol] = code.into_u16_trunc();
-                    made.sizes[symbol] = length.into_u8();
-                }
-                code += 1;
-                at += 1;
-            }
-            code = code << 1;
-        }
-        for run in 0..16 {
-            for offset in 0..32 {
-                let value = offset.into_i64() - 16;
-                let sign = value >> 63;
-                let bits = 64 - (((value ^ sign) - sign).into_u64_trunc()).leading_zeros();
-                let symbol = ((run << 4) | bits.into_usize_trunc()) & 255;
-                let one: u64 = 1;
-                let low = ((value + sign).into_u64_trunc()) & ((one << bits) - 1);
-                made.small[run * 32 + offset] = (((made.codes[symbol].into_u64()) << bits) | low) | ((made.sizes[symbol].into_u64() + bits) << 32);
-            }
-        }
-        made
-    }
+	fn of(spec: str) -> Codes {
+		let made = Codes { codes: [0; 256], sizes: [0; 256], small: [0; 512], spec: String::new() };
+		made.spec.push_str(spec);
+		if spec.len < 16 {
+			return made;
+		}
+		let code: u32 = 0;
+		let at: usize = 16;
+		for length in 1..17 {
+			for i in 0..spec.data[length - 1] {
+				if at < spec.len {
+					let symbol = spec.data[at].into_usize();
+					made.codes[symbol] = code.into_u16_trunc();
+					made.sizes[symbol] = length.into_u8();
+				}
+				code += 1;
+				at += 1;
+			}
+			code = code << 1;
+		}
+		for run in 0..16 {
+			for offset in 0..32 {
+				let value = offset.into_i64() - 16;
+				let sign = value >> 63;
+				let bits = 64 - (((value ^ sign) - sign).into_u64_trunc()).leading_zeros();
+				let symbol = ((run << 4) | bits.into_usize_trunc()) & 255;
+				let one: u64 = 1;
+				let low = ((value + sign).into_u64_trunc()) & ((one << bits) - 1);
+				made.small[run * 32 + offset] = (((made.codes[symbol].into_u64()) << bits) | low)
+					| ((made.sizes[symbol].into_u64() + bits) << 32);
+			}
+		}
+		made
+	}
 }

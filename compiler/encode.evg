@@ -3,77 +3,113 @@ use type_info::TypeInfo;
 use value::Value;
 
 fn encode(evaluator: &mut Evaluator, value: Value, ty: usize, at: usize, to: &mut Vec(u8)) {
-    let size = evaluator.layout(ty, at);
-    let start = to.len;
-    let kind = evaluator.types.all.try_index(ty).unwrap().kind;
-    let base = evaluator.refined(ty);
-    if base != 0 {
-        evaluator.kept(value, ty, at);
-        encode(evaluator, value, base, at, to);
-        return;
-    }
-    if kind == TypeInfo::MADE || (kind == TypeInfo::STRUCT && (value.kind == Value::INTEGER || value.kind == Value::BOOLEAN || value.kind == Value::LIST)) {
-        from_literal(evaluator, value, ty, at, to);
-    } else if kind == TypeInfo::STRUCT && value.kind == Value::STRUCT && value.instance_of().of == ty {
-        let fields = evaluator.fields(ty, at);
-        for i in 0..fields.count {
-            let field = evaluator.types.field(fields, i);
-            if field.ideal {
-                evaluator.fail(at, "`{evaluator.types.show(ty)}` has the `ideal` field `{field.name}`, so it is built where the program runs and not at compile time");
-            }
-            pad(to, start + field.offset);
-            encode(evaluator, *evaluator.values.try_index(value.instance_of().fields + i).unwrap(), field.ty, at, to);
-        }
-        pad(to, start + size);
-        evaluator.kept(value, ty, at);
-    } else if kind == TypeInfo::ARRAY && value.kind == Value::LIST && value.span().count == evaluator.types.all.try_index(ty).unwrap().count {
-        let element = evaluator.types.all.try_index(ty).unwrap().of;
-        for i in 0..value.span().count {
-            encode(evaluator, *evaluator.values.try_index(value.span().start + i).unwrap(), element, at, to);
-        }
-    } else if evaluator.sources.quoted(at) {
-        evaluator.error(at, "this string literal is a `str`, not a `{evaluator.types.show(ty)}`");
-    } else if kind != TypeInfo::UNIT || value.kind != Value::UNIT {
-        evaluator.error(at, "`{evaluator.shown(value)}` is not a `{evaluator.types.show(ty)}`");
-    }
-    if to.len - start != size {
-        evaluator.error(at, "a `{evaluator.types.show(ty)}` literal must be {size} bytes");
-    }
+	let size = evaluator.layout(ty, at);
+	let start = to.len;
+	let kind = evaluator.types.all.try_index(ty).unwrap().kind;
+	let base = evaluator.refined(ty);
+	if base != 0 {
+		evaluator.kept(value, ty, at);
+		encode(evaluator, value, base, at, to);
+		return;
+	}
+	if kind == TypeInfo::MADE
+		|| (kind == TypeInfo::STRUCT
+			&& (value.kind == Value::INTEGER
+				|| value.kind == Value::BOOLEAN
+				|| value.kind == Value::LIST))
+	{
+		from_literal(evaluator, value, ty, at, to);
+	} else if kind == TypeInfo::STRUCT
+		&& value.kind == Value::STRUCT
+		&& value.instance_of().of == ty
+	{
+		let fields = evaluator.fields(ty, at);
+		for i in 0..fields.count {
+			let field = evaluator.types.field(fields, i);
+			if field.ideal {
+				evaluator.fail(
+					at,
+					"`{evaluator.types.show(ty)}` has the `ideal` field `{field.name}`, so it is built where the program runs and not at compile time",
+				);
+			}
+			pad(to, start + field.offset);
+			encode(
+				evaluator,
+				*evaluator.values.try_index(value.instance_of().fields + i).unwrap(),
+				field.ty,
+				at,
+				to,
+			);
+		}
+		pad(to, start + size);
+		evaluator.kept(value, ty, at);
+	} else if kind == TypeInfo::ARRAY
+		&& value.kind == Value::LIST
+		&& value.span().count == evaluator.types.all.try_index(ty).unwrap().count
+	{
+		let element = evaluator.types.all.try_index(ty).unwrap().of;
+		for i in 0..value.span().count {
+			encode(
+				evaluator,
+				*evaluator.values.try_index(value.span().start + i).unwrap(),
+				element,
+				at,
+				to,
+			);
+		}
+	} else if evaluator.sources.quoted(at) {
+		evaluator.error(at, "this string literal is a `str`, not a `{evaluator.types.show(ty)}`");
+	} else if kind != TypeInfo::UNIT || value.kind != Value::UNIT {
+		evaluator.error(at, "`{evaluator.shown(value)}` is not a `{evaluator.types.show(ty)}`");
+	}
+	if to.len - start != size {
+		evaluator.error(at, "a `{evaluator.types.show(ty)}` literal must be {size} bytes");
+	}
 }
 
 fn pad(to: &mut Vec(u8), len: usize) {
-    while to.len < len {
-        to.push(0);
-    }
+	while to.len < len {
+		to.push(0);
+	}
 }
 
 fn from_literal(evaluator: &mut Evaluator, value: Value, ty: usize, at: usize, to: &mut Vec(u8)) {
-    let convert = evaluator.method_named(ty, "from_literal", at);
-    if convert.is_none() {
-        evaluator.error(at, "`{evaluator.types.show(ty)}` cannot be written as a literal");
-        return;
-    }
-    if evaluator.tree.count(evaluator.types.all.try_index(ty).unwrap().facts) != 0 {
-        evaluator.fail(at, "`{evaluator.types.show(ty)}` has facts, and the bytes `from_literal` gives are not checked against them: write the struct");
-    }
-    let outer = evaluator.blame;
-    if outer == 0 {
-        evaluator.blame = at;
-    }
-    let decimal = evaluator.as_type(evaluator.member(evaluator.prelude_scope(at), "Decimal", at).unwrap(), at);
-    let fraction = evaluator.parameter(evaluator.signature(convert.unwrap()), 0) == decimal;
-    let given = value;
-    if fraction && value.kind == Value::INTEGER {
-        evaluator.pending.push(value);
-        evaluator.pending.push(Value::integer(0));
-        given = evaluator.call(evaluator.function_named(evaluator.prelude_scope(at), "decimal", at).unwrap(), 2, at);
-    } else if !fraction && value.kind == Value::STRUCT && value.instance_of().of == decimal {
-        evaluator.fail(at, "a `{evaluator.types.show(ty)}` has no fraction");
-    }
-    evaluator.pending.push(given);
-    let bytes = evaluator.call(convert.unwrap(), 1, at);
-    evaluator.blame = outer;
-    if !evaluator.bytes_into(bytes, to) {
-        evaluator.error(at, "expected a list of bytes");
-    }
+	let convert = evaluator.method_named(ty, "from_literal", at);
+	if convert.is_none() {
+		evaluator.error(at, "`{evaluator.types.show(ty)}` cannot be written as a literal");
+		return;
+	}
+	if evaluator.tree.count(evaluator.types.all.try_index(ty).unwrap().facts) != 0 {
+		evaluator.fail(
+			at,
+			"`{evaluator.types.show(ty)}` has facts, and the bytes `from_literal` gives are not checked against them: write the struct",
+		);
+	}
+	let outer = evaluator.blame;
+	if outer == 0 {
+		evaluator.blame = at;
+	}
+	let decimal = evaluator.as_type(
+		evaluator.member(evaluator.prelude_scope(at), "Decimal", at).unwrap(),
+		at,
+	);
+	let fraction = evaluator.parameter(evaluator.signature(convert.unwrap()), 0) == decimal;
+	let given = value;
+	if fraction && value.kind == Value::INTEGER {
+		evaluator.pending.push(value);
+		evaluator.pending.push(Value::integer(0));
+		given = evaluator.call(
+			evaluator.function_named(evaluator.prelude_scope(at), "decimal", at).unwrap(),
+			2,
+			at,
+		);
+	} else if !fraction && value.kind == Value::STRUCT && value.instance_of().of == decimal {
+		evaluator.fail(at, "a `{evaluator.types.show(ty)}` has no fraction");
+	}
+	evaluator.pending.push(given);
+	let bytes = evaluator.call(convert.unwrap(), 1, at);
+	evaluator.blame = outer;
+	if !evaluator.bytes_into(bytes, to) {
+		evaluator.error(at, "expected a list of bytes");
+	}
 }

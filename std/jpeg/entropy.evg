@@ -9,111 +9,162 @@ const END_OF_BLOCK: usize = 0;
 const RUN_OF_SIXTEEN: usize = 0xf0;
 
 fn magnitude(value: i64) -> u64 {
-    let sign = value >> 63;
-    64 - (((value ^ sign) - sign).into_u64_trunc()).leading_zeros()
+	let sign = value >> 63;
+	64 - (((value ^ sign) - sign).into_u64_trunc()).leading_zeros()
 }
 
 fn low_bits(value: i64, size: u64) -> u64 {
-    let one: u64 = 1;
-    ((value + (value >> 63)).into_u64_trunc()) & ((one << size) - 1)
+	let one: u64 = 1;
+	((value + (value >> 63)).into_u64_trunc()) & ((one << size) - 1)
 }
 
 fn nonzero(block: &array(i16, 64)) -> u64 {
-    let zero = u8x16::splat(0);
-    let first = matching(narrow_words(load_row(block, 0), load_row(block, 8)), zero).into_u64();
-    let second = matching(narrow_words(load_row(block, 16), load_row(block, 24)), zero).into_u64();
-    let third = matching(narrow_words(load_row(block, 32), load_row(block, 40)), zero).into_u64();
-    let fourth = matching(narrow_words(load_row(block, 48), load_row(block, 56)), zero).into_u64();
-    !(first | (second << 16) | (third << 32) | (fourth << 48))
+	let zero = u8x16::splat(0);
+	let first = matching(narrow_words(load_row(block, 0), load_row(block, 8)), zero).into_u64();
+	let second = matching(narrow_words(load_row(block, 16), load_row(block, 24)), zero).into_u64();
+	let third = matching(narrow_words(load_row(block, 32), load_row(block, 40)), zero).into_u64();
+	let fourth = matching(narrow_words(load_row(block, 48), load_row(block, 56)), zero).into_u64();
+	!(first | (second << 16) | (third << 32) | (fourth << 48))
 }
 
 fn shifted_row(block: &array(i16, 64), at: usize, low: u64) -> u16x8 where at <= 56 {
-    let value = load_row(block, at);
-    let sign = shift_right_signed_words(value, 15);
-    shift_right_words((value ^ sign) - sign, low)
+	let value = load_row(block, at);
+	let sign = shift_right_signed_words(value, 15);
+	shift_right_words((value ^ sign) - sign, low)
 }
 
 fn shifted_masks(block: &array(i16, 64), low: u64) -> (u64, u64) {
-    let zero = u8x16::splat(0);
-    let one = u8x16::splat(1);
-    let first = narrow_words(shifted_row(block, 0, low), shifted_row(block, 8, low));
-    let second = narrow_words(shifted_row(block, 16, low), shifted_row(block, 24, low));
-    let third = narrow_words(shifted_row(block, 32, low), shifted_row(block, 40, low));
-    let fourth = narrow_words(shifted_row(block, 48, low), shifted_row(block, 56, low));
-    let zeros = (matching(first, zero).into_u64()) | ((matching(second, zero).into_u64()) << 16) | ((matching(third, zero).into_u64()) << 32) | ((matching(fourth, zero).into_u64()) << 48);
-    let ones = (matching(first, one).into_u64()) | ((matching(second, one).into_u64()) << 16) | ((matching(third, one).into_u64()) << 32) | ((matching(fourth, one).into_u64()) << 48);
-    (!zeros, ones)
+	let zero = u8x16::splat(0);
+	let one = u8x16::splat(1);
+	let first = narrow_words(shifted_row(block, 0, low), shifted_row(block, 8, low));
+	let second = narrow_words(shifted_row(block, 16, low), shifted_row(block, 24, low));
+	let third = narrow_words(shifted_row(block, 32, low), shifted_row(block, 40, low));
+	let fourth = narrow_words(shifted_row(block, 48, low), shifted_row(block, 56, low));
+	let zeros = (matching(first, zero).into_u64())
+		| ((matching(second, zero).into_u64()) << 16)
+		| ((matching(third, zero).into_u64()) << 32)
+		| ((matching(fourth, zero).into_u64()) << 48);
+	let ones = (matching(first, one).into_u64())
+		| ((matching(second, one).into_u64()) << 16)
+		| ((matching(third, one).into_u64()) << 32)
+		| ((matching(fourth, one).into_u64()) << 48);
+	(!zeros, ones)
 }
 
 fn count_block(counts: &mut Counts, block: &array(i16, 64), mask: u64, prediction: i64) {
-    counts.dc[(magnitude(block[0].into_i64() - prediction) & 255).into_usize()] += 1;
-    let rest = mask & 0xFFFFFFFFFFFFFFFE;
-    let last: u64 = 0;
-    while rest != 0 {
-        let at = rest.trailing_zeros();
-        let run = at - last - 1;
-        while run > 15 {
-            counts.ac[RUN_OF_SIXTEEN] += 1;
-            run -= 16;
-        }
-        counts.ac[(((run << 4) | magnitude(block[(ZIGZAG[(at & 63).into_usize()] & 63).into_usize()].into_i64())) & 255).into_usize()] += 1;
-        last = at;
-        rest = rest & (rest - 1);
-    }
-    if last < 63 {
-        counts.ac[END_OF_BLOCK] += 1;
-    }
+	counts.dc[(magnitude(block[0].into_i64() - prediction) & 255).into_usize()] += 1;
+	let rest = mask & 0xFFFFFFFFFFFFFFFE;
+	let last: u64 = 0;
+	while rest != 0 {
+		let at = rest.trailing_zeros();
+		let run = at - last - 1;
+		while run > 15 {
+			counts.ac[RUN_OF_SIXTEEN] += 1;
+			run -= 16;
+		}
+		counts.ac[(((run << 4)
+			| magnitude(block[(ZIGZAG[(at & 63).into_usize()] & 63).into_usize()].into_i64()))
+			& 255).into_usize()] += 1;
+		last = at;
+		rest = rest & (rest - 1);
+	}
+	if last < 63 {
+		counts.ac[END_OF_BLOCK] += 1;
+	}
 }
 
-fn packed(full: &mut array(u64, 32), count: usize, buffer: u64, free: u64, code: u64, size: u64) -> (u64, u64, usize) {
-    if size < free {
-        return ((buffer << size) | code, free - size, count);
-    }
-    let over = size - free;
-    full[count & 31] = (buffer << free) | (code >> over);
-    (code, 64 - over, count + 1)
+fn packed(
+	full: &mut array(u64, 32),
+	count: usize,
+	buffer: u64,
+	free: u64,
+	code: u64,
+	size: u64,
+) -> (u64, u64, usize) {
+	if size < free {
+		return ((buffer << size) | code, free - size, count);
+	}
+	let over = size - free;
+	full[count & 31] = (buffer << free) | (code >> over);
+	(code, 64 - over, count + 1)
 }
 
-fn put_block(sink: &mut Sink, block: &array(i16, 64), mask: u64, prediction: i64, dc: &Codes, ac: &Codes) {
-    let difference = block[0].into_i64() - prediction;
-    let size = magnitude(difference);
-    let first = (size & 255).into_usize();
-    let (buffer, free, count) = packed(&mut sink.full, 0, sink.buffer, sink.free, ((dc.codes[first].into_u64()) << size) | low_bits(difference, size), dc.sizes[first].into_u64() + size);
-    let rest = mask & 0xFFFFFFFFFFFFFFFE;
-    let last: u64 = 0;
-    while rest != 0 {
-        let at = rest.trailing_zeros();
-        let run = at - last - 1;
-        while run > 15 {
-            let (more, left, words) = packed(&mut sink.full, count, buffer, free, ac.codes[RUN_OF_SIXTEEN].into_u64(), ac.sizes[RUN_OF_SIXTEEN].into_u64());
-            buffer = more;
-            free = left;
-            count = words;
-            run -= 16;
-        }
-        let value = block[(ZIGZAG[(at & 63).into_usize()] & 63).into_usize()].into_i64();
-        let offset = (value + 16).into_u64_trunc();
-        let entry = if offset < 32 {
-            ac.small[run.into_usize() * 32 + offset.into_usize()]
-        } else {
-            let bits = magnitude(value);
-            let symbol = (((run << 4) | bits) & 255).into_usize();
-            (((ac.codes[symbol].into_u64()) << bits) | low_bits(value, bits)) | ((ac.sizes[symbol].into_u64() + bits) << 32)
-        };
-        let (more, left, words) = packed(&mut sink.full, count, buffer, free, entry & 0xFFFFFFFF, entry >> 32);
-        buffer = more;
-        free = left;
-        count = words;
-        last = at;
-        rest = rest & (rest - 1);
-    }
-    if last < 63 {
-        let (more, left, words) = packed(&mut sink.full, count, buffer, free, ac.codes[END_OF_BLOCK].into_u64(), ac.sizes[END_OF_BLOCK].into_u64());
-        buffer = more;
-        free = left;
-        count = words;
-    }
-    sink.buffer = buffer;
-    sink.free = free;
-    sink.drain(count);
+fn put_block(
+	sink: &mut Sink,
+	block: &array(i16, 64),
+	mask: u64,
+	prediction: i64,
+	dc: &Codes,
+	ac: &Codes,
+) {
+	let difference = block[0].into_i64() - prediction;
+	let size = magnitude(difference);
+	let first = (size & 255).into_usize();
+	let (buffer, free, count) = packed(
+		&mut sink.full,
+		0,
+		sink.buffer,
+		sink.free,
+		((dc.codes[first].into_u64()) << size) | low_bits(difference, size),
+		dc.sizes[first].into_u64() + size,
+	);
+	let rest = mask & 0xFFFFFFFFFFFFFFFE;
+	let last: u64 = 0;
+	while rest != 0 {
+		let at = rest.trailing_zeros();
+		let run = at - last - 1;
+		while run > 15 {
+			let (more, left, words) = packed(
+				&mut sink.full,
+				count,
+				buffer,
+				free,
+				ac.codes[RUN_OF_SIXTEEN].into_u64(),
+				ac.sizes[RUN_OF_SIXTEEN].into_u64(),
+			);
+			buffer = more;
+			free = left;
+			count = words;
+			run -= 16;
+		}
+		let value = block[(ZIGZAG[(at & 63).into_usize()] & 63).into_usize()].into_i64();
+		let offset = (value + 16).into_u64_trunc();
+		let entry = if offset < 32 {
+			ac.small[run.into_usize() * 32 + offset.into_usize()]
+		} else {
+			let bits = magnitude(value);
+			let symbol = (((run << 4) | bits) & 255).into_usize();
+			(((ac.codes[symbol].into_u64()) << bits) | low_bits(value, bits))
+				| ((ac.sizes[symbol].into_u64() + bits) << 32)
+		};
+		let (more, left, words) = packed(
+			&mut sink.full,
+			count,
+			buffer,
+			free,
+			entry & 0xFFFFFFFF,
+			entry >> 32,
+		);
+		buffer = more;
+		free = left;
+		count = words;
+		last = at;
+		rest = rest & (rest - 1);
+	}
+	if last < 63 {
+		let (more, left, words) = packed(
+			&mut sink.full,
+			count,
+			buffer,
+			free,
+			ac.codes[END_OF_BLOCK].into_u64(),
+			ac.sizes[END_OF_BLOCK].into_u64(),
+		);
+		buffer = more;
+		free = left;
+		count = words;
+	}
+	sink.buffer = buffer;
+	sink.free = free;
+	sink.drain(count);
 }

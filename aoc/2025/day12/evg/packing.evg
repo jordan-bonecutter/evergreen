@@ -5,81 +5,83 @@ use present::largest_side;
 use region::Region;
 
 type Packing = struct {
-    presents: &const Vec(Present);
-    stride: usize;
-    used: Vec(bool);
-    left: Vec(usize);
+	presents: &const Vec(Present);
+	stride: usize;
+	used: Vec(bool);
+	left: Vec(usize);
 };
 
 impl Packing {
-    fn new(presents: &Vec(Present), region: &Region) -> Self {
-        let wall = largest_side(presents) - 1;
-        let across = usize::min(region.width, region.height);
-        let down = usize::max(region.width, region.height);
-        let stride = wall + across + wall;
-        let used = Vec(bool)::filled(true, stride * (down + wall));
-        for row in 0..down {
-            for column in 0..across {
-                *used.try_index(row * stride + wall + column).unwrap() = false;
-            }
-        }
-        Self { presents: presents, stride: stride, used: used, left: region.counts.copy() }
-    }
+	fn new(presents: &Vec(Present), region: &Region) -> Self {
+		let wall = largest_side(presents) - 1;
+		let across = usize::min(region.width, region.height);
+		let down = usize::max(region.width, region.height);
+		let stride = wall + across + wall;
+		let used = Vec(bool)::filled(true, stride * (down + wall));
+		for row in 0..down {
+			for column in 0..across {
+				*used.try_index(row * stride + wall + column).unwrap() = false;
+			}
+		}
+		Self { presents: presents, stride: stride, used: used, left: region.counts.copy() }
+	}
 
-    method& square(origin: usize, offset: Offset) -> usize {
-        (origin.into_isize_trunc() + offset.row * self.stride.into_isize_trunc() + offset.column).into_usize_trunc()
-    }
+	method& square(origin: usize, offset: Offset) -> usize {
+		(origin.into_isize_trunc()
+			+ offset.row * self.stride.into_isize_trunc()
+			+ offset.column).into_usize_trunc()
+	}
 
-    method& has_room(shape: &Shape, origin: usize) -> bool {
-        for i in 0..shape.len() {
-            if *self.used.try_index(self.square(origin, *shape.try_index(i).unwrap())).unwrap() {
-                return false;
-            }
-        }
-        true
-    }
+	method& has_room(shape: &Shape, origin: usize) -> bool {
+		for i in 0..shape.len() {
+			if *self.used.try_index(self.square(origin, *shape.try_index(i).unwrap())).unwrap() {
+				return false;
+			}
+		}
+		true
+	}
 
-    mut method& mark(shape: &Shape, origin: usize, used: bool) {
-        for i in 0..shape.len() {
-            *self.used.try_index(self.square(origin, *shape.try_index(i).unwrap())).unwrap() = used;
-        }
-    }
+	mut method& mark(shape: &Shape, origin: usize, used: bool) {
+		for i in 0..shape.len() {
+			*self.used.try_index(self.square(origin, *shape.try_index(i).unwrap())).unwrap() = used;
+		}
+	}
 
-    method& first_free(from: usize) -> Option(usize) {
-        for square in from..self.used.len() {
-            if !*self.used.try_index(square).unwrap() {
-                return Option(usize)::some(square);
-            }
-        }
-        Option(usize)::none()
-    }
+	method& first_free(from: usize) -> Option(usize) {
+		for square in from..self.used.len() {
+			if !*self.used.try_index(square).unwrap() {
+				return Option(usize)::some(square);
+			}
+		}
+		Option(usize)::none()
+	}
 
-    mut method& place(from: usize, spare: usize) -> bool {
-        let free = self.first_free(from);
-        if free.is_none() {
-            return true;
-        }
-        let square = free.unwrap();
-        let presents = self.presents;
-        for kind in 0..presents.len() {
-            if *self.left.try_index(kind).unwrap() == 0 {
-                continue;
-            }
-            *self.left.try_index(kind).unwrap() -= 1;
-            let orientations = &presents.try_index(kind).unwrap().orientations;
-            for i in 0..orientations.len() {
-                let shape = orientations.try_index(i).unwrap();
-                if !self.has_room(shape, square) {
-                    continue;
-                }
-                self.mark(shape, square, true);
-                if self.place(square + 1, spare) {
-                    return true;
-                }
-                self.mark(shape, square, false);
-            }
-            *self.left.try_index(kind).unwrap() += 1;
-        }
-        spare > 0 && self.place(square + 1, spare - 1)
-    }
+	mut method& place(from: usize, spare: usize) -> bool {
+		let free = self.first_free(from);
+		if free.is_none() {
+			return true;
+		}
+		let square = free.unwrap();
+		let presents = self.presents;
+		for kind in 0..presents.len() {
+			if *self.left.try_index(kind).unwrap() == 0 {
+				continue;
+			}
+			*self.left.try_index(kind).unwrap() -= 1;
+			let orientations = &presents.try_index(kind).unwrap().orientations;
+			for i in 0..orientations.len() {
+				let shape = orientations.try_index(i).unwrap();
+				if !self.has_room(shape, square) {
+					continue;
+				}
+				self.mark(shape, square, true);
+				if self.place(square + 1, spare) {
+					return true;
+				}
+				self.mark(shape, square, false);
+			}
+			*self.left.try_index(kind).unwrap() += 1;
+		}
+		spare > 0 && self.place(square + 1, spare - 1)
+	}
 }

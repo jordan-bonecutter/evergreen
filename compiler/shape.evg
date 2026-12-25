@@ -2,136 +2,168 @@ use span::Span;
 use transfer::Transfer;
 
 type Shape = struct {
-    sample: Span;
-    value: isize;
-    field: Option(Span);
-    settled: bool;
+	sample: Span;
+	value: isize;
+	field: Option(Span);
+	settled: bool;
 };
 
 impl Shape {
-    fn first(sample: Span, value: isize) -> Self {
-        Self { sample: sample, value: value, field: Option(Span)::none(), settled: false }
-    }
+	fn first(sample: Span, value: isize) -> Self {
+		Self { sample: sample, value: value, field: Option(Span)::none(), settled: false }
+	}
 
-    fn key(transfer: Transfer) -> Option(Transfer) {
-        let class = class(transfer.offset);
-        if class == 0 {
-            return Option(Transfer)::none();
-        }
-        let unaligned = transfer.size != 0 && transfer.offset.into_usize_trunc() % transfer.size != 0;
-        Option(Transfer)::some(Transfer { encoder: transfer.encoder, register: transfer.register, offset: if unaligned { class + 256 } else { class }, size: transfer.size })
-    }
+	fn key(transfer: Transfer) -> Option(Transfer) {
+		let class = class(transfer.offset);
+		if class == 0 {
+			return Option(Transfer)::none();
+		}
+		let unaligned = transfer.size != 0
+			&& transfer.offset.into_usize_trunc() % transfer.size != 0;
+		Option(Transfer)::some(Transfer {
+			encoder: transfer.encoder,
+			register: transfer.register,
+			offset: if unaligned { class + 256 } else { class },
+			size: transfer.size,
+		})
+	}
 
-    method& second(bytes: &Vec(u8), sample: Span, value: isize) -> Self {
-        Self { sample: self.sample, value: self.value, field: field(bytes, self.sample, self.value, sample, value), settled: true }
-    }
+	method& second(bytes: &Vec(u8), sample: Span, value: isize) -> Self {
+		Self {
+			sample: self.sample,
+			value: self.value,
+			field: field(bytes, self.sample, self.value, sample, value),
+			settled: true,
+		}
+	}
 
-    method& fill(bytes: &mut Vec(u8), value: isize) -> Span {
-        let start = bytes.len;
-        repeat(bytes, self.sample);
-        let field = self.field.unwrap();
-        for i in 0..field.count {
-            *bytes.try_index(start + field.start + i).unwrap() = byte(value, i);
-        }
-        Span { start: start, count: self.sample.count }
-    }
+	method& fill(bytes: &mut Vec(u8), value: isize) -> Span {
+		let start = bytes.len;
+		repeat(bytes, self.sample);
+		let field = self.field.unwrap();
+		for i in 0..field.count {
+			*bytes.try_index(start + field.start + i).unwrap() = byte(value, i);
+		}
+		Span { start: start, count: self.sample.count }
+	}
 
-    method& predicts(bytes: &Vec(u8), sample: Span, value: isize) -> bool {
-        let field = self.field.unwrap();
-        if sample.count != self.sample.count || !holds(bytes, sample, field.start, field.count, value) {
-            return false;
-        }
-        alike(bytes, self.sample, sample, field.start, field.count)
-    }
+	method& predicts(bytes: &Vec(u8), sample: Span, value: isize) -> bool {
+		let field = self.field.unwrap();
+		if sample.count != self.sample.count
+			|| !holds(bytes, sample, field.start, field.count, value)
+		{
+			return false;
+		}
+		alike(bytes, self.sample, sample, field.start, field.count)
+	}
 }
 
 fn repeat(bytes: &mut Vec(u8), earlier: Span) {
-    if earlier.start >= bytes.len || bytes.len - earlier.start < 8 || earlier.count > 4096 {
-        for i in 0..earlier.count {
-            bytes.push(*bytes.try_index(earlier.start + i).unwrap());
-        }
-        return;
-    }
-    bytes.reserve(earlier.count + 8);
-    let end = bytes.len + earlier.count;
-    update bytes.initialized_up_to_length with {} by {
-        copy_back(&mut bytes.data[0..bytes.capacity], bytes.capacity, bytes.len, end, bytes.len - earlier.start);
-        bytes.len = end;
-    }
+	if earlier.start >= bytes.len || bytes.len - earlier.start < 8 || earlier.count > 4096 {
+		for i in 0..earlier.count {
+			bytes.push(*bytes.try_index(earlier.start + i).unwrap());
+		}
+		return;
+	}
+	bytes.reserve(earlier.count + 8);
+	let end = bytes.len + earlier.count;
+	update bytes.initialized_up_to_length with {} by {
+		copy_back(
+			&mut bytes.data[0..bytes.capacity],
+			bytes.capacity,
+			bytes.len,
+			end,
+			bytes.len - earlier.start,
+		);
+		bytes.len = end;
+	}
 }
 
-fn copy_back(data: &mut array_head(u8 | shape(u8), n: ideal n), n: usize, to: usize, end: usize, distance: usize)
-    where 8 <= distance && distance <= to && to <= end && end + 8 <= n
-    where forall(i: Integer) where 0 <= i && i < n { typeof(data[i]) == u8 <=> i < to }
-    ensures forall(i: Integer) where 0 <= i && i < n { typeof(data[i]) == u8 <=> i < end }
+fn copy_back(
+	data: &mut array_head(u8 | shape(u8), n: ideal n),
+	n: usize,
+	to: usize,
+	end: usize,
+	distance: usize,
+)
+	where 8 <= distance && distance <= to && to <= end && end + 8 <= n
+	where forall(i: Integer) where 0 <= i && i < n { typeof(data[i]) == u8 <=> i < to }
+	ensures forall(i: Integer) where 0 <= i && i < n { typeof(data[i]) == u8 <=> i < end }
 {
-    let from = to - distance;
-    fact behind = from + distance == to && to < end + 8;
-    fact copied = forall(i: Integer) where 0 <= i && i < to { typeof(data[i]) == u8 };
-    fact ahead = forall(i: Integer) where end + 8 <= i && i < n { typeof(data[i]) != u8 };
-    while to < end {
-        *(&mut data[to..to + 8] as &mut (u64 | shape(u64))) = *(&data[from..from + 8] as &const (u64 | shape(u64))) as u64;
-        to += 8;
-        from += 8;
-    }
-    data[end..end + 8] = shape(u8);
+	let from = to - distance;
+	fact behind = from + distance == to && to < end + 8;
+	fact copied = forall(i: Integer) where 0 <= i && i < to { typeof(data[i]) == u8 };
+	fact ahead = forall(i: Integer) where end + 8 <= i && i < n { typeof(data[i]) != u8 };
+	while to < end {
+		*(&mut data[to..to + 8] as &mut (u64 | shape(u64))) = *(&data[from..from + 8] as &const (u64
+			| shape(u64))) as u64;
+		to += 8;
+		from += 8;
+	}
+	data[end..end + 8] = shape(u8);
 }
 
 fn class(value: isize) -> isize {
-    if value == 0 {
-        return 0;
-    }
-    let rest = if value < 0 { -(value + 1) } else { value };
-    let bits: isize = 1;
-    while rest != 0 {
-        rest = rest >> 1;
-        bits += 1;
-    }
-    if value < 0 { -bits } else { bits }
+	if value == 0 {
+		return 0;
+	}
+	let rest = if value < 0 { -(value + 1) } else { value };
+	let bits: isize = 1;
+	while rest != 0 {
+		rest = rest >> 1;
+		bits += 1;
+	}
+	if value < 0 { -bits } else { bits }
 }
 
 fn field(bytes: &Vec(u8), first: Span, x: isize, second: Span, y: isize) -> Option(Span) {
-    if first.count != second.count || x == y {
-        return Option(Span)::none();
-    }
-    let width: usize = 8;
-    while width != 0 {
-        if width <= first.count {
-            for at in 0..first.count - width + 1 {
-                if holds(bytes, first, at, width, x) && holds(bytes, second, at, width, y) && alike(bytes, first, second, at, width) {
-                    return Option(Span)::some(Span { start: at, count: width });
-                }
-            }
-        }
-        width = width / 2;
-    }
-    Option(Span)::none()
+	if first.count != second.count || x == y {
+		return Option(Span)::none();
+	}
+	let width: usize = 8;
+	while width != 0 {
+		if width <= first.count {
+			for at in 0..first.count - width + 1 {
+				if holds(bytes, first, at, width, x)
+					&& holds(bytes, second, at, width, y)
+					&& alike(bytes, first, second, at, width)
+				{
+					return Option(Span)::some(Span { start: at, count: width });
+				}
+			}
+		}
+		width = width / 2;
+	}
+	Option(Span)::none()
 }
 
 fn holds(bytes: &Vec(u8), sample: Span, at: usize, width: usize, value: isize) -> bool {
-    if width < 8 {
-        let limit = 1 << (8 * width - 1).into_isize_trunc();
-        if value < -limit || value >= limit {
-            return false;
-        }
-    }
-    for i in 0..width {
-        if *bytes.try_index(sample.start + at + i).unwrap() != byte(value, i) {
-            return false;
-        }
-    }
-    true
+	if width < 8 {
+		let limit = 1 << (8 * width - 1).into_isize_trunc();
+		if value < -limit || value >= limit {
+			return false;
+		}
+	}
+	for i in 0..width {
+		if *bytes.try_index(sample.start + at + i).unwrap() != byte(value, i) {
+			return false;
+		}
+	}
+	true
 }
 
 fn alike(bytes: &Vec(u8), first: Span, second: Span, at: usize, width: usize) -> bool {
-    for i in 0..first.count {
-        if (i < at || i >= at + width) && *bytes.try_index(first.start + i).unwrap() != *bytes.try_index(second.start + i).unwrap() {
-            return false;
-        }
-    }
-    true
+	for i in 0..first.count {
+		if (i < at || i >= at + width)
+			&& *bytes.try_index(first.start + i).unwrap()
+				!= *bytes.try_index(second.start + i).unwrap()
+		{
+			return false;
+		}
+	}
+	true
 }
 
 fn byte(value: isize, index: usize) -> u8 {
-    ((value.into_u64_trunc() >> (8 * index).into_u64()) & 0xFF).into_u8()
+	((value.into_u64_trunc() >> (8 * index).into_u64()) & 0xFF).into_u8()
 }

@@ -21,394 +21,570 @@ use std::jpeg::spectrum::dequantize;
 use std::jpeg::spectrum::dequantize_wide;
 
 type Picture = struct {
-    frame: Frame;
-    planes: Vec(Plane);
-    streamed: Option(Image);
-    spectrum: Spectrum;
-    smooth: bool;
-    layered: bool;
-    deep: bool;
+	frame: Frame;
+	planes: Vec(Plane);
+	streamed: Option(Image);
+	spectrum: Spectrum;
+	smooth: bool;
+	layered: bool;
+	deep: bool;
 };
 
 impl Picture {
-    fn new(frame: Frame, progressive: bool, smooth: bool, deep: bool) -> Picture {
-        let planes = Vec(Plane)::new();
-        for at in 0..frame.components.len {
-            planes.push(Plane::new(0, 0));
-        }
-        let spectrum = Spectrum::new(&frame, progressive || deep, deep);
-        Picture { frame: frame, planes: planes, streamed: Option(Image)::none(), spectrum: spectrum, smooth: smooth, layered: progressive, deep: deep }
-    }
+	fn new(frame: Frame, progressive: bool, smooth: bool, deep: bool) -> Picture {
+		let planes = Vec(Plane)::new();
+		for at in 0..frame.components.len {
+			planes.push(Plane::new(0, 0));
+		}
+		let spectrum = Spectrum::new(&frame, progressive || deep, deep);
+		Picture {
+			frame: frame,
+			planes: planes,
+			streamed: Option(Image)::none(),
+			spectrum: spectrum,
+			smooth: smooth,
+			layered: progressive,
+			deep: deep,
+		}
+	}
 
-    method& is_whole() -> bool {
-        for at in 0..self.planes.len {
-            if self.planes[at].samples.len == 0 {
-                return false;
-            }
-        }
-        true
-    }
+	method& is_whole() -> bool {
+		for at in 0..self.planes.len {
+			if self.planes[at].samples.len == 0 {
+				return false;
+			}
+		}
+		true
+	}
 
-    method& is_untouched() -> bool {
-        for at in 0..self.planes.len {
-            if self.planes[at].samples.len != 0 {
-                return false;
-            }
-        }
-        self.streamed.is_none()
-    }
+	method& is_untouched() -> bool {
+		for at in 0..self.planes.len {
+			if self.planes[at].samples.len != 0 {
+				return false;
+			}
+		}
+		self.streamed.is_none()
+	}
 
-    method& blank(transform: u8) -> Option(Image) {
-        Image::new(self.frame.width, self.frame.height, if self.planes.len == 1 { Format::GREY } else { Format::RGB })
-    }
+	method& blank(transform: u8) -> Option(Image) {
+		Image::new(
+			self.frame.width,
+			self.frame.height,
+			if self.planes.len == 1 { Format::GREY } else { Format::RGB },
+		)
+	}
 
-    mut method& scan(scan: &Scan, data: str, restart: usize, transform: u8) -> bool {
-        if self.spectrum.is_kept() {
-            return self.refine(scan, data, restart);
-        }
-        let single = scan.parts.len == 1;
-        let first = *self.frame.components.try_index(scan.parts.try_index(0).unwrap().component).unwrap();
-        let columns = if single { self.frame.block_columns(first) } else { self.frame.columns() };
-        let rows = if single { self.frame.block_rows(first) } else { self.frame.rows() };
-        let units = columns * rows;
-        if columns == 0 || units / 4 > data.len {
-            return false;
-        }
-        let streaming = scan.parts.len == self.planes.len && self.is_untouched() && !(self.smooth && self.is_subsampled());
-        let made = if streaming { self.blank(transform) } else { Option(Image)::none() };
-        if streaming && made.is_none() {
-            return false;
-        }
-        for at in 0..scan.parts.len {
-            let index = scan.parts[at].component;
-            let component = *self.frame.components.try_index(index).unwrap();
-            let plane = self.planes.try_index(index).unwrap();
-            let height = if streaming { component.down * 8 } else { self.frame.rows() * component.down * 8 };
-            if plane.samples.len == 0 {
-                *plane = Plane::new(self.frame.columns() * component.across * 8, height);
-            }
-        }
-        let every = if restart == 0 { units } else { restart };
-        let predictions = Vec(i32)::filled(0, scan.parts.len);
-        let bits = Bits::over(data);
-        let coefficients: array(i16, 64) = [0; 64];
-        let band: usize = if single { 8 } else { 8 * self.frame.down };
-        for unit in 0..units {
-            if unit % every == 0 && unit > 0 {
-                if !bits.restart() {
-                    return false;
-                }
-                for at in 0..predictions.len {
-                    predictions[at] = 0;
-                }
-            }
-            let row = unit / columns;
-            if !self.unit(scan, &mut bits, &mut predictions, &mut coefficients, unit % columns, if streaming { 0 } else { row }) {
-                return false;
-            }
-            if made is Some && unit % columns == columns - 1 {
-                let image = made.take();
-                self.rows(&mut image, row * band, (row * band + band).min(self.frame.height), row, transform);
-                made = Option(Image)::some(image);
-            }
-        }
-        if made is Some {
-            self.streamed = made;
-        }
-        true
-    }
+	mut method& scan(scan: &Scan, data: str, restart: usize, transform: u8) -> bool {
+		if self.spectrum.is_kept() {
+			return self.refine(scan, data, restart);
+		}
+		let single = scan.parts.len == 1;
+		let first = *self.frame.components
+			.try_index(scan.parts.try_index(0).unwrap().component)
+			.unwrap();
+		let columns = if single { self.frame.block_columns(first) } else { self.frame.columns() };
+		let rows = if single { self.frame.block_rows(first) } else { self.frame.rows() };
+		let units = columns * rows;
+		if columns == 0 || units / 4 > data.len {
+			return false;
+		}
+		let streaming = scan.parts.len == self.planes.len
+			&& self.is_untouched()
+			&& !(self.smooth && self.is_subsampled());
+		let made = if streaming { self.blank(transform) } else { Option(Image)::none() };
+		if streaming && made.is_none() {
+			return false;
+		}
+		for at in 0..scan.parts.len {
+			let index = scan.parts[at].component;
+			let component = *self.frame.components.try_index(index).unwrap();
+			let plane = self.planes.try_index(index).unwrap();
+			let height = if streaming {
+				component.down * 8
+			} else {
+				self.frame.rows() * component.down * 8
+			};
+			if plane.samples.len == 0 {
+				*plane = Plane::new(self.frame.columns() * component.across * 8, height);
+			}
+		}
+		let every = if restart == 0 { units } else { restart };
+		let predictions = Vec(i32)::filled(0, scan.parts.len);
+		let bits = Bits::over(data);
+		let coefficients: array(i16, 64) = [0; 64];
+		let band: usize = if single { 8 } else { 8 * self.frame.down };
+		for unit in 0..units {
+			if unit % every == 0 && unit > 0 {
+				if !bits.restart() {
+					return false;
+				}
+				for at in 0..predictions.len {
+					predictions[at] = 0;
+				}
+			}
+			let row = unit / columns;
+			if !self.unit(
+				scan,
+				&mut bits,
+				&mut predictions,
+				&mut coefficients,
+				unit % columns,
+				if streaming { 0 } else { row },
+			) {
+				return false;
+			}
+			if made is Some && unit % columns == columns - 1 {
+				let image = made.take();
+				self.rows(
+					&mut image,
+					row * band,
+					(row * band + band).min(self.frame.height),
+					row,
+					transform,
+				);
+				made = Option(Image)::some(image);
+			}
+		}
+		if made is Some {
+			self.streamed = made;
+		}
+		true
+	}
 
-    mut method& unit(scan: &Scan, bits: &mut Bits, predictions: &mut Vec(i32), coefficients: &mut array(i16, 64), column: usize, row: usize) -> bool {
-        let single = scan.parts.len == 1;
-        for at in 0..scan.parts.len {
-            let part = scan.parts.try_index(at).unwrap();
-            let component = *self.frame.components.try_index(part.component).unwrap();
-            let across: usize = if single { 1 } else { component.across };
-            let down: usize = if single { 1 } else { component.down };
-            for dy in 0..down {
-                for dx in 0..across {
-                    let end = block(bits, &part.dc, &part.ac, &part.quant, predictions.try_index(at).unwrap(), coefficients);
-                    if end.is_none() {
-                        return false;
-                    }
-                    let plane = self.planes.try_index(part.component).unwrap();
-                    idct(coefficients, end.unwrap(), &mut plane.samples, ((row * down + dy) * plane.width + column * across + dx) * 8, plane.width);
-                }
-            }
-        }
-        true
-    }
+	mut method& unit(
+		scan: &Scan,
+		bits: &mut Bits,
+		predictions: &mut Vec(i32),
+		coefficients: &mut array(i16, 64),
+		column: usize,
+		row: usize,
+	) -> bool {
+		let single = scan.parts.len == 1;
+		for at in 0..scan.parts.len {
+			let part = scan.parts.try_index(at).unwrap();
+			let component = *self.frame.components.try_index(part.component).unwrap();
+			let across: usize = if single { 1 } else { component.across };
+			let down: usize = if single { 1 } else { component.down };
+			for dy in 0..down {
+				for dx in 0..across {
+					let end = block(
+						bits,
+						&part.dc,
+						&part.ac,
+						&part.quant,
+						predictions.try_index(at).unwrap(),
+						coefficients,
+					);
+					if end.is_none() {
+						return false;
+					}
+					let plane = self.planes.try_index(part.component).unwrap();
+					idct(
+						coefficients,
+						end.unwrap(),
+						&mut plane.samples,
+						((row * down + dy) * plane.width + column * across + dx) * 8,
+						plane.width,
+					);
+				}
+			}
+		}
+		true
+	}
 
-    mut method& refine(scan: &Scan, data: str, restart: usize) -> bool {
-        let single = scan.parts.len == 1;
-        let first = *self.frame.components.try_index(scan.parts.try_index(0).unwrap().component).unwrap();
-        let columns = if single { self.frame.block_columns(first) } else { self.frame.columns() };
-        let rows = if single { self.frame.block_rows(first) } else { self.frame.rows() };
-        let units = columns * rows;
-        if columns == 0 || units / 64 > data.len {
-            return false;
-        }
-        for at in 0..scan.parts.len {
-            let part = scan.parts.try_index(at).unwrap();
-            self.spectrum.latch(part.component, part.quant);
-            if self.layered {
-                self.spectrum.mark(part.component, scan.start, scan.end, scan.low);
-            }
-        }
-        let every = if restart == 0 { units } else { restart };
-        let predictions = Vec(i32)::filled(0, scan.parts.len);
-        let run: u32 = 0;
-        let bits = Bits::over(data);
-        for unit in 0..units {
-            if unit % every == 0 && unit > 0 {
-                if !bits.restart() {
-                    return false;
-                }
-                for at in 0..predictions.len {
-                    predictions[at] = 0;
-                }
-                run = 0;
-            }
-            for at in 0..scan.parts.len {
-                let part = scan.parts.try_index(at).unwrap();
-                let component = *self.frame.components.try_index(part.component).unwrap();
-                let across: usize = if single { 1 } else { component.across };
-                let down: usize = if single { 1 } else { component.down };
-                for dy in 0..down {
-                    for dx in 0..across {
-                        let column = unit % columns * across + dx;
-                        let row = unit / columns * down + dy;
-                        let done = if !self.layered {
-                            self.spectrum.dc_first(part.component, column, row, &mut bits, &part.dc, predictions.try_index(at).unwrap(), 0)
-                                && self.spectrum.ac_first(part.component, column, row, &mut bits, &part.ac, 1, 63, 0, &mut run)
-                        } else if !scan.is_dc() {
-                            if scan.high == 0 {
-                                self.spectrum.ac_first(part.component, column, row, &mut bits, &part.ac, scan.start, scan.end, scan.low, &mut run)
-                            } else {
-                                self.spectrum.ac_refine(part.component, column, row, &mut bits, &part.ac, scan.start, scan.end, scan.low, &mut run)
-                            }
-                        } else if scan.high == 0 {
-                            self.spectrum.dc_first(part.component, column, row, &mut bits, &part.dc, predictions.try_index(at).unwrap(), scan.low)
-                        } else {
-                            self.spectrum.dc_refine(part.component, column, row, &mut bits, scan.low)
-                        };
-                        if !done {
-                            return false;
-                        }
-                    }
-                }
-            }
-        }
-        true
-    }
+	mut method& refine(scan: &Scan, data: str, restart: usize) -> bool {
+		let single = scan.parts.len == 1;
+		let first = *self.frame.components
+			.try_index(scan.parts.try_index(0).unwrap().component)
+			.unwrap();
+		let columns = if single { self.frame.block_columns(first) } else { self.frame.columns() };
+		let rows = if single { self.frame.block_rows(first) } else { self.frame.rows() };
+		let units = columns * rows;
+		if columns == 0 || units / 64 > data.len {
+			return false;
+		}
+		for at in 0..scan.parts.len {
+			let part = scan.parts.try_index(at).unwrap();
+			self.spectrum.latch(part.component, part.quant);
+			if self.layered {
+				self.spectrum.mark(part.component, scan.start, scan.end, scan.low);
+			}
+		}
+		let every = if restart == 0 { units } else { restart };
+		let predictions = Vec(i32)::filled(0, scan.parts.len);
+		let run: u32 = 0;
+		let bits = Bits::over(data);
+		for unit in 0..units {
+			if unit % every == 0 && unit > 0 {
+				if !bits.restart() {
+					return false;
+				}
+				for at in 0..predictions.len {
+					predictions[at] = 0;
+				}
+				run = 0;
+			}
+			for at in 0..scan.parts.len {
+				let part = scan.parts.try_index(at).unwrap();
+				let component = *self.frame.components.try_index(part.component).unwrap();
+				let across: usize = if single { 1 } else { component.across };
+				let down: usize = if single { 1 } else { component.down };
+				for dy in 0..down {
+					for dx in 0..across {
+						let column = unit % columns * across + dx;
+						let row = unit / columns * down + dy;
+						let done = if !self.layered {
+							self.spectrum.dc_first(
+								part.component,
+								column,
+								row,
+								&mut bits,
+								&part.dc,
+								predictions.try_index(at).unwrap(),
+								0,
+							)
+								&& self.spectrum.ac_first(
+									part.component,
+									column,
+									row,
+									&mut bits,
+									&part.ac,
+									1,
+									63,
+									0,
+									&mut run,
+								)
+						} else if !scan.is_dc() {
+							if scan.high == 0 {
+								self.spectrum.ac_first(
+									part.component,
+									column,
+									row,
+									&mut bits,
+									&part.ac,
+									scan.start,
+									scan.end,
+									scan.low,
+									&mut run,
+								)
+							} else {
+								self.spectrum.ac_refine(
+									part.component,
+									column,
+									row,
+									&mut bits,
+									&part.ac,
+									scan.start,
+									scan.end,
+									scan.low,
+									&mut run,
+								)
+							}
+						} else if scan.high == 0 {
+							self.spectrum.dc_first(
+								part.component,
+								column,
+								row,
+								&mut bits,
+								&part.dc,
+								predictions.try_index(at).unwrap(),
+								scan.low,
+							)
+						} else {
+							self.spectrum.dc_refine(
+								part.component,
+								column,
+								row,
+								&mut bits,
+								scan.low,
+							)
+						};
+						if !done {
+							return false;
+						}
+					}
+				}
+			}
+		}
+		true
+	}
 
-    mut method& transform() {
-        let coefficients: array(i16, 64) = [0; 64];
-        let block: array(i16, 64) = [0; 64];
-        let smoothing = self.smoothing();
-        for index in 0..self.planes.len {
-            let component = *self.frame.components.try_index(index).unwrap();
-            let columns = self.frame.columns() * component.across;
-            let rows = self.frame.rows() * component.down;
-            let plane = Plane::new(columns * 8, rows * 8);
-            let quant = self.spectrum.quant(index);
-            for row in 0..rows {
-                for column in 0..columns {
-                    self.prepared(index, column, row, &smoothing, &mut block);
-                    let end = dequantize(&block, &quant, &mut coefficients);
-                    idct(&coefficients, end, &mut plane.samples, (row * plane.width + column) * 8, plane.width);
-                }
-            }
-            *self.planes.try_index(index).unwrap() = plane;
-        }
-    }
+	mut method& transform() {
+		let coefficients: array(i16, 64) = [0; 64];
+		let block: array(i16, 64) = [0; 64];
+		let smoothing = self.smoothing();
+		for index in 0..self.planes.len {
+			let component = *self.frame.components.try_index(index).unwrap();
+			let columns = self.frame.columns() * component.across;
+			let rows = self.frame.rows() * component.down;
+			let plane = Plane::new(columns * 8, rows * 8);
+			let quant = self.spectrum.quant(index);
+			for row in 0..rows {
+				for column in 0..columns {
+					self.prepared(index, column, row, &smoothing, &mut block);
+					let end = dequantize(&block, &quant, &mut coefficients);
+					idct(
+						&coefficients,
+						end,
+						&mut plane.samples,
+						(row * plane.width + column) * 8,
+						plane.width,
+					);
+				}
+			}
+			*self.planes.try_index(index).unwrap() = plane;
+		}
+	}
 
-    method& row(component: usize, y: usize, origin: usize, into: &mut String) -> str {
-        let sampling = *self.frame.components.try_index(component).unwrap();
-        let plane = self.planes.try_index(component).unwrap();
-        let wide = 2 * sampling.across == self.frame.across;
-        let tall = 2 * sampling.down == self.frame.down;
-        let width = (self.frame.width * sampling.across + self.frame.across - 1) / self.frame.across;
-        let height = (self.frame.height * sampling.down + self.frame.down - 1) / self.frame.down;
-        let even = (wide || sampling.across == self.frame.across) && (tall || sampling.down == self.frame.down);
-        if self.smooth && even && (wide || tall) && (!wide || width > 2) {
-            plane.fancy(y, wide, tall, width, height, &mut into.bytes);
-            return into.as_str();
-        }
-        let line = y * sampling.down / self.frame.down - origin * 8 * sampling.down;
-        if self.frame.across == sampling.across {
-            return plane.row(line);
-        }
-        plane.widen(line, (self.frame.across / sampling.across).max(1), &mut into.bytes);
-        into.as_str()
-    }
+	method& row(component: usize, y: usize, origin: usize, into: &mut String) -> str {
+		let sampling = *self.frame.components.try_index(component).unwrap();
+		let plane = self.planes.try_index(component).unwrap();
+		let wide = 2 * sampling.across == self.frame.across;
+		let tall = 2 * sampling.down == self.frame.down;
+		let width = (self.frame.width * sampling.across + self.frame.across - 1)
+			/ self.frame.across;
+		let height = (self.frame.height * sampling.down + self.frame.down - 1) / self.frame.down;
+		let even = (wide || sampling.across == self.frame.across)
+			&& (tall || sampling.down == self.frame.down);
+		if self.smooth && even && (wide || tall) && (!wide || width > 2) {
+			plane.fancy(y, wide, tall, width, height, &mut into.bytes);
+			return into.as_str();
+		}
+		let line = y * sampling.down / self.frame.down - origin * 8 * sampling.down;
+		if self.frame.across == sampling.across {
+			return plane.row(line);
+		}
+		plane.widen(line, (self.frame.across / sampling.across).max(1), &mut into.bytes);
+		into.as_str()
+	}
 
-    method& rows(image: &mut Image, from: usize, to: usize, origin: usize, transform: u8) {
-        let rgb = transform == 0;
-        let width = self.frame.width;
-        let second = String::new();
-        let third = String::new();
-        let luma = String::new();
-        luma.bytes = Vec(u8)::filled(0, width);
-        second.bytes = Vec(u8)::filled(0, width);
-        third.bytes = Vec(u8)::filled(0, width);
-        let halved = !rgb && !self.smooth && self.planes.len == 3 && self.is_halved();
-        for y in from..to {
-            let first = self.row(0, y, origin, &mut luma);
-            if self.planes.len == 1 {
-                grey_row(first, &mut image.bytes, y * width, width);
-            } else if halved {
-                let sampling = *self.frame.components.try_index(1).unwrap();
-                let line = y * sampling.down / self.frame.down - origin * 8 * sampling.down;
-                ycc_row_halved(first, self.planes.try_index(1).unwrap().row(line), self.planes.try_index(2).unwrap().row(line), &mut image.bytes, y * 3 * width, width);
-            } else if self.planes.len == 4 {
-                let fourth = String::new();
-                fourth.bytes = Vec(u8)::filled(0, width);
-                cmyk_row(first, self.row(1, y, origin, &mut second), self.row(2, y, origin, &mut third), self.row(3, y, origin, &mut fourth), &mut image.bytes, y * 3 * width, width, transform == 2);
-            } else if rgb {
-                rgb_row(first, self.row(1, y, origin, &mut second), self.row(2, y, origin, &mut third), &mut image.bytes, y * 3 * width, width);
-            } else {
-                ycc_row(first, self.row(1, y, origin, &mut second), self.row(2, y, origin, &mut third), &mut image.bytes, y * 3 * width, width);
-            }
-        }
-    }
+	method& rows(image: &mut Image, from: usize, to: usize, origin: usize, transform: u8) {
+		let rgb = transform == 0;
+		let width = self.frame.width;
+		let second = String::new();
+		let third = String::new();
+		let luma = String::new();
+		luma.bytes = Vec(u8)::filled(0, width);
+		second.bytes = Vec(u8)::filled(0, width);
+		third.bytes = Vec(u8)::filled(0, width);
+		let halved = !rgb && !self.smooth && self.planes.len == 3 && self.is_halved();
+		for y in from..to {
+			let first = self.row(0, y, origin, &mut luma);
+			if self.planes.len == 1 {
+				grey_row(first, &mut image.bytes, y * width, width);
+			} else if halved {
+				let sampling = *self.frame.components.try_index(1).unwrap();
+				let line = y * sampling.down / self.frame.down - origin * 8 * sampling.down;
+				ycc_row_halved(
+					first,
+					self.planes.try_index(1).unwrap().row(line),
+					self.planes.try_index(2).unwrap().row(line),
+					&mut image.bytes,
+					y * 3 * width,
+					width,
+				);
+			} else if self.planes.len == 4 {
+				let fourth = String::new();
+				fourth.bytes = Vec(u8)::filled(0, width);
+				cmyk_row(
+					first,
+					self.row(1, y, origin, &mut second),
+					self.row(2, y, origin, &mut third),
+					self.row(3, y, origin, &mut fourth),
+					&mut image.bytes,
+					y * 3 * width,
+					width,
+					transform == 2,
+				);
+			} else if rgb {
+				rgb_row(
+					first,
+					self.row(1, y, origin, &mut second),
+					self.row(2, y, origin, &mut third),
+					&mut image.bytes,
+					y * 3 * width,
+					width,
+				);
+			} else {
+				ycc_row(
+					first,
+					self.row(1, y, origin, &mut second),
+					self.row(2, y, origin, &mut third),
+					&mut image.bytes,
+					y * 3 * width,
+					width,
+				);
+			}
+		}
+	}
 
-    method& is_subsampled() -> bool {
-        for at in 0..self.frame.components.len {
-            let component = self.frame.components[at];
-            if component.across != self.frame.across || component.down != self.frame.down {
-                return true;
-            }
-        }
-        false
-    }
+	method& is_subsampled() -> bool {
+		for at in 0..self.frame.components.len {
+			let component = self.frame.components[at];
+			if component.across != self.frame.across || component.down != self.frame.down {
+				return true;
+			}
+		}
+		false
+	}
 
-    method& is_halved() -> bool {
-        let luma = *self.frame.components.try_index(0).unwrap();
-        let blue = *self.frame.components.try_index(1).unwrap();
-        let red = *self.frame.components.try_index(2).unwrap();
-        luma.across == self.frame.across && luma.down == self.frame.down && blue.across * 2 == self.frame.across
-            && red.across == blue.across && red.down == blue.down
-    }
+	method& is_halved() -> bool {
+		let luma = *self.frame.components.try_index(0).unwrap();
+		let blue = *self.frame.components.try_index(1).unwrap();
+		let red = *self.frame.components.try_index(2).unwrap();
+		luma.across == self.frame.across
+			&& luma.down == self.frame.down
+			&& blue.across * 2 == self.frame.across
+			&& red.across == blue.across
+			&& red.down == blue.down
+	}
 
-    method& smoothing() -> Vec(Smoothing) {
-        let all = Vec(Smoothing)::new();
-        if !self.layered {
-            return all;
-        }
-        let useful = false;
-        for index in 0..self.frame.components.len {
-            let component = *self.frame.components.try_index(index).unwrap();
-            let quant = self.spectrum.quant(index);
-            let known = self.spectrum.known_bits(index);
-            if !self.spectrum.is_latched(index) || known[0] < 0 {
-                return Vec(Smoothing)::new();
-            }
-            let steps: array(i64, 10) = [0; 10];
-            let interpolates = true;
-            for at in 0..10 {
-                if quant.steps[at] == 0 {
-                    return Vec(Smoothing)::new();
-                }
-                steps[at] = quant.steps[at].into_i64();
-                if at > 0 {
-                    useful = useful || known[at] != 0;
-                    interpolates = interpolates && known[at] == -1;
-                }
-            }
-            let width = (self.frame.width * component.across + self.frame.across - 1) / self.frame.across;
-            let height = (self.frame.height * component.down + self.frame.down - 1) / self.frame.down;
-            all.push(Smoothing { known: known, steps: steps, interpolates: interpolates, columns: (width + 7) / 8, rows: (height + 7) / 8, down: component.down, total: self.frame.rows() });
-        }
-        if !useful {
-            return Vec(Smoothing)::new();
-        }
-        all
-    }
+	method& smoothing() -> Vec(Smoothing) {
+		let all = Vec(Smoothing)::new();
+		if !self.layered {
+			return all;
+		}
+		let useful = false;
+		for index in 0..self.frame.components.len {
+			let component = *self.frame.components.try_index(index).unwrap();
+			let quant = self.spectrum.quant(index);
+			let known = self.spectrum.known_bits(index);
+			if !self.spectrum.is_latched(index) || known[0] < 0 {
+				return Vec(Smoothing)::new();
+			}
+			let steps: array(i64, 10) = [0; 10];
+			let interpolates = true;
+			for at in 0..10 {
+				if quant.steps[at] == 0 {
+					return Vec(Smoothing)::new();
+				}
+				steps[at] = quant.steps[at].into_i64();
+				if at > 0 {
+					useful = useful || known[at] != 0;
+					interpolates = interpolates && known[at] == -1;
+				}
+			}
+			let width = (self.frame.width * component.across + self.frame.across - 1)
+				/ self.frame.across;
+			let height = (self.frame.height * component.down + self.frame.down - 1)
+				/ self.frame.down;
+			all.push(Smoothing {
+				known: known,
+				steps: steps,
+				interpolates: interpolates,
+				columns: (width + 7) / 8,
+				rows: (height + 7) / 8,
+				down: component.down,
+				total: self.frame.rows(),
+			});
+		}
+		if !useful {
+			return Vec(Smoothing)::new();
+		}
+		all
+	}
 
-    method& prepared(index: usize, column: usize, row: usize, smoothing: &Vec(Smoothing), into: &mut array(i16, 64)) {
-        self.spectrum.copy(index, column, row, into);
-        if index >= smoothing.len {
-            return;
-        }
-        let settings = &smoothing[index];
-        let rows = settings.neighbours(row);
-        let window: array(i64, 25) = [0; 25];
-        let last = settings.columns.max(1) - 1;
-        for across in 0..5 {
-            let place = (column + across).max(2) - 2;
-            let at = place.min(last);
-            for down in 0..5 {
-                window[5 * down + across] = self.spectrum.dc(index, at, rows[down]);
-            }
-        }
-        settings.estimate(&window, into);
-    }
+	method& prepared(
+		index: usize,
+		column: usize,
+		row: usize,
+		smoothing: &Vec(Smoothing),
+		into: &mut array(i16, 64),
+	) {
+		self.spectrum.copy(index, column, row, into);
+		if index >= smoothing.len {
+			return;
+		}
+		let settings = &smoothing[index];
+		let rows = settings.neighbours(row);
+		let window: array(i64, 25) = [0; 25];
+		let last = settings.columns.max(1) - 1;
+		for across in 0..5 {
+			let place = (column + across).max(2) - 2;
+			let at = place.min(last);
+			for down in 0..5 {
+				window[5 * down + across] = self.spectrum.dc(index, at, rows[down]);
+			}
+		}
+		settings.estimate(&window, into);
+	}
 
-    mut method& deep_image(transform: u8) -> Option(Image) {
-        let planes = Vec(Deep)::new();
-        let coefficients: array(i32, 64) = [0; 64];
-        let block: array(i16, 64) = [0; 64];
-        let smoothing = self.smoothing();
-        for index in 0..self.frame.components.len {
-            let component = *self.frame.components.try_index(index).unwrap();
-            let columns = self.frame.columns() * component.across;
-            let rows = self.frame.rows() * component.down;
-            let plane = Deep::new(columns * 8, rows * 8);
-            let quant = self.spectrum.quant(index);
-            for row in 0..rows {
-                for column in 0..columns {
-                    self.prepared(index, column, row, &smoothing, &mut block);
-                    dequantize_wide(&block, &quant, &mut coefficients);
-                    plane.idct(&coefficients, column, row);
-                }
-            }
-            planes.push(plane);
-        }
-        let made = self.blank(transform);
-        if made.is_none() {
-            return made;
-        }
-        let image = made.unwrap();
-        let width = self.frame.width;
-        let lines = Vec(Vec(i64))::new();
-        for index in 0..planes.len {
-            lines.push(Vec(i64)::filled(0, width));
-        }
-        for y in 0..self.frame.height {
-            for index in 0..planes.len.min(lines.len).min(self.frame.components.len) {
-                let sampling = self.frame.components[index];
-                let real_width = (width * sampling.across + self.frame.across - 1) / self.frame.across;
-                let real_height = (self.frame.height * sampling.down + self.frame.down - 1) / self.frame.down;
-                planes[index].line(y, sampling.across, sampling.down, self.frame.across, self.frame.down, real_width, real_height, self.smooth, &mut lines[index]);
-            }
-            if lines.len == 1 {
-                grey_pixels(&lines[0], &mut image.bytes, y * width, width);
-            } else if lines.len == 3 && transform == 0 {
-                rgb_pixels(&lines[0], &lines[1], &lines[2], &mut image.bytes, 3 * y * width, width);
-            } else if lines.len == 3 {
-                ycc_pixels(&lines[0], &lines[1], &lines[2], &mut image.bytes, 3 * y * width, width);
-            }
-        }
-        Option(Image)::some(image)
-    }
+	mut method& deep_image(transform: u8) -> Option(Image) {
+		let planes = Vec(Deep)::new();
+		let coefficients: array(i32, 64) = [0; 64];
+		let block: array(i16, 64) = [0; 64];
+		let smoothing = self.smoothing();
+		for index in 0..self.frame.components.len {
+			let component = *self.frame.components.try_index(index).unwrap();
+			let columns = self.frame.columns() * component.across;
+			let rows = self.frame.rows() * component.down;
+			let plane = Deep::new(columns * 8, rows * 8);
+			let quant = self.spectrum.quant(index);
+			for row in 0..rows {
+				for column in 0..columns {
+					self.prepared(index, column, row, &smoothing, &mut block);
+					dequantize_wide(&block, &quant, &mut coefficients);
+					plane.idct(&coefficients, column, row);
+				}
+			}
+			planes.push(plane);
+		}
+		let made = self.blank(transform);
+		if made.is_none() {
+			return made;
+		}
+		let image = made.unwrap();
+		let width = self.frame.width;
+		let lines = Vec(Vec(i64))::new();
+		for index in 0..planes.len {
+			lines.push(Vec(i64)::filled(0, width));
+		}
+		for y in 0..self.frame.height {
+			for index in 0..planes.len.min(lines.len).min(self.frame.components.len) {
+				let sampling = self.frame.components[index];
+				let real_width = (width * sampling.across + self.frame.across - 1)
+					/ self.frame.across;
+				let real_height = (self.frame.height * sampling.down + self.frame.down - 1)
+					/ self.frame.down;
+				planes[index].line(
+					y,
+					sampling.across,
+					sampling.down,
+					self.frame.across,
+					self.frame.down,
+					real_width,
+					real_height,
+					self.smooth,
+					&mut lines[index],
+				);
+			}
+			if lines.len == 1 {
+				grey_pixels(&lines[0], &mut image.bytes, y * width, width);
+			} else if lines.len == 3 && transform == 0 {
+				rgb_pixels(&lines[0], &lines[1], &lines[2], &mut image.bytes, 3 * y * width, width);
+			} else if lines.len == 3 {
+				ycc_pixels(&lines[0], &lines[1], &lines[2], &mut image.bytes, 3 * y * width, width);
+			}
+		}
+		Option(Image)::some(image)
+	}
 
-    mut method& image(transform: u8) -> Option(Image) {
-        if self.deep {
-            return self.deep_image(transform);
-        }
-        if self.streamed is Some {
-            return Option(Image)::some(self.streamed.take());
-        }
-        if self.spectrum.is_kept() {
-            self.transform();
-        }
-        let made = self.blank(transform);
-        if !self.is_whole() || made.is_none() {
-            return Option(Image)::none();
-        }
-        let image = made.unwrap();
-        self.rows(&mut image, 0, self.frame.height, 0, transform);
-        Option(Image)::some(image)
-    }
+	mut method& image(transform: u8) -> Option(Image) {
+		if self.deep {
+			return self.deep_image(transform);
+		}
+		if self.streamed is Some {
+			return Option(Image)::some(self.streamed.take());
+		}
+		if self.spectrum.is_kept() {
+			self.transform();
+		}
+		let made = self.blank(transform);
+		if !self.is_whole() || made.is_none() {
+			return Option(Image)::none();
+		}
+		let image = made.unwrap();
+		self.rows(&mut image, 0, self.frame.height, 0, transform);
+		Option(Image)::some(image)
+	}
 }

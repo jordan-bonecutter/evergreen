@@ -25,19 +25,33 @@ const LZCNT: Integer = 1 << 5;
 const SAVED_VECTORS: Integer = 6;
 
 ideal fn needs(ask: list(Byte), answer: Register, bits: Integer, rest: list(Byte)) -> list(Byte) {
-    ask ++ alu_ri(AND, answer, bits) ++ alu_ri(CMP, answer, bits) ++ jump_on(UNEQUAL, rest.len()) ++ rest
+	ask
+		++ alu_ri(AND, answer, bits)
+		++ alu_ri(CMP, answer, bits)
+		++ jump_on(UNEQUAL, rest.len())
+		++ rest
 }
 
 ideal fn leaf(number: Integer) -> list(Byte) {
-    mov_ri(RAX, number) ++ alu(XOR, RCX, RCX) ++ CPUID
+	mov_ri(RAX, number) ++ alu(XOR, RCX, RCX) ++ CPUID
 }
 
 ideal fn unfit() -> list(Byte) {
-    let lacking = mov_ri(RAX, 1);
-    let fine = alu(XOR, RAX, RAX) ++ [0xEB, Byte::from(lacking.len())];
-    let saved = needs(alu(XOR, RCX, RCX) ++ EXTENDED_STATE, RAX, SAVED_VECTORS, fine);
-    let extended = needs(leaf(0x80000001), RCX, LAHF | LZCNT, saved);
-    let seventh = needs(leaf(7), RBX, BMI1 | AVX2 | BMI2, extended);
-    let first = SSE3 | SSSE3 | FMA | CMPXCHG16B | SSE4_1 | SSE4_2 | MOVBE | POPCNT | OSXSAVE | AVX | F16C;
-    needs(leaf(1), RCX, first, seventh) ++ lacking
+	let lacking = mov_ri(RAX, 1);
+	let fine = alu(XOR, RAX, RAX) ++ [0xEB, Byte::from(lacking.len())];
+	let saved = needs(alu(XOR, RCX, RCX) ++ EXTENDED_STATE, RAX, SAVED_VECTORS, fine);
+	let extended = needs(leaf(0x80000001), RCX, LAHF | LZCNT, saved);
+	let seventh = needs(leaf(7), RBX, BMI1 | AVX2 | BMI2, extended);
+	let first = SSE3
+		| SSSE3
+		| FMA
+		| CMPXCHG16B
+		| SSE4_1
+		| SSE4_2
+		| MOVBE
+		| POPCNT
+		| OSXSAVE
+		| AVX
+		| F16C;
+	needs(leaf(1), RCX, first, seventh) ++ lacking
 }

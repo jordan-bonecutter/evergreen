@@ -9,107 +9,107 @@ use std::http::response::Response;
 use std::result::Result;
 
 type ResponseParser = struct {
-    limits: Limits;
-    to_head: bool;
-    head: HeadReader;
-    response: Option(Response);
-    body: BodyDecoder;
-    content: String;
-    error: Option(HttpError);
+	limits: Limits;
+	to_head: bool;
+	head: HeadReader;
+	response: Option(Response);
+	body: BodyDecoder;
+	content: String;
+	error: Option(HttpError);
 };
 
 impl ResponseParser {
-    fn new(limits: Limits, to_head: bool) -> Self {
-        Self {
-            limits: limits,
-            to_head: to_head,
-            head: HeadReader::new(),
-            response: Option(Response)::none(),
-            body: BodyDecoder::idle(),
-            content: String::new(),
-            error: Option(HttpError)::none()
-        }
-    }
+	fn new(limits: Limits, to_head: bool) -> Self {
+		Self {
+			limits: limits,
+			to_head: to_head,
+			head: HeadReader::new(),
+			response: Option(Response)::none(),
+			body: BodyDecoder::idle(),
+			content: String::new(),
+			error: Option(HttpError)::none(),
+		}
+	}
 
-    method& is_done() -> bool {
-        self.response is Some && self.body.is_done()
-    }
+	method& is_done() -> bool {
+		self.response is Some && self.body.is_done()
+	}
 
-    method& needs_more() -> bool {
-        self.error is None && !self.is_done()
-    }
+	method& needs_more() -> bool {
+		self.error is None && !self.is_done()
+	}
 
-    mut method& fail(kind: usize) {
-        self.error = Option(HttpError)::some(HttpError { kind: kind });
-    }
+	mut method& fail(kind: usize) {
+		self.error = Option(HttpError)::some(HttpError { kind: kind });
+	}
 
-    mut method& begin() {
-        let parsed = parse_response(self.head.text.as_str());
-        if parsed is Err {
-            self.fail(parsed.error().kind);
-            return;
-        }
-        let response = parsed.unwrap();
-        if response.status < 200 && response.status != 101 {
-            self.head = HeadReader::new();
-            return;
-        }
-        let framing = Framing::of(&response.headers);
-        if framing is Err {
-            self.fail(framing.error().kind);
-            return;
-        }
-        if !self.to_head && !response.has_no_body() {
-            self.body = BodyDecoder::new(framing.unwrap(), true, self.limits.body);
-        }
-        self.response = Option(Response)::some(response);
-    }
+	mut method& begin() {
+		let parsed = parse_response(self.head.text.as_str());
+		if parsed is Err {
+			self.fail(parsed.error().kind);
+			return;
+		}
+		let response = parsed.unwrap();
+		if response.status < 200 && response.status != 101 {
+			self.head = HeadReader::new();
+			return;
+		}
+		let framing = Framing::of(&response.headers);
+		if framing is Err {
+			self.fail(framing.error().kind);
+			return;
+		}
+		if !self.to_head && !response.has_no_body() {
+			self.body = BodyDecoder::new(framing.unwrap(), true, self.limits.body);
+		}
+		self.response = Option(Response)::some(response);
+	}
 
-    mut method& feed_body(bytes: str) -> usize ensures result <= bytes.len {
-        if self.error is Some || self.response is None {
-            return 0;
-        }
-        let used = self.body.feed(bytes, &mut self.content);
-        self.error = self.body.error;
-        used
-    }
+	mut method& feed_body(bytes: str) -> usize ensures result <= bytes.len {
+		if self.error is Some || self.response is None {
+			return 0;
+		}
+		let used = self.body.feed(bytes, &mut self.content);
+		self.error = self.body.error;
+		used
+	}
 
-    mut method& feed(bytes: str) -> usize ensures result <= bytes.len {
-        if self.error is Some {
-            return 0;
-        }
-        if self.response is Some {
-            return self.feed_body(bytes);
-        }
-        let used = self.head.feed(bytes, self.limits.head);
-        if self.head.is_full(self.limits.head) {
-            self.fail(HttpError::HEAD_TOO_LARGE);
-        }
-        if !self.head.complete {
-            return used;
-        }
-        self.begin();
-        used + self.feed_body(bytes.after(used))
-    }
+	mut method& feed(bytes: str) -> usize ensures result <= bytes.len {
+		if self.error is Some {
+			return 0;
+		}
+		if self.response is Some {
+			return self.feed_body(bytes);
+		}
+		let used = self.head.feed(bytes, self.limits.head);
+		if self.head.is_full(self.limits.head) {
+			self.fail(HttpError::HEAD_TOO_LARGE);
+		}
+		if !self.head.complete {
+			return used;
+		}
+		self.begin();
+		used + self.feed_body(bytes.after(used))
+	}
 
-    mut method& end() {
-        self.body.end();
-        if self.response is None {
-            self.fail(HttpError::ENDED_EARLY);
-        } else if self.error is None {
-            self.error = self.body.error;
-        }
-    }
+	mut method& end() {
+		self.body.end();
+		if self.response is None {
+			self.fail(HttpError::ENDED_EARLY);
+		} else if self.error is None {
+			self.error = self.body.error;
+		}
+	}
 
-    method finish() -> Result<Response, HttpError> {
-        if self.error is Some {
-            return refuse<Response>(self.error.unwrap().kind);
-        }
-        if !self.is_done() {
-            return refuse<Response>(HttpError::ENDED_EARLY);
-        }
-        let response = self.response.unwrap();
-        response.body = self.content;
-        Result<Response, HttpError>::ok(response)
-    }
+	method finish() -> Result<Response, HttpError> {
+		if self.error is Some {
+			return refuse<Response>(self.error.unwrap().kind);
+		}
+		if !self.is_done() {
+			return refuse<Response>(HttpError::ENDED_EARLY);
+		}
+		let response = self.response.unwrap();
+		response.body = self.content;
+		Result<Response, HttpError>::ok(response)
+	}
 }

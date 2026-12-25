@@ -5,30 +5,36 @@ use std::async::step::Step;
 const TURNS = 32;
 
 type Repeat<S, F: Call<S, B>, B: Future, T> = struct {
-    body: F;
-    running: B;
+	body: F;
+	running: B;
 } where B::Out == Step<S, T>;
 
 impl<S, F, B, T> Future for Repeat<S, F, B, T> {
-    type Out = T;
+	type Out = T;
 
-    mut method& poll(context: &mut Context) -> Option(T) {
-        for turn in 0..TURNS {
-            let ready = self.running.poll(context);
-            if ready is None {
-                return Option(T)::none();
-            }
-            match ready.unwrap() {
-                Done(value) => { return Option(T)::some(value); }
-                Again(state) => { self.running = self.body.call(state); }
-            }
-        }
-        context.wake_at(context.now);
-        Option(T)::none()
-    }
+	mut method& poll(context: &mut Context) -> Option(T) {
+		for turn in 0..TURNS {
+			let ready = self.running.poll(context);
+			if ready is None {
+				return Option(T)::none();
+			}
+			match ready.unwrap() {
+				Done(value) => {
+					return Option(T)::some(value);
+				}
+				Again(state) => {
+					self.running = self.body.call(state);
+				}
+			}
+		}
+		context.wake_at(context.now);
+		Option(T)::none()
+	}
 }
 
-fn repeat<S, F: Call<S, B>, B: Future, T>(start: S, body: F) -> Repeat<S, F, B, T> where B::Out == Step<S, T> {
-    let running = body.call(start);
-    Repeat<S, F, B, T> { body: body, running: running }
+fn repeat<S, F: Call<S, B>, B: Future, T>(start: S, body: F) -> Repeat<S, F, B, T>
+	where B::Out == Step<S, T>
+{
+	let running = body.call(start);
+	Repeat<S, F, B, T> { body: body, running: running }
 }

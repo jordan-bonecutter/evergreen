@@ -42,164 +42,202 @@ const SIGN_EXTEND_RAX_INTO_RDX: list(Byte) = [0x48, 0x99];
 const ZERO_RDX: list(Byte) = [0x31, 0xD2];
 
 ideal fn scalar(bytes: Integer) -> Integer {
-    if bytes == 8 { DOUBLE } else if bytes == 4 { SINGLE } else { PACKED }
+	if bytes == 8 { DOUBLE } else if bytes == 4 { SINGLE } else { PACKED }
 }
 
 ideal fn rex(wide: Boolean, reg: Register, rm: Register) -> list(Byte) {
-    let width = if wide { 8 } else { 0 };
-    [Byte::from(0x40 | width | (((reg.code >> 3) & 1) << 2) | ((rm.code >> 3) & 1))]
+	let width = if wide { 8 } else { 0 };
+	[Byte::from(0x40 | width | (((reg.code >> 3) & 1) << 2) | ((rm.code >> 3) & 1))]
 }
 
 ideal fn direct(reg: Integer, rm: Register) -> list(Byte) {
-    [Byte::from(0xC0 | ((reg & 7) << 3) | (rm.code & 7))]
+	[Byte::from(0xC0 | ((reg & 7) << 3) | (rm.code & 7))]
 }
 
 ideal fn immediate(value: Integer) -> list(Byte) {
-    [Byte::from(value & 255), Byte::from((value >> 8) & 255), Byte::from((value >> 16) & 255), Byte::from((value >> 24) & 255)]
+	[
+		Byte::from(value & 255),
+		Byte::from((value >> 8) & 255),
+		Byte::from((value >> 16) & 255),
+		Byte::from((value >> 24) & 255),
+	]
 }
 
 ideal fn is_immediate(value: Integer) -> Boolean {
-    value < 0x80000000 || value >= 0xFFFFFFFF80000000
+	value < 0x80000000 || value >= 0xFFFFFFFF80000000
 }
 
 ideal fn indirect(reg: Register, base: Register) -> list(Byte) {
-    let index: list(Byte) = if base.code & 7 == 4 { [0x24] } else { [] };
-    [Byte::from(0x80 | ((reg.code & 7) << 3) | (base.code & 7))] ++ index
+	let index: list(Byte) = if base.code & 7 == 4 { [0x24] } else { [] };
+	[Byte::from(0x80 | ((reg.code & 7) << 3) | (base.code & 7))] ++ index
 }
 
-ideal fn at_memory(narrow: Byte, wide: Byte, reg: Register, base: Register, offset: Integer, size: Integer) -> list(Byte) {
-    let prefix: list(Byte) = if size == 2 { [0x66] } else { [] };
-    let opcode: Byte = if size == 1 { narrow } else { wide };
-    prefix ++ rex(size == 8, RAX, base) ++ [opcode] ++ indirect(reg, base) ++ immediate(offset)
+ideal fn at_memory(
+	narrow: Byte,
+	wide: Byte,
+	reg: Register,
+	base: Register,
+	offset: Integer,
+	size: Integer,
+) -> list(Byte) {
+	let prefix: list(Byte) = if size == 2 { [0x66] } else { [] };
+	let opcode: Byte = if size == 1 { narrow } else { wide };
+	prefix ++ rex(size == 8, RAX, base) ++ [opcode] ++ indirect(reg, base) ++ immediate(offset)
 }
 
-ideal fn store_constant_at(base: Register, offset: Integer, size: Integer, value: Integer) -> list(Byte) {
-    at_memory(0xC6, 0xC7, RAX, base, offset, size) ++ little_endian(value, if size == 8 { 4 } else { size })
+ideal fn store_constant_at(base: Register, offset: Integer, size: Integer, value: Integer) -> list(
+	Byte
+) {
+	at_memory(0xC6, 0xC7, RAX, base, offset, size)
+		++ little_endian(value, if size == 8 { 4 } else { size })
 }
 
 ideal fn mov_ri(to: Register, value: Integer) -> list(Byte) {
-    let wide = value < 0 || value > 0xFFFFFFFF;
-    rex(wide, RAX, to) ++ [Byte::from(0xB8 | (to.code & 7))] ++ little_endian(value, if wide { 8 } else { 4 })
+	let wide = value < 0 || value > 0xFFFFFFFF;
+	rex(wide, RAX, to)
+		++ [Byte::from(0xB8 | (to.code & 7))]
+		++ little_endian(value, if wide { 8 } else { 4 })
 }
 
 ideal fn mov_rr(to: Register, from: Register) -> list(Byte) {
-    if to.code == from.code {
-        return [];
-    }
-    rex(true, from, to) ++ [0x89] ++ direct(from.code, to)
+	if to.code == from.code {
+		return [];
+	}
+	rex(true, from, to) ++ [0x89] ++ direct(from.code, to)
 }
 
 ideal fn load_through(to: Register, base: Register, size: Integer) -> list(Byte)
-    where size == 1 || size == 2 || size == 4 || size == 8
+	where size == 1 || size == 2 || size == 4 || size == 8
 {
-    let opcode: list(Byte) = if size == 8 || size == 4 { [0x8B] } else if size == 2 { [0x0F, 0xB7] } else { [0x0F, 0xB6] };
-    rex(size == 8, to, base) ++ opcode ++ indirect(to, base)
+	let opcode: list(Byte) = if size == 8 || size == 4 {
+		[0x8B]
+	} else if size == 2 {
+		[0x0F, 0xB7]
+	} else {
+		[0x0F, 0xB6]
+	};
+	rex(size == 8, to, base) ++ opcode ++ indirect(to, base)
 }
 
 ideal fn store_through(base: Register, from: Register, size: Integer) -> list(Byte)
-    where size == 1 || size == 2 || size == 4 || size == 8
+	where size == 1 || size == 2 || size == 4 || size == 8
 {
-    let prefix: list(Byte) = if size == 2 { [0x66] } else { [] };
-    let opcode: list(Byte) = if size == 1 { [0x88] } else { [0x89] };
-    prefix ++ rex(size == 8, from, base) ++ opcode ++ indirect(from, base)
+	let prefix: list(Byte) = if size == 2 { [0x66] } else { [] };
+	let opcode: list(Byte) = if size == 1 { [0x88] } else { [0x89] };
+	prefix ++ rex(size == 8, from, base) ++ opcode ++ indirect(from, base)
 }
 
 ideal fn sign_extend(to: Register, from: Register, size: Integer) -> list(Byte)
-    where size == 1 || size == 2 || size == 4 || size == 8
+	where size == 1 || size == 2 || size == 4 || size == 8
 {
-    if size == 8 {
-        return if to.code == from.code { [] } else { mov_rr(to, from) };
-    }
-    let opcode: list(Byte) = if size == 4 { [0x63] } else if size == 2 { [0x0F, 0xBF] } else { [0x0F, 0xBE] };
-    rex(true, to, from) ++ opcode ++ direct(to.code, from)
+	if size == 8 {
+		return if to.code == from.code { [] } else { mov_rr(to, from) };
+	}
+	let opcode: list(Byte) = if size == 4 {
+		[0x63]
+	} else if size == 2 {
+		[0x0F, 0xBF]
+	} else {
+		[0x0F, 0xBE]
+	};
+	rex(true, to, from) ++ opcode ++ direct(to.code, from)
 }
 
 ideal fn zero_extend(to: Register, from: Register, size: Integer) -> list(Byte)
-    where size == 1 || size == 2 || size == 4 || size == 8
+	where size == 1 || size == 2 || size == 4 || size == 8
 {
-    if size == 8 {
-        return if to.code == from.code { [] } else { mov_rr(to, from) };
-    }
-    if size == 4 {
-        return rex(false, from, to) ++ [0x89] ++ direct(from.code, to);
-    }
-    let opcode: Byte = if size == 2 { 0xB7 } else { 0xB6 };
-    rex(true, to, from) ++ [0x0F, opcode] ++ direct(to.code, from)
+	if size == 8 {
+		return if to.code == from.code { [] } else { mov_rr(to, from) };
+	}
+	if size == 4 {
+		return rex(false, from, to) ++ [0x89] ++ direct(from.code, to);
+	}
+	let opcode: Byte = if size == 2 { 0xB7 } else { 0xB6 };
+	rex(true, to, from) ++ [0x0F, opcode] ++ direct(to.code, from)
 }
 
 ideal fn lea(to: Register, base: Register, offset: Integer) -> list(Byte) {
-    rex(true, to, base) ++ [0x8D] ++ indirect(to, base) ++ immediate(offset)
+	rex(true, to, base) ++ [0x8D] ++ indirect(to, base) ++ immediate(offset)
 }
 
 ideal fn lea_scaled(to: Register, base: Register, index: Register, scale: Integer) -> list(Byte)
-    where scale == 1 || scale == 2 || scale == 4 || scale == 8
+	where scale == 1 || scale == 2 || scale == 4 || scale == 8
 {
-    let extension = 0x48 | (((to.code >> 3) & 1) << 2) | (((index.code >> 3) & 1) << 1) | ((base.code >> 3) & 1);
-    let power = if scale == 8 { 3 } else if scale == 4 { 2 } else if scale == 2 { 1 } else { 0 };
-    let displaced = base.code & 7 == 5;
-    let mode = if displaced { 0x44 } else { 0x04 };
-    let displacement: list(Byte) = if displaced { [0x00] } else { [] };
-    [Byte::from(extension), 0x8D, Byte::from(mode | ((to.code & 7) << 3)), Byte::from((power << 6) | ((index.code & 7) << 3) | (base.code & 7))] ++ displacement
+	let extension = 0x48
+		| (((to.code >> 3) & 1) << 2)
+		| (((index.code >> 3) & 1) << 1)
+		| ((base.code >> 3) & 1);
+	let power = if scale == 8 { 3 } else if scale == 4 { 2 } else if scale == 2 { 1 } else { 0 };
+	let displaced = base.code & 7 == 5;
+	let mode = if displaced { 0x44 } else { 0x04 };
+	let displacement: list(Byte) = if displaced { [0x00] } else { [] };
+	[
+		Byte::from(extension),
+		0x8D,
+		Byte::from(mode | ((to.code & 7) << 3)),
+		Byte::from((power << 6) | ((index.code & 7) << 3) | (base.code & 7)),
+	]
+		++ displacement
 }
 
 ideal fn lea_ahead(to: Register, distance: Integer) -> list(Byte) {
-    rex(true, to, RAX) ++ [0x8D, Byte::from(((to.code & 7) << 3) | 5)] ++ immediate(distance)
+	rex(true, to, RAX) ++ [0x8D, Byte::from(((to.code & 7) << 3) | 5)] ++ immediate(distance)
 }
 
 ideal fn alu(opcode: Byte, to: Register, from: Register) -> list(Byte) {
-    rex(true, from, to) ++ [opcode] ++ direct(from.code, to)
+	rex(true, from, to) ++ [opcode] ++ direct(from.code, to)
 }
 
 ideal fn set_bit(to: Register, bit: Integer) -> list(Byte) {
-    rex(true, RAX, to) ++ [0x0F, 0xBA] ++ direct(5, to) ++ [Byte::from(bit)]
+	rex(true, RAX, to) ++ [0x0F, 0xBA] ++ direct(5, to) ++ [Byte::from(bit)]
 }
 
 ideal fn imul(to: Register, from: Register) -> list(Byte) {
-    rex(true, to, from) ++ [0x0F, 0xAF] ++ direct(to.code, from)
+	rex(true, to, from) ++ [0x0F, 0xAF] ++ direct(to.code, from)
 }
 
 ideal fn imul_ri(to: Register, from: Register, value: Integer) -> list(Byte) {
-    rex(true, to, from) ++ [0x69] ++ direct(to.code, from) ++ immediate(value)
+	rex(true, to, from) ++ [0x69] ++ direct(to.code, from) ++ immediate(value)
 }
 
 ideal fn shift(kind: Integer, value: Register, bytes: Integer) -> list(Byte) {
-    rex(bytes == 8, RAX, value) ++ [0xD3] ++ direct(kind, value)
+	rex(bytes == 8, RAX, value) ++ [0xD3] ++ direct(kind, value)
 }
 
 ideal fn unary(kind: Integer, value: Register) -> list(Byte) {
-    rex(true, RAX, value) ++ [0xF7] ++ direct(kind, value)
+	rex(true, RAX, value) ++ [0xF7] ++ direct(kind, value)
 }
 
 ideal fn alu_ri(opcode: Byte, to: Register, value: Integer) -> list(Byte) {
-    rex(true, RAX, to) ++ [0x81] ++ direct(opcode >> 3, to) ++ immediate(value)
+	rex(true, RAX, to) ++ [0x81] ++ direct(opcode >> 3, to) ++ immediate(value)
 }
 
 ideal fn shift_ri(kind: Integer, value: Register, count: Integer, bytes: Integer) -> list(Byte) {
-    rex(bytes == 8, RAX, value) ++ [0xC1] ++ direct(kind, value) ++ [Byte::from(count)]
+	rex(bytes == 8, RAX, value) ++ [0xC1] ++ direct(kind, value) ++ [Byte::from(count)]
 }
 
 ideal fn set(condition: Integer, to: Register) -> list(Byte) {
-    rex(false, RAX, to) ++ [0x0F, Byte::from(0x90 | condition)] ++ direct(0, to)
+	rex(false, RAX, to) ++ [0x0F, Byte::from(0x90 | condition)] ++ direct(0, to)
 }
 
 ideal fn compare(left: Register, right: Register, bytes: Integer) -> list(Byte) {
-    let prefix: list(Byte) = if bytes == 2 { [0x66] } else { [] };
-    let opcode: Byte = if bytes == 1 { 0x38 } else { CMP };
-    prefix ++ rex(bytes == 8, right, left) ++ [opcode] ++ direct(right.code, left)
+	let prefix: list(Byte) = if bytes == 2 { [0x66] } else { [] };
+	let opcode: Byte = if bytes == 1 { 0x38 } else { CMP };
+	prefix ++ rex(bytes == 8, right, left) ++ [opcode] ++ direct(right.code, left)
 }
 
 ideal fn jump_on(condition: Integer, distance: Integer) -> list(Byte) {
-    [0x0F, Byte::from(0x80 | condition)] ++ immediate(distance)
+	[0x0F, Byte::from(0x80 | condition)] ++ immediate(distance)
 }
 
 ideal fn push_r(from: Register) -> list(Byte) {
-    rex(false, RAX, from) ++ [Byte::from(0x50 | (from.code & 7))]
+	rex(false, RAX, from) ++ [Byte::from(0x50 | (from.code & 7))]
 }
 
 ideal fn pop_r(to: Register) -> list(Byte) {
-    rex(false, RAX, to) ++ [Byte::from(0x58 | (to.code & 7))]
+	rex(false, RAX, to) ++ [Byte::from(0x58 | (to.code & 7))]
 }
 
 ideal fn system_call(number: Integer) -> list(Byte) {
-    mov_ri(RAX, number) ++ SYSCALL
+	mov_ri(RAX, number) ++ SYSCALL
 }

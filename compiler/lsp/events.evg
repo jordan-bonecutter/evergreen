@@ -9,36 +9,49 @@ use platform::system::close;
 const ROOM = 8;
 
 type Events = struct {
-    descriptor: isize;
-    ready: Vec(EpollEvent);
+	descriptor: isize;
+	ready: Vec(EpollEvent);
 };
 
 impl Events {
-    fn new() -> Self {
-        Self { descriptor: epoll_create1(0), ready: Vec(EpollEvent)::filled(EpollEvent { events: 0, task: 0, spare: 0 }, ROOM) }
-    }
+	fn new() -> Self {
+		Self {
+			descriptor: epoll_create1(0),
+			ready: Vec(EpollEvent)::filled(EpollEvent { events: 0, task: 0, spare: 0 }, ROOM),
+		}
+	}
 
-    method& watch(source: isize, tag: u32) {
-        epoll_ctl(self.descriptor, ADD, source, &EpollEvent { events: READABLE, task: tag, spare: 0 });
-    }
+	method& watch(source: isize, tag: u32) {
+		epoll_ctl(
+			self.descriptor,
+			ADD,
+			source,
+			&EpollEvent { events: READABLE, task: tag, spare: 0 },
+		);
+	}
 
-    method drop() {
-        close(self.descriptor);
-    }
+	method drop() {
+		close(self.descriptor);
+	}
 
-    mut method& wait(milliseconds: isize) -> Vec(usize) {
-        let woken = Vec(usize)::new();
-        let room = self.ready.len;
-        if room == 0 {
-            return woken;
-        }
-        let count = epoll_wait(self.descriptor, &mut self.ready.data[0..room] as &mut array_head(EpollEvent), room, milliseconds);
-        if count <= 0 {
-            return woken;
-        }
-        for i in 0..count.into_usize().min(room) {
-            woken.push(self.ready[i].task.into_usize());
-        }
-        woken
-    }
+	mut method& wait(milliseconds: isize) -> Vec(usize) {
+		let woken = Vec(usize)::new();
+		let room = self.ready.len;
+		if room == 0 {
+			return woken;
+		}
+		let count = epoll_wait(
+			self.descriptor,
+			&mut self.ready.data[0..room] as &mut array_head(EpollEvent),
+			room,
+			milliseconds,
+		);
+		if count <= 0 {
+			return woken;
+		}
+		for i in 0..count.into_usize().min(room) {
+			woken.push(self.ready[i].task.into_usize());
+		}
+		woken
+	}
 }

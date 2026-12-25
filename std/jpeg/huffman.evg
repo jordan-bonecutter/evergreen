@@ -7,95 +7,114 @@ const ENTRIES = 1024;
 const MASK = 1023;
 
 type Huffman = struct {
-    counts: array(u32, 17);
-    firsts: array(u32, 17);
-    starts: array(u32, 17);
-    values: array(u8, 256);
-    ahead: array(u16, 1024);
-    coefficients: array(u32, 1024);
+	counts: array(u32, 17);
+	firsts: array(u32, 17);
+	starts: array(u32, 17);
+	values: array(u8, 256);
+	ahead: array(u16, 1024);
+	coefficients: array(u32, 1024);
 };
 
 fn coefficient(symbol: u8, length: u32, slot: u32) -> u32 {
-    let size = (symbol & 15).into_u32();
-    if size == 0 || length + size > 10 {
-        return 0;
-    }
-    let bits = (slot >> (10 - length - size)) & ((1 << size) - 1);
-    let value = if bits >= 1 << (size - 1) { bits.into_i32_trunc() } else { bits.into_i32_trunc() - (1 << size).into_i32_trunc() + 1 };
-    ((value.into_u32_trunc()) << 16) | (((symbol >> 4).into_u32()) << 8) | (length + size)
+	let size = (symbol & 15).into_u32();
+	if size == 0 || length + size > 10 {
+		return 0;
+	}
+	let bits = (slot >> (10 - length - size)) & ((1 << size) - 1);
+	let value = if bits >= 1 << (size - 1) {
+		bits.into_i32_trunc()
+	} else {
+		bits.into_i32_trunc() - (1 << size).into_i32_trunc() + 1
+	};
+	((value.into_u32_trunc()) << 16) | (((symbol >> 4).into_u32()) << 8) | (length + size)
 }
 
 impl Huffman {
-    fn empty() -> Huffman {
-        Huffman { counts: [0; 17], firsts: [0; 17], starts: [0; 17], values: [0; 256], ahead: [0; 1024], coefficients: [0; 1024] }
-    }
+	fn empty() -> Huffman {
+		Huffman {
+			counts: [0; 17],
+			firsts: [0; 17],
+			starts: [0; 17],
+			values: [0; 256],
+			ahead: [0; 1024],
+			coefficients: [0; 1024],
+		}
+	}
 
-    fn of(counts: str, values: str) -> Option(Huffman) {
-        let table = Self::empty();
-        if counts.len != LONGEST || values.len > MOST {
-            return Option(Huffman)::none();
-        }
-        let code: u32 = 0;
-        let total: u32 = 0;
-        for length in 1..17 {
-            let count = counts.data[length - 1].into_u32();
-            table.counts[length] = count;
-            table.firsts[length] = code;
-            table.starts[length] = total;
-            code += count;
-            total += count;
-            if code > 1 << (length.into_u32()) {
-                return Option(Huffman)::none();
-            }
-            code = code << 1;
-        }
-        if total.into_usize() != values.len {
-            return Option(Huffman)::none();
-        }
-        for at in 0..values.len {
-            table.values[at] = values.data[at];
-        }
-        table.look_ahead();
-        Option(Huffman)::some(table)
-    }
+	fn of(counts: str, values: str) -> Option(Huffman) {
+		let table = Self::empty();
+		if counts.len != LONGEST || values.len > MOST {
+			return Option(Huffman)::none();
+		}
+		let code: u32 = 0;
+		let total: u32 = 0;
+		for length in 1..17 {
+			let count = counts.data[length - 1].into_u32();
+			table.counts[length] = count;
+			table.firsts[length] = code;
+			table.starts[length] = total;
+			code += count;
+			total += count;
+			if code > 1 << (length.into_u32()) {
+				return Option(Huffman)::none();
+			}
+			code = code << 1;
+		}
+		if total.into_usize() != values.len {
+			return Option(Huffman)::none();
+		}
+		for at in 0..values.len {
+			table.values[at] = values.data[at];
+		}
+		table.look_ahead();
+		Option(Huffman)::some(table)
+	}
 
-    mut method& look_ahead() {
-        for length in 1..11 {
-            let spread = 1 << (10 - length.into_u32());
-            for index in 0..self.counts[length] {
-                let at = (self.starts[length] + index).into_usize();
-                let first = ((self.firsts[length] + index) * spread).into_usize();
-                if at < MOST && first <= ENTRIES && spread.into_usize() <= ENTRIES - first {
-                    let entry = ((length.into_u16()) << 8) | self.values[at].into_u16();
-                    for slot in first..first + spread.into_usize() {
-                        self.ahead[slot] = entry;
-                        self.coefficients[slot] = coefficient(self.values[at], length.into_u32(), slot.into_u32());
-                    }
-                }
-            }
-        }
-    }
+	mut method& look_ahead() {
+		for length in 1..11 {
+			let spread = 1 << (10 - length.into_u32());
+			for index in 0..self.counts[length] {
+				let at = (self.starts[length] + index).into_usize();
+				let first = ((self.firsts[length] + index) * spread).into_usize();
+				if at < MOST && first <= ENTRIES && spread.into_usize() <= ENTRIES - first {
+					let entry = ((length.into_u16()) << 8) | self.values[at].into_u16();
+					for slot in first..first + spread.into_usize() {
+						self.ahead[slot] = entry;
+						self.coefficients[slot] = coefficient(
+							self.values[at],
+							length.into_u32(),
+							slot.into_u32(),
+						);
+					}
+				}
+			}
+		}
+	}
 
-    method& decode(bits: &mut Bits) -> Option(u8) {
-        let entry = self.ahead[(bits.peek(AHEAD).into_usize_trunc()) & MASK];
-        if entry > 255 {
-            bits.skip((entry >> 8).into_u64());
-            return Option(u8)::some(entry.into_u8_trunc());
-        }
-        self.long_code(bits)
-    }
+	method& decode(bits: &mut Bits) -> Option(u8) {
+		let entry = self.ahead[(bits.peek(AHEAD).into_usize_trunc()) & MASK];
+		if entry > 255 {
+			bits.skip((entry >> 8).into_u64());
+			return Option(u8)::some(entry.into_u8_trunc());
+		}
+		self.long_code(bits)
+	}
 
-    #[no_inline]
-    method& long_code(bits: &mut Bits) -> Option(u8) {
-        for length in 11..17 {
-            let code = bits.peek(length.into_u64()).into_u32_trunc();
-            let offset = code - self.firsts[length];
-            if code >= self.firsts[length] && offset < self.counts[length] {
-                let at = (self.starts[length] + offset).into_usize();
-                bits.skip(length.into_u64());
-                return if at < MOST { Option(u8)::some(self.values[at]) } else { Option(u8)::none() };
-            }
-        }
-        Option(u8)::none()
-    }
+	#[no_inline]
+	method& long_code(bits: &mut Bits) -> Option(u8) {
+		for length in 11..17 {
+			let code = bits.peek(length.into_u64()).into_u32_trunc();
+			let offset = code - self.firsts[length];
+			if code >= self.firsts[length] && offset < self.counts[length] {
+				let at = (self.starts[length] + offset).into_usize();
+				bits.skip(length.into_u64());
+				return if at < MOST {
+					Option(u8)::some(self.values[at])
+				} else {
+					Option(u8)::none()
+				};
+			}
+		}
+		Option(u8)::none()
+	}
 }

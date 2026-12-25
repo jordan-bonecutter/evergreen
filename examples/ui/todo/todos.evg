@@ -7,102 +7,121 @@ use todo::Todo;
 type Html = Node<Message>;
 
 type Todos = struct {
-    items: Vec<Todo>;
-    draft: String;
-    only: Option<bool>;
-    made: usize;
+	items: Vec<Todo>;
+	draft: String;
+	only: Option<bool>;
+	made: usize;
 };
 
 impl Todos {
-    fn new() -> Self {
-        Self { items: Vec<Todo>::new(), draft: String::new(), only: Option<bool>::none(), made: 0 }
-    }
+	fn new() -> Self {
+		Self { items: Vec<Todo>::new(), draft: String::new(), only: Option<bool>::none(), made: 0 }
+	}
 
-    method& shows(todo: &Todo) -> bool {
-        self.only is None || self.only.unwrap() == todo.done
-    }
+	method& shows(todo: &Todo) -> bool {
+		self.only is None || self.only.unwrap() == todo.done
+	}
 
-    method& open() -> usize {
-        let count: usize = 0;
-        for todo in self.items.iter() {
-            if !todo.done {
-                count += 1;
-            }
-        }
-        count
-    }
+	method& open() -> usize {
+		let count: usize = 0;
+		for todo in self.items.iter() {
+			if !todo.done {
+				count += 1;
+			}
+		}
+		count
+	}
 
-    mut method& add() {
-        if self.draft.len() == 0 {
-            return;
-        }
-        self.made += 1;
-        self.items.push(Todo { id: self.made, title: self.draft.copy(), done: false });
-        self.draft.clear();
-    }
+	mut method& add() {
+		if self.draft.len() == 0 {
+			return;
+		}
+		self.made += 1;
+		self.items.push(Todo { id: self.made, title: self.draft.copy(), done: false });
+		self.draft.clear();
+	}
 
-    mut method& toggle(todo: usize) {
-        for item in &mut self.items {
-            if item.id == todo {
-                item.done = !item.done;
-            }
-        }
-    }
+	mut method& toggle(todo: usize) {
+		for item in &mut self.items {
+			if item.id == todo {
+				item.done = !item.done;
+			}
+		}
+	}
 
-    method& place(todo: usize) -> Option<usize> {
-        for at in 0..self.items.len {
-            if self.items[at].id == todo {
-                return Option<usize>::some(at);
-            }
-        }
-        Option<usize>::none()
-    }
+	method& place(todo: usize) -> Option<usize> {
+		for at in 0..self.items.len {
+			if self.items[at].id == todo {
+				return Option<usize>::some(at);
+			}
+		}
+		Option<usize>::none()
+	}
 
-    mut method& delete(todo: usize) {
-        let at = self.place(todo);
-        if at is Some {
-            self.items.remove(at.unwrap());
-        }
-    }
+	mut method& delete(todo: usize) {
+		let at = self.place(todo);
+		if at is Some {
+			self.items.remove(at.unwrap());
+		}
+	}
 
-    method& choice(label: String, only: Option<bool>, message: Message) -> Html {
-        let chosen = self.only is Some == only is Some && self.only.or(false) == only.or(false);
-        Html::button(label).flag("disabled", chosen).on_click(message)
-    }
+	method& choice(label: String, only: Option<bool>, message: Message) -> Html {
+		let chosen = self.only is Some == only is Some && self.only.or(false) == only.or(false);
+		Html::button(label).flag("disabled", chosen).on_click(message)
+	}
 }
 
 impl App<Message> for Todos {
-    mut method& update(message: Message, event: &Event) {
-        match message {
-            Typed => { self.draft = event.value.copy(); }
-            Key => {
-                if event.key.as_str() == "Enter" {
-                    self.add();
-                }
-            }
-            Add => { self.add(); }
-            Toggle(todo) => { self.toggle(todo); }
-            Delete(todo) => { self.delete(todo); }
-            ShowAll => { self.only = Option<bool>::none(); }
-            ShowOpen => { self.only = Option<bool>::some(false); }
-            ShowDone => { self.only = Option<bool>::some(true); }
-        }
-    }
+	mut method& update(message: Message, event: &Event) {
+		match message {
+			Typed => {
+				self.draft = event.value.copy();
+			}
+			Key => {
+				if event.key.as_str() == "Enter" {
+					self.add();
+				}
+			}
+			Add => {
+				self.add();
+			}
+			Toggle(todo) => {
+				self.toggle(todo);
+			}
+			Delete(todo) => {
+				self.delete(todo);
+			}
+			ShowAll => {
+				self.only = Option<bool>::none();
+			}
+			ShowOpen => {
+				self.only = Option<bool>::some(false);
+			}
+			ShowDone => {
+				self.only = Option<bool>::some(true);
+			}
+		}
+	}
 
-    method& view() -> Html {
-        let list = Html::new("ul");
-        for todo in self.items.iter() {
-            if self.shows(todo) {
-                list = list.with(todo.view());
-            }
-        }
-        Html::div()
-            .with(Html::input(self.draft.copy()).attribute("placeholder", "What needs doing?").on_input(Message::Typed()).on_keydown(Message::Key()))
-            .with(Html::button("Add").on_click(Message::Add()))
-            .with(list)
-            .with(self.choice("All", Option<bool>::none(), Message::ShowAll()))
-            .with(self.choice("Open", Option<bool>::some(false), Message::ShowOpen()))
-            .with(self.choice("Done", Option<bool>::some(true), Message::ShowDone()))
-            .with(Html::span("{self.open()} open"))
-    }
+	method& view() -> Html {
+		let list = Html::new("ul");
+		for todo in self.items.iter() {
+			if self.shows(todo) {
+				list = list.with(todo.view());
+			}
+		}
+		Html::div()
+			.with(
+				Html::input(self.draft.copy())
+					.attribute("placeholder", "What needs doing?")
+					.on_input(Message::Typed())
+					.on_keydown(Message::Key())
+			)
+			.with(Html::button("Add").on_click(Message::Add()))
+			.with(list)
+			.with(self.choice("All", Option<bool>::none(), Message::ShowAll()))
+			.with(self.choice("Open", Option<bool>::some(false), Message::ShowOpen()))
+			.with(self.choice("Done", Option<bool>::some(true), Message::ShowDone()))
+			.with(Html::span("{self.open()} open"))
+	}
 }

@@ -1,107 +1,119 @@
 use std::iterator::Iterator;
 
 type Down = struct {
-    left: usize;
+	left: usize;
 };
 
 impl Iterator for Down {
-    type Item = usize;
+	type Item = usize;
 
-    mut method& next() -> Option(usize) {
-        if self.left == 0 {
-            return Option(usize)::none();
-        }
-        self.left -= 1;
-        Option(usize)::some(self.left)
-    }
+	mut method& next() -> Option(usize) {
+		if self.left == 0 {
+			return Option(usize)::none();
+		}
+		self.left -= 1;
+		Option(usize)::some(self.left)
+	}
 }
 
 type Both<A: Iterator, B: Iterator, T> = struct {
-    first: A;
-    second: B;
-    otherwise: T;
+	first: A;
+	second: B;
+	otherwise: T;
 } where T == A::Item && A::Item == B::Item;
 
 impl<A, B, T> Both<A, B, T> {
-    method last() -> T {
-        let first = self.first;
-        let second = self.second;
-        let found = first.next();
-        if found is Some {
-            return found.unwrap();
-        }
-        let other: Option<T> = second.next();
-        if other is Some {
-            return other.unwrap();
-        }
-        self.otherwise
-    }
+	method last() -> T {
+		let first = self.first;
+		let second = self.second;
+		let found = first.next();
+		if found is Some {
+			return found.unwrap();
+		}
+		let other: Option<T> = second.next();
+		if other is Some {
+			return other.unwrap();
+		}
+		self.otherwise
+	}
 }
 
 impl<A, B, T> Both<A, B, T> where !needs_drop(T) && B::Item == usize {
-    method sum() -> usize {
-        let second = self.second;
-        total(second, 1)
-    }
+	method sum() -> usize {
+		let second = self.second;
+		total(second, 1)
+	}
 }
 
 type Held<A: Iterator> = struct {
-    items: A;
+	items: A;
 };
 
 impl<A> Held<A> {
-    method same<B: Iterator>(other: B, by: usize) -> usize where by != 0 && B::Item == A::Item {
-        let mine = self.items;
-        let others = other;
-        let found: Option<A::Item> = mine.next();
-        found = others.next();
-        if found is Some { 10 / by } else { 0 }
-    }
+	method same<B: Iterator>(other: B, by: usize) -> usize where by != 0 && B::Item == A::Item {
+		let mine = self.items;
+		let others = other;
+		let found: Option<A::Item> = mine.next();
+		found = others.next();
+		if found is Some { 10 / by } else { 0 }
+	}
 }
 
 impl<A> Held<A> where A::Item == usize {
-    method first() -> usize {
-        let items = self.items;
-        let found: Option<usize> = items.next();
-        if found is Some { found.unwrap() } else { 0 }
-    }
+	method first() -> usize {
+		let items = self.items;
+		let found: Option<usize> = items.next();
+		if found is Some { found.unwrap() } else { 0 }
+	}
 }
 
 fn total<A: Iterator>(items: A, by: usize) -> usize where by != 0 && A::Item == usize {
-    let sum: usize = 0;
-    for item in items {
-        sum += item;
-    }
-    sum / by
+	let sum: usize = 0;
+	for item in items {
+		sum += item;
+	}
+	sum / by
 }
 
 fn first_of<A: Iterator, T>(items: A, otherwise: T, by: usize) -> T where T == A::Item && 0 < by {
-    let found = items.next();
-    if found is Some {
-        return found.unwrap();
-    }
-    otherwise
+	let found = items.next();
+	if found is Some {
+		return found.unwrap();
+	}
+	otherwise
 }
 
-fn chained<A: Iterator, B: Iterator, C: Iterator>(first: A, second: B, third: C, by: usize) -> usize where (A::Item == C::Item && by != 0) && (by < 9 && (B::Item == C::Item && usize == A::Item)) {
-    let found: Option<usize> = first.next();
-    found = second.next();
-    found = third.next();
-    if found is Some { found.unwrap() / by } else { 0 }
+fn chained<A: Iterator, B: Iterator, C: Iterator>(first: A, second: B, third: C, by: usize) -> usize
+	where (A::Item == C::Item && by != 0) && (by < 9 && (B::Item == C::Item && usize == A::Item))
+{
+	let found: Option<usize> = first.next();
+	found = second.next();
+	found = third.next();
+	if found is Some { found.unwrap() / by } else { 0 }
 }
 
 fn through<A: Iterator>(items: A) -> usize where A::Item == usize && true {
-    Held<A> { items: items }.first()
+	Held<A> { items: items }.first()
 }
 
-fn tagged<A: Iterator>(value: A::Item | (), items: A, by: usize) -> bool where by != 0 && typeof(value) == A::Item && !needs_drop(A::Item) {
-    let held = value as A::Item;
-    true
+fn tagged<A: Iterator>(value: A::Item | (), items: A, by: usize) -> bool
+	where by != 0 && typeof(value) == A::Item && !needs_drop(A::Item)
+{
+	let held = value as A::Item;
+	true
 }
 
 fn main() {
-    let both = Both<Down, Down, usize> { first: Down { left: 0 }, second: Down { left: 4 }, otherwise: 9 };
-    print("{both.last()} {both.sum()}\n");
-    print("{total(Down { left: 5 }, 2)} {first_of("a b".split(32), "none", 1)} {chained(Down { left: 1 }, Down { left: 2 }, Down { left: 9 }, 4)}\n");
-    print("{Held<Down> { items: Down { left: 3 } }.same(Down { left: 1 }, 5)} {through(Down { left: 7 })}\n");
+	let both = Both<Down, Down, usize> {
+		first: Down { left: 0 },
+		second: Down { left: 4 },
+		otherwise: 9,
+	};
+	print("{both.last()} {both.sum()}\n");
+	print(
+		"{total(Down { left: 5 }, 2)} {first_of("a b".split(32), "none", 1)} {chained(Down { left: 1 }, Down { left: 2 }, Down { left: 9 }, 4)}\n"
+	);
+	print(
+		"{Held<Down> { items: Down { left: 3 } }.same(Down { left: 1 }, 5)} {through(Down { left: 7 })}\n"
+	);
 }

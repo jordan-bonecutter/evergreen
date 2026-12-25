@@ -25,571 +25,802 @@ use type_info::TypeInfo;
 use value::Value;
 
 type Proofs = struct {
-    proven: Proven;
-    salt: Digest;
-    key: Digest;
-    memo: Vec(Digest);
-    areas: Vec(Digest);
-    twins: HashMap(usize, usize);
-    stack: Vec(usize);
-    reach: usize;
-    sound: bool;
-    casts: usize;
-    pledges: Vec(usize);
+	proven: Proven;
+	salt: Digest;
+	key: Digest;
+	memo: Vec(Digest);
+	areas: Vec(Digest);
+	twins: HashMap(usize, usize);
+	stack: Vec(usize);
+	reach: usize;
+	sound: bool;
+	casts: usize;
+	pledges: Vec(usize);
 };
 
 impl Proofs {
-    const TYPE = 0;
-    const CALLEE = 1;
-    const OP = 2;
-    const KINDS = 3;
+	const TYPE = 0;
+	const CALLEE = 1;
+	const OP = 2;
+	const KINDS = 3;
 
-    const STAMP = 0x504D415453475645;
+	const STAMP = 0x504D415453475645;
 
-    const PLAIN = (1 << Inst::COPY) | (1 << Inst::ADDRESS) | (1 << Inst::STORE) | (1 << Inst::OFFSET) | (1 << Inst::BLOCK) | (1 << Inst::LOOP) | (1 << Inst::IF) | (1 << Inst::ELSE) | (1 << Inst::END) | (1 << Inst::BRANCH) | (1 << Inst::RETURN) | (1 << Inst::LEAVE) | (1 << Inst::DROP) | (1 << Inst::BUILT) | (1 << Inst::GHOST) | (1 << Inst::REAL) | (1 << Inst::SPLIT) | (1 << Inst::CLAIM) | (1 << Inst::HOLD) | (1 << Inst::SUSPEND) | (1 << Inst::RESUME) | (1 << Inst::LEND) | (1 << Inst::TYPEOF) | (1 << Inst::LENGTH) | (1 << Inst::EVERY) | (1 << Inst::SHARE) | (1 << Inst::COUNT) | (1 << Inst::VIEW) | (1 << Inst::GUARD) | (1 << Inst::PLANE) | (1 << Inst::SELECT) | (1 << Inst::ITEMS) | (1 << Inst::VACANT);
-    const ODD = (1 << Inst::LITERAL) | (1 << Inst::DATA_ADDRESS) | (1 << Inst::LOAD) | (1 << Inst::ELEMENT) | (1 << Inst::OP) | (1 << Inst::CALL) | (1 << Inst::NUMBER) | (1 << Inst::RELATE) | (1 << Inst::TAG) | (1 << Inst::NARROW) | (1 << Inst::BIND) | (1 << Inst::ASK) | (1 << Inst::MARKER) | (1 << Inst::SURE) | (1 << Inst::REHOUSE) | (1 << Inst::IDEAL) | (1 << Inst::IDEALIZE);
+	const PLAIN = (1 << Inst::COPY)
+		| (1 << Inst::ADDRESS)
+		| (1 << Inst::STORE)
+		| (1 << Inst::OFFSET)
+		| (1 << Inst::BLOCK)
+		| (1 << Inst::LOOP)
+		| (1 << Inst::IF)
+		| (1 << Inst::ELSE)
+		| (1 << Inst::END)
+		| (1 << Inst::BRANCH)
+		| (1 << Inst::RETURN)
+		| (1 << Inst::LEAVE)
+		| (1 << Inst::DROP)
+		| (1 << Inst::BUILT)
+		| (1 << Inst::GHOST)
+		| (1 << Inst::REAL)
+		| (1 << Inst::SPLIT)
+		| (1 << Inst::CLAIM)
+		| (1 << Inst::HOLD)
+		| (1 << Inst::SUSPEND)
+		| (1 << Inst::RESUME)
+		| (1 << Inst::LEND)
+		| (1 << Inst::TYPEOF)
+		| (1 << Inst::LENGTH)
+		| (1 << Inst::EVERY)
+		| (1 << Inst::SHARE)
+		| (1 << Inst::COUNT)
+		| (1 << Inst::VIEW)
+		| (1 << Inst::GUARD)
+		| (1 << Inst::PLANE)
+		| (1 << Inst::SELECT)
+		| (1 << Inst::ITEMS)
+		| (1 << Inst::VACANT);
+	const ODD = (1 << Inst::LITERAL)
+		| (1 << Inst::DATA_ADDRESS)
+		| (1 << Inst::LOAD)
+		| (1 << Inst::ELEMENT)
+		| (1 << Inst::OP)
+		| (1 << Inst::CALL)
+		| (1 << Inst::NUMBER)
+		| (1 << Inst::RELATE)
+		| (1 << Inst::TAG)
+		| (1 << Inst::NARROW)
+		| (1 << Inst::BIND)
+		| (1 << Inst::ASK)
+		| (1 << Inst::MARKER)
+		| (1 << Inst::SURE)
+		| (1 << Inst::REHOUSE)
+		| (1 << Inst::IDEAL)
+		| (1 << Inst::IDEALIZE);
 
-    const BODY = 0;
-    const CONTRACT = 1;
-    const FACT = 2;
-    const RULE = 3;
+	const BODY = 0;
+	const CONTRACT = 1;
+	const FACT = 2;
+	const RULE = 3;
 
-    fn closed() -> Self {
-        Self::over(Proven::closed(), Digest::none())
-    }
+	fn closed() -> Self {
+		Self::over(Proven::closed(), Digest::none())
+	}
 
-    fn open(compiler: str) -> Self {
-        let binary = read_file(compiler);
-        if binary.is_none() {
-            return Self::closed();
-        }
-        let salt = identity(&binary.unwrap().bytes);
-        Self::over(Proven::open("{compiler}.proofs".leak().as_str(), salt), salt)
-    }
+	fn open(compiler: str) -> Self {
+		let binary = read_file(compiler);
+		if binary.is_none() {
+			return Self::closed();
+		}
+		let salt = identity(&binary.unwrap().bytes);
+		Self::over(Proven::open("{compiler}.proofs".leak().as_str(), salt), salt)
+	}
 
-    fn over(proven: Proven, salt: Digest) -> Self {
-        Self { proven: proven, salt: salt, key: Digest::none(), memo: Vec(Digest)::new(), areas: Vec(Digest)::new(), twins: HashMap(usize, usize)::new(), stack: Vec(usize)::new(), reach: usize::MAX, sound: false, casts: usize::MAX, pledges: Vec(usize)::new() }
-    }
+	fn over(proven: Proven, salt: Digest) -> Self {
+		Self {
+			proven: proven,
+			salt: salt,
+			key: Digest::none(),
+			memo: Vec(Digest)::new(),
+			areas: Vec(Digest)::new(),
+			twins: HashMap(usize, usize)::new(),
+			stack: Vec(usize)::new(),
+			reach: usize::MAX,
+			sound: false,
+			casts: usize::MAX,
+			pledges: Vec(usize)::new(),
+		}
+	}
 
-    mut method& known(lowering: &mut Lowering, borrows: &mut Borrows, index: usize) -> bool {
-        self.sound = self.proven.path.len != 0;
-        if !self.sound {
-            return false;
-        }
-        lowering.serving = index;
-        let made = self.salt;
-        made.take(lowering.evaluator.types.pointer_size);
-        made.take(borrows.word_size);
-        made.take((lowering.views.len != 0).into_usize());
-        made.take(lowering.heeds(index).into_usize());
-        self.code(lowering, borrows, BODY, index, &mut made);
-        made.join(self.node(lowering, borrows, index * KINDS + CALLEE));
-        self.ledger(borrows, index, &mut made);
-        self.key = made.sealed();
-        self.sound && self.proven.has(self.key)
-    }
+	mut method& known(lowering: &mut Lowering, borrows: &mut Borrows, index: usize) -> bool {
+		self.sound = self.proven.path.len != 0;
+		if !self.sound {
+			return false;
+		}
+		lowering.serving = index;
+		let made = self.salt;
+		made.take(lowering.evaluator.types.pointer_size);
+		made.take(borrows.word_size);
+		made.take((lowering.views.len != 0).into_usize());
+		made.take(lowering.heeds(index).into_usize());
+		self.code(lowering, borrows, BODY, index, &mut made);
+		made.join(self.node(lowering, borrows, index * KINDS + CALLEE));
+		self.ledger(borrows, index, &mut made);
+		self.key = made.sealed();
+		self.sound && self.proven.has(self.key)
+	}
 
-    mut method& learn() {
-        if self.sound {
-            self.proven.add(self.key);
-        }
-    }
+	mut method& learn() {
+		if self.sound {
+			self.proven.add(self.key);
+		}
+	}
 
-    mut method& code(lowering: &mut Lowering, borrows: &mut Borrows, which: usize, index: usize, into: &mut Digest) {
-        let casts = replace(usize)(&mut self.casts, usize::MAX);
-        let slots = stream(&mut lowering.program, which, index).slots.take();
-        into.take(slots.len);
-        for i in 0..slots.len {
-            let seen = Storage { size: into.word(slots[i].size), alignment: into.word(slots[i].alignment), incoming: into.maybe(slots[i].incoming), ty: 0, name: "", at: 0 };
-            self.ty(lowering, borrows, slots[i].ty, into);
-        }
-        stream(&mut lowering.program, which, index).slots = slots;
-        let insts = stream(&mut lowering.program, which, index).insts.take();
-        into.take(insts.len);
-        for i in 0..insts.len {
-            self.inst(lowering, borrows, &insts[i], into);
-        }
-        stream(&mut lowering.program, which, index).insts = insts;
-        self.casts = casts;
-    }
+	mut method& code(
+		lowering: &mut Lowering,
+		borrows: &mut Borrows,
+		which: usize,
+		index: usize,
+		into: &mut Digest,
+	) {
+		let casts = replace(usize)(&mut self.casts, usize::MAX);
+		let slots = stream(&mut lowering.program, which, index).slots.take();
+		into.take(slots.len);
+		for i in 0..slots.len {
+			let seen = Storage {
+				size: into.word(slots[i].size),
+				alignment: into.word(slots[i].alignment),
+				incoming: into.maybe(slots[i].incoming),
+				ty: 0,
+				name: "",
+				at: 0,
+			};
+			self.ty(lowering, borrows, slots[i].ty, into);
+		}
+		stream(&mut lowering.program, which, index).slots = slots;
+		let insts = stream(&mut lowering.program, which, index).insts.take();
+		into.take(insts.len);
+		for i in 0..insts.len {
+			self.inst(lowering, borrows, &insts[i], into);
+		}
+		stream(&mut lowering.program, which, index).insts = insts;
+		self.casts = casts;
+	}
 
-    mut method& inst(lowering: &mut Lowering, borrows: &mut Borrows, inst: &Inst, into: &mut Digest) {
-        let kind = inst.kind;
-        if kind >= 64 || ((PLAIN | ODD) >> kind) & 1 == 0 {
-            self.sound = false;
-            return;
-        }
-        if (ODD >> kind) & 1 != 0 {
-            self.odd(lowering, borrows, inst, into);
-            return;
-        }
-        let made = *into;
-        let seen = Inst {
-            kind: made.word(kind),
-            to: Place { slot: made.word(inst.to.slot), offset: made.word(inst.to.offset) },
-            from: Place { slot: made.word(inst.from.slot), offset: made.word(inst.from.offset) },
-            pointer: Place { slot: made.word(inst.pointer.slot), offset: made.word(inst.pointer.offset) },
-            size: made.word(inst.size),
-            offset: made.word(inst.offset),
-            number: made.word(inst.number),
-            list: made.word(inst.list),
-            count: made.word(inst.count),
-            ty: 0,
-            at: 0,
-        };
-        made.stir();
-        let key = inst.ty * KINDS;
-        if key < self.memo.len && self.memo[key].low != 0 {
-            made.join(self.memo[key]);
-            *into = made;
-            return;
-        }
-        *into = made;
-        self.ty(lowering, borrows, inst.ty, into);
-    }
+	mut method& inst(
+		lowering: &mut Lowering,
+		borrows: &mut Borrows,
+		inst: &Inst,
+		into: &mut Digest,
+	) {
+		let kind = inst.kind;
+		if kind >= 64 || ((PLAIN | ODD) >> kind) & 1 == 0 {
+			self.sound = false;
+			return;
+		}
+		if (ODD >> kind) & 1 != 0 {
+			self.odd(lowering, borrows, inst, into);
+			return;
+		}
+		let made = *into;
+		let seen = Inst {
+			kind: made.word(kind),
+			to: Place { slot: made.word(inst.to.slot), offset: made.word(inst.to.offset) },
+			from: Place { slot: made.word(inst.from.slot), offset: made.word(inst.from.offset) },
+			pointer: Place {
+				slot: made.word(inst.pointer.slot),
+				offset: made.word(inst.pointer.offset),
+			},
+			size: made.word(inst.size),
+			offset: made.word(inst.offset),
+			number: made.word(inst.number),
+			list: made.word(inst.list),
+			count: made.word(inst.count),
+			ty: 0,
+			at: 0,
+		};
+		made.stir();
+		let key = inst.ty * KINDS;
+		if key < self.memo.len && self.memo[key].low != 0 {
+			made.join(self.memo[key]);
+			*into = made;
+			return;
+		}
+		*into = made;
+		self.ty(lowering, borrows, inst.ty, into);
+	}
 
-    mut method& odd(lowering: &mut Lowering, borrows: &mut Borrows, inst: &Inst, into: &mut Digest) {
-        let kind = inst.kind;
-        let call = kind == Inst::CALL || kind == Inst::OP;
-        let typed = (kind == Inst::NUMBER && inst.ty == lowering.meta) || kind == Inst::TAG || kind == Inst::NARROW || kind == Inst::REHOUSE || kind == Inst::LOAD;
-        let supposed = kind == Inst::IDEAL || kind == Inst::IDEALIZE;
-        let cast = kind == Inst::SURE || (kind == Inst::NARROW && inst.list != 0);
-        if cast && self.casts == usize::MAX {
-            self.casts = inst.list;
-        }
-        let made = *into;
-        let seen = Inst {
-            kind: made.word(kind),
-            to: Place { slot: made.word(inst.to.slot), offset: made.word(inst.to.offset) },
-            from: Place { slot: made.word(inst.from.slot), offset: made.word(inst.from.offset) },
-            pointer: Place { slot: made.word(inst.pointer.slot), offset: made.word(inst.pointer.offset) },
-            size: if kind == Inst::RELATE { 0 } else { made.word(inst.size) },
-            offset: if kind == Inst::RELATE || kind == Inst::ELEMENT { 0 } else { made.word(inst.offset) },
-            number: if call || typed || supposed || kind == Inst::DATA_ADDRESS || kind == Inst::MARKER { 0 } else { made.word(inst.number) },
-            list: if call || kind == Inst::LITERAL || kind == Inst::IDEALIZE { 0 } else { made.word(if cast { inst.list - self.casts } else { inst.list }) },
-            count: if kind == Inst::ASK { 0 } else { made.word(inst.count) },
-            ty: 0,
-            at: 0,
-        };
-        made.take(cast.into_usize());
-        made.stir();
-        *into = made;
-        self.ty(lowering, borrows, inst.ty, into);
-        if kind == Inst::RELATE {
-            self.ty(lowering, borrows, inst.size, into);
-        }
-        if kind == Inst::RELATE || kind == Inst::ELEMENT {
-            self.ty(lowering, borrows, inst.offset, into);
-        }
-        if typed {
-            self.ty(lowering, borrows, inst.number, into);
-        }
-        if kind == Inst::TAG || kind == Inst::NARROW {
-            self.ranks(lowering, inst.ty, inst.number, into);
-        }
-        if kind == Inst::ASK {
-            self.ty(lowering, borrows, inst.count, into);
-        }
-        if kind == Inst::IDEALIZE {
-            self.ty(lowering, borrows, inst.list, into);
-        }
-        if supposed {
-            self.spot(lowering, lowering.evaluator.at(inst.number), into);
-        }
-        if call || kind == Inst::LITERAL || kind == Inst::DATA_ADDRESS || kind == Inst::BIND {
-            self.rest(lowering, borrows, inst, into);
-        }
-    }
+	mut method& odd(
+		lowering: &mut Lowering,
+		borrows: &mut Borrows,
+		inst: &Inst,
+		into: &mut Digest,
+	) {
+		let kind = inst.kind;
+		let call = kind == Inst::CALL || kind == Inst::OP;
+		let typed = (kind == Inst::NUMBER && inst.ty == lowering.meta)
+			|| kind == Inst::TAG
+			|| kind == Inst::NARROW
+			|| kind == Inst::REHOUSE
+			|| kind == Inst::LOAD;
+		let supposed = kind == Inst::IDEAL || kind == Inst::IDEALIZE;
+		let cast = kind == Inst::SURE || (kind == Inst::NARROW && inst.list != 0);
+		if cast && self.casts == usize::MAX {
+			self.casts = inst.list;
+		}
+		let made = *into;
+		let seen = Inst {
+			kind: made.word(kind),
+			to: Place { slot: made.word(inst.to.slot), offset: made.word(inst.to.offset) },
+			from: Place { slot: made.word(inst.from.slot), offset: made.word(inst.from.offset) },
+			pointer: Place {
+				slot: made.word(inst.pointer.slot),
+				offset: made.word(inst.pointer.offset),
+			},
+			size: if kind == Inst::RELATE { 0 } else { made.word(inst.size) },
+			offset: if kind == Inst::RELATE || kind == Inst::ELEMENT {
+				0
+			} else {
+				made.word(inst.offset)
+			},
+			number: if call
+				|| typed
+				|| supposed
+				|| kind == Inst::DATA_ADDRESS
+				|| kind == Inst::MARKER
+			{
+				0
+			} else {
+				made.word(inst.number)
+			},
+			list: if call || kind == Inst::LITERAL || kind == Inst::IDEALIZE {
+				0
+			} else {
+				made.word(if cast { inst.list - self.casts } else { inst.list })
+			},
+			count: if kind == Inst::ASK { 0 } else { made.word(inst.count) },
+			ty: 0,
+			at: 0,
+		};
+		made.take(cast.into_usize());
+		made.stir();
+		*into = made;
+		self.ty(lowering, borrows, inst.ty, into);
+		if kind == Inst::RELATE {
+			self.ty(lowering, borrows, inst.size, into);
+		}
+		if kind == Inst::RELATE || kind == Inst::ELEMENT {
+			self.ty(lowering, borrows, inst.offset, into);
+		}
+		if typed {
+			self.ty(lowering, borrows, inst.number, into);
+		}
+		if kind == Inst::TAG || kind == Inst::NARROW {
+			self.ranks(lowering, inst.ty, inst.number, into);
+		}
+		if kind == Inst::ASK {
+			self.ty(lowering, borrows, inst.count, into);
+		}
+		if kind == Inst::IDEALIZE {
+			self.ty(lowering, borrows, inst.list, into);
+		}
+		if supposed {
+			self.spot(lowering, lowering.evaluator.at(inst.number), into);
+		}
+		if call || kind == Inst::LITERAL || kind == Inst::DATA_ADDRESS || kind == Inst::BIND {
+			self.rest(lowering, borrows, inst, into);
+		}
+	}
 
-    mut method& rest(lowering: &mut Lowering, borrows: &mut Borrows, inst: &Inst, into: &mut Digest) {
-        let kind = inst.kind;
-        if kind == Inst::CALL || kind == Inst::OP {
-            into.join(self.node(lowering, borrows, inst.number * KINDS + (if kind == Inst::CALL { CALLEE } else { OP })));
-            for i in 0..inst.count {
-                let argument = *lowering.program.arguments.try_index(inst.list + i).unwrap();
-                let seen = Sized { place: Place { slot: into.word(argument.place.slot), offset: into.word(argument.place.offset) }, size: into.word(argument.size), ty: 0 };
-                self.ty(lowering, borrows, argument.ty, into);
-                into.take(borrows.doubt(inst.list + i));
-            }
-        } else if kind == Inst::LITERAL {
-            for i in 0..inst.count {
-                into.take(lowering.program.bytes.try_index(inst.list + i).unwrap().into_usize());
-            }
-        } else if kind == Inst::DATA_ADDRESS {
-            into.take(lowering.program.data.try_index(inst.number).unwrap().len);
-        } else {
-            self.spot(lowering, inst.at, into);
-        }
-    }
+	mut method& rest(
+		lowering: &mut Lowering,
+		borrows: &mut Borrows,
+		inst: &Inst,
+		into: &mut Digest,
+	) {
+		let kind = inst.kind;
+		if kind == Inst::CALL || kind == Inst::OP {
+			into.join(
+				self.node(
+					lowering,
+					borrows,
+					inst.number * KINDS + (if kind == Inst::CALL { CALLEE } else { OP }),
+				)
+			);
+			for i in 0..inst.count {
+				let argument = *lowering.program.arguments.try_index(inst.list + i).unwrap();
+				let seen = Sized {
+					place: Place {
+						slot: into.word(argument.place.slot),
+						offset: into.word(argument.place.offset),
+					},
+					size: into.word(argument.size),
+					ty: 0,
+				};
+				self.ty(lowering, borrows, argument.ty, into);
+				into.take(borrows.doubt(inst.list + i));
+			}
+		} else if kind == Inst::LITERAL {
+			for i in 0..inst.count {
+				into.take(lowering.program.bytes.try_index(inst.list + i).unwrap().into_usize());
+			}
+		} else if kind == Inst::DATA_ADDRESS {
+			into.take(lowering.program.data.try_index(inst.number).unwrap().len);
+		} else {
+			self.spot(lowering, inst.at, into);
+		}
+	}
 
-    mut method& ty(lowering: &mut Lowering, borrows: &mut Borrows, id: usize, into: &mut Digest) {
-        let key = id * KINDS + TYPE;
-        if key < self.memo.len && self.memo[key].low != 0 {
-            into.join(self.memo[key]);
-        } else {
-            into.join(self.node(lowering, borrows, key));
-        }
-    }
+	mut method& ty(lowering: &mut Lowering, borrows: &mut Borrows, id: usize, into: &mut Digest) {
+		let key = id * KINDS + TYPE;
+		if key < self.memo.len && self.memo[key].low != 0 {
+			into.join(self.memo[key]);
+		} else {
+			into.join(self.node(lowering, borrows, key));
+		}
+	}
 
-    method& ranks(lowering: &mut Lowering, union: usize, member: usize, into: &mut Digest) {
-        let whole = *lowering.evaluator.types.all.try_index(union).unwrap();
-        let held = if whole.kind == TypeInfo::ARRAY_HEAD { whole.of } else { union };
-        let named = *lowering.evaluator.types.all.try_index(member).unwrap();
-        let one = if named.kind == TypeInfo::ARRAY_HEAD { named.of } else { member };
-        let info = *lowering.evaluator.types.all.try_index(one).unwrap();
-        into.take(lowering.evaluator.rank(held, one));
-        for i in 0..(if info.kind == TypeInfo::UNION { info.count } else { 0 }) {
-            into.take(lowering.evaluator.rank(held, *lowering.evaluator.types.members.try_index(info.of + i).unwrap()));
-        }
-    }
+	method& ranks(lowering: &mut Lowering, union: usize, member: usize, into: &mut Digest) {
+		let whole = *lowering.evaluator.types.all.try_index(union).unwrap();
+		let held = if whole.kind == TypeInfo::ARRAY_HEAD { whole.of } else { union };
+		let named = *lowering.evaluator.types.all.try_index(member).unwrap();
+		let one = if named.kind == TypeInfo::ARRAY_HEAD { named.of } else { member };
+		let info = *lowering.evaluator.types.all.try_index(one).unwrap();
+		into.take(lowering.evaluator.rank(held, one));
+		for i in 0..(if info.kind == TypeInfo::UNION { info.count } else { 0 }) {
+			into.take(
+				lowering.evaluator.rank(
+					held,
+					*lowering.evaluator.types.members.try_index(info.of + i).unwrap(),
+				)
+			);
+		}
+	}
 
-    method& spot(lowering: &mut Lowering, at: usize, into: &mut Digest) {
-        if at == 0 {
-            into.take(0);
-            return;
-        }
-        let file = lowering.evaluator.sources.file_at(at);
-        into.text(file.path);
-        into.take(at - file.start);
-    }
+	method& spot(lowering: &mut Lowering, at: usize, into: &mut Digest) {
+		if at == 0 {
+			into.take(0);
+			return;
+		}
+		let file = lowering.evaluator.sources.file_at(at);
+		into.text(file.path);
+		into.take(at - file.start);
+	}
 
-    mut method& node(lowering: &mut Lowering, borrows: &mut Borrows, key: usize) -> Digest {
-        while self.memo.len <= key {
-            self.memo.push(Digest::none());
-        }
-        let known = *self.memo.try_index(key).unwrap();
-        if !known.is_none() {
-            self.sound = self.sound && known.low != 0;
-            return known;
-        }
-        for back in 0..self.stack.len {
-            if *self.stack.try_index(self.stack.len - 1 - back).unwrap() == key {
-                self.reach = self.reach.min(self.stack.len - 1 - back);
-                return Digest::back(back);
-            }
-        }
-        self.stack.push(key);
-        let reach = replace(usize)(&mut self.reach, usize::MAX);
-        let sound = replace(bool)(&mut self.sound, true);
-        let made = Digest::seed();
-        made.take(key % KINDS);
-        if key % KINDS == TYPE {
-            self.shape(lowering, borrows, key / KINDS, &mut made);
-        } else if key % KINDS == CALLEE {
-            self.promise(lowering, borrows, key / KINDS, &mut made);
-        } else {
-            self.rule(lowering, borrows, key / KINDS, &mut made);
-        }
-        let done = made.sealed();
-        self.stack.pop();
-        if key % KINDS == TYPE && self.sound && self.reach >= self.stack.len {
-            self.alone(lowering, key, done);
-        }
-        if !self.sound {
-            *self.memo.try_index(key).unwrap() = Digest::unsound();
-        } else if self.reach >= self.stack.len {
-            *self.memo.try_index(key).unwrap() = done;
-        }
-        self.sound = self.sound && sound;
-        self.reach = self.reach.min(reach);
-        done
-    }
+	mut method& node(lowering: &mut Lowering, borrows: &mut Borrows, key: usize) -> Digest {
+		while self.memo.len <= key {
+			self.memo.push(Digest::none());
+		}
+		let known = *self.memo.try_index(key).unwrap();
+		if !known.is_none() {
+			self.sound = self.sound && known.low != 0;
+			return known;
+		}
+		for back in 0..self.stack.len {
+			if *self.stack.try_index(self.stack.len - 1 - back).unwrap() == key {
+				self.reach = self.reach.min(self.stack.len - 1 - back);
+				return Digest::back(back);
+			}
+		}
+		self.stack.push(key);
+		let reach = replace(usize)(&mut self.reach, usize::MAX);
+		let sound = replace(bool)(&mut self.sound, true);
+		let made = Digest::seed();
+		made.take(key % KINDS);
+		if key % KINDS == TYPE {
+			self.shape(lowering, borrows, key / KINDS, &mut made);
+		} else if key % KINDS == CALLEE {
+			self.promise(lowering, borrows, key / KINDS, &mut made);
+		} else {
+			self.rule(lowering, borrows, key / KINDS, &mut made);
+		}
+		let done = made.sealed();
+		self.stack.pop();
+		if key % KINDS == TYPE && self.sound && self.reach >= self.stack.len {
+			self.alone(lowering, key, done);
+		}
+		if !self.sound {
+			*self.memo.try_index(key).unwrap() = Digest::unsound();
+		} else if self.reach >= self.stack.len {
+			*self.memo.try_index(key).unwrap() = done;
+		}
+		self.sound = self.sound && sound;
+		self.reach = self.reach.min(reach);
+		done
+	}
 
-    mut method& alone(lowering: &mut Lowering, key: usize, digest: Digest) {
-        let twin = self.twins.get(&(digest.low.into_usize_trunc()));
-        if twin.is_none() {
-            self.twins.insert(digest.low.into_usize_trunc(), key);
-            return;
-        }
-        let other = *twin.unwrap();
-        if other == key {
-            return;
-        }
-        if !lowering.alike(other / KINDS, key / KINDS) {
-            *self.memo.try_index(other).unwrap() = Digest::unsound();
-            self.sound = false;
-        }
-    }
+	mut method& alone(lowering: &mut Lowering, key: usize, digest: Digest) {
+		let twin = self.twins.get(&(digest.low.into_usize_trunc()));
+		if twin.is_none() {
+			self.twins.insert(digest.low.into_usize_trunc(), key);
+			return;
+		}
+		let other = *twin.unwrap();
+		if other == key {
+			return;
+		}
+		if !lowering.alike(other / KINDS, key / KINDS) {
+			*self.memo.try_index(other).unwrap() = Digest::unsound();
+			self.sound = false;
+		}
+	}
 
-    mut method& shape(lowering: &mut Lowering, borrows: &mut Borrows, id: usize, into: &mut Digest) {
-        let info = *lowering.evaluator.types.all.try_index(id).unwrap();
-        let kind = info.kind;
-        let laid = info.state == TypeInfo::SIZED || info.state == TypeInfo::UNSIZED;
-        let valued = !info.is_ideal() && kind != TypeInfo::TRAIT && (kind != TypeInfo::STRUCT || laid);
-        let seen = TypeInfo {
-            kind: into.word(kind),
-            name: "",
-            of: 0,
-            count: into.word(info.count),
-            mutable: into.flag(info.mutable),
-            constant: into.flag(info.constant),
-            scope: 0,
-            body: 0,
-            facts: into.some(info.facts),
-            size: into.word(info.size),
-            alignment: into.word(info.alignment),
-            fields: Span { start: 0, count: 0 },
-            state: into.word(info.state),
-            claim: into.some(info.claim),
-            traits: into.some(info.traits),
-            only: into.some(info.only),
-            subs: into.some(info.subs),
-            usual: into.some(info.usual),
-            abstract: into.flag(info.abstract),
-            dropless: into.flag(info.dropless),
-            float: into.flag(info.float),
-            root: 0,
-            asked: false,
-            holder: false,
-            sifted: false,
-            carrier: false,
-        };
-        into.take((info.root != 0).into_usize());
-        if info.root != 0 {
-            self.ty(lowering, borrows, info.root, into);
-        }
-        into.take((id == 0).into_usize());
-        into.take((id == lowering.known.boolean).into_usize());
-        into.take((id == lowering.raw).into_usize());
-        into.take((id == lowering.meta).into_usize());
-        into.take((id == lowering.integer).into_usize());
-        into.take((id == lowering.evaluator.types.unit).into_usize());
-        into.take(lowering.is_view(id).into_usize());
-        if valued {
-            into.take(lowering.owning(id).into_usize());
-            into.take(lowering.lends(id).into_usize());
-            into.take(lowering.writes(id).into_usize());
-            into.take(lowering.sharing(id).into_usize());
-            into.take(lowering.arrayed(id).into_usize());
-            into.take(lowering.evaluator.moves(id).into_usize());
-            into.take(lowering.evaluator.needs_drop(id).into_usize());
-        }
-        if info.is_pointer() || info.wraps() {
-            self.ty(lowering, borrows, info.of, into);
-        }
-        for i in 0..(if kind == TypeInfo::UNION { info.count } else { 0 }) {
-            let member = *lowering.evaluator.types.members.try_index(info.of + i).unwrap();
-            self.ty(lowering, borrows, member, into);
-        }
-        if kind == TypeInfo::STRUCT || kind == TypeInfo::MADE {
-            self.named(lowering, id, into);
-        }
-        let home = lowering.evaluator.template_of(id);
-        into.take((home != 0).into_usize());
-        let local: usize = if home == 0 { 0 } else { lowering.evaluator.scopes.all.try_index(home).unwrap().locals };
-        while local != 0 {
-            let value = lowering.evaluator.scopes.locals.try_index(local).unwrap().value;
-            self.argument(lowering, borrows, value, into);
-            local = lowering.evaluator.scopes.locals.try_index(local).unwrap().next;
-        }
-        if kind == TypeInfo::STRUCT && valued {
-            let fields = lowering.evaluator.fields(id, 0);
-            into.take(fields.count);
-            for i in 0..fields.count {
-                let field = lowering.evaluator.types.field(fields, i);
-                let seen = Field { name: "", ty: 0, offset: into.word(field.offset), ideal: into.flag(field.ideal) };
-                self.spot(lowering, if field.ideal { lowering.evaluator.at(lowering.rooted(id, i)) } else { 0 }, into);
-                self.ty(lowering, borrows, field.ty, into);
-            }
-        }
-        if kind == TypeInfo::MADE && !info.abstract {
-            self.bounds(lowering, id, "MIN", into);
-            self.bounds(lowering, id, "MAX", into);
-        }
-        let fact = lowering.stated_of(id);
-        into.take(fact.is_some().into_usize());
-        if fact.is_some() {
-            self.code(lowering, borrows, FACT, fact.unwrap(), into);
-        }
-    }
+	mut method& shape(
+		lowering: &mut Lowering,
+		borrows: &mut Borrows,
+		id: usize,
+		into: &mut Digest,
+	) {
+		let info = *lowering.evaluator.types.all.try_index(id).unwrap();
+		let kind = info.kind;
+		let laid = info.state == TypeInfo::SIZED || info.state == TypeInfo::UNSIZED;
+		let valued = !info.is_ideal()
+			&& kind != TypeInfo::TRAIT
+			&& (kind != TypeInfo::STRUCT || laid);
+		let seen = TypeInfo {
+			kind: into.word(kind),
+			name: "",
+			of: 0,
+			count: into.word(info.count),
+			mutable: into.flag(info.mutable),
+			constant: into.flag(info.constant),
+			scope: 0,
+			body: 0,
+			facts: into.some(info.facts),
+			size: into.word(info.size),
+			alignment: into.word(info.alignment),
+			fields: Span { start: 0, count: 0 },
+			state: into.word(info.state),
+			claim: into.some(info.claim),
+			traits: into.some(info.traits),
+			only: into.some(info.only),
+			subs: into.some(info.subs),
+			usual: into.some(info.usual),
+			abstract: into.flag(info.abstract),
+			dropless: into.flag(info.dropless),
+			float: into.flag(info.float),
+			root: 0,
+			asked: false,
+			holder: false,
+			sifted: false,
+			carrier: false,
+		};
+		into.take((info.root != 0).into_usize());
+		if info.root != 0 {
+			self.ty(lowering, borrows, info.root, into);
+		}
+		into.take((id == 0).into_usize());
+		into.take((id == lowering.known.boolean).into_usize());
+		into.take((id == lowering.raw).into_usize());
+		into.take((id == lowering.meta).into_usize());
+		into.take((id == lowering.integer).into_usize());
+		into.take((id == lowering.evaluator.types.unit).into_usize());
+		into.take(lowering.is_view(id).into_usize());
+		if valued {
+			into.take(lowering.owning(id).into_usize());
+			into.take(lowering.lends(id).into_usize());
+			into.take(lowering.writes(id).into_usize());
+			into.take(lowering.sharing(id).into_usize());
+			into.take(lowering.arrayed(id).into_usize());
+			into.take(lowering.evaluator.moves(id).into_usize());
+			into.take(lowering.evaluator.needs_drop(id).into_usize());
+		}
+		if info.is_pointer() || info.wraps() {
+			self.ty(lowering, borrows, info.of, into);
+		}
+		for i in 0..(if kind == TypeInfo::UNION { info.count } else { 0 }) {
+			let member = *lowering.evaluator.types.members.try_index(info.of + i).unwrap();
+			self.ty(lowering, borrows, member, into);
+		}
+		if kind == TypeInfo::STRUCT || kind == TypeInfo::MADE {
+			self.named(lowering, id, into);
+		}
+		let home = lowering.evaluator.template_of(id);
+		into.take((home != 0).into_usize());
+		let local: usize = if home == 0 {
+			0
+		} else {
+			lowering.evaluator.scopes.all.try_index(home).unwrap().locals
+		};
+		while local != 0 {
+			let value = lowering.evaluator.scopes.locals.try_index(local).unwrap().value;
+			self.argument(lowering, borrows, value, into);
+			local = lowering.evaluator.scopes.locals.try_index(local).unwrap().next;
+		}
+		if kind == TypeInfo::STRUCT && valued {
+			let fields = lowering.evaluator.fields(id, 0);
+			into.take(fields.count);
+			for i in 0..fields.count {
+				let field = lowering.evaluator.types.field(fields, i);
+				let seen = Field {
+					name: "",
+					ty: 0,
+					offset: into.word(field.offset),
+					ideal: into.flag(field.ideal),
+				};
+				self.spot(
+					lowering,
+					if field.ideal { lowering.evaluator.at(lowering.rooted(id, i)) } else { 0 },
+					into,
+				);
+				self.ty(lowering, borrows, field.ty, into);
+			}
+		}
+		if kind == TypeInfo::MADE && !info.abstract {
+			self.bounds(lowering, id, "MIN", into);
+			self.bounds(lowering, id, "MAX", into);
+		}
+		let fact = lowering.stated_of(id);
+		into.take(fact.is_some().into_usize());
+		if fact.is_some() {
+			self.code(lowering, borrows, FACT, fact.unwrap(), into);
+		}
+	}
 
-    mut method& argument(lowering: &mut Lowering, borrows: &mut Borrows, value: Value, into: &mut Digest) {
-        into.take(value.kind);
-        if value.kind == Value::TYPE {
-            self.ty(lowering, borrows, value.id(), into);
-        } else if lowering.evaluator.is_bytes(value) {
-            let shown = String::new();
-            lowering.evaluator.push_bytes(value, &mut shown);
-            into.text(shown.as_str());
-        } else if value.kind == Value::NAMED {
-            return;
-        } else if value.kind == Value::INTEGER || value.kind == Value::BOOLEAN || value.kind == Value::UNIT {
-            let shown = String::new();
-            lowering.evaluator.show(value, &mut shown);
-            into.text(shown.as_str());
-        } else {
-            self.sound = false;
-        }
-    }
+	mut method& argument(
+		lowering: &mut Lowering,
+		borrows: &mut Borrows,
+		value: Value,
+		into: &mut Digest,
+	) {
+		into.take(value.kind);
+		if value.kind == Value::TYPE {
+			self.ty(lowering, borrows, value.id(), into);
+		} else if lowering.evaluator.is_bytes(value) {
+			let shown = String::new();
+			lowering.evaluator.push_bytes(value, &mut shown);
+			into.text(shown.as_str());
+		} else if value.kind == Value::NAMED {
+			return;
+		} else if value.kind == Value::INTEGER
+			|| value.kind == Value::BOOLEAN
+			|| value.kind == Value::UNIT
+		{
+			let shown = String::new();
+			lowering.evaluator.show(value, &mut shown);
+			into.text(shown.as_str());
+		} else {
+			self.sound = false;
+		}
+	}
 
-    method& named(lowering: &mut Lowering, id: usize, into: &mut Digest) {
-        let info = *lowering.evaluator.types.all.try_index(id).unwrap();
-        let scope = *lowering.evaluator.scopes.all.try_index(info.scope).unwrap();
-        let members: usize = if info.abstract { 0 } else { lowering.evaluator.scopes.tables.try_index(scope.table).unwrap().list };
-        if info.abstract {
-            into.text(info.name);
-        }
-        self.spot(lowering, if info.abstract { scope.at } else { 0 }, into);
-        self.first(lowering, info.body, into);
-        self.first(lowering, members, into);
-        let function = lowering.evaluator.named.get(&id);
-        self.spot(lowering, if function.is_some() { lowering.evaluator.tree.declarations.try_index(lowering.evaluator.functions.try_index(*function.unwrap()).unwrap().declaration).unwrap().at } else { 0 }, into);
-    }
+	method& named(lowering: &mut Lowering, id: usize, into: &mut Digest) {
+		let info = *lowering.evaluator.types.all.try_index(id).unwrap();
+		let scope = *lowering.evaluator.scopes.all.try_index(info.scope).unwrap();
+		let members: usize = if info.abstract {
+			0
+		} else {
+			lowering.evaluator.scopes.tables.try_index(scope.table).unwrap().list
+		};
+		if info.abstract {
+			into.text(info.name);
+		}
+		self.spot(lowering, if info.abstract { scope.at } else { 0 }, into);
+		self.first(lowering, info.body, into);
+		self.first(lowering, members, into);
+		let function = lowering.evaluator.named.get(&id);
+		self.spot(
+			lowering,
+			if function.is_some() {
+				lowering.evaluator.tree.declarations
+					.try_index(
+						lowering.evaluator.functions
+							.try_index(*function.unwrap())
+							.unwrap().declaration
+					)
+					.unwrap().at
+			} else {
+				0
+			},
+			into,
+		);
+	}
 
-    method& first(lowering: &mut Lowering, list: usize, into: &mut Digest) {
-        let count = lowering.evaluator.tree.count(list);
-        into.take(count);
-        self.spot(lowering, if count == 0 { 0 } else { lowering.evaluator.at(lowering.evaluator.tree.item(list, 0)) }, into);
-    }
+	method& first(lowering: &mut Lowering, list: usize, into: &mut Digest) {
+		let count = lowering.evaluator.tree.count(list);
+		into.take(count);
+		self.spot(
+			lowering,
+			if count == 0 {
+				0
+			} else {
+				lowering.evaluator.at(lowering.evaluator.tree.item(list, 0))
+			},
+			into,
+		);
+	}
 
-    method& bounds(lowering: &mut Lowering, id: usize, name: str, into: &mut Digest) {
-        let bound = lowering.evaluator.type_member(id, name, 0);
-        into.take(bound.is_some().into_usize());
-        if bound.is_some() {
-            let value = bound.unwrap().number();
-            into.take(value.low.into_usize_trunc());
-            into.take(value.high.into_usize_trunc());
-        }
-    }
+	method& bounds(lowering: &mut Lowering, id: usize, name: str, into: &mut Digest) {
+		let bound = lowering.evaluator.type_member(id, name, 0);
+		into.take(bound.is_some().into_usize());
+		if bound.is_some() {
+			let value = bound.unwrap().number();
+			into.take(value.low.into_usize_trunc());
+			into.take(value.high.into_usize_trunc());
+		}
+	}
 
-    mut method& promise(lowering: &mut Lowering, borrows: &mut Borrows, index: usize, into: &mut Digest) {
-        let summary = borrows.summaries.try_index(index).unwrap();
-        let seen = Summary {
-            status: 0,
-            low: 0,
-            hops: 0,
-            written: into.word(summary.written),
-            blind: into.flag(summary.blind),
-            version: 0,
-            seen: 0,
-            words: Vec(usize)::new(),
-            through: Vec(usize)::new(),
-            frees: Vec(Freed)::new(),
-            ties: Vec(Tie)::new(),
-            slots: Vec(usize)::new(),
-            roster: Roster { areas: Vec(usize)::new(), pairs: Vec(Tie)::new(), slots: Vec(usize)::new() },
-        };
-        let words = borrows.summaries.try_index(index).unwrap().words.len;
-        into.take(words);
-        for i in 0..words {
-            into.take(borrows.words(index, i));
-        }
-        let through = borrows.summaries.try_index(index).unwrap().through.len;
-        into.take(through);
-        for i in 0..through {
-            into.take(borrows.through(index, i));
-        }
-        self.code(lowering, borrows, CONTRACT, index, into);
-    }
+	mut method& promise(
+		lowering: &mut Lowering,
+		borrows: &mut Borrows,
+		index: usize,
+		into: &mut Digest,
+	) {
+		let summary = borrows.summaries.try_index(index).unwrap();
+		let seen = Summary {
+			status: 0,
+			low: 0,
+			hops: 0,
+			written: into.word(summary.written),
+			blind: into.flag(summary.blind),
+			version: 0,
+			seen: 0,
+			words: Vec(usize)::new(),
+			through: Vec(usize)::new(),
+			frees: Vec(Freed)::new(),
+			ties: Vec(Tie)::new(),
+			slots: Vec(usize)::new(),
+			roster: Roster {
+				areas: Vec(usize)::new(),
+				pairs: Vec(Tie)::new(),
+				slots: Vec(usize)::new(),
+			},
+		};
+		let words = borrows.summaries.try_index(index).unwrap().words.len;
+		into.take(words);
+		for i in 0..words {
+			into.take(borrows.words(index, i));
+		}
+		let through = borrows.summaries.try_index(index).unwrap().through.len;
+		into.take(through);
+		for i in 0..through {
+			into.take(borrows.through(index, i));
+		}
+		self.code(lowering, borrows, CONTRACT, index, into);
+	}
 
-    mut method& rule(lowering: &mut Lowering, borrows: &mut Borrows, index: usize, into: &mut Digest) {
-        let op = *lowering.evaluator.ops.try_index(index).unwrap();
-        into.text(lowering.name(op.function));
-        let seen = OpInfo {
-            emit: op.emit,
-            operands: op.operands,
-            result: op.result,
-            clobbers: op.clobbers,
-            branch: op.branch,
-            immediate: op.immediate,
-            branch_immediate: op.branch_immediate,
-            fold: into.some(op.fold),
-            within: into.some(op.within),
-            count: into.word(op.count),
-            has_result: into.flag(op.has_result),
-            function: 0,
-            opposite: op.opposite,
-            asked: into.flag(op.asked),
-            quotient: into.flag(op.quotient),
-            remainder: into.flag(op.remainder),
-            negation: into.flag(op.negation),
-            rule: op.rule,
-            ruled: into.flag(op.ruled),
-            raw: into.flag(op.raw),
-        };
-        let pledged = self.pledge(lowering, index);
-        into.take((pledged != 0).into_usize());
-        into.take(op.rule.is_some().into_usize());
-        if pledged != 0 {
-            self.code(lowering, borrows, RULE, pledged - 1, into);
-        } else if op.rule.is_some() {
-            self.code(lowering, borrows, RULE, op.rule.unwrap(), into);
-        }
-    }
+	mut method& rule(
+		lowering: &mut Lowering,
+		borrows: &mut Borrows,
+		index: usize,
+		into: &mut Digest,
+	) {
+		let op = *lowering.evaluator.ops.try_index(index).unwrap();
+		into.text(lowering.name(op.function));
+		let seen = OpInfo {
+			emit: op.emit,
+			operands: op.operands,
+			result: op.result,
+			clobbers: op.clobbers,
+			branch: op.branch,
+			immediate: op.immediate,
+			branch_immediate: op.branch_immediate,
+			fold: into.some(op.fold),
+			within: into.some(op.within),
+			count: into.word(op.count),
+			has_result: into.flag(op.has_result),
+			function: 0,
+			opposite: op.opposite,
+			asked: into.flag(op.asked),
+			quotient: into.flag(op.quotient),
+			remainder: into.flag(op.remainder),
+			negation: into.flag(op.negation),
+			rule: op.rule,
+			ruled: into.flag(op.ruled),
+			raw: into.flag(op.raw),
+		};
+		let pledged = self.pledge(lowering, index);
+		into.take((pledged != 0).into_usize());
+		into.take(op.rule.is_some().into_usize());
+		if pledged != 0 {
+			self.code(lowering, borrows, RULE, pledged - 1, into);
+		} else if op.rule.is_some() {
+			self.code(lowering, borrows, RULE, op.rule.unwrap(), into);
+		}
+	}
 
-    mut method& pledge(lowering: &mut Lowering, op: usize) -> usize {
-        while self.pledges.len <= op {
-            self.pledges.push(0);
-        }
-        if self.pledges[op] == 0 {
-            let info = *lowering.evaluator.ops.try_index(op).unwrap();
-            let stated = lowering.evaluator.tree.count(lowering.evaluator.tree.declarations.try_index(lowering.evaluator.functions.try_index(info.function).unwrap().declaration).unwrap().ensures) != 0;
-            self.pledges[op] = if !stated { 1 } else if info.rule.is_some() { 2 + info.rule.unwrap() } else { 2 + lowering.pledge(info.function) };
-        }
-        self.pledges[op] - 1
-    }
+	mut method& pledge(lowering: &mut Lowering, op: usize) -> usize {
+		while self.pledges.len <= op {
+			self.pledges.push(0);
+		}
+		if self.pledges[op] == 0 {
+			let info = *lowering.evaluator.ops.try_index(op).unwrap();
+			let stated = lowering.evaluator.tree.count(
+				lowering.evaluator.tree.declarations
+					.try_index(
+						lowering.evaluator.functions.try_index(info.function).unwrap().declaration
+					)
+					.unwrap().ensures
+			)
+				!= 0;
+			self.pledges[op] = if !stated {
+				1
+			} else if info.rule.is_some() {
+				2 + info.rule.unwrap()
+			} else {
+				2 + lowering.pledge(info.function)
+			};
+		}
+		self.pledges[op] - 1
+	}
 
-    mut method& ledger(borrows: &mut Borrows, index: usize, into: &mut Digest) {
-        let page = if index < borrows.pages.len { borrows.pages[index] } else { Span { start: 0, count: 0 } };
-        into.take(page.count);
-        for slot in 0..page.count {
-            let shelf = *borrows.shelves.try_index(page.start + slot).unwrap();
-            into.take(shelf.count);
-            for i in 0..shelf.count {
-                let tie = *borrows.ledger.try_index(shelf.start + i).unwrap();
-                let seen = Lent<Home: borrows.areas.all> { holder: tie.holder, origin: tie.origin, dead: into.flag(tie.dead) };
-                into.join(self.area(borrows, tie.holder.at));
-                into.join(self.area(borrows, tie.origin.at));
-            }
-        }
-    }
+	mut method& ledger(borrows: &mut Borrows, index: usize, into: &mut Digest) {
+		let page = if index < borrows.pages.len {
+			borrows.pages[index]
+		} else {
+			Span { start: 0, count: 0 }
+		};
+		into.take(page.count);
+		for slot in 0..page.count {
+			let shelf = *borrows.shelves.try_index(page.start + slot).unwrap();
+			into.take(shelf.count);
+			for i in 0..shelf.count {
+				let tie = *borrows.ledger.try_index(shelf.start + i).unwrap();
+				let seen = Lent<Home: borrows.areas.all> {
+					holder: tie.holder,
+					origin: tie.origin,
+					dead: into.flag(tie.dead),
+				};
+				into.join(self.area(borrows, tie.holder.at));
+				into.join(self.area(borrows, tie.origin.at));
+			}
+		}
+	}
 
-    mut method& area(borrows: &mut Borrows, id: usize) -> Digest {
-        while self.areas.len <= id {
-            self.areas.push(Digest::none());
-        }
-        let known = *self.areas.try_index(id).unwrap();
-        if id == 0 || !known.is_none() {
-            return known;
-        }
-        let area = *borrows.areas.all.try_index(borrows.areas.at(id)).unwrap();
-        let made = self.area(borrows, borrows.areas.number(area.parent));
-        let seen = Area<Home: borrows.areas.all> { parent: area.parent, how: made.word(area.how), low: made.word(area.low), high: made.word(area.high), slot: made.word(area.slot), depth: made.word(area.depth), borrowed: made.word(area.borrowed), under: area.under };
-        made.take((borrows.areas.number(area.under) != 0).into_usize());
-        let done = made.sealed();
-        *self.areas.try_index(id).unwrap() = done;
-        done
-    }
+	mut method& area(borrows: &mut Borrows, id: usize) -> Digest {
+		while self.areas.len <= id {
+			self.areas.push(Digest::none());
+		}
+		let known = *self.areas.try_index(id).unwrap();
+		if id == 0 || !known.is_none() {
+			return known;
+		}
+		let area = *borrows.areas.all.try_index(borrows.areas.at(id)).unwrap();
+		let made = self.area(borrows, borrows.areas.number(area.parent));
+		let seen = Area<Home: borrows.areas.all> {
+			parent: area.parent,
+			how: made.word(area.how),
+			low: made.word(area.low),
+			high: made.word(area.high),
+			slot: made.word(area.slot),
+			depth: made.word(area.depth),
+			borrowed: made.word(area.borrowed),
+			under: area.under,
+		};
+		made.take((borrows.areas.number(area.under) != 0).into_usize());
+		let done = made.sealed();
+		*self.areas.try_index(id).unwrap() = done;
+		done
+	}
 }
 
 fn identity(binary: &Vec(u8)) -> Digest {
-    if binary.len >= 24 && word(binary, binary.len - 8) == Proofs::STAMP {
-        return Digest { low: word(binary, binary.len - 24), high: word(binary, binary.len - 16) };
-    }
-    Digest::of(binary)
+	if binary.len >= 24 && word(binary, binary.len - 8) == Proofs::STAMP {
+		return Digest { low: word(binary, binary.len - 24), high: word(binary, binary.len - 16) };
+	}
+	Digest::of(binary)
 }
 
 fn stamp(image: &mut Vec(u8)) {
-    let sum = Digest::of(image);
-    spell(image, sum.low);
-    spell(image, sum.high);
-    spell(image, Proofs::STAMP);
+	let sum = Digest::of(image);
+	spell(image, sum.low);
+	spell(image, sum.high);
+	spell(image, Proofs::STAMP);
 }
 
 fn spell(image: &mut Vec(u8), word: u64) {
-    for i in 0..8 {
-        image.push((word >> (8 * i).into_u64()).into_u8_trunc());
-    }
+	for i in 0..8 {
+		image.push((word >> (8 * i).into_u64()).into_u8_trunc());
+	}
 }
 
 fn stream(program: &mut Program, which: usize, index: usize) -> &mut Routine {
-    if which == Proofs::BODY {
-        program.routines.try_index(index).unwrap()
-    } else if which == Proofs::CONTRACT {
-        program.contracts.try_index(index).unwrap()
-    } else if which == Proofs::FACT {
-        program.facts.try_index(index).unwrap()
-    } else {
-        program.rules.try_index(index).unwrap()
-    }
+	if which == Proofs::BODY {
+		program.routines.try_index(index).unwrap()
+	} else if which == Proofs::CONTRACT {
+		program.contracts.try_index(index).unwrap()
+	} else if which == Proofs::FACT {
+		program.facts.try_index(index).unwrap()
+	} else {
+		program.rules.try_index(index).unwrap()
+	}
 }

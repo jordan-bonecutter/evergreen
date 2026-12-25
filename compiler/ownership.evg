@@ -5,179 +5,225 @@ use type_info::TypeInfo;
 use value::Value;
 
 type Ownership = struct {
-    answers: Vec(u8);
-    spans: Vec(Option(Span));
-    leaves: Vec(Leaf);
-    reach: Vec(u8);
-    cycles: usize;
+	answers: Vec(u8);
+	spans: Vec(Option(Span));
+	leaves: Vec(Leaf);
+	reach: Vec(u8);
+	cycles: usize;
 };
 
 impl Ownership {
-    const UNKNOWN = 0;
-    const PLAIN = 1;
-    const OWNING = 2;
-    const VISITING = 3;
-    const SHARES = 1;
-    const LENDS = 2;
-    const FLEXES = 3;
-    const ARRAYS = 4;
-    const WRITES = 5;
+	const UNKNOWN = 0;
+	const PLAIN = 1;
+	const OWNING = 2;
+	const VISITING = 3;
+	const SHARES = 1;
+	const LENDS = 2;
+	const FLEXES = 3;
+	const ARRAYS = 4;
+	const WRITES = 5;
 
-    fn new() -> Self {
-        Self { answers: Vec(u8)::new(), spans: Vec(Option(Span))::new(), leaves: Vec(Leaf)::new(), reach: Vec(u8)::new(), cycles: 0 }
-    }
+	fn new() -> Self {
+		Self {
+			answers: Vec(u8)::new(),
+			spans: Vec(Option(Span))::new(),
+			leaves: Vec(Leaf)::new(),
+			reach: Vec(u8)::new(),
+			cycles: 0,
+		}
+	}
 
-    mut method& owning(evaluator: &mut Evaluator, ty: usize) -> bool {
-        while self.answers.len <= ty {
-            self.answers.push(UNKNOWN);
-        }
-        if self.answers[ty] == UNKNOWN {
-            let holds = evaluator.moves(ty);
-            *self.answers.try_index(ty).unwrap() = if holds { OWNING } else { PLAIN };
-        }
-        *self.answers.try_index(ty).unwrap() == OWNING
-    }
+	mut method& owning(evaluator: &mut Evaluator, ty: usize) -> bool {
+		while self.answers.len <= ty {
+			self.answers.push(UNKNOWN);
+		}
+		if self.answers[ty] == UNKNOWN {
+			let holds = evaluator.moves(ty);
+			*self.answers.try_index(ty).unwrap() = if holds { OWNING } else { PLAIN };
+		}
+		*self.answers.try_index(ty).unwrap() == OWNING
+	}
 
-    mut method& sharing(evaluator: &mut Evaluator, ty: usize) -> bool {
-        self.finds(evaluator, ty, SHARES)
-    }
+	mut method& sharing(evaluator: &mut Evaluator, ty: usize) -> bool {
+		self.finds(evaluator, ty, SHARES)
+	}
 
-    mut method& lends(evaluator: &mut Evaluator, ty: usize) -> bool {
-        self.finds(evaluator, ty, LENDS)
-    }
+	mut method& lends(evaluator: &mut Evaluator, ty: usize) -> bool {
+		self.finds(evaluator, ty, LENDS)
+	}
 
-    mut method& writes(evaluator: &mut Evaluator, ty: usize) -> bool {
-        self.finds(evaluator, ty, WRITES)
-    }
+	mut method& writes(evaluator: &mut Evaluator, ty: usize) -> bool {
+		self.finds(evaluator, ty, WRITES)
+	}
 
-    mut method& fragile(evaluator: &mut Evaluator, ty: usize) -> bool {
-        self.owning(evaluator, ty) || self.finds(evaluator, ty, FLEXES)
-    }
+	mut method& fragile(evaluator: &mut Evaluator, ty: usize) -> bool {
+		self.owning(evaluator, ty) || self.finds(evaluator, ty, FLEXES)
+	}
 
-    mut method& arrayed(evaluator: &mut Evaluator, ty: usize) -> bool {
-        self.finds(evaluator, ty, ARRAYS)
-    }
+	mut method& arrayed(evaluator: &mut Evaluator, ty: usize) -> bool {
+		self.finds(evaluator, ty, ARRAYS)
+	}
 
-    mut method& finds(evaluator: &mut Evaluator, ty: usize, seeks: usize) -> bool {
-        let found = self.reaches(evaluator, ty, seeks);
-        *self.reach.try_index(ty * 5 + seeks - 1).unwrap() = if found { OWNING } else { PLAIN };
-        found
-    }
+	mut method& finds(evaluator: &mut Evaluator, ty: usize, seeks: usize) -> bool {
+		let found = self.reaches(evaluator, ty, seeks);
+		*self.reach.try_index(ty * 5 + seeks - 1).unwrap() = if found { OWNING } else { PLAIN };
+		found
+	}
 
-    mut method& reaches(evaluator: &mut Evaluator, ty: usize, seeks: usize) -> bool {
-        let key = ty * 5 + seeks - 1;
-        while self.reach.len <= key {
-            self.reach.push(UNKNOWN);
-        }
-        if self.reach[key] == VISITING {
-            self.cycles += 1;
-        }
-        if self.reach[key] != UNKNOWN {
-            return self.reach[key] == OWNING;
-        }
-        let cycles = self.cycles;
-        self.reach[key] = VISITING;
-        let info = *evaluator.types.all.try_index(ty).unwrap();
-        let wanted: usize = if seeks == SHARES { TypeInfo::SHARED } else if seeks == LENDS || seeks == WRITES { TypeInfo::REF } else if seeks == FLEXES { TypeInfo::UNION } else { TypeInfo::ARRAY };
-        let unknown = info.abstract && seeks != SHARES && (seeks == LENDS || !evaluator.copies(ty));
-        let found = unknown || (info.kind == wanted && (seeks != WRITES || info.mutable)) || self.any(evaluator, ty, seeks);
-        *self.reach.try_index(key).unwrap() = if found { OWNING } else if self.cycles == cycles { PLAIN } else { UNKNOWN };
-        found
-    }
+	mut method& reaches(evaluator: &mut Evaluator, ty: usize, seeks: usize) -> bool {
+		let key = ty * 5 + seeks - 1;
+		while self.reach.len <= key {
+			self.reach.push(UNKNOWN);
+		}
+		if self.reach[key] == VISITING {
+			self.cycles += 1;
+		}
+		if self.reach[key] != UNKNOWN {
+			return self.reach[key] == OWNING;
+		}
+		let cycles = self.cycles;
+		self.reach[key] = VISITING;
+		let info = *evaluator.types.all.try_index(ty).unwrap();
+		let wanted: usize = if seeks == SHARES {
+			TypeInfo::SHARED
+		} else if seeks == LENDS || seeks == WRITES {
+			TypeInfo::REF
+		} else if seeks == FLEXES {
+			TypeInfo::UNION
+		} else {
+			TypeInfo::ARRAY
+		};
+		let unknown = info.abstract && seeks != SHARES && (seeks == LENDS || !evaluator.copies(ty));
+		let found = unknown
+			|| (info.kind == wanted && (seeks != WRITES || info.mutable))
+			|| self.any(evaluator, ty, seeks);
+		*self.reach.try_index(key).unwrap() = if found {
+			OWNING
+		} else if self.cycles == cycles {
+			PLAIN
+		} else {
+			UNKNOWN
+		};
+		found
+	}
 
-    mut method& any(evaluator: &mut Evaluator, ty: usize, seeks: usize) -> bool {
-        let info = *evaluator.types.all.try_index(ty).unwrap();
-        let through = (seeks == SHARES || seeks == LENDS || (seeks == WRITES && info.kind != TypeInfo::REF)) && info.is_pointer();
-        if info.kind == TypeInfo::ARRAY || info.kind == TypeInfo::ARRAY_HEAD || through {
-            return self.reaches(evaluator, info.of, seeks);
-        }
-        if info.kind == TypeInfo::UNION {
-            for i in 0..info.count {
-                if self.reaches(evaluator, *evaluator.types.members.try_index(info.of + i).unwrap(), seeks) {
-                    return true;
-                }
-            }
-        }
-        if info.kind == TypeInfo::STRUCT {
-            let fields = evaluator.fields(ty, 0);
-            for i in 0..fields.count {
-                if self.reaches(evaluator, evaluator.types.field(fields, i).ty, seeks) {
-                    return true;
-                }
-            }
-        }
-        false
-    }
+	mut method& any(evaluator: &mut Evaluator, ty: usize, seeks: usize) -> bool {
+		let info = *evaluator.types.all.try_index(ty).unwrap();
+		let through = (seeks == SHARES
+			|| seeks == LENDS
+			|| (seeks == WRITES && info.kind != TypeInfo::REF))
+			&& info.is_pointer();
+		if info.kind == TypeInfo::ARRAY || info.kind == TypeInfo::ARRAY_HEAD || through {
+			return self.reaches(evaluator, info.of, seeks);
+		}
+		if info.kind == TypeInfo::UNION {
+			for i in 0..info.count {
+				if self.reaches(
+					evaluator,
+					*evaluator.types.members.try_index(info.of + i).unwrap(),
+					seeks,
+				) {
+					return true;
+				}
+			}
+		}
+		if info.kind == TypeInfo::STRUCT {
+			let fields = evaluator.fields(ty, 0);
+			for i in 0..fields.count {
+				if self.reaches(evaluator, evaluator.types.field(fields, i).ty, seeks) {
+					return true;
+				}
+			}
+		}
+		false
+	}
 
-    mut method& parts(evaluator: &mut Evaluator, ty: usize, apart: bool, at: usize) -> Span {
-        let key = ty * 2 + apart.into_usize();
-        while self.spans.len <= key {
-            self.spans.push(Option(Span)::none());
-        }
-        if self.spans[key].is_none() {
-            let span = self.split(evaluator, ty, apart, at);
-            *self.spans.try_index(key).unwrap() = Option(Span)::some(span);
-        }
-        self.spans.try_index(key).unwrap().unwrap()
-    }
+	mut method& parts(evaluator: &mut Evaluator, ty: usize, apart: bool, at: usize) -> Span {
+		let key = ty * 2 + apart.into_usize();
+		while self.spans.len <= key {
+			self.spans.push(Option(Span)::none());
+		}
+		if self.spans[key].is_none() {
+			let span = self.split(evaluator, ty, apart, at);
+			*self.spans.try_index(key).unwrap() = Option(Span)::some(span);
+		}
+		self.spans.try_index(key).unwrap().unwrap()
+	}
 
-    mut method& split(evaluator: &mut Evaluator, ty: usize, apart: bool, at: usize) -> Span {
-        if !self.owning(evaluator, ty) {
-            return Span { start: 0, count: 0 };
-        }
-        let kind = evaluator.types.all.try_index(ty).unwrap().kind;
-        let whole = kind == TypeInfo::STRUCT && !apart && (destructor(evaluator, ty) != 0 || !self.inherits(evaluator, ty));
-        if kind == TypeInfo::OWNED || kind == TypeInfo::SHARED || kind == TypeInfo::UNION || whole || evaluator.types.all.try_index(ty).unwrap().abstract {
-            self.leaves.push(Leaf { offset: 0, size: evaluator.types.all.try_index(ty).unwrap().size, ty: ty });
-            return Span { start: self.leaves.len - 1, count: 1 };
-        }
-        if kind == TypeInfo::ARRAY {
-            let of = evaluator.types.all.try_index(ty).unwrap().of;
-            let inner = self.parts(evaluator, of, false, at);
-            let start = self.leaves.len;
-            for i in 0..evaluator.types.all.try_index(ty).unwrap().count {
-                self.shifted(inner, i * evaluator.types.all.try_index(of).unwrap().size);
-            }
-            return Span { start: start, count: self.leaves.len - start };
-        }
-        if kind != TypeInfo::STRUCT {
-            return Span { start: 0, count: 0 };
-        }
-        let fields = evaluator.fields(ty, 0);
-        for i in 0..fields.count {
-            let field = evaluator.types.field(fields, i).ty;
-            if !apart && evaluator.types.all.try_index(field).unwrap().kind == TypeInfo::UNION && evaluator.needs_drop(field) {
-                evaluator.fail(at, "`{evaluator.types.show(ty)}` holds a union that may own memory, so it needs a `drop`");
-            }
-            self.parts(evaluator, field, false, at);
-        }
-        let start = self.leaves.len;
-        for i in 0..fields.count {
-            let field = evaluator.types.field(fields, i);
-            self.shifted(self.parts(evaluator, field.ty, false, at), field.offset);
-        }
-        Span { start: start, count: self.leaves.len - start }
-    }
+	mut method& split(evaluator: &mut Evaluator, ty: usize, apart: bool, at: usize) -> Span {
+		if !self.owning(evaluator, ty) {
+			return Span { start: 0, count: 0 };
+		}
+		let kind = evaluator.types.all.try_index(ty).unwrap().kind;
+		let whole = kind == TypeInfo::STRUCT
+			&& !apart
+			&& (destructor(evaluator, ty) != 0 || !self.inherits(evaluator, ty));
+		if kind == TypeInfo::OWNED
+			|| kind == TypeInfo::SHARED
+			|| kind == TypeInfo::UNION
+			|| whole
+			|| evaluator.types.all.try_index(ty).unwrap().abstract
+		{
+			self.leaves.push(Leaf {
+				offset: 0,
+				size: evaluator.types.all.try_index(ty).unwrap().size,
+				ty: ty,
+			});
+			return Span { start: self.leaves.len - 1, count: 1 };
+		}
+		if kind == TypeInfo::ARRAY {
+			let of = evaluator.types.all.try_index(ty).unwrap().of;
+			let inner = self.parts(evaluator, of, false, at);
+			let start = self.leaves.len;
+			for i in 0..evaluator.types.all.try_index(ty).unwrap().count {
+				self.shifted(inner, i * evaluator.types.all.try_index(of).unwrap().size);
+			}
+			return Span { start: start, count: self.leaves.len - start };
+		}
+		if kind != TypeInfo::STRUCT {
+			return Span { start: 0, count: 0 };
+		}
+		let fields = evaluator.fields(ty, 0);
+		for i in 0..fields.count {
+			let field = evaluator.types.field(fields, i).ty;
+			if !apart
+				&& evaluator.types.all.try_index(field).unwrap().kind == TypeInfo::UNION
+				&& evaluator.needs_drop(field)
+			{
+				evaluator.fail(
+					at,
+					"`{evaluator.types.show(ty)}` holds a union that may own memory, so it needs a `drop`",
+				);
+			}
+			self.parts(evaluator, field, false, at);
+		}
+		let start = self.leaves.len;
+		for i in 0..fields.count {
+			let field = evaluator.types.field(fields, i);
+			self.shifted(self.parts(evaluator, field.ty, false, at), field.offset);
+		}
+		Span { start: start, count: self.leaves.len - start }
+	}
 
-    mut method& inherits(evaluator: &mut Evaluator, ty: usize) -> bool {
-        let fields = evaluator.fields(ty, 0);
-        for i in 0..fields.count {
-            if self.owning(evaluator, evaluator.types.field(fields, i).ty) {
-                return true;
-            }
-        }
-        false
-    }
+	mut method& inherits(evaluator: &mut Evaluator, ty: usize) -> bool {
+		let fields = evaluator.fields(ty, 0);
+		for i in 0..fields.count {
+			if self.owning(evaluator, evaluator.types.field(fields, i).ty) {
+				return true;
+			}
+		}
+		false
+	}
 
-    mut method& shifted(inner: Span, by: usize) {
-        for i in 0..inner.count {
-            let leaf = *self.leaves.try_index(inner.start + i).unwrap();
-            self.leaves.push(Leaf { offset: leaf.offset + by, size: leaf.size, ty: leaf.ty });
-        }
-    }
+	mut method& shifted(inner: Span, by: usize) {
+		for i in 0..inner.count {
+			let leaf = *self.leaves.try_index(inner.start + i).unwrap();
+			self.leaves.push(Leaf { offset: leaf.offset + by, size: leaf.size, ty: leaf.ty });
+		}
+	}
 }
 
 fn destructor(evaluator: &mut Evaluator, ty: usize) -> usize {
-    let found = evaluator.type_member(ty, "drop", 0);
-    if found.is_some() && found.unwrap().kind == Value::FUNCTION { found.unwrap().id() } else { 0 }
+	let found = evaluator.type_member(ty, "drop", 0);
+	if found.is_some() && found.unwrap().kind == Value::FUNCTION { found.unwrap().id() } else { 0 }
 }

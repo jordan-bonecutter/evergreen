@@ -11,79 +11,99 @@ use std::read::Read;
 use std::write::Write;
 
 type Wire = struct {
-    arriving: str;
-    step: usize;
-    sent: String;
+	arriving: str;
+	step: usize;
+	sent: String;
 };
 
 impl Read for Wire {
-    mut method& read(into: &mut array_head(u8, n: ideal room), room: usize) -> Result<usize, IoError> {
-        let arriving = self.arriving;
-        let count = self.step.min(room).min(arriving.len);
-        for i in 0..count {
-            into[i] = arriving.data[i];
-        }
-        self.arriving = arriving.after(count);
-        Result<usize, IoError>::ok(count)
-    }
+	mut method& read(
+		into: &mut array_head(u8, n: ideal room),
+		room: usize,
+	) -> Result<usize, IoError> {
+		let arriving = self.arriving;
+		let count = self.step.min(room).min(arriving.len);
+		for i in 0..count {
+			into[i] = arriving.data[i];
+		}
+		self.arriving = arriving.after(count);
+		Result<usize, IoError>::ok(count)
+	}
 }
 
 impl Write for Wire {
-    mut method& write(bytes: str) -> Result<usize, IoError> {
-        self.sent.push_str(bytes);
-        Result<usize, IoError>::ok(bytes.len)
-    }
+	mut method& write(bytes: str) -> Result<usize, IoError> {
+		self.sent.push_str(bytes);
+		Result<usize, IoError>::ok(bytes.len)
+	}
 }
 
 type Counter = struct {
-    seen: usize;
+	seen: usize;
 };
 
 impl Handler for Counter {
-    mut method& handle(request: &Request) -> Response {
-        self.seen += 1;
-        if request.target.as_str() == "/missing" {
-            return Response::text(404, "nothing here\n");
-        }
-        Response::text(200, "{self.seen}: {request.method} {request.target} [{request.body}]\n".as_str())
-    }
+	mut method& handle(request: &Request) -> Response {
+		self.seen += 1;
+		if request.target.as_str() == "/missing" {
+			return Response::text(404, "nothing here\n");
+		}
+		Response::text(
+			200,
+			"{self.seen}: {request.method} {request.target} [{request.body}]\n".as_str(),
+		)
+	}
 }
 
 fn served(arriving: str, step: usize) {
-    let reader = BufReader<Wire>::new(Wire { arriving: arriving, step: step, sent: String::new() }, 16);
-    let counter = Counter { seen: 0 };
-    serve_connection<Wire, Counter>(&mut reader, &mut counter, Limits { head: 100, body: 100 });
-    print("--- {counter.seen} handled, {reader.source.arriving.len + reader.buffered().len} bytes unread\n{reader.source.sent}");
+	let reader = BufReader<Wire>::new(
+		Wire { arriving: arriving, step: step, sent: String::new() },
+		16,
+	);
+	let counter = Counter { seen: 0 };
+	serve_connection<Wire, Counter>(&mut reader, &mut counter, Limits { head: 100, body: 100 });
+	print(
+		"--- {counter.seen} handled, {reader.source.arriving.len + reader.buffered().len} bytes unread\n{reader.source.sent}"
+	);
 }
 
 fn fetched(arriving: str, method: str) {
-    let reader = BufReader<Wire>::new(Wire { arriving: arriving, step: 3, sent: String::new() }, 16);
-    let request = Request::new(method, "/page");
-    request.headers.add("Host", "example.com");
-    let response = send<Wire>(&mut reader, &request, Limits::usual());
-    print("--- sent {reader.source.sent.len()} bytes: ");
-    if response is Err {
-        print("{response.error()}\n");
-        return;
-    }
-    let got = response.unwrap();
-    print("{got.status} {got.reason} [{got.body}]\n");
+	let reader = BufReader<Wire>::new(
+		Wire { arriving: arriving, step: 3, sent: String::new() },
+		16,
+	);
+	let request = Request::new(method, "/page");
+	request.headers.add("Host", "example.com");
+	let response = send<Wire>(&mut reader, &request, Limits::usual());
+	print("--- sent {reader.source.sent.len()} bytes: ");
+	if response is Err {
+		print("{response.error()}\n");
+		return;
+	}
+	let got = response.unwrap();
+	print("{got.status} {got.reason} [{got.body}]\n");
 }
 
 fn main() {
-    let three: str = "GET /a HTTP/1.1\r\nHost: x\r\n\r\nPOST /b HTTP/1.1\r\nContent-Length: 4\r\n\r\nbodyHEAD /c HTTP/1.1\r\n\r\nGET /missing HTTP/1.1\r\nConnection: close\r\n\r\nGET /never HTTP/1.1\r\n\r\n";
-    served(three, 1);
-    served(three, 1000);
-    served("GET /old HTTP/1.0\r\n\r\nGET /never HTTP/1.0\r\n\r\n", 5);
-    served("GET /a HTTP/1.1\r\n\r\nnonsense\r\n\r\n", 5);
-    served("GET /a HTTP/1.1\r\n\r\nGET /cut HTTP/1.1\r\nHost", 5);
-    served("POST /big HTTP/1.1\r\nContent-Length: 101\r\n\r\n", 5);
-    served("GET /a HTTP/1.1\r\nA: 0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789\r\n\r\n", 5);
-    served("", 5);
-    fetched("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello", "GET");
-    fetched("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n", "HEAD");
-    fetched("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n", "GET");
-    fetched("HTTP/1.0 500 Oops\r\n\r\nread to the end", "GET");
-    fetched("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhel", "GET");
-    fetched("", "GET");
+	let three: str = "GET /a HTTP/1.1\r\nHost: x\r\n\r\nPOST /b HTTP/1.1\r\nContent-Length: 4\r\n\r\nbodyHEAD /c HTTP/1.1\r\n\r\nGET /missing HTTP/1.1\r\nConnection: close\r\n\r\nGET /never HTTP/1.1\r\n\r\n";
+	served(three, 1);
+	served(three, 1000);
+	served("GET /old HTTP/1.0\r\n\r\nGET /never HTTP/1.0\r\n\r\n", 5);
+	served("GET /a HTTP/1.1\r\n\r\nnonsense\r\n\r\n", 5);
+	served("GET /a HTTP/1.1\r\n\r\nGET /cut HTTP/1.1\r\nHost", 5);
+	served("POST /big HTTP/1.1\r\nContent-Length: 101\r\n\r\n", 5);
+	served(
+		"GET /a HTTP/1.1\r\nA: 0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789\r\n\r\n",
+		5,
+	);
+	served("", 5);
+	fetched("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello", "GET");
+	fetched("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n", "HEAD");
+	fetched(
+		"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n",
+		"GET",
+	);
+	fetched("HTTP/1.0 500 Oops\r\n\r\nread to the end", "GET");
+	fetched("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhel", "GET");
+	fetched("", "GET");
 }

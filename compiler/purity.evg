@@ -3,45 +3,56 @@ use inst::Inst;
 use type_info::TypeInfo;
 
 type Purity = struct {
-    known: Vec(u8);
+	known: Vec(u8);
 };
 
 impl Purity {
-    const UNKNOWN = 0;
-    const PURE = 1;
-    const QUIET = 2;
-    const OTHER = 3;
+	const UNKNOWN = 0;
+	const PURE = 1;
+	const QUIET = 2;
+	const OTHER = 3;
 
-    fn new() -> Self {
-        Self { known: Vec(u8)::new() }
-    }
+	fn new() -> Self {
+		Self { known: Vec(u8)::new() }
+	}
 
-    mut method& kind(evaluator: &mut Evaluator, number: usize) -> u8 {
-        while self.known.len <= number {
-            self.known.push(UNKNOWN);
-        }
-        if self.known[number] == UNKNOWN {
-            let op = *evaluator.ops.try_index(number).unwrap();
-            let made = op.function != 0 && op.count != 0 && op.count <= 2 && member(evaluator, op.function);
-            self.known[number] = if !made { OTHER } else if op.branch.is_none() { PURE } else { QUIET };
-        }
-        self.known[number]
-    }
+	mut method& kind(evaluator: &mut Evaluator, number: usize) -> u8 {
+		while self.known.len <= number {
+			self.known.push(UNKNOWN);
+		}
+		if self.known[number] == UNKNOWN {
+			let op = *evaluator.ops.try_index(number).unwrap();
+			let made = op.function != 0
+				&& op.count != 0
+				&& op.count <= 2
+				&& member(evaluator, op.function);
+			self.known[number] = if !made {
+				OTHER
+			} else if op.branch.is_none() {
+				PURE
+			} else {
+				QUIET
+			};
+		}
+		self.known[number]
+	}
 
-    mut method& of(evaluator: &mut Evaluator, inst: Inst) -> bool {
-        self.kind(evaluator, inst.number) == PURE && inst.size != 0
-    }
+	mut method& of(evaluator: &mut Evaluator, inst: Inst) -> bool {
+		self.kind(evaluator, inst.number) == PURE && inst.size != 0
+	}
 
-    mut method& quiet(evaluator: &mut Evaluator, inst: Inst) -> bool {
-        self.kind(evaluator, inst.number) != OTHER
-    }
+	mut method& quiet(evaluator: &mut Evaluator, inst: Inst) -> bool {
+		self.kind(evaluator, inst.number) != OTHER
+	}
 }
 
 fn member(evaluator: &mut Evaluator, function: usize) -> bool {
-    let ty = *evaluator.types.all.try_index(evaluator.parameter(evaluator.signature(function), 0)).unwrap();
-    let scope = evaluator.functions.try_index(function).unwrap().scope;
-    while scope != 0 && scope != ty.scope {
-        scope = evaluator.scopes.all.try_index(scope).unwrap().parent;
-    }
-    ty.kind == TypeInfo::MADE && scope != 0
+	let ty = *evaluator.types.all
+		.try_index(evaluator.parameter(evaluator.signature(function), 0))
+		.unwrap();
+	let scope = evaluator.functions.try_index(function).unwrap().scope;
+	while scope != 0 && scope != ty.scope {
+		scope = evaluator.scopes.all.try_index(scope).unwrap().parent;
+	}
+	ty.kind == TypeInfo::MADE && scope != 0
 }

@@ -9,131 +9,131 @@ const TAIL = 17;
 const RATES: array(u8, 3) = [110, 70, 33];
 
 type Search = struct {
-    data: str;
-    short: LastPlaces;
-    long: LastPlaces;
-    class: usize;
-    since: usize;
-    tokens: usize;
+	data: str;
+	short: LastPlaces;
+	long: LastPlaces;
+	class: usize;
+	since: usize;
+	tokens: usize;
 } where {
-    fact classed = self.class <= 3;
+	fact classed = self.class <= 3;
 };
 
 fn table_size(len: usize) -> usize ensures result > 0 {
-    let size: usize = 256;
-    fact some = size > 0;
-    while size < REACH && size < len {
-        size *= 2;
-    }
-    size
+	let size: usize = 256;
+	fact some = size > 0;
+	while size < REACH && size < len {
+		size *= 2;
+	}
+	size
 }
 
 fn rate(class: usize) -> usize where class < 3 {
-    RATES[class].into_usize()
+	RATES[class].into_usize()
 }
 
 impl Search {
-    fn over(data: str) -> Self {
-        let search = Self {
-            data: data,
-            short: LastPlaces::new(table_size(data.len)),
-            long: LastPlaces::new(table_size(data.len)),
-            class: 1,
-            since: 0,
-            tokens: 0,
-        };
-        search.rekey(0);
-        search
-    }
+	fn over(data: str) -> Self {
+		let search = Self {
+			data: data,
+			short: LastPlaces::new(table_size(data.len)),
+			long: LastPlaces::new(table_size(data.len)),
+			class: 1,
+			since: 0,
+			tokens: 0,
+		};
+		search.rekey(0);
+		search
+	}
 
-    mut method& rekey(at: usize) {
-        let key_len = 3 + self.class;
-        self.short.rekey(key_len, self.data, at);
-        self.long.rekey((2 * key_len - 1).min(8), self.data, at);
-    }
+	mut method& rekey(at: usize) {
+		let key_len = 3 + self.class;
+		self.short.rekey(key_len, self.data, at);
+		self.long.rekey((2 * key_len - 1).min(8), self.data, at);
+	}
 
-    mut method& adapt(at: usize, span: usize) where span > 0 {
-        let rate = self.tokens * 256 / span;
-        if self.class > 0 && rate > rate(self.class - 1) + rate(self.class - 1) / 8 {
-            self.class -= 1;
-            self.rekey(at);
-        } else if self.class < 3 && rate < rate(self.class) - rate(self.class) / 8 {
-            self.class += 1;
-            self.rekey(at);
-        }
-        self.since = at;
-        self.tokens = 0;
-    }
+	mut method& adapt(at: usize, span: usize) where span > 0 {
+		let rate = self.tokens * 256 / span;
+		if self.class > 0 && rate > rate(self.class - 1) + rate(self.class - 1) / 8 {
+			self.class -= 1;
+			self.rekey(at);
+		} else if self.class < 3 && rate < rate(self.class) - rate(self.class) / 8 {
+			self.class += 1;
+			self.rekey(at);
+		}
+		self.since = at;
+		self.tokens = 0;
+	}
 
-    mut method& candidate(at: usize) -> usize {
-        let word = load64(self.data, at);
-        let near = self.short.note_word(word, at);
-        let far = self.long.note_word(word, at);
-        if far < REACH { far } else { near }
-    }
+	mut method& candidate(at: usize) -> usize {
+		let word = load64(self.data, at);
+		let near = self.short.note_word(word, at);
+		let far = self.long.note_word(word, at);
+		if far < REACH { far } else { near }
+	}
 
-    mut method& repeat_at(at: usize) -> Repeat {
-        let back = self.candidate(at);
-        if back >= REACH || back >= at || at > self.data.len {
-            return Repeat::none(at);
-        }
-        let found = Repeat::found(self.data, at, back + 1);
-        let next = self.long.note(self.data, at + 1);
-        if next >= REACH || next == back || found.len >= 32 || next > at || at >= self.data.len {
-            return found;
-        }
-        let later = Repeat::found(self.data, at + 1, next + 1);
-        if later.len <= found.len {
-            return found;
-        }
-        self.short.note(self.data, at + 1);
-        later
-    }
+	mut method& repeat_at(at: usize) -> Repeat {
+		let back = self.candidate(at);
+		if back >= REACH || back >= at || at > self.data.len {
+			return Repeat::none(at);
+		}
+		let found = Repeat::found(self.data, at, back + 1);
+		let next = self.long.note(self.data, at + 1);
+		if next >= REACH || next == back || found.len >= 32 || next > at || at >= self.data.len {
+			return found;
+		}
+		let later = Repeat::found(self.data, at + 1, next + 1);
+		if later.len <= found.len {
+			return found;
+		}
+		self.short.note(self.data, at + 1);
+		later
+	}
 
-    mut method& note_inside(found: &Repeat) where found.len >= 3 {
-        let data = self.data;
-        let first = found.at;
-        if first > data.len || data.len - first < 8 || found.len > data.len - first - 8 {
-            return;
-        }
-        let last = first + found.len - 1;
-        self.short.mark_two(data, first + 2);
-        self.short.mark_two(data, last);
-        self.long.mark_two(data, first + 3);
-        self.long.mark_two(data, last - 1);
-        self.long.mark(data, last);
-    }
+	mut method& note_inside(found: &Repeat) where found.len >= 3 {
+		let data = self.data;
+		let first = found.at;
+		if first > data.len || data.len - first < 8 || found.len > data.len - first - 8 {
+			return;
+		}
+		let last = first + found.len - 1;
+		self.short.mark_two(data, first + 2);
+		self.short.mark_two(data, last);
+		self.long.mark_two(data, first + 3);
+		self.long.mark_two(data, last - 1);
+		self.long.mark(data, last);
+	}
 
-    mut method& stretch(from: usize, stop: usize, blocks: &mut Blocks) -> usize {
-        let at = from;
-        while at < stop {
-            let found = self.repeat_at(at);
-            if found.len < 3 {
-                blocks.literals(at, found.at + 1);
-                at = found.at + 1;
-                continue;
-            }
-            blocks.literals(at, found.at);
-            blocks.repeat(found.distance, found.len);
-            self.note_inside(&found);
-            at = found.at + found.len;
-        }
-        at
-    }
+	mut method& stretch(from: usize, stop: usize, blocks: &mut Blocks) -> usize {
+		let at = from;
+		while at < stop {
+			let found = self.repeat_at(at);
+			if found.len < 3 {
+				blocks.literals(at, found.at + 1);
+				at = found.at + 1;
+				continue;
+			}
+			blocks.literals(at, found.at);
+			blocks.repeat(found.distance, found.len);
+			self.note_inside(&found);
+			at = found.at + found.len;
+		}
+		at
+	}
 
-    mut method& run(blocks: &mut Blocks) -> usize {
-        let at: usize = 0;
-        while self.data.len - at > TAIL {
-            let span = at - self.since;
-            if span >= REACH {
-                self.adapt(at, span);
-            }
-            let stop = at + (self.data.len - at - TAIL).min(STRETCH);
-            blocks.reserve(at, stop - at + 1);
-            let room = blocks.room();
-            at = self.stretch(at, stop, blocks);
-            self.tokens += room - blocks.room();
-        }
-        at
-    }
+	mut method& run(blocks: &mut Blocks) -> usize {
+		let at: usize = 0;
+		while self.data.len - at > TAIL {
+			let span = at - self.since;
+			if span >= REACH {
+				self.adapt(at, span);
+			}
+			let stop = at + (self.data.len - at - TAIL).min(STRETCH);
+			blocks.reserve(at, stop - at + 1);
+			let room = blocks.room();
+			at = self.stretch(at, stop, blocks);
+			self.tokens += room - blocks.room();
+		}
+		at
+	}
 }

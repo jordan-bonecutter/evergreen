@@ -10,36 +10,43 @@ use std::net::socket_addr::SocketAddr;
 use std::result::Result;
 
 type Listener = struct {
-    watched: Watched;
+	watched: Watched;
 };
 
 impl Listener {
-    fn bind(address: SocketAddr) -> Result<Listener, IoError> {
-        let made = Socket::stream();
-        if made is Err {
-            return Result<Listener, IoError>::err(made.error());
-        }
-        let socket = made.unwrap();
-        let failed = socket.listen(address);
-        if failed.is_some() {
-            return Result<Listener, IoError>::err(failed.unwrap());
-        }
-        Watched::new(socket).map(fn(watched: Watched) -> Listener { Self { watched: watched } })
-    }
+	fn bind(address: SocketAddr) -> Result<Listener, IoError> {
+		let made = Socket::stream();
+		if made is Err {
+			return Result<Listener, IoError>::err(made.error());
+		}
+		let socket = made.unwrap();
+		let failed = socket.listen(address);
+		if failed.is_some() {
+			return Result<Listener, IoError>::err(failed.unwrap());
+		}
+		Watched::new(socket).map(fn(watched: Watched) -> Listener { Self { watched: watched } })
+	}
 
-    method& local_addr() -> Result<SocketAddr, IoError> {
-        self.watched.socket.local_addr()
-    }
+	method& local_addr() -> Result<SocketAddr, IoError> {
+		self.watched.socket.local_addr()
+	}
 
-    mut method& accept(context: &mut Context) -> Option(Result<Stream, IoError>) {
-        let bytes: array(u8, 16) = [0; 16];
-        let length: u32 = 16;
-        let descriptor = accept4(self.watched.socket.descriptor, &mut bytes, &mut length, NON_BLOCKING);
-        let accepted = if descriptor >= 0 {
-            Result<Stream, IoError>::ok(Stream::new(Socket { descriptor: descriptor }, decode(&bytes)))
-        } else {
-            Result<Stream, IoError>::err(IoError::of(descriptor))
-        };
-        self.watched.settle(context, accepted)
-    }
+	mut method& accept(context: &mut Context) -> Option(Result<Stream, IoError>) {
+		let bytes: array(u8, 16) = [0; 16];
+		let length: u32 = 16;
+		let descriptor = accept4(
+			self.watched.socket.descriptor,
+			&mut bytes,
+			&mut length,
+			NON_BLOCKING,
+		);
+		let accepted = if descriptor >= 0 {
+			Result<Stream, IoError>::ok(
+				Stream::new(Socket { descriptor: descriptor }, decode(&bytes))
+			)
+		} else {
+			Result<Stream, IoError>::err(IoError::of(descriptor))
+		};
+		self.watched.settle(context, accepted)
+	}
 }

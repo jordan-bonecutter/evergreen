@@ -1,92 +1,100 @@
 const REPLACEMENT: u32 = 0xFFFD;
 
 fn continuation(text: str, at: usize) -> Option<u32> {
-    if at >= text.len || text[at] & 0xC0 != 0x80 {
-        return Option<u32>::none();
-    }
-    Option<u32>::some((text[at] & 0x3F).into_u32())
+	if at >= text.len || text[at] & 0xC0 != 0x80 {
+		return Option<u32>::none();
+	}
+	Option<u32>::some((text[at] & 0x3F).into_u32())
 }
 
 fn sequence(text: str, at: usize, width: usize, least: u32) -> (u32, usize) where at < text.len {
-    let scalar = (text[at].into_u32()) & (0xFF >> (width.into_u32_trunc() + 1));
-    for i in 1..width {
-        let next = continuation(text, at + i);
-        if next is None {
-            return (REPLACEMENT, 1);
-        }
-        scalar = (scalar << 6) | next.unwrap();
-    }
-    if scalar < least || scalar > 0x10FFFF || (scalar >= 0xD800 && scalar < 0xE000) {
-        return (REPLACEMENT, 1);
-    }
-    (scalar, width)
+	let scalar = (text[at].into_u32()) & (0xFF >> (width.into_u32_trunc() + 1));
+	for i in 1..width {
+		let next = continuation(text, at + i);
+		if next is None {
+			return (REPLACEMENT, 1);
+		}
+		scalar = (scalar << 6) | next.unwrap();
+	}
+	if scalar < least || scalar > 0x10FFFF || (scalar >= 0xD800 && scalar < 0xE000) {
+		return (REPLACEMENT, 1);
+	}
+	(scalar, width)
 }
 
 fn scalar(text: str, at: usize) -> (u32, usize) where at < text.len {
-    let first = text[at];
-    if first < 0x80 {
-        return (first.into_u32(), 1);
-    }
-    if first >= 0xC2 && first < 0xE0 {
-        return sequence(text, at, 2, 0x80);
-    }
-    if first >= 0xE0 && first < 0xF0 {
-        return sequence(text, at, 3, 0x800);
-    }
-    if first >= 0xF0 && first < 0xF5 {
-        return sequence(text, at, 4, 0x10000);
-    }
-    (REPLACEMENT, 1)
+	let first = text[at];
+	if first < 0x80 {
+		return (first.into_u32(), 1);
+	}
+	if first >= 0xC2 && first < 0xE0 {
+		return sequence(text, at, 2, 0x80);
+	}
+	if first >= 0xE0 && first < 0xF0 {
+		return sequence(text, at, 3, 0x800);
+	}
+	if first >= 0xF0 && first < 0xF5 {
+		return sequence(text, at, 4, 0x10000);
+	}
+	(REPLACEMENT, 1)
 }
 
 fn encode(text: str) -> Vec<u16> {
-    let units = Vec<u16>::new();
-    let at: usize = 0;
-    while at < text.len {
-        let (value, width) = scalar(text, at);
-        if value < 0x10000 {
-            units.push(value.into_u16());
-        } else {
-            units.push((0xD800 + ((value - 0x10000) >> 10)).into_u16_trunc());
-            units.push((0xDC00 + ((value - 0x10000) & 0x3FF)).into_u16());
-        }
-        at += width;
-    }
-    units
+	let units = Vec<u16>::new();
+	let at: usize = 0;
+	while at < text.len {
+		let (value, width) = scalar(text, at);
+		if value < 0x10000 {
+			units.push(value.into_u16());
+		} else {
+			units.push((0xD800 + ((value - 0x10000) >> 10)).into_u16_trunc());
+			units.push((0xDC00 + ((value - 0x10000) & 0x3FF)).into_u16());
+		}
+		at += width;
+	}
+	units
 }
 
 fn push_scalar(to: &mut String, value: u32) {
-    if value < 0x80 {
-        to.push(value.into_u8());
-    } else if value < 0x800 {
-        to.push((0xC0 | (value >> 6)).into_u8_trunc());
-        to.push((0x80 | (value & 0x3F)).into_u8_trunc());
-    } else if value < 0x10000 {
-        to.push((0xE0 | (value >> 12)).into_u8_trunc());
-        to.push((0x80 | ((value >> 6) & 0x3F)).into_u8_trunc());
-        to.push((0x80 | (value & 0x3F)).into_u8_trunc());
-    } else {
-        to.push((0xF0 | (value >> 18)).into_u8_trunc());
-        to.push((0x80 | ((value >> 12) & 0x3F)).into_u8_trunc());
-        to.push((0x80 | ((value >> 6) & 0x3F)).into_u8_trunc());
-        to.push((0x80 | (value & 0x3F)).into_u8_trunc());
-    }
+	if value < 0x80 {
+		to.push(value.into_u8());
+	} else if value < 0x800 {
+		to.push((0xC0 | (value >> 6)).into_u8_trunc());
+		to.push((0x80 | (value & 0x3F)).into_u8_trunc());
+	} else if value < 0x10000 {
+		to.push((0xE0 | (value >> 12)).into_u8_trunc());
+		to.push((0x80 | ((value >> 6) & 0x3F)).into_u8_trunc());
+		to.push((0x80 | (value & 0x3F)).into_u8_trunc());
+	} else {
+		to.push((0xF0 | (value >> 18)).into_u8_trunc());
+		to.push((0x80 | ((value >> 12) & 0x3F)).into_u8_trunc());
+		to.push((0x80 | ((value >> 6) & 0x3F)).into_u8_trunc());
+		to.push((0x80 | (value & 0x3F)).into_u8_trunc());
+	}
 }
 
 fn decode(units: &const Vec<u16>) -> String {
-    let text = String::new();
-    let at: usize = 0;
-    while at < units.len {
-        let unit = units[at].into_u32();
-        at += 1;
-        if unit >= 0xD800 && unit < 0xDC00 && at < units.len && units[at] >= 0xDC00 && units[at] < 0xE000 {
-            push_scalar(&mut text, 0x10000 + ((unit - 0xD800) << 10) + (units[at].into_u32() - 0xDC00));
-            at += 1;
-        } else if unit >= 0xD800 && unit < 0xE000 {
-            push_scalar(&mut text, REPLACEMENT);
-        } else {
-            push_scalar(&mut text, unit);
-        }
-    }
-    text
+	let text = String::new();
+	let at: usize = 0;
+	while at < units.len {
+		let unit = units[at].into_u32();
+		at += 1;
+		if unit >= 0xD800
+			&& unit < 0xDC00
+			&& at < units.len
+			&& units[at] >= 0xDC00
+			&& units[at] < 0xE000
+		{
+			push_scalar(
+				&mut text,
+				0x10000 + ((unit - 0xD800) << 10) + (units[at].into_u32() - 0xDC00),
+			);
+			at += 1;
+		} else if unit >= 0xD800 && unit < 0xE000 {
+			push_scalar(&mut text, REPLACEMENT);
+		} else {
+			push_scalar(&mut text, unit);
+		}
+	}
+	text
 }

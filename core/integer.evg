@@ -1,166 +1,166 @@
 use core::bytes::little_endian;
 
 ideal fn unsigned_literal(value: Integer, bytes: Integer) -> list(Byte) {
-    if value < 0 || value >= (1 << (8 * bytes)) {
-        fail(value, " does not fit in ", bytes, " unsigned bytes");
-    }
-    little_endian(value, bytes)
+	if value < 0 || value >= (1 << (8 * bytes)) {
+		fail(value, " does not fit in ", bytes, " unsigned bytes");
+	}
+	little_endian(value, bytes)
 }
 
 ideal fn signed_literal(value: Integer, bytes: Integer) -> list(Byte) {
-    let limit = 1 << (8 * bytes - 1);
-    if value < -limit || value >= limit {
-        fail(value, " does not fit in ", bytes, " signed bytes");
-    }
-    little_endian(value, bytes)
+	let limit = 1 << (8 * bytes - 1);
+	if value < -limit || value >= limit {
+		fail(value, " does not fit in ", bytes, " signed bytes");
+	}
+	little_endian(value, bytes)
 }
 
 ideal fn formatter(T: type) -> fn {
-    fn(value: T, to: &mut String) {
-        let digits: array(u8, 20) = [0; 20];
-        let negative = value < 0;
-        let rest = if negative { 0 - value.into_u64_trunc() } else { value.into_u64_trunc() };
-        let at: usize = 20;
-        fact inside = at <= 20;
-        while at != 0 && (at == 20 || rest != 0) {
-            at -= 1;
-            digits[at] = '0' + (rest % 10).into_u8();
-            rest /= 10;
-        }
-        if negative {
-            to.push('-');
-        }
-        to.push_str(str { data: &digits[at..20], len: 20 - at });
-    }
+	fn(value: T, to: &mut String) {
+		let digits: array(u8, 20) = [0; 20];
+		let negative = value < 0;
+		let rest = if negative { 0 - value.into_u64_trunc() } else { value.into_u64_trunc() };
+		let at: usize = 20;
+		fact inside = at <= 20;
+		while at != 0 && (at == 20 || rest != 0) {
+			at -= 1;
+			digits[at] = '0' + (rest % 10).into_u8();
+			rest /= 10;
+		}
+		if negative {
+			to.push('-');
+		}
+		to.push_str(str { data: &digits[at..20], len: 20 - at });
+	}
 }
 
 ideal fn parser(T: type) -> fn {
-    fn(text: str) -> Option(T) {
-        let negative = T::MIN < 0 && text.starts_with("-");
-        let from: usize = if negative || text.starts_with("+") { 1 } else { 0 };
-        if from == text.len {
-            return Option(T)::none();
-        }
-        let value: T = 0;
-        for i in from..text.len {
-            let byte = text.data[i];
-            if byte < '0' || byte > '9' {
-                return Option(T)::none();
-            }
-            let digit = u8::exact(T)(byte - '0');
-            if negative {
-                if value < (T::MIN + 9) / 10 && value < (T::MIN + digit) / 10 {
-                    return Option(T)::none();
-                }
-                value = value * 10 - digit;
-            } else {
-                if value > (T::MAX - 9) / 10 && value > (T::MAX - digit) / 10 {
-                    return Option(T)::none();
-                }
-                value = value * 10 + digit;
-            }
-        }
-        Option(T)::some(value)
-    }
+	fn(text: str) -> Option(T) {
+		let negative = T::MIN < 0 && text.starts_with("-");
+		let from: usize = if negative || text.starts_with("+") { 1 } else { 0 };
+		if from == text.len {
+			return Option(T)::none();
+		}
+		let value: T = 0;
+		for i in from..text.len {
+			let byte = text.data[i];
+			if byte < '0' || byte > '9' {
+				return Option(T)::none();
+			}
+			let digit = u8::exact(T)(byte - '0');
+			if negative {
+				if value < (T::MIN + 9) / 10 && value < (T::MIN + digit) / 10 {
+					return Option(T)::none();
+				}
+				value = value * 10 - digit;
+			} else {
+				if value > (T::MAX - 9) / 10 && value > (T::MAX - digit) / 10 {
+					return Option(T)::none();
+				}
+				value = value * 10 + digit;
+			}
+		}
+		Option(T)::some(value)
+	}
 }
 
 ideal fn hasher(T: type) -> fn {
-    fn(value: T) -> u64 {
-        let mixed = (value.into_u64() ^ 0x9E3779B97F4A7C15) * 0xBF58476D1CE4E5B9;
-        mixed ^ (mixed >> 32)
-    }
+	fn(value: T) -> u64 {
+		let mixed = (value.into_u64() ^ 0x9E3779B97F4A7C15) * 0xBF58476D1CE4E5B9;
+		mixed ^ (mixed >> 32)
+	}
 }
 
 ideal fn smaller(T: type) -> fn {
-    fn(a: T, b: T) -> T ensures result <= a && result <= b {
-        if b < a { b } else { a }
-    }
+	fn(a: T, b: T) -> T ensures result <= a && result <= b {
+		if b < a { b } else { a }
+	}
 }
 
 ideal fn larger(T: type) -> fn {
-    fn(a: T, b: T) -> T ensures result >= a && result >= b {
-        if a < b { b } else { a }
-    }
+	fn(a: T, b: T) -> T ensures result >= a && result >= b {
+		if a < b { b } else { a }
+	}
 }
 
 ideal fn bit_counter(T: type) -> fn {
-    fn(value: T) -> T {
-        let rest = value;
-        let count: T = 0;
-        while rest != 0 {
-            rest = rest & (rest - 1);
-            count += 1;
-        }
-        count
-    }
+	fn(value: T) -> T {
+		let rest = value;
+		let count: T = 0;
+		while rest != 0 {
+			rest = rest & (rest - 1);
+			count += 1;
+		}
+		count
+	}
 }
 
 ideal fn power(T: type) -> fn {
-    fn(base: T, exponent: T) -> T {
-        let power: T = 1;
-        for i in 0..exponent {
-            power *= base;
-        }
-        power
-    }
+	fn(base: T, exponent: T) -> T {
+		let power: T = 1;
+		for i in 0..exponent {
+			power *= base;
+		}
+		power
+	}
 }
 
 ideal fn digit_counter(T: type) -> fn {
-    fn(value: T) -> T {
-        let count: T = 1;
-        let rest = value / 10;
-        while rest != 0 {
-            count += 1;
-            rest /= 10;
-        }
-        count
-    }
+	fn(value: T) -> T {
+		let count: T = 1;
+		let rest = value / 10;
+		while rest != 0 {
+			count += 1;
+			rest /= 10;
+		}
+		count
+	}
 }
 
 ideal fn checked(T: type, remainder: Boolean) -> fn {
-    fn(value: T, by: T) -> Option(T) {
-        if by == 0 {
-            return Option(T)::none();
-        }
-        if T::MIN != 0 {
-            if by == -1 && value == T::MIN {
-                return Option(T)::none();
-            }
-        }
-        Option(T)::some(if remainder { value % by } else { value / by })
-    }
+	fn(value: T, by: T) -> Option(T) {
+		if by == 0 {
+			return Option(T)::none();
+		}
+		if T::MIN != 0 {
+			if by == -1 && value == T::MIN {
+				return Option(T)::none();
+			}
+		}
+		Option(T)::some(if remainder { value % by } else { value / by })
+	}
 }
 
 ideal fn multiplied(T: type) -> fn {
-    fn(value: T, by: T) -> Option(T) ensures result is Some => (result as Some) == value * by {
-        if by == 0 {
-            return Option(T)::some(0);
-        }
-        let most = T::MAX / by;
-        if value > most {
-            return Option(T)::none();
-        }
-        Option(T)::some(value * by)
-    }
+	fn(value: T, by: T) -> Option(T) ensures result is Some => (result as Some) == value * by {
+		if by == 0 {
+			return Option(T)::some(0);
+		}
+		let most = T::MAX / by;
+		if value > most {
+			return Option(T)::none();
+		}
+		Option(T)::some(value * by)
+	}
 }
 
 ideal fn multiplied_signed(T: type) -> fn {
-    fn(value: T, by: T) -> Option(T) ensures result is Some => (result as Some) == value * by {
-        if by == 0 {
-            return Option(T)::some(0);
-        }
-        if by == -1 {
-            if value == T::MIN {
-                return Option(T)::none();
-            }
-            return Option(T)::some(0 - value);
-        }
-        if by > 0 && (value > T::MAX / by || value < T::MIN / by) {
-            return Option(T)::none();
-        }
-        if by < 0 && (value < T::MAX / by || value > T::MIN / by) {
-            return Option(T)::none();
-        }
-        Option(T)::some(value * by)
-    }
+	fn(value: T, by: T) -> Option(T) ensures result is Some => (result as Some) == value * by {
+		if by == 0 {
+			return Option(T)::some(0);
+		}
+		if by == -1 {
+			if value == T::MIN {
+				return Option(T)::none();
+			}
+			return Option(T)::some(0 - value);
+		}
+		if by > 0 && (value > T::MAX / by || value < T::MIN / by) {
+			return Option(T)::none();
+		}
+		if by < 0 && (value < T::MAX / by || value > T::MIN / by) {
+			return Option(T)::none();
+		}
+		Option(T)::some(value * by)
+	}
 }

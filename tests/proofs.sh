@@ -127,9 +127,9 @@ library() {
 		failed=1
 	fi
 }
-library op machines/x86_64/unsigned.evg 's/=> result == self + other by {trustme}/=> result >= self by {trustme}/'
-library op_where machines/x86_64/unsigned.evg '/method div(/s/where other != 0/where other > 1/' '/method div(/s/ensures .* by {trustme} =/=/'
-library float machines/x86_64/float.evg '/method sqrt()/s/self >= 1.0 => (result >= 1.0 \&\& result <= self)/self >= 1.0 => (result >= 0.0 \&\& result <= self)/'
+library op machines/x86_64/unsigned.evg 's/=> result == self + other$/=> result >= self/'
+library op_where machines/x86_64/unsigned.evg '/method div(/,/= register_op(/s/where other != 0/where other > 1/' '/method div(/,/= register_op(/{/ensures /d;/by {trustme}/d}'
+library float machines/x86_64/float.evg '/method sqrt()/,/= register_op(/s/self >= 1.0 => (result >= 1.0 \&\& result <= self)/self >= 1.0 => (result >= 0.0 \&\& result <= self)/'
 library option std/option.evg '/method unwrap()/s/ensures self is Some \&\& result == (old(self) as Some)/ensures self is Some/'
 rm -f "$out/fresh.proofs"
 fresh examples/hello.evg -o "$out/cold"

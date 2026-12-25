@@ -2,120 +2,126 @@ use std::bound::bind;
 use std::iter::fold;
 
 type Adder = struct {
-    by: usize;
+	by: usize;
 };
 
 impl Call<usize, usize> for Adder {
-    mut method& call(value: usize) -> usize {
-        value + self.by
-    }
+	mut method& call(value: usize) -> usize {
+		value + self.by
+	}
 }
 
 type Scale = struct {
-    by: &const usize;
+	by: &const usize;
 };
 
 impl Call<usize, usize> for Scale {
-    mut method& call(value: usize) -> usize {
-        value * *self.by
-    }
+	mut method& call(value: usize) -> usize {
+		value * *self.by
+	}
 }
 
 type Tally = struct {
-    seen: &mut usize;
+	seen: &mut usize;
 };
 
 impl Call<usize, ()> for Tally {
-    mut method& call(value: usize) {
-        *self.seen += value;
-    }
+	mut method& call(value: usize) {
+		*self.seen += value;
+	}
 }
 
 type Keep = struct {
-    kept: Vec(usize);
+	kept: Vec(usize);
 };
 
 impl Call<usize, ()> for Keep {
-    mut method& call(value: usize) {
-        self.kept.push(value);
-    }
+	mut method& call(value: usize) {
+		self.kept.push(value);
+	}
 }
 
 type Longest = struct {
-    least: usize;
+	least: usize;
 };
 
 impl Call<(usize, str), usize> for Longest {
-    mut method& call(found: (usize, str)) -> usize {
-        let (longest, word) = found;
-        if word.len > longest && word.len >= self.least { word.len } else { longest }
-    }
+	mut method& call(found: (usize, str)) -> usize {
+		let (longest, word) = found;
+		if word.len > longest && word.len >= self.least { word.len } else { longest }
+	}
 }
 
 type Then<F: Call<usize, usize>, G: Call<usize, usize>> = struct {
-    first: F;
-    second: G;
+	first: F;
+	second: G;
 };
 
 impl<F, G> Call<usize, usize> for Then<F, G> {
-    mut method& call(value: usize) -> usize {
-        self.second.call(self.first.call(value))
-    }
+	mut method& call(value: usize) -> usize {
+		self.second.call(self.first.call(value))
+	}
 }
 
 fn then<F: Call<usize, usize>, G: Call<usize, usize>>(first: F, second: G) -> Then<F, G> {
-    Then<F, G> { first: first, second: second }
+	Then<F, G> { first: first, second: second }
 }
 
 fn double(value: usize) -> usize {
-    value * 2
+	value * 2
 }
 
 fn sum(total: usize, value: &usize) -> usize {
-    total + *value
+	total + *value
 }
 
 fn lengths(total: usize, word: str) -> usize {
-    total + word.len
+	total + word.len
 }
 
 fn scaled(by: usize, value: usize) -> usize {
-    value * by
+	value * by
 }
 
 fn within(limits: &Vec(usize), value: usize) -> usize {
-    if value < limits.len { value + 1 } else { value }
+	if value < limits.len { value + 1 } else { value }
 }
 
 fn twice<F: Call<usize, usize>>(f: F, start: usize) -> usize {
-    f(f(start))
+	f(f(start))
 }
 
 fn applied<A, R, F: Call<A, R>>(f: &mut F, value: A) -> R {
-    f.call(value)
+	f.call(value)
 }
 
 fn each<F: Call<usize, ()>>(f: &mut F, count: usize) {
-    for i in 0..count {
-        f(i);
-    }
+	for i in 0..count {
+		f(i);
+	}
 }
 
 fn main() {
-    let adder = Adder { by: 3 };
-    let held = double;
-    print("{twice(adder, 1)} {twice(double, 1)} {twice<Adder>(adder, 2)} {adder(4)} {held(5)}\n");
-    let by: usize = 5;
-    let total: usize = 0;
-    let tally = Tally { seen: &mut total };
-    each(&mut tally, 5);
-    let keep = Keep { kept: Vec(usize)::new() };
-    each(&mut keep, 3);
-    print("{twice(Scale { by: &by }, 1)} {total} {keep.kept.len} {fold(keep.kept.iter(), 0, sum)}\n");
-    let words = "a few longer words";
-    print("{fold(words.split(' '), 0, lengths)} {fold(words.split(' '), 0, Longest { least: 4 })}\n");
-    let both = then(then(double, adder), fn(value: usize) -> usize { value + 100 });
-    print("{both(1)} {twice(both, 1)} {applied(&mut both, 2)} {applied(&mut held, 21)}\n");
-    let scale = bind(scaled, by);
-    print("{twice(scale, 1)} {twice(bind(fn(by: usize, value: usize) -> usize { value + by }, by), 1)} {twice(bind(within, &keep.kept), 0)}\n");
+	let adder = Adder { by: 3 };
+	let held = double;
+	print("{twice(adder, 1)} {twice(double, 1)} {twice<Adder>(adder, 2)} {adder(4)} {held(5)}\n");
+	let by: usize = 5;
+	let total: usize = 0;
+	let tally = Tally { seen: &mut total };
+	each(&mut tally, 5);
+	let keep = Keep { kept: Vec(usize)::new() };
+	each(&mut keep, 3);
+	print(
+		"{twice(Scale { by: &by }, 1)} {total} {keep.kept.len} {fold(keep.kept.iter(), 0, sum)}\n"
+	);
+	let words = "a few longer words";
+	print(
+		"{fold(words.split(' '), 0, lengths)} {fold(words.split(' '), 0, Longest { least: 4 })}\n"
+	);
+	let both = then(then(double, adder), fn(value: usize) -> usize { value + 100 });
+	print("{both(1)} {twice(both, 1)} {applied(&mut both, 2)} {applied(&mut held, 21)}\n");
+	let scale = bind(scaled, by);
+	print(
+		"{twice(scale, 1)} {twice(bind(fn(by: usize, value: usize) -> usize { value + by }, by), 1)} {twice(bind(within, &keep.kept), 0)}\n"
+	);
 }

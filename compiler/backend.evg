@@ -27,1569 +27,1937 @@ use transfer::Transfer;
 use value::Value;
 
 type Backend = struct {
-    evaluator: &mut Evaluator;
-    program: &const Program;
-    labels: Vec(Label);
-    landed: Vec(usize);
-    landed_at: usize;
-    ended_at: usize;
-    encoders: Encoders;
-    start: usize;
-    header: usize;
-    registers: Vec(Value);
-    allocatable: usize;
-    floats: usize;
-    block: usize;
-    code: Vec(u8);
-    transfers: HashMap(Transfer, Span);
-    forms: HashMap(u64, Span);
-    encodings: HashMap(Transfer, Span);
-    encoded_bytes: Vec(u8);
-    fixups: Vec(Fixup);
-    call_fixups: Vec(usize);
-    data_fixups: Vec(usize);
-    pool: Vec(Span);
-    pool_fixups: Vec(usize);
-    pooled: HashMap(u64, usize);
-    plans: Vec(Plan);
-    operands: Vec(usize);
-    pinned: Vec(bool);
-    chosen: Vec(usize);
-    moves: Vec(Move);
-    taken: Vec(usize);
-    offsets: Vec(isize);
-    outgoing: isize;
-    homes: Homes;
-    returns: Vec(bool);
-    kept: u64;
-    saved: u64;
-    saves: isize;
-    late: Vec(usize);
-    entered: bool;
-    spilt: Vec(usize);
-    rescue: usize;
-    shapes: HashMap(Transfer, Shape);
-    encoded_shapes: HashMap(Transfer, Shape);
-    checking: bool;
+	evaluator: &mut Evaluator;
+	program: &const Program;
+	labels: Vec(Label);
+	landed: Vec(usize);
+	landed_at: usize;
+	ended_at: usize;
+	encoders: Encoders;
+	start: usize;
+	header: usize;
+	registers: Vec(Value);
+	allocatable: usize;
+	floats: usize;
+	block: usize;
+	code: Vec(u8);
+	transfers: HashMap(Transfer, Span);
+	forms: HashMap(u64, Span);
+	encodings: HashMap(Transfer, Span);
+	encoded_bytes: Vec(u8);
+	fixups: Vec(Fixup);
+	call_fixups: Vec(usize);
+	data_fixups: Vec(usize);
+	pool: Vec(Span);
+	pool_fixups: Vec(usize);
+	pooled: HashMap(u64, usize);
+	plans: Vec(Plan);
+	operands: Vec(usize);
+	pinned: Vec(bool);
+	chosen: Vec(usize);
+	moves: Vec(Move);
+	taken: Vec(usize);
+	offsets: Vec(isize);
+	outgoing: isize;
+	homes: Homes;
+	returns: Vec(bool);
+	kept: u64;
+	saved: u64;
+	saves: isize;
+	late: Vec(usize);
+	entered: bool;
+	spilt: Vec(usize);
+	rescue: usize;
+	shapes: HashMap(Transfer, Shape);
+	encoded_shapes: HashMap(Transfer, Shape);
+	checking: bool;
 };
 
 impl Backend {
-    const FIRST = 0;
-    const SECOND = 1;
-    const MOST = 6;
-    const MOST_REGISTERS = 64;
-
-    fn new(evaluator: &mut Evaluator, program: &Program, checking: bool) -> Self {
-        let machine = evaluator.target_module("machine");
-        let platform = evaluator.target_module("platform");
-        let lister = evaluator.target_function(machine, "registers");
-        let listed = evaluator.call(lister, 0, 0);
-        if listed.kind != Value::LIST {
-            evaluator.fail(0, "`registers` must return a list");
-        }
-        if listed.span().count < 2 {
-            evaluator.fail(0, "the machine needs at least two registers");
-        }
-        let registers = Vec(Value)::new();
-        for i in 0..listed.span().count {
-            registers.push(*evaluator.values.try_index(listed.span().start + i).unwrap());
-        }
-        let allocatable = registers.len;
-        let floats = evaluator.call(evaluator.target_function(machine, "float_registers"), 0, 0);
-        if floats.kind != Value::LIST || allocatable + floats.span().count > 62 {
-            evaluator.fail(0, "`float_registers` must return a list, and a machine has at most 62 registers to give out");
-        }
-        for i in 0..floats.span().count {
-            registers.push(*evaluator.values.try_index(floats.span().start + i).unwrap());
-        }
-        let returns = Vec(bool)::new();
-        for i in 0..program.routines.len {
-            returns.push(program.routines.index(i).returns());
-        }
-        Self {
-            encoders: Encoders::of(evaluator, machine),
-            start: evaluator.target_function(platform, "start"),
-            header: evaluator.target_function(platform, "header"),
-            allocatable: allocatable,
-            floats: floats.span().count,
-            block: evaluator.call(evaluator.target_function(machine, "block_size"), 0, 0).number().low.into_usize(),
-            kept: Homes::kept(allocatable),
-            registers: registers,
-            evaluator: evaluator,
-            program: program,
-            code: Vec(u8)::new(),
-            transfers: HashMap(Transfer, Span)::new(),
-            forms: HashMap(u64, Span)::new(),
-            encodings: HashMap(Transfer, Span)::new(),
-            shapes: HashMap(Transfer, Shape)::new(),
-            encoded_shapes: HashMap(Transfer, Shape)::new(),
-            checking: checking,
-            encoded_bytes: Vec(u8)::new(),
-            fixups: Vec(Fixup)::filled(Fixup::none(), 1),
-            call_fixups: Vec(usize)::filled(0, program.routines.len),
-            data_fixups: Vec(usize)::filled(0, program.data.len),
-            pool: Vec(Span)::new(),
-            pool_fixups: Vec(usize)::new(),
-            pooled: HashMap(u64, usize)::new(),
-            labels: Vec(Label)::new(),
-            landed: Vec(usize)::new(),
-            landed_at: 0,
-            ended_at: 0,
-            plans: Vec(Plan)::new(),
-            operands: Vec(usize)::new(),
-            pinned: Vec(bool)::new(),
-            chosen: Vec(usize)::new(),
-            moves: Vec(Move)::new(),
-            taken: Vec(usize)::new(),
-            offsets: Vec(isize)::new(),
-            outgoing: 0,
-            homes: Homes::new(),
-            returns: returns,
-            saved: 0,
-            saves: 0,
-            late: Vec(usize)::new(),
-            entered: false,
-            spilt: Vec(usize)::new(),
-            rescue: 0,
-        }
-    }
-
-    method& fail(message: String) -> never {
-        self.evaluator.fail(0, message)
-    }
-
-    mut method& pass(value: Value) {
-        self.evaluator.pending.push(value);
-    }
-
-    mut method& number(value: isize) {
-        self.pass(Value::integer(Integer128::signed(value)));
-    }
-
-    mut method& count(value: usize) {
-        self.pass(Value::count(value));
-    }
-
-    mut method& append(bytes: Value) {
-        if !self.evaluator.bytes_into(bytes, &mut self.code) {
-            self.fail("expected a list of bytes");
-        }
-    }
-
-    mut method& put(encoder: usize, count: usize) {
-        let bytes = self.evaluator.call(encoder, count, 0);
-        self.append(bytes);
-    }
-
-    mut method& known(transfer: Transfer) -> bool {
-        let known = self.transfers.get(&transfer);
-        if known.is_some() {
-            self.repeat(*known.unwrap());
-            return true;
-        }
-        let shape = usable(&self.shapes, transfer, self.checking);
-        if shape.is_none() {
-            return false;
-        }
-        shape.unwrap().fill(&mut self.code, transfer.offset);
-        true
-    }
-
-    mut method& learn(transfer: Transfer, start: usize) {
-        let span = Span { start: start, count: self.code.len - start };
-        self.transfers.insert(transfer, span);
-        if !study(&mut self.shapes, &self.code, transfer, span) {
-            self.mismatch(transfer.encoder);
-        }
-    }
-
-    method& mismatch(encoder: usize) -> never {
-        self.fail("`{self.evaluator.tree.declarations.try_index(self.evaluator.functions.try_index(encoder).unwrap().declaration).unwrap().name}` encoded differently from the shape learned for it")
-    }
-
-    mut method& frame(encoder: usize, register: usize, offset: isize, size: usize) {
-        let transfer = Transfer { encoder: encoder, register: register, offset: offset, size: size };
-        if self.known(transfer) {
-            return;
-        }
-        let start = self.code.len;
-        self.pass(*self.registers.try_index(register).unwrap());
-        self.number(offset);
-        self.count(size);
-        self.put(encoder, 3);
-        self.learn(transfer, start);
-    }
-
-    mut method& carry(to: usize, from: usize, size: usize) {
-        if to == from && size == 8 {
-            return;
-        }
-        let transfer = Transfer { encoder: self.encoders.copy, register: to * MOST_REGISTERS + from, offset: 0, size: size };
-        if self.known(transfer) {
-            return;
-        }
-        let start = self.code.len;
-        self.pass(*self.registers.try_index(to).unwrap());
-        self.pass(*self.registers.try_index(from).unwrap());
-        self.count(size);
-        self.put(self.encoders.copy, 3);
-        self.learn(transfer, start);
-    }
-
-    mut method& repeat(earlier: Span) {
-        repeat(&mut self.code, earlier);
-    }
-
-    mut method& memory(encoder: usize, value: usize, pointer: usize, offset: usize, size: usize) {
-        let transfer = Transfer { encoder: encoder, register: value * 64 + pointer, offset: signed(offset), size: size };
-        if self.known(transfer) {
-            return;
-        }
-        let start = self.code.len;
-        self.pass(*self.registers.try_index(value).unwrap());
-        self.pass(*self.registers.try_index(pointer).unwrap());
-        self.count(offset);
-        self.count(size);
-        self.put(encoder, 4);
-        self.learn(transfer, start);
-    }
-
-    mut method& once(encoder: usize, number: isize) {
-        let transfer = Transfer { encoder: encoder, register: 0, offset: number, size: 0 };
-        if self.known(transfer) {
-            return;
-        }
-        let start = self.code.len;
-        if encoder == self.encoders.enter {
-            self.number(number);
-            self.put(encoder, 1);
-        } else {
-            self.put(encoder, 0);
-        }
-        self.learn(transfer, start);
-    }
-
-    mut method& place(encoder: usize, register: usize, offset: isize) {
-        let transfer = Transfer { encoder: encoder, register: register, offset: offset, size: 0 };
-        if self.known(transfer) {
-            return;
-        }
-        let start = self.code.len;
-        self.pass(*self.registers.try_index(register).unwrap());
-        self.number(offset);
-        self.put(encoder, 2);
-        self.learn(transfer, start);
-    }
-
-    method& home(place: Place) -> Option(usize) {
-        self.homes.slots.try_index(place.slot).unwrap().register
-    }
-
-    method& floating(register: usize) -> bool {
-        register >= self.allocatable && register < self.allocatable + self.floats
-    }
-
-    method& suited(place: Place, like: usize) -> Option(usize) {
-        let home = self.home(place);
-        if home.is_some() && self.floating(home.unwrap()) == self.floating(like) { home } else { Option(usize)::none() }
-    }
-
-    method& target(place: Place) -> usize {
-        self.home(place).or(FIRST)
-    }
-
-    mut method& fetch(place: Place, size: usize, scratch: usize) -> usize {
-        let home = self.home(place);
-        if home.is_some() {
-            return home.unwrap();
-        }
-        self.frame(self.encoders.load_frame, scratch, self.at(place), size);
-        scratch
-    }
-
-    mut method& bring(place: Place, size: usize, register: usize) {
-        let from = self.fetch(place, size, register);
-        self.carry(register, from, 8);
-    }
-
-    mut method& keep(place: Place, size: usize, register: usize) {
-        let home = self.home(place);
-        if home.is_some() {
-            self.carry(home.unwrap(), register, size);
-        } else {
-            self.frame(self.encoders.store_frame, register, self.at(place), size);
-        }
-    }
-
-    mut method& send(to: isize, from: Place, size: usize) {
-        if size == 0 {
-            return;
-        }
-        let home = self.home(from);
-        if home.is_some() {
-            self.frame(self.encoders.store_frame, home.unwrap(), to, size);
-        } else {
-            self.copy(to, self.at(from), size);
-        }
-    }
-
-    mut method& receive(to: Place, from: isize, size: usize) {
-        if size == 0 {
-            return;
-        }
-        let home = self.home(to);
-        if home.is_some() {
-            self.frame(self.encoders.load_frame, home.unwrap(), from, size);
-        } else {
-            self.copy(self.at(to), from, size);
-        }
-    }
-
-    mut method& encoded(encoder: usize, first: Option(usize), second: Option(usize), constant: Option(u64), size: usize, distance: isize) -> Value {
-        let count: usize = 1;
-        if first.is_some() {
-            self.pass(*self.registers.try_index(first.unwrap()).unwrap());
-            count += 1;
-        }
-        if second.is_some() {
-            self.pass(*self.registers.try_index(second.unwrap()).unwrap());
-            count += 1;
-        }
-        if constant.is_some() {
-            self.pass(Value::integer(Integer128::from(constant.unwrap())));
-            count += 1;
-        }
-        if size != 0 {
-            self.count(size);
-            count += 1;
-        }
-        self.number(distance);
-        self.evaluator.call(encoder, count, 0)
-    }
-
-    mut method& encoding(encoder: usize, first: Option(usize), second: Option(usize), constant: Option(u64), size: usize, distance: isize) -> Span {
-        let key = Transfer { encoder: encoder, register: ((first.or(MOST_REGISTERS) * (MOST_REGISTERS + 1) + second.or(MOST_REGISTERS)) * 2 + constant.is_some().into_usize()) * 16 + size, offset: distance, size: constant.or(0).into_usize() };
-        let known = self.encodings.get(&key);
-        if known.is_some() {
-            return *known.unwrap();
-        }
-        let shape = usable(&self.encoded_shapes, key, self.checking);
-        if shape.is_some() {
-            return shape.unwrap().fill(&mut self.encoded_bytes, distance);
-        }
-        let value = self.encoded(encoder, first, second, constant, size, distance);
-        let start = self.encoded_bytes.len;
-        if !self.evaluator.bytes_into(value, &mut self.encoded_bytes) {
-            self.fail("expected a list of bytes");
-        }
-        let span = Span { start: start, count: self.encoded_bytes.len - start };
-        self.encodings.insert(key, span);
-        if !study(&mut self.encoded_shapes, &self.encoded_bytes, key, span) {
-            self.mismatch(encoder);
-        }
-        span
-    }
-
-    mut method& paste(span: Span) {
-        for i in 0..span.count {
-            self.code.push(*self.encoded_bytes.try_index(span.start + i).unwrap());
-        }
-    }
-
-    mut method& placeholder(encoder: usize, first: Option(usize), second: Option(usize), next: usize) -> usize {
-        self.compare(encoder, first, second, Option(u64)::none(), 0, next)
-    }
-
-    mut method& compare(encoder: usize, first: Option(usize), second: Option(usize), constant: Option(u64), size: usize, next: usize) -> usize {
-        let at = self.code.len;
-        self.paste(self.encoding(encoder, first, second, constant, size, 0));
-        self.fixups.push(Fixup { at: at, length: self.code.len - at, encoder: encoder, first: first, second: second, constant: constant, size: size, next: next });
-        self.fixups.len - 1
-    }
-
-    mut method& patch(fixup: Fixup, to: usize) {
-        let span = self.encoding(fixup.encoder, fixup.first, fixup.second, fixup.constant, fixup.size, signed(to) - signed(fixup.at + fixup.length));
-        if span.count != fixup.length {
-            self.fail("`{self.evaluator.tree.declarations.try_index(self.evaluator.functions.try_index(fixup.encoder).unwrap().declaration).unwrap().name}` must encode to the same length for every distance");
-        }
-        for i in 0..fixup.length {
-            *self.code.try_index(fixup.at + i).unwrap() = *self.encoded_bytes.try_index(span.start + i).unwrap();
-        }
-    }
-
-    mut method& land(chain: usize, to: usize) {
-        let at = chain;
-        while at != 0 {
-            self.patch(*self.fixups.try_index(at).unwrap(), to);
-            at = self.fixups.try_index(at).unwrap().next;
-        }
-    }
-
-    mut method& copy(to: isize, from: isize, size: usize) {
-        if to == from {
-            return;
-        }
-        let done: usize = 0;
-        while done < size {
-            let step = self.piece(size - done);
-            let register = self.scratch(step, FIRST);
-            self.frame(self.encoders.load_frame, register, from + signed(done), step);
-            self.frame(self.encoders.store_frame, register, to + signed(done), step);
-            done += step;
-        }
-    }
-
-    method& piece(left: usize) -> usize {
-        if left >= self.block { self.block } else if left >= 16 { 16 } else { chunk(left) }
-    }
-
-    method& scratch(step: usize, register: usize) -> usize {
-        if step >= 16 { self.allocatable } else { register }
-    }
-
-    mut method& register(value: Value) -> usize {
-        for i in 0..self.registers.len {
-            if same(self.evaluator, self.registers[i], value, 0) {
-                return i;
-            }
-        }
-        if self.registers.len == 64 {
-            self.fail("a machine has at most 64 registers");
-        }
-        self.registers.push(value);
-        self.registers.len - 1
-    }
-
-    mut method& take(pinned: Value) {
-        let span = pinned.span();
-        for i in 0..span.count {
-            let value = *self.evaluator.values.try_index(span.start + i).unwrap();
-            if value.kind != Value::UNIT {
-                self.taken.push(self.register(value));
-            }
-        }
-    }
-
-    mut method& free() -> usize {
-        for register in 0..self.allocatable {
-            if !self.taken.contains(&register) {
-                self.taken.push(register);
-                return register;
-            }
-        }
-        self.fail("this operation needs more registers than the machine has")
-    }
-
-    mut method& free_float() -> usize {
-        for register in self.allocatable..self.allocatable + Homes::SPARE {
-            if !self.taken.contains(&register) {
-                self.taken.push(register);
-                return register;
-            }
-        }
-        self.fail("this operation needs more float registers than the machine keeps spare")
-    }
-
-    mut method& pinned_or_free(pinned: Value, float: bool) -> usize {
-        if pinned.kind != Value::UNIT {
-            return self.register(pinned);
-        }
-        if float { self.free_float() } else { self.free() }
-    }
-
-    mut method& floats(ty: usize) -> bool {
-        self.evaluator.types.all.try_index(ty).unwrap().float
-    }
-
-    mut method& plan(op: usize) -> Plan {
-        while self.plans.len <= op {
-            self.plans.push(Plan::unknown());
-        }
-        if !self.plans[op].known {
-            self.plans[op] = self.planned(*self.evaluator.ops.try_index(op).unwrap());
-        }
-        *self.plans.try_index(op).unwrap()
-    }
-
-    mut method& planned(info: OpInfo) -> Plan {
-        self.taken.clear();
-        self.take(info.operands);
-        if info.result.kind != Value::UNIT {
-            self.taken.push(self.register(info.result));
-        }
-        self.take(info.clobbers);
-        if info.count > MOST && info.emit.kind == Value::FUNCTION {
-            self.fail("a machine operation whose bytes depend on its registers takes at most {MOST} values");
-        }
-        let fixed = info.emit.kind != Value::FUNCTION;
-        let plan = Plan { known: true, operands: Span { start: self.operands.len, count: info.count }, result: Option(usize)::none(), emit: info.emit, branch: info.branch, immediate: info.immediate, branch_immediate: info.branch_immediate, fixed: fixed || info.result.kind != Value::UNIT, busy: 0 };
-        let pinned = info.operands.span();
-        let signature = self.evaluator.signature(info.function);
-        let first = false;
-        for i in 0..info.count {
-            let pin = if i < pinned.count { *self.evaluator.values.try_index(pinned.start + i).unwrap() } else { Value::unit() };
-            let float = info.function != 0 && self.floats(self.evaluator.parameter(signature, i));
-            first = first || (i == 0 && float);
-            let register = self.pinned_or_free(pin, float);
-            self.operands.push(register);
-            self.pinned.push(fixed || pin.kind != Value::UNIT);
-        }
-        let float = info.function != 0 && self.floats(signature.result);
-        if info.has_result && !plan.fixed && info.count != 0 && float == first {
-            plan.result = Option(usize)::some(*self.operands.try_index(plan.operands.start).unwrap());
-        } else if info.has_result {
-            plan.result = Option(usize)::some(self.pinned_or_free(info.result, float));
-        }
-        for i in 0..self.taken.len {
-            plan.busy = plan.busy | bit(self.taken[i]);
-        }
-        plan
-    }
-
-    mut method& busy(inst: &Inst) -> u64 {
-        if inst.kind == Inst::OP {
-            return self.plan(inst.number).busy;
-        }
-        if inst.kind == Inst::CALL && *self.returns.try_index(inst.number).unwrap() { u64::MAX - self.kept } else { 0 }
-    }
-
-    method& at(place: Place) -> isize {
-        *self.offsets.try_index(place.slot).unwrap() + signed(place.offset)
-    }
-
-    mut method& entry() {
-        self.number(0);
-        let probe = self.evaluator.call(self.start, 1, 0);
-        if probe.kind != Value::LIST {
-            self.fail("expected a list of bytes");
-        }
-        self.count(probe.span().count);
-        self.put(self.start, 1);
-    }
-
-    mut method& routines() {
-        let starts = Vec(usize)::new();
-        for i in 0..self.program.routines.len {
-            starts.push(self.code.len);
-            self.routine(i);
-        }
-        for i in 0..starts.len {
-            self.land(*self.call_fixups.try_index(i).unwrap(), starts[i]);
-        }
-    }
-
-    mut method& routine(index: usize) {
-        let program = self.program;
-        let routine = program.routines.try_index(index).unwrap();
-        self.homes.busy.clear();
-        for i in 0..routine.insts.len {
-            let busy = self.busy(routine.insts.try_index(i).unwrap());
-            self.homes.busy.push(busy);
-        }
-        self.homes.float.clear();
-        for i in 0..routine.slots.len {
-            self.homes.float.push(self.evaluator.types.all.try_index(routine.slots.index(i).ty).unwrap().float);
-        }
-        self.homes.assign(routine, &program.arguments, self.allocatable, self.registers.len);
-        if self.checking {
-            let clashing = clash(&self.homes, routine, &program.arguments, &self.returns, &program.bytes);
-            if clashing.is_some() {
-                self.fail("routine {index}: slot {clashing.unwrap()} is read around a loop but shares its register inside it");
-            }
-        }
-        let locals = round_up(self.place_slots(routine), Homes::WORD);
-        self.saves = -signed(locals);
-        self.saved = if *self.returns.try_index(index).unwrap() { self.used() & self.kept } else { 0 };
-        let size = round_up(locals + Homes::WORD * self.saving() + self.largest_call(routine), 16);
-        self.outgoing = -signed(size);
-        for i in 0..routine.slots.len {
-            if self.homes.slots.try_index(i).unwrap().site == Homes::OUTGOING {
-                *self.offsets.try_index(i).unwrap() = self.outgoing;
-            }
-        }
-        self.once(self.encoders.enter, -self.outgoing);
-        self.entered = false;
-        self.late.clear();
-        for i in 0..routine.slots.len {
-            self.arrive(i, routine.slots.try_index(i).unwrap().incoming.is_some(), routine.slots.try_index(i).unwrap().size);
-        }
-        self.labels.clear();
-        let at: usize = 0;
-        while at < routine.insts.len {
-            if at > self.rescue {
-                self.unspill();
-            }
-            if !self.entered && at >= self.homes.prefix {
-                self.enter(routine);
-            }
-            self.spill(routine, at);
-            at += self.step(routine, at);
-        }
-        self.unspill();
-    }
-
-    mut method& spill(routine: &Routine, at: usize) {
-        let end = *self.homes.doomed.try_index(at).unwrap();
-        if end == Homes::UNSEEN || (at != 0 && *self.homes.doomed.try_index(at - 1).unwrap() == end) || *self.homes.inner.try_index(end).unwrap() == *self.homes.inner.try_index(at).unwrap() {
-            return;
-        }
-        self.rescue = end;
-        for slot in 0..routine.slots.len {
-            let held = self.homes.slots.try_index(slot).unwrap();
-            let home = held.register;
-            let born = held.first < at || routine.slots.try_index(slot).unwrap().incoming.is_some();
-            if home.is_none() || self.kept & bit(home.unwrap()) != 0 || !born || held.last < at {
-                continue;
-            }
-            self.frame(self.encoders.store_frame, home.unwrap(), *self.offsets.try_index(slot).unwrap(), routine.slots.try_index(slot).unwrap().size);
-            self.spilt.push(slot);
-            self.spilt.push(home.unwrap());
-            self.homes.slots.try_index(slot).unwrap().register = Option(usize)::none();
-        }
-    }
-
-    mut method& unspill() {
-        for i in 0..self.spilt.len / 2 {
-            self.homes.slots.try_index(*self.spilt.try_index(i * 2).unwrap()).unwrap().register = Option(usize)::some(*self.spilt.try_index(i * 2 + 1).unwrap());
-        }
-        self.spilt.clear();
-    }
-
-    mut method& enter(routine: &Routine) {
-        self.entered = true;
-        self.preserve(self.encoders.store_frame);
-        let i: usize = 0;
-        while i < self.late.len {
-            let slot = self.late[i];
-            self.trade(slot);
-            self.arrive(slot, true, routine.slots.try_index(slot).unwrap().size);
-            i += 1;
-        }
-    }
-
-    mut method& trade(slot: usize) {
-        let held = self.homes.slots.try_index(slot).unwrap();
-        let home = held.register;
-        held.register = held.carrier;
-        held.carrier = home;
-    }
-
-    mut method& arrive(slot: usize, given: bool, size: usize) {
-        let held = self.homes.slots.try_index(slot).unwrap();
-        let home = held.register;
-        let carrier = held.carrier;
-        if given && !self.entered && home.is_some() && home.unwrap() < self.homes.bound {
-            self.late.push(slot);
-            self.trade(slot);
-        } else if carrier.is_some() && home.is_some() {
-            self.carry(home.unwrap(), carrier.unwrap(), 8);
-        } else if carrier.is_some() {
-            self.frame(self.encoders.store_frame, carrier.unwrap(), *self.offsets.try_index(slot).unwrap(), size);
-        } else if given && home.is_some() {
-            self.frame(self.encoders.load_frame, home.unwrap(), *self.offsets.try_index(slot).unwrap(), size);
-        }
-    }
-
-    mut method& step(routine: &Routine, start: usize) -> usize {
-        if self.immediate(routine, start) {
-            return 2;
-        }
-        let constant = self.compared(routine, start);
-        let at = start + constant.is_some().into_usize();
-        let inst = *routine.insts.try_index(at).unwrap();
-        let decided = self.decides(routine, at);
-        let tested = !decided && constant.is_none() && inst.kind == Inst::LOAD && self.tested(routine, at);
-        let test = at + (decided || tested).into_usize();
-        let asked = *routine.insts.try_index(test).unwrap();
-        if asked.kind != Inst::IF {
-            if inst.kind == Inst::LITERAL && self.stored(routine, at) {
-                return 2;
-            }
-            if inst.kind == Inst::OP && !self.paired(routine, at) {
-                self.fail("a result word was parted from its call or its return");
-            }
-            if inst.kind != Inst::BRANCH || !self.falls(routine, at) {
-                self.inst(inst);
-            }
-            return 1;
-        }
-        let encoder = self.encoders.jump_if_zero;
-        let first: usize = FIRST;
-        let second = Option(usize)::none();
-        let size: usize = 0;
-        if tested {
-            encoder = self.encoders.jump_if_zero_at;
-            first = self.fetch(inst.pointer, 8, FIRST);
-            constant = Option(u64)::some(inst.offset.into_u64());
-            size = inst.size;
-        } else if constant.is_some() {
-            let plan = self.plan(inst.number);
-            let argument = *self.program.arguments.try_index(inst.list).unwrap();
-            encoder = plan.branch_immediate.unwrap();
-            first = self.fetch(argument.place, self.word(argument.size, argument.ty), *self.operands.try_index(plan.operands.start).unwrap());
-        } else if decided {
-            let plan = self.plan(inst.number);
-            self.gather(inst, plan);
-            encoder = plan.branch.unwrap();
-            first = *self.chosen.try_index(0).unwrap();
-            second = if inst.count == 2 { Option(usize)::some(*self.chosen.try_index(1).unwrap()) } else { Option(usize)::none() };
-        } else {
-            first = self.fetch(asked.from, asked.size, FIRST);
-        }
-        if leaves(routine, test) {
-            self.exit(encoder, Option(usize)::some(first), second, constant, size, routine.insts.try_index(test + 2).unwrap().number - 1);
-            return test + 4 - start;
-        }
-        if !decided && (constant.is_none() || tested) && taken(routine, test) {
-            self.exit(if tested { self.encoders.jump_unless_zero_at } else { self.encoders.jump_unless_zero }, Option(usize)::some(first), second, constant, size, routine.insts.try_index(test + 1).unwrap().number - 1);
-            return test + 3 - start;
-        }
-        let pending = self.compare(encoder, Option(usize)::some(first), second, constant, size, 0);
-        self.open(Inst::IF, pending);
-        test + 1 - start
-    }
-
-    method& tested(routine: &Routine, at: usize) -> bool {
-        let load = routine.insts.try_index(at).unwrap();
-        if load.kind != Inst::LOAD || at + 1 >= routine.insts.len || load.to.offset != 0 || !whole(load.size) {
-            return false;
-        }
-        let test = routine.insts.try_index(at + 1).unwrap();
-        let slot = load.to.slot;
-        if test.kind != Inst::IF || test.from.slot != slot || test.from.offset != 0 || test.size != load.size || routine.slots.try_index(slot).unwrap().size != load.size || self.evaluator.types.all.try_index(routine.slots.try_index(slot).unwrap().ty).unwrap().float {
-            return false;
-        }
-        let home = self.homes.slots.try_index(slot).unwrap();
-        if home.exposed || routine.slots.try_index(slot).unwrap().incoming.is_some() {
-            return false;
-        }
-        for i in home.first..home.last + 1 {
-            if reads(routine, &self.program.arguments, i, slot) && (i == 0 || routine.insts.try_index(i).unwrap().kind != Inst::IF || !writes_whole(routine, i - 1, slot)) {
-                return false;
-            }
-        }
-        true
-    }
-
-    mut method& stored(routine: &Routine, at: usize) -> bool {
-        let literal = *routine.insts.try_index(at).unwrap();
-        if literal.kind != Inst::LITERAL || !whole(literal.count) || at + 1 >= routine.insts.len || !self.homes.brief(literal.to.slot, at) || literal.to.offset != 0 {
-            return false;
-        }
-        let store = *routine.insts.try_index(at + 1).unwrap();
-        if store.kind != Inst::STORE || store.from.slot != literal.to.slot || store.from.offset != 0 || store.size != literal.count {
-            return false;
-        }
-        let value = self.bits(literal.list, literal.count);
-        if value >= 0x80000000 {
-            return false;
-        }
-        let pointer = self.fetch(store.pointer, 8, FIRST);
-        let before = self.code.len;
-        self.fixed_store(self.encoders.store_constant, pointer, signed(store.offset), store.size, value);
-        self.code.len != before
-    }
-
-    mut method& fixed_store(encoder: usize, pointer: usize, offset: isize, size: usize, value: u64) {
-        let transfer = Transfer { encoder: encoder, register: pointer + MOST_REGISTERS * value.into_usize(), offset: offset, size: size };
-        if self.known(transfer) {
-            return;
-        }
-        let start = self.code.len;
-        if encoder == self.encoders.store_constant {
-            self.pass(*self.registers.try_index(pointer).unwrap());
-        }
-        self.number(offset);
-        self.count(size);
-        self.pass(Value::integer(Integer128::from(value)));
-        self.put(encoder, 3 + (encoder == self.encoders.store_constant).into_usize());
-        self.learn(transfer, start);
-    }
-
-    method& paired(routine: &Routine, at: usize) -> bool {
-        let number = routine.insts.try_index(at).unwrap().number;
-        let takes = self.program.takes;
-        if takes == 0 || number < takes || number > takes + 1 {
-            return true;
-        }
-        routine.insts.try_index(if number == takes { at - 1 } else { at + 1 }).unwrap().kind == (if number == takes { Inst::CALL } else { Inst::RETURN })
-    }
-
-    method& falls(routine: &Routine, at: usize) -> bool {
-        let depth = routine.insts.try_index(at).unwrap().number;
-        if depth >= self.labels.len || self.labels[self.labels.len - 1 - depth].kind == Inst::LOOP || at + depth + 1 >= routine.insts.len {
-            return false;
-        }
-        for i in at + 1..at + depth + 2 {
-            if routine.insts.try_index(i).unwrap().kind != Inst::END {
-                return false;
-            }
-        }
-        true
-    }
-
-    mut method& compared(routine: &Routine, at: usize) -> Option(u64) {
-        let literal = *routine.insts.try_index(at).unwrap();
-        if literal.kind != Inst::LITERAL || literal.count > 8 || at + 1 >= routine.insts.len || !self.decides(routine, at + 1) {
-            return Option(u64)::none();
-        }
-        let inst = *routine.insts.try_index(at + 1).unwrap();
-        let plan = self.plan(inst.number);
-        let slot = literal.to.slot;
-        let program = self.program;
-        if inst.count != 2 || plan.branch_immediate.is_none() || program.arguments.try_index(inst.list + 1).unwrap().place.slot != slot || program.arguments.try_index(inst.list).unwrap().place.slot == slot || !self.homes.brief(slot, at) {
-            return Option(u64)::none();
-        }
-        let constant = Option(u64)::some(self.bits(literal.list, literal.count));
-        if self.encoding(plan.branch_immediate.unwrap(), Option(usize)::some(FIRST), Option(usize)::none(), constant, 0, 0).count == 0 {
-            return Option(u64)::none();
-        }
-        constant
-    }
-
-    mut method& decides(routine: &Routine, at: usize) -> bool {
-        let inst = routine.insts.try_index(at).unwrap();
-        if inst.kind != Inst::OP || inst.count == 0 || inst.count > 2 || at + 1 >= routine.insts.len {
-            return false;
-        }
-        let next = routine.insts.try_index(at + 1).unwrap();
-        let slot = inst.to.slot;
-        next.kind == Inst::IF && next.from.slot == slot && self.homes.brief(slot, at) && self.plan(inst.number).branch.is_some()
-    }
-
-    mut method& feeds(routine: &Routine, at: usize) -> bool {
-        let literal = routine.insts.try_index(at).unwrap();
-        if literal.kind != Inst::LITERAL || at + 1 >= routine.insts.len {
-            return false;
-        }
-        let inst = routine.insts.try_index(at + 1).unwrap();
-        if inst.kind != Inst::OP || inst.count != 2 {
-            return false;
-        }
-        let slot = literal.to.slot;
-        let program = self.program;
-        let plan = self.plan(inst.number);
-        program.arguments.try_index(inst.list + 1).unwrap().place.slot == slot && program.arguments.try_index(inst.list).unwrap().place.slot != slot && self.homes.brief(slot, at) && plan.immediate.is_some() && plan.result.is_some() && !self.decides(routine, at + 1)
-    }
-
-    mut method& immediate(routine: &Routine, at: usize) -> bool {
-        if !self.feeds(routine, at) {
-            return false;
-        }
-        let literal = *routine.insts.try_index(at).unwrap();
-        let inst = *routine.insts.try_index(at + 1).unwrap();
-        let plan = self.plan(inst.number);
-        let argument = *self.program.arguments.try_index(inst.list).unwrap();
-        let scratch = *self.operands.try_index(plan.operands.start).unwrap();
-        let from = if *self.pinned.try_index(plan.operands.start).unwrap() { scratch } else { self.suited(argument.place, scratch).or(scratch) };
-        let result = if plan.fixed { plan.result.unwrap() } else { self.suited(inst.to, plan.result.unwrap()).or(plan.result.unwrap()) };
-        let span = self.with_immediate(plan.immediate.unwrap(), result, from, self.bits(literal.list, literal.count));
-        if span.count == 0 {
-            return false;
-        }
-        self.bring(argument.place, self.word(argument.size, argument.ty), from);
-        self.paste(span);
-        self.keep(inst.to, self.word(inst.size, inst.ty), result);
-        true
-    }
-
-    mut method& with_immediate(encoder: usize, result: usize, from: usize, value: u64) -> Span {
-        let key = Transfer { encoder: encoder, register: result * MOST_REGISTERS + from, offset: value.into_isize_trunc(), size: 0 };
-        let known = self.encodings.get(&key);
-        if known.is_some() {
-            return *known.unwrap();
-        }
-        let shape = usable(&self.encoded_shapes, key, self.checking);
-        if shape.is_some() {
-            return shape.unwrap().fill(&mut self.encoded_bytes, value.into_isize_trunc());
-        }
-        self.pass(*self.registers.try_index(result).unwrap());
-        self.pass(*self.registers.try_index(from).unwrap());
-        self.pass(Value::integer(Integer128::from(value)));
-        let bytes = self.evaluator.call(encoder, 3, 0);
-        let start = self.encoded_bytes.len;
-        if !self.evaluator.bytes_into(bytes, &mut self.encoded_bytes) {
-            self.fail("expected a list of bytes");
-        }
-        let span = Span { start: start, count: self.encoded_bytes.len - start };
-        self.encodings.insert(key, span);
-        if !study(&mut self.encoded_shapes, &self.encoded_bytes, key, span) {
-            self.mismatch(encoder);
-        }
-        span
-    }
-
-    method& used() -> u64 {
-        let used: u64 = 0;
-        for at in 0..self.homes.busy.len {
-            if *self.homes.doomed.try_index(at).unwrap() == Homes::UNSEEN {
-                used = used | self.homes.busy[at];
-            }
-        }
-        for slot in 0..self.homes.slots.len {
-            let home = self.homes.slots[slot].register;
-            if home.is_some() && !self.homes.confined(slot) {
-                used = used | bit(home.unwrap());
-            }
-        }
-        used
-    }
-
-    method& saving() -> usize {
-        let count: usize = 0;
-        for register in 0..self.allocatable {
-            if self.saved & bit(register) != 0 {
-                count += 1;
-            }
-        }
-        count
-    }
-
-    mut method& preserve(encoder: usize) {
-        let offset = self.saves;
-        for register in 0..self.allocatable {
-            if self.saved & bit(register) != 0 {
-                offset -= Homes::WORD as isize;
-                self.frame(encoder, register, offset, Homes::WORD);
-            }
-        }
-    }
-
-    mut method& place_slots(routine: &Routine) -> usize {
-        let locals: usize = 0;
-        self.offsets.clear();
-        for i in 0..routine.slots.len {
-            let slot = routine.slots[i];
-            if slot.incoming.is_some() {
-                self.offsets.push(16 + signed(slot.incoming.unwrap()));
-            } else if self.homes.slots.try_index(i).unwrap().site != Homes::LOCAL {
-                self.offsets.push(16);
-            } else {
-                locals = round_up(locals + slot.size, usize::max(slot.alignment, 1));
-                self.offsets.push(-signed(locals));
-            }
-        }
-        locals
-    }
-
-    method& largest_call(routine: &Routine) -> usize {
-        let largest: usize = 0;
-        for i in 0..routine.insts.len {
-            if routine.insts[i].kind == Inst::CALL {
-                largest = usize::max(largest, self.call_size(routine.insts[i]));
-            }
-        }
-        largest
-    }
-
-    method& call_size(inst: Inst) -> usize {
-        let total = padded(inst.size);
-        for i in 0..inst.count {
-            total += padded(self.program.arguments.try_index(inst.list + i).unwrap().size);
-        }
-        total
-    }
-
-    mut method& data() {
-        for i in 0..self.program.data.len {
-            while self.code.len % 8 != 0 {
-                self.code.push(0);
-            }
-            self.land(*self.data_fixups.try_index(i).unwrap(), self.code.len);
-            let blob = *self.program.data.try_index(i).unwrap();
-            for j in 0..blob.len {
-                self.code.push(blob[j]);
-            }
-        }
-        while self.code.len % 8 != 0 {
-            self.code.push(0);
-        }
-        for i in 0..self.pool.len {
-            let constant = *self.pool.try_index(i).unwrap();
-            while constant.count > 8 && self.code.len % 16 != 0 {
-                self.code.push(0);
-            }
-            self.land(*self.pool_fixups.try_index(i).unwrap(), self.code.len);
-            for j in 0..constant.count {
-                self.code.push(*self.program.bytes.try_index(constant.start + j).unwrap());
-            }
-        }
-    }
-
-    mut method& ahead(register: usize, constant: Span) {
-        let key = constant.count.into_u64();
-        for i in 0..constant.count {
-            key = (key ^ (*self.program.bytes.try_index(constant.start + i).unwrap()).into_u64()) * 0x100000001B3;
-        }
-        let known = self.pooled.get(&key);
-        let id = if known.is_some() && self.pooled_at(*known.unwrap(), constant) { *known.unwrap() } else { self.pool.len };
-        if id == self.pool.len {
-            self.pool.push(constant);
-            self.pool_fixups.push(0);
-            self.pooled.insert(key, id);
-        }
-        *self.pool_fixups.try_index(id).unwrap() = self.compare(self.encoders.constant_ahead, Option(usize)::some(register), Option(usize)::none(), Option(u64)::some(constant.count.into_u64()), 0, *self.pool_fixups.try_index(id).unwrap());
-    }
-
-    method& pooled_at(id: usize, constant: Span) -> bool {
-        let other = *self.pool.try_index(id).unwrap();
-        if other.count != constant.count {
-            return false;
-        }
-        for i in 0..constant.count {
-            if *self.program.bytes.try_index(other.start + i).unwrap() != *self.program.bytes.try_index(constant.start + i).unwrap() {
-                return false;
-            }
-        }
-        true
-    }
-
-    method& blank(inst: Inst) -> bool {
-        for i in 0..inst.count {
-            if *self.program.bytes.try_index(inst.list + i).unwrap() != 0 {
-                return false;
-            }
-        }
-        true
-    }
-
-    mut method& inst(inst: Inst) {
-        let kind = inst.kind;
-        if kind == Inst::LITERAL {
-            self.literal(inst);
-        } else if kind == Inst::COPY {
-            self.assign(inst);
-        } else if kind == Inst::ADDRESS {
-            self.address(inst);
-        } else if kind == Inst::DATA_ADDRESS {
-            self.data_address(inst);
-        } else if kind == Inst::LOAD {
-            self.load(inst);
-        } else if kind == Inst::STORE {
-            self.store(inst);
-        } else if kind == Inst::ELEMENT {
-            self.element(inst);
-        } else if kind == Inst::OFFSET {
-            self.offset(inst);
-        } else if kind == Inst::OP {
-            self.operation(inst);
-        } else if kind == Inst::CALL {
-            self.call(inst);
-        } else if kind == Inst::BLOCK || kind == Inst::LOOP {
-            self.open(kind, 0);
-        } else if kind == Inst::ELSE {
-            self.otherwise();
-        } else if kind == Inst::END {
-            self.close();
-        } else if kind == Inst::BRANCH {
-            self.escape(inst.number);
-        } else if kind == Inst::RETURN {
-            self.leave(inst);
-            self.ended_at = self.code.len;
-        } else if kind == Inst::SELECT {
-            self.select(inst);
-        } else {
-            self.fail("unknown instruction");
-        }
-    }
-
-    mut method& select(inst: Inst) {
-        let test = self.fetch(inst.pointer, 1, FIRST);
-        let home = self.home(inst.to);
-        if home.is_none() {
-            let skip = self.placeholder(self.encoders.jump_if_zero, Option(usize)::some(test), Option(usize)::none(), 0);
-            self.send(self.at(inst.to), inst.from, inst.size);
-            self.patch(*self.fixups.try_index(skip).unwrap(), self.code.len);
-            return;
-        }
-        let from = self.fetch(inst.from, inst.size, SECOND);
-        let transfer = Transfer { encoder: self.encoders.move_unless_zero, register: (home.unwrap() * MOST_REGISTERS + from) * MOST_REGISTERS + test, offset: 0, size: 0 };
-        if self.known(transfer) {
-            return;
-        }
-        let start = self.code.len;
-        self.pass(*self.registers.try_index(home.unwrap()).unwrap());
-        self.pass(*self.registers.try_index(from).unwrap());
-        self.pass(*self.registers.try_index(test).unwrap());
-        self.put(self.encoders.move_unless_zero, 3);
-        self.learn(transfer, start);
-    }
-
-    mut method& assign(inst: Inst) {
-        if inst.size == 0 {
-            return;
-        }
-        let home = self.home(inst.to);
-        if home.is_some() {
-            self.bring(inst.from, inst.size, home.unwrap());
-        } else {
-            self.send(self.at(inst.to), inst.from, inst.size);
-        }
-    }
-
-    mut method& literal(inst: Inst) {
-        let home = self.home(inst.to);
-        let register = home.or(FIRST);
-        if inst.count >= 8 && self.floating(register) && !self.blank(inst) {
-            self.ahead(register, Span { start: inst.list, count: inst.count });
-            return;
-        }
-        if inst.count > 8 && self.floating(register) {
-            self.pass(*self.registers.try_index(register).unwrap());
-            self.number(0);
-            self.put(self.encoders.constant, 2);
-            return;
-        }
-        let done: usize = 0;
-        while done < inst.count {
-            let step = chunk(inst.count - done);
-            let value = self.bits(inst.list + done, step);
-            if home.is_some() {
-                self.constant(register, value);
-            } else if !self.framed(self.at(inst.to.after(done)), step, value) {
-                self.constant(register, value);
-                self.frame(self.encoders.store_frame, FIRST, self.at(inst.to.after(done)), step);
-            }
-            done += step;
-        }
-    }
-
-    mut method& framed(offset: isize, size: usize, value: u64) -> bool {
-        if value >= 0x80000000 {
-            return false;
-        }
-        let before = self.code.len;
-        self.fixed_store(self.encoders.store_frame_constant, 0, offset, size, value);
-        self.code.len != before
-    }
-
-    mut method& constant(register: usize, bits: u64) {
-        let transfer = Transfer { encoder: self.encoders.constant, register: register, offset: bits.into_isize_trunc(), size: 0 };
-        if self.known(transfer) {
-            return;
-        }
-        let start = self.code.len;
-        self.pass(*self.registers.try_index(register).unwrap());
-        self.pass(Value::integer(Integer128::from(bits)));
-        self.put(self.encoders.constant, 2);
-        self.learn(transfer, start);
-    }
-
-    method& bits(start: usize, count: usize) -> u64 {
-        let value: u64 = 0;
-        for i in 0..count {
-            value = value << 8 | (*self.program.bytes.try_index(start + count - 1 - i).unwrap()).into_u64();
-        }
-        value
-    }
-
-    mut method& address(inst: Inst) {
-        let register = self.target(inst.to);
-        self.place(self.encoders.frame_address, register, self.at(inst.from));
-        self.keep(inst.to, 8, register);
-    }
-
-    mut method& data_address(inst: Inst) {
-        let register = self.target(inst.to);
-        *self.data_fixups.try_index(inst.number).unwrap() = self.placeholder(self.encoders.data_address, Option(usize)::some(register), Option(usize)::none(), *self.data_fixups.try_index(inst.number).unwrap());
-        self.keep(inst.to, 8, register);
-    }
-
-    mut method& load(inst: Inst) {
-        if inst.size == 0 {
-            return;
-        }
-        let pointer = self.fetch(inst.pointer, 8, FIRST);
-        let home = self.home(inst.to);
-        if home.is_some() {
-            self.memory(self.encoders.load, home.unwrap(), pointer, inst.offset, inst.size);
-            return;
-        }
-        let done: usize = 0;
-        while done < inst.size {
-            let step = self.piece(inst.size - done);
-            let register = self.scratch(step, SECOND);
-            if self.homes.needed(inst.to.after(done), step) {
-                self.memory(self.encoders.load, register, pointer, inst.offset + done, step);
-                self.frame(self.encoders.store_frame, register, self.at(inst.to.after(done)), step);
-            }
-            done += step;
-        }
-    }
-
-    mut method& store(inst: Inst) {
-        if inst.size == 0 {
-            return;
-        }
-        let pointer = self.fetch(inst.pointer, 8, FIRST);
-        let home = self.home(inst.from);
-        if home.is_some() {
-            self.memory(self.encoders.store, home.unwrap(), pointer, inst.offset, inst.size);
-            return;
-        }
-        let done: usize = 0;
-        while done < inst.size {
-            let step = self.piece(inst.size - done);
-            let register = self.scratch(step, SECOND);
-            self.frame(self.encoders.load_frame, register, self.at(inst.from.after(done)), step);
-            self.memory(self.encoders.store, register, pointer, inst.offset + done, step);
-            done += step;
-        }
-    }
-
-    mut method& element(inst: Inst) {
-        let into = self.home(inst.to).or(SECOND);
-        if inst.to.slot == inst.pointer.slot {
-            into = SECOND;
-        }
-        let index = self.fetch(inst.from, inst.size, SECOND);
-        let pointer = self.fetch(inst.pointer, 8, FIRST);
-        let transfer = Transfer { encoder: self.encoders.element, register: (into * MOST_REGISTERS + pointer) * MOST_REGISTERS + index, offset: signed(inst.number), size: whole(inst.number).into_usize() };
-        if !self.known(transfer) {
-            let start = self.code.len;
-            self.pass(*self.registers.try_index(into).unwrap());
-            self.pass(*self.registers.try_index(pointer).unwrap());
-            self.pass(*self.registers.try_index(index).unwrap());
-            self.count(inst.number);
-            self.put(self.encoders.element, 4);
-            self.learn(transfer, start);
-        }
-        self.keep(inst.to, 8, into);
-    }
-
-    mut method& offset(inst: Inst) {
-        let register = self.target(inst.to);
-        let pointer = self.fetch(inst.pointer, 8, register);
-        let transfer = Transfer { encoder: self.encoders.add_constant, register: register * MOST_REGISTERS + pointer, offset: signed(inst.offset), size: 0 };
-        if !self.known(transfer) {
-            let start = self.code.len;
-            self.pass(*self.registers.try_index(register).unwrap());
-            self.pass(*self.registers.try_index(pointer).unwrap());
-            self.count(inst.offset);
-            self.put(self.encoders.add_constant, 3);
-            self.learn(transfer, start);
-        }
-        self.keep(inst.to, 8, register);
-    }
-
-    mut method& gather(inst: Inst, plan: Plan) -> u64 {
-        let form: u64 = 0;
-        self.chosen.clear();
-        for i in 0..inst.count {
-            let argument = *self.program.arguments.try_index(inst.list + i).unwrap();
-            let register = *self.operands.try_index(plan.operands.start + i).unwrap();
-            let suited = self.suited(argument.place, register);
-            if *self.pinned.try_index(plan.operands.start + i).unwrap() || (suited.is_none() && self.home(argument.place).is_some()) {
-                self.bring(argument.place, self.word(argument.size, argument.ty), register);
-            } else {
-                register = self.fetch(argument.place, self.word(argument.size, argument.ty), if i == 0 { self.landing(inst, plan, register) } else { register });
-            }
-            self.chosen.push(register);
-            form = form << 6 | register.into_u64();
-        }
-        form
-    }
-
-    method& landing(inst: Inst, plan: Plan, scratch: usize) -> usize {
-        let home = if plan.fixed || inst.size == 0 { Option(usize)::none() } else { self.suited(inst.to, scratch) };
-        if home.is_none() {
-            return scratch;
-        }
-        for i in 1..inst.count {
-            let other = self.home(self.program.arguments.try_index(inst.list + i).unwrap().place);
-            if other.is_some() && other.unwrap() == home.unwrap() {
-                return scratch;
-            }
-        }
-        home.unwrap()
-    }
-
-    mut method& operation(inst: Inst) {
-        let plan = self.plan(inst.number);
-        let form = self.gather(inst, plan);
-        let result = plan.result.or(FIRST);
-        let home = self.suited(inst.to, result);
-        let direct = !plan.fixed && home.is_some();
-        for i in 1..self.chosen.len {
-            direct = direct && self.chosen[i] != home.or(FIRST);
-        }
-        if direct {
-            result = home.unwrap();
-        }
-        self.run(plan, (if plan.emit.kind == Value::FUNCTION { plan.emit.id().into_u64() } else { 0 }) << 42 | form << 6 | result.into_u64(), result);
-        if plan.result.is_some() {
-            self.keep(inst.to, self.word(inst.size, inst.ty), result);
-        }
-    }
-
-    mut method& run(plan: Plan, form: u64, result: usize) {
-        if plan.emit.kind != Value::FUNCTION {
-            self.append(plan.emit);
-            return;
-        }
-        let known = self.forms.get(&form);
-        if known.is_some() {
-            self.repeat(*known.unwrap());
-            return;
-        }
-        let start = self.code.len;
-        if plan.result.is_some() {
-            self.pass(*self.registers.try_index(result).unwrap());
-        }
-        for i in 0..self.chosen.len {
-            self.pass(*self.registers.try_index(*self.chosen.try_index(i).unwrap()).unwrap());
-        }
-        self.put(plan.emit.id(), self.chosen.len + plan.result.is_some().into_usize());
-        self.forms.insert(form, Span { start: start, count: self.code.len - start });
-    }
-
-    mut method& word(size: usize, ty: usize) -> usize {
-        if !whole(size) && !self.floats(ty) {
-            self.fail("a machine operation takes values of 1, 2, 4 or 8 bytes, or of a type that lives in a float register");
-        }
-        size
-    }
-
-    mut method& call(inst: Inst) {
-        let offset = self.outgoing + signed(padded(inst.size));
-        let rank: usize = 0;
-        for i in 0..inst.count {
-            let argument = *self.program.arguments.try_index(inst.list + i).unwrap();
-            let carrier = Option(usize)::none();
-            if whole(argument.size) {
-                carrier = self.homes.carrier(rank);
-                rank += 1;
-            }
-            if carrier.is_some() {
-                self.into_carrier(carrier.unwrap(), argument);
-            } else {
-                self.send(offset, argument.place, argument.size);
-            }
-            offset += signed(padded(argument.size));
-        }
-        self.deliver();
-        *self.call_fixups.try_index(inst.number).unwrap() = self.placeholder(self.encoders.call, Option(usize)::none(), Option(usize)::none(), *self.call_fixups.try_index(inst.number).unwrap());
-        if whole(inst.size) {
-            self.keep(inst.to, inst.size, FIRST);
-        } else {
-            self.receive(inst.to, self.outgoing, inst.size);
-        }
-    }
-
-    mut method& into_carrier(to: usize, argument: Sized) {
-        let home = self.home(argument.place);
-        if home.is_none() || home.unwrap() != to {
-            self.moves.push(Move { to: to, from: home, argument: argument });
-        }
-    }
-
-    mut method& deliver() {
-        let stuck = false;
-        while !self.moves.is_empty() {
-            if stuck {
-                self.detour(self.moves.try_index(0).unwrap().to);
-            }
-            stuck = true;
-            let i: usize = 0;
-            while i < self.moves.len {
-                let move = self.moves[i];
-                if self.awaited(move.to) {
-                    i += 1;
-                    continue;
-                }
-                if move.from.is_some() {
-                    self.carry(move.to, move.from.unwrap(), 8);
-                } else {
-                    self.frame(self.encoders.load_frame, move.to, self.at(move.argument.place), move.argument.size);
-                }
-                self.moves.remove(i);
-                stuck = false;
-            }
-        }
-    }
-
-    method& awaited(register: usize) -> bool {
-        for i in 0..self.moves.len {
-            if self.moves[i].from.is_some() && self.moves[i].from.unwrap() == register {
-                return true;
-            }
-        }
-        false
-    }
-
-    mut method& detour(register: usize) {
-        let spare: usize = FIRST;
-        self.carry(spare, register, 8);
-        for i in 0..self.moves.len {
-            if self.moves[i].from.is_some() && self.moves[i].from.unwrap() == register {
-                self.moves[i].from = Option(usize)::some(spare);
-            }
-        }
-    }
-
-    mut method& open(kind: usize, pending: usize) {
-        self.labels.push(Label { kind: kind, start: self.code.len, pending: pending, exits: 0 });
-    }
-
-    mut method& otherwise() {
-        if self.labels.len == 0 || self.labels.last().kind != Inst::IF {
-            self.fail("`else` without `if`");
-        }
-        let last = self.labels.len - 1;
-        let exits = self.placeholder(self.encoders.jump, Option(usize)::none(), Option(usize)::none(), self.labels[last].exits);
-        self.land(self.labels[last].pending, self.code.len);
-        self.labels[last].exits = exits;
-        self.labels[last].pending = 0;
-    }
-
-    mut method& close() {
-        let label = self.labels.pop().expect("`end` without a block");
-        if self.landed_at != self.code.len {
-            self.landed.clear();
-            self.landed_at = self.code.len;
-        }
-        self.arrive_at(label.pending);
-        self.arrive_at(label.exits);
-    }
-
-    mut method& arrive_at(chain: usize) {
-        let at = chain;
-        while at != 0 {
-            self.patch(*self.fixups.try_index(at).unwrap(), self.code.len);
-            self.landed.push(at);
-            at = self.fixups.try_index(at).unwrap().next;
-        }
-    }
-
-    mut method& escape(depth: usize) {
-        if self.landed_at == self.code.len && !self.landed.is_empty() {
-            let target = self.labels.len - 1 - depth;
-            let label = *self.labels.try_index(target).unwrap();
-            for i in 0..self.landed.len {
-                let jump = *self.landed.try_index(i).unwrap();
-                if label.kind == Inst::LOOP {
-                    self.patch(*self.fixups.try_index(jump).unwrap(), label.start);
-                } else {
-                    self.fixups.try_index(jump).unwrap().next = self.labels.try_index(target).unwrap().exits;
-                    self.labels.try_index(target).unwrap().exits = jump;
-                }
-            }
-            self.landed.clear();
-            if self.ended_at == self.code.len {
-                return;
-            }
-        }
-        self.branch(self.encoders.jump, Option(usize)::none(), Option(usize)::none(), depth);
-        self.ended_at = self.code.len;
-    }
-
-    mut method& branch(encoder: usize, first: Option(usize), second: Option(usize), depth: usize) {
-        self.exit(encoder, first, second, Option(u64)::none(), 0, depth);
-    }
-
-    mut method& exit(encoder: usize, first: Option(usize), second: Option(usize), constant: Option(u64), size: usize, depth: usize) {
-        let target = self.labels.len - 1 - depth;
-        let label = *self.labels.try_index(target).unwrap();
-        let jump = self.compare(encoder, first, second, constant, size, label.exits);
-        if label.kind == Inst::LOOP {
-            self.patch(*self.fixups.try_index(jump).unwrap(), label.start);
-        } else {
-            self.labels.try_index(target).unwrap().exits = jump;
-        }
-    }
-
-    mut method& leave(inst: Inst) {
-        if whole(inst.size) {
-            self.bring(inst.from, inst.size, FIRST);
-        } else {
-            self.send(16, inst.from, inst.size);
-        }
-        if self.entered {
-            self.preserve(self.encoders.load_frame);
-        }
-        self.once(self.encoders.leave, 0);
-    }
+	const FIRST = 0;
+	const SECOND = 1;
+	const MOST = 6;
+	const MOST_REGISTERS = 64;
+
+	fn new(evaluator: &mut Evaluator, program: &Program, checking: bool) -> Self {
+		let machine = evaluator.target_module("machine");
+		let platform = evaluator.target_module("platform");
+		let lister = evaluator.target_function(machine, "registers");
+		let listed = evaluator.call(lister, 0, 0);
+		if listed.kind != Value::LIST {
+			evaluator.fail(0, "`registers` must return a list");
+		}
+		if listed.span().count < 2 {
+			evaluator.fail(0, "the machine needs at least two registers");
+		}
+		let registers = Vec(Value)::new();
+		for i in 0..listed.span().count {
+			registers.push(*evaluator.values.try_index(listed.span().start + i).unwrap());
+		}
+		let allocatable = registers.len;
+		let floats = evaluator.call(evaluator.target_function(machine, "float_registers"), 0, 0);
+		if floats.kind != Value::LIST || allocatable + floats.span().count > 62 {
+			evaluator.fail(
+				0,
+				"`float_registers` must return a list, and a machine has at most 62 registers to give out",
+			);
+		}
+		for i in 0..floats.span().count {
+			registers.push(*evaluator.values.try_index(floats.span().start + i).unwrap());
+		}
+		let returns = Vec(bool)::new();
+		for i in 0..program.routines.len {
+			returns.push(program.routines.index(i).returns());
+		}
+		Self {
+			encoders: Encoders::of(evaluator, machine),
+			start: evaluator.target_function(platform, "start"),
+			header: evaluator.target_function(platform, "header"),
+			allocatable: allocatable,
+			floats: floats.span().count,
+			block: evaluator
+				.call(evaluator.target_function(machine, "block_size"), 0, 0)
+				.number().low
+				.into_usize(),
+			kept: Homes::kept(allocatable),
+			registers: registers,
+			evaluator: evaluator,
+			program: program,
+			code: Vec(u8)::new(),
+			transfers: HashMap(Transfer, Span)::new(),
+			forms: HashMap(u64, Span)::new(),
+			encodings: HashMap(Transfer, Span)::new(),
+			shapes: HashMap(Transfer, Shape)::new(),
+			encoded_shapes: HashMap(Transfer, Shape)::new(),
+			checking: checking,
+			encoded_bytes: Vec(u8)::new(),
+			fixups: Vec(Fixup)::filled(Fixup::none(), 1),
+			call_fixups: Vec(usize)::filled(0, program.routines.len),
+			data_fixups: Vec(usize)::filled(0, program.data.len),
+			pool: Vec(Span)::new(),
+			pool_fixups: Vec(usize)::new(),
+			pooled: HashMap(u64, usize)::new(),
+			labels: Vec(Label)::new(),
+			landed: Vec(usize)::new(),
+			landed_at: 0,
+			ended_at: 0,
+			plans: Vec(Plan)::new(),
+			operands: Vec(usize)::new(),
+			pinned: Vec(bool)::new(),
+			chosen: Vec(usize)::new(),
+			moves: Vec(Move)::new(),
+			taken: Vec(usize)::new(),
+			offsets: Vec(isize)::new(),
+			outgoing: 0,
+			homes: Homes::new(),
+			returns: returns,
+			saved: 0,
+			saves: 0,
+			late: Vec(usize)::new(),
+			entered: false,
+			spilt: Vec(usize)::new(),
+			rescue: 0,
+		}
+	}
+
+	method& fail(message: String) -> never {
+		self.evaluator.fail(0, message)
+	}
+
+	mut method& pass(value: Value) {
+		self.evaluator.pending.push(value);
+	}
+
+	mut method& number(value: isize) {
+		self.pass(Value::integer(Integer128::signed(value)));
+	}
+
+	mut method& count(value: usize) {
+		self.pass(Value::count(value));
+	}
+
+	mut method& append(bytes: Value) {
+		if !self.evaluator.bytes_into(bytes, &mut self.code) {
+			self.fail("expected a list of bytes");
+		}
+	}
+
+	mut method& put(encoder: usize, count: usize) {
+		let bytes = self.evaluator.call(encoder, count, 0);
+		self.append(bytes);
+	}
+
+	mut method& known(transfer: Transfer) -> bool {
+		let known = self.transfers.get(&transfer);
+		if known.is_some() {
+			self.repeat(*known.unwrap());
+			return true;
+		}
+		let shape = usable(&self.shapes, transfer, self.checking);
+		if shape.is_none() {
+			return false;
+		}
+		shape.unwrap().fill(&mut self.code, transfer.offset);
+		true
+	}
+
+	mut method& learn(transfer: Transfer, start: usize) {
+		let span = Span { start: start, count: self.code.len - start };
+		self.transfers.insert(transfer, span);
+		if !study(&mut self.shapes, &self.code, transfer, span) {
+			self.mismatch(transfer.encoder);
+		}
+	}
+
+	method& mismatch(encoder: usize) -> never {
+		self.fail(
+			"`{self.evaluator.tree.declarations.try_index(self.evaluator.functions.try_index(encoder).unwrap().declaration).unwrap().name}` encoded differently from the shape learned for it"
+		)
+	}
+
+	mut method& frame(encoder: usize, register: usize, offset: isize, size: usize) {
+		let transfer = Transfer {
+			encoder: encoder,
+			register: register,
+			offset: offset,
+			size: size,
+		};
+		if self.known(transfer) {
+			return;
+		}
+		let start = self.code.len;
+		self.pass(*self.registers.try_index(register).unwrap());
+		self.number(offset);
+		self.count(size);
+		self.put(encoder, 3);
+		self.learn(transfer, start);
+	}
+
+	mut method& carry(to: usize, from: usize, size: usize) {
+		if to == from && size == 8 {
+			return;
+		}
+		let transfer = Transfer {
+			encoder: self.encoders.copy,
+			register: to * MOST_REGISTERS + from,
+			offset: 0,
+			size: size,
+		};
+		if self.known(transfer) {
+			return;
+		}
+		let start = self.code.len;
+		self.pass(*self.registers.try_index(to).unwrap());
+		self.pass(*self.registers.try_index(from).unwrap());
+		self.count(size);
+		self.put(self.encoders.copy, 3);
+		self.learn(transfer, start);
+	}
+
+	mut method& repeat(earlier: Span) {
+		repeat(&mut self.code, earlier);
+	}
+
+	mut method& memory(encoder: usize, value: usize, pointer: usize, offset: usize, size: usize) {
+		let transfer = Transfer {
+			encoder: encoder,
+			register: value * 64 + pointer,
+			offset: signed(offset),
+			size: size,
+		};
+		if self.known(transfer) {
+			return;
+		}
+		let start = self.code.len;
+		self.pass(*self.registers.try_index(value).unwrap());
+		self.pass(*self.registers.try_index(pointer).unwrap());
+		self.count(offset);
+		self.count(size);
+		self.put(encoder, 4);
+		self.learn(transfer, start);
+	}
+
+	mut method& once(encoder: usize, number: isize) {
+		let transfer = Transfer { encoder: encoder, register: 0, offset: number, size: 0 };
+		if self.known(transfer) {
+			return;
+		}
+		let start = self.code.len;
+		if encoder == self.encoders.enter {
+			self.number(number);
+			self.put(encoder, 1);
+		} else {
+			self.put(encoder, 0);
+		}
+		self.learn(transfer, start);
+	}
+
+	mut method& place(encoder: usize, register: usize, offset: isize) {
+		let transfer = Transfer { encoder: encoder, register: register, offset: offset, size: 0 };
+		if self.known(transfer) {
+			return;
+		}
+		let start = self.code.len;
+		self.pass(*self.registers.try_index(register).unwrap());
+		self.number(offset);
+		self.put(encoder, 2);
+		self.learn(transfer, start);
+	}
+
+	method& home(place: Place) -> Option(usize) {
+		self.homes.slots.try_index(place.slot).unwrap().register
+	}
+
+	method& floating(register: usize) -> bool {
+		register >= self.allocatable && register < self.allocatable + self.floats
+	}
+
+	method& suited(place: Place, like: usize) -> Option(usize) {
+		let home = self.home(place);
+		if home.is_some() && self.floating(home.unwrap()) == self.floating(like) {
+			home
+		} else {
+			Option(usize)::none()
+		}
+	}
+
+	method& target(place: Place) -> usize {
+		self.home(place).or(FIRST)
+	}
+
+	mut method& fetch(place: Place, size: usize, scratch: usize) -> usize {
+		let home = self.home(place);
+		if home.is_some() {
+			return home.unwrap();
+		}
+		self.frame(self.encoders.load_frame, scratch, self.at(place), size);
+		scratch
+	}
+
+	mut method& bring(place: Place, size: usize, register: usize) {
+		let from = self.fetch(place, size, register);
+		self.carry(register, from, 8);
+	}
+
+	mut method& keep(place: Place, size: usize, register: usize) {
+		let home = self.home(place);
+		if home.is_some() {
+			self.carry(home.unwrap(), register, size);
+		} else {
+			self.frame(self.encoders.store_frame, register, self.at(place), size);
+		}
+	}
+
+	mut method& send(to: isize, from: Place, size: usize) {
+		if size == 0 {
+			return;
+		}
+		let home = self.home(from);
+		if home.is_some() {
+			self.frame(self.encoders.store_frame, home.unwrap(), to, size);
+		} else {
+			self.copy(to, self.at(from), size);
+		}
+	}
+
+	mut method& receive(to: Place, from: isize, size: usize) {
+		if size == 0 {
+			return;
+		}
+		let home = self.home(to);
+		if home.is_some() {
+			self.frame(self.encoders.load_frame, home.unwrap(), from, size);
+		} else {
+			self.copy(self.at(to), from, size);
+		}
+	}
+
+	mut method& encoded(
+		encoder: usize,
+		first: Option(usize),
+		second: Option(usize),
+		constant: Option(u64),
+		size: usize,
+		distance: isize,
+	) -> Value {
+		let count: usize = 1;
+		if first.is_some() {
+			self.pass(*self.registers.try_index(first.unwrap()).unwrap());
+			count += 1;
+		}
+		if second.is_some() {
+			self.pass(*self.registers.try_index(second.unwrap()).unwrap());
+			count += 1;
+		}
+		if constant.is_some() {
+			self.pass(Value::integer(Integer128::from(constant.unwrap())));
+			count += 1;
+		}
+		if size != 0 {
+			self.count(size);
+			count += 1;
+		}
+		self.number(distance);
+		self.evaluator.call(encoder, count, 0)
+	}
+
+	mut method& encoding(
+		encoder: usize,
+		first: Option(usize),
+		second: Option(usize),
+		constant: Option(u64),
+		size: usize,
+		distance: isize,
+	) -> Span {
+		let key = Transfer {
+			encoder: encoder,
+			register: ((first.or(MOST_REGISTERS) * (MOST_REGISTERS + 1) + second.or(MOST_REGISTERS))
+				* 2
+				+ constant.is_some().into_usize())
+				* 16
+				+ size,
+			offset: distance,
+			size: constant.or(0).into_usize(),
+		};
+		let known = self.encodings.get(&key);
+		if known.is_some() {
+			return *known.unwrap();
+		}
+		let shape = usable(&self.encoded_shapes, key, self.checking);
+		if shape.is_some() {
+			return shape.unwrap().fill(&mut self.encoded_bytes, distance);
+		}
+		let value = self.encoded(encoder, first, second, constant, size, distance);
+		let start = self.encoded_bytes.len;
+		if !self.evaluator.bytes_into(value, &mut self.encoded_bytes) {
+			self.fail("expected a list of bytes");
+		}
+		let span = Span { start: start, count: self.encoded_bytes.len - start };
+		self.encodings.insert(key, span);
+		if !study(&mut self.encoded_shapes, &self.encoded_bytes, key, span) {
+			self.mismatch(encoder);
+		}
+		span
+	}
+
+	mut method& paste(span: Span) {
+		for i in 0..span.count {
+			self.code.push(*self.encoded_bytes.try_index(span.start + i).unwrap());
+		}
+	}
+
+	mut method& placeholder(
+		encoder: usize,
+		first: Option(usize),
+		second: Option(usize),
+		next: usize,
+	) -> usize {
+		self.compare(encoder, first, second, Option(u64)::none(), 0, next)
+	}
+
+	mut method& compare(
+		encoder: usize,
+		first: Option(usize),
+		second: Option(usize),
+		constant: Option(u64),
+		size: usize,
+		next: usize,
+	) -> usize {
+		let at = self.code.len;
+		self.paste(self.encoding(encoder, first, second, constant, size, 0));
+		self.fixups.push(Fixup {
+			at: at,
+			length: self.code.len - at,
+			encoder: encoder,
+			first: first,
+			second: second,
+			constant: constant,
+			size: size,
+			next: next,
+		});
+		self.fixups.len - 1
+	}
+
+	mut method& patch(fixup: Fixup, to: usize) {
+		let span = self.encoding(
+			fixup.encoder,
+			fixup.first,
+			fixup.second,
+			fixup.constant,
+			fixup.size,
+			signed(to) - signed(fixup.at + fixup.length),
+		);
+		if span.count != fixup.length {
+			self.fail(
+				"`{self.evaluator.tree.declarations.try_index(self.evaluator.functions.try_index(fixup.encoder).unwrap().declaration).unwrap().name}` must encode to the same length for every distance"
+			);
+		}
+		for i in 0..fixup.length {
+			*self.code.try_index(fixup.at + i).unwrap() = *self.encoded_bytes
+				.try_index(span.start + i)
+				.unwrap();
+		}
+	}
+
+	mut method& land(chain: usize, to: usize) {
+		let at = chain;
+		while at != 0 {
+			self.patch(*self.fixups.try_index(at).unwrap(), to);
+			at = self.fixups.try_index(at).unwrap().next;
+		}
+	}
+
+	mut method& copy(to: isize, from: isize, size: usize) {
+		if to == from {
+			return;
+		}
+		let done: usize = 0;
+		while done < size {
+			let step = self.piece(size - done);
+			let register = self.scratch(step, FIRST);
+			self.frame(self.encoders.load_frame, register, from + signed(done), step);
+			self.frame(self.encoders.store_frame, register, to + signed(done), step);
+			done += step;
+		}
+	}
+
+	method& piece(left: usize) -> usize {
+		if left >= self.block { self.block } else if left >= 16 { 16 } else { chunk(left) }
+	}
+
+	method& scratch(step: usize, register: usize) -> usize {
+		if step >= 16 { self.allocatable } else { register }
+	}
+
+	mut method& register(value: Value) -> usize {
+		for i in 0..self.registers.len {
+			if same(self.evaluator, self.registers[i], value, 0) {
+				return i;
+			}
+		}
+		if self.registers.len == 64 {
+			self.fail("a machine has at most 64 registers");
+		}
+		self.registers.push(value);
+		self.registers.len - 1
+	}
+
+	mut method& take(pinned: Value) {
+		let span = pinned.span();
+		for i in 0..span.count {
+			let value = *self.evaluator.values.try_index(span.start + i).unwrap();
+			if value.kind != Value::UNIT {
+				self.taken.push(self.register(value));
+			}
+		}
+	}
+
+	mut method& free() -> usize {
+		for register in 0..self.allocatable {
+			if !self.taken.contains(&register) {
+				self.taken.push(register);
+				return register;
+			}
+		}
+		self.fail("this operation needs more registers than the machine has")
+	}
+
+	mut method& free_float() -> usize {
+		for register in self.allocatable..self.allocatable + Homes::SPARE {
+			if !self.taken.contains(&register) {
+				self.taken.push(register);
+				return register;
+			}
+		}
+		self.fail("this operation needs more float registers than the machine keeps spare")
+	}
+
+	mut method& pinned_or_free(pinned: Value, float: bool) -> usize {
+		if pinned.kind != Value::UNIT {
+			return self.register(pinned);
+		}
+		if float { self.free_float() } else { self.free() }
+	}
+
+	mut method& floats(ty: usize) -> bool {
+		self.evaluator.types.all.try_index(ty).unwrap().float
+	}
+
+	mut method& plan(op: usize) -> Plan {
+		while self.plans.len <= op {
+			self.plans.push(Plan::unknown());
+		}
+		if !self.plans[op].known {
+			self.plans[op] = self.planned(*self.evaluator.ops.try_index(op).unwrap());
+		}
+		*self.plans.try_index(op).unwrap()
+	}
+
+	mut method& planned(info: OpInfo) -> Plan {
+		self.taken.clear();
+		self.take(info.operands);
+		if info.result.kind != Value::UNIT {
+			self.taken.push(self.register(info.result));
+		}
+		self.take(info.clobbers);
+		if info.count > MOST && info.emit.kind == Value::FUNCTION {
+			self.fail(
+				"a machine operation whose bytes depend on its registers takes at most {MOST} values"
+			);
+		}
+		let fixed = info.emit.kind != Value::FUNCTION;
+		let plan = Plan {
+			known: true,
+			operands: Span { start: self.operands.len, count: info.count },
+			result: Option(usize)::none(),
+			emit: info.emit,
+			branch: info.branch,
+			immediate: info.immediate,
+			branch_immediate: info.branch_immediate,
+			fixed: fixed || info.result.kind != Value::UNIT,
+			busy: 0,
+		};
+		let pinned = info.operands.span();
+		let signature = self.evaluator.signature(info.function);
+		let first = false;
+		for i in 0..info.count {
+			let pin = if i < pinned.count {
+				*self.evaluator.values.try_index(pinned.start + i).unwrap()
+			} else {
+				Value::unit()
+			};
+			let float = info.function != 0 && self.floats(self.evaluator.parameter(signature, i));
+			first = first || (i == 0 && float);
+			let register = self.pinned_or_free(pin, float);
+			self.operands.push(register);
+			self.pinned.push(fixed || pin.kind != Value::UNIT);
+		}
+		let float = info.function != 0 && self.floats(signature.result);
+		if info.has_result && !plan.fixed && info.count != 0 && float == first {
+			plan.result = Option(usize)::some(
+				*self.operands.try_index(plan.operands.start).unwrap()
+			);
+		} else if info.has_result {
+			plan.result = Option(usize)::some(self.pinned_or_free(info.result, float));
+		}
+		for i in 0..self.taken.len {
+			plan.busy = plan.busy | bit(self.taken[i]);
+		}
+		plan
+	}
+
+	mut method& busy(inst: &Inst) -> u64 {
+		if inst.kind == Inst::OP {
+			return self.plan(inst.number).busy;
+		}
+		if inst.kind == Inst::CALL && *self.returns.try_index(inst.number).unwrap() {
+			u64::MAX - self.kept
+		} else {
+			0
+		}
+	}
+
+	method& at(place: Place) -> isize {
+		*self.offsets.try_index(place.slot).unwrap() + signed(place.offset)
+	}
+
+	mut method& entry() {
+		self.number(0);
+		let probe = self.evaluator.call(self.start, 1, 0);
+		if probe.kind != Value::LIST {
+			self.fail("expected a list of bytes");
+		}
+		self.count(probe.span().count);
+		self.put(self.start, 1);
+	}
+
+	mut method& routines() {
+		let starts = Vec(usize)::new();
+		for i in 0..self.program.routines.len {
+			starts.push(self.code.len);
+			self.routine(i);
+		}
+		for i in 0..starts.len {
+			self.land(*self.call_fixups.try_index(i).unwrap(), starts[i]);
+		}
+	}
+
+	mut method& routine(index: usize) {
+		let program = self.program;
+		let routine = program.routines.try_index(index).unwrap();
+		self.homes.busy.clear();
+		for i in 0..routine.insts.len {
+			let busy = self.busy(routine.insts.try_index(i).unwrap());
+			self.homes.busy.push(busy);
+		}
+		self.homes.float.clear();
+		for i in 0..routine.slots.len {
+			self.homes.float.push(
+				self.evaluator.types.all.try_index(routine.slots.index(i).ty).unwrap().float
+			);
+		}
+		self.homes.assign(routine, &program.arguments, self.allocatable, self.registers.len);
+		if self.checking {
+			let clashing = clash(
+				&self.homes,
+				routine,
+				&program.arguments,
+				&self.returns,
+				&program.bytes,
+			);
+			if clashing.is_some() {
+				self.fail(
+					"routine {index}: slot {clashing.unwrap()} is read around a loop but shares its register inside it"
+				);
+			}
+		}
+		let locals = round_up(self.place_slots(routine), Homes::WORD);
+		self.saves = -signed(locals);
+		self.saved = if *self.returns.try_index(index).unwrap() {
+			self.used() & self.kept
+		} else {
+			0
+		};
+		let size = round_up(locals + Homes::WORD * self.saving() + self.largest_call(routine), 16);
+		self.outgoing = -signed(size);
+		for i in 0..routine.slots.len {
+			if self.homes.slots.try_index(i).unwrap().site == Homes::OUTGOING {
+				*self.offsets.try_index(i).unwrap() = self.outgoing;
+			}
+		}
+		self.once(self.encoders.enter, -self.outgoing);
+		self.entered = false;
+		self.late.clear();
+		for i in 0..routine.slots.len {
+			self.arrive(
+				i,
+				routine.slots.try_index(i).unwrap().incoming.is_some(),
+				routine.slots.try_index(i).unwrap().size,
+			);
+		}
+		self.labels.clear();
+		let at: usize = 0;
+		while at < routine.insts.len {
+			if at > self.rescue {
+				self.unspill();
+			}
+			if !self.entered && at >= self.homes.prefix {
+				self.enter(routine);
+			}
+			self.spill(routine, at);
+			at += self.step(routine, at);
+		}
+		self.unspill();
+	}
+
+	mut method& spill(routine: &Routine, at: usize) {
+		let end = *self.homes.doomed.try_index(at).unwrap();
+		if end == Homes::UNSEEN
+			|| (at != 0 && *self.homes.doomed.try_index(at - 1).unwrap() == end)
+			|| *self.homes.inner.try_index(end).unwrap() == *self.homes.inner.try_index(at).unwrap()
+		{
+			return;
+		}
+		self.rescue = end;
+		for slot in 0..routine.slots.len {
+			let held = self.homes.slots.try_index(slot).unwrap();
+			let home = held.register;
+			let born = held.first < at || routine.slots.try_index(slot).unwrap().incoming.is_some();
+			if home.is_none() || self.kept & bit(home.unwrap()) != 0 || !born || held.last < at {
+				continue;
+			}
+			self.frame(
+				self.encoders.store_frame,
+				home.unwrap(),
+				*self.offsets.try_index(slot).unwrap(),
+				routine.slots.try_index(slot).unwrap().size,
+			);
+			self.spilt.push(slot);
+			self.spilt.push(home.unwrap());
+			self.homes.slots.try_index(slot).unwrap().register = Option(usize)::none();
+		}
+	}
+
+	mut method& unspill() {
+		for i in 0..self.spilt.len / 2 {
+			self.homes.slots
+				.try_index(*self.spilt.try_index(i * 2).unwrap())
+				.unwrap().register = Option(usize)::some(*self.spilt.try_index(i * 2 + 1).unwrap());
+		}
+		self.spilt.clear();
+	}
+
+	mut method& enter(routine: &Routine) {
+		self.entered = true;
+		self.preserve(self.encoders.store_frame);
+		let i: usize = 0;
+		while i < self.late.len {
+			let slot = self.late[i];
+			self.trade(slot);
+			self.arrive(slot, true, routine.slots.try_index(slot).unwrap().size);
+			i += 1;
+		}
+	}
+
+	mut method& trade(slot: usize) {
+		let held = self.homes.slots.try_index(slot).unwrap();
+		let home = held.register;
+		held.register = held.carrier;
+		held.carrier = home;
+	}
+
+	mut method& arrive(slot: usize, given: bool, size: usize) {
+		let held = self.homes.slots.try_index(slot).unwrap();
+		let home = held.register;
+		let carrier = held.carrier;
+		if given && !self.entered && home.is_some() && home.unwrap() < self.homes.bound {
+			self.late.push(slot);
+			self.trade(slot);
+		} else if carrier.is_some() && home.is_some() {
+			self.carry(home.unwrap(), carrier.unwrap(), 8);
+		} else if carrier.is_some() {
+			self.frame(
+				self.encoders.store_frame,
+				carrier.unwrap(),
+				*self.offsets.try_index(slot).unwrap(),
+				size,
+			);
+		} else if given && home.is_some() {
+			self.frame(
+				self.encoders.load_frame,
+				home.unwrap(),
+				*self.offsets.try_index(slot).unwrap(),
+				size,
+			);
+		}
+	}
+
+	mut method& step(routine: &Routine, start: usize) -> usize {
+		if self.immediate(routine, start) {
+			return 2;
+		}
+		let constant = self.compared(routine, start);
+		let at = start + constant.is_some().into_usize();
+		let inst = *routine.insts.try_index(at).unwrap();
+		let decided = self.decides(routine, at);
+		let tested = !decided
+			&& constant.is_none()
+			&& inst.kind == Inst::LOAD
+			&& self.tested(routine, at);
+		let test = at + (decided || tested).into_usize();
+		let asked = *routine.insts.try_index(test).unwrap();
+		if asked.kind != Inst::IF {
+			if inst.kind == Inst::LITERAL && self.stored(routine, at) {
+				return 2;
+			}
+			if inst.kind == Inst::OP && !self.paired(routine, at) {
+				self.fail("a result word was parted from its call or its return");
+			}
+			if inst.kind != Inst::BRANCH || !self.falls(routine, at) {
+				self.inst(inst);
+			}
+			return 1;
+		}
+		let encoder = self.encoders.jump_if_zero;
+		let first: usize = FIRST;
+		let second = Option(usize)::none();
+		let size: usize = 0;
+		if tested {
+			encoder = self.encoders.jump_if_zero_at;
+			first = self.fetch(inst.pointer, 8, FIRST);
+			constant = Option(u64)::some(inst.offset.into_u64());
+			size = inst.size;
+		} else if constant.is_some() {
+			let plan = self.plan(inst.number);
+			let argument = *self.program.arguments.try_index(inst.list).unwrap();
+			encoder = plan.branch_immediate.unwrap();
+			first = self.fetch(
+				argument.place,
+				self.word(argument.size, argument.ty),
+				*self.operands.try_index(plan.operands.start).unwrap(),
+			);
+		} else if decided {
+			let plan = self.plan(inst.number);
+			self.gather(inst, plan);
+			encoder = plan.branch.unwrap();
+			first = *self.chosen.try_index(0).unwrap();
+			second = if inst.count == 2 {
+				Option(usize)::some(*self.chosen.try_index(1).unwrap())
+			} else {
+				Option(usize)::none()
+			};
+		} else {
+			first = self.fetch(asked.from, asked.size, FIRST);
+		}
+		if leaves(routine, test) {
+			self.exit(
+				encoder,
+				Option(usize)::some(first),
+				second,
+				constant,
+				size,
+				routine.insts.try_index(test + 2).unwrap().number - 1,
+			);
+			return test + 4 - start;
+		}
+		if !decided && (constant.is_none() || tested) && taken(routine, test) {
+			self.exit(
+				if tested {
+					self.encoders.jump_unless_zero_at
+				} else {
+					self.encoders.jump_unless_zero
+				},
+				Option(usize)::some(first),
+				second,
+				constant,
+				size,
+				routine.insts.try_index(test + 1).unwrap().number - 1,
+			);
+			return test + 3 - start;
+		}
+		let pending = self.compare(encoder, Option(usize)::some(first), second, constant, size, 0);
+		self.open(Inst::IF, pending);
+		test + 1 - start
+	}
+
+	method& tested(routine: &Routine, at: usize) -> bool {
+		let load = routine.insts.try_index(at).unwrap();
+		if load.kind != Inst::LOAD
+			|| at + 1 >= routine.insts.len
+			|| load.to.offset != 0
+			|| !whole(load.size)
+		{
+			return false;
+		}
+		let test = routine.insts.try_index(at + 1).unwrap();
+		let slot = load.to.slot;
+		if test.kind != Inst::IF
+			|| test.from.slot != slot
+			|| test.from.offset != 0
+			|| test.size != load.size
+			|| routine.slots.try_index(slot).unwrap().size != load.size
+			|| self.evaluator.types.all
+				.try_index(routine.slots.try_index(slot).unwrap().ty)
+				.unwrap().float
+		{
+			return false;
+		}
+		let home = self.homes.slots.try_index(slot).unwrap();
+		if home.exposed || routine.slots.try_index(slot).unwrap().incoming.is_some() {
+			return false;
+		}
+		for i in home.first..home.last + 1 {
+			if reads(routine, &self.program.arguments, i, slot)
+				&& (i == 0
+					|| routine.insts.try_index(i).unwrap().kind != Inst::IF
+					|| !writes_whole(routine, i - 1, slot))
+			{
+				return false;
+			}
+		}
+		true
+	}
+
+	mut method& stored(routine: &Routine, at: usize) -> bool {
+		let literal = *routine.insts.try_index(at).unwrap();
+		if literal.kind != Inst::LITERAL
+			|| !whole(literal.count)
+			|| at + 1 >= routine.insts.len
+			|| !self.homes.brief(literal.to.slot, at)
+			|| literal.to.offset != 0
+		{
+			return false;
+		}
+		let store = *routine.insts.try_index(at + 1).unwrap();
+		if store.kind != Inst::STORE
+			|| store.from.slot != literal.to.slot
+			|| store.from.offset != 0
+			|| store.size != literal.count
+		{
+			return false;
+		}
+		let value = self.bits(literal.list, literal.count);
+		if value >= 0x80000000 {
+			return false;
+		}
+		let pointer = self.fetch(store.pointer, 8, FIRST);
+		let before = self.code.len;
+		self.fixed_store(
+			self.encoders.store_constant,
+			pointer,
+			signed(store.offset),
+			store.size,
+			value,
+		);
+		self.code.len != before
+	}
+
+	mut method& fixed_store(
+		encoder: usize,
+		pointer: usize,
+		offset: isize,
+		size: usize,
+		value: u64,
+	) {
+		let transfer = Transfer {
+			encoder: encoder,
+			register: pointer + MOST_REGISTERS * value.into_usize(),
+			offset: offset,
+			size: size,
+		};
+		if self.known(transfer) {
+			return;
+		}
+		let start = self.code.len;
+		if encoder == self.encoders.store_constant {
+			self.pass(*self.registers.try_index(pointer).unwrap());
+		}
+		self.number(offset);
+		self.count(size);
+		self.pass(Value::integer(Integer128::from(value)));
+		self.put(encoder, 3 + (encoder == self.encoders.store_constant).into_usize());
+		self.learn(transfer, start);
+	}
+
+	method& paired(routine: &Routine, at: usize) -> bool {
+		let number = routine.insts.try_index(at).unwrap().number;
+		let takes = self.program.takes;
+		if takes == 0 || number < takes || number > takes + 1 {
+			return true;
+		}
+		routine.insts.try_index(if number == takes { at - 1 } else { at + 1 }).unwrap().kind
+			== (if number == takes { Inst::CALL } else { Inst::RETURN })
+	}
+
+	method& falls(routine: &Routine, at: usize) -> bool {
+		let depth = routine.insts.try_index(at).unwrap().number;
+		if depth >= self.labels.len
+			|| self.labels[self.labels.len - 1 - depth].kind == Inst::LOOP
+			|| at + depth + 1 >= routine.insts.len
+		{
+			return false;
+		}
+		for i in at + 1..at + depth + 2 {
+			if routine.insts.try_index(i).unwrap().kind != Inst::END {
+				return false;
+			}
+		}
+		true
+	}
+
+	mut method& compared(routine: &Routine, at: usize) -> Option(u64) {
+		let literal = *routine.insts.try_index(at).unwrap();
+		if literal.kind != Inst::LITERAL
+			|| literal.count > 8
+			|| at + 1 >= routine.insts.len
+			|| !self.decides(routine, at + 1)
+		{
+			return Option(u64)::none();
+		}
+		let inst = *routine.insts.try_index(at + 1).unwrap();
+		let plan = self.plan(inst.number);
+		let slot = literal.to.slot;
+		let program = self.program;
+		if inst.count != 2
+			|| plan.branch_immediate.is_none()
+			|| program.arguments.try_index(inst.list + 1).unwrap().place.slot != slot
+			|| program.arguments.try_index(inst.list).unwrap().place.slot == slot
+			|| !self.homes.brief(slot, at)
+		{
+			return Option(u64)::none();
+		}
+		let constant = Option(u64)::some(self.bits(literal.list, literal.count));
+		if self.encoding(
+			plan.branch_immediate.unwrap(),
+			Option(usize)::some(FIRST),
+			Option(usize)::none(),
+			constant,
+			0,
+			0,
+		).count
+			== 0
+		{
+			return Option(u64)::none();
+		}
+		constant
+	}
+
+	mut method& decides(routine: &Routine, at: usize) -> bool {
+		let inst = routine.insts.try_index(at).unwrap();
+		if inst.kind != Inst::OP
+			|| inst.count == 0
+			|| inst.count > 2
+			|| at + 1 >= routine.insts.len
+		{
+			return false;
+		}
+		let next = routine.insts.try_index(at + 1).unwrap();
+		let slot = inst.to.slot;
+		next.kind == Inst::IF
+			&& next.from.slot == slot
+			&& self.homes.brief(slot, at)
+			&& self.plan(inst.number).branch.is_some()
+	}
+
+	mut method& feeds(routine: &Routine, at: usize) -> bool {
+		let literal = routine.insts.try_index(at).unwrap();
+		if literal.kind != Inst::LITERAL || at + 1 >= routine.insts.len {
+			return false;
+		}
+		let inst = routine.insts.try_index(at + 1).unwrap();
+		if inst.kind != Inst::OP || inst.count != 2 {
+			return false;
+		}
+		let slot = literal.to.slot;
+		let program = self.program;
+		let plan = self.plan(inst.number);
+		program.arguments.try_index(inst.list + 1).unwrap().place.slot == slot
+			&& program.arguments.try_index(inst.list).unwrap().place.slot != slot
+			&& self.homes.brief(slot, at)
+			&& plan.immediate.is_some()
+			&& plan.result.is_some()
+			&& !self.decides(routine, at + 1)
+	}
+
+	mut method& immediate(routine: &Routine, at: usize) -> bool {
+		if !self.feeds(routine, at) {
+			return false;
+		}
+		let literal = *routine.insts.try_index(at).unwrap();
+		let inst = *routine.insts.try_index(at + 1).unwrap();
+		let plan = self.plan(inst.number);
+		let argument = *self.program.arguments.try_index(inst.list).unwrap();
+		let scratch = *self.operands.try_index(plan.operands.start).unwrap();
+		let from = if *self.pinned.try_index(plan.operands.start).unwrap() {
+			scratch
+		} else {
+			self.suited(argument.place, scratch).or(scratch)
+		};
+		let result = if plan.fixed {
+			plan.result.unwrap()
+		} else {
+			self.suited(inst.to, plan.result.unwrap()).or(plan.result.unwrap())
+		};
+		let span = self.with_immediate(
+			plan.immediate.unwrap(),
+			result,
+			from,
+			self.bits(literal.list, literal.count),
+		);
+		if span.count == 0 {
+			return false;
+		}
+		self.bring(argument.place, self.word(argument.size, argument.ty), from);
+		self.paste(span);
+		self.keep(inst.to, self.word(inst.size, inst.ty), result);
+		true
+	}
+
+	mut method& with_immediate(encoder: usize, result: usize, from: usize, value: u64) -> Span {
+		let key = Transfer {
+			encoder: encoder,
+			register: result * MOST_REGISTERS + from,
+			offset: value.into_isize_trunc(),
+			size: 0,
+		};
+		let known = self.encodings.get(&key);
+		if known.is_some() {
+			return *known.unwrap();
+		}
+		let shape = usable(&self.encoded_shapes, key, self.checking);
+		if shape.is_some() {
+			return shape.unwrap().fill(&mut self.encoded_bytes, value.into_isize_trunc());
+		}
+		self.pass(*self.registers.try_index(result).unwrap());
+		self.pass(*self.registers.try_index(from).unwrap());
+		self.pass(Value::integer(Integer128::from(value)));
+		let bytes = self.evaluator.call(encoder, 3, 0);
+		let start = self.encoded_bytes.len;
+		if !self.evaluator.bytes_into(bytes, &mut self.encoded_bytes) {
+			self.fail("expected a list of bytes");
+		}
+		let span = Span { start: start, count: self.encoded_bytes.len - start };
+		self.encodings.insert(key, span);
+		if !study(&mut self.encoded_shapes, &self.encoded_bytes, key, span) {
+			self.mismatch(encoder);
+		}
+		span
+	}
+
+	method& used() -> u64 {
+		let used: u64 = 0;
+		for at in 0..self.homes.busy.len {
+			if *self.homes.doomed.try_index(at).unwrap() == Homes::UNSEEN {
+				used = used | self.homes.busy[at];
+			}
+		}
+		for slot in 0..self.homes.slots.len {
+			let home = self.homes.slots[slot].register;
+			if home.is_some() && !self.homes.confined(slot) {
+				used = used | bit(home.unwrap());
+			}
+		}
+		used
+	}
+
+	method& saving() -> usize {
+		let count: usize = 0;
+		for register in 0..self.allocatable {
+			if self.saved & bit(register) != 0 {
+				count += 1;
+			}
+		}
+		count
+	}
+
+	mut method& preserve(encoder: usize) {
+		let offset = self.saves;
+		for register in 0..self.allocatable {
+			if self.saved & bit(register) != 0 {
+				offset -= Homes::WORD as isize;
+				self.frame(encoder, register, offset, Homes::WORD);
+			}
+		}
+	}
+
+	mut method& place_slots(routine: &Routine) -> usize {
+		let locals: usize = 0;
+		self.offsets.clear();
+		for i in 0..routine.slots.len {
+			let slot = routine.slots[i];
+			if slot.incoming.is_some() {
+				self.offsets.push(16 + signed(slot.incoming.unwrap()));
+			} else if self.homes.slots.try_index(i).unwrap().site != Homes::LOCAL {
+				self.offsets.push(16);
+			} else {
+				locals = round_up(locals + slot.size, usize::max(slot.alignment, 1));
+				self.offsets.push(-signed(locals));
+			}
+		}
+		locals
+	}
+
+	method& largest_call(routine: &Routine) -> usize {
+		let largest: usize = 0;
+		for i in 0..routine.insts.len {
+			if routine.insts[i].kind == Inst::CALL {
+				largest = usize::max(largest, self.call_size(routine.insts[i]));
+			}
+		}
+		largest
+	}
+
+	method& call_size(inst: Inst) -> usize {
+		let total = padded(inst.size);
+		for i in 0..inst.count {
+			total += padded(self.program.arguments.try_index(inst.list + i).unwrap().size);
+		}
+		total
+	}
+
+	mut method& data() {
+		for i in 0..self.program.data.len {
+			while self.code.len % 8 != 0 {
+				self.code.push(0);
+			}
+			self.land(*self.data_fixups.try_index(i).unwrap(), self.code.len);
+			let blob = *self.program.data.try_index(i).unwrap();
+			for j in 0..blob.len {
+				self.code.push(blob[j]);
+			}
+		}
+		while self.code.len % 8 != 0 {
+			self.code.push(0);
+		}
+		for i in 0..self.pool.len {
+			let constant = *self.pool.try_index(i).unwrap();
+			while constant.count > 8 && self.code.len % 16 != 0 {
+				self.code.push(0);
+			}
+			self.land(*self.pool_fixups.try_index(i).unwrap(), self.code.len);
+			for j in 0..constant.count {
+				self.code.push(*self.program.bytes.try_index(constant.start + j).unwrap());
+			}
+		}
+	}
+
+	mut method& ahead(register: usize, constant: Span) {
+		let key = constant.count.into_u64();
+		for i in 0..constant.count {
+			key = (key ^ (*self.program.bytes.try_index(constant.start + i).unwrap()).into_u64())
+				* 0x100000001B3;
+		}
+		let known = self.pooled.get(&key);
+		let id = if known.is_some() && self.pooled_at(*known.unwrap(), constant) {
+			*known.unwrap()
+		} else {
+			self.pool.len
+		};
+		if id == self.pool.len {
+			self.pool.push(constant);
+			self.pool_fixups.push(0);
+			self.pooled.insert(key, id);
+		}
+		*self.pool_fixups.try_index(id).unwrap() = self.compare(
+			self.encoders.constant_ahead,
+			Option(usize)::some(register),
+			Option(usize)::none(),
+			Option(u64)::some(constant.count.into_u64()),
+			0,
+			*self.pool_fixups.try_index(id).unwrap(),
+		);
+	}
+
+	method& pooled_at(id: usize, constant: Span) -> bool {
+		let other = *self.pool.try_index(id).unwrap();
+		if other.count != constant.count {
+			return false;
+		}
+		for i in 0..constant.count {
+			if *self.program.bytes.try_index(other.start + i).unwrap()
+				!= *self.program.bytes.try_index(constant.start + i).unwrap()
+			{
+				return false;
+			}
+		}
+		true
+	}
+
+	method& blank(inst: Inst) -> bool {
+		for i in 0..inst.count {
+			if *self.program.bytes.try_index(inst.list + i).unwrap() != 0 {
+				return false;
+			}
+		}
+		true
+	}
+
+	mut method& inst(inst: Inst) {
+		let kind = inst.kind;
+		if kind == Inst::LITERAL {
+			self.literal(inst);
+		} else if kind == Inst::COPY {
+			self.assign(inst);
+		} else if kind == Inst::ADDRESS {
+			self.address(inst);
+		} else if kind == Inst::DATA_ADDRESS {
+			self.data_address(inst);
+		} else if kind == Inst::LOAD {
+			self.load(inst);
+		} else if kind == Inst::STORE {
+			self.store(inst);
+		} else if kind == Inst::ELEMENT {
+			self.element(inst);
+		} else if kind == Inst::OFFSET {
+			self.offset(inst);
+		} else if kind == Inst::OP {
+			self.operation(inst);
+		} else if kind == Inst::CALL {
+			self.call(inst);
+		} else if kind == Inst::BLOCK || kind == Inst::LOOP {
+			self.open(kind, 0);
+		} else if kind == Inst::ELSE {
+			self.otherwise();
+		} else if kind == Inst::END {
+			self.close();
+		} else if kind == Inst::BRANCH {
+			self.escape(inst.number);
+		} else if kind == Inst::RETURN {
+			self.leave(inst);
+			self.ended_at = self.code.len;
+		} else if kind == Inst::SELECT {
+			self.select(inst);
+		} else {
+			self.fail("unknown instruction");
+		}
+	}
+
+	mut method& select(inst: Inst) {
+		let test = self.fetch(inst.pointer, 1, FIRST);
+		let home = self.home(inst.to);
+		if home.is_none() {
+			let skip = self.placeholder(
+				self.encoders.jump_if_zero,
+				Option(usize)::some(test),
+				Option(usize)::none(),
+				0,
+			);
+			self.send(self.at(inst.to), inst.from, inst.size);
+			self.patch(*self.fixups.try_index(skip).unwrap(), self.code.len);
+			return;
+		}
+		let from = self.fetch(inst.from, inst.size, SECOND);
+		let transfer = Transfer {
+			encoder: self.encoders.move_unless_zero,
+			register: (home.unwrap() * MOST_REGISTERS + from) * MOST_REGISTERS + test,
+			offset: 0,
+			size: 0,
+		};
+		if self.known(transfer) {
+			return;
+		}
+		let start = self.code.len;
+		self.pass(*self.registers.try_index(home.unwrap()).unwrap());
+		self.pass(*self.registers.try_index(from).unwrap());
+		self.pass(*self.registers.try_index(test).unwrap());
+		self.put(self.encoders.move_unless_zero, 3);
+		self.learn(transfer, start);
+	}
+
+	mut method& assign(inst: Inst) {
+		if inst.size == 0 {
+			return;
+		}
+		let home = self.home(inst.to);
+		if home.is_some() {
+			self.bring(inst.from, inst.size, home.unwrap());
+		} else {
+			self.send(self.at(inst.to), inst.from, inst.size);
+		}
+	}
+
+	mut method& literal(inst: Inst) {
+		let home = self.home(inst.to);
+		let register = home.or(FIRST);
+		if inst.count >= 8 && self.floating(register) && !self.blank(inst) {
+			self.ahead(register, Span { start: inst.list, count: inst.count });
+			return;
+		}
+		if inst.count > 8 && self.floating(register) {
+			self.pass(*self.registers.try_index(register).unwrap());
+			self.number(0);
+			self.put(self.encoders.constant, 2);
+			return;
+		}
+		let done: usize = 0;
+		while done < inst.count {
+			let step = chunk(inst.count - done);
+			let value = self.bits(inst.list + done, step);
+			if home.is_some() {
+				self.constant(register, value);
+			} else if !self.framed(self.at(inst.to.after(done)), step, value) {
+				self.constant(register, value);
+				self.frame(self.encoders.store_frame, FIRST, self.at(inst.to.after(done)), step);
+			}
+			done += step;
+		}
+	}
+
+	mut method& framed(offset: isize, size: usize, value: u64) -> bool {
+		if value >= 0x80000000 {
+			return false;
+		}
+		let before = self.code.len;
+		self.fixed_store(self.encoders.store_frame_constant, 0, offset, size, value);
+		self.code.len != before
+	}
+
+	mut method& constant(register: usize, bits: u64) {
+		let transfer = Transfer {
+			encoder: self.encoders.constant,
+			register: register,
+			offset: bits.into_isize_trunc(),
+			size: 0,
+		};
+		if self.known(transfer) {
+			return;
+		}
+		let start = self.code.len;
+		self.pass(*self.registers.try_index(register).unwrap());
+		self.pass(Value::integer(Integer128::from(bits)));
+		self.put(self.encoders.constant, 2);
+		self.learn(transfer, start);
+	}
+
+	method& bits(start: usize, count: usize) -> u64 {
+		let value: u64 = 0;
+		for i in 0..count {
+			value = value << 8
+				| (*self.program.bytes.try_index(start + count - 1 - i).unwrap()).into_u64();
+		}
+		value
+	}
+
+	mut method& address(inst: Inst) {
+		let register = self.target(inst.to);
+		self.place(self.encoders.frame_address, register, self.at(inst.from));
+		self.keep(inst.to, 8, register);
+	}
+
+	mut method& data_address(inst: Inst) {
+		let register = self.target(inst.to);
+		*self.data_fixups.try_index(inst.number).unwrap() = self.placeholder(
+			self.encoders.data_address,
+			Option(usize)::some(register),
+			Option(usize)::none(),
+			*self.data_fixups.try_index(inst.number).unwrap(),
+		);
+		self.keep(inst.to, 8, register);
+	}
+
+	mut method& load(inst: Inst) {
+		if inst.size == 0 {
+			return;
+		}
+		let pointer = self.fetch(inst.pointer, 8, FIRST);
+		let home = self.home(inst.to);
+		if home.is_some() {
+			self.memory(self.encoders.load, home.unwrap(), pointer, inst.offset, inst.size);
+			return;
+		}
+		let done: usize = 0;
+		while done < inst.size {
+			let step = self.piece(inst.size - done);
+			let register = self.scratch(step, SECOND);
+			if self.homes.needed(inst.to.after(done), step) {
+				self.memory(self.encoders.load, register, pointer, inst.offset + done, step);
+				self.frame(self.encoders.store_frame, register, self.at(inst.to.after(done)), step);
+			}
+			done += step;
+		}
+	}
+
+	mut method& store(inst: Inst) {
+		if inst.size == 0 {
+			return;
+		}
+		let pointer = self.fetch(inst.pointer, 8, FIRST);
+		let home = self.home(inst.from);
+		if home.is_some() {
+			self.memory(self.encoders.store, home.unwrap(), pointer, inst.offset, inst.size);
+			return;
+		}
+		let done: usize = 0;
+		while done < inst.size {
+			let step = self.piece(inst.size - done);
+			let register = self.scratch(step, SECOND);
+			self.frame(self.encoders.load_frame, register, self.at(inst.from.after(done)), step);
+			self.memory(self.encoders.store, register, pointer, inst.offset + done, step);
+			done += step;
+		}
+	}
+
+	mut method& element(inst: Inst) {
+		let into = self.home(inst.to).or(SECOND);
+		if inst.to.slot == inst.pointer.slot {
+			into = SECOND;
+		}
+		let index = self.fetch(inst.from, inst.size, SECOND);
+		let pointer = self.fetch(inst.pointer, 8, FIRST);
+		let transfer = Transfer {
+			encoder: self.encoders.element,
+			register: (into * MOST_REGISTERS + pointer) * MOST_REGISTERS + index,
+			offset: signed(inst.number),
+			size: whole(inst.number).into_usize(),
+		};
+		if !self.known(transfer) {
+			let start = self.code.len;
+			self.pass(*self.registers.try_index(into).unwrap());
+			self.pass(*self.registers.try_index(pointer).unwrap());
+			self.pass(*self.registers.try_index(index).unwrap());
+			self.count(inst.number);
+			self.put(self.encoders.element, 4);
+			self.learn(transfer, start);
+		}
+		self.keep(inst.to, 8, into);
+	}
+
+	mut method& offset(inst: Inst) {
+		let register = self.target(inst.to);
+		let pointer = self.fetch(inst.pointer, 8, register);
+		let transfer = Transfer {
+			encoder: self.encoders.add_constant,
+			register: register * MOST_REGISTERS + pointer,
+			offset: signed(inst.offset),
+			size: 0,
+		};
+		if !self.known(transfer) {
+			let start = self.code.len;
+			self.pass(*self.registers.try_index(register).unwrap());
+			self.pass(*self.registers.try_index(pointer).unwrap());
+			self.count(inst.offset);
+			self.put(self.encoders.add_constant, 3);
+			self.learn(transfer, start);
+		}
+		self.keep(inst.to, 8, register);
+	}
+
+	mut method& gather(inst: Inst, plan: Plan) -> u64 {
+		let form: u64 = 0;
+		self.chosen.clear();
+		for i in 0..inst.count {
+			let argument = *self.program.arguments.try_index(inst.list + i).unwrap();
+			let register = *self.operands.try_index(plan.operands.start + i).unwrap();
+			let suited = self.suited(argument.place, register);
+			if *self.pinned.try_index(plan.operands.start + i).unwrap()
+				|| (suited.is_none() && self.home(argument.place).is_some())
+			{
+				self.bring(argument.place, self.word(argument.size, argument.ty), register);
+			} else {
+				register = self.fetch(
+					argument.place,
+					self.word(argument.size, argument.ty),
+					if i == 0 { self.landing(inst, plan, register) } else { register },
+				);
+			}
+			self.chosen.push(register);
+			form = form << 6 | register.into_u64();
+		}
+		form
+	}
+
+	method& landing(inst: Inst, plan: Plan, scratch: usize) -> usize {
+		let home = if plan.fixed || inst.size == 0 {
+			Option(usize)::none()
+		} else {
+			self.suited(inst.to, scratch)
+		};
+		if home.is_none() {
+			return scratch;
+		}
+		for i in 1..inst.count {
+			let other = self.home(self.program.arguments.try_index(inst.list + i).unwrap().place);
+			if other.is_some() && other.unwrap() == home.unwrap() {
+				return scratch;
+			}
+		}
+		home.unwrap()
+	}
+
+	mut method& operation(inst: Inst) {
+		let plan = self.plan(inst.number);
+		let form = self.gather(inst, plan);
+		let result = plan.result.or(FIRST);
+		let home = self.suited(inst.to, result);
+		let direct = !plan.fixed && home.is_some();
+		for i in 1..self.chosen.len {
+			direct = direct && self.chosen[i] != home.or(FIRST);
+		}
+		if direct {
+			result = home.unwrap();
+		}
+		self.run(
+			plan,
+			(if plan.emit.kind == Value::FUNCTION { plan.emit.id().into_u64() } else { 0 }) << 42
+				| form << 6
+				| result.into_u64(),
+			result,
+		);
+		if plan.result.is_some() {
+			self.keep(inst.to, self.word(inst.size, inst.ty), result);
+		}
+	}
+
+	mut method& run(plan: Plan, form: u64, result: usize) {
+		if plan.emit.kind != Value::FUNCTION {
+			self.append(plan.emit);
+			return;
+		}
+		let known = self.forms.get(&form);
+		if known.is_some() {
+			self.repeat(*known.unwrap());
+			return;
+		}
+		let start = self.code.len;
+		if plan.result.is_some() {
+			self.pass(*self.registers.try_index(result).unwrap());
+		}
+		for i in 0..self.chosen.len {
+			self.pass(*self.registers.try_index(*self.chosen.try_index(i).unwrap()).unwrap());
+		}
+		self.put(plan.emit.id(), self.chosen.len + plan.result.is_some().into_usize());
+		self.forms.insert(form, Span { start: start, count: self.code.len - start });
+	}
+
+	mut method& word(size: usize, ty: usize) -> usize {
+		if !whole(size) && !self.floats(ty) {
+			self.fail(
+				"a machine operation takes values of 1, 2, 4 or 8 bytes, or of a type that lives in a float register"
+			);
+		}
+		size
+	}
+
+	mut method& call(inst: Inst) {
+		let offset = self.outgoing + signed(padded(inst.size));
+		let rank: usize = 0;
+		for i in 0..inst.count {
+			let argument = *self.program.arguments.try_index(inst.list + i).unwrap();
+			let carrier = Option(usize)::none();
+			if whole(argument.size) {
+				carrier = self.homes.carrier(rank);
+				rank += 1;
+			}
+			if carrier.is_some() {
+				self.into_carrier(carrier.unwrap(), argument);
+			} else {
+				self.send(offset, argument.place, argument.size);
+			}
+			offset += signed(padded(argument.size));
+		}
+		self.deliver();
+		*self.call_fixups.try_index(inst.number).unwrap() = self.placeholder(
+			self.encoders.call,
+			Option(usize)::none(),
+			Option(usize)::none(),
+			*self.call_fixups.try_index(inst.number).unwrap(),
+		);
+		if whole(inst.size) {
+			self.keep(inst.to, inst.size, FIRST);
+		} else {
+			self.receive(inst.to, self.outgoing, inst.size);
+		}
+	}
+
+	mut method& into_carrier(to: usize, argument: Sized) {
+		let home = self.home(argument.place);
+		if home.is_none() || home.unwrap() != to {
+			self.moves.push(Move { to: to, from: home, argument: argument });
+		}
+	}
+
+	mut method& deliver() {
+		let stuck = false;
+		while !self.moves.is_empty() {
+			if stuck {
+				self.detour(self.moves.try_index(0).unwrap().to);
+			}
+			stuck = true;
+			let i: usize = 0;
+			while i < self.moves.len {
+				let move = self.moves[i];
+				if self.awaited(move.to) {
+					i += 1;
+					continue;
+				}
+				if move.from.is_some() {
+					self.carry(move.to, move.from.unwrap(), 8);
+				} else {
+					self.frame(
+						self.encoders.load_frame,
+						move.to,
+						self.at(move.argument.place),
+						move.argument.size,
+					);
+				}
+				self.moves.remove(i);
+				stuck = false;
+			}
+		}
+	}
+
+	method& awaited(register: usize) -> bool {
+		for i in 0..self.moves.len {
+			if self.moves[i].from.is_some() && self.moves[i].from.unwrap() == register {
+				return true;
+			}
+		}
+		false
+	}
+
+	mut method& detour(register: usize) {
+		let spare: usize = FIRST;
+		self.carry(spare, register, 8);
+		for i in 0..self.moves.len {
+			if self.moves[i].from.is_some() && self.moves[i].from.unwrap() == register {
+				self.moves[i].from = Option(usize)::some(spare);
+			}
+		}
+	}
+
+	mut method& open(kind: usize, pending: usize) {
+		self.labels.push(Label { kind: kind, start: self.code.len, pending: pending, exits: 0 });
+	}
+
+	mut method& otherwise() {
+		if self.labels.len == 0 || self.labels.last().kind != Inst::IF {
+			self.fail("`else` without `if`");
+		}
+		let last = self.labels.len - 1;
+		let exits = self.placeholder(
+			self.encoders.jump,
+			Option(usize)::none(),
+			Option(usize)::none(),
+			self.labels[last].exits,
+		);
+		self.land(self.labels[last].pending, self.code.len);
+		self.labels[last].exits = exits;
+		self.labels[last].pending = 0;
+	}
+
+	mut method& close() {
+		let label = self.labels.pop().expect("`end` without a block");
+		if self.landed_at != self.code.len {
+			self.landed.clear();
+			self.landed_at = self.code.len;
+		}
+		self.arrive_at(label.pending);
+		self.arrive_at(label.exits);
+	}
+
+	mut method& arrive_at(chain: usize) {
+		let at = chain;
+		while at != 0 {
+			self.patch(*self.fixups.try_index(at).unwrap(), self.code.len);
+			self.landed.push(at);
+			at = self.fixups.try_index(at).unwrap().next;
+		}
+	}
+
+	mut method& escape(depth: usize) {
+		if self.landed_at == self.code.len && !self.landed.is_empty() {
+			let target = self.labels.len - 1 - depth;
+			let label = *self.labels.try_index(target).unwrap();
+			for i in 0..self.landed.len {
+				let jump = *self.landed.try_index(i).unwrap();
+				if label.kind == Inst::LOOP {
+					self.patch(*self.fixups.try_index(jump).unwrap(), label.start);
+				} else {
+					self.fixups.try_index(jump).unwrap().next = self.labels
+						.try_index(target)
+						.unwrap().exits;
+					self.labels.try_index(target).unwrap().exits = jump;
+				}
+			}
+			self.landed.clear();
+			if self.ended_at == self.code.len {
+				return;
+			}
+		}
+		self.branch(self.encoders.jump, Option(usize)::none(), Option(usize)::none(), depth);
+		self.ended_at = self.code.len;
+	}
+
+	mut method& branch(encoder: usize, first: Option(usize), second: Option(usize), depth: usize) {
+		self.exit(encoder, first, second, Option(u64)::none(), 0, depth);
+	}
+
+	mut method& exit(
+		encoder: usize,
+		first: Option(usize),
+		second: Option(usize),
+		constant: Option(u64),
+		size: usize,
+		depth: usize,
+	) {
+		let target = self.labels.len - 1 - depth;
+		let label = *self.labels.try_index(target).unwrap();
+		let jump = self.compare(encoder, first, second, constant, size, label.exits);
+		if label.kind == Inst::LOOP {
+			self.patch(*self.fixups.try_index(jump).unwrap(), label.start);
+		} else {
+			self.labels.try_index(target).unwrap().exits = jump;
+		}
+	}
+
+	mut method& leave(inst: Inst) {
+		if whole(inst.size) {
+			self.bring(inst.from, inst.size, FIRST);
+		} else {
+			self.send(16, inst.from, inst.size);
+		}
+		if self.entered {
+			self.preserve(self.encoders.load_frame);
+		}
+		self.once(self.encoders.leave, 0);
+	}
 }
 
 fn taken(routine: &Routine, at: usize) -> bool {
-    if at + 2 >= routine.insts.len || routine.insts.try_index(at + 2).unwrap().kind != Inst::END {
-        return false;
-    }
-    let branch = routine.insts.try_index(at + 1).unwrap();
-    branch.kind == Inst::BRANCH && branch.number != 0
+	if at + 2 >= routine.insts.len || routine.insts.try_index(at + 2).unwrap().kind != Inst::END {
+		return false;
+	}
+	let branch = routine.insts.try_index(at + 1).unwrap();
+	branch.kind == Inst::BRANCH && branch.number != 0
 }
 
 fn leaves(routine: &Routine, at: usize) -> bool {
-    if at + 3 >= routine.insts.len || routine.insts.try_index(at + 1).unwrap().kind != Inst::ELSE || routine.insts.try_index(at + 3).unwrap().kind != Inst::END {
-        return false;
-    }
-    let branch = routine.insts.try_index(at + 2).unwrap();
-    branch.kind == Inst::BRANCH && branch.number != 0
+	if at + 3 >= routine.insts.len
+		|| routine.insts.try_index(at + 1).unwrap().kind != Inst::ELSE
+		|| routine.insts.try_index(at + 3).unwrap().kind != Inst::END
+	{
+		return false;
+	}
+	let branch = routine.insts.try_index(at + 2).unwrap();
+	branch.kind == Inst::BRANCH && branch.number != 0
 }
 
 fn reads(routine: &Routine, arguments: &Vec(Sized), at: usize, slot: usize) -> bool {
-    let inst = routine.insts.try_index(at).unwrap();
-    if inst.kind == Inst::OP || inst.kind == Inst::CALL {
-        for i in 0..inst.count {
-            if arguments.try_index(inst.list + i).unwrap().place.slot == slot {
-                return true;
-            }
-        }
-        return false;
-    }
-    inst.kind != Inst::LITERAL && (inst.from.slot == slot || inst.pointer.slot == slot)
+	let inst = routine.insts.try_index(at).unwrap();
+	if inst.kind == Inst::OP || inst.kind == Inst::CALL {
+		for i in 0..inst.count {
+			if arguments.try_index(inst.list + i).unwrap().place.slot == slot {
+				return true;
+			}
+		}
+		return false;
+	}
+	inst.kind != Inst::LITERAL && (inst.from.slot == slot || inst.pointer.slot == slot)
 }
 
 fn writes_whole(routine: &Routine, at: usize, slot: usize) -> bool {
-    let inst = routine.insts.try_index(at).unwrap();
-    inst.kind == Inst::LOAD && inst.to.slot == slot && inst.to.offset == 0 && inst.size == routine.slots.try_index(slot).unwrap().size
+	let inst = routine.insts.try_index(at).unwrap();
+	inst.kind == Inst::LOAD
+		&& inst.to.slot == slot
+		&& inst.to.offset == 0
+		&& inst.size == routine.slots.try_index(slot).unwrap().size
 }
 
 fn chunk(left: usize) -> usize {
-    if left >= 8 {
-        return 8;
-    }
-    if left >= 4 {
-        return 4;
-    }
-    if left >= 2 { 2 } else { 1 }
+	if left >= 8 {
+		return 8;
+	}
+	if left >= 4 {
+		return 4;
+	}
+	if left >= 2 { 2 } else { 1 }
 }
 
 fn usable(shapes: &HashMap(Transfer, Shape), transfer: Transfer, checking: bool) -> Option(Shape) {
-    let key = Shape::key(transfer);
-    if checking || key.is_none() {
-        return Option(Shape)::none();
-    }
-    let shape = shapes.get(&key.unwrap());
-    if shape.is_none() || shape.unwrap().field.is_none() {
-        return Option(Shape)::none();
-    }
-    Option(Shape)::some(*shape.unwrap())
+	let key = Shape::key(transfer);
+	if checking || key.is_none() {
+		return Option(Shape)::none();
+	}
+	let shape = shapes.get(&key.unwrap());
+	if shape.is_none() || shape.unwrap().field.is_none() {
+		return Option(Shape)::none();
+	}
+	Option(Shape)::some(*shape.unwrap())
 }
 
-fn study(shapes: &mut HashMap(Transfer, Shape), bytes: &Vec(u8), transfer: Transfer, span: Span) -> bool {
-    let key = Shape::key(transfer);
-    if key.is_none() {
-        return true;
-    }
-    let shape = shapes.get_or_insert(key.unwrap(), Shape::first(span, transfer.offset));
-    if shape.is_none() {
-        return true;
-    }
-    let known = *shape.unwrap();
-    if !known.settled {
-        *shape.unwrap() = known.second(bytes, span, transfer.offset);
-        return true;
-    }
-    known.field.is_none() || known.predicts(bytes, span, transfer.offset)
+fn study(
+	shapes: &mut HashMap(Transfer, Shape),
+	bytes: &Vec(u8),
+	transfer: Transfer,
+	span: Span,
+) -> bool {
+	let key = Shape::key(transfer);
+	if key.is_none() {
+		return true;
+	}
+	let shape = shapes.get_or_insert(key.unwrap(), Shape::first(span, transfer.offset));
+	if shape.is_none() {
+		return true;
+	}
+	let known = *shape.unwrap();
+	if !known.settled {
+		*shape.unwrap() = known.second(bytes, span, transfer.offset);
+		return true;
+	}
+	known.field.is_none() || known.predicts(bytes, span, transfer.offset)
 }
 
 fn emit(evaluator: &mut Evaluator, program: &Program, checking: bool) -> Vec(u8) {
-    let backend = Backend::new(evaluator, program, checking);
-    let header = backend.placeholder(backend.header, Option(usize)::none(), Option(usize)::none(), 0);
-    backend.entry();
-    backend.routines();
-    backend.data();
-    backend.land(header, backend.code.len);
-    backend.code.take()
+	let backend = Backend::new(evaluator, program, checking);
+	let header = backend.placeholder(
+		backend.header,
+		Option(usize)::none(),
+		Option(usize)::none(),
+		0,
+	);
+	backend.entry();
+	backend.routines();
+	backend.data();
+	backend.land(header, backend.code.len);
+	backend.code.take()
 }

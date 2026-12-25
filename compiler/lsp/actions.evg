@@ -17,199 +17,274 @@ use std::str::is_space;
 const MOST_IMPORTS = 6;
 
 type Actions = struct {
-    finder: &mut Finder;
-    documents: &Documents;
-    shown: Vec(String);
+	finder: &mut Finder;
+	documents: &Documents;
+	shown: Vec(String);
 };
 
 impl Actions {
-    mut method& diagnosed(diagnostic: Json) {
-        let message = diagnostic.at("message").or(Json::of("\"\"")).string();
-        let start = Location { path: self.finder.source.path, line: diagnostic.at("range.start.line").or(Json::of("0")).number(), character: diagnostic.at("range.start.character").or(Json::of("0")).number(), length: 0 };
-        let at = start.offset_in(self.finder.live);
-        let text = message.as_str();
-        if text.find_str("`as` does not convert numbers: write `").is_some() {
-            self.converted(text, at, diagnostic);
-        } else if text.starts_with("there is no `") && text.ends_with("` in scope") {
-            self.imported(text.try_slice(13, text.len - 10).unwrap(), diagnostic);
-        } else if text.starts_with("`&const T` is a type") && self.finder.live.try_after(at).unwrap().starts_with("&const ") {
-            self.replaced("Borrow with `&`", at, at + 7, "&", diagnostic);
-        } else if text.starts_with("expected `") {
-            self.lent(text, at, diagnostic);
-        }
-    }
+	mut method& diagnosed(diagnostic: Json) {
+		let message = diagnostic.at("message").or(Json::of("\"\"")).string();
+		let start = Location {
+			path: self.finder.source.path,
+			line: diagnostic.at("range.start.line").or(Json::of("0")).number(),
+			character: diagnostic.at("range.start.character").or(Json::of("0")).number(),
+			length: 0,
+		};
+		let at = start.offset_in(self.finder.live);
+		let text = message.as_str();
+		if text.find_str("`as` does not convert numbers: write `").is_some() {
+			self.converted(text, at, diagnostic);
+		} else if text.starts_with("there is no `") && text.ends_with("` in scope") {
+			self.imported(text.try_slice(13, text.len - 10).unwrap(), diagnostic);
+		} else if text.starts_with("`&const T` is a type")
+			&& self.finder.live.try_after(at).unwrap().starts_with("&const ")
+		{
+			self.replaced("Borrow with `&`", at, at + 7, "&", diagnostic);
+		} else if text.starts_with("expected `") {
+			self.lent(text, at, diagnostic);
+		}
+	}
 
-    mut method& converted(message: str, at: usize, diagnostic: Json) {
-        let opening = message.find_str("write `").unwrap() + 7;
-        let rest = message.try_after(opening).unwrap();
-        let close = rest.find('`');
-        if close.is_none() || !self.finder.live.try_after(at).unwrap().starts_with("as ") {
-            return;
-        }
-        let method = rest.try_slice(0, close.unwrap()).unwrap();
-        let from = at;
-        while from > 0 && is_space(self.finder.live[from - 1]) {
-            from -= 1;
-        }
-        self.replaced("Write `{method}`".as_str(), from, type_end(self.finder.live, at + 3), method, diagnostic);
-    }
+	mut method& converted(message: str, at: usize, diagnostic: Json) {
+		let opening = message.find_str("write `").unwrap() + 7;
+		let rest = message.try_after(opening).unwrap();
+		let close = rest.find('`');
+		if close.is_none() || !self.finder.live.try_after(at).unwrap().starts_with("as ") {
+			return;
+		}
+		let method = rest.try_slice(0, close.unwrap()).unwrap();
+		let from = at;
+		while from > 0 && is_space(self.finder.live[from - 1]) {
+			from -= 1;
+		}
+		self.replaced(
+			"Write `{method}`".as_str(),
+			from,
+			type_end(self.finder.live, at + 3),
+			method,
+			diagnostic,
+		);
+	}
 
-    mut method& lent(message: str, at: usize, diagnostic: Json) {
-        let parts = message.try_after(10).unwrap().cut('`');
-        if parts.is_none() || !parts.unwrap().after.starts_with(", found `") {
-            return;
-        }
-        let wanted = parts.unwrap().before;
-        let found = parts.unwrap().after.try_after(9).unwrap();
-        let end = found.find('`');
-        if end.is_none() {
-            return;
-        }
-        let given = found.try_slice(0, end.unwrap()).unwrap();
-        if wanted.starts_with("&mut ") && wanted.try_after(5).unwrap() == given {
-            self.replaced("Borrow with `&mut`", at, at, "&mut ", diagnostic);
-        } else if wanted.starts_with("&") && wanted.try_after(1).unwrap() == given {
-            self.replaced("Borrow with `&`", at, at, "&", diagnostic);
-        } else if given.starts_with("&") && (given.try_after(1).unwrap() == wanted || given.starts_with("&mut ") && given.try_after(5).unwrap() == wanted) {
-            self.replaced("Read through the reference with `*`", at, at, "*", diagnostic);
-        } else if message.find_str("this function writes no result type").is_some() {
-            self.resulted(given, at, diagnostic);
-        }
-    }
+	mut method& lent(message: str, at: usize, diagnostic: Json) {
+		let parts = message.try_after(10).unwrap().cut('`');
+		if parts.is_none() || !parts.unwrap().after.starts_with(", found `") {
+			return;
+		}
+		let wanted = parts.unwrap().before;
+		let found = parts.unwrap().after.try_after(9).unwrap();
+		let end = found.find('`');
+		if end.is_none() {
+			return;
+		}
+		let given = found.try_slice(0, end.unwrap()).unwrap();
+		if wanted.starts_with("&mut ") && wanted.try_after(5).unwrap() == given {
+			self.replaced("Borrow with `&mut`", at, at, "&mut ", diagnostic);
+		} else if wanted.starts_with("&") && wanted.try_after(1).unwrap() == given {
+			self.replaced("Borrow with `&`", at, at, "&", diagnostic);
+		} else if given.starts_with("&")
+			&& (given.try_after(1).unwrap() == wanted
+				|| given.starts_with("&mut ") && given.try_after(5).unwrap() == wanted)
+		{
+			self.replaced("Read through the reference with `*`", at, at, "*", diagnostic);
+		} else if message.find_str("this function writes no result type").is_some() {
+			self.resulted(given, at, diagnostic);
+		}
+	}
 
-    mut method& resulted(given: str, at: usize, diagnostic: Json) {
-        let declaration = self.finder.declaration_at(self.finder.source.start + at);
-        if declaration.is_none() {
-            return;
-        }
-        let body = *self.finder.evaluator.tree.nodes.try_index(self.finder.evaluator.tree.declarations.try_index(declaration.unwrap()).unwrap().body).unwrap();
-        if body.kind != BLOCK || body.at < self.finder.source.start {
-            return;
-        }
-        let open = body.at - self.finder.source.start;
-        let end = open;
-        while end > 0 && is_space(self.finder.live[end - 1]) {
-            end -= 1;
-        }
-        self.replaced("Say the result type `{given}`".as_str(), end, end, " -> {given}".as_str(), diagnostic);
-        self.replaced("Write `-> infer`", end, end, " -> infer", diagnostic);
-    }
+	mut method& resulted(given: str, at: usize, diagnostic: Json) {
+		let declaration = self.finder.declaration_at(self.finder.source.start + at);
+		if declaration.is_none() {
+			return;
+		}
+		let body = *self.finder.evaluator.tree.nodes
+			.try_index(
+				self.finder.evaluator.tree.declarations
+					.try_index(declaration.unwrap())
+					.unwrap().body
+			)
+			.unwrap();
+		if body.kind != BLOCK || body.at < self.finder.source.start {
+			return;
+		}
+		let open = body.at - self.finder.source.start;
+		let end = open;
+		while end > 0 && is_space(self.finder.live[end - 1]) {
+			end -= 1;
+		}
+		self.replaced(
+			"Say the result type `{given}`".as_str(),
+			end,
+			end,
+			" -> {given}".as_str(),
+			diagnostic,
+		);
+		self.replaced("Write `-> infer`", end, end, " -> infer", diagnostic);
+	}
 
-    mut method& imported(name: str, diagnostic: Json) {
-        let project = Project::of(self.finder.source.path, self.documents);
-        let files = Vec(str)::new();
-        evergreen_files(project.home, &mut files);
-        let program = parent(key_of(self.finder.source.path, self.documents));
-        let offered: usize = 0;
-        for i in 0..files.len {
-            if offered < MOST_IMPORTS && files[i] != self.finder.source.path && declares(self.documents.contents(files[i]).as_str(), name) {
-                let module = module_path(files[i], project.home, program);
-                if module.len() != 0 {
-                    let line = "use {module}::{name};\n";
-                    let at = import_offset(self.finder.live);
-                    self.replaced("Import `{module}::{name}`".as_str(), at, at, line.as_str(), diagnostic);
-                    offered += 1;
-                }
-            }
-        }
-    }
+	mut method& imported(name: str, diagnostic: Json) {
+		let project = Project::of(self.finder.source.path, self.documents);
+		let files = Vec(str)::new();
+		evergreen_files(project.home, &mut files);
+		let program = parent(key_of(self.finder.source.path, self.documents));
+		let offered: usize = 0;
+		for i in 0..files.len {
+			if offered < MOST_IMPORTS
+				&& files[i] != self.finder.source.path
+				&& declares(self.documents.contents(files[i]).as_str(), name)
+			{
+				let module = module_path(files[i], project.home, program);
+				if module.len() != 0 {
+					let line = "use {module}::{name};\n";
+					let at = import_offset(self.finder.live);
+					self.replaced(
+						"Import `{module}::{name}`".as_str(),
+						at,
+						at,
+						line.as_str(),
+						diagnostic,
+					);
+					offered += 1;
+				}
+			}
+		}
+	}
 
-    mut method& extracted(from: usize, to: usize) {
-        if to <= from || to > self.finder.live.len || self.finder.live.try_slice(from, to).unwrap().find('\n').is_some() {
-            return;
-        }
-        let statement = statement_start(self.finder.live, from);
-        let indent = statement;
-        while indent > 0 && self.finder.live[indent - 1] == ' ' {
-            indent -= 1;
-        }
-        let spaces = self.finder.live.try_slice(indent, statement).unwrap();
-        let chosen = self.finder.live.try_slice(from, to).unwrap().trim();
-        let edits = Vec(String)::new();
-        edits.push(edit(self.finder.source.path, self.finder.live, statement, statement, "let value = {chosen};\n{spaces}".as_str()));
-        edits.push(edit(self.finder.source.path, self.finder.live, from, to, "value"));
-        self.shown.push("\{\"title\":\"Extract into a `let`\",\"kind\":\"refactor.extract\",\"edit\":\{\"changes\":\{{quoted(uri_of(self.finder.source.path).as_str())}:{array(&edits)}\}\}\}");
-    }
+	mut method& extracted(from: usize, to: usize) {
+		if to <= from
+			|| to > self.finder.live.len
+			|| self.finder.live.try_slice(from, to).unwrap().find('\n').is_some()
+		{
+			return;
+		}
+		let statement = statement_start(self.finder.live, from);
+		let indent = statement;
+		while indent > 0
+			&& (self.finder.live[indent - 1] == ' ' || self.finder.live[indent - 1] == '\t')
+		{
+			indent -= 1;
+		}
+		let spaces = self.finder.live.try_slice(indent, statement).unwrap();
+		let chosen = self.finder.live.try_slice(from, to).unwrap().trim();
+		let edits = Vec(String)::new();
+		edits.push(
+			edit(
+				self.finder.source.path,
+				self.finder.live,
+				statement,
+				statement,
+				"let value = {chosen};\n{spaces}".as_str(),
+			)
+		);
+		edits.push(edit(self.finder.source.path, self.finder.live, from, to, "value"));
+		self.shown.push(
+			"\{\"title\":\"Extract into a `let`\",\"kind\":\"refactor.extract\",\"edit\":\{\"changes\":\{{quoted(uri_of(self.finder.source.path).as_str())}:{array(&edits)}\}\}\}"
+		);
+	}
 
-    mut method& replaced(title: str, from: usize, to: usize, text: str, diagnostic: Json) {
-        let edits = Vec(String)::new();
-        edits.push(edit(self.finder.source.path, self.finder.live, from, to, text));
-        self.shown.push("\{\"title\":{quoted(title)},\"kind\":\"quickfix\",\"diagnostics\":[{diagnostic.text}],\"isPreferred\":{self.shown.len == 0},\"edit\":\{\"changes\":\{{quoted(uri_of(self.finder.source.path).as_str())}:{array(&edits)}\}\}\}");
-    }
+	mut method& replaced(title: str, from: usize, to: usize, text: str, diagnostic: Json) {
+		let edits = Vec(String)::new();
+		edits.push(edit(self.finder.source.path, self.finder.live, from, to, text));
+		self.shown.push(
+			"\{\"title\":{quoted(title)},\"kind\":\"quickfix\",\"diagnostics\":[{diagnostic.text}],\"isPreferred\":{self.shown.len == 0},\"edit\":\{\"changes\":\{{quoted(uri_of(self.finder.source.path).as_str())}:{array(&edits)}\}\}\}"
+		);
+	}
 }
 
 fn edit(path: str, text: str, from: usize, to: usize, replacement: str) -> String {
-    let range = Location::within(path, text, from, 0).range_to(&Location::within(path, text, to, 0));
-    "\{\"range\":{range},\"newText\":{quoted(replacement)}\}"
+	let range = Location::within(path, text, from, 0).range_to(
+		&Location::within(path, text, to, 0)
+	);
+	"\{\"range\":{range},\"newText\":{quoted(replacement)}\}"
 }
 
 fn type_end(text: str, from: usize) -> usize {
-    let at = from;
-    while at < text.len && is_space(text[at]) {
-        at += 1;
-    }
-    while at < text.len && (is_word_byte(text, at) || text[at] == ':' || text[at] == '&') {
-        at += 1;
-    }
-    if at < text.len && (text[at] == '(' || text[at] == '<') {
-        at = scan(text, at + 1, "") + 1;
-    }
-    usize::min(at, text.len)
+	let at = from;
+	while at < text.len && is_space(text[at]) {
+		at += 1;
+	}
+	while at < text.len && (is_word_byte(text, at) || text[at] == ':' || text[at] == '&') {
+		at += 1;
+	}
+	if at < text.len && (text[at] == '(' || text[at] == '<') {
+		at = scan(text, at + 1, "") + 1;
+	}
+	usize::min(at, text.len)
 }
 
 fn statement_start(text: str, from: usize) -> usize {
-    let at = from;
-    while at > 0 && text[at - 1] != '\n' {
-        at -= 1;
-    }
-    while at < from && is_space(text[at]) {
-        at += 1;
-    }
-    at
+	let at = from;
+	while at > 0 && text[at - 1] != '\n' {
+		at -= 1;
+	}
+	while at < from && is_space(text[at]) {
+		at += 1;
+	}
+	at
 }
 
 fn declares(text: str, name: str) -> bool {
-    for line in text.lines() {
-        let rest = if line.starts_with("fn ") { line.try_after(3).unwrap() } else if line.starts_with("ideal fn ") { line.try_after(9).unwrap() } else if line.starts_with("type ") { line.try_after(5).unwrap() } else if line.starts_with("const ") { line.try_after(6).unwrap() } else { "" };
-        if rest.starts_with(name) && !is_word_byte(rest, name.len) {
-            return true;
-        }
-    }
-    false
+	for line in text.lines() {
+		let rest = if line.starts_with("fn ") {
+			line.try_after(3).unwrap()
+		} else if line.starts_with("ideal fn ") {
+			line.try_after(9).unwrap()
+		} else if line.starts_with("type ") {
+			line.try_after(5).unwrap()
+		} else if line.starts_with("const ") {
+			line.try_after(6).unwrap()
+		} else {
+			""
+		};
+		if rest.starts_with(name) && !is_word_byte(rest, name.len) {
+			return true;
+		}
+	}
+	false
 }
 
 fn module_path(path: str, home: str, program: str) -> String {
-    let relative = if path.starts_with(program) && program.len != 0 { path.try_after(program.len + 1).unwrap() } else if path.starts_with(home) { path.try_after(home.len + 1).unwrap() } else { "" };
-    let named = String::new();
-    if relative.len < 4 || !relative.ends_with(".evg") {
-        return named;
-    }
-    let stem = relative.try_slice(0, relative.len - 4).unwrap();
-    if stem.starts_with("machines/") || stem.starts_with("platforms/") || stem.starts_with("core/") {
-        return named;
-    }
-    for i in 0..stem.len {
-        if stem[i] == '/' {
-            named.push_str("::");
-        } else {
-            named.push(stem[i]);
-        }
-    }
-    named
+	let relative = if path.starts_with(program) && program.len != 0 {
+		path.try_after(program.len + 1).unwrap()
+	} else if path.starts_with(home) {
+		path.try_after(home.len + 1).unwrap()
+	} else {
+		""
+	};
+	let named = String::new();
+	if relative.len < 4 || !relative.ends_with(".evg") {
+		return named;
+	}
+	let stem = relative.try_slice(0, relative.len - 4).unwrap();
+	if stem.starts_with("machines/")
+		|| stem.starts_with("platforms/")
+		|| stem.starts_with("core/")
+	{
+		return named;
+	}
+	for i in 0..stem.len {
+		if stem[i] == '/' {
+			named.push_str("::");
+		} else {
+			named.push(stem[i]);
+		}
+	}
+	named
 }
 
 fn import_offset(text: str) -> usize {
-    let at: usize = 0;
-    let last: usize = 0;
-    while at < text.len {
-        let end = at;
-        while end < text.len && text[end] != '\n' {
-            end += 1;
-        }
-        if text.try_slice(at, end).unwrap().starts_with("use ") {
-            last = usize::min(end + 1, text.len);
-        }
-        at = end + 1;
-    }
-    last
+	let at: usize = 0;
+	let last: usize = 0;
+	while at < text.len {
+		let end = at;
+		while end < text.len && text[end] != '\n' {
+			end += 1;
+		}
+		if text.try_slice(at, end).unwrap().starts_with("use ") {
+			last = usize::min(end + 1, text.len);
+		}
+		at = end + 1;
+	}
+	last
 }

@@ -3,80 +3,83 @@ use node::*;
 use words::Words;
 
 type Parser = struct {
-    nodes: Vec(Node);
-    operands: Vec(usize);
+	nodes: Vec(Node);
+	operands: Vec(usize);
 };
 
 impl Parser {
-    fn parse(text: str) -> Option(Expression) {
-        let parser = Self { nodes: Vec(Node)::new(), operands: Vec(usize)::new() };
-        for word in Words::of(text) {
-            if !parser.read(word) {
-                return Option(Expression)::none();
-            }
-        }
-        parser.finish()
-    }
+	fn parse(text: str) -> Option(Expression) {
+		let parser = Self { nodes: Vec(Node)::new(), operands: Vec(usize)::new() };
+		for word in Words::of(text) {
+			if !parser.read(word) {
+				return Option(Expression)::none();
+			}
+		}
+		parser.finish()
+	}
 
-    mut method& read(word: str) -> bool {
-        if word == "neg" {
-            self.unary(NEG)
-        } else if word == "not" {
-            self.unary(NOT)
-        } else if word == "add" {
-            self.binary(ADD)
-        } else if word == "sub" {
-            self.binary(SUB)
-        } else if word == "mul" {
-            self.binary(MUL)
-        } else if word == "and" {
-            self.binary(AND)
-        } else if word == "or" {
-            self.binary(OR)
-        } else if word == "xor" {
-            self.binary(XOR)
-        } else {
-            self.constant(word)
-        }
-    }
+	mut method& read(word: str) -> bool {
+		if word == "neg" {
+			self.unary(NEG)
+		} else if word == "not" {
+			self.unary(NOT)
+		} else if word == "add" {
+			self.binary(ADD)
+		} else if word == "sub" {
+			self.binary(SUB)
+		} else if word == "mul" {
+			self.binary(MUL)
+		} else if word == "and" {
+			self.binary(AND)
+		} else if word == "or" {
+			self.binary(OR)
+		} else if word == "xor" {
+			self.binary(XOR)
+		} else {
+			self.constant(word)
+		}
+	}
 
-    mut method& constant(word: str) -> bool {
-        let value = i64::parse(word);
-        if value.is_none() {
-            return false;
-        }
-        self.add(Node::constant(value.unwrap()));
-        true
-    }
+	mut method& constant(word: str) -> bool {
+		let value = i64::parse(word);
+		if value.is_none() {
+			return false;
+		}
+		self.add(Node::constant(value.unwrap()));
+		true
+	}
 
-    mut method& unary(kind: usize) -> bool where kind == NEG || kind == NOT {
-        if self.operands.len() < 1 {
-            return false;
-        }
-        let operand = self.operands.pop().unwrap();
-        self.add(Node::unary(kind, operand));
-        true
-    }
+	mut method& unary(kind: usize) -> bool where kind == NEG || kind == NOT {
+		if self.operands.len() < 1 {
+			return false;
+		}
+		let operand = self.operands.pop().unwrap();
+		self.add(Node::unary(kind, operand));
+		true
+	}
 
-    mut method& binary(kind: usize) -> bool where ADD <= kind && kind <= XOR {
-        if self.operands.len() < 2 {
-            return false;
-        }
-        let right = self.operands.pop().unwrap();
-        let left = self.operands.pop().unwrap();
-        self.add(Node::binary(kind, left, right));
-        true
-    }
+	mut method& binary(kind: usize) -> bool where ADD <= kind && kind <= XOR {
+		if self.operands.len() < 2 {
+			return false;
+		}
+		let right = self.operands.pop().unwrap();
+		let left = self.operands.pop().unwrap();
+		self.add(Node::binary(kind, left, right));
+		true
+	}
 
-    mut method& add(node: Node) {
-        self.operands.push(self.nodes.len());
-        self.nodes.push(node);
-    }
+	mut method& add(node: Node) {
+		self.operands.push(self.nodes.len());
+		self.nodes.push(node);
+	}
 
-    method finish() -> Option(Expression) {
-        if self.operands.len() != 1 {
-            return Option(Expression)::none();
-        }
-        Option(Expression)::some(Expression { nodes: self.nodes, root: *self.operands.try_index(0).unwrap() })
-    }
+	method finish() -> Option(Expression) {
+		if self.operands.len() != 1 {
+			return Option(Expression)::none();
+		}
+		Option(Expression)::some(Expression {
+			nodes: self.nodes,
+			root: *self.operands.try_index(0).unwrap(),
+		})
+	}
 }

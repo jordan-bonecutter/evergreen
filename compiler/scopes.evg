@@ -10,142 +10,192 @@ use tree::Tree;
 use value::Value;
 
 type Scopes = struct {
-    all: Vec(Scope);
-    slots: Vec(Slot);
-    locals: Vec(Local);
-    tables: Vec(Table);
-    by_list: HashMap(usize, usize);
-    outer_locals: usize;
+	all: Vec(Scope);
+	slots: Vec(Slot);
+	locals: Vec(Local);
+	tables: Vec(Table);
+	by_list: HashMap(usize, usize);
+	outer_locals: usize;
 };
 
 impl Scopes {
-    fn new() -> Self {
-        let scopes = Self { all: Vec(Scope)::new(), slots: Vec(Slot)::new(), locals: Vec(Local)::new(), tables: Vec(Table)::new(), by_list: HashMap(usize, usize)::new(), outer_locals: 0 };
-        scopes.all.push(Scope { parent: 0, table: 0, slots: 0, locals: 0, captured: true, instance: false, searching: false, merged: false, at: 0, mask: 0 });
-        scopes.locals.push(Local { name: "", code: 0, value: Value::unit(), next: 0 });
-        scopes.tables.push(Table { list: 0, size: 0, names: HashMap(str, usize)::new(), globs: Vec(Glob)::new(), repeated: Option(usize)::none() });
-        scopes
-    }
+	fn new() -> Self {
+		let scopes = Self {
+			all: Vec(Scope)::new(),
+			slots: Vec(Slot)::new(),
+			locals: Vec(Local)::new(),
+			tables: Vec(Table)::new(),
+			by_list: HashMap(usize, usize)::new(),
+			outer_locals: 0,
+		};
+		scopes.all.push(Scope {
+			parent: 0,
+			table: 0,
+			slots: 0,
+			locals: 0,
+			captured: true,
+			instance: false,
+			searching: false,
+			merged: false,
+			at: 0,
+			mask: 0,
+		});
+		scopes.locals.push(Local { name: "", code: 0, value: Value::unit(), next: 0 });
+		scopes.tables.push(Table {
+			list: 0,
+			size: 0,
+			names: HashMap(str, usize)::new(),
+			globs: Vec(Glob)::new(),
+			repeated: Option(usize)::none(),
+		});
+		scopes
+	}
 
-    mut method& table(tree: &Tree, list: usize, nominal: bool) -> usize {
-        let found = self.by_list.get(&list);
-        if found.is_some() {
-            return *found.unwrap();
-        }
-        let count = tree.count(list);
-        let table = Table { list: list, size: count + 1, names: HashMap(str, usize)::new(), globs: Vec(Glob)::new(), repeated: Option(usize)::none() };
-        for i in 0..count {
-            let item = tree.item(list, i);
-            if is_glob(tree, item) {
-                table.globs.push(Glob { item: item, target: 0 });
-            } else if table.names.get(&item_name(tree, item)).is_some() {
-                table.repeated = Option(usize)::some(item);
-            } else {
-                table.names.insert(item_name(tree, item), i);
-            }
-        }
-        if nominal {
-            table.names.insert("Self", count);
-        }
-        self.tables.push(table);
-        self.by_list.insert(list, self.tables.len - 1);
-        self.tables.len - 1
-    }
+	mut method& table(tree: &Tree, list: usize, nominal: bool) -> usize {
+		let found = self.by_list.get(&list);
+		if found.is_some() {
+			return *found.unwrap();
+		}
+		let count = tree.count(list);
+		let table = Table {
+			list: list,
+			size: count + 1,
+			names: HashMap(str, usize)::new(),
+			globs: Vec(Glob)::new(),
+			repeated: Option(usize)::none(),
+		};
+		for i in 0..count {
+			let item = tree.item(list, i);
+			if is_glob(tree, item) {
+				table.globs.push(Glob { item: item, target: 0 });
+			} else if table.names.get(&item_name(tree, item)).is_some() {
+				table.repeated = Option(usize)::some(item);
+			} else {
+				table.names.insert(item_name(tree, item), i);
+			}
+		}
+		if nominal {
+			table.names.insert("Self", count);
+		}
+		self.tables.push(table);
+		self.by_list.insert(list, self.tables.len - 1);
+		self.tables.len - 1
+	}
 
-    mut method& open(parent: usize, table: usize) -> usize {
-        self.all.push(Scope { parent: parent, table: table, slots: self.slots.len, locals: 0, captured: false, instance: false, searching: false, merged: false, at: 0, mask: 0 });
-        for i in 0..self.tables.try_index(table).unwrap().size {
-            self.slots.push(Slot { state: Slot::UNEVALUATED, value: Value::unit() });
-        }
-        self.all.len - 1
-    }
+	mut method& open(parent: usize, table: usize) -> usize {
+		self.all.push(Scope {
+			parent: parent,
+			table: table,
+			slots: self.slots.len,
+			locals: 0,
+			captured: false,
+			instance: false,
+			searching: false,
+			merged: false,
+			at: 0,
+			mask: 0,
+		});
+		for i in 0..self.tables.try_index(table).unwrap().size {
+			self.slots.push(Slot { state: Slot::UNEVALUATED, value: Value::unit() });
+		}
+		self.all.len - 1
+	}
 
-    mut method& define(scope: usize, index: usize, value: Value) {
-        *self.slots.try_index(self.all.try_index(scope).unwrap().slots + index).unwrap() = Slot { state: Slot::DONE, value: value };
-    }
+	mut method& define(scope: usize, index: usize, value: Value) {
+		*self.slots.try_index(self.all.try_index(scope).unwrap().slots + index).unwrap() = Slot {
+			state: Slot::DONE,
+			value: value,
+		};
+	}
 
-    mut method& close(scope: usize, mark: usize) {
-        if scope + 1 == self.all.len && !self.all.try_index(scope).unwrap().captured {
-            self.all.truncate(scope);
-            self.locals.truncate(usize::max(mark, self.outer_locals));
-        }
-    }
+	mut method& close(scope: usize, mark: usize) {
+		if scope + 1 == self.all.len && !self.all.try_index(scope).unwrap().captured {
+			self.all.truncate(scope);
+			self.locals.truncate(usize::max(mark, self.outer_locals));
+		}
+	}
 
-    method& local(scope: usize, name: str) -> usize {
-        if self.all.try_index(scope).unwrap().locals == 0 {
-            return 0;
-        }
-        self.found(scope, name, Symbol::of(name).code)
-    }
+	method& local(scope: usize, name: str) -> usize {
+		if self.all.try_index(scope).unwrap().locals == 0 {
+			return 0;
+		}
+		self.found(scope, name, Symbol::of(name).code)
+	}
 
-    method& found(scope: usize, name: str, code: u64) -> usize {
-        let held = self.all.try_index(scope).unwrap();
-        if held.mask & bit(code) == 0 {
-            return 0;
-        }
-        let at = held.locals;
-        while at != 0 {
-            let local = self.locals.try_index(at).unwrap();
-            if local.code == code && (code != 0 || local.name == name) {
-                return at;
-            }
-            at = local.next;
-        }
-        0
-    }
+	method& found(scope: usize, name: str, code: u64) -> usize {
+		let held = self.all.try_index(scope).unwrap();
+		if held.mask & bit(code) == 0 {
+			return 0;
+		}
+		let at = held.locals;
+		while at != 0 {
+			let local = self.locals.try_index(at).unwrap();
+			if local.code == code && (code != 0 || local.name == name) {
+				return at;
+			}
+			at = local.next;
+		}
+		0
+	}
 
-    mut method& bind(scope: usize, name: str, value: Value) {
-        self.bind_coded(scope, name, Symbol::of(name).code, value);
-    }
+	mut method& bind(scope: usize, name: str, value: Value) {
+		self.bind_coded(scope, name, Symbol::of(name).code, value);
+	}
 
-    mut method& bind_coded(scope: usize, name: str, code: u64, value: Value) {
-        let at = self.found(scope, name, code);
-        if at != 0 {
-            self.locals.try_index(at).unwrap().value = value;
-            return;
-        }
-        self.locals.push(Local { name: name, code: code, value: value, next: self.all.try_index(scope).unwrap().locals });
-        self.all.try_index(scope).unwrap().locals = self.locals.len - 1;
-        self.all.try_index(scope).unwrap().mask = self.all.try_index(scope).unwrap().mask | bit(code);
-        if scope + 1 != self.all.len {
-            self.outer_locals = self.locals.len;
-        }
-    }
+	mut method& bind_coded(scope: usize, name: str, code: u64, value: Value) {
+		let at = self.found(scope, name, code);
+		if at != 0 {
+			self.locals.try_index(at).unwrap().value = value;
+			return;
+		}
+		self.locals.push(Local {
+			name: name,
+			code: code,
+			value: value,
+			next: self.all.try_index(scope).unwrap().locals,
+		});
+		self.all.try_index(scope).unwrap().locals = self.locals.len - 1;
+		self.all.try_index(scope).unwrap().mask = self.all.try_index(scope).unwrap().mask
+			| bit(code);
+		if scope + 1 != self.all.len {
+			self.outer_locals = self.locals.len;
+		}
+	}
 
-    mut method& assign(scope: usize, name: str, value: Value) -> bool {
-        let code = Symbol::of(name).code;
-        let inner = scope;
-        while inner != 0 {
-            let at = self.found(inner, name, code);
-            if at != 0 {
-                self.locals.try_index(at).unwrap().value = value;
-                return true;
-            }
-            inner = self.all.try_index(inner).unwrap().parent;
-        }
-        false
-    }
+	mut method& assign(scope: usize, name: str, value: Value) -> bool {
+		let code = Symbol::of(name).code;
+		let inner = scope;
+		while inner != 0 {
+			let at = self.found(inner, name, code);
+			if at != 0 {
+				self.locals.try_index(at).unwrap().value = value;
+				return true;
+			}
+			inner = self.all.try_index(inner).unwrap().parent;
+		}
+		false
+	}
 }
 
 fn bit(code: u64) -> u64 {
-    1 << ((code * 0x9E3779B97F4A7C15) >> 58)
+	1 << ((code * 0x9E3779B97F4A7C15) >> 58)
 }
 
 fn is_glob(tree: &Tree, item: usize) -> bool {
-    let node = tree.nodes.try_index(item).unwrap();
-    node.kind == USE && Use::of(node).glob
+	let node = tree.nodes.try_index(item).unwrap();
+	node.kind == USE && Use::of(node).glob
 }
 
 fn item_name(tree: &Tree, item: usize) -> str {
-    let node = tree.nodes.try_index(item).unwrap();
-    if node.kind == FUNCTION {
-        return tree.declarations.try_index(Function::of(node).declaration).unwrap().name;
-    }
-    if node.kind == CONST {
-        return Let::of(node).name;
-    }
-    let used = tree.expect(item, USE);
-    let path = Use::of(&used).path;
-    let last = tree.expect(tree.item(path, tree.count(path) - 1), NAME);
-    Named::of(&last).name
+	let node = tree.nodes.try_index(item).unwrap();
+	if node.kind == FUNCTION {
+		return tree.declarations.try_index(Function::of(node).declaration).unwrap().name;
+	}
+	if node.kind == CONST {
+		return Let::of(node).name;
+	}
+	let used = tree.expect(item, USE);
+	let path = Use::of(&used).path;
+	let last = tree.expect(tree.item(path, tree.count(path) - 1), NAME);
+	Named::of(&last).name
 }

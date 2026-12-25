@@ -1,97 +1,103 @@
 use std::result::Result;
 
 fn empty() -> never {
-    abort("this Option is empty")
+	abort("this Option is empty")
 }
 
 type Option<T> = pattern { Some(T), None };
 
 impl<T> Option<T> {
-    const some = Self::Some;
-    const none = Self::None;
+	const some = Self::Some;
+	const none = Self::None;
 
-    method& is_some() -> bool {
-        self is Some
-    }
+	method& is_some() -> bool {
+		self is Some
+	}
 
-    method& is_none() -> bool {
-        self is None
-    }
+	method& is_none() -> bool {
+		self is None
+	}
 
-    method& get() -> &T where self is Some ensures plane(result) == plane(self.payload) {
-        &self.payload as &T
-    }
+	method& get() -> &T where self is Some ensures plane(result) == plane(self.payload) {
+		&self.payload as &T
+	}
 
-    method unwrap() -> T ensures self is Some && result == (old(self) as Some) {
-        if self is Some {
-            return self.payload as T;
-        }
-        empty()
-    }
+	method unwrap() -> T ensures self is Some && result == (old(self) as Some) {
+		if self is Some {
+			return self.payload as T;
+		}
+		empty()
+	}
 
-    method expect<M: IntoString>(message: M) -> T ensures self is Some && result == (old(self) as Some) {
-        if self is Some {
-            return self.payload as T;
-        }
-        panic(message)
-    }
+	method expect<M: IntoString>(message: M) -> T
+		ensures self is Some && result == (old(self) as Some)
+	{
+		if self is Some {
+			return self.payload as T;
+		}
+		panic(message)
+	}
 
-    method or(fallback: T) -> T {
-        if self is Some {
-            return self.payload as T;
-        }
-        let empty = self.payload as shape(T);
-        fallback
-    }
+	method or(fallback: T) -> T {
+		if self is Some {
+			return self.payload as T;
+		}
+		let empty = self.payload as shape(T);
+		fallback
+	}
 
-    method map<U, F: CallOnce<T, U>>(f: F) -> Option<U> ensures result is Some <=> self is Some {
-        if self is Some {
-            return Option<U>::some(f(self.payload as T));
-        }
-        let empty = self.payload as shape(T);
-        Option<U>::none()
-    }
+	method map<U, F: CallOnce<T, U>>(f: F) -> Option<U> ensures result is Some <=> self is Some {
+		if self is Some {
+			return Option<U>::some(f(self.payload as T));
+		}
+		let empty = self.payload as shape(T);
+		Option<U>::none()
+	}
 
-    method and_then<U, F: CallOnce<T, Option<U>>>(f: F) -> Option<U> ensures self is None => result is None {
-        if self is Some {
-            return f(self.payload as T);
-        }
-        let empty = self.payload as shape(T);
-        Option<U>::none()
-    }
+	method and_then<U, F: CallOnce<T, Option<U>>>(f: F) -> Option<U>
+		ensures self is None => result is None
+	{
+		if self is Some {
+			return f(self.payload as T);
+		}
+		let empty = self.payload as shape(T);
+		Option<U>::none()
+	}
 
-    method or_else<F: CallOnce<(), Option<T>>>(f: F) -> Option<T> ensures self is Some => result is Some {
-        if self is Some {
-            return self;
-        }
-        let empty = self.payload as shape(T);
-        f()
-    }
+	method or_else<F: CallOnce<(), Option<T>>>(f: F) -> Option<T>
+		ensures self is Some => result is Some
+	{
+		if self is Some {
+			return self;
+		}
+		let empty = self.payload as shape(T);
+		f()
+	}
 
-    method or_with<F: CallOnce<(), T>>(f: F) -> T {
-        if self is Some {
-            return self.payload as T;
-        }
-        let empty = self.payload as shape(T);
-        f()
-    }
+	method or_with<F: CallOnce<(), T>>(f: F) -> T {
+		if self is Some {
+			return self.payload as T;
+		}
+		let empty = self.payload as shape(T);
+		f()
+	}
 
-    method ok_or<E>(error: E) -> Result<T, E> ensures result is Ok <=> self is Some {
-        if self is Some {
-            return Result<T, E>::ok(self.payload as T);
-        }
-        let empty = self.payload as shape(T);
-        Result<T, E>::err(error)
-    }
+	method ok_or<E>(error: E) -> Result<T, E> ensures result is Ok <=> self is Some {
+		if self is Some {
+			return Result<T, E>::ok(self.payload as T);
+		}
+		let empty = self.payload as shape(T);
+		Result<T, E>::err(error)
+	}
 
-    mut method& take() -> T where self is Some ensures self is None {
-        update self.Some with {
-            self is None;
-        } by {
-            let value = self.payload as T;
-            self.payload = shape(T);
-            self.tag = false;
-            value
-        }
-    }
+	mut method& take() -> T where self is Some ensures self is None {
+		update self.Some with {
+			self is None;
+		} by {
+			let value = self.payload as T;
+			self.payload = shape(T);
+			self.tag = false;
+			value
+		}
+	}
 }

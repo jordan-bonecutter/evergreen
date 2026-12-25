@@ -1,159 +1,168 @@
 use core::bytes::little_endian;
 
 type Integer128 = struct {
-    low: u64;
-    high: u64;
+	low: u64;
+	high: u64;
 };
 
 impl Integer128 {
-    ideal fn from_literal(value: Integer) -> list(Byte) {
-        little_endian(value, 16)
-    }
+	ideal fn from_literal(value: Integer) -> list(Byte) {
+		little_endian(value, 16)
+	}
 
-    fn from(value: u64) -> Self {
-        Self { low: value, high: 0 }
-    }
+	fn from(value: u64) -> Self {
+		Self { low: value, high: 0 }
+	}
 
-    fn signed(value: isize) -> Self {
-        Self { low: value.into_u64_trunc(), high: (value >> 63).into_u64_trunc() }
-    }
+	fn signed(value: isize) -> Self {
+		Self { low: value.into_u64_trunc(), high: (value >> 63).into_u64_trunc() }
+	}
 
-    method is_negative() -> bool {
-        self.high >> 63 == 1
-    }
+	method is_negative() -> bool {
+		self.high >> 63 == 1
+	}
 
-    method magnitude() -> Self {
-        if self.is_negative() { -self } else { self }
-    }
+	method magnitude() -> Self {
+		if self.is_negative() { -self } else { self }
+	}
 
-    method fits(bits: u64) -> bool {
-        self >> Self::from(bits) == 0
-    }
+	method fits(bits: u64) -> bool {
+		self >> Self::from(bits) == 0
+	}
 
-    method add(other: Self) -> Self {
-        let low = self.low + other.low;
-        let carry: u64 = if low < self.low { 1 } else { 0 };
-        Self { low: low, high: self.high + other.high + carry }
-    }
+	method add(other: Self) -> Self {
+		let low = self.low + other.low;
+		let carry: u64 = if low < self.low { 1 } else { 0 };
+		Self { low: low, high: self.high + other.high + carry }
+	}
 
-    method sub(other: Self) -> Self {
-        self + -other
-    }
+	method sub(other: Self) -> Self {
+		self + -other
+	}
 
-    method neg() -> Self {
-        !self + 1
-    }
+	method neg() -> Self {
+		!self + 1
+	}
 
-    method not() -> Self {
-        Self { low: !self.low, high: !self.high }
-    }
+	method not() -> Self {
+		Self { low: !self.low, high: !self.high }
+	}
 
-    method mul(other: Self) -> Self {
-        let carried = high_product(self.low, other.low);
-        Self { low: self.low * other.low, high: carried + self.low * other.high + self.high * other.low }
-    }
+	method mul(other: Self) -> Self {
+		let carried = high_product(self.low, other.low);
+		Self {
+			low: self.low * other.low,
+			high: carried + self.low * other.high + self.high * other.low,
+		}
+	}
 
-    method div(other: Self) -> Self {
-        let quotient = self.magnitude().divide(other.magnitude(), false);
-        if self.is_negative() != other.is_negative() { -quotient } else { quotient }
-    }
+	method div(other: Self) -> Self {
+		let quotient = self.magnitude().divide(other.magnitude(), false);
+		if self.is_negative() != other.is_negative() { -quotient } else { quotient }
+	}
 
-    method rem(other: Self) -> Self {
-        let remainder = self.magnitude().divide(other.magnitude(), true);
-        if self.is_negative() { -remainder } else { remainder }
-    }
+	method rem(other: Self) -> Self {
+		let remainder = self.magnitude().divide(other.magnitude(), true);
+		if self.is_negative() { -remainder } else { remainder }
+	}
 
-    method divide(other: Self, remainder: bool) -> Self {
-        if self.high == 0 && other.high == 0 && other.low != 0 {
-            return Self::from(if remainder { self.low % other.low } else { self.low / other.low });
-        }
-        let quotient: Self = 0;
-        let rest: Self = 0;
-        for i in 0..128 {
-            let bit = Self::from(127 - i.into_u64());
-            rest = (rest << 1) | ((self >> bit) & 1);
-            if rest >= other {
-                rest = rest - other;
-                quotient = quotient | (1 << bit);
-            }
-        }
-        if remainder { rest } else { quotient }
-    }
+	method divide(other: Self, remainder: bool) -> Self {
+		if self.high == 0 && other.high == 0 && other.low != 0 {
+			return Self::from(if remainder { self.low % other.low } else { self.low / other.low });
+		}
+		let quotient: Self = 0;
+		let rest: Self = 0;
+		for i in 0..128 {
+			let bit = Self::from(127 - i.into_u64());
+			rest = (rest << 1) | ((self >> bit) & 1);
+			if rest >= other {
+				rest = rest - other;
+				quotient = quotient | (1 << bit);
+			}
+		}
+		if remainder { rest } else { quotient }
+	}
 
-    method and(other: Self) -> Self {
-        Self { low: self.low & other.low, high: self.high & other.high }
-    }
+	method and(other: Self) -> Self {
+		Self { low: self.low & other.low, high: self.high & other.high }
+	}
 
-    method or(other: Self) -> Self {
-        Self { low: self.low | other.low, high: self.high | other.high }
-    }
+	method or(other: Self) -> Self {
+		Self { low: self.low | other.low, high: self.high | other.high }
+	}
 
-    method xor(other: Self) -> Self {
-        Self { low: self.low ^ other.low, high: self.high ^ other.high }
-    }
+	method xor(other: Self) -> Self {
+		Self { low: self.low ^ other.low, high: self.high ^ other.high }
+	}
 
-    method shl(count: Self) -> Self {
-        let by = count.low;
-        if by == 0 {
-            return self;
-        }
-        if by >= 64 {
-            return Self { low: 0, high: self.low << (by - 64) };
-        }
-        Self { low: self.low << by, high: (self.high << by) | (self.low >> (64 - by)) }
-    }
+	method shl(count: Self) -> Self {
+		let by = count.low;
+		if by == 0 {
+			return self;
+		}
+		if by >= 64 {
+			return Self { low: 0, high: self.low << (by - 64) };
+		}
+		Self { low: self.low << by, high: (self.high << by) | (self.low >> (64 - by)) }
+	}
 
-    method shr(count: Self) -> Self {
-        let by = count.low;
-        let high = self.high.into_i64_trunc();
-        if by == 0 {
-            return self;
-        }
-        if by >= 64 {
-            return Self { low: (high >> (by - 64).into_i64_trunc()).into_u64_trunc(), high: (high >> 63).into_u64_trunc() };
-        }
-        Self { low: (self.low >> by) | (self.high << (64 - by)), high: (high >> by.into_i64()).into_u64_trunc() }
-    }
+	method shr(count: Self) -> Self {
+		let by = count.low;
+		let high = self.high.into_i64_trunc();
+		if by == 0 {
+			return self;
+		}
+		if by >= 64 {
+			return Self {
+				low: (high >> (by - 64).into_i64_trunc()).into_u64_trunc(),
+				high: (high >> 63).into_u64_trunc(),
+			};
+		}
+		Self {
+			low: (self.low >> by) | (self.high << (64 - by)),
+			high: (high >> by.into_i64()).into_u64_trunc(),
+		}
+	}
 
-    method eq(other: Self) -> bool {
-        self.low == other.low && self.high == other.high
-    }
+	method eq(other: Self) -> bool {
+		self.low == other.low && self.high == other.high
+	}
 
-    method lt(other: Self) -> bool {
-        if self.high != other.high {
-            return (self.high.into_i64_trunc()) < (other.high.into_i64_trunc());
-        }
-        self.low < other.low
-    }
+	method lt(other: Self) -> bool {
+		if self.high != other.high {
+			return (self.high.into_i64_trunc()) < (other.high.into_i64_trunc());
+		}
+		self.low < other.low
+	}
 
-    method format(to: &mut String) {
-        if self.is_negative() {
-            to.push('-');
-        }
-        let digits: array(u8, 40) = [0; 40];
-        let rest = self.magnitude();
-        let at: usize = 40;
-        fact inside = at <= 40;
-        while at != 0 && (at == 40 || rest != 0) {
-            at -= 1;
-            digits[at] = '0' + (rest % 10).low.into_u8_trunc();
-            rest = rest / 10;
-        }
-        to.push_str(str { data: &digits[at..40], len: 40 - at });
-    }
+	method format(to: &mut String) {
+		if self.is_negative() {
+			to.push('-');
+		}
+		let digits: array(u8, 40) = [0; 40];
+		let rest = self.magnitude();
+		let at: usize = 40;
+		fact inside = at <= 40;
+		while at != 0 && (at == 40 || rest != 0) {
+			at -= 1;
+			digits[at] = '0' + (rest % 10).low.into_u8_trunc();
+			rest = rest / 10;
+		}
+		to.push_str(str { data: &digits[at..40], len: 40 - at });
+	}
 }
 
 fn high_product(a: u64, b: u64) -> u64 {
-    let half: u64 = 0xFFFFFFFF;
-    let low = (a & half) * (b & half);
-    let middle = (a >> 32) * (b & half) + (low >> 32);
-    let other = (a & half) * (b >> 32) + (middle & half);
-    (a >> 32) * (b >> 32) + (middle >> 32) + (other >> 32)
+	let half: u64 = 0xFFFFFFFF;
+	let low = (a & half) * (b & half);
+	let middle = (a >> 32) * (b & half) + (low >> 32);
+	let other = (a & half) * (b >> 32) + (middle & half);
+	(a >> 32) * (b >> 32) + (middle >> 32) + (other >> 32)
 }
 
 fn signed(value: usize) -> isize {
-    if value > usize::MAX / 2 {
-        panic("{value} does not fit in `isize`");
-    }
-    value.into_isize()
+	if value > usize::MAX / 2 {
+		panic("{value} does not fit in `isize`");
+	}
+	value.into_isize()
 }

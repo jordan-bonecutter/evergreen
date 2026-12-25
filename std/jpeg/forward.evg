@@ -6,65 +6,87 @@ use std::jpeg::wide::weights;
 use std::zlib::common::bytes::word;
 
 fn halved(value: u32x4, half: u32x4, shift: u64) -> u32x4 {
-    shift_right_signed_pairs(value + half, shift)
+	shift_right_signed_pairs(value + half, shift)
 }
 
 fn joined(low: u32x4, high: u32x4) -> u16x8 {
-    narrow_pairs(low, high)
+	narrow_pairs(low, high)
 }
 
-fn products(a: u16x8, b: u16x8, first: u16x8, c: u16x8, d: u16x8, second: u16x8, half: u32x4, shift: u64) -> u16x8 {
-    let low = pair_products(interleave_low_words(a, b), first) + pair_products(interleave_low_words(c, d), second);
-    let high = pair_products(interleave_high_words(a, b), first) + pair_products(interleave_high_words(c, d), second);
-    joined(halved(low, half, shift), halved(high, half, shift))
+fn products(
+	a: u16x8,
+	b: u16x8,
+	first: u16x8,
+	c: u16x8,
+	d: u16x8,
+	second: u16x8,
+	half: u32x4,
+	shift: u64,
+) -> u16x8 {
+	let low = pair_products(interleave_low_words(a, b), first)
+		+ pair_products(interleave_low_words(c, d), second);
+	let high = pair_products(interleave_high_words(a, b), first)
+		+ pair_products(interleave_high_words(c, d), second);
+	joined(halved(low, half, shift), halved(high, half, shift))
 }
 
 fn product(a: u16x8, b: u16x8, weight: u16x8, half: u32x4, shift: u64) -> u16x8 {
-    joined(halved(pair_products(interleave_low_words(a, b), weight), half, shift), halved(pair_products(interleave_high_words(a, b), weight), half, shift))
+	joined(
+		halved(pair_products(interleave_low_words(a, b), weight), half, shift),
+		halved(pair_products(interleave_high_words(a, b), weight), half, shift),
+	)
 }
 
 fn pass(d: Rows, half: u32x4, shift: u64, first: bool) -> Rows {
-    let t0 = d.r0 + d.r7;
-    let t7 = d.r0 - d.r7;
-    let t1 = d.r1 + d.r6;
-    let t6 = d.r1 - d.r6;
-    let t2 = d.r2 + d.r5;
-    let t5 = d.r2 - d.r5;
-    let t3 = d.r3 + d.r4;
-    let t4 = d.r3 - d.r4;
-    let t10 = t0 + t3;
-    let t13 = t0 - t3;
-    let t11 = t1 + t2;
-    let t12 = t1 - t2;
-    let two = u16x8::splat(2);
-    Rows {
-        r0: if first { shift_left_words(t10 + t11, 2) } else { shift_right_signed_words(t10 + t11 + two, 2) },
-        r1: products(t4, t7, weights(2260, 11363), t6, t5, weights(9633, 6437), half, shift),
-        r2: product(t13, t12, weights(10703, 4433), half, shift),
-        r3: products(t4, t7, weights(-6436, 9633), t6, t5, weights(-2259, -11362), half, shift),
-        r4: if first { shift_left_words(t10 - t11, 2) } else { shift_right_signed_words(t10 - t11 + two, 2) },
-        r5: products(t4, t7, weights(9633, 6437), t6, t5, weights(-11362, 2261), half, shift),
-        r6: product(t13, t12, weights(4433, -10704), half, shift),
-        r7: products(t4, t7, weights(-11363, 2260), t6, t5, weights(-6436, 9633), half, shift),
-    }
+	let t0 = d.r0 + d.r7;
+	let t7 = d.r0 - d.r7;
+	let t1 = d.r1 + d.r6;
+	let t6 = d.r1 - d.r6;
+	let t2 = d.r2 + d.r5;
+	let t5 = d.r2 - d.r5;
+	let t3 = d.r3 + d.r4;
+	let t4 = d.r3 - d.r4;
+	let t10 = t0 + t3;
+	let t13 = t0 - t3;
+	let t11 = t1 + t2;
+	let t12 = t1 - t2;
+	let two = u16x8::splat(2);
+	Rows {
+		r0: if first {
+			shift_left_words(t10 + t11, 2)
+		} else {
+			shift_right_signed_words(t10 + t11 + two, 2)
+		},
+		r1: products(t4, t7, weights(2260, 11363), t6, t5, weights(9633, 6437), half, shift),
+		r2: product(t13, t12, weights(10703, 4433), half, shift),
+		r3: products(t4, t7, weights(-6436, 9633), t6, t5, weights(-2259, -11362), half, shift),
+		r4: if first {
+			shift_left_words(t10 - t11, 2)
+		} else {
+			shift_right_signed_words(t10 - t11 + two, 2)
+		},
+		r5: products(t4, t7, weights(9633, 6437), t6, t5, weights(-11362, 2261), half, shift),
+		r6: product(t13, t12, weights(4433, -10704), half, shift),
+		r7: products(t4, t7, weights(-11363, 2260), t6, t5, weights(-6436, 9633), half, shift),
+	}
 }
 
 fn centred(line: str, x: usize, centre: u16x8) -> u16x8 where x <= line.len && line.len - x >= 8 {
-    widen_low(u8x16::halves(word(line, x), 0)) - centre
+	widen_low(u8x16::halves(word(line, x), 0)) - centre
 }
 
 fn forward_block(band: &Band, x: usize) -> Rows where x <= band.width && band.width - x >= 8 {
-    let centre = u16x8::splat(128);
-    let rows = Rows {
-        r0: centred(band.r0, x, centre),
-        r1: centred(band.r1, x, centre),
-        r2: centred(band.r2, x, centre),
-        r3: centred(band.r3, x, centre),
-        r4: centred(band.r4, x, centre),
-        r5: centred(band.r5, x, centre),
-        r6: centred(band.r6, x, centre),
-        r7: centred(band.r7, x, centre),
-    };
-    let across = pass(transposed(rows), u32x4::splat(1024), 11, true);
-    pass(transposed(across), u32x4::splat(16384), 15, false)
+	let centre = u16x8::splat(128);
+	let rows = Rows {
+		r0: centred(band.r0, x, centre),
+		r1: centred(band.r1, x, centre),
+		r2: centred(band.r2, x, centre),
+		r3: centred(band.r3, x, centre),
+		r4: centred(band.r4, x, centre),
+		r5: centred(band.r5, x, centre),
+		r6: centred(band.r6, x, centre),
+		r7: centred(band.r7, x, centre),
+	};
+	let across = pass(transposed(rows), u32x4::splat(1024), 11, true);
+	pass(transposed(across), u32x4::splat(16384), 15, false)
 }

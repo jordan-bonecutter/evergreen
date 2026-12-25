@@ -9,1986 +9,2859 @@ use symbol::Symbol;
 use token::*;
 use tree::Tree;
 
-
 type Parser = struct {
-    sources: &const Sources;
-    tree: &mut Tree;
-    tokens: Vec(Token);
-    at: usize;
-    angled: bool;
-    fielding: bool;
-    ideal: bool;
-    bodiless: bool;
-    apart: bool;
-    origins: Vec(usize);
-    marks: Marks;
+	sources: &const Sources;
+	tree: &mut Tree;
+	tokens: Vec(Token);
+	at: usize;
+	angled: bool;
+	fielding: bool;
+	ideal: bool;
+	bodiless: bool;
+	apart: bool;
+	origins: Vec(usize);
+	marks: Marks;
 };
 
 impl Parser {
-    method& token() -> &Token {
-        self.tokens.try_index(self.at).unwrap()
-    }
-
-    method& ahead(by: usize) -> &Token {
-        self.tokens.try_index(usize::min(self.at + by, self.tokens.len - 1)).unwrap()
-    }
-
-    method& position() -> usize {
-        self.token().at
-    }
-
-    method& fail(message: String) -> never {
-        self.sources.fail(self.position(), message)
-    }
-
-    method& is(symbol: Symbol) -> bool {
-        self.token().symbol == symbol
-    }
-
-    method& ahead_is(by: usize, symbol: Symbol) -> bool {
-        self.ahead(by).symbol == symbol
-    }
-
-    mut method& eat(symbol: Symbol) -> bool {
-        let found = self.is(symbol);
-        if found {
-            self.at += 1;
-        }
-        found
-    }
-
-    mut method& expect(symbol: Symbol) {
-        if !self.eat(symbol) {
-            self.fail("expected `{symbol}`, found {self.shown()}");
-        }
-    }
-
-    method& shown() -> String {
-        let token = self.token();
-        if token.kind == WORD || token.kind == PUNCT {
-            return "`{token.text}`";
-        }
-        if token.kind == NUMERAL {
-            return "`{token.value}`";
-        }
-        if token.kind == END {
-            return "the end of the file";
-        }
-        "a string"
-    }
-
-    mut method& name() -> str {
-        self.word().text
-    }
-
-    mut method& word() -> Token {
-        if self.token().kind != WORD {
-            self.fail("expected a name, found {self.shown()}");
-        }
-        self.at += 1;
-        *self.tokens.try_index(self.at - 1).unwrap()
-    }
-
-    mut method& take_text() -> str {
-        self.at += 1;
-        self.tokens.try_index(self.at - 1).unwrap().text
-    }
-
-    mut method& named() -> usize {
-        let at = self.position();
-        let word = self.word();
-        self.tree.add(Node { kind: NAME, at: at, payload: Named { name: word.text, code: word.symbol.code } })
-    }
-
-    mut method& file() -> usize {
-        let items = Vec(usize)::new();
-        while self.token().kind != END {
-            let first = self.at;
-            if self.is("impl") && (self.ahead(1).kind == WORD || self.ahead_is(1, "<") || self.ahead_is(1, "!")) {
-                self.at += 1;
-                self.attach(&items);
-            } else {
-                self.item_into(&mut items, false);
-            }
-            self.marks.mark(marks::ITEM, first, self.at, 0);
-        }
-        self.tree.list(&items)
-    }
-
-    mut method& attach(items: &Vec(usize)) {
-        let names = Vec(usize)::new();
-        let bounds = Vec(usize)::new();
-        let defaults = Vec(usize)::new();
-        self.generics(&mut names, &mut bounds, &mut defaults);
-        if defaults.len != 0 {
-            self.sources.fail(self.tree.nodes.try_index(defaults[0]).unwrap().at, "an `impl` repeats the type's parameter names; a default goes on the type");
-        }
-        for i in 0..bounds.len {
-            if self.tree.count(bounds[i]) != 0 {
-                self.sources.fail(self.tree.nodes.try_index(self.tree.item(bounds[i], 0)).unwrap().at, "an `impl` repeats the type's parameter names; a bound goes on the type");
-            }
-        }
-        let first = self.binary(UNION, false);
-        let claimed = self.eat("for");
-        let named = if claimed { self.binary(UNION, false) } else { first };
-        let given: usize = Tree::EMPTY;
-        let node = *self.tree.nodes.try_index(named).unwrap();
-        if node.kind == CALL {
-            let applied = Call::of(&node);
-            given = applied.arguments;
-            named = applied.callee;
-            node = *self.tree.nodes.try_index(named).unwrap();
-        }
-        if node.kind != NAME {
-            self.fail("`impl` names a type declared above it in this file");
-        }
-        let name = Named::of(&node).name;
-        let target = self.implemented(items, name);
-        let found = *self.tree.nodes.try_index(target).unwrap();
-        if found.kind != STRUCT && found.kind != MAKE_TYPE {
-            self.sources.fail(self.tree.nodes.try_index(named).unwrap().at, "`impl {name}` needs `type {name} = struct` above it in this file");
-        }
-        let fixed = self.fixed(&names, self.declared(items, name, false), self.declared(items, name, true), given, name);
-        let clauses = self.at;
-        let same = Vec(usize)::new();
-        while self.is("where") {
-            let clause = self.at;
-            self.at += 1;
-            let rest = self.lifted(self.bare(), &names, &mut same);
-            self.marks.mark(marks::CLAUSE, clause, self.at, 0);
-            if rest != NONE {
-                same.push(rest);
-            }
-        }
-        for i in 0..same.len {
-            fixed.push(*same.try_index(i).unwrap());
-            fixed.push(self.tree.add(Node { kind: BOOLEAN, at: node.at, payload: Flag { value: true } }));
-        }
-        self.marks.mark(marks::CLAUSES, clauses, self.at, 0);
-        if fixed.len > 1 {
-            if found.kind != STRUCT {
-                self.sources.fail(self.tree.nodes.try_index(named).unwrap().at, "only the `impl` of a struct names some of its instances");
-            }
-            if claimed && self.tree.nodes.try_index(first).unwrap().kind == UNARY {
-                self.sources.fail(self.tree.nodes.try_index(first).unwrap().at, "an `impl` that names some instances gives them a trait; it cannot opt them out of one");
-            }
-            let body = Body::of(&found);
-            *fixed.try_index(0).unwrap() = self.members(Tree::EMPTY);
-            if claimed {
-                fixed.push(first);
-            }
-            let only = self.both(self.with(self.half(body.only, 0), self.tree.list(&fixed)), self.half(body.only, 1));
-            *self.tree.nodes.try_index(target).unwrap() = Node { kind: STRUCT, at: found.at, payload: Body { fields: body.fields, items: body.items, facts: body.facts, traits: body.traits, only: only } };
-        } else if found.kind == STRUCT {
-            let body = Body::of(&found);
-            let before = self.tree.count(body.items);
-            let members = self.members(body.items);
-            let traits = if claimed { self.with(body.traits, first) } else { body.traits };
-            let subs = self.half(body.only, 1);
-            if claimed {
-                members = self.subscoped(members, before, first, target, &mut subs);
-            } else if subs != Tree::EMPTY {
-                self.unconcealed(members, before, subs);
-            }
-            *self.tree.nodes.try_index(target).unwrap() = Node { kind: STRUCT, at: found.at, payload: Body { fields: body.fields, items: members, facts: body.facts, traits: traits, only: if subs == self.half(body.only, 1) { body.only } else { self.both(self.half(body.only, 0), subs) } } };
-        } else {
-            let made = MakeType::of(&found);
-            let members = self.members(made.items);
-            let traits = if claimed { self.with(made.traits, first) } else { made.traits };
-            *self.tree.nodes.try_index(target).unwrap() = Node { kind: MAKE_TYPE, at: found.at, payload: MakeType { arguments: made.arguments, items: members, traits: traits } };
-        }
-    }
-
-    method& half(both: usize, which: usize) -> usize {
-        if both == Tree::EMPTY { Tree::EMPTY } else { self.tree.item(both, which) }
-    }
-
-    mut method& both(only: usize, subs: usize) -> usize {
-        let pair = Vec(usize)::new();
-        pair.push(only);
-        pair.push(subs);
-        self.tree.list(&pair)
-    }
-
-    method& titled(item: usize) -> str {
-        let node = self.tree.nodes.try_index(item).unwrap();
-        if node.kind == FUNCTION {
-            return self.tree.declarations.try_index(Function::of(node).declaration).unwrap().name;
-        }
-        if node.kind == CONST { Let::of(node).name } else { "" }
-    }
-
-    method& rival(name: str, claim: usize, target: usize) -> usize {
-        let next: usize = 0;
-        while next < self.origins.len {
-            if *self.origins.try_index(next + 2).unwrap() == target && *self.origins.try_index(next + 1).unwrap() != claim && self.titled(*self.origins.try_index(next).unwrap()) == name {
-                return next + 1;
-            }
-            next += 3;
-        }
-        0
-    }
-
-    method& concealed(subs: usize, name: str) -> bool {
-        for i in 0..self.tree.count(subs) {
-            let held = self.tree.item(self.tree.item(subs, i), 1);
-            for j in 0..self.tree.count(held) {
-                if self.titled(self.tree.item(held, j)) == name {
-                    return true;
-                }
-            }
-        }
-        false
-    }
-
-    mut method& unconcealed(members: usize, before: usize, subs: usize) {
-        for i in before..self.tree.count(members) {
-            let member = self.tree.item(members, i);
-            if self.concealed(subs, self.titled(member)) {
-                self.sources.fail(self.tree.nodes.try_index(member).unwrap().at, "`{self.titled(member)}` is declared again here; a module or a type has one member of each name");
-            }
-        }
-    }
-
-    mut method& conceal(subs: usize, claim: usize, member: usize) -> usize {
-        let groups = Vec(usize)::new();
-        let placed = false;
-        for i in 0..self.tree.count(subs) {
-            let group = self.tree.item(subs, i);
-            if self.tree.item(group, 0) == claim {
-                let pair = Vec(usize)::new();
-                pair.push(claim);
-                pair.push(self.with(self.tree.item(group, 1), member));
-                group = self.tree.list(&pair);
-                placed = true;
-            }
-            groups.push(group);
-        }
-        if !placed {
-            let pair = Vec(usize)::new();
-            pair.push(claim);
-            pair.push(self.with(Tree::EMPTY, member));
-            groups.push(self.tree.list(&pair));
-        }
-        self.tree.list(&groups)
-    }
-
-    mut method& subscoped(members: usize, before: usize, claim: usize, target: usize, subs: &mut usize) -> usize {
-        let gone = Vec(usize)::new();
-        for i in before..self.tree.count(members) {
-            let member = self.tree.item(members, i);
-            let name = self.titled(member);
-            let rival: usize = if name == "" { 0 } else { self.rival(name, claim, target) };
-            if rival != 0 {
-                let other = *self.origins.try_index(rival - 1).unwrap();
-                *subs = self.conceal(*subs, *self.origins.try_index(rival).unwrap(), other);
-                *self.origins.try_index(rival + 1).unwrap() = 0;
-                gone.push(other);
-            }
-            if rival != 0 || (*subs != Tree::EMPTY && self.concealed(*subs, name)) {
-                *subs = self.conceal(*subs, claim, member);
-                gone.push(member);
-            } else {
-                self.origins.push(member);
-                self.origins.push(claim);
-                self.origins.push(target);
-            }
-        }
-        if gone.len == 0 {
-            return members;
-        }
-        let kept = Vec(usize)::new();
-        for i in 0..self.tree.count(members) {
-            if !gone.contains(&self.tree.item(members, i)) {
-                kept.push(self.tree.item(members, i));
-            }
-        }
-        self.tree.list(&kept)
-    }
-
-    mut method& fixed(names: &Vec(usize), parameters: usize, usual: usize, given: usize, name: str) -> Vec(usize) {
-        let wanted = self.tree.count(parameters);
-        let written = self.tree.count(given);
-        let entries = Vec(usize)::new();
-        entries.push(Tree::EMPTY);
-        let own: usize = 0;
-        let matched = written <= wanted;
-        for i in 0..wanted {
-            let declared = *self.tree.nodes.try_index(self.tree.item(parameters, i)).unwrap();
-            let value = self.argument(usual, given, i, wanted);
-            if declared.kind != BINDING || value == NONE {
-                matched = matched && i < written;
-                own += 1;
-                continue;
-            }
-            let formal = Binding::of(&declared).name;
-            let argument = *self.tree.nodes.try_index(value).unwrap();
-            if i < written && argument.kind == NAME && Named::of(&argument).name == formal {
-                matched = matched && self.mine(names, own) == formal;
-                own += 1;
-            } else {
-                entries.push(self.tree.named(formal, argument.at));
-                entries.push(value);
-            }
-        }
-        if !matched || own != names.len {
-            self.fail("`impl` gives `{name}` the parameters it declares, in order");
-        }
-        entries
-    }
-
-    method& mine(names: &Vec(usize), index: usize) -> str {
-        if index >= names.len {
-            return "";
-        }
-        let node = self.tree.nodes.try_index(*names.try_index(index).unwrap()).unwrap();
-        if node.kind == BINDING { Binding::of(node).name } else { "" }
-    }
-
-    method& argument(usual: usize, given: usize, index: usize, wanted: usize) -> usize {
-        if index >= self.tree.count(given) {
-            let defaults = self.tree.count(usual);
-            return if index + defaults >= wanted { self.tree.item(usual, index + defaults - wanted) } else { NONE };
-        }
-        let item = self.tree.nodes.try_index(self.tree.item(given, index)).unwrap();
-        if item.kind == BINDING { Binding::of(item).value } else { NONE }
-    }
-
-    mut method& with(list: usize, item: usize) -> usize {
-        let items = Vec(usize)::new();
-        for i in 0..self.tree.count(list) {
-            items.push(self.tree.item(list, i));
-        }
-        items.push(item);
-        self.tree.list(&items)
-    }
-
-    mut method& trait_item(at: usize) -> usize {
-        let name = self.name();
-        let names = Vec(usize)::new();
-        let bounds = Vec(usize)::new();
-        let defaults = Vec(usize)::new();
-        self.generics(&mut names, &mut bounds, &mut defaults);
-        self.bodiless = true;
-        let items = self.members(Tree::EMPTY);
-        self.bodiless = false;
-        let made = self.tree.add(Node { kind: TRAIT, at: at, payload: Trait { items: items } });
-        if names.len == 0 {
-            return self.tree.add(Node { kind: CONST, at: at, payload: Let { name: name, annotation: NONE, value: made, code: Symbol::of(name).code } });
-        }
-        let declaration = self.template(name, &names, &bounds, &defaults, &Vec(usize)::new(), made, "type", at);
-        self.tree.add(Node { kind: FUNCTION, at: at, payload: Function { declaration: declaration } })
-    }
-
-    method& implemented(items: &Vec(usize), name: str) -> usize {
-        for i in 0..items.len {
-            let item = self.tree.nodes.try_index(*items.index(i)).unwrap();
-            if item.kind == CONST {
-                let constant = Let::of(item);
-                if constant.name == name {
-                    return constant.value;
-                }
-            }
-            if item.kind == FUNCTION {
-                let declaration = self.tree.declarations.try_index(Function::of(item).declaration).unwrap();
-                let body = self.tree.nodes.try_index(declaration.body).unwrap();
-                if declaration.generic && declaration.name == name && body.kind == BLOCK {
-                    return Block::of(body).tail;
-                }
-            }
-        }
-        NONE
-    }
-
-    method& declared(items: &Vec(usize), name: str, defaults: bool) -> usize {
-        for i in 0..items.len {
-            let item = self.tree.nodes.try_index(*items.index(i)).unwrap();
-            if item.kind == FUNCTION {
-                let declaration = self.tree.declarations.try_index(Function::of(item).declaration).unwrap();
-                if declaration.generic && declaration.name == name {
-                    return if defaults { declaration.defaults } else { declaration.parameters };
-                }
-            }
-        }
-        Tree::EMPTY
-    }
-
-    mut method& generics(names: &mut Vec(usize), bounds: &mut Vec(usize), defaults: &mut Vec(usize)) {
-        let open = self.at;
-        if !self.eat("<") {
-            return;
-        }
-        let outer = self.angled;
-        self.angled = true;
-        while !self.closes() {
-            let at = self.position();
-            let name = self.name();
-            let kind = if self.is(":") && self.ahead_is(1, "ideal") {
-                self.at += 2;
-                self.ideal = true;
-                self.binary(TIGHTEST, false)
-            } else {
-                self.tree.add(Node { kind: NAME, at: at, payload: Named { name: "type", code: Symbol::of("type").code } })
-            };
-            names.push(self.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: name, value: kind, code: Symbol::of(name).code } }));
-            let wanted = Vec(usize)::new();
-            if self.eat(":") {
-                wanted.push(self.binary(TIGHTEST, false));
-                while self.eat("+") {
-                    wanted.push(self.binary(TIGHTEST, false));
-                }
-            }
-            bounds.push(self.tree.list(&wanted));
-            if self.eat("=") {
-                defaults.push(self.binary(UNION, false));
-            } else if defaults.len != 0 {
-                self.sources.fail(at, "a type parameter with a default comes after those without");
-            }
-            if !self.is(">") && !self.is(">>") {
-                self.expect(",");
-            }
-        }
-        self.angled = outer;
-        self.marks.mark(marks::ANGLE, open, self.at, 0);
-    }
-
-    mut method& store() -> usize {
-        let at = self.position();
-        let root = self.name();
-        self.ideal = true;
-        let path = "{if self.fielding && root == "self" { "Self" } else { root }}";
-        while self.eat(".") {
-            path.push('.');
-            if self.token().kind == NUMERAL {
-                path.push_str(self.token().text);
-                self.at += 1;
-            } else {
-                path.push_str(self.name());
-            }
-        }
-        if !self.is(",") && !self.is(">") && !self.is(">>") {
-            self.fail("an ideal argument is a path such as `self.nodes`, found {self.shown()}");
-        }
-        self.tree.add(Node { kind: IDEAL, at: at, payload: Marker { name: path.leak().as_str() } })
-    }
-
-    mut method& applied() -> usize {
-        let open = self.at;
-        self.at += 1;
-        let outer = self.angled;
-        self.angled = true;
-        let arguments = Vec(usize)::new();
-        while !self.closes() {
-            let at = self.position();
-            let named = self.token().kind == WORD && self.ahead_is(1, ":");
-            let name = if named { self.name() } else { "" };
-            if named {
-                self.at += 1;
-            }
-            let value = if named { self.store() } else { self.binary(UNION, false) };
-            arguments.push(self.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: name, value: value, code: Symbol::of(name).code } }));
-            if !self.is(">") && !self.is(">>") {
-                self.expect(",");
-            }
-        }
-        self.angled = outer;
-        self.marks.mark(marks::ANGLE, open, self.at, 0);
-        self.tree.list(&arguments)
-    }
-
-    mut method& closes() -> bool {
-        if self.eat(">") {
-            return true;
-        }
-        if !self.is(">>") {
-            return false;
-        }
-        let at = self.position();
-        *self.tokens.try_index(self.at).unwrap() = Token::punct(at + 1, ">");
-        true
-    }
-
-    method& applies() -> bool {
-        let depth: usize = 0;
-        let at = self.at;
-        let named = false;
-        while at < self.tokens.len {
-            let token = self.tokens.index(at);
-            at += 1;
-            named = named || token.symbol == ":";
-            if named && token.symbol == "." {
-            } else if token.symbol == "<" {
-                depth += 1;
-            } else if token.symbol == ">" || token.symbol == ">>" {
-                let closed: usize = if token.symbol == ">" { 1 } else { 2 };
-                if depth < closed {
-                    return self.angled && depth == 1;
-                }
-                depth -= closed;
-                if depth == 0 {
-                    return at < self.tokens.len && (follows_arguments(self.tokens.index(at).symbol) || (self.angled && self.tokens.index(at).symbol == "+"));
-                }
-            } else if !in_arguments(token) {
-                return false;
-            }
-        }
-        false
-    }
-
-    mut method& template(name: str, names: &Vec(usize), bounds: &Vec(usize), defaults: &Vec(usize), same: &Vec(usize), value: usize, makes: str, at: usize) -> usize {
-        let body = self.tree.add(Node { kind: BLOCK, at: at, payload: Block { statements: Tree::EMPTY, tail: value } });
-        let result = self.tree.add(Node { kind: NAME, at: at, payload: Named { name: makes, code: Symbol::of(makes).code } });
-        let parameters = self.tree.list(names);
-        let bound = self.tree.list(bounds);
-        self.tree.declare(Declaration { name: name, ideal: true, parameters: parameters, result: result, requires: if same.len == 0 { Tree::EMPTY } else { self.tree.list(same) }, ensures: Tree::EMPTY, body: body, is_op: false, trusted: false, at: at, generic: true, bounds: bound, defaults: if defaults.len == 0 { Tree::EMPTY } else { self.tree.list(defaults) }, apart: false, prop: false, lemma: false, captures: false, variant: Tree::EMPTY, inferred: NONE })
-    }
-
-    mut method& generic_type(at: usize) -> usize {
-        let name = self.name();
-        let names = Vec(usize)::new();
-        let bounds = Vec(usize)::new();
-        let defaults = Vec(usize)::new();
-        self.generics(&mut names, &mut bounds, &mut defaults);
-        self.expect("=");
-        let value = self.defined();
-        let same = Vec(usize)::new();
-        let clauses = self.at;
-        while self.is("where") {
-            let clause = self.at;
-            self.at += 1;
-            let rest = self.lifted(self.bare(), &names, &mut same);
-            self.marks.mark(marks::CLAUSE, clause, self.at, 0);
-            if rest != NONE {
-                same.push(rest);
-            }
-        }
-        self.marks.mark(marks::CLAUSES, clauses, self.at, 0);
-        self.expect(";");
-        let declaration = self.template(name, &names, &bounds, &defaults, &same, value, "type", at);
-        self.tree.add(Node { kind: FUNCTION, at: at, payload: Function { declaration: declaration } })
-    }
-
-    mut method& members(before: usize) -> usize {
-        let items = Vec(usize)::new();
-        for i in 0..self.tree.count(before) {
-            items.push(self.tree.item(before, i));
-        }
-        let variants = Vec(Token)::new();
-        let open = self.at;
-        self.expect("\{");
-        while !self.eat("\}") {
-            let first = self.at;
-            if self.is("impl") {
-                variants.push(*self.ahead(1));
-                self.variant(&mut items);
-            } else {
-                self.item_into(&mut items, true);
-            }
-            self.marks.mark(marks::ITEM, first, self.at, 0);
-        }
-        self.marks.mark(marks::MEMBERS, open, self.at, 0);
-        if variants.len != 0 {
-            items.push(self.exclusive(variants));
-        }
-        self.tree.list(&items)
-    }
-
-    mut method& variant(items: &mut Vec(usize)) {
-        let at = self.position();
-        self.at += 1;
-        let name = self.name();
-        let open = self.at;
-        self.expect("\{");
-        let active: usize = NONE;
-        let make: usize = NONE;
-        let is: usize = NONE;
-        let take: usize = NONE;
-        let get: usize = NONE;
-        while !self.eat("\}") {
-            let member = self.position();
-            let first = self.at;
-            if self.is("fact") {
-                active = Fact::of(&self.tree.expect(self.fact(false), FACT)).value;
-                self.marks.mark(marks::ITEM, first, self.at, 0);
-                continue;
-            }
-            let item = self.item(true);
-            self.marks.mark(marks::ITEM, first, self.at, 0);
-            let found = *self.tree.nodes.try_index(item).unwrap();
-            let called = if found.kind == FUNCTION { self.tree.declarations.try_index(Function::of(&found).declaration).unwrap().name } else { "" };
-            if called == "make" {
-                make = item;
-            } else if called == "is" {
-                is = item;
-            } else if called == "take" {
-                take = item;
-            } else if called == "get" {
-                get = item;
-            } else {
-                self.sources.fail(member, "a variant holds `fact active`, `make`, `is`, `take` and `get`");
-            }
-        }
-        self.marks.mark(marks::MEMBERS, open, self.at, 0);
-        if active == NONE || make == NONE || is == NONE {
-            self.sources.fail(at, "`impl {name}` needs `fact active`, `make` and `is`");
-        }
-        self.sealed(name, at, active, make, is, take, get, false, items);
-    }
-
-    mut method& exclusive(variants: Vec(Token)) -> usize {
-        let at = variants.try_index(0).unwrap().at;
-        let own = self.tree.named("self", at);
-        let facts = Vec(usize)::new();
-        let some = self.tested(own, variants.try_index(0).unwrap().text, at);
-        for i in 1..variants.len {
-            let here = variants.try_index(i).unwrap().at;
-            let later = self.tested(own, variants.try_index(i).unwrap().text, here);
-            some = self.tree.joined(OR, some, later, here);
-            for j in 0..i {
-                let earlier = self.tested(own, variants.try_index(j).unwrap().text, here);
-                let both = self.tree.joined(AND, earlier, later, here);
-                let apart = self.tree.add(Node { kind: UNARY, at: here, payload: Unary { operator: NOT, operand: both } });
-                facts.push(self.tree.stated("impl", apart, here));
-            }
-        }
-        facts.push(self.tree.stated("impl", some, at));
-        let parameters = Vec(usize)::new();
-        parameters.push(self.own(true, at));
-        self.generated("single_variant_active", &parameters, NONE, self.tree.block(&facts, NONE, at), at)
-    }
-
-    mut method& tested(subject: usize, variant: str, at: usize) -> usize {
-        let named = self.tree.named(variant, at);
-        self.tree.joined(IS, subject, named, at)
-    }
-
-    mut method& own(borrowed: bool, at: usize) -> usize {
-        let own = self.tree.named("Self", at);
-        let taken = if borrowed { self.tree.lent(own, false, at) } else { own };
-        self.tree.bound("self", taken, at)
-    }
-
-    mut method& generated(name: str, parameters: &Vec(usize), result: usize, body: usize, at: usize) -> usize {
-        let list = self.tree.list(parameters);
-        let declaration = self.tree.declare(Declaration { name: name, ideal: false, parameters: list, result: result, defaults: Tree::EMPTY, requires: Tree::EMPTY, ensures: Tree::EMPTY, body: body, is_op: false, trusted: false, at: at, generic: false, bounds: Tree::EMPTY, apart: false, prop: false, lemma: false, captures: false, variant: Tree::EMPTY, inferred: NONE });
-        self.tree.add(Node { kind: FUNCTION, at: at, payload: Function { declaration: declaration } })
-    }
-
-    method& declaring(function: usize) -> usize {
-        Function::of(&self.tree.expect(function, FUNCTION)).declaration
-    }
-
-    mut method& ensure(function: usize, clause: usize) {
-        let declaration = self.declaring(function);
-        let ensures = self.tree.declarations.try_index(declaration).unwrap().ensures;
-        self.tree.declarations.try_index(declaration).unwrap().ensures = self.with(ensures, clause);
-    }
-
-    mut method& promise(function: usize, clause: usize, name: str) {
-        self.ensure(function, clause);
-        self.tree.declarations.try_index(self.declaring(function)).unwrap().name = name;
-    }
-
-    mut method& asked(name: str, argument: usize, at: usize) -> usize {
-        let asked = Vec(usize)::new();
-        asked.push(self.tree.bound("", argument, at));
-        self.tree.add(Node { kind: CALL, at: at, payload: Call { callee: self.tree.named(name, at), arguments: self.tree.list(&asked) } })
-    }
-
-    mut method& require(function: usize, clause: usize, name: String) {
-        if function == NONE {
-            return;
-        }
-        let declaration = self.declaring(function);
-        let requires = self.tree.declarations.try_index(declaration).unwrap().requires;
-        self.tree.declarations.try_index(declaration).unwrap().requires = self.with(requires, clause);
-        self.tree.declarations.try_index(declaration).unwrap().name = name.leak().as_str();
-    }
-
-    mut method& sealed(name: str, at: usize, active: usize, make: usize, is: usize, take: usize, get: usize, plain: bool, items: &mut Vec(usize)) {
-        let parameters = Vec(usize)::new();
-        parameters.push(self.tree.bound("self", NONE, at));
-        let stated = self.generated("active", &parameters, NONE, active, at);
-        self.tree.declarations.try_index(self.declaring(stated)).unwrap().prop = true;
-        let own = self.tree.named("self", at);
-        let result = self.tree.named("result", at);
-        let held = self.tested(own, name, at);
-        self.promise(make, self.tested(result, name, at), name);
-        self.promise(is, self.tree.joined(IFF, result, held, at), "{name}.is".leak().as_str());
-        self.require(take, held, "{name}.take");
-        self.require(get, held, "{name}.get");
-        let parts = Vec(usize)::new();
-        parts.push(stated);
-        parts.push(is);
-        parts.push(take);
-        parts.push(get);
-        parts.push(self.payload(take, &parameters, at));
-        parts.push(if plain { stated } else { NONE });
-        self.tree.declarations.try_index(self.declaring(make)).unwrap().variant = self.tree.list(&parts);
-        items.push(make);
-        items.push(is);
-        if take != NONE {
-            items.push(take);
-        }
-        if get != NONE {
-            items.push(get);
-        }
-    }
-
-    mut method& payload(take: usize, parameters: &Vec(usize), at: usize) -> usize {
-        if take == NONE {
-            return NONE;
-        }
-        let body = self.tree.expect(self.tree.declarations.try_index(self.declaring(take)).unwrap().body, BLOCK);
-        if self.tree.count(Block::of(&body).statements) != 0 || Block::of(&body).tail == NONE {
-            return NONE;
-        }
-        let read = self.generated("payload", parameters, NONE, Block::of(&body).tail, at);
-        self.tree.declarations.try_index(self.declaring(read)).unwrap().prop = true;
-        read
-    }
-
-    mut method& tagged(tag: usize, variant: usize, pair: bool, holds: bool, at: usize) -> usize {
-        if !pair {
-            return self.tree.joined(if holds { EQ } else { NE }, tag, self.tree.number(variant, at), at);
-        }
-        if (variant == 0) == holds { tag } else { self.tree.add(Node { kind: UNARY, at: at, payload: Unary { operator: NOT, operand: tag } }) }
-    }
-
-    mut method& unlike(bare: usize, tag: usize, variant: usize, pair: bool, at: usize) -> usize {
-        let other = self.tagged(tag, variant, pair, false, at);
-        if bare == NONE { other } else { self.tree.joined(AND, bare, other, at) }
-    }
-
-    mut method& unheld(payload: usize, bare: usize, unit: usize, facts: &mut Vec(usize), at: usize) -> usize {
-        let member = self.asked("typeof", payload, at);
-        facts.push(self.tree.stated("unheld", self.tree.joined(IMPLIES, bare, self.tree.joined(EQ, member, unit, at), at), at));
-        let gone = Vec(usize)::new();
-        gone.push(self.tree.add(Node { kind: LET, at: at, payload: Let { name: "dropped", annotation: NONE, value: self.tree.cast(payload, unit, at), code: Symbol::of("dropped").code } }));
-        self.tree.block(&gone, NONE, at)
-    }
-
-    mut method& pattern(at: usize) -> usize {
-        self.at += 1;
-        let open = self.at;
-        self.expect("\{");
-        let names = Vec(Token)::new();
-        let payloads = Vec(usize)::new();
-        while !self.eat("\}") {
-            let first = self.at;
-            names.push(*self.token());
-            self.name();
-            let payload: usize = NONE;
-            if self.is("(") {
-                self.marks.mark(marks::GLUED, self.at, self.at + 1, 0);
-                self.at += 1;
-                payload = self.expression();
-                self.expect(")");
-            }
-            self.marks.mark(marks::ELEMENT, first, self.at, 0);
-            payloads.push(payload);
-            if !self.is("\}") {
-                self.expect(",");
-            }
-        }
-        self.marks.mark(marks::PATTERN, open, self.at, 0);
-        if names.len == 0 || names.len > 256 {
-            self.sources.fail(at, "a pattern has 1 to 256 variants");
-        }
-        let own = self.tree.named("self", at);
-        let tag = self.tree.part(own, "tag", at);
-        let payload = self.tree.part(own, "payload", at);
-        let held: usize = NONE;
-        let lone = false;
-        for i in 0..payloads.len {
-            let carried = *payloads.try_index(i).unwrap();
-            if carried == NONE {
-                lone = true;
-            } else {
-                held = if held == NONE { carried } else { self.tree.joined(CARRIED, held, carried, at) };
-            }
-        }
-        let empty = if held == NONE { self.tree.add(Node { kind: UNIT, at: at, payload: () }) } else { self.asked("shape", held, at) };
-        let facts = Vec(usize)::new();
-        let items = Vec(usize)::new();
-        let dropped = Vec(usize)::new();
-        let owners = Vec(usize)::new();
-        let none = Vec(usize)::new();
-        let bare: usize = NONE;
-        let pair = names.len == 2;
-        if !pair {
-            facts.push(self.tree.stated("tagged", self.tree.joined(LT, tag, self.tree.number(names.len, at), at), at));
-        }
-        for i in 0..names.len {
-            let name = names.try_index(i).unwrap().text;
-            let here = names.try_index(i).unwrap().at;
-            let carried = *payloads.try_index(i).unwrap();
-            let active = self.tagged(tag, i, pair, true, here);
-            let parameters = Vec(usize)::new();
-            let given = empty;
-            let take: usize = NONE;
-            let get: usize = NONE;
-            if carried != NONE {
-                parameters.push(self.tree.bound("payload", carried, here));
-                given = self.tree.named("payload", here);
-                let taker = Vec(usize)::new();
-                taker.push(self.own(false, here));
-                take = self.generated("take", &taker, carried, self.tree.block(&none, self.tree.cast(payload, carried, here), here), here);
-                let getter = Vec(usize)::new();
-                getter.push(self.own(true, here));
-                let lent = self.tree.cast(self.tree.lent(payload, false, here), self.tree.lent(carried, false, here), here);
-                get = self.generated("get", &getter, self.tree.lent(carried, false, here), self.tree.block(&none, lent, here), here);
-                let member = self.asked("typeof", payload, here);
-                let result = self.tree.named("result", here);
-                self.ensure(take, self.tree.joined(EQ, result, self.tree.cast(self.asked("old", own, here), self.tree.named(name, here), here), here));
-                self.ensure(get, self.tree.joined(EQ, self.asked("plane", result, here), self.asked("plane", payload, here), here));
-                facts.push(self.tree.stated(name, self.tree.joined(IMPLIES, active, self.tree.joined(EQ, member, carried, here), here), here));
-                let gone = Vec(usize)::new();
-                gone.push(self.tree.add(Node { kind: LET, at: here, payload: Let { name: "dropped", annotation: NONE, value: self.tree.cast(payload, carried, here), code: Symbol::of("dropped").code } }));
-                owners.push(active);
-                dropped.push(self.tree.block(&gone, NONE, here));
-                bare = self.unlike(bare, tag, i, pair, here);
-            }
-            let initializers = Vec(usize)::new();
-            initializers.push(self.tree.bound("payload", given, here));
-            initializers.push(self.tree.bound("tag", if pair { self.tree.add(Node { kind: BOOLEAN, at: here, payload: Flag { value: i == 0 } }) } else { self.tree.number(i, here) }, here));
-            let literal = self.tree.add(Node { kind: LITERAL, at: here, payload: Literal { ty: self.tree.named("Self", here), fields: self.tree.list(&initializers) } });
-            let make = self.generated(name, &parameters, self.tree.named("Self", here), self.tree.block(&none, literal, here), here);
-            if carried != NONE {
-                self.ensure(make, self.tree.joined(EQ, self.tree.cast(self.tree.named("result", here), self.tree.named(name, here), here), given, here));
-            }
-            let tester = Vec(usize)::new();
-            tester.push(self.own(true, here));
-            let is = self.generated("is", &tester, self.tree.named("bool", here), self.tree.block(&none, active, here), here);
-            self.sealed(name, here, active, make, is, take, get, true, &mut items);
-        }
-        if dropped.len != 0 {
-            let dropper = Vec(usize)::new();
-            dropper.push(self.own(false, at));
-            let chain = if lone { self.unheld(payload, bare, empty, &mut facts, at) } else { owners.pop(); dropped.pop().unwrap() };
-            while dropped.len != 0 {
-                chain = self.tree.add(Node { kind: IF, at: at, payload: If { condition: owners.pop().unwrap(), then: dropped.pop().unwrap(), otherwise: chain } });
-            }
-            owners.push(chain);
-            let drop = self.generated("drop", &dropper, NONE, self.tree.block(&owners, NONE, at), at);
-            self.tree.declarations.try_index(self.declaring(drop)).unwrap().variant = self.tree.list(&owners);
-            items.push(drop);
-        }
-        let fields = Vec(usize)::new();
-        fields.push(self.tree.bound("payload", if held == NONE { empty } else if lone { self.tree.joined(CARRIED, held, empty, at) } else { held }, at));
-        fields.push(self.tree.bound("tag", self.tree.named(if pair { "bool" } else { "u8" }, at), at));
-        self.tree.add(Node { kind: STRUCT, at: at, payload: Body { fields: self.tree.list(&fields), items: self.tree.list(&items), facts: self.tree.list(&facts), traits: Tree::EMPTY, only: Tree::EMPTY } })
-    }
-
-    method& placed(node: usize) -> bool {
-        let found = *self.tree.nodes.try_index(node).unwrap();
-        if found.kind == FIELD {
-            return self.placed(Access::of(&found).base);
-        }
-        if found.kind == BORROW {
-            return self.placed(Borrow::of(&found).operand);
-        }
-        if found.kind == UNARY {
-            return Unary::of(&found).operator == DEREF && self.placed(Unary::of(&found).operand);
-        }
-        if found.kind == INDEX {
-            return self.placed(Index::of(&found).base) && self.placed(Index::of(&found).index);
-        }
-        found.kind == NAME || found.kind == NUMBER
-    }
-
-    mut method& matched(at: usize) -> usize {
-        let head = self.at - 1;
-        let scrutinee = self.bare();
-        let held = Vec(usize)::new();
-        let subject = scrutinee;
-        if !self.placed(scrutinee) {
-            held.push(self.tree.add(Node { kind: LET, at: at, payload: Let { name: "match", annotation: NONE, value: scrutinee, code: Symbol::of("match").code } }));
-            subject = self.tree.named("match", at);
-        }
-        self.marks.mark(marks::HEAD, head, self.at, 0);
-        let open = self.at;
-        self.expect("\{");
-        let tests = Vec(usize)::new();
-        let arms = Vec(usize)::new();
-        while !self.eat("\}") {
-            let arm = self.position();
-            let first = self.at;
-            let name = self.name();
-            let bound = "_";
-            if self.is("(") {
-                self.marks.mark(marks::GLUED, self.at, self.at + 1, 0);
-                self.at += 1;
-                bound = self.name();
-                self.expect(")");
-            }
-            self.expect("=>");
-            let body = self.expression();
-            self.marks.mark(marks::ARM, first, self.at, 0);
-            if !self.eat(",") && !self.is("\}") && self.tree.nodes.try_index(body).unwrap().kind != BLOCK {
-                self.fail("expected `,`, found {self.shown()}");
-            }
-            let rest = name == "_";
-            if rest && (!self.is("\}") || bound != "_") {
-                self.sources.fail(arm, "`_` is the last arm and binds nothing");
-            }
-            let test: usize = if rest { NONE } else { self.tested(subject, name, arm) };
-            let statements = Vec(usize)::new();
-            if self.is("\}") && !rest {
-                statements.push(self.tree.stated("match", test, arm));
-            }
-            if bound != "_" {
-                let payload = self.tree.cast(subject, self.tree.named(name, arm), arm);
-                statements.push(self.tree.add(Node { kind: LET, at: arm, payload: Let { name: bound, annotation: NONE, value: payload, code: Symbol::of(bound).code } }));
-            }
-            tests.push(test);
-            arms.push(self.tree.block(&statements, body, arm));
-        }
-        self.marks.mark(marks::ARMS, open, self.at, 0);
-        if arms.len == 0 {
-            self.sources.fail(at, "a `match` has at least one arm");
-        }
-        let chain = arms.pop().unwrap();
-        tests.pop();
-        while arms.len != 0 {
-            chain = self.tree.add(Node { kind: IF, at: at, payload: If { condition: tests.pop().unwrap(), then: arms.pop().unwrap(), otherwise: chain } });
-        }
-        if held.len == 0 { chain } else { self.tree.block(&held, chain, at) }
-    }
-
-    mut method& receiver(mutable: bool, at: usize) -> usize {
-        let own = self.tree.add(Node { kind: NAME, at: at, payload: Named { name: "Self", code: Symbol::of("Self").code } });
-        if self.is("&") {
-            self.marks.mark(marks::GLUED, self.at, self.at + 1, 0);
-            self.at += 1;
-            own = self.tree.add(Node { kind: BORROW, at: at, payload: Borrow { mutable: mutable, constant: false, operand: own } });
-        } else if mutable {
-            self.fail("expected `&`, found {self.shown()}");
-        }
-        self.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: "self", value: own, code: Symbol::of("self").code } })
-    }
-
-    mut method& item_into(items: &mut Vec(usize), member: bool) {
-        let item = self.item(member);
-        if item != NONE {
-            items.push(item);
-        }
-    }
-
-    mut method& item(member: bool) -> usize {
-        let at = self.position();
-        if self.eat("use") {
-            return self.import(at);
-        }
-        if !member && self.starts("trait") {
-            self.at += 1;
-            return self.trait_item(at);
-        }
-        if !member && self.starts("prop") {
-            self.at += 1;
-            return self.prop(at);
-        }
-        if !member && self.starts("lemma") {
-            self.at += 1;
-            let declaration = self.function(false, NONE, at);
-            self.tree.declarations.try_index(declaration).unwrap().lemma = true;
-            return self.tree.add(Node { kind: FUNCTION, at: at, payload: Function { declaration: declaration } });
-        }
-        if self.is("type") && self.ahead_is(2, "<") {
-            self.at += 1;
-            return self.generic_type(at);
-        }
-        if self.bodiless && self.is("type") && self.ahead_is(2, ";") {
-            self.at += 1;
-            let name = self.name();
-            self.at += 1;
-            return self.tree.add(Node { kind: CONST, at: at, payload: Let { name: name, annotation: NONE, value: NONE, code: Symbol::of(name).code } });
-        }
-        if self.is("type") && self.ahead_is(2, "=") {
-            self.at += 1;
-            let word = self.word();
-            self.at += 1;
-            let value = self.defined();
-            if self.is("where") {
-                value = self.refined(value, at);
-            }
-            self.expect(";");
-            return self.tree.add(Node { kind: CONST, at: at, payload: Let { name: word.text, annotation: NONE, value: value, code: word.symbol.code } });
-        }
-        if self.eat("type") || self.eat("const") {
-            return self.tree.add(Node { kind: CONST, at: at, payload: self.binding() });
-        }
-        if self.eat("#") {
-            self.expect("[");
-            if self.name() != "no_inline" {
-                self.fail("the only attribute is `#[no_inline]`");
-            }
-            self.expect("]");
-            self.apart = true;
-        }
-        let mutable = member && self.is("mut") && self.ahead_is(1, "method");
-        if mutable {
-            self.at += 1;
-        }
-        let receiver: usize = if member && self.eat("method") { self.receiver(mutable, at) } else { NONE };
-        let ideal = receiver == NONE && self.eat("ideal");
-        if receiver == NONE && !self.eat("fn") {
-            self.fail("expected an item, found {self.shown()}");
-        }
-        let declaration = self.function(ideal, receiver, at);
-        if self.tree.declarations.try_index(declaration).unwrap().is_op {
-            self.expect(";");
-        }
-        self.tree.add(Node { kind: FUNCTION, at: at, payload: Function { declaration: declaration } })
-    }
-
-    mut method& refined(base: usize, at: usize) -> usize {
-        let clause = self.at;
-        self.at += 1;
-        let first = self.tree.nodes.len;
-        let facts = Vec(usize)::new();
-        let value = self.expression();
-        self.marks.mark(marks::CLAUSE, clause, self.at, 0);
-        self.marks.mark(marks::CLAUSES, clause, self.at, 0);
-        facts.push(self.tree.stated("", value, at));
-        for i in first..self.tree.nodes.len {
-            let found = *self.tree.nodes.try_index(i).unwrap();
-            if found.kind == NAME && Named::of(&found).name == "self" {
-                let whole = self.tree.named("self", found.at);
-                *self.tree.nodes.try_index(i).unwrap() = Node { kind: FIELD, at: found.at, payload: Access { base: whole, name: "" } };
-            }
-        }
-        let fields = Vec(usize)::new();
-        fields.push(self.tree.bound("", base, at));
-        let field_list = self.tree.list(&fields);
-        let fact_list = self.tree.list(&facts);
-        self.tree.add(Node { kind: STRUCT, at: at, payload: Body { fields: field_list, items: Tree::EMPTY, facts: fact_list, traits: Tree::EMPTY, only: Tree::EMPTY } })
-    }
-
-    mut method& prop(at: usize) -> usize {
-        let name = self.name();
-        let open = self.at;
-        self.expect("(");
-        let parameters = Vec(usize)::new();
-        while !self.eat(")") {
-            let parameter = self.position();
-            self.marks.mark(marks::ELEMENT, self.at, self.at + 1, 0);
-            let word = self.word();
-            parameters.push(self.tree.add(Node { kind: BINDING, at: parameter, payload: Binding { name: word.text, value: NONE, code: word.symbol.code } }));
-            if !self.is(")") {
-                self.expect(",");
-            }
-        }
-        self.marks.mark(marks::PARAMS, open, self.at, 0);
-        self.expect("=");
-        let body = self.expression();
-        self.expect(";");
-        let list = self.tree.list(&parameters);
-        let declaration = self.tree.declare(Declaration { name: name, ideal: false, parameters: list, result: NONE, requires: Tree::EMPTY, ensures: Tree::EMPTY, body: body, is_op: false, trusted: false, at: at, generic: false, bounds: Tree::EMPTY, defaults: Tree::EMPTY, apart: false, prop: true, lemma: false, captures: false, variant: Tree::EMPTY, inferred: NONE });
-        self.tree.add(Node { kind: FUNCTION, at: at, payload: Function { declaration: declaration } })
-    }
-
-    mut method& import(at: usize) -> usize {
-        let names = Vec(usize)::new();
-        let glob = false;
-        names.push(self.named());
-        while self.eat("::") {
-            if self.eat("*") {
-                glob = true;
-            } else {
-                names.push(self.named());
-            }
-        }
-        self.expect(";");
-        let path = self.tree.list(&names);
-        self.tree.add(Node { kind: USE, at: at, payload: Use { path: path, glob: glob } })
-    }
-
-    mut method& binding() -> Let {
-        let word = self.word();
-        self.bound(word.text, word.symbol.code)
-    }
-
-    mut method& bound(name: str, code: u64) -> Let {
-        let annotation: usize = if self.eat(":") { self.expression() } else { NONE };
-        self.expect("=");
-        let value = self.defined();
-        self.expect(";");
-        Let { name: name, annotation: annotation, value: value, code: code }
-    }
-
-    mut method& defined() -> usize {
-        let declares = self.is("pattern") && self.ahead_is(1, "\{") && self.ahead(2).kind == WORD && (self.ahead_is(3, "(") || self.ahead_is(3, ",") || self.ahead_is(3, "\}"));
-        if declares { self.pattern(self.position()) } else { self.expression() }
-    }
-
-    mut method& function(ideal: bool, receiver: usize, at: usize) -> usize {
-        let apart = self.apart;
-        self.apart = false;
-        let name = if self.is("(") { "" } else { self.name() };
-        let names = Vec(usize)::new();
-        let bounds = Vec(usize)::new();
-        let defaults = Vec(usize)::new();
-        self.generics(&mut names, &mut bounds, &mut defaults);
-        let open = self.at;
-        self.expect("(");
-        let parameters = Vec(usize)::new();
-        if receiver != NONE {
-            parameters.push(receiver);
-        }
-        while !self.eat(")") {
-            let first = self.at;
-            parameters.push(self.parameter());
-            self.marks.mark(marks::ELEMENT, first, self.at, 0);
-            if !self.is(")") {
-                self.expect(",");
-            }
-        }
-        self.marks.mark(marks::PARAMS, open, self.at, 0);
-        let inferred: usize = NONE;
-        if self.is("->") && self.ahead_is(1, "infer") {
-            self.at += 2;
-            inferred = self.tree.list(&Vec(usize)::new());
-        } else if self.is("->") && self.ahead_is(1, "impl") {
-            self.at += 2;
-            let wanted = Vec(usize)::new();
-            wanted.push(self.binary(TIGHTEST, false));
-            while self.eat("+") {
-                wanted.push(self.binary(TIGHTEST, false));
-            }
-            inferred = self.tree.list(&wanted);
-        }
-        let result: usize = if self.eat("->") { self.bare() } else { NONE };
-        if result != NONE {
-            self.counted(result);
-        }
-        let requires = Vec(usize)::new();
-        let ensures = Vec(usize)::new();
-        let same = Vec(usize)::new();
-        let clauses = self.at;
-        while self.is("where") || self.is("ensures") {
-            let promised = self.is("ensures");
-            let clause = self.at;
-            self.at += 1;
-            if promised {
-                ensures.push(self.oriented(self.bare()));
-            } else {
-                let rest = self.lifted(self.bare(), &names, &mut same);
-                if rest != NONE {
-                    requires.push(rest);
-                }
-            }
-            self.marks.mark(marks::CLAUSE, clause, self.at, 0);
-        }
-        let trust = self.at;
-        let trusted = self.eat("by");
-        if trusted {
-            self.trustme();
-            self.marks.mark(marks::CLAUSE, trust, self.at, 0);
-        }
-        let operation = self.at;
-        let is_op = self.eat("=");
-        let body: usize = if is_op { self.expression() } else if self.bodiless && self.eat(";") { NONE } else { self.block() };
-        if is_op {
-            self.marks.mark(marks::CLAUSE, operation, self.at, 0);
-        }
-        self.marks.mark(marks::CLAUSES, clauses, if is_op { self.at } else { operation }, 0);
-        if inferred != NONE && body == NONE {
-            self.sources.fail(at, "a trait member writes its result type; a type each `impl` picks is `type Out;`");
-        }
-        let list = self.tree.list(&parameters);
-        let required = self.tree.list(&requires);
-        let ensured = self.tree.list(&ensures);
-        let declaration = self.tree.declare(Declaration { name: name, ideal: ideal, parameters: list, result: result, requires: required, ensures: ensured, body: body, is_op: is_op, trusted: trusted, at: at, generic: false, bounds: Tree::EMPTY, defaults: Tree::EMPTY, apart: apart, prop: false, lemma: false, captures: false, variant: Tree::EMPTY, inferred: inferred });
-        if names.len == 0 {
-            return declaration;
-        }
-        if defaults.len != 0 {
-            self.sources.fail(self.tree.nodes.try_index(defaults[0]).unwrap().at, "a function's type parameters are told from its arguments; only a type or a trait gives one a default");
-        }
-        let made = self.tree.add(Node { kind: FUNCTION, at: at, payload: Function { declaration: declaration } });
-        self.template(name, &names, &bounds, &defaults, &same, made, "fn", at)
-    }
-
-    mut method& lifted(condition: usize, names: &Vec(usize), same: &mut Vec(usize)) -> usize {
-        let equation = self.oriented(condition);
-        if self.equates(equation, names) {
-            same.push(equation);
-            return NONE;
-        }
-        let node = *self.tree.nodes.try_index(condition).unwrap();
-        if node.kind != BINARY || Binary::of(&node).operator != AND {
-            self.unconditional(condition, names);
-            return equation;
-        }
-        let left = self.lifted(Binary::of(&node).left, names, same);
-        let right = self.lifted(Binary::of(&node).right, names, same);
-        if left == NONE {
-            return right;
-        }
-        if right == NONE {
-            return left;
-        }
-        self.tree.joined(AND, left, right, node.at)
-    }
-
-    mut method& unconditional(condition: usize, names: &Vec(usize)) {
-        if self.equates(self.oriented(condition), names) {
-            self.sources.fail(self.tree.nodes.try_index(condition).unwrap().at, "two types said to be equal under `||`, `=>`, `<=>` or `!` tell the body nothing: a `where` says it alone or joined with `&&`");
-        }
-        let node = *self.tree.nodes.try_index(condition).unwrap();
-        if node.kind == UNARY && Unary::of(&node).operator == NOT {
-            self.unconditional(Unary::of(&node).operand, names);
-        } else if node.kind == BINARY && (Binary::of(&node).operator == AND || Binary::of(&node).operator == OR || Binary::of(&node).operator == IMPLIES || Binary::of(&node).operator == IFF) {
-            self.unconditional(Binary::of(&node).left, names);
-            self.unconditional(Binary::of(&node).right, names);
-        }
-    }
-
-    mut method& oriented(condition: usize) -> usize {
-        let node = *self.tree.nodes.try_index(condition).unwrap();
-        if node.kind != BINARY || Binary::of(&node).operator != EQ || self.tree.nodes.try_index(Binary::of(&node).right).unwrap().kind != PATH || self.tree.nodes.try_index(Binary::of(&node).left).unwrap().kind == PATH {
-            return condition;
-        }
-        self.tree.joined(EQ, Binary::of(&node).right, Binary::of(&node).left, node.at)
-    }
-
-    method& equates(condition: usize, names: &Vec(usize)) -> bool {
-        let node = self.tree.nodes.try_index(condition).unwrap();
-        if node.kind != BINARY || Binary::of(node).operator != EQ {
-            return false;
-        }
-        let left = self.tree.nodes.try_index(Binary::of(node).left).unwrap();
-        if left.kind != PATH || self.calls(Binary::of(node).right, "typeof") {
-            return false;
-        }
-        let base = self.tree.nodes.try_index(Access::of(left).base).unwrap();
-        self.names(Access::of(left).base, names) || (base.kind == NAME && Named::of(base).name == "Self" && self.names(Binary::of(node).right, names))
-    }
-
-    method& calls(node: usize, name: str) -> bool {
-        let found = self.tree.nodes.try_index(node).unwrap();
-        if found.kind != CALL {
-            return false;
-        }
-        let callee = self.tree.nodes.try_index(Call::of(found).callee).unwrap();
-        callee.kind == NAME && Named::of(callee).name == name
-    }
-
-    method& names(node: usize, names: &Vec(usize)) -> bool {
-        let found = self.tree.nodes.try_index(node).unwrap();
-        if found.kind != NAME {
-            return false;
-        }
-        for i in 0..names.len {
-            let named = self.tree.nodes.try_index(*names.index(i)).unwrap();
-            if named.kind == BINDING && Binding::of(named).name == Named::of(found).name {
-                return true;
-            }
-        }
-        false
-    }
-
-    method& counted(annotation: usize) {
-        let node = *self.tree.nodes.try_index(annotation).unwrap();
-        if node.kind == BORROW {
-            self.counted(Borrow::of(&node).operand);
-        }
-        if node.kind == BINARY {
-            self.counted(Binary::of(&node).left);
-            self.counted(Binary::of(&node).right);
-        }
-        if node.kind != CALL {
-            return;
-        }
-        let call = Call::of(&node);
-        let callee = *self.tree.nodes.try_index(call.callee).unwrap();
-        let stated = callee.kind != NAME || Named::of(&callee).name != "array_head";
-        for i in 0..self.tree.count(call.arguments) {
-            let argument = self.tree.expect(self.tree.item(call.arguments, i), BINDING);
-            stated = stated || Binding::of(&argument).name == "n";
-            self.counted(Binding::of(&argument).value);
-        }
-        if !stated {
-            self.sources.fail(callee.at, "an `array_head` in a signature or a field says how many items it has: `array_head(T, n: ideal len)`");
-        }
-    }
-
-    mut method& parameter() -> usize {
-        let at = self.position();
-        let word = self.word();
-        self.expect(":");
-        let annotation = self.expression();
-        self.counted(annotation);
-        self.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: word.text, value: annotation, code: word.symbol.code } })
-    }
-
-    mut method& body() -> Body {
-        let open = self.at;
-        self.expect("\{");
-        let fields = Vec(usize)::new();
-        let facts = Vec(usize)::new();
-        let names = Vec(str)::new();
-        while !self.eat("\}") {
-            let at = self.position();
-            let first = self.at;
-            let erased = self.is("ideal") && self.ahead(1).kind == WORD;
-            if erased {
-                self.at += 1;
-            }
-            let name = self.name();
-            if names.contains(&name) {
-                self.sources.fail(at, "the field `{name}` is declared again here; a struct has one field of each name");
-            }
-            names.push(name);
-            self.expect(":");
-            self.fielding = true;
-            let annotation = self.expression();
-            self.fielding = false;
-            self.counted(annotation);
-            let stated = if erased { self.tree.add(Node { kind: UNARY, at: at, payload: Unary { operator: ERASED, operand: annotation } }) } else { annotation };
-            fields.push(self.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: name, value: stated, code: Symbol::of(name).code } }));
-            self.expect(";");
-            self.marks.mark(marks::STATEMENT, first, self.at, 0);
-        }
-        self.marks.mark(marks::FIELDS, open, self.at, 0);
-        if self.is("where") && self.ahead_is(1, "\{") {
-            self.at += 2;
-            let facts_open = self.at - 1;
-            while !self.eat("\}") {
-                let first = self.at;
-                facts.push(self.fact(false));
-                self.marks.mark(marks::STATEMENT, first, self.at, 0);
-            }
-            self.marks.mark(marks::FACTS, facts_open, self.at, 0);
-        }
-        let field_list = self.tree.list(&fields);
-        let item_list: usize = if self.eat("impl") { self.members(Tree::EMPTY) } else { Tree::EMPTY };
-        let fact_list = self.tree.list(&facts);
-        Body { fields: field_list, items: item_list, facts: fact_list, traits: Tree::EMPTY, only: Tree::EMPTY }
-    }
-
-    mut method& trustme() {
-        self.expect("\{");
-        if !self.eat("trustme") {
-            self.fail("expected `trustme`, found {self.shown()}");
-        }
-        self.expect("\}");
-    }
-
-    mut method& fact(statement: bool) -> usize {
-        let at = self.position();
-        if !self.eat("fact") {
-            self.fail("expected `fact`, found {self.shown()}");
-        }
-        let name = self.name();
-        self.expect("=");
-        let value = self.expression();
-        let trusted = statement && self.eat("by");
-        if trusted {
-            self.trustme();
-        }
-        self.expect(";");
-        self.tree.add(Node { kind: FACT, at: at, payload: Fact { name: name, value: value, trusted: trusted } })
-    }
-
-    mut method& update(at: usize) -> usize {
-        let target = self.bare();
-        if !self.eat("with") {
-            self.fail("expected `with`, found {self.shown()}");
-        }
-        let open = self.at;
-        self.expect("\{");
-        let lines = Vec(usize)::new();
-        while !self.eat("\}") {
-            let first = self.at;
-            lines.push(self.expression());
-            self.expect(";");
-            self.marks.mark(marks::STATEMENT, first, self.at, 0);
-        }
-        self.marks.mark(marks::LINES, open, self.at, 0);
-        if !self.eat("by") {
-            self.fail("expected `by`, found {self.shown()}");
-        }
-        let body = self.block();
-        let list = self.tree.list(&lines);
-        self.tree.add(Node { kind: UPDATE, at: at, payload: Update { target: target, lines: list, body: body } })
-    }
-
-    method& starts(word: Symbol) -> bool {
-        self.is(word) && self.ahead(1).kind == WORD
-    }
-
-    mut method& block() -> usize {
-        let open = self.position();
-        let first = self.at;
-        self.expect("\{");
-        let statements = Vec(usize)::new();
-        let tail: usize = NONE;
-        while !self.eat("\}") {
-            if self.eat(";") {
-                continue;
-            }
-            let start = self.at;
-            let statement = self.statement();
-            let kind = self.tree.nodes.try_index(statement).unwrap().kind;
-            if (kind == UPDATE && self.is("\}")) || (is_expression(kind) && !self.finish_statement(statement)) {
-                tail = statement;
-                self.marks.mark(marks::STATEMENT, start, self.at, 0);
-                self.expect("\}");
-                break;
-            }
-            self.marks.mark(marks::STATEMENT, start, self.at, 0);
-            statements.push(statement);
-        }
-        self.marks.mark(marks::BLOCK, first, self.at, 0);
-        let list = self.tree.list(&statements);
-        self.tree.add(Node { kind: BLOCK, at: open, payload: Block { statements: list, tail: tail } })
-    }
-
-    mut method& finish_statement(expression: usize) -> bool {
-        let kind = self.tree.nodes.try_index(expression).unwrap().kind;
-        if self.is("\}") {
-            return false;
-        }
-        if self.eat(";") || kind == IF || kind == BLOCK {
-            return true;
-        }
-        self.fail("expected `;`, found {self.shown()}")
-    }
-
-    mut method& statement() -> usize {
-        let at = self.position();
-        let symbol = self.token().symbol;
-        if symbol == "let" {
-            self.at += 1;
-            if self.eat("(") {
-                return self.unpack(at);
-            }
-            return self.tree.add(Node { kind: LET, at: at, payload: self.binding() });
-        }
-        if symbol == "while" {
-            self.at += 1;
-            return self.loop_while(at);
-        }
-        if symbol == "for" {
-            self.at += 1;
-            return self.loop_over(at);
-        }
-        if symbol == "break" {
-            self.at += 1;
-            self.expect(";");
-            return self.tree.add(Node { kind: BREAK, at: at, payload: () });
-        }
-        if symbol == "continue" {
-            self.at += 1;
-            self.expect(";");
-            return self.tree.add(Node { kind: CONTINUE, at: at, payload: () });
-        }
-        if symbol == "return" {
-            self.at += 1;
-            return self.give_back(at);
-        }
-        if symbol == "if" || symbol == "\{" {
-            return self.primary();
-        }
-        if symbol == "@" {
-            self.at += 1;
-            let name = self.name();
-            self.expect(";");
-            return self.tree.add(Node { kind: MARKER, at: at, payload: Marker { name: name } });
-        }
-        if self.starts("fact") {
-            return self.fact(true);
-        }
-        if self.starts("update") {
-            self.at += 1;
-            return self.update(at);
-        }
-        self.assignment(at)
-    }
-
-    mut method& unpack(at: usize) -> usize {
-        let open = self.at - 1;
-        let names = Vec(usize)::new();
-        while !self.eat(")") {
-            names.push(self.at);
-            self.marks.mark(marks::ELEMENT, self.at, self.at + 1, 0);
-            self.name();
-            if !self.is(")") {
-                self.expect(",");
-            }
-        }
-        self.marks.mark(marks::TUPLE, open, self.at, 0);
-        let whole = self.tree.add(Node { kind: LET, at: at, payload: self.bound("", 0) });
-        let tuple = self.tree.add(Node { kind: NAME, at: self.position(), payload: Named { name: "", code: Symbol::of("").code } });
-        let parts = Vec(usize)::new();
-        for i in 0..names.len {
-            let name = *self.tokens.try_index(*names.try_index(i).unwrap()).unwrap();
-            let member = self.tree.add(Node { kind: FIELD, at: name.at, payload: Access { base: tuple, name: "{i}".leak().as_str() } });
-            parts.push(self.tree.add(Node { kind: LET, at: at, payload: Let { name: name.text, annotation: NONE, value: member, code: Symbol::of(name.text).code } }));
-        }
-        self.tree.add(Node { kind: UNPACK, at: at, payload: Unpack { whole: whole, parts: self.tree.list(&parts) } })
-    }
-
-    mut method& tuple(first: usize, start: usize, at: usize) -> usize {
-        let members = Vec(usize)::new();
-        members.push(self.tree.add(Node { kind: BINDING, at: start, payload: Binding { name: "0", value: first, code: Symbol::of("0").code } }));
-        while !self.eat(")") {
-            let member = self.position();
-            let first = self.at;
-            let value = self.expression();
-            self.marks.mark(marks::ELEMENT, first, self.at, 0);
-            let name = "{members.len}".leak().as_str();
-            members.push(self.tree.add(Node { kind: BINDING, at: member, payload: Binding { name: name, value: value, code: Symbol::of(name).code } }));
-            if !self.is(")") {
-                self.expect(",");
-            }
-        }
-        self.tree.add(Node { kind: LITERAL, at: at, payload: Literal { ty: NONE, fields: self.tree.list(&members) } })
-    }
-
-    mut method& give_back(at: usize) -> usize {
-        let value: usize = if self.is(";") { NONE } else { self.expression() };
-        self.expect(";");
-        self.tree.add(Node { kind: RETURN, at: at, payload: Return { value: value } })
-    }
-
-    mut method& assignment(at: usize) -> usize {
-        let target = self.expression();
-        if self.eat("=") {
-            let value = self.expression();
-            self.expect(";");
-            return self.tree.add(Node { kind: ASSIGN, at: at, payload: Assign { target: target, value: value } });
-        }
-        let operator = compound_operator(self.token().symbol);
-        if operator == NO_OPERATOR {
-            return target;
-        }
-        self.at += 1;
-        let operand = self.expression();
-        self.expect(";");
-        let value = self.tree.add(Node { kind: BINARY, at: at, payload: Binary { operator: operator, left: target, right: operand } });
-        self.tree.add(Node { kind: ASSIGN, at: at, payload: Assign { target: target, value: value } })
-    }
-
-    mut method& loop_while(at: usize) -> usize {
-        let head = self.at - 1;
-        let condition = self.bare();
-        self.marks.mark(marks::HEAD, head, self.at, 0);
-        let body = self.block();
-        self.tree.add(Node { kind: WHILE, at: at, payload: While { condition: condition, body: body } })
-    }
-
-    mut method& bracketed(name: str, at: usize, head: usize) -> Option(usize) {
-        let start = self.at;
-        let marked = self.marks.items.len;
-        if !self.eat("(") {
-            return Option(usize)::none();
-        }
-        let from = self.binary(LOWEST, true);
-        if self.eat("..") {
-            let to = self.binary(LOWEST, true);
-            if self.eat(")") && self.is("\{") {
-                self.marks.mark(marks::HEAD, head, self.at, 0);
-                let body = self.block();
-                return Option(usize)::some(self.tree.add(Node { kind: FOR, at: at, payload: For { name: name, from: from, to: to, body: body } }));
-            }
-        }
-        self.at = start;
-        self.marks.rewind(marked);
-        Option(usize)::none()
-    }
-
-    mut method& loop_over(at: usize) -> usize {
-        let head = self.at - 1;
-        let name = self.name();
-        if !self.eat("in") {
-            self.fail("expected `in`");
-        }
-        let counted = self.bracketed(name, at, head);
-        if counted.is_some() {
-            return counted.unwrap();
-        }
-        let from = self.bare();
-        if !self.eat("..") {
-            self.marks.mark(marks::HEAD, head, self.at, 0);
-            let body = self.block();
-            return self.tree.add(Node { kind: EACH, at: at, payload: Each { name: name, iterable: from, body: body } });
-        }
-        let to = self.bare();
-        self.marks.mark(marks::HEAD, head, self.at, 0);
-        let body = self.block();
-        self.tree.add(Node { kind: FOR, at: at, payload: For { name: name, from: from, to: to, body: body } })
-    }
-
-    mut method& expression() -> usize {
-        let low = self.binary(LOWEST, true);
-        let at = self.position();
-        if !self.eat("..") {
-            return low;
-        }
-        let high = self.binary(LOWEST, true);
-        if self.is("..") {
-            self.fail("a range has two bounds, as in `low..high`");
-        }
-        let fields = Vec(usize)::new();
-        fields.push(self.tree.bound("low", low, at));
-        fields.push(self.tree.bound("high", high, at));
-        let ty = self.tree.named("std", at);
-        ty = self.tree.add(Node { kind: PATH, at: at, payload: Access { base: ty, name: "range" } });
-        ty = self.tree.add(Node { kind: PATH, at: at, payload: Access { base: ty, name: "Range" } });
-        let list = self.tree.list(&fields);
-        self.tree.add(Node { kind: LITERAL, at: at, payload: Literal { ty: ty, fields: list } })
-    }
-
-    mut method& bare() -> usize {
-        self.binary(LOWEST, false)
-    }
-
-    mut method& binary(lowest: usize, literals: bool) -> usize {
-        let first = self.at;
-        let left = self.cast(literals);
-        while true {
-            let token = self.token();
-            let operator = token.operator;
-            if operator == NO_OPERATOR || level(operator) < lowest || (self.angled && operator == SHR) {
-                break;
-            }
-            let at = token.at;
-            let sign = self.at;
-            self.at += 1;
-            let right = self.binary(level(operator) + 1, literals);
-            self.marks.mark(marks::BINARY, first, self.at, sign);
-            left = self.tree.add(Node { kind: BINARY, at: at, payload: Binary { operator: operator, left: left, right: right } });
-        }
-        left
-    }
-
-    mut method& cast(literals: bool) -> usize {
-        let value = self.unary(literals);
-        while self.is("as") || self.is("is") {
-            let at = self.position();
-            self.at += 1;
-            if self.tokens.try_index(self.at - 1).unwrap().symbol == "is" {
-                value = self.tested(value, self.name(), at);
-            } else {
-                value = self.tree.cast(value, self.unary(literals), at);
-            }
-        }
-        value
-    }
-
-    mut method& unary(literals: bool) -> usize {
-        let at = self.position();
-        if self.eat("&") {
-            let mutable = self.eat("mut");
-            let constant = !mutable && self.eat("const");
-            let operand = self.unary(literals);
-            return self.tree.add(Node { kind: BORROW, at: at, payload: Borrow { mutable: mutable, constant: constant, operand: operand } });
-        }
-        if self.is("-") && self.ahead(1).kind == DECIMAL {
-            self.at += 2;
-            return self.decimal(true, at);
-        }
-        let operator: usize = if self.is("-") { NEG } else if self.is("!") { NOT } else if self.is("*") { DEREF } else { NO_OPERATOR };
-        if operator == NO_OPERATOR {
-            return self.postfix(literals);
-        }
-        self.at += 1;
-        let operand = self.unary(literals);
-        self.tree.add(Node { kind: UNARY, at: at, payload: Unary { operator: operator, operand: operand } })
-    }
-
-    mut method& arguments() -> usize {
-        let open = self.at - 1;
-        let arguments = Vec(usize)::new();
-        while !self.eat(")") {
-            let at = self.position();
-            let first = self.at;
-            let named = self.token().kind == WORD && self.ahead_is(1, ":");
-            let name = if named { self.name() } else { "" };
-            if named {
-                self.at += 1;
-                if self.is("ideal") && !self.ahead_is(1, "fn") {
-                    self.at += 1;
-                }
-            }
-            let value = self.expression();
-            self.marks.mark(marks::ELEMENT, first, self.at, 0);
-            arguments.push(self.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: name, value: value, code: Symbol::of(name).code } }));
-            if !self.is(")") {
-                self.expect(",");
-            }
-        }
-        self.marks.mark(marks::CALL, open, self.at, 0);
-        self.tree.list(&arguments)
-    }
-
-    mut method& recalled(value: usize, at: usize) -> usize {
-        let name = self.name();
-        let arguments = Vec(usize)::new();
-        arguments.push(self.tree.bound("", self.tree.named(name, at), at));
-        arguments.push(self.tree.bound("", value, at));
-        let callee = self.tree.named("@", at);
-        self.tree.add(Node { kind: CALL, at: at, payload: Call { callee: callee, arguments: self.tree.list(&arguments) } })
-    }
-
-    mut method& postfix(literals: bool) -> usize {
-        let first = self.at;
-        let value = self.primary();
-        let primary = self.at;
-        while true {
-            let at = self.position();
-            let symbol = self.token().symbol;
-            if symbol == "(" {
-                self.at += 1;
-                value = self.call(value, at);
-            } else if symbol == "." {
-                self.at += 1;
-                let name = self.name();
-                value = self.tree.add(Node { kind: FIELD, at: at, payload: Access { base: value, name: name } });
-            } else if symbol == "<" && self.applies() {
-                let arguments = self.applied();
-                value = self.tree.add(Node { kind: CALL, at: at, payload: Call { callee: value, arguments: arguments } });
-            } else if symbol == "::" && self.ahead_is(1, "<") {
-                self.at += 1;
-            } else if symbol == "::" {
-                self.at += 1;
-                let name = self.name();
-                value = self.tree.add(Node { kind: PATH, at: at, payload: Access { base: value, name: name } });
-            } else if symbol == "[" {
-                let open = self.at;
-                self.at += 1;
-                let index = self.binary(LOWEST, true);
-                if self.eat("..") {
-                    let to = self.binary(LOWEST, true);
-                    index = self.tree.add(Node { kind: BINARY, at: at, payload: Binary { operator: RANGE, left: index, right: to } });
-                }
-                self.expect("]");
-                self.marks.mark(marks::INDEX, open, self.at, 0);
-                value = self.tree.add(Node { kind: INDEX, at: at, payload: Index { base: value, index: index } });
-            } else if literals && self.starts_literal(value) {
-                value = self.literal(value, at);
-            } else if symbol == "@" {
-                self.at += 1;
-                value = self.recalled(value, at);
-            } else {
-                break;
-            }
-        }
-        if self.at > primary {
-            self.marks.mark(marks::CHAIN, first, self.at, 0);
-        }
-        value
-    }
-
-    mut method& call(callee: usize, at: usize) -> usize {
-        let arguments = self.arguments();
-        let node = self.tree.nodes.try_index(callee).unwrap();
-        if node.kind != NAME || Named::of(node).name != "make_type" {
-            return self.tree.add(Node { kind: CALL, at: at, payload: Call { callee: callee, arguments: arguments } });
-        }
-        let items: usize = if self.eat("impl") { self.members(Tree::EMPTY) } else { Tree::EMPTY };
-        self.tree.add(Node { kind: MAKE_TYPE, at: at, payload: MakeType { arguments: arguments, items: items, traits: Tree::EMPTY } })
-    }
-
-    method& starts_literal(value: usize) -> bool {
-        let kind = self.tree.nodes.try_index(value).unwrap().kind;
-        let names_type = kind == NAME || kind == PATH || kind == CALL;
-        let field = self.ahead(1).kind == WORD && self.ahead_is(2, ":");
-        names_type && self.is("\{") && (self.ahead_is(1, "\}") || field)
-    }
-
-    mut method& literal(of: usize, at: usize) -> usize {
-        let open = self.at;
-        self.at += 1;
-        let fields = Vec(usize)::new();
-        while !self.eat("\}") {
-            let field = self.position();
-            let first = self.at;
-            let word = self.word();
-            self.expect(":");
-            let value = self.expression();
-            self.marks.mark(marks::ELEMENT, first, self.at, 0);
-            fields.push(self.tree.add(Node { kind: BINDING, at: field, payload: Binding { name: word.text, value: value, code: word.symbol.code } }));
-            if !self.is("\}") {
-                self.expect(",");
-            }
-        }
-        self.marks.mark(marks::LITERAL, open, self.at, 0);
-        let list = self.tree.list(&fields);
-        self.tree.add(Node { kind: LITERAL, at: at, payload: Literal { ty: of, fields: list } })
-    }
-
-    mut method& decimal(negative: bool, at: usize) -> usize {
-        let token = *self.tokens.try_index(self.at - 1).unwrap();
-        let digits = if negative { token.value.neg() } else { token.value };
-        let places = Integer128::from(token.places.into_u64());
-        let arguments = Vec(usize)::new();
-        arguments.push(self.plain(self.tree.add(Node { kind: NUMBER, at: at, payload: Number { value: digits } }), at));
-        arguments.push(self.plain(self.tree.add(Node { kind: NUMBER, at: at, payload: Number { value: places } }), at));
-        let callee = self.tree.add(Node { kind: NAME, at: at, payload: Named { name: "decimal", code: Symbol::of("decimal").code } });
-        self.tree.add(Node { kind: CALL, at: at, payload: Call { callee: callee, arguments: self.tree.list(&arguments) } })
-    }
-
-    mut method& plain(value: usize, at: usize) -> usize {
-        self.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: "", value: value, code: Symbol::of("").code } })
-    }
-
-    mut method& primary() -> usize {
-        let at = self.position();
-        let kind = self.token().kind;
-        if kind == NUMERAL {
-            let value = self.token().value;
-            self.at += 1;
-            return self.tree.add(Node { kind: NUMBER, at: at, payload: Number { value: value } });
-        }
-        if kind == DECIMAL {
-            self.at += 1;
-            return self.decimal(false, at);
-        }
-        if kind == QUOTE {
-            let bytes = self.take_text();
-            return self.tree.add(Node { kind: TEXT, at: at, payload: Text { bytes: bytes } });
-        }
-        if kind == FORMAT_OPEN {
-            return self.format(at);
-        }
-        if kind == WORD {
-            return self.worded(at);
-        }
-        if self.eat("(") {
-            if self.eat(")") {
-                return self.tree.add(Node { kind: UNIT, at: at, payload: () });
-            }
-            let start = self.position();
-            let open = self.at - 1;
-            let inner = self.expression();
-            if self.eat(",") {
-                self.marks.mark(marks::ELEMENT, open + 1, self.at - 1, 0);
-                let made = self.tuple(inner, start, at);
-                self.marks.mark(marks::TUPLE, open, self.at, 0);
-                return made;
-            }
-            self.expect(")");
-            return inner;
-        }
-        if self.eat("[") {
-            return self.list(at);
-        }
-        if self.is("\{") {
-            return self.block();
-        }
-        self.fail("expected an expression, found {self.shown()}")
-    }
-
-    mut method& format(at: usize) -> usize {
-        self.at += 1;
-        let pieces = Vec(usize)::new();
-        while self.token().kind != FORMAT_CLOSE {
-            if self.token().kind == QUOTE {
-                let piece = self.position();
-                let bytes = self.take_text();
-                pieces.push(self.tree.add(Node { kind: PIECE, at: piece, payload: Text { bytes: bytes } }));
-                continue;
-            }
-            self.at += 1;
-            pieces.push(self.expression());
-            if self.token().kind != HOLE_CLOSE {
-                self.fail("expected `\}`, found {self.shown()}");
-            }
-            self.at += 1;
-        }
-        self.at += 1;
-        let list = self.tree.list(&pieces);
-        self.tree.add(Node { kind: FORMAT, at: at, payload: Items { items: list } })
-    }
-
-    mut method& list(at: usize) -> usize {
-        let open = self.at - 1;
-        let elements = Vec(usize)::new();
-        while !self.eat("]") {
-            let first = self.at;
-            elements.push(self.expression());
-            self.marks.mark(marks::ELEMENT, first, self.at, 0);
-            if elements.len == 1 && self.eat(";") {
-                let count = self.expression();
-                self.expect("]");
-                return self.tree.add(Node { kind: REPEAT, at: at, payload: Repeat { value: elements[0], count: count } });
-            }
-            if !self.is("]") {
-                self.expect(",");
-            }
-        }
-        self.marks.mark(marks::ARRAY, open, self.at, 0);
-        let list = self.tree.list(&elements);
-        self.tree.add(Node { kind: LIST, at: at, payload: Items { items: list } })
-    }
-
-    mut method& worded(at: usize) -> usize {
-        let word = self.token().symbol;
-        let text = self.take_text();
-        if word == "true" || word == "false" {
-            return self.tree.add(Node { kind: BOOLEAN, at: at, payload: Flag { value: word == "true" } });
-        }
-        if word == "if" {
-            return self.conditional(at);
-        }
-        if word == "match" {
-            return self.matched(at);
-        }
-        if word == "struct" {
-            let body = self.body();
-            return self.tree.add(Node { kind: STRUCT, at: at, payload: body });
-        }
-        let first = self.at - 1;
-        if (word == "fn" && self.is("(")) || (word == "ideal" && self.eat("fn")) {
-            let declaration = self.function(word == "ideal", NONE, at);
-            self.marks.mark(marks::CLOSURE, first, self.at, 0);
-            return self.tree.add(Node { kind: FUNCTION, at: at, payload: Function { declaration: declaration } });
-        }
-        if word == "forall" {
-            self.marks.mark(marks::GLUED, self.at, self.at + 1, 0);
-            self.expect("(");
-            let name = self.name();
-            self.expect(":");
-            let annotation = self.expression();
-            self.expect(")");
-            let guard: usize = if self.eat("where") { self.bare() } else { NONE };
-            let body = self.block();
-            self.marks.mark(marks::FORALL, first, self.at, 0);
-            return self.tree.add(Node { kind: FORALL, at: at, payload: Forall { name: name, annotation: annotation, guard: guard, body: body } });
-        }
-        self.tree.add(Node { kind: NAME, at: at, payload: Named { name: text, code: word.code } })
-    }
-
-    mut method& conditional(at: usize) -> usize {
-        let first = self.at - 1;
-        let condition = self.bare();
-        self.marks.mark(marks::HEAD, first, self.at, 0);
-        let then = self.block();
-        let otherwise: usize = NONE;
-        if self.eat("else") {
-            if self.is("if") {
-                otherwise = self.primary();
-            } else {
-                otherwise = self.block();
-            }
-        }
-        self.marks.mark(marks::IF, first, self.at, 0);
-        self.tree.add(Node { kind: IF, at: at, payload: If { condition: condition, then: then, otherwise: otherwise } })
-    }
+	method& token() -> &Token {
+		self.tokens.try_index(self.at).unwrap()
+	}
+
+	method& ahead(by: usize) -> &Token {
+		self.tokens.try_index(usize::min(self.at + by, self.tokens.len - 1)).unwrap()
+	}
+
+	method& position() -> usize {
+		self.token().at
+	}
+
+	method& fail(message: String) -> never {
+		self.sources.fail(self.position(), message)
+	}
+
+	method& is(symbol: Symbol) -> bool {
+		self.token().symbol == symbol
+	}
+
+	method& ahead_is(by: usize, symbol: Symbol) -> bool {
+		self.ahead(by).symbol == symbol
+	}
+
+	mut method& eat(symbol: Symbol) -> bool {
+		let found = self.is(symbol);
+		if found {
+			self.at += 1;
+		}
+		found
+	}
+
+	mut method& expect(symbol: Symbol) {
+		if !self.eat(symbol) {
+			self.fail("expected `{symbol}`, found {self.shown()}");
+		}
+	}
+
+	method& shown() -> String {
+		let token = self.token();
+		if token.kind == WORD || token.kind == PUNCT {
+			return "`{token.text}`";
+		}
+		if token.kind == NUMERAL {
+			return "`{token.value}`";
+		}
+		if token.kind == END {
+			return "the end of the file";
+		}
+		"a string"
+	}
+
+	mut method& name() -> str {
+		self.word().text
+	}
+
+	mut method& word() -> Token {
+		if self.token().kind != WORD {
+			self.fail("expected a name, found {self.shown()}");
+		}
+		self.at += 1;
+		*self.tokens.try_index(self.at - 1).unwrap()
+	}
+
+	mut method& take_text() -> str {
+		self.at += 1;
+		self.tokens.try_index(self.at - 1).unwrap().text
+	}
+
+	mut method& named() -> usize {
+		let at = self.position();
+		let word = self.word();
+		self.tree.add(Node {
+			kind: NAME,
+			at: at,
+			payload: Named { name: word.text, code: word.symbol.code },
+		})
+	}
+
+	mut method& file() -> usize {
+		let items = Vec(usize)::new();
+		while self.token().kind != END {
+			let first = self.at;
+			if self.is("impl")
+				&& (self.ahead(1).kind == WORD || self.ahead_is(1, "<") || self.ahead_is(1, "!"))
+			{
+				self.at += 1;
+				self.attach(&items);
+			} else {
+				self.item_into(&mut items, false);
+			}
+			self.marks.mark(marks::ITEM, first, self.at, 0);
+		}
+		self.tree.list(&items)
+	}
+
+	mut method& attach(items: &Vec(usize)) {
+		let names = Vec(usize)::new();
+		let bounds = Vec(usize)::new();
+		let defaults = Vec(usize)::new();
+		self.generics(&mut names, &mut bounds, &mut defaults);
+		if defaults.len != 0 {
+			self.sources.fail(
+				self.tree.nodes.try_index(defaults[0]).unwrap().at,
+				"an `impl` repeats the type's parameter names; a default goes on the type",
+			);
+		}
+		for i in 0..bounds.len {
+			if self.tree.count(bounds[i]) != 0 {
+				self.sources.fail(
+					self.tree.nodes.try_index(self.tree.item(bounds[i], 0)).unwrap().at,
+					"an `impl` repeats the type's parameter names; a bound goes on the type",
+				);
+			}
+		}
+		let first = self.binary(UNION, false);
+		let claimed = self.eat("for");
+		let named = if claimed { self.binary(UNION, false) } else { first };
+		let given: usize = Tree::EMPTY;
+		let node = *self.tree.nodes.try_index(named).unwrap();
+		if node.kind == CALL {
+			let applied = Call::of(&node);
+			given = applied.arguments;
+			named = applied.callee;
+			node = *self.tree.nodes.try_index(named).unwrap();
+		}
+		if node.kind != NAME {
+			self.fail("`impl` names a type declared above it in this file");
+		}
+		let name = Named::of(&node).name;
+		let target = self.implemented(items, name);
+		let found = *self.tree.nodes.try_index(target).unwrap();
+		if found.kind != STRUCT && found.kind != MAKE_TYPE {
+			self.sources.fail(
+				self.tree.nodes.try_index(named).unwrap().at,
+				"`impl {name}` needs `type {name} = struct` above it in this file",
+			);
+		}
+		let fixed = self.fixed(
+			&names,
+			self.declared(items, name, false),
+			self.declared(items, name, true),
+			given,
+			name,
+		);
+		let clauses = self.at;
+		let same = Vec(usize)::new();
+		while self.is("where") {
+			let clause = self.at;
+			self.at += 1;
+			let rest = self.lifted(self.bare(), &names, &mut same);
+			self.marks.mark(marks::CLAUSE, clause, self.at, 0);
+			if rest != NONE {
+				same.push(rest);
+			}
+		}
+		for i in 0..same.len {
+			fixed.push(*same.try_index(i).unwrap());
+			fixed.push(
+				self.tree.add(Node { kind: BOOLEAN, at: node.at, payload: Flag { value: true } })
+			);
+		}
+		self.marks.mark(marks::CLAUSES, clauses, self.at, 0);
+		if fixed.len > 1 {
+			if found.kind != STRUCT {
+				self.sources.fail(
+					self.tree.nodes.try_index(named).unwrap().at,
+					"only the `impl` of a struct names some of its instances",
+				);
+			}
+			if claimed && self.tree.nodes.try_index(first).unwrap().kind == UNARY {
+				self.sources.fail(
+					self.tree.nodes.try_index(first).unwrap().at,
+					"an `impl` that names some instances gives them a trait; it cannot opt them out of one",
+				);
+			}
+			let body = Body::of(&found);
+			*fixed.try_index(0).unwrap() = self.members(Tree::EMPTY);
+			if claimed {
+				fixed.push(first);
+			}
+			let only = self.both(
+				self.with(self.half(body.only, 0), self.tree.list(&fixed)),
+				self.half(body.only, 1),
+			);
+			*self.tree.nodes.try_index(target).unwrap() = Node {
+				kind: STRUCT,
+				at: found.at,
+				payload: Body {
+					fields: body.fields,
+					items: body.items,
+					facts: body.facts,
+					traits: body.traits,
+					only: only,
+				},
+			};
+		} else if found.kind == STRUCT {
+			let body = Body::of(&found);
+			let before = self.tree.count(body.items);
+			let members = self.members(body.items);
+			let traits = if claimed { self.with(body.traits, first) } else { body.traits };
+			let subs = self.half(body.only, 1);
+			if claimed {
+				members = self.subscoped(members, before, first, target, &mut subs);
+			} else if subs != Tree::EMPTY {
+				self.unconcealed(members, before, subs);
+			}
+			*self.tree.nodes.try_index(target).unwrap() = Node {
+				kind: STRUCT,
+				at: found.at,
+				payload: Body {
+					fields: body.fields,
+					items: members,
+					facts: body.facts,
+					traits: traits,
+					only: if subs == self.half(body.only, 1) {
+						body.only
+					} else {
+						self.both(self.half(body.only, 0), subs)
+					},
+				},
+			};
+		} else {
+			let made = MakeType::of(&found);
+			let members = self.members(made.items);
+			let traits = if claimed { self.with(made.traits, first) } else { made.traits };
+			*self.tree.nodes.try_index(target).unwrap() = Node {
+				kind: MAKE_TYPE,
+				at: found.at,
+				payload: MakeType { arguments: made.arguments, items: members, traits: traits },
+			};
+		}
+	}
+
+	method& half(both: usize, which: usize) -> usize {
+		if both == Tree::EMPTY { Tree::EMPTY } else { self.tree.item(both, which) }
+	}
+
+	mut method& both(only: usize, subs: usize) -> usize {
+		let pair = Vec(usize)::new();
+		pair.push(only);
+		pair.push(subs);
+		self.tree.list(&pair)
+	}
+
+	method& titled(item: usize) -> str {
+		let node = self.tree.nodes.try_index(item).unwrap();
+		if node.kind == FUNCTION {
+			return self.tree.declarations.try_index(Function::of(node).declaration).unwrap().name;
+		}
+		if node.kind == CONST { Let::of(node).name } else { "" }
+	}
+
+	method& rival(name: str, claim: usize, target: usize) -> usize {
+		let next: usize = 0;
+		while next < self.origins.len {
+			if *self.origins.try_index(next + 2).unwrap() == target
+				&& *self.origins.try_index(next + 1).unwrap() != claim
+				&& self.titled(*self.origins.try_index(next).unwrap()) == name
+			{
+				return next + 1;
+			}
+			next += 3;
+		}
+		0
+	}
+
+	method& concealed(subs: usize, name: str) -> bool {
+		for i in 0..self.tree.count(subs) {
+			let held = self.tree.item(self.tree.item(subs, i), 1);
+			for j in 0..self.tree.count(held) {
+				if self.titled(self.tree.item(held, j)) == name {
+					return true;
+				}
+			}
+		}
+		false
+	}
+
+	mut method& unconcealed(members: usize, before: usize, subs: usize) {
+		for i in before..self.tree.count(members) {
+			let member = self.tree.item(members, i);
+			if self.concealed(subs, self.titled(member)) {
+				self.sources.fail(
+					self.tree.nodes.try_index(member).unwrap().at,
+					"`{self.titled(member)}` is declared again here; a module or a type has one member of each name",
+				);
+			}
+		}
+	}
+
+	mut method& conceal(subs: usize, claim: usize, member: usize) -> usize {
+		let groups = Vec(usize)::new();
+		let placed = false;
+		for i in 0..self.tree.count(subs) {
+			let group = self.tree.item(subs, i);
+			if self.tree.item(group, 0) == claim {
+				let pair = Vec(usize)::new();
+				pair.push(claim);
+				pair.push(self.with(self.tree.item(group, 1), member));
+				group = self.tree.list(&pair);
+				placed = true;
+			}
+			groups.push(group);
+		}
+		if !placed {
+			let pair = Vec(usize)::new();
+			pair.push(claim);
+			pair.push(self.with(Tree::EMPTY, member));
+			groups.push(self.tree.list(&pair));
+		}
+		self.tree.list(&groups)
+	}
+
+	mut method& subscoped(
+		members: usize,
+		before: usize,
+		claim: usize,
+		target: usize,
+		subs: &mut usize,
+	) -> usize {
+		let gone = Vec(usize)::new();
+		for i in before..self.tree.count(members) {
+			let member = self.tree.item(members, i);
+			let name = self.titled(member);
+			let rival: usize = if name == "" { 0 } else { self.rival(name, claim, target) };
+			if rival != 0 {
+				let other = *self.origins.try_index(rival - 1).unwrap();
+				*subs = self.conceal(*subs, *self.origins.try_index(rival).unwrap(), other);
+				*self.origins.try_index(rival + 1).unwrap() = 0;
+				gone.push(other);
+			}
+			if rival != 0 || (*subs != Tree::EMPTY && self.concealed(*subs, name)) {
+				*subs = self.conceal(*subs, claim, member);
+				gone.push(member);
+			} else {
+				self.origins.push(member);
+				self.origins.push(claim);
+				self.origins.push(target);
+			}
+		}
+		if gone.len == 0 {
+			return members;
+		}
+		let kept = Vec(usize)::new();
+		for i in 0..self.tree.count(members) {
+			if !gone.contains(&self.tree.item(members, i)) {
+				kept.push(self.tree.item(members, i));
+			}
+		}
+		self.tree.list(&kept)
+	}
+
+	mut method& fixed(
+		names: &Vec(usize),
+		parameters: usize,
+		usual: usize,
+		given: usize,
+		name: str,
+	) -> Vec(usize) {
+		let wanted = self.tree.count(parameters);
+		let written = self.tree.count(given);
+		let entries = Vec(usize)::new();
+		entries.push(Tree::EMPTY);
+		let own: usize = 0;
+		let matched = written <= wanted;
+		for i in 0..wanted {
+			let declared = *self.tree.nodes.try_index(self.tree.item(parameters, i)).unwrap();
+			let value = self.argument(usual, given, i, wanted);
+			if declared.kind != BINDING || value == NONE {
+				matched = matched && i < written;
+				own += 1;
+				continue;
+			}
+			let formal = Binding::of(&declared).name;
+			let argument = *self.tree.nodes.try_index(value).unwrap();
+			if i < written && argument.kind == NAME && Named::of(&argument).name == formal {
+				matched = matched && self.mine(names, own) == formal;
+				own += 1;
+			} else {
+				entries.push(self.tree.named(formal, argument.at));
+				entries.push(value);
+			}
+		}
+		if !matched || own != names.len {
+			self.fail("`impl` gives `{name}` the parameters it declares, in order");
+		}
+		entries
+	}
+
+	method& mine(names: &Vec(usize), index: usize) -> str {
+		if index >= names.len {
+			return "";
+		}
+		let node = self.tree.nodes.try_index(*names.try_index(index).unwrap()).unwrap();
+		if node.kind == BINDING { Binding::of(node).name } else { "" }
+	}
+
+	method& argument(usual: usize, given: usize, index: usize, wanted: usize) -> usize {
+		if index >= self.tree.count(given) {
+			let defaults = self.tree.count(usual);
+			return if index + defaults >= wanted {
+				self.tree.item(usual, index + defaults - wanted)
+			} else {
+				NONE
+			};
+		}
+		let item = self.tree.nodes.try_index(self.tree.item(given, index)).unwrap();
+		if item.kind == BINDING { Binding::of(item).value } else { NONE }
+	}
+
+	mut method& with(list: usize, item: usize) -> usize {
+		let items = Vec(usize)::new();
+		for i in 0..self.tree.count(list) {
+			items.push(self.tree.item(list, i));
+		}
+		items.push(item);
+		self.tree.list(&items)
+	}
+
+	mut method& trait_item(at: usize) -> usize {
+		let name = self.name();
+		let names = Vec(usize)::new();
+		let bounds = Vec(usize)::new();
+		let defaults = Vec(usize)::new();
+		self.generics(&mut names, &mut bounds, &mut defaults);
+		self.bodiless = true;
+		let items = self.members(Tree::EMPTY);
+		self.bodiless = false;
+		let made = self.tree.add(Node { kind: TRAIT, at: at, payload: Trait { items: items } });
+		if names.len == 0 {
+			return self.tree.add(Node {
+				kind: CONST,
+				at: at,
+				payload: Let {
+					name: name,
+					annotation: NONE,
+					value: made,
+					code: Symbol::of(name).code,
+				},
+			});
+		}
+		let declaration = self.template(
+			name,
+			&names,
+			&bounds,
+			&defaults,
+			&Vec(usize)::new(),
+			made,
+			"type",
+			at,
+		);
+		self.tree.add(Node {
+			kind: FUNCTION,
+			at: at,
+			payload: Function { declaration: declaration },
+		})
+	}
+
+	method& implemented(items: &Vec(usize), name: str) -> usize {
+		for i in 0..items.len {
+			let item = self.tree.nodes.try_index(*items.index(i)).unwrap();
+			if item.kind == CONST {
+				let constant = Let::of(item);
+				if constant.name == name {
+					return constant.value;
+				}
+			}
+			if item.kind == FUNCTION {
+				let declaration = self.tree.declarations
+					.try_index(Function::of(item).declaration)
+					.unwrap();
+				let body = self.tree.nodes.try_index(declaration.body).unwrap();
+				if declaration.generic && declaration.name == name && body.kind == BLOCK {
+					return Block::of(body).tail;
+				}
+			}
+		}
+		NONE
+	}
+
+	method& declared(items: &Vec(usize), name: str, defaults: bool) -> usize {
+		for i in 0..items.len {
+			let item = self.tree.nodes.try_index(*items.index(i)).unwrap();
+			if item.kind == FUNCTION {
+				let declaration = self.tree.declarations
+					.try_index(Function::of(item).declaration)
+					.unwrap();
+				if declaration.generic && declaration.name == name {
+					return if defaults { declaration.defaults } else { declaration.parameters };
+				}
+			}
+		}
+		Tree::EMPTY
+	}
+
+	mut method& generics(
+		names: &mut Vec(usize),
+		bounds: &mut Vec(usize),
+		defaults: &mut Vec(usize),
+	) {
+		let open = self.at;
+		if !self.eat("<") {
+			return;
+		}
+		let outer = self.angled;
+		self.angled = true;
+		while !self.closes() {
+			let at = self.position();
+			let name = self.name();
+			let kind = if self.is(":") && self.ahead_is(1, "ideal") {
+				self.at += 2;
+				self.ideal = true;
+				self.binary(TIGHTEST, false)
+			} else {
+				self.tree.add(Node {
+					kind: NAME,
+					at: at,
+					payload: Named { name: "type", code: Symbol::of("type").code },
+				})
+			};
+			names.push(
+				self.tree.add(Node {
+					kind: BINDING,
+					at: at,
+					payload: Binding { name: name, value: kind, code: Symbol::of(name).code },
+				})
+			);
+			let wanted = Vec(usize)::new();
+			if self.eat(":") {
+				wanted.push(self.binary(TIGHTEST, false));
+				while self.eat("+") {
+					wanted.push(self.binary(TIGHTEST, false));
+				}
+			}
+			bounds.push(self.tree.list(&wanted));
+			if self.eat("=") {
+				defaults.push(self.binary(UNION, false));
+			} else if defaults.len != 0 {
+				self.sources.fail(at, "a type parameter with a default comes after those without");
+			}
+			if !self.is(">") && !self.is(">>") {
+				self.expect(",");
+			}
+		}
+		self.angled = outer;
+		self.marks.mark(marks::ANGLE, open, self.at, 0);
+	}
+
+	mut method& store() -> usize {
+		let at = self.position();
+		let root = self.name();
+		self.ideal = true;
+		let path = "{if self.fielding && root == "self" { "Self" } else { root }}";
+		while self.eat(".") {
+			path.push('.');
+			if self.token().kind == NUMERAL {
+				path.push_str(self.token().text);
+				self.at += 1;
+			} else {
+				path.push_str(self.name());
+			}
+		}
+		if !self.is(",") && !self.is(">") && !self.is(">>") {
+			self.fail("an ideal argument is a path such as `self.nodes`, found {self.shown()}");
+		}
+		self.tree.add(Node { kind: IDEAL, at: at, payload: Marker { name: path.leak().as_str() } })
+	}
+
+	mut method& applied() -> usize {
+		let open = self.at;
+		self.at += 1;
+		let outer = self.angled;
+		self.angled = true;
+		let arguments = Vec(usize)::new();
+		while !self.closes() {
+			let at = self.position();
+			let named = self.token().kind == WORD && self.ahead_is(1, ":");
+			let name = if named { self.name() } else { "" };
+			if named {
+				self.at += 1;
+			}
+			let value = if named { self.store() } else { self.binary(UNION, false) };
+			arguments.push(
+				self.tree.add(Node {
+					kind: BINDING,
+					at: at,
+					payload: Binding { name: name, value: value, code: Symbol::of(name).code },
+				})
+			);
+			if !self.is(">") && !self.is(">>") {
+				self.expect(",");
+			}
+		}
+		self.angled = outer;
+		self.marks.mark(marks::ANGLE, open, self.at, 0);
+		self.tree.list(&arguments)
+	}
+
+	mut method& closes() -> bool {
+		if self.eat(">") {
+			return true;
+		}
+		if !self.is(">>") {
+			return false;
+		}
+		let at = self.position();
+		*self.tokens.try_index(self.at).unwrap() = Token::punct(at + 1, ">");
+		true
+	}
+
+	method& applies() -> bool {
+		let depth: usize = 0;
+		let at = self.at;
+		let named = false;
+		while at < self.tokens.len {
+			let token = self.tokens.index(at);
+			at += 1;
+			named = named || token.symbol == ":";
+			if named && token.symbol == "." {} else if token.symbol == "<" {
+				depth += 1;
+			} else if token.symbol == ">" || token.symbol == ">>" {
+				let closed: usize = if token.symbol == ">" { 1 } else { 2 };
+				if depth < closed {
+					return self.angled && depth == 1;
+				}
+				depth -= closed;
+				if depth == 0 {
+					return at < self.tokens.len
+						&& (follows_arguments(self.tokens.index(at).symbol)
+							|| (self.angled && self.tokens.index(at).symbol == "+"));
+				}
+			} else if !in_arguments(token) {
+				return false;
+			}
+		}
+		false
+	}
+
+	mut method& template(
+		name: str,
+		names: &Vec(usize),
+		bounds: &Vec(usize),
+		defaults: &Vec(usize),
+		same: &Vec(usize),
+		value: usize,
+		makes: str,
+		at: usize,
+	) -> usize {
+		let body = self.tree.add(Node {
+			kind: BLOCK,
+			at: at,
+			payload: Block { statements: Tree::EMPTY, tail: value },
+		});
+		let result = self.tree.add(Node {
+			kind: NAME,
+			at: at,
+			payload: Named { name: makes, code: Symbol::of(makes).code },
+		});
+		let parameters = self.tree.list(names);
+		let bound = self.tree.list(bounds);
+		self.tree.declare(Declaration {
+			name: name,
+			ideal: true,
+			parameters: parameters,
+			result: result,
+			requires: if same.len == 0 { Tree::EMPTY } else { self.tree.list(same) },
+			ensures: Tree::EMPTY,
+			body: body,
+			is_op: false,
+			trusted: false,
+			at: at,
+			generic: true,
+			bounds: bound,
+			defaults: if defaults.len == 0 { Tree::EMPTY } else { self.tree.list(defaults) },
+			apart: false,
+			prop: false,
+			lemma: false,
+			captures: false,
+			variant: Tree::EMPTY,
+			inferred: NONE,
+		})
+	}
+
+	mut method& generic_type(at: usize) -> usize {
+		let name = self.name();
+		let names = Vec(usize)::new();
+		let bounds = Vec(usize)::new();
+		let defaults = Vec(usize)::new();
+		self.generics(&mut names, &mut bounds, &mut defaults);
+		self.expect("=");
+		let value = self.defined();
+		let same = Vec(usize)::new();
+		let clauses = self.at;
+		while self.is("where") {
+			let clause = self.at;
+			self.at += 1;
+			let rest = self.lifted(self.bare(), &names, &mut same);
+			self.marks.mark(marks::CLAUSE, clause, self.at, 0);
+			if rest != NONE {
+				same.push(rest);
+			}
+		}
+		self.marks.mark(marks::CLAUSES, clauses, self.at, 0);
+		self.expect(";");
+		let declaration = self.template(name, &names, &bounds, &defaults, &same, value, "type", at);
+		self.tree.add(Node {
+			kind: FUNCTION,
+			at: at,
+			payload: Function { declaration: declaration },
+		})
+	}
+
+	mut method& members(before: usize) -> usize {
+		let items = Vec(usize)::new();
+		for i in 0..self.tree.count(before) {
+			items.push(self.tree.item(before, i));
+		}
+		let variants = Vec(Token)::new();
+		let open = self.at;
+		self.expect("\{");
+		while !self.eat("\}") {
+			let first = self.at;
+			if self.is("impl") {
+				variants.push(*self.ahead(1));
+				self.variant(&mut items);
+			} else {
+				self.item_into(&mut items, true);
+			}
+			self.marks.mark(marks::ITEM, first, self.at, 0);
+		}
+		self.marks.mark(marks::MEMBERS, open, self.at, 0);
+		if variants.len != 0 {
+			items.push(self.exclusive(variants));
+		}
+		self.tree.list(&items)
+	}
+
+	mut method& variant(items: &mut Vec(usize)) {
+		let at = self.position();
+		self.at += 1;
+		let name = self.name();
+		let open = self.at;
+		self.expect("\{");
+		let active: usize = NONE;
+		let make: usize = NONE;
+		let is: usize = NONE;
+		let take: usize = NONE;
+		let get: usize = NONE;
+		while !self.eat("\}") {
+			let member = self.position();
+			let first = self.at;
+			if self.is("fact") {
+				active = Fact::of(&self.tree.expect(self.fact(false), FACT)).value;
+				self.marks.mark(marks::ITEM, first, self.at, 0);
+				continue;
+			}
+			let item = self.item(true);
+			self.marks.mark(marks::ITEM, first, self.at, 0);
+			let found = *self.tree.nodes.try_index(item).unwrap();
+			let called = if found.kind == FUNCTION {
+				self.tree.declarations.try_index(Function::of(&found).declaration).unwrap().name
+			} else {
+				""
+			};
+			if called == "make" {
+				make = item;
+			} else if called == "is" {
+				is = item;
+			} else if called == "take" {
+				take = item;
+			} else if called == "get" {
+				get = item;
+			} else {
+				self.sources.fail(
+					member,
+					"a variant holds `fact active`, `make`, `is`, `take` and `get`",
+				);
+			}
+		}
+		self.marks.mark(marks::MEMBERS, open, self.at, 0);
+		if active == NONE || make == NONE || is == NONE {
+			self.sources.fail(at, "`impl {name}` needs `fact active`, `make` and `is`");
+		}
+		self.sealed(name, at, active, make, is, take, get, false, items);
+	}
+
+	mut method& exclusive(variants: Vec(Token)) -> usize {
+		let at = variants.try_index(0).unwrap().at;
+		let own = self.tree.named("self", at);
+		let facts = Vec(usize)::new();
+		let some = self.tested(own, variants.try_index(0).unwrap().text, at);
+		for i in 1..variants.len {
+			let here = variants.try_index(i).unwrap().at;
+			let later = self.tested(own, variants.try_index(i).unwrap().text, here);
+			some = self.tree.joined(OR, some, later, here);
+			for j in 0..i {
+				let earlier = self.tested(own, variants.try_index(j).unwrap().text, here);
+				let both = self.tree.joined(AND, earlier, later, here);
+				let apart = self.tree.add(Node {
+					kind: UNARY,
+					at: here,
+					payload: Unary { operator: NOT, operand: both },
+				});
+				facts.push(self.tree.stated("impl", apart, here));
+			}
+		}
+		facts.push(self.tree.stated("impl", some, at));
+		let parameters = Vec(usize)::new();
+		parameters.push(self.own(true, at));
+		self.generated(
+			"single_variant_active",
+			&parameters,
+			NONE,
+			self.tree.block(&facts, NONE, at),
+			at,
+		)
+	}
+
+	mut method& tested(subject: usize, variant: str, at: usize) -> usize {
+		let named = self.tree.named(variant, at);
+		self.tree.joined(IS, subject, named, at)
+	}
+
+	mut method& own(borrowed: bool, at: usize) -> usize {
+		let own = self.tree.named("Self", at);
+		let taken = if borrowed { self.tree.lent(own, false, at) } else { own };
+		self.tree.bound("self", taken, at)
+	}
+
+	mut method& generated(
+		name: str,
+		parameters: &Vec(usize),
+		result: usize,
+		body: usize,
+		at: usize,
+	) -> usize {
+		let list = self.tree.list(parameters);
+		let declaration = self.tree.declare(Declaration {
+			name: name,
+			ideal: false,
+			parameters: list,
+			result: result,
+			defaults: Tree::EMPTY,
+			requires: Tree::EMPTY,
+			ensures: Tree::EMPTY,
+			body: body,
+			is_op: false,
+			trusted: false,
+			at: at,
+			generic: false,
+			bounds: Tree::EMPTY,
+			apart: false,
+			prop: false,
+			lemma: false,
+			captures: false,
+			variant: Tree::EMPTY,
+			inferred: NONE,
+		});
+		self.tree.add(Node {
+			kind: FUNCTION,
+			at: at,
+			payload: Function { declaration: declaration },
+		})
+	}
+
+	method& declaring(function: usize) -> usize {
+		Function::of(&self.tree.expect(function, FUNCTION)).declaration
+	}
+
+	mut method& ensure(function: usize, clause: usize) {
+		let declaration = self.declaring(function);
+		let ensures = self.tree.declarations.try_index(declaration).unwrap().ensures;
+		self.tree.declarations.try_index(declaration).unwrap().ensures = self.with(ensures, clause);
+	}
+
+	mut method& promise(function: usize, clause: usize, name: str) {
+		self.ensure(function, clause);
+		self.tree.declarations.try_index(self.declaring(function)).unwrap().name = name;
+	}
+
+	mut method& asked(name: str, argument: usize, at: usize) -> usize {
+		let asked = Vec(usize)::new();
+		asked.push(self.tree.bound("", argument, at));
+		self.tree.add(Node {
+			kind: CALL,
+			at: at,
+			payload: Call { callee: self.tree.named(name, at), arguments: self.tree.list(&asked) },
+		})
+	}
+
+	mut method& require(function: usize, clause: usize, name: String) {
+		if function == NONE {
+			return;
+		}
+		let declaration = self.declaring(function);
+		let requires = self.tree.declarations.try_index(declaration).unwrap().requires;
+		self.tree.declarations.try_index(declaration).unwrap().requires = self.with(
+			requires,
+			clause,
+		);
+		self.tree.declarations.try_index(declaration).unwrap().name = name.leak().as_str();
+	}
+
+	mut method& sealed(
+		name: str,
+		at: usize,
+		active: usize,
+		make: usize,
+		is: usize,
+		take: usize,
+		get: usize,
+		plain: bool,
+		items: &mut Vec(usize),
+	) {
+		let parameters = Vec(usize)::new();
+		parameters.push(self.tree.bound("self", NONE, at));
+		let stated = self.generated("active", &parameters, NONE, active, at);
+		self.tree.declarations.try_index(self.declaring(stated)).unwrap().prop = true;
+		let own = self.tree.named("self", at);
+		let result = self.tree.named("result", at);
+		let held = self.tested(own, name, at);
+		self.promise(make, self.tested(result, name, at), name);
+		self.promise(is, self.tree.joined(IFF, result, held, at), "{name}.is".leak().as_str());
+		self.require(take, held, "{name}.take");
+		self.require(get, held, "{name}.get");
+		let parts = Vec(usize)::new();
+		parts.push(stated);
+		parts.push(is);
+		parts.push(take);
+		parts.push(get);
+		parts.push(self.payload(take, &parameters, at));
+		parts.push(if plain { stated } else { NONE });
+		self.tree.declarations.try_index(self.declaring(make)).unwrap().variant = self.tree.list(
+			&parts
+		);
+		items.push(make);
+		items.push(is);
+		if take != NONE {
+			items.push(take);
+		}
+		if get != NONE {
+			items.push(get);
+		}
+	}
+
+	mut method& payload(take: usize, parameters: &Vec(usize), at: usize) -> usize {
+		if take == NONE {
+			return NONE;
+		}
+		let body = self.tree.expect(
+			self.tree.declarations.try_index(self.declaring(take)).unwrap().body,
+			BLOCK,
+		);
+		if self.tree.count(Block::of(&body).statements) != 0 || Block::of(&body).tail == NONE {
+			return NONE;
+		}
+		let read = self.generated("payload", parameters, NONE, Block::of(&body).tail, at);
+		self.tree.declarations.try_index(self.declaring(read)).unwrap().prop = true;
+		read
+	}
+
+	mut method& tagged(tag: usize, variant: usize, pair: bool, holds: bool, at: usize) -> usize {
+		if !pair {
+			return self.tree.joined(
+				if holds { EQ } else { NE },
+				tag,
+				self.tree.number(variant, at),
+				at,
+			);
+		}
+		if (variant == 0) == holds {
+			tag
+		} else {
+			self.tree.add(Node {
+				kind: UNARY,
+				at: at,
+				payload: Unary { operator: NOT, operand: tag },
+			})
+		}
+	}
+
+	mut method& unlike(bare: usize, tag: usize, variant: usize, pair: bool, at: usize) -> usize {
+		let other = self.tagged(tag, variant, pair, false, at);
+		if bare == NONE { other } else { self.tree.joined(AND, bare, other, at) }
+	}
+
+	mut method& unheld(
+		payload: usize,
+		bare: usize,
+		unit: usize,
+		facts: &mut Vec(usize),
+		at: usize,
+	) -> usize {
+		let member = self.asked("typeof", payload, at);
+		facts.push(
+			self.tree.stated(
+				"unheld",
+				self.tree.joined(IMPLIES, bare, self.tree.joined(EQ, member, unit, at), at),
+				at,
+			)
+		);
+		let gone = Vec(usize)::new();
+		gone.push(
+			self.tree.add(Node {
+				kind: LET,
+				at: at,
+				payload: Let {
+					name: "dropped",
+					annotation: NONE,
+					value: self.tree.cast(payload, unit, at),
+					code: Symbol::of("dropped").code,
+				},
+			})
+		);
+		self.tree.block(&gone, NONE, at)
+	}
+
+	mut method& pattern(at: usize) -> usize {
+		self.at += 1;
+		let open = self.at;
+		self.expect("\{");
+		let names = Vec(Token)::new();
+		let payloads = Vec(usize)::new();
+		while !self.eat("\}") {
+			let first = self.at;
+			names.push(*self.token());
+			self.name();
+			let payload: usize = NONE;
+			if self.is("(") {
+				self.marks.mark(marks::GLUED, self.at, self.at + 1, 0);
+				self.at += 1;
+				payload = self.expression();
+				self.expect(")");
+			}
+			self.marks.mark(marks::ELEMENT, first, self.at, 0);
+			payloads.push(payload);
+			if !self.is("\}") {
+				self.expect(",");
+			}
+		}
+		self.marks.mark(marks::PATTERN, open, self.at, 0);
+		if names.len == 0 || names.len > 256 {
+			self.sources.fail(at, "a pattern has 1 to 256 variants");
+		}
+		let own = self.tree.named("self", at);
+		let tag = self.tree.part(own, "tag", at);
+		let payload = self.tree.part(own, "payload", at);
+		let held: usize = NONE;
+		let lone = false;
+		for i in 0..payloads.len {
+			let carried = *payloads.try_index(i).unwrap();
+			if carried == NONE {
+				lone = true;
+			} else {
+				held = if held == NONE {
+					carried
+				} else {
+					self.tree.joined(CARRIED, held, carried, at)
+				};
+			}
+		}
+		let empty = if held == NONE {
+			self.tree.add(Node { kind: UNIT, at: at, payload: () })
+		} else {
+			self.asked("shape", held, at)
+		};
+		let facts = Vec(usize)::new();
+		let items = Vec(usize)::new();
+		let dropped = Vec(usize)::new();
+		let owners = Vec(usize)::new();
+		let none = Vec(usize)::new();
+		let bare: usize = NONE;
+		let pair = names.len == 2;
+		if !pair {
+			facts.push(
+				self.tree.stated(
+					"tagged",
+					self.tree.joined(LT, tag, self.tree.number(names.len, at), at),
+					at,
+				)
+			);
+		}
+		for i in 0..names.len {
+			let name = names.try_index(i).unwrap().text;
+			let here = names.try_index(i).unwrap().at;
+			let carried = *payloads.try_index(i).unwrap();
+			let active = self.tagged(tag, i, pair, true, here);
+			let parameters = Vec(usize)::new();
+			let given = empty;
+			let take: usize = NONE;
+			let get: usize = NONE;
+			if carried != NONE {
+				parameters.push(self.tree.bound("payload", carried, here));
+				given = self.tree.named("payload", here);
+				let taker = Vec(usize)::new();
+				taker.push(self.own(false, here));
+				take = self.generated(
+					"take",
+					&taker,
+					carried,
+					self.tree.block(&none, self.tree.cast(payload, carried, here), here),
+					here,
+				);
+				let getter = Vec(usize)::new();
+				getter.push(self.own(true, here));
+				let lent = self.tree.cast(
+					self.tree.lent(payload, false, here),
+					self.tree.lent(carried, false, here),
+					here,
+				);
+				get = self.generated(
+					"get",
+					&getter,
+					self.tree.lent(carried, false, here),
+					self.tree.block(&none, lent, here),
+					here,
+				);
+				let member = self.asked("typeof", payload, here);
+				let result = self.tree.named("result", here);
+				self.ensure(
+					take,
+					self.tree.joined(
+						EQ,
+						result,
+						self.tree.cast(
+							self.asked("old", own, here),
+							self.tree.named(name, here),
+							here,
+						),
+						here,
+					),
+				);
+				self.ensure(
+					get,
+					self.tree.joined(
+						EQ,
+						self.asked("plane", result, here),
+						self.asked("plane", payload, here),
+						here,
+					),
+				);
+				facts.push(
+					self.tree.stated(
+						name,
+						self.tree.joined(
+							IMPLIES,
+							active,
+							self.tree.joined(EQ, member, carried, here),
+							here,
+						),
+						here,
+					)
+				);
+				let gone = Vec(usize)::new();
+				gone.push(
+					self.tree.add(Node {
+						kind: LET,
+						at: here,
+						payload: Let {
+							name: "dropped",
+							annotation: NONE,
+							value: self.tree.cast(payload, carried, here),
+							code: Symbol::of("dropped").code,
+						},
+					})
+				);
+				owners.push(active);
+				dropped.push(self.tree.block(&gone, NONE, here));
+				bare = self.unlike(bare, tag, i, pair, here);
+			}
+			let initializers = Vec(usize)::new();
+			initializers.push(self.tree.bound("payload", given, here));
+			initializers.push(
+				self.tree.bound(
+					"tag",
+					if pair {
+						self.tree.add(Node {
+							kind: BOOLEAN,
+							at: here,
+							payload: Flag { value: i == 0 },
+						})
+					} else {
+						self.tree.number(i, here)
+					},
+					here,
+				)
+			);
+			let literal = self.tree.add(Node {
+				kind: LITERAL,
+				at: here,
+				payload: Literal {
+					ty: self.tree.named("Self", here),
+					fields: self.tree.list(&initializers),
+				},
+			});
+			let make = self.generated(
+				name,
+				&parameters,
+				self.tree.named("Self", here),
+				self.tree.block(&none, literal, here),
+				here,
+			);
+			if carried != NONE {
+				self.ensure(
+					make,
+					self.tree.joined(
+						EQ,
+						self.tree.cast(
+							self.tree.named("result", here),
+							self.tree.named(name, here),
+							here,
+						),
+						given,
+						here,
+					),
+				);
+			}
+			let tester = Vec(usize)::new();
+			tester.push(self.own(true, here));
+			let is = self.generated(
+				"is",
+				&tester,
+				self.tree.named("bool", here),
+				self.tree.block(&none, active, here),
+				here,
+			);
+			self.sealed(name, here, active, make, is, take, get, true, &mut items);
+		}
+		if dropped.len != 0 {
+			let dropper = Vec(usize)::new();
+			dropper.push(self.own(false, at));
+			let chain = if lone {
+				self.unheld(payload, bare, empty, &mut facts, at)
+			} else {
+				owners.pop();
+				dropped.pop().unwrap()
+			};
+			while dropped.len != 0 {
+				chain = self.tree.add(Node {
+					kind: IF,
+					at: at,
+					payload: If {
+						condition: owners.pop().unwrap(),
+						then: dropped.pop().unwrap(),
+						otherwise: chain,
+					},
+				});
+			}
+			owners.push(chain);
+			let drop = self.generated(
+				"drop",
+				&dropper,
+				NONE,
+				self.tree.block(&owners, NONE, at),
+				at,
+			);
+			self.tree.declarations
+				.try_index(self.declaring(drop))
+				.unwrap().variant = self.tree.list(&owners);
+			items.push(drop);
+		}
+		let fields = Vec(usize)::new();
+		fields.push(
+			self.tree.bound(
+				"payload",
+				if held == NONE {
+					empty
+				} else if lone {
+					self.tree.joined(CARRIED, held, empty, at)
+				} else {
+					held
+				},
+				at,
+			)
+		);
+		fields.push(
+			self.tree.bound("tag", self.tree.named(if pair { "bool" } else { "u8" }, at), at)
+		);
+		self.tree.add(Node {
+			kind: STRUCT,
+			at: at,
+			payload: Body {
+				fields: self.tree.list(&fields),
+				items: self.tree.list(&items),
+				facts: self.tree.list(&facts),
+				traits: Tree::EMPTY,
+				only: Tree::EMPTY,
+			},
+		})
+	}
+
+	method& placed(node: usize) -> bool {
+		let found = *self.tree.nodes.try_index(node).unwrap();
+		if found.kind == FIELD {
+			return self.placed(Access::of(&found).base);
+		}
+		if found.kind == BORROW {
+			return self.placed(Borrow::of(&found).operand);
+		}
+		if found.kind == UNARY {
+			return Unary::of(&found).operator == DEREF && self.placed(Unary::of(&found).operand);
+		}
+		if found.kind == INDEX {
+			return self.placed(Index::of(&found).base) && self.placed(Index::of(&found).index);
+		}
+		found.kind == NAME || found.kind == NUMBER
+	}
+
+	mut method& matched(at: usize) -> usize {
+		let head = self.at - 1;
+		let scrutinee = self.bare();
+		let held = Vec(usize)::new();
+		let subject = scrutinee;
+		if !self.placed(scrutinee) {
+			held.push(
+				self.tree.add(Node {
+					kind: LET,
+					at: at,
+					payload: Let {
+						name: "match",
+						annotation: NONE,
+						value: scrutinee,
+						code: Symbol::of("match").code,
+					},
+				})
+			);
+			subject = self.tree.named("match", at);
+		}
+		self.marks.mark(marks::HEAD, head, self.at, 0);
+		let open = self.at;
+		self.expect("\{");
+		let tests = Vec(usize)::new();
+		let arms = Vec(usize)::new();
+		while !self.eat("\}") {
+			let arm = self.position();
+			let first = self.at;
+			let name = self.name();
+			let bound = "_";
+			if self.is("(") {
+				self.marks.mark(marks::GLUED, self.at, self.at + 1, 0);
+				self.at += 1;
+				bound = self.name();
+				self.expect(")");
+			}
+			self.expect("=>");
+			let body = self.expression();
+			self.marks.mark(marks::ARM, first, self.at, 0);
+			if !self.eat(",")
+				&& !self.is("\}")
+				&& self.tree.nodes.try_index(body).unwrap().kind != BLOCK
+			{
+				self.fail("expected `,`, found {self.shown()}");
+			}
+			let rest = name == "_";
+			if rest && (!self.is("\}") || bound != "_") {
+				self.sources.fail(arm, "`_` is the last arm and binds nothing");
+			}
+			let test: usize = if rest { NONE } else { self.tested(subject, name, arm) };
+			let statements = Vec(usize)::new();
+			if self.is("\}") && !rest {
+				statements.push(self.tree.stated("match", test, arm));
+			}
+			if bound != "_" {
+				let payload = self.tree.cast(subject, self.tree.named(name, arm), arm);
+				statements.push(
+					self.tree.add(Node {
+						kind: LET,
+						at: arm,
+						payload: Let {
+							name: bound,
+							annotation: NONE,
+							value: payload,
+							code: Symbol::of(bound).code,
+						},
+					})
+				);
+			}
+			tests.push(test);
+			arms.push(self.tree.block(&statements, body, arm));
+		}
+		self.marks.mark(marks::ARMS, open, self.at, 0);
+		if arms.len == 0 {
+			self.sources.fail(at, "a `match` has at least one arm");
+		}
+		let chain = arms.pop().unwrap();
+		tests.pop();
+		while arms.len != 0 {
+			chain = self.tree.add(Node {
+				kind: IF,
+				at: at,
+				payload: If {
+					condition: tests.pop().unwrap(),
+					then: arms.pop().unwrap(),
+					otherwise: chain,
+				},
+			});
+		}
+		if held.len == 0 { chain } else { self.tree.block(&held, chain, at) }
+	}
+
+	mut method& receiver(mutable: bool, at: usize) -> usize {
+		let own = self.tree.add(Node {
+			kind: NAME,
+			at: at,
+			payload: Named { name: "Self", code: Symbol::of("Self").code },
+		});
+		if self.is("&") {
+			self.marks.mark(marks::GLUED, self.at, self.at + 1, 0);
+			self.at += 1;
+			own = self.tree.add(Node {
+				kind: BORROW,
+				at: at,
+				payload: Borrow { mutable: mutable, constant: false, operand: own },
+			});
+		} else if mutable {
+			self.fail("expected `&`, found {self.shown()}");
+		}
+		self.tree.add(Node {
+			kind: BINDING,
+			at: at,
+			payload: Binding { name: "self", value: own, code: Symbol::of("self").code },
+		})
+	}
+
+	mut method& item_into(items: &mut Vec(usize), member: bool) {
+		let item = self.item(member);
+		if item != NONE {
+			items.push(item);
+		}
+	}
+
+	mut method& item(member: bool) -> usize {
+		let at = self.position();
+		if self.eat("use") {
+			return self.import(at);
+		}
+		if !member && self.starts("trait") {
+			self.at += 1;
+			return self.trait_item(at);
+		}
+		if !member && self.starts("prop") {
+			self.at += 1;
+			return self.prop(at);
+		}
+		if !member && self.starts("lemma") {
+			self.at += 1;
+			let declaration = self.function(false, NONE, at);
+			self.tree.declarations.try_index(declaration).unwrap().lemma = true;
+			return self.tree.add(Node {
+				kind: FUNCTION,
+				at: at,
+				payload: Function { declaration: declaration },
+			});
+		}
+		if self.is("type") && self.ahead_is(2, "<") {
+			self.at += 1;
+			return self.generic_type(at);
+		}
+		if self.bodiless && self.is("type") && self.ahead_is(2, ";") {
+			self.at += 1;
+			let name = self.name();
+			self.at += 1;
+			return self.tree.add(Node {
+				kind: CONST,
+				at: at,
+				payload: Let {
+					name: name,
+					annotation: NONE,
+					value: NONE,
+					code: Symbol::of(name).code,
+				},
+			});
+		}
+		if self.is("type") && self.ahead_is(2, "=") {
+			self.at += 1;
+			let word = self.word();
+			self.at += 1;
+			let value = self.defined();
+			if self.is("where") {
+				value = self.refined(value, at);
+			}
+			self.expect(";");
+			return self.tree.add(Node {
+				kind: CONST,
+				at: at,
+				payload: Let {
+					name: word.text,
+					annotation: NONE,
+					value: value,
+					code: word.symbol.code,
+				},
+			});
+		}
+		if self.eat("type") || self.eat("const") {
+			return self.tree.add(Node { kind: CONST, at: at, payload: self.binding() });
+		}
+		if self.eat("#") {
+			self.expect("[");
+			if self.name() != "no_inline" {
+				self.fail("the only attribute is `#[no_inline]`");
+			}
+			self.expect("]");
+			self.apart = true;
+		}
+		let mutable = member && self.is("mut") && self.ahead_is(1, "method");
+		if mutable {
+			self.at += 1;
+		}
+		let receiver: usize = if member && self.eat("method") {
+			self.receiver(mutable, at)
+		} else {
+			NONE
+		};
+		let ideal = receiver == NONE && self.eat("ideal");
+		if receiver == NONE && !self.eat("fn") {
+			self.fail("expected an item, found {self.shown()}");
+		}
+		let declaration = self.function(ideal, receiver, at);
+		if self.tree.declarations.try_index(declaration).unwrap().is_op {
+			self.expect(";");
+		}
+		self.tree.add(Node {
+			kind: FUNCTION,
+			at: at,
+			payload: Function { declaration: declaration },
+		})
+	}
+
+	mut method& refined(base: usize, at: usize) -> usize {
+		let clause = self.at;
+		self.at += 1;
+		let first = self.tree.nodes.len;
+		let facts = Vec(usize)::new();
+		let value = self.expression();
+		self.marks.mark(marks::CLAUSE, clause, self.at, 0);
+		self.marks.mark(marks::CLAUSES, clause, self.at, 0);
+		facts.push(self.tree.stated("", value, at));
+		for i in first..self.tree.nodes.len {
+			let found = *self.tree.nodes.try_index(i).unwrap();
+			if found.kind == NAME && Named::of(&found).name == "self" {
+				let whole = self.tree.named("self", found.at);
+				*self.tree.nodes.try_index(i).unwrap() = Node {
+					kind: FIELD,
+					at: found.at,
+					payload: Access { base: whole, name: "" },
+				};
+			}
+		}
+		let fields = Vec(usize)::new();
+		fields.push(self.tree.bound("", base, at));
+		let field_list = self.tree.list(&fields);
+		let fact_list = self.tree.list(&facts);
+		self.tree.add(Node {
+			kind: STRUCT,
+			at: at,
+			payload: Body {
+				fields: field_list,
+				items: Tree::EMPTY,
+				facts: fact_list,
+				traits: Tree::EMPTY,
+				only: Tree::EMPTY,
+			},
+		})
+	}
+
+	mut method& prop(at: usize) -> usize {
+		let name = self.name();
+		let open = self.at;
+		self.expect("(");
+		let parameters = Vec(usize)::new();
+		while !self.eat(")") {
+			let parameter = self.position();
+			self.marks.mark(marks::ELEMENT, self.at, self.at + 1, 0);
+			let word = self.word();
+			parameters.push(
+				self.tree.add(Node {
+					kind: BINDING,
+					at: parameter,
+					payload: Binding { name: word.text, value: NONE, code: word.symbol.code },
+				})
+			);
+			if !self.is(")") {
+				self.expect(",");
+			}
+		}
+		self.marks.mark(marks::PARAMS, open, self.at, 0);
+		self.expect("=");
+		let body = self.expression();
+		self.expect(";");
+		let list = self.tree.list(&parameters);
+		let declaration = self.tree.declare(Declaration {
+			name: name,
+			ideal: false,
+			parameters: list,
+			result: NONE,
+			requires: Tree::EMPTY,
+			ensures: Tree::EMPTY,
+			body: body,
+			is_op: false,
+			trusted: false,
+			at: at,
+			generic: false,
+			bounds: Tree::EMPTY,
+			defaults: Tree::EMPTY,
+			apart: false,
+			prop: true,
+			lemma: false,
+			captures: false,
+			variant: Tree::EMPTY,
+			inferred: NONE,
+		});
+		self.tree.add(Node {
+			kind: FUNCTION,
+			at: at,
+			payload: Function { declaration: declaration },
+		})
+	}
+
+	mut method& import(at: usize) -> usize {
+		let names = Vec(usize)::new();
+		let glob = false;
+		names.push(self.named());
+		while self.eat("::") {
+			if self.eat("*") {
+				glob = true;
+			} else {
+				names.push(self.named());
+			}
+		}
+		self.expect(";");
+		let path = self.tree.list(&names);
+		self.tree.add(Node { kind: USE, at: at, payload: Use { path: path, glob: glob } })
+	}
+
+	mut method& binding() -> Let {
+		let word = self.word();
+		self.bound(word.text, word.symbol.code)
+	}
+
+	mut method& bound(name: str, code: u64) -> Let {
+		let annotation: usize = if self.eat(":") { self.expression() } else { NONE };
+		self.expect("=");
+		let value = self.defined();
+		self.expect(";");
+		Let { name: name, annotation: annotation, value: value, code: code }
+	}
+
+	mut method& defined() -> usize {
+		let declares = self.is("pattern")
+			&& self.ahead_is(1, "\{")
+			&& self.ahead(2).kind == WORD
+			&& (self.ahead_is(3, "(") || self.ahead_is(3, ",") || self.ahead_is(3, "\}"));
+		if declares { self.pattern(self.position()) } else { self.expression() }
+	}
+
+	mut method& function(ideal: bool, receiver: usize, at: usize) -> usize {
+		let apart = self.apart;
+		self.apart = false;
+		let name = if self.is("(") { "" } else { self.name() };
+		let names = Vec(usize)::new();
+		let bounds = Vec(usize)::new();
+		let defaults = Vec(usize)::new();
+		self.generics(&mut names, &mut bounds, &mut defaults);
+		let open = self.at;
+		self.expect("(");
+		let parameters = Vec(usize)::new();
+		if receiver != NONE {
+			parameters.push(receiver);
+		}
+		while !self.eat(")") {
+			let first = self.at;
+			parameters.push(self.parameter());
+			self.marks.mark(marks::ELEMENT, first, self.at, 0);
+			if !self.is(")") {
+				self.expect(",");
+			}
+		}
+		self.marks.mark(marks::PARAMS, open, self.at, 0);
+		let inferred: usize = NONE;
+		if self.is("->") && self.ahead_is(1, "infer") {
+			self.at += 2;
+			inferred = self.tree.list(&Vec(usize)::new());
+		} else if self.is("->") && self.ahead_is(1, "impl") {
+			self.at += 2;
+			let wanted = Vec(usize)::new();
+			wanted.push(self.binary(TIGHTEST, false));
+			while self.eat("+") {
+				wanted.push(self.binary(TIGHTEST, false));
+			}
+			inferred = self.tree.list(&wanted);
+		}
+		let result: usize = if self.eat("->") { self.bare() } else { NONE };
+		if result != NONE {
+			self.counted(result);
+		}
+		let requires = Vec(usize)::new();
+		let ensures = Vec(usize)::new();
+		let same = Vec(usize)::new();
+		let clauses = self.at;
+		while self.is("where") || self.is("ensures") {
+			let promised = self.is("ensures");
+			let clause = self.at;
+			self.at += 1;
+			if promised {
+				ensures.push(self.oriented(self.bare()));
+			} else {
+				let rest = self.lifted(self.bare(), &names, &mut same);
+				if rest != NONE {
+					requires.push(rest);
+				}
+			}
+			self.marks.mark(marks::CLAUSE, clause, self.at, 0);
+		}
+		let trust = self.at;
+		let trusted = self.eat("by");
+		if trusted {
+			self.trustme();
+			self.marks.mark(marks::CLAUSE, trust, self.at, 0);
+		}
+		let operation = self.at;
+		let is_op = self.eat("=");
+		let body: usize = if is_op {
+			self.expression()
+		} else if self.bodiless && self.eat(";") {
+			NONE
+		} else {
+			self.block()
+		};
+		if is_op {
+			self.marks.mark(marks::CLAUSE, operation, self.at, 0);
+		}
+		self.marks.mark(marks::CLAUSES, clauses, if is_op { self.at } else { operation }, 0);
+		if inferred != NONE && body == NONE {
+			self.sources.fail(
+				at,
+				"a trait member writes its result type; a type each `impl` picks is `type Out;`",
+			);
+		}
+		let list = self.tree.list(&parameters);
+		let required = self.tree.list(&requires);
+		let ensured = self.tree.list(&ensures);
+		let declaration = self.tree.declare(Declaration {
+			name: name,
+			ideal: ideal,
+			parameters: list,
+			result: result,
+			requires: required,
+			ensures: ensured,
+			body: body,
+			is_op: is_op,
+			trusted: trusted,
+			at: at,
+			generic: false,
+			bounds: Tree::EMPTY,
+			defaults: Tree::EMPTY,
+			apart: apart,
+			prop: false,
+			lemma: false,
+			captures: false,
+			variant: Tree::EMPTY,
+			inferred: inferred,
+		});
+		if names.len == 0 {
+			return declaration;
+		}
+		if defaults.len != 0 {
+			self.sources.fail(
+				self.tree.nodes.try_index(defaults[0]).unwrap().at,
+				"a function's type parameters are told from its arguments; only a type or a trait gives one a default",
+			);
+		}
+		let made = self.tree.add(Node {
+			kind: FUNCTION,
+			at: at,
+			payload: Function { declaration: declaration },
+		});
+		self.template(name, &names, &bounds, &defaults, &same, made, "fn", at)
+	}
+
+	mut method& lifted(condition: usize, names: &Vec(usize), same: &mut Vec(usize)) -> usize {
+		let equation = self.oriented(condition);
+		if self.equates(equation, names) {
+			same.push(equation);
+			return NONE;
+		}
+		let node = *self.tree.nodes.try_index(condition).unwrap();
+		if node.kind != BINARY || Binary::of(&node).operator != AND {
+			self.unconditional(condition, names);
+			return equation;
+		}
+		let left = self.lifted(Binary::of(&node).left, names, same);
+		let right = self.lifted(Binary::of(&node).right, names, same);
+		if left == NONE {
+			return right;
+		}
+		if right == NONE {
+			return left;
+		}
+		self.tree.joined(AND, left, right, node.at)
+	}
+
+	mut method& unconditional(condition: usize, names: &Vec(usize)) {
+		if self.equates(self.oriented(condition), names) {
+			self.sources.fail(
+				self.tree.nodes.try_index(condition).unwrap().at,
+				"two types said to be equal under `||`, `=>`, `<=>` or `!` tell the body nothing: a `where` says it alone or joined with `&&`",
+			);
+		}
+		let node = *self.tree.nodes.try_index(condition).unwrap();
+		if node.kind == UNARY && Unary::of(&node).operator == NOT {
+			self.unconditional(Unary::of(&node).operand, names);
+		} else if node.kind == BINARY
+			&& (Binary::of(&node).operator == AND
+				|| Binary::of(&node).operator == OR
+				|| Binary::of(&node).operator == IMPLIES
+				|| Binary::of(&node).operator == IFF)
+		{
+			self.unconditional(Binary::of(&node).left, names);
+			self.unconditional(Binary::of(&node).right, names);
+		}
+	}
+
+	mut method& oriented(condition: usize) -> usize {
+		let node = *self.tree.nodes.try_index(condition).unwrap();
+		if node.kind != BINARY
+			|| Binary::of(&node).operator != EQ
+			|| self.tree.nodes.try_index(Binary::of(&node).right).unwrap().kind != PATH
+			|| self.tree.nodes.try_index(Binary::of(&node).left).unwrap().kind == PATH
+		{
+			return condition;
+		}
+		self.tree.joined(EQ, Binary::of(&node).right, Binary::of(&node).left, node.at)
+	}
+
+	method& equates(condition: usize, names: &Vec(usize)) -> bool {
+		let node = self.tree.nodes.try_index(condition).unwrap();
+		if node.kind != BINARY || Binary::of(node).operator != EQ {
+			return false;
+		}
+		let left = self.tree.nodes.try_index(Binary::of(node).left).unwrap();
+		if left.kind != PATH || self.calls(Binary::of(node).right, "typeof") {
+			return false;
+		}
+		let base = self.tree.nodes.try_index(Access::of(left).base).unwrap();
+		self.names(Access::of(left).base, names)
+			|| (base.kind == NAME
+				&& Named::of(base).name == "Self"
+				&& self.names(Binary::of(node).right, names))
+	}
+
+	method& calls(node: usize, name: str) -> bool {
+		let found = self.tree.nodes.try_index(node).unwrap();
+		if found.kind != CALL {
+			return false;
+		}
+		let callee = self.tree.nodes.try_index(Call::of(found).callee).unwrap();
+		callee.kind == NAME && Named::of(callee).name == name
+	}
+
+	method& names(node: usize, names: &Vec(usize)) -> bool {
+		let found = self.tree.nodes.try_index(node).unwrap();
+		if found.kind != NAME {
+			return false;
+		}
+		for i in 0..names.len {
+			let named = self.tree.nodes.try_index(*names.index(i)).unwrap();
+			if named.kind == BINDING && Binding::of(named).name == Named::of(found).name {
+				return true;
+			}
+		}
+		false
+	}
+
+	method& counted(annotation: usize) {
+		let node = *self.tree.nodes.try_index(annotation).unwrap();
+		if node.kind == BORROW {
+			self.counted(Borrow::of(&node).operand);
+		}
+		if node.kind == BINARY {
+			self.counted(Binary::of(&node).left);
+			self.counted(Binary::of(&node).right);
+		}
+		if node.kind != CALL {
+			return;
+		}
+		let call = Call::of(&node);
+		let callee = *self.tree.nodes.try_index(call.callee).unwrap();
+		let stated = callee.kind != NAME || Named::of(&callee).name != "array_head";
+		for i in 0..self.tree.count(call.arguments) {
+			let argument = self.tree.expect(self.tree.item(call.arguments, i), BINDING);
+			stated = stated || Binding::of(&argument).name == "n";
+			self.counted(Binding::of(&argument).value);
+		}
+		if !stated {
+			self.sources.fail(
+				callee.at,
+				"an `array_head` in a signature or a field says how many items it has: `array_head(T, n: ideal len)`",
+			);
+		}
+	}
+
+	mut method& parameter() -> usize {
+		let at = self.position();
+		let word = self.word();
+		self.expect(":");
+		let annotation = self.expression();
+		self.counted(annotation);
+		self.tree.add(Node {
+			kind: BINDING,
+			at: at,
+			payload: Binding { name: word.text, value: annotation, code: word.symbol.code },
+		})
+	}
+
+	mut method& body() -> Body {
+		let open = self.at;
+		self.expect("\{");
+		let fields = Vec(usize)::new();
+		let facts = Vec(usize)::new();
+		let names = Vec(str)::new();
+		while !self.eat("\}") {
+			let at = self.position();
+			let first = self.at;
+			let erased = self.is("ideal") && self.ahead(1).kind == WORD;
+			if erased {
+				self.at += 1;
+			}
+			let name = self.name();
+			if names.contains(&name) {
+				self.sources.fail(
+					at,
+					"the field `{name}` is declared again here; a struct has one field of each name",
+				);
+			}
+			names.push(name);
+			self.expect(":");
+			self.fielding = true;
+			let annotation = self.expression();
+			self.fielding = false;
+			self.counted(annotation);
+			let stated = if erased {
+				self.tree.add(Node {
+					kind: UNARY,
+					at: at,
+					payload: Unary { operator: ERASED, operand: annotation },
+				})
+			} else {
+				annotation
+			};
+			fields.push(
+				self.tree.add(Node {
+					kind: BINDING,
+					at: at,
+					payload: Binding { name: name, value: stated, code: Symbol::of(name).code },
+				})
+			);
+			self.expect(";");
+			self.marks.mark(marks::STATEMENT, first, self.at, 0);
+		}
+		self.marks.mark(marks::FIELDS, open, self.at, 0);
+		if self.is("where") && self.ahead_is(1, "\{") {
+			self.at += 2;
+			let facts_open = self.at - 1;
+			while !self.eat("\}") {
+				let first = self.at;
+				facts.push(self.fact(false));
+				self.marks.mark(marks::STATEMENT, first, self.at, 0);
+			}
+			self.marks.mark(marks::FACTS, facts_open, self.at, 0);
+		}
+		let field_list = self.tree.list(&fields);
+		let item_list: usize = if self.eat("impl") {
+			self.members(Tree::EMPTY)
+		} else {
+			Tree::EMPTY
+		};
+		let fact_list = self.tree.list(&facts);
+		Body {
+			fields: field_list,
+			items: item_list,
+			facts: fact_list,
+			traits: Tree::EMPTY,
+			only: Tree::EMPTY,
+		}
+	}
+
+	mut method& trustme() {
+		self.expect("\{");
+		if !self.eat("trustme") {
+			self.fail("expected `trustme`, found {self.shown()}");
+		}
+		self.expect("\}");
+	}
+
+	mut method& fact(statement: bool) -> usize {
+		let at = self.position();
+		if !self.eat("fact") {
+			self.fail("expected `fact`, found {self.shown()}");
+		}
+		let name = self.name();
+		self.expect("=");
+		let value = self.expression();
+		let trusted = statement && self.eat("by");
+		if trusted {
+			self.trustme();
+		}
+		self.expect(";");
+		self.tree.add(Node {
+			kind: FACT,
+			at: at,
+			payload: Fact { name: name, value: value, trusted: trusted },
+		})
+	}
+
+	mut method& update(at: usize) -> usize {
+		let target = self.bare();
+		if !self.eat("with") {
+			self.fail("expected `with`, found {self.shown()}");
+		}
+		let open = self.at;
+		self.expect("\{");
+		let lines = Vec(usize)::new();
+		while !self.eat("\}") {
+			let first = self.at;
+			lines.push(self.expression());
+			self.expect(";");
+			self.marks.mark(marks::STATEMENT, first, self.at, 0);
+		}
+		self.marks.mark(marks::LINES, open, self.at, 0);
+		if !self.eat("by") {
+			self.fail("expected `by`, found {self.shown()}");
+		}
+		let body = self.block();
+		let list = self.tree.list(&lines);
+		self.tree.add(Node {
+			kind: UPDATE,
+			at: at,
+			payload: Update { target: target, lines: list, body: body },
+		})
+	}
+
+	method& starts(word: Symbol) -> bool {
+		self.is(word) && self.ahead(1).kind == WORD
+	}
+
+	mut method& block() -> usize {
+		let open = self.position();
+		let first = self.at;
+		self.expect("\{");
+		let statements = Vec(usize)::new();
+		let tail: usize = NONE;
+		while !self.eat("\}") {
+			if self.eat(";") {
+				continue;
+			}
+			let start = self.at;
+			let statement = self.statement();
+			let kind = self.tree.nodes.try_index(statement).unwrap().kind;
+			if (kind == UPDATE && self.is("\}"))
+				|| (is_expression(kind) && !self.finish_statement(statement))
+			{
+				tail = statement;
+				self.marks.mark(marks::STATEMENT, start, self.at, 0);
+				self.expect("\}");
+				break;
+			}
+			self.marks.mark(marks::STATEMENT, start, self.at, 0);
+			statements.push(statement);
+		}
+		self.marks.mark(marks::BLOCK, first, self.at, 0);
+		let list = self.tree.list(&statements);
+		self.tree.add(Node {
+			kind: BLOCK,
+			at: open,
+			payload: Block { statements: list, tail: tail },
+		})
+	}
+
+	mut method& finish_statement(expression: usize) -> bool {
+		let kind = self.tree.nodes.try_index(expression).unwrap().kind;
+		if self.is("\}") {
+			return false;
+		}
+		if self.eat(";") || kind == IF || kind == BLOCK {
+			return true;
+		}
+		self.fail("expected `;`, found {self.shown()}")
+	}
+
+	mut method& statement() -> usize {
+		let at = self.position();
+		let symbol = self.token().symbol;
+		if symbol == "let" {
+			self.at += 1;
+			if self.eat("(") {
+				return self.unpack(at);
+			}
+			return self.tree.add(Node { kind: LET, at: at, payload: self.binding() });
+		}
+		if symbol == "while" {
+			self.at += 1;
+			return self.loop_while(at);
+		}
+		if symbol == "for" {
+			self.at += 1;
+			return self.loop_over(at);
+		}
+		if symbol == "break" {
+			self.at += 1;
+			self.expect(";");
+			return self.tree.add(Node { kind: BREAK, at: at, payload: () });
+		}
+		if symbol == "continue" {
+			self.at += 1;
+			self.expect(";");
+			return self.tree.add(Node { kind: CONTINUE, at: at, payload: () });
+		}
+		if symbol == "return" {
+			self.at += 1;
+			return self.give_back(at);
+		}
+		if symbol == "if" || symbol == "\{" {
+			return self.primary();
+		}
+		if symbol == "@" {
+			self.at += 1;
+			let name = self.name();
+			self.expect(";");
+			return self.tree.add(Node { kind: MARKER, at: at, payload: Marker { name: name } });
+		}
+		if self.starts("fact") {
+			return self.fact(true);
+		}
+		if self.starts("update") {
+			self.at += 1;
+			return self.update(at);
+		}
+		self.assignment(at)
+	}
+
+	mut method& unpack(at: usize) -> usize {
+		let open = self.at - 1;
+		let names = Vec(usize)::new();
+		while !self.eat(")") {
+			names.push(self.at);
+			self.marks.mark(marks::ELEMENT, self.at, self.at + 1, 0);
+			self.name();
+			if !self.is(")") {
+				self.expect(",");
+			}
+		}
+		self.marks.mark(marks::TUPLE, open, self.at, 0);
+		let whole = self.tree.add(Node { kind: LET, at: at, payload: self.bound("", 0) });
+		let tuple = self.tree.add(Node {
+			kind: NAME,
+			at: self.position(),
+			payload: Named { name: "", code: Symbol::of("").code },
+		});
+		let parts = Vec(usize)::new();
+		for i in 0..names.len {
+			let name = *self.tokens.try_index(*names.try_index(i).unwrap()).unwrap();
+			let member = self.tree.add(Node {
+				kind: FIELD,
+				at: name.at,
+				payload: Access { base: tuple, name: "{i}".leak().as_str() },
+			});
+			parts.push(
+				self.tree.add(Node {
+					kind: LET,
+					at: at,
+					payload: Let {
+						name: name.text,
+						annotation: NONE,
+						value: member,
+						code: Symbol::of(name.text).code,
+					},
+				})
+			);
+		}
+		self.tree.add(Node {
+			kind: UNPACK,
+			at: at,
+			payload: Unpack { whole: whole, parts: self.tree.list(&parts) },
+		})
+	}
+
+	mut method& tuple(first: usize, start: usize, at: usize) -> usize {
+		let members = Vec(usize)::new();
+		members.push(
+			self.tree.add(Node {
+				kind: BINDING,
+				at: start,
+				payload: Binding { name: "0", value: first, code: Symbol::of("0").code },
+			})
+		);
+		while !self.eat(")") {
+			let member = self.position();
+			let first = self.at;
+			let value = self.expression();
+			self.marks.mark(marks::ELEMENT, first, self.at, 0);
+			let name = "{members.len}".leak().as_str();
+			members.push(
+				self.tree.add(Node {
+					kind: BINDING,
+					at: member,
+					payload: Binding { name: name, value: value, code: Symbol::of(name).code },
+				})
+			);
+			if !self.is(")") {
+				self.expect(",");
+			}
+		}
+		self.tree.add(Node {
+			kind: LITERAL,
+			at: at,
+			payload: Literal { ty: NONE, fields: self.tree.list(&members) },
+		})
+	}
+
+	mut method& give_back(at: usize) -> usize {
+		let value: usize = if self.is(";") { NONE } else { self.expression() };
+		self.expect(";");
+		self.tree.add(Node { kind: RETURN, at: at, payload: Return { value: value } })
+	}
+
+	mut method& assignment(at: usize) -> usize {
+		let target = self.expression();
+		if self.eat("=") {
+			let value = self.expression();
+			self.expect(";");
+			return self.tree.add(Node {
+				kind: ASSIGN,
+				at: at,
+				payload: Assign { target: target, value: value },
+			});
+		}
+		let operator = compound_operator(self.token().symbol);
+		if operator == NO_OPERATOR {
+			return target;
+		}
+		self.at += 1;
+		let operand = self.expression();
+		self.expect(";");
+		let value = self.tree.add(Node {
+			kind: BINARY,
+			at: at,
+			payload: Binary { operator: operator, left: target, right: operand },
+		});
+		self.tree.add(Node {
+			kind: ASSIGN,
+			at: at,
+			payload: Assign { target: target, value: value },
+		})
+	}
+
+	mut method& loop_while(at: usize) -> usize {
+		let head = self.at - 1;
+		let condition = self.bare();
+		self.marks.mark(marks::HEAD, head, self.at, 0);
+		let body = self.block();
+		self.tree.add(Node {
+			kind: WHILE,
+			at: at,
+			payload: While { condition: condition, body: body },
+		})
+	}
+
+	mut method& bracketed(name: str, at: usize, head: usize) -> Option(usize) {
+		let start = self.at;
+		let marked = self.marks.items.len;
+		if !self.eat("(") {
+			return Option(usize)::none();
+		}
+		let from = self.binary(LOWEST, true);
+		if self.eat("..") {
+			let to = self.binary(LOWEST, true);
+			if self.eat(")") && self.is("\{") {
+				self.marks.mark(marks::HEAD, head, self.at, 0);
+				let body = self.block();
+				return Option(usize)::some(
+					self.tree.add(Node {
+						kind: FOR,
+						at: at,
+						payload: For { name: name, from: from, to: to, body: body },
+					})
+				);
+			}
+		}
+		self.at = start;
+		self.marks.rewind(marked);
+		Option(usize)::none()
+	}
+
+	mut method& loop_over(at: usize) -> usize {
+		let head = self.at - 1;
+		let name = self.name();
+		if !self.eat("in") {
+			self.fail("expected `in`");
+		}
+		let counted = self.bracketed(name, at, head);
+		if counted.is_some() {
+			return counted.unwrap();
+		}
+		let from = self.bare();
+		if !self.eat("..") {
+			self.marks.mark(marks::HEAD, head, self.at, 0);
+			let body = self.block();
+			return self.tree.add(Node {
+				kind: EACH,
+				at: at,
+				payload: Each { name: name, iterable: from, body: body },
+			});
+		}
+		let to = self.bare();
+		self.marks.mark(marks::HEAD, head, self.at, 0);
+		let body = self.block();
+		self.tree.add(Node {
+			kind: FOR,
+			at: at,
+			payload: For { name: name, from: from, to: to, body: body },
+		})
+	}
+
+	mut method& expression() -> usize {
+		let low = self.binary(LOWEST, true);
+		let at = self.position();
+		if !self.eat("..") {
+			return low;
+		}
+		let high = self.binary(LOWEST, true);
+		if self.is("..") {
+			self.fail("a range has two bounds, as in `low..high`");
+		}
+		let fields = Vec(usize)::new();
+		fields.push(self.tree.bound("low", low, at));
+		fields.push(self.tree.bound("high", high, at));
+		let ty = self.tree.named("std", at);
+		ty = self.tree.add(Node {
+			kind: PATH,
+			at: at,
+			payload: Access { base: ty, name: "range" },
+		});
+		ty = self.tree.add(Node {
+			kind: PATH,
+			at: at,
+			payload: Access { base: ty, name: "Range" },
+		});
+		let list = self.tree.list(&fields);
+		self.tree.add(Node { kind: LITERAL, at: at, payload: Literal { ty: ty, fields: list } })
+	}
+
+	mut method& bare() -> usize {
+		self.binary(LOWEST, false)
+	}
+
+	mut method& binary(lowest: usize, literals: bool) -> usize {
+		let first = self.at;
+		let left = self.cast(literals);
+		while true {
+			let token = self.token();
+			let operator = token.operator;
+			if operator == NO_OPERATOR
+				|| level(operator) < lowest
+				|| (self.angled && operator == SHR)
+			{
+				break;
+			}
+			let at = token.at;
+			let sign = self.at;
+			self.at += 1;
+			let right = self.binary(level(operator) + 1, literals);
+			self.marks.mark(marks::BINARY, first, self.at, sign);
+			left = self.tree.add(Node {
+				kind: BINARY,
+				at: at,
+				payload: Binary { operator: operator, left: left, right: right },
+			});
+		}
+		left
+	}
+
+	mut method& cast(literals: bool) -> usize {
+		let value = self.unary(literals);
+		while self.is("as") || self.is("is") {
+			let at = self.position();
+			self.at += 1;
+			if self.tokens.try_index(self.at - 1).unwrap().symbol == "is" {
+				value = self.tested(value, self.name(), at);
+			} else {
+				value = self.tree.cast(value, self.unary(literals), at);
+			}
+		}
+		value
+	}
+
+	mut method& unary(literals: bool) -> usize {
+		let at = self.position();
+		if self.eat("&") {
+			let mutable = self.eat("mut");
+			let constant = !mutable && self.eat("const");
+			let operand = self.unary(literals);
+			return self.tree.add(Node {
+				kind: BORROW,
+				at: at,
+				payload: Borrow { mutable: mutable, constant: constant, operand: operand },
+			});
+		}
+		if self.is("-") && self.ahead(1).kind == DECIMAL {
+			self.at += 2;
+			return self.decimal(true, at);
+		}
+		let operator: usize = if self.is("-") {
+			NEG
+		} else if self.is("!") {
+			NOT
+		} else if self.is("*") {
+			DEREF
+		} else {
+			NO_OPERATOR
+		};
+		if operator == NO_OPERATOR {
+			return self.postfix(literals);
+		}
+		self.at += 1;
+		let operand = self.unary(literals);
+		self.tree.add(Node {
+			kind: UNARY,
+			at: at,
+			payload: Unary { operator: operator, operand: operand },
+		})
+	}
+
+	mut method& arguments() -> usize {
+		let open = self.at - 1;
+		let arguments = Vec(usize)::new();
+		while !self.eat(")") {
+			let at = self.position();
+			let first = self.at;
+			let named = self.token().kind == WORD && self.ahead_is(1, ":");
+			let name = if named { self.name() } else { "" };
+			if named {
+				self.at += 1;
+				if self.is("ideal") && !self.ahead_is(1, "fn") {
+					self.at += 1;
+				}
+			}
+			let value = self.expression();
+			self.marks.mark(marks::ELEMENT, first, self.at, 0);
+			arguments.push(
+				self.tree.add(Node {
+					kind: BINDING,
+					at: at,
+					payload: Binding { name: name, value: value, code: Symbol::of(name).code },
+				})
+			);
+			if !self.is(")") {
+				self.expect(",");
+			}
+		}
+		self.marks.mark(marks::CALL, open, self.at, 0);
+		self.tree.list(&arguments)
+	}
+
+	mut method& recalled(value: usize, at: usize) -> usize {
+		let name = self.name();
+		let arguments = Vec(usize)::new();
+		arguments.push(self.tree.bound("", self.tree.named(name, at), at));
+		arguments.push(self.tree.bound("", value, at));
+		let callee = self.tree.named("@", at);
+		self.tree.add(Node {
+			kind: CALL,
+			at: at,
+			payload: Call { callee: callee, arguments: self.tree.list(&arguments) },
+		})
+	}
+
+	mut method& postfix(literals: bool) -> usize {
+		let first = self.at;
+		let value = self.primary();
+		let primary = self.at;
+		while true {
+			let at = self.position();
+			let symbol = self.token().symbol;
+			if symbol == "(" {
+				self.at += 1;
+				value = self.call(value, at);
+			} else if symbol == "." {
+				self.at += 1;
+				let name = self.name();
+				value = self.tree.add(Node {
+					kind: FIELD,
+					at: at,
+					payload: Access { base: value, name: name },
+				});
+			} else if symbol == "<" && self.applies() {
+				let arguments = self.applied();
+				value = self.tree.add(Node {
+					kind: CALL,
+					at: at,
+					payload: Call { callee: value, arguments: arguments },
+				});
+			} else if symbol == "::" && self.ahead_is(1, "<") {
+				self.at += 1;
+			} else if symbol == "::" {
+				self.at += 1;
+				let name = self.name();
+				value = self.tree.add(Node {
+					kind: PATH,
+					at: at,
+					payload: Access { base: value, name: name },
+				});
+			} else if symbol == "[" {
+				let open = self.at;
+				self.at += 1;
+				let index = self.binary(LOWEST, true);
+				if self.eat("..") {
+					let to = self.binary(LOWEST, true);
+					index = self.tree.add(Node {
+						kind: BINARY,
+						at: at,
+						payload: Binary { operator: RANGE, left: index, right: to },
+					});
+				}
+				self.expect("]");
+				self.marks.mark(marks::INDEX, open, self.at, 0);
+				value = self.tree.add(Node {
+					kind: INDEX,
+					at: at,
+					payload: Index { base: value, index: index },
+				});
+			} else if literals && self.starts_literal(value) {
+				value = self.literal(value, at);
+			} else if symbol == "@" {
+				self.at += 1;
+				value = self.recalled(value, at);
+			} else {
+				break;
+			}
+		}
+		if self.at > primary {
+			self.marks.mark(marks::CHAIN, first, self.at, 0);
+		}
+		value
+	}
+
+	mut method& call(callee: usize, at: usize) -> usize {
+		let arguments = self.arguments();
+		let node = self.tree.nodes.try_index(callee).unwrap();
+		if node.kind != NAME || Named::of(node).name != "make_type" {
+			return self.tree.add(Node {
+				kind: CALL,
+				at: at,
+				payload: Call { callee: callee, arguments: arguments },
+			});
+		}
+		let items: usize = if self.eat("impl") { self.members(Tree::EMPTY) } else { Tree::EMPTY };
+		self.tree.add(Node {
+			kind: MAKE_TYPE,
+			at: at,
+			payload: MakeType { arguments: arguments, items: items, traits: Tree::EMPTY },
+		})
+	}
+
+	method& starts_literal(value: usize) -> bool {
+		let kind = self.tree.nodes.try_index(value).unwrap().kind;
+		let names_type = kind == NAME || kind == PATH || kind == CALL;
+		let field = self.ahead(1).kind == WORD && self.ahead_is(2, ":");
+		names_type && self.is("\{") && (self.ahead_is(1, "\}") || field)
+	}
+
+	mut method& literal(of: usize, at: usize) -> usize {
+		let open = self.at;
+		self.at += 1;
+		let fields = Vec(usize)::new();
+		while !self.eat("\}") {
+			let field = self.position();
+			let first = self.at;
+			let word = self.word();
+			self.expect(":");
+			let value = self.expression();
+			self.marks.mark(marks::ELEMENT, first, self.at, 0);
+			fields.push(
+				self.tree.add(Node {
+					kind: BINDING,
+					at: field,
+					payload: Binding { name: word.text, value: value, code: word.symbol.code },
+				})
+			);
+			if !self.is("\}") {
+				self.expect(",");
+			}
+		}
+		self.marks.mark(marks::LITERAL, open, self.at, 0);
+		let list = self.tree.list(&fields);
+		self.tree.add(Node { kind: LITERAL, at: at, payload: Literal { ty: of, fields: list } })
+	}
+
+	mut method& decimal(negative: bool, at: usize) -> usize {
+		let token = *self.tokens.try_index(self.at - 1).unwrap();
+		let digits = if negative { token.value.neg() } else { token.value };
+		let places = Integer128::from(token.places.into_u64());
+		let arguments = Vec(usize)::new();
+		arguments.push(
+			self.plain(
+				self.tree.add(Node { kind: NUMBER, at: at, payload: Number { value: digits } }),
+				at,
+			)
+		);
+		arguments.push(
+			self.plain(
+				self.tree.add(Node { kind: NUMBER, at: at, payload: Number { value: places } }),
+				at,
+			)
+		);
+		let callee = self.tree.add(Node {
+			kind: NAME,
+			at: at,
+			payload: Named { name: "decimal", code: Symbol::of("decimal").code },
+		});
+		self.tree.add(Node {
+			kind: CALL,
+			at: at,
+			payload: Call { callee: callee, arguments: self.tree.list(&arguments) },
+		})
+	}
+
+	mut method& plain(value: usize, at: usize) -> usize {
+		self.tree.add(Node {
+			kind: BINDING,
+			at: at,
+			payload: Binding { name: "", value: value, code: Symbol::of("").code },
+		})
+	}
+
+	mut method& primary() -> usize {
+		let at = self.position();
+		let kind = self.token().kind;
+		if kind == NUMERAL {
+			let value = self.token().value;
+			self.at += 1;
+			return self.tree.add(Node { kind: NUMBER, at: at, payload: Number { value: value } });
+		}
+		if kind == DECIMAL {
+			self.at += 1;
+			return self.decimal(false, at);
+		}
+		if kind == QUOTE {
+			let bytes = self.take_text();
+			return self.tree.add(Node { kind: TEXT, at: at, payload: Text { bytes: bytes } });
+		}
+		if kind == FORMAT_OPEN {
+			return self.format(at);
+		}
+		if kind == WORD {
+			return self.worded(at);
+		}
+		if self.eat("(") {
+			if self.eat(")") {
+				return self.tree.add(Node { kind: UNIT, at: at, payload: () });
+			}
+			let start = self.position();
+			let open = self.at - 1;
+			let inner = self.expression();
+			if self.eat(",") {
+				self.marks.mark(marks::ELEMENT, open + 1, self.at - 1, 0);
+				let made = self.tuple(inner, start, at);
+				self.marks.mark(marks::TUPLE, open, self.at, 0);
+				return made;
+			}
+			self.expect(")");
+			return inner;
+		}
+		if self.eat("[") {
+			return self.list(at);
+		}
+		if self.is("\{") {
+			return self.block();
+		}
+		self.fail("expected an expression, found {self.shown()}")
+	}
+
+	mut method& format(at: usize) -> usize {
+		self.at += 1;
+		let pieces = Vec(usize)::new();
+		while self.token().kind != FORMAT_CLOSE {
+			if self.token().kind == QUOTE {
+				let piece = self.position();
+				let bytes = self.take_text();
+				pieces.push(
+					self.tree.add(Node { kind: PIECE, at: piece, payload: Text { bytes: bytes } })
+				);
+				continue;
+			}
+			self.at += 1;
+			pieces.push(self.expression());
+			if self.token().kind != HOLE_CLOSE {
+				self.fail("expected `\}`, found {self.shown()}");
+			}
+			self.at += 1;
+		}
+		self.at += 1;
+		let list = self.tree.list(&pieces);
+		self.tree.add(Node { kind: FORMAT, at: at, payload: Items { items: list } })
+	}
+
+	mut method& list(at: usize) -> usize {
+		let open = self.at - 1;
+		let elements = Vec(usize)::new();
+		while !self.eat("]") {
+			let first = self.at;
+			elements.push(self.expression());
+			self.marks.mark(marks::ELEMENT, first, self.at, 0);
+			if elements.len == 1 && self.eat(";") {
+				let count = self.expression();
+				self.expect("]");
+				return self.tree.add(Node {
+					kind: REPEAT,
+					at: at,
+					payload: Repeat { value: elements[0], count: count },
+				});
+			}
+			if !self.is("]") {
+				self.expect(",");
+			}
+		}
+		self.marks.mark(marks::ARRAY, open, self.at, 0);
+		let list = self.tree.list(&elements);
+		self.tree.add(Node { kind: LIST, at: at, payload: Items { items: list } })
+	}
+
+	mut method& worded(at: usize) -> usize {
+		let word = self.token().symbol;
+		let text = self.take_text();
+		if word == "true" || word == "false" {
+			return self.tree.add(Node {
+				kind: BOOLEAN,
+				at: at,
+				payload: Flag { value: word == "true" },
+			});
+		}
+		if word == "if" {
+			return self.conditional(at);
+		}
+		if word == "match" {
+			return self.matched(at);
+		}
+		if word == "struct" {
+			let body = self.body();
+			return self.tree.add(Node { kind: STRUCT, at: at, payload: body });
+		}
+		let first = self.at - 1;
+		if (word == "fn" && self.is("(")) || (word == "ideal" && self.eat("fn")) {
+			let declaration = self.function(word == "ideal", NONE, at);
+			self.marks.mark(marks::CLOSURE, first, self.at, 0);
+			return self.tree.add(Node {
+				kind: FUNCTION,
+				at: at,
+				payload: Function { declaration: declaration },
+			});
+		}
+		if word == "forall" {
+			self.marks.mark(marks::GLUED, self.at, self.at + 1, 0);
+			self.expect("(");
+			let name = self.name();
+			self.expect(":");
+			let annotation = self.expression();
+			self.expect(")");
+			let guard: usize = if self.eat("where") { self.bare() } else { NONE };
+			let body = self.block();
+			self.marks.mark(marks::FORALL, first, self.at, 0);
+			return self.tree.add(Node {
+				kind: FORALL,
+				at: at,
+				payload: Forall { name: name, annotation: annotation, guard: guard, body: body },
+			});
+		}
+		self.tree.add(Node { kind: NAME, at: at, payload: Named { name: text, code: word.code } })
+	}
+
+	mut method& conditional(at: usize) -> usize {
+		let first = self.at - 1;
+		let condition = self.bare();
+		self.marks.mark(marks::HEAD, first, self.at, 0);
+		let then = self.block();
+		let otherwise: usize = NONE;
+		if self.eat("else") {
+			if self.is("if") {
+				otherwise = self.primary();
+			} else {
+				otherwise = self.block();
+			}
+		}
+		self.marks.mark(marks::IF, first, self.at, 0);
+		self.tree.add(Node {
+			kind: IF,
+			at: at,
+			payload: If { condition: condition, then: then, otherwise: otherwise },
+		})
+	}
 }
 
 fn in_arguments(token: &Token) -> bool {
-    let symbol = token.symbol;
-    if token.kind == WORD {
-        return symbol != "where" && symbol != "ensures" && symbol != "as" && symbol != "by" && symbol != "if" && symbol != "else";
-    }
-    token.kind == NUMERAL || symbol == "::" || symbol == "," || symbol == "&" || symbol == "|" || symbol == "(" || symbol == ")" || symbol == ":"
+	let symbol = token.symbol;
+	if token.kind == WORD {
+		return symbol != "where"
+			&& symbol != "ensures"
+			&& symbol != "as"
+			&& symbol != "by"
+			&& symbol != "if"
+			&& symbol != "else";
+	}
+	token.kind == NUMERAL
+		|| symbol == "::"
+		|| symbol == ","
+		|| symbol == "&"
+		|| symbol == "|"
+		|| symbol == "("
+		|| symbol == ")"
+		|| symbol == ":"
 }
 
 fn follows_arguments(symbol: Symbol) -> bool {
-    symbol == "(" || symbol == "::" || symbol == "\{" || symbol == ")" || symbol == "," || symbol == ";" || symbol == "=" || symbol == ">" || symbol == ">>" || symbol == "]" || symbol == "\}" || symbol == "|" || symbol == "where" || symbol == "ensures" || symbol == "by" || symbol == "as" || symbol == "for"
+	symbol == "("
+		|| symbol == "::"
+		|| symbol == "\{"
+		|| symbol == ")"
+		|| symbol == ","
+		|| symbol == ";"
+		|| symbol == "="
+		|| symbol == ">"
+		|| symbol == ">>"
+		|| symbol == "]"
+		|| symbol == "\}"
+		|| symbol == "|"
+		|| symbol == "where"
+		|| symbol == "ensures"
+		|| symbol == "by"
+		|| symbol == "as"
+		|| symbol == "for"
 }

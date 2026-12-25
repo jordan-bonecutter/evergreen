@@ -8,64 +8,66 @@ const INSERT_HALF: Byte = 0x38;
 const EXTRACT_HALF: Byte = 0x39;
 
 ideal fn broadcast_code(lane: Integer) -> Byte {
-    if lane == 1 { 0x78 } else if lane == 2 { 0x79 } else if lane == 4 { 0x58 } else { 0x59 }
+	if lane == 1 { 0x78 } else if lane == 2 { 0x79 } else if lane == 4 { 0x58 } else { 0x59 }
 }
 
 ideal fn wide_lanewise(opcode: Byte) -> fn {
-    ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
-        sized(32, LANES, MAP, opcode, result, a, b)
-    }
+	ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
+		sized(32, LANES, MAP, opcode, result, a, b)
+	}
 }
 
 ideal fn wide_against_zero(opcode: Byte) -> fn {
-    ideal fn(result: Register, a: Register) -> list(Byte) {
-        zeroed(XMM1) ++ sized(32, LANES, MAP, opcode, result, a, XMM1)
-    }
+	ideal fn(result: Register, a: Register) -> list(Byte) {
+		zeroed(XMM1) ++ sized(32, LANES, MAP, opcode, result, a, XMM1)
+	}
 }
 
 ideal fn broadcast(lane: Integer) -> fn {
-    ideal fn(result: Register, value: Register) -> list(Byte) {
-        to_float(result, value, 8) ++ sized(32, LANES, MAP_38, broadcast_code(lane), result, XMM0, result)
-    }
+	ideal fn(result: Register, value: Register) -> list(Byte) {
+		to_float(result, value, 8)
+			++ sized(32, LANES, MAP_38, broadcast_code(lane), result, XMM0, result)
+	}
 }
 
 ideal fn paired(result: Register, low: Register, high: Register) -> list(Byte) {
-    sized(32, LANES, MAP_3A, INSERT_HALF, result, low, high) ++ [1]
+	sized(32, LANES, MAP_3A, INSERT_HALF, result, low, high) ++ [1]
 }
 
 ideal fn lower(result: Register, a: Register) -> list(Byte) {
-    moved(result, a, 16)
+	moved(result, a, 16)
 }
 
 ideal fn upper(result: Register, a: Register) -> list(Byte) {
-    sized(32, LANES, MAP_3A, EXTRACT_HALF, a, XMM0, result) ++ [1]
+	sized(32, LANES, MAP_3A, EXTRACT_HALF, a, XMM0, result) ++ [1]
 }
 
 ideal fn shuffled(size: Integer) -> fn {
-    ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
-        sized(size, LANES, MAP_38, SHUFFLE_BYTES, result, a, b)
-    }
+	ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
+		sized(size, LANES, MAP_38, SHUFFLE_BYTES, result, a, b)
+	}
 }
 
 ideal fn wide_equal_bytes(result: Register, a: Register, b: Register) -> list(Byte) {
-    sized(32, LANES, MAP, EQUAL_BYTES, XMM0, a, b) ++ sized(32, LANES, MAP, TOP_BITS, result, XMM0, XMM0)
+	sized(32, LANES, MAP, EQUAL_BYTES, XMM0, a, b)
+		++ sized(32, LANES, MAP, TOP_BITS, result, XMM0, XMM0)
 }
 
 ideal fn wide_retyped(result: Register, a: Register) -> list(Byte) {
-    moved(result, a, 32)
+	moved(result, a, 32)
 }
 
 ideal fn wide_lane_shift(opcode: Byte) -> fn {
-    ideal fn(result: Register, a: Register, count: Register) -> list(Byte) {
-        to_float(XMM1, count, 8) ++ sized(32, LANES, MAP, opcode, result, a, XMM1)
-    }
+	ideal fn(result: Register, a: Register, count: Register) -> list(Byte) {
+		to_float(XMM1, count, 8) ++ sized(32, LANES, MAP, opcode, result, a, XMM1)
+	}
 }
 
 ideal fn wide_lane_shift_constant(group: Byte, way: Integer, bits: Integer) -> fn {
-    ideal fn(result: Register, a: Register, count: Integer) -> list(Byte) {
-        if count >= bits {
-            return [];
-        }
-        shifted_lanes(32, group, way, result, a, count)
-    }
+	ideal fn(result: Register, a: Register, count: Integer) -> list(Byte) {
+		if count >= bits {
+			return [];
+		}
+		shifted_lanes(32, group, way, result, a, count)
+	}
 }

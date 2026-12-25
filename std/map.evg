@@ -1,82 +1,84 @@
 ideal fn HashMap(K: type, V: type) -> type {
-    struct {
-        keys: Vec(K);
-        values: Vec(V);
-        slots: Vec(usize);
-    } impl {
-        fn new() -> Self {
-            Self { keys: Vec(K)::new(), values: Vec(V)::new(), slots: Vec(usize)::filled(0, 8) }
-        }
+	struct {
+		keys: Vec(K);
+		values: Vec(V);
+		slots: Vec(usize);
+	} impl {
+		fn new() -> Self {
+			Self { keys: Vec(K)::new(), values: Vec(V)::new(), slots: Vec(usize)::filled(0, 8) }
+		}
 
-        method& len() -> usize {
-            self.keys.len
-        }
+		method& len() -> usize {
+			self.keys.len
+		}
 
-        method& slot(key: &K) -> usize {
-            let mask = self.slots.len - 1;
-            let at = key.hash().into_usize_trunc() & mask;
-            while *self.slots.try_index(at).unwrap() != 0 && *self.keys.try_index(*self.slots.try_index(at).unwrap() - 1).unwrap() != *key {
-                at = (at + 1) & mask;
-            }
-            at
-        }
+		method& slot(key: &K) -> usize {
+			let mask = self.slots.len - 1;
+			let at = key.hash().into_usize_trunc() & mask;
+			while *self.slots.try_index(at).unwrap() != 0
+				&& *self.keys.try_index(*self.slots.try_index(at).unwrap() - 1).unwrap() != *key
+			{
+				at = (at + 1) & mask;
+			}
+			at
+		}
 
-        method& contains(key: &K) -> bool {
-            *self.slots.try_index(self.slot(key)).unwrap() != 0
-        }
+		method& contains(key: &K) -> bool {
+			*self.slots.try_index(self.slot(key)).unwrap() != 0
+		}
 
-        method& get(key: &K) -> Option(&const V) {
-            let entry = *self.slots.try_index(self.slot(key)).unwrap();
-            if entry == 0 {
-                return Option(&const V)::none();
-            }
-            Option(&const V)::some(self.values.try_index(entry - 1).unwrap())
-        }
+		method& get(key: &K) -> Option(&const V) {
+			let entry = *self.slots.try_index(self.slot(key)).unwrap();
+			if entry == 0 {
+				return Option(&const V)::none();
+			}
+			Option(&const V)::some(self.values.try_index(entry - 1).unwrap())
+		}
 
-        method& index(key: &const K) -> &V {
-            let entry = *self.slots.try_index(self.slot(key)).unwrap();
-            if entry == 0 {
-                abort("the key is not in the map");
-            }
-            self.values.try_index(entry - 1).unwrap()
-        }
+		method& index(key: &const K) -> &V {
+			let entry = *self.slots.try_index(self.slot(key)).unwrap();
+			if entry == 0 {
+				abort("the key is not in the map");
+			}
+			self.values.try_index(entry - 1).unwrap()
+		}
 
-        mut method& insert(key: K, value: V) {
-            if self.keys.len * 2 >= self.slots.len {
-                self.grow();
-            }
-            let at = self.slot(&key);
-            let entry = *self.slots.try_index(at).unwrap();
-            if entry != 0 {
-                *self.values.try_index(entry - 1).unwrap() = value;
-                return;
-            }
-            self.keys.push(key);
-            self.values.push(value);
-            *self.slots.try_index(at).unwrap() = self.keys.len;
-        }
+		mut method& insert(key: K, value: V) {
+			if self.keys.len * 2 >= self.slots.len {
+				self.grow();
+			}
+			let at = self.slot(&key);
+			let entry = *self.slots.try_index(at).unwrap();
+			if entry != 0 {
+				*self.values.try_index(entry - 1).unwrap() = value;
+				return;
+			}
+			self.keys.push(key);
+			self.values.push(value);
+			*self.slots.try_index(at).unwrap() = self.keys.len;
+		}
 
-        mut method& get_or_insert(key: K, value: V) -> Option(&V) {
-            if self.keys.len * 2 >= self.slots.len {
-                self.grow();
-            }
-            let at = self.slot(&key);
-            let entry = *self.slots.try_index(at).unwrap();
-            if entry != 0 {
-                return Option(&V)::some(self.values.try_index(entry - 1).unwrap());
-            }
-            self.keys.push(key);
-            self.values.push(value);
-            *self.slots.try_index(at).unwrap() = self.keys.len;
-            Option(&V)::none()
-        }
+		mut method& get_or_insert(key: K, value: V) -> Option(&V) {
+			if self.keys.len * 2 >= self.slots.len {
+				self.grow();
+			}
+			let at = self.slot(&key);
+			let entry = *self.slots.try_index(at).unwrap();
+			if entry != 0 {
+				return Option(&V)::some(self.values.try_index(entry - 1).unwrap());
+			}
+			self.keys.push(key);
+			self.values.push(value);
+			*self.slots.try_index(at).unwrap() = self.keys.len;
+			Option(&V)::none()
+		}
 
-        mut method& grow() {
-            self.slots = Vec(usize)::filled(0, self.slots.len * 2);
-            for entry in 0..self.keys.len {
-                let at = self.slot(self.keys.index(entry));
-                *self.slots.try_index(at).unwrap() = entry + 1;
-            }
-        }
-    }
+		mut method& grow() {
+			self.slots = Vec(usize)::filled(0, self.slots.len * 2);
+			for entry in 0..self.keys.len {
+				let at = self.slot(self.keys.index(entry));
+				*self.slots.try_index(at).unwrap() = entry + 1;
+			}
+		}
+	}
 }

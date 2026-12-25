@@ -4,53 +4,55 @@ use std::zlib::common::bytes::word;
 const REACH = 32768;
 
 type LastPlaces = struct {
-    entries: Vec(u32);
-    factor: u64;
-    mask: usize;
+	entries: Vec(u32);
+	factor: u64;
+	mask: usize;
 } where {
-    fact masked = self.mask < self.entries.len;
+	fact masked = self.mask < self.entries.len;
 };
 
 fn swap(entries: &mut Vec(u32), at: usize, new: u32) -> u32
-    where at < entries.len
-    ensures entries.len == old(entries.len)
+	where at < entries.len
+	ensures entries.len == old(entries.len)
 {
-    let before = entries[at];
-    entries[at] = new;
-    before
+	let before = entries[at];
+	entries[at] = new;
+	before
 }
 
 impl LastPlaces {
-    fn new(size: usize) -> Self where size > 0 {
-        Self { entries: Vec(u32)::filled(0, size), factor: 0, mask: size - 1 }
-    }
+	fn new(size: usize) -> Self where size > 0 {
+		Self { entries: Vec(u32)::filled(0, size), factor: 0, mask: size - 1 }
+	}
 
-    mut method& note_word(word: u64, at: usize) -> usize {
-        let hash = word * self.factor;
-        let new = ((hash >> 16) + at.into_u64()).into_u32_trunc();
-        let old = swap(&mut self.entries, (hash >> 49).into_usize_trunc() & self.mask, new + 1);
-        (new - old).into_usize()
-    }
+	mut method& note_word(word: u64, at: usize) -> usize {
+		let hash = word * self.factor;
+		let new = ((hash >> 16) + at.into_u64()).into_u32_trunc();
+		let old = swap(&mut self.entries, (hash >> 49).into_usize_trunc() & self.mask, new + 1);
+		(new - old).into_usize()
+	}
 
-    mut method& note(data: str, at: usize) -> usize {
-        self.note_word(load64(data, at), at)
-    }
+	mut method& note(data: str, at: usize) -> usize {
+		self.note_word(load64(data, at), at)
+	}
 
-    mut method& mark(data: str, at: usize) where at <= data.len && data.len - at >= 8 {
-        self.note_word(word(data, at), at);
-    }
+	mut method& mark(data: str, at: usize) where at <= data.len && data.len - at >= 8 {
+		self.note_word(word(data, at), at);
+	}
 
-    mut method& mark_two(data: str, at: usize) where 1 <= at && at <= data.len && data.len - at >= 8 {
-        self.mark(data, at - 1);
-        self.mark(data, at);
-    }
+	mut method& mark_two(data: str, at: usize)
+		where 1 <= at && at <= data.len && data.len - at >= 8
+	{
+		self.mark(data, at - 1);
+		self.mark(data, at);
+	}
 
-    mut method& rekey(key_len: usize, data: str, to: usize) {
-        self.factor = 0x9E3779B185EBCA87 << (64 - 8 * key_len.into_u64());
-        for at in to - to.min(REACH)..to {
-            if at <= data.len && data.len - at >= 8 {
-                self.mark(data, at);
-            }
-        }
-    }
+	mut method& rekey(key_len: usize, data: str, to: usize) {
+		self.factor = 0x9E3779B185EBCA87 << (64 - 8 * key_len.into_u64());
+		for at in to - to.min(REACH)..to {
+			if at <= data.len && data.len - at >= 8 {
+				self.mark(data, at);
+			}
+		}
+	}
 }

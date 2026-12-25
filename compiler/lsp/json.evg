@@ -2,229 +2,233 @@ use lexer::digit_value;
 use std::str::is_space;
 
 type Json = struct {
-    text: str;
+	text: str;
 };
 
 impl Json {
-    fn of(text: str) -> Self {
-        Self { text: text.trim() }
-    }
+	fn of(text: str) -> Self {
+		Self { text: text.trim() }
+	}
 
-    method& at(path: str) -> Option(Json) {
-        let found = Option(Json)::some(*self);
-        for key in path.split('.') {
-            if found.is_none() {
-                return found;
-            }
-            found = found.unwrap().field(key);
-        }
-        found
-    }
+	method& at(path: str) -> Option(Json) {
+		let found = Option(Json)::some(*self);
+		for key in path.split('.') {
+			if found.is_none() {
+				return found;
+			}
+			found = found.unwrap().field(key);
+		}
+		found
+	}
 
-    method& field(key: str) -> Option(Json) {
-        if self.text.len == 0 || self.text[0] != '\{' {
-            return Option(Json)::none();
-        }
-        let at = skip_space(self.text, 1);
-        while at < self.text.len && self.text[at] == '"' {
-            let name_end = value_end(self.text, at);
-            let value_start = skip_space(self.text, skip_space(self.text, name_end) + 1);
-            let value_stop = value_end(self.text, value_start);
-            if self.text.try_slice(at + 1, name_end - 1).unwrap() == key {
-                return Option(Json)::some(Json::of(self.text.try_slice(value_start, value_stop).unwrap()));
-            }
-            at = skip_space(self.text, value_stop + 1);
-        }
-        Option(Json)::none()
-    }
+	method& field(key: str) -> Option(Json) {
+		if self.text.len == 0 || self.text[0] != '\{' {
+			return Option(Json)::none();
+		}
+		let at = skip_space(self.text, 1);
+		while at < self.text.len && self.text[at] == '"' {
+			let name_end = value_end(self.text, at);
+			let value_start = skip_space(self.text, skip_space(self.text, name_end) + 1);
+			let value_stop = value_end(self.text, value_start);
+			if self.text.try_slice(at + 1, name_end - 1).unwrap() == key {
+				return Option(Json)::some(
+					Json::of(self.text.try_slice(value_start, value_stop).unwrap())
+				);
+			}
+			at = skip_space(self.text, value_stop + 1);
+		}
+		Option(Json)::none()
+	}
 
-    method& number() -> usize {
-        usize::parse(self.text).expect("expected a number")
-    }
+	method& number() -> usize {
+		usize::parse(self.text).expect("expected a number")
+	}
 
-    method& string() -> String {
-        let value = String::new();
-        let at: usize = 1;
-        while at + 1 < self.text.len {
-            if self.text[at] != '\\' {
-                value.push(self.text[at]);
-                at += 1;
-            } else if self.text[at + 1] == 'u' {
-                at = self.code_point(at, &mut value);
-            } else {
-                value.push(unescaped(self.text[at + 1]));
-                at += 2;
-            }
-        }
-        value
-    }
+	method& string() -> String {
+		let value = String::new();
+		let at: usize = 1;
+		while at + 1 < self.text.len {
+			if self.text[at] != '\\' {
+				value.push(self.text[at]);
+				at += 1;
+			} else if self.text[at + 1] == 'u' {
+				at = self.code_point(at, &mut value);
+			} else {
+				value.push(unescaped(self.text[at + 1]));
+				at += 2;
+			}
+		}
+		value
+	}
 
-    method& code_point(at: usize, to: &mut String) -> usize {
-        let code = hex(self.text.try_slice(at + 2, at + 6).unwrap());
-        let paired = code >= 0xD800 && code < 0xDC00 && self.text.try_after(at + 6).unwrap().starts_with("\\u");
-        if !paired {
-            push_utf8(to, code);
-            return at + 6;
-        }
-        let low = hex(self.text.try_slice(at + 8, at + 12).unwrap());
-        push_utf8(to, 0x10000 + ((code - 0xD800) << 10) + low - 0xDC00);
-        at + 12
-    }
+	method& code_point(at: usize, to: &mut String) -> usize {
+		let code = hex(self.text.try_slice(at + 2, at + 6).unwrap());
+		let paired = code >= 0xD800
+			&& code < 0xDC00
+			&& self.text.try_after(at + 6).unwrap().starts_with("\\u");
+		if !paired {
+			push_utf8(to, code);
+			return at + 6;
+		}
+		let low = hex(self.text.try_slice(at + 8, at + 12).unwrap());
+		push_utf8(to, 0x10000 + ((code - 0xD800) << 10) + low - 0xDC00);
+		at + 12
+	}
 
-    method& items() -> Vec(Json) {
-        let found = Vec(Json)::new();
-        if self.text.len == 0 || self.text[0] != '[' {
-            return found;
-        }
-        let at = skip_space(self.text, 1);
-        while at < self.text.len && self.text[at] != ']' {
-            let end = value_end(self.text, at);
-            found.push(Json::of(self.text.try_slice(at, end).unwrap()));
-            at = skip_space(self.text, end);
-            if at < self.text.len && self.text[at] == ',' {
-                at = skip_space(self.text, at + 1);
-            } else {
-                return found;
-            }
-        }
-        found
-    }
+	method& items() -> Vec(Json) {
+		let found = Vec(Json)::new();
+		if self.text.len == 0 || self.text[0] != '[' {
+			return found;
+		}
+		let at = skip_space(self.text, 1);
+		while at < self.text.len && self.text[at] != ']' {
+			let end = value_end(self.text, at);
+			found.push(Json::of(self.text.try_slice(at, end).unwrap()));
+			at = skip_space(self.text, end);
+			if at < self.text.len && self.text[at] == ',' {
+				at = skip_space(self.text, at + 1);
+			} else {
+				return found;
+			}
+		}
+		found
+	}
 
-    method& first() -> Option(Json) {
-        if self.text.len == 0 || self.text[0] != '[' {
-            return Option(Json)::none();
-        }
-        let at = skip_space(self.text, 1);
-        if at >= self.text.len || self.text[at] == ']' {
-            return Option(Json)::none();
-        }
-        Option(Json)::some(Json::of(self.text.try_slice(at, value_end(self.text, at)).unwrap()))
-    }
+	method& first() -> Option(Json) {
+		if self.text.len == 0 || self.text[0] != '[' {
+			return Option(Json)::none();
+		}
+		let at = skip_space(self.text, 1);
+		if at >= self.text.len || self.text[at] == ']' {
+			return Option(Json)::none();
+		}
+		Option(Json)::some(Json::of(self.text.try_slice(at, value_end(self.text, at)).unwrap()))
+	}
 }
 
 fn hex(digits: str) -> usize {
-    let value: usize = 0;
-    for i in 0..digits.len {
-        value = value * 16 + digit_value(digits[i]).into_usize();
-    }
-    value
+	let value: usize = 0;
+	for i in 0..digits.len {
+		value = value * 16 + digit_value(digits[i]).into_usize();
+	}
+	value
 }
 
 fn push_utf8(to: &mut String, code: usize) {
-    if code < 0x80 {
-        to.push(code.into_u8());
-    } else if code < 0x800 {
-        to.push((0xC0 | (code >> 6)).into_u8_trunc());
-        to.push((0x80 | (code & 63)).into_u8_trunc());
-    } else if code < 0x10000 {
-        to.push((0xE0 | (code >> 12)).into_u8_trunc());
-        to.push((0x80 | ((code >> 6) & 63)).into_u8_trunc());
-        to.push((0x80 | (code & 63)).into_u8_trunc());
-    } else {
-        to.push((0xF0 | (code >> 18)).into_u8_trunc());
-        to.push((0x80 | ((code >> 12) & 63)).into_u8_trunc());
-        to.push((0x80 | ((code >> 6) & 63)).into_u8_trunc());
-        to.push((0x80 | (code & 63)).into_u8_trunc());
-    }
+	if code < 0x80 {
+		to.push(code.into_u8());
+	} else if code < 0x800 {
+		to.push((0xC0 | (code >> 6)).into_u8_trunc());
+		to.push((0x80 | (code & 63)).into_u8_trunc());
+	} else if code < 0x10000 {
+		to.push((0xE0 | (code >> 12)).into_u8_trunc());
+		to.push((0x80 | ((code >> 6) & 63)).into_u8_trunc());
+		to.push((0x80 | (code & 63)).into_u8_trunc());
+	} else {
+		to.push((0xF0 | (code >> 18)).into_u8_trunc());
+		to.push((0x80 | ((code >> 12) & 63)).into_u8_trunc());
+		to.push((0x80 | ((code >> 6) & 63)).into_u8_trunc());
+		to.push((0x80 | (code & 63)).into_u8_trunc());
+	}
 }
 
 fn skip_space(text: str, from: usize) -> usize {
-    let at = from;
-    while at < text.len && is_space(text[at]) {
-        at += 1;
-    }
-    at
+	let at = from;
+	while at < text.len && is_space(text[at]) {
+		at += 1;
+	}
+	at
 }
 
 fn value_end(text: str, from: usize) -> usize {
-    if from < text.len && text[from] == '"' {
-        return string_end(text, from);
-    }
-    let depth: usize = 0;
-    let at = from;
-    while at < text.len {
-        let byte = text[at];
-        if byte == '"' {
-            at = string_end(text, at);
-        } else {
-            if "\{[".find(byte).is_some() {
-                depth += 1;
-            } else if "\}],".find(byte).is_some() {
-                if depth == 0 {
-                    return at;
-                }
-                if byte != ',' {
-                    depth -= 1;
-                }
-            }
-            at += 1;
-        }
-    }
-    text.len
+	if from < text.len && text[from] == '"' {
+		return string_end(text, from);
+	}
+	let depth: usize = 0;
+	let at = from;
+	while at < text.len {
+		let byte = text[at];
+		if byte == '"' {
+			at = string_end(text, at);
+		} else {
+			if "\{[".find(byte).is_some() {
+				depth += 1;
+			} else if "\}],".find(byte).is_some() {
+				if depth == 0 {
+					return at;
+				}
+				if byte != ',' {
+					depth -= 1;
+				}
+			}
+			at += 1;
+		}
+	}
+	text.len
 }
 
 fn string_end(text: str, open: usize) -> usize {
-    let at = open + 1;
-    while at < text.len && text[at] != '"' {
-        at += if text[at] == '\\' { 2 } else { 1 };
-    }
-    usize::min(text.len, at + 1)
+	let at = open + 1;
+	while at < text.len && text[at] != '"' {
+		at += if text[at] == '\\' { 2 } else { 1 };
+	}
+	usize::min(text.len, at + 1)
 }
 
 fn unescaped(byte: u8) -> u8 {
-    if byte == 'n' {
-        return '\n';
-    }
-    if byte == 't' {
-        return '\t';
-    }
-    if byte == 'r' {
-        return '\r';
-    }
-    if byte == 'b' {
-        return 8;
-    }
-    if byte == 'f' {
-        return 12;
-    }
-    byte
+	if byte == 'n' {
+		return '\n';
+	}
+	if byte == 't' {
+		return '\t';
+	}
+	if byte == 'r' {
+		return '\r';
+	}
+	if byte == 'b' {
+		return 8;
+	}
+	if byte == 'f' {
+		return 12;
+	}
+	byte
 }
 
 fn quoted(text: str) -> String {
-    let result = String::new();
-    result.push('"');
-    for i in 0..text.len {
-        let byte = text[i];
-        if byte == '"' || byte == '\\' {
-            result.push('\\');
-            result.push(byte);
-        } else if byte == '\n' {
-            result.push_str("\\n");
-        } else if byte == '\t' {
-            result.push_str("\\t");
-        } else if byte < ' ' {
-            result.push_str("\\u00");
-            result.push(HEX[(byte >> 4).into_usize()]);
-            result.push(HEX[(byte & 15).into_usize()]);
-        } else {
-            result.push(byte);
-        }
-    }
-    result.push('"');
-    result
+	let result = String::new();
+	result.push('"');
+	for i in 0..text.len {
+		let byte = text[i];
+		if byte == '"' || byte == '\\' {
+			result.push('\\');
+			result.push(byte);
+		} else if byte == '\n' {
+			result.push_str("\\n");
+		} else if byte == '\t' {
+			result.push_str("\\t");
+		} else if byte < ' ' {
+			result.push_str("\\u00");
+			result.push(HEX[(byte >> 4).into_usize()]);
+			result.push(HEX[(byte & 15).into_usize()]);
+		} else {
+			result.push(byte);
+		}
+	}
+	result.push('"');
+	result
 }
 
 const HEX = "0123456789abcdef";
 
 fn array(items: &Vec(String)) -> String {
-    let result = String::new();
-    result.push('[');
-    for i in 0..items.len {
-        if i != 0 {
-            result.push(',');
-        }
-        result.push_str(items[i].as_str());
-    }
-    result.push(']');
-    result
+	let result = String::new();
+	result.push('[');
+	for i in 0..items.len {
+		if i != 0 {
+			result.push(',');
+		}
+		result.push_str(items[i].as_str());
+	}
+	result.push(']');
+	result
 }

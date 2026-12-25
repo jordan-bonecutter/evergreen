@@ -2,71 +2,80 @@ use std::image::format::Format;
 use std::zeroed::zeroed;
 
 type Image = struct {
-    width: usize;
-    height: usize;
-    format: Format;
-    bytes: Vec(u8);
+	width: usize;
+	height: usize;
+	format: Format;
+	bytes: Vec(u8);
 };
 
 fn fits(count: usize, size: usize) -> bool {
-    size == 0 || count <= usize::MAX / size
+	size == 0 || count <= usize::MAX / size
 }
 
 impl Image {
-    fn from_bytes(width: usize, height: usize, format: Format, bytes: Vec(u8)) -> Option(Image) {
-        if !fits(width, format.channels) || !fits(height, width * format.channels) || bytes.len != height * (width * format.channels) {
-            return Option(Image)::none();
-        }
-        Option(Image)::some(Image { width: width, height: height, format: format, bytes: bytes })
-    }
+	fn from_bytes(width: usize, height: usize, format: Format, bytes: Vec(u8)) -> Option(Image) {
+		if !fits(width, format.channels)
+			|| !fits(height, width * format.channels)
+			|| bytes.len != height * (width * format.channels)
+		{
+			return Option(Image)::none();
+		}
+		Option(Image)::some(Image { width: width, height: height, format: format, bytes: bytes })
+	}
 
-    fn new(width: usize, height: usize, format: Format) -> Option(Image) {
-        if !fits(width, format.channels) || !fits(height, width * format.channels) {
-            return Option(Image)::none();
-        }
-        Self::from_bytes(width, height, format, zeroed(height * (width * format.channels)))
-    }
+	fn new(width: usize, height: usize, format: Format) -> Option(Image) {
+		if !fits(width, format.channels) || !fits(height, width * format.channels) {
+			return Option(Image)::none();
+		}
+		Self::from_bytes(width, height, format, zeroed(height * (width * format.channels)))
+	}
 
-    method& stride() -> usize {
-        self.width * self.format.channels
-    }
+	method& stride() -> usize {
+		self.width * self.format.channels
+	}
 
-    method& pixels() -> str {
-        if self.bytes.len == 0 {
-            return "";
-        }
-        str { data: &self.bytes.data[0..self.bytes.len] as &array_head(u8), len: self.bytes.len }
-    }
+	method& pixels() -> str {
+		if self.bytes.len == 0 {
+			return "";
+		}
+		str { data: &self.bytes.data[0..self.bytes.len] as &array_head(u8), len: self.bytes.len }
+	}
 
-    method& row(y: usize) -> str {
-        if y >= self.height {
-            panic("row {y} is outside an image of {self.height} rows");
-        }
-        self.span(y * self.stride(), self.stride())
-    }
+	method& row(y: usize) -> str {
+		if y >= self.height {
+			panic("row {y} is outside an image of {self.height} rows");
+		}
+		self.span(y * self.stride(), self.stride())
+	}
 
-    method& pixel(x: usize, y: usize) -> str {
-        if x >= self.width || y >= self.height {
-            panic("pixel {x},{y} is outside a {self.width} by {self.height} image");
-        }
-        self.span(y * self.stride() + x * self.format.channels, self.format.channels)
-    }
+	method& pixel(x: usize, y: usize) -> str {
+		if x >= self.width || y >= self.height {
+			panic("pixel {x},{y} is outside a {self.width} by {self.height} image");
+		}
+		self.span(y * self.stride() + x * self.format.channels, self.format.channels)
+	}
 
-    method& span(at: usize, count: usize) -> str {
-        let pixels = self.pixels();
-        if at > pixels.len || pixels.len - at < count {
-            panic("bytes {at}..{at + count} are outside an image of {pixels.len} bytes");
-        }
-        pixels.slice(at, at + count)
-    }
+	method& span(at: usize, count: usize) -> str {
+		let pixels = self.pixels();
+		if at > pixels.len || pixels.len - at < count {
+			panic("bytes {at}..{at + count} are outside an image of {pixels.len} bytes");
+		}
+		pixels.slice(at, at + count)
+	}
 
-    mut method& set(x: usize, y: usize, pixel: str) {
-        let at = y * self.stride() + x * self.format.channels;
-        if x >= self.width || pixel.len != self.format.channels || at > self.bytes.len || self.bytes.len - at < pixel.len {
-            panic("a pixel of {pixel.len} bytes does not fit at {x},{y} of a {self.width} by {self.height} image of {self.format.channels} channels");
-        }
-        for channel in 0..pixel.len {
-            self.bytes[at + channel] = pixel.data[channel];
-        }
-    }
+	mut method& set(x: usize, y: usize, pixel: str) {
+		let at = y * self.stride() + x * self.format.channels;
+		if x >= self.width
+			|| pixel.len != self.format.channels
+			|| at > self.bytes.len
+			|| self.bytes.len - at < pixel.len
+		{
+			panic(
+				"a pixel of {pixel.len} bytes does not fit at {x},{y} of a {self.width} by {self.height} image of {self.format.channels} channels"
+			);
+		}
+		for channel in 0..pixel.len {
+			self.bytes[at + channel] = pixel.data[channel];
+		}
+	}
 }

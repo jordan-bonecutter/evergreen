@@ -5,212 +5,230 @@ use std::split::Split;
 use std::split_str::SplitStr;
 
 type str = struct {
-    data: &const array_head(u8, n: ideal self.len);
-    len: usize;
+	data: &const array_head(u8, n: ideal self.len);
+	len: usize;
 };
 
 fn past_end(at: usize, len: usize) -> never {
-    panic("byte {at} is past the end of a str of {len} bytes")
+	panic("byte {at} is past the end of a str of {len} bytes")
 }
 
 impl IntoString for str {
-    method into_string() -> String {
-        String::from_string(self.data, self.len)
-    }
+	method into_string() -> String {
+		String::from_string(self.data, self.len)
+	}
 }
 
 impl str {
-    fn from_string(data: &array_head(u8, n: ideal len), len: usize) -> Self ensures result.len == len {
-        Self { data: data, len: len }
-    }
+	fn from_string(data: &array_head(u8, n: ideal len), len: usize) -> Self
+		ensures result.len == len
+	{
+		Self { data: data, len: len }
+	}
 
-    method& len() -> usize ensures result == self.len {
-        self.len
-    }
+	method& len() -> usize ensures result == self.len {
+		self.len
+	}
 
-    method& is_empty() -> bool {
-        self.len == 0
-    }
+	method& is_empty() -> bool {
+		self.len == 0
+	}
 
-    method& index(at: usize) -> &const u8 ensures at < self.len {
-        if at >= self.len {
-            past_end(at, self.len);
-        }
-        &self.data[at]
-    }
+	method& index(at: usize) -> &const u8 ensures at < self.len {
+		if at >= self.len {
+			past_end(at, self.len);
+		}
+		&self.data[at]
+	}
 
-    method& slice(from: usize, to: usize) -> Self where from <= to && to <= self.len ensures result.len == to - from {
-        Self { data: &self.data[from..to], len: to - from }
-    }
+	method& slice(from: usize, to: usize) -> Self
+		where from <= to && to <= self.len
+		ensures result.len == to - from
+	{
+		Self { data: &self.data[from..to], len: to - from }
+	}
 
-    method& after(from: usize) -> Self where from <= self.len ensures result.len == self.len - from {
-        Self { data: &self.data[from..self.len], len: self.len - from }
-    }
+	method& after(from: usize) -> Self
+		where from <= self.len
+		ensures result.len == self.len - from
+	{
+		Self { data: &self.data[from..self.len], len: self.len - from }
+	}
 
-    method& try_slice(from: usize, to: usize) -> Option(Self) ensures result is Some => (result as Some).len == to - from {
-        if from > to || to > self.len {
-            return Option(Self)::none();
-        }
-        let part = self.slice(from, to);
-        Option(Self)::some(part)
-    }
+	method& try_slice(from: usize, to: usize) -> Option(Self)
+		ensures result is Some => (result as Some).len == to - from
+	{
+		if from > to || to > self.len {
+			return Option(Self)::none();
+		}
+		let part = self.slice(from, to);
+		Option(Self)::some(part)
+	}
 
-    method& try_after(from: usize) -> Option(Self) ensures result is Some => (result as Some).len == self.len - from {
-        if from > self.len {
-            return Option(Self)::none();
-        }
-        let part = self.after(from);
-        Option(Self)::some(part)
-    }
+	method& try_after(from: usize) -> Option(Self)
+		ensures result is Some => (result as Some).len == self.len - from
+	{
+		if from > self.len {
+			return Option(Self)::none();
+		}
+		let part = self.after(from);
+		Option(Self)::some(part)
+	}
 
-    method& eq(other: Self) -> bool {
-        if self.len != other.len {
-            return false;
-        }
-        for i in 0..self.len {
-            if self.data[i] != other.data[i] {
-                return false;
-            }
-        }
-        true
-    }
+	method& eq(other: Self) -> bool {
+		if self.len != other.len {
+			return false;
+		}
+		for i in 0..self.len {
+			if self.data[i] != other.data[i] {
+				return false;
+			}
+		}
+		true
+	}
 
-    method& lt(other: Self) -> bool {
-        for i in 0..self.len.min(other.len) {
-            if self.data[i] != other.data[i] {
-                return self.data[i] < other.data[i];
-            }
-        }
-        self.len < other.len
-    }
+	method& lt(other: Self) -> bool {
+		for i in 0..self.len.min(other.len) {
+			if self.data[i] != other.data[i] {
+				return self.data[i] < other.data[i];
+			}
+		}
+		self.len < other.len
+	}
 
-    method& starts_with(prefix: Self) -> bool ensures result => prefix.len <= self.len {
-        prefix.len <= self.len && self.slice(0, prefix.len) == prefix
-    }
+	method& starts_with(prefix: Self) -> bool ensures result => prefix.len <= self.len {
+		prefix.len <= self.len && self.slice(0, prefix.len) == prefix
+	}
 
-    method& ends_with(suffix: Self) -> bool ensures result => suffix.len <= self.len {
-        suffix.len <= self.len && self.after(self.len - suffix.len) == suffix
-    }
+	method& ends_with(suffix: Self) -> bool ensures result => suffix.len <= self.len {
+		suffix.len <= self.len && self.after(self.len - suffix.len) == suffix
+	}
 
-    method& find(byte: u8) -> Option(usize) ensures result is Some => (result as Some) < self.len {
-        for i in 0..self.len {
-            if self.data[i] == byte {
-                return Option(usize)::some(i);
-            }
-        }
-        Option(usize)::none()
-    }
+	method& find(byte: u8) -> Option(usize) ensures result is Some => (result as Some) < self.len {
+		for i in 0..self.len {
+			if self.data[i] == byte {
+				return Option(usize)::some(i);
+			}
+		}
+		Option(usize)::none()
+	}
 
-    method& find_str(wanted: Self) -> Option(usize) ensures result is Some => (result as Some) <= self.len - wanted.len && wanted.len <= self.len {
-        if wanted.len > self.len {
-            return Option(usize)::none();
-        }
-        let from: usize = 0;
-        while from <= self.len - wanted.len {
-            let matched: usize = 0;
-            while matched < wanted.len && self.data[from + matched] == wanted.data[matched] {
-                matched += 1;
-            }
-            if matched == wanted.len {
-                return Option(usize)::some(from);
-            }
-            from += 1;
-        }
-        Option(usize)::none()
-    }
+	method& find_str(wanted: Self) -> Option(usize)
+		ensures result is Some
+			=> (result as Some) <= self.len - wanted.len && wanted.len <= self.len
+	{
+		if wanted.len > self.len {
+			return Option(usize)::none();
+		}
+		let from: usize = 0;
+		while from <= self.len - wanted.len {
+			let matched: usize = 0;
+			while matched < wanted.len && self.data[from + matched] == wanted.data[matched] {
+				matched += 1;
+			}
+			if matched == wanted.len {
+				return Option(usize)::some(from);
+			}
+			from += 1;
+		}
+		Option(usize)::none()
+	}
 
-    method& cut(separator: u8) -> Option(Cut) {
-        let at = self.find(separator);
-        if at.is_none() {
-            return Option(Cut)::none();
-        }
-        Option(Cut)::some(Cut { before: self.slice(0, at.unwrap()), after: self.after(at.unwrap() + 1) })
-    }
+	method& cut(separator: u8) -> Option(Cut) {
+		let at = self.find(separator);
+		if at.is_none() {
+			return Option(Cut)::none();
+		}
+		Option(Cut)::some(Cut {
+			before: self.slice(0, at.unwrap()),
+			after: self.after(at.unwrap() + 1),
+		})
+	}
 
-    method& trim() -> Self {
-        let from: usize = 0;
-        let to = self.len;
-        fact ordered = from <= to && to <= self.len;
-        while from < to && is_space(self.data[from]) {
-            from += 1;
-        }
-        fact fits = from <= to && to <= self.len;
-        while from < to && is_space(self.data[to - 1]) {
-            to -= 1;
-        }
-        self.slice(from, to)
-    }
+	method& trim() -> Self {
+		let from: usize = 0;
+		let to = self.len;
+		fact ordered = from <= to && to <= self.len;
+		while from < to && is_space(self.data[from]) {
+			from += 1;
+		}
+		fact fits = from <= to && to <= self.len;
+		while from < to && is_space(self.data[to - 1]) {
+			to -= 1;
+		}
+		self.slice(from, to)
+	}
 
-    method& split(separator: u8) -> Split {
-        Split { rest: *self, separator: separator, done: false }
-    }
+	method& split(separator: u8) -> Split {
+		Split { rest: *self, separator: separator, done: false }
+	}
 
-    method& split_str(separator: Self) -> SplitStr {
-        if separator.len == 0 {
-            panic("cannot split on an empty separator");
-        }
-        SplitStr { rest: *self, separator: separator, done: false }
-    }
+	method& split_str(separator: Self) -> SplitStr {
+		if separator.len == 0 {
+			panic("cannot split on an empty separator");
+		}
+		SplitStr { rest: *self, separator: separator, done: false }
+	}
 
-    method& lines() -> Split {
-        let text = if self.ends_with("\n") { self.slice(0, self.len - 1) } else { *self };
-        Split { rest: text, separator: '\n', done: self.len == 0 }
-    }
+	method& lines() -> Split {
+		let text = if self.ends_with("\n") { self.slice(0, self.len - 1) } else { *self };
+		Split { rest: text, separator: '\n', done: self.len == 0 }
+	}
 
-    method& hash() -> u64 {
-        let hash: u64 = BASIS;
-        for i in 0..self.len {
-            hash = (hash ^ self.data[i].into_u64()) * PRIME;
-        }
-        hash
-    }
+	method& hash() -> u64 {
+		let hash: u64 = BASIS;
+		for i in 0..self.len {
+			hash = (hash ^ self.data[i].into_u64()) * PRIME;
+		}
+		hash
+	}
 
-    method& format(to: &mut String) {
-        to.push_str(*self);
-    }
+	method& format(to: &mut String) {
+		to.push_str(*self);
+	}
 }
 
 fn is_space(byte: u8) -> bool {
-    byte == ' ' || byte == '\n' || byte == '\t' || byte == '\r'
+	byte == ' ' || byte == '\n' || byte == '\t' || byte == '\r'
 }
 
 fn is_digit(byte: u8) -> bool {
-    byte >= '0' && byte <= '9'
+	byte >= '0' && byte <= '9'
 }
 
 fn hex_value(digit: u8) -> Option(u8) {
-    if digit >= '0' && digit <= '9' {
-        Option(u8)::some(digit - '0')
-    } else if digit >= 'a' && digit <= 'f' {
-        Option(u8)::some(digit - 'a' + 10)
-    } else if digit >= 'A' && digit <= 'F' {
-        Option(u8)::some(digit - 'A' + 10)
-    } else {
-        Option(u8)::none()
-    }
+	if digit >= '0' && digit <= '9' {
+		Option(u8)::some(digit - '0')
+	} else if digit >= 'a' && digit <= 'f' {
+		Option(u8)::some(digit - 'a' + 10)
+	} else if digit >= 'A' && digit <= 'F' {
+		Option(u8)::some(digit - 'A' + 10)
+	} else {
+		Option(u8)::none()
+	}
 }
 
 fn until(text: str, stops: str) -> usize ensures result <= text.len {
-    for at in 0..text.len {
-        if stops.find(text.data[at]).is_some() {
-            return at;
-        }
-    }
-    text.len
+	for at in 0..text.len {
+		if stops.find(text.data[at]).is_some() {
+			return at;
+		}
+	}
+	text.len
 }
 
 fn lower(byte: u8) -> u8 {
-    if byte >= 'A' && byte <= 'Z' { byte + 32 } else { byte }
+	if byte >= 'A' && byte <= 'Z' { byte + 32 } else { byte }
 }
 
 fn same_ignoring_case(a: str, b: str) -> bool {
-    if a.len != b.len {
-        return false;
-    }
-    for i in 0..a.len {
-        if lower(a.data[i]) != lower(b.data[i]) {
-            return false;
-        }
-    }
-    true
+	if a.len != b.len {
+		return false;
+	}
+	for i in 0..a.len {
+		if lower(a.data[i]) != lower(b.data[i]) {
+			return false;
+		}
+	}
+	true
 }

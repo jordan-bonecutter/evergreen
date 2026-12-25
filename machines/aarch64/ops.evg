@@ -2,168 +2,177 @@ use machine::asm::*;
 use machine::register::*;
 
 ideal fn arithmetic(opcode: Integer) -> fn {
-    ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
-        three(opcode, result, a, b)
-    }
+	ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
+		three(opcode, result, a, b)
+	}
 }
 
 ideal fn sum_constant(result: Register, a: Register, value: Integer) -> list(Byte) {
-    let negated = 0x10000000000000000 - value;
-    if value < 0x1000000 {
-        return add_ri(result, a, value);
-    }
-    if negated < 0x1000000 { add_ri(result, a, -negated) } else { [] }
+	let negated = 0x10000000000000000 - value;
+	if value < 0x1000000 {
+		return add_ri(result, a, value);
+	}
+	if negated < 0x1000000 { add_ri(result, a, -negated) } else { [] }
 }
 
 ideal fn difference_constant(result: Register, a: Register, value: Integer) -> list(Byte) {
-    sum_constant(result, a, (0x10000000000000000 - value) & 0xFFFFFFFFFFFFFFFF)
+	sum_constant(result, a, (0x10000000000000000 - value) & 0xFFFFFFFFFFFFFFFF)
 }
 
 ideal fn masked(opcode: Integer) -> fn {
-    ideal fn(result: Register, a: Register, value: Integer) -> list(Byte) {
-        with_mask(opcode, result, a, value)
-    }
+	ideal fn(result: Register, a: Register, value: Integer) -> list(Byte) {
+		with_mask(opcode, result, a, value)
+	}
 }
 
 ideal fn multiply(result: Register, a: Register, b: Register) -> list(Byte) {
-    three(MULTIPLY_ADD | (ZR.code << 10), result, a, b)
+	three(MULTIPLY_ADD | (ZR.code << 10), result, a, b)
 }
 
 ideal fn multiply_high(result: Register, a: Register, b: Register) -> list(Byte) {
-    three(MULTIPLY_HIGH, result, a, b)
+	three(MULTIPLY_HIGH, result, a, b)
 }
 
 ideal fn unless_zero(divisor: Register) -> list(Byte) {
-    jump_on_set(divisor, 4) ++ TRAP
+	jump_on_set(divisor, 4) ++ TRAP
 }
 
 ideal fn divide(result: Register, a: Register, b: Register) -> list(Byte) {
-    unless_zero(b) ++ three(DIVIDE, result, a, b)
+	unless_zero(b) ++ three(DIVIDE, result, a, b)
 }
 
 ideal fn remainder(result: Register, a: Register, b: Register) -> list(Byte) {
-    unless_zero(b) ++ three(DIVIDE, X16, a, b) ++ three(MULTIPLY_SUBTRACT | (a.code << 10), result, X16, b)
+	unless_zero(b)
+		++ three(DIVIDE, X16, a, b)
+		++ three(MULTIPLY_SUBTRACT | (a.code << 10), result, X16, b)
 }
 
 ideal fn divide_signed(bytes: Integer, remaining: Boolean) -> fn {
-    ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
-        let quotient = unless_zero(b) ++ sign_extend(X16, a, bytes) ++ sign_extend(X17, b, bytes) ++ three(DIVIDE_SIGNED, result, X16, X17);
-        if remaining { quotient ++ three(MULTIPLY_SUBTRACT | (X16.code << 10), result, result, X17) } else { quotient }
-    }
+	ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
+		let quotient = unless_zero(b)
+			++ sign_extend(X16, a, bytes)
+			++ sign_extend(X17, b, bytes)
+			++ three(DIVIDE_SIGNED, result, X16, X17);
+		if remaining {
+			quotient ++ three(MULTIPLY_SUBTRACT | (X16.code << 10), result, result, X17)
+		} else {
+			quotient
+		}
+	}
 }
 
 ideal fn sized(opcode: Integer, bytes: Integer) -> Integer {
-    if bytes == 8 { opcode | WIDE } else { opcode }
+	if bytes == 8 { opcode | WIDE } else { opcode }
 }
 
 ideal fn shift_by(opcode: Integer, bytes: Integer) -> fn {
-    ideal fn(result: Register, a: Register, count: Register) -> list(Byte) {
-        three(sized(opcode, bytes), result, a, count)
-    }
+	ideal fn(result: Register, a: Register, count: Register) -> list(Byte) {
+		three(sized(opcode, bytes), result, a, count)
+	}
 }
 
 ideal fn shift_right_signed(bytes: Integer) -> fn {
-    ideal fn(result: Register, a: Register, count: Register) -> list(Byte) {
-        sign_extend(X16, a, bytes) ++ three(sized(SHIFT_RIGHT_SIGNED, bytes), result, X16, count)
-    }
+	ideal fn(result: Register, a: Register, count: Register) -> list(Byte) {
+		sign_extend(X16, a, bytes) ++ three(sized(SHIFT_RIGHT_SIGNED, bytes), result, X16, count)
+	}
 }
 
 ideal fn field(signed: Boolean, bytes: Integer, turn: Integer, last: Integer) -> Integer {
-    let base = if bytes == 8 { 0xD3400000 } else { 0x53000000 };
-    (if signed { base ^ 0x40000000 } else { base }) | (turn << 16) | (last << 10)
+	let base = if bytes == 8 { 0xD3400000 } else { 0x53000000 };
+	(if signed { base ^ 0x40000000 } else { base }) | (turn << 16) | (last << 10)
 }
 
 ideal fn shift_left_constant(bytes: Integer) -> fn {
-    ideal fn(result: Register, a: Register, count: Integer) -> list(Byte) {
-        if count > 63 {
-            return [];
-        }
-        let bits = if bytes == 8 { 64 } else { 32 };
-        let turns = count % bits;
-        two(field(false, bytes, (bits - turns) % bits, bits - 1 - turns), result, a)
-    }
+	ideal fn(result: Register, a: Register, count: Integer) -> list(Byte) {
+		if count > 63 {
+			return [];
+		}
+		let bits = if bytes == 8 { 64 } else { 32 };
+		let turns = count % bits;
+		two(field(false, bytes, (bits - turns) % bits, bits - 1 - turns), result, a)
+	}
 }
 
 ideal fn shift_right_constant(bytes: Integer) -> fn {
-    ideal fn(result: Register, a: Register, count: Integer) -> list(Byte) {
-        if count > 63 {
-            return [];
-        }
-        let bits = if bytes == 8 { 64 } else { 32 };
-        two(field(false, bytes, count % bits, bits - 1), result, a)
-    }
+	ideal fn(result: Register, a: Register, count: Integer) -> list(Byte) {
+		if count > 63 {
+			return [];
+		}
+		let bits = if bytes == 8 { 64 } else { 32 };
+		two(field(false, bytes, count % bits, bits - 1), result, a)
+	}
 }
 
 ideal fn shift_right_signed_constant(bytes: Integer) -> fn {
-    ideal fn(result: Register, a: Register, count: Integer) -> list(Byte) {
-        if count > 63 {
-            return [];
-        }
-        let bits = if bytes == 8 { 64 } else { 32 };
-        sign_extend(X16, a, bytes) ++ two(field(true, bytes, count % bits, bits - 1), result, X16)
-    }
+	ideal fn(result: Register, a: Register, count: Integer) -> list(Byte) {
+		if count > 63 {
+			return [];
+		}
+		let bits = if bytes == 8 { 64 } else { 32 };
+		sign_extend(X16, a, bytes) ++ two(field(true, bytes, count % bits, bits - 1), result, X16)
+	}
 }
 
 ideal fn complement(result: Register, a: Register) -> list(Byte) {
-    three(OR | 0x200000, result, ZR, a)
+	three(OR | 0x200000, result, ZR, a)
 }
 
 ideal fn negate(result: Register, a: Register) -> list(Byte) {
-    three(SUB, result, ZR, a)
+	three(SUB, result, ZR, a)
 }
 
 ideal fn flip(result: Register, a: Register) -> list(Byte) {
-    with_mask(XOR_MASK, result, a, 1)
+	with_mask(XOR_MASK, result, a, 1)
 }
 
 ideal fn unless_clear(a: Register, distance: Integer) -> list(Byte) {
-    jump_on_set(a, distance)
+	jump_on_set(a, distance)
 }
 
 ideal fn comparison(condition: Integer, bytes: Integer) -> fn {
-    ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
-        compare(a, b, bytes) ++ set(condition, result)
-    }
+	ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
+		compare(a, b, bytes) ++ set(condition, result)
+	}
 }
 
 ideal fn comparison_constant(condition: Integer, bytes: Integer) -> fn {
-    ideal fn(result: Register, a: Register, value: Integer) -> list(Byte) {
-        let flags = compare_constant(a, value);
-        if bytes != 8 || flags.len() == 0 {
-            return [];
-        }
-        flags ++ set(condition, result)
-    }
+	ideal fn(result: Register, a: Register, value: Integer) -> list(Byte) {
+		let flags = compare_constant(a, value);
+		if bytes != 8 || flags.len() == 0 {
+			return [];
+		}
+		flags ++ set(condition, result)
+	}
 }
 
 ideal fn unless(condition: Integer, bytes: Integer) -> fn {
-    ideal fn(a: Register, b: Register, distance: Integer) -> list(Byte) {
-        compare(a, b, bytes) ++ jump_on(condition ^ 1, distance)
-    }
+	ideal fn(a: Register, b: Register, distance: Integer) -> list(Byte) {
+		compare(a, b, bytes) ++ jump_on(condition ^ 1, distance)
+	}
 }
 
 ideal fn unless_constant(condition: Integer, bytes: Integer) -> fn {
-    ideal fn(a: Register, value: Integer, distance: Integer) -> list(Byte) {
-        let flags = compare_constant(a, value);
-        if bytes != 8 || flags.len() == 0 {
-            return [];
-        }
-        if value == 0 && condition == EQUAL {
-            return jump_on_set(a, distance);
-        }
-        if value == 0 && condition == UNEQUAL {
-            return jump_on_zero(a, distance);
-        }
-        flags ++ jump_on(condition ^ 1, distance)
-    }
+	ideal fn(a: Register, value: Integer, distance: Integer) -> list(Byte) {
+		let flags = compare_constant(a, value);
+		if bytes != 8 || flags.len() == 0 {
+			return [];
+		}
+		if value == 0 && condition == EQUAL {
+			return jump_on_set(a, distance);
+		}
+		if value == 0 && condition == UNEQUAL {
+			return jump_on_zero(a, distance);
+		}
+		flags ++ jump_on(condition ^ 1, distance)
+	}
 }
 
 ideal fn move(result: Register, a: Register) -> list(Byte) {
-    mov_rr(result, a)
+	mov_rr(result, a)
 }
 
 ideal fn widen_signed(bytes: Integer) -> fn {
-    ideal fn(result: Register, a: Register) -> list(Byte) {
-        sign_extend(result, a, bytes)
-    }
+	ideal fn(result: Register, a: Register) -> list(Byte) {
+		sign_extend(result, a, bytes)
+	}
 }

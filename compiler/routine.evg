@@ -2,54 +2,57 @@ use inst::Inst;
 use storage::Storage;
 
 type Routine = struct {
-    slots: Vec(Storage);
-    insts: Vec(Inst);
+	slots: Vec(Storage);
+	insts: Vec(Inst);
 };
 
 impl Routine {
-    fn empty() -> Self {
-        Self { slots: Vec(Storage)::new(), insts: Vec(Inst)::new() }
-    }
+	fn empty() -> Self {
+		Self { slots: Vec(Storage)::new(), insts: Vec(Inst)::new() }
+	}
 
-    method& changes(slot: usize) -> bool {
-        for i in 0..self.insts.len {
-            let inst = self.insts[i];
-            let written = inst.writes() && inst.to.slot == slot;
-            if written || (inst.kind == Inst::ADDRESS && inst.from.slot == slot) {
-                return true;
-            }
-        }
-        false
-    }
+	method& changes(slot: usize) -> bool {
+		for i in 0..self.insts.len {
+			let inst = self.insts[i];
+			let written = inst.writes() && inst.to.slot == slot;
+			if written || (inst.kind == Inst::ADDRESS && inst.from.slot == slot) {
+				return true;
+			}
+		}
+		false
+	}
 
-    method& returns() -> bool {
-        let i = self.insts.len;
-        while i > 0 {
-            i -= 1;
-            if self.insts.try_index(i).unwrap().kind == Inst::RETURN {
-                return true;
-            }
-        }
-        false
-    }
+	method& returns() -> bool {
+		let i = self.insts.len;
+		while i > 0 {
+			i -= 1;
+			if self.insts.try_index(i).unwrap().kind == Inst::RETURN {
+				return true;
+			}
+		}
+		false
+	}
 
-    method& returned_slot() -> Option(usize) {
-        if self.insts.is_empty() {
-            return Option(usize)::none();
-        }
-        let last = self.insts.last();
-        if last.kind == Inst::RETURN && last.from.offset == 0 && self.slots.try_index(last.from.slot).unwrap().size == last.size {
-            Option(usize)::some(last.from.slot)
-        } else {
-            Option(usize)::none()
-        }
-    }
+	method& returned_slot() -> Option(usize) {
+		if self.insts.is_empty() {
+			return Option(usize)::none();
+		}
+		let last = self.insts.last();
+		if last.kind == Inst::RETURN
+			&& last.from.offset == 0
+			&& self.slots.try_index(last.from.slot).unwrap().size == last.size
+		{
+			Option(usize)::some(last.from.slot)
+		} else {
+			Option(usize)::none()
+		}
+	}
 }
 
 fn returners(routines: &Vec(Routine)) -> Vec(bool) {
-    let returns = Vec(bool)::with_capacity(routines.len);
-    for index in 0..routines.len {
-        returns.push(routines.index(index).returns());
-    }
-    returns
+	let returns = Vec(bool)::with_capacity(routines.len);
+	for index in 0..routines.len {
+		returns.push(routines.index(index).returns());
+	}
+	returns
 }

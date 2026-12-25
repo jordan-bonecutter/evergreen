@@ -10,253 +10,340 @@ use std::ui::node::Node;
 type Html = Node<Message>;
 
 type Docs = struct {
-    modules: Vec<Module>;
-    chosen: Option<usize>;
-    query: String;
+	modules: Vec<Module>;
+	chosen: Option<usize>;
+	query: String;
 };
 
 impl Docs {
-    fn new(modules: Vec<Module>) -> Self {
-        Self { modules: modules, chosen: Option<usize>::none(), query: String::new() }
-    }
+	fn new(modules: Vec<Module>) -> Self {
+		Self { modules: modules, chosen: Option<usize>::none(), query: String::new() }
+	}
 
-    method& find(path: str) -> Option<usize> {
-        for at in 0..self.modules.len {
-            if self.modules[at].path.as_str() == path {
-                return Option<usize>::some(at);
-            }
-        }
-        Option<usize>::none()
-    }
+	method& find(path: str) -> Option<usize> {
+		for at in 0..self.modules.len {
+			if self.modules[at].path.as_str() == path {
+				return Option<usize>::some(at);
+			}
+		}
+		Option<usize>::none()
+	}
 
-    method& root() -> str {
-        let first = self.modules.try_index(0);
-        if first is Some { parent(first.unwrap().path.as_str()) } else { "" }
-    }
+	method& root() -> str {
+		let first = self.modules.try_index(0);
+		if first is Some { parent(first.unwrap().path.as_str()) } else { "" }
+	}
 
-    method& groups() -> Vec<(str, Vec<usize>)> {
-        let groups = Vec<(str, Vec<usize>)>::new();
-        for at in 0..self.modules.len {
-            let group = parent(self.modules[at].path.as_str());
-            let known = false;
-            for held in &mut groups {
-                if held.0 == group {
-                    held.1.push(at);
-                    known = true;
-                }
-            }
-            if !known {
-                let members = Vec<usize>::new();
-                members.push(at);
-                groups.push((group, members));
-            }
-        }
-        groups
-    }
+	method& groups() -> Vec<(str, Vec<usize>)> {
+		let groups = Vec<(str, Vec<usize>)>::new();
+		for at in 0..self.modules.len {
+			let group = parent(self.modules[at].path.as_str());
+			let known = false;
+			for held in &mut groups {
+				if held.0 == group {
+					held.1.push(at);
+					known = true;
+				}
+			}
+			if !known {
+				let members = Vec<usize>::new();
+				members.push(at);
+				groups.push((group, members));
+			}
+		}
+		groups
+	}
 
-    method& link(at: usize, text: String) -> Html {
-        let module = self.modules.try_index(at).unwrap();
-        Html::new("a").attribute("href", "#{slug(module.path.as_str())}").text(text).on_click(Message::Select(at))
-    }
+	method& link(at: usize, text: String) -> Html {
+		let module = self.modules.try_index(at).unwrap();
+		Html::new("a")
+			.attribute("href", "#{slug(module.path.as_str())}")
+			.text(text)
+			.on_click(Message::Select(at))
+	}
 
-    method& chosen(at: usize) -> bool {
-        self.chosen is Some && self.chosen.unwrap() == at
-    }
+	method& chosen(at: usize) -> bool {
+		self.chosen is Some && self.chosen.unwrap() == at
+	}
 
-    method& nav() -> Html {
-        let nav = Html::new("nav")
-            .with(Html::input(self.query.copy()).attribute("type", "search").attribute("placeholder", "Search names").attribute("aria-label", "Search names").on_input(Message::Typed()));
-        for group in self.groups().iter() {
-            let list = Html::new("ul");
-            let open = group.0 == self.root();
-            for at in group.1.iter() {
-                let link = self.link(*at, "{leaf(self.modules.try_index(*at).unwrap().path.as_str())}");
-                list = list.with(Html::new("li").with(if self.chosen(*at) { link.attribute("class", "on") } else { link }));
-                open = open || self.chosen(*at);
-            }
-            let summary = Html::new("summary").text("{group.0} ").with(Html::new("small").text("{group.1.len}"));
-            nav = nav.with(Html::new("details").flag("open", open).with(summary).with(list));
-        }
-        nav
-    }
+	method& nav() -> Html {
+		let nav = Html::new("nav").with(
+			Html::input(self.query.copy())
+				.attribute("type", "search")
+				.attribute("placeholder", "Search names")
+				.attribute("aria-label", "Search names")
+				.on_input(Message::Typed())
+		);
+		for group in self.groups().iter() {
+			let list = Html::new("ul");
+			let open = group.0 == self.root();
+			for at in group.1.iter() {
+				let link = self.link(
+					*at,
+					"{leaf(self.modules.try_index(*at).unwrap().path.as_str())}",
+				);
+				list = list.with(
+					Html::new("li").with(
+						if self.chosen(*at) { link.attribute("class", "on") } else { link }
+					)
+				);
+				open = open || self.chosen(*at);
+			}
+			let summary = Html::new("summary")
+				.text("{group.0} ")
+				.with(Html::new("small").text("{group.1.len}"));
+			nav = nav.with(Html::new("details").flag("open", open).with(summary).with(list));
+		}
+		nav
+	}
 
-    method& module(at: usize) -> Html {
-        let module = self.modules.try_index(at).unwrap();
-        let meta = Html::new("p").attribute("class", "meta").text("{module.file} · {module.lines} lines");
-        for used in module.uses.iter() {
-            let target = self.find(parent(*used));
-            meta = meta.with(Html::span(" · "));
-            meta = meta.with(if target is Some { self.link(target.unwrap(), "{*used}") } else { Html::span("{*used}").attribute("class", "use") });
-        }
-        let page = Html::div().key(at + 1).reveal().with(Html::div().with(Html::new("h2").attribute("id", slug(module.path.as_str())).text(module.path.copy())).with(meta));
-        if module.items.len == 0 {
-            return page.with(Html::new("p").attribute("class", "empty").text("This module declares nothing."));
-        }
-        let index = Html::div().attribute("class", "index");
-        for i in 0..module.items.len {
-            index = index.with(Html::new("a").attribute("href", "#i{i}").text("{module.items[i].name}"));
-        }
-        page = page.with(index);
-        for i in 0..module.items.len {
-            page = page.with(item(i, &module.items[i]));
-        }
-        page
-    }
+	method& module(at: usize) -> Html {
+		let module = self.modules.try_index(at).unwrap();
+		let meta = Html::new("p")
+			.attribute("class", "meta")
+			.text("{module.file} · {module.lines} lines");
+		for used in module.uses.iter() {
+			let target = self.find(parent(*used));
+			meta = meta.with(Html::span(" · "));
+			meta = meta.with(
+				if target is Some {
+					self.link(target.unwrap(), "{*used}")
+				} else {
+					Html::span("{*used}").attribute("class", "use")
+				}
+			);
+		}
+		let page = Html::div()
+			.key(at + 1)
+			.reveal()
+			.with(
+				Html::div()
+					.with(
+						Html::new("h2")
+							.attribute("id", slug(module.path.as_str()))
+							.text(module.path.copy())
+					)
+					.with(meta)
+			);
+		if module.items.len == 0 {
+			return page.with(
+				Html::new("p").attribute("class", "empty").text("This module declares nothing.")
+			);
+		}
+		let index = Html::div().attribute("class", "index");
+		for i in 0..module.items.len {
+			index = index.with(
+				Html::new("a").attribute("href", "#i{i}").text("{module.items[i].name}")
+			);
+		}
+		page = page.with(index);
+		for i in 0..module.items.len {
+			page = page.with(item(i, &module.items[i]));
+		}
+		page
+	}
 
-    method& overview() -> Html {
-        let declarations: usize = 0;
-        let members: usize = 0;
-        let hits = Html::div().attribute("class", "hits");
-        for at in 0..self.modules.len {
-            let module = &self.modules[at];
-            declarations += module.items.len;
-            let names = String::new();
-            let shown: usize = 0;
-            for item in module.items.iter() {
-                members += item.members.len;
-                if !(item.kind is Impl) && shown < 6 {
-                    names.push_str(if shown == 0 { "" } else { ", " });
-                    names.push_str(item.name);
-                    shown += 1;
-                }
-            }
-            if parent(module.path.as_str()) == self.root() && shown > 0 {
-                hits = hits.with(self.link(at, "{module.path} ").with(Html::new("small").text(names)));
-            }
-        }
-        let meta = "{self.modules.len} modules · {declarations} declarations · {members} members. Signatures, facts and contracts are read from the source; bodies are left out. Pick a module or search a name.";
-        Html::div().key(0)
-            .with(Html::div().with(Html::new("h2").text("{self.root()}")).with(Html::new("p").attribute("class", "meta").text(meta)))
-            .with(hits)
-    }
+	method& overview() -> Html {
+		let declarations: usize = 0;
+		let members: usize = 0;
+		let hits = Html::div().attribute("class", "hits");
+		for at in 0..self.modules.len {
+			let module = &self.modules[at];
+			declarations += module.items.len;
+			let names = String::new();
+			let shown: usize = 0;
+			for item in module.items.iter() {
+				members += item.members.len;
+				if !(item.kind is Impl) && shown < 6 {
+					names.push_str(if shown == 0 { "" } else { ", " });
+					names.push_str(item.name);
+					shown += 1;
+				}
+			}
+			if parent(module.path.as_str()) == self.root() && shown > 0 {
+				hits = hits.with(
+					self.link(at, "{module.path} ").with(Html::new("small").text(names))
+				);
+			}
+		}
+		let meta = "{self.modules.len} modules · {declarations} declarations · {members} members. Signatures, facts and contracts are read from the source; bodies are left out. Pick a module or search a name.";
+		Html::div()
+			.key(0)
+			.with(
+				Html::div()
+					.with(Html::new("h2").text("{self.root()}"))
+					.with(Html::new("p").attribute("class", "meta").text(meta))
+			)
+			.with(hits)
+	}
 
-    method& search() -> Html {
-        let wanted = self.query.as_str().trim();
-        let hits = Html::div().attribute("class", "hits");
-        let count: usize = 0;
-        for at in 0..self.modules.len {
-            let module = &self.modules[at];
-            for item in module.items.iter() {
-                if count < 300 && !(item.kind is Impl) && mentions(item.name, wanted) {
-                    hits = hits.with(self.link(at, "{item.kind.label()} {item.name} ").with(Html::new("small").text(module.path.copy())));
-                    count += 1;
-                }
-                for member in item.members.iter() {
-                    if count < 300 && mentions(member.name, wanted) {
-                        hits = hits.with(self.link(at, "{first_line(member.signature)} ").with(Html::new("small").text("{module.path} · {item.name}")));
-                        count += 1;
-                    }
-                }
-            }
-        }
-        let more = if count == 300 { "+ matches" } else if count == 1 { " match" } else { " matches" };
-        let results = Html::div().key(self.modules.len + 1).with(Html::div().with(Html::new("h2").text("{count}{more}"))).with(hits);
-        if count == 0 {
-            return results.with(Html::new("p").attribute("class", "empty").text("No declaration has that in its name."));
-        }
-        results
-    }
+	method& search() -> Html {
+		let wanted = self.query.as_str().trim();
+		let hits = Html::div().attribute("class", "hits");
+		let count: usize = 0;
+		for at in 0..self.modules.len {
+			let module = &self.modules[at];
+			for item in module.items.iter() {
+				if count < 300 && !(item.kind is Impl) && mentions(item.name, wanted) {
+					hits = hits.with(
+						self.link(at, "{item.kind.label()} {item.name} ")
+							.with(Html::new("small").text(module.path.copy()))
+					);
+					count += 1;
+				}
+				for member in item.members.iter() {
+					if count < 300 && mentions(member.name, wanted) {
+						hits = hits.with(
+							self.link(at, "{first_line(member.signature)} ")
+								.with(Html::new("small").text("{module.path} · {item.name}"))
+						);
+						count += 1;
+					}
+				}
+			}
+		}
+		let more = if count == 300 {
+			"+ matches"
+		} else if count == 1 {
+			" match"
+		} else {
+			" matches"
+		};
+		let results = Html::div()
+			.key(self.modules.len + 1)
+			.with(Html::div().with(Html::new("h2").text("{count}{more}")))
+			.with(hits);
+		if count == 0 {
+			return results.with(
+				Html::new("p")
+					.attribute("class", "empty")
+					.text("No declaration has that in its name.")
+			);
+		}
+		results
+	}
 }
 
 impl App<Message> for Docs {
-    mut method& update(message: Message, event: &Event) {
-        match message {
-            Select(at) => {
-                self.chosen = Option<usize>::some(at);
-                self.query.clear();
-            }
-            Typed => { self.query = event.value.copy(); }
-            Back => {
-                self.chosen = Option<usize>::none();
-                self.query.clear();
-            }
-        }
-    }
+	mut method& update(message: Message, event: &Event) {
+		match message {
+			Select(at) => {
+				self.chosen = Option<usize>::some(at);
+				self.query.clear();
+			}
+			Typed => {
+				self.query = event.value.copy();
+			}
+			Back => {
+				self.chosen = Option<usize>::none();
+				self.query.clear();
+			}
+		}
+	}
 
-    method& view() -> Html {
-        let shown = if self.query.as_str().trim().len > 1 {
-            self.search()
-        } else if self.chosen is Some {
-            self.module(self.chosen.unwrap())
-        } else {
-            self.overview()
-        };
-        let header = Html::new("header")
-            .with(Html::new("h1").with(Html::new("a").attribute("href", "#").text("Evergreen std").on_click(Message::Back())))
-            .with(Html::span("{self.modules.len} modules, read by Evergreen"))
-            .with(Html::new("a").attribute("href", "./").attribute("class", "board").text("Back to the board"));
-        Html::div()
-            .with(header)
-            .with(Html::div().attribute("class", "wrap").with(self.nav()).with(Html::new("main").with(shown)))
-    }
+	method& view() -> Html {
+		let shown = if self.query.as_str().trim().len > 1 {
+			self.search()
+		} else if self.chosen is Some {
+			self.module(self.chosen.unwrap())
+		} else {
+			self.overview()
+		};
+		let header = Html::new("header")
+			.with(
+				Html::new("h1").with(
+					Html::new("a")
+						.attribute("href", "#")
+						.text("Evergreen std")
+						.on_click(Message::Back())
+				)
+			)
+			.with(Html::span("{self.modules.len} modules, read by Evergreen"))
+			.with(
+				Html::new("a")
+					.attribute("href", "./")
+					.attribute("class", "board")
+					.text("Back to the board")
+			);
+		Html::div()
+			.with(header)
+			.with(
+				Html::div()
+					.attribute("class", "wrap")
+					.with(self.nav())
+					.with(Html::new("main").with(shown))
+			)
+	}
 }
 
 fn item(at: usize, item: &Declaration) -> Html {
-    let section = Html::new("section").attribute("class", "item").attribute("id", "i{at}")
-        .with(Html::new("h3").text("{item.kind.label()}"))
-        .with(painted("", item.signature, if item.kind is Impl { "" } else { item.name }));
-    if item.members.len == 0 {
-        return section;
-    }
-    let members = Html::div().attribute("class", "members");
-    for member in item.members.iter() {
-        members = members.with(painted("m", member.signature, member.name));
-    }
-    section.with(members)
+	let section = Html::new("section")
+		.attribute("class", "item")
+		.attribute("id", "i{at}")
+		.with(Html::new("h3").text("{item.kind.label()}"))
+		.with(painted("", item.signature, if item.kind is Impl { "" } else { item.name }));
+	if item.members.len == 0 {
+		return section;
+	}
+	let members = Html::div().attribute("class", "members");
+	for member in item.members.iter() {
+		members = members.with(painted("m", member.signature, member.name));
+	}
+	section.with(members)
 }
 
 fn parent(path: str) -> str {
-    let end: usize = 0;
-    for at in 1..path.len {
-        if path.data[at - 1] == ':' && path.data[at] == ':' {
-            end = at - 1;
-        }
-    }
-    path.slice(0, end.min(path.len))
+	let end: usize = 0;
+	for at in 1..path.len {
+		if path.data[at - 1] == ':' && path.data[at] == ':' {
+			end = at - 1;
+		}
+	}
+	path.slice(0, end.min(path.len))
 }
 
 fn leaf(path: str) -> str {
-    let start: usize = 0;
-    for at in 0..path.len {
-        if path.data[at] == ':' {
-            start = at + 1;
-        }
-    }
-    path.after(start.min(path.len))
+	let start: usize = 0;
+	for at in 0..path.len {
+		if path.data[at] == ':' {
+			start = at + 1;
+		}
+	}
+	path.after(start.min(path.len))
 }
 
 fn slug(path: str) -> String {
-    let slug = String::new();
-    for part in path.split_str("::") {
-        if slug.len() > 0 {
-            slug.push('-');
-        }
-        slug.push_str(part);
-    }
-    slug
+	let slug = String::new();
+	for part in path.split_str("::") {
+		if slug.len() > 0 {
+			slug.push('-');
+		}
+		slug.push_str(part);
+	}
+	slug
 }
 
 fn first_line(text: str) -> str {
-    let line = text.split('\n').next().unwrap();
-    if line.len <= 110 {
-        return line;
-    }
-    let end: usize = 110;
-    fact inside = end < line.len;
-    while end > 0 && line.data[end] & 192 == 128 {
-        end -= 1;
-    }
-    line.slice(0, end)
+	let line = text.split('\n').next().unwrap();
+	if line.len <= 110 {
+		return line;
+	}
+	let end: usize = 110;
+	fact inside = end < line.len;
+	while end > 0 && line.data[end] & 192 == 128 {
+		end -= 1;
+	}
+	line.slice(0, end)
 }
 
 fn mentions(text: str, wanted: str) -> bool {
-    for from in 0..text.len {
-        if text.len - from < wanted.len {
-            return false;
-        }
-        if same_ignoring_case(text.after(from).slice(0, wanted.len), wanted) {
-            return true;
-        }
-    }
-    false
+	for from in 0..text.len {
+		if text.len - from < wanted.len {
+			return false;
+		}
+		if same_ignoring_case(text.after(from).slice(0, wanted.len), wanted) {
+			return true;
+		}
+	}
+	false
 }

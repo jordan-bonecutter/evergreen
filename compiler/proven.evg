@@ -5,151 +5,160 @@ use std::fs::open_path;
 use std::fs::read_file;
 
 type Proven = struct {
-    path: str;
-    bytes: Vec(u8);
-    held: usize;
-    fresh: bool;
+	path: str;
+	bytes: Vec(u8);
+	held: usize;
+	fresh: bool;
 };
 
 impl Proven {
-    const MAGIC = 0x464F4F5250475645;
-    const HEADER = 32;
-    const ENTRY = 16;
-    const SMALLEST = 256;
-    const LARGEST = 1 << 20;
+	const MAGIC = 0x464F4F5250475645;
+	const HEADER = 32;
+	const ENTRY = 16;
+	const SMALLEST = 256;
+	const LARGEST = 1 << 20;
 
-    fn closed() -> Self {
-        Self { path: "", bytes: Vec(u8)::new(), held: 0, fresh: false }
-    }
+	fn closed() -> Self {
+		Self { path: "", bytes: Vec(u8)::new(), held: 0, fresh: false }
+	}
 
-    fn open(path: str, salt: Digest) -> Self {
-        let found = read_file(path);
-        let table = Self { path: path, bytes: Vec(u8)::new(), held: 0, fresh: false };
-        if found.is_some() {
-            let text = found.unwrap();
-            table.bytes = text.bytes.take();
-        }
-        table.held = word(&table.bytes, 24).into_usize_trunc();
-        if !table.fits(salt) {
-            table.reset(salt, SMALLEST);
-        }
-        table
-    }
+	fn open(path: str, salt: Digest) -> Self {
+		let found = read_file(path);
+		let table = Self { path: path, bytes: Vec(u8)::new(), held: 0, fresh: false };
+		if found.is_some() {
+			let text = found.unwrap();
+			table.bytes = text.bytes.take();
+		}
+		table.held = word(&table.bytes, 24).into_usize_trunc();
+		if !table.fits(salt) {
+			table.reset(salt, SMALLEST);
+		}
+		table
+	}
 
-    method& slots() -> usize {
-        if self.bytes.len < HEADER { 0 } else { (self.bytes.len - HEADER) / ENTRY }
-    }
+	method& slots() -> usize {
+		if self.bytes.len < HEADER { 0 } else { (self.bytes.len - HEADER) / ENTRY }
+	}
 
-    method& salt() -> Digest {
-        Digest { low: word(&self.bytes, 8), high: word(&self.bytes, 16) }
-    }
+	method& salt() -> Digest {
+		Digest { low: word(&self.bytes, 8), high: word(&self.bytes, 16) }
+	}
 
-    method& fits(salt: Digest) -> bool {
-        let slots = self.slots();
-        slots >= SMALLEST && slots <= LARGEST && slots & (slots - 1) == 0 && self.bytes.len == HEADER + ENTRY * slots && word(&self.bytes, 0) == MAGIC && self.salt() == salt && self.held <= slots / 2
-    }
+	method& fits(salt: Digest) -> bool {
+		let slots = self.slots();
+		slots >= SMALLEST
+			&& slots <= LARGEST
+			&& slots & (slots - 1) == 0
+			&& self.bytes.len == HEADER + ENTRY * slots
+			&& word(&self.bytes, 0) == MAGIC
+			&& self.salt() == salt
+			&& self.held <= slots / 2
+	}
 
-    mut method& reset(salt: Digest, slots: usize) {
-        self.bytes = Vec(u8)::filled(0, HEADER + ENTRY * slots);
-        store(&mut self.bytes, 0, MAGIC);
-        store(&mut self.bytes, 8, salt.low);
-        store(&mut self.bytes, 16, salt.high);
-        self.held = 0;
-    }
+	mut method& reset(salt: Digest, slots: usize) {
+		self.bytes = Vec(u8)::filled(0, HEADER + ENTRY * slots);
+		store(&mut self.bytes, 0, MAGIC);
+		store(&mut self.bytes, 8, salt.low);
+		store(&mut self.bytes, 16, salt.high);
+		self.held = 0;
+	}
 
-    method& at(slot: usize) -> Digest {
-        Digest { low: word(&self.bytes, HEADER + ENTRY * slot), high: word(&self.bytes, HEADER + ENTRY * slot + 8) }
-    }
+	method& at(slot: usize) -> Digest {
+		Digest {
+			low: word(&self.bytes, HEADER + ENTRY * slot),
+			high: word(&self.bytes, HEADER + ENTRY * slot + 8),
+		}
+	}
 
-    method& find(key: Digest) -> Option(usize) {
-        let slots = self.slots();
-        if slots == 0 {
-            return Option(usize)::none();
-        }
-        let slot = key.low.into_usize_trunc() & (slots - 1);
-        for tries in 0..slots {
-            let found = self.at(slot);
-            if found == key || found.is_none() {
-                return Option(usize)::some(slot);
-            }
-            slot = (slot + 1) & (slots - 1);
-        }
-        Option(usize)::none()
-    }
+	method& find(key: Digest) -> Option(usize) {
+		let slots = self.slots();
+		if slots == 0 {
+			return Option(usize)::none();
+		}
+		let slot = key.low.into_usize_trunc() & (slots - 1);
+		for tries in 0..slots {
+			let found = self.at(slot);
+			if found == key || found.is_none() {
+				return Option(usize)::some(slot);
+			}
+			slot = (slot + 1) & (slots - 1);
+		}
+		Option(usize)::none()
+	}
 
-    method& has(key: Digest) -> bool {
-        let slot = self.find(key);
-        slot.is_some() && self.at(slot.unwrap()) == key
-    }
+	method& has(key: Digest) -> bool {
+		let slot = self.find(key);
+		slot.is_some() && self.at(slot.unwrap()) == key
+	}
 
-    mut method& add(key: Digest) {
-        if self.path.len == 0 {
-            return;
-        }
-        if (self.held + 1) * 2 > self.slots() {
-            self.grow();
-        }
-        if self.find(key).is_none() {
-            self.reset(self.salt(), SMALLEST);
-        }
-        self.put(key);
-        self.fresh = true;
-    }
+	mut method& add(key: Digest) {
+		if self.path.len == 0 {
+			return;
+		}
+		if (self.held + 1) * 2 > self.slots() {
+			self.grow();
+		}
+		if self.find(key).is_none() {
+			self.reset(self.salt(), SMALLEST);
+		}
+		self.put(key);
+		self.fresh = true;
+	}
 
-    mut method& put(key: Digest) {
-        let slot = self.find(key);
-        if slot.is_none() {
-            return;
-        }
-        if self.at(slot.unwrap()).is_none() {
-            self.held += 1;
-        }
-        store(&mut self.bytes, HEADER + ENTRY * slot.unwrap(), key.low);
-        store(&mut self.bytes, HEADER + ENTRY * slot.unwrap() + 8, key.high);
-    }
+	mut method& put(key: Digest) {
+		let slot = self.find(key);
+		if slot.is_none() {
+			return;
+		}
+		if self.at(slot.unwrap()).is_none() {
+			self.held += 1;
+		}
+		store(&mut self.bytes, HEADER + ENTRY * slot.unwrap(), key.low);
+		store(&mut self.bytes, HEADER + ENTRY * slot.unwrap() + 8, key.high);
+	}
 
-    mut method& grow() {
-        let slots = self.slots();
-        let salt = self.salt();
-        let old = Self { path: "", bytes: self.bytes.take(), held: 0, fresh: false };
-        if slots >= LARGEST {
-            self.reset(salt, SMALLEST);
-            return;
-        }
-        self.reset(salt, slots * 2);
-        for slot in 0..slots {
-            let key = old.at(slot);
-            if !key.is_none() {
-                self.put(key);
-            }
-        }
-    }
+	mut method& grow() {
+		let slots = self.slots();
+		let salt = self.salt();
+		let old = Self { path: "", bytes: self.bytes.take(), held: 0, fresh: false };
+		if slots >= LARGEST {
+			self.reset(salt, SMALLEST);
+			return;
+		}
+		self.reset(salt, slots * 2);
+		for slot in 0..slots {
+			let key = old.at(slot);
+			if !key.is_none() {
+				self.put(key);
+			}
+		}
+	}
 
-    mut method& save() {
-        if !self.fresh {
-            return;
-        }
-        store(&mut self.bytes, 24, self.held.into_u64());
-        let file = open_path(self.path, CREATE, 0x1A4);
-        if file < 0 {
-            return;
-        }
-        let image = String { bytes: self.bytes.take() };
-        write_all(file, image.as_str());
-        close(file);
-    }
+	mut method& save() {
+		if !self.fresh {
+			return;
+		}
+		store(&mut self.bytes, 24, self.held.into_u64());
+		let file = open_path(self.path, CREATE, 0x1A4);
+		if file < 0 {
+			return;
+		}
+		let image = String { bytes: self.bytes.take() };
+		write_all(file, image.as_str());
+		close(file);
+	}
 }
 
 fn word(bytes: &Vec(u8), at: usize) -> u64 {
-    if at > bytes.len || bytes.len - at < 8 {
-        return 0;
-    }
-    *(&bytes.data[at..at + 8] as &array_head(u8) as &u64)
+	if at > bytes.len || bytes.len - at < 8 {
+		return 0;
+	}
+	*(&bytes.data[at..at + 8] as &array_head(u8) as &u64)
 }
 
 fn store(bytes: &mut Vec(u8), at: usize, word: u64) {
-    if at > bytes.len || bytes.len - at < 8 {
-        return;
-    }
-    *(&mut bytes.data[at..at + 8] as &mut array_head(u8) as &mut u64) = word;
+	if at > bytes.len || bytes.len - at < 8 {
+		return;
+	}
+	*(&mut bytes.data[at..at + 8] as &mut array_head(u8) as &mut u64) = word;
 }

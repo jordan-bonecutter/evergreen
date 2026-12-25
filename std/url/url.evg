@@ -6,170 +6,172 @@ use std::url::escape::escapes_are_whole;
 use std::url::url_error::UrlError;
 
 type Url = struct {
-    scheme: String;
-    host: String;
-    port: Option(u16);
-    path: String;
-    query: Option(String);
-    fragment: Option(String);
+	scheme: String;
+	host: String;
+	port: Option(u16);
+	path: String;
+	query: Option(String);
+	fragment: Option(String);
 };
 
 fn is_forbidden(byte: u8) -> bool {
-    byte <= ' ' || byte == 127
+	byte <= ' ' || byte == 127
 }
 
 fn in_scheme(byte: u8, first: bool) -> bool {
-    let letter = (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z');
-    letter || (!first && (is_digit(byte) || byte == '+' || byte == '-' || byte == '.'))
+	let letter = (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z');
+	letter || (!first && (is_digit(byte) || byte == '+' || byte == '-' || byte == '.'))
 }
 
 fn in_host(byte: u8) -> bool {
-    in_scheme(byte, false) || byte == '_' || byte == '~'
+	in_scheme(byte, false) || byte == '_' || byte == '~'
 }
 
 fn scheme_length(text: str) -> usize ensures result <= text.len {
-    for at in 0..text.len {
-        if !in_scheme(text.data[at], at == 0) {
-            return at;
-        }
-    }
-    text.len
+	for at in 0..text.len {
+		if !in_scheme(text.data[at], at == 0) {
+			return at;
+		}
+	}
+	text.len
 }
 
 fn lowered(text: str) -> String {
-    let made = String::new();
-    for at in 0..text.len {
-        made.push(lower(text.data[at]));
-    }
-    made
+	let made = String::new();
+	for at in 0..text.len {
+		made.push(lower(text.data[at]));
+	}
+	made
 }
 
 fn parse_host(text: str) -> Result<String, UrlError> {
-    if text.len == 0 {
-        return Result<String, UrlError>::err(UrlError::of(UrlError::NO_HOST));
-    }
-    for at in 0..text.len {
-        if !in_host(text.data[at]) {
-            return Result<String, UrlError>::err(UrlError::of(UrlError::BAD_HOST));
-        }
-    }
-    Result<String, UrlError>::ok(lowered(text))
+	if text.len == 0 {
+		return Result<String, UrlError>::err(UrlError::of(UrlError::NO_HOST));
+	}
+	for at in 0..text.len {
+		if !in_host(text.data[at]) {
+			return Result<String, UrlError>::err(UrlError::of(UrlError::BAD_HOST));
+		}
+	}
+	Result<String, UrlError>::ok(lowered(text))
 }
 
 fn parse_port(text: str) -> Result<Option(u16), UrlError> {
-    if text.len <= 1 {
-        return Result<Option(u16), UrlError>::ok(Option(u16)::none());
-    }
-    let port = u16::parse(text.after(1));
-    if port.is_none() || !is_digit(text.data[1]) {
-        return Result<Option(u16), UrlError>::err(UrlError::of(UrlError::BAD_PORT));
-    }
-    Result<Option(u16), UrlError>::ok(port)
+	if text.len <= 1 {
+		return Result<Option(u16), UrlError>::ok(Option(u16)::none());
+	}
+	let port = u16::parse(text.after(1));
+	if port.is_none() || !is_digit(text.data[1]) {
+		return Result<Option(u16), UrlError>::err(UrlError::of(UrlError::BAD_PORT));
+	}
+	Result<Option(u16), UrlError>::ok(port)
 }
 
 fn marked(text: str, mark: u8) -> bool ensures result => text.len > 0 {
-    text.len > 0 && text.data[0] == mark
+	text.len > 0 && text.data[0] == mark
 }
 
 fn optional(text: str, present: bool) -> Option(String) {
-    if present { Option(String)::some("{text}") } else { Option(String)::none() }
+	if present { Option(String)::some("{text}") } else { Option(String)::none() }
 }
 
 fn borrowed(text: &Option(String)) -> Option(str) {
-    if text is None {
-        return Option(str)::none();
-    }
-    Option(str)::some((&text as Some).as_str())
+	if text is None {
+		return Option(str)::none();
+	}
+	Option(str)::some((&text as Some).as_str())
 }
 
 impl Url {
-    fn parse(text: str) -> Result<Url, UrlError> {
-        for at in 0..text.len {
-            if is_forbidden(text.data[at]) {
-                return Result<Url, UrlError>::err(UrlError::of(UrlError::FORBIDDEN_BYTE));
-            }
-        }
-        if !escapes_are_whole(text) {
-            return Result<Url, UrlError>::err(UrlError::of(UrlError::BAD_ESCAPE));
-        }
-        let colon = scheme_length(text);
-        if colon == 0 || colon == text.len || text.data[colon] != ':' {
-            return Result<Url, UrlError>::err(UrlError::of(UrlError::NO_SCHEME));
-        }
-        let rest = text.after(colon + 1);
-        if rest.len < 2 || rest.data[0] != '/' || rest.data[1] != '/' {
-            return Result<Url, UrlError>::err(UrlError::of(UrlError::NO_HOST));
-        }
-        let rest = rest.after(2);
-        let authority = rest.slice(0, until(rest, "/?#"));
-        if authority.find('@').is_some() {
-            return Result<Url, UrlError>::err(UrlError::of(UrlError::CREDENTIALS));
-        }
-        let name = authority.slice(0, until(authority, ":"));
-        let host = parse_host(name);
-        if host is Err {
-            return Result<Url, UrlError>::err(host.error());
-        }
-        let port = parse_port(authority.after(name.len));
-        if port is Err {
-            return Result<Url, UrlError>::err(port.error());
-        }
-        let rest = rest.after(authority.len);
-        let path = rest.slice(0, until(rest, "?#"));
-        let rest = rest.after(path.len);
-        let asked = marked(rest, '?');
-        let rest = if asked { rest.after(1) } else { rest };
-        let query = rest.slice(0, until(rest, "#"));
-        let rest = rest.after(query.len);
-        let fragment = if marked(rest, '#') { rest.after(1) } else { rest };
-        Result<Url, UrlError>::ok(Self {
-            scheme: lowered(text.slice(0, colon)),
-            host: host.unwrap(),
-            port: port.unwrap(),
-            path: "{path}",
-            query: optional(query, asked),
-            fragment: optional(fragment, marked(rest, '#'))
-        })
-    }
+	fn parse(text: str) -> Result<Url, UrlError> {
+		for at in 0..text.len {
+			if is_forbidden(text.data[at]) {
+				return Result<Url, UrlError>::err(UrlError::of(UrlError::FORBIDDEN_BYTE));
+			}
+		}
+		if !escapes_are_whole(text) {
+			return Result<Url, UrlError>::err(UrlError::of(UrlError::BAD_ESCAPE));
+		}
+		let colon = scheme_length(text);
+		if colon == 0 || colon == text.len || text.data[colon] != ':' {
+			return Result<Url, UrlError>::err(UrlError::of(UrlError::NO_SCHEME));
+		}
+		let rest = text.after(colon + 1);
+		if rest.len < 2 || rest.data[0] != '/' || rest.data[1] != '/' {
+			return Result<Url, UrlError>::err(UrlError::of(UrlError::NO_HOST));
+		}
+		let rest = rest.after(2);
+		let authority = rest.slice(0, until(rest, "/?#"));
+		if authority.find('@').is_some() {
+			return Result<Url, UrlError>::err(UrlError::of(UrlError::CREDENTIALS));
+		}
+		let name = authority.slice(0, until(authority, ":"));
+		let host = parse_host(name);
+		if host is Err {
+			return Result<Url, UrlError>::err(host.error());
+		}
+		let port = parse_port(authority.after(name.len));
+		if port is Err {
+			return Result<Url, UrlError>::err(port.error());
+		}
+		let rest = rest.after(authority.len);
+		let path = rest.slice(0, until(rest, "?#"));
+		let rest = rest.after(path.len);
+		let asked = marked(rest, '?');
+		let rest = if asked { rest.after(1) } else { rest };
+		let query = rest.slice(0, until(rest, "#"));
+		let rest = rest.after(query.len);
+		let fragment = if marked(rest, '#') { rest.after(1) } else { rest };
+		Result<Url, UrlError>::ok(Self {
+			scheme: lowered(text.slice(0, colon)),
+			host: host.unwrap(),
+			port: port.unwrap(),
+			path: "{path}",
+			query: optional(query, asked),
+			fragment: optional(fragment, marked(rest, '#')),
+		})
+	}
 
-    method& port_or_default() -> Option(u16) {
-        if self.port.is_some() || self.scheme.as_str() != "http" {
-            return self.port;
-        }
-        Option(u16)::some(80)
-    }
+	method& port_or_default() -> Option(u16) {
+		if self.port.is_some() || self.scheme.as_str() != "http" {
+			return self.port;
+		}
+		Option(u16)::some(80)
+	}
 
-    method& authority() -> String {
-        if self.port.is_some() { "{self.host}:{self.port.unwrap()}" } else { "{self.host}" }
-    }
+	method& authority() -> String {
+		if self.port.is_some() { "{self.host}:{self.port.unwrap()}" } else { "{self.host}" }
+	}
 
-    method& query() -> Option(str) {
-        borrowed(&self.query)
-    }
+	method& query() -> Option(str) {
+		borrowed(&self.query)
+	}
 
-    method& fragment() -> Option(str) {
-        borrowed(&self.fragment)
-    }
+	method& fragment() -> Option(str) {
+		borrowed(&self.fragment)
+	}
 
-    method& target() -> String {
-        let target = String::new();
-        target.push_str(if self.path.len() == 0 { "/" } else { self.path.as_str() });
-        if self.query is Some {
-            target.push('?');
-            target.push_str(self.query().unwrap());
-        }
-        target
-    }
+	method& target() -> String {
+		let target = String::new();
+		target.push_str(if self.path.len() == 0 { "/" } else { self.path.as_str() });
+		if self.query is Some {
+			target.push('?');
+			target.push_str(self.query().unwrap());
+		}
+		target
+	}
 
-    method& format(to: &mut String) {
-        to.push_str("{self.scheme}://{self.authority()}{self.path}".as_str());
-        if self.query is Some {
-            to.push('?');
-            to.push_str(self.query().unwrap());
-        }
-        if self.fragment is Some {
-            to.push('#');
-            to.push_str(self.fragment().unwrap());
-        }
-    }
+	method& format(to: &mut String) {
+		to.push_str(
+			"{self.scheme}://{self.authority()}{self.path}".as_str()
+		);
+		if self.query is Some {
+			to.push('?');
+			to.push_str(self.query().unwrap());
+		}
+		if self.fragment is Some {
+			to.push('#');
+			to.push_str(self.fragment().unwrap());
+		}
+	}
 }

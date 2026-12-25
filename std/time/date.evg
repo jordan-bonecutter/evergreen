@@ -14,163 +14,187 @@ const IN_100_YEARS = 36524;
 const IN_4_YEARS = 1461;
 
 type Date = struct {
-    number: u32;
+	number: u32;
 } where {
-    fact in_calendar = self.number <= LAST;
+	fact in_calendar = self.number <= LAST;
 };
 
 impl Date {
-    fn new(year: usize, month: usize, day: usize) -> Option(Date) {
-        if year > 9999 || month < 1 || month > 12 {
-            return Option(Date)::none();
-        }
-        let named = Month { number: month.into_u8() };
-        if day < 1 || day > named.days(year) {
-            return Option(Date)::none();
-        }
-        Date::numbered(before_year(year) + named.days_before(year) + day - 1)
-    }
+	fn new(year: usize, month: usize, day: usize) -> Option(Date) {
+		if year > 9999 || month < 1 || month > 12 {
+			return Option(Date)::none();
+		}
+		let named = Month { number: month.into_u8() };
+		if day < 1 || day > named.days(year) {
+			return Option(Date)::none();
+		}
+		Date::numbered(before_year(year) + named.days_before(year) + day - 1)
+	}
 
-    fn numbered(number: usize) -> Option(Date) {
-        if number > LAST {
-            return Option(Date)::none();
-        }
-        Option(Date)::some(Date { number: number.into_u32() })
-    }
+	fn numbered(number: usize) -> Option(Date) {
+		if number > LAST {
+			return Option(Date)::none();
+		}
+		Option(Date)::some(Date { number: number.into_u32() })
+	}
 
-    fn from_epoch_day(day: i64) -> Option(Date) {
-        if day < -BEFORE_1970 || day > LAST - BEFORE_1970 {
-            return Option(Date)::none();
-        }
-        Option(Date)::some(Date { number: (day + BEFORE_1970).into_u32() })
-    }
+	fn from_epoch_day(day: i64) -> Option(Date) {
+		if day < -BEFORE_1970 || day > LAST - BEFORE_1970 {
+			return Option(Date)::none();
+		}
+		Option(Date)::some(Date { number: (day + BEFORE_1970).into_u32() })
+	}
 
-    method& epoch_day() -> i64 {
-        self.number.into_i64() - BEFORE_1970
-    }
+	method& epoch_day() -> i64 {
+		self.number.into_i64() - BEFORE_1970
+	}
 
-    method& civil() -> YearMonthDay {
-        let number = self.number.into_usize();
-        if number < 31 {
-            return YearMonthDay { year: 0, month: Month { number: 1 }, day: (number + 1).into_u8() };
-        }
-        if number < BEFORE_MARCH {
-            return YearMonthDay { year: 0, month: Month { number: 2 }, day: (number - 30).into_u8() };
-        }
-        let since = number - BEFORE_MARCH;
-        let eras = since / IN_400_YEARS;
-        fact whole = eras <= 24;
-        in_era(eras, since - eras * IN_400_YEARS)
-    }
+	method& civil() -> YearMonthDay {
+		let number = self.number.into_usize();
+		if number < 31 {
+			return YearMonthDay {
+				year: 0,
+				month: Month { number: 1 },
+				day: (number + 1).into_u8(),
+			};
+		}
+		if number < BEFORE_MARCH {
+			return YearMonthDay {
+				year: 0,
+				month: Month { number: 2 },
+				day: (number - 30).into_u8(),
+			};
+		}
+		let since = number - BEFORE_MARCH;
+		let eras = since / IN_400_YEARS;
+		fact whole = eras <= 24;
+		in_era(eras, since - eras * IN_400_YEARS)
+	}
 
-    method& year() -> usize {
-        self.civil().year.into_usize()
-    }
+	method& year() -> usize {
+		self.civil().year.into_usize()
+	}
 
-    method& month() -> Month {
-        self.civil().month
-    }
+	method& month() -> Month {
+		self.civil().month
+	}
 
-    method& day() -> usize {
-        self.civil().day.into_usize()
-    }
+	method& day() -> usize {
+		self.civil().day.into_usize()
+	}
 
-    method& weekday() -> Weekday {
-        let shifted = self.number + 5;
-        Weekday { number: (shifted - shifted / 7 * 7 + 1).into_u8() }
-    }
+	method& weekday() -> Weekday {
+		let shifted = self.number + 5;
+		Weekday { number: (shifted - shifted / 7 * 7 + 1).into_u8() }
+	}
 
-    method& add_days(days: Days) -> Option(Date) {
-        if days.count < -LAST || days.count > LAST {
-            return Option(Date)::none();
-        }
-        Date::from_epoch_day(self.epoch_day() + days.count)
-    }
+	method& add_days(days: Days) -> Option(Date) {
+		if days.count < -LAST || days.count > LAST {
+			return Option(Date)::none();
+		}
+		Date::from_epoch_day(self.epoch_day() + days.count)
+	}
 
-    method& sub(earlier: Self) -> Days {
-        Days { count: self.number.into_i64() - earlier.number.into_i64() }
-    }
+	method& sub(earlier: Self) -> Days {
+		Days { count: self.number.into_i64() - earlier.number.into_i64() }
+	}
 
-    method& fields() -> Fields {
-        let civil = self.civil();
-        Fields { year: civil.year.into_usize(), month: civil.month.number.into_usize(), day: civil.day.into_usize(), hour: 0, minute: 0, second: 0, nanosecond: 0 }
-    }
+	method& fields() -> Fields {
+		let civil = self.civil();
+		Fields {
+			year: civil.year.into_usize(),
+			month: civil.month.number.into_usize(),
+			day: civil.day.into_usize(),
+			hour: 0,
+			minute: 0,
+			second: 0,
+			nanosecond: 0,
+		}
+	}
 
-    fn from_fields(fields: &Fields) -> Option(Date) {
-        Date::new(fields.year, fields.month, fields.day)
-    }
+	fn from_fields(fields: &Fields) -> Option(Date) {
+		Date::new(fields.year, fields.month, fields.day)
+	}
 
-    method& eq(other: Self) -> bool {
-        self.number == other.number
-    }
+	method& eq(other: Self) -> bool {
+		self.number == other.number
+	}
 
-    method& lt(other: Self) -> bool {
-        self.number < other.number
-    }
+	method& lt(other: Self) -> bool {
+		self.number < other.number
+	}
 
-    const format = formatter(Self, "%Y-%m-%d");
-    const parse = parser(Self, "%Y-%m-%d");
+	const format = formatter(Self, "%Y-%m-%d");
+	const parse = parser(Self, "%Y-%m-%d");
 }
 
 fn before_year(year: usize) -> usize {
-    365 * year + (year + 3) / 4 - (year + 99) / 100 + (year + 399) / 400
+	365 * year + (year + 3) / 4 - (year + 99) / 100 + (year + 399) / 400
 }
 
 fn in_era(eras: usize, day: usize) -> YearMonthDay
-    where eras <= 24
-    where day < IN_400_YEARS
-    where eras == 24 => day <= 146036
+	where eras <= 24
+	where day < IN_400_YEARS
+	where eras == 24 => day <= 146036
 {
-    let centuries = centuries_in(day);
-    in_century(eras * 400 + centuries * 100, day - centuries * IN_100_YEARS)
+	let centuries = centuries_in(day);
+	in_century(eras * 400 + centuries * 100, day - centuries * IN_100_YEARS)
 }
 
 fn in_century(year: usize, day: usize) -> YearMonthDay
-    where year <= 9900
-    where day <= IN_100_YEARS
-    where year == 9900 => day <= 36464
+	where year <= 9900
+	where day <= IN_100_YEARS
+	where year == 9900 => day <= 36464
 {
-    let fours = day / IN_4_YEARS;
-    fact whole = fours <= 24;
-    in_four_years(year + fours * 4, day - fours * IN_4_YEARS)
+	let fours = day / IN_4_YEARS;
+	fact whole = fours <= 24;
+	in_four_years(year + fours * 4, day - fours * IN_4_YEARS)
 }
 
 fn in_four_years(year: usize, day: usize) -> YearMonthDay
-    where year <= 9996
-    where day < IN_4_YEARS
-    where year == 9996 => day <= 1400
+	where year <= 9996
+	where day < IN_4_YEARS
+	where year == 9996 => day <= 1400
 {
-    let years = years_in(day);
-    in_march_year(year + years, day - years * 365)
+	let years = years_in(day);
+	in_march_year(year + years, day - years * 365)
 }
 
 fn in_march_year(year: usize, day: usize) -> YearMonthDay
-    where year <= 9999
-    where day <= 365
-    where year == 9999 => day <= 305
+	where year <= 9999
+	where day <= 365
+	where year == 9999 => day <= 305
 {
-    let month = (5 * day + 2) / 153;
-    let of_month = (day - (153 * month + 2) / 5 + 1).into_u8();
-    if month < 10 {
-        return YearMonthDay { year: year.into_u16(), month: Month { number: (month + 3).into_u8() }, day: of_month };
-    }
-    YearMonthDay { year: (year + 1).into_u16(), month: Month { number: (month - 9).into_u8() }, day: of_month }
+	let month = (5 * day + 2) / 153;
+	let of_month = (day - (153 * month + 2) / 5 + 1).into_u8();
+	if month < 10 {
+		return YearMonthDay {
+			year: year.into_u16(),
+			month: Month { number: (month + 3).into_u8() },
+			day: of_month,
+		};
+	}
+	YearMonthDay {
+		year: (year + 1).into_u16(),
+		month: Month { number: (month - 9).into_u8() },
+		day: of_month,
+	}
 }
 
 ideal fn at_most_three(length: Integer) -> fn {
-    fn(days: usize) -> usize
-        where days <= 4 * length
-        ensures result <= 3
-        ensures result * length <= days
-        ensures days <= result * length + length
-        ensures result < 3 => days < result * length + length
-    {
-        let whole = days / length;
-        if whole == 4 {
-            return 3;
-        }
-        whole
-    }
+	fn(days: usize) -> usize
+		where days <= 4 * length
+		ensures result <= 3
+		ensures result * length <= days
+		ensures days <= result * length + length
+		ensures result < 3 => days < result * length + length
+	{
+		let whole = days / length;
+		if whole == 4 {
+			return 3;
+		}
+		whole
+	}
 }
 
 const centuries_in = at_most_three(IN_100_YEARS);

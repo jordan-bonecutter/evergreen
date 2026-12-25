@@ -7,103 +7,115 @@ use platform::system::read;
 
 const CHUNK = 1 << 16;
 
-fn receive(file: isize, buffer: &mut array_head(u8 | shape(u8), n: ideal room), room: usize, failed: &mut bool) -> usize
-    ensures result <= room
-    ensures forall(i: Integer) where 0 <= i && i < result { typeof(buffer[i]) == u8 }
-    ensures forall(i: Integer) where result <= i && i < room { typeof(buffer[i]) == old(typeof(buffer[i])) }
+fn receive(
+	file: isize,
+	buffer: &mut array_head(u8 | shape(u8), n: ideal room),
+	room: usize,
+	failed: &mut bool,
+) -> usize
+	ensures result <= room
+	ensures forall(i: Integer) where 0 <= i && i < result { typeof(buffer[i]) == u8 }
+	ensures forall(i: Integer) where result <= i && i < room {
+		typeof(buffer[i]) == old(typeof(buffer[i]))
+	}
 {
-    let count = read(file, buffer, room);
-    *failed = count < 0;
-    if *failed {
-        return 0;
-    }
-    if count.into_usize() > room {
-        abort("a read filled more than its buffer holds");
-    }
-    count.into_usize()
+	let count = read(file, buffer, room);
+	*failed = count < 0;
+	if *failed {
+		return 0;
+	}
+	if count.into_usize() > room {
+		abort("a read filled more than its buffer holds");
+	}
+	count.into_usize()
 }
 
 fn open_path(path: str, flags: isize, mode: isize) -> isize {
-    let name = "{path}\0";
-    open_terminated(name.as_str(), flags, mode)
+	let name = "{path}\0";
+	open_terminated(name.as_str(), flags, mode)
 }
 
 fn open_terminated(path: str, flags: isize, mode: isize) -> isize {
-    if path.len == 0 {
-        return -1;
-    }
-    if path.data[path.len - 1] != 0 {
-        return -1;
-    }
-    open(path.data, path.len, flags, mode)
+	if path.len == 0 {
+		return -1;
+	}
+	if path.data[path.len - 1] != 0 {
+		return -1;
+	}
+	open(path.data, path.len, flags, mode)
 }
 
 fn read_file(path: str) -> Option(String) {
-    let file = open_path(path, READ, 0);
-    if file < 0 {
-        return Option(String)::none();
-    }
-    let text = read_all(file);
-    close(file);
-    text
+	let file = open_path(path, READ, 0);
+	if file < 0 {
+		return Option(String)::none();
+	}
+	let text = read_all(file);
+	close(file);
+	text
 }
 
 fn read_all(file: isize) -> Option(String) {
-    let text = String::new();
-    let count = read_more(file, &mut text);
-    while count.is_some() && count.unwrap() != 0 {
-        count = read_more(file, &mut text);
-    }
-    if count.is_none() {
-        return Option(String)::none();
-    }
-    Option(String)::some(text)
+	let text = String::new();
+	let count = read_more(file, &mut text);
+	while count.is_some() && count.unwrap() != 0 {
+		count = read_more(file, &mut text);
+	}
+	if count.is_none() {
+		return Option(String)::none();
+	}
+	Option(String)::some(text)
 }
 
 fn read_more(file: isize, text: &mut String) -> Option(usize) {
-    let failed = false;
-    let count: usize = 0;
-    text.bytes.reserve(CHUNK);
-    update text.bytes.initialized_up_to_length with {} by {
-        count = receive(file, &mut text.bytes.data[text.bytes.len..text.bytes.len + CHUNK], CHUNK, &mut failed);
-        text.bytes.len += count;
-    }
-    if failed { Option(usize)::none() } else { Option(usize)::some(count) }
+	let failed = false;
+	let count: usize = 0;
+	text.bytes.reserve(CHUNK);
+	update text.bytes.initialized_up_to_length with {} by {
+		count = receive(
+			file,
+			&mut text.bytes.data[text.bytes.len..text.bytes.len + CHUNK],
+			CHUNK,
+			&mut failed,
+		);
+		text.bytes.len += count;
+	}
+	if failed { Option(usize)::none() } else { Option(usize)::some(count) }
 }
 
 fn write_executable(path: str, bytes: str) -> bool {
-    let file = open_path(path, CREATE, 0x1ED);
-    if file < 0 {
-        return false;
-    }
-    let written = write_all(file, bytes);
-    close(file);
-    written
+	let file = open_path(path, CREATE, 0x1ED);
+	if file < 0 {
+		return false;
+	}
+	let written = write_all(file, bytes);
+	close(file);
+	written
 }
 
 fn write_file(path: str, bytes: str) -> bool {
-    let file = open_path(path, CREATE, 0x1A4);
-    if file < 0 {
-        return false;
-    }
-    let written = write_all(file, bytes);
-    close(file);
-    written
+	let file = open_path(path, CREATE, 0x1A4);
+	if file < 0 {
+		return false;
+	}
+	let written = write_all(file, bytes);
+	close(file);
+	written
 }
 
 fn is_directory(path: str) -> bool {
-    opens(path, DIRECTORY)
+	opens(path, DIRECTORY)
 }
 
 fn is_file(path: str) -> bool {
-    opens(path, READ) && !is_directory(path)
+	opens(path, READ) && !is_directory(path)
 }
 
 fn opens(path: str, flags: isize) -> bool {
-    let file = open_path(path, flags, 0);
-    if file < 0 {
-        return false;
-    }
-    close(file);
-    true
+	let file = open_path(path, flags, 0);
+	if file < 0 {
+		return false;
+	}
+	close(file);
+	true
 }

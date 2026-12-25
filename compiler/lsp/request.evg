@@ -37,312 +37,409 @@ const TRIGGERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_.:";
 const SERVED = "\"positionEncoding\":\"utf-8\",\"textDocumentSync\":\{\"openClose\":true,\"change\":1\},\"definitionProvider\":true,\"hoverProvider\":true,\"documentSymbolProvider\":true,\"inlayHintProvider\":true,\"codeActionProvider\":\{\"codeActionKinds\":[\"quickfix\",\"refactor.extract\"]\},\"workspaceSymbolProvider\":true,\"foldingRangeProvider\":true,\"documentFormattingProvider\":true,\"selectionRangeProvider\":true,\"typeDefinitionProvider\":true,\"implementationProvider\":true,\"callHierarchyProvider\":true,\"referencesProvider\":true,\"documentHighlightProvider\":true,\"renameProvider\":\{\"prepareProvider\":true\},\"signatureHelpProvider\":\{\"triggerCharacters\":[\"(\",\",\"]\}";
 
 fn answer(method: str, message: &Json, documents: &Documents, analysis: &Analysis) -> String {
-    if method == "initialize" {
-        return "\{\"capabilities\":\{{SERVED},\"semanticTokensProvider\":\{{legend()},\"full\":true\},\"completionProvider\":\{\"triggerCharacters\":{triggers()}\}\},\"serverInfo\":\{\"name\":\"evergreen\"\}\}";
-    }
-    if method == "workspace/symbol" {
-        let home = if documents.paths.len == 0 { default_home() } else { Project::of(documents.paths[0], documents).home };
-        return workspace_symbols(home, message.at("params.query").or(Json::of("\"\"")).string().as_str(), documents);
-    }
-    if message.at("params.item.uri").is_some() {
-        let uri = message.at("params.item.uri");
-        let start = message.at("params.item.selectionRange.start");
-        if uri.is_none() || start.is_none() {
-            return "null";
-        }
-        let rewritten = "\{\"params\":\{\"textDocument\":\{\"uri\":{uri.unwrap().text}\},\"position\":{start.unwrap().text}\}\}";
-        return answer(method, &Json::of(rewritten.as_str()), documents, analysis);
-    }
-    if message.at("params.textDocument.uri").is_none() {
-        return "null";
-    }
-    let path = document_path(message);
-    let saved = read_file(path).or(String::new());
-    let live = documents.text(path).or(saved.as_str());
-    let found = attempt(method, message, documents, analysis, live, live);
-    if method == "textDocument/formatting" {
-        return found.or("null");
-    }
-    if found.is_some() {
-        return found.unwrap();
-    }
-    let line = message.at("params.position.line");
-    let character = message.at("params.position.character");
-    if line.is_some() && character.is_some() {
-        found = attempt(method, message, documents, analysis, patched(live, line.unwrap().number(), character.unwrap().number()).as_str(), live);
-        if found.is_some() {
-            return found.unwrap();
-        }
-    }
-    if line.is_some() {
-        found = attempt(method, message, documents, analysis, blanked(live, line.unwrap().number()).as_str(), live);
-        if found.is_some() {
-            return found.unwrap();
-        }
-    }
-    attempt(method, message, documents, analysis, saved.as_str(), live).or("null")
+	if method == "initialize" {
+		return "\{\"capabilities\":\{{SERVED},\"semanticTokensProvider\":\{{legend()},\"full\":true\},\"completionProvider\":\{\"triggerCharacters\":{triggers()}\}\},\"serverInfo\":\{\"name\":\"evergreen\"\}\}";
+	}
+	if method == "workspace/symbol" {
+		let home = if documents.paths.len == 0 {
+			default_home()
+		} else {
+			Project::of(documents.paths[0], documents).home
+		};
+		return workspace_symbols(
+			home,
+			message.at("params.query").or(Json::of("\"\"")).string().as_str(),
+			documents,
+		);
+	}
+	if message.at("params.item.uri").is_some() {
+		let uri = message.at("params.item.uri");
+		let start = message.at("params.item.selectionRange.start");
+		if uri.is_none() || start.is_none() {
+			return "null";
+		}
+		let rewritten = "\{\"params\":\{\"textDocument\":\{\"uri\":{uri.unwrap().text}\},\"position\":{start.unwrap().text}\}\}";
+		return answer(method, &Json::of(rewritten.as_str()), documents, analysis);
+	}
+	if message.at("params.textDocument.uri").is_none() {
+		return "null";
+	}
+	let path = document_path(message);
+	let saved = read_file(path).or(String::new());
+	let live = documents.text(path).or(saved.as_str());
+	let found = attempt(method, message, documents, analysis, live, live);
+	if method == "textDocument/formatting" {
+		return found.or("null");
+	}
+	if found.is_some() {
+		return found.unwrap();
+	}
+	let line = message.at("params.position.line");
+	let character = message.at("params.position.character");
+	if line.is_some() && character.is_some() {
+		found = attempt(
+			method,
+			message,
+			documents,
+			analysis,
+			patched(live, line.unwrap().number(), character.unwrap().number()).as_str(),
+			live,
+		);
+		if found.is_some() {
+			return found.unwrap();
+		}
+	}
+	if line.is_some() {
+		found = attempt(
+			method,
+			message,
+			documents,
+			analysis,
+			blanked(live, line.unwrap().number()).as_str(),
+			live,
+		);
+		if found.is_some() {
+			return found.unwrap();
+		}
+	}
+	attempt(method, message, documents, analysis, saved.as_str(), live).or("null")
 }
 
 fn triggers() -> String {
-    let shown = Vec(String)::new();
-    for i in 0..TRIGGERS.len {
-        shown.push(quoted(TRIGGERS.try_slice(i, i + 1).unwrap()));
-    }
-    array(&shown)
+	let shown = Vec(String)::new();
+	for i in 0..TRIGGERS.len {
+		shown.push(quoted(TRIGGERS.try_slice(i, i + 1).unwrap()));
+	}
+	array(&shown)
 }
 
-fn attempt(method: str, message: &Json, documents: &Documents, analysis: &Analysis, loaded: str, live: str) -> Option(String) {
-    let child = Child::start();
-    if child.is_inside() {
-        eprint(respond(method, message, documents, analysis, loaded, live));
-        exit(0);
-    }
-    let ended = child.collect(PATIENCE);
-    if ended is Ok { Option(String)::some(ended.unwrap()) } else { Option(String)::none() }
+fn attempt(
+	method: str,
+	message: &Json,
+	documents: &Documents,
+	analysis: &Analysis,
+	loaded: str,
+	live: str,
+) -> Option(String) {
+	let child = Child::start();
+	if child.is_inside() {
+		eprint(respond(method, message, documents, analysis, loaded, live));
+		exit(0);
+	}
+	let ended = child.collect(PATIENCE);
+	if ended is Ok { Option(String)::some(ended.unwrap()) } else { Option(String)::none() }
 }
 
-fn respond(method: str, message: &Json, documents: &Documents, analysis: &Analysis, loaded: str, live: str) -> String {
-    if method == "textDocument/inlayHint" {
-        return hints(document_path(message), live, analysis);
-    }
-    if method == "textDocument/foldingRange" {
-        return folding_ranges(live);
-    }
-    if method == "textDocument/formatting" {
-        return formatting(document_path(message), live);
-    }
-    if method == "textDocument/selectionRange" {
-        let cursors = Vec(usize)::new();
-        let positions = message.at("params.positions").or(Json::of("[]")).items();
-        for i in 0..positions.len {
-            let place = Location { path: "", line: positions[i].at("line").or(Json::of("0")).number(), character: positions[i].at("character").or(Json::of("0")).number(), length: 0 };
-            cursors.push(place.offset_in(live));
-        }
-        return selection_ranges(document_path(message), live, &cursors);
-    }
-    let finder = Finder::open(document_path(message), loaded, live, documents);
-    if method == "textDocument/documentSymbol" {
-        return finder.symbols();
-    }
-    if method == "textDocument/semanticTokens/full" {
-        return semantic_tokens(&mut finder, analysis);
-    }
-    if method == "textDocument/codeAction" {
-        return code_actions(message, &mut finder, documents);
-    }
-    if message.at("params.position.line").is_none() {
-        return "null";
-    }
-    let line = message.at("params.position.line").unwrap().number();
-    let character = message.at("params.position.character").unwrap().number();
-    let at = finder.offset(line, character);
-    if method == "textDocument/definition" {
-        return finder.definition(at, analysis);
-    }
-    if method == "textDocument/hover" {
-        let shown = finder.hover(at, analysis);
-        if finder.declaration_at(at).is_some() {
-            let known = known_at(Location { path: finder.source.path, line: line, character: character, length: 0 }, documents, analysis);
-            if known.len() != 0 {
-                shown.push_str(if shown.len() == 0 { "known here:\n" } else { "---\nknown here:\n" });
-                shown.push_str(known.as_str());
-            }
-        }
-        return if shown.len() == 0 { "null" } else { "\{\"contents\":\{\"kind\":\"markdown\",\"value\":{quoted(shown.as_str())}\}\}" };
-    }
-    if method == "textDocument/references" || method == "textDocument/documentHighlight" || method == "textDocument/rename" || method == "textDocument/prepareRename" {
-        return referring(method, message, &mut finder, at, analysis, documents);
-    }
-    if method == "textDocument/prepareCallHierarchy" {
-        return prepare_calls(&mut finder, at, analysis);
-    }
-    if method == "callHierarchy/incomingCalls" {
-        return incoming_calls(&mut finder, at, analysis, documents);
-    }
-    if method == "callHierarchy/outgoingCalls" {
-        return outgoing_calls(&mut finder, at, analysis);
-    }
-    if method == "textDocument/implementation" {
-        let target = finder.target_at(at, analysis);
-        if target.is_some() && !target.unwrap().is_module() {
-            let declared = finder.location(target.unwrap());
-            let text = documents.contents(declared.path);
-            return implementations(declared.path, text.as_str(), declared.offset_in(text.as_str()), finder.name_of(target.unwrap().node), documents);
-        }
-        let word = finder.word_span(at);
-        return implementations(finder.source.path, finder.live, word.start, finder.live.try_slice(word.start, word.start + word.count).unwrap(), documents);
-    }
-    if method == "textDocument/typeDefinition" {
-        return finder.type_definition(at, analysis);
-    }
-    if method == "textDocument/signatureHelp" {
-        return signature_help(&mut finder, at, analysis);
-    }
-    if method == "textDocument/completion" {
-        return Completion::list(&mut finder, at, analysis, documents.snippets);
-    }
-    "null"
+fn respond(
+	method: str,
+	message: &Json,
+	documents: &Documents,
+	analysis: &Analysis,
+	loaded: str,
+	live: str,
+) -> String {
+	if method == "textDocument/inlayHint" {
+		return hints(document_path(message), live, analysis);
+	}
+	if method == "textDocument/foldingRange" {
+		return folding_ranges(live);
+	}
+	if method == "textDocument/formatting" {
+		return formatting(document_path(message), live);
+	}
+	if method == "textDocument/selectionRange" {
+		let cursors = Vec(usize)::new();
+		let positions = message.at("params.positions").or(Json::of("[]")).items();
+		for i in 0..positions.len {
+			let place = Location {
+				path: "",
+				line: positions[i].at("line").or(Json::of("0")).number(),
+				character: positions[i].at("character").or(Json::of("0")).number(),
+				length: 0,
+			};
+			cursors.push(place.offset_in(live));
+		}
+		return selection_ranges(document_path(message), live, &cursors);
+	}
+	let finder = Finder::open(document_path(message), loaded, live, documents);
+	if method == "textDocument/documentSymbol" {
+		return finder.symbols();
+	}
+	if method == "textDocument/semanticTokens/full" {
+		return semantic_tokens(&mut finder, analysis);
+	}
+	if method == "textDocument/codeAction" {
+		return code_actions(message, &mut finder, documents);
+	}
+	if message.at("params.position.line").is_none() {
+		return "null";
+	}
+	let line = message.at("params.position.line").unwrap().number();
+	let character = message.at("params.position.character").unwrap().number();
+	let at = finder.offset(line, character);
+	if method == "textDocument/definition" {
+		return finder.definition(at, analysis);
+	}
+	if method == "textDocument/hover" {
+		let shown = finder.hover(at, analysis);
+		if finder.declaration_at(at).is_some() {
+			let known = known_at(
+				Location { path: finder.source.path, line: line, character: character, length: 0 },
+				documents,
+				analysis,
+			);
+			if known.len() != 0 {
+				shown.push_str(
+					if shown.len() == 0 { "known here:\n" } else { "---\nknown here:\n" }
+				);
+				shown.push_str(known.as_str());
+			}
+		}
+		return if shown.len() == 0 {
+			"null"
+		} else {
+			"\{\"contents\":\{\"kind\":\"markdown\",\"value\":{quoted(shown.as_str())}\}\}"
+		};
+	}
+	if method == "textDocument/references"
+		|| method == "textDocument/documentHighlight"
+		|| method == "textDocument/rename"
+		|| method == "textDocument/prepareRename"
+	{
+		return referring(method, message, &mut finder, at, analysis, documents);
+	}
+	if method == "textDocument/prepareCallHierarchy" {
+		return prepare_calls(&mut finder, at, analysis);
+	}
+	if method == "callHierarchy/incomingCalls" {
+		return incoming_calls(&mut finder, at, analysis, documents);
+	}
+	if method == "callHierarchy/outgoingCalls" {
+		return outgoing_calls(&mut finder, at, analysis);
+	}
+	if method == "textDocument/implementation" {
+		let target = finder.target_at(at, analysis);
+		if target.is_some() && !target.unwrap().is_module() {
+			let declared = finder.location(target.unwrap());
+			let text = documents.contents(declared.path);
+			return implementations(
+				declared.path,
+				text.as_str(),
+				declared.offset_in(text.as_str()),
+				finder.name_of(target.unwrap().node),
+				documents,
+			);
+		}
+		let word = finder.word_span(at);
+		return implementations(
+			finder.source.path,
+			finder.live,
+			word.start,
+			finder.live.try_slice(word.start, word.start + word.count).unwrap(),
+			documents,
+		);
+	}
+	if method == "textDocument/typeDefinition" {
+		return finder.type_definition(at, analysis);
+	}
+	if method == "textDocument/signatureHelp" {
+		return signature_help(&mut finder, at, analysis);
+	}
+	if method == "textDocument/completion" {
+		return Completion::list(&mut finder, at, analysis, documents.snippets);
+	}
+	"null"
 }
 
 fn code_actions(message: &Json, finder: &mut Finder, documents: &Documents) -> String {
-    let actions = Actions { finder: finder, documents: documents, shown: Vec(String)::new() };
-    let diagnostics = message.at("params.context.diagnostics").or(Json::of("[]")).items();
-    for i in 0..diagnostics.len {
-        actions.diagnosed(diagnostics[i]);
-    }
-    let start = Location { path: "", line: message.at("params.range.start.line").or(Json::of("0")).number(), character: message.at("params.range.start.character").or(Json::of("0")).number(), length: 0 };
-    let end = Location { path: "", line: message.at("params.range.end.line").or(Json::of("0")).number(), character: message.at("params.range.end.character").or(Json::of("0")).number(), length: 0 };
-    if diagnostics.len == 0 {
-        actions.extracted(start.offset_in(actions.finder.live), end.offset_in(actions.finder.live));
-    }
-    array(&actions.shown)
+	let actions = Actions { finder: finder, documents: documents, shown: Vec(String)::new() };
+	let diagnostics = message.at("params.context.diagnostics").or(Json::of("[]")).items();
+	for i in 0..diagnostics.len {
+		actions.diagnosed(diagnostics[i]);
+	}
+	let start = Location {
+		path: "",
+		line: message.at("params.range.start.line").or(Json::of("0")).number(),
+		character: message.at("params.range.start.character").or(Json::of("0")).number(),
+		length: 0,
+	};
+	let end = Location {
+		path: "",
+		line: message.at("params.range.end.line").or(Json::of("0")).number(),
+		character: message.at("params.range.end.character").or(Json::of("0")).number(),
+		length: 0,
+	};
+	if diagnostics.len == 0 {
+		actions.extracted(start.offset_in(actions.finder.live), end.offset_in(actions.finder.live));
+	}
+	array(&actions.shown)
 }
 
-fn referring(method: str, message: &Json, finder: &mut Finder, at: usize, analysis: &Analysis, documents: &Documents) -> String {
-    let found = References::at(finder, at, analysis);
-    if found.is_none() {
-        return "null";
-    }
-    let references = found.unwrap();
-    if method == "textDocument/prepareRename" {
-        let word = finder.word_span(at);
-        return Location::within(finder.source.path, finder.live, word.start, word.count).range();
-    }
-    if method == "textDocument/documentHighlight" {
-        let places = references.in_file(finder, analysis);
-        let shown = Vec(String)::new();
-        for i in 0..places.len {
-            let kind: usize = if places[i].same_place(&references.wanted) || assigned(finder.live, places[i].offset_in(finder.live) + places[i].length) { 3 } else { 2 };
-            shown.push("\{\"range\":{places[i].range()},\"kind\":{kind}\}");
-        }
-        return array(&shown);
-    }
-    let places = references.everywhere(finder, analysis, documents);
-    if method == "textDocument/references" {
-        let declared = message.at("params.context.includeDeclaration").or(Json::of("true")).text == "true";
-        let shown = Vec(String)::new();
-        for i in 0..places.len {
-            if declared || !places[i].same_place(&references.wanted) {
-                shown.push(places[i].json());
-            }
-        }
-        return array(&shown);
-    }
-    let name = message.at("params.newName").or(Json::of("\"\"")).string();
-    if !is_name(name.as_str()) {
-        return "null";
-    }
-    renamed(&places, name.as_str())
+fn referring(
+	method: str,
+	message: &Json,
+	finder: &mut Finder,
+	at: usize,
+	analysis: &Analysis,
+	documents: &Documents,
+) -> String {
+	let found = References::at(finder, at, analysis);
+	if found.is_none() {
+		return "null";
+	}
+	let references = found.unwrap();
+	if method == "textDocument/prepareRename" {
+		let word = finder.word_span(at);
+		return Location::within(finder.source.path, finder.live, word.start, word.count).range();
+	}
+	if method == "textDocument/documentHighlight" {
+		let places = references.in_file(finder, analysis);
+		let shown = Vec(String)::new();
+		for i in 0..places.len {
+			let kind: usize = if places[i].same_place(&references.wanted)
+				|| assigned(finder.live, places[i].offset_in(finder.live) + places[i].length)
+			{
+				3
+			} else {
+				2
+			};
+			shown.push("\{\"range\":{places[i].range()},\"kind\":{kind}\}");
+		}
+		return array(&shown);
+	}
+	let places = references.everywhere(finder, analysis, documents);
+	if method == "textDocument/references" {
+		let declared = message.at("params.context.includeDeclaration").or(Json::of("true")).text
+			== "true";
+		let shown = Vec(String)::new();
+		for i in 0..places.len {
+			if declared || !places[i].same_place(&references.wanted) {
+				shown.push(places[i].json());
+			}
+		}
+		return array(&shown);
+	}
+	let name = message.at("params.newName").or(Json::of("\"\"")).string();
+	if !is_name(name.as_str()) {
+		return "null";
+	}
+	renamed(&places, name.as_str())
 }
 
 fn renamed(places: &Vec(Location), name: str) -> String {
-    let uris = Vec(String)::new();
-    for i in 0..places.len {
-        let uri = uri_of(places[i].path);
-        let known = false;
-        for j in 0..uris.len {
-            known = known || uris[j] == uri;
-        }
-        if !known {
-            uris.push(uri);
-        }
-    }
-    let files = Vec(String)::new();
-    for i in 0..uris.len {
-        let edits = Vec(String)::new();
-        for j in 0..places.len {
-            if uri_of(places[j].path) == uris[i] {
-                edits.push("\{\"range\":{places[j].range()},\"newText\":{quoted(name)}\}");
-            }
-        }
-        files.push("{quoted(uris[i].as_str())}:{array(&edits)}");
-    }
-    let joined = String::new();
-    for i in 0..files.len {
-        joined.push_str(if i == 0 { "" } else { "," });
-        joined.push_str(files[i].as_str());
-    }
-    "\{\"changes\":\{{joined}\}\}"
+	let uris = Vec(String)::new();
+	for i in 0..places.len {
+		let uri = uri_of(places[i].path);
+		let known = false;
+		for j in 0..uris.len {
+			known = known || uris[j] == uri;
+		}
+		if !known {
+			uris.push(uri);
+		}
+	}
+	let files = Vec(String)::new();
+	for i in 0..uris.len {
+		let edits = Vec(String)::new();
+		for j in 0..places.len {
+			if uri_of(places[j].path) == uris[i] {
+				edits.push("\{\"range\":{places[j].range()},\"newText\":{quoted(name)}\}");
+			}
+		}
+		files.push("{quoted(uris[i].as_str())}:{array(&edits)}");
+	}
+	let joined = String::new();
+	for i in 0..files.len {
+		joined.push_str(if i == 0 { "" } else { "," });
+		joined.push_str(files[i].as_str());
+	}
+	"\{\"changes\":\{{joined}\}\}"
 }
 
 fn is_name(text: str) -> bool {
-    if text.len == 0 || is_digit(text[0]) {
-        return false;
-    }
-    for i in 0..text.len {
-        if !is_word_byte(text, i) {
-            return false;
-        }
-    }
-    true
+	if text.len == 0 || is_digit(text[0]) {
+		return false;
+	}
+	for i in 0..text.len {
+		if !is_word_byte(text, i) {
+			return false;
+		}
+	}
+	true
 }
 
 fn assigned(text: str, end: usize) -> bool {
-    let at = end;
-    while at < text.len && text[at] == ' ' {
-        at += 1;
-    }
-    if at + 1 >= text.len {
-        return false;
-    }
-    let pair = text.try_slice(at, at + 2).unwrap();
-    pair == "+=" || pair == "-=" || pair == "*=" || pair == "/=" || pair == "|=" || pair == "&=" || text[at] == '=' && text[at + 1] != '='
+	let at = end;
+	while at < text.len && text[at] == ' ' {
+		at += 1;
+	}
+	if at + 1 >= text.len {
+		return false;
+	}
+	let pair = text.try_slice(at, at + 2).unwrap();
+	pair == "+="
+		|| pair == "-="
+		|| pair == "*="
+		|| pair == "/="
+		|| pair == "|="
+		|| pair == "&="
+		|| text[at] == '=' && text[at + 1] != '='
 }
 
 fn patched(text: str, line: usize, character: usize) -> String {
-    let start: usize = 0;
-    let row: usize = 0;
-    while row < line && start < text.len {
-        if text[start] == '\n' {
-            row += 1;
-        }
-        start += 1;
-    }
-    let end = start;
-    while end < text.len && text[end] != '\n' {
-        end += 1;
-    }
-    let cursor = usize::min(start + character, end);
-    let before = text.try_slice(start, cursor).unwrap();
-    let result = String::new();
-    result.push_str(text.try_slice(0, cursor).unwrap());
-    if before.ends_with(".") || before.ends_with(":") {
-        result.push('_');
-    }
-    result.push_str(closers(before).as_str());
-    result.push(';');
-    result.push_str(text.try_after(end).unwrap());
-    result
+	let start: usize = 0;
+	let row: usize = 0;
+	while row < line && start < text.len {
+		if text[start] == '\n' {
+			row += 1;
+		}
+		start += 1;
+	}
+	let end = start;
+	while end < text.len && text[end] != '\n' {
+		end += 1;
+	}
+	let cursor = usize::min(start + character, end);
+	let before = text.try_slice(start, cursor).unwrap();
+	let result = String::new();
+	result.push_str(text.try_slice(0, cursor).unwrap());
+	if before.ends_with(".") || before.ends_with(":") {
+		result.push('_');
+	}
+	result.push_str(closers(before).as_str());
+	result.push(';');
+	result.push_str(text.try_after(end).unwrap());
+	result
 }
 
 fn closers(line: str) -> String {
-    let open = Vec(u8)::new();
-    for i in 0..line.len {
-        if line[i] == '(' || line[i] == '[' {
-            open.push(line[i]);
-        } else if (line[i] == ')' || line[i] == ']') && open.len != 0 {
-            open.pop();
-        }
-    }
-    let result = String::new();
-    while open.len != 0 {
-        result.push(if open.pop().unwrap() == '(' { ')' } else { ']' });
-    }
-    result
+	let open = Vec(u8)::new();
+	for i in 0..line.len {
+		if line[i] == '(' || line[i] == '[' {
+			open.push(line[i]);
+		} else if (line[i] == ')' || line[i] == ']') && open.len != 0 {
+			open.pop();
+		}
+	}
+	let result = String::new();
+	while open.len != 0 {
+		result.push(if open.pop().unwrap() == '(' { ')' } else { ']' });
+	}
+	result
 }
 
 fn blanked(text: str, line: usize) -> String {
-    let result = String::new();
-    let row: usize = 0;
-    for i in 0..text.len {
-        if text[i] == '\n' {
-            row += 1;
-        }
-        result.push(if row == line && text[i] != '\n' { ' ' } else { text[i] });
-    }
-    result
+	let result = String::new();
+	let row: usize = 0;
+	for i in 0..text.len {
+		if text[i] == '\n' {
+			row += 1;
+		}
+		result.push(if row == line && text[i] != '\n' { ' ' } else { text[i] });
+	}
+	result
 }
 
 fn document_path(message: &Json) -> str {
-    path_of(message.at("params.textDocument.uri").unwrap().string().as_str())
+	path_of(message.at("params.textDocument.uri").unwrap().string().as_str())
 }

@@ -6,63 +6,75 @@ use strips::Strips;
 use tile::Tile;
 
 type Floor = struct {
-    red_cells: Vec(Cell);
-    outside_before: Grid(u32);
+	red_cells: Vec(Cell);
+	outside_before: Grid(u32);
 };
 
 impl Floor {
-    fn around(red: &Vec(Tile)) -> Self {
-        let xs = Vec(i64)::with_capacity(red.len());
-        let ys = Vec(i64)::with_capacity(red.len());
-        for tile in red.iter() {
-            xs.push(tile.x);
-            ys.push(tile.y);
-        }
-        let columns = Strips::around(&xs);
-        let rows = Strips::around(&ys);
-        let red_cells = Vec(Cell)::with_capacity(red.len());
-        for tile in red.iter() {
-            red_cells.push(Cell { column: columns.starting_at(tile.x), row: rows.starting_at(tile.y) });
-        }
-        let wall = draw_loop(&red_cells, columns.count(), rows.count());
-        let outside = flood_outside(&wall);
-        Self { red_cells: red_cells, outside_before: count_before(&outside) }
-    }
+	fn around(red: &Vec(Tile)) -> Self {
+		let xs = Vec(i64)::with_capacity(red.len());
+		let ys = Vec(i64)::with_capacity(red.len());
+		for tile in red.iter() {
+			xs.push(tile.x);
+			ys.push(tile.y);
+		}
+		let columns = Strips::around(&xs);
+		let rows = Strips::around(&ys);
+		let red_cells = Vec(Cell)::with_capacity(red.len());
+		for tile in red.iter() {
+			red_cells.push(Cell {
+				column: columns.starting_at(tile.x),
+				row: rows.starting_at(tile.y),
+			});
+		}
+		let wall = draw_loop(&red_cells, columns.count(), rows.count());
+		let outside = flood_outside(&wall);
+		Self { red_cells: red_cells, outside_before: count_before(&outside) }
+	}
 
-    method& has_outside_between(first_red: usize, second_red: usize) -> bool {
-        let area = Rectangle::between(*self.red_cells.try_index(first_red).unwrap(), *self.red_cells.try_index(second_red).unwrap());
-        let top_right = Cell { column: area.end.column, row: area.start.row };
-        let bottom_left = Cell { column: area.start.column, row: area.end.row };
-        let before = &self.outside_before;
-        let outside = before[area.end] + before[area.start] - before[top_right] - before[bottom_left];
-        outside != 0
-    }
+	method& has_outside_between(first_red: usize, second_red: usize) -> bool {
+		let area = Rectangle::between(
+			*self.red_cells.try_index(first_red).unwrap(),
+			*self.red_cells.try_index(second_red).unwrap(),
+		);
+		let top_right = Cell { column: area.end.column, row: area.start.row };
+		let bottom_left = Cell { column: area.start.column, row: area.end.row };
+		let before = &self.outside_before;
+		let outside = before[area.end]
+			+ before[area.start]
+			- before[top_right]
+			- before[bottom_left];
+		outside != 0
+	}
 }
 
 fn draw_loop(corners: &Vec(Cell), columns: usize, rows: usize) -> Grid(bool) {
-    let wall = Grid(bool)::filled(false, columns, rows);
-    for i in 0..corners.len() {
-        let side = Rectangle::between(*corners.try_index(i).unwrap(), *corners.try_index((i + 1) % corners.len()).unwrap());
-        for row in side.start.row..side.end.row {
-            for column in side.start.column..side.end.column {
-                wall[Cell { column: column, row: row }] = true;
-            }
-        }
-    }
-    wall
+	let wall = Grid(bool)::filled(false, columns, rows);
+	for i in 0..corners.len() {
+		let side = Rectangle::between(
+			*corners.try_index(i).unwrap(),
+			*corners.try_index((i + 1) % corners.len()).unwrap(),
+		);
+		for row in side.start.row..side.end.row {
+			for column in side.start.column..side.end.column {
+				wall[Cell { column: column, row: row }] = true;
+			}
+		}
+	}
+	wall
 }
 
 fn count_before(outside: &Grid(bool)) -> Grid(u32) {
-    let before = Grid(u32)::filled(0, outside.columns + 1, outside.rows + 1);
-    for row in 0..outside.rows {
-        let in_this_row: u32 = 0;
-        for column in 0..outside.columns {
-            let cell = Cell { column: column, row: row };
-            if outside[cell] {
-                in_this_row += 1;
-            }
-            before[cell.below().right()] = before[cell.right()] + in_this_row;
-        }
-    }
-    before
+	let before = Grid(u32)::filled(0, outside.columns + 1, outside.rows + 1);
+	for row in 0..outside.rows {
+		let in_this_row: u32 = 0;
+		for column in 0..outside.columns {
+			let cell = Cell { column: column, row: row };
+			if outside[cell] {
+				in_this_row += 1;
+			}
+			before[cell.below().right()] = before[cell.right()] + in_this_row;
+		}
+	}
+	before
 }

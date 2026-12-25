@@ -12,85 +12,90 @@ use struck::Struck;
 use vec3::Vec3;
 
 type Tracer = struct {
-    scene: &const Scene;
+	scene: &const Scene;
 };
 
 impl Tracer {
-    const BOUNCES: usize = 4;
+	const BOUNCES: usize = 4;
 
-    fn render(scene: &const Scene) -> Vec(Color) {
-        let tracer = Tracer { scene: scene };
-        let pixels = Vec(Color)::new();
-        for at in 0..scene.width.into_usize() * scene.height.into_usize() {
-            pixels.push(tracer.pixel(at));
-        }
-        pixels
-    }
+	fn render(scene: &const Scene) -> Vec(Color) {
+		let tracer = Tracer { scene: scene };
+		let pixels = Vec(Color)::new();
+		for at in 0..scene.width.into_usize() * scene.height.into_usize() {
+			pixels.push(tracer.pixel(at));
+		}
+		pixels
+	}
 
-    method& pixel(at: usize) -> Color {
-        let width = self.scene.width.into_usize().max(1);
-        let x = at % width;
-        let y = at / width;
-        let total = Vec3::ZERO;
-        for throw in 0..Dice::THROWS {
-            let dice = Dice::shifted(&self.scene.noise, at, throw);
-            total = self.sample(x, y, &dice) + total;
-        }
-        Color::developed(total.over(Dice::THROWS))
-    }
+	method& pixel(at: usize) -> Color {
+		let width = self.scene.width.into_usize().max(1);
+		let x = at % width;
+		let y = at / width;
+		let total = Vec3::ZERO;
+		for throw in 0..Dice::THROWS {
+			let dice = Dice::shifted(&self.scene.noise, at, throw);
+			total = self.sample(x, y, &dice) + total;
+		}
+		Color::developed(total.over(Dice::THROWS))
+	}
 
-    method& sample(x: usize, y: usize, dice: &const Dice) -> Vec3 {
-        let camera = self.scene.camera;
-        let right = camera.right.place().scaled(across(x, dice.face(0), self.scene.width));
-        let down = camera.down.place().scaled(across(y, dice.face(1), self.scene.height));
-        let sun = self.scene.sun.center.place() + on_sphere(dice.face(2), dice.face(3)).scaled(fixed(self.scene.sun.radius));
-        let ray = Ray::aim(camera.eye.place(), camera.corner.place() + right + down);
-        self.radiance(sun, BOUNCES, dice, 4, ray)
-    }
+	method& sample(x: usize, y: usize, dice: &const Dice) -> Vec3 {
+		let camera = self.scene.camera;
+		let right = camera.right.place().scaled(across(x, dice.face(0), self.scene.width));
+		let down = camera.down.place().scaled(across(y, dice.face(1), self.scene.height));
+		let sun = self.scene.sun.center.place()
+			+ on_sphere(dice.face(2), dice.face(3)).scaled(fixed(self.scene.sun.radius));
+		let ray = Ray::aim(camera.eye.place(), camera.corner.place() + right + down);
+		self.radiance(sun, BOUNCES, dice, 4, ray)
+	}
 
-    method& radiance(sun: Vec3, bounces: usize, dice: &const Dice, rolled: usize, ray: Ray) -> Vec3
-        where rolled + 3 * bounces == 16
-    {
-        if bounces == 0 {
-            return Vec3::ZERO;
-        }
-        let first = self.first_hit(ray);
-        if first.is_none() {
-            return self.scene.sky.light();
-        }
-        let thing = first.unwrap().thing;
-        let hit = first.unwrap().hit;
-        if hit.t <= 0.0 {
-            return Vec3::ZERO;
-        }
-        let light = Vec3::ZERO;
-        if die(dice.face(rolled + 2)) < fraction(thing.gloss) {
-            let mirror = Ray::aim(hit.point, ray.toward.mirrored(hit.normal));
-            light = self.radiance(sun, bounces - 1, dice, rolled + 3, mirror);
-        } else {
-            let matte = Ray::aim(hit.point, hit.normal + on_sphere(dice.face(rolled), dice.face(rolled + 1)));
-            light = self.sunlight(sun, hit) + self.radiance(sun, bounces - 1, dice, rolled + 3, matte);
-        }
-        thing.glow.light() + thing.color.light() * light
-    }
+	method& radiance(sun: Vec3, bounces: usize, dice: &const Dice, rolled: usize, ray: Ray) -> Vec3
+		where rolled + 3 * bounces == 16
+	{
+		if bounces == 0 {
+			return Vec3::ZERO;
+		}
+		let first = self.first_hit(ray);
+		if first.is_none() {
+			return self.scene.sky.light();
+		}
+		let thing = first.unwrap().thing;
+		let hit = first.unwrap().hit;
+		if hit.t <= 0.0 {
+			return Vec3::ZERO;
+		}
+		let light = Vec3::ZERO;
+		if die(dice.face(rolled + 2)) < fraction(thing.gloss) {
+			let mirror = Ray::aim(hit.point, ray.toward.mirrored(hit.normal));
+			light = self.radiance(sun, bounces - 1, dice, rolled + 3, mirror);
+		} else {
+			let matte = Ray::aim(
+				hit.point,
+				hit.normal + on_sphere(dice.face(rolled), dice.face(rolled + 1)),
+			);
+			light = self.sunlight(sun, hit)
+				+ self.radiance(sun, bounces - 1, dice, rolled + 3, matte);
+		}
+		thing.glow.light() + thing.color.light() * light
+	}
 
-    method& sunlight(sun: Vec3, hit: Hit) -> Vec3 {
-        let ray = Ray::aim(hit.point, sun);
-        if self.first_hit(ray).is_some() {
-            return Vec3::ZERO;
-        }
-        self.scene.sun.color.light().scaled(ray.toward.dot(hit.normal).max(0.0))
-    }
+	method& sunlight(sun: Vec3, hit: Hit) -> Vec3 {
+		let ray = Ray::aim(hit.point, sun);
+		if self.first_hit(ray).is_some() {
+			return Vec3::ZERO;
+		}
+		self.scene.sun.color.light().scaled(ray.toward.dot(hit.normal).max(0.0))
+	}
 
-    method& first_hit(ray: Ray) -> Option(Struck) {
-        let first = Option(Struck)::none();
-        for i in 0..self.scene.things.len() {
-            let thing = *self.scene.things.try_index(i).unwrap();
-            let hit = ray.hit(thing.shape);
-            if hit.is_some() && (first.is_none() || hit.unwrap().t < first.unwrap().hit.t) {
-                first = Option(Struck)::some(Struck { thing: thing, hit: hit.unwrap() });
-            }
-        }
-        first
-    }
+	method& first_hit(ray: Ray) -> Option(Struck) {
+		let first = Option(Struck)::none();
+		for i in 0..self.scene.things.len() {
+			let thing = *self.scene.things.try_index(i).unwrap();
+			let hit = ray.hit(thing.shape);
+			if hit.is_some() && (first.is_none() || hit.unwrap().t < first.unwrap().hit.t) {
+				first = Option(Struck)::some(Struck { thing: thing, hit: hit.unwrap() });
+			}
+		}
+		first
+	}
 }

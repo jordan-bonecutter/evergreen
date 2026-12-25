@@ -1,100 +1,105 @@
 use std::result::Result;
 
 type Pool = struct {
-    size: usize;
+	size: usize;
 };
 
 type Key<In: ideal Pool> = struct {
-    at: usize;
+	at: usize;
 };
 
 type Side<In: ideal Pool, Out: ideal Pool> = pattern { Left(Key<In>), Right(Key<Out>), Neither };
 
 type Tied<A, In: ideal Pool> = struct {
-    a: A;
-    key: Key<In>;
+	a: A;
+	key: Key<In>;
 };
 
 type Kept<A> = struct {
-    a: A;
+	a: A;
 };
 
 impl Pool {
-    method& find(at: usize) -> Key<In: self> | () ensures typeof(result) == Key<In: self> {
-        Key<In: self> { at: at }
-    }
+	method& find(at: usize) -> Key<In: self> | () ensures typeof(result) == Key<In: self> {
+		Key<In: self> { at: at }
+	}
 }
 
 impl<A, In: ideal Pool> Tied<A, In> {
-    const Short = struct { item: u64; };
-    const Long = struct { item: u64; more: u64; };
+	const Short = struct { item: u64; };
+	const Long = struct { item: u64; more: u64; };
 }
 
 impl<A> Kept<A> {
-    fn size(a: &A) -> usize {
-        size_of(A)
-    }
+	fn size(a: &A) -> usize {
+		size_of(A)
+	}
 }
 
 fn fill<In: ideal Pool>(slot: &mut (Key<In> | ()), at: usize) ensures typeof(*slot) == Key<In> {
-    *slot = Key<In> { at: at };
+	*slot = Key<In> { at: at };
 }
 
 fn first() -> usize {
-    let a = Pool { size: 3 };
-    let slot: Key<In: a> | () = ();
-    fill<In: a>(&mut slot, 5);
-    let key = slot as Key<In: a>;
-    key.at + a.size
+	let a = Pool { size: 3 };
+	let slot: Key<In: a> | () = ();
+	fill<In: a>(&mut slot, 5);
+	let key = slot as Key<In: a>;
+	key.at + a.size
 }
 
 fn second() -> usize {
-    let a = Pool { size: 4 };
-    let slot: Key<In: a> | () = ();
-    fill<In: a>(&mut slot, 6);
-    let key = slot as Key<In: a>;
-    key.at + a.size
+	let a = Pool { size: 4 };
+	let slot: Key<In: a> | () = ();
+	fill<In: a>(&mut slot, 6);
+	let key = slot as Key<In: a>;
+	key.at + a.size
 }
 
-fn choose(a: &Pool, b: &Pool, left: bool) -> Side<In: a, Out: b> ensures left <=> result is Left ensures !left => result is Right {
-    if left {
-        return Side<In: a, Out: b>::Left(Key<In: a> { at: 1 });
-    }
-    Side<In: a, Out: b>::Right(Key<In: b> { at: 2 })
+fn choose(a: &Pool, b: &Pool, left: bool) -> Side<In: a, Out: b>
+	ensures left <=> result is Left
+	ensures !left => result is Right
+{
+	if left {
+		return Side<In: a, Out: b>::Left(Key<In: a> { at: 1 });
+	}
+	Side<In: a, Out: b>::Right(Key<In: b> { at: 2 })
 }
 
 fn pick(a: &Pool, b: &Pool, left: bool) -> Result<Key<In: a>, Key<In: b>> {
-    if left {
-        return Result<Key<In: a>, Key<In: b>>::ok(Key<In: a> { at: 3 });
-    }
-    Result<Key<In: a>, Key<In: b>>::err(Key<In: b> { at: 4 })
+	if left {
+		return Result<Key<In: a>, Key<In: b>>::ok(Key<In: a> { at: 3 });
+	}
+	Result<Key<In: a>, Key<In: b>>::err(Key<In: b> { at: 4 })
 }
 
 fn main() {
-    let a = Pool { size: 3 };
-    let b = Pool { size: 4 };
-    let found = a.find(7) as Key<In: a>;
-    print("{found.at} {first()} {second()}\n");
-    let left_side = choose(&a, &b, true);
-    let left: Key<In: a> = left_side as Left;
-    let right_side = choose(&a, &b, false);
-    let right: Key<In: b> = right_side as Right;
-    let same_side = choose(&a, &a, false);
-    let same: Key<In: a> = same_side as Right;
-    print("{left.at} {right.at} {same.at}\n");
-    for i in 0..2 {
-        match pick(&a, &b, i == 0) {
-            Ok(key) => {
-                let mine: Key<In: a> = key;
-                print("ok {mine.at}\n");
-            }
-            Err(key) => {
-                let mine: Key<In: b> = key;
-                print("err {mine.at}\n");
-            }
-        }
-    }
-    let short = Tied<u8, In: a>::Short { item: 1 };
-    let long = Tied<u8, In: a>::Long { item: 1, more: 2 };
-    print("{Kept<Tied<u8, In: a>::Short>::size(&short)} {Kept<Tied<u8, In: a>::Long>::size(&long)}\n");
+	let a = Pool { size: 3 };
+	let b = Pool { size: 4 };
+	let found = a.find(7) as Key<In: a>;
+	print("{found.at} {first()} {second()}\n");
+	let left_side = choose(&a, &b, true);
+	let left: Key<In: a> = left_side as Left;
+	let right_side = choose(&a, &b, false);
+	let right: Key<In: b> = right_side as Right;
+	let same_side = choose(&a, &a, false);
+	let same: Key<In: a> = same_side as Right;
+	print("{left.at} {right.at} {same.at}\n");
+	for i in 0..2 {
+		match pick(&a, &b, i == 0) {
+			Ok(key) => {
+				let mine: Key<In: a> = key;
+				print("ok {mine.at}\n");
+			}
+			Err(key) => {
+				let mine: Key<In: b> = key;
+				print("err {mine.at}\n");
+			}
+		}
+	}
+	let short = Tied<u8, In: a>::Short { item: 1 };
+	let long = Tied<u8, In: a>::Long { item: 1, more: 2 };
+	print(
+		"{Kept<Tied<u8, In: a>::Short>::size(&short)} {Kept<Tied<u8, In: a>::Long>::size(&long)}\n"
+	);
 }

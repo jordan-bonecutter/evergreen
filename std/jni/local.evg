@@ -24,210 +24,298 @@ use std::jni::vm::Vm;
 use std::terminated::terminated;
 
 type Local<K> = struct {
-    env: &const Env;
-    thread: usize;
-    reference: Reference<K>;
+	env: &const Env;
+	thread: usize;
+	reference: Reference<K>;
 };
 
 impl<K> Drop for Local<K> {
-    method drop() by {trustme} {
-        call2(*((*(self.thread as &const usize) + 8 * DELETE_LOCAL) as &const usize), self.thread, self.word());
-    }
+	method drop() by {trustme} {
+		call2(
+			*((*(self.thread as &const usize) + 8 * DELETE_LOCAL) as &const usize),
+			self.thread,
+			self.word(),
+		);
+	}
 }
 
 impl<K> Local<K> {
-    method& word() -> usize by {trustme} {
-        *(&self.reference as &const usize)
-    }
+	method& word() -> usize by {trustme} {
+		*(&self.reference as &const usize)
+	}
 
-    method& any() -> &const Local<Any> by {trustme} {
-        self as &const Local<Any>
-    }
+	method& any() -> &const Local<Any> by {trustme} {
+		self as &const Local<Any>
+	}
 
-    method& class() -> Local<Class> by {trustme} {
-        let env = self.env;
-        let slot: usize | Reference<Class> = call2(env.function(OBJECT_CLASS), env.word(), self.word());
-        Local<Class> { env: env, thread: env.word(), reference: slot as Reference<Class> }
-    }
+	method& class() -> Local<Class> by {trustme} {
+		let env = self.env;
+		let slot: usize | Reference<Class> = call2(
+			env.function(OBJECT_CLASS),
+			env.word(),
+			self.word(),
+		);
+		Local<Class> { env: env, thread: env.word(), reference: slot as Reference<Class> }
+	}
 
-    method& is(class: &const Local<Class>) -> bool by {trustme} {
-        call3(self.env.function(IS_INSTANCE), self.env.word(), self.word(), class.word()) & 0xFF != 0
-    }
+	method& is(class: &const Local<Class>) -> bool by {trustme} {
+		call3(self.env.function(IS_INSTANCE), self.env.word(), self.word(), class.word()) & 0xFF
+			!= 0
+	}
 
-    method& narrow<N: Kind>() -> Option<Local<N>> by {trustme} {
-        let env = self.env;
-        let name = N::class_name();
-        if !terminated(name) {
-            return Option<Local<N>>::none();
-        }
-        let class = call2(env.function(FIND_CLASS), env.word(), name.data as usize);
-        if class == 0 {
-            call1(env.function(CLEAR), env.word());
-            return Option<Local<N>>::none();
-        }
-        let fits = call3(env.function(IS_INSTANCE), env.word(), self.word(), class) & 0xFF != 0;
-        call2(env.function(DELETE_LOCAL), env.word(), class);
-        let word: usize = if fits { call2(env.function(NEW_LOCAL), env.word(), self.word()) } else { 0 };
-        if word == 0 {
-            return Option<Local<N>>::none();
-        }
-        let slot: usize | Reference<N> = word;
-        Option<Local<N>>::some(Local<N> { env: env, thread: env.word(), reference: slot as Reference<N> })
-    }
+	method& narrow<N: Kind>() -> Option<Local<N>> by {trustme} {
+		let env = self.env;
+		let name = N::class_name();
+		if !terminated(name) {
+			return Option<Local<N>>::none();
+		}
+		let class = call2(env.function(FIND_CLASS), env.word(), name.data as usize);
+		if class == 0 {
+			call1(env.function(CLEAR), env.word());
+			return Option<Local<N>>::none();
+		}
+		let fits = call3(env.function(IS_INSTANCE), env.word(), self.word(), class) & 0xFF != 0;
+		call2(env.function(DELETE_LOCAL), env.word(), class);
+		let word: usize = if fits {
+			call2(env.function(NEW_LOCAL), env.word(), self.word())
+		} else {
+			0
+		};
+		if word == 0 {
+			return Option<Local<N>>::none();
+		}
+		let slot: usize | Reference<N> = word;
+		Option<Local<N>>::some(Local<N> {
+			env: env,
+			thread: env.word(),
+			reference: slot as Reference<N>,
+		})
+	}
 
-    method& global() -> Option<Global<K>> by {trustme} {
-        let env = self.env;
-        let machine: usize = 0;
-        call2(env.function(GET_VM), env.word(), &mut machine as usize);
-        let word: usize = if machine == 0 { 0 } else { call2(env.function(NEW_GLOBAL), env.word(), self.word()) };
-        if word == 0 {
-            call1(env.function(CLEAR), env.word());
-            return Option<Global<K>>::none();
-        }
-        let slot: usize | Reference<K> = word;
-        let found: usize | Machine = machine;
-        Option<Global<K>>::some(Global<K> { vm: Vm { machine: found as Machine }, reference: slot as Reference<K> })
-    }
+	method& global() -> Option<Global<K>> by {trustme} {
+		let env = self.env;
+		let machine: usize = 0;
+		call2(env.function(GET_VM), env.word(), &mut machine as usize);
+		let word: usize = if machine == 0 {
+			0
+		} else {
+			call2(env.function(NEW_GLOBAL), env.word(), self.word())
+		};
+		if word == 0 {
+			call1(env.function(CLEAR), env.word());
+			return Option<Global<K>>::none();
+		}
+		let slot: usize | Reference<K> = word;
+		let found: usize | Machine = machine;
+		Option<Global<K>>::some(Global<K> {
+			vm: Vm { machine: found as Machine },
+			reference: slot as Reference<K>,
+		})
+	}
 
-    method& call(method: &const Method, arguments: &const Arguments) -> Result<Returned, Thrown> {
-        method.invoke(self.env, Option<&const Local<Any>>::some(self.any()), arguments)
-    }
+	method& call(method: &const Method, arguments: &const Arguments) -> Result<Returned, Thrown> {
+		method.invoke(self.env, Option<&const Local<Any>>::some(self.any()), arguments)
+	}
 
-    method& get(field: &const Field) -> Result<Returned, Thrown> {
-        field.get(self.env, Option<&const Local<Any>>::some(self.any()))
-    }
+	method& get(field: &const Field) -> Result<Returned, Thrown> {
+		field.get(self.env, Option<&const Local<Any>>::some(self.any()))
+	}
 
-    method& set<V>(field: &const Field, value: &const Local<V>) -> Result<(), Thrown> {
-        field.set_object<V>(self.env, self.any(), value)
-    }
+	method& set<V>(field: &const Field, value: &const Local<V>) -> Result<(), Thrown> {
+		field.set_object<V>(self.env, self.any(), value)
+	}
 }
 
 impl Local<Class> {
-    method& member(name: str, signature: str, role: u8) -> Result<Method, Thrown> by {trustme} {
-        let env = self.env;
-        let kinds = signature::method_kinds(signature);
-        let named = signature::name(if role == CONSTRUCTOR { "<init>" } else { name });
-        let signed = signature::name(signature);
-        let class = self.global();
-        if kinds is None || named is None || signed is None || class is None {
-            return Result<Method, Thrown>::err(Thrown::because("not a method name and signature"));
-        }
-        let lookup = env.function(if role == STATIC { STATIC_METHOD_ID } else { METHOD_ID });
-        let word = call4(lookup, env.word(), self.word(), named.unwrap().as_str().data as usize, signed.unwrap().as_str().data as usize);
-        if word == 0 {
-            return env.checked(()).and_then(fn(nothing: ()) -> Result<Method, Thrown> { Result<Method, Thrown>::err(Thrown::because("no such method")) });
-        }
-        let slot: usize | Member = word;
-        Result<Method, Thrown>::ok(Method { class: class.unwrap(), id: slot as Member, role: role, kinds: kinds.unwrap() })
-    }
+	method& member(name: str, signature: str, role: u8) -> Result<Method, Thrown> by {trustme} {
+		let env = self.env;
+		let kinds = signature::method_kinds(signature);
+		let named = signature::name(if role == CONSTRUCTOR { "<init>" } else { name });
+		let signed = signature::name(signature);
+		let class = self.global();
+		if kinds is None || named is None || signed is None || class is None {
+			return Result<Method, Thrown>::err(Thrown::because("not a method name and signature"));
+		}
+		let lookup = env.function(if role == STATIC { STATIC_METHOD_ID } else { METHOD_ID });
+		let word = call4(
+			lookup,
+			env.word(),
+			self.word(),
+			named.unwrap().as_str().data as usize,
+			signed.unwrap().as_str().data as usize,
+		);
+		if word == 0 {
+			return env.checked(())
+				.and_then(fn(nothing: ()) -> Result<Method, Thrown> {
+					Result<Method, Thrown>::err(Thrown::because("no such method"))
+				});
+		}
+		let slot: usize | Member = word;
+		Result<Method, Thrown>::ok(Method {
+			class: class.unwrap(),
+			id: slot as Member,
+			role: role,
+			kinds: kinds.unwrap(),
+		})
+	}
 
-    method& instance_method(name: str, signature: str) -> Result<Method, Thrown> {
-        self.member(name, signature, INSTANCE)
-    }
+	method& instance_method(name: str, signature: str) -> Result<Method, Thrown> {
+		self.member(name, signature, INSTANCE)
+	}
 
-    method& static_method(name: str, signature: str) -> Result<Method, Thrown> {
-        self.member(name, signature, STATIC)
-    }
+	method& static_method(name: str, signature: str) -> Result<Method, Thrown> {
+		self.member(name, signature, STATIC)
+	}
 
-    method& constructor(signature: str) -> Result<Method, Thrown> {
-        if !signature.ends_with(")V") {
-            return Result<Method, Thrown>::err(Thrown::because("a constructor returns nothing"));
-        }
-        self.member("<init>", signature, CONSTRUCTOR)
-    }
+	method& constructor(signature: str) -> Result<Method, Thrown> {
+		if !signature.ends_with(")V") {
+			return Result<Method, Thrown>::err(Thrown::because("a constructor returns nothing"));
+		}
+		self.member("<init>", signature, CONSTRUCTOR)
+	}
 
-    method& field(name: str, signature: str, shared: bool) -> Result<Field, Thrown> by {trustme} {
-        let env = self.env;
-        let kind = signature::field_kind(signature);
-        let named = signature::name(name);
-        let signed = signature::name(signature);
-        let class = self.global();
-        if kind is None || named is None || signed is None || class is None {
-            return Result<Field, Thrown>::err(Thrown::because("not a field name and signature"));
-        }
-        let lookup = env.function(if shared { STATIC_FIELD_ID } else { FIELD_ID });
-        let word = call4(lookup, env.word(), self.word(), named.unwrap().as_str().data as usize, signed.unwrap().as_str().data as usize);
-        if word == 0 {
-            return env.checked(()).and_then(fn(nothing: ()) -> Result<Field, Thrown> { Result<Field, Thrown>::err(Thrown::because("no such field")) });
-        }
-        let slot: usize | Member = word;
-        Result<Field, Thrown>::ok(Field { class: class.unwrap(), id: slot as Member, shared: shared, kind: kind.unwrap() })
-    }
+	method& field(name: str, signature: str, shared: bool) -> Result<Field, Thrown> by {trustme} {
+		let env = self.env;
+		let kind = signature::field_kind(signature);
+		let named = signature::name(name);
+		let signed = signature::name(signature);
+		let class = self.global();
+		if kind is None || named is None || signed is None || class is None {
+			return Result<Field, Thrown>::err(Thrown::because("not a field name and signature"));
+		}
+		let lookup = env.function(if shared { STATIC_FIELD_ID } else { FIELD_ID });
+		let word = call4(
+			lookup,
+			env.word(),
+			self.word(),
+			named.unwrap().as_str().data as usize,
+			signed.unwrap().as_str().data as usize,
+		);
+		if word == 0 {
+			return env.checked(())
+				.and_then(fn(nothing: ()) -> Result<Field, Thrown> {
+					Result<Field, Thrown>::err(Thrown::because("no such field"))
+				});
+		}
+		let slot: usize | Member = word;
+		Result<Field, Thrown>::ok(Field {
+			class: class.unwrap(),
+			id: slot as Member,
+			shared: shared,
+			kind: kind.unwrap(),
+		})
+	}
 
-    method& call_static(method: &const Method, arguments: &const Arguments) -> Result<Returned, Thrown> {
-        method.invoke(self.env, Option<&const Local<Any>>::none(), arguments)
-    }
+	method& call_static(
+		method: &const Method,
+		arguments: &const Arguments,
+	) -> Result<Returned, Thrown> {
+		method.invoke(self.env, Option<&const Local<Any>>::none(), arguments)
+	}
 
-    method& construct(constructor: &const Method, arguments: &const Arguments) -> Result<Local<Any>, Thrown> {
-        let made = constructor.invoke(self.env, Option<&const Local<Any>>::none(), arguments);
-        if made is Err {
-            return Result<Local<Any>, Thrown>::err(made.error());
-        }
-        made.unwrap().object().ok_or(Thrown::because("not a constructor"))
-    }
+	method& construct(
+		constructor: &const Method,
+		arguments: &const Arguments,
+	) -> Result<Local<Any>, Thrown> {
+		let made = constructor.invoke(self.env, Option<&const Local<Any>>::none(), arguments);
+		if made is Err {
+			return Result<Local<Any>, Thrown>::err(made.error());
+		}
+		made.unwrap().object().ok_or(Thrown::because("not a constructor"))
+	}
 
-    method& get_static(field: &const Field) -> Result<Returned, Thrown> {
-        field.get(self.env, Option<&const Local<Any>>::none())
-    }
+	method& get_static(field: &const Field) -> Result<Returned, Thrown> {
+		field.get(self.env, Option<&const Local<Any>>::none())
+	}
 
-    method& register(name: str, signature: str, entry: usize) -> Result<(), Thrown> where entry < DOORS by {trustme} {
-        let env = self.env;
-        let named = signature::name(name);
-        let signed = signature::name(signature);
-        if signature::method_kinds(signature) is None || named is None || signed is None {
-            return Result<(), Thrown>::err(Thrown::because("not a method name and signature"));
-        }
-        let native = (named.unwrap().as_str().data as usize, signed.unwrap().as_str().data as usize, door(entry));
-        call4(env.function(REGISTER), env.word(), self.word(), &native as usize, 1);
-        env.checked(())
-    }
+	method& register(name: str, signature: str, entry: usize) -> Result<(), Thrown>
+		where entry < DOORS
+		by {trustme}
+	{
+		let env = self.env;
+		let named = signature::name(name);
+		let signed = signature::name(signature);
+		if signature::method_kinds(signature) is None || named is None || signed is None {
+			return Result<(), Thrown>::err(Thrown::because("not a method name and signature"));
+		}
+		let native = (
+			named.unwrap().as_str().data as usize,
+			signed.unwrap().as_str().data as usize,
+			door(entry),
+		);
+		call4(env.function(REGISTER), env.word(), self.word(), &native as usize, 1);
+		env.checked(())
+	}
 }
 
 impl Local<Text> {
-    method& to_string() -> String by {trustme} {
-        let env = self.env;
-        let length = call2(env.function(STRING_LENGTH), env.word(), self.word()).into_u32().into_usize();
-        let units = Vec<u16>::filled(0, length + 1);
-        call5(env.function(STRING_REGION), env.word(), self.word(), 0, length, &mut units[0] as usize);
-        units.truncate(length);
-        utf16::decode(&units)
-    }
+	method& to_string() -> String by {trustme} {
+		let env = self.env;
+		let length = call2(env.function(STRING_LENGTH), env.word(), self.word())
+			.into_u32()
+			.into_usize();
+		let units = Vec<u16>::filled(0, length + 1);
+		call5(
+			env.function(STRING_REGION),
+			env.word(),
+			self.word(),
+			0,
+			length,
+			&mut units[0] as usize,
+		);
+		units.truncate(length);
+		utf16::decode(&units)
+	}
 }
 
 impl Local<Bytes> {
-    method& copy() -> String by {trustme} {
-        let env = self.env;
-        let length = call2(env.function(ARRAY_LENGTH), env.word(), self.word()).into_u32().into_usize();
-        let bytes = Vec<u8>::filled(0, length + 1);
-        call5(env.function(GET_BYTES), env.word(), self.word(), 0, length, &mut bytes[0] as usize);
-        bytes.truncate(length);
-        String { bytes: bytes }
-    }
+	method& copy() -> String by {trustme} {
+		let env = self.env;
+		let length = call2(env.function(ARRAY_LENGTH), env.word(), self.word())
+			.into_u32()
+			.into_usize();
+		let bytes = Vec<u8>::filled(0, length + 1);
+		call5(env.function(GET_BYTES), env.word(), self.word(), 0, length, &mut bytes[0] as usize);
+		bytes.truncate(length);
+		String { bytes: bytes }
+	}
 }
 
 impl Local<Objects> {
-    method& len() -> usize by {trustme} {
-        call2(self.env.function(ARRAY_LENGTH), self.env.word(), self.word()).into_u32().into_usize()
-    }
+	method& len() -> usize by {trustme} {
+		call2(self.env.function(ARRAY_LENGTH), self.env.word(), self.word()).into_u32().into_usize()
+	}
 
-    method& item(at: usize) -> Result<Option<Local<Any>>, Thrown> by {trustme} {
-        let env = self.env;
-        let word: usize = if at < self.len() { call3(env.function(GET_ELEMENT), env.word(), self.word(), at) } else { 0 };
-        if at >= self.len() {
-            return Result<Option<Local<Any>>, Thrown>::err(Thrown::because("past the end of the array"));
-        }
-        if word == 0 {
-            return env.checked(Option<Local<Any>>::none());
-        }
-        let slot: usize | Reference<Any> = word;
-        env.checked(Option<Local<Any>>::some(Local<Any> { env: env, thread: env.word(), reference: slot as Reference<Any> }))
-    }
+	method& item(at: usize) -> Result<Option<Local<Any>>, Thrown> by {trustme} {
+		let env = self.env;
+		let word: usize = if at < self.len() {
+			call3(env.function(GET_ELEMENT), env.word(), self.word(), at)
+		} else {
+			0
+		};
+		if at >= self.len() {
+			return Result<Option<Local<Any>>, Thrown>::err(
+				Thrown::because("past the end of the array")
+			);
+		}
+		if word == 0 {
+			return env.checked(Option<Local<Any>>::none());
+		}
+		let slot: usize | Reference<Any> = word;
+		env.checked(
+			Option<Local<Any>>::some(Local<Any> {
+				env: env,
+				thread: env.word(),
+				reference: slot as Reference<Any>,
+			})
+		)
+	}
 
-    method& put<K>(at: usize, value: &const Local<K>) -> Result<(), Thrown> by {trustme} {
-        if at >= self.len() {
-            return Result<(), Thrown>::err(Thrown::because("past the end of the array"));
-        }
-        call4(self.env.function(SET_ELEMENT), self.env.word(), self.word(), at, value.word());
-        self.env.checked(())
-    }
+	method& put<K>(at: usize, value: &const Local<K>) -> Result<(), Thrown> by {trustme} {
+		if at >= self.len() {
+			return Result<(), Thrown>::err(Thrown::because("past the end of the array"));
+		}
+		call4(self.env.function(SET_ELEMENT), self.env.word(), self.word(), at, value.word());
+		self.env.checked(())
+	}
 }

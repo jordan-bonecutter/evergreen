@@ -1,59 +1,84 @@
 fn block(bytes: str, at: usize) -> u8x16 where at <= bytes.len && bytes.len - at >= 16 {
-    *(&bytes.data[at..at + 16] as &const u8x16)
+	*(&bytes.data[at..at + 16] as &const u8x16)
 }
 
-fn initialize(to: &mut array_head(u8 | shape(u8), n: ideal count), from: &array_head(u8, n: ideal count), count: usize)
-    ensures forall(i: Integer) where 0 <= i && i < count { typeof(to[i]) == u8 }
+fn initialize(
+	to: &mut array_head(u8 | shape(u8), n: ideal count),
+	from: &array_head(u8, n: ideal count),
+	count: usize,
+)
+	ensures forall(i: Integer) where 0 <= i && i < count { typeof(to[i]) == u8 }
 {
-    let source = str { data: from, len: count };
-    let done: usize = 0;
-    fact blocks = done <= count && forall(i: Integer) where 0 <= i && i < done { typeof(to[i]) == u8 };
-    while count - done >= 16 {
-        *(&mut to[done..done + 16] as &mut (u8x16 | shape(u8x16))) = block(source, done);
-        done += 16;
-    }
-    fact copied = done <= count && forall(i: Integer) where 0 <= i && i < done { typeof(to[i]) == u8 };
-    while done < count {
-        to[done] = from[done];
-        done += 1;
-    }
+	let source = str { data: from, len: count };
+	let done: usize = 0;
+	fact blocks = done <= count
+		&& forall(i: Integer) where 0 <= i && i < done { typeof(to[i]) == u8 };
+	while count - done >= 16 {
+		*(&mut to[done..done + 16] as &mut (u8x16 | shape(u8x16))) = block(source, done);
+		done += 16;
+	}
+	fact copied = done <= count
+		&& forall(i: Integer) where 0 <= i && i < done { typeof(to[i]) == u8 };
+	while done < count {
+		to[done] = from[done];
+		done += 1;
+	}
 }
 
 ideal fn replace(T: type) -> fn {
-    fn(slot: &mut T, value: T) -> T {
-        let old = *slot;
-        *slot = value;
-        old
-    }
+	fn(slot: &mut T, value: T) -> T {
+		let old = *slot;
+		*slot = value;
+		old
+	}
 }
 
 ideal fn forget(T: type) -> fn {
-    fn(value: T) {
-        let kept = value as (T | shape(T));
-        let slot = &mut kept;
-        *slot = shape(T);
-        let gone = kept as shape(T);
-    }
+	fn(value: T) {
+		let kept = value as (T | shape(T));
+		let slot = &mut kept;
+		*slot = shape(T);
+		let gone = kept as shape(T);
+	}
 }
 
 ideal fn fill(T: type) -> fn {
-    fn(to: &mut array_head(T | shape(T), n: ideal n), n: usize, value: &T, count: usize)
-        where count <= n && (size_of(T) == 1 || (machine::has::WORD_FILL && (size_of(T) == 2 || size_of(T) == 4 || size_of(T) == 8)))
-        ensures forall(i: Integer) where 0 <= i && i < count { typeof(to[i]) == T }
-        ensures forall(i: Integer) where count <= i && i < n { typeof(to[i]) == old(typeof(to[i])) }
-        by {trustme}
-    {
-        let copy = *value;
-        if size_of(T) == 1 {
-            machine::memory::fill_bytes(to as &mut array_head(u8 | shape(u8)), *(&copy as &u8), count);
-        } else if machine::has::WORD_FILL {
-            if size_of(T) == 2 {
-                machine::memory::fill_u16(to as &mut array_head(u16 | shape(u16)), *(&copy as &u16), count);
-            } else if size_of(T) == 4 {
-                machine::memory::fill_u32(to as &mut array_head(u32 | shape(u32)), *(&copy as &u32), count);
-            } else {
-                machine::memory::fill_u64(to as &mut array_head(u64 | shape(u64)), *(&copy as &u64), count);
-            }
-        }
-    }
+	fn(to: &mut array_head(T | shape(T), n: ideal n), n: usize, value: &T, count: usize)
+		where count <= n
+			&& (size_of(T) == 1
+				|| (machine::has::WORD_FILL
+					&& (size_of(T) == 2 || size_of(T) == 4 || size_of(T) == 8)))
+		ensures forall(i: Integer) where 0 <= i && i < count { typeof(to[i]) == T }
+		ensures forall(i: Integer) where count <= i && i < n { typeof(to[i]) == old(typeof(to[i])) }
+		by {trustme}
+	{
+		let copy = *value;
+		if size_of(T) == 1 {
+			machine::memory::fill_bytes(
+				to as &mut array_head(u8 | shape(u8)),
+				*(&copy as &u8),
+				count,
+			);
+		} else if machine::has::WORD_FILL {
+			if size_of(T) == 2 {
+				machine::memory::fill_u16(
+					to as &mut array_head(u16 | shape(u16)),
+					*(&copy as &u16),
+					count,
+				);
+			} else if size_of(T) == 4 {
+				machine::memory::fill_u32(
+					to as &mut array_head(u32 | shape(u32)),
+					*(&copy as &u32),
+					count,
+				);
+			} else {
+				machine::memory::fill_u64(
+					to as &mut array_head(u64 | shape(u64)),
+					*(&copy as &u64),
+					count,
+				);
+			}
+		}
+	}
 }

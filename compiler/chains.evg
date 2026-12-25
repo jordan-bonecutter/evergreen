@@ -7,493 +7,626 @@ use routine::Routine;
 use sized::Sized;
 
 type Chains = struct {
-    uses: Vec(usize);
-    seen: Vec(usize);
-    labels: Vec(usize);
-    depth: usize;
-    failed: bool;
-    threading: bool;
-    links: Vec(usize);
-    left: Vec(bool);
-    marked: Vec(usize);
-    flips: Vec(usize);
-    lifted: Vec(Inst);
-    output: Vec(Inst);
+	uses: Vec(usize);
+	seen: Vec(usize);
+	labels: Vec(usize);
+	depth: usize;
+	failed: bool;
+	threading: bool;
+	links: Vec(usize);
+	left: Vec(bool);
+	marked: Vec(usize);
+	flips: Vec(usize);
+	lifted: Vec(Inst);
+	output: Vec(Inst);
 };
 
 impl Chains {
-    const NEITHER = 0;
-    const BOTH = 1;
-    const EITHER = 2;
-    const GONE = usize::MAX;
+	const NEITHER = 0;
+	const BOTH = 1;
+	const EITHER = 2;
+	const GONE = usize::MAX;
 
-    fn new() -> Self {
-        Self {
-            uses: Vec(usize)::new(),
-            seen: Vec(usize)::new(),
-            labels: Vec(usize)::new(),
-            depth: 0,
-            failed: false,
-            threading: false,
-            links: Vec(usize)::new(),
-            left: Vec(bool)::new(),
-            marked: Vec(usize)::new(),
-            flips: Vec(usize)::new(),
-            lifted: Vec(Inst)::new(),
-            output: Vec(Inst)::new(),
-        }
-    }
+	fn new() -> Self {
+		Self {
+			uses: Vec(usize)::new(),
+			seen: Vec(usize)::new(),
+			labels: Vec(usize)::new(),
+			depth: 0,
+			failed: false,
+			threading: false,
+			links: Vec(usize)::new(),
+			left: Vec(bool)::new(),
+			marked: Vec(usize)::new(),
+			flips: Vec(usize)::new(),
+			lifted: Vec(Inst)::new(),
+			output: Vec(Inst)::new(),
+		}
+	}
 
-    mut method& count(evaluator: &Evaluator, routine: &Routine, arguments: &Vec(Sized)) {
-        if self.threading {
-            self.uses = Vec(usize)::filled(0, routine.slots.len);
-        }
-        while self.seen.len < routine.slots.len {
-            self.seen.push(0);
-        }
-        self.left = Vec(bool)::filled(false, routine.insts.len);
-        self.marked.clear();
-        self.flips.clear();
-        let before: usize = Inst::BLOCK;
-        let ended = false;
-        let shut: usize = 0;
-        for at in 0..routine.insts.len {
-            let inst = routine.insts.index(at);
-            let kind = inst.kind;
-            if inst.opens() {
-                self.labels.push(at);
-            } else if kind == Inst::END {
-                let open = self.labels.pop().unwrap();
-                if ended && self.threading && routine.insts.try_index(open).unwrap().kind == Inst::IF && routine.insts.try_index(shut).unwrap().kind == Inst::IF {
-                    self.marked.push(open);
-                }
-                shut = open;
-            } else if kind == Inst::BRANCH {
-                *self.left.try_index(*self.labels.try_index(self.labels.len - 1 - inst.number).unwrap()).unwrap() = true;
-            }
-            if kind == Inst::OP && before == Inst::END && self.threading && routine.insts.try_index(shut).unwrap().kind == Inst::IF && evaluator.ops.try_index(inst.number).unwrap().negation {
-                self.flips.push(at);
-            }
-            ended = before == Inst::END && kind == Inst::COPY && inst.size == 1;
-            before = kind;
-            if self.threading {
-                if kind == Inst::OP || kind == Inst::CALL {
-                    for i in 0..inst.count {
-                        *self.uses.try_index(arguments.try_index(inst.list + i).unwrap().place.slot).unwrap() += 1;
-                    }
-                } else if kind != Inst::LITERAL && kind != Inst::DATA_ADDRESS && (kind < Inst::BLOCK || kind > Inst::BRANCH || kind == Inst::IF) {
-                    *self.uses.try_index(inst.from.slot).unwrap() += 1;
-                    *self.uses.try_index(inst.pointer.slot).unwrap() += 1;
-                }
-            }
-        }
-    }
+	mut method& count(evaluator: &Evaluator, routine: &Routine, arguments: &Vec(Sized)) {
+		if self.threading {
+			self.uses = Vec(usize)::filled(0, routine.slots.len);
+		}
+		while self.seen.len < routine.slots.len {
+			self.seen.push(0);
+		}
+		self.left = Vec(bool)::filled(false, routine.insts.len);
+		self.marked.clear();
+		self.flips.clear();
+		let before: usize = Inst::BLOCK;
+		let ended = false;
+		let shut: usize = 0;
+		for at in 0..routine.insts.len {
+			let inst = routine.insts.index(at);
+			let kind = inst.kind;
+			if inst.opens() {
+				self.labels.push(at);
+			} else if kind == Inst::END {
+				let open = self.labels.pop().unwrap();
+				if ended
+					&& self.threading
+					&& routine.insts.try_index(open).unwrap().kind == Inst::IF
+					&& routine.insts.try_index(shut).unwrap().kind == Inst::IF
+				{
+					self.marked.push(open);
+				}
+				shut = open;
+			} else if kind == Inst::BRANCH {
+				*self.left
+					.try_index(*self.labels.try_index(self.labels.len - 1 - inst.number).unwrap())
+					.unwrap() = true;
+			}
+			if kind == Inst::OP
+				&& before == Inst::END
+				&& self.threading
+				&& routine.insts.try_index(shut).unwrap().kind == Inst::IF
+				&& evaluator.ops.try_index(inst.number).unwrap().negation
+			{
+				self.flips.push(at);
+			}
+			ended = before == Inst::END && kind == Inst::COPY && inst.size == 1;
+			before = kind;
+			if self.threading {
+				if kind == Inst::OP || kind == Inst::CALL {
+					for i in 0..inst.count {
+						*self.uses
+							.try_index(arguments.try_index(inst.list + i).unwrap().place.slot)
+							.unwrap() += 1;
+					}
+				} else if kind != Inst::LITERAL
+					&& kind != Inst::DATA_ADDRESS
+					&& (kind < Inst::BLOCK || kind > Inst::BRANCH || kind == Inst::IF)
+				{
+					*self.uses.try_index(inst.from.slot).unwrap() += 1;
+					*self.uses.try_index(inst.pointer.slot).unwrap() += 1;
+				}
+			}
+		}
+	}
 
-    mut method& rewrite(evaluator: &Evaluator, program: &mut Program, index: usize, threading: bool) {
-        self.threading = threading;
-        self.count(evaluator, program.routines.try_index(index).unwrap(), &program.arguments);
-        if self.marked.len != 0 || self.flips.len != 0 {
-            self.confirm(evaluator, &program.routines.try_index(index).unwrap().insts, &program.arguments);
-        }
-        if self.marked.len != 0 || self.flips.len != 0 {
-            let flat = Vec(Inst)::new();
-            self.flatten(&program.routines.try_index(index).unwrap().insts, &program.arguments, 0, program.routines.try_index(index).unwrap().insts.len, &mut flat);
-            program.routines.try_index(index).unwrap().insts = flat;
-            self.count(evaluator, program.routines.try_index(index).unwrap(), &program.arguments);
-        }
-        let insts = program.routines.try_index(index).unwrap().insts.take();
-        self.walk(&insts, 0, insts.len);
-        program.routines.try_index(index).unwrap().insts = self.output.take();
-    }
+	mut method& rewrite(
+		evaluator: &Evaluator,
+		program: &mut Program,
+		index: usize,
+		threading: bool,
+	) {
+		self.threading = threading;
+		self.count(evaluator, program.routines.try_index(index).unwrap(), &program.arguments);
+		if self.marked.len != 0 || self.flips.len != 0 {
+			self.confirm(
+				evaluator,
+				&program.routines.try_index(index).unwrap().insts,
+				&program.arguments,
+			);
+		}
+		if self.marked.len != 0 || self.flips.len != 0 {
+			let flat = Vec(Inst)::new();
+			self.flatten(
+				&program.routines.try_index(index).unwrap().insts,
+				&program.arguments,
+				0,
+				program.routines.try_index(index).unwrap().insts.len,
+				&mut flat,
+			);
+			program.routines.try_index(index).unwrap().insts = flat;
+			self.count(evaluator, program.routines.try_index(index).unwrap(), &program.arguments);
+		}
+		let insts = program.routines.try_index(index).unwrap().insts.take();
+		self.walk(&insts, 0, insts.len);
+		program.routines.try_index(index).unwrap().insts = self.output.take();
+	}
 
-    method& flatten(insts: &Vec(Inst), arguments: &Vec(Sized), from: usize, to: usize, out: &mut Vec(Inst)) {
-        let at = from;
-        while at < to {
-            let inst = *insts.try_index(at).unwrap();
-            let inner = if inst.kind == Inst::IF && self.marked.contains(&at) { nested(insts, arguments, at) } else { 0 };
-            let flipped = inner == 0 && inst.kind == Inst::OP && self.flips.contains(&at);
-            if inner != 0 {
-                let end = close(insts, at);
-                let joined = *insts.try_index(end - 1).unwrap();
-                out.push(inst);
-                self.flatten(insts, arguments, at + 1, inner, out);
-                out.push(joined);
-                out.push(Inst::mark(Inst::END));
-                out.push(inst);
-                self.flatten(insts, arguments, inner + 1, end - 2, out);
-                out.push(joined);
-                out.push(Inst::mark(Inst::END));
-                at = end + 1;
-            } else if flipped {
-                let test = *insts.try_index(at + 1).unwrap();
-                let end = close(insts, at + 1);
-                let other = otherwise(insts, at + 1, end);
-                test.from = arguments.try_index(inst.list).unwrap().place;
-                out.push(test);
-                if other != 0 {
-                    self.flatten(insts, arguments, other + 1, end, out);
-                }
-                out.push(Inst::mark(Inst::ELSE));
-                self.flatten(insts, arguments, at + 2, if other != 0 { other } else { end }, out);
-                out.push(Inst::mark(Inst::END));
-                at = end + 1;
-            } else {
-                out.push(inst);
-                at += 1;
-            }
-        }
-    }
+	method& flatten(
+		insts: &Vec(Inst),
+		arguments: &Vec(Sized),
+		from: usize,
+		to: usize,
+		out: &mut Vec(Inst),
+	) {
+		let at = from;
+		while at < to {
+			let inst = *insts.try_index(at).unwrap();
+			let inner = if inst.kind == Inst::IF && self.marked.contains(&at) {
+				nested(insts, arguments, at)
+			} else {
+				0
+			};
+			let flipped = inner == 0 && inst.kind == Inst::OP && self.flips.contains(&at);
+			if inner != 0 {
+				let end = close(insts, at);
+				let joined = *insts.try_index(end - 1).unwrap();
+				out.push(inst);
+				self.flatten(insts, arguments, at + 1, inner, out);
+				out.push(joined);
+				out.push(Inst::mark(Inst::END));
+				out.push(inst);
+				self.flatten(insts, arguments, inner + 1, end - 2, out);
+				out.push(joined);
+				out.push(Inst::mark(Inst::END));
+				at = end + 1;
+			} else if flipped {
+				let test = *insts.try_index(at + 1).unwrap();
+				let end = close(insts, at + 1);
+				let other = otherwise(insts, at + 1, end);
+				test.from = arguments.try_index(inst.list).unwrap().place;
+				out.push(test);
+				if other != 0 {
+					self.flatten(insts, arguments, other + 1, end, out);
+				}
+				out.push(Inst::mark(Inst::ELSE));
+				self.flatten(insts, arguments, at + 2, if other != 0 { other } else { end }, out);
+				out.push(Inst::mark(Inst::END));
+				at = end + 1;
+			} else {
+				out.push(inst);
+				at += 1;
+			}
+		}
+	}
 
-    mut method& confirm(evaluator: &Evaluator, insts: &Vec(Inst), arguments: &Vec(Sized)) {
-        let kept: usize = 0;
-        for i in 0..self.marked.len {
-            if nested(insts, arguments, self.marked[i]) != 0 && self.only(insts, arguments, self.marked[i]) {
-                *self.marked.try_index(kept).unwrap() = self.marked[i];
-                kept += 1;
-            }
-        }
-        self.marked.truncate(kept);
-        kept = 0;
-        for i in 0..self.flips.len {
-            if self.negated(evaluator, insts, arguments, self.flips[i]) {
-                *self.flips.try_index(kept).unwrap() = self.flips[i];
-                kept += 1;
-            }
-        }
-        self.flips.truncate(kept);
-    }
+	mut method& confirm(evaluator: &Evaluator, insts: &Vec(Inst), arguments: &Vec(Sized)) {
+		let kept: usize = 0;
+		for i in 0..self.marked.len {
+			if nested(insts, arguments, self.marked[i]) != 0
+				&& self.only(insts, arguments, self.marked[i])
+			{
+				*self.marked.try_index(kept).unwrap() = self.marked[i];
+				kept += 1;
+			}
+		}
+		self.marked.truncate(kept);
+		kept = 0;
+		for i in 0..self.flips.len {
+			if self.negated(evaluator, insts, arguments, self.flips[i]) {
+				*self.flips.try_index(kept).unwrap() = self.flips[i];
+				kept += 1;
+			}
+		}
+		self.flips.truncate(kept);
+	}
 
-    method& only(insts: &Vec(Inst), arguments: &Vec(Sized), at: usize) -> bool {
-        let last = at;
-        let next = after(insts, at);
-        while next != 0 && link(insts, next) != NEITHER {
-            last = next;
-            next = after(insts, next);
-        }
-        if next != 0 {
-            last = next;
-        }
-        let slot = insts.try_index(at).unwrap().from.slot;
-        reads(insts, arguments, at, close(insts, last), slot) == *self.uses.try_index(slot).unwrap()
-    }
+	method& only(insts: &Vec(Inst), arguments: &Vec(Sized), at: usize) -> bool {
+		let last = at;
+		let next = after(insts, at);
+		while next != 0 && link(insts, next) != NEITHER {
+			last = next;
+			next = after(insts, next);
+		}
+		if next != 0 {
+			last = next;
+		}
+		let slot = insts.try_index(at).unwrap().from.slot;
+		reads(insts, arguments, at, close(insts, last), slot) == *self.uses.try_index(slot).unwrap()
+	}
 
-    method& negated(evaluator: &Evaluator, insts: &Vec(Inst), arguments: &Vec(Sized), at: usize) -> bool {
-        let inst = insts.try_index(at).unwrap();
-        if inst.kind != Inst::OP || inst.count != 1 || !evaluator.ops.try_index(inst.number).unwrap().negation || at == 0 || at + 1 >= insts.len {
-            return false;
-        }
-        let test = insts.try_index(at + 1).unwrap();
-        let tested = arguments.try_index(inst.list).unwrap();
-        let before = insts.try_index(at - 1).unwrap();
-        if test.kind != Inst::IF || test.from != inst.to || *self.uses.try_index(inst.to.slot).unwrap() != 1 || tested.size != 1 || before.kind != Inst::END {
-            return false;
-        }
-        let open = opener(insts, at - 1);
-        insts.try_index(open).unwrap().kind == Inst::IF && insts.try_index(open).unwrap().from == tested.place && link(insts, open) != NEITHER && *self.uses.try_index(tested.place.slot).unwrap() == 2
-    }
+	method& negated(
+		evaluator: &Evaluator,
+		insts: &Vec(Inst),
+		arguments: &Vec(Sized),
+		at: usize,
+	) -> bool {
+		let inst = insts.try_index(at).unwrap();
+		if inst.kind != Inst::OP
+			|| inst.count != 1
+			|| !evaluator.ops.try_index(inst.number).unwrap().negation
+			|| at == 0
+			|| at + 1 >= insts.len
+		{
+			return false;
+		}
+		let test = insts.try_index(at + 1).unwrap();
+		let tested = arguments.try_index(inst.list).unwrap();
+		let before = insts.try_index(at - 1).unwrap();
+		if test.kind != Inst::IF
+			|| test.from != inst.to
+			|| *self.uses.try_index(inst.to.slot).unwrap() != 1
+			|| tested.size != 1
+			|| before.kind != Inst::END
+		{
+			return false;
+		}
+		let open = opener(insts, at - 1);
+		insts.try_index(open).unwrap().kind == Inst::IF
+			&& insts.try_index(open).unwrap().from == tested.place
+			&& link(insts, open) != NEITHER
+			&& *self.uses.try_index(tested.place.slot).unwrap() == 2
+	}
 
-    mut method& walk(insts: &Vec(Inst), from: usize, to: usize) {
-        let at = from;
-        while at < to {
-            let next = if insts.try_index(at).unwrap().kind == Inst::IF && self.threading { self.chain(insts, at) } else { 0 };
-            if next == 0 {
-                self.plain(*insts.try_index(at).unwrap(), *self.left.try_index(at).unwrap());
-                at += 1;
-            } else {
-                at = next;
-            }
-        }
-    }
+	mut method& walk(insts: &Vec(Inst), from: usize, to: usize) {
+		let at = from;
+		while at < to {
+			let next = if insts.try_index(at).unwrap().kind == Inst::IF && self.threading {
+				self.chain(insts, at)
+			} else {
+				0
+			};
+			if next == 0 {
+				self.plain(*insts.try_index(at).unwrap(), *self.left.try_index(at).unwrap());
+				at += 1;
+			} else {
+				at = next;
+			}
+		}
+	}
 
-    mut method& plain(inst: Inst, left: bool) {
-        if inst.kind == Inst::BLOCK && !left {
-            self.labels.push(GONE);
-            return;
-        }
-        if inst.kind == Inst::IF && self.threading {
-            inst.from = self.source(inst.from);
-        }
-        if inst.opens() {
-            self.labels.push(self.depth);
-            self.depth += 1;
-        } else if inst.kind == Inst::END {
-            if self.labels.pop().unwrap() == GONE {
-                return;
-            }
-            self.depth -= 1;
-        } else if inst.kind == Inst::BRANCH {
-            let target = *self.labels.try_index(self.labels.len - 1 - inst.number).unwrap();
-            if target == GONE {
-                self.failed = true;
-            } else {
-                inst.number = self.depth - 1 - target;
-            }
-        }
-        self.output.push(inst);
-    }
+	mut method& plain(inst: Inst, left: bool) {
+		if inst.kind == Inst::BLOCK && !left {
+			self.labels.push(GONE);
+			return;
+		}
+		if inst.kind == Inst::IF && self.threading {
+			inst.from = self.source(inst.from);
+		}
+		if inst.opens() {
+			self.labels.push(self.depth);
+			self.depth += 1;
+		} else if inst.kind == Inst::END {
+			if self.labels.pop().unwrap() == GONE {
+				return;
+			}
+			self.depth -= 1;
+		} else if inst.kind == Inst::BRANCH {
+			let target = *self.labels.try_index(self.labels.len - 1 - inst.number).unwrap();
+			if target == GONE {
+				self.failed = true;
+			} else {
+				inst.number = self.depth - 1 - target;
+			}
+		}
+		self.output.push(inst);
+	}
 
-    mut method& chain(insts: &Vec(Inst), at: usize) -> usize {
-        let kind = link(insts, at);
-        let base = self.links.len;
-        let last = at;
-        while kind != NEITHER && link(insts, last) == kind && after(insts, last) != 0 {
-            self.links.push(last);
-            last = after(insts, last);
-        }
-        if self.links.len == base || !self.alone(insts, base, last) {
-            self.links.truncate(base);
-            return 0;
-        }
-        let mark = self.output.len;
-        let depth = self.depth;
-        let labels = self.labels.len;
-        let end = self.thread(insts, kind, base, last);
-        self.links.truncate(base);
-        if !self.failed {
-            return end + 1;
-        }
-        self.failed = false;
-        self.output.truncate(mark);
-        self.labels.truncate(labels);
-        self.depth = depth;
-        0
-    }
+	mut method& chain(insts: &Vec(Inst), at: usize) -> usize {
+		let kind = link(insts, at);
+		let base = self.links.len;
+		let last = at;
+		while kind != NEITHER && link(insts, last) == kind && after(insts, last) != 0 {
+			self.links.push(last);
+			last = after(insts, last);
+		}
+		if self.links.len == base || !self.alone(insts, base, last) {
+			self.links.truncate(base);
+			return 0;
+		}
+		let mark = self.output.len;
+		let depth = self.depth;
+		let labels = self.labels.len;
+		let end = self.thread(insts, kind, base, last);
+		self.links.truncate(base);
+		if !self.failed {
+			return end + 1;
+		}
+		self.failed = false;
+		self.output.truncate(mark);
+		self.labels.truncate(labels);
+		self.depth = depth;
+		0
+	}
 
-    mut method& alone(insts: &Vec(Inst), base: usize, last: usize) -> bool {
-        *self.seen.try_index(insts.try_index(last).unwrap().from.slot).unwrap() += 1;
-        for i in base..self.links.len {
-            let test = *insts.try_index(self.links[i]).unwrap();
-            *self.seen.try_index(test.from.slot).unwrap() += 1;
-            if insts.try_index(after(insts, self.links[i]) - 1).unwrap().kind == Inst::COPY {
-                *self.seen.try_index(test.from.slot).unwrap() += 1;
-            }
-        }
-        let alone = *self.uses.try_index(insts.try_index(last).unwrap().from.slot).unwrap() == *self.seen.try_index(insts.try_index(last).unwrap().from.slot).unwrap();
-        *self.seen.try_index(insts.try_index(last).unwrap().from.slot).unwrap() = 0;
-        for i in base..self.links.len {
-            let slot = insts.try_index(self.links[i]).unwrap().from.slot;
-            alone = alone && (*self.seen.try_index(slot).unwrap() == 0 || *self.uses.try_index(slot).unwrap() == *self.seen.try_index(slot).unwrap());
-            *self.seen.try_index(slot).unwrap() = 0;
-        }
-        alone
-    }
+	mut method& alone(insts: &Vec(Inst), base: usize, last: usize) -> bool {
+		*self.seen.try_index(insts.try_index(last).unwrap().from.slot).unwrap() += 1;
+		for i in base..self.links.len {
+			let test = *insts.try_index(self.links[i]).unwrap();
+			*self.seen.try_index(test.from.slot).unwrap() += 1;
+			if insts.try_index(after(insts, self.links[i]) - 1).unwrap().kind == Inst::COPY {
+				*self.seen.try_index(test.from.slot).unwrap() += 1;
+			}
+		}
+		let alone = *self.uses.try_index(insts.try_index(last).unwrap().from.slot).unwrap()
+			== *self.seen.try_index(insts.try_index(last).unwrap().from.slot).unwrap();
+		*self.seen.try_index(insts.try_index(last).unwrap().from.slot).unwrap() = 0;
+		for i in base..self.links.len {
+			let slot = insts.try_index(self.links[i]).unwrap().from.slot;
+			alone = alone
+				&& (*self.seen.try_index(slot).unwrap() == 0
+					|| *self.uses.try_index(slot).unwrap() == *self.seen.try_index(slot).unwrap());
+			*self.seen.try_index(slot).unwrap() = 0;
+		}
+		alone
+	}
 
-    mut method& thread(insts: &Vec(Inst), kind: usize, base: usize, last: usize) -> usize {
-        let end = close(insts, last);
-        let other = otherwise(insts, last, end);
-        if kind == EITHER && other == 0 && end == last + 2 && insts.try_index(last + 1).unwrap().kind == Inst::BRANCH {
-            return self.leave(insts, base, last, *self.labels.try_index(self.labels.len - insts.try_index(last + 1).unwrap().number).unwrap());
-        }
-        let single = other != 0 && end == other + 2 && insts.try_index(other + 1).unwrap().kind == Inst::BRANCH && insts.try_index(other + 1).unwrap().number != 0;
-        let outer = self.depth;
-        let blocks: usize = if single { 0 } else if other != 0 { 2 } else { 1 };
-        let exit = if single { *self.labels.try_index(self.labels.len - insts.try_index(other + 1).unwrap().number).unwrap() } else { outer + blocks - 1 };
-        let whole: usize = if single { GONE } else { outer };
-        self.open(insts.try_index(*self.links.try_index(base).unwrap()).unwrap().from, blocks + (kind == EITHER).into_usize());
-        for i in base..self.links.len {
-            let step = *self.links.try_index(i).unwrap();
-            let next = after(insts, step);
-            let inner = close(insts, step);
-            self.test(*insts.try_index(step).unwrap(), if kind == EITHER { self.depth - 1 } else { exit }, kind == BOTH);
-            self.inside(insts, step + kind, inner, GONE);
-            self.walk(insts, inner + 1, next);
-        }
-        self.test(*insts.try_index(last).unwrap(), exit, true);
-        if kind == EITHER {
-            self.shut();
-        }
-        self.inside(insts, last + 1, if other != 0 { other } else { end }, whole);
-        if single || other == 0 {
-            if !single {
-                self.shut();
-            }
-            return end;
-        }
-        self.output.push(Inst::branch(self.depth - 1 - outer));
-        self.shut();
-        self.inside(insts, other + 1, end, whole);
-        self.shut();
-        end
-    }
+	mut method& thread(insts: &Vec(Inst), kind: usize, base: usize, last: usize) -> usize {
+		let end = close(insts, last);
+		let other = otherwise(insts, last, end);
+		if kind == EITHER
+			&& other == 0
+			&& end == last + 2
+			&& insts.try_index(last + 1).unwrap().kind == Inst::BRANCH
+		{
+			return self.leave(
+				insts,
+				base,
+				last,
+				*self.labels
+					.try_index(self.labels.len - insts.try_index(last + 1).unwrap().number)
+					.unwrap(),
+			);
+		}
+		let single = other != 0
+			&& end == other + 2
+			&& insts.try_index(other + 1).unwrap().kind == Inst::BRANCH
+			&& insts.try_index(other + 1).unwrap().number != 0;
+		let outer = self.depth;
+		let blocks: usize = if single { 0 } else if other != 0 { 2 } else { 1 };
+		let exit = if single {
+			*self.labels
+				.try_index(self.labels.len - insts.try_index(other + 1).unwrap().number)
+				.unwrap()
+		} else {
+			outer + blocks - 1
+		};
+		let whole: usize = if single { GONE } else { outer };
+		self.open(
+			insts.try_index(*self.links.try_index(base).unwrap()).unwrap().from,
+			blocks + (kind == EITHER).into_usize(),
+		);
+		for i in base..self.links.len {
+			let step = *self.links.try_index(i).unwrap();
+			let next = after(insts, step);
+			let inner = close(insts, step);
+			self.test(
+				*insts.try_index(step).unwrap(),
+				if kind == EITHER { self.depth - 1 } else { exit },
+				kind == BOTH,
+			);
+			self.inside(insts, step + kind, inner, GONE);
+			self.walk(insts, inner + 1, next);
+		}
+		self.test(*insts.try_index(last).unwrap(), exit, true);
+		if kind == EITHER {
+			self.shut();
+		}
+		self.inside(insts, last + 1, if other != 0 { other } else { end }, whole);
+		if single || other == 0 {
+			if !single {
+				self.shut();
+			}
+			return end;
+		}
+		self.output.push(Inst::branch(self.depth - 1 - outer));
+		self.shut();
+		self.inside(insts, other + 1, end, whole);
+		self.shut();
+		end
+	}
 
-    mut method& leave(insts: &Vec(Inst), base: usize, last: usize, exit: usize) -> usize {
-        if exit == GONE {
-            self.failed = true;
-            return last;
-        }
-        for i in base..self.links.len {
-            let step = *self.links.try_index(i).unwrap();
-            let inner = close(insts, step);
-            self.test(*insts.try_index(step).unwrap(), exit, false);
-            self.inside(insts, step + EITHER, inner, GONE);
-            self.walk(insts, inner + 1, after(insts, step));
-        }
-        self.test(*insts.try_index(last).unwrap(), exit, false);
-        last + 2
-    }
+	mut method& leave(insts: &Vec(Inst), base: usize, last: usize, exit: usize) -> usize {
+		if exit == GONE {
+			self.failed = true;
+			return last;
+		}
+		for i in base..self.links.len {
+			let step = *self.links.try_index(i).unwrap();
+			let inner = close(insts, step);
+			self.test(*insts.try_index(step).unwrap(), exit, false);
+			self.inside(insts, step + EITHER, inner, GONE);
+			self.walk(insts, inner + 1, after(insts, step));
+		}
+		self.test(*insts.try_index(last).unwrap(), exit, false);
+		last + 2
+	}
 
-    mut method& inside(insts: &Vec(Inst), from: usize, to: usize, label: usize) {
-        self.labels.push(label);
-        self.walk(insts, from, to);
-        self.labels.pop();
-    }
+	mut method& inside(insts: &Vec(Inst), from: usize, to: usize, label: usize) {
+		self.labels.push(label);
+		self.walk(insts, from, to);
+		self.labels.pop();
+	}
 
-    mut method& open(tested: Place, blocks: usize) {
-        while self.output.len != 0 && self.output.last().kind == Inst::COPY && self.output.last().size == 1 && self.output.last().to == tested {
-            tested = self.output.last().from;
-            self.lifted.push(self.output.pop().unwrap());
-        }
-        if self.output.len != 0 && self.output.last().kind == Inst::OP && self.output.last().to == tested {
-            self.lifted.push(self.output.pop().unwrap());
-            if self.output.len != 0 && self.output.last().kind == Inst::LITERAL {
-                self.lifted.push(self.output.pop().unwrap());
-            }
-        }
-        for i in 0..blocks {
-            self.output.push(Inst::mark(Inst::BLOCK));
-        }
-        while self.lifted.len != 0 {
-            self.output.push(self.lifted.pop().unwrap());
-        }
-        self.depth += blocks;
-    }
+	mut method& open(tested: Place, blocks: usize) {
+		while self.output.len != 0
+			&& self.output.last().kind == Inst::COPY
+			&& self.output.last().size == 1
+			&& self.output.last().to == tested
+		{
+			tested = self.output.last().from;
+			self.lifted.push(self.output.pop().unwrap());
+		}
+		if self.output.len != 0
+			&& self.output.last().kind == Inst::OP
+			&& self.output.last().to == tested
+		{
+			self.lifted.push(self.output.pop().unwrap());
+			if self.output.len != 0 && self.output.last().kind == Inst::LITERAL {
+				self.lifted.push(self.output.pop().unwrap());
+			}
+		}
+		for i in 0..blocks {
+			self.output.push(Inst::mark(Inst::BLOCK));
+		}
+		while self.lifted.len != 0 {
+			self.output.push(self.lifted.pop().unwrap());
+		}
+		self.depth += blocks;
+	}
 
-    mut method& shut() {
-        self.output.push(Inst::mark(Inst::END));
-        self.depth -= 1;
-    }
+	mut method& shut() {
+		self.output.push(Inst::mark(Inst::END));
+		self.depth -= 1;
+	}
 
-    mut method& test(asked: Inst, target: usize, unless: bool) {
-        asked.from = self.source(asked.from);
-        self.output.push(asked);
-        if unless {
-            self.output.push(Inst::mark(Inst::ELSE));
-        }
-        self.output.push(Inst::branch(self.depth - target));
-        self.output.push(Inst::mark(Inst::END));
-    }
+	mut method& test(asked: Inst, target: usize, unless: bool) {
+		asked.from = self.source(asked.from);
+		self.output.push(asked);
+		if unless {
+			self.output.push(Inst::mark(Inst::ELSE));
+		}
+		self.output.push(Inst::branch(self.depth - target));
+		self.output.push(Inst::mark(Inst::END));
+	}
 
-    method& source(place: Place) -> Place {
-        let back = self.output.len;
-        while back > 0 && self.output.try_index(back - 1).unwrap().kind == Inst::COPY && self.output.try_index(back - 1).unwrap().size == 1 && self.output.try_index(back - 1).unwrap().to == place {
-            place = self.output.try_index(back - 1).unwrap().from;
-            back -= 1;
-        }
-        place
-    }
+	method& source(place: Place) -> Place {
+		let back = self.output.len;
+		while back > 0
+			&& self.output.try_index(back - 1).unwrap().kind == Inst::COPY
+			&& self.output.try_index(back - 1).unwrap().size == 1
+			&& self.output.try_index(back - 1).unwrap().to == place
+		{
+			place = self.output.try_index(back - 1).unwrap().from;
+			back -= 1;
+		}
+		place
+	}
 }
 
 fn otherwise(insts: &Vec(Inst), at: usize, end: usize) -> usize {
-    let depth: usize = 0;
-    for i in at + 1..end {
-        let inst = insts.try_index(i).unwrap();
-        if inst.opens() {
-            depth += 1;
-        } else if inst.kind == Inst::END {
-            depth -= 1;
-        } else if inst.kind == Inst::ELSE && depth == 0 {
-            return i;
-        }
-    }
-    0
+	let depth: usize = 0;
+	for i in at + 1..end {
+		let inst = insts.try_index(i).unwrap();
+		if inst.opens() {
+			depth += 1;
+		} else if inst.kind == Inst::END {
+			depth -= 1;
+		} else if inst.kind == Inst::ELSE && depth == 0 {
+			return i;
+		}
+	}
+	0
 }
 
 fn opener(insts: &Vec(Inst), end: usize) -> usize {
-    let depth: usize = 0;
-    let at = end;
-    while at > 0 {
-        at -= 1;
-        let inst = insts.try_index(at).unwrap();
-        if inst.kind == Inst::END {
-            depth += 1;
-        } else if inst.opens() {
-            if depth == 0 {
-                return at;
-            }
-            depth -= 1;
-        }
-    }
-    0
+	let depth: usize = 0;
+	let at = end;
+	while at > 0 {
+		at -= 1;
+		let inst = insts.try_index(at).unwrap();
+		if inst.kind == Inst::END {
+			depth += 1;
+		} else if inst.opens() {
+			if depth == 0 {
+				return at;
+			}
+			depth -= 1;
+		}
+	}
+	0
 }
 
 fn nested(insts: &Vec(Inst), arguments: &Vec(Sized), at: usize) -> usize {
-    let end = close(insts, at);
-    if end < at + 4 {
-        return 0;
-    }
-    let tested = insts.try_index(at).unwrap().from;
-    let joined = insts.try_index(end - 1).unwrap();
-    if joined.kind != Inst::COPY || joined.size != 1 || joined.from.slot == tested.slot || insts.try_index(end - 2).unwrap().kind != Inst::END || link(insts, at) != Chains::BOTH || after(insts, at) == 0 {
-        return 0;
-    }
-    let inner = opener(insts, end - 2);
-    let test = insts.try_index(inner).unwrap();
-    if inner <= at || test.kind != Inst::IF || test.from != joined.from || link(insts, inner) != Chains::BOTH {
-        return 0;
-    }
-    for i in inner + 1..end - 2 {
-        let inst = insts.try_index(i).unwrap();
-        if inst.kind == Inst::BRANCH || touches(inst, arguments, tested.slot) {
-            return 0;
-        }
-    }
-    inner
+	let end = close(insts, at);
+	if end < at + 4 {
+		return 0;
+	}
+	let tested = insts.try_index(at).unwrap().from;
+	let joined = insts.try_index(end - 1).unwrap();
+	if joined.kind != Inst::COPY
+		|| joined.size != 1
+		|| joined.from.slot == tested.slot
+		|| insts.try_index(end - 2).unwrap().kind != Inst::END
+		|| link(insts, at) != Chains::BOTH
+		|| after(insts, at) == 0
+	{
+		return 0;
+	}
+	let inner = opener(insts, end - 2);
+	let test = insts.try_index(inner).unwrap();
+	if inner <= at
+		|| test.kind != Inst::IF
+		|| test.from != joined.from
+		|| link(insts, inner) != Chains::BOTH
+	{
+		return 0;
+	}
+	for i in inner + 1..end - 2 {
+		let inst = insts.try_index(i).unwrap();
+		if inst.kind == Inst::BRANCH || touches(inst, arguments, tested.slot) {
+			return 0;
+		}
+	}
+	inner
 }
 
 fn reads(insts: &Vec(Inst), arguments: &Vec(Sized), from: usize, to: usize, slot: usize) -> usize {
-    let found: usize = 0;
-    for at in from..usize::min(to, insts.len) {
-        let inst = insts.index(at);
-        let kind = inst.kind;
-        if kind == Inst::OP || kind == Inst::CALL {
-            for i in 0..inst.count {
-                found += (arguments.try_index(inst.list + i).unwrap().place.slot == slot).into_usize();
-            }
-        } else if kind != Inst::LITERAL && kind != Inst::DATA_ADDRESS && (kind < Inst::BLOCK || kind > Inst::BRANCH || kind == Inst::IF) {
-            found += (inst.from.slot == slot).into_usize() + (inst.pointer.slot == slot).into_usize();
-        }
-    }
-    found
+	let found: usize = 0;
+	for at in from..usize::min(to, insts.len) {
+		let inst = insts.index(at);
+		let kind = inst.kind;
+		if kind == Inst::OP || kind == Inst::CALL {
+			for i in 0..inst.count {
+				found += (arguments.try_index(inst.list + i).unwrap().place.slot
+					== slot).into_usize();
+			}
+		} else if kind != Inst::LITERAL
+			&& kind != Inst::DATA_ADDRESS
+			&& (kind < Inst::BLOCK || kind > Inst::BRANCH || kind == Inst::IF)
+		{
+			found += (inst.from.slot == slot).into_usize()
+				+ (inst.pointer.slot == slot).into_usize();
+		}
+	}
+	found
 }
 
 fn touches(inst: &Inst, arguments: &Vec(Sized), slot: usize) -> bool {
-    if inst.kind == Inst::OP || inst.kind == Inst::CALL {
-        for i in 0..inst.count {
-            if arguments.try_index(inst.list + i).unwrap().place.slot == slot {
-                return true;
-            }
-        }
-    }
-    inst.to.slot == slot || inst.from.slot == slot || inst.pointer.slot == slot
+	if inst.kind == Inst::OP || inst.kind == Inst::CALL {
+		for i in 0..inst.count {
+			if arguments.try_index(inst.list + i).unwrap().place.slot == slot {
+				return true;
+			}
+		}
+	}
+	inst.to.slot == slot || inst.from.slot == slot || inst.pointer.slot == slot
 }
 
 fn link(insts: &Vec(Inst), at: usize) -> usize {
-    let end = close(insts, at);
-    let last = insts.try_index(end - 1).unwrap();
-    if !(last.kind == Inst::COPY || last.kind == Inst::LOAD) || last.size != 1 || last.to != insts.try_index(at).unwrap().from {
-        return Chains::NEITHER;
-    }
-    let other = otherwise(insts, at, end);
-    if other == 0 {
-        return Chains::BOTH;
-    }
-    if other == at + 1 { Chains::EITHER } else { Chains::NEITHER }
+	let end = close(insts, at);
+	let last = insts.try_index(end - 1).unwrap();
+	if !(last.kind == Inst::COPY || last.kind == Inst::LOAD)
+		|| last.size != 1
+		|| last.to != insts.try_index(at).unwrap().from
+	{
+		return Chains::NEITHER;
+	}
+	let other = otherwise(insts, at, end);
+	if other == 0 {
+		return Chains::BOTH;
+	}
+	if other == at + 1 { Chains::EITHER } else { Chains::NEITHER }
 }
 
 fn after(insts: &Vec(Inst), at: usize) -> usize {
-    let next = close(insts, at) + 1;
-    let tested = insts.try_index(at).unwrap().from;
-    if next < insts.len && insts.index(next).kind == Inst::COPY && insts.index(next).size == 1 && insts.index(next).from == tested && insts.index(next).to.slot != tested.slot {
-        tested = insts.index(next).to;
-        next += 1;
-    }
-    if next < insts.len && insts.index(next).kind == Inst::IF && insts.index(next).from == tested { next } else { 0 }
+	let next = close(insts, at) + 1;
+	let tested = insts.try_index(at).unwrap().from;
+	if next < insts.len
+		&& insts.index(next).kind == Inst::COPY
+		&& insts.index(next).size == 1
+		&& insts.index(next).from == tested
+		&& insts.index(next).to.slot != tested.slot
+	{
+		tested = insts.index(next).to;
+		next += 1;
+	}
+	if next < insts.len && insts.index(next).kind == Inst::IF && insts.index(next).from == tested {
+		next
+	} else {
+		0
+	}
 }
 
 fn thread(evaluator: &Evaluator, program: &mut Program) {
-    let chains = Chains::new();
-    for index in 0..program.routines.len {
-        chains.rewrite(evaluator, program, index, false);
-        chains.rewrite(evaluator, program, index, true);
-    }
+	let chains = Chains::new();
+	for index in 0..program.routines.len {
+		chains.rewrite(evaluator, program, index, false);
+		chains.rewrite(evaluator, program, index, true);
+	}
 }

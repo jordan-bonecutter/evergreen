@@ -14,73 +14,100 @@ const CONTROL_HEAD = 16;
 const RIGHTS = 1;
 
 type Descriptors = struct {
-    count: usize;
-    items: array(i32, 16);
+	count: usize;
+	items: array(i32, 16);
 } where {
-    fact fits = self.count <= MOST_DESCRIPTORS;
+	fact fits = self.count <= MOST_DESCRIPTORS;
 };
 
 impl Descriptors {
-    fn none() -> Self {
-        Self { count: 0, items: [0; 16] }
-    }
+	fn none() -> Self {
+		Self { count: 0, items: [0; 16] }
+	}
 }
 
 fn connect(path: str) -> Result<Socket, IoError> {
-    if path.len >= PATH_ROOM {
-        return Result<Socket, IoError>::err(IoError { code: NAME_TOO_LONG });
-    }
-    let address: array(u8, 110) = [0; 110];
-    address[0] = LOCAL as u8;
-    for at in 0..path.len {
-        address[at + 2] = path.data[at];
-    }
-    let descriptor = socket(LOCAL, STREAM, 0);
-    if descriptor < 0 {
-        return Result<Socket, IoError>::err(IoError::of(descriptor));
-    }
-    let status = connect_local(descriptor, &address, 110);
-    if status < 0 {
-        close(descriptor);
-        return Result<Socket, IoError>::err(IoError::of(status));
-    }
-    Result<Socket, IoError>::ok(Socket { descriptor: descriptor })
+	if path.len >= PATH_ROOM {
+		return Result<Socket, IoError>::err(IoError { code: NAME_TOO_LONG });
+	}
+	let address: array(u8, 110) = [0; 110];
+	address[0] = LOCAL as u8;
+	for at in 0..path.len {
+		address[at + 2] = path.data[at];
+	}
+	let descriptor = socket(LOCAL, STREAM, 0);
+	if descriptor < 0 {
+		return Result<Socket, IoError>::err(IoError::of(descriptor));
+	}
+	let status = connect_local(descriptor, &address, 110);
+	if status < 0 {
+		close(descriptor);
+		return Result<Socket, IoError>::err(IoError::of(status));
+	}
+	Result<Socket, IoError>::ok(Socket { descriptor: descriptor })
 }
 
-fn receive_with_descriptors(socket: &Socket, into: &mut array_head(u8, n: ideal room), room: usize, descriptors: &mut Descriptors) -> Result<usize, IoError> {
-    let control: array(u8, 80) = [0; 80];
-    let control_length: usize = 0;
-    let count = receive_message(socket.descriptor, into, room, &mut control, &mut control_length);
-    if count < 0 {
-        return Result<usize, IoError>::err(IoError::of(count));
-    }
-    *descriptors = Descriptors::none();
-    let length = little_endian(&control, 0).into_usize();
-    if control_length >= CONTROL_HEAD && little_endian(&control, 8) == SOCKET_LEVEL as u32 && little_endian(&control, 12) == RIGHTS && length >= CONTROL_HEAD && length <= CONTROL_ROOM {
-        let found = (length - CONTROL_HEAD) / 4;
-        while descriptors.count < found && descriptors.count < MOST_DESCRIPTORS {
-            update descriptors.fits with {} by {
-                descriptors.items[descriptors.count] = little_endian(&control, CONTROL_HEAD + 4 * descriptors.count).into_i32_trunc();
-                descriptors.count += 1;
-            }
-        }
-    }
-    Result<usize, IoError>::ok(count.into_usize())
+fn receive_with_descriptors(
+	socket: &Socket,
+	into: &mut array_head(u8, n: ideal room),
+	room: usize,
+	descriptors: &mut Descriptors,
+) -> Result<usize, IoError> {
+	let control: array(u8, 80) = [0; 80];
+	let control_length: usize = 0;
+	let count = receive_message(socket.descriptor, into, room, &mut control, &mut control_length);
+	if count < 0 {
+		return Result<usize, IoError>::err(IoError::of(count));
+	}
+	*descriptors = Descriptors::none();
+	let length = little_endian(&control, 0).into_usize();
+	if control_length >= CONTROL_HEAD
+		&& little_endian(&control, 8) == SOCKET_LEVEL as u32
+		&& little_endian(&control, 12) == RIGHTS
+		&& length >= CONTROL_HEAD
+		&& length <= CONTROL_ROOM
+	{
+		let found = (length - CONTROL_HEAD) / 4;
+		while descriptors.count < found && descriptors.count < MOST_DESCRIPTORS {
+			update descriptors.fits with {} by {
+				descriptors.items[descriptors.count] = little_endian(
+					&control,
+					CONTROL_HEAD + 4 * descriptors.count,
+				).into_i32_trunc();
+				descriptors.count += 1;
+			}
+		}
+	}
+	Result<usize, IoError>::ok(count.into_usize())
 }
 
-fn receive_message(socket: isize, into: &mut array_head(u8, n: ideal room), room: usize, control: &mut array(u8, 80), control_length: &mut usize) -> isize
-    by {trustme}
+fn receive_message(
+	socket: isize,
+	into: &mut array_head(u8, n: ideal room),
+	room: usize,
+	control: &mut array(u8, 80),
+	control_length: &mut usize,
+) -> isize
+	by {trustme}
 {
-    let part = Part { base: into as usize, length: room };
-    let header = MessageHeader {
-        name: 0, name_length: 0, parts: &part as usize, part_count: 1,
-        control: control as usize, control_length: CONTROL_ROOM, flags: 0,
-    };
-    let count = recvmsg(socket, &mut header, 0);
-    *control_length = header.control_length;
-    count
+	let part = Part { base: into as usize, length: room };
+	let header = MessageHeader {
+		name: 0,
+		name_length: 0,
+		parts: &part as usize,
+		part_count: 1,
+		control: control as usize,
+		control_length: CONTROL_ROOM,
+		flags: 0,
+	};
+	let count = recvmsg(socket, &mut header, 0);
+	*control_length = header.control_length;
+	count
 }
 
 fn little_endian(bytes: &array(u8, 80), at: usize) -> u32 where at + 4 <= 80 {
-    bytes[at].into_u32() | (bytes[at + 1].into_u32()) << 8 | (bytes[at + 2].into_u32()) << 16 | (bytes[at + 3].into_u32()) << 24
+	bytes[at].into_u32()
+		| (bytes[at + 1].into_u32()) << 8
+		| (bytes[at + 2].into_u32()) << 16
+		| (bytes[at + 3].into_u32()) << 24
 }

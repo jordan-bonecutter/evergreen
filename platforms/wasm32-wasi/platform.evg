@@ -22,54 +22,59 @@ const ARGUMENTS: Integer = STORAGE + 256;
 const DATA_START: Integer = ARGUMENTS + 8;
 
 ideal fn first_routine() -> Integer {
-    IMPORTED
+	IMPORTED
 }
 
 ideal fn data_start() -> Integer {
-    DATA_START
+	DATA_START
 }
 
 ideal fn wasi(name: list(Byte), index: Integer) -> list(Byte) {
-    import("wasi_snapshot_preview1", name, 1 + index)
+	import("wasi_snapshot_preview1", name, 1 + index)
 }
 
 ideal fn header(routines: Integer, code_size: Integer, data_size: Integer) -> list(Byte) {
-    let types = function_type([], [])
-        ++ function_type([I32, I32], [I32])
-        ++ function_type([I32, I32], [I32])
-        ++ function_type([I32, I32, I32, I32], [I32])
-        ++ function_type([I32, I32, I32, I32], [I32])
-        ++ function_type([I32, I32, I32, I32, I32, I64, I64, I32, I32], [I32])
-        ++ function_type([I32], [I32])
-        ++ function_type([I32], [])
-        ++ function_type([I32, I64, I32], [I32])
-        ++ function_type([I32, I32], [I32]);
-    let imports = wasi("args_sizes_get", ARGS_SIZES_GET)
-        ++ wasi("args_get", ARGS_GET)
-        ++ wasi("fd_write", FD_WRITE)
-        ++ wasi("fd_read", FD_READ)
-        ++ wasi("path_open", PATH_OPEN)
-        ++ wasi("fd_close", FD_CLOSE)
-        ++ wasi("proc_exit", PROC_EXIT)
-        ++ wasi("clock_time_get", CLOCK_TIME_GET)
-        ++ wasi("random_get", RANDOM_GET);
-    let pages = (DATA_START + data_size + PAGE - 1) / PAGE;
-    let count = leb128(routines);
-    MAGIC
-        ++ section(TYPES, leb128(1 + IMPORTED) ++ types)
-        ++ section(IMPORTS, leb128(IMPORTED) ++ imports)
-        ++ section(FUNCTIONS, count ++ zeros(routines))
-        ++ section(MEMORIES, [1, 0] ++ leb128(pages))
-        ++ section(GLOBALS, [1, I32, 1] ++ constant(STACK_TOP, 4) ++ end())
-        ++ section(EXPORTS, [2] ++ export("memory", MEMORY, 0) ++ export("_start", FUNCTION, IMPORTED))
-        ++ [Byte::from(CODE)] ++ leb128(count.len() + code_size) ++ count
+	let types = function_type([], [])
+		++ function_type([I32, I32], [I32])
+		++ function_type([I32, I32], [I32])
+		++ function_type([I32, I32, I32, I32], [I32])
+		++ function_type([I32, I32, I32, I32], [I32])
+		++ function_type([I32, I32, I32, I32, I32, I64, I64, I32, I32], [I32])
+		++ function_type([I32], [I32])
+		++ function_type([I32], [])
+		++ function_type([I32, I64, I32], [I32])
+		++ function_type([I32, I32], [I32]);
+	let imports = wasi("args_sizes_get", ARGS_SIZES_GET)
+		++ wasi("args_get", ARGS_GET)
+		++ wasi("fd_write", FD_WRITE)
+		++ wasi("fd_read", FD_READ)
+		++ wasi("path_open", PATH_OPEN)
+		++ wasi("fd_close", FD_CLOSE)
+		++ wasi("proc_exit", PROC_EXIT)
+		++ wasi("clock_time_get", CLOCK_TIME_GET)
+		++ wasi("random_get", RANDOM_GET);
+	let pages = (DATA_START + data_size + PAGE - 1) / PAGE;
+	let count = leb128(routines);
+	MAGIC
+		++ section(TYPES, leb128(1 + IMPORTED) ++ types)
+		++ section(IMPORTS, leb128(IMPORTED) ++ imports)
+		++ section(FUNCTIONS, count ++ zeros(routines))
+		++ section(MEMORIES, [1, 0] ++ leb128(pages))
+		++ section(GLOBALS, [1, I32, 1] ++ constant(STACK_TOP, 4) ++ end())
+		++ section(
+			EXPORTS,
+			[2] ++ export("memory", MEMORY, 0) ++ export("_start", FUNCTION, IMPORTED),
+		)
+		++ [Byte::from(CODE)]
+		++ leb128(count.len() + code_size)
+		++ count
 }
 
 ideal fn routine(size: Integer) -> list(Byte) {
-    leb128(size)
+	leb128(size)
 }
 
 ideal fn data(size: Integer) -> list(Byte) {
-    let segment = [1, 0] ++ constant(DATA_START, 4) ++ end() ++ leb128(size);
-    [Byte::from(DATA)] ++ leb128(segment.len() + size) ++ segment
+	let segment = [1, 0] ++ constant(DATA_START, 4) ++ end() ++ leb128(size);
+	[Byte::from(DATA)] ++ leb128(segment.len() + size) ++ segment
 }

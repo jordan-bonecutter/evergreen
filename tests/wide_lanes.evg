@@ -9,175 +9,412 @@ use machine::wide::u8x32;
 use machine::wide_lanes;
 
 fn show_bytes(name: str, low: u8x16, high: u8x16) {
-    print("{name} {low.low_half()} {low.high_half()} {high.low_half()} {high.high_half()}\n");
+	print("{name} {low.low_half()} {low.high_half()} {high.low_half()} {high.high_half()}\n");
 }
 
 fn show_words(name: str, low: u16x8, high: u16x8) {
-    print("{name} {low.low_half()} {low.high_half()} {high.low_half()} {high.high_half()}\n");
+	print("{name} {low.low_half()} {low.high_half()} {high.low_half()} {high.high_half()}\n");
 }
 
 fn show_pairs(name: str, low: u32x4, high: u32x4) {
-    print("{name} {low.low_half()} {low.high_half()} {high.low_half()} {high.high_half()}\n");
+	print("{name} {low.low_half()} {low.high_half()} {high.low_half()} {high.high_half()}\n");
 }
 
 fn show_halves(name: str, low: u64x2, high: u64x2) {
-    print("{name} {low.low_half()} {low.high_half()} {high.low_half()} {high.high_half()}\n");
+	print("{name} {low.low_half()} {low.high_half()} {high.low_half()} {high.high_half()}\n");
 }
 
 fn byte(lanes: u8x16, index: u64) -> u64 {
-    let half = if index & 8 == 0 { lanes.low_half() } else { lanes.high_half() };
-    (half >> (8 * (index & 7))) & 0xFF
+	let half = if index & 8 == 0 { lanes.low_half() } else { lanes.high_half() };
+	(half >> (8 * (index & 7))) & 0xFF
 }
 
 fn picked(bytes: u8x16, by: u8x16) -> u8x16 {
-    if BYTE_SHUFFLE {
-        return shuffle::shuffle_bytes(bytes, by);
-    }
-    let low: u64 = 0;
-    let high: u64 = 0;
-    for i in 0..8 {
-        let at = i.into_u64();
-        let first = byte(by, at);
-        let second = byte(by, at + 8);
-        if first < 128 {
-            low = low | (byte(bytes, first) << (8 * at));
-        }
-        if second < 128 {
-            high = high | (byte(bytes, second) << (8 * at));
-        }
-    }
-    u8x16::halves(low, high)
+	if BYTE_SHUFFLE {
+		return shuffle::shuffle_bytes(bytes, by);
+	}
+	let low: u64 = 0;
+	let high: u64 = 0;
+	for i in 0..8 {
+		let at = i.into_u64();
+		let first = byte(by, at);
+		let second = byte(by, at + 8);
+		if first < 128 {
+			low = low | (byte(bytes, first) << (8 * at));
+		}
+		if second < 128 {
+			high = high | (byte(bytes, second) << (8 * at));
+		}
+	}
+	u8x16::halves(low, high)
 }
 
 fn narrow(xl: u8x16, xh: u8x16, yl: u8x16, yh: u8x16, count: u64) {
-    let xwl = lanes::words_of_bytes(xl);
-    let ywl = lanes::words_of_bytes(yl);
-    let xpl = lanes::pairs_of_words(xwl);
-    let ypl = lanes::pairs_of_words(ywl);
-    let xhl = lanes::halves_of_pairs(xpl);
-    let yhl = lanes::halves_of_pairs(ypl);
-    let xwh = lanes::words_of_bytes(xh);
-    let ywh = lanes::words_of_bytes(yh);
-    let xph = lanes::pairs_of_words(xwh);
-    let yph = lanes::pairs_of_words(ywh);
-    let xhh = lanes::halves_of_pairs(xph);
-    let yhh = lanes::halves_of_pairs(yph);
-    show_bytes("add", xl + yl, xh + yh);
-    show_bytes("sub", xl - yl, xh - yh);
-    show_bytes("and", xl & yl, xh & yh);
-    show_bytes("or", xl | yl, xh | yh);
-    show_bytes("xor", xl ^ yl, xh ^ yh);
-    show_words("add words", xwl + ywl, xwh + ywh);
-    show_words("sub words", xwl - ywl, xwh - ywh);
-    show_pairs("add pairs", xpl + ypl, xph + yph);
-    show_pairs("sub pairs", xpl - ypl, xph - yph);
-    show_halves("add halves", xhl + yhl, xhh + yhh);
-    show_halves("sub halves", xhl - yhl, xhh - yhh);
-    show_halves("byte_sums", lanes::byte_sums(xl), lanes::byte_sums(xh));
-    show_words("widen_low", lanes::widen_low(xl), lanes::widen_low(xh));
-    show_words("widen_high", lanes::widen_high(yl), lanes::widen_high(yh));
-    show_pairs("pair_products", lanes::pair_products(xwl, ywl), lanes::pair_products(xwh, ywh));
-    show_words("multiply_high", lanes::multiply_high(xwl, ywl), lanes::multiply_high(xwh, ywh));
-    show_words("multiply_low", lanes::multiply_low(xwl, ywl), lanes::multiply_low(xwh, ywh));
-    show_words("narrow_pairs", lanes::narrow_pairs(xpl, ypl), lanes::narrow_pairs(xph, yph));
-    show_bytes("narrow_words", lanes::narrow_words(xwl, ywl), lanes::narrow_words(xwh, ywh));
-    show_bytes("narrow_words_unsigned", lanes::narrow_words_unsigned(xwl, ywl), lanes::narrow_words_unsigned(xwh, ywh));
-    show_bytes("interleave_low_bytes", lanes::interleave_low_bytes(xl, yl), lanes::interleave_low_bytes(xh, yh));
-    show_bytes("interleave_high_bytes", lanes::interleave_high_bytes(xl, yl), lanes::interleave_high_bytes(xh, yh));
-    show_words("interleave_low_words", lanes::interleave_low_words(xwl, ywl), lanes::interleave_low_words(xwh, ywh));
-    show_words("interleave_high_words", lanes::interleave_high_words(xwl, ywl), lanes::interleave_high_words(xwh, ywh));
-    show_pairs("interleave_low_pairs", lanes::interleave_low_pairs(xpl, ypl), lanes::interleave_low_pairs(xph, yph));
-    show_pairs("interleave_high_pairs", lanes::interleave_high_pairs(xpl, ypl), lanes::interleave_high_pairs(xph, yph));
-    show_halves("interleave_low_halves", lanes::interleave_low_halves(xhl, yhl), lanes::interleave_low_halves(xhh, yhh));
-    show_halves("interleave_high_halves", lanes::interleave_high_halves(xhl, yhl), lanes::interleave_high_halves(xhh, yhh));
-    show_words("shift_right_signed_words", lanes::shift_right_signed_words(xwl, 3), lanes::shift_right_signed_words(xwh, 3));
-    show_words("shift_right_signed_words by", lanes::shift_right_signed_words(xwl, count), lanes::shift_right_signed_words(xwh, count));
-    show_pairs("shift_right_signed_pairs", lanes::shift_right_signed_pairs(xpl, 5), lanes::shift_right_signed_pairs(xph, 5));
-    show_pairs("shift_right_signed_pairs by", lanes::shift_right_signed_pairs(xpl, count), lanes::shift_right_signed_pairs(xph, count));
-    show_words("shift_left_words", lanes::shift_left_words(xwl, 2), lanes::shift_left_words(xwh, 2));
-    show_words("shift_left_words by", lanes::shift_left_words(xwl, count), lanes::shift_left_words(xwh, count));
-    show_pairs("shift_left_pairs", lanes::shift_left_pairs(xpl, 7), lanes::shift_left_pairs(xph, 7));
-    show_pairs("shift_left_pairs by", lanes::shift_left_pairs(xpl, count), lanes::shift_left_pairs(xph, count));
-    show_words("shift_right_words", lanes::shift_right_words(xwl, 9), lanes::shift_right_words(xwh, 9));
-    show_words("shift_right_words by", lanes::shift_right_words(xwl, count), lanes::shift_right_words(xwh, count));
-    show_pairs("shift_right_pairs", lanes::shift_right_pairs(xpl, 17), lanes::shift_right_pairs(xph, 17));
-    show_pairs("shift_right_pairs by", lanes::shift_right_pairs(xpl, count), lanes::shift_right_pairs(xph, count));
-    show_pairs("shift_right_pairs 32", lanes::shift_right_pairs(xpl, 32), lanes::shift_right_pairs(xph, 32));
-    show_bytes("bytes_of_words", lanes::bytes_of_words(lanes::words_of_pairs(lanes::pairs_of_halves(xhl + yhl))), lanes::bytes_of_words(lanes::words_of_pairs(lanes::pairs_of_halves(xhh + yhh))));
-    show_bytes("shuffle_bytes", picked(xl, yl), picked(xh, yh));
-    let same = lanes::matching(xl, yl ^ (xl & u8x16::splat(0x0F))).into_u32() | ((lanes::matching(xh, yh ^ (xh & u8x16::splat(0x0F))).into_u32()) << 16);
-    print("matching {same}\n");
-    show_bytes("splat bytes", u8x16::splat(0xA5), u8x16::splat(0xA5));
-    show_words("splat words", u16x8::splat(0xBEEF), u16x8::splat(0xBEEF));
-    show_pairs("splat pairs", u32x4::splat(0xDEADBEEF), u32x4::splat(0xDEADBEEF));
-    show_halves("splat halves", u64x2::splat(0x0123456789ABCDEF), u64x2::splat(0x0123456789ABCDEF));
+	let xwl = lanes::words_of_bytes(xl);
+	let ywl = lanes::words_of_bytes(yl);
+	let xpl = lanes::pairs_of_words(xwl);
+	let ypl = lanes::pairs_of_words(ywl);
+	let xhl = lanes::halves_of_pairs(xpl);
+	let yhl = lanes::halves_of_pairs(ypl);
+	let xwh = lanes::words_of_bytes(xh);
+	let ywh = lanes::words_of_bytes(yh);
+	let xph = lanes::pairs_of_words(xwh);
+	let yph = lanes::pairs_of_words(ywh);
+	let xhh = lanes::halves_of_pairs(xph);
+	let yhh = lanes::halves_of_pairs(yph);
+	show_bytes("add", xl + yl, xh + yh);
+	show_bytes("sub", xl - yl, xh - yh);
+	show_bytes("and", xl & yl, xh & yh);
+	show_bytes("or", xl | yl, xh | yh);
+	show_bytes("xor", xl ^ yl, xh ^ yh);
+	show_words("add words", xwl + ywl, xwh + ywh);
+	show_words("sub words", xwl - ywl, xwh - ywh);
+	show_pairs("add pairs", xpl + ypl, xph + yph);
+	show_pairs("sub pairs", xpl - ypl, xph - yph);
+	show_halves("add halves", xhl + yhl, xhh + yhh);
+	show_halves("sub halves", xhl - yhl, xhh - yhh);
+	show_halves("byte_sums", lanes::byte_sums(xl), lanes::byte_sums(xh));
+	show_words("widen_low", lanes::widen_low(xl), lanes::widen_low(xh));
+	show_words("widen_high", lanes::widen_high(yl), lanes::widen_high(yh));
+	show_pairs("pair_products", lanes::pair_products(xwl, ywl), lanes::pair_products(xwh, ywh));
+	show_words("multiply_high", lanes::multiply_high(xwl, ywl), lanes::multiply_high(xwh, ywh));
+	show_words("multiply_low", lanes::multiply_low(xwl, ywl), lanes::multiply_low(xwh, ywh));
+	show_words("narrow_pairs", lanes::narrow_pairs(xpl, ypl), lanes::narrow_pairs(xph, yph));
+	show_bytes("narrow_words", lanes::narrow_words(xwl, ywl), lanes::narrow_words(xwh, ywh));
+	show_bytes(
+		"narrow_words_unsigned",
+		lanes::narrow_words_unsigned(xwl, ywl),
+		lanes::narrow_words_unsigned(xwh, ywh),
+	);
+	show_bytes(
+		"interleave_low_bytes",
+		lanes::interleave_low_bytes(xl, yl),
+		lanes::interleave_low_bytes(xh, yh),
+	);
+	show_bytes(
+		"interleave_high_bytes",
+		lanes::interleave_high_bytes(xl, yl),
+		lanes::interleave_high_bytes(xh, yh),
+	);
+	show_words(
+		"interleave_low_words",
+		lanes::interleave_low_words(xwl, ywl),
+		lanes::interleave_low_words(xwh, ywh),
+	);
+	show_words(
+		"interleave_high_words",
+		lanes::interleave_high_words(xwl, ywl),
+		lanes::interleave_high_words(xwh, ywh),
+	);
+	show_pairs(
+		"interleave_low_pairs",
+		lanes::interleave_low_pairs(xpl, ypl),
+		lanes::interleave_low_pairs(xph, yph),
+	);
+	show_pairs(
+		"interleave_high_pairs",
+		lanes::interleave_high_pairs(xpl, ypl),
+		lanes::interleave_high_pairs(xph, yph),
+	);
+	show_halves(
+		"interleave_low_halves",
+		lanes::interleave_low_halves(xhl, yhl),
+		lanes::interleave_low_halves(xhh, yhh),
+	);
+	show_halves(
+		"interleave_high_halves",
+		lanes::interleave_high_halves(xhl, yhl),
+		lanes::interleave_high_halves(xhh, yhh),
+	);
+	show_words(
+		"shift_right_signed_words",
+		lanes::shift_right_signed_words(xwl, 3),
+		lanes::shift_right_signed_words(xwh, 3),
+	);
+	show_words(
+		"shift_right_signed_words by",
+		lanes::shift_right_signed_words(xwl, count),
+		lanes::shift_right_signed_words(xwh, count),
+	);
+	show_pairs(
+		"shift_right_signed_pairs",
+		lanes::shift_right_signed_pairs(xpl, 5),
+		lanes::shift_right_signed_pairs(xph, 5),
+	);
+	show_pairs(
+		"shift_right_signed_pairs by",
+		lanes::shift_right_signed_pairs(xpl, count),
+		lanes::shift_right_signed_pairs(xph, count),
+	);
+	show_words(
+		"shift_left_words",
+		lanes::shift_left_words(xwl, 2),
+		lanes::shift_left_words(xwh, 2),
+	);
+	show_words(
+		"shift_left_words by",
+		lanes::shift_left_words(xwl, count),
+		lanes::shift_left_words(xwh, count),
+	);
+	show_pairs(
+		"shift_left_pairs",
+		lanes::shift_left_pairs(xpl, 7),
+		lanes::shift_left_pairs(xph, 7),
+	);
+	show_pairs(
+		"shift_left_pairs by",
+		lanes::shift_left_pairs(xpl, count),
+		lanes::shift_left_pairs(xph, count),
+	);
+	show_words(
+		"shift_right_words",
+		lanes::shift_right_words(xwl, 9),
+		lanes::shift_right_words(xwh, 9),
+	);
+	show_words(
+		"shift_right_words by",
+		lanes::shift_right_words(xwl, count),
+		lanes::shift_right_words(xwh, count),
+	);
+	show_pairs(
+		"shift_right_pairs",
+		lanes::shift_right_pairs(xpl, 17),
+		lanes::shift_right_pairs(xph, 17),
+	);
+	show_pairs(
+		"shift_right_pairs by",
+		lanes::shift_right_pairs(xpl, count),
+		lanes::shift_right_pairs(xph, count),
+	);
+	show_pairs(
+		"shift_right_pairs 32",
+		lanes::shift_right_pairs(xpl, 32),
+		lanes::shift_right_pairs(xph, 32),
+	);
+	show_bytes(
+		"bytes_of_words",
+		lanes::bytes_of_words(lanes::words_of_pairs(lanes::pairs_of_halves(xhl + yhl))),
+		lanes::bytes_of_words(lanes::words_of_pairs(lanes::pairs_of_halves(xhh + yhh))),
+	);
+	show_bytes("shuffle_bytes", picked(xl, yl), picked(xh, yh));
+	let same = lanes::matching(xl, yl ^ (xl & u8x16::splat(0x0F))).into_u32()
+		| ((lanes::matching(xh, yh ^ (xh & u8x16::splat(0x0F))).into_u32()) << 16);
+	print("matching {same}\n");
+	show_bytes("splat bytes", u8x16::splat(0xA5), u8x16::splat(0xA5));
+	show_words("splat words", u16x8::splat(0xBEEF), u16x8::splat(0xBEEF));
+	show_pairs("splat pairs", u32x4::splat(0xDEADBEEF), u32x4::splat(0xDEADBEEF));
+	show_halves("splat halves", u64x2::splat(0x0123456789ABCDEF), u64x2::splat(0x0123456789ABCDEF));
 }
 
 fn main() {
-    let xl = u8x16::halves(0x7FFF8000FFFF0003, 0x00640190FF38C000);
-    let xh = u8x16::halves(0x0002000300040005, 0x7FFF8000FFF6000A);
-    let yl = u8x16::halves(0x80000F0E01020304, 0x0708FF0A0B0C0D05);
-    let yh = u8x16::halves(0xFFFF7FFF00012345, 0x7FFFFFFF80000000);
-    let count: u64 = 4;
-    if WIDE_LANES {
-        let x = u8x32::halves(xl, xh);
-        let y = u8x32::halves(yl, yh);
-        let xw = wide_lanes::words_of_bytes(x);
-        let yw = wide_lanes::words_of_bytes(y);
-        let xp = wide_lanes::pairs_of_words(xw);
-        let yp = wide_lanes::pairs_of_words(yw);
-        let xh = wide_lanes::halves_of_pairs(xp);
-        let yh = wide_lanes::halves_of_pairs(yp);
-        show_bytes("add", (x + y).low_half(), (x + y).high_half());
-        show_bytes("sub", (x - y).low_half(), (x - y).high_half());
-        show_bytes("and", (x & y).low_half(), (x & y).high_half());
-        show_bytes("or", (x | y).low_half(), (x | y).high_half());
-        show_bytes("xor", (x ^ y).low_half(), (x ^ y).high_half());
-        show_words("add words", (xw + yw).low_half(), (xw + yw).high_half());
-        show_words("sub words", (xw - yw).low_half(), (xw - yw).high_half());
-        show_pairs("add pairs", (xp + yp).low_half(), (xp + yp).high_half());
-        show_pairs("sub pairs", (xp - yp).low_half(), (xp - yp).high_half());
-        show_halves("add halves", (xh + yh).low_half(), (xh + yh).high_half());
-        show_halves("sub halves", (xh - yh).low_half(), (xh - yh).high_half());
-        show_halves("byte_sums", (wide_lanes::byte_sums(x)).low_half(), (wide_lanes::byte_sums(x)).high_half());
-        show_words("widen_low", (wide_lanes::widen_low(x)).low_half(), (wide_lanes::widen_low(x)).high_half());
-        show_words("widen_high", (wide_lanes::widen_high(y)).low_half(), (wide_lanes::widen_high(y)).high_half());
-        show_pairs("pair_products", (wide_lanes::pair_products(xw, yw)).low_half(), (wide_lanes::pair_products(xw, yw)).high_half());
-        show_words("multiply_high", (wide_lanes::multiply_high(xw, yw)).low_half(), (wide_lanes::multiply_high(xw, yw)).high_half());
-        show_words("multiply_low", (wide_lanes::multiply_low(xw, yw)).low_half(), (wide_lanes::multiply_low(xw, yw)).high_half());
-        show_words("narrow_pairs", (wide_lanes::narrow_pairs(xp, yp)).low_half(), (wide_lanes::narrow_pairs(xp, yp)).high_half());
-        show_bytes("narrow_words", (wide_lanes::narrow_words(xw, yw)).low_half(), (wide_lanes::narrow_words(xw, yw)).high_half());
-        show_bytes("narrow_words_unsigned", (wide_lanes::narrow_words_unsigned(xw, yw)).low_half(), (wide_lanes::narrow_words_unsigned(xw, yw)).high_half());
-        show_bytes("interleave_low_bytes", (wide_lanes::interleave_low_bytes(x, y)).low_half(), (wide_lanes::interleave_low_bytes(x, y)).high_half());
-        show_bytes("interleave_high_bytes", (wide_lanes::interleave_high_bytes(x, y)).low_half(), (wide_lanes::interleave_high_bytes(x, y)).high_half());
-        show_words("interleave_low_words", (wide_lanes::interleave_low_words(xw, yw)).low_half(), (wide_lanes::interleave_low_words(xw, yw)).high_half());
-        show_words("interleave_high_words", (wide_lanes::interleave_high_words(xw, yw)).low_half(), (wide_lanes::interleave_high_words(xw, yw)).high_half());
-        show_pairs("interleave_low_pairs", (wide_lanes::interleave_low_pairs(xp, yp)).low_half(), (wide_lanes::interleave_low_pairs(xp, yp)).high_half());
-        show_pairs("interleave_high_pairs", (wide_lanes::interleave_high_pairs(xp, yp)).low_half(), (wide_lanes::interleave_high_pairs(xp, yp)).high_half());
-        show_halves("interleave_low_halves", (wide_lanes::interleave_low_halves(xh, yh)).low_half(), (wide_lanes::interleave_low_halves(xh, yh)).high_half());
-        show_halves("interleave_high_halves", (wide_lanes::interleave_high_halves(xh, yh)).low_half(), (wide_lanes::interleave_high_halves(xh, yh)).high_half());
-        show_words("shift_right_signed_words", (wide_lanes::shift_right_signed_words(xw, 3)).low_half(), (wide_lanes::shift_right_signed_words(xw, 3)).high_half());
-        show_words("shift_right_signed_words by", (wide_lanes::shift_right_signed_words(xw, count)).low_half(), (wide_lanes::shift_right_signed_words(xw, count)).high_half());
-        show_pairs("shift_right_signed_pairs", (wide_lanes::shift_right_signed_pairs(xp, 5)).low_half(), (wide_lanes::shift_right_signed_pairs(xp, 5)).high_half());
-        show_pairs("shift_right_signed_pairs by", (wide_lanes::shift_right_signed_pairs(xp, count)).low_half(), (wide_lanes::shift_right_signed_pairs(xp, count)).high_half());
-        show_words("shift_left_words", (wide_lanes::shift_left_words(xw, 2)).low_half(), (wide_lanes::shift_left_words(xw, 2)).high_half());
-        show_words("shift_left_words by", (wide_lanes::shift_left_words(xw, count)).low_half(), (wide_lanes::shift_left_words(xw, count)).high_half());
-        show_pairs("shift_left_pairs", (wide_lanes::shift_left_pairs(xp, 7)).low_half(), (wide_lanes::shift_left_pairs(xp, 7)).high_half());
-        show_pairs("shift_left_pairs by", (wide_lanes::shift_left_pairs(xp, count)).low_half(), (wide_lanes::shift_left_pairs(xp, count)).high_half());
-        show_words("shift_right_words", (wide_lanes::shift_right_words(xw, 9)).low_half(), (wide_lanes::shift_right_words(xw, 9)).high_half());
-        show_words("shift_right_words by", (wide_lanes::shift_right_words(xw, count)).low_half(), (wide_lanes::shift_right_words(xw, count)).high_half());
-        show_pairs("shift_right_pairs", (wide_lanes::shift_right_pairs(xp, 17)).low_half(), (wide_lanes::shift_right_pairs(xp, 17)).high_half());
-        show_pairs("shift_right_pairs by", (wide_lanes::shift_right_pairs(xp, count)).low_half(), (wide_lanes::shift_right_pairs(xp, count)).high_half());
-        show_pairs("shift_right_pairs 32", (wide_lanes::shift_right_pairs(xp, 32)).low_half(), (wide_lanes::shift_right_pairs(xp, 32)).high_half());
-        show_bytes("bytes_of_words", (wide_lanes::bytes_of_words(wide_lanes::words_of_pairs(wide_lanes::pairs_of_halves(xh + yh)))).low_half(), (wide_lanes::bytes_of_words(wide_lanes::words_of_pairs(wide_lanes::pairs_of_halves(xh + yh)))).high_half());
-        show_bytes("shuffle_bytes", (wide_lanes::shuffle_bytes(x, y)).low_half(), (wide_lanes::shuffle_bytes(x, y)).high_half());
-        print("matching {wide_lanes::matching(x, y ^ (x & u8x32::splat(0x0F)))}\n");
-        show_bytes("splat bytes", u8x32::splat(0xA5).low_half(), u8x32::splat(0xA5).high_half());
-        show_words("splat words", u16x16::splat(0xBEEF).low_half(), u16x16::splat(0xBEEF).high_half());
-        show_pairs("splat pairs", u32x8::splat(0xDEADBEEF).low_half(), u32x8::splat(0xDEADBEEF).high_half());
-        show_halves("splat halves", u64x4::splat(0x0123456789ABCDEF).low_half(), u64x4::splat(0x0123456789ABCDEF).high_half());
-    } else {
-        narrow(xl, xh, yl, yh, count);
-    }
-    show_bytes("picked", picked(xl, yl), picked(yh, yl));
+	let xl = u8x16::halves(0x7FFF8000FFFF0003, 0x00640190FF38C000);
+	let xh = u8x16::halves(0x0002000300040005, 0x7FFF8000FFF6000A);
+	let yl = u8x16::halves(0x80000F0E01020304, 0x0708FF0A0B0C0D05);
+	let yh = u8x16::halves(0xFFFF7FFF00012345, 0x7FFFFFFF80000000);
+	let count: u64 = 4;
+	if WIDE_LANES {
+		let x = u8x32::halves(xl, xh);
+		let y = u8x32::halves(yl, yh);
+		let xw = wide_lanes::words_of_bytes(x);
+		let yw = wide_lanes::words_of_bytes(y);
+		let xp = wide_lanes::pairs_of_words(xw);
+		let yp = wide_lanes::pairs_of_words(yw);
+		let xh = wide_lanes::halves_of_pairs(xp);
+		let yh = wide_lanes::halves_of_pairs(yp);
+		show_bytes("add", (x + y).low_half(), (x + y).high_half());
+		show_bytes("sub", (x - y).low_half(), (x - y).high_half());
+		show_bytes("and", (x & y).low_half(), (x & y).high_half());
+		show_bytes("or", (x | y).low_half(), (x | y).high_half());
+		show_bytes("xor", (x ^ y).low_half(), (x ^ y).high_half());
+		show_words("add words", (xw + yw).low_half(), (xw + yw).high_half());
+		show_words("sub words", (xw - yw).low_half(), (xw - yw).high_half());
+		show_pairs("add pairs", (xp + yp).low_half(), (xp + yp).high_half());
+		show_pairs("sub pairs", (xp - yp).low_half(), (xp - yp).high_half());
+		show_halves("add halves", (xh + yh).low_half(), (xh + yh).high_half());
+		show_halves("sub halves", (xh - yh).low_half(), (xh - yh).high_half());
+		show_halves(
+			"byte_sums",
+			(wide_lanes::byte_sums(x)).low_half(),
+			(wide_lanes::byte_sums(x)).high_half(),
+		);
+		show_words(
+			"widen_low",
+			(wide_lanes::widen_low(x)).low_half(),
+			(wide_lanes::widen_low(x)).high_half(),
+		);
+		show_words(
+			"widen_high",
+			(wide_lanes::widen_high(y)).low_half(),
+			(wide_lanes::widen_high(y)).high_half(),
+		);
+		show_pairs(
+			"pair_products",
+			(wide_lanes::pair_products(xw, yw)).low_half(),
+			(wide_lanes::pair_products(xw, yw)).high_half(),
+		);
+		show_words(
+			"multiply_high",
+			(wide_lanes::multiply_high(xw, yw)).low_half(),
+			(wide_lanes::multiply_high(xw, yw)).high_half(),
+		);
+		show_words(
+			"multiply_low",
+			(wide_lanes::multiply_low(xw, yw)).low_half(),
+			(wide_lanes::multiply_low(xw, yw)).high_half(),
+		);
+		show_words(
+			"narrow_pairs",
+			(wide_lanes::narrow_pairs(xp, yp)).low_half(),
+			(wide_lanes::narrow_pairs(xp, yp)).high_half(),
+		);
+		show_bytes(
+			"narrow_words",
+			(wide_lanes::narrow_words(xw, yw)).low_half(),
+			(wide_lanes::narrow_words(xw, yw)).high_half(),
+		);
+		show_bytes(
+			"narrow_words_unsigned",
+			(wide_lanes::narrow_words_unsigned(xw, yw)).low_half(),
+			(wide_lanes::narrow_words_unsigned(xw, yw)).high_half(),
+		);
+		show_bytes(
+			"interleave_low_bytes",
+			(wide_lanes::interleave_low_bytes(x, y)).low_half(),
+			(wide_lanes::interleave_low_bytes(x, y)).high_half(),
+		);
+		show_bytes(
+			"interleave_high_bytes",
+			(wide_lanes::interleave_high_bytes(x, y)).low_half(),
+			(wide_lanes::interleave_high_bytes(x, y)).high_half(),
+		);
+		show_words(
+			"interleave_low_words",
+			(wide_lanes::interleave_low_words(xw, yw)).low_half(),
+			(wide_lanes::interleave_low_words(xw, yw)).high_half(),
+		);
+		show_words(
+			"interleave_high_words",
+			(wide_lanes::interleave_high_words(xw, yw)).low_half(),
+			(wide_lanes::interleave_high_words(xw, yw)).high_half(),
+		);
+		show_pairs(
+			"interleave_low_pairs",
+			(wide_lanes::interleave_low_pairs(xp, yp)).low_half(),
+			(wide_lanes::interleave_low_pairs(xp, yp)).high_half(),
+		);
+		show_pairs(
+			"interleave_high_pairs",
+			(wide_lanes::interleave_high_pairs(xp, yp)).low_half(),
+			(wide_lanes::interleave_high_pairs(xp, yp)).high_half(),
+		);
+		show_halves(
+			"interleave_low_halves",
+			(wide_lanes::interleave_low_halves(xh, yh)).low_half(),
+			(wide_lanes::interleave_low_halves(xh, yh)).high_half(),
+		);
+		show_halves(
+			"interleave_high_halves",
+			(wide_lanes::interleave_high_halves(xh, yh)).low_half(),
+			(wide_lanes::interleave_high_halves(xh, yh)).high_half(),
+		);
+		show_words(
+			"shift_right_signed_words",
+			(wide_lanes::shift_right_signed_words(xw, 3)).low_half(),
+			(wide_lanes::shift_right_signed_words(xw, 3)).high_half(),
+		);
+		show_words(
+			"shift_right_signed_words by",
+			(wide_lanes::shift_right_signed_words(xw, count)).low_half(),
+			(wide_lanes::shift_right_signed_words(xw, count)).high_half(),
+		);
+		show_pairs(
+			"shift_right_signed_pairs",
+			(wide_lanes::shift_right_signed_pairs(xp, 5)).low_half(),
+			(wide_lanes::shift_right_signed_pairs(xp, 5)).high_half(),
+		);
+		show_pairs(
+			"shift_right_signed_pairs by",
+			(wide_lanes::shift_right_signed_pairs(xp, count)).low_half(),
+			(wide_lanes::shift_right_signed_pairs(xp, count)).high_half(),
+		);
+		show_words(
+			"shift_left_words",
+			(wide_lanes::shift_left_words(xw, 2)).low_half(),
+			(wide_lanes::shift_left_words(xw, 2)).high_half(),
+		);
+		show_words(
+			"shift_left_words by",
+			(wide_lanes::shift_left_words(xw, count)).low_half(),
+			(wide_lanes::shift_left_words(xw, count)).high_half(),
+		);
+		show_pairs(
+			"shift_left_pairs",
+			(wide_lanes::shift_left_pairs(xp, 7)).low_half(),
+			(wide_lanes::shift_left_pairs(xp, 7)).high_half(),
+		);
+		show_pairs(
+			"shift_left_pairs by",
+			(wide_lanes::shift_left_pairs(xp, count)).low_half(),
+			(wide_lanes::shift_left_pairs(xp, count)).high_half(),
+		);
+		show_words(
+			"shift_right_words",
+			(wide_lanes::shift_right_words(xw, 9)).low_half(),
+			(wide_lanes::shift_right_words(xw, 9)).high_half(),
+		);
+		show_words(
+			"shift_right_words by",
+			(wide_lanes::shift_right_words(xw, count)).low_half(),
+			(wide_lanes::shift_right_words(xw, count)).high_half(),
+		);
+		show_pairs(
+			"shift_right_pairs",
+			(wide_lanes::shift_right_pairs(xp, 17)).low_half(),
+			(wide_lanes::shift_right_pairs(xp, 17)).high_half(),
+		);
+		show_pairs(
+			"shift_right_pairs by",
+			(wide_lanes::shift_right_pairs(xp, count)).low_half(),
+			(wide_lanes::shift_right_pairs(xp, count)).high_half(),
+		);
+		show_pairs(
+			"shift_right_pairs 32",
+			(wide_lanes::shift_right_pairs(xp, 32)).low_half(),
+			(wide_lanes::shift_right_pairs(xp, 32)).high_half(),
+		);
+		show_bytes(
+			"bytes_of_words",
+			(wide_lanes::bytes_of_words(
+				wide_lanes::words_of_pairs(wide_lanes::pairs_of_halves(xh + yh))
+			)).low_half(),
+			(wide_lanes::bytes_of_words(
+				wide_lanes::words_of_pairs(wide_lanes::pairs_of_halves(xh + yh))
+			)).high_half(),
+		);
+		show_bytes(
+			"shuffle_bytes",
+			(wide_lanes::shuffle_bytes(x, y)).low_half(),
+			(wide_lanes::shuffle_bytes(x, y)).high_half(),
+		);
+		print("matching {wide_lanes::matching(x, y ^ (x & u8x32::splat(0x0F)))}\n");
+		show_bytes("splat bytes", u8x32::splat(0xA5).low_half(), u8x32::splat(0xA5).high_half());
+		show_words(
+			"splat words",
+			u16x16::splat(0xBEEF).low_half(),
+			u16x16::splat(0xBEEF).high_half(),
+		);
+		show_pairs(
+			"splat pairs",
+			u32x8::splat(0xDEADBEEF).low_half(),
+			u32x8::splat(0xDEADBEEF).high_half(),
+		);
+		show_halves(
+			"splat halves",
+			u64x4::splat(0x0123456789ABCDEF).low_half(),
+			u64x4::splat(0x0123456789ABCDEF).high_half(),
+		);
+	} else {
+		narrow(xl, xh, yl, yh, count);
+	}
+	show_bytes("picked", picked(xl, yl), picked(yh, yl));
 }

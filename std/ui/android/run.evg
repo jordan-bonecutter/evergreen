@@ -23,158 +23,167 @@ use std::ui::native::stage::Stage;
 const FONTS = "/system/fonts/RobotoStatic-Regular.ttf /system/fonts/Roboto-Regular.ttf /system/fonts/NotoSans-Regular.ttf /system/fonts/DroidSans.ttf";
 
 fn system_font() -> Option<Font> {
-    for path in FONTS.split(' ') {
-        let file = read_file(path);
-        if file is Some {
-            let font = Font::parse(file.unwrap().leak().as_str());
-            if font is Some {
-                return font;
-            }
-        }
-    }
-    Option<Font>::none()
+	for path in FONTS.split(' ') {
+		let file = read_file(path);
+		if file is Some {
+			let font = Font::parse(file.unwrap().leak().as_str());
+			if font is Some {
+				return font;
+			}
+		}
+	}
+	Option<Font>::none()
 }
 
-fn created<M: Copy, W: Future, A: App<M> + Outside<W>, F: CallOnce<(), A>>(address: usize, start: F) where W::Out == M {
-    if address == 0 {
-        return;
-    }
-    let activity = Activity::at(address);
-    if activity.callbacks == 0 {
-        return;
-    }
-    let font = system_font();
-    if font is None {
-        say("no font\0");
-        return;
-    }
-    let callbacks = activity.callbacks();
-    callbacks.destroyed = door(DESTROYED);
-    callbacks.window_created = door(WINDOW_CREATED);
-    callbacks.window_resized = door(WINDOW_RESIZED);
-    callbacks.window_redraw_needed = door(REDRAW_NEEDED);
-    callbacks.window_destroyed = door(WINDOW_DESTROYED);
-    callbacks.input_queue_created = door(QUEUE_CREATED);
-    callbacks.input_queue_destroyed = door(QUEUE_DESTROYED);
-    callbacks.content_rectangle_changed = door(CONTENT_CHANGED);
-    let tasks = Driven<W>::new();
-    if tasks is Err {
-        say("no tasks\0");
-        return;
-    }
-    let stage = Stage<M, A>::new(start(), font.unwrap());
-    let address = keep<Session<M, W, A>>(Box<Session<M, W, A>>::new(Session<M, W, A>::new(stage, tasks.unwrap())).leak());
-    activity.instance = address;
-    if address != 0 {
-        let session = held<Session<M, W, A>>(address);
-        let found = Vm::of(activity);
-        if found is Some {
-            let vm = found.unwrap();
-            vm.with(fn(env: &const Env) {
-                let this = env.activity(activity);
-                if this is Some {
-                    session.stage.app.created(vm, env, this.get());
-                }
-            });
-        }
-        session.start(address);
-    }
-    say("created\0");
+fn created<M: Copy, W: Future, A: App<M> + Outside<W>, F: CallOnce<(), A>>(address: usize, start: F)
+	where W::Out == M
+{
+	if address == 0 {
+		return;
+	}
+	let activity = Activity::at(address);
+	if activity.callbacks == 0 {
+		return;
+	}
+	let font = system_font();
+	if font is None {
+		say("no font\0");
+		return;
+	}
+	let callbacks = activity.callbacks();
+	callbacks.destroyed = door(DESTROYED);
+	callbacks.window_created = door(WINDOW_CREATED);
+	callbacks.window_resized = door(WINDOW_RESIZED);
+	callbacks.window_redraw_needed = door(REDRAW_NEEDED);
+	callbacks.window_destroyed = door(WINDOW_DESTROYED);
+	callbacks.input_queue_created = door(QUEUE_CREATED);
+	callbacks.input_queue_destroyed = door(QUEUE_DESTROYED);
+	callbacks.content_rectangle_changed = door(CONTENT_CHANGED);
+	let tasks = Driven<W>::new();
+	if tasks is Err {
+		say("no tasks\0");
+		return;
+	}
+	let stage = Stage<M, A>::new(start(), font.unwrap());
+	let address = keep<Session<M, W, A>>(
+		Box<Session<M, W, A>>::new(Session<M, W, A>::new(stage, tasks.unwrap())).leak()
+	);
+	activity.instance = address;
+	if address != 0 {
+		let session = held<Session<M, W, A>>(address);
+		let found = Vm::of(activity);
+		if found is Some {
+			let vm = found.unwrap();
+			vm.with(fn(env: &const Env) {
+				let this = env.activity(activity);
+				if this is Some {
+					session.stage.app.created(vm, env, this.get());
+				}
+			});
+		}
+		session.start(address);
+	}
+	say("created\0");
 }
 
 fn destroyed<M: Copy, W: Future, A: App<M> + Outside<W>>(address: usize) where W::Out == M {
-    if address == 0 {
-        return;
-    }
-    let session = held<Session<M, W, A>>(address);
-    session.deafen();
-    session.forget();
-    session.window_destroyed();
-    if session.posted {
-        session.ended = true;
-    } else {
-        let gone = Box<Session<M, W, A>>::adopt(release<Session<M, W, A>>(address));
-    }
+	if address == 0 {
+		return;
+	}
+	let session = held<Session<M, W, A>>(address);
+	session.deafen();
+	session.forget();
+	session.window_destroyed();
+	if session.posted {
+		session.ended = true;
+	} else {
+		let gone = Box<Session<M, W, A>>::adopt(release<Session<M, W, A>>(address));
+	}
 }
 
 fn frame<M: Copy, W: Future, A: App<M> + Outside<W>>(address: usize) where W::Out == M {
-    if address == 0 {
-        return;
-    }
-    let session = held<Session<M, W, A>>(address);
-    if session.ended {
-        let gone = Box<Session<M, W, A>>::adopt(release<Session<M, W, A>>(address));
-        return;
-    }
-    session.frame(address);
+	if address == 0 {
+		return;
+	}
+	let session = held<Session<M, W, A>>(address);
+	if session.ended {
+		let gone = Box<Session<M, W, A>>::adopt(release<Session<M, W, A>>(address));
+		return;
+	}
+	session.frame(address);
 }
 
 fn run<M: Copy, W: Future, A: App<M> + Outside<W>, F: CallOnce<(), A>>(start: F) where W::Out == M {
-    let entry = entered();
-    if entry == CREATED {
-        created<M, W, A, F>(register_argument(0), start);
-        return;
-    }
-    if entry == FRAME {
-        frame<M, W, A>(register_argument(1));
-        return;
-    }
-    if entry == HEARD {
-        let address = register_argument(2);
-        if address != 0 {
-            held<Session<M, W, A>>(address).hear(register_argument(0).into_i32_trunc().into_isize(), address);
-        }
-        answer(1);
-        return;
-    }
-    if entry == WORKED {
-        let address = register_argument(2);
-        if address != 0 {
-            held<Session<M, W, A>>(address).settle(address);
-        }
-        answer(1);
-        return;
-    }
-    if entry == INPUT {
-        let address = register_argument(2);
-        if address != 0 {
-            held<Session<M, W, A>>(address).input(address);
-        }
-        answer(1);
-        return;
-    }
-    let activity = register_argument(0);
-    if activity != 0 {
-        called<M, W, A>(entry, Activity::at(activity));
-    }
+	let entry = entered();
+	if entry == CREATED {
+		created<M, W, A, F>(register_argument(0), start);
+		return;
+	}
+	if entry == FRAME {
+		frame<M, W, A>(register_argument(1));
+		return;
+	}
+	if entry == HEARD {
+		let address = register_argument(2);
+		if address != 0 {
+			held<Session<M, W, A>>(address).hear(
+				register_argument(0).into_i32_trunc().into_isize(),
+				address,
+			);
+		}
+		answer(1);
+		return;
+	}
+	if entry == WORKED {
+		let address = register_argument(2);
+		if address != 0 {
+			held<Session<M, W, A>>(address).settle(address);
+		}
+		answer(1);
+		return;
+	}
+	if entry == INPUT {
+		let address = register_argument(2);
+		if address != 0 {
+			held<Session<M, W, A>>(address).input(address);
+		}
+		answer(1);
+		return;
+	}
+	let activity = register_argument(0);
+	if activity != 0 {
+		called<M, W, A>(entry, Activity::at(activity));
+	}
 }
 
-fn called<M: Copy, W: Future, A: App<M> + Outside<W>>(entry: usize, activity: &mut Activity) where W::Out == M {
-    let address = activity.instance;
-    if address == 0 {
-        return;
-    }
-    if entry == DESTROYED {
-        activity.instance = 0;
-        destroyed<M, W, A>(address);
-        return;
-    }
-    let session = held<Session<M, W, A>>(address);
-    if entry == WINDOW_CREATED {
-        session.open(Window { address: register_argument(1) }, address);
-    } else if entry == WINDOW_RESIZED || entry == REDRAW_NEEDED {
-        session.redraw(address);
-    } else if entry == WINDOW_DESTROYED {
-        session.window_destroyed();
-    } else if entry == QUEUE_CREATED {
-        session.listen(InputQueue { address: register_argument(1) }, address);
-    } else if entry == QUEUE_DESTROYED {
-        session.deafen();
-    } else if entry == CONTENT_CHANGED {
-        let rect = register_argument(1);
-        if rect != 0 {
-            session.content = Option<ContentRect>::some(ContentRect::at(rect));
-            session.ask(address);
-        }
-    }
+fn called<M: Copy, W: Future, A: App<M> + Outside<W>>(entry: usize, activity: &mut Activity)
+	where W::Out == M
+{
+	let address = activity.instance;
+	if address == 0 {
+		return;
+	}
+	if entry == DESTROYED {
+		activity.instance = 0;
+		destroyed<M, W, A>(address);
+		return;
+	}
+	let session = held<Session<M, W, A>>(address);
+	if entry == WINDOW_CREATED {
+		session.open(Window { address: register_argument(1) }, address);
+	} else if entry == WINDOW_RESIZED || entry == REDRAW_NEEDED {
+		session.redraw(address);
+	} else if entry == WINDOW_DESTROYED {
+		session.window_destroyed();
+	} else if entry == QUEUE_CREATED {
+		session.listen(InputQueue { address: register_argument(1) }, address);
+	} else if entry == QUEUE_DESTROYED {
+		session.deafen();
+	} else if entry == CONTENT_CHANGED {
+		let rect = register_argument(1);
+		if rect != 0 {
+			session.content = Option<ContentRect>::some(ContentRect::at(rect));
+			session.ask(address);
+		}
+	}
 }

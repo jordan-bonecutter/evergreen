@@ -7,62 +7,66 @@ use std::out_of_memory::OutOfMemory;
 use std::result::Result;
 
 type Loud = struct {
-    name: u64;
+	name: u64;
 };
 
 impl Drop for Loud {
-    method drop() {
-        print("drop {self.name}\n");
-    }
+	method drop() {
+		print("drop {self.name}\n");
+	}
 }
 
-type Nothing = struct {
-};
+type Nothing = struct {};
 
 type Tally = struct {
-    blocks: usize;
-    inner: Global;
+	blocks: usize;
+	inner: Global;
 };
 
 impl Allocator for Tally {
-    mut method& try_allocate(bytes: usize) -> Result<Block, OutOfMemory> ensures result is Ok => (result as Ok).bytes == bytes {
-        self.blocks += 1;
-        self.inner.try_allocate(bytes)
-    }
+	mut method& try_allocate(bytes: usize) -> Result<Block, OutOfMemory>
+		ensures result is Ok => (result as Ok).bytes == bytes
+	{
+		self.blocks += 1;
+		self.inner.try_allocate(bytes)
+	}
 
-    mut method& try_resize(old: Block, wanted: usize) -> Result<Block, NotResized> where old.bytes <= wanted ensures result is Ok => (result as Ok).bytes == wanted {
-        self.inner.try_resize(old, wanted)
-    }
+	mut method& try_resize(old: Block, wanted: usize) -> Result<Block, NotResized>
+		where old.bytes <= wanted
+		ensures result is Ok => (result as Ok).bytes == wanted
+	{
+		self.inner.try_resize(old, wanted)
+	}
 
-    mut method& free(old: Block) {
-        print("free {old.bytes}\n");
-        self.inner.free(old);
-    }
+	mut method& free(old: Block) {
+		print("free {old.bytes}\n");
+		self.inner.free(old);
+	}
 }
 
 fn bump(boxed: &mut Box<u64>) {
-    *boxed.get() += 1;
+	*boxed.get() += 1;
 }
 
 fn main() {
-    let number = Box<u64>::new(41);
-    bump(&mut number);
-    print("{*number.get()}\n");
-    let first = Box<Loud>::new(Loud { name: 1 });
-    let second = Box<Loud>::new(Loud { name: 2 });
-    let taken = second.unwrap();
-    print("took {taken.name}\n");
-    let empty = Box<Nothing>::new(Nothing {});
-    let nothing: Nothing = empty.unwrap();
-    let many = Vec<Box<Loud>>::new();
-    for i in 0..3 {
-        many.push(Box<Loud>::new(Loud { name: 10 + i.into_u64() }));
-    }
-    print("{many.try_index(2).unwrap().get().name}\n");
-    let counted = Box<u64, Tally>::new_in(7, Tally { blocks: 0, inner: Global {} });
-    print("{*counted.get()} {counted.alloc.blocks}\n");
-    let back = counted.unwrap();
-    print("{back}\n");
-    let loud = Box<Loud, Tally>::new_in(Loud { name: 20 }, Tally { blocks: 0, inner: Global {} });
-    print("end\n");
+	let number = Box<u64>::new(41);
+	bump(&mut number);
+	print("{*number.get()}\n");
+	let first = Box<Loud>::new(Loud { name: 1 });
+	let second = Box<Loud>::new(Loud { name: 2 });
+	let taken = second.unwrap();
+	print("took {taken.name}\n");
+	let empty = Box<Nothing>::new(Nothing {});
+	let nothing: Nothing = empty.unwrap();
+	let many = Vec<Box<Loud>>::new();
+	for i in 0..3 {
+		many.push(Box<Loud>::new(Loud { name: 10 + i.into_u64() }));
+	}
+	print("{many.try_index(2).unwrap().get().name}\n");
+	let counted = Box<u64, Tally>::new_in(7, Tally { blocks: 0, inner: Global {} });
+	print("{*counted.get()} {counted.alloc.blocks}\n");
+	let back = counted.unwrap();
+	print("{back}\n");
+	let loud = Box<Loud, Tally>::new_in(Loud { name: 20 }, Tally { blocks: 0, inner: Global {} });
+	print("end\n");
 }

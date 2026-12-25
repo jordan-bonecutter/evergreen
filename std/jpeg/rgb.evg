@@ -2,41 +2,49 @@ use machine::lanes::*;
 use std::jpeg::wide::weights;
 
 fn luma_of(r: i64, g: i64, b: i64) -> u8 {
-    ((19595 * r + 38470 * g + 7471 * b + 32768) >> 16).into_u8_trunc()
+	((19595 * r + 38470 * g + 7471 * b + 32768) >> 16).into_u8_trunc()
 }
 
 fn blue_of(r: i64, g: i64, b: i64) -> u8 {
-    ((-11059 * r - 21709 * g + 32768 * b + (128 << 16) + 32767) >> 16).into_u8_trunc()
+	((-11059 * r - 21709 * g + 32768 * b + (128 << 16) + 32767) >> 16).into_u8_trunc()
 }
 
 fn red_of(r: i64, g: i64, b: i64) -> u8 {
-    ((32768 * r - 27439 * g - 5329 * b + (128 << 16) + 32767) >> 16).into_u8_trunc()
+	((32768 * r - 27439 * g - 5329 * b + (128 << 16) + 32767) >> 16).into_u8_trunc()
 }
 
 fn triple(word: u64) -> u64 {
-    (word & 0xFFFFFF) | ((word << 8) & 0xFFFFFF00000000)
+	(word & 0xFFFFFF) | ((word << 8) & 0xFFFFFF00000000)
 }
 
 fn sum(low: u32x4, high: u32x4) -> u16x8 {
-    narrow_pairs(shift_right_signed_pairs(low, 16), shift_right_signed_pairs(high, 16))
+	narrow_pairs(shift_right_signed_pairs(low, 16), shift_right_signed_pairs(high, 16))
 }
 
 fn luma(r: u16x8, g: u16x8, b: u16x8) -> u16x8 {
-    let low = pair_products(interleave_low_words(r, g), weights(19595, 22086)) + pair_products(interleave_low_words(b, g), weights(7471, 16384)) + u32x4::splat(32768);
-    let high = pair_products(interleave_high_words(r, g), weights(19595, 22086)) + pair_products(interleave_high_words(b, g), weights(7471, 16384)) + u32x4::splat(32768);
-    sum(low, high)
+	let low = pair_products(interleave_low_words(r, g), weights(19595, 22086))
+		+ pair_products(interleave_low_words(b, g), weights(7471, 16384))
+		+ u32x4::splat(32768);
+	let high = pair_products(interleave_high_words(r, g), weights(19595, 22086))
+		+ pair_products(interleave_high_words(b, g), weights(7471, 16384))
+		+ u32x4::splat(32768);
+	sum(low, high)
 }
 
 fn chroma(a: u16x8, b: u16x8, whole: u16x8, k: u16x8) -> u16x8 {
-    let low = pair_products(interleave_low_words(a, b), k) + shift_left_pairs(pairs_of_words(interleave_low_words(whole, u16x8::splat(0))), 15) + u32x4::splat((128 << 16) + 32767);
-    let high = pair_products(interleave_high_words(a, b), k) + shift_left_pairs(pairs_of_words(interleave_high_words(whole, u16x8::splat(0))), 15) + u32x4::splat((128 << 16) + 32767);
-    sum(low, high)
+	let low = pair_products(interleave_low_words(a, b), k)
+		+ shift_left_pairs(pairs_of_words(interleave_low_words(whole, u16x8::splat(0))), 15)
+		+ u32x4::splat((128 << 16) + 32767);
+	let high = pair_products(interleave_high_words(a, b), k)
+		+ shift_left_pairs(pairs_of_words(interleave_high_words(whole, u16x8::splat(0))), 15)
+		+ u32x4::splat((128 << 16) + 32767);
+	sum(low, high)
 }
 
 fn blue_chroma(r: u16x8, g: u16x8, b: u16x8) -> u16x8 {
-    chroma(r, g, b, weights(-11059, -21709))
+	chroma(r, g, b, weights(-11059, -21709))
 }
 
 fn red_chroma(r: u16x8, g: u16x8, b: u16x8) -> u16x8 {
-    chroma(g, b, r, weights(-27439, -5329))
+	chroma(g, b, r, weights(-27439, -5329))
 }

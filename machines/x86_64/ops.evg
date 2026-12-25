@@ -2,129 +2,132 @@ use machine::asm::*;
 use machine::register::*;
 
 ideal fn arithmetic(opcode: Byte) -> fn {
-    ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
-        mov_rr(result, a) ++ alu(opcode, result, b)
-    }
+	ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
+		mov_rr(result, a) ++ alu(opcode, result, b)
+	}
 }
 
 ideal fn arithmetic_constant(opcode: Byte) -> fn {
-    ideal fn(result: Register, a: Register, value: Integer) -> list(Byte) {
-        if !is_immediate(value) {
-            return [];
-        }
-        let added = if opcode == SUB { ((1 << 64) - value) & 0xFFFFFFFFFFFFFFFF } else { value };
-        if result.code != a.code && (opcode == ADD || opcode == SUB) && is_immediate(added) {
-            return lea(result, a, added);
-        }
-        mov_rr(result, a) ++ alu_ri(opcode, result, value)
-    }
+	ideal fn(result: Register, a: Register, value: Integer) -> list(Byte) {
+		if !is_immediate(value) {
+			return [];
+		}
+		let added = if opcode == SUB { ((1 << 64) - value) & 0xFFFFFFFFFFFFFFFF } else { value };
+		if result.code != a.code && (opcode == ADD || opcode == SUB) && is_immediate(added) {
+			return lea(result, a, added);
+		}
+		mov_rr(result, a) ++ alu_ri(opcode, result, value)
+	}
 }
 
 ideal fn multiply(result: Register, a: Register, b: Register) -> list(Byte) {
-    mov_rr(result, a) ++ imul(result, b)
+	mov_rr(result, a) ++ imul(result, b)
 }
 
 ideal fn multiply_constant(result: Register, a: Register, value: Integer) -> list(Byte) {
-    if !is_immediate(value) {
-        return [];
-    }
-    imul_ri(result, a, value)
+	if !is_immediate(value) {
+		return [];
+	}
+	imul_ri(result, a, value)
 }
 
 ideal fn multiply_high(result: Register, a: Register, b: Register) -> list(Byte) {
-    unary(MULTIPLY_WIDE, b)
+	unary(MULTIPLY_WIDE, b)
 }
 
 ideal fn divide(result: Register, a: Register, b: Register) -> list(Byte) {
-    ZERO_RDX ++ unary(DIVIDE, b)
+	ZERO_RDX ++ unary(DIVIDE, b)
 }
 
 ideal fn divide_signed(bytes: Integer) -> fn {
-    ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
-        sign_extend(RAX, RAX, bytes) ++ sign_extend(b, b, bytes) ++ SIGN_EXTEND_RAX_INTO_RDX ++ unary(DIVIDE_SIGNED, b)
-    }
+	ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
+		sign_extend(RAX, RAX, bytes)
+			++ sign_extend(b, b, bytes)
+			++ SIGN_EXTEND_RAX_INTO_RDX
+			++ unary(DIVIDE_SIGNED, b)
+	}
 }
 
 ideal fn shift_by(kind: Integer, bytes: Integer) -> fn {
-    ideal fn(result: Register, a: Register, count: Register) -> list(Byte) {
-        mov_rr(result, a) ++ shift(kind, result, bytes)
-    }
+	ideal fn(result: Register, a: Register, count: Register) -> list(Byte) {
+		mov_rr(result, a) ++ shift(kind, result, bytes)
+	}
 }
 
 ideal fn shift_right_signed(bytes: Integer) -> fn {
-    ideal fn(result: Register, a: Register, count: Register) -> list(Byte) {
-        sign_extend(result, a, bytes) ++ shift(SHIFT_RIGHT_SIGNED, result, bytes)
-    }
+	ideal fn(result: Register, a: Register, count: Register) -> list(Byte) {
+		sign_extend(result, a, bytes) ++ shift(SHIFT_RIGHT_SIGNED, result, bytes)
+	}
 }
 
 ideal fn shift_constant(kind: Integer, bytes: Integer) -> fn {
-    ideal fn(result: Register, a: Register, count: Integer) -> list(Byte) {
-        if count > 63 {
-            return [];
-        }
-        mov_rr(result, a) ++ shift_ri(kind, result, count, bytes)
-    }
+	ideal fn(result: Register, a: Register, count: Integer) -> list(Byte) {
+		if count > 63 {
+			return [];
+		}
+		mov_rr(result, a) ++ shift_ri(kind, result, count, bytes)
+	}
 }
 
 ideal fn shift_right_signed_constant(bytes: Integer) -> fn {
-    ideal fn(result: Register, a: Register, count: Integer) -> list(Byte) {
-        if count > 63 {
-            return [];
-        }
-        sign_extend(result, a, bytes) ++ shift_ri(SHIFT_RIGHT_SIGNED, result, count, bytes)
-    }
+	ideal fn(result: Register, a: Register, count: Integer) -> list(Byte) {
+		if count > 63 {
+			return [];
+		}
+		sign_extend(result, a, bytes) ++ shift_ri(SHIFT_RIGHT_SIGNED, result, count, bytes)
+	}
 }
 
 ideal fn alone(kind: Integer) -> fn {
-    ideal fn(result: Register, a: Register) -> list(Byte) {
-        mov_rr(result, a) ++ unary(kind, result)
-    }
+	ideal fn(result: Register, a: Register) -> list(Byte) {
+		mov_rr(result, a) ++ unary(kind, result)
+	}
 }
 
 ideal fn flip(result: Register, a: Register) -> list(Byte) {
-    mov_rr(result, a) ++ alu_ri(XOR, result, 1)
+	mov_rr(result, a) ++ alu_ri(XOR, result, 1)
 }
 
 ideal fn unless_clear(a: Register, distance: Integer) -> list(Byte) {
-    alu(TEST, a, a) ++ jump_on(UNEQUAL, distance)
+	alu(TEST, a, a) ++ jump_on(UNEQUAL, distance)
 }
 
 ideal fn comparison(condition: Integer, bytes: Integer) -> fn {
-    ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
-        compare(a, b, bytes) ++ set(condition, result)
-    }
+	ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
+		compare(a, b, bytes) ++ set(condition, result)
+	}
 }
 
 ideal fn comparison_constant(condition: Integer, bytes: Integer) -> fn {
-    ideal fn(result: Register, a: Register, value: Integer) -> list(Byte) {
-        if bytes != 8 || !is_immediate(value) {
-            return [];
-        }
-        alu_ri(CMP, a, value) ++ set(condition, result)
-    }
+	ideal fn(result: Register, a: Register, value: Integer) -> list(Byte) {
+		if bytes != 8 || !is_immediate(value) {
+			return [];
+		}
+		alu_ri(CMP, a, value) ++ set(condition, result)
+	}
 }
 
 ideal fn unless(condition: Integer, bytes: Integer) -> fn {
-    ideal fn(a: Register, b: Register, distance: Integer) -> list(Byte) {
-        compare(a, b, bytes) ++ jump_on(condition ^ 1, distance)
-    }
+	ideal fn(a: Register, b: Register, distance: Integer) -> list(Byte) {
+		compare(a, b, bytes) ++ jump_on(condition ^ 1, distance)
+	}
 }
 
 ideal fn unless_constant(condition: Integer, bytes: Integer) -> fn {
-    ideal fn(a: Register, value: Integer, distance: Integer) -> list(Byte) {
-        if bytes != 8 || !is_immediate(value) {
-            return [];
-        }
-        alu_ri(CMP, a, value) ++ jump_on(condition ^ 1, distance)
-    }
+	ideal fn(a: Register, value: Integer, distance: Integer) -> list(Byte) {
+		if bytes != 8 || !is_immediate(value) {
+			return [];
+		}
+		alu_ri(CMP, a, value) ++ jump_on(condition ^ 1, distance)
+	}
 }
 
 ideal fn move(result: Register, a: Register) -> list(Byte) {
-    mov_rr(result, a)
+	mov_rr(result, a)
 }
 
 ideal fn widen_signed(bytes: Integer) -> fn {
-    ideal fn(result: Register, a: Register) -> list(Byte) {
-        sign_extend(result, a, bytes)
-    }
+	ideal fn(result: Register, a: Register) -> list(Byte) {
+		sign_extend(result, a, bytes)
+	}
 }

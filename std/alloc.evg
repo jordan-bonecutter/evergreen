@@ -19,131 +19,162 @@ const CHUNK = 1 << 26;
 const LARGEST = usize::MAX / 2 + 1;
 
 fn out_of_memory() -> never {
-    let message: str = "out of memory\n";
-    write(2, message.data, message.len);
-    exit(1)
+	let message: str = "out of memory\n";
+	write(2, message.data, message.len);
+	exit(1)
 }
 
 fn class_of(bytes: usize) -> usize {
-    let class: usize = 0;
-    while (SMALLEST << class) < bytes {
-        class += 1;
-    }
-    class
+	let class: usize = 0;
+	while (SMALLEST << class) < bytes {
+		class += 1;
+	}
+	class
 }
 
 fn refill(words: &mut array(usize, 64), bytes: usize) -> bool {
-    let length = if bytes > CHUNK { bytes } else { CHUNK };
-    let chunk = reserve(length);
-    if chunk == 0 {
-        return false;
-    }
-    words[CURSOR] = chunk;
-    words[LIMIT] = chunk + length;
-    true
+	let length = if bytes > CHUNK { bytes } else { CHUNK };
+	let chunk = reserve(length);
+	if chunk == 0 {
+		return false;
+	}
+	words[CURSOR] = chunk;
+	words[LIMIT] = chunk + length;
+	true
 }
 
 trait Allocator {
-    mut method& try_allocate(bytes: usize) -> Result<Block, OutOfMemory> ensures result is Ok => (result as Ok).bytes == bytes;
-    mut method& try_resize(old: Block, wanted: usize) -> Result<Block, NotResized> where old.bytes <= wanted ensures result is Ok => (result as Ok).bytes == wanted;
-    mut method& free(old: Block);
+	mut method& try_allocate(bytes: usize) -> Result<Block, OutOfMemory>
+		ensures result is Ok => (result as Ok).bytes == bytes;
+	mut method& try_resize(old: Block, wanted: usize) -> Result<Block, NotResized>
+		where old.bytes <= wanted
+		ensures result is Ok => (result as Ok).bytes == wanted;
+	mut method& free(old: Block);
 }
 
-type Global = struct {
-};
+type Global = struct {};
 
 impl Global {
-    fn keep(text: Leaked<u8>) -> StaticStr ensures result.len == text.len by {trustme} {
-        let seen = text.as_str();
-        forget(Leaked<u8>)(text);
-        StaticStr { data: seen.data, len: seen.len }
-    }
+	fn keep(text: Leaked<u8>) -> StaticStr ensures result.len == text.len by {trustme} {
+		let seen = text.as_str();
+		forget(Leaked<u8>)(text);
+		StaticStr { data: seen.data, len: seen.len }
+	}
 }
 
 impl Allocator for Global {
-    mut method& try_allocate(bytes: usize) -> Result<Block, OutOfMemory> ensures result is Ok => (result as Ok).bytes == bytes by {trustme} {
-        if bytes > LARGEST {
-            return Result<Block, OutOfMemory>::err(OutOfMemory {});
-        }
-        let words = storage();
-        let class = class_of(bytes);
-        let free = words[FREE + class];
-        if free != 0 {
-            words[FREE + class] = (free as &array_head(usize))[0];
-            return Result<Block, OutOfMemory>::ok(Block { bytes: bytes, data: free as owned(array_head(u8 | shape(u8))) });
-        }
-        let size = SMALLEST << class;
-        if size > words[LIMIT] - words[CURSOR] && !refill(words, size) {
-            return Result<Block, OutOfMemory>::err(OutOfMemory {});
-        }
-        let block = words[CURSOR];
-        words[CURSOR] = block + size;
-        Result<Block, OutOfMemory>::ok(Block { bytes: bytes, data: block as owned(array_head(u8 | shape(u8))) })
-    }
+	mut method& try_allocate(bytes: usize) -> Result<Block, OutOfMemory>
+		ensures result is Ok => (result as Ok).bytes == bytes
+		by {trustme}
+	{
+		if bytes > LARGEST {
+			return Result<Block, OutOfMemory>::err(OutOfMemory {});
+		}
+		let words = storage();
+		let class = class_of(bytes);
+		let free = words[FREE + class];
+		if free != 0 {
+			words[FREE + class] = (free as &array_head(usize))[0];
+			return Result<Block, OutOfMemory>::ok(Block {
+				bytes: bytes,
+				data: free as owned(array_head(u8 | shape(u8))),
+			});
+		}
+		let size = SMALLEST << class;
+		if size > words[LIMIT] - words[CURSOR] && !refill(words, size) {
+			return Result<Block, OutOfMemory>::err(OutOfMemory {});
+		}
+		let block = words[CURSOR];
+		words[CURSOR] = block + size;
+		Result<Block, OutOfMemory>::ok(Block {
+			bytes: bytes,
+			data: block as owned(array_head(u8 | shape(u8))),
+		})
+	}
 
-    mut method& try_resize(old: Block, wanted: usize) -> Result<Block, NotResized> where old.bytes <= wanted ensures result is Ok => (result as Ok).bytes == wanted {
-        let got = self.try_allocate(wanted);
-        if got is Err {
-            let full = got.error();
-            return Result<Block, NotResized>::err(NotResized { block: old });
-        }
-        let grown = got.unwrap();
-        move_bytes(&mut grown.data[0..old.bytes], &old.data[0..old.bytes], old.bytes);
-        self.free(old);
-        Result<Block, NotResized>::ok(grown)
-    }
+	mut method& try_resize(old: Block, wanted: usize) -> Result<Block, NotResized>
+		where old.bytes <= wanted
+		ensures result is Ok => (result as Ok).bytes == wanted
+	{
+		let got = self.try_allocate(wanted);
+		if got is Err {
+			let full = got.error();
+			return Result<Block, NotResized>::err(NotResized { block: old });
+		}
+		let grown = got.unwrap();
+		move_bytes(&mut grown.data[0..old.bytes], &old.data[0..old.bytes], old.bytes);
+		self.free(old);
+		Result<Block, NotResized>::ok(grown)
+	}
 
-    #[no_inline]
-    mut method& free(old: Block) by {trustme} {
-        let block = old.data as usize;
-        let words = storage();
-        let class = class_of(old.bytes);
-        (block as &mut array_head(usize))[0] = words[FREE + class];
-        words[FREE + class] = block;
-    }
+	#[no_inline]
+	mut method& free(old: Block) by {trustme} {
+		let block = old.data as usize;
+		let words = storage();
+		let class = class_of(old.bytes);
+		(block as &mut array_head(usize))[0] = words[FREE + class];
+		words[FREE + class] = block;
+	}
 }
 
-fn block(data: owned(array_head(u8 | shape(u8), n: ideal bytes)), bytes: usize) -> Block ensures result.bytes == bytes {
-    Block { bytes: bytes, data: data }
+fn block(data: owned(array_head(u8 | shape(u8), n: ideal bytes)), bytes: usize) -> Block
+	ensures result.bytes == bytes
+{
+	Block { bytes: bytes, data: data }
 }
 
 fn span(count: usize, size: usize) -> usize {
-    let bytes = count * size;
-    if size != 0 && bytes / size != count {
-        panic("cannot allocate {count} items of {size} bytes");
-    }
-    bytes
+	let bytes = count * size;
+	if size != 0 && bytes / size != count {
+		panic("cannot allocate {count} items of {size} bytes");
+	}
+	bytes
 }
 
 ideal fn resize(T: type, A: type) -> fn {
-    fn(items: &mut Vec<T, A>, count: usize)
-        where count > items.capacity
-        ensures items.capacity == count
-        ensures items.len == old(items.len)
-        by {trustme}
-    {
-        let bytes = span(count, size_of(T));
-        if items.capacity == 0 {
-            let got = items.alloc.try_allocate(bytes);
-            if got is Err {
-                out_of_memory();
-            }
-            items.data = got.unwrap().data as owned(array_head(T | shape(T), n: ideal count));
-        } else {
-            let got = items.alloc.try_resize(Block { bytes: items.capacity * size_of(T), data: items.data as owned(array_head(T | shape(T))) as owned(array_head(u8 | shape(u8))) }, bytes);
-            if got is Err {
-                out_of_memory();
-            }
-            items.data = got.unwrap().data as owned(array_head(T | shape(T), n: ideal count));
-        }
-        items.capacity = count;
-    }
+	fn(items: &mut Vec<T, A>, count: usize)
+		where count > items.capacity
+		ensures items.capacity == count
+		ensures items.len == old(items.len)
+		by {trustme}
+	{
+		let bytes = span(count, size_of(T));
+		if items.capacity == 0 {
+			let got = items.alloc.try_allocate(bytes);
+			if got is Err {
+				out_of_memory();
+			}
+			items.data = got.unwrap().data as owned(array_head(T | shape(T), n: ideal count));
+		} else {
+			let got = items.alloc.try_resize(
+				Block {
+					bytes: items.capacity * size_of(T),
+					data: items.data as owned(array_head(T | shape(T))) as owned(
+						array_head(u8 | shape(u8))
+					),
+				},
+				bytes,
+			);
+			if got is Err {
+				out_of_memory();
+			}
+			items.data = got.unwrap().data as owned(array_head(T | shape(T), n: ideal count));
+		}
+		items.capacity = count;
+	}
 }
 
-fn free<T, A: Allocator>(alloc: A, data: () | owned(array_head(T | shape(T), n: ideal n)), n: usize) where n == 0 <=> typeof(data) == () {
-    if n != 0 {
-        alloc.free(block(data as owned(array_head(T | shape(T))) as owned(array_head(u8 | shape(u8))), n * size_of(T)));
-        return;
-    }
-    let nothing = data as ();
+fn free<T, A: Allocator>(alloc: A, data: () | owned(array_head(T | shape(T), n: ideal n)), n: usize)
+	where n == 0 <=> typeof(data) == ()
+{
+	if n != 0 {
+		alloc.free(
+			block(
+				data as owned(array_head(T | shape(T))) as owned(array_head(u8 | shape(u8))),
+				n * size_of(T),
+			)
+		);
+		return;
+	}
+	let nothing = data as ();
 }

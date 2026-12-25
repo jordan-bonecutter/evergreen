@@ -11,51 +11,55 @@ const GET_ENV: usize = 6;
 const VERSION: usize = 0x10006;
 
 type Vm = struct {
-    machine: Machine;
+	machine: Machine;
 };
 
 impl Vm {
-    fn of(activity: &const Activity) -> Option<Vm> by {trustme} {
-        if activity.machine == 0 {
-            return Option<Vm>::none();
-        }
-        let slot: usize | Machine = activity.machine;
-        Option<Vm>::some(Vm { machine: slot as Machine })
-    }
+	fn of(activity: &const Activity) -> Option<Vm> by {trustme} {
+		if activity.machine == 0 {
+			return Option<Vm>::none();
+		}
+		let slot: usize | Machine = activity.machine;
+		Option<Vm>::some(Vm { machine: slot as Machine })
+	}
 
-    method& word() -> usize by {trustme} {
-        *(&self.machine as &const usize)
-    }
+	method& word() -> usize by {trustme} {
+		*(&self.machine as &const usize)
+	}
 
-    method& function(index: usize) -> usize where index < 8 by {trustme} {
-        *((*(self.word() as &const usize) + 8 * index) as &const usize)
-    }
+	method& function(index: usize) -> usize where index < 8 by {trustme} {
+		*((*(self.word() as &const usize) + 8 * index) as &const usize)
+	}
 
-    method& current() -> usize by {trustme} {
-        let found: usize = 0;
-        call3(self.function(GET_ENV), self.word(), &mut found as usize, VERSION);
-        found
-    }
+	method& current() -> usize by {trustme} {
+		let found: usize = 0;
+		call3(self.function(GET_ENV), self.word(), &mut found as usize, VERSION);
+		found
+	}
 
-    method& attach() -> Option<Attachment> by {trustme} {
-        let found = self.current();
-        let fresh = found == 0;
-        if fresh {
-            call3(self.function(ATTACH), self.word(), &mut found as usize, 0);
-        }
-        if found == 0 {
-            return Option<Attachment>::none();
-        }
-        let slot: usize | Thread = found;
-        Option<Attachment>::some(Attachment { env: Env { thread: slot as Thread }, vm: *self, fresh: fresh })
-    }
+	method& attach() -> Option<Attachment> by {trustme} {
+		let found = self.current();
+		let fresh = found == 0;
+		if fresh {
+			call3(self.function(ATTACH), self.word(), &mut found as usize, 0);
+		}
+		if found == 0 {
+			return Option<Attachment>::none();
+		}
+		let slot: usize | Thread = found;
+		Option<Attachment>::some(Attachment {
+			env: Env { thread: slot as Thread },
+			vm: *self,
+			fresh: fresh,
+		})
+	}
 
-    method& with<R, F: CallOnce<&const Env, R>>(f: F) -> Option<R> {
-        let attachment = self.attach();
-        if attachment is None {
-            return Option<R>::none();
-        }
-        let held = attachment.unwrap();
-        Option<R>::some(f(&held.env))
-    }
+	method& with<R, F: CallOnce<&const Env, R>>(f: F) -> Option<R> {
+		let attachment = self.attach();
+		if attachment is None {
+			return Option<R>::none();
+		}
+		let held = attachment.unwrap();
+		Option<R>::some(f(&held.env))
+	}
 }

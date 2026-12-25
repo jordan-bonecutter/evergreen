@@ -7,65 +7,78 @@ use std::str::hex_value;
 use std::str::is_digit;
 
 type Framing = struct {
-    chunked: bool;
-    length: Option(usize);
+	chunked: bool;
+	length: Option(usize);
 } where {
-    fact one_way = !(self.chunked && self.length is Some);
+	fact one_way = !(self.chunked && self.length is Some);
 };
 
 fn decimal(text: str) -> Option(usize) {
-    let value: usize = 0;
-    for at in 0..text.len {
-        let digit = (text.data[at] - '0').into_usize();
-        if !is_digit(text.data[at]) || value > (usize::MAX - digit) / 10 {
-            return Option(usize)::none();
-        }
-        value = value * 10 + digit;
-    }
-    if text.len == 0 { Option(usize)::none() } else { Option(usize)::some(value) }
+	let value: usize = 0;
+	for at in 0..text.len {
+		let digit = (text.data[at] - '0').into_usize();
+		if !is_digit(text.data[at]) || value > (usize::MAX - digit) / 10 {
+			return Option(usize)::none();
+		}
+		value = value * 10 + digit;
+	}
+	if text.len == 0 { Option(usize)::none() } else { Option(usize)::some(value) }
 }
 
 fn hexadecimal(text: str) -> Option(usize) {
-    let value: usize = 0;
-    for at in 0..text.len {
-        let digit = hex_value(text.data[at]);
-        if digit.is_none() || value > usize::MAX / 16 {
-            return Option(usize)::none();
-        }
-        value = value * 16 + digit.unwrap().into_usize();
-    }
-    if text.len == 0 { Option(usize)::none() } else { Option(usize)::some(value) }
+	let value: usize = 0;
+	for at in 0..text.len {
+		let digit = hex_value(text.data[at]);
+		if digit.is_none() || value > usize::MAX / 16 {
+			return Option(usize)::none();
+		}
+		value = value * 16 + digit.unwrap().into_usize();
+	}
+	if text.len == 0 { Option(usize)::none() } else { Option(usize)::some(value) }
 }
 
 fn agreed_length(headers: &Headers) -> Result<usize, HttpError> {
-    let length = decimal(headers.get("Content-Length").or("").trim());
-    if length.is_none() {
-        return refuse<usize>(HttpError::BAD_LENGTH);
-    }
-    for at in 0..headers.fields.len {
-        let field = &headers.fields[at];
-        if same_ignoring_case(field.name.as_str(), "Content-Length") && decimal(field.value.as_str().trim()).or(usize::MAX) != length.or(0) {
-            return refuse<usize>(HttpError::BAD_LENGTH);
-        }
-    }
-    Result<usize, HttpError>::ok(length.unwrap())
+	let length = decimal(headers.get("Content-Length").or("").trim());
+	if length.is_none() {
+		return refuse<usize>(HttpError::BAD_LENGTH);
+	}
+	for at in 0..headers.fields.len {
+		let field = &headers.fields[at];
+		if same_ignoring_case(field.name.as_str(), "Content-Length")
+			&& decimal(field.value.as_str().trim()).or(usize::MAX) != length.or(0)
+		{
+			return refuse<usize>(HttpError::BAD_LENGTH);
+		}
+	}
+	Result<usize, HttpError>::ok(length.unwrap())
 }
 
 impl Framing {
-    fn of(headers: &Headers) -> Result<Framing, HttpError> {
-        if headers.count("Transfer-Encoding") != 0 {
-            if headers.count("Transfer-Encoding") != 1 || !same_ignoring_case(headers.get("Transfer-Encoding").or("").trim(), "chunked") {
-                return refuse<Framing>(HttpError::BAD_ENCODING);
-            }
-            return Result<Framing, HttpError>::ok(Self { chunked: true, length: Option(usize)::none() });
-        }
-        if headers.count("Content-Length") == 0 {
-            return Result<Framing, HttpError>::ok(Self { chunked: false, length: Option(usize)::none() });
-        }
-        let length = agreed_length(headers);
-        if length is Err {
-            return refuse<Framing>(length.error().kind);
-        }
-        Result<Framing, HttpError>::ok(Self { chunked: false, length: Option(usize)::some(length.unwrap()) })
-    }
+	fn of(headers: &Headers) -> Result<Framing, HttpError> {
+		if headers.count("Transfer-Encoding") != 0 {
+			if headers.count("Transfer-Encoding") != 1
+				|| !same_ignoring_case(headers.get("Transfer-Encoding").or("").trim(), "chunked")
+			{
+				return refuse<Framing>(HttpError::BAD_ENCODING);
+			}
+			return Result<Framing, HttpError>::ok(Self {
+				chunked: true,
+				length: Option(usize)::none(),
+			});
+		}
+		if headers.count("Content-Length") == 0 {
+			return Result<Framing, HttpError>::ok(Self {
+				chunked: false,
+				length: Option(usize)::none(),
+			});
+		}
+		let length = agreed_length(headers);
+		if length is Err {
+			return refuse<Framing>(length.error().kind);
+		}
+		Result<Framing, HttpError>::ok(Self {
+			chunked: false,
+			length: Option(usize)::some(length.unwrap()),
+		})
+	}
 }

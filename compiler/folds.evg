@@ -7,96 +7,132 @@ use span::Span;
 use value::Value;
 
 type Folds = struct {
-    listing: bool;
-    listed: Vec(usize);
-    known: Vec(usize);
+	listing: bool;
+	listed: Vec(usize);
+	known: Vec(usize);
 };
 
 impl Folds {
-    const APART = 0x100000000;
+	const APART = 0x100000000;
 
-    fn new(listing: bool) -> Self {
-        Self { listing: listing, listed: Vec(usize)::new(), known: Vec(usize)::new() }
-    }
+	fn new(listing: bool) -> Self {
+		Self { listing: listing, listed: Vec(usize)::new(), known: Vec(usize)::new() }
+	}
 
-    method& start(routine: usize, slot: usize) -> Option(usize) {
-        let known = *self.known.try_index(slot).unwrap();
-        if known / APART != routine + 1 {
-            return Option(usize)::none();
-        }
-        Option(usize)::some(known % APART)
-    }
+	method& start(routine: usize, slot: usize) -> Option(usize) {
+		let known = *self.known.try_index(slot).unwrap();
+		if known / APART != routine + 1 {
+			return Option(usize)::none();
+		}
+		Option(usize)::some(known % APART)
+	}
 
-    mut method& folded(evaluator: &mut Evaluator, program: &mut Program, routine: usize, inst: Inst) -> Inst {
-        let base = evaluator.pending.len;
-        for i in 0..inst.count {
-            let argument = *program.arguments.try_index(inst.list + i).unwrap();
-            let start = self.start(routine, argument.place.slot);
-            if start.is_none() || argument.place.offset != 0 || inst.size == 0 || program.routines.try_index(routine).unwrap().slots.try_index(argument.place.slot).unwrap().size != argument.size {
-                evaluator.pending.truncate(base);
-                return inst;
-            }
-            let bytes = Span { start: start.unwrap(), count: argument.size };
-            let operand = if argument.size <= 8 { Value::integer(Integer128::from(little_endian(&program.bytes, bytes.start, bytes.count))) } else { listed(evaluator, &program.bytes, bytes) };
-            evaluator.pending.push(operand);
-        }
-        let result = evaluator.call(folder(evaluator, inst.number), inst.count, 0);
-        let start = program.bytes.len;
-        if result.kind == Value::INTEGER && inst.size <= 16 {
-            for i in 0..inst.size {
-                program.bytes.push((result.number() >> Integer128::from(8 * i.into_u64())).low.into_u8_trunc());
-            }
-        } else if !evaluator.bytes_into(result, &mut program.bytes) || (program.bytes.len != start && program.bytes.len - start != inst.size) {
-            evaluator.fail(inst.at, "a `fold:` returns the result as an Integer or as its {inst.size} bytes, or no bytes");
-        }
-        if program.bytes.len == start {
-            return inst;
-        }
-        if self.listing && !self.listed.contains(&inst.number) {
-            self.listed.push(inst.number);
-            print("{described(evaluator, evaluator.ops.try_index(inst.number).unwrap().function)}\n");
-        }
-        let literal = Inst::literal(inst.to, start, inst.size);
-        literal.ty = inst.ty;
-        literal.at = inst.at;
-        literal
-    }
+	mut method& folded(
+		evaluator: &mut Evaluator,
+		program: &mut Program,
+		routine: usize,
+		inst: Inst,
+	) -> Inst {
+		let base = evaluator.pending.len;
+		for i in 0..inst.count {
+			let argument = *program.arguments.try_index(inst.list + i).unwrap();
+			let start = self.start(routine, argument.place.slot);
+			if start.is_none()
+				|| argument.place.offset != 0
+				|| inst.size == 0
+				|| program.routines
+					.try_index(routine)
+					.unwrap().slots
+					.try_index(argument.place.slot)
+					.unwrap().size
+					!= argument.size
+			{
+				evaluator.pending.truncate(base);
+				return inst;
+			}
+			let bytes = Span { start: start.unwrap(), count: argument.size };
+			let operand = if argument.size <= 8 {
+				Value::integer(
+					Integer128::from(little_endian(&program.bytes, bytes.start, bytes.count))
+				)
+			} else {
+				listed(evaluator, &program.bytes, bytes)
+			};
+			evaluator.pending.push(operand);
+		}
+		let result = evaluator.call(folder(evaluator, inst.number), inst.count, 0);
+		let start = program.bytes.len;
+		if result.kind == Value::INTEGER && inst.size <= 16 {
+			for i in 0..inst.size {
+				program.bytes.push(
+					(result.number() >> Integer128::from(8 * i.into_u64())).low.into_u8_trunc()
+				);
+			}
+		} else if !evaluator.bytes_into(result, &mut program.bytes)
+			|| (program.bytes.len != start && program.bytes.len - start != inst.size)
+		{
+			evaluator.fail(
+				inst.at,
+				"a `fold:` returns the result as an Integer or as its {inst.size} bytes, or no bytes",
+			);
+		}
+		if program.bytes.len == start {
+			return inst;
+		}
+		if self.listing && !self.listed.contains(&inst.number) {
+			self.listed.push(inst.number);
+			print(
+				"{described(evaluator, evaluator.ops.try_index(inst.number).unwrap().function)}\n"
+			);
+		}
+		let literal = Inst::literal(inst.to, start, inst.size);
+		literal.ty = inst.ty;
+		literal.at = inst.at;
+		literal
+	}
 }
 
 fn listed(evaluator: &mut Evaluator, bytes: &Vec(u8), of: Span) -> Value {
-    let base = evaluator.pending.len;
-    for i in 0..of.count {
-        evaluator.pending.push(Value::count((*bytes.try_index(of.start + i).unwrap()).into_usize()));
-    }
-    evaluator.collect(base)
+	let base = evaluator.pending.len;
+	for i in 0..of.count {
+		evaluator.pending.push(
+			Value::count((*bytes.try_index(of.start + i).unwrap()).into_usize())
+		);
+	}
+	evaluator.collect(base)
 }
 
 fn folder(evaluator: &mut Evaluator, number: usize) -> usize {
-    let op = *evaluator.ops.try_index(number).unwrap();
-    if op.within == usize::MAX {
-        return op.fold - 1;
-    }
-    let fold = evaluator.eval(op.fold - 1, op.within);
-    if fold.kind != Value::FUNCTION {
-        evaluator.fail(evaluator.at(op.fold - 1), "`fold:` takes an ideal function from the operands to the result");
-    }
-    evaluator.ops.try_index(number).unwrap().fold = fold.id() + 1;
-    evaluator.ops.try_index(number).unwrap().within = usize::MAX;
-    fold.id()
+	let op = *evaluator.ops.try_index(number).unwrap();
+	if op.within == usize::MAX {
+		return op.fold - 1;
+	}
+	let fold = evaluator.eval(op.fold - 1, op.within);
+	if fold.kind != Value::FUNCTION {
+		evaluator.fail(
+			evaluator.at(op.fold - 1),
+			"`fold:` takes an ideal function from the operands to the result",
+		);
+	}
+	evaluator.ops.try_index(number).unwrap().fold = fold.id() + 1;
+	evaluator.ops.try_index(number).unwrap().within = usize::MAX;
+	fold.id()
 }
 
 fn described(evaluator: &mut Evaluator, function: usize) -> String {
-    let signature = evaluator.signature(function);
-    let declaration = *evaluator.tree.declarations.try_index(evaluator.functions.try_index(function).unwrap().declaration).unwrap();
-    let text = evaluator.sources.place(evaluator.at(declaration.body));
-    text.push(' ');
-    text.push_str(evaluator.shown(Value::of_type(evaluator.parameter(signature, 0))).as_str());
-    if declaration.name.len == 0 {
-        text.push_str(" as ");
-        text.push_str(evaluator.shown(Value::of_type(signature.result)).as_str());
-    } else {
-        text.push(' ');
-        text.push_str(declaration.name);
-    }
-    text
+	let signature = evaluator.signature(function);
+	let declaration = *evaluator.tree.declarations
+		.try_index(evaluator.functions.try_index(function).unwrap().declaration)
+		.unwrap();
+	let text = evaluator.sources.place(evaluator.at(declaration.body));
+	text.push(' ');
+	text.push_str(evaluator.shown(Value::of_type(evaluator.parameter(signature, 0))).as_str());
+	if declaration.name.len == 0 {
+		text.push_str(" as ");
+		text.push_str(evaluator.shown(Value::of_type(signature.result)).as_str());
+	} else {
+		text.push(' ');
+		text.push_str(declaration.name);
+	}
+	text
 }

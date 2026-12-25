@@ -1,165 +1,205 @@
 use std::result::Result;
 
 type Loud = struct {
-    id: usize;
+	id: usize;
 };
 
 impl Drop for Loud {
-    method drop() {
-        print("drop {self.id}\n");
-    }
+	method drop() {
+		print("drop {self.id}\n");
+	}
 }
 
 type Pair = struct {
-    first: Loud;
-    second: Loud;
+	first: Loud;
+	second: Loud;
 };
 
 type Holder = struct {
-    inner: Loud;
-    count: usize;
+	inner: Loud;
+	count: usize;
 };
 
 impl Holder {
-    method into(from: Option(usize)) -> Option(Loud) {
-        from.map(fn(value: usize) -> Loud { print("into {value} {self.count}\n"); self.inner })
-    }
+	method into(from: Option(usize)) -> Option(Loud) {
+		from.map(fn(value: usize) -> Loud {
+			print("into {value} {self.count}\n");
+			self.inner
+		})
+	}
 }
 
 type Last = struct {
-    kept: Loud;
+	kept: Loud;
 };
 
 impl CallOnce<usize, Loud> for Last {
-    method call(value: usize) -> Loud {
-        print("last {value}\n");
-        self.kept
-    }
+	method call(value: usize) -> Loud {
+		print("last {value}\n");
+		self.kept
+	}
 }
 
 type Scale = struct {
-    by: usize;
+	by: usize;
 };
 
 impl Call<usize, usize> for Scale {
-    mut method& call(value: usize) -> usize {
-        value * self.by
-    }
+	mut method& call(value: usize) -> usize {
+		value * self.by
+	}
 }
 
 type Kept<F: CallOnce<usize, Loud>> = struct {
-    f: F;
+	f: F;
 };
 
 impl<F> Kept<F> {
-    method run() -> Loud {
-        self.f.call(1)
-    }
+	method run() -> Loud {
+		self.f.call(1)
+	}
 }
 
 trait ShrinkOnce {
-    method call(value: usize) -> usize ensures result <= value;
+	method call(value: usize) -> usize ensures result <= value;
 }
 
 fn shrunk<F: ShrinkOnce>(f: F, value: usize) -> usize ensures result <= value {
-    f(value)
+	f(value)
 }
 
 fn keep<F: CallOnce<usize, Loud>>(f: F) -> Kept<F> {
-    Kept<F> { f: f }
+	Kept<F> { f: f }
 }
 
 fn once<F: CallOnce<usize, Loud>>(f: F, value: usize) -> Loud {
-    f(value)
+	f(value)
 }
 
 fn skip<F: CallOnce<usize, Loud>>(f: F, value: usize) -> usize {
-    value
+	value
 }
 
 fn through<F: Call<usize, usize>>(f: F, value: Option(usize)) -> usize {
-    value.map(f).or(0)
+	value.map(f).or(0)
 }
 
 fn made(given: Loud) -> infer {
-    fn(value: usize) -> Loud { print("made {value}\n"); given }
+	fn(value: usize) -> Loud {
+		print("made {value}\n");
+		given
+	}
 }
 
 fn sealed(given: Loud) -> impl CallOnce<usize, Loud> {
-    fn(value: usize) -> Loud { print("sealed {value}\n"); given }
+	fn(value: usize) -> Loud {
+		print("sealed {value}\n");
+		given
+	}
 }
 
 fn fresh(value: usize) -> Loud {
-    Loud { id: value * 100 }
+	Loud { id: value * 100 }
 }
 
 fn eat(loud: Loud) {
-    print("eat {loud.id}\n");
+	print("eat {loud.id}\n");
 }
 
 fn announced(loud: Loud, port: Result(usize, str)) -> Result(Loud, String) {
-    port.map(fn(number: usize) -> Loud { print("listening on {number}\n"); loud })
-        .map_error(fn(error: str) -> String { "cannot tell the port: {error}" })
+	port.map(fn(number: usize) -> Loud {
+		print("listening on {number}\n");
+		loud
+	}).map_error(fn(error: str) -> String { "cannot tell the port: {error}" })
 }
 
 fn main() {
-    let a = Loud { id: 1 };
-    print("once {once(fn(value: usize) -> Loud { print("called {value}\n"); a }, 7).id}\n");
-    let b = Loud { id: 2 };
-    print("skip {skip(fn(value: usize) -> Loud { b }, 8)}\n");
-    let c = Loud { id: 3 };
-    let d = Loud { id: 4 };
-    let f = fn(value: usize) -> Loud { print("read {d.id}\n"); c };
-    print("local {f(9).id}\n");
-    let e = Loud { id: 5 };
-    print("some {Option(usize)::some(5).map(fn(value: usize) -> Loud { e }).unwrap().id}\n");
-    let g = Loud { id: 6 };
-    print("none {Option(usize)::none().map(fn(value: usize) -> Loud { g }).is_some()}\n");
-    let heard = announced(Loud { id: 7 }, Result(usize, str)::ok(80));
-    let refused = announced(Loud { id: 8 }, Result(usize, str)::err("closed"));
-    if heard is Ok && refused is Err {
-        print("ok {heard.unwrap().id} err {refused.error()}\n");
-    }
-    print("kept {keep(fn(value: usize) -> Loud { Loud { id: 9 + value } }).run().id}\n");
-    print("named {keep(fresh).run().id}\n");
-    let m = made(Loud { id: 11 });
-    print("made {m(3).id}\n");
-    let s = sealed(Loud { id: 12 });
-    print("sealed {s(4).id}\n");
-    let unused = sealed(Loud { id: 13 });
-    let h = Loud { id: 14 };
-    let inner = fn(value: usize) -> Loud { h };
-    let outer = fn(value: usize) -> Loud { inner(value + 1) };
-    print("outer {outer(1).id}\n");
-    let i = Loud { id: 15 };
-    let nest = fn(value: usize) -> Loud { let deep = fn(more: usize) -> Loud { print("deep {more}\n"); i }; deep(value + 1) };
-    print("nest {nest(1).id}\n");
-    let j = Loud { id: 16 };
-    let branch = fn(value: usize) -> usize { if value == 0 { eat(j); 1 } else { 2 } };
-    print("branch {branch(1)}\n");
-    let total: usize = 0;
-    let k = Loud { id: 17 };
-    let both = fn(value: usize) { total += value; eat(k); };
-    both(5);
-    print("total {total}\n");
-    let pair = Pair { first: Loud { id: 18 }, second: Loud { id: 19 } };
-    let part = fn(value: usize) -> Loud { pair.first };
-    print("part {part(1).id}\n");
-    print("holder {Holder { inner: Loud { id: 20 }, count: 7 }.into(Option(usize)::some(1)).unwrap().id}\n");
-    print("holder {Holder { inner: Loud { id: 21 }, count: 8 }.into(Option(usize)::none()).is_some()}\n");
-    for turn in 0..2 {
-        let each = Loud { id: 30 + turn };
-        let taken = fn(value: usize) { eat(each); };
-        if turn == 1 {
-            taken(turn);
-        }
-    }
-    print("last {Option(usize)::some(3).map(Last { kept: Loud { id: 40 } }).unwrap().id}\n");
-    print("last {Option(usize)::none().map(Last { kept: Loud { id: 41 } }).is_some()}\n");
-    let by: usize = 3;
-    print("again {Option(usize)::some(4).map(Scale { by: 3 }).or(0)} {through(fn(value: usize) -> usize { value * by }, Option(usize)::some(4))} {through(Scale { by: 5 }, Option(usize)::some(4))}\n");
-    let l = Loud { id: 50 };
-    let floor: usize = 2;
-    print("shrunk {shrunk(fn(value: usize) -> usize ensures result <= value { eat(l); value }, 5)} {shrunk(fn(value: usize) -> usize ensures result <= value { if value > floor { value - 1 } else { value } }, 5)}\n");
-    print("end\n");
+	let a = Loud { id: 1 };
+	print("once {once(fn(value: usize) -> Loud { print("called {value}\n"); a }, 7).id}\n");
+	let b = Loud { id: 2 };
+	print("skip {skip(fn(value: usize) -> Loud { b }, 8)}\n");
+	let c = Loud { id: 3 };
+	let d = Loud { id: 4 };
+	let f = fn(value: usize) -> Loud {
+		print("read {d.id}\n");
+		c
+	};
+	print("local {f(9).id}\n");
+	let e = Loud { id: 5 };
+	print("some {Option(usize)::some(5).map(fn(value: usize) -> Loud { e }).unwrap().id}\n");
+	let g = Loud { id: 6 };
+	print("none {Option(usize)::none().map(fn(value: usize) -> Loud { g }).is_some()}\n");
+	let heard = announced(Loud { id: 7 }, Result(usize, str)::ok(80));
+	let refused = announced(Loud { id: 8 }, Result(usize, str)::err("closed"));
+	if heard is Ok && refused is Err {
+		print("ok {heard.unwrap().id} err {refused.error()}\n");
+	}
+	print("kept {keep(fn(value: usize) -> Loud { Loud { id: 9 + value } }).run().id}\n");
+	print("named {keep(fresh).run().id}\n");
+	let m = made(Loud { id: 11 });
+	print("made {m(3).id}\n");
+	let s = sealed(Loud { id: 12 });
+	print("sealed {s(4).id}\n");
+	let unused = sealed(Loud { id: 13 });
+	let h = Loud { id: 14 };
+	let inner = fn(value: usize) -> Loud { h };
+	let outer = fn(value: usize) -> Loud { inner(value + 1) };
+	print("outer {outer(1).id}\n");
+	let i = Loud { id: 15 };
+	let nest = fn(value: usize) -> Loud {
+		let deep = fn(more: usize) -> Loud {
+			print("deep {more}\n");
+			i
+		};
+		deep(value + 1)
+	};
+	print("nest {nest(1).id}\n");
+	let j = Loud { id: 16 };
+	let branch = fn(value: usize) -> usize {
+		if value == 0 {
+			eat(j);
+			1
+		} else {
+			2
+		}
+	};
+	print("branch {branch(1)}\n");
+	let total: usize = 0;
+	let k = Loud { id: 17 };
+	let both = fn(value: usize) {
+		total += value;
+		eat(k);
+	};
+	both(5);
+	print("total {total}\n");
+	let pair = Pair { first: Loud { id: 18 }, second: Loud { id: 19 } };
+	let part = fn(value: usize) -> Loud { pair.first };
+	print("part {part(1).id}\n");
+	print(
+		"holder {Holder { inner: Loud { id: 20 }, count: 7 }.into(Option(usize)::some(1)).unwrap().id}\n"
+	);
+	print(
+		"holder {Holder { inner: Loud { id: 21 }, count: 8 }.into(Option(usize)::none()).is_some()}\n"
+	);
+	for turn in 0..2 {
+		let each = Loud { id: 30 + turn };
+		let taken = fn(value: usize) {
+			eat(each);
+		};
+		if turn == 1 {
+			taken(turn);
+		}
+	}
+	print("last {Option(usize)::some(3).map(Last { kept: Loud { id: 40 } }).unwrap().id}\n");
+	print("last {Option(usize)::none().map(Last { kept: Loud { id: 41 } }).is_some()}\n");
+	let by: usize = 3;
+	print(
+		"again {Option(usize)::some(4).map(Scale { by: 3 }).or(0)} {through(fn(value: usize) -> usize { value * by }, Option(usize)::some(4))} {through(Scale { by: 5 }, Option(usize)::some(4))}\n"
+	);
+	let l = Loud { id: 50 };
+	let floor: usize = 2;
+	print(
+		"shrunk {shrunk(fn(value: usize) -> usize ensures result <= value { eat(l); value }, 5)} {shrunk(fn(value: usize) -> usize ensures result <= value { if value > floor { value - 1 } else { value } }, 5)}\n"
+	);
+	print("end\n");
 }

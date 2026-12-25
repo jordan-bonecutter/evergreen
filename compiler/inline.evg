@@ -3,301 +3,350 @@ use place::Place;
 use program::Program;
 
 type Inline = struct {
-    program: &mut Program;
-    states: Vec(usize);
-    sites: Vec(usize);
-    callers: Vec(Option(usize));
-    shared: Vec(bool);
-    returns: Vec(bool);
-    apart: Vec(bool);
-    called: Vec(bool);
-    roomy: bool;
-    looping: Vec(bool);
-    caller: usize;
-    addressed: Vec(bool);
-    read: Vec(bool);
-    places: Vec(Place);
-    output: Vec(Inst);
+	program: &mut Program;
+	states: Vec(usize);
+	sites: Vec(usize);
+	callers: Vec(Option(usize));
+	shared: Vec(bool);
+	returns: Vec(bool);
+	apart: Vec(bool);
+	called: Vec(bool);
+	roomy: bool;
+	looping: Vec(bool);
+	caller: usize;
+	addressed: Vec(bool);
+	read: Vec(bool);
+	places: Vec(Place);
+	output: Vec(Inst);
 };
 
 impl Inline {
-    const UNSEEN = 0;
-    const OPEN = 1;
-    const SMALL = 2;
-    const LEAF = 3;
-    const LARGE = 4;
-    const HOT = 5;
-    const LIMIT = 25;
-    const ALONE = 300;
-    const GROWTH = 100;
-    const OWN = 128;
+	const UNSEEN = 0;
+	const OPEN = 1;
+	const SMALL = 2;
+	const LEAF = 3;
+	const LARGE = 4;
+	const HOT = 5;
+	const LIMIT = 25;
+	const ALONE = 300;
+	const GROWTH = 100;
+	const OWN = 128;
 
-    fn new(program: &mut Program, apart: Vec(bool)) -> Self {
-        let sites = Vec(usize)::filled(0, program.routines.len);
-        let callers = Vec(Option(usize))::filled(Option(usize)::none(), program.routines.len);
-        let shared = Vec(bool)::filled(false, program.routines.len);
-        let returns = Vec(bool)::new();
-        let reached = reachable(program);
-        for i in 0..program.routines.len {
-            returns.push(program.routines[i].returns());
-            let insts = &program.routines[i].insts;
-            for j in 0..insts.len {
-                if insts[j].kind == Inst::CALL && *reached.try_index(i).unwrap() {
-                    let callee = insts[j].number;
-                    *sites.try_index(callee).unwrap() += 1;
-                    let first = *callers.try_index(callee).unwrap();
-                    if first.is_none() {
-                        *callers.try_index(callee).unwrap() = Option(usize)::some(i);
-                    } else if first.unwrap() != i {
-                        *shared.try_index(callee).unwrap() = true;
-                    }
-                }
-            }
-        }
-        Self {
-            sites: sites,
-            callers: callers,
-            shared: shared,
-            returns: returns,
-            apart: apart,
-            called: Vec(bool)::filled(false, program.routines.len),
-            roomy: false,
-            looping: Vec(bool)::new(),
-            states: Vec(usize)::filled(UNSEEN, program.routines.len),
-            program: program,
-            caller: 0,
-            addressed: Vec(bool)::new(),
-            read: Vec(bool)::filled(false, program.data.len),
-            places: Vec(Place)::new(),
-            output: Vec(Inst)::new(),
-        }
-    }
+	fn new(program: &mut Program, apart: Vec(bool)) -> Self {
+		let sites = Vec(usize)::filled(0, program.routines.len);
+		let callers = Vec(Option(usize))::filled(Option(usize)::none(), program.routines.len);
+		let shared = Vec(bool)::filled(false, program.routines.len);
+		let returns = Vec(bool)::new();
+		let reached = reachable(program);
+		for i in 0..program.routines.len {
+			returns.push(program.routines[i].returns());
+			let insts = &program.routines[i].insts;
+			for j in 0..insts.len {
+				if insts[j].kind == Inst::CALL && *reached.try_index(i).unwrap() {
+					let callee = insts[j].number;
+					*sites.try_index(callee).unwrap() += 1;
+					let first = *callers.try_index(callee).unwrap();
+					if first.is_none() {
+						*callers.try_index(callee).unwrap() = Option(usize)::some(i);
+					} else if first.unwrap() != i {
+						*shared.try_index(callee).unwrap() = true;
+					}
+				}
+			}
+		}
+		Self {
+			sites: sites,
+			callers: callers,
+			shared: shared,
+			returns: returns,
+			apart: apart,
+			called: Vec(bool)::filled(false, program.routines.len),
+			roomy: false,
+			looping: Vec(bool)::new(),
+			states: Vec(usize)::filled(UNSEEN, program.routines.len),
+			program: program,
+			caller: 0,
+			addressed: Vec(bool)::new(),
+			read: Vec(bool)::filled(false, program.data.len),
+			places: Vec(Place)::new(),
+			output: Vec(Inst)::new(),
+		}
+	}
 
-    mut method& all() {
-        self.settle(0);
-        *self.called.try_index(0).unwrap() = true;
-        self.prune();
-    }
+	mut method& all() {
+		self.settle(0);
+		*self.called.try_index(0).unwrap() = true;
+		self.prune();
+	}
 
-    mut method& settle(index: usize) {
-        *self.states.try_index(index).unwrap() = OPEN;
-        for i in 0..self.program.routines.try_index(index).unwrap().insts.len {
-            let inst = *self.program.routines.try_index(index).unwrap().insts.try_index(i).unwrap();
-            if inst.kind == Inst::CALL && *self.states.try_index(inst.number).unwrap() == UNSEEN {
-                self.settle(inst.number);
-            }
-        }
-        self.roomy = self.grown(index) > LIMIT;
-        self.rewrite(index);
-        let routine = self.program.routines.try_index(index).unwrap();
-        let length = routine.insts.len;
-        let spare = length <= ALONE && length * *self.sites.try_index(index).unwrap() <= length + GROWTH && self.leaf(index);
-        *self.states.try_index(index).unwrap() = if *self.called.try_index(index).unwrap() || !*self.returns.try_index(index).unwrap() || *self.apart.try_index(index).unwrap() { LARGE } else if length <= LIMIT { SMALL } else if spare { LEAF } else if length <= OWN && self.alone(index) { HOT } else { LARGE };
-    }
+	mut method& settle(index: usize) {
+		*self.states.try_index(index).unwrap() = OPEN;
+		for i in 0..self.program.routines.try_index(index).unwrap().insts.len {
+			let inst = *self.program.routines.try_index(index).unwrap().insts.try_index(i).unwrap();
+			if inst.kind == Inst::CALL && *self.states.try_index(inst.number).unwrap() == UNSEEN {
+				self.settle(inst.number);
+			}
+		}
+		self.roomy = self.grown(index) > LIMIT;
+		self.rewrite(index);
+		let routine = self.program.routines.try_index(index).unwrap();
+		let length = routine.insts.len;
+		let spare = length <= ALONE
+			&& length * *self.sites.try_index(index).unwrap() <= length + GROWTH
+			&& self.leaf(index);
+		*self.states.try_index(index).unwrap() = if *self.called.try_index(index).unwrap()
+			|| !*self.returns.try_index(index).unwrap()
+			|| *self.apart.try_index(index).unwrap()
+		{
+			LARGE
+		} else if length <= LIMIT {
+			SMALL
+		} else if spare {
+			LEAF
+		} else if length <= OWN && self.alone(index) {
+			HOT
+		} else {
+			LARGE
+		};
+	}
 
-    method& alone(index: usize) -> bool {
-        let caller = *self.callers.try_index(index).unwrap();
-        caller.is_some() && caller.unwrap() != index && !*self.shared.try_index(index).unwrap()
-    }
+	method& alone(index: usize) -> bool {
+		let caller = *self.callers.try_index(index).unwrap();
+		caller.is_some() && caller.unwrap() != index && !*self.shared.try_index(index).unwrap()
+	}
 
-    method& inherited(spliced: usize, callee: usize) -> bool {
-        let caller = *self.callers.try_index(callee).unwrap();
-        self.looping.len != 0 && *self.looping.last() && *self.states.try_index(callee).unwrap() == HOT && *self.sites.try_index(callee).unwrap() == 1 && *self.sites.try_index(spliced).unwrap() == 1 && caller.is_some() && caller.unwrap() == spliced
-    }
+	method& inherited(spliced: usize, callee: usize) -> bool {
+		let caller = *self.callers.try_index(callee).unwrap();
+		self.looping.len != 0
+			&& *self.looping.last()
+			&& *self.states.try_index(callee).unwrap() == HOT
+			&& *self.sites.try_index(callee).unwrap() == 1
+			&& *self.sites.try_index(spliced).unwrap() == 1
+			&& caller.is_some()
+			&& caller.unwrap() == spliced
+	}
 
-    method& leaf(index: usize) -> bool {
-        let insts = &self.program.routines.try_index(index).unwrap().insts;
-        for i in 0..insts.len {
-            if insts[i].kind == Inst::CALL && *self.returns.try_index(insts[i].number).unwrap() {
-                return false;
-            }
-        }
-        true
-    }
+	method& leaf(index: usize) -> bool {
+		let insts = &self.program.routines.try_index(index).unwrap().insts;
+		for i in 0..insts.len {
+			if insts[i].kind == Inst::CALL && *self.returns.try_index(insts[i].number).unwrap() {
+				return false;
+			}
+		}
+		true
+	}
 
-    method& grown(index: usize) -> usize {
-        let insts = &self.program.routines.try_index(index).unwrap().insts;
-        let length = insts.len;
-        for i in 0..insts.len {
-            if insts[i].kind == Inst::CALL && *self.states.try_index(insts[i].number).unwrap() == SMALL {
-                length += self.program.routines.try_index(insts[i].number).unwrap().insts.len;
-            }
-        }
-        length
-    }
+	method& grown(index: usize) -> usize {
+		let insts = &self.program.routines.try_index(index).unwrap().insts;
+		let length = insts.len;
+		for i in 0..insts.len {
+			if insts[i].kind == Inst::CALL
+				&& *self.states.try_index(insts[i].number).unwrap() == SMALL
+			{
+				length += self.program.routines.try_index(insts[i].number).unwrap().insts.len;
+			}
+		}
+		length
+	}
 
-    mut method& rewrite(index: usize) {
-        let insts = self.program.routines.try_index(index).unwrap().insts.take();
-        self.caller = index;
-        self.addressed = Vec(bool)::filled(false, self.program.routines.try_index(index).unwrap().slots.len);
-        for i in 0..insts.len {
-            if insts[i].kind == Inst::ADDRESS {
-                *self.addressed.try_index(insts[i].from.slot).unwrap() = true;
-            } else if insts[i].kind == Inst::DATA_ADDRESS {
-                *self.read.try_index(insts[i].number).unwrap() = true;
-            }
-        }
-        self.looping.clear();
-        for i in 0..insts.len {
-            self.step(insts[i]);
-            if insts[i].opens() {
-                self.looping.push(insts[i].kind == Inst::LOOP || (self.looping.len != 0 && *self.looping.last()));
-            } else if insts[i].kind == Inst::END {
-                self.looping.pop();
-            }
-        }
-        self.program.routines.try_index(index).unwrap().insts = self.output.take();
-    }
+	mut method& rewrite(index: usize) {
+		let insts = self.program.routines.try_index(index).unwrap().insts.take();
+		self.caller = index;
+		self.addressed = Vec(bool)::filled(
+			false,
+			self.program.routines.try_index(index).unwrap().slots.len,
+		);
+		for i in 0..insts.len {
+			if insts[i].kind == Inst::ADDRESS {
+				*self.addressed.try_index(insts[i].from.slot).unwrap() = true;
+			} else if insts[i].kind == Inst::DATA_ADDRESS {
+				*self.read.try_index(insts[i].number).unwrap() = true;
+			}
+		}
+		self.looping.clear();
+		for i in 0..insts.len {
+			self.step(insts[i]);
+			if insts[i].opens() {
+				self.looping.push(
+					insts[i].kind == Inst::LOOP || (self.looping.len != 0 && *self.looping.last())
+				);
+			} else if insts[i].kind == Inst::END {
+				self.looping.pop();
+			}
+		}
+		self.program.routines.try_index(index).unwrap().insts = self.output.take();
+	}
 
-    mut method& step(inst: Inst) {
-        if inst.kind != Inst::CALL {
-            self.output.push(inst);
-        } else if *self.states.try_index(inst.number).unwrap() == SMALL || (self.roomy && *self.states.try_index(inst.number).unwrap() == LEAF) || (*self.states.try_index(inst.number).unwrap() == HOT && self.looping.len != 0 && *self.looping.last()) {
-            self.splice(inst);
-        } else {
-            *self.called.try_index(inst.number).unwrap() = true;
-            self.output.push(inst);
-        }
-    }
+	mut method& step(inst: Inst) {
+		if inst.kind != Inst::CALL {
+			self.output.push(inst);
+		} else if *self.states.try_index(inst.number).unwrap() == SMALL
+			|| (self.roomy && *self.states.try_index(inst.number).unwrap() == LEAF)
+			|| (*self.states.try_index(inst.number).unwrap() == HOT
+				&& self.looping.len != 0
+				&& *self.looping.last())
+		{
+			self.splice(inst);
+		} else {
+			*self.called.try_index(inst.number).unwrap() = true;
+			self.output.push(inst);
+		}
+	}
 
-    mut method& splice(call: Inst) {
-        self.place_slots(call);
-        self.output.push(Inst::mark(Inst::BLOCK));
-        let depth: usize = 0;
-        for i in 0..self.program.routines.try_index(call.number).unwrap().insts.len {
-            let inst = self.relocated(*self.program.routines.try_index(call.number).unwrap().insts.try_index(i).unwrap());
-            if inst.opens() {
-                depth += 1;
-            }
-            if inst.kind == Inst::END {
-                depth -= 1;
-            }
-            if inst.kind == Inst::RETURN {
-                self.copy(call.to, inst.from, inst.size);
-                self.output.push(Inst::branch(depth));
-            } else if inst.kind == Inst::CALL && self.roomy && *self.states.try_index(inst.number).unwrap() == LEAF {
-                let outer = self.places.take();
-                self.splice(inst);
-                self.places = outer;
-            } else if inst.kind == Inst::CALL && self.inherited(call.number, inst.number) {
-                *self.called.try_index(inst.number).unwrap() = false;
-                let outer = self.places.take();
-                self.splice(inst);
-                self.places = outer;
-            } else {
-                self.output.push(inst);
-            }
-        }
-        if self.output.last().kind == Inst::BRANCH {
-            self.output.pop();
-        }
-        self.output.push(Inst::mark(Inst::END));
-    }
+	mut method& splice(call: Inst) {
+		self.place_slots(call);
+		self.output.push(Inst::mark(Inst::BLOCK));
+		let depth: usize = 0;
+		for i in 0..self.program.routines.try_index(call.number).unwrap().insts.len {
+			let inst = self.relocated(
+				*self.program.routines.try_index(call.number).unwrap().insts.try_index(i).unwrap()
+			);
+			if inst.opens() {
+				depth += 1;
+			}
+			if inst.kind == Inst::END {
+				depth -= 1;
+			}
+			if inst.kind == Inst::RETURN {
+				self.copy(call.to, inst.from, inst.size);
+				self.output.push(Inst::branch(depth));
+			} else if inst.kind == Inst::CALL
+				&& self.roomy
+				&& *self.states.try_index(inst.number).unwrap() == LEAF
+			{
+				let outer = self.places.take();
+				self.splice(inst);
+				self.places = outer;
+			} else if inst.kind == Inst::CALL && self.inherited(call.number, inst.number) {
+				*self.called.try_index(inst.number).unwrap() = false;
+				let outer = self.places.take();
+				self.splice(inst);
+				self.places = outer;
+			} else {
+				self.output.push(inst);
+			}
+		}
+		if self.output.last().kind == Inst::BRANCH {
+			self.output.pop();
+		}
+		self.output.push(Inst::mark(Inst::END));
+	}
 
-    mut method& place_slots(call: Inst) {
-        let returned = self.program.routines.try_index(call.number).unwrap().returned_slot();
-        self.places.clear();
-        for i in 0..self.program.routines.try_index(call.number).unwrap().slots.len {
-            let place = if i < call.count && self.lends(call, i) {
-                self.program.arguments.try_index(call.list + i).unwrap().place
-            } else if returned.is_some() && returned.unwrap() == i {
-                call.to
-            } else {
-                self.fresh(call.number, i)
-            };
-            self.places.push(place);
-        }
-        for i in 0..call.count {
-            let argument = *self.program.arguments.try_index(call.list + i).unwrap();
-            self.copy(*self.places.try_index(i).unwrap(), argument.place, argument.size);
-        }
-    }
+	mut method& place_slots(call: Inst) {
+		let returned = self.program.routines.try_index(call.number).unwrap().returned_slot();
+		self.places.clear();
+		for i in 0..self.program.routines.try_index(call.number).unwrap().slots.len {
+			let place = if i < call.count && self.lends(call, i) {
+				self.program.arguments.try_index(call.list + i).unwrap().place
+			} else if returned.is_some() && returned.unwrap() == i {
+				call.to
+			} else {
+				self.fresh(call.number, i)
+			};
+			self.places.push(place);
+		}
+		for i in 0..call.count {
+			let argument = *self.program.arguments.try_index(call.list + i).unwrap();
+			self.copy(*self.places.try_index(i).unwrap(), argument.place, argument.size);
+		}
+	}
 
-    method& lends(call: Inst, parameter: usize) -> bool {
-        let lent = self.program.arguments.try_index(call.list + parameter).unwrap().place.slot;
-        lent < self.addressed.len && !self.addressed[lent] && !self.program.routines.try_index(call.number).unwrap().changes(parameter)
-    }
+	method& lends(call: Inst, parameter: usize) -> bool {
+		let lent = self.program.arguments.try_index(call.list + parameter).unwrap().place.slot;
+		lent < self.addressed.len
+			&& !self.addressed[lent]
+			&& !self.program.routines.try_index(call.number).unwrap().changes(parameter)
+	}
 
-    mut method& fresh(callee: usize, slot: usize) -> Place {
-        let storage = *self.program.routines.try_index(callee).unwrap().slots.try_index(slot).unwrap();
-        storage.incoming = Option(usize)::none();
-        self.program.routines.try_index(self.caller).unwrap().slots.push(storage);
-        Place { slot: self.program.routines.try_index(self.caller).unwrap().slots.len - 1, offset: 0 }
-    }
+	mut method& fresh(callee: usize, slot: usize) -> Place {
+		let storage = *self.program.routines
+			.try_index(callee)
+			.unwrap().slots
+			.try_index(slot)
+			.unwrap();
+		storage.incoming = Option(usize)::none();
+		self.program.routines.try_index(self.caller).unwrap().slots.push(storage);
+		Place {
+			slot: self.program.routines.try_index(self.caller).unwrap().slots.len - 1,
+			offset: 0,
+		}
+	}
 
-    mut method& copy(to: Place, from: Place, size: usize) {
-        if to != from {
-            self.output.push(Inst::copy(to, from, size));
-        }
-    }
+	mut method& copy(to: Place, from: Place, size: usize) {
+		if to != from {
+			self.output.push(Inst::copy(to, from, size));
+		}
+	}
 
-    mut method& relocated(inst: Inst) -> Inst {
-        inst.to = inst.to.within(*self.places.try_index(inst.to.slot).unwrap());
-        inst.from = inst.from.within(*self.places.try_index(inst.from.slot).unwrap());
-        inst.pointer = inst.pointer.within(*self.places.try_index(inst.pointer.slot).unwrap());
-        if inst.kind == Inst::OP || inst.kind == Inst::CALL {
-            inst.list = self.relocated_arguments(inst);
-        }
-        inst
-    }
+	mut method& relocated(inst: Inst) -> Inst {
+		inst.to = inst.to.within(*self.places.try_index(inst.to.slot).unwrap());
+		inst.from = inst.from.within(*self.places.try_index(inst.from.slot).unwrap());
+		inst.pointer = inst.pointer.within(*self.places.try_index(inst.pointer.slot).unwrap());
+		if inst.kind == Inst::OP || inst.kind == Inst::CALL {
+			inst.list = self.relocated_arguments(inst);
+		}
+		inst
+	}
 
-    mut method& relocated_arguments(inst: Inst) -> usize {
-        let list = self.program.arguments.len;
-        for i in 0..inst.count {
-            let argument = *self.program.arguments.try_index(inst.list + i).unwrap();
-            argument.place = argument.place.within(*self.places.try_index(argument.place.slot).unwrap());
-            self.program.arguments.push(argument);
-        }
-        list
-    }
+	mut method& relocated_arguments(inst: Inst) -> usize {
+		let list = self.program.arguments.len;
+		for i in 0..inst.count {
+			let argument = *self.program.arguments.try_index(inst.list + i).unwrap();
+			argument.place = argument.place.within(
+				*self.places.try_index(argument.place.slot).unwrap()
+			);
+			self.program.arguments.push(argument);
+		}
+		list
+	}
 
-    mut method& prune() {
-        let numbers = Vec(usize)::new();
-        let kept: usize = 0;
-        for i in 0..self.states.len {
-            numbers.push(kept);
-            if *self.called.try_index(i).unwrap() {
-                self.program.routines.swap(kept, i);
-                kept += 1;
-            }
-        }
-        self.program.routines.truncate(kept);
-        let data = self.program.data.take();
-        let moved = Vec(usize)::new();
-        for i in 0..data.len {
-            moved.push(self.program.data.len);
-            if *self.read.try_index(i).unwrap() {
-                self.program.data.push(data[i]);
-            }
-        }
-        for i in 0..kept {
-            let insts = &mut self.program.routines.try_index(i).unwrap().insts;
-            for j in 0..insts.len {
-                if insts[j].kind == Inst::CALL {
-                    insts[j].number = *numbers.try_index(insts[j].number).unwrap();
-                } else if insts[j].kind == Inst::DATA_ADDRESS {
-                    insts[j].number = *moved.try_index(insts[j].number).unwrap();
-                }
-            }
-        }
-    }
+	mut method& prune() {
+		let numbers = Vec(usize)::new();
+		let kept: usize = 0;
+		for i in 0..self.states.len {
+			numbers.push(kept);
+			if *self.called.try_index(i).unwrap() {
+				self.program.routines.swap(kept, i);
+				kept += 1;
+			}
+		}
+		self.program.routines.truncate(kept);
+		let data = self.program.data.take();
+		let moved = Vec(usize)::new();
+		for i in 0..data.len {
+			moved.push(self.program.data.len);
+			if *self.read.try_index(i).unwrap() {
+				self.program.data.push(data[i]);
+			}
+		}
+		for i in 0..kept {
+			let insts = &mut self.program.routines.try_index(i).unwrap().insts;
+			for j in 0..insts.len {
+				if insts[j].kind == Inst::CALL {
+					insts[j].number = *numbers.try_index(insts[j].number).unwrap();
+				} else if insts[j].kind == Inst::DATA_ADDRESS {
+					insts[j].number = *moved.try_index(insts[j].number).unwrap();
+				}
+			}
+		}
+	}
 }
 
 fn reachable(program: &Program) -> Vec(bool) {
-    let reached = Vec(bool)::filled(false, program.routines.len);
-    let work = Vec(usize)::new();
-    *reached.try_index(0).unwrap() = true;
-    work.push(0);
-    while work.len != 0 {
-        let index = work.pop().unwrap();
-        let insts = &program.routines.try_index(index).unwrap().insts;
-        for j in 0..insts.len {
-            let callee = insts[j].number;
-            if insts[j].kind == Inst::CALL && !*reached.try_index(callee).unwrap() {
-                *reached.try_index(callee).unwrap() = true;
-                work.push(callee);
-            }
-        }
-    }
-    reached
+	let reached = Vec(bool)::filled(false, program.routines.len);
+	let work = Vec(usize)::new();
+	*reached.try_index(0).unwrap() = true;
+	work.push(0);
+	while work.len != 0 {
+		let index = work.pop().unwrap();
+		let insts = &program.routines.try_index(index).unwrap().insts;
+		for j in 0..insts.len {
+			let callee = insts[j].number;
+			if insts[j].kind == Inst::CALL && !*reached.try_index(callee).unwrap() {
+				*reached.try_index(callee).unwrap() = true;
+				work.push(callee);
+			}
+		}
+	}
+	reached
 }

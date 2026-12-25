@@ -23,223 +23,233 @@ use std::ui::native::stage::Stage;
 const SLOP: f32 = 24.0;
 
 type Session<M: Copy, W: Future, A: App<M> + Outside<W>> = struct {
-    stage: Stage<M, A>;
-    display: EglDisplay;
-    window: Option<Window>;
-    drawing: Option<Drawing>;
-    queue: Option<InputQueue>;
-    content: Option<ContentRect>;
-    down: Option<(f32, f32)>;
-    tasks: Driven<W>;
-    listening: Vec<isize>;
-    posted: bool;
-    ended: bool;
+	stage: Stage<M, A>;
+	display: EglDisplay;
+	window: Option<Window>;
+	drawing: Option<Drawing>;
+	queue: Option<InputQueue>;
+	content: Option<ContentRect>;
+	down: Option<(f32, f32)>;
+	tasks: Driven<W>;
+	listening: Vec<isize>;
+	posted: bool;
+	ended: bool;
 } where W::Out == M;
 
 fn near(from: (f32, f32), x: f32, y: f32) -> bool {
-    (from.0 - x).abs() < SLOP && (from.1 - y).abs() < SLOP
+	(from.0 - x).abs() < SLOP && (from.1 - y).abs() < SLOP
 }
 
 impl<M, W, A> Session<M, W, A> {
-    fn new(stage: Stage<M, A>, tasks: Driven<W>) -> Self {
-        Self {
-            stage: stage,
-            display: egl::display(),
-            window: Option<Window>::none(),
-            drawing: Option<Drawing>::none(),
-            queue: Option<InputQueue>::none(),
-            content: Option<ContentRect>::none(),
-            down: Option<(f32, f32)>::none(),
-            tasks: tasks,
-            listening: Vec<isize>::new(),
-            posted: false,
-            ended: false,
-        }
-    }
+	fn new(stage: Stage<M, A>, tasks: Driven<W>) -> Self {
+		Self {
+			stage: stage,
+			display: egl::display(),
+			window: Option<Window>::none(),
+			drawing: Option<Drawing>::none(),
+			queue: Option<InputQueue>::none(),
+			content: Option<ContentRect>::none(),
+			down: Option<(f32, f32)>::none(),
+			tasks: tasks,
+			listening: Vec<isize>::new(),
+			posted: false,
+			ended: false,
+		}
+	}
 
-    mut method& ask(address: usize) {
-        let frames = choreographer::instance();
-        if !self.posted && frames != 0 {
-            choreographer::post_frame(frames, FRAME, address);
-            self.posted = true;
-        }
-    }
+	mut method& ask(address: usize) {
+		let frames = choreographer::instance();
+		if !self.posted && frames != 0 {
+			choreographer::post_frame(frames, FRAME, address);
+			self.posted = true;
+		}
+	}
 
-    mut method& open(window: Window, address: usize) {
-        self.close();
-        self.window = Option<Window>::some(window);
-        self.drawing = Drawing::open(self.display, window, &mut self.stage.glyphs.atlas);
-        if self.drawing is None {
-            say("no surface\0");
-        }
-        self.ask(address);
-    }
+	mut method& open(window: Window, address: usize) {
+		self.close();
+		self.window = Option<Window>::some(window);
+		self.drawing = Drawing::open(self.display, window, &mut self.stage.glyphs.atlas);
+		if self.drawing is None {
+			say("no surface\0");
+		}
+		self.ask(address);
+	}
 
-    mut method& close() {
-        if self.drawing is Some {
-            self.drawing.take().close(self.display);
-        }
-    }
+	mut method& close() {
+		if self.drawing is Some {
+			self.drawing.take().close(self.display);
+		}
+	}
 
-    mut method& window_destroyed() {
-        self.close();
-        self.window = Option<Window>::none();
-    }
+	mut method& window_destroyed() {
+		self.close();
+		self.window = Option<Window>::none();
+	}
 
-    mut method& redraw(address: usize) {
-        if self.drawing is Some {
-            self.drawing.get().fresh = true;
-        }
-        self.ask(address);
-    }
+	mut method& redraw(address: usize) {
+		if self.drawing is Some {
+			self.drawing.get().fresh = true;
+		}
+		self.ask(address);
+	}
 
-    mut method& frame(address: usize) {
-        self.posted = false;
-        if self.drawing is None || self.window is None {
-            return;
-        }
-        let window = *self.window.get();
-        let surface = self.drawing.get().surface;
-        let width = egl::width(self.display, surface);
-        let height = egl::height(self.display, surface);
-        let area = self.area(width, height);
-        let changed = self.stage.frame(area.width, area.height);
-        let drawing = self.drawing.get();
-        if !changed && !drawing.fresh {
-            return;
-        }
-        if !drawing.show(self.display, &self.stage.batch, &mut self.stage.glyphs.atlas, area, height) && egl::error() == egl::CONTEXT_LOST {
-            self.open(window, address);
-        } else if width != window.width() || height != window.height() {
-            self.redraw(address);
-        }
-    }
+	mut method& frame(address: usize) {
+		self.posted = false;
+		if self.drawing is None || self.window is None {
+			return;
+		}
+		let window = *self.window.get();
+		let surface = self.drawing.get().surface;
+		let width = egl::width(self.display, surface);
+		let height = egl::height(self.display, surface);
+		let area = self.area(width, height);
+		let changed = self.stage.frame(area.width, area.height);
+		let drawing = self.drawing.get();
+		if !changed && !drawing.fresh {
+			return;
+		}
+		if !drawing.show(
+			self.display,
+			&self.stage.batch,
+			&mut self.stage.glyphs.atlas,
+			area,
+			height,
+		)
+			&& egl::error() == egl::CONTEXT_LOST
+		{
+			self.open(window, address);
+		} else if width != window.width() || height != window.height() {
+			self.redraw(address);
+		}
+	}
 
-    method& origin() -> (f32, f32) {
-        if self.window is None {
-            return (0.0, 0.0);
-        }
-        let window = *self.window.get();
-        let area = self.area(window.width(), window.height());
-        (area.x.into_f32(), area.y.into_f32())
-    }
+	method& origin() -> (f32, f32) {
+		if self.window is None {
+			return (0.0, 0.0);
+		}
+		let window = *self.window.get();
+		let area = self.area(window.width(), window.height());
+		(area.x.into_f32(), area.y.into_f32())
+	}
 
-    method& area(width: usize, height: usize) -> Area {
-        if self.content is None {
-            return Area { x: 0, y: 0, width: width, height: height };
-        }
-        let content = *self.content.get();
-        let x = (content.left.max(0).into_usize()).min(width);
-        let y = (content.top.max(0).into_usize()).min(height);
-        let right = (content.right.max(0).into_usize()).min(width).max(x);
-        let bottom = (content.bottom.max(0).into_usize()).min(height).max(y);
-        Area { x: x, y: y, width: right - x, height: bottom - y }
-    }
+	method& area(width: usize, height: usize) -> Area {
+		if self.content is None {
+			return Area { x: 0, y: 0, width: width, height: height };
+		}
+		let content = *self.content.get();
+		let x = (content.left.max(0).into_usize()).min(width);
+		let y = (content.top.max(0).into_usize()).min(height);
+		let right = (content.right.max(0).into_usize()).min(width).max(x);
+		let bottom = (content.bottom.max(0).into_usize()).min(height).max(y);
+		Area { x: x, y: y, width: right - x, height: bottom - y }
+	}
 
-    mut method& listen(queue: InputQueue, address: usize) {
-        let looper = input::looper();
-        if looper is Some {
-            input::attach(queue, looper.unwrap(), INPUT, address);
-            self.queue = Option<InputQueue>::some(queue);
-        }
-    }
+	mut method& listen(queue: InputQueue, address: usize) {
+		let looper = input::looper();
+		if looper is Some {
+			input::attach(queue, looper.unwrap(), INPUT, address);
+			self.queue = Option<InputQueue>::some(queue);
+		}
+	}
 
-    mut method& deafen() {
-        if self.queue is Some {
-            input::detach(self.queue.take());
-        }
-    }
+	mut method& deafen() {
+		if self.queue is Some {
+			input::detach(self.queue.take());
+		}
+	}
 
-    mut method& input(address: usize) {
-        if self.queue is None {
-            return;
-        }
-        let queue = *self.queue.get();
-        let event = InputEvent { address: 0 };
-        while input::next(queue, &mut event) >= 0 {
-            if !input::pre_dispatch(queue, event) {
-                input::finish(queue, event, self.touch(event, address));
-            }
-        }
-    }
+	mut method& input(address: usize) {
+		if self.queue is None {
+			return;
+		}
+		let queue = *self.queue.get();
+		let event = InputEvent { address: 0 };
+		while input::next(queue, &mut event) >= 0 {
+			if !input::pre_dispatch(queue, event) {
+				input::finish(queue, event, self.touch(event, address));
+			}
+		}
+	}
 
-    mut method& touch(event: InputEvent, address: usize) -> bool {
-        if input::kind(event) != input::MOTION {
-            return false;
-        }
-        let action = input::action(event);
-        if action == input::DOWN {
-            self.down = Option<(f32, f32)>::some((input::x(event), input::y(event)));
-        } else if action == input::UP && self.down is Some {
-            let from = self.down.take();
-            let origin = self.origin();
-            if near(from, input::x(event), input::y(event)) && self.stage.tap(from.0 - origin.0, from.1 - origin.1) {
-                self.settle(address);
-            }
-        } else if action == input::CANCEL {
-            self.down = Option<(f32, f32)>::none();
-        }
-        true
-    }
+	mut method& touch(event: InputEvent, address: usize) -> bool {
+		if input::kind(event) != input::MOTION {
+			return false;
+		}
+		let action = input::action(event);
+		if action == input::DOWN {
+			self.down = Option<(f32, f32)>::some((input::x(event), input::y(event)));
+		} else if action == input::UP && self.down is Some {
+			let from = self.down.take();
+			let origin = self.origin();
+			if near(from, input::x(event), input::y(event))
+				&& self.stage.tap(from.0 - origin.0, from.1 - origin.1)
+			{
+				self.settle(address);
+			}
+		} else if action == input::CANCEL {
+			self.down = Option<(f32, f32)>::none();
+		}
+		true
+	}
 
-    mut method& start(address: usize) {
-        let found = input::looper();
-        if found is Some {
-            looper::add(found.unwrap(), self.tasks.descriptor(), WORKED, address);
-        }
-        self.settle(address);
-    }
+	mut method& start(address: usize) {
+		let found = input::looper();
+		if found is Some {
+			looper::add(found.unwrap(), self.tasks.descriptor(), WORKED, address);
+		}
+		self.settle(address);
+	}
 
-    mut method& settle(address: usize) {
-        while true {
-            let work = self.stage.app.work();
-            while work is Some {
-                self.tasks.spawn(work.unwrap());
-                work = self.stage.app.work();
-            }
-            let done = self.tasks.ready();
-            if done is None {
-                break;
-            }
-            self.stage.tell(done.unwrap());
-        }
-        let found = input::looper();
-        if found is Some {
-            let on = found.unwrap();
-            let wanted = self.stage.app.listens();
-            for i in 0..self.listening.len {
-                if !wanted.contains(&self.listening[i]) {
-                    looper::remove(on, self.listening[i]);
-                }
-            }
-            for i in 0..wanted.len {
-                if !self.listening.contains(&wanted[i]) {
-                    looper::add(on, wanted[i], HEARD, address);
-                }
-            }
-            self.listening = wanted;
-        }
-        if self.stage.changed && self.drawing is Some {
-            self.ask(address);
-        }
-    }
+	mut method& settle(address: usize) {
+		while true {
+			let work = self.stage.app.work();
+			while work is Some {
+				self.tasks.spawn(work.unwrap());
+				work = self.stage.app.work();
+			}
+			let done = self.tasks.ready();
+			if done is None {
+				break;
+			}
+			self.stage.tell(done.unwrap());
+		}
+		let found = input::looper();
+		if found is Some {
+			let on = found.unwrap();
+			let wanted = self.stage.app.listens();
+			for i in 0..self.listening.len {
+				if !wanted.contains(&self.listening[i]) {
+					looper::remove(on, self.listening[i]);
+				}
+			}
+			for i in 0..wanted.len {
+				if !self.listening.contains(&wanted[i]) {
+					looper::add(on, wanted[i], HEARD, address);
+				}
+			}
+			self.listening = wanted;
+		}
+		if self.stage.changed && self.drawing is Some {
+			self.ask(address);
+		}
+	}
 
-    mut method& hear(descriptor: isize, address: usize) {
-        self.stage.app.heard(descriptor);
-        self.stage.changed = true;
-        self.settle(address);
-    }
+	mut method& hear(descriptor: isize, address: usize) {
+		self.stage.app.heard(descriptor);
+		self.stage.changed = true;
+		self.settle(address);
+	}
 
-    mut method& forget() {
-        let found = input::looper();
-        if found is None {
-            return;
-        }
-        let on = found.unwrap();
-        for i in 0..self.listening.len {
-            looper::remove(on, self.listening[i]);
-        }
-        self.listening.clear();
-        looper::remove(on, self.tasks.descriptor());
-    }
+	mut method& forget() {
+		let found = input::looper();
+		if found is None {
+			return;
+		}
+		let on = found.unwrap();
+		for i in 0..self.listening.len {
+			looper::remove(on, self.listening[i]);
+		}
+		self.listening.clear();
+		looper::remove(on, self.tasks.descriptor());
+	}
 }

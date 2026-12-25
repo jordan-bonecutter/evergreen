@@ -2,78 +2,93 @@ use span::Span;
 use value::Value;
 
 type Memo = struct {
-    words: Vec(usize);
-    keys: Vec(Span);
-    hashes: Vec(usize);
-    values: Vec(Value);
-    merged: Vec(bool);
-    slots: Vec(usize);
+	words: Vec(usize);
+	keys: Vec(Span);
+	hashes: Vec(usize);
+	values: Vec(Value);
+	merged: Vec(bool);
+	slots: Vec(usize);
 };
 
 impl Memo {
-    fn new() -> Self {
-        Self { words: Vec(usize)::new(), keys: Vec(Span)::new(), hashes: Vec(usize)::new(), values: Vec(Value)::new(), merged: Vec(bool)::new(), slots: Vec(usize)::filled(0, 64) }
-    }
+	fn new() -> Self {
+		Self {
+			words: Vec(usize)::new(),
+			keys: Vec(Span)::new(),
+			hashes: Vec(usize)::new(),
+			values: Vec(Value)::new(),
+			merged: Vec(bool)::new(),
+			slots: Vec(usize)::filled(0, 64),
+		}
+	}
 
-    method& key_from(start: usize) -> Span {
-        Span { start: start, count: self.words.len - start }
-    }
+	method& key_from(start: usize) -> Span {
+		Span { start: start, count: self.words.len - start }
+	}
 
-    method& hash(key: Span) -> usize {
-        let hash: usize = 0;
-        for i in 0..key.count {
-            hash = (hash ^ *self.words.try_index(key.start + i).unwrap()) * 0x9E3779B97F4A7C15;
-        }
-        hash >> 32
-    }
+	method& hash(key: Span) -> usize {
+		let hash: usize = 0;
+		for i in 0..key.count {
+			hash = (hash ^ *self.words.try_index(key.start + i).unwrap()) * 0x9E3779B97F4A7C15;
+		}
+		hash >> 32
+	}
 
-    method& same(known: Span, key: Span) -> bool {
-        if known.count != key.count {
-            return false;
-        }
-        for i in 0..key.count {
-            if *self.words.try_index(known.start + i).unwrap() != *self.words.try_index(key.start + i).unwrap() {
-                return false;
-            }
-        }
-        true
-    }
+	method& same(known: Span, key: Span) -> bool {
+		if known.count != key.count {
+			return false;
+		}
+		for i in 0..key.count {
+			if *self.words.try_index(known.start + i).unwrap()
+				!= *self.words.try_index(key.start + i).unwrap()
+			{
+				return false;
+			}
+		}
+		true
+	}
 
-    method& slot(key: Span, hash: usize) -> usize {
-        let mask = self.slots.len - 1;
-        let at = hash & mask;
-        while *self.slots.try_index(at).unwrap() != 0 && (*self.hashes.try_index(*self.slots.try_index(at).unwrap() - 1).unwrap() != hash || !self.same(*self.keys.try_index(*self.slots.try_index(at).unwrap() - 1).unwrap(), key)) {
-            at = (at + 1) & mask;
-        }
-        at
-    }
+	method& slot(key: Span, hash: usize) -> usize {
+		let mask = self.slots.len - 1;
+		let at = hash & mask;
+		while *self.slots.try_index(at).unwrap() != 0
+			&& (*self.hashes.try_index(*self.slots.try_index(at).unwrap() - 1).unwrap() != hash
+				|| !self.same(
+					*self.keys.try_index(*self.slots.try_index(at).unwrap() - 1).unwrap(),
+					key,
+				))
+		{
+			at = (at + 1) & mask;
+		}
+		at
+	}
 
-    method& find(key: Span, hash: usize) -> Option(usize) {
-        let entry = *self.slots.try_index(self.slot(key, hash)).unwrap();
-        if entry == 0 { Option(usize)::none() } else { Option(usize)::some(entry - 1) }
-    }
+	method& find(key: Span, hash: usize) -> Option(usize) {
+		let entry = *self.slots.try_index(self.slot(key, hash)).unwrap();
+		if entry == 0 { Option(usize)::none() } else { Option(usize)::some(entry - 1) }
+	}
 
-    mut method& insert(key: Span, hash: usize, value: Value, merged: bool) {
-        if self.keys.len * 2 >= self.slots.len {
-            self.grow();
-        }
-        let at = self.slot(key, hash);
-        self.keys.push(key);
-        self.hashes.push(hash);
-        self.values.push(value);
-        self.merged.push(merged);
-        *self.slots.try_index(at).unwrap() = self.keys.len;
-    }
+	mut method& insert(key: Span, hash: usize, value: Value, merged: bool) {
+		if self.keys.len * 2 >= self.slots.len {
+			self.grow();
+		}
+		let at = self.slot(key, hash);
+		self.keys.push(key);
+		self.hashes.push(hash);
+		self.values.push(value);
+		self.merged.push(merged);
+		*self.slots.try_index(at).unwrap() = self.keys.len;
+	}
 
-    mut method& grow() {
-        self.slots = Vec(usize)::filled(0, self.slots.len * 2);
-        let mask = self.slots.len - 1;
-        for entry in 0..self.keys.len {
-            let at = *self.hashes.try_index(entry).unwrap() & mask;
-            while *self.slots.try_index(at).unwrap() != 0 {
-                at = (at + 1) & mask;
-            }
-            *self.slots.try_index(at).unwrap() = entry + 1;
-        }
-    }
+	mut method& grow() {
+		self.slots = Vec(usize)::filled(0, self.slots.len * 2);
+		let mask = self.slots.len - 1;
+		for entry in 0..self.keys.len {
+			let at = *self.hashes.try_index(entry).unwrap() & mask;
+			while *self.slots.try_index(at).unwrap() != 0 {
+				at = (at + 1) & mask;
+			}
+			*self.slots.try_index(at).unwrap() = entry + 1;
+		}
+	}
 }

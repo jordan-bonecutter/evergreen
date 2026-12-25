@@ -4,50 +4,74 @@ use machine::register::*;
 const BLOCK: Integer = 16;
 
 ideal fn prefix(kind: Integer) -> list(Byte) {
-    if kind == LANES { [0x66] } else if kind == SINGLE { [0xF3] } else if kind == DOUBLE { [0xF2] } else { [] }
+	if kind == LANES {
+		[0x66]
+	} else if kind == SINGLE {
+		[0xF3]
+	} else if kind == DOUBLE {
+		[0xF2]
+	} else {
+		[]
+	}
 }
 
 ideal fn plain(kind: Integer, opcode: Byte, to: Register, from: Register) -> list(Byte) {
-    prefix(kind) ++ rex(false, to, from) ++ [0x0F, opcode] ++ direct(to.code, from)
+	prefix(kind) ++ rex(false, to, from) ++ [0x0F, opcode] ++ direct(to.code, from)
 }
 
 ideal fn moved(to: Register, from: Register, size: Integer) -> list(Byte) {
-    if to.code == from.code { [] } else { plain(PACKED, 0x28, to, from) }
+	if to.code == from.code { [] } else { plain(PACKED, 0x28, to, from) }
 }
 
-ideal fn combined(kind: Integer, opcode: Byte, result: Register, a: Register, b: Register) -> list(Byte) {
-    moved(result, a, 16) ++ plain(kind, opcode, result, b)
+ideal fn combined(kind: Integer, opcode: Byte, result: Register, a: Register, b: Register) -> list(
+	Byte
+) {
+	moved(result, a, 16) ++ plain(kind, opcode, result, b)
 }
 
 ideal fn merged(kind: Integer, opcode: Byte, to: Register, from: Register) -> list(Byte) {
-    let clear: list(Byte) = if to.code == from.code { [] } else { plain(PACKED, 0x57, to, to) };
-    clear ++ plain(kind, opcode, to, from)
+	let clear: list(Byte) = if to.code == from.code { [] } else { plain(PACKED, 0x57, to, to) };
+	clear ++ plain(kind, opcode, to, from)
 }
 
-ideal fn shifted(group: Byte, way: Integer, result: Register, a: Register, count: Integer) -> list(Byte) {
-    moved(result, a, 16) ++ [0x66] ++ rex(false, XMM0, result) ++ [0x0F, group] ++ direct(way, result) ++ [Byte::from(count)]
+ideal fn shifted(group: Byte, way: Integer, result: Register, a: Register, count: Integer) -> list(
+	Byte
+) {
+	moved(result, a, 16)
+		++ [0x66]
+		++ rex(false, XMM0, result)
+		++ [0x0F, group]
+		++ direct(way, result)
+		++ [Byte::from(count)]
 }
 
 ideal fn through(opcode: Byte, value: Register, base: Register, size: Integer) -> list(Byte) {
-    prefix(scalar(size)) ++ rex(false, value, base) ++ [0x0F, opcode] ++ indirect(value, base)
+	prefix(scalar(size)) ++ rex(false, value, base) ++ [0x0F, opcode] ++ indirect(value, base)
 }
 
 ideal fn ahead(to: Register, size: Integer, distance: Integer) -> list(Byte) {
-    prefix(if size == 8 { DOUBLE } else { PACKED }) ++ rex(false, to, RAX) ++ [0x0F, 0x10, Byte::from(((to.code & 7) << 3) | 5)] ++ immediate(distance)
+	prefix(if size == 8 { DOUBLE } else { PACKED })
+		++ rex(false, to, RAX)
+		++ [0x0F, 0x10, Byte::from(((to.code & 7) << 3) | 5)]
+		++ immediate(distance)
 }
 
 ideal fn to_float(to: Register, from: Register, bytes: Integer) -> list(Byte) {
-    [0x66] ++ rex(bytes == 8, to, from) ++ [0x0F, 0x6E] ++ direct(to.code, from)
+	[0x66] ++ rex(bytes == 8, to, from) ++ [0x0F, 0x6E] ++ direct(to.code, from)
 }
 
 ideal fn from_float(to: Register, from: Register, bytes: Integer) -> list(Byte) {
-    [0x66] ++ rex(bytes == 8, from, to) ++ [0x0F, 0x7E] ++ direct(from.code, to)
+	[0x66] ++ rex(bytes == 8, from, to) ++ [0x0F, 0x7E] ++ direct(from.code, to)
 }
 
 ideal fn to_integer(kind: Integer, to: Register, from: Register) -> list(Byte) {
-    prefix(kind) ++ rex(true, to, from) ++ [0x0F, 0x2C] ++ direct(to.code, from)
+	prefix(kind) ++ rex(true, to, from) ++ [0x0F, 0x2C] ++ direct(to.code, from)
 }
 
 ideal fn from_integer(kind: Integer, to: Register, from: Register) -> list(Byte) {
-    plain(PACKED, 0x57, to, to) ++ prefix(kind) ++ rex(true, to, from) ++ [0x0F, 0x2A] ++ direct(to.code, from)
+	plain(PACKED, 0x57, to, to)
+		++ prefix(kind)
+		++ rex(true, to, from)
+		++ [0x0F, 0x2A]
+		++ direct(to.code, from)
 }

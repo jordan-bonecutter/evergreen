@@ -4,105 +4,107 @@ const MANY = 1 << 20;
 const ROOM = 292;
 
 fn found(counts: &Vec(u32), from: usize, to: usize) -> Vec(u32) {
-    let keys = Vec(u32)::new();
-    for symbol in from..to {
-        let count = counts.try_index(symbol).unwrap().min(MANY);
-        if count > 0 {
-            keys.push((count << 9) | (symbol - from).into_u32_trunc());
-        }
-    }
-    if keys.len() == 0 {
-        keys.push(0);
-    }
-    if keys.len() == 1 {
-        keys.push((*keys.try_index(0).unwrap() & SYMBOL == 0).into_u32());
-    }
-    keys
+	let keys = Vec(u32)::new();
+	for symbol in from..to {
+		let count = counts.try_index(symbol).unwrap().min(MANY);
+		if count > 0 {
+			keys.push((count << 9) | (symbol - from).into_u32_trunc());
+		}
+	}
+	if keys.len() == 0 {
+		keys.push(0);
+	}
+	if keys.len() == 1 {
+		keys.push((*keys.try_index(0).unwrap() & SYMBOL == 0).into_u32());
+	}
+	keys
 }
 
 fn rarest_first(keys: Vec(u32)) -> Vec(u32) {
-    keys.sort();
-    while keys.len() < ROOM {
-        keys.push(NONE);
-    }
-    keys
+	keys.sort();
+	while keys.len() < ROOM {
+		keys.push(NONE);
+	}
+	keys
 }
 
 fn joined(order: &Vec(u32), leaves: usize) -> Vec(usize) {
-    let joins = Vec(u32)::filled(NONE, ROOM);
-    let firsts = Vec(usize)::filled(0, ROOM);
-    let made: usize = 0;
-    let leaf: usize = 0;
-    let inner: usize = 0;
-    while made + 1 < leaves && leaf < 290 && inner < 290 {
-        let a = *order.try_index(leaf).unwrap();
-        let b = *order.try_index(leaf + 1).unwrap();
-        let x = joins[inner];
-        let y = joins[inner + 1];
-        let taken = 1 + (b <= x).into_usize() - (y < a).into_usize();
-        let two_leaves = (a | SYMBOL) + (b | SYMBOL);
-        *firsts.try_index(made).unwrap() = inner;
-        *joins.try_index(made).unwrap() = two_leaves.min(x + y).min((a | SYMBOL) + x) - SYMBOL;
-        made += 1;
-        leaf += taken;
-        inner += 2 - taken;
-    }
-    firsts
+	let joins = Vec(u32)::filled(NONE, ROOM);
+	let firsts = Vec(usize)::filled(0, ROOM);
+	let made: usize = 0;
+	let leaf: usize = 0;
+	let inner: usize = 0;
+	while made + 1 < leaves && leaf < 290 && inner < 290 {
+		let a = *order.try_index(leaf).unwrap();
+		let b = *order.try_index(leaf + 1).unwrap();
+		let x = joins[inner];
+		let y = joins[inner + 1];
+		let taken = 1 + (b <= x).into_usize() - (y < a).into_usize();
+		let two_leaves = (a | SYMBOL) + (b | SYMBOL);
+		*firsts.try_index(made).unwrap() = inner;
+		*joins.try_index(made).unwrap() = two_leaves.min(x + y).min((a | SYMBOL) + x) - SYMBOL;
+		made += 1;
+		leaf += taken;
+		inner += 2 - taken;
+	}
+	firsts
 }
 
 fn ranked(leaves: usize, firsts: &Vec(usize), most: usize) -> Vec(u32) {
-    let ranks = Vec(u32)::filled(0, 16);
-    let low = leaves - 2;
-    let high = leaves - 1;
-    let depth: usize = 1;
-    while depth < leaves && high > 0 && low < ROOM {
-        let next = *firsts.try_index(low).unwrap();
-        let len = depth.min(most);
-        *ranks.try_index(len).unwrap() += ((high - low) * 2 - (low - next)).into_u32_trunc();
-        high = low;
-        low = next;
-        depth += 1;
-    }
-    ranks
+	let ranks = Vec(u32)::filled(0, 16);
+	let low = leaves - 2;
+	let high = leaves - 1;
+	let depth: usize = 1;
+	while depth < leaves && high > 0 && low < ROOM {
+		let next = *firsts.try_index(low).unwrap();
+		let len = depth.min(most);
+		*ranks.try_index(len).unwrap() += ((high - low) * 2 - (low - next)).into_u32_trunc();
+		high = low;
+		low = next;
+		depth += 1;
+	}
+	ranks
 }
 
 fn overfull(ranks: &Vec(u32), most: usize) -> u32 {
-    let total: u32 = 0;
-    for len in 1..most + 1 {
-        total += *ranks.try_index(len).unwrap() << (most - len).into_u32_trunc();
-    }
-    let whole: u32 = 1 << most.into_u32_trunc();
-    if total > whole { total - whole } else { 0 }
+	let total: u32 = 0;
+	for len in 1..most + 1 {
+		total += *ranks.try_index(len).unwrap() << (most - len).into_u32_trunc();
+	}
+	let whole: u32 = 1 << most.into_u32_trunc();
+	if total > whole { total - whole } else { 0 }
 }
 
 fn fit(ranks: &mut Vec(u32), most: usize) {
-    for time in 0..overfull(ranks, most) {
-        let len = most - 1;
-        while len > 0 && *ranks.try_index(len).unwrap() == 0 {
-            len -= 1;
-        }
-        *ranks.try_index(most).unwrap() -= 1;
-        *ranks.try_index(len).unwrap() -= 1;
-        *ranks.try_index(len + 1).unwrap() += 2;
-    }
+	for time in 0..overfull(ranks, most) {
+		let len = most - 1;
+		while len > 0 && *ranks.try_index(len).unwrap() == 0 {
+			len -= 1;
+		}
+		*ranks.try_index(most).unwrap() -= 1;
+		*ranks.try_index(len).unwrap() -= 1;
+		*ranks.try_index(len + 1).unwrap() += 2;
+	}
 }
 
 fn code_lengths(counts: &Vec(u32), from: usize, to: usize, most: usize) -> Vec(u8) {
-    let keys = found(counts, from, to);
-    let leaves = keys.len();
-    let order = rarest_first(keys);
-    let ranks = ranked(leaves, &joined(&order, leaves), most);
-    fit(&mut ranks, most);
-    let lengths = Vec(u8)::filled(0, to - from);
-    let at: usize = 0;
-    let len = most;
-    while len > 0 {
-        let end = leaves.min(at + (*ranks.try_index(len).unwrap()).into_usize());
-        while at < end {
-            *lengths.try_index((*order.try_index(at).unwrap() & SYMBOL).into_usize()).unwrap() = len.into_u8_trunc();
-            at += 1;
-        }
-        len -= 1;
-    }
-    lengths
+	let keys = found(counts, from, to);
+	let leaves = keys.len();
+	let order = rarest_first(keys);
+	let ranks = ranked(leaves, &joined(&order, leaves), most);
+	fit(&mut ranks, most);
+	let lengths = Vec(u8)::filled(0, to - from);
+	let at: usize = 0;
+	let len = most;
+	while len > 0 {
+		let end = leaves.min(at + (*ranks.try_index(len).unwrap()).into_usize());
+		while at < end {
+			*lengths
+				.try_index((*order.try_index(at).unwrap() & SYMBOL).into_usize())
+				.unwrap() = len.into_u8_trunc();
+			at += 1;
+		}
+		len -= 1;
+	}
+	lengths
 }

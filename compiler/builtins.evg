@@ -7,226 +7,295 @@ use types::Types;
 use value::Value;
 
 fn builtin_table(types: &mut Types) -> HashMap(str, Value) {
-    let table = HashMap(str, Value)::new();
-    table.insert("Integer", Value::of_type(types.simple(TypeInfo::INTEGER)));
-    table.insert("Boolean", Value::of_type(types.simple(TypeInfo::BOOLEAN)));
-    table.insert("Byte", Value::of_type(types.simple(TypeInfo::BYTE)));
-    table.insert("type", Value::of_type(types.simple(TypeInfo::TYPE)));
-    table.insert("fn", Value::of_type(types.simple(TypeInfo::FN)));
-    table.insert("never", Value::of_type(types.never));
-    table.insert("owned", Value::builtin(builtin::OWNED));
-    table.insert("shared", Value::builtin(builtin::SHARED));
-    table.insert("list", Value::builtin(builtin::LIST));
-    table.insert("array_head", Value::builtin(builtin::ARRAY_HEAD));
-    table.insert("array", Value::builtin(builtin::ARRAY));
-    table.insert("shape", Value::builtin(builtin::SHAPE));
-    table.insert("size_of", Value::builtin(builtin::SIZE_OF));
-    table.insert("align_of", Value::builtin(builtin::ALIGN_OF));
-    table.insert("fail", Value::builtin(builtin::FAIL));
-    table.insert("register_op", Value::builtin(builtin::REGISTER_OP));
-    table.insert("stack_op", Value::builtin(builtin::STACK_OP));
-    table.insert("has_member", Value::builtin(builtin::HAS_MEMBER));
-    table.insert("needs_drop", Value::builtin(builtin::NEEDS_DROP));
-    table.insert("writable", Value::builtin(builtin::WRITABLE));
-    table
+	let table = HashMap(str, Value)::new();
+	table.insert("Integer", Value::of_type(types.simple(TypeInfo::INTEGER)));
+	table.insert("Boolean", Value::of_type(types.simple(TypeInfo::BOOLEAN)));
+	table.insert("Byte", Value::of_type(types.simple(TypeInfo::BYTE)));
+	table.insert("type", Value::of_type(types.simple(TypeInfo::TYPE)));
+	table.insert("fn", Value::of_type(types.simple(TypeInfo::FN)));
+	table.insert("never", Value::of_type(types.never));
+	table.insert("owned", Value::builtin(builtin::OWNED));
+	table.insert("shared", Value::builtin(builtin::SHARED));
+	table.insert("list", Value::builtin(builtin::LIST));
+	table.insert("array_head", Value::builtin(builtin::ARRAY_HEAD));
+	table.insert("array", Value::builtin(builtin::ARRAY));
+	table.insert("shape", Value::builtin(builtin::SHAPE));
+	table.insert("size_of", Value::builtin(builtin::SIZE_OF));
+	table.insert("align_of", Value::builtin(builtin::ALIGN_OF));
+	table.insert("fail", Value::builtin(builtin::FAIL));
+	table.insert("register_op", Value::builtin(builtin::REGISTER_OP));
+	table.insert("stack_op", Value::builtin(builtin::STACK_OP));
+	table.insert("has_member", Value::builtin(builtin::HAS_MEMBER));
+	table.insert("needs_drop", Value::builtin(builtin::NEEDS_DROP));
+	table.insert("writable", Value::builtin(builtin::WRITABLE));
+	table
 }
 
-fn builtin_call(evaluator: &mut Evaluator, code: usize, arguments: usize, scope: usize, at: usize) -> Value {
-    if code == builtin::FAIL {
-        return fail(evaluator, arguments, scope, at);
-    }
-    if code == builtin::REGISTER_OP {
-        return register_op(evaluator, arguments, scope, at);
-    }
-    if code == builtin::STACK_OP {
-        return stack_op(evaluator, arguments, scope, at);
-    }
-    if code == builtin::BYTE_FROM || code == builtin::INTEGER_FROM {
-        return from(evaluator, code, arguments, scope, at);
-    }
-    if evaluator.tree.count(arguments) == 0 {
-        return evaluator.error(at, "expected a type argument");
-    }
-    let first = evaluator.binding(arguments, 0).value;
-    let of = evaluator.type_at(first, scope);
-    if code == builtin::ARRAY {
-        return array(evaluator, of, arguments, scope, at);
-    }
-    let asks = code == builtin::HAS_MEMBER || code == builtin::NEEDS_DROP || code == builtin::SIZE_OF || code == builtin::ALIGN_OF;
-    if asks && evaluator.tainted(of) && !(evaluator.standing && code == builtin::NEEDS_DROP) {
-        if evaluator.tentative {
-            return evaluator.actual(at);
-        }
-        return evaluator.error(at, "a generic knows `{evaluator.types.show(of)}` only by its bounds; an `ideal fn` can ask about a type");
-    }
-    if code == builtin::WRITABLE {
-        let info = evaluator.types.all.try_index(of).unwrap();
-        return Value::boolean(info.mutable && (info.kind == TypeInfo::REF || info.root != 0));
-    }
-    if code == builtin::HAS_MEMBER {
-        return has_member(evaluator, of, arguments, scope, at);
-    }
-    if code == builtin::NEEDS_DROP {
-        let standing = evaluator.standing;
-        evaluator.standing = false;
-        let needed = evaluator.needs_drop(of);
-        evaluator.standing = standing;
-        return Value::boolean(needed);
-    }
-    of_type(evaluator, code, of, at)
+fn builtin_call(
+	evaluator: &mut Evaluator,
+	code: usize,
+	arguments: usize,
+	scope: usize,
+	at: usize,
+) -> Value {
+	if code == builtin::FAIL {
+		return fail(evaluator, arguments, scope, at);
+	}
+	if code == builtin::REGISTER_OP {
+		return register_op(evaluator, arguments, scope, at);
+	}
+	if code == builtin::STACK_OP {
+		return stack_op(evaluator, arguments, scope, at);
+	}
+	if code == builtin::BYTE_FROM || code == builtin::INTEGER_FROM {
+		return from(evaluator, code, arguments, scope, at);
+	}
+	if evaluator.tree.count(arguments) == 0 {
+		return evaluator.error(at, "expected a type argument");
+	}
+	let first = evaluator.binding(arguments, 0).value;
+	let of = evaluator.type_at(first, scope);
+	if code == builtin::ARRAY {
+		return array(evaluator, of, arguments, scope, at);
+	}
+	let asks = code == builtin::HAS_MEMBER
+		|| code == builtin::NEEDS_DROP
+		|| code == builtin::SIZE_OF
+		|| code == builtin::ALIGN_OF;
+	if asks && evaluator.tainted(of) && !(evaluator.standing && code == builtin::NEEDS_DROP) {
+		if evaluator.tentative {
+			return evaluator.actual(at);
+		}
+		return evaluator.error(
+			at,
+			"a generic knows `{evaluator.types.show(of)}` only by its bounds; an `ideal fn` can ask about a type",
+		);
+	}
+	if code == builtin::WRITABLE {
+		let info = evaluator.types.all.try_index(of).unwrap();
+		return Value::boolean(info.mutable && (info.kind == TypeInfo::REF || info.root != 0));
+	}
+	if code == builtin::HAS_MEMBER {
+		return has_member(evaluator, of, arguments, scope, at);
+	}
+	if code == builtin::NEEDS_DROP {
+		let standing = evaluator.standing;
+		evaluator.standing = false;
+		let needed = evaluator.needs_drop(of);
+		evaluator.standing = standing;
+		return Value::boolean(needed);
+	}
+	of_type(evaluator, code, of, at)
 }
 
 fn of_type(evaluator: &mut Evaluator, code: usize, of: usize, at: usize) -> Value {
-    if code == builtin::OWNED {
-        return Value::of_type(evaluator.types.pointer(TypeInfo::OWNED, of, false));
-    }
-    if code == builtin::SHARED {
-        return Value::of_type(evaluator.types.pointer(TypeInfo::SHARED, of, false));
-    }
-    if code == builtin::LIST {
-        return Value::of_type(evaluator.types.sequence(TypeInfo::LIST, of, 0));
-    }
-    if code == builtin::ARRAY_HEAD {
-        return Value::of_type(evaluator.types.sequence(TypeInfo::ARRAY_HEAD, of, 0));
-    }
-    if code == builtin::SHAPE {
-        return Value::of_type(evaluator.types.shape(of));
-    }
-    if code == builtin::SIZE_OF {
-        return Value::count(evaluator.layout(of, at));
-    }
-    if code == builtin::ALIGN_OF {
-        evaluator.layout(of, at);
-        return Value::count(evaluator.types.all.try_index(of).unwrap().alignment);
-    }
-    evaluator.fail(at, "unknown builtin")
+	if code == builtin::OWNED {
+		return Value::of_type(evaluator.types.pointer(TypeInfo::OWNED, of, false));
+	}
+	if code == builtin::SHARED {
+		return Value::of_type(evaluator.types.pointer(TypeInfo::SHARED, of, false));
+	}
+	if code == builtin::LIST {
+		return Value::of_type(evaluator.types.sequence(TypeInfo::LIST, of, 0));
+	}
+	if code == builtin::ARRAY_HEAD {
+		return Value::of_type(evaluator.types.sequence(TypeInfo::ARRAY_HEAD, of, 0));
+	}
+	if code == builtin::SHAPE {
+		return Value::of_type(evaluator.types.shape(of));
+	}
+	if code == builtin::SIZE_OF {
+		return Value::count(evaluator.layout(of, at));
+	}
+	if code == builtin::ALIGN_OF {
+		evaluator.layout(of, at);
+		return Value::count(evaluator.types.all.try_index(of).unwrap().alignment);
+	}
+	evaluator.fail(at, "unknown builtin")
 }
 
 fn array(evaluator: &mut Evaluator, of: usize, arguments: usize, scope: usize, at: usize) -> Value {
-    if evaluator.tree.count(arguments) == 1 {
-        return evaluator.error(at, "`array` takes a type and a count");
-    }
-    let count = evaluator.integer(evaluator.binding(arguments, 1).value, scope);
-    Value::of_type(evaluator.types.sequence(TypeInfo::ARRAY, of, count.low.into_usize()))
+	if evaluator.tree.count(arguments) == 1 {
+		return evaluator.error(at, "`array` takes a type and a count");
+	}
+	let count = evaluator.integer(evaluator.binding(arguments, 1).value, scope);
+	Value::of_type(evaluator.types.sequence(TypeInfo::ARRAY, of, count.low.into_usize()))
 }
 
-fn has_member(evaluator: &mut Evaluator, of: usize, arguments: usize, scope: usize, at: usize) -> Value {
-    if evaluator.tree.count(arguments) == 1 {
-        return evaluator.error(at, "`has_member` takes a type and a name");
-    }
-    let name = evaluator.eval(evaluator.binding(arguments, 1).value, scope);
-    let text = String::new();
-    if !evaluator.bytes_into(name, &mut text.bytes) {
-        return evaluator.error(at, "expected a list of bytes");
-    }
-    Value::boolean(evaluator.type_member(of, text.leak().as_str(), at).is_some())
+fn has_member(
+	evaluator: &mut Evaluator,
+	of: usize,
+	arguments: usize,
+	scope: usize,
+	at: usize,
+) -> Value {
+	if evaluator.tree.count(arguments) == 1 {
+		return evaluator.error(at, "`has_member` takes a type and a name");
+	}
+	let name = evaluator.eval(evaluator.binding(arguments, 1).value, scope);
+	let text = String::new();
+	if !evaluator.bytes_into(name, &mut text.bytes) {
+		return evaluator.error(at, "expected a list of bytes");
+	}
+	Value::boolean(evaluator.type_member(of, text.leak().as_str(), at).is_some())
 }
 
 fn fail(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: usize) -> Value {
-    let base = evaluator.pending.len;
-    evaluator.arguments(arguments, scope);
-    let message = String::new();
-    for i in base..evaluator.pending.len {
-        evaluator.show_bytes(evaluator.pending[i], &mut message);
-    }
-    evaluator.pending.truncate(base);
-    evaluator.error(if evaluator.applied == 0 { at } else { evaluator.applied }, message)
+	let base = evaluator.pending.len;
+	evaluator.arguments(arguments, scope);
+	let message = String::new();
+	for i in base..evaluator.pending.len {
+		evaluator.show_bytes(evaluator.pending[i], &mut message);
+	}
+	evaluator.pending.truncate(base);
+	evaluator.error(if evaluator.applied == 0 { at } else { evaluator.applied }, message)
 }
 
-fn from(evaluator: &mut Evaluator, code: usize, arguments: usize, scope: usize, at: usize) -> Value {
-    let value = Value::unit();
-    if evaluator.tree.count(arguments) == 1 {
-        value = evaluator.eval(evaluator.binding(arguments, 0).value, scope);
-    }
-    if code == builtin::BYTE_FROM && !value.is_byte() {
-        return evaluator.error(at, "expected an Integer between 0 and 255");
-    }
-    if value.kind != Value::INTEGER {
-        return evaluator.error(at, "expected an Integer");
-    }
-    value
+fn from(
+	evaluator: &mut Evaluator,
+	code: usize,
+	arguments: usize,
+	scope: usize,
+	at: usize,
+) -> Value {
+	let value = Value::unit();
+	if evaluator.tree.count(arguments) == 1 {
+		value = evaluator.eval(evaluator.binding(arguments, 0).value, scope);
+	}
+	if code == builtin::BYTE_FROM && !value.is_byte() {
+		return evaluator.error(at, "expected an Integer between 0 and 255");
+	}
+	if value.kind != Value::INTEGER {
+		return evaluator.error(at, "expected an Integer");
+	}
+	value
 }
 
 fn register_op(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: usize) -> Value {
-    let op = OpInfo { emit: Value::unit(), operands: Value::list(0, 0), result: Value::unit(), clobbers: Value::list(0, 0), branch: Option(usize)::none(), immediate: Option(usize)::none(), branch_immediate: Option(usize)::none(), fold: 0, within: 0, count: 0, has_result: false, function: 0, opposite: Option(usize)::none(), asked: false, quotient: false, remainder: false, negation: false, rule: Option(usize)::none(), ruled: false, raw: false };
-    for i in 0..evaluator.tree.count(arguments) {
-        let argument = evaluator.binding(arguments, i);
-        if argument.name == "fold" {
-            later(evaluator, &mut op, argument.value, scope);
-            continue;
-        }
-        let value = evaluator.eval(argument.value, scope);
-        if argument.name.len == 0 && (value.kind == Value::FUNCTION || value.kind == Value::LIST) {
-            op.emit = value;
-        } else if argument.name == "operands" && value.kind == Value::LIST {
-            op.operands = value;
-        } else if argument.name == "result" {
-            op.result = value;
-        } else if argument.name == "clobbers" && value.kind == Value::LIST {
-            op.clobbers = value;
-        } else if argument.name == "branch" && value.kind == Value::FUNCTION {
-            op.branch = Option(usize)::some(value.id());
-        } else if argument.name == "immediate" && value.kind == Value::FUNCTION {
-            op.immediate = Option(usize)::some(value.id());
-        } else if argument.name == "branch_immediate" && value.kind == Value::FUNCTION {
-            op.branch_immediate = Option(usize)::some(value.id());
-        } else {
-            return evaluator.error(at, "`register_op` takes an emitter or bytes, `operands:`, `result:`, `clobbers:`, `branch:`, `immediate:`, `branch_immediate:` and `fold:`");
-        }
-    }
-    evaluator.ops.push(op);
-    Value::operation(evaluator.ops.len - 1)
+	let op = OpInfo {
+		emit: Value::unit(),
+		operands: Value::list(0, 0),
+		result: Value::unit(),
+		clobbers: Value::list(0, 0),
+		branch: Option(usize)::none(),
+		immediate: Option(usize)::none(),
+		branch_immediate: Option(usize)::none(),
+		fold: 0,
+		within: 0,
+		count: 0,
+		has_result: false,
+		function: 0,
+		opposite: Option(usize)::none(),
+		asked: false,
+		quotient: false,
+		remainder: false,
+		negation: false,
+		rule: Option(usize)::none(),
+		ruled: false,
+		raw: false,
+	};
+	for i in 0..evaluator.tree.count(arguments) {
+		let argument = evaluator.binding(arguments, i);
+		if argument.name == "fold" {
+			later(evaluator, &mut op, argument.value, scope);
+			continue;
+		}
+		let value = evaluator.eval(argument.value, scope);
+		if argument.name.len == 0 && (value.kind == Value::FUNCTION || value.kind == Value::LIST) {
+			op.emit = value;
+		} else if argument.name == "operands" && value.kind == Value::LIST {
+			op.operands = value;
+		} else if argument.name == "result" {
+			op.result = value;
+		} else if argument.name == "clobbers" && value.kind == Value::LIST {
+			op.clobbers = value;
+		} else if argument.name == "branch" && value.kind == Value::FUNCTION {
+			op.branch = Option(usize)::some(value.id());
+		} else if argument.name == "immediate" && value.kind == Value::FUNCTION {
+			op.immediate = Option(usize)::some(value.id());
+		} else if argument.name == "branch_immediate" && value.kind == Value::FUNCTION {
+			op.branch_immediate = Option(usize)::some(value.id());
+		} else {
+			return evaluator.error(
+				at,
+				"`register_op` takes an emitter or bytes, `operands:`, `result:`, `clobbers:`, `branch:`, `immediate:`, `branch_immediate:` and `fold:`",
+			);
+		}
+	}
+	evaluator.ops.push(op);
+	Value::operation(evaluator.ops.len - 1)
 }
 
 fn later(evaluator: &mut Evaluator, op: &mut OpInfo, fold: usize, scope: usize) {
-    op.fold = fold + 1;
-    op.within = scope;
+	op.fold = fold + 1;
+	op.within = scope;
 }
 
 fn stack_op(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: usize) -> Value {
-    let op = OpInfo { emit: Value::unit(), operands: Value::list(0, 0), result: Value::unit(), clobbers: Value::list(0, 0), branch: Option(usize)::none(), immediate: Option(usize)::none(), branch_immediate: Option(usize)::none(), fold: 0, within: 0, count: 0, has_result: false, function: 0, opposite: Option(usize)::none(), asked: false, quotient: false, remainder: false, negation: false, rule: Option(usize)::none(), ruled: false, raw: false };
-    for i in 0..evaluator.tree.count(arguments) {
-        let argument = evaluator.binding(arguments, i);
-        if argument.name == "fold" && i == 1 {
-            later(evaluator, &mut op, argument.value, scope);
-            continue;
-        }
-        let value = evaluator.eval(argument.value, scope);
-        if argument.name.len == 0 && i == 0 && evaluator.is_bytes(value) {
-            op.emit = value;
-        } else {
-            return evaluator.error(at, "`stack_op` takes the bytes of the operation and `fold:`");
-        }
-    }
-    if op.emit.kind != Value::LIST {
-        return evaluator.error(at, "`stack_op` takes the bytes of the operation and `fold:`");
-    }
-    evaluator.ops.push(op);
-    Value::operation(evaluator.ops.len - 1)
+	let op = OpInfo {
+		emit: Value::unit(),
+		operands: Value::list(0, 0),
+		result: Value::unit(),
+		clobbers: Value::list(0, 0),
+		branch: Option(usize)::none(),
+		immediate: Option(usize)::none(),
+		branch_immediate: Option(usize)::none(),
+		fold: 0,
+		within: 0,
+		count: 0,
+		has_result: false,
+		function: 0,
+		opposite: Option(usize)::none(),
+		asked: false,
+		quotient: false,
+		remainder: false,
+		negation: false,
+		rule: Option(usize)::none(),
+		ruled: false,
+		raw: false,
+	};
+	for i in 0..evaluator.tree.count(arguments) {
+		let argument = evaluator.binding(arguments, i);
+		if argument.name == "fold" && i == 1 {
+			later(evaluator, &mut op, argument.value, scope);
+			continue;
+		}
+		let value = evaluator.eval(argument.value, scope);
+		if argument.name.len == 0 && i == 0 && evaluator.is_bytes(value) {
+			op.emit = value;
+		} else {
+			return evaluator.error(at, "`stack_op` takes the bytes of the operation and `fold:`");
+		}
+	}
+	if op.emit.kind != Value::LIST {
+		return evaluator.error(at, "`stack_op` takes the bytes of the operation and `fold:`");
+	}
+	evaluator.ops.push(op);
+	Value::operation(evaluator.ops.len - 1)
 }
 
 fn writes(evaluator: &mut Evaluator, ty: usize) -> bool {
-    let info = *evaluator.types.all.try_index(ty).unwrap();
-    if info.kind == TypeInfo::REF {
-        return info.mutable;
-    }
-    if info.kind == TypeInfo::ARRAY {
-        return writes(evaluator, info.of);
-    }
-    if info.kind == TypeInfo::UNION {
-        for i in 0..info.count {
-            if writes(evaluator, *evaluator.types.members.try_index(info.of + i).unwrap()) {
-                return true;
-            }
-        }
-    }
-    if info.kind == TypeInfo::STRUCT {
-        let fields = evaluator.fields(ty, 0);
-        for i in 0..fields.count {
-            if writes(evaluator, evaluator.types.field(fields, i).ty) {
-                return true;
-            }
-        }
-    }
-    false
+	let info = *evaluator.types.all.try_index(ty).unwrap();
+	if info.kind == TypeInfo::REF {
+		return info.mutable;
+	}
+	if info.kind == TypeInfo::ARRAY {
+		return writes(evaluator, info.of);
+	}
+	if info.kind == TypeInfo::UNION {
+		for i in 0..info.count {
+			if writes(evaluator, *evaluator.types.members.try_index(info.of + i).unwrap()) {
+				return true;
+			}
+		}
+	}
+	if info.kind == TypeInfo::STRUCT {
+		let fields = evaluator.fields(ty, 0);
+		for i in 0..fields.count {
+			if writes(evaluator, evaluator.types.field(fields, i).ty) {
+				return true;
+			}
+		}
+	}
+	false
 }

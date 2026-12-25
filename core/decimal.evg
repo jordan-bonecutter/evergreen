@@ -1,58 +1,58 @@
 type Decimal = struct {
-    digits: Integer;
-    places: Integer;
+	digits: Integer;
+	places: Integer;
 };
 
 ideal fn decimal(digits: Integer, places: Integer) -> Decimal {
-    Decimal { digits: digits, places: places }
+	Decimal { digits: digits, places: places }
 }
 
 ideal fn bit_length(value: Integer) -> Integer {
-    let length = 0;
-    while (value >> length) != 0 {
-        length = length + 1;
-    }
-    length
+	let length = 0;
+	while (value >> length) != 0 {
+		length = length + 1;
+	}
+	length
 }
 
 ideal fn power_of_ten(places: Integer) -> Integer {
-    let power = 1;
-    for i in 0..places {
-        power = power * 10;
-    }
-    power
+	let power = 1;
+	for i in 0..places {
+		power = power * 10;
+	}
+	power
 }
 
 ideal fn ieee(value: Decimal, fraction: Integer, exponent: Integer) -> Integer {
-    let sign = if value.digits < 0 { 1 << (fraction + exponent) } else { 0 };
-    let size = if value.digits < 0 { 0 - value.digits } else { value.digits };
-    if size == 0 {
-        return sign;
-    }
-    let divisor = power_of_ten(value.places);
-    let quotient = size / divisor;
-    let rest = size % divisor;
-    let length = bit_length(quotient);
-    let scale = 0;
-    while length < fraction + 3 {
-        rest = rest * 2;
-        quotient = quotient * 2;
-        if rest >= divisor {
-            rest = rest - divisor;
-            quotient = quotient + 1;
-        }
-        length = if quotient == 0 { 0 } else { length + 1 };
-        scale = scale + 1;
-    }
-    let inexact = rest != 0;
-    let shift = length - fraction - 1;
-    let kept = quotient >> shift;
-    let rest = quotient & ((1 << shift) - 1);
-    let half = 1 << (shift - 1);
-    let up = rest > half || (rest == half && (inexact || kept % 2 == 1));
-    let rounded = if up { kept + 1 } else { kept };
-    let carried = rounded >> (fraction + 1);
-    let mantissa = rounded >> carried;
-    let biased = shift + carried - scale + fraction + (1 << (exponent - 1)) - 1;
-    sign | (biased << fraction) | (mantissa - (1 << fraction))
+	let sign = if value.digits < 0 { 1 << (fraction + exponent) } else { 0 };
+	let size = if value.digits < 0 { 0 - value.digits } else { value.digits };
+	if size == 0 {
+		return sign;
+	}
+	let divisor = power_of_ten(value.places);
+	let quotient = size / divisor;
+	let rest = size % divisor;
+	let length = bit_length(quotient);
+	let scale = 0;
+	while length < fraction + 3 {
+		rest = rest * 2;
+		quotient = quotient * 2;
+		if rest >= divisor {
+			rest = rest - divisor;
+			quotient = quotient + 1;
+		}
+		length = if quotient == 0 { 0 } else { length + 1 };
+		scale = scale + 1;
+	}
+	let inexact = rest != 0;
+	let shift = length - fraction - 1;
+	let kept = quotient >> shift;
+	let rest = quotient & ((1 << shift) - 1);
+	let half = 1 << (shift - 1);
+	let up = rest > half || (rest == half && (inexact || kept % 2 == 1));
+	let rounded = if up { kept + 1 } else { kept };
+	let carried = rounded >> (fraction + 1);
+	let mantissa = rounded >> carried;
+	let biased = shift + carried - scale + fraction + (1 << (exponent - 1)) - 1;
+	sign | (biased << fraction) | (mantissa - (1 << fraction))
 }

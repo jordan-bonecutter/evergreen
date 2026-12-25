@@ -9,7 +9,7 @@ unfolded() {
 	local machine=$1 platform=$2
 	shift 2
 	comm -23 \
-		<(grep -n "fold: " "$@" | cut -d: -f1,2 | sort -u) \
+		<(awk '/_op\(/ { op = FNR } /fold: / { print FILENAME ":" op }' "$@" | sort -u) \
 		<("$compiler" tests/folds.evg --folds --machine "$machine" --platform "$platform" -o build/tests/folds.listed |
 			sed 's/^.*machines\//machines\//' | cut -d: -f1,2 | sort -u)
 }

@@ -11,33 +11,38 @@ use std::read::Read;
 use std::result::Result;
 
 type Stream = struct {
-    watched: Watched;
-    peer: SocketAddr;
+	watched: Watched;
+	peer: SocketAddr;
 };
 
 impl Stream {
-    fn new(socket: Socket, peer: SocketAddr) -> Self {
-        let on: i32 = 1;
-        setsockopt(socket.descriptor, TCP_LEVEL, NO_DELAY, &on, 4);
-        Self { watched: Watched::of(socket), peer: peer }
-    }
+	fn new(socket: Socket, peer: SocketAddr) -> Self {
+		let on: i32 = 1;
+		setsockopt(socket.descriptor, TCP_LEVEL, NO_DELAY, &on, 4);
+		Self { watched: Watched::of(socket), peer: peer }
+	}
 
-    mut method& send(context: &mut Context, bytes: str) -> Option(Result<usize, IoError>) {
-        self.watched.send(context, bytes)
-    }
+	mut method& send(context: &mut Context, bytes: str) -> Option(Result<usize, IoError>) {
+		self.watched.send(context, bytes)
+	}
 
-    method& stop_writing() -> Option(IoError) {
-        self.watched.socket.stop_writing()
-    }
+	method& stop_writing() -> Option(IoError) {
+		self.watched.socket.stop_writing()
+	}
 }
 
 impl Read for Stream {
-    mut method& read(into: &mut array_head(u8, n: ideal room), room: usize) -> Result<usize, IoError> {
-        self.watched.socket.receive(into, room)
-    }
+	mut method& read(
+		into: &mut array_head(u8, n: ideal room),
+		room: usize,
+	) -> Result<usize, IoError> {
+		self.watched.socket.receive(into, room)
+	}
 }
 
-fn poll_fill(reader: &mut BufReader<Stream>, context: &mut Context) -> Option(Result<usize, IoError>) {
-    let filled = reader.fill();
-    reader.source.watched.settle(context, filled)
+fn poll_fill(reader: &mut BufReader<Stream>, context: &mut Context) -> Option(
+	Result<usize, IoError>
+) {
+	let filled = reader.fill();
+	reader.source.watched.settle(context, filled)
 }

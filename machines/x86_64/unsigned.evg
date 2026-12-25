@@ -14,87 +14,212 @@ use machine::float_ops::integer_to_float;
 use machine::types::*;
 
 ideal fn Unsigned(bytes: Integer) -> type {
-    make_type(size: bytes, alignment: bytes) impl {
-        const ANY_BYTES: Boolean = true;
-        const MIN: Self = 0;
-        const MAX: Self = (1 << (8 * bytes)) - 1;
+	make_type(size: bytes, alignment: bytes) impl {
+		const ANY_BYTES: Boolean = true;
+		const MIN: Self = 0;
+		const MAX: Self = (1 << (8 * bytes)) - 1;
 
-        ideal fn from_literal(value: Integer) -> list(Byte) {
-            if value < MIN || value > MAX {
-                fail(value, " does not fit in ", bytes, " unsigned bytes");
-            }
-            little_endian(value, bytes)
-        }
+		ideal fn from_literal(value: Integer) -> list(Byte) {
+			if value < MIN || value > MAX {
+				fail(value, " does not fit in ", bytes, " unsigned bytes");
+			}
+			little_endian(value, bytes)
+		}
 
-        ideal fn cast(T: type) -> fn {
-            if is_float(T) {
-                return fn(self: Self) -> T ensures result >= 0.0 by {trustme} = register_op(integer_to_float(bytes, false, size_of(T)), clobbers: if bytes == 8 { [RAX] } else { [] }, fold: float_fold::floated(bytes, false, size_of(T)));
-            }
-            if !is_integer(T) {
-                fail("an unsigned integer casts to an integer or a float");
-            }
-            fn(self: Self) -> T ensures (T::MIN <= self && self <= T::MAX) => result == self by {trustme} = register_op(move, fold: fold::kept)
-        }
+		ideal fn cast(T: type) -> fn {
+			if is_float(T) {
+				return fn(self: Self) -> T
+					ensures result >= 0.0
+					by {trustme}
+					= register_op(
+						integer_to_float(bytes, false, size_of(T)),
+						clobbers: if bytes == 8 { [RAX] } else { [] },
+						fold: float_fold::floated(bytes, false, size_of(T)),
+					);
+			}
+			if !is_integer(T) {
+				fail("an unsigned integer casts to an integer or a float");
+			}
+			fn(self: Self) -> T
+				ensures (T::MIN <= self && self <= T::MAX) => result == self
+				by {trustme}
+				= register_op(move, fold: fold::kept)
+		}
 
-        ideal fn exact(T: type) -> fn {
-            if T == Self {
-                return Self::cast(T);
-            }
-            fn(self: Self) -> T where T::MIN <= self && self <= T::MAX ensures result == self by {trustme} = register_op(move, fold: fold::kept)
-        }
+		ideal fn exact(T: type) -> fn {
+			if T == Self {
+				return Self::cast(T);
+			}
+			fn(self: Self) -> T
+				where T::MIN <= self && self <= T::MAX
+				ensures result == self
+				by {trustme}
+				= register_op(move, fold: fold::kept)
+		}
 
-        const into_u8 = Self::exact(u8);
-        const into_u16 = Self::exact(u16);
-        const into_u32 = Self::exact(u32);
-        const into_u64 = Self::exact(u64);
-        const into_usize = Self::exact(usize);
-        const into_i8 = Self::exact(i8);
-        const into_i16 = Self::exact(i16);
-        const into_i32 = Self::exact(i32);
-        const into_i64 = Self::exact(i64);
-        const into_isize = Self::exact(isize);
-        const into_u8_trunc = Self::cast(u8);
-        const into_u16_trunc = Self::cast(u16);
-        const into_u32_trunc = Self::cast(u32);
-        const into_u64_trunc = Self::cast(u64);
-        const into_usize_trunc = Self::cast(usize);
-        const into_i8_trunc = Self::cast(i8);
-        const into_i16_trunc = Self::cast(i16);
-        const into_i32_trunc = Self::cast(i32);
-        const into_i64_trunc = Self::cast(i64);
-        const into_isize_trunc = Self::cast(isize);
-        const into_f32 = Self::cast(f32);
-        const into_f64 = Self::cast(f64);
+		const into_u8 = Self::exact(u8);
+		const into_u16 = Self::exact(u16);
+		const into_u32 = Self::exact(u32);
+		const into_u64 = Self::exact(u64);
+		const into_usize = Self::exact(usize);
+		const into_i8 = Self::exact(i8);
+		const into_i16 = Self::exact(i16);
+		const into_i32 = Self::exact(i32);
+		const into_i64 = Self::exact(i64);
+		const into_isize = Self::exact(isize);
+		const into_u8_trunc = Self::cast(u8);
+		const into_u16_trunc = Self::cast(u16);
+		const into_u32_trunc = Self::cast(u32);
+		const into_u64_trunc = Self::cast(u64);
+		const into_usize_trunc = Self::cast(usize);
+		const into_i8_trunc = Self::cast(i8);
+		const into_i16_trunc = Self::cast(i16);
+		const into_i32_trunc = Self::cast(i32);
+		const into_i64_trunc = Self::cast(i64);
+		const into_isize_trunc = Self::cast(isize);
+		const into_f32 = Self::cast(f32);
+		const into_f64 = Self::cast(f64);
 
-        const format = formatter(Self);
-        const parse = parser(Self);
-        const hash = hasher(Self);
-        const min = smaller(Self);
-        const checked_div = checked(Self, false);
-        const checked_rem = checked(Self, true);
-        const checked_mul = multiplied(Self);
-        const max = larger(Self);
-        const count_ones = ones_counter(Self);
-        const trailing_zeros = zeros_counter(Self, bytes);
-        const leading_zeros = leaders_counter(Self, bytes);
+		const format = formatter(Self);
+		const parse = parser(Self);
+		const hash = hasher(Self);
+		const min = smaller(Self);
+		const checked_div = checked(Self, false);
+		const checked_rem = checked(Self, true);
+		const checked_mul = multiplied(Self);
+		const max = larger(Self);
+		const count_ones = ones_counter(Self);
+		const trailing_zeros = zeros_counter(Self, bytes);
+		const leading_zeros = leaders_counter(Self, bytes);
 
-        method add(other: Self) -> Self ensures (MIN <= self + other && self + other <= MAX) => result == self + other by {trustme} = register_op(arithmetic(ADD), immediate: arithmetic_constant(ADD), fold: fold::sum);
-        method sub(other: Self) -> Self ensures (MIN <= self - other && self - other <= MAX) => result == self - other by {trustme} = register_op(arithmetic(SUB), immediate: arithmetic_constant(SUB), fold: fold::difference);
-        method mul(other: Self) -> Self ensures (MIN <= self * other && self * other <= MAX) => result == self * other by {trustme} = register_op(multiply, immediate: multiply_constant, fold: fold::product);
-        method mul_high(other: Self) -> Self = register_op(multiply_high, operands: [RAX, ()], result: RDX, clobbers: [RAX], fold: fold::high_product);
-        method div(other: Self) -> Self where other != 0 ensures result * other <= self && self < result * other + other by {trustme} = register_op(divide, operands: [RAX, ()], result: RAX, clobbers: [RDX], fold: sized_fold::divided(bytes, false));
-        method rem(other: Self) -> Self where other != 0 ensures result < other && result <= self by {trustme} = register_op(divide, operands: [RAX, ()], result: RDX, clobbers: [RAX], fold: sized_fold::divided(bytes, true));
-        method and(other: Self) -> Self ensures result <= self && result <= other by {trustme} = register_op(arithmetic(AND), immediate: arithmetic_constant(AND), fold: fold::both);
-        method or(other: Self) -> Self = register_op(arithmetic(OR), immediate: arithmetic_constant(OR), fold: fold::either);
-        method xor(other: Self) -> Self = register_op(arithmetic(XOR), immediate: arithmetic_constant(XOR), fold: fold::unlike);
-        method shl(count: Self) -> Self = register_op(shift_by(SHIFT_LEFT, bytes), operands: [(), RCX], immediate: shift_constant(SHIFT_LEFT, bytes), fold: sized_fold::shifted_left(bytes));
-        method shr(count: Self) -> Self = register_op(shift_by(SHIFT_RIGHT, bytes), operands: [(), RCX], immediate: shift_constant(SHIFT_RIGHT, bytes), fold: sized_fold::shifted_right(bytes));
-        method not() -> Self = register_op(alone(COMPLEMENT), fold: fold::inverted);
-        method eq(other: Self) -> bool ensures result <=> self == other by {trustme} = register_op(comparison(EQUAL, 8), branch: unless(EQUAL, 8), immediate: comparison_constant(EQUAL, 8), branch_immediate: unless_constant(EQUAL, 8), fold: sized_fold::asked(bool, sized_fold::equal));
-        method ne(other: Self) -> bool ensures result <=> self != other by {trustme} = register_op(comparison(UNEQUAL, 8), branch: unless(UNEQUAL, 8), immediate: comparison_constant(UNEQUAL, 8), branch_immediate: unless_constant(UNEQUAL, 8), fold: sized_fold::asked(bool, sized_fold::unequal));
-        method lt(other: Self) -> bool ensures result <=> self < other by {trustme} = register_op(comparison(BELOW, 8), branch: unless(BELOW, 8), immediate: comparison_constant(BELOW, 8), branch_immediate: unless_constant(BELOW, 8), fold: sized_fold::asked(bool, sized_fold::less));
-        method le(other: Self) -> bool ensures result <=> self <= other by {trustme} = register_op(comparison(BELOW_OR_EQUAL, 8), branch: unless(BELOW_OR_EQUAL, 8), immediate: comparison_constant(BELOW_OR_EQUAL, 8), branch_immediate: unless_constant(BELOW_OR_EQUAL, 8), fold: sized_fold::asked(bool, sized_fold::at_most));
-        method gt(other: Self) -> bool ensures result <=> self > other by {trustme} = register_op(comparison(ABOVE, 8), branch: unless(ABOVE, 8), immediate: comparison_constant(ABOVE, 8), branch_immediate: unless_constant(ABOVE, 8), fold: sized_fold::asked(bool, sized_fold::greater));
-        method ge(other: Self) -> bool ensures result <=> self >= other by {trustme} = register_op(comparison(ABOVE_OR_EQUAL, 8), branch: unless(ABOVE_OR_EQUAL, 8), immediate: comparison_constant(ABOVE_OR_EQUAL, 8), branch_immediate: unless_constant(ABOVE_OR_EQUAL, 8), fold: sized_fold::asked(bool, sized_fold::at_least));
-    }
+		method add(other: Self) -> Self
+			ensures (MIN <= self + other && self + other <= MAX) => result == self + other
+			by {trustme}
+			= register_op(arithmetic(ADD), immediate: arithmetic_constant(ADD), fold: fold::sum);
+		method sub(other: Self) -> Self
+			ensures (MIN <= self - other && self - other <= MAX) => result == self - other
+			by {trustme}
+			= register_op(
+				arithmetic(SUB),
+				immediate: arithmetic_constant(SUB),
+				fold: fold::difference,
+			);
+		method mul(other: Self) -> Self
+			ensures (MIN <= self * other && self * other <= MAX) => result == self * other
+			by {trustme}
+			= register_op(multiply, immediate: multiply_constant, fold: fold::product);
+		method mul_high(other: Self) -> Self
+			= register_op(
+				multiply_high,
+				operands: [RAX, ()],
+				result: RDX,
+				clobbers: [RAX],
+				fold: fold::high_product,
+			);
+		method div(other: Self) -> Self
+			where other != 0
+			ensures result * other <= self && self < result * other + other
+			by {trustme}
+			= register_op(
+				divide,
+				operands: [RAX, ()],
+				result: RAX,
+				clobbers: [RDX],
+				fold: sized_fold::divided(bytes, false),
+			);
+		method rem(other: Self) -> Self
+			where other != 0
+			ensures result < other && result <= self
+			by {trustme}
+			= register_op(
+				divide,
+				operands: [RAX, ()],
+				result: RDX,
+				clobbers: [RAX],
+				fold: sized_fold::divided(bytes, true),
+			);
+		method and(other: Self) -> Self
+			ensures result <= self && result <= other
+			by {trustme}
+			= register_op(arithmetic(AND), immediate: arithmetic_constant(AND), fold: fold::both);
+		method or(other: Self) -> Self
+			= register_op(arithmetic(OR), immediate: arithmetic_constant(OR), fold: fold::either);
+		method xor(other: Self) -> Self
+			= register_op(arithmetic(XOR), immediate: arithmetic_constant(XOR), fold: fold::unlike);
+		method shl(count: Self) -> Self
+			= register_op(
+				shift_by(SHIFT_LEFT, bytes),
+				operands: [(), RCX],
+				immediate: shift_constant(SHIFT_LEFT, bytes),
+				fold: sized_fold::shifted_left(bytes),
+			);
+		method shr(count: Self) -> Self
+			= register_op(
+				shift_by(SHIFT_RIGHT, bytes),
+				operands: [(), RCX],
+				immediate: shift_constant(SHIFT_RIGHT, bytes),
+				fold: sized_fold::shifted_right(bytes),
+			);
+		method not() -> Self = register_op(alone(COMPLEMENT), fold: fold::inverted);
+		method eq(other: Self) -> bool
+			ensures result <=> self == other
+			by {trustme}
+			= register_op(
+				comparison(EQUAL, 8),
+				branch: unless(EQUAL, 8),
+				immediate: comparison_constant(EQUAL, 8),
+				branch_immediate: unless_constant(EQUAL, 8),
+				fold: sized_fold::asked(bool, sized_fold::equal),
+			);
+		method ne(other: Self) -> bool
+			ensures result <=> self != other
+			by {trustme}
+			= register_op(
+				comparison(UNEQUAL, 8),
+				branch: unless(UNEQUAL, 8),
+				immediate: comparison_constant(UNEQUAL, 8),
+				branch_immediate: unless_constant(UNEQUAL, 8),
+				fold: sized_fold::asked(bool, sized_fold::unequal),
+			);
+		method lt(other: Self) -> bool
+			ensures result <=> self < other
+			by {trustme}
+			= register_op(
+				comparison(BELOW, 8),
+				branch: unless(BELOW, 8),
+				immediate: comparison_constant(BELOW, 8),
+				branch_immediate: unless_constant(BELOW, 8),
+				fold: sized_fold::asked(bool, sized_fold::less),
+			);
+		method le(other: Self) -> bool
+			ensures result <=> self <= other
+			by {trustme}
+			= register_op(
+				comparison(BELOW_OR_EQUAL, 8),
+				branch: unless(BELOW_OR_EQUAL, 8),
+				immediate: comparison_constant(BELOW_OR_EQUAL, 8),
+				branch_immediate: unless_constant(BELOW_OR_EQUAL, 8),
+				fold: sized_fold::asked(bool, sized_fold::at_most),
+			);
+		method gt(other: Self) -> bool
+			ensures result <=> self > other
+			by {trustme}
+			= register_op(
+				comparison(ABOVE, 8),
+				branch: unless(ABOVE, 8),
+				immediate: comparison_constant(ABOVE, 8),
+				branch_immediate: unless_constant(ABOVE, 8),
+				fold: sized_fold::asked(bool, sized_fold::greater),
+			);
+		method ge(other: Self) -> bool
+			ensures result <=> self >= other
+			by {trustme}
+			= register_op(
+				comparison(ABOVE_OR_EQUAL, 8),
+				branch: unless(ABOVE_OR_EQUAL, 8),
+				immediate: comparison_constant(ABOVE_OR_EQUAL, 8),
+				branch_immediate: unless_constant(ABOVE_OR_EQUAL, 8),
+				fold: sized_fold::asked(bool, sized_fold::at_least),
+			);
+	}
 }

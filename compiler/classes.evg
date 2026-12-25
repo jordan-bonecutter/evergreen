@@ -5,200 +5,230 @@ use term::Term;
 use terms::Terms;
 
 type Classes = struct {
-    members: Vec(Member);
-    users: Index;
-    trail: Vec(Step);
-    pending: Vec(usize);
-    moved: Vec(usize);
-    parts: Vec(usize);
-    joins: Vec(usize);
-    depth: usize;
+	members: Vec(Member);
+	users: Index;
+	trail: Vec(Step);
+	pending: Vec(usize);
+	moved: Vec(usize);
+	parts: Vec(usize);
+	joins: Vec(usize);
+	depth: usize;
 };
 
 impl Classes {
-    const DEPTH = 256;
+	const DEPTH = 256;
 
-    fn new() -> Self {
-        Self { members: Vec(Member)::new(), users: Index::new(), trail: Vec(Step)::new(), pending: Vec(usize)::new(), moved: Vec(usize)::new(), parts: Vec(usize)::new(), joins: Vec(usize)::new(), depth: 0 }
-    }
+	fn new() -> Self {
+		Self {
+			members: Vec(Member)::new(),
+			users: Index::new(),
+			trail: Vec(Step)::new(),
+			pending: Vec(usize)::new(),
+			moved: Vec(usize)::new(),
+			parts: Vec(usize)::new(),
+			joins: Vec(usize)::new(),
+			depth: 0,
+		}
+	}
 
-    method& find(term: usize) -> usize {
-        let root = term;
-        while root < self.members.len && self.members[root].parent != root {
-            root = self.members[root].parent;
-        }
-        root
-    }
+	method& find(term: usize) -> usize {
+		let root = term;
+		while root < self.members.len && self.members[root].parent != root {
+			root = self.members[root].parent;
+		}
+		root
+	}
 
-    mut method& enlist(terms: &mut Terms, term: usize) {
-        while self.members.len <= term {
-            self.members.push(Member { parent: self.members.len, size: 1, next: self.members.len, listed: false });
-        }
-        let info = *terms.all.try_index(term).unwrap();
-        if self.members[term].listed || !info.applies {
-            return;
-        }
-        self.members[term].listed = true;
-        self.trail.push(Step { term: term, joined: false });
-        for i in 0..info.count {
-            let child = *terms.children.try_index(info.start + i).unwrap();
-            self.enlist(terms, child);
-            if info.kind == Term::APPLY || info.kind == Term::EQUAL {
-                self.users.add(child, term);
-            }
-            if info.kind == Term::APPLY {
-                self.lean(terms, child, term);
-            }
-        }
-        if info.kind == Term::APPLY || info.kind == Term::EQUAL {
-            self.settle(terms, term);
-        }
-    }
+	mut method& enlist(terms: &mut Terms, term: usize) {
+		while self.members.len <= term {
+			self.members.push(Member {
+				parent: self.members.len,
+				size: 1,
+				next: self.members.len,
+				listed: false,
+			});
+		}
+		let info = *terms.all.try_index(term).unwrap();
+		if self.members[term].listed || !info.applies {
+			return;
+		}
+		self.members[term].listed = true;
+		self.trail.push(Step { term: term, joined: false });
+		for i in 0..info.count {
+			let child = *terms.children.try_index(info.start + i).unwrap();
+			self.enlist(terms, child);
+			if info.kind == Term::APPLY || info.kind == Term::EQUAL {
+				self.users.add(child, term);
+			}
+			if info.kind == Term::APPLY {
+				self.lean(terms, child, term);
+			}
+		}
+		if info.kind == Term::APPLY || info.kind == Term::EQUAL {
+			self.settle(terms, term);
+		}
+	}
 
-    mut method& settle(terms: &mut Terms, user: usize) {
-        let info = *terms.all.try_index(user).unwrap();
-        if info.kind == Term::EQUAL {
-            let canonical = terms.equal(self.find(terms.child(user, 0)), self.find(terms.child(user, 1)));
-            self.merge(terms, user, canonical);
-            return;
-        }
-        let first = self.parts.len;
-        for i in 0..info.count {
-            let part = self.rooted(terms, *terms.children.try_index(info.start + i).unwrap());
-            self.parts.push(part);
-        }
-        for i in first..self.parts.len {
-            terms.children.push(*self.parts.try_index(i).unwrap());
-        }
-        self.parts.truncate(first);
-        let canonical = terms.finish(Term::APPLY, 0, info.count);
-        self.merge(terms, user, canonical);
-    }
+	mut method& settle(terms: &mut Terms, user: usize) {
+		let info = *terms.all.try_index(user).unwrap();
+		if info.kind == Term::EQUAL {
+			let canonical = terms.equal(
+				self.find(terms.child(user, 0)),
+				self.find(terms.child(user, 1)),
+			);
+			self.merge(terms, user, canonical);
+			return;
+		}
+		let first = self.parts.len;
+		for i in 0..info.count {
+			let part = self.rooted(terms, *terms.children.try_index(info.start + i).unwrap());
+			self.parts.push(part);
+		}
+		for i in first..self.parts.len {
+			terms.children.push(*self.parts.try_index(i).unwrap());
+		}
+		self.parts.truncate(first);
+		let canonical = terms.finish(Term::APPLY, 0, info.count);
+		self.merge(terms, user, canonical);
+	}
 
-    mut method& lean(terms: &Terms, sum: usize, user: usize) {
-        let info = *terms.all.try_index(sum).unwrap();
-        if info.kind != Term::SUM {
-            return;
-        }
-        for i in 0..info.count {
-            self.users.add(terms.child(sum, i), user);
-        }
-    }
+	mut method& lean(terms: &Terms, sum: usize, user: usize) {
+		let info = *terms.all.try_index(sum).unwrap();
+		if info.kind != Term::SUM {
+			return;
+		}
+		for i in 0..info.count {
+			self.users.add(terms.child(sum, i), user);
+		}
+	}
 
-    method& rooted(terms: &mut Terms, term: usize) -> usize {
-        let info = *terms.all.try_index(term).unwrap();
-        if info.kind != Term::SUM {
-            return self.find(term);
-        }
-        terms.linear.clear();
-        terms.linear.shift(1, info.value);
-        let known = false;
-        for i in 0..info.count {
-            let atom = terms.child(term, i);
-            let part = self.simplest(terms, atom);
-            known = known || part != atom;
-            terms.spread(part, terms.factor(term, i));
-        }
-        if known && terms.linear.fits { self.rooted(terms, terms.combination()) } else { self.find(term) }
-    }
+	method& rooted(terms: &mut Terms, term: usize) -> usize {
+		let info = *terms.all.try_index(term).unwrap();
+		if info.kind != Term::SUM {
+			return self.find(term);
+		}
+		terms.linear.clear();
+		terms.linear.shift(1, info.value);
+		let known = false;
+		for i in 0..info.count {
+			let atom = terms.child(term, i);
+			let part = self.simplest(terms, atom);
+			known = known || part != atom;
+			terms.spread(part, terms.factor(term, i));
+		}
+		if known && terms.linear.fits {
+			self.rooted(terms, terms.combination())
+		} else {
+			self.find(term)
+		}
+	}
 
-    method& simplest(terms: &Terms, atom: usize) -> usize {
-        let root = self.find(atom);
-        if atom >= self.members.len || terms.all.try_index(root).unwrap().kind == Term::NUMBER {
-            return root;
-        }
-        let best = atom;
-        let newest = atom;
-        let member = self.members.try_index(atom).unwrap().next;
-        while member != atom {
-            let info = *terms.all.try_index(member).unwrap();
-            let reach = if info.kind == Term::SUM { terms.child(member, info.count - 1) } else { member };
-            if reach < newest || (reach == newest && member < best) {
-                best = member;
-                newest = reach;
-            }
-            member = self.members.try_index(member).unwrap().next;
-        }
-        best
-    }
+	method& simplest(terms: &Terms, atom: usize) -> usize {
+		let root = self.find(atom);
+		if atom >= self.members.len || terms.all.try_index(root).unwrap().kind == Term::NUMBER {
+			return root;
+		}
+		let best = atom;
+		let newest = atom;
+		let member = self.members.try_index(atom).unwrap().next;
+		while member != atom {
+			let info = *terms.all.try_index(member).unwrap();
+			let reach = if info.kind == Term::SUM {
+				terms.child(member, info.count - 1)
+			} else {
+				member
+			};
+			if reach < newest || (reach == newest && member < best) {
+				best = member;
+				newest = reach;
+			}
+			member = self.members.try_index(member).unwrap().next;
+		}
+		best
+	}
 
-    fn rank(kind: usize) -> usize {
-        if kind == Term::TRUTH { 2 } else if kind == Term::NUMBER { 1 } else { 0 }
-    }
+	fn rank(kind: usize) -> usize {
+		if kind == Term::TRUTH { 2 } else if kind == Term::NUMBER { 1 } else { 0 }
+	}
 
-    mut method& merge(terms: &mut Terms, left: usize, right: usize) {
-        if self.depth == Self::DEPTH {
-            self.joins.push(left);
-            self.joins.push(right);
-            return;
-        }
-        self.depth += 1;
-        self.enlist(terms, left);
-        self.enlist(terms, right);
-        let kept = self.find(left);
-        let absorbed = self.find(right);
-        if kept != absorbed {
-            let smaller = self.members.try_index(kept).unwrap().size < self.members.try_index(absorbed).unwrap().size;
-            let above = Self::rank(terms.all.try_index(absorbed).unwrap().kind);
-            let below = Self::rank(terms.all.try_index(kept).unwrap().kind);
-            if above > below || smaller && above == below {
-                kept = absorbed;
-                absorbed = self.find(left);
-            }
-            let first = self.pending.len;
-            self.uproot(absorbed);
-            self.members.try_index(absorbed).unwrap().parent = kept;
-            self.members.try_index(kept).unwrap().size += self.members.try_index(absorbed).unwrap().size;
-            self.splice(kept, absorbed);
-            self.trail.push(Step { term: absorbed, joined: true });
-            while self.pending.len > first {
-                let user = self.pending.pop().unwrap();
-                self.settle(terms, user);
-            }
-        }
-        while self.depth == 1 && self.joins.len > 1 {
-            let second = self.joins.pop().unwrap();
-            let first = self.joins.pop().unwrap();
-            self.merge(terms, first, second);
-        }
-        self.depth -= 1;
-    }
+	mut method& merge(terms: &mut Terms, left: usize, right: usize) {
+		if self.depth == Self::DEPTH {
+			self.joins.push(left);
+			self.joins.push(right);
+			return;
+		}
+		self.depth += 1;
+		self.enlist(terms, left);
+		self.enlist(terms, right);
+		let kept = self.find(left);
+		let absorbed = self.find(right);
+		if kept != absorbed {
+			let smaller = self.members.try_index(kept).unwrap().size
+				< self.members.try_index(absorbed).unwrap().size;
+			let above = Self::rank(terms.all.try_index(absorbed).unwrap().kind);
+			let below = Self::rank(terms.all.try_index(kept).unwrap().kind);
+			if above > below || smaller && above == below {
+				kept = absorbed;
+				absorbed = self.find(left);
+			}
+			let first = self.pending.len;
+			self.uproot(absorbed);
+			self.members.try_index(absorbed).unwrap().parent = kept;
+			self.members.try_index(kept).unwrap().size += self.members
+				.try_index(absorbed)
+				.unwrap().size;
+			self.splice(kept, absorbed);
+			self.trail.push(Step { term: absorbed, joined: true });
+			while self.pending.len > first {
+				let user = self.pending.pop().unwrap();
+				self.settle(terms, user);
+			}
+		}
+		while self.depth == 1 && self.joins.len > 1 {
+			let second = self.joins.pop().unwrap();
+			let first = self.joins.pop().unwrap();
+			self.merge(terms, first, second);
+		}
+		self.depth -= 1;
+	}
 
-    mut method& uproot(root: usize) {
-        let member = root;
-        while true {
-            self.moved.push(member);
-            let at = self.users.first(member);
-            while at != 0 {
-                let entry = *self.users.entries.try_index(at).unwrap();
-                self.pending.push(entry.item);
-                at = entry.next;
-            }
-            member = self.members.try_index(member).unwrap().next;
-            if member == root {
-                break;
-            }
-        }
-    }
+	mut method& uproot(root: usize) {
+		let member = root;
+		while true {
+			self.moved.push(member);
+			let at = self.users.first(member);
+			while at != 0 {
+				let entry = *self.users.entries.try_index(at).unwrap();
+				self.pending.push(entry.item);
+				at = entry.next;
+			}
+			member = self.members.try_index(member).unwrap().next;
+			if member == root {
+				break;
+			}
+		}
+	}
 
-    mut method& splice(kept: usize, absorbed: usize) {
-        let next = self.members.try_index(kept).unwrap().next;
-        self.members.try_index(kept).unwrap().next = self.members.try_index(absorbed).unwrap().next;
-        self.members.try_index(absorbed).unwrap().next = next;
-    }
+	mut method& splice(kept: usize, absorbed: usize) {
+		let next = self.members.try_index(kept).unwrap().next;
+		self.members.try_index(kept).unwrap().next = self.members.try_index(absorbed).unwrap().next;
+		self.members.try_index(absorbed).unwrap().next = next;
+	}
 
-    mut method& rewind(steps: usize, users: usize) {
-        while self.trail.len > steps {
-            let step = self.trail.pop().unwrap();
-            if step.joined {
-                let kept = self.members.try_index(step.term).unwrap().parent;
-                self.splice(kept, step.term);
-                self.members.try_index(kept).unwrap().size -= self.members.try_index(step.term).unwrap().size;
-                self.members.try_index(step.term).unwrap().parent = step.term;
-            } else {
-                self.members.try_index(step.term).unwrap().listed = false;
-            }
-        }
-        self.users.truncate(users);
-    }
+	mut method& rewind(steps: usize, users: usize) {
+		while self.trail.len > steps {
+			let step = self.trail.pop().unwrap();
+			if step.joined {
+				let kept = self.members.try_index(step.term).unwrap().parent;
+				self.splice(kept, step.term);
+				self.members.try_index(kept).unwrap().size -= self.members
+					.try_index(step.term)
+					.unwrap().size;
+				self.members.try_index(step.term).unwrap().parent = step.term;
+			} else {
+				self.members.try_index(step.term).unwrap().listed = false;
+			}
+		}
+		self.users.truncate(users);
+	}
 }

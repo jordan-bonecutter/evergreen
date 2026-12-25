@@ -6,54 +6,63 @@ use std::env::input;
 use std::map::HashMap;
 
 type Fewest = struct {
-    for_lights: u32;
-    for_joltage: u32;
+	for_lights: u32;
+	for_joltage: u32;
 };
 
 fn fewer(best: Option(u32), presses: u32) -> Option(u32) {
-    Option(u32)::some(u32::min(best.or(presses), presses))
+	Option(u32)::some(u32::min(best.or(presses), presses))
 }
 
 fn fewest_for_joltage(
-    target: Counters,
-    combos: &Vec(Vec(Combo)),
-    solved: &mut HashMap(Counters, Option(u32)),
+	target: Counters,
+	combos: &Vec(Vec(Combo)),
+	solved: &mut HashMap(Counters, Option(u32)),
 ) -> Option(u32) {
-    if target == Counters::zero() {
-        return Option(u32)::some(0);
-    }
-    let known = solved.get(&target);
-    if known.is_some() {
-        return *known.unwrap();
-    }
-    let best = Option(u32)::none();
-    for combo in combos.try_index(target.parity()).unwrap().iter() {
-        if combo.added.overshoots(&target) {
-            continue;
-        }
-        let rest = fewest_for_joltage(target.half_left_after(&combo.added), combos, solved);
-        if rest.is_some() {
-            best = fewer(best, combo.presses + 2 * rest.unwrap());
-        }
-    }
-    solved.insert(target, best);
-    best
+	if target == Counters::zero() {
+		return Option(u32)::some(0);
+	}
+	let known = solved.get(&target);
+	if known.is_some() {
+		return *known.unwrap();
+	}
+	let best = Option(u32)::none();
+	for combo in combos.try_index(target.parity()).unwrap().iter() {
+		if combo.added.overshoots(&target) {
+			continue;
+		}
+		let rest = fewest_for_joltage(target.half_left_after(&combo.added), combos, solved);
+		if rest.is_some() {
+			best = fewer(best, combo.presses + 2 * rest.unwrap());
+		}
+	}
+	solved.insert(target, best);
+	best
 }
 
 fn with_machine(fewest: Fewest, line: str) -> Fewest {
-    let machine = Machine::parse(line);
-    let combos = combos_by_parity(&machine.buttons);
-    let solved = HashMap(Counters, Option(u32))::new();
-    let lights = combos.try_index(machine.lights).unwrap().iter().fold(Option(u32)::none(), fn(best: Option(u32), combo: &Combo) -> Option(u32) { fewer(best, combo.presses) });
-    let joltage = fewest_for_joltage(machine.joltage, &combos, &mut solved);
-    Fewest {
-        for_lights: fewest.for_lights + lights.expect("lights cannot be configured"),
-        for_joltage: fewest.for_joltage + joltage.expect("joltage cannot be configured"),
-    }
+	let machine = Machine::parse(line);
+	let combos = combos_by_parity(&machine.buttons);
+	let solved = HashMap(Counters, Option(u32))::new();
+	let lights = combos
+		.try_index(machine.lights)
+		.unwrap()
+		.iter()
+		.fold(Option(u32)::none(), fn(best: Option(u32), combo: &Combo) -> Option(u32) {
+			fewer(best, combo.presses)
+		});
+	let joltage = fewest_for_joltage(machine.joltage, &combos, &mut solved);
+	Fewest {
+		for_lights: fewest.for_lights + lights.expect("lights cannot be configured"),
+		for_joltage: fewest.for_joltage + joltage.expect("joltage cannot be configured"),
+	}
 }
 
 fn main() {
-    let input = input();
-    let fewest = input.as_str().lines().fold(Fewest { for_lights: 0, for_joltage: 0 }, with_machine);
-    print("{fewest.for_lights}\n{fewest.for_joltage}\n");
+	let input = input();
+	let fewest = input
+		.as_str()
+		.lines()
+		.fold(Fewest { for_lights: 0, for_joltage: 0 }, with_machine);
+	print("{fewest.for_lights}\n{fewest.for_joltage}\n");
 }

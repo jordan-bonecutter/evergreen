@@ -169,17 +169,18 @@ await check('code actions fix what the compiler names', async () => {
   const p = at(mainText, 'double(3)');
   const extract = await client.request('textDocument/codeAction', { textDocument: { uri: uri(main) }, range: { start: p, end: { line: p.line, character: p.character + 9 } }, context: { diagnostics: [] } });
   assert.equal(extract[0].title, 'Extract into a `let`');
+  assert.ok(JSON.stringify(extract[0].edit).includes(JSON.stringify('let value = double(3);\n\t')), JSON.stringify(extract[0].edit));
 });
 
 await check('completion knows receiver types, struct literal fields and gives snippets', async () => {
-  const typed = mainText.replace('    counter.bump(2);\n', '    counter.bump(2);\n    let other = Counter { to\n');
+  const typed = mainText.replace('\tcounter.bump(2);\n', '\tcounter.bump(2);\n\tlet other = Counter { to\n');
   client.change(main, typed);
   const p = at(typed, 'Counter { to', 12);
   const fields = await client.at('textDocument/completion', main, p.line, p.character);
   assert.ok(fields.items.some((item) => item.label === 'total' && item.insertText === 'total: '), JSON.stringify(fields) + JSON.stringify(p));
-  const dotted = mainText.replace('    counter.bump(2);\n', '    counter.bump(2);\n    v.pu\n');
+  const dotted = mainText.replace('\tcounter.bump(2);\n', '\tcounter.bump(2);\n\tv.pu\n');
   client.change(main, dotted);
-  const q = at(dotted, '    v.pu', 8);
+  const q = at(dotted, '\tv.pu', 5);
   const members = await client.at('textDocument/completion', main, q.line, q.character);
   const push = members.items.find((item) => item.label === 'push');
   assert.ok(push, JSON.stringify(members.items.map((i) => i.label)));
@@ -234,7 +235,7 @@ await check('patterns, match, ranges, ideal fields and conversions', async () =>
   const hints = await client.request('textDocument/inlayHint', { textDocument: { uri: uri(syntax) }, range: everything });
   const labels = hints.map((hint) => hint.label);
   assert.ok(labels.includes(': Range') && labels.includes(': u8') && !labels.includes('payload:'), labels.join(' '));
-  const typed = text.replace('    let small = seven.into_u8();\n', '    let small = seven.into_u8();\n    let q = seven.into_u\n');
+  const typed = text.replace('\tlet small = seven.into_u8();\n', '\tlet small = seven.into_u8();\n\tlet q = seven.into_u\n');
   client.change(syntax, typed);
   const p = at(typed, 'seven.into_u\n', 12);
   const completion = await client.at('textDocument/completion', syntax, p.line, p.character);
@@ -246,7 +247,7 @@ await check('patterns, match, ranges, ideal fields and conversions', async () =>
 });
 
 await check('diagnostics follow unsaved edits', async () => {
-  const fixed = mainText.replace('fn wrong(x: usize) -> bool {\n    x + 1', 'fn wrong(x: usize) -> bool {\n    x == 1').replace('if i <= v.len {', 'if i < v.len {');
+  const fixed = mainText.replace('fn wrong(x: usize) -> bool {\n\tx + 1', 'fn wrong(x: usize) -> bool {\n\tx == 1').replace('if i <= v.len {', 'if i < v.len {');
   const waiting = settled(client, main, (d) => d.length === 0);
   client.change(main, fixed);
   await waiting;

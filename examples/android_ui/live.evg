@@ -15,74 +15,76 @@ const REMOTE: isize = 0;
 const PERIOD = Nanoseconds { count: 100000000 };
 
 type Shown = pattern {
-    Board(Message),
-    Ticked,
+	Board(Message),
+	Ticked,
 };
 
 type Live = struct {
-    board: Dashboard;
-    ticking: bool;
-    remote: bool;
+	board: Dashboard;
+	ticking: bool;
+	remote: bool;
 };
 
 type Tick = struct {
-    wait: Sleep;
+	wait: Sleep;
 };
 
 impl Future for Tick {
-    type Out = Shown;
+	type Out = Shown;
 
-    mut method& poll(context: &mut Context) -> Option(Shown) {
-        if self.wait.poll(context) is None {
-            return Option(Shown)::none();
-        }
-        Option(Shown)::some(Shown::Ticked())
-    }
+	mut method& poll(context: &mut Context) -> Option(Shown) {
+		if self.wait.poll(context) is None {
+			return Option(Shown)::none();
+		}
+		Option(Shown)::some(Shown::Ticked())
+	}
 }
 
 impl App<Shown> for Live {
-    mut method& update(message: Shown, event: &Event) {
-        match message {
-            Board(inner) => { self.board.update(inner, event); }
-            Ticked => {
-                self.board.speed += 1;
-                self.ticking = false;
-            }
-        }
-    }
+	mut method& update(message: Shown, event: &Event) {
+		match message {
+			Board(inner) => {
+				self.board.update(inner, event);
+			}
+			Ticked => {
+				self.board.speed += 1;
+				self.ticking = false;
+			}
+		}
+	}
 
-    method& view() -> Node<Shown> {
-        self.board.view().map(fn(inner: Message) -> Shown { Shown::Board(inner) })
-    }
+	method& view() -> Node<Shown> {
+		self.board.view().map(fn(inner: Message) -> Shown { Shown::Board(inner) })
+	}
 }
 
 impl Outside<Tick> for Live {
-    mut method& work() -> Option(Tick) {
-        if self.ticking {
-            return Option(Tick)::none();
-        }
-        self.ticking = true;
-        Option(Tick)::some(Tick { wait: sleep(PERIOD) })
-    }
+	mut method& work() -> Option(Tick) {
+		if self.ticking {
+			return Option(Tick)::none();
+		}
+		self.ticking = true;
+		Option(Tick)::some(Tick { wait: sleep(PERIOD) })
+	}
 
-    method& listens() -> Vec<isize> {
-        let descriptors = Vec<isize>::new();
-        if self.remote {
-            descriptors.push(REMOTE);
-        }
-        descriptors
-    }
+	method& listens() -> Vec<isize> {
+		let descriptors = Vec<isize>::new();
+		if self.remote {
+			descriptors.push(REMOTE);
+		}
+		descriptors
+	}
 
-    mut method& heard(descriptor: isize) {
-        let said = String::new();
-        let count = read_more(descriptor, &mut said);
-        if count is None || said.len() == 0 {
-            self.remote = false;
-            return;
-        }
-        let last = said.bytes[said.len() - 1];
-        if last >= 48 && last < 54 {
-            self.board.chosen = (last - 48).into_usize();
-        }
-    }
+	mut method& heard(descriptor: isize) {
+		let said = String::new();
+		let count = read_more(descriptor, &mut said);
+		if count is None || said.len() == 0 {
+			self.remote = false;
+			return;
+		}
+		let last = said.bytes[said.len() - 1];
+		if last >= 48 && last < 54 {
+			self.board.chosen = (last - 48).into_usize();
+		}
+	}
 }

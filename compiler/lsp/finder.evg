@@ -34,1103 +34,1289 @@ const TYPE = 23;
 const HOVERED = 3;
 
 type Finder = struct {
-    evaluator: Evaluator;
-    module: usize;
-    source: Source;
-    live: str;
-    frames: Vec(Frame);
-    nodes: Span;
-    declarations: Span;
-    binders: Vec(Binder);
+	evaluator: Evaluator;
+	module: usize;
+	source: Source;
+	live: str;
+	frames: Vec(Frame);
+	nodes: Span;
+	declarations: Span;
+	binders: Vec(Binder);
 };
 
 impl Finder {
-    fn open(path: str, loaded: str, live: str, documents: &Documents) -> Self {
-        let project = Project::of(path, documents);
-        let evaluator = project.evaluator(path);
-        for i in 0..documents.paths.len {
-            evaluator.unsaved.insert(documents.paths[i], documents.texts.try_index(i).unwrap().as_str());
-        }
-        let nodes = evaluator.tree.nodes.len;
-        let declarations = evaluator.tree.declarations.len;
-        let start = evaluator.sources.add(path, loaded);
-        let lexer = Lexer { sources: &evaluator.sources, text: loaded, start: start, tokens: Vec(Token)::new() };
-        lexer.all();
-        let parser = Parser { sources: &evaluator.sources, tree: &mut evaluator.tree, tokens: lexer.tokens, at: 0, angled: false, fielding: false, ideal: false, bodiless: false, apart: false, origins: Vec(usize)::new(), marks: Marks::off() };
-        let items = parser.file();
-        let table = evaluator.scopes.table(&evaluator.tree, items, false);
-        let module = evaluator.scopes.open(0, table);
-        evaluator.modules.insert(path, module);
-        let source = *evaluator.sources.files.last();
-        let node_count = evaluator.tree.nodes.len - nodes;
-        let declaration_count = evaluator.tree.declarations.len - declarations;
-        let finder = Self {
-            evaluator: evaluator,
-            module: module,
-            source: source,
-            live: live,
-            frames: Vec(Frame)::filled(Frame { declaration: 0, arguments: 0, env: 0 }, 1),
-            nodes: Span { start: nodes, count: node_count },
-            declarations: Span { start: declarations, count: declaration_count },
-            binders: Vec(Binder)::new(),
-        };
-        finder.bind();
-        finder
-    }
-
-    mut method& bind() {
-        for node in self.nodes.start..self.nodes.start + self.nodes.count {
-            if self.binds(node) {
-                let at = self.evaluator.tree.nodes.try_index(node).unwrap().at;
-                let named = self.named_end(node);
-                let from = if self.evaluator.tree.nodes.try_index(node).unwrap().kind == LET { self.statement_end(node) } else { at };
-                self.binders.push(Binder { node: node, named: named, from: from, to: self.scope_end(node) });
-            }
-        }
-        for declaration in self.declarations.start..self.declarations.start + self.declarations.count {
-            let body = self.evaluator.tree.declarations.try_index(declaration).unwrap().body;
-            let parameters = self.evaluator.tree.declarations.try_index(declaration).unwrap().parameters;
-            if self.evaluator.tree.nodes.try_index(body).unwrap().kind == BLOCK {
-                let end = self.block_end(body);
-                for i in 0..self.evaluator.tree.count(parameters) {
-                    let parameter = self.evaluator.tree.item(parameters, i);
-                    let at = self.evaluator.tree.nodes.try_index(parameter).unwrap().at;
-                    self.binders.push(Binder { node: parameter, named: at, from: at, to: end });
-                }
-            }
-        }
-    }
-
-    method& offset(line: usize, character: usize) -> usize {
-        let at: usize = 0;
-        let row: usize = 0;
-        while row < line && at < self.live.len {
-            if self.live[at] == '\n' {
-                row += 1;
-            }
-            at += 1;
-        }
-        self.source.start + at + character
-    }
-
-    method& line_tokens(at: usize, whole: bool) -> Vec(Token) {
-        let cursor = at - self.source.start;
-        let from = cursor;
-        while from > 0 && self.live[from - 1] != '\n' {
-            from -= 1;
-        }
-        let to = cursor;
-        while whole && to < self.live.len && self.live[to] != '\n' {
-            to += 1;
-        }
-        let lexer = Lexer { sources: &self.evaluator.sources, text: self.live.try_slice(from, to).unwrap(), start: self.source.start + from, tokens: Vec(Token)::new() };
-        lexer.all();
-        lexer.tokens
-    }
-
-    mut method& definition(at: usize, analysis: &Analysis) -> String {
-        let called = self.called(at, analysis);
-        if called.is_some() {
-            return "[{self.location(called.unwrap()).json()}]";
-        }
-        let targets = self.definitions(at);
-        let locations = Vec(String)::new();
-        for i in 0..targets.len {
-            locations.push(self.location(targets[i]).json());
-        }
-        array(&locations)
-    }
-
-    mut method& hover(at: usize, analysis: &Analysis) -> String {
-        let called = self.called(at, analysis);
-        let targets = if called.is_some() { Vec(Target)::filled(called.unwrap(), 1) } else { self.definitions(at) };
-        let types = self.types(at, analysis);
-        let shown = String::new();
-        for i in 0..usize::min(targets.len, HOVERED) {
-            let declared = self.declared(targets[i]);
-            if declared.len != 0 {
-                shown.push_str("```evergreen\n");
-                shown.push_str(declared);
-                shown.push_str("\n```\n");
-            }
-            let writes = self.writes(targets[i], analysis);
-            if writes.is_some() {
-                shown.push_str("writes `{writes.unwrap()}`\n\n".as_str());
-            }
-        }
-        if types.len != 0 {
-            shown.push_str(if shown.len() == 0 { "" } else { "---\n" });
-            for i in 0..types.len {
-                shown.push_str("`{types[i]}`\n\n".as_str());
-            }
-        }
-        shown
-    }
-
-    mut method& type_definition(at: usize, analysis: &Analysis) -> String {
-        let types = self.types(at, analysis);
-        if types.len == 0 {
-            return "null";
-        }
-        let name = type_name(types[0]);
-        let found = self.global(self.module, name);
-        if found.is_none() || found.unwrap().is_module() {
-            return "null";
-        }
-        "[{self.location(found.unwrap()).json()}]"
-    }
-
-    mut method& target_at(at: usize, analysis: &Analysis) -> Option(Target) {
-        let called = self.called(at, analysis);
-        if called.is_some() {
-            return called;
-        }
-        let targets = self.definitions(at);
-        if targets.len == 0 { Option(Target)::none() } else { Option(Target)::some(targets[0]) }
-    }
-
-    mut method& call_target(open: usize, name_end: usize, analysis: &Analysis) -> Option(Target) {
-        let mapped = analysis.mapped(self.source.path, self.live, open - self.source.start);
-        let spot: Option(Spot) = if mapped.is_some() { analysis.called_at(self.source.path, mapped.unwrap()) } else { Option(Spot)::none() };
-        if spot.is_some() {
-            let path = String::new();
-            path.push_str(spot.unwrap().path);
-            let found = self.declared_at(Spot { path: path.leak().as_str(), at: spot.unwrap().at }, analysis);
-            if found.is_some() {
-                return found;
-            }
-        }
-        let targets = self.definitions(name_end);
-        if targets.len == 0 { Option(Target)::none() } else { Option(Target)::some(targets[0]) }
-    }
-
-    method& writes(target: Target, analysis: &Analysis) -> Option(str) {
-        if target.is_module() {
-            return Option(str)::none();
-        }
-        let found = *self.evaluator.tree.nodes.try_index(target.node).unwrap();
-        if found.kind != FUNCTION {
-            return Option(str)::none();
-        }
-        let declared = self.evaluator.tree.declarations.try_index(Function::of(&found).declaration).unwrap().at;
-        let file = *self.evaluator.sources.file_at(declared);
-        let mapped = analysis.mapped(file.path, file.text, declared - file.start);
-        if mapped.is_none() {
-            return Option(str)::none();
-        }
-        analysis.writes_at(file.path, mapped.unwrap())
-    }
-
-    method& word_span(at: usize) -> Span {
-        let cursor = at - self.source.start;
-        let start = cursor;
-        while start > 0 && is_word_byte(self.live, start - 1) {
-            start -= 1;
-        }
-        Span { start: start, count: if is_word_byte(self.live, start) { word_length(self.live, start) } else { 0 } }
-    }
-
-    method& probes(at: usize) -> Vec(usize) {
-        let word = self.word_span(at);
-        let probes = Vec(usize)::new();
-        if word.count == 0 {
-            return probes;
-        }
-        let end = word.start + word.count;
-        if end < self.live.len && self.live[end] == '(' {
-            probes.push(end);
-        }
-        if word.start >= 1 && self.live[word.start - 1] == '.' {
-            probes.push(word.start - 1);
-        }
-        if word.start >= 2 && self.live[word.start - 1] == ':' && self.live[word.start - 2] == ':' {
-            probes.push(word.start - 2);
-        }
-        probes.push(word.start);
-        probes
-    }
-
-    method& types(at: usize, analysis: &Analysis) -> Vec(str) {
-        let probes = self.probes(at);
-        for i in 0..probes.len {
-            let mapped = analysis.mapped(self.source.path, self.live, probes[i]);
-            let found: Vec(str) = if mapped.is_some() { analysis.types_at(self.source.path, mapped.unwrap()) } else { Vec(str)::new() };
-            if found.len != 0 {
-                return found;
-            }
-        }
-        Vec(str)::new()
-    }
-
-    mut method& called(at: usize, analysis: &Analysis) -> Option(Target) {
-        let probes = self.probes(at);
-        for i in 0..probes.len {
-            let opens = probes[i] < self.live.len && self.live[probes[i]] == '(';
-            let mapped = if opens { analysis.mapped(self.source.path, self.live, probes[i]) } else { Option(usize)::none() };
-            let spot: Option(Spot) = if mapped.is_some() { analysis.called_at(self.source.path, mapped.unwrap()) } else { Option(Spot)::none() };
-            if spot.is_some() {
-                let path = String::new();
-                path.push_str(spot.unwrap().path);
-                return self.declared_at(Spot { path: path.leak().as_str(), at: spot.unwrap().at }, analysis);
-            }
-        }
-        Option(Target)::none()
-    }
-
-    mut method& declared_at(spot: Spot, analysis: &Analysis) -> Option(Target) {
-        let live = self.evaluator.unsaved.get(&spot.path);
-        let at: Option(usize) = if live.is_some() { analysis.unmapped(spot.path, *live.unwrap(), spot.at) } else { Option(usize)::some(spot.at) };
-        if at.is_none() {
-            return Option(Target)::none();
-        }
-        let scope = if spot.path == self.source.path { self.module } else { self.evaluator.load(spot.path, 0) };
-        let start = self.module_target(scope).at;
-        for node in 0..self.evaluator.tree.nodes.len {
-            let found = self.evaluator.tree.nodes[node];
-            if found.kind == FUNCTION && self.evaluator.tree.declarations.try_index(Function::of(&found).declaration).unwrap().at == start + at.unwrap() {
-                return Option(Target)::some(self.target(node));
-            }
-        }
-        Option(Target)::none()
-    }
-
-    mut method& symbols() -> String {
-        let symbols = Vec(String)::new();
-        let items = self.items();
-        for i in 0..items.len {
-            let item = items[i];
-            let kind = self.evaluator.tree.nodes.try_index(item).unwrap().kind;
-            let body = self.type_body(item);
-            let owns = body != NONE && self.holds(body);
-            if kind != USE {
-                symbols.push(self.symbol(item, if owns { TYPE } else { symbol_kind(kind, false) }, ""));
-            }
-            if owns {
-                let members = self.members(body);
-                for j in 0..members.len {
-                    let member_kind = symbol_kind(self.evaluator.tree.nodes.try_index(members[j]).unwrap().kind, true);
-                    symbols.push(self.symbol(members[j], member_kind, self.name_of(item)));
-                }
-            }
-        }
-        array(&symbols)
-    }
-
-    method& symbol(node: usize, kind: usize, container: str) -> String {
-        let location = self.location(self.target(node));
-        "\{\"name\":{quoted(self.name_of(node))},\"kind\":{kind},\"location\":{location.json()},\"containerName\":{quoted(container)}\}"
-    }
-
-    method& location(target: Target) -> Location {
-        if target.is_module() {
-            return Location::of(&self.evaluator.sources, target.at, 0);
-        }
-        let name = self.name_of(target.node);
-        let file = *self.evaluator.sources.file_at(target.at);
-        let at = file.start + word_position(file.text, target.at - file.start, name);
-        Location::of(&self.evaluator.sources, at, name.len)
-    }
-
-    method& declared(target: Target) -> str {
-        let file = *self.evaluator.sources.file_at(target.at);
-        if target.is_module() {
-            return file.path;
-        }
-        let found = *self.evaluator.tree.nodes.try_index(target.node).unwrap();
-        let from = found.at - file.start;
-        let body = self.body_of(target.node);
-        let to = if body != NONE {
-            self.evaluator.tree.nodes.try_index(body).unwrap().at - file.start
-        } else if found.kind == BINDING {
-            scan(file.text, from, ";,\{")
-        } else {
-            scan(file.text, from, ";")
-        };
-        file.text.try_slice(from, to).unwrap().trim()
-    }
-
-    method& body_of(node: usize) -> usize {
-        let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
-        if found.kind == FUNCTION {
-            return self.evaluator.tree.declarations.try_index(Function::of(&found).declaration).unwrap().body;
-        }
-        if found.kind == FOR {
-            return For::of(&found).body;
-        }
-        if found.kind == EACH {
-            return Each::of(&found).body;
-        }
-        if found.kind == FORALL {
-            return Forall::of(&found).body;
-        }
-        NONE
-    }
-
-    mut method& definitions(at: usize) -> Vec(Target) {
-        let tokens = self.line_tokens(at, true);
-        let found = Vec(Target)::new();
-        let word = word_index(&tokens, at);
-        if word.is_none() {
-            return found;
-        }
-        let index = word.unwrap();
-        let name = tokens.try_index(index).unwrap().text;
-        if is_punct(&tokens, index - 1, ".") {
-            let receiver = self.receiver(&tokens, index - 1, at);
-            let member = self.member_target(receiver, name);
-            let chosen = if member.is_some() { member } else { self.unique_member(name) };
-            if chosen.is_some() {
-                found.push(chosen.unwrap());
-            }
-            return found;
-        }
-        let target = if is_punct(&tokens, index - 1, "::") { self.path(&tokens, index, at) } else { self.named(name, at) };
-        if target.is_some() {
-            found.push(target.unwrap());
-        }
-        found
-    }
-
-    mut method& path(tokens: &Vec(Token), last: usize, at: usize) -> Option(Target) {
-        let first = last;
-        while is_punct(tokens, first - 1, "::") && is_word(tokens, first - 2, "") {
-            first -= 2;
-        }
-        let names = Vec(str)::new();
-        let next = first;
-        while next <= last {
-            names.push(tokens.try_index(next).unwrap().text);
-            next += 2;
-        }
-        if is_punct(tokens, first - 1, "::") && is_punct(tokens, first - 2, ")") {
-            let base = self.call_base(tokens, first - 2, at);
-            return self.steps(base, &names, 0);
-        }
-        let base = self.named(*names.try_index(0).unwrap(), at);
-        if base.is_none() {
-            return self.follow(&names);
-        }
-        self.steps(base, &names, 1)
-    }
-
-    mut method& call_base(tokens: &Vec(Token), close: usize, at: usize) -> Option(Target) {
-        let callee = opening(tokens, close) - 1;
-        if !is_word(tokens, callee, "") {
-            return Option(Target)::none();
-        }
-        self.named(tokens.try_index(callee).unwrap().text, at)
-    }
-
-    mut method& named(name: str, at: usize) -> Option(Target) {
-        let local = self.local(name, at);
-        if local.is_some() {
-            return local;
-        }
-        let owner = self.enclosing(at);
-        if owner != NONE && name == "Self" {
-            return Option(Target)::some(self.target(owner));
-        }
-        let member: Option(Target) = if owner != NONE { self.member_of(self.target(owner), name) } else { Option(Target)::none() };
-        if member.is_some() {
-            return member;
-        }
-        self.global(self.module, name)
-    }
-
-    mut method& global(scope: usize, name: str) -> Option(Target) {
-        let found = self.lookup(scope, name);
-        if found.is_some() {
-            return found;
-        }
-        let prelude = self.evaluator.prelude_scope(0);
-        let preluded = self.lookup(prelude, name);
-        if preluded.is_some() {
-            return preluded;
-        }
-        let names = Vec(str)::new();
-        names.push(name);
-        self.follow(&names)
-    }
-
-    method& local(name: str, at: usize) -> Option(Target) {
-        let found = Option(Target)::none();
-        let closest: usize = 0;
-        let visible = self.visible(at);
-        for i in 0..visible.len {
-            let start = self.evaluator.tree.nodes.try_index(visible[i]).unwrap().at;
-            if start >= closest && self.name_of(visible[i]) == name {
-                closest = start;
-                found = Option(Target)::some(self.target(visible[i]));
-            }
-        }
-        found
-    }
-
-    method& visible(at: usize) -> Vec(usize) {
-        let visible = Vec(usize)::new();
-        for i in 0..self.binders.len {
-            let binder = self.binders[i];
-            if self.evaluator.tree.nodes.try_index(binder.node).unwrap().at <= at && binder.sees(at) {
-                visible.push(binder.node);
-            }
-        }
-        visible
-    }
-
-    method& binds(node: usize) -> bool {
-        let kind = self.evaluator.tree.nodes.try_index(node).unwrap().kind;
-        kind == LET || kind == FOR || kind == EACH || kind == FORALL
-    }
-
-    method& named_end(node: usize) -> usize {
-        let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
-        if found.kind != LET {
-            return found.at;
-        }
-        let name = Let::of(&found).name;
-        self.source.start + word_position(self.source.text, found.at - self.source.start, name) + name.len
-    }
-
-    method& statement_end(node: usize) -> usize {
-        let from = self.evaluator.tree.nodes.try_index(node).unwrap().at - self.source.start;
-        self.source.start + scan(self.source.text, from, ";")
-    }
-
-    method& scope_end(node: usize) -> usize {
-        let body = self.body_of(node);
-        if body != NONE {
-            return self.block_end(body);
-        }
-        let start = self.evaluator.tree.nodes.try_index(node).unwrap().at - self.source.start;
-        self.source.start + scan(self.source.text, start, "")
-    }
-
-    method& block_end(block: usize) -> usize {
-        let open = self.evaluator.tree.nodes.try_index(block).unwrap().at - self.source.start;
-        self.source.start + scan(self.source.text, open + 1, "")
-    }
-
-    mut method& enclosing(at: usize) -> usize {
-        let items = self.items();
-        let closest: usize = 0;
-        let owner: usize = NONE;
-        for i in 0..items.len {
-            let item = items[i];
-            let start = self.evaluator.tree.nodes.try_index(item).unwrap().at;
-            if start <= at && start >= closest {
-                closest = start;
-                owner = NONE;
-            }
-            let body = self.type_body(item);
-            if body != NONE && self.holds(body) {
-                let members = self.members(body);
-                for j in 0..members.len {
-                    let member = self.evaluator.tree.nodes.try_index(members[j]).unwrap().at;
-                    if member <= at && member >= closest {
-                        closest = member;
-                        owner = item;
-                    }
-                }
-            }
-        }
-        owner
-    }
-
-    mut method& receiver(tokens: &Vec(Token), dot: usize, at: usize) -> Typed {
-        for node in self.nodes.start..self.nodes.start + self.nodes.count {
-            let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
-            if found.kind == FIELD && found.at == tokens.try_index(dot).unwrap().at {
-                return self.typed(Access::of(&found).base);
-            }
-        }
-        self.chain(tokens, dot - 1, at)
-    }
-
-    mut method& chain(tokens: &Vec(Token), last: usize, at: usize) -> Typed {
-        if !is_word(tokens, last, "") {
-            return Typed::unknown();
-        }
-        if !is_punct(tokens, last - 1, ".") {
-            return self.typed_word(tokens.try_index(last).unwrap().text, at);
-        }
-        let base = self.chain(tokens, last - 2, at);
-        self.member_type(base, tokens.try_index(last).unwrap().text)
-    }
-
-    mut method& typed(node: usize) -> Typed {
-        let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
-        if found.kind == NAME {
-            return if self.holds(node) { self.typed_word(Named::of(&found).name, found.at) } else { Typed::unknown() };
-        }
-        if found.kind == FIELD {
-            let base = self.typed(Access::of(&found).base);
-            return self.member_type(base, Access::of(&found).name);
-        }
-        if found.kind == CALL {
-            return self.typed_call(Call::of(&found));
-        }
-        if found.kind == INDEX {
-            return self.element(Index::of(&found));
-        }
-        if found.kind == PATH {
-            let target = self.path_target(node);
-            return self.typed_item(target);
-        }
-        if found.kind == BORROW {
-            return self.typed(Borrow::of(&found).operand);
-        }
-        if found.kind == UNARY {
-            return self.typed(Unary::of(&found).operand);
-        }
-        if found.kind == CAST {
-            return self.settled(Cast::of(&found).target);
-        }
-        if found.kind == LITERAL {
-            return self.settled(Literal::of(&found).ty);
-        }
-        if found.kind == IF {
-            return self.typed(If::of(&found).then);
-        }
-        if found.kind == BLOCK && Block::of(&found).tail != NONE {
-            return self.typed(Block::of(&found).tail);
-        }
-        Typed::unknown()
-    }
-
-    mut method& typed_word(name: str, at: usize) -> Typed {
-        let local = self.local(name, at);
-        if local.is_some() || name != "result" {
-            return self.typed_item(local);
-        }
-        let declaration = self.declaration_at(at);
-        if declaration.is_none() {
-            return Typed::unknown();
-        }
-        let result = self.evaluator.tree.declarations.try_index(declaration.unwrap()).unwrap().result;
-        self.settled(result)
-    }
-
-    mut method& typed_item(target: Option(Target)) -> Typed {
-        if target.is_none() || target.unwrap().is_module() {
-            return Typed::unknown();
-        }
-        let found = *self.evaluator.tree.nodes.try_index(target.unwrap().node).unwrap();
-        if found.kind == BINDING {
-            return self.settled(Binding::of(&found).value);
-        }
-        if found.kind == FOR {
-            let from = self.typed(For::of(&found).from);
-            return if from.is_known() { from } else { self.typed(For::of(&found).to) };
-        }
-        if found.kind != LET && found.kind != CONST {
-            return Typed::unknown();
-        }
-        let binding = Let::of(&found);
-        if binding.annotation != NONE {
-            return self.settled(binding.annotation);
-        }
-        self.typed(binding.value)
-    }
-
-    mut method& typed_call(call: Call) -> Typed {
-        let callee = *self.evaluator.tree.nodes.try_index(call.callee).unwrap();
-        if callee.kind == FIELD {
-            let receiver = self.typed(Access::of(&callee).base);
-            return self.member_type(receiver, Access::of(&callee).name);
-        }
-        if callee.kind == NAME && Named::of(&callee).name == "old" && self.evaluator.tree.count(call.arguments) == 1 {
-            return self.typed(self.argument(call.arguments, 0));
-        }
-        let target = Option(Target)::none();
-        if callee.kind == PATH {
-            target = self.path_target(call.callee);
-        } else if callee.kind == NAME {
-            target = self.named(Named::of(&callee).name, callee.at);
-        }
-        if target.is_none() || target.unwrap().is_module() {
-            return Typed::unknown();
-        }
-        let found = *self.evaluator.tree.nodes.try_index(target.unwrap().node).unwrap();
-        if found.kind != FUNCTION {
-            return Typed::unknown();
-        }
-        let result = self.evaluator.tree.declarations.try_index(Function::of(&found).declaration).unwrap().result;
-        if callee.kind == PATH && result != NONE && self.is_self(result) {
-            return self.settled(Access::of(&callee).base);
-        }
-        Typed { node: result, env: 0 }
-    }
-
-    mut method& element(index: Index) -> Typed {
-        let base = self.typed(index.base);
-        let range = *self.evaluator.tree.nodes.try_index(index.index).unwrap();
-        if range.kind == BINARY && Binary::of(&range).operator == RANGE {
-            return base;
-        }
-        let shape = self.stripped(base);
-        let found = *self.evaluator.tree.nodes.try_index(shape.node).unwrap();
-        if found.kind != CALL {
-            return self.member_type(base, "index");
-        }
-        let callee = *self.evaluator.tree.nodes.try_index(Call::of(&found).callee).unwrap();
-        let builtin = callee.kind == NAME && (Named::of(&callee).name == "array" || Named::of(&callee).name == "array_head");
-        if !builtin {
-            return self.member_type(base, "index");
-        }
-        Typed { node: self.argument(Call::of(&found).arguments, 0), env: shape.env }
-    }
-
-    mut method& member_type(receiver: Typed, name: str) -> Typed {
-        let body = self.resolve(receiver);
-        let member = if body.is_known() { self.member_in(body.node, name) } else { Option(Target)::none() };
-        if member.is_none() {
-            return Typed::unknown();
-        }
-        let found = *self.evaluator.tree.nodes.try_index(member.unwrap().node).unwrap();
-        let declared: usize = NONE;
-        if found.kind == BINDING {
-            declared = Binding::of(&found).value;
-        } else if found.kind == FUNCTION {
-            declared = self.evaluator.tree.declarations.try_index(Function::of(&found).declaration).unwrap().result;
-        }
-        if declared != NONE && self.is_self(declared) {
-            return receiver;
-        }
-        Typed { node: declared, env: body.env }
-    }
-
-    mut method& member_target(receiver: Typed, name: str) -> Option(Target) {
-        let body = self.resolve(receiver);
-        if !body.is_known() {
-            return Option(Target)::none();
-        }
-        self.member_in(body.node, name)
-    }
-
-    mut method& resolve(start: Typed) -> Typed {
-        let shape = self.stripped(start);
-        if !shape.is_known() {
-            return shape;
-        }
-        let found = *self.evaluator.tree.nodes.try_index(shape.node).unwrap();
-        if found.kind == STRUCT || found.kind == MAKE_TYPE || found.kind == LITERAL {
-            return shape;
-        }
-        if found.kind == CONST {
-            return self.resolve(Typed { node: Let::of(&found).value, env: 0 });
-        }
-        if found.kind == NAME || found.kind == PATH {
-            let named = self.path_target(shape.node);
-            return if named.is_none() || named.unwrap().is_module() { Typed::unknown() } else { self.resolve(Typed { node: named.unwrap().node, env: 0 }) };
-        }
-        let template: Option(Target) = if found.kind == CALL { self.path_target(Call::of(&found).callee) } else { Option(Target)::some(self.target(shape.node)) };
-        if template.is_none() || template.unwrap().is_module() {
-            return Typed::unknown();
-        }
-        let function = *self.evaluator.tree.nodes.try_index(template.unwrap().node).unwrap();
-        if function.kind != FUNCTION {
-            return Typed::unknown();
-        }
-        let declaration = *self.evaluator.tree.declarations.try_index(Function::of(&function).declaration).unwrap();
-        let block = *self.evaluator.tree.nodes.try_index(declaration.body).unwrap();
-        if !declaration.ideal || block.kind != BLOCK || Block::of(&block).tail == NONE {
-            return Typed::unknown();
-        }
-        let env = shape.env;
-        if found.kind == CALL {
-            self.frames.push(Frame { declaration: Function::of(&function).declaration, arguments: Call::of(&found).arguments, env: shape.env });
-            env = self.frames.len - 1;
-        }
-        self.resolve(Typed { node: Block::of(&block).tail, env: env })
-    }
-
-    method& stripped(start: Typed) -> Typed {
-        let shape = start;
-        while shape.is_known() {
-            let found = *self.evaluator.tree.nodes.try_index(shape.node).unwrap();
-            let bound = self.bound(shape);
-            if found.kind == BORROW {
-                shape = Typed { node: Borrow::of(&found).operand, env: shape.env };
-            } else if bound.is_some() {
-                shape = bound.unwrap();
-            } else {
-                return shape;
-            }
-        }
-        shape
-    }
-
-    method& bound(shape: Typed) -> Option(Typed) {
-        if shape.env == 0 || self.evaluator.tree.nodes.try_index(shape.node).unwrap().kind != NAME {
-            return Option(Typed)::none();
-        }
-        let frame = *self.frames.try_index(shape.env).unwrap();
-        let name = self.name_of(shape.node);
-        let parameters = self.evaluator.tree.declarations.try_index(frame.declaration).unwrap().parameters;
-        for i in 0..usize::min(self.evaluator.tree.count(parameters), self.evaluator.tree.count(frame.arguments)) {
-            if self.name_of(self.evaluator.tree.item(parameters, i)) == name {
-                return Option(Typed)::some(Typed { node: self.argument(frame.arguments, i), env: frame.env });
-            }
-        }
-        Option(Typed)::none()
-    }
-
-    method& argument(list: usize, index: usize) -> usize {
-        let found = *self.evaluator.tree.nodes.try_index(self.evaluator.tree.item(list, index)).unwrap();
-        if found.kind == BINDING { Binding::of(&found).value } else { NONE }
-    }
-
-    mut method& settled(node: usize) -> Typed {
-        if node == NONE || !self.is_self(node) {
-            return Typed { node: node, env: 0 };
-        }
-        let owner: usize = if self.holds(node) { self.enclosing(self.evaluator.tree.nodes.try_index(node).unwrap().at) } else { NONE };
-        Typed { node: owner, env: 0 }
-    }
-
-    method& is_self(node: usize) -> bool {
-        let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
-        if found.kind == BORROW {
-            return self.is_self(Borrow::of(&found).operand);
-        }
-        found.kind == NAME && Named::of(&found).name == "Self"
-    }
-
-    mut method& path_target(node: usize) -> Option(Target) {
-        let names = Vec(str)::new();
-        let base = node;
-        let root = *self.evaluator.tree.nodes.try_index(base).unwrap();
-        while root.kind == PATH {
-            names.insert(0, Access::of(&root).name);
-            base = Access::of(&root).base;
-            root = *self.evaluator.tree.nodes.try_index(base).unwrap();
-        }
-        if root.kind != NAME {
-            return self.steps(Option(Target)::some(self.target(base)), &names, 0);
-        }
-        let start = if self.holds(base) { self.named(Named::of(&root).name, root.at) } else { self.global(self.scope_at(root.at), Named::of(&root).name) };
-        if start.is_some() {
-            return self.steps(start, &names, 0);
-        }
-        names.insert(0, Named::of(&root).name);
-        self.follow(&names)
-    }
-
-    method& declaration_at(at: usize) -> Option(usize) {
-        let found = Option(usize)::none();
-        let closest: usize = 0;
-        for declaration in self.declarations.start..self.declarations.start + self.declarations.count {
-            let start = self.evaluator.tree.declarations.try_index(declaration).unwrap().at;
-            let body = self.evaluator.tree.declarations.try_index(declaration).unwrap().body;
-            let end = if self.evaluator.tree.nodes.try_index(body).unwrap().kind == BLOCK { self.block_end(body) } else { self.evaluator.tree.nodes.try_index(body).unwrap().at };
-            if start <= at && at <= end && start >= closest {
-                closest = start;
-                found = Option(usize)::some(declaration);
-            }
-        }
-        found
-    }
-
-    mut method& unique_member(name: str) -> Option(Target) {
-        let found = self.members_named(name);
-        if found.len != 1 {
-            return Option(Target)::none();
-        }
-        Option(Target)::some(found[0])
-    }
-
-    mut method& members_named(name: str) -> Vec(Target) {
-        let found = Vec(Target)::new();
-        self.load_all();
-        for node in 0..self.evaluator.tree.nodes.len {
-            let kind = self.evaluator.tree.nodes[node].kind;
-            let member: Option(Target) = if kind == STRUCT || kind == MAKE_TYPE { self.member_in(node, name) } else { Option(Target)::none() };
-            if member.is_some() {
-                found.push(member.unwrap());
-            }
-        }
-        found
-    }
-
-    mut method& load_all() {
-        self.evaluator.prelude_scope(0);
-        let file: usize = 0;
-        while file < self.evaluator.sources.files.len {
-            let scope = self.scope_at(self.evaluator.sources.files[file].start);
-            let list = self.evaluator.scopes.tables.try_index(self.evaluator.scopes.all.try_index(scope).unwrap().table).unwrap().list;
-            for i in 0..self.evaluator.tree.count(list) {
-                let item = self.evaluator.tree.item(list, i);
-                if self.evaluator.tree.nodes.try_index(item).unwrap().kind == USE {
-                    self.item(item);
-                }
-            }
-            file += 1;
-        }
-    }
-
-    mut method& lookup(scope: usize, name: str) -> Option(Target) {
-        let table = self.evaluator.scopes.all.try_index(scope).unwrap().table;
-        let index = self.index_in(table, name);
-        if index.is_some() {
-            let item = self.evaluator.tree.item(self.evaluator.scopes.tables.try_index(table).unwrap().list, index.unwrap());
-            return self.item(item);
-        }
-        if self.evaluator.scopes.all.try_index(scope).unwrap().searching {
-            return Option(Target)::none();
-        }
-        self.evaluator.scopes.all.try_index(scope).unwrap().searching = true;
-        let globs = self.evaluator.scopes.tables.try_index(table).unwrap().globs.copy();
-        let found = Option(Target)::none();
-        for i in 0..globs.len {
-            if found.is_none() {
-                found = self.through(globs[i].item, name);
-            }
-        }
-        self.evaluator.scopes.all.try_index(scope).unwrap().searching = false;
-        found
-    }
-
-    method& index_in(table: usize, name: str) -> Option(usize) {
-        let found = self.evaluator.scopes.tables.try_index(table).unwrap().names.get(&name);
-        if found.is_none() {
-            return Option(usize)::none();
-        }
-        Option(usize)::some(*found.unwrap())
-    }
-
-    mut method& through(glob: usize, name: str) -> Option(Target) {
-        let module = self.item(glob);
-        if module.is_none() {
-            return module;
-        }
-        self.member_of(module.unwrap(), name)
-    }
-
-    mut method& item(item: usize) -> Option(Target) {
-        let found = *self.evaluator.tree.nodes.try_index(item).unwrap();
-        if found.kind != USE {
-            return Option(Target)::some(self.target(item));
-        }
-        let names = self.names(Use::of(&found).path);
-        self.follow(&names)
-    }
-
-    mut method& follow(names: &Vec(str)) -> Option(Target) {
-        let value = self.evaluator.root(*names.try_index(0).unwrap(), 0);
-        let next: usize = 1;
-        while next < names.len && value.is_some() && value.unwrap().kind == Value::DIRECTORY {
-            value = self.evaluator.enter(value.unwrap().path(), names[next], 0);
-            next += 1;
-        }
-        if value.is_none() || value.unwrap().kind != Value::MODULE {
-            return Option(Target)::none();
-        }
-        let module = Option(Target)::some(self.module_target(value.unwrap().id()));
-        self.steps(module, names, next)
-    }
-
-    mut method& steps(from: Option(Target), names: &Vec(str), skip: usize) -> Option(Target) {
-        let found = from;
-        for i in skip..names.len {
-            if found.is_some() {
-                found = self.member_of(found.unwrap(), names[i]);
-            }
-        }
-        found
-    }
-
-    mut method& member_of(target: Target, name: str) -> Option(Target) {
-        if target.is_module() {
-            let scope = self.scope_at(target.at);
-            return self.lookup(scope, name);
-        }
-        let body = self.type_body(target.node);
-        if body == NONE {
-            return Option(Target)::none();
-        }
-        self.member_in(body, name)
-    }
-
-    method& member_in(body: usize, name: str) -> Option(Target) {
-        let members = self.members(body);
-        for i in 0..members.len {
-            if self.name_of(members[i]) == name {
-                return Option(Target)::some(self.target(members[i]));
-            }
-        }
-        Option(Target)::none()
-    }
-
-    mut method& type_body(node: usize) -> usize {
-        let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
-        if found.kind == STRUCT || found.kind == MAKE_TYPE {
-            return node;
-        }
-        if found.kind == CONST {
-            return self.type_body(Let::of(&found).value);
-        }
-        if found.kind == CALL {
-            return self.type_body(Call::of(&found).callee);
-        }
-        if found.kind == NAME {
-            let named = self.global(self.scope_at(found.at), Named::of(&found).name);
-            if named.is_none() || named.unwrap().is_module() {
-                return NONE;
-            }
-            return self.type_body(named.unwrap().node);
-        }
-        if found.kind == FUNCTION {
-            let declaration = *self.evaluator.tree.declarations.try_index(Function::of(&found).declaration).unwrap();
-            let block = *self.evaluator.tree.nodes.try_index(declaration.body).unwrap();
-            if declaration.ideal && block.kind == BLOCK && Block::of(&block).tail != NONE {
-                return self.type_body(Block::of(&block).tail);
-            }
-        }
-        NONE
-    }
-
-    method& members(body: usize) -> Vec(usize) {
-        let members = Vec(usize)::new();
-        let found = *self.evaluator.tree.nodes.try_index(body).unwrap();
-        if found.kind == STRUCT {
-            let fields = Body::of(&found).fields;
-            if self.evaluator.tree.count(fields) != 1 || self.name_of(self.evaluator.tree.item(fields, 0)).len != 0 {
-                self.push_list(&mut members, fields);
-            }
-            self.push_list(&mut members, Body::of(&found).items);
-        } else if found.kind == MAKE_TYPE {
-            self.push_list(&mut members, MakeType::of(&found).items);
-        } else if found.kind == LITERAL {
-            self.push_list(&mut members, Literal::of(&found).fields);
-        }
-        members
-    }
-
-    method& items() -> Vec(usize) {
-        let items = Vec(usize)::new();
-        self.push_list(&mut items, self.evaluator.scopes.tables.try_index(self.evaluator.scopes.all.try_index(self.module).unwrap().table).unwrap().list);
-        items
-    }
-
-    method& push_list(to: &mut Vec(usize), list: usize) {
-        for i in 0..self.evaluator.tree.count(list) {
-            to.push(self.evaluator.tree.item(list, i));
-        }
-    }
-
-    method& names(path: usize) -> Vec(str) {
-        let names = Vec(str)::new();
-        for i in 0..self.evaluator.tree.count(path) {
-            names.push(self.name_of(self.evaluator.tree.item(path, i)));
-        }
-        names
-    }
-
-    method& name_of(node: usize) -> str {
-        let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
-        if found.kind == FUNCTION {
-            return self.evaluator.tree.declarations.try_index(Function::of(&found).declaration).unwrap().name;
-        }
-        if found.kind == CONST || found.kind == LET {
-            return Let::of(&found).name;
-        }
-        if found.kind == BINDING {
-            return Binding::of(&found).name;
-        }
-        if found.kind == NAME {
-            return Named::of(&found).name;
-        }
-        if found.kind == FOR {
-            return For::of(&found).name;
-        }
-        if found.kind == EACH {
-            return Each::of(&found).name;
-        }
-        if found.kind == FORALL {
-            return Forall::of(&found).name;
-        }
-        ""
-    }
-
-    method& target(node: usize) -> Target {
-        Target { at: self.evaluator.tree.nodes.try_index(node).unwrap().at, node: node }
-    }
-
-    method& module_target(scope: usize) -> Target {
-        for i in 0..self.evaluator.sources.files.len {
-            let file = self.evaluator.sources.files[i];
-            let found = self.evaluator.modules.get(&file.path);
-            if found.is_some() && *found.unwrap() == scope {
-                return Target::module(file.start);
-            }
-        }
-        panic("no file holds module {scope}")
-    }
-
-    method& scope_at(at: usize) -> usize {
-        let path = self.evaluator.sources.file_at(at).path;
-        *self.evaluator.modules.get(&path).unwrap()
-    }
-
-    method& holds(node: usize) -> bool {
-        node >= self.nodes.start && node < self.nodes.start + self.nodes.count
-    }
+	fn open(path: str, loaded: str, live: str, documents: &Documents) -> Self {
+		let project = Project::of(path, documents);
+		let evaluator = project.evaluator(path);
+		for i in 0..documents.paths.len {
+			evaluator.unsaved.insert(
+				documents.paths[i],
+				documents.texts.try_index(i).unwrap().as_str(),
+			);
+		}
+		let nodes = evaluator.tree.nodes.len;
+		let declarations = evaluator.tree.declarations.len;
+		let start = evaluator.sources.add(path, loaded);
+		let lexer = Lexer {
+			sources: &evaluator.sources,
+			text: loaded,
+			start: start,
+			tokens: Vec(Token)::new(),
+		};
+		lexer.all();
+		let parser = Parser {
+			sources: &evaluator.sources,
+			tree: &mut evaluator.tree,
+			tokens: lexer.tokens,
+			at: 0,
+			angled: false,
+			fielding: false,
+			ideal: false,
+			bodiless: false,
+			apart: false,
+			origins: Vec(usize)::new(),
+			marks: Marks::off(),
+		};
+		let items = parser.file();
+		let table = evaluator.scopes.table(&evaluator.tree, items, false);
+		let module = evaluator.scopes.open(0, table);
+		evaluator.modules.insert(path, module);
+		let source = *evaluator.sources.files.last();
+		let node_count = evaluator.tree.nodes.len - nodes;
+		let declaration_count = evaluator.tree.declarations.len - declarations;
+		let finder = Self {
+			evaluator: evaluator,
+			module: module,
+			source: source,
+			live: live,
+			frames: Vec(Frame)::filled(Frame { declaration: 0, arguments: 0, env: 0 }, 1),
+			nodes: Span { start: nodes, count: node_count },
+			declarations: Span { start: declarations, count: declaration_count },
+			binders: Vec(Binder)::new(),
+		};
+		finder.bind();
+		finder
+	}
+
+	mut method& bind() {
+		for node in self.nodes.start..self.nodes.start + self.nodes.count {
+			if self.binds(node) {
+				let at = self.evaluator.tree.nodes.try_index(node).unwrap().at;
+				let named = self.named_end(node);
+				let from = if self.evaluator.tree.nodes.try_index(node).unwrap().kind == LET {
+					self.statement_end(node)
+				} else {
+					at
+				};
+				self.binders.push(Binder {
+					node: node,
+					named: named,
+					from: from,
+					to: self.scope_end(node),
+				});
+			}
+		}
+		for declaration in self.declarations.start..self.declarations.start
+			+ self.declarations.count
+		{
+			let body = self.evaluator.tree.declarations.try_index(declaration).unwrap().body;
+			let parameters = self.evaluator.tree.declarations
+				.try_index(declaration)
+				.unwrap().parameters;
+			if self.evaluator.tree.nodes.try_index(body).unwrap().kind == BLOCK {
+				let end = self.block_end(body);
+				for i in 0..self.evaluator.tree.count(parameters) {
+					let parameter = self.evaluator.tree.item(parameters, i);
+					let at = self.evaluator.tree.nodes.try_index(parameter).unwrap().at;
+					self.binders.push(Binder { node: parameter, named: at, from: at, to: end });
+				}
+			}
+		}
+	}
+
+	method& offset(line: usize, character: usize) -> usize {
+		let at: usize = 0;
+		let row: usize = 0;
+		while row < line && at < self.live.len {
+			if self.live[at] == '\n' {
+				row += 1;
+			}
+			at += 1;
+		}
+		self.source.start + at + character
+	}
+
+	method& line_tokens(at: usize, whole: bool) -> Vec(Token) {
+		let cursor = at - self.source.start;
+		let from = cursor;
+		while from > 0 && self.live[from - 1] != '\n' {
+			from -= 1;
+		}
+		let to = cursor;
+		while whole && to < self.live.len && self.live[to] != '\n' {
+			to += 1;
+		}
+		let lexer = Lexer {
+			sources: &self.evaluator.sources,
+			text: self.live.try_slice(from, to).unwrap(),
+			start: self.source.start + from,
+			tokens: Vec(Token)::new(),
+		};
+		lexer.all();
+		lexer.tokens
+	}
+
+	mut method& definition(at: usize, analysis: &Analysis) -> String {
+		let called = self.called(at, analysis);
+		if called.is_some() {
+			return "[{self.location(called.unwrap()).json()}]";
+		}
+		let targets = self.definitions(at);
+		let locations = Vec(String)::new();
+		for i in 0..targets.len {
+			locations.push(self.location(targets[i]).json());
+		}
+		array(&locations)
+	}
+
+	mut method& hover(at: usize, analysis: &Analysis) -> String {
+		let called = self.called(at, analysis);
+		let targets = if called.is_some() {
+			Vec(Target)::filled(called.unwrap(), 1)
+		} else {
+			self.definitions(at)
+		};
+		let types = self.types(at, analysis);
+		let shown = String::new();
+		for i in 0..usize::min(targets.len, HOVERED) {
+			let declared = self.declared(targets[i]);
+			if declared.len != 0 {
+				shown.push_str("```evergreen\n");
+				shown.push_str(declared);
+				shown.push_str("\n```\n");
+			}
+			let writes = self.writes(targets[i], analysis);
+			if writes.is_some() {
+				shown.push_str("writes `{writes.unwrap()}`\n\n".as_str());
+			}
+		}
+		if types.len != 0 {
+			shown.push_str(if shown.len() == 0 { "" } else { "---\n" });
+			for i in 0..types.len {
+				shown.push_str("`{types[i]}`\n\n".as_str());
+			}
+		}
+		shown
+	}
+
+	mut method& type_definition(at: usize, analysis: &Analysis) -> String {
+		let types = self.types(at, analysis);
+		if types.len == 0 {
+			return "null";
+		}
+		let name = type_name(types[0]);
+		let found = self.global(self.module, name);
+		if found.is_none() || found.unwrap().is_module() {
+			return "null";
+		}
+		"[{self.location(found.unwrap()).json()}]"
+	}
+
+	mut method& target_at(at: usize, analysis: &Analysis) -> Option(Target) {
+		let called = self.called(at, analysis);
+		if called.is_some() {
+			return called;
+		}
+		let targets = self.definitions(at);
+		if targets.len == 0 { Option(Target)::none() } else { Option(Target)::some(targets[0]) }
+	}
+
+	mut method& call_target(open: usize, name_end: usize, analysis: &Analysis) -> Option(Target) {
+		let mapped = analysis.mapped(self.source.path, self.live, open - self.source.start);
+		let spot: Option(Spot) = if mapped.is_some() {
+			analysis.called_at(self.source.path, mapped.unwrap())
+		} else {
+			Option(Spot)::none()
+		};
+		if spot.is_some() {
+			let path = String::new();
+			path.push_str(spot.unwrap().path);
+			let found = self.declared_at(
+				Spot { path: path.leak().as_str(), at: spot.unwrap().at },
+				analysis,
+			);
+			if found.is_some() {
+				return found;
+			}
+		}
+		let targets = self.definitions(name_end);
+		if targets.len == 0 { Option(Target)::none() } else { Option(Target)::some(targets[0]) }
+	}
+
+	method& writes(target: Target, analysis: &Analysis) -> Option(str) {
+		if target.is_module() {
+			return Option(str)::none();
+		}
+		let found = *self.evaluator.tree.nodes.try_index(target.node).unwrap();
+		if found.kind != FUNCTION {
+			return Option(str)::none();
+		}
+		let declared = self.evaluator.tree.declarations
+			.try_index(Function::of(&found).declaration)
+			.unwrap().at;
+		let file = *self.evaluator.sources.file_at(declared);
+		let mapped = analysis.mapped(file.path, file.text, declared - file.start);
+		if mapped.is_none() {
+			return Option(str)::none();
+		}
+		analysis.writes_at(file.path, mapped.unwrap())
+	}
+
+	method& word_span(at: usize) -> Span {
+		let cursor = at - self.source.start;
+		let start = cursor;
+		while start > 0 && is_word_byte(self.live, start - 1) {
+			start -= 1;
+		}
+		Span {
+			start: start,
+			count: if is_word_byte(self.live, start) { word_length(self.live, start) } else { 0 },
+		}
+	}
+
+	method& probes(at: usize) -> Vec(usize) {
+		let word = self.word_span(at);
+		let probes = Vec(usize)::new();
+		if word.count == 0 {
+			return probes;
+		}
+		let end = word.start + word.count;
+		if end < self.live.len && self.live[end] == '(' {
+			probes.push(end);
+		}
+		if word.start >= 1 && self.live[word.start - 1] == '.' {
+			probes.push(word.start - 1);
+		}
+		if word.start >= 2 && self.live[word.start - 1] == ':' && self.live[word.start - 2] == ':' {
+			probes.push(word.start - 2);
+		}
+		probes.push(word.start);
+		probes
+	}
+
+	method& types(at: usize, analysis: &Analysis) -> Vec(str) {
+		let probes = self.probes(at);
+		for i in 0..probes.len {
+			let mapped = analysis.mapped(self.source.path, self.live, probes[i]);
+			let found: Vec(str) = if mapped.is_some() {
+				analysis.types_at(self.source.path, mapped.unwrap())
+			} else {
+				Vec(str)::new()
+			};
+			if found.len != 0 {
+				return found;
+			}
+		}
+		Vec(str)::new()
+	}
+
+	mut method& called(at: usize, analysis: &Analysis) -> Option(Target) {
+		let probes = self.probes(at);
+		for i in 0..probes.len {
+			let opens = probes[i] < self.live.len && self.live[probes[i]] == '(';
+			let mapped = if opens {
+				analysis.mapped(self.source.path, self.live, probes[i])
+			} else {
+				Option(usize)::none()
+			};
+			let spot: Option(Spot) = if mapped.is_some() {
+				analysis.called_at(self.source.path, mapped.unwrap())
+			} else {
+				Option(Spot)::none()
+			};
+			if spot.is_some() {
+				let path = String::new();
+				path.push_str(spot.unwrap().path);
+				return self.declared_at(
+					Spot { path: path.leak().as_str(), at: spot.unwrap().at },
+					analysis,
+				);
+			}
+		}
+		Option(Target)::none()
+	}
+
+	mut method& declared_at(spot: Spot, analysis: &Analysis) -> Option(Target) {
+		let live = self.evaluator.unsaved.get(&spot.path);
+		let at: Option(usize) = if live.is_some() {
+			analysis.unmapped(spot.path, *live.unwrap(), spot.at)
+		} else {
+			Option(usize)::some(spot.at)
+		};
+		if at.is_none() {
+			return Option(Target)::none();
+		}
+		let scope = if spot.path == self.source.path {
+			self.module
+		} else {
+			self.evaluator.load(spot.path, 0)
+		};
+		let start = self.module_target(scope).at;
+		for node in 0..self.evaluator.tree.nodes.len {
+			let found = self.evaluator.tree.nodes[node];
+			if found.kind == FUNCTION
+				&& self.evaluator.tree.declarations
+					.try_index(Function::of(&found).declaration)
+					.unwrap().at
+					== start + at.unwrap()
+			{
+				return Option(Target)::some(self.target(node));
+			}
+		}
+		Option(Target)::none()
+	}
+
+	mut method& symbols() -> String {
+		let symbols = Vec(String)::new();
+		let items = self.items();
+		for i in 0..items.len {
+			let item = items[i];
+			let kind = self.evaluator.tree.nodes.try_index(item).unwrap().kind;
+			let body = self.type_body(item);
+			let owns = body != NONE && self.holds(body);
+			if kind != USE {
+				symbols.push(
+					self.symbol(item, if owns { TYPE } else { symbol_kind(kind, false) }, "")
+				);
+			}
+			if owns {
+				let members = self.members(body);
+				for j in 0..members.len {
+					let member_kind = symbol_kind(
+						self.evaluator.tree.nodes.try_index(members[j]).unwrap().kind,
+						true,
+					);
+					symbols.push(self.symbol(members[j], member_kind, self.name_of(item)));
+				}
+			}
+		}
+		array(&symbols)
+	}
+
+	method& symbol(node: usize, kind: usize, container: str) -> String {
+		let location = self.location(self.target(node));
+		"\{\"name\":{quoted(self.name_of(node))},\"kind\":{kind},\"location\":{location.json()},\"containerName\":{quoted(container)}\}"
+	}
+
+	method& location(target: Target) -> Location {
+		if target.is_module() {
+			return Location::of(&self.evaluator.sources, target.at, 0);
+		}
+		let name = self.name_of(target.node);
+		let file = *self.evaluator.sources.file_at(target.at);
+		let at = file.start + word_position(file.text, target.at - file.start, name);
+		Location::of(&self.evaluator.sources, at, name.len)
+	}
+
+	method& declared(target: Target) -> str {
+		let file = *self.evaluator.sources.file_at(target.at);
+		if target.is_module() {
+			return file.path;
+		}
+		let found = *self.evaluator.tree.nodes.try_index(target.node).unwrap();
+		let from = found.at - file.start;
+		let body = self.body_of(target.node);
+		let to = if body != NONE {
+			self.evaluator.tree.nodes.try_index(body).unwrap().at - file.start
+		} else if found.kind == BINDING {
+			scan(file.text, from, ";,\{")
+		} else {
+			scan(file.text, from, ";")
+		};
+		file.text.try_slice(from, to).unwrap().trim()
+	}
+
+	method& body_of(node: usize) -> usize {
+		let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
+		if found.kind == FUNCTION {
+			return self.evaluator.tree.declarations
+				.try_index(Function::of(&found).declaration)
+				.unwrap().body;
+		}
+		if found.kind == FOR {
+			return For::of(&found).body;
+		}
+		if found.kind == EACH {
+			return Each::of(&found).body;
+		}
+		if found.kind == FORALL {
+			return Forall::of(&found).body;
+		}
+		NONE
+	}
+
+	mut method& definitions(at: usize) -> Vec(Target) {
+		let tokens = self.line_tokens(at, true);
+		let found = Vec(Target)::new();
+		let word = word_index(&tokens, at);
+		if word.is_none() {
+			return found;
+		}
+		let index = word.unwrap();
+		let name = tokens.try_index(index).unwrap().text;
+		if is_punct(&tokens, index - 1, ".") {
+			let receiver = self.receiver(&tokens, index - 1, at);
+			let member = self.member_target(receiver, name);
+			let chosen = if member.is_some() { member } else { self.unique_member(name) };
+			if chosen.is_some() {
+				found.push(chosen.unwrap());
+			}
+			return found;
+		}
+		let target = if is_punct(&tokens, index - 1, "::") {
+			self.path(&tokens, index, at)
+		} else {
+			self.named(name, at)
+		};
+		if target.is_some() {
+			found.push(target.unwrap());
+		}
+		found
+	}
+
+	mut method& path(tokens: &Vec(Token), last: usize, at: usize) -> Option(Target) {
+		let first = last;
+		while is_punct(tokens, first - 1, "::") && is_word(tokens, first - 2, "") {
+			first -= 2;
+		}
+		let names = Vec(str)::new();
+		let next = first;
+		while next <= last {
+			names.push(tokens.try_index(next).unwrap().text);
+			next += 2;
+		}
+		if is_punct(tokens, first - 1, "::") && is_punct(tokens, first - 2, ")") {
+			let base = self.call_base(tokens, first - 2, at);
+			return self.steps(base, &names, 0);
+		}
+		let base = self.named(*names.try_index(0).unwrap(), at);
+		if base.is_none() {
+			return self.follow(&names);
+		}
+		self.steps(base, &names, 1)
+	}
+
+	mut method& call_base(tokens: &Vec(Token), close: usize, at: usize) -> Option(Target) {
+		let callee = opening(tokens, close) - 1;
+		if !is_word(tokens, callee, "") {
+			return Option(Target)::none();
+		}
+		self.named(tokens.try_index(callee).unwrap().text, at)
+	}
+
+	mut method& named(name: str, at: usize) -> Option(Target) {
+		let local = self.local(name, at);
+		if local.is_some() {
+			return local;
+		}
+		let owner = self.enclosing(at);
+		if owner != NONE && name == "Self" {
+			return Option(Target)::some(self.target(owner));
+		}
+		let member: Option(Target) = if owner != NONE {
+			self.member_of(self.target(owner), name)
+		} else {
+			Option(Target)::none()
+		};
+		if member.is_some() {
+			return member;
+		}
+		self.global(self.module, name)
+	}
+
+	mut method& global(scope: usize, name: str) -> Option(Target) {
+		let found = self.lookup(scope, name);
+		if found.is_some() {
+			return found;
+		}
+		let prelude = self.evaluator.prelude_scope(0);
+		let preluded = self.lookup(prelude, name);
+		if preluded.is_some() {
+			return preluded;
+		}
+		let names = Vec(str)::new();
+		names.push(name);
+		self.follow(&names)
+	}
+
+	method& local(name: str, at: usize) -> Option(Target) {
+		let found = Option(Target)::none();
+		let closest: usize = 0;
+		let visible = self.visible(at);
+		for i in 0..visible.len {
+			let start = self.evaluator.tree.nodes.try_index(visible[i]).unwrap().at;
+			if start >= closest && self.name_of(visible[i]) == name {
+				closest = start;
+				found = Option(Target)::some(self.target(visible[i]));
+			}
+		}
+		found
+	}
+
+	method& visible(at: usize) -> Vec(usize) {
+		let visible = Vec(usize)::new();
+		for i in 0..self.binders.len {
+			let binder = self.binders[i];
+			if self.evaluator.tree.nodes.try_index(binder.node).unwrap().at <= at
+				&& binder.sees(at)
+			{
+				visible.push(binder.node);
+			}
+		}
+		visible
+	}
+
+	method& binds(node: usize) -> bool {
+		let kind = self.evaluator.tree.nodes.try_index(node).unwrap().kind;
+		kind == LET || kind == FOR || kind == EACH || kind == FORALL
+	}
+
+	method& named_end(node: usize) -> usize {
+		let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
+		if found.kind != LET {
+			return found.at;
+		}
+		let name = Let::of(&found).name;
+		self.source.start
+			+ word_position(self.source.text, found.at - self.source.start, name)
+			+ name.len
+	}
+
+	method& statement_end(node: usize) -> usize {
+		let from = self.evaluator.tree.nodes.try_index(node).unwrap().at - self.source.start;
+		self.source.start + scan(self.source.text, from, ";")
+	}
+
+	method& scope_end(node: usize) -> usize {
+		let body = self.body_of(node);
+		if body != NONE {
+			return self.block_end(body);
+		}
+		let start = self.evaluator.tree.nodes.try_index(node).unwrap().at - self.source.start;
+		self.source.start + scan(self.source.text, start, "")
+	}
+
+	method& block_end(block: usize) -> usize {
+		let open = self.evaluator.tree.nodes.try_index(block).unwrap().at - self.source.start;
+		self.source.start + scan(self.source.text, open + 1, "")
+	}
+
+	mut method& enclosing(at: usize) -> usize {
+		let items = self.items();
+		let closest: usize = 0;
+		let owner: usize = NONE;
+		for i in 0..items.len {
+			let item = items[i];
+			let start = self.evaluator.tree.nodes.try_index(item).unwrap().at;
+			if start <= at && start >= closest {
+				closest = start;
+				owner = NONE;
+			}
+			let body = self.type_body(item);
+			if body != NONE && self.holds(body) {
+				let members = self.members(body);
+				for j in 0..members.len {
+					let member = self.evaluator.tree.nodes.try_index(members[j]).unwrap().at;
+					if member <= at && member >= closest {
+						closest = member;
+						owner = item;
+					}
+				}
+			}
+		}
+		owner
+	}
+
+	mut method& receiver(tokens: &Vec(Token), dot: usize, at: usize) -> Typed {
+		for node in self.nodes.start..self.nodes.start + self.nodes.count {
+			let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
+			if found.kind == FIELD && found.at == tokens.try_index(dot).unwrap().at {
+				return self.typed(Access::of(&found).base);
+			}
+		}
+		self.chain(tokens, dot - 1, at)
+	}
+
+	mut method& chain(tokens: &Vec(Token), last: usize, at: usize) -> Typed {
+		if !is_word(tokens, last, "") {
+			return Typed::unknown();
+		}
+		if !is_punct(tokens, last - 1, ".") {
+			return self.typed_word(tokens.try_index(last).unwrap().text, at);
+		}
+		let base = self.chain(tokens, last - 2, at);
+		self.member_type(base, tokens.try_index(last).unwrap().text)
+	}
+
+	mut method& typed(node: usize) -> Typed {
+		let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
+		if found.kind == NAME {
+			return if self.holds(node) {
+				self.typed_word(Named::of(&found).name, found.at)
+			} else {
+				Typed::unknown()
+			};
+		}
+		if found.kind == FIELD {
+			let base = self.typed(Access::of(&found).base);
+			return self.member_type(base, Access::of(&found).name);
+		}
+		if found.kind == CALL {
+			return self.typed_call(Call::of(&found));
+		}
+		if found.kind == INDEX {
+			return self.element(Index::of(&found));
+		}
+		if found.kind == PATH {
+			let target = self.path_target(node);
+			return self.typed_item(target);
+		}
+		if found.kind == BORROW {
+			return self.typed(Borrow::of(&found).operand);
+		}
+		if found.kind == UNARY {
+			return self.typed(Unary::of(&found).operand);
+		}
+		if found.kind == CAST {
+			return self.settled(Cast::of(&found).target);
+		}
+		if found.kind == LITERAL {
+			return self.settled(Literal::of(&found).ty);
+		}
+		if found.kind == IF {
+			return self.typed(If::of(&found).then);
+		}
+		if found.kind == BLOCK && Block::of(&found).tail != NONE {
+			return self.typed(Block::of(&found).tail);
+		}
+		Typed::unknown()
+	}
+
+	mut method& typed_word(name: str, at: usize) -> Typed {
+		let local = self.local(name, at);
+		if local.is_some() || name != "result" {
+			return self.typed_item(local);
+		}
+		let declaration = self.declaration_at(at);
+		if declaration.is_none() {
+			return Typed::unknown();
+		}
+		let result = self.evaluator.tree.declarations
+			.try_index(declaration.unwrap())
+			.unwrap().result;
+		self.settled(result)
+	}
+
+	mut method& typed_item(target: Option(Target)) -> Typed {
+		if target.is_none() || target.unwrap().is_module() {
+			return Typed::unknown();
+		}
+		let found = *self.evaluator.tree.nodes.try_index(target.unwrap().node).unwrap();
+		if found.kind == BINDING {
+			return self.settled(Binding::of(&found).value);
+		}
+		if found.kind == FOR {
+			let from = self.typed(For::of(&found).from);
+			return if from.is_known() { from } else { self.typed(For::of(&found).to) };
+		}
+		if found.kind != LET && found.kind != CONST {
+			return Typed::unknown();
+		}
+		let binding = Let::of(&found);
+		if binding.annotation != NONE {
+			return self.settled(binding.annotation);
+		}
+		self.typed(binding.value)
+	}
+
+	mut method& typed_call(call: Call) -> Typed {
+		let callee = *self.evaluator.tree.nodes.try_index(call.callee).unwrap();
+		if callee.kind == FIELD {
+			let receiver = self.typed(Access::of(&callee).base);
+			return self.member_type(receiver, Access::of(&callee).name);
+		}
+		if callee.kind == NAME
+			&& Named::of(&callee).name == "old"
+			&& self.evaluator.tree.count(call.arguments) == 1
+		{
+			return self.typed(self.argument(call.arguments, 0));
+		}
+		let target = Option(Target)::none();
+		if callee.kind == PATH {
+			target = self.path_target(call.callee);
+		} else if callee.kind == NAME {
+			target = self.named(Named::of(&callee).name, callee.at);
+		}
+		if target.is_none() || target.unwrap().is_module() {
+			return Typed::unknown();
+		}
+		let found = *self.evaluator.tree.nodes.try_index(target.unwrap().node).unwrap();
+		if found.kind != FUNCTION {
+			return Typed::unknown();
+		}
+		let result = self.evaluator.tree.declarations
+			.try_index(Function::of(&found).declaration)
+			.unwrap().result;
+		if callee.kind == PATH && result != NONE && self.is_self(result) {
+			return self.settled(Access::of(&callee).base);
+		}
+		Typed { node: result, env: 0 }
+	}
+
+	mut method& element(index: Index) -> Typed {
+		let base = self.typed(index.base);
+		let range = *self.evaluator.tree.nodes.try_index(index.index).unwrap();
+		if range.kind == BINARY && Binary::of(&range).operator == RANGE {
+			return base;
+		}
+		let shape = self.stripped(base);
+		let found = *self.evaluator.tree.nodes.try_index(shape.node).unwrap();
+		if found.kind != CALL {
+			return self.member_type(base, "index");
+		}
+		let callee = *self.evaluator.tree.nodes.try_index(Call::of(&found).callee).unwrap();
+		let builtin = callee.kind == NAME
+			&& (Named::of(&callee).name == "array" || Named::of(&callee).name == "array_head");
+		if !builtin {
+			return self.member_type(base, "index");
+		}
+		Typed { node: self.argument(Call::of(&found).arguments, 0), env: shape.env }
+	}
+
+	mut method& member_type(receiver: Typed, name: str) -> Typed {
+		let body = self.resolve(receiver);
+		let member = if body.is_known() {
+			self.member_in(body.node, name)
+		} else {
+			Option(Target)::none()
+		};
+		if member.is_none() {
+			return Typed::unknown();
+		}
+		let found = *self.evaluator.tree.nodes.try_index(member.unwrap().node).unwrap();
+		let declared: usize = NONE;
+		if found.kind == BINDING {
+			declared = Binding::of(&found).value;
+		} else if found.kind == FUNCTION {
+			declared = self.evaluator.tree.declarations
+				.try_index(Function::of(&found).declaration)
+				.unwrap().result;
+		}
+		if declared != NONE && self.is_self(declared) {
+			return receiver;
+		}
+		Typed { node: declared, env: body.env }
+	}
+
+	mut method& member_target(receiver: Typed, name: str) -> Option(Target) {
+		let body = self.resolve(receiver);
+		if !body.is_known() {
+			return Option(Target)::none();
+		}
+		self.member_in(body.node, name)
+	}
+
+	mut method& resolve(start: Typed) -> Typed {
+		let shape = self.stripped(start);
+		if !shape.is_known() {
+			return shape;
+		}
+		let found = *self.evaluator.tree.nodes.try_index(shape.node).unwrap();
+		if found.kind == STRUCT || found.kind == MAKE_TYPE || found.kind == LITERAL {
+			return shape;
+		}
+		if found.kind == CONST {
+			return self.resolve(Typed { node: Let::of(&found).value, env: 0 });
+		}
+		if found.kind == NAME || found.kind == PATH {
+			let named = self.path_target(shape.node);
+			return if named.is_none() || named.unwrap().is_module() {
+				Typed::unknown()
+			} else {
+				self.resolve(Typed { node: named.unwrap().node, env: 0 })
+			};
+		}
+		let template: Option(Target) = if found.kind == CALL {
+			self.path_target(Call::of(&found).callee)
+		} else {
+			Option(Target)::some(self.target(shape.node))
+		};
+		if template.is_none() || template.unwrap().is_module() {
+			return Typed::unknown();
+		}
+		let function = *self.evaluator.tree.nodes.try_index(template.unwrap().node).unwrap();
+		if function.kind != FUNCTION {
+			return Typed::unknown();
+		}
+		let declaration = *self.evaluator.tree.declarations
+			.try_index(Function::of(&function).declaration)
+			.unwrap();
+		let block = *self.evaluator.tree.nodes.try_index(declaration.body).unwrap();
+		if !declaration.ideal || block.kind != BLOCK || Block::of(&block).tail == NONE {
+			return Typed::unknown();
+		}
+		let env = shape.env;
+		if found.kind == CALL {
+			self.frames.push(Frame {
+				declaration: Function::of(&function).declaration,
+				arguments: Call::of(&found).arguments,
+				env: shape.env,
+			});
+			env = self.frames.len - 1;
+		}
+		self.resolve(Typed { node: Block::of(&block).tail, env: env })
+	}
+
+	method& stripped(start: Typed) -> Typed {
+		let shape = start;
+		while shape.is_known() {
+			let found = *self.evaluator.tree.nodes.try_index(shape.node).unwrap();
+			let bound = self.bound(shape);
+			if found.kind == BORROW {
+				shape = Typed { node: Borrow::of(&found).operand, env: shape.env };
+			} else if bound.is_some() {
+				shape = bound.unwrap();
+			} else {
+				return shape;
+			}
+		}
+		shape
+	}
+
+	method& bound(shape: Typed) -> Option(Typed) {
+		if shape.env == 0 || self.evaluator.tree.nodes.try_index(shape.node).unwrap().kind != NAME {
+			return Option(Typed)::none();
+		}
+		let frame = *self.frames.try_index(shape.env).unwrap();
+		let name = self.name_of(shape.node);
+		let parameters = self.evaluator.tree.declarations
+			.try_index(frame.declaration)
+			.unwrap().parameters;
+		for i in 0..usize::min(
+			self.evaluator.tree.count(parameters),
+			self.evaluator.tree.count(frame.arguments),
+		) {
+			if self.name_of(self.evaluator.tree.item(parameters, i)) == name {
+				return Option(Typed)::some(Typed {
+					node: self.argument(frame.arguments, i),
+					env: frame.env,
+				});
+			}
+		}
+		Option(Typed)::none()
+	}
+
+	method& argument(list: usize, index: usize) -> usize {
+		let found = *self.evaluator.tree.nodes
+			.try_index(self.evaluator.tree.item(list, index))
+			.unwrap();
+		if found.kind == BINDING { Binding::of(&found).value } else { NONE }
+	}
+
+	mut method& settled(node: usize) -> Typed {
+		if node == NONE || !self.is_self(node) {
+			return Typed { node: node, env: 0 };
+		}
+		let owner: usize = if self.holds(node) {
+			self.enclosing(self.evaluator.tree.nodes.try_index(node).unwrap().at)
+		} else {
+			NONE
+		};
+		Typed { node: owner, env: 0 }
+	}
+
+	method& is_self(node: usize) -> bool {
+		let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
+		if found.kind == BORROW {
+			return self.is_self(Borrow::of(&found).operand);
+		}
+		found.kind == NAME && Named::of(&found).name == "Self"
+	}
+
+	mut method& path_target(node: usize) -> Option(Target) {
+		let names = Vec(str)::new();
+		let base = node;
+		let root = *self.evaluator.tree.nodes.try_index(base).unwrap();
+		while root.kind == PATH {
+			names.insert(0, Access::of(&root).name);
+			base = Access::of(&root).base;
+			root = *self.evaluator.tree.nodes.try_index(base).unwrap();
+		}
+		if root.kind != NAME {
+			return self.steps(Option(Target)::some(self.target(base)), &names, 0);
+		}
+		let start = if self.holds(base) {
+			self.named(Named::of(&root).name, root.at)
+		} else {
+			self.global(self.scope_at(root.at), Named::of(&root).name)
+		};
+		if start.is_some() {
+			return self.steps(start, &names, 0);
+		}
+		names.insert(0, Named::of(&root).name);
+		self.follow(&names)
+	}
+
+	method& declaration_at(at: usize) -> Option(usize) {
+		let found = Option(usize)::none();
+		let closest: usize = 0;
+		for declaration in self.declarations.start..self.declarations.start
+			+ self.declarations.count
+		{
+			let start = self.evaluator.tree.declarations.try_index(declaration).unwrap().at;
+			let body = self.evaluator.tree.declarations.try_index(declaration).unwrap().body;
+			let end = if self.evaluator.tree.nodes.try_index(body).unwrap().kind == BLOCK {
+				self.block_end(body)
+			} else {
+				self.evaluator.tree.nodes.try_index(body).unwrap().at
+			};
+			if start <= at && at <= end && start >= closest {
+				closest = start;
+				found = Option(usize)::some(declaration);
+			}
+		}
+		found
+	}
+
+	mut method& unique_member(name: str) -> Option(Target) {
+		let found = self.members_named(name);
+		if found.len != 1 {
+			return Option(Target)::none();
+		}
+		Option(Target)::some(found[0])
+	}
+
+	mut method& members_named(name: str) -> Vec(Target) {
+		let found = Vec(Target)::new();
+		self.load_all();
+		for node in 0..self.evaluator.tree.nodes.len {
+			let kind = self.evaluator.tree.nodes[node].kind;
+			let member: Option(Target) = if kind == STRUCT || kind == MAKE_TYPE {
+				self.member_in(node, name)
+			} else {
+				Option(Target)::none()
+			};
+			if member.is_some() {
+				found.push(member.unwrap());
+			}
+		}
+		found
+	}
+
+	mut method& load_all() {
+		self.evaluator.prelude_scope(0);
+		let file: usize = 0;
+		while file < self.evaluator.sources.files.len {
+			let scope = self.scope_at(self.evaluator.sources.files[file].start);
+			let list = self.evaluator.scopes.tables
+				.try_index(self.evaluator.scopes.all.try_index(scope).unwrap().table)
+				.unwrap().list;
+			for i in 0..self.evaluator.tree.count(list) {
+				let item = self.evaluator.tree.item(list, i);
+				if self.evaluator.tree.nodes.try_index(item).unwrap().kind == USE {
+					self.item(item);
+				}
+			}
+			file += 1;
+		}
+	}
+
+	mut method& lookup(scope: usize, name: str) -> Option(Target) {
+		let table = self.evaluator.scopes.all.try_index(scope).unwrap().table;
+		let index = self.index_in(table, name);
+		if index.is_some() {
+			let item = self.evaluator.tree.item(
+				self.evaluator.scopes.tables.try_index(table).unwrap().list,
+				index.unwrap(),
+			);
+			return self.item(item);
+		}
+		if self.evaluator.scopes.all.try_index(scope).unwrap().searching {
+			return Option(Target)::none();
+		}
+		self.evaluator.scopes.all.try_index(scope).unwrap().searching = true;
+		let globs = self.evaluator.scopes.tables.try_index(table).unwrap().globs.copy();
+		let found = Option(Target)::none();
+		for i in 0..globs.len {
+			if found.is_none() {
+				found = self.through(globs[i].item, name);
+			}
+		}
+		self.evaluator.scopes.all.try_index(scope).unwrap().searching = false;
+		found
+	}
+
+	method& index_in(table: usize, name: str) -> Option(usize) {
+		let found = self.evaluator.scopes.tables.try_index(table).unwrap().names.get(&name);
+		if found.is_none() {
+			return Option(usize)::none();
+		}
+		Option(usize)::some(*found.unwrap())
+	}
+
+	mut method& through(glob: usize, name: str) -> Option(Target) {
+		let module = self.item(glob);
+		if module.is_none() {
+			return module;
+		}
+		self.member_of(module.unwrap(), name)
+	}
+
+	mut method& item(item: usize) -> Option(Target) {
+		let found = *self.evaluator.tree.nodes.try_index(item).unwrap();
+		if found.kind != USE {
+			return Option(Target)::some(self.target(item));
+		}
+		let names = self.names(Use::of(&found).path);
+		self.follow(&names)
+	}
+
+	mut method& follow(names: &Vec(str)) -> Option(Target) {
+		let value = self.evaluator.root(*names.try_index(0).unwrap(), 0);
+		let next: usize = 1;
+		while next < names.len && value.is_some() && value.unwrap().kind == Value::DIRECTORY {
+			value = self.evaluator.enter(value.unwrap().path(), names[next], 0);
+			next += 1;
+		}
+		if value.is_none() || value.unwrap().kind != Value::MODULE {
+			return Option(Target)::none();
+		}
+		let module = Option(Target)::some(self.module_target(value.unwrap().id()));
+		self.steps(module, names, next)
+	}
+
+	mut method& steps(from: Option(Target), names: &Vec(str), skip: usize) -> Option(Target) {
+		let found = from;
+		for i in skip..names.len {
+			if found.is_some() {
+				found = self.member_of(found.unwrap(), names[i]);
+			}
+		}
+		found
+	}
+
+	mut method& member_of(target: Target, name: str) -> Option(Target) {
+		if target.is_module() {
+			let scope = self.scope_at(target.at);
+			return self.lookup(scope, name);
+		}
+		let body = self.type_body(target.node);
+		if body == NONE {
+			return Option(Target)::none();
+		}
+		self.member_in(body, name)
+	}
+
+	method& member_in(body: usize, name: str) -> Option(Target) {
+		let members = self.members(body);
+		for i in 0..members.len {
+			if self.name_of(members[i]) == name {
+				return Option(Target)::some(self.target(members[i]));
+			}
+		}
+		Option(Target)::none()
+	}
+
+	mut method& type_body(node: usize) -> usize {
+		let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
+		if found.kind == STRUCT || found.kind == MAKE_TYPE {
+			return node;
+		}
+		if found.kind == CONST {
+			return self.type_body(Let::of(&found).value);
+		}
+		if found.kind == CALL {
+			return self.type_body(Call::of(&found).callee);
+		}
+		if found.kind == NAME {
+			let named = self.global(self.scope_at(found.at), Named::of(&found).name);
+			if named.is_none() || named.unwrap().is_module() {
+				return NONE;
+			}
+			return self.type_body(named.unwrap().node);
+		}
+		if found.kind == FUNCTION {
+			let declaration = *self.evaluator.tree.declarations
+				.try_index(Function::of(&found).declaration)
+				.unwrap();
+			let block = *self.evaluator.tree.nodes.try_index(declaration.body).unwrap();
+			if declaration.ideal && block.kind == BLOCK && Block::of(&block).tail != NONE {
+				return self.type_body(Block::of(&block).tail);
+			}
+		}
+		NONE
+	}
+
+	method& members(body: usize) -> Vec(usize) {
+		let members = Vec(usize)::new();
+		let found = *self.evaluator.tree.nodes.try_index(body).unwrap();
+		if found.kind == STRUCT {
+			let fields = Body::of(&found).fields;
+			if self.evaluator.tree.count(fields) != 1
+				|| self.name_of(self.evaluator.tree.item(fields, 0)).len != 0
+			{
+				self.push_list(&mut members, fields);
+			}
+			self.push_list(&mut members, Body::of(&found).items);
+		} else if found.kind == MAKE_TYPE {
+			self.push_list(&mut members, MakeType::of(&found).items);
+		} else if found.kind == LITERAL {
+			self.push_list(&mut members, Literal::of(&found).fields);
+		}
+		members
+	}
+
+	method& items() -> Vec(usize) {
+		let items = Vec(usize)::new();
+		self.push_list(
+			&mut items,
+			self.evaluator.scopes.tables
+				.try_index(self.evaluator.scopes.all.try_index(self.module).unwrap().table)
+				.unwrap().list,
+		);
+		items
+	}
+
+	method& push_list(to: &mut Vec(usize), list: usize) {
+		for i in 0..self.evaluator.tree.count(list) {
+			to.push(self.evaluator.tree.item(list, i));
+		}
+	}
+
+	method& names(path: usize) -> Vec(str) {
+		let names = Vec(str)::new();
+		for i in 0..self.evaluator.tree.count(path) {
+			names.push(self.name_of(self.evaluator.tree.item(path, i)));
+		}
+		names
+	}
+
+	method& name_of(node: usize) -> str {
+		let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
+		if found.kind == FUNCTION {
+			return self.evaluator.tree.declarations
+				.try_index(Function::of(&found).declaration)
+				.unwrap().name;
+		}
+		if found.kind == CONST || found.kind == LET {
+			return Let::of(&found).name;
+		}
+		if found.kind == BINDING {
+			return Binding::of(&found).name;
+		}
+		if found.kind == NAME {
+			return Named::of(&found).name;
+		}
+		if found.kind == FOR {
+			return For::of(&found).name;
+		}
+		if found.kind == EACH {
+			return Each::of(&found).name;
+		}
+		if found.kind == FORALL {
+			return Forall::of(&found).name;
+		}
+		""
+	}
+
+	method& target(node: usize) -> Target {
+		Target { at: self.evaluator.tree.nodes.try_index(node).unwrap().at, node: node }
+	}
+
+	method& module_target(scope: usize) -> Target {
+		for i in 0..self.evaluator.sources.files.len {
+			let file = self.evaluator.sources.files[i];
+			let found = self.evaluator.modules.get(&file.path);
+			if found.is_some() && *found.unwrap() == scope {
+				return Target::module(file.start);
+			}
+		}
+		panic("no file holds module {scope}")
+	}
+
+	method& scope_at(at: usize) -> usize {
+		let path = self.evaluator.sources.file_at(at).path;
+		*self.evaluator.modules.get(&path).unwrap()
+	}
+
+	method& holds(node: usize) -> bool {
+		node >= self.nodes.start && node < self.nodes.start + self.nodes.count
+	}
 }
 
 fn type_name(shown: str) -> str {
-    let rest = shown;
-    while rest.starts_with("&") || rest.starts_with("mut ") || rest.starts_with("const ") || rest.starts_with("owned(") {
-        rest = rest.try_after(if rest.starts_with("&") { 1 } else if rest.starts_with("mut ") { 4 } else { 6 }).unwrap();
-    }
-    let end: usize = 0;
-    while is_word_byte(rest, end) {
-        end += 1;
-    }
-    rest.try_slice(0, end).unwrap()
+	let rest = shown;
+	while rest.starts_with("&")
+		|| rest.starts_with("mut ")
+		|| rest.starts_with("const ")
+		|| rest.starts_with("owned(")
+	{
+		rest = rest.try_after(
+			if rest.starts_with("&") { 1 } else if rest.starts_with("mut ") { 4 } else { 6 }
+		)
+			.unwrap();
+	}
+	let end: usize = 0;
+	while is_word_byte(rest, end) {
+		end += 1;
+	}
+	rest.try_slice(0, end).unwrap()
 }
 
 fn word_index(tokens: &Vec(Token), at: usize) -> Option(usize) {
-    for i in 0..tokens.len {
-        let token = tokens.index(i);
-        if token.kind == WORD && token.at <= at && at <= token.at + token.text.len {
-            return Option(usize)::some(i);
-        }
-    }
-    Option(usize)::none()
+	for i in 0..tokens.len {
+		let token = tokens.index(i);
+		if token.kind == WORD && token.at <= at && at <= token.at + token.text.len {
+			return Option(usize)::some(i);
+		}
+	}
+	Option(usize)::none()
 }
 
 fn is_punct(tokens: &Vec(Token), index: usize, text: str) -> bool {
-    index < tokens.len && tokens.index(index).kind == PUNCT && tokens.index(index).text == text
+	index < tokens.len && tokens.index(index).kind == PUNCT && tokens.index(index).text == text
 }
 
 fn is_word(tokens: &Vec(Token), index: usize, text: str) -> bool {
-    index < tokens.len && tokens.index(index).kind == WORD && (text.len == 0 || tokens.index(index).text == text)
+	index < tokens.len
+		&& tokens.index(index).kind == WORD
+		&& (text.len == 0 || tokens.index(index).text == text)
 }
 
 fn opening(tokens: &Vec(Token), close: usize) -> usize {
-    let depth: usize = 0;
-    let at = close;
-    while at > 0 {
-        if is_punct(tokens, at, ")") {
-            depth += 1;
-        }
-        if is_punct(tokens, at, "(") {
-            depth -= 1;
-            if depth == 0 {
-                return at;
-            }
-        }
-        at -= 1;
-    }
-    0
+	let depth: usize = 0;
+	let at = close;
+	while at > 0 {
+		if is_punct(tokens, at, ")") {
+			depth += 1;
+		}
+		if is_punct(tokens, at, "(") {
+			depth -= 1;
+			if depth == 0 {
+				return at;
+			}
+		}
+		at -= 1;
+	}
+	0
 }
 
 fn symbol_kind(kind: usize, member: bool) -> usize {
-    if kind == BINDING {
-        return FIELD_SYMBOL;
-    }
-    if kind == FUNCTION {
-        return if member { METHOD_SYMBOL } else { FUNCTION_SYMBOL };
-    }
-    CONSTANT
+	if kind == BINDING {
+		return FIELD_SYMBOL;
+	}
+	if kind == FUNCTION {
+		return if member { METHOD_SYMBOL } else { FUNCTION_SYMBOL };
+	}
+	CONSTANT
 }

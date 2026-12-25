@@ -8,119 +8,176 @@ use token::*;
 use tree::Tree;
 
 fn unmet(sources: &Sources, at: usize, site: usize) -> Option(String) {
-    let tree = Tree::new();
-    let parser = Parser { sources: sources, tree: &mut tree, tokens: lexed(sources, at), at: 0, angled: false, fielding: false, ideal: false, bodiless: false, apart: false, origins: Vec(usize)::new(), marks: Marks::off() };
-    let k = parser.tokens.len;
-    while k > 0 && parser.tokens.try_index(k - 1).unwrap().at > at {
-        k -= 1;
-    }
-    let held = k;
-    while k > 0 && !declares(parser.tokens.try_index(k - 1).unwrap()) {
-        k -= 1;
-        let symbol = parser.tokens.try_index(k).unwrap().symbol;
-        if symbol == "where" && k + 1 < parser.tokens.len {
-            parser.at = k + 1;
-            let node = parser.bare();
-            if parser.tree.nodes.try_index(node).unwrap().at == at {
-                return Option(String)::some(message(sources, &parser, parser.tokens.try_index(k + 1).unwrap().at, spoken_at(sources, site)));
-            }
-        }
-        if symbol == ":" && k > 1 && (parser.tokens.try_index(k - 2).unwrap().symbol == "(" || parser.tokens.try_index(k - 2).unwrap().symbol == ",") {
-            parser.at = k + 1;
-            parser.expression();
-            if parser.at >= held {
-                return Option(String)::some(message(sources, &parser, parser.tokens.try_index(k - 1).unwrap().at, spoken_at(sources, site)));
-            }
-        }
-    }
-    Option(String)::none()
+	let tree = Tree::new();
+	let parser = Parser {
+		sources: sources,
+		tree: &mut tree,
+		tokens: lexed(sources, at),
+		at: 0,
+		angled: false,
+		fielding: false,
+		ideal: false,
+		bodiless: false,
+		apart: false,
+		origins: Vec(usize)::new(),
+		marks: Marks::off(),
+	};
+	let k = parser.tokens.len;
+	while k > 0 && parser.tokens.try_index(k - 1).unwrap().at > at {
+		k -= 1;
+	}
+	let held = k;
+	while k > 0 && !declares(parser.tokens.try_index(k - 1).unwrap()) {
+		k -= 1;
+		let symbol = parser.tokens.try_index(k).unwrap().symbol;
+		if symbol == "where" && k + 1 < parser.tokens.len {
+			parser.at = k + 1;
+			let node = parser.bare();
+			if parser.tree.nodes.try_index(node).unwrap().at == at {
+				return Option(String)::some(
+					message(
+						sources,
+						&parser,
+						parser.tokens.try_index(k + 1).unwrap().at,
+						spoken_at(sources, site),
+					)
+				);
+			}
+		}
+		if symbol == ":"
+			&& k > 1
+			&& (parser.tokens.try_index(k - 2).unwrap().symbol == "("
+				|| parser.tokens.try_index(k - 2).unwrap().symbol == ",")
+		{
+			parser.at = k + 1;
+			parser.expression();
+			if parser.at >= held {
+				return Option(String)::some(
+					message(
+						sources,
+						&parser,
+						parser.tokens.try_index(k - 1).unwrap().at,
+						spoken_at(sources, site),
+					)
+				);
+			}
+		}
+	}
+	Option(String)::none()
 }
 
 fn fact_named(sources: &Sources, at: usize) -> str {
-    let tokens = lexed(sources, at);
-    let k = tokens.len;
-    while k > 1 && (tokens.try_index(k - 1).unwrap().at > at || (tokens.try_index(k - 2).unwrap().symbol != "fact" && tokens.try_index(k - 2).unwrap().symbol != ";")) {
-        k -= 1;
-    }
-    if k > 1 && tokens.try_index(k - 2).unwrap().symbol == "fact" { tokens.try_index(k - 1).unwrap().text } else { "" }
+	let tokens = lexed(sources, at);
+	let k = tokens.len;
+	while k > 1
+		&& (tokens.try_index(k - 1).unwrap().at > at
+			|| (tokens.try_index(k - 2).unwrap().symbol != "fact"
+				&& tokens.try_index(k - 2).unwrap().symbol != ";"))
+	{
+		k -= 1;
+	}
+	if k > 1 && tokens.try_index(k - 2).unwrap().symbol == "fact" {
+		tokens.try_index(k - 1).unwrap().text
+	} else {
+		""
+	}
 }
 
 fn cast_named(sources: &Sources, at: usize, shown: String) -> String {
-    let tokens = lexed(sources, at);
-    let k: usize = 0;
-    while k + 2 < tokens.len && tokens.try_index(k).unwrap().at < at {
-        k += 1;
-    }
-    if k + 2 >= tokens.len || tokens.try_index(k).unwrap().symbol != "as" || tokens.try_index(k + 1).unwrap().kind != WORD {
-        return shown;
-    }
-    let after = tokens.try_index(k + 2).unwrap().symbol;
-    if after == "<" || after == "(" || after == "::" {
-        return shown;
-    }
-    "{tokens.try_index(k + 1).unwrap().text}"
+	let tokens = lexed(sources, at);
+	let k: usize = 0;
+	while k + 2 < tokens.len && tokens.try_index(k).unwrap().at < at {
+		k += 1;
+	}
+	if k + 2 >= tokens.len
+		|| tokens.try_index(k).unwrap().symbol != "as"
+		|| tokens.try_index(k + 1).unwrap().kind != WORD
+	{
+		return shown;
+	}
+	let after = tokens.try_index(k + 2).unwrap().symbol;
+	if after == "<" || after == "(" || after == "::" {
+		return shown;
+	}
+	"{tokens.try_index(k + 1).unwrap().text}"
 }
 
 fn lexed(sources: &Sources, at: usize) -> Vec(Token) {
-    let file = sources.file_at(at);
-    let lexer = Lexer { sources: sources, text: file.text, start: file.start, tokens: Vec(Token)::new() };
-    lexer.all();
-    lexer.tokens
+	let file = sources.file_at(at);
+	let lexer = Lexer {
+		sources: sources,
+		text: file.text,
+		start: file.start,
+		tokens: Vec(Token)::new(),
+	};
+	lexer.all();
+	lexer.tokens
 }
 
 fn declares(token: &Token) -> bool {
-    token.symbol == "fn" || token.symbol == "method" || token.symbol == "lemma" || token.symbol == "prop"
+	token.symbol == "fn"
+		|| token.symbol == "method"
+		|| token.symbol == "lemma"
+		|| token.symbol == "prop"
 }
 
 fn message(sources: &Sources, parser: &Parser, start: usize, operation: str) -> String {
-    let last = *parser.tokens.try_index(parser.at - 1).unwrap();
-    let end = if last.text.len != 0 { last.at + last.text.len } else { parser.position() };
-    let file = sources.file_at(start);
-    let clause = String::new();
-    let spaced = false;
-    for i in start - file.start..end - file.start {
-        let byte = file.text.try_slice(i, i + 1).unwrap()[0];
-        if is_space(byte) {
-            spaced = true;
-        } else {
-            if spaced {
-                clause.push(' ');
-            }
-            spaced = false;
-            clause.push(byte);
-        }
-    }
-    if operation.len == 0 { "cannot prove `{clause}`" } else { "cannot prove `{clause}` for `{operation}`" }
+	let last = *parser.tokens.try_index(parser.at - 1).unwrap();
+	let end = if last.text.len != 0 { last.at + last.text.len } else { parser.position() };
+	let file = sources.file_at(start);
+	let clause = String::new();
+	let spaced = false;
+	for i in start - file.start..end - file.start {
+		let byte = file.text.try_slice(i, i + 1).unwrap()[0];
+		if is_space(byte) {
+			spaced = true;
+		} else {
+			if spaced {
+				clause.push(' ');
+			}
+			spaced = false;
+			clause.push(byte);
+		}
+	}
+	if operation.len == 0 {
+		"cannot prove `{clause}`"
+	} else {
+		"cannot prove `{clause}` for `{operation}`"
+	}
 }
 
 fn spoken_at(sources: &Sources, site: usize) -> str {
-    let tokens = lexed(sources, site);
-    let k: usize = 0;
-    while tokens.try_index(k).unwrap().at < site {
-        k += 1;
-    }
-    let token = *tokens.try_index(k).unwrap();
-    let next = *tokens.try_index(k + (token.kind != END).into_usize()).unwrap();
-    if compound_operator(next.symbol) != NO_OPERATOR {
-        return next.text;
-    }
-    if token.operator != NO_OPERATOR || compound_operator(token.symbol) != NO_OPERATOR {
-        return token.text;
-    }
-    if token.symbol == "[" {
-        return "[]";
-    }
-    if token.symbol == "(" {
-        k -= 1;
-    }
-    if tokens.try_index(k).unwrap().symbol == ">" {
-        while tokens.try_index(k).unwrap().symbol != "<" {
-            k -= 1;
-        }
-        k -= 1;
-    }
-    while tokens.try_index(k).unwrap().symbol == "fn" || tokens.try_index(k).unwrap().symbol == "mut" || tokens.try_index(k).unwrap().symbol == "method" || tokens.try_index(k).unwrap().symbol == "&" {
-        k += 1;
-    }
-    if tokens.try_index(k).unwrap().kind == WORD { tokens.try_index(k).unwrap().text } else { "" }
+	let tokens = lexed(sources, site);
+	let k: usize = 0;
+	while tokens.try_index(k).unwrap().at < site {
+		k += 1;
+	}
+	let token = *tokens.try_index(k).unwrap();
+	let next = *tokens.try_index(k + (token.kind != END).into_usize()).unwrap();
+	if compound_operator(next.symbol) != NO_OPERATOR {
+		return next.text;
+	}
+	if token.operator != NO_OPERATOR || compound_operator(token.symbol) != NO_OPERATOR {
+		return token.text;
+	}
+	if token.symbol == "[" {
+		return "[]";
+	}
+	if token.symbol == "(" {
+		k -= 1;
+	}
+	if tokens.try_index(k).unwrap().symbol == ">" {
+		while tokens.try_index(k).unwrap().symbol != "<" {
+			k -= 1;
+		}
+		k -= 1;
+	}
+	while tokens.try_index(k).unwrap().symbol == "fn"
+		|| tokens.try_index(k).unwrap().symbol == "mut"
+		|| tokens.try_index(k).unwrap().symbol == "method"
+		|| tokens.try_index(k).unwrap().symbol == "&"
+	{
+		k += 1;
+	}
+	if tokens.try_index(k).unwrap().kind == WORD { tokens.try_index(k).unwrap().text } else { "" }
 }

@@ -12,70 +12,74 @@ use slab::Slab;
 use vec3::Vec3;
 
 type Ray = struct {
-    from: Vec3;
-    toward: Vec3;
+	from: Vec3;
+	toward: Vec3;
 };
 
 impl Ray {
-    fn aim(from: Vec3, toward: Vec3) -> Ray {
-        let skew = Vec3 { x: nonzero(toward.x), y: nonzero(toward.y), z: nonzero(toward.z) };
-        Ray { from: from, toward: skew.unit() }
-    }
+	fn aim(from: Vec3, toward: Vec3) -> Ray {
+		let skew = Vec3 { x: nonzero(toward.x), y: nonzero(toward.y), z: nonzero(toward.z) };
+		Ray { from: from, toward: skew.unit() }
+	}
 
-    method& hit(shape: Shape) -> Option(Hit) {
-        if shape.round {
-            return self.hit_ball(shape.form as Ball);
-        }
-        self.hit_block(shape.form as Block)
-    }
+	method& hit(shape: Shape) -> Option(Hit) {
+		if shape.round {
+			return self.hit_ball(shape.form as Ball);
+		}
+		self.hit_block(shape.form as Block)
+	}
 
-    method& hit_ball(ball: Ball) -> Option(Hit) {
-        let chord = self.chord(ball);
-        if chord.is_none() || chord.unwrap().exit <= 0.0 {
-            return Option(Hit)::none();
-        }
-        let t = chord.unwrap().enter;
-        let center = ball.center.place();
-        let normal = (self.from + self.toward.scaled(t) - center).unit();
-        Option(Hit)::some(Hit { t: t, point: center + normal.scaled(fixed(ball.radius) + EPSILON), normal: normal })
-    }
+	method& hit_ball(ball: Ball) -> Option(Hit) {
+		let chord = self.chord(ball);
+		if chord.is_none() || chord.unwrap().exit <= 0.0 {
+			return Option(Hit)::none();
+		}
+		let t = chord.unwrap().enter;
+		let center = ball.center.place();
+		let normal = (self.from + self.toward.scaled(t) - center).unit();
+		Option(Hit)::some(Hit {
+			t: t,
+			point: center + normal.scaled(fixed(ball.radius) + EPSILON),
+			normal: normal,
+		})
+	}
 
-    method& chord(ball: Ball) -> Option(Chord) {
-        let center = ball.center.place();
-        let reach = fixed(ball.radius) + HALFWAY;
-        if reach < 0.0 {
-            return Option(Chord)::none();
-        }
-        let middle = (center - self.from).dot(self.toward);
-        let closest = self.from + self.toward.scaled(middle) - center;
-        let square = reach * reach - closest.dot(closest);
-        if square < TINY * TINY {
-            return Option(Chord)::none();
-        }
-        let half = square.sqrt();
-        Option(Chord)::some(Chord { enter: middle - half, exit: middle + half })
-    }
+	method& chord(ball: Ball) -> Option(Chord) {
+		let center = ball.center.place();
+		let reach = fixed(ball.radius) + HALFWAY;
+		if reach < 0.0 {
+			return Option(Chord)::none();
+		}
+		let middle = (center - self.from).dot(self.toward);
+		let closest = self.from + self.toward.scaled(middle) - center;
+		let square = reach * reach - closest.dot(closest);
+		if square < TINY * TINY {
+			return Option(Chord)::none();
+		}
+		let half = square.sqrt();
+		Option(Chord)::some(Chord { enter: middle - half, exit: middle + half })
+	}
 
-    method& hit_block(block: Block) -> Option(Hit) {
-        let x = Slab::between(block.low.x, block.high.x, self.from.x, self.toward.x);
-        let y = Slab::between(block.low.y, block.high.y, self.from.y, self.toward.y);
-        let z = Slab::between(block.low.z, block.high.z, self.from.z, self.toward.z);
-        let t = x.enter.max(y.enter.max(z.enter));
-        let exit = x.exit.min(y.exit.min(z.exit));
-        if exit <= t.max(0.0) {
-            return Option(Hit)::none();
-        }
-        let hit = Hit { t: t, point: self.from + self.toward.scaled(t), normal: Vec3::ZERO };
-        if t == x.enter {
-            hit.point.x = Slab::face(block.low.x, block.high.x, self.toward.x);
-            hit.normal.x = Slab::normal(self.toward.x);
-        } else if t == y.enter {
-            hit.point.y = Slab::face(block.low.y, block.high.y, self.toward.y);
-            hit.normal.y = Slab::normal(self.toward.y);
-        } else {
-            hit.point.z = Slab::face(block.low.z, block.high.z, self.toward.z);
-            hit.normal.z = Slab::normal(self.toward.z);
-        }
-        Option(Hit)::some(hit)
-    }
+	method& hit_block(block: Block) -> Option(Hit) {
+		let x = Slab::between(block.low.x, block.high.x, self.from.x, self.toward.x);
+		let y = Slab::between(block.low.y, block.high.y, self.from.y, self.toward.y);
+		let z = Slab::between(block.low.z, block.high.z, self.from.z, self.toward.z);
+		let t = x.enter.max(y.enter.max(z.enter));
+		let exit = x.exit.min(y.exit.min(z.exit));
+		if exit <= t.max(0.0) {
+			return Option(Hit)::none();
+		}
+		let hit = Hit { t: t, point: self.from + self.toward.scaled(t), normal: Vec3::ZERO };
+		if t == x.enter {
+			hit.point.x = Slab::face(block.low.x, block.high.x, self.toward.x);
+			hit.normal.x = Slab::normal(self.toward.x);
+		} else if t == y.enter {
+			hit.point.y = Slab::face(block.low.y, block.high.y, self.toward.y);
+			hit.normal.y = Slab::normal(self.toward.y);
+		} else {
+			hit.point.z = Slab::face(block.low.z, block.high.z, self.toward.z);
+			hit.normal.z = Slab::normal(self.toward.z);
+		}
+		Option(Hit)::some(hit)
+	}
 }

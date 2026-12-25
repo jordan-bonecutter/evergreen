@@ -4,79 +4,83 @@ use std::mem::initialize;
 use std::static_str::StaticStr;
 
 type String<A: Allocator = Global> = struct {
-    bytes: Vec<u8, A>;
+	bytes: Vec<u8, A>;
 };
 
 impl String {
-    fn new() -> Self {
-        Self { bytes: Vec<u8>::new() }
-    }
+	fn new() -> Self {
+		Self { bytes: Vec<u8>::new() }
+	}
 
-    fn from_string(data: &array_head(u8, n: ideal len), len: usize) -> Self {
-        let text = Self::new();
-        text.push_str(str { data: data, len: len });
-        text
-    }
+	fn from_string(data: &array_head(u8, n: ideal len), len: usize) -> Self {
+		let text = Self::new();
+		text.push_str(str { data: data, len: len });
+		text
+	}
 
-    method leak() -> StaticStr {
-        Global::keep(self.bytes.leak())
-    }
+	method leak() -> StaticStr {
+		Global::keep(self.bytes.leak())
+	}
 
-    method& copy() -> Self {
-        Self { bytes: self.bytes.copy() }
-    }
+	method& copy() -> Self {
+		Self { bytes: self.bytes.copy() }
+	}
 }
 
 impl IntoString for String {
-    method into_string() -> String {
-        self
-    }
+	method into_string() -> String {
+		self
+	}
 }
 
 impl<A> String<A> {
-    fn new_in(alloc: A) -> Self {
-        Self { bytes: Vec<u8, A>::new_in(alloc) }
-    }
+	fn new_in(alloc: A) -> Self {
+		Self { bytes: Vec<u8, A>::new_in(alloc) }
+	}
 
-    method& len() -> usize ensures result == self.bytes.len {
-        self.bytes.len
-    }
+	method& len() -> usize ensures result == self.bytes.len {
+		self.bytes.len
+	}
 
-    mut method& push(byte: u8) ensures self.bytes.len == old(self.bytes.len) + 1 {
-        self.bytes.push(byte);
-    }
+	mut method& push(byte: u8) ensures self.bytes.len == old(self.bytes.len) + 1 {
+		self.bytes.push(byte);
+	}
 
-    mut method& push_str(text: str) ensures self.bytes.len == old(self.bytes.len) + text.len {
-        if text.len == 0 {
-            return;
-        }
-        self.bytes.reserve(text.len);
-        update self.bytes.initialized_up_to_length with {} by {
-            initialize(&mut self.bytes.data[self.bytes.len..self.bytes.len + text.len], text.data, text.len);
-            self.bytes.len += text.len;
-        }
-    }
+	mut method& push_str(text: str) ensures self.bytes.len == old(self.bytes.len) + text.len {
+		if text.len == 0 {
+			return;
+		}
+		self.bytes.reserve(text.len);
+		update self.bytes.initialized_up_to_length with {} by {
+			initialize(
+				&mut self.bytes.data[self.bytes.len..self.bytes.len + text.len],
+				text.data,
+				text.len,
+			);
+			self.bytes.len += text.len;
+		}
+	}
 
-    method& as_str() -> str ensures result.len == self.bytes.len {
-        if self.bytes.len == 0 {
-            return "";
-        }
-        str { data: &self.bytes.data[0..self.bytes.len] as &array_head(u8), len: self.bytes.len }
-    }
+	method& as_str() -> str ensures result.len == self.bytes.len {
+		if self.bytes.len == 0 {
+			return "";
+		}
+		str { data: &self.bytes.data[0..self.bytes.len] as &array_head(u8), len: self.bytes.len }
+	}
 
-    mut method& clear() {
-        self.bytes.clear();
-    }
+	mut method& clear() {
+		self.bytes.clear();
+	}
 
-    method& eq(other: &Self) -> bool {
-        self.as_str() == other.as_str()
-    }
+	method& eq(other: &Self) -> bool {
+		self.as_str() == other.as_str()
+	}
 
-    method& hash() -> u64 {
-        self.as_str().hash()
-    }
+	method& hash() -> u64 {
+		self.as_str().hash()
+	}
 
-    method& format(to: &mut String) {
-        to.push_str(self.as_str());
-    }
+	method& format(to: &mut String) {
+		to.push_str(self.as_str());
+	}
 }

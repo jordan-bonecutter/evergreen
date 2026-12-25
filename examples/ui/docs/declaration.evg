@@ -3,183 +3,199 @@ use kind::Kind;
 use std::str::until;
 
 type Declaration = struct {
-    kind: Kind;
-    name: str;
-    signature: str;
-    members: Vec<Declaration>;
+	kind: Kind;
+	name: str;
+	signature: str;
+	members: Vec<Declaration>;
 };
 
 impl Declaration {
-    fn read(chunk: str) -> Option<Self> {
-        let text = without_attributes(chunk);
-        let bare = after_prefix(after_prefix(text, "ideal "), "mut ");
-        let word = bare.slice(0, until(bare, " <("));
-        let kind = kind_of(word);
-        if kind is None {
-            return Option<Self>::none();
-        }
-        let rest = bare.after(word.len).trim();
-        let kind = kind.unwrap();
-        if kind is Impl || kind is Trait {
-            return Option<Self>::some(Self::holder(kind, text, rest));
-        }
-        Option<Self>::some(Self { kind: kind, name: identifier(rest), signature: signature_of(kind, text), members: Vec<Self>::new() })
-    }
+	fn read(chunk: str) -> Option<Self> {
+		let text = without_attributes(chunk);
+		let bare = after_prefix(after_prefix(text, "ideal "), "mut ");
+		let word = bare.slice(0, until(bare, " <("));
+		let kind = kind_of(word);
+		if kind is None {
+			return Option<Self>::none();
+		}
+		let rest = bare.after(word.len).trim();
+		let kind = kind.unwrap();
+		if kind is Impl || kind is Trait {
+			return Option<Self>::some(Self::holder(kind, text, rest));
+		}
+		Option<Self>::some(Self {
+			kind: kind,
+			name: identifier(rest),
+			signature: signature_of(kind, text),
+			members: Vec<Self>::new(),
+		})
+	}
 
-    fn holder(kind: Kind, text: str, rest: str) -> Self {
-        let open = opening(text);
-        let signature = if open is Some { text.slice(0, open.unwrap()).trim() } else { without_semicolon(text) };
-        let members = Vec<Self>::new();
-        if open is Some {
-            for chunk in Chunks::of(text.slice(open.unwrap() + 1, text.len - 1), 4) {
-                let member = Self::read(chunk);
-                if member is Some {
-                    members.push(member.unwrap());
-                }
-            }
-        }
-        let name = if kind is Impl { without_parameters(rest.slice(0, until(rest, "\{")).trim()) } else { identifier(rest) };
-        Self { kind: kind, name: name, signature: signature, members: members }
-    }
+	fn holder(kind: Kind, text: str, rest: str) -> Self {
+		let open = opening(text);
+		let signature = if open is Some {
+			text.slice(0, open.unwrap()).trim()
+		} else {
+			without_semicolon(text)
+		};
+		let members = Vec<Self>::new();
+		if open is Some {
+			for chunk in Chunks::of(text.slice(open.unwrap() + 1, text.len - 1), 1) {
+				let member = Self::read(chunk);
+				if member is Some {
+					members.push(member.unwrap());
+				}
+			}
+		}
+		let name = if kind is Impl {
+			without_parameters(rest.slice(0, until(rest, "\{")).trim())
+		} else {
+			identifier(rest)
+		};
+		Self { kind: kind, name: name, signature: signature, members: members }
+	}
 }
 
 fn signature_of(kind: Kind, text: str) -> str {
-    if kind is Function || kind is Method || kind is Lemma {
-        return head(text);
-    }
-    let whole = without_semicolon(text);
-    if !(kind is Constant) {
-        return whole;
-    }
-    if whole.find_str("= fn(") is Some {
-        return head(whole);
-    }
-    let value = whole.cut('=');
-    if whole.len > 200 && value is Some {
-        return value.unwrap().before.trim();
-    }
-    whole
+	if kind is Function || kind is Method || kind is Lemma {
+		return head(text);
+	}
+	let whole = without_semicolon(text);
+	if !(kind is Constant) {
+		return whole;
+	}
+	if whole.find_str("= fn(") is Some {
+		return head(whole);
+	}
+	let value = whole.cut('=');
+	if whole.len > 200 && value is Some {
+		return value.unwrap().before.trim();
+	}
+	whole
 }
 
 fn kind_of(word: str) -> Option<Kind> {
-    if word == "fn" {
-        Option<Kind>::some(Kind::Function())
-    } else if word == "method" || word == "method&" {
-        Option<Kind>::some(Kind::Method())
-    } else if word == "prop" {
-        Option<Kind>::some(Kind::Proposition())
-    } else if word == "lemma" {
-        Option<Kind>::some(Kind::Lemma())
-    } else if word == "const" {
-        Option<Kind>::some(Kind::Constant())
-    } else if word == "type" {
-        Option<Kind>::some(Kind::Type())
-    } else if word == "trait" {
-        Option<Kind>::some(Kind::Trait())
-    } else if word == "impl" {
-        Option<Kind>::some(Kind::Impl())
-    } else if word == "fact" {
-        Option<Kind>::some(Kind::Fact())
-    } else {
-        Option<Kind>::none()
-    }
+	if word == "fn" {
+		Option<Kind>::some(Kind::Function())
+	} else if word == "method" || word == "method&" {
+		Option<Kind>::some(Kind::Method())
+	} else if word == "prop" {
+		Option<Kind>::some(Kind::Proposition())
+	} else if word == "lemma" {
+		Option<Kind>::some(Kind::Lemma())
+	} else if word == "const" {
+		Option<Kind>::some(Kind::Constant())
+	} else if word == "type" {
+		Option<Kind>::some(Kind::Type())
+	} else if word == "trait" {
+		Option<Kind>::some(Kind::Trait())
+	} else if word == "impl" {
+		Option<Kind>::some(Kind::Impl())
+	} else if word == "fact" {
+		Option<Kind>::some(Kind::Fact())
+	} else {
+		Option<Kind>::none()
+	}
 }
 
 fn after_prefix(text: str, prefix: str) -> str {
-    if text.starts_with(prefix) { text.after(prefix.len) } else { text }
+	if text.starts_with(prefix) { text.after(prefix.len) } else { text }
 }
 
 fn without_attributes(text: str) -> str {
-    let rest = text;
-    while rest.starts_with("#") && rest.cut('\n') is Some {
-        rest = rest.cut('\n').unwrap().after.trim();
-    }
-    rest
+	let rest = text;
+	while rest.starts_with("#") && rest.cut('\n') is Some {
+		rest = rest.cut('\n').unwrap().after.trim();
+	}
+	rest
 }
 
 fn without_semicolon(text: str) -> str {
-    if text.ends_with(";") { text.slice(0, text.len - 1).trim() } else { text }
+	if text.ends_with(";") { text.slice(0, text.len - 1).trim() } else { text }
 }
 
 fn head(text: str) -> str {
-    let open = opening(text);
-    if open is Some { text.slice(0, open.unwrap()).trim() } else { without_semicolon(text) }
+	let open = opening(text);
+	if open is Some { text.slice(0, open.unwrap()).trim() } else { without_semicolon(text) }
 }
 
 fn without_parameters(header: str) -> str {
-    if !header.starts_with("<") {
-        return header;
-    }
-    let depth: usize = 0;
-    for at in 0..header.len {
-        let byte = header.data[at];
-        if byte == '<' {
-            depth += 1;
-        } else if byte == '>' && depth > 0 {
-            depth -= 1;
-            if depth == 0 {
-                return header.after(at + 1).trim();
-            }
-        }
-    }
-    header
+	if !header.starts_with("<") {
+		return header;
+	}
+	let depth: usize = 0;
+	for at in 0..header.len {
+		let byte = header.data[at];
+		if byte == '<' {
+			depth += 1;
+		} else if byte == '>' && depth > 0 {
+			depth -= 1;
+			if depth == 0 {
+				return header.after(at + 1).trim();
+			}
+		}
+	}
+	header
 }
 
 fn identifier(text: str) -> str {
-    let end: usize = 0;
-    fact inside = end <= text.len;
-    while end < text.len && is_word(text.data[end]) {
-        end += 1;
-    }
-    text.slice(0, end)
+	let end: usize = 0;
+	fact inside = end <= text.len;
+	while end < text.len && is_word(text.data[end]) {
+		end += 1;
+	}
+	text.slice(0, end)
 }
 
 fn is_word(byte: u8) -> bool {
-    (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || (byte >= '0' && byte <= '9') || byte == '_'
+	(byte >= 'a' && byte <= 'z')
+		|| (byte >= 'A' && byte <= 'Z')
+		|| (byte >= '0' && byte <= '9')
+		|| byte == '_'
 }
 
 fn opening(text: str) -> Option<usize> ensures result is Some => (result as Some) + 2 <= text.len {
-    let depth: usize = 0;
-    let open = Option<usize>::none();
-    let at: usize = 0;
-    while at < text.len {
-        let byte = text.data[at];
-        if byte == '{' && depth == 0 {
-            open = Option<usize>::some(at);
-        }
-        if opens(byte) {
-            depth += 1;
-        } else if closes(byte) && depth > 0 {
-            depth -= 1;
-        }
-        at = past(text, at);
-    }
-    if depth != 0 || !text.ends_with("}") || open is None {
-        return Option<usize>::none();
-    }
-    let start = open.unwrap();
-    if start >= text.len || text.len - start < 2 {
-        return Option<usize>::none();
-    }
-    Option<usize>::some(start)
+	let depth: usize = 0;
+	let open = Option<usize>::none();
+	let at: usize = 0;
+	while at < text.len {
+		let byte = text.data[at];
+		if byte == '{' && depth == 0 {
+			open = Option<usize>::some(at);
+		}
+		if opens(byte) {
+			depth += 1;
+		} else if closes(byte) && depth > 0 {
+			depth -= 1;
+		}
+		at = past(text, at);
+	}
+	if depth != 0 || !text.ends_with("}") || open is None {
+		return Option<usize>::none();
+	}
+	let start = open.unwrap();
+	if start >= text.len || text.len - start < 2 {
+		return Option<usize>::none();
+	}
+	Option<usize>::some(start)
 }
 
 fn past(text: str, at: usize) -> usize {
-    let quote = text[at];
-    if quote != '"' && quote != '\'' {
-        return at + 1;
-    }
-    let end = at + 1;
-    while end < text.len && text.data[end] != quote {
-        end += if text.data[end] == '\\' { 2 } else { 1 };
-    }
-    end + 1
+	let quote = text[at];
+	if quote != '"' && quote != '\'' {
+		return at + 1;
+	}
+	let end = at + 1;
+	while end < text.len && text.data[end] != quote {
+		end += if text.data[end] == '\\' { 2 } else { 1 };
+	}
+	end + 1
 }
 
 fn closes(byte: u8) -> bool {
-    byte == '}' || byte == ')' || byte == ']'
+	byte == '}' || byte == ')' || byte == ']'
 }
 
 fn opens(byte: u8) -> bool {
-    byte == '{' || byte == '(' || byte == '['
+	byte == '{' || byte == '(' || byte == '['
 }

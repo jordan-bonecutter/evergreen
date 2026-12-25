@@ -2,40 +2,40 @@ use std::box::Box;
 use std::counted::Counted;
 
 ideal fn Rc(T: type) -> type {
-    struct {
-        payload: shared(Counted(T));
-    } where {
-        fact count_is_accurate = self.payload.count == share_count(self.payload);
-    } impl {
-        fn new(value: T) -> Self {
-            let fresh = Box<Counted(T)>::new(Counted(T) { data: value, count: 1 }).leak();
-            fresh.count = 1;
-            Self { payload: fresh as shared(Counted(T)) }
-        }
+	struct {
+		payload: shared(Counted(T));
+	} where {
+		fact count_is_accurate = self.payload.count == share_count(self.payload);
+	} impl {
+		fn new(value: T) -> Self {
+			let fresh = Box<Counted(T)>::new(Counted(T) { data: value, count: 1 }).leak();
+			fresh.count = 1;
+			Self { payload: fresh as shared(Counted(T)) }
+		}
 
-        method& copy() -> Self {
-            update self.count_is_accurate with {} by {
-                if self.payload.count == usize::MAX {
-                    panic("an Rc cannot be shared more than {usize::MAX} times");
-                }
-                self.payload.count += 1;
-                Self { payload: self.payload }
-            }
-        }
+		method& copy() -> Self {
+			update self.count_is_accurate with {} by {
+				if self.payload.count == usize::MAX {
+					panic("an Rc cannot be shared more than {usize::MAX} times");
+				}
+				self.payload.count += 1;
+				Self { payload: self.payload }
+			}
+		}
 
-        method& get() -> &const T {
-            &self.payload.data
-        }
+		method& get() -> &const T {
+			&self.payload.data
+		}
 
-        method drop() {
-            if self.payload.count > 1 {
-                update self.count_is_accurate with {} by {
-                    self.payload.count -= 1;
-                    let gone = self.payload;
-                }
-            } else {
-                let last = Box<Counted(T)>::adopt(self.payload as owned(Counted(T)));
-            }
-        }
-    }
+		method drop() {
+			if self.payload.count > 1 {
+				update self.count_is_accurate with {} by {
+					self.payload.count -= 1;
+					let gone = self.payload;
+				}
+			} else {
+				let last = Box<Counted(T)>::adopt(self.payload as owned(Counted(T)));
+			}
+		}
+	}
 }

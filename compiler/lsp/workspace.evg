@@ -14,118 +14,121 @@ const STRUCT = 23;
 const CONSTANT = 14;
 
 fn workspace_symbols(home: str, query: str, documents: &Documents) -> String {
-    let files = Vec(str)::new();
-    evergreen_files(home, &mut files);
-    let ranked = Vec(Ranked)::new();
-    for i in 0..files.len {
-        let text = documents.contents(files[i]);
-        declared_in(files[i], text.as_str(), query, &mut ranked);
-    }
-    ranked.sort_by(Ranked::before);
-    let shown = Vec(String)::new();
-    for i in 0..usize::min(ranked.len, MOST) {
-        shown.push(ranked.try_index(i).unwrap().shown.copy());
-    }
-    array(&shown)
+	let files = Vec(str)::new();
+	evergreen_files(home, &mut files);
+	let ranked = Vec(Ranked)::new();
+	for i in 0..files.len {
+		let text = documents.contents(files[i]);
+		declared_in(files[i], text.as_str(), query, &mut ranked);
+	}
+	ranked.sort_by(Ranked::before);
+	let shown = Vec(String)::new();
+	for i in 0..usize::min(ranked.len, MOST) {
+		shown.push(ranked.try_index(i).unwrap().shown.copy());
+	}
+	array(&shown)
 }
 
 fn declared_in(path: str, text: str, query: str, ranked: &mut Vec(Ranked)) {
-    let container = "";
-    let start: usize = 0;
-    while start < text.len {
-        let end = start;
-        while end < text.len && text[end] != '\n' {
-            end += 1;
-        }
-        let indent = start;
-        while indent < end && is_space(text[indent]) {
-            indent += 1;
-        }
-        let line = text.try_slice(indent, end).unwrap();
-        if indent == start && line.starts_with("impl") {
-            container = implemented(line);
-        } else if indent == start {
-            container = "";
-        }
-        let opening = keyword(line);
-        let word = if opening.len == 0 { "" } else { word_after(line, opening.len) };
-        if word.len != 0 && matches(word, query) {
-            let place = Location::within(path, text, indent + opening.len, word.len);
-            ranked.push(Ranked { score: score(word, query), shown: "\{\"name\":{quoted(word)},\"kind\":{kind_of(opening)},\"location\":{place.json()},\"containerName\":{quoted(container)}\}" });
-        }
-        start = end + 1;
-    }
+	let container = "";
+	let start: usize = 0;
+	while start < text.len {
+		let end = start;
+		while end < text.len && text[end] != '\n' {
+			end += 1;
+		}
+		let indent = start;
+		while indent < end && is_space(text[indent]) {
+			indent += 1;
+		}
+		let line = text.try_slice(indent, end).unwrap();
+		if indent == start && line.starts_with("impl") {
+			container = implemented(line);
+		} else if indent == start {
+			container = "";
+		}
+		let opening = keyword(line);
+		let word = if opening.len == 0 { "" } else { word_after(line, opening.len) };
+		if word.len != 0 && matches(word, query) {
+			let place = Location::within(path, text, indent + opening.len, word.len);
+			ranked.push(Ranked {
+				score: score(word, query),
+				shown: "\{\"name\":{quoted(word)},\"kind\":{kind_of(opening)},\"location\":{place.json()},\"containerName\":{quoted(container)}\}",
+			});
+		}
+		start = end + 1;
+	}
 }
 
 fn keyword(line: str) -> str {
-    let words = "fn |ideal fn |type |const |method& |method |mut method& |prop |lemma ";
-    for word in words.split('|') {
-        if line.starts_with(word) {
-            return word;
-        }
-    }
-    ""
+	let words = "fn |ideal fn |type |const |method& |method |mut method& |prop |lemma ";
+	for word in words.split('|') {
+		if line.starts_with(word) {
+			return word;
+		}
+	}
+	""
 }
 
 fn kind_of(keyword: str) -> usize {
-    if keyword == "type " {
-        return STRUCT;
-    }
-    if keyword == "const " {
-        return CONSTANT;
-    }
-    if keyword.find_str("method").is_some() { METHOD } else { FUNCTION }
+	if keyword == "type " {
+		return STRUCT;
+	}
+	if keyword == "const " {
+		return CONSTANT;
+	}
+	if keyword.find_str("method").is_some() { METHOD } else { FUNCTION }
 }
 
 fn trimmed_start(text: str) -> str {
-    let at: usize = 0;
-    while at < text.len && is_space(text[at]) {
-        at += 1;
-    }
-    text.try_after(at).unwrap()
+	let at: usize = 0;
+	while at < text.len && is_space(text[at]) {
+		at += 1;
+	}
+	text.try_after(at).unwrap()
 }
 
 fn word_after(line: str, from: usize) -> str {
-    let rest = trimmed_start(line.try_after(from).unwrap());
-    let end: usize = 0;
-    while is_word_byte(rest, end) {
-        end += 1;
-    }
-    rest.try_slice(0, end).unwrap()
+	let rest = trimmed_start(line.try_after(from).unwrap());
+	let end: usize = 0;
+	while is_word_byte(rest, end) {
+		end += 1;
+	}
+	rest.try_slice(0, end).unwrap()
 }
 
 fn implemented(line: str) -> str {
-    let rest = line.try_after(4).unwrap();
-    let words = rest.find_str(" for ");
-    let named = if words.is_some() { rest.try_after(words.unwrap() + 5).unwrap() } else { rest };
-    let trimmed = trimmed_start(named);
-    if trimmed.starts_with("<") {
-        let close = trimmed.find('>');
-        return if close.is_some() { word_after(trimmed, close.unwrap() + 1) } else { "" };
-    }
-    word_after(trimmed, 0)
+	let rest = line.try_after(4).unwrap();
+	let words = rest.find_str(" for ");
+	let named = if words.is_some() { rest.try_after(words.unwrap() + 5).unwrap() } else { rest };
+	let trimmed = trimmed_start(named);
+	if trimmed.starts_with("<") {
+		let close = trimmed.find('>');
+		return if close.is_some() { word_after(trimmed, close.unwrap() + 1) } else { "" };
+	}
+	word_after(trimmed, 0)
 }
 
 fn score(word: str, query: str) -> usize {
-    let exact = word.len == query.len;
-    let prefix = true;
-    for i in 0..usize::min(word.len, query.len) {
-        prefix = prefix && lower(word[i]) == lower(query[i]);
-    }
-    let rank: usize = if prefix && exact { 0 } else if prefix { 1 } else { 2 };
-    rank * 1000 + usize::min(word.len, 999)
+	let exact = word.len == query.len;
+	let prefix = true;
+	for i in 0..usize::min(word.len, query.len) {
+		prefix = prefix && lower(word[i]) == lower(query[i]);
+	}
+	let rank: usize = if prefix && exact { 0 } else if prefix { 1 } else { 2 };
+	rank * 1000 + usize::min(word.len, 999)
 }
 
 fn matches(word: str, query: str) -> bool {
-    let at: usize = 0;
-    for i in 0..word.len {
-        if at < query.len && lower(word[i]) == lower(query[at]) {
-            at += 1;
-        }
-    }
-    at == query.len
+	let at: usize = 0;
+	for i in 0..word.len {
+		if at < query.len && lower(word[i]) == lower(query[at]) {
+			at += 1;
+		}
+	}
+	at == query.len
 }
 
 fn lower(byte: u8) -> u8 {
-    if byte >= 'A' && byte <= 'Z' { byte + 32 } else { byte }
+	if byte >= 'A' && byte <= 'Z' { byte + 32 } else { byte }
 }

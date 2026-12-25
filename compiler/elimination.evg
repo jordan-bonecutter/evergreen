@@ -3,151 +3,191 @@ use linear::Linear;
 use row::Row;
 
 type Elimination = struct {
-    rows: Vec(Row);
-    coefficients: Vec(isize);
-    atoms: Vec(usize);
-    ending: Index;
-    uppers: Vec(usize);
-    lowers: Vec(usize);
-    sum: Linear;
-    derived: usize;
-    contradicted: bool;
+	rows: Vec(Row);
+	coefficients: Vec(isize);
+	atoms: Vec(usize);
+	ending: Index;
+	uppers: Vec(usize);
+	lowers: Vec(usize);
+	sum: Linear;
+	derived: usize;
+	contradicted: bool;
 };
 
 impl Elimination {
-    const DERIVED = 200;
+	const DERIVED = 200;
 
-    fn new() -> Self {
-        Self { rows: Vec(Row)::new(), coefficients: Vec(isize)::new(), atoms: Vec(usize)::new(), ending: Index::new(), uppers: Vec(usize)::new(), lowers: Vec(usize)::new(), sum: Linear::new(), derived: 0, contradicted: false }
-    }
+	fn new() -> Self {
+		Self {
+			rows: Vec(Row)::new(),
+			coefficients: Vec(isize)::new(),
+			atoms: Vec(usize)::new(),
+			ending: Index::new(),
+			uppers: Vec(usize)::new(),
+			lowers: Vec(usize)::new(),
+			sum: Linear::new(),
+			derived: 0,
+			contradicted: false,
+		}
+	}
 
-    mut method& clear() {
-        self.rows.clear();
-        self.coefficients.clear();
-        self.atoms.clear();
-        self.ending.truncate(1);
-    }
+	mut method& clear() {
+		self.rows.clear();
+		self.coefficients.clear();
+		self.atoms.clear();
+		self.ending.truncate(1);
+	}
 
-    mut method& term(coefficient: isize, atom: usize) {
-        self.coefficients.push(coefficient);
-        self.atoms.push(atom);
-    }
+	mut method& term(coefficient: isize, atom: usize) {
+		self.coefficients.push(coefficient);
+		self.atoms.push(atom);
+	}
 
-    mut method& close(start: usize, constant: isize) {
-        self.ending.add(*self.atoms.last(), self.rows.len);
-        self.rows.push(Row { start: start, end: self.atoms.len, constant: constant });
-    }
+	mut method& close(start: usize, constant: isize) {
+		self.ending.add(*self.atoms.last(), self.rows.len);
+		self.rows.push(Row { start: start, end: self.atoms.len, constant: constant });
+	}
 
-    mut method& refuted(descending: &Vec(usize)) -> bool {
-        self.derived = 0;
-        self.contradicted = false;
-        let next: usize = 0;
-        while next < descending.len && !self.contradicted && self.derived < DERIVED {
-            self.eliminate(descending[next]);
-            next += 1;
-        }
-        self.contradicted
-    }
+	mut method& refuted(descending: &Vec(usize)) -> bool {
+		self.derived = 0;
+		self.contradicted = false;
+		let next: usize = 0;
+		while next < descending.len && !self.contradicted && self.derived < DERIVED {
+			self.eliminate(descending[next]);
+			next += 1;
+		}
+		self.contradicted
+	}
 
-    mut method& eliminate(atom: usize) {
-        self.uppers.clear();
-        self.lowers.clear();
-        let at = self.ending.first(atom);
-        while at != 0 {
-            let entry = *self.ending.entries.try_index(at).unwrap();
-            if *self.coefficients.try_index(self.rows.try_index(entry.item).unwrap().end - 1).unwrap() > 0 {
-                self.uppers.push(entry.item);
-            } else {
-                self.lowers.push(entry.item);
-            }
-            at = entry.next;
-        }
-        let defined = self.defined();
-        for i in 0..self.uppers.len {
-            for j in 0..self.lowers.len {
-                if !self.contradicted && self.derived < DERIVED && (!defined || (i == 0) != (j == 0)) {
-                    self.combine(*self.rows.try_index(*self.uppers.try_index(i).unwrap()).unwrap(), *self.rows.try_index(*self.lowers.try_index(j).unwrap()).unwrap());
-                }
-            }
-        }
-    }
+	mut method& eliminate(atom: usize) {
+		self.uppers.clear();
+		self.lowers.clear();
+		let at = self.ending.first(atom);
+		while at != 0 {
+			let entry = *self.ending.entries.try_index(at).unwrap();
+			if *self.coefficients
+				.try_index(self.rows.try_index(entry.item).unwrap().end - 1)
+				.unwrap()
+				> 0
+			{
+				self.uppers.push(entry.item);
+			} else {
+				self.lowers.push(entry.item);
+			}
+			at = entry.next;
+		}
+		let defined = self.defined();
+		for i in 0..self.uppers.len {
+			for j in 0..self.lowers.len {
+				if !self.contradicted
+					&& self.derived < DERIVED
+					&& (!defined || (i == 0) != (j == 0))
+				{
+					self.combine(
+						*self.rows.try_index(*self.uppers.try_index(i).unwrap()).unwrap(),
+						*self.rows.try_index(*self.lowers.try_index(j).unwrap()).unwrap(),
+					);
+				}
+			}
+		}
+	}
 
-    mut method& defined() -> bool {
-        for i in 0..self.uppers.len {
-            for j in 0..self.lowers.len {
-                if self.opposite(*self.rows.try_index(*self.uppers.try_index(i).unwrap()).unwrap(), *self.rows.try_index(*self.lowers.try_index(j).unwrap()).unwrap()) {
-                    self.uppers.swap(0, i);
-                    self.lowers.swap(0, j);
-                    return true;
-                }
-            }
-        }
-        false
-    }
+	mut method& defined() -> bool {
+		for i in 0..self.uppers.len {
+			for j in 0..self.lowers.len {
+				if self.opposite(
+					*self.rows.try_index(*self.uppers.try_index(i).unwrap()).unwrap(),
+					*self.rows.try_index(*self.lowers.try_index(j).unwrap()).unwrap(),
+				) {
+					self.uppers.swap(0, i);
+					self.lowers.swap(0, j);
+					return true;
+				}
+			}
+		}
+		false
+	}
 
-    method& opposite(upper: Row, lower: Row) -> bool {
-        if upper.end - upper.start != lower.end - lower.start || upper.constant + lower.constant != 0 {
-            return false;
-        }
-        for i in 0..upper.end - upper.start {
-            if *self.atoms.try_index(upper.start + i).unwrap() != *self.atoms.try_index(lower.start + i).unwrap() || *self.coefficients.try_index(upper.start + i).unwrap() + *self.coefficients.try_index(lower.start + i).unwrap() != 0 {
-                return false;
-            }
-        }
-        true
-    }
+	method& opposite(upper: Row, lower: Row) -> bool {
+		if upper.end - upper.start != lower.end - lower.start
+			|| upper.constant + lower.constant != 0
+		{
+			return false;
+		}
+		for i in 0..upper.end - upper.start {
+			if *self.atoms.try_index(upper.start + i).unwrap()
+				!= *self.atoms.try_index(lower.start + i).unwrap()
+				|| *self.coefficients.try_index(upper.start + i).unwrap()
+					+ *self.coefficients.try_index(lower.start + i).unwrap()
+					!= 0
+			{
+				return false;
+			}
+		}
+		true
+	}
 
-    mut method& combine(upper: Row, lower: Row) {
-        self.sum.clear();
-        self.weigh(upper, -*self.coefficients.try_index(lower.end - 1).unwrap());
-        self.weigh(lower, *self.coefficients.try_index(upper.end - 1).unwrap());
-        self.sum.tighten();
-        self.derived += 1;
-        if !self.sum.fits {
-            return;
-        }
-        if self.sum.atoms.len == 0 {
-            self.contradicted = self.sum.constant > 0;
-            return;
-        }
-        if self.repeated() {
-            return;
-        }
-        let start = self.atoms.len;
-        for i in 0..self.sum.atoms.len {
-            self.term(*self.sum.coefficients.try_index(i).unwrap(), *self.sum.atoms.try_index(i).unwrap());
-        }
-        self.close(start, self.sum.constant);
-    }
+	mut method& combine(upper: Row, lower: Row) {
+		self.sum.clear();
+		self.weigh(upper, -*self.coefficients.try_index(lower.end - 1).unwrap());
+		self.weigh(lower, *self.coefficients.try_index(upper.end - 1).unwrap());
+		self.sum.tighten();
+		self.derived += 1;
+		if !self.sum.fits {
+			return;
+		}
+		if self.sum.atoms.len == 0 {
+			self.contradicted = self.sum.constant > 0;
+			return;
+		}
+		if self.repeated() {
+			return;
+		}
+		let start = self.atoms.len;
+		for i in 0..self.sum.atoms.len {
+			self.term(
+				*self.sum.coefficients.try_index(i).unwrap(),
+				*self.sum.atoms.try_index(i).unwrap(),
+			);
+		}
+		self.close(start, self.sum.constant);
+	}
 
-    method& repeated() -> bool {
-        let at = self.ending.first(*self.sum.atoms.last());
-        while at != 0 {
-            let entry = *self.ending.entries.try_index(at).unwrap();
-            if self.implied(*self.rows.try_index(entry.item).unwrap()) {
-                return true;
-            }
-            at = entry.next;
-        }
-        false
-    }
+	method& repeated() -> bool {
+		let at = self.ending.first(*self.sum.atoms.last());
+		while at != 0 {
+			let entry = *self.ending.entries.try_index(at).unwrap();
+			if self.implied(*self.rows.try_index(entry.item).unwrap()) {
+				return true;
+			}
+			at = entry.next;
+		}
+		false
+	}
 
-    method& implied(by: Row) -> bool {
-        if by.end - by.start != self.sum.atoms.len || by.constant < self.sum.constant {
-            return false;
-        }
-        for i in 0..self.sum.atoms.len {
-            if *self.atoms.try_index(by.start + i).unwrap() != self.sum.atoms[i] || *self.coefficients.try_index(by.start + i).unwrap() != *self.sum.coefficients.try_index(i).unwrap() {
-                return false;
-            }
-        }
-        true
-    }
+	method& implied(by: Row) -> bool {
+		if by.end - by.start != self.sum.atoms.len || by.constant < self.sum.constant {
+			return false;
+		}
+		for i in 0..self.sum.atoms.len {
+			if *self.atoms.try_index(by.start + i).unwrap() != self.sum.atoms[i]
+				|| *self.coefficients.try_index(by.start + i).unwrap()
+					!= *self.sum.coefficients.try_index(i).unwrap()
+			{
+				return false;
+			}
+		}
+		true
+	}
 
-    mut method& weigh(row: Row, factor: isize) {
-        self.sum.shift(factor, row.constant);
-        for i in row.start..row.end - 1 {
-            self.sum.add(factor, *self.coefficients.try_index(i).unwrap(), *self.atoms.try_index(i).unwrap());
-        }
-    }
+	mut method& weigh(row: Row, factor: isize) {
+		self.sum.shift(factor, row.constant);
+		for i in row.start..row.end - 1 {
+			self.sum.add(
+				factor,
+				*self.coefficients.try_index(i).unwrap(),
+				*self.atoms.try_index(i).unwrap(),
+			);
+		}
+	}
 }

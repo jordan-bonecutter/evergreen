@@ -18,99 +18,105 @@ use std::time::duration::Nanoseconds;
 use std::time::instant::Instant;
 
 fn pause(attempt: usize) -> Sleep {
-    sleep(Nanoseconds { count: 10 << attempt.into_i64_trunc() })
+	sleep(Nanoseconds { count: 10 << attempt.into_i64_trunc() })
 }
 
 fn built(tries: usize) -> impl Future {
-    repeat(0, fn(attempt: usize) -> infer {
-        map(pause(attempt), fn(woke: Instant) -> infer {
-            if attempt + 1 == tries {
-                return Step<usize, u64>::Done(woke.nanoseconds);
-            }
-            Step<usize, u64>::Again(attempt + 1)
-        })
-    })
+	repeat(0, fn(attempt: usize) -> infer {
+		map(pause(attempt), fn(woke: Instant) -> infer {
+			if attempt + 1 == tries {
+				return Step<usize, u64>::Done(woke.nanoseconds);
+			}
+			Step<usize, u64>::Again(attempt + 1)
+		})
+	})
 }
 
 type Written = struct {
-    attempt: usize;
-    tries: usize;
-    pause: Sleep;
+	attempt: usize;
+	tries: usize;
+	pause: Sleep;
 };
 
 impl Future for Written {
-    type Out = u64;
+	type Out = u64;
 
-    mut method& poll(context: &mut Context) -> Option(u64) {
-        while true {
-            let woke = self.pause.poll(context);
-            if woke is None {
-                return Option(u64)::none();
-            }
-            self.attempt += 1;
-            if self.attempt == self.tries {
-                return Option(u64)::some(woke.unwrap().nanoseconds);
-            }
-            self.pause = pause(self.attempt);
-        }
-        Option(u64)::none()
-    }
+	mut method& poll(context: &mut Context) -> Option(u64) {
+		while true {
+			let woke = self.pause.poll(context);
+			if woke is None {
+				return Option(u64)::none();
+			}
+			self.attempt += 1;
+			if self.attempt == self.tries {
+				return Option(u64)::some(woke.unwrap().nanoseconds);
+			}
+			self.pause = pause(self.attempt);
+		}
+		Option(u64)::none()
+	}
 }
 
 fn written(tries: usize) -> Written {
-    Written { attempt: 0, tries: tries, pause: pause(0) }
+	Written { attempt: 0, tries: tries, pause: pause(0) }
 }
 
 type Job<B: Future> = OneOf<B, Timeout<Written>>;
 
 fn elapsed(woke: Instant) -> u64 {
-    woke.nanoseconds
+	woke.nanoseconds
 }
 
 fn race<B: Future, F: Copy + Call<usize, B>>(built: F) where B::Out == u64 {
-    let executor = Executor<Job<B>, VirtualTime>::new(VirtualTime::new());
-    for tries in 1..6 {
-        executor.spawn(Job<B>::Left(built(tries)));
-        executor.spawn(Job<B>::Right(timeout(written(tries), Nanoseconds { count: 100 })));
-    }
-    let finished = executor.next();
-    while finished is Some {
-        match finished.unwrap() {
-            Left(woke) => { print("task of builders finished at {woke}"); }
-            Right(woke) => { print("task by hand finished at {woke.or(0)}"); }
-        }
-        print(", {executor.len()} left, time {executor.reactor.now.nanoseconds}\n");
-        finished = executor.next();
-    }
+	let executor = Executor<Job<B>, VirtualTime>::new(VirtualTime::new());
+	for tries in 1..6 {
+		executor.spawn(Job<B>::Left(built(tries)));
+		executor.spawn(Job<B>::Right(timeout(written(tries), Nanoseconds { count: 100 })));
+	}
+	let finished = executor.next();
+	while finished is Some {
+		match finished.unwrap() {
+			Left(woke) => {
+				print("task of builders finished at {woke}");
+			}
+			Right(woke) => {
+				print("task by hand finished at {woke.or(0)}");
+			}
+		}
+		print(", {executor.len()} left, time {executor.reactor.now.nanoseconds}\n");
+		finished = executor.next();
+	}
 }
 
 fn main() {
-    let clock = VirtualTime::new();
-    let by_builders = block_on(built(4), &mut clock);
-    print("builders: four waits end at {by_builders}\n");
-    clock = VirtualTime::new();
-    let by_hand = block_on(written(4), &mut clock);
-    print("by hand: four waits end at {by_hand}\n");
+	let clock = VirtualTime::new();
+	let by_builders = block_on(built(4), &mut clock);
+	print("builders: four waits end at {by_builders}\n");
+	clock = VirtualTime::new();
+	let by_hand = block_on(written(4), &mut clock);
+	print("by hand: four waits end at {by_hand}\n");
 
-    clock = VirtualTime::new();
-    let chained = block_on(then(pause(0), fn(woke: Instant) -> Sleep { pause(1) }), &mut clock);
-    print("then: {chained.nanoseconds}\n");
-    let owning = {
-        let label: String = "woke";
-        let seen = Vec(u64)::new();
-        map(pause(2), fn(woke: Instant) -> usize {
-            seen.push(woke.nanoseconds);
-            label.len() + seen.len
-        })
-    };
-    let apart = VirtualTime::new();
-    print("a future that owns: {block_on(owning, &mut apart)}\n");
-    let (long, short) = block_on(join(map(pause(3), elapsed), map(pause(1), elapsed)), &mut clock);
-    print("join: {long} and {short} at {clock.now.nanoseconds}\n");
-    let first = block_on(select(map(pause(5), elapsed), map(pause(2), elapsed)), &mut clock);
-    print("select: {first}\n");
-    let late = block_on(timeout(pause(4), Nanoseconds { count: 100 }), &mut clock);
-    let soon = block_on(timeout(pause(4), Nanoseconds { count: 200 }), &mut clock);
-    print("timeout: {(late is Some).into_usize()} then {(soon is Some).into_usize()} at {clock.now.nanoseconds}\n");
-    race(built);
+	clock = VirtualTime::new();
+	let chained = block_on(then(pause(0), fn(woke: Instant) -> Sleep { pause(1) }), &mut clock);
+	print("then: {chained.nanoseconds}\n");
+	let owning = {
+		let label: String = "woke";
+		let seen = Vec(u64)::new();
+		map(pause(2), fn(woke: Instant) -> usize {
+			seen.push(woke.nanoseconds);
+			label.len() + seen.len
+		})
+	};
+	let apart = VirtualTime::new();
+	print("a future that owns: {block_on(owning, &mut apart)}\n");
+	let (long, short) = block_on(join(map(pause(3), elapsed), map(pause(1), elapsed)), &mut clock);
+	print("join: {long} and {short} at {clock.now.nanoseconds}\n");
+	let first = block_on(select(map(pause(5), elapsed), map(pause(2), elapsed)), &mut clock);
+	print("select: {first}\n");
+	let late = block_on(timeout(pause(4), Nanoseconds { count: 100 }), &mut clock);
+	let soon = block_on(timeout(pause(4), Nanoseconds { count: 200 }), &mut clock);
+	print(
+		"timeout: {(late is Some).into_usize()} then {(soon is Some).into_usize()} at {clock.now.nanoseconds}\n"
+	);
+	race(built);
 }

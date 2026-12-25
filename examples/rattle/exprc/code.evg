@@ -4,118 +4,118 @@ const REX_W: u8 = 0x48;
 const JUMP_SIZE: usize = 2;
 
 type Code = struct {
-    bytes: String;
+	bytes: String;
 };
 
 impl Code {
-    fn new() -> Self {
-        Self { bytes: String::new() }
-    }
+	fn new() -> Self {
+		Self { bytes: String::new() }
+	}
 
-    method& len() -> usize {
-        self.bytes.len()
-    }
+	method& len() -> usize {
+		self.bytes.len()
+	}
 
-    mut method& append(other: Self) {
-        self.bytes.push_str(other.bytes.as_str());
-    }
+	mut method& append(other: Self) {
+		self.bytes.push_str(other.bytes.as_str());
+	}
 
-    mut method& mov(to: Register, from: Register) {
-        self.wide(0x89, from.number, to.number);
-    }
+	mut method& mov(to: Register, from: Register) {
+		self.wide(0x89, from.number, to.number);
+	}
 
-    mut method& mov_immediate(to: Register, bits: u64) {
-        if bits < 0x8000_0000 || 0xFFFF_FFFF_8000_0000 <= bits {
-            self.wide(0xC7, 0, to.number);
-            little_endian(&mut self.bytes, 4, bits);
-        } else {
-            self.bytes.push(REX_W);
-            self.bytes.push(0xB8 + to.number);
-            little_endian(&mut self.bytes, 8, bits);
-        }
-    }
+	mut method& mov_immediate(to: Register, bits: u64) {
+		if bits < 0x8000_0000 || 0xFFFF_FFFF_8000_0000 <= bits {
+			self.wide(0xC7, 0, to.number);
+			little_endian(&mut self.bytes, 4, bits);
+		} else {
+			self.bytes.push(REX_W);
+			self.bytes.push(0xB8 + to.number);
+			little_endian(&mut self.bytes, 8, bits);
+		}
+	}
 
-    mut method& neg(register: Register) {
-        self.wide(0xF7, 3, register.number);
-    }
+	mut method& neg(register: Register) {
+		self.wide(0xF7, 3, register.number);
+	}
 
-    mut method& not(register: Register) {
-        self.wide(0xF7, 2, register.number);
-    }
+	mut method& not(register: Register) {
+		self.wide(0xF7, 2, register.number);
+	}
 
-    mut method& add(to: Register, from: Register) {
-        self.wide(0x01, from.number, to.number);
-    }
+	mut method& add(to: Register, from: Register) {
+		self.wide(0x01, from.number, to.number);
+	}
 
-    mut method& sub(to: Register, from: Register) {
-        self.wide(0x29, from.number, to.number);
-    }
+	mut method& sub(to: Register, from: Register) {
+		self.wide(0x29, from.number, to.number);
+	}
 
-    mut method& and(to: Register, from: Register) {
-        self.wide(0x21, from.number, to.number);
-    }
+	mut method& and(to: Register, from: Register) {
+		self.wide(0x21, from.number, to.number);
+	}
 
-    mut method& or(to: Register, from: Register) {
-        self.wide(0x09, from.number, to.number);
-    }
+	mut method& or(to: Register, from: Register) {
+		self.wide(0x09, from.number, to.number);
+	}
 
-    mut method& xor(to: Register, from: Register) {
-        self.wide(0x31, from.number, to.number);
-    }
+	mut method& xor(to: Register, from: Register) {
+		self.wide(0x31, from.number, to.number);
+	}
 
-    mut method& imul(to: Register, from: Register) {
-        self.bytes.push(REX_W);
-        self.bytes.push(0x0F);
-        self.bytes.push(0xAF);
-        self.bytes.push(mod_rm(to.number, from.number));
-    }
+	mut method& imul(to: Register, from: Register) {
+		self.bytes.push(REX_W);
+		self.bytes.push(0x0F);
+		self.bytes.push(0xAF);
+		self.bytes.push(mod_rm(to.number, from.number));
+	}
 
-    mut method& div(register: Register) {
-        self.wide(0xF7, 6, register.number);
-    }
+	mut method& div(register: Register) {
+		self.wide(0xF7, 6, register.number);
+	}
 
-    mut method& test(register: Register) {
-        self.wide(0x85, register.number, register.number);
-    }
+	mut method& test(register: Register) {
+		self.wide(0x85, register.number, register.number);
+	}
 
-    mut method& push(register: Register) {
-        self.bytes.push(0x50 + register.number);
-    }
+	mut method& push(register: Register) {
+		self.bytes.push(0x50 + register.number);
+	}
 
-    mut method& pop(register: Register) {
-        self.bytes.push(0x58 + register.number);
-    }
+	mut method& pop(register: Register) {
+		self.bytes.push(0x58 + register.number);
+	}
 
-    mut method& jump_if_not_equal(offset: i8) {
-        self.bytes.push(0x75);
-        self.bytes.push(offset.into_u8_trunc());
-    }
+	mut method& jump_if_not_equal(offset: i8) {
+		self.bytes.push(0x75);
+		self.bytes.push(offset.into_u8_trunc());
+	}
 
-    mut method& jump_if_non_negative(offset: i8) {
-        self.bytes.push(0x79);
-        self.bytes.push(offset.into_u8_trunc());
-    }
+	mut method& jump_if_non_negative(offset: i8) {
+		self.bytes.push(0x79);
+		self.bytes.push(offset.into_u8_trunc());
+	}
 
-    mut method& syscall() {
-        self.bytes.push(0x0F);
-        self.bytes.push(0x05);
-    }
+	mut method& syscall() {
+		self.bytes.push(0x0F);
+		self.bytes.push(0x05);
+	}
 
-    mut method& wide(opcode: u8, reg: u8, rm: u8) {
-        self.bytes.push(REX_W);
-        self.bytes.push(opcode);
-        self.bytes.push(mod_rm(reg, rm));
-    }
+	mut method& wide(opcode: u8, reg: u8, rm: u8) {
+		self.bytes.push(REX_W);
+		self.bytes.push(opcode);
+		self.bytes.push(mod_rm(reg, rm));
+	}
 }
 
 fn mod_rm(reg: u8, rm: u8) -> u8 {
-    0xC0 + 8 * reg + rm
+	0xC0 + 8 * reg + rm
 }
 
 fn little_endian(out: &mut String, width: u8, value: u64) {
-    let rest = value;
-    for byte in 0..width {
-        out.push((rest & 0xFF).into_u8());
-        rest = rest >> 8;
-    }
+	let rest = value;
+	for byte in 0..width {
+		out.push((rest & 0xFF).into_u8());
+		rest = rest >> 8;
+	}
 }

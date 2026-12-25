@@ -7,62 +7,114 @@ use std::jpeg::ycc32;
 use std::mem::block;
 
 fn thirty_two(bytes: str, at: usize) -> u8x32 where at <= bytes.len && bytes.len - at >= 32 {
-    u8x32::halves(block(bytes, at), block(bytes, at + 16))
+	u8x32::halves(block(bytes, at), block(bytes, at + 16))
 }
 
 fn added(luma: u8x32, low: u16x16, high: u16x16) -> u8x32 {
-    narrow_words_unsigned(widen_low(luma) + low, widen_high(luma) + high)
+	narrow_words_unsigned(widen_low(luma) + low, widen_high(luma) + high)
 }
 
-fn ycc_wide_groups(luma: str, blue: str, red: str, out: &mut Vec(u8), at: usize, width: usize) -> usize
-    where luma.len >= width && blue.len >= width && red.len >= width && at <= out.len && out.len - at >= 3 * width
-    ensures out.len == old(out.len)
+fn ycc_wide_groups(
+	luma: str,
+	blue: str,
+	red: str,
+	out: &mut Vec(u8),
+	at: usize,
+	width: usize,
+) -> usize
+	where luma.len >= width
+		&& blue.len >= width
+		&& red.len >= width
+		&& at <= out.len
+		&& out.len - at >= 3 * width
+	ensures out.len == old(out.len)
 {
-    let groups = width / 32;
-    let len = out.len;
-    fact room = out.len == len && at <= len && len - at >= 3 * width && 96 * groups <= 3 * width;
-    for group in 0..groups {
-        let x = 32 * group;
-        let b = thirty_two(blue, x);
-        let r = thirty_two(red, x);
-        let y = thirty_two(luma, x);
-        let b_low = ycc32::centred(widen_low(b));
-        let b_high = ycc32::centred(widen_high(b));
-        let r_low = ycc32::centred(widen_low(r));
-        let r_high = ycc32::centred(widen_high(r));
-        let reds = added(y, ycc32::red_terms(r_low), ycc32::red_terms(r_high));
-        let greens = added(y, ycc32::green_terms(b_low, r_low), ycc32::green_terms(b_high, r_high));
-        let blues = added(y, ycc32::blue_terms(b_low), ycc32::blue_terms(b_high));
-        packing::put(out, at + 96 * group, reds.low_half(), greens.low_half(), blues.low_half());
-        packing::put(out, at + 96 * group + 48, reds.high_half(), greens.high_half(), blues.high_half());
-    }
-    2 * groups
+	let groups = width / 32;
+	let len = out.len;
+	fact room = out.len == len && at <= len && len - at >= 3 * width && 96 * groups <= 3 * width;
+	for group in 0..groups {
+		let x = 32 * group;
+		let b = thirty_two(blue, x);
+		let r = thirty_two(red, x);
+		let y = thirty_two(luma, x);
+		let b_low = ycc32::centred(widen_low(b));
+		let b_high = ycc32::centred(widen_high(b));
+		let r_low = ycc32::centred(widen_low(r));
+		let r_high = ycc32::centred(widen_high(r));
+		let reds = added(y, ycc32::red_terms(r_low), ycc32::red_terms(r_high));
+		let greens = added(y, ycc32::green_terms(b_low, r_low), ycc32::green_terms(b_high, r_high));
+		let blues = added(y, ycc32::blue_terms(b_low), ycc32::blue_terms(b_high));
+		packing::put(out, at + 96 * group, reds.low_half(), greens.low_half(), blues.low_half());
+		packing::put(
+			out,
+			at + 96 * group + 48,
+			reds.high_half(),
+			greens.high_half(),
+			blues.high_half(),
+		);
+	}
+	2 * groups
 }
 
 fn widened(bytes: str, at: usize) -> u16x16 where at <= bytes.len && bytes.len - at >= 16 {
-    let chroma = block(bytes, at);
-    u16x16::halves(lanes::widen_low(chroma), lanes::widen_high(chroma))
+	let chroma = block(bytes, at);
+	u16x16::halves(lanes::widen_low(chroma), lanes::widen_high(chroma))
 }
 
-fn ycc_wide_pairs(luma: str, blue: str, red: str, out: &mut Vec(u8), at: usize, width: usize) -> usize
-    where luma.len >= width && 2 * blue.len >= width && 2 * red.len >= width && at <= out.len && out.len - at >= 3 * width
-    ensures out.len == old(out.len)
+fn ycc_wide_pairs(
+	luma: str,
+	blue: str,
+	red: str,
+	out: &mut Vec(u8),
+	at: usize,
+	width: usize,
+) -> usize
+	where luma.len >= width
+		&& 2 * blue.len >= width
+		&& 2 * red.len >= width
+		&& at <= out.len
+		&& out.len - at >= 3 * width
+	ensures out.len == old(out.len)
 {
-    let groups = width / 32;
-    let len = out.len;
-    fact room = out.len == len && at <= len && len - at >= 3 * width && 96 * groups <= 3 * width;
-    for group in 0..groups {
-        let b = ycc32::centred(widened(blue, 16 * group));
-        let r = ycc32::centred(widened(red, 16 * group));
-        let reds = ycc32::red_terms(r);
-        let greens = ycc32::green_terms(b, r);
-        let blues = ycc32::blue_terms(b);
-        let y = thirty_two(luma, 32 * group);
-        let red_bytes = added(y, interleave_low_words(reds, reds), interleave_high_words(reds, reds));
-        let green_bytes = added(y, interleave_low_words(greens, greens), interleave_high_words(greens, greens));
-        let blue_bytes = added(y, interleave_low_words(blues, blues), interleave_high_words(blues, blues));
-        packing::put(out, at + 96 * group, red_bytes.low_half(), green_bytes.low_half(), blue_bytes.low_half());
-        packing::put(out, at + 96 * group + 48, red_bytes.high_half(), green_bytes.high_half(), blue_bytes.high_half());
-    }
-    2 * groups
+	let groups = width / 32;
+	let len = out.len;
+	fact room = out.len == len && at <= len && len - at >= 3 * width && 96 * groups <= 3 * width;
+	for group in 0..groups {
+		let b = ycc32::centred(widened(blue, 16 * group));
+		let r = ycc32::centred(widened(red, 16 * group));
+		let reds = ycc32::red_terms(r);
+		let greens = ycc32::green_terms(b, r);
+		let blues = ycc32::blue_terms(b);
+		let y = thirty_two(luma, 32 * group);
+		let red_bytes = added(
+			y,
+			interleave_low_words(reds, reds),
+			interleave_high_words(reds, reds),
+		);
+		let green_bytes = added(
+			y,
+			interleave_low_words(greens, greens),
+			interleave_high_words(greens, greens),
+		);
+		let blue_bytes = added(
+			y,
+			interleave_low_words(blues, blues),
+			interleave_high_words(blues, blues),
+		);
+		packing::put(
+			out,
+			at + 96 * group,
+			red_bytes.low_half(),
+			green_bytes.low_half(),
+			blue_bytes.low_half(),
+		);
+		packing::put(
+			out,
+			at + 96 * group + 48,
+			red_bytes.high_half(),
+			green_bytes.high_half(),
+			blue_bytes.high_half(),
+		);
+	}
+	2 * groups
 }

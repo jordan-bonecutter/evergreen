@@ -6,128 +6,143 @@ use std::str::until;
 const LONGEST_LINE = 4096;
 
 type BodyDecoder = struct {
-    phase: usize;
-    left: usize;
-    chunked: bool;
-    line: String;
-    room: usize;
-    error: Option(HttpError);
+	phase: usize;
+	left: usize;
+	chunked: bool;
+	line: String;
+	room: usize;
+	error: Option(HttpError);
 };
 
 impl BodyDecoder {
-    const COUNTED = 0;
-    const TO_CLOSE = 1;
-    const CHUNK_END = 2;
-    const CHUNK_SIZE = 3;
-    const TRAILER = 4;
-    const DONE = 5;
+	const COUNTED = 0;
+	const TO_CLOSE = 1;
+	const CHUNK_END = 2;
+	const CHUNK_SIZE = 3;
+	const TRAILER = 4;
+	const DONE = 5;
 
-    fn idle() -> Self {
-        Self { phase: Self::DONE, left: 0, chunked: false, line: String::new(), room: 0, error: Option(HttpError)::none() }
-    }
+	fn idle() -> Self {
+		Self {
+			phase: Self::DONE,
+			left: 0,
+			chunked: false,
+			line: String::new(),
+			room: 0,
+			error: Option(HttpError)::none(),
+		}
+	}
 
-    fn new(framing: Framing, to_close: bool, limit: usize) -> Self {
-        let decoder = Self::idle();
-        decoder.room = limit;
-        decoder.chunked = framing.chunked;
-        if framing.chunked {
-            decoder.phase = Self::CHUNK_SIZE;
-        } else if framing.length is Some {
-            decoder.count(framing.length.unwrap());
-        } else if to_close {
-            decoder.phase = Self::TO_CLOSE;
-        }
-        decoder
-    }
+	fn new(framing: Framing, to_close: bool, limit: usize) -> Self {
+		let decoder = Self::idle();
+		decoder.room = limit;
+		decoder.chunked = framing.chunked;
+		if framing.chunked {
+			decoder.phase = Self::CHUNK_SIZE;
+		} else if framing.length is Some {
+			decoder.count(framing.length.unwrap());
+		} else if to_close {
+			decoder.phase = Self::TO_CLOSE;
+		}
+		decoder
+	}
 
-    method& is_done() -> bool {
-        self.phase == Self::DONE && self.error is None
-    }
+	method& is_done() -> bool {
+		self.phase == Self::DONE && self.error is None
+	}
 
-    method& is_reading() -> bool {
-        self.phase != Self::DONE && self.error is None
-    }
+	method& is_reading() -> bool {
+		self.phase != Self::DONE && self.error is None
+	}
 
-    mut method& fail(kind: usize) {
-        self.error = Option(HttpError)::some(HttpError { kind: kind });
-    }
+	mut method& fail(kind: usize) {
+		self.error = Option(HttpError)::some(HttpError { kind: kind });
+	}
 
-    mut method& count(length: usize) {
-        if length > self.room {
-            self.fail(HttpError::BODY_TOO_LARGE);
-        } else if length != 0 {
-            self.phase = Self::COUNTED;
-            self.left = length;
-        } else {
-            self.phase = if self.chunked { Self::TRAILER } else { Self::DONE };
-        }
-    }
+	mut method& count(length: usize) {
+		if length > self.room {
+			self.fail(HttpError::BODY_TOO_LARGE);
+		} else if length != 0 {
+			self.phase = Self::COUNTED;
+			self.left = length;
+		} else {
+			self.phase = if self.chunked { Self::TRAILER } else { Self::DONE };
+		}
+	}
 
-    mut method& copy(bytes: str, into: &mut String) -> usize ensures result <= bytes.len {
-        let count = if self.phase == Self::COUNTED { bytes.len.min(self.left) } else { bytes.len };
-        if count > self.room {
-            self.fail(HttpError::BODY_TOO_LARGE);
-            return 0;
-        }
-        into.push_str(bytes.slice(0, count));
-        self.room -= count;
-        if self.phase == Self::COUNTED {
-            self.left -= count;
-            if self.left == 0 {
-                self.phase = if self.chunked { Self::CHUNK_END } else { Self::DONE };
-            }
-        }
-        count
-    }
+	mut method& copy(bytes: str, into: &mut String) -> usize ensures result <= bytes.len {
+		let count = if self.phase == Self::COUNTED { bytes.len.min(self.left) } else { bytes.len };
+		if count > self.room {
+			self.fail(HttpError::BODY_TOO_LARGE);
+			return 0;
+		}
+		into.push_str(bytes.slice(0, count));
+		self.room -= count;
+		if self.phase == Self::COUNTED {
+			self.left -= count;
+			if self.left == 0 {
+				self.phase = if self.chunked { Self::CHUNK_END } else { Self::DONE };
+			}
+		}
+		count
+	}
 
-    mut method& end_line() {
-        let line = self.line.as_str();
-        let text = if line.len != 0 && line.data[line.len - 1] == '\r' { line.slice(0, line.len - 1) } else { line };
-        let size = hexadecimal(text.slice(0, until(text, ";")).trim());
-        let length = text.len;
-        self.line.clear();
-        if self.phase == Self::CHUNK_SIZE && size.is_some() {
-            self.count(size.unwrap());
-        } else if self.phase == Self::TRAILER && length == 0 {
-            self.phase = Self::DONE;
-        } else if self.phase == Self::CHUNK_END && length == 0 {
-            self.phase = Self::CHUNK_SIZE;
-        } else if self.phase != Self::TRAILER || length > self.room {
-            self.fail(HttpError::BAD_CHUNK);
-        } else {
-            self.room -= length;
-        }
-    }
+	mut method& end_line() {
+		let line = self.line.as_str();
+		let text = if line.len != 0 && line.data[line.len - 1] == '\r' {
+			line.slice(0, line.len - 1)
+		} else {
+			line
+		};
+		let size = hexadecimal(text.slice(0, until(text, ";")).trim());
+		let length = text.len;
+		self.line.clear();
+		if self.phase == Self::CHUNK_SIZE && size.is_some() {
+			self.count(size.unwrap());
+		} else if self.phase == Self::TRAILER && length == 0 {
+			self.phase = Self::DONE;
+		} else if self.phase == Self::CHUNK_END && length == 0 {
+			self.phase = Self::CHUNK_SIZE;
+		} else if self.phase != Self::TRAILER || length > self.room {
+			self.fail(HttpError::BAD_CHUNK);
+		} else {
+			self.room -= length;
+		}
+	}
 
-    mut method& frame(bytes: str) -> usize ensures result <= bytes.len {
-        let end = until(bytes, "\n");
-        if self.line.len() + end > LONGEST_LINE {
-            self.fail(HttpError::BAD_CHUNK);
-            return 0;
-        }
-        self.line.push_str(bytes.slice(0, end));
-        if end == bytes.len {
-            return end;
-        }
-        self.end_line();
-        end + 1
-    }
+	mut method& frame(bytes: str) -> usize ensures result <= bytes.len {
+		let end = until(bytes, "\n");
+		if self.line.len() + end > LONGEST_LINE {
+			self.fail(HttpError::BAD_CHUNK);
+			return 0;
+		}
+		self.line.push_str(bytes.slice(0, end));
+		if end == bytes.len {
+			return end;
+		}
+		self.end_line();
+		end + 1
+	}
 
-    mut method& feed(bytes: str, into: &mut String) -> usize ensures result <= bytes.len {
-        let at: usize = 0;
-        fact inside = at <= bytes.len;
-        while at < bytes.len && self.is_reading() {
-            let rest = bytes.after(at);
-            at += if self.phase <= Self::TO_CLOSE { self.copy(rest, into) } else { self.frame(rest) };
-        }
-        at
-    }
+	mut method& feed(bytes: str, into: &mut String) -> usize ensures result <= bytes.len {
+		let at: usize = 0;
+		fact inside = at <= bytes.len;
+		while at < bytes.len && self.is_reading() {
+			let rest = bytes.after(at);
+			at += if self.phase <= Self::TO_CLOSE {
+				self.copy(rest, into)
+			} else {
+				self.frame(rest)
+			};
+		}
+		at
+	}
 
-    mut method& end() {
-        if self.phase == Self::TO_CLOSE {
-            self.phase = Self::DONE;
-        } else if self.is_reading() {
-            self.fail(HttpError::ENDED_EARLY);
-        }
-    }
+	mut method& end() {
+		if self.phase == Self::TO_CLOSE {
+			self.phase = Self::DONE;
+		} else if self.is_reading() {
+			self.fail(HttpError::ENDED_EARLY);
+		}
+	}
 }

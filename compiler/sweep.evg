@@ -6,171 +6,196 @@ use routine::Routine;
 use sized::Sized;
 
 type Sweep = struct {
-    writes: Vec(usize);
-    read: Vec(bool);
-    passed: Vec(bool);
-    idle: Vec(bool);
-    pending: Vec(usize);
-    found: bool;
-    purity: Purity;
+	writes: Vec(usize);
+	read: Vec(bool);
+	passed: Vec(bool);
+	idle: Vec(bool);
+	pending: Vec(usize);
+	found: bool;
+	purity: Purity;
 };
 
 impl Sweep {
-    fn new() -> Self {
-        Self { writes: Vec(usize)::new(), read: Vec(bool)::new(), passed: Vec(bool)::new(), idle: Vec(bool)::new(), pending: Vec(usize)::new(), found: false, purity: Purity::new() }
-    }
+	fn new() -> Self {
+		Self {
+			writes: Vec(usize)::new(),
+			read: Vec(bool)::new(),
+			passed: Vec(bool)::new(),
+			idle: Vec(bool)::new(),
+			pending: Vec(usize)::new(),
+			found: false,
+			purity: Purity::new(),
+		}
+	}
 
-    mut method& unwritten(routine: &mut Routine, arguments: &Vec(Sized)) {
-        self.writes.clear();
-        for slot in 0..routine.slots.len {
-            self.writes.push(routine.slots.index(slot).incoming.is_some().into_usize());
-        }
-        for at in 0..routine.insts.len {
-            let inst = routine.insts.index(at);
-            if inst.defines() {
-                *self.writes.try_index(inst.to.slot).unwrap() += 1;
-            } else if inst.kind == Inst::ADDRESS {
-                *self.writes.try_index(inst.from.slot).unwrap() += 1;
-            }
-        }
-        let kept: usize = 0;
-        let latest = Vec(usize)::new();
-        for at in 0..routine.insts.len {
-            let inst = routine.insts.index(at);
-            let to = inst.to.slot;
-            let unwritten = inst.kind == Inst::COPY && inst.size != 0 && *self.writes.try_index(inst.from.slot).unwrap() == 0;
-            if unwritten {
-                *self.writes.try_index(to).unwrap() -= 1;
-                if latest.len == 0 {
-                    latest = looped(&routine.insts, arguments, routine.slots.len);
-                }
-                if *latest.try_index(to).unwrap() <= at + 1 {
-                    continue;
-                }
-            }
-            if unwritten || kept != at {
-                let moved = routine.insts[at];
-                if unwritten {
-                    moved.size = 0;
-                }
-                *routine.insts.try_index(kept).unwrap() = moved;
-            }
-            kept += 1;
-        }
-        routine.insts.truncate(kept);
-    }
+	mut method& unwritten(routine: &mut Routine, arguments: &Vec(Sized)) {
+		self.writes.clear();
+		for slot in 0..routine.slots.len {
+			self.writes.push(routine.slots.index(slot).incoming.is_some().into_usize());
+		}
+		for at in 0..routine.insts.len {
+			let inst = routine.insts.index(at);
+			if inst.defines() {
+				*self.writes.try_index(inst.to.slot).unwrap() += 1;
+			} else if inst.kind == Inst::ADDRESS {
+				*self.writes.try_index(inst.from.slot).unwrap() += 1;
+			}
+		}
+		let kept: usize = 0;
+		let latest = Vec(usize)::new();
+		for at in 0..routine.insts.len {
+			let inst = routine.insts.index(at);
+			let to = inst.to.slot;
+			let unwritten = inst.kind == Inst::COPY
+				&& inst.size != 0
+				&& *self.writes.try_index(inst.from.slot).unwrap() == 0;
+			if unwritten {
+				*self.writes.try_index(to).unwrap() -= 1;
+				if latest.len == 0 {
+					latest = looped(&routine.insts, arguments, routine.slots.len);
+				}
+				if *latest.try_index(to).unwrap() <= at + 1 {
+					continue;
+				}
+			}
+			if unwritten || kept != at {
+				let moved = routine.insts[at];
+				if unwritten {
+					moved.size = 0;
+				}
+				*routine.insts.try_index(kept).unwrap() = moved;
+			}
+			kept += 1;
+		}
+		routine.insts.truncate(kept);
+	}
 
-    mut method& unread(evaluator: &mut Evaluator, routine: &mut Routine, arguments: &Vec(Sized)) {
-        self.read.clear();
-        self.passed.clear();
-        self.idle.clear();
-        for slot in 0..routine.slots.len {
-            self.read.push(false);
-            self.passed.push(false);
-        }
-        for at in 0..routine.insts.len {
-            let inst = routine.insts.index(at);
-            self.idle.push(inst.writes() && inst.kind != Inst::CALL && (inst.kind != Inst::OP || (self.purity.quiet(evaluator, *inst) && inst.size != 0)));
-        }
-        self.found = false;
-        self.pending.clear();
-        let at = routine.insts.len;
-        while at > 0 {
-            at -= 1;
-            let inst = routine.insts.try_index(at).unwrap();
-            if !*self.idle.try_index(at).unwrap() || *self.read.try_index(inst.to.slot).unwrap() {
-                self.reads(inst, arguments);
-            } else {
-                *self.passed.try_index(inst.to.slot).unwrap() = true;
-                self.pending.push(at);
-            }
-        }
-        while self.found {
-            self.found = false;
-            let waiting: usize = 0;
-            for k in 0..self.pending.len {
-                let at = *self.pending.try_index(k).unwrap();
-                let inst = routine.insts.try_index(at).unwrap();
-                if *self.read.try_index(inst.to.slot).unwrap() {
-                    self.reads(inst, arguments);
-                } else {
-                    *self.pending.try_index(waiting).unwrap() = at;
-                    waiting += 1;
-                }
-            }
-            self.pending.truncate(waiting);
-        }
-        let kept: usize = 0;
-        for at in 0..routine.insts.len {
-            if !*self.idle.try_index(at).unwrap() || *self.read.try_index(routine.insts.index(at).to.slot).unwrap() {
-                if kept != at {
-                    *routine.insts.try_index(kept).unwrap() = routine.insts[at];
-                }
-                kept += 1;
-            }
-        }
-        routine.insts.truncate(kept);
-    }
+	mut method& unread(evaluator: &mut Evaluator, routine: &mut Routine, arguments: &Vec(Sized)) {
+		self.read.clear();
+		self.passed.clear();
+		self.idle.clear();
+		for slot in 0..routine.slots.len {
+			self.read.push(false);
+			self.passed.push(false);
+		}
+		for at in 0..routine.insts.len {
+			let inst = routine.insts.index(at);
+			self.idle.push(
+				inst.writes()
+					&& inst.kind != Inst::CALL
+					&& (inst.kind != Inst::OP
+						|| (self.purity.quiet(evaluator, *inst) && inst.size != 0))
+			);
+		}
+		self.found = false;
+		self.pending.clear();
+		let at = routine.insts.len;
+		while at > 0 {
+			at -= 1;
+			let inst = routine.insts.try_index(at).unwrap();
+			if !*self.idle.try_index(at).unwrap() || *self.read.try_index(inst.to.slot).unwrap() {
+				self.reads(inst, arguments);
+			} else {
+				*self.passed.try_index(inst.to.slot).unwrap() = true;
+				self.pending.push(at);
+			}
+		}
+		while self.found {
+			self.found = false;
+			let waiting: usize = 0;
+			for k in 0..self.pending.len {
+				let at = *self.pending.try_index(k).unwrap();
+				let inst = routine.insts.try_index(at).unwrap();
+				if *self.read.try_index(inst.to.slot).unwrap() {
+					self.reads(inst, arguments);
+				} else {
+					*self.pending.try_index(waiting).unwrap() = at;
+					waiting += 1;
+				}
+			}
+			self.pending.truncate(waiting);
+		}
+		let kept: usize = 0;
+		for at in 0..routine.insts.len {
+			if !*self.idle.try_index(at).unwrap()
+				|| *self.read.try_index(routine.insts.index(at).to.slot).unwrap()
+			{
+				if kept != at {
+					*routine.insts.try_index(kept).unwrap() = routine.insts[at];
+				}
+				kept += 1;
+			}
+		}
+		routine.insts.truncate(kept);
+	}
 
-    mut method& reads(inst: &Inst, arguments: &Vec(Sized)) {
-        let kind = inst.kind;
-        if kind == Inst::OP || kind == Inst::CALL {
-            for i in 0..inst.count {
-                self.mark(arguments.try_index(inst.list + i).unwrap().place.slot);
-            }
-        } else if kind == Inst::ADDRESS || (kind == Inst::COPY && inst.size != 0) || kind == Inst::IF || kind == Inst::RETURN {
-            self.mark(inst.from.slot);
-        } else if kind == Inst::LOAD || kind == Inst::OFFSET {
-            self.mark(inst.pointer.slot);
-        } else if kind == Inst::STORE || kind == Inst::ELEMENT {
-            self.mark(inst.pointer.slot);
-            self.mark(inst.from.slot);
-        }
-    }
+	mut method& reads(inst: &Inst, arguments: &Vec(Sized)) {
+		let kind = inst.kind;
+		if kind == Inst::OP || kind == Inst::CALL {
+			for i in 0..inst.count {
+				self.mark(arguments.try_index(inst.list + i).unwrap().place.slot);
+			}
+		} else if kind == Inst::ADDRESS
+			|| (kind == Inst::COPY && inst.size != 0)
+			|| kind == Inst::IF
+			|| kind == Inst::RETURN
+		{
+			self.mark(inst.from.slot);
+		} else if kind == Inst::LOAD || kind == Inst::OFFSET {
+			self.mark(inst.pointer.slot);
+		} else if kind == Inst::STORE || kind == Inst::ELEMENT {
+			self.mark(inst.pointer.slot);
+			self.mark(inst.from.slot);
+		}
+	}
 
-    mut method& mark(slot: usize) {
-        if !*self.read.try_index(slot).unwrap() {
-            *self.read.try_index(slot).unwrap() = true;
-            self.found = self.found || *self.passed.try_index(slot).unwrap();
-        }
-    }
+	mut method& mark(slot: usize) {
+		if !*self.read.try_index(slot).unwrap() {
+			*self.read.try_index(slot).unwrap() = true;
+			self.found = self.found || *self.passed.try_index(slot).unwrap();
+		}
+	}
 }
 
 fn sweep(evaluator: &mut Evaluator, program: &mut Program) {
-    let sweep = Sweep::new();
-    for index in 0..program.routines.len {
-        sweep.unwritten(&mut program.routines[index], &program.arguments);
-        sweep.unread(evaluator, &mut program.routines[index], &program.arguments);
-    }
+	let sweep = Sweep::new();
+	for index in 0..program.routines.len {
+		sweep.unwritten(&mut program.routines[index], &program.arguments);
+		sweep.unread(evaluator, &mut program.routines[index], &program.arguments);
+	}
 }
 
 fn looped(insts: &Vec(Inst), arguments: &Vec(Sized), slots: usize) -> Vec(usize) {
-    let latest = Vec(usize)::filled(0, slots);
-    let opened = Vec(usize)::new();
-    for at in 0..insts.len {
-        let inst = insts.index(at);
-        let inner: usize = if opened.len == 0 { 0 } else { *opened.last() };
-        if inst.opens() {
-            opened.push(if inst.kind == Inst::LOOP { at + 1 } else { inner });
-        } else if inst.kind == Inst::END {
-            opened.pop();
-        }
-        if inner != 0 {
-            name(&mut latest, inst.to.slot, inner);
-            name(&mut latest, inst.from.slot, inner);
-            name(&mut latest, inst.pointer.slot, inner);
-            if inst.kind == Inst::OP || inst.kind == Inst::CALL {
-                for i in 0..inst.count {
-                    name(&mut latest, arguments.try_index(inst.list + i).unwrap().place.slot, inner);
-                }
-            }
-        }
-    }
-    latest
+	let latest = Vec(usize)::filled(0, slots);
+	let opened = Vec(usize)::new();
+	for at in 0..insts.len {
+		let inst = insts.index(at);
+		let inner: usize = if opened.len == 0 { 0 } else { *opened.last() };
+		if inst.opens() {
+			opened.push(if inst.kind == Inst::LOOP { at + 1 } else { inner });
+		} else if inst.kind == Inst::END {
+			opened.pop();
+		}
+		if inner != 0 {
+			name(&mut latest, inst.to.slot, inner);
+			name(&mut latest, inst.from.slot, inner);
+			name(&mut latest, inst.pointer.slot, inner);
+			if inst.kind == Inst::OP || inst.kind == Inst::CALL {
+				for i in 0..inst.count {
+					name(
+						&mut latest,
+						arguments.try_index(inst.list + i).unwrap().place.slot,
+						inner,
+					);
+				}
+			}
+		}
+	}
+	latest
 }
 
 fn name(latest: &mut Vec(usize), slot: usize, inner: usize) {
-    if slot < latest.len && latest[slot] < inner {
-        latest[slot] = inner;
-    }
+	if slot < latest.len && latest[slot] < inner {
+		latest[slot] = inner;
+	}
 }

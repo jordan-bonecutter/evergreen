@@ -7,67 +7,87 @@ use std::zlib::deflate::spelled::Spelled;
 use std::zlib::deflate::token::Token;
 
 type Spelling = struct {
-    firsts: Vec(u64);
-    counts: Vec(u8);
-    times: Vec(u64);
-    less: Vec(u64);
-    totals: Vec(u64);
-    end: Spelled;
+	firsts: Vec(u64);
+	counts: Vec(u8);
+	times: Vec(u64);
+	less: Vec(u64);
+	totals: Vec(u64);
+	end: Spelled;
 };
 
 impl Spelling {
-    fn new(lengths: &Lengths, length_numbers: &Numbers, distance_numbers: &Numbers) -> Self {
-        let codes = assigned(&lengths.near);
-        let spelling = Self {
-            firsts: Vec(u64)::filled(0, 512),
-            counts: Vec(u8)::filled(0, 512),
-            times: Vec(u64)::filled(0, 62),
-            less: Vec(u64)::filled(0, 62),
-            totals: Vec(u64)::filled(0, 62),
-            end: Spelled { bits: (*codes.try_index(END).unwrap()).into_u64(), count: (*lengths.near.try_index(END).unwrap()).into_u64() },
-        };
-        spelling.spell_literals(&lengths.near, &codes);
-        spelling.spell_lengths(&lengths.near, &codes, length_numbers);
-        spelling.spell_distances(&lengths.far, distance_numbers);
-        spelling
-    }
+	fn new(lengths: &Lengths, length_numbers: &Numbers, distance_numbers: &Numbers) -> Self {
+		let codes = assigned(&lengths.near);
+		let spelling = Self {
+			firsts: Vec(u64)::filled(0, 512),
+			counts: Vec(u8)::filled(0, 512),
+			times: Vec(u64)::filled(0, 62),
+			less: Vec(u64)::filled(0, 62),
+			totals: Vec(u64)::filled(0, 62),
+			end: Spelled {
+				bits: (*codes.try_index(END).unwrap()).into_u64(),
+				count: (*lengths.near.try_index(END).unwrap()).into_u64(),
+			},
+		};
+		spelling.spell_literals(&lengths.near, &codes);
+		spelling.spell_lengths(&lengths.near, &codes, length_numbers);
+		spelling.spell_distances(&lengths.far, distance_numbers);
+		spelling
+	}
 
-    mut method& spell_literals(lengths: &Vec(u8), codes: &Vec(u16)) {
-        for first in 0..END {
-            *self.firsts.try_index(first).unwrap() = (*codes.try_index(first).unwrap()).into_u64();
-            *self.counts.try_index(first).unwrap() = *lengths.try_index(first).unwrap();
-        }
-    }
+	mut method& spell_literals(lengths: &Vec(u8), codes: &Vec(u16)) {
+		for first in 0..END {
+			*self.firsts.try_index(first).unwrap() = (*codes.try_index(first).unwrap()).into_u64();
+			*self.counts.try_index(first).unwrap() = *lengths.try_index(first).unwrap();
+		}
+	}
 
-    mut method& spell_lengths(lengths: &Vec(u8), codes: &Vec(u16), numbers: &Numbers) {
-        for len in 3..259 {
-            let symbol = length_symbol(len);
-            if 257 + symbol < lengths.len() && *lengths.try_index(257 + symbol).unwrap() > 0 {
-                let shift = *lengths.try_index(257 + symbol).unwrap();
-                *self.firsts.try_index(len + 253).unwrap() = (*codes.try_index(257 + symbol).unwrap()).into_u64() | ((len - (*numbers.bases.try_index(symbol).unwrap()).into_usize()).into_u64() << shift.into_u64());
-                *self.counts.try_index(len + 253).unwrap() = shift + *numbers.extras.try_index(symbol).unwrap();
-            }
-        }
-    }
+	mut method& spell_lengths(lengths: &Vec(u8), codes: &Vec(u16), numbers: &Numbers) {
+		for len in 3..259 {
+			let symbol = length_symbol(len);
+			if 257 + symbol < lengths.len() && *lengths.try_index(257 + symbol).unwrap() > 0 {
+				let shift = *lengths.try_index(257 + symbol).unwrap();
+				*self.firsts.try_index(len + 253).unwrap() = (*codes
+					.try_index(257 + symbol)
+					.unwrap()).into_u64()
+					| ((len - (*numbers.bases.try_index(symbol).unwrap()).into_usize()).into_u64()
+						<< shift.into_u64());
+				*self.counts.try_index(len + 253).unwrap() = shift
+					+ *numbers.extras.try_index(symbol).unwrap();
+			}
+		}
+	}
 
-    mut method& spell_distances(lengths: &Vec(u8), numbers: &Numbers) {
-        let codes = assigned(lengths);
-        for second in 2..62 {
-            let symbol = second / 2 - 1;
-            if symbol < lengths.len() && *lengths.try_index(symbol).unwrap() > 0 {
-                let least = ((*numbers.bases.try_index(symbol).unwrap()).into_usize() - 1 + (symbol + 1) * 32768).into_u64();
-                *self.times.try_index(second).unwrap() = 1 << (*lengths.try_index(symbol).unwrap()).into_u64();
-                *self.less.try_index(second).unwrap() = least * *self.times.try_index(second).unwrap() - (*codes.try_index(symbol).unwrap()).into_u64();
-                *self.totals.try_index(second).unwrap() = (*lengths.try_index(symbol).unwrap()).into_u64() + (*numbers.extras.try_index(symbol).unwrap()).into_u64();
-            }
-        }
-    }
+	mut method& spell_distances(lengths: &Vec(u8), numbers: &Numbers) {
+		let codes = assigned(lengths);
+		for second in 2..62 {
+			let symbol = second / 2 - 1;
+			if symbol < lengths.len() && *lengths.try_index(symbol).unwrap() > 0 {
+				let least = ((*numbers.bases.try_index(symbol).unwrap()).into_usize()
+					- 1
+					+ (symbol + 1) * 32768).into_u64();
+				*self.times.try_index(second).unwrap() = 1
+					<< (*lengths.try_index(symbol).unwrap()).into_u64();
+				*self.less.try_index(second).unwrap() = least
+					* *self.times.try_index(second).unwrap()
+					- (*codes.try_index(symbol).unwrap()).into_u64();
+				*self.totals.try_index(second).unwrap() = (*lengths
+					.try_index(symbol)
+					.unwrap()).into_u64()
+					+ (*numbers.extras.try_index(symbol).unwrap()).into_u64();
+			}
+		}
+	}
 
-    method& spell(token: Token) -> Spelled {
-        let first = token.first();
-        let second = token.second();
-        let count = (*self.counts.try_index(first).unwrap()).into_u64();
-        let rest = token.rest() * *self.times.try_index(second).unwrap() - *self.less.try_index(second).unwrap();
-        Spelled { bits: (rest << count) | *self.firsts.try_index(first).unwrap(), count: count + *self.totals.try_index(second).unwrap() }
-    }
+	method& spell(token: Token) -> Spelled {
+		let first = token.first();
+		let second = token.second();
+		let count = (*self.counts.try_index(first).unwrap()).into_u64();
+		let rest = token.rest() * *self.times.try_index(second).unwrap()
+			- *self.less.try_index(second).unwrap();
+		Spelled {
+			bits: (rest << count) | *self.firsts.try_index(first).unwrap(),
+			count: count + *self.totals.try_index(second).unwrap(),
+		}
+	}
 }

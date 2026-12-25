@@ -10,72 +10,97 @@ use sun::Sun;
 use thing::Thing;
 
 type Reader = struct {
-    bytes: str;
-    at: usize;
+	bytes: str;
+	at: usize;
 };
 
 impl Reader {
-    fn scene(bytes: str) -> Scene {
-        let reader = Reader { bytes: bytes, at: 0 };
-        let width = reader.word();
-        let height = reader.word();
-        let camera = Camera { eye: reader.point(), corner: reader.point(), right: reader.point(), down: reader.point() };
-        let sun = Sun { center: reader.point(), radius: reader.word().into_i16_trunc(), color: reader.color() };
-        let sky = reader.color();
-        let things = reader.count();
-        let throws = reader.count();
-        let scene = Scene { things: Vec(Thing)::new(), sun: sun, sky: sky, camera: camera, width: width, height: height, noise: Vec(Dice)::new() };
-        for i in 0..things {
-            scene.things.push(reader.thing());
-        }
-        for i in 0..throws {
-            scene.noise.push(reader.dice());
-        }
-        scene
-    }
+	fn scene(bytes: str) -> Scene {
+		let reader = Reader { bytes: bytes, at: 0 };
+		let width = reader.word();
+		let height = reader.word();
+		let camera = Camera {
+			eye: reader.point(),
+			corner: reader.point(),
+			right: reader.point(),
+			down: reader.point(),
+		};
+		let sun = Sun {
+			center: reader.point(),
+			radius: reader.word().into_i16_trunc(),
+			color: reader.color(),
+		};
+		let sky = reader.color();
+		let things = reader.count();
+		let throws = reader.count();
+		let scene = Scene {
+			things: Vec(Thing)::new(),
+			sun: sun,
+			sky: sky,
+			camera: camera,
+			width: width,
+			height: height,
+			noise: Vec(Dice)::new(),
+		};
+		for i in 0..things {
+			scene.things.push(reader.thing());
+		}
+		for i in 0..throws {
+			scene.noise.push(reader.dice());
+		}
+		scene
+	}
 
-    mut method& byte() -> u8 {
-        if self.at >= self.bytes.len {
-            panic("the scene file ends early");
-        }
-        self.at += 1;
-        self.bytes[self.at - 1]
-    }
+	mut method& byte() -> u8 {
+		if self.at >= self.bytes.len {
+			panic("the scene file ends early");
+		}
+		self.at += 1;
+		self.bytes[self.at - 1]
+	}
 
-    mut method& word() -> u16 {
-        let low = self.byte().into_u16();
-        low + self.byte().into_u16() * 256
-    }
+	mut method& word() -> u16 {
+		let low = self.byte().into_u16();
+		low + self.byte().into_u16() * 256
+	}
 
-    mut method& count() -> usize {
-        let low = self.word().into_usize();
-        low + self.word().into_usize() * 65536
-    }
+	mut method& count() -> usize {
+		let low = self.word().into_usize();
+		low + self.word().into_usize() * 65536
+	}
 
-    mut method& point() -> Point {
-        Point { x: self.word().into_i16_trunc(), y: self.word().into_i16_trunc(), z: self.word().into_i16_trunc() }
-    }
+	mut method& point() -> Point {
+		Point {
+			x: self.word().into_i16_trunc(),
+			y: self.word().into_i16_trunc(),
+			z: self.word().into_i16_trunc(),
+		}
+	}
 
-    mut method& color() -> Color {
-        Color { red: self.byte(), green: self.byte(), blue: self.byte() }
-    }
+	mut method& color() -> Color {
+		Color { red: self.byte(), green: self.byte(), blue: self.byte() }
+	}
 
-    mut method& thing() -> Thing {
-        let color = self.color();
-        let gloss = self.byte();
-        let glow = self.color();
-        let round = self.byte() == 0;
-        let first = self.point();
-        let second = self.point();
-        let shape = if round { Shape::ball(Ball { center: first, radius: second.x }) } else { Shape::block(Block { low: first, high: second }) };
-        Thing { shape: shape, color: color, gloss: gloss, glow: glow }
-    }
+	mut method& thing() -> Thing {
+		let color = self.color();
+		let gloss = self.byte();
+		let glow = self.color();
+		let round = self.byte() == 0;
+		let first = self.point();
+		let second = self.point();
+		let shape = if round {
+			Shape::ball(Ball { center: first, radius: second.x })
+		} else {
+			Shape::block(Block { low: first, high: second })
+		};
+		Thing { shape: shape, color: color, gloss: gloss, glow: glow }
+	}
 
-    mut method& dice() -> Dice {
-        let dice = Dice { faces: [0; 16] };
-        for i in 0..16 {
-            dice.faces[i] = self.word();
-        }
-        dice
-    }
+	mut method& dice() -> Dice {
+		let dice = Dice { faces: [0; 16] };
+		for i in 0..16 {
+			dice.faces[i] = self.word();
+		}
+		dice
+	}
 }

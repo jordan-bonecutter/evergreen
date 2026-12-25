@@ -6,71 +6,81 @@ use std::vec_iter::VecIter;
 type Shape = Vec(Offset);
 
 type Present = struct {
-    area: usize;
-    side: usize;
-    orientations: Vec(Shape);
+	area: usize;
+	side: usize;
+	orientations: Vec(Shape);
 };
 
 impl Present {
-    fn drawn(rows: Split) -> Self {
-        let drawing = Vec(Offset)::new();
-        let row: isize = 0;
-        for line in rows {
-            for column in 0..line.len() {
-                if line[column] == '#' {
-                    drawing.push(Offset { row: row, column: column.into_isize_trunc() });
-                }
-            }
-            row += 1;
-        }
-        Self { area: drawing.len(), side: bounding_side(&drawing), orientations: orientations(drawing) }
-    }
+	fn drawn(rows: Split) -> Self {
+		let drawing = Vec(Offset)::new();
+		let row: isize = 0;
+		for line in rows {
+			for column in 0..line.len() {
+				if line[column] == '#' {
+					drawing.push(Offset { row: row, column: column.into_isize_trunc() });
+				}
+			}
+			row += 1;
+		}
+		Self {
+			area: drawing.len(),
+			side: bounding_side(&drawing),
+			orientations: orientations(drawing),
+		}
+	}
 }
 
 fn side_of(present: &Present) -> usize {
-    present.side
+	present.side
 }
 
 fn largest_side(presents: &Vec(Present)) -> usize {
-    max_of(VecIter(Present), usize, side_of)(presents.iter()).or(1)
+	max_of(VecIter(Present), usize, side_of)(presents.iter()).or(1)
 }
 
 fn bounding_side(shape: &Shape) -> usize {
-    let least = *shape.try_index(0).unwrap();
-    let most = *shape.try_index(0).unwrap();
-    for cell in shape.iter() {
-        least = Offset { row: isize::min(least.row, cell.row), column: isize::min(least.column, cell.column) };
-        most = Offset { row: isize::max(most.row, cell.row), column: isize::max(most.column, cell.column) };
-    }
-    let extent = most - least;
-    isize::max(extent.row, extent.column).into_usize_trunc() + 1
+	let least = *shape.try_index(0).unwrap();
+	let most = *shape.try_index(0).unwrap();
+	for cell in shape.iter() {
+		least = Offset {
+			row: isize::min(least.row, cell.row),
+			column: isize::min(least.column, cell.column),
+		};
+		most = Offset {
+			row: isize::max(most.row, cell.row),
+			column: isize::max(most.column, cell.column),
+		};
+	}
+	let extent = most - least;
+	isize::max(extent.row, extent.column).into_usize_trunc() + 1
 }
 
 fn from_first_cell(cells: &Vec(Offset)) -> Shape {
-    let shape = cells.copy();
-    shape.sort();
-    let first = *shape.try_index(0).unwrap();
-    for cell in &mut shape {
-        *cell = *cell - first;
-    }
-    shape
+	let shape = cells.copy();
+	shape.sort();
+	let first = *shape.try_index(0).unwrap();
+	for cell in &mut shape {
+		*cell = *cell - first;
+	}
+	shape
 }
 
 fn orientations(cells: Vec(Offset)) -> Vec(Shape) {
-    let found = Vec(Shape)::new();
-    for mirror in 0..2 {
-        for turn in 0..4 {
-            let shape = from_first_cell(&cells);
-            if !found.contains(&shape) {
-                found.push(shape);
-            }
-            for cell in &mut cells {
-                *cell = cell.turned();
-            }
-        }
-        for cell in &mut cells {
-            *cell = cell.mirrored();
-        }
-    }
-    found
+	let found = Vec(Shape)::new();
+	for mirror in 0..2 {
+		for turn in 0..4 {
+			let shape = from_first_cell(&cells);
+			if !found.contains(&shape) {
+				found.push(shape);
+			}
+			for cell in &mut cells {
+				*cell = cell.turned();
+			}
+		}
+		for cell in &mut cells {
+			*cell = cell.mirrored();
+		}
+	}
+	found
 }

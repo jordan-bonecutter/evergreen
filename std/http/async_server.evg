@@ -17,40 +17,48 @@ use std::time::duration::Nanoseconds;
 
 type Job = OneOf<Accept, Serving>;
 
-fn serve<H: Handler>(listener: Listener, handler: &mut H, limits: Limits, idle: Nanoseconds, most: usize) -> IoError {
-    let made = Epoll::new();
-    if made is Err {
-        return made.error();
-    }
-    let executor = Executor<Job, Epoll>::new(made.unwrap());
-    let parked = Option(Listener)::none();
-    executor.spawn(Job::Left(accept(listener)));
-    while true {
-        let event = executor.next().expect("a server always has a task or has returned");
-        if event is Left {
-            let (listener, accepted) = event as Left;
-            if accepted is Err && executor.len() == 0 {
-                return accepted.error();
-            }
-            if accepted is Ok && executor.len() + 1 < most {
-                executor.spawn(Job::Left(accept(listener)));
-            } else {
-                parked = Option(Listener)::some(listener);
-            }
-            if accepted is Ok {
-                executor.spawn(Job::Right(serving(Connection::new(accepted.unwrap(), limits, idle))));
-            }
-        } else {
-            let asked = event as Right;
-            if asked is Some {
-                let (connection, request) = asked.unwrap();
-                connection.answer(&request, handler.handle(&request));
-                executor.spawn(Job::Right(serving(connection)));
-            }
-            if parked is Some && executor.len() < most {
-                executor.spawn(Job::Left(accept(parked.take())));
-            }
-        }
-    }
-    abort("a loop that never ends was left")
+fn serve<H: Handler>(
+	listener: Listener,
+	handler: &mut H,
+	limits: Limits,
+	idle: Nanoseconds,
+	most: usize,
+) -> IoError {
+	let made = Epoll::new();
+	if made is Err {
+		return made.error();
+	}
+	let executor = Executor<Job, Epoll>::new(made.unwrap());
+	let parked = Option(Listener)::none();
+	executor.spawn(Job::Left(accept(listener)));
+	while true {
+		let event = executor.next().expect("a server always has a task or has returned");
+		if event is Left {
+			let (listener, accepted) = event as Left;
+			if accepted is Err && executor.len() == 0 {
+				return accepted.error();
+			}
+			if accepted is Ok && executor.len() + 1 < most {
+				executor.spawn(Job::Left(accept(listener)));
+			} else {
+				parked = Option(Listener)::some(listener);
+			}
+			if accepted is Ok {
+				executor.spawn(
+					Job::Right(serving(Connection::new(accepted.unwrap(), limits, idle)))
+				);
+			}
+		} else {
+			let asked = event as Right;
+			if asked is Some {
+				let (connection, request) = asked.unwrap();
+				connection.answer(&request, handler.handle(&request));
+				executor.spawn(Job::Right(serving(connection)));
+			}
+			if parked is Some && executor.len() < most {
+				executor.spawn(Job::Left(accept(parked.take())));
+			}
+		}
+	}
+	abort("a loop that never ends was left")
 }

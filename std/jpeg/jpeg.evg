@@ -23,91 +23,102 @@ const PRECISION: u8 = 8;
 const DEEP: u8 = 12;
 
 fn is_other_frame(marker: u8) -> bool {
-    marker >= 0xc3 && marker <= 0xcf && marker != HUFFMAN && marker != ARITHMETIC
+	marker >= 0xc3 && marker <= 0xcf && marker != HUFFMAN && marker != ARITHMETIC
 }
 
 fn is_standalone(marker: u8) -> bool {
-    marker == 0x01 || (marker >= 0xd0 && marker <= 0xd7)
+	marker == 0x01 || (marker >= 0xd0 && marker <= 0xd7)
 }
 
 fn transform(adobe: str, otherwise: Option(u8)) -> Option(u8) {
-    if adobe.len >= 12 && adobe.slice(0, 5) == "Adobe" { Option(u8)::some(adobe.data[11]) } else { otherwise }
+	if adobe.len >= 12 && adobe.slice(0, 5) == "Adobe" {
+		Option(u8)::some(adobe.data[11])
+	} else {
+		otherwise
+	}
 }
 
 fn decode(file: str) -> Decoded {
-    decoded_as(file, true)
+	decoded_as(file, true)
 }
 
 fn decode_replicated(file: str) -> Decoded {
-    decoded_as(file, false)
+	decoded_as(file, false)
 }
 
 fn decoded_as(file: str, smooth: bool) -> Decoded {
-    if file.len < 2 || file.data[0] != 0xff || file.data[1] != START {
-        return Decoded::err(Error::NOT_JPEG);
-    }
-    let cursor = Cursor { rest: file.after(2) };
-    let tables = Tables::new();
-    let found = Option(Picture)::none();
-    let restart: usize = 0;
-    let adobe = Option(u8)::none();
-    while true {
-        let marker = cursor.marker();
-        if marker.is_none() {
-            return Decoded::err(Error::TRUNCATED);
-        }
-        let kind = marker.unwrap();
-        if kind == END {
-            if found.is_none() {
-                return Decoded::err(Error::ORDER);
-            }
-            let picture = found.unwrap();
-            return decoded(picture.image(adobe.or(1)), Error::DATA);
-        }
-        if !is_standalone(kind) {
-            let segment = cursor.segment();
-            if segment.is_none() {
-                return Decoded::err(Error::TRUNCATED);
-            }
-            let data = segment.unwrap();
-            if kind == BASELINE || kind == EXTENDED || kind == PROGRESSIVE {
-                if found.is_some() {
-                    return Decoded::err(Error::ORDER);
-                }
-                if data.len < 6 || (data.data[0] != PRECISION && data.data[0] != DEEP) || (data.data[0] == DEEP && data.data[5] == 4) {
-                    return Decoded::err(Error::UNSUPPORTED);
-                }
-                let frame = Frame::parse(data);
-                if frame.is_none() {
-                    return Decoded::err(Error::HEADER);
-                }
-                found = Option(Picture)::some(Picture::new(frame.unwrap(), kind == PROGRESSIVE, smooth, data.data[0] == DEEP));
-            } else if is_other_frame(kind) || kind == ARITHMETIC {
-                return Decoded::err(Error::UNSUPPORTED);
-            } else if (kind == HUFFMAN && !tables.code(data)) || (kind == QUANTIZE && !tables.quantize(data)) {
-                return Decoded::err(Error::TABLE);
-            } else if kind == RESTART {
-                if data.len != 2 {
-                    return Decoded::err(Error::HEADER);
-                }
-                restart = big16(data, 0);
-            } else if kind == ADOBE {
-                adobe = transform(data, adobe);
-            } else if kind == SCAN {
-                if found.is_none() {
-                    return Decoded::err(Error::ORDER);
-                }
-                let picture = found.unwrap();
-                let scan = Scan::parse(data, &picture.frame, &tables, picture.layered);
-                if scan is Err {
-                    return Decoded::err(scan.error());
-                }
-                if !picture.scan(&scan.unwrap(), cursor.entropy(), restart, adobe.or(1)) {
-                    return Decoded::err(Error::DATA);
-                }
-                found = Option(Picture)::some(picture);
-            }
-        }
-    }
-    Decoded::err(Error::TRUNCATED)
+	if file.len < 2 || file.data[0] != 0xff || file.data[1] != START {
+		return Decoded::err(Error::NOT_JPEG);
+	}
+	let cursor = Cursor { rest: file.after(2) };
+	let tables = Tables::new();
+	let found = Option(Picture)::none();
+	let restart: usize = 0;
+	let adobe = Option(u8)::none();
+	while true {
+		let marker = cursor.marker();
+		if marker.is_none() {
+			return Decoded::err(Error::TRUNCATED);
+		}
+		let kind = marker.unwrap();
+		if kind == END {
+			if found.is_none() {
+				return Decoded::err(Error::ORDER);
+			}
+			let picture = found.unwrap();
+			return decoded(picture.image(adobe.or(1)), Error::DATA);
+		}
+		if !is_standalone(kind) {
+			let segment = cursor.segment();
+			if segment.is_none() {
+				return Decoded::err(Error::TRUNCATED);
+			}
+			let data = segment.unwrap();
+			if kind == BASELINE || kind == EXTENDED || kind == PROGRESSIVE {
+				if found.is_some() {
+					return Decoded::err(Error::ORDER);
+				}
+				if data.len < 6
+					|| (data.data[0] != PRECISION && data.data[0] != DEEP)
+					|| (data.data[0] == DEEP && data.data[5] == 4)
+				{
+					return Decoded::err(Error::UNSUPPORTED);
+				}
+				let frame = Frame::parse(data);
+				if frame.is_none() {
+					return Decoded::err(Error::HEADER);
+				}
+				found = Option(Picture)::some(
+					Picture::new(frame.unwrap(), kind == PROGRESSIVE, smooth, data.data[0] == DEEP)
+				);
+			} else if is_other_frame(kind) || kind == ARITHMETIC {
+				return Decoded::err(Error::UNSUPPORTED);
+			} else if (kind == HUFFMAN && !tables.code(data))
+				|| (kind == QUANTIZE && !tables.quantize(data))
+			{
+				return Decoded::err(Error::TABLE);
+			} else if kind == RESTART {
+				if data.len != 2 {
+					return Decoded::err(Error::HEADER);
+				}
+				restart = big16(data, 0);
+			} else if kind == ADOBE {
+				adobe = transform(data, adobe);
+			} else if kind == SCAN {
+				if found.is_none() {
+					return Decoded::err(Error::ORDER);
+				}
+				let picture = found.unwrap();
+				let scan = Scan::parse(data, &picture.frame, &tables, picture.layered);
+				if scan is Err {
+					return Decoded::err(scan.error());
+				}
+				if !picture.scan(&scan.unwrap(), cursor.entropy(), restart, adobe.or(1)) {
+					return Decoded::err(Error::DATA);
+				}
+				found = Option(Picture)::some(picture);
+			}
+		}
+	}
+	Decoded::err(Error::TRUNCATED)
 }

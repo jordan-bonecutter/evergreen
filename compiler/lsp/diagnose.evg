@@ -20,126 +20,147 @@ use std::map::HashMap;
 use verifier::Verifier;
 
 fn diagnose(focus: str, documents: &Documents, spots: &Vec(Location), probe: Option(Location)) {
-    let project = Project::of(focus, documents);
-    let evaluator = project.evaluator(focus);
-    for i in 0..documents.paths.len {
-        evaluator.unsaved.insert(documents.paths[i], documents.texts.try_index(i).unwrap().as_str());
-    }
-    if project.main.is_none() && !evaluator.roots.owns(focus) {
-        evaluator.roots.library = true;
-        let files = library_files(project.home);
-        for i in 0..files.len {
-            evaluator.load(files[i], 0);
-        }
-    }
-    let machine = evaluator.target_module("machine");
-    evaluator.types.pointer_size = pointer_size(&mut evaluator, machine);
-    let key = key_of(focus, documents);
-    for i in 0..documents.paths.len {
-        let path = documents.paths[i];
-        if key_of(path, documents) == key {
-            let opened = evaluator.load(path, 0);
-            if !evaluator.roots.owns(path) {
-                evaluator.own.push(opened);
-            }
-        }
-    }
-    let lowering = Lowering::new(&mut evaluator);
-    lowering.watch.on = true;
-    let probed: Option(usize) = if probe.is_some() { enclosing(lowering.evaluator, &probe.unwrap()) } else { Option(usize)::none() };
-    for i in 0..spots.len {
-        let skipped = enclosing(lowering.evaluator, spots.index(i));
-        if skipped.is_some() && (probed.is_none() || skipped.unwrap() != probed.unwrap()) {
-            lowering.watch.skipped.push(skipped.unwrap());
-        }
-    }
-    if project.main.is_some() {
-        let program = lowering.evaluator.load(project.main.unwrap(), 0);
-        let main = lowering.evaluator.function_named(program, "main", 0);
-        if main.is_some() {
-            lowering.start(entered(lowering.evaluator, main.unwrap()));
-        }
-    }
-    let check = Check::new(&mut lowering);
-    check.all();
-    let proofs = Proofs::closed();
-    let verifier = Verifier::new(&mut lowering, &mut check.borrows, &mut proofs);
-    if probe.is_some() {
-        verifier.probe = absolute(verifier.lowering.evaluator, &probe.unwrap());
-        verifier.all();
-        return;
-    }
-    verifier.all();
-    eprint(findings(&lowering, &check.borrows, documents));
+	let project = Project::of(focus, documents);
+	let evaluator = project.evaluator(focus);
+	for i in 0..documents.paths.len {
+		evaluator.unsaved.insert(
+			documents.paths[i],
+			documents.texts.try_index(i).unwrap().as_str(),
+		);
+	}
+	if project.main.is_none() && !evaluator.roots.owns(focus) {
+		evaluator.roots.library = true;
+		let files = library_files(project.home);
+		for i in 0..files.len {
+			evaluator.load(files[i], 0);
+		}
+	}
+	let machine = evaluator.target_module("machine");
+	evaluator.types.pointer_size = pointer_size(&mut evaluator, machine);
+	let key = key_of(focus, documents);
+	for i in 0..documents.paths.len {
+		let path = documents.paths[i];
+		if key_of(path, documents) == key {
+			let opened = evaluator.load(path, 0);
+			if !evaluator.roots.owns(path) {
+				evaluator.own.push(opened);
+			}
+		}
+	}
+	let lowering = Lowering::new(&mut evaluator);
+	lowering.watch.on = true;
+	let probed: Option(usize) = if probe.is_some() {
+		enclosing(lowering.evaluator, &probe.unwrap())
+	} else {
+		Option(usize)::none()
+	};
+	for i in 0..spots.len {
+		let skipped = enclosing(lowering.evaluator, spots.index(i));
+		if skipped.is_some() && (probed.is_none() || skipped.unwrap() != probed.unwrap()) {
+			lowering.watch.skipped.push(skipped.unwrap());
+		}
+	}
+	if project.main.is_some() {
+		let program = lowering.evaluator.load(project.main.unwrap(), 0);
+		let main = lowering.evaluator.function_named(program, "main", 0);
+		if main.is_some() {
+			lowering.start(entered(lowering.evaluator, main.unwrap()));
+		}
+	}
+	let check = Check::new(&mut lowering);
+	check.all();
+	let proofs = Proofs::closed();
+	let verifier = Verifier::new(&mut lowering, &mut check.borrows, &mut proofs);
+	if probe.is_some() {
+		verifier.probe = absolute(verifier.lowering.evaluator, &probe.unwrap());
+		verifier.all();
+		return;
+	}
+	verifier.all();
+	eprint(findings(&lowering, &check.borrows, documents));
 }
 
 fn absolute(evaluator: &Evaluator, spot: &Location) -> usize {
-    let source = source_of(evaluator, spot.path);
-    if source.is_none() {
-        return 0;
-    }
-    source.unwrap().start + spot.offset_in(source.unwrap().text)
+	let source = source_of(evaluator, spot.path);
+	if source.is_none() {
+		return 0;
+	}
+	source.unwrap().start + spot.offset_in(source.unwrap().text)
 }
 
 fn library_files(home: str) -> Vec(str) {
-    let all = Vec(str)::new();
-    evergreen_files(join(home, "core"), &mut all);
-    evergreen_files(join(home, "std"), &mut all);
-    evergreen_files_in(join(home, "platforms/x86_64-linux"), &mut all);
-    evergreen_files_in(join(home, "machines/x86_64"), &mut all);
-    let kept = Vec(str)::new();
-    for i in 0..all.len {
-        let path = all[i];
-        let wide = path.ends_with("/jpeg/colour32.evg") || path.ends_with("/jpeg/packing.evg") || path.ends_with("/jpeg/ycc32.evg");
-        if path.find_str("/std/ui/").is_none() && !wide {
-            kept.push(path);
-        }
-    }
-    kept
+	let all = Vec(str)::new();
+	evergreen_files(join(home, "core"), &mut all);
+	evergreen_files(join(home, "std"), &mut all);
+	evergreen_files_in(join(home, "platforms/x86_64-linux"), &mut all);
+	evergreen_files_in(join(home, "machines/x86_64"), &mut all);
+	let kept = Vec(str)::new();
+	for i in 0..all.len {
+		let path = all[i];
+		let wide = path.ends_with("/jpeg/colour32.evg")
+			|| path.ends_with("/jpeg/packing.evg")
+			|| path.ends_with("/jpeg/ycc32.evg");
+		if path.find_str("/std/ui/").is_none() && !wide {
+			kept.push(path);
+		}
+	}
+	kept
 }
 
 fn enclosing(evaluator: &mut Evaluator, spot: &Location) -> Option(usize) {
-    evaluator.load(spot.path, 0);
-    let source = source_of(evaluator, spot.path);
-    if source.is_none() {
-        return Option(usize)::none();
-    }
-    let file = source.unwrap();
-    let at = file.start + spot.offset_in(file.text);
-    let found = Option(usize)::none();
-    for i in 0..evaluator.tree.declarations.len {
-        let declaration = evaluator.tree.declarations[i];
-        let body = *evaluator.tree.nodes.try_index(declaration.body).unwrap();
-        let inside = !declaration.ideal && body.kind == BLOCK && declaration.at >= file.start && declaration.at <= at && at <= block_end(&file, body.at);
-        if inside && (found.is_none() || declaration.at > found.unwrap()) {
-            found = Option(usize)::some(declaration.at);
-        }
-    }
-    found
+	evaluator.load(spot.path, 0);
+	let source = source_of(evaluator, spot.path);
+	if source.is_none() {
+		return Option(usize)::none();
+	}
+	let file = source.unwrap();
+	let at = file.start + spot.offset_in(file.text);
+	let found = Option(usize)::none();
+	for i in 0..evaluator.tree.declarations.len {
+		let declaration = evaluator.tree.declarations[i];
+		let body = *evaluator.tree.nodes.try_index(declaration.body).unwrap();
+		let inside = !declaration.ideal
+			&& body.kind == BLOCK
+			&& declaration.at >= file.start
+			&& declaration.at <= at
+			&& at <= block_end(&file, body.at);
+		if inside && (found.is_none() || declaration.at > found.unwrap()) {
+			found = Option(usize)::some(declaration.at);
+		}
+	}
+	found
 }
 
 fn source_of(evaluator: &Evaluator, path: str) -> Option(Source) {
-    for i in 0..evaluator.sources.files.len {
-        if evaluator.sources.files[i].path == path {
-            return Option(Source)::some(evaluator.sources.files[i]);
-        }
-    }
-    Option(Source)::none()
+	for i in 0..evaluator.sources.files.len {
+		if evaluator.sources.files[i].path == path {
+			return Option(Source)::some(evaluator.sources.files[i]);
+		}
+	}
+	Option(Source)::none()
 }
 
 fn block_end(file: &Source, open: usize) -> usize {
-    if open < file.start || open - file.start >= file.text.len {
-        return 0;
-    }
-    file.start + scan(file.text, open - file.start + 1, "")
+	if open < file.start || open - file.start >= file.text.len {
+		return 0;
+	}
+	file.start + scan(file.text, open - file.start + 1, "")
 }
 
 fn findings(lowering: &Lowering, borrows: &Borrows, documents: &Documents) -> String {
-    let notes = Notes { lowering: lowering, documents: documents, lines: String::new(), seen: HashMap(str, bool)::new(), types: HashMap(usize, usize)::new(), calls: HashMap(usize, usize)::new(), reached: HashMap(usize, bool)::new() };
-    notes.typings();
-    notes.calls();
-    notes.bindings();
-    notes.arguments();
-    notes.writes(borrows);
-    notes.lines
+	let notes = Notes {
+		lowering: lowering,
+		documents: documents,
+		lines: String::new(),
+		seen: HashMap(str, bool)::new(),
+		types: HashMap(usize, usize)::new(),
+		calls: HashMap(usize, usize)::new(),
+		reached: HashMap(usize, bool)::new(),
+	};
+	notes.typings();
+	notes.calls();
+	notes.bindings();
+	notes.arguments();
+	notes.writes(borrows);
+	notes.lines
 }

@@ -12,85 +12,96 @@ const BEFORE_1970: i64 = 62167219200;
 const SECOND: i64 = 1000000000;
 
 type Timestamp = struct {
-    seconds: i64;
-    nanosecond: u32;
+	seconds: i64;
+	nanosecond: u32;
 } where {
-    fact in_calendar = FIRST <= self.seconds && self.seconds <= LAST;
-    fact below_a_second = self.nanosecond < 1000000000;
+	fact in_calendar = FIRST <= self.seconds && self.seconds <= LAST;
+	fact below_a_second = self.nanosecond < 1000000000;
 };
 
 fn out_of_calendar() -> never {
-    panic("a Timestamp lies between 0000-01-02 and 9999-12-30")
+	panic("a Timestamp lies between 0000-01-02 and 9999-12-30")
 }
 
 impl Timestamp {
-    fn now() -> Self {
-        let nanoseconds = realtime();
-        let read = Timestamp::from_unix((nanoseconds / 1000000000).into_i64_trunc(), (nanoseconds % 1000000000).into_usize());
-        if read.is_none() {
-            out_of_calendar();
-        }
-        read.unwrap()
-    }
+	fn now() -> Self {
+		let nanoseconds = realtime();
+		let read = Timestamp::from_unix(
+			(nanoseconds / 1000000000).into_i64_trunc(),
+			(nanoseconds % 1000000000).into_usize(),
+		);
+		if read.is_none() {
+			out_of_calendar();
+		}
+		read.unwrap()
+	}
 
-    fn from_unix(seconds: i64, nanosecond: usize) -> Option(Timestamp) {
-        if seconds < FIRST || seconds > LAST || nanosecond >= 1000000000 {
-            return Option(Timestamp)::none();
-        }
-        Option(Timestamp)::some(Timestamp { seconds: seconds, nanosecond: nanosecond.into_u32() })
-    }
+	fn from_unix(seconds: i64, nanosecond: usize) -> Option(Timestamp) {
+		if seconds < FIRST || seconds > LAST || nanosecond >= 1000000000 {
+			return Option(Timestamp)::none();
+		}
+		Option(Timestamp)::some(Timestamp { seconds: seconds, nanosecond: nanosecond.into_u32() })
+	}
 
-    method& local(offset: Offset) -> DateTime {
-        let since = (self.seconds + offset.seconds() + BEFORE_1970).into_u64();
-        let days = since / 86400;
-        DateTime {
-            date: Date { number: days.into_u32() },
-            time: TimeOfDay::of_second((since - days * 86400).into_usize(), self.nanosecond),
-        }
-    }
+	method& local(offset: Offset) -> DateTime {
+		let since = (self.seconds + offset.seconds() + BEFORE_1970).into_u64();
+		let days = since / 86400;
+		DateTime {
+			date: Date { number: days.into_u32() },
+			time: TimeOfDay::of_second((since - days * 86400).into_usize(), self.nanosecond),
+		}
+	}
 
-    method& utc() -> DateTime {
-        self.local(Offset::utc())
-    }
+	method& utc() -> DateTime {
+		self.local(Offset::utc())
+	}
 
-    method& at(offset: Offset) -> OffsetDateTime {
-        OffsetDateTime { local: self.local(offset), offset: offset }
-    }
+	method& at(offset: Offset) -> OffsetDateTime {
+		OffsetDateTime { local: self.local(offset), offset: offset }
+	}
 
-    method& try_add(span: Nanoseconds) -> Option(Timestamp) {
-        let total = self.nanosecond.into_i64() + span.count % SECOND + SECOND;
-        Timestamp::from_unix(self.seconds + span.count / SECOND + total / SECOND - 1, (total % SECOND).into_usize_trunc())
-    }
+	method& try_add(span: Nanoseconds) -> Option(Timestamp) {
+		let total = self.nanosecond.into_i64() + span.count % SECOND + SECOND;
+		Timestamp::from_unix(
+			self.seconds + span.count / SECOND + total / SECOND - 1,
+			(total % SECOND).into_usize_trunc(),
+		)
+	}
 
-    method& add(span: Nanoseconds) -> Timestamp {
-        let sum = self.try_add(span);
-        if sum.is_none() {
-            out_of_calendar();
-        }
-        sum.unwrap()
-    }
+	method& add(span: Nanoseconds) -> Timestamp {
+		let sum = self.try_add(span);
+		if sum.is_none() {
+			out_of_calendar();
+		}
+		sum.unwrap()
+	}
 
-    method& sub(earlier: Self) -> Nanoseconds {
-        Nanoseconds { count: (self.seconds - earlier.seconds) * SECOND + self.nanosecond.into_i64() - earlier.nanosecond.into_i64() }
-    }
+	method& sub(earlier: Self) -> Nanoseconds {
+		Nanoseconds {
+			count: (self.seconds - earlier.seconds) * SECOND
+				+ self.nanosecond.into_i64()
+				- earlier.nanosecond.into_i64()
+		}
+	}
 
-    method& eq(other: Self) -> bool {
-        self.seconds == other.seconds && self.nanosecond == other.nanosecond
-    }
+	method& eq(other: Self) -> bool {
+		self.seconds == other.seconds && self.nanosecond == other.nanosecond
+	}
 
-    method& lt(other: Self) -> bool {
-        self.seconds < other.seconds || (self.seconds == other.seconds && self.nanosecond < other.nanosecond)
-    }
+	method& lt(other: Self) -> bool {
+		self.seconds < other.seconds
+			|| (self.seconds == other.seconds && self.nanosecond < other.nanosecond)
+	}
 
-    method& format(to: &mut String) {
-        self.at(Offset::utc()).format(to);
-    }
+	method& format(to: &mut String) {
+		self.at(Offset::utc()).format(to);
+	}
 
-    fn parse(text: str) -> Option(Timestamp) {
-        let moment = OffsetDateTime::parse(text);
-        if moment.is_none() {
-            return Option(Timestamp)::none();
-        }
-        moment.unwrap().timestamp()
-    }
+	fn parse(text: str) -> Option(Timestamp) {
+		let moment = OffsetDateTime::parse(text);
+		if moment.is_none() {
+			return Option(Timestamp)::none();
+		}
+		moment.unwrap().timestamp()
+	}
 }

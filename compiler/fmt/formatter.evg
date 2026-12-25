@@ -16,855 +16,977 @@ use token::Token;
 use token::WORD;
 
 type Formatter = struct {
-    text: str;
-    tokens: Vec(Token);
-    starts: Vec(usize);
-    ends: Vec(usize);
-    atoms: Vec(usize);
-    tight_after: Vec(bool);
-    tight_before: Vec(bool);
-    regions: Vec(Region);
-    top: usize;
-    doc: Doc;
-    last: usize;
-    fresh: bool;
-    collected: Vec(usize);
-    forced: bool;
-    pinned: bool;
-    seen: usize;
+	text: str;
+	tokens: Vec(Token);
+	starts: Vec(usize);
+	ends: Vec(usize);
+	atoms: Vec(usize);
+	tight_after: Vec(bool);
+	tight_before: Vec(bool);
+	regions: Vec(Region);
+	top: usize;
+	doc: Doc;
+	last: usize;
+	fresh: bool;
+	collected: Vec(usize);
+	forced: bool;
+	pinned: bool;
+	seen: usize;
 };
 
 impl Formatter {
-    fn new(parsed: &Parsed, text: str) -> Self {
-        let made = Self {
-            text: text,
-            tokens: parsed.tokens.copy(),
-            starts: Vec(usize)::new(),
-            ends: Vec(usize)::new(),
-            atoms: Vec(usize)::new(),
-            tight_after: Vec(bool)::new(),
-            tight_before: Vec(bool)::new(),
-            regions: Vec(Region)::new(),
-            top: 0,
-            doc: Doc::new(),
-            last: 0,
-            fresh: true,
-            collected: Vec(usize)::new(),
-            forced: false,
-            pinned: false,
-            seen: 0,
-        };
-        made.measure(parsed.start);
-        made.build(&parsed.marks);
-        made
-    }
+	fn new(parsed: &Parsed, text: str) -> Self {
+		let made = Self {
+			text: text,
+			tokens: parsed.tokens.copy(),
+			starts: Vec(usize)::new(),
+			ends: Vec(usize)::new(),
+			atoms: Vec(usize)::new(),
+			tight_after: Vec(bool)::new(),
+			tight_before: Vec(bool)::new(),
+			regions: Vec(Region)::new(),
+			top: 0,
+			doc: Doc::new(),
+			last: 0,
+			fresh: true,
+			collected: Vec(usize)::new(),
+			forced: false,
+			pinned: false,
+			seen: 0,
+		};
+		made.measure(parsed.start);
+		made.build(&parsed.marks);
+		made
+	}
 
-    mut method& measure(start: usize) {
-        for i in 0..self.tokens.len {
-            let token = *self.tokens.try_index(i).unwrap();
-            let at = token.at - start;
-            self.starts.push(at);
-            self.ends.push(self.token_end(&token, at));
-            self.atoms.push(i + 1);
-            let symbol = if token.kind == PUNCT { token.text } else { "" };
-            self.tight_after.push(symbol == "(" || symbol == "[" || symbol == "." || symbol == "::" || symbol == ".." || symbol == "#" || symbol == "@" || symbol == "-" || symbol == "*" || symbol == "!" || symbol == "&");
-            self.tight_before.push(symbol == ")" || symbol == "]" || symbol == "," || symbol == ";" || symbol == ":" || symbol == "." || symbol == "::" || symbol == ".." || symbol == "@");
-        }
-        let open = Vec(usize)::new();
-        for i in 0..self.tokens.len {
-            let kind = self.tokens.try_index(i).unwrap().kind;
-            if kind == FORMAT_OPEN {
-                open.push(i);
-            } else if kind == FORMAT_CLOSE && open.len != 0 {
-                *self.atoms.try_index(open.pop().unwrap()).unwrap() = i + 1;
-            }
-        }
-    }
+	mut method& measure(start: usize) {
+		for i in 0..self.tokens.len {
+			let token = *self.tokens.try_index(i).unwrap();
+			let at = token.at - start;
+			self.starts.push(at);
+			self.ends.push(self.token_end(&token, at));
+			self.atoms.push(i + 1);
+			let symbol = if token.kind == PUNCT { token.text } else { "" };
+			self.tight_after.push(
+				symbol == "("
+					|| symbol == "["
+					|| symbol == "."
+					|| symbol == "::"
+					|| symbol == ".."
+					|| symbol == "#"
+					|| symbol == "@"
+					|| symbol == "-"
+					|| symbol == "*"
+					|| symbol == "!"
+					|| symbol == "&"
+			);
+			self.tight_before.push(
+				symbol == ")"
+					|| symbol == "]"
+					|| symbol == ","
+					|| symbol == ";"
+					|| symbol == ":"
+					|| symbol == "."
+					|| symbol == "::"
+					|| symbol == ".."
+					|| symbol == "@"
+			);
+		}
+		let open = Vec(usize)::new();
+		for i in 0..self.tokens.len {
+			let kind = self.tokens.try_index(i).unwrap().kind;
+			if kind == FORMAT_OPEN {
+				open.push(i);
+			} else if kind == FORMAT_CLOSE && open.len != 0 {
+				*self.atoms.try_index(open.pop().unwrap()).unwrap() = i + 1;
+			}
+		}
+	}
 
-    method& token_end(token: &Token, at: usize) -> usize {
-        if token.kind == WORD || token.kind == PUNCT {
-            return at + token.text.len;
-        }
-        if token.kind == QUOTE {
-            let end = at + 1;
-            while end < self.text.len && self.text[end] != '"' {
-                end += if self.text[end] == '\\' { 2 } else { 1 };
-            }
-            return end + 1;
-        }
-        if token.kind == NUMERAL && self.text[at] == '\'' {
-            return if self.text[at + 1] == '\\' { at + 4 } else { at + 3 };
-        }
-        if token.kind == NUMERAL || token.kind == DECIMAL {
-            let end = self.word_end(at);
-            if token.kind == DECIMAL && end < self.text.len && self.text[end] == '.' {
-                end = self.word_end(end + 1);
-            }
-            return end;
-        }
-        at + 1
-    }
+	method& token_end(token: &Token, at: usize) -> usize {
+		if token.kind == WORD || token.kind == PUNCT {
+			return at + token.text.len;
+		}
+		if token.kind == QUOTE {
+			let end = at + 1;
+			while end < self.text.len && self.text[end] != '"' {
+				end += if self.text[end] == '\\' { 2 } else { 1 };
+			}
+			return end + 1;
+		}
+		if token.kind == NUMERAL && self.text[at] == '\'' {
+			return if self.text[at + 1] == '\\' { at + 4 } else { at + 3 };
+		}
+		if token.kind == NUMERAL || token.kind == DECIMAL {
+			let end = self.word_end(at);
+			if token.kind == DECIMAL && end < self.text.len && self.text[end] == '.' {
+				end = self.word_end(end + 1);
+			}
+			return end;
+		}
+		at + 1
+	}
 
-    method& word_end(from: usize) -> usize {
-        let end = from;
-        while end < self.text.len && is_word(self.text[end]) {
-            end += 1;
-        }
-        end
-    }
+	method& word_end(from: usize) -> usize {
+		let end = from;
+		while end < self.text.len && is_word(self.text[end]) {
+			end += 1;
+		}
+		end
+	}
 
-    mut method& build(marks: &Vec(usize)) {
-        let open = Vec(usize)::new();
-        let next: usize = 0;
-        while next + 3 < marks.len {
-            let kind = *marks.try_index(next).unwrap();
-            let first = *marks.try_index(next + 1).unwrap();
-            let end = *marks.try_index(next + 2).unwrap();
-            let extra = *marks.try_index(next + 3).unwrap();
-            next += 4;
-            let adopted = Vec(usize)::new();
-            let kept = Vec(usize)::new();
-            while open.len != 0 && self.regions.try_index(*open.last()).unwrap().first >= first {
-                let child = open.pop().unwrap();
-                if self.regions.try_index(child).unwrap().end <= end {
-                    adopted.push(child);
-                } else {
-                    kept.push(child);
-                }
-            }
-            while kept.len != 0 {
-                open.push(kept.pop().unwrap());
-            }
-            let head = self.linked(&mut adopted);
-            self.regions.push(Region { kind: kind, first: first, end: end, extra: extra, child: head, next: 0 });
-            open.push(self.regions.len - 1);
-            self.role(kind, first, end, extra);
-        }
-        self.top = self.linked(&mut open);
-    }
+	mut method& build(marks: &Vec(usize)) {
+		let open = Vec(usize)::new();
+		let next: usize = 0;
+		while next + 3 < marks.len {
+			let kind = *marks.try_index(next).unwrap();
+			let first = *marks.try_index(next + 1).unwrap();
+			let end = *marks.try_index(next + 2).unwrap();
+			let extra = *marks.try_index(next + 3).unwrap();
+			next += 4;
+			let adopted = Vec(usize)::new();
+			let kept = Vec(usize)::new();
+			while open.len != 0 && self.regions.try_index(*open.last()).unwrap().first >= first {
+				let child = open.pop().unwrap();
+				if self.regions.try_index(child).unwrap().end <= end {
+					adopted.push(child);
+				} else {
+					kept.push(child);
+				}
+			}
+			while kept.len != 0 {
+				open.push(kept.pop().unwrap());
+			}
+			let head = self.linked(&mut adopted);
+			self.regions.push(Region {
+				kind: kind,
+				first: first,
+				end: end,
+				extra: extra,
+				child: head,
+				next: 0,
+			});
+			open.push(self.regions.len - 1);
+			self.role(kind, first, end, extra);
+		}
+		self.top = self.linked(&mut open);
+	}
 
-    mut method& linked(children: &mut Vec(usize)) -> usize {
-        for i in 1..children.len {
-            let j = i;
-            while j > 0 && self.regions.try_index(*children.try_index(j - 1).unwrap()).unwrap().first > self.regions.try_index(*children.try_index(j).unwrap()).unwrap().first {
-                children.swap(j - 1, j);
-                j -= 1;
-            }
-        }
-        let head: usize = 0;
-        let i = children.len;
-        while i > 0 {
-            i -= 1;
-            let child = *children.try_index(i).unwrap();
-            self.regions.try_index(child).unwrap().next = head;
-            head = child + 1;
-        }
-        head
-    }
+	mut method& linked(children: &mut Vec(usize)) -> usize {
+		for i in 1..children.len {
+			let j = i;
+			while j > 0
+				&& self.regions.try_index(*children.try_index(j - 1).unwrap()).unwrap().first
+					> self.regions.try_index(*children.try_index(j).unwrap()).unwrap().first
+			{
+				children.swap(j - 1, j);
+				j -= 1;
+			}
+		}
+		let head: usize = 0;
+		let i = children.len;
+		while i > 0 {
+			i -= 1;
+			let child = *children.try_index(i).unwrap();
+			self.regions.try_index(child).unwrap().next = head;
+			head = child + 1;
+		}
+		head
+	}
 
-    mut method& role(kind: usize, first: usize, end: usize, extra: usize) {
-        if kind == CALL || kind == PARAMS || kind == INDEX || kind == GLUED {
-            *self.tight_before.try_index(first).unwrap() = true;
-            if self.symbol(first) == "&" {
-                *self.tight_after.try_index(first).unwrap() = false;
-            }
-        } else if kind == ANGLE {
-            *self.tight_before.try_index(first).unwrap() = true;
-            *self.tight_after.try_index(first).unwrap() = true;
-            let close = self.symbol(end - 1);
-            if close == ">" || close == ">>" {
-                *self.tight_before.try_index(end - 1).unwrap() = true;
-            }
-        } else if kind == BINARY {
-            *self.tight_before.try_index(extra).unwrap() = false;
-            *self.tight_after.try_index(extra).unwrap() = false;
-        }
-    }
+	mut method& role(kind: usize, first: usize, end: usize, extra: usize) {
+		if kind == CALL || kind == PARAMS || kind == INDEX || kind == GLUED {
+			*self.tight_before.try_index(first).unwrap() = true;
+			if self.symbol(first) == "&" {
+				*self.tight_after.try_index(first).unwrap() = false;
+			}
+		} else if kind == ANGLE {
+			*self.tight_before.try_index(first).unwrap() = true;
+			*self.tight_after.try_index(first).unwrap() = true;
+			let close = self.symbol(end - 1);
+			if close == ">" || close == ">>" {
+				*self.tight_before.try_index(end - 1).unwrap() = true;
+			}
+		} else if kind == BINARY {
+			*self.tight_before.try_index(extra).unwrap() = false;
+			*self.tight_after.try_index(extra).unwrap() = false;
+		}
+	}
 
-    method& symbol(at: usize) -> str {
-        let token = self.tokens.try_index(at).unwrap();
-        if token.kind == PUNCT || token.kind == WORD { token.text } else { "" }
-    }
+	method& symbol(at: usize) -> str {
+		let token = self.tokens.try_index(at).unwrap();
+		if token.kind == PUNCT || token.kind == WORD { token.text } else { "" }
+	}
 
-    method& region(at: usize) -> Region {
-        *self.regions.try_index(at).unwrap()
-    }
+	method& region(at: usize) -> Region {
+		*self.regions.try_index(at).unwrap()
+	}
 
-    method& spaced(before: usize, after: usize) -> bool {
-        if *self.tight_after.try_index(before).unwrap() || *self.tight_before.try_index(after).unwrap() {
-            return false;
-        }
-        let left = self.symbol(before);
-        let right = self.symbol(after);
-        !(left == "\{" && right == "trustme") && !(left == "trustme" && right == "\}")
-    }
+	method& spaced(before: usize, after: usize) -> bool {
+		if *self.tight_after.try_index(before).unwrap()
+			|| *self.tight_before.try_index(after).unwrap()
+		{
+			return false;
+		}
+		let left = self.symbol(before);
+		let right = self.symbol(after);
+		!(left == "\{" && right == "trustme") && !(left == "trustme" && right == "\}")
+	}
 
-    method& width(from: usize, to: usize) -> usize {
-        let count: usize = 0;
-        for at in from..to {
-            let byte = self.text[at];
-            if byte == '\n' {
-                return count;
-            }
-            if byte < 0x80 || byte >= 0xC0 {
-                count += 1;
-            }
-        }
-        count
-    }
+	method& width(from: usize, to: usize) -> usize {
+		let count: usize = 0;
+		for at in from..to {
+			let byte = self.text[at];
+			if byte == '\n' {
+				return count;
+			}
+			if byte < 0x80 || byte >= 0xC0 {
+				count += 1;
+			}
+		}
+		count
+	}
 
-    method& newline_in(from: usize, to: usize) -> bool {
-        for at in from..to {
-            if self.text[at] == '\n' {
-                return true;
-            }
-        }
-        false
-    }
+	method& newline_in(from: usize, to: usize) -> bool {
+		for at in from..to {
+			if self.text[at] == '\n' {
+				return true;
+			}
+		}
+		false
+	}
 
-    method& blank_in(from: usize, to: usize) -> bool {
-        let newlines: usize = 0;
-        for at in from..to {
-            let byte = self.text[at];
-            if byte == '\n' {
-                newlines += 1;
-                if newlines >= 2 {
-                    return true;
-                }
-            } else if byte != ' ' && byte != '\t' && byte != '\r' {
-                newlines = 0;
-            }
-        }
-        false
-    }
+	method& blank_in(from: usize, to: usize) -> bool {
+		let newlines: usize = 0;
+		for at in from..to {
+			let byte = self.text[at];
+			if byte == '\n' {
+				newlines += 1;
+				if newlines >= 2 {
+					return true;
+				}
+			} else if byte != ' ' && byte != '\t' && byte != '\r' {
+				newlines = 0;
+			}
+		}
+		false
+	}
 
-    method& previous_end() -> usize {
-        if self.last == 0 { 0 } else { *self.ends.try_index(self.last - 1).unwrap() }
-    }
+	method& previous_end() -> usize {
+		if self.last == 0 { 0 } else { *self.ends.try_index(self.last - 1).unwrap() }
+	}
 
-    mut method& line(kind: usize) -> usize {
-        self.fresh = true;
-        self.doc.line(kind)
-    }
+	mut method& line(kind: usize) -> usize {
+		self.fresh = true;
+		self.doc.line(kind)
+	}
 
-    mut method& comments(to: usize) {
-        let at = self.previous_end().max(self.seen);
-        let own = self.last == 0 || at > self.previous_end();
-        while at + 1 < to {
-            let byte = self.text[at];
-            if byte == '\n' {
-                own = true;
-                at += 1;
-            } else if byte == '/' && self.text[at + 1] == '/' {
-                let end = at;
-                while end < to && self.text[end] != '\n' {
-                    end += 1;
-                }
-                let trimmed = end;
-                while trimmed > at && (self.text[trimmed - 1] == ' ' || self.text[trimmed - 1] == '\t' || self.text[trimmed - 1] == '\r') {
-                    trimmed -= 1;
-                }
-                if !own {
-                    self.doc.add(SPACE, 0, 0, 0);
-                } else if !self.fresh {
-                    self.line(HARD);
-                }
-                self.doc.add(TEXT, at, trimmed, self.width(at, trimmed));
-                self.line(HARD);
-                own = false;
-                at = end;
-                self.seen = end;
-            } else {
-                at += 1;
-            }
-        }
-    }
+	mut method& comments(to: usize) {
+		let at = self.previous_end().max(self.seen);
+		let own = self.last == 0 || at > self.previous_end();
+		while at + 1 < to {
+			let byte = self.text[at];
+			if byte == '\n' {
+				own = true;
+				at += 1;
+			} else if byte == '/' && self.text[at + 1] == '/' {
+				let end = at;
+				while end < to && self.text[end] != '\n' {
+					end += 1;
+				}
+				let trimmed = end;
+				while trimmed > at
+					&& (self.text[trimmed - 1] == ' '
+						|| self.text[trimmed - 1] == '\t'
+						|| self.text[trimmed - 1] == '\r')
+				{
+					trimmed -= 1;
+				}
+				if !own {
+					self.doc.add(SPACE, 0, 0, 0);
+				} else if !self.fresh {
+					self.line(HARD);
+				}
+				self.doc.add(TEXT, at, trimmed, self.width(at, trimmed));
+				self.line(HARD);
+				own = false;
+				at = end;
+				self.seen = end;
+			} else {
+				at += 1;
+			}
+		}
+	}
 
-    mut method& trailing() -> bool {
-        let at = self.previous_end().max(self.seen);
-        while at + 1 < self.text.len && (self.text[at] == ' ' || self.text[at] == '\t' || self.text[at] == '\r') {
-            at += 1;
-        }
-        if at + 1 >= self.text.len || self.text[at] != '/' || self.text[at + 1] != '/' {
-            return false;
-        }
-        let end = at;
-        while end < self.text.len && self.text[end] != '\n' {
-            end += 1;
-        }
-        let trimmed = end;
-        while trimmed > at && (self.text[trimmed - 1] == ' ' || self.text[trimmed - 1] == '\t' || self.text[trimmed - 1] == '\r') {
-            trimmed -= 1;
-        }
-        self.doc.add(SPACE, 0, 0, 0);
-        self.doc.add(TEXT, at, trimmed, self.width(at, trimmed));
-        self.seen = end;
-        true
-    }
+	mut method& trailing() -> bool {
+		let at = self.previous_end().max(self.seen);
+		while at + 1 < self.text.len
+			&& (self.text[at] == ' ' || self.text[at] == '\t' || self.text[at] == '\r')
+		{
+			at += 1;
+		}
+		if at + 1 >= self.text.len || self.text[at] != '/' || self.text[at + 1] != '/' {
+			return false;
+		}
+		let end = at;
+		while end < self.text.len && self.text[end] != '\n' {
+			end += 1;
+		}
+		let trimmed = end;
+		while trimmed > at
+			&& (self.text[trimmed - 1] == ' '
+				|| self.text[trimmed - 1] == '\t'
+				|| self.text[trimmed - 1] == '\r')
+		{
+			trimmed -= 1;
+		}
+		self.doc.add(SPACE, 0, 0, 0);
+		self.doc.add(TEXT, at, trimmed, self.width(at, trimmed));
+		self.seen = end;
+		true
+	}
 
-    mut method& separator(blank: bool, kind: usize) -> usize {
-        if self.trailing() {
-            return self.line(if blank { BLANK } else { HARD });
-        }
-        self.line(if blank { BLANK } else { kind })
-    }
+	mut method& separator(blank: bool, kind: usize) -> usize {
+		if self.trailing() {
+			return self.line(if blank { BLANK } else { HARD });
+		}
+		self.line(if blank { BLANK } else { kind })
+	}
 
-    mut method& token(at: usize) {
-        self.comments(*self.starts.try_index(at).unwrap());
-        if !self.fresh && self.last != 0 && self.spaced(self.last - 1, at) {
-            self.doc.add(SPACE, 0, 0, 0);
-        }
-        let stop = *self.atoms.try_index(at).unwrap();
-        let from = *self.starts.try_index(at).unwrap();
-        let to = *self.ends.try_index(stop - 1).unwrap();
-        self.doc.add(TEXT, from, to, self.width(from, to));
-        self.last = stop;
-        self.fresh = false;
-    }
+	mut method& token(at: usize) {
+		self.comments(*self.starts.try_index(at).unwrap());
+		if !self.fresh && self.last != 0 && self.spaced(self.last - 1, at) {
+			self.doc.add(SPACE, 0, 0, 0);
+		}
+		let stop = *self.atoms.try_index(at).unwrap();
+		let from = *self.starts.try_index(at).unwrap();
+		let to = *self.ends.try_index(stop - 1).unwrap();
+		self.doc.add(TEXT, from, to, self.width(from, to));
+		self.last = stop;
+		self.fresh = false;
+	}
 
-    mut method& tight(open: usize, close: usize) {
-        self.token(open);
-        self.fresh = true;
-        self.token(close);
-    }
+	mut method& tight(open: usize, close: usize) {
+		self.token(open);
+		self.fresh = true;
+		self.token(close);
+	}
 
-    mut method& all() -> String {
-        let child = self.top;
-        let first = true;
-        while child != 0 {
-            let region = self.region(child - 1);
-            if !first {
-                self.separator(self.blank_in(self.previous_end(), *self.starts.try_index(region.first).unwrap()), HARD);
-            }
-            self.emit(child - 1, 0);
-            first = false;
-            child = region.next;
-        }
-        if self.last != 0 && self.trailing() {
-            self.line(HARD);
-        }
-        self.comments(self.text.len);
-        if !self.fresh {
-            self.line(HARD);
-        }
-        render(&self.doc, self.text)
-    }
+	mut method& all() -> String {
+		let child = self.top;
+		let first = true;
+		while child != 0 {
+			let region = self.region(child - 1);
+			if !first {
+				self.separator(
+					self.blank_in(
+						self.previous_end(),
+						*self.starts.try_index(region.first).unwrap(),
+					),
+					HARD,
+				);
+			}
+			self.emit(child - 1, 0);
+			first = false;
+			child = region.next;
+		}
+		if self.last != 0 && self.trailing() {
+			self.line(HARD);
+		}
+		self.comments(self.text.len);
+		if !self.fresh {
+			self.line(HARD);
+		}
+		render(&self.doc, self.text)
+	}
 
-    mut method& walk(at: usize) {
-        let region = self.region(at);
-        self.walk_range(at, region.first, region.end, false);
-    }
+	mut method& walk(at: usize) {
+		let region = self.region(at);
+		self.walk_range(at, region.first, region.end, false);
+	}
 
-    mut method& walk_range(at: usize, from: usize, to: usize, inline: bool) {
-        let kind = self.region(at).kind;
-        let child = self.region(at).child;
-        let next = from;
-        while next < to {
-            while child != 0 && self.region(child - 1).first < next {
-                child = self.region(child - 1).next;
-            }
-            if child != 0 && self.region(child - 1).first == next && self.region(child - 1).end <= to {
-                let inner = self.region(child - 1);
-                if inline && inner.kind == BINARY {
-                    self.binary(child - 1, false);
-                } else {
-                    self.emit(child - 1, kind);
-                }
-                next = inner.end;
-                child = inner.next;
-            } else {
-                self.token(next);
-                next = *self.atoms.try_index(next).unwrap();
-            }
-        }
-    }
+	mut method& walk_range(at: usize, from: usize, to: usize, inline: bool) {
+		let kind = self.region(at).kind;
+		let child = self.region(at).child;
+		let next = from;
+		while next < to {
+			while child != 0 && self.region(child - 1).first < next {
+				child = self.region(child - 1).next;
+			}
+			if child != 0
+				&& self.region(child - 1).first == next
+				&& self.region(child - 1).end <= to
+			{
+				let inner = self.region(child - 1);
+				if inline && inner.kind == BINARY {
+					self.binary(child - 1, false);
+				} else {
+					self.emit(child - 1, kind);
+				}
+				next = inner.end;
+				child = inner.next;
+			} else {
+				self.token(next);
+				next = *self.atoms.try_index(next).unwrap();
+			}
+		}
+	}
 
-    mut method& emit(at: usize, parent: usize) {
-        let kind = self.region(at).kind;
-        if kind == BLOCK || kind == MEMBERS || kind == FIELDS || kind == FACTS || kind == LINES || kind == ARMS {
-            self.container(at, parent, false);
-        } else if kind == CALL || kind == PARAMS || kind == TUPLE || kind == ARRAY || kind == LITERAL || kind == PATTERN {
-            self.list(at);
-        } else if kind == CHAIN {
-            self.chain(at);
-        } else if kind == BINARY {
-            self.binary(at, true);
-        } else if kind == HEAD {
-            self.head(at);
-        } else if kind == CLAUSES {
-            self.clauses(at);
-        } else if kind == IF {
-            self.conditional(at, true);
-        } else if kind == ITEM {
-            self.item(at);
-        } else if kind == ARM {
-            self.arm(at);
+	mut method& emit(at: usize, parent: usize) {
+		let kind = self.region(at).kind;
+		if kind == BLOCK
+			|| kind == MEMBERS
+			|| kind == FIELDS
+			|| kind == FACTS
+			|| kind == LINES
+			|| kind == ARMS
+		{
+			self.container(at, parent, false);
+		} else if kind == CALL
+			|| kind == PARAMS
+			|| kind == TUPLE
+			|| kind == ARRAY
+			|| kind == LITERAL
+			|| kind == PATTERN
+		{
+			self.list(at);
+		} else if kind == CHAIN {
+			self.chain(at);
+		} else if kind == BINARY {
+			self.binary(at, true);
+		} else if kind == HEAD {
+			self.head(at);
+		} else if kind == CLAUSES {
+			self.clauses(at);
+		} else if kind == IF {
+			self.conditional(at, true);
+		} else if kind == ITEM {
+			self.item(at);
+		} else if kind == ARM {
+			self.arm(at);
+		} else {
+			self.walk(at);
+		}
+	}
 
-        } else {
-            self.walk(at);
-        }
-    }
+	method& children(at: usize) -> Vec(usize) {
+		let found = Vec(usize)::new();
+		let child = self.region(at).child;
+		while child != 0 {
+			found.push(child - 1);
+			child = self.region(child - 1).next;
+		}
+		found
+	}
 
-    method& children(at: usize) -> Vec(usize) {
-        let found = Vec(usize)::new();
-        let child = self.region(at).child;
-        while child != 0 {
-            found.push(child - 1);
-            child = self.region(child - 1).next;
-        }
-        found
-    }
+	method& only_tail(children: &Vec(usize)) -> bool {
+		if children.len != 1 {
+			return children.len == 0;
+		}
+		let statement = self.region(*children.try_index(0).unwrap());
+		let start = self.symbol(statement.first);
+		self.symbol(statement.end - 1) != ";" && start != "while" && start != "for"
+	}
 
-    method& only_tail(children: &Vec(usize)) -> bool {
-        if children.len != 1 {
-            return children.len == 0;
-        }
-        let statement = self.region(*children.try_index(0).unwrap());
-        let start = self.symbol(statement.first);
-        self.symbol(statement.end - 1) != ";" && start != "while" && start != "for"
-    }
+	method& forced_by_kind(at: usize, parent: usize, children: &Vec(usize)) -> bool {
+		let kind = self.region(at).kind;
+		if kind == LINES || kind == ARMS {
+			return true;
+		}
+		if kind != BLOCK {
+			return false;
+		}
+		if !self.only_tail(children) {
+			return true;
+		}
+		parent != IF && parent != CLOSURE && parent != ARM && parent != FORALL
+	}
 
-    method& forced_by_kind(at: usize, parent: usize, children: &Vec(usize)) -> bool {
-        let kind = self.region(at).kind;
-        if kind == LINES || kind == ARMS {
-            return true;
-        }
-        if kind != BLOCK {
-            return false;
-        }
-        if !self.only_tail(children) {
-            return true;
-        }
-        parent != IF && parent != CLOSURE && parent != ARM && parent != FORALL
-    }
+	mut method& container(at: usize, parent: usize, shared: bool) {
+		let region = self.region(at);
+		let open = region.first;
+		let close = region.end - 1;
+		let children = self.children(at);
+		let inside_from = *self.ends.try_index(open).unwrap();
+		let inside_to = *self.starts.try_index(close).unwrap();
+		if children.len == 0
+			&& !self.text.try_slice(inside_from, inside_to).unwrap().find_str(
+				"//"
+			).is_some()
+		{
+			self.tight(open, close);
+			return;
+		}
+		let sticky = self.newline_in(inside_from, *self.starts.try_index(open + 1).unwrap());
+		let forced = self.forced_by_kind(at, parent, &children);
+		let begin: usize = if shared { 0 } else { self.doc.add(BEGIN, 0, 0, 0) };
+		self.token(open);
+		self.doc.add(NEST, 0, 0, 0);
+		let hard = self.doc.hard;
+		let lines = Vec(usize)::new();
+		let next = open + 1;
+		let index: usize = 0;
+		while next < close {
+			let child: usize = if index < children.len {
+				*children.try_index(index).unwrap()
+			} else {
+				0
+			};
+			if index < children.len && self.region(child).first < next {
+				index += 1;
+			} else if index < children.len && self.region(child).first == next {
+				let blank = index != 0
+					&& self.blank_in(self.previous_end(), *self.starts.try_index(next).unwrap());
+				lines.push(self.separator(blank, LINE));
+				self.emit(child, region.kind);
+				next = self.region(child).end;
+				index += 1;
+			} else if self.symbol(next) == ";" || self.symbol(next) == "," {
+				next += 1;
+			} else {
+				self.token(next);
+				next = *self.atoms.try_index(next).unwrap();
+			}
+		}
+		let closing: usize = if index != 0 && self.trailing() { HARD } else { LINE };
+		self.doc.add(UNNEST, 0, 0, 0);
+		lines.push(self.line(closing));
+		self.token(close);
+		let breaks = forced || self.doc.hard > hard;
+		if shared {
+			self.collected.extend(&lines);
+			self.forced = self.forced || breaks;
+			self.pinned = self.pinned || sticky;
+			return;
+		}
+		if breaks {
+			self.doc.force(begin, &lines);
+		} else if sticky {
+			self.doc.pin(begin);
+		}
+		self.doc.add(END, 0, 0, 0);
+	}
 
-    mut method& container(at: usize, parent: usize, shared: bool) {
-        let region = self.region(at);
-        let open = region.first;
-        let close = region.end - 1;
-        let children = self.children(at);
-        let inside_from = *self.ends.try_index(open).unwrap();
-        let inside_to = *self.starts.try_index(close).unwrap();
-        if children.len == 0 && !self.text.try_slice(inside_from, inside_to).unwrap().find_str("//").is_some() {
-            self.tight(open, close);
-            return;
-        }
-        let sticky = self.newline_in(inside_from, *self.starts.try_index(open + 1).unwrap());
-        let forced = self.forced_by_kind(at, parent, &children);
-        let begin: usize = if shared { 0 } else { self.doc.add(BEGIN, 0, 0, 0) };
-        self.token(open);
-        self.doc.add(NEST, 0, 0, 0);
-        let hard = self.doc.hard;
-        let lines = Vec(usize)::new();
-        let next = open + 1;
-        let index: usize = 0;
-        while next < close {
-            let child: usize = if index < children.len { *children.try_index(index).unwrap() } else { 0 };
-            if index < children.len && self.region(child).first < next {
-                index += 1;
-            } else if index < children.len && self.region(child).first == next {
-                let blank = index != 0 && self.blank_in(self.previous_end(), *self.starts.try_index(next).unwrap());
-                lines.push(self.separator(blank, LINE));
-                self.emit(child, region.kind);
-                next = self.region(child).end;
-                index += 1;
-            } else if self.symbol(next) == ";" || self.symbol(next) == "," {
-                next += 1;
-            } else {
-                self.token(next);
-                next = *self.atoms.try_index(next).unwrap();
-            }
-        }
-        let closing: usize = if index != 0 && self.trailing() { HARD } else { LINE };
-        self.doc.add(UNNEST, 0, 0, 0);
-        lines.push(self.line(closing));
-        self.token(close);
-        let breaks = forced || self.doc.hard > hard;
-        if shared {
-            self.collected.extend(&lines);
-            self.forced = self.forced || breaks;
-            self.pinned = self.pinned || sticky;
-            return;
-        }
-        if breaks {
-            self.doc.force(begin, &lines);
-        } else if sticky {
-            self.doc.pin(begin);
-        }
-        self.doc.add(END, 0, 0, 0);
-    }
+	method& literal_only(element: Region) -> bool {
+		if element.child == 0 {
+			return false;
+		}
+		let chain = self.region(element.child - 1);
+		if chain.kind != CHAIN || chain.first != element.first || chain.end != element.end {
+			return false;
+		}
+		let child = chain.child;
+		while child != 0 {
+			let inner = self.region(child - 1);
+			if inner.kind == LITERAL && inner.end == element.end {
+				return true;
+			}
+			child = inner.next;
+		}
+		false
+	}
 
-    method& literal_only(element: Region) -> bool {
-        if element.child == 0 {
-            return false;
-        }
-        let chain = self.region(element.child - 1);
-        if chain.kind != CHAIN || chain.first != element.first || chain.end != element.end {
-            return false;
-        }
-        let child = chain.child;
-        while child != 0 {
-            let inner = self.region(child - 1);
-            if inner.kind == LITERAL && inner.end == element.end {
-                return true;
-            }
-            child = inner.next;
-        }
-        false
-    }
+	method& hugs(elements: &Vec(usize)) -> bool {
+		if elements.len == 1 && self.literal_only(self.region(*elements.try_index(0).unwrap())) {
+			return true;
+		}
+		for i in 0..elements.len {
+			let element = self.region(*elements.try_index(i).unwrap());
+			if element.child != 0 {
+				let inner = self.region(element.child - 1);
+				if inner.kind == CLOSURE && inner.first == element.first {
+					return true;
+				}
+			}
+		}
+		false
+	}
 
-    method& hugs(elements: &Vec(usize)) -> bool {
-        if elements.len == 1 && self.literal_only(self.region(*elements.try_index(0).unwrap())) {
-            return true;
-        }
-        for i in 0..elements.len {
-            let element = self.region(*elements.try_index(i).unwrap());
-            if element.child != 0 {
-                let inner = self.region(element.child - 1);
-                if inner.kind == CLOSURE && inner.first == element.first {
-                    return true;
-                }
-            }
-        }
-        false
-    }
+	mut method& list(at: usize) {
+		let region = self.region(at);
+		let open = region.first;
+		let close = region.end - 1;
+		let elements = Vec(usize)::new();
+		let all = self.children(at);
+		for i in 0..all.len {
+			if self.region(*all.try_index(i).unwrap()).kind == ELEMENT {
+				elements.push(*all.try_index(i).unwrap());
+			}
+		}
+		if elements.len == 0 {
+			self.tight(open, close);
+			return;
+		}
+		let brace = region.kind == LITERAL || region.kind == PATTERN;
+		if region.kind == ARRAY && self.atoms_only(&elements) {
+			self.fill(at, &elements);
+			return;
+		}
+		if self.hugs(&elements) {
+			self.token(open);
+			for i in 0..elements.len {
+				let element = *elements.try_index(i).unwrap();
+				self.emit(element, region.kind);
+				if i + 1 < elements.len {
+					self.token(self.region(element).end);
+				}
+			}
+			if elements.len == 1 && region.kind == TUPLE {
+				self.doc.add(COMMA, 1, 0, 0);
+			}
+			self.token(close);
+			return;
+		}
+		let begin = self.doc.add(BEGIN, 0, 0, 0);
+		let inside = self.text
+			.try_slice(*self.ends.try_index(open).unwrap(), *self.starts.try_index(close).unwrap())
+			.unwrap();
+		if inside.find_str(
+			"//"
+		).is_some()
+			|| (region.kind == PATTERN
+				&& self.newline_in(
+					*self.ends.try_index(open).unwrap(),
+					*self.starts.try_index(open + 1).unwrap(),
+				))
+		{
+			self.doc.pin(begin);
+		}
+		self.token(open);
+		self.doc.add(NEST, 0, 0, 0);
+		self.line(if brace { LINE } else { SOFT });
+		for i in 0..elements.len {
+			let element = *elements.try_index(i).unwrap();
+			self.emit(element, region.kind);
+			if i + 1 < elements.len {
+				self.token(self.region(element).end);
+				self.line(LINE);
+			}
+		}
+		if elements.len >= 2 {
+			self.doc.add(COMMA, 0, 0, 0);
+		} else if region.kind == TUPLE {
+			self.doc.add(COMMA, 1, 0, 0);
+		}
+		self.doc.add(UNNEST, 0, 0, 0);
+		self.line(if brace { LINE } else { SOFT });
+		self.token(close);
+		self.doc.add(END, 0, 0, 0);
+	}
 
-    mut method& list(at: usize) {
-        let region = self.region(at);
-        let open = region.first;
-        let close = region.end - 1;
-        let elements = Vec(usize)::new();
-        let all = self.children(at);
-        for i in 0..all.len {
-            if self.region(*all.try_index(i).unwrap()).kind == ELEMENT {
-                elements.push(*all.try_index(i).unwrap());
-            }
-        }
-        if elements.len == 0 {
-            self.tight(open, close);
-            return;
-        }
-        let brace = region.kind == LITERAL || region.kind == PATTERN;
-        if region.kind == ARRAY && self.atoms_only(&elements) {
-            self.fill(at, &elements);
-            return;
-        }
-        if self.hugs(&elements) {
-            self.token(open);
-            for i in 0..elements.len {
-                let element = *elements.try_index(i).unwrap();
-                self.emit(element, region.kind);
-                if i + 1 < elements.len {
-                    self.token(self.region(element).end);
-                }
-            }
-            if elements.len == 1 && region.kind == TUPLE {
-                self.doc.add(COMMA, 1, 0, 0);
-            }
-            self.token(close);
-            return;
-        }
-        let begin = self.doc.add(BEGIN, 0, 0, 0);
-        let inside = self.text.try_slice(*self.ends.try_index(open).unwrap(), *self.starts.try_index(close).unwrap()).unwrap();
-        if inside.find_str("//").is_some() || (region.kind == PATTERN && self.newline_in(*self.ends.try_index(open).unwrap(), *self.starts.try_index(open + 1).unwrap())) {
-            self.doc.pin(begin);
-        }
-        self.token(open);
-        self.doc.add(NEST, 0, 0, 0);
-        self.line(if brace { LINE } else { SOFT });
-        for i in 0..elements.len {
-            let element = *elements.try_index(i).unwrap();
-            self.emit(element, region.kind);
-            if i + 1 < elements.len {
-                self.token(self.region(element).end);
-                self.line(LINE);
-            }
-        }
-        if elements.len >= 2 {
-            self.doc.add(COMMA, 0, 0, 0);
-        } else if region.kind == TUPLE {
-            self.doc.add(COMMA, 1, 0, 0);
-        }
-        self.doc.add(UNNEST, 0, 0, 0);
-        self.line(if brace { LINE } else { SOFT });
-        self.token(close);
-        self.doc.add(END, 0, 0, 0);
-    }
+	method& atoms_only(elements: &Vec(usize)) -> bool {
+		for i in 0..elements.len {
+			let element = self.region(*elements.try_index(i).unwrap());
+			let start = if self.symbol(element.first) == "-" {
+				element.first + 1
+			} else {
+				element.first
+			};
+			if start >= element.end || element.end != *self.atoms.try_index(start).unwrap() {
+				return false;
+			}
+		}
+		true
+	}
 
-    method& atoms_only(elements: &Vec(usize)) -> bool {
-        for i in 0..elements.len {
-            let element = self.region(*elements.try_index(i).unwrap());
-            let start = if self.symbol(element.first) == "-" { element.first + 1 } else { element.first };
-            if start >= element.end || element.end != *self.atoms.try_index(start).unwrap() {
-                return false;
-            }
-        }
-        true
-    }
+	mut method& fill(at: usize, elements: &Vec(usize)) {
+		let region = self.region(at);
+		let first = self.region(*elements.try_index(0).unwrap()).first;
+		let pinned = self.newline_in(
+			*self.ends.try_index(region.first).unwrap(),
+			*self.starts.try_index(first).unwrap(),
+		);
+		let begin = self.doc.add(BEGIN, 0, 0, 0);
+		self.token(region.first);
+		self.doc.add(NEST, 0, 0, 0);
+		self.line(SOFT);
+		for i in 0..elements.len {
+			let element = self.region(*elements.try_index(i).unwrap());
+			self.walk(*elements.try_index(i).unwrap());
+			if i + 1 < elements.len {
+				self.token(element.end);
+				let next = self.region(*elements.try_index(i + 1).unwrap()).first;
+				if self.newline_in(
+					*self.ends.try_index(element.end).unwrap(),
+					*self.starts.try_index(next).unwrap(),
+				) {
+					pinned = true;
+					self.line(LINE);
+				} else {
+					let following = self.region(*elements.try_index(i + 1).unwrap());
+					let from = *self.starts.try_index(next).unwrap();
+					self.doc.add(
+						FILL,
+						0,
+						0,
+						self.width(from, *self.ends.try_index(following.end - 1).unwrap()) + 1,
+					);
+					self.fresh = true;
+				}
+			}
+		}
+		if elements.len >= 2 {
+			self.doc.add(COMMA, 0, 0, 0);
+		}
+		self.doc.add(UNNEST, 0, 0, 0);
+		self.line(SOFT);
+		self.token(region.end - 1);
+		if pinned {
+			self.doc.pin(begin);
+		}
+		self.doc.add(END, 0, 0, 0);
+	}
 
-    mut method& fill(at: usize, elements: &Vec(usize)) {
-        let region = self.region(at);
-        let first = self.region(*elements.try_index(0).unwrap()).first;
-        let pinned = self.newline_in(*self.ends.try_index(region.first).unwrap(), *self.starts.try_index(first).unwrap());
-        let begin = self.doc.add(BEGIN, 0, 0, 0);
-        self.token(region.first);
-        self.doc.add(NEST, 0, 0, 0);
-        self.line(SOFT);
-        for i in 0..elements.len {
-            let element = self.region(*elements.try_index(i).unwrap());
-            self.walk(*elements.try_index(i).unwrap());
-            if i + 1 < elements.len {
-                self.token(element.end);
-                let next = self.region(*elements.try_index(i + 1).unwrap()).first;
-                if self.newline_in(*self.ends.try_index(element.end).unwrap(), *self.starts.try_index(next).unwrap()) {
-                    pinned = true;
-                    self.line(LINE);
-                } else {
-                    let following = self.region(*elements.try_index(i + 1).unwrap());
-                    let from = *self.starts.try_index(next).unwrap();
-                    self.doc.add(FILL, 0, 0, self.width(from, *self.ends.try_index(following.end - 1).unwrap()) + 1);
-                    self.fresh = true;
-                }
-            }
-        }
-        if elements.len >= 2 {
-            self.doc.add(COMMA, 0, 0, 0);
-        }
-        self.doc.add(UNNEST, 0, 0, 0);
-        self.line(SOFT);
-        self.token(region.end - 1);
-        if pinned {
-            self.doc.pin(begin);
-        }
-        self.doc.add(END, 0, 0, 0);
-    }
+	method& calls_in(children: &Vec(usize), from: usize, to: usize) -> bool {
+		for i in 0..children.len {
+			let child = self.region(*children.try_index(i).unwrap());
+			if child.kind == CALL && child.first >= from && child.first < to {
+				return true;
+			}
+		}
+		false
+	}
 
-    method& calls_in(children: &Vec(usize), from: usize, to: usize) -> bool {
-        for i in 0..children.len {
-            let child = self.region(*children.try_index(i).unwrap());
-            if child.kind == CALL && child.first >= from && child.first < to {
-                return true;
-            }
-        }
-        false
-    }
+	mut method& chain(at: usize) {
+		let region = self.region(at);
+		let children = self.children(at);
+		let dots = Vec(usize)::new();
+		let next = region.first;
+		let index: usize = 0;
+		while next < region.end {
+			if index < children.len
+				&& self.region(*children.try_index(index).unwrap()).first <= next
+			{
+				let child = self.region(*children.try_index(index).unwrap());
+				if child.first == next {
+					next = child.end;
+				}
+				index += 1;
+			} else {
+				if self.symbol(next) == "." && self.tokens.try_index(next).unwrap().kind == PUNCT {
+					dots.push(next);
+				}
+				next = *self.atoms.try_index(next).unwrap();
+			}
+		}
+		let breaks = Vec(usize)::new();
+		for i in 0..dots.len {
+			let from = *dots.try_index(i).unwrap();
+			let to = if i + 1 < dots.len { *dots.try_index(i + 1).unwrap() } else { region.end };
+			if self.calls_in(&children, from, to) {
+				breaks.push(from);
+			}
+		}
+		if breaks.len < 2 {
+			self.walk(at);
+			return;
+		}
+		let first_break = *breaks.try_index(0).unwrap();
+		let joined = first_break == region.first + 1
+			&& self.width(
+				*self.starts.try_index(region.first).unwrap(),
+				*self.ends.try_index(region.first).unwrap(),
+			)
+				<= 4;
+		let start: usize = if joined { 1 } else { 0 };
+		let head_end = *breaks.try_index(start).unwrap();
+		self.doc.add(BEGIN, 0, 0, 0);
+		self.walk_range(at, region.first, head_end, false);
+		self.doc.add(NEST, 0, 0, 0);
+		for i in start..breaks.len {
+			self.line(SOFT);
+			let to = if i + 1 < breaks.len {
+				*breaks.try_index(i + 1).unwrap()
+			} else {
+				region.end
+			};
+			self.walk_range(at, *breaks.try_index(i).unwrap(), to, false);
+		}
+		self.doc.add(UNNEST, 0, 0, 0);
+		self.doc.add(END, 0, 0, 0);
+	}
 
-    mut method& chain(at: usize) {
-        let region = self.region(at);
-        let children = self.children(at);
-        let dots = Vec(usize)::new();
-        let next = region.first;
-        let index: usize = 0;
-        while next < region.end {
-            if index < children.len && self.region(*children.try_index(index).unwrap()).first <= next {
-                let child = self.region(*children.try_index(index).unwrap());
-                if child.first == next {
-                    next = child.end;
-                }
-                index += 1;
-            } else {
-                if self.symbol(next) == "." && self.tokens.try_index(next).unwrap().kind == PUNCT {
-                    dots.push(next);
-                }
-                next = *self.atoms.try_index(next).unwrap();
-            }
-        }
-        let breaks = Vec(usize)::new();
-        for i in 0..dots.len {
-            let from = *dots.try_index(i).unwrap();
-            let to = if i + 1 < dots.len { *dots.try_index(i + 1).unwrap() } else { region.end };
-            if self.calls_in(&children, from, to) {
-                breaks.push(from);
-            }
-        }
-        if breaks.len < 2 {
-            self.walk(at);
-            return;
-        }
-        let first_break = *breaks.try_index(0).unwrap();
-        let joined = first_break == region.first + 1 && self.width(*self.starts.try_index(region.first).unwrap(), *self.ends.try_index(region.first).unwrap()) <= 4;
-        let start: usize = if joined { 1 } else { 0 };
-        let head_end = *breaks.try_index(start).unwrap();
-        self.doc.add(BEGIN, 0, 0, 0);
-        self.walk_range(at, region.first, head_end, false);
-        self.doc.add(NEST, 0, 0, 0);
-        for i in start..breaks.len {
-            self.line(SOFT);
-            let to = if i + 1 < breaks.len { *breaks.try_index(i + 1).unwrap() } else { region.end };
-            self.walk_range(at, *breaks.try_index(i).unwrap(), to, false);
-        }
-        self.doc.add(UNNEST, 0, 0, 0);
-        self.doc.add(END, 0, 0, 0);
-    }
+	method& gather(at: usize, operators: &mut Vec(usize), parts: &mut Vec(usize)) {
+		let region = self.region(at);
+		let operator = region.extra;
+		let tier = level(self.tokens.try_index(operator).unwrap().operator);
+		let left = region.child;
+		let flattened = false;
+		if left != 0 {
+			let inner = self.region(left - 1);
+			if inner.kind == BINARY
+				&& inner.first == region.first
+				&& inner.end == operator
+				&& level(self.tokens.try_index(inner.extra).unwrap().operator) == tier
+			{
+				self.gather(left - 1, operators, parts);
+				flattened = true;
+			}
+		}
+		if !flattened {
+			parts.push(at);
+			parts.push(region.first);
+			parts.push(operator);
+		}
+		operators.push(operator);
+		parts.push(at);
+		parts.push(operator + 1);
+		parts.push(region.end);
+	}
 
-    method& gather(at: usize, operators: &mut Vec(usize), parts: &mut Vec(usize)) {
-        let region = self.region(at);
-        let operator = region.extra;
-        let tier = level(self.tokens.try_index(operator).unwrap().operator);
-        let left = region.child;
-        let flattened = false;
-        if left != 0 {
-            let inner = self.region(left - 1);
-            if inner.kind == BINARY && inner.first == region.first && inner.end == operator && level(self.tokens.try_index(inner.extra).unwrap().operator) == tier {
-                self.gather(left - 1, operators, parts);
-                flattened = true;
-            }
-        }
-        if !flattened {
-            parts.push(at);
-            parts.push(region.first);
-            parts.push(operator);
-        }
-        operators.push(operator);
-        parts.push(at);
-        parts.push(operator + 1);
-        parts.push(region.end);
-    }
+	mut method& binary(at: usize, own: bool) {
+		let operators = Vec(usize)::new();
+		let parts = Vec(usize)::new();
+		self.gather(at, &mut operators, &mut parts);
+		if own {
+			self.doc.add(BEGIN, 0, 0, 0);
+		}
+		self.part(&parts, 0);
+		self.doc.add(NEST, 0, 0, 0);
+		for i in 0..operators.len {
+			self.line(LINE);
+			self.token(*operators.try_index(i).unwrap());
+			self.part(&parts, i + 1);
+		}
+		self.doc.add(UNNEST, 0, 0, 0);
+		if own {
+			self.doc.add(END, 0, 0, 0);
+		}
+	}
 
-    mut method& binary(at: usize, own: bool) {
-        let operators = Vec(usize)::new();
-        let parts = Vec(usize)::new();
-        self.gather(at, &mut operators, &mut parts);
-        if own {
-            self.doc.add(BEGIN, 0, 0, 0);
-        }
-        self.part(&parts, 0);
-        self.doc.add(NEST, 0, 0, 0);
-        for i in 0..operators.len {
-            self.line(LINE);
-            self.token(*operators.try_index(i).unwrap());
-            self.part(&parts, i + 1);
-        }
-        self.doc.add(UNNEST, 0, 0, 0);
-        if own {
-            self.doc.add(END, 0, 0, 0);
-        }
-    }
+	mut method& part(parts: &Vec(usize), index: usize) {
+		let base = index * 3;
+		self.walk_range(
+			*parts.try_index(base).unwrap(),
+			*parts.try_index(base + 1).unwrap(),
+			*parts.try_index(base + 2).unwrap(),
+			false,
+		);
+	}
 
-    mut method& part(parts: &Vec(usize), index: usize) {
-        let base = index * 3;
-        self.walk_range(*parts.try_index(base).unwrap(), *parts.try_index(base + 1).unwrap(), *parts.try_index(base + 2).unwrap(), false);
-    }
+	mut method& head(at: usize) {
+		let children = self.children(at);
+		let binary = false;
+		for i in 0..children.len {
+			binary = binary || self.region(*children.try_index(i).unwrap()).kind == BINARY;
+		}
+		if !binary {
+			self.walk(at);
+			return;
+		}
+		let region = self.region(at);
+		self.doc.add(BEGIN, 0, 0, 0);
+		self.walk_range(at, region.first, region.end, true);
+		self.line(LINE);
+		self.doc.add(END, 0, 0, 0);
+	}
 
-    mut method& head(at: usize) {
-        let children = self.children(at);
-        let binary = false;
-        for i in 0..children.len {
-            binary = binary || self.region(*children.try_index(i).unwrap()).kind == BINARY;
-        }
-        if !binary {
-            self.walk(at);
-            return;
-        }
-        let region = self.region(at);
-        self.doc.add(BEGIN, 0, 0, 0);
-        self.walk_range(at, region.first, region.end, true);
-        self.line(LINE);
-        self.doc.add(END, 0, 0, 0);
-    }
+	mut method& clauses(at: usize) {
+		let region = self.region(at);
+		let sticky = region.first > 0
+			&& self.newline_in(
+				*self.ends.try_index(region.first - 1).unwrap(),
+				*self.starts.try_index(region.first).unwrap(),
+			);
+		let children = self.children(at);
+		let lines = Vec(usize)::new();
+		let begin = self.doc.add(BEGIN, 0, 0, 0);
+		self.doc.add(NEST, 0, 0, 0);
+		for i in 0..children.len {
+			lines.push(self.line(LINE));
+			self.emit(*children.try_index(i).unwrap(), CLAUSES);
+		}
+		self.doc.add(UNNEST, 0, 0, 0);
+		if region.end < self.tokens.len && self.symbol(region.end) == "\{" {
+			lines.push(self.line(LINE));
+		}
+		if sticky {
+			self.doc.pin(begin);
+		}
+		self.doc.add(END, 0, 0, 0);
+	}
 
-    mut method& clauses(at: usize) {
-        let region = self.region(at);
-        let sticky = region.first > 0 && self.newline_in(*self.ends.try_index(region.first - 1).unwrap(), *self.starts.try_index(region.first).unwrap());
-        let children = self.children(at);
-        let lines = Vec(usize)::new();
-        let begin = self.doc.add(BEGIN, 0, 0, 0);
-        self.doc.add(NEST, 0, 0, 0);
-        for i in 0..children.len {
-            lines.push(self.line(LINE));
-            self.emit(*children.try_index(i).unwrap(), CLAUSES);
-        }
-        self.doc.add(UNNEST, 0, 0, 0);
-        if region.end < self.tokens.len && self.symbol(region.end) == "\{" {
-            lines.push(self.line(LINE));
-        }
-        if sticky {
-            self.doc.pin(begin);
-        }
-        self.doc.add(END, 0, 0, 0);
-    }
+	mut method& conditional(at: usize, top: bool) {
+		let saved = Vec(usize)::new();
+		let was_forced = self.forced;
+		let was_pinned = self.pinned;
+		let hard = self.doc.hard;
+		let begin: usize = 0;
+		if top {
+			saved = self.collected.take();
+			self.forced = false;
+			self.pinned = false;
+			begin = self.doc.add(BEGIN, 0, 0, 0);
+		}
+		let region = self.region(at);
+		let child = region.child;
+		let next = region.first;
+		while next < region.end {
+			while child != 0 && self.region(child - 1).first < next {
+				child = self.region(child - 1).next;
+			}
+			if child != 0 && self.region(child - 1).first == next {
+				let inner = self.region(child - 1);
+				if inner.kind == BLOCK {
+					self.container(child - 1, IF, true);
+				} else if inner.kind == IF {
+					self.conditional(child - 1, false);
+				} else {
+					self.emit(child - 1, IF);
+				}
+				next = inner.end;
+				child = inner.next;
+			} else {
+				self.token(next);
+				next = *self.atoms.try_index(next).unwrap();
+			}
+		}
+		if !top {
+			return;
+		}
+		if self.forced || self.doc.hard > hard {
+			self.doc.force(begin, &self.collected);
+		} else if self.pinned {
+			self.doc.pin(begin);
+		}
+		self.doc.add(END, 0, 0, 0);
+		self.collected = saved;
+		self.forced = was_forced;
+		self.pinned = was_pinned;
+	}
 
-    mut method& conditional(at: usize, top: bool) {
-        let saved = Vec(usize)::new();
-        let was_forced = self.forced;
-        let was_pinned = self.pinned;
-        let hard = self.doc.hard;
-        let begin: usize = 0;
-        if top {
-            saved = self.collected.take();
-            self.forced = false;
-            self.pinned = false;
-            begin = self.doc.add(BEGIN, 0, 0, 0);
-        }
-        let region = self.region(at);
-        let child = region.child;
-        let next = region.first;
-        while next < region.end {
-            while child != 0 && self.region(child - 1).first < next {
-                child = self.region(child - 1).next;
-            }
-            if child != 0 && self.region(child - 1).first == next {
-                let inner = self.region(child - 1);
-                if inner.kind == BLOCK {
-                    self.container(child - 1, IF, true);
-                } else if inner.kind == IF {
-                    self.conditional(child - 1, false);
-                } else {
-                    self.emit(child - 1, IF);
-                }
-                next = inner.end;
-                child = inner.next;
-            } else {
-                self.token(next);
-                next = *self.atoms.try_index(next).unwrap();
-            }
-        }
-        if !top {
-            return;
-        }
-        if self.forced || self.doc.hard > hard {
-            self.doc.force(begin, &self.collected);
-        } else if self.pinned {
-            self.doc.pin(begin);
-        }
-        self.doc.add(END, 0, 0, 0);
-        self.collected = saved;
-        self.forced = was_forced;
-        self.pinned = was_pinned;
-    }
+	mut method& item(at: usize) {
+		let region = self.region(at);
+		if self.symbol(region.first) == "#" && region.first + 4 < region.end {
+			self.walk_range(at, region.first, region.first + 4, false);
+			self.line(HARD);
+			self.walk_range(at, region.first + 4, region.end, false);
+		} else {
+			self.walk(at);
+		}
+	}
 
-    mut method& item(at: usize) {
-        let region = self.region(at);
-        if self.symbol(region.first) == "#" && region.first + 4 < region.end {
-            self.walk_range(at, region.first, region.first + 4, false);
-            self.line(HARD);
-            self.walk_range(at, region.first + 4, region.end, false);
-        } else {
-            self.walk(at);
-        }
-    }
-
-    mut method& arm(at: usize) {
-        self.walk(at);
-        let region = self.region(at);
-        let children = self.children(at);
-        let block = false;
-        for i in 0..children.len {
-            let child = self.region(*children.try_index(i).unwrap());
-            block = block || (child.kind == BLOCK && child.end == region.end);
-        }
-        if !block {
-            self.doc.add(COMMA, 1, 0, 0);
-        }
-    }
+	mut method& arm(at: usize) {
+		self.walk(at);
+		let region = self.region(at);
+		let children = self.children(at);
+		let block = false;
+		for i in 0..children.len {
+			let child = self.region(*children.try_index(i).unwrap());
+			block = block || (child.kind == BLOCK && child.end == region.end);
+		}
+		if !block {
+			self.doc.add(COMMA, 1, 0, 0);
+		}
+	}
 }
 
 fn is_word(byte: u8) -> bool {
-    (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || byte == '_' || is_digit(byte)
+	(byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || byte == '_' || is_digit(byte)
 }
 
 fn formatted(path: str, text: str) -> String {
-    let parsed = Parsed::of(path, text);
-    let formatter = Formatter::new(&parsed, text);
-    formatter.all()
+	let parsed = Parsed::of(path, text);
+	let formatter = Formatter::new(&parsed, text);
+	formatter.all()
 }

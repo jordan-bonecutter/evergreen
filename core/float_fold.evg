@@ -1,269 +1,291 @@
 use core::bytes::little_endian;
 
 ideal fn fraction_bits(bytes: Integer) -> Integer {
-    if bytes == 8 { 52 } else { 23 }
+	if bytes == 8 { 52 } else { 23 }
 }
 
 ideal fn highest(bytes: Integer) -> Integer {
-    if bytes == 8 { 2047 } else { 255 }
+	if bytes == 8 { 2047 } else { 255 }
 }
 
 ideal fn top(bytes: Integer) -> Integer {
-    1 << (8 * bytes - 1)
+	1 << (8 * bytes - 1)
 }
 
 ideal fn exponent(bits: Integer, bytes: Integer) -> Integer {
-    (bits >> fraction_bits(bytes)) & highest(bytes)
+	(bits >> fraction_bits(bytes)) & highest(bytes)
 }
 
 ideal fn finite(bits: Integer, bytes: Integer) -> Boolean {
-    exponent(bits, bytes) != highest(bytes)
+	exponent(bits, bytes) != highest(bytes)
 }
 
 ideal fn negative(bits: Integer, bytes: Integer) -> Boolean {
-    bits >= top(bytes)
+	bits >= top(bytes)
 }
 
 ideal fn mantissa(bits: Integer, bytes: Integer) -> Integer {
-    let fraction = bits & ((1 << fraction_bits(bytes)) - 1);
-    if exponent(bits, bytes) == 0 { fraction } else { fraction | (1 << fraction_bits(bytes)) }
+	let fraction = bits & ((1 << fraction_bits(bytes)) - 1);
+	if exponent(bits, bytes) == 0 { fraction } else { fraction | (1 << fraction_bits(bytes)) }
 }
 
 ideal fn scale(bits: Integer, bytes: Integer) -> Integer {
-    let stored = exponent(bits, bytes);
-    (if stored == 0 { 1 } else { stored }) - highest(bytes) / 2 - fraction_bits(bytes)
+	let stored = exponent(bits, bytes);
+	(if stored == 0 { 1 } else { stored }) - highest(bytes) / 2 - fraction_bits(bytes)
 }
 
 ideal fn length(value: Integer) -> Integer {
-    let bits: Integer = 0;
-    while (value >> bits) != 0 {
-        bits = bits + 1;
-    }
-    bits
+	let bits: Integer = 0;
+	while (value >> bits) != 0 {
+		bits = bits + 1;
+	}
+	bits
 }
 
 ideal fn zero(minus: Boolean, bytes: Integer) -> list(Byte) {
-    little_endian(if minus { top(bytes) } else { 0 }, bytes)
+	little_endian(if minus { top(bytes) } else { 0 }, bytes)
 }
 
-ideal fn rounded(minus: Boolean, value: Integer, power: Integer, more: Boolean, bytes: Integer) -> list(Byte) {
-    let wide = fraction_bits(bytes);
-    let lowest = 1 - highest(bytes) / 2 - wide;
-    let reach = power + length(value) - wide - 1;
-    let last = if reach > lowest { reach } else { lowest };
-    let drop = last - power;
-    if drop > length(value) + 1 {
-        return zero(minus, bytes);
-    }
-    if drop <= 0 && more {
-        return [];
-    }
-    let kept = if drop > 0 { value >> drop } else { value << (0 - drop) };
-    if drop > 0 {
-        let rest = value & ((1 << drop) - 1);
-        let half = 1 << (drop - 1);
-        if rest > half || (rest == half && (more || kept & 1 == 1)) {
-            kept = kept + 1;
-        }
-    }
-    if (kept >> (wide + 1)) != 0 {
-        kept = kept >> 1;
-        last = last + 1;
-    }
-    let stored = if (kept >> wide) == 0 { 0 } else { last + wide + highest(bytes) / 2 };
-    if stored >= highest(bytes) {
-        return [];
-    }
-    little_endian((if minus { top(bytes) } else { 0 }) | (stored << wide) | (kept & ((1 << wide) - 1)), bytes)
+ideal fn rounded(
+	minus: Boolean,
+	value: Integer,
+	power: Integer,
+	more: Boolean,
+	bytes: Integer,
+) -> list(Byte) {
+	let wide = fraction_bits(bytes);
+	let lowest = 1 - highest(bytes) / 2 - wide;
+	let reach = power + length(value) - wide - 1;
+	let last = if reach > lowest { reach } else { lowest };
+	let drop = last - power;
+	if drop > length(value) + 1 {
+		return zero(minus, bytes);
+	}
+	if drop <= 0 && more {
+		return [];
+	}
+	let kept = if drop > 0 { value >> drop } else { value << (0 - drop) };
+	if drop > 0 {
+		let rest = value & ((1 << drop) - 1);
+		let half = 1 << (drop - 1);
+		if rest > half || (rest == half && (more || kept & 1 == 1)) {
+			kept = kept + 1;
+		}
+	}
+	if (kept >> (wide + 1)) != 0 {
+		kept = kept >> 1;
+		last = last + 1;
+	}
+	let stored = if (kept >> wide) == 0 { 0 } else { last + wide + highest(bytes) / 2 };
+	if stored >= highest(bytes) {
+		return [];
+	}
+	little_endian(
+		(if minus { top(bytes) } else { 0 }) | (stored << wide) | (kept & ((1 << wide) - 1)),
+		bytes,
+	)
 }
 
 ideal fn signed_mantissa(bits: Integer, bytes: Integer) -> Integer {
-    if negative(bits, bytes) { 0 - mantissa(bits, bytes) } else { mantissa(bits, bytes) }
+	if negative(bits, bytes) { 0 - mantissa(bits, bytes) } else { mantissa(bits, bytes) }
 }
 
 ideal fn magnitude(value: Integer) -> Integer {
-    if value < 0 { 0 - value } else { value }
+	if value < 0 { 0 - value } else { value }
 }
 
 ideal fn added(a: Integer, b: Integer, bytes: Integer) -> list(Byte) {
-    if !finite(a, bytes) || !finite(b, bytes) {
-        return [];
-    }
-    if mantissa(a, bytes) == 0 && mantissa(b, bytes) == 0 {
-        return zero(negative(a, bytes) && negative(b, bytes), bytes);
-    }
-    if mantissa(a, bytes) == 0 {
-        return little_endian(b, bytes);
-    }
-    if mantissa(b, bytes) == 0 {
-        return little_endian(a, bytes);
-    }
-    let apart = scale(a, bytes) - scale(b, bytes);
-    if apart > 64 {
-        return far(a, b, bytes);
-    }
-    if apart < -64 {
-        return far(b, a, bytes);
-    }
-    let power = if apart > 0 { scale(b, bytes) } else { scale(a, bytes) };
-    let total = (signed_mantissa(a, bytes) << (scale(a, bytes) - power)) + (signed_mantissa(b, bytes) << (scale(b, bytes) - power));
-    if total == 0 {
-        return zero(false, bytes);
-    }
-    rounded(total < 0, magnitude(total), power, false, bytes)
+	if !finite(a, bytes) || !finite(b, bytes) {
+		return [];
+	}
+	if mantissa(a, bytes) == 0 && mantissa(b, bytes) == 0 {
+		return zero(negative(a, bytes) && negative(b, bytes), bytes);
+	}
+	if mantissa(a, bytes) == 0 {
+		return little_endian(b, bytes);
+	}
+	if mantissa(b, bytes) == 0 {
+		return little_endian(a, bytes);
+	}
+	let apart = scale(a, bytes) - scale(b, bytes);
+	if apart > 64 {
+		return far(a, b, bytes);
+	}
+	if apart < -64 {
+		return far(b, a, bytes);
+	}
+	let power = if apart > 0 { scale(b, bytes) } else { scale(a, bytes) };
+	let total = (signed_mantissa(a, bytes) << (scale(a, bytes) - power))
+		+ (signed_mantissa(b, bytes) << (scale(b, bytes) - power));
+	if total == 0 {
+		return zero(false, bytes);
+	}
+	rounded(total < 0, magnitude(total), power, false, bytes)
 }
 
 ideal fn far(large: Integer, small: Integer, bytes: Integer) -> list(Byte) {
-    let together = negative(large, bytes) == negative(small, bytes);
-    let value = (mantissa(large, bytes) << 2) - (if together { 0 } else { 1 });
-    rounded(negative(large, bytes), value, scale(large, bytes) - 2, true, bytes)
+	let together = negative(large, bytes) == negative(small, bytes);
+	let value = (mantissa(large, bytes) << 2) - (if together { 0 } else { 1 });
+	rounded(negative(large, bytes), value, scale(large, bytes) - 2, true, bytes)
 }
 
 ideal fn sum(bytes: Integer) -> fn {
-    ideal fn(a: Integer, b: Integer) -> list(Byte) {
-        added(a, b, bytes)
-    }
+	ideal fn(a: Integer, b: Integer) -> list(Byte) {
+		added(a, b, bytes)
+	}
 }
 
 ideal fn difference(bytes: Integer) -> fn {
-    ideal fn(a: Integer, b: Integer) -> list(Byte) {
-        added(a, b ^ top(bytes), bytes)
-    }
+	ideal fn(a: Integer, b: Integer) -> list(Byte) {
+		added(a, b ^ top(bytes), bytes)
+	}
 }
 
 ideal fn product(bytes: Integer) -> fn {
-    ideal fn(a: Integer, b: Integer) -> list(Byte) {
-        if !finite(a, bytes) || !finite(b, bytes) {
-            return [];
-        }
-        let minus = negative(a, bytes) != negative(b, bytes);
-        let value = mantissa(a, bytes) * mantissa(b, bytes);
-        if value == 0 {
-            return zero(minus, bytes);
-        }
-        rounded(minus, value, scale(a, bytes) + scale(b, bytes), false, bytes)
-    }
+	ideal fn(a: Integer, b: Integer) -> list(Byte) {
+		if !finite(a, bytes) || !finite(b, bytes) {
+			return [];
+		}
+		let minus = negative(a, bytes) != negative(b, bytes);
+		let value = mantissa(a, bytes) * mantissa(b, bytes);
+		if value == 0 {
+			return zero(minus, bytes);
+		}
+		rounded(minus, value, scale(a, bytes) + scale(b, bytes), false, bytes)
+	}
 }
 
 ideal fn quotient(bytes: Integer) -> fn {
-    ideal fn(a: Integer, b: Integer) -> list(Byte) {
-        if !finite(a, bytes) || !finite(b, bytes) || mantissa(b, bytes) == 0 {
-            return [];
-        }
-        let minus = negative(a, bytes) != negative(b, bytes);
-        if mantissa(a, bytes) == 0 {
-            return zero(minus, bytes);
-        }
-        let above = fraction_bits(bytes) + 1 - length(mantissa(a, bytes));
-        let below = fraction_bits(bytes) + 1 - length(mantissa(b, bytes));
-        let divided = mantissa(a, bytes) << (above + 64);
-        let by = mantissa(b, bytes) << below;
-        rounded(minus, divided / by, scale(a, bytes) - above - 64 - scale(b, bytes) + below, divided % by != 0, bytes)
-    }
+	ideal fn(a: Integer, b: Integer) -> list(Byte) {
+		if !finite(a, bytes) || !finite(b, bytes) || mantissa(b, bytes) == 0 {
+			return [];
+		}
+		let minus = negative(a, bytes) != negative(b, bytes);
+		if mantissa(a, bytes) == 0 {
+			return zero(minus, bytes);
+		}
+		let above = fraction_bits(bytes) + 1 - length(mantissa(a, bytes));
+		let below = fraction_bits(bytes) + 1 - length(mantissa(b, bytes));
+		let divided = mantissa(a, bytes) << (above + 64);
+		let by = mantissa(b, bytes) << below;
+		rounded(
+			minus,
+			divided / by,
+			scale(a, bytes) - above - 64 - scale(b, bytes) + below,
+			divided % by != 0,
+			bytes,
+		)
+	}
 }
 
 ideal fn negated(bytes: Integer) -> fn {
-    ideal fn(a: Integer) -> Integer {
-        a ^ top(bytes)
-    }
+	ideal fn(a: Integer) -> Integer {
+		a ^ top(bytes)
+	}
 }
 
 ideal fn absolute(bytes: Integer) -> fn {
-    ideal fn(a: Integer) -> Integer {
-        a & (top(bytes) - 1)
-    }
+	ideal fn(a: Integer) -> Integer {
+		a & (top(bytes) - 1)
+	}
 }
 
 ideal fn missing(bits: Integer, bytes: Integer) -> Boolean {
-    !finite(bits, bytes) && (bits & ((1 << fraction_bits(bytes)) - 1)) != 0
+	!finite(bits, bytes) && (bits & ((1 << fraction_bits(bytes)) - 1)) != 0
 }
 
 ideal fn place(bits: Integer, bytes: Integer) -> Integer {
-    let size = bits & (top(bytes) - 1);
-    if negative(bits, bytes) { 0 - size } else { size }
+	let size = bits & (top(bytes) - 1);
+	if negative(bits, bytes) { 0 - size } else { size }
 }
 
 ideal fn ordered(B: type, bytes: Integer, below: Boolean, level: Boolean, above: Boolean) -> fn {
-    ideal fn(a: Integer, b: Integer) -> list(Byte) {
-        if missing(a, bytes) || missing(b, bytes) {
-            return [];
-        }
-        let left = place(a, bytes);
-        let right = place(b, bytes);
-        B::from_literal(if left < right { below } else if left == right { level } else { above })
-    }
+	ideal fn(a: Integer, b: Integer) -> list(Byte) {
+		if missing(a, bytes) || missing(b, bytes) {
+			return [];
+		}
+		let left = place(a, bytes);
+		let right = place(b, bytes);
+		B::from_literal(if left < right { below } else if left == right { level } else { above })
+	}
 }
 
 ideal fn lesser(bytes: Integer, least: Boolean) -> fn {
-    ideal fn(a: Integer, b: Integer) -> list(Byte) {
-        if missing(a, bytes) || missing(b, bytes) || place(a, bytes) == place(b, bytes) {
-            return [];
-        }
-        little_endian(if (place(a, bytes) < place(b, bytes)) == least { a } else { b }, bytes)
-    }
+	ideal fn(a: Integer, b: Integer) -> list(Byte) {
+		if missing(a, bytes) || missing(b, bytes) || place(a, bytes) == place(b, bytes) {
+			return [];
+		}
+		little_endian(if (place(a, bytes) < place(b, bytes)) == least { a } else { b }, bytes)
+	}
 }
 
 ideal fn whole_root(value: Integer) -> Integer {
-    let root: Integer = 0;
-    let bit: Integer = 1 << 56;
-    while bit != 0 {
-        if (root + bit) * (root + bit) <= value {
-            root = root + bit;
-        }
-        bit = bit >> 1;
-    }
-    root
+	let root: Integer = 0;
+	let bit: Integer = 1 << 56;
+	while bit != 0 {
+		if (root + bit) * (root + bit) <= value {
+			root = root + bit;
+		}
+		bit = bit >> 1;
+	}
+	root
 }
 
 ideal fn root(bytes: Integer) -> fn {
-    ideal fn(a: Integer) -> list(Byte) {
-        if !finite(a, bytes) || (negative(a, bytes) && mantissa(a, bytes) != 0) {
-            return [];
-        }
-        if mantissa(a, bytes) == 0 {
-            return little_endian(a, bytes);
-        }
-        let odd = (scale(a, bytes) + 4096) % 2;
-        let value = mantissa(a, bytes) << (58 + odd);
-        let found = whole_root(value);
-        rounded(false, found, (scale(a, bytes) - 58 - odd) / 2, found * found != value, bytes)
-    }
+	ideal fn(a: Integer) -> list(Byte) {
+		if !finite(a, bytes) || (negative(a, bytes) && mantissa(a, bytes) != 0) {
+			return [];
+		}
+		if mantissa(a, bytes) == 0 {
+			return little_endian(a, bytes);
+		}
+		let odd = (scale(a, bytes) + 4096) % 2;
+		let value = mantissa(a, bytes) << (58 + odd);
+		let found = whole_root(value);
+		rounded(false, found, (scale(a, bytes) - 58 - odd) / 2, found * found != value, bytes)
+	}
 }
 
 ideal fn truncated(bytes: Integer, size: Integer) -> fn {
-    ideal fn(a: Integer) -> list(Byte) {
-        let power = scale(a, bytes);
-        if !finite(a, bytes) || power > 11 {
-            return [];
-        }
-        let whole = if power >= 0 { mantissa(a, bytes) << power } else if power < -64 { 0 } else { mantissa(a, bytes) >> (0 - power) };
-        if whole >= (1 << (8 * size - 1)) || (whole != 0 && negative(a, bytes)) {
-            return [];
-        }
-        little_endian(whole, size)
-    }
+	ideal fn(a: Integer) -> list(Byte) {
+		let power = scale(a, bytes);
+		if !finite(a, bytes) || power > 11 {
+			return [];
+		}
+		let whole = if power >= 0 {
+			mantissa(a, bytes) << power
+		} else if power < -64 {
+			0
+		} else {
+			mantissa(a, bytes) >> (0 - power)
+		};
+		if whole >= (1 << (8 * size - 1)) || (whole != 0 && negative(a, bytes)) {
+			return [];
+		}
+		little_endian(whole, size)
+	}
 }
 
 ideal fn floated(bytes: Integer, signed: Boolean, size: Integer) -> fn {
-    ideal fn(a: Integer) -> list(Byte) {
-        let half = 1 << (8 * bytes - 1);
-        let minus = signed && a >= half;
-        let value = if minus { 2 * half - a } else { a };
-        if value == 0 {
-            return zero(false, size);
-        }
-        rounded(minus, value, 0, false, size)
-    }
+	ideal fn(a: Integer) -> list(Byte) {
+		let half = 1 << (8 * bytes - 1);
+		let minus = signed && a >= half;
+		let value = if minus { 2 * half - a } else { a };
+		if value == 0 {
+			return zero(false, size);
+		}
+		rounded(minus, value, 0, false, size)
+	}
 }
 
 ideal fn resized(bytes: Integer) -> fn {
-    ideal fn(a: Integer) -> list(Byte) {
-        if !finite(a, bytes) {
-            return [];
-        }
-        if mantissa(a, bytes) == 0 {
-            return zero(negative(a, bytes), 12 - bytes);
-        }
-        rounded(negative(a, bytes), mantissa(a, bytes), scale(a, bytes), false, 12 - bytes)
-    }
+	ideal fn(a: Integer) -> list(Byte) {
+		if !finite(a, bytes) {
+			return [];
+		}
+		if mantissa(a, bytes) == 0 {
+			return zero(negative(a, bytes), 12 - bytes);
+		}
+		rounded(negative(a, bytes), mantissa(a, bytes), scale(a, bytes), false, 12 - bytes)
+	}
 }
