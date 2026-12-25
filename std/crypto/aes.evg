@@ -1,0 +1,96 @@
+use std::crypto::aes_planes::blocks;
+use std::crypto::aes_planes::mix_columns;
+use std::crypto::aes_planes::planes;
+use std::crypto::aes_planes::shift_rows;
+use std::crypto::aes_planes::sub_bytes;
+
+type Aes = struct {
+	rounds: usize;
+	keys: array(u64, 120);
+} where {
+	fact keyed = self.rounds <= 14;
+};
+
+impl Aes {
+	fn new(key: str) -> Self where key.len == 16 || key.len == 32 {
+		if key.len == 16 { Self::expanded(key, 4, 10) } else { Self::expanded(key, 8, 14) }
+	}
+
+	fn expanded(key: str, words: usize, rounds: usize) -> Self
+		where (words == 4 && rounds == 10 && key.len == 16)
+			|| (words == 8 && rounds == 14 && key.len == 32)
+	{
+		let schedule: array(u8, 240) = [0; 240];
+		fact short = key.len <= 32 && 4 <= words && words <= 8 && rounds <= 14;
+		for at in 0..key.len {
+			schedule[at] = key.data[at];
+		}
+		let constant: u8 = 1;
+		for word in words..4 * rounds + 4 {
+			let last: array(u8, 4) = [0; 4];
+			for at in 0..4 {
+				last[at] = schedule[4 * word - 4 + at];
+			}
+			if word % words == 0 {
+				last = sub_word([last[1], last[2], last[3], last[0]]);
+				last[0] = last[0] ^ constant;
+				constant = doubled(constant);
+			} else if words > 6 && word % words == 4 {
+				last = sub_word(last);
+			}
+			for at in 0..4 {
+				schedule[4 * word + at] = schedule[4 * (word - words) + at] ^ last[at];
+			}
+		}
+		let keys: array(u64, 120) = [0; 120];
+		for round in 0..rounds + 1 {
+			let copies: array(u8, 64) = [0; 64];
+			for at in 0..64 {
+				copies[at] = schedule[16 * round + at % 16];
+			}
+			let key_planes = planes(copies);
+			for plane in 0..8 {
+				keys[8 * round + plane] = key_planes[plane];
+			}
+		}
+		Self { rounds: rounds, keys: keys }
+	}
+
+	method& encrypt(input: array(u8, 64)) -> array(u8, 64) {
+		let q = self.keyed(planes(input), 0);
+		for round in 1..self.rounds {
+			q = self.keyed(mix_columns(shift_rows(sub_bytes(q))), round);
+		}
+		blocks(self.keyed(shift_rows(sub_bytes(q)), self.rounds))
+	}
+
+	method& keyed(q: array(u64, 8), round: usize) -> array(u64, 8) where round <= self.rounds {
+		for plane in 0..8 {
+			q[plane] = q[plane] ^ self.keys[8 * round + plane];
+		}
+		q
+	}
+}
+
+fn doubled(constant: u8) -> u8 {
+	if constant >= 0x80 { (constant << 1) ^ 0x1b } else { constant << 1 }
+}
+
+fn sub_word(word: array(u8, 4)) -> array(u8, 4) {
+	let q: array(u64, 8) = [0; 8];
+	for plane in 0..8 {
+		for at in 0..4 {
+			q[plane] = q[plane]
+				| (((word[at] >> plane.into_u8_trunc()) & 1).into_u64() << at.into_u64());
+		}
+	}
+	let substituted = sub_bytes(q);
+	let out: array(u8, 4) = [0; 4];
+	for at in 0..4 {
+		for plane in 0..8 {
+			let bit = ((substituted[plane] >> at.into_u64()) & 1).into_u8_trunc();
+			out[at] = out[at] | (bit << plane.into_u8_trunc());
+		}
+	}
+	out
+}

@@ -1,0 +1,97 @@
+use std::crypto::aes::Aes;
+use std::crypto::ghash::Ghash;
+
+const TAG = 16;
+
+type AesGcm = struct {
+	cipher: Aes;
+	hash_key: array(u8, 16);
+};
+
+impl AesGcm {
+	fn new(key: str) -> Self where key.len == 16 || key.len == 32 {
+		let cipher = Aes::new(key);
+		let zero = cipher.encrypt([0; 64]);
+		let hash_key: array(u8, 16) = [0; 16];
+		for at in 0..16 {
+			hash_key[at] = zero[at];
+		}
+		Self { cipher: cipher, hash_key: hash_key }
+	}
+
+	method& seal(nonce: str, extra: str, plain: str) -> String where nonce.len == 12 {
+		let sealed = self.counted(nonce, plain);
+		let tag = self.tag(nonce, extra, sealed.as_str());
+		sealed.push_str(str { data: &tag[0..TAG], len: TAG });
+		sealed
+	}
+
+	method& open(nonce: str, extra: str, sealed: str) -> Option(String) where nonce.len == 12 {
+		if sealed.len < TAG {
+			return Option(String)::None();
+		}
+		let text = sealed.slice(0, sealed.len - TAG);
+		let expected = self.tag(nonce, extra, text);
+		let difference: u8 = 0;
+		for at in 0..TAG {
+			difference = difference | (expected[at] ^ sealed.data[text.len + at]);
+		}
+		if difference != 0 {
+			return Option(String)::None();
+		}
+		Option(String)::Some(self.counted(nonce, text))
+	}
+
+	method& counters(nonce: str, first: u32) -> array(u8, 64) where nonce.len == 12 {
+		let blocks: array(u8, 64) = [0; 64];
+		for block in 0..4 {
+			for at in 0..12 {
+				blocks[16 * block + at] = nonce.data[at];
+			}
+			let count = first + block.into_u32();
+			for at in 0..4 {
+				blocks[16 * block + 12 + at] = (count >> (24 - 8 * at).into_u32()).into_u8_trunc();
+			}
+		}
+		self.cipher.encrypt(blocks)
+	}
+
+	method& counted(nonce: str, bytes: str) -> String where nonce.len == 12 {
+		let out = String::new();
+		let at: usize = 0;
+		let next: u32 = 2;
+		while at < bytes.len {
+			let stream = self.counters(nonce, next);
+			let take = (bytes.len - at).min(64);
+			for k in 0..take {
+				out.push(bytes.data[at + k] ^ stream[k]);
+			}
+			at += take;
+			next += 4;
+		}
+		out
+	}
+
+	method& tag(nonce: str, extra: str, text: str) -> array(u8, 16) where nonce.len == 12 {
+		let hash = Ghash::new(self.hash_key);
+		hash.update(extra);
+		hash.pad_to_block();
+		hash.update(text);
+		hash.pad_to_block();
+		let lengths: array(u8, 16) = [0; 16];
+		let extra_bits = extra.len.into_u64() << 3;
+		let text_bits = text.len.into_u64() << 3;
+		for at in 0..8 {
+			lengths[at] = (extra_bits >> (56 - 8 * at).into_u64()).into_u8_trunc();
+			lengths[8 + at] = (text_bits >> (56 - 8 * at).into_u64()).into_u8_trunc();
+		}
+		hash.update(str { data: &lengths[0..16], len: 16 });
+		let sum = hash.finish();
+		let mask = self.counters(nonce, 1);
+		let tag: array(u8, 16) = [0; 16];
+		for at in 0..16 {
+			tag[at] = sum[at] ^ mask[at];
+		}
+		tag
+	}
+}
