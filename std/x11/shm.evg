@@ -5,14 +5,14 @@ use std::x11::connection::Connection;
 use std::x11::request::Request;
 use std::x11::visual::Visual;
 use std::x11::window::Window;
+use std::x11::window::Z_PIXMAP;
 
 const QUERY_EXTENSION: u8 = 98;
-const QUERY_VERSION: u8 = 0;
-const ATTACH: u8 = 1;
-const DETACH: u8 = 2;
-const PUT_IMAGE: u8 = 3;
-const Z_PIXMAP: u8 = 2;
-const NAME = "MIT-SHM";
+const SHM_QUERY_VERSION: u8 = 0;
+const SHM_ATTACH: u8 = 1;
+const SHM_DETACH: u8 = 2;
+const SHM_PUT_IMAGE: u8 = 3;
+const SHM_NAME = "MIT-SHM";
 
 type Shm = struct {
 	opcode: u8;
@@ -22,7 +22,10 @@ type Shm = struct {
 
 fn extension(connection: &mut Connection) -> Option<(u8, u8)> {
 	let asked = connection.ask(
-		Request::new(QUERY_EXTENSION, 0).card16(NAME.len.into_u16_trunc()).card16(0).text(NAME)
+		Request::new(QUERY_EXTENSION, 0)
+			.card16(SHM_NAME.len.into_u16_trunc())
+			.card16(0)
+			.text(SHM_NAME)
 	);
 	if asked is Err {
 		return Option<(u8, u8)>::None();
@@ -55,14 +58,15 @@ impl Shm {
 		let memory = made.unwrap();
 		let xid = connection.id();
 		let attached = connection.send(
-			Request::new(opcode, ATTACH)
+			Request::new(opcode, SHM_ATTACH)
 				.card32(xid)
 				.card32(memory.id.into_u32_trunc())
 				.card8(1)
 				.card8(0)
 				.card16(0)
 		);
-		let synced = attached is Ok && connection.ask(Request::new(opcode, QUERY_VERSION)) is Ok;
+		let synced = attached is Ok
+			&& connection.ask(Request::new(opcode, SHM_QUERY_VERSION)) is Ok;
 		memory.remove();
 		if !synced || connection.refused(attached.unwrap()) {
 			return Option<Shm>::None();
@@ -77,7 +81,7 @@ impl Shm {
 		height: u16,
 	) -> Result<u16, String> {
 		connection.send(
-			Request::new(self.opcode, PUT_IMAGE)
+			Request::new(self.opcode, SHM_PUT_IMAGE)
 				.card32(window.id)
 				.card32(window.gc)
 				.card16(width)
@@ -98,6 +102,6 @@ impl Shm {
 	}
 
 	method close(connection: &mut Connection) {
-		connection.send(Request::new(self.opcode, DETACH).card32(self.xid));
+		connection.send(Request::new(self.opcode, SHM_DETACH).card32(self.xid));
 	}
 }
