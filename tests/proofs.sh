@@ -51,6 +51,25 @@ for case in tests/proofs/*/; do
 		failed=1
 	fi
 done
+held() {
+	od -An -t u8 -j 24 -N 8 "$out/fresh.proofs" | tr -d ' '
+}
+for first in first second; do
+	second=$([ "$first" = first ] && echo second || echo first)
+	rm -f "$out/fresh.proofs"
+	cp "tests/proofs/order_$first.evg" "$out/case.evg"
+	fresh "$out/case.evg" -o "$out/case" && "$out/case" > "$out/first.out"
+	before=$(held)
+	cp "tests/proofs/order_$second.evg" "$out/case.evg"
+	fresh "$out/case.evg" -o "$out/case" && "$out/case" > "$out/warm.out"
+	after=$(held)
+	rm -f "$out/fresh.proofs"
+	fresh "$out/case.evg" -o "$out/case" && "$out/case" > "$out/cold.out"
+	if [ "$before" != "$after" ] || [ "$(held)" != "$before" ] || ! cmp -s "$out/first.out" "$out/warm.out" || ! cmp -s "$out/first.out" "$out/cold.out"; then
+		echo "FAIL proofs/order: verifying the same routines in another order changed a key or an outcome ($before $after $(held))"
+		failed=1
+	fi
+done
 rm -f "$out/fresh.proofs"
 fresh examples/hello.evg -o "$out/cold"
 for damage in empty short noise flipped; do
@@ -76,24 +95,31 @@ if ! cmp -s "$out/cold" "$out/warm"; then
 	echo "FAIL proofs/machine: another machine's proofs changed the output"
 	failed=1
 fi
-mkdir "$out/root"
-cp -r core std machines platforms "$out/root"
-rm -f "$out/fresh.proofs"
-if ! "$out/fresh" --root "$out/root" tests/proofs/op.evg -o "$out/case" || [ "$("$out/case")" != ok ]; then
-	echo "FAIL proofs/op: the program is refused"
-	failed=1
-fi
-sed -i 's/=> result == self + other by {trustme}/=> result >= self by {trustme}/' "$out/root/machines/x86_64/unsigned.evg"
-if cmp -s machines/x86_64/unsigned.evg "$out/root/machines/x86_64/unsigned.evg" || "$out/fresh" --root "$out/root" tests/proofs/op.evg -o "$out/case" > "$out/warm.err" 2>&1; then
-	echo "FAIL proofs/op: a stale proof outlived what a machine operation ensures"
-	failed=1
-fi
-rm -f "$out/fresh.proofs"
-"$out/fresh" --root "$out/root" tests/proofs/op.evg -o "$out/case" > "$out/cold.err" 2>&1
-if ! cmp -s "$out/warm.err" "$out/cold.err"; then
-	echo "FAIL proofs/op: a remembered proof changed the error"
-	failed=1
-fi
+library() {
+	local name=$1 file=$2 change=$3
+	rm -rf "$out/root"
+	mkdir "$out/root"
+	cp -r core std machines platforms "$out/root"
+	rm -f "$out/fresh.proofs"
+	if ! "$out/fresh" --root "$out/root" "tests/proofs/$name.evg" -o "$out/case" || [ "$("$out/case")" != ok ]; then
+		echo "FAIL proofs/$name: the program is refused"
+		failed=1
+	fi
+	sed -i "$change" "$out/root/$file"
+	if cmp -s "$file" "$out/root/$file" || "$out/fresh" --root "$out/root" "tests/proofs/$name.evg" -o "$out/case" > "$out/warm.err" 2>&1; then
+		echo "FAIL proofs/$name: a stale proof outlived a change to $file"
+		failed=1
+	fi
+	rm -f "$out/fresh.proofs"
+	"$out/fresh" --root "$out/root" "tests/proofs/$name.evg" -o "$out/case" > "$out/cold.err" 2>&1
+	if ! cmp -s "$out/warm.err" "$out/cold.err"; then
+		echo "FAIL proofs/$name: a remembered proof changed the error"
+		failed=1
+	fi
+}
+library op machines/x86_64/unsigned.evg 's/=> result == self + other by {trustme}/=> result >= self by {trustme}/'
+library float machines/x86_64/float.evg '/method sqrt()/s/self >= 1.0 => (result >= 1.0 \&\& result <= self)/self >= 1.0 => (result >= 0.0 \&\& result <= self)/'
+library option std/option.evg '/method unwrap()/s/ensures self is Some \&\& result == (old(self) as Some)/ensures self is Some/'
 rm -f "$out/fresh.proofs"
 fresh examples/hello.evg -o "$out/cold"
 head -c 24 "$out/fresh.proofs" > "$out/before"

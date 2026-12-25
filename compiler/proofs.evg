@@ -22,6 +22,7 @@ use std::fs::read_file;
 use std::map::HashMap;
 use std::mem::replace;
 use type_info::TypeInfo;
+use value::Value;
 
 type Proofs = struct {
     proven: Proven;
@@ -35,6 +36,10 @@ type Proofs = struct {
     sound: bool;
     casts: usize;
     pledges: Vec(usize);
+    level: usize;
+    stamps: Vec(str);
+    spelled: Vec(str);
+    spans: HashMap(usize, Span);
 };
 
 impl Proofs {
@@ -67,7 +72,7 @@ impl Proofs {
     }
 
     fn over(proven: Proven, salt: Digest) -> Self {
-        Self { proven: proven, salt: salt, key: Digest::none(), memo: Vec(Digest)::new(), areas: Vec(Digest)::new(), twins: HashMap(usize, usize)::new(), stack: Vec(usize)::new(), reach: usize::MAX, sound: false, casts: usize::MAX, pledges: Vec(usize)::new() }
+        Self { proven: proven, salt: salt, key: Digest::none(), memo: Vec(Digest)::new(), areas: Vec(Digest)::new(), twins: HashMap(usize, usize)::new(), stack: Vec(usize)::new(), reach: usize::MAX, sound: false, casts: usize::MAX, pledges: Vec(usize)::new(), level: usize::MAX, stamps: Vec(str)::new(), spelled: Vec(str)::new(), spans: HashMap(usize, Span)::new() }
     }
 
     mut method& known(lowering: &mut Lowering, borrows: &mut Borrows, index: usize) -> bool {
@@ -96,6 +101,8 @@ impl Proofs {
 
     mut method& code(lowering: &mut Lowering, borrows: &mut Borrows, which: usize, index: usize, into: &mut Digest) {
         let casts = replace(usize)(&mut self.casts, usize::MAX);
+        let level = replace(usize)(&mut self.level, self.stack.len);
+        let stamps = replace(Vec(str))(&mut self.stamps, Vec(str)::new());
         let slots = stream(&mut lowering.program, which, index).slots.take();
         into.take(slots.len);
         for i in 0..slots.len {
@@ -110,6 +117,8 @@ impl Proofs {
         }
         stream(&mut lowering.program, which, index).insts = insts;
         self.casts = casts;
+        self.level = level;
+        self.stamps = stamps;
     }
 
     mut method& inst(lowering: &mut Lowering, borrows: &mut Borrows, inst: &Inst, into: &mut Digest) {
@@ -141,6 +150,7 @@ impl Proofs {
         if key < self.memo.len && self.memo[key].low != 0 {
             made.join(self.memo[key]);
             *into = made;
+            self.marks(lowering, inst.ty, into);
             return;
         }
         *into = made;
@@ -225,6 +235,46 @@ impl Proofs {
         } else {
             into.join(self.node(lowering, borrows, key));
         }
+        self.marks(lowering, id, into);
+    }
+
+    mut method& marks(lowering: &mut Lowering, id: usize, into: &mut Digest) {
+        if self.stack.len != self.level || lowering.evaluator.ideals == 0 {
+            return;
+        }
+        if self.spans.get(&id).is_none() {
+            let start = self.spelled.len;
+            let text = lowering.evaluator.types.show(id).leak().as_str();
+            let i: usize = 0;
+            while i < text.len {
+                if text[i] != '@' && text[i] != '~' {
+                    i += 1;
+                    continue;
+                }
+                let first = i;
+                i += 1;
+                while i < text.len && (text[i] == '#' || (text[i] >= '0' && text[i] <= '9')) {
+                    i += 1;
+                }
+                if first <= i && i <= text.len {
+                    self.spelled.push(text.slice(first, i));
+                }
+            }
+            self.spans.insert(id, Span { start: start, count: self.spelled.len - start });
+        }
+        let span = *self.spans.get(&id).unwrap();
+        into.take(span.count);
+        for i in span.start..span.start + span.count {
+            let token = *self.spelled.try_index(i).unwrap();
+            let at: usize = 0;
+            while at < self.stamps.len && *self.stamps.try_index(at).unwrap() != token {
+                at += 1;
+            }
+            if at == self.stamps.len {
+                self.stamps.push(token);
+            }
+            into.take(at);
+        }
     }
 
     method& spot(lowering: &mut Lowering, at: usize, into: &mut Digest) {
@@ -266,8 +316,8 @@ impl Proofs {
         }
         let done = made.sealed();
         self.stack.pop();
-        if key % KINDS == TYPE {
-            self.alone(key, done);
+        if key % KINDS == TYPE && self.sound && self.reach >= self.stack.len {
+            self.alone(lowering, key, done);
         }
         if !self.sound {
             *self.memo.try_index(key).unwrap() = Digest::unsound();
@@ -279,14 +329,19 @@ impl Proofs {
         done
     }
 
-    mut method& alone(key: usize, digest: Digest) {
+    mut method& alone(lowering: &mut Lowering, key: usize, digest: Digest) {
         let twin = self.twins.get(&(digest.low.into_usize_trunc()));
         if twin.is_none() {
             self.twins.insert(digest.low.into_usize_trunc(), key);
             return;
         }
         let other = *twin.unwrap();
-        if other != key {
+        if other == key {
+            return;
+        }
+        let shown = lowering.evaluator.types.show(other / KINDS);
+        let seen = lowering.evaluator.types.show(key / KINDS);
+        if shown.as_str() == seen.as_str() || unstamped(shown.as_str()).as_str() != unstamped(seen.as_str()).as_str() {
             *self.memo.try_index(other).unwrap() = Digest::unsound();
             self.sound = false;
         }
@@ -297,9 +352,6 @@ impl Proofs {
         let kind = info.kind;
         let laid = info.state == TypeInfo::SIZED || info.state == TypeInfo::UNSIZED;
         let valued = !info.is_ideal() && kind != TypeInfo::TRAIT && (kind != TypeInfo::STRUCT || laid);
-        if kind == TypeInfo::STRUCT && !laid && info.root == 0 {
-            self.sound = false;
-        }
         let seen = TypeInfo {
             kind: into.word(kind),
             name: "",
@@ -358,6 +410,14 @@ impl Proofs {
         if kind == TypeInfo::STRUCT || kind == TypeInfo::MADE {
             self.named(lowering, id, into);
         }
+        let home = lowering.evaluator.template_of(id);
+        into.take((home != 0).into_usize());
+        let local: usize = if home == 0 { 0 } else { lowering.evaluator.scopes.all.try_index(home).unwrap().locals };
+        while local != 0 {
+            let value = lowering.evaluator.scopes.locals.try_index(local).unwrap().value;
+            self.argument(lowering, borrows, value, into);
+            local = lowering.evaluator.scopes.locals.try_index(local).unwrap().next;
+        }
         if kind == TypeInfo::STRUCT && valued {
             let fields = lowering.evaluator.fields(id, 0);
             into.take(fields.count);
@@ -377,6 +437,21 @@ impl Proofs {
         if fact.is_some() {
             let routine = *fact.unwrap();
             self.code(lowering, borrows, FACT, routine, into);
+        }
+    }
+
+    mut method& argument(lowering: &mut Lowering, borrows: &mut Borrows, value: Value, into: &mut Digest) {
+        into.take(value.kind);
+        if value.kind == Value::TYPE {
+            self.ty(lowering, borrows, value.id(), into);
+        } else if lowering.evaluator.is_bytes(value) {
+            into.text(unstamped(lowering.evaluator.spelled(value).as_str()).as_str());
+        } else if value.kind == Value::INTEGER || value.kind == Value::BOOLEAN || value.kind == Value::UNIT {
+            let shown = String::new();
+            lowering.evaluator.show(value, &mut shown);
+            into.text(shown.as_str());
+        } else {
+            self.sound = false;
         }
     }
 
@@ -515,6 +590,19 @@ impl Proofs {
         *self.areas.try_index(id).unwrap() = done;
         done
     }
+}
+
+fn unstamped(text: str) -> String {
+    let plain = String::new();
+    let stamp = false;
+    for i in 0..text.len {
+        let byte = text[i];
+        stamp = (stamp && (byte == '#' || (byte >= '0' && byte <= '9'))) || byte == '@' || byte == '~';
+        if !stamp || byte == '@' || byte == '~' {
+            plain.push(byte);
+        }
+    }
+    plain
 }
 
 fn identity(binary: &Vec(u8)) -> Digest {
