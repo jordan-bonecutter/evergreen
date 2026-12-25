@@ -1,0 +1,179 @@
+use std::result::Result;
+use std::video::decoder::Decoder;
+use std::video::encoder::Encoder;
+use std::video::error::Error;
+use std::video::frame::Frame;
+use std::video::settings::Settings;
+use std::video::writer::Writer;
+use video_files::synthetic::synthetic;
+
+fn squared_error(a: &Frame, b: &Frame) -> (u64, u64) {
+	let first = a.to_yuv();
+	let other = b.to_yuv();
+	let second = other.as_str();
+	let total: u64 = 0;
+	let count = first.bytes.len.min(second.len);
+	for at in 0..count {
+		let gap = first.bytes[at].into_i64() - second.data[at].into_i64();
+		total += (gap * gap).into_u64_trunc();
+	}
+	(total, count.into_u64())
+}
+
+fn tenths_of_decibels(total: u64, count: u64) -> u64 {
+	if total == 0 {
+		return 999;
+	}
+	let ratio = 65025.0 * count.into_f64() / total.into_f64();
+	let step: f64 = 1.0232929922807541;
+	let tenths: u64 = 0;
+	let reached: f64 = 1.0;
+	while reached * step <= ratio && tenths < 999 {
+		reached = reached * step;
+		tenths += 1;
+	}
+	tenths
+}
+
+fn decoded(stream: str) -> Result<Vec(Frame), Error> {
+	let frames = Vec(Frame)::new();
+	let decoder = Decoder::new(stream);
+	let next = decoder.next();
+	while next.is_some() {
+		let item = next.unwrap();
+		if item is Err {
+			return Result<Vec(Frame), Error>::Err(item.error());
+		}
+		frames.push(item.unwrap());
+		next = decoder.next();
+	}
+	Result<Vec(Frame), Error>::Ok(frames)
+}
+
+fn trip(
+	name: str,
+	width: usize,
+	height: usize,
+	count: usize,
+	grain: u64,
+	settings: Settings,
+) -> usize {
+	let made = Encoder::new(width, height, settings);
+	if made is Err {
+		print("{name}: {made.error()}\n");
+		return 0;
+	}
+	let encoder = made.unwrap();
+	let sources = Vec(Frame)::new();
+	for time in 0..count {
+		let frame = synthetic(width, height, time, grain);
+		let pushed = encoder.push(&frame);
+		if pushed is Err {
+			print("{name}: {pushed.error()}\n");
+		}
+		sources.push(frame);
+	}
+	let stream = encoder.finish();
+	let back = decoded(stream.as_str());
+	if back is Err {
+		print("{name}: decoding: {back.error()}\n");
+		return 0;
+	}
+	let frames = back.unwrap();
+	let worst: u64 = 999;
+	let total: u64 = 0;
+	let samples: u64 = 0;
+	for at in 0..frames.len.min(sources.len) {
+		let (error, size) = squared_error(&sources[at], &frames[at]);
+		worst = worst.min(tenths_of_decibels(error, size));
+		total += error;
+		samples += size;
+	}
+	let shape = if frames.len > 0 { "{frames[0].width}x{frames[0].height}" } else { "none" };
+	let mean = tenths_of_decibels(total, samples);
+	print(
+		"{name}: {frames.len} of {count} frames, {shape}, {stream.len()} bytes, PSNR {mean / 10}.{mean % 10} dB, worst frame {worst / 10}.{worst % 10} dB\n"
+	);
+	stream.len()
+}
+
+fn refusal(width: usize, height: usize, settings: Settings) -> str {
+	let made = Encoder::new(width, height, settings);
+	if made is Err { made.error().message() } else { "accepted" }
+}
+
+fn sample(frame: &Frame, x: usize, y: usize) -> u8 {
+	let at = y * frame.luma.width + x;
+	if at < frame.luma.samples.len { frame.luma.samples[at] } else { 0 }
+}
+
+fn outside() {
+	let encoder = Encoder::new(32, 32, Settings::constant(4)).expect("an encoder");
+	let first = synthetic(32, 32, 0, 0);
+	encoder.push(&first);
+	let stream = encoder.finish();
+	stream.bytes.truncate(stream.bytes.len - 4);
+	let writer = Writer::new();
+	writer.start(0x00);
+	writer.put(1, 10);
+	writer.put(2, 3);
+	writer.put(0xFFFF, 16);
+	writer.put(0, 1);
+	writer.put(7, 3);
+	writer.put(0, 1);
+	writer.start(0x01);
+	writer.put(4, 5);
+	writer.put(0, 1);
+	writer.put(1, 1);
+	writer.put(1, 3);
+	for component in 0..2 {
+		writer.put(0b0000_0011_00, 10);
+		writer.put(0, 1);
+		writer.put(62, 6);
+	}
+	writer.start(0xB7);
+	stream.push_str(writer.take().as_str());
+	let back = decoded(stream.as_str());
+	if back is Err {
+		print("vectors far outside: {back.error()}\n");
+		return;
+	}
+	let frames = back.unwrap();
+	if frames.len != 2 {
+		print("vectors far outside: {frames.len} frames\n");
+		return;
+	}
+	let corner = sample(&frames[0], 31, 31);
+	let flat = true;
+	for y in 0..16 {
+		for x in 0..16 {
+			flat = flat && sample(&frames[1], x, y) == corner;
+		}
+	}
+	print("vectors far outside: 2 frames, the block repeats the far corner sample: {flat}\n");
+}
+
+fn main() {
+	trip("gradient", 48, 32, 4, 0, Settings::constant(3));
+	trip("noise", 48, 32, 4, 80, Settings::constant(4));
+	let moving = trip("moving box", 64, 48, 12, 0, Settings::constant(4));
+	let intra = Settings::constant(4);
+	intra.interval = 1;
+	let still = trip("moving box, intra only", 64, 48, 12, 0, intra);
+	print("predicted pictures are smaller: {moving < still}\n");
+	trip("odd size", 37, 23, 3, 10, Settings::constant(5));
+	trip("rate controlled", 64, 48, 24, 20, Settings::targeting(120000));
+	trip("coarse", 64, 48, 4, 20, Settings::constant(31));
+	trip("fine", 64, 48, 4, 20, Settings::constant(1));
+	print("quantiser 0: {refusal(32, 32, Settings::constant(0))}\n");
+	print("quantiser 32: {refusal(32, 32, Settings::constant(32))}\n");
+	print("width 0: {refusal(0, 32, Settings::constant(4))}\n");
+	print("4000 by 4000: {refusal(4000, 4000, Settings::constant(4))}\n");
+	let encoder = Encoder::new(32, 32, Settings::constant(4)).expect("an encoder");
+	let wrong = synthetic(48, 32, 0, 0);
+	let pushed = encoder.push(&wrong);
+	print(
+		"a frame of another size: {if pushed is Err { pushed.error().message() } else { "accepted" }}\n"
+	);
+	outside();
+}

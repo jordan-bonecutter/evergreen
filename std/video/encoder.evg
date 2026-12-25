@@ -1,0 +1,524 @@
+use machine::lanes::*;
+use std::result::Result;
+use std::video::blocks::residual;
+use std::video::blocks::samples;
+use std::video::codebook::Codebook;
+use std::video::codebook::put;
+use std::video::context::Context;
+use std::video::entropy::inter_block;
+use std::video::entropy::intra_block;
+use std::video::error::Error;
+use std::video::forward::forward;
+use std::video::frame::Frame;
+use std::video::kind::*;
+use std::video::macroblock::compensate;
+use std::video::plane::Plane;
+use std::video::search::search;
+use std::video::search::distance;
+use std::video::search::total;
+use std::video::sequence::Sequence;
+use std::video::settings::Settings;
+use std::video::steps::Steps;
+use std::video::transform::reconstruct;
+use std::video::vector::Vector;
+use std::video::writer::Writer;
+
+const REACH_CODE: u32 = 2;
+const REACH_SIZE: i32 = 2;
+
+type Encoder = struct {
+	sequence: Sequence;
+	header: String;
+	settings: Settings;
+	book: Codebook;
+	frames: Vec(Frame);
+	current: usize;
+	writer: Writer;
+	count: usize;
+	quantiser: i32;
+	budget: i64;
+} where {
+	fact paired = self.frames.len == 2 && self.current < 2;
+};
+
+fn sequence_header(width: usize, height: usize, settings: &Settings) -> Writer {
+	let header = Writer::new();
+	header.put((width & 4095).into_u32_trunc(), 12);
+	header.put((height & 4095).into_u32_trunc(), 12);
+	header.put(1, 4);
+	header.put(settings.frame_rate.into_u32(), 4);
+	let rate = if settings.bit_rate.is_some() {
+		((settings.bit_rate.unwrap() + 399) / 400).min(0x3FFFE)
+	} else {
+		0x3FFFF
+	};
+	header.put(rate, 18);
+	header.put(1, 1);
+	header.put(1023, 10);
+	header.put(0, 1);
+	header.put(0, 1);
+	header.put(0, 1);
+	header
+}
+
+fn motion_component(writer: &mut Writer, book: &Codebook, wanted: i32, previous: i32) {
+	let delta = wanted - previous;
+	if delta < -16 * REACH_SIZE {
+		delta += 32 * REACH_SIZE;
+	} else if delta >= 16 * REACH_SIZE {
+		delta -= 32 * REACH_SIZE;
+	}
+	if delta == 0 {
+		put(writer, book.motion[16]);
+		return;
+	}
+	let steps = delta.abs() - 1;
+	let code = steps / REACH_SIZE + 1;
+	let slot = if delta < 0 { 16 - code } else { 16 + code };
+	put(writer, book.motion[slot.max(0).min(32).into_usize()]);
+	writer.put((steps % REACH_SIZE).into_u32_trunc(), (REACH_CODE - 1).into_u64());
+}
+
+fn increment(writer: &mut Writer, book: &Codebook, step: usize) {
+	let left = step;
+	while left > 33 {
+		put(writer, book.address[35]);
+		left -= 33;
+	}
+	put(writer, book.address[left.min(33)]);
+}
+
+fn flatness(plane: &Plane, x: usize, y: usize) -> u32
+	where x <= plane.width && plane.width - x >= 16 && y <= plane.height && plane.height - y >= 16
+{
+	let sum: u32 = 0;
+	for row in 0..16 {
+		let bytes = plane.sixteen(x, y + row);
+		let sums = byte_sums(bytes);
+		sum += (sums.low_half() + sums.high_half()).into_u32_trunc();
+	}
+	let mean = u8x16::splat(((sum + 128) >> 8).min(255).into_u8_trunc());
+	let lanes = u16x8::splat(0);
+	for row in 0..16 {
+		lanes = lanes + distance(plane.sixteen(x, y + row), mean);
+	}
+	total(lanes)
+}
+
+fn intra_part(
+	writer: &mut Writer,
+	book: &Codebook,
+	steps: &Steps,
+	source: &Plane,
+	recon: &mut Plane,
+	x: usize,
+	y: usize,
+	luma: bool,
+	predictor: &mut i32,
+)
+	where x <= source.width
+		&& source.width - x >= 8
+		&& y <= source.height
+		&& source.height - y >= 8
+		&& x <= recon.width
+		&& recon.width - x >= 8
+		&& y <= recon.height
+		&& recon.height - y >= 8
+{
+	let coefficients: array(i16, 64) = [0; 64];
+	let levels: array(i16, 64) = [0; 64];
+	forward(samples(source, x, y), &mut coefficients);
+	let last = steps.intra_levels(&coefficients, &mut levels);
+	intra_block(writer, book, luma, predictor, &levels, last);
+	steps.rebuild(&levels, last, true, &mut coefficients);
+	reconstruct(recon, x, y, &coefficients, last, true);
+}
+
+fn inter_part(
+	steps: &Steps,
+	source: &Plane,
+	recon: &Plane,
+	x: usize,
+	y: usize,
+	levels: &mut array(i16, 64),
+) -> Option(usize)
+	where x <= source.width
+		&& source.width - x >= 8
+		&& y <= source.height
+		&& source.height - y >= 8
+		&& x <= recon.width
+		&& recon.width - x >= 8
+		&& y <= recon.height
+		&& recon.height - y >= 8
+{
+	let coefficients: array(i16, 64) = [0; 64];
+	forward(residual(samples(source, x, y), samples(recon, x, y)), &mut coefficients);
+	steps.inter_levels(&coefficients, levels)
+}
+
+fn rebuilt(
+	steps: &Steps,
+	recon: &mut Plane,
+	x: usize,
+	y: usize,
+	levels: &array(i16, 64),
+	last: usize,
+)
+	where x <= recon.width && recon.width - x >= 8 && y <= recon.height && recon.height - y >= 8
+{
+	let coefficients: array(i16, 64) = [0; 64];
+	steps.rebuild(levels, last, false, &mut coefficients);
+	reconstruct(recon, x, y, &coefficients, last, false);
+}
+
+fn intra_macroblock(
+	writer: &mut Writer,
+	book: &Codebook,
+	steps: &Steps,
+	context: &mut Context,
+	source: &Frame,
+	recon: &mut Frame,
+	column: usize,
+	row: usize,
+)
+	where column < recon.columns
+		&& row < recon.rows
+		&& source.columns == recon.columns
+		&& source.rows == recon.rows
+{
+	context.forward = Vector::ZERO;
+	for which in 0..4 {
+		let right: usize = if which == 1 || which == 3 { 8 } else { 0 };
+		let lower: usize = if which >= 2 { 8 } else { 0 };
+		intra_part(
+			writer,
+			book,
+			steps,
+			&source.luma,
+			&mut recon.luma,
+			column * 16 + right,
+			row * 16 + lower,
+			true,
+			&mut context.dc[0],
+		);
+	}
+	intra_part(
+		writer,
+		book,
+		steps,
+		&source.cb,
+		&mut recon.cb,
+		column * 8,
+		row * 8,
+		false,
+		&mut context.dc[1],
+	);
+	intra_part(
+		writer,
+		book,
+		steps,
+		&source.cr,
+		&mut recon.cr,
+		column * 8,
+		row * 8,
+		false,
+		&mut context.dc[2],
+	);
+}
+
+fn residuals(
+	steps: &Steps,
+	source: &Frame,
+	recon: &Frame,
+	column: usize,
+	row: usize,
+	levels: &mut array(array(i16, 64), 6),
+	lasts: &mut array(usize, 6),
+) -> u32
+	where column < recon.columns
+		&& row < recon.rows
+		&& source.columns == recon.columns
+		&& source.rows == recon.rows
+{
+	let pattern: u32 = 0;
+	for which in 0..6 {
+		let right: usize = if which == 1 || which == 3 { 8 } else { 0 };
+		let lower: usize = if which == 2 || which == 3 { 8 } else { 0 };
+		let last = if which < 4 {
+			inter_part(
+				steps,
+				&source.luma,
+				&recon.luma,
+				column * 16 + right,
+				row * 16 + lower,
+				&mut levels[which],
+			)
+		} else if which == 4 {
+			inter_part(steps, &source.cb, &recon.cb, column * 8, row * 8, &mut levels[which])
+		} else {
+			inter_part(steps, &source.cr, &recon.cr, column * 8, row * 8, &mut levels[which])
+		};
+		if last.is_some() {
+			lasts[which] = last.unwrap();
+			pattern = pattern | (32 >> which.into_u32_trunc());
+		}
+	}
+	pattern
+}
+
+fn coded(
+	writer: &mut Writer,
+	book: &Codebook,
+	steps: &Steps,
+	recon: &mut Frame,
+	column: usize,
+	row: usize,
+	pattern: u32,
+	levels: &array(array(i16, 64), 6),
+	lasts: &array(usize, 6),
+)
+	where column < recon.columns && row < recon.rows
+{
+	let mask: u32 = 32;
+	for which in 0..6 {
+		if pattern & (mask >> which.into_u32_trunc()) != 0 {
+			inter_block(writer, book, &levels[which], lasts[which]);
+			let right: usize = if which == 1 || which == 3 { 8 } else { 0 };
+			let lower: usize = if which == 2 || which == 3 { 8 } else { 0 };
+			if which < 4 {
+				rebuilt(
+					steps,
+					&mut recon.luma,
+					column * 16 + right,
+					row * 16 + lower,
+					&levels[which],
+					lasts[which],
+				);
+			} else if which == 4 {
+				rebuilt(steps, &mut recon.cb, column * 8, row * 8, &levels[which], lasts[which]);
+			} else {
+				rebuilt(steps, &mut recon.cr, column * 8, row * 8, &levels[which], lasts[which]);
+			}
+		}
+	}
+}
+
+impl Encoder {
+	fn new(width: usize, height: usize, settings: Settings) -> Result<Encoder, Error> {
+		if settings.quantiser == 0 || settings.quantiser > 31 {
+			return Result<Encoder, Error>::Err(Error::QUANTISER);
+		}
+		if width == 0
+			|| height == 0
+			|| width > 4095
+			|| height > 4095
+			|| settings.frame_rate == 0
+			|| settings.frame_rate > 8
+			|| settings.interval == 0
+		{
+			return Result<Encoder, Error>::Err(Error::HEADER);
+		}
+		let header = sequence_header(width, height, &settings).take();
+		let parsed = Sequence::parse(header.as_str());
+		if parsed is Err {
+			return Result<Encoder, Error>::Err(parsed.error());
+		}
+		let frames = Vec(Frame)::new();
+		for at in 0..2 {
+			let frame = Frame::new(width, height);
+			if frame.is_none() {
+				return Result<Encoder, Error>::Err(Error::TOO_LARGE);
+			}
+			frames.push(frame.unwrap());
+		}
+		if frames.len != 2 {
+			return Result<Encoder, Error>::Err(Error::TOO_LARGE);
+		}
+		Result<Encoder, Error>::Ok(Encoder {
+			sequence: parsed.unwrap(),
+			header: header,
+			settings: settings,
+			book: Codebook::new(),
+			frames: frames,
+			current: 0,
+			writer: Writer::new(),
+			count: 0,
+			quantiser: settings.quantiser.into_i32(),
+			budget: 0,
+		})
+	}
+
+	mut method& headers() {
+		self.writer.start(0xB3);
+		let header = self.header.as_str();
+		for at in 0..header.len {
+			self.writer.put(header.data[at].into_u32(), 8);
+		}
+		let rate = self.settings.frames_per_second().into_usize().max(1);
+		let seconds = self.count / rate;
+		self.writer.start(0xB8);
+		self.writer.put(0, 1);
+		self.writer.put(((seconds / 3600) % 24).into_u32_trunc(), 5);
+		self.writer.put(((seconds / 60) % 60).into_u32_trunc(), 6);
+		self.writer.put(1, 1);
+		self.writer.put((seconds % 60).into_u32_trunc(), 6);
+		self.writer.put((self.count % rate).into_u32_trunc() & 63, 6);
+		self.writer.put(1, 1);
+		self.writer.put(0, 1);
+	}
+
+	mut method& push(frame: &Frame) -> Result<(), Error> {
+		if frame.width != self.sequence.width || frame.height != self.sequence.height {
+			return Result<(), Error>::Err(Error::SIZE);
+		}
+		let interval = self.settings.interval.max(1);
+		let intra = self.count % interval == 0;
+		let before = self.writer.size();
+		if intra {
+			self.headers();
+		}
+		self.writer.start(0x00);
+		self.writer.put((self.count % interval % 1024).into_u32_trunc(), 10);
+		self.writer.put(if intra { 1 } else { 2 }, 3);
+		self.writer.put(0xFFFF, 16);
+		if !intra {
+			self.writer.put(0, 1);
+			self.writer.put(REACH_CODE, 3);
+		}
+		self.writer.put(0, 1);
+		let steps = Steps::new(self.quantiser, &self.sequence);
+		let target = self.current;
+		fact lower = target < 2;
+		let previous: usize = if target == 0 { 1 } else { 0 };
+		fact sized = self.frames.len == 2 && target != previous;
+		if frame.columns != self.frames[target].columns || frame.rows != self.frames[target].rows {
+			return Result<(), Error>::Err(Error::SIZE);
+		}
+		picture(
+			&mut self.writer,
+			&self.book,
+			&steps,
+			frame,
+			&mut self.frames[target],
+			&self.frames[previous],
+			intra,
+		);
+		self.current = previous;
+		self.count += 1;
+		self.control(self.writer.size() - before, intra);
+		Result<(), Error>::Ok(())
+	}
+
+	mut method& control(spent: usize, intra: bool) {
+		if self.settings.bit_rate.is_none() {
+			return;
+		}
+		let rate = self.settings.frames_per_second().max(1);
+		let share = (self.settings.bit_rate.unwrap() / rate).into_i64();
+		self.budget += share - spent.min(0x7FFFFFFF).into_i64();
+		if self.budget < -2 * share {
+			self.quantiser = (self.quantiser + 2).min(31);
+		} else if self.budget < 0 {
+			self.quantiser = (self.quantiser + 1).min(31);
+		} else if self.budget > share {
+			self.quantiser = (self.quantiser - 1).max(2);
+		}
+		self.budget = self.budget.max(-8 * share).min(8 * share);
+	}
+
+	method finish() -> String {
+		self.writer.start(0xB7);
+		self.writer.take()
+	}
+}
+
+fn picture(
+	writer: &mut Writer,
+	book: &Codebook,
+	steps: &Steps,
+	source: &Frame,
+	recon: &mut Frame,
+	reference: &Frame,
+	intra: bool,
+)
+	where source.columns == recon.columns && source.rows == recon.rows
+{
+	for row in 0..recon.rows {
+		picture_row(writer, book, steps, source, recon, reference, row, intra);
+	}
+}
+
+fn picture_row(
+	writer: &mut Writer,
+	book: &Codebook,
+	steps: &Steps,
+	source: &Frame,
+	recon: &mut Frame,
+	reference: &Frame,
+	row: usize,
+	intra: bool,
+)
+	where row < recon.rows && source.columns == recon.columns && source.rows == recon.rows
+{
+	writer.start((row + 1).min(175).into_u8_trunc());
+	writer.put(steps.quantiser.into_u32_trunc() & 31, 5);
+	writer.put(0, 1);
+	let context = Context::new(steps.quantiser);
+	let pending: usize = 1;
+	let levels: array(array(i16, 64), 6) = [[0; 64]; 6];
+	let lasts: array(usize, 6) = [0; 6];
+	for column in 0..recon.columns {
+		if intra {
+			increment(writer, book, pending);
+			put(writer, book.intra_types[INTRA.into_usize()]);
+			intra_macroblock(writer, book, steps, &mut context, source, recon, column, row);
+			pending = 1;
+			continue;
+		}
+		let x = column * 16;
+		let y = row * 16;
+		let found = search(&source.luma, &reference.luma, x, y, context.forward);
+		let flat = flatness(&source.luma, x, y);
+		if found.distortion > flat + 512 {
+			increment(writer, book, pending);
+			put(writer, book.predicted_types[INTRA.into_usize()]);
+			intra_macroblock(writer, book, steps, &mut context, source, recon, column, row);
+			pending = 1;
+			continue;
+		}
+		let motion = found.motion;
+		compensate(recon, reference, column, row, motion, false);
+		let pattern = residuals(steps, source, recon, column, row, &mut levels, &mut lasts);
+		context.reset_dc();
+		let still = motion.x == 0 && motion.y == 0;
+		let edge = column == 0 || column + 1 == recon.columns;
+		if still && pattern == 0 && !edge {
+			context.forward = Vector::ZERO;
+			pending += 1;
+			continue;
+		}
+		increment(writer, book, pending);
+		pending = 1;
+		if still && pattern != 0 {
+			put(writer, book.predicted_types[PATTERN.into_usize()]);
+			context.forward = Vector::ZERO;
+		} else {
+			put(
+				writer,
+				book.predicted_types[(if pattern != 0 {
+					FORWARD | PATTERN
+				} else {
+					FORWARD
+				}).into_usize()
+					& 31],
+			);
+			motion_component(writer, book, motion.x, context.forward.x);
+			motion_component(writer, book, motion.y, context.forward.y);
+			context.forward = motion;
+		}
+		if pattern != 0 {
+			put(writer, book.pattern[(pattern & 63).into_usize()]);
+			coded(writer, book, steps, recon, column, row, pattern, &levels, &lasts);
+		}
+	}
+}

@@ -1,0 +1,93 @@
+use std::jpeg::block::ZIGZAG;
+use std::video::coefficients::cleared;
+use std::video::coefficients::inter_value;
+use std::video::coefficients::intra_value;
+use std::video::sequence::Sequence;
+
+type Steps = struct {
+	quantiser: i32;
+	intra: array(u8, 64);
+	non_intra: array(u8, 64);
+	intra_reciprocals: array(u32, 64);
+	inter_reciprocals: array(u32, 64);
+};
+
+fn reciprocal(quantiser: i32, weight: u8) -> u32 {
+	let step = quantiser.max(1).into_u32_trunc() * weight.max(1).into_u32();
+	65536 / step.max(1)
+}
+
+fn magnitude(value: i16) -> u64 {
+	let wide = value.into_i64();
+	if wide < 0 { (0 - wide).into_u64() } else { wide.into_u64() }
+}
+
+fn signed(magnitude: u64, negative: bool) -> i16 {
+	let level = magnitude.min(255).into_i16();
+	if negative { 0 - level } else { level }
+}
+
+impl Steps {
+	fn new(quantiser: i32, sequence: &Sequence) -> Steps {
+		let steps = Steps {
+			quantiser: quantiser,
+			intra: sequence.intra,
+			non_intra: sequence.non_intra,
+			intra_reciprocals: [0; 64],
+			inter_reciprocals: [0; 64],
+		};
+		for at in 0..64 {
+			steps.intra_reciprocals[at] = reciprocal(quantiser, steps.intra[at]);
+			steps.inter_reciprocals[at] = reciprocal(quantiser, steps.non_intra[at]);
+		}
+		steps
+	}
+
+	method& intra_levels(coefficients: &array(i16, 64), levels: &mut array(i16, 64)) -> usize {
+		let dc = (coefficients[0].into_i32() + 32) >> 6;
+		levels[0] = dc.max(0).min(255).into_i16();
+		let last: usize = 0;
+		for at in 1..64 {
+			let value = coefficients[(ZIGZAG[at] & 63).into_usize()];
+			let size = (magnitude(value) * self.intra_reciprocals[at].into_u64() + 24576) >> 16;
+			levels[at] = signed(size, value < 0);
+			if size != 0 {
+				last = at;
+			}
+		}
+		last
+	}
+
+	method& inter_levels(coefficients: &array(i16, 64), levels: &mut array(i16, 64)) -> Option(
+		usize
+	) {
+		let last = Option(usize)::None();
+		for at in 0..64 {
+			let value = coefficients[(ZIGZAG[at] & 63).into_usize()];
+			let size = (magnitude(value) * self.inter_reciprocals[at].into_u64()) >> 16;
+			levels[at] = signed(size, value < 0);
+			if size != 0 {
+				last = Option(usize)::Some(at);
+			}
+		}
+		last
+	}
+
+	method& rebuild(levels: &array(i16, 64), last: usize, intra: bool, block: &mut array(i16, 64)) {
+		cleared(block);
+		let first: usize = 0;
+		if intra {
+			block[0] = levels[0] * 8;
+			first = 1;
+		}
+		for at in first..last.min(63) + 1 {
+			let level = levels[at].into_i32();
+			let place = (ZIGZAG[at] & 63).into_usize();
+			block[place] = if intra {
+				intra_value(level, self.quantiser, self.intra[at].into_i32())
+			} else {
+				inter_value(level, self.quantiser, self.non_intra[at].into_i32())
+			};
+		}
+	}
+}
