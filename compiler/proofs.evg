@@ -27,6 +27,7 @@ type Proofs = struct {
     reach: usize;
     sound: bool;
     casts: usize;
+    pledges: Vec(usize);
 };
 
 impl Proofs {
@@ -59,7 +60,7 @@ impl Proofs {
     }
 
     fn over(proven: Proven, salt: Digest) -> Self {
-        Self { proven: proven, salt: salt, key: Digest::none(), memo: Vec(Digest)::new(), areas: Vec(Digest)::new(), twins: HashMap(usize, usize)::new(), stack: Vec(usize)::new(), reach: usize::MAX, sound: false, casts: usize::MAX }
+        Self { proven: proven, salt: salt, key: Digest::none(), memo: Vec(Digest)::new(), areas: Vec(Digest)::new(), twins: HashMap(usize, usize)::new(), stack: Vec(usize)::new(), reach: usize::MAX, sound: false, casts: usize::MAX, pledges: Vec(usize)::new() }
     }
 
     mut method& known(lowering: &mut Lowering, borrows: &mut Borrows, index: usize) -> bool {
@@ -67,6 +68,7 @@ impl Proofs {
         if !self.sound {
             return false;
         }
+        lowering.serving = index;
         let made = self.salt;
         made.take(lowering.evaluator.types.pointer_size);
         made.take(borrows.word_size);
@@ -419,10 +421,23 @@ impl Proofs {
     mut method& rule(lowering: &mut Lowering, borrows: &mut Borrows, index: usize, into: &mut Digest) {
         let op = *lowering.evaluator.ops.try_index(index).unwrap();
         into.text(lowering.name(op.function));
-        into.take(op.rule.is_some().into_usize());
-        if op.rule.is_some() {
-            self.code(lowering, borrows, RULE, op.rule.unwrap(), into);
+        let pledged = self.pledge(lowering, index);
+        into.take((pledged != 0).into_usize());
+        if pledged != 0 {
+            self.code(lowering, borrows, RULE, pledged - 1, into);
         }
+    }
+
+    mut method& pledge(lowering: &mut Lowering, op: usize) -> usize {
+        while self.pledges.len <= op {
+            self.pledges.push(0);
+        }
+        if self.pledges[op] == 0 {
+            let info = *lowering.evaluator.ops.try_index(op).unwrap();
+            let stated = lowering.evaluator.tree.count(lowering.evaluator.tree.declarations.try_index(lowering.evaluator.functions.try_index(info.function).unwrap().declaration).unwrap().ensures) != 0;
+            self.pledges[op] = if !stated { 1 } else if info.rule.is_some() { 2 + info.rule.unwrap() } else { 2 + lowering.pledge(info.function) };
+        }
+        self.pledges[op] - 1
     }
 
     mut method& ledger(borrows: &mut Borrows, index: usize, into: &mut Digest) {

@@ -921,8 +921,9 @@ The verifier reads nothing else, so it would prove this one too.
 
 What that rests on beyond the verifier itself is one hash: 128 bits, not
 cryptographic. Among n routines ever proven by one compiler binary a false
-hit has odds near n^2 / 2^129, under 10^-26 for a million. A damaged file
-fails its checksum and is an empty cache. `--no-proofs` proves everything.
+hit has odds near n^2 / 2^129, under 10^-26 for a million, and a damaged
+file adds nothing to them. A compiler stamped when it was built trusts the
+stamp to be the hash of its own bytes.
 
 ## What is trusted
 

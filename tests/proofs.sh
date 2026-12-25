@@ -76,6 +76,25 @@ if ! cmp -s "$out/cold" "$out/warm"; then
 	echo "FAIL proofs/machine: another machine's proofs changed the output"
 	failed=1
 fi
+mkdir "$out/root"
+cp -r core std machines platforms "$out/root"
+rm -f "$out/fresh.proofs"
+if ! "$out/fresh" --root "$out/root" tests/proofs/op.evg -o "$out/case" || [ "$("$out/case")" != ok ]; then
+	echo "FAIL proofs/op: the program is refused"
+	failed=1
+fi
+sed -i 's/=> result == self + other by {trustme}/=> result >= self by {trustme}/' "$out/root/machines/x86_64/unsigned.evg"
+if cmp -s machines/x86_64/unsigned.evg "$out/root/machines/x86_64/unsigned.evg" || "$out/fresh" --root "$out/root" tests/proofs/op.evg -o "$out/case" > "$out/warm.err" 2>&1; then
+	echo "FAIL proofs/op: a stale proof outlived what a machine operation ensures"
+	failed=1
+fi
+rm -f "$out/fresh.proofs"
+"$out/fresh" --root "$out/root" tests/proofs/op.evg -o "$out/case" > "$out/cold.err" 2>&1
+if ! cmp -s "$out/warm.err" "$out/cold.err"; then
+	echo "FAIL proofs/op: a remembered proof changed the error"
+	failed=1
+fi
+rm -f "$out/fresh.proofs"
 fresh examples/hello.evg -o "$out/cold"
 head -c 24 "$out/fresh.proofs" > "$out/before"
 printf x >> "$out/fresh"

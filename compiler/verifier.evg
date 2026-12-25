@@ -94,7 +94,6 @@ type Verifier = struct {
     wraps: Vec(Wrap);
     lives: Lives;
     terms: Vec(usize);
-    pledges: Vec(usize);
     floats: Vec(Giant);
     rank: usize;
     erased: bool;
@@ -183,7 +182,6 @@ impl Verifier {
             hulls: Vec(Hull)::new(),
             wraps: Vec(Wrap)::new(),
             terms: Vec(usize)::new(),
-            pledges: Vec(usize)::new(),
             floats: Vec(Giant)::new(),
             rank: 0,
             erased: false,
@@ -2819,15 +2817,7 @@ impl Verifier {
     }
 
     mut method& pledge(op: usize) -> usize {
-        while self.pledges.len <= op {
-            self.pledges.push(0);
-        }
-        if self.pledges[op] == 0 {
-            let info = *self.lowering.evaluator.ops.try_index(op).unwrap();
-            let stated = self.lowering.evaluator.tree.count(self.lowering.evaluator.tree.declarations.try_index(self.lowering.evaluator.functions.try_index(info.function).unwrap().declaration).unwrap().ensures) != 0;
-            self.pledges[op] = if !stated { 1 } else if info.rule.is_some() { 2 + info.rule.unwrap() } else { 2 + self.lowering.pledge(info.function) };
-        }
-        self.pledges[op] - 1
+        self.proofs.pledge(self.lowering, op)
     }
 
     mut method& granted(inst: Inst, rule: usize) -> usize {
