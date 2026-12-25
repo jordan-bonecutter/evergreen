@@ -967,6 +967,7 @@ impl Evaluator {
 		let given = if scope == 0 { Option(Value)::None() } else { self.member(scope, name, at) };
 		given.is_some()
 			&& (given.unwrap().kind == Value::TYPE
+				|| given.unwrap().kind == Value::UNIT
 				|| (given.unwrap().kind == Value::FUNCTION && self.bare(given.unwrap().id())))
 	}
 
@@ -1443,7 +1444,7 @@ impl Evaluator {
 		for i in 0..count {
 			let given = self.fixing(fixed, self.binding(parameters, i).name);
 			if given != 0 {
-				let value = self.eval(given, outer);
+				let value = self.argument(given, outer);
 				self.scopes.bind(outer, self.binding(parameters, i).name, value);
 				self.pending.push(value);
 				continue;
@@ -1981,8 +1982,8 @@ impl Evaluator {
 			if second != 0
 				&& !same(
 					self,
-					self.eval(self.tree.item(one, next + 1), scope),
-					self.eval(second, scope),
+					self.argument(self.tree.item(one, next + 1), scope),
+					self.argument(second, scope),
 					self.at(second),
 				)
 			{
@@ -2900,14 +2901,13 @@ impl Evaluator {
 	mut method& arguments(list: usize, scope: usize) -> usize {
 		let count = self.tree.count(list);
 		for i in 0..count {
-			let value = self.eval(self.binding(list, i).value, scope);
-			if value.kind == Value::FUNCTION {
-				self.pending.push(self.plain(value, 0));
-			} else {
-				self.pending.push(value);
-			}
+			self.pending.push(self.argument(self.binding(list, i).value, scope));
 		}
 		count
+	}
+
+	mut method& argument(node: usize, scope: usize) -> Value {
+		self.plain(self.eval(node, scope), 0)
 	}
 
 	mut method& collect(base: usize) -> Value {
@@ -4128,8 +4128,8 @@ impl Evaluator {
 			} else {
 				same(
 					self,
-					self.eval(self.tree.item(only, next), outer),
-					self.eval(self.tree.item(only, next + 1), outer),
+					self.argument(self.tree.item(only, next), outer),
+					self.argument(self.tree.item(only, next + 1), outer),
 					self.at(self.tree.item(only, next)),
 				)
 			};
