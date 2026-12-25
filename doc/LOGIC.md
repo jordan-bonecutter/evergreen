@@ -566,6 +566,35 @@ Inside `by` nobody may assume the fact. The struct cannot be copied, and a
 call cannot take an argument through which the callee could reach it, under
 any name. A read through another name for it learns nothing.
 
+**A transition.** An `update` of a place behind a `&volatile` is a
+transition: other threads see the place, so nothing in it is written but
+one atomic operation, and what a thread learns is which member of a
+`T | shape(T)` field it holds.
+
+```evg
+fn take(mutex: &volatile Self) -> usize ensures result == 0 => typeof(mutex.value) == T {
+    update mutex.unlocked_holds_t with { typeof(mutex.value) == T; } by {
+        compare_and_swap(&mutex.word, 0, 1)
+    }
+}
+```
+
+The one line names the field and the member this thread will hold, and the
+`by` is one call of an operation whose `ensures` is `atomic(...)`. The field
+holds one member for every thread together (the T, or a `shape(T)` while
+some thread holds the T), and a transition swaps it with this thread's: to
+take the T the place must hold it, and to give it back the thread must be
+proven to hold it. The compiler assumes the facts of the struct just before
+the instant, with the word and the place's member unknown, and proves they
+hold just after whether or not the operation took effect. The thread holds
+its new member only where the facts force that it did (a failed swap gives
+nothing), and nothing is known of the word afterwards. A transition is
+refused when the thread already holds what it takes, and `&mut place as
+&mut T` behind a `&volatile` is allowed exactly when the thread holds the
+T. A `&volatile` into a struct with facts is taken only in such a `by`; a
+call given a `&volatile` forgets what it pointed at, and also which member
+the thread holds when the callee may make a transition.
+
 **`lemma`.** Induction over a number with no loop to carry it.
 
 ```evg
@@ -1082,6 +1111,14 @@ assumes about the outside world:
   put there, the address `reserve` gave and the count `args_sizes_get`
   gave, and `args_get` wrote that many pointers at that address, each an
   `Ended` as above.
+- `compare_and_swap`, `atomic_store` (x86_64-linux, `platform::atomic`):
+  `lock cmpxchg` and `xchg` do what their `atomic(...)` says, at one instant.
+- `platform::thread::both` (x86_64-linux): `clone` with a copy of the
+  caller's frame starts a thread on a fresh stack with its own allocator words
+  behind `FS`; it runs only `task` through a pointer to the parent's record,
+  and leaves; the parent waits on the cleared thread id before it reads the
+  result, moves the thread's free lists into its own and unmaps the stack.
+  `futex_wait`: the kernel only reads the word.
 - `read` (both): the first `result` bytes of the buffer are bytes, and the
   rest are as they were. That `result` is no more than the room is not
   assumed: `std::fs::receive` checks it and aborts.

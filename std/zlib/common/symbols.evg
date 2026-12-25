@@ -41,22 +41,29 @@ const ORDER: array(u8, 19) = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13
 
 const END = 256;
 
-fn length_symbol(len: usize) -> usize {
+fn length_symbol(len: usize) -> usize ensures 3 <= len && len <= 258 {
 	if len < 3 || len > 258 {
 		panic("a repeat is 3 to 258 bytes long");
 	}
 	LENGTH_SYMBOLS[len - 3].into_usize()
 }
 
-fn distance_symbol(distance: usize) -> usize {
+fn distance_symbol(distance: usize) -> usize
+	ensures 1 <= distance && distance <= 32768 && result <= 29
+{
 	if distance < 1 || distance > 32768 {
 		panic("a repeat reaches 1 to 32768 bytes back");
 	}
 	let back = distance - 1;
-	if back < 256 {
-		return DISTANCE_SYMBOLS[back].into_usize();
+	let symbol = if back < 256 {
+		DISTANCE_SYMBOLS[back]
+	} else {
+		DISTANCE_SYMBOLS[256 + back / 128]
+	};
+	if symbol > 29 {
+		panic("a distance has one of 30 symbols");
 	}
-	DISTANCE_SYMBOLS[256 + back / 128].into_usize()
+	symbol.into_usize()
 }
 
 fn order(place: usize) -> usize {
@@ -66,7 +73,7 @@ fn order(place: usize) -> usize {
 	ORDER[place].into_usize()
 }
 
-fn fixed_lengths() -> Vec(u8) {
+fn fixed_lengths() -> Vec(u8) ensures result.len == 288 {
 	let lengths = Vec(u8)::filled(8, 288);
 	for symbol in 144..256 {
 		lengths[symbol] = 9;
@@ -77,6 +84,6 @@ fn fixed_lengths() -> Vec(u8) {
 	lengths
 }
 
-fn fixed_distances() -> Vec(u8) {
+fn fixed_distances() -> Vec(u8) ensures result.len == 32 {
 	Vec(u8)::filled(5, 32)
 }
