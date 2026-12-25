@@ -661,7 +661,12 @@ impl Lowering {
 		if self.ghost || self.part(make, Declaration::PLAIN) != 0 {
 			let given = Vec(Operand)::new();
 			given.push(subject);
-			return self.expand(self.part(make, Declaration::ACTIVE), &given, true, at);
+			let first = self.insts.len;
+			let holds = self.expand(self.part(make, Declaration::ACTIVE), &given, true, at);
+			for i in first..if self.ghost { first } else { self.insts.len } {
+				self.insts[i].at = at;
+			}
+			return holds;
 		}
 		let method = self.part(make, Declaration::IS);
 		self.aim(method, subject, 1, at);
@@ -3120,6 +3125,47 @@ impl Lowering {
 	mut method& open(inst: Inst) {
 		self.insts.push(inst);
 		self.labels += 1;
+	}
+
+	mut method& ask(place: Place, fresh: bool) {
+		let test = Inst::test(place, 1, self.slots.len);
+		if fresh && self.insts.len > 1 && self.insts.last().to == place {
+			self.against_zero(&mut test);
+		}
+		self.open(test);
+	}
+
+	mut method& against_zero(test: &mut Inst) {
+		let op = *self.insts.last();
+		let loads = self.insts.len > 2
+			&& self.insts.try_index(self.insts.len - 2).unwrap().kind == Inst::LOAD;
+		let at = self.insts.len - if loads { 3 } else { 2 };
+		let zero = *self.insts.try_index(at).unwrap();
+		if op.kind != Inst::OP
+			|| op.count != 2
+			|| zero.kind != Inst::LITERAL
+			|| zero.count != 1
+			|| *self.program.bytes.try_index(zero.list).unwrap() != 0
+			|| self.program.arguments.try_index(op.list + 1).unwrap().place != zero.to
+		{
+			return;
+		}
+		let name = self.name(self.evaluator.ops.try_index(op.number).unwrap().function);
+		if name != "eq" && name != "ne" {
+			return;
+		}
+		let read = *self.program.arguments.try_index(op.list).unwrap();
+		if self.evaluator.type_member(read.ty, "MAX", 0).is_none() {
+			return;
+		}
+		test.from = read.place;
+		test.ty = read.ty;
+		test.offset = if name == "eq" { Inst::ZERO } else { Inst::NONZERO };
+		if loads {
+			*self.insts.try_index(at).unwrap() = *self.insts.try_index(at + 1).unwrap();
+			at += 1;
+		}
+		self.insts.truncate(at);
 	}
 
 	mut method& close() {
@@ -6377,7 +6423,7 @@ impl Lowering {
 		let condition = self.condition(branch.condition);
 		let place = self.frame(condition, at);
 		let before = self.typed.copy();
-		self.open(Inst::test(place, 1, self.slots.len));
+		self.ask(place, condition.fresh);
 		let then = self.block(
 			branch.then,
 			if expected == 0 && self.formats(branch.otherwise) {
@@ -6456,7 +6502,7 @@ impl Lowering {
 		let condition = self.condition(branch.condition);
 		let place = self.frame(condition, at);
 		let before = self.typed.copy();
-		self.open(Inst::test(place, 1, self.slots.len));
+		self.ask(place, condition.fresh);
 		self.ended(branch.then);
 		self.typed = before;
 		self.insts.push(Inst::mark(Inst::ELSE));
@@ -7670,7 +7716,7 @@ impl Lowering {
 
 	mut method& exit_unless(more: Operand, at: usize) -> Vec(Form) {
 		let place = self.frame(more, at);
-		self.open(Inst::test(place, 1, self.slots.len));
+		self.ask(place, more.fresh);
 		self.insts.push(Inst::mark(Inst::ELSE));
 		self.insts.push(Inst::branch(2));
 		self.close();
