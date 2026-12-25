@@ -988,7 +988,7 @@ assumes about the outside world:
   main thread).
 - `ContentRect::at`: a number that is not 0 and came from Android with
   `onContentRectChanged` is the address of four `i32`s.
-- `std::jni` (47, the only ones in `std` that speak for a system): Java's
+- `std::jni` (48, the only ones in `std` that speak for a system): Java's
   JNI does what its specification says when given a live reference, a
   method or field id of that class and arguments of the signature's kinds.
   The types give the first (a reference is made only there, is not `Copy`
