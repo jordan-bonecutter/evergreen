@@ -26,8 +26,10 @@ on Linux's KVM, so `verify.sh` boots it on every run.
   A frame cannot be copied or dropped without being given somewhere:
   forgetting one is a compile error.
 - **Interrupts.** A CPU exception prints its number and exits with 2, on its
-  own stack. The timer only counts: `tick_every`, `ticks`,
-  `wait_for_interrupt`. No Evergreen code runs inside an interrupt.
+  own stack. The timer is the processor's own (the local APIC's), measured
+  once against the PIT and set in hertz, and it only counts: `tick_every`,
+  `ticks`, `wait_for_interrupt`. No Evergreen code runs inside an interrupt.
+  The two old interrupt controllers stay remapped and fully masked.
 
 ## What is trusted
 
@@ -36,10 +38,10 @@ on Linux's KVM, so `verify.sh` boots it on every run.
 `exit`, `free_memory` (the boot loader's map is true), `reserve` and
 `take_frame` (hand out memory nobody else holds), `ticks`,
 `wait_for_interrupt` and `tick_every` (the timer only increments a counter).
-Below them are raw operations no other code may call: port in and out, the
-platform's own words, and, waiting for their first caller, loading the page
-tables (`mov cr3`) and forgetting one translation (`invlpg`). Plus the boot
-bytes, as on Linux.
+Below them are raw operations no other code may call: port and memory-mapped
+in and out, the platform's own words, and, waiting for their first caller,
+loading the page tables (`mov cr3`) and forgetting one translation (`invlpg`).
+Plus the boot bytes, as on Linux.
 
 ## What comes next
 
@@ -54,10 +56,10 @@ bytes, as on Linux.
    that, mapping itself would have to be trusted, and the count would double.
 2. **Frames that come back.** Unmapping gives a frame back; a free list of
    frames needs the same answer as 1.
-3. **More processors.** The local APIC timer instead of the old PIC and PIT,
-   the other processors started by their own startup messages, one heap per
-   processor through FS as on Linux. `std::sync::Mutex` already works on plain
-   memory; waiting becomes a pause instead of a futex.
+3. **More processors.** The IOAPIC for device lines, the other processors
+   started by their own startup messages, one heap per processor through FS
+   as on Linux. `std::sync::Mutex` already works on plain memory; waiting
+   becomes a pause instead of a futex.
 4. **A scheduler.** A thread is a stack it owns and the registers it saved.
    Switching threads is one trusted operation (save six registers, change
    stacks), as `std::thread` already returns twice on Linux. The timer

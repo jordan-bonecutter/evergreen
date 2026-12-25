@@ -29,6 +29,11 @@ const SLAVE_LINE: Integer = 2;
 const CPU_86_MODE: Integer = 0x01;
 const ALL_MASKED: Integer = 0xFF;
 const DEBUG_EXIT: Integer = 0xF4;
+const APIC_BASE: Integer = 0x1B;
+const APIC_ENABLED: Integer = 0x800;
+const SPURIOUS: Integer = 0xFEE000F0;
+const APIC_AWAKE: Integer = 0x100;
+const SPURIOUS_VECTOR: Integer = 0x2F;
 
 const READ_MSR: list(Byte) = [0x0F, 0x32];
 const WRITE_MSR: list(Byte) = [0x0F, 0x30];
@@ -118,6 +123,14 @@ ideal fn long_mode() -> list(Byte) {
 }
 
 ideal fn interrupt_controllers() -> list(Byte) {
+	let apic = set32(RCX, APIC_BASE)
+		++ READ_MSR
+		++ OR_EAX
+		++ word(APIC_ENABLED)
+		++ WRITE_MSR
+		++ set32(RAX, SPURIOUS)
+		++ [0xC7, 0x00]
+		++ word(APIC_AWAKE | SPURIOUS_VECTOR);
 	port_write(MASTER, START_LINES)
 		++ port_write(SLAVE, START_LINES)
 		++ port_write(MASTER + 1, LINE_VECTORS)
@@ -128,6 +141,7 @@ ideal fn interrupt_controllers() -> list(Byte) {
 		++ port_write(SLAVE + 1, CPU_86_MODE)
 		++ port_write(MASTER + 1, ALL_MASKED)
 		++ port_write(SLAVE + 1, ALL_MASKED)
+		++ apic
 }
 
 ideal fn serial() -> list(Byte) {

@@ -952,8 +952,8 @@ the stack), `print` writes to the COM1 serial port, `exit` writes the QEMU
 `isa-debug-exit` port and halts, and the heap comes from the largest free
 range in the boot loader's memory map, as do the 4 KiB `Frame`s of
 `take_frame()` (`examples/os`, `doc/OS.md`). Interrupts are
-counted, not run: `platform::interrupts` has `tick_every(divisor)` (the PIT
-on IRQ 0), `ticks()` and `wait_for_interrupt()`, and a CPU exception prints
+counted, not run: `platform::interrupts` has `tick_every(hz)` (the local
+APIC timer), `ticks()` and `wait_for_interrupt()`, and a CPU exception prints
 `cpu exception 0x..` and exits with 2. A directory inside a platform narrows it as one
 inside a machine does: `platforms/x86_64-linux/shared/` is a shared object
 that C loads and calls (`doc/ARCHITECTURE.md`, "A shared object").

@@ -133,7 +133,7 @@ int main(int argc, char **argv) {
 	sregs.cr0 = 0x11;
 	sregs.cr4 = 0;
 	sregs.efer = 0;
-	sregs.apic_base = 0xFEE00000;
+	sregs.apic_base = 0xFEE00900;
 	if (ioctl(cpu, KVM_SET_SREGS, &sregs) < 0)
 		fail("KVM_SET_SREGS");
 	struct kvm_regs regs = {0};
