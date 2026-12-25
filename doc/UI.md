@@ -171,20 +171,28 @@ on Android. The platform gives the stage a `scale`, device pixels per unit:
 Layout and the display list are in units, over the screen's size divided by
 the scale; the batch multiplies every rectangle, radius, clip, glyph
 position and baseline by it, so the GPU and `software::render` get device
-pixels. At a scale other than 1 the edges of fills, pictures and clips are
+pixels. At every scale, 1 too, the edges of fills, pictures and clips are
 rounded to whole device pixels, each edge on its own (`floor(x·scale +
 0.5)`), as a browser snaps a background, so boxes that meet in units meet in
-pixels with no seam of two half-covered rows; at scale 1 they stay where
-layout put them, as before. Text and icons are rasterized at their size
-times the scale, not drawn small and stretched, so they are as sharp as the
-screen: a glyph's atlas tile is keyed by the face, its size in units (which
-chooses `opsz`) and the size it is drawn at in quarter device pixels, and an
-icon's by the size it is drawn at. A pointer's position is divided by the
-scale before the hit test and the gestures, so a drag's `x` and `y` and
-`SLOP` are units too.
+pixels with no seam of two half-covered rows. A box that is not empty along
+an axis keeps at least one pixel along it: when its far edge rounds onto its
+near one, it takes the pixel before its far edge, the last of the box before
+it, which is drawn earlier, so a hairline between two boxes is never covered
+by the next. A 1.5-unit line at scale 1 is 1 or 2 pixels by where its top
+falls, 2 when it is less than half a unit past a whole one; a 0.5-unit line
+is always 1 (`tests/ui_snap.evg`, at scale 1 and 1.5; `hairline` below draws
+one between two bars). Text and icons are rasterized
+at their size times the scale, not drawn small and stretched, so they are as
+sharp as the screen: a glyph's atlas tile is keyed by the face, its size in
+units (which chooses `opsz`) and the size it is drawn at in quarter device
+pixels, and an icon's by the size it is drawn at. A pointer's position is
+divided by the scale before the hit test and the gestures, so a drag's `x`
+and `y` and `SLOP` are units too.
 
 An app that wants its own scale implements `App::scale(platform) -> f32`,
-given the platform's and returning the one used; the default returns it. An
+given the platform's and returning the one used; the default returns it.
+A platform scale that is not above 0 (NaN too) is taken as 1, and an app's
+that is not above 0 as the platform's. An
 app designed in device pixels, such as a head unit's whose layout is for its
 one screen, returns 1.0:
 
@@ -208,11 +216,17 @@ it started with.
 1.5 and 2: each quad is as many pixels as the texels it samples, so a glyph
 at scale 2 is drawn from a tile rasterized at twice the size. `seam` draws
 three 3-unit bars at scale 1.5 and prints a column: black to row 13, with
-no grey row where two bars meet. `tests/ui_frames.evg` gives a stage
+no grey row where two bars meet. `clip` renders a clip with fractional
+edges at scale 1 and 1.5 in software and prints the pixels it paints beside
+the scissor GLES is given, which agree. `hairline` draws a 0.5-unit red line
+between two blue bars at four positions at scale 1 and 1.5 and prints its
+red rows, one at each. `tests/ui_frames.evg` gives a stage
 platform scale 2: the default app is laid out at half the size, and an app
 whose `scale` returns 1 is laid out at the whole size, takes a tap at device
 150 as outside its 100-unit box, and is not laid out again on an unchanged
-frame. The Android stand-in's first frame is also run at density 320
+frame; one whose `scale` returns 0, −1 or NaN is laid out at half the size,
+and at platform scale 0, −1 or NaN at the whole size.
+The Android stand-in's first frame is also run at density 320
 (`examples/android_ui/dense`).
 
 ### Frames and motion
@@ -525,9 +539,13 @@ Html::stack(Place::CENTRE, Vec<Html>::new().with(dot.grow()))
 ```
 
 draws the dot as `Html::stack(Place::CENTRE, Vec<Html>::new().with(dot))`
-does. It is not reported: noticing it when the stack is made costs a look
-at each child, but saying it once needs state outside the tree, and there is
-no development build to say it only in.
+does. The layout notes it as it places the stack's children, and the
+platform says it once, as it does a missing face: `no grow in a stack` on
+the web's console and in Android's log (`Layout::untold()`). The Android
+stand-in's and the web's run of `examples/android_ui/shown.evg`, whose
+picture is grown in a stack, check it. It is said only of a `Grow` that is
+itself the stack's child, as only a `Grow` that is itself a line's child
+takes a share; one under an `Offset` or `Opacity` does nothing in either.
 
 A wrapper is a method returning a new element around the one it is called
 on, so a chain reads inside out, one per line:
@@ -761,7 +779,9 @@ each new context.
 
 `Batch` is `vertices: Vec<Vertex>`, `indices: Vec<u16>` (two triangles a
 quad) and `draws: Vec<Draw>`. A `Draw` is a texture (`Atlas` or
-`Picture(n)`), a scissor rectangle (rounded to whole pixels), `base` (the
+`Picture(n)`), a scissor rectangle (whole pixels, as the clips are snapped;
+the renderer takes the whole pixels it touches, floor of the left and top
+and ceiling of the right and bottom, each edge on its own), `base` (the
 first vertex, where the attribute pointers start, so a draw never needs
 more than 65536 vertices), `first` index and `count`. A `Vertex` is 40
 bytes:
