@@ -6,6 +6,8 @@ type Integer128 = struct {
 };
 
 impl Integer128 {
+	const RANGE: str = "an ideal number is between -(2^127 - 1) and 2^127 - 1";
+
 	ideal fn from_literal(value: Integer) -> list(Byte) {
 		little_endian(value, 16)
 	}
@@ -28,6 +30,39 @@ impl Integer128 {
 
 	method fits(bits: u64) -> bool {
 		self >> Self::from(bits) == 0
+	}
+
+	method is_lowest() -> bool {
+		self.low == 0 && self.high == 1 << 63
+	}
+
+	method checked_add(other: Self) -> Option(Self) {
+		let sum = self + other;
+		if ((self.high ^ sum.high) & (other.high ^ sum.high)) >> 63 == 1 || sum.is_lowest() {
+			return Option(Self)::None();
+		}
+		Option(Self)::Some(sum)
+	}
+
+	method checked_mul(other: Self) -> Option(Self) {
+		let small = self.high == 0 && other.high == 0 && (self.low | other.low) >> 63 == 0;
+		let product = self * other;
+		if small || self == 0 || (!product.is_lowest() && product / self == other) {
+			return Option(Self)::Some(product);
+		}
+		Option(Self)::None()
+	}
+
+	method checked_shl(count: Self) -> Option(Self) {
+		let shifted = self << count;
+		if count.high != 0
+			|| count.low >= 128
+			|| (shifted >> count) != self
+			|| shifted.is_lowest()
+		{
+			return Option(Self)::None();
+		}
+		Option(Self)::Some(shifted)
 	}
 
 	method add(other: Self) -> Self {

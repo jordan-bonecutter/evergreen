@@ -7,8 +7,8 @@ them in Evergreen code, and the compiler runs that code at compile time.
 
 Ideal code runs in the compiler. Actual code runs in the program.
 
-Ideal values: `Integer` (unbounded), `Boolean`, `Byte`, `list(T)`, structs,
-types and functions. A string literal is a `list(Byte)`. Ideal values are
+Ideal values: `Integer` (from `-(2^127 - 1)` to `2^127 - 1`; past that is a
+compile error), `Boolean`, `Byte`, `list(T)`, structs, types and functions. A string literal is a `list(Byte)`. Ideal values are
 immutable and are never borrowed.
 
 An `ideal fn` takes ideal arguments and returns an ideal value, which may be a
@@ -215,7 +215,7 @@ each(fn(value: usize) { seen.push(value); total += value; }, 5);
 | `owned(T)` | a pointer that owns what it points at |
 | `shared(T)` | one of several pointers that own it together |
 | `array_head(T, n: ideal E)` | the first of `E` `T`s; only useful behind a pointer |
-| `array(T, n)` | `n` `T`s in place |
+| `array(T, n)` | `n` `T`s in place; a type, and the locals of one function, are smaller than 2 GiB |
 | `shape(T)` | storage with `T`'s size and alignment and no promise about its bytes; see below |
 | `()`, `never` | nothing; no value at all |
 
