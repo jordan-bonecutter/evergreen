@@ -21,6 +21,8 @@ const DOOR = dex(Shape {
         Native { name: "run", returns: "V", takes: [] },
         Native { name: "invoke", returns: "Ljava/lang/Object;", takes: ["Ljava/lang/Object;", "Ljava/lang/reflect/Method;", "[Ljava/lang/Object;"] },
     ],
+    fields: [],
+    codes: [],
 });
 
 type Doors = struct {
@@ -32,8 +34,8 @@ type Doors = struct {
     classes: Global<Class>;
 };
 
-fn loaded(env: &const Env, parent: &const Local<Any>) -> Result<Local<Any>, Thrown> {
-    let bytes = env.bytes(DOOR);
+fn dex_loader(env: &const Env, file: str, parent: &const Local<Any>) -> Result<Local<Any>, Thrown> {
+    let bytes = env.bytes(file);
     let buffers = env.find_class("java/nio/ByteBuffer");
     let loaders = env.find_class("dalvik/system/InMemoryDexClassLoader");
     if bytes is Err {
@@ -60,8 +62,8 @@ fn loaded(env: &const Env, parent: &const Local<Any>) -> Result<Local<Any>, Thro
     loaders.get().construct(made.get(), &Arguments::none().object(buffer.get()).object(parent))
 }
 
-fn door_class(env: &const Env, loader: &const Local<Any>) -> Result<Local<Class>, Thrown> {
-    let name = env.text("dev.evergreen.Door");
+fn class_from(env: &const Env, loader: &const Local<Any>, wanted: str) -> Result<Local<Class>, Thrown> {
+    let name = env.text(wanted);
     let load = loader.class().instance_method("loadClass", "(Ljava/lang/String;)Ljava/lang/Class;");
     if name is Err {
         return Result<Local<Class>, Thrown>::err(name.error());
@@ -78,11 +80,11 @@ fn door_class(env: &const Env, loader: &const Local<Any>) -> Result<Local<Class>
 
 impl Doors {
     fn load(env: &const Env, parent: &const Local<Any>, run: usize, invoke: usize) -> Result<Doors, Thrown> where run < DOORS && invoke < DOORS {
-        let loader = loaded(env, parent);
+        let loader = dex_loader(env, DOOR, parent);
         if loader is Err {
             return Result<Doors, Thrown>::err(loader.error());
         }
-        let class = door_class(env, loader.get());
+        let class = class_from(env, loader.get(), "dev.evergreen.Door");
         let proxies = env.find_class("java/lang/reflect/Proxy");
         let classes = env.find_class("java/lang/Class");
         if class is Err {
