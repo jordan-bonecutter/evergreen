@@ -1,0 +1,113 @@
+use std::jpeg::block::ZIGZAG;
+use std::result::Result;
+use std::video::bits::Bits;
+use std::video::error::Error;
+
+const MOST_ROWS = 175;
+const MOST_COLUMNS = 256;
+const VARIABLE_RATE: u32 = 0x3FFFF;
+
+const DEFAULT_INTRA: array(u8, 64) = [
+	8, 16, 19, 22, 26, 27, 29, 34, 16, 16, 22, 24, 27, 29, 34, 37,
+	19, 22, 26, 27, 29, 34, 34, 38, 22, 22, 26, 27, 29, 34, 37, 40,
+	22, 26, 27, 29, 32, 35, 40, 48, 26, 27, 29, 32, 35, 40, 48, 58,
+	26, 27, 29, 34, 38, 46, 56, 69, 27, 29, 35, 38, 46, 56, 69, 83,
+];
+
+type Sequence = struct {
+	width: usize;
+	height: usize;
+	columns: usize;
+	rows: usize;
+	aspect: u8;
+	rate: u8;
+	bit_rate: u32;
+	buffer_size: u32;
+	intra: array(u8, 64);
+	non_intra: array(u8, 64);
+} where {
+	fact shaped = 1 <= self.columns
+		&& self.columns <= MOST_COLUMNS
+		&& 1 <= self.rows
+		&& self.rows <= MOST_ROWS
+		&& self.width <= self.columns * 16
+		&& self.height <= self.rows * 16;
+};
+
+fn default_intra() -> array(u8, 64) {
+	let scanned: array(u8, 64) = [0; 64];
+	let natural = DEFAULT_INTRA;
+	for at in 0..64 {
+		scanned[at] = natural[(ZIGZAG[at] & 63).into_usize()];
+	}
+	scanned
+}
+
+fn matrix(bits: &mut Bits, loaded: bool, otherwise: array(u8, 64)) -> Option(array(u8, 64)) {
+	if !loaded {
+		return Option(array(u8, 64))::Some(otherwise);
+	}
+	let read: array(u8, 64) = [0; 64];
+	for at in 0..64 {
+		let weight = bits.read(8);
+		if weight == 0 || weight > 255 {
+			return Option(array(u8, 64))::None();
+		}
+		read[at] = weight.into_u8();
+	}
+	Option(array(u8, 64))::Some(read)
+}
+
+impl Sequence {
+	fn parse(payload: str) -> Result<Sequence, Error> {
+		if payload.len < 8 {
+			return Result<Sequence, Error>::Err(Error::TRUNCATED);
+		}
+		let bits = Bits::over(payload);
+		let width = (bits.read(12) & 4095).into_usize();
+		let height = (bits.read(12) & 4095).into_usize();
+		let aspect = bits.read(4);
+		let rate = bits.read(4);
+		let bit_rate = bits.read(18);
+		let marker = bits.flag();
+		let buffer_size = bits.read(10);
+		let constrained = bits.flag();
+		if width == 0
+			|| height == 0
+			|| aspect == 0
+			|| aspect == 15
+			|| rate == 0
+			|| rate > 8
+			|| !marker
+		{
+			return Result<Sequence, Error>::Err(Error::HEADER);
+		}
+		let columns = (width + 15) / 16;
+		let rows = (height + 15) / 16;
+		if columns > MOST_COLUMNS || rows > MOST_ROWS {
+			return Result<Sequence, Error>::Err(Error::TOO_LARGE);
+		}
+		let loads_intra = bits.flag();
+		let intra = matrix(&mut bits, loads_intra, default_intra());
+		let loads_non_intra = bits.flag();
+		let non_intra = matrix(&mut bits, loads_non_intra, [16; 64]);
+		if bits.is_overrun() {
+			return Result<Sequence, Error>::Err(Error::TRUNCATED);
+		}
+		if intra.is_none() || non_intra.is_none() || aspect > 15 || rate > 15 {
+			return Result<Sequence, Error>::Err(Error::HEADER);
+		}
+		Result<Sequence, Error>::Ok(Sequence {
+			width: width,
+			height: height,
+			columns: columns,
+			rows: rows,
+			aspect: aspect.into_u8(),
+			rate: rate.into_u8(),
+			bit_rate: bit_rate,
+			buffer_size: buffer_size,
+			intra: intra.unwrap(),
+			non_intra: non_intra.unwrap(),
+		})
+	}
+}

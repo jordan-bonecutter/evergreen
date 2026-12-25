@@ -1,0 +1,70 @@
+use std::video::frame::Frame;
+use std::video::sequence::Sequence;
+
+type Pictures = struct {
+	sequence: Sequence;
+	frames: Vec(Frame);
+	older: usize;
+	newer: usize;
+	spare: usize;
+	known: usize;
+	pending: bool;
+} where {
+	fact apart = self.frames.len == 3
+		&& self.older < 3
+		&& self.newer < 3
+		&& self.spare < 3
+		&& self.older != self.newer
+		&& self.newer != self.spare
+		&& self.older != self.spare;
+};
+
+impl Pictures {
+	fn new(sequence: Sequence) -> Option(Pictures) {
+		let frames = Vec(Frame)::new();
+		for at in 0..3 {
+			let frame = Frame::new(sequence.width, sequence.height);
+			if frame.is_none() {
+				return Option(Pictures)::None();
+			}
+			frames.push(frame.unwrap());
+		}
+		if frames.len != 3 {
+			return Option(Pictures)::None();
+		}
+		Option(Pictures)::Some(Pictures {
+			sequence: sequence,
+			frames: frames,
+			older: 0,
+			newer: 1,
+			spare: 2,
+			known: 0,
+			pending: false,
+		})
+	}
+
+	mut method& rotate() -> Option(Frame) {
+		let shown = self.pending;
+		update self.apart with {} by {
+			let older = self.older;
+			self.older = self.newer;
+			self.newer = self.spare;
+			self.spare = older;
+		}
+		self.known = (self.known + 1).min(2);
+		self.pending = true;
+		if shown {
+			Option(Frame)::Some(self.frames[self.older].copy())
+		} else {
+			Option(Frame)::None()
+		}
+	}
+
+	mut method& flush() -> Option(Frame) {
+		if !self.pending {
+			return Option(Frame)::None();
+		}
+		self.pending = false;
+		Option(Frame)::Some(self.frames[self.newer].copy())
+	}
+}

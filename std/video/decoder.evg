@@ -1,0 +1,183 @@
+use std::result::Result;
+use std::video::coding::Coding;
+use std::video::error::Error;
+use std::video::frame::Frame;
+use std::video::header::Header;
+use std::video::pictures::Pictures;
+use std::video::sequence::Sequence;
+use std::video::slice::slice;
+use std::video::tables::Tables;
+use std::video::unit::Unit;
+use std::video::units::Units;
+
+const PICTURE: u8 = 0x00;
+const LAST_SLICE: u8 = 0xAF;
+const USER_DATA: u8 = 0xB2;
+const SEQUENCE: u8 = 0xB3;
+const EXTENSION: u8 = 0xB5;
+const SEQUENCE_END: u8 = 0xB7;
+
+type Decoded = Result<Frame, Error>;
+
+type Decoder = struct {
+	units: Units;
+	tables: Tables;
+	pictures: Option(Pictures);
+	failed: bool;
+};
+
+fn is_slice(code: u8) -> bool {
+	code != PICTURE && code <= LAST_SLICE
+}
+
+fn picture(
+	units: &mut Units,
+	tables: &Tables,
+	pictures: &mut Pictures,
+	header: Header,
+) -> Result<Option(Frame), Error> {
+	let coding = header.coding;
+	if (coding is Predicted && pictures.known < 1)
+		|| (coding is Bidirectional && pictures.known < 2)
+	{
+		return Result<Option(Frame), Error>::Err(Error::ORDER);
+	}
+	let spare = pictures.spare;
+	let older = pictures.older;
+	let newer = pictures.newer;
+	while true {
+		let saved = *units;
+		let next = units.next();
+		if next.is_none() {
+			break;
+		}
+		let unit = next.unwrap();
+		if is_slice(unit.code) {
+			let row = (unit.code - 1).into_usize();
+			let sliced = slice(
+				unit.payload,
+				row,
+				tables,
+				&pictures.sequence,
+				coding,
+				&mut pictures.frames[spare],
+				&pictures.frames[older],
+				&pictures.frames[newer],
+			);
+			if sliced is Err {
+				return Result<Option(Frame), Error>::Err(sliced.error());
+			}
+		} else if unit.code != USER_DATA && unit.code != EXTENSION {
+			*units = saved;
+			break;
+		}
+	}
+	if coding is Bidirectional {
+		return Result<Option(Frame), Error>::Ok(Option(Frame)::Some(pictures.frames[spare].copy()));
+	}
+	Result<Option(Frame), Error>::Ok(pictures.rotate())
+}
+
+impl Decoder {
+	fn new(stream: str) -> Decoder {
+		Decoder {
+			units: Units::over(stream),
+			tables: Tables::new(),
+			pictures: Option(Pictures)::None(),
+			failed: false,
+		}
+	}
+
+	mut method& fail(error: Error) -> Option(Decoded) {
+		self.failed = true;
+		Option(Decoded)::Some(Decoded::Err(error))
+	}
+
+	mut method& finish() -> Option(Decoded) {
+		if !(self.pictures is Some) {
+			return self.fail(Error::NOT_VIDEO);
+		}
+		let last = self.pictures.get().flush();
+		self.failed = true;
+		if last.is_none() {
+			return Option(Decoded)::None();
+		}
+		Option(Decoded)::Some(Decoded::Ok(last.unwrap()))
+	}
+
+	mut method& sequence(unit: Unit, saved: Units) -> Option(Decoded) {
+		let parsed = Sequence::parse(unit.payload);
+		if parsed is Err {
+			return self.fail(parsed.error());
+		}
+		let sequence = parsed.unwrap();
+		let following = self.units;
+		let after = following.next();
+		if after.is_some() && after.unwrap().code == EXTENSION {
+			return self.fail(Error::UNSUPPORTED);
+		}
+		if self.pictures is Some {
+			let pictures = self.pictures.get();
+			if pictures.sequence.width == sequence.width
+				&& pictures.sequence.height == sequence.height
+			{
+				pictures.sequence = sequence;
+				return Option(Decoded)::None();
+			}
+			if pictures.pending {
+				self.units = saved;
+				let last = pictures.flush();
+				if last.is_some() {
+					return Option(Decoded)::Some(Decoded::Ok(last.unwrap()));
+				}
+			}
+		}
+		let made = Pictures::new(sequence);
+		if made.is_none() {
+			return self.fail(Error::TOO_LARGE);
+		}
+		self.pictures = made;
+		Option(Decoded)::None()
+	}
+
+	mut method& next() -> Option(Decoded) {
+		while !self.failed {
+			let saved = self.units;
+			let next = self.units.next();
+			if next.is_none() {
+				return self.finish();
+			}
+			let unit = next.unwrap();
+			if unit.code == SEQUENCE {
+				let shown = self.sequence(unit, saved);
+				if shown.is_some() {
+					return shown;
+				}
+			} else if unit.code == SEQUENCE_END && self.pictures is Some {
+				let last = self.pictures.get().flush();
+				if last.is_some() {
+					return Option(Decoded)::Some(Decoded::Ok(last.unwrap()));
+				}
+			} else if unit.code == PICTURE && self.pictures is Some {
+				let header = Header::parse(unit.payload);
+				if header is Err {
+					return self.fail(header.error());
+				}
+				let decoded = picture(
+					&mut self.units,
+					&self.tables,
+					self.pictures.get(),
+					header.unwrap(),
+				);
+				if decoded is Err {
+					return self.fail(decoded.error());
+				}
+				let shown = decoded.unwrap();
+				if shown.is_some() {
+					return Option(Decoded)::Some(Decoded::Ok(shown.unwrap()));
+				}
+			}
+		}
+		Option(Decoded)::None()
+	}
+}

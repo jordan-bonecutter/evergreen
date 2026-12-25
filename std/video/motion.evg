@@ -1,0 +1,46 @@
+use std::video::bits::Bits;
+use std::video::reach::Reach;
+use std::video::table::length;
+use std::video::table::value;
+use std::video::tables::Tables;
+use std::video::vector::Vector;
+
+fn component(bits: &mut Bits, tables: &Tables, reach: &Reach, previous: i32) -> Option(i32) {
+	bits.top_up();
+	let entry = tables.motion.look(bits);
+	if entry == 0 {
+		return Option(i32)::None();
+	}
+	bits.skip(length(entry));
+	let code = (value(entry) & 63).into_i32() - 16;
+	let size = reach.size();
+	let delta: i32 = 0;
+	if code != 0 {
+		let residual = bits.read((reach.code - 1).into_u64()).into_i32_trunc();
+		let magnitude = (code.abs() - 1) * size + residual + 1;
+		delta = if code < 0 { -magnitude } else { magnitude };
+	}
+	let wrapped = previous + delta;
+	if wrapped < -16 * size {
+		wrapped += 32 * size;
+	} else if wrapped >= 16 * size {
+		wrapped -= 32 * size;
+	}
+	Option(i32)::Some(wrapped)
+}
+
+fn vector(bits: &mut Bits, tables: &Tables, reach: &Reach, previous: Vector) -> Option(Vector) {
+	let x = component(bits, tables, reach, previous.x);
+	if x.is_none() {
+		return Option(Vector)::None();
+	}
+	let y = component(bits, tables, reach, previous.y);
+	if y.is_none() {
+		return Option(Vector)::None();
+	}
+	Option(Vector)::Some(Vector { x: x.unwrap(), y: y.unwrap() })
+}
+
+fn in_halves(coded: Vector, reach: &Reach) -> Vector {
+	if reach.full { Vector { x: coded.x * 2, y: coded.y * 2 } } else { coded }
+}

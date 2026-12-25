@@ -1,0 +1,85 @@
+use std::video::plane::Plane;
+
+type Frame = struct {
+	width: usize;
+	height: usize;
+	columns: usize;
+	rows: usize;
+	luma: Plane;
+	cb: Plane;
+	cr: Plane;
+} where {
+	fact shaped = 1 <= self.columns
+		&& self.columns <= 256
+		&& 1 <= self.rows
+		&& self.rows <= 256
+		&& self.luma.width == self.columns * 16
+		&& self.luma.height == self.rows * 16
+		&& self.cb.width == self.columns * 8
+		&& self.cb.height == self.rows * 8
+		&& self.cr.width == self.columns * 8
+		&& self.cr.height == self.rows * 8
+		&& self.width <= self.columns * 16
+		&& self.height <= self.rows * 16;
+};
+
+impl Frame {
+	fn new(width: usize, height: usize) -> Option(Frame) {
+		if width == 0 || height == 0 || width > 4096 || height > 4096 {
+			return Option(Frame)::None();
+		}
+		let columns = (width + 15) / 16;
+		let rows = (height + 15) / 16;
+		fact counted = columns >= 1 && columns <= 256 && rows >= 1 && rows <= 256;
+		let luma = Plane::new(columns * 16, rows * 16);
+		let cb = Plane::new(columns * 8, rows * 8);
+		let cr = Plane::new(columns * 8, rows * 8);
+		if luma.is_none() || cb.is_none() || cr.is_none() {
+			return Option(Frame)::None();
+		}
+		Option(Frame)::Some(Frame {
+			width: width,
+			height: height,
+			columns: columns,
+			rows: rows,
+			luma: luma.unwrap(),
+			cb: cb.unwrap(),
+			cr: cr.unwrap(),
+		})
+	}
+
+	method& chroma_width() -> usize ensures result <= self.cb.width {
+		(self.width + 1) / 2
+	}
+
+	method& chroma_height() -> usize ensures result <= self.cb.height {
+		(self.height + 1) / 2
+	}
+
+	method& to_yuv() -> String {
+		let out = String::new();
+		for y in 0..self.height {
+			out.push_str(self.luma.row(y, self.width));
+		}
+		let width = self.chroma_width();
+		for y in 0..self.chroma_height() {
+			out.push_str(self.cb.row(y, width));
+		}
+		for y in 0..self.chroma_height() {
+			out.push_str(self.cr.row(y, width));
+		}
+		out
+	}
+
+	method& copy() -> Frame {
+		Frame {
+			width: self.width,
+			height: self.height,
+			columns: self.columns,
+			rows: self.rows,
+			luma: self.luma.copy(),
+			cb: self.cb.copy(),
+			cr: self.cr.copy(),
+		}
+	}
+}

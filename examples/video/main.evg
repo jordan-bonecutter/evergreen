@@ -1,0 +1,38 @@
+use std::env::argument;
+use std::result::Result;
+use std::fs::read_file;
+use std::fs::write_file;
+use std::video::decoder::Decoder;
+
+fn decode(from: str, to: str) -> Result<(), String> {
+	let stream = read_file(from);
+	if stream.is_none() {
+		return Result<(), String>::Err("cannot read {from}");
+	}
+	let bytes = stream.unwrap();
+	let decoder = Decoder::new(bytes.as_str());
+	let out = String::new();
+	let count: usize = 0;
+	let next = decoder.next();
+	while next.is_some() {
+		let decoded = next.unwrap();
+		if decoded is Err {
+			return Result<(), String>::Err("frame {count}: {decoded.error()}");
+		}
+		let frame = decoded.unwrap();
+		out.push_str(frame.to_yuv().as_str());
+		count += 1;
+		next = decoder.next();
+	}
+	write_file(to, out.as_str());
+	print("{count} frames\n");
+	Result<(), String>::Ok(())
+}
+
+fn main() -> Result<(), String> {
+	let command = argument(1);
+	if command.is_some() && command.unwrap() == "decode" {
+		return decode(argument(2).or(""), argument(3).or(""));
+	}
+	Result<(), String>::Err("usage: video decode IN OUT")
+}

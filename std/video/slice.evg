@@ -1,0 +1,112 @@
+use std::video::bits::Bits;
+use std::video::coding::Coding;
+use std::result::Result;
+use std::video::context::Context;
+use std::video::error::Error;
+use std::video::frame::Frame;
+use std::video::macroblock::macroblock;
+use std::video::macroblock::skipped;
+use std::video::sequence::Sequence;
+use std::video::table::length;
+use std::video::table::value;
+use std::video::tables::Tables;
+
+const STUFFING: u32 = 34;
+const ESCAPE: u32 = 35;
+
+fn increment(bits: &mut Bits, tables: &Tables, most: usize) -> Option(usize) {
+	let total: usize = 0;
+	while total <= most {
+		bits.top_up();
+		let entry = tables.address.look(bits);
+		if entry == 0 {
+			return Option(usize)::None();
+		}
+		bits.skip(length(entry));
+		let step = value(entry);
+		if step == ESCAPE {
+			total += 33;
+		} else if step != STUFFING {
+			return Option(usize)::Some(total + step.into_usize());
+		}
+	}
+	Option(usize)::None()
+}
+
+fn slice(
+	payload: str,
+	row: usize,
+	tables: &Tables,
+	sequence: &Sequence,
+	coding: Coding,
+	frame: &mut Frame,
+	past: &Frame,
+	future: &Frame,
+) -> Result<(), Error> {
+	let bits = Bits::over(payload);
+	let quantiser = bits.read(5).into_i32_trunc();
+	if quantiser == 0 {
+		return Result<(), Error>::Err(Error::DATA);
+	}
+	while bits.flag() {
+		bits.read(8);
+		if bits.is_overrun() {
+			return Result<(), Error>::Err(Error::DATA);
+		}
+	}
+	let context = Context::new(quantiser);
+	let columns = frame.columns;
+	let count = columns * frame.rows;
+	let following = row * columns;
+	let first = true;
+	while !bits.is_overrun() {
+		bits.top_up();
+		if bits.peek(23) == 0 {
+			return Result<(), Error>::Ok(());
+		}
+		let step = increment(&mut bits, tables, count);
+		if step.is_none() || step.unwrap() == 0 {
+			return Result<(), Error>::Err(Error::DATA);
+		}
+		let address = following + step.unwrap() - 1;
+		let line = address / columns;
+		if line >= frame.rows || address < following {
+			return Result<(), Error>::Err(Error::MACROBLOCK);
+		}
+		if !first {
+			for skip in following..address {
+				let skipped_row = skip / columns;
+				if skipped_row >= frame.rows
+					|| !skipped(
+						coding,
+						&mut context,
+						frame,
+						past,
+						future,
+						skip % columns,
+						skipped_row,
+					)
+				{
+					return Result<(), Error>::Err(Error::DATA);
+				}
+			}
+		}
+		if !macroblock(
+			&mut bits,
+			tables,
+			sequence,
+			coding,
+			&mut context,
+			frame,
+			past,
+			future,
+			address % columns,
+			line,
+		) {
+			return Result<(), Error>::Err(Error::DATA);
+		}
+		following = address + 1;
+		first = false;
+	}
+	Result<(), Error>::Err(Error::DATA)
+}
