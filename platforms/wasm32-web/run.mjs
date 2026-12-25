@@ -42,12 +42,21 @@ class Element {
     constructor(ownerDocument, tag, name, index) {
         Object.assign(this, { ownerDocument, tag, name, index });
     }
+    scale = 1;
+    offsetWidth = 100;
+    offsetHeight = 50;
+    get drawn() {
+        return this.scale * (this.parentNode?.drawn ?? 1);
+    }
     getBoundingClientRect() {
-        return { left: this.index, top: this.index / 2 };
+        return { left: this.index, top: this.index / 2, width: 100 * this.drawn, height: 50 * this.drawn };
     }
     contains(other) {
         for (let node = other; node; node = node.parentNode) if (node === this) return true;
         return false;
+    }
+    hasPointerCapture(pointer) {
+        return captures.get(pointer) === this;
     }
     setPointerCapture(pointer) {
         captures.set(pointer, this);
@@ -130,6 +139,7 @@ const document = {
     createTextNode: (data) => new Text(data),
 };
 const root = new Element(document, 'main', 'main#0', 0);
+const outside = new Element(document, 'body', 'body#outside', -1);
 elements.push(root);
 
 const intervals = new Map();
@@ -179,6 +189,9 @@ const acts = {
         element.dispatchEvent({ type: 'change', bubbles: true });
     },
     keydown: (element, key) => element.dispatchEvent({ type: 'keydown', key, bubbles: true }),
+    scale(element, scale) {
+        element.scale = Number(scale);
+    },
     pass: (_, milliseconds) => intervals.forEach((every, tick) => {
         for (let passed = every; passed <= Number(milliseconds); passed += every) tick();
     }),
@@ -194,7 +207,7 @@ console.log(root.html);
 for (const line of script ? (await readFile(script, 'utf8')).split('\n').filter(Boolean) : []) {
     const [act, target, ...rest] = line.split(' ');
     console.log(line);
-    acts[act](elements[Number(target)], rest.join(' '));
+    acts[act](elements[Number(target)] ?? outside, rest.join(' '));
     await settled();
 }
 console.log(root.html);
