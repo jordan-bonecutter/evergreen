@@ -1,0 +1,52 @@
+use std::exp::exp;
+use std::time::instant::Instant;
+use std::ui::motion::elapsed::elapsed;
+use std::ui::motion::elapsed::seconds;
+
+type Spring = struct {
+	target: f32;
+	from: f32;
+	from_velocity: f32;
+	start: Instant;
+	k: f32;
+};
+
+impl Spring {
+	const SETTLED: f64 = 0.001;
+
+	fn resting(position: f32, start: Instant, k: f32) -> Self {
+		Self { target: position, from: position, from_velocity: 0.0, start: start, k: k }
+	}
+
+	method& state(now: Instant) -> (f64, f64) {
+		let t = seconds(elapsed(self.start, now));
+		let k = self.k.into_f64();
+		let away = (self.from - self.target).into_f64();
+		let pull = self.from_velocity.into_f64() + k * away;
+		let fade = exp(-k * t);
+		((away + pull * t) * fade, (self.from_velocity.into_f64() - k * pull * t) * fade)
+	}
+
+	method& at(now: Instant) -> f32 {
+		(self.target.into_f64() + self.state(now).0).into_f32()
+	}
+
+	method& velocity(now: Instant) -> f32 {
+		self.state(now).1.into_f32()
+	}
+
+	method& done(now: Instant) -> bool {
+		let (away, velocity) = self.state(now);
+		away.abs() < Self::SETTLED && velocity.abs() < Self::SETTLED * self.k.into_f64()
+	}
+
+	method& retarget(now: Instant, target: f32) -> Self {
+		Self {
+			target: target,
+			from: self.at(now),
+			from_velocity: self.velocity(now),
+			start: now,
+			k: self.k,
+		}
+	}
+}

@@ -42,6 +42,7 @@ static int watch_count;
 static struct motion motions[32];
 static int motion_count, motion_next;
 static char window, display, config, surface, context, choreographer, looper, queue;
+static long vsync;
 static int window_width = 800, window_height = 480, surface_width = 800, surface_height = 480;
 
 static unsigned sum(const void *bytes, long count) {
@@ -667,12 +668,13 @@ const struct import imports[] = {
 	{0, 0},
 };
 
-static void frame(long time) {
+static void frame(void) {
 	void (*callback)(long, void *) = posted;
 	say("-- vsync\n");
 	posted = 0;
+	vsync += 100000000;
 	if (callback)
-		callback(time, posted_data);
+		callback(vsync, posted_data);
 	else
 		say("no frame posted\n");
 }
@@ -704,27 +706,27 @@ int main(int argc, char **argv) {
 	const int whole[4] = {0, 0, 800, 480};
 	callbacks.content_rectangle_changed(&activity, whole);
 	callbacks.window_created(&activity, &window);
-	frame(1);
-	frame(2);
+	frame();
+	frame();
 	say("-- tap the warmer button\n");
 	tap(0, 175, 379);
 	tap(1, 177, 380);
 	listener(0, 1, listener_data);
-	frame(3);
-	frame(4);
+	frame();
+	frame();
 	say("-- drag away from the cooler button\n");
 	tap(0, 47, 379);
 	tap(1, 147, 379);
 	listener(0, 1, listener_data);
-	frame(5);
+	frame();
 	say("-- the speed ticks after 100 ms\n");
 	say("tasks readable within a second %d\n", wait_readable("tasks", 999999999));
 	readable("tasks");
-	frame(5);
+	frame();
 	say("-- stdin chooses tab 4\n");
 	system_call(WRITE, remote[1], (long)"4", 1, 0);
 	readable("stdin");
-	frame(5);
+	frame();
 	say("-- stdin closed\n");
 	system_call(CLOSE, remote[1], 0, 0, 0);
 	readable("stdin");
@@ -735,14 +737,14 @@ int main(int argc, char **argv) {
 	callbacks.window_resized(&activity, &window);
 	const int below_a_bar[4] = {0, 40, 480, 800};
 	callbacks.content_rectangle_changed(&activity, below_a_bar);
-	frame(6);
-	frame(7);
+	frame();
+	frame();
 	say("-- window gone and back\n");
 	callbacks.window_destroyed(&activity, &window);
-	frame(8);
+	frame();
 	callbacks.window_created(&activity, &window);
-	frame(9);
-	say("-- hold the board: the speed stops, and nothing moves or taps\n");
+	frame();
+	say("-- hold the board: the speed stops and falls to 0 in 300 ms, a frame each vsync 100 ms apart, then no frame is asked; nothing moves or taps\n");
 	tap(DOWN, 400, 400);
 	listener(0, 1, listener_data);
 	pause(400000000);
@@ -750,7 +752,12 @@ int main(int argc, char **argv) {
 	tap(MOVE, 300, 400);
 	tap(UP, 300, 400);
 	listener(0, 1, listener_data);
-	frame(10);
+	frame();
+	frame();
+	frame();
+	frame();
+	frame();
+	frame();
 	say("-- swipe the board left: moves within a frame give one update, the latest\n");
 	tap(DOWN, 400, 400);
 	tap(MOVE, 395, 401);
@@ -758,12 +765,12 @@ int main(int argc, char **argv) {
 	tap(MOVE, 340, 403);
 	tap(MOVE, 300, 404);
 	listener(0, 1, listener_data);
-	frame(11);
-	frame(12);
+	frame();
+	frame();
 	tap(MOVE, 260, 404);
 	tap(UP, 250, 404);
 	listener(0, 1, listener_data);
-	frame(13);
+	frame();
 	say("-- a second finger neither starts nor ends a swipe\n");
 	tap(DOWN, 400, 400);
 	tap(SECOND_DOWN, 400, 400);
@@ -772,25 +779,25 @@ int main(int argc, char **argv) {
 	tap(MOVE, 420, 404);
 	tap(UP, 420, 404);
 	listener(0, 1, listener_data);
-	frame(14);
+	frame();
 	say("-- the window goes during a swipe, and a swipe is cancelled\n");
 	tap(DOWN, 400, 400);
 	tap(MOVE, 300, 400);
 	listener(0, 1, listener_data);
 	callbacks.window_destroyed(&activity, &window);
 	callbacks.window_created(&activity, &window);
-	frame(15);
+	frame();
 	tap(DOWN, 400, 400);
 	tap(MOVE, 340, 400);
 	tap(CANCEL, 340, 400);
 	tap(UP, 340, 400);
 	listener(0, 1, listener_data);
-	frame(16);
+	frame();
 	say("-- destroyed\n");
 	callbacks.input_queue_destroyed(&activity, &queue);
 	callbacks.window_destroyed(&activity, &window);
 	callbacks.destroyed(&activity);
 	say("instance %d\n", activity.instance != 0);
-	frame(17);
+	frame();
 	return 0;
 }

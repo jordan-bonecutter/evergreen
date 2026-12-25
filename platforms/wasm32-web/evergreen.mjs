@@ -7,7 +7,7 @@ export async function run(program, root, host = globalThis) {
     const pressed = new Map();
     const events = [];
     const decoder = new TextDecoder();
-    let memory, wake, event, field, body, line = '';
+    let memory, wake, event, field, body, line = '', framing = false;
     const bytes = (at, len) => new Uint8Array(memory.buffer, at, len);
     const text = (at, len) => decoder.decode(bytes(at, len));
     const repeats = (last, id, pointerId) => last?.id === id && last.happened.type === 'pointermove' && last.happened.pointerId === pointerId;
@@ -106,6 +106,15 @@ export async function run(program, root, host = globalThis) {
             if (milliseconds > 0) {
                 timers.set(id, host.setInterval(() => nodes.get(id).dispatchEvent(new host.Event('tick')), milliseconds));
             }
+        },
+        frame() {
+            if (framing) return;
+            framing = true;
+            host.requestAnimationFrame((time) => {
+                framing = false;
+                events.push({ id: 0, happened: { type: 'frame', now: String(Math.round(time * 1e6)) } });
+                wake?.();
+            });
         },
         wait: new WebAssembly.Suspending(async () => {
             while (events.length === 0) await new Promise((resolve) => (wake = resolve));

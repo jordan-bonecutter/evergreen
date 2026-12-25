@@ -73,6 +73,24 @@ class Element {
         const grid = /display:grid/.test(parent.attributes.get('style') ?? '');
         return [...(grid ? siblings.slice(0, siblings.indexOf(this)).reverse() : []), parent, ...parent.beneath];
     }
+    get shift() {
+        const [, dx = 0, dy = 0] = /translate\((-?[\d.]+)px,(-?[\d.]+)px\)/.exec(this.attributes.get('style') ?? '') ?? [];
+        const above = this.parentNode?.shift ?? [0, 0];
+        return [above[0] + Number(dx), above[1] + Number(dy)];
+    }
+    covers(x, y) {
+        const box = this.getBoundingClientRect();
+        const [left, top] = [box.left + this.shift[0], box.top + this.shift[1]];
+        return x >= left && x < left + box.width && y >= top && y < top + box.height;
+    }
+    at(x, y) {
+        if (/overflow:hidden/.test(this.attributes.get('style') ?? '') && !this.covers(x, y)) return null;
+        for (const child of [...this.childNodes].reverse()) {
+            const found = child.nodeType === 1 && child.at(x, y);
+            if (found) return found;
+        }
+        return this.covers(x, y) ? this : null;
+    }
     get hit() {
         const found = [this, ...this.beneath].find((node) => node.takesPointer) ?? this;
         if (found !== this) say(`press on ${this.name} falls to ${found.name}`);
@@ -159,6 +177,7 @@ const outside = new Element(document, 'body', 'body#outside', -1);
 elements.push(root);
 
 const intervals = new Map();
+const frames = [];
 const host = {
     fetch: (path) => readFile(new URL(path, pathToFileURL(program))).then(
         (bytes) => new Response(bytes),
@@ -173,6 +192,10 @@ const host = {
         intervals.set(tick, milliseconds);
         say(`timer every ${milliseconds}ms`);
         return tick;
+    },
+    requestAnimationFrame(callback) {
+        frames.push(callback);
+        say('frame asked');
     },
     clearInterval(tick) {
         if (intervals.delete(tick)) say('timer off');
@@ -208,6 +231,13 @@ const acts = {
     scale(element, scale) {
         element.scale = Number(scale);
     },
+    tap(_, place) {
+        const [x, y] = place.split(' ').map(Number);
+        const found = root.at(x, y);
+        say(`tap ${x} ${y} on ${found?.name ?? 'nothing'}`);
+        found?.hit.dispatchEvent({ type: 'click', bubbles: true });
+    },
+    frame: (_, milliseconds) => frames.splice(0).forEach((callback) => callback(Number(milliseconds))),
     pass: (_, milliseconds) => intervals.forEach((every, tick) => {
         for (let passed = every; passed <= Number(milliseconds); passed += every) tick();
     }),

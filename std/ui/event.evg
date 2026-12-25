@@ -1,6 +1,7 @@
 use platform::dom::event_field;
 use platform::dom::event_read;
 use platform::dom::wait;
+use std::time::instant::Instant;
 use std::ui::drag::Drag;
 
 type Event = struct {
@@ -9,24 +10,47 @@ type Event = struct {
 	value: String;
 	key: String;
 	drag: Option<Drag>;
+	now: Instant;
 };
 
 impl Event {
 	fn next() -> Self {
 		let target = wait();
+		let kind = field("type");
+		let now = if kind == "frame" {
+			Instant { nanoseconds: u64::parse(field("now").as_str()).or(0) }
+		} else {
+			Instant::now()
+		};
 		Self {
 			target: target,
-			kind: field("type"),
+			kind: kind,
 			value: field("value"),
 			key: field("key"),
 			drag: Option<Drag>::none(),
+			now: now,
 		}
 	}
 
 	fn of(target: usize, kind: str, drag: Option<Drag>) -> Self {
+		Self::at(target, kind, drag, Instant::now())
+	}
+
+	fn frame(now: Instant) -> Self {
+		Self::at(0, "frame", Option<Drag>::none(), now)
+	}
+
+	fn at(target: usize, kind: str, drag: Option<Drag>, now: Instant) -> Self {
 		let named = String::new();
 		named.push_str(kind);
-		Self { target: target, kind: named, value: String::new(), key: String::new(), drag: drag }
+		Self {
+			target: target,
+			kind: named,
+			value: String::new(),
+			key: String::new(),
+			drag: drag,
+			now: now,
+		}
 	}
 }
 

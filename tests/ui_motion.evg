@@ -1,0 +1,165 @@
+use std::exp::exp;
+use std::time::duration::Milliseconds;
+use std::time::duration::Nanoseconds;
+use std::time::instant::Instant;
+use std::ui::colour::Colour;
+use std::ui::motion::easing::Easing;
+use std::ui::motion::mix::mix;
+use std::ui::motion::spring::Spring;
+use std::ui::motion::tween::Tween;
+
+const START = Instant { nanoseconds: 5000000000 };
+
+fn thousandths(value: f64) -> String {
+	let text = String::new();
+	if value < 0.0 {
+		text.push('-');
+	}
+	let whole = (value.abs() * 1000.0 + 0.5).into_u64_trunc();
+	(whole / 1000).format(&mut text);
+	text.push('.');
+	let rest = whole % 1000;
+	if rest < 100 {
+		text.push('0');
+	}
+	if rest < 10 {
+		text.push('0');
+	}
+	rest.format(&mut text);
+	text
+}
+
+fn shown(value: f32) -> String {
+	thousandths(value.into_f64())
+}
+
+fn after(milliseconds: i64) -> Instant {
+	START.add(Milliseconds { count: milliseconds }.into_nanos())
+}
+
+fn curve(name: str, easing: Easing) {
+	print("{name}:");
+	for step in 0..11 {
+		print(" {shown(easing.at(step.into_f32() / 10.0))}");
+	}
+	let rising = true;
+	let last: f32 = 0.0;
+	for step in 0..1001 {
+		let value = easing.at(step.into_f32() / 1000.0);
+		rising = rising && value >= last;
+		last = value;
+	}
+	print(" rising {rising}\n");
+}
+
+fn easings() {
+	curve("linear", Easing::LINEAR);
+	curve("ease out", Easing::EASE_OUT);
+	curve("glide", Easing::GLIDE);
+	curve("dock", Easing::DOCK);
+	let steep = Easing { x1: 0.0, y1: 1.0, x2: 0.0, y2: 1.0 };
+	curve("steep", steep);
+	print(
+		"outside: {shown(Easing::GLIDE.at(-1.0))} {shown(Easing::GLIDE.at(2.0))}, linear 0.3 is {shown(Easing::LINEAR.at(0.3))}\n"
+	);
+}
+
+fn tweens() {
+	let tween = Tween {
+		from: 10.0,
+		to: 30.0,
+		start: START,
+		duration: Milliseconds { count: 200 }.into_nanos(),
+		easing: Easing::LINEAR,
+	};
+	let moments: array(i64, 7) = [-50, 0, 50, 100, 199, 200, 500];
+	for at in 0..7 {
+		let milliseconds = moments[at];
+		let now = after(milliseconds);
+		print("tween at {milliseconds}ms: {shown(tween.at(now))} done {tween.done(now)}\n");
+	}
+	let glide = Tween {
+		from: 0.0,
+		to: 1.0,
+		start: START,
+		duration: Milliseconds { count: 300 }.into_nanos(),
+		easing: Easing::GLIDE,
+	};
+	print("glide at 150ms: {shown(glide.at(after(150)))}\n");
+	let instant = Tween {
+		from: 0.0,
+		to: 1.0,
+		start: START,
+		duration: Nanoseconds { count: 0 },
+		easing: Easing::LINEAR,
+	};
+	print("no duration: {shown(instant.at(START))} done {instant.done(START)}\n");
+}
+
+fn settled(spring: &Spring) -> i64 {
+	let milliseconds: i64 = 0;
+	while !spring.done(after(milliseconds)) && milliseconds < 10000 {
+		milliseconds += 1;
+	}
+	milliseconds
+}
+
+fn sampled(spring: &Spring, per_second: i64, into: &mut Vec<f32>) {
+	for frame in 0..per_second {
+		into.push(spring.at(START.add(Nanoseconds { count: frame * 1000000000 / per_second })));
+	}
+}
+
+fn springs() {
+	print(
+		"exp: {thousandths(exp(0.0))} {thousandths(exp(1.0))} {thousandths(exp(-1.0) * 1000.0)} {thousandths(exp(-20.0) * 1000000000.0)} {exp(-800.0) == 0.0}\n"
+	);
+	let spring = Spring::resting(0.0, START, 20.0).retarget(START, 1.0);
+	let moments: array(i64, 5) = [0, 50, 100, 200, 400];
+	for at in 0..5 {
+		let milliseconds = moments[at];
+		let now = after(milliseconds);
+		print(
+			"spring at {milliseconds}ms: {shown(spring.at(now))} moving {shown(spring.velocity(now))} done {spring.done(now)}\n"
+		);
+	}
+	print(
+		"settles after {settled(&spring)}ms; stiffer, k 40, after {settled(&Spring::resting(0.0, START, 40.0).retarget(START, 1.0))}ms\n"
+	);
+	let fast = Vec<f32>::new();
+	let slow = Vec<f32>::new();
+	sampled(&spring, 60, &mut fast);
+	sampled(&spring, 15, &mut slow);
+	let same = true;
+	for frame in 0..slow.len {
+		let value = slow[frame];
+		same = same
+			&& fast.try_index(4 * frame).map(fn(found: &f32) -> bool { *found == value }).or(false);
+	}
+	print("60 and 15 frames a second agree at the instants they share: {same}\n");
+	let now = after(80);
+	let turned = spring.retarget(now, -2.0);
+	print(
+		"retargeted at 80ms: position {(turned.at(now) - spring.at(now)).abs() < 0.00001}, velocity {(turned.velocity(now) - spring.velocity(now)).abs() < 0.0001}, heads to {shown(turned.at(after(2000)))}\n"
+	);
+	let thrown = Spring { target: 0.0, from: 0.0, from_velocity: 5.0, start: START, k: 20.0 };
+	print(
+		"at its target but moving: done {thrown.done(START)}, peak {shown(thrown.at(after(50)))}\n"
+	);
+}
+
+fn colours() {
+	let from = Colour::rgb(255, 0, 0);
+	let to = Colour::rgba(0, 0, 255, 0);
+	let half = mix(from, to, 0.5);
+	let solid = mix(Colour::BLACK, Colour::WHITE, 0.25);
+	let line = "mix: {half} {solid} {mix(from, to, 0.0)} {mix(from, to, 1.0)} {mix(from, Colour::WHITE, 7.0)}\n";
+	print(line);
+}
+
+fn main() {
+	easings();
+	tweens();
+	springs();
+	colours();
+}

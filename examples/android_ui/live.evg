@@ -13,6 +13,7 @@ use std::jni::vm::Vm;
 use std::fs::read_more;
 use std::time::duration::Milliseconds;
 use std::time::duration::Nanoseconds;
+use std::time::instant::Instant;
 use std::ui::android::asset::read;
 use std::ui::android::outside::Outside;
 use std::ui::android::say::say;
@@ -21,6 +22,8 @@ use std::ui::axis::Axis;
 use std::ui::drag::Drag;
 use std::ui::event::Event;
 use std::ui::face::Face;
+use std::ui::motion::easing::Easing;
+use std::ui::motion::tween::Tween;
 use std::ui::native::loaded::Loaded;
 use std::ui::node::Node;
 use std::ui::phase::Phase;
@@ -30,6 +33,7 @@ const REMOTE: isize = 0;
 const BODY = Face { family: "Inter", weight: 400 };
 const PERIOD = Nanoseconds { count: 100000000 };
 const HOLD = Milliseconds { count: 300 };
+const FALL = Milliseconds { count: 300 };
 const TURN: f32 = 100.0;
 const TABS: usize = 6;
 
@@ -38,6 +42,13 @@ type Shown = pattern {
 	Ticked,
 	Swiped,
 	Held,
+	Fell,
+};
+
+type Fall = pattern {
+	Still,
+	Asked,
+	Falling(Tween),
 };
 
 type Live = struct {
@@ -45,6 +56,7 @@ type Live = struct {
 	ticking: bool;
 	remote: bool;
 	stopped: bool;
+	fall: Fall;
 };
 
 type Tick = struct {
@@ -108,6 +120,25 @@ impl Live {
 			self.board.chosen = (self.board.chosen + 1) % TABS;
 		}
 	}
+
+	mut method& fell(now: Instant) {
+		let tween = match self.fall {
+			Falling(tween) => tween,
+			Asked => Tween {
+				from: self.board.speed.into_f32(),
+				to: 0.0,
+				start: now,
+				duration: FALL.into_nanos(),
+				easing: Easing::GLIDE,
+			},
+			Still => {
+				return;
+			}
+		};
+		self.board.speed = (tween.at(now) + 0.5).into_usize_trunc();
+		self.fall = if tween.done(now) { Fall::Still() } else { Fall::Falling(tween) };
+		print("speed {self.board.speed}\n");
+	}
 }
 
 impl App<Shown> for Live {
@@ -129,18 +160,22 @@ impl App<Shown> for Live {
 			}
 			Held => {
 				print("held\n");
-				self.board.speed = 0;
 				self.stopped = true;
+				self.fall = Fall::Asked();
+			}
+			Fell => {
+				self.fell(event.now);
 			}
 		}
 	}
 
 	method& view() -> Node<Shown> {
-		self.board
+		let page = self.board
 			.view()
 			.map(fn(inner: Message) -> Shown { Shown::Board(inner) })
 			.on_drag(Axis::Row(), Shown::Swiped())
-			.on_hold(HOLD, Shown::Held())
+			.on_hold(HOLD, Shown::Held());
+		if self.fall is Still { page } else { page.on_frame(Shown::Fell()) }
 	}
 }
 

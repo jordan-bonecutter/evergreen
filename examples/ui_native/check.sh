@@ -6,7 +6,7 @@ compiler=${1:?usage: check.sh path/to/evergreen-compiler}
 root=$(cd "$here/../.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-for program in main bench damage atlas layers; do
+for program in main bench damage atlas layers frame; do
 	(cd "$here" && "$compiler" "$program.evg" --root "$root" ${CHECK:+--check} -o "$work/$program")
 done
 cd "$here"
@@ -19,6 +19,7 @@ done
 "$work/damage" | cmp - "$here/damage.out"
 "$work/atlas" | cmp - "$here/atlas.out"
 "$work/layers" | cmp - "$here/layers.out"
+"$work/frame" 3 > /dev/null
 "$compiler" main.evg --root "$root" --machine aarch64 --platform android/aarch64 ${CHECK:+--check} -o "$work/arm64"
 arm=$(command -v qemu-aarch64 || command -v qemu-aarch64-static || true)
 if [ -n "$arm" ]; then

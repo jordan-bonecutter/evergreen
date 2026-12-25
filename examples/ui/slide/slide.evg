@@ -1,0 +1,72 @@
+use message::Message;
+use std::time::duration::Milliseconds;
+use std::time::instant::Instant;
+use std::ui::app::App;
+use std::ui::event::Event;
+use std::ui::motion::easing::Easing;
+use std::ui::motion::tween::Tween;
+use std::ui::node::Node;
+use std::ui::style::written;
+
+const FAR: f32 = 200.0;
+const TAKES = Milliseconds { count: 300 };
+
+type Html = Node<Message>;
+
+type Motion = pattern {
+	Still,
+	Asked(f32),
+	Moving(Tween),
+};
+
+type Slide = struct {
+	width: f32;
+	motion: Motion;
+};
+
+impl Slide {
+	method& shown() -> String {
+		let text = String::new();
+		written(&mut text, self.width);
+		text.push_str("px");
+		text
+	}
+
+	mut method& moved(now: Instant) {
+		let tween = match self.motion {
+			Moving(tween) => tween,
+			Asked(to) => Tween {
+				from: self.width,
+				to: to,
+				start: now,
+				duration: TAKES.into_nanos(),
+				easing: Easing::LINEAR,
+			},
+			Still => {
+				return;
+			}
+		};
+		self.width = tween.at(now);
+		self.motion = if tween.done(now) { Motion::Still() } else { Motion::Moving(tween) };
+	}
+}
+
+impl App<Message> for Slide {
+	mut method& update(message: Message, event: &Event) {
+		match message {
+			Go => {
+				self.motion = Motion::Asked(if self.width < FAR { FAR } else { 0.0 });
+			}
+			Moved => {
+				self.moved(event.now);
+			}
+		}
+	}
+
+	method& view() -> Html {
+		let page = Html::div()
+			.with(Html::span(self.shown()))
+			.with(Html::button("Go").on_click(Message::Go()));
+		if self.motion is Still { page } else { page.on_frame(Message::Moved()) }
+	}
+}
