@@ -1,0 +1,187 @@
+use machine::asm::*;
+use machine::foreign::*;
+use machine::register::*;
+use machine::types::*;
+use platform::image::imported;
+
+const SENT: list(Byte) = "wwwwwwwwffff";
+
+ideal fn quad() -> list(Byte) {
+	let bytes: list(Byte) = [];
+	for i in 0..4 {
+		bytes = bytes ++ access(false, Register { code: i, float: true }, X19, 8 * i, 8);
+	}
+	bytes
+}
+
+fn get_class(name: usize) -> usize
+	= register_op(
+		foreign(imported("objc_getClass"), "w"),
+		operands: places("w"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn get_protocol(name: usize) -> usize
+	= register_op(
+		foreign(imported("objc_getProtocol"), "w"),
+		operands: places("w"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn register_name(name: usize) -> usize
+	= register_op(
+		foreign(imported("sel_registerName"), "w"),
+		operands: places("w"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn object_class(object: usize) -> usize
+	= register_op(
+		foreign(imported("object_getClass"), "w"),
+		operands: places("w"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn instance_method(class: usize, selector: usize) -> usize
+	= register_op(
+		foreign(imported("class_getInstanceMethod"), "ww"),
+		operands: places("ww"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn type_encoding(method: usize) -> usize
+	= register_op(
+		foreign(imported("method_getTypeEncoding"), "w"),
+		operands: places("w"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn allocate_class(superclass: usize, name: usize, extra: usize) -> usize
+	= register_op(
+		foreign(imported("objc_allocateClassPair"), "www"),
+		operands: places("www"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn register_class(class: usize)
+	= register_op(
+		foreign(imported("objc_registerClassPair"), "w"),
+		operands: places("w"),
+		clobbers: CLOBBERED,
+	);
+
+fn add_method(class: usize, selector: usize, implementation: usize, types: usize) -> u8
+	= register_op(
+		foreign(imported("class_addMethod"), "wwww"),
+		operands: places("wwww"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn add_protocol(class: usize, protocol: usize) -> u8
+	= register_op(
+		foreign(imported("class_addProtocol"), "ww"),
+		operands: places("ww"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn retain(object: usize) -> usize
+	= register_op(
+		foreign(imported("objc_retain"), "w"),
+		operands: places("w"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn release(object: usize)
+	= register_op(
+		foreign(imported("objc_release"), "w"),
+		operands: places("w"),
+		clobbers: CLOBBERED,
+	);
+
+fn pool_push() -> usize
+	= register_op(
+		foreign(imported("objc_autoreleasePoolPush"), ""),
+		operands: places(""),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn pool_pop(pool: usize)
+	= register_op(
+		foreign(imported("objc_autoreleasePoolPop"), "w"),
+		operands: places("w"),
+		clobbers: CLOBBERED,
+	);
+
+fn send(
+	receiver: usize,
+	selector: usize,
+	a: usize,
+	b: usize,
+	c: usize,
+	d: usize,
+	e: usize,
+	f: usize,
+	p: f64,
+	q: f64,
+	r: f64,
+	s: f64,
+) -> usize
+	= register_op(
+		foreign(imported("objc_msgSend"), SENT),
+		operands: places(SENT),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn send_float(
+	receiver: usize,
+	selector: usize,
+	a: usize,
+	b: usize,
+	c: usize,
+	d: usize,
+	e: usize,
+	f: usize,
+	p: f64,
+	q: f64,
+	r: f64,
+	s: f64,
+) -> f64
+	= register_op(
+		foreign(imported("objc_msgSend"), SENT),
+		operands: places(SENT),
+		result: FLOAT,
+		clobbers: CLOBBERED,
+	);
+
+fn send_quad(
+	receiver: usize,
+	selector: usize,
+	a: usize,
+	b: usize,
+	c: usize,
+	d: usize,
+	e: usize,
+	f: usize,
+	p: f64,
+	q: f64,
+	r: f64,
+	s: f64,
+	into: usize,
+)
+	= register_op(
+		foreign(imported("objc_msgSend"), SENT) ++ quad(),
+		operands: places(SENT) ++ [X19],
+		clobbers: CLOBBERED,
+	);

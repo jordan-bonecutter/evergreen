@@ -1,0 +1,194 @@
+use machine::lanes::halves_of_pairs;
+use machine::lanes::interleave_high_halves;
+use machine::lanes::interleave_high_pairs;
+use machine::lanes::interleave_low_halves;
+use machine::lanes::interleave_low_pairs;
+use machine::lanes::pairs_of_halves;
+use machine::lanes::shift_left_pairs;
+use machine::lanes::shift_right_pairs;
+
+const CONSTANTS: array(u32, 4) = [0x61707865, 0x3320646e, 0x79622d32, 0x6b206574];
+const BATCH = 256;
+
+type ChaCha20 = struct {
+	start: array(u32, 16);
+};
+
+impl ChaCha20 {
+	fn new(key: str, nonce: str) -> Self where key.len == 32 && nonce.len == 12 {
+		let start: array(u32, 16) = [0; 16];
+		for at in 0..4 {
+			start[at] = CONSTANTS[at];
+		}
+		for at in 0..8 {
+			start[4 + at] = little_word(key, 4 * at);
+		}
+		for at in 0..3 {
+			start[13 + at] = little_word(nonce, 4 * at);
+		}
+		Self { start: start }
+	}
+
+	method& keystream(counter: u32) -> array(u8, 64) {
+		let batch = self.batch(counter);
+		let block: array(u8, 64) = [0; 64];
+		for at in 0..64 {
+			block[at] = batch[at];
+		}
+		block
+	}
+
+	method& batch(counter: u32) -> array(u8, BATCH) {
+		let s = self.start;
+		let first = counter.into_u64();
+		let counters = u32x4::halves(
+			first | ((counter + 1).into_u64() << 32),
+			(counter + 2).into_u64() | ((counter + 3).into_u64() << 32),
+		);
+		let x0 = u32x4::splat(s[0]);
+		let x1 = u32x4::splat(s[1]);
+		let x2 = u32x4::splat(s[2]);
+		let x3 = u32x4::splat(s[3]);
+		let x4 = u32x4::splat(s[4]);
+		let x5 = u32x4::splat(s[5]);
+		let x6 = u32x4::splat(s[6]);
+		let x7 = u32x4::splat(s[7]);
+		let x8 = u32x4::splat(s[8]);
+		let x9 = u32x4::splat(s[9]);
+		let x10 = u32x4::splat(s[10]);
+		let x11 = u32x4::splat(s[11]);
+		let x12 = counters;
+		let x13 = u32x4::splat(s[13]);
+		let x14 = u32x4::splat(s[14]);
+		let x15 = u32x4::splat(s[15]);
+		for round in 0..10 {
+			let (a0, a4, a8, a12) = quarter(x0, x4, x8, x12);
+			let (a1, a5, a9, a13) = quarter(x1, x5, x9, x13);
+			let (a2, a6, a10, a14) = quarter(x2, x6, x10, x14);
+			let (a3, a7, a11, a15) = quarter(x3, x7, x11, x15);
+			let (b0, b5, b10, b15) = quarter(a0, a5, a10, a15);
+			let (b1, b6, b11, b12) = quarter(a1, a6, a11, a12);
+			let (b2, b7, b8, b13) = quarter(a2, a7, a8, a13);
+			let (b3, b4, b9, b14) = quarter(a3, a4, a9, a14);
+			x0 = b0;
+			x1 = b1;
+			x2 = b2;
+			x3 = b3;
+			x4 = b4;
+			x5 = b5;
+			x6 = b6;
+			x7 = b7;
+			x8 = b8;
+			x9 = b9;
+			x10 = b10;
+			x11 = b11;
+			x12 = b12;
+			x13 = b13;
+			x14 = b14;
+			x15 = b15;
+		}
+		let out: array(u8, BATCH) = [0; BATCH];
+		store(
+			&mut out,
+			0,
+			x0 + u32x4::splat(s[0]),
+			x1 + u32x4::splat(s[1]),
+			x2 + u32x4::splat(s[2]),
+			x3 + u32x4::splat(s[3]),
+		);
+		store(
+			&mut out,
+			16,
+			x4 + u32x4::splat(s[4]),
+			x5 + u32x4::splat(s[5]),
+			x6 + u32x4::splat(s[6]),
+			x7 + u32x4::splat(s[7]),
+		);
+		store(
+			&mut out,
+			32,
+			x8 + u32x4::splat(s[8]),
+			x9 + u32x4::splat(s[9]),
+			x10 + u32x4::splat(s[10]),
+			x11 + u32x4::splat(s[11]),
+		);
+		store(
+			&mut out,
+			48,
+			x12 + counters,
+			x13 + u32x4::splat(s[13]),
+			x14 + u32x4::splat(s[14]),
+			x15 + u32x4::splat(s[15]),
+		);
+		out
+	}
+
+	method& apply(counter: u32, bytes: str) -> String where machine::has::LITTLE_ENDIAN {
+		let out = String::new();
+		let at: usize = 0;
+		let next = counter;
+		let mixed: array(u8, BATCH) = [0; BATCH];
+		fact inside = at <= bytes.len;
+		while bytes.len - at >= BATCH {
+			let stream = self.batch(next);
+			for piece in 0..BATCH / 16 {
+				let from = at + 16 * piece;
+				let text = *(&bytes.data[from..from + 16] as &const u8x16);
+				let key = *(&stream[16 * piece..16 * piece + 16] as &const u8x16);
+				*(&mut mixed[16 * piece..16 * piece + 16] as &mut u8x16) = text ^ key;
+			}
+			out.push_str(str { data: &mixed[0..BATCH], len: BATCH });
+			at += BATCH;
+			next += 4;
+		}
+		let stream = self.batch(next);
+		for k in 0..bytes.len - at {
+			out.push(bytes.data[at + k] ^ stream[k]);
+		}
+		out
+	}
+}
+
+fn little_word(bytes: str, at: usize) -> u32 where at + 4 <= bytes.len {
+	bytes.data[at].into_u32()
+		| (bytes.data[at + 1].into_u32() << 8)
+		| (bytes.data[at + 2].into_u32() << 16)
+		| (bytes.data[at + 3].into_u32() << 24)
+}
+
+fn rotate(x: u32x4, by: u64) -> u32x4 {
+	shift_left_pairs(x, by) | shift_right_pairs(x, 32 - by)
+}
+
+fn quarter(a: u32x4, b: u32x4, c: u32x4, d: u32x4) -> (u32x4, u32x4, u32x4, u32x4) {
+	let a = a + b;
+	let d = rotate(d ^ a, 16);
+	let c = c + d;
+	let b = rotate(b ^ c, 12);
+	let a = a + b;
+	let d = rotate(d ^ a, 8);
+	let c = c + d;
+	let b = rotate(b ^ c, 7);
+	(a, b, c, d)
+}
+
+fn store(out: &mut array(u8, BATCH), word: usize, a: u32x4, b: u32x4, c: u32x4, d: u32x4)
+	where word <= 48
+{
+	let low = halves_of_pairs(interleave_low_pairs(a, b));
+	let low_next = halves_of_pairs(interleave_low_pairs(c, d));
+	let high = halves_of_pairs(interleave_high_pairs(a, b));
+	let high_next = halves_of_pairs(interleave_high_pairs(c, d));
+	*(&mut out[word..word + 16] as &mut u32x4) = pairs_of_halves(
+		interleave_low_halves(low, low_next)
+	);
+	*(&mut out[64 + word..64 + word + 16] as &mut u32x4) = pairs_of_halves(
+		interleave_high_halves(low, low_next)
+	);
+	*(&mut out[128 + word..128 + word + 16] as &mut u32x4) = pairs_of_halves(
+		interleave_low_halves(high, high_next)
+	);
+	*(&mut out[192 + word..192 + word + 16] as &mut u32x4) = pairs_of_halves(
+		interleave_high_halves(high, high_next)
+	);
+}

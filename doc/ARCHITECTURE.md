@@ -473,6 +473,11 @@ calls its own doors through a table it builds, on both machines.
 `examples/android_jni` ran on the emulator (Android 13); its log is in its
 README.
 
+### iOS
+
+`--machine aarch64/shared --platform ios/aarch64` gives a Mach-O executable
+whose every system function is a libSystem import; see `doc/IOS.md`.
+
 ### What an operation computes
 
 An operation may say what it computes beside how it is encoded:

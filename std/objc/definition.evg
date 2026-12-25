@@ -1,0 +1,64 @@
+use machine::foreign::DOORS;
+use machine::foreign::door;
+use platform::objc::*;
+use std::objc::class::Class;
+use std::objc::reference::Reference;
+use std::objc::selector::Selector;
+use std::terminated::terminated;
+
+type Definition = struct {
+	class: Reference;
+};
+
+impl Definition {
+	fn new(superclass: Class, name: str) -> Option<Definition> by {trustme} {
+		if !terminated(name) {
+			return Option<Definition>::None();
+		}
+		let class = allocate_class(superclass.word(), name.data as usize, 0);
+		if class == 0 {
+			return Option<Definition>::None();
+		}
+		let slot: usize | Reference = class;
+		Option<Definition>::Some(Definition { class: slot as Reference })
+	}
+
+	method& word() -> usize by {trustme} {
+		*(&self.class as &const usize)
+	}
+
+	method& method(selector: Selector, number: usize, types: str) -> bool
+		where number < DOORS
+		by {trustme}
+	{
+		if !terminated(types) {
+			return false;
+		}
+		add_method(self.word(), selector.word(), door(number), types.data as usize) != 0
+	}
+
+	method& class_method(selector: Selector, number: usize, types: str) -> bool
+		where number < DOORS
+		by {trustme}
+	{
+		if !terminated(types) {
+			return false;
+		}
+		let meta = object_class(self.word());
+		add_method(meta, selector.word(), door(number), types.data as usize) != 0
+	}
+
+	method& protocol(name: str) -> bool by {trustme} {
+		if !terminated(name) {
+			return false;
+		}
+		let protocol = get_protocol(name.data as usize);
+		protocol != 0 && add_protocol(self.word(), protocol) != 0
+	}
+
+	method register() -> Class by {trustme} {
+		let class = self.word();
+		register_class(class);
+		Class::at(class).unwrap()
+	}
+}

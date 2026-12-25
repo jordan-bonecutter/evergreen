@@ -1,0 +1,218 @@
+use machine::foreign::*;
+use platform::instance::*;
+use platform::system::argument_count;
+use platform::system::argument_list;
+use platform::uikit::application_main;
+use std::box::Box;
+use std::env::argument;
+use std::font::font::Font;
+use std::fs::read_file;
+use std::objc::arguments::Arguments;
+use std::objc::arrival::Arrival;
+use std::objc::class::Class;
+use std::objc::definition::Definition;
+use std::objc::id::Id;
+use std::objc::pool::Pool;
+use std::objc::returned::Returned;
+use std::objc::selector::Selector;
+use std::objc::text::string;
+use std::time::instant::Instant;
+use std::ui::app::App;
+use std::ui::ios::doors::*;
+use std::ui::ios::session::Session;
+use std::ui::native::faces::Faces;
+use std::ui::native::loaded::Loaded;
+use std::ui::native::stage::Stage;
+
+const TOUCHED = "v32@0:8@16@24\0";
+
+fn selector(name: str) -> Selector {
+	Selector::named(name).unwrap()
+}
+
+fn class(name: str) -> Class {
+	Class::named(name).unwrap()
+}
+
+fn sent(to: &Id, name: str, arguments: &Arguments) -> Option<Returned> {
+	to.send(selector(name), arguments).to_option()
+}
+
+fn made(class: Class, name: str, arguments: &Arguments) -> Option<Id> {
+	let allocated = class.send(selector("alloc\0"), &Arguments::none()).to_option();
+	if allocated is None {
+		return Option<Id>::None();
+	}
+	let object = allocated.unwrap().object();
+	if object is None {
+		return Option<Id>::None();
+	}
+	let done = sent(&object.unwrap(), name, arguments);
+	if done is None {
+		return Option<Id>::None();
+	}
+	done.unwrap().object()
+}
+
+fn define(superclass: str, name: str) -> Definition {
+	Definition::new(class(superclass), name).unwrap()
+}
+
+fn defined() {
+	let delegate = define("UIResponder\0", "EvergreenDelegate\0");
+	delegate.method(
+		selector("application:didFinishLaunchingWithOptions:\0"),
+		LAUNCHED,
+		"B32@0:8@16@24\0",
+	);
+	delegate.method(selector("applicationDidEnterBackground:\0"), BACKGROUND, "v24@0:8@16\0");
+	delegate.method(selector("applicationWillEnterForeground:\0"), FOREGROUND, "v24@0:8@16\0");
+	delegate.protocol("UIApplicationDelegate\0");
+	delegate.register();
+	let view = define("UIView\0", "EvergreenView\0");
+	view.method(selector("touchesBegan:withEvent:\0"), BEGAN, TOUCHED);
+	view.method(selector("touchesMoved:withEvent:\0"), MOVED, TOUCHED);
+	view.method(selector("touchesEnded:withEvent:\0"), ENDED, TOUCHED);
+	view.method(selector("touchesCancelled:withEvent:\0"), CANCELLED, TOUCHED);
+	view.method(selector("layoutSubviews\0"), LAID_OUT, "v16@0:8\0");
+	view.class_method(selector("layerClass\0"), LAYER, "#16@0:8\0");
+	view.register();
+	let ticker = define("NSObject\0", "EvergreenTicker\0");
+	ticker.method(selector("frame:\0"), FRAME, "v24@0:8@16\0");
+	ticker.register();
+}
+
+fn launch() by {trustme} {
+	let pool = Pool::new();
+	defined();
+	let name = string("EvergreenDelegate\0").unwrap();
+	application_main(argument_count(), argument_list(), 0, name.word());
+}
+
+fn font() -> Option<Font> {
+	let program = argument(0);
+	if program is None {
+		return Option<Font>::None();
+	}
+	let path = program.unwrap();
+	let end = path.len;
+	while end > 0 && path[end - 1] != '/' {
+		end -= 1;
+	}
+	let file = read_file("{path.slice(0, end)}font.ttf".as_str());
+	if file is None {
+		return Option<Font>::None();
+	}
+	Font::parse(file.unwrap())
+}
+
+fn linked(ticker: &Id) -> Option<Id> {
+	let link = class("CADisplayLink\0").send(
+		selector("displayLinkWithTarget:selector:\0"),
+		&Arguments::none().object(ticker).selector(selector("frame:\0")),
+	);
+	if link is Err {
+		return Option<Id>::None();
+	}
+	let found = link.unwrap().object();
+	let main = class("NSRunLoop\0").send(selector("mainRunLoop\0"), &Arguments::none()).to_option();
+	let named = string("kCFRunLoopDefaultMode\0");
+	if found is None || main is None || named is None {
+		return Option<Id>::None();
+	}
+	let run_loop = main.unwrap().object();
+	if run_loop is None {
+		return Option<Id>::None();
+	}
+	let display = found.unwrap();
+	let mode = named.unwrap();
+	sent(
+		&display,
+		"addToRunLoop:forMode:\0",
+		&Arguments::none().object(&run_loop.unwrap()).object(&mode),
+	);
+	Option<Id>::Some(display)
+}
+
+fn launched<M: Copy, A: App<M>, F: CallOnce<(), A>>(start: F) -> bool {
+	let screens = class("UIScreen\0")
+		.send(selector("mainScreen\0"), &Arguments::none())
+		.to_option();
+	if screens is None {
+		return false;
+	}
+	let found = screens.unwrap().object();
+	if found is None {
+		return false;
+	}
+	let screen = found.unwrap();
+	let bounds = sent(&screen, "bounds\0", &Arguments::none());
+	let native = sent(&screen, "nativeScale\0", &Arguments::none());
+	if bounds is None || native is None {
+		return false;
+	}
+	let rect = bounds.unwrap().rect();
+	let scale = native.unwrap().double();
+	let windows = made(class("UIWindow\0"), "initWithFrame:\0", &Arguments::none().rect(rect));
+	let views = made(class("EvergreenView\0"), "initWithFrame:\0", &Arguments::none().rect(rect));
+	let controllers = made(class("UIViewController\0"), "init\0", &Arguments::none());
+	let face = font();
+	if windows is None || views is None || controllers is None || face is None {
+		return false;
+	}
+	let window = windows.unwrap();
+	let view = views.unwrap();
+	let controller = controllers.unwrap();
+	sent(&view, "setContentScaleFactor:\0", &Arguments::none().double(scale));
+	sent(&view, "setMultipleTouchEnabled:\0", &Arguments::none().boolean(true));
+	sent(&controller, "setView:\0", &Arguments::none().object(&view));
+	sent(&window, "setRootViewController:\0", &Arguments::none().object(&controller));
+	sent(&window, "makeKeyAndVisible\0", &Arguments::none());
+	let stage = Stage<M, A>::new(start(), Faces::new(face.unwrap(), Vec<Loaded>::new()));
+	let address = keep<Session<M, A>>(
+		Box<Session<M, A>>::new(Session<M, A>::new(stage, window, view, scale.into_f32())).leak()
+	);
+	if address == 0 {
+		return false;
+	}
+	let session = held<Session<M, A>>(address);
+	session.laid_out();
+	let ticker = made(class("EvergreenTicker\0"), "init\0", &Arguments::none());
+	if ticker is Some {
+		session.link = linked(&ticker.unwrap());
+	}
+	true
+}
+
+fn run<M: Copy, A: App<M>, F: CallOnce<(), A>>(start: F) {
+	let entry = entered();
+	if entry == 0 {
+		launch();
+		return;
+	}
+	let arrival = Arrival::here();
+	if entry == LAUNCHED {
+		arrival.give(launched<M, A, F>(start).into_usize());
+		return;
+	}
+	if entry == LAYER {
+		arrival.give(class("CAEAGLLayer\0").word());
+		return;
+	}
+	let address = saved();
+	if address == 0 {
+		return;
+	}
+	let session = held<Session<M, A>>(address);
+	if entry == FRAME {
+		session.frame(Instant::now());
+	} else if entry == LAID_OUT {
+		session.laid_out();
+	} else if entry == BACKGROUND {
+		session.active = false;
+	} else if entry == FOREGROUND {
+		session.active = true;
+	} else if entry >= BEGAN && entry <= CANCELLED {
+		session.touches(entry, arrival.object(0));
+	}
+}
