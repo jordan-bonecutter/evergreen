@@ -4,6 +4,13 @@ use platform::system::reserve;
 use platform::system::storage;
 use platform::system::write;
 use std::block::Block;
+use std::heap::class::Class;
+use std::heap::class::LARGEST;
+use std::heap::class::SMALLEST;
+use std::heap::freed::Freed;
+use std::heap::fresh::Fresh;
+use std::heap::shelf::Shelf;
+use std::heap::slab::Slab;
 use std::leaked::Leaked;
 use std::mem::forget;
 use std::not_resized::NotResized;
@@ -11,12 +18,7 @@ use std::out_of_memory::OutOfMemory;
 use std::result::Result;
 use std::static_str::StaticStr;
 
-const CURSOR = 0;
-const LIMIT = 1;
-const FREE = 2;
-const SMALLEST = 16;
-const CHUNK = 1 << 26;
-const LARGEST = usize::MAX / 2 + 1;
+const SHELVES = 2;
 
 fn out_of_memory() -> never {
 	let message: str = "out of memory\n";
@@ -24,23 +26,63 @@ fn out_of_memory() -> never {
 	exit(1)
 }
 
-fn class_of(bytes: usize) -> usize {
-	let class: usize = 0;
-	while (SMALLEST << class) < bytes {
-		class += 1;
+fn carve(class: Class) -> Result<Slab, OutOfMemory>
+	ensures result is Ok => (result as Ok).units == class.units
+	ensures result is Ok => typeof((result as Ok).run[0]) == shape(Freed)
+	by {trustme}
+{
+	let fresh = storage() as &mut Fresh;
+	if !fresh.refill(SMALLEST * class.units) {
+		return Result<Slab, OutOfMemory>::Err(OutOfMemory {});
 	}
-	class
+	fresh.cut(SMALLEST * class.units);
+	let block = fresh.start + fresh.room;
+	Result<Slab, OutOfMemory>::Ok(Slab {
+		units: class.units,
+		run: block as owned(array_head(Freed | shape(Freed))),
+	})
 }
 
-fn refill(words: &mut array(usize, 64), bytes: usize) -> bool {
-	let length = if bytes > CHUNK { bytes } else { CHUNK };
-	let chunk = reserve(length);
-	if chunk == 0 {
-		return false;
-	}
-	words[CURSOR] = chunk;
-	words[LIMIT] = chunk + length;
-	true
+fn take(class: Class) -> Result<Slab, OutOfMemory>
+	ensures result is Ok => (result as Ok).units == class.units
+	by {trustme}
+{
+	let shelf = &mut storage()[SHELVES + class.index] as &mut Shelf;
+	shelf.pop()
+}
+
+fn put(class: Class, slab: Slab)
+	where slab.units == class.units
+	where typeof(slab.run[0]) == shape(Freed)
+	by {trustme}
+{
+	let shelf = &mut storage()[SHELVES + class.index] as &mut Shelf;
+	shelf.push(slab);
+}
+
+fn handed(slab: Slab, bytes: usize) -> Block
+	where bytes <= SMALLEST * slab.units
+	where slab.units == 1 || SMALLEST * slab.units < 2 * bytes
+	ensures result.bytes == bytes
+	by {trustme}
+{
+	Block { bytes: bytes, data: slab.run as usize as owned(array_head(u8 | shape(u8))) }
+}
+
+fn returned(block: Block, units: usize) -> Slab
+	where block.bytes <= SMALLEST * units
+	where units == 1 || SMALLEST * units < 2 * block.bytes
+	ensures result.units == units && typeof(result.run[0]) == shape(Freed)
+	by {trustme}
+{
+	Slab { units: units, run: block.data as usize as owned(array_head(Freed | shape(Freed))) }
+}
+
+fn asked(block: &Block) -> usize
+	ensures result == block.bytes && result <= LARGEST
+	by {trustme}
+{
+	block.bytes
 }
 
 trait Allocator {
@@ -65,31 +107,21 @@ impl Global {
 impl Allocator for Global {
 	mut method& try_allocate(bytes: usize) -> Result<Block, OutOfMemory>
 		ensures result is Ok => (result as Ok).bytes == bytes
-		by {trustme}
 	{
 		if bytes > LARGEST {
 			return Result<Block, OutOfMemory>::Err(OutOfMemory {});
 		}
-		let words = storage();
-		let class = class_of(bytes);
-		let free = words[FREE + class];
-		if free != 0 {
-			words[FREE + class] = (free as &array_head(usize))[0];
-			return Result<Block, OutOfMemory>::Ok(Block {
-				bytes: bytes,
-				data: free as owned(array_head(u8 | shape(u8))),
-			});
+		let class = Class::of(bytes);
+		let freed = take(class);
+		if freed is Ok {
+			return Result<Block, OutOfMemory>::Ok(handed(freed as Ok, bytes));
 		}
-		let size = SMALLEST << class;
-		if size > words[LIMIT] - words[CURSOR] && !refill(words, size) {
-			return Result<Block, OutOfMemory>::Err(OutOfMemory {});
+		let empty = freed.error();
+		let carved = carve(class);
+		if carved is Ok {
+			return Result<Block, OutOfMemory>::Ok(handed(carved as Ok, bytes));
 		}
-		let block = words[CURSOR];
-		words[CURSOR] = block + size;
-		Result<Block, OutOfMemory>::Ok(Block {
-			bytes: bytes,
-			data: block as owned(array_head(u8 | shape(u8))),
-		})
+		Result<Block, OutOfMemory>::Err(carved.error())
 	}
 
 	mut method& try_resize(old: Block, wanted: usize) -> Result<Block, NotResized>
@@ -108,12 +140,9 @@ impl Allocator for Global {
 	}
 
 	#[no_inline]
-	mut method& free(old: Block) by {trustme} {
-		let block = old.data as usize;
-		let words = storage();
-		let class = class_of(old.bytes);
-		(block as &mut array_head(usize))[0] = words[FREE + class];
-		words[FREE + class] = block;
+	mut method& free(old: Block) {
+		let class = Class::of(asked(&old));
+		put(class, returned(old, class.units));
 	}
 }
 

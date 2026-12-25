@@ -1,0 +1,42 @@
+type Width = struct {
+	fraction: u64;
+	highest: u64;
+	lowest: i64;
+} where {
+	fact fraction_fits = self.fraction >= 1 && self.fraction <= 52;
+	fact exponents_fit = self.highest >= 255
+		&& self.highest <= 2047
+		&& self.lowest >= -1074
+		&& self.lowest + self.highest <= 973;
+};
+
+const SINGLE = Width { fraction: 23, highest: 255, lowest: -149 };
+const DOUBLE = Width { fraction: 52, highest: 2047, lowest: -1074 };
+
+impl Width {
+	method& stored(bits: u64) -> u64 ensures result <= self.highest {
+		(bits >> self.fraction) & self.highest
+	}
+
+	method& below_one(bits: u64) -> u64 {
+		bits & ((1 << self.fraction) - 1)
+	}
+
+	method& mantissa(bits: u64) -> u64 {
+		self.below_one(bits) + if self.stored(bits) == 0 { 0 } else { 1 << self.fraction }
+	}
+
+	method& exponent(stored: u64) -> i64
+		where stored < self.highest
+		ensures result >= -1074 && result <= 971
+	{
+		if stored == 0 {
+			return self.lowest;
+		}
+		self.lowest + stored.into_i64() - 1
+	}
+
+	method& infinity() -> u64 {
+		self.highest << self.fraction
+	}
+}

@@ -1,0 +1,78 @@
+use std::float::shortest::shortest;
+use std::float::width::Width;
+
+const MOST_WHOLE: i64 = 21;
+const MOST_ZEROS: i64 = 5;
+
+fn zeros(to: &mut String, count: usize) {
+	for _ in 0..count {
+		to.push('0');
+	}
+}
+
+fn place(to: &mut String, digits: str, point: i64) where digits.len > 0 {
+	if point < -MOST_ZEROS || point > MOST_WHOLE {
+		to.push(digits.data[0]);
+		if digits.len > 1 {
+			to.push('.');
+			to.push_str(digits.after(1));
+		}
+		to.push('e');
+		(point - 1).format(to);
+	} else if point <= 0 {
+		to.push_str("0.");
+		zeros(to, (0 - point).into_usize());
+		to.push_str(digits);
+	} else if point.into_usize() < digits.len {
+		to.push_str(digits.slice(0, point.into_usize()));
+		to.push('.');
+		to.push_str(digits.after(point.into_usize()));
+	} else {
+		to.push_str(digits);
+		zeros(to, point.into_usize() - digits.len);
+	}
+}
+
+fn unusual(to: &mut String, bits: u64, stored: u64, width: Width) -> bool
+	ensures !result => stored != width.highest
+{
+	if stored == width.highest && width.below_one(bits) != 0 {
+		to.push_str("NaN");
+		return true;
+	}
+	if (bits >> width.fraction) > width.highest {
+		to.push('-');
+	}
+	if stored == width.highest {
+		to.push_str("inf");
+	}
+	stored == width.highest
+}
+
+fn write(to: &mut String, bits: u64, width: Width) {
+	let stored = width.stored(bits);
+	if unusual(to, bits, stored, width) {
+		return;
+	}
+	let mantissa = width.mantissa(bits);
+	if mantissa == 0 {
+		to.push('0');
+		return;
+	}
+	let narrow = width.below_one(bits) == 0 && stored > 1;
+	let (left, tens) = shortest(mantissa, width.exponent(stored), narrow);
+	while left % 10 == 0 && left != 0 {
+		left /= 10;
+		tens += 1;
+	}
+	let digits: array(u8, 20) = [0; 20];
+	let at: usize = 20;
+	fact inside = at <= 20;
+	while at != 0 && (at == 20 || left != 0) {
+		at -= 1;
+		digits[at] = '0' + (left % 10).into_u8();
+		left /= 10;
+	}
+	let count = 20 - at;
+	place(to, str { data: &digits[at..20], len: count }, tens + count.into_i64());
+}

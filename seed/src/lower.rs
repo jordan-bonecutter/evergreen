@@ -641,7 +641,7 @@ impl Cx<'_, '_> {
         let result = self.temp(ty, span)?;
         let Loc::Frame(place) = result.loc else { unreachable!() };
         for (name, value) in given {
-            let Some(field) = fields.iter().find(|field| field.name == *name) else { return fail(value.span, format!("`{}` has no field `{name}`", self.low.eval.show(ty))) };
+            let Some(field) = fields.iter().find(|field| field.name == *name) else { continue };
             let operand = self.expr(value, Some(field.ty))?;
             self.fits(operand.ty, field.ty, value.span)?;
             self.store(Loc::Frame(Place { slot: place.slot, offset: field.offset }), operand, value.span)?;

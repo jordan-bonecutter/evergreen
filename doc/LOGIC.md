@@ -253,7 +253,8 @@ ensures (T::MIN <= a + b && a + b <= T::MAX) => result == a + b
 
 So you get the sum only once the solver knows it fits. If it might not fit,
 `result` is just some `usize`, and any fact that needed the sum fails. Inside
-a proposition all arithmetic is exact integer math. When a proof fails and
+a proposition all arithmetic is exact integer math: a step whose numbers pass
+the solver's 63 bits is left out, so it proves less, never something false. When a proof fails and
 would succeed were such a sum known to fit, the error names it: ``the operation at
 …:4:10 may not fit in `usize`, and then nothing is known of its result``. So
 `if x + 2 > len { return false; }` does not give `ensures result => x + 2 <=
@@ -1130,7 +1131,8 @@ Believed and not checked by anything:
   `std::ui::android` is where it becomes a `Window`. Making these unforgeable
   needs a decision about handles (board Q55).
 - `std::alloc` takes the number `reserve` returns for the address of that
-  many fresh bytes, inside its trusted functions.
+  many fresh bytes, in `carve`; its other claims are listed in
+  `doc/ALLOCATORS.md`.
 - `Global::keep` (`std/alloc.evg`): the global allocator never frees what
   a `Leaked<u8>` owns, so the `StaticStr` it returns borrows nothing. That
   the owner came from `Global` is not checked (`doc/ALLOCATORS.md`).

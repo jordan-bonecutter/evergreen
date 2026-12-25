@@ -101,13 +101,13 @@ fn integers(
 		return Value::boolean(ordered(operator, left < right, right < left));
 	}
 	if operator == ADD {
-		return Value::integer(left + right);
+		return fitted(evaluator, left.checked_add(right), at);
 	}
 	if operator == SUB {
-		return Value::integer(left - right);
+		return fitted(evaluator, left.checked_add(-right), at);
 	}
 	if operator == MUL {
-		return Value::integer(left * right);
+		return fitted(evaluator, left.checked_mul(right), at);
 	}
 	if (operator == DIV || operator == REM) && right == 0 {
 		return evaluator.error(at, "division by zero");
@@ -119,26 +119,43 @@ fn integers(
 		return Value::integer(left % right);
 	}
 	if operator == BIT_AND {
-		return Value::integer(left & right);
+		return kept(evaluator, left & right, at);
 	}
 	if operator == BIT_OR {
 		return Value::integer(left | right);
 	}
 	if operator == BIT_XOR {
-		return Value::integer(left ^ right);
+		return kept(evaluator, left ^ right, at);
 	}
-	if operator == SHL && right.high == 0 && right.low < 128 {
-		return Value::integer(left << right);
+	if (operator == SHL || operator == SHR) && right.is_negative() {
+		return evaluator.error(at, "a shift by {right}: the count of a shift is not negative");
 	}
 	if operator == SHL {
-		return evaluator.error(at, "this does not fit a 128-bit Integer");
+		return fitted(evaluator, left.checked_shl(right), at);
 	}
 	if operator == SHR {
-		return Value::integer(
-			left >> if right.is_negative() { 0 } else if right < 127 { right } else { 127 }
-		);
+		return Value::integer(left >> if right < 127 { right } else { 127 });
 	}
 	evaluator.error(at, "this operator does not apply to Integers")
+}
+
+fn fitted(evaluator: &mut Evaluator, value: Option(Integer128), at: usize) -> Value {
+	if value.is_none() {
+		return evaluator.error(at, "this number does not fit: {Integer128::RANGE}");
+	}
+	Value::integer(value.unwrap())
+}
+
+fn kept(evaluator: &mut Evaluator, value: Integer128, at: usize) -> Value {
+	fitted(
+		evaluator,
+		if value.is_lowest() {
+			Option(Integer128)::None()
+		} else {
+			Option(Integer128)::Some(value)
+		},
+		at,
+	)
 }
 
 fn unknown(evaluator: &Evaluator, value: Value) -> bool {

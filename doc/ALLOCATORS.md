@@ -78,13 +78,34 @@ and `Box` are proven casts of owned memory
 
 ## What is trusted
 
-- `Global::free` and `Global::try_allocate`: `Global`'s free lists. A block is an
-  address that came from `reserve` or from a list, and a freed block's first
-  word is the next one. Proving it needs three things the language lacks: an
-  `owned` array that splits in two (a chunk is carved into blocks), a list
-  head typed as `() | owned(...)` in `storage` (it is 64 plain words), and a
-  block that knows the room of its size class when it comes back (`Block`
-  holds the bytes asked for, and a class holds more).
+`Global`'s two methods are ordinary checked code. `std/heap/` holds what they
+work on: a `Class` (which list, and how many 16-byte units its blocks have,
+with the fact that the units are 1 doubled `index` times), a `Slab` (an owned
+run of whole units), a `Shelf` (one list: `Null` or an owned run whose first
+word is the next `Shelf`, of the same units) and `Fresh` (the numbers of the
+never-used memory, cut from its end). Seven functions are `by {trustme}`, one
+claim each:
+
+- `Shelf::is_empty`: an owner's address is never 0.
+- `take`, `put`: word `SHELVES + class.index` of `storage` is that class's
+  `Shelf`, and nobody else holds it during the call. Nothing they call drops a
+  value or asks `Global` for memory, so a `drop` that frees cannot come back in.
+  A lock would go here.
+- `carve`: the first two words of `storage` are the `Fresh`; the bytes from
+  `start` to `start + room` came from `reserve` and nobody owns them. What
+  `Fresh::chunk` writes there (`reserve`'s answer for the size it was asked) is
+  part of this claim.
+- `handed`, `returned`: a block handed out for `bytes` is as long as the
+  smallest class that holds `bytes`. `handed` lets the caller see `bytes` of
+  it and `returned` takes the whole back.
+- `asked`: a block's `bytes` are no more than `LARGEST`, as no memory is.
+
+A file cannot keep a function to itself, so any program may call these; each
+is sound for every argument its types allow. That is why nothing cuts an
+owner at a chosen place: `returned` is true only while every owned run is a
+whole class. A `split(run, k)` in one program, freed in halves, had `Global`
+hand out memory that was still owned.
+
 - `resize(T, A)`: the first `capacity` items are what they were after
   `Allocator::try_resize` moved their bytes. The casts either side are the
   proven ones, and they leave every item `()`; nothing in the logic says that
@@ -111,6 +132,19 @@ message and exit status for every allocator (`examples/out_of_memory`).
 **`Global` is zero-sized**, so `Vec<T>` is three words and `Global {}` costs
 nothing to make or pass. There is no other way to get memory: the trait's
 three methods are the whole interface, and `Box` holds one value.
+
+### What would remove the last claim
+
+`handed` and `returned` are trusted because an owner's type says how many
+bytes are used and not how many it owns: 20 bytes come in a block of 32, and
+no type of `Vec` or `Box` mentions the other 12. A proposition `room(p)`
+beside `share_count(p)`, the bytes behind an owner, would say it: a cast of
+owned memory proves that the new type fits in the room and keeps the room, a
+moved pointer keeps it, and `Block`, `Vec`, `Box` and `Leaked` each state
+`room(self.data)` in a fact. With it an owner could also be cut in two, and
+joined again. It was tried (about 50 lines of compiler, small cases proven)
+and not built: it is new syntax for one file's bookkeeping. Threads with a
+heap each, or arenas, may bring it back.
 
 ## Box
 

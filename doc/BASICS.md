@@ -7,8 +7,8 @@ them in Evergreen code, and the compiler runs that code at compile time.
 
 Ideal code runs in the compiler. Actual code runs in the program.
 
-Ideal values: `Integer` (unbounded), `Boolean`, `Byte`, `list(T)`, structs,
-types and functions. A string literal is a `list(Byte)`. Ideal values are
+Ideal values: `Integer` (from `-(2^127 - 1)` to `2^127 - 1`; past that is a
+compile error), `Boolean`, `Byte`, `list(T)`, structs, types and functions. A string literal is a `list(Byte)`. Ideal values are
 immutable and are never borrowed.
 
 An `ideal fn` takes ideal arguments and returns an ideal value, which may be a
@@ -215,7 +215,7 @@ each(fn(value: usize) { seen.push(value); total += value; }, 5);
 | `owned(T)` | a pointer that owns what it points at |
 | `shared(T)` | one of several pointers that own it together |
 | `array_head(T, n: ideal E)` | the first of `E` `T`s; only useful behind a pointer |
-| `array(T, n)` | `n` `T`s in place |
+| `array(T, n)` | `n` `T`s in place; a type, and the locals of one function, are smaller than 2 GiB |
 | `shape(T)` | storage with `T`'s size and alignment and no promise about its bytes; see below |
 | `()`, `never` | nothing; no value at all |
 
@@ -234,6 +234,14 @@ A number changes type with a member named for the type it becomes:
 | `bool` | `into_u8()` … `into_isize()` | 1 or 0 |
 | floats | `into_f32()`, `into_f64()` | the nearest float of the other width |
 | floats | `into_u8_trunc()` … `into_isize_trunc()` | the whole part, when it fits the type and `i64`; otherwise what the machine gives: on x86_64 the low bits of `i64::MIN`, on aarch64 and wasm32 those of the nearest `i64` (0 for NaN) |
+
+Floats have text too, `f32` and `f64` alike:
+
+| | |
+|---|---|
+| `"{x}"`, `x.format(&mut text)` | the shortest decimal that reads back as exactly `x`: `0.1`, `1234.5`, `1` (no `.0`), `-0`, `inf`, `-inf`, `NaN`. From `1e21` up and below `0.000001` it has an exponent, `1.5e300`, `1e-7`, so it is at most 25 characters |
+| `x.fixed(2)` | a `String` with that many decimals, `3.14`, rounded from the exact value; a tie goes away from zero. `0.125.fixed(2)` is `0.13`, and `1.005.fixed(2)` is `1.00`, because the `f64` is a little below 1.005 |
+| `f64::parse(text)`, `f32::parse(text)` | `Option<f64>`: a sign, digits with at most one point, an exponent (`1e-3`), or `inf`, `NaN`. The nearest float, a tie to the even one, whatever the number of digits; `1e400` is `inf`. Anything else is `None`, spaces and the empty text too |
 
 `as` between numbers is refused and names the members; `7 as u8` still says
 a literal's type. The verifier knows `%` by a positive number is below it and
@@ -1191,7 +1199,7 @@ formatting once did.
 | `std::html` | wasm32-web only. `app::App<M>` (`update(message, event)`, `view() -> Element<M>`), `app::run(app)`, `element::Element<M>`: tags, attributes, text and handlers diffed onto the page's DOM, looked after by the page's CSS; `event::Event`, `fetch::fetch(path)`. See `doc/HTML.md` |
 | `std::font` | `font::Font::parse(file)`, which owns the `String`: TrueType (`cmap` 4 and 12, `glyf`, `hmtx`, `kern`), checked; `glyph(character)`, `advance`, `kerning`, `outline`. `pen::Pen`: the glyphs of a line, left to right. `rasterizer::Rasterizer::render(font, glyph, size)`: anti-aliased coverage |
 | `std::time` | see Time |
-| `std::jni` | Java from an Android activity, with no Java source. `vm::Vm::of(activity)`, `vm.with(fn(env: &const Env) { … })` (the thread is attached for the call); `Env`: `find_class`, `text(str)`, `bytes(str)`, `objects(class, count)`, `activity(activity)`, `frame(capacity, f)`. `Local<K>` is a local reference (`K` is `Any`, `Class`, `Text`, `Bytes` or `Objects`), deleted when dropped and unable to outlive its `Env`: `class`, `is`, `narrow<N>()` (checked), `global()`, `call(method, arguments)`, `get(field)`, `set(field, object)` (the object checked against the field's type); a `Local<Class>` has `instance_method`, `static_method`, `constructor`, `field`, `call_static`, `construct`, `get_static`, `register(name, signature, door)`; `Local<Text>::to_string`, `Local<Bytes>::copy`, `Local<Objects>`: `len`, `item`, `put`. `Global<K>` may be kept; `local(env)`. `Arguments::none().int(1).object(&text)` is checked against the signature at each call, every call returns a `Result<_, Thrown>` holding the exception's text, and a `Returned` is read with `int()`, `long()`, `boolean()`, `float()`, `double()`, `object()`. Java calls in through `doors::Doors`: `load(env, loader, run, invoke)` loads a class written by `dex::dex` at compile time, `door(env, id)` is a `Runnable`, `implement(env, interface, id)` any interface; `dex_loader(env, file, parent)` and `class_from(env, loader, name)` load another class `dex` wrote, whose `Shape` may hold `fields` and `codes`: methods with bytecode bodies (`words`, with `called(k)` naming its `calls` and `read(k)` the shape's `fields`), for work that must run on a thread Evergreen may not, such as a `Binder`'s `onTransact`; `arrival::Arrival::here()` in the door gives the `Env` and the arguments. `utf16::encode` and `decode` convert leniently. See `examples/android_jni` |
+| `std::jni` | Java from an Android activity, with no Java source. `vm::Vm::of(activity)`, `vm.with(fn(env: &const Env) { … })` (the thread is attached for the call); `Env`: `find_class`, `text(str)`, `bytes(str)`, `objects(class, count)`, `activity(activity)`, `frame(capacity, f)`. `Local<K>` is a local reference (`K` is `Any`, `Class`, `Text`, `Bytes` or `Objects`), deleted when dropped and unable to outlive its `Env`: `class`, `is`, `narrow<N>()` (checked), `global()`, `call(method, arguments)`, `get(field)`, `set(field, object)` (the object checked against the field's type); a `Local<Class>` has `instance_method`, `static_method`, `constructor`, `field`, `call_static`, `construct`, `get_static`, `register(name, signature, door)`; `Local<Text>::to_string`, `Local<Bytes>::copy`, `Local<Objects>`: `len`, `item`, `put`. `Global<K>` may be kept; `local(env)`. `Arguments::none().int(1).object(&text)` is checked against the signature at each call, every call returns a `Result<_, Thrown>` holding the exception's text, and a `Returned` is read with `int()`, `long()`, `boolean()`, `float()`, `double()`, `object()`. Java calls in through `doors::Doors`: `load(env, loader, run, invoke)` loads a class written by `dex::dex` at compile time, `door(env, id)` is a `Runnable`, `implement(env, interface, id)` any interface; `dex_loader(env, file, parent)` and `class_from(env, loader, name)` load another class `dex` wrote, whose `Shape` may hold `fields` and `codes`: methods with bytecode bodies (`words`, with `called(k)` naming its `calls` and `read(k)` the shape's `fields`), for work that must run on a thread Evergreen may not, such as a `Binder`'s `onTransact`; a `Coded` named `<init>` or `<clinit>` is a constructor, and a shape that has its own `<init>` and no `natives` gets no `(J)V` constructor or `id` field, so the framework can make it itself, as it makes a `NotificationListenerService` from an APK's `classes.dex`; `arrival::Arrival::here()` in the door gives the `Env` and the arguments. `utf16::encode` and `decode` convert leniently. See `examples/android_jni` |
 | `std::terminated` | `terminated(text)`: whether a `str` ends in a zero byte, proven, for what C reads up to one |
 | `core::integer` | `power(T)`, `digit_counter(T)`: `const pow = power(u64);` |
 

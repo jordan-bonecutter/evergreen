@@ -39,15 +39,16 @@ type Shape = struct {
 
 const OBJECT: list(Byte) = "Ljava/lang/Object;";
 const CONSTRUCTOR: list(Byte) = "<init>";
+const CLASS_CONSTRUCTOR: list(Byte) = "<clinit>";
 const ID: list(Byte) = "id";
 const LONG: list(Byte) = "J";
 const VOID: list(Byte) = "V";
 const HEADER: Integer = 0x70;
 const CODE: Integer = 28;
-const MAPPED: Integer = 12;
 const PUBLIC_FINAL: Integer = 0x11;
 const PRIVATE_FINAL: Integer = 0x12;
 const PUBLIC_CONSTRUCTOR: Integer = 0x10001;
+const STATIC_CONSTRUCTOR: Integer = 0x10008;
 const PUBLIC_NATIVE: Integer = 0x101;
 const PUBLIC: Integer = 0x1;
 const CALLED: Integer = 0x10000;
@@ -73,8 +74,52 @@ ideal fn words_of(takes: list(list(Byte))) -> Integer {
 	count
 }
 
+ideal fn direct(code: Coded) -> Boolean {
+	code.name == CONSTRUCTOR || code.name == CLASS_CONSTRUCTOR
+}
+
+ideal fn flags(code: Coded) -> Integer {
+	if code.name == CLASS_CONSTRUCTOR {
+		STATIC_CONSTRUCTOR
+	} else if code.name == CONSTRUCTOR {
+		PUBLIC_CONSTRUCTOR
+	} else {
+		PUBLIC
+	}
+}
+
+ideal fn numbered(shape: Shape) -> Boolean {
+	let own = false;
+	for i in 0..shape.codes.len() {
+		let code = shape.codes[i];
+		if code.name == CLASS_CONSTRUCTOR && (code.returns != VOID || code.takes.len() != 0) {
+			fail("`<clinit>` takes nothing and returns `V`");
+		}
+		if code.name == CONSTRUCTOR {
+			if code.returns != VOID {
+				fail("`<init>` returns `V`");
+			}
+			if shape.natives.len() != 0 && code.takes == [LONG] {
+				fail("the class's doors already make `<init>(J)V`");
+			}
+			own = true;
+		}
+	}
+	shape.natives.len() != 0 || !own
+}
+
+ideal fn constructors(shape: Shape) -> Integer {
+	let count = 0;
+	for i in 0..shape.codes.len() {
+		if direct(shape.codes[i]) {
+			count = count + 1;
+		}
+	}
+	count
+}
+
 ideal fn own_fields(shape: Shape) -> list(Field) {
-	[Field { name: ID, kind: LONG }] ++ shape.fields
+	if numbered(shape) { [Field { name: ID, kind: LONG }] ++ shape.fields } else { shape.fields }
 }
 
 ideal fn big(value: Integer, size: Integer) -> list(Byte) {
@@ -158,8 +203,10 @@ ideal fn shorty(returns: list(Byte), takes: list(list(Byte))) -> list(Byte) {
 }
 
 ideal fn types(shape: Shape) -> list(list(Byte)) {
-	let set = with(with(with(with([], shape.name), shape.extends), LONG), VOID);
-	set = with_all(set, shape.implements);
+	let set = with_all(with(with([], shape.name), shape.extends), shape.implements);
+	if numbered(shape) {
+		set = with(with(set, LONG), VOID);
+	}
 	for i in 0..shape.natives.len() {
 		set = with_all(with(set, shape.natives[i].returns), shape.natives[i].takes);
 	}
@@ -180,7 +227,10 @@ ideal fn types(shape: Shape) -> list(list(Byte)) {
 }
 
 ideal fn strings(shape: Shape) -> list(list(Byte)) {
-	let set = with(with(with(types(shape), CONSTRUCTOR), ID), shorty(VOID, [LONG]));
+	let set = types(shape);
+	if numbered(shape) {
+		set = with(with(with(set, CONSTRUCTOR), ID), shorty(VOID, [LONG]));
+	}
 	for i in 0..shape.natives.len() {
 		set = with(
 			with(set, shape.natives[i].name),
@@ -216,7 +266,10 @@ ideal fn proto(shape: Shape, returns: list(Byte), takes: list(list(Byte))) -> li
 }
 
 ideal fn protos(shape: Shape) -> list(list(Byte)) {
-	let set = with(with([], proto(shape, VOID, [])), proto(shape, VOID, [LONG]));
+	let set: list(list(Byte)) = [];
+	if numbered(shape) {
+		set = with(with(set, proto(shape, VOID, [])), proto(shape, VOID, [LONG]));
+	}
 	for i in 0..shape.natives.len() {
 		set = with(set, proto(shape, shape.natives[i].returns, shape.natives[i].takes));
 	}
@@ -252,11 +305,18 @@ ideal fn call(shape: Shape, found: Called) -> list(Byte) {
 	method(shape, found.class, found.name, proto(shape, found.returns, found.takes))
 }
 
+ideal fn made(shape: Shape) -> list(Byte) {
+	method(shape, shape.name, CONSTRUCTOR, proto(shape, VOID, [LONG]))
+}
+
 ideal fn methods(shape: Shape) -> list(list(Byte)) {
-	let set = with(
-		with([], method(shape, shape.extends, CONSTRUCTOR, proto(shape, VOID, []))),
-		method(shape, shape.name, CONSTRUCTOR, proto(shape, VOID, [LONG])),
-	);
+	let set: list(list(Byte)) = [];
+	if numbered(shape) {
+		set = with(
+			with(set, method(shape, shape.extends, CONSTRUCTOR, proto(shape, VOID, []))),
+			made(shape),
+		);
+	}
 	for i in 0..shape.natives.len() {
 		set = with(set, native(shape, i));
 	}
@@ -379,7 +439,7 @@ ideal fn code_item(shape: Shape, index: Integer) -> list(Byte) {
 		};
 		bytes = bytes ++ little_endian(resolved, 2);
 	}
-	let ins = words_of(code.takes);
+	let ins = words_of(code.takes) - if code.name == CLASS_CONSTRUCTOR { 1 } else { 0 };
 	little_endian(code.locals + ins, 2)
 		++ little_endian(ins, 2)
 		++ little_endian(code.outs, 2)
@@ -391,7 +451,7 @@ ideal fn code_item(shape: Shape, index: Integer) -> list(Byte) {
 }
 
 ideal fn code_item_at(shape: Shape, index: Integer) -> Integer {
-	let at = code_at(shape) + CODE;
+	let at = code_at(shape) + if numbered(shape) { CODE } else { 0 };
 	for i in 0..index {
 		at = at + code_item(shape, i).len();
 	}
@@ -432,20 +492,38 @@ ideal fn constructor(shape: Shape) -> list(Byte) {
 
 ideal fn class_data(shape: Shape) -> list(Byte) {
 	let all = methods(shape);
-	let made = within(all, method(shape, shape.name, CONSTRUCTOR, proto(shape, VOID, [LONG])));
 	let kept = fields(shape);
 	let bytes = uleb(0)
 		++ uleb(kept.len())
-		++ uleb(1)
-		++ uleb(shape.natives.len() + shape.codes.len());
+		++ uleb(constructors(shape) + if numbered(shape) { 1 } else { 0 })
+		++ uleb(shape.natives.len() + shape.codes.len() - constructors(shape));
 	let previous = 0;
 	for i in 0..kept.len() {
-		let access = if i == field_named(shape, ID) { PRIVATE_FINAL } else { PUBLIC };
+		let access = if numbered(shape) && i == field_named(shape, ID) {
+			PRIVATE_FINAL
+		} else {
+			PUBLIC
+		};
 		bytes = bytes ++ uleb(i - previous) ++ uleb(access);
 		previous = i;
 	}
-	bytes = bytes ++ uleb(made) ++ uleb(PUBLIC_CONSTRUCTOR) ++ uleb(code_at(shape));
 	let last = 0;
+	for i in 0..all.len() {
+		if numbered(shape) && all[i] == made(shape) {
+			bytes = bytes ++ uleb(i - last) ++ uleb(PUBLIC_CONSTRUCTOR) ++ uleb(code_at(shape));
+			last = i;
+		}
+		for j in 0..shape.codes.len() {
+			if direct(shape.codes[j]) && all[i] == coded(shape, j) {
+				bytes = bytes
+					++ uleb(i - last)
+					++ uleb(flags(shape.codes[j]))
+					++ uleb(code_item_at(shape, j));
+				last = i;
+			}
+		}
+	}
+	last = 0;
 	for i in 0..all.len() {
 		for j in 0..shape.natives.len() {
 			if all[i] == native(shape, j) {
@@ -454,7 +532,7 @@ ideal fn class_data(shape: Shape) -> list(Byte) {
 			}
 		}
 		for j in 0..shape.codes.len() {
-			if all[i] == coded(shape, j) {
+			if !direct(shape.codes[j]) && all[i] == coded(shape, j) {
 				bytes = bytes ++ uleb(i - last) ++ uleb(PUBLIC) ++ uleb(code_item_at(shape, j));
 				last = i;
 			}
@@ -468,7 +546,31 @@ ideal fn map_at(shape: Shape) -> Integer {
 }
 
 ideal fn mapped(kind: Integer, count: Integer, at: Integer) -> list(Byte) {
+	if count == 0 {
+		return [];
+	}
 	little_endian(kind, 2) ++ little_endian(0, 2) ++ little_endian(count, 4) ++ little_endian(at, 4)
+}
+
+ideal fn map(shape: Shape) -> list(Byte) {
+	let all = strings(shape).len();
+	let at = HEADER + 4 * all;
+	let kinds = at + 4 * types(shape).len();
+	let signatures = kinds + 12 * protos(shape).len();
+	let generated = if numbered(shape) { 1 } else { 0 };
+	let items = mapped(0, 1, 0)
+		++ mapped(1, all, HEADER)
+		++ mapped(2, types(shape).len(), at)
+		++ mapped(3, protos(shape).len(), kinds)
+		++ mapped(4, fields(shape).len(), signatures)
+		++ mapped(5, methods(shape).len(), signatures + 8 * fields(shape).len())
+		++ mapped(6, 1, signatures + 8 * fields(shape).len() + 8 * methods(shape).len())
+		++ mapped(0x1001, lists(shape).len(), data_at(shape))
+		++ mapped(0x2001, generated + shape.codes.len(), code_at(shape))
+		++ mapped(0x2002, all, string_at(shape, 0))
+		++ mapped(0x2000, 1, class_at(shape))
+		++ mapped(0x1000, 1, map_at(shape));
+	little_endian(items.len() / 12, 4) ++ items
 }
 
 ideal fn ids(shape: Shape) -> list(Byte) {
@@ -525,7 +627,9 @@ ideal fn data(shape: Shape) -> list(Byte) {
 	for i in 0..runs.len() {
 		bytes = bytes ++ type_list(runs[i]);
 	}
-	bytes = bytes ++ constructor(shape);
+	if numbered(shape) {
+		bytes = bytes ++ constructor(shape);
+	}
 	for i in 0..shape.codes.len() {
 		bytes = bytes ++ code_item(shape, i);
 	}
@@ -533,24 +637,7 @@ ideal fn data(shape: Shape) -> list(Byte) {
 		bytes = bytes ++ text(all[i]);
 	}
 	bytes = bytes ++ class_data(shape);
-	let at = HEADER + 4 * all.len();
-	let kinds = at + 4 * types(shape).len();
-	let signatures = kinds + 12 * protos(shape).len();
-	bytes
-		++ zeros(map_at(shape) - class_at(shape) - class_data(shape).len())
-		++ little_endian(MAPPED, 4)
-		++ mapped(0, 1, 0)
-		++ mapped(1, all.len(), HEADER)
-		++ mapped(2, types(shape).len(), at)
-		++ mapped(3, protos(shape).len(), kinds)
-		++ mapped(4, fields(shape).len(), signatures)
-		++ mapped(5, methods(shape).len(), signatures + 8 * fields(shape).len())
-		++ mapped(6, 1, signatures + 8 * fields(shape).len() + 8 * methods(shape).len())
-		++ mapped(0x1001, runs.len(), data_at(shape))
-		++ mapped(0x2001, 1 + shape.codes.len(), code_at(shape))
-		++ mapped(0x2002, all.len(), string_at(shape, 0))
-		++ mapped(0x2000, 1, class_at(shape))
-		++ mapped(0x1000, 1, map_at(shape))
+	bytes ++ zeros(map_at(shape) - class_at(shape) - class_data(shape).len()) ++ map(shape)
 }
 
 ideal fn adler(bytes: list(Byte)) -> Integer {
@@ -564,7 +651,7 @@ ideal fn adler(bytes: list(Byte)) -> Integer {
 }
 
 ideal fn dex(shape: Shape) -> list(Byte) {
-	let size = map_at(shape) + 4 + 12 * MAPPED;
+	let size = map_at(shape) + map(shape).len();
 	let all = strings(shape).len();
 	let kinds = types(shape).len();
 	let signatures = protos(shape).len();
@@ -584,7 +671,7 @@ ideal fn dex(shape: Shape) -> list(Byte) {
 		++ little_endian(signatures, 4)
 		++ little_endian(at + 4 * kinds, 4)
 		++ little_endian(kept, 4)
-		++ little_endian(field_ids, 4)
+		++ little_endian(if kept == 0 { 0 } else { field_ids }, 4)
 		++ little_endian(named, 4)
 		++ little_endian(field_ids + 8 * kept, 4)
 		++ little_endian(1, 4)

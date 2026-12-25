@@ -3760,6 +3760,10 @@ impl Lowering {
 		self.ownership.led(self.evaluator, ty, low, high, found)
 	}
 
+	mut method& owns(ty: usize, item: usize) -> bool {
+		self.ownership.owns(self.evaluator, ty, item)
+	}
+
 	mut method& ambiguous(operand: Operand) -> bool {
 		let slot = self.slots.try_index(operand.place.slot).unwrap().ty;
 		slot != operand.ty
@@ -5492,6 +5496,7 @@ impl Lowering {
 			}
 			current = self.deref(current, at);
 		}
+		self.size(current.ty, at);
 		let pointer = self.address(current, at);
 		self.element(current, pointer, index)
 	}
@@ -5928,6 +5933,9 @@ impl Lowering {
 			self.store(member, held.member(target), at);
 			return member;
 		}
+		if self.ghost && self.kind(target) == TypeInfo::STRUCT && self.narrows(value.ty, target) {
+			value = value.member(target);
+		}
 		let changed = self.temp(target, at);
 		self.store(changed, value, at);
 		if pooled || united {
@@ -6312,8 +6320,7 @@ impl Lowering {
 		let filler: usize = 0;
 		if repeated {
 			let repeat = Repeat::of(&found);
-			let times = self.evaluator.integer(repeat.count, self.scope);
-			count = if times.is_negative() { 0 } else { times.low.into_usize() };
+			count = self.evaluator.count(repeat.count, self.scope);
 			filler = repeat.value;
 		} else {
 			items = Items::of(&found).items;

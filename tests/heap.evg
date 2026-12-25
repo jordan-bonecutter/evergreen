@@ -1,0 +1,93 @@
+use std::alloc::Allocator;
+use std::alloc::Global;
+use std::block::Block;
+use std::box::Box;
+use std::heap::class::Class;
+use std::heap::class::LARGEST;
+
+type Chain = struct {
+	name: usize;
+	below: Vec<Chain>;
+};
+
+impl Drop for Chain {
+	method drop() {
+		let made = Vec<usize>::new();
+		made.push(self.name);
+		print("drop {made[0]}\n");
+	}
+}
+
+fn address(block: &Block) -> usize by {trustme} {
+	*(&block.data as &usize)
+}
+
+fn taken(bytes: usize) -> Block {
+	Global {}.try_allocate(bytes).or_panic()
+}
+
+fn refused(bytes: usize) -> bool {
+	let got = Global {}.try_allocate(bytes);
+	if got is Err {
+		let nothing = got.error();
+		return true;
+	}
+	Global {}.free(got.unwrap());
+	false
+}
+
+fn classed(bytes: usize) where bytes <= LARGEST {
+	let class = Class::of(bytes);
+	print("{bytes}: class {class.index}, {class.units}\n");
+}
+
+fn reused(bytes: usize, again: usize) -> bool {
+	let first = taken(bytes);
+	let at = address(&first);
+	Global {}.free(first);
+	let second = taken(again);
+	let same = at == address(&second);
+	Global {}.free(second);
+	same
+}
+
+fn apart(count: usize) -> bool {
+	let seen = Vec<usize>::new();
+	let held = Vec<Vec<u8>>::new();
+	for i in 0..count {
+		let bytes: u8 = (i & 0xFF).into_u8();
+		held.push(Vec<u8>::filled(bytes, i % 97));
+	}
+	let good = true;
+	for i in 0..held.len {
+		for j in 0..held[i].len {
+			good = good && held[i][j].into_usize() == i & 0xFF;
+		}
+	}
+	good && held.len == count
+}
+
+fn main() {
+	classed(0);
+	classed(16);
+	classed(17);
+	classed(33);
+	classed(4096);
+	classed(4097);
+	print("{reused(20, 32)} {reused(33, 64)} {reused(0, 1)} {reused(16, 17)}\n");
+	let odd: usize = 0;
+	for bytes in 0..200 {
+		let block = taken(bytes);
+		odd += address(&block) % 16;
+		Global {}.free(block);
+	}
+	print("{odd}\n");
+	print(
+		"{refused(usize::MAX)} {refused(LARGEST + 1)} {size_of(usize) == 4 || refused(LARGEST)}\n"
+	);
+	print("{refused(1 << 27)} {apart(5000)} {apart(5000)}\n");
+	let first = Chain { name: 1, below: Vec<Chain>::new() };
+	let second = Chain { name: 2, below: Vec<Chain>::new() };
+	second.below.push(first);
+	let boxed = Box<Chain>::new(second);
+}
