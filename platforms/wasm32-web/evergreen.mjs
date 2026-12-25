@@ -135,7 +135,11 @@ export async function run(program, root, host = globalThis) {
                 freed.length = 0;
                 queue(0, { type: 'restored' });
             });
-            [{ box: 'device-pixel-content-box' }, { box: 'content-box' }].forEach((box) => new host.ResizeObserver(sized).observe(canvas, box));
+            [{ box: 'device-pixel-content-box' }, { box: 'content-box' }].forEach((box) => {
+                try {
+                    new host.ResizeObserver(sized).observe(canvas, box);
+                } catch {}
+            });
             return 1;
         },
         wait: new WebAssembly.Suspending(async () => {
