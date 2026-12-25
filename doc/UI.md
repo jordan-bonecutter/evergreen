@@ -9,6 +9,8 @@ whose text, inputs and accessibility are the browser's, is written with
 ```evg
 type Html = Node<isize>;
 
+const PLAIN = TextStyle { face: Face::PLATFORM, size: 16.0, colour: Colour::BLACK, tracking: 0.0 };
+
 type Counter = struct {
     count: isize;
 };
@@ -19,10 +21,13 @@ impl App<isize> for Counter {
     }
 
     method& view() -> Html {
-        Html::div()
-            .with(Html::button("-").on_click(-1))
-            .with(Html::span("{self.count}"))
-            .with(Html::button("+").on_click(1))
+        Html::row(
+            Line { gap: 8.0, along: Align::Start(), across: Align::Center() },
+            Vec<Html>::new()
+                .with(Html::text("-", PLAIN).on_click(-1))
+                .with(Html::text("{self.count}", PLAIN))
+                .with(Html::text("+", PLAIN).on_click(1)),
+        )
     }
 }
 
@@ -84,10 +89,10 @@ Then `python3 -m http.server` in the repository and
 
 | `Node<M>` | |
 |---|---|
-| `new(tag)`, `div()`, `span(text)`, `button(label)`, `input(value)`, `checkbox(checked)` | an element |
-| `.text(text)` | its text, shown before its children |
-| `.attribute(name, value)`, `.flag(name, on)` | an attribute; a property such as `value`, `checked` or `disabled` is set as one |
-| `.with(child)` | adds a child |
+| `row(line, children)`, `column(line, children)`, `stack(place, children)` | a container; see Elements |
+| `text(text, style)`, `icon(icon, size, colour)` | a leaf |
+| `element(Element::new(tag).attribute(name, value).flag(name, on).text(text).with(child))` | a page's own HTML element, styled by the page's CSS; a property such as `value`, `checked` or `disabled` is set as one |
+| `.margin(edges)`, `.width(px)`, `.height(px)`, `.grow()`, `.background(paint)`, `.clip(radius)`, `.offset(x, y)`, `.opacity(o)` | a new element around this one; see Elements |
 | `.key(key)` | names it among its siblings, so a list that is reordered or filtered moves its elements and keeps their state |
 | `.on(kind, message)`, `.on_click`, `.on_input`, `.on_change`, `.on_keydown` | the message for an event, an `On` (below) |
 | `.on_drag(axis, message)` | the message for each phase of a drag along `Axis::Row()` or `Axis::Column()`; see Gestures |
@@ -95,7 +100,6 @@ Then `python3 -m http.server` in the repository and
 | `.every(period, message)` | the message again and again while the node is on the page |
 | `.on_frame(message)` | the message at every frame the page draws while the node is on it; see Frames and motion |
 | `.reveal()` | scrolls the element into view when it is made, not when it is kept |
-| `.style(style)` | a `Style`, the layout and paint both backends understand; see Native rendering |
 | `.map(with)` | the same tree with each message passed through `with`, so a part with messages of its own sits in a page of another |
 
 A handler is an `On` and a message beside it: `handlers: Vec<(On, M)>`.
@@ -148,7 +152,7 @@ but which instants are drawn.
 
 | | |
 |---|---|
-| `easing::Easing { x1, y1, x2, y2 }` | a CSS `cubic-bezier`; `at(progress)` is 0 at or below 0 and 1 at or above 1, and finds the curve's parameter for the progress by halving it 40 times in `f64`, so it is robust for any control points. `LINEAR`, `EASE_OUT` (0, 0, .2, 1), `GLIDE` (.2, .9, .2, 1), `DOCK` (.2, .8, .2, 1) |
+| `easing::Easing { x1, y1, x2, y2 }` | a CSS `cubic-bezier`; `at(progress)` is 0 at or below 0 and 1 at or above 1, and finds the curve's parameter for the progress by halving it 40 times in `f64`, so it is robust for any control points. `LINEAR`; an app names its own curves |
 | `tween::Tween { from, to, start, duration, easing }` | `at(now)`: `from` before `start`, `to` once `duration` (`Nanoseconds`) has passed, eased between; `done(now)` |
 | `spring::Spring { target, from, from_velocity, start, k }` | critically damped, in closed form: `at(now)` is `target + (a + (v + k·a)·t)·e^(−k·t)` with `a = from − target`, `v = from_velocity`, `t` the seconds since `start`, `k` in radians a second. `velocity(now)`, `done(now)` once within 0.001 of the target and slower than 0.001·`k` a second, `retarget(now, target)` a spring from the position and velocity at `now`, so both stay continuous. `Spring::resting(position, start, k)` |
 | `mix::mix(from, to, amount)` | a `Colour` between two, interpolated premultiplied as CSS does, `amount` clamped to 0..1 |
@@ -168,7 +172,7 @@ mut method& fell(now: Instant) {
 			to: 0.0,
 			start: now,
 			duration: FALL.into_nanos(),
-			easing: Easing::GLIDE,
+			easing: GLIDE,
 		},
 		Still => {
 			return;
@@ -226,11 +230,16 @@ way, and `user-select:none` with `on_drag` or `on_hold`.
 **Parts.** A part of a page is a function that gives a `Node`. One that has no
 messages of its own is generic over them: the dashboard's
 `round<M: Copy>(label, message: M) -> Node<M>` is a round button in any page.
-One that does has its own model, message type, `update` and `view`, as an app
-does, and the page holding it maps its messages into its own: the dashboard
-keeps a `Climate` whose `view()` is a `Node<Change>`, shown as
-`self.climate.view().map(fn(change: Change) -> Message { Message::Climate(change) })`,
+One that does has its own model, message type and `update`, and its view
+takes the page's conversion and builds the page's nodes directly: the
+dashboard keeps a `Climate` whose `view<M, F: Call<Change, M>>(told: F) ->
+Node<M>` gives each button `told.call(Change::Warmer())`, shown as
+`self.climate.view(fn(change: Change) -> Message { Message::Climate(change) })`,
 and its `update` hands `Climate(change)` to `self.climate.update(change)`.
+The dashboard itself does the same, `page(told)`, so `examples/android_ui`
+builds it straight into its own message type. `map` builds a second tree, a
+`Box` again for every wrapper, so it is for the exception, a tree made
+elsewhere, not for every frame.
 
 ## How it runs
 
@@ -325,84 +334,99 @@ Each holds `Vec`s that are cleared, not freed, so once they have grown a
 frame allocates nothing: glyphs are rasterized once per (face, glyph, size)
 and then found in a `HashMap`.
 
-### Style
+### Elements
 
-A node without `.style(...)` gets a default by tag (`div` and `ul` a
-column, `button` padded, grey and rounded, the rest a row with a gap of 4),
-and the DOM backend leaves it to the browser. A node with one is laid out by
-these rules in both: the DOM backend writes the same rules as inline CSS
-(`display:flex; box-sizing:border-box`, …), so a styled page looks alike in
-a browser. So a node without `.style(...)` takes its look from the page; style
-every node of an app that should look the same natively.
+Style is structural: a page is a tree of elements, and each holds only what
+it needs. `Node<M>`'s `body` is one of:
 
-| `Style` | | CSS |
-|---|---|---|
-| `row()`, `column()`, `stack()` | the flow, `Flow::Row`, `Column` or `Stack`: items along the main axis, or all on one another (see Stacks) | `flex-direction`; a stack `display:grid`, each child `grid-area:1/1` |
-| `gap(px)`, `padding(px)` | between items, inside the edge | `gap`, `padding` |
-| `width(px)`, `height(px)` | fixed; otherwise the content's size | `width`, `height` |
-| `grow()` | an equal share of the main axis left over | `flex:1 1 0; min-width:0` |
-| `justify(align)` | the items along the main axis when none grows | `justify-content` |
-| `align(align)` | across it: `Start`, `Center`, `End`, `Stretch` (an item without a fixed size fills) | `align-items` |
-| `background(paint)` | `Paint::Clear`, `Solid(colour)`, `Shade(Gradient { from, to, axis })` | `background` |
-| `radius(px)` | rounded corners | `border-radius` |
-| `colour(c)`, `font_size(px)` | the node's own text; nothing is inherited | `color`, `font-size` |
-| `face(Face { family, weight })` | the node's own text in that face; without one, the platform's font | `font-family` (quoted), `font-weight`; without one, `var(--evergreen-font,system-ui)` and 400 |
-| `clip()` | children are cut at the edge | `overflow:hidden` |
-| `offset(x, y)` | the node and its children drawn and hit that far away; layout does not move | `transform:translate(x,y)` |
-| `opacity(o)` | the node and its children drawn at `o`, 0 to 1 (see Stacks) | `opacity` |
+| Body | Holds | Its box | CSS |
+|---|---|---|---|
+| `Row`, `Column` | `Line { gap, along, across }`, children | the children in a line, `gap` between; `along` places them when none grows, `across` across it (`Stretch` stretches a child that does not fix that side and places one that does at the start) | `display:flex`, `flex-direction`, `gap`, `justify-content`, `align-items` |
+| `Stack` | `Place { across, down }`, children | every child on the whole box, later ones on top, placed by `across` and `down` | `display:grid`, `justify-items`, `align-items`; each child `grid-area:1/1` |
+| `Text` | a `String`, `TextStyle { face, size, colour, tracking }` | one line, measured with the face; drawn at the box's top left | `white-space:pre`, `color`, `font-size`, `letter-spacing`, `font-family`, `font-weight` |
+| `Icon` | an `Icon`, its size and colour | size by size | an `svg` of `1em` |
+| `Margin` | `Edges { top, right, bottom, left }` (`Edges::all(8.0)`), one inside | the inside and the edges around it | `padding` |
+| `Width`, `Height` | pixels, one inside | that size on its axis, at the start of the box it is given | `width`, `height` |
+| `Grow` | one inside | an equal share of what a `Row` or `Column` has left over, when it is that line's child; elsewhere nothing; either way a `Width` or `Height` inside it fixes only what is inside it, not the `Grow` | `flex:1 1 0; min-width:0; min-height:0` |
+| `Background` | a `Paint`, one inside | the box it is given | `background` |
+| `Clip` | a corner radius, one inside | the box it is given; what is inside is cut at it, and a `Background` directly inside has its corners | `overflow:hidden`, `border-radius` |
+| `Offset` | `Shift { x, y }`, one inside | drawn and hit that far away; layout does not move | `transform:translate(x,y)` |
+| `Opacity` | 0 to 1, one inside | drawn at that alpha: natively multiplied into each of its quads, so where two overlap the lower shows through, unlike CSS, which fades the drawn group | `opacity` |
+| `Element` | `Element { tag, attributes, text, children }` | natively the children in a column; its text is drawn only on the web | none: the page's CSS styles it |
 
-A node's text is one line before its children, measured with the font. No
-wrapping, margins, borders, min/max sizes, absolute positions or wrapping
-rows; the DOM's font is the browser's, so text widths differ there.
+There is no padding: space inside a background is a margin inside it,
+`.margin(..).background(..)`, and outside it a margin around it. A run of
+wrappers is one box: a `Width` or `Height` anywhere in it fixes that side,
+plus the margins outside it, and the rest take the box the parent gives;
+each wrapper gives its inside the whole box less its margin. So
+`.width(40.0).background(paint)` and `.background(paint).width(40.0)` paint
+the same 40 pixels. A `Row` or `Column` across `Stretch` stretches a child
+that does not fix that side, and places one that does at the start. `Grow`
+takes its share and fixes nothing.
 
-### Stacks
+A wrapper is a method returning a new element around the one it is called
+on, so a chain reads inside out, one per line:
 
-In a `stack()` every child, and the node's text, gets the whole content box,
-and later children are drawn on top. The stack's own `justify` places each
-of them across (`Start` left) and its `align` down (`Start` top); `Stretch`
-fills a child without a fixed size that way. A child's own `justify` and
-`align` place only its content, so a child that wants its own corner takes
-`grow()`, which fills the box, and places its content with them. Unless
-fixed, a stack is as big as its biggest child, plus padding. On the web the
-stack writes `justify-items` and `align-items`, and a growing child
-`justify-self:stretch; align-self:stretch`.
+```evg
+Html::text(name(at), lettering(18.0, Colour::WHITE))
+	.margin(Edges::all(10.0))
+	.background(fill)
+	.clip(10.0)
+	.grow()
+	.on_click(Message::Choose(at))
+```
 
-`offset(x, y)` moves where a node and its children are drawn and hit, and
-so the origin a drag is measured from, but not where its siblings go or how
-big its parent is.
+Handlers and keys belong to the element they are called on:
+`.on_click(m).margin(..)` leaves the margin unpressable and
+`.margin(..).on_click(m)` takes presses on it. In a list put `.key(k)` last,
+on the element that is the list's child. `Grow` matters only directly under a
+`Row` or `Column`, so it is the last wrapper before the handler, as above.
 
-`opacity(o)` multiplies `o` into the alpha of every quad of the node and its
-children: fills, text, icons and images, each on its own, and nested
-opacities multiply. That is not CSS `opacity`, which draws the subtree and
-then fades the picture: where a subtree's quads overlap, a card's background
-shows through the edges of its text natively but not on the web.
+`TextStyle` has no defaults and nothing is inherited: every text says its
+face, size, colour and tracking. `Face::PLATFORM` is the platform's font.
 
-A press goes to the topmost node under it that has a handler other than
-`every`'s tick or `on_frame`, and to the nodes holding it; a later child is above an
-earlier one, so in a stack the topmost child with such a handler under the
-point takes the press, and the children below it get nothing. A toast with
-no handler lets a press through to the button below; a dialog over a page
-takes every press by giving a full backdrop an `on_click`. Drags and holds
-are found the same way. On the web every node inside a stack is written
-with `pointer-events:auto` if it has such a handler and `pointer-events:none`
-if not, so the browser finds the same node (`examples/ui/layers`, where
-`run.mjs` passes a press on a node without pointer events to the one
-beneath it, an earlier stacked sibling itself or a parent, never a sibling's
-child; `examples/ui_native/layers.evg`).
+Dropping a tree recurses once per level, which is fine at 10,000 levels and
+overflows the stack near 100,000, so a page is not built from nesting
+someone else chose.
 
-A child drawn outside its parent, by `offset` or by overflowing it, still
-takes a press there, as in a browser, unless the parent clips: then only
-the part inside the parent's box does, as with `overflow:hidden`. Natively
-the search looks into the children of a node the point misses, and stops
-only at a clipping one (`examples/ui_native/layers.evg`; `examples/ui/reach`,
-where `run.mjs`'s `tap` finds the element at a point, moved by its and its
-ancestors' `translate` and cut by an ancestor's `overflow:hidden`).
+**One box per element.** The DOM and the native layout both see the tree
+as elements: a node and the wrappers around it that fit one CSS box. Going
+inwards from a node, the next wrapper joins its element when it sits no
+further out in the box than what has joined so far, content, `Margin`
+(padding), then `Width`, `Height`, `Background` and `Clip` in any order (but
+a `Clip` not inside a `Background` of the same element, whose corners it
+would round), then `Offset` and `Opacity` in either order, then `Grow`
+(which never joins a `Width` or `Height`), each kind once. A node with
+handlers, a key, a timer or `reveal` starts its own element, so its handlers
+cover exactly its box. Otherwise the wrapper starts an inner element, a
+`display:grid` whose one child fills it. Natively an element is one
+`Placed` (its rect, margin, paint, corner radius, clip and fade), so a
+wrapper costs layout, display list and batch nothing of its own; on the web it
+is one DOM element with `box-sizing:border-box` and the CSS of what it holds,
+and a fixed side is written as `width` or `height` on every element whose box
+it fixes. One with an `on_click` gets `role="button"` and `tabindex="0"`. An
+`Element` writes no CSS and never joins. `tests/ui_folding.evg` lays out
+every pair of wrappers in both orders natively and prints each box with its paint, corner radius, clip and fade, then the draws' scissors where a clip cuts an icon, a text or an offset child, where it cuts nothing, and `Grow` outside a line.
+
+`Clip` natively scissors to the box's rectangle and rounds the `Background`
+of its own element; on the web the rounded corners cut everything inside.
+The batch gives each quad the scissor of only the clips its drawn shape
+crosses (a fill's shape, not its one-pixel anti-aliased edge), so a clip
+that cuts nothing costs no draw.
+
+On the web a `Stack`'s children, and every element inside a stack, are
+written with `pointer-events:auto` when they take a press and
+`pointer-events:none` when not, so the browser finds the node the native
+search does: the topmost node under the point with a handler other than
+`every`'s tick or `on_frame`, a later child above an earlier one. A child
+drawn outside its parent still takes a press there, unless the parent is a
+`Clip`, where only the part inside does.
 
 ### Faces
 
 `std::ui::face::Face` is `struct { family: str; weight: u16; }`, a name the
-page and the app agree on. `Style::face(face)` sets it for a node's own text;
-a node without one uses the platform's font.
+page and the app agree on, given in every `TextStyle`; `Face::PLATFORM` is
+the platform's font.
 
 **Web.** The style attribute gets `font-family:"…";font-weight:700;`. The
 family is a string from the program going into CSS, so it is always quoted,
@@ -417,14 +441,11 @@ under the same family and weight:
 ```
 
 CSS inherits `font-family` and `font-weight`, and nothing in the native
-layout is inherited, so a styled node without a face writes the default
-explicitly, `font-family:var(--evergreen-font,system-ui);font-weight:400;`:
-a plain child of a faced node is in the default face in both. A page sets
+layout is inherited, so a text in `Face::PLATFORM` writes it explicitly,
+`font-family:var(--evergreen-font,system-ui);font-weight:400;`. A page sets
 its base face with `--evergreen-font` (`main { --evergreen-font: "Inter"; }`),
-which is the web's platform font. A node without `.style(...)` writes no
-CSS at all and is still the browser's, inherited face included.
-`examples/ui/faces` is a faced column holding a plain child, whose face is
-taken off by a click.
+which is the web's platform font. `examples/ui/faces` is a heading whose
+face a click takes off, beside a plain text.
 
 The browser sets `opsz` from the font size itself (`font-optical-sizing:
 auto`). The dashboard's gauges ask for `Inter 700`; its page has no
@@ -438,7 +459,7 @@ it: a static file per weight, or one variable file parsed once and varied
 per weight with `font.varied(&axes)` (`wght`), each its own `Loaded`. A file
 that is missing or does not parse is the app's to skip.
 
-- **Resolved once a node.** `Layout::run` turns each styled node's `Face`
+- **Resolved once a node.** `Layout::run` turns each text's `Face`
   into an index into the table (0 is the platform font), comparing weight
   and then family, and keeps it with the size as a `FaceSize` in the node's
   `Placed`; the display list, its `Run`s and the batch use only the index,
@@ -587,17 +608,17 @@ assets in `created`; the stand-in serves a PNG signature as each, measures
 the first and the refusal of the second.
 
 **`Node::picture(picture, fit)`** is a node that draws the picture over its
-box, after its background: it has no size of its own, so its style or its
-parent gives it one (a fixed `width` and `height`, `grow`, or a stretching
-parent), and natively `radius` rounds it while a clipping parent cuts it.
-On the web the node is written with `position:relative` and holds the
-canvas. Two nodes are the same to the diff only with the same picture
+box: it has no size of its own, so the wrappers around it or its parent give
+it one (`.width` and `.height`, `.grow()`, or a stretching parent). A
+`.clip(radius)` directly around it rounds it, natively as the picture's own
+corners; a clip further out cuts it. On the web its element is written with
+`position:relative` and holds the canvas. Two nodes are the same to the diff only with the same picture
 (`Rc::same`) and fit, so a changed picture makes a new canvas.
 
 Tests: `tests/ui_picture.evg` (fits, refusals, identity, the texture cache,
 BGRA); `examples/ui_native/pictures.evg` (a hand-made display list with a
-clip and an opacity, and a page with a node's picture rounded by its radius
-and one cut by its parent's clip: the batch's draws and quads and the
+clip and an opacity, and a page with a picture rounded by a clip directly around it
+and one cut by its parent's clip, `Clip` directly around a `Picture`: the batch's draws and quads and the
 software renderer's pixels); `examples/ui/canvas`; and the stand-in, whose
 live app puts `art.png` in a corner of its page except on tab 4: its trace
 shows the picture uploaded once as RGBA, bound with `u_alpha_only` 0 and the
@@ -782,16 +803,30 @@ the event, with an `Event` whose `target` is that number, ready for
 
 ### Cost
 
-Instructions on x86_64 (`perf_event_open`, user space), the dashboard: 210
-nodes, 669 glyphs, 224 quads, 3 draws.
+Instructions on x86_64 (`perf_event_open`, user space) for one frame of
+the dashboard animated by `on_frame` (its speed climbing by a `Tween`): 510
+nodes, 218 placed boxes, 669 glyphs, 224 quads, 3 draws. Each step is the
+difference between 1200 frames and 200, per frame; before is the same
+dashboard written with the `Style` node this replaced (210 nodes and boxes).
+The app builds `Node<Message>` directly; the second pair of columns is the
+same frame in a harness that `map`s the whole page into its own message
+type every frame, as `frame.evg` does.
+
+| | before | now | mapped, before | mapped, now |
+|---|---:|---:|---:|---:|
+| the `on_frame` update | 18.8k | 2.1k | 18.8k | 2.1k |
+| `view()` | 230.9k | 268.6k | 396.0k | 472.3k |
+| `Layout::run` | 328.7k | 397.3k | 328.7k | 397.3k |
+| `DisplayList::build` | 60.4k | 87.6k | 60.4k | 86.5k |
+| `Batch::build`, every glyph found in the atlas | 391.4k | 391.4k | 391.4k | 391.4k |
+| a frame | 1,030k | 1,147k | 1,195k | 1,351k |
+| heap allocations a frame | 260 | 595 | 344 | 1,013 |
+
+A wrapper is a `Box`, so a page allocates once per wrapper and per node with
+a handler or key, and the update walks only the subtrees that animate.
 
 | | instructions |
 |---|---:|
-| `view()`, building the tree | 198k |
-| `Layout::run` (text shaped once here) | 229k |
-| `DisplayList::build` | 55k |
-| `Batch::build`, every glyph found in the atlas | 357k |
-| a frame, all four | 840k |
 | rasterizing 100 glyphs at 32px, read out of the cells | 3.48M |
 
 `examples/ui_native/frame.evg` times an animated frame end to end: the
@@ -801,16 +836,18 @@ steps: the `on_frame` updates, `view()`, `Layout::run`, `DisplayList::build`
 and `Batch::build` (natively there is no diff; GL calls are not counted).
 `frame [frames] [font.ttf]`, 600 frames and Liberation Sans beside it by
 default, after 10 not counted; built for a device with `--machine aarch64
---platform android/aarch64`. On a desktop x86_64 (microseconds):
+--platform android/aarch64`. On a desktop x86_64 shared with other work,
+the `Style` node this replaced and this one run one after the other
+(medians, microseconds):
 
-| 600 frames, 210 boxes, 670 glyphs | median | mean | max |
-|---|---:|---:|---:|
-| the `on_frame` update | 1.8 | 1.8 | 5.0 |
-| `view()` | 45.5 | 45.0 | 70.6 |
-| `Layout::run` | 25.7 | 25.5 | 48.8 |
-| `DisplayList::build` | 6.9 | 6.8 | 11.7 |
-| `Batch::build` | 32.8 | 32.7 | 51.2 |
-| a frame | 112.7 | 111.8 | 159.6 |
+| 600 frames, 670 glyphs | before, 210 boxes | now, 218 boxes |
+|---|---:|---:|
+| the `on_frame` update | 3.5 | 1.0 |
+| `view()`, mapped into the harness's message | 90.7 | 105.6 |
+| `Layout::run` | 54.9 | 68.2 |
+| `DisplayList::build` | 11.5 | 15.2 |
+| `Batch::build` | 69.3 | 68.1 |
+| a frame | 231.0 | 259.5 |
 
 ### Android
 
@@ -955,7 +992,7 @@ cuts a glyph, differ by up to 226, and every other pixel by at most 8.
 2. **A handler cannot make a message from the event.** That needs a function
    stored in the tree (`on_input(Message::typed)`), so there is no function
    pointer for it, and `update` takes the `Event` beside the message.
-3. **Type arguments are not told from the expected type.** `Node<Message>::div()`
+3. **Type arguments are not told from the expected type.** `Node<Message>::text(..)`
    at every element, hence the `Html` alias.
 4. **A generic method needs its type arguments**, so a `list.each(items, fn)`
    that maps a closure over an iterator cannot be chained; lists are built

@@ -4,9 +4,10 @@ use platform::dom::timer;
 use std::time::instant::Instant;
 use std::ui::event::Event;
 use std::ui::event::field;
+use std::ui::fold::bottom;
 use std::ui::gesture::Gestures;
 use std::ui::node::Node;
-use std::ui::place::Place;
+use std::ui::spot::Spot;
 use std::ui::target::Target;
 
 const LONGEST: i64 = 0x7FFFFFFF;
@@ -22,14 +23,14 @@ fn number(text: str) -> f32 {
 	f32::parse(text).or(0.0)
 }
 
-fn places(path: String) -> Vec<Place> {
+fn places(path: String) -> Vec<Spot> {
 	let words = Vec<str>::new();
 	for word in path.as_str().split(' ') {
 		words.push(word);
 	}
-	let places = Vec<Place>::new();
+	let places = Vec<Spot>::new();
 	for at in 0..words.len / 5 {
-		places.push(Place {
+		places.push(Spot {
 			node: usize::parse(words[5 * at]).or(0),
 			left: number(words[5 * at + 1]),
 			top: number(words[5 * at + 2]),
@@ -40,14 +41,17 @@ fn places(path: String) -> Vec<Place> {
 	places
 }
 
-fn gather<M: Copy>(node: &Node<M>, places: &Vec<Place>, at: usize, found: &mut Vec<Target<M>>)
+fn gather<M: Copy>(node: &Node<M>, places: &Vec<Spot>, at: usize, found: &mut Vec<Target<M>>)
 	where at < places.len
 {
 	let place = places[at];
-	if node.id is None || node.id.unwrap() != place.node {
+	if node.id() is None || node.id().unwrap() != place.node {
 		return;
 	}
-	for handler in node.handlers.iter() {
+	let extra = node.extra();
+	let handlers = if extra is Some { extra.unwrap().handlers.len } else { 0 };
+	for at in 0..handlers {
+		let handler = extra.unwrap().handlers.try_index(at).unwrap();
 		if handler.0.gestured() {
 			found.push(Target<M> {
 				on: handler.0,
@@ -63,8 +67,16 @@ fn gather<M: Copy>(node: &Node<M>, places: &Vec<Place>, at: usize, found: &mut V
 	if at == 0 {
 		return;
 	}
-	for child in node.children.iter() {
-		gather<M>(child, places, at - 1, found);
+	let inner = bottom<M>(node);
+	let inside = inner.inside();
+	if inside is Some {
+		gather<M>(inside.unwrap(), places, at - 1, found);
+	}
+	let children = inner.children();
+	if children is Some {
+		for child in children.unwrap().iter() {
+			gather<M>(child, places, at - 1, found);
+		}
 	}
 }
 

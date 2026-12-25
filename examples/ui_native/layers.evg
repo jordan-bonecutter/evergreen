@@ -14,23 +14,44 @@ use std::ui::native::rect::Rect;
 use std::ui::node::Node;
 use std::ui::on::On;
 use std::ui::paint::Paint;
-use std::ui::style::Style;
-use std::ui::style::written;
+use std::ui::edges::Edges;
+use std::ui::face::Face;
+use std::ui::line::Line;
+use std::ui::place::Place;
+use std::ui::text_style::TextStyle;
 
 type Html = Node<usize>;
 
 fn number(value: f32) -> String {
-	let text = String::new();
-	written(&mut text, value);
-	text
+	"{value}"
 }
 
 fn shown(rect: Rect) -> String {
 	"{number(rect.x)},{number(rect.y)} {number(rect.width)}x{number(rect.height)}"
 }
 
+fn start() -> Place {
+	Place { across: Align::Start(), down: Align::Start() }
+}
+
 fn boxed(width: f32, height: f32) -> Html {
-	Html::div().style(Style::new().width(width).height(height))
+	Html::stack(start(), Vec<Html>::new()).height(height).width(width)
+}
+
+fn stacked(place: Place, children: Vec<Html>) -> Html {
+	Html::stack(place, children).height(100.0).width(200.0)
+}
+
+fn placed(across: Align, down: Align) -> Place {
+	Place { across: across, down: down }
+}
+
+fn column(children: Vec<Html>) -> Html {
+	Html::column(Line { gap: 0.0, along: Align::Start(), across: Align::Start() }, children)
+}
+
+fn plain() -> TextStyle {
+	TextStyle { face: Face::PLATFORM, size: 16.0, colour: Colour::BLACK, tracking: 0.0 }
 }
 
 fn told(what: String, answer: Option<(usize, Event)>) {
@@ -73,79 +94,81 @@ fn main() {
 	let screen = Screen::new(300, 200);
 
 	laid(
-		"a stack is as big as its biggest child and its padding",
-		&Html::div().with(
-			Html::div()
-				.style(Style::new().stack().padding(5.0))
-				.with(boxed(40.0, 20.0))
-				.with(boxed(60.0, 10.0))
+		"a stack is as big as its biggest child, and a margin around it adds to that",
+		&column(
+			Vec<Html>::new().with(
+				Html::stack(
+					start(),
+					Vec<Html>::new().with(boxed(40.0, 20.0)).with(boxed(60.0, 10.0)),
+				).margin(Edges::all(5.0))
+			)
 		),
 		&mut screen,
 		&mut faces,
 	);
 	laid(
-		"the stack's justify and align place every child",
-		&Html::div().with(
-			Html::div()
-				.style(
-					Style::new()
-						.stack()
-						.width(200.0)
-						.height(100.0)
-						.justify(Align::Center())
-						.align(Align::End())
+		"the stack's place puts every child",
+		&column(
+			Vec<Html>::new().with(
+				stacked(
+					placed(Align::Center(), Align::End()),
+					Vec<Html>::new()
+						.with(boxed(40.0, 20.0))
+						.with(boxed(60.0, 10.0))
+						.with(Html::stack(start(), Vec<Html>::new()).height(10.0)),
 				)
-				.with(boxed(40.0, 20.0))
-				.with(boxed(60.0, 10.0))
-				.with(Html::div().style(Style::new().height(10.0)))
+			)
 		),
 		&mut screen,
 		&mut faces,
 	);
 	laid(
-		"a stretched stack fills a child without a fixed size",
-		&Html::div().with(
-			Html::div()
-				.style(
-					Style::new()
-						.stack()
-						.width(200.0)
-						.height(100.0)
-						.justify(Align::Stretch())
-						.align(Align::Center())
+		"a stretched stack fills a child that does not fix that side",
+		&column(
+			Vec<Html>::new().with(
+				stacked(
+					placed(Align::Stretch(), Align::Center()),
+					Vec<Html>::new()
+						.with(Html::stack(start(), Vec<Html>::new()).height(10.0))
+						.with(boxed(40.0, 20.0)),
 				)
-				.with(Html::div().style(Style::new().height(10.0)))
-				.with(boxed(40.0, 20.0))
+			)
 		),
 		&mut screen,
 		&mut faces,
 	);
 	laid(
-		"a growing child fills the stack and places its own content",
-		&Html::div().with(
-			Html::div()
-				.style(Style::new().stack().width(200.0).height(100.0).justify(Align::Center()))
-				.with(
-					Html::div()
-						.style(Style::new().grow().justify(Align::End()).align(Align::End()))
-						.with(boxed(20.0, 20.0))
+		"a child of a stretched stack places its own content with a stack of its own",
+		&column(
+			Vec<Html>::new().with(
+				stacked(
+					placed(Align::Stretch(), Align::Stretch()),
+					Vec<Html>::new().with(
+						Html::stack(
+							placed(Align::End(), Align::End()),
+							Vec<Html>::new().with(boxed(20.0, 20.0)),
+						)
+					),
 				)
+			)
 		),
 		&mut screen,
 		&mut faces,
 	);
 
-	let offset = Html::div()
-		.style(Style::new().column())
-		.with(boxed(50.0, 20.0))
-		.with(
-			boxed(50.0, 20.0)
-				.style(Style::new().width(50.0).height(20.0).offset(10.0, 5.0))
-				.on_click(2)
-				.on_drag(Axis::Row(), 4)
-				.with(boxed(10.0, 10.0))
-		)
-		.with(boxed(50.0, 20.0).on_click(3));
+	let offset = column(
+		Vec<Html>::new()
+			.with(boxed(50.0, 20.0))
+			.with(
+				Html::stack(start(), Vec<Html>::new().with(boxed(10.0, 10.0)))
+					.height(20.0)
+					.width(50.0)
+					.offset(10.0, 5.0)
+					.on_click(2)
+					.on_drag(Axis::Row(), 4)
+			)
+			.with(boxed(50.0, 20.0).on_click(3))
+	);
 	laid(
 		"an offset moves a node and its children, not its siblings",
 		&offset,
@@ -157,55 +180,64 @@ fn main() {
 	tapped(&offset, &screen, 15.0, 42.0);
 	dragged(&offset, &screen, 20.0, 30.0, 40.0);
 
-	let toast = Html::div().with(
-		Html::div()
-			.style(Style::new().stack().width(200.0).height(100.0))
-			.with(boxed(200.0, 100.0).on_click(1))
-			.with(
-				Html::div()
-					.style(Style::new().grow().align(Align::End()))
-					.every(Milliseconds { count: 1000 }, 9)
-					.with(Html::span("saved"))
+	let toast = column(
+		Vec<Html>::new().with(
+			stacked(
+				placed(Align::Stretch(), Align::Stretch()),
+				Vec<Html>::new()
+					.with(boxed(200.0, 100.0).on_click(1))
+					.with(
+						Html::stack(
+							placed(Align::Start(), Align::End()),
+							Vec<Html>::new().with(Html::text("saved", plain())),
+						).every(Milliseconds { count: 1000 }, 9)
+					),
 			)
+		)
 	);
 	laid("a toast without a press handler over a button", &toast, &mut screen, &mut faces);
 	tapped(&toast, &screen, 100.0, 50.0);
 
-	let dialog = Html::div().with(
-		Html::div()
-			.style(Style::new().stack().width(200.0).height(100.0))
-			.with(boxed(200.0, 100.0).on_click(1).on_drag(Axis::Row(), 5))
-			.with(
-				Html::div()
-					.style(Style::new().grow().justify(Align::Center()).align(Align::Center()))
-					.on_click(2)
-					.with(boxed(80.0, 40.0))
+	let dialog = column(
+		Vec<Html>::new().with(
+			stacked(
+				placed(Align::Stretch(), Align::Stretch()),
+				Vec<Html>::new()
+					.with(boxed(200.0, 100.0).on_click(1).on_drag(Axis::Row(), 5))
+					.with(
+						Html::stack(
+							placed(Align::Center(), Align::Center()),
+							Vec<Html>::new().with(boxed(80.0, 40.0)),
+						).on_click(2)
+					),
 			)
+		)
 	);
 	laid("a dialog with a backdrop over a button", &dialog, &mut screen, &mut faces);
 	tapped(&dialog, &screen, 10.0, 10.0);
 	tapped(&dialog, &screen, 100.0, 50.0);
 	dragged(&dialog, &screen, 10.0, 10.0, 40.0);
 
-	let reach = Html::div()
-		.with(
-			Html::div()
-				.style(Style::new().width(100.0).height(20.0))
-				.with(
-					Html::div()
-						.style(Style::new().width(40.0).height(20.0).offset(150.0, 0.0))
-						.on_click(6)
+	let reach = column(
+		Vec<Html>::new()
+			.with(
+				Html::stack(
+					start(),
+					Vec<Html>::new().with(boxed(40.0, 20.0).offset(150.0, 0.0).on_click(6)),
 				)
-		)
-		.with(
-			Html::div()
-				.style(Style::new().width(100.0).height(20.0).clip())
-				.with(
-					Html::div()
-						.style(Style::new().width(40.0).height(20.0).offset(150.0, 0.0))
-						.on_click(7)
+					.height(20.0)
+					.width(100.0)
+			)
+			.with(
+				Html::stack(
+					start(),
+					Vec<Html>::new().with(boxed(40.0, 20.0).offset(150.0, 0.0).on_click(7)),
 				)
-		);
+					.clip(0.0)
+					.height(20.0)
+					.width(100.0)
+			)
+	);
 	laid(
 		"a child outside its parent takes a press unless the parent clips",
 		&reach,
@@ -215,35 +247,26 @@ fn main() {
 	tapped(&reach, &screen, 160.0, 10.0);
 	tapped(&reach, &screen, 160.0, 34.0);
 
-	let faded = Html::div()
-		.with(
-			Html::div()
-				.style(
-					Style::new()
-						.width(60.0)
-						.height(40.0)
-						.opacity(0.5)
-						.background(Paint::Solid(Colour::rgb(200, 100, 0)))
+	let faded = column(
+		Vec<Html>::new()
+			.with(
+				Html::row(
+					Line { gap: 0.0, along: Align::Start(), across: Align::Start() },
+					Vec<Html>::new()
+						.with(
+							boxed(20.0, 20.0)
+								.background(Paint::Solid(Colour::rgb(0, 0, 255)))
+								.opacity(0.5)
+						)
+						.with(Html::text("i", plain())),
 				)
-				.with(
-					Html::div().style(
-						Style::new()
-							.width(20.0)
-							.height(20.0)
-							.opacity(0.5)
-							.background(Paint::Solid(Colour::rgb(0, 0, 255)))
-					)
-				)
-				.with(Html::span("i").style(Style::new().colour(Colour::BLACK)))
-		)
-		.with(
-			Html::div().style(
-				Style::new()
-					.width(20.0)
-					.height(20.0)
-					.background(Paint::Solid(Colour::rgb(10, 20, 30)))
+					.height(40.0)
+					.width(60.0)
+					.background(Paint::Solid(Colour::rgb(200, 100, 0)))
+					.opacity(0.5)
 			)
-		);
+			.with(boxed(20.0, 20.0).background(Paint::Solid(Colour::rgb(10, 20, 30))))
+	);
 	screen.frame<usize>(&faded, &mut faces);
 	print("opacity multiplies into each quad of the subtree\n");
 	for quad in 0..screen.batch.vertices.len / 4 {

@@ -5,7 +5,15 @@ use std::map::HashMap;
 use std::ui::align::Align;
 use std::ui::drag::Drag;
 use std::ui::event::Event;
+use std::ui::fold::CLIP;
+use std::ui::fold::GROW;
+use std::ui::fold::HEIGHT;
+use std::ui::fold::WIDTH;
+use std::ui::fold::bottom;
+use std::ui::fold::folded;
+use std::ui::folded::Folded;
 use std::ui::gesture::deepest;
+use std::ui::line::Line;
 use std::ui::native::face_size::FaceSize;
 use std::ui::native::faces::Faces;
 use std::ui::native::glyph_key::GlyphKey;
@@ -13,8 +21,9 @@ use std::ui::native::placed::Placed;
 use std::ui::native::rect::Rect;
 use std::ui::node::Node;
 use std::ui::on::On;
-use std::ui::style::Style;
+use std::ui::place::Place;
 use std::ui::target::Target;
+use std::ui::words::Words;
 
 const MOST_ADVANCES = 65536;
 
@@ -55,40 +64,40 @@ fn slack(align: Align, free: f32) -> f32 {
 	}
 }
 
-fn shaped<M: Copy>(
-	node: &Node<M>,
+fn shaped(
+	words: &Words,
 	sized: FaceSize,
-	size: f32,
-	tracking: f32,
 	faces: &mut Faces,
 	advances: &mut HashMap(GlyphKey, f32),
 	glyphs: &mut Vec<GlyphAt>,
 ) -> Rect {
-	if node.icon is Some {
-		return Rect { x: 0.0, y: 0.0, width: size, height: size };
-	}
-	if node.text.len() == 0 {
+	if words.text.len() == 0 {
 		return Rect::EMPTY;
 	}
 	let font = faces.sized(sized);
-	let scale = size / font.units;
+	let scale = words.style.size / font.units;
 	let x: f32 = 0.0;
 	let previous = Option<u16>::None();
-	let characters = Scalars::of(node.text.as_str());
+	let characters = Scalars::of(words.text.as_str());
 	for character in &mut characters {
 		let glyph = font.glyph(character);
 		if previous is Some {
 			x += font.kerning(previous.unwrap(), glyph) * scale;
 		}
 		glyphs.push(GlyphAt { glyph: glyph, x: x });
-		x += advance(font, GlyphKey { sized: sized, glyph: glyph }, advances) * scale + tracking;
+		x += advance(font, GlyphKey { sized: sized, glyph: glyph }, advances) * scale
+			+ words.style.tracking;
 		previous = Option<u16>::Some(glyph);
 	}
-	Rect { x: 0.0, y: 0.0, width: x, height: font.line_height(size) }
+	Rect { x: 0.0, y: 0.0, width: x, height: font.line_height(words.style.size) }
+}
+
+fn sized(width: f32, height: f32) -> Rect {
+	Rect { x: 0.0, y: 0.0, width: width, height: height }
 }
 
 fn measure<M: Copy>(
-	node: &Node<M>,
+	top: &Node<M>,
 	faces: &mut Faces,
 	advances: &mut HashMap(GlyphKey, f32),
 	boxes: &mut Vec<Placed>,
@@ -96,50 +105,100 @@ fn measure<M: Copy>(
 ) -> Rect {
 	let index = boxes.len;
 	let first = glyphs.len;
+	let folded = Folded::new();
+	let bottom = folded<M>(top, &mut folded);
 	boxes.push(Placed {
 		rect: Rect::EMPTY,
-		text: Rect::EMPTY,
+		content: Rect::EMPTY,
+		width: Option<f32>::None(),
+		height: Option<f32>::None(),
+		margin: folded.margin,
+		shift: folded.shift,
+		paint: folded.paint,
+		radius: folded.radius,
+		clip: folded.has(CLIP),
+		fade: folded.fade,
 		end: 0,
 		first: first,
 		count: 0,
 		sized: FaceSize::of(0, 0.0),
 	});
-	let style = node.styled();
-	let row = style.flow is Row;
-	let stack = style.flow is Stack;
-	let sized = FaceSize::of(faces.index(style.face), style.font_size);
-	let text = shaped<M>(node, sized, style.font_size, style.tracking, faces, advances, glyphs);
-	let count = glyphs.len - first;
-	let main = along(row, text.width, text.height);
-	let cross = along(!row, text.width, text.height);
-	let items: usize = if node.shows() { 1 } else { 0 };
-	for child in node.children.iter() {
+	let content = match &bottom.body {
+		Text(words) => {
+			let face = FaceSize::of(faces.index(words.style.face), words.style.size);
+			let text = shaped(words, face, faces, advances, glyphs);
+			let slot = boxes.try_index(index).unwrap();
+			slot.content = text;
+			slot.count = glyphs.len - first;
+			slot.sized = face;
+			text
+		}
+		Icon(symbol) => sized(symbol.get().size, symbol.get().size),
+		_ => arranged<M>(bottom, faces, advances, boxes, glyphs),
+	};
+	let (inner_width, inner_height) = if folded.has(GROW) || bottom.inside() is None {
+		(Option<f32>::None(), Option<f32>::None())
+	} else {
+		let inner = boxes.try_index(index + 1).unwrap();
+		(inner.width, inner.height)
+	};
+	let slot = boxes.try_index(index).unwrap();
+	slot.width = if folded.has(WIDTH) {
+		Option<f32>::Some(folded.width)
+	} else {
+		inner_width.map(fn(width: f32) -> f32 { width + folded.margin.across() })
+	};
+	slot.height = if folded.has(HEIGHT) {
+		Option<f32>::Some(folded.height)
+	} else {
+		inner_height.map(fn(height: f32) -> f32 { height + folded.margin.down() })
+	};
+	slot.rect = sized(
+		slot.width.or(content.width + folded.margin.across()),
+		slot.height.or(content.height + folded.margin.down()),
+	);
+	slot.end = boxes.len;
+	slot.rect
+}
+
+fn arranged<M: Copy>(
+	bottom: &Node<M>,
+	faces: &mut Faces,
+	advances: &mut HashMap(GlyphKey, f32),
+	boxes: &mut Vec<Placed>,
+	glyphs: &mut Vec<GlyphAt>,
+) -> Rect {
+	let inside = bottom.inside();
+	if inside is Some {
+		return measure<M>(inside.unwrap(), faces, advances, boxes, glyphs);
+	}
+	let children = bottom.children();
+	if children is None {
+		return Rect::EMPTY;
+	}
+	let row = bottom.body is Row;
+	let stack = bottom.body is Stack;
+	let main: f32 = 0.0;
+	let cross: f32 = 0.0;
+	for child in children.unwrap().iter() {
 		let wanted = measure<M>(child, faces, advances, boxes, glyphs);
 		let length = along(row, wanted.width, wanted.height);
 		main = if stack { main.max(length) } else { main + length };
 		cross = cross.max(along(!row, wanted.width, wanted.height));
-		items += 1;
 	}
-	if items > 1 && !stack {
-		main += style.gap * (items - 1).into_f32();
+	let count = children.unwrap().len;
+	if count > 1 && !stack {
+		main += gap(bottom) * (count - 1).into_f32();
 	}
-	let padding = 2.0 * style.padding;
-	let width = style.width.or(along(row, main, cross) + padding);
-	let height = style.height.or(along(row, cross, main) + padding);
-	let size = Rect { x: 0.0, y: 0.0, width: width, height: height };
-	*boxes.try_index(index).unwrap() = Placed {
-		rect: size,
-		text: text,
-		end: boxes.len,
-		first: first,
-		count: count,
-		sized: sized,
-	};
-	size
+	oriented(row, 0.0, 0.0, main, cross)
 }
 
-fn fitted(align: Align, fixed: Option<f32>, room: f32, wanted: f32) -> f32 {
-	if align is Stretch && fixed is None { room } else { wanted }
+fn gap<M: Copy>(node: &Node<M>) -> f32 {
+	match &node.body {
+		Row(row) => row.line.gap,
+		Column(column) => column.line.gap,
+		_ => 0.0,
+	}
 }
 
 fn spot(inner: Rect, width: f32, height: f32, across: Align, down: Align) -> Rect {
@@ -151,129 +210,152 @@ fn spot(inner: Rect, width: f32, height: f32, across: Align, down: Align) -> Rec
 	}
 }
 
-fn place<M: Copy>(node: &Node<M>, index: usize, rect: Rect, boxes: &mut Vec<Placed>) {
-	let style = node.styled();
-	let moved = rect.moved(style.offset_x, style.offset_y);
-	if style.flow is Stack {
-		stacked<M>(node, style, index, moved, boxes);
-	} else {
-		lined<M>(node, style, index, moved, boxes);
+fn place<M: Copy>(top: &Node<M>, index: usize, offered: Rect, boxes: &mut Vec<Placed>) {
+	let slot = boxes.try_index(index).unwrap();
+	let rect = Rect {
+		x: offered.x + slot.shift.x,
+		y: offered.y + slot.shift.y,
+		width: slot.width.or(offered.width),
+		height: slot.height.or(offered.height),
+	};
+	let inner = rect.inset(slot.margin);
+	slot.rect = rect;
+	slot.content = Rect {
+		x: inner.x,
+		y: inner.y,
+		width: slot.content.width,
+		height: slot.content.height,
+	};
+	let bottom = bottom<M>(top);
+	match &bottom.body {
+		Row(row) => {
+			lined<M>(true, row.line, &row.children, index, inner, boxes);
+		}
+		Column(column) => {
+			lined<M>(false, column.line, &column.children, index, inner, boxes);
+		}
+		Element(element) => {
+			lined<M>(
+				false,
+				Line { gap: 0.0, along: Align::Start(), across: Align::Start() },
+				&element.get().children,
+				index,
+				inner,
+				boxes,
+			);
+		}
+		Stack(stack) => {
+			stacked<M>(stack.place, &stack.children, index, inner, boxes);
+		}
+		Text(words) => {}
+		Icon(symbol) => {
+			let icon = boxes.try_index(index).unwrap();
+			icon.content = Rect {
+				x: inner.x,
+				y: inner.y,
+				width: symbol.get().size,
+				height: symbol.get().size,
+			};
+		}
+		_ => {
+			let inside = bottom.inside();
+			if inside is Some {
+				place<M>(inside.unwrap(), index + 1, inner, boxes);
+			}
+		}
 	}
 }
 
+fn sized_at(boxes: &Vec<Placed>, at: usize) -> (Rect, usize) {
+	let slot = boxes.try_index(at).unwrap();
+	(slot.rect, slot.end)
+}
+
 fn stacked<M: Copy>(
-	node: &Node<M>,
-	style: Style,
+	place: Place,
+	children: &Vec<Node<M>>,
 	index: usize,
 	rect: Rect,
 	boxes: &mut Vec<Placed>,
 ) {
-	let inner = rect.inset(style.padding);
-	let slot = *boxes.try_index(index).unwrap();
-	*boxes.try_index(index).unwrap() = slot.settled(
-		rect,
-		if node.shows() {
-			spot(inner, slot.text.width, slot.text.height, style.justify, style.align)
-		} else {
-			Rect::EMPTY
-		},
-	);
 	let at = index + 1;
-	for child in node.children.iter() {
-		let wanted = *boxes.try_index(at).unwrap();
-		let child_style = child.styled();
-		let across = if child_style.grow { Align::Stretch() } else { style.justify };
-		let down = if child_style.grow { Align::Stretch() } else { style.align };
-		let width = fitted(across, child_style.width, inner.width, wanted.rect.width);
-		let height = fitted(down, child_style.height, inner.height, wanted.rect.height);
-		place<M>(child, at, spot(inner, width, height, across, down), boxes);
-		at = wanted.end;
+	for child in children.iter() {
+		let (wanted, end) = sized_at(boxes, at);
+		let width = if place.across is Stretch { rect.width } else { wanted.width };
+		let height = if place.down is Stretch { rect.height } else { wanted.height };
+		place<M>(child, at, spot(rect, width, height, place.across, place.down), boxes);
+		at = end;
 	}
 }
 
-fn lined<M: Copy>(node: &Node<M>, style: Style, index: usize, rect: Rect, boxes: &mut Vec<Placed>) {
-	let row = style.flow is Row;
-	let inner = rect.inset(style.padding);
-	let slot = *boxes.try_index(index).unwrap();
-	let room = along(row, inner.width, inner.height);
-	let depth = along(!row, inner.width, inner.height);
-	let used = along(row, slot.text.width, slot.text.height);
-	let items: usize = if node.shows() { 1 } else { 0 };
+fn lined<M: Copy>(
+	row: bool,
+	line: Line,
+	children: &Vec<Node<M>>,
+	index: usize,
+	rect: Rect,
+	boxes: &mut Vec<Placed>,
+) {
+	let room = along(row, rect.width, rect.height);
+	let depth = along(!row, rect.width, rect.height);
+	let used: f32 = 0.0;
 	let grows: usize = 0;
 	let at = index + 1;
-	for child in node.children.iter() {
-		let wanted = *boxes.try_index(at).unwrap();
-		if child.styled().grow {
+	for child in children.iter() {
+		let (wanted, end) = sized_at(boxes, at);
+		if child.body is Grow {
 			grows += 1;
 		} else {
-			used += along(row, wanted.rect.width, wanted.rect.height);
+			used += along(row, wanted.width, wanted.height);
 		}
-		items += 1;
-		at = wanted.end;
+		at = end;
 	}
-	if items > 1 {
-		used += style.gap * (items - 1).into_f32();
+	if children.len > 1 {
+		used += line.gap * (children.len - 1).into_f32();
 	}
 	let free = room - used;
 	let share = if grows > 0 { free.max(0.0) / grows.into_f32() } else { 0.0 };
-	let cursor = along(row, inner.x, inner.y)
-		+ if grows > 0 { 0.0 } else { slack(style.justify, free) };
-	let side = along(!row, inner.x, inner.y);
-	let text = Rect::EMPTY;
-	if node.shows() {
-		let length = along(row, slot.text.width, slot.text.height);
-		let thickness = along(!row, slot.text.width, slot.text.height);
-		text = oriented(
-			row,
-			cursor,
-			side + slack(style.align, depth - thickness),
-			length,
-			thickness,
-		);
-		cursor += length + style.gap;
-	}
-	*boxes.try_index(index).unwrap() = slot.settled(rect, text);
+	let cursor = along(row, rect.x, rect.y) + if grows > 0 { 0.0 } else { slack(line.along, free) };
+	let side = along(!row, rect.x, rect.y);
 	at = index + 1;
-	for child in node.children.iter() {
-		let wanted = *boxes.try_index(at).unwrap();
-		let child_style = child.styled();
-		let main = if child_style.grow {
-			share
+	for child in children.iter() {
+		let (wanted, end) = sized_at(boxes, at);
+		let main = if child.body is Grow { share } else { along(row, wanted.width, wanted.height) };
+		let cross = if line.across is Stretch {
+			depth
 		} else {
-			along(row, wanted.rect.width, wanted.rect.height)
+			along(!row, wanted.width, wanted.height)
 		};
-		let cross = fitted(
-			style.align,
-			if row { child_style.height } else { child_style.width },
-			depth,
-			along(!row, wanted.rect.width, wanted.rect.height),
-		);
 		place<M>(
 			child,
 			at,
-			oriented(row, cursor, side + slack(style.align, depth - cross), main, cross),
+			oriented(row, cursor, side + slack(line.across, depth - cross), main, cross),
 			boxes,
 		);
-		cursor += main + style.gap;
-		at = wanted.end;
+		cursor += main + line.gap;
+		at = end;
 	}
 }
 
 fn gather<M: Copy>(
-	node: &Node<M>,
+	top: &Node<M>,
 	index: usize,
 	boxes: &Vec<Placed>,
 	x: f32,
 	y: f32,
 	targets: &mut Vec<Target<M>>,
 ) {
-	let rect = boxes.try_index(index).unwrap().rect;
+	let slot = boxes.try_index(index).unwrap();
+	let rect = slot.rect;
 	let inside = rect.contains(x, y);
-	if !inside && node.styled().clip {
+	if !inside && slot.clip {
 		return;
 	}
-	for handler in node.handlers.iter() {
-		if inside && handler.0.takes_press() {
+	let extra = top.extra();
+	let handlers = if inside && extra is Some { extra.unwrap().handlers.len } else { 0 };
+	for at in 0..handlers {
+		let handler = extra.unwrap().handlers.try_index(at).unwrap();
+		if handler.0.takes_press() {
 			targets.push(Target<M> {
 				on: handler.0,
 				message: handler.1,
@@ -285,9 +367,19 @@ fn gather<M: Copy>(
 			});
 		}
 	}
+	let bottom = bottom<M>(top);
+	let wrapped = bottom.inside();
+	if wrapped is Some {
+		gather<M>(wrapped.unwrap(), index + 1, boxes, x, y, targets);
+		return;
+	}
+	let children = bottom.children();
+	if children is None {
+		return;
+	}
 	let topmost = Vec<Target<M>>::new();
 	let at = index + 1;
-	for child in node.children.iter() {
+	for child in children.unwrap().iter() {
 		let found = Vec<Target<M>>::new();
 		gather<M>(child, at, boxes, x, y, &mut found);
 		if found.len > 0 {

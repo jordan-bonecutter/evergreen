@@ -3,12 +3,15 @@ use std::ui::align::Align;
 use std::ui::app::App;
 use std::ui::axis::Axis;
 use std::ui::colour::Colour;
+use std::ui::edges::Edges;
 use std::ui::event::Event;
 use std::ui::face::Face;
 use std::ui::gradient::Gradient;
+use std::ui::line::Line;
 use std::ui::node::Node;
 use std::ui::paint::Paint;
-use std::ui::style::Style;
+use std::ui::place::Place;
+use std::ui::text_style::TextStyle;
 
 const DISPLAY = Face { family: "Inter", weight: 700 };
 
@@ -40,39 +43,36 @@ fn name(at: usize) -> String {
 	"Tab {at}"
 }
 
-fn text_style(size: f32, colour: Colour) -> Style {
-	Style::new().font_size(size).colour(colour)
+fn lettering(size: f32, colour: Colour) -> TextStyle {
+	TextStyle { face: Face::PLATFORM, size: size, colour: colour, tracking: 0.0 }
+}
+
+fn centred() -> Place {
+	Place { across: Align::Center(), down: Align::Center() }
 }
 
 fn round<M: Copy>(label: String, message: M) -> Node<M> {
-	Node<M>::button(label)
-		.style(
-			Style::new()
-				.width(40.0)
-				.height(40.0)
-				.radius(20.0)
-				.justify(Align::Center())
-				.align(Align::Center())
-				.background(Paint::Solid(Colour::rgba(255, 255, 255, 40)))
-				.colour(Colour::WHITE)
-				.font_size(22.0)
-		)
+	Node<M>::stack(
+		centred(),
+		Vec<Node<M>>::new().with(Node<M>::text(label, lettering(22.0, Colour::WHITE))),
+	)
+		.height(40.0)
+		.width(40.0)
+		.background(Paint::Solid(Colour::rgba(255, 255, 255, 40)))
+		.clip(20.0)
 		.on_click(message)
 }
 
-fn card() -> Style {
-	Style::new()
-		.column()
-		.padding(12.0)
-		.gap(8.0)
-		.radius(12.0)
+fn card<M: Copy>(inside: Node<M>) -> Node<M> {
+	inside
+		.margin(Edges::all(12.0))
 		.background(Paint::Solid(Colour::rgba(255, 255, 255, 24)))
+		.clip(12.0)
 }
 
 impl Dashboard {
-	method& tab(at: usize) -> Html {
-		let chosen = at == self.chosen;
-		let fill = if chosen {
+	method& tab<M: Copy>(at: usize, message: M) -> Node<M> {
+		let fill = if at == self.chosen {
 			Paint::Shade(Gradient {
 				from: Colour::rgb(64, 160, 255),
 				to: Colour::rgb(32, 96, 208),
@@ -81,75 +81,137 @@ impl Dashboard {
 		} else {
 			Paint::Solid(Colour::rgba(255, 255, 255, 32))
 		};
-		Html::button(name(at))
-			.style(
-				Style::new()
-					.padding(10.0)
-					.radius(10.0)
-					.grow()
-					.justify(Align::Center())
-					.align(Align::Center())
-					.background(fill)
-					.colour(Colour::WHITE)
-					.font_size(18.0)
-			)
-			.on_click(Message::Choose(at))
+		Node<M>::stack(
+			centred(),
+			Vec<Node<M>>::new().with(Node<M>::text(name(at), lettering(18.0, Colour::WHITE))),
+		)
+			.margin(Edges::all(10.0))
+			.background(fill)
+			.clip(10.0)
+			.grow()
+			.on_click(message)
 	}
 
-	method& gauge(label: str, value: usize, unit: str) -> Html {
-		Html::div()
-			.style(card().grow())
-			.with(Html::span("{label}").style(text_style(14.0, Colour::rgb(160, 176, 200))))
-			.with(
-				Html::div()
-					.style(Style::new().gap(6.0).align(Align::End()))
-					.with(
-						Html::span("{value}").style(text_style(56.0, Colour::WHITE).face(DISPLAY))
+	method& gauge<M: Copy>(label: str, value: usize, unit: str) -> Node<M> {
+		let reading = Node<M>::row(
+			Line { gap: 6.0, along: Align::Start(), across: Align::End() },
+			Vec<Node<M>>::new()
+				.with(
+					Node<M>::text(
+						"{value}",
+						TextStyle {
+							face: DISPLAY,
+							size: 56.0,
+							colour: Colour::WHITE,
+							tracking: 0.0,
+						},
 					)
-					.with(Html::span("{unit}").style(text_style(18.0, Colour::rgb(160, 176, 200))))
+				)
+				.with(Node<M>::text("{unit}", lettering(18.0, Colour::rgb(160, 176, 200)))),
+		);
+		card(
+			Node<M>::column(
+				Line { gap: 8.0, along: Align::Start(), across: Align::Start() },
+				Vec<Node<M>>::new()
+					.with(Node<M>::text("{label}", lettering(14.0, Colour::rgb(160, 176, 200))))
+					.with(reading),
 			)
+		).grow()
 	}
 
-	method& song(at: usize) -> Html {
-		Html::div()
+	method& song<M: Copy>(at: usize) -> Node<M> {
+		let cover = Node<M>::stack(centred(), Vec<Node<M>>::new())
+			.height(28.0)
+			.width(28.0)
+			.background(
+				Paint::Shade(Gradient {
+					from: Colour::rgb(255, 128, 64),
+					to: Colour::rgb(200, 48, 96),
+					axis: Axis::Row(),
+				})
+			)
+			.clip(14.0);
+		let titles = Node<M>::column(
+			Line { gap: 0.0, along: Align::Start(), across: Align::Start() },
+			Vec<Node<M>>::new()
+				.with(Node<M>::text("Track {at + 1}", lettering(15.0, Colour::WHITE)))
+				.with(Node<M>::text("Artist {at % 7}", lettering(12.0, Colour::rgb(150, 160, 180)))),
+		).grow();
+		Node<M>::row(
+			Line { gap: 10.0, along: Align::Start(), across: Align::Center() },
+			Vec<Node<M>>::new()
+				.with(cover)
+				.with(titles)
+				.with(
+					Node<M>::text(
+						"{3 + at % 3}:{10 + at * 7 % 50}",
+						lettering(13.0, Colour::rgb(150, 160, 180)),
+					)
+				),
+		)
+			.margin(Edges::all(6.0))
+			.background(Paint::Solid(Colour::rgba(0, 0, 0, 40)))
+			.clip(6.0)
 			.key(at)
-			.style(
-				Style::new()
-					.gap(10.0)
-					.padding(6.0)
-					.align(Align::Center())
-					.radius(6.0)
-					.background(Paint::Solid(Colour::rgba(0, 0, 0, 40)))
-			)
-			.with(
-				Html::div().style(
-					Style::new()
-						.width(28.0)
-						.height(28.0)
-						.radius(14.0)
-						.background(
-							Paint::Shade(Gradient {
-								from: Colour::rgb(255, 128, 64),
-								to: Colour::rgb(200, 48, 96),
-								axis: Axis::Row(),
-							})
+	}
+
+	method& page<M: Copy, F: Call<Message, M>>(told: F) -> Node<M> {
+		let tabs = Vec<Node<M>>::new();
+		for at in 0..6 {
+			tabs.push(self.tab(at, told.call(Message::Choose(at))));
+		}
+		let songs = Vec<Node<M>>::new();
+		for at in 0..30 {
+			songs.push(self.song<M>(at));
+		}
+		let climate = self.climate.view(fn(change: Change) -> M {
+			told.call(Message::Climate(change))
+		});
+		let side = Node<M>::column(
+			Line { gap: 12.0, along: Align::Start(), across: Align::Stretch() },
+			Vec<Node<M>>::new()
+				.with(self.gauge<M>("Speed", self.speed, "km/h"))
+				.with(self.gauge<M>("Range", 412, "km"))
+				.with(climate),
+		).width(260.0);
+		let header = Node<M>::row(
+			Line { gap: 0.0, along: Align::Start(), across: Align::Center() },
+			Vec<Node<M>>::new()
+				.with(Node<M>::text("Evergreen", lettering(26.0, Colour::WHITE)).grow())
+				.with(Node<M>::text("12:45", lettering(26.0, Colour::rgb(200, 210, 230)))),
+		);
+		let middle = Node<M>::row(
+			Line { gap: 12.0, along: Align::Start(), across: Align::Stretch() },
+			Vec<Node<M>>::new()
+				.with(side)
+				.with(
+					card(
+						Node<M>::column(
+							Line { gap: 8.0, along: Align::Start(), across: Align::Stretch() },
+							songs,
 						)
-				)
-			)
-			.with(
-				Html::div()
-					.style(Style::new().column().grow())
-					.with(Html::span("Track {at + 1}").style(text_style(15.0, Colour::WHITE)))
-					.with(
-						Html::span("Artist {at % 7}").style(
-							text_style(12.0, Colour::rgb(150, 160, 180))
-						)
+					).grow()
+				),
+		).grow();
+		Node<M>::column(
+			Line { gap: 12.0, along: Align::Start(), across: Align::Stretch() },
+			Vec<Node<M>>::new()
+				.with(header)
+				.with(middle)
+				.with(
+					Node<M>::row(
+						Line { gap: 8.0, along: Align::Start(), across: Align::Start() },
+						tabs,
 					)
-			)
-			.with(
-				Html::span("{3 + at % 3}:{10 + at * 7 % 50}").style(
-					text_style(13.0, Colour::rgb(150, 160, 180))
-				)
+				),
+		)
+			.margin(Edges::all(16.0))
+			.background(
+				Paint::Shade(Gradient {
+					from: Colour::rgb(24, 32, 48),
+					to: Colour::rgb(8, 10, 16),
+					axis: Axis::Column(),
+				})
 			)
 	}
 }
@@ -166,21 +228,22 @@ impl Climate {
 		}
 	}
 
-	method& view() -> Node<Change> {
-		Node<Change>::div()
-			.style(card().align(Align::Stretch()))
-			.with(Node<Change>::span("Cabin").style(text_style(14.0, Colour::rgb(160, 176, 200))))
-			.with(
-				Node<Change>::div()
-					.style(Style::new().gap(8.0).align(Align::Center()))
-					.with(round("-", Change::Cooler()))
-					.with(
-						Node<Change>::span("{self.degrees}°C").style(
-							text_style(32.0, Colour::WHITE)
-						)
-					)
-					.with(round("+", Change::Warmer()))
+	method& view<M: Copy, F: Call<Change, M>>(told: F) -> Node<M> {
+		let controls = Node<M>::row(
+			Line { gap: 8.0, along: Align::Start(), across: Align::Center() },
+			Vec<Node<M>>::new()
+				.with(round("-", told.call(Change::Cooler())))
+				.with(Node<M>::text("{self.degrees}°C", lettering(32.0, Colour::WHITE)))
+				.with(round("+", told.call(Change::Warmer()))),
+		);
+		card(
+			Node<M>::column(
+				Line { gap: 8.0, along: Align::Start(), across: Align::Stretch() },
+				Vec<Node<M>>::new()
+					.with(Node<M>::text("Cabin", lettering(14.0, Colour::rgb(160, 176, 200))))
+					.with(controls),
 			)
+		)
 	}
 }
 
@@ -197,49 +260,6 @@ impl App<Message> for Dashboard {
 	}
 
 	method& view() -> Html {
-		let tabs = Html::div().style(Style::new().gap(8.0));
-		for at in 0..6 {
-			tabs = tabs.with(self.tab(at));
-		}
-		let songs = Html::div().style(card().grow().clip().align(Align::Stretch()));
-		for at in 0..30 {
-			songs = songs.with(self.song(at));
-		}
-		let climate = self.climate
-			.view()
-			.map(fn(change: Change) -> Message { Message::Climate(change) });
-		let side = Html::div()
-			.style(Style::new().column().gap(12.0).width(260.0).align(Align::Stretch()))
-			.with(self.gauge("Speed", self.speed, "km/h"))
-			.with(self.gauge("Range", 412, "km"))
-			.with(climate);
-		Html::div()
-			.style(
-				Style::new()
-					.column()
-					.padding(16.0)
-					.gap(12.0)
-					.align(Align::Stretch())
-					.background(
-						Paint::Shade(Gradient {
-							from: Colour::rgb(24, 32, 48),
-							to: Colour::rgb(8, 10, 16),
-							axis: Axis::Column(),
-						})
-					)
-			)
-			.with(
-				Html::div()
-					.style(Style::new().align(Align::Center()))
-					.with(Html::span("Evergreen").style(text_style(26.0, Colour::WHITE).grow()))
-					.with(Html::span("12:45").style(text_style(26.0, Colour::rgb(200, 210, 230))))
-			)
-			.with(
-				Html::div()
-					.style(Style::new().gap(12.0).grow().align(Align::Stretch()))
-					.with(side)
-					.with(songs)
-			)
-			.with(tabs)
+		self.page(fn(message: Message) -> Message { message })
 	}
 }

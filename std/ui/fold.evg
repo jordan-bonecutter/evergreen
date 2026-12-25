@@ -1,0 +1,118 @@
+use std::ui::folded::Folded;
+use std::ui::node::Node;
+
+const MARGIN: u16 = 1;
+const WIDTH: u16 = 2;
+const HEIGHT: u16 = 4;
+const BACKGROUND: u16 = 8;
+const CLIP: u16 = 16;
+const OFFSET: u16 = 32;
+const OPACITY: u16 = 64;
+const GROW: u16 = 128;
+const CONTENT: u16 = 256;
+const ELEMENT: u16 = 512;
+const ANIMATES: u16 = 1024;
+
+fn level(kinds: u16) -> u8 {
+	if kinds & GROW != 0 {
+		4
+	} else if kinds & (OFFSET | OPACITY) != 0 {
+		3
+	} else if kinds & (WIDTH | HEIGHT | BACKGROUND | CLIP) != 0 {
+		2
+	} else if kinds & MARGIN != 0 {
+		1
+	} else {
+		0
+	}
+}
+
+fn ends<M: Copy>(node: &Node<M>) -> bool {
+	node.more is Some
+}
+
+fn joins(kind: u16, kinds: u16) -> bool {
+	kinds & (ELEMENT | kind) == 0
+		&& level(kind) >= level(kinds)
+		&& !(kind == BACKGROUND && kinds & CLIP != 0)
+		&& !(kind == GROW && kinds & (WIDTH | HEIGHT) != 0)
+}
+
+fn folded<M: Copy>(top: &Node<M>, into: &mut Folded) -> &Node<M> {
+	into.kinds = top.kinds;
+	gathered<M>(top, into)
+}
+
+fn gathered<M: Copy>(node: &Node<M>, into: &mut Folded) -> &Node<M> {
+	match &node.body {
+		Margin(margin) => {
+			into.margin = margin.by;
+		}
+		Width(width) => {
+			into.width = width.by;
+		}
+		Height(height) => {
+			into.height = height.by;
+		}
+		Background(background) => {
+			into.paint = background.by;
+		}
+		Clip(clip) => {
+			into.radius = clip.by;
+		}
+		Offset(offset) => {
+			into.shift = offset.by;
+		}
+		Opacity(opacity) => {
+			into.fade = opacity.by;
+		}
+		_ => {}
+	}
+	if !node.joined {
+		return node;
+	}
+	let inside = node.inside();
+	if inside is None {
+		return node;
+	}
+	gathered<M>(inside.unwrap(), into)
+}
+
+fn bottom<M: Copy>(top: &Node<M>) -> &Node<M> {
+	if !top.joined {
+		return top;
+	}
+	let inside = top.inside();
+	if inside is None {
+		return top;
+	}
+	bottom<M>(inside.unwrap())
+}
+
+fn fixed<M: Copy>(node: &Node<M>, row: bool) -> Option<f32> {
+	match &node.body {
+		Width(width) => {
+			if row {
+				return Option<f32>::Some(width.by);
+			}
+		}
+		Height(height) => {
+			if !row {
+				return Option<f32>::Some(height.by);
+			}
+		}
+		Margin(margin) => {
+			let edges = if row { margin.by.across() } else { margin.by.down() };
+			return fixed<M>(margin.inside.get(), row).map(fn(inner: f32) -> f32 { inner + edges });
+		}
+		Grow(inside) => {
+			return Option<f32>::None();
+		}
+		_ => {}
+	}
+	let inside = node.inside();
+	if inside is None {
+		return Option<f32>::None();
+	}
+	fixed<M>(inside.unwrap(), row)
+}

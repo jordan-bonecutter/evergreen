@@ -6,7 +6,11 @@ use std::ui::colour::Colour;
 use std::ui::event::Event;
 use std::ui::node::Node;
 use std::ui::paint::Paint;
-use std::ui::style::Style;
+use std::ui::edges::Edges;
+use std::ui::face::Face;
+use std::ui::line::Line;
+use std::ui::place::Place;
+use std::ui::text_style::TextStyle;
 
 type Html = Node<Message>;
 
@@ -19,21 +23,39 @@ type Layers = struct {
 	stacked: bool;
 };
 
+fn plain(text: String) -> Html {
+	Html::text(
+		text,
+		TextStyle { face: Face::PLATFORM, size: 16.0, colour: Colour::BLACK, tracking: 0.0 },
+	)
+}
+
+fn button(label: String, message: Message) -> Html {
+	plain(label)
+		.margin(Edges::all(8.0))
+		.background(Paint::Solid(Colour::rgb(224, 224, 224)))
+		.clip(4.0)
+		.on_click(message)
+}
+
+fn column(along: Align, across: Align, children: Vec<Html>) -> Html {
+	Html::column(Line { gap: 0.0, along: along, across: across }, children)
+}
+
 impl Layers {
 	method& dialog() -> Html {
-		Html::div()
-			.style(Style::new().grow().justify(Align::Center()).align(Align::Center()))
+		Html::stack(
+			Place { across: Align::Center(), down: Align::Center() },
+			Vec<Html>::new().with(
+				plain("dialog")
+					.margin(Edges::all(16.0))
+					.background(Paint::Solid(Colour::WHITE))
+					.opacity(0.5)
+			),
+		)
+			.height(200.0)
+			.width(300.0)
 			.on_click(Message::Close())
-			.with(
-				Html::div()
-					.style(
-						Style::new()
-							.padding(16.0)
-							.opacity(0.5)
-							.background(Paint::Solid(Colour::WHITE))
-					)
-					.with(Html::span("dialog"))
-			)
 	}
 }
 
@@ -61,28 +83,33 @@ impl App<Message> for Layers {
 	}
 
 	method& view() -> Html {
-		let flow = if self.stacked { Style::new().stack() } else { Style::new().column() };
-		let layers = Html::div()
-			.style(flow.width(300.0).height(200.0).justify(Align::Center()).align(Align::End()))
-			.with(Html::button("under {self.unders}").on_click(Message::Under()))
+		let children = Vec<Html>::new()
+			.with(button("under {self.unders}", Message::Under()))
 			.with(
-				Html::div()
-					.style(Style::new().column())
-					.every(Milliseconds { count: 3000 }, Message::Undo())
-					.with(Html::span("saved"))
-					.with(Html::button("undo {self.undos}").on_click(Message::Undo()))
+				column(
+					Align::Start(),
+					Align::Start(),
+					Vec<Html>::new()
+						.with(plain("saved"))
+						.with(button("undo {self.undos}", Message::Undo())),
+				).every(Milliseconds { count: 3000 }, Message::Undo())
 			)
-			.with(
-				Html::button("moved {self.moves}")
-					.style(Style::new().offset(10.0, -4.0))
-					.on_click(Message::Moved())
-			);
+			.with(button("moved {self.moves}", Message::Moved()).offset(10.0, -4.0));
 		if self.open {
-			layers = layers.with(self.dialog());
+			children.push(self.dialog());
 		}
-		Html::div()
-			.with(Html::span("closes {self.closes}"))
-			.with(Html::button("flip").on_click(Message::Flip()))
-			.with(layers)
+		let layers = if self.stacked {
+			Html::stack(Place { across: Align::Center(), down: Align::End() }, children)
+		} else {
+			column(Align::Center(), Align::End(), children)
+		};
+		column(
+			Align::Start(),
+			Align::Start(),
+			Vec<Html>::new()
+				.with(plain("closes {self.closes}"))
+				.with(button("flip", Message::Flip()))
+				.with(layers.height(200.0).width(300.0)),
+		)
 	}
 }

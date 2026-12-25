@@ -1,9 +1,10 @@
 use std::font::glyph_at::GlyphAt;
+use std::ui::fold::bottom;
 use std::ui::native::command::Command;
 use std::ui::native::drawn_icon::DrawnIcon;
 use std::ui::native::drawn_picture::DrawnPicture;
-use std::ui::native::fitted::Fitted;
 use std::ui::native::faces::Faces;
+use std::ui::native::fitted::Fitted;
 use std::ui::native::layout::Layout;
 use std::ui::native::run::Run;
 use std::ui::native::shape::Shape;
@@ -18,77 +19,89 @@ type DisplayList = struct {
 
 fn paint<M: Copy>(
 	list: &mut DisplayList,
-	node: &Node<M>,
+	top: &Node<M>,
 	index: usize,
 	layout: &Layout,
 	faces: &Faces,
 ) {
-	let placed = *layout.boxes.try_index(index).unwrap();
-	let style = node.styled();
-	let faded = style.opacity < 1.0;
-	if faded {
-		list.commands.push(Command::Fade(style.opacity));
+	let placed = layout.boxes.try_index(index).unwrap();
+	if placed.fade < 1.0 {
+		list.commands.push(Command::Fade(placed.fade));
 	}
-	if !(style.background is Clear) {
+	if !(placed.paint is Clear) {
 		list.commands.push(
 			Command::Fill(Shape {
 				rect: placed.rect,
-				radius: style.radius,
-				paint: style.background,
+				radius: if placed.clip { placed.radius } else { 0.0 },
+				paint: placed.paint,
 			})
 		);
 	}
-	if node.picture is Some {
-		let shown = node.picture.get();
-		let image = shown.0.image();
-		let fitted = Fitted::of(shown.1, placed.rect, image.width, image.height);
-		list.commands.push(
-			Command::Picture(DrawnPicture {
-				index: list.pictures.len,
-				rect: fitted.rect,
-				uv: fitted.uv,
-				shape: placed.rect,
-				radius: style.radius,
-			})
-		);
-		list.pictures.push(shown.0.copy());
-	}
-	if node.icon is Some {
-		list.commands.push(
-			Command::Icon(DrawnIcon {
-				icon: *node.icon.get(),
-				rect: placed.text,
-				colour: style.colour,
-			})
-		);
-	}
-	if node.text.len() > 0 {
-		let first = list.glyphs.len;
-		for at in placed.first..placed.first + placed.count {
-			let shaped = *layout.glyphs.try_index(at).unwrap();
-			list.glyphs.push(GlyphAt { glyph: shaped.glyph, x: shaped.x + placed.text.x });
-		}
-		let run = Run {
-			first: first,
-			count: list.glyphs.len - first,
-			sized: placed.sized,
-			colour: style.colour,
-			baseline: placed.text.y + faces.font(placed.sized.index).baseline(style.font_size),
-		};
-		list.commands.push(Command::Text(run));
-	}
-	if style.clip {
+	if placed.clip {
 		list.commands.push(Command::Clip(placed.rect));
 	}
-	let at = index + 1;
-	for child in node.children.iter() {
-		paint<M>(list, child, at, layout, faces);
-		at = layout.boxes.try_index(at).unwrap().end;
+	let bottom = bottom<M>(top);
+	match &bottom.body {
+		Icon(symbol) => {
+			list.commands.push(
+				Command::Icon(DrawnIcon {
+					icon: symbol.get().icon,
+					rect: placed.content,
+					colour: symbol.get().colour,
+				})
+			);
+		}
+		Picture(pictured) => {
+			let inner = placed.rect.inset(placed.margin);
+			let image = pictured.picture.image();
+			let fitted = Fitted::of(pictured.fit, inner, image.width, image.height);
+			list.commands.push(
+				Command::Picture(DrawnPicture {
+					index: list.pictures.len,
+					rect: fitted.rect,
+					uv: fitted.uv,
+					shape: inner,
+					radius: if placed.clip { placed.radius } else { 0.0 },
+				})
+			);
+			list.pictures.push(pictured.picture.copy());
+		}
+		Text(words) => {
+			let first = list.glyphs.len;
+			for at in placed.first..placed.first + placed.count {
+				let shaped = *layout.glyphs.try_index(at).unwrap();
+				list.glyphs.push(GlyphAt { glyph: shaped.glyph, x: shaped.x + placed.content.x });
+			}
+			list.commands.push(
+				Command::Text(Run {
+					first: first,
+					count: list.glyphs.len - first,
+					sized: placed.sized,
+					colour: words.style.colour,
+					baseline: placed.content.y
+						+ faces.font(placed.sized.index).baseline(words.style.size),
+				})
+			);
+		}
+		_ => {
+			let inside = bottom.inside();
+			if inside is Some {
+				paint<M>(list, inside.unwrap(), index + 1, layout, faces);
+			}
+			let children = bottom.children();
+			if children is Some {
+				let at = index + 1;
+				for child in children.unwrap().iter() {
+					paint<M>(list, child, at, layout, faces);
+					at = layout.boxes.try_index(at).unwrap().end;
+				}
+			}
+		}
 	}
-	if style.clip {
+	if placed.clip {
 		list.commands.push(Command::Unclip());
 	}
-	if faded {
+	if placed.fade < 1.0 {
 		list.commands.push(Command::Unfade());
 	}
 }
