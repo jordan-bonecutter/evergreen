@@ -1,5 +1,4 @@
 use evaluator::Evaluator;
-use type_info::TypeInfo;
 use value::Value;
 
 type InstanceKey = struct {
@@ -10,6 +9,17 @@ type InstanceKey = struct {
 };
 
 impl InstanceKey {
+    fn form(evaluator: &mut Evaluator, ty: usize) -> str {
+        let key = Self { text: String::new(), stamps: Vec(String)::new(), tied: false, keyable: true };
+        let named = Vec(str)::new();
+        evaluator.spellings(ty, &mut named);
+        key.text.push_str("{evaluator.erased(ty)}".as_str());
+        for i in 0..named.len {
+            key.text.push_str(".{key.stamp(named[i])}".as_str());
+        }
+        key.text.leak().as_str()
+    }
+
     fn of(evaluator: &mut Evaluator, function: usize) -> Option(str) {
         let key = Self { text: String::new(), stamps: Vec(String)::new(), tied: false, keyable: true };
         key.text.push_str("{evaluator.functions.try_index(function).unwrap().declaration}".as_str());
@@ -35,11 +45,10 @@ impl InstanceKey {
     mut method& value(evaluator: &mut Evaluator, value: Value) {
         if value.kind == Value::TYPE {
             self.ty(evaluator, value.id());
-        } else if evaluator.is_bytes(value) {
+        } else if value.kind == Value::NAMED {
             self.tied = true;
             self.text.push('\'');
             self.spelling(evaluator.spelled(value).as_str());
-            self.text.push('\'');
         } else if value.kind == Value::INTEGER || value.kind == Value::BOOLEAN || value.kind == Value::UNIT {
             self.text.push('v');
             evaluator.show(value, &mut self.text);
@@ -49,38 +58,14 @@ impl InstanceKey {
     }
 
     mut method& ty(evaluator: &mut Evaluator, ty: usize) {
-        if !evaluator.tied(ty) {
-            self.text.push_str("t{ty}".as_str());
-            return;
+        self.text.push_str("t{evaluator.erased(ty)}".as_str());
+        let named = Vec(str)::new();
+        evaluator.spellings(ty, &mut named);
+        for i in 0..named.len {
+            self.tied = true;
+            self.text.push('\'');
+            self.spelling(named[i]);
         }
-        self.tied = true;
-        let info = *evaluator.types.all.try_index(ty).unwrap();
-        if info.kind == TypeInfo::STRUCT {
-            let home = evaluator.template_of(ty);
-            if home == 0 {
-                self.text.push_str("t{ty}".as_str());
-                return;
-            }
-            self.text.push_str("s{*evaluator.templates.get(&home).unwrap()}(".as_str());
-            let local = evaluator.scopes.all.try_index(home).unwrap().locals;
-            while local != 0 && self.keyable {
-                self.text.push(',');
-                self.value(evaluator, evaluator.scopes.locals.try_index(local).unwrap().value);
-                local = evaluator.scopes.locals.try_index(local).unwrap().next;
-            }
-            self.text.push(')');
-            return;
-        }
-        self.text.push_str("k{info.kind}.{info.count}.{info.mutable}.{info.constant}.{info.grant()}(".as_str());
-        if info.kind == TypeInfo::UNION || info.is_tuple() {
-            for i in 0..info.count {
-                self.text.push(',');
-                self.ty(evaluator, *evaluator.types.members.try_index(info.of + i).unwrap());
-            }
-        } else {
-            self.ty(evaluator, info.of);
-        }
-        self.text.push(')');
     }
 
     mut method& spelling(text: str) {

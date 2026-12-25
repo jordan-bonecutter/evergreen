@@ -97,6 +97,30 @@ and proven again where something pops.
 `tests/tied_stored.evg`, `tests/tied_ids.evg`, `tests/arena.evg` verify;
 `tests/reject/tied_*.evg` and `arena_*.evg` are the attacks.
 
+## What the prover sees
+
+The type checker keeps two keys of different values apart. The prover
+reasons about the erased program: `Id<T, In: self.nodes>` as a field,
+`Id<T, In: tree.nodes>` where a caller reads it and `Id<T, In: pool>` in a
+callee's contract are one type to it, with one fact and one tag
+(`Evaluator::erased`). It must be so: when each spelling was a type of its
+own, `update tree.root.fact { … read(&tree) … }` was accepted, because the
+struct being updated and the field `read` would reach had different types,
+and `ensures typeof(result) != Key<In: self>` was provable of a `Key`.
+Nothing is lost, because nothing can read an ideal parameter:
+
+- a fact, a `where` or an `ensures` that reads one is refused, and so is
+  comparing or indexing one at compile time, or comparing two types that
+  differ only in one;
+- a union written with two members that differ only in one is refused. A
+  `pattern` may carry both, as `Result<Id<A, In: a>, Id<B, In: b>>` does;
+  there the tag of a member is its erased type and how many such members
+  stand before it, so a payload of one is never read as the other
+  (`Evaluator::rank`), and that union is never widened or reordered.
+
+`tests/tied_erased.evg`, and `tests/reject/tied_update_*.evg`,
+`tied_tag_*`, `tied_union_*`, `tied_result_*`.
+
 ## Not built
 
 `actual(In)`; the name before `:` in an argument is not compared with

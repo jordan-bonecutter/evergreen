@@ -507,14 +507,26 @@ impl Verifier {
         Object { spot: spot, ty: inst.ty }
     }
 
-    method& excused(instance: Object) -> bool {
+    mut method& one(left: Object, right: Object) -> bool {
+        left.spot == right.spot && self.lowering.alike(left.ty, right.ty)
+    }
+
+    mut method& code_of(ty: usize) -> usize {
+        self.prover.natural(self.lowering.evaluator.erased(ty))
+    }
+
+    mut method& code(union: usize, member: usize) -> usize {
+        self.prover.natural(self.lowering.evaluator.erased(member) | (self.lowering.evaluator.rank(union, member) << 32))
+    }
+
+    mut method& excused(instance: Object) -> bool {
         for i in 0..self.suspended.len {
-            if self.suspended[i] == instance {
+            if self.one(*self.suspended.try_index(i).unwrap(), instance) {
                 return true;
             }
         }
         for i in 0..self.holding.len {
-            if self.holding[i] == instance {
+            if self.one(*self.holding.try_index(i).unwrap(), instance) {
                 return true;
             }
         }
@@ -601,14 +613,18 @@ impl Verifier {
 
     mut method& stated(instance: Object, window: Spot, given: bool, at: usize) {
         let pointed = self.lowering.kind(instance.ty) == TypeInfo::SHARED;
-        if (pointed && !self.lowering.invariants.contains(&instance.ty)) || self.excused(instance) || (given && (self.holding.len == DEPTH || self.is_settled(instance) || self.unsure(instance))) {
+        let code = self.lowering.stated_of(instance.ty);
+        if (pointed && code.is_none()) || self.excused(instance) || (given && (code.is_none() || self.holding.len == DEPTH || self.is_settled(instance) || self.unsure(instance))) {
             return;
         }
         if given && !self.eager && self.windows.len != 0 && self.checking == ENSURES {
             return;
         }
+        if code.is_none() {
+            self.lowering.fail(at, "cannot prove the facts of this `{self.lowering.show(instance.ty)}`, which nothing else in the program states");
+        }
         let since = self.assumed.len;
-        let routine = *self.lowering.invariants.get(&instance.ty).unwrap();
+        let routine = code.unwrap();
         let slots = self.lowering.program.facts.try_index(routine).unwrap().slots.len;
         let windows = replace(Vec(Spot))(&mut self.windows, Vec(Spot)::new());
         self.windows.push(window);
@@ -645,7 +661,7 @@ impl Verifier {
         for i in 0..self.suspended.len {
             let other = *self.suspended.try_index(i).unwrap();
             let far = self.exposed.try_index(other.spot.region).unwrap().remote && self.exposed.try_index(instance.spot.region).unwrap().remote;
-            if other.ty == instance.ty && (far || self.mingled(other.spot.region, instance.spot.region)) {
+            if self.lowering.alike(other.ty, instance.ty) && (far || self.mingled(other.spot.region, instance.spot.region)) {
                 return true;
             }
         }
@@ -657,7 +673,7 @@ impl Verifier {
     }
 
     mut method& mentions(ty: usize, wanted: usize, seen: &mut Vec(usize)) -> bool {
-        if ty == wanted {
+        if self.lowering.alike(ty, wanted) {
             return true;
         }
         if seen.contains(&ty) {
@@ -697,9 +713,9 @@ impl Verifier {
         found
     }
 
-    method& is_settled(instance: Object) -> bool {
+    mut method& is_settled(instance: Object) -> bool {
         for i in 0..self.settled.len {
-            if self.settled[i].object == instance {
+            if self.one(self.settled.try_index(i).unwrap().object, instance) {
                 return !self.exposed.try_index(instance.spot.region).unwrap().vague;
             }
         }
@@ -738,16 +754,26 @@ impl Verifier {
         }
     }
 
-    method& narrowed_to(spot: Spot, of: usize, kept: &mut Vec(Cell)) {
+    mut method& narrowed_to(spot: Spot, of: usize, kept: &mut Vec(Cell)) {
         if self.lowering.kind(of) == TypeInfo::UNION {
             return;
         }
         for j in 0..self.cells.len {
-            let cell = self.cells[j];
-            if cell.kind == Cell::TAG && cell.region == spot.region && cell.offset == spot.offset && self.lowering.is_member(cell.ty, of) {
+            let cell = *self.cells.try_index(j).unwrap();
+            if cell.kind == Cell::TAG && cell.region == spot.region && cell.offset == spot.offset && self.holds(cell.ty, of) {
                 kept.push(cell);
             }
         }
+    }
+
+    mut method& holds(union: usize, member: usize) -> bool {
+        let info = *self.lowering.evaluator.types.all.try_index(union).unwrap();
+        for i in 0..(if info.kind == TypeInfo::UNION { info.count } else { 0 }) {
+            if self.lowering.alike(*self.lowering.evaluator.types.members.try_index(info.of + i).unwrap(), member) {
+                return true;
+            }
+        }
+        false
     }
 
     mut method& surrender(spot: Spot, ty: usize, pointer: usize, words: usize) {
@@ -756,7 +782,7 @@ impl Verifier {
         let size = self.reach(ty);
         if self.is_element(spot, ty) {
             self.retag(origin, self.prover.fresh("member"));
-        } else if origin.slice && spot.offset == 0 && info.kind == TypeInfo::ARRAY_HEAD && info.of == origin.of {
+        } else if origin.slice && spot.offset == 0 && info.kind == TypeInfo::ARRAY_HEAD && self.lowering.alike(info.of, origin.of) {
             self.rewrite(origin, self.run(pointer));
         }
         if words == usize::MAX {
@@ -836,12 +862,13 @@ impl Verifier {
     mut method& reaches(spot: Spot, ty: usize, far: bool, seen: &mut Vec(Object)) -> bool {
         let instance = Object { spot: spot, ty: ty };
         for i in 0..self.suspended.len {
-            if *self.suspended.try_index(i).unwrap() == instance || (self.suspended.try_index(i).unwrap().ty == ty && self.mingled(self.suspended.try_index(i).unwrap().spot.region, spot.region)) {
+            let other = *self.suspended.try_index(i).unwrap();
+            if self.one(other, instance) || (self.lowering.alike(other.ty, ty) && self.mingled(other.spot.region, spot.region)) {
                 return true;
             }
         }
         for i in 0..seen.len {
-            if seen[i] == instance {
+            if self.one(seen[i], instance) {
                 return false;
             }
         }
@@ -1624,7 +1651,7 @@ impl Verifier {
                 let arguments = Vec(usize)::new();
                 arguments.push(cell.term);
                 arguments.push(self.prover.natural(spot.offset - cell.offset));
-                arguments.push(self.prover.natural(ty));
+                arguments.push(self.code_of(ty));
                 let term = self.prover.apply(self.viewed, &arguments);
                 if model == LOGICAL {
                     return self.prover.not(self.prover.equal(term, self.prover.number(0)));
@@ -1642,7 +1669,7 @@ impl Verifier {
 
     mut method& is_item(spot: Spot, ty: usize) -> bool {
         let origin = self.exposed.try_index(spot.region).unwrap().origin;
-        spot.offset == 0 && origin.run && !origin.slice && self.numbered(origin.of) == ty
+        spot.offset == 0 && origin.run && !origin.slice && self.lowering.alike(self.numbered(origin.of), ty)
     }
 
     mut method& numbered(of: usize) -> usize {
@@ -1756,14 +1783,14 @@ impl Verifier {
         self.exposed.try_index(wipe.region).unwrap().shared && !self.spared(wipe.region, cell) && self.touching(self.exposed.try_index(wipe.region).unwrap().planes, self.exposed.try_index(cell.region).unwrap().planes) && !self.distinct(wipe.region, cell.region)
     }
 
-    method& is_element(spot: Spot, ty: usize) -> bool {
+    mut method& is_element(spot: Spot, ty: usize) -> bool {
         let origin = self.exposed.try_index(spot.region).unwrap().origin;
-        spot.offset == 0 && !origin.slice && origin.of == ty && self.lowering.evaluator.types.all.try_index(ty).unwrap().kind == TypeInfo::UNION
+        spot.offset == 0 && !origin.slice && self.lowering.alike(origin.of, ty) && self.lowering.evaluator.types.all.try_index(ty).unwrap().kind == TypeInfo::UNION
     }
 
-    method& is_wide(spot: Spot, ty: usize) -> bool {
+    mut method& is_wide(spot: Spot, ty: usize) -> bool {
         let origin = self.exposed.try_index(spot.region).unwrap().origin;
-        spot.offset == 0 && origin.slice && origin.of != ty && self.lowering.sole(origin.of) != 0 && self.lowering.sole(ty) != 0
+        spot.offset == 0 && origin.slice && !self.lowering.alike(origin.of, ty) && self.lowering.sole(origin.of) != 0 && self.lowering.sole(ty) != 0
     }
 
     mut method& beneath(origin: Origin, ty: usize, index: usize) -> usize {
@@ -1774,7 +1801,7 @@ impl Verifier {
     mut method& all_beneath(origin: Origin, ty: usize) -> usize {
         let index = self.prover.fresh("index");
         let item = self.tag(self.tags(origin.array, origin.of), index);
-        self.prover.all(index, self.prover.implies(self.beneath(origin, ty, index), self.prover.equal(item, self.prover.natural(self.lowering.sole(origin.of)))))
+        self.prover.all(index, self.prover.implies(self.beneath(origin, ty, index), self.prover.equal(item, self.code_of(self.lowering.sole(origin.of)))))
     }
 
     mut method& retag_beneath(origin: Origin, ty: usize, member: usize) {
@@ -1784,12 +1811,12 @@ impl Verifier {
         let inside = self.beneath(origin, ty, other);
         let same = self.prover.equal(self.tag(after, other), self.tag(before, other));
         let count = self.extent(self.lowering.sole(ty)) / self.extent(self.lowering.sole(origin.of)).max(1);
-        let wide = self.prover.equal(member, self.prover.natural(self.lowering.sole(ty)));
-        let held = self.prover.equal(self.tag(after, other), self.prover.natural(self.lowering.sole(origin.of)));
+        let wide = self.prover.equal(member, self.code_of(self.lowering.sole(ty)));
+        let held = self.prover.equal(self.tag(after, other), self.code_of(self.lowering.sole(origin.of)));
         self.assume(self.prover.all(other, self.prover.either(self.prover.at_most(origin.index, other), same)));
         self.assume(self.prover.all(other, self.prover.either(self.prover.less(other, self.prover.sum(origin.index, self.prover.natural(count))), same)));
         self.assume(self.prover.all(other, self.prover.implies(inside, self.prover.implies(wide, held))));
-        self.assume(self.prover.all(other, self.prover.implies(inside, self.prover.either(wide, self.prover.equal(self.tag(after, other), self.prover.natural(self.lowering.evaluator.types.vacancy(origin.of)))))));
+        self.assume(self.prover.all(other, self.prover.implies(inside, self.prover.either(wide, self.prover.equal(self.tag(after, other), self.code(origin.of, self.lowering.evaluator.types.vacancy(origin.of)))))));
         self.note(Cell { region: origin.array.region, offset: origin.array.offset, size: 1, term: after, ty: origin.of, kind: Cell::MAP });
     }
 
@@ -1847,7 +1874,7 @@ impl Verifier {
         let info = *self.lowering.evaluator.types.all.try_index(ty).unwrap();
         let any = self.prover.truth(false);
         for i in 0..info.count {
-            any = self.prover.either(any, self.prover.equal(term, self.prover.natural(*self.lowering.evaluator.types.members.try_index(info.of + i).unwrap())));
+            any = self.prover.either(any, self.prover.equal(term, self.code(ty, *self.lowering.evaluator.types.members.try_index(info.of + i).unwrap())));
         }
         self.know(any);
         term
@@ -1866,7 +1893,7 @@ impl Verifier {
             return self.cells[at].term;
         }
         let whole = self.find(spot, self.extent(ty), Cell::VALUE);
-        let value = if whole < self.cells.len && self.cells.try_index(whole).unwrap().ty == ty { self.cells.try_index(whole).unwrap().term } else { 0 };
+        let value = if whole < self.cells.len && self.lowering.alike(self.cells.try_index(whole).unwrap().ty, ty) { self.cells.try_index(whole).unwrap().term } else { 0 };
         let shared = self.members.get(&value);
         if value != 0 && shared.is_some() {
             let term = *shared.unwrap();
@@ -1880,7 +1907,7 @@ impl Verifier {
         let info = *self.lowering.evaluator.types.all.try_index(ty).unwrap();
         let any = self.prover.truth(false);
         for i in 0..info.count {
-            let member = self.prover.natural(*self.lowering.evaluator.types.members.try_index(info.of + i).unwrap());
+            let member = self.code(ty, *self.lowering.evaluator.types.members.try_index(info.of + i).unwrap());
             any = self.prover.either(any, self.prover.equal(term, member));
         }
         self.know(any);
@@ -1912,16 +1939,16 @@ impl Verifier {
         if wanted.kind == TypeInfo::ARRAY_HEAD {
             return self.filled(spot, inst, wanted.of);
         }
-        if self.is_wide(spot, inst.ty) && inst.number == self.lowering.sole(inst.ty) {
+        if self.is_wide(spot, inst.ty) && self.lowering.alike(inst.number, self.lowering.sole(inst.ty)) {
             return self.all_beneath(self.exposed.try_index(spot.region).unwrap().origin, inst.ty);
         }
         let term = self.member(spot, inst.ty);
         if wanted.kind != TypeInfo::UNION {
-            return self.prover.equal(term, self.prover.natural(inst.number));
+            return self.prover.equal(term, self.code(inst.ty, inst.number));
         }
         let held = self.prover.truth(false);
         for i in 0..wanted.count {
-            held = self.prover.either(held, self.prover.equal(term, self.prover.natural(*self.lowering.evaluator.types.members.try_index(wanted.of + i).unwrap())));
+            held = self.prover.either(held, self.prover.equal(term, self.code(inst.ty, *self.lowering.evaluator.types.members.try_index(wanted.of + i).unwrap())));
         }
         held
     }
@@ -1981,14 +2008,14 @@ impl Verifier {
 
     mut method& filled(spot: Spot, inst: Inst, member: usize) -> usize {
         let origin = self.exposed.try_index(spot.region).unwrap().origin;
-        if !origin.slice || spot.offset != 0 || origin.of != self.lowering.evaluator.types.all.try_index(inst.ty).unwrap().of {
+        if !origin.slice || spot.offset != 0 || !self.lowering.alike(origin.of, self.lowering.evaluator.types.all.try_index(inst.ty).unwrap().of) {
             return self.prover.truth(false);
         }
         let index = self.prover.fresh("index");
         let count = self.run(self.read(self.spot(inst.pointer), self.lowering.raw));
         let inside = self.prover.both(self.prover.at_most(self.prover.number(0), index), self.prover.less(index, count));
         let item = self.tag(self.tags(origin.array, origin.of), self.prover.sum(origin.index, index));
-        self.prover.all(index, self.prover.implies(inside, self.prover.equal(item, self.prover.natural(member))))
+        self.prover.all(index, self.prover.implies(inside, self.prover.equal(item, self.code(origin.of, member))))
     }
 
     mut method& supposed(spot: Spot, ty: usize, field: usize) -> usize {
@@ -2242,9 +2269,9 @@ impl Verifier {
             if self.lowering.kind(inst.ty) == TypeInfo::ARRAY_HEAD {
                 self.vacate(inst);
             } else if self.is_wide(spot, inst.ty) {
-                self.retag_beneath(self.exposed.try_index(spot.region).unwrap().origin, inst.ty, self.prover.natural(inst.number));
+                self.retag_beneath(self.exposed.try_index(spot.region).unwrap().origin, inst.ty, self.code(inst.ty, inst.number));
             } else {
-                self.label(spot, inst.ty, self.prover.natural(inst.number));
+                self.label(spot, inst.ty, self.code(inst.ty, inst.number));
             }
         } else if kind == Inst::TYPEOF {
             let found = self.member(self.instance(inst).spot, inst.ty);
@@ -2297,7 +2324,7 @@ impl Verifier {
             let member = *self.lowering.evaluator.types.members.try_index(info.of + i).unwrap();
             let unknown = self.lowering.evaluator.types.all.try_index(member).unwrap().abstract;
             if self.lowering.evaluator.moves(member) && (unknown || self.lowering.evaluator.needs_drop(member)) {
-                let other = self.prover.not(self.prover.equal(held, self.prover.natural(member)));
+                let other = self.prover.not(self.prover.equal(held, self.code(union, member)));
                 empty = self.prover.both(empty, if unknown { self.prover.either(self.prover.not(self.asking(builtin::NEEDS_DROP, member)), other) } else { other });
             }
         }
@@ -2311,7 +2338,7 @@ impl Verifier {
     mut method& sliced(inst: Inst) -> Origin {
         let spot = self.instance(inst).spot;
         let origin = self.exposed.try_index(spot.region).unwrap().origin;
-        if !origin.slice || spot.offset != 0 || origin.of != self.lowering.evaluator.types.all.try_index(inst.ty).unwrap().of {
+        if !origin.slice || spot.offset != 0 || !self.lowering.alike(origin.of, self.lowering.evaluator.types.all.try_index(inst.ty).unwrap().of) {
             self.lowering.fail(inst.at, "this run is not a slice of an array the items of which are followed");
         }
         origin
@@ -2343,7 +2370,7 @@ impl Verifier {
         self.rewrite(origin, count);
         let index = self.prover.fresh("index");
         let held = self.tag(self.tags(origin.array, origin.of), index);
-        self.assume(self.prover.all(index, self.prover.implies(self.within(origin, count, index), self.prover.equal(held, self.prover.natural(inst.number)))));
+        self.assume(self.prover.all(index, self.prover.implies(self.within(origin, count, index), self.prover.equal(held, self.code(origin.of, inst.number)))));
     }
 
     mut method& rehouse(inst: Inst) {
@@ -2351,7 +2378,7 @@ impl Verifier {
         self.write(slot, self.lowering.raw, self.prover.fresh("pointer"));
         let memory = self.behind_spot(slot);
         let holds = *self.lowering.evaluator.types.all.try_index(self.lowering.pointee(inst.ty)).unwrap();
-        let empty = self.prover.natural(inst.number);
+        let empty = self.code_of(inst.number);
         if holds.kind == TypeInfo::ARRAY_HEAD {
             let index = self.prover.fresh("index");
             self.assume(self.prover.all(index, self.prover.equal(self.tag(self.tags(memory, holds.of), index), empty)));
@@ -2363,7 +2390,7 @@ impl Verifier {
     mut method& asking(code: usize, of: usize) -> usize {
         let arguments = Vec(usize)::new();
         arguments.push(self.prover.natural(code));
-        arguments.push(self.prover.natural(of));
+        arguments.push(self.code_of(of));
         if self.asked.is_none() {
             self.asked = Option(usize)::some(self.prover.function("asked"));
         }
@@ -2482,9 +2509,9 @@ impl Verifier {
         let term = self.prover.fresh("element");
         let outer = self.exposed.try_index(whole.region).unwrap().origin;
         let run = info.kind == TypeInfo::ARRAY_HEAD && whole.offset == 0 && whole.region >= self.locals && self.exposed.try_index(whole.region).unwrap().shared && outer.of == 0;
-        let origin = Origin { array: whole, index: index, of: info.of, slice: inst.count == Inst::SLICED, size: self.reach(inst.ty), run: run };
+        let origin = Origin { array: whole, index: index, of: self.lowering.evaluator.erased(info.of), slice: inst.count == Inst::SLICED, size: self.reach(inst.ty), run: run };
         let low = self.prover.number(0);
-        if outer.slice && whole.offset == 0 && outer.of == info.of {
+        if outer.slice && whole.offset == 0 && self.lowering.alike(outer.of, info.of) {
             origin.array = outer.array;
             origin.index = self.prover.sum(outer.index, index);
             origin.size = outer.size;
@@ -2540,7 +2567,7 @@ impl Verifier {
         let kept: usize = 0;
         for i in 0..self.cells.len {
             let cell = self.cells[i];
-            if cell.kind == Cell::TAG && cell.ty == info.of && cell.region == array.region && cell.offset >= array.offset && cell.offset < array.offset + info.size {
+            if cell.kind == Cell::TAG && cell.region == array.region && cell.offset >= array.offset && cell.offset < array.offset + info.size && self.lowering.alike(cell.ty, info.of) {
                 alike = alike && (found.len == 0 || found[0].term == cell.term);
                 found.push(cell);
             } else {
@@ -2566,6 +2593,9 @@ impl Verifier {
     }
 
     mut method& figure(inst: Inst) -> usize {
+        if inst.ty == self.lowering.meta {
+            return self.prover.natural(self.lowering.evaluator.erased(inst.number) | (inst.count << 32));
+        }
         let value = Integer128 { low: inst.number.into_u64(), high: inst.count.into_u64() };
         if inst.ty == self.lowering.known.boolean { self.prover.truth(value.low != 0) } else { self.constant(value) }
     }

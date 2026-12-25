@@ -10,7 +10,7 @@ type Value = struct {
 } where {
     fact integer = self.kind == INTEGER <=> typeof(self.held) == Integer128;
     fact boolean = self.kind == BOOLEAN <=> typeof(self.held) == bool;
-    fact list = self.kind == LIST <=> typeof(self.held) == Span;
+    fact list = self.kind == LIST || self.kind == NAMED <=> typeof(self.held) == Span;
     fact instance = self.kind == STRUCT <=> typeof(self.held) == Instance;
     fact id = self.kind >= TYPE && self.kind != DIRECTORY && self.kind <= BUILTIN <=> typeof(self.held) == usize;
     fact directory = self.kind == DIRECTORY <=> typeof(self.held) == str;
@@ -28,6 +28,7 @@ impl Value {
     const MODULE = 8;
     const DIRECTORY = 9;
     const BUILTIN = 10;
+    const NAMED = 11;
 
     fn integer(value: Integer128) -> Self {
         Self { kind: INTEGER, held: value }
@@ -47,6 +48,10 @@ impl Value {
 
     fn list(start: usize, count: usize) -> Self {
         Self { kind: LIST, held: Span { start: start, count: count } }
+    }
+
+    fn named(span: Span) -> Self {
+        Self { kind: NAMED, held: span }
     }
 
     fn instance(of: usize, fields: usize) -> Self {
@@ -92,7 +97,7 @@ impl Value {
     }
 
     method span() -> Span {
-        if self.kind != LIST {
+        if self.kind != LIST && self.kind != NAMED {
             panic("a value of kind {self.kind} is not a list");
         }
         self.held as Span
