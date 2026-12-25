@@ -10,9 +10,15 @@ type Tables = struct {
 	motion: Table;
 	luma_dc: Table;
 	chroma_dc: Table;
-	short: Table;
-	long: Table;
+	short: array(u32, 2048);
+	long: array(u32, 1024);
 };
+
+fn flat(table: &Table, into: &mut array(u32, 2048), count: usize) {
+	for at in 0..count.min(2048) {
+		into[at] = table.entries[at & table.mask];
+	}
+}
 
 impl Tables {
 	fn new() -> Tables {
@@ -25,6 +31,14 @@ impl Tables {
 		let luma_dc = LUMA_DC;
 		let chroma_dc = CHROMA_DC;
 		let coefficients = COEFFICIENTS;
+		let short: array(u32, 2048) = [0; 2048];
+		let long: array(u32, 2048) = [0; 2048];
+		flat(&Table::of(&coefficients[0..672], 672, 11, 0), &mut short, 2048);
+		flat(&Table::of(&coefficients[0..672], 672, 10, 7), &mut long, 1024);
+		let tail: array(u32, 1024) = [0; 1024];
+		for at in 0..1024 {
+			tail[at] = long[at];
+		}
 		Tables {
 			address: Table::of(&address[0..105], 105, 11, 0),
 			intra_types: Table::of(&intra_types[0..6], 6, 2, 0),
@@ -34,8 +48,8 @@ impl Tables {
 			motion: Table::of(&motion[0..99], 99, 11, 0),
 			luma_dc: Table::of(&luma_dc[0..27], 27, 7, 0),
 			chroma_dc: Table::of(&chroma_dc[0..27], 27, 8, 0),
-			short: Table::of(&coefficients[0..672], 672, 11, 0),
-			long: Table::of(&coefficients[0..672], 672, 10, 7),
+			short: short,
+			long: tail,
 		}
 	}
 }

@@ -59,7 +59,10 @@ fn dc_difference(bits: &mut Bits, size: u32) -> i32 {
 
 fn coefficient(tables: &Tables, bits: &mut Bits) -> u32 {
 	bits.top_up();
-	let entry = if bits.peek(7) != 0 { tables.short.look(bits) } else { tables.long.look(bits) };
+	let entry = tables.short[bits.peek(11).into_usize() & 2047];
+	if entry == 0 {
+		entry = tables.long[bits.peek(17).into_usize() & 1023];
+	}
 	bits.skip(length(entry));
 	entry
 }
@@ -128,10 +131,14 @@ fn inter_block(
 			level = if bits.peek(2) == 3 { -1 } else { 1 };
 			bits.skip(2);
 		} else {
-			let entry = coefficient(tables, bits);
+			let entry = tables.short[bits.peek(11).into_usize() & 2047];
 			if entry == 0 {
-				return Option(usize)::None();
+				entry = tables.long[bits.peek(17).into_usize() & 1023];
+				if entry == 0 {
+					return Option(usize)::None();
+				}
 			}
+			bits.skip(length(entry));
 			run = value(entry) & 255;
 			if run == END_OF_BLOCK {
 				break;

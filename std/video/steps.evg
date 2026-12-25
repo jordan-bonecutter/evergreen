@@ -1,4 +1,7 @@
+use machine::lanes::*;
 use std::jpeg::block::ZIGZAG;
+use std::jpeg::memory::load_row;
+use std::jpeg::memory::store_row;
 use std::video::coefficients::cleared;
 use std::video::coefficients::inter_value;
 use std::video::coefficients::intra_value;
@@ -10,6 +13,8 @@ type Steps = struct {
 	non_intra: array(u8, 64);
 	intra_reciprocals: array(u32, 64);
 	inter_reciprocals: array(u32, 64);
+	inter_rows: array(i16, 64);
+	silent: u32;
 };
 
 fn reciprocal(quantiser: i32, weight: u8) -> u32 {
@@ -35,11 +40,19 @@ impl Steps {
 			non_intra: sequence.non_intra,
 			intra_reciprocals: [0; 64],
 			inter_reciprocals: [0; 64],
+			inter_rows: [0; 64],
+			silent: 0,
 		};
+		let lightest: u32 = 255;
 		for at in 0..64 {
 			steps.intra_reciprocals[at] = reciprocal(quantiser, steps.intra[at]);
 			steps.inter_reciprocals[at] = reciprocal(quantiser, steps.non_intra[at]);
+			lightest = lightest.min(steps.non_intra[at].into_u32());
+			steps.inter_rows[(ZIGZAG[at] & 63).into_usize()] = steps.inter_reciprocals[at]
+				.min(32767)
+				.into_i16();
 		}
+		steps.silent = quantiser.max(1).into_u32_trunc() * lightest.max(1);
 		steps
 	}
 
@@ -61,16 +74,31 @@ impl Steps {
 	method& inter_levels(coefficients: &array(i16, 64), levels: &mut array(i16, 64)) -> Option(
 		usize
 	) {
-		let last = Option(usize)::None();
+		let scaled: array(i16, 64) = [0; 64];
+		let any = u16x8::splat(0);
+		for row in 0..8 {
+			let value = load_row(coefficients, 8 * row);
+			let sign = shift_right_signed_words(value, 15);
+			let size = multiply_high_unsigned(
+				(value ^ sign) - sign,
+				load_row(&self.inter_rows, 8 * row),
+			);
+			let level = widen_low(narrow_words_unsigned(size, size));
+			store_row(&mut scaled, 8 * row, (level ^ sign) - sign);
+			any = any | level;
+		}
+		if any.low_half() | any.high_half() == 0 {
+			return Option(usize)::None();
+		}
+		let last: usize = 0;
 		for at in 0..64 {
-			let value = coefficients[(ZIGZAG[at] & 63).into_usize()];
-			let size = (magnitude(value) * self.inter_reciprocals[at].into_u64()) >> 16;
-			levels[at] = signed(size, value < 0);
-			if size != 0 {
-				last = Option(usize)::Some(at);
+			let level = scaled[(ZIGZAG[at] & 63).into_usize()];
+			levels[at] = level;
+			if level != 0 {
+				last = at;
 			}
 		}
-		last
+		Option(usize)::Some(last)
 	}
 
 	method& rebuild(levels: &array(i16, 64), last: usize, intra: bool, block: &mut array(i16, 64)) {
