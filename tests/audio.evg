@@ -5,7 +5,9 @@ use std::audio::Rate;
 use std::audio::flac::crc::Crc;
 use std::audio::flac::flac::decode_flac;
 use std::audio::wav::wav::decode_wav;
+use audio_files::fixtures::SMALL_MP3;
 use audio_files::fixtures::TINY_FLAC;
+use std::audio::mp3::mp3::decode_mp3;
 
 fn push_u16(to: &mut String, value: usize) {
 	to.push((value & 0xFF).into_u8());
@@ -259,8 +261,96 @@ fn flac() {
 	print("\n");
 }
 
+fn small_mp3() -> String {
+	let data = SMALL_MP3;
+	let copy = String::new();
+	copy.push_str(str { data: &data[0..1881], len: 1881 });
+	copy
+}
+
+fn mp3_summary(file: str) -> String {
+	let decoded = decode_mp3(file);
+	if decoded is Err {
+		return "{decoded.error()}";
+	}
+	let found = decoded.unwrap();
+	let pcm = found.audio.to_i16();
+	let total: i64 = 0;
+	for at in 0..pcm.samples.len {
+		total += pcm.samples[at].into_i64() * (at % 7 + 1).into_i64();
+	}
+	"{pcm.count} frames, {pcm.channels}, {pcm.rate}, {found.damaged} damaged, weighted sum {total}"
+}
+
+fn mp3() {
+	let file = small_mp3();
+	let text = file.as_str();
+	print("mp3: {mp3_summary(text)}\n");
+	print("mp3 empty: {mp3_summary("")}\n");
+	print("mp3 text: {mp3_summary("no frames here, only words")}\n");
+	print("mp3 cut in half: {mp3_summary(text.slice(0, text.len / 2))}\n");
+	print("mp3 layer II header: {mp3_summary(changed(text, 1, 0xF5).as_str())}\n");
+	let tagged = String::new();
+	tagged.push_str("ID3");
+	tagged.push(4);
+	tagged.push(0);
+	tagged.push(0);
+	tagged.push(0x7F);
+	tagged.push(0x7F);
+	tagged.push(0x7F);
+	tagged.push(0x7F);
+	tagged.push_str(text);
+	print("mp3 tag length lies: {mp3_summary(tagged.as_str())}\n");
+	let decoded: usize = 0;
+	let refused: usize = 0;
+	let samples: usize = 0;
+	for step in 0..text.len / 11 {
+		let outcome = decode_mp3(text.slice(0, step * 11));
+		if outcome is Err {
+			refused += 1;
+		} else {
+			decoded += 1;
+			samples += outcome.get().audio.count;
+		}
+	}
+	print(
+		"mp3 truncated at every eleventh length: {decoded} decode, {refused} refused, {samples} frames in all\n"
+	);
+	let state: u64 = 0x5DEECE66D;
+	let clean: usize = 0;
+	let damaged: usize = 0;
+	let refusals: usize = 0;
+	for round in 0..300 {
+		state = state ^ (state << 13);
+		state = state ^ (state >> 7);
+		state = state ^ (state << 17);
+		let mutated = changed(
+			text,
+			(state % 1881).into_usize_trunc(),
+			(state >> 32).into_u8_trunc(),
+		);
+		let again = changed(
+			mutated.as_str(),
+			((state >> 16) % 1881).into_usize_trunc(),
+			(state >> 40).into_u8_trunc(),
+		);
+		let outcome = decode_mp3(again.as_str());
+		if outcome is Err {
+			refusals += 1;
+		} else if outcome.get().damaged > 0 {
+			damaged += 1;
+		} else {
+			clean += 1;
+		}
+	}
+	print(
+		"300 mp3 files with two bytes changed: {clean} decode cleanly, {damaged} with damaged frames silenced, {refusals} refused\n"
+	);
+}
+
 fn main() {
 	core();
 	wav();
 	flac();
+	mp3();
 }

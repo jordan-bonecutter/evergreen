@@ -1,0 +1,134 @@
+use std::audio::Bits;
+
+const SLEN: array(u64, 32) = [
+	0, 0, 0, 0, 3, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4,
+	0, 1, 2, 3, 0, 1, 2, 3, 1, 2, 3, 1, 2, 3, 2, 3,
+];
+
+const PARTS: array(usize, 72) = [
+	6, 5, 5, 5, 9, 9, 9, 9, 6, 9, 9, 9,
+	6, 5, 7, 3, 9, 9, 12, 6, 6, 9, 12, 6,
+	11, 10, 0, 0, 18, 18, 0, 0, 15, 18, 0, 0,
+	7, 7, 7, 0, 12, 12, 12, 0, 6, 15, 12, 0,
+	6, 6, 6, 3, 12, 9, 9, 6, 6, 12, 9, 6,
+	8, 8, 5, 0, 15, 12, 9, 0, 6, 18, 9, 0,
+];
+
+type Scales = struct {
+	factors: array(i32, 40);
+	illegal: u64;
+	preflag: bool;
+};
+
+impl Scales {
+	fn empty() -> Scales {
+		Scales { factors: [0; 40], illegal: 0, preflag: false }
+	}
+
+	fn mpeg1(bits: &mut Bits, granule: &Granule, share: u32, earlier: &Scales) -> Scales {
+		let slen = SLEN;
+		let first = slen[granule.compress.min(15)];
+		let second = slen[16 + granule.compress.min(15)];
+		let scales = Scales::empty();
+		scales.preflag = granule.preflag;
+		let at: usize = 0;
+		if granule.block == 2 {
+			let early: usize = if granule.mixed { 17 } else { 18 };
+			for step in 0..early {
+				if at < 40 {
+					scales.factors[at] = bits.read(first.min(32)).into_i32_bits();
+				}
+				at += 1;
+			}
+			for step in 0..18 {
+				if at < 40 {
+					scales.factors[at] = bits.read(second.min(32)).into_i32_bits();
+				}
+				at += 1;
+			}
+			return scales;
+		}
+		for part in 0..4 {
+			let count: usize = if part == 0 { 6 } else { 5 };
+			let width = if part < 2 { first } else { second };
+			let kept = share & (8 >> part.into_u32()) != 0;
+			for step in 0..count {
+				if at < 40 {
+					scales.factors[at] = if kept {
+						earlier.factors[at]
+					} else {
+						bits.read(width.min(32)).into_i32_bits()
+					};
+				}
+				at += 1;
+			}
+		}
+		scales
+	}
+
+	fn lsf(bits: &mut Bits, granule: &Granule, intensity_right: bool) -> Scales {
+		let shape: usize = if granule.block != 2 { 0 } else if granule.mixed { 2 } else { 1 };
+		let compress = granule.compress;
+		let widths: array(usize, 4) = [0; 4];
+		let row: usize = 0;
+		let scales = Scales::empty();
+		if intensity_right {
+			let half = compress / 2;
+			if half < 180 {
+				widths = split(half, 6, 6, 0);
+				row = 3;
+			} else if half < 244 {
+				widths = split(half - 180, 4, 4, 0);
+				row = 4;
+			} else {
+				widths = split(half - 244, 3, 0, 0);
+				row = 5;
+			}
+		} else if compress < 400 {
+			widths = split(compress, 5, 4, 4);
+		} else if compress < 500 {
+			widths = split(compress - 400, 5, 4, 0);
+			row = 1;
+		} else {
+			widths = split(compress - 500, 3, 0, 0);
+			row = 2;
+			scales.preflag = true;
+		}
+		let parts = PARTS;
+		let at: usize = 0;
+		for part in 0..4 {
+			let count = parts[row.min(5) * 12 + shape * 4 + part];
+			let width = widths[part].min(31);
+			for step in 0..count {
+				if at < 40 {
+					let value = bits.read(width.into_u64());
+					scales.factors[at] = value.into_i32_bits();
+					if width > 0 && value.into_u64() == (1 << width.into_u64()) - 1 {
+						scales.illegal = scales.illegal | (1 << at.into_u64());
+					}
+				}
+				at += 1;
+			}
+		}
+		scales
+	}
+}
+
+fn split(value: usize, first: usize, second: usize, third: usize) -> array(usize, 4) {
+	let widths: array(usize, 4) = [0; 4];
+	let rest = value;
+	if third != 0 {
+		widths[3] = rest % third;
+		rest = rest / third;
+	}
+	if second != 0 {
+		widths[2] = rest % second;
+		rest = rest / second;
+	}
+	if first != 0 {
+		widths[1] = rest % first;
+		rest = rest / first;
+	}
+	widths[0] = rest;
+	widths
+}

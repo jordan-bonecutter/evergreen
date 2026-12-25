@@ -1,0 +1,35 @@
+type Synthesis = struct {
+	ring: array(f32, 1024);
+	offset: usize;
+};
+
+impl Synthesis {
+	fn new() -> Synthesis {
+		Synthesis { ring: [0.0; 1024], offset: 0 }
+	}
+
+	mut method& run(subbands: &array(f32, 576), tables: &Tables, out: &mut array(f32, 576)) {
+		for slot in 0..18 {
+			let offset = (self.offset + 1024 - 64) & 1023;
+			self.offset = offset;
+			for i in 0..64 {
+				let sum: f32 = 0.0;
+				for k in 0..32 {
+					sum = sum + tables.synthesis[i * 32 + k] * subbands[slot * 32 + k];
+				}
+				self.ring[(offset + i) & 1023] = sum;
+			}
+			for j in 0..32 {
+				let sum: f32 = 0.0;
+				for i in 0..8 {
+					sum = sum
+						+ tables.window[64 * i + j] * self.ring[(offset + 128 * i + j) & 1023];
+					sum = sum
+						+ tables.window[64 * i + 32 + j]
+							* self.ring[(offset + 128 * i + 96 + j) & 1023];
+				}
+				out[slot * 32 + j] = sum;
+			}
+		}
+	}
+}

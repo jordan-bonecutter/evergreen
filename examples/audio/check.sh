@@ -50,4 +50,21 @@ if command -v flac > /dev/null; then
 		same "$file" 0
 	done
 fi
-echo "audio ok: WAV and FLAC decode sample for sample like ffmpeg, and every FLAC's MD5 matches"
+ffmpeg -loglevel error -y -f lavfi -i "aevalsrc='if(lt(mod(t,0.25),0.01),sin(2*PI*3000*t),0)+0.1*sin(2*PI*200*t)|0.3*random(0)*lt(mod(t,0.3),0.02)':s=44100:d=2" -c:a pcm_s16le clicks.wav
+make -ac 2 -c:a libmp3lame -b:a 128k lame128.mp3
+make -ac 1 -ar 22050 -c:a libmp3lame -b:a 48k lame22.mp3
+make -ac 2 -ar 8000 -c:a libmp3lame -b:a 16k lame8.mp3
+ffmpeg -loglevel error -y -i clicks.wav -c:a libmp3lame -q:a 0 clicks.mp3
+for file in lame128.mp3 lame22.mp3 lame8.mp3 clicks.mp3; do
+	same "$file" 1
+done
+if command -v lame > /dev/null; then
+	lame --silent -p -b 160 clicks.wav protected.mp3
+	lame --silent -m s --resample 24 -b 64 clicks.wav split24.mp3
+	lame --silent -m j -b 320 s16.wav joint320.mp3
+	lame --silent -V 2 s16.wav variable.mp3
+	for file in protected.mp3 split24.mp3 joint320.mp3 variable.mp3; do
+		same "$file" 1
+	done
+fi
+echo "audio ok: WAV and FLAC decode sample for sample like ffmpeg, every FLAC's MD5 matches, and MP3 is within 1 of ffmpeg's samples"

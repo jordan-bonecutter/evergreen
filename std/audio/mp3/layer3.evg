@@ -1,0 +1,190 @@
+use std::audio::Bits;
+
+type Layer3 = struct {
+	tables: Tables;
+	channels: array(Channel, 2);
+	reservoir: String;
+	damaged: usize;
+	subbands: array(f32, 576);
+	output: array(f32, 576);
+	pcm: array(f32, 1152);
+};
+
+impl Layer3 {
+	fn new() -> Layer3 {
+		Layer3 {
+			tables: Tables::new(),
+			channels: [Channel::new(), Channel::new()],
+			reservoir: String::new(),
+			damaged: 0,
+			subbands: [0.0; 576],
+			output: [0.0; 576],
+			pcm: [0.0; 1152],
+		}
+	}
+
+	mut method& frame(frame: Frame, out: &mut Vec<f32>) {
+		let header = frame.header;
+		let check: usize = if header.protected { 2 } else { 0 };
+		let skip = 4 + check;
+		let side = frame.body.try_after(skip);
+		let main = frame.body.try_after(skip + header.side_length());
+		if side is None || main is None {
+			self.damaged += 1;
+			self.silence(header, out);
+			return;
+		}
+		let bits = Bits::over((side as Some));
+		let pointer: u64 = if header.lsf { 8 } else { 9 };
+		let begin = bits.read(pointer.min(9)).into_usize();
+		let private: u64 = if header.lsf {
+			header.channels.into_u64()
+		} else if header.channels == 1 {
+			5
+		} else {
+			3
+		};
+		bits.read(private.min(5));
+		let shares: array(u32, 2) = [0; 2];
+		if !header.lsf {
+			for channel in 0..header.channels {
+				shares[channel.min(1)] = bits.read(4);
+			}
+		}
+		let mid_side_only = header.mode == Header::JOINT && header.extension == Header::MID_SIDE;
+		let granules: array(Granule, 4) = [
+			Granule::blank(),
+			Granule::blank(),
+			Granule::blank(),
+			Granule::blank(),
+		];
+		let valid = true;
+		for granule in 0..header.granules() {
+			for channel in 0..header.channels {
+				let parsed = Granule::parse(&mut bits, header.rate, header.lsf, mid_side_only);
+				if parsed is None {
+					valid = false;
+				} else {
+					granules[(granule * 2 + channel).min(3)] = (parsed as Some);
+				}
+			}
+		}
+		let buffer = String::new();
+		let held = self.reservoir.as_str();
+		let enough = begin <= held.len;
+		if enough {
+			buffer.push_str(held.after(held.len - begin));
+		}
+		buffer.push_str((main as Some));
+		self.keep((main as Some));
+		if !valid || !enough {
+			if !valid {
+				self.damaged += 1;
+			}
+			self.silence(header, out);
+			return;
+		}
+		let data = buffer.as_str();
+		let cursor: u64 = 0;
+		for granule in 0..header.granules() {
+			for channel in 0..header.channels {
+				let which = channel.min(1);
+				let info = granules[(granule * 2 + channel).min(3)];
+				let bits = Bits::from_bit(data, cursor);
+				let limit = cursor + info.length.into_u64();
+				let scales = if header.lsf {
+					Scales::lsf(
+						&mut bits,
+						&info,
+						header.extension & Header::INTENSITY != 0 && which == 1,
+					)
+				} else {
+					let share = if granule == 1 { shares[which] } else { 0 };
+					Scales::mpeg1(&mut bits, &info, share, &self.channels[which].scales)
+				};
+				let powers = exponents(&info, &scales, header.rate);
+				spectrum(
+					&mut bits,
+					cursor % 8 + info.length.into_u64(),
+					&info,
+					&powers,
+					&self.tables,
+					&mut self.channels[which].lines,
+				);
+				self.channels[which].scales = scales;
+				cursor = limit;
+			}
+			if header.channels == 2 && header.mode == Header::JOINT {
+				let right = granules[(granule * 2 + 1).min(3)];
+				let stereo = Stereo {
+					mid_side: header.extension & Header::MID_SIDE != 0,
+					lsf: header.lsf,
+					rate: header.rate,
+				};
+				let (first, second) = (&mut self.channels[0], &mut self.channels[1]);
+				if header.extension & Header::INTENSITY != 0 {
+					stereo.apply(
+						&mut first.lines,
+						&mut second.lines,
+						&right,
+						&second.scales,
+						&self.tables,
+					);
+				} else if stereo.mid_side {
+					mid_side(&mut first.lines, &mut second.lines, 0, 576, false);
+				}
+			}
+			for channel in 0..header.channels {
+				let info = granules[(granule * 2 + channel).min(3)];
+				self.finish(channel.min(1), &info, header.rate);
+			}
+			self.emit(header.channels, out);
+		}
+	}
+
+	mut method& finish(channel: usize, info: &Granule, rate: usize) where channel < 2 && rate < 9 {
+		reorder(&mut self.channels[channel].lines, info, rate);
+		antialias(&mut self.channels[channel].lines, info, &self.tables);
+		hybrid(
+			&self.channels[channel].lines,
+			info,
+			&self.tables,
+			&mut self.channels[channel].overlap,
+			&mut self.subbands,
+		);
+		self.channels[channel].synthesis.run(&self.subbands, &self.tables, &mut self.output);
+		for at in 0..576 {
+			self.pcm[at * 2 + channel] = self.output[at];
+		}
+	}
+
+	mut method& emit(channels: usize, out: &mut Vec<f32>) {
+		for at in 0..576 {
+			out.push(self.pcm[at * 2]);
+			if channels == 2 {
+				out.push(self.pcm[at * 2 + 1]);
+			}
+		}
+	}
+
+	mut method& silence(header: Header, out: &mut Vec<f32>) {
+		let quiet = Granule::blank();
+		for granule in 0..header.granules() {
+			for channel in 0..header.channels {
+				self.channels[channel.min(1)].lines = [0.0; 576];
+				self.finish(channel.min(1), &quiet, header.rate);
+			}
+			self.emit(header.channels, out);
+		}
+	}
+
+	mut method& keep(main: str) {
+		self.reservoir.push_str(main);
+		let held = self.reservoir.as_str();
+		if held.len > 4096 {
+			let kept = String::new();
+			kept.push_str(held.after(held.len - 1024));
+			self.reservoir = kept;
+		}
+	}
+}

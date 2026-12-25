@@ -1,0 +1,142 @@
+fn reorder(lines: &mut array(f32, 576), granule: &Granule, rate: usize) where rate < 9 {
+	if granule.block != 2 {
+		return;
+	}
+	let start: usize = if !granule.mixed { 0 } else if rate == 8 { 72 } else { 36 };
+	let spare: array(f32, 576) = [0.0; 576];
+	for band in granule.short_start()..13 {
+		if start >= 576 {
+			return;
+		}
+		let length = short_band(rate, band);
+		for line in 0..length {
+			for window in 0..3 {
+				let from = start + window * length + line;
+				let to = 3 * line + window;
+				if from < 576 && to < 576 {
+					spare[to] = lines[from];
+				}
+			}
+		}
+		for at in 0..3 * length {
+			if at < 576 - start {
+				lines[start + at] = spare[at];
+			}
+		}
+		start += 3 * length;
+	}
+}
+
+fn antialias(lines: &mut array(f32, 576), granule: &Granule, tables: &Tables) {
+	if granule.block == 2 && !granule.mixed {
+		return;
+	}
+	let bounds: usize = if granule.block == 2 { 1 } else { 31 };
+	for subband in 1..bounds + 1 {
+		let middle = 18 * subband;
+		for i in 0..8 {
+			if middle < 576 && middle + i < 576 && i + 1 <= middle {
+				let low = lines[middle - 1 - i];
+				let high = lines[middle + i];
+				lines[middle - 1 - i] = low * tables.cs[i] - high * tables.ca[i];
+				lines[middle + i] = high * tables.cs[i] + low * tables.ca[i];
+			}
+		}
+	}
+}
+
+fn last_subband(lines: &array(f32, 576)) -> usize {
+	for step in 0..90 {
+		let from = 570 - 6 * step;
+		for k in 0..6 {
+			if lines[from + k] != 0.0 {
+				return from / 18 + 1;
+			}
+		}
+	}
+	2
+}
+
+fn long_block(
+	lines: &array(f32, 576),
+	subband: usize,
+	window: usize,
+	tables: &Tables,
+	overlap: &mut array(f32, 576),
+	out: &mut array(f32, 576),
+) where subband < 32 && window < 4 {
+	let base = subband * 18;
+	for i in 0..36 {
+		let sum: f32 = 0.0;
+		for k in 0..18 {
+			sum = sum + lines[base + k] * tables.long_cosines[i * 18 + k];
+		}
+		let shaped = sum * tables.windows[window * 36 + i];
+		if i < 18 {
+			out[i * 32 + subband] = shaped + overlap[base + i];
+		} else {
+			overlap[base + i - 18] = shaped;
+		}
+	}
+}
+
+fn short_block(
+	lines: &array(f32, 576),
+	subband: usize,
+	tables: &Tables,
+	overlap: &mut array(f32, 576),
+	out: &mut array(f32, 576),
+) where subband < 32 {
+	let base = subband * 18;
+	let shaped: array(f32, 36) = [0.0; 36];
+	for window in 0..3 {
+		for i in 0..12 {
+			let sum: f32 = 0.0;
+			for k in 0..6 {
+				sum = sum + lines[base + 3 * k + window] * tables.short_cosines[i * 6 + k];
+			}
+			shaped[6 + 6 * window + i] = shaped[6 + 6 * window + i] + sum * tables.windows[72 + i];
+		}
+	}
+	for i in 0..18 {
+		out[i * 32 + subband] = shaped[i] + overlap[base + i];
+		overlap[base + i] = shaped[18 + i];
+	}
+}
+
+fn hybrid(
+	lines: &array(f32, 576),
+	granule: &Granule,
+	tables: &Tables,
+	overlap: &mut array(f32, 576),
+	out: &mut array(f32, 576),
+) {
+	let limit = last_subband(lines).min(32);
+	let long_end: usize = if granule.block != 2 { limit } else if granule.mixed { 2 } else { 0 };
+	for subband in 0..32 {
+		if subband >= limit {
+			for i in 0..18 {
+				out[i * 32 + subband] = overlap[subband * 18 + i];
+				overlap[subband * 18 + i] = 0.0;
+			}
+		} else if subband < long_end {
+			let window: usize = if granule.mixed && subband < 2 {
+				0
+			} else {
+				granule.block.into_usize()
+			};
+			long_block(lines, subband, window, tables, overlap, out);
+		} else {
+			short_block(lines, subband, tables, overlap, out);
+		}
+	}
+	for slot in 0..18 {
+		if slot % 2 == 1 {
+			for subband in 0..32 {
+				if subband % 2 == 1 {
+					out[slot * 32 + subband] = out[slot * 32 + subband].neg();
+				}
+			}
+		}
+	}
+}

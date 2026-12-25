@@ -1,0 +1,80 @@
+const BITRATES: array(u32, 32) = [
+	0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0,
+	0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0,
+];
+const RATES: array(u32, 9) = [44100, 48000, 32000, 22050, 24000, 16000, 11025, 12000, 8000];
+
+type Header = struct {
+	lsf: bool;
+	protected: bool;
+	rate: usize;
+	length: usize;
+	channels: usize;
+	mode: u32;
+	extension: u32;
+} where {
+	fact sane = self.rate < 9 && 1 <= self.channels && self.channels <= 2 && self.length >= 4;
+};
+
+impl Header {
+	const JOINT: u32 = 1;
+	const MID_SIDE: u32 = 2;
+	const INTENSITY: u32 = 1;
+
+	fn parse(word: u32) -> Option(Header) {
+		if word >> 21 != 0x7FF {
+			return Option(Header)::None();
+		}
+		let version = (word >> 19) & 3;
+		let layer = (word >> 17) & 3;
+		let bitrate = ((word >> 12) & 15).into_usize();
+		let frequency = ((word >> 10) & 3).into_usize();
+		let padding = ((word >> 9) & 1).into_usize();
+		let mode = (word >> 6) & 3;
+		if version == 1 || layer != 1 || bitrate == 0 || bitrate == 15 || frequency == 3 {
+			return Option(Header)::None();
+		}
+		let lsf = version != 3;
+		let rate = if version == 3 {
+			frequency
+		} else if version == 2 {
+			frequency + 3
+		} else {
+			frequency + 6
+		};
+		let bitrates = BITRATES;
+		let rates = RATES;
+		let kilobits = bitrates[if lsf { bitrate + 16 } else { bitrate }].into_usize();
+		let hertz = rates[rate].into_usize();
+		let scale: usize = if lsf { 72000 } else { 144000 };
+		let length = scale * kilobits / hertz.max(1) + padding;
+		Option(Header)::Some(Header {
+			lsf: lsf,
+			protected: (word >> 16) & 1 == 0,
+			rate: rate,
+			length: length.max(4),
+			channels: if mode == 3 { 1 } else { 2 },
+			mode: mode,
+			extension: (word >> 4) & 3,
+		})
+	}
+
+	method& hertz() -> u32 {
+		let rates = RATES;
+		rates[self.rate]
+	}
+
+	method& granules() -> usize {
+		if self.lsf { 1 } else { 2 }
+	}
+
+	method& side_length() -> usize {
+		if self.lsf {
+			if self.channels == 1 { 9 } else { 17 }
+		} else if self.channels == 1 {
+			17
+		} else {
+			32
+		}
+	}
+}
