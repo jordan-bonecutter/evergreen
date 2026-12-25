@@ -25,10 +25,12 @@ else
 fi
 dexdump=$(ls "${ANDROID_HOME:-$HOME/Android/Sdk}"/build-tools/*/dexdump 2> /dev/null | tail -1 || true)
 if [ -n "$dexdump" ]; then
-	(cd "$here" && "$compiler" door.evg --root "$root" ${CHECK:+--check} -o "$out/door")
-	"$out/door" > "$out/door.dex"
-	"$dexdump" "$out/door.dex" | grep -E "^ +(Class descriptor|Superclass|#[0-9]|name|type|access) +:" | cmp - "$here/door.txt"
-	echo "android_jni ok: the activity compiles for arm64 and dexdump reads the class the compiler wrote"
+	for class in door listener started; do
+		(cd "$here" && "$compiler" "$class.evg" --root "$root" ${CHECK:+--check} -o "$out/$class")
+		"$out/$class" > "$out/$class.dex"
+		"$dexdump" "$out/$class.dex" | grep -E "^ +(Class descriptor|Superclass|#[0-9]|name|type|access) +:" | cmp - "$here/$class.txt"
+	done
+	echo "android_jni ok: the activity compiles for arm64 and dexdump reads the classes the compiler wrote"
 else
 	echo "android_jni compiles; the dex file is not read back: no dexdump"
 fi
