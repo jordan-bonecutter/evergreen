@@ -276,7 +276,7 @@ every node of an app that should look the same natively.
 
 | `Style` | | CSS |
 |---|---|---|
-| `row()`, `column()` | the main axis | `flex-direction` |
+| `row()`, `column()`, `stack()` | the flow, `Flow::Row`, `Column` or `Stack`: items along the main axis, or all on one another (see Stacks) | `flex-direction`; a stack `display:grid`, each child `grid-area:1/1` |
 | `gap(px)`, `padding(px)` | between items, inside the edge | `gap`, `padding` |
 | `width(px)`, `height(px)` | fixed; otherwise the content's size | `width`, `height` |
 | `grow()` | an equal share of the main axis left over | `flex:1 1 0; min-width:0` |
@@ -287,10 +287,47 @@ every node of an app that should look the same natively.
 | `colour(c)`, `font_size(px)` | the node's own text; nothing is inherited | `color`, `font-size` |
 | `face(Face { family, weight })` | the node's own text in that face; without one, the platform's font | `font-family` (quoted), `font-weight`; without one, `var(--evergreen-font,system-ui)` and 400 |
 | `clip()` | children are cut at the edge | `overflow:hidden` |
+| `offset(x, y)` | the node and its children drawn and hit that far away; layout does not move | `transform:translate(x,y)` |
+| `opacity(o)` | the node and its children drawn at `o`, 0 to 1 (see Stacks) | `opacity` |
 
 A node's text is one line before its children, measured with the font. No
 wrapping, margins, borders, min/max sizes, absolute positions or wrapping
 rows; the DOM's font is the browser's, so text widths differ there.
+
+### Stacks
+
+In a `stack()` every child, and the node's text, gets the whole content box,
+and later children are drawn on top. The stack's own `justify` places each
+of them across (`Start` left) and its `align` down (`Start` top); `Stretch`
+fills a child without a fixed size that way. A child's own `justify` and
+`align` place only its content, so a child that wants its own corner takes
+`grow()`, which fills the box, and places its content with them. Unless
+fixed, a stack is as big as its biggest child, plus padding. On the web the
+stack writes `justify-items` and `align-items`, and a growing child
+`justify-self:stretch; align-self:stretch`.
+
+`offset(x, y)` moves where a node and its children are drawn and hit, and
+so the origin a drag is measured from, but not where its siblings go or how
+big its parent is.
+
+`opacity(o)` multiplies `o` into the alpha of every quad of the node and its
+children: fills, text, icons and images, each on its own, and nested
+opacities multiply. That is not CSS `opacity`, which draws the subtree and
+then fades the picture: where a subtree's quads overlap, a card's background
+shows through the edges of its text natively but not on the web.
+
+A press goes to the topmost node under it that has a handler other than
+`every`'s tick, and to the nodes holding it; a later child is above an
+earlier one, so in a stack the topmost child with such a handler under the
+point takes the press, and the children below it get nothing. A toast with
+no handler lets a press through to the button below; a dialog over a page
+takes every press by giving a full backdrop an `on_click`. Drags and holds
+are found the same way. On the web every node inside a stack is written
+with `pointer-events:auto` if it has such a handler and `pointer-events:none`
+if not, so the browser finds the same node (`examples/ui/layers`, where
+`run.mjs` passes a press on a node without pointer events to the one
+beneath it, an earlier stacked sibling itself or a parent, never a sibling's
+child; `examples/ui_native/layers.evg`).
 
 ### Faces
 
@@ -497,7 +534,9 @@ SIL Open Font License 1.1 (`LICENSE-LiberationSans`).
 
 `layout.under<M>(&page, x, y)` gives the handlers of every box under the
 point, outermost first, each a `Target` with its message, its node's
-number in the tree's order and its box's origin; later siblings are on top.
+number in the tree's order and its box's origin; later siblings are on top,
+and only the topmost child with a handler under the point is looked into
+(see Stacks).
 `layout.hit<M>(&page, x, y, On::Click())` is the last of them that handles
 the event, with an `Event` whose `target` is that number, ready for
 `App::update`.

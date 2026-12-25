@@ -1,0 +1,228 @@
+use screen::Screen;
+use std::font::font::Font;
+use std::fs::read_file;
+use std::time::duration::Milliseconds;
+use std::time::instant::Instant;
+use std::ui::align::Align;
+use std::ui::axis::Axis;
+use std::ui::colour::Colour;
+use std::ui::event::Event;
+use std::ui::gesture::Gestures;
+use std::ui::native::faces::Faces;
+use std::ui::native::loaded::Loaded;
+use std::ui::native::rect::Rect;
+use std::ui::node::Node;
+use std::ui::on::On;
+use std::ui::paint::Paint;
+use std::ui::style::Style;
+use std::ui::style::written;
+
+type Html = Node<usize>;
+
+fn number(value: f32) -> String {
+	let text = String::new();
+	written(&mut text, value);
+	text
+}
+
+fn shown(rect: Rect) -> String {
+	"{number(rect.x)},{number(rect.y)} {number(rect.width)}x{number(rect.height)}"
+}
+
+fn boxed(width: f32, height: f32) -> Html {
+	Html::div().style(Style::new().width(width).height(height))
+}
+
+fn told(what: String, answer: Option<(usize, Event)>) {
+	if answer is None {
+		print("  {what}: nothing\n");
+		return;
+	}
+	let (message, event) = answer.unwrap();
+	print("  {what}: {message} {event.kind} on {event.target}");
+	if event.drag is Some {
+		let drag = *event.drag.get();
+		print(
+			" at {number(drag.x)},{number(drag.y)} from {number(drag.from_x)},{number(drag.from_y)}"
+		);
+	}
+	print("\n");
+}
+
+fn laid(title: str, page: &Html, screen: &mut Screen, faces: &mut Faces) {
+	screen.frame<usize>(page, faces);
+	print("{title}\n");
+	for at in 1..screen.layout.boxes.len {
+		print("  box {at}: {shown(screen.layout.boxes[at].rect)}\n");
+	}
+}
+
+fn tapped(page: &Html, screen: &Screen, x: f32, y: f32) {
+	told("tap {number(x)},{number(y)}", screen.layout.hit<usize>(page, x, y, On::Click()));
+}
+
+fn dragged(page: &Html, screen: &Screen, x: f32, y: f32, to_x: f32) {
+	let gestures = Gestures<usize>::new();
+	gestures.press(0, x, y, Instant { nanoseconds: 0 }, screen.layout.under<usize>(page, x, y));
+	told("drag {number(x)},{number(y)} to {number(to_x)}", gestures.move(0, to_x, y));
+}
+
+fn main() {
+	let file = read_file("LiberationSans-Regular.ttf").expect("the font is beside the program");
+	let faces = Faces::new(
+		Font::parse(file.as_str()).expect("the font parses"),
+		Vec<Loaded>::new(),
+	);
+	let screen = Screen::new(300, 200);
+
+	laid(
+		"a stack is as big as its biggest child and its padding",
+		&Html::div().with(
+			Html::div()
+				.style(Style::new().stack().padding(5.0))
+				.with(boxed(40.0, 20.0))
+				.with(boxed(60.0, 10.0))
+		),
+		&mut screen,
+		&mut faces,
+	);
+	laid(
+		"the stack's justify and align place every child",
+		&Html::div().with(
+			Html::div()
+				.style(
+					Style::new()
+						.stack()
+						.width(200.0)
+						.height(100.0)
+						.justify(Align::Center())
+						.align(Align::End())
+				)
+				.with(boxed(40.0, 20.0))
+				.with(boxed(60.0, 10.0))
+				.with(Html::div().style(Style::new().height(10.0)))
+		),
+		&mut screen,
+		&mut faces,
+	);
+	laid(
+		"a stretched stack fills a child without a fixed size",
+		&Html::div().with(
+			Html::div()
+				.style(
+					Style::new()
+						.stack()
+						.width(200.0)
+						.height(100.0)
+						.justify(Align::Stretch())
+						.align(Align::Center())
+				)
+				.with(Html::div().style(Style::new().height(10.0)))
+				.with(boxed(40.0, 20.0))
+		),
+		&mut screen,
+		&mut faces,
+	);
+	laid(
+		"a growing child fills the stack and places its own content",
+		&Html::div().with(
+			Html::div()
+				.style(Style::new().stack().width(200.0).height(100.0).justify(Align::Center()))
+				.with(
+					Html::div()
+						.style(Style::new().grow().justify(Align::End()).align(Align::End()))
+						.with(boxed(20.0, 20.0))
+				)
+		),
+		&mut screen,
+		&mut faces,
+	);
+
+	let offset = Html::div()
+		.style(Style::new().column())
+		.with(boxed(50.0, 20.0))
+		.with(
+			boxed(50.0, 20.0)
+				.style(Style::new().width(50.0).height(20.0).offset(10.0, 5.0))
+				.on_click(2)
+				.on_drag(Axis::Row(), 4)
+				.with(boxed(10.0, 10.0))
+		)
+		.with(boxed(50.0, 20.0).on_click(3));
+	laid(
+		"an offset moves a node and its children, not its siblings",
+		&offset,
+		&mut screen,
+		&mut faces,
+	);
+	tapped(&offset, &screen, 55.0, 27.0);
+	tapped(&offset, &screen, 5.0, 22.0);
+	tapped(&offset, &screen, 15.0, 42.0);
+	dragged(&offset, &screen, 20.0, 30.0, 40.0);
+
+	let toast = Html::div().with(
+		Html::div()
+			.style(Style::new().stack().width(200.0).height(100.0))
+			.with(boxed(200.0, 100.0).on_click(1))
+			.with(
+				Html::div()
+					.style(Style::new().grow().align(Align::End()))
+					.every(Milliseconds { count: 1000 }, 9)
+					.with(Html::span("saved"))
+			)
+	);
+	laid("a toast without a press handler over a button", &toast, &mut screen, &mut faces);
+	tapped(&toast, &screen, 100.0, 50.0);
+
+	let dialog = Html::div().with(
+		Html::div()
+			.style(Style::new().stack().width(200.0).height(100.0))
+			.with(boxed(200.0, 100.0).on_click(1).on_drag(Axis::Row(), 5))
+			.with(
+				Html::div()
+					.style(Style::new().grow().justify(Align::Center()).align(Align::Center()))
+					.on_click(2)
+					.with(boxed(80.0, 40.0))
+			)
+	);
+	laid("a dialog with a backdrop over a button", &dialog, &mut screen, &mut faces);
+	tapped(&dialog, &screen, 10.0, 10.0);
+	tapped(&dialog, &screen, 100.0, 50.0);
+	dragged(&dialog, &screen, 10.0, 10.0, 40.0);
+
+	let faded = Html::div()
+		.with(
+			Html::div()
+				.style(
+					Style::new()
+						.width(60.0)
+						.height(40.0)
+						.opacity(0.5)
+						.background(Paint::Solid(Colour::rgb(200, 100, 0)))
+				)
+				.with(
+					Html::div().style(
+						Style::new()
+							.width(20.0)
+							.height(20.0)
+							.opacity(0.5)
+							.background(Paint::Solid(Colour::rgb(0, 0, 255)))
+					)
+				)
+				.with(Html::span("i").style(Style::new().colour(Colour::BLACK)))
+		)
+		.with(
+			Html::div().style(
+				Style::new()
+					.width(20.0)
+					.height(20.0)
+					.background(Paint::Solid(Colour::rgb(10, 20, 30)))
+			)
+		);
+	screen.frame<usize>(&faded, &mut faces);
+	print("opacity multiplies into each quad of the subtree\n");
+	for quad in 0..screen.batch.vertices.len / 4 {
+		let colour = screen.batch.vertices[4 * quad].colour;
+		print("  quad {quad}: {colour.red} {colour.green} {colour.blue} {colour.alpha}\n");
+	}
+}

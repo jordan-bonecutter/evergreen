@@ -62,6 +62,22 @@ class Element {
         captures.set(pointer, this);
         say(`capture ${pointer} on ${this.name}`);
     }
+    get takesPointer() {
+        const said = /pointer-events:(\w+)/.exec(this.attributes.get('style') ?? '')?.[1];
+        return said ? said !== 'none' : this.parentNode?.takesPointer ?? true;
+    }
+    get beneath() {
+        const parent = this.parentNode;
+        if (!parent) return [];
+        const siblings = parent.childNodes.filter((node) => node.nodeType === 1);
+        const grid = /display:grid/.test(parent.attributes.get('style') ?? '');
+        return [...(grid ? siblings.slice(0, siblings.indexOf(this)).reverse() : []), parent, ...parent.beneath];
+    }
+    get hit() {
+        const found = [this, ...this.beneath].find((node) => node.takesPointer) ?? this;
+        if (found !== this) say(`press on ${this.name} falls to ${found.name}`);
+        return found;
+    }
     get firstChild() {
         return this.childNodes[0] ?? null;
     }
@@ -166,7 +182,7 @@ const host = {
 const settled = () => new Promise((resolve) => setImmediate(resolve));
 const pointed = (element, type, id, fields) => {
     const pointerId = Number(id || 1);
-    const target = captures.get(pointerId) ?? element;
+    const target = captures.get(pointerId) ?? element.hit;
     if (type === 'pointerup' || type === 'pointercancel') captures.delete(pointerId);
     target.dispatchEvent({ type, pointerId, bubbles: true, ...fields });
 };
@@ -175,7 +191,7 @@ const pointer = (type, button) => (element, place) => {
     pointed(element, type, id, { clientX: Number(x), clientY: Number(y), button });
 };
 const acts = {
-    click: (element, detail) => element.dispatchEvent({ type: 'click', bubbles: true, ...(detail && { detail: Number(detail) }) }),
+    click: (element, detail) => element.hit.dispatchEvent({ type: 'click', bubbles: true, ...(detail && { detail: Number(detail) }) }),
     pointerdown: pointer('pointerdown', 0),
     pointermove: pointer('pointermove', -1),
     pointerup: pointer('pointerup', 0),
