@@ -16,24 +16,24 @@ fn cleared(block: &mut array(i16, 64)) {
 	}
 }
 
-fn bounded(value: i32) -> i16 {
-	value.max(-2048).min(2047).into_i16_trunc()
-}
-
-fn sign(value: i32) -> i32 {
-	if value > 0 { 1 } else if value < 0 { -1 } else { 0 }
-}
-
-fn odd(value: i32) -> i32 {
-	if value & 1 == 0 { value - sign(value) } else { value }
+fn reconstructed(level: i32, magnitude: i32) -> i16 {
+	let odd: i32 = if magnitude == 0 { 0 } else { (magnitude - 1) | 1 };
+	if level < 0 { (0 - odd.min(2048)).into_i16_trunc() } else { odd.min(2047).into_i16_trunc() }
 }
 
 fn intra_value(level: i32, quantiser: i32, weight: i32) -> i16 {
-	bounded(odd((2 * level * quantiser * weight) / 16))
+	reconstructed(level, (2 * level.abs() * quantiser * weight) >> 4)
 }
 
 fn inter_value(level: i32, quantiser: i32, weight: i32) -> i16 {
-	bounded(odd(((2 * level + sign(level)) * quantiser * weight) / 16))
+	if level == 0 {
+		return 0;
+	}
+	reconstructed(level, ((2 * level.abs() + 1) * quantiser * weight) >> 4)
+}
+
+fn bounded(value: i32) -> i16 {
+	value.max(-2048).min(2047).into_i16_trunc()
 }
 
 fn escaped(bits: &mut Bits) -> i32 {

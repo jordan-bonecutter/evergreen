@@ -1,4 +1,8 @@
 use std::result::Result;
+use std::image::format::Format;
+use std::image::image::Image;
+use std::video::colour::from_image;
+use std::video::colour::to_image;
 use std::video::decoder::Decoder;
 use std::video::encoder::Encoder;
 use std::video::error::Error;
@@ -153,6 +157,47 @@ fn outside() {
 	print("vectors far outside: 2 frames, the block repeats the far corner sample: {flat}\n");
 }
 
+fn pictures() {
+	let bytes = Vec(u8)::new();
+	for y in 0..40 {
+		for x in 0..56 {
+			bytes.push((x * 4).min(255).into_u8());
+			bytes.push((y * 6).min(255).into_u8());
+			bytes.push(((x + y) * 2).min(255).into_u8());
+		}
+	}
+	let image = Image::from_bytes(56, 40, Format::RGB, bytes).expect("an image");
+	let frame = from_image(&image).expect("a frame");
+	let encoder = Encoder::new(56, 40, Settings::constant(2)).expect("an encoder");
+	encoder.push(&frame);
+	let stream = encoder.finish();
+	let back = decoded(stream.as_str());
+	if back is Err {
+		print("picture: {back.error()}\n");
+		return;
+	}
+	let frames = back.unwrap();
+	if frames.len != 1 {
+		return;
+	}
+	let shown = to_image(&frames[0]).expect("an image back");
+	let original = image.pixels();
+	let after = shown.pixels();
+	let largest: usize = 0;
+	let total: u64 = 0;
+	for at in 0..original.len.min(after.len) {
+		let a = original.data[at].into_usize();
+		let b = after.data[at].into_usize();
+		let gap = if a > b { a - b } else { b - a };
+		largest = largest.max(gap);
+		total += (gap * gap).into_u64();
+	}
+	let quality = tenths_of_decibels(total, original.len.into_u64());
+	print(
+		"RGB picture through the codec: {shown.width}x{shown.height}, {shown.format.channels} channels, PSNR {quality / 10}.{quality % 10} dB\n"
+	);
+}
+
 fn main() {
 	trip("gradient", 48, 32, 4, 0, Settings::constant(3));
 	trip("noise", 48, 32, 4, 80, Settings::constant(4));
@@ -176,4 +221,5 @@ fn main() {
 		"a frame of another size: {if pushed is Err { pushed.error().message() } else { "accepted" }}\n"
 	);
 	outside();
+	pictures();
 }

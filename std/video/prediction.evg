@@ -1,4 +1,5 @@
-use std::video::mean::mean;
+use std::mem::block;
+use std::video::mean::half;
 use std::video::mean::mean4;
 use std::video::plane::Plane;
 use std::video::vector::Vector;
@@ -13,9 +14,9 @@ fn wide(from: &Plane, x: usize, y: usize, across: bool, down: bool) -> u8x16
 	if across && down {
 		mean4(here, from.sixteen(x + 1, y), from.sixteen(x, y + 1), from.sixteen(x + 1, y + 1))
 	} else if across {
-		mean(here, from.sixteen(x + 1, y))
+		half(here, from.sixteen(x + 1, y))
 	} else if down {
-		mean(here, from.sixteen(x, y + 1))
+		half(here, from.sixteen(x, y + 1))
 	} else {
 		here
 	}
@@ -37,9 +38,9 @@ fn narrow(from: &Plane, x: usize, y: usize, across: bool, down: bool) -> u64
 	let mixed = if across && down {
 		mean4(here, eight(from, x + 1, y), eight(from, x, y + 1), eight(from, x + 1, y + 1))
 	} else if across {
-		mean(here, eight(from, x + 1, y))
+		half(here, eight(from, x + 1, y))
 	} else if down {
-		mean(here, eight(from, x, y + 1))
+		half(here, eight(from, x, y + 1))
 	} else {
 		here
 	};
@@ -163,12 +164,37 @@ fn predict_wide(
 		&& top < from.height
 		&& from.height - top >= 16 + down.into_usize()
 {
-	for row in 0..16 {
-		let made = wide(from, left, top + row, across, down);
-		if blend {
-			made = mean(made, to.sixteen(x, y + row));
+	if blend {
+		for row in 0..16 {
+			to.put_sixteen(
+				x,
+				y + row,
+				half(wide(from, left, top + row, across, down), to.sixteen(x, y + row)),
+			);
 		}
-		to.put_sixteen(x, y + row, made);
+	} else if across && down {
+		for row in 0..16 {
+			to.put_sixteen(x, y + row, wide(from, left, top + row, true, true));
+		}
+	} else if across {
+		let source = from.bytes();
+		for row in 0..16 {
+			let at = from.at(left, top + row);
+			to.put_sixteen(x, y + row, half(block(source, at), block(source, at + 1)));
+		}
+	} else if down {
+		let source = from.bytes();
+		let above = block(source, from.at(left, top));
+		for row in 0..16 {
+			let below = block(source, from.at(left, top + row + 1));
+			to.put_sixteen(x, y + row, half(above, below));
+			above = below;
+		}
+	} else {
+		let source = from.bytes();
+		for row in 0..16 {
+			to.put_sixteen(x, y + row, block(source, from.at(left, top + row)));
+		}
 	}
 }
 
@@ -192,11 +218,42 @@ fn predict_narrow(
 		&& top < from.height
 		&& from.height - top >= 8 + down.into_usize()
 {
-	for row in 0..8 {
-		let made = narrow(from, left, top + row, across, down);
-		if blend {
-			made = mean(u8x16::halves(made, 0), u8x16::halves(to.eight(x, y + row), 0)).low_half();
+	if blend || (across && down) {
+		for row in 0..8 {
+			let made = narrow(from, left, top + row, across, down);
+			if blend {
+				made = half(
+					u8x16::halves(made, 0),
+					u8x16::halves(to.eight(x, y + row), 0),
+				).low_half();
+			}
+			to.put_eight(x, y + row, made);
 		}
-		to.put_eight(x, y + row, made);
+	} else if across {
+		for row in 0..8 {
+			to.put_eight(
+				x,
+				y + row,
+				half(
+					u8x16::halves(from.eight(left, top + row), 0),
+					u8x16::halves(from.eight(left + 1, top + row), 0),
+				).low_half(),
+			);
+		}
+	} else if down {
+		for row in 0..8 {
+			to.put_eight(
+				x,
+				y + row,
+				half(
+					u8x16::halves(from.eight(left, top + row), 0),
+					u8x16::halves(from.eight(left, top + row + 1), 0),
+				).low_half(),
+			);
+		}
+	} else {
+		for row in 0..8 {
+			to.put_eight(x, y + row, from.eight(left, top + row));
+		}
 	}
 }

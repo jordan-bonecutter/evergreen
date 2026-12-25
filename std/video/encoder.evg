@@ -14,7 +14,6 @@ use std::video::kind::*;
 use std::video::macroblock::compensate;
 use std::video::plane::Plane;
 use std::video::search::search;
-use std::video::search::distance;
 use std::video::search::total;
 use std::video::sequence::Sequence;
 use std::video::settings::Settings;
@@ -98,11 +97,11 @@ fn flatness(plane: &Plane, x: usize, y: usize) -> u32
 		sum += (sums.low_half() + sums.high_half()).into_u32_trunc();
 	}
 	let mean = u8x16::splat(((sum + 128) >> 8).min(255).into_u8_trunc());
-	let lanes = u16x8::splat(0);
+	let sums = u64x2::splat(0);
 	for row in 0..16 {
-		lanes = lanes + distance(plane.sixteen(x, y + row), mean);
+		sums = sums + byte_distances(plane.sixteen(x, y + row), mean);
 	}
-	total(lanes)
+	total(sums)
 }
 
 fn intra_part(
