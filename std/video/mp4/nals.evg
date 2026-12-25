@@ -1,0 +1,32 @@
+use std::iterator::Iterator;
+use std::video::mp4::reader::Reader;
+
+type Nals = struct {
+	rest: str;
+	length_size: usize;
+};
+
+impl Nals {
+	fn over(sample: str, length_size: usize) -> Nals {
+		Nals { rest: sample, length_size: length_size }
+	}
+}
+
+impl Iterator for Nals {
+	type Item = str;
+
+	mut method& next() -> Option(str) {
+		let reader = Reader::over(self.rest);
+		let size = reader.sized(self.length_size);
+		if size > reader.left().into_u64() {
+			self.rest = reader.rest().after(reader.left());
+			return Option(str)::None();
+		}
+		let nal = reader.take(size.into_usize());
+		self.rest = reader.rest();
+		if reader.short {
+			return Option(str)::None();
+		}
+		Option(str)::Some(nal)
+	}
+}

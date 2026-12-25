@@ -1,0 +1,46 @@
+use std::video::mp4::reader::Reader;
+
+type Config = struct {
+	profile: u8;
+	level: u8;
+	length_size: usize;
+	sequences: Vec(str);
+	pictures: Vec(str);
+};
+
+fn sets(reader: &mut Reader, count: usize) -> Vec(str) {
+	let found = Vec(str)::new();
+	for step in 0..count {
+		let size = reader.u16().into_usize();
+		let set = reader.take(size);
+		if !reader.short {
+			found.push(set);
+		}
+	}
+	found
+}
+
+impl Config {
+	fn parse(body: str) -> Option(Config) {
+		let reader = Reader::over(body);
+		let version = reader.byte();
+		let profile = reader.byte();
+		reader.skip(1);
+		let level = reader.byte();
+		let length_size = (reader.byte() & 3).into_usize() + 1;
+		let sequence_count = (reader.byte() & 31).into_usize();
+		let sequences = sets(&mut reader, sequence_count);
+		let picture_count = reader.byte().into_usize();
+		let pictures = sets(&mut reader, picture_count);
+		if reader.short || version != 1 {
+			return Option(Config)::None();
+		}
+		Option(Config)::Some(Config {
+			profile: profile,
+			level: level,
+			length_size: length_size,
+			sequences: sequences,
+			pictures: pictures,
+		})
+	}
+}

@@ -1,0 +1,44 @@
+use std::result::Result;
+use std::video::error::Error;
+use std::video::mp4::atoms::Atoms;
+use std::video::mp4::kinds::MOOV;
+use std::video::mp4::kinds::TRAK;
+use std::video::mp4::track::Track;
+
+type Movie = struct {
+	video: Track;
+	others: usize;
+};
+
+impl Movie {
+	fn parse(file: str) -> Result<Movie, Error> {
+		let moov = Atoms::of_kind(file, MOOV);
+		if moov is None {
+			return Result<Movie, Error>::Err(Error::NOT_MOVIE);
+		}
+		let video = Option(Track)::None();
+		let others: usize = 0;
+		for found in Atoms::over((moov as Some).body) {
+			if found.kind == TRAK {
+				let parsed = if video is None {
+					Track::parse(found.body, file)
+				} else {
+					Result<Option(Track), Error>::Ok(Option(Track)::None())
+				};
+				if parsed is Err {
+					return Result<Movie, Error>::Err(parsed.error());
+				}
+				let track = parsed.unwrap();
+				if track is Some {
+					video = track;
+				} else {
+					others += 1;
+				}
+			}
+		}
+		if video is None {
+			return Result<Movie, Error>::Err(Error::NO_TRACK);
+		}
+		Result<Movie, Error>::Ok(Movie { video: (video as Some), others: others })
+	}
+}

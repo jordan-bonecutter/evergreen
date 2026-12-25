@@ -1,0 +1,74 @@
+type Reader = struct {
+	data: str;
+	at: usize;
+	short: bool;
+} where {
+	fact inside = self.at <= self.data.len;
+};
+
+impl Reader {
+	fn over(data: str) -> Reader {
+		Reader { data: data, at: 0, short: false }
+	}
+
+	mut method& byte() -> u8 {
+		if self.at >= self.data.len {
+			self.short = true;
+			return 0;
+		}
+		let value = self.data.data[self.at];
+		self.at += 1;
+		value
+	}
+
+	mut method& u16() -> u16 {
+		let high = self.byte().into_u16();
+		(high << 8) | self.byte().into_u16()
+	}
+
+	mut method& u32() -> u32 {
+		let high = self.u16().into_u32();
+		(high << 16) | self.u16().into_u32()
+	}
+
+	mut method& u64() -> u64 {
+		let high = self.u32().into_u64();
+		(high << 32) | self.u32().into_u64()
+	}
+
+	mut method& sized(count: usize) -> u64 {
+		let value: u64 = 0;
+		for step in 0..count.min(8) {
+			value = (value << 8) | self.byte().into_u64();
+		}
+		value
+	}
+
+	mut method& skip(count: usize) {
+		if count > self.data.len - self.at {
+			self.short = true;
+			self.at = self.data.len;
+			return;
+		}
+		self.at += count;
+	}
+
+	mut method& take(count: usize) -> str {
+		if count > self.data.len - self.at {
+			self.short = true;
+			self.at = self.data.len;
+			return "";
+		}
+		let from = self.at;
+		self.at += count;
+		self.data.slice(from, from + count)
+	}
+
+	method& rest() -> str ensures result.len == self.data.len - self.at {
+		self.data.after(self.at)
+	}
+
+	method& left() -> usize ensures result == self.data.len - self.at {
+		self.data.len - self.at
+	}
+}
