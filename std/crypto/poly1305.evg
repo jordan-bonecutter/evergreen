@@ -57,12 +57,13 @@ impl Poly1305 {
 				self.r,
 				str { data: &self.block[0..16], len: 16 },
 				0,
+				1,
 				1 << 24,
 			);
 		}
 		fact inside = at <= bytes.len;
 		let blocks = (bytes.len - at) / 16;
-		self.sum = absorb_blocks(self.sum, self.r, bytes, at, blocks, 1 << 24);
+		self.sum = absorb(self.sum, self.r, bytes, at, blocks, 1 << 24);
 		at += 16 * blocks;
 		let rest = bytes.len - at;
 		for k in 0..rest {
@@ -77,7 +78,14 @@ impl Poly1305 {
 			for at in self.filled..16 {
 				block[at] = 0;
 			}
-			self.sum = absorb(self.sum, self.r, str { data: &block[0..16], len: 16 }, 0, 1 << 24);
+			self.sum = absorb(
+				self.sum,
+				self.r,
+				str { data: &block[0..16], len: 16 },
+				0,
+				1,
+				1 << 24,
+			);
 			self.filled = 0;
 		}
 	}
@@ -90,9 +98,8 @@ impl Poly1305 {
 			for at in self.filled + 1..16 {
 				block[at] = 0;
 			}
-			h = absorb(h, self.r, str { data: &block[0..16], len: 16 }, 0, 0);
+			h = absorb(h, self.r, str { data: &block[0..16], len: 16 }, 0, 1, 0);
 		}
-		h = carried(h);
 		let g: array(u64, 5) = [0; 5];
 		let carry: u64 = 5;
 		for at in 0..5 {
@@ -133,13 +140,7 @@ fn little_word(bytes: str, at: usize) -> u32 where at + 4 <= bytes.len {
 		| (bytes.data[at + 3].into_u32() << 24)
 }
 
-fn absorb(h: array(u64, 5), r: array(u64, 5), bytes: str, at: usize, high: u32) -> array(u64, 5)
-	where at + 16 <= bytes.len
-{
-	absorb_blocks(h, r, bytes, at, 1, high)
-}
-
-fn absorb_blocks(
+fn absorb(
 	h: array(u64, 5),
 	r: array(u64, 5),
 	bytes: str,
@@ -183,17 +184,4 @@ fn absorb_blocks(
 		h4 = d4 & LIMB;
 	}
 	[h0, h1, h2, h3, h4]
-}
-
-fn carried(d: array(u64, 5)) -> array(u64, 5) {
-	let carry: u64 = 0;
-	for at in 0..5 {
-		let total = d[at] + carry;
-		d[at] = total & LIMB;
-		carry = total >> 26;
-	}
-	d[0] += 5 * carry;
-	d[1] += d[0] >> 26;
-	d[0] = d[0] & LIMB;
-	d
 }
