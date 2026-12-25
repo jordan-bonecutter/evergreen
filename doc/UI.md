@@ -165,9 +165,10 @@ web the `requestAnimationFrame` timestamp; both are on the clock of
 
 **Idle is free.** A frame is asked for only when something changed (a
 message, a resize, a restored context) or while the page drawn last has an
-`on_frame`, and natively only while there is a window and a surface to draw
-on. So an app animates by putting `on_frame` on a node while something
-moves and leaving it off when it settles; the frame after that is the last.
+`on_frame`, and only while there is something to draw on: natively a window
+and a surface, on the web a WebGL2 context. So an app animates by putting
+`on_frame` on a node while something moves and leaving it off when it
+settles; the frame after that is the last.
 The first frame after a message that adds an `on_frame` draws the new page;
 its `on_frame` messages start at the frame after. `tests/ui_frames.evg`
 checks the stage, the Android stand-in and `examples/ui/slide` the
@@ -849,7 +850,7 @@ type every frame, as `frame.evg` does.
 | heap allocations a frame | 260 | 595 | 344 | 1,013 |
 
 A wrapper is a `Box`, so a page allocates once per wrapper and per node with
-a handler or key, and the update walks only the subtrees that animate.
+a handler, and the update walks only the subtrees that animate.
 
 | | instructions |
 |---|---:|
