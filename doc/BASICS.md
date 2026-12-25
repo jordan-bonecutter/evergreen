@@ -1246,5 +1246,5 @@ that size and room for the items, and `*value` refuses a type that is not `Copy`
 `Vec::filled` of such a type is one instruction),
 `Global::keep` (a `Leaked<u8>` kept for good as a `StaticStr`: `doc/ALLOCATORS.md`, "Leaking"), and two system views on Linux: `mapped_memory::map_readable` (a
 shared mapping as a `str`) and `net::local::receive_message` (`recvmsg` with one
-buffer and room for passed descriptors), and `std::jni`, whose 48 are the JNI calls themselves. The rest of `std` is checked. What the system promises is stated in `platforms/`, not in
+buffer and room for passed descriptors), and `std::jni`, whose 49 are the JNI calls themselves. The rest of `std` is checked. What the system promises is stated in `platforms/`, not in
 `std`, except for JNI: `doc/LOGIC.md`, "What is trusted".
