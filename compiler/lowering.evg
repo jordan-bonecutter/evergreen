@@ -21,6 +21,7 @@ use node::*;
 use operand::Operand;
 use operator::*;
 use ownership::Ownership;
+use ownership::destructor;
 use pair::Pair;
 use paused::Paused;
 use place::Place;
@@ -1867,6 +1868,15 @@ impl Lowering {
 			.try_index(self.evaluator.functions.try_index(id).unwrap().declaration)
 			.unwrap();
 		let signature = self.evaluator.signature(id);
+		if self.evaluator.tree.count(declaration.requires) != 0
+			&& signature.parameters.count == 1
+			&& destructor(self.evaluator, self.evaluator.parameter(signature, 0)) == id
+		{
+			self.fail(
+				self.evaluator.at(self.evaluator.tree.item(declaration.requires, 0)),
+				"a `drop` cannot have a `where`: it also runs where nobody can prove it; state it as a `fact` of `{self.show(self.evaluator.parameter(signature, 0))}`",
+			);
+		}
 		let modified = self.evaluator.tree.count(declaration.modifies);
 		let stated = modified
 			+ self.evaluator.tree.count(declaration.requires)
