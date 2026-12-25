@@ -123,6 +123,11 @@ such a member must have its body in the trait, and no `impl` rewrites it. Its
 `where Self::Item == T` names an associated type of whatever implements the
 trait by one of its own parameters. A parameter bound `<T: Shape + Other>` is checked wherever the generic is applied.
 
+An associated type may be bounded the way a parameter is, `type Work: Task;`.
+Each `impl` must give a type that implements the bound, and through a
+parameter the type is known by it: with `D: Driver`, `driver.work().run()`
+calls `Task`'s member and `D::Work::Out` names `Task`'s associated type.
+
 Two traits may declare a member of the same name, and a type may implement
 both: each trait's members are in that trait's part of the type. A name only
 one of them has is used bare, as before: `x.next()`, `X::Item`. A name two of
@@ -189,7 +194,9 @@ be left out. See `doc/LAMBDAS.md`.
 A function that writes `-> infer` returns what its body gives, which is how
 one returns a closure or anything built from one: `fn adder(by: usize) ->
 infer { fn(value: usize) -> infer { value + by } }`. `-> impl Shape` returns
-what the body gives too, and callers may use only what `Shape` declares. See `doc/RESULTS.md`.
+what the body gives too, and callers may use only what `Shape` declares. `returnof(tick)` is the type
+`tick` returns, written wherever a type is (`type Work = returnof(tick);`,
+`returnof(kept<u8>)` for a generic). See `doc/RESULTS.md`.
 
 ```evg
 fn twice<F: Call<usize, usize>>(f: F, start: usize) -> usize { f(f(start)) }
@@ -1306,15 +1313,16 @@ end the wait: `wake_at(time)`, or `wake_on(source, &mut watcher)` for a
 descriptor. A future is polled again only when one of those happens.
 
 Futures are built from others, as plain generic structs with no allocation
-and no dynamic dispatch. A function passed to one is any `Call`:
+and no dynamic dispatch. The first five are `Future`'s own methods, so they
+chain (`sleep(span).map(f).timeout(limit)`). A function passed to one is any `Call`:
 
 | | |
 |---|---|
-| `map(a, f)` | `f` of `a`'s value |
-| `then(a, f)` | `a`, then the future `f` makes from its value |
-| `join(a, b)` | both, as a tuple |
-| `select(a, b)` | whichever is first; the other is dropped |
-| `timeout(a, span)` | `a`'s value, or none after `span` |
+| `a.map(f)` | `f` of `a`'s value |
+| `a.then(f)` | `a`, then the future `f` makes from its value |
+| `a.join(b)` | both, as a tuple |
+| `a.select(b)` | whichever is first; the other is dropped |
+| `a.timeout(span)` | `a`'s value, or none after `span` |
 | `repeat(start, body)` | the loop with a wait in it: `body(state)` is a future of a `Step`, `Step::Again(state)` or `Step::Done(value)` |
 | `OneOf<A, B>::Left(a)`, `Right(b)` | either of two types of future in one type; gives an `Either<A::Out, B::Out>`, a pattern of `Left` and `Right` |
 | `choose(right, state, left, other)` | the `OneOf` of `left(state)` or, when `right`, of `other(state)` |

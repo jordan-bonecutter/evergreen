@@ -1107,13 +1107,13 @@ at the old size asks for another. The page is laid out in the content
 rectangle Android reports (inside the status bar and taskbar), the viewport
 and scissors offset to it, and touches taken back into it.
 
-**Outside.** `run` takes an app that is also `Outside<W>`, where `W` is a
-`Future` whose `Out` is the app's message. Its methods all have defaults:
+**Outside.** `run` takes an app that is also `Outside`, which gives `type
+Work: Future;` whose `Out` is the app's message. Its methods all have defaults:
 
-| `Outside<W>` | |
+| `Outside` | |
 |---|---|
 | `created(vm, env, activity)` | once, when the activity is made and before the first work and listens: JNI to set up; Java reaches the app only through a descriptor it listens to, never by calling into Evergreen |
-| `work() -> Option(W)` | work an update started; asked after every update until none, each run to its message |
+| `work() -> Option(Work)` | work an update started; asked after every update until none, each run to its message |
 | `listens() -> Vec<isize>` | descriptors the model listens to, asked after every update |
 | `faces(vm, env, activity) -> Vec<Loaded>` | the app's fonts, parsed, by `Face`; asked once, when the activity is made, before the session exists |
 | `heard(descriptor)` | one of them is readable; an update with no message |
@@ -1126,7 +1126,7 @@ it is one descriptor. That descriptor and the ones `listens` gives are on the
 main thread's looper (`ALooper_addFd`); a door wakes the session, which
 polls only what woke and never waits. After every update the session takes
 new work, runs what is ready to its messages, and adds and removes listened
-descriptors to match. An app with no work names `std::async::pending::Pending<M>`.
+descriptors to match. An app with no work gives `type Work = Pending<M>;` (`std::async::pending`).
 `examples/android_ui/live.evg` ticks a gauge with `sleep`, reads a tab from
 stdin and stops listening when stdin ends; a swipe left chooses the next tab
 and a hold stops the gauge, whose speed then falls to 0 in 300 ms by `on_frame`
