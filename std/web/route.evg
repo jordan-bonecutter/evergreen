@@ -1,0 +1,64 @@
+use std::http::response::Response;
+use std::mem::replace;
+use std::url::parameter::Parameter;
+use std::web::endpoints::Endpoints;
+use std::web::found::Found;
+use std::web::parts::Parts;
+use std::web::routes::Routes;
+use std::web::routes::better;
+use std::web::routes::found;
+use std::web::target::Target;
+use std::web::template::Template;
+
+type Route<S, R: Routes<S>, M: Endpoints<S>> = struct {
+	template: Template;
+	id: usize;
+	methods: M;
+	rest: R;
+};
+
+impl<S, R, M> Route<S, R, M> {
+	mut method& run(state: &mut S, parts: &Parts) -> Response {
+		let answered = self.methods.answer(state, parts);
+		if answered is Some {
+			return answered.unwrap();
+		}
+		let allowed = String::new();
+		self.methods.list(&mut allowed);
+		let refused = Response::text(405, "{parts.request.method} is not allowed here\n".as_str());
+		refused.headers.add("Allow", allowed.as_str());
+		refused
+	}
+}
+
+impl<S, R, M> Routes<S> for Route<S, R, M> {
+	method& size() -> usize {
+		self.id + 1
+	}
+
+	method& best(target: &Target, from: usize) -> Option(Found) {
+		better(
+			self.rest.best(target, from),
+			found(self.template.matched(&target.segments, from), self.id),
+		)
+	}
+
+	mut method& answer(
+		id: usize,
+		target: &Target,
+		from: usize,
+		state: &mut S,
+		params: &mut Vec<Parameter>,
+	) -> Option(Response) {
+		if id != self.id {
+			return self.rest.answer(id, target, from, state, params);
+		}
+		self.template.capture(&target.segments, from, params);
+		let parts = Parts {
+			request: target.request,
+			query: target.query,
+			params: replace(Vec<Parameter>)(params, Vec<Parameter>::new()),
+		};
+		Option(Response)::Some(self.run(state, &parts))
+	}
+}
