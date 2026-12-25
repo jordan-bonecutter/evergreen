@@ -12,11 +12,25 @@ use std::jni::vm::Vm;
 use std::result::Result;
 use std::ui::android::say::say;
 use std::ui::gles::external::External;
+use std::ui::gles::sample::Sample;
 use std::ui::image::MOST_SIDE;
 use std::ui::live::Live;
+use std::ui::native::rect::Rect;
+
+const MOST_SAMPLED: usize = 24000;
+
+type Asked = struct {
+	live: Live;
+	uv: Rect;
+	width: usize;
+	height: usize;
+};
 
 type Held = struct {
 	attached: Option<GlTexture>;
+	latest: Option<External>;
+	asked: Option<Asked>;
+	pixels: Option<Vec<u8>>;
 	images: Global<Any>;
 	surface: Global<Any>;
 	matrix: Global<Any>;
@@ -151,6 +165,9 @@ fn held(
 	}
 	Result<Held, Thrown>::Ok(Held {
 		attached: Option<GlTexture>::Some(texture),
+		latest: Option<External>::None(),
+		asked: Option<Asked>::None(),
+		pixels: Option<Vec<u8>>::None(),
 		images: kept_images.unwrap(),
 		surface: kept_surface.unwrap(),
 		matrix: kept_matrix.unwrap(),
@@ -341,23 +358,123 @@ impl Lives {
 		}
 	}
 
-	method& externals(lives: &Vec<Live>) -> Vec<Option<External>> {
+	mut method& externals(lives: &Vec<Live>) -> Vec<Option<External>> {
 		let found = Vec<Option<External>>::new();
 		if lives.len == 0 {
 			return found;
 		}
 		let attachment = self.java();
 		for live in lives.iter() {
-			let held = self.held(*live);
-			found.push(
-				if held is None || attachment is None {
-					Option<External>::None()
-				} else {
-					external(&attachment.get().env, held.unwrap())
+			let slot = self.slots.try_index(live.index);
+			let shown = Option<External>::None();
+			if attachment is Some && slot is Some && slot.unwrap().generation == live.generation {
+				match &mut slot.unwrap().held {
+					Some(held) => {
+						held.latest = external(&attachment.get().env, held);
+						shown = held.latest;
+					}
+					None => {}
 				}
-			);
+			}
+			found.push(shown);
 		}
 		found
+	}
+
+	mut method& sample(live: Live, region: Rect, width: usize, height: usize) -> bool {
+		let found = self.slots.try_index(live.index);
+		let (wide, high) = (live.width.into_f32(), live.height.into_f32());
+		if found is None
+			|| found.unwrap().generation != live.generation
+			|| !self.current
+			|| width == 0
+			|| height == 0
+			|| width > MOST_SAMPLED
+			|| height > MOST_SAMPLED
+			|| width * height > MOST_SAMPLED
+			|| !(region.x >= 0.0
+				&& region.y >= 0.0
+				&& region.width > 0.0
+				&& region.height > 0.0
+				&& region.right() <= wide
+				&& region.bottom() <= high)
+		{
+			return false;
+		}
+		match &mut found.unwrap().held {
+			Some(held) => {
+				held.asked = Option<Asked>::Some(Asked {
+					live: live,
+					uv: Rect {
+						x: region.x / wide,
+						y: region.y / high,
+						width: region.width / wide,
+						height: region.height / high,
+					},
+					width: width,
+					height: height,
+				});
+				true
+			}
+			None => false,
+		}
+	}
+
+	mut method& sampled(live: Live) -> Option<Vec<u8>> {
+		let found = self.slots.try_index(live.index);
+		if found is None || found.unwrap().generation != live.generation {
+			return Option<Vec<u8>>::None();
+		}
+		match &mut found.unwrap().held {
+			Some(held) => {
+				if held.pixels is None {
+					return Option<Vec<u8>>::None();
+				}
+				Option<Vec<u8>>::Some(held.pixels.take())
+			}
+			None => Option<Vec<u8>>::None(),
+		}
+	}
+
+	mut method& samples() -> Vec<Sample> {
+		let asked = Vec<Sample>::new();
+		for at in 0..self.slots.len {
+			match &mut self.slots.try_index(at).unwrap().held {
+				Some(held) => {
+					if held.asked is Some && held.latest is Some {
+						let wanted = held.asked.take();
+						asked.push(Sample {
+							live: wanted.live,
+							external: held.latest.unwrap(),
+							uv: wanted.uv,
+							width: wanted.width,
+							height: wanted.height,
+							pixels: Option<Vec<u8>>::None(),
+						});
+					}
+				}
+				None => {}
+			}
+		}
+		asked
+	}
+
+	mut method& answered(samples: Vec<Sample>) {
+		for at in 0..samples.len {
+			let sample = samples.try_index(at).unwrap();
+			let found = self.slots.try_index(sample.live.index);
+			if sample.pixels is Some
+				&& found is Some
+				&& found.unwrap().generation == sample.live.generation
+			{
+				match &mut found.unwrap().held {
+					Some(held) => {
+						held.pixels = Option<Vec<u8>>::Some(sample.pixels.take());
+					}
+					None => {}
+				}
+			}
+		}
 	}
 
 	mut method& attach() {
@@ -383,6 +500,7 @@ impl Lives {
 			if slot.held is Some && slot.held.get().attached is Some {
 				let held = slot.held.get();
 				held.attached = Option<GlTexture>::None();
+				held.latest = Option<External>::None();
 				if attachment is Some {
 					detached(&attachment.get().env, held);
 				}

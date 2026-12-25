@@ -72,5 +72,6 @@ const struct import gles_imports[] = {
 	{"glFramebufferTexture2D", quiet},
 	{"glCheckFramebufferStatus", quiet},
 	{"glActiveTexture", quiet},
+	{"glReadPixels", quiet},
 	{0, 0},
 };

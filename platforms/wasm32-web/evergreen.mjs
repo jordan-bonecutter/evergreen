@@ -223,6 +223,7 @@ export async function run(program, root, host = globalThis) {
         glFramebufferTexture2D: (target, attachment, kind, texture, level) => gl.framebufferTexture2D(target, attachment, kind, objects.get(texture), level),
         glCheckFramebufferStatus: (target) => gl.checkFramebufferStatus(target),
         glActiveTexture: (unit) => gl.activeTexture(unit),
+        glReadPixels: (x, y, width, height, format, kind, at, len) => gl.readPixels(x, y, width, height, format, kind, bytes(at, len)),
     };
     const { instance } = await instantiate(program, { web });
     memory = instance.exports.memory;

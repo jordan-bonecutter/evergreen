@@ -34,6 +34,7 @@ use std::ui::line::Line;
 use std::ui::live::Live;
 use std::ui::motion::easing::Easing;
 use std::ui::motion::tween::Tween;
+use std::ui::native::rect::Rect;
 use std::ui::native::loaded::Loaded;
 use std::ui::node::Node;
 use std::ui::paint::Paint;
@@ -65,6 +66,7 @@ type Running = struct {
 	lives: Option<Lives>;
 	screen: Option<Live>;
 	reused: Option<Live>;
+	probes: usize;
 };
 
 fn tick() -> impl Future {
@@ -140,6 +142,29 @@ fn surfaced(lives: &Lives, live: &Option<Live>) -> bool {
 	live is Some && lives.surface(*live.get()) is Some
 }
 
+const REGION = Rect { x: 16.0, y: 8.0, width: 32.0, height: 16.0 };
+
+fn asked(lives: &mut Lives, live: Live, region: Rect, width: usize, height: usize) -> String {
+	"sample {width} by {height} of {region.x} {region.y} {region.width} {region.height}: {lives.sample(live, region, width, height)}\n"
+}
+
+fn polled(lives: &mut Lives, live: Live) -> String {
+	let got = lives.sampled(live);
+	if got is None {
+		return "sampled none\n".into_string();
+	}
+	let bytes = got.unwrap();
+	let line = "sampled {bytes.len} bytes:".into_string();
+	for byte in 0..bytes.len {
+		if byte % 4 == 0 {
+			line.push(' ');
+		}
+		hex(&mut line, bytes[byte]);
+	}
+	line.push('\n');
+	line
+}
+
 fn shown(value: f32) -> String {
 	"{value}"
 }
@@ -153,6 +178,9 @@ impl Running {
 		if tab == 5 && self.screen is None {
 			self.screen = lives.live(64, 32);
 			print("live {said(&self.screen)}, a surface {surfaced(lives, &self.screen)}\n");
+			if self.screen is Some {
+				print(asked(lives, *self.screen.get(), REGION, 4, 2));
+			}
 		} else if tab != 5 && self.screen is Some && self.reused is None {
 			let dropped = *self.screen.get();
 			lives.drop_live(dropped);
@@ -161,7 +189,31 @@ impl Running {
 			print(
 				"dropped; its surface {lives.surface(dropped) is Some}; then live {said(&self.reused)}, a surface {surfaced(lives, &self.reused)}, kept when the old handle is dropped again\n"
 			);
+			if self.reused is Some {
+				print("off the page: {asked(lives, *self.reused.get(), REGION, 4, 2)}");
+			}
 		}
+	}
+
+	mut method& probed() {
+		if self.lives is None || self.screen is None {
+			return;
+		}
+		let lives = &mut self.lives as Some;
+		let live = *self.screen.get();
+		if self.reused is Some {
+			print("off the page: {polled(lives, *self.reused.get())}");
+		}
+		print(polled(lives, live));
+		print(polled(lives, live));
+		print(asked(lives, live, REGION, 201, 120));
+		print(asked(lives, live, REGION, 0, 8));
+		print(asked(lives, live, Rect { x: 16.0, y: 8.0, width: 0.0, height: 16.0 }, 4, 2));
+		print(asked(lives, live, Rect { x: -1.0, y: 8.0, width: 32.0, height: 16.0 }, 4, 2));
+		print(asked(lives, live, Rect { x: 48.0, y: 8.0, width: 32.0, height: 16.0 }, 4, 2));
+		let (width, height): (usize, usize) = if self.probes % 2 == 0 { (4, 2) } else { (2, 4) };
+		print(asked(lives, live, REGION, width, height));
+		self.probes += 1;
 	}
 
 	mut method& swiped(drag: Drag) {
@@ -227,6 +279,9 @@ impl App<Shown> for Running {
 					print(
 						"touch {phase(touch.phase)} of pointer {touch.pointer} at {shown(touch.x)} {shown(touch.y)}\n"
 					);
+					if touch.pointer == 0 && (touch.phase is Ended || touch.phase is Cancelled) {
+						self.probed();
+					}
 				}
 			}
 			Clicked => {

@@ -6,17 +6,23 @@ use platform::gl_texture::GlTexture;
 use platform::gl_uniform::GlUniform;
 use platform::gles;
 use std::terminated::terminated;
+use std::ui::colour::Colour;
 use std::ui::gles::area::Area;
 use std::ui::gles::external::External;
+use std::ui::gles::sample::Sample;
 use std::ui::gles::targets::RenderTarget;
 use std::ui::gles::targets::RenderTargets;
 use std::ui::gles::targets::sampled;
 use std::ui::native::atlas::Atlas;
 use std::ui::native::batch::Batch;
+use std::ui::native::batch::corner;
+use std::ui::native::corners::Corners;
 use std::ui::native::draw::Draw;
 use std::ui::mask::MOST_STOPS;
 use std::ui::native::masks::DEPTH;
 use std::ui::native::masks::Masks;
+use std::ui::native::quad::Quad;
+use std::ui::native::rect::Rect;
 use std::ui::native::shaders::COMPOSITE_FRAGMENT_SHADER;
 use std::ui::native::shaders::FRAGMENT_SHADER;
 use std::ui::native::shaders::LIVE_FRAGMENT_SHADER;
@@ -763,6 +769,84 @@ impl Renderer {
 		self.bind(texture.unwrap());
 		shading.sampling(alpha);
 		drawn(draw, frame);
+	}
+
+	mut method& sample(sample: &Sample) -> Option<Vec<u8>> {
+		let (width, height) = (sample.width, sample.height);
+		let area = width.checked_mul(height);
+		if width == 0 || height == 0 || width > 65536 || height > 65536 || area is None {
+			return Option<Vec<u8>>::None();
+		}
+		let size = area.unwrap().checked_mul(4);
+		if size is None {
+			return Option<Vec<u8>>::None();
+		}
+		let pixels = Vec<u8>::filled(0, size.unwrap());
+		let linked = once(&mut self.streaming, plain_streaming);
+		if pixels.len == 0 || linked is None {
+			return Option<Vec<u8>>::None();
+		}
+		let streaming = *linked.unwrap();
+		let window = gles::bound_framebuffer();
+		let target = self.targets.acquire(width, height);
+		self.bound = GlTexture { name: 0 };
+		if target is None {
+			gles::bind_framebuffer(window);
+			return Option<Vec<u8>>::None();
+		}
+		let made = target.unwrap();
+		let rect = Rect { x: 0.0, y: 0.0, width: width.into_f32(), height: height.into_f32() };
+		let uv = sample.uv;
+		let quad = Quad {
+			rect: rect,
+			uv: uv,
+			corners: Corners::solid(Colour::WHITE),
+			shape: rect,
+			radius: 0.0,
+		};
+		let vertices = Vec<Vertex>::new()
+			.with(corner(&quad, 0.0, 0.0, uv.x, uv.y, Colour::WHITE))
+			.with(corner(&quad, rect.width, 0.0, uv.right(), uv.y, Colour::WHITE))
+			.with(corner(&quad, 0.0, rect.height, uv.x, uv.bottom(), Colour::WHITE))
+			.with(corner(&quad, rect.width, rect.height, uv.right(), uv.bottom(), Colour::WHITE));
+		let indices = Vec<u16>::new().with(0).with(1).with(2).with(2).with(1).with(3);
+		self.targets.bind(made);
+		gles::viewport(0, 0, width.into_i32_trunc(), height.into_i32_trunc());
+		cleared(made);
+		self.switch(streaming.program);
+		gles::uniform_2f(streaming.viewport, rect.width, rect.height);
+		gles::uniform_2f(streaming.s, sample.external.s.0, sample.external.s.1);
+		gles::uniform_2f(streaming.t, sample.external.t.0, sample.external.t.1);
+		gles::uniform_2f(streaming.offset, sample.external.offset.0, sample.external.offset.1);
+		gles::bind_texture(gles::TEXTURE_EXTERNAL, sample.external.texture);
+		gles::buffer_data<Vertex>(
+			gles::ARRAY_BUFFER,
+			&vertices.data[0..vertices.len] as &const array_head(Vertex),
+			vertices.len,
+		);
+		gles::buffer_data<u16>(
+			gles::ELEMENT_ARRAY_BUFFER,
+			&indices.data[0..indices.len] as &const array_head(u16),
+			indices.len,
+		);
+		pointers(0);
+		gles::draw_elements(gles::TRIANGLES, 6, gles::UNSIGNED_SHORT, 0);
+		gles::read_pixels(
+			width,
+			height,
+			&mut pixels.data[0..pixels.len] as &mut array_head(u8),
+			pixels.len,
+		);
+		self.targets.release(made);
+		gles::bind_framebuffer(window);
+		let row = width * 4;
+		for down in 0..height / 2 {
+			let (top, bottom) = (down * row, (height - 1 - down) * row);
+			for at in 0..row {
+				pixels.swap(top + at, bottom + at);
+			}
+		}
+		Option<Vec<u8>>::Some(pixels)
 	}
 
 	mut method& draw(

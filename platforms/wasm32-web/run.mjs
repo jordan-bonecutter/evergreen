@@ -199,6 +199,7 @@ class Gl {
         return 0x8cd5;
     }
     activeTexture = (unit) => say(`glActiveTexture ${unit}`);
+    readPixels = (x, y, width, height, format, kind, pixels) => say(`glReadPixels ${x} ${y} ${width} ${height} ${format} ${kind} ${pixels.length}`);
 }
 
 class Canvas extends Element {
