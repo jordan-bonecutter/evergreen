@@ -1,16 +1,23 @@
 use borrows::Borrows;
 use digest::Digest;
+use area::Area;
 use field::Field;
+use freed::Freed;
 use inst::Inst;
+use lent::Lent;
 use lowering::Lowering;
+use op_info::OpInfo;
 use program::Program;
 use place::Place;
 use proven::Proven;
 use proven::word;
+use roster::Roster;
 use routine::Routine;
 use sized::Sized;
 use span::Span;
 use storage::Storage;
+use summary::Summary;
+use tie::Tie;
 use std::fs::read_file;
 use std::map::HashMap;
 use std::mem::replace;
@@ -404,7 +411,22 @@ impl Proofs {
     }
 
     mut method& promise(lowering: &mut Lowering, borrows: &mut Borrows, index: usize, into: &mut Digest) {
-        into.take(borrows.summaries.try_index(index).unwrap().written);
+        let summary = borrows.summaries.try_index(index).unwrap();
+        let seen = Summary {
+            status: 0,
+            low: 0,
+            hops: 0,
+            written: into.word(summary.written),
+            blind: into.flag(summary.blind),
+            version: 0,
+            seen: 0,
+            words: Vec(usize)::new(),
+            through: Vec(usize)::new(),
+            frees: Vec(Freed)::new(),
+            ties: Vec(Tie)::new(),
+            slots: Vec(usize)::new(),
+            roster: Roster { areas: Vec(usize)::new(), pairs: Vec(Tie)::new(), slots: Vec(usize)::new() },
+        };
         let words = borrows.summaries.try_index(index).unwrap().words.len;
         into.take(words);
         for i in 0..words {
@@ -421,6 +443,28 @@ impl Proofs {
     mut method& rule(lowering: &mut Lowering, borrows: &mut Borrows, index: usize, into: &mut Digest) {
         let op = *lowering.evaluator.ops.try_index(index).unwrap();
         into.text(lowering.name(op.function));
+        let seen = OpInfo {
+            emit: op.emit,
+            operands: op.operands,
+            result: op.result,
+            clobbers: op.clobbers,
+            branch: op.branch,
+            immediate: op.immediate,
+            branch_immediate: op.branch_immediate,
+            fold: into.some(op.fold),
+            within: into.some(op.within),
+            count: into.word(op.count),
+            has_result: into.flag(op.has_result),
+            function: 0,
+            opposite: op.opposite,
+            asked: into.flag(op.asked),
+            quotient: into.flag(op.quotient),
+            remainder: into.flag(op.remainder),
+            negation: into.flag(op.negation),
+            rule: op.rule,
+            ruled: into.flag(op.ruled),
+            raw: into.flag(op.raw),
+        };
         let pledged = self.pledge(lowering, index);
         into.take((pledged != 0).into_usize());
         if pledged != 0 {
@@ -448,9 +492,9 @@ impl Proofs {
             into.take(shelf.count);
             for i in 0..shelf.count {
                 let tie = *borrows.ledger.try_index(shelf.start + i).unwrap();
+                let seen = Lent<Home: borrows.areas.all> { holder: tie.holder, origin: tie.origin, dead: into.flag(tie.dead) };
                 into.join(self.area(borrows, tie.holder.at));
                 into.join(self.area(borrows, tie.origin.at));
-                into.take(tie.dead.into_usize());
             }
         }
     }
@@ -465,12 +509,7 @@ impl Proofs {
         }
         let area = *borrows.areas.all.try_index(borrows.areas.at(id)).unwrap();
         let made = self.area(borrows, borrows.areas.number(area.parent));
-        made.take(area.how);
-        made.take(area.low);
-        made.take(area.high);
-        made.take(area.slot);
-        made.take(area.depth);
-        made.take(area.borrowed);
+        let seen = Area<Home: borrows.areas.all> { parent: area.parent, how: made.word(area.how), low: made.word(area.low), high: made.word(area.high), slot: made.word(area.slot), depth: made.word(area.depth), borrowed: made.word(area.borrowed), under: area.under };
         made.take((borrows.areas.number(area.under) != 0).into_usize());
         let done = made.sealed();
         *self.areas.try_index(id).unwrap() = done;
