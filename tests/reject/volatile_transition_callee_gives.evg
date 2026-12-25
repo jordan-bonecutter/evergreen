@@ -1,35 +1,34 @@
 use platform::atomic::atomic_store;
 use platform::atomic::compare_and_swap;
-use std::sync::volatile::Volatile;
 
 type Slot = struct {
 	word: usize;
 	value: Volatile(usize);
 } where {
-	fact free = self.word == 0 <=> typeof(self.value) == usize;
+	fact free = self.word == 0 <=> unclaimed(self.value);
 };
 
-fn take(shared: &volatile Slot) -> usize ensures result == 0 => typeof(shared.value) == usize {
+fn take(shared: &volatile Slot) -> usize ensures result == 0 => claimed(shared.value) {
 	update shared.free with {
-		typeof(shared.value) == usize;
+		claimed(shared.value);
 	} by {
 		compare_and_swap(&shared.word, 0, 1)
 	}
 }
 
-fn give(shared: &volatile Slot) where typeof(shared.value) == usize {
+fn give(shared: &volatile Slot) where claimed(shared.value) {
 	update shared.free with {
-		typeof(shared.value) == shape(usize);
+		unclaimed(shared.value);
 	} by {
 		atomic_store(&shared.word, 0)
 	}
 }
 
-fn read(shared: &volatile Slot) -> usize where typeof(shared.value) == usize {
+fn read(shared: &volatile Slot) -> usize where claimed(shared.value) {
 	*(&mut shared.value as &mut usize)
 }
 
-fn release(shared: &volatile Slot) where typeof(shared.value) == usize {
+fn release(shared: &volatile Slot) where claimed(shared.value) {
 	give(shared);
 }
 

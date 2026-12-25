@@ -1,12 +1,11 @@
 use platform::atomic::atomic_store;
 use platform::atomic::compare_and_swap;
-use std::sync::volatile::Volatile;
 
 type Slot = struct {
 	word: usize;
 	value: Volatile(usize);
 } where {
-	fact free = self.word == 0 <=> typeof(self.value) == usize;
+	fact free = self.word == 0 <=> unclaimed(self.value);
 };
 
 fn plain(x: &volatile usize, a: usize, b: usize) -> usize {
@@ -15,7 +14,7 @@ fn plain(x: &volatile usize, a: usize, b: usize) -> usize {
 
 fn take(shared: &volatile Slot) -> usize {
 	update shared.free with {
-		typeof(shared.value) == usize;
+		claimed(shared.value);
 	} by {
 		plain(&shared.word, 0, 1)
 	}

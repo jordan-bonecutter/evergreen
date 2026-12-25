@@ -3,43 +3,43 @@ use platform::atomic::compare_and_swap;
 use std::call_once::CallOnce;
 
 type Mutex<T> = struct {
+	data: Volatile(T);
 	word: usize;
-	value: T | shape(T);
 } where {
-	fact unlocked_holds_t = self.word == 0 <=> typeof(self.value) == T;
+	fact unlocked = self.word == 0 <=> unclaimed(self.data);
 };
 
 impl<T> Mutex<T> {
 	fn new(value: T) -> Self {
-		Self { word: 0, value: value }
+		Self { data: value, word: 0 }
 	}
 
-	fn try_lock(mutex: &volatile Self) -> bool ensures result => typeof(mutex.value) == T {
+	fn try_lock(mutex: &volatile Self) -> bool ensures result => claimed(mutex.data) {
 		Self::take(mutex) == 0
 	}
 
-	fn take(mutex: &volatile Self) -> usize ensures result == 0 => typeof(mutex.value) == T {
-		update mutex.unlocked_holds_t with {
-			typeof(mutex.value) == T;
+	fn take(mutex: &volatile Self) -> usize ensures result == 0 => claimed(mutex.data) {
+		update mutex.unlocked with {
+			claimed(mutex.data);
 		} by {
 			compare_and_swap(&mutex.word, 0, 1)
 		}
 	}
 
-	fn lock(mutex: &volatile Self) ensures typeof(mutex.value) == T {
+	fn lock(mutex: &volatile Self) ensures claimed(mutex.data) {
 		while !Self::try_lock(mutex) {}
 	}
 
 	fn get(mutex: &volatile Self) -> &mut T
-		where typeof(mutex.value) == T
-		ensures plane(result) == plane(mutex.value)
+		where claimed(mutex.data)
+		ensures plane(result) == plane(mutex.data)
 	{
-		&mut mutex.value as &mut T
+		&mut mutex.data as &mut T
 	}
 
-	fn unlock(mutex: &volatile Self) where typeof(mutex.value) == T {
-		update mutex.unlocked_holds_t with {
-			typeof(mutex.value) == shape(T);
+	fn unlock(mutex: &volatile Self) where claimed(mutex.data) {
+		update mutex.unlocked with {
+			unclaimed(mutex.data);
 		} by {
 			atomic_store(&mutex.word, 0)
 		}
@@ -52,11 +52,11 @@ impl<T> Mutex<T> {
 		result
 	}
 
+	method into_inner() -> T {
+		self.data as T
+	}
+
 	method drop() {
-		if self.word == 0 {
-			let held = self.value as T;
-		} else {
-			let lent = self.value as shape(T);
-		}
+		let held = self.data as T;
 	}
 }

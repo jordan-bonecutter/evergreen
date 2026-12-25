@@ -2548,7 +2548,39 @@ impl Lowering {
 			self.fail(at, "`typeof(x)` takes one place");
 		}
 		let value = self.expr(self.evaluator.binding(call.arguments, 0).value, 0);
+		if self.seated(value.ty) {
+			self.fail(
+				at,
+				"a `{self.show(value.ty)}` always holds a whole `{self.show(self.sole(value.ty))}`: ask `claimed(x)` or `unclaimed(x)`",
+			);
+		}
 		self.active(value, at)
+	}
+
+	mut method& claiming_seat(call: Call, claimed: bool, at: usize) -> Operand {
+		let value = if self.evaluator.tree.count(call.arguments) == 1 {
+			self.expr(self.evaluator.binding(call.arguments, 0).value, 0)
+		} else {
+			self.nothing
+		};
+		if !self.seated(value.ty) {
+			self.fail(at, "`claimed(x)` and `unclaimed(x)` ask about one `Volatile(T)` place");
+		}
+		let tag = self.active(value, at);
+		let member = self.constant(
+			Value::of_type(if claimed { self.sole(value.ty) } else { self.spare(value.ty) }),
+			at,
+		);
+		if self.evaluator.ideals != 0 {
+			self.settle_rank(tag, member);
+			self.settle_rank(member, tag);
+		}
+		self.settle(self.related(EQ, tag, member, at), at)
+	}
+
+	method& seated(ty: usize) -> bool {
+		let info = self.evaluator.types.all.try_index(ty).unwrap();
+		info.kind == TypeInfo::UNION && info.volatile
 	}
 
 	mut method& shares(call: Call, at: usize) -> Operand {
@@ -2599,7 +2631,15 @@ impl Lowering {
 	}
 
 	mut method& label(place: Operand, member: usize, at: usize) {
-		if self.is_member(place.ty, member) {
+		if self.seated(place.ty) && !self.alike(member, self.sole(place.ty)) {
+			self.fail(
+				at,
+				"a `{self.show(place.ty)}` is made from a whole `{self.show(self.sole(place.ty))}`",
+			);
+		}
+		if self.seated(place.ty) {
+			self.emit(Inst::about(Inst::TAG, place, self.spare(place.ty)), place.ty, at);
+		} else if self.is_member(place.ty, member) {
 			self.emit(Inst::about(Inst::TAG, place, member), place.ty, at);
 		}
 	}
@@ -2614,6 +2654,9 @@ impl Lowering {
 	}
 
 	mut method& narrow(value: Operand, member: usize, cast: bool, at: usize) {
+		if self.seated(value.ty) && !value.volatile && self.alike(member, self.sole(value.ty)) {
+			return;
+		}
 		if self.narrows(value.ty, member) || value.ty != member && self.widens(member, value.ty) {
 			let inst = Inst::about(Inst::NARROW, value, member);
 			inst.size = cast.into_usize();
@@ -6655,6 +6698,9 @@ impl Lowering {
 		if name == "atomic" {
 			return Option(Operand)::Some(self.instant(call, at));
 		}
+		if name == "claimed" || name == "unclaimed" {
+			return Option(Operand)::Some(self.claiming_seat(call, name == "claimed", at));
+		}
 		if name == "share_count" {
 			return Option(Operand)::Some(self.shares(call, at));
 		}
@@ -7198,6 +7244,7 @@ impl Lowering {
 			let lent = Operand::frame(self.evaluator.types.lent(inner.ty, grant), pointer, false);
 			lent.guard = inner.guard;
 			lent.lent = borrow.mutable;
+			lent.volatile = claimed;
 			return lent;
 		}
 		if kind == CAST {
@@ -8046,12 +8093,19 @@ impl Lowering {
 
 	mut method& transition(update: Update, place: Operand, at: usize) -> Operand {
 		let lines = update.lines;
-		let line = if self.evaluator.tree.count(lines) == 1 {
-			*self.evaluator.tree.nodes.try_index(self.evaluator.tree.item(lines, 0)).unwrap()
+		let first = if self.evaluator.tree.count(lines) == 1 {
+			self.evaluator.tree.item(lines, 0)
 		} else {
-			*self.evaluator.tree.nodes.try_index(update.target).unwrap()
+			update.target
 		};
-		let held = if line.kind == BINARY && Binary::of(&line).operator == EQ {
+		let line = *self.evaluator.tree.nodes.try_index(first).unwrap();
+		let claimed = self.wrapped(first, "claimed");
+		let unclaimed = self.wrapped(first, "unclaimed");
+		let held = if claimed != NONE {
+			claimed
+		} else if unclaimed != NONE {
+			unclaimed
+		} else if line.kind == BINARY && Binary::of(&line).operator == EQ {
 			self.wrapped(Binary::of(&line).left, "typeof")
 		} else {
 			NONE
@@ -8064,7 +8118,7 @@ impl Lowering {
 		if held == NONE || named.kind != FIELD {
 			self.fail(
 				at,
-				"an `update` of a place behind a `&volatile` is a transition, and its one line is `typeof(place.field) == T`",
+				"an `update` of a place behind a `&volatile` is a transition, and its one line is `claimed(place.field)`, `unclaimed(place.field)` or `typeof(place.field) == T`",
 			);
 		}
 		let access = Access::of(&named);
@@ -8078,7 +8132,20 @@ impl Lowering {
 				"a transition changes a field of the struct it names that holds `T | shape(T)`",
 			);
 		}
-		let claim = self.evaluator.value_type(Binary::of(&line).right, self.scope);
+		let seat = claimed != NONE || unclaimed != NONE;
+		if seat != self.seated(union.ty) {
+			self.fail(
+				at,
+				"a transition of a `Volatile(T)` claims or unclaims it, and one of `T | shape(T)` names the member",
+			);
+		}
+		let claim = if claimed != NONE {
+			kept
+		} else if unclaimed != NONE {
+			self.spare(union.ty)
+		} else {
+			self.evaluator.value_type(Binary::of(&line).right, self.scope)
+		};
 		if !self.is_member(union.ty, claim) {
 			self.fail(at, "`{self.show(union.ty)}` does not hold a `{self.show(claim)}`");
 		}
@@ -8086,7 +8153,7 @@ impl Lowering {
 		let call = if self.evaluator.tree.count(body.statements) == 0 && body.tail != NONE {
 			*self.evaluator.tree.nodes.try_index(body.tail).unwrap()
 		} else {
-			line
+			*self.evaluator.tree.nodes.try_index(update.target).unwrap()
 		};
 		if call.kind != CALL || !self.atomic(Call::of(&call).callee) {
 			self.fail(
