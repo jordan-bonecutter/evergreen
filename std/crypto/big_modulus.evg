@@ -1,5 +1,5 @@
 const LIMBS = 128;
-const LOW: u64 = 0xffffffff;
+const LIMB_MASK: u64 = 0xffffffff;
 
 type BigModulus = struct {
 	limbs: array(u64, LIMBS);
@@ -10,7 +10,7 @@ type BigModulus = struct {
 	fact sized = 1 <= self.count && self.count <= LIMBS;
 };
 
-fn from_big_endian(bytes: str) -> array(u64, LIMBS) {
+fn limbs_of(bytes: str) -> array(u64, LIMBS) {
 	let limbs: array(u64, LIMBS) = [0; LIMBS];
 	for at in 0..bytes.len {
 		let place = bytes.len - 1 - at;
@@ -33,7 +33,7 @@ fn to_big_endian(limbs: &array(u64, LIMBS), length: usize) -> String {
 	bytes
 }
 
-fn is_zero(value: &array(u64, LIMBS)) -> bool {
+fn all_zero(value: &array(u64, LIMBS)) -> bool {
 	let any: u64 = 0;
 	for at in 0..LIMBS {
 		any = any | value[at];
@@ -44,9 +44,9 @@ fn is_zero(value: &array(u64, LIMBS)) -> bool {
 fn negated_inverse(odd: u64) -> u64 {
 	let inverse: u64 = 1;
 	for step in 0..5 {
-		inverse = (inverse * (2 - odd * inverse)) & LOW;
+		inverse = (inverse * (2 - odd * inverse)) & LIMB_MASK;
 	}
-	(0 - inverse) & LOW
+	(0 - inverse) & LIMB_MASK
 }
 
 impl BigModulus {
@@ -64,7 +64,7 @@ impl BigModulus {
 		if count < 1 || count > LIMBS {
 			return Option(BigModulus)::None();
 		}
-		let limbs = from_big_endian(digits);
+		let limbs = limbs_of(digits);
 		let modulus = Self {
 			limbs: limbs,
 			count: count,
@@ -84,7 +84,7 @@ impl BigModulus {
 		let carry: u64 = 0;
 		for at in 0..self.count {
 			let total = (value[at] << 1) | carry;
-			value[at] = total & LOW;
+			value[at] = total & LIMB_MASK;
 			carry = total >> 32;
 		}
 		self.lowered(value, carry)
@@ -95,7 +95,7 @@ impl BigModulus {
 		let borrow: u64 = 0;
 		for at in 0..self.count {
 			let total = value[at] - self.limbs[at] - borrow;
-			difference[at] = total & LOW;
+			difference[at] = total & LIMB_MASK;
 			borrow = total >> 63;
 		}
 		if borrow == 1 && top == 0 { value } else { difference }
@@ -116,21 +116,21 @@ impl BigModulus {
 			let carry: u64 = 0;
 			for j in 0..count {
 				let total = t[j] + a[j] * b[i] + carry;
-				t[j] = total & LOW;
+				t[j] = total & LIMB_MASK;
 				carry = total >> 32;
 			}
 			let top = t[count] + carry;
-			t[count] = top & LOW;
+			t[count] = top & LIMB_MASK;
 			t[count + 1] = top >> 32;
-			let factor = (t[0] * self.inverse) & LOW;
+			let factor = (t[0] * self.inverse) & LIMB_MASK;
 			carry = (t[0] + factor * self.limbs[0]) >> 32;
 			for j in 1..count {
 				let total = t[j] + factor * self.limbs[j] + carry;
-				t[j - 1] = total & LOW;
+				t[j - 1] = total & LIMB_MASK;
 				carry = total >> 32;
 			}
 			top = t[count] + carry;
-			t[count - 1] = top & LOW;
+			t[count - 1] = top & LIMB_MASK;
 			t[count] = t[count + 1] + (top >> 32);
 		}
 		let value: array(u64, LIMBS) = [0; LIMBS];
@@ -161,7 +161,7 @@ impl BigModulus {
 		let carry: u64 = 0;
 		for at in 0..self.count {
 			let total = a[at] + b[at] + carry;
-			sum[at] = total & LOW;
+			sum[at] = total & LIMB_MASK;
 			carry = total >> 32;
 		}
 		self.lowered(sum, carry)
@@ -172,7 +172,7 @@ impl BigModulus {
 		let borrow: u64 = 0;
 		for at in 0..self.count {
 			let total = a[at] - b[at] - borrow;
-			difference[at] = total & LOW;
+			difference[at] = total & LIMB_MASK;
 			borrow = total >> 63;
 		}
 		if borrow == 0 {
@@ -181,7 +181,7 @@ impl BigModulus {
 		let carry: u64 = 0;
 		for at in 0..self.count {
 			let total = difference[at] + self.limbs[at] + carry;
-			difference[at] = total & LOW;
+			difference[at] = total & LIMB_MASK;
 			carry = total >> 32;
 		}
 		difference

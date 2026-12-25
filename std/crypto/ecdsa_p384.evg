@@ -1,28 +1,28 @@
-use std::crypto::big_modulus::from_big_endian;
-use std::crypto::big_modulus::is_zero;
-use std::crypto::p384_point::ORDER;
+use std::crypto::big_modulus::limbs_of;
+use std::crypto::big_modulus::all_zero;
+use std::crypto::p384_point::ORDER384;
 use std::crypto::p384_point::P384Point;
-use std::crypto::p384_point::PRIME;
+use std::crypto::p384_point::PRIME384;
 use std::crypto::p384_point::modulus;
 
-fn verify(public: str, digest: str, r: str, s: str) -> bool
+fn verify_p384(public: str, digest: str, r: str, s: str) -> bool
 	where public.len == 97 && digest.len >= 32 && r.len == 48 && s.len == 48
 {
 	if public.data[0] != 4 {
 		return false;
 	}
-	let f = modulus(PRIME);
-	let n = modulus(ORDER);
+	let f = modulus(PRIME384);
+	let n = modulus(ORDER384);
 	let key = P384Point::on_curve(
 		&f,
-		&from_big_endian(public.slice(1, 49)),
-		&from_big_endian(public.slice(49, 97)),
+		&limbs_of(public.slice(1, 49)),
+		&limbs_of(public.slice(49, 97)),
 	);
-	let first = from_big_endian(r);
-	let second = from_big_endian(s);
+	let first = limbs_of(r);
+	let second = limbs_of(s);
 	if key.is_none()
-		|| is_zero(&first)
-		|| is_zero(&second)
+		|| all_zero(&first)
+		|| all_zero(&second)
 		|| !n.below(&first)
 		|| !n.below(&second)
 	{
@@ -30,7 +30,7 @@ fn verify(public: str, digest: str, r: str, s: str) -> bool
 	}
 	let hashed = digest.slice(0, digest.len.min(48));
 	let w = n.inverse_of(&n.into(&second));
-	let u1 = n.out(&n.mul(&n.into(&from_big_endian(hashed)), &w));
+	let u1 = n.out(&n.mul(&n.into(&limbs_of(hashed)), &w));
 	let u2 = n.out(&n.mul(&n.into(&first), &w));
 	let q = key.unwrap();
 	let base = P384Point::base(&f);

@@ -1,14 +1,14 @@
 use std::crypto::big_modulus::BigModulus;
 use std::crypto::big_modulus::LIMBS;
-use std::crypto::big_modulus::from_big_endian;
-use std::crypto::big_modulus::is_zero;
+use std::crypto::big_modulus::limbs_of;
+use std::crypto::big_modulus::all_zero;
 use std::crypto::hex::decode;
 
-const PRIME = "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff";
-const ORDER = "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973";
-const B = "b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef";
-const BASE_X = "aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7";
-const BASE_Y = "3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f";
+const PRIME384 = "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff";
+const ORDER384 = "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973";
+const CURVE384_B = "b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef";
+const BASE384_X = "aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7";
+const BASE384_Y = "3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f";
 
 type P384Point = struct {
 	x: array(u64, LIMBS);
@@ -17,7 +17,7 @@ type P384Point = struct {
 };
 
 fn number(hex: str) -> array(u64, LIMBS) {
-	from_big_endian(decode(hex).or(String::new()).as_str())
+	limbs_of(decode(hex).or(String::new()).as_str())
 }
 
 fn modulus(hex: str) -> BigModulus {
@@ -32,7 +32,7 @@ impl P384Point {
 	}
 
 	fn base(f: &BigModulus) -> Self {
-		Self { x: f.into(&number(BASE_X)), y: f.into(&number(BASE_Y)), z: f.one() }
+		Self { x: f.into(&number(BASE384_X)), y: f.into(&number(BASE384_Y)), z: f.one() }
 	}
 
 	fn on_curve(f: &BigModulus, x: &array(u64, LIMBS), y: &array(u64, LIMBS)) -> Option(Self) {
@@ -43,15 +43,15 @@ impl P384Point {
 		let my = f.into(y);
 		let three_x = f.add(&f.add(&mx, &mx), &mx);
 		let cube = f.mul(&f.mul(&mx, &mx), &mx);
-		let right = f.add(&f.sub(&cube, &three_x), &f.into(&number(B)));
-		if !is_zero(&f.sub(&f.mul(&my, &my), &right)) {
+		let right = f.add(&f.sub(&cube, &three_x), &f.into(&number(CURVE384_B)));
+		if !all_zero(&f.sub(&f.mul(&my, &my), &right)) {
 			return Option(Self)::None();
 		}
 		Option(Self)::Some(Self { x: mx, y: my, z: f.one() })
 	}
 
 	method& is_infinity() -> bool {
-		is_zero(&self.z)
+		all_zero(&self.z)
 	}
 
 	method& affine_x(f: &BigModulus) -> array(u64, LIMBS) {
@@ -60,7 +60,7 @@ impl P384Point {
 	}
 
 	method& doubled(f: &BigModulus) -> Self {
-		if self.is_infinity() || is_zero(&self.y) {
+		if self.is_infinity() || all_zero(&self.y) {
 			return Self::infinity(f);
 		}
 		let delta = f.mul(&self.z, &self.z);
@@ -95,8 +95,8 @@ impl P384Point {
 		let s2 = f.mul(&f.mul(&other.y, &self.z), &z1z1);
 		let h = f.sub(&u2, &u1);
 		let lean = f.sub(&s2, &s1);
-		if is_zero(&h) {
-			if is_zero(&lean) {
+		if all_zero(&h) {
+			if all_zero(&lean) {
 				return self.doubled(f);
 			}
 			return Self::infinity(f);
