@@ -52,7 +52,7 @@ static struct multiboot *find_header(uint8_t *bytes, long size, long *offset) {
 	exit(100);
 }
 
-static void place(uint8_t *ram, uint8_t *bytes, long size) {
+static uint32_t place(uint8_t *ram, uint8_t *bytes, long size) {
 	long offset;
 	struct multiboot *found = find_header(bytes, size, &offset);
 	if (!(found->flags & 0x10000)) {
@@ -77,6 +77,7 @@ static void place(uint8_t *ram, uint8_t *bytes, long size) {
 	record[11] = sizeof map;
 	record[12] = MAP;
 	memcpy(ram + RECORD, record, sizeof record);
+	return found->entry;
 }
 
 static void segment(struct kvm_segment *s, int selector, int type) {
@@ -109,7 +110,10 @@ int main(int argc, char **argv) {
 	struct kvm_userspace_memory_region region = {0, 0, 0, MEMORY, (uint64_t)ram};
 	if (ioctl(vm, KVM_SET_USER_MEMORY_REGION, &region) < 0)
 		fail("KVM_SET_USER_MEMORY_REGION");
-	place(ram, bytes, size);
+	uint32_t entry = place(ram, bytes, size);
+	struct kvm_pit_config pit = {0};
+	if (ioctl(vm, KVM_CREATE_IRQCHIP, 0) < 0 || ioctl(vm, KVM_CREATE_PIT2, &pit) < 0)
+		fail("interrupt controllers");
 	int cpu = ioctl(vm, KVM_CREATE_VCPU, 0);
 	if (cpu < 0)
 		fail("KVM_CREATE_VCPU");
@@ -129,15 +133,13 @@ int main(int argc, char **argv) {
 	sregs.cr0 = 0x11;
 	sregs.cr4 = 0;
 	sregs.efer = 0;
+	sregs.apic_base = 0xFEE00000;
 	if (ioctl(cpu, KVM_SET_SREGS, &sregs) < 0)
 		fail("KVM_SET_SREGS");
-	struct multiboot *found;
-	long offset;
-	found = find_header(bytes, size, &offset);
 	struct kvm_regs regs = {0};
 	regs.rax = 0x2BADB002;
 	regs.rbx = RECORD;
-	regs.rip = found->entry;
+	regs.rip = entry;
 	regs.rflags = 2;
 	if (ioctl(cpu, KVM_SET_REGS, &regs) < 0)
 		fail("KVM_SET_REGS");

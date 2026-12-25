@@ -3,7 +3,7 @@ use machine::asm::*;
 use machine::machine::load;
 use machine::machine::store;
 use machine::register::*;
-use platform::image::*;
+use platform::layout::*;
 
 const PHYSICAL_ADDRESS_EXTENSION: Integer = 0x20;
 const SAVES_VECTOR_STATE: Integer = 0x200;
@@ -19,6 +19,13 @@ const TASK_SWITCHED: Integer = 0x8;
 const FAR_JUMP_SIZE: Integer = 7;
 
 const COM1: Integer = 0x3F8;
+const MASTER: Integer = 0x20;
+const SLAVE: Integer = 0xA0;
+const START_LINES: Integer = 0x11;
+const LINE_VECTORS: Integer = 0x20;
+const SLAVE_LINE: Integer = 2;
+const CPU_86_MODE: Integer = 0x01;
+const ALL_MASKED: Integer = 0xFF;
 const DEBUG_EXIT: Integer = 0xF4;
 
 const READ_MSR: list(Byte) = [0x0F, 0x32];
@@ -47,6 +54,10 @@ ideal fn to_control(control: Integer, from: Register) -> list(Byte) {
 
 ideal fn load_descriptors(address: Integer) -> list(Byte) {
 	[0x0F, 0x01, 0x15] ++ word(address)
+}
+
+ideal fn load_interrupts(address: Integer) -> list(Byte) {
+	[0x0F, 0x01, 0x1C, 0x25] ++ word(address)
 }
 
 ideal fn far_jump(selector: Integer, address: Integer) -> list(Byte) {
@@ -87,7 +98,20 @@ ideal fn long_mode() -> list(Byte) {
 	let stack = mov_ri(RAX, MULTIBOOT) ++ load(RSP, RAX, 24, 4);
 	let end = mov_ri(RAX, HANDOFF) ++ store(RSP, RAX, 16, 8);
 	let heap = set32(RCX, FS_BASE) ++ set32(RAX, HEAP) ++ ZERO_RDX ++ WRITE_MSR;
-	segments(DATA_SELECTOR) ++ unused ++ stack ++ end ++ heap
+	segments(DATA_SELECTOR) ++ unused ++ stack ++ end ++ heap ++ load_interrupts(INTERRUPT_POINTER)
+}
+
+ideal fn interrupt_controllers() -> list(Byte) {
+	port_write(MASTER, START_LINES)
+		++ port_write(SLAVE, START_LINES)
+		++ port_write(MASTER + 1, LINE_VECTORS)
+		++ port_write(SLAVE + 1, LINE_VECTORS + 8)
+		++ port_write(MASTER + 1, 1 << SLAVE_LINE)
+		++ port_write(SLAVE + 1, SLAVE_LINE)
+		++ port_write(MASTER + 1, CPU_86_MODE)
+		++ port_write(SLAVE + 1, CPU_86_MODE)
+		++ port_write(MASTER + 1, ALL_MASKED)
+		++ port_write(SLAVE + 1, ALL_MASKED)
 }
 
 ideal fn serial() -> list(Byte) {

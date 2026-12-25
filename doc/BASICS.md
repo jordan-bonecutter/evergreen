@@ -924,7 +924,10 @@ system: the program is a multiboot image (`qemu-system-x86_64 -kernel`, or
 GRUB) whose start enters long mode with the first 4 GiB mapped one to one,
 `print` writes to the COM1 serial port, `exit` writes the QEMU
 `isa-debug-exit` port and halts, and the heap comes from the largest free
-range in the boot loader's memory map (`examples/os`). A directory inside a platform narrows it as one
+range in the boot loader's memory map (`examples/os`). Interrupts are
+counted, not run: `platform::interrupts` has `tick_every(divisor)` (the PIT
+on IRQ 0), `ticks()` and `wait_for_interrupt()`, and a CPU exception prints
+`cpu exception 0x..` and exits with 2. A directory inside a platform narrows it as one
 inside a machine does: `platforms/x86_64-linux/shared/` is a shared object
 that C loads and calls (`doc/ARCHITECTURE.md`, "A shared object").
 

@@ -1,21 +1,6 @@
 use core::bytes::*;
-
-const LOAD_ADDRESS: Integer = 0x400000;
-const MULTIBOOT: Integer = 0x400100;
-const DESCRIPTORS: Integer = 0x400200;
-const DESCRIPTOR_POINTER: Integer = 0x400220;
-const RUNTIME: Integer = 0x401000;
-const HEAP: Integer = 0x401300;
-const HANDOFF: Integer = 0x401400;
-const UNTOUCHED: Integer = 0x401500;
-const TABLES: Integer = 0x402000;
-const CODE_ADDRESS: Integer = 0x408000;
-
-const PAGE: Integer = 0x1000;
-const STACK: Integer = 0x100000;
-const DIRECTORIES: Integer = 4;
-const LARGE_PAGE: Integer = 0x200000;
-const MAPPED: Integer = DIRECTORIES * 512 * LARGE_PAGE;
+use platform::gates::*;
+use platform::layout::*;
 
 const BOOT_MAGIC: Integer = 0x1BADB002;
 const WANTS_MEMORY_MAP: Integer = 0x2;
@@ -24,18 +9,8 @@ const GIVES_ADDRESSES: Integer = 0x10000;
 const PRESENT_WRITABLE: Integer = 0x3;
 const LARGE: Integer = 0x80;
 
-const CODE_SELECTOR: Integer = 0x08;
-const DATA_SELECTOR: Integer = 0x10;
 const CODE_DESCRIPTOR: Integer = 0x00AF9A000000FFFF;
 const DATA_DESCRIPTOR: Integer = 0x00CF92000000FFFF;
-
-ideal fn word(value: Integer) -> list(Byte) {
-	little_endian(value, 4)
-}
-
-ideal fn entry(value: Integer) -> list(Byte) {
-	little_endian(value, 8)
-}
 
 ideal fn until(bytes: list(Byte), address: Integer) -> list(Byte) {
 	bytes ++ zeros(address - LOAD_ADDRESS - bytes.len())
@@ -61,8 +36,8 @@ ideal fn descriptors() -> list(Byte) {
 	entry(0) ++ entry(CODE_DESCRIPTOR) ++ entry(DATA_DESCRIPTOR)
 }
 
-ideal fn descriptor_pointer() -> list(Byte) {
-	little_endian(3 * 8 - 1, 2) ++ word(DESCRIPTORS)
+ideal fn pointer(size: Integer, address: Integer) -> list(Byte) {
+	little_endian(size - 1, 2) ++ entry(address)
 }
 
 ideal fn top_table() -> list(Byte) {
@@ -89,8 +64,13 @@ ideal fn image(code_size: Integer) -> list(Byte) {
 	let loaded = CODE_ADDRESS + code_size;
 	let end = round_up(loaded, PAGE) + STACK;
 	let boot = until([], MULTIBOOT) ++ multiboot(loaded, end);
-	let gdt = until(boot, DESCRIPTORS) ++ descriptors();
-	let pointer = until(gdt, DESCRIPTOR_POINTER) ++ descriptor_pointer();
-	let heap = until(pointer, HEAP) ++ entry(RUNTIME);
-	until(heap, TABLES) ++ top_table() ++ directory_table() ++ directories()
+	let segments = until(boot, DESCRIPTORS) ++ descriptors();
+	let segment_pointer = until(segments, DESCRIPTOR_POINTER) ++ pointer(3 * 8, DESCRIPTORS);
+	let pointers = until(segment_pointer, INTERRUPT_POINTER) ++ pointer(PAGE, INTERRUPTS);
+	let heap = until(until(pointers, GATES) ++ gates(), HEAP) ++ entry(RUNTIME);
+	until(heap, INTERRUPTS)
+		++ interrupt_table()
+		++ top_table()
+		++ directory_table()
+		++ directories()
 }
