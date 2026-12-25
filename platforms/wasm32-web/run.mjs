@@ -124,7 +124,7 @@ class Gl {
     }
     getParameter(parameter) {
         say(`glGetIntegerv ${parameter}`);
-        return 4096;
+        return parameter === 0x8ca6 ? null : 4096;
     }
     clearColor(red, green, blue, alpha) {
         say(`glClearColor ${tenth(red)} ${tenth(green)} ${tenth(blue)} ${tenth(alpha)}`);
@@ -181,13 +181,24 @@ class Gl {
     texParameteri = (target, parameter, value) => say(`glTexParameteri ${target} ${parameter} ${value}`);
     pixelStorei = (parameter, value) => say(`glPixelStorei ${parameter} ${value}`);
     texImage2D(target, level, inner, width, height, border, format, kind, pixels) {
-        const bytes = pixels.subarray(0, width * height * (format === 0x1908 ? 4 : 1));
-        say(`glTexImage2D ${target} ${level} ${inner} ${width} ${height} ${border} ${format} ${kind} ${sum(bytes)}`);
+        const bytes = pixels?.subarray(0, width * height * (format === 0x1908 ? 4 : 1));
+        say(`glTexImage2D ${target} ${level} ${inner} ${width} ${height} ${border} ${format} ${kind} ${bytes ? sum(bytes) : 'empty'}`);
     }
     texSubImage2D(target, level, x, y, width, height, format, kind, pixels) {
         const bytes = pixels.subarray(0, width * height);
         say(`glTexSubImage2D ${target} ${level} ${x} ${y} ${width} ${height} ${format} ${kind} ${sum(bytes)}`);
     }
+    createFramebuffer = () => this.#made('glGenFramebuffers');
+    deleteFramebuffer = (framebuffer) => say(`glDeleteFramebuffers 1 ${framebuffer.name}`);
+    bindFramebuffer = (target, framebuffer) => say(`glBindFramebuffer ${target} ${framebuffer?.name ?? 0}`);
+    framebufferTexture2D(target, attachment, kind, texture, level) {
+        say(`glFramebufferTexture2D ${target} ${attachment} ${kind} ${texture.name} ${level}`);
+    }
+    checkFramebufferStatus(target) {
+        say(`glCheckFramebufferStatus ${target}`);
+        return 0x8cd5;
+    }
+    activeTexture = (unit) => say(`glActiveTexture ${unit}`);
 }
 
 class Canvas extends Element {

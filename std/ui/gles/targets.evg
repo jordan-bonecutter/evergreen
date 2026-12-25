@@ -1,0 +1,107 @@
+use platform::gl_framebuffer::GlFramebuffer;
+use platform::gl_texture::GlTexture;
+use platform::gles;
+
+type RenderTarget = struct {
+	framebuffer: GlFramebuffer;
+	texture: GlTexture;
+	width: usize;
+	height: usize;
+};
+
+type Pooled = struct {
+	target: RenderTarget;
+	busy: bool;
+	drawn: bool;
+};
+
+type RenderTargets = struct {
+	pooled: Vec<Pooled>;
+	most: usize;
+};
+
+fn sampled(filter: i32) {
+	gles::texture_parameter(gles::TEXTURE_2D, gles::MINIFY, filter);
+	gles::texture_parameter(gles::TEXTURE_2D, gles::MAGNIFY, filter);
+	gles::texture_parameter(gles::TEXTURE_2D, gles::WRAP_S, gles::CLAMP_TO_EDGE);
+	gles::texture_parameter(gles::TEXTURE_2D, gles::WRAP_T, gles::CLAMP_TO_EDGE);
+}
+
+fn made(width: usize, height: usize) -> Option<RenderTarget> {
+	if width == 0 || height == 0 || width > 65536 || height > 65536 {
+		return Option<RenderTarget>::None();
+	}
+	let target = RenderTarget {
+		framebuffer: GlFramebuffer { name: 0 },
+		texture: GlTexture { name: 0 },
+		width: width,
+		height: height,
+	};
+	gles::generate_texture(&mut target.texture);
+	gles::bind_texture(gles::TEXTURE_2D, target.texture);
+	sampled(gles::NEAREST);
+	gles::empty_rgba_image(width, height);
+	gles::generate_framebuffer(&mut target.framebuffer);
+	gles::bind_framebuffer(target.framebuffer);
+	gles::attach_texture(target.texture);
+	if gles::framebuffer_complete() {
+		return Option<RenderTarget>::Some(target);
+	}
+	gles::delete_framebuffer(target.framebuffer);
+	gles::delete_texture(target.texture);
+	Option<RenderTarget>::None()
+}
+
+impl RenderTargets {
+	fn new(most: usize) -> Self {
+		Self { pooled: Vec<Pooled>::new(), most: most }
+	}
+
+	mut method& acquire(width: usize, height: usize) -> Option<RenderTarget> {
+		for at in 0..self.pooled.len {
+			let target = self.pooled[at].target;
+			if !self.pooled[at].busy && target.width == width && target.height == height {
+				self.pooled[at].busy = true;
+				self.pooled[at].drawn = true;
+				return Option<RenderTarget>::Some(target);
+			}
+		}
+		if width > self.most || height > self.most {
+			return Option<RenderTarget>::None();
+		}
+		let target = made(width, height);
+		if target is Some {
+			self.pooled.push(Pooled { target: target.unwrap(), busy: true, drawn: true });
+		}
+		target
+	}
+
+	method& bind(target: RenderTarget) {
+		gles::bind_framebuffer(target.framebuffer);
+	}
+
+	mut method& release(target: RenderTarget) {
+		for at in 0..self.pooled.len {
+			if self.pooled[at].target.framebuffer.name == target.framebuffer.name {
+				self.pooled[at].busy = false;
+			}
+		}
+	}
+
+	mut method& sweep(gone: &mut Vec<GlTexture>) {
+		let at = self.pooled.len;
+		while at > 0 {
+			at -= 1;
+			if at < self.pooled.len {
+				if self.pooled[at].drawn {
+					self.pooled[at].drawn = false;
+					self.pooled[at].busy = false;
+				} else {
+					let target = self.pooled.remove(at).target;
+					gles::delete_framebuffer(target.framebuffer);
+					gone.push(target.texture);
+				}
+			}
+		}
+	}
+}

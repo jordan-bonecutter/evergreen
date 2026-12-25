@@ -703,7 +703,7 @@ static void compile_shader(unsigned shader) {
 
 static void get_integer(unsigned parameter, int *value) {
 	say("glGetIntegerv %d\n", (int)parameter);
-	*value = 4096;
+	*value = parameter == 0x8CA6 ? 0 : 4096;
 }
 
 static void get_shader(unsigned shader, unsigned parameter, int *value) {
@@ -806,7 +806,10 @@ static void pixel_store(unsigned parameter, int value) {
 
 static void texture_image(unsigned target, int level, int inner, int width, int height, int border, unsigned format, unsigned kind, const void *pixels) {
 	long channels = format == 0x1908 ? 4 : 1;
-	say("glTexImage2D %d %d %d %d %d %d %d %d %d\n", (int)target, level, inner, width, height, border, (int)format, (int)kind, (int)sum(pixels, (long)width * height * channels));
+	if (pixels)
+		say("glTexImage2D %d %d %d %d %d %d %d %d %d\n", (int)target, level, inner, width, height, border, (int)format, (int)kind, (int)sum(pixels, (long)width * height * channels));
+	else
+		say("glTexImage2D %d %d %d %d %d %d %d %d empty\n", (int)target, level, inner, width, height, border, (int)format, (int)kind);
 }
 
 static void delete_textures(int count, const unsigned *names) {
@@ -815,6 +818,31 @@ static void delete_textures(int count, const unsigned *names) {
 
 static void texture_rows(unsigned target, int level, int x, int y, int width, int height, unsigned format, unsigned kind, const void *pixels) {
 	say("glTexSubImage2D %d %d %d %d %d %d %d %d %d\n", (int)target, level, x, y, width, height, (int)format, (int)kind, (int)sum(pixels, (long)width * height));
+}
+
+static void generate_framebuffers(int count, unsigned *into) {
+	generate("glGenFramebuffers", count, into);
+}
+
+static void delete_framebuffers(int count, const unsigned *names) {
+	say("glDeleteFramebuffers %d %d\n", count, (int)names[0]);
+}
+
+static void bind_framebuffer(unsigned target, unsigned framebuffer) {
+	say("glBindFramebuffer %d %d\n", (int)target, (int)framebuffer);
+}
+
+static void framebuffer_texture(unsigned target, unsigned attachment, unsigned kind, unsigned texture, int level) {
+	say("glFramebufferTexture2D %d %d %d %d %d\n", (int)target, (int)attachment, (int)kind, (int)texture, level);
+}
+
+static unsigned framebuffer_status(unsigned target) {
+	say("glCheckFramebufferStatus %d\n", (int)target);
+	return 0x8CD5;
+}
+
+static void active_texture(unsigned unit) {
+	say("glActiveTexture %d\n", (int)unit);
 }
 
 const struct import imports[] = {
@@ -883,6 +911,12 @@ const struct import imports[] = {
 	{"glTexImage2D", texture_image},
 	{"glTexSubImage2D", texture_rows},
 	{"glDeleteTextures", delete_textures},
+	{"glGenFramebuffers", generate_framebuffers},
+	{"glDeleteFramebuffers", delete_framebuffers},
+	{"glBindFramebuffer", bind_framebuffer},
+	{"glFramebufferTexture2D", framebuffer_texture},
+	{"glCheckFramebufferStatus", framebuffer_status},
+	{"glActiveTexture", active_texture},
 	{"AConfiguration_new", new_configuration},
 	{"AConfiguration_fromAssetManager", configuration_from_assets},
 	{"AConfiguration_getDensity", configuration_density},

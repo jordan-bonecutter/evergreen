@@ -16,10 +16,20 @@ export async function run(program, root, host = globalThis) {
     const freed = [];
     const downloads = new Map();
     let downloaded = 0;
+    const numbers = new WeakMap();
     const name = (object) => {
         const number = freed.pop() ?? ++named;
         objects.set(number, object);
+        numbers.set(object, number);
         return number;
+    };
+    const unname = (at) => {
+        const number = new DataView(memory.buffer).getInt32(at, true);
+        if (number === 0 || !objects.has(number)) return null;
+        const object = objects.get(number);
+        objects.delete(number);
+        freed.push(number);
+        return object;
     };
     const queue = (id, happened) => {
         const last = events.at(-1)?.happened;
@@ -216,7 +226,10 @@ export async function run(program, root, host = globalThis) {
         glBlendFunc: (source, target) => gl.blendFunc(source, target),
         glViewport: (x, y, width, height) => gl.viewport(x, y, width, height),
         glScissor: (x, y, width, height) => gl.scissor(x, y, width, height),
-        glGetIntegerv: (parameter, at) => store(at, gl.getParameter(parameter)),
+        glGetIntegerv(parameter, at) {
+            const value = gl.getParameter(parameter);
+            store(at, typeof value === 'number' ? value : (value && numbers.get(value)) ?? 0);
+        },
         glCreateShader: (kind) => name(gl.createShader(kind)),
         glShaderSource: (shader, at, len) => gl.shaderSource(objects.get(shader), text(at, len)),
         glCompileShader: (shader) => gl.compileShader(objects.get(shader)),
@@ -241,17 +254,18 @@ export async function run(program, root, host = globalThis) {
         glVertexAttribPointer: (index, size, kind, normalised, stride, offset) => gl.vertexAttribPointer(index, size, kind, normalised, stride, offset),
         glDrawElements: (mode, count, kind, offset) => gl.drawElements(mode, count, kind, offset),
         glGenTextures: (count, at) => store(at, name(gl.createTexture())),
-        glDeleteTextures(count, at) {
-            const texture = new DataView(memory.buffer).getInt32(at, true);
-            gl.deleteTexture(objects.get(texture));
-            objects.delete(texture);
-            freed.push(texture);
-        },
+        glDeleteTextures: (count, at) => gl.deleteTexture(unname(at)),
         glBindTexture: (target, texture) => gl.bindTexture(target, objects.get(texture)),
         glTexParameteri: (target, parameter, value) => gl.texParameteri(target, parameter, value),
         glPixelStorei: (parameter, value) => gl.pixelStorei(parameter, value),
-        glTexImage2D: (target, level, inner, width, height, border, format, kind, at, len) => gl.texImage2D(target, level, inner, width, height, border, format, kind, bytes(at, len)),
+        glTexImage2D: (target, level, inner, width, height, border, format, kind, at, len) => gl.texImage2D(target, level, inner, width, height, border, format, kind, len === 0 ? null : bytes(at, len)),
         glTexSubImage2D: (target, level, x, y, width, height, format, kind, at, len) => gl.texSubImage2D(target, level, x, y, width, height, format, kind, bytes(at, len)),
+        glGenFramebuffers: (count, at) => store(at, name(gl.createFramebuffer())),
+        glDeleteFramebuffers: (count, at) => gl.deleteFramebuffer(unname(at)),
+        glBindFramebuffer: (target, framebuffer) => gl.bindFramebuffer(target, objects.get(framebuffer)),
+        glFramebufferTexture2D: (target, attachment, kind, texture, level) => gl.framebufferTexture2D(target, attachment, kind, objects.get(texture), level),
+        glCheckFramebufferStatus: (target) => gl.checkFramebufferStatus(target),
+        glActiveTexture: (unit) => gl.activeTexture(unit),
     };
     const { instance } = await instantiate(program, { web });
     memory = instance.exports.memory;
