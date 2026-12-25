@@ -1,3 +1,24 @@
+use machine::foreign::*;
+use machine::types::*;
+use platform::elf::imported;
+
+const INPUT_EVENTS: i32 = 1;
+const CALLBACK: i32 = -2;
+
 type Looper = struct {
     address: usize;
 };
+
+fn raw_add(looper: usize, descriptor: isize, ident: i32, events: i32, callback: usize, data: usize) -> i32
+    = register_op(foreign(imported("ALooper_addFd"), "wwwwww"), operands: places("wwwwww"), result: WORD, clobbers: CLOBBERED);
+
+fn add(looper: Looper, descriptor: isize, entry: usize, data: usize) -> bool where entry < DOORS by {trustme} {
+    raw_add(looper.address, descriptor, CALLBACK, INPUT_EVENTS, door(entry), data) == 1
+}
+
+fn raw_remove(looper: usize, descriptor: isize) -> i32
+    = register_op(foreign(imported("ALooper_removeFd"), "ww"), operands: places("ww"), result: WORD, clobbers: CLOBBERED);
+
+fn remove(looper: Looper, descriptor: isize) by {trustme} {
+    raw_remove(looper.address, descriptor);
+}

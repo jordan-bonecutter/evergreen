@@ -114,6 +114,8 @@ const struct import imports[] = {
 	{"ANativeWindow_getHeight", uncalled},
 	{"ALooper_forThread", uncalled},
 	{"AInputQueue_attachLooper", uncalled},
+	{"ALooper_addFd", uncalled},
+	{"ALooper_removeFd", uncalled},
 	{"AInputQueue_detachLooper", uncalled},
 	{"AInputQueue_getEvent", uncalled},
 	{"AInputQueue_preDispatchEvent", uncalled},

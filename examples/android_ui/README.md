@@ -1,7 +1,9 @@
 # The dashboard on Android
 
 `examples/ui/dashboard` drawn with GLES2 by `NativeActivity`, answering taps,
-with no Java and no bundled font. See "Android" in `doc/UI.md`.
+with no Java and no bundled font. `live.evg` holds it in a page of its own
+(`Node::map`): its speed goes up every 100 ms by a `std::async` sleep, and a
+digit on stdin chooses a tab. See "Android" in `doc/UI.md`.
 
 ```sh
 ./examples/android_ui/check.sh build/stage2      # arm64 libmain.so against a stand-in for Android under qemu-aarch64

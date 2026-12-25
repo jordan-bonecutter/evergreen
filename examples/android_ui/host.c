@@ -32,6 +32,13 @@ static void (*posted)(long, void *);
 static void *posted_data;
 static int (*listener)(int, int, void *);
 static void *listener_data;
+struct watch {
+	int descriptor;
+	int (*callback)(int, int, void *);
+	void *data;
+};
+static struct watch watches[4];
+static int watch_count;
 static struct motion motions[4];
 static int motion_count, motion_next;
 static char window, display, config, surface, context, choreographer, looper, queue;
@@ -136,6 +143,61 @@ static void attach_looper(void *to, void *on, int ident, int (*callback)(int, in
 	say("attach looper %d %d %d\n", to == &queue, on == &looper, ident);
 	listener = callback;
 	listener_data = data;
+}
+
+static const char *watched(int descriptor) {
+	return descriptor == 0 ? "stdin" : "tasks";
+}
+
+static int add_fd(void *on, int descriptor, int ident, int events, int (*callback)(int, int, void *), void *data) {
+	say("add fd %s %d %d %d\n", watched(descriptor), on == &looper, ident, events);
+	if (watch_count < 4)
+		watches[watch_count++] = (struct watch){descriptor, callback, data};
+	return 1;
+}
+
+static int remove_fd(void *on, int descriptor) {
+	for (int i = 0; i < watch_count; i++)
+		if (watches[i].descriptor == descriptor) {
+			say("remove fd %s %d\n", watched(descriptor), on == &looper);
+			watches[i] = watches[--watch_count];
+			return 1;
+		}
+	return 0;
+}
+
+static struct watch *find(const char *name) {
+	for (int i = 0; i < watch_count; i++)
+		if (watched(watches[i].descriptor)[0] == name[0])
+			return &watches[i];
+	return 0;
+}
+
+static void readable(const char *name) {
+	struct watch *found = find(name);
+	if (found)
+		say("callback %d\n", found->callback(found->descriptor, 1, found->data));
+	else
+		say("%s is not watched\n", name);
+}
+
+enum { DUP3 = 24, CLOSE = 57, PIPE2 = 59, WRITE = 64, PPOLL = 73 };
+
+static long system_call(long number, long a, long b, long c, long d) {
+	register long x8 __asm__("x8") = number;
+	register long x0 __asm__("x0") = a;
+	register long x1 __asm__("x1") = b;
+	register long x2 __asm__("x2") = c;
+	register long x3 __asm__("x3") = d;
+	__asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3) : "memory");
+	return x0;
+}
+
+static int wait_readable(const char *name, long nanoseconds) {
+	struct watch *found = find(name);
+	struct { int descriptor; short events, returned; } poll = {found ? found->descriptor : -1, 1, 0};
+	const long patience[2] = {0, nanoseconds};
+	return system_call(PPOLL, (long)&poll, 1, (long)patience, 0) == 1;
 }
 
 static void detach_looper(void *from) {
@@ -344,6 +406,8 @@ const struct import imports[] = {
 	{"ANativeWindow_getHeight", window_get_height},
 	{"ALooper_forThread", looper_for_thread},
 	{"AInputQueue_attachLooper", attach_looper},
+	{"ALooper_addFd", add_fd},
+	{"ALooper_removeFd", remove_fd},
 	{"AInputQueue_detachLooper", detach_looper},
 	{"AInputQueue_getEvent", get_event},
 	{"AInputQueue_preDispatchEvent", pre_dispatch},
@@ -404,6 +468,9 @@ int main(int argc, char **argv) {
 	if (argc < 2)
 		return 1;
 	void (*create)(struct activity *, void *, unsigned long) = load(argv[1], "ANativeActivity_onCreate");
+	int remote[2];
+	system_call(PIPE2, (long)remote, 0, 0, 0);
+	system_call(DUP3, remote[0], 0, 0, 0);
 	struct callbacks callbacks = {0};
 	struct activity activity = {&callbacks};
 	create(&activity, 0, 0);
@@ -427,6 +494,18 @@ int main(int argc, char **argv) {
 	tap(1, 147, 379);
 	listener(0, 1, listener_data);
 	frame(5);
+	say("-- the speed ticks after 100 ms\n");
+	say("tasks readable within a second %d\n", wait_readable("tasks", 999999999));
+	readable("tasks");
+	frame(5);
+	say("-- stdin chooses tab 4\n");
+	system_call(WRITE, remote[1], (long)"4", 1, 0);
+	readable("stdin");
+	frame(5);
+	say("-- stdin closed\n");
+	system_call(CLOSE, remote[1], 0, 0, 0);
+	readable("stdin");
+	readable("stdin");
 	say("-- rotate\n");
 	window_width = 480;
 	window_height = 800;
