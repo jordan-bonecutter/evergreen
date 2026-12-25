@@ -147,6 +147,40 @@ fn clip(faces: &mut Faces) {
 	}
 }
 
+fn hairline(faces: &mut Faces) {
+	let scales: array(f32, 2) = [1.0, 1.5];
+	let tops: array(f32, 4) = [10.0, 10.25, 10.5, 10.75];
+	for scale in 0..2 {
+		let line = "scale {scales[scale]}, a 0.5-unit red line between blue bars, red rows:";
+		for at in 0..4 {
+			let page = Node<isize>::column(
+				Line::start(0.0),
+				Vec<Node<isize>>::new()
+					.with(painted_bar(tops[at], Colour::rgb(0, 0, 255)))
+					.with(painted_bar(0.5, Colour::rgb(255, 0, 0)))
+					.with(painted_bar(10.0, Colour::rgb(0, 0, 255))),
+			);
+			let screen = Screen::scaled(20, 40, scales[scale]);
+			screen.frame<isize>(&page, faces);
+			let image = screen.picture();
+			let reds: usize = 0;
+			for y in 0..40 {
+				if *image.bytes.try_index((y * 20 + 5) * 4).unwrap() == 255
+					&& *image.bytes.try_index((y * 20 + 5) * 4 + 2).unwrap() == 0
+				{
+					reds += 1;
+				}
+			}
+			line.push_str(" at {tops[at]}: {reds}".as_str());
+		}
+		print("{line}\n");
+	}
+}
+
+fn painted_bar(height: f32, colour: Colour) -> Node<isize> {
+	Node<isize>::empty().height(height).width(10.0).background(Paint::Solid(colour))
+}
+
 fn show(screen: &Screen) {
 	write_all(1, encode(&screen.picture()).expect("a PNG").as_str());
 }
@@ -156,7 +190,7 @@ fn main() {
 	let font = Font::parse(file).expect("the font parses");
 	let faces = Faces::new(font.copy(), Vec<Loaded>::new());
 	let wanted = argument(1).expect(
-		"usage: main counter|sharp|texels|seam|clip|tap|dashboard|text|faces"
+		"usage: main counter|sharp|texels|seam|clip|hairline|tap|dashboard|text|faces"
 	);
 	if wanted == "counter" {
 		let screen = Screen::new(160, 80);
@@ -174,6 +208,8 @@ fn main() {
 		seam(&mut faces);
 	} else if wanted == "clip" {
 		clip(&mut faces);
+	} else if wanted == "hairline" {
+		hairline(&mut faces);
 	} else if wanted == "tap" {
 		let app = Counter { count: 0 };
 		let screen = Screen::new(160, 80);

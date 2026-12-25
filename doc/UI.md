@@ -176,10 +176,12 @@ rounded to whole device pixels, each edge on its own (`floor(x·scale +
 0.5)`), as a browser snaps a background, so boxes that meet in units meet in
 pixels with no seam of two half-covered rows. A box that is not empty along
 an axis keeps at least one pixel along it: when its far edge rounds onto its
-near one, it is one pixel past it, so a hairline never vanishes. A 1.5-unit
-line at scale 1 is 2 pixels when its top is less than half a unit past a
-whole one and 1 pixel otherwise; a 0.5-unit line is always 1
-(`tests/ui_snap.evg`, at scale 1 and 1.5). Text and icons are rasterized
+near one, it takes the pixel before its far edge, the last of the box before
+it, which is drawn earlier, so a hairline between two boxes is never covered
+by the next. A 1.5-unit line at scale 1 is 1 or 2 pixels by where its top
+falls, 2 when it is less than half a unit past a whole one; a 0.5-unit line
+is always 1 (`tests/ui_snap.evg`, at scale 1 and 1.5; `hairline` below draws
+one between two bars). Text and icons are rasterized
 at their size times the scale, not drawn small and stretched, so they are as
 sharp as the screen: a glyph's atlas tile is keyed by the face, its size in
 units (which chooses `opsz`) and the size it is drawn at in quarter device
@@ -216,7 +218,9 @@ at scale 2 is drawn from a tile rasterized at twice the size. `seam` draws
 three 3-unit bars at scale 1.5 and prints a column: black to row 13, with
 no grey row where two bars meet. `clip` renders a clip with fractional
 edges at scale 1 and 1.5 in software and prints the pixels it paints beside
-the scissor GLES is given, which agree. `tests/ui_frames.evg` gives a stage
+the scissor GLES is given, which agree. `hairline` draws a 0.5-unit red line
+between two blue bars at four positions at scale 1 and 1.5 and prints its
+red rows, one at each. `tests/ui_frames.evg` gives a stage
 platform scale 2: the default app is laid out at half the size, and an app
 whose `scale` returns 1 is laid out at the whole size, takes a tap at device
 150 as outside its 100-unit box, and is not laid out again on an unchanged
@@ -539,7 +543,9 @@ does. The layout notes it as it places the stack's children, and the
 platform says it once, as it does a missing face: `no grow in a stack` on
 the web's console and in Android's log (`Layout::untold()`). The Android
 stand-in's and the web's run of `examples/android_ui/shown.evg`, whose
-picture is grown in a stack, check it.
+picture is grown in a stack, check it. It is said only of a `Grow` that is
+itself the stack's child, as only a `Grow` that is itself a line's child
+takes a share; one under an `Offset` or `Opacity` does nothing in either.
 
 A wrapper is a method returning a new element around the one it is called
 on, so a chain reads inside out, one per line:
