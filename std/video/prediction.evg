@@ -1,4 +1,4 @@
-use std::mem::block;
+use std::mem::block_at;
 use std::video::mean::half;
 use std::video::mean::mean4;
 use std::video::plane::Plane;
@@ -47,7 +47,10 @@ fn narrow(from: &Plane, x: usize, y: usize, across: bool, down: bool) -> u64
 	mixed.low_half()
 }
 
-fn clamped(at: i64, size: usize) -> usize where 1 <= size && size <= 65536 ensures result < size {
+fn clamped_index(at: i64, size: usize) -> usize
+	where 1 <= size && size <= 65536
+	ensures result < size
+{
 	if at < 0 {
 		return 0;
 	}
@@ -61,8 +64,8 @@ fn sample(from: &Plane, x: i64, y: i64) -> u32 {
 	if from.width == 0 || from.height == 0 {
 		return 128;
 	}
-	let column = clamped(x, from.width);
-	let row = clamped(y, from.height);
+	let column = clamped_index(x, from.width);
+	let row = clamped_index(y, from.height);
 	from.samples[from.at(column, row)].into_u32()
 }
 
@@ -180,20 +183,20 @@ fn predict_wide(
 		let source = from.bytes();
 		for row in 0..16 {
 			let at = from.at(left, top + row);
-			to.put_sixteen(x, y + row, half(block(source, at), block(source, at + 1)));
+			to.put_sixteen(x, y + row, half(block_at(source, at), block_at(source, at + 1)));
 		}
 	} else if down {
 		let source = from.bytes();
-		let above = block(source, from.at(left, top));
+		let above = block_at(source, from.at(left, top));
 		for row in 0..16 {
-			let below = block(source, from.at(left, top + row + 1));
+			let below = block_at(source, from.at(left, top + row + 1));
 			to.put_sixteen(x, y + row, half(above, below));
 			above = below;
 		}
 	} else {
 		let source = from.bytes();
 		for row in 0..16 {
-			to.put_sixteen(x, y + row, block(source, from.at(left, top + row)));
+			to.put_sixteen(x, y + row, block_at(source, from.at(left, top + row)));
 		}
 	}
 }

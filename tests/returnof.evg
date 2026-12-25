@@ -1,0 +1,83 @@
+trait Task {
+	type Out;
+
+	mut method& run() -> Out;
+}
+
+trait Driver {
+	type Work: Task;
+
+	mut method& work() -> Work;
+}
+
+fn adder(by: usize) -> infer {
+	fn(value: usize) -> usize { value + by }
+}
+
+fn stepper(by: usize) -> impl Copy + Call<usize, usize> {
+	fn(value: usize) -> usize { value * by }
+}
+
+type Once<F: Call<usize, usize>> = struct {
+	step: F;
+	start: usize;
+};
+
+impl<F> Task for Once<F> {
+	type Out = usize;
+
+	mut method& run() -> usize {
+		self.step.call(self.start)
+	}
+}
+
+fn job(start: usize) -> impl Task {
+	Once<returnof(adder)> { step: adder(10), start: start }
+}
+
+fn kept<T: Copy>(value: T) -> infer {
+	fn() -> T { value }
+}
+
+type Model = struct {
+	step: returnof(stepper);
+	next: usize;
+	held: returnof(kept<u8>);
+};
+
+impl Driver for Model {
+	type Work = returnof(job);
+
+	mut method& work() -> returnof(job) {
+		self.next = self.step.call(self.next);
+		job(self.next)
+	}
+}
+
+fn drive<D: Driver>(driver: &mut D) -> D::Work::Out {
+	let work = driver.work();
+	work.run()
+}
+
+fn numbered<D: Driver>(driver: &mut D) -> usize where D::Work::Out == usize {
+	let work = driver.work();
+	work.run() * 2
+}
+
+fn twice<F: Copy + Call<usize, usize>>(f: F, start: usize) -> usize {
+	f(f(start))
+}
+
+fn main() {
+	let model = Model { step: stepper(3), next: 1, held: kept(7 as u8) };
+	let first = drive(&mut model);
+	let second = numbered(&mut model);
+	let steps = Vec<returnof(adder)>::new();
+	steps.push(adder(2));
+	steps.push(adder(5));
+	let size: usize = size_of(returnof(adder)) / size_of(usize);
+	let near: returnof(adder) = adder(1);
+	print(
+		"{first} {second} {twice(stepper(2), 1)} {steps.len} {size} {near(1)} {model.held.call(()).into_usize()}\n"
+	);
+}

@@ -6,14 +6,11 @@ use std::async::executor::Executor;
 use std::async::fill::fill;
 use std::async::future::Future;
 use std::async::listener::Listener;
-use std::async::map::map;
 use std::async::one_of::OneOf;
 use std::async::one_of::choose;
 use std::async::repeat::repeat;
 use std::async::step::Step;
 use std::async::stream::Stream;
-use std::async::then::then;
-use std::async::timeout::timeout;
 use std::async::write_all::write_all;
 use std::buf_reader::BufReader;
 use std::io_error::IoError;
@@ -28,12 +25,12 @@ type Reader = BufReader<Stream>;
 type Job<E: Future> = OneOf<Accept, E>;
 
 fn turn(reader: Reader) -> impl Future {
-	then(fill(reader), fn(filled: (Reader, Result<usize, IoError>)) -> infer {
+	fill(reader).then(fn(filled: (Reader, Result<usize, IoError>)) -> infer {
 		let (reader, count) = filled;
 		let bytes: String = "{reader.buffered()}";
 		reader.consume(reader.buffered().len);
 		let more = count.or(0) != 0;
-		map(write_all(reader, bytes), fn(written: (Reader, Option(IoError))) -> infer {
+		write_all(reader, bytes).map(fn(written: (Reader, Option(IoError))) -> infer {
 			let (reader, failed) = written;
 			if more && failed.is_none() {
 				return Step<Reader, bool>::Again(reader);
@@ -44,11 +41,11 @@ fn turn(reader: Reader) -> impl Future {
 }
 
 fn built(reader: Reader) -> impl Future {
-	timeout(repeat(reader, turn), Nanoseconds { count: LIFETIME })
+	repeat(reader, turn).timeout(Nanoseconds { count: LIFETIME })
 }
 
 fn written(reader: Reader) -> impl Future {
-	timeout(ByHand { reader: reader }, Nanoseconds { count: LIFETIME })
+	ByHand { reader: reader }.timeout(Nanoseconds { count: LIFETIME })
 }
 
 fn echo(stream: Stream, by_hand: bool) -> infer {

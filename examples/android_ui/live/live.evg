@@ -3,9 +3,7 @@ use dashboard::Dashboard;
 use message::Message;
 use shown::Shown;
 use shown::page;
-use std::async::context::Context;
 use std::async::future::Future;
-use std::async::sleep::Sleep;
 use std::async::sleep::sleep;
 use std::font::font::Font;
 use std::jni::any::Any;
@@ -17,7 +15,7 @@ use std::image::image::Image;
 use std::time::duration::Milliseconds;
 use std::time::duration::Nanoseconds;
 use std::time::instant::Instant;
-use std::ui::android::asset::read;
+use std::ui::android::asset::read_asset;
 use std::ui::android::bitmap::decoded;
 use std::ui::android::lives::Lives;
 use std::ui::android::outside::Outside;
@@ -66,19 +64,8 @@ type Running = struct {
 	reused: Option<Live>;
 };
 
-type Tick = struct {
-	wait: Sleep;
-};
-
-impl Future for Tick {
-	type Out = Shown;
-
-	mut method& poll(context: &mut Context) -> Option(Shown) {
-		if self.wait.poll(context) is None {
-			return Option(Shown)::None();
-		}
-		Option(Shown)::Some(Shown::Ticked())
-	}
+fn tick() -> impl Future {
+	sleep(PERIOD).map(fn(woke: Instant) -> Shown { Shown::Ticked() })
 }
 
 fn bundled(
@@ -88,7 +75,7 @@ fn bundled(
 	name: str,
 	into: &mut Vec<Loaded>,
 ) {
-	let file = read(env, activity, name);
+	let file = read_asset(env, activity, name);
 	if file is Err {
 		let line = "no asset {name}: {file.error().message}\0";
 		say(line.as_str());
@@ -104,7 +91,7 @@ fn bundled(
 }
 
 fn art(env: &const Env, activity: &const Local<Any>, name: str) -> Option<Image> {
-	let file = read(env, activity, name);
+	let file = read_asset(env, activity, name);
 	if file is Err {
 		let line = "no asset {name}: {file.error().message}\0";
 		say(line.as_str());
@@ -270,19 +257,21 @@ impl App<Shown> for Running {
 	}
 }
 
-impl Outside<Tick> for Running {
+impl Outside for Running {
+	type Work = returnof(tick);
+
 	mut method& created(vm: Vm, env: &const Env, activity: &const Local<Any>) {
 		self.lives = Option<Lives>::Some(Lives::new(Option<Vm>::Some(vm)));
 		self.art = art(env, activity, "art.png").map(Picture::new);
 		art(env, activity, "huge.png");
 	}
 
-	mut method& work() -> Option(Tick) {
+	mut method& work() -> Option(returnof(tick)) {
 		if self.ticking || self.stopped {
-			return Option(Tick)::None();
+			return Option(returnof(tick))::None();
 		}
 		self.ticking = true;
-		Option(Tick)::Some(Tick { wait: sleep(PERIOD) })
+		Option(returnof(tick))::Some(tick())
 	}
 
 	mut method& lives() -> Option<&mut Lives> {

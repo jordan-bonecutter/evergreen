@@ -3,7 +3,7 @@ use spot::Spot;
 use type_info::TypeInfo;
 use verifier::Verifier;
 
-const MOST = 32;
+const MOST_TERMS = 32;
 
 fn knowledge(verifier: &mut Verifier, at: usize) -> String {
 	let terms = Vec(KnownTerm)::new();
@@ -56,7 +56,7 @@ fn gather(
 	ty: usize,
 	depth: usize,
 ) {
-	if terms.len >= MOST {
+	if terms.len >= MOST_TERMS {
 		return;
 	}
 	let model = verifier.model(ty);
@@ -137,7 +137,7 @@ fn relations(verifier: &mut Verifier, terms: &Vec(KnownTerm)) -> String {
 			single(verifier, &mut shown, terms[i], zero);
 		}
 	}
-	let order = Vec(u8)::filled(NONE, count * count);
+	let order = Vec(u8)::filled(UNORDERED, count * count);
 	for i in 0..count {
 		for j in 0..count {
 			if i != j
@@ -146,7 +146,7 @@ fn relations(verifier: &mut Verifier, terms: &Vec(KnownTerm)) -> String {
 				&& !terms[i].logical
 				&& !terms[j].logical
 			{
-				*order.try_index(i * count + j).unwrap() = ordered(
+				*order.try_index(i * count + j).unwrap() = order_of(
 					verifier,
 					terms[i].term,
 					terms[j].term,
@@ -157,7 +157,7 @@ fn relations(verifier: &mut Verifier, terms: &Vec(KnownTerm)) -> String {
 	for i in 0..count {
 		for j in 0..count {
 			let how = *order.try_index(i * count + j).unwrap();
-			if how != NONE && !implied(&order, count, i, j, how) {
+			if how != UNORDERED && !implied(&order, count, i, j, how) {
 				note(
 					&mut shown,
 					"{terms[i].name} {if how == LESS { "<" } else { "<=" }} {terms[j].name}".as_str(),
@@ -168,7 +168,7 @@ fn relations(verifier: &mut Verifier, terms: &Vec(KnownTerm)) -> String {
 	shown
 }
 
-const NONE: u8 = 0;
+const UNORDERED: u8 = 0;
 const LESS: u8 = 1;
 const AT_MOST: u8 = 2;
 
@@ -188,7 +188,7 @@ fn single(verifier: &mut Verifier, shown: &mut String, a: KnownTerm, zero: usize
 	}
 }
 
-fn ordered(verifier: &mut Verifier, a: usize, b: usize) -> u8 {
+fn order_of(verifier: &mut Verifier, a: usize, b: usize) -> u8 {
 	if verifier.prover.prove(verifier.prover.less(a, b)) {
 		return LESS;
 	}
@@ -197,7 +197,7 @@ fn ordered(verifier: &mut Verifier, a: usize, b: usize) -> u8 {
 	{
 		return AT_MOST;
 	}
-	NONE
+	UNORDERED
 }
 
 fn implied(order: &Vec(u8), count: usize, from: usize, to: usize, how: u8) -> bool {
@@ -206,8 +206,8 @@ fn implied(order: &Vec(u8), count: usize, from: usize, to: usize, how: u8) -> bo
 		let second = *order.try_index(middle * count + to).unwrap();
 		if middle != from
 			&& middle != to
-			&& first != NONE
-			&& second != NONE
+			&& first != UNORDERED
+			&& second != UNORDERED
 			&& (how == AT_MOST || first == LESS || second == LESS)
 		{
 			return true;

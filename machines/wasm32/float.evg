@@ -1,7 +1,7 @@
 use core::float_fold;
 use core::float_text::fixer;
-use core::float_text::formatter;
-use core::float_text::parser;
+use core::float_text::float_formatter;
+use core::float_text::float_parser;
 use core::bytes::little_endian;
 use core::decimal::Decimal;
 use core::decimal::ieee;
@@ -53,22 +53,25 @@ ideal fn Float(bytes: Integer) -> type {
 		const into_f32 = Self::cast(f32);
 		const into_f64 = Self::cast(f64);
 
-		const format = formatter(Self);
-		const parse = parser(Self);
+		const format = float_formatter(Self);
+		const parse = float_parser(Self);
 		const fixed = fixer(Self);
 
 		method add(other: Self) -> Self
 			ensures (self >= 0.0 && other >= 0.0) => (result >= self && result >= other)
 			ensures (self <= 0.0 && other <= 0.0) => (result <= self && result <= other)
 			by {trustme}
-			= stack_op(float_arithmetic(FLOAT_ADD, bytes), fold: float_fold::sum(bytes));
+			= stack_op(float_arithmetic(FLOAT_ADD, bytes), fold: float_fold::float_sum(bytes));
 		method sub(other: Self) -> Self
-			= stack_op(float_arithmetic(FLOAT_SUB, bytes), fold: float_fold::difference(bytes));
+			= stack_op(
+				float_arithmetic(FLOAT_SUB, bytes),
+				fold: float_fold::float_difference(bytes),
+			);
 		method mul(other: Self) -> Self
 			ensures (self >= 0.0 && self <= 1.0 && other >= 0.0 && other <= 1.0)
 				=> (result >= 0.0 && result <= self && result <= other)
 			by {trustme}
-			= stack_op(float_arithmetic(FLOAT_MUL, bytes), fold: float_fold::product(bytes));
+			= stack_op(float_arithmetic(FLOAT_MUL, bytes), fold: float_fold::float_product(bytes));
 		method div(other: Self) -> Self
 			= stack_op(float_arithmetic(FLOAT_DIV, bytes), fold: float_fold::quotient(bytes));
 		method min(other: Self) -> Self
@@ -96,7 +99,7 @@ ideal fn Float(bytes: Integer) -> type {
 			ensures self < 0.0 => result > 0.0
 			ensures (self <= 0.0 && self >= 0.0) => (result <= 0.0 && result >= 0.0)
 			by {trustme}
-			= stack_op(float_alone(FLOAT_NEGATE, bytes), fold: float_fold::negated(bytes));
+			= stack_op(float_alone(FLOAT_NEGATE, bytes), fold: float_fold::float_negated(bytes));
 		method abs() -> Self
 			ensures self <= self => result >= 0.0
 			ensures self >= 0.0 => self == result
