@@ -1,0 +1,90 @@
+const CONSTANTS: array(u32, 4) = [0x61707865, 0x3320646e, 0x79622d32, 0x6b206574];
+
+type ChaCha20 = struct {
+	start: array(u32, 16);
+};
+
+impl ChaCha20 {
+	fn new(key: str, nonce: str) -> Self where key.len == 32 && nonce.len == 12 {
+		let start: array(u32, 16) = [0; 16];
+		for at in 0..4 {
+			start[at] = CONSTANTS[at];
+		}
+		for at in 0..8 {
+			start[4 + at] = little_word(key, 4 * at);
+		}
+		for at in 0..3 {
+			start[13 + at] = little_word(nonce, 4 * at);
+		}
+		Self { start: start }
+	}
+
+	method& block(counter: u32) -> array(u32, 16) {
+		let state = self.start;
+		state[12] = counter;
+		let mixed = state;
+		for round in 0..10 {
+			quarter(&mut mixed, 0, 4, 8, 12);
+			quarter(&mut mixed, 1, 5, 9, 13);
+			quarter(&mut mixed, 2, 6, 10, 14);
+			quarter(&mut mixed, 3, 7, 11, 15);
+			quarter(&mut mixed, 0, 5, 10, 15);
+			quarter(&mut mixed, 1, 6, 11, 12);
+			quarter(&mut mixed, 2, 7, 8, 13);
+			quarter(&mut mixed, 3, 4, 9, 14);
+		}
+		for at in 0..16 {
+			mixed[at] += state[at];
+		}
+		mixed
+	}
+
+	method& keystream(counter: u32) -> array(u8, 64) {
+		let words = self.block(counter);
+		let bytes: array(u8, 64) = [0; 64];
+		for at in 0..64 {
+			bytes[at] = (words[at / 4] >> (8 * (at % 4)).into_u32()).into_u8_trunc();
+		}
+		bytes
+	}
+
+	method& apply(counter: u32, bytes: str) -> String {
+		let out = String::new();
+		let at: usize = 0;
+		let next = counter;
+		while at < bytes.len {
+			let stream = self.keystream(next);
+			let take = (bytes.len - at).min(64);
+			for k in 0..take {
+				out.push(bytes.data[at + k] ^ stream[k]);
+			}
+			at += take;
+			next += 1;
+		}
+		out
+	}
+}
+
+fn little_word(bytes: str, at: usize) -> u32 where at + 4 <= bytes.len {
+	bytes.data[at].into_u32()
+		| (bytes.data[at + 1].into_u32() << 8)
+		| (bytes.data[at + 2].into_u32() << 16)
+		| (bytes.data[at + 3].into_u32() << 24)
+}
+
+fn rotate(x: u32, by: u32) -> u32 {
+	(x << by) | (x >> (32 - by))
+}
+
+fn quarter(x: &mut array(u32, 16), a: usize, b: usize, c: usize, d: usize)
+	where a < 16 && b < 16 && c < 16 && d < 16
+{
+	x[a] += x[b];
+	x[d] = rotate(x[d] ^ x[a], 16);
+	x[c] += x[d];
+	x[b] = rotate(x[b] ^ x[c], 12);
+	x[a] += x[b];
+	x[d] = rotate(x[d] ^ x[a], 8);
+	x[c] += x[d];
+	x[b] = rotate(x[b] ^ x[c], 7);
+}
