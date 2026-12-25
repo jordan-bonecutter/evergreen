@@ -20,12 +20,24 @@ export async function run(program, root, host = globalThis) {
         events.push({ id, happened });
         wake?.();
     };
+    const capture = (pointer) => {
+        try {
+            if (!root.hasPointerCapture(pointer)) root.setPointerCapture(pointer);
+        } catch {}
+    };
+    const scale = (element, side) => {
+        for (let at = element; at?.getBoundingClientRect; at = at.parentNode) {
+            const drawn = at.getBoundingClientRect()[side.toLowerCase()];
+            if (at[`offset${side}`] > 0 && drawn > 0) return drawn / at[`offset${side}`];
+        }
+        return 1;
+    };
     const path = (element) => {
         const places = [];
         for (let at = element; at; at = at.parentNode) {
             if (!ids.has(at)) continue;
             const box = at.getBoundingClientRect();
-            places.push(ids.get(at), box.left, box.top);
+            places.push(ids.get(at), box.left, box.top, scale(at, 'Width'), scale(at, 'Height'));
         }
         return places.join(' ');
     };
@@ -78,16 +90,12 @@ export async function run(program, root, host = globalThis) {
         insert: (parent, child, before) => nodes.get(parent).insertBefore(nodes.get(child), before === 0 ? null : nodes.get(before)),
         remove(id) {
             const node = nodes.get(id);
-            pressed.forEach((target, pointer) => {
-                if (!node.contains(target)) return;
-                try {
-                    root.setPointerCapture(pointer);
-                } catch {}
-            });
+            pressed.forEach((target, pointer) => node.contains(target) && capture(pointer));
             node.remove();
             forget(node);
         },
         listen: (id, name, len) => nodes.get(id).addEventListener(text(name, len), deliver),
+        capture,
         reveal(id) {
             const node = nodes.get(id);
             Promise.resolve().then(() => node.scrollIntoView({ block: 'start' }));

@@ -148,8 +148,14 @@ times in, `(M, Event)` out, with no platform in it (`tests/ui_gestures.evg`).
   starts nor ends anything, and a press starts again only when all are up.
 
 On the web the root listens for `pointerdown`, `pointermove`, `pointerup`,
-`pointercancel` and `tick` (its own timer for a hold), so a drag survives
-its element being replaced. Clicks are still the browser's, so keys and
+`pointercancel` and `tick` (its own timer for a hold), and a drag that begins
+captures its pointer on the root (`capture`), so it survives its element
+being replaced and a release outside the page still ends it; the browser
+releases the capture with the pointer. A page scaled by a CSS transform gets
+drags in its own untransformed pixels, as on Android: each `Target` keeps
+its node's `scale_x` and `scale_y` beside `left` and `top`, and a `Drag` is
+divided by them, while the slop stays in screen pixels so a small wobble on
+a shrunken page is still a click. Rotation and skew are not undone. Clicks are still the browser's, so keys and
 disabled buttons behave as before, but a pointer's click (`detail` above
 0) after a press that became a hold or a drag, or passed the slop, is
 dropped. A node with `on_drag` is written with `touch-action:pan-y` (rows),
@@ -180,12 +186,12 @@ and nothing is re-entered. Without JSPI the same loop would need the browser
 to call into the program for each event, with the model kept in static memory
 behind a `trustme`.
 
-The glue is 139 lines and knows nothing about the framework. A node is a
+The glue is 140 lines and knows nothing about the framework. A node is a
 number the program picks; 0 is the element the page is mounted on.
 Consecutive `pointermove`s still queued for one node and pointer are one, the
 latest. A pointer pressed on an element that is removed while it is down is
-captured by the root (`setPointerCapture`), so its moves and release still
-reach the page.
+captured by the root as `capture` does, so its moves and release still reach
+the page.
 
 | Import | Does |
 |---|---|
@@ -196,10 +202,11 @@ reach the page.
 | `remove(node)` | takes it off the page and forgets it and what is inside it |
 | `listen(node, event)` | queues that event when it reaches the node |
 | `reveal(node)` | scrolls it into view once the program next waits |
+| `capture(pointer)` | the root takes that pointer (`setPointerCapture`), unless it holds it already |
 | `request(path) -> status`, `body_len() -> len`, `body_read(into, len)` | fetches a file, suspending like `wait`; 0 when nothing answered |
 | `timer(node, milliseconds)` | queues a `tick` on the node at that period; 0 stops it |
 | `wait() -> node` | suspends until an event is queued |
-| `event_field(name) -> len`, `event_read(into, len)` | a field of that event, or of its target, as text; `path` is the node, left and top (`getBoundingClientRect`) of the target and each element above it that is a node |
+| `event_field(name) -> len`, `event_read(into, len)` | a field of that event, or of its target, as text; `path` is the node, left, top (`getBoundingClientRect`) and horizontal and vertical scale of the target and each element above it that is a node; the scale is the drawn size over `offsetWidth` and `offsetHeight`, or the nearest ancestor's when those are 0 or missing (inline, hidden, `svg`), else 1 |
 
 `write`, `exit`, `clock` and `random` make `print`, `panic`, `std::time` and
 `std::random` work; output goes to the console.
@@ -230,9 +237,9 @@ mixed text wants a `span`.
 against a small fake DOM, plays a script of events (`click 4`, `click 4 1`
 for a pointer's click, `input 2 milk`, `keydown 2 Enter`, `change 14`,
 `pointerdown 3 10 20`, `pointermove 3 40 20 2` for pointer 2,
-`pointerup 3 40 20`, `pointercancel 3`, `pass 0 300` for time), and prints
+`pointerup 3 40 20`, `pointerup outside 400 20` on an element off the page, `scale 0 0.25` for a transform on an element, `pointercancel 3`, `pass 0 300` for time), and prints
 every DOM operation and the final page. The numbers are the ones the fake
-DOM gives elements as they are made; element `n` is at left `n`, top `n / 2`. `examples/ui/check.sh` compares the
+DOM gives elements as they are made; element `n` is at left `n`, top `n / 2`, 100 by 50 times its scale and its ancestors'. `examples/ui/check.sh` compares the
 output of each example with its `expected`, and `verify.sh` runs it.
 
 ## Native rendering

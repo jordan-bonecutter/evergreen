@@ -1,3 +1,4 @@
+use platform::dom::capture;
 use platform::dom::listen;
 use platform::dom::timer;
 use std::time::instant::Instant;
@@ -5,6 +6,7 @@ use std::ui::event::Event;
 use std::ui::event::field;
 use std::ui::gesture::Gestures;
 use std::ui::node::Node;
+use std::ui::place::Place;
 use std::ui::target::Target;
 
 const LONGEST: i64 = 0x7FFFFFFF;
@@ -41,39 +43,42 @@ fn number(text: str) -> f32 {
 	if negative { -value } else { value }
 }
 
-fn places(path: String) -> Vec<(usize, f32, f32)> {
+fn places(path: String) -> Vec<Place> {
 	let words = Vec<str>::new();
 	for word in path.as_str().split(' ') {
 		words.push(word);
 	}
-	let places = Vec<(usize, f32, f32)>::new();
-	for at in 0..words.len / 3 {
-		places.push(
-			(
-				usize::parse(words[3 * at]).or(0),
-				number(words[3 * at + 1]),
-				number(words[3 * at + 2]),
-			)
-		);
+	let places = Vec<Place>::new();
+	for at in 0..words.len / 5 {
+		places.push(Place {
+			node: usize::parse(words[5 * at]).or(0),
+			left: number(words[5 * at + 1]),
+			top: number(words[5 * at + 2]),
+			scale_x: number(words[5 * at + 3]),
+			scale_y: number(words[5 * at + 4]),
+		});
 	}
 	places
 }
 
-fn gather<M: Copy>(
-	node: &Node<M>,
-	places: &Vec<(usize, f32, f32)>,
-	at: usize,
-	found: &mut Vec<Target<M>>,
-)
+fn gather<M: Copy>(node: &Node<M>, places: &Vec<Place>, at: usize, found: &mut Vec<Target<M>>)
 	where at < places.len
 {
-	let (id, x, y) = places[at];
-	if node.id is None || node.id.unwrap() != id {
+	let place = places[at];
+	if node.id is None || node.id.unwrap() != place.node {
 		return;
 	}
 	for handler in node.handlers.iter() {
 		if !handler.0.listened() {
-			found.push(Target<M> { on: handler.0, message: handler.1, node: id, left: x, top: y });
+			found.push(Target<M> {
+				on: handler.0,
+				message: handler.1,
+				node: place.node,
+				left: place.left,
+				top: place.top,
+				scale_x: place.scale_x,
+				scale_y: place.scale_y,
+			});
 		}
 	}
 	if at == 0 {
@@ -108,6 +113,7 @@ fn pointed<M: Copy>(page: &Node<M>, gestures: &mut Gestures<M>, event: &Event) -
 	if kind == "pointermove" {
 		let began = gestures.move(pointer, x, y);
 		if began is Some {
+			capture(pointer);
 			return began;
 		}
 		return gestures.frame();
