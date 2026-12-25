@@ -997,8 +997,18 @@ proposition gives no order (both may be NaN).
 The solver gives each float an integer `rank` (its bits as sign and magnitude,
 both zeros at 0, every NaN above the infinity); `a < b` is `rank(a) < rank(b)
 && rank(b) <= rank(infinity)`. It knows no float arithmetic beyond what the
-machine's ops promise (below): two literals are not compared, and a bound on
-`a + b` does not follow from bounds on `a` and `b`.
+machine's ops promise (below): two literals are not compared.
+
+An op that says `corners:` in the machine file carries bounds. Where each
+operand is known between two finite literals (or, for an integer, inside its
+type or literal bounds), the result is known between the least and the greatest
+of the op's `fold:` at the corners of that box. IEEE rounding is monotone, so
+this holds for `+ - *`, `min`, `max`, `neg`, `sqrt` on a box that is not
+negative (`NOT_NEGATIVE`), `/` on a divisor box without zero (`NOT_ZERO`), and
+the conversions to a float. So `x` in `[0, 1]` gives `x * 255.0 + 0.5` in
+`[0.5, 255.5]`. The bounds are read as the solver holds them, an `if` or a
+`where` right on the operand; a relation between two unknowns is not used, so
+`x / (x + 1.0)` is only known in `[0, 1]` when written as `1.0 - 1.0 / (x + 1.0)`.
 
 ## Ideal code is checked by running it
 
@@ -1045,7 +1055,9 @@ makes the result that value. What `+` or `<` means is these lines in
 `machines/*/`, not the compiler: `grep -rn "ensures" machines` lists them (51
 on each machine: integer `add sub mul div rem and`, comparisons, conversions,
 `bool`'s ops, and for floats the comparisons, `min max abs neg sqrt`, sign
-facts of `add` and `mul`, and the conversions). A platform op that any code may
+facts of `add` and `mul`, and the conversions); an op that says `corners:`
+is `by {trustme}` too, and `grep -rn "corners:" machines` lists the float ops
+whose bounds pass through. A platform op that any code may
 call says `by {trustme}`; one that takes a number for an address, or whose
 safety no `where` can state, is raw, and a `by {trustme}` function beside it
 states the contract. So `grep -rn trustme platforms core` is what Evergreen
