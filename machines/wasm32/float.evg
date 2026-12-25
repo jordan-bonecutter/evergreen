@@ -7,7 +7,7 @@ use machine::float_ops::*;
 use machine::types::*;
 
 ideal fn Float(bytes: Integer) -> type {
-    make_type(size: bytes, alignment: bytes) impl {
+    make_type(size: bytes, alignment: bytes, float: true) impl {
         const ANY_BYTES: Boolean = true;
         ideal fn from_literal(value: Decimal) -> list(Byte) {
             little_endian(ieee(value, if bytes == 8 { 52 } else { 23 }, if bytes == 8 { 11 } else { 8 }), bytes)
@@ -15,12 +15,12 @@ ideal fn Float(bytes: Integer) -> type {
 
         ideal fn cast(T: type) -> fn {
             if is_integer(T) {
-                return fn(self: Self) -> T = stack_op(float_to_integer(bytes, size_of(T)), fold: float_fold::truncated(bytes, size_of(T)));
+                return fn(self: Self) -> T ensures (self > -1.0 && self < 1.0) => 0 == result by {trustme} = stack_op(float_to_integer(bytes, size_of(T)), fold: float_fold::truncated(bytes, size_of(T)));
             }
             if !is_float(T) || size_of(T) == bytes {
                 fail("a float casts to an integer or the other float");
             }
-            fn(self: Self) -> T = stack_op(float_resize(bytes), fold: float_fold::resized(bytes))
+            fn(self: Self) -> T ensures (self <= self) <=> (result <= result) ensures self >= 0.0 => result >= 0.0 ensures self <= 0.0 => result <= 0.0 by {trustme} = stack_op(float_resize(bytes), fold: float_fold::resized(bytes))
         }
 
         const into_u8_trunc = Self::cast(u8);
@@ -36,20 +36,20 @@ ideal fn Float(bytes: Integer) -> type {
         const into_f32 = Self::cast(f32);
         const into_f64 = Self::cast(f64);
 
-        method add(other: Self) -> Self = stack_op(float_arithmetic(FLOAT_ADD, bytes), fold: float_fold::sum(bytes));
+        method add(other: Self) -> Self ensures (self >= 0.0 && other >= 0.0) => (result >= self && result >= other) ensures (self <= 0.0 && other <= 0.0) => (result <= self && result <= other) by {trustme} = stack_op(float_arithmetic(FLOAT_ADD, bytes), fold: float_fold::sum(bytes));
         method sub(other: Self) -> Self = stack_op(float_arithmetic(FLOAT_SUB, bytes), fold: float_fold::difference(bytes));
-        method mul(other: Self) -> Self = stack_op(float_arithmetic(FLOAT_MUL, bytes), fold: float_fold::product(bytes));
+        method mul(other: Self) -> Self ensures (self >= 0.0 && self <= 1.0 && other >= 0.0 && other <= 1.0) => (result >= 0.0 && result <= self && result <= other) by {trustme} = stack_op(float_arithmetic(FLOAT_MUL, bytes), fold: float_fold::product(bytes));
         method div(other: Self) -> Self = stack_op(float_arithmetic(FLOAT_DIV, bytes), fold: float_fold::quotient(bytes));
-        method min(other: Self) -> Self = stack_op(float_arithmetic(FLOAT_MIN, bytes), fold: float_fold::lesser(bytes, true));
-        method max(other: Self) -> Self = stack_op(float_arithmetic(FLOAT_MAX, bytes), fold: float_fold::lesser(bytes, false));
-        method sqrt() -> Self = stack_op(float_alone(FLOAT_ROOT, bytes), fold: float_fold::root(bytes));
-        method neg() -> Self = stack_op(float_alone(FLOAT_NEGATE, bytes), fold: float_fold::negated(bytes));
-        method abs() -> Self = stack_op(float_alone(FLOAT_ABSOLUTE, bytes), fold: float_fold::absolute(bytes));
-        method eq(other: Self) -> bool = stack_op(float_comparison(FLOAT_EQUAL, bytes), fold: float_fold::ordered(bool, bytes, false, true, false));
-        method ne(other: Self) -> bool = stack_op(float_comparison(FLOAT_UNEQUAL, bytes), fold: float_fold::ordered(bool, bytes, true, false, true));
-        method lt(other: Self) -> bool = stack_op(float_comparison(FLOAT_LESS, bytes), fold: float_fold::ordered(bool, bytes, true, false, false));
-        method le(other: Self) -> bool = stack_op(float_comparison(FLOAT_LESS_OR_EQUAL, bytes), fold: float_fold::ordered(bool, bytes, true, true, false));
-        method gt(other: Self) -> bool = stack_op(float_comparison(FLOAT_GREATER, bytes), fold: float_fold::ordered(bool, bytes, false, false, true));
-        method ge(other: Self) -> bool = stack_op(float_comparison(FLOAT_GREATER_OR_EQUAL, bytes), fold: float_fold::ordered(bool, bytes, false, true, true));
+        method min(other: Self) -> Self ensures self < other => self == result ensures other < self => other == result ensures (self <= other && other <= self) => (result <= self && self <= result) ensures (self <= self && other <= other) => (result <= self && result <= other) by {trustme} = stack_op(float_arithmetic(FLOAT_MIN, bytes), fold: float_fold::lesser(bytes, true));
+        method max(other: Self) -> Self ensures self > other => self == result ensures other > self => other == result ensures (self <= other && other <= self) => (result <= self && self <= result) ensures (self <= self && other <= other) => (result >= self && result >= other) by {trustme} = stack_op(float_arithmetic(FLOAT_MAX, bytes), fold: float_fold::lesser(bytes, false));
+        method sqrt() -> Self ensures self >= 0.0 => result >= 0.0 ensures self >= 1.0 => (result >= 1.0 && result <= self) ensures (self >= 0.0 && self <= 1.0) => (result <= 1.0 && self <= result) by {trustme} = stack_op(float_alone(FLOAT_ROOT, bytes), fold: float_fold::root(bytes));
+        method neg() -> Self ensures self > 0.0 => result < 0.0 ensures self < 0.0 => result > 0.0 ensures (self <= 0.0 && self >= 0.0) => (result <= 0.0 && result >= 0.0) by {trustme} = stack_op(float_alone(FLOAT_NEGATE, bytes), fold: float_fold::negated(bytes));
+        method abs() -> Self ensures self <= self => result >= 0.0 ensures self >= 0.0 => self == result by {trustme} = stack_op(float_alone(FLOAT_ABSOLUTE, bytes), fold: float_fold::absolute(bytes));
+        method eq(other: Self) -> bool ensures result <=> (self <= other && other <= self) by {trustme} = stack_op(float_comparison(FLOAT_EQUAL, bytes), fold: float_fold::ordered(bool, bytes, false, true, false));
+        method ne(other: Self) -> bool ensures result <=> !(self <= other && other <= self) by {trustme} = stack_op(float_comparison(FLOAT_UNEQUAL, bytes), fold: float_fold::ordered(bool, bytes, true, false, true));
+        method lt(other: Self) -> bool ensures result <=> self < other by {trustme} = stack_op(float_comparison(FLOAT_LESS, bytes), fold: float_fold::ordered(bool, bytes, true, false, false));
+        method le(other: Self) -> bool ensures result <=> self <= other by {trustme} = stack_op(float_comparison(FLOAT_LESS_OR_EQUAL, bytes), fold: float_fold::ordered(bool, bytes, true, true, false));
+        method gt(other: Self) -> bool ensures result <=> self > other by {trustme} = stack_op(float_comparison(FLOAT_GREATER, bytes), fold: float_fold::ordered(bool, bytes, false, false, true));
+        method ge(other: Self) -> bool ensures result <=> self >= other by {trustme} = stack_op(float_comparison(FLOAT_GREATER_OR_EQUAL, bytes), fold: float_fold::ordered(bool, bytes, false, true, true));
     }
 }

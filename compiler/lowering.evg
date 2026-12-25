@@ -279,7 +279,7 @@ impl Lowering {
                 let contract = self.contract(id);
                 self.program.contracts.push(contract);
             } else if self.program.rules.len < self.ruling.len {
-                let rule = self.contract(self.ruling[self.program.rules.len]);
+                let rule = self.ruled(self.ruling[self.program.rules.len]);
                 self.program.rules.push(rule);
             } else if self.program.facts.len < self.facted.len {
                 let invariant = self.invariant(self.facted[self.program.facts.len]);
@@ -1562,6 +1562,65 @@ impl Lowering {
         Routine { slots: self.slots.take(), insts: insts }
     }
 
+    mut method& pledge(id: usize) -> usize {
+        self.ruling.push(id);
+        let rule = self.ruled(id);
+        self.program.rules.push(rule);
+        self.program.rules.len - 1
+    }
+
+    mut method& ruled(id: usize) -> Routine {
+        let declaration = *self.evaluator.tree.declarations.try_index(self.evaluator.functions.try_index(id).unwrap().declaration).unwrap();
+        let rule = self.contract(id);
+        let split: usize = 0;
+        while split < rule.insts.len && rule.insts.try_index(split).unwrap().kind != Inst::SPLIT {
+            split += 1;
+        }
+        let stated = rule.insts.take();
+        let start = split + 1;
+        for i in 0..usize::min(start, stated.len) {
+            rule.insts.push(stated[i]);
+        }
+        for i in split + 1..if self.evaluator.tree.count(declaration.ensures) == 0 { 0 } else { stated.len } {
+            let kind = stated.try_index(i).unwrap().kind;
+            if kind != Inst::NUMBER && kind != Inst::LITERAL && kind != Inst::RELATE && kind != Inst::CLAIM {
+                self.fail(declaration.at, "an operation's `ensures` relates its operands, its result and literals, and nothing else");
+            }
+            if kind == Inst::CLAIM {
+                self.clause(&stated, start, i, &mut rule.insts);
+                start = i + 1;
+            }
+        }
+        rule
+    }
+
+    method& clause(stated: &Vec(Inst), start: usize, end: usize, to: &mut Vec(Inst)) {
+        let top = *stated.try_index(end - 1).unwrap();
+        let guarded = end > start && top.kind == Inst::RELATE && top.number == IMPLIES && top.to.slot == stated.try_index(end).unwrap().from.slot;
+        let last = if guarded { end - 1 } else { end };
+        let begun = if guarded { last } else { start };
+        while begun > start && stated.try_index(begun - 1).unwrap().to.slot != top.from.slot {
+            begun -= 1;
+        }
+        let made = *stated.try_index(last - 1).unwrap();
+        let defining = last > begun && made.kind == Inst::RELATE && (made.number == EQ || made.number == IFF) && made.from.slot == 0 && made.pointer.slot != 0;
+        for i in begun..last - 1 {
+            defining = defining && (stated.try_index(i).unwrap().kind != Inst::RELATE || (stated.try_index(i).unwrap().from.slot != 0 && stated.try_index(i).unwrap().pointer.slot != 0));
+        }
+        for i in start..begun {
+            to.push(*stated.try_index(i).unwrap());
+        }
+        if guarded {
+            let guard = Inst::claim(top.from, Inst::SUPPOSED);
+            guard.count = if defining { 0 } else { last - begun + 1 };
+            to.push(guard);
+        }
+        for i in begun..if defining { last - 1 } else { last } {
+            to.push(*stated.try_index(i).unwrap());
+        }
+        to.push(if defining { Inst::claim(made.pointer, Inst::DEFINED) } else if guarded { Inst::claim(top.pointer, Inst::PROVEN) } else { *stated.try_index(end).unwrap() });
+    }
+
     mut method& proposition(node: usize) -> Operand {
         let value = self.expr(node, 0);
         self.fits(value.ty, self.known.boolean, self.evaluator.at(node));
@@ -1712,6 +1771,9 @@ impl Lowering {
             let to = self.temp(self.meta, at);
             self.emit(Inst::number(to.place, self.evaluator.as_type(value, at).into_u64(), 0), to.ty, at);
             return to;
+        }
+        if value.kind == Value::STRUCT && value.instance_of().of == self.known.decimal {
+            return Operand::frame(self.known.decimal, Place::none(), false);
         }
         if self.evaluator.ideals != 0 && self.evaluator.is_bytes(value) && (self.evaluator.spelled(value).as_str().find('@').is_some() || self.evaluator.spelled(value).as_str().find('~').is_some()) {
             self.fail(at, "an ideal parameter says which value a type belongs to, and a proposition cannot read it; what must hold of that value is a `where` on the function that uses both");
@@ -1967,6 +2029,11 @@ impl Lowering {
         }
     }
 
+    method& float(ty: usize) -> bool {
+        let info = self.evaluator.types.all.try_index(ty).unwrap();
+        info.float && info.size <= 8
+    }
+
     mut method& numeric(ty: usize, at: usize) -> bool {
         ty == self.integer || (self.kind(ty) == TypeInfo::MADE && self.evaluator.type_member(ty, "MAX", at).is_some())
     }
@@ -1985,7 +2052,13 @@ impl Lowering {
         let left = self.settle(self.expr(binary.left, 0), at);
         self.odd = self.odd != (operator == IMPLIES);
         self.flipped -= (operator == IMPLIES).into_usize();
-        let right = self.settle(self.expr(binary.right, 0), at);
+        let right = self.settle(self.expr(binary.right, if self.float(left.ty) { left.ty } else { 0 }), at);
+        if left.ty == self.known.decimal && self.float(right.ty) {
+            left = self.expr(binary.left, right.ty);
+        }
+        if left.ty == self.known.decimal || right.ty == self.known.decimal {
+            self.fail(at, "a number with a fraction is compared with a float in a proposition");
+        }
         self.mixed -= both.into_usize();
         self.flipped -= both.into_usize();
         self.shields.truncate(shielding);
@@ -1999,7 +2072,7 @@ impl Lowering {
         let truths = left.ty == self.known.boolean && right.ty == self.known.boolean;
         let alike = left.ty == right.ty;
         let equality = operator == EQ || operator == NE;
-        let related = if logical { truths } else { numbers || (equality && (truths || alike)) };
+        let related = if logical { truths } else { numbers || (equality && (truths || alike)) || (alike && is_ordering(operator) && self.float(left.ty)) };
         if !related {
             self.fail(at, "this operator cannot relate `{self.show(left.ty)}` and `{self.show(right.ty)}` in a proposition");
         }
@@ -3553,6 +3626,12 @@ impl Lowering {
     }
 
     mut method& negate(value: Operand, at: usize) -> Operand {
+        if self.ghost && value.ty == self.known.boolean {
+            let truth = Sized { place: self.frame(value, at), size: 0, ty: value.ty };
+            let to = self.temp(value.ty, at);
+            self.emit(Inst::relate(to.place, Inst::DENIED, truth, truth), to.ty, at);
+            return to;
+        }
         let op = self.evaluator.op_of(self.find_method(value.ty, "not", at));
         if op != 0 && value.ty == self.known.boolean {
             self.evaluator.ops.try_index(op).unwrap().negation = true;
@@ -4796,7 +4875,7 @@ impl Lowering {
                 if known.unwrap().kind == Value::FUNCTION {
                     return self.constant(self.evaluator.plain(known.unwrap(), at), at);
                 }
-                return self.constant(known.unwrap(), at);
+                return if self.float(expected) { self.materialize(known.unwrap(), expected, at) } else { self.constant(known.unwrap(), at) };
             }
             if known.is_some() {
                 let named = expected == 0 && (kind == NAME || kind == PATH);
