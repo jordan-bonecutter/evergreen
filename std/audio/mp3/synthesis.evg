@@ -14,12 +14,21 @@ impl Synthesis {
 		for slot in 0..18 {
 			let offset = (self.offset + 1024 - 64) & 1023;
 			self.offset = offset;
-			for i in 0..64 {
-				let sum: f32 = 0.0;
-				for k in 0..32 {
-					sum = sum + tables.synthesis[i * 32 + k] * subbands.values[slot * 32 + k];
-				}
-				self.ring[(offset + i) & 1023] = sum;
+			let transformed: array(f32, 32) = [0.0; 32];
+			let scratch: array(f32, 32) = [0.0; 32];
+			for k in 0..32 {
+				transformed[k] = subbands.values[slot * 32 + k];
+			}
+			tables.dct.run(&mut transformed, &mut scratch, 0, 32);
+			for i in 0..16 {
+				self.ring[(offset + i) & 1023] = transformed[i + 16];
+			}
+			for i in 0..15 {
+				self.ring[(offset + 49 + i) & 1023] = 0.0 - transformed[i + 1];
+			}
+			self.ring[(offset + 16) & 1023] = 0.0;
+			for i in 17..49 {
+				self.ring[(offset + i) & 1023] = 0.0 - transformed[48 - i];
 			}
 			for j in 0..32 {
 				let sum: f32 = 0.0;

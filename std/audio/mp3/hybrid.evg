@@ -66,17 +66,24 @@ fn long_block(
 	out: &mut Lines,
 ) where subband < 32 && window < 4 {
 	let base = subband * 18;
-	for i in 0..36 {
-		let sum: f32 = 0.0;
+	let raw: array(f32, 36) = [0.0; 36];
+	for m in 0..9 {
+		let early: f32 = 0.0;
+		let late: f32 = 0.0;
 		for k in 0..18 {
-			sum = sum + lines.values[base + k] * tables.long_cosines[i * 18 + k];
+			let line = lines.values[base + k];
+			early = early + line * tables.long_cosines[m * 18 + k];
+			late = late + line * tables.long_cosines[(18 + m) * 18 + k];
 		}
-		let shaped = sum * tables.windows[window * 36 + i];
-		if i < 18 {
-			out.values[i * 32 + subband] = shaped + overlap.values[base + i];
-		} else {
-			overlap.values[base + i - 18] = shaped;
-		}
+		raw[m] = early;
+		raw[17 - m] = 0.0 - early;
+		raw[18 + m] = late;
+		raw[35 - m] = late;
+	}
+	for i in 0..18 {
+		out.values[i * 32 + subband] = raw[i] * tables.windows[window * 36 + i]
+			+ overlap.values[base + i];
+		overlap.values[base + i] = raw[18 + i] * tables.windows[window * 36 + 18 + i];
 	}
 }
 

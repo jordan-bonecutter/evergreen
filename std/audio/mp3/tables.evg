@@ -23,8 +23,8 @@ type Tables = struct {
 	long_cosines: Vec<f32>;
 	short_cosines: array(f32, 72);
 	windows: array(f32, 144);
-	synthesis: Vec<f32>;
 	window: Vec<f32>;
+	dct: Dct;
 	cs: array(f32, 8);
 	ca: array(f32, 8);
 	intensity: array(f32, 14);
@@ -33,7 +33,6 @@ type Tables = struct {
 	fact sized = self.powers.len == POWERS
 		&& self.gains.len == 512
 		&& self.long_cosines.len == 648
-		&& self.synthesis.len == 2048
 		&& self.window.len == 512
 		&& self.lsf_intensity.len == 128;
 };
@@ -54,8 +53,8 @@ impl Tables {
 			long_cosines: Vec<f32>::filled(0.0, 648),
 			short_cosines: [0.0; 72],
 			windows: [0.0; 144],
-			synthesis: Vec<f32>::filled(0.0, 2048),
 			window: Vec<f32>::filled(0.0, 512),
+			dct: Dct::new(),
 			cs: [0.0; 8],
 			ca: [0.0; 8],
 			intensity: [0.0; 14],
@@ -65,7 +64,7 @@ impl Tables {
 		tables.fill_powers();
 		tables.fill_cosines();
 		tables.fill_windows();
-		tables.fill_synthesis();
+		tables.fill_window();
 		tables.fill_aliasing();
 		tables.fill_intensity();
 		tables
@@ -163,13 +162,7 @@ impl Tables {
 		}
 	}
 
-	mut method& fill_synthesis() {
-		for i in 0..64 {
-			for k in 0..32 {
-				let angle = PI / 64.0 * (16 + i).into_f64() * (2 * k + 1).into_f64();
-				self.synthesis[i * 32 + k] = cos(angle).into_f32();
-			}
-		}
+	mut method& fill_window() {
 		let half = HALF_WINDOW;
 		for i in 0..257 {
 			let value = half[i].into_f64() / 65536.0;
