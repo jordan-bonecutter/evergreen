@@ -1,0 +1,177 @@
+use std::crypto::big_modulus::BigModulus;
+use std::crypto::big_modulus::from_big_endian;
+use std::crypto::big_modulus::to_big_endian;
+use std::crypto::digest::Digest;
+use std::crypto::hash::Hash;
+use std::crypto::hex::decode;
+
+const SMALLEST = 128;
+const LARGEST = 512;
+
+type RsaPublicKey = struct {
+	modulus: BigModulus;
+	exponent: u64;
+	length: usize;
+	bits: usize;
+};
+
+fn digest_info(length: usize) -> str {
+	if length == 32 {
+		return "3031300d060960864801650304020105000420";
+	}
+	if length == 48 {
+		return "3041300d060960864801650304020205000430";
+	}
+	"3051300d060960864801650304020305000440"
+}
+
+fn mask<H: Hash>(seed: str, length: usize) -> String {
+	let out = String::new();
+	let counter: array(u8, 4) = [0; 4];
+	while out.len() < length {
+		let hash = H::new();
+		hash.update(seed);
+		hash.update(str { data: &counter[0..4], len: 4 });
+		let block = hash.finish();
+		out.push_str(block.as_str().slice(0, block.len.min(length - out.len())));
+		counter[3] += 1;
+		if counter[3] == 0 {
+			counter[2] += 1;
+		}
+	}
+	out
+}
+
+impl RsaPublicKey {
+	fn new(modulus: str, exponent: str) -> Option(RsaPublicKey) {
+		let skipped: usize = 0;
+		fact inside = skipped <= modulus.len;
+		while skipped < modulus.len && modulus.data[skipped] == 0 {
+			skipped += 1;
+		}
+		let digits = modulus.after(skipped);
+		if digits.len < SMALLEST || digits.len > LARGEST {
+			return Option(RsaPublicKey)::None();
+		}
+		let value: u64 = 0;
+		let significant: usize = 0;
+		for at in 0..exponent.len {
+			if significant != 0 || exponent.data[at] != 0 {
+				significant += 1;
+				value = (value << 8) | exponent.data[at].into_u64();
+			}
+		}
+		if significant > 8 || value < 3 || value & 1 == 0 {
+			return Option(RsaPublicKey)::None();
+		}
+		let made = BigModulus::new(digits);
+		if made.is_none() {
+			return Option(RsaPublicKey)::None();
+		}
+		let bits = 8 * digits.len - digits.data[0].leading_zeros().into_usize();
+		Option(RsaPublicKey)::Some(Self {
+			modulus: made.unwrap(),
+			exponent: value,
+			length: digits.len,
+			bits: bits,
+		})
+	}
+
+	method& opened(signature: str) -> Option(String) {
+		if signature.len != self.length {
+			return Option(String)::None();
+		}
+		let value = from_big_endian(signature);
+		if !self.modulus.below(&value) {
+			return Option(String)::None();
+		}
+		let message = self.modulus.power(&value, self.exponent);
+		Option(String)::Some(to_big_endian(&message, self.length))
+	}
+
+	method& verify_pkcs1<H: Hash>(message: str, signature: str) -> bool {
+		let opened = self.opened(signature);
+		if opened.is_none() {
+			return false;
+		}
+		let digest = H::digest(message);
+		let info = decode(digest_info(digest.len)).or(String::new());
+		let wanted = String::new();
+		wanted.push(0);
+		wanted.push(1);
+		if self.length < 3 + info.len() + digest.len + 8 {
+			return false;
+		}
+		for at in 0..self.length - 3 - info.len() - digest.len {
+			wanted.push(0xff);
+		}
+		wanted.push(0);
+		wanted.push_str(info.as_str());
+		wanted.push_str(digest.as_str());
+		opened.unwrap().as_str() == wanted.as_str()
+	}
+
+	method& verify_pss<H: Hash>(message: str, signature: str) -> bool {
+		let opened = self.opened(signature);
+		if opened.is_none() {
+			return false;
+		}
+		let whole = opened.unwrap();
+		let encoded_bits = self.bits - 1;
+		let length = (encoded_bits + 7) / 8;
+		let text = whole.as_str();
+		if length > text.len {
+			return false;
+		}
+		let encoded = text.after(text.len - length);
+		if text.len != length && text.data[0] != 0 {
+			return false;
+		}
+		let digest = H::digest(message);
+		let hash_length = digest.len;
+		if length < 2 * hash_length + 2 || encoded.len != length {
+			return false;
+		}
+		if encoded.data[length - 1] != 0xbc {
+			return false;
+		}
+		let masked_length = length - hash_length - 1;
+		let masked = encoded.slice(0, masked_length);
+		let seed = encoded.slice(masked_length, masked_length + hash_length);
+		let unused = 8 * length - encoded_bits;
+		let top_mask: u8 = (0xff >> unused.into_u8_trunc()).into_u8_trunc();
+		if masked.data[0] & !top_mask != 0 {
+			return false;
+		}
+		let stream = mask<H>(seed, masked_length);
+		let flat = stream.as_str();
+		if flat.len != masked_length {
+			return false;
+		}
+		let block = String::new();
+		for at in 0..masked_length {
+			block.push(masked.data[at] ^ flat.data[at]);
+		}
+		let unmasked = block.as_str();
+		let padding = masked_length - hash_length - 1;
+		if unmasked.len <= padding {
+			return false;
+		}
+		let first = unmasked.data[0] & top_mask;
+		for at in 0..padding {
+			let byte = if at == 0 { first } else { unmasked.data[at] };
+			if byte != 0 {
+				return false;
+			}
+		}
+		if unmasked.data[padding] != 1 {
+			return false;
+		}
+		let check = H::new();
+		let zeros: array(u8, 8) = [0; 8];
+		check.update(str { data: &zeros[0..8], len: 8 });
+		check.update(digest.as_str());
+		check.update(unmasked.after(padding + 1));
+		check.finish().as_str() == seed
+	}
+}

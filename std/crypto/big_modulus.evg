@@ -1,0 +1,150 @@
+const LIMBS = 128;
+const LOW: u64 = 0xffffffff;
+
+type BigModulus = struct {
+	limbs: array(u64, LIMBS);
+	count: usize;
+	inverse: u64;
+	square: array(u64, LIMBS);
+} where {
+	fact sized = 1 <= self.count && self.count <= LIMBS;
+};
+
+fn from_big_endian(bytes: str) -> array(u64, LIMBS) {
+	let limbs: array(u64, LIMBS) = [0; LIMBS];
+	for at in 0..bytes.len {
+		let place = bytes.len - 1 - at;
+		let limb = place / 4;
+		if limb < LIMBS {
+			limbs[limb] = limbs[limb] | (bytes.data[at].into_u64() << (8 * (place % 4)).into_u64());
+		}
+	}
+	limbs
+}
+
+fn to_big_endian(limbs: &array(u64, LIMBS), length: usize) -> String {
+	let bytes = String::new();
+	for at in 0..length {
+		let place = length - 1 - at;
+		let limb = place / 4;
+		let byte = if limb < LIMBS { limbs[limb] >> (8 * (place % 4)).into_u64() } else { 0 };
+		bytes.push(byte.into_u8_trunc());
+	}
+	bytes
+}
+
+fn negated_inverse(odd: u64) -> u64 {
+	let inverse: u64 = 1;
+	for step in 0..5 {
+		inverse = (inverse * (2 - odd * inverse)) & LOW;
+	}
+	(0 - inverse) & LOW
+}
+
+impl BigModulus {
+	fn new(bytes: str) -> Option(BigModulus) {
+		let skipped: usize = 0;
+		fact inside = skipped <= bytes.len;
+		while skipped < bytes.len && bytes.data[skipped] == 0 {
+			skipped += 1;
+		}
+		let digits = bytes.after(skipped);
+		if digits.len == 0 || digits.len > 4 * LIMBS || digits.data[digits.len - 1] & 1 == 0 {
+			return Option(BigModulus)::None();
+		}
+		let count = (digits.len + 3) / 4;
+		if count < 1 || count > LIMBS {
+			return Option(BigModulus)::None();
+		}
+		let limbs = from_big_endian(digits);
+		let modulus = Self {
+			limbs: limbs,
+			count: count,
+			inverse: negated_inverse(limbs[0]),
+			square: [0; LIMBS],
+		};
+		let value: array(u64, LIMBS) = [0; LIMBS];
+		value[0] = 1;
+		for step in 0..64 * count {
+			value = modulus.doubled(value);
+		}
+		modulus.square = value;
+		Option(BigModulus)::Some(modulus)
+	}
+
+	method& doubled(value: array(u64, LIMBS)) -> array(u64, LIMBS) {
+		let carry: u64 = 0;
+		for at in 0..self.count {
+			let total = (value[at] << 1) | carry;
+			value[at] = total & LOW;
+			carry = total >> 32;
+		}
+		self.lowered(value, carry)
+	}
+
+	method& lowered(value: array(u64, LIMBS), top: u64) -> array(u64, LIMBS) {
+		let difference: array(u64, LIMBS) = [0; LIMBS];
+		let borrow: u64 = 0;
+		for at in 0..self.count {
+			let total = value[at] - self.limbs[at] - borrow;
+			difference[at] = total & LOW;
+			borrow = total >> 63;
+		}
+		if borrow == 1 && top == 0 { value } else { difference }
+	}
+
+	method& below(value: &array(u64, LIMBS)) -> bool {
+		let borrow: u64 = 0;
+		for at in 0..self.count {
+			borrow = (value[at] - self.limbs[at] - borrow) >> 63;
+		}
+		borrow == 1
+	}
+
+	method& mul(a: &array(u64, LIMBS), b: &array(u64, LIMBS)) -> array(u64, LIMBS) {
+		let count = self.count;
+		let t: array(u64, LIMBS + 2) = [0; LIMBS + 2];
+		for i in 0..count {
+			let carry: u64 = 0;
+			for j in 0..count {
+				let total = t[j] + a[j] * b[i] + carry;
+				t[j] = total & LOW;
+				carry = total >> 32;
+			}
+			let top = t[count] + carry;
+			t[count] = top & LOW;
+			t[count + 1] = top >> 32;
+			let factor = (t[0] * self.inverse) & LOW;
+			carry = (t[0] + factor * self.limbs[0]) >> 32;
+			for j in 1..count {
+				let total = t[j] + factor * self.limbs[j] + carry;
+				t[j - 1] = total & LOW;
+				carry = total >> 32;
+			}
+			top = t[count] + carry;
+			t[count - 1] = top & LOW;
+			t[count] = t[count + 1] + (top >> 32);
+		}
+		let value: array(u64, LIMBS) = [0; LIMBS];
+		for at in 0..count {
+			value[at] = t[at];
+		}
+		self.lowered(value, t[count])
+	}
+
+	method& power(base: &array(u64, LIMBS), exponent: u64) -> array(u64, LIMBS) {
+		let start = self.mul(base, &self.square);
+		let result = start;
+		let bits = 64 - exponent.leading_zeros().into_usize();
+		for step in 1..bits {
+			let at = bits - 1 - step;
+			result = self.mul(&result, &result);
+			if (exponent >> at.into_u64()) & 1 == 1 {
+				result = self.mul(&result, &start);
+			}
+		}
+		let one: array(u64, LIMBS) = [0; LIMBS];
+		one[0] = 1;
+		self.mul(&result, &one)
+	}
+}
