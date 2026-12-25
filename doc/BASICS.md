@@ -968,6 +968,15 @@ compiler works out arithmetic on constants, and each step must fit: `PIECES +
 and takes the type wanted where it is used. In a proposition, an array length or
 an `ideal fn` both are exact, so `array(u8, PIECES + 100)` has 300 items.
 
+`const GAP: f32 = 28.0;` is an `f32` everywhere, also in a proposition and an
+`ideal fn`. `const THIRD: f32 = 1.0 / 3.0;` may use `+ - * /`, a unary minus and
+comparisons, and has the bits the machine's own operations give at run time: each
+step is rounded to the declared type, and a division by zero gives an infinity or
+a NaN, which a constant may hold (on wasm32, which leaves it open, the sign of a
+new NaN may differ). `GAP * 2.0` and `GAP * 2` are `f32`s; a constant of another
+type is refused. `const GAP = 28.0;` takes the type wanted where it is used, and
+arithmetic on it needs a declared type.
+
 A struct holds its fields, then its facts in a `where`.
 Its members go in an `impl`: a separate item for a named type, or straight
 after the type inside an ideal fn. A field written `ideal count: Integer;`

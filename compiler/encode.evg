@@ -74,6 +74,13 @@ fn pad(to: &mut Vec(u8), len: usize) {
 }
 
 fn from_literal(evaluator: &mut Evaluator, value: Value, ty: usize, at: usize, to: &mut Vec(u8)) {
+	if evaluator.float_of(value) == ty {
+		let bits = evaluator.values.try_index(value.instance_of().fields).unwrap().number().low;
+		for i in 0..evaluator.layout(ty, at) {
+			to.push((bits >> (8 * i.into_u64())).into_u8_trunc());
+		}
+		return;
+	}
 	let convert = evaluator.method_named(ty, "from_literal", at);
 	if convert.is_none() {
 		evaluator.error(at, "`{evaluator.types.show(ty)}` cannot be written as a literal");
@@ -103,6 +110,8 @@ fn from_literal(evaluator: &mut Evaluator, value: Value, ty: usize, at: usize, t
 			2,
 			at,
 		);
+	} else if evaluator.float_of(value) != 0 || (fraction && !evaluator.fractional(value)) {
+		evaluator.fail(at, "`{evaluator.shown(value)}` is not a `{evaluator.types.show(ty)}`");
 	} else if !fraction && value.kind == Value::STRUCT && value.instance_of().of == decimal {
 		evaluator.fail(at, "a `{evaluator.types.show(ty)}` has no fraction");
 	}

@@ -9,10 +9,12 @@ use closure::Closure;
 use encode::encode;
 use field::Field;
 use flow;
+use folds::computed;
 use head::Head;
 use marks::Marks;
 use notes::Notes;
 use fn_info::FnInfo;
+use inst::little_endian;
 use integer::Integer128;
 use layout::round_up;
 use lexer::Lexer;
@@ -88,6 +90,7 @@ type Evaluator = struct {
 	flow: usize;
 	returned: Value;
 	tentative: bool;
+	expected: usize;
 	standing: bool;
 	lending: usize;
 	constant: usize;
@@ -145,6 +148,7 @@ impl Evaluator {
 			flow: flow::NEXT,
 			returned: Value::unit(),
 			tentative: false,
+			expected: 0,
 			standing: false,
 			lending: TypeInfo::PERFECT,
 			constant: 0,
@@ -198,6 +202,90 @@ impl Evaluator {
 		decimal.is_some()
 			&& decimal.unwrap().kind == Value::TYPE
 			&& decimal.unwrap().id() == value.instance_of().of
+	}
+
+	method& float_of(value: Value) -> usize {
+		if value.kind == Value::STRUCT
+			&& self.types.all.try_index(value.instance_of().of).unwrap().kind == TypeInfo::MADE
+		{
+			value.instance_of().of
+		} else {
+			0
+		}
+	}
+
+	mut method& float_in(ty: usize) -> usize {
+		let info = *self.types.all.try_index(ty).unwrap();
+		if info.float && info.size <= 8 {
+			return ty;
+		}
+		let of = if info.kind == TypeInfo::ARRAY { info.of } else { self.refined(ty) };
+		if of == 0 { 0 } else { self.float_in(of) }
+	}
+
+	mut method& float(ty: usize, bits: Integer128) -> Value {
+		self.values.push(Value::integer(bits));
+		Value::instance(ty, self.values.len - 1)
+	}
+
+	mut method& floated(value: Value, float: usize, at: usize) -> Value {
+		if value.kind == Value::LIST {
+			let base = self.pending.len;
+			for i in 0..value.span().count {
+				let item = self.floated(
+					*self.values.try_index(value.span().start + i).unwrap(),
+					float,
+					at,
+				);
+				self.pending.push(item);
+			}
+			return self.collect(base);
+		}
+		if value.kind != Value::INTEGER && !self.fractional(value) {
+			return value;
+		}
+		let bytes = Vec(u8)::new();
+		encode(self, value, float, at, &mut bytes);
+		self.float(float, Integer128::from(little_endian(&bytes, 0, bytes.len)))
+	}
+
+	mut method& wanted(node: usize, scope: usize, ty: usize) -> Value {
+		let expected = self.expected;
+		self.expected = self.float_in(ty);
+		let value = self.eval(node, scope);
+		if self.expected != 0 && self.flow != flow::RUNTIME {
+			value = self.joined(value, node, scope, self.expected);
+		}
+		self.expected = expected;
+		value
+	}
+
+	mut method& joined(value: Value, node: usize, scope: usize, float: usize) -> Value {
+		let own = if value.kind == Value::INTEGER {
+			self.settled(node, scope).or(0)
+		} else {
+			self.float_of(value)
+		};
+		if own == 0 || own == float {
+			return self.floated(value, float, self.at(node));
+		}
+		if self.tentative {
+			return self.actual(self.at(node));
+		}
+		self.error(
+			self.at(node),
+			"expected `{self.types.show(float)}`, found `{self.types.show(own)}`",
+		)
+	}
+
+	mut method& typeless(at: usize) -> Value {
+		if self.tentative {
+			return self.actual(at);
+		}
+		self.error(
+			at,
+			"a number with a fraction needs a type before it is computed with, as in `const HALF: f64 = 1.0 / 2.0;`",
+		)
 	}
 
 	mut method& actual(at: usize) -> Value {
@@ -316,12 +404,15 @@ impl Evaluator {
 		);
 		let applied = self.applied;
 		let lending = self.lending;
+		let tentative = self.tentative;
 		self.applied = 0;
 		self.lending = TypeInfo::PERFECT;
+		self.tentative = tentative && self.flow == flow::RUNTIME;
 		let value = self.item(item, scope, name);
 		self.applied = applied;
 		self.lending = lending;
 		if self.flow == flow::RUNTIME {
+			self.tentative = tentative;
 			self.scopes.slots.try_index(slot).unwrap().state = Slot::UNEVALUATED;
 			return value;
 		}
@@ -330,9 +421,15 @@ impl Evaluator {
 		if found.kind == CONST {
 			self.check_annotation(Let::of(&found).annotation, scope, value);
 			if value.kind == Value::STRUCT {
-				self.sound(value, value.instance_of().of, self.at(Let::of(&found).value));
+				let of = value.instance_of().of;
+				let at = self.at(Let::of(&found).value);
+				self.sound(value, of, at);
+				if self.types.all.try_index(of).unwrap().state == TypeInfo::SIZED {
+					self.fitting(value, of, at);
+				}
 			}
 		}
+		self.tentative = tentative;
 		self.constant = item;
 		self.constant_scope = scope;
 		if lending == TypeInfo::PERFECT { value } else { self.lent(value, scope, index) }
@@ -546,7 +643,13 @@ impl Evaluator {
 		let left = self.eval(binary.left, scope);
 		let right = self.eval(binary.right, scope);
 		if left.kind != Value::INTEGER || right.kind != Value::INTEGER {
-			return Option(usize)::some(0);
+			return Option(usize)::some(
+				if is_comparison(binary.operator) {
+					0
+				} else {
+					usize::max(self.float_of(left), self.float_of(right))
+				}
+			);
 		}
 		let ty = if first.unwrap() == 0 { second.unwrap() } else { first.unwrap() };
 		if (second.unwrap() != 0 && second.unwrap() != ty) || !self.computes(ty) {
@@ -583,6 +686,7 @@ impl Evaluator {
 			|| (value.kind != Value::INTEGER
 				&& value.kind != Value::BOOLEAN
 				&& value.kind != Value::LIST
+				&& self.float_of(value) == 0
 				&& !self.fractional(value))
 		{
 			return false;
@@ -600,6 +704,7 @@ impl Evaluator {
 		let ty = self.type_at(annotation, scope);
 		let at = self.at(annotation);
 		if (value.kind != Value::STRUCT
+			|| self.float_of(value) != 0
 			|| self.types.all.try_index(ty).unwrap().kind == TypeInfo::MADE)
 			&& !self.types.all.try_index(ty).unwrap().is_ideal()
 		{
@@ -761,7 +866,12 @@ impl Evaluator {
 		if Let::of(&constant).value == NONE {
 			return self.associated(scope, name, self.at(item));
 		}
-		let value = self.eval(Let::of(&constant).value, scope);
+		let annotation = Let::of(&constant).annotation;
+		let value = self.wanted(
+			Let::of(&constant).value,
+			scope,
+			if annotation == NONE { 0 } else { self.type_at(annotation, scope) },
+		);
 		self.name_type(value, name);
 		value
 	}
@@ -3201,7 +3311,7 @@ impl Evaluator {
 			self.push_bytes(value, to);
 		} else if kind == Value::STRUCT {
 			to.push_str(self.types.show(value.instance_of().of).as_str());
-			to.push_str(" \{..\}");
+			to.push_str(if self.float_of(value) == 0 { " \{..\}" } else { "" });
 		} else if kind == Value::TYPE {
 			to.push_str(self.types.show(value.id()).as_str());
 		} else if kind == Value::FUNCTION {
@@ -3277,7 +3387,7 @@ impl Evaluator {
 		if kind == Value::STRUCT {
 			let instance = value.instance_of();
 			self.memo.words.push(instance.of);
-			for i in 0..self.tree.count(self.types.all.try_index(instance.of).unwrap().body) {
+			for i in 0..self.parts(instance.of) {
 				if !self.key_value(*self.values.try_index(instance.fields + i).unwrap()) {
 					return false;
 				}
@@ -3286,6 +3396,11 @@ impl Evaluator {
 		}
 		self.memo.words.push(value.id());
 		true
+	}
+
+	method& parts(ty: usize) -> usize {
+		let info = self.types.all.try_index(ty).unwrap();
+		if info.kind == TypeInfo::MADE { 1 } else { self.tree.count(info.body) }
 	}
 
 	mut method& usual(id: usize, base: usize, index: usize) -> Value {
@@ -3472,8 +3587,11 @@ impl Evaluator {
 			self.applied = at;
 		}
 		let lending = self.lending;
+		let expected = self.expected;
 		self.lending = TypeInfo::PERFECT;
+		self.expected = 0;
 		let value = self.block(self.tree.declarations.try_index(declaration).unwrap().body, scope);
+		self.expected = expected;
 		self.applied = applied;
 		self.lending = lending;
 		if self.flow == flow::RETURN {
@@ -4458,8 +4576,20 @@ impl Evaluator {
 			return self.actual(at);
 		}
 		let value = self.eval(unary.operand, scope);
-		if self.tentative && self.fractional(value) {
-			return self.actual(at);
+		let fraction = self.fractional(value);
+		if unary.operator == NEG
+			&& (self.float_of(value) != 0 || (fraction && self.expected != 0))
+		{
+			return computed(
+				self,
+				"neg",
+				self.floated(value, self.expected, at),
+				Option(Value)::none(),
+				at,
+			);
+		}
+		if fraction {
+			return self.typeless(at);
 		}
 		if unary.operator == NEG && value.kind == Value::INTEGER {
 			return Value::integer(-value.number());
@@ -4486,10 +4616,30 @@ impl Evaluator {
 				!self.truth(binary.left, scope) || self.truth(binary.right, scope)
 			);
 		}
+		let expected = self.expected;
+		if is_comparison(binary.operator) {
+			self.expected = 0;
+		}
 		let left = self.eval(binary.left, scope);
+		if self.float_of(left) != 0 {
+			self.expected = self.float_of(left);
+		}
 		let right = self.eval(binary.right, scope);
+		let float = if self.expected == 0 { self.float_of(right) } else { self.expected };
+		self.expected = expected;
 		if self.flow == flow::RUNTIME {
 			return Value::unit();
+		}
+		if float != 0 && (left.kind == Value::STRUCT || right.kind == Value::STRUCT) {
+			left = self.joined(left, binary.left, scope, float);
+			right = self.joined(right, binary.right, scope, float);
+			return computed(
+				self,
+				member_name(binary.operator),
+				left,
+				Option(Value)::some(right),
+				at,
+			);
 		}
 		if left.kind == Value::FUNCTION || right.kind == Value::FUNCTION {
 			left = self.plain(left, at);
@@ -4539,10 +4689,13 @@ impl Evaluator {
 			self.values.push(Value::unit());
 		}
 		for i in 0..self.tree.count(literal.fields) {
-			let value = self.eval(self.binding(literal.fields, i).value, scope);
-			*self.values
-				.try_index(start + *self.chosen.try_index(chosen + i).unwrap())
-				.unwrap() = value;
+			let field = *self.chosen.try_index(chosen + i).unwrap();
+			let value = self.wanted(
+				self.binding(literal.fields, i).value,
+				scope,
+				self.types.field(self.fields(ty, at), field).ty,
+			);
+			*self.values.try_index(start + field).unwrap() = value;
 		}
 		self.chosen.truncate(chosen);
 		Value::instance(ty, start)
@@ -4594,6 +4747,9 @@ impl Evaluator {
 				text.push_str(Text::of(&found).bytes);
 			} else {
 				let value = self.eval(piece, scope);
+				if self.float_of(value) != 0 || self.fractional(value) {
+					return self.actual(self.at(piece));
+				}
 				if unknown(self, value) {
 					return self.error(
 						self.at(piece),

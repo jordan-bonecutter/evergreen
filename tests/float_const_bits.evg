@@ -1,0 +1,162 @@
+const PAIRS: usize = 400;
+
+ideal fn next(seed: Integer) -> Integer {
+	(seed * 6364136223846793005 + 1442695040888963407) & 0xffffffffffffffff
+}
+
+ideal fn raised(T: type, one: T, by: Integer) -> T {
+	let step = if by < 0 { one / 2 } else { one * 2 };
+	let left = if by < 0 { -by } else { by };
+	let value = one;
+	while left != 0 {
+		if left % 2 == 1 {
+			value = value * step;
+		}
+		left = left / 2;
+		if left != 0 {
+			step = step * step;
+		}
+	}
+	value
+}
+
+ideal fn sample(T: type, one: T, digits: Integer, reach: Integer, seed: Integer) -> T {
+	let sign = if (seed >> 40) % 2 == 0 { one } else { -one };
+	let kind = (seed >> 41) % 16;
+	if kind == 0 {
+		return sign * 0;
+	}
+	if kind == 1 {
+		return sign / 0;
+	}
+	if kind == 2 {
+		return (one * 0) / 0;
+	}
+	let size = seed % (1 << digits);
+	let power = (seed >> 8) % (2 * reach + 1) - reach;
+	if kind == 3 || kind == 5 || kind == 6 {
+		power = -reach - digits / 2;
+	} else if kind == 4 {
+		power = reach + 1;
+	} else if kind < 10 {
+		power = (seed >> 8) % 60 - 30 - digits;
+	}
+	sign * size * raised(T, one, power / 2) * raised(T, one, power - power / 2)
+}
+
+ideal fn samples(T: type, one: T, digits: Integer, reach: Integer, seed: Integer) -> list(T) {
+	let found = [];
+	for i in 0..PAIRS {
+		seed = next(seed);
+		found = found ++ [sample(T, one, digits, reach, seed >> 7)];
+	}
+	found
+}
+
+ideal fn each(T: type, lefts: list(T), rights: list(T), made: fn) -> list(T) {
+	let found = [];
+	for i in 0..PAIRS {
+		found = found ++ [made(lefts[i], rights[i])];
+	}
+	found
+}
+
+ideal fn added(a: f64, b: f64) -> f64 {
+	a + b
+}
+
+ideal fn less(a: f64, b: f64) -> f64 {
+	a - b
+}
+
+ideal fn times(a: f64, b: f64) -> f64 {
+	a * b
+}
+
+ideal fn over(a: f64, b: f64) -> f64 {
+	a / b
+}
+
+ideal fn compared(a: f64, b: f64) -> Integer {
+	let order = (if a < b { 1 } else { 0 }) + (if a <= b { 2 } else { 0 });
+	let above = (if a > b { 4 } else { 0 }) + (if a >= b { 8 } else { 0 });
+	order + above + (if a == b { 16 } else { 0 }) + (if a != b { 32 } else { 0 })
+}
+
+#[no_inline]
+fn hidden<T>(value: T) -> T {
+	value
+}
+
+type Tally = struct {
+	wrong: usize;
+	infinite: usize;
+	nan: usize;
+	small: usize;
+	zero: usize;
+};
+
+ideal fn Checked(T: type, one: T, digits: Integer, reach: Integer) -> type {
+	struct {
+		seen: Tally;
+	} impl {
+		const LEFT: array(T, PAIRS) = samples(T, one, digits, reach, 7);
+		const RIGHT: array(T, PAIRS) = samples(T, one, digits, reach, 11);
+		const SUMS: array(T, PAIRS) = each(T, LEFT, RIGHT, added);
+		const DIFFERENCES: array(T, PAIRS) = each(T, LEFT, RIGHT, less);
+		const PRODUCTS: array(T, PAIRS) = each(T, LEFT, RIGHT, times);
+		const QUOTIENTS: array(T, PAIRS) = each(T, LEFT, RIGHT, over);
+		const ORDERS: array(u8, PAIRS) = each(T, LEFT, RIGHT, compared);
+		const LEAST: T = raised(T, one, 1 - reach);
+
+		mut method& same(constant: T, run: T) {
+			let nan = run != run;
+			let alike = if nan {
+				constant != constant
+			} else {
+				constant == run && (run != 0.0 || 1.0 / constant == 1.0 / run)
+			};
+			self.seen.wrong += (!alike).into_usize();
+			self.seen.nan += nan.into_usize();
+			self.seen.infinite += (run == run && run - run != 0.0).into_usize();
+			self.seen.zero += (run == 0.0).into_usize();
+			self.seen.small += (run.abs() < LEAST && run != 0.0).into_usize();
+		}
+
+		fn check(name: str) {
+			let all = Self { seen: Tally { wrong: 0, infinite: 0, nan: 0, small: 0, zero: 0 } };
+			let lefts = hidden(LEFT);
+			let rights = hidden(RIGHT);
+			let sums = SUMS;
+			let differences = DIFFERENCES;
+			let products = PRODUCTS;
+			let quotients = QUOTIENTS;
+			let orders = ORDERS;
+			for i in 0..PAIRS {
+				let a = lefts[i];
+				let b = rights[i];
+				all.same(sums[i], a + b);
+				all.same(differences[i], a - b);
+				all.same(products[i], a * b);
+				all.same(quotients[i], a / b);
+				let order = (a < b).into_u8() + (a <= b).into_u8() * 2 + (a > b).into_u8() * 4;
+				let rest = (a >= b).into_u8() * 8
+					+ (a == b).into_u8() * 16
+					+ (a != b).into_u8() * 32;
+				all.seen.wrong += (orders[i] != order + rest).into_usize();
+			}
+			let seen = all.seen;
+			print(
+				"{name}: {seen.wrong} wrong of {PAIRS * 5}, {seen.infinite} infinite, {seen.nan} not a number, {seen.small} subnormal, {seen.zero} zero\n"
+			);
+		}
+	}
+}
+
+const ONE32: f32 = 1.0;
+const ONE64: f64 = 1.0;
+
+fn main() {
+	Checked(f32, ONE32, 24, 127)::check("f32");
+	Checked(f64, ONE64, 53, 1023)::check("f64");
+}

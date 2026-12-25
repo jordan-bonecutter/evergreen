@@ -1,4 +1,5 @@
 use evaluator::Evaluator;
+use flow;
 use inst::Inst;
 use inst::little_endian;
 use integer::Integer128;
@@ -89,6 +90,51 @@ impl Folds {
 		literal.ty = inst.ty;
 		literal.at = inst.at;
 		literal
+	}
+}
+
+fn computed(
+	evaluator: &mut Evaluator,
+	operator: str,
+	left: Value,
+	right: Option(Value),
+	at: usize,
+) -> Value {
+	if evaluator.flow == flow::RUNTIME {
+		return Value::unit();
+	}
+	let ty = evaluator.float_of(left);
+	let method = evaluator.method_named(ty, operator, at);
+	if method.is_none() || evaluator.float_of(right.or(left)) != ty {
+		return evaluator.error(
+			at,
+			"this operator does not apply to `{evaluator.shown(left)}` and `{evaluator.shown(right.or(left))}`",
+		);
+	}
+	let tentative = evaluator.tentative;
+	evaluator.tentative = false;
+	let number = evaluator.op_of(method.unwrap());
+	let base = evaluator.pending.len;
+	evaluator.pending.push(*evaluator.values.try_index(left.instance_of().fields).unwrap());
+	if right.is_some() {
+		evaluator.pending.push(
+			*evaluator.values.try_index(right.unwrap().instance_of().fields).unwrap()
+		);
+	}
+	let result = evaluator.call(folder(evaluator, number), evaluator.pending.len - base, at);
+	evaluator.tentative = tentative;
+	if result.kind == Value::INTEGER {
+		return evaluator.float(ty, result.number());
+	}
+	let bytes = Vec(u8)::new();
+	if !evaluator.bytes_into(result, &mut bytes) || bytes.len == 0 {
+		return evaluator.error(at, "this is not known at compile time");
+	}
+	let bits = Integer128::from(little_endian(&bytes, 0, bytes.len));
+	if evaluator.signature(method.unwrap()).result == ty {
+		evaluator.float(ty, bits)
+	} else {
+		Value::boolean(bits != 0)
 	}
 }
 
