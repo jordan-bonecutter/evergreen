@@ -1,0 +1,40 @@
+use std::float::power::power;
+use std::float::power::twos;
+use std::float::wide::Wide;
+
+fn scaled(power: Wide, by: u64) -> u64 {
+	let product = power.times(by);
+	if product.low == 0 { product.high } else { product.high | 1 }
+}
+
+fn tens(exponent: i64, less: i64) -> i64
+	where -1074 <= exponent && exponent <= 971 && 0 <= less && less <= 524031
+	ensures result >= -324 && result <= 292
+{
+	(exponent * 1262611 - less + 400 * 4194304) / 4194304 - 400
+}
+
+fn shortest(mantissa: u64, exponent: i64, narrow_below: bool) -> (u64, i64)
+	where -1074 <= exponent && exponent <= 971
+{
+	let tens = tens(exponent, if narrow_below { 524031 } else { 0 });
+	let power = power(0 - tens).plus(4);
+	let twos = (exponent + twos(-tens) + 1).into_u64_trunc();
+	let open = mantissa & 1;
+	let below: u64 = if narrow_below { 1 } else { 2 };
+	let low = scaled(power, (4 * mantissa - below) << twos) + open;
+	let middle = scaled(power, (4 * mantissa) << twos);
+	let high = scaled(power, (4 * mantissa + 2) << twos) - open;
+	let short = middle / 40;
+	let short_fits = low <= 40 * short;
+	if short_fits != (40 * short + 40 <= high) {
+		return (if short_fits { short } else { short + 1 }, tens + 1);
+	}
+	let digits = middle / 4;
+	let fits = low <= 4 * digits;
+	if fits != (4 * digits + 4 <= high) {
+		return (if fits { digits } else { digits + 1 }, tens);
+	}
+	let up = middle % 4 > 2 || middle % 4 == 2 && digits % 2 == 1;
+	(if up { digits + 1 } else { digits }, tens)
+}

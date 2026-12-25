@@ -1,0 +1,98 @@
+const BILLION: u32 = 1000000000;
+const TWOS: u32 = 1 << 31;
+
+type Natural = struct {
+	limbs: Vec<u32>;
+};
+
+impl Natural {
+	fn of(value: u64) -> Self {
+		let limbs = Vec<u32>::new();
+		limbs.push(value.into_u32_trunc());
+		limbs.push((value >> 32).into_u32_trunc());
+		let made = Self { limbs: limbs };
+		made.trim();
+		made
+	}
+
+	mut method& trim() {
+		while self.limbs.len > 0 && self.limbs[self.limbs.len - 1] == 0 {
+			self.limbs.pop();
+		}
+	}
+
+	mut method& grow(by: u32, more: u32) {
+		let carry = more.into_u64();
+		for limb in &mut self.limbs {
+			let grown = (*limb).into_u64() * by.into_u64() + carry;
+			*limb = grown.into_u32_trunc();
+			carry = grown >> 32;
+		}
+		if carry != 0 {
+			self.limbs.push(carry.into_u32_trunc());
+		}
+	}
+
+	mut method& raise(base: u32, times: u64) where base != 0 {
+		let step: u32 = 1;
+		let left = times;
+		let most = u32::MAX / base;
+		while left > 0 {
+			if step > most {
+				self.grow(step, 0);
+				step = 1;
+			}
+			step *= base;
+			left -= 1;
+		}
+		self.grow(step, 0);
+	}
+
+	mut method& divide(by: u32) -> u32 where by != 0 {
+		let rest: u64 = 0;
+		for back in 0..self.limbs.len {
+			let at = self.limbs.len - 1 - back;
+			let whole = (rest << 32) | self.limbs[at].into_u64();
+			self.limbs[at] = (whole / by.into_u64()).into_u32_trunc();
+			rest = whole % by.into_u64();
+		}
+		self.trim();
+		rest.into_u32_trunc()
+	}
+
+	mut method& halve(times: u64) {
+		let left = times;
+		while left >= 31 && self.limbs.len > 0 {
+			self.divide(TWOS);
+			left -= 31;
+		}
+		self.divide((1 << (left % 31).into_u32()).max(1));
+	}
+
+	method& above(other: &Self) -> bool {
+		if self.limbs.len != other.limbs.len {
+			return self.limbs.len > other.limbs.len;
+		}
+		for back in 0..self.limbs.len {
+			let at = self.limbs.len - 1 - back;
+			if self.limbs[at] != other.limbs[at] {
+				return self.limbs[at] > other.limbs[at];
+			}
+		}
+		false
+	}
+
+	method backwards() -> String {
+		let digits = String::new();
+		while self.limbs.len > 0 {
+			let group = self.divide(BILLION);
+			for _ in 0..9 {
+				if group != 0 || self.limbs.len > 0 {
+					digits.push('0' + (group % 10).into_u8());
+				}
+				group /= 10;
+			}
+		}
+		digits
+	}
+}
