@@ -1,0 +1,110 @@
+use std::box::Box;
+use std::rc::Rc;
+
+type Lines = struct {
+	size: f32;
+	gap: f32;
+	at: u8;
+};
+
+type Element = struct {
+	name: String;
+	keys: Vec<String>;
+	children: Vec<Node>;
+};
+
+type Laid = struct {
+	lines: Lines;
+	children: Vec<Node>;
+};
+
+type Boxed = struct {
+	size: f32;
+	child: Box<Node>;
+};
+
+type Moved = struct {
+	x: f32;
+	y: f32;
+	child: Box<Node>;
+};
+
+type Words = struct {
+	text: String;
+	lines: Lines;
+};
+
+type Icon = pattern {
+	Plus,
+	Named(String),
+	Drawn(Vec<u32>),
+};
+
+type Node = pattern {
+	Row(Laid),
+	Column(Laid),
+	Stack(Laid),
+	Margin(Boxed),
+	Width(Boxed),
+	Height(Boxed),
+	Grow(Boxed),
+	Background(Boxed),
+	Clip(Box<Node>),
+	Offset(Moved),
+	Opacity(Boxed),
+	Text(Words),
+	Symbol(Icon),
+	Picture(Rc<u32>),
+	Whole(Element),
+	Maybe(Option<u64>),
+};
+
+fn count(node: &Node) -> usize {
+	match node {
+		Row(laid) => total(&laid.children),
+		Column(laid) => total(&laid.children),
+		Stack(laid) => total(&laid.children),
+		Margin(boxed) => 1 + count(boxed.child.get()),
+		Width(boxed) => 1 + count(boxed.child.get()),
+		Height(boxed) => 1 + count(boxed.child.get()),
+		Grow(boxed) => 1 + count(boxed.child.get()),
+		Background(boxed) => 1 + count(boxed.child.get()),
+		Clip(child) => 1 + count(child.get()),
+		Offset(moved) => 1 + count(moved.child.get()),
+		Opacity(boxed) => 1 + count(boxed.child.get()),
+		Text(words) => words.text.len(),
+		Symbol(icon) => if icon is Plus { 100 } else { 200 },
+		Picture(shared) => shared.get().into_usize(),
+		Whole(element) => element.name.len() + element.keys.len + total(&element.children),
+		Maybe(value) => 0,
+	}
+}
+
+fn total(nodes: &Vec<Node>) -> usize {
+	let sum: usize = 1;
+	for node in nodes.iter() {
+		sum += count(node);
+	}
+	sum
+}
+
+fn main() {
+	let lines = Lines { size: 1.0, gap: 0.5, at: 2 };
+	let nodes = Vec<Node>::new();
+	nodes.push(Node::Text(Words { text: "four".into_string(), lines: lines }));
+	nodes.push(Node::Symbol(Icon::Plus()));
+	nodes.push(Node::Symbol(Icon::Named("plus".into_string())));
+	nodes.push(Node::Picture(Rc<u32>::new(1000)));
+	nodes.push(Node::Maybe(Option<u64>::none()));
+	print("{total(&nodes)}\n");
+	let row = Node::Row(Laid { lines: lines, children: nodes });
+	let margin = Node::Margin(Boxed { size: 2.0, child: Box<Node>::new(row) });
+	let clip = Node::Clip(Box<Node>::new(margin));
+	print("{clip is Clip} {count(&clip)}\n");
+	clip = Node::Whole(Element {
+		name: "element".into_string(),
+		keys: Vec<String>::new(),
+		children: Vec<Node>::new(),
+	});
+	print("{clip is Clip} {count(&clip)}\n");
+}

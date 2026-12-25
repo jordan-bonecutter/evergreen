@@ -1,0 +1,175 @@
+use std::box::Box;
+use std::rc::Rc;
+
+type Loud = struct {
+	number: usize;
+};
+
+impl !Copy for Loud {}
+
+impl Loud {
+	method drop() {
+		print("dropped {self.number}\n");
+	}
+}
+
+type Pair = struct {
+	first: Box<Loud>;
+	second: Box<Loud>;
+};
+
+type Body = pattern {
+	Boxed(Box<Loud>),
+	Many(Vec<Loud>),
+	Named(String),
+	Both(Pair),
+	Spare(Option<u64>),
+	Count(u64),
+	Bare,
+};
+
+type Tree<M: Copy> = struct {
+	mark: M;
+	body: Limb<M>;
+	notes: Vec<M>;
+};
+
+type Limb<M: Copy> = pattern {
+	Leaf(usize),
+	Child(Box<Tree<M>>),
+	Children(Vec<Tree<M>>),
+	Seen(Rc<usize>),
+};
+
+fn boxed(number: usize) -> Body
+	ensures result is Boxed
+{
+	Body::Boxed(Box<Loud>::new(Loud { number: number }))
+}
+
+fn opened(body: Body) -> Box<Loud>
+	where body is Boxed
+	ensures result == (old(body) as Boxed)
+{
+	body as Boxed
+}
+
+fn both(low: usize) -> Body
+	ensures result is Both
+{
+	Body::Both(Pair {
+		first: Box<Loud>::new(Loud { number: low }),
+		second: Box<Loud>::new(Loud { number: low + 1 }),
+	})
+}
+
+fn many(low: usize) -> Body {
+	let items = Vec<Loud>::new();
+	items.push(Loud { number: low });
+	items.push(Loud { number: low + 1 });
+	Body::Many(items)
+}
+
+fn weigh(body: &Body) -> usize {
+	match body {
+		Boxed(held) => held.get().number,
+		Many(items) => {
+			let total: usize = 0;
+			for item in items.iter() {
+				total += item.number;
+			}
+			total
+		}
+		Named(name) => name.len(),
+		Both(pair) => pair.first.get().number + pair.second.get().number,
+		Spare(spare) => if spare is Some { 1 } else { 0 },
+		Count(count) => 2,
+		Bare => 0,
+	}
+}
+
+fn spend(body: Body) -> usize {
+	match body {
+		Boxed(held) => held.unwrap().number,
+		Many(items) => items.len,
+		Named(name) => name.len(),
+		_ => 0,
+	}
+}
+
+fn grow(body: &mut Body) {
+	match body {
+		Boxed(held) => {
+			held.get().number += 100;
+		}
+		Many(items) => {
+			items.push(Loud { number: 99 });
+		}
+		Named(name) => {
+			name.push_str("!");
+		}
+		_ => {}
+	}
+}
+
+fn chain(depth: usize) -> Tree<u8> {
+	let tree = Tree<u8> { mark: 0, body: Limb<u8>::Leaf(7), notes: Vec<u8>::new() };
+	for i in 0..depth {
+		tree = Tree<u8> {
+			mark: 1,
+			body: Limb<u8>::Child(Box<Tree<u8>>::new(tree)),
+			notes: Vec<u8>::new(),
+		};
+	}
+	tree
+}
+
+fn leaves(tree: &Tree<u8>) -> usize {
+	match &tree.body {
+		Leaf(count) => *count,
+		Child(child) => leaves(child.get()),
+		Children(children) => {
+			let total: usize = 0;
+			for child in children.iter() {
+				total += leaves(child);
+			}
+			total
+		}
+		Seen(shared) => *shared.get(),
+	}
+}
+
+fn main() {
+	let one = boxed(1);
+	print("{one is Boxed} {one is Many} {weigh(&one)}\n");
+	grow(&mut one);
+	print("weigh {weigh(&one)}\n");
+	print("spend {spend(one)}\n");
+	let two = many(2);
+	grow(&mut two);
+	print("weigh {weigh(&two)}\n");
+	print("spend {spend(two)}\n");
+	let moved = opened(boxed(5));
+	print("moved {moved.get().number}\n");
+	let swapped = boxed(6);
+	swapped = both(7);
+	print("swapped {weigh(&swapped)}\n");
+	swapped = Body::Named("name".into_string());
+	grow(&mut swapped);
+	print("named {weigh(&swapped)}\n");
+	swapped = Body::Spare(Option<u64>::Some(1));
+	print("spare {weigh(&swapped)} {spend(swapped)}\n");
+	print("count {weigh(&Body::Count(3))} {weigh(&Body::Bare())}\n");
+	let children = Vec<Tree<u8>>::new();
+	children.push(chain(0));
+	children.push(chain(3));
+	children.push(Tree<u8> {
+		mark: 2,
+		body: Limb<u8>::Seen(Rc<usize>::new(4)),
+		notes: Vec<u8>::new(),
+	});
+	let tree = Tree<u8> { mark: 3, body: Limb<u8>::Children(children), notes: Vec<u8>::new() };
+	print("leaves {leaves(&tree)}\n");
+	let last = boxed(8);
+	print("end\n");
+}
