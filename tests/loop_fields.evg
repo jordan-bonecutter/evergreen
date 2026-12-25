@@ -1,0 +1,150 @@
+use std::rc::Rc;
+
+type Tally = struct {
+	n: usize;
+};
+
+type Pair = struct {
+	points: Vec<usize>;
+	spare: Vec<usize>;
+	tally: Tally;
+	many: array(Tally, 4);
+	mark: Option<usize>;
+	other: Option<usize>;
+};
+
+type Trace = struct {
+	last: usize;
+};
+
+impl Trace {
+	mut method& add(value: usize, tally: &mut Tally) {
+		self.last = value;
+		tally.n = value;
+	}
+}
+
+type Writer = struct {
+	to: &mut Tally;
+};
+
+impl Writer {
+	mut method& go() {
+		self.to.n += 1;
+	}
+}
+
+type Faces = struct {
+	name: Rc<usize>;
+	left: usize;
+};
+
+impl Faces {
+	mut method& untold() -> Option<usize> {
+		if self.left == 0 {
+			return Option<usize>::none();
+		}
+		self.left -= 1;
+		Option<usize>::some(self.left)
+	}
+}
+
+type Session = struct {
+	faces: Faces;
+	drawing: Option<usize>;
+};
+
+impl Session {
+	mut method& draw() -> usize {
+		if self.drawing is None {
+			return 0;
+		}
+		let missing = self.faces.untold();
+		while missing is Some {
+			let line = "no face {missing.unwrap()}\n";
+			print(line);
+			missing = self.faces.untold();
+		}
+		*self.drawing.get()
+	}
+}
+
+impl Pair {
+	mut method& run(end: usize) where end < self.points.len {
+		let trace = Trace { last: 0 };
+		for at in 0..end + 1 {
+			let point = self.points[at];
+			trace.add(point, &mut self.tally);
+			for i in 0..2 {
+				trace.add(i, &mut self.tally);
+				self.spare.push(i);
+			}
+			if point == 9 {
+				self.spare = Vec<usize>::new();
+				continue;
+			}
+			self.other = Option<usize>::none();
+		}
+	}
+}
+
+fn pointers(pair: &mut Pair, end: usize) where end < pair.points.len {
+	let tally = &mut pair.tally;
+	let spare = &mut pair.spare;
+	for at in 0..end + 1 {
+		tally.n = pair.points[at];
+		spare.clear();
+	}
+}
+
+fn holder(pair: &mut Pair, end: usize) where end < pair.points.len {
+	let own = Tally { n: 0 };
+	let writer = Writer { to: &mut own };
+	for at in 0..end + 1 {
+		pair.tally.n = pair.points[at];
+		writer.go();
+	}
+}
+
+fn closure(pair: &mut Pair, end: usize) where end < pair.points.len {
+	let count: usize = 0;
+	let go = fn() {
+		count += 1;
+	};
+	for at in 0..end + 1 {
+		pair.tally.n = pair.points[at];
+		go();
+	}
+}
+
+fn items(pair: &mut Pair) {
+	pair.many[2].n = 1;
+	pair.mark = Option<usize>::some(1);
+	for at in 0..2 {
+		pair.tally = Tally { n: at };
+		pair.other = Option<usize>::none();
+	}
+	fact item = pair.many[2].n == 1;
+	fact marked = pair.mark is Some;
+}
+
+fn main() {
+	let pair = Pair {
+		points: Vec<usize>::filled(3, 4),
+		spare: Vec<usize>::filled(3, 4),
+		tally: Tally { n: 0 },
+		many: [Tally { n: 1 }, Tally { n: 1 }, Tally { n: 1 }, Tally { n: 1 }],
+		mark: Option<usize>::some(3),
+		other: Option<usize>::some(3),
+	};
+	pair.run(3);
+	print("{pair.points.len} {pair.spare.len} {pair.tally.n}\n");
+	pointers(&mut pair, 2);
+	holder(&mut pair, 2);
+	closure(&mut pair, 2);
+	items(&mut pair);
+	print("{pair.points.len} {pair.spare.len} {pair.tally.n}\n");
+	let faces = Faces { name: Rc<usize>::new(3), left: 2 };
+	let session = Session { faces: faces, drawing: Option<usize>::some(3) };
+	print("{session.draw()}\n");
+}
