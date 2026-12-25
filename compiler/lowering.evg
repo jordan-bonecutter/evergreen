@@ -3034,6 +3034,9 @@ impl Lowering {
         } else if ty == 0 {
             self.fail(at, "`{self.evaluator.shown(value)}` exists only at compile time");
         }
+        if self.evaluator.spells(value, ty, at) {
+            return self.assemble(value, ty, at);
+        }
         let start = self.program.bytes.len;
         encode(self.evaluator, value, ty, at, &mut self.program.bytes);
         let to = self.temp(ty, at);
@@ -3041,6 +3044,35 @@ impl Lowering {
             self.emit(Inst::literal(to.place, start, self.program.bytes.len - start), ty, at);
         }
         to
+    }
+
+    mut method& assemble(value: Value, ty: usize, at: usize) -> Operand {
+        self.evaluator.fitting(value, ty, at);
+        let result = self.temp(ty, at);
+        if value.kind == Value::LIST {
+            let of = self.evaluator.types.all.try_index(ty).unwrap().of;
+            let stride = self.size(of, at);
+            for i in 0..value.span().count {
+                self.store(result.part(of, i * stride), self.materialize(*self.evaluator.values.try_index(value.span().start + i).unwrap(), of, at), at);
+            }
+            return result;
+        }
+        let fields = self.evaluator.fields(ty, at);
+        for i in 0..fields.count {
+            let field = self.evaluator.types.field(fields, i);
+            if field.ideal {
+                self.fail(at, "`{self.show(ty)}` has the `ideal` field `{field.name}`, so it is built where the program runs and not at compile time");
+            }
+            let part = self.materialize(*self.evaluator.values.try_index(value.instance_of().fields + i).unwrap(), field.ty, at);
+            self.fits(part.ty, field.ty, at);
+            self.keeps(part, field.ty, at);
+            self.store(result.part(field.ty, field.offset), part, at);
+        }
+        self.insts.push(Inst::built(result.place, self.slots.try_index(result.place.slot).unwrap().size));
+        if self.has_facts(ty) {
+            self.about(Inst::HOLD, result, Inst::PROVEN, at);
+        }
+        result
     }
 
     mut method& string(value: Value, ty: usize, at: usize) -> Operand {
@@ -3895,7 +3927,7 @@ impl Lowering {
             return Option(Operand)::none();
         }
         let ty = self.evaluator.declared();
-        if ty == 0 || self.kind(ty) != TypeInfo::ARRAY {
+        if ty == 0 || self.kind(ty) != TypeInfo::ARRAY || self.evaluator.textual(ty, at) {
             return Option(Operand)::none();
         }
         let bytes = String::new();

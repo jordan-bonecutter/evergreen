@@ -379,6 +379,10 @@ A constant may hold one, alone or inside a struct or array, and its `where`
 is worked out when the program is compiled. A proposition reads one,
 `ensures result as u8 == value`, and cannot make one.
 
+A constant may hold a `str` too: `const DAYS: array(str, 2) = ["mon",
+"tue"];`. It is built whole at each use, so a loop over a long table of them
+reads it through a `let` made before the loop.
+
 `as` changes a value you own: a local, a by-value parameter, a field or item
 of one, a temporary, the memory behind an `owned` or `shared` pointer, a copy
 read through a reference (`*item as T`), or a value moved out through a
