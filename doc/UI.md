@@ -51,8 +51,11 @@ The program is a model, a message type, and two functions:
 trait App<M: Copy> {
     mut method& update(message: M, event: &Event);
     method& view() -> Node<M>;
+    method& scale(platform: f32) -> f32 { platform }
 }
 ```
+
+`scale` has a default and is for an app that wants its own (Density, below).
 
 `view` is a function of the model and nothing else. It returns the whole
 page as a value, which is laid out and drawn; nothing of the page before is
@@ -99,7 +102,8 @@ the app's own, each a `Face` and its file's bytes. Both are what
 and gives its bytes as an `Option<String>`, empty unless the answer was 2xx.
 A platform font that is missing or does not parse shows a sentence saying
 so on the page in a `<p>`, as does a browser that gives no WebGL2 context or
-shaders that do not compile; nothing is drawn. A face whose file is missing
+shaders that do not compile, whose canvas is taken off the page so the
+sentence is seen; nothing is drawn. A face whose file is missing
 or does not parse is printed to the console (`no font for Inter 700`) and
 drawn in the platform font.
 
@@ -153,6 +157,46 @@ tick or a frame), `kind`, the `On`'s name (`click`, `drag`, `hold`, `tick`,
 `frame`), `drag`, an `Option<Drag>` set for a drag's message, and `now`, a
 `std::time::instant::Instant`: for a frame's message the frame's time, for
 any other when the message was made.
+
+### Density
+
+Every length an app gives, a text's size, a margin, a width, a radius, an
+icon's size, is in **units**: a CSS pixel on the web and 1/160 inch (a `dp`)
+on Android. The platform gives the stage a `scale`, device pixels per unit:
+`devicePixelRatio` on the web, `AConfiguration_getDensity` / 160 on Android.
+Layout and the display list are in units, over the screen's size divided by
+the scale; the batch multiplies every rectangle, radius, clip, glyph position
+and baseline by it, so the GPU and `software::render` get device pixels. Text
+and icons are rasterized at their size times the scale, not drawn small and
+stretched, so they are as sharp as the screen: a glyph's atlas tile is keyed
+by the face, its size in units (which chooses `opsz`) and the size it is drawn
+at in quarter device pixels, and an icon's by the size it is drawn at. A pointer's
+position is divided by the scale before the hit test and the gestures, so a
+drag's `x` and `y` and `SLOP` are units too.
+
+An app that wants its own scale implements `App::scale(platform) -> f32`,
+given the platform's and returning the one used; the default returns it. An
+app designed in device pixels, such as a head unit's whose layout is for its
+one screen, returns 1.0:
+
+```evg
+method& scale(platform: f32) -> f32 {
+    1.0
+}
+```
+
+It is asked at every frame, so an app may also follow the platform's scale
+by a factor of its own (`platform * self.zoom`), which lays the page out
+again when it changes. A runtime change of the web's ratio (a zoom, a move to
+another screen) is a `size` event with the new scale. On Android the density
+is read once, when the activity is made: the manifest does not list
+`density` among its `configChanges`, so Android makes the activity again
+when it changes.
+
+`examples/ui_native/main.evg sharp` draws the counter at scale 2 (`sharp.png`,
+320 by 160), and `texels` prints its glyph quads at scale 1 and 2: each quad
+is as many pixels as the texels it samples, so a glyph at scale 2 is drawn
+from a tile rasterized at twice the size.
 
 ### Frames and motion
 
@@ -221,7 +265,7 @@ Event)` out, with no platform in it (`tests/ui_gestures.evg`).
 
 - **Down.** Nothing captures. The nodes under the press and their handlers
   are copied, each with its origin then, as `Target`s.
-- **Slop.** Once the pointer has moved `SLOP`, 8 pixels, along either axis,
+- **Slop.** Once the pointer has moved `SLOP`, 8 units, along either axis,
   the press is no longer a click or a hold, and the deepest node under the
   press whose `on_drag` axis is the movement's larger one captures it until
   release. A vertical ruler in a stage swiped sideways: vertical movement
@@ -274,8 +318,8 @@ global state, and nothing is re-entered.
 
 `std::ui::web::screen::Screen` is the web's counterpart of the Android
 `Session`: the platform-free `Stage` (Android, below), a `Renderer`, the
-canvas's size, and the timers of the page's `every`s. A `size` event sets
-the size and asks for a frame; a pointer event goes to the `Gestures` and
+canvas's size and scale, and the timers of the page's `every`s. A `size`
+event sets the size and the scale and asks for a frame; a pointer event goes to the `Gestures` and
 asks for a frame when it told the app something; a `frame` gives the latest
 drag move, then the `on_frame` messages, then draws if the page or the size
 changed, as Android's frame does, and asks for another while the page has
@@ -285,11 +329,13 @@ an `every` keeps its timer while the page around it changes and restarts it
 only when its period changes or an `every` before it comes or goes.
 
 **Pixels.** The canvas's drawing buffer is its CSS size times
-`devicePixelRatio`, read with a `ResizeObserver` on its device-pixel content
-box, so a resize, a zoom or a move to another screen is one `size` event.
-Layout is in those device pixels, as on Android: there is no density
-scaling, so a 16 px text is 16 device pixels. Pointer positions are taken
-into the same pixels.
+`devicePixelRatio`, read with two `ResizeObserver`s, one on its device-pixel
+content box and one on its CSS content box (a zoom changes the CSS box and
+the ratio but may leave the device pixels as they were), so a resize, a zoom or a move to
+another screen is one `size` event, with the ratio as its `scale`. Layout is
+in CSS pixels, so a 16 px text is 16 CSS pixels and 32 device pixels at a
+ratio of 2 (Density). Pointer positions are given in device pixels and
+divided by the scale like Android's.
 
 **Context lost.** `webglcontextlost` is answered with `preventDefault`, so
 the browser may restore it; until `webglcontextrestored` nothing is drawn.
@@ -302,12 +348,12 @@ The glue is `platforms/wasm32-web/evergreen.mjs`, shared with `std::html`:
 
 | Import | Does |
 |---|---|
-| `surface() -> made` | puts a `<canvas>` in the root, asks it for a `webgl2` context (no alpha, depth, stencil or antialiasing), listens for pointer events and context loss and observes its size; 0 when there is no context |
+| `surface(node) -> made` | puts a `<canvas>` in the root as node `node`, so `remove` takes it off, asks it for a `webgl2` context (no alpha, depth, stencil or antialiasing), listens for pointer events and context loss and observes its size; 0 when there is no context |
 | `gl…` | one import for each GL call the renderer makes, named as in GLES (`glDrawElements`), its arguments as GLES's; see below |
 | `frame()` | queues one `frame` at the next `requestAnimationFrame`, its timestamp in nanoseconds as its `now` field; asked again before it comes, it is still one |
 | `timer(node, milliseconds)` | queues a `tick` for the node at that period; 0 stops it |
 | `wait() -> node` | suspends until an event is queued; consecutive `pointermove`s of one pointer, and consecutive `size`s, are one, the latest |
-| `event_field(name) -> len`, `event_read(into, len)` | a field of that event as text: `type`, `pointerId`, `button`, `x` and `y` in drawing-buffer pixels, `width` and `height`, `now` |
+| `event_field(name) -> len`, `event_read(into, len)` | a field of that event as text: `type`, `pointerId`, `button`, `x` and `y` in drawing-buffer pixels, `width`, `height` and `scale`, `now` |
 | `request(path) -> status`, `body_len() -> len`, `body_read(into, len)` | fetches a file, suspending like `wait`; 0 when nothing answered |
 | `create`, `set_text`, `insert` | the `<p>` that says why a page cannot draw; the other DOM imports are `std::html`'s |
 
@@ -334,21 +380,26 @@ the web too.
 `platforms/wasm32-web/run.mjs program.wasm script` runs a program under node
 against a small fake DOM and a fake WebGL2 context that prints each call as
 `examples/android_ui/host.c` does, with an FNV-1a checksum of the bytes of
-each buffer, shader and texture upload. The canvas is 800 by 480 at a ratio
-of 1. A script is lines of `frame 1000` (run the frame asked for at 1000
+each buffer, shader and texture upload. The canvas is 800 by 480 CSS pixels
+at a ratio of 1. A script is lines of `frame 1000` (run the frame asked for at 1000
 ms), `tap x y`, `down x y [pointer]`, `move x y [pointer]`, `up x y
 [pointer]`, `cancel [pointer]`, `pass 0 600` (time for the timers), `size w
-h`, `lose` and `restore` (the context); `std::html`'s scripts also have
+h [ratio]` (the canvas's CSS size and `devicePixelRatio`, 1 unless given), `lose` and `restore` (the context); `std::html`'s scripts also have
 `click n`, `input n text`, `change n` and `keydown n key` on element `n`.
-With `NO_WEBGL` set the canvas gives no context, and with `NO_FILES` every
-fetch is a 404. `examples/ui/check.sh` compares the output of each example
-with its `expected`, and the faces example's with neither (`unsupported`)
-and without its font (`fontless`), and `verify.sh` runs it. The examples print their model after
+With `NO_WEBGL` set the canvas gives no context, with `NO_SHADERS` no
+shader compiles, and with `NO_FILES` every fetch is a 404.
+`examples/ui/check.sh` compares the output of each example with its
+`expected`, and the faces example's with no context (`unsupported`), with
+shaders that do not compile (`uncompiled`: the canvas is removed before the
+sentence is put in) and without its font (`fontless`), and `verify.sh` runs it. The examples print their model after
 each message, so the expected output says what each press did.
 
 - `examples/ui/dashboard`: the dashboard; a tap on a climate button, a drag
   away from one that is nothing, a tab chosen, a resize, a lost and
-  restored context.
+  restored context, then a ratio of 2: the page is laid out at 800 by 480
+  again, drawn into 1600 by 960 with its glyphs rasterized again at twice
+  the size (every scissor doubled), and a tap at the same CSS position hits
+  the same button.
 - `examples/ui/swipe`: a click, a press within the slop, a swipe to the
   next page with moves coalesced into a frame, a vertical drag of a ruler
   inside a horizontally swiped column, a hold, a second finger, a cancel
@@ -390,15 +441,15 @@ PNG with the software backend and compares them byte for byte;
 
 ```evg
 let faces = Faces::new(font, loaded);
-layout.run<M>(&page, &mut faces, width, height);
+layout.run<M>(&page, &mut faces, width / scale, height / scale);
 list.build<M>(&page, &layout, &faces);
-batch.build(&list, &mut faces, &mut glyphs, width, height, most);
+batch.build(&list, &mut faces, &mut glyphs, width, height, scale, most);
 software::render(&mut image, &batch, &glyphs.atlas, &images);
 ```
 
 Each holds `Vec`s that are cleared, not freed, so once they have grown a
-frame allocates nothing: glyphs are rasterized once per (face, glyph, size)
-and then found in a `HashMap`.
+frame allocates nothing: glyphs are rasterized once per (face, glyph, size,
+size drawn) and then found in a `HashMap`.
 
 ### Elements
 
@@ -412,7 +463,7 @@ it needs. `Node<M>`'s `body` is one of:
 | `Text` | a `String`, `TextStyle { face, size, colour, tracking }` | one line, measured with the face; drawn at the box's top left |
 | `Icon` | an `Icon`, its size and colour | size by size |
 | `Margin` | `Edges { top, right, bottom, left }` (`Edges::all(8.0)`), one inside | the inside and the edges around it |
-| `Width`, `Height` | pixels, one inside | that size on its axis, at the start of the box it is given |
+| `Width`, `Height` | units, one inside | that size on its axis, at the start of the box it is given |
 | `Grow` | one inside | an equal share of what a `Row` or `Column` has left over, when it is that line's child; elsewhere nothing; either way a `Width` or `Height` inside it fixes only what is inside it, not the `Grow` |
 | `Background` | a `Paint`, one inside | the box it is given |
 | `Clip` | a corner radius, one inside | the box it is given; what is inside is cut at it, and a `Background` directly inside has its corners |
@@ -425,7 +476,7 @@ wrappers is one box: a `Width` or `Height` anywhere in it fixes that side,
 plus the margins outside it, and the rest take the box the parent gives;
 each wrapper gives its inside the whole box less its margin. So
 `.width(40.0).background(paint)` and `.background(paint).width(40.0)` paint
-the same 40 pixels. A `Row` or `Column` across `Stretch` stretches a child
+the same 40 units. A `Row` or `Column` across `Stretch` stretches a child
 that does not fix that side, and places one that does at the start. `Grow`
 takes its share and fixes nothing.
 
@@ -502,13 +553,14 @@ that is missing or does not parse is the app's to skip.
 - **Fallback.** An unknown face is drawn in the platform font and kept in
   `faces.missing`; `faces.untold()` gives each one once. On Android the
   session logs `no face Inter 700` after the frame that first met it.
-- **Glyphs.** `GlyphKey` is the face, the size in quarter pixels
+- **Glyphs.** `GlyphKey` is the face, the size in quarter units
   (`FaceSize`) and the glyph, all three in its hash, so the same glyph of
-  two faces is two tiles. A node's text is one run in one face, and kerning
+  two faces is two tiles; the atlas keys a tile by a `TileKey`, the
+  `GlyphKey` and the size drawn in quarter device pixels. A node's text is one run in one face, and kerning
   is applied only between glyphs of one run, so it never crosses two faces.
 - **Optical size.** As a browser does, a face whose font has an `opsz` axis
-  is drawn and measured at `opsz` equal to the font size in pixels (the
-  layout's pixels, physical on Android), clamped to the axis's range by
+  is drawn and measured at `opsz` equal to the font size in units (CSS
+  pixels on the web, `dp` on Android; Density), clamped to the axis's range by
   `varied`: `faces.sized(FaceSize)` gives the font varied to that size, made
   once per (face, quarter pixel) and kept (once there are 256, all are
   dropped and made again as needed); a font without the axis comes back
@@ -895,7 +947,7 @@ type. The web's `run` (How it runs on the web) holds the same `Stage` in a
 
 | | |
 |---|---|
-| `std::ui::native::stage::Stage<M, A>` | platform-free: the app, its `Faces`, its page, `Layout`, `DisplayList`, `Batch`, `Glyphs`. `frame(width, height)` rebuilds only when the model changed (`view()` again) or the size did (layout again), and says whether it did; `press(pointer, x, y, at)` gives `Layout::under` to its `Gestures`, and `answer` hands what they told to `App::update` |
+| `std::ui::native::stage::Stage<M, A>` | platform-free: the app, its `Faces`, its page, `Layout`, `DisplayList`, `Batch`, `Glyphs`. `frame(width, height, platform)` takes the size in device pixels and the platform's scale, asks `App::scale` for the one used, rebuilds only when the model changed (`view()` again) or the size or scale did (layout again), and says whether it did; `press(pointer, x, y, at)` gives `Layout::under` to its `Gestures`, and `move` and `lift` go to them, each position divided by the scale; `answer` hands what they told to `App::update` |
 | `std::ui::gles::renderer::Renderer` | GLES2: links the shader pair, binds attributes 0 to 4, one vertex and one index buffer streamed each frame, the atlas a `GL_ALPHA` texture uploaded whole when made and then only `take_dirty()`'s rows, a scissor and a `glDrawElements` per `Draw`, premultiplied blending. A picture's draw binds its texture, uploaded on its first draw (see Pictures) |
 | `std::ui::android` | the doors: `Session` (window, EGL surface and context, input queue, content rectangle), `Drawing` (what lives and dies with a GL context) |
 
@@ -983,7 +1035,12 @@ with its session.
 bundles neither, so on a device both are logged and the gauges are drawn in
 the platform font.
 
-**Units.** Layout is in physical pixels: no density scaling.
+**Units.** Layout is in `dp`: the scale is the configuration's density
+(`AConfiguration_new`, `fromAssetManager` with the activity's asset manager,
+`getDensity`, `delete`) over 160, read once when the activity is made, and
+1 when there is no asset manager or the density is `DEFAULT`, `ANY` or
+`NONE` (Density). The stand-in gives density 160, so its GL calls are those
+of device pixels.
 
 ```sh
 ./examples/android_ui/check.sh build/stage2      # the stand-in for Android under qemu: GL calls of frames, taps, a drag, a rotation, a window lost and back, a hold and the fall it animates, swipes, a second finger and cancels
@@ -1031,8 +1088,6 @@ cuts a glyph, differ by up to 226, and every other pixel by at most 8.
    two-line wrapper taking a `str`); `Option::Some(x)` promised nothing
    about `value` when `place` was written, so it builds the `Option` as a
    literal (`some` now ensures `(result as Some) == x`).
-6. **The web has no density scaling, no text input and no accessibility
-   tree.** Layout is in device pixels, so text is smaller on a screen with a
-   higher `devicePixelRatio` and a browser zoom does not enlarge the page;
-   text input through a hidden `<input>` and an accessibility tree are
-   planned. Natively `every` has no timer yet.
+6. **The web has no text input and no accessibility tree.** Text input
+   through a hidden `<input>` and an accessibility tree are planned.
+   Natively `every` has no timer yet.

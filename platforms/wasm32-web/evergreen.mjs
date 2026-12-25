@@ -38,11 +38,11 @@ export async function run(program, root, host = globalThis) {
         const device = seen.devicePixelContentBoxSize?.[0];
         const width = Math.round(device ? device.inlineSize : seen.contentRect.width * scale);
         const height = Math.round(device ? device.blockSize : seen.contentRect.height * scale);
-        if (size === `${width}x${height}`) return;
-        size = `${width}x${height}`;
+        if (size === `${width}x${height}@${scale}`) return;
+        size = `${width}x${height}@${scale}`;
         canvas.width = width;
         canvas.height = height;
-        queue(0, { type: 'size', width, height });
+        queue(0, { type: 'size', width, height, scale });
     };
     const forget = (node) => {
         const id = ids.get(node);
@@ -116,8 +116,10 @@ export async function run(program, root, host = globalThis) {
                 queue(0, { type: 'frame', now: String(Math.round(time * 1e6)) });
             });
         },
-        surface() {
+        surface(id) {
             canvas = document.createElement('canvas');
+            nodes.set(id, canvas);
+            ids.set(canvas, id);
             canvas.setAttribute('style', 'display:block;width:100%;height:100%;touch-action:none;user-select:none;-webkit-user-select:none');
             gl = canvas.getContext('webgl2', { alpha: false, depth: false, stencil: false, antialias: false });
             if (!gl) return 0;
@@ -133,7 +135,7 @@ export async function run(program, root, host = globalThis) {
                 freed.length = 0;
                 queue(0, { type: 'restored' });
             });
-            new host.ResizeObserver(sized).observe(canvas, { box: 'device-pixel-content-box' });
+            [{ box: 'device-pixel-content-box' }, { box: 'content-box' }].forEach((box) => new host.ResizeObserver(sized).observe(canvas, box));
             return 1;
         },
         wait: new WebAssembly.Suspending(async () => {

@@ -45,6 +45,26 @@ fn sample() -> Node<isize> {
 	).margin(Edges::all(8.0))
 }
 
+fn texels(scale: f32, faces: &mut Faces) {
+	let screen = Screen::scaled(
+		(160.0 * scale).into_usize_trunc(),
+		(80.0 * scale).into_usize_trunc(),
+		scale,
+	);
+	screen.frame<isize>(&Counter { count: 0 }.view(), faces);
+	let atlas = screen.glyphs.atlas.size.into_f32();
+	let corners = &screen.batch.vertices;
+	for at in 0..corners.len / 4 {
+		let (top_left, bottom_right) = (corners[4 * at], corners[4 * at + 3]);
+		let texels = (bottom_right.u - top_left.u) * atlas;
+		if texels > 0.0 {
+			print(
+				"scale {scale}: a glyph {bottom_right.x - top_left.x} by {bottom_right.y - top_left.y} pixels at {top_left.x},{top_left.y} from {texels} by {(bottom_right.v - top_left.v) * atlas} texels\n"
+			);
+		}
+	}
+}
+
 fn show(screen: &Screen) {
 	write_all(1, encode(&screen.picture()).expect("a PNG").as_str());
 }
@@ -53,11 +73,18 @@ fn main() {
 	let file = read_file("LiberationSans-Regular.ttf").expect("the font is beside the program");
 	let font = Font::parse(file).expect("the font parses");
 	let faces = Faces::new(font.copy(), Vec<Loaded>::new());
-	let wanted = argument(1).expect("usage: main counter|tap|dashboard|text|faces");
+	let wanted = argument(1).expect("usage: main counter|sharp|texels|tap|dashboard|text|faces");
 	if wanted == "counter" {
 		let screen = Screen::new(160, 80);
 		screen.frame<isize>(&Counter { count: 0 }.view(), &mut faces);
 		show(&screen);
+	} else if wanted == "sharp" {
+		let screen = Screen::scaled(320, 160, 2.0);
+		screen.frame<isize>(&Counter { count: 0 }.view(), &mut faces);
+		show(&screen);
+	} else if wanted == "texels" {
+		texels(1.0, &mut faces);
+		texels(2.0, &mut faces);
 	} else if wanted == "tap" {
 		let app = Counter { count: 0 };
 		let screen = Screen::new(160, 80);

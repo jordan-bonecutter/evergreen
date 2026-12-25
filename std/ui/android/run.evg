@@ -1,5 +1,7 @@
 use machine::foreign::*;
 use platform::activity::Activity;
+use platform::configuration::MEDIUM;
+use platform::configuration::density;
 use platform::content_rect::ContentRect;
 use platform::input_queue::InputQueue;
 use platform::instance::held;
@@ -38,13 +40,20 @@ fn system_font() -> Option<Font> {
 	Option<Font>::None()
 }
 
+fn scale(activity: &Activity) -> f32 {
+	if activity.assets == 0 {
+		return 1.0;
+	}
+	density(activity.assets).into_f32() / MEDIUM.into_f32()
+}
+
 fn opened<M: Copy, W: Future, A: App<M> + Outside<W>>(
 	activity: &mut Activity,
 	stage: Stage<M, A>,
 	tasks: Driven<W>,
 ) -> usize where W::Out == M {
 	let address = keep<Session<M, W, A>>(
-		Box<Session<M, W, A>>::new(Session<M, W, A>::new(stage, tasks)).leak()
+		Box<Session<M, W, A>>::new(Session<M, W, A>::new(stage, tasks, scale(activity))).leak()
 	);
 	activity.instance = address;
 	address

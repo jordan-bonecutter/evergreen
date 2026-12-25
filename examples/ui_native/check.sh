@@ -10,9 +10,10 @@ for program in main bench damage atlas layers frame pictures; do
 	(cd "$here" && "$compiler" "$program.evg" --root "$root" ${CHECK:+--check} -o "$work/$program")
 done
 cd "$here"
-for scene in counter dashboard text; do
+for scene in counter dashboard text sharp; do
 	"$work/main" "$scene" | cmp - "$here/$scene.png"
 done
+"$work/main" texels | cmp - "$here/texels.out"
 "$work/main" tap | cmp - "$here/tap.out"
 "$work/main" faces | cmp - "$here/faces.out"
 "$work/bench" batch 2 | cmp - "$here/bench.out"
@@ -24,7 +25,7 @@ done
 "$compiler" main.evg --root "$root" --machine aarch64 --platform android/aarch64 ${CHECK:+--check} -o "$work/arm64"
 arm=$(command -v qemu-aarch64 || command -v qemu-aarch64-static || true)
 if [ -n "$arm" ]; then
-	for scene in counter dashboard text; do
+	for scene in counter dashboard text sharp; do
 		"$arm" "$work/arm64" "$scene" | cmp - "$here/$scene.png"
 	done
 	"$arm" "$work/arm64" tap | cmp - "$here/tap.out"

@@ -146,7 +146,7 @@ class Gl {
     compileShader = (shader) => say(`glCompileShader ${shader.name}`);
     getShaderParameter(shader, parameter) {
         say(`glGetShaderiv ${shader.name} ${parameter}`);
-        return true;
+        return !process.env.NO_SHADERS;
     }
     createProgram() {
         say('glCreateProgram');
@@ -224,9 +224,11 @@ const frames = [];
 const watched = [];
 const resized = () => watched.forEach(([seen, canvas]) => {
     const { width, height } = canvas.box;
-    seen([{ contentRect: { width, height }, devicePixelContentBoxSize: [{ inlineSize: width, blockSize: height }] }]);
+    const device = { inlineSize: width * host.devicePixelRatio, blockSize: height * host.devicePixelRatio };
+    seen([{ contentRect: { width, height }, devicePixelContentBoxSize: [device] }]);
 });
 const host = {
+    devicePixelRatio: 1,
     fetch: (path) => readFile(new URL(process.env.NO_FILES ? 'missing' : path, pathToFileURL(program))).then(
         (bytes) => new Response(bytes),
         () => new Response(null, { status: 404 }),
@@ -280,8 +282,9 @@ const acts = {
         pointer('pointerup')(place);
     },
     size(place) {
-        const [width, height] = place.split(' ').map(Number);
+        const [width, height, scale = 1] = place.split(' ').map(Number);
         canvas().box = { width, height };
+        host.devicePixelRatio = scale;
         resized();
     },
     lose: () => canvas().dispatchEvent({ type: 'webglcontextlost', preventDefault: () => say('lost, kept for restoring') }),
