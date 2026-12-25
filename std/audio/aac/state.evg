@@ -1,0 +1,65 @@
+type State = struct {
+	overlap: Coefficients;
+	kbd: bool;
+	output: Coefficients;
+};
+
+impl State {
+	fn new() -> State {
+		State { overlap: Coefficients::new(), kbd: false, output: Coefficients::new() }
+	}
+
+	mut method& synthesize(stream: &Stream, tables: &mut Tables) {
+		let info = stream.info;
+		let previous = self.kbd;
+		let kbd = info.kbd;
+		let transformed: array(f32, 2048) = [0.0; 2048];
+		let windowed: array(f32, 2048) = [0.0; 2048];
+		if info.sequence != SHORT {
+			tables.long.run(&stream.spectrum, 0, &mut transformed);
+			for n in 0..1024 {
+				windowed[n] = if info.sequence == STOP {
+					if n < 448 {
+						0.0
+					} else if n < 576 {
+						transformed[n] * tables.windows.short(previous, n - 448)
+					} else {
+						transformed[n]
+					}
+				} else {
+					transformed[n] * tables.windows.long(previous, n)
+				};
+			}
+			for n in 1024..2048 {
+				windowed[n] = if info.sequence == START {
+					if n < 1472 {
+						transformed[n]
+					} else if n < 1600 {
+						transformed[n] * tables.windows.short(kbd, 1599 - n)
+					} else {
+						0.0
+					}
+				} else {
+					transformed[n] * tables.windows.long(kbd, 2047 - n)
+				};
+			}
+		} else {
+			for window in 0..8 {
+				tables.short.run(&stream.spectrum, window * 128, &mut transformed);
+				let left = if window == 0 { previous } else { kbd };
+				let base = 448 + 128 * window;
+				for n in 0..128 {
+					windowed[base + n] = windowed[base + n]
+						+ transformed[n] * tables.windows.short(left, n);
+					windowed[base + 128 + n] = windowed[base + 128 + n]
+						+ transformed[128 + n] * tables.windows.short(kbd, 127 - n);
+				}
+			}
+		}
+		for n in 0..1024 {
+			self.output.values[n] = windowed[n] + self.overlap.values[n];
+			self.overlap.values[n] = windowed[1024 + n];
+		}
+		self.kbd = kbd;
+	}
+}

@@ -1,0 +1,83 @@
+use std::audio::Bits;
+
+const LONG = 0;
+const START = 1;
+const SHORT = 2;
+const STOP = 3;
+
+type Info = struct {
+	sequence: u32;
+	kbd: bool;
+	bands: usize;
+	groups: usize;
+	lengths: array(usize, 8);
+	offsets: array(usize, 64);
+	total: usize;
+};
+
+impl Info {
+	fn blank() -> Info {
+		Info {
+			sequence: 0,
+			kbd: false,
+			bands: 0,
+			groups: 1,
+			lengths: [1, 0, 0, 0, 0, 0, 0, 0],
+			offsets: [0; 64],
+			total: 0,
+		}
+	}
+
+	fn parse(bits: &mut Bits, rate: usize) -> Option(Info) where rate < 13 {
+		if bits.flag() {
+			return Option(Info)::None();
+		}
+		let sequence = bits.read(2) & 3;
+		let kbd = bits.flag();
+		let short = sequence == SHORT;
+		let info = Info::blank();
+		info.sequence = sequence;
+		info.kbd = kbd;
+		info.total = band_count(rate, short).min(51);
+		if short {
+			info.bands = bits.read(4).into_usize();
+			let grouping = bits.read(7);
+			let groups: usize = 1;
+			for bit in 0..7 {
+				if grouping & (64 >> bit.into_u32()) != 0 {
+					info.lengths[(groups.max(1) - 1).min(7)] += 1;
+				} else {
+					info.lengths[groups.min(7)] = 1;
+					groups = (groups + 1).min(8);
+				}
+			}
+			info.groups = groups;
+		} else {
+			info.bands = bits.read(6).into_usize();
+			if bits.flag() {
+				return Option(Info)::None();
+			}
+		}
+		if info.bands > info.total {
+			return Option(Info)::None();
+		}
+		for band in 0..info.total.min(51) + 1 {
+			info.offsets[band] = band_offset(rate, short, band);
+		}
+		Option(Info)::Some(info)
+	}
+
+	method& short() -> bool {
+		self.sequence == SHORT
+	}
+
+	method& windows() -> usize ensures result <= 8 {
+		if self.short() { 8 } else { 1 }
+	}
+
+	method& width(band: usize) -> usize where band < 51 {
+		let low = self.offsets[band];
+		let high = self.offsets[band + 1];
+		if high > low { high - low } else { 0 }
+	}
+}

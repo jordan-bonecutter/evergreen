@@ -5,7 +5,9 @@ use std::audio::Rate;
 use std::audio::flac::crc::Crc;
 use std::audio::flac::flac::decode_flac;
 use std::audio::wav::wav::decode_wav;
+use audio_files::fixtures::SMALL_AAC;
 use audio_files::fixtures::SMALL_MP3;
+use std::audio::aac::aac::decode_aac;
 use audio_files::fixtures::TINY_FLAC;
 use std::audio::mp3::mp3::decode_mp3;
 
@@ -348,9 +350,91 @@ fn mp3() {
 	);
 }
 
+fn small_aac() -> String {
+	let data = SMALL_AAC;
+	let copy = String::new();
+	copy.push_str(str { data: &data[0..1508], len: 1508 });
+	copy
+}
+
+fn aac_summary(file: str) -> String {
+	let decoded = decode_aac(file);
+	if decoded is Err {
+		return "{decoded.error()}";
+	}
+	let pcm = decoded.unwrap().to_i16();
+	let total: i64 = 0;
+	for at in 0..pcm.samples.len {
+		total += pcm.samples[at].into_i64() * (at % 7 + 1).into_i64();
+	}
+	"{pcm.count} frames, {pcm.channels}, {pcm.rate}, weighted sum {total}"
+}
+
+fn aac() {
+	let file = small_aac();
+	let text = file.as_str();
+	print("aac: {aac_summary(text)}\n");
+	print("aac empty: {aac_summary("")}\n");
+	print("aac text: {aac_summary("plain words, no frames")}\n");
+	print("aac main profile: {aac_summary(changed(text, 2, 0x10).as_str())}\n");
+	print("aac seven channels: {aac_summary(changed(text, 3, 0xC0).as_str())}\n");
+	print("aac frame length lies: {aac_summary(changed(text, 4, 0xFF).as_str())}\n");
+	print("aac cut in half: {aac_summary(text.slice(0, text.len / 2))}\n");
+	let codes: array(usize, 8) = [0; 8];
+	let decoded: usize = 0;
+	for step in 0..text.len / 13 {
+		let outcome = decode_aac(text.slice(0, step * 13));
+		if outcome is Err {
+			let code = outcome.error().code.into_usize();
+			if code < 8 {
+				codes[code] += 1;
+			}
+		} else {
+			decoded += 1;
+		}
+	}
+	print("aac truncated at every thirteenth length: {decoded} decode");
+	for code in 0..8 {
+		if codes[code] > 0 {
+			print(", {codes[code]} \"{Error { code: code.into_u8() }}\"");
+		}
+	}
+	print("\n");
+	let mutated_codes: array(usize, 8) = [0; 8];
+	let clean: usize = 0;
+	let state: u64 = 0x853C49E6748FEA9B;
+	for round in 0..200 {
+		state = state ^ (state << 13);
+		state = state ^ (state >> 7);
+		state = state ^ (state << 17);
+		let mutated = changed(
+			text,
+			(state % 1508).into_usize_trunc(),
+			(state >> 32).into_u8_trunc(),
+		);
+		let outcome = decode_aac(mutated.as_str());
+		if outcome is Err {
+			let code = outcome.error().code.into_usize();
+			if code < 8 {
+				mutated_codes[code] += 1;
+			}
+		} else {
+			clean += 1;
+		}
+	}
+	print("200 mutated aac streams: {clean} decode");
+	for code in 0..8 {
+		if mutated_codes[code] > 0 {
+			print(", {mutated_codes[code]} \"{Error { code: code.into_u8() }}\"");
+		}
+	}
+	print("\n");
+}
+
 fn main() {
 	core();
 	wav();
 	flac();
 	mp3();
+	aac();
 }

@@ -1,0 +1,82 @@
+use std::trig::cos;
+use std::trig::sin;
+
+const TAU: f64 = 6.28318530717958648;
+
+type Fft = struct {
+	mask: usize;
+	bits: u64;
+	cosines: Vec<f32>;
+	sines: Vec<f32>;
+	reversed: Vec<usize>;
+} where {
+	fact sized = self.cosines.len == self.mask + 1
+		&& self.sines.len == self.mask + 1
+		&& self.reversed.len == self.mask + 1;
+};
+
+impl Fft {
+	fn new(bits: u64) -> Fft where 1 <= bits && bits <= 12 {
+		let size: usize = 1 << bits.into_usize();
+		let cosines = Vec<f32>::new();
+		let sines = Vec<f32>::new();
+		let reversed = Vec<usize>::new();
+		for at in 0..size {
+			let angle = TAU * at.into_f64() / size.into_f64();
+			cosines.push(cos(angle).into_f32());
+			sines.push(sin(angle).into_f32());
+			let turned: usize = 0;
+			for bit in 0..bits.into_usize() {
+				if at & (1 << bit) != 0 {
+					turned = turned | (1 << (bits.into_usize() - 1 - bit));
+				}
+			}
+			reversed.push(turned);
+		}
+		if cosines.len != size || sines.len != size || reversed.len != size || size == 0 {
+			panic("an FFT table has one entry per point");
+		}
+		Fft { mask: size - 1, bits: bits, cosines: cosines, sines: sines, reversed: reversed }
+	}
+
+	method& run(real: &mut Vec<f32>, imaginary: &mut Vec<f32>) {
+		let mask = self.mask;
+		if real.len != mask + 1 || imaginary.len != mask + 1 {
+			return;
+		}
+		for at in 0..real.len {
+			let other = self.reversed[at] & mask;
+			if other > at {
+				let a = real[at];
+				real[at] = real[other];
+				real[other] = a;
+				let b = imaginary[at];
+				imaginary[at] = imaginary[other];
+				imaginary[other] = b;
+			}
+		}
+		let span: usize = 2;
+		while span <= mask + 1 {
+			let half = span / 2;
+			let step = (mask + 1) / span.max(1);
+			let start: usize = 0;
+			while start <= mask {
+				for j in 0..half {
+					let turn = (j * step) & mask;
+					let wr = self.cosines[turn];
+					let wi = 0.0 - self.sines[turn];
+					let a = (start + j) & mask;
+					let b = (start + j + half) & mask;
+					let tr = real[b] * wr - imaginary[b] * wi;
+					let ti = real[b] * wi + imaginary[b] * wr;
+					real[b] = real[a] - tr;
+					imaginary[b] = imaginary[a] - ti;
+					real[a] = real[a] + tr;
+					imaginary[a] = imaginary[a] + ti;
+				}
+				start += span;
+			}
+			span = span * 2;
+		}
+	}
+}

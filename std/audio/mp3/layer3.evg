@@ -5,9 +5,11 @@ type Layer3 = struct {
 	channels: array(Channel, 2);
 	reservoir: String;
 	damaged: usize;
-	subbands: array(f32, 576);
-	output: array(f32, 576);
-	pcm: array(f32, 1152);
+	subbands: Lines;
+	output: Lines;
+	pcm: Vec<f32>;
+} where {
+	fact interleaved = self.pcm.len == 1152;
 };
 
 impl Layer3 {
@@ -17,9 +19,9 @@ impl Layer3 {
 			channels: [Channel::new(), Channel::new()],
 			reservoir: String::new(),
 			damaged: 0,
-			subbands: [0.0; 576],
-			output: [0.0; 576],
-			pcm: [0.0; 1152],
+			subbands: Lines::new(),
+			output: Lines::new(),
+			pcm: Vec<f32>::filled(0.0, 1152),
 		}
 	}
 
@@ -121,17 +123,23 @@ impl Layer3 {
 					lsf: header.lsf,
 					rate: header.rate,
 				};
-				let (first, second) = (&mut self.channels[0], &mut self.channels[1]);
 				if header.extension & Header::INTENSITY != 0 {
+					let scales = self.channels[1].scales;
 					stereo.apply(
-						&mut first.lines,
-						&mut second.lines,
+						&mut self.channels[0].lines,
+						&mut self.channels[1].lines,
 						&right,
-						&second.scales,
+						&scales,
 						&self.tables,
 					);
 				} else if stereo.mid_side {
-					mid_side(&mut first.lines, &mut second.lines, 0, 576, false);
+					mid_side(
+						&mut self.channels[0].lines,
+						&mut self.channels[1].lines,
+						0,
+						576,
+						false,
+					);
 				}
 			}
 			for channel in 0..header.channels {
@@ -154,7 +162,7 @@ impl Layer3 {
 		);
 		self.channels[channel].synthesis.run(&self.subbands, &self.tables, &mut self.output);
 		for at in 0..576 {
-			self.pcm[at * 2 + channel] = self.output[at];
+			self.pcm[at * 2 + channel] = self.output.values[at];
 		}
 	}
 
@@ -171,7 +179,7 @@ impl Layer3 {
 		let quiet = Granule::blank();
 		for granule in 0..header.granules() {
 			for channel in 0..header.channels {
-				self.channels[channel.min(1)].lines = [0.0; 576];
+				self.channels[channel.min(1)].lines.clear();
 				self.finish(channel.min(1), &quiet, header.rate);
 			}
 			self.emit(header.channels, out);

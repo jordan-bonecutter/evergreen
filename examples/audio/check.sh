@@ -67,4 +67,11 @@ if command -v lame > /dev/null; then
 		same "$file" 1
 	done
 fi
-echo "audio ok: WAV and FLAC decode sample for sample like ffmpeg, every FLAC's MD5 matches, and MP3 is within 1 of ffmpeg's samples"
+ffmpeg -loglevel error -y -i s16.wav -c:a aac -b:a 128k -f adts plain.aac
+ffmpeg -loglevel error -y -i clicks.wav -c:a aac -b:a 96k -aac_is 1 -aac_tns 1 -f adts tools.aac
+ffmpeg -loglevel error -y -i s16.wav -ac 1 -ar 22050 -c:a aac -b:a 24k -aac_pns 1 -f adts noise.aac
+ffmpeg -loglevel error -y -i s16.wav -ar 48000 -c:a aac -b:a 256k -aac_ms 0 -f adts split.aac
+for file in plain.aac tools.aac noise.aac split.aac; do
+	same "$file" 1
+done
+echo "audio ok: WAV and FLAC decode sample for sample like ffmpeg, every FLAC's MD5 matches, and MP3 and AAC are within 1 of ffmpeg's samples"
