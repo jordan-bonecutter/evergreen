@@ -1,0 +1,31 @@
+use std::box::Box;
+use std::io::print;
+
+type Tally = struct { n: usize; };
+type Sh = struct { p: shared(Tally); };
+
+fn share(n: usize) -> Sh {
+	Sh { p: Box<Tally>::new(Tally { n: n }).leak() as shared(Tally) }
+}
+fn twin(s: &Sh) -> Sh {
+	Sh { p: s.p }
+}
+fn over() -> never {
+	abort("done")
+}
+
+fn poke(rc: &Sh) {
+	rc.p.n = 9;
+}
+fn run(inner: &const Tally, rc: &Sh, mine: &mut Tally) {
+	let before = inner.n;
+	poke(rc);
+	fact held = inner.n == before;
+	print("{before} {inner.n}\n");
+}
+fn main() {
+	let rc = share(3);
+	let mine = Tally { n: 4 };
+	run(&*rc.p, &rc, &mut mine);
+	over();
+}

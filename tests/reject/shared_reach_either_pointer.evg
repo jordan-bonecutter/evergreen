@@ -1,0 +1,41 @@
+use std::box::Box;
+use std::io::print;
+
+type Tally = struct { n: usize; };
+type Sh = struct { p: shared(Tally); };
+
+fn share(n: usize) -> Sh {
+	Sh { p: Box<Tally>::new(Tally { n: n }).leak() as shared(Tally) }
+}
+fn twin(s: &Sh) -> Sh {
+	Sh { p: s.p }
+}
+fn over() -> never {
+	abort("done")
+}
+
+type Mix = pattern { Owns(Box<Tally>), Shares(shared(Tally)) };
+type Bag = struct { w: Mix; };
+fn poke(rc: &Sh) {
+	rc.p.n = 9;
+}
+fn run(m: &mut Bag, rc: &Sh, mine: &mut usize) {
+	*mine = 1;
+	if m.w is Shares {
+		let q = &(*(&m.w as Shares)).n;
+		if *q != 1 {
+			return;
+		}
+		poke(rc);
+		fact held = *q == 1;
+		print("{*q}\n");
+	}
+}
+fn main() {
+	let rc = share(1);
+	let other = twin(&rc);
+	let m = Bag { w: Mix::Shares(other.p) };
+	let mine: usize = 0;
+	run(&mut m, &rc, &mut mine);
+	over();
+}

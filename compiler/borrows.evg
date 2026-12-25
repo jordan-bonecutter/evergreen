@@ -716,7 +716,7 @@ impl Borrows {
 		}
 	}
 
-	mut method& around(lowering: &mut Lowering, area: AreaId<Home: self.areas.all>) -> usize {
+	mut method& crossed(lowering: &mut Lowering, area: AreaId<Home: self.areas.all>) -> usize {
 		let found = *self.areas.all.try_index(area).unwrap();
 		let parent = found.parent.unwrap();
 		let above = *self.areas.all.try_index(parent).unwrap();
@@ -732,9 +732,12 @@ impl Borrows {
 		if whole == 0 || above.under.is_some() {
 			return 0;
 		}
-		let info = *lowering.evaluator.types.all
-			.try_index(self.reference(lowering, whole, above.low, above.high - above.low))
-			.unwrap();
+		self.reference(lowering, whole, above.low, above.high - above.low)
+	}
+
+	mut method& around(lowering: &mut Lowering, area: AreaId<Home: self.areas.all>) -> usize {
+		let found = *self.areas.all.try_index(area).unwrap();
+		let info = *lowering.evaluator.types.all.try_index(self.crossed(lowering, area)).unwrap();
 		for i in 0..(if info.kind == TypeInfo::UNION { info.count } else { 0 }) {
 			let member = *lowering.evaluator.types.all
 				.try_index(*lowering.evaluator.types.members.try_index(info.of + i).unwrap())
@@ -748,6 +751,18 @@ impl Borrows {
 		let borrowed = (found.how == Areas::BORROWED || found.how == Areas::FROZEN)
 			&& info.kind == TypeInfo::REF;
 		if owned || borrowed { info.of } else { 0 }
+	}
+
+	mut method& unshared(lowering: &mut Lowering, area: AreaId<Home: self.areas.all>) -> bool {
+		let found = *self.areas.all.try_index(area).unwrap();
+		if area.at == 0 || found.under.is_some() {
+			return false;
+		}
+		if found.depth == 0 {
+			return true;
+		}
+		let through = self.crossed(lowering, self.areas.place(area));
+		through != 0 && !lowering.aliases(through)
 	}
 
 	mut method& lets(lowering: &mut Lowering, holder: AreaId<Home: self.areas.all>) -> bool {

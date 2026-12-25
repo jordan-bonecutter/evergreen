@@ -1,0 +1,165 @@
+use std::box::Box;
+use platform::system::exit;
+use std::io::print;
+
+use std::rc::Rc;
+
+type Tally = struct {
+	n: usize;
+};
+
+type Handle = struct {
+	tally: shared(Tally);
+} impl {
+	fn new(n: usize) -> Self {
+		Self { tally: Box<Tally>::new(Tally { n: n }).leak() as shared(Tally) }
+	}
+
+	method& copy() -> Self {
+		Self { tally: self.tally }
+	}
+
+	method& set(n: usize) {
+		self.tally.n = n;
+	}
+};
+
+type Link = struct {
+	next: Option<Handle>;
+};
+
+type Stage = struct {
+	handle: Handle;
+} impl {
+	mut method& frame() {
+		self.handle.tally.n = 9;
+	}
+};
+
+type Session = struct {
+	stage: Stage;
+	drawing: Option<Tally>;
+	tally: Tally;
+	other: Handle;
+	sizes: Vec(usize);
+} impl {
+	mut method& field() {
+		if self.drawing is None {
+			return;
+		}
+		self.tally.n = 1;
+		self.stage.frame();
+		fact kept = self.tally.n == 1;
+		print("field {self.drawing.get().n} {self.other.tally.n}\n");
+	}
+
+	mut method& item() where self.sizes.len > 0 {
+		self.sizes[0] = 1;
+		self.stage.frame();
+		fact kept = self.sizes[0] == 1;
+		print("item {self.sizes[0]}\n");
+	}
+
+	mut method& loop() {
+		self.tally.n = 1;
+		for i in 0..3 {
+			self.stage.frame();
+		}
+		fact kept = self.tally.n == 1;
+		print("loop {self.tally.n}\n");
+	}
+};
+
+type Swapped = struct {
+	rc: Rc(usize);
+	size: usize;
+} impl {
+	mut method& swap() {
+		let size = self.size;
+		replaced(&mut self.rc);
+		fact kept = self.size == size;
+		print("swap {self.size} {*self.rc.get()}\n");
+	}
+};
+
+type Guard = struct {
+	target: &mut usize;
+};
+
+fn replaced(rc: &mut Rc(usize)) {
+	*rc = Rc(usize)::new(8);
+}
+
+fn borrowed(seen: &const Tally, handle: &Handle, mine: &mut Tally, end: usize) {
+	mine.n = 1;
+	handle.set(9);
+	fact kept = mine.n == 1;
+	let i: usize = 0;
+	while i < end {
+		handle.set(i);
+		i += 1;
+	}
+	fact still = mine.n == 1;
+	print("borrowed {seen.n} {mine.n}\n");
+}
+
+fn chained(link: &const shared(Link)) {
+	if link.next is Some {
+		link.next.get().set(6);
+	}
+}
+
+fn cycle(link: shared(Link), end: &Handle, mine: &mut usize) -> never {
+	*mine = 1;
+	chained(&link);
+	fact kept = *mine == 1;
+	print("cycle {*mine} {end.tally.n}\n");
+	exit(0)
+}
+
+fn called<F: Call<(), ()>>(act: F, mine: &mut usize) {
+	*mine = 1;
+	act.call();
+	fact kept = *mine == 1;
+	print("called {*mine}\n");
+}
+
+fn poked(guard: shared(Guard)) where share_count(guard) == 1 {
+	let last = Box<Guard>::adopt(guard as owned(Guard)).unwrap();
+	*last.target = 5;
+}
+
+fn guarded(target: &mut usize, mine: &mut usize) {
+	let guard = Box<Guard>::new(Guard { target: target }).leak() as shared(Guard);
+	*target = 1;
+	*mine = 1;
+	poked(guard);
+	fact kept = *mine == 1;
+	print("guarded {*target} {*mine}\n");
+}
+
+fn main() {
+	let handle = Handle::new(3);
+	let session = Session {
+		stage: Stage { handle: handle.copy() },
+		drawing: Option<Tally>::some(Tally { n: 7 }),
+		tally: Tally { n: 2 },
+		other: handle.copy(),
+		sizes: Vec(usize)::filled(5, 1),
+	};
+	session.field();
+	session.loop();
+	if session.sizes.len > 0 {
+		session.item();
+	}
+	let swapped = Swapped { rc: Rc(usize)::new(4), size: 3 };
+	swapped.swap();
+	let mine = Tally { n: 0 };
+	borrowed(&*handle.tally, &handle, &mut mine, 3);
+	guarded(&mut session.tally.n, &mut mine.n);
+	called(fn() {
+		handle.set(7);
+	}, &mut mine.n);
+	let link = Box<Link>::new(Link { next: Option<Handle>::some(handle.copy()) }).leak();
+	cycle(link as shared(Link), &handle, &mut mine.n);
+}

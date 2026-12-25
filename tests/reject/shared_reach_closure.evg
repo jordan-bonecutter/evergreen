@@ -1,0 +1,36 @@
+use std::box::Box;
+use std::io::print;
+
+type Tally = struct { n: usize; };
+type Sh = struct { p: shared(Tally); };
+
+fn share(n: usize) -> Sh {
+	Sh { p: Box<Tally>::new(Tally { n: n }).leak() as shared(Tally) }
+}
+fn twin(s: &Sh) -> Sh {
+	Sh { p: s.p }
+}
+fn over() -> never {
+	abort("done")
+}
+
+type Session<F: Call<(), ()>> = struct { act: F; size: usize; other: Sh; };
+fn run<F: Call<(), ()>>(s: &mut Session<F>) {
+	s.size = 1;
+	s.other.p.n = 1;
+	s.act.call();
+	fact held = s.other.p.n == 1;
+	print("{s.size} {s.other.p.n}\n");
+}
+fn go<F: Call<(), ()>>(f: F, one: Sh) {
+	let s = Session<F> { act: f, size: 3, other: one };
+	run<F>(&mut s);
+	over();
+}
+fn main() {
+	let one = share(3);
+	let two = twin(&one);
+	go(fn() {
+		two.p.n = 7;
+	}, one);
+}

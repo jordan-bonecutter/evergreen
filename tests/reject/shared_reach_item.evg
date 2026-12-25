@@ -1,0 +1,41 @@
+use std::box::Box;
+use std::io::print;
+
+type Tally = struct { n: usize; };
+type Sh = struct { p: shared(Tally); };
+
+fn share(n: usize) -> Sh {
+	Sh { p: Box<Tally>::new(Tally { n: n }).leak() as shared(Tally) }
+}
+fn twin(s: &Sh) -> Sh {
+	Sh { p: s.p }
+}
+fn over() -> never {
+	abort("done")
+}
+
+type Stage = struct { rc: Sh; } impl {
+	mut method& frame() {
+		self.rc.p.n = 9;
+	}
+};
+type Session = struct { stage: Stage; plain: Vec(usize); shares: Vec(Sh); };
+fn run(s: &mut Session) where s.plain.len > 0 && s.shares.len > 0 {
+	s.plain[0] = 1;
+	s.shares[0].p.n = 1;
+	s.stage.frame();
+	fact held = s.shares[0].p.n == 1;
+	print("{s.plain[0]} {s.shares[0].p.n}\n");
+}
+fn main() {
+	let one = share(3);
+	let plain = Vec(usize)::new();
+	plain.push(4);
+	let shares = Vec(Sh)::new();
+	shares.push(twin(&one));
+	let s = Session { stage: Stage { rc: one }, plain: plain, shares: shares };
+	if s.plain.len > 0 && s.shares.len > 0 {
+		run(&mut s);
+	}
+	over();
+}

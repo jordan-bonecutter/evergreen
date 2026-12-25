@@ -1,0 +1,52 @@
+use std::box::Box;
+use std::counted::Counted;
+use std::io::print;
+
+type Guard = struct {
+	target: &mut usize;
+};
+
+type Handle = struct {
+	payload: shared(Counted(Guard));
+} where {
+	fact count_is_accurate = self.payload.count == share_count(self.payload);
+} impl {
+	fn new(value: Guard) -> Self {
+		let fresh = Box<Counted(Guard)>::new(Counted(Guard) { data: value, count: 1 }).leak();
+		fresh.count = 1;
+		Self { payload: fresh as shared(Counted(Guard)) }
+	}
+
+	method take() {
+		if self.payload.count > 1 {
+			panic("no");
+		} else {
+			let last = Box<Counted(Guard)>::adopt(self.payload as owned(Counted(Guard)));
+			*last.get().data.target = 5;
+		}
+	}
+};
+
+type Pair = struct { x: usize; y: usize; };
+fn make(p: &mut usize) -> Handle {
+	Handle::new(Guard { target: p })
+}
+fn eat(h: Handle) {
+	let o = h;
+	o.take();
+}
+fn run(p: &mut Pair, q: &mut Pair) {
+	for i in 0..2 {
+		let h = make(&mut p.x);
+		p.x = 1;
+		q.y = 1;
+		eat(h);
+		fact held = p.x == 1;
+	}
+	print("{p.x} {p.y}\n");
+}
+fn main() {
+	let p = Pair { x: 0, y: 1 };
+	let q = Pair { x: 0, y: 1 };
+	run(&mut p, &mut q);
+}
