@@ -113,6 +113,16 @@ message and exit status for every allocator (`examples/out_of_memory`).
 nothing to make or pass. `std::alloc::allocate`, `release`, `make` and
 `unmake` are still there.
 
+## Box
+
+`Box<T, A>` (`std/box.evg`) owns one `T` in a block of `size_of(T)` bytes
+from its `alloc: A`. `Box<T>::new(value)` and `Box<T, A>::new_in(value,
+alloc)` make one, `get()` lends the `T` in its three forms, and `unwrap()`
+gives the `T` back and frees the block. Its `drop` drops the `T`, then frees
+the block. Its field is `data: owned(T) | ()` with `fact full = typeof(self.data)
+== owned(T)`: `unwrap` moves the member out with `as`, so the `drop` it
+wrote does not run again, and `alloc` drops on its own. No `trustme`.
+
 ## Holding the allocator
 
 By value, in a field: `alloc: A`, last, so the other fields keep their
