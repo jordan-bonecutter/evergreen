@@ -3027,7 +3027,11 @@ impl Verifier {
 			self.aim(data, Spot { region: self.region(1, true), offset: 0 });
 			self.point(inst.to, data);
 		} else if kind == Inst::LOAD {
-			self.sent(self.behind(inst.pointer).shifted(inst.offset), self.spot(inst.to), inst);
+			let from = self.behind(inst.pointer).shifted(inst.offset);
+			self.sent(from, self.spot(inst.to), inst);
+			if inst.count == Inst::VOLATILE {
+				self.clear(from.region, from.offset, from.offset + inst.size);
+			}
 		} else if kind == Inst::STORE {
 			self.sent(self.spot(inst.from), self.behind(inst.pointer).shifted(inst.offset), inst);
 		} else if kind == Inst::ELEMENT {
@@ -4359,6 +4363,9 @@ impl Verifier {
 					i,
 				);
 			}
+			if self.lowering.volatile(argument.ty) {
+				self.unheld(self.spot(argument.place), argument.ty);
+			}
 			if self.lowering.sharing(argument.ty) {
 				self.stale(FAR, true, 0);
 				self.stale(FAR, false, argument.ty);
@@ -4369,6 +4376,18 @@ impl Verifier {
 		let to = self.spot(inst.to);
 		self.clear(to.region, to.offset, to.offset + self.reach(inst.ty));
 		self.live = !self.lowering.is_never(inst.ty);
+	}
+
+	mut method& unheld(spot: Spot, ty: usize) {
+		let pointer = self.read(spot, self.lowering.raw);
+		if self.aimed(pointer) {
+			let target = self.target(pointer);
+			self.clear(
+				target.region,
+				target.offset,
+				target.offset + self.reach(self.lowering.pointee(ty)),
+			);
+		}
 	}
 
 	mut method& release() {

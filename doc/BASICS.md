@@ -212,6 +212,7 @@ each(fn(value: usize) { seen.push(value); total += value; }, 5);
 | `(A, B)` | a tuple: a struct with the fields `0` and `1` and no name |
 | `A \| B` | raw union: storage for either, no tag; at least one byte, so what is known about each union has its own place. The members are a set: `A \| B \| A` is `A \| B` and `T \| T` is `T` |
 | `&T`, `&mut T`, `&const T` | borrows; see Perfect references |
+| `&volatile T` | a read-only view another thread may change; see Volatile views |
 | `owned(T)` | a pointer that owns what it points at |
 | `shared(T)` | one of several pointers that own it together |
 | `array_head(T, n: ideal E)` | the first of `E` `T`s; only useful behind a pointer |
@@ -726,6 +727,26 @@ inside another type, and it is upgraded the same way:
 `&T` anywhere, as an `Option<&T>` does, counts as a `&T` argument. What is
 reached through a `&const` or a `shared` pointer is `&const` however it is
 returned, which is why `Rc::get` returns `&const T`.
+
+### Volatile views
+
+`&volatile T` is a view of bytes another thread may change: `&volatile x`
+takes one, and a `&`, `&mut` or `&const` is given where one is asked. It is
+read-only and assumes nothing: each read is a fresh number, no fact of the
+struct it reads is assumed, and a call given one forgets what was known of
+what it points at. Only a number of a word or less is read through it (a
+struct, a vector or a pointer is refused), and only an atomic operation
+writes through it. It is never given where a `&const T` or `&T` is asked.
+
+On x86_64-linux `platform::atomic` has the two atomic operations, each one
+trusted machine instruction whose `ensures` is `atomic(...)`: everything
+inside holds at one instant of the call, `old(e)` just before it and `e`
+just after.
+
+```evg
+fn compare_and_swap(x: &volatile usize, old_value: usize, new_value: usize) -> usize
+fn atomic_store(x: &volatile usize, value: usize)
+```
 
 ### A struct that holds a `&T`
 

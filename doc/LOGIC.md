@@ -1070,6 +1070,8 @@ assumes about the outside world:
   put there, the address `reserve` gave and the count `args_sizes_get`
   gave, and `args_get` wrote that many pointers at that address, each an
   `Ended` as above.
+- `compare_and_swap`, `atomic_store` (x86_64-linux, `platform::atomic`):
+  `lock cmpxchg` and `xchg` do what their `atomic(...)` says, at one instant.
 - `read` (both): the first `result` bytes of the buffer are bytes, and the
   rest are as they were. That `result` is no more than the room is not
   assumed: `std::fs::receive` checks it and aborts.
