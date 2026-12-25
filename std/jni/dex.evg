@@ -6,7 +6,7 @@ type Native = struct {
 	takes: list(list(Byte));
 };
 
-type Field = struct {
+type DexField = struct {
 	name: list(Byte);
 	kind: list(Byte);
 };
@@ -33,16 +33,16 @@ type Shape = struct {
 	extends: list(Byte);
 	implements: list(list(Byte));
 	natives: list(Native);
-	fields: list(Field);
+	fields: list(DexField);
 	codes: list(Coded);
 };
 
-const OBJECT: list(Byte) = "Ljava/lang/Object;";
-const CONSTRUCTOR: list(Byte) = "<init>";
+const OBJECT_DESCRIPTOR: list(Byte) = "Ljava/lang/Object;";
+const CONSTRUCTOR_NAME: list(Byte) = "<init>";
 const CLASS_CONSTRUCTOR: list(Byte) = "<clinit>";
 const ID: list(Byte) = "id";
 const LONG: list(Byte) = "J";
-const VOID: list(Byte) = "V";
+const VOID_DESCRIPTOR: list(Byte) = "V";
 const HEADER: Integer = 0x70;
 const CODE: Integer = 28;
 const PUBLIC_FINAL: Integer = 0x11;
@@ -75,13 +75,13 @@ ideal fn words_of(takes: list(list(Byte))) -> Integer {
 }
 
 ideal fn direct(code: Coded) -> Boolean {
-	code.name == CONSTRUCTOR || code.name == CLASS_CONSTRUCTOR
+	code.name == CONSTRUCTOR_NAME || code.name == CLASS_CONSTRUCTOR
 }
 
 ideal fn flags(code: Coded) -> Integer {
 	if code.name == CLASS_CONSTRUCTOR {
 		STATIC_CONSTRUCTOR
-	} else if code.name == CONSTRUCTOR {
+	} else if code.name == CONSTRUCTOR_NAME {
 		PUBLIC_CONSTRUCTOR
 	} else {
 		PUBLIC
@@ -92,11 +92,13 @@ ideal fn numbered(shape: Shape) -> Boolean {
 	let own = false;
 	for i in 0..shape.codes.len() {
 		let code = shape.codes[i];
-		if code.name == CLASS_CONSTRUCTOR && (code.returns != VOID || code.takes.len() != 0) {
+		if code.name == CLASS_CONSTRUCTOR
+			&& (code.returns != VOID_DESCRIPTOR || code.takes.len() != 0)
+		{
 			fail("`<clinit>` takes nothing and returns `V`");
 		}
-		if code.name == CONSTRUCTOR {
-			if code.returns != VOID {
+		if code.name == CONSTRUCTOR_NAME {
+			if code.returns != VOID_DESCRIPTOR {
 				fail("`<init>` returns `V`");
 			}
 			if shape.natives.len() != 0 && code.takes == [LONG] {
@@ -118,8 +120,8 @@ ideal fn constructors(shape: Shape) -> Integer {
 	count
 }
 
-ideal fn own_fields(shape: Shape) -> list(Field) {
-	if numbered(shape) { [Field { name: ID, kind: LONG }] ++ shape.fields } else { shape.fields }
+ideal fn own_fields(shape: Shape) -> list(DexField) {
+	if numbered(shape) { [DexField { name: ID, kind: LONG }] ++ shape.fields } else { shape.fields }
 }
 
 ideal fn big(value: Integer, size: Integer) -> list(Byte) {
@@ -205,7 +207,7 @@ ideal fn shorty(returns: list(Byte), takes: list(list(Byte))) -> list(Byte) {
 ideal fn types(shape: Shape) -> list(list(Byte)) {
 	let set = with_all(with(with([], shape.name), shape.extends), shape.implements);
 	if numbered(shape) {
-		set = with(with(set, LONG), VOID);
+		set = with(with(set, LONG), VOID_DESCRIPTOR);
 	}
 	for i in 0..shape.natives.len() {
 		set = with_all(with(set, shape.natives[i].returns), shape.natives[i].takes);
@@ -229,7 +231,7 @@ ideal fn types(shape: Shape) -> list(list(Byte)) {
 ideal fn strings(shape: Shape) -> list(list(Byte)) {
 	let set = types(shape);
 	if numbered(shape) {
-		set = with(with(with(set, CONSTRUCTOR), ID), shorty(VOID, [LONG]));
+		set = with(with(with(set, CONSTRUCTOR_NAME), ID), shorty(VOID_DESCRIPTOR, [LONG]));
 	}
 	for i in 0..shape.natives.len() {
 		set = with(
@@ -268,7 +270,10 @@ ideal fn proto(shape: Shape, returns: list(Byte), takes: list(list(Byte))) -> li
 ideal fn protos(shape: Shape) -> list(list(Byte)) {
 	let set: list(list(Byte)) = [];
 	if numbered(shape) {
-		set = with(with(set, proto(shape, VOID, [])), proto(shape, VOID, [LONG]));
+		set = with(
+			with(set, proto(shape, VOID_DESCRIPTOR, [])),
+			proto(shape, VOID_DESCRIPTOR, [LONG]),
+		);
 	}
 	for i in 0..shape.natives.len() {
 		set = with(set, proto(shape, shape.natives[i].returns, shape.natives[i].takes));
@@ -306,14 +311,17 @@ ideal fn call(shape: Shape, found: Called) -> list(Byte) {
 }
 
 ideal fn made(shape: Shape) -> list(Byte) {
-	method(shape, shape.name, CONSTRUCTOR, proto(shape, VOID, [LONG]))
+	method(shape, shape.name, CONSTRUCTOR_NAME, proto(shape, VOID_DESCRIPTOR, [LONG]))
 }
 
 ideal fn methods(shape: Shape) -> list(list(Byte)) {
 	let set: list(list(Byte)) = [];
 	if numbered(shape) {
 		set = with(
-			with(set, method(shape, shape.extends, CONSTRUCTOR, proto(shape, VOID, []))),
+			with(
+				set,
+				method(shape, shape.extends, CONSTRUCTOR_NAME, proto(shape, VOID_DESCRIPTOR, [])),
+			),
 			made(shape),
 		);
 	}
@@ -329,7 +337,7 @@ ideal fn methods(shape: Shape) -> list(list(Byte)) {
 	set
 }
 
-ideal fn field(shape: Shape, found: Field) -> list(Byte) {
+ideal fn field(shape: Shape, found: DexField) -> list(Byte) {
 	listed(shape, [shape.name])
 		++ big(within(strings(shape), found.name), 4)
 		++ listed(shape, [found.kind])
@@ -474,7 +482,7 @@ ideal fn class_at(shape: Shape) -> Integer {
 ideal fn constructor(shape: Shape) -> list(Byte) {
 	let parent = within(
 		methods(shape),
-		method(shape, shape.extends, CONSTRUCTOR, proto(shape, VOID, [])),
+		method(shape, shape.extends, CONSTRUCTOR_NAME, proto(shape, VOID_DESCRIPTOR, [])),
 	);
 	little_endian(3, 2)
 		++ little_endian(3, 2)

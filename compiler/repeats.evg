@@ -5,7 +5,7 @@ use kept::Kept;
 use place::Place;
 use program::Program;
 use purity::Purity;
-use repeat::Repeat;
+use computation::Computation;
 use routine::Routine;
 use sized::Sized;
 use std::map::HashMap;
@@ -25,16 +25,16 @@ type Repeats = struct {
 	literals: Vec(Inst);
 	brief: Vec(bool);
 	floating: Vec(bool);
-	found: HashMap(Repeat, usize);
+	found: HashMap(Computation, usize);
 	alive: Vec(usize);
-	keys: Vec(Repeat);
+	keys: Vec(Computation);
 	marks: Vec(usize);
 	entries: Vec(usize);
 	lone: Vec(bool);
 	opened: Vec(usize);
 	kept: Vec(Kept);
 	shelf: Vec(usize);
-	shelf_keys: Vec(Repeat);
+	shelf_keys: Vec(Computation);
 	shelf_loads: Vec(Inst);
 	purity: Purity;
 	loads: Vec(Inst);
@@ -65,16 +65,16 @@ impl Repeats {
 			literals: Vec(Inst)::new(),
 			brief: Vec(bool)::new(),
 			floating: Vec(bool)::new(),
-			found: HashMap(Repeat, usize)::new(),
+			found: HashMap(Computation, usize)::new(),
 			alive: Vec(usize)::new(),
-			keys: Vec(Repeat)::new(),
+			keys: Vec(Computation)::new(),
 			marks: Vec(usize)::new(),
 			entries: Vec(usize)::new(),
 			lone: Vec(bool)::new(),
 			opened: Vec(usize)::new(),
 			kept: Vec(Kept)::new(),
 			shelf: Vec(usize)::new(),
-			shelf_keys: Vec(Repeat)::new(),
+			shelf_keys: Vec(Computation)::new(),
 			shelf_loads: Vec(Inst)::new(),
 			purity: Purity::new(),
 			loads: Vec(Inst)::new(),
@@ -469,7 +469,7 @@ impl Repeats {
 			let other = *self.literals.try_index(i).unwrap();
 			if !*self.floating.try_index(i).unwrap()
 				&& other.count == inst.count
-				&& alike(bytes, other.list, inst.list, inst.count)
+				&& same_bytes(bytes, other.list, inst.list, inst.count)
 			{
 				*self.value.try_index(inst.to.slot).unwrap() = *self.value
 					.try_index(other.to.slot)
@@ -489,7 +489,7 @@ impl Repeats {
 			let other = *self.literals.try_index(i).unwrap();
 			if !*self.floating.try_index(i).unwrap()
 				|| other.count != inst.count
-				|| !alike(bytes, other.list, inst.list, inst.count)
+				|| !same_bytes(bytes, other.list, inst.list, inst.count)
 			{
 				continue;
 			}
@@ -528,7 +528,7 @@ impl Repeats {
 			self.output.push(inst);
 			return;
 		}
-		let repeat = Repeat {
+		let repeat = Computation {
 			routine: routine,
 			number: inst.number,
 			left: *self.value.try_index(left_slot).unwrap() * APART + left.place.offset,
@@ -696,7 +696,7 @@ impl Repeats {
 	}
 }
 
-fn alike(bytes: &Vec(u8), left: usize, right: usize, count: usize) -> bool {
+fn same_bytes(bytes: &Vec(u8), left: usize, right: usize, count: usize) -> bool {
 	for i in 0..count {
 		if *bytes.try_index(left + i).unwrap() != *bytes.try_index(right + i).unwrap() {
 			return false;

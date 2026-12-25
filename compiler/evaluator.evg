@@ -7,6 +7,8 @@ use builtins::builtin_table;
 use builtins::writes;
 use closure::Closure;
 use declaration::Declaration;
+use declared::Declared;
+use directory::evergreen_files_in;
 use encode::encode;
 use field::Field;
 use flow;
@@ -25,6 +27,8 @@ use mention::Mention;
 use node::*;
 use op_info::OpInfo;
 use operator::*;
+use packages::Packages;
+use packages::defines_main;
 use parser::Parser;
 use path::join;
 use path::parent;
@@ -77,6 +81,11 @@ type Evaluator = struct {
 	seeking: usize;
 	sealed: HashMap(usize, usize);
 	seals: Vec(usize);
+	opaques: HashMap(usize, usize);
+	awaited: Vec(usize);
+	unfilled: HashMap(usize, usize);
+	working: Vec(usize);
+	needs: Vec(usize);
 	implementers: Vec(usize);
 	items: HashMap(usize, usize);
 	named: HashMap(usize, usize);
@@ -88,6 +97,7 @@ type Evaluator = struct {
 	ops: Vec(OpInfo);
 	modules: HashMap(str, usize);
 	own: Vec(usize);
+	packages: Packages;
 	builtins: HashMap(str, Value);
 	memo: Memo;
 	resolved: HashMap(Mention, Remembered);
@@ -139,6 +149,11 @@ impl Evaluator {
 			seeking: 0,
 			sealed: HashMap(usize, usize)::new(),
 			seals: Vec(usize)::new(),
+			opaques: HashMap(usize, usize)::new(),
+			awaited: Vec(usize)::new(),
+			unfilled: HashMap(usize, usize)::new(),
+			working: Vec(usize)::new(),
+			needs: Vec(usize)::new(),
 			implementers: Vec(usize)::new(),
 			items: HashMap(usize, usize)::new(),
 			named: HashMap(usize, usize)::new(),
@@ -150,6 +165,7 @@ impl Evaluator {
 			ops: Vec(OpInfo)::new(),
 			modules: HashMap(str, usize)::new(),
 			own: Vec(usize)::new(),
+			packages: Packages::new(),
 			builtins: builtins,
 			memo: Memo::new(),
 			resolved: HashMap(Mention, Remembered)::new(),
@@ -319,6 +335,28 @@ impl Evaluator {
 	}
 
 	mut method& load(path: str, at: usize) -> usize {
+		let scope = self.opened(path, at);
+		if self.roots.owns(path) && !self.own.contains(&scope) {
+			self.own.push(scope);
+		}
+		scope
+	}
+
+	mut method& opened(path: str, at: usize) -> usize {
+		let scope = self.unused(path, at);
+		self.used(scope);
+		scope
+	}
+
+	mut method& used(scope: usize) {
+		let ideal = self.packages.ideal.get(&scope);
+		if ideal.is_some() && *ideal.unwrap() {
+			self.ideals += 1;
+			self.packages.ideal.insert(scope, false);
+		}
+	}
+
+	mut method& unused(path: str, at: usize) -> usize {
 		let found = self.modules.get(&path);
 		if found.is_some() {
 			return *found.unwrap();
@@ -328,10 +366,110 @@ impl Evaluator {
 		let scope = if known.is_some() { *known.unwrap() } else { self.parsed(path, at) };
 		self.modules.insert(path, scope);
 		self.modules.insert(place, scope);
-		if self.roots.owns(path) && !self.own.contains(&scope) {
-			self.own.push(scope);
+		if !self.packages.paths.contains(&scope) {
+			self.packages.paths.insert(scope, path);
 		}
 		scope
+	}
+
+	mut method& package(directory: str, at: usize) -> usize {
+		let home = self.roots.package_home(directory);
+		let known = self.packages.numbers.get(&home);
+		if known.is_some() {
+			return *known.unwrap();
+		}
+		let package = self.packages.numbers.len() + 1;
+		self.packages.numbers.insert(home, package);
+		let files = self.package_files(home);
+		for i in 0..files.len {
+			if !defines_main(self.text_of(files[i], at)) {
+				let scope = self.unused(files[i], at);
+				if !self.roots.library && self.roots.owns(files[i]) && !self.own.contains(&scope) {
+					self.used(scope);
+					self.own.push(scope);
+				}
+				self.declare(package, scope);
+			}
+		}
+		package
+	}
+
+	method& package_files(home: str) -> Vec(str) {
+		let files = Vec(str)::new();
+		let named = HashMap(str, bool)::new();
+		let directory = home;
+		let more = true;
+		while more {
+			let listed = if directory.len == 0 { "." } else { directory };
+			let found = Vec(str)::new();
+			evergreen_files_in(listed, &mut found);
+			found.sort();
+			for i in 0..found.len {
+				let name = found[i].after(usize::min(listed.len + 1, found[i].len));
+				if !named.contains(&name) {
+					named.insert(name, true);
+					files.push(join(directory, name));
+				}
+			}
+			more = self.roots.narrows(directory);
+			directory = parent(directory);
+		}
+		files
+	}
+
+	mut method& declare(package: usize, scope: usize) {
+		let list = self.scopes.tables
+			.try_index(self.scopes.all.try_index(scope).unwrap().table)
+			.unwrap().list;
+		for i in 0..self.tree.count(list) {
+			let item = self.tree.item(list, i);
+			if self.tree.nodes.try_index(item).unwrap().kind != USE {
+				let name = item_name(&self.tree, item);
+				let key = Declared { package: package, name: name };
+				let earlier = self.packages.items.get(&key);
+				if earlier.is_some() {
+					let first = *self.packages.paths.index(earlier.unwrap());
+					self.fail(
+						self.at(item),
+						"`{name}` is declared in {first} and again here; the files of a directory are one module, with one item of each name",
+					);
+				}
+				self.packages.items.insert(key, scope);
+			}
+		}
+	}
+
+	mut method& package_member(file: usize, name: str, at: usize) -> Option(Value) {
+		let known = self.packages.homes.get(&file);
+		if known.is_some() {
+			return self.package_item(*known.unwrap(), name, file, at);
+		}
+		let path = self.packages.paths.get(&file);
+		if path.is_none() {
+			return Option(Value)::None();
+		}
+		let package = self.package(parent(*path.unwrap()), at);
+		self.packages.homes.insert(file, package);
+		self.package_item(package, name, file, at)
+	}
+
+	mut method& directory_member(directory: str, name: str, besides: usize, at: usize) -> Option(
+		Value
+	) {
+		let package = self.package(directory, at);
+		self.package_item(package, name, besides, at)
+	}
+
+	mut method& package_item(package: usize, name: str, besides: usize, at: usize) -> Option(
+		Value
+	) {
+		let found = self.packages.items.get(&Declared { package: package, name: name });
+		let declaring = if found.is_some() { *found.unwrap() } else { 0 };
+		if declaring == 0 || declaring == besides || self.is_qualified(declaring, name) {
+			return Option(Value)::None();
+		}
+		self.used(declaring);
+		self.member(declaring, name, at)
 	}
 
 	mut method& parsed(path: str, at: usize) -> usize {
@@ -357,12 +495,140 @@ impl Evaluator {
 			origins: Vec(usize)::new(),
 			marks: Marks::off(),
 		};
+		let first = self.tree.nodes.len;
 		let items = parser.file();
-		if parser.ideal {
-			self.ideals += 1;
-		}
 		let table = self.unrepeated(self.scopes.table(&self.tree, items, false));
-		self.scopes.open(0, table)
+		let scope = self.scopes.open(0, table);
+		self.packages.ideal.insert(scope, parser.ideal);
+		if self.roots.owns(path) {
+			self.named_results(first, items, scope);
+		}
+		scope
+	}
+
+	mut method& named_results(first: usize, items: usize, scope: usize) {
+		for i in first..self.tree.nodes.len {
+			let call = *self.tree.nodes.try_index(i).unwrap();
+			if call.kind != CALL || self.tree.count(Call::of(&call).arguments) != 1 {
+				continue;
+			}
+			let callee = *self.tree.nodes.try_index(Call::of(&call).callee).unwrap();
+			if callee.kind != NAME || Named::of(&callee).name != "returnof" {
+				continue;
+			}
+			let argument = self.binding(Call::of(&call).arguments, 0).value;
+			if !self.resolvable(argument, scope) {
+				continue;
+			}
+			let found = self.eval(argument, scope);
+			if found.kind != Value::FUNCTION {
+				continue;
+			}
+			self.awaited.push(found.id());
+			let around = self.around(items, i, scope);
+			if around != 0 {
+				self.needs.push(around);
+				self.needs.push(found.id());
+			}
+		}
+	}
+
+	mut method& around(items: usize, node: usize, scope: usize) -> usize {
+		let before: usize = 0;
+		for i in 0..self.tree.count(items) {
+			let item = self.tree.item(items, i);
+			if before < node && node <= item {
+				let found = *self.tree.nodes.try_index(item).unwrap();
+				if found.kind != FUNCTION {
+					return 0;
+				}
+				let named = self.member(
+					scope,
+					self.tree.declarations
+						.try_index(Function::of(&found).declaration)
+						.unwrap().name,
+					found.at,
+				);
+				return if named.is_some() && named.unwrap().kind == Value::FUNCTION {
+					named.unwrap().id()
+				} else {
+					0
+				};
+			}
+			before = item;
+		}
+		0
+	}
+
+	mut method& resolvable(node: usize, scope: usize) -> bool {
+		let found = *self.tree.nodes.try_index(node).unwrap();
+		if found.kind == NAME {
+			let name = Named::of(&found).name;
+			return self.member(scope, name, found.at).is_some()
+				|| self.builtins.get(&name).is_some()
+				|| self.member(self.prelude_scope(found.at), name, found.at).is_some();
+		}
+		if found.kind != CALL || !self.resolvable(Call::of(&found).callee, scope) {
+			return false;
+		}
+		for i in 0..self.tree.count(Call::of(&found).arguments) {
+			if !self.resolvable(self.binding(Call::of(&found).arguments, i).value, scope) {
+				return false;
+			}
+		}
+		true
+	}
+
+	mut method& preload(first: usize) {
+		let seen = HashMap(usize, bool)::new();
+		let waiting = Vec(usize)::new();
+		waiting.push(first);
+		seen.insert(first, true);
+		while waiting.len != 0 {
+			let scope = waiting.pop_last();
+			let list = self.scopes.tables
+				.try_index(self.scopes.all.try_index(scope).unwrap().table)
+				.unwrap().list;
+			for i in 0..self.tree.count(list) {
+				let found = *self.tree.nodes.try_index(self.tree.item(list, i)).unwrap();
+				if found.kind != USE {
+					continue;
+				}
+				let reached = self.reached(Use::of(&found).path, found.at);
+				if reached != 0 && seen.get(&reached).is_none() {
+					seen.insert(reached, true);
+					waiting.push(reached);
+				}
+			}
+		}
+	}
+
+	mut method& reached(path: usize, at: usize) -> usize {
+		let first = self.name_of(self.tree.item(path, 0));
+		if first == "std" || first == "core" || first == "machine" || first == "platform" {
+			return 0;
+		}
+		let value = self.root(first, at);
+		let i: usize = 1;
+		while value.is_some()
+			&& value.unwrap().kind == Value::DIRECTORY
+			&& i < self.tree.count(path)
+		{
+			let directory = value.unwrap().path();
+			let name = self.name_of(self.tree.item(path, i));
+			value = self.enter(directory, name, at);
+			if value.is_none() {
+				let package = self.package(directory, at);
+				let found = self.packages.items.get(&Declared { package: package, name: name });
+				return if found.is_some() { *found.unwrap() } else { 0 };
+			}
+			i += 1;
+		}
+		if value.is_some() && value.unwrap().kind == Value::MODULE {
+			value.unwrap().id()
+		} else {
+			0
+		}
 	}
 
 	method& text_of(path: str, at: usize) -> str {
@@ -445,7 +711,7 @@ impl Evaluator {
 		}
 		*self.scopes.slots.try_index(slot).unwrap() = Slot { state: Slot::DONE, value: value };
 		let found = *self.tree.nodes.try_index(item).unwrap();
-		if found.kind == CONST {
+		if found.kind == CONST && Let::of(&found).value != NONE {
 			self.check_annotation(Let::of(&found).annotation, scope, value);
 			if value.kind == Value::STRUCT {
 				let of = value.instance_of().of;
@@ -914,7 +1180,7 @@ impl Evaluator {
 		}
 		let constant = self.tree.expect(item, CONST);
 		if Let::of(&constant).value == NONE {
-			return self.associated(scope, name, self.at(item));
+			return self.associated(scope, name, Let::of(&constant).annotation, self.at(item));
 		}
 		let annotation = Let::of(&constant).annotation;
 		let value = self.wanted(
@@ -926,7 +1192,7 @@ impl Evaluator {
 		value
 	}
 
-	mut method& associated(scope: usize, name: str, at: usize) -> Value {
+	mut method& associated(scope: usize, name: str, bounds: usize, at: usize) -> Value {
 		let own = self.member(scope, "Self", at);
 		if own.is_none() || own.unwrap().kind != Value::TYPE {
 			return self.error(
@@ -935,11 +1201,15 @@ impl Evaluator {
 			);
 		}
 		let info = *self.types.all.try_index(own.unwrap().id()).unwrap();
+		if info.abstract && self.waits(own.unwrap().id()) {
+			return self.later(own.unwrap().id(), at);
+		}
 		if info.abstract {
 			let made = TypeInfo::new(TypeInfo::MADE);
 			made.name = "{info.name}::{name}".leak().as_str();
 			made.abstract = true;
 			made.scope = info.scope;
+			made.traits = self.bounded(bounds, scope, made.name, info.scope);
 			let id = self.types.add(made);
 			self.types.set_size(id, 8, 8);
 			return Value::of_type(id);
@@ -963,6 +1233,20 @@ impl Evaluator {
 		let given = self.member(info.scope, name, at).unwrap();
 		self.lending = lending;
 		given
+	}
+
+	mut method& bounded(bounds: usize, scope: usize, name: str, home: usize) -> usize {
+		if bounds == NONE {
+			return 0;
+		}
+		let claims = Vec(usize)::new();
+		for i in 0..self.tree.count(bounds) {
+			let bound = self.tree.item(bounds, i);
+			let held = "{name}: {i}".leak().as_str();
+			self.scopes.bind(home, held, Value::of_type(self.type_at(bound, scope)));
+			claims.push(self.tree.named(held, self.at(bound)));
+		}
+		self.tree.list(&claims)
 	}
 
 	mut method& gives(ty: usize, name: str, at: usize) -> bool {
@@ -1080,6 +1364,9 @@ impl Evaluator {
 		let found = Option(Value)::None();
 		if value.kind == Value::DIRECTORY {
 			found = self.enter(value.path(), name, at);
+			if found.is_none() {
+				found = self.directory_member(value.path(), name, 0, at);
+			}
 		}
 		if value.kind == Value::MODULE {
 			found = self.member(value.id(), name, at);
@@ -1786,10 +2073,17 @@ impl Evaluator {
 		if self.tree.count(bounds) == 0 || of == self.types.never {
 			return of;
 		}
-		let made = self.types.add(*self.types.all.try_index(of).unwrap());
+		let waiting = self.opaques.get(&id);
+		let made = if waiting.is_some() {
+			*waiting.unwrap()
+		} else {
+			self.types.add(*self.types.all.try_index(of).unwrap())
+		};
+		if waiting.is_some() {
+			*self.types.all.try_index(made).unwrap() = *self.types.all.try_index(of).unwrap();
+		}
 		let start = self.seals.len;
 		self.seals.push(of);
-		let name = "impl";
 		for i in 0..self.tree.count(bounds) {
 			let wanted = self.type_at(self.tree.item(bounds, i), scope);
 			if !self.implements(of, wanted) {
@@ -1798,6 +2092,23 @@ impl Evaluator {
 					"`{self.tree.declarations.try_index(declaration).unwrap().name}` returns `impl {self.types.show(wanted)}`, and its body gives a `{self.types.show(of)}`, which does not implement it",
 				);
 			}
+			self.seals.push(wanted);
+		}
+		let name = self.sealed_name(id);
+		self.types.all.try_index(made).unwrap().name = name;
+		self.seals.push(0);
+		self.sealed.insert(made, start);
+		self.opaques.insert(id, made);
+		made
+	}
+
+	mut method& sealed_name(id: usize) -> str {
+		let declaration = self.functions.try_index(id).unwrap().declaration;
+		let scope = self.functions.try_index(id).unwrap().scope;
+		let bounds = self.tree.declarations.try_index(declaration).unwrap().inferred;
+		let name = "impl";
+		for i in 0..self.tree.count(bounds) {
+			let wanted = self.type_at(self.tree.item(bounds, i), scope);
 			name = (if i == 0 {
 				"impl {self.types.show(wanted)}"
 			} else {
@@ -1805,16 +2116,79 @@ impl Evaluator {
 			})
 				.leak()
 				.as_str();
-			self.seals.push(wanted);
 		}
-		self.types.all
-			.try_index(made)
-			.unwrap().name = "{name} of {self.tree.declarations.try_index(declaration).unwrap().name}{self.applied_to(scope)}"
+		"{name} of {self.tree.declarations.try_index(declaration).unwrap().name}{self.applied_to(scope)}"
 			.leak()
-			.as_str();
-		self.seals.push(0);
-		self.sealed.insert(made, start);
+			.as_str()
+	}
+
+	mut method& returnof(arguments: usize, scope: usize, at: usize) -> Value {
+		if !self.owned(scope) {
+			return self.fail(at, "`returnof` is for a program's own functions for now");
+		}
+		let named = self.eval(self.binding(arguments, 0).value, scope);
+		if named.kind != Value::FUNCTION
+			|| self.tree.declarations
+				.try_index(self.functions.try_index(named.id()).unwrap().declaration)
+				.unwrap().generic
+		{
+			return self.fail(
+				at,
+				"`returnof` names a function, and a generic one with its type arguments: `returnof(kept<u8>)`",
+			);
+		}
+		let known = self.signature(named.id()).result;
+		if known != 0 {
+			return Value::of_type(known);
+		}
+		let declaration = *self.tree.declarations
+			.try_index(self.functions.try_index(named.id()).unwrap().declaration)
+			.unwrap();
+		if self.tree.count(declaration.inferred) != 0 {
+			return Value::of_type(self.opaque(named.id()));
+		}
+		if self.working.contains(&named.id()) {
+			self.fail(
+				at,
+				"`returnof({declaration.name})` asks what the body of `{declaration.name}` gives while that body is worked out; a result that names itself has no type",
+			);
+		}
+		self.fail(
+			at,
+			"`returnof` of a function that returns `infer`, named with this function's own type parameters, is not built yet; write `-> impl ...` on `{declaration.name}`",
+		)
+	}
+
+	mut method& opaque(id: usize) -> usize {
+		let known = self.opaques.get(&id);
+		if known.is_some() {
+			return *known.unwrap();
+		}
+		let declaration = self.functions.try_index(id).unwrap().declaration;
+		let info = TypeInfo::new(TypeInfo::MADE);
+		info.name = self.sealed_name(id);
+		info.abstract = true;
+		info.scope = self.functions.try_index(id).unwrap().scope;
+		info.traits = self.tree.declarations.try_index(declaration).unwrap().inferred;
+		let made = self.types.add(info);
+		self.opaques.insert(id, made);
+		self.unfilled.insert(made, id);
+		self.awaited.push(id);
 		made
+	}
+
+	method& waits(ty: usize) -> bool {
+		self.unfilled.len() != 0
+			&& self.unfilled.get(&ty).is_some()
+			&& self.sealed.get(&ty).is_none()
+	}
+
+	mut method& later(ty: usize, at: usize) -> Value {
+		let id = *self.unfilled.get(&ty).unwrap();
+		self.error(
+			at,
+			"`{self.types.show(ty)}` is what the body of `{self.tree.declarations.try_index(self.functions.try_index(id).unwrap().declaration).unwrap().name}` gives, and it is asked for while that body is worked out; a result that names itself has no type",
+		)
 	}
 
 	method& applied_to(scope: usize) -> String {
@@ -2113,6 +2487,40 @@ impl Evaluator {
 			);
 		} else if self.types.all.try_index(value.id()).unwrap().subs != 0 {
 			self.choose(scope, value.id(), wanted);
+		} else {
+			self.bounds_met(value.id(), wanted, at);
+		}
+	}
+
+	mut method& bounds_met(ty: usize, wanted: usize, at: usize) {
+		let instance = self.instance(wanted, ty);
+		let list = self.scopes.tables
+			.try_index(self.scopes.all.try_index(instance).unwrap().table)
+			.unwrap().list;
+		for index in 0..self.tree.count(list) {
+			let node = *self.tree.nodes.try_index(self.tree.item(list, index)).unwrap();
+			if node.kind != CONST
+				|| Let::of(&node).value != NONE
+				|| Let::of(&node).annotation == NONE
+			{
+				continue;
+			}
+			let name = Let::of(&node).name;
+			let given = self.member(instance, name, at);
+			if given.is_none() || given.unwrap().kind != Value::TYPE {
+				continue;
+			}
+			let bounds = Let::of(&node).annotation;
+			for i in 0..self.tree.count(bounds) {
+				let bound = self.type_at(self.tree.item(bounds, i), instance);
+				if !self.implements(given.unwrap().id(), bound) {
+					self.error(
+						at,
+						"`{self.types.show(ty)}` implements `{self.types.show(wanted)}`, whose `type {name}` must implement `{self.types.show(bound)}`, and `{self.types.show(given.unwrap().id())}` does not",
+					);
+					return;
+				}
+			}
 		}
 	}
 
@@ -2173,6 +2581,7 @@ impl Evaluator {
 
 	mut method& lookup(scope: usize, name: str, at: usize) -> Value {
 		let inner = scope;
+		let file: usize = 0;
 		while inner != 0 {
 			if !self.is_qualified(inner, name) {
 				let found = self.member(inner, name, at);
@@ -2180,7 +2589,12 @@ impl Evaluator {
 					return found.unwrap();
 				}
 			}
+			file = inner;
 			inner = self.scopes.all.try_index(inner).unwrap().parent;
+		}
+		let shared = self.package_member(file, name, at);
+		if shared.is_some() {
+			return shared.unwrap();
 		}
 		if name.starts_with(CORE) {
 			return self.lookup(0, name.after(CORE.len), at);
@@ -2649,6 +3063,9 @@ impl Evaluator {
 	}
 
 	mut method& layout(id: usize, at: usize) -> usize {
+		if !self.measure(id) && self.waits(id) {
+			self.later(id, at);
+		}
 		if !self.measure(id) {
 			self.error(at, "`{self.types.show(id)}` has no size");
 		}
@@ -3819,7 +4236,7 @@ impl Evaluator {
 		self.expected = expected;
 		self.applied = applied;
 		self.lending = lending;
-		if self.flow == flow::RETURN {
+		if self.flow == flow::RETURNING {
 			value = self.returned;
 			self.flow = flow::NEXT;
 		}
@@ -3925,8 +4342,8 @@ impl Evaluator {
 
 	mut method& turn(body: usize, scope: usize) -> bool {
 		self.block(body, scope);
-		let again = self.flow == flow::NEXT || self.flow == flow::CONTINUE;
-		if self.flow == flow::BREAK || self.flow == flow::CONTINUE {
+		let again = self.flow == flow::NEXT || self.flow == flow::CONTINUING;
+		if self.flow == flow::BREAKING || self.flow == flow::CONTINUING {
 			self.flow = flow::NEXT;
 		}
 		again
@@ -3948,9 +4365,9 @@ impl Evaluator {
 		} else if kind == EACH {
 			self.each(Each::of(&found), scope);
 		} else if kind == BREAK {
-			self.flow = flow::BREAK;
+			self.flow = flow::BREAKING;
 		} else if kind == CONTINUE {
-			self.flow = flow::CONTINUE;
+			self.flow = flow::CONTINUING;
 		} else if kind == RETURN {
 			self.return_statement(Return::of(&found), scope);
 		} else if kind == UPDATE {
@@ -3992,7 +4409,7 @@ impl Evaluator {
 		};
 		if self.flow != flow::RUNTIME {
 			self.returned = value;
-			self.flow = flow::RETURN;
+			self.flow = flow::RETURNING;
 		}
 	}
 
