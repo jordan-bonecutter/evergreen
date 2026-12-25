@@ -12,6 +12,12 @@ if (!program) {
 
 const say = (line) => console.log(`  ${line}`);
 const quoted = (value) => JSON.stringify(String(value));
+const tenth = (value) => value.toFixed(1);
+const sum = (bytes) => {
+    let value = 2166136261;
+    for (const byte of bytes) value = Math.imul(value ^ byte, 16777619) >>> 0;
+    return value | 0;
+};
 
 class Text {
     nodeType = 3;
@@ -39,62 +45,8 @@ class Element {
     attributes = new Map();
     listeners = new Map();
     state = { value: '', checked: false };
-    constructor(ownerDocument, tag, name, index) {
-        Object.assign(this, { ownerDocument, tag, name, index });
-    }
-    scale = 1;
-    offsetWidth = 100;
-    offsetHeight = 50;
-    get drawn() {
-        return this.scale * (this.parentNode?.drawn ?? 1);
-    }
-    getBoundingClientRect() {
-        return { left: this.index, top: this.index / 2, width: 100 * this.drawn, height: 50 * this.drawn };
-    }
-    contains(other) {
-        for (let node = other; node; node = node.parentNode) if (node === this) return true;
-        return false;
-    }
-    hasPointerCapture(pointer) {
-        return captures.get(pointer) === this;
-    }
-    setPointerCapture(pointer) {
-        captures.set(pointer, this);
-        say(`capture ${pointer} on ${this.name}`);
-    }
-    get takesPointer() {
-        const said = /pointer-events:(\w+)/.exec(this.attributes.get('style') ?? '')?.[1];
-        return said ? said !== 'none' : this.parentNode?.takesPointer ?? true;
-    }
-    get beneath() {
-        const parent = this.parentNode;
-        if (!parent) return [];
-        const siblings = parent.childNodes.filter((node) => node.nodeType === 1);
-        const grid = /display:grid/.test(parent.attributes.get('style') ?? '');
-        return [...(grid ? siblings.slice(0, siblings.indexOf(this)).reverse() : []), parent, ...parent.beneath];
-    }
-    get shift() {
-        const [, dx = 0, dy = 0] = /translate\((-?[\d.]+)px,(-?[\d.]+)px\)/.exec(this.attributes.get('style') ?? '') ?? [];
-        const above = this.parentNode?.shift ?? [0, 0];
-        return [above[0] + Number(dx), above[1] + Number(dy)];
-    }
-    covers(x, y) {
-        const box = this.getBoundingClientRect();
-        const [left, top] = [box.left + this.shift[0], box.top + this.shift[1]];
-        return x >= left && x < left + box.width && y >= top && y < top + box.height;
-    }
-    at(x, y) {
-        if (/overflow:hidden/.test(this.attributes.get('style') ?? '') && !this.covers(x, y)) return null;
-        for (const child of [...this.childNodes].reverse()) {
-            const found = child.nodeType === 1 && child.at(x, y);
-            if (found) return found;
-        }
-        return this.covers(x, y) ? this : null;
-    }
-    get hit() {
-        const found = [this, ...this.beneath].find((node) => node.takesPointer) ?? this;
-        if (found !== this) say(`press on ${this.name} falls to ${found.name}`);
-        return found;
+    constructor(ownerDocument, tag, name) {
+        Object.assign(this, { ownerDocument, tag, name });
     }
     get firstChild() {
         return this.childNodes[0] ?? null;
@@ -161,45 +113,120 @@ class Element {
     }
 }
 
+class Gl {
+    #shaders = 0;
+    #names = 20;
+    #uniforms = 0;
+    #made(what) {
+        const name = this.#names++;
+        say(`${what} 1 ${name}`);
+        return { name };
+    }
+    getParameter(parameter) {
+        say(`glGetIntegerv ${parameter}`);
+        return 4096;
+    }
+    clearColor(red, green, blue, alpha) {
+        say(`glClearColor ${tenth(red)} ${tenth(green)} ${tenth(blue)} ${tenth(alpha)}`);
+    }
+    clear = (buffers) => say(`glClear ${buffers}`);
+    enable = (capability) => say(`glEnable ${capability}`);
+    disable = (capability) => say(`glDisable ${capability}`);
+    blendFunc = (source, target) => say(`glBlendFunc ${source} ${target}`);
+    viewport = (x, y, width, height) => say(`glViewport ${x} ${y} ${width} ${height}`);
+    scissor = (x, y, width, height) => say(`glScissor ${x} ${y} ${width} ${height}`);
+    createShader(kind) {
+        say(`glCreateShader ${kind}`);
+        return { name: ++this.#shaders };
+    }
+    shaderSource(shader, text) {
+        const bytes = new TextEncoder().encode(text);
+        say(`glShaderSource ${shader.name} 1 ${bytes.length} ${sum(bytes)}`);
+    }
+    compileShader = (shader) => say(`glCompileShader ${shader.name}`);
+    getShaderParameter(shader, parameter) {
+        say(`glGetShaderiv ${shader.name} ${parameter}`);
+        return true;
+    }
+    createProgram() {
+        say('glCreateProgram');
+        return { name: 10 };
+    }
+    attachShader = (program, shader) => say(`glAttachShader ${program.name} ${shader.name}`);
+    bindAttribLocation = (program, index, name) => say(`glBindAttribLocation ${program.name} ${index} ${name}`);
+    linkProgram = (program) => say(`glLinkProgram ${program.name}`);
+    getProgramParameter(program, parameter) {
+        say(`glGetProgramiv ${program.name} ${parameter}`);
+        return true;
+    }
+    useProgram = (program) => say(`glUseProgram ${program.name}`);
+    getUniformLocation(program, name) {
+        say(`glGetUniformLocation ${program.name} ${name}`);
+        return { name: this.#uniforms++ };
+    }
+    uniform1i = (location, value) => say(`glUniform1i ${location.name} ${value}`);
+    uniform1f = (location, value) => say(`glUniform1f ${location.name} ${tenth(value)}`);
+    uniform2f = (location, x, y) => say(`glUniform2f ${location.name} ${tenth(x)} ${tenth(y)}`);
+    createBuffer = () => this.#made('glGenBuffers');
+    bindBuffer = (target, buffer) => say(`glBindBuffer ${target} ${buffer.name}`);
+    bufferData = (target, data, usage) => say(`glBufferData ${target} ${data.length} ${sum(data)} ${usage}`);
+    enableVertexAttribArray = (index) => say(`glEnableVertexAttribArray ${index}`);
+    vertexAttribPointer(index, size, kind, normalised, stride, offset) {
+        say(`glVertexAttribPointer ${index} ${size} ${kind} ${normalised ? 1 : 0} ${stride} ${offset}`);
+    }
+    drawElements = (mode, count, kind, offset) => say(`glDrawElements ${mode} ${count} ${kind} ${offset}`);
+    createTexture = () => this.#made('glGenTextures');
+    deleteTexture = (texture) => say(`glDeleteTextures 1 ${texture.name}`);
+    bindTexture = (target, texture) => say(`glBindTexture ${target} ${texture.name}`);
+    texParameteri = (target, parameter, value) => say(`glTexParameteri ${target} ${parameter} ${value}`);
+    pixelStorei = (parameter, value) => say(`glPixelStorei ${parameter} ${value}`);
+    texImage2D(target, level, inner, width, height, border, format, kind, pixels) {
+        const bytes = pixels.subarray(0, width * height * (format === 0x1908 ? 4 : 1));
+        say(`glTexImage2D ${target} ${level} ${inner} ${width} ${height} ${border} ${format} ${kind} ${sum(bytes)}`);
+    }
+    texSubImage2D(target, level, x, y, width, height, format, kind, pixels) {
+        const bytes = pixels.subarray(0, width * height);
+        say(`glTexSubImage2D ${target} ${level} ${x} ${y} ${width} ${height} ${format} ${kind} ${sum(bytes)}`);
+    }
+}
+
 class Canvas extends Element {
-    #size = { width: 300, height: 150 };
-    get width() {
-        return this.#size.width;
-    }
-    set width(width) {
-        this.#size.width = Number(width);
-        say(`set ${this.name} width=${this.#size.width}`);
-    }
-    get height() {
-        return this.#size.height;
-    }
-    set height(height) {
-        this.#size.height = Number(height);
-        say(`set ${this.name} height=${this.#size.height}`);
-    }
+    box = { width: 800, height: 480 };
+    width = 300;
+    height = 150;
+    lost = false;
     getContext(kind) {
-        const pixels = ({ data, width, height }) => [...data].map((byte) => byte.toString(16).padStart(2, '0')).join('').replace(/(.{8})/g, '$1 ').trim();
-        return kind === '2d' && { putImageData: (image, x, y) => say(`paint ${this.name} ${image.width}x${image.height} at ${x},${y}: ${pixels(image)}`) };
+        say(`context ${kind}`);
+        return kind === 'webgl2' && !process.env.NO_WEBGL ? new Gl() : null;
+    }
+    getBoundingClientRect() {
+        return { left: 0, top: 0, ...this.box };
+    }
+    setPointerCapture(pointer) {
+        say(`capture ${pointer}`);
     }
 }
 
 const elements = [];
-const captures = new Map();
 const document = {
     createElement(tag) {
-        const element = new (tag === 'canvas' ? Canvas : Element)(document, tag, `${tag}#${elements.length}`, elements.length);
+        const element = new (tag === 'canvas' ? Canvas : Element)(document, tag, `${tag}#${elements.length}`);
         elements.push(element);
         say(`create ${element.name}`);
         return element;
     },
     createTextNode: (data) => new Text(data),
 };
-const root = new Element(document, 'main', 'main#0', 0);
-const outside = new Element(document, 'body', 'body#outside', -1);
+const root = new Element(document, 'main', 'main#0');
 elements.push(root);
 
 const intervals = new Map();
 const frames = [];
+const watched = [];
+const resized = () => watched.forEach(([seen, canvas]) => {
+    const { width, height } = canvas.box;
+    seen([{ contentRect: { width, height }, devicePixelContentBoxSize: [{ inlineSize: width, blockSize: height }] }]);
+});
 const host = {
     fetch: (path) => readFile(new URL(path, pathToFileURL(program))).then(
         (bytes) => new Response(bytes),
@@ -210,9 +237,13 @@ const host = {
             this.type = type;
         }
     },
-    ImageData: class {
-        constructor(data, width, height) {
-            Object.assign(this, { data, width, height });
+    ResizeObserver: class {
+        constructor(seen) {
+            this.seen = seen;
+        }
+        observe(canvas) {
+            watched.push([this.seen, canvas]);
+            setImmediate(resized);
         }
     },
     setInterval(tick, milliseconds) {
@@ -230,22 +261,13 @@ const host = {
 };
 
 const settled = () => new Promise((resolve) => setImmediate(resolve));
-const pointed = (element, type, id, fields) => {
-    const pointerId = Number(id || 1);
-    const target = captures.get(pointerId) ?? element.hit;
-    if (type === 'pointerup' || type === 'pointercancel') captures.delete(pointerId);
-    target.dispatchEvent({ type, pointerId, bubbles: true, ...fields });
-};
-const pointer = (type, button) => (element, place) => {
+const canvas = () => elements.find((element) => element instanceof Canvas);
+const pointer = (type) => (place) => {
     const [x, y, id] = place.split(' ');
-    pointed(element, type, id, { clientX: Number(x), clientY: Number(y), button });
+    canvas().dispatchEvent({ type, pointerId: Number(id || 1), button: type === 'pointermove' ? -1 : 0, clientX: Number(x), clientY: Number(y) });
 };
 const acts = {
-    click: (element, detail) => element.hit.dispatchEvent({ type: 'click', bubbles: true, ...(detail && { detail: Number(detail) }) }),
-    pointerdown: pointer('pointerdown', 0),
-    pointermove: pointer('pointermove', -1),
-    pointerup: pointer('pointerup', 0),
-    pointercancel: (element, id) => pointed(element, 'pointercancel', id, {}),
+    click: (element, detail) => element.dispatchEvent({ type: 'click', bubbles: true, ...(detail && { detail: Number(detail) }) }),
     input(element, value) {
         element.state.value = value;
         element.dispatchEvent({ type: 'input', bubbles: true });
@@ -255,20 +277,27 @@ const acts = {
         element.dispatchEvent({ type: 'change', bubbles: true });
     },
     keydown: (element, key) => element.dispatchEvent({ type: 'keydown', key, bubbles: true }),
-    scale(element, scale) {
-        element.scale = Number(scale);
+    down: pointer('pointerdown'),
+    move: pointer('pointermove'),
+    up: pointer('pointerup'),
+    cancel: (id) => canvas().dispatchEvent({ type: 'pointercancel', pointerId: Number(id || 1) }),
+    tap(place) {
+        pointer('pointerdown')(place);
+        pointer('pointerup')(place);
     },
-    tap(_, place) {
-        const [x, y] = place.split(' ').map(Number);
-        const found = root.at(x, y);
-        say(`tap ${x} ${y} on ${found?.name ?? 'nothing'}`);
-        found?.hit.dispatchEvent({ type: 'click', bubbles: true });
+    size(place) {
+        const [width, height] = place.split(' ').map(Number);
+        canvas().box = { width, height };
+        resized();
     },
-    frame: (_, milliseconds) => frames.splice(0).forEach((callback) => callback(Number(milliseconds))),
+    lose: () => canvas().dispatchEvent({ type: 'webglcontextlost', preventDefault: () => say('lost, kept for restoring') }),
+    restore: () => canvas().dispatchEvent({ type: 'webglcontextrestored' }),
+    frame: (milliseconds) => frames.splice(0).forEach((callback) => callback(Number(milliseconds))),
     pass: (_, milliseconds) => intervals.forEach((every, tick) => {
         for (let passed = every; passed <= Number(milliseconds); passed += every) tick();
     }),
 };
+const targeted = new Set(['click', 'input', 'change', 'keydown', 'pass']);
 
 console.log('start');
 run(await readFile(program), root, host).catch((error) => {
@@ -276,11 +305,13 @@ run(await readFile(program), root, host).catch((error) => {
     process.exit(1);
 });
 while (root.childNodes.length === 0) await settled();
+await settled();
 console.log(root.html);
 for (const line of script ? (await readFile(script, 'utf8')).split('\n').filter(Boolean) : []) {
-    const [act, target, ...rest] = line.split(' ');
+    const [act, ...rest] = line.split(' ');
     console.log(line);
-    acts[act](elements[Number(target)] ?? outside, rest.join(' '));
+    if (targeted.has(act)) acts[act](elements[Number(rest[0])], rest.slice(1).join(' '));
+    else acts[act](rest.join(' '));
     await settled();
 }
 console.log(root.html);

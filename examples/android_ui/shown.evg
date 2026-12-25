@@ -1,0 +1,46 @@
+use dashboard::Dashboard;
+use message::Message;
+use std::time::duration::Milliseconds;
+use std::ui::align::Align;
+use std::ui::axis::Axis;
+use std::ui::fit::Fit;
+use std::ui::node::Node;
+use std::ui::picture::Picture;
+use std::ui::place::Place;
+
+const HOLD = Milliseconds { count: 300 };
+
+type Shown = pattern {
+	Board(Message),
+	Ticked,
+	Swiped,
+	Held,
+	Fell,
+};
+
+fn page(board: &Dashboard, still: bool, art: &Option<Picture>) -> Node<Shown> {
+	let page = board
+		.page(fn(inner: Message) -> Shown { Shown::Board(inner) })
+		.on_drag(Axis::Row(), Shown::Swiped())
+		.on_hold(HOLD, Shown::Held());
+	let page = if still { page } else { page.on_frame(Shown::Fell()) };
+	if art is None || board.chosen == 4 {
+		return page;
+	}
+	let art = Node<Shown>::picture(art.get().copy(), Fit::Cover())
+		.clip(8.0)
+		.height(32.0)
+		.width(48.0)
+		.offset(-200.0, 16.0);
+	Node<Shown>::stack(
+		Place { across: Align::Stretch(), down: Align::Stretch() },
+		Vec<Node<Shown>>::new()
+			.with(page)
+			.with(
+				Node<Shown>::stack(
+					Place { across: Align::End(), down: Align::Start() },
+					Vec<Node<Shown>>::new().with(art),
+				)
+			),
+	)
+}

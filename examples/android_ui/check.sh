@@ -25,3 +25,8 @@ if freestanding "$out/host" "$here/host.c" "$root/tests/shared/loader.c" "$root/
 else
 	echo "android_ui compiles; not run: no clang, lld or qemu-aarch64"
 fi
+(cd "$here" && "$compiler" web.evg --root "$root" --machine wasm32 --platform wasm32-web ${CHECK:+--check} -o "$out/web.wasm")
+node --no-warnings "$root/platforms/wasm32-web/run.mjs" "$out/web.wasm" "$here/web.script" | sed -n '/^frame 16$/,/^<main>/p' | sed '1d;$d;s/^  //' > "$out/web.frame"
+awk '/^-- vsync$/ { vsyncs++; next } /^swap/ && vsyncs == 1 { exit } vsyncs == 1' "$here/expected" > "$out/android.frame"
+cmp "$out/android.frame" "$out/web.frame"
+echo "android_ui ok on the web: the same page gives the same GL calls of its first frame under node as on the stand-in for Android"
