@@ -11,6 +11,7 @@ use std::jni::env::Env;
 use std::jni::local::Local;
 use std::jni::vm::Vm;
 use std::fs::read_more;
+use std::image::image::Image;
 use std::time::duration::Milliseconds;
 use std::time::duration::Nanoseconds;
 use std::time::instant::Instant;
@@ -18,17 +19,21 @@ use std::ui::android::asset::read;
 use std::ui::android::bitmap::decoded;
 use std::ui::android::outside::Outside;
 use std::ui::android::say::say;
+use std::ui::align::Align;
 use std::ui::app::App;
 use std::ui::axis::Axis;
 use std::ui::drag::Drag;
 use std::ui::event::Event;
 use std::ui::face::Face;
+use std::ui::fit::Fit;
 use std::ui::hex::hex;
 use std::ui::motion::easing::Easing;
 use std::ui::motion::tween::Tween;
 use std::ui::native::loaded::Loaded;
 use std::ui::node::Node;
 use std::ui::phase::Phase;
+use std::ui::picture::Picture;
+use std::ui::style::Style;
 use std::ui::style::written;
 
 const REMOTE: isize = 0;
@@ -59,6 +64,7 @@ type Live = struct {
 	remote: bool;
 	stopped: bool;
 	fall: Fall;
+	art: Option<Picture>;
 };
 
 type Tick = struct {
@@ -98,18 +104,18 @@ fn bundled(
 	into.push(Loaded { face: face, font: font.unwrap() });
 }
 
-fn art(env: &const Env, activity: &const Local<Any>, name: str) {
+fn art(env: &const Env, activity: &const Local<Any>, name: str) -> Option<Image> {
 	let file = read(env, activity, name);
 	if file is Err {
 		let line = "no asset {name}: {file.error().message}\0";
 		say(line.as_str());
-		return;
+		return Option<Image>::none();
 	}
 	let image = decoded(env, file.unwrap().as_str());
 	if image is Err {
 		let line = "{name} is not a picture: {image.error().message}\0";
 		say(line.as_str());
-		return;
+		return Option<Image>::none();
 	}
 	let pixels = image.unwrap();
 	let line = "{name} is {pixels.width} by {pixels.height}:".into_string();
@@ -121,6 +127,7 @@ fn art(env: &const Env, activity: &const Local<Any>, name: str) {
 	}
 	line.push('\0');
 	say(line.as_str());
+	Option<Image>::some(pixels)
 }
 
 fn phase(phase: Phase) -> str {
@@ -202,13 +209,25 @@ impl App<Shown> for Live {
 			.map(fn(inner: Message) -> Shown { Shown::Board(inner) })
 			.on_drag(Axis::Row(), Shown::Swiped())
 			.on_hold(HOLD, Shown::Held());
-		if self.fall is Still { page } else { page.on_frame(Shown::Fell()) }
+		let page = if self.fall is Still { page } else { page.on_frame(Shown::Fell()) };
+		if self.art is None || self.board.chosen == 4 {
+			return page;
+		}
+		let grown = page.styled().grow();
+		Node<Shown>::div()
+			.style(Style::new().stack().justify(Align::End()))
+			.with(page.style(grown))
+			.with(
+				Node<Shown>::picture(self.art.get().copy(), Fit::Cover()).style(
+					Style::new().width(48.0).height(32.0).radius(8.0).offset(-200.0, 16.0)
+				)
+			)
 	}
 }
 
 impl Outside<Tick> for Live {
 	mut method& created(vm: Vm, env: &const Env, activity: &const Local<Any>) {
-		art(env, activity, "art.png");
+		self.art = art(env, activity, "art.png").map(Picture::new);
 		art(env, activity, "huge.png");
 	}
 

@@ -485,7 +485,7 @@ missing face, and prints the faces, positions and tiles.
 ### Pictures
 
 A picture is an image the app has in memory, such as album art or an app's
-icon, drawn into a box. Nothing in the tree makes one yet (below).
+icon, drawn into a box by `Node::picture` (below).
 
 **Pixels.** A picture's image is a `std::image::image::Image` in the
 `Format::RGBA` format: a byte a channel, rows top down, alpha straight (not
@@ -586,18 +586,24 @@ assets in `created`; the stand-in serves a PNG signature as each, measures
 `art.png` 3×2 and `huge.png` 30000×30000, and logs each call, the pixels of
 the first and the refusal of the second.
 
-**Not yet: `Node::picture(picture, fit)`.** A node that holds a `Picture`
-holds a `shared` pointer, and the checker then forgets `old.len` behind
-`patch_children`'s `&Vec` after `old[head].same(&new[head])`, since a call
-handed a `shared` pointer forgets what any `&T` points at; it waits for that
-to be fixed. Tests:
-`tests/ui_picture.evg` (fits, refusals, identity, the texture cache, BGRA),
-`examples/ui_native/pictures.evg` (a hand-made display list: the batch's
-draws and quads with a clip and an opacity, and the software renderer's
-pixels), `examples/ui/canvas` and the stand-in's trace of `bitmap::decoded`.
-Nothing runs the GLES renderer's picture path yet (upload, binding,
-`u_alpha_only`, eviction): the stand-in's app cannot put a picture on its
-page until `Node::picture` exists.
+**`Node::picture(picture, fit)`** is a node that draws the picture over its
+box, after its background: it has no size of its own, so its style or its
+parent gives it one (a fixed `width` and `height`, `grow`, or a stretching
+parent), and natively `radius` rounds it while a clipping parent cuts it.
+On the web the node is written with `position:relative` and holds the
+canvas. Two nodes are the same to the diff only with the same picture
+(`Rc::same`) and fit, so a changed picture makes a new canvas.
+
+Tests: `tests/ui_picture.evg` (fits, refusals, identity, the texture cache,
+BGRA); `examples/ui_native/pictures.evg` (a hand-made display list with a
+clip and an opacity, and a page with a node's picture rounded by its radius
+and one cut by its parent's clip: the batch's draws and quads and the
+software renderer's pixels); `examples/ui/canvas`; and the stand-in, whose
+live app puts `art.png` in a corner of its page except on tab 4: its trace
+shows the picture uploaded once as RGBA, bound with `u_alpha_only` 0 and the
+atlas bound again with 1 in each frame, its texture deleted after the frame
+that chose tab 4, uploaded again when a swipe leaves it, and once more in
+each new context.
 
 ### What the GPU gets
 
@@ -627,8 +633,7 @@ and 0 for an image (`GL_RGBA`, premultiplied when uploaded). Blend with
 the atlas, so boxes, gradients and text share one draw. A gradient is its
 two colours on the quad's corners; colours are interpolated premultiplied.
 Glyph quads are placed on whole pixels, so atlas texels map one to one.
-`Command::Picture` draws a picture (see Pictures); nothing in the tree makes
-one yet. `glyphs.atlas.take_dirty()` gives the rows written
+`Command::Picture` draws a picture (see Pictures). `glyphs.atlas.take_dirty()` gives the rows written
 since the last upload, for one `glTexSubImage2D` (GLES2 cannot upload part
 of a row).
 
