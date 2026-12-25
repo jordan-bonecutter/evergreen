@@ -1,0 +1,198 @@
+use std::crypto::ecdsa_p256::verify;
+use std::crypto::ed25519;
+use std::crypto::hash::Hash;
+use std::crypto::rsa::RsaPublicKey;
+use std::crypto::sha256::Sha256;
+use std::crypto::sha384::Sha384;
+use std::crypto::sha512::Sha512;
+use std::x509::algorithm::Algorithm;
+use std::x509::algorithm::is;
+use std::x509::der::BIT_STRING;
+use std::x509::der::Der;
+use std::x509::der::INTEGER;
+use std::x509::der::OBJECT;
+use std::x509::der::SEQUENCE;
+
+type PublicKey = pattern {
+	Rsa(RsaPublicKey),
+	P256(array(u8, 65)),
+	Ed25519(array(u8, 32)),
+	Unsupported,
+};
+
+fn bits(content: str) -> Option(str) {
+	if content.len == 0 || content.data[0] != 0 {
+		return Option(str)::None();
+	}
+	Option(str)::Some(content.after(1))
+}
+
+fn unsigned(content: str) -> Option(str) {
+	if content.len == 0 || content.data[0] & 0x80 != 0 {
+		return Option(str)::None();
+	}
+	if content.len > 1 && content.data[0] == 0 && content.data[1] & 0x80 == 0 {
+		return Option(str)::None();
+	}
+	if content.data[0] == 0 {
+		return Option(str)::Some(content.after(1));
+	}
+	Option(str)::Some(content)
+}
+
+fn halves(signature: str) -> Option(array(u8, 64)) {
+	let outer = Der::new(signature);
+	let inside = outer.expect(SEQUENCE);
+	if inside.is_none() || !outer.done() {
+		return Option(array(u8, 64))::None();
+	}
+	let der = Der::new(inside.unwrap());
+	let joined: array(u8, 64) = [0; 64];
+	for half in 0..2 {
+		let read = der.expect(INTEGER);
+		if read.is_none() {
+			return Option(array(u8, 64))::None();
+		}
+		let number = unsigned(read.unwrap());
+		if number.is_none() || number.unwrap().len > 32 {
+			return Option(array(u8, 64))::None();
+		}
+		let digits = number.unwrap();
+		let start = 32 * half + 32 - digits.len;
+		for at in 0..digits.len {
+			joined[start + at] = digits.data[at];
+		}
+	}
+	if !der.done() {
+		return Option(array(u8, 64))::None();
+	}
+	Option(array(u8, 64))::Some(joined)
+}
+
+fn ecdsa<H: Hash>(key: &array(u8, 65), message: str, signature: str) -> bool {
+	let split = halves(signature);
+	if split.is_none() {
+		return false;
+	}
+	let both = split.unwrap();
+	let hash = H::new();
+	hash.update(message);
+	let digest = hash.finish();
+	verify(
+		str { data: &key[0..65], len: 65 },
+		digest.as_str(),
+		str { data: &both[0..32], len: 32 },
+		str { data: &both[32..64], len: 32 },
+	)
+}
+
+impl PublicKey {
+	fn read(info: str) -> Option(PublicKey) {
+		let der = Der::new(info);
+		let identifier = der.expect(SEQUENCE);
+		let key_bits = der.expect(BIT_STRING);
+		if identifier.is_none() || key_bits.is_none() || !der.done() {
+			return Option(PublicKey)::None();
+		}
+		let key = bits(key_bits.unwrap());
+		if key.is_none() {
+			return Option(PublicKey)::None();
+		}
+		let named = Der::new(identifier.unwrap());
+		let algorithm = named.expect(OBJECT);
+		if algorithm.is_none() {
+			return Option(PublicKey)::None();
+		}
+		let name = algorithm.unwrap();
+		let parameters = named.text.after(named.at);
+		let bytes = key.unwrap();
+		if is(name, "2a864886f70d010101") {
+			let outer = Der::new(bytes);
+			let inside = outer.expect(SEQUENCE);
+			if inside.is_none() || !outer.done() {
+				return Option(PublicKey)::None();
+			}
+			let numbers = Der::new(inside.unwrap());
+			let modulus = numbers.expect(INTEGER);
+			let exponent = numbers.expect(INTEGER);
+			if modulus.is_none() || exponent.is_none() || !numbers.done() {
+				return Option(PublicKey)::None();
+			}
+			let n = unsigned(modulus.unwrap());
+			let e = unsigned(exponent.unwrap());
+			if n.is_none() || e.is_none() {
+				return Option(PublicKey)::None();
+			}
+			let made = RsaPublicKey::new(n.unwrap(), e.unwrap());
+			if made.is_none() {
+				return Option(PublicKey)::Some(Self::Unsupported());
+			}
+			return Option(PublicKey)::Some(Self::Rsa(made.unwrap()));
+		}
+		if is(name, "2a8648ce3d0201") && is(parameters, "06082a8648ce3d030107") {
+			if bytes.len != 65 || bytes.data[0] != 4 {
+				return Option(PublicKey)::None();
+			}
+			let point: array(u8, 65) = [0; 65];
+			for at in 0..65 {
+				point[at] = bytes.data[at];
+			}
+			return Option(PublicKey)::Some(Self::P256(point));
+		}
+		if is(name, "2b6570") && parameters.len == 0 {
+			if bytes.len != 32 {
+				return Option(PublicKey)::None();
+			}
+			let point: array(u8, 32) = [0; 32];
+			for at in 0..32 {
+				point[at] = bytes.data[at];
+			}
+			return Option(PublicKey)::Some(Self::Ed25519(point));
+		}
+		Option(PublicKey)::Some(Self::Unsupported())
+	}
+
+	method& verify(algorithm: Algorithm, message: str, signature: str) -> bool {
+		let code = algorithm.code;
+		match self {
+			Rsa(key) => {
+				if code == Algorithm::RSA_PKCS1_SHA256 {
+					return key.verify_pkcs1<Sha256>(message, signature);
+				}
+				if code == Algorithm::RSA_PKCS1_SHA384 {
+					return key.verify_pkcs1<Sha384>(message, signature);
+				}
+				if code == Algorithm::RSA_PKCS1_SHA512 {
+					return key.verify_pkcs1<Sha512>(message, signature);
+				}
+				if code == Algorithm::RSA_PSS_SHA256 {
+					return key.verify_pss<Sha256>(message, signature);
+				}
+				if code == Algorithm::RSA_PSS_SHA384 {
+					return key.verify_pss<Sha384>(message, signature);
+				}
+				if code == Algorithm::RSA_PSS_SHA512 {
+					return key.verify_pss<Sha512>(message, signature);
+				}
+				false
+			}
+			P256(key) => {
+				if code == Algorithm::ECDSA_SHA256 {
+					return ecdsa<Sha256>(key, message, signature);
+				}
+				if code == Algorithm::ECDSA_SHA384 {
+					return ecdsa<Sha384>(key, message, signature);
+				}
+				false
+			}
+			Ed25519(key) => code == Algorithm::ED25519
+				&& signature.len == 64
+				&& ed25519::verify(str { data: &key[0..32], len: 32 }, message, signature),
+			Unsupported => false,
+		}
+	}
+
+	method& supported() -> bool {
+		!(self is Unsupported)
+	}
+}
