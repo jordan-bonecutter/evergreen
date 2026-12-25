@@ -2,6 +2,7 @@ use std::mem::replace;
 use std::result::Result;
 use std::video::error::Error;
 use std::video::frame::Frame;
+use std::video::h264::arithmetic;
 use std::video::h264::deblock::deblock;
 use std::video::h264::dequant::Dequant;
 use std::video::h264::dpb::Dpb;
@@ -158,6 +159,9 @@ impl Decoder {
 				slots: &self.dpb.slots,
 				references: &references,
 			};
+			if pps.cabac {
+				return arithmetic::decode(stream, &mut current.picture, current.slices, &shared);
+			}
 			return decode(&mut stream, &mut current.picture, current.slices, &shared);
 		}
 		if header.idr {
@@ -183,6 +187,9 @@ impl Decoder {
 			slots: &self.dpb.slots,
 			references: &references,
 		};
+		if pps.cabac {
+			return arithmetic::decode(stream, &mut current.picture, 1, &shared);
+		}
 		decode(&mut stream, &mut current.picture, 1, &shared)
 	}
 
@@ -207,7 +214,14 @@ impl Decoder {
 		} else {
 			0
 		};
-		References { lists: [first, second], weights: header.weights, mode: mode, poc: poc }
+		References {
+			lists: [first, second],
+			weights: header.weights,
+			mode: mode,
+			poc: poc,
+			spatial: header.direct_spatial,
+			inference: sps.direct_inference,
+		}
 	}
 
 	mut method& finish(started: Started) {

@@ -1,0 +1,88 @@
+use h264_files::high::HIGH_MP4;
+use h264_files::high::HIGH_SUMS;
+use h264_files::high::TEMPORAL_MP4;
+use h264_files::high::TEMPORAL_SUMS;
+use std::video::frame::Frame;
+use std::video::mp4::decoder::Decoder;
+
+fn checksum(frame: &Frame) -> u64 {
+	let yuv = frame.to_yuv();
+	let total: u64 = 0;
+	for at in 0..yuv.bytes.len {
+		total += (at % 251 + 1).into_u64() * yuv.bytes[at].into_u64();
+	}
+	total
+}
+
+fn bytes(text: str) -> String {
+	let copy = String::new();
+	copy.push_str(text);
+	copy
+}
+
+fn decoded(file: str) -> Vec(u64) {
+	let sums = Vec(u64)::new();
+	let made = Decoder::new(file);
+	if made is Err {
+		return sums;
+	}
+	let decoder = made.unwrap();
+	let next = decoder.next();
+	while next.is_some() {
+		let frame = next.unwrap();
+		if frame is Err {
+			return sums;
+		}
+		sums.push(checksum(frame.get()));
+		next = decoder.next();
+	}
+	sums
+}
+
+fn main() {
+	let data = HIGH_MP4;
+	let file = bytes(str { data: &data[0..2419], len: 2419 });
+	let wanted = HIGH_SUMS;
+	let sums = decoded(file.as_str());
+	let same: usize = 0;
+	for at in 0..sums.len.min(12) {
+		if sums[at] == wanted[at] {
+			same += 1;
+		}
+	}
+	print(
+		"High profile with CABAC, B pictures in a pyramid, implicit and explicit weights and direct prediction, 64x48: {sums.len} decoded, {same} the same as ffmpeg\n"
+	);
+	let temporal_data = TEMPORAL_MP4;
+	let temporal = bytes(str { data: &temporal_data[0..1660], len: 1660 });
+	let temporal_wanted = TEMPORAL_SUMS;
+	let temporal_sums = decoded(temporal.as_str());
+	let temporal_same: usize = 0;
+	for at in 0..temporal_sums.len.min(9) {
+		if temporal_sums[at] == temporal_wanted[at] {
+			temporal_same += 1;
+		}
+	}
+	print(
+		"Main profile with CAVLC, B pictures and temporal direct prediction, 48x32: {temporal_sums.len} decoded, {temporal_same} the same as ffmpeg\n"
+	);
+	let state: u64 = 0x2545F4914F6CDD1D;
+	let whole: usize = 0;
+	let frames: usize = 0;
+	for round in 0..300 {
+		state = state ^ (state << 13);
+		state = state ^ (state >> 7);
+		state = state ^ (state << 17);
+		let mutated = bytes(file.as_str());
+		let place = mutated.bytes.try_index(48 + (state % 1800).into_usize());
+		if place is Some {
+			*(place as Some) = (state >> 40).into_u8_trunc();
+		}
+		let seen = decoded(mutated.as_str());
+		frames += seen.len;
+		if seen.len == 12 {
+			whole += 1;
+		}
+	}
+	print("300 changed bytes: {whole} decode every picture, {frames} pictures in all, no panic\n");
+}

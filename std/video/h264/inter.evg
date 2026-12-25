@@ -89,7 +89,7 @@ fn derive(parts: &Partitions, info: &mut Info, around: &Around) {
 	for region in &regions(parts) {
 		let sub = eighth(region.x, region.y);
 		for list in 0..2 {
-			if parts.uses[list * 4 + sub] {
+			if parts.uses[list * 4 + sub] && !region.direct {
 				let reference = parts.refs[list * 4 + sub].into_i32();
 				let predicted = predict(
 					info,
@@ -433,4 +433,93 @@ fn reconstruct(
 	}
 	residual_blocks(&mut frame.cb, column * 8, row * 8, &predicted.cb, coded, 16, 2);
 	residual_blocks(&mut frame.cr, column * 8, row * 8, &predicted.cr, coded, 20, 2);
+}
+
+const PAIRS: array(u8, 18) = [1, 1, 2, 2, 1, 2, 2, 1, 1, 3, 2, 3, 3, 1, 3, 2, 3, 3];
+const SUB_SHAPES: array(u8, 13) = [0, 0, 0, 0, 1, 2, 1, 2, 1, 2, 3, 3, 3];
+const SUB_MODES: array(u8, 13) = [0, 1, 2, 3, 1, 1, 2, 2, 3, 3, 1, 2, 3];
+
+fn b_shape(kind: u32, parts: &mut Partitions) {
+	if kind == 0 {
+		parts.shape = 3;
+		parts.direct = [true, true, true, true];
+		return;
+	}
+	let modes: array(u8, 2) = [0, 0];
+	if kind <= 3 {
+		parts.shape = 0;
+		modes = [kind.into_u8_trunc(), kind.into_u8_trunc()];
+	} else {
+		parts.shape = if kind % 2 == 0 { 1 } else { 2 };
+		let pairs = PAIRS;
+		let at = ((kind - 4) / 2).min(8).into_usize() * 2;
+		modes = [pairs[at], pairs[at + 1]];
+	}
+	for sub in 0..4 {
+		let part = if parts.shape == 1 { sub / 2 } else if parts.shape == 2 { sub % 2 } else { 0 };
+		let mode = modes[part & 1];
+		parts.uses[sub] = mode & 1 != 0;
+		parts.uses[4 + sub] = mode & 2 != 0;
+	}
+}
+
+fn b_sub(parts: &mut Partitions, sub: usize, kind: u8) {
+	let shapes = SUB_SHAPES;
+	let modes = SUB_MODES;
+	let at = kind.min(12).into_usize();
+	let place = sub & 3;
+	parts.sub[place] = shapes[at];
+	parts.direct[place] = at == 0;
+	parts.uses[place] = modes[at] & 1 != 0;
+	parts.uses[4 + place] = modes[at] & 2 != 0;
+}
+
+fn parse_b(stream: &mut Stream, kind: u32, counts: array(usize, 2), parts: &mut Partitions) {
+	if kind == 22 {
+		parts.shape = 3;
+		for sub in 0..4 {
+			b_sub(parts, sub, stream.ue_below(13).into_u8_trunc());
+		}
+	} else {
+		b_shape(kind, parts);
+	}
+	if kind == 0 {
+		return;
+	}
+	for list in 0..2 {
+		if parts.shape == 3 {
+			for sub in 0..4 {
+				if parts.uses[list * 4 + sub] && !parts.direct[sub] {
+					parts.refs[list * 4 + sub] = te(stream, counts[list]);
+				}
+			}
+		} else {
+			let pieces: usize = if parts.shape == 0 { 1 } else { 2 };
+			for part in 0..pieces {
+				let first = if parts.shape == 2 { part } else { part * 2 };
+				if parts.uses[list * 4 + (first & 3)] {
+					let value = te(stream, counts[list]);
+					for sub in 0..4 {
+						let inside = if parts.shape == 1 {
+							sub / 2 == part
+						} else if parts.shape == 2 {
+							sub % 2 == part
+						} else {
+							true
+						};
+						if inside {
+							parts.refs[list * 4 + sub] = value;
+						}
+					}
+				}
+			}
+		}
+	}
+	for list in 0..2 {
+		for region in &regions(parts) {
+			if !region.direct && parts.uses[list * 4 + eighth(region.x, region.y)] {
+				mvd(stream, parts, list, region);
+			}
+		}
+	}
 }
