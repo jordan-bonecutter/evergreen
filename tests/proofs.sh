@@ -2,7 +2,7 @@
 set -u
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 source tests/cache.sh
-out=build/proofs
+out=build/proofs${EVG_TEST_SHARD:+-${EVG_TEST_SHARD%/*}}
 mkdir -p "$out/cache"
 find "$out" -mindepth 1 -maxdepth 1 ! -name cache -exec rm -rf {} +
 rm -f "$out"/cache/fresh-*.proofs

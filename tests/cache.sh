@@ -230,6 +230,10 @@ cached() {
 		shift
 	done
 	shift
+	if [ -n "${EVG_TEST_SHARD:-}" ]; then
+		cache_turn=$((${cache_turn:-0} + 1))
+		[ "$(((cache_turn - 1) % ${EVG_TEST_SHARD#*/}))" = "${EVG_TEST_SHARD%/*}" ] || return 0
+	fi
 	if [ -z "${EVG_TEST_CACHE:-}" ]; then
 		cache_count run
 		cache_timed "$name" "$@"

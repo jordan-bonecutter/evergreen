@@ -47,6 +47,15 @@ name. The last line before `VERIFIED` counts the steps run and skipped.
 `EVG_TEST_TIMES=file` appends each step run as its start, end and name,
 tab-separated, to find the slow ones.
 
+After the stages, `verify.sh` runs its lanes four at a time (`VERIFY_JOBS=n`
+for another width): each machine's tests, each check script, each example,
+and `tests/run.sh` and `tests/proofs.sh` split by `shards` into halves that
+take every other step (`EVG_TEST_SHARD=i/n`). A lane's output is held until
+the lanes before it finish, so the log reads in a fixed order; the first lane
+to fail ends the run, stopping the lanes after it. The steps named in `timed`
+(the editor tests, the async idle-timeout examples) run afterwards one at a
+time, so their time limits see an idle machine.
+
 ## The pipeline
 
 `compiler/main.evg` is the whole driver.
