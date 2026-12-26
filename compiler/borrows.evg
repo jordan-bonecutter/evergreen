@@ -2697,11 +2697,15 @@ impl Borrows {
 			if argument.size != 0 && lowering.lends(argument.ty) {
 				self.checked(lowering, argument, hops, inst.at);
 			}
-			if argument.size != 0
-				&& self.written(callee, k)
-				&& (lowering.writes(argument.ty) || lowering.volatile(argument.ty))
-			{
+			let written = argument.size != 0 && self.written(callee, k);
+			if written && (lowering.writes(argument.ty) || lowering.volatile(argument.ty)) {
 				self.stirs(lowering, argument, inst, callee, k);
+			} else if written
+				&& lowering.sharing(argument.ty)
+				&& !self.summaries.try_index(self.current).unwrap().shares
+			{
+				self.summaries.try_index(self.current).unwrap().shares = true;
+				self.growth += 1;
 			}
 		}
 		self.apart(lowering, inst);
