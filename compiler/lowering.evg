@@ -6498,6 +6498,17 @@ impl Lowering {
 			if self.kind(target) == TypeInfo::UNION { 0 } else if base != 0 { base } else { target },
 		);
 		self.claiming = claiming;
+		self.recast(value, target, cast.target, self.borrowing(cast.value), at)
+	}
+
+	mut method& recast(
+		value: Operand,
+		target: usize,
+		written: usize,
+		borrowed: bool,
+		at: usize,
+	) -> Operand {
+		let base = self.evaluator.refined(target);
 		if value.ty == target {
 			return value;
 		}
@@ -6517,7 +6528,7 @@ impl Lowering {
 		if self.kind(value.ty) == TypeInfo::REF
 			&& !self.trusted
 			&& !self.relaxed(value.ty, target)
-			&& !self.borrowing(cast.value)
+			&& !borrowed
 		{
 			self.fail(
 				at,
@@ -6569,7 +6580,7 @@ impl Lowering {
 			&& self.kind(value.ty) == TypeInfo::SHARED
 			&& self.kind(target) == TypeInfo::OWNED;
 		if self.rehouses(value.ty, target) {
-			return self.rehouse(value, target, cast.target, at);
+			return self.rehouse(value, target, written, at);
 		}
 		let checked = self.viewed(value, target, at)
 			|| inward
@@ -7772,6 +7783,13 @@ impl Lowering {
 			lent.guard = inner.guard;
 			lent.lent = borrow.mutable;
 			lent.volatile = claimed;
+			if expected != 0
+				&& expected != self.claiming
+				&& lent.ty != expected
+				&& self.inward(lent.ty, expected)
+			{
+				return self.recast(lent, expected, 0, true, at);
+			}
 			return lent;
 		}
 		if kind == CAST {
