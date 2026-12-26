@@ -1136,9 +1136,12 @@ Files open inside that directory. `usize` is 4 bytes there.
 
 A directory is a module, as a Go package is: the items of its `.evg` files
 share one namespace, so a file uses its neighbours' items without a `use`, and
-two files declaring one name are refused. A file holding `fn main` stays out of
-its directory's module; it is a program made of itself and every other file
-there. `use` lines belong to their own file. `use std::time::Date;` names an
+two files declaring one name are refused. A program is a directory whose
+`main.evg` holds `fn main`; its other files are the root package. A `main.evg`
+whose parent directory holds one too is rooted at the outermost directory of
+that unbroken chain, as Go's `cmd/x/main.go` is. Any other file holding `fn main` stays out of its
+directory's module and is a program of that one file, taking in nothing of its
+directory. `use` lines belong to their own file. `use std::time::Date;` names an
 item of a directory's module; while the tree moves over, a file is also still a
 module, so `use std::time::date::Date;` names the same item. A file hides a
 same-named item of its directory (`std::http::fetch` is the file `fetch.evg`),
@@ -1147,7 +1150,11 @@ directory's module offers its items, not its files' `use`s.
 `use std::image::image::Image as Bitmap;` binds the item as `Bitmap` in this
 file and not as `Image`; `Bitmap` is `Image`, the same type, and a module
 renames the same way (`use std::image as pictures;`). Paths start at
-`core`, `std`, `machine`, `platform`, or else at the program's own directory;
+`core`, `std`, `machine`, `platform` or `main`, or else at the program's root
+directory, where they name its subdirectories. `main` names the root package
+from anywhere below it (`use main::lowering::Lowering;` in `compiler/lsp/`);
+the root package's own files write the path without it, a lone file has no root
+package, and a directory named `main` beside the root package is refused;
 under `machine` and `platform` a narrower directory's file replaces the broader
 one of the same name before the module forms. Everything in
 `core/prelude.evg` is visible everywhere; a name declared in the file comes
@@ -1577,7 +1584,7 @@ while event is Some {
 }
 ```
 
-`block_on(future, &mut reactor)` runs one. `examples/async_http/echo.evg` is
+`block_on(future, &mut reactor)` runs one. `examples/async_http/echo/` is
 the same loop written with `repeat` and by hand.
 
 Integers have `parse`, `format`, `hash`, `min`, `max`, `count_ones`, and

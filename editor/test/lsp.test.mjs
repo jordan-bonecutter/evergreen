@@ -310,6 +310,23 @@ await check('a module named as a type is an error, and definition and hover go t
   client.change(modules, text);
 });
 
+await check('a subdirectory names the root package main::, and definition follows it', async () => {
+  const user = `${here}/rooted/sub/user.evg`;
+  const text = readFileSync(user, 'utf8');
+  const done = client.checked();
+  client.open(user, text);
+  assert.equal(await done, 'verified');
+  const shape = `${here}/rooted/shape.evg`;
+  const root = await request(client, 'textDocument/definition', user, text, 'main::shape::Shape', 0);
+  assert.equal(root[0].uri, uri(shape));
+  const file = await request(client, 'textDocument/definition', user, text, 'main::shape::Shape', 6);
+  assert.equal(file[0].uri, uri(shape));
+  assert.equal(file[0].range.start.line, 0);
+  const item = await request(client, 'textDocument/definition', user, text, 'main::shape::unit', 13);
+  assert.equal(item[0].uri, uri(shape));
+  assert.equal(item[0].range.start.line, at(readFileSync(shape, 'utf8'), 'fn unit').line);
+});
+
 await check('hover lists the long facts after the short ones: item facts, then what a slot holds', async () => {
   const facts = `${here}/facts/main.evg`;
   const text = readFileSync(facts, 'utf8');

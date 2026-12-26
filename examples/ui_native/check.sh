@@ -7,8 +7,8 @@ compiler=${1:?usage: check.sh path/to/evergreen-compiler}
 root=$(cd "$here/../.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-for program in main bench damage atlas layers frame pictures masks node_masks feeds; do
-	(cd "$here" && "$compiler" "$program.evg" --root "$root" ${CHECK:+--check} -o "$work/$program")
+for program in main.evg bench damage.evg atlas.evg layers frame pictures masks node_masks feeds; do
+	(cd "$here" && "$compiler" "$program" --root "$root" ${CHECK:+--check} -o "$work/${program%.evg}")
 done
 cd "$here"
 for scene in counter dashboard text sharp; do

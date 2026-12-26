@@ -1,8 +1,3 @@
-use declared::Declared;
-use doc_comment::DocComment;
-use evaluator::Evaluator;
-use marks::Marks;
-use lexer::Lexer;
 use lsp::analysis::Analysis;
 use lsp::binder::Binder;
 use lsp::documents::Documents;
@@ -18,18 +13,24 @@ use lsp::scan::word_position;
 use lsp::spot::Spot;
 use lsp::target::Target;
 use lsp::typed::Typed;
-use node::*;
-use operator::RANGE;
-use parser::Parser;
-use path::join;
-use path::name;
-use path::parent;
-use source::Source;
-use span::Span;
-use token::PUNCT;
-use token::Token;
-use token::WORD;
-use value::Value;
+use main::declared::Declared;
+use main::doc_comment::DocComment;
+use main::evaluator::Evaluator;
+use main::lexer::Lexer;
+use main::marks::Marks;
+use main::node::*;
+use main::operator::RANGE;
+use main::packages::defines_main;
+use main::parser::Parser;
+use main::path::join;
+use main::path::name;
+use main::path::parent;
+use main::source::Source;
+use main::span::Span;
+use main::token::PUNCT;
+use main::token::Token;
+use main::token::WORD;
+use main::value::Value;
 
 const METHOD_SYMBOL = 6;
 const FIELD_SYMBOL = 8;
@@ -537,7 +538,11 @@ impl Finder {
 			let base = self.call_base(tokens, first - 2, at);
 			return self.steps(base, &names, 0);
 		}
-		let base = self.named(*names.try_index(0).unwrap(), at);
+		let base = if *names.try_index(0).unwrap() == "main" {
+			Option(Target)::None()
+		} else {
+			self.named(*names.try_index(0).unwrap(), at)
+		};
 		if base.is_none() {
 			return self.follow(&names);
 		}
@@ -1174,7 +1179,13 @@ impl Finder {
 	}
 
 	mut method& directory_target(directory: str) -> Option(Target) {
-		let files = self.evaluator.package_files(self.evaluator.roots.package_home(directory));
+		let listed = self.evaluator.package_files(self.evaluator.roots.package_home(directory));
+		let files = Vec(str)::new();
+		for i in 0..listed.len {
+			if !defines_main(self.evaluator.unnoted_text_of(listed[i], 0)) {
+				files.push(listed[i]);
+			}
+		}
 		if files.len == 0 {
 			return Option(Target)::None();
 		}

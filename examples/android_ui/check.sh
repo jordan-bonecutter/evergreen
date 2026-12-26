@@ -29,7 +29,7 @@ if freestanding "$out/host" "$here/host.c" "$root/tests/shared/loader.c" "$root/
 else
 	echo "android_ui compiles; not run: no clang, lld or qemu-aarch64"
 fi
-(cd "$here" && "$compiler" web.evg --root "$root" --machine wasm32 --platform wasm32-web ${CHECK:+--check} -o "$out/web.wasm")
+(cd "$here" && "$compiler" web --root "$root" --machine wasm32 --platform wasm32-web ${CHECK:+--check} -o "$out/web.wasm")
 node --no-warnings "$root/platforms/wasm32-web/run.mjs" "$out/web.wasm" "$here/web.script" > "$out/web.out"
 [ "$(grep -cx 'no grow in a stack' "$out/web.out")" = 1 ] || { echo "FAIL android_ui: the web page did not print once that a grow is in a stack"; exit 1; }
 sed -n '/^frame 16$/,/^<main>/s/^  //p' "$out/web.out" > "$out/web.frame"

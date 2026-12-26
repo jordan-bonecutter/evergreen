@@ -24,13 +24,16 @@ use proofs::Proofs;
 use proofs::stamp;
 use joins::settle;
 use roots::Roots;
+use roots::lone_entry;
+use roots::program_root;
+use launch::entered;
+use launch::pointer_size;
 use selects::choose;
 use stack_backend;
 use platform::system::variable;
 use std::env::argument;
 use std::fs::write_executable;
 use unwritten::unwritten;
-use value::Value;
 use trace::trace;
 use verifier::Verifier;
 use words::part;
@@ -50,7 +53,8 @@ fn main() {
 		machine: join(options.home, "machines/{options.machine}".leak().as_str()),
 		platforms: join(options.home, "platforms"),
 		platform: join(options.home, "platforms/{options.platform}".leak().as_str()),
-		program: parent(options.input),
+		program: program_root(options.input),
+		lone: if options.library { "" } else { lone_entry(options.input) },
 		library: options.library,
 		alone: "",
 	});
@@ -127,37 +131,15 @@ fn sound(evaluator: &Evaluator, program: &Program) {
 
 fn entry(lowering: &mut Lowering, input: str) -> usize {
 	let program = lowering.evaluator.load(input, 0);
-	lowering.evaluator.package(parent(input), 0);
+	if lowering.evaluator.roots.lone.len == 0 {
+		lowering.evaluator.package(parent(input), 0);
+	}
 	lowering.evaluator.preload(program);
 	let main = lowering.evaluator.function_named(program, "main", 0);
 	if main.is_none() {
 		stop("the program has no `fn main`");
 	}
 	entered(lowering, main.unwrap())
-}
-
-fn entered(lowering: &mut Lowering, main: usize) -> usize {
-	let at = lowering.evaluator.tree.declarations
-		.try_index(lowering.evaluator.functions.try_index(main).unwrap().declaration)
-		.unwrap().at;
-	if lowering.signed(main, at).result == lowering.evaluator.types.unit {
-		return main;
-	}
-	let finish = lowering.evaluator.function_named(
-		lowering.evaluator.load(join(lowering.evaluator.roots.std, "finish.evg"), 0),
-		"finish",
-		0,
-	);
-	lowering.evaluator.pending.push(Value::of_type(lowering.evaluator.item_type(main)));
-	lowering.evaluator.call(finish.unwrap(), 1, at).id()
-}
-
-fn pointer_size(evaluator: &mut Evaluator, machine: usize) -> usize {
-	let size = evaluator.call(evaluator.target_function(machine, "pointer_size"), 0, 0);
-	if size.kind != Value::INTEGER {
-		stop("`pointer_size` must return an Integer");
-	}
-	size.number().low.into_usize()
 }
 
 fn emit(evaluator: &mut Evaluator, program: &Program, machine: usize, checking: bool) -> Vec(u8) {

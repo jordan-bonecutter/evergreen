@@ -17,7 +17,7 @@ cmp build/stage2 build/stage3
 echo "fixed point"
 source tests/cache.sh
 cache_setup "$all" build/stage2
-./build/stage2 compiler/language_server.evg --check -o build/evergreen-lsp.next
+./build/stage2 compiler/lsp --check -o build/evergreen-lsp.next
 mv build/evergreen-lsp.next build/evergreen-lsp
 editor() {
 	env -u EVG_INPUTS node editor/test/lsp.test.mjs build/evergreen-lsp &&
@@ -29,7 +29,7 @@ if command -v tree-sitter > /dev/null; then
 else
 	echo "editor grammar skipped: no tree-sitter"
 fi
-./build/stage2 compiler/fmt_check.evg -o build/fmt-check
+./build/stage2 compiler/fmt -o build/fmt-check
 cached_script tests/fmt/check.sh bash tests/fmt/check.sh "$PWD/build/stage2" "$PWD/build/fmt-check"
 EVG=build/stage2 bash tests/run.sh
 EVG=build/stage2 bash tests/proofs.sh

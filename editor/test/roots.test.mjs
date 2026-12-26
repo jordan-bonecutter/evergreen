@@ -88,10 +88,11 @@ function titles(paths, target = linux) {
 
 const shape = 'fn sides() -> usize {\n\t4\n}\n';
 const user = (name) => `use shape::sides;\n\nfn main() {\n\tprint("${name} {sides()}\\n");\n}\n`;
+const nested = (name) => `use main::shape::sides;\n\nfn main() {\n\tprint("${name} {sides()}\\n");\n}\n`;
 
 await check('a file of the language server is checked as part of the language server only', async (session) => {
   assert.equal(await session.open(`${root}/compiler/lsp/uri.evg`), 'verified');
-  assert.deepEqual(session.checked, titles(['compiler/language_server.evg']));
+  assert.deepEqual(session.checked, titles(['compiler/lsp/main.evg']));
   return session.timing();
 });
 
@@ -99,7 +100,7 @@ await check('a file of the compiler is checked in every program that includes it
   const path = `${root}/compiler/integer.evg`;
   assert.equal(await session.open(path), 'verified');
   assert.equal(session.checked[0], `compiler/main.evg for ${linux}`);
-  assert.deepEqual([...session.checked].sort(), titles(['compiler/fmt_check.evg', 'compiler/language_server.evg', 'compiler/main.evg', 'compiler/prover_test.evg']));
+  assert.deepEqual([...session.checked].sort(), titles(['compiler/fmt/main.evg', 'compiler/lsp/main.evg', 'compiler/main.evg', 'compiler/prover_test/main.evg']));
   assert.ok(session.first < session.end / 1.5, session.timing());
   const timing = session.timing();
   const text = readFileSync(path, 'utf8');
@@ -111,20 +112,20 @@ await check('a file of the compiler is checked in every program that includes it
   return timing;
 });
 
-await check('each program of the compiler is its own root', async (session) => {
-  for (const name of ['fmt_check', 'prover_test']) {
-    assert.equal(await session.open(`${root}/compiler/${name}.evg`), 'verified');
-    assert.equal(session.checked[0], `compiler/${name}.evg for ${linux}`);
+await check('each program of the compiler is its own directory, rooted at the compiler', async (session) => {
+  for (const name of ['fmt', 'prover_test']) {
+    assert.equal(await session.open(`${root}/compiler/${name}/main.evg`), 'verified');
+    assert.equal(session.checked[0], `compiler/${name}/main.evg for ${linux}`);
   }
 });
 
-await check('a file of examples/ui_native is part of every program there, a linked one too', async (session) => {
+await check('a file of examples/ui_native is part of its main.evg and of each program nested under it that reaches it, a linked one too', async (session) => {
   const directory = `${root}/examples/ui_native`;
-  const programs = titles(['main', 'atlas', 'bench', 'damage', 'feeds', 'frame', 'layers', 'masks', 'node_masks', 'pictures'].map((name) => `examples/ui_native/${name}.evg`));
+  const programs = (names) => titles(names.map((name) => `examples/ui_native/${name}`));
   assert.equal(await session.open(`${directory}/screen.evg`), 'verified');
-  assert.deepEqual(session.checked, programs);
+  assert.deepEqual(session.checked, programs(['main.evg', 'feeds/main.evg', 'layers/main.evg', 'masks/main.evg', 'node_masks/main.evg', 'pictures/main.evg']));
   assert.equal(await session.open(`${directory}/dashboard.evg`), 'verified');
-  assert.deepEqual(session.checked, programs);
+  assert.deepEqual(session.checked, programs(['main.evg', 'bench/main.evg', 'frame/main.evg']));
   return session.timing();
 });
 
@@ -172,14 +173,14 @@ await check('a std file is checked alone, then with the whole library', async (s
 });
 
 for (const [where, base] of [['in the repository', inside], ['in a directory of its own', outside]]) {
-  const short = (title) => title.slice(title.lastIndexOf('/', title.indexOf('.evg for')) + 1);
+  const short = (title) => title.replace(/^.*?\/(shared|differing|nested|fresh)\//, '');
   const checkedOn = (session, paths) => assert.deepEqual(session.checked.map(short), titles(paths));
 
   await check(`two programs share a file ${where}: an error is shown once, and rename changes both`, async (session) => {
-    const directory = program(base, 'shared', { 'shape.evg': shape, 'first.evg': user('first'), 'second.evg': user('second') });
+    const directory = program(base, 'shared', { 'shape.evg': shape, 'main.evg': user('first'), 'second/main.evg': nested('second') });
     const path = `${directory}/shape.evg`;
     assert.equal(await session.open(path), 'verified');
-    checkedOn(session, ['first.evg', 'second.evg']);
+    checkedOn(session, ['main.evg', 'second/main.evg']);
     assert.equal(await session.change(path, shape.replace('4', 'true')), '1 errors');
     assert.equal(session.on(path).length, 1);
     assert.doesNotMatch(session.on(path)[0], /only in/);
@@ -187,8 +188,8 @@ for (const [where, base] of [['in the repository', inside], ['in a directory of 
     assert.deepEqual(session.on(path), []);
     const at = position(shape, 'sides');
     const edit = await session.client.at('textDocument/rename', path, at.line, at.character, { newName: 'corners' });
-    assert.deepEqual(Object.keys(edit.changes).sort(), ['first', 'second', 'shape'].map((name) => uri(`${directory}/${name}.evg`)));
-    assert.equal(edit.changes[uri(`${directory}/first.evg`)].length, 2);
+    assert.deepEqual(Object.keys(edit.changes).sort(), ['main', 'second/main', 'shape'].map((name) => uri(`${directory}/${name}.evg`)));
+    assert.equal(edit.changes[uri(`${directory}/main.evg`)].length, 2);
     const references = await session.client.at('textDocument/references', path, at.line, at.character, { context: { includeDeclaration: true } });
     assert.equal(references.length, 5);
     if (!directory.includes('/build/')) {
@@ -200,29 +201,29 @@ for (const [where, base] of [['in the repository', inside], ['in a directory of 
   await check(`an error in one program only says which ${where}`, async (session) => {
     const directory = program(base, 'differing', {
       'shape.evg': `use machine::cpu::*;\n\n${shape}`,
-      'linux.evg': user('linux'),
-      'page.evg': 'use platform::dom::*;\nuse shape::sides;\n\nfn main() {\n\tprint("{sides()}\\n");\n}\n',
+      'main.evg': user('linux'),
+      'page/main.evg': 'use platform::dom::*;\nuse main::shape::sides;\n\nfn main() {\n\tprint("{sides()}\\n");\n}\n',
     });
     const path = `${directory}/shape.evg`;
     assert.equal(await session.open(path), '1 errors');
-    assert.deepEqual(session.checked.map(short), [`linux.evg for ${linux}`, `page.evg for ${web}`]);
+    assert.deepEqual(session.checked.map(short), [`main.evg for ${linux}`, `page/main.evg for ${web}`]);
     assert.equal(session.on(path).length, 1);
-    assert.match(session.on(path)[0], /there is no `cpu` here\nonly in .*page\.evg for wasm32-web on wasm32$/);
+    assert.match(session.on(path)[0], /there is no `cpu` here\nonly in .*page\/main\.evg for wasm32-web on wasm32$/);
   });
 
   await check(`a program included by another is checked as itself first ${where}`, async (session) => {
     const directory = program(base, 'nested', {
       'inner.evg': 'fn answer() -> usize {\n\t42\n}\n\nfn main() {\n\tprint("{answer()}\\n");\n}\n',
-      'outer.evg': 'use inner::answer;\n\nfn main() {\n\tprint("outer {answer()}\\n");\n}\n',
+      'main.evg': 'use inner::answer;\n\nfn main() {\n\tprint("outer {answer()}\\n");\n}\n',
     });
     assert.equal(await session.open(`${directory}/inner.evg`), 'verified');
-    checkedOn(session, ['inner.evg', 'outer.evg']);
-    assert.equal(await session.open(`${directory}/outer.evg`), 'verified');
-    checkedOn(session, ['outer.evg']);
+    checkedOn(session, ['inner.evg', 'main.evg']);
+    assert.equal(await session.open(`${directory}/main.evg`), 'verified');
+    checkedOn(session, ['main.evg']);
     const text = readFileSync(`${directory}/inner.evg`, 'utf8').replace('answer() -> usize {\n\t42', 'answer(x: usize) -> usize {\n\tx').replace('{answer()}', '{answer(1)}');
     assert.equal(await session.change(`${directory}/inner.evg`, text), '1 errors');
     assert.deepEqual(session.on(`${directory}/inner.evg`), []);
-    assert.equal(session.on(`${directory}/outer.evg`).length, 1);
+    assert.equal(session.on(`${directory}/main.evg`).length, 1);
   });
 
   await check(`a new file not yet saved ${where}`, async (session) => {
@@ -230,7 +231,7 @@ for (const [where, base] of [['in the repository', inside], ['in a directory of 
     const fresh = `${directory}/parts/fresh.evg`;
     const main = `${directory}/main.evg`;
     assert.equal(await session.open(fresh, 'use parts::old::one;\n\nfn two() -> usize {\n\tone() + 1\n}\n'), 'verified');
-    checkedOn(session, ['fresh.evg']);
+    checkedOn(session, ['parts/fresh.evg']);
     assert.equal(await session.change(fresh, 'fn two() -> bool {\n\t2\n}\n'), '1 errors');
     assert.equal(session.on(fresh).length, 1);
     await session.open(main);

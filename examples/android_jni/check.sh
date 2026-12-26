@@ -17,7 +17,7 @@ if command -v llvm-readelf > /dev/null; then
 		exit 1
 	fi
 fi
-if (cd "$here" && "$compiler" refused/escaped.evg --root "$root" --machine aarch64/shared --platform android/aarch64/shared/native_activity -o "$out/refused" 2>&1 || true) | grep -q 'returns a reference to `held`, which does not outlive the call'; then
+if (cd "$here" && "$compiler" refused --root "$root" --machine aarch64/shared --platform android/aarch64/shared/native_activity -o "$out/refused" 2>&1 || true) | grep -q 'returns a reference to `held`, which does not outlive the call'; then
 	echo "android_jni ok: a local reference that leaves the scope of its thread is refused"
 else
 	echo "FAIL android_jni: a local reference left the scope of its thread"

@@ -12,6 +12,6 @@ for example in counter todo stopwatch shuffle docs; do
 	(cd "$here/$example" && "$compiler" main.evg --machine wasm32 --platform wasm32-web --root "$root" ${CHECK:+--check} -o "$program")
 	node --no-warnings "$root/platforms/wasm32-web/run.mjs" "$program" "$here/$example/script" | cmp - "$here/$example/expected"
 done
-(cd "$here/docs" && "$compiler" doc.evg --root "$root" ${CHECK:+--check} -o "$root/build/html/doc")
+(cd "$here/docs" && "$compiler" doc --root "$root" ${CHECK:+--check} -o "$root/build/html/doc")
 (cd "$root" && build/html/doc examples::html::todo::todo examples/html/todo/message.evg) | cmp - "$here/docs/native"
 echo "html ok"

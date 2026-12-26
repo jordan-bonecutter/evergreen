@@ -34,8 +34,11 @@ There is no project file. Every file with a `fn main` is a program.
 
 - A file is checked in every program that includes it. Programs are looked for
   in the file's directory and the directories above it, up to the one holding
-  `core/prelude.evg` or `.git` (or the root of the file system). A program
-  includes the files its paths (`use a::b::c`, `a::b::c()`) reach.
+  `core/prelude.evg` or `.git` (or the root of the file system), and in the
+  directories below a `main.evg` that hold nested `main.evg` programs rooted
+  there. A `main.evg` program includes its directory's other files and the files
+  its paths (`use a::b::c`, `main::a::b`, `a::b::c()`) reach; any other file
+  with a `fn main` includes only what its paths reach.
 - The first is the file itself if it has a `fn main`, else the nearest
   `main.evg`, else the nearest other program by name. Hover, completion and
   the rest read that one. Its errors are shown before the others are looked

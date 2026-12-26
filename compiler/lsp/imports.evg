@@ -1,14 +1,16 @@
-use directory::evergreen_files_in;
 use lsp::documents::Documents;
-use lsp::mentions::word_end;
 use lsp::mentions::mentions_in;
+use lsp::mentions::word_end;
 use lsp::pairing::Pairing;
 use lsp::reached::Reached;
 use lsp::scan::is_word_byte;
 use lsp::scan::word_position;
-use packages::defines_main;
-use path::join;
-use path::parent;
+use main::directory::evergreen_files_in;
+use main::packages::defines_main;
+use main::path::join;
+use main::path::parent;
+use main::roots::lone_entry;
+use main::roots::program_root;
 use std::fs::is_directory;
 use std::fs::is_file;
 use std::map::HashMap;
@@ -51,13 +53,16 @@ impl Imports {
 	mut method& program_files(path: str) -> Vec(str) {
 		let reached = Reached::new();
 		reached.reach(path);
-		let siblings = self.package_files(parent(path));
-		for i in 0..siblings.len {
-			reached.reach(siblings[i]);
+		if lone_entry(path).len == 0 {
+			let siblings = self.package_files(parent(path));
+			for i in 0..siblings.len {
+				reached.reach(siblings[i]);
+			}
 		}
+		let root = program_root(path);
 		let at: usize = 0;
 		while at < reached.files.len {
-			self.follow(reached.files[at], parent(path), Pairing::LINUX, false, &mut reached);
+			self.follow(reached.files[at], root, Pairing::LINUX, false, &mut reached);
 			at += 1;
 		}
 		reached.files
@@ -202,7 +207,7 @@ impl Imports {
 			top = join(self.home, "platforms");
 			directory = join(top, pairing.platform);
 		}
-		let rest = if is_shared(first) { tail(mention) } else { mention };
+		let rest = if is_shared(first) || first == "main" { tail(mention) } else { mention };
 		while rest.len != 0 && rest != "*" {
 			let found = self.entered(directory, head(rest), top);
 			if found.is_none() {

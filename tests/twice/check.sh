@@ -8,14 +8,14 @@ root=$(cd "$here/../.." && pwd)
 out=$root/build/twice
 rm -rf "$out"
 mkdir -p "$out"
-cp -r "$root/core" "$root/std" "$root/machines" "$root/platforms" "$here"/*.evg "$here/shapes" "$out"
+cp -r "$root/core" "$root/std" "$root/machines" "$root/platforms" "$here"/*.evg "$here/shapes" "$here/link_first" "$out"
 cp -r "$here/calls" "$out/std/calls"
 ln -s shapes "$out/link"
 ln -s std "$out/library"
 cd "$out"
 for home in . "$out"; do
-	for first in shape link; do
-		"$compiler" "${first}_first.evg" --root "$home" --check -o linked
+	for first in main.evg link_first; do
+		"$compiler" "$first" --root "$home" --check -o linked
 		./linked | cmp - "$here/linked.out"
 	done
 	for first in place act; do

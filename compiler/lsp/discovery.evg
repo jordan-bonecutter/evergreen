@@ -1,15 +1,17 @@
-use directory::evergreen_files;
-use directory::evergreen_files_in;
 use lsp::documents::Documents;
 use lsp::imports::Imports;
 use lsp::imports::named;
 use lsp::pairing::Pairing;
 use lsp::root::Root;
 use lsp::root::in_library;
-use options::default_home;
-use packages::defines_main;
-use path::join;
-use path::parent;
+use main::directory::evergreen_files;
+use main::directory::evergreen_files_in;
+use main::options::default_home;
+use main::packages::defines_main;
+use main::path::join;
+use main::path::name;
+use main::path::parent;
+use main::roots::program_root;
 use std::fs::is_directory;
 use std::fs::is_file;
 use std::map::HashMap;
@@ -80,6 +82,7 @@ impl Discovery {
 		let directories = above(path);
 		for i in 0..directories.len {
 			let programs = self.programs_in(directories[i]);
+			nested_in(directories[i], &mut programs);
 			for j in 0..programs.len {
 				if self.reaches(programs[j], path) {
 					self.add(self.program(programs[j]));
@@ -171,8 +174,8 @@ impl Discovery {
 			path: path,
 			kind: Root::PROGRAM,
 			home: self.imports.home,
-			program: parent(path),
-			pairing: self.pairing(&files, parent(path)),
+			program: program_root(path),
+			pairing: self.pairing(&files, program_root(path)),
 			files: files,
 			leads: Vec(str)::new(),
 		}
@@ -267,6 +270,25 @@ fn tell_roots(paths: &Vec(str), documents: &Documents, further: bool) {
 			}
 		}
 		discovery.tell();
+	}
+}
+
+fn nested_in(directory: str, programs: &mut Vec(str)) {
+	let usual = join(directory, "main.evg");
+	if !is_file(usual) {
+		return;
+	}
+	let files = Vec(str)::new();
+	evergreen_files(directory, &mut files);
+	files.sort();
+	for i in 0..files.len {
+		let found = files[i];
+		if name(found) == "main.evg"
+			&& found != usual
+			&& program_root(found) == program_root(usual)
+		{
+			programs.push(found);
+		}
 	}
 }
 

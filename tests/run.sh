@@ -29,7 +29,7 @@ refused() {
 	fi
 }
 prover() {
-	if ! "$1" compiler/prover_test.evg -o "$out/prover" || ! "$out/prover" > /dev/null; then
+	if ! "$1" compiler/prover_test -o "$out/prover" || ! "$out/prover" > /dev/null; then
 		echo "FAIL prover"
 		return 1
 	fi
