@@ -150,10 +150,30 @@ fn luma<D: Depth>(
 	height: usize,
 	out: &mut array(i32, 256),
 ) {
-	let window = Window::fetch(plane, x, y, width, height);
-	let most = plane.most();
 	let w = width.min(16);
 	let h = height.min(16);
+	if fx == 0 && fy == 0 && x >= 0 && y >= 0 && x <= 65536 && y <= 65536 {
+		let left = x.into_usize_trunc();
+		let top = y.into_usize_trunc();
+		if left < plane.width
+			&& plane.width - left >= w
+			&& top < plane.height
+			&& plane.height - top >= h
+		{
+			for j in 0..h {
+				let at = plane.at(left, top + j);
+				for i in 0..w {
+					out[j * 16 + i] = D::value(plane.samples[at + i]);
+				}
+			}
+			return;
+		}
+	}
+	if (fx == 0) != (fy == 0) && straight(plane, x, y, fx, fy, w, h, out) {
+		return;
+	}
+	let window = Window::fetch(plane, x, y, width, height);
+	let most = plane.most();
 	if fx == 0 && fy == 0 {
 		for j in 0..h {
 			for i in 0..w {
@@ -264,6 +284,26 @@ fn chroma_block<D: Depth>(
 			&& top < plane.height
 			&& plane.height - top > h
 		{
+			if fx == 0 && fy == 0 {
+				for j in 0..h {
+					let row = plane.at(left, top + j);
+					for i in 0..w {
+						out[j * 16 + i] = D::value(plane.samples[row + i]);
+					}
+				}
+				return;
+			}
+			if fy == 0 {
+				for j in 0..h {
+					let row = plane.at(left, top + j);
+					for i in 0..w {
+						let a = D::value(plane.samples[row + i]);
+						let b = D::value(plane.samples[row + i + 1]);
+						out[j * 16 + i] = (a_weight * a + b_weight * b + 32) >> 6;
+					}
+				}
+				return;
+			}
 			for j in 0..h {
 				let above = plane.at(left, top + j);
 				let below = plane.at(left, top + j + 1);
@@ -294,4 +334,76 @@ fn chroma_block<D: Depth>(
 			out[j * 16 + i] = (a_weight * a + b_weight * b + c_weight * c + d_weight * d + 32) >> 6;
 		}
 	}
+}
+
+fn straight<D: Depth>(
+	plane: &Plane<D>,
+	x: i64,
+	y: i64,
+	fx: i32,
+	fy: i32,
+	w: usize,
+	h: usize,
+	out: &mut array(i32, 256),
+) -> bool {
+	if x < 2 || y < 2 || x > 65536 || y > 65536 || w > 16 || h > 16 {
+		return false;
+	}
+	let left = (x - 2).into_usize_trunc();
+	let top = (y - 2).into_usize_trunc();
+	if left >= plane.width
+		|| plane.width - left < w + 6
+		|| top >= plane.height
+		|| plane.height - top < h + 6
+	{
+		return false;
+	}
+	let most = plane.most();
+	if fy == 0 {
+		for j in 0..h {
+			let row = plane.at(left, top + 2 + j);
+			for i in 0..w {
+				let at = row + i;
+				let total = D::value(plane.samples[at])
+					- 5 * D::value(plane.samples[at + 1])
+					+ 20 * D::value(plane.samples[at + 2])
+					+ 20 * D::value(plane.samples[at + 3])
+					- 5 * D::value(plane.samples[at + 4])
+					+ D::value(plane.samples[at + 5]);
+				let half = ((total + 16) >> 5).max(0).min(most);
+				out[j * 16 + i] = if fx == 2 {
+					half
+				} else if fx == 1 {
+					(D::value(plane.samples[at + 2]) + half + 1) >> 1
+				} else {
+					(D::value(plane.samples[at + 3]) + half + 1) >> 1
+				};
+			}
+		}
+		return true;
+	}
+	let stride = plane.width;
+	for j in 0..h {
+		for i in 0..w {
+			let at = plane.at(left + 2 + i, top + j);
+			if plane.samples.len - at <= 5 * stride {
+				return false;
+			}
+			let total = D::value(plane.samples[at])
+				- 5 * D::value(plane.samples[at + stride])
+				+ 20 * D::value(plane.samples[at + 2 * stride])
+				+ 20 * D::value(plane.samples[at + 3 * stride])
+				- 5 * D::value(plane.samples[at + 4 * stride])
+				+ D::value(plane.samples[at + 5 * stride]);
+			let half = ((total + 16) >> 5).max(0).min(most);
+			out[j * 16 + i] = if fy == 2 {
+				half
+			} else if fy == 1 {
+				(D::value(plane.samples[at + 2 * stride]) + half + 1) >> 1
+			} else {
+				(D::value(plane.samples[at + 3 * stride]) + half + 1) >> 1
+			};
+		}
+	}
+	true
 }
