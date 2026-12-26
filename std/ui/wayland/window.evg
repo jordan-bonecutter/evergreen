@@ -9,7 +9,10 @@ use std::result::Result;
 use std::time::duration::Nanoseconds;
 use std::time::instant::Instant;
 use std::ui::app::App;
+use std::ui::colour::Colour;
+use std::ui::native::rect::Rect;
 use std::ui::native::software::render;
+use std::ui::native::software::wipe;
 use std::ui::native::stage::Stage;
 use std::ui::wayland::canvas::Canvas;
 use std::ui::wayland::canvas::LARGEST;
@@ -800,8 +803,9 @@ impl<M, A> Window<M, A> {
 		self.stage.tick(now);
 		let width = fitted(self.width, self.scale);
 		let height = fitted(self.height, self.scale);
-		if self.stage.frame(width, height, self.scale.into_f32()) {
-			self.unshown = true;
+		let area = self.stage.repaint(width, height, self.scale.into_f32());
+		if area is Some {
+			self.painted(width, height, area.unwrap());
 		}
 		if !self.unshown {
 			return;
@@ -810,7 +814,7 @@ impl<M, A> Window<M, A> {
 		if canvas is None {
 			return;
 		}
-		self.show(canvas.unwrap(), width, height);
+		self.show(canvas.unwrap());
 	}
 
 	mut method& canvas(width: usize, height: usize) -> Option<usize>
@@ -837,7 +841,7 @@ impl<M, A> Window<M, A> {
 		Option<usize>::Some(self.canvases.len - 1)
 	}
 
-	mut method& show(at: usize, width: usize, height: usize) {
+	mut method& painted(width: usize, height: usize, area: Rect) {
 		if self.image.width != width || self.image.height != height {
 			let made = Image::new(width, height, Format::RGBA);
 			if made is None {
@@ -845,29 +849,34 @@ impl<M, A> Window<M, A> {
 			}
 			self.image = made.unwrap();
 		}
-		for byte in &mut self.image.bytes {
-			*byte = 255;
-		}
+		wipe(&mut self.image, area, Colour::WHITE);
 		render(
 			&mut self.image,
 			&self.stage.batch,
 			&self.stage.glyphs.atlas,
 			&self.stage.list.pictures,
 		);
+		for canvas in &mut self.canvases {
+			canvas.spoil(&area);
+		}
+		self.unshown = true;
+	}
+
+	mut method& show(at: usize) {
 		let found = self.canvases.try_index(at);
 		if found is None {
 			return;
 		}
 		let canvas = found.unwrap();
-		canvas.paint(&self.image);
+		let fresh = canvas.paint(&self.image);
 		canvas.busy = true;
 		self.surface.attach(&canvas.buffer, &mut self.wire);
 		self.surface.set_buffer_scale(self.scale.into_i32_trunc(), &mut self.wire);
 		self.surface.damage_buffer(
-			0,
-			0,
-			width.into_i32_trunc(),
-			height.into_i32_trunc(),
+			fresh.x.into_i32_trunc(),
+			fresh.y.into_i32_trunc(),
+			fresh.width.into_i32_trunc(),
+			fresh.height.into_i32_trunc(),
 			&mut self.wire,
 		);
 		self.waiting = Option<Callback>::Some(self.surface.frame(&mut self.wire));
