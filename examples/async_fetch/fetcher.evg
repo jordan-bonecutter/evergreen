@@ -1,0 +1,68 @@
+use std::epoll::epoll::Epoll;
+use std::async::executor::Executor;
+use std::async::one_of::OneOf;
+use std::async::sleep::Sleep;
+use std::async::sleep::sleep;
+use std::async::timeout::Timeout;
+use std::crc32::crc32;
+use std::env::argument;
+use std::fs::read_file;
+use std::http::fetch::Fetch;
+use std::http::fetch::fetch;
+use std::http::headers::Headers;
+use std::rc::Rc;
+use std::result::Result;
+use std::time::duration::Nanoseconds;
+use std::x509::roots::Roots;
+
+type Job = OneOf<Timeout<Fetch>, Sleep>;
+
+fn tick() -> Job {
+	Job::Right(sleep(Nanoseconds { count: 5000000 }))
+}
+
+fn main() -> Result<(), String> {
+	let link = argument(1).or("");
+	let pem = read_file(argument(2).or("")).or(String::new());
+	let roots = Rc(Roots)::new(Roots::from_pem(pem.as_str()));
+	let range = argument(3).or("");
+	let patience = i64::parse(argument(4).or("30000")).or(30000);
+	let headers = Headers::new();
+	if range.len != 0 {
+		headers.add("Range", "bytes={range}".as_str());
+	}
+	let made = Epoll::new();
+	if made is Err {
+		return Result<(), String>::Err("epoll: {made.error()}");
+	}
+	let executor = Executor<Job, Epoll>::new(made.unwrap());
+	executor.spawn(
+		Job::Left(fetch(link, headers, roots).timeout(Nanoseconds { count: patience * 1000000 }))
+	);
+	executor.spawn(tick());
+	let ticks: usize = 0;
+	while true {
+		let done = executor.next().expect("the fetch is still running");
+		if done is Right {
+			ticks += 1;
+			executor.spawn(tick());
+		} else {
+			let finished = done as Left;
+			if finished is None {
+				return Result<(), String>::Err("timed out after {ticks} ticks");
+			}
+			let fetched = finished.unwrap();
+			if fetched is Err {
+				return Result<(), String>::Err("{fetched.error()} after {ticks} ticks");
+			}
+			let response = fetched.unwrap();
+			let span = response.headers.get("Content-Range").or("none");
+			let body = response.body.as_str();
+			print(
+				"{response.status} {span} {body.len} bytes crc {crc32(body)} after {ticks} ticks\n"
+			);
+			return Result<(), String>::Ok(());
+		}
+	}
+	abort("a loop that never ends was left")
+}
