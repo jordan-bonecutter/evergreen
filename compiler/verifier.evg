@@ -2,6 +2,7 @@ use atom::Atom;
 use borrows::Borrows;
 use builtin;
 use cell::Cell;
+use claimed::Claimed;
 use doubt::Doubt;
 use clause::cast_named;
 use corners::bounded;
@@ -60,6 +61,8 @@ type Verifier = struct {
 	locals: usize;
 	forks: Vec(Fork);
 	assumed: Vec(usize);
+	claimed: Vec(Claimed);
+	changes: usize;
 	known: Vec(usize);
 	loose: Vec(Cell);
 	windows: Vec(Spot);
@@ -151,6 +154,8 @@ impl Verifier {
 			locals: 0,
 			forks: Vec(Fork)::new(),
 			assumed: Vec(usize)::new(),
+			claimed: Vec(Claimed)::new(),
+			changes: 0,
 			known: Vec(usize)::new(),
 			loose: Vec(Cell)::new(),
 			windows: Vec(Spot)::new(),
@@ -502,6 +507,7 @@ impl Verifier {
 		self.wraps.clear();
 		self.vows.clear();
 		self.wiped.clear();
+		self.changes = 0;
 		self.erased = false;
 		self.valued = false;
 		self.itemized = false;
@@ -511,6 +517,7 @@ impl Verifier {
 		self.exposed.clear();
 		self.forks.clear();
 		self.assumed.clear();
+		self.claimed.clear();
 		self.known.clear();
 		self.suspended.clear();
 		self.settled.clear();
@@ -2389,6 +2396,9 @@ impl Verifier {
 	mut method& rewind(mark: usize, assumed: usize, known: usize) {
 		self.prover.rewind(mark);
 		self.assumed.truncate(assumed);
+		while self.claimed.len != 0 && self.claimed.last().assumed >= assumed {
+			self.claimed.pop();
+		}
 		while self.settled.len != 0 && self.settled.last().since >= assumed {
 			self.settled.pop();
 		}
@@ -2564,6 +2574,9 @@ impl Verifier {
 	}
 
 	mut method& forget(region: usize, from: usize, to: usize) {
+		if self.exposed.try_index(region).unwrap().origin.of != 0 {
+			self.changes += 1;
+		}
 		self.wiped.push(Wipe { region: region, from: from, to: to, aimed: false });
 		self.unsettle(region, from, to);
 		let held = self.exposed.try_index(region).unwrap().held;
@@ -3336,6 +3349,9 @@ impl Verifier {
 
 	mut method& write(spot: Spot, ty: usize, term: usize) {
 		let size = self.extent(ty);
+		if self.is_item(spot, ty) {
+			self.changes += 1;
+		}
 		self.overwrite(spot, 0, size, ty);
 		if !self.exposed.try_index(spot.region).unwrap().vague {
 			self.remember(Cell {
@@ -4401,6 +4417,14 @@ impl Verifier {
 				"cannot prove the `{spoken(self.checking)}` at {self.lowering.evaluator.sources.place(inst.at)}",
 				fact,
 			);
+		}
+		if self.probe != 0 && self.prover.quantified(fact) {
+			self.claimed.push(Claimed {
+				fact: fact,
+				at: inst.at,
+				assumed: self.assumed.len,
+				changes: self.changes,
+			});
 		}
 		self.assume(fact);
 	}

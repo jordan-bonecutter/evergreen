@@ -9,16 +9,12 @@ fn knowledge(verifier: &mut Verifier, at: usize) -> String {
 	let terms = Vec(KnownTerm)::new();
 	let slots = verifier.lowering.program.routines.try_index(verifier.current).unwrap().slots.len;
 	for slot in 0..slots {
-		let storage = *verifier.lowering.program.routines
-			.try_index(verifier.current)
-			.unwrap().slots
-			.try_index(slot)
-			.unwrap();
-		if storage.name.len != 0
-			&& storage.at <= at
-			&& !verifier.lives.over(slot, verifier.step)
-			&& latest(verifier, slot, at)
-		{
+		if in_view(verifier, slot, at) {
+			let storage = *verifier.lowering.program.routines
+				.try_index(verifier.current)
+				.unwrap().slots
+				.try_index(slot)
+				.unwrap();
 			gather(
 				verifier,
 				&mut terms,
@@ -29,7 +25,97 @@ fn knowledge(verifier: &mut Verifier, at: usize) -> String {
 			);
 		}
 	}
-	relations(verifier, &terms)
+	let shown = relations(verifier, &terms);
+	item_facts(verifier, &mut shown);
+	for slot in 0..slots {
+		if in_view(verifier, slot, at) {
+			holdings(verifier, &mut shown, slot);
+		}
+	}
+	shown
+}
+
+fn in_view(verifier: &Verifier, slot: usize, at: usize) -> bool {
+	let storage = *verifier.lowering.program.routines
+		.try_index(verifier.current)
+		.unwrap().slots
+		.try_index(slot)
+		.unwrap();
+	storage.name.len != 0
+		&& storage.at <= at
+		&& !verifier.lives.over(slot, verifier.step)
+		&& latest(verifier, slot, at)
+}
+
+fn item_facts(verifier: &mut Verifier, shown: &mut String) {
+	let said = Vec(String)::new();
+	for i in 0..verifier.claimed.len {
+		let claimed = verifier.claimed[i];
+		let file = verifier.lowering.evaluator.sources.file_at(claimed.at);
+		let text = file.text.try_after(claimed.at - file.start).unwrap();
+		let spoken = one_line(text.try_slice(0, proposition_end(text)).unwrap());
+		if claimed.changes == verifier.changes && !said.contains(&spoken) {
+			note(shown, spoken.as_str());
+			said.push(spoken);
+		}
+	}
+}
+
+fn one_line(text: str) -> String {
+	let line = String::new();
+	let gap = false;
+	let trimmed = text.trim();
+	for i in 0..trimmed.len {
+		let byte = trimmed[i];
+		let blank = byte == ' ' || byte == '\t' || byte == '\n';
+		if !blank && gap {
+			line.push(' ');
+		}
+		if !blank {
+			line.push(byte);
+		}
+		gap = blank;
+	}
+	line
+}
+
+fn proposition_end(text: str) -> usize {
+	let depth: usize = 0;
+	let quantified = text.starts_with("forall");
+	for i in 0..text.len {
+		let byte = text[i];
+		if byte == '(' || byte == '[' || byte == '{' && (quantified || depth != 0) {
+			depth += 1;
+		} else if (byte == ')' || byte == ']' || byte == '}') && depth != 0 {
+			depth -= 1;
+			if depth == 0 && byte == '}' && quantified {
+				return i + 1;
+			}
+		} else if depth == 0 && (byte == ',' || byte == ';' || byte == '{' || byte == '\n') {
+			return i;
+		}
+	}
+	text.len
+}
+
+fn holdings(verifier: &mut Verifier, shown: &mut String, slot: usize) {
+	let storage = *verifier.lowering.program.routines
+		.try_index(verifier.current)
+		.unwrap().slots
+		.try_index(slot)
+		.unwrap();
+	let info = *verifier.lowering.evaluator.types.all.try_index(storage.ty).unwrap();
+	if info.kind != TypeInfo::UNION {
+		return;
+	}
+	let term = verifier.member(Spot { region: slot, offset: 0 }, storage.ty);
+	for i in 0..info.count {
+		let member = *verifier.lowering.evaluator.types.members.try_index(info.of + i).unwrap();
+		let code = verifier.code(storage.ty, member);
+		if verifier.prover.prove(verifier.prover.equal(term, code)) {
+			note(shown, "{storage.name} holds a {verifier.lowering.show(member)}".as_str());
+		}
+	}
 }
 
 fn latest(verifier: &Verifier, slot: usize, at: usize) -> bool {

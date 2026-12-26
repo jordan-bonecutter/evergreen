@@ -279,6 +279,21 @@ await check('a module named as a type is an error, and definition and hover go t
   client.change(modules, text);
 });
 
+await check('hover lists the long facts after the short ones: item facts, then what a slot holds', async () => {
+  const facts = `${here}/facts/main.evg`;
+  const text = readFileSync(facts, 'utf8');
+  const done = client.checked();
+  client.open(facts, text);
+  assert.equal(await done, 'verified');
+  const inside = await request(client, 'textDocument/hover', facts, text, 'sum += 1', 1);
+  const known = inside.contents.value.split('known here:\n')[1];
+  const forall = known.indexOf('- `forall(i: Integer) where 0 <= i && i < v.len { v[i] < 10 }`');
+  assert.ok(forall > 0, known);
+  assert.ok(known.indexOf('v.len') < forall, known);
+  const held = await request(client, 'textDocument/hover', facts, text, 'let shown', 5);
+  assert.match(held.contents.value, /- `held holds a \w+`/);
+});
+
 await check('diagnostics follow unsaved edits', async () => {
   const fixed = mainText.replace('fn wrong(x: usize) -> bool {\n\tx + 1', 'fn wrong(x: usize) -> bool {\n\tx == 1').replace('if i <= v.len {', 'if i < v.len {');
   const waiting = settled(client, main, (d) => d.length === 0);
