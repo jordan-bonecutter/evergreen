@@ -1,5 +1,8 @@
 use machine::foreign::*;
 use platform::activity::Activity;
+use platform::doors::JNI;
+use platform::serve::serve;
+use activity::quiet::Quiet;
 use std::jni::any::Any;
 use std::jni::arguments::Arguments;
 use std::jni::arrival::Arrival;
@@ -15,9 +18,8 @@ use std::jni::vm::Vm;
 use std::result::Result;
 use std::ui::android::say::say;
 
-const CREATED: usize = 0;
-const RAN: usize = 1;
-const INVOKED: usize = 2;
+const RAN: usize = JNI;
+const INVOKED: usize = JNI + 1;
 const SHORT: i32 = 0;
 const REQUEST: i32 = 7;
 
@@ -199,14 +201,10 @@ fn posted(env: &const Env, activity: &const Local<Any>) -> Result<String, Thrown
 		.map(fn(second: Returned) -> String { "two runnables" })
 }
 
-fn created(address: usize) {
-	if address == 0 {
-		return;
-	}
-	let activity = Activity::at(address);
+fn created(activity: &const Activity) -> Option<Quiet> {
 	let vm = Vm::of(activity);
 	if vm is None {
-		return;
+		return Option<Quiet>::None();
 	}
 	vm.unwrap().with(fn(env: &const Env) {
 		let this = env.activity(activity);
@@ -219,6 +217,7 @@ fn created(address: usize) {
 			told("posted", posted(env, this.get()));
 		}
 	});
+	Option<Quiet>::None()
 }
 
 fn identity(door: &const Local<Any>) -> Result<String, Thrown> {
@@ -263,11 +262,11 @@ fn invoked() {
 
 fn main() {
 	let entry = entered();
-	if entry == CREATED {
-		created(register_argument(0));
-	} else if entry == RAN {
+	if entry == RAN {
 		ran();
 	} else if entry == INVOKED {
 		invoked();
+	} else {
+		serve(fn(activity: &const Activity) -> Option<Quiet> { created(activity) });
 	}
 }

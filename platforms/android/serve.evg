@@ -1,0 +1,172 @@
+use machine::foreign::*;
+use machine::types::*;
+use platform::activity::Activity;
+use platform::activity_record::ActivityRecord;
+use platform::callbacks::Callbacks;
+use platform::content_rect::ContentRect;
+use platform::doors::*;
+use platform::head::Head;
+use platform::hosting::Host;
+use platform::guest::Guest;
+use platform::input;
+use platform::input_queue::InputQueue;
+use platform::key::Key;
+use platform::lodged::Lodged;
+use platform::looper::Looper;
+use platform::native::Native;
+use platform::window::Window;
+use std::box::Box;
+
+fn install(callbacks: &mut Callbacks) {
+	callbacks.destroyed = door(DESTROYED);
+	callbacks.window_created = door(WINDOW_CREATED);
+	callbacks.window_resized = door(WINDOW_RESIZED);
+	callbacks.window_redraw_needed = door(REDRAW_NEEDED);
+	callbacks.window_destroyed = door(WINDOW_DESTROYED);
+	callbacks.input_queue_created = door(QUEUE_CREATED);
+	callbacks.input_queue_destroyed = door(QUEUE_DESTROYED);
+	callbacks.content_rectangle_changed = door(CONTENT_CHANGED);
+}
+
+fn created<T: Guest, F: CallOnce<&const Activity, Option<T>>>(start: F) by {trustme} {
+	let word = register_argument(0);
+	if entered() != CREATED || word == 0 {
+		return;
+	}
+	let record = word as &mut ActivityRecord;
+	if record.callbacks == 0 {
+		return;
+	}
+	let made = start.call(&Activity { native: word as &const Native<Activity> });
+	if made is None {
+		return;
+	}
+	install(record.callbacks as &mut Callbacks);
+	let id: usize = type_id(T);
+	let key: usize | Key = id;
+	let lodged = Box<Lodged<T>>::new(Lodged<T> {
+		head: Head {
+			key: key as Key,
+			window: Option<Window>::None(),
+			queue: Option<InputQueue>::None(),
+			listening: Vec<isize>::new(),
+			work: Option<isize>::None(),
+			posted: false,
+			ended: false,
+			busy: true,
+		},
+		value: made.unwrap(),
+	}).leak() as usize;
+	record.instance = lodged;
+	let held = lodged as &mut Lodged<T>;
+	held.value.started(lodged as &mut Host);
+	held.head.busy = false;
+}
+
+fn lodging(entry: usize) -> usize by {trustme} {
+	if entry == FRAME {
+		return register_argument(1);
+	}
+	if entry == HEARD || entry == WORKED || entry == INPUT {
+		answer(1);
+		return register_argument(2);
+	}
+	let activity = register_argument(0);
+	if activity == 0 { 0 } else { (activity as &const ActivityRecord).instance }
+}
+
+fn serve<T: Guest, F: CallOnce<&const Activity, Option<T>>>(start: F) by {trustme} {
+	let entry = entered();
+	if entry == CREATED {
+		created<T, F>(start);
+		return;
+	}
+	let word = lodging(entry);
+	if word == 0 || *(word as &const usize) != type_id(T) {
+		return;
+	}
+	let lodged = word as &mut Lodged<T>;
+	let head = &mut lodged.head;
+	if head.busy {
+		return;
+	}
+	head.busy = true;
+	let freed = false;
+	let host = word as &mut Host;
+	let guest = &mut lodged.value;
+	if entry == FRAME {
+		head.posted = false;
+		if head.ended {
+			let gone = Box<Lodged<T>>::adopt(word as owned(Lodged<T>));
+			freed = true;
+		} else {
+			guest.frame(host, register_argument(0).into_u64());
+		}
+	} else if entry == HEARD {
+		guest.heard(host, register_argument(0).into_i32_trunc().into_isize());
+	} else if entry == WORKED {
+		guest.worked(host);
+	} else if entry == INPUT {
+		if head.queue is Some {
+			let queue = head.queue.get();
+			let event = input::next(queue);
+			while event is Some {
+				if !input::pre_dispatch(queue, event.get()) {
+					input::finish(queue, event.get(), guest.touched(host, event.get()));
+				}
+				event = input::next(queue);
+			}
+		}
+	} else if entry == DESTROYED {
+		(register_argument(0) as &mut ActivityRecord).instance = 0;
+		if head.queue is Some {
+			input::detach(head.queue.get());
+			head.queue = Option<InputQueue>::None();
+		}
+		guest.destroyed(host);
+		head.forget();
+		head.window = Option<Window>::None();
+		if head.posted {
+			head.ended = true;
+		} else {
+			let gone = Box<Lodged<T>>::adopt(word as owned(Lodged<T>));
+			freed = true;
+		}
+	} else if entry == WINDOW_CREATED {
+		let window = register_argument(1);
+		if window != 0 {
+			head.window = Option<Window>::Some(Window { native: window as &const Native<Window> });
+			guest.window_created(host);
+		}
+	} else if entry == WINDOW_RESIZED || entry == REDRAW_NEEDED {
+		guest.window_changed(host);
+	} else if entry == WINDOW_DESTROYED {
+		guest.window_destroyed(host);
+		head.window = Option<Window>::None();
+	} else if entry == QUEUE_CREATED {
+		let queue = register_argument(1);
+		let looper = Looper::current();
+		if queue != 0 && looper is Some {
+			if head.queue is Some {
+				input::detach(head.queue.get());
+			}
+			let held = InputQueue { native: queue as &const Native<InputQueue> };
+			input::attach(&held, looper.get(), word);
+			head.queue = Option<InputQueue>::Some(held);
+		}
+	} else if entry == QUEUE_DESTROYED {
+		if head.queue is Some {
+			input::detach(head.queue.get());
+			head.queue = Option<InputQueue>::None();
+		}
+		guest.queue_destroyed(host);
+	} else if entry == CONTENT_CHANGED {
+		let rect = register_argument(1);
+		if rect != 0 {
+			guest.content_changed(host, *(rect as &const ContentRect));
+		}
+	}
+	if !freed {
+		head.busy = false;
+	}
+}

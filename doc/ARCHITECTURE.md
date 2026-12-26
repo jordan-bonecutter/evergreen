@@ -451,6 +451,15 @@ entered while another is open (C calls back during a call to C:
 allocator's storage is one per object and has no lock, so memory is only
 safe from one thread at a time.
 
+On Android `platform::serve::serve<T: Guest>(start)` is that `main`. It owns
+the door numbers (`platform::doors`; Java's natives get the ones from `JNI`
+up) and the activity's callback table, and keeps one record per activity:
+a `Head` (the `type_id` of `T`, a slot for the window and one for the input
+queue, the descriptors it watches, whether a frame is asked) and then the
+`T`. Every callback it asks for carries that record's address, and a record
+is read only when its `type_id` is `T`'s. A handle is a `&const Native<K>`, a
+reference to bytes nobody may touch, so no safe code makes one from a number.
+
 What the compiler needed: `platform::name` falls back as `machine::name`
 did (`Roots` learns where `platforms/` is and `narrows` asks of either
 root, 9 lines), and an operation whose bytes are fixed may take more than 6

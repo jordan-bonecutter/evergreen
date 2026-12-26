@@ -21,6 +21,9 @@ fi
 if freestanding "$out/host" "$here/host.c" "$root/tests/shared/loader.c" "$root/tests/shared/libc.c"; then
 	qemu-aarch64 "$out/host" "$out/libmain.so" | cmp - "$here/expected"
 	echo "android ok: a stand-in for Android written in C loads libmain.so and drives the activity"
+	(cd "$here" && "$compiler" confused.evg --root "$root" --machine aarch64/shared --platform android/aarch64/shared/native_activity ${CHECK:+--check} -o "$out/libconfused.so")
+	qemu-aarch64 "$out/host" "$out/libconfused.so" | cmp - "$here/confused.expected"
+	echo "android ok: a program that serves a second app type never has the first one's record read as the second's"
 else
 	echo "android compiles; not run: no clang, lld or qemu-aarch64"
 fi

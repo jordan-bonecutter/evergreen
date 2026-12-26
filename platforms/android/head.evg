@@ -1,0 +1,97 @@
+use platform::choreographer::Choreographer;
+use platform::choreographer::raw_post_frame;
+use platform::doors::FRAME;
+use platform::doors::HEARD;
+use platform::doors::WORKED;
+use platform::input_queue::InputQueue;
+use platform::key::Key;
+use platform::looper::*;
+use platform::window::Window;
+
+/// What the platform keeps for one activity in front of the app's own state: the type it holds,
+/// one slot per native kind it lends out, and every callback it has asked for with this record's
+/// address. A slot is filled at its kind's "created" event and emptied at its "destroyed" one;
+/// `busy` is set while an event is being handed to the app, which then gets no other.
+type Head = struct {
+	key: Key;
+	window: Option<Window>;
+	queue: Option<InputQueue>;
+	listening: Vec<isize>;
+	work: Option<isize>;
+	posted: bool;
+	ended: bool;
+	busy: bool;
+};
+
+impl Head {
+	mut method& frame() by {trustme} {
+		if self.posted {
+			return;
+		}
+		let found = Choreographer::current();
+		if found is Some {
+			raw_post_frame(address(found.unwrap().native), door(FRAME), address(self));
+			self.posted = true;
+		}
+	}
+
+	mut method& work(descriptor: isize) by {trustme} {
+		let found = Looper::current();
+		if found is Some {
+			let on = found.unwrap();
+			if self.work is Some {
+				on.remove(self.work.take());
+			}
+			raw_add(
+				address(on.native),
+				descriptor,
+				CALLBACK,
+				INPUT_EVENTS,
+				door(WORKED),
+				address(self),
+			);
+			self.work = Option<isize>::Some(descriptor);
+		}
+	}
+
+	mut method& listen(wanted: &const Vec<isize>) by {trustme} {
+		let found = Looper::current();
+		if found is None {
+			return;
+		}
+		let on = found.unwrap();
+		for i in 0..self.listening.len {
+			if !wanted.contains(&self.listening[i]) {
+				on.remove(self.listening[i]);
+			}
+		}
+		for i in 0..wanted.len {
+			if !self.listening.contains(&wanted[i]) {
+				raw_add(
+					address(on.native),
+					wanted[i],
+					CALLBACK,
+					INPUT_EVENTS,
+					door(HEARD),
+					address(self),
+				);
+			}
+		}
+		self.listening = wanted.copy();
+	}
+
+	mut method& forget() {
+		let found = Looper::current();
+		if found is None {
+			return;
+		}
+		let on = found.unwrap();
+		for i in 0..self.listening.len {
+			on.remove(self.listening[i]);
+		}
+		self.listening.clear();
+		if self.work is Some {
+			on.remove(self.work.take());
+		}
+	}
+}

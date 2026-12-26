@@ -1,0 +1,78 @@
+use platform::activity::Activity;
+use platform::configuration::MEDIUM;
+use platform::configuration::density;
+use std::async::future::Future;
+use std::epoll::driven::Driven;
+use std::font::font::Font;
+use std::fs::read_file;
+use std::jni::attachment::Attachment;
+use std::jni::vm::Vm;
+use std::ui::android::outside::Outside;
+use std::ui::android::say::say;
+use std::ui::android::session::Session;
+use std::ui::app::App;
+use std::ui::native::faces::Faces;
+use std::ui::native::loaded::Loaded;
+use std::ui::native::stage::Stage;
+
+const FONTS = "/system/fonts/RobotoStatic-Regular.ttf /system/fonts/Roboto-Regular.ttf /system/fonts/NotoSans-Regular.ttf /system/fonts/DroidSans.ttf";
+
+fn system_font() -> Option<Font> {
+	for path in FONTS.split(' ') {
+		let file = read_file(path);
+		if file is Some {
+			let font = Font::parse(file.unwrap());
+			if font is Some {
+				return font;
+			}
+		}
+	}
+	Option<Font>::None()
+}
+
+/// How an app's `Session` is made when its activity is created: the font, the tasks, the app
+/// itself and the faces and calls it asks the Java side for.
+type Launch<M: Copy, A: App<M> + Outside, F: CallOnce<(), A>> = struct {
+	start: F;
+} where A::Work::Out == M;
+
+impl<M, A, F> CallOnce<&const Activity, Option<Session<M, A>>> for Launch<M, A, F> {
+	method call(activity: &const Activity) -> Option<Session<M, A>> {
+		let font = system_font();
+		if font is None {
+			say("no font\0");
+			return Option<Session<M, A>>::None();
+		}
+		let tasks = Driven<A::Work>::new();
+		if tasks is Err {
+			say("no tasks\0");
+			return Option<Session<M, A>>::None();
+		}
+		let scale = density(activity).into_f32() / MEDIUM.into_f32();
+		let app = self.start.call(());
+		let attachment = Vm::of(activity).and_then(fn(vm: Vm) -> Option<Attachment> {
+			vm.attach()
+		});
+		if attachment is None {
+			say("no Java VM: no faces\0");
+			let stage = Stage<M, A>::new(app, Faces::new(font.unwrap(), Vec<Loaded>::new()));
+			return Option<Session<M, A>>::Some(Session<M, A>::new(stage, tasks.unwrap(), scale));
+		}
+		let java = attachment.get();
+		let this = java.env.activity(activity);
+		let loaded = if this is Some {
+			app.faces(java.vm, &java.env, this.get())
+		} else {
+			Vec<Loaded>::new()
+		};
+		let session = Session<M, A>::new(
+			Stage<M, A>::new(app, Faces::new(font.unwrap(), loaded)),
+			tasks.unwrap(),
+			scale,
+		);
+		if this is Some {
+			session.stage.app.created(java.vm, &java.env, this.get());
+		}
+		Option<Session<M, A>>::Some(session)
+	}
+}
