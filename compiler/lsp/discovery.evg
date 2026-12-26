@@ -3,10 +3,10 @@ use lsp::imports::Imports;
 use lsp::imports::named;
 use lsp::pairing::Pairing;
 use lsp::root::Root;
+use lsp::root::holding;
 use lsp::root::in_library;
 use main::directory::evergreen_files;
 use main::directory::evergreen_files_in;
-use main::options::default_home;
 use main::packages::defines_main;
 use main::path::join;
 use main::path::name;
@@ -23,9 +23,9 @@ type Discovery = struct {
 };
 
 impl Discovery {
-	fn new(home: str, documents: &Documents) -> Self {
+	fn new(homes: Vec(str), documents: &Documents) -> Self {
 		Self {
-			imports: Imports::new(home, documents),
+			imports: Imports::new(homes, documents),
 			programs: HashMap(str, Vec(str))::new(),
 			roots: Vec(Root)::new(),
 		}
@@ -44,7 +44,7 @@ impl Discovery {
 	}
 
 	mut method& first(path: str) -> Root {
-		if in_library(self.imports.home, path) {
+		if in_library(&self.imports.homes, path) {
 			return self.alone(path);
 		}
 		if self.is_program(path) && self.reaches(path, path) {
@@ -67,11 +67,11 @@ impl Discovery {
 	}
 
 	mut method& follow(path: str) {
-		if in_library(self.imports.home, path) {
+		if in_library(&self.imports.homes, path) {
 			self.add(Root {
-				path: join(self.imports.home, "std"),
+				path: join(*self.imports.homes.last(), "std"),
 				kind: Root::LIBRARY,
-				home: self.imports.home,
+				homes: self.imports.homes.copy(),
 				program: "",
 				pairing: self.alone(path).pairing,
 				files: Vec(str)::new(),
@@ -173,7 +173,7 @@ impl Discovery {
 		Root {
 			path: path,
 			kind: Root::PROGRAM,
-			home: self.imports.home,
+			homes: self.imports.homes.copy(),
 			program: program_root(path),
 			pairing: self.pairing(&files, program_root(path)),
 			files: files,
@@ -188,7 +188,7 @@ impl Discovery {
 		Root {
 			path: path,
 			kind: Root::ALONE,
-			home: self.imports.home,
+			homes: self.imports.homes.copy(),
 			program: program,
 			pairing: self.pairing(&files, program),
 			files: files,
@@ -198,7 +198,7 @@ impl Discovery {
 
 	mut method& program_of(path: str) -> str {
 		let best = parent(path);
-		if in_library(self.imports.home, path) {
+		if in_library(&self.imports.homes, path) {
 			return best;
 		}
 		let fewest = self.imports.unknown_in(path, best);
@@ -230,11 +230,11 @@ impl Discovery {
 	}
 
 	mut method& suits(files: &Vec(str), pairing: Pairing) -> bool {
-		let home = self.imports.home;
-		if files.len == 0 || !in_library(home, files[0]) {
+		if files.len == 0 || !in_library(&self.imports.homes, files[0]) {
 			return pairing.machine != Pairing::X86_64_V3;
 		}
 		let path = files[0];
+		let home = holding(&self.imports.homes, path).or("");
 		let directory = "{parent(path)}/";
 		if path.starts_with("{home}/machines/".as_str()) {
 			return "{home}/machines/{pairing.machine}/".as_str().starts_with(directory.as_str());
@@ -247,25 +247,27 @@ impl Discovery {
 }
 
 fn first_root(path: str, documents: &Documents) -> Root {
-	Discovery::new(home_of(path), documents).first(path)
+	Discovery::new(homes_of(path, &documents.homes), documents).first(path)
 }
 
 fn tell_roots(paths: &Vec(str), documents: &Documents, further: bool) {
-	let homes = Vec(str)::new();
+	let groups = Vec(Vec(str))::new();
 	for i in 0..paths.len {
-		homes.push(home_of(paths[i]));
+		let homes = homes_of(paths[i], &documents.homes);
+		if !groups.contains(&homes) {
+			groups.push(homes);
+		}
 	}
-	homes.sort();
-	homes.dedup();
-	for i in 0..homes.len {
-		let discovery = Discovery::new(homes[i], documents);
+	for i in 0..groups.len {
+		let homes = groups.try_index(i).unwrap();
+		let discovery = Discovery::new(homes.copy(), documents);
 		for j in 0..paths.len {
-			if home_of(paths[j]) == homes[i] {
+			if homes_of(paths[j], &documents.homes) == *homes {
 				discovery.lead(paths[j]);
 			}
 		}
 		for j in 0..paths.len {
-			if further && home_of(paths[j]) == homes[i] {
+			if further && homes_of(paths[j], &documents.homes) == *homes {
 				discovery.follow(paths[j]);
 			}
 		}
@@ -315,10 +317,15 @@ fn top_of(path: str) -> str {
 	directory
 }
 
-fn home_of(path: str) -> str {
+fn homes_of(path: str, fallback: &Vec(str)) -> Vec(str) {
 	let directory = parent(path);
 	while directory.len != 0 && !is_file(join(directory, "core/prelude.evg")) {
 		directory = parent(directory);
 	}
-	if directory.len == 0 { default_home() } else { directory }
+	if directory.len == 0 || fallback.contains(&directory) {
+		return fallback.copy();
+	}
+	let homes = Vec(str)::new();
+	homes.push(directory);
+	homes
 }

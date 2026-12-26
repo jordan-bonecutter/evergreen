@@ -3,6 +3,8 @@ use lsp::imports::Imports;
 use lsp::location::Location;
 use lsp::notes::Notes;
 use lsp::root::Root;
+use lsp::root::serving;
+use lsp::root::winning;
 use lsp::scan::scan;
 use main::borrows::Borrows;
 use main::check::Check;
@@ -86,17 +88,25 @@ fn absolute(evaluator: &Evaluator, spot: &Location) -> usize {
 
 fn library_files(root: &Root, documents: &Documents) -> Vec(str) {
 	let all = Vec(str)::new();
-	evergreen_files(join(root.home, "core"), &mut all);
-	evergreen_files(join(root.home, "std"), &mut all);
+	let found = Vec(str)::new();
+	for i in 0..root.homes.len {
+		evergreen_files(join(root.homes[i], "core"), &mut found);
+		evergreen_files(join(root.homes[i], "std"), &mut found);
+	}
+	let all = Vec(str)::new();
+	for i in 0..found.len {
+		if winning(&root.homes, found[i]) {
+			all.push(found[i]);
+		}
+	}
+	let platform = serving(&root.homes, "platforms", root.pairing.platform);
+	let machine = serving(&root.homes, "machines", root.pairing.machine);
 	evergreen_files_in(
-		join(root.home, "platforms/{root.pairing.platform}".leak().as_str()),
+		join(platform, "platforms/{root.pairing.platform}".leak().as_str()),
 		&mut all,
 	);
-	evergreen_files_in(
-		join(root.home, "machines/{root.pairing.machine}".leak().as_str()),
-		&mut all,
-	);
-	Imports::new(root.home, documents).served(&all, root.pairing)
+	evergreen_files_in(join(machine, "machines/{root.pairing.machine}".leak().as_str()), &mut all);
+	Imports::new(root.homes.copy(), documents).served(&all, root.pairing)
 }
 
 fn enclosing(evaluator: &mut Evaluator, spot: &Location) -> Option(usize) {

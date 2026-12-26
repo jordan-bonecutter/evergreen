@@ -385,7 +385,7 @@ share its name with its payload: `Press(Press)`.
 `figure as Circle` takes the payload once the variant is proven, and
 `match &mut figure` binds references. A `match` covers every variant or ends
 in `_`. A variant of constants is a constant, alone, in a struct or an array:
-`const NOWHERE = Shape::Empty();`. `is`, `as` and `match` work on one in ideal
+`const NOWHERE = Shape::Empty();`, and the filler of `[Shape::Empty(); 8]`. `is`, `as` and `match` work on one in ideal
 code too, `array(u8, sides(NOWHERE))`. A payload made at runtime (a `Vec`, a
 `Box`) is refused, and so is a variant whose `make` is written by hand. Another
 type may implement the same variants with
@@ -710,6 +710,13 @@ each prove the fact for that target or sit in an `update` of it, with or
 without an `Rc` in view. So `Counted` is a plain struct with open fields,
 and `bare.count = 1` is rejected. One struct claims a given `shared` type.
 
+A fact may also read along a chain of the struct's own fields that passes
+through `shared` pointers, and then it reads the struct's other fields too:
+`std::font`'s `Part` states `self.start + self.len <= self.file.payload.data.bytes.len`.
+The bytes it reads behind a `shared` are frozen for the whole program: a write
+to them through any `shared`, and a `&volatile` of them, is refused (see
+`doc/LOGIC.md`, "Facts that read through a chain").
+
 Only a number or a boolean is written through a `shared`. A `shared` may
 die only while another remains. The last one is cast back:
 `shared(T) as owned(T)` is the obligation `share_count == 1`. This is
@@ -908,6 +915,21 @@ impl<T> Cursor<T> where writable(Self) {
 A `&T` result into a struct with facts is checked like a `&mut`: the facts
 must hold whatever the caller writes there, and such a reference is returned
 at once or kept as a `&const`.
+
+A value may refer to itself: `x.a = Option(&const Foo)::Some(&x);`. Such a
+value cannot be moved, dropped while something reads through the
+reference, or outlived by what holds it. Nothing marks it: this is told
+per value, from its borrows:
+
+```
+`x` refers to `x`, whose storage has been moved, dropped, reallocated or freed
+this returns a reference to `x`, which does not outlive the call
+a reference to `w` is stored through `y`, but `w` does not outlive the call
+```
+
+A copy of a `Copy` one is a new value whose reference still points at the
+original, and sees its writes. Self-reference that must last lives in a
+pool, `std::arena::Arena`, with proven keys.
 
 A `&` is read-only all the way down. A `&mut` behind a `&` can be read
 through, but not written through or copied out.
@@ -1162,7 +1184,9 @@ first, then the directory's module, then the prelude.
 
 `evergreen DIRECTORY` compiles `DIRECTORY/main.evg`. `evergreen mod init` starts
 a program in the current directory: it writes a `main.evg` whose `main` returns
-`Result<(), String>`, and refuses when one is already there.
+`Result<(), String>`, and refuses when one is already there. `evergreen build
+DIRECTORY` is the same as `evergreen DIRECTORY`; any other word that is not a
+file or directory is an unknown command.
 
 Items are `type Name = ...;`, `const NAME = ...;`, `fn`, `ideal fn` and
 `impl Name { ... }`. In running code `const PIECES: u8 = 200;` is a `u8`, as is
@@ -1220,6 +1244,38 @@ method too, so a type can share templates:
 ```evg
 const format = integer_formatter(Self);
 ```
+
+### Installing
+
+`tools/install.sh` builds the compiler and the language server and copies them
+to `~/.local/bin/evg` and `~/.local/bin/evergreen-lsp` (`EVG_BIN` names another
+directory). Each carries `core`, `std`, `machines` and `platforms` inside
+itself, so those two files are the whole install.
+
+The compiler takes its library from, in order: each `--root DIR`, each
+directory of the colon-separated `EVG_ROOT` variable, the checkout of the path it was run by (`build/stage2`), the current
+directory when it is a checkout, the checkout its binary really lives in (after
+symbolic links), and last the library it carries, whose files print as
+`<evg>/std/...`. It stops at the first that holds a library
+(`core/prelude.evg`); the directories before it are overlays. A project kept
+outside the checkout supplies only its own modules, say `std/kernel/` and
+`platforms/x86_64-pc/`, with `--root ~/os` (or `EVG_ROOT=~/os`) and takes
+everything else from the library below it.
+
+The roots join under `core/`, `std/`, `machines/` and `platforms/`: each name
+there, a file `name.evg` or a directory `name/`, comes from the first root that
+has it, and a directory comes whole. When an overlay has `std/kernel/a.evg` and
+the library has `std/kernel/b.evg`, `std::kernel` is the overlay's directory
+and holds no `b.evg`. A name present in two roots is not an error: the first
+hides the rest. A machine or platform comes whole from the first root holding
+its top directory (`machines/x86_64/` for `--machine x86_64/v3`). A compiler
+that finds no library and carries none says to pass `--root` or set `EVG_ROOT`;
+a `--root` or `EVG_ROOT` entry that is not a directory is refused. The language server looks first for a checkout above the file it is
+given, then in the same order (overlays included), and writes the library it carries out to
+`~/.cache/evg/library-ID/` (or under `EVG_CACHE`) so go to definition opens
+real files. `verify.sh` builds `compiler/bundler/`, which packs the library
+into `build/library.bundle`, and `--bundle FILE` appends it to the compiler
+being built.
 
 ## Statements
 

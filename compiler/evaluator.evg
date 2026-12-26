@@ -8,7 +8,6 @@ use builtins::writes;
 use closure::Closure;
 use declaration::Declaration;
 use declared::Declared;
-use directory::evergreen_files_in;
 use doc_comment::DocComment;
 use encode::encode;
 use field::Field;
@@ -47,9 +46,6 @@ use slot::Slot;
 use spelling::Spelling;
 use sources::Sources;
 use span::Span;
-use std::fs::is_directory;
-use std::fs::is_file;
-use std::fs::read_file;
 use std::map::HashMap;
 use std::mem::replace;
 use token::Token;
@@ -111,6 +107,7 @@ type Evaluator = struct {
 	flow: usize;
 	returned: Value;
 	tentative: bool;
+	filling: bool;
 	carrying: usize;
 	keeping: bool;
 	expected: usize;
@@ -180,6 +177,7 @@ impl Evaluator {
 			flow: flow::NEXT,
 			returned: Value::unit(),
 			tentative: false,
+			filling: false,
 			carrying: 0,
 			keeping: false,
 			expected: 0,
@@ -369,7 +367,7 @@ impl Evaluator {
 		if found.is_some() {
 			return *found.unwrap();
 		}
-		let place = real(path);
+		let place = self.roots.located(path);
 		let known = self.modules.get(&place);
 		let scope = if known.is_some() { *known.unwrap() } else { self.parsed(path, at) };
 		self.modules.insert(path, scope);
@@ -408,22 +406,29 @@ impl Evaluator {
 		let directory = home;
 		let more = true;
 		while more {
-			let listed = if directory.len == 0 { "." } else { directory };
-			let found = Vec(str)::new();
-			consumed("folder", listed);
-			evergreen_files_in(listed, &mut found);
-			found.sort();
-			for i in 0..found.len {
-				let name = found[i].after(usize::min(listed.len + 1, found[i].len));
-				if !named.contains(&name) {
-					named.insert(name, true);
-					files.push(join(directory, name));
-				}
+			let shelves = self.roots.shelves(directory);
+			for i in 0..shelves.len {
+				self.shelf_files(shelves[i], &mut named, &mut files);
 			}
 			more = self.roots.narrows(directory);
 			directory = parent(directory);
 		}
 		files
+	}
+
+	method& shelf_files(shelf: str, named: &mut HashMap(str, bool), files: &mut Vec(str)) {
+		let listed = if shelf.len == 0 { "." } else { shelf };
+		let found = Vec(str)::new();
+		consumed("folder", listed);
+		self.roots.files_in(listed, &mut found);
+		found.sort();
+		for i in 0..found.len {
+			let name = found[i].after(usize::min(listed.len + 1, found[i].len));
+			if !named.contains(&name) {
+				named.insert(name, true);
+				files.push(join(shelf, name));
+			}
+		}
 	}
 
 	mut method& declare(package: usize, scope: usize) {
@@ -657,11 +662,11 @@ impl Evaluator {
 		if unsaved.is_some() {
 			return *unsaved.unwrap();
 		}
-		let file = read_file(path);
+		let file = self.roots.text(path);
 		if file.is_none() {
 			self.fail(at, "cannot read {path}");
 		}
-		file.unwrap().leak().as_str()
+		file.unwrap()
 	}
 
 	mut method& member(scope: usize, name: str, at: usize) -> Option(Value) {
@@ -1391,7 +1396,7 @@ impl Evaluator {
 			);
 		}
 		let directory = join(self.roots.program, "main");
-		if is_directory(directory) {
+		if self.roots.has_folder(directory) {
 			self.fail(
 				at,
 				"`main` names the root package, so the directory {directory} can never be reached: rename it",
@@ -1453,15 +1458,21 @@ impl Evaluator {
 	}
 
 	mut method& enter(directory: str, name: str, at: usize) -> Option(Value) {
-		let inner = join(directory, name);
-		let file = "{inner}.evg".leak().as_str();
-		consumed("probe", file);
-		consumed("probe", inner);
-		if self.modules.contains(&file) || self.unsaved.contains(&file) || is_file(file) {
-			return Option(Value)::Some(Value::module(self.load(file, at)));
-		}
-		if is_directory(inner) {
-			return Option(Value)::Some(Value::directory(inner));
+		let shelves = self.roots.shelves(directory);
+		for i in 0..shelves.len {
+			let inner = join(shelves[i], name);
+			let file = "{inner}.evg".leak().as_str();
+			consumed("probe", file);
+			consumed("probe", inner);
+			if self.modules.contains(&file)
+				|| self.unsaved.contains(&file)
+				|| self.roots.has_file(file)
+			{
+				return Option(Value)::Some(Value::module(self.load(file, at)));
+			}
+			if self.roots.has_folder(inner) {
+				return Option(Value)::Some(Value::directory(inner));
+			}
 		}
 		if self.roots.narrows(directory) {
 			return self.enter(parent(directory), name, at);
@@ -2832,7 +2843,7 @@ impl Evaluator {
 
 	mut method& prelude_scope(at: usize) -> usize {
 		if self.prelude == 0 {
-			self.prelude = self.load("{self.roots.core}/prelude.evg".leak().as_str(), at);
+			self.prelude = self.load(self.roots.file_in(self.roots.core, "prelude.evg"), at);
 		}
 		self.prelude
 	}
@@ -3003,8 +3014,79 @@ impl Evaluator {
 					self.types.all.try_index(pointer).unwrap().claim = id;
 					self.types.claimed.push(pointer);
 				}
+			} else if self.crosses(id, Fact::of(&self.tree.expect(node, FACT)).value) {
+				self.types.chained.push(id);
+				return;
 			}
 		}
+	}
+
+	mut method& crosses(id: usize, node: usize) -> bool {
+		let found = *self.tree.nodes.try_index(node).unwrap();
+		let kind = found.kind;
+		if kind == FIELD {
+			let crossed = false;
+			return (self.chained_type(id, node, &mut crossed) != 0 && crossed)
+				|| self.crosses(id, Access::of(&found).base);
+		}
+		if kind == BINARY {
+			let binary = Binary::of(&found);
+			return self.crosses(id, binary.left) || self.crosses(id, binary.right);
+		}
+		if kind == INDEX {
+			let index = Index::of(&found);
+			return self.crosses(id, index.base) || self.crosses(id, index.index);
+		}
+		if kind == FORALL {
+			let all = Forall::of(&found);
+			return self.crosses(id, all.guard) || self.crosses(id, all.body);
+		}
+		if kind == CALL {
+			let call = Call::of(&found);
+			for i in 0..self.tree.count(call.arguments) {
+				if self.crosses(id, self.binding(call.arguments, i).value) {
+					return true;
+				}
+			}
+			return false;
+		}
+		if kind == UNARY {
+			return self.crosses(id, Unary::of(&found).operand);
+		}
+		if kind == CAST {
+			return self.crosses(id, Cast::of(&found).value);
+		}
+		false
+	}
+
+	mut method& chained_type(id: usize, node: usize, crossed: &mut bool) -> usize {
+		let found = *self.tree.nodes.try_index(node).unwrap();
+		if found.kind == NAME {
+			return if Named::of(&found).name == "self" { id } else { 0 };
+		}
+		if found.kind != FIELD {
+			return 0;
+		}
+		let access = Access::of(&found);
+		let base = self.chained_type(id, access.base, crossed);
+		if base == 0 {
+			return 0;
+		}
+		let holder = base;
+		if self.types.all.try_index(base).unwrap().kind == TypeInfo::SHARED {
+			holder = self.types.all.try_index(base).unwrap().of;
+			*crossed = true;
+		}
+		if self.types.all.try_index(holder).unwrap().kind != TypeInfo::STRUCT {
+			return 0;
+		}
+		let fields = self.fields(holder, 0);
+		for i in 0..fields.count {
+			if self.types.field(fields, i).name == access.name {
+				return self.types.field(fields, i).ty;
+			}
+		}
+		0
 	}
 
 	mut method& through(id: usize, value: usize) -> Option(Field) {
@@ -4743,7 +4825,12 @@ impl Evaluator {
 	}
 
 	mut method& path(node: usize, access: Access, scope: usize, at: usize) -> Value {
-		let base = self.eval(access.base, scope);
+		let head = *self.tree.nodes.try_index(access.base).unwrap();
+		let base = if head.kind == NAME && Named::of(&head).name == "main" {
+			self.root_package(at)
+		} else {
+			self.eval(access.base, scope)
+		};
 		self.seeking = scope;
 		if base.kind == Value::FUNCTION {
 			base = self.plain(base, at);
@@ -5032,7 +5119,9 @@ impl Evaluator {
 		if !self.tree.declarations
 			.try_index(self.functions.try_index(callee.id()).unwrap().declaration)
 			.unwrap().ideal {
-			return if self.tentative || variants::literal(self, callee.id()).is_none() {
+			return if (self.tentative && !self.filling)
+				|| variants::literal(self, callee.id()).is_none()
+			{
 				self.actual(at)
 			} else {
 				variants::made(self, callee.id(), call.arguments, scope, at)

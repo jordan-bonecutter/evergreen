@@ -24,6 +24,7 @@ type Nonzero = struct {
 	width: usize;
 	height: usize;
 	shapes: usize;
+	odd: bool;
 	edges: Vec<Edge>;
 	near: Vec<Edge>;
 	crossings: Vec<Crossing>;
@@ -39,6 +40,7 @@ impl Nonzero {
 			width: 0,
 			height: 0,
 			shapes: 0,
+			odd: false,
 			edges: Vec<Edge>::new(),
 			near: Vec<Edge>::new(),
 			crossings: Vec<Crossing>::new(),
@@ -56,9 +58,18 @@ impl Nonzero {
 			self.height = height;
 		}
 		self.shapes = 0;
+		self.odd = false;
 		self.edges.clear();
 		refill<f32>(&mut self.cells, 0.0, width * height);
 		true
+	}
+
+	mut method& even_odd() {
+		self.odd = true;
+	}
+
+	method& covers(winding: i32) -> bool {
+		if self.odd { winding % 2 != 0 } else { winding != 0 }
 	}
 
 	mut method& shape() {
@@ -127,12 +138,12 @@ impl Nonzero {
 			let was = self.windings[crossing.shape];
 			let now = was + crossing.rise;
 			self.windings[crossing.shape] = now;
-			if was == 0 && now != 0 {
+			if !self.covers(was) && self.covers(now) {
 				if inside == 0 {
 					start = crossing.x;
 				}
 				inside += 1;
-			} else if was != 0 && now == 0 && inside > 0 {
+			} else if self.covers(was) && !self.covers(now) && inside > 0 {
 				inside -= 1;
 				if inside == 0 {
 					self.span(row, start, crossing.x);

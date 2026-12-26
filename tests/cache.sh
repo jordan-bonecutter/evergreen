@@ -39,7 +39,7 @@ cache_setup() {
 	EVG_TEST_ID=$({
 		echo 1
 		cache_compiler "$2"
-		echo "windows=${EVG_WINDOWS-} online=${EVG_ONLINE-} audio=${EVG_AUDIO-}"
+		echo "windows=${EVG_WINDOWS-} online=${EVG_ONLINE-} audio=${EVG_AUDIO-} roots=${EVG_ROOT-}"
 	} | sha256sum | cut -c1-64)
 	export EVG_TEST_ID
 }
@@ -60,10 +60,6 @@ cache_count() {
 	fi
 }
 
-cache_known() {
-	[ -n "${cache_hashes[$1]+set}" ] && [ ! "$1" -nt "$EVG_TEST_SINCE" ]
-}
-
 cache_learn() {
 	local line
 	[ "$#" = 0 ] && return
@@ -72,19 +68,27 @@ cache_learn() {
 	done < <(sha256sum -- "$@")
 }
 
-cache_folder() {
-	local sources=("$1"/*.evg) each
-	if [ -n "${cache_folders[$1]+set}" ] && [ ! "$1" -nt "$EVG_TEST_SINCE" ]; then
-		for each in "${sources[@]}"; do
+cache_settled() {
+	local held=() each
+	for each; do
+		if [ -n "${cache_folders[$each]+set}" ]; then
 			if [ "$each" -nt "$EVG_TEST_SINCE" ]; then
-				unset "cache_folders[$1]"
-				break
+				unset "cache_folders[$each]"
+			else
+				held+=("$each")
 			fi
-		done
-	else
-		unset "cache_folders[$1]"
-	fi
+		fi
+	done
+	[ "${#held[@]}" = 0 ] && return
+	while read -r each; do
+		unset "cache_folders[$each]"
+	done < <(find -L "${held[@]}" -mindepth 1 -maxdepth 1 -name '*.evg' -newer "$EVG_TEST_SINCE" -printf '%H\n')
+}
+
+cache_folder() {
+	local sources
 	if [ -z "${cache_folders[$1]+set}" ]; then
+		sources=("$1"/*.evg)
 		cache_folders[$1]=
 		if [ -e "${sources[0]}" ]; then
 			cache_folders[$1]=$(grep -L '^fn main(' -- "${sources[@]}" 2>&1)
@@ -127,16 +131,22 @@ cache_tool() {
 }
 
 cache_digest() {
-	local lines=() line kind path files=() text=$1$'\n'
+	local lines=() line kind path files=() folders=() text=$1$'\n'
 	[ "$PWD" = "$EVG_TEST_ROOT" ] || return 1
 	mapfile -t lines
 	for line in "${lines[@]}"; do
-		path=${line#file }
-		if [ "$path" != "$line" ] && [ -f "$path" ] && ! cache_known "$path"; then
-			files+=("$path")
-		fi
+		case $line in
+		"file "*)
+			path=${line#file }
+			if [ -f "$path" ] && { [ -z "${cache_hashes[$path]+set}" ] || [ "$path" -nt "$EVG_TEST_SINCE" ]; }; then
+				files+=("$path")
+			fi
+			;;
+		"folder "*) folders+=("${line#folder }") ;;
+		esac
 	done
 	cache_learn "${files[@]}"
+	cache_settled "${folders[@]}"
 	for line in "${lines[@]}"; do
 		kind=${line%% *}
 		path=${line#* }
@@ -173,16 +183,24 @@ cache_digest() {
 }
 
 cache_normal() {
-	local kinds=() paths=() kind path i=0
-	while read -r kind path; do
-		kinds+=("$kind")
-		paths+=("$path")
-	done
-	[ "${#paths[@]}" = 0 ] && return
-	printf '%s\0' "${paths[@]}" | xargs -0 realpath -ms --relative-base="$EVG_TEST_ROOT" -- | while read -r path; do
-		echo "${kinds[$i]} $path"
-		i=$((i + 1))
-	done
+	sort -u | awk -v root="$EVG_TEST_ROOT" '{
+		kind = $1
+		path = substr($0, length(kind) + 2)
+		if (substr(path, 1, 1) != "/") path = root "/" path
+		n = split(path, parts, "/")
+		depth = 0
+		for (i = 1; i <= n; i++) {
+			if (parts[i] == "" || parts[i] == ".") continue
+			if (parts[i] == "..") { if (depth > 0) depth--; continue }
+			kept[++depth] = parts[i]
+		}
+		out = ""
+		for (i = 1; i <= depth; i++) out = out "/" kept[i]
+		if (out == "") out = "/"
+		if (out == root) out = "."
+		else if (substr(out, 1, length(root) + 1) == root "/") out = substr(out, length(root) + 2)
+		print kind " " out
+	}'
 }
 
 cache_fresh() {
@@ -192,6 +210,16 @@ cache_fresh() {
 			return 1
 		fi
 	done < "$2"
+}
+
+cache_timed() {
+	local cache_label=$1 cache_start=$EPOCHREALTIME cache_status=0
+	shift
+	"$@" || cache_status=$?
+	if [ -n "${EVG_TEST_TIMES:-}" ]; then
+		printf '%s\t%s\t%s\n' "$cache_start" "$EPOCHREALTIME" "$cache_label" >> "$EVG_TEST_TIMES"
+	fi
+	return "$cache_status"
 }
 
 cached() {
@@ -204,7 +232,7 @@ cached() {
 	shift
 	if [ -z "${EVG_TEST_CACHE:-}" ]; then
 		cache_count run
-		"$@"
+		cache_timed "$name" "$@"
 		return
 	fi
 	local action manifests manifest
@@ -228,7 +256,7 @@ cached() {
 	heard=$(mktemp "$EVG_TEST_CACHE/heard/XXXXXXXX")
 	: > "$heard.since"
 	export EVG_INPUTS=$heard
-	"$@" || status=$?
+	cache_timed "$name" "$@" || status=$?
 	unset EVG_INPUTS
 	cache_count run
 	if [ "$status" != 0 ]; then
@@ -258,7 +286,7 @@ cached_script() {
 	line=$(grep -m1 '^# inputs:' "$script" || true)
 	if [ -z "$line" ]; then
 		cache_count run
-		"${@:2}"
+		cache_timed "$script" "${@:2}"
 		return
 	fi
 	read -ra words <<< "${line#*:}"

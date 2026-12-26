@@ -1,0 +1,79 @@
+use std::box::Box;
+use std::mem::forget;
+use std::mem::replace;
+
+type Frame = struct {
+	memory: owned(array(u64, 8));
+} impl {
+	fn new() -> Self {
+		Self { memory: Box<array(u64, 8)>::new([0; 8]).leak() }
+	}
+
+	method drop() {
+		let gone = Box<array(u64, 8)>::adopt(self.memory);
+	}
+};
+
+type Table = struct {
+	entries: array(u64, 8);
+	flags: array(u64, 8);
+	held: array(Option<Frame>, 8);
+} where {
+	fact mapped = forall(i: Integer) where 0 <= i && i < 8 {
+		(self.held[i] is None && self.entries[i] == 0)
+			|| (self.held[i] is Some
+				&& self.entries[i]
+					== address(&*(self.held[i].payload as Frame).memory).into_u64() + self.flags[i])
+	};
+	fact allowed = forall(i: Integer) where 0 <= i && i < 8 {
+		self.flags[i] == 3 || self.flags[i] == 9223372036854775811
+	};
+};
+
+fn fresh() -> Table {
+	Table { entries: [0; 8], flags: [5; 8], held: [Option<Frame>::None(); 8] }
+}
+
+fn map(table: &mut Table, at: usize, frame: Frame, writable: bool) -> Option<Frame>
+	where at < 8 && address(&*frame.memory) < 0x100000000
+{
+	let flag: u64 = 3;
+	if writable {
+		flag = 9223372036854775811;
+	}
+	update table.mapped with {
+		table.held[at] is Some;
+		table.entries[at]
+			== address(&*(table.held[at].payload as Frame).memory).into_u64() + table.flags[at];
+	} by {
+		let home = address(&*frame.memory).into_u64();
+		let old = replace(Option<Frame>)(&mut table.held[at], Option<Frame>::Some(frame));
+		table.flags[at] = flag;
+		table.entries[at] = home + flag;
+		old
+	}
+}
+
+fn unmap(table: &mut Table, at: usize) -> Option<Frame> where at < 8 {
+	update table.mapped with {
+		table.held[at] is None;
+		table.entries[at] == 0;
+	} by {
+		let old = replace(Option<Frame>)(&mut table.held[at], Option<Frame>::None());
+		table.entries[at] = 0;
+		old
+	}
+}
+
+fn main() {
+	let table = fresh();
+	let frame = Frame::new();
+	let low = address(&*frame.memory) < 0x100000000;
+	if low {
+		forget(Option<Frame>)(map(&mut table, 5, frame, true));
+		let back = unmap(&mut table, 5);
+		print("returned {back.is_some()}, entry {table.entries[5]}\n");
+	} else {
+		print("returned true, entry 0\n");
+	}
+}

@@ -11,13 +11,15 @@ mkdir -p build/wasm
 commit=$(git diff --quiet 2>/dev/null && git diff --cached --quiet 2>/dev/null && git rev-parse HEAD 2>/dev/null | cut -c1-32 || true)
 ./seed/target/release/seed compiler/main.evg --stamp $commit -o build/stage1
 rm -f build/*.proofs build/aarch64/*.proofs
-./build/stage1 compiler/main.evg --stamp $commit -o build/stage2
-./build/stage2 compiler/main.evg --stamp $commit --check -o build/stage3
+./build/stage1 compiler/bundler -o build/bundler
+./build/bundler . build/library.bundle
+./build/stage1 compiler/main.evg --bundle build/library.bundle --stamp $commit -o build/stage2
+./build/stage2 compiler/main.evg --bundle build/library.bundle --stamp $commit --check -o build/stage3
 cmp build/stage2 build/stage3
 echo "fixed point"
 source tests/cache.sh
 cache_setup "$all" build/stage2
-./build/stage2 compiler/lsp --check -o build/evergreen-lsp.next
+./build/stage2 compiler/lsp --bundle build/library.bundle --check -o build/evergreen-lsp.next
 mv build/evergreen-lsp.next build/evergreen-lsp
 editor() {
 	env -u EVG_INPUTS node editor/test/lsp.test.mjs build/evergreen-lsp &&
@@ -50,7 +52,7 @@ for source in tests/*.evg; do
 	cached "wasm/$name" "file tests/$name.out" "glob platforms/wasm32-wasi/*.mjs" "tool node" -- wasm "$name"
 done
 echo "wasm tests pass"
-for check in shared net main zone process twice ios returnof_std module_where ml_dsa; do
+for check in shared net main root zone process twice ios returnof_std module_where ml_dsa; do
 	cached_script "tests/$check/check.sh" bash "tests/$check/check.sh" "$PWD/build/stage2"
 done
 lacking=
@@ -91,7 +93,7 @@ for day in aoc/2025/day[0-9][0-9]; do
 done
 compiler() {
 	./build/stage2 compiler/main.evg --machine aarch64 --platform android/aarch64 --check -o build/aarch64/evergreen &&
-		"$1" build/aarch64/evergreen compiler/main.evg --root "$PWD" --stamp $2 -o build/aarch64/stage2 &&
+		"$1" build/aarch64/evergreen compiler/main.evg --root "$PWD" --bundle build/library.bundle --stamp $2 -o build/aarch64/stage2 &&
 		cmp build/aarch64/stage2 build/stage2
 }
 if [ -n "$arm" ]; then

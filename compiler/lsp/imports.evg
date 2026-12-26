@@ -3,6 +3,7 @@ use lsp::mentions::mentions_in;
 use lsp::mentions::word_end;
 use lsp::pairing::Pairing;
 use lsp::reached::Reached;
+use lsp::root::serving;
 use lsp::scan::is_word_byte;
 use lsp::scan::word_position;
 use main::directory::evergreen_files_in;
@@ -18,7 +19,7 @@ use std::map::HashMap;
 const SEPARATOR = "::";
 
 type Imports = struct {
-	home: str;
+	homes: Vec(str);
 	documents: Documents;
 	texts: HashMap(str, str);
 	mentions: HashMap(str, Vec(str));
@@ -28,9 +29,9 @@ type Imports = struct {
 };
 
 impl Imports {
-	fn new(home: str, documents: &Documents) -> Self {
+	fn new(homes: Vec(str), documents: &Documents) -> Self {
 		Self {
-			home: home,
+			homes: homes,
 			documents: documents.copy(),
 			texts: HashMap(str, str)::new(),
 			mentions: HashMap(str, Vec(str))::new(),
@@ -74,7 +75,7 @@ impl Imports {
 			reached.reach(files[i]);
 		}
 		let own = reached.files.len;
-		reached.reach(join(self.home, "core/prelude.evg"));
+		reached.reach(self.library_file("core/prelude.evg"));
 		let at: usize = 0;
 		while at < reached.files.len {
 			let from = if at < own { program } else { "" };
@@ -171,9 +172,7 @@ impl Imports {
 				}
 			}
 		}
-		if path.starts_with("{self.home}/platforms/".as_str())
-			&& named(&reached.lacking, "machine::") > before
-		{
+		if self.in_platforms(path) && named(&reached.lacking, "machine::") > before {
 			reached.lack("platform::{path}".leak().as_str());
 		}
 	}
@@ -199,19 +198,19 @@ impl Imports {
 		let directory = program;
 		let top = "";
 		if first == "core" || first == "std" {
-			directory = join(self.home, first);
+			directory = join(*self.homes.try_index(0).unwrap(), first);
 		} else if first == "machine" {
-			top = join(self.home, "machines");
+			top = join(serving(&self.homes, "machines", pairing.machine), "machines");
 			directory = join(top, pairing.machine);
 		} else if first == "platform" {
-			top = join(self.home, "platforms");
+			top = join(serving(&self.homes, "platforms", pairing.platform), "platforms");
 			directory = join(top, pairing.platform);
 		}
 		let rest = if is_shared(first) || first == "main" { tail(mention) } else { mention };
 		while rest.len != 0 && rest != "*" {
-			let found = self.entered(directory, head(rest), top);
+			let found = self.looked(directory, head(rest), top);
 			if found.is_none() {
-				let item = self.item_file(directory, head(rest), top);
+				let item = self.looked_item(directory, head(rest), top);
 				if item.is_some() {
 					reached.reach(item.unwrap());
 					return;
@@ -237,6 +236,67 @@ impl Imports {
 				return;
 			}
 		}
+	}
+
+	method& shelves(directory: str) -> Vec(str) {
+		let shelves = Vec(str)::new();
+		let lead = *self.homes.try_index(0).unwrap();
+		let top = if directory == join(lead, "core") {
+			"core"
+		} else if directory == join(lead, "std") {
+			"std"
+		} else {
+			""
+		};
+		if top.len == 0 {
+			shelves.push(directory);
+			return shelves;
+		}
+		for i in 0..self.homes.len {
+			shelves.push(join(self.homes[i], top));
+		}
+		shelves
+	}
+
+	mut method& looked(directory: str, name: str, top: str) -> Option(str) {
+		let shelves = self.shelves(directory);
+		for i in 0..shelves.len {
+			let found = self.entered(shelves[i], name, top);
+			if found.is_some() {
+				return found;
+			}
+		}
+		Option(str)::None()
+	}
+
+	mut method& looked_item(directory: str, name: str, top: str) -> Option(str) {
+		let shelves = self.shelves(directory);
+		for i in 0..shelves.len {
+			let found = self.item_file(shelves[i], name, top);
+			if found.is_some() {
+				return found;
+			}
+		}
+		Option(str)::None()
+	}
+
+	method& library_file(name: str) -> str {
+		for i in 0..self.homes.len {
+			let file = join(self.homes[i], name);
+			if self.documents.text(file).is_some() || is_file(file) {
+				return file;
+			}
+		}
+		join(*self.homes.last(), name)
+	}
+
+	method& in_platforms(path: str) -> bool {
+		for i in 0..self.homes.len {
+			if path.starts_with("{self.homes[i]}/platforms/".as_str()) {
+				return true;
+			}
+		}
+		false
 	}
 
 	mut method& package_files(directory: str) -> Vec(str) {
