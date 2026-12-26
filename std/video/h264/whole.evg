@@ -15,13 +15,13 @@ fn whole_clip(value: i32, most: i32) -> i32 {
 fn whole_dc(edges: &Edges, size: i32, shift: i32, x: i32, y: i32, chroma: bool) -> i32 {
 	let above: i32 = 0;
 	let beside: i32 = 0;
-	let across = if chroma { x & 4 } else { 0 };
-	let down = if chroma { y & 4 } else { 0 };
+	let across = if chroma { x } else { 0 };
+	let down = if chroma { y } else { 0 };
 	for at in 0..size {
 		above += whole_top(edges, across + at);
 		beside += whole_left(edges, down + at);
 	}
-	let both = !chroma || across == down;
+	let both = !chroma || (across == 0) == (down == 0);
 	let prefer_top = chroma && across != 0 && down == 0;
 	if edges.left && edges.top && both {
 		return (above + beside + size) >> (shift + 1);
@@ -35,30 +35,16 @@ fn whole_dc(edges: &Edges, size: i32, shift: i32, x: i32, y: i32, chroma: bool) 
 	edges.middle
 }
 
-fn plane(edges: &Edges, size: i32, x: i32, y: i32) -> i32 {
-	let half = size >> 1;
-	let horizontal: i32 = 0;
-	let vertical: i32 = 0;
-	for at in 0..half {
-		horizontal += (at + 1) * (whole_top(edges, half + at) - whole_top(edges, half - 2 - at));
-		vertical += (at + 1) * (whole_left(edges, half + at) - whole_left(edges, half - 2 - at));
-	}
-	let scale: i32 = if size == 16 { 5 } else { 34 };
-	let a = 16 * (whole_left(edges, size - 1) + whole_top(edges, size - 1));
-	let b = (scale * horizontal + 32) >> 6;
-	let c = (scale * vertical + 32) >> 6;
-	whole_clip((a + b * (x - half + 1) + c * (y - half + 1) + 16) >> 5, edges.most)
-}
-
-fn predict_whole(edges: &Edges, mode: u32, chroma: bool) -> array(i32, 256) {
+fn predict_whole(edges: &Edges, mode: u32, chroma: bool, tall: bool) -> array(i32, 256) {
 	let made: array(i32, 256) = [0; 256];
-	let size: i32 = if chroma { 8 } else { 16 };
+	let wide: i32 = if chroma { 8 } else { 16 };
+	let high: i32 = if chroma && !tall { 8 } else { 16 };
 	let order: array(u32, 4) = [2, 1, 0, 3];
 	let kind = if chroma { order[(mode & 3).into_usize()] } else { mode & 3 };
 	if kind == 2 {
-		let quarters: array(i32, 4) = [edges.middle; 4];
+		let quarters: array(i32, 8) = [edges.middle; 8];
 		if chroma {
-			for at in 0..4 {
+			for at in 0..8 {
 				quarters[at] = whole_dc(
 					edges,
 					4,
@@ -69,42 +55,46 @@ fn predict_whole(edges: &Edges, mode: u32, chroma: bool) -> array(i32, 256) {
 				);
 			}
 		} else {
-			quarters = [whole_dc(edges, 16, 4, 0, 0, false); 4];
+			quarters = [whole_dc(edges, 16, 4, 0, 0, false); 8];
 		}
-		for y in 0..size {
-			for x in 0..size {
-				let quarter = if chroma { ((y / 4) * 2 + x / 4).into_usize_trunc() & 3 } else { 0 };
+		for y in 0..high {
+			for x in 0..wide {
+				let quarter = if chroma { ((y / 4) * 2 + x / 4).into_usize_trunc() & 7 } else { 0 };
 				made[(y * 16 + x).into_usize_trunc() & 255] = quarters[quarter];
 			}
 		}
 		return made;
 	}
 	if kind == 3 {
-		let half = size >> 1;
+		let half_wide = wide >> 1;
+		let half_high = high >> 1;
 		let horizontal: i32 = 0;
 		let vertical: i32 = 0;
-		for at in 0..half {
+		for at in 0..half_wide {
 			horizontal += (at + 1)
-				* (whole_top(edges, half + at) - whole_top(edges, half - 2 - at));
-			vertical += (at + 1)
-				* (whole_left(edges, half + at) - whole_left(edges, half - 2 - at));
+				* (whole_top(edges, half_wide + at) - whole_top(edges, half_wide - 2 - at));
 		}
-		let scale: i32 = if size == 16 { 5 } else { 34 };
-		let a = 16 * (whole_left(edges, size - 1) + whole_top(edges, size - 1));
-		let b = (scale * horizontal + 32) >> 6;
-		let c = (scale * vertical + 32) >> 6;
-		for y in 0..size {
-			for x in 0..size {
+		for at in 0..half_high {
+			vertical += (at + 1)
+				* (whole_left(edges, half_high + at) - whole_left(edges, half_high - 2 - at));
+		}
+		let across: i32 = if wide == 16 { 5 } else { 34 };
+		let down: i32 = if high == 16 { 5 } else { 34 };
+		let a = 16 * (whole_left(edges, high - 1) + whole_top(edges, wide - 1));
+		let b = (across * horizontal + 32) >> 6;
+		let c = (down * vertical + 32) >> 6;
+		for y in 0..high {
+			for x in 0..wide {
 				made[(y * 16 + x).into_usize_trunc() & 255] = whole_clip(
-					(a + b * (x - half + 1) + c * (y - half + 1) + 16) >> 5,
+					(a + b * (x - half_wide + 1) + c * (y - half_high + 1) + 16) >> 5,
 					edges.most,
 				);
 			}
 		}
 		return made;
 	}
-	for y in 0..size {
-		for x in 0..size {
+	for y in 0..high {
+		for x in 0..wide {
 			made[(y * 16 + x).into_usize_trunc() & 255] = if kind == 0 {
 				whole_top(edges, x)
 			} else {

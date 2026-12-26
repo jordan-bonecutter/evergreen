@@ -1,3 +1,4 @@
+use std::video::frame::Frame;
 use std::video::depth::Depth;
 use std::video::eight::Eight;
 use std::result::Result;
@@ -43,6 +44,9 @@ const INTRA_CBP: array(u8, 48) = [
 	47, 31, 15, 0, 23, 27, 29, 30, 7, 11, 13, 14, 39, 43, 45, 46, 16, 3, 5, 10, 12, 19, 21, 26,
 	28, 35, 37, 42, 44, 1, 2, 4, 8, 17, 18, 20, 24, 6, 9, 22, 25, 32, 33, 34, 36, 40, 38, 41,
 ];
+const INTRA_LUMA_CBP: array(u8, 16) = [15, 0, 7, 11, 13, 14, 3, 5, 10, 12, 1, 2, 4, 8, 6, 9];
+const INTER_LUMA_CBP: array(u8, 16) = [0, 1, 2, 4, 8, 3, 5, 10, 12, 15, 7, 11, 13, 14, 6, 9];
+
 const INTER_CBP: array(u8, 48) = [
 	0, 16, 1, 2, 4, 8, 32, 3, 5, 10, 12, 15, 47, 7, 11, 13, 14, 6, 9, 31, 35, 37, 42, 44, 33, 34,
 	36, 40, 39, 43, 45, 46, 17, 18, 20, 24, 19, 21, 26, 28, 23, 27, 29, 30, 22, 25, 38, 41,
@@ -59,6 +63,15 @@ fn chroma_qp(qp: i32, offset: i32, depth_offset: i32) -> i32 {
 	table[index.into_usize_trunc() % 52].into_i32() + depth_offset
 }
 
+fn coded_pattern(stream: &mut Stream, intra: bool, format: u8) -> u8 {
+	if format == 1 || format == 2 {
+		let table = if intra { INTRA_CBP } else { INTER_CBP };
+		return table[stream.ue_below(48).into_usize() % 48];
+	}
+	let table = if intra { INTRA_LUMA_CBP } else { INTER_LUMA_CBP };
+	table[stream.ue_below(16).into_usize() % 16]
+}
+
 fn set_qp(info: &mut Info, qp: i32, pps: &Pps, header: &Header) {
 	info.qp = qp;
 	let luma = qp - header.luma_offset;
@@ -71,6 +84,32 @@ fn next_qp(qp: i32, delta: i32, header: &Header) -> i32 {
 	(qp + delta + range) % range.max(1)
 }
 
+fn read_pcm<D: Depth>(stream: &mut Stream, frame: &mut Frame<D>, column: usize, row: usize) {
+	for y in 0..16 {
+		for x in 0..16 {
+			let value = (stream.read(frame.luma.depth.into_u64()) & 65535).into_i32();
+			store(&mut frame.luma, column * 16 + x, row * 16 + y, value);
+		}
+	}
+	if frame.chroma == 0 {
+		return;
+	}
+	let wide: usize = if frame.chroma == 3 { 16 } else { 8 };
+	let tall: usize = if frame.chroma >= 2 { 16 } else { 8 };
+	for y in 0..tall {
+		for x in 0..wide {
+			let value = (stream.read(frame.cb.depth.into_u64()) & 65535).into_i32();
+			store(&mut frame.cb, column * wide + x, row * tall + y, value);
+		}
+	}
+	for y in 0..tall {
+		for x in 0..wide {
+			let value = (stream.read(frame.cr.depth.into_u64()) & 65535).into_i32();
+			store(&mut frame.cr, column * wide + x, row * tall + y, value);
+		}
+	}
+}
+
 fn pcm<D: Depth>(
 	stream: &mut Stream,
 	picture: &mut Picture<D>,
@@ -81,38 +120,9 @@ fn pcm<D: Depth>(
 	header: &Header,
 ) {
 	stream.align();
-	for y in 0..16 {
-		for x in 0..16 {
-			store(
-				&mut picture.frame.luma,
-				column * 16 + x,
-				row * 16 + y,
-				(stream.read(picture.frame.luma.depth.into_u64()) & 65535).into_i32(),
-			);
-		}
-	}
-	for y in 0..8 {
-		for x in 0..8 {
-			store(
-				&mut picture.frame.cb,
-				column * 8 + x,
-				row * 8 + y,
-				(stream.read(picture.frame.cb.depth.into_u64()) & 65535).into_i32(),
-			);
-		}
-	}
-	for y in 0..8 {
-		for x in 0..8 {
-			store(
-				&mut picture.frame.cr,
-				column * 8 + x,
-				row * 8 + y,
-				(stream.read(picture.frame.cb.depth.into_u64()) & 65535).into_i32(),
-			);
-		}
-	}
+	read_pcm(stream, &mut picture.frame, column, row);
 	info.kind = PCM;
-	info.counts = [16; 24];
+	info.counts = [16; 48];
 	set_qp(info, header.luma_offset, pps, header);
 }
 
@@ -177,10 +187,12 @@ fn intra_macroblock<D: Depth>(
 		let luma: u32 = if kind >= 13 { 15 } else { 0 };
 		info.cbp = ((chroma << 4) | luma).into_u8_trunc();
 	}
-	info.chroma_mode = stream.ue_below(4).into_u8_trunc();
+	let format = header.chroma_format;
+	if format == 1 || format == 2 {
+		info.chroma_mode = stream.ue_below(4).into_u8_trunc();
+	}
 	if info.kind != INTRA_16X16 {
-		let table = INTRA_CBP;
-		info.cbp = table[stream.ue_below(48).into_usize() % 48];
+		info.cbp = coded_pattern(stream, true, format);
 	}
 	if info.cbp != 0 || info.kind == INTRA_16X16 {
 		let half = header.luma_offset / 2;
@@ -188,7 +200,7 @@ fn intra_macroblock<D: Depth>(
 		*qp = next_qp(*qp, delta, header);
 	}
 	set_qp(info, *qp, pps, header);
-	let coded = residual(stream, &around, info, dequant);
+	let coded = residual(stream, &around, info, dequant, header.chroma_format, header.lossless);
 	if stream.failed() {
 		return Done::Err(Error::DATA);
 	}
@@ -290,8 +302,7 @@ fn inter_macroblock<D: Depth>(
 	}
 	directs(info, &around, &parts, shared, address);
 	derive(&parts, info, &around);
-	let table = INTER_CBP;
-	info.cbp = table[stream.ue_below(48).into_usize() % 48];
+	info.cbp = coded_pattern(stream, false, shared.header.chroma_format);
 	if info.cbp & 15 != 0
 		&& shared.pps.transform_8x8
 		&& !small_parts(&parts, shared.references.inference)
@@ -304,7 +315,14 @@ fn inter_macroblock<D: Depth>(
 		*qp = next_qp(*qp, delta, shared.header);
 	}
 	set_qp(info, *qp, shared.pps, shared.header);
-	let coded = residual(stream, &around, info, shared.dequant);
+	let coded = residual(
+		stream,
+		&around,
+		info,
+		shared.dequant,
+		shared.header.chroma_format,
+		shared.header.lossless,
+	);
 	if stream.failed() {
 		return Done::Err(Error::DATA);
 	}

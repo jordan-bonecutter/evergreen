@@ -57,39 +57,10 @@ fn pcm_cabac<D: Depth>(
 	shared: &Shared<D>,
 ) {
 	engine.stream.align();
-	for y in 0..16 {
-		for x in 0..16 {
-			store(
-				&mut picture.frame.luma,
-				column * 16 + x,
-				row * 16 + y,
-				(engine.stream.read(picture.frame.luma.depth.into_u64()) & 65535).into_i32(),
-			);
-		}
-	}
-	for y in 0..8 {
-		for x in 0..8 {
-			store(
-				&mut picture.frame.cb,
-				column * 8 + x,
-				row * 8 + y,
-				(engine.stream.read(picture.frame.cb.depth.into_u64()) & 65535).into_i32(),
-			);
-		}
-	}
-	for y in 0..8 {
-		for x in 0..8 {
-			store(
-				&mut picture.frame.cr,
-				column * 8 + x,
-				row * 8 + y,
-				(engine.stream.read(picture.frame.cb.depth.into_u64()) & 65535).into_i32(),
-			);
-		}
-	}
+	read_pcm(&mut engine.stream, &mut picture.frame, column, row);
 	engine.restart();
 	info.kind = PCM;
-	info.counts = [16; 24];
+	info.counts = [16; 48];
 	info.cbp = 47;
 	info.dc_coded = [true, true, true];
 	set_qp(info, shared.header.luma_offset, shared.pps, shared.header);
@@ -156,9 +127,12 @@ fn intra<D: Depth>(
 		let luma: u32 = if kind >= 13 { 15 } else { 0 };
 		info.cbp = ((chroma << 4) | luma).into_u8_trunc();
 	}
-	info.chroma_mode = chroma_mode(engine, &around);
+	let format = shared.header.chroma_format;
+	if format == 1 || format == 2 {
+		info.chroma_mode = chroma_mode(engine, &around);
+	}
 	if info.kind != INTRA_16X16 {
-		info.cbp = pattern(engine, &around);
+		info.cbp = pattern(engine, &around, format == 1 || format == 2);
 	}
 	let before = *previous;
 	*previous = false;
@@ -169,7 +143,14 @@ fn intra<D: Depth>(
 		*qp = next_qp(*qp, delta.max(-26 - half).min(25 + half), shared.header);
 	}
 	set_qp(info, *qp, shared.pps, shared.header);
-	let coded = residual_cabac(engine, &around, info, shared.dequant);
+	let coded = residual_cabac(
+		engine,
+		&around,
+		info,
+		shared.dequant,
+		shared.header.chroma_format,
+		shared.header.lossless,
+	);
 	if engine.failed() {
 		return Done::Err(Error::DATA);
 	}
@@ -343,7 +324,11 @@ fn predicted<D: Depth>(
 	}
 	directs(info, &around, &parts, shared, address);
 	derive(&parts, info, &around);
-	info.cbp = pattern(engine, &around);
+	info.cbp = pattern(
+		engine,
+		&around,
+		shared.header.chroma_format == 1 || shared.header.chroma_format == 2,
+	);
 	if info.cbp & 15 != 0
 		&& shared.pps.transform_8x8
 		&& !small_parts(&parts, shared.references.inference)
@@ -359,7 +344,14 @@ fn predicted<D: Depth>(
 		*qp = next_qp(*qp, delta.max(-26 - half).min(25 + half), shared.header);
 	}
 	set_qp(info, *qp, shared.pps, shared.header);
-	let coded = residual_cabac(engine, &around, info, shared.dequant);
+	let coded = residual_cabac(
+		engine,
+		&around,
+		info,
+		shared.dequant,
+		shared.header.chroma_format,
+		shared.header.lossless,
+	);
 	if engine.failed() {
 		return Done::Err(Error::DATA);
 	}

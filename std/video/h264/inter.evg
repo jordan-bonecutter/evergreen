@@ -151,7 +151,24 @@ fn predict_block<D: Depth>(
 		height,
 		&mut into.luma,
 	);
+	if reference.chroma == 3 {
+		let lx = x + (mvx >> 2).into_i64();
+		let ly = y + (mvy >> 2).into_i64();
+		luma(&reference.cb, lx, ly, mvx & 3, mvy & 3, width, height, &mut into.cb);
+		luma(&reference.cr, lx, ly, mvx & 3, mvy & 3, width, height, &mut into.cr);
+		return true;
+	}
+	if reference.chroma == 0 {
+		return true;
+	}
 	let cx = x / 2 + (mvx >> 3).into_i64();
+	if reference.chroma == 2 {
+		let cy = y + (mvy >> 2).into_i64();
+		let fy = (mvy & 3) << 1;
+		chroma_block(&reference.cb, cx, cy, mvx & 7, fy, width / 2, height, &mut into.cb);
+		chroma_block(&reference.cr, cx, cy, mvx & 7, fy, width / 2, height, &mut into.cr);
+		return true;
+	}
 	let cy = y / 2 + (mvy >> 3).into_i64();
 	chroma_block(&reference.cb, cx, cy, mvx & 7, mvy & 7, width / 2, height / 2, &mut into.cb);
 	chroma_block(&reference.cr, cx, cy, mvx & 7, mvy & 7, width / 2, height / 2, &mut into.cr);
@@ -287,6 +304,8 @@ fn combine(
 	pair: (i32, i32),
 	region: &Region,
 	most: array(i32, 2),
+	across: usize,
+	down: usize,
 ) {
 	let luma_shift = weights.luma_shift.min(8).into_i32();
 	let chroma_shift = weights.chroma_shift.min(8).into_i32();
@@ -316,10 +335,10 @@ fn combine(
 		chroma_shift,
 		mode,
 		pair,
-		region.x * 2,
-		region.y * 2,
-		region.width * 2,
-		region.height * 2,
+		region.x * across,
+		region.y * down,
+		region.width * across,
+		region.height * down,
 		most[1],
 	);
 	mix(
@@ -332,10 +351,10 @@ fn combine(
 		chroma_shift,
 		mode,
 		pair,
-		region.x * 2,
-		region.y * 2,
-		region.width * 2,
-		region.height * 2,
+		region.x * across,
+		region.y * down,
+		region.width * across,
+		region.height * down,
 		most[1],
 	);
 }
@@ -418,37 +437,11 @@ fn predict_inter<D: Depth>(
 			pair,
 			region,
 			[frame.luma.most(), frame.cb.most()],
+			if frame.chroma == 3 { 4 } else { 2 },
+			if frame.chroma >= 2 { 4 } else { 2 },
 		);
 	}
 	Option(Predicted)::Some(made)
-}
-
-fn residual_blocks<D: Depth>(
-	plane: &mut Plane<D>,
-	left: usize,
-	top: usize,
-	prediction: &array(i32, 256),
-	coded: &Coded,
-	base: usize,
-	across: usize,
-) {
-	for y in 0..across.min(4) {
-		for x in 0..across.min(4) {
-			let block = if base == 0 { raster(x, y) } else { base + y * 2 + x };
-			let residual = small_residual(coded, block);
-			place(
-				plane,
-				left + x * 4,
-				top + y * 4,
-				4,
-				16,
-				prediction,
-				y * 64 + x * 4,
-				&residual,
-				coded.nonzero[block.min(23)],
-			);
-		}
-	}
 }
 
 fn reconstruct_inter<D: Depth>(
@@ -461,31 +454,51 @@ fn reconstruct_inter<D: Depth>(
 ) {
 	let left = column * 16;
 	let top = row * 16;
-	if info.transform_8x8 {
-		for index in 0..4 {
-			let x = index & 1;
-			let y = index / 2;
-			let residual = coded.large(index);
-			if coded.nonzero[index] {
-				inverse_8x8(&mut residual);
-			}
-			place(
-				&mut frame.luma,
-				left + x * 8,
-				top + y * 8,
-				8,
-				16,
-				&predicted.luma,
-				y * 128 + x * 8,
-				&residual,
-				coded.nonzero[index],
-			);
-		}
-	} else {
-		residual_blocks(&mut frame.luma, left, top, &predicted.luma, coded, 0, 4);
+	luma_added(&mut frame.luma, left, top, info, coded, &predicted.luma, 0);
+	if frame.chroma == 3 {
+		luma_added(&mut frame.cb, left, top, info, coded, &predicted.cb, 16);
+		luma_added(&mut frame.cr, left, top, info, coded, &predicted.cr, 32);
+	} else if frame.chroma != 0 {
+		let down: usize = if frame.chroma == 2 { 4 } else { 2 };
+		let top = row * down * 4;
+		add_blocks(&mut frame.cb, column * 8, top, &predicted.cb, coded, 16, 2, down, 2);
+		add_blocks(&mut frame.cr, column * 8, top, &predicted.cr, coded, 16 + down * 2, 2, down, 2);
 	}
-	residual_blocks(&mut frame.cb, column * 8, row * 8, &predicted.cb, coded, 16, 2);
-	residual_blocks(&mut frame.cr, column * 8, row * 8, &predicted.cr, coded, 20, 2);
+}
+
+fn luma_added<D: Depth>(
+	plane: &mut Plane<D>,
+	left: usize,
+	top: usize,
+	info: &Info,
+	coded: &Coded,
+	prediction: &array(i32, 256),
+	base: usize,
+) {
+	if !info.transform_8x8 {
+		add_blocks(plane, left, top, prediction, coded, base, 4, 4, 2);
+		return;
+	}
+	for index in 0..4 {
+		let x = index & 1;
+		let y = index / 2;
+		let residual = coded.large(base / 4 + index);
+		let coded_here = coded.nonzero[(base + index) % 48];
+		if coded_here && !coded.bypass {
+			inverse_8x8(&mut residual);
+		}
+		place(
+			plane,
+			left + x * 8,
+			top + y * 8,
+			8,
+			16,
+			prediction,
+			y * 128 + x * 8,
+			&residual,
+			coded_here,
+		);
+	}
 }
 
 const PAIRS: array(u8, 18) = [1, 1, 2, 2, 1, 2, 2, 1, 1, 3, 2, 3, 3, 1, 3, 2, 3, 3];

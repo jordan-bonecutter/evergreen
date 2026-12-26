@@ -12,7 +12,7 @@ const LARGE: array(i32, 36) = [
 
 type Dequant = struct {
 	small: array(i32, 576);
-	large: array(i32, 768);
+	large: array(i32, 2304);
 };
 
 fn small_class(position: usize) -> usize ensures result < 3 {
@@ -41,7 +41,7 @@ fn large_class(position: usize) -> usize ensures result < 6 {
 
 impl Dequant {
 	fn new(scaling: &Scaling) -> Dequant {
-		let made = Dequant { small: [0; 576], large: [0; 768] };
+		let made = Dequant { small: [0; 576], large: [0; 2304] };
 		let zigzag_small = ZIGZAG_4X4;
 		let zigzag_large = ZIGZAG_8X8;
 		let small = SMALL;
@@ -56,7 +56,7 @@ impl Dequant {
 				}
 			}
 		}
-		for list in 0..2 {
+		for list in 0..6 {
 			for scan in 0..64 {
 				let position = zigzag_large[scan].into_usize() & 63;
 				let weight = scaling.large[list * 64 + scan].into_i32();
@@ -75,12 +75,15 @@ impl Dequant {
 	}
 
 	method& large_at(list: usize, qp: i32, position: usize) -> i32 {
-		self.large[((list.min(1) * 6 + (qp.max(0) % 6).into_usize_trunc()) * 64 + position % 64)
-			% 768]
+		self.large[((list.min(5) * 6 + (qp.max(0) % 6).into_usize_trunc()) * 64 + position % 64)
+			% 2304]
 	}
 }
 
-fn scale_small(level: i32, factor: i32, qp: i32) -> i32 {
+fn scale_small(level: i32, factor: i32, qp: i32, bypass: bool) -> i32 {
+	if bypass {
+		return level;
+	}
 	let shift = qp / 6;
 	if shift >= 4 {
 		return (level * factor) << (shift - 4);
@@ -88,7 +91,10 @@ fn scale_small(level: i32, factor: i32, qp: i32) -> i32 {
 	(level * factor + (1 << (3 - shift))) >> (4 - shift)
 }
 
-fn scale_large(level: i32, factor: i32, qp: i32) -> i32 {
+fn scale_large(level: i32, factor: i32, qp: i32, bypass: bool) -> i32 {
+	if bypass {
+		return level;
+	}
 	let shift = qp / 6;
 	if shift >= 6 {
 		return (level * factor) << (shift - 6);

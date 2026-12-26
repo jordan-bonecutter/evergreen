@@ -35,6 +35,8 @@ type Header = struct {
 	qp: i32;
 	luma_offset: i32;
 	chroma_offset: i32;
+	chroma_format: u8;
+	lossless: bool;
 	deblocking: u32;
 	alpha_offset: i32;
 	beta_offset: i32;
@@ -169,7 +171,12 @@ impl Header {
 		let second_changes = changes(stream, kind == B);
 		let weights = Weights::none();
 		if (pps.weighted && kind == P) || (pps.bipred == 1 && kind == B) {
-			weights = Weights::parse(stream, counts, if kind == B { 2 } else { 1 });
+			weights = Weights::parse(
+				stream,
+				counts,
+				if kind == B { 2 } else { 1 },
+				sps.chroma != 0,
+			);
 		}
 		let long_term = false;
 		let adaptive = false;
@@ -192,6 +199,8 @@ impl Header {
 		let qp = pps.qp + stream.se_within(-87, 87);
 		let luma_offset = sps.luma_offset();
 		let chroma_offset = sps.chroma_offset();
+		let chroma_format = sps.chroma;
+		let lossless = sps.lossless;
 		let deblocking: u32 = 0;
 		let alpha_offset: i32 = 0;
 		let beta_offset: i32 = 0;
@@ -228,6 +237,8 @@ impl Header {
 			qp: qp,
 			luma_offset: luma_offset,
 			chroma_offset: chroma_offset,
+			chroma_format: chroma_format,
+			lossless: lossless,
 			deblocking: deblocking,
 			alpha_offset: alpha_offset,
 			beta_offset: beta_offset,

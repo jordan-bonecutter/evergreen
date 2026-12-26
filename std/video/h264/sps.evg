@@ -24,6 +24,8 @@ type Sps = struct {
 	scaling: Scaling;
 	depth: u8;
 	chroma_depth: u8;
+	chroma: u8;
+	lossless: bool;
 } where {
 	fact sized = 1 <= self.columns
 		&& self.columns <= 1024
@@ -37,7 +39,8 @@ type Sps = struct {
 		&& 8 <= self.depth
 		&& self.depth <= 14
 		&& 8 <= self.chroma_depth
-		&& self.chroma_depth <= 14;
+		&& self.chroma_depth <= 14
+		&& self.chroma <= 3;
 };
 
 type ParsedSps = Result<Sps, Error>;
@@ -75,20 +78,19 @@ impl Sps {
 		let scaling = Scaling::flat();
 		let depth: u8 = 8;
 		let chroma_depth: u8 = 8;
+		let chroma: u8 = 1;
+		let lossless = false;
 		if high(profile) {
-			let chroma = stream.ue();
-			if chroma != 1 {
+			chroma = stream.ue_below(4).into_u8();
+			if chroma == 3 && stream.flag() {
 				return ParsedSps::Err(Error::UNSUPPORTED);
 			}
 			depth = stream.ue_below(7).into_u8() + 8;
 			chroma_depth = stream.ue_below(7).into_u8() + 8;
-			let bypass = stream.flag();
-			if bypass {
-				return ParsedSps::Err(Error::UNSUPPORTED);
-			}
+			lossless = stream.flag();
 			if stream.flag() {
 				let flat = Scaling::flat();
-				scaling = Scaling::parse(&mut stream, &flat, true, 2);
+				scaling = Scaling::parse(&mut stream, &flat, true, if chroma == 3 { 6 } else { 2 });
 			}
 		}
 		let frame_bits = stream.ue_below(13).into_u64() + 4;
@@ -122,11 +124,13 @@ impl Sps {
 		let top: usize = 0;
 		let width = columns * 16;
 		let height = rows * 16;
+		let unit_x: usize = if chroma == 1 || chroma == 2 { 2 } else { 1 };
+		let unit_y: usize = if chroma == 1 { 2 } else { 1 };
 		if stream.flag() {
-			left = stream.ue_below(8192).into_usize() * 2;
-			let right = stream.ue_below(8192).into_usize() * 2;
-			top = stream.ue_below(8192).into_usize() * 2;
-			let bottom = stream.ue_below(8192).into_usize() * 2;
+			left = stream.ue_below(8192).into_usize() * unit_x;
+			let right = stream.ue_below(8192).into_usize() * unit_x;
+			top = stream.ue_below(8192).into_usize() * unit_y;
+			let bottom = stream.ue_below(8192).into_usize() * unit_y;
 			if left + right >= width || top + bottom >= height {
 				return ParsedSps::Err(Error::HEADER);
 			}
@@ -157,6 +161,8 @@ impl Sps {
 			scaling: scaling,
 			depth: depth,
 			chroma_depth: chroma_depth,
+			chroma: chroma,
+			lossless: lossless,
 		})
 	}
 }

@@ -21,22 +21,33 @@ fn block_y(index: usize) -> usize ensures result < 4 {
 	(index & 8) / 4 + (index & 2) / 2
 }
 
-fn luma_dc(levels: &array(i32, 16), dequant: &Dequant, qp: i32, into: &mut Coded) {
+fn luma_dc(
+	levels: &array(i32, 16),
+	dequant: &Dequant,
+	qp: i32,
+	list: usize,
+	base: usize,
+	into: &mut Coded,
+) {
 	let zigzag = ZIGZAG_4X4;
 	let matrix: array(i32, 16) = [0; 16];
 	for scan in 0..16 {
 		matrix[zigzag[scan].into_usize() & 15] = levels[scan];
 	}
-	hadamard_4x4(&mut matrix);
-	let factor = dequant.small_at(0, qp, 0);
+	if !into.bypass {
+		hadamard_4x4(&mut matrix);
+	}
+	let factor = dequant.small_at(list, qp, 0);
 	let shift = qp / 6;
 	for at in 0..16 {
-		let value = if shift >= 6 {
+		let value = if into.bypass {
+			matrix[at]
+		} else if shift >= 6 {
 			(matrix[at] * factor) << (shift - 6)
 		} else {
 			(matrix[at] * factor + (1 << (5 - shift))) >> (6 - shift)
 		};
-		let target = raster(at % 4, at / 4);
+		let target = (base + raster(at % 4, at / 4)) % 48;
 		into.coefficients[target * 16] = value;
 		if value != 0 {
 			into.nonzero[target] = true;
@@ -65,7 +76,7 @@ fn chroma_dc(
 	let factor = dequant.small_at(list, qp, 0);
 	let shift = (qp / 6).max(0).min(8);
 	for k in 0..4 {
-		let value = ((f[k] * factor) << shift) >> 5;
+		let value = if into.bypass { levels[k] } else { ((f[k] * factor) << shift) >> 5 };
 		let target = 16 + component.min(1) * 4 + k;
 		into.coefficients[target * 16] = value;
 		if value != 0 {
@@ -74,117 +85,204 @@ fn chroma_dc(
 	}
 }
 
-fn residual(stream: &mut Stream, around: &Around, info: &mut Info, dequant: &Dequant) -> Coded {
-	let coded = Coded::new();
+fn plane_qp(info: &Info, plane: usize) -> i32 {
+	if plane == 0 { info.qp } else { info.chroma_qp[(plane - 1).min(1)] }
+}
+
+fn luma_residual(
+	stream: &mut Stream,
+	around: &Around,
+	info: &mut Info,
+	dequant: &Dequant,
+	coded: &mut Coded,
+	plane: usize,
+) {
 	let intra = info.intra();
 	let whole = info.kind == INTRA_16X16;
-	let qp = info.qp;
+	let qp = plane_qp(info, plane);
+	let base = plane.min(2) * 16;
 	let zigzag = ZIGZAG_4X4;
 	let zigzag_large = ZIGZAG_8X8;
+	let list: usize = if intra { plane.min(2) } else { 3 + plane.min(2) };
+	let large: usize = if intra { plane.min(2) * 2 } else { plane.min(2) * 2 + 1 };
 	let levels: array(i32, 16) = [0; 16];
 	if whole {
 		let nc = context(
-			around.luma_count(&info.counts, 0, 0, true),
-			around.luma_count(&info.counts, 0, 0, false),
+			around.luma_count(&info.counts, base, 0, 0, true),
+			around.luma_count(&info.counts, base, 0, 0, false),
 		);
-		levels = [0; 16];
 		residual_block(stream, nc, 0, 15, &mut levels);
-		luma_dc(&levels, dequant, qp, &mut coded);
+		luma_dc(&levels, dequant, qp, list, base, coded);
 	}
-	let list: usize = if intra { 0 } else { 3 };
 	for index in 0..16 {
 		let x = block_x(index);
 		let y = block_y(index);
 		let r = raster(x, y);
-		info.counts[r] = 0;
+		info.counts[base + r] = 0;
 		if info.cbp & (1 << (index / 4).into_u8_trunc()) != 0 {
 			let nc = context(
-				around.luma_count(&info.counts, x, y, true),
-				around.luma_count(&info.counts, x, y, false),
+				around.luma_count(&info.counts, base, x, y, true),
+				around.luma_count(&info.counts, base, x, y, false),
 			);
 			levels = [0; 16];
 			let start: usize = if whole { 1 } else { 0 };
 			let count = residual_block(stream, nc, start, 15, &mut levels);
-			info.counts[r] = count;
+			info.counts[base + r] = count;
 			if count > 0 {
 				if info.transform_8x8 {
-					let large: usize = if intra { 0 } else { 1 };
-					let base = (index / 4) * 64;
+					let block = plane.min(2) * 4 + index / 4;
 					for scan in 0..16 {
 						if levels[scan] != 0 {
 							let position = zigzag_large[(scan * 4 + index % 4) & 63].into_usize()
 								& 63;
-							coded.coefficients[(base + position) % 384] = scale_large(
+							coded.coefficients[(block * 64 + position) % 768] = scale_large(
 								levels[scan],
 								dequant.large_at(large, qp, position),
 								qp,
+								coded.bypass,
 							);
 						}
 					}
-					coded.nonzero[index / 4] = true;
+					coded.nonzero[base + index / 4] = true;
 				} else {
 					for scan in start..16 {
 						if levels[scan] != 0 {
 							let position = zigzag[scan].into_usize() & 15;
-							coded.coefficients[r * 16 + position] = scale_small(
+							coded.coefficients[(base + r) * 16 + position] = scale_small(
 								levels[scan],
 								dequant.small_at(list, qp, position),
 								qp,
+								coded.bypass,
 							);
 						}
 					}
-					coded.nonzero[r] = true;
+					coded.nonzero[base + r] = true;
 				}
 			}
 		}
 	}
+}
+
+fn residual(
+	stream: &mut Stream,
+	around: &Around,
+	info: &mut Info,
+	dequant: &Dequant,
+	format: u8,
+	lossless: bool,
+) -> Coded {
+	let coded = Coded::new();
+	coded.bypass = lossless && info.qp == 0;
+	luma_residual(stream, around, info, dequant, &mut coded, 0);
+	if format == 3 {
+		luma_residual(stream, around, info, dequant, &mut coded, 1);
+		luma_residual(stream, around, info, dequant, &mut coded, 2);
+		return coded;
+	}
+	if format == 0 {
+		return coded;
+	}
+	let intra = info.intra();
+	let list: usize = if intra { 0 } else { 3 };
+	let zigzag = ZIGZAG_4X4;
+	let levels: array(i32, 16) = [0; 16];
 	let chroma = info.cbp >> 4;
+	let blocks: usize = if format == 2 { 8 } else { 4 };
+	let rows = blocks / 2;
 	if chroma != 0 {
 		for component in 0..2 {
 			levels = [0; 16];
-			residual_block(stream, -1, 0, 3, &mut levels);
-			chroma_dc(
-				&levels,
-				dequant,
-				list + 1 + component,
-				info.chroma_qp[component],
-				component,
-				&mut coded,
-			);
+			let table: i32 = if format == 2 { -2 } else { -1 };
+			residual_block(stream, table, 0, blocks - 1, &mut levels);
+			let base = 16 + component * blocks;
+			let qpc = info.chroma_qp[component];
+			if format == 2 {
+				tall_dc(&levels, dequant, list + 1 + component, qpc, base, &mut coded);
+			} else {
+				chroma_dc(&levels, dequant, list + 1 + component, qpc, component, &mut coded);
+			}
 		}
 	}
-	for component in 0..2 {
-		for k in 0..4 {
-			info.counts[16 + component * 4 + k] = 0;
-		}
+	for at in 16..16 + 2 * blocks {
+		info.counts[at % 48] = 0;
 	}
 	if chroma == 2 {
 		for component in 0..2 {
 			let qpc = info.chroma_qp[component];
-			for k in 0..4 {
-				let base = 16 + component * 4;
+			let base = 16 + component * blocks;
+			for k in 0..blocks {
 				let nc = context(
-					around.chroma_count(&info.counts, base, k & 1, k / 2, true),
-					around.chroma_count(&info.counts, base, k & 1, k / 2, false),
+					around.chroma_count(&info.counts, base, rows, k & 1, k / 2, true),
+					around.chroma_count(&info.counts, base, rows, k & 1, k / 2, false),
 				);
 				levels = [0; 16];
 				let count = residual_block(stream, nc, 1, 15, &mut levels);
-				info.counts[base + k] = count;
+				info.counts[(base + k) % 48] = count;
 				if count > 0 {
 					for scan in 1..16 {
 						if levels[scan] != 0 {
 							let position = zigzag[scan].into_usize() & 15;
-							coded.coefficients[(base + k) * 16 + position] = scale_small(
+							coded.coefficients[((base + k) % 48) * 16 + position] = scale_small(
 								levels[scan],
 								dequant.small_at(list + 1 + component, qpc, position),
 								qpc,
+								coded.bypass,
 							);
 						}
 					}
-					coded.nonzero[base + k] = true;
+					coded.nonzero[(base + k) % 48] = true;
 				}
 			}
 		}
 	}
 	coded
+}
+
+fn tall_dc(
+	levels: &array(i32, 16),
+	dequant: &Dequant,
+	list: usize,
+	qp: i32,
+	base: usize,
+	into: &mut Coded,
+) {
+	let order: array(usize, 8) = [0, 2, 1, 5, 3, 6, 4, 7];
+	let c: array(i32, 8) = [0; 8];
+	for at in 0..8 {
+		c[at] = levels[order[at] & 15];
+	}
+	let f: array(i32, 8) = [0; 8];
+	for column in 0..2 {
+		let a = c[column];
+		let b = c[2 + column];
+		let d = c[4 + column];
+		let e = c[6 + column];
+		f[column] = a + b + d + e;
+		f[2 + column] = a + b - d - e;
+		f[4 + column] = a - b - d + e;
+		f[6 + column] = a - b + d - e;
+	}
+	for row in 0..4 {
+		let left = f[row * 2];
+		let right = f[row * 2 + 1];
+		f[row * 2] = left + right;
+		f[row * 2 + 1] = left - right;
+	}
+	let quantiser = qp + 3;
+	let factor = dequant.small_at(list, quantiser, 0);
+	let shift = quantiser / 6;
+	for at in 0..8 {
+		let value = if into.bypass {
+			c[at]
+		} else if shift >= 6 {
+			(f[at] * factor) << (shift - 6).min(16)
+		} else {
+			(f[at] * factor + (1 << (5 - shift).max(0))) >> (6 - shift).max(0)
+		};
+		let target = (base + at) % 48;
+		into.coefficients[target * 16] = value;
+		if value != 0 {
+			into.nonzero[target] = true;
+		}
+	}
 }

@@ -219,6 +219,7 @@ fn filter_edge<D: Depth>(
 	p: &Info,
 	offset: usize,
 	across: bool,
+	luma_too: bool,
 ) {
 	let strengths: array(u32, 4) = [0; 4];
 	let any = false;
@@ -237,12 +238,58 @@ fn filter_edge<D: Depth>(
 	if !any {
 		return;
 	}
-	let luma = limits(p.qp, q.qp, q, picture.frame.luma.depth);
-	for i in 0..16 {
-		let x = column * 16 + if across { offset * 4 } else { i };
-		let y = row * 16 + if across { i } else { offset * 4 };
-		line(&mut picture.frame.luma, x, y, across, strengths[i / 4], &luma, false);
+	if luma_too {
+		let luma = limits(p.qp, q.qp, q, picture.frame.luma.depth);
+		for i in 0..16 {
+			let x = column * 16 + if across { offset * 4 } else { i };
+			let y = row * 16 + if across { i } else { offset * 4 };
+			line(&mut picture.frame.luma, x, y, across, strengths[i / 4], &luma, false);
+		}
 	}
+	if picture.frame.chroma == 0 {
+		return;
+	}
+	if picture.frame.chroma == 3 {
+		for component in 0..2 {
+			let chroma = limits(
+				p.chroma_qp[component],
+				q.chroma_qp[component],
+				q,
+				picture.frame.cb.depth,
+			);
+			for i in 0..16 {
+				let x = column * 16 + if across { offset * 4 } else { i };
+				let y = row * 16 + if across { i } else { offset * 4 };
+				if component == 0 {
+					line(&mut picture.frame.cb, x, y, across, strengths[i / 4], &chroma, false);
+				} else {
+					line(&mut picture.frame.cr, x, y, across, strengths[i / 4], &chroma, false);
+				}
+			}
+		}
+		return;
+	}
+	if picture.frame.chroma == 2 && !across {
+		for component in 0..2 {
+			let chroma = limits(
+				p.chroma_qp[component],
+				q.chroma_qp[component],
+				q,
+				picture.frame.cb.depth,
+			);
+			for i in 0..8 {
+				let x = column * 8 + i;
+				let y = row * 16 + offset * 4;
+				if component == 0 {
+					line(&mut picture.frame.cb, x, y, false, strengths[i / 2], &chroma, true);
+				} else {
+					line(&mut picture.frame.cr, x, y, false, strengths[i / 2], &chroma, true);
+				}
+			}
+		}
+		return;
+	}
+	let tall: usize = if picture.frame.chroma == 2 { 16 } else { 8 };
 	if offset % 2 != 0 {
 		return;
 	}
@@ -253,13 +300,14 @@ fn filter_edge<D: Depth>(
 			q,
 			picture.frame.cb.depth,
 		);
-		for i in 0..8 {
+		for i in 0..tall {
 			let x = column * 8 + if across { offset * 2 } else { i };
-			let y = row * 8 + if across { i } else { offset * 2 };
+			let y = row * tall + if across { i } else { offset * 2 };
+			let strength = strengths[if tall == 16 { i / 4 } else { i / 2 }];
 			if component == 0 {
-				line(&mut picture.frame.cb, x, y, across, strengths[i / 2], &chroma, true);
+				line(&mut picture.frame.cb, x, y, across, strength, &chroma, true);
 			} else {
-				line(&mut picture.frame.cr, x, y, across, strengths[i / 2], &chroma, true);
+				line(&mut picture.frame.cr, x, y, across, strength, &chroma, true);
 			}
 		}
 	}
@@ -281,13 +329,14 @@ fn deblock<D: Depth>(picture: &mut Picture<D>) {
 					if found is Some {
 						let p = *(found as Some);
 						if q.filter == 0 || p.slice == q.slice {
-							filter_edge(picture, column, row, &q, &p, 0, across);
+							filter_edge(picture, column, row, &q, &p, 0, across, true);
 						}
 					}
 				}
 				for offset in 1..4 {
-					if !q.transform_8x8 || offset == 2 {
-						filter_edge(picture, column, row, &q, &q, offset, across);
+					let luma_too = !q.transform_8x8 || offset == 2;
+					if luma_too || (picture.frame.chroma == 2 && !across) {
+						filter_edge(picture, column, row, &q, &q, offset, across, luma_too);
 					}
 				}
 			}

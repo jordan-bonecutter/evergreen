@@ -12,6 +12,7 @@ type Frame<D: Depth = Eight> = struct {
 	rows: usize;
 	left: usize;
 	top: usize;
+	chroma: u8;
 	luma: Plane<D>;
 	cb: Plane<D>;
 	cr: Plane<D>;
@@ -22,10 +23,13 @@ type Frame<D: Depth = Eight> = struct {
 		&& self.rows <= 1024
 		&& self.luma.width == self.columns * 16
 		&& self.luma.height == self.rows * 16
-		&& self.cb.width == self.columns * 8
-		&& self.cb.height == self.rows * 8
-		&& self.cr.width == self.columns * 8
-		&& self.cr.height == self.rows * 8
+		&& self.chroma <= 3
+		&& self.cr.width == self.cb.width
+		&& self.cr.height == self.cb.height
+		&& (self.chroma == 3 => self.cb.width == self.columns * 16)
+		&& (self.chroma != 3 => self.cb.width == self.columns * 8)
+		&& (self.chroma >= 2 => self.cb.height == self.rows * 16)
+		&& (self.chroma < 2 => self.cb.height == self.rows * 8)
 		&& self.left + self.width <= self.columns * 16
 		&& self.top + self.height <= self.rows * 16;
 };
@@ -40,6 +44,7 @@ impl<D> Frame<D> {
 		height: usize,
 		depth: u8,
 		chroma_depth: u8,
+		chroma: u8,
 	) -> Option(Frame<D>) {
 		if columns == 0
 			|| rows == 0
@@ -56,8 +61,13 @@ impl<D> Frame<D> {
 			return Option(Frame<D>)::None();
 		}
 		let luma = Plane<D>::filled(columns * 16, rows * 16, depth);
-		let cb = Plane<D>::filled(columns * 8, rows * 8, chroma_depth);
-		let cr = Plane<D>::filled(columns * 8, rows * 8, chroma_depth);
+		if chroma > 3 {
+			return Option(Frame<D>)::None();
+		}
+		let across = if chroma == 3 { columns * 16 } else { columns * 8 };
+		let down = if chroma >= 2 { rows * 16 } else { rows * 8 };
+		let cb = Plane<D>::filled(across, down, chroma_depth);
+		let cr = Plane<D>::filled(across, down, chroma_depth);
 		if luma is None || cb is None || cr is None {
 			return Option(Frame<D>)::None();
 		}
@@ -68,6 +78,7 @@ impl<D> Frame<D> {
 			rows: rows,
 			left: left,
 			top: top,
+			chroma: chroma,
 			luma: (luma as Some),
 			cb: (cb as Some),
 			cr: (cr as Some),
@@ -90,12 +101,28 @@ impl<D> Frame<D> {
 			&& self.height == height
 	}
 
-	method& chroma_width() -> usize ensures result <= self.cb.width {
-		(self.width + 1) / 2
+	method& chroma_left() -> usize {
+		if self.chroma == 3 { self.left } else { self.left / 2 }
 	}
 
-	method& chroma_height() -> usize ensures result <= self.cb.height {
-		(self.height + 1) / 2
+	method& chroma_top() -> usize {
+		if self.chroma >= 2 { self.top } else { self.top / 2 }
+	}
+
+	method& chroma_width() -> usize {
+		if self.chroma == 3 {
+			self.width
+		} else {
+			(self.width + 1) / 2
+		}
+	}
+
+	method& chroma_height() -> usize {
+		if self.chroma >= 2 {
+			self.height
+		} else {
+			(self.height + 1) / 2
+		}
 	}
 
 	method& copy() -> Frame<D> {
@@ -106,6 +133,7 @@ impl<D> Frame<D> {
 			rows: self.rows,
 			left: self.left,
 			top: self.top,
+			chroma: self.chroma,
 			luma: self.luma.copy(),
 			cb: self.cb.copy(),
 			cr: self.cr.copy(),
@@ -118,7 +146,7 @@ impl Frame<Eight> {
 		if width == 0 || height == 0 || width > 4096 || height > 4096 {
 			return Option(Frame)::None();
 		}
-		Frame<Eight>::cropped((width + 15) / 16, (height + 15) / 16, 0, 0, width, height, 8, 8)
+		Frame<Eight>::cropped((width + 15) / 16, (height + 15) / 16, 0, 0, width, height, 8, 8, 1)
 	}
 
 	method& luma_row(y: usize) -> str {
@@ -126,11 +154,11 @@ impl Frame<Eight> {
 	}
 
 	method& cb_row(y: usize) -> str {
-		self.cb.visible(self.left / 2, self.top / 2 + y, self.chroma_width())
+		self.cb.visible(self.chroma_left(), self.chroma_top() + y, self.chroma_width())
 	}
 
 	method& cr_row(y: usize) -> str {
-		self.cr.visible(self.left / 2, self.top / 2 + y, self.chroma_width())
+		self.cr.visible(self.chroma_left(), self.chroma_top() + y, self.chroma_width())
 	}
 
 	method& to_yuv() -> String {
@@ -157,6 +185,7 @@ impl Frame<Deep> {
 			rows: self.rows,
 			left: self.left,
 			top: self.top,
+			chroma: self.chroma,
 			luma: self.luma.narrowed(),
 			cb: self.cb.narrowed(),
 			cr: self.cr.narrowed(),
@@ -169,10 +198,22 @@ impl Frame<Deep> {
 			put_wide(&mut out, &self.luma, self.left, self.top + y, self.width);
 		}
 		for y in 0..self.chroma_height() {
-			put_wide(&mut out, &self.cb, self.left / 2, self.top / 2 + y, self.chroma_width());
+			put_wide(
+				&mut out,
+				&self.cb,
+				self.chroma_left(),
+				self.chroma_top() + y,
+				self.chroma_width(),
+			);
 		}
 		for y in 0..self.chroma_height() {
-			put_wide(&mut out, &self.cr, self.left / 2, self.top / 2 + y, self.chroma_width());
+			put_wide(
+				&mut out,
+				&self.cr,
+				self.chroma_left(),
+				self.chroma_top() + y,
+				self.chroma_width(),
+			);
 		}
 		out
 	}
