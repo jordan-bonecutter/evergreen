@@ -1,8 +1,70 @@
+use platform::egl;
 use platform::egl_display::EglDisplay;
 use platform::egl_surface::EglSurface;
+use platform::gles;
+use platform::guest::Guest;
+use platform::hosting::Host;
+use platform::log;
+use platform::window::Window;
+use std::terminated::terminated;
 
 type App = struct {
 	display: EglDisplay;
 	surface: Option<EglSurface>;
 	frames: usize;
 };
+
+fn say(text: str) {
+	let tag = "evergreen\0";
+	if terminated(tag) && terminated(text) {
+		log::write_log(log::INFO, tag, text);
+	}
+}
+
+fn surface(display: EglDisplay, window: Option<&const Window>) -> Option<EglSurface> {
+	if window is None || !egl::initialize(display) {
+		return Option<EglSurface>::None();
+	}
+	let config = egl::config(display);
+	if config is None {
+		return Option<EglSurface>::None();
+	}
+	let surface = egl::window_surface(display, config.unwrap(), window.unwrap());
+	let context = egl::context(display, config.unwrap());
+	if surface is None
+		|| context is None
+		|| !egl::make_current(display, surface.unwrap(), context.unwrap())
+	{
+		return Option<EglSurface>::None();
+	}
+	surface
+}
+
+impl Guest for App {
+	mut method& window_created(host: &mut Host) {
+		self.surface = surface(self.display, host.window());
+		say(if self.surface.is_some() { "drawing\0" } else { "no surface\0" });
+		host.frame();
+	}
+
+	mut method& window_destroyed(host: &mut Host) {
+		if self.surface.is_some() {
+			egl::release_current(self.display);
+			egl::destroy_surface(self.display, self.surface.unwrap());
+		}
+		self.surface = Option<EglSurface>::None();
+		say("window gone\0");
+	}
+
+	mut method& frame(host: &mut Host, nanoseconds: u64) {
+		if self.surface.is_none() {
+			return;
+		}
+		let phase = (self.frames % 120).into_f32() / 120.0;
+		gles::clear_color(phase, 0.5, 1.0 - phase, 1.0);
+		gles::clear(gles::COLOR_BUFFER);
+		egl::swap_buffers(self.display, self.surface.unwrap());
+		self.frames += 1;
+		host.frame();
+	}
+}

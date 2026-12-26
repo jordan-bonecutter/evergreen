@@ -3,6 +3,8 @@ use machine::types::*;
 use platform::elf::imported;
 use platform::input_event::InputEvent;
 use platform::input_queue::InputQueue;
+use platform::native::Native;
+use platform::doors::INPUT;
 use platform::looper::Looper;
 
 const MOTION: i32 = 2;
@@ -16,19 +18,6 @@ const POINTER_DOWN: i32 = 5;
 const POINTER_UP: i32 = 6;
 const MOST_POINTERS: usize = 16;
 
-fn thread_looper() -> usize
-	by {trustme}
-	= register_op(foreign(imported("ALooper_forThread"), ""), result: WORD, clobbers: CLOBBERED);
-
-fn looper() -> Option<Looper> {
-	let address = thread_looper();
-	if address == 0 {
-		Option<Looper>::None()
-	} else {
-		Option<Looper>::Some(Looper { address: address })
-	}
-}
-
 fn raw_attach(queue: usize, looper: usize, ident: i32, callback: usize, data: usize)
 	= register_op(
 		foreign(imported("AInputQueue_attachLooper"), "wwwww"),
@@ -36,11 +25,8 @@ fn raw_attach(queue: usize, looper: usize, ident: i32, callback: usize, data: us
 		clobbers: CLOBBERED,
 	);
 
-fn attach(queue: InputQueue, looper: Looper, entry: usize, data: usize)
-	where entry < DOORS
-	by {trustme}
-{
-	raw_attach(queue.address, looper.address, 1, door(entry), data);
+fn attach(queue: &const InputQueue, looper: &const Looper, data: usize) by {trustme} {
+	raw_attach(address(queue.native), address(looper.native), 1, door(INPUT), data);
 }
 
 fn raw_detach(queue: usize)
@@ -50,8 +36,8 @@ fn raw_detach(queue: usize)
 		clobbers: CLOBBERED,
 	);
 
-fn detach(queue: InputQueue) by {trustme} {
-	raw_detach(queue.address);
+fn detach(queue: &const InputQueue) by {trustme} {
+	raw_detach(address(queue.native));
 }
 
 fn raw_next(queue: usize, event: usize) -> i32
@@ -62,8 +48,12 @@ fn raw_next(queue: usize, event: usize) -> i32
 		clobbers: CLOBBERED,
 	);
 
-fn next(queue: InputQueue, event: &mut InputEvent) -> i32 by {trustme} {
-	raw_next(queue.address, &mut event.address as usize)
+fn next(queue: &const InputQueue) -> Option<InputEvent> by {trustme} {
+	let word: usize = 0;
+	if raw_next(address(queue.native), &mut word as usize) < 0 || word == 0 {
+		return Option<InputEvent>::None();
+	}
+	Option<InputEvent>::Some(InputEvent { native: word as &const Native<InputEvent> })
 }
 
 fn raw_pre_dispatch(queue: usize, event: usize) -> i32
@@ -74,8 +64,8 @@ fn raw_pre_dispatch(queue: usize, event: usize) -> i32
 		clobbers: CLOBBERED,
 	);
 
-fn pre_dispatch(queue: InputQueue, event: InputEvent) -> bool by {trustme} {
-	raw_pre_dispatch(queue.address, event.address) != 0
+fn pre_dispatch(queue: &const InputQueue, event: &const InputEvent) -> bool by {trustme} {
+	raw_pre_dispatch(address(queue.native), address(event.native)) != 0
 }
 
 fn raw_finish(queue: usize, event: usize, handled: u32)
@@ -85,8 +75,8 @@ fn raw_finish(queue: usize, event: usize, handled: u32)
 		clobbers: CLOBBERED,
 	);
 
-fn finish(queue: InputQueue, event: InputEvent, handled: bool) by {trustme} {
-	raw_finish(queue.address, event.address, handled.into_u32());
+fn finish(queue: &const InputQueue, event: &const InputEvent, handled: bool) by {trustme} {
+	raw_finish(address(queue.native), address(event.native), handled.into_u32());
 }
 
 fn raw_kind(event: usize) -> i32
@@ -97,8 +87,8 @@ fn raw_kind(event: usize) -> i32
 		clobbers: CLOBBERED,
 	);
 
-fn kind(event: InputEvent) -> i32 by {trustme} {
-	raw_kind(event.address)
+fn kind(event: &const InputEvent) -> i32 by {trustme} {
+	raw_kind(address(event.native))
 }
 
 fn raw_action(event: usize) -> i32
@@ -109,8 +99,8 @@ fn raw_action(event: usize) -> i32
 		clobbers: CLOBBERED,
 	);
 
-fn action(event: InputEvent) -> i32 by {trustme} {
-	raw_action(event.address)
+fn action(event: &const InputEvent) -> i32 by {trustme} {
+	raw_action(address(event.native))
 }
 
 fn motion(action: i32) -> i32 {
@@ -129,8 +119,8 @@ fn raw_x(event: usize, pointer: usize) -> f32
 		clobbers: CLOBBERED,
 	);
 
-fn x(event: InputEvent, index: usize) -> f32 by {trustme} {
-	if index < pointers(event) { raw_x(event.address, index) } else { 0.0 }
+fn x(event: &const InputEvent, index: usize) -> f32 by {trustme} {
+	if index < pointers(event) { raw_x(address(event.native), index) } else { 0.0 }
 }
 
 fn raw_y(event: usize, pointer: usize) -> f32
@@ -141,8 +131,8 @@ fn raw_y(event: usize, pointer: usize) -> f32
 		clobbers: CLOBBERED,
 	);
 
-fn y(event: InputEvent, index: usize) -> f32 by {trustme} {
-	if index < pointers(event) { raw_y(event.address, index) } else { 0.0 }
+fn y(event: &const InputEvent, index: usize) -> f32 by {trustme} {
+	if index < pointers(event) { raw_y(address(event.native), index) } else { 0.0 }
 }
 
 fn raw_pointers(event: usize) -> usize
@@ -153,8 +143,8 @@ fn raw_pointers(event: usize) -> usize
 		clobbers: CLOBBERED,
 	);
 
-fn pointers(event: InputEvent) -> usize ensures result <= MOST_POINTERS by {trustme} {
-	raw_pointers(event.address).min(MOST_POINTERS)
+fn pointers(event: &const InputEvent) -> usize ensures result <= MOST_POINTERS by {trustme} {
+	raw_pointers(address(event.native)).min(MOST_POINTERS)
 }
 
 fn raw_pointer(event: usize, index: usize) -> i32
@@ -165,9 +155,9 @@ fn raw_pointer(event: usize, index: usize) -> i32
 		clobbers: CLOBBERED,
 	);
 
-fn pointer(event: InputEvent, index: usize) -> Option<usize> by {trustme} {
+fn pointer(event: &const InputEvent, index: usize) -> Option<usize> by {trustme} {
 	if index >= pointers(event) {
 		return Option<usize>::None();
 	}
-	Option<usize>::Some(raw_pointer(event.address, index).max(0).into_usize())
+	Option<usize>::Some(raw_pointer(address(event.native), index).max(0).into_usize())
 }

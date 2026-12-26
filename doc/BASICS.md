@@ -154,6 +154,8 @@ fn width<T>() -> usize where size_of(T) == 8 ensures result == 8 { size_of(T) }
 ```
 
 `where align_of(T) <= 8` and `where !needs_drop(T)` work the same way.
+`type_id(T)` is a number no other type has in the program, for code that
+stores a value as a word and must check the type it reads it back as.
 `width<u8>()` is refused, and so is a generic that calls `width<T>()` without
 the same `where`.
 

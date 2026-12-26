@@ -1503,7 +1503,9 @@ fn main() {
 
 `std::ui::android::run::run(start)` is the whole of `main`: Android enters
 through doors (`doc/ARCHITECTURE.md`, "A shared object"), so there is no loop
-of ours and the model lives behind the activity's `instance` in a `Session`.
+of ours. `platform::serve::serve` owns the doors: it installs the activity's
+callbacks, keeps each native handle in a slot of its record and calls the
+`Session` (a `platform::guest::Guest`) with each event.
 `start` runs once, when the activity is made; `M` and `A` are told by its
 type. The web's `run` (How it runs on the web) holds the same `Stage` in a
 `Screen`. Three layers:
@@ -1512,7 +1514,7 @@ type. The web's `run` (How it runs on the web) holds the same `Stage` in a
 |---|---|
 | `std::ui::native::stage::Stage<M, A>` | platform-free: the app, its `Faces`, its page, `Layout`, `DisplayList`, `Batch`, `Glyphs`. `frame(width, height, platform)` takes the size in device pixels and the platform's scale, asks `App::scale` for the one used, rebuilds only when the model changed (`view()` again) or the size or scale did (layout again), and says whether it did; `press(pointer, x, y, at)` gives `Layout::under` to its `Gestures`, and `move` and `lift` go to them, each position divided by the scale; `answer` hands what they told to `App::update` |
 | `std::ui::gles::renderer::Renderer` | GLES2: links the shader pair, binds attributes 0 to 4, one vertex and one index buffer streamed each frame, the atlas a `GL_ALPHA` texture uploaded whole when made and then only `take_dirty()`'s rows, a scissor and a `glDrawElements` per `Draw`, premultiplied blending. A picture's draw binds its texture, uploaded on its first draw (see Pictures) |
-| `std::ui::android` | the doors: `Session` (window, EGL surface and context, input queue, content rectangle), `Drawing` (what lives and dies with a GL context) |
+| `std::ui::android` | `Launch` (what is made when the activity is), `Session` (EGL surface and context, content rectangle, the events it is given), `Drawing` (what lives and dies with a GL context) |
 
 **Frames.** A frame is asked of `AChoreographer` only when something changed:
 a tap that hit a handler, a new window or context, a resize, a redraw Android

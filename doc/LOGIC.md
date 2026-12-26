@@ -1280,11 +1280,18 @@ assumes about the outside world:
   byte, which the `where` puts inside the slice.
 - `gather` (wasm32-wasi): `reserve` gave the bytes it asked for and
   `args_get` writes the pointers and the text inside them.
-- `Activity::at` (android): a number that is not 0
-  and came from Android as its activity is the address of an
-  `ANativeActivity`.
-- `Activity::callbacks`: the activity's `callbacks` field, when not 0, is
-  the address of its sixteen callbacks.
+- `serve` (android, `platforms/android/serve.evg`): what Android passes
+  through each of the doors below `JNI` is what that callback takes (an
+  `ANativeActivity`, its window, queue or content rectangle, or the data
+  `serve` asked to be given back), every callback `serve` or a `Head` asks
+  for is given the address of a record `serve` made, a record whose first
+  word is `type_id(T)` holds a `T`, and a record is freed only when no
+  descriptor, queue or frame still names it. `Head::frame`, `work`, `listen`
+  and the `Host` members ask for those callbacks; a `Head` cannot be made
+  outside `serve`, since its `Key` cannot be written.
+- `Activity::record`, `Window::width`, `input::next` and the other members
+  of a handle: the reference came from `serve`, which lends it only while
+  its slot holds it.
 - `egl::choose_config`, `egl::create_context`: EGL reads the attributes up
   to the first `NONE`, which the `where` puts inside the slice, and writes
   one config and one count.
@@ -1298,43 +1305,37 @@ assumes about the outside world:
 - `gles::alpha_image`, `gles::alpha_rows`: with an unpack alignment of 1,
   which each sets first, GL reads `width * (count / width)` bytes, no more
   than the slice.
-- `instance::keep`, `held`, `release`: an activity's `instance` that is not
-  0 is what `keep` made of an `owned(T)`, for the same `T`, not yet
-  released, and used by one door at a time (Android calls them all on the
-  main thread).
-- `ContentRect::at`: a number that is not 0 and came from Android with
-  `onContentRectChanged` is the address of four `i32`s.
 - `std::jni` (48, the only ones in `std` that speak for a system): Java's
   JNI does what its specification says when given a live reference, a
   method or field id of that class and arguments of the signature's kinds.
   The types give the first (a reference is made only there, is not `Copy`
   and cannot leave its `Local` or `Global`); each function checks the rest
   at run time and clears or returns any exception before it returns. Not
-  checked: the class of an object argument, that `Arrival` is asked in a
-  door Java entered, and that an `Attachment` or `Frame` made by hand
+  checked: the class of an object argument, that `Arrival` asks for no more
+  arguments than the native method of its door takes, and that an `Attachment` or `Frame` made by hand
   (`Vm::attach`, `Env::push`) stays on its thread and is dropped in order;
   `Vm::with` and `Env::frame` do both.
 - `log::write_log`: the system reads the tag and the text up to their first
   zero bytes, which the `where` puts inside the slices.
 
-- In `activity/`, each function that hands a handle's number to Android
+- In `activity/`, each function that hands a handle to Android
   (`Window::width`, `egl::swap_buffers`, `input::finish`,
-  `gles::compile_shader`, ... 30 of them): the number is one Android gave
-  for that kind of thing and still honours. Nothing checks this: see below.
+  `gles::compile_shader`, ... 30 of them): Android still honours it. For the
+  `&const Native<K>` handles `serve` sees to that within an event; for the
+  EGL and GL numbers nothing does: see below.
 
 `argument` and `Ended::text`, and wasm32-wasi's `write` and `open`, are proven.
 `std::fs` tests that a path ends in a zero byte before `open`.
 
 Believed and not checked by anything:
 
-- A handle is a struct with an open number (`Window { address: usize }`),
-  so `Window { address: 0x41414141 }.width()` compiles and crashes in C.
-  `Activity::at`, `ContentRect::at`, `instance::held` and `release` take any
-  number that is not 0. `gles::attribute` and `draw_elements` are sound only
-  with buffers bound that hold what the indices reach. What C passes through
-  a door is a number (`machine::foreign::register_argument`), and
-  `std::ui::android` is where it becomes a `Window`. Making these unforgeable
-  needs a decision about handles (board Q55).
+- An Android handle (`Window`, `InputQueue`, `InputEvent`, `Activity`) is
+  lent as a borrow for one event, but a borrow may still be stored in the
+  app's own state and read at a later event, after its native object is
+  gone: a plane that dies at another door's event is not expressible. The
+  EGL handles are still structs with an open number (Android's EGL checks
+  them). `gles::attribute` and `draw_elements` are sound only with buffers
+  bound that hold what the indices reach.
 - `std::alloc` takes the number `reserve` returns for the address of that
   many fresh bytes, in `carve`; its other claims are listed in
   `doc/ALLOCATORS.md`.

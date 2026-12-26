@@ -3,7 +3,6 @@ use platform::instance::*;
 use platform::system::argument_count;
 use platform::system::argument_list;
 use platform::uikit::application_main;
-use std::box::Box;
 use std::env::argument;
 use std::font::font::Font;
 use std::fs::read_file;
@@ -166,13 +165,12 @@ fn launched<M: Copy, A: App<M>, F: CallOnce<(), A>>(start: F) -> bool {
 	sent(&window, "setRootViewController:\0", &Arguments::none().object(&controller));
 	sent(&window, "makeKeyAndVisible\0", &Arguments::none());
 	let stage = Stage<M, A>::new(start(), Faces::new(face.unwrap(), Vec<Loaded>::new()));
-	let address = keep<Session<M, A>>(
-		Box<Session<M, A>>::new(Session<M, A>::new(stage, window, view, scale.into_f32())).leak()
-	);
-	if address == 0 {
+	keep<Session<M, A>>(Session<M, A>::new(stage, window, view, scale.into_f32()));
+	let kept = instance<Session<M, A>>();
+	if kept is None {
 		return false;
 	}
-	let session = held<Session<M, A>>(address);
+	let session = kept.unwrap();
 	session.laid_out();
 	let ticker = made(class("EvergreenTicker\0"), "init\0", &Arguments::none());
 	if ticker is Some {
@@ -196,11 +194,11 @@ fn run<M: Copy, A: App<M>, F: CallOnce<(), A>>(start: F) {
 		arrival.give(class("CAEAGLLayer\0").word());
 		return;
 	}
-	let address = saved();
-	if address == 0 {
+	let kept = instance<Session<M, A>>();
+	if kept is None {
 		return;
 	}
-	let session = held<Session<M, A>>(address);
+	let session = kept.unwrap();
 	if entry == FRAME {
 		session.frame(Instant::now());
 	} else if entry == LAID_OUT {
