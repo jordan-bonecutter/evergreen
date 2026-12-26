@@ -210,6 +210,14 @@ for (const [where, base] of [['in the repository', inside], ['in a directory of 
     assert.match(session.on(path)[0], /there is no `cpu` here\nonly in .*page\.evg for wasm32-web on wasm32$/);
   });
 
+  await check(`a #[cfg] item does not choose the target ${where}`, async (session) => {
+    const directory = program(base, 'configured', {
+      'main.evg': '#[cfg(platform = "wasm32-web")]\nuse platform::dom::*;\n\n#[cfg(platform = "wasm32-web")]\nfn page() {\n\tplatform::dom::insert(0, 0, 0);\n}\n\nfn main() {\n\tprint("hi\\n");\n}\n',
+    });
+    assert.equal(await session.open(`${directory}/main.evg`), 'verified');
+    assert.deepEqual(session.checked.map(short), [`main.evg for ${linux}`]);
+  });
+
   await check(`a program included by another is checked as itself first ${where}`, async (session) => {
     const directory = program(base, 'nested', {
       'inner.evg': 'fn answer() -> usize {\n\t42\n}\n\nfn main() {\n\tprint("{answer()}\\n");\n}\n',

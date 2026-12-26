@@ -1,0 +1,42 @@
+use path::join;
+use roots::Roots;
+use std::fs::is_directory;
+
+/// The target a `#[cfg(...)]` asks about: the machine and platform being compiled, and the
+/// directories holding every machine and platform there is.
+type Cfg = struct {
+	machines: str;
+	machine: str;
+	platforms: str;
+	platform: str;
+};
+
+impl Cfg {
+	/// The target `roots` compiles for.
+	fn of(roots: &Roots) -> Self {
+		Self {
+			machines: roots.machines,
+			machine: roots.machine.try_after(roots.machines.len + 1).or(""),
+			platforms: roots.platforms,
+			platform: roots.platform.try_after(roots.platforms.len + 1).or(""),
+		}
+	}
+
+	/// Whether `machine = "value"` (or `platform`, when `platform` is true) holds: the target is
+	/// `value` or a directory inside it. `None` when no such machine or platform exists.
+	method& holds(platform: bool, value: str) -> Option(bool) {
+		let top = if platform { self.platforms } else { self.machines };
+		let target = if platform { self.platform } else { self.machine };
+		if !is_named(value) || !is_directory(join(top, value)) {
+			return Option(bool)::None();
+		}
+		let inside = target.len > value.len
+			&& target.starts_with(value)
+			&& target[value.len] == '/';
+		Option(bool)::Some(target == value || inside)
+	}
+}
+
+fn is_named(value: str) -> bool {
+	value.len != 0 && value[0] != '/' && value[value.len - 1] != '/' && value.find('.').is_none()
+}
