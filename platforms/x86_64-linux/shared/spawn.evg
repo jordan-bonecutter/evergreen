@@ -1,0 +1,166 @@
+use machine::foreign::*;
+use machine::types::*;
+use platform::elf::imported;
+use platform::system::may_execute;
+
+const DEFAULT_SIGNALS = 4;
+const SET_MASK = 8;
+const ENVIRON: isize = imported("environ");
+const POSIX_SPAWN: isize = imported("posix_spawn");
+const UNSUPPORTED = -38;
+const CATCHABLE: u64 = 0xFFFFFFFFFFFBFEFF;
+
+fn runtime_address() -> usize = register_op(runtime);
+
+fn posix_spawn(
+	id: usize,
+	path: usize,
+	actions: usize,
+	attributes: usize,
+	arguments: usize,
+	environment: usize,
+) -> i32
+	= register_op(
+		foreign(imported("posix_spawn"), "wwwwww"),
+		operands: places("wwwwww"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn actions_init(actions: usize) -> i32
+	= register_op(
+		foreign(imported("posix_spawn_file_actions_init"), "w"),
+		operands: places("w"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn actions_dup2(actions: usize, from: isize, to: isize) -> i32
+	= register_op(
+		foreign(imported("posix_spawn_file_actions_adddup2"), "www"),
+		operands: places("www"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn actions_destroy(actions: usize) -> i32
+	= register_op(
+		foreign(imported("posix_spawn_file_actions_destroy"), "w"),
+		operands: places("w"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn attributes_init(attributes: usize) -> i32
+	= register_op(
+		foreign(imported("posix_spawnattr_init"), "w"),
+		operands: places("w"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn attributes_flags(attributes: usize, flags: isize) -> i32
+	= register_op(
+		foreign(imported("posix_spawnattr_setflags"), "ww"),
+		operands: places("ww"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn attributes_mask(attributes: usize, mask: usize) -> i32
+	= register_op(
+		foreign(imported("posix_spawnattr_setsigmask"), "ww"),
+		operands: places("ww"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn attributes_defaults(attributes: usize, signals: usize) -> i32
+	= register_op(
+		foreign(imported("posix_spawnattr_setsigdefault"), "ww"),
+		operands: places("ww"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn attributes_destroy(attributes: usize) -> i32
+	= register_op(
+		foreign(imported("posix_spawnattr_destroy"), "w"),
+		operands: places("w"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn spawn(
+	program: &const array_head(u8, n: ideal len),
+	len: usize,
+	arguments: &const array_head(usize, n: ideal count),
+	count: usize,
+	input: isize,
+	output: isize,
+	errors: isize,
+) -> isize
+	where 1 <= len && program[len - 1] == 0 && 1 <= count && arguments[count - 1] == 0
+	by {trustme}
+{
+	let base = runtime_address().into_isize();
+	let spawner = (base + POSIX_SPAWN).into_usize_bits() as &const array_head(usize);
+	if spawner[0] == 0 {
+		return UNSUPPORTED;
+	}
+	let allowed = may_execute(program, len);
+	if allowed < 0 {
+		return allowed;
+	}
+	let actions: array(usize, 64) = [0; 64];
+	let attributes: array(usize, 64) = [0; 64];
+	let empty: array(u64, 16) = [0; 16];
+	let catchable: array(u64, 16) = [0xFFFFFFFFFFFFFFFF; 16];
+	catchable[0] = CATCHABLE;
+	let doing = &actions as usize;
+	let having = &attributes as usize;
+	let status = actions_init(doing);
+	if status != 0 {
+		return -(status.into_isize());
+	}
+	status = attributes_init(having);
+	if status != 0 {
+		actions_destroy(doing);
+		return -(status.into_isize());
+	}
+	status = actions_dup2(doing, input, 0);
+	if status == 0 {
+		status = actions_dup2(doing, output, 1);
+	}
+	if status == 0 {
+		status = actions_dup2(doing, errors, 2);
+	}
+	if status == 0 {
+		status = attributes_flags(having, DEFAULT_SIGNALS | SET_MASK);
+	}
+	if status == 0 {
+		status = attributes_mask(having, &empty as usize);
+	}
+	if status == 0 {
+		status = attributes_defaults(having, &catchable as usize);
+	}
+	let id: i32 = 0;
+	if status == 0 {
+		let slot = (base + ENVIRON).into_usize_bits() as &const array_head(usize);
+		let variables = slot[0] as &const array_head(usize);
+		status = posix_spawn(
+			&mut id as usize,
+			program as usize,
+			doing,
+			having,
+			arguments as usize,
+			variables[0],
+		);
+	}
+	attributes_destroy(having);
+	actions_destroy(doing);
+	if status != 0 {
+		return -(status.into_isize());
+	}
+	id.into_isize()
+}

@@ -1,0 +1,83 @@
+use platform::system::CLOSE_ON_EXEC;
+use platform::system::INTERRUPTED;
+use platform::system::close;
+use platform::system::dup2;
+use platform::system::duplicate_above;
+use platform::system::environment;
+use platform::system::execve;
+use platform::system::exit;
+use platform::system::fork;
+use platform::system::pipe2;
+use platform::system::read_bytes;
+use platform::system::set_signal_mask;
+use platform::system::wait4;
+use platform::system::write;
+
+const FAILED_EXEC = 127;
+
+fn refused(from: isize) -> isize {
+	let byte: array(u8, 1) = [0];
+	let count = read_bytes(from, &mut byte[0..1], 1);
+	while count == -INTERRUPTED {
+		count = read_bytes(from, &mut byte[0..1], 1);
+	}
+	if count == 1 { -(byte[0].into_isize()) } else { count.min(0) }
+}
+
+fn reap(id: isize) {
+	let status: i32 = 0;
+	while wait4(id, &mut status, 0, 0) == -INTERRUPTED {}
+}
+
+fn spawn(
+	program: &const array_head(u8, n: ideal len),
+	len: usize,
+	arguments: &const array_head(usize, n: ideal count),
+	count: usize,
+	input: isize,
+	output: isize,
+	errors: isize,
+) -> isize
+	where 1 <= len && program[len - 1] == 0 && 1 <= count && arguments[count - 1] == 0
+{
+	let ends: array(i32, 2) = [0, 0];
+	let made = pipe2(&mut ends, CLOSE_ON_EXEC);
+	if made < 0 {
+		return made;
+	}
+	let reading = ends[0].into_isize();
+	let refusal = duplicate_above(ends[1].into_isize(), 3);
+	close(ends[1].into_isize());
+	if refusal < 0 {
+		close(reading);
+		return refusal;
+	}
+	let inherited = environment();
+	let id = fork();
+	if id == 0 {
+		let empty: u64 = 0;
+		let status = set_signal_mask(&empty);
+		if status >= 0 {
+			status = dup2(input, 0);
+		}
+		if status >= 0 {
+			status = dup2(output, 1);
+		}
+		if status >= 0 {
+			status = dup2(errors, 2);
+		}
+		if status >= 0 {
+			status = execve(program, len, arguments, count, inherited);
+		}
+		let byte: array(u8, 1) = [(-status).into_u8_trunc()];
+		write(refusal, &byte[0..1], 1);
+		exit(FAILED_EXEC);
+	}
+	close(refusal);
+	let failure = if id < 0 { id } else { refused(reading) };
+	close(reading);
+	if failure < 0 && id > 0 {
+		reap(id);
+	}
+	if failure < 0 { failure } else { id }
+}

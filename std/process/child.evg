@@ -1,0 +1,60 @@
+use platform::system::INTERRUPTED;
+use platform::system::kill;
+use platform::system::wait4;
+use std::io_error::IoError;
+use std::result::Result;
+
+const KILL = 9;
+const NO_HANG = 1;
+
+type Child = struct {
+	id: isize;
+	stdout: Pipe;
+	stderr: Pipe;
+	ended: Option(Exit);
+};
+
+fn waited(id: isize, status: &mut i32, options: isize) -> isize {
+	let reaped = wait4(id, status, options, 0);
+	while reaped == -INTERRUPTED {
+		reaped = wait4(id, status, options, 0);
+	}
+	reaped
+}
+
+impl Child {
+	method& kill() -> Option(IoError) {
+		if self.ended is Some {
+			return Option(IoError)::None();
+		}
+		IoError::check(kill(self.id, KILL))
+	}
+
+	mut method& wait() -> Result<Exit, IoError> {
+		if self.ended is Some {
+			return Result<Exit, IoError>::Ok(self.ended.unwrap());
+		}
+		let status: i32 = 0;
+		let reaped = waited(self.id, &mut status, 0);
+		if reaped < 0 {
+			return Result<Exit, IoError>::Err(IoError::of(reaped));
+		}
+		let exit = Exit::of(status);
+		self.ended = Option(Exit)::Some(exit);
+		Result<Exit, IoError>::Ok(exit)
+	}
+
+	mut method& try_wait() -> Option(Exit) {
+		if self.ended is None {
+			let status: i32 = 0;
+			if waited(self.id, &mut status, NO_HANG) == self.id {
+				self.ended = Option(Exit)::Some(Exit::of(status));
+			}
+		}
+		self.ended
+	}
+
+	method drop() {
+		self.try_wait();
+	}
+}

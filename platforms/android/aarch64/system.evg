@@ -12,6 +12,9 @@ const CREATE = 0x241;
 const DIRECTORY = 0x4000;
 const HERE: Integer = -100;
 const CHILD_ENDED: Integer = 17;
+const CLOSE_ON_EXEC = 0x80000;
+const WOULD_BLOCK = 11;
+const INTERRUPTED = 4;
 
 fn stack_start() -> usize = register_op(initial_stack);
 
@@ -80,6 +83,10 @@ fn read(fd: isize, buffer: &mut array_head(u8 | shape(u8), n: ideal count), coun
 	raw_read(fd, buffer, count)
 }
 
+fn read_bytes(fd: isize, buffer: &mut array_head(u8, n: ideal count), count: usize) -> isize
+	by {trustme}
+	= register_op(system_call(63), operands: [X0, X1, X2], result: X0);
+
 fn write(fd: isize, buffer: &array_head(u8, n: ideal count), count: usize) -> isize
 	by {trustme}
 	= register_op(system_call(64), operands: [X0, X1, X2], result: X0);
@@ -133,9 +140,62 @@ fn pwrite(fd: isize, buffer: &array_head(u8, n: ideal count), count: usize, offs
 	by {trustme}
 	= register_op(system_call(68), operands: [X0, X1, X2, X3], result: X0);
 
-fn pipe(ends: &mut array(i32, 2)) -> isize
+fn pipe2(ends: &mut array(i32, 2), flags: isize) -> isize
 	by {trustme}
-	= register_op(mov_ri(X1, 0) ++ system_call(59), operands: [X0], result: X0, clobbers: [X1]);
+	= register_op(system_call(59), operands: [X0, X1], result: X0);
+
+fn raw_execve(program: usize, arguments: usize, environment: usize) -> isize
+	= register_op(system_call(221), operands: [X0, X1, X2], result: X0);
+
+fn execve(
+	program: &const array_head(u8, n: ideal len),
+	len: usize,
+	arguments: &const array_head(usize, n: ideal count),
+	count: usize,
+	environment: Slice<Ended>,
+) -> isize
+	where 1 <= len && program[len - 1] == 0 && 1 <= count && arguments[count - 1] == 0
+	by {trustme}
+{
+	raw_execve(program as usize, arguments as usize, environment.data as usize)
+}
+
+fn kill(process: isize, signal: isize) -> isize
+	by {trustme}
+	= register_op(system_call(129), operands: [X0, X1], result: X0);
+
+fn duplicate_above(fd: isize, lowest: isize) -> isize
+	by {trustme}
+	= register_op(
+		mov_ri(X1, 1030) ++ system_call(25),
+		operands: [X0, X2],
+		result: X0,
+		clobbers: [X1],
+	);
+
+fn set_signal_mask(mask: &u64) -> isize
+	by {trustme}
+	= register_op(
+		mov_ri(X0, 2) ++ mov_ri(X2, 0) ++ mov_ri(X3, 8) ++ system_call(135),
+		operands: [X1],
+		result: X0,
+		clobbers: [X2, X3],
+	);
+
+fn raw_may_execute(path: usize) -> isize
+	= register_op(
+		mov_ri(X0, HERE) ++ mov_ri(X2, 1) ++ system_call(48),
+		operands: [X1],
+		result: X0,
+		clobbers: [X2],
+	);
+
+fn may_execute(path: &const array_head(u8, n: ideal len), len: usize) -> isize
+	where 1 <= len && path[len - 1] == 0
+	by {trustme}
+{
+	raw_may_execute(path as usize)
+}
 
 fn dup2(from: isize, to: isize) -> isize
 	by {trustme}

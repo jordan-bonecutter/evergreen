@@ -43,7 +43,18 @@ int __system_property_get(const char *name, char *value) {
 	return 0;
 }
 
+static int unsupported(void) {
+	return 38;
+}
+
+char **environ;
+
 const struct import libc[] = {
 	{"abs", abs}, {"strlen", strlen}, {"ldexp", ldexp}, {"qsort", qsort}, {"snprintf", snprintf},
-	{"__system_property_get", __system_property_get}, {0, 0},
+	{"__system_property_get", __system_property_get}, {"posix_spawn", unsupported},
+	{"posix_spawn_file_actions_init", unsupported}, {"posix_spawn_file_actions_adddup2", unsupported},
+	{"posix_spawn_file_actions_destroy", unsupported}, {"posix_spawnattr_init", unsupported},
+	{"posix_spawnattr_setflags", unsupported}, {"posix_spawnattr_setsigmask", unsupported},
+	{"posix_spawnattr_setsigdefault", unsupported}, {"posix_spawnattr_destroy", unsupported},
+	{"environ", &environ}, {0, 0},
 };
