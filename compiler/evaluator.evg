@@ -2624,9 +2624,35 @@ impl Evaluator {
 			if name == "@" {
 				return self.error(at, "a value at a marker is a local's, read in a proposition");
 			}
+			let renamed = self.renamed_as(file, name);
+			if renamed.is_some() {
+				return self.error(
+					at,
+					"`{name}` is imported as `{renamed.unwrap()}` in this file, and only that name is bound",
+				);
+			}
 			return self.error(at, "there is no `{name}` in scope");
 		}
 		root.unwrap()
+	}
+
+	method& renamed_as(file: usize, name: str) -> Option(str) {
+		if file == 0 {
+			return Option(str)::None();
+		}
+		let list = self.scopes.tables
+			.try_index(self.scopes.all.try_index(file).unwrap().table)
+			.unwrap().list;
+		for i in 0..self.tree.count(list) {
+			let found = *self.tree.nodes.try_index(self.tree.item(list, i)).unwrap();
+			if found.kind == USE && Use::of(&found).rename != NONE {
+				let path = Use::of(&found).path;
+				if self.name_of(self.tree.item(path, self.tree.count(path) - 1)) == name {
+					return Option(str)::Some(self.name_of(Use::of(&found).rename));
+				}
+			}
+		}
+		Option(str)::None()
 	}
 
 	method& is_qualified(scope: usize, name: str) -> bool {

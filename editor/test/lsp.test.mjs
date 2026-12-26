@@ -246,6 +246,31 @@ await check('patterns, match, ranges, ideal fields and conversions', async () =>
   assert.match(field.contents.value, /ideal exact: Integer/);
 });
 
+await check('a renamed import leads to the item, and renaming it renames only the local name', async () => {
+  const renamed = `${here}/renamed/main.evg`;
+  const text = readFileSync(renamed, 'utf8');
+  const done = client.checked();
+  client.open(renamed, text);
+  assert.equal(await done, 'verified');
+  const image = `${root}/std/image/image.evg`;
+  const found = await request(client, 'textDocument/definition', renamed, text, 'Bitmap::new', 2);
+  assert.equal(found[0].uri, uri(image));
+  assert.equal(found[0].range.start.line, at(readFileSync(image, 'utf8'), 'type Image').line);
+  const hover = await request(client, 'textDocument/hover', renamed, text, '&Bitmap', 2);
+  assert.match(hover.contents.value, /type Image = struct/);
+  assert.match(hover.contents.value, /imported here as `Bitmap`/);
+  const edit = await request(client, 'textDocument/rename', renamed, text, '&Bitmap', 2, { newName: 'Picture' });
+  assert.deepEqual(Object.keys(edit.changes), [uri(renamed)]);
+  assert.deepEqual(edit.changes[uri(renamed)].map((e) => e.range.start.line), [1, 3, 8]);
+  const typed = text.replace('\tif made', '\tlet other = Bit\n\tif made');
+  client.change(renamed, typed);
+  const p = at(typed, 'Bit\n', 3);
+  const completion = await client.at('textDocument/completion', renamed, p.line, p.character);
+  const names = completion.items.map((item) => item.label);
+  assert.ok(names.includes('Bitmap') && !names.includes('Image'), names.join(' '));
+  client.change(renamed, text);
+});
+
 await check('diagnostics follow unsaved edits', async () => {
   const fixed = mainText.replace('fn wrong(x: usize) -> bool {\n\tx + 1', 'fn wrong(x: usize) -> bool {\n\tx == 1').replace('if i <= v.len {', 'if i < v.len {');
   const waiting = settled(client, main, (d) => d.length === 0);

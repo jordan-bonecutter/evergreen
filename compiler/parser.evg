@@ -1682,9 +1682,29 @@ impl Parser {
 				names.push(self.named());
 			}
 		}
+		if glob && self.is("as") {
+			self.fail(
+				"a `*` import binds every name of the module, so it has no one name to rename"
+			);
+		}
+		let rename = if self.eat("as") { self.renamed(&names) } else { NONE };
 		self.expect(";");
 		let path = self.tree.list(&names);
-		self.tree.add(Node { kind: USE, at: at, payload: Use { path: path, glob: glob } })
+		self.tree.add(Node {
+			kind: USE,
+			at: at,
+			payload: Use { path: path, glob: glob, rename: rename },
+		})
+	}
+
+	mut method& renamed(names: &Vec(usize)) -> usize {
+		let last = self.tree.expect(*names.try_index(names.len - 1).unwrap(), NAME);
+		if self.token().text == Named::of(&last).name {
+			self.fail(
+				"`as {Named::of(&last).name}` binds the name the path already ends in; write the `use` without it"
+			);
+		}
+		self.named()
 	}
 
 	mut method& binding(unset: bool) -> Let {

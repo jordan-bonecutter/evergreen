@@ -41,6 +41,7 @@ type Batch = struct {
 	layers: Vec<Rect>;
 	layering: Vec<Option<usize>>;
 	floors: Vec<usize>;
+	inks: Vec<Rect>;
 };
 
 fn corner(quad: &Quad, x: f32, y: f32, u: f32, v: f32, colour: Colour) -> Vertex {
@@ -77,6 +78,7 @@ impl Batch {
 			layers: Vec<Rect>::new(),
 			layering: Vec<Option<usize>>::new(),
 			floors: Vec<usize>::new(),
+			inks: Vec<Rect>::new(),
 		}
 	}
 
@@ -89,11 +91,31 @@ impl Batch {
 		scale: f32,
 		most: usize,
 	) -> bool {
-		if self.fill(list, faces, glyphs, width, height, scale) {
+		self.build_within(
+			list,
+			faces,
+			glyphs,
+			Rect { x: 0.0, y: 0.0, width: width, height: height },
+			false,
+			scale,
+			most,
+		)
+	}
+
+	mut method& build_within(
+		list: &DisplayList,
+		faces: &mut Faces,
+		glyphs: &mut Glyphs,
+		area: Rect,
+		inked: bool,
+		scale: f32,
+		most: usize,
+	) -> bool {
+		if self.fill(list, faces, glyphs, area, inked, scale) {
 			return true;
 		}
 		glyphs.clear();
-		while !self.fill(list, faces, glyphs, width, height, scale) {
+		while !self.fill(list, faces, glyphs, area, inked, scale) {
 			if !glyphs.grow(most) {
 				return false;
 			}
@@ -105,8 +127,8 @@ impl Batch {
 		list: &DisplayList,
 		faces: &mut Faces,
 		glyphs: &mut Glyphs,
-		width: f32,
-		height: f32,
+		area: Rect,
+		inked: bool,
 		scale: f32,
 	) -> bool {
 		self.scale = scale;
@@ -115,7 +137,11 @@ impl Batch {
 		self.draws.clear();
 		self.clips.clear();
 		self.cuts.clear();
-		self.screen = Rect { x: 0.0, y: 0.0, width: width, height: height };
+		self.screen = area;
+		if !inked {
+			self.inks.clear();
+		}
+		let runs: usize = 0;
 		self.clips.push(self.screen);
 		self.opacities.clear();
 		self.opacities.push(1.0);
@@ -137,7 +163,8 @@ impl Batch {
 					self.shape(shape, glyphs.atlas.white());
 				}
 				Text(run) => {
-					fitted = self.text(run, list, faces, glyphs) && fitted;
+					fitted = self.text(run, runs, inked, list, faces, glyphs) && fitted;
+					runs += 1;
 				}
 				Icon(drawn) => {
 					fitted = self.icon(drawn, glyphs) && fitted;
@@ -299,8 +326,12 @@ impl Batch {
 			Drawn(tile) => {
 				self.tile(
 					tile,
-					floor(rect.x + 0.5),
-					floor(rect.y + 0.5),
+					Rect {
+						x: floor(rect.x + 0.5),
+						y: floor(rect.y + 0.5),
+						width: tile.width.into_f32(),
+						height: tile.height.into_f32(),
+					},
 					glyphs.atlas.size,
 					corners.unwrap(),
 				);
@@ -322,11 +353,25 @@ impl Batch {
 		);
 	}
 
-	mut method& text(run: Run, list: &DisplayList, faces: &mut Faces, glyphs: &mut Glyphs) -> bool {
+	mut method& text(
+		run: Run,
+		ordinal: usize,
+		inked: bool,
+		list: &DisplayList,
+		faces: &mut Faces,
+		glyphs: &mut Glyphs,
+	) -> bool {
+		if inked {
+			let ink = self.inks.try_index(ordinal);
+			if ink is Some && !ink.unwrap().meets(self.clips.last()) {
+				return true;
+			}
+		}
 		let font = faces.sized(run.sized);
 		let corners = Corners::solid(run.colour);
 		let baseline = floor(run.baseline * self.scale + 0.5);
 		let fitted = true;
+		let ink = Rect::EMPTY;
 		for at in run.first..run.first + run.count {
 			let glyph = *list.glyphs.try_index(at).unwrap();
 			match glyphs.find(font, run.sized, glyph.glyph, self.scale) {
@@ -335,27 +380,25 @@ impl Batch {
 					fitted = false;
 				}
 				Drawn(tile) => {
-					self.tile(
-						tile,
-						floor(glyph.x * self.scale + 0.5) + tile.left.into_f32(),
-						baseline - tile.top.into_f32(),
-						glyphs.atlas.size,
-						corners,
-					);
+					let rect = Rect {
+						x: floor(glyph.x * self.scale + 0.5) + tile.left.into_f32(),
+						y: baseline - tile.top.into_f32(),
+						width: tile.width.into_f32(),
+						height: tile.height.into_f32(),
+					};
+					ink = if ink.width > 0.0 { ink.join(&rect) } else { rect };
+					self.tile(tile, rect, glyphs.atlas.size, corners);
 				}
 			}
+		}
+		if !inked {
+			self.inks.push(ink);
 		}
 		fitted
 	}
 
-	mut method& tile(tile: Tile, x: f32, y: f32, atlas: usize, corners: Corners) {
+	mut method& tile(tile: Tile, rect: Rect, atlas: usize, corners: Corners) {
 		let scale = 1.0 / atlas.into_f32();
-		let rect = Rect {
-			x: x,
-			y: y,
-			width: tile.width.into_f32(),
-			height: tile.height.into_f32(),
-		};
 		let uv = Rect {
 			x: tile.x.into_f32() * scale,
 			y: tile.y.into_f32() * scale,

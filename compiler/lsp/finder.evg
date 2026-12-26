@@ -193,6 +193,7 @@ impl Finder {
 		};
 		let types = self.types(at, analysis);
 		let shown = String::new();
+		let rename = self.renaming(at);
 		for i in 0..usize::min(targets.len, HOVERED) {
 			let declared = self.declared(targets[i]);
 			if declared.len != 0 {
@@ -200,6 +201,9 @@ impl Finder {
 				shown.push_str(declared);
 				shown.push_str("\n```\n");
 				shown.push_str(self.doc_of(targets[i]).as_str());
+				if rename != NONE {
+					shown.push_str("imported here as `{self.name_of(rename)}`\n\n".as_str());
+				}
 			}
 			let writes = self.writes(targets[i], analysis);
 			if writes.is_some() {
@@ -548,6 +552,36 @@ impl Finder {
 			return member;
 		}
 		self.global(self.module, name)
+	}
+
+	mut method& renaming(at: usize) -> usize {
+		let tokens = self.line_tokens(at, true);
+		let word = word_index(&tokens, at);
+		if word.is_none() {
+			return NONE;
+		}
+		let index = word.unwrap();
+		if index > 0 && (is_punct(&tokens, index - 1, ".") || is_punct(&tokens, index - 1, "::")) {
+			return NONE;
+		}
+		let name = tokens.try_index(index).unwrap().text;
+		let owner = self.enclosing(at);
+		if self.local(name, at).is_some()
+			|| (owner != NONE && self.member_of(self.target(owner), name).is_some())
+		{
+			return NONE;
+		}
+		let table = self.evaluator.scopes.all.try_index(self.module).unwrap().table;
+		let found = self.index_in(table, name);
+		if found.is_none() {
+			return NONE;
+		}
+		let item = self.evaluator.tree.item(
+			self.evaluator.scopes.tables.try_index(table).unwrap().list,
+			found.unwrap(),
+		);
+		let node = *self.evaluator.tree.nodes.try_index(item).unwrap();
+		if node.kind == USE { Use::of(&node).rename } else { NONE }
 	}
 
 	mut method& global(scope: usize, name: str) -> Option(Target) {

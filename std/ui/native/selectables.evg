@@ -5,6 +5,7 @@ use std::ui::fold::bottom;
 use std::ui::native::caret::Caret;
 use std::ui::native::layout::Layout;
 use std::ui::native::placed::Placed;
+use std::ui::native::rect::Rect;
 use std::ui::native::selection::Selection;
 use std::ui::node::Node;
 
@@ -260,4 +261,80 @@ fn selected<M: Copy>(page: &Node<M>, layout: &Layout, selection: &Selection) -> 
 		}
 	}
 	copied
+}
+
+fn lit(
+	index: usize,
+	placed: &Placed,
+	glyphs: &Vec<GlyphAt>,
+	selection: &Option<Selection>,
+) -> Option<Rect,> {
+	if selection is None {
+		return Option<Rect>::None();
+	}
+	let span = selection.get().span(index, placed.count);
+	if span is None {
+		return Option<Rect>::None();
+	}
+	let (from, to) = span.unwrap();
+	let left = glyph_edge(placed, glyphs, from);
+	let line = placed.content;
+	Option<Rect>::Some(Rect {
+		x: left,
+		y: line.y,
+		width: glyph_edge(placed, glyphs, to) - left,
+		height: line.height,
+	})
+}
+
+fn reached(selection: &Option<Selection>, reach: Option<(usize, usize)>) -> Option<(usize, usize)> {
+	if selection is None {
+		return reach;
+	}
+	let (first, last) = (selection.get().first().text, selection.get().last().text);
+	if reach is None {
+		return Option<(usize, usize)>::Some((first, last));
+	}
+	let (from, to) = reach.unwrap();
+	Option<(usize, usize)>::Some((from.min(first), to.max(last)))
+}
+
+fn covered(area: Option<Rect>, lit: Option<Rect>, scale: f32) -> Option<Rect> {
+	if lit is None {
+		return area;
+	}
+	let drawn = lit.unwrap().snapped(scale).outset(1.0);
+	Option<Rect>::Some(if area is None { drawn } else { area.unwrap().join(&drawn) })
+}
+
+fn recoloured(was: &Option<Selection>, now: &Option<Selection>) -> bool {
+	was is Some && now is Some && was.get().colour != now.get().colour
+}
+
+fn damage(
+	layout: &Layout,
+	was: &Option<Selection>,
+	now: &Option<Selection>,
+	scale: f32,
+) -> Option<Rect,> {
+	let reach = reached(was, reached(now, Option<(usize, usize)>::None()));
+	if reach is None {
+		return Option<Rect>::None();
+	}
+	let (from, to) = reach.unwrap();
+	let every = recoloured(was, now);
+	let area = Option<Rect>::None();
+	for index in from..to + 1 {
+		let placed = layout.boxes.try_index(index);
+		if placed is Some && placed.unwrap().count > 0 {
+			let before = lit(index, placed.unwrap(), &layout.glyphs, was);
+			let after = lit(index, placed.unwrap(), &layout.glyphs, now);
+			let same = before is None && after is None
+				|| before is Some && after is Some && before.unwrap() == after.unwrap();
+			if every || !same {
+				area = covered(covered(area, before, scale), after, scale);
+			}
+		}
+	}
+	area
 }
