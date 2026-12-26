@@ -243,31 +243,7 @@ impl Parser {
 				},
 			};
 		} else if found.kind == STRUCT {
-			let body = Body::of(&found);
-			let before = self.tree.count(body.items);
-			let members = self.members(body.items);
-			let traits = if claimed { self.with(body.traits, first) } else { body.traits };
-			let subs = self.half(body.only, 1);
-			if claimed {
-				members = self.subscoped(members, before, first, target, &mut subs);
-			} else if subs != Tree::EMPTY {
-				self.unconcealed(members, before, subs);
-			}
-			*self.tree.nodes.try_index(target).unwrap() = Node {
-				kind: STRUCT,
-				at: found.at,
-				payload: Body {
-					fields: body.fields,
-					items: members,
-					facts: body.facts,
-					traits: traits,
-					only: if subs == self.half(body.only, 1) {
-						body.only
-					} else {
-						self.both(self.half(body.only, 0), subs)
-					},
-				},
-			};
+			self.gather(target, first, claimed);
 		} else {
 			let made = MakeType::of(&found);
 			let members = self.members(made.items);
@@ -278,6 +254,35 @@ impl Parser {
 				payload: MakeType { arguments: made.arguments, items: members, traits: traits },
 			};
 		}
+	}
+
+	mut method& gather(target: usize, first: usize, claimed: bool) {
+		let found = self.tree.expect(target, STRUCT);
+		let body = Body::of(&found);
+		let before = self.tree.count(body.items);
+		let members = self.members(body.items);
+		let traits = if claimed { self.with(body.traits, first) } else { body.traits };
+		let subs = self.half(body.only, 1);
+		if claimed {
+			members = self.subscoped(members, before, first, target, &mut subs);
+		} else if subs != Tree::EMPTY {
+			self.unconcealed(members, before, subs);
+		}
+		*self.tree.nodes.try_index(target).unwrap() = Node {
+			kind: STRUCT,
+			at: found.at,
+			payload: Body {
+				fields: body.fields,
+				items: members,
+				facts: body.facts,
+				traits: traits,
+				only: if subs == self.half(body.only, 1) {
+					body.only
+				} else {
+					self.both(self.half(body.only, 0), subs)
+				},
+			},
+		};
 	}
 
 	method& half(both: usize, which: usize) -> usize {
@@ -2299,7 +2304,8 @@ impl Parser {
 			self.marks.mark(Marks::FACTS, facts_open, self.at, 0);
 		}
 		let field_list = self.tree.list(&fields);
-		let item_list: usize = if self.eat("impl") {
+		let item_list: usize = if self.is("impl") && self.ahead_is(1, "\{") {
+			self.at += 1;
 			self.members(Tree::EMPTY)
 		} else {
 			Tree::EMPTY
@@ -3093,7 +3099,13 @@ impl Parser {
 		}
 		if word == "struct" {
 			let body = self.body();
-			return self.tree.add(Node { kind: STRUCT, at: at, payload: body });
+			let made = self.tree.add(Node { kind: STRUCT, at: at, payload: body });
+			while self.is("impl") && (self.ahead(1).kind == WORD || self.ahead_is(1, "!")) {
+				self.at += 1;
+				let first = self.binary(UNION, false);
+				self.gather(made, first, true);
+			}
+			return made;
 		}
 		let first = self.at - 1;
 		if (word == "fn" && self.is("(")) || (word == "ideal" && self.eat("fn")) {
