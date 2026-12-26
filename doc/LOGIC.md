@@ -464,6 +464,30 @@ if v[0] == 7 {
 What an item points at is forgotten here too, and `std::mem::replace` promises
 nothing of what it returns.
 
+**Frames.** A call changes only what its callee writes. Each function's
+write set is worked out once, while that function is checked: places reached
+from its parameters, as fields and `*`, a run behind a pointer counting as
+one place. `EVG_TRACE=1` prints them (`foo modifies *y if the test at
+a.evg:2:9 holds`). A write under an `if` on parameters the function never
+assigns, or after an early `return` from one, carries that test: the caller
+replays it on its arguments and keeps the place's value where it is false.
+
+```evg
+fn foo(x: usize, y: &mut usize) {
+    if x & 0x1 == 0 {
+        *y += 1;
+    }
+}
+```
+
+After `foo(3, &mut y)`, and inside `if x & 0x1 != 0` after `foo(x, &mut y)`,
+`y` keeps its value. `modifies` may state the places instead, each with an
+optional condition, a proposition over the values at entry:
+`modifies pair.a, pair.b if wide`. Every write of the body to a parameter the
+clause names must land in a named place, and where the place has a
+condition, the condition must hold at the write (or follow from the
+callee's own condition, at a call). Callers see the stated places.
+
 ### 5. Named propositions
 
 ```evg
