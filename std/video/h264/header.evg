@@ -17,12 +17,15 @@ type Header = struct {
 	kind: u32;
 	picture: usize;
 	frame: u32;
+	field: bool;
+	bottom: bool;
 	idr: bool;
 	reference: bool;
 	idr_id: u32;
 	order_lsb: u32;
 	bottom_delta: i32;
 	deltas: array(i32, 2);
+	redundant: u32;
 	direct_spatial: bool;
 	counts: array(usize, 2);
 	changes: array(Vec(Change), 2);
@@ -32,11 +35,22 @@ type Header = struct {
 	operations: Vec(Operation);
 	cabac_init: u32;
 	qp: i32;
+	luma_offset: i32;
+	chroma_offset: i32;
+	chroma_format: u8;
+	lossless: bool;
 	deblocking: u32;
 	alpha_offset: i32;
 	beta_offset: i32;
 } where {
-	fact valid = 0 <= self.qp && self.qp <= 51 && self.cabac_init < 3 && self.kind < 3;
+	fact valid = 0 <= self.qp
+		&& self.qp <= 87
+		&& 0 <= self.luma_offset
+		&& self.luma_offset <= 36
+		&& 0 <= self.chroma_offset
+		&& self.chroma_offset <= 36
+		&& self.cabac_init < 3
+		&& self.kind < 3;
 };
 
 type ParsedHeader = Result<Header, Error>;
@@ -79,6 +93,39 @@ fn operations(stream: &mut Stream) -> Vec(Operation) {
 }
 
 impl Header {
+	method& resets() -> bool {
+		for operation in &self.operations {
+			if operation.kind == 5 {
+				return true;
+			}
+		}
+		false
+	}
+
+	method& structure() -> usize {
+		if !self.field {
+			0
+		} else if self.bottom {
+			2
+		} else {
+			1
+		}
+	}
+
+	method& same_picture(other: &Header) -> bool {
+		self.picture == other.picture
+			&& self.field == other.field
+			&& self.bottom == other.bottom
+			&& self.frame == other.frame
+			&& self.reference == other.reference
+			&& self.order_lsb == other.order_lsb
+			&& self.bottom_delta == other.bottom_delta
+			&& self.deltas[0] == other.deltas[0]
+			&& self.deltas[1] == other.deltas[1]
+			&& self.idr == other.idr
+			&& self.idr_id == other.idr_id
+	}
+
 	fn parse(stream: &mut Stream, unit: u8, reference: bool, sets: &Sets) -> ParsedHeader {
 		let first = stream.ue();
 		let kind = stream.ue_below(10) % 5;
@@ -96,6 +143,11 @@ impl Header {
 		}
 		let sps = (found_sps as Some);
 		let frame = stream.read(sps.frame_bits);
+		let field = !sps.frames_only && stream.flag();
+		let bottom = field && stream.flag();
+		if !field && sps.adaptive {
+			return ParsedHeader::Err(Error::UNSUPPORTED);
+		}
 		let idr = unit == 5;
 		let idr_id: u32 = 0;
 		if idr {
@@ -106,18 +158,19 @@ impl Header {
 		let deltas: array(i32, 2) = [0, 0];
 		if sps.order_type == 0 {
 			order_lsb = stream.read(sps.order_bits);
-			if pps.field_order {
+			if pps.field_order && !field {
 				bottom_delta = stream.se();
 			}
 		}
 		if sps.order_type == 1 && !sps.always_zero {
 			deltas[0] = stream.se();
-			if pps.field_order {
+			if pps.field_order && !field {
 				deltas[1] = stream.se();
 			}
 		}
-		if pps.redundant && stream.ue() != 0 {
-			return ParsedHeader::Err(Error::UNSUPPORTED);
+		let redundant: u32 = 0;
+		if pps.redundant {
+			redundant = stream.ue();
 		}
 		let direct_spatial = kind == B_SLICE && stream.flag();
 		let counts: array(usize, 2) = [0, 0];
@@ -137,7 +190,12 @@ impl Header {
 		let second_changes = changes(stream, kind == B_SLICE);
 		let weights = Weights::none();
 		if (pps.weighted && kind == P_SLICE) || (pps.bipred == 1 && kind == B_SLICE) {
-			weights = Weights::parse(stream, counts, if kind == B_SLICE { 2 } else { 1 });
+			weights = Weights::parse(
+				stream,
+				counts,
+				if kind == B_SLICE { 2 } else { 1 },
+				sps.chroma != 0,
+			);
 		}
 		let long_term = false;
 		let adaptive = false;
@@ -157,7 +215,11 @@ impl Header {
 		if pps.cabac && kind != I_SLICE {
 			cabac_init = stream.ue_below(3);
 		}
-		let qp = pps.qp + stream.se_within(-51, 51);
+		let qp = pps.qp + stream.se_within(-87, 87);
+		let luma_offset = sps.luma_offset();
+		let chroma_offset = sps.chroma_offset();
+		let chroma_format = sps.chroma;
+		let lossless = sps.lossless;
 		let deblocking: u32 = 0;
 		let alpha_offset: i32 = 0;
 		let beta_offset: i32 = 0;
@@ -168,7 +230,7 @@ impl Header {
 				beta_offset = stream.se_within(-6, 6) * 2;
 			}
 		}
-		if stream.failed() || qp < 0 || qp > 51 {
+		if stream.failed() || qp < 0 || qp > 51 + luma_offset {
 			return ParsedHeader::Err(Error::HEADER);
 		}
 		ParsedHeader::Ok(Header {
@@ -176,12 +238,15 @@ impl Header {
 			kind: kind,
 			picture: pps.id,
 			frame: frame,
+			field: field,
+			bottom: bottom,
 			idr: idr,
 			reference: reference,
 			idr_id: idr_id,
 			order_lsb: order_lsb,
 			bottom_delta: bottom_delta,
 			deltas: deltas,
+			redundant: redundant,
 			direct_spatial: direct_spatial,
 			counts: counts,
 			changes: [first_changes, second_changes],
@@ -191,6 +256,10 @@ impl Header {
 			operations: found,
 			cabac_init: cabac_init,
 			qp: qp,
+			luma_offset: luma_offset,
+			chroma_offset: chroma_offset,
+			chroma_format: chroma_format,
+			lossless: lossless,
 			deblocking: deblocking,
 			alpha_offset: alpha_offset,
 			beta_offset: beta_offset,

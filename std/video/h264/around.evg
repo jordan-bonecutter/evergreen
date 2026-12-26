@@ -35,41 +35,49 @@ impl Around {
 		}
 	}
 
-	method& luma_count(counts: &array(u8, 24), x: usize, y: usize, left: bool) -> Option(u8) {
+	method& luma_count(
+		counts: &array(u8, 48),
+		base: usize,
+		x: usize,
+		y: usize,
+		left: bool,
+	) -> Option(u8) {
 		if left && x > 0 {
-			return Option(u8)::Some(counts[raster(x - 1, y)]);
+			return Option(u8)::Some(counts[(base + raster(x - 1, y)) % 48]);
 		}
 		if !left && y > 0 {
-			return Option(u8)::Some(counts[raster(x, y - 1)]);
+			return Option(u8)::Some(counts[(base + raster(x, y - 1)) % 48]);
 		}
 		let other = if left { self.left } else { self.top };
 		if other is None {
 			return Option(u8)::None();
 		}
 		let at = if left { raster(3, y) } else { raster(x, 3) };
-		Option(u8)::Some((other as Some).counts[at])
+		Option(u8)::Some((other as Some).counts[(base + at) % 48])
 	}
 
 	method& chroma_count(
-		counts: &array(u8, 24),
+		counts: &array(u8, 48),
 		base: usize,
+		rows: usize,
 		x: usize,
 		y: usize,
 		left: bool,
 	) -> Option(u8) {
-		let start = base.min(20);
+		let start = base.min(32);
+		let last = rows.max(1) - 1;
 		if left && x > 0 {
-			return Option(u8)::Some(counts[start + (y & 1) * 2]);
+			return Option(u8)::Some(counts[(start + y * 2) % 48]);
 		}
 		if !left && y > 0 {
-			return Option(u8)::Some(counts[start + (x & 1)]);
+			return Option(u8)::Some(counts[(start + (y - 1) * 2 + (x & 1)) % 48]);
 		}
 		let other = if left { self.left } else { self.top };
 		if other is None {
 			return Option(u8)::None();
 		}
-		let at = if left { start + (y & 1) * 2 + 1 } else { start + 2 + (x & 1) };
-		Option(u8)::Some((other as Some).counts[at])
+		let at = if left { start + y * 2 + 1 } else { start + last * 2 + (x & 1) };
+		Option(u8)::Some((other as Some).counts[at % 48])
 	}
 
 	method& mode(modes: &array(u8, 16), x: usize, y: usize, left: bool, constrained: bool) -> i32 {

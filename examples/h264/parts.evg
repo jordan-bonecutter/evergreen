@@ -1,0 +1,61 @@
+use std::result::Result;
+use std::thread::both;
+use std::video::mp4::decoder::Decoder;
+
+fn decode_part(file: str, first: usize, end: usize) -> Result<String, String> {
+	let made = Decoder::part(file, first, end);
+	if made is Err {
+		return Result<String, String>::Err("{made.error()}");
+	}
+	let decoder = made.unwrap();
+	let out = String::new();
+	let next = decoder.next();
+	while next.is_some() {
+		let decoded = next.unwrap();
+		if decoded is Err {
+			return Result<String, String>::Err("{decoded.error()}");
+		}
+		out.push_str(decoded.unwrap().to_yuv().as_str());
+		next = decoder.next();
+	}
+	Result<String, String>::Ok(out)
+}
+
+fn decode_parts(
+	file: str,
+	bounds: &const Vec(usize),
+	low: usize,
+	high: usize,
+) -> Result<String, String> {
+	if high <= low + 1 {
+		let first = bounds.try_index(low);
+		let end = bounds.try_index(low + 1);
+		if first is None || end is None {
+			return Result<String, String>::Ok(String::new());
+		}
+		return decode_part(file, *(first as Some), *(end as Some));
+	}
+	let middle = low + (high - low) / 2;
+	let pair = both(fn() -> Result<String, String> {
+		decode_parts(file, bounds, low, middle)
+	}, fn() -> Result<String, String> { decode_parts(file, bounds, middle, high) });
+	let (left, right) = pair;
+	if left is Err {
+		return left;
+	}
+	if right is Err {
+		return right;
+	}
+	let out = left.unwrap();
+	out.push_str(right.unwrap().as_str());
+	Result<String, String>::Ok(out)
+}
+
+fn decode_parallel(file: str, threads: usize) -> Result<String, String> {
+	let made = Decoder::new(file);
+	if made is Err {
+		return Result<String, String>::Err("{made.error()}");
+	}
+	let bounds = made.unwrap().boundaries(threads);
+	decode_parts(file, &bounds, 0, bounds.len - 1)
+}

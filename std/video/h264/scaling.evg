@@ -21,7 +21,7 @@ const DEFAULT_INTER_8X8: array(u8, 64) = [
 
 type Scaling = struct {
 	small: array(u8, 96);
-	large: array(u8, 128);
+	large: array(u8, 384);
 };
 
 fn listed(stream: &mut Stream, into: &mut array(u8, 64), size: usize) -> bool {
@@ -45,7 +45,7 @@ fn listed(stream: &mut Stream, into: &mut array(u8, 64), size: usize) -> bool {
 
 impl Scaling {
 	fn flat() -> Scaling {
-		Scaling { small: [16; 96], large: [16; 128] }
+		Scaling { small: [16; 96], large: [16; 384] }
 	}
 
 	fn parse(stream: &mut Stream, base: &Scaling, sequence: bool, large_lists: usize) -> Scaling {
@@ -71,16 +71,18 @@ impl Scaling {
 		}
 		let intra_large = DEFAULT_INTRA_8X8;
 		let inter_large = DEFAULT_INTER_8X8;
-		for list in 0..2 {
+		for list in 0..6 {
 			let present = list < large_lists && stream.flag();
 			let defaulted = present && listed(stream, &mut read, 64);
 			for at in 0..64 {
 				let value = if present && !defaulted {
 					read[at]
-				} else if defaulted || sequence {
-					if list == 0 { intra_large[at] } else { inter_large[at] }
-				} else {
+				} else if defaulted || (sequence && list < 2) {
+					if list % 2 == 0 { intra_large[at] } else { inter_large[at] }
+				} else if list < 2 {
 					base.large[list * 64 + at]
+				} else {
+					made.large[(list - 2) * 64 + at]
 				};
 				made.large[list * 64 + at] = value;
 			}

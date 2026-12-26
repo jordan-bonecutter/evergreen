@@ -1,85 +1,232 @@
+use std::video::deep::Deep;
+use std::video::depth::Depth;
+use std::video::eight::Eight;
 use std::video::plane::Plane;
 
-type Frame = struct {
+const MOST_MACROBLOCKS: usize = 139264;
+
+type Frame<D: Depth = Eight> = struct {
 	width: usize;
 	height: usize;
 	columns: usize;
 	rows: usize;
-	luma: Plane;
-	cb: Plane;
-	cr: Plane;
+	left: usize;
+	top: usize;
+	chroma: u8;
+	luma: Plane<D>;
+	cb: Plane<D>;
+	cr: Plane<D>;
 } where {
 	fact shaped = 1 <= self.columns
-		&& self.columns <= 256
+		&& self.columns <= 1024
 		&& 1 <= self.rows
-		&& self.rows <= 256
+		&& self.rows <= 1024
 		&& self.luma.width == self.columns * 16
 		&& self.luma.height == self.rows * 16
-		&& self.cb.width == self.columns * 8
-		&& self.cb.height == self.rows * 8
-		&& self.cr.width == self.columns * 8
-		&& self.cr.height == self.rows * 8
-		&& self.width <= self.columns * 16
-		&& self.height <= self.rows * 16;
+		&& self.chroma <= 3
+		&& self.cr.width == self.cb.width
+		&& self.cr.height == self.cb.height
+		&& (self.chroma == 3 => self.cb.width == self.columns * 16)
+		&& (self.chroma != 3 => self.cb.width == self.columns * 8)
+		&& (self.chroma >= 2 => self.cb.height == self.rows * 16)
+		&& (self.chroma < 2 => self.cb.height == self.rows * 8)
+		&& self.left + self.width <= self.columns * 16
+		&& self.top + self.height <= self.rows * 16;
 };
 
-impl Frame {
-	fn new(width: usize, height: usize) -> Option(Frame) {
-		if width == 0 || height == 0 || width > 4096 || height > 4096 {
-			return Option(Frame)::None();
+impl<D> Frame<D> {
+	fn cropped(
+		columns: usize,
+		rows: usize,
+		left: usize,
+		top: usize,
+		width: usize,
+		height: usize,
+		depth: u8,
+		chroma_depth: u8,
+		chroma: u8,
+	) -> Option(Frame<D>) {
+		if columns == 0
+			|| rows == 0
+			|| columns > 1024
+			|| rows > 1024
+			|| columns * rows > MOST_MACROBLOCKS
+		{
+			return Option(Frame<D>)::None();
 		}
-		let columns = (width + 15) / 16;
-		let rows = (height + 15) / 16;
-		fact counted = columns >= 1 && columns <= 256 && rows >= 1 && rows <= 256;
-		let luma = Plane::new(columns * 16, rows * 16);
-		let cb = Plane::new(columns * 8, rows * 8);
-		let cr = Plane::new(columns * 8, rows * 8);
+		if width == 0 || height == 0 || left > columns * 16 || columns * 16 - left < width {
+			return Option(Frame<D>)::None();
+		}
+		if top > rows * 16 || rows * 16 - top < height {
+			return Option(Frame<D>)::None();
+		}
+		let luma = Plane<D>::filled(columns * 16, rows * 16, depth);
+		if chroma > 3 {
+			return Option(Frame<D>)::None();
+		}
+		let across = if chroma == 3 { columns * 16 } else { columns * 8 };
+		let down = if chroma >= 2 { rows * 16 } else { rows * 8 };
+		let cb = Plane<D>::filled(across, down, chroma_depth);
+		let cr = Plane<D>::filled(across, down, chroma_depth);
 		if luma is None || cb is None || cr is None {
-			return Option(Frame)::None();
+			return Option(Frame<D>)::None();
 		}
-		Option(Frame)::Some(Frame {
+		Option(Frame<D>)::Some(Frame<D> {
 			width: width,
 			height: height,
 			columns: columns,
 			rows: rows,
+			left: left,
+			top: top,
+			chroma: chroma,
 			luma: (luma as Some),
 			cb: (cb as Some),
 			cr: (cr as Some),
 		})
 	}
 
-	method& chroma_width() -> usize ensures result <= self.cb.width {
-		(self.width + 1) / 2
+	method& is_shaped(
+		columns: usize,
+		rows: usize,
+		left: usize,
+		top: usize,
+		width: usize,
+		height: usize,
+	) -> bool {
+		self.columns == columns
+			&& self.rows == rows
+			&& self.left == left
+			&& self.top == top
+			&& self.width == width
+			&& self.height == height
 	}
 
-	method& chroma_height() -> usize ensures result <= self.cb.height {
-		(self.height + 1) / 2
+	method& chroma_left() -> usize {
+		if self.chroma == 3 { self.left } else { self.left / 2 }
+	}
+
+	method& chroma_top() -> usize {
+		if self.chroma >= 2 { self.top } else { self.top / 2 }
+	}
+
+	method& chroma_width() -> usize {
+		if self.chroma == 3 {
+			self.width
+		} else {
+			(self.width + 1) / 2
+		}
+	}
+
+	method& chroma_height() -> usize {
+		if self.chroma >= 2 {
+			self.height
+		} else {
+			(self.height + 1) / 2
+		}
+	}
+
+	method& copy() -> Frame<D> {
+		Frame<D> {
+			width: self.width,
+			height: self.height,
+			columns: self.columns,
+			rows: self.rows,
+			left: self.left,
+			top: self.top,
+			chroma: self.chroma,
+			luma: self.luma.copy(),
+			cb: self.cb.copy(),
+			cr: self.cr.copy(),
+		}
+	}
+}
+
+impl Frame<Eight> {
+	fn new(width: usize, height: usize) -> Option(Frame) {
+		if width == 0 || height == 0 || width > 4096 || height > 4096 {
+			return Option(Frame)::None();
+		}
+		Frame<Eight>::cropped((width + 15) / 16, (height + 15) / 16, 0, 0, width, height, 8, 8, 1)
+	}
+
+	method& luma_row(y: usize) -> str {
+		self.luma.visible(self.left, self.top + y, self.width)
+	}
+
+	method& cb_row(y: usize) -> str {
+		self.cb.visible(self.chroma_left(), self.chroma_top() + y, self.chroma_width())
+	}
+
+	method& cr_row(y: usize) -> str {
+		self.cr.visible(self.chroma_left(), self.chroma_top() + y, self.chroma_width())
 	}
 
 	method& to_yuv() -> String {
 		let out = String::new();
 		for y in 0..self.height {
-			out.push_str(self.luma.row(y, self.width));
-		}
-		let width = self.chroma_width();
-		for y in 0..self.chroma_height() {
-			out.push_str(self.cb.row(y, width));
+			out.push_str(self.luma_row(y));
 		}
 		for y in 0..self.chroma_height() {
-			out.push_str(self.cr.row(y, width));
+			out.push_str(self.cb_row(y));
+		}
+		for y in 0..self.chroma_height() {
+			out.push_str(self.cr_row(y));
 		}
 		out
 	}
+}
 
-	method& copy() -> Frame {
+impl Frame<Deep> {
+	method& narrowed() -> Frame {
 		Frame {
 			width: self.width,
 			height: self.height,
 			columns: self.columns,
 			rows: self.rows,
-			luma: self.luma.copy(),
-			cb: self.cb.copy(),
-			cr: self.cr.copy(),
+			left: self.left,
+			top: self.top,
+			chroma: self.chroma,
+			luma: self.luma.narrowed(),
+			cb: self.cb.narrowed(),
+			cr: self.cr.narrowed(),
 		}
+	}
+
+	method& to_yuv() -> String {
+		let out = String::new();
+		for y in 0..self.height {
+			put_wide(&mut out, &self.luma, self.left, self.top + y, self.width);
+		}
+		for y in 0..self.chroma_height() {
+			put_wide(
+				&mut out,
+				&self.cb,
+				self.chroma_left(),
+				self.chroma_top() + y,
+				self.chroma_width(),
+			);
+		}
+		for y in 0..self.chroma_height() {
+			put_wide(
+				&mut out,
+				&self.cr,
+				self.chroma_left(),
+				self.chroma_top() + y,
+				self.chroma_width(),
+			);
+		}
+		out
+	}
+}
+
+fn put_wide(out: &mut String, plane: &Plane<Deep>, x: usize, y: usize, count: usize) {
+	if y >= plane.height || x >= plane.width {
+		return;
+	}
+	let at = plane.at(x, y);
+	for step in 0..count.min(plane.width - x) {
+		let sample = plane.samples[at + step];
+		out.push((sample & 255).into_u8());
+		out.push((sample >> 8).into_u8_trunc());
 	}
 }

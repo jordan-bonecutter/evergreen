@@ -1,3 +1,4 @@
+use std::video::depth::Depth;
 use std::video::frame::Frame;
 use std::video::h264::around::Around;
 use std::video::h264::around::raster;
@@ -115,17 +116,17 @@ fn derive(parts: &Partitions, info: &mut Info, around: &Around) {
 	}
 }
 
-fn weigh(value: i32, weight: i32, offset: i32, shift: u32) -> i32 {
+fn weigh(value: i32, weight: i32, offset: i32, shift: u32, most: i32) -> i32 {
 	let amount = shift.min(8).into_i32();
 	if amount >= 1 {
-		return (((value * weight + (1 << (amount - 1))) >> amount) + offset).max(0).min(255);
+		return (((value * weight + (1 << (amount - 1))) >> amount) + offset).max(0).min(most);
 	}
-	(value * weight + offset).max(0).min(255)
+	(value * weight + offset).max(0).min(most)
 }
 
-fn predict_block(
-	frame: &Frame,
-	slots: &Vec(Slot),
+fn predict_block<D: Depth>(
+	frame: &Frame<D>,
+	slots: &Vec(Slot<D>),
 	slot: usize,
 	x: i64,
 	y: i64,
@@ -134,12 +135,17 @@ fn predict_block(
 	width: usize,
 	height: usize,
 	into: &mut Predicted,
+	shift: i32,
 ) -> bool {
-	let found = slots.try_index(slot);
+	let found = slots.try_index(slot / 4);
 	if found is None {
 		return false;
 	}
-	let reference = &(found as Some).picture.frame;
+	let view = (found as Some).view(slot % 4);
+	if view is None {
+		return false;
+	}
+	let reference = &(view as Some).frame;
 	luma(
 		&reference.luma,
 		x + (mvx >> 2).into_i64(),
@@ -150,7 +156,25 @@ fn predict_block(
 		height,
 		&mut into.luma,
 	);
+	if reference.chroma == 3 {
+		let lx = x + (mvx >> 2).into_i64();
+		let ly = y + (mvy >> 2).into_i64();
+		luma(&reference.cb, lx, ly, mvx & 3, mvy & 3, width, height, &mut into.cb);
+		luma(&reference.cr, lx, ly, mvx & 3, mvy & 3, width, height, &mut into.cr);
+		return true;
+	}
+	if reference.chroma == 0 {
+		return true;
+	}
 	let cx = x / 2 + (mvx >> 3).into_i64();
+	let mvy = mvy + if reference.chroma == 1 { shift } else { 0 };
+	if reference.chroma == 2 {
+		let cy = y + (mvy >> 2).into_i64();
+		let fy = (mvy & 3) << 1;
+		chroma_block(&reference.cb, cx, cy, mvx & 7, fy, width / 2, height, &mut into.cb);
+		chroma_block(&reference.cr, cx, cy, mvx & 7, fy, width / 2, height, &mut into.cr);
+		return true;
+	}
 	let cy = y / 2 + (mvy >> 3).into_i64();
 	chroma_block(&reference.cb, cx, cy, mvx & 7, mvy & 7, width / 2, height / 2, &mut into.cb);
 	chroma_block(&reference.cr, cx, cy, mvx & 7, mvy & 7, width / 2, height / 2, &mut into.cr);
@@ -164,8 +188,18 @@ type Choice = struct {
 	poc: i64;
 };
 
-fn choice(
-	slots: &Vec(Slot),
+fn chroma_shift(structure: usize, part: usize) -> i32 {
+	if structure == 1 && part == 2 {
+		-2
+	} else if structure == 2 && part == 1 {
+		2
+	} else {
+		0
+	}
+}
+
+fn choice<D: Depth>(
+	slots: &Vec(Slot<D>),
 	list: &Vec(usize),
 	reference: i32,
 	weights: &Weights,
@@ -180,7 +214,7 @@ fn choice(
 		return Option(Choice)::None();
 	}
 	let slot = *(found as Some);
-	let entry = slots.try_index(slot);
+	let entry = slots.try_index(slot / 4);
 	if entry is None {
 		return Option(Choice)::None();
 	}
@@ -188,7 +222,7 @@ fn choice(
 		slot: slot,
 		weight: [1, 1, 1],
 		offset: [0, 0, 0],
-		poc: (entry as Some).poc,
+		poc: (entry as Some).poc_of(slot % 4),
 	};
 	if weights.explicit {
 		for part in 0..3 {
@@ -230,46 +264,55 @@ fn mix(
 	top: usize,
 	width: usize,
 	height: usize,
+	most: i32,
 ) {
 	let both = used[0] && used[1];
-	let list: usize = if used[0] { 0 } else { 1 };
+	let first = used[0];
 	let w0 = choices[0].weight[part % 3];
 	let w1 = choices[1].weight[part % 3];
 	let o0 = choices[0].offset[part % 3];
 	let o1 = choices[1].offset[part % 3];
-	let single_weight = if list == 0 { w0 } else { w1 };
-	let single_offset = if list == 0 { o0 } else { o1 };
-	let round = 1 << shift.max(0).min(8);
+	let amount = shift.max(0).min(8);
+	let round = 1 << amount;
 	let average = (o0 + o1 + 1) >> 1;
-	for j in 0..height.min(16) {
-		let target = ((top + j) * 16 + left) & 255;
+	let wide = width.min(16);
+	let tall = height.min(16);
+	for j in 0..tall {
+		let target = (top + j) * 16 + left;
 		let source = j * 16;
-		for i in 0..width.min(16) {
-			let x = a[(source + i) & 255];
-			let y = b[(source + i) & 255];
-			let value = if both {
-				if mode == 1 {
-					(((x * w0 + y * w1 + round) >> (shift + 1).max(0).min(9)) + average)
-						.max(0)
-						.min(255)
-				} else if mode == 2 {
-					((x * pair.0 + y * pair.1 + 32) >> 6).max(0).min(255)
-				} else {
-					(x + y + 1) >> 1
-				}
-			} else if mode == 1 {
-				weigh(
-					if list == 0 { x } else { y },
-					single_weight,
-					single_offset,
-					shift.max(0).into_u32(),
-				)
-			} else if list == 0 {
-				x
-			} else {
-				y
-			};
-			into[(target + i) & 255] = value;
+		if both && mode == 1 {
+			for i in 0..wide {
+				let x = a[(source + i) & 255];
+				let y = b[(source + i) & 255];
+				into[(target + i) & 255] = (((x * w0 + y * w1 + round) >> (amount + 1)) + average)
+					.max(0)
+					.min(most);
+			}
+		} else if both && mode == 2 {
+			for i in 0..wide {
+				let x = a[(source + i) & 255];
+				let y = b[(source + i) & 255];
+				into[(target + i) & 255] = ((x * pair.0 + y * pair.1 + 32) >> 6).max(0).min(most);
+			}
+		} else if both {
+			for i in 0..wide {
+				into[(target + i) & 255] = (a[(source + i) & 255] + b[(source + i) & 255] + 1) >> 1;
+			}
+		} else if mode == 1 {
+			let weight = if first { w0 } else { w1 };
+			let offset = if first { o0 } else { o1 };
+			for i in 0..wide {
+				let x = if first { a[(source + i) & 255] } else { b[(source + i) & 255] };
+				into[(target + i) & 255] = weigh(x, weight, offset, amount.into_u32_bits(), most);
+			}
+		} else if first {
+			for i in 0..wide {
+				into[(target + i) & 255] = a[(source + i) & 255];
+			}
+		} else {
+			for i in 0..wide {
+				into[(target + i) & 255] = b[(source + i) & 255];
+			}
 		}
 	}
 }
@@ -283,6 +326,9 @@ fn combine(
 	mode: u32,
 	pair: (i32, i32),
 	region: &Region,
+	most: array(i32, 2),
+	across: usize,
+	down: usize,
 ) {
 	let luma_shift = weights.luma_shift.min(8).into_i32();
 	let chroma_shift = weights.chroma_shift.min(8).into_i32();
@@ -300,6 +346,7 @@ fn combine(
 		region.y * 4,
 		region.width * 4,
 		region.height * 4,
+		most[0],
 	);
 	mix(
 		&mut into.cb,
@@ -311,10 +358,11 @@ fn combine(
 		chroma_shift,
 		mode,
 		pair,
-		region.x * 2,
-		region.y * 2,
-		region.width * 2,
-		region.height * 2,
+		region.x * across,
+		region.y * down,
+		region.width * across,
+		region.height * down,
+		most[1],
 	);
 	mix(
 		&mut into.cr,
@@ -326,16 +374,17 @@ fn combine(
 		chroma_shift,
 		mode,
 		pair,
-		region.x * 2,
-		region.y * 2,
-		region.width * 2,
-		region.height * 2,
+		region.x * across,
+		region.y * down,
+		region.width * across,
+		region.height * down,
+		most[1],
 	);
 }
 
-fn predict_inter(
-	frame: &Frame,
-	slots: &Vec(Slot),
+fn predict_inter<D: Depth>(
+	frame: &Frame<D>,
+	slots: &Vec(Slot<D>),
 	lists: &array(Vec(usize), 2),
 	weights: &Weights,
 	mode: u32,
@@ -344,6 +393,7 @@ fn predict_inter(
 	parts: &Partitions,
 	column: usize,
 	row: usize,
+	structure: usize,
 ) -> Option(Predicted) {
 	let made = Predicted { luma: [0; 256], cb: [0; 256], cr: [0; 256] };
 	let single: array(Predicted, 2) = [made, made];
@@ -360,6 +410,9 @@ fn predict_inter(
 					return Option(Predicted)::None();
 				}
 				let chosen = (found as Some);
+				chosen.offset[0] = chosen.offset[0] * ((frame.luma.most() + 1) >> 8);
+				chosen.offset[1] = chosen.offset[1] * ((frame.cb.most() + 1) >> 8);
+				chosen.offset[2] = chosen.offset[2] * ((frame.cr.most() + 1) >> 8);
 				let at = (list * 32 + raster(region.x, region.y) * 2) % 64;
 				let x = (column * 16 + region.x * 4).min(65536).into_i64();
 				let y = (row * 16 + region.y * 4).min(65536).into_i64();
@@ -374,12 +427,13 @@ fn predict_inter(
 					region.width * 4,
 					region.height * 4,
 					&mut single[list],
+					chroma_shift(structure, chosen.slot % 4),
 				) {
 					return Option(Predicted)::None();
 				}
-				let entry = slots.try_index(chosen.slot);
+				let entry = slots.try_index(chosen.slot / 4);
 				if entry is Some {
-					let id = (entry as Some).id;
+					let id = (entry as Some).id * 4 + (chosen.slot % 4).into_i32_trunc();
 					for row in region.y..(region.y + region.height).min(4) {
 						for column in region.x..(region.x + region.width).min(4) {
 							info.pictures[list * 4 + eighth(column, row)] = id;
@@ -398,41 +452,25 @@ fn predict_inter(
 		} else {
 			(32, 32)
 		};
-		combine(&mut made, &single, used, &choices, weights, mode, pair, region);
+		combine(
+			&mut made,
+			&single,
+			used,
+			&choices,
+			weights,
+			mode,
+			pair,
+			region,
+			[frame.luma.most(), frame.cb.most()],
+			if frame.chroma == 3 { 4 } else { 2 },
+			if frame.chroma >= 2 { 4 } else { 2 },
+		);
 	}
 	Option(Predicted)::Some(made)
 }
 
-fn residual_blocks(
-	plane: &mut Plane,
-	left: usize,
-	top: usize,
-	prediction: &array(i32, 256),
-	coded: &Coded,
-	base: usize,
-	across: usize,
-) {
-	for y in 0..across.min(4) {
-		for x in 0..across.min(4) {
-			let block = if base == 0 { raster(x, y) } else { base + y * 2 + x };
-			let residual = small_residual(coded, block);
-			place(
-				plane,
-				left + x * 4,
-				top + y * 4,
-				4,
-				16,
-				prediction,
-				y * 64 + x * 4,
-				&residual,
-				coded.nonzero[block.min(23)],
-			);
-		}
-	}
-}
-
-fn reconstruct_inter(
-	frame: &mut Frame,
+fn reconstruct_inter<D: Depth>(
+	frame: &mut Frame<D>,
 	column: usize,
 	row: usize,
 	info: &Info,
@@ -441,31 +479,51 @@ fn reconstruct_inter(
 ) {
 	let left = column * 16;
 	let top = row * 16;
-	if info.transform_8x8 {
-		for index in 0..4 {
-			let x = index & 1;
-			let y = index / 2;
-			let residual = coded.large(index);
-			if coded.nonzero[index] {
-				inverse_8x8(&mut residual);
-			}
-			place(
-				&mut frame.luma,
-				left + x * 8,
-				top + y * 8,
-				8,
-				16,
-				&predicted.luma,
-				y * 128 + x * 8,
-				&residual,
-				coded.nonzero[index],
-			);
-		}
-	} else {
-		residual_blocks(&mut frame.luma, left, top, &predicted.luma, coded, 0, 4);
+	luma_added(&mut frame.luma, left, top, info, coded, &predicted.luma, 0);
+	if frame.chroma == 3 {
+		luma_added(&mut frame.cb, left, top, info, coded, &predicted.cb, 16);
+		luma_added(&mut frame.cr, left, top, info, coded, &predicted.cr, 32);
+	} else if frame.chroma != 0 {
+		let down: usize = if frame.chroma == 2 { 4 } else { 2 };
+		let top = row * down * 4;
+		add_blocks(&mut frame.cb, column * 8, top, &predicted.cb, coded, 16, 2, down, 2);
+		add_blocks(&mut frame.cr, column * 8, top, &predicted.cr, coded, 16 + down * 2, 2, down, 2);
 	}
-	residual_blocks(&mut frame.cb, column * 8, row * 8, &predicted.cb, coded, 16, 2);
-	residual_blocks(&mut frame.cr, column * 8, row * 8, &predicted.cr, coded, 20, 2);
+}
+
+fn luma_added<D: Depth>(
+	plane: &mut Plane<D>,
+	left: usize,
+	top: usize,
+	info: &Info,
+	coded: &Coded,
+	prediction: &array(i32, 256),
+	base: usize,
+) {
+	if !info.transform_8x8 {
+		add_blocks(plane, left, top, prediction, coded, base, 4, 4, 2);
+		return;
+	}
+	for index in 0..4 {
+		let x = index & 1;
+		let y = index / 2;
+		let residual = coded.large(base / 4 + index);
+		let coded_here = coded.nonzero[(base + index) % 48];
+		if coded_here && !coded.bypass {
+			inverse_8x8(&mut residual);
+		}
+		place(
+			plane,
+			left + x * 8,
+			top + y * 8,
+			8,
+			16,
+			prediction,
+			y * 128 + x * 8,
+			&residual,
+			coded_here,
+		);
+	}
 }
 
 const PAIRS: array(u8, 18) = [1, 1, 2, 2, 1, 2, 2, 1, 1, 3, 2, 3, 3, 1, 3, 2, 3, 3];

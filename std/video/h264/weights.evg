@@ -14,9 +14,14 @@ impl Weights {
 		Weights { luma_shift: 0, chroma_shift: 0, explicit: false, values: [0; 384] }
 	}
 
-	fn parse(stream: &mut Stream, counts: array(usize, 2), lists: usize) -> Weights {
+	fn parse(
+		stream: &mut Stream,
+		counts: array(usize, 2),
+		lists: usize,
+		coloured: bool,
+	) -> Weights {
 		let luma_shift = stream.ue_below(8);
-		let chroma_shift = stream.ue_below(8);
+		let chroma_shift = if coloured { stream.ue_below(8) } else { 0 };
 		let values: array(i32, 384) = [0; 384];
 		for list in 0..lists.min(2) {
 			for reference in 0..counts[list].min(32) {
@@ -28,7 +33,7 @@ impl Weights {
 					values[at] = stream.se_within(-128, 127);
 					values[at + 1] = stream.se_within(-128, 127);
 				}
-				if stream.flag() {
+				if coloured && stream.flag() {
 					for part in 0..2 {
 						values[at + 2 + part * 2] = stream.se_within(-128, 127);
 						values[at + 3 + part * 2] = stream.se_within(-128, 127);

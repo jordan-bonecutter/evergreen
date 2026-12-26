@@ -1,23 +1,25 @@
+use std::video::depth::Depth;
 use std::video::h264::edges::Edges;
 use std::video::plane::Plane;
 
-fn sample(plane: &Plane, x: usize, y: usize) -> i32 {
+fn sample<D: Depth>(plane: &Plane<D>, x: usize, y: usize) -> i32 {
 	if x >= plane.width || y >= plane.height {
-		return 128;
+		return (plane.most() + 1) >> 1;
 	}
-	plane.samples[plane.at(x, y)].into_i32()
+	D::value(plane.samples[plane.at(x, y)])
 }
 
-fn store(plane: &mut Plane, x: usize, y: usize, value: i32) {
+fn store<D: Depth>(plane: &mut Plane<D>, x: usize, y: usize, value: i32) {
 	if x >= plane.width || y >= plane.height {
 		return;
 	}
 	let at = plane.at(x, y);
-	plane.samples[at] = value.max(0).min(255).into_u8_trunc();
+	let most = plane.most();
+	plane.samples[at] = D::sample(clip_to(value, most));
 }
 
-fn gather(
-	plane: &Plane,
+fn gather<D: Depth>(
+	plane: &Plane<D>,
 	x: usize,
 	y: usize,
 	size: usize,
@@ -27,7 +29,15 @@ fn gather(
 	right: bool,
 	corner: bool,
 ) -> Edges {
-	let made = Edges { samples: [128; 64], left: left, top: top, corner: corner };
+	let middle = (plane.most() + 1) >> 1;
+	let made = Edges {
+		samples: [middle; 64],
+		left: left,
+		top: top,
+		corner: corner,
+		middle: middle,
+		most: plane.most(),
+	};
 	if top && y > 0 {
 		for at in 0..size.min(16) {
 			made.samples[17 + at] = sample(plane, x + at, y - 1);
@@ -48,8 +58,8 @@ fn gather(
 	made
 }
 
-fn place(
-	plane: &mut Plane,
+fn place<D: Depth>(
+	plane: &mut Plane<D>,
 	x: usize,
 	y: usize,
 	size: usize,
@@ -60,6 +70,7 @@ fn place(
 	coded: bool,
 ) {
 	let wide = size.min(8);
+	let most = plane.most();
 	if x >= plane.width || plane.width - x < wide || y >= plane.height {
 		return;
 	}
@@ -72,16 +83,19 @@ fn place(
 				for column in 0..wide {
 					let value = prediction[(source + column) & 255]
 						+ residual[(line + column) & 63];
-					plane.samples[at + column] = value.max(0).min(255).into_u8_trunc();
+					plane.samples[at + column] = D::sample(clip_to(value, most));
 				}
 			} else {
 				for column in 0..wide {
-					plane.samples[at + column] = prediction[(source + column) & 255]
-						.max(0)
-						.min(255)
-						.into_u8_trunc();
+					plane.samples[at + column] = D::sample(
+						clip_to(prediction[(source + column) & 255], most)
+					);
 				}
 			}
 		}
 	}
+}
+
+fn clip_to(value: i32, most: i32) -> i32 {
+	value.max(0).min(most)
 }
