@@ -195,7 +195,7 @@ parameters is a template as before, and a closure cannot be given to an
 How the body's writes are found: by reading it, not by checking it. A name
 is written when it stands at the root of what is assigned, borrowed `&mut`,
 or sent a `mut method&`, also through a `let` in the body
-(`let cell = cells.try_index(i); *cell.unwrap() = 0;`) and through a `&T`
+(`let cell = cells.try_index(i); *(cell as Some) = 0;`) and through a `&T`
 handed to a function. When the type of a receiver cannot be told this way
 the capture is taken for writing. The choice only decides the field's type:
 the closure is then checked as the struct it is, so a wrong guess is a

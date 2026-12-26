@@ -194,7 +194,7 @@ branchy code in small functions.
 numbers, booleans, pointers, structs and tuples (field by field), unions and a
 generic `T`. A tuple may be written out on the right: `result == (a, b)`. It never calls `eq`, so two `String`s that hold the same text in
 different places are not `==` here. This is how `Option::Some(value)`
-promises `(result as Some) == value` and `unwrap` promises it back.
+promises `(result as Some) == value` and `or_panic` promises it back.
 
 If `a == b` then anything computed from `a` equals the same thing computed
 from `b`: `f(a) == f(b)`, `a.len == b.len`, `data[a] == data[b]`. The solver
@@ -1243,7 +1243,7 @@ exactly its bytes, which is how an allocator's bytes become a `T` and go
 back:
 
 ```evg
-let memory = got.unwrap().data as owned(T | shape(T));
+let memory = (got as Ok).data as owned(T | shape(T));
 let items = block.data as owned(array_head(T | shape(T), n: ideal count));
 self.alloc.free(block(hole as owned(array_head(u8 | shape(u8))), size_of(T)));
 ```
