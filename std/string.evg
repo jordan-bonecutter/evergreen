@@ -3,25 +3,30 @@ use std::alloc::Global;
 use std::mem::initialize;
 use std::static_str::StaticStr;
 
+/// Owned, growable bytes in the allocator `A`, `Global` unless named.
 type String<A: Allocator = Global> = struct {
 	bytes: Vec<u8, A>;
 };
 
 impl String {
+	/// An empty string.
 	fn new() -> Self ensures result.bytes.len == 0 {
 		Self { bytes: Vec<u8>::new() }
 	}
 
+	/// A string holding a copy of the `len` bytes at `data`.
 	fn from_string(data: &array_head(u8, n: ideal len), len: usize) -> Self {
 		let text = Self::new();
 		text.push_str(str { data: data, len: len });
 		text
 	}
 
+	/// Gives up the string's bytes for a `StaticStr`, never freed.
 	method leak() -> StaticStr {
 		Global::keep(self.bytes.leak())
 	}
 
+	/// A new string with the same bytes.
 	method& copy() -> Self {
 		Self { bytes: self.bytes.copy() }
 	}
@@ -34,18 +39,22 @@ impl IntoString for String {
 }
 
 impl<A> String<A> {
+	/// An empty string in `alloc`.
 	fn new_in(alloc: A) -> Self {
 		Self { bytes: Vec<u8, A>::new_in(alloc) }
 	}
 
+	/// How many bytes the string holds.
 	method& len() -> usize ensures result == self.bytes.len {
 		self.bytes.len
 	}
 
+	/// Appends one byte.
 	mut method& push(byte: u8) ensures self.bytes.len == old(self.bytes.len) + 1 {
 		self.bytes.push(byte);
 	}
 
+	/// Appends the bytes of `text`.
 	mut method& push_str(text: str)
 		ensures self.bytes.len == old(self.bytes.len) + text.len
 		modifies self.bytes.data[old(self.bytes.len)..]
@@ -64,6 +73,7 @@ impl<A> String<A> {
 		}
 	}
 
+	/// The bytes, borrowed as a `str`.
 	method& as_str() -> str ensures result.len == self.bytes.len {
 		if self.bytes.len == 0 {
 			return "";
@@ -71,14 +81,17 @@ impl<A> String<A> {
 		str { data: &self.bytes.data[0..self.bytes.len] as &array_head(u8), len: self.bytes.len }
 	}
 
+	/// Empties the string and keeps its storage.
 	mut method& clear() {
 		self.bytes.clear();
 	}
 
+	/// Whether both hold the same bytes.
 	method& eq(other: &Self) -> bool {
 		self.as_str() == other.as_str()
 	}
 
+	/// The hash of the bytes, as `str` hashes them.
 	method& hash() -> u64 {
 		self.as_str().hash()
 	}

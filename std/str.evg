@@ -4,6 +4,7 @@ use std::fnv::PRIME;
 use std::split::Split;
 use std::split_str::SplitStr;
 
+/// Borrowed bytes: where they start and how many there are.
 type str = struct {
 	data: &const array_head(u8, n: ideal self.len);
 	len: usize;
@@ -26,14 +27,17 @@ impl str {
 		Self { data: data, len: len }
 	}
 
+	/// How many bytes there are.
 	method& len() -> usize ensures result == self.len {
 		self.len
 	}
 
+	/// Whether there are no bytes.
 	method& is_empty() -> bool {
 		self.len == 0
 	}
 
+	/// The byte at `at`, which must be proven below `len`; `text[i]` calls this.
 	method& index(at: usize) -> &const u8 ensures at < self.len {
 		if at >= self.len {
 			byte_past_end(at, self.len);
@@ -41,6 +45,7 @@ impl str {
 		&self.data[at]
 	}
 
+	/// The bytes from `from` up to `to`, both proven within `len`.
 	method& slice(from: usize, to: usize) -> Self
 		where from <= to && to <= self.len
 		ensures result.len == to - from
@@ -48,6 +53,7 @@ impl str {
 		Self { data: &self.data[from..to], len: to - from }
 	}
 
+	/// The bytes from `from` on, `from` proven within `len`.
 	method& after(from: usize) -> Self
 		where from <= self.len
 		ensures result.len == self.len - from
@@ -55,6 +61,7 @@ impl str {
 		Self { data: &self.data[from..self.len], len: self.len - from }
 	}
 
+	/// The bytes from `from` up to `to`, or `None` when they are not within the text.
 	method& try_slice(from: usize, to: usize) -> Option(Self)
 		ensures result is Some => (result as Some).len == to - from
 	{
@@ -65,6 +72,7 @@ impl str {
 		Option(Self)::Some(part)
 	}
 
+	/// The bytes from `from` on, or `None` when `from` is past the end.
 	method& try_after(from: usize) -> Option(Self)
 		ensures result is Some => (result as Some).len == self.len - from
 	{
@@ -75,6 +83,7 @@ impl str {
 		Option(Self)::Some(part)
 	}
 
+	/// Whether both hold the same bytes.
 	method& eq(other: Self) -> bool {
 		if self.len != other.len {
 			return false;
@@ -87,6 +96,7 @@ impl str {
 		true
 	}
 
+	/// Whether this text sorts before `other`, byte by byte.
 	method& lt(other: Self) -> bool {
 		for i in 0..self.len.min(other.len) {
 			if self.data[i] != other.data[i] {
@@ -96,14 +106,17 @@ impl str {
 		self.len < other.len
 	}
 
+	/// Whether the text begins with `prefix`.
 	method& starts_with(prefix: Self) -> bool ensures result => prefix.len <= self.len {
 		prefix.len <= self.len && self.slice(0, prefix.len) == prefix
 	}
 
+	/// Whether the text ends with `suffix`.
 	method& ends_with(suffix: Self) -> bool ensures result => suffix.len <= self.len {
 		suffix.len <= self.len && self.after(self.len - suffix.len) == suffix
 	}
 
+	/// The position of the first `byte`, or `None`.
 	method& find(byte: u8) -> Option(usize) ensures result is Some => (result as Some) < self.len {
 		for i in 0..self.len {
 			if self.data[i] == byte {
@@ -113,6 +126,7 @@ impl str {
 		Option(usize)::None()
 	}
 
+	/// The position where `wanted` first occurs, or `None`.
 	method& find_str(wanted: Self) -> Option(usize)
 		ensures result is Some
 			=> (result as Some) <= self.len - wanted.len && wanted.len <= self.len
@@ -134,6 +148,7 @@ impl str {
 		Option(usize)::None()
 	}
 
+	/// The text before and after the first `separator`, or `None` when there is none.
 	method& cut(separator: u8) -> Option(Cut) {
 		let at = self.find(separator);
 		if at.is_none() {
@@ -145,6 +160,7 @@ impl str {
 		})
 	}
 
+	/// The text without the spaces, tabs, carriage returns and newlines at either end.
 	method& trim() -> Self {
 		let from: usize = 0;
 		let to = self.len;
@@ -159,10 +175,12 @@ impl str {
 		self.slice(from, to)
 	}
 
+	/// An iterator over the pieces between each `separator`.
 	method& split(separator: u8) -> Split {
 		Split { rest: *self, separator: separator, done: false }
 	}
 
+	/// An iterator over the pieces between each occurrence of `separator`, which must not be empty.
 	method& split_str(separator: Self) -> SplitStr {
 		if separator.len == 0 {
 			panic("cannot split on an empty separator");
@@ -170,11 +188,13 @@ impl str {
 		SplitStr { rest: *self, separator: separator, done: false }
 	}
 
+	/// An iterator over the lines; a final newline ends the last line instead of starting an empty one.
 	method& lines() -> Split {
 		let text = if self.ends_with("\n") { self.slice(0, self.len - 1) } else { *self };
 		Split { rest: text, separator: '\n', done: self.len == 0 }
 	}
 
+	/// An FNV-1a hash of the bytes.
 	method& hash() -> u64 {
 		let hash: u64 = BASIS;
 		for i in 0..self.len {
@@ -188,14 +208,17 @@ impl str {
 	}
 }
 
+/// Whether `byte` is a space, tab, carriage return or newline.
 fn is_space(byte: u8) -> bool {
 	byte == ' ' || byte == '\n' || byte == '\t' || byte == '\r'
 }
 
+/// Whether `byte` is one of `0` to `9`.
 fn is_digit(byte: u8) -> bool ensures result <=> (byte >= '0' && byte <= '9') {
 	byte >= '0' && byte <= '9'
 }
 
+/// The value of a hexadecimal digit of either case, or `None`.
 fn hex_value(digit: u8) -> Option(u8) {
 	if digit >= '0' && digit <= '9' {
 		Option(u8)::Some(digit - '0')
@@ -208,6 +231,7 @@ fn hex_value(digit: u8) -> Option(u8) {
 	}
 }
 
+/// The length of the start of `text` holding none of the bytes in `stops`.
 fn until(text: str, stops: str) -> usize ensures result <= text.len {
 	for at in 0..text.len {
 		if stops.find(text.data[at]).is_some() {
@@ -221,6 +245,7 @@ fn lower(byte: u8) -> u8 {
 	if byte >= 'A' && byte <= 'Z' { byte + 32 } else { byte }
 }
 
+/// Whether `a` and `b` are equal when ASCII letters are compared without case.
 fn same_ignoring_case(a: str, b: str) -> bool {
 	if a.len != b.len {
 		return false;

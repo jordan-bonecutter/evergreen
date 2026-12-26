@@ -41,6 +41,7 @@ use std::ui::wrapped::Wrapped;
 
 const LONGEST: i64 = 0x7FFFFFFF;
 
+/// One element of a `std::ui` tree: a container, a leaf, or an element around another node, with the handlers that send messages of type `M`.
 type Node<M: Copy> = struct {
 	body: Body<M>;
 	handlers: Option<Box<Handlers<M>>>;
@@ -77,26 +78,32 @@ impl<M> Node<M> {
 		if ends<M>(self) || !joins(kind, self.kinds) { self.kinds & ANIMATES } else { self.kinds }
 	}
 
+	/// An empty stack: nothing drawn and no size of its own, for a spacer or a box that is only its background.
 	fn empty() -> Self {
 		Self::stack(Place::CENTRE, Vec<Node<M>>::new())
 	}
 
+	/// The children side by side, spaced and aligned by `line`.
 	fn row(line: Line, children: Vec<Node<M>>) -> Self {
 		Self::holding(Body<M>::Row(Lined<M> { line: line, children: children }))
 	}
 
+	/// The children one above another, spaced and aligned by `line`.
 	fn column(line: Line, children: Vec<Node<M>>) -> Self {
 		Self::holding(Body<M>::Column(Lined<M> { line: line, children: children }))
 	}
 
+	/// The children drawn over one another in order, each placed by `place`.
 	fn stack(place: Place, children: Vec<Node<M>>) -> Self {
 		Self::holding(Body<M>::Stack(Stacked<M> { place: place, children: children }))
 	}
 
+	/// A leaf of text in `style`.
 	fn text(text: String, style: TextStyle) -> Self {
 		Self::of(Body<M>::Text(Words { text: text, style: style }))
 	}
 
+	/// A leaf drawing `icon` at `size` in one colour.
 	fn icon(icon: Icon, size: f32, colour: Colour) -> Self {
 		Self::of(
 			Body<M>::Icon(
@@ -105,6 +112,7 @@ impl<M> Node<M> {
 		)
 	}
 
+	/// A leaf drawing `icon` at `size`, painted with `gradient`.
 	fn shaded_icon(icon: Icon, size: f32, gradient: Gradient) -> Self {
 		Self::of(
 			Body<M>::Icon(
@@ -113,16 +121,19 @@ impl<M> Node<M> {
 		)
 	}
 
+	/// A leaf drawing `picture`, fitted to its box by `fit`.
 	fn picture(picture: Picture, fit: Fit) -> Self {
 		Self::of(Body<M>::Picture(Pictured { picture: picture, fit: fit }))
 	}
 
+	/// A leaf drawing a picture Android keeps changing, fitted to its box by `fit`.
 	fn live(live: Live, fit: Fit) -> Self {
 		let node = Self::of(Body<M>::Live(Streamed { live: live, fit: fit }));
 		node.kinds = node.kinds | ANIMATES;
 		node
 	}
 
+	/// This node inside a margin of `edges`.
 	method margin(edges: Edges) -> Self {
 		let below = self.under(MARGIN);
 		Self::around(
@@ -132,6 +143,7 @@ impl<M> Node<M> {
 		)
 	}
 
+	/// This node in a box `width` units wide.
 	method width(width: f32) -> Self {
 		let below = self.under(WIDTH);
 		Self::around(
@@ -141,6 +153,7 @@ impl<M> Node<M> {
 		)
 	}
 
+	/// This node in a box `height` units high.
 	method height(height: f32) -> Self {
 		let below = self.under(HEIGHT);
 		Self::around(
@@ -150,15 +163,18 @@ impl<M> Node<M> {
 		)
 	}
 
+	/// This node taking an equal share of what its `Row` or `Column` has left over; in a `Stack` it does nothing.
 	method grow() -> Self {
 		let below = self.under(GROW);
 		Self::around(Body<M>::Grow(Box<Node<M>>::new(self)), GROW, below)
 	}
 
+	/// This node over a rectangle of `paint`.
 	method background(paint: Paint) -> Self {
 		self.rounded(paint, 0.0)
 	}
 
+	/// This node over a rectangle of `paint` with corners of `radius`.
 	method rounded(paint: Paint, radius: f32) -> Self {
 		let below = self.under(BACKGROUND);
 		Self::around(
@@ -171,10 +187,12 @@ impl<M> Node<M> {
 		)
 	}
 
+	/// This node, with nothing drawn outside its box.
 	method clip() -> Self {
 		self.clip_rounded(0.0)
 	}
 
+	/// This node, with nothing drawn outside its box rounded by `radius`.
 	method clip_rounded(radius: f32) -> Self {
 		let below = self.under(CLIP);
 		Self::around(
@@ -184,6 +202,7 @@ impl<M> Node<M> {
 		)
 	}
 
+	/// This node drawn moved by `x` and `y`, without changing the layout around it.
 	method offset(x: f32, y: f32) -> Self {
 		let below = self.under(OFFSET);
 		Self::around(
@@ -196,6 +215,7 @@ impl<M> Node<M> {
 		)
 	}
 
+	/// This node drawn at `opacity`, clamped to 0 to 1.
 	method opacity(opacity: f32) -> Self {
 		let below = self.under(OPACITY);
 		Self::around(
@@ -208,6 +228,7 @@ impl<M> Node<M> {
 		)
 	}
 
+	/// This node with its alpha shaped by `mask`.
 	method mask(mask: Mask) -> Self {
 		let below = self.under(MASK);
 		Self::around(
@@ -217,10 +238,12 @@ impl<M> Node<M> {
 		)
 	}
 
+	/// This node with its alpha climbing from 0 at each side to 1 over that side's length in `edges`.
 	method fade(edges: Edges) -> Self {
 		self.mask(Mask::Fade(edges))
 	}
 
+	/// This node with its alpha multiplied, pixel by pixel, by what `mask` draws.
 	method masked_by(mask: Node<M>) -> Self {
 		let animates = (self.kinds | mask.kinds) & ANIMATES;
 		let node = Self::of(
@@ -261,6 +284,7 @@ impl<M> Node<M> {
 		false
 	}
 
+	/// This node sending `message` to `update` when the event `kind` happens on it.
 	method on(kind: On, message: M) -> Self {
 		if kind is Frame {
 			self.kinds = self.kinds | ANIMATES;
@@ -269,32 +293,39 @@ impl<M> Node<M> {
 		self
 	}
 
+	/// This node sending `message` when it is clicked or tapped.
 	method on_click(message: M) -> Self {
 		self.on(On::Click(), message)
 	}
 
+	/// This node sending `message` at each phase of a drag along `axis`.
 	method on_drag(axis: Axis, message: M) -> Self {
 		self.on(On::Drag(axis), message)
 	}
 
+	/// This node sending `message` once a press on it has stayed still for `after`.
 	method on_hold(after: Milliseconds, message: M) -> Self {
 		self.on(On::Hold(after), message)
 	}
 
+	/// This node sending `message` for every down, move, up and cancel of each pointer that went down in it.
 	method on_touch(message: M) -> Self {
 		self.on(On::Touch(), message)
 	}
 
+	/// This node sending `message` at every frame drawn while it is shown.
 	method on_frame(message: M) -> Self {
 		self.on(On::Frame(), message)
 	}
 
+	/// This node sending `message` every `period` while it is shown.
 	method every(period: Milliseconds, message: M) -> Self
 		where period.count > 0 && period.count <= usize::MAX
 	{
 		self.on(On::Tick(period), message)
 	}
 
+	/// The same tree with each message passed through `with`, so a part with messages of its own fits in a page of another.
 	method map<N: Copy, F: Call<M, N>>(with: F) -> Node<N> {
 		mapped<M, N, F>(self, &mut with)
 	}
