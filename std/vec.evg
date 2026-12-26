@@ -2,12 +2,15 @@ use machine::has::WORD_FILL;
 use std::alloc::Allocator;
 use std::alloc::Global;
 use std::alloc::free;
+use std::alloc::out_of_memory;
 use std::alloc::resize;
+use std::alloc::try_resize;
 use std::fnv::BASIS;
 use std::fnv::PRIME;
 use std::leaked::Leaked;
 use std::mem::fill;
 use std::mem::replace;
+use std::out_of_memory::OutOfMemory;
 use std::radix::radix_sorter;
 use std::search::partition_point_in;
 use std::sort::sorter;
@@ -75,16 +78,33 @@ impl<T, A> Vec<T, A> {
 		Self { capacity: 0, len: 0, data: (), alloc: alloc }
 	}
 
-	/// An empty vector in `alloc` with room for at least `capacity` items.
+	/// An empty vector in `alloc` with room for at least `capacity` items; out of memory is a
+	/// panic, and `try_with_capacity_in` returns it instead.
 	fn with_capacity_in(capacity: usize, alloc: A) -> Self
 		ensures result.len == 0
 		ensures capacity <= result.capacity
 	{
-		let items = Self { capacity: 0, len: 0, data: (), alloc: alloc };
-		if capacity > 0 {
-			resize(T, A)(&mut items, capacity);
+		let made = Self::try_with_capacity_in(capacity, alloc);
+		if made is Err {
+			out_of_memory();
 		}
-		items
+		made.unwrap()
+	}
+
+	/// An empty vector in `alloc` with room for at least `capacity` items, or `OutOfMemory`
+	/// when `alloc` cannot give the bytes.
+	fn try_with_capacity_in(capacity: usize, alloc: A) -> Result<Self, OutOfMemory>
+		ensures result is Ok => (result as Ok).len == 0 && capacity <= (result as Ok).capacity
+	{
+		let items = Self { capacity: 0, len: 0, data: (), alloc: alloc };
+		if capacity == 0 {
+			return Result<Self, OutOfMemory>::Ok(items);
+		}
+		let grown = try_resize(T, A)(&mut items, capacity);
+		if grown is Err {
+			return Result<Self, OutOfMemory>::Err(grown.error());
+		}
+		Result<Self, OutOfMemory>::Ok(items)
 	}
 
 	/// How many items the vector holds.
@@ -348,7 +368,7 @@ impl<T> Vec<T> {
 		Self { capacity: 0, len: 0, data: (), alloc: Global {} }
 	}
 
-	/// An empty vector with room for at least `capacity` items.
+	/// An empty vector with room for at least `capacity` items; out of memory is a panic.
 	fn with_capacity(capacity: usize) -> Self
 		ensures result.len == 0
 		ensures capacity <= result.capacity
@@ -356,23 +376,60 @@ impl<T> Vec<T> {
 		Self::with_capacity_in(capacity, Global {})
 	}
 
+	/// An empty vector with room for at least `capacity` items, or `OutOfMemory`.
+	fn try_with_capacity(capacity: usize) -> Result<Self, OutOfMemory>
+		ensures result is Ok => (result as Ok).len == 0 && capacity <= (result as Ok).capacity
+	{
+		Self::try_with_capacity_in(capacity, Global {})
+	}
+
 	/// The items of `items`, moved into a vector of exactly their number: the one place a list
 	/// literal `[a, b]` becomes a `Vec`, so the allocation is written where it happens.
 	fn from_array<N: Integer>(items: array(T, N)) -> Self ensures result.len == N {
-		let made = Self::with_capacity(N);
+		let made = Self::try_from_array<N>(items);
+		if made is Err {
+			out_of_memory();
+		}
+		made.unwrap()
+	}
+
+	/// The items of `items` in a vector of exactly their number, or `OutOfMemory`.
+	fn try_from_array<N: Integer>(items: array(T, N)) -> Result<Self, OutOfMemory>
+		ensures result is Ok => (result as Ok).len == N
+	{
+		let room = Self::try_with_capacity(N);
+		if room is Err {
+			return Result<Self, OutOfMemory>::Err(room.error());
+		}
+		let made = room.unwrap();
 		if N == 0 {
-			return made;
+			return Result<Self, OutOfMemory>::Ok(made);
 		}
 		update made.initialized_up_to_length with {} by {
 			moved_into<T, N>(&mut made.data[0..made.capacity], made.capacity, items);
 			made.len = N;
 		}
-		made
+		Result<Self, OutOfMemory>::Ok(made)
 	}
 
-	/// A vector of `count` copies of `value`.
+	/// A vector of `count` copies of `value`; out of memory is a panic.
 	const filled = fn(value: T, count: usize) -> Self ensures result.len == count {
-		let items = Self::with_capacity(count);
+		let made = Self::try_filled(value, count);
+		if made is Err {
+			out_of_memory();
+		}
+		made.unwrap()
+	};
+
+	/// A vector of `count` copies of `value`, or `OutOfMemory`.
+	const try_filled = fn(value: T, count: usize) -> Result<Self, OutOfMemory>
+		ensures result is Ok => (result as Ok).len == count
+	{
+		let room = Self::try_with_capacity(count);
+		if room is Err {
+			return Result<Self, OutOfMemory>::Err(room.error());
+		}
+		let items = room.unwrap();
 		if has_member(T, "copy") {
 			fact room = items.len <= count && count <= items.capacity;
 			while items.len < count {
@@ -393,7 +450,7 @@ impl<T> Vec<T> {
 		} else {
 			copies<T>(&mut items, value, count);
 		}
-		items
+		Result<Self, OutOfMemory>::Ok(items)
 	};
 
 	/// Gives up the storage as a `Leaked<T>` that owns the items, leaving the vector empty.

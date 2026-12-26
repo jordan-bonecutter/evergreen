@@ -1,0 +1,99 @@
+use std::alloc::Allocator;
+use std::alloc::Global;
+use std::audio::Channels;
+use std::audio::Frames;
+use std::audio::Rate;
+use std::block::Block;
+use std::box::Box;
+use std::grid::Grid;
+use std::image::format::Format;
+use std::image::image::Image;
+use std::map::HashMap;
+use std::not_resized::NotResized;
+use std::out_of_memory::OutOfMemory;
+use std::rc::Rc;
+use std::result::Result;
+
+type Limited = struct {
+	left: usize;
+	inner: Global;
+};
+
+impl Allocator for Limited {
+	mut method& try_allocate(bytes: usize) -> Result<Block, OutOfMemory>
+		ensures result is Ok => (result as Ok).bytes == bytes
+	{
+		if bytes > self.left {
+			return Result<Block, OutOfMemory>::Err(OutOfMemory {});
+		}
+		self.left -= bytes;
+		self.inner.try_allocate(bytes)
+	}
+
+	mut method& try_resize(old: Block, wanted: usize) -> Result<Block, NotResized>
+		where old.bytes <= wanted
+		ensures result is Ok => (result as Ok).bytes == wanted
+	{
+		if wanted - old.bytes > self.left {
+			return Result<Block, NotResized>::Err(NotResized { block: old });
+		}
+		self.left -= wanted - old.bytes;
+		self.inner.try_resize(old, wanted)
+	}
+
+	mut method& free(old: Block) {
+		self.inner.free(old);
+	}
+}
+
+fn limited(left: usize) -> Limited {
+	Limited { left: left, inner: Global {} }
+}
+
+fn main() {
+	let tight = Vec<u64, Limited>::try_with_capacity_in(10, limited(64));
+	let roomy = Vec<u64, Limited>::try_with_capacity_in(10, limited(4096));
+	let lazy = Vec<u64, Limited>::try_with_capacity_in(0, limited(0));
+	print(
+		"Vec in 64 bytes: {tight is Err}, in 4096: {roomy is Ok}, of none in none: {lazy is Ok}\n"
+	);
+	let pushed = roomy.expect("room for ten");
+	pushed.push(3);
+	print("pushed {pushed.len} into room for {pushed.capacity}\n");
+	let boxed = Box<u64, Limited>::try_new_in(9, limited(4));
+	let fits = Box<u64, Limited>::try_new_in(9, limited(8));
+	print("Box in 4 bytes: {boxed is Err}, in 8: {*fits.expect("eight bytes").get()}\n");
+
+	let huge = Vec<u64>::try_with_capacity(usize::MAX / 4);
+	let filled = Vec<u64>::try_filled(7, usize::MAX / 4);
+	let some = Vec<u64>::try_filled(7, 5).expect("five");
+	let listed = Vec<u64>::try_from_array([1, 2, 3]).expect("three");
+	print(
+		"Vec past a usize: {huge is Err} {filled is Err}; {some.len} sevens, {listed.len} listed\n"
+	);
+
+	let held = Box<u64>::try_new(4).expect("a word");
+	let shared = Rc(u64)::try_new(5).expect("a count and a word");
+	let second = shared.clone();
+	print("Box {*held.get()}, Rc {*second.get()}\n");
+
+	let map = HashMap(u64, u64)::try_new().expect("eight slots");
+	map.insert(1, 10);
+	print("map of {map.len()}: {*map.index(&1)}\n");
+
+	let text = String::try_from_string("hello".data, 5).expect("five bytes");
+	let empty = String::try_from_string("".data, 0).expect("nothing");
+	print("String {text.as_str()} and {empty.len()} bytes\n");
+
+	let grid = Grid<u8>::try_filled(1, 3, 4).expect("twelve cells");
+	let wide = Grid<u8>::try_filled(1, usize::MAX, 2);
+	print("Grid of {grid.cells.len}, past a usize: {wide is Err}\n");
+
+	let image = Image::try_new(4, 2, Format::RGB).expect("24 bytes");
+	let vast = Image::try_new(usize::MAX / 2, 3, Format::GREY);
+	print("Image of {image.bytes.len} bytes, past a usize: {vast is Err}\n");
+
+	let quiet = Frames<f32>::try_silent(Channels::STEREO, Rate::CD, 8).expect("16 samples");
+	let endless = Frames<f32>::try_silent(Channels::STEREO, Rate::CD, usize::MAX);
+	print("silence of {quiet.samples.len} samples, past a usize: {endless is Err}\n");
+}

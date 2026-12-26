@@ -1,5 +1,8 @@
 use std::image::format::Format;
-use std::zeroed::zeroed;
+use std::alloc::out_of_memory;
+use std::out_of_memory::OutOfMemory;
+use std::result::Result;
+use std::zeroed::try_zeroed;
 
 type Image = struct {
 	width: usize;
@@ -23,11 +26,34 @@ impl Image {
 		Option(Image)::Some(Image { width: width, height: height, format: format, bytes: bytes })
 	}
 
+	/// A black image, `None` when its bytes outnumber a `usize`; out of memory is a panic.
 	fn new(width: usize, height: usize, format: Format) -> Option(Image) {
 		if !fits(width, format.channels) || !fits(height, width * format.channels) {
 			return Option(Image)::None();
 		}
-		Self::from_bytes(width, height, format, zeroed(height * (width * format.channels)))
+		let made = Self::try_new(width, height, format);
+		if made is Err {
+			out_of_memory();
+		}
+		Option(Image)::Some(made.unwrap())
+	}
+
+	/// A black image, or `OutOfMemory`, also when its bytes outnumber a `usize`: what a decoder
+	/// sizing a picture from a header calls.
+	fn try_new(width: usize, height: usize, format: Format) -> Result<Image, OutOfMemory> {
+		if !fits(width, format.channels) || !fits(height, width * format.channels) {
+			return Result<Image, OutOfMemory>::Err(OutOfMemory {});
+		}
+		let bytes = try_zeroed(height * (width * format.channels));
+		if bytes is Err {
+			return Result<Image, OutOfMemory>::Err(bytes.error());
+		}
+		Result<Image, OutOfMemory>::Ok(Image {
+			width: width,
+			height: height,
+			format: format,
+			bytes: bytes.unwrap(),
+		})
 	}
 
 	method& stride() -> usize {
