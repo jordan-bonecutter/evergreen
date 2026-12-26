@@ -22,7 +22,7 @@ mv build/evergreen-lsp.next build/evergreen-lsp
 editor() {
 	env -u EVG_INPUTS node editor/test/lsp.test.mjs build/evergreen-lsp &&
 		env -u EVG_INPUTS node editor/test/roots.test.mjs build/evergreen-lsp &&
-		env -u EVG_INPUTS node editor/test/completion.test.mjs build/evergreen-lsp
+		env -u EVG_INPUTS node editor/test/resolution.test.mjs build/evergreen-lsp
 }
 cached editor/test "file build/evergreen-lsp" "glob editor/test/*.mjs" "tracked *.evg" "tool node" -- editor
 if command -v tree-sitter > /dev/null; then
