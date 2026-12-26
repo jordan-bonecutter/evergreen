@@ -3,6 +3,8 @@ use machine::foreign::runtime;
 use machine::register::*;
 use machine::types::*;
 use platform::image::INSTANCE_AT;
+use platform::tagged::Tagged;
+use std::box::Box;
 
 ideal fn loaded(result: Register) -> list(Byte) {
 	runtime(result) ++ access(true, result, result, INSTANCE_AT, 8)
@@ -16,12 +18,17 @@ fn saved() -> usize by {trustme} = register_op(loaded);
 
 fn save(address: usize) = register_op(stored);
 
-fn keep<T>(value: owned(T)) -> usize by {trustme} {
-	let address = value as usize;
-	save(address);
-	address
+/// Keeps `value` as the program's instance, behind the `type_id` of `T`.
+fn keep<T>(value: T) by {trustme} {
+	let id: usize = type_id(T);
+	save(Box<Tagged<T>>::new(Tagged<T> { id: id, value: value }).leak() as usize);
 }
 
-fn held<T>(address: usize) -> &mut T where address != 0 by {trustme} {
-	address as &mut T
+/// The instance `keep` made, when it was made of a `T`; `None` before or for another type.
+fn instance<T>() -> Option<&mut T> by {trustme} {
+	let address = saved();
+	if address == 0 || (address as &const Tagged<T>).id != type_id(T) {
+		return Option<&mut T>::None();
+	}
+	Option<&mut T>::Some(&mut (address as &mut Tagged<T>).value)
 }
