@@ -93,8 +93,9 @@ claim each:
   On x86_64-linux each thread has its own `storage` (read through `FS`), so no
   lock is needed; `std::thread::both` moves a finished thread's lists into its
   own.
-- `carve`: the first two words of `storage` are the `Fresh`; the bytes from
-  `start` to `start + room` came from `reserve` and nobody owns them. What
+- `carve`: the first `SHELVES` words of `storage` (as many as `Fresh` has)
+  are the `Fresh`, and they start zero; the bytes from `start` to
+  `start + room` came from `reserve` and nobody owns them. What
   `Fresh::chunk` writes there (`reserve`'s answer for the size it was asked) is
   part of this claim.
 - `handed`, `returned`: a block handed out for `bytes` is as long as the
@@ -134,6 +135,17 @@ message and exit status for every allocator (`examples/out_of_memory`).
 **`Global` is zero-sized**, so `Vec<T>` is three words and `Global {}` costs
 nothing to make or pass. There is no other way to get memory: the trait's
 three methods are the whole interface, and `Box` holds one value.
+
+**Chunks grow.** `Fresh` asks `reserve` for a chunk when the one it cuts
+from is too short, and counts in `reserved` what it has had, up to `CHUNK`
+(64MB; the fact `counted`). A heap's first chunk is `FIRST` (64KB), its
+second `STEP` (2MB), and each after that is as large as all it has reserved
+so far, in whole `STEP`s, until it is `CHUNK`; a request larger than the next
+chunk gets one of its own size. On x86_64-pc and wasm reserving takes real
+memory, so a thread that allocates a little costs 64KB rather than 64MB. On
+Linux the jump to 2MB keeps the later chunks the size of a huge page: a heap
+that grew 64KB at a time would fault every 4KB instead. `tests/heap_growth`
+shows the sizes.
 
 ### What would remove the last claim
 
