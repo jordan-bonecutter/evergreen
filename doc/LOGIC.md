@@ -582,7 +582,9 @@ through it.
 re-proven at the end of the body. Inside the body and after the loop it is a
 hypothesis. The steps are the iterations. After the loop you know the loop
 facts plus the negated condition, and nothing else about what the body
-changed. A `continue` in a `while` proves the facts where it stands, on its
+changed. A loop inside another carries the outer loop's facts as its own
+wherever they hold as it starts and its body keeps them, so they are never
+restated; one it does not keep is left out of it (`tests/loop_facts_carried.evg`). A `continue` in a `while` proves the facts where it stands, on its
 own path; the end of the body proves them after its `if`s have joined, where
 less is known, so a loop that steps by a width it chose says `continue` in
 each arm. A number an `if`/`else if` chain sets to `x + a`, `x + b`, ... in

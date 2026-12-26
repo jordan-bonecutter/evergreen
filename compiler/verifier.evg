@@ -89,6 +89,9 @@ type Verifier = struct {
 	modeling: bool;
 	contracted: usize;
 	stated: Vec(usize);
+	tried: Vec(bool);
+	dropped: Vec(bool);
+	restart: bool;
 	steady: usize;
 	leaving: usize;
 	live: bool;
@@ -190,6 +193,9 @@ impl Verifier {
 			modeling: false,
 			contracted: 0,
 			stated: Vec(usize)::new(),
+			tried: Vec(bool)::new(),
+			dropped: Vec(bool)::new(),
+			restart: false,
 			steady: 0,
 			leaving: 0,
 			live: true,
@@ -503,6 +509,15 @@ impl Verifier {
 	}
 
 	mut method& verify(index: usize) {
+		self.dropped.clear();
+		self.restart = true;
+		while self.restart {
+			self.restart = false;
+			self.verify_once(index);
+		}
+	}
+
+	mut method& verify_once(index: usize) {
 		self.prover = Prover::new();
 		self.length = self.prover.function("length");
 		self.address = self.prover.function("address");
@@ -613,6 +628,9 @@ impl Verifier {
 					self.owes(inst, i);
 				}
 				self.step(inst);
+				if self.restart {
+					return;
+				}
 			}
 			if self.cells.len >= limit {
 				limit = self.prune(i);
@@ -4895,8 +4913,28 @@ impl Verifier {
 		if exact.is_some() { self.prover.exact(exact.unwrap()) } else { self.prover.fresh("edge") }
 	}
 
+	mut method& tries(inst: Inst, fact: usize) -> bool {
+		while self.tried.len < inst.count {
+			self.tried.push(false);
+		}
+		while self.dropped.len < inst.count {
+			self.dropped.push(false);
+		}
+		if inst.number == Inst::TRIED {
+			*self.tried.try_index(inst.count - 1).unwrap() = !*self.dropped
+				.try_index(inst.count - 1)
+				.unwrap()
+				&& (self.trusting || self.prover.prove(fact));
+			return false;
+		}
+		*self.tried.try_index(inst.count - 1).unwrap()
+	}
+
 	mut method& claim(inst: Inst) {
 		let fact = self.read(self.spot(inst.from), self.lowering.known.boolean);
+		if inst.count != 0 && !self.tries(inst, fact) {
+			return;
+		}
 		if self.gathered is Some {
 			self.gathered = Option(usize)::Some(self.prover.both(self.gathered.unwrap(), fact));
 			return;
@@ -4908,6 +4946,11 @@ impl Verifier {
 			&& !self.prover.prove(fact)
 			&& !(self.likened() && self.prover.prove(fact))
 		{
+			if inst.count != 0 {
+				*self.dropped.try_index(inst.count - 1).unwrap() = true;
+				self.restart = true;
+				return;
+			}
 			if self.lowering.watch.on {
 				eprint(knowledge(self, if self.checking == WHERE { self.site } else { inst.at }));
 			}

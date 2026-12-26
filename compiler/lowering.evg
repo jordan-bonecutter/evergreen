@@ -96,6 +96,8 @@ type Lowering = struct {
 	held: Vec(Inst);
 	facts: Vec(usize);
 	stated: usize;
+	tries: usize;
+	trying: Vec(usize);
 	guards: Vec(Guard);
 	updating: Vec(Suspended);
 	stating: bool;
@@ -211,6 +213,8 @@ impl Lowering {
 			held: Vec(Inst)::new(),
 			facts: Vec(usize)::new(),
 			stated: 0,
+			tries: 0,
+			trying: Vec(usize)::new(),
 			guards: Vec(Guard)::new(),
 			updating: Vec(Suspended)::new(),
 			stating: false,
@@ -418,6 +422,7 @@ impl Lowering {
 			captured: self.captured,
 			enclosed: self.enclosed,
 			stated: self.stated,
+			tries: self.tries,
 			nothing: self.nothing,
 			diverged: self.diverged,
 			ghost: self.ghost,
@@ -427,6 +432,7 @@ impl Lowering {
 			heads: self.evaluator.heads.take(),
 		};
 		self.stated = 0;
+		self.tries = 0;
 		self.ghost = false;
 		self.late = false;
 		paused
@@ -450,6 +456,7 @@ impl Lowering {
 		self.captured = paused.captured;
 		self.enclosed = paused.enclosed;
 		self.stated = paused.stated;
+		self.tries = paused.tries;
 		self.nothing = paused.nothing;
 		self.diverged = paused.diverged;
 		self.ghost = paused.ghost;
@@ -2437,9 +2444,17 @@ impl Lowering {
 	}
 
 	mut method& fact(node: usize, how: usize) {
+		self.tried_fact(node, how, 0);
+	}
+
+	mut method& tried_fact(node: usize, how: usize, tried: usize) {
 		self.ghost = true;
 		self.insts.push(Inst::mark(Inst::GHOST));
-		self.claim(node, how);
+		let at = self.evaluator.at(node);
+		let value = self.proposition(node);
+		let claim = Inst::claim(self.frame(value, at), how);
+		claim.count = tried;
+		self.emit(claim, value.ty, at);
 		self.insts.push(Inst::mark(Inst::REAL));
 		self.ghost = false;
 	}
@@ -2473,9 +2488,10 @@ impl Lowering {
 		}
 	}
 
-	mut method& loop_facts(first: usize, how: usize) {
+	mut method& loop_facts(first: usize, own: usize, tried: usize, how: usize) {
 		for i in first..self.facts.len {
-			self.fact(*self.facts.try_index(i).unwrap(), how);
+			let id: usize = if i < own { tried + i - first + 1 } else { 0 };
+			self.tried_fact(*self.facts.try_index(i).unwrap(), how, id);
 		}
 	}
 
@@ -8748,12 +8764,27 @@ impl Lowering {
 	}
 
 	mut method& enter_loop() -> usize {
-		self.open(Inst::open(Inst::BLOCK, self.slots.len));
-		self.open(Inst::open(Inst::LOOP, self.slots.len));
 		let first = self.facts.len - self.stated;
 		self.stated = 0;
-		self.loop_facts(first, Inst::GIVEN);
+		let carried = self.carried(first);
+		let tried = self.tries;
+		self.tries += first - carried;
+		self.trying.push(tried);
+		for i in carried..first {
+			self.tried_fact(
+				*self.facts.try_index(i).unwrap(),
+				Inst::TRIED,
+				tried + i - carried + 1,
+			);
+		}
+		self.open(Inst::open(Inst::BLOCK, self.slots.len));
+		self.open(Inst::open(Inst::LOOP, self.slots.len));
+		self.loop_facts(carried, first, tried, Inst::GIVEN);
 		first
+	}
+
+	method& carried(first: usize) -> usize {
+		if self.loops.len == 0 { first } else { self.loops[0].carried }
 	}
 
 	mut method& exit_unless(more: Operand, at: usize) -> Vec(Form) {
@@ -8765,12 +8796,15 @@ impl Lowering {
 		self.typed.copy()
 	}
 
-	mut method& loop_body(node: usize, restated: Option(usize)) {
-		let named: usize = if restated.is_none() { 1 } else { 0 };
+	mut method& loop_body(node: usize, first: usize, restated: bool) {
+		let named: usize = if restated { 0 } else { 1 };
 		self.loops.push(Loop {
 			exit: self.labels - 2,
 			next: self.labels,
 			restated: restated,
+			carried: self.carried(first),
+			tried: *self.trying.last(),
+			own: first,
 			locals: self.locals.len - named,
 		});
 		self.open(Inst::open(Inst::BLOCK, self.slots.len));
@@ -8781,7 +8815,7 @@ impl Lowering {
 
 	mut method& again(first: usize, forms: Vec(Form)) {
 		self.typed = forms;
-		self.loop_facts(first, Inst::KEPT);
+		self.loop_facts(self.carried(first), first, self.trying.pop().unwrap(), Inst::KEPT);
 		self.facts.truncate(first);
 		self.insts.push(Inst::branch(0));
 		self.close();
@@ -8882,8 +8916,8 @@ impl Lowering {
 			self.fail(at, "this would leave an `update` before its fact is proven");
 		}
 		let entered = *self.loops.last();
-		if kind == CONTINUE && entered.restated.is_some() {
-			self.loop_facts(entered.restated.unwrap(), Inst::KEPT);
+		if kind == CONTINUE && entered.restated {
+			self.loop_facts(entered.carried, entered.own, entered.tried, Inst::KEPT);
 			self.insts.push(Inst::branch(self.labels - entered.next));
 			return true;
 		}
@@ -9266,7 +9300,7 @@ impl Lowering {
 		let facts = self.enter_loop();
 		let condition = self.condition(repeat.condition);
 		let forms = self.exit_unless(condition, at);
-		self.loop_body(repeat.body, Option(usize)::Some(facts));
+		self.loop_body(repeat.body, facts, true);
 		self.again(facts, forms);
 	}
 
@@ -9307,7 +9341,7 @@ impl Lowering {
 		self.renewed(range.name, at);
 		self.slots.try_index(index.place.slot).unwrap().name = range.name;
 		self.locals.push(Variable { name: range.name, operand: index.named() });
-		self.loop_body(range.body, Option(usize)::None());
+		self.loop_body(range.body, facts, false);
 		if self.evaluator.heads.len != 0 {
 			self.leaving(self.locals.len - 1);
 		}
@@ -9371,7 +9405,7 @@ impl Lowering {
 		let given = self.settled(item, at);
 		self.locals.push(Variable { name: each.name, operand: given });
 		self.formed(each.name, given, at);
-		self.loop_body(each.body, Option(usize)::None());
+		self.loop_body(each.body, facts, false);
 		if self.evaluator.heads.len != 0 {
 			self.leaving(self.locals.len - 1);
 		}
