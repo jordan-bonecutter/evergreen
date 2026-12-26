@@ -1,0 +1,243 @@
+type Library = struct {
+	tree: Tree;
+	names: Names;
+	impls: Vec<Placed>;
+};
+
+impl Library {
+	fn read(root: str) -> Self {
+		let tree = Tree::read(root);
+		let names = Names::new();
+		for m in 0..tree.modules.len {
+			let module = &tree.modules[m];
+			for file in module.files.iter() {
+				for item in file.items.iter() {
+					if !(item.kind is Impl) {
+						names.add(
+							module.path,
+							Target {
+								module: m,
+								path: file.path,
+								line: item.line,
+								anchor: item.name,
+								name: item.name,
+								kind: item.kind,
+							},
+						);
+						for member in item.members.iter() {
+							let anchor = "{item.name}.{member.name}".leak().as_str();
+							names.add(
+								module.path,
+								Target {
+									module: m,
+									path: file.path,
+									line: member.line,
+									anchor: anchor,
+									name: "{item.name}::{member.name}".leak().as_str(),
+									kind: member.kind,
+								},
+							);
+						}
+					}
+				}
+			}
+		}
+		let impls = Vec<Placed>::new();
+		for m in 0..tree.modules.len {
+			let module = &tree.modules[m];
+			for f in 0..module.files.len {
+				let file = &module.files[f];
+				for i in 0..file.items.len {
+					let item = &file.items[i];
+					if item.kind is Impl {
+						impls.push(
+							place_impl(&tree, &mut names, Place { module: m, file: f }, i, item)
+						);
+					}
+				}
+			}
+		}
+		Self { tree: tree, names: names, impls: impls }
+	}
+
+	method& resolve(place: Place, word: str) -> Option<usize> {
+		resolve(&self.tree, &self.names, place, word)
+	}
+
+	method& resolve_loose(module: usize, word: str) -> Option<usize> {
+		let path = self.tree.modules.try_index(module).unwrap().path;
+		let local = self.names.find(path, word);
+		if local is Some {
+			return local;
+		}
+		through_uses(&self.tree, &self.names, &self.tree.prelude, word)
+	}
+
+	method& through(prefix: str, word: str) -> Option<usize> {
+		through(&self.tree, &self.names, prefix, word)
+	}
+
+	method& source_href(path: str) -> String {
+		let module = module_path(folder_of(path));
+		let at = self.tree.module_of(module);
+		if at is None {
+			return "";
+		}
+		for file in self.tree.modules.try_index(at.unwrap()).unwrap().files.iter() {
+			if file.path == path {
+				return "src/{source_page_of(module, file.part)}#{leaf(path, 47)}";
+			}
+		}
+		""
+	}
+
+	method& href(at: usize) -> String {
+		let target = self.names.target(at);
+		"{page_of(self.tree.modules.try_index(target.module).unwrap().path)}#{target.anchor}"
+	}
+}
+
+fn place_impl(
+	tree: &Tree,
+	names: &mut Names,
+	place: Place,
+	item: usize,
+	declaration: &Declaration,
+) -> Placed {
+	let owner = typed(names, resolve(tree, names, place, declaration.type_name()), false);
+	let named_trait = declaration.trait_name();
+	let implemented = if named_trait is Some {
+		typed(names, resolve(tree, names, place, named_trait.unwrap()), true)
+	} else {
+		Option<usize>::None()
+	};
+	let home = if owner is Some { names.target(owner.unwrap()).module } else { place.module };
+	let owner_name = if owner is Some {
+		names.target(owner.unwrap()).name
+	} else {
+		declaration.type_name()
+	};
+	let home_path = tree.modules.try_index(home).unwrap().path;
+	let file = tree.modules
+		.try_index(place.module)
+		.unwrap().files
+		.try_index(place.file)
+		.unwrap().path;
+	let anchor = if named_trait is Some {
+		let wanted = "{owner_name}.{named_trait.unwrap()}".leak().as_str();
+		let at = names.add(
+			home_path,
+			Target {
+				module: home,
+				path: file,
+				line: declaration.line,
+				anchor: wanted,
+				name: "{owner_name}::{named_trait.unwrap()}".leak().as_str(),
+				kind: Kind::Impl(),
+			},
+		);
+		names.target(at).anchor
+	} else {
+		""
+	};
+	let first = names.targets.len;
+	for member in declaration.members.iter() {
+		let wanted = "{owner_name}.{member.name}".leak().as_str();
+		names.add(
+			home_path,
+			Target {
+				module: home,
+				path: file,
+				line: member.line,
+				anchor: wanted,
+				name: "{owner_name}::{member.name}".leak().as_str(),
+				kind: member.kind,
+			},
+		);
+	}
+	Placed {
+		place: place,
+		item: item,
+		owner: owner,
+		implemented: implemented,
+		home: home,
+		anchor: anchor,
+		first: first,
+	}
+}
+
+fn typed(names: &Names, found: Option<usize>, wants_trait: bool) -> Option<usize> {
+	if found is None {
+		return found;
+	}
+	let kind = names.target(found.unwrap()).kind;
+	if (wants_trait && kind is Trait) || (!wants_trait && kind is Type) {
+		return found;
+	}
+	Option<usize>::None()
+}
+
+fn resolve(tree: &Tree, names: &Names, place: Place, word: str) -> Option<usize> {
+	let module = tree.modules.try_index(place.module).unwrap();
+	let local = names.find(module.path, word);
+	if local is Some {
+		return local;
+	}
+	let used = through_uses(tree, names, &module.files.try_index(place.file).unwrap().uses, word);
+	if used is Some {
+		return used;
+	}
+	through_uses(tree, names, &tree.prelude, word)
+}
+
+fn through_uses(tree: &Tree, names: &Names, uses: &Vec<str>, word: str) -> Option<usize> {
+	for used in uses.iter() {
+		let name = last_segment(*used);
+		if name == word || name == "*" {
+			let found = through(tree, names, parent_path(*used), word);
+			if found is Some {
+				return found;
+			}
+		}
+	}
+	Option<usize>::None()
+}
+
+fn through(tree: &Tree, names: &Names, prefix: str, word: str) -> Option<usize> {
+	if tree.module_of(prefix) is Some {
+		return names.find(prefix, word);
+	}
+	let outer = parent_path(prefix);
+	if tree.module_of(outer) is None {
+		return Option<usize>::None();
+	}
+	let found = names.find(outer, word);
+	if found is Some && stem_of(names.target(found.unwrap()).path) == last_segment(prefix) {
+		return found;
+	}
+	Option<usize>::None()
+}
+
+fn stem_of(path: str) -> str {
+	let name = leaf(path, '/');
+	if name.ends_with(".evg") { name.slice(0, name.len - 4) } else { name }
+}
+
+fn slug_of(module: str) -> String {
+	let slug = String::new();
+	for part in module.split_str("::") {
+		if slug.len() > 0 {
+			slug.push('.');
+		}
+		slug.push_str(part);
+	}
+	slug
+}
+
+fn page_of(module: str) -> String {
+	"{slug_of(module)}.html"
+}
+
+fn source_page_of(module: str, part: usize) -> String {
+	if part == 0 { "{slug_of(module)}.html" } else { "{slug_of(module)}.{part + 1}.html" }
+}

@@ -1,0 +1,142 @@
+type Row = struct {
+	paths: Vec<str>;
+	text: str;
+};
+
+impl Row {
+	fn table(basics: str) -> Vec<Self> {
+		let rows = Vec<Self>::new();
+		let start = basics.find_str("## The library");
+		if start is None {
+			return rows;
+		}
+		let inside = false;
+		for line in basics.after(start.unwrap()).lines() {
+			if line.starts_with("| `") {
+				inside = true;
+				let row = Self::read(line);
+				if row is Some {
+					rows.push(row.unwrap());
+				}
+			} else if inside && !line.starts_with("|") {
+				return rows;
+			}
+		}
+		rows
+	}
+
+	fn read(line: str) -> Option<Self> {
+		let inner = line.try_after(2);
+		if inner is None {
+			return Option<Self>::None();
+		}
+		let inner = inner.unwrap();
+		let cells = inner.find_str(" | ");
+		if cells is None {
+			return Option<Self>::None();
+		}
+		let first = inner.try_slice(0, cells.unwrap());
+		let rest = inner.try_after(cells.unwrap());
+		if first is None || rest is None {
+			return Option<Self>::None();
+		}
+		let first = first.unwrap();
+		let rest = rest.unwrap().trim();
+		let text = if rest.starts_with("| ") { rest.after(2) } else { rest };
+		let text = if text.ends_with(" |") { text.slice(0, text.len - 2) } else { text };
+		let paths = Vec<str>::new();
+		for piece in first.split('`') {
+			if piece.starts_with("std::") || piece.starts_with("core::") {
+				paths.push(piece);
+			}
+		}
+		Option<Self>::Some(Self { paths: paths, text: text.trim() })
+	}
+
+	method& names_module(module: str) -> bool {
+		for path in self.paths.iter() {
+			if *path == module
+				|| (parent_path(*path) == module && last_segment(*path) == last_segment(module))
+			{
+				return true;
+			}
+		}
+		false
+	}
+
+	method& names_file(module: str, stem: str) -> bool {
+		for path in self.paths.iter() {
+			if parent_path(*path) == module && last_segment(*path) == stem {
+				return true;
+			}
+		}
+		false
+	}
+}
+
+fn first_sentence(text: str) -> str {
+	let ticks: usize = 0;
+	for at in 0..text.len {
+		let byte = text.data[at];
+		if byte == '`' {
+			ticks += 1;
+		} else if ticks % 2 == 0
+			&& byte == '.'
+			&& at >= 48
+			&& at + 1 < text.len
+			&& text.data[at + 1] == ' '
+		{
+			return text.slice(0, at + 1);
+		}
+	}
+	text
+}
+
+fn prose(library: &Library, into: &mut String, text: str, module: usize) {
+	let code = false;
+	for piece in text.split('`') {
+		if code {
+			into.push_str("<code>");
+			let found = spoken(library, piece, module);
+			if found is Some {
+				link_or_plain(library, into, escaped(piece).as_str(), found);
+			} else {
+				escape(into, piece);
+			}
+			into.push_str("</code>");
+		} else {
+			escape(into, piece);
+		}
+		code = !code;
+	}
+}
+
+fn spoken(library: &Library, code: str, module: usize) -> Option<usize> {
+	let at: usize = 0;
+	fact inside = at <= code.len;
+	while at < code.len {
+		let end = word_end(code, at);
+		if end == at
+			|| end >= code.len
+			|| code.len - end < 3
+			|| code.data[end] != ':'
+			|| code.data[end + 1] != ':'
+		{
+			if end == at {
+				return Option<usize>::None();
+			}
+			let word = code.slice(at, end);
+			if is_keyword(word) || is_digit(word.data[0]) {
+				return Option<usize>::None();
+			}
+			return library.resolve_loose(module, word);
+		}
+		let word = code.slice(at, end);
+		let found = library.resolve_loose(module, word);
+		if found is Some {
+			return found;
+		}
+		at = end + 2;
+	}
+	Option<usize>::None()
+}

@@ -1,0 +1,51 @@
+use std::env::argument;
+use std::fs::read_file;
+use std::fs::write_file;
+
+fn main() {
+	let root = argument(1).expect("usage: docs ROOT OUT");
+	let out = argument(2).expect("usage: docs ROOT OUT");
+	let library = Library::read(root);
+	let basics = read_file("{root}/doc/BASICS.md".as_str()).expect(
+		"doc/BASICS.md could not be read"
+	);
+	let rows = Row::table(basics.as_str());
+	let assets = "{root}/examples/docs/site";
+	let style = read_file("{assets}/style.css".as_str()).expect("style.css could not be read");
+	let script = read_file("{assets}/search.js".as_str()).expect("search.js could not be read");
+	let bytes: usize = 0;
+	bytes += written(out, "style.css", style.as_str());
+	let data = search_data(&library);
+	data.push_str(script.as_str());
+	bytes += written(out, "search.js", data.as_str());
+	bytes += written(out, "index.html", index_page(&library, &rows).as_str());
+	let pages: usize = 3;
+	for m in 0..library.tree.modules.len {
+		let module = &library.tree.modules[m];
+		bytes += written(
+			out,
+			page_of(module.path).as_str(),
+			module_page(&library, &rows, m).as_str(),
+		);
+		pages += 1;
+		let parts: usize = 0;
+		for file in module.files.iter() {
+			parts = parts.max(file.part + 1);
+		}
+		for part in 0..parts {
+			let page = "src/{source_page_of(module.path, part)}";
+			bytes += written(out, page.as_str(), source_page(&library, m, part).as_str());
+			pages += 1;
+		}
+	}
+	print(
+		"{pages} pages, {library.tree.modules.len} modules, {library.names.targets.len} names, {bytes} bytes in {out}\n"
+	);
+}
+
+fn written(out: str, name: str, text: str) -> usize {
+	if !write_file("{out}/{name}".as_str(), text) {
+		panic("cannot write {out}/{name}");
+	}
+	text.len
+}

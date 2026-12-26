@@ -8,10 +8,17 @@ use std::ui::native::faces::Faces;
 use std::ui::native::fitted::Fitted;
 use std::ui::native::layout::Layout;
 use std::ui::native::mask_box::MaskBox;
+use std::ui::native::placed::Placed;
+use std::ui::native::rect::Rect;
 use std::ui::native::run::Run;
+use std::ui::native::selectables::glyph_edge;
+use std::ui::native::selection::Selection;
 use std::ui::native::shape::Shape;
+use std::ui::frames::Frames;
+use std::ui::framing::Framing;
 use std::ui::live::Live;
 use std::ui::node::Node;
+use std::ui::paint::Paint;
 use std::ui::picture::Picture;
 use std::ui::stop::Stop;
 
@@ -20,6 +27,8 @@ type DisplayList = struct {
 	glyphs: Vec<GlyphAt>;
 	pictures: Vec<Picture>;
 	lives: Vec<Live>;
+	frames: Vec<Frames>;
+	sizes: Vec<Framing>;
 	stops: Vec<Stop>;
 };
 
@@ -29,6 +38,7 @@ fn paint<M: Copy>(
 	index: usize,
 	layout: &Layout,
 	faces: &Faces,
+	selection: &Option<Selection>,
 ) {
 	let placed = layout.boxes.try_index(index).unwrap();
 	if placed.opacity < 1.0 {
@@ -91,7 +101,26 @@ fn paint<M: Copy>(
 			);
 			list.lives.push(live);
 		}
+		Frames(fed) => {
+			let size = list.size(fed.frames);
+			if size is Some {
+				let inner = placed.rect.inset(placed.margin);
+				let (width, height) = size.unwrap();
+				let fitted = Fitted::of(fed.fit, inner, width, height);
+				list.commands.push(
+					Command::Frames(DrawnPicture {
+						index: list.frames.len,
+						rect: fitted.rect,
+						uv: fitted.uv,
+						shape: inner,
+						radius: placed.clip_radius,
+					})
+				);
+				list.frames.push(fed.frames);
+			}
+		}
 		Text(words) => {
+			highlight(list, index, placed, &layout.glyphs, selection);
 			let first = list.glyphs.len;
 			for at in placed.first..placed.first + placed.count {
 				let shaped = *layout.glyphs.try_index(at).unwrap();
@@ -110,22 +139,22 @@ fn paint<M: Copy>(
 		}
 		MaskedBy(masked) => {
 			list.commands.push(Command::Layer(placed.rect.inset(placed.margin)));
-			paint<M>(list, masked.inside.get(), index + 1, layout, faces);
+			paint<M>(list, masked.inside.get(), index + 1, layout, faces, selection);
 			list.commands.push(Command::LayerMask());
 			let at = layout.boxes.try_index(index + 1).unwrap().end;
-			paint<M>(list, masked.by.get(), at, layout, faces);
+			paint<M>(list, masked.by.get(), at, layout, faces, selection);
 			list.commands.push(Command::Unlayer());
 		}
 		_ => {
 			let inside = bottom.inside();
 			if inside is Some {
-				paint<M>(list, inside.unwrap(), index + 1, layout, faces);
+				paint<M>(list, inside.unwrap(), index + 1, layout, faces, selection);
 			}
 			let children = bottom.children();
 			if children is Some {
 				let at = index + 1;
 				for child in children.unwrap().iter() {
-					paint<M>(list, child, at, layout, faces);
+					paint<M>(list, child, at, layout, faces, selection);
 					at = layout.boxes.try_index(at).unwrap().end;
 				}
 			}
@@ -142,6 +171,37 @@ fn paint<M: Copy>(
 	}
 }
 
+fn highlight(
+	list: &mut DisplayList,
+	index: usize,
+	placed: &Placed,
+	glyphs: &Vec<GlyphAt>,
+	selection: &Option<Selection>,
+) {
+	if selection is None {
+		return;
+	}
+	let span = selection.get().span(index, placed.count);
+	if span is None {
+		return;
+	}
+	let (from, to) = span.unwrap();
+	let left = glyph_edge(placed, glyphs, from);
+	let line = placed.content;
+	list.commands.push(
+		Command::Fill(Shape {
+			rect: Rect {
+				x: left,
+				y: line.y,
+				width: glyph_edge(placed, glyphs, to) - left,
+				height: line.height,
+			},
+			radius: 0.0,
+			paint: Paint::Solid(selection.get().colour),
+		})
+	);
+}
+
 impl DisplayList {
 	fn new() -> Self {
 		Self {
@@ -149,16 +209,50 @@ impl DisplayList {
 			glyphs: Vec<GlyphAt>::new(),
 			pictures: Vec<Picture>::new(),
 			lives: Vec<Live>::new(),
+			frames: Vec<Frames>::new(),
+			sizes: Vec<Framing>::new(),
 			stops: Vec<Stop>::new(),
 		}
 	}
 
 	mut method& build<M: Copy>(page: &Node<M>, layout: &Layout, faces: &Faces) {
+		self.build_selected<M>(page, layout, faces, &Option<Selection>::None());
+	}
+
+	mut method& build_selected<M: Copy>(
+		page: &Node<M>,
+		layout: &Layout,
+		faces: &Faces,
+		selection: &Option<Selection>,
+	) {
 		self.commands.clear();
 		self.glyphs.clear();
 		self.pictures.clear();
 		self.lives.clear();
+		self.frames.clear();
 		self.stops.clear();
-		paint<M>(self, page, 0, layout, faces);
+		paint<M>(self, page, 0, layout, faces, selection);
+	}
+
+	method& size(frames: Frames) -> Option<(usize, usize)> {
+		for sized in self.sizes.iter() {
+			if sized.frames == frames {
+				return Option<(usize, usize)>::Some((sized.width, sized.height));
+			}
+		}
+		Option<(usize, usize)>::None()
+	}
+
+	mut method& sized(sizes: Vec<Framing>) -> bool {
+		let same = sizes.len == self.sizes.len;
+		for at in 0..sizes.len.min(self.sizes.len) {
+			let (now, was) = (sizes[at], self.sizes[at]);
+			same = same
+				&& now.frames == was.frames
+				&& now.width == was.width
+				&& now.height == was.height;
+		}
+		self.sizes = sizes;
+		!same
 	}
 }

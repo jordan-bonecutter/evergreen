@@ -1,0 +1,431 @@
+fn module_page(library: &Library, rows: &Vec<Row>, at: usize) -> String {
+	let module = library.tree.modules.try_index(at).unwrap();
+	let constants = Vec<Entry>::new();
+	let types = Vec<Entry>::new();
+	let functions = Vec<Entry>::new();
+	let props = Vec<Entry>::new();
+	let f: usize = 0;
+	for file in module.files.iter() {
+		let i: usize = 0;
+		for item in file.items.iter() {
+			let entry = Entry { file: f, item: i, name: item.name };
+			i += 1;
+			if item.kind is Constant {
+				constants.push(entry);
+			} else if item.kind is Type || item.kind is Trait {
+				types.push(entry);
+			} else if item.kind is Function {
+				functions.push(entry);
+			} else if item.kind is Proposition || item.kind is Lemma || item.kind is Fact {
+				props.push(entry);
+			}
+		}
+		f += 1;
+	}
+	types.sort_by(fn(a: &Entry, b: &Entry) -> bool { a.name < b.name });
+	functions.sort_by(fn(a: &Entry, b: &Entry) -> bool { a.name < b.name });
+	let body = String::new();
+	body.push_str("<nav class=\"crumbs\">{crumbs(library, module.path)}</nav>\n".as_str());
+	body.push_str("<h1><small>module</small> {module.path}</h1>\n".as_str());
+	for row in rows.iter() {
+		if row.names_module(module.path) {
+			body.push_str("<p class=\"overview\">");
+			prose(library, &mut body, row.text, at);
+			body.push_str("</p>\n");
+		}
+	}
+	let example = first_name(&types);
+	if example is None {
+		example = first_name(&functions);
+	}
+	if example is None {
+		example = first_name(&constants);
+	}
+	if example is Some {
+		body.push_str(
+			"<pre class=\"use\"><i>use</i> {module.path}::{example.unwrap()};</pre>\n".as_str()
+		);
+	}
+	children(library, rows, &mut body, at);
+	contents(library, &mut body, at, &constants, &types, &functions, &props);
+	files(library, rows, &mut body, at);
+	if constants.len > 0 {
+		body.push_str("<h2 id=\"constants\">Constants</h2>\n");
+		for entry in constants.iter() {
+			plain(library, &mut body, at, entry);
+		}
+	}
+	if types.len > 0 {
+		body.push_str("<h2 id=\"types\">Types</h2>\n");
+		for entry in types.iter() {
+			typed_section(library, &mut body, at, entry);
+		}
+	}
+	if functions.len > 0 {
+		body.push_str("<h2 id=\"functions\">Functions</h2>\n");
+		for entry in functions.iter() {
+			plain(library, &mut body, at, entry);
+		}
+	}
+	if props.len > 0 {
+		body.push_str("<h2 id=\"propositions\">Propositions</h2>\n");
+		for entry in props.iter() {
+			plain(library, &mut body, at, entry);
+		}
+	}
+	strays(library, &mut body, at);
+	shell("{module.path} · Evergreen std".as_str(), "", body.as_str())
+}
+
+fn first_name(entries: &Vec<Entry>) -> Option<str> {
+	if entries.len == 0 {
+		return Option<str>::None();
+	}
+	Option<str>::Some(entries[0].name)
+}
+
+fn crumbs(library: &Library, path: str) -> String {
+	let into = String::new();
+	into.push_str("<a href=\"index.html\">Modules</a>");
+	let walked = String::new();
+	for part in path.split_str("::") {
+		if walked.len() > 0 {
+			walked.push_str("::");
+		}
+		walked.push_str(part);
+		if walked.as_str() == path {
+			into.push_str(" / <span>{part}</span>".as_str());
+		} else if library.tree.module_of(walked.as_str()) is Some {
+			into.push_str(" / <a href=\"{page_of(walked.as_str())}\">{part}</a>".as_str());
+		} else {
+			into.push_str(" / <span>{part}</span>".as_str());
+		}
+	}
+	into
+}
+
+fn children(library: &Library, rows: &Vec<Row>, into: &mut String, at: usize) {
+	let path = library.tree.modules.try_index(at).unwrap().path;
+	let listed = false;
+	for m in 0..library.tree.modules.len {
+		let child = &library.tree.modules[m];
+		if parent_path(child.path) == path {
+			if !listed {
+				into.push_str("<h2 id=\"modules\">Modules</h2>\n<dl class=\"modules\">\n");
+				listed = true;
+			}
+			into.push_str(
+				"<dt><a href=\"{page_of(child.path)}\">{last_segment(child.path)}</a></dt><dd>".as_str()
+			);
+			summary(library, rows, into, m);
+			into.push_str("</dd>\n");
+		}
+	}
+	if listed {
+		into.push_str("</dl>\n");
+	}
+}
+
+fn summary(library: &Library, rows: &Vec<Row>, into: &mut String, at: usize) {
+	let module = library.tree.modules.try_index(at).unwrap();
+	for row in rows.iter() {
+		if row.names_module(module.path) {
+			prose(library, into, first_sentence(row.text), at);
+			return;
+		}
+	}
+	let named = Vec<str>::new();
+	let more: usize = 0;
+	for file in module.files.iter() {
+		for item in file.items.iter() {
+			if item.kind is Type || item.kind is Trait {
+				if named.len < 4 {
+					named.push(item.name);
+				} else {
+					more += 1;
+				}
+			}
+		}
+	}
+	if named.len == 0 {
+		return;
+	}
+	into.push_str("Declares ");
+	for i in 0..named.len {
+		if i > 0 {
+			into.push_str(if i + 1 == named.len && more == 0 { " and " } else { ", " });
+		}
+		let found = library.names.find(module.path, named[i]);
+		into.push_str("<code>");
+		link_or_plain(library, into, named[i], found);
+		into.push_str("</code>");
+	}
+	if more > 0 {
+		let noun = if more == 1 { "type" } else { "types" };
+		into.push_str(" and {more} more {noun}".as_str());
+	}
+	into.push('.');
+}
+
+fn contents(
+	library: &Library,
+	into: &mut String,
+	at: usize,
+	constants: &Vec<Entry>,
+	types: &Vec<Entry>,
+	functions: &Vec<Entry>,
+	props: &Vec<Entry>,
+) {
+	into.push_str("<h2 id=\"index\">Index</h2>\n<ul class=\"index\">\n");
+	for entry in constants.iter() {
+		index_line(library, into, at, entry, "const");
+	}
+	for entry in types.iter() {
+		let item = declared(library, at, entry);
+		index_line(library, into, at, entry, item.kind.label());
+		let owner = library.names.find(library.tree.modules.try_index(at).unwrap().path, item.name);
+		let members = String::new();
+		if owner is Some {
+			for k in 0..item.members.len {
+				let target = library.names.target(owner.unwrap() + 1 + k);
+				members.push_str(
+					"<li><a href=\"#{target.anchor}\">{target.name}</a></li>".as_str()
+				);
+			}
+		}
+		for placed in library.impls.iter() {
+			if placed.home == at
+				&& placed.owner is Some
+				&& owner is Some
+				&& placed.owner.unwrap() == owner.unwrap()
+				&& placed.implemented is None
+			{
+				let held = impl_of(library, placed);
+				for k in 0..held.members.len {
+					let target = library.names.target(placed.first + k);
+					members.push_str(
+						"<li><a href=\"#{target.anchor}\">{target.name}</a></li>".as_str()
+					);
+				}
+			}
+		}
+		if members.len() > 0 {
+			into.push_str("<li class=\"nest\"><ul>{members}</ul></li>\n".as_str());
+		}
+	}
+	for entry in functions.iter() {
+		index_line(library, into, at, entry, "fn");
+	}
+	for entry in props.iter() {
+		index_line(library, into, at, entry, declared(library, at, entry).kind.label());
+	}
+	into.push_str("</ul>\n");
+}
+
+fn index_line(library: &Library, into: &mut String, at: usize, entry: &Entry, label: str) {
+	let found = library.names.find(library.tree.modules.try_index(at).unwrap().path, entry.name);
+	let anchor = if found is Some {
+		library.names.target(found.unwrap()).anchor
+	} else {
+		entry.name
+	};
+	into.push_str("<li><i>{label}</i> <a href=\"#{anchor}\">{entry.name}</a></li>\n".as_str());
+}
+
+fn files(library: &Library, rows: &Vec<Row>, into: &mut String, at: usize) {
+	let module = library.tree.modules.try_index(at).unwrap();
+	into.push_str("<h2 id=\"files\">Files</h2>\n<dl class=\"files\">\n");
+	for file in module.files.iter() {
+		let name = leaf(file.path, '/');
+		into.push_str(
+			"<dt><a href=\"{library.source_href(file.path)}\">{name}</a></dt><dd>".as_str()
+		);
+		for row in rows.iter() {
+			if row.names_file(module.path, stem_of(file.path)) && !row.names_module(module.path) {
+				prose(library, into, row.text, at);
+			}
+		}
+		into.push_str("</dd>\n");
+	}
+	into.push_str("</dl>\n");
+}
+
+fn declared(library: &Library, at: usize, entry: &Entry) -> &Declaration {
+	library.tree.modules
+		.try_index(at)
+		.unwrap().files
+		.try_index(entry.file)
+		.unwrap().items
+		.try_index(entry.item)
+		.unwrap()
+}
+
+fn impl_of(library: &Library, placed: &Placed) -> &Declaration {
+	library.tree.modules
+		.try_index(placed.place.module)
+		.unwrap().files
+		.try_index(placed.place.file)
+		.unwrap().items
+		.try_index(placed.item)
+		.unwrap()
+}
+
+fn file_path(library: &Library, place: Place) -> str {
+	library.tree.modules.try_index(place.module).unwrap().files.try_index(place.file).unwrap().path
+}
+
+fn plain(library: &Library, into: &mut String, at: usize, entry: &Entry) {
+	let item = declared(library, at, entry);
+	let place = Place { module: at, file: entry.file };
+	let found = library.names.find(library.tree.modules.try_index(at).unwrap().path, item.name);
+	let anchor = if found is Some {
+		library.names.target(found.unwrap()).anchor
+	} else {
+		item.name
+	};
+	let bound = Vec<str>::new();
+	bound_names(item.signature, item.name, &mut bound);
+	into.push_str(
+		"<section class=\"decl\" id=\"{anchor}\">\n<h3><a class=\"self\" href=\"#{anchor}\">{item.name}</a>{source_link(library, file_path(library, place), item.line)}</h3>\n<pre>".as_str()
+	);
+	linked(library, into, item.signature, place, item.name, &bound);
+	into.push_str("</pre>\n</section>\n");
+}
+
+fn typed_section(library: &Library, into: &mut String, at: usize, entry: &Entry) {
+	let item = declared(library, at, entry);
+	let place = Place { module: at, file: entry.file };
+	let path = file_path(library, place);
+	let found = library.names.find(library.tree.modules.try_index(at).unwrap().path, item.name);
+	let anchor = if found is Some {
+		library.names.target(found.unwrap()).anchor
+	} else {
+		item.name
+	};
+	let bound = Vec<str>::new();
+	bound_names(item.signature, item.name, &mut bound);
+	into.push_str(
+		"<section class=\"decl type\" id=\"{anchor}\">\n<h3><i>{item.kind.label()}</i> <a class=\"self\" href=\"#{anchor}\">{item.name}</a>{source_link(library, path, item.line)}</h3>\n<pre>".as_str()
+	);
+	linked(library, into, item.signature, place, item.name, &bound);
+	into.push_str("</pre>\n");
+	if found is None {
+		into.push_str("</section>\n");
+		return;
+	}
+	let owner = found.unwrap();
+	for k in 0..item.members.len {
+		let member = &item.members[k];
+		member_block(
+			library,
+			into,
+			place,
+			member,
+			library.names.target(owner + 1 + k).anchor,
+			&bound,
+		);
+	}
+	if item.kind is Trait {
+		implementers(library, into, owner);
+	}
+	for placed in library.impls.iter() {
+		if placed.owner is Some && placed.owner.unwrap() == owner && placed.implemented is None {
+			impl_block(library, into, placed, false);
+		}
+	}
+	let shown = false;
+	for placed in library.impls.iter() {
+		if placed.owner is Some && placed.owner.unwrap() == owner && placed.implemented is Some {
+			if !shown {
+				into.push_str("<h4 class=\"traits\">Implements</h4>\n");
+				shown = true;
+			}
+			impl_block(library, into, placed, true);
+		}
+	}
+	into.push_str("</section>\n");
+}
+
+fn implementers(library: &Library, into: &mut String, owner: usize) {
+	let listed = false;
+	for placed in library.impls.iter() {
+		if placed.implemented is Some && placed.implemented.unwrap() == owner {
+			if !listed {
+				into.push_str(
+					"<h4 class=\"traits\">Implemented by</h4>\n<ul class=\"implementers\">\n"
+				);
+				listed = true;
+			}
+			let home = library.tree.modules.try_index(placed.home).unwrap().path;
+			let held = impl_of(library, placed);
+			into.push_str(
+				"<li><a href=\"{page_of(home)}#{placed.anchor}\">{escaped(held.name)}</a> <small>{home}</small></li>\n".as_str()
+			);
+		}
+	}
+	if listed {
+		into.push_str("</ul>\n");
+	}
+}
+
+fn impl_block(library: &Library, into: &mut String, placed: &Placed, folded: bool) {
+	let held = impl_of(library, placed);
+	let path = file_path(library, placed.place);
+	let bound = Vec<str>::new();
+	bound_names(held.signature, "", &mut bound);
+	let tag = if folded { "details" } else { "div" };
+	into.push_str("<{tag} class=\"impl\"".as_str());
+	if placed.anchor.len > 0 {
+		into.push_str(" id=\"{placed.anchor}\"".as_str());
+	}
+	into.push_str(if folded { "><summary>" } else { ">" });
+	into.push_str("<pre class=\"head\">");
+	linked(library, into, held.signature, placed.place, "", &bound);
+	into.push_str("</pre>{source_link(library, path, held.line)}".as_str());
+	into.push_str(if folded { "</summary>\n" } else { "\n" });
+	for k in 0..held.members.len {
+		let member = &held.members[k];
+		member_block(
+			library,
+			into,
+			placed.place,
+			member,
+			library.names.target(placed.first + k).anchor,
+			&bound,
+		);
+	}
+	into.push_str(if folded { "</details>\n" } else { "</div>\n" });
+}
+
+fn member_block(
+	library: &Library,
+	into: &mut String,
+	place: Place,
+	member: &Declaration,
+	anchor: str,
+	outer: &Vec<str>,
+) {
+	let bound = Vec<str>::new();
+	for name in outer.iter() {
+		bound.push(*name);
+	}
+	bound_names(member.signature, member.name, &mut bound);
+	into.push_str(
+		"<div class=\"member\" id=\"{anchor}\"><h5><a class=\"self\" href=\"#{anchor}\">{member.name}</a>{source_link(library, file_path(library, place), member.line)}</h5><pre>".as_str()
+	);
+	linked(library, into, member.signature, place, member.name, &bound);
+	into.push_str("</pre></div>\n");
+}
+
+fn strays(library: &Library, into: &mut String, at: usize) {
+	let shown = false;
+	for placed in library.impls.iter() {
+		if placed.home == at && placed.owner is None {
+			if !shown {
+				into.push_str("<h2 id=\"impls\">Other implementations</h2>\n");
+				shown = true;
+			}
+			impl_block(library, into, placed, false);
+		}
+	}
+}

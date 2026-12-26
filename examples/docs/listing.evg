@@ -1,0 +1,78 @@
+use platform::system::DIRECTORY;
+use platform::system::close;
+use platform::system::getdents64;
+use std::fs::open_path;
+
+const LISTING_BYTES = 16384;
+const FOLDER = 4;
+const FILE = 8;
+
+fn evergreen_files(root: str, under: str, found: &mut Vec<str>) {
+	let folder = open_path("{root}/{under}".as_str(), DIRECTORY, 0);
+	if folder < 0 {
+		return;
+	}
+	let buffer = Vec(u8)::filled(0, LISTING_BYTES);
+	let count = read_entries(folder, &mut buffer);
+	while count > 0 && count.into_usize() <= LISTING_BYTES {
+		let at: usize = 0;
+		while at < count.into_usize() {
+			let length = entry_byte(&buffer, at, 16).into_usize()
+				+ entry_byte(&buffer, at, 17).into_usize() * 256;
+			let name = String::new();
+			let offset: usize = 19;
+			while entry_byte(&buffer, at, offset) != 0 {
+				name.push(entry_byte(&buffer, at, offset));
+				offset += 1;
+			}
+			visit(root, "{under}/{name}".leak().as_str(), entry_byte(&buffer, at, 18), found);
+			at = if length == 0 || length > LISTING_BYTES {
+				count.into_usize()
+			} else {
+				at + length
+			};
+		}
+		count = read_entries(folder, &mut buffer);
+	}
+	close(folder);
+}
+
+fn read_entries(folder: isize, buffer: &mut Vec(u8)) -> isize where buffer.len == LISTING_BYTES {
+	getdents64(
+		folder,
+		&mut buffer.data[0..LISTING_BYTES] as &mut array_head(u8, n: ideal LISTING_BYTES),
+		LISTING_BYTES,
+	)
+}
+
+fn visit(root: str, path: str, kind: u8, found: &mut Vec<str>) {
+	let name = leaf(path, '/');
+	if name.len == 0 || name[0] == '.' {
+		return;
+	}
+	if kind == FOLDER {
+		evergreen_files(root, path, found);
+	} else if kind == FILE && name.ends_with(".evg") {
+		found.push(path);
+	}
+}
+
+fn entry_byte(buffer: &Vec(u8), at: usize, offset: usize) -> u8 {
+	if at < buffer.len && offset < buffer.len - at { buffer[at + offset] } else { 0 }
+}
+
+fn leaf(path: str, separator: u8) -> str {
+	let start = path.len;
+	while start != 0 && path[start - 1] != separator {
+		start -= 1;
+	}
+	path.after(start)
+}
+
+fn folder_of(path: str) -> str {
+	let end = path.len;
+	while end != 0 && path[end - 1] != '/' {
+		end -= 1;
+	}
+	path.slice(0, if end == 0 { 0 } else { end - 1 })
+}

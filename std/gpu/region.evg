@@ -1,0 +1,72 @@
+use platform::gpu_region::aligned_start;
+use std::option::Option;
+use std::zeroed::zeroed;
+
+const PAGE: usize = 4096;
+const MOST: usize = 1 << 20;
+
+type Region = struct {
+	pages: usize;
+	start: usize;
+	bytes: Vec<u8>;
+};
+
+impl Region {
+	fn new(pages: usize) -> Option<Region> {
+		if pages == 0 || pages > MOST {
+			return Option<Region>::None();
+		}
+		let bytes = zeroed((pages + 1) * PAGE);
+		if bytes.len != (pages + 1) * PAGE {
+			return Option<Region>::None();
+		}
+		let start = aligned_start(&bytes);
+		if start > PAGE {
+			return Option<Region>::None();
+		}
+		Option<Region>::Some(Region { pages: pages, start: start, bytes: bytes })
+	}
+
+	method& size() -> usize {
+		self.pages * PAGE
+	}
+
+	method& word(at: usize) -> u32 {
+		let base = self.start + at * 4;
+		if at * 4 + 4 > self.pages * PAGE || base + 4 > self.bytes.len {
+			return 0;
+		}
+		let a = *self.bytes.try_index(base).unwrap();
+		let b = *self.bytes.try_index(base + 1).unwrap();
+		let c = *self.bytes.try_index(base + 2).unwrap();
+		let d = *self.bytes.try_index(base + 3).unwrap();
+		a.into_u32() | (b.into_u32() << 8) | (c.into_u32() << 16) | (d.into_u32() << 24)
+	}
+
+	mut method& put_word(at: usize, value: u32) {
+		let base = self.start + at * 4;
+		if at * 4 + 4 > self.pages * PAGE || base + 4 > self.bytes.len {
+			return;
+		}
+		*self.bytes.try_index(base).unwrap() = value.into_u8_trunc();
+		*self.bytes.try_index(base + 1).unwrap() = (value >> 8).into_u8_trunc();
+		*self.bytes.try_index(base + 2).unwrap() = (value >> 16).into_u8_trunc();
+		*self.bytes.try_index(base + 3).unwrap() = (value >> 24).into_u8_trunc();
+	}
+
+	mut method& put_byte(at: usize, value: u8) {
+		let base = self.start + at;
+		if at >= self.pages * PAGE || base >= self.bytes.len {
+			return;
+		}
+		*self.bytes.try_index(base).unwrap() = value;
+	}
+
+	method& byte(at: usize) -> u8 {
+		let base = self.start + at;
+		if at >= self.pages * PAGE || base >= self.bytes.len {
+			return 0;
+		}
+		*self.bytes.try_index(base).unwrap()
+	}
+}

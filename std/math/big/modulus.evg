@@ -1,7 +1,8 @@
-const LIMBS = 128;
-const LIMB_MASK: u64 = 0xffffffff;
+use std::math::big::limbs::LIMBS;
+use std::math::big::limbs::LIMB_MASK;
+use std::math::big::limbs::limbs_of;
 
-type BigModulus = struct {
+type Modulus = struct {
 	limbs: array(u64, LIMBS);
 	count: usize;
 	inverse: u64;
@@ -9,37 +10,6 @@ type BigModulus = struct {
 } where {
 	fact sized = 1 <= self.count && self.count <= LIMBS;
 };
-
-fn limbs_of(bytes: str) -> array(u64, LIMBS) {
-	let limbs: array(u64, LIMBS) = [0; LIMBS];
-	for at in 0..bytes.len {
-		let place = bytes.len - 1 - at;
-		let limb = place / 4;
-		if limb < LIMBS {
-			limbs[limb] = limbs[limb] | (bytes.data[at].into_u64() << (8 * (place % 4)).into_u64());
-		}
-	}
-	limbs
-}
-
-fn to_big_endian(limbs: &array(u64, LIMBS), length: usize) -> String {
-	let bytes = String::new();
-	for at in 0..length {
-		let place = length - 1 - at;
-		let limb = place / 4;
-		let byte = if limb < LIMBS { limbs[limb] >> (8 * (place % 4)).into_u64() } else { 0 };
-		bytes.push(byte.into_u8_trunc());
-	}
-	bytes
-}
-
-fn all_zero(value: &array(u64, LIMBS)) -> bool {
-	let any: u64 = 0;
-	for at in 0..LIMBS {
-		any = any | value[at];
-	}
-	any == 0
-}
 
 fn negated_inverse(odd: u64) -> u64 {
 	let inverse: u64 = 1;
@@ -49,8 +19,8 @@ fn negated_inverse(odd: u64) -> u64 {
 	(0 - inverse) & LIMB_MASK
 }
 
-impl BigModulus {
-	fn new(bytes: str) -> Option(BigModulus) {
+impl Modulus {
+	fn new(bytes: str) -> Option(Modulus) {
 		let skipped: usize = 0;
 		fact inside = skipped <= bytes.len;
 		while skipped < bytes.len && bytes.data[skipped] == 0 {
@@ -58,11 +28,11 @@ impl BigModulus {
 		}
 		let digits = bytes.after(skipped);
 		if digits.len == 0 || digits.len > 4 * LIMBS || digits.data[digits.len - 1] & 1 == 0 {
-			return Option(BigModulus)::None();
+			return Option(Modulus)::None();
 		}
 		let count = (digits.len + 3) / 4;
 		if count < 1 || count > LIMBS {
-			return Option(BigModulus)::None();
+			return Option(Modulus)::None();
 		}
 		let limbs = limbs_of(digits);
 		let modulus = Self {
@@ -77,7 +47,7 @@ impl BigModulus {
 			value = modulus.doubled(value);
 		}
 		modulus.square = value;
-		Option(BigModulus)::Some(modulus)
+		Option(Modulus)::Some(modulus)
 	}
 
 	method& doubled(value: array(u64, LIMBS)) -> array(u64, LIMBS) {
@@ -141,6 +111,9 @@ impl BigModulus {
 	}
 
 	method& power(base: &array(u64, LIMBS), exponent: u64) -> array(u64, LIMBS) {
+		if exponent == 0 {
+			return self.out(&self.one());
+		}
 		let start = self.mul(base, &self.square);
 		let result = start;
 		let bits = 64 - exponent.leading_zeros().into_usize();

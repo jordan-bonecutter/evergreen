@@ -5,9 +5,10 @@ everywhere: the tree is laid out, turned into a display list, batched into
 triangles and drawn by the same GLES renderer, natively on a GLES2 device
 such as a car's head unit and on the web into one WebGL2 `<canvas>`.
 
-A page drawn by `std::ui` on the web is pixels: it has **no selectable
-text** and **no screen reader support**, and nothing in it can be found,
-translated or filled in by the browser. Documents and forms, whose text,
+A page drawn by `std::ui` on the web is pixels: its text is selected only
+inside `.selectable` (Selectable text) and **never reaches the browser's
+clipboard**, it has **no screen reader support**, and nothing in it can be
+found, translated or filled in by the browser. Documents and forms, whose text,
 inputs and accessibility are the browser's, are written with `std::html`
 instead; see `doc/HTML.md`. Text input (through a hidden `<input>`) and an
 accessibility tree are planned, not built.
@@ -136,10 +137,11 @@ is compiled with `instantiateStreaming`, falling back to `instantiate`.
 | `Node<M>` | |
 |---|---|
 | `row(line, children)`, `column(line, children)`, `stack(place, children)` | a container; see Elements |
-| `text(text, style)`, `icon(icon, size, colour)`, `picture(picture, fit)`, `live(live, fit)` | a leaf; `live` draws a picture Android keeps changing, see Live pictures |
+| `text(text, style)`, `icon(icon, size, colour)`, `picture(picture, fit)`, `live(live, fit)`, `frames(feed, fit)` | a leaf; `live` draws a picture Android keeps changing, see Live pictures; `frames` the newest frame the app showed, see Streamed frames |
 | `empty()` | an empty stack: nothing drawn, no size of its own, for a spacer (`.width(8.0)`, `.grow()`) or a box that is only its background |
 | `.margin(edges)`, `.width(units)`, `.height(units)`, `.grow()`, `.background(paint)`, `.rounded(paint, radius)`, `.clip()`, `.clip_rounded(radius)`, `.offset(x, y)`, `.opacity(o)`, `.mask(mask)`, `.fade(edges)` | a new element around this one; see Elements and Masks |
 | `.masked_by(node)` | this node with its alpha multiplied by what `node` draws, each pixel; see Masked by a node |
+| `.selectable(colour)` | the texts inside can be selected with the pointer, highlighted in `colour` (`Colour::SELECTION` is a translucent blue); see Selectable text |
 | `.on(kind, message)`, `.on_click(message)` | the message for an event, an `On` (below) |
 | `.on_drag(axis, message)` | the message for each phase of a drag along `Axis::Row()` or `Axis::Column()`; see Gestures |
 | `.on_hold(after, message)` | the message once a press has stayed still for `after`, a `Milliseconds` |
@@ -332,6 +334,9 @@ Event)` out, with no platform in it (`tests/ui_gestures.evg`).
   was at the down, the phases a drag's. Each pointer is its own; moves are not held for the
   frame. A lost window or input queue cancels every touch where it last was
   (`Stage::lose`).
+- **Selection.** A press inside a `.selectable` that no later target
+  covers is the selection's, before the recogniser sees it, as a touch
+  target's is (Selectable text); a press anywhere else clears it.
 
 On the web the canvas listens for `pointerdown`, `pointermove`, `pointerup`
 and `pointercancel`, and captures each pointer pressed on it
@@ -530,6 +535,7 @@ it needs. `Node<M>`'s `body` is one of:
 | `Opacity` | 0 to 1, one inside | drawn at that alpha: natively multiplied into each of its quads, so where two overlap the lower shows through, unlike CSS, which fades the drawn group |
 | `Mask` | a `Mask`, one inside | the box it is given; what is drawn in it, its background included, is multiplied by the mask's alpha at each pixel (Masks) |
 | `MaskedBy` | the mask, a `Node`, and one inside | the inside's; the mask is laid out in that box too, drawn offscreen and never hit, and what the inside draws is multiplied by its alpha (Masked by a node) |
+| `Selectable` | the highlight's `Colour`, one inside | the inside's; the texts inside can be selected (Selectable text). Like `MaskedBy` it joins nothing |
 
 The shorthands are `Edges::all(x)`, `top(x)`, `bottom(x)`, `left(x)`,
 `right(x)`, `vertical(x)` (top and bottom) and `horizontal(x)` (left and
@@ -1111,11 +1117,90 @@ after the second frame that samples is the frame before it. Touches alone:
 `tests/ui_gestures.evg`; the software renderer:
 `examples/ui_native/pictures.evg`.
 
+### Streamed frames
+
+A feed is a run of frames the app is handed, as a camera's, that std::ui
+copies and draws: Android only, as Live pictures are. `std::ui::frames::Frames`
+is `struct { index, generation }`, a Copy handle to a feed of the app's
+`Lives`, answered only while its generation is the slot's, as a `Live` is.
+The app calls these from `update` or `heard`:
+
+| `Lives` | |
+|---|---|
+| `frames() -> Frames` | a new feed, or a dropped slot again with its generation one higher; nothing is shown until `show` |
+| `show(feed, frame) -> bool` | copies the frame into the feed; `false`, copying nothing, for a dropped or stale handle or a frame it refuses (below) |
+| `drop_frames(feed)` | frees the feed's buffers and bumps its generation; a dropped or stale handle is ignored |
+
+A `std::ui::frame::Frame` is `pattern { Uyvy(Uyvy) }`, and a
+`std::ui::uyvy::Uyvy` is `struct { pixels: Slice<u8>, width, height,
+stride, mirrored }`: rows of `stride` bytes, each pair of pixels the four
+bytes U Y0 V Y1. `show` refuses a side of 0 or past 4096, a `stride` that is
+not a multiple of 4, past 16384 or less than `width * 2`, and fewer than
+`stride * height` bytes. It copies exactly `stride * height` of them, so
+the borrow ends with the call and is never kept across the update into the
+draw. The copy goes into the feed's back buffer, one of two `Vec<u8>` it
+keeps and reuses, which then becomes the newest with a serial one past the
+last; a serial of 0 is a buffer never shown. `std::ui::feeds::Feeds` is that store, with no GL
+and no JNI; `Lives` keeps one and the three calls above are its `open`,
+`show` and `close`.
+
+`Node::frames(feed, fit)` places the newest frame as `Node::picture` does,
+by its `width` and `height`, and animates, so the page draws every frame
+while one is on it. The display list cannot ask the app, so before each
+draw the session gives the stage `Feeds::sizes()`, each shown feed's size,
+as `DisplayList::sizes`; a change marks the stage changed, so the view is
+asked again and the page laid out anew. A feed with no frame
+yet, dropped or stale has no size and draws nothing. The display list keeps
+each drawn feed's handle in `DisplayList::frames`, and a draw's texture is
+`Frames(n)`.
+
+The renderer gets the `Feeds` beside the display list's handles and keeps
+a `Plane` per feed: a `GL_TEXTURE_2D` of `GL_RGBA` texels, `stride / 4`
+wide and `height` tall, so each texel is one U Y0 V Y1 pair, with
+`GL_NEAREST` and `GL_CLAMP_TO_EDGE`. A draw uploads the newest buffer with
+`glTexImage2D` only when its serial is not the one uploaded last, so two
+shows before a draw upload once and a frame with none uploads nothing. A
+plane a frame does not draw is deleted at that frame's sweep, and a new
+context starts with none. The third program,
+`FRAMES_FRAGMENT_SHADER` (and its masked copy, each linked at its first
+use), is `FeedGl`'s in the CarUI launcher: `x = (mirrored ? 1 - u : u) *
+shown`, where `u_shown` is `width * 2 / stride` and crops the padding past
+`width`; `p = x * pairs`; the pair fetched at the centre of texel
+`floor(p)`, so the texel and the parity always agree; Y0 when
+`fract(p) < 0.5`, else Y1;
+then BT.601 limited range, `y = 1.164 (Y - 16/255)`, `R = y + 1.596 (V -
+0.5)`, `G = y - 0.392 (U - 0.5) - 0.813 (V - 0.5)`, `B = y + 2.017 (U -
+0.5)`, clamped, opaque. Mirroring flips the whole frame before a fit
+crops it, so a cover stays centred. The rounding, clip, colour and masks
+are the first program's. `x * pairs` wants `highp`: under `mediump` a wide
+frame may take the wrong luma of a pair. The software renderer does the
+same per pixel, which is how it is tested: that checks the formula, the
+parity, the crop, the mirror and the fit, but not the GLSL itself or GL's
+choice of nearest texel. The web and iOS draw nothing.
+
+Later: zero copy from an owned mapped region, so a camera's buffer is
+uploaded without the copy, and `Rgba` and `Nv12` variants of `Frame`.
+
+Tests: `tests/ui_feeds.evg` opens a feed, shows frames into it (a copy:
+the bytes changed after a show do not reach it; the two buffers alternate
+and keep their capacity), refuses short, empty, unaligned, too narrow and
+too wide frames, a stride past 16384, a height past 4096 and a dropped,
+stale or forged handle, and opens a slot again with a new generation. `examples/ui_native/feeds.evg` draws a 4 by 2
+frame in a stride of 12 (black, white, red, red over green, green, blue,
+blue, with bright padding past the width) through the software renderer,
+filling, mirrored, contained, and covering mirrored (the middle two pixels
+of each row, swapped), each pixel within 3 of its colour, and
+nothing for a feed never shown or dropped. The stand-in's trace
+(`examples/android_ui/expected`, from `-- tap Lights`) has the frames
+between the live picture and the box under the fade: the 3 by 2 upload,
+the masked frames program with `u_pairs` 3 and `u_shown` 8/12, one upload
+for two shows, an upload on the new context, and nothing after the drop.
+
 ### What the GPU gets
 
 `Batch` is `vertices: Vec<Vertex>`, `indices: Vec<u16>` (two triangles a
 quad) and `draws: Vec<Draw>`. A `Draw` is a texture (`Atlas`,
-`Picture(n)`, `Live(n)`, or a layer's markers and composite, Masked by a
+`Picture(n)`, `Live(n)`, `Frames(n)`, or a layer's markers and composite, Masked by a
 node), a scissor rectangle (whole pixels, as the clips are snapped;
 the renderer takes the whole pixels it touches, floor of the left and top
 and ceiling of the right and bottom, each edge on its own), `base` (the
@@ -1291,6 +1376,60 @@ and only the topmost child with a handler under the point is looked into
 the event, with an `Event` whose `target` is that number, ready for
 `App::update`.
 
+### Selectable text
+
+`node.selectable(colour)` makes every text inside the node selectable as
+one passage, in the tree's order, so a paragraph is a selectable `column`
+of one-line texts:
+
+```evg
+Html::column(Line::start(2.0), lines).selectable(Colour::SELECTION)
+```
+
+The selection is the stage's, not the app's: it is not in the model, needs
+no message and every backend has it (`std::ui::native::selector`). It is two
+carets, the press's and the pointer's, each a text's box and a character
+boundary in it, found from the glyph positions layout already has: the
+text whose line is nearest the pointer (vertically, then across), and the
+boundary nearest it (a character's middle decides).
+
+- **The press.** A press inside a selectable takes the pointer when nothing
+  drawn later is under it: the selectable is compared with the topmost
+  target `Layout::under` gives, and the later in the tree's order wins, the
+  selectable on a tie. So a button inside a paragraph clicks, and a drag
+  across text inside an `on_drag` row selects and never drags. While it
+  selects, the pointer is the selection's alone: no click, hold or drag.
+- **Clicks.** A second press within 500 ms and `SLOP` of the first selects
+  the word under it (a run of letters, digits, `_` and non-ASCII, or of
+  spaces, or of other marks), a third or later the whole text. Dragging
+  after a double or triple press keeps that selection.
+- **Clearing.** A release that selected nothing, a press anywhere else and
+  `stage.unselect()` (Escape on the desktops) clear it. When the view is
+  asked again the selection stays while its selectable and texts are at the
+  same places in the tree, each caret held to its text's length; otherwise
+  it goes.
+- **Drawing.** Each selected text gets a fill of the colour behind its
+  glyphs, from its first selected character's left edge to its last's
+  right, a line high, drawn by the batch like any fill (scaled and snapped
+  to device pixels). A selection change rebuilds the display list and the
+  batch, not the view or layout, and `Stage::answer` says it changed so
+  each backend asks for a frame as it does after a message.
+- **Copying.** `stage.copied()` is the selected text, the pieces of each
+  text joined by a line feed, or `None` for no or an empty selection.
+  X11 and Wayland put it on the system clipboard (X11, Wayland, below). The
+  others draw the selection and keep it to themselves: the web would hand
+  `copied()` to `navigator.clipboard.writeText` from a `keydown` for
+  Control-C or Command-C through one more import; Android to
+  `ClipboardManager.setPrimaryClip` through JNI, from a long press, as
+  touch selection there begins; iOS to `UIPasteboard.generalPasteboard`'s
+  `string` through `objc`, from an edit menu.
+
+`tests/ui_selection.evg` drags within a line, backwards across lines and
+past a line's end, clicks, double and triple clicks, a slow second click,
+a two-byte letter, a click on a handler inside, a click away, a selectable
+inside an `on_drag` row, the view changing under the selection and taking
+it away, and a scale of 2.
+
 ### Cost
 
 Instructions on x86_64 (`perf_event_open`, user space) for one frame of
@@ -1388,10 +1527,10 @@ Work: Future;` whose `Out` is the app's message. Its methods all have defaults:
 | `listens() -> Vec<isize>` | descriptors the model listens to, asked after every update |
 | `faces(vm, env, activity) -> Vec<Loaded>` | the app's fonts, parsed, by `Face`; asked once, when the activity is made, before the session exists |
 | `heard(descriptor)` | one of them is readable; an update with no message |
-| `lives() -> Option<&mut Lives>` | the app's live pictures (Live pictures), or `None`, the default |
+| `lives() -> Option<&mut Lives>` | the app's live pictures and feeds (Live pictures, Streamed frames), or `None`, the default |
 | `destroyed()` | once, when the activity is destroyed, after the looper stops listening to its descriptors: undo what `created` set up (unregister, unbind, close) |
 
-Work runs in a `std::async::driven::Driven`: an `Executor` over an `Epoll`
+Work runs in a `std::epoll::driven::Driven`: an `Executor` over an `Epoll`
 with a timer descriptor kept armed for its earliest deadline, so the whole of
 it is one descriptor. That descriptor and the ones `listens` gives are on the
 main thread's looper (`ALooper_addFd`); a door wakes the session, which
@@ -1501,8 +1640,8 @@ cuts a glyph, differ by up to 226, and every other pixel by at most 8.
 `examples/wayland` is the counter as a Linux desktop window, all Evergreen
 and no libwayland: `std::ui::wayland::run::run(app, title, font)` connects
 to `$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY`, speaks the wire protocol
-(`std::wayland`, one type per interface) and loops until the window closes
-or Escape is pressed. `system_font()` finds Liberation Sans, DejaVu Sans or
+(`std::wayland`, one type per interface) and loops until the window closes,
+Control-Q is pressed, or Escape with nothing selected. `system_font()` finds Liberation Sans, DejaVu Sans or
 Noto Sans.
 
 | | |
@@ -1510,12 +1649,26 @@ Noto Sans.
 | Window | `xdg_wm_base` → `xdg_surface` → `xdg_toplevel`, server-side decorations when offered; the size the compositor configures, 800×480 when it leaves it to us |
 | Pixels | `software::render` into an RGBA `Image`, copied into one of two `wl_shm` XRGB buffers in a sealed memfd (`std::shared_memory`), the memfd passed with `SCM_RIGHTS`; a buffer is reused only after `wl_buffer.release` |
 | Frames | a frame is drawn after a change, and the next only when the compositor's frame callback is done, so an idle window does nothing and an `on_frame` page runs at its pace |
-| Input | `wl_pointer` left button and motion, and `wl_touch`, go to `Stage::press`, `move`, `lift` in buffer pixels; a hold's or an `every`'s deadline is the wait's timeout; Escape closes. The cursor is the compositor's arrow (`wp_cursor_shape_v1`) |
+| Input | `wl_pointer` left button and motion, and `wl_touch`, go to `Stage::press`, `move`, `lift` in buffer pixels; a hold's or an `every`'s deadline is the wait's timeout. Escape clears a selection, or closes when there is none; Control-Q closes. The cursor is the compositor's arrow (`wp_cursor_shape_v1`) |
+| Keys | the seat's keymap (`xkb_v1`, read from its descriptor, at most 1 MB) is read only for the keys whose first symbol is `c`, `q` and `Escape` (`std::wayland::keymap`), from its `xkb_keycodes` names and aliases and the first level of group 1 of its `xkb_symbols` keys; a symbol it does not find keeps the evdev key of a US keyboard (`KEY_C`, `KEY_Q`, `KEY_ESC`). Control is bit 2 of `wl_keyboard.modifiers` (depressed or latched), as xkbcommon puts the eight real modifiers first in every keymap |
+| Copying | Control-C makes a `wl_data_source` offering `text/plain;charset=utf-8` and `text/plain` with `stage.copied()` and sets it as the seat's selection with the key's serial; each `send` for one of those writes the text into the descriptor it carries, without blocking (the rest when epoll says it may write, at most 8 at once) and with `SIGPIPE` ignored so a reader that leaves early is an error, not death; any other type's descriptor is closed unwritten. `cancelled` destroys the source; the offers the compositor makes are destroyed unread (no paste) |
 | Scale | the largest `wl_output` scale among the outputs the surface is on is the buffer scale and the platform scale given to `App::scale` |
 
 The compositor is another process: every message is length-checked, a size
 below 8, not a multiple of 4 or above 4096 ends the connection, and a short
 or lying argument makes that message `Malformed` (`examples/wayland/wire.evg`).
+A data offer naming an id outside the compositor's range (below `0xFF000000`)
+is ignored, never destroyed, so the compositor cannot make the client destroy
+one of its own objects. `tests/wayland_keymap.evg` reads a Dvorak keymap
+(an alias, a `symbols[Group1]=` key, comments), cuts it at every byte,
+overwrites it and feeds noise; nothing panics, and what it cannot read keeps
+the US keys. `examples/wayland/check.sh` runs the counter against a
+stand-in compositor (`stand_in.py`): a drag across the paragraph is drawn
+highlighted, Control with the qwerty `c` key does nothing under that
+keymap and with its `c` key sets the selection, the stand-in pastes it
+through a pipe (one already closed first, then `text/plain;charset=utf-8`,
+the bytes printed, then `image/png`, refused), cancels it and sees the
+source destroyed, and Escape clears the highlight and then closes.
 At 1280×720 the counter renders in 4 ms a frame (2 ms of it clearing and
 copying), the dashboard in 166 ms: the software renderer, not the protocol,
 is the cost.
@@ -1560,15 +1713,33 @@ Button 1 is the one pointer of the stage's `Gestures` (press, motion,
 release), as a finger is on Android; buttons 2 to 7, the wheel among them,
 are ignored, as std::ui has no scroll. Control-Q (the keycodes that
 `GetKeyboardMapping` maps to `q`) and the window manager's close end `run`
-with `Ok`. The scale is the screen's dots per inch, its pixels over its
+with `Ok`.
+
+**Copying.** A release that leaves text selected (Selectable text) owns
+`PRIMARY` with it, and Control-C (the keycodes mapped to `c`) owns
+`CLIPBOARD` with `stage.copied()`, each by `SetSelectionOwner` at the
+event's time; Escape (mapped to `Escape`) clears the selection.
+`std::x11::clipboard::Clipboard` keeps the text of each selection it owns
+until `SelectionClear` and answers every `SelectionRequest` with exactly
+one `SelectionNotify` sent to the requestor: `TARGETS` (`TARGETS` and
+`UTF8_STRING`) and `UTF8_STRING` are written into the asked property (the
+target's name for an old client that names none) by `ChangeProperty`;
+any other target, a selection it does not hold, a request naming another
+owner, and text longer than one request takes (no `INCR`) are refused with
+property `None`, and a request with no requestor is not answered. The
+decode is the event's fixed 32 bytes (`tests/x11_wire.evg` checks each case
+and cut requests). The scale is the screen's dots per inch, its pixels over its
 millimetres, over 96, to the nearest quarter, from 1 to 4. The platform font
 is the first of Liberation Sans, DejaVu Sans, Noto Sans and Adwaita Sans
 found under `/usr/share/fonts`.
 
 `examples/x11/check.sh` runs the counter against a stand-in server
 (`stand_in.py`): the handshake with a cookie, the window and its
-properties, two frames in `PutImage` pieces, a click counted, a scroll
-ignored and Control-Q; a server refusing a client with no cookie, and one
+properties, two frames in `PutImage` pieces, a click counted, a drag
+across the paragraph owning `PRIMARY`, Control-C owning `CLIPBOARD`, the
+stand-in asking for its `UTF8_STRING` (the bytes printed), `TARGETS`,
+`STRING` (refused) and again after taking it away (refused), Escape
+clearing the highlight, a scroll ignored and Control-Q; a server refusing a client with no cookie, and one
 lying about a reply's length, each end it with an error. With `DISPLAY`
 set it also opens the real window and `examples/x11/poke.evg` clicks it
 with `SendEvent` and closes it. `build/x11/main` is the counter.

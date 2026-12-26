@@ -1,8 +1,12 @@
 use std::x11::address::Address;
+use std::x11::clipboard::Clipboard;
+use std::x11::clipboard::PRIMARY;
 use std::x11::cookie::Cookie;
 use std::x11::event::Event;
 use std::x11::inbox::Inbox;
 use std::x11::request::Request;
+use std::x11::selection_request::SelectionRequest;
+use std::x11::wire::card32;
 use std::x11::setup::parse;
 
 fn le16(into: &mut String, value: usize) {
@@ -121,13 +125,15 @@ fn shown(event: Event) -> String {
 	match event {
 		Failed(failure) => "failed {failure.code} on {failure.sequence} major {failure.major}".into_string(),
 		Answered(reply) => "answered {reply.sequence} with {reply.bytes.len()} bytes".into_string(),
-		Key(key) => "key {key.code} state {key.state}".into_string(),
+		Key(key) => "key {key.code} state {key.state} at {key.time}".into_string(),
 		Pressed(at) => "pressed {at.button} at {at.x},{at.y}".into_string(),
 		Released(at) => "released {at.button} at {at.x},{at.y}".into_string(),
 		Moved(at) => "moved to {at.x},{at.y}".into_string(),
 		Exposed => "exposed".into_string(),
 		Resized(size) => "resized to {size.width}x{size.height}".into_string(),
 		Message(message) => "message {message.kind} {message.value}".into_string(),
+		Requested(asked) => "requested {asked.selection} as {asked.target} into {asked.property} for {asked.requestor} from {asked.owner} at {asked.time}".into_string(),
+		Cleared(selection) => "cleared {selection}".into_string(),
 		Shown => "shown".into_string(),
 		Other => "other".into_string(),
 	}
@@ -186,7 +192,104 @@ fn address(display: str) {
 	print("{display}: {parsed.path} display {parsed.number} screen {parsed.screen}\n");
 }
 
+fn asked(
+	owner: u32,
+	selection: u32,
+	target: u32,
+	property: u32,
+	requestor: u32,
+) -> SelectionRequest {
+	SelectionRequest {
+		time: 9,
+		owner: owner,
+		requestor: requestor,
+		selection: selection,
+		target: target,
+		property: property,
+	}
+}
+
+fn answered(clipboard: &Clipboard, request: SelectionRequest, longest: usize) -> String {
+	let shown = String::new();
+	for answer in clipboard.answer(&request, longest).iter() {
+		let bytes = answer.bytes.as_str();
+		if bytes.len >= 44 && bytes.data[0] == 25 {
+			shown.push_str(
+				"notify {card32(bytes, 4)} of {card32(bytes, 28)} in {card32(bytes, 32)}; ".as_str()
+			);
+		} else if bytes.len >= 24 && bytes.data[0] == 18 {
+			shown.push_str(
+				"property {card32(bytes, 8)} on {card32(bytes, 4)} of {card32(bytes, 12)} format {bytes.data[16]} count {card32(bytes, 20)}; ".as_str()
+			);
+		} else {
+			shown.push_str("request of {bytes.len} bytes; ".as_str());
+		}
+	}
+	shown
+}
+
+fn clipboard() {
+	let clipboard = Clipboard {
+		window: 0x200001,
+		clipboard: 104,
+		targets: 105,
+		utf8: 103,
+		held: Vec<(u32, String)>::new(),
+	};
+	let owned = clipboard.own(104, "copied".into_string(), 77).sealed(65535).or(String::new());
+	let head = owned.as_str();
+	print("own: {head.len} bytes, opcode {if head.len > 0 { head.data[0] } else { 0 }}\n");
+	print("utf8: {answered(&clipboard, asked(0x200001, 104, 103, 300, 0x400), 65535)}\n");
+	print(
+		"targets with no property: {answered(&clipboard, asked(0x200001, 104, 105, 0, 0x400), 65535)}\n"
+	);
+	print("STRING: {answered(&clipboard, asked(0x200001, 104, 31, 301, 0x400), 65535)}\n");
+	print(
+		"MULTIPLE: {answered(&clipboard, asked(0x200001, 104, 0xffffffff, 301, 0x400), 65535)}\n"
+	);
+	print(
+		"PRIMARY not held: {answered(&clipboard, asked(0x200001, PRIMARY, 103, 302, 0x400), 65535)}\n"
+	);
+	print("another owner: {answered(&clipboard, asked(0x999, 104, 103, 303, 0x400), 65535)}\n");
+	print("requestor none: {answered(&clipboard, asked(0x200001, 104, 103, 304, 0), 65535)}\n");
+	print(
+		"too long for the server: {answered(&clipboard, asked(0x200001, 104, 103, 305, 0x400), 7)}\n"
+	);
+	print("just fits: {answered(&clipboard, asked(0x200001, 104, 103, 305, 0x400), 8)}\n");
+	print("longest 0: {answered(&clipboard, asked(0x200001, 104, 103, 305, 0x400), 0)}\n");
+	clipboard.own(104, "again".into_string(), 78);
+	print("owned again: {clipboard.held.len} held\n");
+	clipboard.forget(104);
+	print("cleared: {answered(&clipboard, asked(0x200001, 104, 103, 306, 0x400), 65535)}\n");
+	let selections = Inbox::new();
+	let request = String::new();
+	request.push(30);
+	request.push(0);
+	le16(&mut request, 9);
+	for word in Vec<usize>::new()
+		.with(5)
+		.with(0x200001)
+		.with(0x400)
+		.with(104)
+		.with(103)
+		.with(300)
+		.with(0)
+		.iter() {
+		le32(&mut request, *word);
+	}
+	selections.push(request.as_str());
+	selections.push(packet(30 + 128, 0, 24, 0xffffffff).as_str());
+	selections.push(packet(29, 0, 12, 104).as_str());
+	selections.push(packet(29, 0, 28, 104).as_str());
+	drained(&mut selections);
+	let cut = Inbox::new();
+	cut.push(request.as_str().try_slice(0, 31).or(""));
+	drained(&mut cut);
+	print("a request cut at 31 bytes waits\n");
+}
+
 fn main() {
+	clipboard();
 	let whole = setup(1, 1, 4);
 	told(whole.as_str());
 	let refusals: usize = 0;

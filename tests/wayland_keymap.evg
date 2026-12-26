@@ -1,0 +1,131 @@
+use std::wayland::keymap::Keymap;
+use std::wayland::tokens::Tokens;
+
+fn dvorak() -> String {
+	let text = String::new();
+	text.push_str("xkb_keymap \{\n");
+	text.push_str("xkb_keycodes \"evdev+aliases(qwerty)\" \{\n");
+	text.push_str("\tminimum = 8;\n");
+	text.push_str("\tmaximum = 255;\n");
+	text.push_str("\t<ESC> = 9;\n");
+	text.push_str("\t<AD08> = 31;\n");
+	text.push_str("\t<AB02> = 53;\n");
+	text.push_str("\t<AB03> = 54;\n");
+	text.push_str("\talias <QUIT> = <AB02>;\n");
+	text.push_str("\tindicator 1 = \"Caps Lock\";\n");
+	text.push_str("\};\n");
+	text.push_str("xkb_types \"complete\" \{\n");
+	text.push_str("\tvirtual_modifiers NumLock,Alt;\n");
+	text.push_str(
+		"\ttype \"TWO_LEVEL\" \{ modifiers= Shift; map[Shift]= Level2; level_name[Level1]= \"Base\"; \};\n"
+	);
+	text.push_str("\};\n");
+	text.push_str("xkb_compatibility \"complete\" \{\n");
+	text.push_str("\tinterpret Escape+AnyOf(all) \{ action= NoAction(); \};\n");
+	text.push_str("\};\n");
+	text.push_str("xkb_symbols \"pc+us(dvorak)\" \{\n");
+	text.push_str("\tname[group1]=\"English (Dvorak)\";\n");
+	text.push_str(
+		"\t// c sits where qwerty has i, and qwerty's c key types j\n"
+	);
+	text.push_str("\tkey <ESC> \{ [ Escape ] \};\n");
+	text.push_str("\tkey <AD08> \{ [ c, C ] \};\n");
+	text.push_str("\tkey <AB03> \{ [ j, J ] \};\n");
+	text.push_str("\tkey <QUIT> \{ type= \"TWO_LEVEL\", symbols[Group1]= [ q, Q ] \};\n");
+	text.push_str("\tmodifier_map Control \{ <LCTL> \};\n");
+	text.push_str("\};\n");
+	text.push_str("\};\n");
+	text.push_str("\n");
+	text
+}
+
+fn codes(found: &Vec<u32>) -> String {
+	let shown = String::new();
+	for code in found.iter() {
+		if shown.len() > 0 {
+			shown.push(',');
+		}
+		shown.push_str("{*code}".as_str());
+	}
+	shown
+}
+
+fn shown(text: str) -> String {
+	let keymap = Keymap::parse(text);
+	"c {codes(&keymap.copies)} q {codes(&keymap.quits)} escape {codes(&keymap.escapes)}"
+}
+
+fn said(label: str, text: str) {
+	let keymap = shown(text);
+	print("{label}: {keymap}\n");
+}
+
+fn tokens(text: str) -> String {
+	let all = String::new();
+	let walked = Tokens::of(text);
+	let token = walked.next();
+	while token is Some {
+		all.push_str("[{token.unwrap()}]".as_str());
+		token = walked.next();
+	}
+	all
+}
+
+fn main() {
+	let whole = dvorak();
+	let text = whole.as_str();
+	said("dvorak", text);
+	said("plain", "");
+	let walked = tokens(
+		" key <AB03>\t\{ [ c, C ] \}; // a \{ comment\n name[group1]=\"x y\" <unclosed"
+	);
+	print("tokens: {walked}\n");
+	let found: usize = 0;
+	for cut in 0..text.len + 1 {
+		if Keymap::parse(text.try_slice(0, cut).or("")).copies.contains(&23) {
+			found += 1;
+		}
+	}
+	print("{found} of {text.len + 1} cut keymaps find c at 23\n");
+	said(
+		"two keys type c",
+		"xkb_keycodes \{ <A> = 30; <B> = 40; \}; xkb_symbols \{ key <A> \{ [ c ] \}; key <B> \{ [ c, C ] \}; \};",
+	);
+	said(
+		"a code past 0xffff, one below 8 and a word",
+		"xkb_keycodes \{ <A> = 99999999; <B> = 3; <C> = x; \}; xkb_symbols \{ key <A> \{ [ c ] \}; key <B> \{ [ q ] \}; key <C> \{ [ Escape ] \}; \};",
+	);
+	said(
+		"a symbol with no keycode",
+		"xkb_keycodes \{ \}; xkb_symbols \{ key <NONE> \{ [ c ] \}; \};",
+	);
+	said(
+		"types and actions before symbols",
+		"xkb_keycodes \{ <A> = 38; \}; xkb_symbols \{ key <A> \{ type[Group1]= \"ALPHA\", actions[Group1]= [ NoAction() ], symbols[Group1]= [ c ] \}; \};",
+	);
+	said(
+		"a second group",
+		"xkb_keycodes \{ <A> = 38; <B> = 39; \}; xkb_symbols \{ key <A> \{ [ x ], [ c ] \}; key <B> \{ symbols[Group2]= [ q ], symbols[Group1]= [ y ] \}; \};",
+	);
+	said(
+		"keycodes outside their section",
+		"xkb_types \{ <A> = 38; \}; xkb_symbols \{ key <A> \{ [ c ] \}; \};",
+	);
+	said("unbalanced", "xkb_keycodes \{ <A> = 38; xkb_symbols \{ key <A> \{ \{ \{ [ c");
+	said("only closing", "\}\}\}\}]]]];;;;===");
+	let noise = String::new();
+	let seed: u32 = 12345;
+	for at in 0..20000 {
+		seed = seed * 1103515245 + 12345;
+		noise.push((seed >> 16).into_u8_trunc());
+	}
+	said("noise", noise.as_str());
+	let damaged = String::new();
+	damaged.push_str(text);
+	for at in 0..damaged.bytes.len {
+		if at % 7 == 3 {
+			damaged.bytes[at] = '<';
+		}
+	}
+	said("every seventh byte a <", damaged.as_str());
+}

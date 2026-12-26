@@ -4,6 +4,7 @@ use std::ui::axis::Axis;
 use std::ui::body::Body;
 use std::ui::colour::Colour;
 use std::ui::edges::Edges;
+use std::ui::fed::Fed;
 use std::ui::fit::Fit;
 use std::ui::fold::ANIMATES;
 use std::ui::fold::BACKGROUND;
@@ -18,6 +19,7 @@ use std::ui::fold::OPACITY;
 use std::ui::fold::WIDTH;
 use std::ui::fold::ends;
 use std::ui::fold::joins;
+use std::ui::frames::Frames;
 use std::ui::gradient::Gradient;
 use std::ui::icon::Icon;
 use std::ui::line::Line;
@@ -119,6 +121,12 @@ impl<M> Node<M> {
 
 	fn live(live: Live, fit: Fit) -> Self {
 		let node = Self::of(Body<M>::Live(Streamed { live: live, fit: fit }));
+		node.kinds = node.kinds | ANIMATES;
+		node
+	}
+
+	fn frames(frames: Frames, fit: Fit) -> Self {
+		let node = Self::of(Body<M>::Frames(Fed { frames: frames, fit: fit }));
 		node.kinds = node.kinds | ANIMATES;
 		node
 	}
@@ -233,6 +241,15 @@ impl<M> Node<M> {
 		node
 	}
 
+	method selectable(colour: Colour) -> Self {
+		let animates = self.kinds & ANIMATES;
+		let node = Self::of(
+			Body<M>::Selectable(Wrapped<Colour, M> { by: colour, inside: Box<Node<M>>::new(self) })
+		);
+		node.kinds = node.kinds | animates;
+		node
+	}
+
 	mut method& grown() -> &Handlers<M> {
 		if self.handlers is Some {
 			return (&mut self.handlers as Some).get();
@@ -311,6 +328,7 @@ impl<M> Node<M> {
 			Opacity(wrapped) => Option<&Node<M>>::Some(wrapped.inside.get()),
 			Mask(wrapped) => Option<&Node<M>>::Some(wrapped.inside.get()),
 			MaskedBy(wrapped) => Option<&Node<M>>::Some(wrapped.inside.get()),
+			Selectable(wrapped) => Option<&Node<M>>::Some(wrapped.inside.get()),
 			_ => Option<&Node<M>>::None(),
 		}
 	}
@@ -328,7 +346,7 @@ impl<M> Node<M> {
 		self.any_handler(fn(on: On) -> bool { on.takes_press() })
 	}
 
-	method& frames() -> Vec<M> {
+	method& frame_messages() -> Vec<M> {
 		let found = Vec<M>::new();
 		self.framed(&mut found);
 		found
@@ -472,9 +490,11 @@ fn mapped_body<M: Copy, N: Copy, F: Call<M, N>>(body: Body<M>, with: &mut F) -> 
 			by: mapped_inside<M, N, F>(wrapped.by, with),
 			inside: mapped_inside<M, N, F>(wrapped.inside, with),
 		}),
+		Selectable(wrapped) => Body<N>::Selectable(mapped_wrap<Colour, M, N, F>(wrapped, with)),
 		Text(words) => Body<N>::Text(words),
 		Icon(symbol) => Body<N>::Icon(symbol),
 		Picture(pictured) => Body<N>::Picture(pictured),
 		Live(streamed) => Body<N>::Live(streamed),
+		Frames(fed) => Body<N>::Frames(fed),
 	}
 }
