@@ -2250,7 +2250,13 @@ impl Verifier {
 					return self.prover.prove(self.prover.at_most(cell.term, origin.index));
 				}
 				if cell.kind == Cell::VALUES {
-					return origin.run;
+					let same = cell.offset == origin.array.offset && cell.size == origin.size;
+					return (origin.run && same)
+						|| !cell.within(
+							cell.region,
+							origin.array.offset,
+							origin.array.offset + origin.size,
+						);
 				}
 				return cell.kind == Cell::MAP
 					|| !cell.within(
@@ -2269,7 +2275,7 @@ impl Verifier {
 		while self.exposed.try_index(at).unwrap().origin.of != 0 {
 			let origin = self.exposed.try_index(at).unwrap().origin;
 			if origin.run {
-				let held = self.find(origin.array, FAR, Cell::VALUES);
+				let held = self.find(origin.array, origin.size, Cell::VALUES);
 				if held < self.cells.len {
 					let after = self.prover.fresh("values");
 					let before = self.cells.try_index(held).unwrap().term;
@@ -2941,13 +2947,20 @@ impl Verifier {
 			let term = self.cells.try_index(at).unwrap().term;
 			if named && self.is_item(spot, ty) {
 				self.itemized = true;
-				self.contents(self.exposed.try_index(spot.region).unwrap().origin.array);
+				let origin = self.exposed.try_index(spot.region).unwrap().origin;
+				self.contents(origin.array, origin.size, origin.of);
 			}
 			return term;
 		}
 		let item = (self.valued || named) && self.is_item(spot, ty);
 		let view: usize = if item { 0 } else { self.view(spot, ty) };
-		let held: usize = if item { self.item(spot, ty) } else { view };
+		let held: usize = if item {
+			self.item(spot, ty)
+		} else if view != 0 {
+			view
+		} else {
+			self.uniform(spot, ty)
+		};
 		let term = if held != 0 { held } else { self.fresh(ty) };
 		if !item && self.lowering.kind(ty) == TypeInfo::UNION {
 			self.contains(spot, size, term);
@@ -2973,6 +2986,24 @@ impl Verifier {
 			self.outlast(cell);
 		}
 		cell.term
+	}
+
+	mut method& uniform(spot: Spot, ty: usize) -> usize {
+		let origin = self.exposed.try_index(spot.region).unwrap().origin;
+		if origin.of == 0 || origin.slice || origin.size == FAR {
+			return 0;
+		}
+		let stride = self.extent(origin.of);
+		let count = origin.size / stride;
+		if count * stride != origin.size || spot.offset + self.extent(ty) > stride {
+			return 0;
+		}
+		self.alike_cells(
+			Spot { region: origin.array.region, offset: origin.array.offset + spot.offset },
+			stride,
+			count,
+			ty,
+		)
 	}
 
 	mut method& unvalued(spot: Spot, ty: usize) -> bool {
@@ -3168,19 +3199,22 @@ impl Verifier {
 		}
 	}
 
-	mut method& contents(run: Spot) -> usize {
+	mut method& contents(run: Spot, extent: usize, of: usize) -> usize {
 		let exposure = *self.exposed.try_index(run.region).unwrap();
 		if run.offset == 0
 			&& exposure.origin.slice
 			&& exposure.origin.run
 			&& self.numbered(exposure.origin.of) != 0
 		{
-			return self.shifted(self.contents(exposure.origin.array), exposure.origin.index);
+			return self.shifted(
+				self.contents(exposure.origin.array, exposure.origin.size, exposure.origin.of),
+				exposure.origin.index,
+			);
 		}
 		if run.region < self.locals || !exposure.shared || exposure.origin.of != 0 {
 			return self.prover.fresh("values");
 		}
-		let at = self.find(run, FAR, Cell::VALUES);
+		let at = self.find(run, extent, Cell::VALUES);
 		if at < self.cells.len {
 			return self.cells.try_index(at).unwrap().term;
 		}
@@ -3194,15 +3228,87 @@ impl Verifier {
 				self.itemize(values, cell);
 			}
 		}
+		self.spread(values, run, extent, of);
 		self.note(Cell {
 			region: run.region,
 			offset: run.offset,
-			size: FAR,
+			size: extent,
 			term: values,
 			ty: self.lowering.integer,
 			kind: Cell::VALUES,
 		});
 		values
+	}
+
+	mut method& spread(values: usize, run: Spot, extent: usize, of: usize) {
+		if of == 0 || extent == FAR {
+			return;
+		}
+		let stride = self.extent(of);
+		let count = extent / stride;
+		let leaves = Vec(Cell)::new();
+		if self.lowering.kind(of) == TypeInfo::STRUCT {
+			self.leaves(of, 0, &mut leaves);
+		} else if self.model(of) == NUMERIC {
+			leaves.push(Cell {
+				region: 0,
+				offset: 0,
+				size: stride,
+				term: 0,
+				ty: of,
+				kind: Cell::VALUE,
+			});
+		}
+		if count * stride != extent {
+			return;
+		}
+		for i in 0..leaves.len {
+			let leaf = leaves[i];
+			let same = self.alike_cells(
+				Spot { region: run.region, offset: run.offset + leaf.offset },
+				stride,
+				count,
+				leaf.ty,
+			);
+			if same != 0 {
+				let each = self.bound();
+				let item = self.valued_at(values, each);
+				let part = if leaf.offset == 0 && self.lowering.alike(leaf.ty, of) {
+					item
+				} else {
+					self.projected(item, of, leaf.offset, leaf.ty)
+				};
+				let inside = self.prover.both(
+					self.prover.at_most(self.prover.number(0), each),
+					self.prover.less(each, self.prover.natural(count)),
+				);
+				self.know(
+					self.prover.all(
+						each,
+						self.prover.implies(inside, self.prover.equal(part, same)),
+					)
+				);
+			}
+		}
+	}
+
+	mut method& alike_cells(first: Spot, stride: usize, count: usize, ty: usize) -> usize {
+		let same: usize = 0;
+		for k in 0..count {
+			let cell = self.found(
+				Spot { region: first.region, offset: first.offset + k * stride },
+				self.extent(ty),
+				Cell::VALUE,
+			);
+			if cell is None
+				|| self.model(cell.unwrap().ty) != self.model(ty)
+				|| (k != 0 && cell.unwrap().term != same)
+			{
+				return 0;
+			}
+			same = cell.unwrap().term;
+		}
+		same
 	}
 
 	mut method& itemize(values: usize, cell: Cell) {
@@ -3226,7 +3332,7 @@ impl Verifier {
 
 	mut method& freeze(spot: Spot) {
 		let live = self.read(spot, self.lowering.raw);
-		let values = self.contents(self.behind_spot(spot));
+		let values = self.contents(self.behind_spot(spot), FAR, 0);
 		self.itemized = true;
 		let frozen = self.prover.fresh("pointer");
 		let region = self.region(1, true);
@@ -3253,7 +3359,7 @@ impl Verifier {
 
 	mut method& item(spot: Spot, ty: usize) -> usize {
 		let origin = self.exposed.try_index(spot.region).unwrap().origin;
-		let held = self.found(origin.array, FAR, Cell::VALUES);
+		let held = self.found(origin.array, origin.size, Cell::VALUES);
 		let named = self.exposed.try_index(spot.region).unwrap().stated;
 		if held.is_none()
 			&& !named
@@ -3265,7 +3371,11 @@ impl Verifier {
 			return 0;
 		}
 		self.itemized = self.itemized || named;
-		let values = if held.is_some() { held.unwrap().term } else { self.contents(origin.array) };
+		let values = if held.is_some() {
+			held.unwrap().term
+		} else {
+			self.contents(origin.array, origin.size, origin.of)
+		};
 		let term = self.item_term(values, spot, ty);
 		if self.model(ty) == NUMERIC {
 			let range = self.range(ty);
@@ -3798,7 +3908,7 @@ impl Verifier {
 		}
 		if self.valued && self.is_item(spot, ty) {
 			let origin = self.exposed.try_index(spot.region).unwrap().origin;
-			let held = self.found(origin.array, FAR, Cell::VALUES);
+			let held = self.found(origin.array, origin.size, Cell::VALUES);
 			if held.is_some() {
 				self.know(self.prover.equal(self.item_term(held.unwrap().term, spot, ty), term));
 			}
@@ -3887,7 +3997,7 @@ impl Verifier {
 		}
 		let origin = self.exposed.try_index(to.region).unwrap().origin;
 		let held = if self.valued && origin.run && !origin.slice {
-			self.found(origin.array, FAR, Cell::VALUES)
+			self.found(origin.array, origin.size, Cell::VALUES)
 		} else {
 			Option(Cell)::None()
 		};
@@ -4075,7 +4185,7 @@ impl Verifier {
 			let pointer = self.read(self.instance(inst).spot, self.lowering.raw);
 			self.itemized = self.itemized || inst.number == Inst::VALUES;
 			let term = if inst.number == Inst::VALUES {
-				self.contents(self.behind_spot(self.instance(inst).spot))
+				self.contents(self.behind_spot(self.instance(inst).spot), FAR, 0)
 			} else {
 				self.run(pointer)
 			};
@@ -4427,7 +4537,7 @@ impl Verifier {
 			let tags = self.found(whole, 1, Cell::MAP);
 			let floor = self.found(whole, FAR, Cell::FLOOR);
 			let values = if self.valued {
-				self.found(whole, FAR, Cell::VALUES)
+				self.found(whole, self.reach(inst.ty), Cell::VALUES)
 			} else {
 				Option(Cell)::None()
 			};
@@ -4486,7 +4596,7 @@ impl Verifier {
 		let plain = self.model(origin.of) == NUMERIC;
 		let fielded = self.fielded(origin.of);
 		if stated && origin.run && !origin.slice && (plain || fielded) {
-			let values = self.contents(origin.array);
+			let values = self.contents(origin.array, origin.size, origin.of);
 			if inst.count == Inst::FLOORED && plain {
 				self.prover.consider(self.valued_at(values, origin.index));
 				self.floor(
@@ -4539,7 +4649,7 @@ impl Verifier {
 				return;
 			}
 		}
-		let values = self.contents(origin.array);
+		let values = self.contents(origin.array, origin.size, origin.of);
 		if self.upheld.contains(&values) {
 			return;
 		}

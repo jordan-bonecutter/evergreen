@@ -7093,9 +7093,18 @@ impl Lowering {
 		}
 		let stride = self.size(of, at);
 		let result = self.temp(expected, at);
+		self.evaluator.filling = repeated;
+		let constant = if repeated { self.decidable(filler) } else { Option(Value)::None() };
+		self.evaluator.filling = false;
 		for i in 0..count {
 			let item = if repeated { filler } else { self.evaluator.tree.item(items, i) };
-			let operand = if i == 0 && taken { first } else { self.expr(item, of) };
+			let operand = if constant is Some {
+				self.materialize(constant.unwrap(), of, self.evaluator.at(item))
+			} else if i == 0 && taken {
+				first
+			} else {
+				self.expr(item, of)
+			};
 			self.fits(operand.ty, of, self.evaluator.at(item));
 			self.keeps(operand, of, self.evaluator.at(item));
 			self.store(result.part(of, i * stride), operand, self.evaluator.at(item));
