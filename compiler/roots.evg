@@ -1,5 +1,6 @@
 use bundle::Bundle;
 use directory::evergreen_files_in;
+use path::first;
 use path::join;
 use path::parent;
 use path::real;
@@ -10,6 +11,7 @@ use std::fs::read_file;
 const BUNDLED = "<evg>";
 
 type Roots = struct {
+	homes: Vec(str);
 	core: str;
 	std: str;
 	machines: str;
@@ -23,6 +25,86 @@ type Roots = struct {
 };
 
 impl Roots {
+	fn new(
+		homes: Vec(str),
+		machine: str,
+		platform: str,
+		program: str,
+		library: bool,
+		alone: str,
+		bundle: Bundle,
+	) -> Self {
+		let lead = *homes.try_index(0).unwrap();
+		let roots = Self {
+			homes: homes,
+			core: join(lead, "core"),
+			std: join(lead, "std"),
+			machines: "",
+			machine: "",
+			platforms: "",
+			platform: "",
+			program: program,
+			library: library,
+			alone: alone,
+			bundle: bundle,
+		};
+		roots.machines = join(roots.serving("machines", machine), "machines");
+		roots.machine = join(roots.machines, machine);
+		roots.platforms = join(roots.serving("platforms", platform), "platforms");
+		roots.platform = join(roots.platforms, platform);
+		roots
+	}
+
+	method& serving(top: str, target: str) -> str {
+		let unit = join(top, first(target));
+		for i in 0..self.homes.len {
+			if self.has_folder(join(self.homes[i], unit)) {
+				return self.homes[i];
+			}
+		}
+		*self.homes.last()
+	}
+
+	method& shelves(directory: str) -> Vec(str) {
+		let shelves = Vec(str)::new();
+		let top = if directory == self.core {
+			"core"
+		} else if directory == self.std {
+			"std"
+		} else {
+			""
+		};
+		if top.len == 0 {
+			shelves.push(directory);
+			return shelves;
+		}
+		for i in 0..self.homes.len {
+			shelves.push(join(self.homes[i], top));
+		}
+		shelves
+	}
+
+	method& file_in(directory: str, name: str) -> str {
+		let shelves = self.shelves(directory);
+		for i in 0..shelves.len {
+			let file = join(shelves[i], name);
+			if self.has_file(file) {
+				return file;
+			}
+		}
+		join(directory, name)
+	}
+
+	method& below(top: str, path: str) -> Option(str) {
+		for i in 0..self.homes.len {
+			let shelf = join(self.homes[i], top);
+			if under(shelf, path) {
+				return Option(str)::Some(path.after(shelf.len + 1));
+			}
+		}
+		Option(str)::None()
+	}
+
 	method& text(path: str) -> Option(str) {
 		if under(BUNDLED, path) {
 			return self.bundle.text(path.after(BUNDLED.len + 1));
@@ -76,17 +158,24 @@ impl Roots {
 	method& owns(path: str) -> bool {
 		self.library
 			|| path == self.alone
-			|| !(under(self.core, path)
-				|| under(self.std, path)
-				|| under(self.machines, path)
-				|| under(self.platforms, path))
+			|| !(self.below("core", path).is_some()
+				|| self.below("std", path).is_some()
+				|| self.below("machines", path).is_some()
+				|| self.below("platforms", path).is_some())
 	}
 
 	method& homed(path: str) -> str {
 		if self.targets(path) {
 			return path;
 		}
-		let home = parent(self.machines);
+		let by_machine = self.rehomed(parent(self.machines), path);
+		if self.targets(by_machine) {
+			return by_machine;
+		}
+		self.rehomed(parent(self.platforms), path)
+	}
+
+	method& rehomed(home: str, path: str) -> str {
 		let root = self.located(home);
 		let found = self.located(path);
 		if !under(root, found) {
@@ -102,12 +191,14 @@ impl Roots {
 	method& spoken(path: str) -> String {
 		let spoken = String::new();
 		let rest = path;
-		if under(self.core, path) {
+		let core = self.below("core", path);
+		let std = self.below("std", path);
+		if core.is_some() {
 			spoken.push_str("core::");
-			rest = path.after(self.core.len + 1);
-		} else if under(self.std, path) {
+			rest = core.unwrap();
+		} else if std.is_some() {
 			spoken.push_str("std::");
-			rest = path.after(self.std.len + 1);
+			rest = std.unwrap();
 		} else if under(self.machine, path) {
 			spoken.push_str("machine::");
 			rest = path.after(self.machine.len + 1);

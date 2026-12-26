@@ -298,6 +298,35 @@ await check('the library written out is rewritten when a file of it is damaged',
   assert.equal(readFileSync(written, 'utf8'), whole);
 }, carried());
 
+const layered = () => {
+  program(away, 'overlay', {
+    'std/marker.evg': 'fn marked() -> usize {\n\t7\n}\n',
+    'std/kernel/lone.evg': 'fn solo() -> usize {\n\t1\n}\n',
+  });
+  const env = { ...process.env, EVG_ROOT: `${away}/overlay:${root}` };
+  return { options: { cwd: away, env } };
+};
+
+await check('an overlay root named first in EVG_ROOT serves its modules and the checkout serves the rest', async (session) => {
+  const directory = program(away, 'layered', {
+    'main.evg': 'use std::kernel::solo;\nuse std::marker::marked;\n\nfn main() {\n\tlet v = Vec(usize)::new();\n\tv.push(marked());\n\tprint("{v.len} {solo()}\\n");\n}\n',
+  });
+  const path = `${directory}/main.evg`;
+  const text = readFileSync(path, 'utf8');
+  assert.equal(await session.open(path), 'verified');
+  assert.deepEqual(session.on(path), []);
+  const target = async (word) => {
+    const at = position(text, word);
+    const found = await session.client.at('textDocument/definition', path, at.line, at.character);
+    return (Array.isArray(found) ? found[0] : found).uri;
+  };
+  assert.equal(await target('marked()'), uri(`${away}/overlay/std/marker.evg`));
+  assert.equal(await target('solo()'), uri(`${away}/overlay/std/kernel/lone.evg`));
+  assert.equal(await target('push'), uri(`${root}/std/vec.evg`));
+  assert.equal(await session.change(path, `use std::kernel::body::Body;\n${text}\nfn hidden(body: &Body) -> bool {\n\ttrue\n}\n`), '1 errors');
+  assert.match(session.on(path)[0], /no `body`/);
+}, layered());
+
 rmSync(away, { recursive: true });
 rmSync(outside, { recursive: true });
 if (failures.length) {

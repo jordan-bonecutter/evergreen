@@ -19,7 +19,8 @@ type Options = struct {
 	output: str;
 	machine: str;
 	platform: str;
-	home: str;
+	given: Vec(str);
+	homes: Vec(str);
 	bundle: Bundle;
 	packed: Option(str);
 	folds: bool;
@@ -38,7 +39,8 @@ impl Options {
 			output: "a.out",
 			machine: "x86_64",
 			platform: "x86_64-linux",
-			home: "",
+			given: Vec(str)::new(),
+			homes: Vec(str)::new(),
 			bundle: Bundle::none(),
 			packed: Option(str)::None(),
 			folds: false,
@@ -62,11 +64,7 @@ impl Options {
 		if options.input.len == 0 {
 			stop(USAGE);
 		}
-		if options.home.len != 0 {
-			insist(options.home, "--root");
-		} else {
-			options.find_home();
-		}
+		options.find_homes();
 		if is_directory(options.input) {
 			options.input = join(trimmed(options.input), "main.evg");
 		}
@@ -105,7 +103,7 @@ impl Options {
 		} else if word == "--bundle" {
 			self.packed = Option(str)::Some(value_after(index));
 		} else if word == "--root" {
-			self.home = trimmed(value_after(index));
+			self.given.push(trimmed(value_after(index)));
 		} else {
 			self.input = word;
 			self.inputs.push(word);
@@ -114,16 +112,17 @@ impl Options {
 		2
 	}
 
-	mut method& find_home() {
-		let given = variable("EVG_ROOT");
-		if given.is_some() && given.unwrap().len != 0 {
-			self.home = trimmed(given.unwrap());
-			insist(self.home, "EVG_ROOT");
+	mut method& find_homes() {
+		if stacked(&self.given, "--root", &mut self.homes) {
+			return;
+		}
+		let named = named_homes(variable("EVG_ROOT").or(""));
+		if stacked(&named, "EVG_ROOT", &mut self.homes) {
 			return;
 		}
 		let found = found_home();
 		if found.is_some() {
-			self.home = found.unwrap();
+			self.homes.push(found.unwrap());
 			return;
 		}
 		let binary = read_file(self.compiler);
@@ -137,7 +136,7 @@ impl Options {
 				"no Evergreen library found: this compiler carries none, so pass --root DIR or set EVG_ROOT to an Evergreen checkout"
 			);
 		}
-		self.home = BUNDLED;
+		self.homes.push(BUNDLED);
 		self.bundle = carried.unwrap();
 	}
 
@@ -163,10 +162,27 @@ fn is_unknown(word: str) -> bool {
 		&& !is_directory(word)
 }
 
-fn insist(home: str, source: str) {
-	if !holds_library(home) {
-		stop("{source} names {home}, which holds no Evergreen library (no core/prelude.evg)");
+fn stacked(given: &Vec(str), source: str, homes: &mut Vec(str)) -> bool {
+	for i in 0..given.len {
+		if !is_directory(given[i]) {
+			stop("{source} names {given[i]}, which is not a directory");
+		}
+		homes.push(given[i]);
+		if holds_library(given[i]) {
+			return true;
+		}
 	}
+	false
+}
+
+fn named_homes(spelled: str) -> Vec(str) {
+	let found = Vec(str)::new();
+	for part in spelled.split(':') {
+		if part.len != 0 {
+			found.push(trimmed(part));
+		}
+	}
+	found
 }
 
 fn holds_library(directory: str) -> bool {
@@ -208,16 +224,20 @@ fn stop(message: String) -> never {
 	exit(1)
 }
 
-fn default_home() -> str {
-	let given = variable("EVG_ROOT");
-	if given.is_some() && holds_library(trimmed(given.unwrap())) {
-		return trimmed(given.unwrap());
+fn default_homes() -> Vec(str) {
+	let homes = Vec(str)::new();
+	let named = named_homes(variable("EVG_ROOT").or(""));
+	for i in 0..named.len {
+		if is_directory(named[i]) {
+			homes.push(named[i]);
+			if holds_library(named[i]) {
+				return homes;
+			}
+		}
 	}
 	let found = found_home();
-	if found.is_some() {
-		return found.unwrap();
-	}
-	unfolded(own_path()).or(".")
+	homes.push(if found.is_some() { found.unwrap() } else { unfolded(own_path()).or(".") });
+	homes
 }
 
 fn found_home() -> Option(str) {
