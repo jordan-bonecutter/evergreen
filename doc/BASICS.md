@@ -385,7 +385,7 @@ share its name with its payload: `Press(Press)`.
 `figure as Circle` takes the payload once the variant is proven, and
 `match &mut figure` binds references. A `match` covers every variant or ends
 in `_`. A variant of constants is a constant, alone, in a struct or an array:
-`const NOWHERE = Shape::Empty();`. `is`, `as` and `match` work on one in ideal
+`const NOWHERE = Shape::Empty();`, and the filler of `[Shape::Empty(); 8]`. `is`, `as` and `match` work on one in ideal
 code too, `array(u8, sides(NOWHERE))`. A payload made at runtime (a `Vec`, a
 `Box`) is refused, and so is a variant whose `make` is written by hand. Another
 type may implement the same variants with
@@ -710,6 +710,13 @@ each prove the fact for that target or sit in an `update` of it, with or
 without an `Rc` in view. So `Counted` is a plain struct with open fields,
 and `bare.count = 1` is rejected. One struct claims a given `shared` type.
 
+A fact may also read along a chain of the struct's own fields that passes
+through `shared` pointers, and then it reads the struct's other fields too:
+`std::font`'s `Part` states `self.start + self.len <= self.file.payload.data.bytes.len`.
+The bytes it reads behind a `shared` are frozen for the whole program: a write
+to them through any `shared`, and a `&volatile` of them, is refused (see
+`doc/LOGIC.md`, "Facts that read through a chain").
+
 Only a number or a boolean is written through a `shared`. A `shared` may
 die only while another remains. The last one is cast back:
 `shared(T) as owned(T)` is the obligation `share_count == 1`. This is
@@ -908,6 +915,21 @@ impl<T> Cursor<T> where writable(Self) {
 A `&T` result into a struct with facts is checked like a `&mut`: the facts
 must hold whatever the caller writes there, and such a reference is returned
 at once or kept as a `&const`.
+
+A value may refer to itself: `x.a = Option(&const Foo)::Some(&x);`. Such a
+value cannot be moved, dropped while something reads through the
+reference, or outlived by what holds it. Nothing marks it: this is told
+per value, from its borrows:
+
+```
+`x` refers to `x`, whose storage has been moved, dropped, reallocated or freed
+this returns a reference to `x`, which does not outlive the call
+a reference to `w` is stored through `y`, but `w` does not outlive the call
+```
+
+A copy of a `Copy` one is a new value whose reference still points at the
+original, and sees its writes. Self-reference that must last lives in a
+pool, `std::arena::Arena`, with proven keys.
 
 A `&` is read-only all the way down. A `&mut` behind a `&` can be read
 through, but not written through or copied out.

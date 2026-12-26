@@ -11,6 +11,8 @@ use encode::encode;
 use evaluator::Evaluator;
 use flow;
 use form::Form;
+use freezes::Freezes;
+use frozen::Frozen;
 use guard::Guard;
 use notes::Notes;
 use inst::Inst;
@@ -30,6 +32,7 @@ use paused::Paused;
 use place::Place;
 use placed::Placed;
 use program::Program;
+use shared_write::SharedWrite;
 use program::padded;
 use routine::Routine;
 use signature::Signature;
@@ -103,6 +106,7 @@ type Lowering = struct {
 	regarded: Vec(usize);
 	heeded: Vec(usize);
 	through: str;
+	freezes: Freezes;
 	claimed: usize;
 	conformed: usize;
 	adopted: usize;
@@ -217,6 +221,7 @@ impl Lowering {
 			regarded: Vec(usize)::new(),
 			heeded: Vec(usize)::new(),
 			through: "",
+			freezes: Freezes::new(),
 			claimed: 0,
 			conformed: 0,
 			adopted: 0,
@@ -280,6 +285,7 @@ impl Lowering {
 			|| self.program.facts.len < self.facted.len
 			|| self.program.rules.len < self.ruling.len
 			|| self.claimed < self.evaluator.types.claimed.len
+			|| self.freezes.stated < self.evaluator.types.chained.len
 			|| self.conformed < self.evaluator.implementers.len
 			|| self.adopted < self.evaluator.adopted.len
 			|| self.swept < self.evaluator.own.len
@@ -306,6 +312,12 @@ impl Lowering {
 			} else if self.claimed < self.evaluator.types.claimed.len {
 				self.state(self.evaluator.types.claimed[self.claimed]);
 				self.claimed += 1;
+			} else if self.freezes.stated < self.evaluator.types.chained.len {
+				let chained = self.evaluator.types.chained[self.freezes.stated];
+				if !self.invariants.contains(&chained) {
+					self.state(chained);
+				}
+				self.freezes.stated += 1;
 			} else {
 				self.sweep(self.evaluator.own[self.swept]);
 				self.swept += 1;
@@ -1083,6 +1095,8 @@ impl Lowering {
 				self.through = field.unwrap().name;
 			}
 			if self.through != "" || (claim == 0 && field.is_none()) {
+				self.freezes.owner = ty;
+				self.freezes.fact = fact.name;
 				self.claim(fact.value, Inst::PROVEN);
 			}
 			self.through = "";
@@ -3144,7 +3158,10 @@ impl Lowering {
 		if !logical && !arithmetic && !is_comparison(operator) {
 			self.fail(at, "this operator cannot appear in a proposition");
 		}
-		if (operator == DIV || operator == REM) && !self.divisible(left.ty, at) {
+		if (operator == DIV || operator == REM)
+			&& left.ty != self.integer
+			&& !self.divisible(left.ty, at)
+		{
 			self.fail(
 				at,
 				"a proposition divides only an unsigned machine number, where `/` and `%` mean the same as when they run",
@@ -4164,7 +4181,9 @@ impl Lowering {
 	}
 
 	mut method& loading(to: Place, operand: Operand, size: usize, at: usize) -> Inst {
+		self.frozen(operand, size);
 		let inst = Inst::load(to, operand.place, operand.offset, size);
+		inst.list = operand.root;
 		if !operand.volatile || self.ghost {
 			return inst;
 		}
@@ -4424,8 +4443,10 @@ impl Lowering {
 			self.emit(Inst::pointer(to, operand.place, size, owns), self.raw, at);
 			return to;
 		}
+		self.frozen(operand, self.evaluator.types.pointer_size);
 		let inst = Inst::load(to, operand.place, operand.offset, self.evaluator.types.pointer_size);
 		inst.number = operand.ty;
+		inst.list = operand.root;
 		self.emit(inst, self.raw, at);
 		to
 	}
@@ -4453,6 +4474,12 @@ impl Lowering {
 					"this is behind a `shared` pointer, so only a number or a boolean can be assigned",
 				);
 			}
+			self.thawed(SharedWrite {
+				root: target.root,
+				offset: target.offset,
+				size: size,
+				at: at,
+			});
 			self.emit(Inst::about(Inst::SHARE, target, Inst::STORED), target.ty, at);
 		}
 		if target.indirect
@@ -4476,6 +4503,109 @@ impl Lowering {
 		}
 		self.label(target, value.ty, at);
 		self.hold(target.guard, at);
+	}
+
+	mut method& frozen(operand: Operand, size: usize) {
+		if !self.stating || self.through != "" || !operand.indirect || operand.root == 0 {
+			return;
+		}
+		let read = Frozen {
+			root: operand.root,
+			offset: operand.offset,
+			size: size,
+			owner: self.freezes.owner,
+			fact: self.freezes.fact,
+		};
+		for i in 0..self.freezes.writes.len {
+			self.thaws(self.freezes.writes[i], read);
+		}
+		self.freezes.reads.push(read);
+	}
+
+	mut method& mark_frozen() {
+		for i in 0..self.program.routines.len {
+			self.freezes.mark(&mut self.program.routines.try_index(i).unwrap().insts);
+		}
+		for i in 0..self.program.contracts.len {
+			self.freezes.mark(&mut self.program.contracts.try_index(i).unwrap().insts);
+		}
+		for i in 0..self.program.facts.len {
+			self.freezes.mark(&mut self.program.facts.try_index(i).unwrap().insts);
+		}
+		for i in 0..self.program.rules.len {
+			self.freezes.mark(&mut self.program.rules.try_index(i).unwrap().insts);
+		}
+	}
+
+	mut method& thawed(write: SharedWrite) {
+		for i in 0..self.freezes.reads.len {
+			self.thaws(write, self.freezes.reads[i]);
+		}
+		self.freezes.writes.push(write);
+	}
+
+	mut method& thaws(write: SharedWrite, read: Frozen) {
+		let meets = if write.root == read.root {
+			write.offset < read.offset + read.size && read.offset < write.offset + write.size
+		} else {
+			self.kindred(write.root, read.root)
+				&& self.nested(
+					self.field_path(write.root, write.offset, write.size),
+					self.field_path(read.root, read.offset, read.size),
+				)
+		};
+		if meets {
+			self.fail(
+				write.at,
+				"these bytes are read by `{self.show(read.owner)}`'s fact `{read.fact}` through a `shared` pointer, so they are frozen: writing them could break that fact for another holder",
+			);
+		}
+	}
+
+	method& kindred(one: usize, other: usize) -> bool {
+		let first = self.evaluator.types.all.try_index(one).unwrap();
+		let second = self.evaluator.types.all.try_index(other).unwrap();
+		first.kind == TypeInfo::STRUCT
+			&& second.kind == TypeInfo::STRUCT
+			&& first.body != 0
+			&& first.body == second.body
+	}
+
+	method& nested(one: Vec(str), other: Vec(str)) -> bool {
+		for i in 0..one.len.min(other.len) {
+			if one[i] != other[i] {
+				return false;
+			}
+		}
+		true
+	}
+
+	mut method& field_path(root: usize, offset: usize, size: usize) -> Vec(str) {
+		let names = Vec(str)::new();
+		let ty = root;
+		let at = offset;
+		while self.kind(ty) == TypeInfo::STRUCT {
+			let fields = self.evaluator.fields(ty, 0);
+			let inside = fields.count;
+			for i in 0..fields.count {
+				let field = self.evaluator.types.field(fields, i);
+				let wide = self.evaluator.types.all.try_index(field.ty).unwrap().size;
+				if field.offset <= at && at + size <= field.offset + wide {
+					inside = i;
+				}
+			}
+			if inside == fields.count {
+				return names;
+			}
+			let field = self.evaluator.types.field(fields, inside);
+			if field.offset > at {
+				return names;
+			}
+			names.push(field.name);
+			at -= field.offset;
+			ty = field.ty;
+		}
+		names
 	}
 
 	mut method& vacate(run: Operand, value: usize, at: usize) {
@@ -4547,7 +4677,9 @@ impl Lowering {
 			&& operand.place == self.local("self").unwrap().place;
 		let behind = self.peek(operand, at);
 		let info = self.evaluator.types.all.try_index(operand.ty).unwrap();
-		if self.stating && info.kind != TypeInfo::OWNED && !claimed {
+		let chained = info.kind == TypeInfo::SHARED
+			&& ((!operand.indirect && operand.place.slot == self.owner) || operand.root != 0);
+		if self.stating && info.kind != TypeInfo::OWNED && !claimed && !chained {
 			if operand.indirect
 				|| info.kind != TypeInfo::REF
 				|| info.grant() != TypeInfo::CONSTANT
@@ -4555,7 +4687,7 @@ impl Lowering {
 			{
 				self.fail(
 					at,
-					"a struct's fact reads its own fields, what they own, what one `shared` field points at and what a `&const` field borrows, never through another reference",
+					"a struct's fact reads its own fields, what they own, a chain of fields through `shared` pointers and what a `&const` field borrows, never through another reference",
 				);
 			}
 			self.lent = true;
@@ -4568,6 +4700,9 @@ impl Lowering {
 			inner.guard = operand.guard;
 		}
 		inner.shared = self.kind(operand.ty) == TypeInfo::SHARED;
+		if inner.shared {
+			inner.root = ty;
+		}
 		if inner.shared && !self.stating {
 			let claim = inner.retyped(operand.ty);
 			self.about(Inst::HOLD, claim, Inst::GIVEN, at);
@@ -7101,9 +7236,18 @@ impl Lowering {
 		}
 		let stride = self.size(of, at);
 		let result = self.temp(expected, at);
+		self.evaluator.filling = repeated;
+		let constant = if repeated { self.decidable(filler) } else { Option(Value)::None() };
+		self.evaluator.filling = false;
 		for i in 0..count {
 			let item = if repeated { filler } else { self.evaluator.tree.item(items, i) };
-			let operand = if i == 0 && taken { first } else { self.expr(item, of) };
+			let operand = if constant is Some {
+				self.materialize(constant.unwrap(), of, self.evaluator.at(item))
+			} else if i == 0 && taken {
+				first
+			} else {
+				self.expr(item, of)
+			};
 			self.fits(operand.ty, of, self.evaluator.at(item));
 			self.keeps(operand, of, self.evaluator.at(item));
 			self.store(result.part(of, i * stride), operand, self.evaluator.at(item));
@@ -7805,6 +7949,14 @@ impl Lowering {
 			};
 			if grant == TypeInfo::VOLATILE {
 				self.unfenced(inner, at);
+				if inner.indirect && inner.root != 0 {
+					self.thawed(SharedWrite {
+						root: inner.root,
+						offset: inner.offset,
+						size: self.size(inner.ty, at),
+						at: at,
+					});
+				}
 			}
 			let lent = Operand::frame(self.evaluator.types.lent(inner.ty, grant), pointer, false);
 			lent.guard = inner.guard;
