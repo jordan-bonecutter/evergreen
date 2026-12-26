@@ -31,6 +31,7 @@ type Prover = struct {
 	plain: bool;
 	depth: usize;
 	quotients: Vec(Quotient);
+	definitions: Vec(usize);
 };
 
 impl Prover {
@@ -65,6 +66,7 @@ impl Prover {
 			mirrors: Vec(usize)::new(),
 			plain: false,
 			depth: 0,
+			definitions: Vec(usize)::new(),
 		};
 		prover.marks.push(prover.snapshot());
 		prover
@@ -97,6 +99,49 @@ impl Prover {
 
 	mut method& fresh(name: str) -> usize {
 		self.terms.unknown(name)
+	}
+
+	mut method& define(fact: usize) {
+		if !self.terms.quantified(fact) {
+			if !self.holds(fact) {
+				self.accept(fact);
+			}
+		} else if !self.definitions.contains(&fact) {
+			self.definitions.push(fact);
+		}
+	}
+
+	mut method& unfolded(variable: usize, value: usize, body: usize) -> bool {
+		let mark = self.snapshot();
+		let count = self.definitions.len;
+		let proved = self.defined(variable, value) && self.derive(body);
+		self.definitions.truncate(count);
+		self.restore(mark);
+		proved
+	}
+
+	mut method& ground(variable: usize, value: usize) {
+		for i in 0..self.definitions.len {
+			let definition = *self.definitions.try_index(i).unwrap();
+			let made = self.terms.replaced(definition, variable, value);
+			if made != definition && !self.terms.quantified(made) && !self.holds(made) {
+				self.accept(made);
+			}
+		}
+	}
+
+	mut method& defined(variable: usize, value: usize) -> bool {
+		let count = self.definitions.len;
+		let any = false;
+		for i in 0..count {
+			let definition = *self.definitions.try_index(i).unwrap();
+			let made = self.terms.replaced(definition, variable, value);
+			if made != definition {
+				self.define(made);
+				any = true;
+			}
+		}
+		any
 	}
 
 	mut method& variable(binder: usize) -> usize {
@@ -820,7 +865,7 @@ impl Prover {
 			let arbitrary = self.terms.unknown("index");
 			let body = self.terms.replaced(right, left, arbitrary);
 			if self.plain || self.terms.all.try_index(body).unwrap().kind != Term::IMPLIES {
-				return self.derive(body);
+				return self.derive(body) || self.unfolded(left, arbitrary, body);
 			}
 			let guard = self.terms.child(body, 0);
 			let rest = self.terms.child(body, 1);
@@ -832,6 +877,7 @@ impl Prover {
 				|| self.ranged(arbitrary, guard, rest, false, true)
 				|| (!close && self.ranged(arbitrary, guard, rest, true, true))
 				|| (!shifted && self.carries(arbitrary, guard, rest))
+				|| self.unfolded(left, arbitrary, body)
 		}
 	}
 
@@ -1620,6 +1666,7 @@ impl Prover {
 		if self.same(matched, target) {
 			let instance = self.terms.replaced(self.terms.child(trigger.fact, 1), variable, value);
 			self.accept(instance);
+			self.ground(variable, value);
 		}
 	}
 

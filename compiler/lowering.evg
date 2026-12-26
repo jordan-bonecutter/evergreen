@@ -1,6 +1,7 @@
 use applied::Applied;
 use called_at::CalledAt;
 use builtin;
+use builtins::pointer_free;
 use capture::Capture;
 use clause::spoken_at;
 use clause::cast_named;
@@ -56,6 +57,7 @@ type Lowering = struct {
 	program: Program;
 	defining: bool;
 	indexes: Vec(Option(usize));
+	named: Vec(CalledAt);
 	queue: Vec(usize);
 	data_ids: HashMap(str, usize);
 	scope: usize;
@@ -183,6 +185,7 @@ impl Lowering {
 			program: Program::new(),
 			defining: false,
 			indexes: Vec(Option(usize))::new(),
+			named: Vec(CalledAt)::new(),
 			queue: Vec(usize)::new(),
 			data_ids: HashMap(str, usize)::new(),
 			scope: 0,
@@ -5163,6 +5166,9 @@ impl Lowering {
 		if self.watch.on {
 			self.watch.called.push(CalledAt { at: at, function: function });
 		}
+		if self.ghost && self.comparing(function, count) {
+			return self.applied(function, count, at);
+		}
 		let base = self.operands.len - count;
 		if count == 1 && self.unchanged(function, signature.result, at) {
 			let kept = *self.operands.try_index(base).unwrap();
@@ -5254,6 +5260,9 @@ impl Lowering {
 			);
 			inst.offset = self.granted.into_usize();
 			self.emit(inst, returned, at);
+			if self.comparing(function, count) && self.tells(function, base, count) {
+				self.learn(function, base, count, result, at);
+			}
 		}
 		for i in 0..count {
 			if self.operands.try_index(base + i).unwrap().lent {
@@ -6536,7 +6545,7 @@ impl Lowering {
 		}
 		let callee = self.evaluator.eval(Call::of(&inner).callee, self.scope);
 		if callee.kind != Value::BUILTIN
-			|| callee.id() != builtin::NEEDS_DROP
+			|| (callee.id() != builtin::NEEDS_DROP && callee.id() != builtin::POINTER_FREE)
 			|| self.asked(Call::of(&inner).arguments)
 		{
 			return Option(Value)::None();
@@ -7645,6 +7654,273 @@ impl Lowering {
 		let defined = self.related(IFF, named, value, at);
 		self.emit(Inst::claim(self.frame(defined, at), Inst::GIVEN), defined.ty, at);
 		named
+	}
+
+	mut method& comparing(function: usize, count: usize) -> bool {
+		count != 0
+			&& self.evaluator.op_of(function) == 0
+			&& !self.is_ideal(function)
+			&& !self.is_prop(function)
+			&& self.evaluator.signature(function).result == self.known.boolean
+	}
+
+	mut method& tells(function: usize, base: usize, count: usize) -> bool {
+		if self.captures.closures.get(&function).is_some() {
+			return false;
+		}
+		for i in 0..count {
+			let ty = self.operands.try_index(base + i).unwrap().ty;
+			if self.kind(ty) != TypeInfo::REF || !self.leafy(self.pointee(ty)) {
+				return false;
+			}
+		}
+		true
+	}
+
+	mut method& leafy(ty: usize) -> bool {
+		let info = *self.evaluator.types.all.try_index(ty).unwrap();
+		if info.kind == TypeInfo::STRUCT {
+			if self.evaluator.unsealed(ty) != 0 {
+				return false;
+			}
+			let fields = self.evaluator.fields(ty, 0);
+			for i in 0..fields.count {
+				let field = self.evaluator.types.field(fields, i);
+				if !field.ideal && !self.leafy(field.ty) {
+					return false;
+				}
+			}
+			return true;
+		}
+		if info.kind == TypeInfo::ARRAY {
+			return self.leafy(info.of);
+		}
+		ty == self.known.boolean || self.float(ty) || self.numeric(ty, 0)
+	}
+
+	mut method& compared(ty: usize) -> usize {
+		if self.kind(ty) == TypeInfo::REF { self.pointee(ty) } else { ty }
+	}
+
+	mut method& learn(function: usize, base: usize, count: usize, result: Operand, at: usize) {
+		let given = Vec(Operand)::new();
+		for i in 0..count {
+			given.push(*self.operands.try_index(base + i).unwrap());
+		}
+		self.ghost = true;
+		self.insts.push(Inst::mark(Inst::GHOST));
+		let applied = self.opaque(function, &given, at);
+		let same = self.related(IFF, result, applied, at);
+		let claim = Inst::claim(self.frame(same, at), Inst::QUIETLY);
+		claim.size = self.request(function);
+		self.emit(claim, same.ty, at);
+		self.insts.push(Inst::mark(Inst::REAL));
+		self.ghost = false;
+	}
+
+	mut method& applied(function: usize, count: usize, at: usize) -> Operand {
+		let base = self.operands.len - count;
+		let given = Vec(Operand)::new();
+		for i in 0..count {
+			given.push(*self.operands.try_index(base + i).unwrap());
+		}
+		self.operands.truncate(base);
+		if self.captures.closures.get(&function).is_some() {
+			self.fail(
+				at,
+				"this function reads what it captured, and a proposition names a call only by what its arguments hold",
+			);
+		}
+		let name = self.spoken(function, at);
+		for i in 0..given.len {
+			if !pointer_free(self.evaluator, self.compared(given[i].ty)) {
+				self.fail(
+					at,
+					"`{name}` is given a `{self.show(self.compared(given[i].ty))}`, which holds a pointer, and a proposition cannot yet follow the memory a call reads behind one",
+				);
+			}
+			if !self.leafy(self.compared(given[i].ty)) {
+				self.fail(
+					at,
+					"a proposition names a call by the numbers and truths its arguments hold, and `{self.show(self.compared(given[i].ty))}` holds a union",
+				);
+			}
+		}
+		self.named.push(CalledAt { at: at, function: function });
+		self.request(function);
+		self.applying(function, &given, at)
+	}
+
+	mut method& applying(function: usize, given: &Vec(Operand), at: usize) -> Operand {
+		let named = self.opaque(function, given, at);
+		if !self.plain_comparator(function) {
+			return named;
+		}
+		let body = self.expand(function, given, true, at);
+		let defined = self.related(IFF, named, body, at);
+		self.emit(Inst::claim(self.frame(defined, at), Inst::UNFOLDS), defined.ty, at);
+		named
+	}
+
+	mut method& opaque(function: usize, given: &Vec(Operand), at: usize) -> Operand {
+		let chain = self.constant(Value::count(function), at);
+		for i in 0..given.len {
+			let argument = given[i];
+			let value = if self.kind(argument.ty) == TypeInfo::REF {
+				self.deref(argument, at)
+			} else {
+				argument
+			};
+			chain = self.leaves(chain, value, at);
+		}
+		self.paired(Inst::PAIRED, chain, chain, self.known.boolean, at)
+	}
+
+	mut method& leaves(chain: Operand, value: Operand, at: usize) -> Operand {
+		let info = *self.evaluator.types.all.try_index(value.ty).unwrap();
+		if info.kind == TypeInfo::STRUCT {
+			let fields = self.evaluator.fields(value.ty, at);
+			let made = chain;
+			for i in 0..fields.count {
+				let field = self.evaluator.types.field(fields, i);
+				if !field.ideal {
+					made = self.leaves(made, value.part(field.ty, field.offset), at);
+				}
+			}
+			return made;
+		}
+		if info.kind == TypeInfo::ARRAY {
+			let made = chain;
+			let size = self.size(info.of, at);
+			for k in 0..info.count {
+				made = self.leaves(made, value.part(info.of, k * size), at);
+			}
+			return made;
+		}
+		self.paired(Inst::PAIRED, chain, value, self.integer, at)
+	}
+
+	mut method& plain_comparator(function: usize) -> bool {
+		let declaration = *self.evaluator.tree.declarations
+			.try_index(self.evaluator.functions.try_index(function).unwrap().declaration)
+			.unwrap();
+		let body = *self.evaluator.tree.nodes.try_index(declaration.body).unwrap();
+		if body.kind != BLOCK {
+			return false;
+		}
+		let block = Block::of(&body);
+		block.tail != NONE
+			&& self.evaluator.tree.count(declaration.parameters)
+				== self.evaluator.signature(function).parameters.count
+			&& self.evaluator.tree.count(block.statements) == 0
+			&& self.plain(block.tail, function) == self.known.boolean
+	}
+
+	mut method& plain(node: usize, function: usize) -> usize {
+		let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
+		let at = found.at;
+		if found.kind == NUMBER {
+			return self.integer;
+		}
+		if found.kind == BOOLEAN {
+			return self.known.boolean;
+		}
+		if found.kind == NAME {
+			let declaration = *self.evaluator.tree.declarations
+				.try_index(self.evaluator.functions.try_index(function).unwrap().declaration)
+				.unwrap();
+			let signature = self.evaluator.signature(function);
+			for i in 0..signature.parameters.count {
+				if self.evaluator.binding(declaration.parameters, i).name
+					== Named::of(&found).name
+				{
+					return self.evaluator.parameter(signature, i);
+				}
+			}
+			return 0;
+		}
+		if found.kind == UNARY {
+			let unary = Unary::of(&found);
+			let inner = self.plain(unary.operand, function);
+			if inner == 0 {
+				return 0;
+			}
+			if unary.operator == NOT {
+				return if inner == self.known.boolean { inner } else { 0 };
+			}
+			return if unary.operator == DEREF { self.pointee(inner) } else { 0 };
+		}
+		if found.kind == FIELD {
+			let access = Access::of(&found);
+			let of = self.plain(access.base, function);
+			while of != 0 && self.pointee(of) != 0 {
+				of = self.pointee(of);
+			}
+			if of == 0 || self.kind(of) != TypeInfo::STRUCT || self.evaluator.unsealed(of) != 0 {
+				return 0;
+			}
+			let fields = self.evaluator.fields(of, at);
+			for i in 0..fields.count {
+				let field = self.evaluator.types.field(fields, i);
+				if field.name == access.name && !field.ideal {
+					return field.ty;
+				}
+			}
+			return 0;
+		}
+		if found.kind == CALL {
+			let call = Call::of(&found);
+			let named = *self.evaluator.tree.nodes.try_index(call.callee).unwrap();
+			if named.kind != NAME || self.plain(call.callee, function) != 0 {
+				return 0;
+			}
+			let callee = self.evaluator.eval(
+				call.callee,
+				self.evaluator.functions.try_index(function).unwrap().scope,
+			);
+			let count = self.evaluator.tree.count(call.arguments);
+			if callee.kind != Value::FUNCTION
+				|| !self.comparing(callee.id(), count)
+				|| self.captures.closures.get(&callee.id()).is_some()
+			{
+				return 0;
+			}
+			for i in 0..count {
+				let given = self.plain(self.evaluator.binding(call.arguments, i).value, function);
+				if given == 0 || !pointer_free(self.evaluator, self.compared(given)) {
+					return 0;
+				}
+			}
+			return self.known.boolean;
+		}
+		if found.kind != BINARY {
+			return 0;
+		}
+		let binary = Binary::of(&found);
+		let left = self.plain(binary.left, function);
+		let right = self.plain(binary.right, function);
+		if left == 0 || right == 0 {
+			return 0;
+		}
+		if binary.operator == AND || binary.operator == OR {
+			return if left == self.known.boolean && right == self.known.boolean { left } else { 0 };
+		}
+		if binary.operator < EQ || binary.operator > GE {
+			return 0;
+		}
+		let equality = binary.operator == EQ || binary.operator == NE;
+		if left == self.known.boolean && right == self.known.boolean && equality {
+			return left;
+		}
+		let both = if left == self.integer { right } else { left };
+		if (left != both && left != self.integer)
+			|| (right != both && right != self.integer)
+			|| !self.numeric(both, at)
+			|| (equality && self.float(both))
+		{
+			return 0;
+		}
+		self.known.boolean
 	}
 
 	mut method& atom(prop: usize, given: &Vec(Operand), at: usize) -> Operand {

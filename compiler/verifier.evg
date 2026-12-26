@@ -5,6 +5,7 @@ use builtin;
 use cell::Cell;
 use claimed::Claimed;
 use effects::Effects;
+use quiet::Quiet;
 use doubt::Doubt;
 use clause::cast_named;
 use corners::bounded;
@@ -242,6 +243,7 @@ impl Verifier {
 	mut method& all() {
 		self.lowering.erased = Effects::of(self.lowering);
 		self.lowering.mark_frozen();
+		self.quieten();
 		if self.probe != 0 {
 			let probed = self.probed();
 			if probed.is_some() {
@@ -259,6 +261,33 @@ impl Verifier {
 				self.proofs.learn();
 			}
 			self.strip(index);
+		}
+	}
+
+	mut method& quieten() {
+		let count = self.lowering.program.routines.len;
+		let quiet = Quiet::new(count);
+		let told = Vec(bool)::filled(false, count);
+		for i in 0..self.lowering.named.len {
+			let named = *self.lowering.named.try_index(i).unwrap();
+			let routine = self.lowering.indexes.try_index(named.function).unwrap().unwrap();
+			if !quiet.of(self.lowering, routine) {
+				let name = self.lowering.spoken(named.function, named.at);
+				self.lowering.fail(
+					named.at,
+					"`{name}` is named in a proposition, so it must be quiet: given the same arguments it gives the same answer and changes nothing; at {self.lowering.evaluator.sources.place(quiet.broken)} it stores, drops, or calls what is not quiet",
+				);
+			}
+			*told.try_index(routine).unwrap() = true;
+		}
+		for index in 0..count {
+			let insts = &mut self.lowering.program.routines.try_index(index).unwrap().insts;
+			for i in 0..insts.len {
+				let inst = insts.try_index(i).unwrap();
+				if inst.kind == Inst::CLAIM && inst.number == Inst::QUIETLY {
+					inst.count = told.try_index(inst.size).unwrap().into_usize();
+				}
+			}
 		}
 	}
 
@@ -433,7 +462,10 @@ impl Verifier {
 	method& proves(inst: Inst) -> bool {
 		(inst.kind == Inst::OP
 			&& self.lowering.evaluator.ops.try_index(inst.number).unwrap().rule.is_some())
-			|| (inst.kind == Inst::CLAIM && inst.number != Inst::GIVEN)
+			|| (inst.kind == Inst::CLAIM
+				&& inst.number != Inst::GIVEN
+				&& inst.number != Inst::QUIETLY
+				&& inst.number != Inst::UNFOLDS)
 			|| (inst.kind == Inst::NARROW && inst.list == 0)
 			|| (inst.kind == Inst::SURE && inst.number == Inst::BESIDE)
 			|| (inst.kind == Inst::ELEMENT && inst.count == 0)
@@ -4931,6 +4963,17 @@ impl Verifier {
 	}
 
 	mut method& claim(inst: Inst) {
+		if inst.number == Inst::UNFOLDS {
+			self.prover.define(self.read(self.spot(inst.from), self.lowering.known.boolean));
+			return;
+		}
+		if inst.number == Inst::QUIETLY {
+			if inst.count == 0 {
+				return;
+			}
+			inst.number = Inst::GIVEN;
+			inst.count = 0;
+		}
 		let fact = self.read(self.spot(inst.from), self.lowering.known.boolean);
 		if inst.count != 0 && !self.tries(inst, fact) {
 			return;
