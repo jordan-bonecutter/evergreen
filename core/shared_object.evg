@@ -7,6 +7,7 @@ type Object = struct {
 	name: list(Byte);
 	needed: list(list(Byte));
 	imports: list(list(Byte));
+	weak: list(list(Byte));
 	exports: list(list(Byte));
 	door: Integer;
 	storage: Integer;
@@ -30,6 +31,7 @@ const READ_WRITE: Integer = 6;
 const READ_EXECUTE: Integer = 5;
 
 const GLOBAL_FUNCTION: Integer = 0x12;
+const WEAK_FUNCTION: Integer = 0x22;
 const TEXT_SECTION: Integer = 7;
 
 ideal fn ended(text: list(Byte)) -> list(Byte) {
@@ -175,9 +177,24 @@ ideal fn hashes(object: Object) -> list(Byte) {
 	little_endian(count, 4) ++ little_endian(symbol_count(object), 4) ++ heads ++ chains
 }
 
-ideal fn symbol(name: Integer, section: Integer, address: Integer, size: Integer) -> list(Byte) {
+ideal fn binding(object: Object, name: list(Byte)) -> Integer {
+	for i in 0..object.weak.len() {
+		if object.weak[i] == name {
+			return WEAK_FUNCTION;
+		}
+	}
+	GLOBAL_FUNCTION
+}
+
+ideal fn symbol(
+	name: Integer,
+	binding: Integer,
+	section: Integer,
+	address: Integer,
+	size: Integer,
+) -> list(Byte) {
 	little_endian(name, 4)
-		++ [Byte::from(GLOBAL_FUNCTION), 0]
+		++ [Byte::from(binding), 0]
 		++ little_endian(section, 2)
 		++ little_endian(address, 8)
 		++ little_endian(size, 8)
@@ -187,13 +204,15 @@ ideal fn symbols(object: Object) -> list(Byte) {
 	let bytes = zeros(SYMBOL);
 	let named = 1 + object.needed.len();
 	for i in 0..object.imports.len() {
-		bytes = bytes ++ symbol(string_at(object, named + i), 0, 0, 0);
+		bytes = bytes
+			++ symbol(string_at(object, named + i), binding(object, object.imports[i]), 0, 0, 0);
 	}
 	named = named + object.imports.len();
 	for i in 0..object.exports.len() {
 		bytes = bytes
 			++ symbol(
 				string_at(object, named + i),
+				GLOBAL_FUNCTION,
 				TEXT_SECTION,
 				code_address(object) + object.door * i,
 				object.door,

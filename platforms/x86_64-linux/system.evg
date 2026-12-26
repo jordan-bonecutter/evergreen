@@ -12,6 +12,9 @@ const CREATE = 0x241;
 const DIRECTORY = 0x10000;
 const HERE: Integer = -100;
 const CHILD_ENDED: Integer = 17;
+const CLOSE_ON_EXEC = 0x80000;
+const WOULD_BLOCK = 11;
+const INTERRUPTED = 4;
 
 fn stack_start() -> usize = register_op(initial_stack);
 
@@ -69,6 +72,10 @@ fn read(fd: isize, buffer: &mut array_head(u8 | shape(u8), n: ideal count), coun
 {
 	raw_read(fd, buffer, count)
 }
+
+fn read_bytes(fd: isize, buffer: &mut array_head(u8, n: ideal count), count: usize) -> isize
+	by {trustme}
+	= register_op(system_call(0), operands: [RDI, RSI, RDX], result: RAX, clobbers: [RCX, R11]);
 
 fn write(fd: isize, buffer: &array_head(u8, n: ideal count), count: usize) -> isize
 	by {trustme}
@@ -154,14 +161,58 @@ fn pwrite(fd: isize, buffer: &array_head(u8, n: ideal count), count: usize, offs
 		clobbers: [RCX, R11],
 	);
 
-fn pipe(ends: &mut array(i32, 2)) -> isize
+fn pipe2(ends: &mut array(i32, 2), flags: isize) -> isize
+	by {trustme}
+	= register_op(system_call(293), operands: [RDI, RSI], result: RAX, clobbers: [RCX, R11]);
+
+fn raw_execve(program: usize, arguments: usize, environment: usize) -> isize
+	= register_op(system_call(59), operands: [RDI, RSI, RDX], result: RAX, clobbers: [RCX, R11]);
+
+fn execve(
+	program: &const array_head(u8, n: ideal len),
+	len: usize,
+	arguments: &const array_head(usize, n: ideal count),
+	count: usize,
+	environment: Slice<Ended>,
+) -> isize
+	where 1 <= len && program[len - 1] == 0 && 1 <= count && arguments[count - 1] == 0
+	by {trustme}
+{
+	raw_execve(program as usize, arguments as usize, environment.data as usize)
+}
+
+fn duplicate_above(fd: isize, lowest: isize) -> isize
 	by {trustme}
 	= register_op(
-		mov_ri(RSI, 0) ++ system_call(293),
-		operands: [RDI],
+		mov_ri(RSI, 1030) ++ system_call(72),
+		operands: [RDI, RDX],
 		result: RAX,
 		clobbers: [RCX, R11, RSI],
 	);
+
+fn set_signal_mask(mask: &u64) -> isize
+	by {trustme}
+	= register_op(
+		mov_ri(RDI, 2) ++ mov_ri(RDX, 0) ++ mov_ri(R10, 8) ++ system_call(14),
+		operands: [RSI],
+		result: RAX,
+		clobbers: [RCX, R11, RDI, RDX, R10],
+	);
+
+fn raw_may_execute(path: usize) -> isize
+	= register_op(
+		mov_ri(RDI, HERE) ++ mov_ri(RDX, 1) ++ system_call(269),
+		operands: [RSI],
+		result: RAX,
+		clobbers: [RCX, R11, RDI, RDX],
+	);
+
+fn may_execute(path: &const array_head(u8, n: ideal len), len: usize) -> isize
+	where 1 <= len && path[len - 1] == 0
+	by {trustme}
+{
+	raw_may_execute(path as usize)
+}
 
 fn dup2(from: isize, to: isize) -> isize
 	by {trustme}
