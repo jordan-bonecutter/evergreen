@@ -1,0 +1,107 @@
+use std::env::argument;
+use std::fs::read_file;
+use std::io_error::IoError;
+use std::net::socket_addr::SocketAddr;
+use std::net::tcp_stream::TcpStream;
+use std::read::Read;
+use std::result::Result;
+use std::tls::client::Client;
+use std::tls::tls_error::TlsError;
+use std::write::Write;
+use std::x509::roots::Roots;
+
+const STALLED = 0x20000;
+
+type Stutter = struct {
+	stream: TcpStream;
+	turn: usize;
+};
+
+impl Stutter {
+	mut method& stalled() -> bool {
+		self.turn += 1;
+		self.turn % 2 == 1
+	}
+}
+
+impl Read for Stutter {
+	mut method& read(
+		into: &mut array_head(u8, n: ideal room),
+		room: usize,
+	) -> Result<usize, IoError> {
+		if self.stalled() {
+			return Result<usize, IoError>::Err(IoError { code: STALLED });
+		}
+		let piece: array(u8, 3) = [0; 3];
+		let most = room.min(3);
+		let got = self.stream.read(&mut piece[0..most], most);
+		if got is Err {
+			return got;
+		}
+		let count = got.unwrap().min(most);
+		for at in 0..count {
+			into[at] = piece[at];
+		}
+		Result<usize, IoError>::Ok(count)
+	}
+}
+
+impl Write for Stutter {
+	mut method& write(bytes: str) -> Result<usize, IoError> {
+		if self.stalled() {
+			return Result<usize, IoError>::Err(IoError { code: STALLED });
+		}
+		self.stream.write(bytes.slice(0, bytes.len.min(5)))
+	}
+}
+
+fn main() -> Result<(), String> {
+	let port = u16::parse(argument(1).or("0")).or(0);
+	let roots = Roots::from_pem(read_file(argument(2).or("")).or(String::new()).as_str());
+	let host = argument(3).or("localhost");
+	let stream = TcpStream::connect(SocketAddr::loopback(port));
+	if stream is Err {
+		return Result<(), String>::Err("connect: {stream.error()}");
+	}
+	let started = Client<Stutter>::start(Stutter { stream: stream.unwrap(), turn: 0 }, host);
+	if started is Err {
+		return Result<(), String>::Err("{started.error()}");
+	}
+	let client = started.unwrap();
+	let done = client.advance(&roots);
+	while done is Err && done.error().kind == TlsError::IO && done.error().code == STALLED {
+		done = client.advance(&roots);
+	}
+	if done is Err {
+		return Result<(), String>::Err("{done.error()}");
+	}
+	let request = "GET / HTTP/1.0\r\n\r\n";
+	let wrote = client.write(request);
+	while wrote is Err && wrote.error().code == STALLED {
+		wrote = client.write(request);
+	}
+	let flushed = client.flush();
+	while flushed is Err && flushed.error().code == STALLED {
+		flushed = client.flush();
+	}
+	let line = String::new();
+	let room: array(u8, 1) = [0];
+	let got = client.read(&mut room[0..1], 1);
+	while (got is Ok && got.unwrap() == 1 && room[0] != '\n')
+		|| (got is Err && got.error().code == STALLED)
+	{
+		if got is Ok {
+			line.push(room[0]);
+		}
+		got = client.read(&mut room[0..1], 1);
+	}
+	if got is Err {
+		return Result<(), String>::Err("reading failed");
+	}
+	let closed = client.close();
+	while closed is Err && closed.error().kind == TlsError::IO && closed.error().code == STALLED {
+		closed = client.close();
+	}
+	print("{line.as_str().trim()} with {client.suite()}, stuttering, closed {closed is Ok}\n");
+	Result<(), String>::Ok(())
+}

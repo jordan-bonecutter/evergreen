@@ -1,6 +1,10 @@
+use platform::epoll::NON_BLOCKING;
 use platform::epoll::NO_DELAY;
+use platform::epoll::SET_STATUS;
 use platform::epoll::TCP_LEVEL;
+use platform::epoll::fcntl;
 use platform::sockets::setsockopt;
+use platform::sockets::IN_PROGRESS;
 use std::async::context::Context;
 use std::buf_reader::BufReader;
 use std::epoll::watched::Watched;
@@ -9,6 +13,7 @@ use std::net::socket::Socket;
 use std::net::socket_addr::SocketAddr;
 use std::read::Read;
 use std::result::Result;
+use std::write::Write;
 
 type Stream = struct {
 	watched: Watched;
@@ -20,6 +25,25 @@ impl Stream {
 		let on: i32 = 1;
 		setsockopt(socket.descriptor, TCP_LEVEL, NO_DELAY, &on, 4);
 		Self { watched: Watched::of(socket), peer: peer }
+	}
+
+	fn connect(address: SocketAddr) -> Result<Stream, IoError> {
+		let made = Socket::stream();
+		if made is Err {
+			return Result<Stream, IoError>::Err(made.error());
+		}
+		let stream = Self::new(made.unwrap(), address);
+		let failed = IoError::check(
+			fcntl(stream.watched.socket.descriptor, SET_STATUS, NON_BLOCKING)
+		);
+		if failed.is_some() {
+			return Result<Stream, IoError>::Err(failed.unwrap());
+		}
+		failed = stream.watched.socket.connect(address);
+		if failed.is_some() && failed.unwrap().code != IN_PROGRESS {
+			return Result<Stream, IoError>::Err(failed.unwrap());
+		}
+		Result<Stream, IoError>::Ok(stream)
 	}
 
 	mut method& send(context: &mut Context, bytes: str) -> Option(Result<usize, IoError>) {
@@ -37,6 +61,12 @@ impl Read for Stream {
 		room: usize,
 	) -> Result<usize, IoError> {
 		self.watched.socket.receive(into, room)
+	}
+}
+
+impl Write for Stream {
+	mut method& write(bytes: str) -> Result<usize, IoError> {
+		self.watched.socket.send(bytes)
 	}
 }
 
