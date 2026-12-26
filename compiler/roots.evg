@@ -1,6 +1,7 @@
 use path::join;
 use path::parent;
 use path::real;
+use requirement::Requirement;
 
 type Roots = struct {
 	core: str;
@@ -12,6 +13,8 @@ type Roots = struct {
 	program: str;
 	library: bool;
 	alone: str;
+	required: Vec(Requirement);
+	cache: str;
 };
 
 impl Roots {
@@ -21,7 +24,26 @@ impl Roots {
 			|| !(under(self.core, path)
 				|| under(self.std, path)
 				|| under(self.machines, path)
-				|| under(self.platforms, path))
+				|| under(self.platforms, path)
+				|| self.fetched(path))
+	}
+
+	method& requirement(name: str) -> Option(Requirement) {
+		for i in 0..self.required.len {
+			if self.required.try_index(i).unwrap().name == name {
+				return Option(Requirement)::Some(*self.required.try_index(i).unwrap());
+			}
+		}
+		Option(Requirement)::None()
+	}
+
+	method& fetched(path: str) -> bool {
+		for i in 0..self.required.len {
+			if under(self.required.try_index(i).unwrap().folder(self.cache).as_str(), path) {
+				return true;
+			}
+		}
+		false
 	}
 
 	method& homed(path: str) -> str {

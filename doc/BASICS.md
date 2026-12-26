@@ -1155,7 +1155,22 @@ first, then the directory's module, then the prelude.
 
 `evergreen DIRECTORY` compiles `DIRECTORY/main.evg`. `evergreen mod init` starts
 a program in the current directory: it writes a `main.evg` whose `main` returns
-`Result<(), String>`, and refuses when one is already there.
+`Result<(), String>` and an empty `evg.mod`, each only when it is missing.
+
+Other people's modules come from git, as in Go. `evergreen get URL[@VERSION]`,
+run beside `evg.mod`, fetches the tree at that tag or commit (the remote's
+`HEAD` commit when none is given) into `$EVG_CACHE/mod/NAME@VERSION` (else
+`$XDG_CACHE_HOME/evg`, else `~/.cache/evg`), where NAME is the url's last part
+without `.git`. It writes the line `NAME URL VERSION` to `evg.mod`, replacing
+any line for NAME, and `NAME VERSION sha256:HEX` to `evg.sum`: HEX hashes the
+lines `HASH  PATH`, one per file outside `.git`, sorted by path, each HASH the
+sha256 of its file. A later fetch or cached copy of a version whose tree hashes
+differently is refused. A program then names the module by NAME: `use
+shapes::Square;`. A name is looked for in `core`, `std`, `machine`, `platform`
+and the program's own directory before `evg.mod`, so `get` refuses a NAME a
+folder or file beside `main.evg` already takes. Like `std`, a fetched module
+is checked only where the program reaches it. Versions are exact, and the
+requirements in a fetched module's own `evg.mod` are not followed yet.
 
 Items are `type Name = ...;`, `const NAME = ...;`, `fn`, `ideal fn` and
 `impl Name { ... }`. In running code `const PIECES: u8 = 200;` is a `u8`, as is
