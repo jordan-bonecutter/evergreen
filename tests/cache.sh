@@ -39,7 +39,7 @@ cache_setup() {
 	EVG_TEST_ID=$({
 		echo 1
 		cache_compiler "$2"
-		echo "windows=${EVG_WINDOWS-} online=${EVG_ONLINE-} audio=${EVG_AUDIO-}"
+		echo "windows=${EVG_WINDOWS-} online=${EVG_ONLINE-} audio=${EVG_AUDIO-} roots=${EVG_ROOT-}"
 	} | sha256sum | cut -c1-64)
 	export EVG_TEST_ID
 }
