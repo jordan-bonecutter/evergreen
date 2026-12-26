@@ -1,0 +1,45 @@
+use core::pe::executable;
+use machine::asm::*;
+use machine::cpu::*;
+use machine::machine::call;
+use machine::machine::load;
+use machine::machine::store;
+use machine::register::*;
+use platform::image::*;
+use platform::win64::*;
+
+const REFUSAL_OUTPUT: Integer = 0xFFFFFFF4;
+
+ideal fn refusal() -> list(Byte) {
+	let test = unfit();
+	if test.len() == 0 {
+		return [];
+	}
+	let message = "this program needs an " ++ NAME ++ " processor\n";
+	let handle = mov_ri(RCX, REFUSAL_OUTPUT)
+		++ imported_call(imported("GetStdHandle"), "w")
+		++ mov_rr(RCX, RAX);
+	let leave = mov_ri(R8, message.len())
+		++ mov_ri(R9, RUNTIME)
+		++ alu(XOR, R10, R10)
+		++ imported_call(imported("WriteFile"), "wwwww")
+		++ mov_ri(RCX, 1)
+		++ imported_call(imported("ExitProcess"), "w");
+	let complain = handle ++ lea_ahead(RDX, leave.len()) ++ leave ++ message;
+	test ++ alu(TEST, RAX, RAX) ++ jump_on(EQUAL, complain.len()) ++ complain
+}
+
+ideal fn start(main: Integer) -> list(Byte) {
+	let zero_result = alu_ri(SUB, RSP, 16) ++ alu(XOR, RAX, RAX) ++ store(RAX, RSP, 0, 8);
+	let prepare = alu_ri(AND, RSP, 0xFFFFFFF0) ++ refusal() ++ zero_result;
+	let finish = load(RCX, RSP, 0, 8) ++ imported_call(imported("ExitProcess"), "w");
+	prepare ++ call(main - prepare.len() - call(0).len()) ++ finish
+}
+
+ideal fn header(code_size: Integer) -> list(Byte) {
+	executable::header(IMAGE, code_size)
+}
+
+ideal fn trailer(code_size: Integer) -> list(Byte) {
+	executable::trailer(IMAGE, code_size)
+}

@@ -294,7 +294,11 @@ impl Proofs {
 			} else {
 				made.word(inst.number)
 			},
-			list: if call || kind == Inst::LITERAL || kind == Inst::IDEALIZE {
+			list: if call
+				|| kind == Inst::LITERAL
+				|| kind == Inst::IDEALIZE
+				|| (kind == Inst::NUMBER && inst.size != 0)
+			{
 				0
 			} else {
 				made.word(if cast { inst.list - self.casts } else { inst.list })
@@ -330,6 +334,11 @@ impl Proofs {
 		}
 		if call || kind == Inst::LITERAL || kind == Inst::DATA_ADDRESS || kind == Inst::BIND {
 			self.rest(lowering, borrows, inst, into);
+		}
+		if kind == Inst::NUMBER {
+			for i in 0..inst.size {
+				into.take(lowering.program.bytes.try_index(inst.list + i).unwrap().into_usize());
+			}
 		}
 	}
 
@@ -600,10 +609,7 @@ impl Proofs {
 			into.text(shown.as_str());
 		} else if value.kind == Value::NAMED {
 			return;
-		} else if value.kind == Value::INTEGER
-			|| value.kind == Value::BOOLEAN
-			|| value.kind == Value::UNIT
-		{
+		} else if value.is_integer() || value.kind == Value::BOOLEAN || value.kind == Value::UNIT {
 			let shown = String::new();
 			lowering.evaluator.show(value, &mut shown);
 			into.text(shown.as_str());

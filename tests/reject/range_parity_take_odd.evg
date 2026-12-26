@@ -1,0 +1,26 @@
+use platform::atomic::compare_and_swap;
+
+type Log = struct {
+	state: usize;
+	bytes: Volatile(array(u8, 16));
+} where {
+	fact published = consistent(self.bytes[0..self.state / 2]);
+	fact writing = self.state % 2 == 0 <=> inconsistent(self.bytes[self.state / 2..16]);
+};
+
+fn taken(log: &volatile Log, seen: usize) -> usize
+	where seen % 2 == 0 && seen / 2 < 16
+	ensures result == seen + 1 => consistent(log.bytes[seen / 2..16])
+{
+	update log.writing with {
+		consistent(log.bytes[log.state / 2..16]);
+	} by {
+		compare_and_swap(&log.state, seen + 1, seen + 2)
+	}
+}
+
+fn main() {
+	let empty: array(u8, 16) = [0; 16];
+	let log = Log { state: 0, bytes: empty };
+	print("{taken(&volatile log, 0)}\n");
+}

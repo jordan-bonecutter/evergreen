@@ -2,14 +2,18 @@ use message::Message;
 use std::ui::align::Align;
 use std::ui::app::App;
 use std::ui::axis::Axis;
+use std::ui::cap::Cap;
 use std::ui::colour::Colour;
 use std::ui::edges::Edges;
 use std::ui::event::Event;
 use std::ui::face::Face;
+use std::ui::fill::Fill;
 use std::ui::gradient::Gradient;
+use std::ui::join::Join;
 use std::ui::line::Line;
 use std::ui::node::Node;
 use std::ui::paint::Paint;
+use std::ui::path::Path;
 use std::ui::place::Place;
 use std::ui::text_style::TextStyle;
 
@@ -58,6 +62,57 @@ fn round<M: Copy>(label: String, message: M) -> Node<M> {
 		.on_click(message)
 }
 
+fn speeds<M: Copy>() -> Node<M> {
+	let blue = Paint::Solid(Colour::rgb(64, 160, 255));
+	let wave = Path::new()
+		.move_to(4.0, 20.0)
+		.cubic_to(12.0, 2.0, 24.0, 2.0, 30.0, 12.0)
+		.quad_to(36.0, 20.0, 42.0, 8.0)
+		.arc_to(1.0, 1.0, 0.0, false, true, 54.0, 8.0)
+		.line_to(60.0, 14.0);
+	let sail = Path::new()
+		.move_to(66.0, 19.0)
+		.line_to(80.0, 5.0)
+		.arc_to(8.0, 8.0, 0.0, false, false, 96.0, 13.0)
+		.close();
+	Node<M>::stack(
+		Place { across: Align::Start(), down: Align::Start() },
+		Vec<Node<M>>::new()
+			.with(Node<M>::stroke(wave, 3.0, blue).caps(Cap::Round()))
+			.with(Node<M>::stroke(sail, 2.0, blue)),
+	)
+}
+
+fn star<M: Copy>(x: f32, y: f32, rule: Fill) -> Node<M> {
+	let path = Path::new()
+		.move_to(x, y - 6.0)
+		.line_to(x + 3.5, y + 4.9)
+		.line_to(x - 5.7, y - 1.9)
+		.line_to(x + 5.7, y - 1.9)
+		.line_to(x - 3.5, y + 4.9)
+		.close();
+	Node<M>::fill(path, Paint::Solid(Colour::rgb(255, 196, 64))).rule(rule)
+}
+
+fn reach<M: Copy>() -> Node<M> {
+	let road = Path::new()
+		.move_to(4.0, 20.0)
+		.cubic_to(24.0, 20.0, 30.0, 4.0, 50.0, 8.0)
+		.quad_to(64.0, 11.0, 76.0, 4.0);
+	Node<M>::stack(
+		Place { across: Align::Start(), down: Align::Start() },
+		Vec<Node<M>>::new()
+			.with(star<M>(56.0, 15.0, Fill::NonZero()))
+			.with(star<M>(70.0, 15.0, Fill::EvenOdd()))
+			.with(
+				Node<M>::stroke(road, 3.0, Paint::Solid(Colour::rgb(120, 200, 140)))
+					.caps(Cap::Square())
+					.joins(Join::Bevel())
+					.dashed(8.0, 5.0)
+			),
+	)
+}
+
 fn card<M: Copy>(inside: Node<M>) -> Node<M> {
 	inside
 		.margin(Edges::all(12.0))
@@ -86,7 +141,7 @@ impl Dashboard {
 			.on_click(message)
 	}
 
-	method& gauge<M: Copy>(label: str, value: usize, unit: str) -> Node<M> {
+	method& gauge<M: Copy>(label: str, value: usize, unit: str, trace: Node<M>) -> Node<M> {
 		let reading = Node<M>::row(
 			Line { gap: 6.0, along: Align::Start(), across: Align::End() },
 			Vec<Node<M>>::new()
@@ -101,7 +156,8 @@ impl Dashboard {
 						},
 					)
 				)
-				.with(Node<M>::text("{unit}", lettering(18.0, Colour::rgb(160, 176, 200)))),
+				.with(Node<M>::text("{unit}", lettering(18.0, Colour::rgb(160, 176, 200))))
+				.with(trace),
 		);
 		card(
 			Node<M>::column(
@@ -163,8 +219,8 @@ impl Dashboard {
 		let side = Node<M>::column(
 			Line { gap: 12.0, along: Align::Start(), across: Align::Stretch() },
 			Vec<Node<M>>::new()
-				.with(self.gauge<M>("Speed", self.speed, "km/h"))
-				.with(self.gauge<M>("Range", 412, "km"))
+				.with(self.gauge<M>("Speed", self.speed, "km/h", speeds<M>()))
+				.with(self.gauge<M>("Range", 412, "km", reach<M>()))
 				.with(climate),
 		).width(260.0);
 		let header = Node<M>::row(

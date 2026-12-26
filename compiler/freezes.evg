@@ -1,0 +1,49 @@
+use frozen::Frozen;
+use inst::Inst;
+use shared_write::SharedWrite;
+
+type Freezes = struct {
+	reads: Vec(Frozen);
+	writes: Vec(SharedWrite);
+	owner: usize;
+	fact: str;
+	stated: usize;
+};
+
+impl Freezes {
+	fn new() -> Self {
+		Self {
+			reads: Vec(Frozen)::new(),
+			writes: Vec(SharedWrite)::new(),
+			owner: 0,
+			fact: "",
+			stated: 0,
+		}
+	}
+
+	method& mark(insts: &mut Vec(Inst)) {
+		for i in 0..insts.len {
+			let inst = insts[i];
+			if inst.kind == Inst::LOAD && inst.list != 0 {
+				insts[i].list = if self.holds(inst.list, inst.offset, inst.size) {
+					Inst::FROZEN_READ
+				} else {
+					0
+				};
+			}
+		}
+	}
+
+	method& holds(root: usize, offset: usize, size: usize) -> bool {
+		for i in 0..self.reads.len {
+			let read = self.reads[i];
+			if read.root == root
+				&& read.offset <= offset
+				&& offset + size <= read.offset + read.size
+			{
+				return true;
+			}
+		}
+		false
+	}
+}

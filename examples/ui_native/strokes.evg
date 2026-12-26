@@ -1,0 +1,525 @@
+use dashboard::Dashboard;
+use dashboard::Climate;
+use screen::Screen;
+use std::env::argument;
+use std::font::font::Font;
+use std::font::floor::floor;
+use std::fs::read_file;
+use std::io::write_all;
+use std::png::png::encode;
+use std::ui::align::Align;
+use std::ui::cap::Cap;
+use std::ui::colour::Colour;
+use std::ui::edges::Edges;
+use std::ui::face::Face;
+use std::ui::join::Join;
+use std::ui::native::faces::Faces;
+use std::ui::native::layout::STRAYED;
+use std::ui::native::loaded::Loaded;
+use std::ui::native::stage::MOST;
+use std::ui::node::Node;
+use std::ui::paint::Paint;
+use std::ui::path::Path;
+use std::ui::place::Place;
+use std::ui::text_style::TextStyle;
+
+type Html = Node<usize>;
+
+const START = Place { across: Align::Start(), down: Align::Start() };
+
+fn line(points: Vec<(f32, f32)>, width: f32, colour: Colour) -> Html {
+	Html::stroke(Path::polyline(points), width, Paint::Solid(colour))
+}
+
+fn zigzag(x: f32, y: f32) -> Vec<(f32, f32)> {
+	Vec<(f32, f32)>::new()
+		.with((x, y + 40.0))
+		.with((x + 30.0, y))
+		.with((x + 60.0, y + 40.0))
+		.with((x + 75.0, y))
+		.with((x + 80.0, y + 40.0))
+}
+
+fn wave(x: f32, y: f32, count: usize) -> Vec<(f32, f32)> {
+	let points = Vec<(f32, f32)>::new();
+	for at in 0..count {
+		let t = at.into_f32() / (count - 1).into_f32();
+		let bend = 4.0 * t * (1.0 - t);
+		points.push((x + 260.0 * t, y + 30.0 * bend * (1.0 - 2.0 * t)));
+	}
+	points
+}
+
+fn scene() -> Html {
+	let loop_points = Vec<(f32, f32)>::new()
+		.with((200.0, 70.0))
+		.with((280.0, 30.0))
+		.with((280.0, 70.0))
+		.with((200.0, 30.0));
+	Html::stack(
+		START,
+		Vec<Html>::new()
+			.with(line(zigzag(12.5, 12.0), 8.0, Colour::BLACK))
+			.with(
+				line(zigzag(112.5, 12.0), 8.0, Colour::rgb(200, 40, 40))
+					.caps(Cap::Round())
+					.joins(Join::Round())
+			)
+			.with(
+				line(zigzag(12.5, 82.0), 8.0, Colour::rgb(40, 120, 200))
+					.caps(Cap::Square())
+					.joins(Join::Bevel())
+			)
+			.with(line(loop_points, 10.0, Colour::rgba(0, 128, 0, 128)).caps(Cap::Round()))
+			.with(
+				line(wave(30.0, 160.0, 17), 5.0, Colour::rgb(230, 150, 0))
+					.caps(Cap::Round())
+					.dashed(14.0, 8.0)
+			)
+			.with(
+				line(Vec<(f32, f32)>::new().with((140.0, 110.0)), 10.0, Colour::BLACK).caps(
+					Cap::Round()
+				)
+			)
+			.with(
+				line(Vec<(f32, f32)>::new().with((165.0, 110.0)), 10.0, Colour::BLACK).caps(
+					Cap::Square()
+				)
+			)
+			.with(line(Vec<(f32, f32)>::new().with((190.0, 110.0)), 10.0, Colour::BLACK)),
+	)
+}
+
+fn tile(screen: &Screen) -> Vec<u8> {
+	let found = Vec<u8>::new();
+	let corners = &screen.batch.vertices;
+	if corners.len < 4 {
+		return found;
+	}
+	let size = screen.glyphs.atlas.size.into_f32();
+	let (top_left, bottom_right) = (corners[corners.len - 4], corners[corners.len - 1]);
+	let (x, y) = ((top_left.u * size).into_usize_trunc(), (top_left.v * size).into_usize_trunc());
+	let width = ((bottom_right.u - top_left.u) * size).into_usize_trunc();
+	let height = ((bottom_right.v - top_left.v) * size).into_usize_trunc();
+	for row in y..y + height {
+		for column in x..x + width {
+			found.push(
+				*screen.glyphs.atlas.alpha
+					.try_index(row * screen.glyphs.atlas.size + column)
+					.unwrap()
+			);
+		}
+	}
+	found
+}
+
+fn drawn(page: &Html, faces: &mut Faces) -> Screen {
+	let screen = Screen::new(400, 100);
+	screen.frame<usize>(page, faces);
+	screen
+}
+
+fn same_tile(a: &Html, b: &Html, faces: &mut Faces) -> bool {
+	let (first, second) = (tile(&drawn(a, faces)), tile(&drawn(b, faces)));
+	if first.len == 0 || first.len != second.len {
+		return false;
+	}
+	for at in 0..first.len {
+		if first[at] != *second.try_index(at).unwrap() {
+			return false;
+		}
+	}
+	true
+}
+
+fn union(faces: &mut Faces) {
+	let chain = Vec<(f32, f32)>::new();
+	for at in 0..21 {
+		chain.push((10.0 + 4.0 * at.into_f32(), 20.5));
+	}
+	let one = Vec<(f32, f32)>::new().with((10.0, 20.5)).with((90.0, 20.5));
+	print(
+		"a line through 21 collinear points is the line through its ends: {same_tile(&line(chain, 6.0, Colour::BLACK).caps(Cap::Round()), &line(one, 6.0, Colour::BLACK).caps(Cap::Round()), faces)}\n"
+	);
+	let screen = Screen::new(320, 200);
+	screen.frame<usize>(&scene(), faces);
+	let image = screen.picture();
+	let crossing = *image.bytes.try_index((50 * 320 + 240) * 4).unwrap();
+	let single = *image.bytes.try_index((50 * 320 + 280) * 4 + 1).unwrap();
+	let arm = *image.bytes.try_index((40 * 320 + 220) * 4).unwrap();
+	print(
+		"half-green loop: red {crossing} where it crosses itself, {arm} on one arm, green {single} on its side\n"
+	);
+}
+
+fn miter(faces: &mut Faces) {
+	let open = Vec<(f32, f32)>::new().with((10.0, 60.0)).with((40.0, 20.0)).with((70.0, 60.0));
+	let sharp = Vec<(f32, f32)>::new().with((30.0, 60.0)).with((40.0, 20.0)).with((50.0, 60.0));
+	let open_miter = tile(&drawn(&line(open.copy(), 8.0, Colour::BLACK), faces)).len;
+	let open_bevel = tile(&drawn(&line(open, 8.0, Colour::BLACK).joins(Join::Bevel()), faces)).len;
+	print("a 74 degree corner: miter tile {open_miter} texels, bevel {open_bevel}\n");
+	print(
+		"a 28 degree corner, past the miter limit of 4: the miter is the bevel: {same_tile(&line(sharp.copy(), 8.0, Colour::BLACK), &line(sharp, 8.0, Colour::BLACK).joins(Join::Bevel()), faces)}\n"
+	);
+}
+
+fn degenerate(label: str, page: Html, faces: &mut Faces) {
+	let screen = drawn(&Html::stack(START, Vec<Html>::new().with(page)), faces);
+	let placed = screen.layout.boxes.try_index(1).unwrap();
+	print(
+		"{label}: {screen.batch.vertices.len / 4} quads, box {placed.rect.width}x{placed.rect.height}\n"
+	);
+}
+
+fn degenerates(faces: &mut Faces) {
+	let dot = Vec<(f32, f32)>::new().with((20.0, 20.0));
+	let doubled = Vec<(f32, f32)>::new()
+		.with((20.0, 20.0))
+		.with((20.0, 20.0))
+		.with((60.0, 20.0))
+		.with((60.0, 20.0));
+	let plain = Vec<(f32, f32)>::new().with((20.0, 20.0)).with((60.0, 20.0));
+	degenerate(
+		"no points",
+		line(Vec<(f32, f32)>::new(), 4.0, Colour::BLACK).caps(Cap::Round()),
+		faces,
+	);
+	degenerate("one point, butt", line(dot.copy(), 4.0, Colour::BLACK), faces);
+	degenerate("one point, round", line(dot.copy(), 4.0, Colour::BLACK).caps(Cap::Round()), faces);
+	degenerate(
+		"one point, square",
+		line(dot.copy(), 4.0, Colour::BLACK).caps(Cap::Square()),
+		faces,
+	);
+	degenerate("width 0", line(plain.copy(), 0.0, Colour::BLACK), faces);
+	degenerate("width -2", line(plain.copy(), -2.0, Colour::BLACK), faces);
+	degenerate(
+		"5000 units long",
+		line(Vec<(f32, f32)>::new().with((0.0, 20.0)).with((5000.0, 20.0)), 4.0, Colour::BLACK),
+		faces,
+	);
+	degenerate("two points", line(plain.copy(), 4.0, Colour::BLACK), faces);
+	print(
+		"repeated points dropped: {same_tile(&line(doubled, 4.0, Colour::BLACK).joins(Join::Round()), &line(plain.copy(), 4.0, Colour::BLACK), faces)}\n"
+	);
+	print(
+		"a dash of 0 draws as solid: {same_tile(&line(plain.copy(), 4.0, Colour::BLACK).dashed(0.0, 3.0), &line(plain, 4.0, Colour::BLACK), faces)}\n"
+	);
+}
+
+fn guides(steer: f32) -> Html {
+	let layers = Vec<Html>::new();
+	layers.push(
+		Html::text(
+			"REVERSE 0123456789".into_string(),
+			TextStyle { face: Face::PLATFORM, size: 20.0, colour: Colour::WHITE, tracking: 0.0 },
+		)
+	);
+	let sides: array(f32, 2) = [-1.0, 1.0];
+	for band in 0..3 {
+		for at in 0..2 {
+			let points = Vec<(f32, f32)>::new();
+			for step in 0..16 {
+				let y = 0.98 - 0.16 * band.into_f32() - 0.01 * step.into_f32();
+				let fall = (1.0 - y) / 0.55;
+				points.push(
+					(
+						400.0 + sides[at] * 272.0 * (y - 0.45) / 0.55 + steer * 400.0 * fall * fall,
+						480.0 * y,
+					)
+				);
+			}
+			layers.push(line(points, 6.0, Colour::rgb(255, 64, 64)).caps(Cap::Round()));
+		}
+	}
+	Html::stack(START, layers)
+}
+
+fn sweep(faces: &mut Faces) {
+	let screen = Screen::new(800, 480);
+	let largest: usize = 0;
+	let again: usize = 0;
+	let evictions: usize = 0;
+	let uploaded: usize = 0;
+	let held: usize = 0;
+	let frames: usize = 600;
+	for frame in 0..frames {
+		let steer = 0.3 * (frame % 200).into_f32() / 200.0 - 0.15;
+		screen.frame<usize>(&guides(steer), faces);
+		let atlas = &mut screen.glyphs.atlas;
+		largest = largest.max(atlas.size);
+		let dirty = atlas.take_dirty();
+		if frame > 0 && dirty is Some && dirty.unwrap().top < atlas.bottom {
+			again += 1;
+		}
+		let now = screen.glyphs.paths.len();
+		if now < held {
+			evictions += 1;
+			if dirty is Some && dirty.unwrap().bottom == screen.glyphs.atlas.size {
+				uploaded += 1;
+			}
+		}
+		held = now;
+	}
+	print(
+		"{frames} frames of 6 guides bent by steering: the atlas at most {largest} wide, {screen.glyphs.paths.len()} stroke tiles held, glyph rows written again in {again} frames, {screen.batch.vertices.len / 4} quads in the last\n"
+	);
+	print(
+		"{evictions} evictions of the stroke region, {uploaded} of them uploaded down to the atlas's last row\n"
+	);
+}
+
+fn fnv(bytes: &Vec<u8>, from: usize, to: usize) -> i64 {
+	let value: u64 = 2166136261;
+	for at in from..to {
+		value = ((value ^ (*bytes.try_index(at).unwrap()).into_u64()) * 16777619) & 0xFFFFFFFF;
+	}
+	(value & 0x7FFFFFFF).into_i64() - if value >= 0x80000000 { 0x80000000 } else { 0 }
+}
+
+fn uploaded(faces: &mut Faces) {
+	let screen = Screen::new(800, 480);
+	screen.glyphs.atlas.take_dirty();
+	screen.frame<usize>(
+		&Dashboard { chosen: 1, climate: Climate { degrees: 21 }, speed: 88 }
+			.view()
+			.map(fn(message: dashboard::Message) -> usize { 0 }),
+		faces,
+	);
+	let atlas = &mut screen.glyphs.atlas;
+	let band = atlas.take_dirty().unwrap();
+	print(
+		"the dashboard's first atlas upload: rows {band.top} to {band.bottom}, {fnv(&atlas.alpha, band.top * atlas.size, band.bottom * atlas.size)}\n"
+	);
+}
+
+fn covered(page: &Html, x: usize, y: usize, faces: &mut Faces) -> u8 {
+	let screen = Screen::new(80, 80);
+	screen.frame<usize>(page, faces);
+	255 - *screen.picture().bytes.try_index((y * 80 + x) * 4).unwrap()
+}
+
+fn turns(faces: &mut Faces) {
+	let right = Vec<(f32, f32)>::new().with((10.0, 40.0)).with((40.0, 40.0)).with((40.0, 70.0));
+	let left = Vec<(f32, f32)>::new().with((10.0, 40.0)).with((40.0, 40.0)).with((40.0, 10.0));
+	print(
+		"a right turn's outer corner at 43,36: miter {covered(&line(right.copy(), 8.0, Colour::BLACK), 43, 36, faces)}, bevel {covered(&line(right.copy(), 8.0, Colour::BLACK).joins(Join::Bevel()), 43, 36, faces)}\n"
+	);
+	print(
+		"a left turn's outer corner at 43,43: miter {covered(&line(left.copy(), 8.0, Colour::BLACK), 43, 43, faces)}, bevel {covered(&line(left.copy(), 8.0, Colour::BLACK).joins(Join::Bevel()), 43, 43, faces)}\n"
+	);
+}
+
+fn sliver(faces: &mut Faces) {
+	let bent = Vec<(f32, f32)>::new().with((4.0, 20.0)).with((316.5, 32.5)).with((326.5, 42.5));
+	let straight = Vec<(f32, f32)>::new().with((4.0, 20.0)).with((316.5, 32.5));
+	print(
+		"a dash ending 0.0001 pixels past a corner ends at the corner: {same_tile(&line(bent, 6.0, Colour::BLACK).caps(Cap::Square()).dashed(312.75, 20.0), &line(straight, 6.0, Colour::BLACK).caps(Cap::Square()), faces)}\n"
+	);
+}
+
+fn thin(faces: &mut Faces) {
+	let plain = Vec<(f32, f32)>::new().with((20.0, 20.5)).with((60.0, 20.5));
+	degenerate("width 0.5", line(plain.copy(), 0.5, Colour::BLACK), faces);
+	degenerate(
+		"width 0.125, a quarter pixel once rounded",
+		line(plain.copy(), 0.125, Colour::BLACK),
+		faces,
+	);
+	degenerate("width 0.1, rounded to 0", line(plain, 0.1, Colour::BLACK), faces);
+}
+
+fn largest(faces: &mut Faces) {
+	let spans: array(f32, 2) = [4095.0, 4096.0];
+	for at in 0..2 {
+		let screen = Screen::new(120, 80);
+		let points = Vec<(f32, f32)>::new().with((0.0, 20.0)).with((spans[at], 20.0));
+		screen.frame<usize>(&line(points, 4.0, Colour::BLACK), faces);
+		print(
+			"a line {spans[at]} pixels long, 4 wide: {screen.batch.vertices.len / 4} quads, atlas {screen.glyphs.atlas.size}\n"
+		);
+	}
+}
+
+fn tall(label: str, stroke: Html, texted: bool, faces: &mut Faces) {
+	tall_ordered(label, stroke, texted, false, faces);
+}
+
+fn tall_ordered(label: str, stroke: Html, texted: bool, first: bool, faces: &mut Faces) {
+	let words = Html::text(
+		"Ag".into_string(),
+		TextStyle { face: Face::PLATFORM, size: 20.0, colour: Colour::BLACK, tracking: 0.0 },
+	);
+	let children = Vec<Html>::new();
+	if first {
+		children.push(stroke);
+		children.push(words);
+	} else {
+		if texted {
+			children.push(words);
+		}
+		children.push(stroke);
+	}
+	let page = Html::stack(START, children);
+	let screen = Screen::new(120, 80);
+	screen.layout.run<usize>(&page, faces, 120.0, 80.0);
+	screen.list.build<usize>(&page, &screen.layout, faces);
+	let whole = screen.batch.build(&screen.list, faces, &mut screen.glyphs, 120.0, 80.0, 1.0, MOST);
+	let text = if !texted {
+		""
+	} else if first {
+		", drawn before a line of text"
+	} else {
+		", under a line of text"
+	};
+	print(
+		"{label}{text}: {screen.batch.vertices.len / 4} quads, atlas {screen.glyphs.atlas.size}, whole {whole}\n"
+	);
+}
+
+fn upright(top: f32, bottom: f32, width: f32) -> Html {
+	line(Vec<(f32, f32)>::new().with((10.0, top)).with((10.0, bottom)), width, Colour::BLACK).caps(
+		Cap::Square()
+	)
+}
+
+fn corner(bottom: f32) -> Html {
+	line(
+		Vec<(f32, f32)>::new().with((40.0, 1.0)).with((10.0, 1.0)).with((10.0, bottom)),
+		2.0,
+		Colour::BLACK,
+	)
+}
+
+fn tallest(faces: &mut Faces) {
+	tall(
+		"a 0.25-wide square-capped line 4092 tall, a tile 4094 tall",
+		upright(0.0, 4092.0, 0.25),
+		false,
+		faces,
+	);
+	tall(
+		"a 2-wide square-capped line from 1 to 4091, a tile 4092 tall",
+		upright(1.0, 4091.0, 2.0),
+		false,
+		faces,
+	);
+	tall(
+		"a 2-wide square-capped line from 1 to 4092, a tile 4093 tall",
+		upright(1.0, 4092.0, 2.0),
+		false,
+		faces,
+	);
+	tall(
+		"a 2-wide square-capped line from 1 to 4091, a tile 4092 tall",
+		upright(1.0, 4091.0, 2.0),
+		true,
+		faces,
+	);
+	tall(
+		"a 2-wide square-capped line from 1 to 4059, a tile 4060 tall",
+		upright(1.0, 4059.0, 2.0),
+		true,
+		faces,
+	);
+	tall("a mitered corner at 1 down to 4092, a tile 4092 tall", corner(4092.0), false, faces);
+	tall("a mitered corner at 1 down to 4093, a tile 4093 tall", corner(4093.0), false, faces);
+	tall("a mitered corner at 1 down to 4059, a tile 4059 tall", corner(4059.0), true, faces);
+	tall(
+		"a 2-wide square-capped line from 1 to 4060, a tile 4061 tall",
+		upright(1.0, 4060.0, 2.0),
+		true,
+		faces,
+	);
+}
+
+fn first(faces: &mut Faces) {
+	tall_ordered(
+		"a 2-wide square-capped line from 1 to 4059, a tile 4060 tall",
+		upright(1.0, 4059.0, 2.0),
+		true,
+		true,
+		faces,
+	);
+	tall_ordered(
+		"a 2-wide square-capped line from 1 to 4060, a tile 4061 tall",
+		upright(1.0, 4060.0, 2.0),
+		true,
+		true,
+		faces,
+	);
+}
+
+fn overflow(faces: &mut Faces) {
+	let screen = Screen::new(800, 480);
+	screen.frame<usize>(&guides(0.0), faces);
+	screen.glyphs.atlas.take_dirty();
+	let wide = Vec<Html>::new();
+	for at in 0..3 {
+		let y = 20.0 + 150.0 * at.into_f32();
+		wide.push(
+			line(
+				Vec<(f32, f32)>::new()
+					.with((10.0, y))
+					.with((700.0, y + 120.0))
+					.with((10.0, y + 140.0)),
+				8.0,
+				Colour::BLACK,
+			)
+		);
+	}
+	screen.frame<usize>(&Html::stack(START, wide), faces);
+	let band = screen.glyphs.atlas.take_dirty().unwrap();
+	print(
+		"three strokes too big for the stroke region: atlas {screen.glyphs.atlas.size}, {screen.glyphs.paths.len()} stroke tiles held, {screen.batch.vertices.len / 4} quads, rows {band.top} to {band.bottom} uploaded\n"
+	);
+}
+
+fn whole(faces: &mut Faces) {
+	let screen = Screen::scaled(480, 300, 1.5);
+	screen.frame<usize>(&scene().offset(0.3, 0.7), faces);
+	let whole = true;
+	for corner in screen.batch.vertices.iter() {
+		whole = whole && corner.x == floor(corner.x) && corner.y == floor(corner.y);
+	}
+	print("every stroke quad at scale 1.5, moved 0.3 by 0.7, on whole pixels: {whole}\n");
+}
+
+fn stray(faces: &mut Faces) {
+	let screen = Screen::new(120, 80);
+	let page = Html::text(
+		"no stroke".into_string(),
+		TextStyle { face: Face::PLATFORM, size: 12.0, colour: Colour::BLACK, tracking: 0.0 },
+	)
+		.caps(Cap::Round())
+		.margin(Edges::all(2.0));
+	screen.frame<usize>(&page, faces);
+	let first = screen.layout.untold() & STRAYED != 0;
+	screen.frame<usize>(&page, faces);
+	print("caps on a text is told once: {first}, then {screen.layout.untold() & STRAYED != 0}\n");
+}
+
+fn main() {
+	let file = read_file("LiberationSans-Regular.ttf").expect("the font is beside the program");
+	let faces = Faces::new(Font::parse(file).expect("the font parses"), Vec<Loaded>::new());
+	if argument(1).is_some() {
+		let screen = Screen::new(320, 200);
+		screen.frame<usize>(&scene(), &mut faces);
+		write_all(1, encode(&screen.picture()).expect("a PNG").as_str());
+		return;
+	}
+	union(&mut faces);
+	miter(&mut faces);
+	degenerates(&mut faces);
+	turns(&mut faces);
+	sliver(&mut faces);
+	thin(&mut faces);
+	largest(&mut faces);
+	tallest(&mut faces);
+	first(&mut faces);
+	overflow(&mut faces);
+	whole(&mut faces);
+	stray(&mut faces);
+	sweep(&mut faces);
+	uploaded(&mut faces);
+}
