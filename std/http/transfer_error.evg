@@ -1,10 +1,12 @@
 use std::http::http_error::HttpError;
 use std::io_error::IoError;
+use std::tls::tls_error::TlsError;
 use std::url::url_error::UrlError;
 
 type TransferError = struct {
 	kind: usize;
 	code: usize;
+	detail: usize;
 };
 
 impl TransferError {
@@ -12,21 +14,34 @@ impl TransferError {
 	const UNSUPPORTED = 1;
 	const IO = 2;
 	const HTTP = 3;
+	const TLS = 4;
+	const NO_ADDRESS = 5;
 
 	fn url(error: UrlError) -> Self {
-		Self { kind: Self::URL, code: error.kind }
+		Self { kind: Self::URL, code: error.kind, detail: 0 }
 	}
 
 	fn unsupported() -> Self {
-		Self { kind: Self::UNSUPPORTED, code: 0 }
+		Self { kind: Self::UNSUPPORTED, code: 0, detail: 0 }
+	}
+
+	fn no_address() -> Self {
+		Self { kind: Self::NO_ADDRESS, code: 0, detail: 0 }
 	}
 
 	fn io(error: IoError) -> Self {
-		Self { kind: Self::IO, code: error.code }
+		Self { kind: Self::IO, code: error.code, detail: 0 }
 	}
 
 	fn http(error: HttpError) -> Self {
-		Self { kind: Self::HTTP, code: error.kind }
+		Self { kind: Self::HTTP, code: error.kind, detail: 0 }
+	}
+
+	fn tls(error: TlsError) -> Self {
+		if error.kind == TlsError::IO {
+			return Self { kind: Self::IO, code: error.code, detail: 0 };
+		}
+		Self { kind: Self::TLS, code: error.kind, detail: error.code }
 	}
 
 	method& format(to: &mut String) {
@@ -34,6 +49,10 @@ impl TransferError {
 			to.push_str(UrlError { kind: self.code }.describe());
 		} else if self.kind == Self::IO {
 			to.push_str("system error {self.code}".as_str());
+		} else if self.kind == Self::NO_ADDRESS {
+			to.push_str("the host name has no IPv4 address");
+		} else if self.kind == Self::TLS {
+			TlsError { kind: self.code, code: self.detail }.format(to);
 		} else if self.kind == Self::HTTP {
 			to.push_str(HttpError { kind: self.code }.describe());
 		} else {

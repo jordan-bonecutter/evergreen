@@ -5,7 +5,7 @@ compiler=${1:?usage: check.sh path/to/evergreen-compiler}
 work=$(mktemp -d)
 server=
 trap '[ -n "$server" ] && kill "$server" 2>/dev/null; rm -rf "$work"' EXIT
-for program in loopback fetch; do
+for program in loopback stutter fetch; do
 	(cd "$here" && "$compiler" "$program.evg" ${CHECK:+--check} -o "$work/$program")
 done
 failed=0
@@ -30,6 +30,7 @@ if command -v openssl > /dev/null; then
 	attempt() {
 		local wanted=$1 key=$2 roots=$3 host=$4
 		shift 4
+		local runner=${runner:-loopback}
 		local port=$((20000 + RANDOM % 20000))
 		openssl s_server -quiet -accept "127.0.0.1:$port" -cert "$key.pem" -key "$key.key" -www "$@" \
 			> /dev/null 2>&1 &
@@ -39,12 +40,12 @@ if command -v openssl > /dev/null; then
 			sleep 0.1
 		done
 		local got
-		got=$(timeout 20 "$work/loopback" "$port" "$roots" "$host" 2>&1 || true)
+		got=$(timeout 20 "$work/$runner" "$port" "$roots" "$host" 2>&1 || true)
 		kill "$server" 2> /dev/null || true
 		wait "$server" 2> /dev/null || true
 		server=
 		if [ "$got" = "$wanted" ]; then
-			echo "tls ok: $key $*: $got"
+			echo "tls ok: $runner $key $*: $got"
 		else
 			echo "FAIL tls $key $*: wanted '$wanted', got '$got'"
 			failed=1
@@ -62,6 +63,13 @@ if command -v openssl > /dev/null; then
 	attempt "the certificate is not for this host name" p256 ca.pem otherhost
 	attempt "the certificate chain does not lead to a trusted root" p256 stranger.pem localhost
 	attempt "the server sent an alert (70)" p256 ca.pem localhost -tls1_2
+	stuttered=", stuttering, closed true"
+	runner=stutter attempt "$ok TLS_AES_128_GCM_SHA256$stuttered" rsa ca.pem localhost
+	runner=stutter attempt "$ok TLS_CHACHA20_POLY1305_SHA256$stuttered" ed25519 ca.pem localhost -ciphersuites TLS_CHACHA20_POLY1305_SHA256
+	runner=stutter attempt "$ok TLS_AES_128_GCM_SHA256$stuttered" p256 ca.pem localhost -stateless
+	runner=stutter attempt "$ok TLS_AES_128_GCM_SHA256$stuttered" rsa ca.pem localhost -verify 1
+	runner=stutter attempt "the server sent an alert (40)" p256 ca.pem localhost -groups P-256
+	runner=stutter attempt "the certificate chain does not lead to a trusted root" p256 stranger.pem localhost
 	cd "$here"
 else
 	echo "tls loopback skipped: no openssl"
