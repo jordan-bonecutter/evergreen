@@ -1064,7 +1064,10 @@ two files declaring one name are refused. A file holding `fn main` stays out of
 its directory's module; it is a program made of itself and every other file
 there. `use` lines belong to their own file. `use std::time::Date;` names an
 item of a directory's module; while the tree moves over, a file is also still a
-module, so `use std::time::date::Date;` names the same item.
+module, so `use std::time::date::Date;` names the same item. A file hides a
+same-named item of its directory (`std::http::fetch` is the file `fetch.evg`),
+so `std/str/text.evg` holds `str` and `std/utf8/view.evg` holds `utf8`. A
+directory's module offers its items, not its files' `use`s.
 `use std::image::image::Image as Bitmap;` binds the item as `Bitmap` in this
 file and not as `Image`; `Bitmap` is `Image`, the same type, and a module
 renames the same way (`use std::image as pictures;`). Paths start at

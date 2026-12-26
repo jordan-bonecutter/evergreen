@@ -7,12 +7,12 @@ EVG=${EVG:-build/stage2}
 WIDE='/std/jpeg/(colour32|packing|ycc32)\.evg$'
 JNI='/std/jni/(arguments|arrival|attachment|doors|env|field|frame|global|local|method|returned|value|vm)\.evg$'
 ACTIVITY='/platforms/android/[a-z_]+\.evg$'
-LINUX='/std/(net|epoll|http|wayland|audio/pulse|process)/|/std/tls/(connect|handshaking)\.evg$|/std/((mapped|shared)_memory|segment)\.evg$|/std/web/serve\.evg$'
-STATIC='/std/(sync|region)/|/std/thread\.evg$'
-WEB='/std/(ui|html|download)/|/std/(fetch|event_field)\.evg$'
+LINUX='/std/(net|epoll|http|wayland|audio/pulse|process)/|/std/tls/(connect|handshaking)\.evg$|/std/mapped_memory/|/std/(shared_memory|segment)\.evg$|/std/web/serve\.evg$'
+STATIC='/std/(sync|region)/|/std/thread/'
+WEB='/std/(ui|html|download|event_field)/|/std/fetch\.evg$'
 OBJC='/std/objc/'
 X11='/std/(ui/)?x11/|/std/segment\.evg$'
-METAL='/std/(env|fs)\.evg$|/std/(tls|x509)/|/std/time/(timestamp|offset_date_time)\.evg$'
+METAL='/std/(env|fs)/|/std/(tls|x509)/|/std/time/(timestamp|offset_date_time)\.evg$'
 narrowest() {
 	local path=$1
 	while [ -d "$PWD/platforms/$path" ]; do
@@ -45,14 +45,14 @@ library x86_64/shared android/x86_64/shared/native_activity "$X11|$WEB|$WIDE|$ST
 library x86_64 x86_64-pc "$X11|$WEB|$JNI|$LINUX|$WIDE|$METAL|$OBJC"
 library x86_64 x86_64-pc/uefi "$X11|$WEB|$JNI|$LINUX|$WIDE|$METAL|$OBJC"
 library wasm32 wasm32-wasi "$X11|$WEB|$JNI|$LINUX|$WIDE|$STATIC|$OBJC"
-library wasm32 wasm32-web "$X11|/std/(env|fs)\.evg$|/std/x509/system_roots\.evg$|/std/ui/(android|ios|wayland)/|$JNI|$LINUX|$WIDE|$STATIC|$OBJC"
+library wasm32 wasm32-web "$X11|/std/(env|fs)/|/std/x509/system_roots\.evg$|/std/ui/(android|ios|wayland)/|$JNI|$LINUX|$WIDE|$STATIC|$OBJC"
 library aarch64/shared ios/aarch64 "$X11|$WEB|$JNI|$LINUX|$WIDE|$STATIC"
 cached library/option_reference -- "$EVG" --library --root "$PWD" --machine x86_64 --platform x86_64-linux tests/library/option_reference.evg
 untyped() {
 	root=build/untyped
 	rm -rf "$root" && mkdir -p "$root" && cp -r core std machines platforms "$root" || return 1
-	sed -i 's/^\tlet filled: usize = 0;/\tlet filled = 0;/' "$root/std/random.evg" || return 1
-	wanted="$root/std/random.evg:4:15: this number needs a type, as in \`let x: u64 = 1;\`, needed by \`fill_random\` called at tests/library/untyped.evg:5:13"
+	sed -i 's/^\tlet filled: usize = 0;/\tlet filled = 0;/' "$root/std/random/random.evg" || return 1
+	wanted="$root/std/random/random.evg:4:15: this number needs a type, as in \`let x: u64 = 1;\`, needed by \`fill_random\` called at tests/library/untyped.evg:5:13"
 	if [ "$("$EVG" --root "$root" tests/library/untyped.evg -o build/untyped/out 2>&1)" != "$wanted" ]; then
 		echo "FAIL library/untyped: a number without a type in the library is not reported where it stands"
 		return 1
