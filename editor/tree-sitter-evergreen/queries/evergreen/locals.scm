@@ -41,9 +41,14 @@
 (const_declaration
   name: (identifier) @local.definition.constant)
 
-(use_path
-  (identifier) @local.definition.import
-  .)
+(use_declaration
+  path: (use_path
+    (identifier) @local.definition.import
+    .)
+  !alias)
+
+(use_declaration
+  alias: (identifier) @local.definition.import)
 
 ; References
 

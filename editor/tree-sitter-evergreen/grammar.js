@@ -280,7 +280,14 @@ module.exports = grammar({
       $.function_declaration,
     ),
 
-    use_declaration: ($) => seq('use', field('path', $.use_path), ';'),
+    // `use a::b::Item as Local;` binds the item under `Local` only. This
+    // `as` follows a path, never a value, so it is not the cast.
+    use_declaration: ($) => seq(
+      'use',
+      field('path', $.use_path),
+      optional(seq('as', field('alias', $.identifier))),
+      ';',
+    ),
 
     use_path: ($) => seq(
       $.identifier,

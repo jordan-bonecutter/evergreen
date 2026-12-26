@@ -1064,7 +1064,10 @@ two files declaring one name are refused. A file holding `fn main` stays out of
 its directory's module; it is a program made of itself and every other file
 there. `use` lines belong to their own file. `use std::time::Date;` names an
 item of a directory's module; while the tree moves over, a file is also still a
-module, so `use std::time::date::Date;` names the same item. Paths start at
+module, so `use std::time::date::Date;` names the same item.
+`use std::image::image::Image as Bitmap;` binds the item as `Bitmap` in this
+file and not as `Image`; `Bitmap` is `Image`, the same type, and a module
+renames the same way (`use std::image as pictures;`). Paths start at
 `core`, `std`, `machine`, `platform`, or else at the program's own directory;
 under `machine` and `platform` a narrower directory's file replaces the broader
 one of the same name before the module forms. Everything in

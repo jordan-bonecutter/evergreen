@@ -192,6 +192,9 @@
   "is"
 ] @keyword.operator
 
+(use_declaration
+  "as" @keyword.import)
+
 (variant
   name: (identifier) @constructor)
 
