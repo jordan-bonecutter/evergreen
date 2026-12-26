@@ -5,9 +5,10 @@ everywhere: the tree is laid out, turned into a display list, batched into
 triangles and drawn by the same GLES renderer, natively on a GLES2 device
 such as a car's head unit and on the web into one WebGL2 `<canvas>`.
 
-A page drawn by `std::ui` on the web is pixels: it has **no selectable
-text** and **no screen reader support**, and nothing in it can be found,
-translated or filled in by the browser. Documents and forms, whose text,
+A page drawn by `std::ui` on the web is pixels: its text is selected only
+inside `.selectable` (Selectable text) and **never reaches the browser's
+clipboard**, it has **no screen reader support**, and nothing in it can be
+found, translated or filled in by the browser. Documents and forms, whose text,
 inputs and accessibility are the browser's, are written with `std::html`
 instead; see `doc/HTML.md`. Text input (through a hidden `<input>`) and an
 accessibility tree are planned, not built.
@@ -140,6 +141,7 @@ is compiled with `instantiateStreaming`, falling back to `instantiate`.
 | `empty()` | an empty stack: nothing drawn, no size of its own, for a spacer (`.width(8.0)`, `.grow()`) or a box that is only its background |
 | `.margin(edges)`, `.width(units)`, `.height(units)`, `.grow()`, `.background(paint)`, `.rounded(paint, radius)`, `.clip()`, `.clip_rounded(radius)`, `.offset(x, y)`, `.opacity(o)`, `.mask(mask)`, `.fade(edges)` | a new element around this one; see Elements and Masks |
 | `.masked_by(node)` | this node with its alpha multiplied by what `node` draws, each pixel; see Masked by a node |
+| `.selectable(colour)` | the texts inside can be selected with the pointer, highlighted in `colour` (`Colour::SELECTION` is a translucent blue); see Selectable text |
 | `.on(kind, message)`, `.on_click(message)` | the message for an event, an `On` (below) |
 | `.on_drag(axis, message)` | the message for each phase of a drag along `Axis::Row()` or `Axis::Column()`; see Gestures |
 | `.on_hold(after, message)` | the message once a press has stayed still for `after`, a `Milliseconds` |
@@ -530,6 +532,7 @@ it needs. `Node<M>`'s `body` is one of:
 | `Opacity` | 0 to 1, one inside | drawn at that alpha: natively multiplied into each of its quads, so where two overlap the lower shows through, unlike CSS, which fades the drawn group |
 | `Mask` | a `Mask`, one inside | the box it is given; what is drawn in it, its background included, is multiplied by the mask's alpha at each pixel (Masks) |
 | `MaskedBy` | the mask, a `Node`, and one inside | the inside's; the mask is laid out in that box too, drawn offscreen and never hit, and what the inside draws is multiplied by its alpha (Masked by a node) |
+| `Selectable` | the highlight's `Colour`, one inside | the inside's; the texts inside can be selected (Selectable text). Like `MaskedBy` it joins nothing |
 
 The shorthands are `Edges::all(x)`, `top(x)`, `bottom(x)`, `left(x)`,
 `right(x)`, `vertical(x)` (top and bottom) and `horizontal(x)` (left and
@@ -1290,6 +1293,53 @@ and only the topmost child with a handler under the point is looked into
 `layout.hit<M>(&page, x, y, On::Click())` is the last of them that handles
 the event, with an `Event` whose `target` is that number, ready for
 `App::update`.
+
+### Selectable text
+
+`node.selectable(colour)` makes every text inside the node selectable as
+one passage, in the tree's order, so a paragraph is a selectable `column`
+of one-line texts:
+
+```evg
+Html::column(Line::start(2.0), lines).selectable(Colour::SELECTION)
+```
+
+The selection is the stage's, not the app's: it is not in the model, needs
+no message and every backend has it (`std::ui::native::selector`). It is two
+carets, the press's and the pointer's, each a text's box and a character
+boundary in it, found from the glyph positions layout already has: the
+text whose line is nearest the pointer (vertically, then across), and the
+boundary nearest it (a character's middle decides).
+
+- **The press.** A press inside a selectable takes the pointer when nothing
+  drawn later is under it: the selectable is compared with the topmost
+  target `Layout::under` gives, and the later in the tree's order wins, the
+  selectable on a tie. So a button inside a paragraph clicks, and a drag
+  across text inside an `on_drag` row selects and never drags. While it
+  selects, the pointer is the selection's alone: no click, hold or drag.
+- **Clicks.** A second press within 500 ms and `SLOP` of the first selects
+  the word under it (a run of letters, digits, `_` and non-ASCII, or of
+  spaces, or of other marks), a third or later the whole text. Dragging
+  after a double or triple press keeps that selection.
+- **Clearing.** A release that selected nothing, a press anywhere else and
+  `stage.unselect()` (Escape on the desktops) clear it. When the view is
+  asked again the selection stays while its selectable and texts are at the
+  same places in the tree, each caret held to its text's length; otherwise
+  it goes.
+- **Drawing.** Each selected text gets a fill of the colour behind its
+  glyphs, from its first selected character's left edge to its last's
+  right, a line high, drawn by the batch like any fill (scaled and snapped
+  to device pixels). A selection change rebuilds the display list and the
+  batch, not the view or layout, and `Stage::answer` says it changed so
+  each backend asks for a frame as it does after a message.
+- **Copying.** `stage.copied()` is the selected text, the pieces of each
+  text joined by a line feed, or `None` for no or an empty selection.
+
+`tests/ui_selection.evg` drags within a line, backwards across lines and
+past a line's end, clicks, double and triple clicks, a slow second click,
+a two-byte letter, a click on a handler inside, a click away, a selectable
+inside an `on_drag` row, the view changing under the selection and taking
+it away, and a scale of 2.
 
 ### Cost
 

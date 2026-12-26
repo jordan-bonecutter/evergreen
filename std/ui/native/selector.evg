@@ -1,0 +1,156 @@
+use std::time::instant::Instant;
+use std::ui::native::caret::Caret;
+use std::ui::native::clicks::Clicks;
+use std::ui::native::layout::Layout;
+use std::ui::native::selectables::caret_at;
+use std::ui::native::selectables::character;
+use std::ui::native::selectables::colour_at;
+use std::ui::native::selectables::end_of;
+use std::ui::native::selectables::selected;
+use std::ui::native::selectables::text_at;
+use std::ui::native::selectables::word_around;
+use std::ui::native::selection::Selection;
+use std::ui::node::Node;
+
+type Selector = struct {
+	selection: Option<Selection>;
+	pointer: Option<usize>;
+	clicks: Option<Clicks>;
+	changed: bool;
+};
+
+impl Selector {
+	fn new() -> Self {
+		Self {
+			selection: Option<Selection>::None(),
+			pointer: Option<usize>::None(),
+			clicks: Option<Clicks>::None(),
+			changed: false,
+		}
+	}
+
+	method& holds(pointer: usize) -> bool {
+		self.pointer is Some && *self.pointer.get() == pointer
+	}
+
+	mut method& start<M: Copy>(
+		page: &Node<M>,
+		layout: &Layout,
+		area: usize,
+		pointer: usize,
+		x: f32,
+		y: f32,
+		at: Instant,
+	) -> bool {
+		let colour = colour_at<M>(page, layout, area);
+		let caret = caret_at(layout, area, x, y);
+		if colour is None || caret is None {
+			return false;
+		}
+		let clicks = Clicks::after(self.clicks, at, x, y);
+		self.clicks = Option<Clicks>::Some(clicks);
+		let (anchor, focus) = if clicks.count == 1 {
+			(caret.unwrap(), caret.unwrap())
+		} else {
+			grown<M>(page, layout, caret.unwrap(), x, clicks.count)
+		};
+		self.selection = Option<Selection>::Some(Selection {
+			area: area,
+			colour: colour.unwrap(),
+			anchor: anchor,
+			focus: focus,
+		});
+		self.pointer = Option<usize>::Some(pointer);
+		self.changed = true;
+		true
+	}
+
+	mut method& moved(layout: &Layout, pointer: usize, x: f32, y: f32) {
+		if !self.holds(pointer) || self.selection is None || self.clicks is None {
+			return;
+		}
+		if self.clicks.get().count > 1 {
+			return;
+		}
+		let selection = self.selection.get();
+		let caret = caret_at(layout, selection.area, x, y);
+		if caret is None || caret.unwrap().eq(selection.focus) {
+			return;
+		}
+		selection.focus = caret.unwrap();
+		self.changed = true;
+	}
+
+	mut method& lifted() {
+		self.pointer = Option<usize>::None();
+		if self.selection is Some && self.selection.get().empty() {
+			self.clear();
+		}
+	}
+
+	mut method& clear() -> bool {
+		if self.selection is None {
+			return false;
+		}
+		self.selection = Option<Selection>::None();
+		self.changed = true;
+		true
+	}
+
+	method& text<M: Copy>(page: &Node<M>, layout: &Layout) -> Option<String> {
+		if self.selection is None || self.selection.get().empty() {
+			return Option<String>::None();
+		}
+		Option<String>::Some(selected<M>(page, layout, self.selection.get()))
+	}
+
+	mut method& keep<M: Copy>(page: &Node<M>, layout: &Layout) {
+		if self.selection is None {
+			return;
+		}
+		let selection = self.selection.get();
+		let colour = colour_at<M>(page, layout, selection.area);
+		let end = end_of(&layout.boxes, selection.area);
+		let anchor = kept(layout, selection.anchor, selection.area, end);
+		let focus = kept(layout, selection.focus, selection.area, end);
+		if colour is None || anchor is None || focus is None {
+			self.pointer = Option<usize>::None();
+			self.clear();
+			return;
+		}
+		selection.colour = colour.unwrap();
+		selection.anchor = anchor.unwrap();
+		selection.focus = focus.unwrap();
+	}
+}
+
+fn kept(layout: &Layout, caret: Caret, area: usize, end: usize) -> Option<Caret> {
+	if caret.text <= area || caret.text >= end {
+		return Option<Caret>::None();
+	}
+	let placed = layout.boxes.try_index(caret.text);
+	if placed is None || placed.unwrap().count == 0 {
+		return Option<Caret>::None();
+	}
+	Option<Caret>::Some(Caret { text: caret.text, at: caret.at.min(placed.unwrap().count) })
+}
+
+fn grown<M: Copy>(page: &Node<M>, layout: &Layout, caret: Caret, x: f32, clicks: usize) -> (
+	Caret,
+	Caret,
+) {
+	let placed = layout.boxes.try_index(caret.text);
+	let text = text_at<M>(page, layout, caret.text);
+	if placed is None || text is None {
+		return (caret, caret);
+	}
+	let count = placed.unwrap().count;
+	if clicks > 2 {
+		return (Caret { text: caret.text, at: 0 }, Caret { text: caret.text, at: count });
+	}
+	let (from, to) = word_around(
+		text.unwrap().as_str(),
+		character(placed.unwrap(), &layout.glyphs, x),
+	);
+	(Caret { text: caret.text, at: from.min(count) }, Caret { text: caret.text, at: to.min(count) })
+}
