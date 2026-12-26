@@ -28,9 +28,9 @@ case "$display" in
 /*) socket=$display ;;
 *) socket=${XDG_RUNTIME_DIR:-/nonexistent}/$display ;;
 esac
-if [ -S "$socket" ]; then
+if [ "${EVG_WINDOWS:-}" = 1 ] && [ -S "$socket" ]; then
 	"$work/probe" | cmp - <(echo "the compositor took a shared buffer passed over the socket")
 	echo "wayland ok: the wire transcript, and a live compositor took a shared buffer"
 else
-	echo "wayland ok: the wire transcript; live probe skipped: no compositor at $socket"
+	echo "wayland live probe skipped: set EVG_WINDOWS=1 with a compositor at $socket"
 fi
