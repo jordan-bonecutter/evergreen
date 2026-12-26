@@ -749,14 +749,19 @@ impl Prover {
 	}
 
 	mut method& splits(end: usize, near: bool) -> bool {
-		let value = self.terms.all.try_index(end).unwrap().value;
-		if value >= Numbers::BASE {
+		if !self.stepping(end) {
 			return false;
 		}
 		if near {
-			let reach = value - GAP as isize - 1;
+			let value = self.terms.all.try_index(end).unwrap().value;
+			let reach = self.offset(value, 1, -(GAP as isize) - 1);
 			return !self.holds(end)
-				&& self.inequalities.covers(&self.terms.numbers, self.terms.child(end, 0), reach);
+				&& reach.is_some()
+				&& self.inequalities.covers(
+					&self.terms.numbers,
+					self.terms.child(end, 0),
+					reach.unwrap(),
+				);
 		}
 		!self.direct(end) && !self.near(end)
 	}
@@ -764,14 +769,15 @@ impl Prover {
 	mut method& near(end: usize) -> bool {
 		let past = self.terms.not(end);
 		let info = *self.terms.all.try_index(past).unwrap();
-		if info.kind != Term::AT_MOST || info.value >= Numbers::BASE {
+		let reach = self.offset(-(GAP as isize), -1, info.value);
+		if !self.stepping(past) || reach.is_none() {
 			return false;
 		}
 		let mark = self.snapshot();
 		self.accept(past);
 		let last = self.terms.unary(
 			Term::AT_MOST,
-			-info.value - GAP as isize,
+			reach.unwrap(),
 			self.mirror(self.terms.child(past, 0)),
 		);
 		let near = !self.holds(self.terms.falsity) && self.direct(last);
@@ -1013,7 +1019,7 @@ impl Prover {
 	mut method& outside(index: usize, end: usize, rest: usize, searched: bool) -> bool {
 		let past = self.terms.not(end);
 		let info = *self.terms.all.try_index(past).unwrap();
-		if info.kind != Term::AT_MOST || info.value >= Numbers::BASE {
+		if !self.stepping(past) {
 			return false;
 		}
 		if !self.near(end) {
@@ -1026,11 +1032,19 @@ impl Prover {
 		let proved = true;
 		let step: isize = 0;
 		while proved && !self.holds(self.terms.falsity) {
-			let here = self.terms.unary(Term::AT_MOST, -info.value - step, other);
-			proved = step <= GAP as isize && self.world(index, here, rest, searched);
+			let low = self.offset(-step, -1, info.value);
+			proved = step <= GAP as isize && low.is_some();
+			if proved {
+				let here = self.terms.unary(Term::AT_MOST, low.unwrap(), other);
+				proved = self.world(index, here, rest, searched);
+			}
 			step += 1;
-			let further = self.terms.unary(Term::AT_MOST, info.value + step, part);
-			self.accept(further);
+			let high = self.offset(step, 1, info.value);
+			proved = proved && high.is_some();
+			if proved {
+				let further = self.terms.unary(Term::AT_MOST, high.unwrap(), part);
+				self.accept(further);
+			}
 		}
 		self.restore(mark);
 		proved
@@ -1175,14 +1189,28 @@ impl Prover {
 		false
 	}
 
+	method& stepping(bound: usize) -> bool {
+		let info = *self.terms.all.try_index(bound).unwrap();
+		info.kind == Term::AT_MOST
+			&& !self.terms.all.try_index(self.terms.child(bound, 0)).unwrap().dense
+			&& !self.terms.numbers.strict(info.value)
+	}
+
+	mut method& offset(base: isize, factor: isize, amount: isize) -> Option(isize) {
+		self.terms.numbers.combined(base, factor, amount)
+	}
+
 	mut method& denied(goal: usize) -> bool {
 		let info = *self.terms.all.try_index(goal).unwrap();
-		if info.kind != Term::AT_MOST
-			|| info.value >= Numbers::BASE
+		if !self.stepping(goal) {
+			return false;
+		}
+		let reach = self.offset(info.value, 1, -(GAP as isize));
+		if reach.is_none()
 			|| !self.inequalities.covers(
 				&self.terms.numbers,
 				self.terms.child(goal, 0),
-				info.value - GAP as isize,
+				reach.unwrap(),
 			)
 		{
 			return false;
@@ -1191,14 +1219,11 @@ impl Prover {
 		let refuted = false;
 		for step in 0..GAP {
 			let slack = GAP - 1 - step;
-			let weaker = if slack != 0 {
-				self.terms.unary(
-					Term::AT_MOST,
-					info.value - slack.into_isize(),
-					self.terms.child(goal, 0),
-				)
-			} else {
+			let level = self.offset(info.value, 1, -slack.into_isize());
+			let weaker = if slack == 0 || level.is_none() {
 				goal
+			} else {
+				self.terms.unary(Term::AT_MOST, level.unwrap(), self.terms.child(goal, 0))
 			};
 			refuted = self.holds(weaker) || self.against(weaker);
 			if refuted {
