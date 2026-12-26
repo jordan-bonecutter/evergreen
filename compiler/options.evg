@@ -1,10 +1,18 @@
+use bundle::Bundle;
+use bundle::unfolded;
 use path::join;
 use path::parent;
+use path::target;
 use platform::system::exit;
+use platform::system::variable;
+use roots::BUNDLED;
 use std::env::argument;
 use std::fs::is_directory;
 use std::fs::is_file;
+use std::fs::read_file;
 use std::str::hex_value;
+
+const USAGE = "usage: evergreen [build] <file.evg | directory> [-o out] [--machine m] [--platform p] [--root dir] [--folds] [--library] [--check] [--stamp [commit]] [--bundle file]\n       evergreen fmt [--check] [file.evg...]\n       evergreen mod init";
 
 type Options = struct {
 	input: str;
@@ -12,6 +20,8 @@ type Options = struct {
 	machine: str;
 	platform: str;
 	home: str;
+	bundle: Bundle;
+	packed: Option(str);
 	folds: bool;
 	library: bool;
 	inputs: Vec(str);
@@ -28,23 +38,34 @@ impl Options {
 			output: "a.out",
 			machine: "x86_64",
 			platform: "x86_64-linux",
-			home: default_home(),
+			home: "",
+			bundle: Bundle::none(),
+			packed: Option(str)::None(),
 			folds: false,
 			library: false,
 			inputs: Vec(str)::new(),
 			check: false,
 			stamp: false,
 			stamp_id: "",
-			compiler: argument(0).unwrap(),
+			compiler: own_path(),
 		};
 		let index: usize = 1;
+		let first = argument(1);
+		if first.is_some() && first.unwrap() == "build" {
+			index = 2;
+		} else if first.is_some() && is_unknown(first.unwrap()) {
+			stop("unknown command `{first.unwrap()}`\n{USAGE}");
+		}
 		while argument(index).is_some() {
 			index += options.read_at(index);
 		}
 		if options.input.len == 0 {
-			stop(
-				"usage: evergreen <file.evg | directory> [-o out] [--machine m] [--platform p] [--root dir] [--folds] [--library] [--check] [--stamp [commit]]\n       evergreen fmt [--check] [file.evg...]\n       evergreen mod init"
-			);
+			stop(USAGE);
+		}
+		if options.home.len != 0 {
+			insist(options.home, "--root");
+		} else {
+			options.find_home();
 		}
 		if is_directory(options.input) {
 			options.input = join(trimmed(options.input), "main.evg");
@@ -81,8 +102,10 @@ impl Options {
 			self.machine = value_after(index);
 		} else if word == "--platform" {
 			self.platform = value_after(index);
+		} else if word == "--bundle" {
+			self.packed = Option(str)::Some(value_after(index));
 		} else if word == "--root" {
-			self.home = value_after(index);
+			self.home = trimmed(value_after(index));
 		} else {
 			self.input = word;
 			self.inputs.push(word);
@@ -90,6 +113,76 @@ impl Options {
 		}
 		2
 	}
+
+	mut method& find_home() {
+		let given = variable("EVG_ROOT");
+		if given.is_some() && given.unwrap().len != 0 {
+			self.home = trimmed(given.unwrap());
+			insist(self.home, "EVG_ROOT");
+			return;
+		}
+		let found = found_home();
+		if found.is_some() {
+			self.home = found.unwrap();
+			return;
+		}
+		let binary = read_file(self.compiler);
+		let carried = if binary.is_some() {
+			Bundle::carried(binary.unwrap())
+		} else {
+			Option(Bundle)::None()
+		};
+		if carried.is_none() {
+			stop(
+				"no Evergreen library found: this compiler carries none, so pass --root DIR or set EVG_ROOT to an Evergreen checkout"
+			);
+		}
+		self.home = BUNDLED;
+		self.bundle = carried.unwrap();
+	}
+
+	method& carried() -> Option(str) {
+		if self.packed.is_none() {
+			return Option(str)::None();
+		}
+		let path = self.packed.unwrap();
+		let file = read_file(path);
+		let text = if file.is_some() { file.unwrap().leak().as_str() } else { "" };
+		if Bundle::unpacked(text).is_none() {
+			stop("{path} is not a library bundle made by compiler/bundler.evg");
+		}
+		Option(str)::Some(text)
+	}
+}
+
+fn is_unknown(word: str) -> bool {
+	!word.starts_with("-")
+		&& !word.ends_with(".evg")
+		&& word.find('/').is_none()
+		&& !is_file(word)
+		&& !is_directory(word)
+}
+
+fn insist(home: str, source: str) {
+	if !holds_library(home) {
+		stop("{source} names {home}, which holds no Evergreen library (no core/prelude.evg)");
+	}
+}
+
+fn holds_library(directory: str) -> bool {
+	is_file(join(directory, "core/prelude.evg"))
+}
+
+fn own_path() -> str {
+	target("/proc/self/exe\0").or(argument(0).unwrap())
+}
+
+fn checkout(compiler: str) -> Option(str) {
+	let directory = parent(compiler);
+	while directory.len != 0 && !holds_library(directory) {
+		directory = parent(directory);
+	}
+	if directory.len == 0 { Option(str)::None() } else { Option(str)::Some(directory) }
 }
 
 fn trimmed(directory: str) -> str {
@@ -116,11 +209,26 @@ fn stop(message: String) -> never {
 }
 
 fn default_home() -> str {
-	let directory = parent(argument(0).unwrap());
-	while directory.len != 0 && !is_file(join(directory, "core/prelude.evg")) {
-		directory = parent(directory);
+	let given = variable("EVG_ROOT");
+	if given.is_some() && holds_library(trimmed(given.unwrap())) {
+		return trimmed(given.unwrap());
 	}
-	if directory.len == 0 { "." } else { directory }
+	let found = found_home();
+	if found.is_some() {
+		return found.unwrap();
+	}
+	unfolded(own_path()).or(".")
+}
+
+fn found_home() -> Option(str) {
+	let named = checkout(argument(0).unwrap());
+	if named.is_some() {
+		return named;
+	}
+	if holds_library(".") {
+		return Option(str)::Some(".");
+	}
+	checkout(own_path())
 }
 
 fn is_commit(word: str) -> bool {

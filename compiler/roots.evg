@@ -1,6 +1,13 @@
+use bundle::Bundle;
+use directory::evergreen_files_in;
 use path::join;
 use path::parent;
 use path::real;
+use std::fs::is_directory;
+use std::fs::is_file;
+use std::fs::read_file;
+
+const BUNDLED = "<evg>";
 
 type Roots = struct {
 	core: str;
@@ -12,9 +19,60 @@ type Roots = struct {
 	program: str;
 	library: bool;
 	alone: str;
+	bundle: Bundle;
 };
 
 impl Roots {
+	method& text(path: str) -> Option(str) {
+		if under(BUNDLED, path) {
+			return self.bundle.text(path.after(BUNDLED.len + 1));
+		}
+		let file = read_file(path);
+		if file.is_none() {
+			Option(str)::None()
+		} else {
+			Option(str)::Some(file.unwrap().leak().as_str())
+		}
+	}
+
+	method& has_file(path: str) -> bool {
+		if under(BUNDLED, path) {
+			self.bundle.has_file(path.after(BUNDLED.len + 1))
+		} else {
+			is_file(path)
+		}
+	}
+
+	method& has_folder(path: str) -> bool {
+		if under(BUNDLED, path) {
+			self.bundle.has_folder(path.after(BUNDLED.len + 1))
+		} else {
+			is_directory(path)
+		}
+	}
+
+	method& files_in(folder: str, found: &mut Vec(str)) {
+		if !under(BUNDLED, folder) {
+			evergreen_files_in(folder, found);
+			return;
+		}
+		let names = Vec(str)::new();
+		self.bundle.files_in(folder.after(BUNDLED.len + 1), &mut names);
+		for i in 0..names.len {
+			found.push(join(BUNDLED, names[i]));
+		}
+	}
+
+	method& located(path: str) -> str {
+		if path == BUNDLED {
+			return path;
+		}
+		if under(BUNDLED, path) {
+			return join(BUNDLED, self.bundle.located(path.after(BUNDLED.len + 1)));
+		}
+		real(path)
+	}
+
 	method& owns(path: str) -> bool {
 		self.library
 			|| path == self.alone
@@ -29,8 +87,8 @@ impl Roots {
 			return path;
 		}
 		let home = parent(self.machines);
-		let root = real(home);
-		let found = real(path);
+		let root = self.located(home);
+		let found = self.located(path);
 		if !under(root, found) {
 			return path;
 		}

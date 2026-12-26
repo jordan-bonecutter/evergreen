@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,8 +16,8 @@ const inside = mkdtempSync(join(root, 'build/roots-'));
 const outside = mkdtempSync(join(tmpdir(), 'evergreen-roots-'));
 
 class Session {
-  constructor() {
-    this.client = new Client(server, root);
+  constructor(launch = {}) {
+    this.client = new Client(launch.server ?? server, root, launch.options ?? {});
     this.checked = [];
     this.shown = new Map();
     this.times = [];
@@ -59,8 +59,8 @@ class Session {
   }
 }
 
-async function check(name, body) {
-  const session = new Session();
+async function check(name, body, launch) {
+  const session = new Session(launch);
   try {
     await session.client.initialize();
     const note = await body(session);
@@ -99,7 +99,7 @@ await check('a file of the compiler is checked in every program that includes it
   const path = `${root}/compiler/integer.evg`;
   assert.equal(await session.open(path), 'verified');
   assert.equal(session.checked[0], `compiler/main.evg for ${linux}`);
-  assert.deepEqual([...session.checked].sort(), titles(['compiler/fmt_check.evg', 'compiler/language_server.evg', 'compiler/main.evg', 'compiler/prover_test.evg']));
+  assert.deepEqual([...session.checked].sort(), titles(['compiler/bundler.evg', 'compiler/fmt_check.evg', 'compiler/language_server.evg', 'compiler/main.evg', 'compiler/prover_test.evg']));
   assert.ok(session.first < session.end / 1.5, session.timing());
   const timing = session.timing();
   const text = readFileSync(path, 'utf8');
@@ -112,7 +112,7 @@ await check('a file of the compiler is checked in every program that includes it
 });
 
 await check('each program of the compiler is its own root', async (session) => {
-  for (const name of ['fmt_check', 'prover_test']) {
+  for (const name of ['bundler', 'fmt_check', 'prover_test']) {
     assert.equal(await session.open(`${root}/compiler/${name}.evg`), 'verified');
     assert.equal(session.checked[0], `compiler/${name}.evg for ${linux}`);
   }
@@ -256,6 +256,42 @@ await check('an edit in another program does not wait for the roots still being 
   assert.ok(waited < 400, `${waited}`);
   return `first result ${waited.toFixed(0)} ms`;
 });
+
+let written = '';
+mkdirSync(`${outside}/cache/library-0-0/std`, { recursive: true });
+writeFileSync(`${outside}/cache/library-0-0/std/gone.evg`, '');
+const carried = () => {
+  mkdirSync(`${outside}/bin`, { recursive: true });
+  copyFileSync(server, `${outside}/bin/evergreen-lsp`);
+  const env = { ...process.env, EVG_CACHE: `${outside}/cache` };
+  delete env.EVG_ROOT;
+  return { server: `${outside}/bin/evergreen-lsp`, options: { cwd: outside, env } };
+};
+
+await check('a lone main.evg outside any checkout is checked with the library the server carries', async (session) => {
+  const directory = program(outside, 'lone', { 'main.evg': 'fn main() {\n\tlet v = Vec(u8)::new();\n\tv.push(1);\n\tprint("{v.len}\\n");\n}\n' });
+  const path = `${directory}/main.evg`;
+  assert.equal(await session.open(path), 'verified');
+  const text = readFileSync(path, 'utf8');
+  assert.equal(await session.change(path, text.replace('v.push(1)', 'v.push(true)')), '1 errors');
+  assert.equal(session.on(path).length, 1);
+  assert.equal(await session.change(path, text), 'verified');
+  const at = position(text, 'push');
+  const found = await session.client.at('textDocument/definition', path, at.line, at.character);
+  const target = Array.isArray(found) ? found[0] : found;
+  assert.ok(target.uri.startsWith(uri(`${outside}/cache/library-`)), JSON.stringify(found));
+  assert.ok(target.uri.endsWith('/std/vec.evg'), JSON.stringify(found));
+  assert.ok(!existsSync(`${outside}/cache/library-0-0`));
+  written = fileURLToPath(target.uri);
+}, carried());
+
+const whole = readFileSync(written, 'utf8');
+writeFileSync(written, whole.slice(0, 100));
+await check('the library written out is rewritten when a file of it is damaged', async (session) => {
+  const path = `${outside}/lone/main.evg`;
+  assert.equal(await session.open(path), 'verified');
+  assert.equal(readFileSync(written, 'utf8'), whole);
+}, carried());
 
 rmSync(inside, { recursive: true });
 rmSync(outside, { recursive: true });

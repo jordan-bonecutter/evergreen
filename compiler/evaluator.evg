@@ -8,7 +8,6 @@ use builtins::writes;
 use closure::Closure;
 use declaration::Declaration;
 use declared::Declared;
-use directory::evergreen_files_in;
 use doc_comment::DocComment;
 use encode::encode;
 use field::Field;
@@ -33,7 +32,6 @@ use packages::defines_main;
 use parser::Parser;
 use path::join;
 use path::parent;
-use path::real;
 use remembered::Remembered;
 use roots::Roots;
 use scopes::Scopes;
@@ -43,9 +41,6 @@ use slot::Slot;
 use spelling::Spelling;
 use sources::Sources;
 use span::Span;
-use std::fs::is_directory;
-use std::fs::is_file;
-use std::fs::read_file;
 use std::map::HashMap;
 use std::mem::replace;
 use token::Token;
@@ -363,7 +358,7 @@ impl Evaluator {
 		if found.is_some() {
 			return *found.unwrap();
 		}
-		let place = real(path);
+		let place = self.roots.located(path);
 		let known = self.modules.get(&place);
 		let scope = if known.is_some() { *known.unwrap() } else { self.parsed(path, at) };
 		self.modules.insert(path, scope);
@@ -404,7 +399,7 @@ impl Evaluator {
 		while more {
 			let listed = if directory.len == 0 { "." } else { directory };
 			let found = Vec(str)::new();
-			evergreen_files_in(listed, &mut found);
+			self.roots.files_in(listed, &mut found);
 			found.sort();
 			for i in 0..found.len {
 				let name = found[i].after(usize::min(listed.len + 1, found[i].len));
@@ -641,11 +636,11 @@ impl Evaluator {
 		if unsaved.is_some() {
 			return *unsaved.unwrap();
 		}
-		let file = read_file(path);
+		let file = self.roots.text(path);
 		if file.is_none() {
 			self.fail(at, "cannot read {path}");
 		}
-		file.unwrap().leak().as_str()
+		file.unwrap()
 	}
 
 	mut method& member(scope: usize, name: str, at: usize) -> Option(Value) {
@@ -1353,10 +1348,13 @@ impl Evaluator {
 	mut method& enter(directory: str, name: str, at: usize) -> Option(Value) {
 		let inner = join(directory, name);
 		let file = "{inner}.evg".leak().as_str();
-		if self.modules.contains(&file) || self.unsaved.contains(&file) || is_file(file) {
+		if self.modules.contains(&file)
+			|| self.unsaved.contains(&file)
+			|| self.roots.has_file(file)
+		{
 			return Option(Value)::Some(Value::module(self.load(file, at)));
 		}
-		if is_directory(inner) {
+		if self.roots.has_folder(inner) {
 			return Option(Value)::Some(Value::directory(inner));
 		}
 		if self.roots.narrows(directory) {

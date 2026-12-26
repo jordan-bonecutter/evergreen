@@ -11,14 +11,18 @@ const FILE = 8;
 const LINK = 10;
 
 fn evergreen_files(root: str, found: &mut Vec(str)) {
-	walk(root, found, true);
+	walk(root, found, true, false);
 }
 
 fn evergreen_files_in(root: str, found: &mut Vec(str)) {
-	walk(root, found, false);
+	walk(root, found, false, true);
 }
 
-fn walk(root: str, found: &mut Vec(str), deep: bool) {
+fn evergreen_tree(root: str, found: &mut Vec(str)) {
+	walk(root, found, true, true);
+}
+
+fn walk(root: str, found: &mut Vec(str), deep: bool, links: bool) {
 	let folder = open_path(root, DIRECTORY, 0);
 	if folder < 0 {
 		return;
@@ -36,7 +40,7 @@ fn walk(root: str, found: &mut Vec(str), deep: bool) {
 				name.push(entry_byte(&buffer, at, offset));
 				offset += 1;
 			}
-			visit(root, name.leak().as_str(), entry_byte(&buffer, at, 18), found, deep);
+			visit(root, name.leak().as_str(), entry_byte(&buffer, at, 18), found, deep, links);
 			at = if length == 0 || length > LISTING_BYTES {
 				count.into_usize()
 			} else {
@@ -56,7 +60,7 @@ fn read_entries(folder: isize, buffer: &mut Vec(u8)) -> isize where buffer.len =
 	)
 }
 
-fn visit(root: str, name: str, kind: u8, found: &mut Vec(str), deep: bool) {
+fn visit(root: str, name: str, kind: u8, found: &mut Vec(str), deep: bool, links: bool) {
 	if name.len == 0
 		|| name[0] == '.'
 		|| name == "build"
@@ -67,8 +71,8 @@ fn visit(root: str, name: str, kind: u8, found: &mut Vec(str), deep: bool) {
 	}
 	let path = join(root, name);
 	if kind == FOLDER && deep {
-		walk(path, found, true);
-	} else if name.ends_with(".evg") && (kind == FILE || (kind == LINK && !deep && is_file(path))) {
+		walk(path, found, true, links);
+	} else if name.ends_with(".evg") && (kind == FILE || (kind == LINK && links && is_file(path))) {
 		found.push(path);
 	}
 }
