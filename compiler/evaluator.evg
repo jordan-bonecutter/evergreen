@@ -25,6 +25,8 @@ use lexer::Lexer;
 use applied::Applied;
 use memo::Memo;
 use mention::Mention;
+use module_hint::module_hint;
+use module_hint::module_name;
 use node::*;
 use op_info::OpInfo;
 use operator::*;
@@ -3258,7 +3260,10 @@ impl Evaluator {
 		if value.kind == Value::TYPE {
 			return value.id();
 		}
-		if value.kind != Value::UNIT {
+		let hint = module_hint(self, value, "type");
+		if hint.is_some() {
+			self.error(at, hint.unwrap());
+		} else if value.kind != Value::UNIT {
 			self.error(at, "expected a type, found `{self.shown(value)}`");
 		}
 		self.types.unit
@@ -3853,6 +3858,8 @@ impl Evaluator {
 					.try_index(self.functions.try_index(value.id()).unwrap().declaration)
 					.unwrap().name
 			);
+		} else if kind == Value::MODULE || kind == Value::DIRECTORY {
+			to.push_str(module_name(self, value));
 		} else {
 			to.push('_');
 		}
