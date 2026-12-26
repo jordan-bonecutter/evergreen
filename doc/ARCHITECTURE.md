@@ -44,6 +44,8 @@ with no `# inputs:` line always runs: `audio`, `wayland`, `x11`, `os`,
 fresh random input. Not seen: a file a program reads as it runs that no
 compile read and no `# inputs:` line names, and any tool a script does not
 name. The last line before `VERIFIED` counts the steps run and skipped.
+`EVG_TEST_TIMES=file` appends each step run as its start, end and name,
+tab-separated, to find the slow ones.
 
 ## The pipeline
 
