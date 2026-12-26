@@ -335,8 +335,8 @@ type may implement the same variants with
 A value takes the type its place names: a `return`, a field, a parameter or
 `let x: T`. Where the place gives `Option<u64>`, `Option::None()` and
 `Option::Some(3)` are its members, `Vec::new()` likewise, and a generic
-function's parameters may be told by its result, `let o: Option<u8> =
-none();`. Nothing looks ahead to later uses: `let a = Option::None();` is
+function's or method's parameters may be told by its result, `let o:
+Option<u8> = none();`. Nothing looks ahead to later uses: `let a = Option::None();` is
 refused (`` `Option::None` takes its type from where it goes, and nothing there
 says it ``), and so is the receiver of a method chain.
 

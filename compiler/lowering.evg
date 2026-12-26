@@ -5564,7 +5564,13 @@ impl Lowering {
 		Operand::frame(given, self.passed(operand, given, at), operand.fresh).guarded(operand)
 	}
 
-	mut method& method(receiver: Operand, name: str, arguments: usize, at: usize) -> Operand {
+	mut method& method(
+		receiver: Operand,
+		name: str,
+		arguments: usize,
+		expected: usize,
+		at: usize,
+	) -> Operand {
 		let item = self.item(receiver.ty);
 		if item.is_some() && name == "call" {
 			if self.evaluator.tree.count(arguments) != 1
@@ -5590,7 +5596,7 @@ impl Lowering {
 			if self.evaluator.templated(method).is_none() {
 				self.fail(at, "`{name}` needs its type arguments, as in `{name}<T>(...)`");
 			}
-			return self.inferred(method, receiver, 1, arguments, 0, at);
+			return self.inferred(method, receiver, 1, arguments, expected, at);
 		}
 		self.made(receiver, method, arguments, 0, at)
 	}
@@ -6671,7 +6677,7 @@ impl Lowering {
 			|| self.evaluator.tree.count(given) != 0
 			|| self.evaluator.signature(method).result != place.ty
 		{
-			return Option(Operand)::Some(self.method(place, name, given, at));
+			return Option(Operand)::Some(self.method(place, name, given, 0, at));
 		}
 		if self.ghost {
 			return Option(Operand)::Some(place);
@@ -7184,7 +7190,7 @@ impl Lowering {
 			let access = Access::of(&target);
 			let receiver = self.expr(access.base, 0);
 			self.receiving = access.base;
-			return self.method(receiver, access.name, call.arguments, at);
+			return self.method(receiver, access.name, call.arguments, expected, at);
 		}
 		if target.kind == CALL {
 			let applied = Call::of(&target);
@@ -7223,7 +7229,7 @@ impl Lowering {
 				at,
 			)
 				.unwrap();
-			return self.method(callee, "call", call.arguments, at);
+			return self.method(callee, "call", call.arguments, 0, at);
 		}
 		let callee = self.evaluator.eval(call.callee, self.scope);
 		if callee.kind == Value::BUILTIN && callee.id() == builtin::ADDRESS {
