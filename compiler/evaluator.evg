@@ -8,7 +8,6 @@ use builtins::writes;
 use closure::Closure;
 use declaration::Declaration;
 use declared::Declared;
-use directory::evergreen_files_in;
 use doc_comment::DocComment;
 use encode::encode;
 use field::Field;
@@ -47,9 +46,6 @@ use slot::Slot;
 use spelling::Spelling;
 use sources::Sources;
 use span::Span;
-use std::fs::is_directory;
-use std::fs::is_file;
-use std::fs::read_file;
 use std::map::HashMap;
 use std::mem::replace;
 use token::Token;
@@ -371,7 +367,7 @@ impl Evaluator {
 		if found.is_some() {
 			return *found.unwrap();
 		}
-		let place = real(path);
+		let place = self.roots.located(path);
 		let known = self.modules.get(&place);
 		let scope = if known.is_some() { *known.unwrap() } else { self.parsed(path, at) };
 		self.modules.insert(path, scope);
@@ -410,22 +406,29 @@ impl Evaluator {
 		let directory = home;
 		let more = true;
 		while more {
-			let listed = if directory.len == 0 { "." } else { directory };
-			let found = Vec(str)::new();
-			consumed("folder", listed);
-			evergreen_files_in(listed, &mut found);
-			found.sort();
-			for i in 0..found.len {
-				let name = found[i].after(usize::min(listed.len + 1, found[i].len));
-				if !named.contains(&name) {
-					named.insert(name, true);
-					files.push(join(directory, name));
-				}
+			let shelves = self.roots.shelves(directory);
+			for i in 0..shelves.len {
+				self.shelf_files(shelves[i], &mut named, &mut files);
 			}
 			more = self.roots.narrows(directory);
 			directory = parent(directory);
 		}
 		files
+	}
+
+	method& shelf_files(shelf: str, named: &mut HashMap(str, bool), files: &mut Vec(str)) {
+		let listed = if shelf.len == 0 { "." } else { shelf };
+		let found = Vec(str)::new();
+		consumed("folder", listed);
+		self.roots.files_in(listed, &mut found);
+		found.sort();
+		for i in 0..found.len {
+			let name = found[i].after(usize::min(listed.len + 1, found[i].len));
+			if !named.contains(&name) {
+				named.insert(name, true);
+				files.push(join(shelf, name));
+			}
+		}
 	}
 
 	mut method& declare(package: usize, scope: usize) {
@@ -658,11 +661,11 @@ impl Evaluator {
 		if unsaved.is_some() {
 			return *unsaved.unwrap();
 		}
-		let file = read_file(path);
+		let file = self.roots.text(path);
 		if file.is_none() {
 			self.fail(at, "cannot read {path}");
 		}
-		file.unwrap().leak().as_str()
+		file.unwrap()
 	}
 
 	mut method& member(scope: usize, name: str, at: usize) -> Option(Value) {
@@ -1371,15 +1374,21 @@ impl Evaluator {
 	}
 
 	mut method& enter(directory: str, name: str, at: usize) -> Option(Value) {
-		let inner = join(directory, name);
-		let file = "{inner}.evg".leak().as_str();
-		consumed("probe", file);
-		consumed("probe", inner);
-		if self.modules.contains(&file) || self.unsaved.contains(&file) || is_file(file) {
-			return Option(Value)::Some(Value::module(self.load(file, at)));
-		}
-		if is_directory(inner) {
-			return Option(Value)::Some(Value::directory(inner));
+		let shelves = self.roots.shelves(directory);
+		for i in 0..shelves.len {
+			let inner = join(shelves[i], name);
+			let file = "{inner}.evg".leak().as_str();
+			consumed("probe", file);
+			consumed("probe", inner);
+			if self.modules.contains(&file)
+				|| self.unsaved.contains(&file)
+				|| self.roots.has_file(file)
+			{
+				return Option(Value)::Some(Value::module(self.load(file, at)));
+			}
+			if self.roots.has_folder(inner) {
+				return Option(Value)::Some(Value::directory(inner));
+			}
 		}
 		if self.roots.narrows(directory) {
 			return self.enter(parent(directory), name, at);
@@ -2750,7 +2759,7 @@ impl Evaluator {
 
 	mut method& prelude_scope(at: usize) -> usize {
 		if self.prelude == 0 {
-			self.prelude = self.load("{self.roots.core}/prelude.evg".leak().as_str(), at);
+			self.prelude = self.load(self.roots.file_in(self.roots.core, "prelude.evg"), at);
 		}
 		self.prelude
 	}

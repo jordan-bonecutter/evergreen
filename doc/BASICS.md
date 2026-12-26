@@ -1177,7 +1177,9 @@ first, then the directory's module, then the prelude.
 
 `evergreen DIRECTORY` compiles `DIRECTORY/main.evg`. `evergreen mod init` starts
 a program in the current directory: it writes a `main.evg` whose `main` returns
-`Result<(), String>`, and refuses when one is already there.
+`Result<(), String>`, and refuses when one is already there. `evergreen build
+DIRECTORY` is the same as `evergreen DIRECTORY`; any other word that is not a
+file or directory is an unknown command.
 
 Items are `type Name = ...;`, `const NAME = ...;`, `fn`, `ideal fn` and
 `impl Name { ... }`. In running code `const PIECES: u8 = 200;` is a `u8`, as is
@@ -1235,6 +1237,38 @@ method too, so a type can share templates:
 ```evg
 const format = integer_formatter(Self);
 ```
+
+### Installing
+
+`tools/install.sh` builds the compiler and the language server and copies them
+to `~/.local/bin/evg` and `~/.local/bin/evergreen-lsp` (`EVG_BIN` names another
+directory). Each carries `core`, `std`, `machines` and `platforms` inside
+itself, so those two files are the whole install.
+
+The compiler takes its library from, in order: each `--root DIR`, each
+directory of the colon-separated `EVG_ROOT` variable, the checkout of the path it was run by (`build/stage2`), the current
+directory when it is a checkout, the checkout its binary really lives in (after
+symbolic links), and last the library it carries, whose files print as
+`<evg>/std/...`. It stops at the first that holds a library
+(`core/prelude.evg`); the directories before it are overlays. A project kept
+outside the checkout supplies only its own modules, say `std/kernel/` and
+`platforms/x86_64-pc/`, with `--root ~/os` (or `EVG_ROOT=~/os`) and takes
+everything else from the library below it.
+
+The roots join under `core/`, `std/`, `machines/` and `platforms/`: each name
+there, a file `name.evg` or a directory `name/`, comes from the first root that
+has it, and a directory comes whole. When an overlay has `std/kernel/a.evg` and
+the library has `std/kernel/b.evg`, `std::kernel` is the overlay's directory
+and holds no `b.evg`. A name present in two roots is not an error: the first
+hides the rest. A machine or platform comes whole from the first root holding
+its top directory (`machines/x86_64/` for `--machine x86_64/v3`). A compiler
+that finds no library and carries none says to pass `--root` or set `EVG_ROOT`;
+a `--root` or `EVG_ROOT` entry that is not a directory is refused. The language server looks first for a checkout above the file it is
+given, then in the same order (overlays included), and writes the library it carries out to
+`~/.cache/evg/library-ID/` (or under `EVG_CACHE`) so go to definition opens
+real files. `verify.sh` builds `compiler/bundler.evg`, which packs the library
+into `build/library.bundle`, and `--bundle FILE` appends it to the compiler
+being built.
 
 ## Statements
 

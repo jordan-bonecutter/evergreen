@@ -1,0 +1,504 @@
+use std::font::coverage::LARGEST;
+use std::font::floor::ceil;
+use std::font::floor::floor;
+use std::font::nonzero::Nonzero;
+use std::fnv::BASIS;
+use std::fnv::PRIME;
+use std::trig::TAU;
+use std::trig::cos;
+use std::trig::sin;
+use std::ui::cap::Cap;
+use std::ui::fill::Fill;
+use std::ui::ink::Ink;
+use std::ui::join::Join;
+use std::ui::native::drawn_path::DrawnPath;
+use std::ui::native::flat::Flat;
+use std::ui::pen::Pen;
+use std::ui::segment::Segment;
+
+const MITER_LIMIT: f32 = 4.0;
+const SAG: f32 = 0.05;
+const FEWEST_SIDES: f32 = 8.0;
+const MOST_SIDES: f32 = 128.0;
+const FARTHEST: f32 = 1048576.0;
+const NEAREST: f32 = 0.015625;
+
+fn quarter(x: f32) -> f32 {
+	floor(x.max(-FARTHEST).min(FARTHEST) * 4.0 + 0.5) * 0.25
+}
+
+fn cap_tag(cap: Cap) -> f32 {
+	match cap {
+		Butt => 0.0,
+		Round => 1.0,
+		Square => 2.0,
+	}
+}
+
+fn join_tag(join: Join) -> f32 {
+	match join {
+		Miter => 0.0,
+		Round => 1.0,
+		Bevel => 2.0,
+	}
+}
+
+fn same(a: (f32, f32), b: (f32, f32)) -> bool {
+	a.0 == b.0 && a.1 == b.1
+}
+
+fn near(a: (f32, f32), b: (f32, f32)) -> bool {
+	let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+	dx * dx + dy * dy < NEAREST * NEAREST
+}
+
+fn point(points: &Vec<(f32, f32)>, at: usize) -> (f32, f32) {
+	*points.try_index(at).unwrap()
+}
+
+fn vertex(run: &Vec<((f32, f32), bool)>, at: usize) -> ((f32, f32), bool) {
+	*run.try_index(at).unwrap()
+}
+
+fn tag(on: bool) -> f32 {
+	if on { 1.0 } else { 0.0 }
+}
+
+fn unit(a: (f32, f32), b: (f32, f32)) -> (f32, f32) {
+	let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+	let length = (dx * dx + dy * dy).sqrt();
+	(dx / length, dy / length)
+}
+
+type Inker = struct {
+	flat: Flat;
+	shape: Vec<f32>;
+	run: Vec<((f32, f32), bool)>;
+	first: Vec<((f32, f32), bool)>;
+	outline: Vec<(f32, f32)>;
+	ends: Vec<usize>;
+	ink: Ink;
+};
+
+fn snapped(pen: Pen, scale: f32) -> Pen {
+	let dash = quarter(pen.dash * scale);
+	let gap = quarter(pen.gap * scale);
+	let dashed = dash > 0.0 && gap > 0.0;
+	Pen {
+		width: quarter(pen.width * scale),
+		cap: pen.cap,
+		join: pen.join,
+		dash: if dashed { dash } else { 0.0 },
+		gap: if dashed { gap } else { 0.0 },
+	}
+}
+
+impl Inker {
+	fn new() -> Self {
+		Self {
+			flat: Flat::new(),
+			shape: Vec<f32>::new(),
+			run: Vec<((f32, f32), bool)>::new(),
+			first: Vec<((f32, f32), bool)>::new(),
+			outline: Vec<(f32, f32)>::new(),
+			ends: Vec<usize>::new(),
+			ink: Ink::Fill(Fill::NonZero()),
+		}
+	}
+
+	mut method& prepare(segments: &Vec<Segment>, drawn: &DrawnPath, scale: f32) -> Option<u64> {
+		self.snap(segments, drawn, scale);
+		self.shape.clear();
+		let stroke = drawn.ink is Stroke;
+		match drawn.ink {
+			Stroke(pen) => {
+				let pen = snapped(pen, scale);
+				self.ink = Ink::Stroke(pen);
+				if pen.width <= 0.0 {
+					return Option<u64>::None();
+				}
+				self.shape.push(0.0);
+				self.shape.push(pen.width);
+				self.shape.push(cap_tag(pen.cap));
+				self.shape.push(join_tag(pen.join));
+				self.shape.push(pen.dash);
+				self.shape.push(pen.gap);
+			}
+			Fill(rule) => {
+				self.ink = Ink::Fill(rule);
+				self.shape.push(1.0);
+				self.shape.push(tag(rule is EvenOdd));
+			}
+		}
+		if self.flat.points.len == 0 {
+			return Option<u64>::None();
+		}
+		let (low_x, low_y) = point(&self.flat.points, 0);
+		let (high_x, high_y) = (low_x, low_y);
+		for each in self.flat.points.iter() {
+			low_x = low_x.min(each.0);
+			low_y = low_y.min(each.1);
+			high_x = high_x.max(each.0);
+			high_y = high_y.max(each.1);
+		}
+		let largest: usize = LARGEST;
+		let most = largest.into_f32();
+		if !(high_x - low_x <= most && high_y - low_y <= most) {
+			return Option<u64>::None();
+		}
+		self.shape.push(self.flat.subpaths.len.into_f32());
+		let from: usize = 0;
+		for subpath in self.flat.subpaths.iter() {
+			let (to, closed) = *subpath;
+			self.shape.push((to - from).into_f32());
+			if stroke {
+				self.shape.push(tag(closed));
+			}
+			for at in from..to {
+				let each = point(&self.flat.points, at);
+				self.shape.push(each.0);
+				self.shape.push(each.1);
+				if stroke {
+					self.shape.push(tag(*self.flat.corners.try_index(at).unwrap()));
+				}
+			}
+			from = to;
+		}
+		let hash: u64 = BASIS;
+		for value in self.shape.iter() {
+			hash = (hash ^ (*value * 4.0).into_i64_trunc().into_u64_trunc()) * PRIME;
+		}
+		Option<u64>::Some(hash)
+	}
+
+	mut method& snap(segments: &Vec<Segment>, drawn: &DrawnPath, scale: f32) {
+		self.flat.flatten(
+			segments,
+			drawn.first,
+			drawn.first + drawn.count,
+			scale,
+			(0.0, 0.0),
+			false,
+		);
+		let kept: usize = 0;
+		let from: usize = 0;
+		for index in 0..self.flat.subpaths.len {
+			let (to, closed) = *self.flat.subpaths.try_index(index).unwrap();
+			let begin = kept;
+			for at in from..to {
+				let flat = point(&self.flat.points, at);
+				let snapped = (quarter(flat.0), quarter(flat.1));
+				let corner = *self.flat.corners.try_index(at).unwrap();
+				if kept > begin && same(point(&self.flat.points, kept - 1), snapped) {
+					*self.flat.corners.try_index(kept - 1).unwrap() |= corner;
+				} else {
+					*self.flat.points.try_index(kept).unwrap() = snapped;
+					*self.flat.corners.try_index(kept).unwrap() = corner;
+					kept += 1;
+				}
+			}
+			if closed
+				&& kept - begin > 1
+				&& same(point(&self.flat.points, begin), point(&self.flat.points, kept - 1))
+			{
+				kept -= 1;
+			}
+			*self.flat.subpaths.try_index(index).unwrap() = (kept, closed);
+			from = to;
+		}
+		self.flat.points.truncate(kept);
+		self.flat.corners.truncate(kept);
+	}
+
+	method& matches(shapes: &Vec<f32>, from: usize) -> bool {
+		if from > shapes.len || shapes.len - from < self.shape.len {
+			return false;
+		}
+		for at in 0..self.shape.len {
+			if *shapes.try_index(from + at).unwrap() != self.shape[at] {
+				return false;
+			}
+		}
+		true
+	}
+
+	mut method& expand() {
+		self.outline.clear();
+		self.ends.clear();
+		let from: usize = 0;
+		for subpath in self.flat.subpaths.iter() {
+			let (to, closed) = *subpath;
+			match self.ink {
+				Stroke(pen) => {
+					if to - from == 1 {
+						self.dot(pen, point(&self.flat.points, from));
+					} else if pen.dash == 0.0 {
+						self.run.clear();
+						for at in from..to {
+							self.run.push(
+								(
+									point(&self.flat.points, at),
+									*self.flat.corners.try_index(at).unwrap(),
+								)
+							);
+						}
+						self.piece(pen, closed);
+					} else {
+						self.dashes(pen, from, to, closed);
+					}
+				}
+				Fill(_) => {
+					for at in from..to {
+						self.outline.push(point(&self.flat.points, at));
+					}
+					self.ends.push(self.outline.len);
+				}
+			}
+			from = to;
+		}
+	}
+
+	mut method& dot(pen: Pen, at: (f32, f32)) {
+		let half = 0.5 * pen.width;
+		if pen.cap is Round {
+			self.disc(half, at);
+		} else if pen.cap is Square {
+			self.polygon4(
+				(at.0 - half, at.1 - half),
+				(at.0 + half, at.1 - half),
+				(at.0 + half, at.1 + half),
+				(at.0 - half, at.1 + half),
+			);
+		}
+	}
+
+	mut method& dashes(pen: Pen, from: usize, to: usize, closed: bool) {
+		self.run.clear();
+		self.run.push((point(&self.flat.points, from), true));
+		let on = true;
+		let left = pen.dash;
+		let cuts: usize = 0;
+		let last = if closed { to + 1 } else { to };
+		for at in from + 1..last {
+			let ahead = if at == to { from } else { at };
+			let (a, b) = (point(&self.flat.points, at - 1), point(&self.flat.points, ahead));
+			let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+			let length = (dx * dx + dy * dy).sqrt();
+			let done: f32 = 0.0;
+			while length - done > left {
+				done += left;
+				let cut = (a.0 + dx * done / length, a.1 + dy * done / length);
+				if on {
+					self.keep(cut, false);
+					if closed && cuts == 0 {
+						self.first.clear();
+						for each in self.run.iter() {
+							self.first.push(*each);
+						}
+					} else {
+						self.piece(pen, false);
+					}
+				}
+				cuts += 1;
+				self.run.clear();
+				self.run.push((cut, false));
+				on = !on;
+				left = if on { pen.dash } else { pen.gap };
+			}
+			left -= length - done;
+			if on {
+				self.keep(b, *self.flat.corners.try_index(ahead).unwrap());
+			}
+		}
+		if closed && cuts == 0 {
+			self.run.pop();
+			self.piece(pen, true);
+			return;
+		}
+		if closed {
+			let skip: usize = if on { 1 } else { 0 };
+			if !on {
+				self.run.clear();
+			}
+			for at in skip..self.first.len {
+				let (each, corner) = vertex(&self.first, at);
+				self.keep(each, corner);
+			}
+			self.piece(pen, false);
+		} else if on {
+			self.piece(pen, false);
+		}
+	}
+
+	mut method& piece(pen: Pen, closed: bool) {
+		let count = self.run.len;
+		if count < 2 {
+			return;
+		}
+		let half = 0.5 * pen.width;
+		for at in 0..count - 1 {
+			self.band(half, vertex(&self.run, at).0, vertex(&self.run, at + 1).0);
+		}
+		if closed {
+			self.band(half, vertex(&self.run, count - 1).0, vertex(&self.run, 0).0);
+		}
+		for at in 1..count - 1 {
+			self.corner(
+				pen,
+				vertex(&self.run, at - 1).0,
+				vertex(&self.run, at),
+				vertex(&self.run, at + 1).0,
+			);
+		}
+		if closed {
+			self.corner(
+				pen,
+				vertex(&self.run, count - 2).0,
+				vertex(&self.run, count - 1),
+				vertex(&self.run, 0).0,
+			);
+			self.corner(
+				pen,
+				vertex(&self.run, count - 1).0,
+				vertex(&self.run, 0),
+				vertex(&self.run, 1).0,
+			);
+			return;
+		}
+		self.end(pen, vertex(&self.run, 1).0, vertex(&self.run, 0).0);
+		self.end(pen, vertex(&self.run, count - 2).0, vertex(&self.run, count - 1).0);
+	}
+
+	mut method& keep(at: (f32, f32), corner: bool) {
+		if self.run.len == 0 || !near(self.run.last().0, at) {
+			self.run.push((at, corner));
+		}
+	}
+
+	mut method& band(half: f32, a: (f32, f32), b: (f32, f32)) {
+		let (x, y) = unit(a, b);
+		let (nx, ny) = (-y * half, x * half);
+		self.polygon4(
+			(a.0 + nx, a.1 + ny),
+			(b.0 + nx, b.1 + ny),
+			(b.0 - nx, b.1 - ny),
+			(a.0 - nx, a.1 - ny),
+		);
+	}
+
+	mut method& end(pen: Pen, from: (f32, f32), at: (f32, f32)) {
+		let half = 0.5 * pen.width;
+		if pen.cap is Round {
+			self.disc(half, at);
+		} else if pen.cap is Square {
+			let (x, y) = unit(from, at);
+			let (dx, dy) = (x * half, y * half);
+			let (nx, ny) = (-dy, dx);
+			self.polygon4(
+				(at.0 + nx, at.1 + ny),
+				(at.0 + nx + dx, at.1 + ny + dy),
+				(at.0 - nx + dx, at.1 - ny + dy),
+				(at.0 - nx, at.1 - ny),
+			);
+		}
+	}
+
+	mut method& corner(pen: Pen, a: (f32, f32), turn: ((f32, f32), bool), c: (f32, f32)) {
+		let (b, real) = turn;
+		let half = 0.5 * pen.width;
+		let (x0, y0) = unit(a, b);
+		let (x1, y1) = unit(b, c);
+		let cross = x0 * y1 - y0 * x1;
+		let dot = x0 * x1 + y0 * y1;
+		if dot > 0.0 && cross.abs() < 0.000001 {
+			return;
+		}
+		if pen.join is Round && real {
+			self.disc(half, b);
+			return;
+		}
+		let side = if cross > 0.0 { -half } else { half };
+		let (n0x, n0y) = (-y0 * side, x0 * side);
+		let (n1x, n1y) = (-y1 * side, x1 * side);
+		let outer0 = (b.0 + n0x, b.1 + n0y);
+		let outer1 = (b.0 + n1x, b.1 + n1y);
+		if real && pen.join is Miter && dot >= 2.0 / (MITER_LIMIT * MITER_LIMIT) - 1.0 {
+			let tip = (b.0 + (n0x + n1x) / (1.0 + dot), b.1 + (n0y + n1y) / (1.0 + dot));
+			self.polygon4(b, outer0, tip, outer1);
+			return;
+		}
+		self.outline.push(b);
+		self.outline.push(outer0);
+		self.outline.push(outer1);
+		self.ends.push(self.outline.len);
+	}
+
+	mut method& disc(half: f32, at: (f32, f32)) {
+		let sides = ceil(0.5 * TAU.into_f32() * (half / (2.0 * SAG)).sqrt())
+			.max(FEWEST_SIDES)
+			.min(MOST_SIDES)
+			.into_usize_trunc();
+		for step in 0..sides {
+			let angle = TAU * step.into_f64() / sides.into_f64();
+			self.outline.push(
+				(at.0 + half * cos(angle).into_f32(), at.1 + half * sin(angle).into_f32())
+			);
+		}
+		self.ends.push(self.outline.len);
+	}
+
+	mut method& polygon4(a: (f32, f32), b: (f32, f32), c: (f32, f32), d: (f32, f32)) {
+		self.outline.push(a);
+		self.outline.push(b);
+		self.outline.push(c);
+		self.outline.push(d);
+		self.ends.push(self.outline.len);
+	}
+
+	mut method& draw(nonzero: &mut Nonzero, widest: usize, tallest: usize) -> Option<(i32, i32)> {
+		self.expand();
+		if self.outline.len == 0 {
+			return Option<(i32, i32)>::None();
+		}
+		let (low_x, low_y) = point(&self.outline, 0);
+		let (high_x, high_y) = (low_x, low_y);
+		for each in self.outline.iter() {
+			low_x = low_x.min(each.0);
+			low_y = low_y.min(each.1);
+			high_x = high_x.max(each.0);
+			high_y = high_y.max(each.1);
+		}
+		let (left, top) = (floor(low_x), floor(low_y));
+		let width = (ceil(high_x) - left).into_usize_trunc();
+		let height = (ceil(high_y) - top).into_usize_trunc();
+		if width == 0
+			|| height == 0
+			|| width > widest
+			|| height > tallest
+			|| !nonzero.reset(width, height)
+		{
+			return Option<(i32, i32)>::None();
+		}
+		let filling = self.ink is Fill;
+		if filling {
+			if (self.ink as Fill) is EvenOdd {
+				nonzero.even_odd();
+			}
+			nonzero.shape();
+		}
+		let start: usize = 0;
+		for end in self.ends.iter() {
+			if !filling {
+				nonzero.shape();
+			}
+			for at in start..*end {
+				let from = point(&self.outline, at);
+				let to = point(&self.outline, if at + 1 == *end { start } else { at + 1 });
+				nonzero.edge(from.0 - left, from.1 - top, to.0 - left, to.1 - top);
+			}
+			start = *end;
+		}
+		nonzero.fill();
+		Option<(i32, i32)>::Some((left.into_i32_trunc(), top.into_i32_trunc()))
+	}
+}
