@@ -5217,38 +5217,15 @@ impl Verifier {
 				"a proposition divides only by a positive constant, which says exactly what the quotient is",
 			);
 		}
-		let arguments = Vec(usize)::new();
-		arguments.push(left);
-		arguments.push(right);
-		let quotient = self.prover.apply(self.quotient, &arguments);
-		let floor = self.times(quotient, right);
-		self.know(
-			self.prover.both(
-				self.prover.at_most(floor, left),
-				self.prover.less(left, self.prover.sum(floor, right)),
-			)
-		);
-		let zero = self.natural(0);
-		self.know(
-			self.prover.implies(
-				self.prover.both(self.prover.at_most(zero, left), self.prover.less(left, right)),
-				self.prover.equal(quotient, zero),
-			)
-		);
-		self.know(
-			self.prover.implies(
-				self.prover.both(
-					self.prover.at_most(right, left),
-					self.prover.less(left, self.prover.sum(right, right)),
-				),
-				self.prover.equal(quotient, self.natural(1)),
-			)
-		);
-		if operator == DIV {
-			quotient
-		} else {
-			self.prover.difference(left, floor)
+		if !self.prover.prove(self.prover.at_most(self.prover.number(0), left)) {
+			self.lowering.fail(
+				at,
+				"a proposition divides only a number it can prove is not negative, where `/` and `%` mean the same as when they run",
+			);
 		}
+		let entry = self.prover.divide(self.quotient, left, right, by.unwrap());
+		self.know(self.prover.divided(entry));
+		if operator == DIV { entry.quotient } else { entry.remainder }
 	}
 
 	mut method& related(operator: usize, ty: usize, left: usize, right: usize) -> usize {

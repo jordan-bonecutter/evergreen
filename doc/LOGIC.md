@@ -106,7 +106,7 @@ You rarely ask for a proof yourself. Obligations show up on their own:
 | a `return` | the function's `ensures` |
 | a value of `type T = ... where p` | `p` for that value |
 | a machine operation, such as `a / b` | its `where`: for integer `/` and `%`, `b != 0`, and on a signed type not `MIN / -1` |
-| `x / 2` or `x % 2` in a proposition | nothing: allowed on an unsigned machine number and a positive constant, meaning what they mean when they run |
+| `x / 2` or `x % 2` in a proposition | that `x` is not negative: the divisor is a positive constant, and the two mean what they mean when they run |
 | `let x: u8 = 300` | nothing: the type's `from_literal` runs at compile time and refuses it |
 | `x + y` on `f64` | nothing: the result is defined, even when it is infinity or NaN, and unknown to the solver |
 | `data[i]` | `i` is in bounds and the plane is alive |
@@ -114,6 +114,12 @@ You rarely ask for a proof yourself. Obligations show up on their own:
 | `run[low..high] = shape(T)::uninit()` | the bounds, and no item of the run holds a member that needs a drop |
 | a `while` loop | the facts stated before it still hold after the body |
 | `update f with {...} by {...}` | `f` holds again after the `by` block |
+
+A quotient by a constant is known exactly when its argument is, or is known
+equal to, a sum whose terms are multiples of the divisor but at most one: with
+`seen % 2 == 0`, `(seen + 1) % 2 == 1` and `(seen + 1) / 2 == seen / 2`; always
+`(k + k) % 2 == 0` and `(2 * k + 1) / 2 == k`. The one left over is split on
+its remainder, so these facts cost nothing where no proposition divides.
 
 And hypotheses pile up the same way: the `where` of the function you are in,
 the `ensures` of every call you made, the condition of the `if` you are
@@ -702,13 +708,14 @@ type Log = struct {
     state: usize;
     bytes: Volatile(array(u8, 4096));
 } where {
-    fact open = self.state < LOCKED
-        => consistent(self.bytes[0..self.state]) && inconsistent(self.bytes[self.state..ROOM]);
-    fact shut = self.state >= LOCKED
-        => consistent(self.bytes[0..self.state - LOCKED])
-        && !inconsistent(self.bytes[self.state - LOCKED..ROOM]);
+    fact published = consistent(self.bytes[0..self.state / 2]);
+    fact writing = self.state % 2 == 0 <=> inconsistent(self.bytes[self.state / 2..ROOM]);
 };
 ```
+
+`state` is the published length doubled, plus one while a writer holds the
+rest: a writer takes it with `compare_and_swap(&log.state, seen, seen + 1)` from
+an even `seen` and publishes with `atomic_store(&log.state, to + to)`.
 
 Every thread sees the same two marks: items below the published mark are
 consistent for every thread and are never written again, items from it up to
