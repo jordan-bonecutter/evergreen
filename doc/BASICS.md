@@ -909,6 +909,21 @@ A `&T` result into a struct with facts is checked like a `&mut`: the facts
 must hold whatever the caller writes there, and such a reference is returned
 at once or kept as a `&const`.
 
+A value may refer to itself: `x.a = Option(&const Foo)::Some(&x);`. Such a
+value cannot be moved, dropped while something reads through the
+reference, or outlived by what holds it. Nothing marks it: this is told
+per value, from its borrows:
+
+```
+`x` refers to `x`, whose storage has been moved, dropped, reallocated or freed
+this returns a reference to `x`, which does not outlive the call
+a reference to `w` is stored through `y`, but `w` does not outlive the call
+```
+
+A copy of a `Copy` one is a new value whose reference still points at the
+original, and sees its writes. Self-reference that must last lives in a
+pool, `std::arena::Arena`, with proven keys.
+
 A `&` is read-only all the way down. A `&mut` behind a `&` can be read
 through, but not written through or copied out.
 
