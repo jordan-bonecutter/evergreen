@@ -1,0 +1,62 @@
+use std::box::Box;
+use std::mem::forget;
+
+type Leaf = struct {
+	size: usize;
+	spare: usize;
+};
+
+type Branch = struct {
+	leaf: shared(Leaf);
+	hits: usize;
+};
+
+type Handle = struct {
+	branch: shared(Branch);
+};
+
+type Window = struct {
+	handle: Handle;
+	at: usize;
+} where {
+	fact inside = self.at < self.handle.branch.leaf.size;
+};
+
+impl Window {
+	fn at(handle: Handle, at: usize) -> Option<Window> {
+		if at >= handle.branch.leaf.size {
+			forget(Handle)(handle);
+			return Option<Window>::None();
+		}
+		Option<Window>::Some(Window { handle: handle, at: at })
+	}
+}
+
+fn bump(handle: &Handle) {
+	handle.branch.hits += 1;
+	handle.branch.leaf.spare = handle.branch.hits;
+}
+
+fn pick(window: &Window, values: &Vec<u64>) -> u64
+	where window.handle.branch.leaf.size <= values.len
+{
+	bump(&window.handle);
+	values[window.at]
+}
+
+fn main() {
+	let leaf = Box<Leaf>::new(Leaf { size: 3, spare: 0 }).leak() as shared(Leaf);
+	let branch = Box<Branch>::new(Branch { leaf: leaf, hits: 0 }).leak() as shared(Branch);
+	let window = Window::at(Handle { branch: branch }, 2).unwrap();
+	let values = Vec<u64>::new();
+	values.push(0);
+	values.push(10);
+	values.push(20);
+	values.push(30);
+	if window.handle.branch.leaf.size <= values.len {
+		print(
+			"{pick(&window, &values)} {window.handle.branch.hits} {window.handle.branch.leaf.spare}\n"
+		);
+	}
+	forget(Window)(window);
+}
