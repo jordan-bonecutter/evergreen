@@ -33,6 +33,7 @@ type Stage<M: Copy, A: App<M>> = struct {
 	gestures: Gestures<M>;
 	ticks: Ticks<M>;
 	selector: Selector;
+	reselected: bool;
 };
 
 fn above<M: Copy>(area: usize, targets: &Vec<Target<M>>) -> bool {
@@ -57,6 +58,7 @@ impl<M, A> Stage<M, A> {
 			gestures: Gestures<M>::new(),
 			ticks: Ticks<M>::new(),
 			selector: Selector::new(),
+			reselected: false,
 		}
 	}
 
@@ -68,7 +70,7 @@ impl<M, A> Stage<M, A> {
 			|| width != self.width
 			|| height != self.height
 			|| scale != self.scale;
-		if !relaid && !self.selector.changed {
+		if !relaid && !self.reselected {
 			return false;
 		}
 		if relaid {
@@ -91,7 +93,7 @@ impl<M, A> Stage<M, A> {
 				self.selector.keep<M>(&self.page, &self.layout);
 			}
 		}
-		self.selector.changed = false;
+		self.reselected = false;
 		self.list.build_selected<M>(
 			&self.page,
 			&self.layout,
@@ -124,17 +126,18 @@ impl<M, A> Stage<M, A> {
 				down,
 				at,
 			) {
+				self.reselected = true;
 				return Option<(M, Event)>::None();
 			}
 		}
-		if self.selector.pointer is None {
-			self.selector.clear();
+		if !self.selector.dragging() {
+			self.reselect(self.selector.clear());
 		}
 		self.gestures.down(pointer, across, down, at, targets)
 	}
 
 	mut method& lose() -> bool {
-		self.selector.pointer = Option<usize>::None();
+		self.reselect(self.selector.lifted());
 		let changed = self.answer(self.gestures.lose());
 		let touch = self.gestures.untouch();
 		while touch is Some {
@@ -147,7 +150,9 @@ impl<M, A> Stage<M, A> {
 
 	mut method& move(pointer: usize, x: f32, y: f32) -> Option<(M, Event)> {
 		if self.selector.holds(pointer) {
-			self.selector.moved(&self.layout, pointer, x / self.scale, y / self.scale);
+			self.reselect(
+				self.selector.moved(&self.layout, pointer, x / self.scale, y / self.scale)
+			);
 			return Option<(M, Event)>::None();
 		}
 		self.gestures.move(pointer, x / self.scale, y / self.scale)
@@ -155,8 +160,10 @@ impl<M, A> Stage<M, A> {
 
 	mut method& lift(pointer: usize, x: f32, y: f32) -> Option<(M, Event)> {
 		if self.selector.holds(pointer) {
-			self.selector.moved(&self.layout, pointer, x / self.scale, y / self.scale);
-			self.selector.lifted();
+			self.reselect(
+				self.selector.moved(&self.layout, pointer, x / self.scale, y / self.scale)
+			);
+			self.reselect(self.selector.lifted());
 			return Option<(M, Event)>::None();
 		}
 		self.gestures.lift(pointer, x / self.scale, y / self.scale)
@@ -164,7 +171,7 @@ impl<M, A> Stage<M, A> {
 
 	mut method& cancel(pointer: usize) -> Option<(M, Event)> {
 		if self.selector.holds(pointer) {
-			self.selector.lifted();
+			self.reselect(self.selector.lifted());
 			return Option<(M, Event)>::None();
 		}
 		self.gestures.cancel(pointer)
@@ -172,7 +179,7 @@ impl<M, A> Stage<M, A> {
 
 	mut method& answer(told: Option<(M, Event)>) -> bool {
 		if told is None {
-			return self.selector.changed;
+			return self.reselected;
 		}
 		let (message, event) = told.unwrap();
 		self.app.update(message, &event);
@@ -217,8 +224,13 @@ impl<M, A> Stage<M, A> {
 	}
 
 	mut method& unselect() -> bool {
-		self.selector.pointer = Option<usize>::None();
-		self.selector.clear()
+		let cleared = self.selector.clear();
+		self.reselect(cleared);
+		cleared
+	}
+
+	mut method& reselect(changed: bool) {
+		self.reselected = self.reselected || changed;
 	}
 
 	mut method& tell(message: M) {

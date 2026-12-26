@@ -8,6 +8,7 @@ use std::ui::native::faces::Faces;
 use std::ui::native::fitted::Fitted;
 use std::ui::native::layout::Layout;
 use std::ui::native::mask_box::MaskBox;
+use std::ui::native::placed::Placed;
 use std::ui::native::rect::Rect;
 use std::ui::native::run::Run;
 use std::ui::native::selectables::glyph_edge;
@@ -97,7 +98,7 @@ fn paint<M: Copy>(
 			list.lives.push(live);
 		}
 		Text(words) => {
-			highlight(list, index, layout, selection);
+			highlight(list, index, placed, &layout.glyphs, selection);
 			let first = list.glyphs.len;
 			for at in placed.first..placed.first + placed.count {
 				let shaped = *layout.glyphs.try_index(at).unwrap();
@@ -148,24 +149,29 @@ fn paint<M: Copy>(
 	}
 }
 
-fn highlight(list: &mut DisplayList, index: usize, layout: &Layout, selection: &Option<Selection>) {
-	let placed = layout.boxes.try_index(index);
-	if selection is None || placed is None {
+fn highlight(
+	list: &mut DisplayList,
+	index: usize,
+	placed: &Placed,
+	glyphs: &Vec<GlyphAt>,
+	selection: &Option<Selection>,
+) {
+	if selection is None {
 		return;
 	}
-	let span = selection.get().span(index, placed.unwrap().count);
+	let span = selection.get().span(index, placed.count);
 	if span is None {
 		return;
 	}
 	let (from, to) = span.unwrap();
-	let left = glyph_edge(placed.unwrap(), &layout.glyphs, from);
-	let line = placed.unwrap().content;
+	let left = glyph_edge(placed, glyphs, from);
+	let line = placed.content;
 	list.commands.push(
 		Command::Fill(Shape {
 			rect: Rect {
 				x: left,
 				y: line.y,
-				width: glyph_edge(placed.unwrap(), &layout.glyphs, to) - left,
+				width: glyph_edge(placed, glyphs, to) - left,
 				height: line.height,
 			},
 			radius: 0.0,

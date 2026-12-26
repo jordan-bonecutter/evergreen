@@ -16,7 +16,6 @@ type Selector = struct {
 	selection: Option<Selection>;
 	pointer: Option<usize>;
 	clicks: Option<Clicks>;
-	changed: bool;
 };
 
 impl Selector {
@@ -25,7 +24,6 @@ impl Selector {
 			selection: Option<Selection>::None(),
 			pointer: Option<usize>::None(),
 			clicks: Option<Clicks>::None(),
-			changed: false,
 		}
 	}
 
@@ -61,39 +59,40 @@ impl Selector {
 			focus: focus,
 		});
 		self.pointer = Option<usize>::Some(pointer);
-		self.changed = true;
 		true
 	}
 
-	mut method& moved(layout: &Layout, pointer: usize, x: f32, y: f32) {
+	method& dragging() -> bool {
+		self.pointer is Some
+	}
+
+	mut method& moved(layout: &Layout, pointer: usize, x: f32, y: f32) -> bool {
 		if !self.holds(pointer) || self.selection is None || self.clicks is None {
-			return;
+			return false;
 		}
 		if self.clicks.get().count > 1 {
-			return;
+			return false;
 		}
 		let selection = self.selection.get();
 		let caret = caret_at(layout, selection.area, x, y);
-		if caret is None || caret.unwrap().eq(selection.focus) {
-			return;
+		if caret is None || caret.unwrap() == selection.focus {
+			return false;
 		}
 		selection.focus = caret.unwrap();
-		self.changed = true;
+		true
 	}
 
-	mut method& lifted() {
+	mut method& lifted() -> bool {
 		self.pointer = Option<usize>::None();
-		if self.selection is Some && self.selection.get().empty() {
-			self.clear();
-		}
+		self.selection is Some && self.selection.get().empty() && self.clear()
 	}
 
 	mut method& clear() -> bool {
+		self.pointer = Option<usize>::None();
 		if self.selection is None {
 			return false;
 		}
 		self.selection = Option<Selection>::None();
-		self.changed = true;
 		true
 	}
 
@@ -114,7 +113,6 @@ impl Selector {
 		let anchor = kept(layout, selection.anchor, selection.area, end);
 		let focus = kept(layout, selection.focus, selection.area, end);
 		if colour is None || anchor is None || focus is None {
-			self.pointer = Option<usize>::None();
 			self.clear();
 			return;
 		}
