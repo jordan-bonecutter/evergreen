@@ -628,9 +628,10 @@ call cannot take an argument through which the callee could reach it, under
 any name. A read through another name for it learns nothing.
 
 **A transition.** Inconsistent reads are allowed; inconsistent writes are
-not. Inconsistent writes are not allowed except inside a range of a
-`Volatile(array(T, N))` this thread holds alone, which no other thread's view
-covers (ranges, below). A read through a `&volatile` is allowed and assumes
+not. A write through a `&volatile` must be proven consistent: an item of a
+`Volatile(array(T, N))` is written only where the compiler proves its index is
+inside the range this thread holds, which no other thread's view covers
+(ranges, below). A read through a `&volatile` is allowed and assumes
 nothing, a plain write through one is refused, and an atomic transition is how
 a write earns a consistent view. An `update` of a place behind a `&volatile` is a
 transition: other threads see the place, so nothing in it is written but
@@ -703,9 +704,9 @@ nobody's. In a struct's fact `consistent(r)` says `r` is published and
 carries its own view: how much of the published part it has seen, and the
 range it holds, if any. In a contract `consistent(r)` says `r` is inside one of
 the two, and `inconsistent(r)` that `r` starts at or past what it has seen and
-holds none of it. An item is written through the `&volatile` only inside the
-range this thread holds, and a slice `&place[low..high]` is taken only of a
-consistent range; any other item is read one word at a time and assumes
+holds none of it. Writing an item through the `&volatile` asks for a proof that
+its index is inside the range this thread holds, and a slice
+`&place[low..high]` is taken only of a consistent range; any other item is read one word at a time and assumes
 nothing. A transition's line names a range, and the compiler decides what the
 operation did from the facts, which hold whether or not it took effect:
 
