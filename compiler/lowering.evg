@@ -2648,6 +2648,28 @@ impl Lowering {
 		to
 	}
 
+	mut method& located(call: Call, at: usize) -> Operand {
+		if self.evaluator.tree.count(call.arguments) != 1 {
+			self.fail(at, "`address(p)` takes one reference");
+		}
+		let value = self.expr(self.evaluator.binding(call.arguments, 0).value, 0);
+		if self.kind(value.ty) != TypeInfo::REF
+			|| self.size(value.ty, at) != self.size(self.known.word, at)
+		{
+			self.fail(
+				at,
+				"`address(p)` reads where a reference points, and this is a `{self.show(value.ty)}`",
+			);
+		}
+		let held = self.temp(value.ty, at);
+		self.store(held, value, at);
+		let inst = Inst::mark(Inst::ADDRESSED);
+		inst.to = held.place;
+		inst.from = held.place;
+		self.emit(inst, value.ty, at);
+		held.retyped(self.known.word)
+	}
+
 	mut method& active(value: Operand, at: usize) -> Operand {
 		let to = self.temp(self.meta, at);
 		if self.kind(value.ty) == TypeInfo::UNION {
@@ -6815,6 +6837,9 @@ impl Lowering {
 			return self.method(callee, "call", call.arguments, at);
 		}
 		let callee = self.evaluator.eval(call.callee, self.scope);
+		if callee.kind == Value::BUILTIN && callee.id() == builtin::ADDRESS {
+			return self.located(call, at);
+		}
 		let sizes = callee.kind == Value::BUILTIN
 			&& (callee.id() == builtin::SIZE_OF || callee.id() == builtin::ALIGN_OF);
 		let tests = callee.kind == Value::BUILTIN

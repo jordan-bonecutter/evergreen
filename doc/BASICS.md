@@ -599,6 +599,11 @@ A slice of numbers casts to one wider number or vector of exactly its bytes,
 Any other cast, such as an integer to a pointer or `&T` to `&mut T`, compiles
 only inside a `by {trustme}` function.
 
+`address(p)` reads where the reference `p` points, as a `usize`, anywhere. It
+is a read, not a cast: it costs nothing, changes nothing, and gives no way
+back; a `usize` becomes a reference only inside a `by {trustme}` function.
+What a proposition knows of it is in `doc/LOGIC.md`, "Equality".
+
 A value behind a `&mut` is moved out only when the next thing done writes the
 same place back: `let old = *slot; *slot = value;`, or a field, `let old =
 self.name; self.name = name;`. Nothing may come between but moves of locals:
