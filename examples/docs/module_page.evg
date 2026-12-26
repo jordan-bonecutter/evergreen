@@ -34,7 +34,18 @@ fn module_page(library: &Library, rows: &Vec<Row>, at: usize) -> String {
 			body.push_str("</p>\n");
 		}
 	}
-	body.push_str("<pre class=\"use\"><i>use</i> {module.path}::Name;</pre>\n".as_str());
+	let example = first_name(&types);
+	if example is None {
+		example = first_name(&functions);
+	}
+	if example is None {
+		example = first_name(&constants);
+	}
+	if example is Some {
+		body.push_str(
+			"<pre class=\"use\"><i>use</i> {module.path}::{example.unwrap()};</pre>\n".as_str()
+		);
+	}
 	children(library, rows, &mut body, at);
 	contents(library, &mut body, at, &constants, &types, &functions, &props);
 	files(library, rows, &mut body, at);
@@ -64,6 +75,13 @@ fn module_page(library: &Library, rows: &Vec<Row>, at: usize) -> String {
 	}
 	strays(library, &mut body, at);
 	shell("{module.path} · Evergreen std".as_str(), "", body.as_str())
+}
+
+fn first_name(entries: &Vec<Entry>) -> Option<str> {
+	if entries.len == 0 {
+		return Option<str>::None();
+	}
+	Option<str>::Some(entries[0].name)
 }
 
 fn crumbs(library: &Library, path: str) -> String {
@@ -220,7 +238,7 @@ fn files(library: &Library, rows: &Vec<Row>, into: &mut String, at: usize) {
 	for file in module.files.iter() {
 		let name = leaf(file.path, '/');
 		into.push_str(
-			"<dt><a href=\"src/{source_page_of(file.path)}\">{name}</a></dt><dd>".as_str()
+			"<dt><a href=\"{library.source_href(file.path)}\">{name}</a></dt><dd>".as_str()
 		);
 		for row in rows.iter() {
 			if row.names_file(module.path, stem_of(file.path)) && !row.names_module(module.path) {
@@ -268,7 +286,7 @@ fn plain(library: &Library, into: &mut String, at: usize, entry: &Entry) {
 	let bound = Vec<str>::new();
 	bound_names(item.signature, item.name, &mut bound);
 	into.push_str(
-		"<section class=\"decl\" id=\"{anchor}\">\n<h3><a class=\"self\" href=\"#{anchor}\">{item.name}</a>{source_link(file_path(library, place), item.line)}</h3>\n<pre>".as_str()
+		"<section class=\"decl\" id=\"{anchor}\">\n<h3><a class=\"self\" href=\"#{anchor}\">{item.name}</a>{source_link(library, file_path(library, place), item.line)}</h3>\n<pre>".as_str()
 	);
 	linked(library, into, item.signature, place, item.name, &bound);
 	into.push_str("</pre>\n</section>\n");
@@ -287,7 +305,7 @@ fn typed_section(library: &Library, into: &mut String, at: usize, entry: &Entry)
 	let bound = Vec<str>::new();
 	bound_names(item.signature, item.name, &mut bound);
 	into.push_str(
-		"<section class=\"decl type\" id=\"{anchor}\">\n<h3><i>{item.kind.label()}</i> <a class=\"self\" href=\"#{anchor}\">{item.name}</a>{source_link(path, item.line)}</h3>\n<pre>".as_str()
+		"<section class=\"decl type\" id=\"{anchor}\">\n<h3><i>{item.kind.label()}</i> <a class=\"self\" href=\"#{anchor}\">{item.name}</a>{source_link(library, path, item.line)}</h3>\n<pre>".as_str()
 	);
 	linked(library, into, item.signature, place, item.name, &bound);
 	into.push_str("</pre>\n");
@@ -363,7 +381,7 @@ fn impl_block(library: &Library, into: &mut String, placed: &Placed, folded: boo
 	into.push_str(if folded { "><summary>" } else { ">" });
 	into.push_str("<pre class=\"head\">");
 	linked(library, into, held.signature, placed.place, "", &bound);
-	into.push_str("</pre>{source_link(path, held.line)}".as_str());
+	into.push_str("</pre>{source_link(library, path, held.line)}".as_str());
 	into.push_str(if folded { "</summary>\n" } else { "\n" });
 	for k in 0..held.members.len {
 		let member = &held.members[k];
@@ -393,7 +411,7 @@ fn member_block(
 	}
 	bound_names(member.signature, member.name, &mut bound);
 	into.push_str(
-		"<div class=\"member\" id=\"{anchor}\"><h5><a class=\"self\" href=\"#{anchor}\">{member.name}</a>{source_link(file_path(library, place), member.line)}</h5><pre>".as_str()
+		"<div class=\"member\" id=\"{anchor}\"><h5><a class=\"self\" href=\"#{anchor}\">{member.name}</a>{source_link(library, file_path(library, place), member.line)}</h5><pre>".as_str()
 	);
 	linked(library, into, member.signature, place, member.name, &bound);
 	into.push_str("</pre></div>\n");
