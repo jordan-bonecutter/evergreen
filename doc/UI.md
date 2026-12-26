@@ -1391,7 +1391,7 @@ Work: Future;` whose `Out` is the app's message. Its methods all have defaults:
 | `lives() -> Option<&mut Lives>` | the app's live pictures (Live pictures), or `None`, the default |
 | `destroyed()` | once, when the activity is destroyed, after the looper stops listening to its descriptors: undo what `created` set up (unregister, unbind, close) |
 
-Work runs in a `std::async::driven::Driven`: an `Executor` over an `Epoll`
+Work runs in a `std::epoll::driven::Driven`: an `Executor` over an `Epoll`
 with a timer descriptor kept armed for its earliest deadline, so the whole of
 it is one descriptor. That descriptor and the ones `listens` gives are on the
 main thread's looper (`ALooper_addFd`); a door wakes the session, which
