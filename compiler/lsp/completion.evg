@@ -10,6 +10,7 @@ use lsp::scan::is_word_byte;
 use lsp::target::Target;
 use lsp::typed::Typed;
 use node::*;
+use path::name;
 use std::map::HashMap;
 use token::Token;
 
@@ -201,9 +202,13 @@ impl Completion {
 			return;
 		}
 		let target = base.unwrap();
+		if target.whole {
+			self.directory_items(self.finder.directory_of(target));
+			return;
+		}
 		if target.is_module() {
 			let scope = self.finder.scope_at(target.at);
-			self.module_items(scope, false);
+			self.module_items(scope, false, true);
 			return;
 		}
 		self.type_members(target.node);
@@ -218,9 +223,9 @@ impl Completion {
 		if owner != NONE {
 			self.type_members(owner);
 		}
-		self.module_items(self.finder.module, false);
+		self.module_items(self.finder.module, false, true);
 		let prelude = self.finder.evaluator.prelude_scope(0);
-		self.module_items(prelude, false);
+		self.module_items(prelude, false, true);
 		for keyword in KEYWORDS.split(' ') {
 			self.add_word(keyword, KEYWORD, "");
 		}
@@ -242,7 +247,7 @@ impl Completion {
 		}
 	}
 
-	mut method& module_items(scope: usize, through_glob: bool) {
+	mut method& module_items(scope: usize, through_glob: bool, uses: bool) {
 		let list = self.finder.evaluator.scopes.tables
 			.try_index(self.finder.evaluator.scopes.all.try_index(scope).unwrap().table)
 			.unwrap().list;
@@ -251,10 +256,24 @@ impl Completion {
 			let found = *self.finder.evaluator.tree.nodes.try_index(item).unwrap();
 			if found.kind != USE {
 				self.add_node(item, self.member_kind(item));
-			} else if !Use::of(&found).glob {
+			} else if uses && !Use::of(&found).glob {
 				self.add_use(Use::of(&found).path, Use::of(&found).rename);
-			} else if !through_glob {
+			} else if uses && !through_glob {
 				self.add_glob(item);
+			}
+		}
+	}
+
+	mut method& directory_items(directory: str) {
+		let files = self.finder.evaluator.package_files(
+			self.finder.evaluator.roots.package_home(directory)
+		);
+		for i in 0..files.len {
+			let scope = self.finder.evaluator.unused(files[i], 0);
+			self.module_items(scope, true, false);
+			let file = name(files[i]);
+			if file.ends_with(".evg") {
+				self.add_word(file.slice(0, file.len - 4), MODULE, files[i]);
 			}
 		}
 	}
@@ -285,7 +304,7 @@ impl Completion {
 			return;
 		}
 		let scope = self.finder.scope_at(target.unwrap().at);
-		self.module_items(scope, true);
+		self.module_items(scope, true, true);
 	}
 
 	method& takes_self(node: usize) -> bool {

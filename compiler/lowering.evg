@@ -19,6 +19,7 @@ use inst::little_endian;
 use integer::Integer128;
 use local::Local;
 use loop::Loop;
+use module_hint::module_hint;
 use node::*;
 use operand::Operand;
 use operator::*;
@@ -3584,6 +3585,9 @@ impl Lowering {
 				if within && self.kind(value.id()) == TypeInfo::TRAIT {
 					self.once(value.id());
 				} else if within {
+					if self.kind(value.id()) == TypeInfo::STRUCT {
+						self.evaluator.fields(value.id(), node.at);
+					}
 					self.sweep(self.evaluator.types.all.try_index(value.id()).unwrap().scope);
 				}
 			}
@@ -4872,6 +4876,8 @@ impl Lowering {
 			ty = value.instance_of().of;
 		} else if ty == 0 && value.kind == Value::INTEGER {
 			self.typeless(at, "this number needs a type, as in `let x: u64 = 1;`");
+		} else if ty == 0 && module_hint(self.evaluator, value, "value").is_some() {
+			self.fail(at, module_hint(self.evaluator, value, "value").unwrap());
 		} else if ty == 0 {
 			self.fail(at, "`{self.evaluator.shown(value)}` exists only at compile time");
 		}
