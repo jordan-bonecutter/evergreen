@@ -892,7 +892,7 @@ let total = values.iter().map(fn(item: &const usize) -> usize { *item }).sum();
   `values.iter()` reads. Write the borrow for the other:
   `(&mut values).iter()`, `for item in &mut values`.
 - A form fits where one that writes less is wanted. The `&mut` form is not
-  `Copy`. Errors print `VecIter<usize> over &mut` and `over &const`.
+  `Copy`. Errors print the form as `VecIter<usize>` built from `&mut` (or `&const`).
 - A `&T` field is given when its struct is built. Assigning it, or the whole
   struct, behind a pointer is refused: it could be given one that writes
   less. A fact does not read through it.

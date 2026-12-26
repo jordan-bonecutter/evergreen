@@ -1,0 +1,183 @@
+use evaluator::Evaluator;
+use storage::Storage;
+use value::Value;
+
+fn as_written(
+	evaluator: &mut Evaluator,
+	shown: String,
+	at: usize,
+	slots: &Vec(Storage),
+	declared_first: bool,
+) -> String {
+	if at == 0 {
+		return shown;
+	}
+	let names = [
+		"u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize",
+	];
+	let ids = Vec(usize)::new();
+	for i in 0..12 {
+		ids.push(prelude_id(evaluator, names[i]));
+	}
+	let line = line_at(evaluator, at);
+	if !declared_first {
+		let found = respelled(&ids, shown.as_str(), line.as_str());
+		if found is Some {
+			return found.unwrap();
+		}
+	}
+	let words = Vec(str)::new();
+	split(line.as_str(), &mut words);
+	for i in 0..words.len {
+		let declared = declared_at(slots, words[i], at);
+		if declared != 0 {
+			let again = respelled(&ids, shown.as_str(), line_at(evaluator, declared).as_str());
+			if again is Some {
+				return again.unwrap();
+			}
+		}
+	}
+	if declared_first {
+		let found = respelled(&ids, shown.as_str(), line.as_str());
+		if found is Some {
+			return found.unwrap();
+		}
+	}
+	shown
+}
+
+fn declared_at(slots: &Vec(Storage), name: str, at: usize) -> usize {
+	let best: usize = 0;
+	for i in 0..slots.len {
+		if spelling_byte(name[0])
+			&& slots[i].name == name
+			&& slots[i].at <= at
+			&& slots[i].at > best
+		{
+			best = slots[i].at;
+		}
+	}
+	best
+}
+
+fn line_at(evaluator: &Evaluator, at: usize) -> String {
+	let file = evaluator.sources.file_at(at);
+	let start = at - file.start;
+	while start != 0 && file.text.try_slice(start - 1, start).unwrap()[0] != '\n' {
+		start -= 1;
+	}
+	let end = at - file.start;
+	while end < file.text.len && file.text.try_slice(end, end + 1).unwrap()[0] != '\n' {
+		end += 1;
+	}
+	let line = String::new();
+	line.push_str(file.text.try_slice(start, end).unwrap());
+	line
+}
+
+fn respelled(ids: &Vec(usize), shown: str, text: str) -> Option(String) {
+	let wanted = Vec(str)::new();
+	split(shown, &mut wanted);
+	let have = Vec(str)::new();
+	split(text, &mut have);
+	if wanted.len == 0 || wanted.len > have.len {
+		return Option(String)::None();
+	}
+	for start in 0..have.len - wanted.len + 1 {
+		let swapped = false;
+		let matched = true;
+		for k in 0..wanted.len {
+			let one = wanted[k];
+			let other = have[start + k];
+			if matched && one != other {
+				if aliases(ids, one, other) {
+					swapped = true;
+				} else {
+					matched = false;
+				}
+			}
+		}
+		if matched && !swapped {
+			return Option(String)::Some("{shown}");
+		}
+		if matched && swapped {
+			let spelled = String::new();
+			for k in 0..wanted.len {
+				let token = have[start + k];
+				if token == "," {
+					spelled.push_str(", ");
+				} else if token == "|" || token == "->" {
+					spelled.push(' ');
+					spelled.push_str(token);
+					spelled.push(' ');
+				} else {
+					if k != 0 && spelling_byte(token[0]) && spelling_byte(have[start + k - 1][0]) {
+						spelled.push(' ');
+					}
+					spelled.push_str(token);
+				}
+			}
+			return Option(String)::Some(spelled);
+		}
+	}
+	Option(String)::None()
+}
+
+fn aliases(ids: &Vec(usize), one: str, other: str) -> bool {
+	let first = machine_index(one);
+	let second = machine_index(other);
+	first is Some
+		&& second is Some
+		&& *ids.try_index(first.unwrap()).unwrap() != 0
+		&& *ids.try_index(first.unwrap()).unwrap() == *ids.try_index(second.unwrap()).unwrap()
+}
+
+fn machine_index(name: str) -> Option(usize) {
+	let names = [
+		"u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize",
+	];
+	for i in 0..12 {
+		if names[i] == name {
+			return Option(usize)::Some(i);
+		}
+	}
+	Option(usize)::None()
+}
+
+fn prelude_id(evaluator: &mut Evaluator, name: str) -> usize {
+	let found = evaluator.member(evaluator.prelude_scope(0), name, 0);
+	if found is None || found.unwrap().kind != Value::TYPE {
+		return 0;
+	}
+	found.unwrap().id()
+}
+
+fn split(text: str, into: &mut Vec(str)) {
+	let i: usize = 0;
+	while i < text.len {
+		let byte = text[i];
+		if spelling_byte(byte) {
+			let end = i;
+			while end < text.len && spelling_byte(text[end]) {
+				end += 1;
+			}
+			into.push(text.try_slice(i, end).unwrap());
+			i = end;
+		} else if byte == '-' && i + 1 < text.len && text[i + 1] == '>' {
+			into.push("->");
+			i += 2;
+		} else {
+			if byte != ' ' && byte != '\t' {
+				into.push(text.try_slice(i, i + 1).unwrap());
+			}
+			i += 1;
+		}
+	}
+}
+
+fn spelling_byte(byte: u8) -> bool {
+	byte == '_'
+		|| byte >= '0' && byte <= '9'
+		|| byte >= 'a' && byte <= 'z'
+		|| byte >= 'A' && byte <= 'Z'
+}

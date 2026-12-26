@@ -137,6 +137,13 @@ leads to a contradiction, the goal cannot be false, so it is true. If the
 solver finds a world with no contradiction, that world is a counterexample and
 you get an error.
 
+The error says why, in one clause after what failed: the write, call, loop or
+`if` after which what the goal reads stopped being known (`` `pair.high` was
+written by the call to `raise` at f.evg:13:7 ``, with a `note:` line at the
+write itself when it sits in another function), that the goal is false here
+with the values that make it so, or values the counterexample may take
+(`` nothing known rules out `people` == 0 ``).
+
 ```evg
 fn f(x: usize) where x < 10 {
     fact small = x < 20;

@@ -22,6 +22,12 @@ server and compositor, opening windows; `EVG_ONLINE=1` lets the TLS check
 fetch from public hosts; `EVG_AUDIO=1` lets the audio check play a muted
 second to the default sink.
 
+Every compile error teaches: it names its cause, not only what failed.
+`tests/teaching/check.sh` fails verify when a `tests/reject/*.err` golden
+says one of the shapes `untaught` in `tests/teaching/check.evg` lists (such
+as a bare `cannot prove this fact`) with no note after it, so a new error
+whose golden cannot teach does not merge.
+
 `./verify.sh` skips a test step that passed before with nothing it consumed
 changed, as Go's test cache does; `./verify.sh --all` runs every step. The
 seed, the stages and the fixed point, the language server and `fmt-check` are

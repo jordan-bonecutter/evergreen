@@ -29,6 +29,9 @@ use summary::Summary;
 use tie::Tie;
 use type_info::TypeInfo;
 use writing::Writing;
+use written_at::WrittenAt;
+use handoff::Handoff;
+use plot::Plot;
 
 type Borrows = struct {
 	areas: Areas;
@@ -88,6 +91,7 @@ type Borrows = struct {
 	reachable: bool;
 	ghost: bool;
 	quiet: bool;
+	handing: Option(Handoff);
 	heedless: bool;
 	weak: bool;
 	callers: Vec(Vec(Relay));
@@ -173,6 +177,7 @@ impl Borrows {
 			reachable: true,
 			ghost: false,
 			quiet: false,
+			handing: Option(Handoff)::None(),
 			heedless: true,
 			weak: false,
 			callers: Vec(Vec(Relay))::new(),
@@ -380,6 +385,7 @@ impl Borrows {
 		self.heedless = !lowering.heeds(index);
 		self.guard = 0;
 		self.summaries.try_index(index).unwrap().owed.clear();
+		self.summaries.try_index(index).unwrap().sites.clear();
 		if !self.summaries.try_index(index).unwrap().probed {
 			self.summaries.try_index(index).unwrap().probed = true;
 			self.conditions(lowering, index);
@@ -1000,6 +1006,7 @@ impl Borrows {
 			self.growth += 1;
 		}
 		if !self.quiet && found.slot < self.kept.len {
+			self.site_of(found);
 			let exact = self.exactly(lowering, area);
 			if self.summaries.try_index(self.current).unwrap().named & Self::flag(found.slot) == 0 {
 				self.mark(exact, self.guard);
@@ -1008,6 +1015,25 @@ impl Borrows {
 			}
 		}
 		self.roughen(found.slot, self.bits(area));
+	}
+
+	method& plotted(area: Area<Home: self.areas.all>) -> Plot {
+		if area.depth == 1 && area.how != Areas::DEEP && area.under.is_none() {
+			Plot { slot: area.slot, low: area.low, high: area.high }
+		} else {
+			Plot { slot: area.slot, low: 0, high: usize::MAX }
+		}
+	}
+
+	mut method& site_of(found: Area<Home: self.areas.all>) {
+		let site = WrittenAt { plot: self.plotted(found), at: self.site, through: self.handing };
+		let sites = &mut self.summaries.try_index(self.current).unwrap().sites;
+		for i in 0..sites.len {
+			if sites[i].at == site.at && sites[i].plot == site.plot {
+				return;
+			}
+		}
+		sites.push(site);
 	}
 
 	mut method& owes(lowering: &mut Lowering, area: AreaId<Home: self.areas.all>) {
@@ -1301,6 +1327,10 @@ impl Borrows {
 		for i in 0..places.len {
 			self.calling = places[i].guard;
 			let place = *self.areas.all.try_index(self.areas.at(places[i].area)).unwrap();
+			self.handing = Option(Handoff)::Some(Handoff {
+				callee: callee,
+				plot: self.plotted(place),
+			});
 			if place.depth == 1 && place.how != Areas::DEEP && place.under.is_none() {
 				for j in 0..origins.len {
 					let origin = self.areas.narrow(origins[j], place.low, place.high - place.low);
@@ -1315,6 +1345,7 @@ impl Borrows {
 			}
 		}
 		self.calling = 0;
+		self.handing = Option(Handoff)::None();
 		self.images.truncate(base);
 		self.pass += 1;
 		self.exempt = 0;
