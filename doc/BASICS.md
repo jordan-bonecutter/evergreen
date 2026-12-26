@@ -1156,6 +1156,17 @@ returns is empty; when `e` has no `next` it asks `e.iter()` for what has, so
 `for item in &mut values` gives each `&mut` item. Method calls and field accesses borrow or dereference the
 receiver as needed.
 
+`value?` returns early: on a `Result` it is the `Ok` payload, or the function
+returns `Err` with the error; on an `Option` it is the `Some` payload, or the
+function returns `None`. It is postfix and binds like a call
+(`read(path)?.parse()?`), and is exactly `let v = value; if v is Err { return
+R::Err(v as Err); } v as Ok` with `R` the function's result type, so drops,
+borrows and proofs are a written `return`'s. The function must return the same
+kind, and a `Result` with the same error type: nothing converts on its own, so
+map first (`.map_error(f)?`, `.ok_or(error)?`, `.to_option()?`). Refused in a
+proposition, outside a function, in a `{}` hole (it would return from the
+builder) and in an `-> infer` function before a `return` has given the type.
+
 `"{a} and {b.len()}"` builds a `String` by calling `format(&self, to: &mut
 String)` on each hole. Write `\{` for a brace. A literal without holes is a
 `str`, and a `String` where one is wanted: a `let` or argument of that type,
@@ -1185,7 +1196,8 @@ function takes one as `M: IntoString` and returns one with `-> infer`.
 `err` is written to stderr with a newline and the program exits with 1 (on
 wasm32-web the page's `run` rejects). The compiler then enters through
 `std::finish::finish(main)`; a `main` returning anything else is refused:
-`` `fn main` does not implement `Call<(), Result<(), String>>` ``.
+`` `fn main` does not implement `Call<(), Result<(), String>>` ``. There a
+`counted(text)?` on a `Result<usize, String>` ends the program with its error.
 
 ```evg
 fn main() -> Result<(), String> {

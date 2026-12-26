@@ -168,6 +168,7 @@ function expressions(bare) {
       node($, 'path_expression'),
       node($, 'index_expression'),
       node($, 'marker_expression'),
+      node($, 'try_expression'),
       node($, 'generic_expression'),
       ...(bare ? [] : [$.struct_expression]),
       $._primary,
@@ -195,6 +196,13 @@ function expressions(bare) {
       '[',
       field('index', choice($._expression, $.open_range)),
       ']',
+    ),
+
+    // `x?`: the payload of an `Ok` or `Some`, or an early return of the
+    // `Err` or `None`.
+    [name('try_expression')]: ($) => seq(
+      field('value', postfix($)),
+      '?',
     ),
 
     // `x@name`: `x` as it was at the marker `@name;`.
