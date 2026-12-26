@@ -1,6 +1,9 @@
 use std::alloc::Allocator;
 use std::alloc::Global;
+use std::alloc::out_of_memory;
 use std::cell::Cell;
+use std::out_of_memory::OutOfMemory;
+use std::result::Result;
 
 fn outside(column: usize, row: usize, columns: usize, rows: usize) -> never {
 	panic("cell {column},{row} is outside a Grid of {columns} by {rows}")
@@ -24,10 +27,26 @@ impl<T, A> Grid<T, A> {
 }
 
 impl<T> Grid<T> {
+	/// `columns` by `rows` copies of `value`; out of memory is a panic.
 	const filled = fn(value: T, columns: usize, rows: usize) -> Self {
-		let count = columns
-			.checked_mul(rows)
-			.expect("a Grid has more cells than a usize can count");
-		Self { columns: columns, rows: rows, cells: Vec(T)::filled(value, count) }
+		let made = Self::try_filled(value, columns, rows);
+		if made is Err {
+			out_of_memory();
+		}
+		made.unwrap()
+	};
+
+	/// `columns` by `rows` copies of `value`, or `OutOfMemory`, also when the cells outnumber a
+	/// `usize`.
+	const try_filled = fn(value: T, columns: usize, rows: usize) -> Result<Self, OutOfMemory> {
+		let count = columns.checked_mul(rows);
+		if count is None {
+			return Result<Self, OutOfMemory>::Err(OutOfMemory {});
+		}
+		let cells = Vec(T)::try_filled(value, count as Some);
+		if cells is Err {
+			return Result<Self, OutOfMemory>::Err(cells.error());
+		}
+		Result<Self, OutOfMemory>::Ok(Self { columns: columns, rows: rows, cells: cells.unwrap() })
 	};
 }
