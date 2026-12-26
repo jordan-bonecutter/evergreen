@@ -33,7 +33,7 @@ impl Library {
 									path: file.path,
 									line: member.line,
 									anchor: anchor,
-									name: anchor,
+									name: "{item.name}::{member.name}".leak().as_str(),
 									kind: member.kind,
 								},
 							);
@@ -77,6 +77,20 @@ impl Library {
 		through(&self.tree, &self.names, prefix, word)
 	}
 
+	method& source_href(path: str) -> String {
+		let module = module_path(folder_of(path));
+		let at = self.tree.module_of(module);
+		if at is None {
+			return "";
+		}
+		for file in self.tree.modules.try_index(at.unwrap()).unwrap().files.iter() {
+			if file.path == path {
+				return "src/{source_page_of(module, file.part)}#{leaf(path, 47)}";
+			}
+		}
+		""
+	}
+
 	method& href(at: usize) -> String {
 		let target = self.names.target(at);
 		"{page_of(self.tree.modules.try_index(target.module).unwrap().path)}#{target.anchor}"
@@ -118,7 +132,7 @@ fn place_impl(
 				path: file,
 				line: declaration.line,
 				anchor: wanted,
-				name: wanted,
+				name: "{owner_name}::{named_trait.unwrap()}".leak().as_str(),
 				kind: Kind::Impl(),
 			},
 		);
@@ -136,7 +150,7 @@ fn place_impl(
 				path: file,
 				line: member.line,
 				anchor: wanted,
-				name: wanted,
+				name: "{owner_name}::{member.name}".leak().as_str(),
 				kind: member.kind,
 			},
 		);
@@ -209,26 +223,21 @@ fn stem_of(path: str) -> str {
 	if name.ends_with(".evg") { name.slice(0, name.len - 4) } else { name }
 }
 
-fn page_of(module: str) -> String {
-	let page = String::new();
+fn slug_of(module: str) -> String {
+	let slug = String::new();
 	for part in module.split_str("::") {
-		if page.len() > 0 {
-			page.push('.');
+		if slug.len() > 0 {
+			slug.push('.');
 		}
-		page.push_str(part);
+		slug.push_str(part);
 	}
-	page.push_str(".html");
-	page
+	slug
 }
 
-fn source_page_of(path: str) -> String {
-	let page = String::new();
-	for part in path.split('/') {
-		if page.len() > 0 {
-			page.push('.');
-		}
-		page.push_str(part);
-	}
-	page.push_str(".html");
-	page
+fn page_of(module: str) -> String {
+	"{slug_of(module)}.html"
+}
+
+fn source_page_of(module: str, part: usize) -> String {
+	if part == 0 { "{slug_of(module)}.html" } else { "{slug_of(module)}.{part + 1}.html" }
 }

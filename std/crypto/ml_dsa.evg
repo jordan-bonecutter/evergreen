@@ -1,0 +1,468 @@
+use std::crypto::shake::Shake;
+
+const ML_DSA_N = 256;
+const ML_DSA_LAST = 255;
+const ML_DSA_Q: u64 = 8380417;
+const ML_DSA_INVERSE_N: u64 = 8347681;
+const ML_DSA_DROPPED: u64 = 13;
+
+const ML_DSA_ZETAS: array(u64, ML_DSA_N) = [
+	1, 4808194, 3765607, 3761513, 5178923, 5496691, 5234739, 5178987, 7778734, 3542485, 2682288,
+	2129892, 3764867, 7375178, 557458, 7159240, 5010068, 4317364, 2663378, 6705802, 4855975,
+	7946292,
+	676590, 7044481, 5152541, 1714295, 2453983, 1460718, 7737789, 4795319, 2815639, 2283733,
+	3602218,
+	3182878, 2740543, 4793971, 5269599, 2101410, 3704823, 1159875, 394148, 928749, 1095468, 4874037,
+	2071829, 4361428, 3241972, 2156050, 3415069, 1759347, 7562881, 4805951, 3756790, 6444618,
+	6663429,
+	4430364, 5483103, 3192354, 556856, 3870317, 2917338, 1853806, 3345963, 1858416, 3073009,
+	1277625,
+	5744944, 3852015, 4183372, 5157610, 5258977, 8106357, 2508980, 2028118, 1937570, 4564692,
+	2811291,
+	5396636, 7270901, 4158088, 1528066, 482649, 1148858, 5418153, 7814814, 169688, 2462444, 5046034,
+	4213992, 4892034, 1987814, 5183169, 1736313, 235407, 5130263, 3258457, 5801164, 1787943,
+	5989328,
+	6125690, 3482206, 4197502, 7080401, 6018354, 7062739, 2461387, 3035980, 621164, 3901472,
+	7153756,
+	2925816, 3374250, 1356448, 5604662, 2683270, 5601629, 4912752, 2312838, 7727142, 7921254,
+	348812,
+	8052569, 1011223, 6026202, 4561790, 6458164, 6143691, 1744507, 1753, 6444997, 5720892, 6924527,
+	2660408, 6600190, 8321269, 2772600, 1182243, 87208, 636927, 4415111, 4423672, 6084020, 5095502,
+	4663471, 8352605, 822541, 1009365, 5926272, 6400920, 1596822, 4423473, 4620952, 6695264,
+	4969849,
+	2678278, 4611469, 4829411, 635956, 8129971, 5925040, 4234153, 6607829, 2192938, 6653329,
+	2387513,
+	4768667, 8111961, 5199961, 3747250, 2296099, 1239911, 4541938, 3195676, 2642980, 1254190,
+	8368000,
+	2998219, 141835, 8291116, 2513018, 7025525, 613238, 7070156, 6161950, 7921677, 6458423, 4040196,
+	4908348, 2039144, 6500539, 7561656, 6201452, 6757063, 2105286, 6006015, 6346610, 586241,
+	7200804,
+	527981, 5637006, 6903432, 1994046, 2491325, 6987258, 507927, 7192532, 7655613, 6545891, 5346675,
+	8041997, 2647994, 3009748, 5767564, 4148469, 749577, 4357667, 3980599, 2569011, 6764887,
+	1723229,
+	1665318, 2028038, 1163598, 5011144, 3994671, 8368538, 7009900, 3020393, 3363542, 214880, 545376,
+	7609976, 3105558, 7277073, 508145, 7826699, 860144, 3430436, 140244, 6866265, 6195333, 3123762,
+	2358373, 6187330, 5365997, 6663603, 2926054, 7987710, 8077412, 3531229, 4405932, 4606686,
+	1900052,
+	7598542, 1054478, 7648983,
+];
+
+type MlDsaLevel = struct {
+	rows: usize;
+	columns: usize;
+	ones: usize;
+	challenge_bytes: usize;
+	gamma1_bits: u64;
+	gamma1: u64;
+	response_bytes: usize;
+	gamma2: u64;
+	high_groups: u64;
+	high_bits: u64;
+	most_hints: usize;
+	beta: u64;
+} where {
+	fact sized = 1 <= self.rows
+		&& self.rows <= 8
+		&& 1 <= self.columns
+		&& self.columns <= 7
+		&& self.ones <= 64
+		&& self.challenge_bytes <= 64
+		&& ((self.gamma1_bits == 17 && self.gamma1 == 131072)
+			|| (self.gamma1_bits == 19 && self.gamma1 == 524288))
+		&& self.beta < self.gamma1
+		&& self.response_bytes == 32 * (self.gamma1_bits + 1) * self.columns
+		&& self.response_bytes <= 4480
+		&& 95232 <= self.gamma2
+		&& self.gamma2 <= 261888
+		&& 2 * self.gamma2 * self.high_groups == ML_DSA_Q - 1
+		&& ((self.high_groups == 44 && self.high_bits == 6)
+			|| (self.high_groups == 16 && self.high_bits == 4))
+		&& self.most_hints <= 80;
+};
+
+const ML_DSA_44 = MlDsaLevel {
+	rows: 4,
+	columns: 4,
+	ones: 39,
+	challenge_bytes: 32,
+	gamma1_bits: 17,
+	gamma1: 131072,
+	response_bytes: 2304,
+	gamma2: 95232,
+	high_groups: 44,
+	high_bits: 6,
+	most_hints: 80,
+	beta: 78,
+};
+
+const ML_DSA_65 = MlDsaLevel {
+	rows: 6,
+	columns: 5,
+	ones: 49,
+	challenge_bytes: 48,
+	gamma1_bits: 19,
+	gamma1: 524288,
+	response_bytes: 3200,
+	gamma2: 261888,
+	high_groups: 16,
+	high_bits: 4,
+	most_hints: 55,
+	beta: 196,
+};
+
+const ML_DSA_87 = MlDsaLevel {
+	rows: 8,
+	columns: 7,
+	ones: 60,
+	challenge_bytes: 64,
+	gamma1_bits: 19,
+	gamma1: 524288,
+	response_bytes: 4480,
+	gamma2: 261888,
+	high_groups: 16,
+	high_bits: 4,
+	most_hints: 75,
+	beta: 120,
+};
+
+type MlDsa44PublicKey = struct {
+	encoded: String;
+};
+
+type MlDsa65PublicKey = struct {
+	encoded: String;
+};
+
+type MlDsa87PublicKey = struct {
+	encoded: String;
+};
+
+impl MlDsa44PublicKey {
+	fn parse(bytes: str) -> Option(MlDsa44PublicKey) {
+		if bytes.len != ML_DSA_44.key_size() {
+			return Option(MlDsa44PublicKey)::None();
+		}
+		Option(MlDsa44PublicKey)::Some(Self { encoded: bytes.into_string() })
+	}
+
+	method& verify(message: str, signature: str) -> bool {
+		ML_DSA_44.verify(self.encoded.as_str(), message, signature)
+	}
+}
+
+impl MlDsa65PublicKey {
+	fn parse(bytes: str) -> Option(MlDsa65PublicKey) {
+		if bytes.len != ML_DSA_65.key_size() {
+			return Option(MlDsa65PublicKey)::None();
+		}
+		Option(MlDsa65PublicKey)::Some(Self { encoded: bytes.into_string() })
+	}
+
+	method& verify(message: str, signature: str) -> bool {
+		ML_DSA_65.verify(self.encoded.as_str(), message, signature)
+	}
+}
+
+impl MlDsa87PublicKey {
+	fn parse(bytes: str) -> Option(MlDsa87PublicKey) {
+		if bytes.len != ML_DSA_87.key_size() {
+			return Option(MlDsa87PublicKey)::None();
+		}
+		Option(MlDsa87PublicKey)::Some(Self { encoded: bytes.into_string() })
+	}
+
+	method& verify(message: str, signature: str) -> bool {
+		ML_DSA_87.verify(self.encoded.as_str(), message, signature)
+	}
+}
+
+type MlDsaPolys = array(array(u64, ML_DSA_N), 7);
+type MlDsaHints = array(array(bool, ML_DSA_N), 8);
+
+fn message_representative(key: str, message: str) -> String {
+	let key_hash = Shake::shake256();
+	key_hash.update(key);
+	let key_stream = key_hash.finish();
+	let hash = Shake::shake256();
+	hash.update(key_stream.bytes(64).as_str());
+	hash.update("\0\0");
+	hash.update(message);
+	let mu = hash.finish();
+	mu.bytes(64)
+}
+
+impl MlDsaLevel {
+	method& key_size() -> usize ensures result == 32 + 320 * self.rows {
+		32 + 320 * self.rows
+	}
+
+	method& signature_size() -> usize
+		ensures self.challenge_bytes + self.most_hints + self.rows <= result
+	{
+		self.challenge_bytes + self.response_bytes + self.most_hints + self.rows
+	}
+
+	method& verify(key: str, message: str, signature: str) -> bool {
+		if key.len != self.key_size() || signature.len != self.signature_size() {
+			return false;
+		}
+		let hints = self.hints(signature.after(signature.len - self.most_hints - self.rows));
+		let transformed = self.transformed_responses(signature.after(self.challenge_bytes));
+		if hints.is_none() || transformed.is_none() {
+			return false;
+		}
+		let commitment_hash = signature.slice(0, self.challenge_bytes);
+		let commitment = self.commitment(
+			key,
+			commitment_hash,
+			&transformed.unwrap(),
+			&hints.unwrap(),
+		);
+		if commitment.is_none() {
+			return false;
+		}
+		let check = Shake::shake256();
+		check.update(message_representative(key, message).as_str());
+		check.update(commitment.unwrap().as_str());
+		let stream = check.finish();
+		stream.bytes(self.challenge_bytes).as_str() == commitment_hash
+	}
+
+	method& commitment(
+		key: str,
+		commitment_hash: str,
+		transformed: &MlDsaPolys,
+		hints: &MlDsaHints,
+	) -> Option(String)
+		where key.len == 32 + 320 * self.rows
+	{
+		let challenge = ml_dsa_ntt(self.ball(commitment_hash));
+		let rho = key.slice(0, 32);
+		let t1 = MlDsaBitReader::over(key.after(32));
+		let encoded = String::new();
+		for row in 0..self.rows {
+			let sum: array(u64, ML_DSA_N) = [0; ML_DSA_N];
+			for column in 0..self.columns {
+				let entry = ml_dsa_uniform(rho, column, row);
+				for at in 0..ML_DSA_N {
+					sum[at] = (sum[at] + entry[at] * transformed[column][at]) % ML_DSA_Q;
+				}
+			}
+			let t: array(u64, ML_DSA_N) = [0; ML_DSA_N];
+			for at in 0..ML_DSA_N {
+				let packed = t1.take(10);
+				if packed.is_none() {
+					return Option(String)::None();
+				}
+				t[at] = packed.unwrap() << ML_DSA_DROPPED;
+			}
+			t = ml_dsa_ntt(t);
+			for at in 0..ML_DSA_N {
+				sum[at] = (sum[at] + ML_DSA_Q - challenge[at] * t[at] % ML_DSA_Q) % ML_DSA_Q;
+			}
+			let approximate = ml_dsa_inverse_ntt(sum);
+			let high: array(u64, ML_DSA_N) = [0; ML_DSA_N];
+			for at in 0..ML_DSA_N {
+				high[at] = self.use_hint(approximate[at], hints[row][at]);
+			}
+			encoded.push_str(ml_dsa_packed(&high, self.high_bits).as_str());
+		}
+		Option(String)::Some(encoded)
+	}
+
+	method& transformed_responses(bytes: str) -> Option(MlDsaPolys) {
+		let reader = MlDsaBitReader::over(bytes);
+		let z: MlDsaPolys = [[0; ML_DSA_N]; 7];
+		for column in 0..self.columns {
+			for at in 0..ML_DSA_N {
+				let taken = reader.take(self.gamma1_bits + 1);
+				if taken.is_none() {
+					return Option(MlDsaPolys)::None();
+				}
+				let stored = taken.unwrap();
+				if stored <= self.beta || stored >= 2 * self.gamma1 - self.beta {
+					return Option(MlDsaPolys)::None();
+				}
+				z[column][at] = (self.gamma1 + ML_DSA_Q - stored) % ML_DSA_Q;
+			}
+			z[column] = ml_dsa_ntt(z[column]);
+		}
+		Option(MlDsaPolys)::Some(z)
+	}
+
+	method& hints(bytes: str) -> Option(MlDsaHints) where bytes.len == self.most_hints + self.rows {
+		let marks: MlDsaHints = [[false; ML_DSA_N]; 8];
+		let used: usize = 0;
+		for row in 0..self.rows {
+			let end = bytes.data[self.most_hints + row].into_usize();
+			if end < used || end > self.most_hints {
+				return Option(MlDsaHints)::None();
+			}
+			let first = used;
+			while used < end {
+				let at = bytes.data[used].into_usize();
+				if used > first && bytes.data[used - 1].into_usize() >= at {
+					return Option(MlDsaHints)::None();
+				}
+				marks[row][at] = true;
+				used += 1;
+			}
+		}
+		for at in used..self.most_hints {
+			if bytes.data[at] != 0 {
+				return Option(MlDsaHints)::None();
+			}
+		}
+		Option(MlDsaHints)::Some(marks)
+	}
+
+	method& ball(seed: str) -> array(u64, ML_DSA_N) {
+		let shake = Shake::shake256();
+		shake.update(seed);
+		let stream = shake.finish();
+		let signs: u64 = 0;
+		for at in 0..8 {
+			signs = signs | (stream.byte().into_u64() << (8 * at).into_u64());
+		}
+		let ball: array(u64, ML_DSA_N) = [0; ML_DSA_N];
+		for at in ML_DSA_N - self.ones..ML_DSA_N {
+			let swap = stream.byte().into_usize();
+			while swap > at {
+				swap = stream.byte().into_usize();
+			}
+			ball[at] = ball[swap];
+			ball[swap] = if (signs >> (at + self.ones - ML_DSA_N).into_u64()) & 1 == 1 {
+				ML_DSA_Q - 1
+			} else {
+				1
+			};
+		}
+		ball
+	}
+
+	method& use_hint(value: u64, hinted: bool) -> u64 {
+		let span = 2 * self.gamma2;
+		let groups = self.high_groups;
+		let low = value % span;
+		let high = value / span + if low > self.gamma2 { 1 } else { 0 };
+		let rounded: u64 = if high == groups { 0 } else { high };
+		if !hinted {
+			return rounded;
+		}
+		if low != 0 && low <= self.gamma2 {
+			(rounded + 1) % groups
+		} else {
+			(rounded + groups - 1) % groups
+		}
+	}
+}
+
+type MlDsaBitReader = struct {
+	bytes: str;
+	at: usize;
+	buffer: u64;
+	held: u64;
+};
+
+impl MlDsaBitReader {
+	fn over(bytes: str) -> Self {
+		Self { bytes: bytes, at: 0, buffer: 0, held: 0 }
+	}
+
+	mut method& take(width: u64) -> Option(u64) where width <= 24 {
+		while self.held < width {
+			if self.at >= self.bytes.len {
+				return Option(u64)::None();
+			}
+			self.buffer = self.buffer | (self.bytes.data[self.at].into_u64() << self.held);
+			self.held += 8;
+			self.at += 1;
+		}
+		let value = self.buffer & ((1 << width) - 1);
+		self.buffer = self.buffer >> width;
+		self.held -= width;
+		Option(u64)::Some(value)
+	}
+}
+
+fn ml_dsa_packed(values: &array(u64, ML_DSA_N), width: u64) -> String where width <= 24 {
+	let out = String::new();
+	let buffer: u64 = 0;
+	let held: u64 = 0;
+	for at in 0..ML_DSA_N {
+		buffer = buffer | (values[at] << held);
+		held += width;
+		while held >= 8 {
+			out.push(buffer.into_u8_trunc());
+			buffer = buffer >> 8;
+			held -= 8;
+		}
+	}
+	out
+}
+
+fn ml_dsa_uniform(rho: str, column: usize, row: usize) -> array(u64, ML_DSA_N) {
+	let shake = Shake::shake128();
+	shake.update(rho);
+	let indices: array(u8, 2) = [column.into_u8_trunc(), row.into_u8_trunc()];
+	shake.update(str { data: &indices[0..2], len: 2 });
+	let stream = shake.finish();
+	let poly: array(u64, ML_DSA_N) = [0; ML_DSA_N];
+	let filled: usize = 0;
+	while filled < ML_DSA_N {
+		let low = stream.byte().into_u64();
+		let middle = stream.byte().into_u64();
+		let top = stream.byte().into_u64() & 0x7f;
+		let candidate = low | (middle << 8) | (top << 16);
+		if candidate < ML_DSA_Q {
+			poly[filled] = candidate;
+			filled += 1;
+		}
+	}
+	poly
+}
+
+fn ml_dsa_ntt(w: array(u64, ML_DSA_N)) -> array(u64, ML_DSA_N) {
+	let step: usize = 0;
+	let len: usize = 128;
+	while len >= 1 {
+		let start: usize = 0;
+		while start < ML_DSA_N {
+			step += 1;
+			let zeta = ML_DSA_ZETAS[step & ML_DSA_LAST];
+			for j in start..start + len {
+				let t = zeta * w[(j + len) & ML_DSA_LAST] % ML_DSA_Q;
+				w[(j + len) & ML_DSA_LAST] = (w[j & ML_DSA_LAST] + ML_DSA_Q - t) % ML_DSA_Q;
+				w[j & ML_DSA_LAST] = (w[j & ML_DSA_LAST] + t) % ML_DSA_Q;
+			}
+			start += 2 * len;
+		}
+		len = len / 2;
+	}
+	w
+}
+
+fn ml_dsa_inverse_ntt(w: array(u64, ML_DSA_N)) -> array(u64, ML_DSA_N) {
+	let step: usize = ML_DSA_N;
+	let len: usize = 1;
+	while len < ML_DSA_N {
+		let start: usize = 0;
+		while start < ML_DSA_N {
+			step -= 1;
+			let zeta = ML_DSA_Q - ML_DSA_ZETAS[step & ML_DSA_LAST];
+			for j in start..start + len {
+				let t = w[j & ML_DSA_LAST];
+				w[j & ML_DSA_LAST] = (t + w[(j + len) & ML_DSA_LAST]) % ML_DSA_Q;
+				w[(j + len) & ML_DSA_LAST] = zeta
+					* ((t + ML_DSA_Q - w[(j + len) & ML_DSA_LAST]) % ML_DSA_Q)
+					% ML_DSA_Q;
+			}
+			start += 2 * len;
+		}
+		len = 2 * len;
+	}
+	for at in 0..ML_DSA_N {
+		w[at] = w[at] * ML_DSA_INVERSE_N % ML_DSA_Q;
+	}
+	w
+}

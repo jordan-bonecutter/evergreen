@@ -9,6 +9,7 @@ use std::crypto::key_schedule::expand_label;
 use std::crypto::sha256::Sha256;
 use std::crypto::sha384::Sha384;
 use std::crypto::sha512::Sha512;
+use std::crypto::shake::Shake;
 
 fn bytes(text: str) -> String {
 	decode(text).expect("not hex: {text}")
@@ -16,6 +17,40 @@ fn bytes(text: str) -> String {
 
 fn hashes(text: str) {
 	print("{Sha256::digest(text)}\n{Sha384::digest(text)}\n{Sha512::digest(text)}\n");
+}
+
+fn shakes(text: str) {
+	let short = Shake::shake128();
+	let long = Shake::shake256();
+	short.update(text);
+	long.update(text);
+	let first = short.finish();
+	let second = long.finish();
+	print("{encode(first.bytes(32).as_str())}\n{encode(second.bytes(64).as_str())}\n");
+}
+
+fn shake_edge(count: usize) {
+	let text = String::new();
+	for at in 0..count {
+		text.push('a');
+	}
+	let short = Shake::shake128();
+	let long = Shake::shake256();
+	short.update(text.as_str());
+	long.update(text.as_str());
+	let first = short.finish();
+	let second = long.finish();
+	print("{count}: {encode(first.bytes(32).as_str())} {encode(second.bytes(32).as_str())}\n");
+}
+
+fn shake_pieces() {
+	let whole = Shake::shake128();
+	for at in 0..200 {
+		whole.update("x");
+	}
+	let stream = whole.finish();
+	stream.bytes(168);
+	print("{encode(stream.bytes(32).as_str())}\n");
 }
 
 fn pieces(count: usize) {
@@ -226,4 +261,14 @@ fn main() {
 		"010000c00303cb34ecb1e78163ba1c38c6dacb196a6dffa21a8d9912ec18a2ef6283024dece7000006130113031302010000910000000b0009000006736572766572ff01000100000a00140012001d0017001800190100010101020103010400230000003300260024001d002099381de560e4bd43d23d8e435a7dbafeb3c06e51c13cae4d5413691e529aaf2c002b0003020304000d0020001e040305030603020308040805080604010501060102010402050206020202002d00020101001c00024001",
 		"020000560303a6af06a4121860dc5e6e60249cd34c95930c8ac5cb1434dac155772ed3e2692800130100002e00330024001d0020c9828876112095fe66762bdbf7c672e156d6cc253b833df1dd69b1b04e751f0f002b00020304",
 	);
+	shakes("");
+	shakes("abc");
+	shakes(
+		"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+	);
+	shake_pieces();
+	shake_edge(135);
+	shake_edge(136);
+	shake_edge(167);
+	shake_edge(168);
 }

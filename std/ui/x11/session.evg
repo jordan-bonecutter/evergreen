@@ -6,9 +6,15 @@ use std::time::instant::Instant;
 use std::ui::app::App;
 use std::ui::native::software::render;
 use std::ui::native::stage::Stage;
+use std::ui::x11::keys::Keys;
+use std::x11::clipboard::Clipboard;
+use std::x11::clipboard::PRIMARY;
 use std::x11::connection::Connection;
 use std::x11::event::Event;
+use std::x11::keystroke::Keystroke;
 use std::x11::pointer::Pointer;
+use std::x11::request::Request;
+use std::x11::selection_request::SelectionRequest;
 use std::x11::shm::Shm;
 use std::x11::shm::painted;
 use std::x11::window::Window;
@@ -23,10 +29,11 @@ type Session<M: Copy, A: App<M>> = struct {
 	stage: Stage<M, A>;
 	connection: Connection;
 	window: Window;
+	clipboard: Clipboard;
 	shm: Option<Shm>;
 	image: Image;
 	pixels: String;
-	quits: Vec<u8>;
+	keys: Keys;
 	scale: f32;
 	due: Option<Instant>;
 	last: Instant;
@@ -58,7 +65,8 @@ impl<M, A> Session<M, A> {
 		stage: Stage<M, A>,
 		connection: Connection,
 		window: Window,
-		quits: Vec<u8>,
+		clipboard: Clipboard,
+		keys: Keys,
 		scale: f32,
 		width: usize,
 		height: usize,
@@ -67,10 +75,11 @@ impl<M, A> Session<M, A> {
 			stage: stage,
 			connection: connection,
 			window: window,
+			clipboard: clipboard,
 			shm: Option<Shm>::None(),
 			image: blank(width, height),
 			pixels: String::new(),
-			quits: quits,
+			keys: keys,
 			scale: scale,
 			due: Option<Instant>::None(),
 			last: Instant::now(),
@@ -112,12 +121,15 @@ impl<M, A> Session<M, A> {
 			if found is None {
 				return Result<(), String>::Ok(());
 			}
-			self.take(found.unwrap());
+			let taken = self.take(found.unwrap());
+			if taken is Err {
+				return taken;
+			}
 		}
 		Result<(), String>::Ok(())
 	}
 
-	mut method& take(event: Event) {
+	mut method& take(event: Event) -> Result<(), String> {
 		match event {
 			Failed(failure) => {
 				print("X error {failure.code} on request {failure.major}.{failure.minor}\n");
@@ -131,11 +143,7 @@ impl<M, A> Session<M, A> {
 			}
 			Answered(reply) => {}
 			Key(key) => {
-				if key.state & CONTROL != 0
-					&& self.quits.iter().any(fn(code: &u8) -> bool { *code == key.code })
-				{
-					self.open = false;
-				}
+				return self.typed(key);
 			}
 			Pressed(at) => self.pressed(at),
 			Released(at) => {
@@ -143,6 +151,7 @@ impl<M, A> Session<M, A> {
 					self.told(
 						self.stage.answer(self.stage.lift(MOUSE, at.x.into_f32(), at.y.into_f32()))
 					);
+					return self.copy(PRIMARY, at.time);
 				}
 			}
 			Moved(at) => {
@@ -166,11 +175,51 @@ impl<M, A> Session<M, A> {
 					self.open = false;
 				}
 			}
+			Requested(asked) => {
+				return self.served(&asked);
+			}
+			Cleared(selection) => self.clipboard.forget(selection),
 			Shown => {
 				self.presenting = false;
 			}
 			Other => {}
 		}
+		Result<(), String>::Ok(())
+	}
+
+	mut method& typed(key: Keystroke) -> Result<(), String> {
+		let control = key.state & CONTROL != 0;
+		if control && self.keys.quits.contains(&key.code) {
+			self.open = false;
+		} else if control && self.keys.copies.contains(&key.code) {
+			return self.copy(self.clipboard.clipboard, key.time);
+		} else if self.keys.escapes.contains(&key.code) {
+			self.told(self.stage.unselect());
+		}
+		Result<(), String>::Ok(())
+	}
+
+	mut method& copy(selection: u32, time: u32) -> Result<(), String> {
+		let text = self.stage.copied();
+		if text is None {
+			return Result<(), String>::Ok(());
+		}
+		self.sent(self.clipboard.own(selection, text.unwrap(), time))
+	}
+
+	mut method& served(asked: &SelectionRequest) -> Result<(), String> {
+		let answers = self.clipboard.answer(asked, self.connection.setup.longest);
+		while answers.len > 0 {
+			let sent = self.sent(answers.remove(0));
+			if sent is Err {
+				return sent;
+			}
+		}
+		Result<(), String>::Ok(())
+	}
+
+	mut method& sent(request: Request) -> Result<(), String> {
+		self.connection.send(request).map(fn(sequence: u16) -> () { () })
 	}
 
 	mut method& pressed(at: Pointer) {
