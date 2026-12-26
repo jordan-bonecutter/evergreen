@@ -1220,6 +1220,8 @@ formatting once did.
 
 ## The library
 
+`bash examples/docs/check.sh build/stage2` writes this library's documentation to `build/docs/`: a page per module with every name in a signature linked to its declaration, trait implementers, source pages and a search box.
+
 | Module | Holds |
 |--------|-------|
 | `std::str` | `str`: borrowed bytes. `len`, `slice` and `after` (proven bounds), `try_slice`, `try_after`, `find`, `find_str`, `cut`, `trim`, `split`, `split_str`, `lines`, `starts_with`, `==`, `<`, `hash`; `until(text, stops)`, `same_ignoring_case`, `is_digit`, `is_space`, `hex_value` |

@@ -1,0 +1,111 @@
+use std::iterator::Iterator;
+
+type Chunks = struct {
+	text: str;
+	at: usize;
+	line: usize;
+	indent: usize;
+};
+
+impl Chunks {
+	fn of(text: str, indent: usize, line: usize) -> Self {
+		Self { text: text, at: 0, line: line, indent: indent }
+	}
+}
+
+impl Iterator for Chunks {
+	type Item = Chunk;
+
+	mut method& next() -> Option(Chunk) {
+		if !starts(self.text, self.at, self.indent) {
+			let first = next_start(self.text, self.at, self.indent);
+			self.at = first.at;
+			self.line += first.lines;
+		}
+		if self.at >= self.text.len {
+			return Option(Chunk)::None();
+		}
+		let from = self.at;
+		let line = self.line;
+		let end = next_start(self.text, from, self.indent);
+		self.at = end.at;
+		self.line += end.lines;
+		if end.at < from {
+			return Option(Chunk)::None();
+		}
+		Option(Chunk)::Some(Chunk { text: self.text.slice(from, end.at).trim(), line: line })
+	}
+}
+
+fn next_start(text: str, from: usize, indent: usize) -> Stop ensures result.at <= text.len {
+	if from >= text.len {
+		return Stop { at: text.len, lines: 0 };
+	}
+	let at = from;
+	let lines: usize = 0;
+	let depth: usize = 0;
+	let quote: u8 = 0;
+	fact inside = at <= text.len;
+	while at < text.len {
+		let byte = text.data[at];
+		at += 1;
+		if byte == '\n' {
+			lines += 1;
+		}
+		if quote != 0 {
+			if byte == '\\' && at < text.len {
+				if text.data[at] == '\n' {
+					lines += 1;
+				}
+				at += 1;
+			} else if byte == quote {
+				quote = 0;
+			}
+		} else if byte == '"' || byte == '\'' {
+			quote = byte;
+		} else if opens(byte) {
+			depth += 1;
+		} else if closes(byte) {
+			if depth > 0 {
+				depth -= 1;
+			}
+		} else if byte == '\n' && depth == 0 && starts(text, at, indent) {
+			return Stop { at: at, lines: lines };
+		}
+	}
+	Stop { at: text.len, lines: lines }
+}
+
+fn starts(text: str, line: usize, indent: usize) -> bool {
+	if indent >= text.len || line >= text.len - indent {
+		return false;
+	}
+	if line > 0 && text.data[line - 1] != '\n' {
+		return false;
+	}
+	for at in line..line + indent {
+		if text.data[at] != '\t' {
+			return false;
+		}
+	}
+	let first = text.data[line + indent];
+	(first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z') || first == '&' || first == '#'
+}
+
+fn closes(byte: u8) -> bool {
+	byte == '}' || byte == ')' || byte == ']'
+}
+
+fn opens(byte: u8) -> bool {
+	byte == '{' || byte == '(' || byte == '['
+}
+
+fn lines_in(text: str) -> usize {
+	let count: usize = 0;
+	for at in 0..text.len {
+		if text.data[at] == '\n' {
+			count += 1;
+		}
+	}
+	count
+}

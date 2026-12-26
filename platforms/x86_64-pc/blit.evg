@@ -1,0 +1,417 @@
+use platform::display_hw::gpu_in;
+use platform::display_hw::gpu_out;
+use platform::display_hw::translation_in;
+use platform::display_hw::translation_out;
+use platform::system::reserve;
+use platform::system::store_fence;
+use std::option::Option;
+
+const ENGINE: usize = 0x22000;
+const RING_TAIL: usize = 0x30;
+const RING_HEAD: usize = 0x34;
+const RING_START: usize = 0x38;
+const RING_CONTROL: usize = 0x3C;
+const RING_STATUS_PAGE: usize = 0x80;
+const RING_MODE_IDLE: usize = 0x9C;
+const RING_MASK: usize = 0xA8;
+const RING_MODE: usize = 0x29C;
+const QUEUE_SLOTS: usize = 0x510;
+const QUEUE_LOAD: usize = 0x550;
+const WAKE_ALL: usize = 0xA188;
+const WAKE_ALL_ACK: usize = 0x130044;
+const WAKE_RENDER: usize = 0xA278;
+const WAKE_RENDER_ACK: usize = 0xD84;
+const SLEEP_CONTROL: usize = 0xA090;
+const SLEEP_GATES: usize = 0xA210;
+const CACHE_TABLE: usize = 0x4000;
+const CACHE_PAIRS: usize = 0xB020;
+const KIND_TABLE: usize = 0x4800;
+const TABLE_FLUSH: usize = 0x101008;
+const PAGE_4K: usize = 4096;
+const TRY_FROM: usize = 0x30000;
+const TRY_STEP: usize = 0x4000;
+const TRY_PAST: usize = 0xC0000;
+const SHORT_WAIT: usize = 1000000;
+const LONG_WAIT: usize = 50000000;
+
+type Engine = struct {
+	bar: usize;
+	ring_page: usize;
+	state_page: usize;
+	context_page: usize;
+	status_page: usize;
+	fence_page: usize;
+	ring_seen: usize;
+	fence_seen: usize;
+	descriptor_low: u32;
+	descriptor_high: u32;
+	tail: usize;
+	counted: u32;
+};
+
+fn owned_words(page: usize) -> &mut array(u32, 1024) by {trustme} {
+	page as &mut array(u32, 1024)
+}
+
+fn owned_wide(page: usize) -> &mut array(u64, 512) by {trustme} {
+	page as &mut array(u64, 512)
+}
+
+fn fence_stores() by {trustme} {
+	store_fence();
+}
+
+fn awaken(bar: usize) -> bool {
+	gpu_out(bar, WAKE_ALL, 0xFFFF0000);
+	gpu_out(bar, WAKE_RENDER, 0xFFFF0000);
+	gpu_out(bar, WAKE_ALL, 0x00010001);
+	gpu_out(bar, WAKE_RENDER, 0x00010001);
+	let spins: usize = 0;
+	while spins < LONG_WAIT
+		&& (gpu_in(bar, WAKE_ALL_ACK) & 1 == 0 || gpu_in(bar, WAKE_RENDER_ACK) & 1 == 0)
+	{
+		spins += 1;
+	}
+	gpu_in(bar, WAKE_ALL_ACK) & 1 == 1 && gpu_in(bar, WAKE_RENDER_ACK) & 1 == 1
+}
+
+fn cache_control(index: usize) -> u32 {
+	if index == 2 || index == 18 || index == 48 || index == 50 || index >= 62 {
+		if index == 18 {
+			return 0x00060037;
+		}
+		return 0x00000037;
+	}
+	if index == 3 || index == 49 || index == 51 || index == 61 {
+		return 0x00000005;
+	}
+	if index == 4 {
+		return 0x00000005;
+	}
+	if index == 5 {
+		return 0x00000037;
+	}
+	if index == 6 || index == 7 {
+		return 0x00000017;
+	}
+	if index == 8 || index == 9 {
+		return 0x00000027;
+	}
+	if index == 10 || index == 11 {
+		return 0x00000077;
+	}
+	if index == 12 || index == 13 {
+		return 0x00000057;
+	}
+	if index == 14 || index == 15 {
+		return 0x00000067;
+	}
+	if index == 16 || index == 17 {
+		return 0x00004005;
+	}
+	if index == 19 {
+		return 0x00000737;
+	}
+	if index == 20 {
+		return 0x00000337;
+	}
+	if index == 21 {
+		return 0x00000137;
+	}
+	if index == 22 {
+		return 0x000003B7;
+	}
+	if index == 23 {
+		return 0x000007B7;
+	}
+	if index == 60 {
+		return 0x00000037;
+	}
+	0x00000000
+}
+
+fn cache_low(index: usize) -> u32 {
+	if index == 2 || index == 4 || index == 7 || index == 9 || index == 11 || index == 13 {
+		return 0x30;
+	}
+	if index == 15 || index == 17 || index >= 18 && index <= 23 {
+		return 0x30;
+	}
+	if index == 48 || index == 49 || index == 61 {
+		return 0x30;
+	}
+	0x10
+}
+
+fn pair_value(pair: usize) -> u32 {
+	(cache_low(2 * pair + 1) << 16) | cache_low(2 * pair)
+}
+
+fn tables_in(bar: usize) {
+	for i in 0..64 {
+		gpu_out(bar, CACHE_TABLE + 4 * i, cache_control(i));
+	}
+	for i in 0..32 {
+		gpu_out(bar, CACHE_PAIRS + 4 * i, pair_value(i));
+	}
+	gpu_out(bar, KIND_TABLE, 3);
+	gpu_out(bar, KIND_TABLE + 4, 1);
+	gpu_out(bar, KIND_TABLE + 8, 2);
+	gpu_out(bar, KIND_TABLE + 12, 0);
+	for i in 4..8 {
+		gpu_out(bar, KIND_TABLE + 4 * i, 3);
+	}
+	gpu_out(bar, SLEEP_CONTROL, 0);
+	gpu_out(bar, SLEEP_GATES, 0);
+}
+
+fn address_book() -> usize {
+	let pml4 = reserve(PAGE_4K);
+	let pdp = reserve(PAGE_4K);
+	let pd = reserve(4 * PAGE_4K);
+	if pml4 == 0 || pdp == 0 || pd == 0 {
+		return 0;
+	}
+	let top = owned_wide(pml4);
+	top[0] = pdp.into_u64() | 3;
+	let middle = owned_wide(pdp);
+	for i in 0..4 {
+		middle[i] = (pd + i * PAGE_4K).into_u64() | 3;
+	}
+	for i in 0..4 {
+		let leaf = owned_wide(pd + i * PAGE_4K);
+		for j in 0..512 {
+			leaf[j] = ((i.into_u64() << 30) | (j.into_u64() << 21)) | 0x80 | 3;
+		}
+	}
+	pml4
+}
+
+fn placed(bar: usize, pages: usize) -> usize {
+	let found: usize = 0;
+	let try = TRY_FROM;
+	while found == 0 && try < TRY_PAST {
+		let free = true;
+		for look in 0..pages {
+			let entry = try + look;
+			if entry < 0x100000 {
+				if translation_in(bar, entry) & 1 != 0 {
+					free = false;
+				}
+			} else {
+				free = false;
+			}
+		}
+		if free {
+			found = try;
+		} else {
+			try += TRY_STEP;
+		}
+	}
+	found
+}
+
+fn bring_up(bar: usize) -> Option<Engine> {
+	let none = Option<Engine>::None();
+	if !awaken(bar) {
+		return none;
+	}
+	if gpu_in(bar, ENGINE + RING_MODE_IDLE) == 0 {
+		return none;
+	}
+	tables_in(bar);
+	let book = address_book();
+	let context = reserve(2 * PAGE_4K);
+	let ring = reserve(PAGE_4K);
+	let status = reserve(PAGE_4K);
+	let fence = reserve(PAGE_4K);
+	if book == 0 || context == 0 || ring == 0 || status == 0 || fence == 0 {
+		return none;
+	}
+	let slot = placed(bar, 5);
+	if slot == 0 {
+		return none;
+	}
+	for page in 0..5 {
+		let entry = slot + page;
+		let homes = context + page * PAGE_4K;
+		if page == 2 {
+			homes = ring;
+		}
+		if page == 3 {
+			homes = status;
+		}
+		if page == 4 {
+			homes = fence;
+		}
+		if entry < 0x100000 {
+			translation_out(bar, entry, homes.into_u64() | 1);
+		}
+	}
+	gpu_out(bar, TABLE_FLUSH, 1);
+	let context_seen = slot * PAGE_4K;
+	let ring_seen = (slot + 2) * PAGE_4K;
+	let status_seen = (slot + 3) * PAGE_4K;
+	let fence_seen = (slot + 4) * PAGE_4K;
+	let state = context + PAGE_4K;
+	written(state, bar, ring_seen, book);
+	gpu_out(bar, ENGINE + RING_MODE, 0x00080008);
+	gpu_out(bar, ENGINE + RING_STATUS_PAGE, status_seen.into_u32_trunc());
+	gpu_out(bar, ENGINE + RING_MASK, 0xFFFFFFFF);
+	gpu_out(bar, ENGINE + RING_HEAD, 0);
+	gpu_out(bar, ENGINE + RING_TAIL, 0);
+	gpu_out(bar, ENGINE + RING_CONTROL, 0);
+	Option<Engine>::Some(Engine {
+		bar: bar,
+		ring_page: ring,
+		state_page: state,
+		context_page: context,
+		status_page: status,
+		fence_page: fence,
+		ring_seen: ring_seen,
+		fence_seen: fence_seen,
+		descriptor_low: (context_seen | 0x119).into_u32_trunc(),
+		descriptor_high: 0x20,
+		tail: 0,
+		counted: 0,
+	})
+}
+
+fn written(state: usize, bar: usize, ring_seen: usize, book: usize) {
+	let words = owned_words(state);
+	let base = (ENGINE).into_u32_trunc();
+	words[0] = 0;
+	words[1] = 0x11001019;
+	words[2] = base + 0x244;
+	words[3] = 0x00090009;
+	words[4] = base + 0x034;
+	words[5] = 0;
+	words[6] = base + 0x030;
+	words[7] = 0;
+	words[8] = base + 0x038;
+	words[9] = ring_seen.into_u32_trunc();
+	words[10] = base + 0x03C;
+	words[11] = 1;
+	words[12] = base + 0x168;
+	words[13] = 0;
+	words[14] = base + 0x140;
+	words[15] = 0;
+	words[16] = base + 0x110;
+	words[17] = 0;
+	words[18] = base + 0x1C0;
+	words[19] = 0;
+	words[20] = base + 0x1C4;
+	words[21] = 0;
+	words[22] = base + 0x1C8;
+	words[23] = 0;
+	words[24] = base + 0x180;
+	words[25] = 0;
+	words[26] = base + 0x2B4;
+	words[27] = 0;
+	for filler in 28..33 {
+		words[filler] = 0;
+	}
+	words[33] = 0x11001011;
+	words[34] = base + 0x3A8;
+	words[35] = 0;
+	words[36] = base + 0x28C;
+	words[37] = 0;
+	words[38] = base + 0x288;
+	words[39] = 0;
+	words[40] = base + 0x284;
+	words[41] = 0;
+	words[42] = base + 0x280;
+	words[43] = 0;
+	words[44] = base + 0x27C;
+	words[45] = 0;
+	words[46] = base + 0x278;
+	words[47] = 0;
+	words[48] = base + 0x274;
+	words[49] = (book.into_u64() >> 32).into_u32_trunc();
+	words[50] = base + 0x270;
+	words[51] = book.into_u32_trunc() & 0xFFFFF000;
+}
+
+fn room(engine: &mut Engine, needed: usize) -> bool {
+	engine.tail + needed <= 1000
+}
+
+fn pushed(engine: &mut Engine, value: u32) {
+	let words = owned_words(engine.ring_page);
+	let at = engine.tail;
+	if at < 1024 {
+		words[at] = value;
+	}
+	engine.tail = at + 1;
+}
+
+fn go(engine: &mut Engine) {
+	while engine.tail % 2 != 0 {
+		pushed(engine, 0);
+	}
+	let bytes = (engine.tail * 4).into_u32_trunc();
+	let state = owned_words(engine.state_page);
+	state[7] = bytes;
+	pushed(engine, 0);
+	pushed(engine, 0);
+	fence_stores();
+	let bar = engine.bar;
+	for slot in 0..14 {
+		gpu_out(bar, ENGINE + 0x518 + 4 * slot, 0);
+	}
+	gpu_out(bar, ENGINE + QUEUE_SLOTS, engine.descriptor_low);
+	gpu_out(bar, ENGINE + QUEUE_SLOTS + 4, engine.descriptor_high);
+	gpu_out(bar, ENGINE + QUEUE_LOAD, 1);
+}
+
+fn sealed(engine: &mut Engine) -> u32 {
+	engine.counted += 1;
+	let value = engine.counted;
+	pushed(engine, 0x13004002);
+	pushed(engine, (engine.fence_seen).into_u32_trunc() | 4);
+	pushed(engine, 0);
+	pushed(engine, value);
+	value
+}
+
+fn landed(engine: &const Engine, value: u32) -> bool {
+	let spins: usize = 0;
+	let seen: u32 = 0;
+	while spins < LONG_WAIT && seen != value {
+		let words = owned_words(engine.fence_page);
+		seen = words[0];
+		spins += 1;
+	}
+	seen == value
+}
+
+fn filled(
+	engine: &mut Engine,
+	address: usize,
+	pitch: usize,
+	width: usize,
+	height: usize,
+	value: u32,
+) -> Option<u32> {
+	if !room(engine, 13) || width == 0 || height == 0 || width > 0x7FFF || height > 0x7FFF {
+		return Option<u32>::None();
+	}
+	pushed(engine, 0x54300005);
+	pushed(engine, 0x03F00000 | pitch.into_u32_trunc());
+	pushed(engine, 0);
+	pushed(engine, ((height << 16) | width).into_u32_trunc());
+	pushed(engine, address.into_u32_trunc());
+	pushed(engine, 0);
+	pushed(engine, value);
+	let seal = sealed(engine);
+	go(engine);
+	Option<u32>::Some(seal)
+}
+
+fn word_at(page: usize, index: usize) -> u32 {
+	if index >= 1024 {
+		return 0;
+	}
+	let words = owned_words(page);
+	words[index]
+}
