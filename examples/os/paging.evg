@@ -1,0 +1,46 @@
+use platform::frame::Frame;
+use platform::page::Page;
+use platform::paging::adopted;
+use platform::paging::cloned_space;
+use platform::paging::forgotten;
+use platform::paging::through;
+use platform::paging::through_in;
+use platform::system::take_frame;
+use platform::table::Table;
+use platform::table::fresh_table;
+use platform::table::map;
+use platform::table::unmap;
+use std::mem::forget;
+use std::option::Option;
+
+const WINDOW: usize = 0x140007000;
+
+fn main() {
+	let table = fresh_table();
+	let frame = take_frame().expect("no frame to map");
+	let home = address(&*frame.memory);
+	let bounced = map(&mut table, 7, frame);
+	forget(Option<Frame>)(bounced);
+	let keep = Vec<Page>::new();
+	let root = cloned_space(&table, 5, &mut keep);
+	if root == 0 {
+		print("no memory for a space\n");
+		forget(Table)(table);
+		forget(Vec<Page>)(keep);
+		return;
+	}
+	adopted(root);
+	through(WINDOW, 3237998146);
+	let seen = through_in(WINDOW);
+	let truth = through_in(home);
+	print("the proven mapping carries {seen} and the frame holds {truth}\n");
+	let returned = unmap(&mut table, 7);
+	forgotten(WINDOW);
+	let got = returned.expect("the frame should come back");
+	let wiped = got.zeroed();
+	print("the frame came back and now holds {wiped.memory[0]}\n");
+	forget(Frame)(wiped.emptied());
+	forget(Table)(table);
+	forget(Vec<Page>)(keep);
+	print("the OS built and adopted its own address space\n");
+}
