@@ -150,7 +150,8 @@ is compiled with `instantiateStreaming`, falling back to `instantiate`.
 |---|---|
 | `row(line, children)`, `column(line, children)`, `stack(place, children)` | a container; see Elements |
 | `text(text, style)`, `icon(icon, size, colour)`, `picture(picture, fit)`, `live(live, fit)`, `frames(feed, fit)` | a leaf; `live` draws a picture Android keeps changing, see Live pictures; `frames` the newest frame the app showed, see Streamed frames |
-| `stroke(points, width, paint)`, `.caps(cap)`, `.joins(join)`, `.dashed(dash, gap)` | a leaf drawing a line through `points`, with its ends, corners and dashes; see Strokes |
+| `stroke(path, width, paint)`, `.caps(cap)`, `.joins(join)`, `.dashed(dash, gap)` | a leaf drawing a line along a `Path` of lines, Bézier curves and arcs, with its ends, corners and dashes; see Paths |
+| `fill(path, paint)`, `.rule(fill)` | a leaf filling inside a `Path`, by the `NonZero` or `EvenOdd` rule; see Paths |
 | `empty()` | an empty stack: nothing drawn, no size of its own, for a spacer (`.width(8.0)`, `.grow()`) or a box that is only its background |
 | `.margin(edges)`, `.width(units)`, `.height(units)`, `.grow()`, `.background(paint)`, `.rounded(paint, radius)`, `.clip()`, `.clip_rounded(radius)`, `.offset(x, y)`, `.opacity(o)`, `.mask(mask)`, `.fade(edges)` | a new element around this one; see Elements and Masks |
 | `.masked_by(node)` | this node with its alpha multiplied by what `node` draws, each pixel; see Masked by a node |
@@ -540,7 +541,7 @@ it needs. `Node<M>`'s `body` is one of:
 | `Stack` | `Place { across, down }`, children | every child on the whole box, later ones on top, placed by `across` and `down` |
 | `Text` | a `String`, `TextStyle { face, size, colour, tracking }` | one line, measured with the face; drawn at the box's top left |
 | `Icon` | an `Icon`, its size and colour | size by size |
-| `Stroke` | `Stroked { points, width, paint, cap, join, dash, gap }` | from its top left to the farthest point plus half the width (Strokes) |
+| `Path` | `Inked { path, ink, paint }`, `ink` a `Stroke(Pen { width, cap, join, dash, gap })` or a `Fill(rule)` | from its top left to the path's farthest point, plus half the width for a stroke (Paths) |
 | `Margin` | `Edges { top, right, bottom, left }`, one inside | the inside and the edges around it |
 | `Width`, `Height` | units, one inside | that size on its axis, at the start of the box it is given |
 | `Grow` | one inside | an equal share of what a `Row` or `Column` has left over, when it is that line's child; elsewhere nothing; either way a `Width` or `Height` inside it fixes only what is inside it, not the `Grow` |
@@ -646,50 +647,121 @@ The batch gives each quad the scissor of only the clips its drawn shape
 crosses (a fill's shape, not its one-pixel anti-aliased edge), so a clip
 that cuts nothing costs no draw.
 
-### Strokes
+### Paths
 
 ```evg
-Node<M>::stroke(points, 6.0, Paint::Solid(colour))   // points: Vec<(f32, f32)>, units
+let path = Path::new()                     // units, from the node's top left
+	.move_to(10.0, 40.0)                   // begins a subpath
+	.line_to(30.0, 10.0)
+	.quad_to(45.0, 0.0, 60.0, 10.0)        // control, end
+	.cubic_to(70.0, 20.0, 80.0, 0.0, 90.0, 10.0)  // two controls, end
+	.arc_to(20.0, 10.0, 30.0, false, true, 120.0, 40.0)  // SVG's A: radii, rotation, large, sweep, end
+	.close();                              // back to the subpath's start
+Node<M>::stroke(path.copy(), 6.0, Paint::Solid(colour))
 	.caps(Cap::Round())        // Cap = pattern { Butt, Round, Square }; Butt until asked
 	.joins(Join::Round())      // Join = pattern { Miter, Round, Bevel }; Miter until asked
 	.dashed(30.0, 22.0)        // dash, gap in units; solid until asked
+Node<M>::fill(path, Paint::Solid(colour))
+	.rule(Fill::EvenOdd())     // Fill = pattern { NonZero, EvenOdd }; NonZero until asked
+Node<M>::stroke(Path::polyline(points), 3.0, paint)   // points: Vec<(f32, f32)>
 ```
 
-A stroke is a line `width` units wide through its points, which are in units
-from the node's own top left, so a stroke in a `Stack` at `Start` draws
-where its points say on the stack. Its box runs from that top left to the
-farthest point plus half the width on each axis (0 by 0 with no points), so a
-row or column lays it out by what it reaches; what it draws left of or above
-its top left, and a miter or square cap past its box, is drawn there anyway,
-and hit testing sees only the box. Each of `caps`, `joins` and `dashed` is its
-own modifier, as `margin` and `rounded` are, but one that sets the stroke it
-is called on rather than wrapping it: on any node but a `Node::stroke` they
-do nothing, so they come straight after `stroke(..)`, before any wrapper.
-One called on another node marks it, and the platform says so once, as it
-does a grow in a stack: `no stroke under caps, joins or dashed` on the web's
-console and in Android's log (`Layout::untold()` gives the bits not yet
-told, `GROWN` and `STRAYED`).
+A `Path` is a list of `Segment`s in units from the node's own top left, in
+subpaths each begun by `move_to`; a segment with no subpath begun begins one
+where the path last ended (0, 0 at first, a closed subpath's start after
+`close`). A subpath that is only a `move_to` draws nothing. `close` makes a
+closed subpath: a stroke runs back to its start and joins there, with no
+caps. `Path::polyline(points)` is the open path through a list of points, a
+line from each to the next (a single point is a line of no length, so a stroke
+draws it as a dot with `Round` or `Square` caps), and `path.copy()` keeps one
+path for both a fill and the stroke drawn over it. `arc_to` follows SVG: radii
+too small to reach the end are scaled up, keeping their ratio, until they
+just do; a radius of 0 is a line; and an arc ending where it begins is left
+out.
 
-The batch quantizes each point, the width, the dash and the gap to quarter
-device pixels at the stroke's scale, as an icon's size is, and draws the
-stroke from those, so a point that moves less than a quarter pixel draws the
-same tile. Then it expands the line into its outline: one rectangle per
-segment, half the width on each side; at each corner where the line turns, a
-`Round` join's disc, a `Bevel` join's triangle across the outer side, or a
-`Miter` join's quadrilateral out to where the two outer edges meet; and at
-each end a `Round` cap's disc or a `Square` cap's half-width rectangle beyond
-the end point (`Butt` adds nothing). A miter longer than 4 times the width,
-SVG's and Skia's default `miter-limit`, so a corner sharper than about 29°,
-is drawn as a bevel, so a near-reversing corner does not spike. A disc has as
-many sides as keeps each within 0.05 pixels of the circle, 8 to 128; the
-cap of 128 holds that up to a half width of about 166 pixels (a stroke about
-332 wide), and past it a disc strays further. Dashing comes first: from the
-first point, `dash` units drawn and `gap` units not, along the line's
-length, and each dash is a stroke of its own with both caps and the joins of
-the corners inside it, as in SVG. A dash's point closer than 1/64 pixel to
-the one before it is dropped, so a dash that ends a rounding error past a
-corner ends at the corner, rather than adding a sliver whose direction is
-noise and would turn a join or a square cap.
+A stroke is a line `width` units wide along its path, so a stroke in a
+`Stack` at `Start` draws where its points say on the stack; a fill covers
+what its path encloses, each subpath closed back to its start, by the
+nonzero winding rule, or by even-odd when `.rule(Fill::EvenOdd())` asks, so a
+star's middle or the overlap of two rings is left empty. Its box runs from
+that top left to the farthest point of the path (flattened once per layout
+at one pixel per unit, so a curve's farthest point is found within a quarter
+unit) plus half
+the width for a stroke on each axis (0 by 0 with no points), so a row or
+column lays it out by what it reaches; what it draws left of or above its
+top left, and a miter or square cap past its box, is drawn there anyway, and
+hit testing sees only the box. Each of `caps`, `joins`, `dashed` and `rule`
+is its own modifier, as `margin` and `rounded` are, but one that sets the
+stroke or fill it is called on rather than wrapping it: `caps`, `joins` and
+`dashed` do nothing on any node but a `Node::stroke`, and `rule` on any but a
+`Node::fill`, so they come straight after `stroke(..)` or `fill(..)`, before
+any wrapper. One called on another node marks it, and the platform says so
+once, as it does a grow in a stack: `no stroke under caps, joins or dashed,
+or fill under rule` on the web's console and in Android's log
+(`Layout::untold()` gives the bits not yet told, `GROWN`, `STRAYED` and
+`OVERLONG`).
+
+**Flattening.** At draw time the batch flattens the path into lines in device
+pixels, at the frame's scale, with `std::ui::native::flat::Flat`: a quadratic
+is raised to the cubic with the same curve, and a cubic is cut into
+`ceil(sqrt(0.75 × d / 0.25))` equal steps of its parameter, `d` the larger of
+`|p0 - 2p1 + p2|` and `|p1 - 2p2 + p3|` in pixels, which bounds how far each
+line strays from the curve to 0.25 pixels; an arc is cut into
+`ceil(θ × sqrt(r / 2))` equal steps of its angle `θ`, `r` its larger radius
+in pixels, so each chord's sag is within 0.25 pixels too. Every curve is cut
+into 1 to 256 lines, so a curve whose controls all sit on one point is a
+single line of no length, and one bending a million pixels is 256 lines, not
+millions. A path holding a NaN or an infinity anywhere draws nothing, and
+has a box of 0 by 0. So does a path over a budget of 16384 points, counted
+from its segments before anything is flattened, each move, line and close
+as 1 and each curve or arc as 257, the most points it can flatten to: 63
+curves and 192 lines after a move are the most a path may hold, far past what
+a screen of controls draws. Counted that way the verdict is the same at every
+scale, in layout and in drawing, so zooming never makes a path blink, and a
+runaway path costs no more than that each frame; the platform says so once,
+as it does a stray modifier: `no path over 16384 points, a curve counting
+257` (the `OVERLONG` bit). An icon is not budgeted: it is cut at its fixed
+counts below, a curve into at most 48 lines rather than 256. Then the batch quantizes each point, the width, the
+dash and the gap to quarter device pixels, as an icon's size is, and draws
+from those, so a point that moves less than a quarter pixel draws the same
+tile. An icon's SVG path data is parsed into a `Path` too and flattened by
+the same `Flat`, from the same cubic and arc formulas, but cut as icons always
+were, a cubic into 12 lines and an arc into 48 per turn (at least 2), not by
+the tolerance, and an icon's arc ending where it starts is still the point it
+always was, so every icon draws the very pixels it did before paths.
+
+**Strokes.** The batch expands each subpath's line into its outline: one
+rectangle per segment, half the width on each side; at each corner where the
+line turns, a `Round` join's disc, a `Bevel` join's triangle across the outer
+side, or a `Miter` join's quadrilateral out to where the two outer edges
+meet; and at each end of an open subpath a `Round` cap's disc or a `Square`
+cap's half-width rectangle beyond the end point (`Butt` adds nothing). The
+requested join is drawn only where one command of the path meets the next;
+between the lines a curve is cut into, the join is always a bevel, a single
+triangle across the outer side: those lines turn by no more than the
+flattening allows, so while half the width is no more than the curve's
+radius the bevel's cut is within a fraction of a pixel of the curve's own
+outer edge, and a curve never shows miter spikes, at three edges a vertex
+rather than a disc's dozens. Where the bend is tighter than half the width,
+on a small radius or near a cubic's cusp, the bevel strays by about half the
+width over four times the radius and can show a flat facet that a round join
+would not. A miter longer than 4 times the width, SVG's
+and Skia's default `miter-limit`, so a corner sharper than about 29°, is
+drawn as a bevel, so a near-reversing corner does not spike. A disc has as
+many sides as keeps each within 0.05 pixels of the circle, 8 to 128; the cap
+of 128 holds that up to a half width of about 166 pixels (a stroke about 332
+wide), and past it a disc strays further. Dashing comes first: from each
+subpath's start, `dash` units drawn and `gap` units not, along the length of
+its flattened line, so dashes follow a curve's true length to within the
+flattening rather than its parameter, and each dash is a stroke of its own
+with both caps and the joins of the corners inside it. A closed subpath's
+dashes run on round its closing line, and when a dash is still drawn as the
+pattern comes back to the start, that last dash and the first are one, meeting
+in the subpath's join at the start rather than in two caps, as Skia and Cairo
+draw them; a closed subpath shorter than one dash is drawn solid and closed. A dash's point closer than 1/64
+pixel to the one before it is dropped, so a dash that ends a rounding error
+past a corner ends at the corner, rather than adding a sliver whose direction
+is noise and would turn a join or a square cap.
 
 Every piece is its own shape in `std::font::nonzero`, which fills what is
 inside any of them and keeps each pixel's exact coverage of that union, so
@@ -698,58 +770,82 @@ the coverage is never added up: a line through 21 collinear points is
 the same tile as the line through its two ends, and a stroke that crosses
 itself is no darker where it crosses. That is why it is drawn this way
 rather than as a chain of rounded boxes, whose anti-aliased edges stack (50%
-over 50% gives 75%) and look hard. The coverage is a tile in the atlas,
-found as icons are and drawn as a glyph is: its quad is the tile's size at
-whole pixels from the node's top left rounded to a whole pixel, so a texel
-is a pixel, and GLES and `software::render` take the same tile and draw it
-the same. A gradient paint runs across the tile's box, the stroke's drawn
-bounds, so it moves with the geometry rather than staying with the node.
+over 50% gives 75%) and look hard.
 
-Degenerate input draws nothing rather than failing: no points, a width of 0
-or less (a width under 1/8 device pixel rounds to 0), or a single point with
-`Butt` caps draw nothing; a single point with `Round` caps is a disc of the
-width, and with `Square` caps a square of the width, upright; repeated
-points in a row are dropped, after quantizing, before anything else, so they
-make no corner; and a dash or gap of 0 or less (after quantizing) draws the
-stroke solid. A stroke is drawn only if its tile, the pixels its outline
-touches, fits the largest atlas the platform allows (`most`, 4096 at most)
-beside what the frame has already packed: no wider than `most` less the
-one-pixel gutter, and no taller than `most` less the atlas's rows above the
-stroke region (the white block, the glyphs and icons packed so far, and the
-gutter). When a frame overflows, the batch packs the frame's glyphs and
-icons before it draws again, so a stroke is then measured against all of
-them, even one drawn before the text it sits under. It is measured after it
-is expanded and before it is rasterized, and one that does not fit is not
-drawn, so it never sends the frame round evicting, clearing and growing for
-nothing. A stroke whose points alone span more than 4096 pixels is turned
-away before it is expanded. With no text a 2-wide square-capped line from 1
-to 4091 units down, a tile 4092 tall, is drawn and one to 4092 is not; under
-or over a 20-unit line of text, whose glyphs and the white block take the
-atlas's top 35 rows, the tallest drawn is a tile 4060 tall. One stroke that
-large grows the atlas to 4096 by 4096, 16 MB, as an icon that large would;
-strokes are capped by the atlas rather than lower, so a full-screen line on
-a 4K panel still draws.
+**Fills.** A fill's subpaths are one shape in `std::font::nonzero`, each
+closed back to its start, so its winding is counted across them all, and a
+subpath inside another cuts a hole under `NonZero` when it runs the other way
+and under `EvenOdd` either way. `Nonzero::even_odd()` makes the next fill
+count a pixel inside where its winding is odd rather than not 0; `reset`
+returns it to nonzero, so glyphs, icons and strokes are counted as before.
 
-**The atlas holds strokes apart.** A stroke's tile is found by a 64-bit hash
-of its quantized width, cap, join, dash, gap, point count and points, and
-the found tile is used only if those values, kept beside it, are the same,
-so two strokes that share a hash never share a tile. A stroke that does not
-change is rasterized once. One that does, such as reverse-camera guides bent
-by the steering, makes new tiles every frame, so strokes are packed in
-shelves from the atlas's bottom up, glyphs and icons from its top down, and
-the two meet wherever they do. When a new stroke tile does not fit, the
-stroke region alone is evicted: its rows are zeroed and uploaded, the stroke
-tiles forgotten, and the frame batched again, which rasterizes only the
-strokes that frame draws while every glyph and icon keeps its tile. Only if
-the frame still does not fit is the whole atlas cleared and grown, as
-before. So the atlas never grows past what one frame draws, and the strokes
-held are never more than fit in it; a stroke that draws nothing is not held
-at all. `examples/ui_native/strokes.evg` bends six 16-point guides through
-600 frames of steering beside a text: the atlas stays 512 wide, a few dozen
-stroke tiles are held at the end, each eviction marks the stroke region's
+The coverage of a stroke or a fill is a tile in the atlas, found as icons
+are and drawn as a glyph is: its quad is the tile's size at whole pixels from
+the node's top left rounded to a whole pixel, so a texel is a pixel, and GLES
+and `software::render` take the same tile and draw it the same. A gradient
+paint runs across the tile's box, the drawn bounds, so it moves with the
+geometry rather than staying with the node.
+
+Degenerate input draws nothing rather than failing: no points, a stroke's
+width of 0 or less (a width under 1/8 device pixel rounds to 0), or a stroke
+of a single point with `Butt` caps draw nothing; a stroke of a single point
+with `Round` caps is a disc of the width, and with `Square` caps a square of
+the width, upright; repeated points in a row are dropped, after quantizing,
+before anything else, so they make no corner, as is a closed subpath's last
+point when it is its first; and a dash or gap of 0 or less (after quantizing)
+draws the stroke solid. A stroke or fill is drawn only if its tile, the
+pixels its outline touches, fits the largest atlas the platform allows
+(`most`, 4096 at most) beside what the frame has already packed: no wider
+than `most` less the one-pixel gutter, and no taller than `most` less the
+atlas's rows above the path region (the white block, the glyphs and icons
+packed so far, and the gutter). When a frame overflows, the batch packs the
+frame's glyphs and icons before it draws again, so a stroke is then measured
+against all of them, even one drawn before the text it sits under. It is
+measured after it is expanded and before it is rasterized, and one that does
+not fit is not drawn, so it never sends the frame round evicting, clearing
+and growing for nothing. A path whose flattened points alone span more than
+4096 pixels is turned away before it is expanded. With no text a 2-wide
+square-capped line from 1 to 4091 units down, a tile 4092 tall, is drawn and
+one to 4092 is not; under or over a 20-unit line of text, whose glyphs and
+the white block take the atlas's top 35 rows, the tallest drawn is a tile
+4060 tall. One stroke that large grows the atlas to 4096 by 4096, 16 MB, as
+an icon that large would; strokes are capped by the atlas rather than lower,
+so a full-screen line on a 4K panel still draws.
+
+**The atlas holds strokes and fills apart.** A stroke's or fill's tile is
+found by a 64-bit hash of whether it is a stroke or a fill, the stroke's
+quantized width, cap, join, dash and gap or the fill's rule, the number of
+subpaths, and each subpath's point count and quantized flattened points,
+with, for a stroke, whether it is closed and which points end a command (a
+fill needs neither, so the same outline built from other commands shares its
+tile), and the found tile is used only if
+those values, kept beside it, are the same, so two that share a hash never
+share a tile. One that does not change is rasterized once. One that does,
+such as reverse-camera guides bent by the steering, makes new tiles every
+frame, so strokes and fills are packed in shelves from the atlas's bottom
+up, glyphs and icons from its top down, and the two meet wherever they do.
+When a new stroke or fill tile does not fit, that path region alone is
+evicted: its rows are zeroed and uploaded, its tiles forgotten, and the
+frame batched again, which rasterizes only the strokes and fills that frame
+draws while every glyph and icon keeps its tile. Only if the frame still
+does not fit is the whole atlas cleared and grown, as before. So the atlas
+never grows past what one frame draws, and the tiles held are never more
+than fit in it; one that draws nothing is not held at all. Because a path is
+flattened in device pixels, its tiles belong to the scale they were drawn
+at, so a zoom that changes the scale every frame makes new tiles every
+frame, and they churn through the path region alone.
+`examples/ui_native/strokes.evg` bends six 16-point guides through 600
+frames of steering beside a text: the atlas stays 512 wide, a few dozen
+stroke tiles are held at the end, each eviction marks the path region's
 rows dirty down to the last so the renderer uploads them again, and no frame
-writes a glyph's rows again; a frame of three strokes too big for the stroke
-region evicts the strokes, then clears and grows the atlas to 1024.
+writes a glyph's rows again; a frame of three strokes too big for the path
+region evicts the strokes, then clears and grows the atlas to 1024. `examples/ui_native/paths.evg`
+zooms a dashed cubic, an even-odd star, two rings and a stroked circle
+beside a line of text from scale 1 to 1.5 and back three times over 600
+frames: the atlas stays 512 wide, a few dozen path tiles are held at most,
+the path region is evicted alone every few frames, no glyph tile is ever
+dropped, and once the first 100 frames have drawn the text at every size no
+frame writes a glyph's rows again.
 
 `examples/ui_native/strokes.png` is a zigzag with acute corners drawn with
 each cap and join, the sharpest corner past the miter limit, a half-alpha
@@ -760,12 +856,33 @@ each degenerate case, widths under a pixel, the widest and tallest strokes
 with and without text, whole-pixel
 quads at scale 1.5 on a node moved by a fraction, the told-once note, the
 eviction and the dashboard's first atlas upload.
-The dashboard's two gauges draw a stroke each, one with acute corners and
-round caps and one dashed with square caps and bevel joins, so
-`examples/android_ui/check.sh` checks that the stand-in for Android's first
-`glTexSubImage2D` uploads exactly the rows, and the checksum, that
-`strokes.out` prints for the atlas the software renderer drew from, and the
-web's first frame is the same again.
+`examples/ui_native/paths.png` is a cubic, a quadratic meeting a line in a
+miter, an arc of a turned ellipse, an arc whose radii are scaled up to the
+half circle, a large arc, a closed half-alpha box with a rounded corner, a
+pentagram and two overlapping rings each filled by `NonZero` and by
+`EvenOdd`, and a dashed cubic; `dashes.png` pins dashes along a circle, an
+ellipse, a path of lines and a cubic meeting in round joins with square
+caps, and a closed square with square caps whose last dash runs on round the
+start corner into its first. `paths.out` checks the flattening of a circle at two scales and of a
+cubic against 0.25 pixels, the 256-line bound, a curve whose controls all
+sit on one point, a cubic with its controls on its ends drawing the line, NaN
+and infinity, each degenerate arc, a straight cubic with its controls
+bunched at one end dashing as the line (dashes by length, not parameter),
+the closed square's start corner joined where the open one is capped, a
+dashed closed square's last dash mitered into its first, the
+pentagram's middle and the rings' overlap under each rule, a hole cut by a
+subpath running back, the told-once note for `rule` and `caps` on the wrong
+node, a polyline of 16384 points drawn and one of 16385 not, a move, 63
+cubics and 192 lines drawn and one more line not, at scales 1 and 3, each
+too-long path told once, and the zoom.
+The dashboard's two gauges draw curves: one a stroke of a cubic, a quadratic
+and an arc whose radii are scaled up, with round caps, beside a closed
+stroked sail with a mitered corner and an arc; the other a dashed cubic and
+quadratic with square caps and bevel joins over two stars filled by
+`NonZero` and by `EvenOdd`. So `examples/android_ui/check.sh` checks that the
+stand-in for Android's first `glTexSubImage2D` uploads exactly the rows, and
+the checksum, that `strokes.out` prints for the atlas the software renderer
+drew from, and the web's first frame is the same again.
 
 ### Masks
 
@@ -1483,11 +1600,11 @@ curves, a cubic into as many lines as its bend needs (at most 65), and
 accumulates each line's signed area into a row of cells, as font-rs does,
 for exact anti-aliased coverage, which `Glyphs` copies into an 8-bit alpha
 atlas, packed in shelves. A full atlas is cleared and the frame batched
-again (strokes are first evicted alone, see Strokes). Glyphs and icons
-share the cubic's point formula, `std::font::cubic`, but not its loop: an
-icon's cubic is always 12 points fed to its fill or stroke polygon, so icons
-draw as they did, while a glyph's is cut by its bend and drawn line by line
-into the cells.
+again (strokes and fills are first evicted alone, see Paths). Glyphs and
+icons share the cubic's point formula, `std::font::cubic`, but not its loop:
+an icon is parsed into a `Path` and flattened by the paths' flattener with a
+cubic always 12 points, fed to its fill or stroke polygon (see Paths), while
+a glyph's is cut by its bend and drawn line by line into the cells.
 
 Text runs left to right by advances and `kern` pairs (a 256 × 256 table
 for low glyph numbers, a binary search beyond). So scripts that need

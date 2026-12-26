@@ -7,11 +7,13 @@ use std::ui::colour::Colour;
 use std::ui::edges::Edges;
 use std::ui::event::Event;
 use std::ui::face::Face;
+use std::ui::fill::Fill;
 use std::ui::gradient::Gradient;
 use std::ui::join::Join;
 use std::ui::line::Line;
 use std::ui::node::Node;
 use std::ui::paint::Paint;
+use std::ui::path::Path;
 use std::ui::place::Place;
 use std::ui::text_style::TextStyle;
 
@@ -61,23 +63,54 @@ fn round<M: Copy>(label: String, message: M) -> Node<M> {
 }
 
 fn speeds<M: Copy>() -> Node<M> {
-	let points = Vec<(f32, f32)>::new()
-		.with((4.0, 18.0))
-		.with((24.0, 8.0))
-		.with((42.0, 20.0))
-		.with((47.0, 2.0))
-		.with((50.0, 20.0))
-		.with((72.0, 12.0))
-		.with((96.0, 6.0));
-	Node<M>::stroke(points, 3.0, Paint::Solid(Colour::rgb(64, 160, 255))).caps(Cap::Round())
+	let blue = Paint::Solid(Colour::rgb(64, 160, 255));
+	let wave = Path::new()
+		.move_to(4.0, 20.0)
+		.cubic_to(12.0, 2.0, 24.0, 2.0, 30.0, 12.0)
+		.quad_to(36.0, 20.0, 42.0, 8.0)
+		.arc_to(1.0, 1.0, 0.0, false, true, 54.0, 8.0)
+		.line_to(60.0, 14.0);
+	let sail = Path::new()
+		.move_to(66.0, 19.0)
+		.line_to(80.0, 5.0)
+		.arc_to(8.0, 8.0, 0.0, false, false, 96.0, 13.0)
+		.close();
+	Node<M>::stack(
+		Place { across: Align::Start(), down: Align::Start() },
+		Vec<Node<M>>::new()
+			.with(Node<M>::stroke(wave, 3.0, blue).caps(Cap::Round()))
+			.with(Node<M>::stroke(sail, 2.0, blue)),
+	)
+}
+
+fn star<M: Copy>(x: f32, y: f32, rule: Fill) -> Node<M> {
+	let path = Path::new()
+		.move_to(x, y - 6.0)
+		.line_to(x + 3.5, y + 4.9)
+		.line_to(x - 5.7, y - 1.9)
+		.line_to(x + 5.7, y - 1.9)
+		.line_to(x - 3.5, y + 4.9)
+		.close();
+	Node<M>::fill(path, Paint::Solid(Colour::rgb(255, 196, 64))).rule(rule)
 }
 
 fn reach<M: Copy>() -> Node<M> {
-	let points = Vec<(f32, f32)>::new().with((4.0, 20.0)).with((40.0, 14.0)).with((76.0, 4.0));
-	Node<M>::stroke(points, 3.0, Paint::Solid(Colour::rgb(120, 200, 140)))
-		.caps(Cap::Square())
-		.joins(Join::Bevel())
-		.dashed(8.0, 5.0)
+	let road = Path::new()
+		.move_to(4.0, 20.0)
+		.cubic_to(24.0, 20.0, 30.0, 4.0, 50.0, 8.0)
+		.quad_to(64.0, 11.0, 76.0, 4.0);
+	Node<M>::stack(
+		Place { across: Align::Start(), down: Align::Start() },
+		Vec<Node<M>>::new()
+			.with(star<M>(56.0, 15.0, Fill::NonZero()))
+			.with(star<M>(70.0, 15.0, Fill::EvenOdd()))
+			.with(
+				Node<M>::stroke(road, 3.0, Paint::Solid(Colour::rgb(120, 200, 140)))
+					.caps(Cap::Square())
+					.joins(Join::Bevel())
+					.dashed(8.0, 5.0)
+			),
+	)
 }
 
 fn card<M: Copy>(inside: Node<M>) -> Node<M> {

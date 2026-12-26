@@ -1,0 +1,280 @@
+use std::font::cubic::cubic;
+use std::font::floor::ceil;
+use std::trig::TAU;
+use std::trig::atan2;
+use std::trig::cos;
+use std::trig::sin;
+use std::ui::arc::Arc;
+use std::ui::segment::Segment;
+
+const TOLERANCE: f32 = 0.25;
+const MOST_PIECES: f32 = 256.0;
+const ICON_PIECES: usize = 12;
+const MOST_POINTS: usize = 16384;
+
+fn finite(value: f32) -> bool {
+	value - value == 0.0
+}
+
+fn finite2(point: (f32, f32)) -> bool {
+	finite(point.0) && finite(point.1)
+}
+
+fn budget(segments: &Vec<Segment>, from: usize, to: usize) -> Option<usize> {
+	let curve: usize = MOST_PIECES.into_usize_trunc() + 1;
+	let line: usize = 1;
+	let total: usize = 0;
+	for at in from..to {
+		let (fine, cost) = match *segments.try_index(at).unwrap() {
+			Move(point) => (finite2(point), line),
+			Line(point) => (finite2(point), line),
+			Quad(bend) => (finite2(bend.0) && finite2(bend.1), curve),
+			Cubic(bend) => (finite2(bend.0) && finite2(bend.1) && finite2(bend.2), curve),
+			Arc(arc) => (finite2(arc.radii) && finite(arc.rotation) && finite2(arc.to), curve),
+			Close => (true, line),
+		};
+		if !fine {
+			return Option<usize>::None();
+		}
+		total = (total + cost).min(MOST_POINTS + 1);
+	}
+	Option<usize>::Some(total)
+}
+
+fn pieces(count: f32) -> usize {
+	if count < MOST_PIECES {
+		ceil(count).max(1.0).into_usize_trunc()
+	} else {
+		MOST_PIECES.into_usize_trunc()
+	}
+}
+
+fn length(x: f32, y: f32) -> f32 {
+	(x * x + y * y).sqrt()
+}
+
+type Flat = struct {
+	points: Vec<(f32, f32)>;
+	corners: Vec<bool>;
+	subpaths: Vec<(usize, bool)>;
+	scale: f32;
+	shift: (f32, f32);
+	fixed: bool;
+	at: (f32, f32);
+	start: (f32, f32);
+	open: bool;
+	drawn: bool;
+	overlong: bool;
+};
+
+impl Flat {
+	fn new() -> Self {
+		Self {
+			points: Vec<(f32, f32)>::new(),
+			corners: Vec<bool>::new(),
+			subpaths: Vec<(usize, bool)>::new(),
+			scale: 1.0,
+			shift: (0.0, 0.0),
+			fixed: false,
+			at: (0.0, 0.0),
+			start: (0.0, 0.0),
+			open: false,
+			drawn: false,
+			overlong: false,
+		}
+	}
+
+	mut method& flatten(
+		segments: &Vec<Segment>,
+		from: usize,
+		to: usize,
+		scale: f32,
+		shift: (f32, f32),
+		fixed: bool,
+	) {
+		self.points.clear();
+		self.corners.clear();
+		self.subpaths.clear();
+		self.scale = scale;
+		self.shift = shift;
+		self.fixed = fixed;
+		self.at = (0.0, 0.0);
+		self.start = (0.0, 0.0);
+		self.open = false;
+		let cost = budget(segments, from, to);
+		self.overlong = !fixed && cost is Some && cost.unwrap() > MOST_POINTS;
+		if cost is None || self.overlong {
+			return;
+		}
+		for at in from..to {
+			match *segments.try_index(at).unwrap() {
+				Move(point) => {
+					self.end(false);
+					self.start = point;
+					self.at = point;
+					self.begin();
+				}
+				Line(point) => {
+					self.draw();
+					self.to(point, true);
+					self.at = point;
+				}
+				Quad(bend) => {
+					let (x0, y0) = self.at;
+					let (x1, y1) = bend.0;
+					let (x, y) = bend.1;
+					self.cubic(
+						(x0 + (x1 - x0) * 2.0 / 3.0, y0 + (y1 - y0) * 2.0 / 3.0),
+						(x + (x1 - x) * 2.0 / 3.0, y + (y1 - y) * 2.0 / 3.0),
+						(x, y),
+					);
+				}
+				Cubic(bend) => {
+					self.cubic(bend.0, bend.1, bend.2);
+				}
+				Arc(arc) => {
+					self.arc(arc);
+				}
+				Close => {
+					if self.open {
+						self.end(true);
+						self.at = self.start;
+					}
+				}
+			}
+		}
+		self.end(false);
+	}
+
+	mut method& begin() {
+		self.open = true;
+		self.drawn = false;
+		let at = self.at;
+		self.to(at, true);
+	}
+
+	mut method& draw() {
+		if !self.open {
+			self.start = self.at;
+			self.begin();
+		}
+		self.drawn = true;
+	}
+
+	mut method& end(closed: bool) {
+		if !self.open {
+			return;
+		}
+		self.open = false;
+		let first: usize = if self.subpaths.len == 0 { 0 } else { self.subpaths.last().0 };
+		if self.drawn {
+			self.subpaths.push((self.points.len, closed));
+		} else {
+			self.points.truncate(first);
+			self.corners.truncate(first);
+		}
+	}
+
+	mut method& to(point: (f32, f32), corner: bool) {
+		self.points.push(
+			((point.0 + self.shift.0) * self.scale, (point.1 + self.shift.1) * self.scale)
+		);
+		self.corners.push(corner);
+	}
+
+	mut method& cubic(near: (f32, f32), far: (f32, f32), end: (f32, f32)) {
+		self.draw();
+		let start = self.at;
+		let first = length(start.0 - 2.0 * near.0 + far.0, start.1 - 2.0 * near.1 + far.1);
+		let second = length(near.0 - 2.0 * far.0 + end.0, near.1 - 2.0 * far.1 + end.1);
+		let count = if self.fixed {
+			ICON_PIECES
+		} else {
+			pieces((0.75 * first.max(second) * self.scale / TOLERANCE).sqrt())
+		};
+		for step in 1..count + 1 {
+			let t = step.into_f32() / count.into_f32();
+			self.to(
+				(cubic(t, start.0, near.0, far.0, end.0), cubic(t, start.1, near.1, far.1, end.1)),
+				step == count,
+			);
+		}
+		self.at = end;
+	}
+
+	mut method& arc(arc: Arc) {
+		let x1 = self.at.0.into_f64();
+		let y1 = self.at.1.into_f64();
+		let x2 = arc.to.0.into_f64();
+		let y2 = arc.to.1.into_f64();
+		if x1 == x2 && y1 == y2 {
+			if self.fixed {
+				self.draw();
+				self.to(arc.to, true);
+			}
+			return;
+		}
+		self.draw();
+		let radius_x = arc.radii.0.abs().into_f64();
+		let radius_y = arc.radii.1.abs().into_f64();
+		if radius_x == 0.0 || radius_y == 0.0 {
+			self.to(arc.to, true);
+			self.at = arc.to;
+			return;
+		}
+		let phi = arc.rotation.into_f64() * TAU / 360.0;
+		let c = cos(phi);
+		let s = sin(phi);
+		let dx = 0.5 * (x1 - x2);
+		let dy = 0.5 * (y1 - y2);
+		let px = c * dx + s * dy;
+		let py = c * dy - s * dx;
+		let stretch = px * px / (radius_x * radius_x) + py * py / (radius_y * radius_y);
+		if stretch > 1.0 {
+			radius_x *= stretch.sqrt();
+			radius_y *= stretch.sqrt();
+		}
+		let top = radius_x * radius_x * radius_y * radius_y
+			- radius_x * radius_x * py * py
+			- radius_y * radius_y * px * px;
+		let bottom = radius_x * radius_x * py * py + radius_y * radius_y * px * px;
+		let root = (top / bottom).max(0.0).sqrt();
+		let sign: f64 = if arc.large == arc.sweep { -1.0 } else { 1.0 };
+		let cx = sign * root * radius_x * py / radius_y;
+		let cy = sign * root * radius_y * px.neg() / radius_x;
+		let centre_x = c * cx - s * cy + 0.5 * (x1 + x2);
+		let centre_y = s * cx + c * cy + 0.5 * (y1 + y2);
+		let start = atan2((py - cy) / radius_y, (px - cx) / radius_x);
+		let end = atan2((py.neg() - cy) / radius_y, (px.neg() - cx) / radius_x);
+		let span = end - start;
+		if !arc.sweep && span > 0.0 {
+			span -= TAU;
+		} else if arc.sweep && span < 0.0 {
+			span += TAU;
+		}
+		let icon_pieces: usize = ICON_PIECES;
+		let radius = radius_x.max(radius_y).into_f32() * self.scale;
+		let steps = if self.fixed {
+			(span.abs() / TAU * 4.0 * icon_pieces.into_f64()).into_usize_trunc().max(2)
+		} else {
+			pieces(span.abs().into_f32() * (radius / (8.0 * TOLERANCE)).sqrt())
+		};
+		for step in 1..steps + 1 {
+			if step == steps && !self.fixed {
+				self.to(arc.to, true);
+			} else {
+				let angle = start + span * step.into_f64() / steps.into_f64();
+				let ex = radius_x * cos(angle);
+				let ey = radius_y * sin(angle);
+				self.to(
+					(
+						(centre_x + c * ex - s * ey).into_f32(),
+						(centre_y + s * ex + c * ey).into_f32(),
+					),
+					step == steps,
+				);
+			}
+		}
+		self.at = arc.to;
+	}
+}
