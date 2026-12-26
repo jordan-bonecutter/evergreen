@@ -79,6 +79,9 @@ impl Parser {
 		if token.kind == NUMERAL {
 			return "`{token.value}`";
 		}
+		if token.kind == HUGE {
+			return "`{token.text}`";
+		}
 		if token.kind == END {
 			return "the end of the file";
 		}
@@ -2984,6 +2987,23 @@ impl Parser {
 			self.at += 1;
 			return self.tree.add(Node { kind: NUMBER, at: at, payload: Number { value: value } });
 		}
+		if kind == HUGE {
+			let spelling = self.token().text;
+			self.at += 1;
+			let arguments = Vec(usize)::new();
+			arguments.push(
+				self.plain(
+					self.tree.add(Node { kind: TEXT, at: at, payload: Text { bytes: spelling } }),
+					at,
+				)
+			);
+			let callee = self.tree.named("core::numeral", at);
+			return self.tree.add(Node {
+				kind: CALL,
+				at: at,
+				payload: Call { callee: callee, arguments: self.tree.list(&arguments) },
+			});
+		}
 		if kind == DECIMAL {
 			self.at += 1;
 			return self.decimal(false, at);
@@ -3172,6 +3192,7 @@ fn in_arguments(token: &Token) -> bool {
 			&& symbol != "else";
 	}
 	token.kind == NUMERAL
+		|| token.kind == HUGE
 		|| symbol == "::"
 		|| symbol == ","
 		|| symbol == "&"
