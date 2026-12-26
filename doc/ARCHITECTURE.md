@@ -15,6 +15,13 @@ is the first checked build. `./verify.sh` builds all three stages, requires
 `stage2` and `stage3` to be the same bytes, and runs `tests/`, the Advent of
 Code days and the wasm32 tests.
 
+By default it opens no window and reaches no other machine: the X11 and
+Wayland checks talk to stand-in servers in `examples/x11` and
+`examples/wayland`. `EVG_WINDOWS=1` also runs them against the live X
+server and compositor, opening windows; `EVG_ONLINE=1` lets the TLS check
+fetch from public hosts; `EVG_AUDIO=1` lets the audio check play a muted
+second to the default sink.
+
 ## The pipeline
 
 `compiler/main.evg` is the whole driver.
