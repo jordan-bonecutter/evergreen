@@ -7,8 +7,11 @@ use platform::gl_uniform::GlUniform;
 use platform::gles;
 use std::terminated::terminated;
 use std::ui::colour::Colour;
+use std::ui::feeds::Feeds;
+use std::ui::frames::Frames;
 use std::ui::gles::area::Area;
 use std::ui::gles::external::External;
+use std::ui::gles::plane::Plane;
 use std::ui::gles::sample::Sample;
 use std::ui::gles::targets::RenderTarget;
 use std::ui::gles::targets::RenderTargets;
@@ -25,9 +28,11 @@ use std::ui::native::quad::Quad;
 use std::ui::native::rect::Rect;
 use std::ui::native::shaders::COMPOSITE_FRAGMENT_SHADER;
 use std::ui::native::shaders::FRAGMENT_SHADER;
+use std::ui::native::shaders::FRAMES_FRAGMENT_SHADER;
 use std::ui::native::shaders::LIVE_FRAGMENT_SHADER;
 use std::ui::native::shaders::MASKED_COMPOSITE_FRAGMENT_SHADER;
 use std::ui::native::shaders::MASKED_FRAGMENT_SHADER;
+use std::ui::native::shaders::MASKED_FRAMES_FRAGMENT_SHADER;
 use std::ui::native::shaders::MASKED_LIVE_FRAGMENT_SHADER;
 use std::ui::native::shaders::MASKED_VERTEX_SHADER;
 use std::ui::native::shaders::VERTEX_SHADER;
@@ -37,6 +42,7 @@ use std::ui::native::vertex::Vertex;
 use std::ui::image::drawable;
 use std::ui::image::premultiplied;
 use std::ui::picture::Picture;
+use std::ui::shot::Shot;
 
 const STRIDE = 40;
 const UNSHOWN: usize = 0xFFFFFFFF;
@@ -47,6 +53,14 @@ type Streaming = struct {
 	s: GlUniform;
 	t: GlUniform;
 	offset: GlUniform;
+};
+
+type Feeding = struct {
+	program: GlProgram;
+	viewport: GlUniform;
+	pairs: GlUniform;
+	shown: GlUniform;
+	mirrored: GlUniform;
 };
 
 type Shading = struct {
@@ -95,6 +109,8 @@ type Renderer = struct {
 	streaming: Option<Option<Streaming>>;
 	masked: Option<Option<Masked<Shading>>>;
 	masked_live: Option<Option<Masked<Streaming>>>;
+	feeding: Option<Option<Feeding>>;
+	masked_feeding: Option<Option<Masked<Feeding>>>;
 	composite: Option<Option<Compositing>>;
 	masked_composite: Option<Option<Masked<Compositing>>>;
 	using: GlProgram;
@@ -105,6 +121,7 @@ type Renderer = struct {
 	most: usize;
 	bound: GlTexture;
 	textures: Textures<GlTexture>;
+	planes: Vec<Plane>;
 	gone: Vec<GlTexture>;
 	targets: RenderTargets;
 	passes: Vec<Pass>;
@@ -194,6 +211,36 @@ fn streaming(vertex: str, fragment: str) -> Option<Streaming> {
 		s: uniform(made, "u_s\0"),
 		t: uniform(made, "u_t\0"),
 		offset: uniform(made, "u_offset\0"),
+	})
+}
+
+fn feeding(vertex: str, fragment: str) -> Option<Feeding> {
+	let program = linked(vertex, fragment);
+	if program is None {
+		return Option<Feeding>::None();
+	}
+	let made = program.unwrap();
+	Option<Feeding>::Some(Feeding {
+		program: made,
+		viewport: uniform(made, "u_viewport\0"),
+		pairs: uniform(made, "u_pairs\0"),
+		shown: uniform(made, "u_shown\0"),
+		mirrored: uniform(made, "u_mirrored\0"),
+	})
+}
+
+fn plain_feeding() -> Option<Feeding> {
+	feeding(VERTEX_SHADER, FRAMES_FRAGMENT_SHADER)
+}
+
+fn masked_feeding() -> Option<Masked<Feeding>> {
+	let made = feeding(MASKED_VERTEX_SHADER, MASKED_FRAMES_FRAGMENT_SHADER);
+	if made is None {
+		return Option<Masked<Feeding>>::None();
+	}
+	Option<Masked<Feeding>>::Some(Masked<Feeding> {
+		by: made.unwrap(),
+		masking: Masking::of(made.unwrap().program),
 	})
 }
 
@@ -406,6 +453,8 @@ impl Renderer {
 			streaming: Option<Option<Streaming>>::None(),
 			masked: Option<Option<Masked<Shading>>>::None(),
 			masked_live: Option<Option<Masked<Streaming>>>::None(),
+			feeding: Option<Option<Feeding>>::None(),
+			masked_feeding: Option<Option<Masked<Feeding>>>::None(),
 			composite: Option<Option<Compositing>>::None(),
 			masked_composite: Option<Option<Masked<Compositing>>>::None(),
 			using: made,
@@ -416,6 +465,7 @@ impl Renderer {
 			most: most,
 			bound: GlTexture { name: 0 },
 			textures: Textures<GlTexture>::new(),
+			planes: Vec<Plane>::new(),
 			gone: Vec<GlTexture>::new(),
 			targets: RenderTargets::new(most),
 			passes: Vec<Pass>::new(),
@@ -621,6 +671,110 @@ impl Renderer {
 		drawn(draw, self.frame(area, window_height));
 	}
 
+	mut method& feeder(batch: &Batch, masks: Masks, area: Area) -> Option<Feeding> {
+		if masks.count > 0 {
+			let masked = once(&mut self.masked_feeding, masked_feeding);
+			if masked is Some {
+				let held = masked.unwrap();
+				let chosen = held.by;
+				if self.switch(chosen.program) {
+					gles::uniform_2f(
+						chosen.viewport,
+						area.width.into_f32(),
+						area.height.into_f32(),
+					);
+				}
+				held.masking.show(batch, masks);
+				return Option<Feeding>::Some(chosen);
+			}
+		}
+		let linked = once(&mut self.feeding, plain_feeding);
+		if linked is None {
+			return Option<Feeding>::None();
+		}
+		let plain = *linked.unwrap();
+		if self.switch(plain.program) {
+			gles::uniform_2f(plain.viewport, area.width.into_f32(), area.height.into_f32());
+		}
+		Option<Feeding>::Some(plain)
+	}
+
+	mut method& plane(frames: Frames, shot: &Shot) -> Option<GlTexture> {
+		let (pairs, height, count) = (shot.stride / 4, shot.height, shot.pixels.len);
+		let needed = pairs.checked_mul(height);
+		if pairs == 0
+			|| height == 0
+			|| count == 0
+			|| pairs > self.most
+			|| height > self.most
+			|| pairs > 65536
+			|| height > 65536
+			|| needed is None
+			|| needed.unwrap() > count / 4
+		{
+			return Option<GlTexture>::None();
+		}
+		let at = self.planes.len;
+		for index in 0..self.planes.len {
+			if self.planes[index].frames == frames {
+				at = index;
+			}
+		}
+		if at == self.planes.len {
+			let made = GlTexture { name: 0 };
+			gles::generate_texture(&mut made);
+			self.bind(made);
+			sampled(gles::NEAREST);
+			self.planes.push(Plane { frames: frames, texture: made, serial: 0, drawn: false });
+		}
+		let plane = self.planes.try_index(at).unwrap();
+		plane.drawn = true;
+		let texture = plane.texture;
+		if plane.serial != shot.serial {
+			plane.serial = shot.serial;
+			self.bind(texture);
+			gles::rgba_image(
+				pairs,
+				height,
+				&shot.pixels.data[0..count] as &const array_head(u8),
+				count,
+			);
+		}
+		Option<GlTexture>::Some(texture)
+	}
+
+	mut method& feed(
+		draw: &Draw,
+		found: Option<&Frames>,
+		feeds: Option<&Feeds>,
+		batch: &Batch,
+		area: Area,
+		window_height: usize,
+	) {
+		if found is None || feeds is None {
+			return;
+		}
+		let shot = feeds.unwrap().newest(*found.unwrap());
+		if shot is None {
+			return;
+		}
+		let held = shot.unwrap();
+		let texture = self.plane(*found.unwrap(), held);
+		if texture is None {
+			return;
+		}
+		let chosen = self.feeder(batch, draw.masks, area);
+		if chosen is None {
+			return;
+		}
+		let feeding = chosen.unwrap();
+		gles::uniform_1f(feeding.pairs, (held.stride / 4).into_f32());
+		gles::uniform_1f(feeding.shown, (held.width * 2).into_f32() / held.stride.into_f32());
+		gles::uniform_1f(feeding.mirrored, if held.mirrored { 1.0 } else { 0.0 });
+		self.bind(texture.unwrap());
+		drawn(draw, self.frame(area, window_height));
+	}
+
 	method& frame(area: Area, window_height: usize) -> Frame {
 		if self.passes.len > 0 {
 			return self.passes.last().frame;
@@ -743,6 +897,17 @@ impl Renderer {
 	mut method& sweep() {
 		self.targets.sweep(&mut self.gone);
 		self.textures.sweep(&mut self.gone);
+		let at = self.planes.len;
+		while at > 0 {
+			at -= 1;
+			if at < self.planes.len {
+				if self.planes[at].drawn {
+					self.planes[at].drawn = false;
+				} else {
+					self.gone.push(self.planes.remove(at).texture);
+				}
+			}
+		}
 		for texture in self.gone.iter() {
 			if texture.name == self.bound.name {
 				self.bound = GlTexture { name: 0 };
@@ -854,6 +1019,8 @@ impl Renderer {
 		atlas: &mut Atlas,
 		pictures: &Vec<Picture>,
 		externals: &Vec<Option<External>>,
+		frames: &Vec<Frames>,
+		feeds: Option<&Feeds>,
 		area: Area,
 		window_height: usize,
 	) {
@@ -861,6 +1028,7 @@ impl Renderer {
 		self.plain();
 		forgotten<Shading>(&mut self.masked);
 		forgotten<Streaming>(&mut self.masked_live);
+		forgotten<Feeding>(&mut self.masked_feeding);
 		forgotten<Compositing>(&mut self.masked_composite);
 		self.passes.clear();
 		self.skipped = 0;
@@ -898,6 +1066,11 @@ impl Renderer {
 				Live(index) => {
 					if self.skipped == 0 {
 						self.stream(draw, externals.try_index(index), batch, area, window_height);
+					}
+				}
+				Frames(index) => {
+					if self.skipped == 0 {
+						self.feed(draw, frames.try_index(index), feeds, batch, area, window_height);
 					}
 				}
 				_ => {

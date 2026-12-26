@@ -10,6 +10,8 @@ use std::ui::native::layout::Layout;
 use std::ui::native::mask_box::MaskBox;
 use std::ui::native::run::Run;
 use std::ui::native::shape::Shape;
+use std::ui::frames::Frames;
+use std::ui::framing::Framing;
 use std::ui::live::Live;
 use std::ui::node::Node;
 use std::ui::picture::Picture;
@@ -20,6 +22,8 @@ type DisplayList = struct {
 	glyphs: Vec<GlyphAt>;
 	pictures: Vec<Picture>;
 	lives: Vec<Live>;
+	frames: Vec<Frames>;
+	sizes: Vec<Framing>;
 	stops: Vec<Stop>;
 };
 
@@ -91,6 +95,24 @@ fn paint<M: Copy>(
 			);
 			list.lives.push(live);
 		}
+		Frames(fed) => {
+			let size = list.size(fed.frames);
+			if size is Some {
+				let inner = placed.rect.inset(placed.margin);
+				let (width, height) = size.unwrap();
+				let fitted = Fitted::of(fed.fit, inner, width, height);
+				list.commands.push(
+					Command::Frames(DrawnPicture {
+						index: list.frames.len,
+						rect: fitted.rect,
+						uv: fitted.uv,
+						shape: inner,
+						radius: placed.clip_radius,
+					})
+				);
+				list.frames.push(fed.frames);
+			}
+		}
 		Text(words) => {
 			let first = list.glyphs.len;
 			for at in placed.first..placed.first + placed.count {
@@ -149,6 +171,8 @@ impl DisplayList {
 			glyphs: Vec<GlyphAt>::new(),
 			pictures: Vec<Picture>::new(),
 			lives: Vec<Live>::new(),
+			frames: Vec<Frames>::new(),
+			sizes: Vec<Framing>::new(),
 			stops: Vec<Stop>::new(),
 		}
 	}
@@ -158,7 +182,30 @@ impl DisplayList {
 		self.glyphs.clear();
 		self.pictures.clear();
 		self.lives.clear();
+		self.frames.clear();
 		self.stops.clear();
 		paint<M>(self, page, 0, layout, faces);
+	}
+
+	method& size(frames: Frames) -> Option<(usize, usize)> {
+		for sized in self.sizes.iter() {
+			if sized.frames == frames {
+				return Option<(usize, usize)>::Some((sized.width, sized.height));
+			}
+		}
+		Option<(usize, usize)>::None()
+	}
+
+	mut method& sized(sizes: Vec<Framing>) -> bool {
+		let same = sizes.len == self.sizes.len;
+		for at in 0..sizes.len.min(self.sizes.len) {
+			let (now, was) = (sizes[at], self.sizes[at]);
+			same = same
+				&& now.frames == was.frames
+				&& now.width == was.width
+				&& now.height == was.height;
+		}
+		self.sizes = sizes;
+		!same
 	}
 }

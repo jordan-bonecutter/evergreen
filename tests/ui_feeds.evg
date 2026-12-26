@@ -1,0 +1,109 @@
+use std::slice::Slice;
+use std::ui::feeds::Feeds;
+use std::ui::frame::Frame;
+use std::ui::frames::Frames;
+use std::ui::uyvy::Uyvy;
+
+fn uyvy(pixels: &Vec<u8>, width: usize, height: usize, stride: usize, mirrored: bool) -> Frame {
+	if pixels.len == 0 {
+		panic("a frame of no bytes");
+	}
+	Frame::Uyvy(Uyvy {
+		pixels: Slice<u8> {
+			data: &pixels.data[0..pixels.len] as &const array_head(u8),
+			len: pixels.len,
+		},
+		width: width,
+		height: height,
+		stride: stride,
+		mirrored: mirrored,
+	})
+}
+
+fn counting(count: usize, from: u8) -> Vec<u8> {
+	let bytes = Vec<u8>::new();
+	for at in 0..count {
+		bytes.push(from + (at % 100).into_u8_trunc());
+	}
+	bytes
+}
+
+fn newest(feeds: &Feeds, frames: Frames) {
+	let shot = feeds.newest(frames);
+	if shot is None {
+		print("  nothing shown\n");
+		return;
+	}
+	let held = shot.unwrap();
+	let line = String::new();
+	for byte in held.pixels.iter() {
+		line.push_str(" {*byte}".as_str());
+	}
+	print(
+		"  serial {held.serial}: {held.width}x{held.height} stride {held.stride} mirrored {held.mirrored}, {held.pixels.len} bytes:{line}\n"
+	);
+}
+
+fn main() {
+	let feeds = Feeds::new();
+	let feed = feeds.open();
+	print("open {feed.index} generation {feed.generation}\n");
+	newest(&feeds, feed);
+
+	print("show\n");
+	let first = counting(8, 10);
+	print("  2x2 stride 4 from 8 bytes: {feeds.show(feed, uyvy(&first, 2, 2, 4, false))}\n");
+	let kept = feeds.newest(feed).unwrap().pixels.capacity;
+	*first.try_index(0).unwrap() = 99;
+	newest(&feeds, feed);
+	let padded = counting(13, 40);
+	print("  1x3 stride 4 from 13 bytes: {feeds.show(feed, uyvy(&padded, 1, 3, 4, true))}\n");
+	newest(&feeds, feed);
+	print("  back in the first buffer: {feeds.show(feed, uyvy(&first, 2, 2, 4, false))}\n");
+	newest(&feeds, feed);
+	print("  its buffer is reused: {feeds.newest(feed).unwrap().pixels.capacity == kept}\n");
+
+	print("refused\n");
+	let few = counting(7, 0);
+	print("  2x2 stride 4 from 7 bytes: {feeds.show(feed, uyvy(&few, 2, 2, 4, false))}\n");
+	print("  0x2: {feeds.show(feed, uyvy(&first, 0, 2, 4, false))}\n");
+	print("  2x0: {feeds.show(feed, uyvy(&first, 2, 0, 4, false))}\n");
+	print("  stride 6: {feeds.show(feed, uyvy(&first, 2, 1, 6, false))}\n");
+	print("  3 wide in stride 4: {feeds.show(feed, uyvy(&first, 3, 2, 4, false))}\n");
+	let wide = Vec<u8>::filled(0, 16392);
+	print("  4097x1: {feeds.show(feed, uyvy(&wide, 4097, 1, 16392, false))}\n");
+	print("  2x1 in a stride of 16388: {feeds.show(feed, uyvy(&wide, 2, 1, 16388, false))}\n");
+	print("  2x4097 in a stride of 4: {feeds.show(feed, uyvy(&wide, 2, 4097, 4, false))}\n");
+	newest(&feeds, feed);
+
+	print("close\n");
+	feeds.close(feed);
+	print("  show on the closed handle: {feeds.show(feed, uyvy(&first, 2, 2, 4, false))}\n");
+	newest(&feeds, feed);
+	let again = feeds.open();
+	print("  open again {again.index} generation {again.generation}\n");
+	print("  show on the old handle: {feeds.show(feed, uyvy(&first, 2, 2, 4, false))}\n");
+	newest(&feeds, again);
+	print("  show on the new handle: {feeds.show(again, uyvy(&padded, 1, 1, 4, false))}\n");
+	newest(&feeds, again);
+	print(
+		"  a forged generation: {feeds.show(Frames { index: 0, generation: 7 }, uyvy(&first, 2, 2, 4, false))}\n"
+	);
+	print(
+		"  a forged index: {feeds.show(Frames { index: 3, generation: 0 }, uyvy(&first, 2, 2, 4, false))}\n"
+	);
+	let other = feeds.open();
+	print("  a second feed {other.index} generation {other.generation}\n");
+	feeds.show(other, uyvy(&first, 2, 1, 4, false));
+	let sizes = feeds.sizes();
+	for sized in sizes.iter() {
+		print(
+			"  size of {sized.frames.index}/{sized.frames.generation}: {sized.width}x{sized.height}\n"
+		);
+	}
+	feeds.close(feed);
+	feeds.close(again);
+	print("  sizes after closing the first: {feeds.sizes().len}\n");
+	feeds.close(again);
+	print("  closing twice leaves it closed: {feeds.feeds.try_index(0).unwrap().generation}\n");
+}
