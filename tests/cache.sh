@@ -179,7 +179,7 @@ cache_normal() {
 		paths+=("$path")
 	done
 	[ "${#paths[@]}" = 0 ] && return
-	realpath -ms --relative-base="$EVG_TEST_ROOT" -- "${paths[@]}" | while read -r path; do
+	printf '%s\0' "${paths[@]}" | xargs -0 realpath -ms --relative-base="$EVG_TEST_ROOT" -- | while read -r path; do
 		echo "${kinds[$i]} $path"
 		i=$((i + 1))
 	done
