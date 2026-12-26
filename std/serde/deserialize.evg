@@ -1,0 +1,107 @@
+use core::integer::attempted;
+use std::result::Result;
+use std::serde::data::Data;
+use std::serde::data_error::DataError;
+use std::serde::serialize::signed;
+use std::serde::serialize::unsigned;
+
+/// A value read back out of the data model; `derive(Deserialize)` writes `deserialize`
+/// field by field, and a decoded value that breaks one of the type's facts is an `Err`.
+trait Deserialize {
+	/// The value `from` holds, or why it holds none.
+	fn deserialize(from: &Data) -> Result<Self, DataError>;
+}
+
+/// `found`'s `T`, or why it is missing or not one.
+fn read<T>(found: Option(&Data), name: str, wanted: str, of: Option(T)) -> Result<T, DataError> {
+	if found is None {
+		return Result<T, DataError>::Err(DataError::Missing(name));
+	}
+	if of is None {
+		return Result<T, DataError>::Err(DataError::Wrong((name, wanted)));
+	}
+	Result<T, DataError>::Ok(of.unwrap())
+}
+
+/// How `derive(Deserialize)` reads the field `field`, a `T`, out of the data that holds it:
+/// numbers that fit, `bool` and text as themselves, anything else by its `deserialize`.
+ideal fn decoder(T: type, field: list(Byte)) -> fn {
+	if T == bool {
+		return fn(from: &Data, name: str) -> Result<bool, DataError> {
+			let found = from.get(name);
+			let flag = if found is Some { found.unwrap().as_bool() } else { Option(bool)::None() };
+			read<bool>(found, name, "true or false", flag)
+		};
+	}
+	if unsigned(T) {
+		return fn(from: &Data, name: str) -> Result<T, DataError> {
+			let found = from.get(name);
+			let number = if found is Some { found.unwrap().as_u64() } else { Option(u64)::None() };
+			let fits = if number is Some {
+				attempted(u64, T)(number.unwrap()).to_option()
+			} else {
+				Option(T)::None()
+			};
+			read<T>(found, name, "a whole number that fits its type", fits)
+		};
+	}
+	if signed(T) {
+		return fn(from: &Data, name: str) -> Result<T, DataError> {
+			let found = from.get(name);
+			let number = if found is Some { found.unwrap().as_i64() } else { Option(i64)::None() };
+			let fits = if number is Some {
+				attempted(i64, T)(number.unwrap()).to_option()
+			} else {
+				Option(T)::None()
+			};
+			read<T>(found, name, "a whole number that fits its type", fits)
+		};
+	}
+	if T == f64 {
+		return fn(from: &Data, name: str) -> Result<f64, DataError> {
+			let found = from.get(name);
+			let number = if found is Some { found.unwrap().as_f64() } else { Option(f64)::None() };
+			read<f64>(found, name, "a number", number)
+		};
+	}
+	if T == f32 {
+		return fn(from: &Data, name: str) -> Result<f32, DataError> {
+			let found = from.get(name);
+			let number = if found is Some { found.unwrap().as_f64() } else { Option(f64)::None() };
+			let near = if number is Some {
+				Option(f32)::Some(number.unwrap().into_f32())
+			} else {
+				Option(f32)::None()
+			};
+			read<f32>(found, name, "a number", near)
+		};
+	}
+	if T == String {
+		return fn(from: &Data, name: str) -> Result<String, DataError> {
+			let found = from.get(name);
+			let text = if found is Some { found.unwrap().as_str() } else { Option(str)::None() };
+			let owned = if text is Some {
+				Option(String)::Some("{text.unwrap()}")
+			} else {
+				Option(String)::None()
+			};
+			read<String>(found, name, "text", owned)
+		};
+	}
+	if !has_member(T, "deserialize") {
+		fail(
+			"`derive(Deserialize)`: the field `",
+			field,
+			"` is a `",
+			T,
+			"`, which has no `deserialize`",
+		);
+	}
+	fn(from: &Data, name: str) -> Result<T, DataError> {
+		let found = from.get(name);
+		if found is None {
+			return Result<T, DataError>::Err(DataError::Missing(name));
+		}
+		T::deserialize(found.unwrap())
+	}
+}

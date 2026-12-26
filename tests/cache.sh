@@ -112,7 +112,7 @@ cache_tracked() {
 		[ -f "$each" ] && found+=("$each")
 	done < <(git ls-files -co --exclude-standard -- "$1")
 	if [ "${#found[@]}" != 0 ]; then
-		sha256sum -- "${found[@]}"
+		printf '%s\0' "${found[@]}" | xargs -0 sha256sum --
 	fi
 }
 

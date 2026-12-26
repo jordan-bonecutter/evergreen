@@ -1,5 +1,32 @@
-/// A value that makes another of itself; every `Copy` type is `Clone`, its `clone` a copy of its bytes.
+/// A value that makes another of itself; every `Copy` type is `Clone`, and `derive(Clone)` writes `clone` field by field.
 trait Clone {
 	/// Another value like this one; an expensive clone is the author's choice, so share big data in an `Rc`.
 	method& clone() -> Self;
+}
+
+/// How `derive(Clone)` copies the field `field`, a `T` that is not `Copy`, by its `clone`.
+/// When the type's fact `fact` reads the field there is no such copy: `clone` promises
+/// nothing about what it makes, so the fact could not be proven of it.
+ideal fn copier(T: type, field: list(Byte), fact: list(Byte)) -> fn {
+	if fact != "" {
+		fail(
+			"`derive(Clone)`: the fact `",
+			fact,
+			"` reads the field `",
+			field,
+			"`, a `",
+			T,
+			"`, and `clone()` promises nothing about the value it makes, so the fact cannot be proven of the copy. Write `Clone` by hand with the `ensures` the fact needs",
+		);
+	}
+	if !has_member(T, "clone") {
+		fail(
+			"`derive(Clone)`: the field `",
+			field,
+			"` is a `",
+			T,
+			"`, which is not `Copy` and has no `clone`",
+		);
+	}
+	fn(value: &T) -> T { value.clone() }
 }

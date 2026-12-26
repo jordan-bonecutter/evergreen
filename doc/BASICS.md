@@ -34,7 +34,8 @@ An actual expression that mentions no local variable is evaluated by the
 compiler. `if` on such a condition compiles only the branch taken, which is
 how a template asks about its type: `if has_member(T, "copy") { ... }`,
 `if needs_drop(T) { ... }`. `shares(T)` asks whether a `T` holds a `shared`
-pointer anywhere, behind references and owners too.
+pointer anywhere, behind references and owners too, and `copyable(T)` whether
+a `T` is `Copy`.
 
 ## Generics and traits
 
@@ -215,6 +216,59 @@ each(fn(value: usize) { seen.push(value); total += value; }, 5);
 `Clone` (`method& clone() -> Self`) is how a generic asks for another: every
 `Copy` type is `Clone`, its `clone` a copy of its bytes with no call, and
 another type is with `impl Clone for X`.
+
+### Derived traits
+
+`derive(...)` before `struct` or `pattern` in a type definition asks the
+compiler to write those traits' members, field by field (variant by variant
+for a pattern). It is not a macro, and the list is fixed: `Clone`, `Eq`,
+`Hash`, `Serialize`, `Deserialize`.
+
+```evg
+type Range = derive(Clone, Eq, Hash, Serialize, Deserialize) struct {
+    low: u8;
+    high: u8;
+} where {
+    fact ordered = self.low <= self.high;
+};
+
+type Shape = derive(Clone, Eq, Serialize) pattern { Circle(u32), Span(Range), Empty };
+```
+
+| Trait | Member | Written as |
+|---|---|---|
+| `std::clone::Clone` | `method& clone() -> Self` | a `Copy` field copied as it is, any other by its `clone` |
+| `std::eq::Eq` | `method& eq(other: &Self) -> bool`, so `==` | every field's `==`; a pattern compares the variant, then the payload |
+| `std::hash::Hash` | `method& hash() -> u64`, what a `HashMap` key needs | the fields' hashes folded FNV-style; a `bool` hashes as 0 or 1; a pattern folds in its variant's index |
+| `std::serde::serialize::Serialize` | `method& serialize() -> Data` | a struct of the fields by name; a pattern a variant of its name holding the payload (`Unit` for none) |
+| `std::serde::deserialize::Deserialize` | `fn deserialize(from: &Data) -> Result<Self, DataError>` | each field decoded, then each fact checked, then the ordinary literal |
+
+A field whose type cannot do it is an error that names it: `` `derive(Eq)`:
+the field `secret` is a `Opaque`, which has no `eq` ``. Numbers, `bool`,
+`str` and `String` serialize as themselves; a number decodes only when it
+fits its field (`try_into_*`).
+
+A decoded value never breaks its type's facts. `deserialize` checks each
+fact on the decoded fields (with `=>` read as `!a || b`) and returns
+`DataError::Broken` naming the type and the fact
+(`` the decoded `Range` breaks its fact `ordered` ``). The value is then made
+by the struct literal, whose facts the prover proves from those checks:
+nothing is trusted. A fact the program cannot check, one with `forall`,
+`typeof` or `old`, or one that reads an ideal field or `self` whole, refuses
+`derive(Deserialize)` and names the fact, and so does an ideal field. A
+pattern refuses a variant it does not have (`DataError::Unknown`).
+
+Ideal fields: `clone` gives the copy the same value (it is a proposition's
+expression), and `eq`, `hash` and `serialize` leave them out, since nothing
+stores them. `clone()` promises nothing about the value it makes, so a fact
+that reads a field that is not `Copy` refuses `derive(Clone)`; write that
+`Clone` by hand with the `ensures` the fact needs.
+
+On a generic type the members are `const`s holding functions, as `Vec`'s
+`eq` and `hash` are: each instance is checked where it is used, and the type
+claims no trait. So a generic derived type satisfies a bound per instance,
+not by trait claim, and `Pair<Opaque>` is refused at the `==` that needs
+`Opaque`'s `eq`.
 
 ## Types
 
@@ -1291,6 +1345,7 @@ formatting once did.
 | `std::iterator` | `Iterator`: `type Item;` and `next() -> Option(Item)`, implemented by `Split`, `SplitStr` and `VecIter<T>`. Every iterator has the trait's own methods, which chain: `map(f)`, `filter(f)` and `zip(other)` are lazy (`Mapped`, `Filtered`, `Zipped`, iterators themselves); `find(f)`, `position(f)`, `any(f)`, `all(f)`, `fold(start, f)`, `count()`, `sum()` and `collect()` (a `Vec<Item>`) run it. Each takes any `Call` of the item, so over `values.iter()` a function takes the `&const usize` the iterator gives (over `(&mut values).iter()` a `&mut usize`, which a function of a `&const usize` takes too): `values.iter().filter(fn(item: &const usize) -> bool { *item > 3 }).map(fn(item: &const usize) -> usize { *item * 2 }).sum()`. `filter` and `find` use the item after asking, so theirs is `Copy` (`where Self::Item == T` with `T: Copy`) |
 | `std::pairs` | `Pairs::below(n)`: every `Pair` of indices `first < second < n` |
 | `std::grid`, `std::cell` | `Grid<T>`, or `Grid<T, A>` in another allocator: `filled`, `grid[cell]`. `Cell`: `column`, `row`, `left`, `right`, `above`, `below` |
+| `std::serde` | The data model `Serialize` writes and `Deserialize` reads (see Derived traits). `data::Data` is a pattern of `Unit`, `Bool`, `Unsigned(u64)`, `Signed(i64)`, `Float(f64)`, `Text(String)`, `Bytes(Vec<u8>)`, `Sequence`, `Map` (of `entry::Entry`), `Struct` (of `field::Field`), `Variant` (a `tagged::Tagged`): `Data::record().field(name, value)`, `Data::variant(name, value)`, `get(name)`, `tag()`, `as_u64`, `as_i64`, `as_f64`, `as_bool`, `as_str`. A value is written out whole as a tree, so it allocates; a streaming writer waits for a trait member that may be generic over one. `data_error::DataError`: `Missing(field)`, `Wrong((field, wanted))`, `Unknown((type, tag))`, `Broken((type, fact))` |
 | `std::map` | `HashMap(K, V)`: `insert`, `get`, `contains`, `map[&key]`; `get_or_insert(key, value)` probes once, returning the value already there or none after inserting. `K` needs `hash` and `eq` |
 | `std::box` | `Box<T>`, which is `Box<T, Global>`: one `T` on the heap. `new(value)`, `new_in(value, alloc)`, `get()` (the `T`, as writable as the `Box`), `unwrap()` (the `T`, and the memory freed), `leak()` (the `owned(T)`) and `adopt(kept)`. Dropping it drops the `T` and frees the memory. See `doc/ALLOCATORS.md`, "Box" |
 | `std::rc` | `Rc(T)`: `new`, `clone` (a count, `copy` its old name), `get`, `same(&other)` (both are copies of one), `address()`. The value is dropped with the last copy |
@@ -1318,7 +1373,7 @@ formatting once did.
 | `std::shared_memory` | Linux only. `SharedMemory::new(len)`: `len` zero bytes (an error for 0) in a sealed memfd mapped for writing, `bytes` (an `owned(array_head(u8))` of `len`) and `descriptor` to pass to another process; unmapped and closed when dropped |
 | `std::process` | Linux and Android. `Command::new(program).arg(a).arg(b)` (`program` is a path; nothing searches `PATH`), `spawn()`, a `Result<Child, IoError>`: a program that cannot run (missing, not executable) is the `Err` with its error, and so is a program or argument holding a zero byte. `Child`: `stdout` and `stderr` are `Pipe`s, each a nonblocking `descriptor` an app watches with `std::async::epoll` or an Android looper; `Read::read` gives `Ok(0)` at the end and, while the pipe is empty, an `Err` whose `would_block()` is true. Read both pipes as the child runs and `wait()` after both end: a pipe holds 64 KiB, and a child that fills one blocks until it is read, so a `wait()` before reading may never return. `kill()` sends `SIGKILL` (and nothing once the child is reaped), `wait()` is a `Result<Exit, IoError>`, `try_wait()` an `Option(Exit)` that never blocks. `Exit` is a pattern of `Code(i32)` and `Signal(i32)` and prints as `code 3` or `signal 9`. Stdin is `/dev/null`, and the child starts with every signal unblocked. Every descriptor is made close-on-exec and kept above 2, so a parent whose 0, 1 or 2 is closed still hands the right ends over and nothing else leaks into the child. An executable has no libc, so it forks: between `fork` and `execve` the child makes only async-signal-safe system calls on what the parent built first (argv, the terminated path, envp): it clears its signal mask, `dup2`s onto 0, 1 and 2, `execve`s, and when any of those fails writes the one-byte error to a close-on-exec pipe the parent reads, then `_exit(127)`. Nothing allocates and nothing locks there, since other threads may hold the allocator's lists. Its environment is the one the kernel gave the program. A shared object (an APK's library, `--platform android/aarch64/shared`, or `x86_64-linux/shared`) calls libc's `posix_spawn` and passes libc's `environ`, the live environment of the process, so an APK's child sees `PATH`, `ANDROID_ROOT`, `ANDROID_DATA` and `BOOTCLASSPATH`; the file actions `dup2` the three ends, and the attributes give an empty signal mask and every catchable signal its default action. The `posix_spawn` functions are weak imports: bionic has them from Android 9 (API 28), so `std::process` needs Android 9, where `spawn()` is otherwise the error `ENOSYS`, and other APKs load on older Android unaffected. bionic's `posix_spawn` does not report a failed `execve`, so the program is first checked with `faccessat(X_OK)`; a program that passes that and still cannot run is a `Child` that exits with code 127 there. `EINTR` is retried. Dropping a `Child` reaps it if it has exited; a running child is never killed by a drop, so one that may still run must be `wait()`ed, or it stays a zombie once it ends. If something else reaps the child (`SIGCHLD` ignored, another `wait`), `try_wait()` stays `None` and `wait()` gives the error |
 | `std::wayland` | Linux only. The Wayland wire protocol over the socket, no libwayland: `connection::Connection` (`open()` from `WAYLAND_DISPLAY`, `new_id`, `send`, `pass` with a descriptor, `flush`, `fill`, `next`), `inbox::Inbox` (a byte stream into `Message`s, a lying size refused), `reader::Reader` (`uint`, `int`, `fixed`, `string`, `array`, each an `Option`), and one type per interface used (`Display`, `Registry`, `Compositor`, `Surface`, `Shm`, `ShmPool`, `Buffer`, `WmBase`, `XdgSurface`, `Toplevel`, `Seat`, `Pointer`, `Keyboard`, `Touch`, `Output`, `CursorShapes`, `Decorations`, `DataDeviceManager`, `DataDevice`, `DataSource`): requests are methods, `X::event(message)` decodes, `None` when malformed. Errors are `WaylandError`. `keymap::Keymap::parse(text)`: the evdev keys of `c`, `q` and `Escape` in an xkb keymap, the US ones where it says nothing |
-| `std::json` | `parser::parse(text)`: a `Result<Value, JsonError>` (RFC 8259, UTF-8 checked, nesting at most 64 deep, `parse_within(text, depth)` for another limit); never panics. `value::Value` is a pattern of `Null`, `Bool`, `Number` (its text, so `as_u64`, `as_i64` and `as_f64` read it exactly), `Text`, `List`, `Object`: `get(name)`, `at(i)`, `read_text(name)`, `read_u64`, `read_i64`, `read_f64`, `read_bool` (a `ShapeError` naming the member), and `Value::object().with(name, value)` to build; `"{value}"` writes it. Traits `FromJson` and `ToJson` |
+| `std::json` | `parser::parse(text)`: a `Result<Value, JsonError>` (RFC 8259, UTF-8 checked, nesting at most 64 deep, `parse_within(text, depth)` for another limit); never panics. `value::Value` is a pattern of `Null`, `Bool`, `Number` (its text, so `as_u64`, `as_i64` and `as_f64` read it exactly), `Text`, `List`, `Object`: `get(name)`, `at(i)`, `read_text(name)`, `read_u64`, `read_i64`, `read_f64`, `read_bool` (a `ShapeError` naming the member), and `Value::object().with(name, value)` to build; `"{value}"` writes it. Traits `FromJson` and `ToJson`. `serde::encode(&data)` writes a `std::serde` `Data` as JSON text (a struct is an object, a variant `{"Name": payload}`, a sequence, bytes or a map of `[key, value]` pairs an array, `Unit` and a float that is not finite `null`), and `serde::decode(text)` reads it back: `encode(&value.serialize())`, then `T::deserialize(&data)` on what `decode` gives |
 | `std::url` | `url::Url::parse`, `url.join(reference)` (RFC 3986 §5.2: a relative reference resolved against `url`, dot segments removed; a reference with no `//` host, `g:h`, is the error a URL with no host is), `query::Query` (`parse`, `get`), `escape::escape`, `unescape` |
 | `std::http` | no I/O: `Request`, `Response`, `Headers`, `RequestParser` and `ResponseParser` (`feed(bytes)` returns how many it used, `needs_more`, `end`, `finish`), `Limits`. Over any `Read + Write`: `exchange::send`, `serve_connection` with a `Handler`. Over TCP: `server::serve(listener, handler, limits)`, `client::get(url)`, `post(url, kind, body)`, `ask(method, url, &headers, body)` (the headers go after `Host` and `Connection: close`, and a `Host` or `Connection` among them replaces that one) |
 | `std::sync` | x86_64-linux only. `mutex::Mutex<T>` holds a `Volatile(T)`: `new(value)`, then through a `&volatile Mutex<T>`: `lock(m)` spins until this thread's view is consistent, `try_lock(m)`, `get(m)` gives the `&mut T` while it is, `unlock(m)`, `with(m, f)` runs `f` on the `&mut T` between the two; by value, `into_inner()` gives the `T` back and a drop drops it, locked or not. A function may return with it locked: nobody can lock it again |

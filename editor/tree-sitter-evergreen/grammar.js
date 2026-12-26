@@ -310,7 +310,7 @@ module.exports = grammar({
           optional(seq(':', field('type', $._expression))),
           '=',
           choice(
-            field('value', choice($._expression, $.pattern_type)),
+            field('value', choice($._expression, $.pattern_type, $.derived_type)),
             seq(
               field('value', choice(alias($._plain_struct_type, $.struct_type), $.generic_expression)),
               repeat1(seq('where', field('same', $._bare_expression))),
@@ -320,11 +320,21 @@ module.exports = grammar({
         seq(
           optional(seq(':', field('type', $._expression))),
           '=',
-          field('value', choice($._expression, $.pattern_type)),
+          field('value', choice($._expression, $.pattern_type, $.derived_type)),
           optional(seq('where', field('refinement', $._expression))),
         ),
       ),
       ';',
+    ),
+
+    // `Parser::derived`: `derive(Clone, Eq) struct { ... }`, the traits the compiler writes
+    // for the struct or pattern it marks.
+    derived_type: ($) => seq(
+      'derive',
+      '(',
+      sepTrailing(field('trait', $.identifier), ','),
+      ')',
+      field('type', choice($.struct_type, $.pattern_type)),
     ),
 
     // `Parser::pattern`: `pattern { Some(T), None }`, a set of variants with
