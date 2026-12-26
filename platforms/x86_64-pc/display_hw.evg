@@ -1,0 +1,39 @@
+use platform::system::line_out;
+use platform::system::memory_in;
+use platform::system::memory_in_wide;
+use platform::system::memory_out;
+use platform::system::memory_out_wide;
+use platform::system::store_fence;
+
+const MMIO_HALF: usize = 0x800000;
+
+const LINE: usize = 64;
+
+fn gpu_in(bar: usize, register: usize) -> u32 where register < 0x800000 by {trustme} {
+	memory_in(bar + register)
+}
+
+fn gpu_out(bar: usize, register: usize, value: u32) where register < 0x800000 by {trustme} {
+	memory_out(bar + register, value);
+}
+
+fn translation_in(bar: usize, entry: usize) -> u64 where entry < 0x100000 by {trustme} {
+	memory_in_wide(bar + MMIO_HALF + 8 * entry)
+}
+
+fn translation_out(bar: usize, entry: usize, value: u64)
+	where entry < 0x100000
+	by {trustme}
+{
+	memory_out_wide(bar + MMIO_HALF + 8 * entry, value);
+}
+
+fn flush_span(address: usize, bytes: usize) by {trustme} {
+	let at = address;
+	let past = address + bytes;
+	while at < past {
+		line_out(at);
+		at += LINE;
+	}
+	store_fence();
+}
