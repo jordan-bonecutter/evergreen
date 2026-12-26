@@ -1,0 +1,51 @@
+use std::kernel::call::Call;
+use std::kernel::dispatch::Dispatch;
+use std::kernel::envelope::Envelope;
+use std::kernel::kernel::Kernel;
+use std::kernel::reply::Reply;
+use std::option::Option;
+use std::sync::mutex::Mutex;
+
+fn syscall(shared: &volatile Mutex<Kernel>, user: usize, call: Call) -> Reply {
+	let verdict = Mutex<Kernel>::with(shared, fn(k: &mut Kernel) -> Dispatch {
+		k.dispatch(user, call)
+	});
+	match verdict {
+		Done(reply) => reply,
+		Posted(posting) => {
+			let got = Option<Reply>::None();
+			while got is None {
+				got = Mutex<Kernel>::with(shared, fn(k: &mut Kernel) -> Option<Reply> {
+					k.answered(posting.seq)
+				});
+			}
+			let reply = got.unwrap();
+			if posting.adopt is Some && reply is Did {
+				let lane = posting.adopt.unwrap();
+				let remote_fd = reply as Did;
+				return Mutex<Kernel>::with(shared, fn(k: &mut Kernel) -> Reply {
+					k.adopt(user, lane, remote_fd)
+				});
+			}
+			reply
+		}
+	}
+}
+
+fn serve_next(shared: &volatile Mutex<Kernel>, lane: usize) -> Option<Envelope> {
+	Mutex<Kernel>::with(shared, fn(k: &mut Kernel) -> Option<Envelope> {
+		k.serve_pop(lane)
+	})
+}
+
+fn serve_done(shared: &volatile Mutex<Kernel>, seq: usize, reply: Reply) {
+	Mutex<Kernel>::with(shared, fn(k: &mut Kernel) {
+		k.serve_answer(seq, reply);
+	});
+}
+
+fn lane_for(shared: &volatile Mutex<Kernel>) -> usize {
+	Mutex<Kernel>::with(shared, fn(k: &mut Kernel) -> usize {
+		k.make_lane()
+	})
+}
