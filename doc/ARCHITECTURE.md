@@ -47,7 +47,10 @@ fresh random input. Not seen: a file a program reads as it runs that no
 compile read and no `# inputs:` line names, and any tool a script does not
 name. The last line before `VERIFIED` counts the steps run and skipped.
 `EVG_TEST_TIMES=file` appends each step run as its start, end and name,
-tab-separated, to find the slow ones.
+tab-separated, to find the slow ones. A compile also names on `EVG_INPUTS`
+the file of remembered proofs it opened, which is not an input; a reject
+whose compile in `tests/reject` opened none during this run is not refused
+again by `tests/proofs.sh`, since remembered proofs cannot reach it.
 
 After the stages, `verify.sh` runs its lanes four at a time (`VERIFY_JOBS=n`
 for another width): each machine's tests, each check script, each example,
@@ -540,6 +543,12 @@ README.
 
 `--machine aarch64/shared --platform ios/aarch64` gives a Mach-O executable
 whose every system function is a libSystem import; see `doc/IOS.md`.
+
+### Windows
+
+`--machine x86_64 --platform x86_64-windows` gives a PE32+ console executable
+whose every system function is a KERNEL32 import called with the Win64
+convention from the platform, no compiler change; see `doc/WINDOWS.md`.
 
 ### What an operation computes
 

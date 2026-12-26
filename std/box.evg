@@ -2,6 +2,8 @@ use std::alloc::Allocator;
 use std::alloc::Global;
 use std::alloc::block;
 use std::alloc::out_of_memory;
+use std::out_of_memory::OutOfMemory;
+use std::result::Result;
 
 fn emptied<T>(full: owned(T)) -> owned(T | shape(T)) {
 	let hole = full as owned(T | shape(T));
@@ -19,7 +21,7 @@ type Box<T, A: Allocator = Global> = struct {
 };
 
 impl<T, A> Box<T, A> {
-	/// Moves `value` into memory taken from `alloc`.
+	/// Moves `value` into memory taken from `alloc`; out of memory is a panic.
 	fn new_in(value: T, alloc: A) -> Self {
 		let got = alloc.try_allocate(size_of(T));
 		if got is Err {
@@ -28,6 +30,17 @@ impl<T, A> Box<T, A> {
 		let memory = got.unwrap().data as owned(T | shape(T));
 		*memory = value;
 		Self { data: memory as owned(T), alloc: alloc }
+	}
+
+	/// Moves `value` into memory taken from `alloc`, or drops it and returns `OutOfMemory`.
+	fn try_new_in(value: T, alloc: A) -> Result<Self, OutOfMemory> {
+		let got = alloc.try_allocate(size_of(T));
+		if got is Err {
+			return Result<Self, OutOfMemory>::Err(got.error());
+		}
+		let memory = got.unwrap().data as owned(T | shape(T));
+		*memory = value;
+		Result<Self, OutOfMemory>::Ok(Self { data: memory as owned(T), alloc: alloc })
 	}
 
 	/// The boxed value, as writable as the `Box`.
@@ -50,9 +63,14 @@ impl<T, A> Box<T, A> {
 }
 
 impl<T> Box<T> {
-	/// Moves `value` onto the heap.
+	/// Moves `value` onto the heap; out of memory is a panic.
 	fn new(value: T) -> Self {
 		Self::new_in(value, Global {})
+	}
+
+	/// Moves `value` onto the heap, or drops it and returns `OutOfMemory`.
+	fn try_new(value: T) -> Result<Self, OutOfMemory> {
+		Self::try_new_in(value, Global {})
 	}
 
 	/// Gives up the box for an `owned(T)`, which nothing will free unless `adopt` takes it back.

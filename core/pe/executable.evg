@@ -1,0 +1,252 @@
+use core::bytes::*;
+use core::pe::library::Library;
+
+type Executable = struct {
+	libraries: list(Library);
+	storage: Integer;
+	code_offset: Integer;
+	stack: Integer;
+};
+
+const BASE: Integer = 0x400000;
+const SECTION_AT: Integer = 0x1000;
+const SECTION_ALIGNMENT: Integer = 0x1000;
+const FILE_ALIGNMENT: Integer = 0x200;
+const HEADERS: Integer = 0x200;
+const DESCRIPTOR: Integer = 20;
+const AMD64: Integer = 0x8664;
+const OPTIONAL_HEADER: Integer = 0xF0;
+const FIXED_EXECUTABLE: Integer = 0x23;
+const PLUS: Integer = 0x20B;
+const CONSOLE: Integer = 3;
+const NO_EXECUTE_AND_TERMINAL_SERVER: Integer = 0x8100;
+const CODE_DATA_READ_WRITE_EXECUTE: Integer = 0xE0000060;
+const DIRECTORIES: Integer = 16;
+const IMPORT_DIRECTORY: Integer = 1;
+const ADDRESS_DIRECTORY: Integer = 12;
+const WINDOWS_VISTA: Integer = 6;
+
+ideal fn round_up(value: Integer, to: Integer) -> Integer {
+	(value + to - 1) / to * to
+}
+
+ideal fn padded(bytes: list(Byte), to: Integer) -> list(Byte) {
+	if bytes.len() > to {
+		fail("the PE tables do not fit before the code");
+	}
+	bytes ++ zeros(to - bytes.len())
+}
+
+ideal fn half(value: Integer) -> list(Byte) {
+	little_endian(value, 2)
+}
+
+ideal fn word(value: Integer) -> list(Byte) {
+	little_endian(value, 4)
+}
+
+ideal fn long(value: Integer) -> list(Byte) {
+	little_endian(value, 8)
+}
+
+ideal fn thunks(image: Executable) -> Integer {
+	let count = 0;
+	for i in 0..image.libraries.len() {
+		count = count + image.libraries[i].names.len() + 1;
+	}
+	count
+}
+
+ideal fn first_thunk(image: Executable, library: Integer) -> Integer {
+	let count = 0;
+	for i in 0..library {
+		count = count + image.libraries[i].names.len() + 1;
+	}
+	count
+}
+
+ideal fn descriptors_at(image: Executable) -> Integer {
+	SECTION_AT + round_up(image.storage, 8)
+}
+
+ideal fn lookups_at(image: Executable) -> Integer {
+	descriptors_at(image) + round_up(DESCRIPTOR * (image.libraries.len() + 1), 8)
+}
+
+ideal fn addresses_at(image: Executable) -> Integer {
+	lookups_at(image) + 8 * thunks(image)
+}
+
+ideal fn hints_at(image: Executable) -> Integer {
+	addresses_at(image) + 8 * thunks(image)
+}
+
+ideal fn hint(name: list(Byte)) -> list(Byte) {
+	let bytes = half(0) ++ name ++ zeros(1);
+	bytes ++ zeros(bytes.len() % 2)
+}
+
+ideal fn hints(image: Executable) -> list(Byte) {
+	let bytes: list(Byte) = [];
+	for i in 0..image.libraries.len() {
+		for j in 0..image.libraries[i].names.len() {
+			bytes = bytes ++ hint(image.libraries[i].names[j]);
+		}
+	}
+	bytes
+}
+
+ideal fn thunk_table(image: Executable) -> list(Byte) {
+	let bytes: list(Byte) = [];
+	let at = hints_at(image);
+	for i in 0..image.libraries.len() {
+		for j in 0..image.libraries[i].names.len() {
+			bytes = bytes ++ long(at);
+			at = at + hint(image.libraries[i].names[j]).len();
+		}
+		bytes = bytes ++ long(0);
+	}
+	bytes
+}
+
+ideal fn library_names(image: Executable) -> list(Byte) {
+	let bytes: list(Byte) = [];
+	for i in 0..image.libraries.len() {
+		bytes = bytes ++ image.libraries[i].name ++ zeros(1);
+	}
+	bytes
+}
+
+ideal fn descriptors(image: Executable) -> list(Byte) {
+	let bytes: list(Byte) = [];
+	let named = hints_at(image) + hints(image).len();
+	for i in 0..image.libraries.len() {
+		let first = 8 * first_thunk(image, i);
+		bytes = bytes
+			++ word(lookups_at(image) + first)
+			++ word(0)
+			++ word(0)
+			++ word(named)
+			++ word(addresses_at(image) + first);
+		named = named + image.libraries[i].name.len() + 1;
+	}
+	bytes ++ zeros(DESCRIPTOR)
+}
+
+ideal fn tables(image: Executable) -> list(Byte) {
+	let bytes = descriptors(image);
+	let table = thunk_table(image);
+	bytes
+		++ zeros(lookups_at(image) - descriptors_at(image) - bytes.len())
+		++ table
+		++ table
+		++ hints(image)
+		++ library_names(image)
+}
+
+ideal fn import_at(image: Executable, name: list(Byte)) -> Integer {
+	for i in 0..image.libraries.len() {
+		let names = image.libraries[i].names;
+		for j in 0..names.len() {
+			if names[j] == name {
+				return BASE + addresses_at(image) + 8 * (first_thunk(image, i) + j);
+			}
+		}
+	}
+	fail("this platform imports no `", name, "`")
+}
+
+ideal fn directory(index: Integer, at: Integer, size: Integer) -> list(Byte) {
+	zeros(8 * index) ++ word(at) ++ word(size)
+}
+
+ideal fn directories(image: Executable) -> list(Byte) {
+	let imports = directory(
+		IMPORT_DIRECTORY,
+		descriptors_at(image),
+		DESCRIPTOR * (image.libraries.len() + 1),
+	);
+	let addresses = directory(
+		ADDRESS_DIRECTORY - IMPORT_DIRECTORY - 1,
+		addresses_at(image),
+		8 * thunks(image),
+	);
+	padded(imports ++ addresses, 8 * DIRECTORIES)
+}
+
+ideal fn coff() -> list(Byte) {
+	half(AMD64)
+		++ half(1)
+		++ word(0)
+		++ word(0)
+		++ word(0)
+		++ half(OPTIONAL_HEADER)
+		++ half(FIXED_EXECUTABLE)
+}
+
+ideal fn optional(image: Executable, raw: Integer, mapped: Integer) -> list(Byte) {
+	half(PLUS)
+		++ [0, 0]
+		++ word(raw)
+		++ word(0)
+		++ word(0)
+		++ word(image.code_offset)
+		++ word(SECTION_AT)
+		++ long(BASE)
+		++ word(SECTION_ALIGNMENT)
+		++ word(FILE_ALIGNMENT)
+		++ half(WINDOWS_VISTA)
+		++ half(0)
+		++ half(0)
+		++ half(0)
+		++ half(WINDOWS_VISTA)
+		++ half(0)
+		++ word(0)
+		++ word(SECTION_AT + mapped)
+		++ word(HEADERS)
+		++ word(0)
+		++ half(CONSOLE)
+		++ half(NO_EXECUTE_AND_TERMINAL_SERVER)
+		++ long(image.stack)
+		++ long(image.stack)
+		++ long(0)
+		++ long(0)
+		++ word(0)
+		++ word(DIRECTORIES)
+		++ directories(image)
+}
+
+ideal fn section(size: Integer, raw: Integer) -> list(Byte) {
+	".text"
+		++ zeros(3)
+		++ word(size)
+		++ word(SECTION_AT)
+		++ word(raw)
+		++ word(SECTION_AT)
+		++ word(0)
+		++ word(0)
+		++ half(0)
+		++ half(0)
+		++ word(CODE_DATA_READ_WRITE_EXECUTE)
+}
+
+ideal fn header(image: Executable, code_size: Integer) -> list(Byte) {
+	let size = image.code_offset + code_size - SECTION_AT;
+	let raw = round_up(size, FILE_ALIGNMENT);
+	let mapped = round_up(size, SECTION_ALIGNMENT);
+	let dos = [0x4D, 0x5A] ++ zeros(0x3A) ++ word(0x40);
+	let described = dos
+		++ "PE"
+		++ zeros(2)
+		++ coff()
+		++ optional(image, raw, mapped)
+		++ section(size, raw);
+	let storage = zeros(descriptors_at(image) - SECTION_AT);
+	padded(described, SECTION_AT)
+		++ padded(storage ++ tables(image), image.code_offset - SECTION_AT)
+}
+
+ideal fn trailer(image: Executable, code_size: Integer) -> list(Byte) {
+	let end = image.code_offset + code_size;
+	zeros(round_up(end, FILE_ALIGNMENT) - end)
+}

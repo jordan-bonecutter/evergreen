@@ -233,7 +233,6 @@ function expressions(bare) {
  */
 function declared($, method, bodiless) {
   return seq(
-    optional($.attribute),
     ...(method ? [field('receiver', $.receiver)] : [optional($.ideal), 'fn']),
     field('name', $.identifier),
     optional(field('type_parameters', $.type_parameters)),
@@ -269,7 +268,13 @@ module.exports = grammar({
   ],
 
   rules: {
-    source_file: ($) => repeat(choice($._item, $.impl_block, $.trait_declaration, $.prop_declaration)),
+    source_file: ($) => repeat(choice(
+      $.attribute,
+      $._item,
+      $.impl_block,
+      $.trait_declaration,
+      $.prop_declaration,
+    )),
 
     // ---------------------------------------------------------------- items
 
@@ -368,7 +373,21 @@ module.exports = grammar({
 
     prop_parameters: ($) => seq('(', optional(seq($.identifier, repeat(seq(',', $.identifier)), optional(','))), ')'),
 
-    attribute: ($) => seq('#', '[', $.identifier, ']'),
+    // `#[no_inline]` and `#[cfg(...)]` before an item, which the compiler
+    // reads as part of the item that follows; here they stand beside it.
+    attribute: ($) => seq('#', '[', $.identifier, optional($.cfg_conditions), ']'),
+
+    cfg_conditions: ($) => seq(
+      '(',
+      optional(seq($._cfg_condition, repeat(seq(',', $._cfg_condition)), optional(','))),
+      ')',
+    ),
+
+    _cfg_condition: ($) => choice($.cfg_test, $.cfg_combination),
+
+    cfg_test: ($) => seq(field('key', $.identifier), '=', field('value', $.string)),
+
+    cfg_combination: ($) => seq(field('name', $.identifier), $.cfg_conditions),
 
     function_declaration: ($) => declared($, false, false),
 
@@ -440,7 +459,11 @@ module.exports = grammar({
       field('body', $.member_list),
     ),
 
-    member_list: ($) => seq('{', repeat(choice($._item, $.method_declaration, $.variant_block)), '}'),
+    member_list: ($) => seq(
+      '{',
+      repeat(choice($.attribute, $._item, $.method_declaration, $.variant_block)),
+      '}',
+    ),
 
     // `Parser::variant`: inside `impl Pattern for Type`, how the type shows
     // one variant: `fact active`, `make`, `is`, `take` and `get`.
@@ -464,6 +487,7 @@ module.exports = grammar({
     _trait_member_list: ($) => seq(
       '{',
       repeat(choice(
+        $.attribute,
         $.use_declaration,
         $.type_declaration,
         alias($._associated_type, $.type_declaration),

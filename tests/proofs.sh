@@ -38,10 +38,16 @@ for source in tests/*.evg; do
 	name=$(basename "$source" .evg)
 	cached "proofs/$name" -- remembered "$name" || failed=1
 done
+untouched=0
 for source in tests/reject/*.evg; do
 	name=$(basename "$source" .evg)
+	if [ -n "${EVG_TEST_SINCE:-}" ] && [ build/tests/untouched/$name -nt "$EVG_TEST_SINCE" ]; then
+		untouched=$((untouched + 1))
+		continue
+	fi
 	cached "proofs/reject/$name" "file tests/reject/$name.err" -- refused "$name" || failed=1
 done
+echo "$untouched rejects opened no remembered proofs in tests/reject, so they are not refused again here"
 cases() {
 	local failed=0
 	for case in tests/proofs/*/; do

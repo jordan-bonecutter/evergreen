@@ -11,12 +11,15 @@ mkdir -p build/wasm
 commit=$(git diff --quiet 2>/dev/null && git diff --cached --quiet 2>/dev/null && git rev-parse HEAD 2>/dev/null | cut -c1-32 || true)
 ./seed/target/release/seed compiler/main.evg --stamp $commit -o build/stage1
 rm -f build/*.proofs build/aarch64/*.proofs
-./build/stage1 compiler/main.evg --stamp $commit -o build/stage2
+./build/stage1 compiler/bundler.evg -o build/bundler
+./build/bundler . build/library.bundle
+./build/stage1 compiler/main.evg --bundle build/library.bundle --stamp $commit -o build/stage2
 source tests/cache.sh
 cache_setup "$all" build/stage2
 timed=(editor/test examples/async_http/check.sh examples/async_fetch/check.sh)
 lanes=()
 groups=()
+needs=()
 tail=()
 lane() {
 	local word each
@@ -30,6 +33,7 @@ lane() {
 	done
 	lanes+=("$(printf '%q ' "$@")")
 	groups+=("${#lanes[@]}")
+	needs+=("${needed:-}")
 }
 shards() {
 	local count=$1 shard group=$((${#lanes[@]} + 1))
@@ -37,6 +41,7 @@ shards() {
 	for ((shard = 0; shard < count; shard++)); do
 		lanes+=("EVG_TEST_SHARD=$shard/$count $(printf '%q ' "$@")")
 		groups+=("$group")
+		needs+=("${needed:-}")
 	done
 }
 quell() {
@@ -49,18 +54,33 @@ quell() {
 	kill -TERM "$1" 2> /dev/null || true
 	kill -CONT "$1" 2> /dev/null || true
 }
+ready() {
+	local index each
+	for ((index = 0; index < limit; index++)); do
+		[ -z "${started[$index]+set}" ] || continue
+		for ((each = 0; each < limit; each++)); do
+			if [ -n "${needs[index]}" ] && [ "${groups[each]}" = "${needs[index]}" ] && [ -z "${status[each]+set}" ]; then
+				continue 2
+			fi
+		done
+		REPLY=$index
+		return 0
+	done
+	return 1
+}
 drain() {
-	local jobs=${VERIFY_JOBS:-4} next=0 shown=0 limit=${#lanes[@]} ended code index last failed=
-	local -A running=()
+	local jobs=${VERIFY_JOBS:-4} shown=0 limit=${#lanes[@]} ended code index last failed=
+	local -A running=() started=()
 	local status=()
 	rm -rf build/lanes
 	mkdir -p build/lanes
-	while [ "$next" -lt "$limit" ] || [ "${#running[@]}" != 0 ]; do
-		while [ "$next" -lt "$limit" ] && [ "${#running[@]}" -lt "$jobs" ]; do
-			(eval "${lanes[next]}") > "build/lanes/$next" 2>&1 &
-			running[$!]=$next
-			next=$((next + 1))
+	while :; do
+		while [ "${#running[@]}" -lt "$jobs" ] && ready; do
+			(eval "${lanes[REPLY]}") > "build/lanes/$REPLY" 2>&1 &
+			running[$!]=$REPLY
+			started[$REPLY]=1
 		done
+		[ "${#running[@]}" != 0 ] || break
 		code=0
 		wait -n -p ended "${!running[@]}" || code=$?
 		index=${running[$ended]}
@@ -78,7 +98,7 @@ drain() {
 				fi
 			done
 		fi
-		while [ "$shown" -lt "$next" ] && [ "${status[shown]:-}" = 0 ]; do
+		while [ "$shown" -lt "$limit" ] && [ "${status[shown]:-}" = 0 ]; do
 			cat "build/lanes/$shown"
 			shown=$((shown + 1))
 		done
@@ -94,7 +114,7 @@ drain() {
 trap 'for each in $(jobs -p); do quell "$each"; done' EXIT
 trap 'exit 143' TERM INT
 fixed() {
-	./build/stage2 compiler/main.evg --stamp $1 --check -o build/stage3
+	./build/stage2 compiler/main.evg --bundle build/library.bundle --stamp $1 --check -o build/stage3
 	cmp build/stage2 build/stage3
 	echo "fixed point"
 }
@@ -102,7 +122,7 @@ suite() {
 	EVG=build/stage2 bash "$@"
 }
 lsp() {
-	./build/stage2 compiler/language_server.evg --check -o build/evergreen-lsp.next
+	./build/stage2 compiler/language_server.evg --bundle build/library.bundle --check -o build/evergreen-lsp.next
 	mv build/evergreen-lsp.next build/evergreen-lsp
 }
 editor() {
@@ -166,7 +186,7 @@ arm_tests() {
 }
 compiler() {
 	./build/stage2 compiler/main.evg --machine aarch64 --platform android/aarch64 --check -o build/aarch64/evergreen &&
-		"$1" build/aarch64/evergreen compiler/main.evg --root "$PWD" --stamp $2 -o build/aarch64/stage2 &&
+		"$1" build/aarch64/evergreen compiler/main.evg --root "$PWD" --bundle build/library.bundle --stamp $2 -o build/aarch64/stage2 &&
 		cmp build/aarch64/stage2 build/stage2
 }
 arm_compiler() {
@@ -198,8 +218,8 @@ done
 mkdir -p build/aarch64
 arm=$(command -v qemu-aarch64 || command -v qemu-aarch64-static || true)
 lane fixed "$commit"
-shards 2 suite tests/proofs.sh
-shards 2 suite tests/run.sh
+shards 3 suite tests/run.sh
+needed=${groups[-1]} shards 2 suite tests/proofs.sh
 lane arm_tests "$arm"
 lane wasm_tests
 if [ -z "$lacking" ]; then
@@ -212,7 +232,7 @@ lane suite tests/library.sh
 for example in examples/rattle/*/check.sh examples/*/check.sh; do
 	lane example "$example"
 done
-for check in shared net main zone process twice ios returnof_std module_where ml_dsa; do
+for check in shared net main root zone process twice ios windows returnof_std module_where ml_dsa; do
 	lane cached_script "tests/$check/check.sh" bash "tests/$check/check.sh" "$PWD/build/stage2"
 done
 lane lsp

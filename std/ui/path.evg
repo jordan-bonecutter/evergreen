@@ -1,0 +1,88 @@
+use std::ui::arc::Arc;
+use std::ui::segment::Segment;
+
+/// An outline of lines, Bézier curves and arcs in units, in subpaths each begun by `move_to`, which `Node::stroke` and `Node::fill` draw and icons are parsed into.
+type Path = struct {
+	segments: Vec<Segment>;
+};
+
+impl Path {
+	/// An empty path, which draws nothing.
+	fn new() -> Self {
+		Self { segments: Vec<Segment>::new() }
+	}
+
+	/// An open path through `points` in order, a line from each to the next; one point is a line of no length, which a stroke draws as a dot with `Round` or `Square` caps.
+	fn polyline(points: Vec<(f32, f32)>) -> Self {
+		let path = Self::new();
+		for at in 0..points.len {
+			let point = points[at];
+			path = if at == 0 {
+				path.move_to(point.0, point.1)
+			} else {
+				path.line_to(point.0, point.1)
+			};
+		}
+		if points.len == 1 {
+			path = path.line_to(points[0].0, points[0].1);
+		}
+		path
+	}
+
+	/// A copy of this path, to draw the same outline twice, as a fill and a stroke over it.
+	method& copy() -> Self {
+		Self { segments: self.segments.copy() }
+	}
+
+	/// This path with a new subpath begun at `x`, `y`.
+	method move_to(x: f32, y: f32) -> Self {
+		self.segments.push(Segment::Move((x, y)));
+		self
+	}
+
+	/// This path with a line to `x`, `y`; with no subpath begun, one begins where the path last ended, at 0, 0 at first.
+	method line_to(x: f32, y: f32) -> Self {
+		self.segments.push(Segment::Line((x, y)));
+		self
+	}
+
+	/// This path with a quadratic Bézier curve to `x`, `y`, pulled towards `cx`, `cy`.
+	method quad_to(cx: f32, cy: f32, x: f32, y: f32) -> Self {
+		self.segments.push(Segment::Quad(((cx, cy), (x, y))));
+		self
+	}
+
+	/// This path with a cubic Bézier curve to `x`, `y`, leaving towards `c1x`, `c1y` and arriving from `c2x`, `c2y`.
+	method cubic_to(c1x: f32, c1y: f32, c2x: f32, c2y: f32, x: f32, y: f32) -> Self {
+		self.segments.push(Segment::Cubic(((c1x, c1y), (c2x, c2y), (x, y))));
+		self
+	}
+
+	/// This path with an elliptical arc to `x`, `y` as SVG's `A` draws it: radii `rx` and `ry` turned `rotation` degrees, the `large` or small way round, clockwise on screen when `sweep`; radii too small to reach are scaled up until they do, a radius of 0 draws a line, and an arc ending where it starts draws nothing.
+	method arc_to(
+		rx: f32,
+		ry: f32,
+		rotation: f32,
+		large: bool,
+		sweep: bool,
+		x: f32,
+		y: f32,
+	) -> Self {
+		self.segments.push(
+			Segment::Arc(Arc {
+				radii: (rx, ry),
+				rotation: rotation,
+				large: large,
+				sweep: sweep,
+				to: (x, y),
+			})
+		);
+		self
+	}
+
+	/// This path with its subpath closed: a stroke runs back to the subpath's start and joins there, with no caps, and what follows without a `move_to` begins at that start.
+	method close() -> Self {
+		self.segments.push(Segment::Close());
+		self
+	}
+}

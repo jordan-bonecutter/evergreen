@@ -1,3 +1,7 @@
+use std::alloc::out_of_memory;
+use std::out_of_memory::OutOfMemory;
+use std::result::Result;
+
 type Frames<T> = struct {
 	channels: Channels;
 	rate: Rate;
@@ -41,13 +45,36 @@ impl<T> Frames<T> {
 }
 
 impl Frames<f32> {
+	/// `count` frames of silence; out of memory is a panic.
 	fn silent(channels: Channels, rate: Rate, count: usize) -> Self
 		ensures result.count == count && result.channels.count == channels.count
 	{
-		let total = count
-			.checked_mul(channels.count)
-			.expect("more audio samples than a usize can count");
-		Self { channels: channels, rate: rate, count: count, samples: Vec<f32>::filled(0.0, total) }
+		let made = Self::try_silent(channels, rate, count);
+		if made is Err {
+			out_of_memory();
+		}
+		made.unwrap()
+	}
+
+	/// `count` frames of silence, or `OutOfMemory`, also when the samples outnumber a `usize`.
+	fn try_silent(channels: Channels, rate: Rate, count: usize) -> Result<Self, OutOfMemory>
+		ensures result is Ok
+			=> (result as Ok).count == count && (result as Ok).channels.count == channels.count
+	{
+		let total = count.checked_mul(channels.count);
+		if total is None {
+			return Result<Self, OutOfMemory>::Err(OutOfMemory {});
+		}
+		let samples = Vec<f32>::try_filled(0.0, total as Some);
+		if samples is Err {
+			return Result<Self, OutOfMemory>::Err(samples.error());
+		}
+		Result<Self, OutOfMemory>::Ok(Self {
+			channels: channels,
+			rate: rate,
+			count: count,
+			samples: samples.unwrap(),
+		})
 	}
 
 	method& seconds() -> f64 {

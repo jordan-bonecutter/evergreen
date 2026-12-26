@@ -12,7 +12,8 @@ type Value = struct {
 	fact boolean = self.kind == BOOLEAN <=> typeof(self.held) == bool;
 	fact list = self.kind == LIST || self.kind == NAMED <=> typeof(self.held) == Span;
 	fact instance = self.kind == STRUCT <=> typeof(self.held) == Instance;
-	fact id = self.kind >= TYPE && self.kind != DIRECTORY && self.kind <= BUILTIN
+	fact id = (self.kind >= TYPE && self.kind != DIRECTORY && self.kind <= BUILTIN)
+		|| self.kind == HUGE
 		<=> typeof(self.held) == usize;
 	fact directory = self.kind == DIRECTORY <=> typeof(self.held) == str;
 };
@@ -30,9 +31,14 @@ impl Value {
 	const DIRECTORY = 9;
 	const BUILTIN = 10;
 	const NAMED = 11;
+	const HUGE = 12;
 
 	fn integer(value: Integer128) -> Self {
 		Self { kind: INTEGER, held: value }
+	}
+
+	fn huge(at: usize) -> Self {
+		Self { kind: HUGE, held: at }
 	}
 
 	fn count(value: usize) -> Self {
@@ -88,6 +94,17 @@ impl Value {
 			panic("a value of kind {self.kind} is not an integer");
 		}
 		self.held as Integer128
+	}
+
+	method huge_at() -> usize {
+		if self.kind != HUGE {
+			panic("a value of kind {self.kind} is not a huge integer");
+		}
+		self.held as usize
+	}
+
+	method is_integer() -> bool {
+		self.kind == INTEGER || self.kind == HUGE
 	}
 
 	method truth() -> bool {
