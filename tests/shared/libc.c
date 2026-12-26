@@ -43,7 +43,34 @@ int __system_property_get(const char *name, char *value) {
 	return 0;
 }
 
+struct addrinfo {
+	int flags, family, socktype, protocol;
+	unsigned length;
+	char *canonical;
+	unsigned char *address;
+	struct addrinfo *next;
+};
+
+static unsigned char six[28] = {10, 0, 0, 80, 0, 0, 0, 0, 0x20, 0x01, 0x0d, 0xb8};
+static unsigned char four[16] = {2, 0, 0, 80, 192, 0, 2, 7};
+static struct addrinfo second = {0, 2, 1, 6, 16, 0, four, 0};
+static struct addrinfo first = {0, 10, 1, 6, 28, 0, six, &second};
+int addrinfo_freed;
+
+static int getaddrinfo(const char *host, const char *service, const void *hints, struct addrinfo **found) {
+	const char *wanted = "lookup.test";
+	while (*host && *host == *wanted)
+		host++, wanted++;
+	*found = *host == *wanted ? &first : 0;
+	return *found ? 0 : 8;
+}
+
+static void freeaddrinfo(struct addrinfo *found) {
+	addrinfo_freed += found == &first;
+}
+
 const struct import libc[] = {
 	{"abs", abs}, {"strlen", strlen}, {"ldexp", ldexp}, {"qsort", qsort}, {"snprintf", snprintf},
-	{"__system_property_get", __system_property_get}, {0, 0},
+	{"__system_property_get", __system_property_get}, {"getaddrinfo", getaddrinfo},
+	{"freeaddrinfo", freeaddrinfo}, {0, 0},
 };

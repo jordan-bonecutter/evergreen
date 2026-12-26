@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -eu
+set -o pipefail
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+compiler=${1:?usage: check.sh path/to/evergreen-compiler}
+root=$(cd "$here/../.." && pwd)
+out=$root/build/net
+mkdir -p "$out"
+source "$root/tests/shared/freestanding.sh"
+"$compiler" "$here/net.evg" --check -o "$out/net"
+"$compiler" "$here/net.evg" --platform android/x86_64 --check -o "$out/net.android"
+"$compiler" "$here/net.evg" --machine aarch64 --platform android/aarch64 --check -o "$out/net.arm"
+"$compiler" "$here/lookup.evg" --machine x86_64/shared --platform android/x86_64/shared --check -o "$out/liblookup.android.so"
+"$compiler" "$here/lookup.evg" --machine aarch64/shared --platform android/aarch64/shared --check -o "$out/liblookup.arm64.so"
+fresh() {
+	rm -rf "$out/work"
+	mkdir "$out/work"
+	(cd "$out/work" && "$@") | cmp - "$here/net.out"
+}
+fresh "$out/net"
+fresh "$out/net.android"
+arm=$(command -v qemu-aarch64 || command -v qemu-aarch64-static || true)
+if [ -n "$arm" ]; then
+	fresh "$arm" "$out/net.arm"
+	echo "net ok: files, timeouts and headers on x86_64 and aarch64"
+else
+	echo "net ok: files, timeouts and headers on x86_64; aarch64 compiles, not run: no qemu-aarch64"
+fi
+if command -v readelf > /dev/null; then
+	for object in "$out/liblookup.android.so" "$out/liblookup.arm64.so"; do
+		for name in getaddrinfo freeaddrinfo; do
+			readelf --dyn-syms -W "$object" | grep -Eq "WEAK +DEFAULT +UND $name\$" || { echo "FAIL net: $object imports $name strongly"; exit 1; }
+		done
+	done
+	echo "net ok: Android shared objects import getaddrinfo weakly"
+fi
+if freestanding "$out/host.arm64" "$here/host.c" "$root/tests/shared/loader.c" "$root/tests/shared/libc.c"; then
+	qemu-aarch64 "$out/host.arm64" "$out/liblookup.arm64.so" | cmp - "$here/lookup.out"
+	echo "net ok: an arm64 shared object walks bionic's addrinfo list past an IPv6 entry and frees it"
+else
+	echo "net lookup not run: no clang, lld or qemu-aarch64"
+fi
