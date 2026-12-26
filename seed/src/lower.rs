@@ -375,6 +375,15 @@ impl Cx<'_, '_> {
     }
 
     fn method(&mut self, receiver: Operand, name: &str, known: &[Arg], given: &[Arg], span: Span) -> Res<Operand> {
+        let mut held = receiver;
+        while let Kind::Ref(..) = self.low.eval.kind(held.ty) {
+            held = self.deref(held, span)?;
+        }
+        if name.ends_with(".is") && matches!(self.low.eval.kind(held.ty), Kind::Union(_)) {
+            let word = self.low.well_known("usize", span)?;
+            let zero = self.materialize(Value::Int(0), Some(word), span)?;
+            return self.operate(Binary::Eq, Operand { ty: word, ..held }, zero, span);
+        }
         let mut method = self.find_method(receiver.ty, name, span)?;
         if given.is_empty() && self.told(method, known.len() + 1) {
             return self.infer(method, Some(receiver), known, span);
@@ -756,7 +765,12 @@ impl Cx<'_, '_> {
                     return self.method(receiver, name, known, arguments, span);
                 }
                 let scope = self.scope;
-                let Value::Fn(function) = self.eval().eval(callee, scope)? else { return fail(span, "this cannot be called") };
+                let called = self.eval().eval(callee, scope)?;
+                if let (Value::Type(refinement), [base]) = (&called, arguments.as_slice()) {
+                    let made = self.expr(&base.value, Some(*refinement))?;
+                    return Ok(Operand { ty: *refinement, ..made });
+                }
+                let Value::Fn(function) = called else { return fail(span, "this cannot be called") };
                 let signature = self.eval().signature(function)?;
                 if signature.params.len() != arguments.len() {
                     return fail(span, format!("this function takes {} arguments, found {}", signature.params.len(), arguments.len()));

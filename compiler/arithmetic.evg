@@ -2,6 +2,7 @@ use evaluator::Evaluator;
 use integer::Integer128;
 use operator::*;
 use span::Span;
+use type_info::TypeInfo;
 use value::Value;
 use whole::Whole;
 
@@ -47,6 +48,12 @@ fn operate(
 			return evaluator.error(
 				at,
 				"two members of this union differ only in the value they name, and nothing at run time tells which one it holds; a `pattern` with a variant for each does",
+			);
+		}
+		if absent_pointer(evaluator, whole) {
+			return evaluator.error(
+				at,
+				"a pointer that may be absent is `Null | owned(T)`, with `std::null::Null`: `()` holds no bytes, so nothing at run time tells it from the pointer, and `Null` is the zero word `is Null` tests",
 			);
 		}
 		return Value::of_type(whole);
@@ -324,4 +331,16 @@ fn concat(evaluator: &mut Evaluator, left: Span, right: Span) -> Value {
 		evaluator.values.push(*evaluator.values.try_index(right.start + i).unwrap());
 	}
 	Value::list(evaluator.values.len - left.count - right.count, left.count + right.count)
+}
+
+fn absent_pointer(evaluator: &Evaluator, union: usize) -> bool {
+	let info = *evaluator.types.all.try_index(union).unwrap();
+	if info.kind != TypeInfo::UNION || info.count != 2 {
+		return false;
+	}
+	let first = *evaluator.types.members.try_index(info.of).unwrap();
+	let second = *evaluator.types.members.try_index(info.of + 1).unwrap();
+	(first == evaluator.types.unit && evaluator.types.all.try_index(second).unwrap().is_pointer())
+		|| (second == evaluator.types.unit
+			&& evaluator.types.all.try_index(first).unwrap().is_pointer())
 }
