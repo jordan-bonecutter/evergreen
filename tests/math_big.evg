@@ -1,0 +1,42 @@
+use std::crypto::hex::decode;
+use std::crypto::hex::encode;
+use std::math::big::limbs::all_zero;
+use std::math::big::limbs::limbs_of;
+use std::math::big::limbs::to_big_endian;
+use std::math::big::modulus::Modulus;
+
+const MERSENNE521 = "01ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+
+fn bytes(text: str) -> String {
+	decode(text).expect("not hex: {text}")
+}
+
+fn modulus(hex: str) -> Modulus {
+	Modulus::new(bytes(hex).as_str()).expect("the modulus {hex} was refused")
+}
+
+fn power(name: str, hex: str, base: str, exponent: u64, length: usize) {
+	let m = modulus(hex);
+	let value = m.power(&limbs_of(bytes(base).as_str()), exponent);
+	let shown = encode(to_big_endian(&value, length).as_str());
+	print("{base}^{exponent} mod {name} = {shown}\n");
+}
+
+fn main() {
+	power("497", "01f1", "04", 13, 2);
+	power("497", "01f1", "05", 0, 2);
+	power("1000003", "0f4243", "02", 10, 3);
+	power("1000000007", "3b9aca07", "02", 1000000006, 4);
+	power("2^521-1", MERSENNE521, "03", 65537, 66);
+	power("2^521-1", MERSENNE521, "1234567890abcdef", 0xfedcba9876543210, 66);
+	let m = modulus(MERSENNE521);
+	let seven = m.into(&limbs_of(bytes("07").as_str()));
+	let one = m.out(&m.mul(&seven, &m.inverse_of(&seven)));
+	print("7 * 7^-1 = {encode(to_big_endian(&one, 2).as_str())}\n");
+	let back = m.out(&m.sub(&m.add(&seven, &seven), &seven));
+	print("7 + 7 - 7 = {encode(to_big_endian(&back, 2).as_str())}\n");
+	print("7 below the modulus: {m.below(&limbs_of(bytes("07").as_str()))}\n");
+	print("the modulus below itself: {m.below(&m.limbs)}\n");
+	print("zero is all zero: {all_zero(&m.sub(&seven, &seven))}\n");
+	print("an even modulus is refused: {Modulus::new(bytes("0100").as_str()).is_none()}\n");
+}
