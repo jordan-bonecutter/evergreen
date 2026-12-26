@@ -4,7 +4,7 @@ Status: order (5), corner bounds (5b) and values (5d, Q39) are built; `examples/
 
 ## 1. What Rattle states and how
 
-Sizes are `wc -l` of Rattle's checkout (`examples/ray_tracer`): program 609 lines, its contracts' specification 268, proofs for `plain` 1,138, shared lemmas 2,048 (error analysis, geometry, pixels, sines), the real-number path tracer 339. The float model, the reals and the IEEE definitions are libraries outside that count. No axiom, `admit` or `sorry` in any of it; the float ops are definitions with proven lemmas, not postulates.
+Sizes are `wc -l` of Rattle's ray tracer (ported here as `examples/rattle/ray_tracer`): program 609 lines, its contracts' specification 268, proofs for `plain` 1,138, shared lemmas 2,048 (error analysis, geometry, pixels, sines), the real-number path tracer 339. The float model, the reals and the IEEE definitions are libraries outside that count. No axiom, `admit` or `sorry` in any of it; the float ops are definitions with proven lemmas, not postulates.
 
 How a float is talked about:
 

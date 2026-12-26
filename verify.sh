@@ -29,6 +29,7 @@ if command -v tree-sitter > /dev/null; then
 else
 	echo "editor grammar skipped: no tree-sitter"
 fi
+bash tests/docs.sh
 ./build/stage2 compiler/fmt_check.evg -o build/fmt-check
 cached_script tests/fmt/check.sh bash tests/fmt/check.sh "$PWD/build/stage2" "$PWD/build/fmt-check"
 EVG=build/stage2 bash tests/run.sh

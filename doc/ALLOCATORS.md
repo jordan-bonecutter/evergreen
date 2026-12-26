@@ -274,11 +274,10 @@ struct.
 
 ## Not built: arenas
 
-A bump arena was written and is not here: branch `allocator` has `std/bump.evg`
-(`Bump`, and `BumpRef`, a `Copy` handle holding `&const Bump` whose `release`
-does nothing) with a benchmark of 2,000,000 short vectors, 20,000 alive at a
-time: 996M instructions and 86 ms in `Global`, 867M and 71 ms with one
-`Bump` per 20,000.
+A bump arena was written on a branch and not merged: `Bump`, and `BumpRef`, a
+`Copy` handle holding `&const Bump` whose `release` does nothing, with a
+benchmark of 2,000,000 short vectors, 20,000 alive at a time: 996M
+instructions and 86 ms in `Global`, 867M and 71 ms with one `Bump` per 20,000.
 
 It is unsound. A block from an arena is an `owned` pointer, not a borrow of
 the arena, and the checker asks that a reference be alive only where a
