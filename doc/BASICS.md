@@ -1333,6 +1333,14 @@ what it borrows; a hole cannot move a local out. Its type has no name: a
 function takes one as `M: IntoString` and returns one with `-> infer`.
 `abort` takes a `str`.
 
+## Errors
+
+A program that does not compile shows the first error of each function whose
+proofs fail, one after another, so every function that needs a change shows
+at once. An error outside a function's proofs, such as a type error, stops the
+compile: when one comes after other errors it is followed by `further checks
+were not run after this error`.
+
 ## main
 
 `fn main()` exits with 0. `fn main() -> Result<(), String>` may fail: an

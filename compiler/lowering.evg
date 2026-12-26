@@ -84,6 +84,9 @@ type Lowering = struct {
 	supposing: Option(usize);
 	trusted: bool;
 	serving: usize;
+	reporting: bool;
+	blame: usize;
+	unverified: Vec(usize);
 	late: bool;
 	recalling: bool;
 	factual: Vec(Option(bool));
@@ -199,6 +202,9 @@ impl Lowering {
 			supposing: Option(usize)::None(),
 			trusted: false,
 			serving: 0,
+			reporting: false,
+			blame: 0,
+			unverified: Vec(usize)::new(),
 			late: false,
 			recalling: false,
 			factual: Vec(Option(bool))::new(),
@@ -1566,6 +1572,12 @@ impl Lowering {
 	}
 
 	method& blamed(at: usize, message: String) -> never {
+		if self.reporting && self.blame != 0 {
+			let marker = String::new();
+			marker.bytes.push(1);
+			marker.push_str("{self.blame}\n".as_str());
+			eprint(marker.as_str());
+		}
 		if at != 0 && !self.evaluator.roots.owns(self.evaluator.sources.file_at(at).path) {
 			self.needed(0, message.as_str());
 		}
@@ -8677,6 +8689,14 @@ impl Lowering {
 		);
 		let value = self.expr(kept, expected);
 		self.closed(mark, first, value, at)
+	}
+
+	mut method& blames(routine: usize) {
+		let id = *self.queue.try_index(routine).unwrap();
+		let declaration = *self.evaluator.tree.declarations
+			.try_index(self.evaluator.functions.try_index(id).unwrap().declaration)
+			.unwrap();
+		self.blame = if self.evaluator.signature(id).result != 0 { declaration.at } else { 0 };
 	}
 
 	mut method& failing(ty: usize, at: usize) -> str {

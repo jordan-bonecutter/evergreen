@@ -48,6 +48,7 @@ use std::map::HashMap;
 use std::mem::replace;
 use term::Term;
 use touched::Touched;
+use tailing::Tailing;
 use transit::Transit;
 use type_info::TypeInfo;
 use wipe::Wipe;
@@ -82,6 +83,7 @@ type Verifier = struct {
 	writes: Vec(Write);
 	atoms: Vec(Atom);
 	transits: Vec(Transit);
+	tailings: Vec(Tailing);
 	gathered: Option(usize);
 	shift: usize;
 	operations: Vec(usize);
@@ -141,6 +143,7 @@ impl Verifier {
 
 	const CALM = 0;
 	const STORED = 1;
+	const GROWN = 4;
 	const STIRRED = 2;
 	const IDEAL = 7;
 	const FAR = 1 << 62;
@@ -183,6 +186,7 @@ impl Verifier {
 			writes: Vec(Write)::new(),
 			atoms: Vec(Atom)::new(),
 			transits: Vec(Transit)::new(),
+			tailings: Vec(Tailing)::new(),
 			gathered: Option(usize)::None(),
 			shift: 0,
 			operations: Vec(usize)::new(),
@@ -245,6 +249,7 @@ impl Verifier {
 		}
 		for index in 0..self.lowering.program.routines.len {
 			if !self.proven(index)
+				&& !self.excluded(index)
 				&& self.wanted(index)
 				&& !self.proofs.known(self.lowering, self.borrows, index)
 			{
@@ -254,6 +259,17 @@ impl Verifier {
 			}
 			self.strip(index);
 		}
+		self.lowering.blame = 0;
+	}
+
+	mut method& excluded(index: usize) -> bool {
+		if self.lowering.unverified.len == 0 || index >= self.lowering.queue.len {
+			return false;
+		}
+		self.lowering.blames(index);
+		let at = self.lowering.blame;
+		self.lowering.blame = 0;
+		at != 0 && self.lowering.unverified.contains(&at)
 	}
 
 	method& probed() -> Option(usize) {
@@ -503,6 +519,10 @@ impl Verifier {
 	}
 
 	mut method& verify(index: usize) {
+		self.lowering.blame = 0;
+		if index < self.lowering.queue.len {
+			self.lowering.blames(index);
+		}
 		self.prover = Prover::new();
 		self.length = self.prover.function("length");
 		self.address = self.prover.function("address");
@@ -521,6 +541,7 @@ impl Verifier {
 		self.writes.clear();
 		self.atoms.clear();
 		self.transits.clear();
+		self.tailings.clear();
 		self.gathered = Option(usize)::None();
 		self.doubts.clear();
 		self.asked = Option(usize)::None();
@@ -605,7 +626,11 @@ impl Verifier {
 			} else if inst.kind == Inst::END {
 				self.close();
 			} else if inst.kind == Inst::SUSPEND {
-				self.suspended.push(self.instance(inst));
+				let held = self.instance(inst);
+				if self.live && self.lowering.stated_of(held.ty) is Some {
+					self.stated(held, held.spot, true, inst.at);
+				}
+				self.suspended.push(held);
 			} else if inst.kind == Inst::RESUME {
 				self.suspended.pop();
 			} else if self.live {
@@ -1812,7 +1837,18 @@ impl Verifier {
 		let lanes: usize = 0;
 		for i in 0..floors.len {
 			let length = whole.shifted(floors[i].length * size);
-			if self.tailed(whole.shifted(floors[i].pointer * size), length) {
+			let holder = whole.shifted(floors[i].pointer * size);
+			let run = self.behind_spot(holder);
+			let values = self.found(run, FAR, Cell::VALUES);
+			if self.find(holder, size, Cell::VALUE) < self.cells.len && values is Some {
+				self.tailings.push(Tailing {
+					run: run,
+					length: length,
+					count: self.read(length, word),
+					values: values.unwrap().term,
+				});
+			}
+			if self.tailed(holder, length) {
 				lanes = lanes | (1 << floors[i].pointer) | (1 << floors[i].length);
 			}
 		}
@@ -5704,6 +5740,70 @@ impl Verifier {
 		self.retire(frame, slots);
 		self.base = 0;
 		self.windows.clear();
+		self.carried_below();
+	}
+
+	mut method& carried_below() {
+		let tailings = self.tailings.take();
+		for i in 0..tailings.len {
+			let tailing = tailings[i];
+			let length = self.read(tailing.length, self.lowering.known.word);
+			let bound = tailing.count;
+			let k: isize = 0;
+			while k < GROWN {
+				if self.prover.prove(
+					self.prover.equal(length, self.prover.sum(tailing.count, self.prover.number(k)))
+				) {
+					bound = self.prover.difference(length, self.prover.number(k));
+					break;
+				}
+				k += 1;
+			}
+			let found = self.found(tailing.run, FAR, Cell::VALUES);
+			let values = if found is Some { found.unwrap().term } else { tailing.values };
+			if values != tailing.values {
+				self.transported(tailing.values, values, tailing.count, bound);
+			}
+		}
+	}
+
+	mut method& transported(before: usize, after: usize, count: usize, bound: usize) {
+		let facts = Vec(usize)::new();
+		for i in 0..self.prover.triggers.len {
+			let fact = self.prover.triggers.try_index(i).unwrap().fact;
+			if !facts.contains(&fact) {
+				facts.push(fact);
+			}
+		}
+		for i in 0..facts.len {
+			let fact = facts[i];
+			let body = self.prover.terms.child(fact, 1);
+			if self.prover.terms.all.try_index(body).unwrap().kind != Term::IMPLIES {
+				continue;
+			}
+			let rest = self.prover.terms.child(body, 1);
+			let moved = self.prover.terms.replaced(rest, before, after);
+			if moved == rest || moved == self.prover.truth(true) {
+				continue;
+			}
+			let variable = self.prover.terms.child(fact, 0);
+			let guard = self.prover.terms.child(body, 0);
+			let probe = self.prover.fresh("index");
+			let low = self.prover.at_most(self.prover.number(0), probe);
+			if !self.prover.prove(
+				self.prover.implies(
+					self.prover.both(low, self.prover.less(probe, count)),
+					self.prover.terms.replaced(guard, variable, probe),
+				)
+			) {
+				continue;
+			}
+			let inside = self.prover.both(
+				self.prover.at_most(self.prover.number(0), variable),
+				self.prover.less(variable, bound),
+			);
+			self.know(self.prover.all(variable, self.prover.implies(inside, moved)));
+		}
 	}
 
 	mut method& members(inst: Inst) -> Vec(Cell) {

@@ -386,7 +386,14 @@ fn set<T>(v: &mut Vec<T>, value: T)
 
 - `push` and `reserve` keep every item; `pop`, `swap`, `insert`, `truncate`
   and the others that write an item below the length end what is known of
-  all of them. A pushed item is known equal to the value pushed.
+  all of them. A pushed item is known equal to the value pushed, and a
+  `forall` about the items before the push is still known about them, so a
+  `forall` over all the items holds again once the pushed one meets it
+  (`tests/push_foralls.evg`). Over a length known to be a constant, such as a
+  push onto an empty `Vec`, the one new item is not yet split off: state the
+  fact for it with `where` on a symbolic length instead.
+- An `update` starts from the struct's facts: inside it the facts as they
+  stood when it began are known, though no longer about what it writes.
 - A struct item is followed field by field: a write to one field leaves its
   siblings and the other items as they were, and an item of an array of
   structs holds its type's facts (`self.tag == 0 => typeof(self.payload) ==
