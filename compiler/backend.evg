@@ -190,12 +190,12 @@ impl Backend {
 
 	mut method& known(transfer: Transfer) -> bool {
 		let known = self.transfers.get(&transfer);
-		if known.is_some() {
+		if known is Some {
 			self.repeat(*known.unwrap());
 			return true;
 		}
 		let shape = usable(&self.shapes, transfer, self.checking);
-		if shape.is_none() {
+		if shape is None {
 			return false;
 		}
 		shape.unwrap().fill(&mut self.code, transfer.offset);
@@ -315,7 +315,7 @@ impl Backend {
 
 	method& suited(place: Place, like: usize) -> Option(usize) {
 		let home = self.home(place);
-		if home.is_some() && self.floating(home.unwrap()) == self.floating(like) {
+		if home is Some && self.floating(home.unwrap()) == self.floating(like) {
 			home
 		} else {
 			Option(usize)::None()
@@ -328,7 +328,7 @@ impl Backend {
 
 	mut method& fetch(place: Place, size: usize, scratch: usize) -> usize {
 		let home = self.home(place);
-		if home.is_some() {
+		if home is Some {
 			return home.unwrap();
 		}
 		self.frame(self.encoders.load_frame, scratch, self.at(place), size);
@@ -342,7 +342,7 @@ impl Backend {
 
 	mut method& keep(place: Place, size: usize, register: usize) {
 		let home = self.home(place);
-		if home.is_some() {
+		if home is Some {
 			self.carry(home.unwrap(), register, size);
 		} else {
 			self.frame(self.encoders.store_frame, register, self.at(place), size);
@@ -354,7 +354,7 @@ impl Backend {
 			return;
 		}
 		let home = self.home(from);
-		if home.is_some() {
+		if home is Some {
 			self.frame(self.encoders.store_frame, home.unwrap(), to, size);
 		} else {
 			self.copy(to, self.at(from), size);
@@ -366,7 +366,7 @@ impl Backend {
 			return;
 		}
 		let home = self.home(to);
-		if home.is_some() {
+		if home is Some {
 			self.frame(self.encoders.load_frame, home.unwrap(), from, size);
 		} else {
 			self.copy(self.at(to), from, size);
@@ -382,15 +382,15 @@ impl Backend {
 		distance: isize,
 	) -> Value {
 		let count: usize = 1;
-		if first.is_some() {
+		if first is Some {
 			self.pass(*self.registers.try_index(first.unwrap()).unwrap());
 			count += 1;
 		}
-		if second.is_some() {
+		if second is Some {
 			self.pass(*self.registers.try_index(second.unwrap()).unwrap());
 			count += 1;
 		}
-		if constant.is_some() {
+		if constant is Some {
 			self.pass(Value::integer(Integer128::from(constant.unwrap())));
 			count += 1;
 		}
@@ -414,18 +414,18 @@ impl Backend {
 			encoder: encoder,
 			register: ((first.or(MOST_REGISTERS) * (MOST_REGISTERS + 1) + second.or(MOST_REGISTERS))
 				* 2
-				+ constant.is_some().into_usize())
+				+ (constant is Some).into_usize())
 				* 16
 				+ size,
 			offset: distance,
 			size: constant.or(0).into_usize(),
 		};
 		let known = self.encodings.get(&key);
-		if known.is_some() {
+		if known is Some {
 			return *known.unwrap();
 		}
 		let shape = usable(&self.encoded_shapes, key, self.checking);
-		if shape.is_some() {
+		if shape is Some {
 			return shape.unwrap().fill(&mut self.encoded_bytes, distance);
 		}
 		let value = self.encoded(encoder, first, second, constant, size, distance);
@@ -675,7 +675,7 @@ impl Backend {
 	mut method& trail(size: usize) {
 		let platform = self.evaluator.target_module("platform");
 		let trailer = self.evaluator.function_named(platform, "trailer", 0);
-		if trailer.is_some() {
+		if trailer is Some {
 			self.count(size);
 			self.put(trailer.unwrap(), 1);
 		}
@@ -709,7 +709,7 @@ impl Backend {
 		self.homes.assign(routine, &program.arguments, self.allocatable, self.registers.len);
 		if self.checking {
 			let clashing = clash(self.evaluator, &self.homes, program, routine, &self.returns);
-			if clashing.is_some() {
+			if clashing is Some {
 				self.fail(
 					"routine {index}: slot {clashing.unwrap()} is read around a loop but shares its register inside it"
 				);
@@ -739,7 +739,7 @@ impl Backend {
 		for i in 0..routine.slots.len {
 			self.arrive(
 				i,
-				routine.slots.try_index(i).unwrap().incoming.is_some(),
+				routine.slots.try_index(i).unwrap().incoming is Some,
 				routine.slots.try_index(i).unwrap().size,
 			);
 		}
@@ -770,8 +770,8 @@ impl Backend {
 		for slot in 0..routine.slots.len {
 			let held = self.homes.slots.try_index(slot).unwrap();
 			let home = held.register;
-			let born = held.first < at || routine.slots.try_index(slot).unwrap().incoming.is_some();
-			if home.is_none() || self.kept & bit(home.unwrap()) != 0 || !born || held.last < at {
+			let born = held.first < at || routine.slots.try_index(slot).unwrap().incoming is Some;
+			if home is None || self.kept & bit(home.unwrap()) != 0 || !born || held.last < at {
 				continue;
 			}
 			self.frame(
@@ -818,19 +818,19 @@ impl Backend {
 		let held = self.homes.slots.try_index(slot).unwrap();
 		let home = held.register;
 		let carrier = held.carrier;
-		if given && !self.entered && home.is_some() && home.unwrap() < self.homes.bound {
+		if given && !self.entered && home is Some && home.unwrap() < self.homes.bound {
 			self.late.push(slot);
 			self.trade(slot);
-		} else if carrier.is_some() && home.is_some() {
+		} else if carrier is Some && home is Some {
 			self.carry(home.unwrap(), carrier.unwrap(), 8);
-		} else if carrier.is_some() {
+		} else if carrier is Some {
 			self.frame(
 				self.encoders.store_frame,
 				carrier.unwrap(),
 				*self.offsets.try_index(slot).unwrap(),
 				size,
 			);
-		} else if given && home.is_some() {
+		} else if given && home is Some {
 			self.frame(
 				self.encoders.load_frame,
 				home.unwrap(),
@@ -845,11 +845,11 @@ impl Backend {
 			return 2;
 		}
 		let constant = self.compared(routine, start);
-		let at = start + constant.is_some().into_usize();
+		let at = start + (constant is Some).into_usize();
 		let inst = *routine.insts.try_index(at).unwrap();
 		let decided = self.decides(routine, at);
 		let tested = !decided
-			&& constant.is_none()
+			&& constant is None
 			&& inst.kind == Inst::LOAD
 			&& self.tested(routine, at);
 		let test = at + (decided || tested).into_usize();
@@ -875,7 +875,7 @@ impl Backend {
 			first = self.fetch(inst.pointer, 8, FIRST);
 			constant = Option(u64)::Some(inst.offset.into_u64());
 			size = inst.size;
-		} else if constant.is_some() {
+		} else if constant is Some {
 			let plan = self.plan(inst.number);
 			let argument = *self.program.arguments.try_index(inst.list).unwrap();
 			encoder = plan.branch_immediate.unwrap();
@@ -908,7 +908,7 @@ impl Backend {
 			);
 			return test + 4 - start;
 		}
-		if !decided && (constant.is_none() || tested) && taken(routine, test) {
+		if !decided && (constant is None || tested) && taken(routine, test) {
 			self.exit(
 				if tested {
 					self.encoders.jump_unless_zero_at
@@ -951,7 +951,7 @@ impl Backend {
 			return false;
 		}
 		let home = self.homes.slots.try_index(slot).unwrap();
-		if home.exposed || routine.slots.try_index(slot).unwrap().incoming.is_some() {
+		if home.exposed || routine.slots.try_index(slot).unwrap().incoming is Some {
 			return false;
 		}
 		for i in home.first..home.last + 1 {
@@ -1067,7 +1067,7 @@ impl Backend {
 		let slot = literal.to.slot;
 		let program = self.program;
 		if inst.count != 2
-			|| plan.branch_immediate.is_none()
+			|| plan.branch_immediate is None
 			|| program.arguments.try_index(inst.list + 1).unwrap().place.slot != slot
 			|| program.arguments.try_index(inst.list).unwrap().place.slot == slot
 			|| !self.homes.brief(slot, at)
@@ -1104,7 +1104,7 @@ impl Backend {
 		next.kind == Inst::IF
 			&& next.from.slot == slot
 			&& self.homes.brief(slot, at)
-			&& self.plan(inst.number).branch.is_some()
+			&& self.plan(inst.number).branch is Some
 	}
 
 	mut method& feeds(routine: &Routine, at: usize) -> bool {
@@ -1122,8 +1122,8 @@ impl Backend {
 		program.arguments.try_index(inst.list + 1).unwrap().place.slot == slot
 			&& program.arguments.try_index(inst.list).unwrap().place.slot != slot
 			&& self.homes.brief(slot, at)
-			&& plan.immediate.is_some()
-			&& plan.result.is_some()
+			&& plan.immediate is Some
+			&& plan.result is Some
 			&& !self.decides(routine, at + 1)
 	}
 
@@ -1169,11 +1169,11 @@ impl Backend {
 			size: 0,
 		};
 		let known = self.encodings.get(&key);
-		if known.is_some() {
+		if known is Some {
 			return *known.unwrap();
 		}
 		let shape = usable(&self.encoded_shapes, key, self.checking);
-		if shape.is_some() {
+		if shape is Some {
 			return shape.unwrap().fill(&mut self.encoded_bytes, value.into_isize_bits());
 		}
 		self.pass(*self.registers.try_index(result).unwrap());
@@ -1201,7 +1201,7 @@ impl Backend {
 		}
 		for slot in 0..self.homes.slots.len {
 			let home = self.homes.slots[slot].register;
-			if home.is_some() && !self.homes.confined(slot) {
+			if home is Some && !self.homes.confined(slot) {
 				used = used | bit(home.unwrap());
 			}
 		}
@@ -1233,7 +1233,7 @@ impl Backend {
 		self.offsets.clear();
 		for i in 0..routine.slots.len {
 			let slot = routine.slots[i];
-			if slot.incoming.is_some() {
+			if slot.incoming is Some {
 				self.offsets.push(16 + signed(slot.incoming.unwrap()));
 			} else if self.homes.slots.try_index(i).unwrap().site != Homes::LOCAL {
 				self.offsets.push(16);
@@ -1296,7 +1296,7 @@ impl Backend {
 				* 0x100000001B3;
 		}
 		let known = self.pooled.get(&key);
-		let id = if known.is_some() && self.pooled_at(*known.unwrap(), constant) {
+		let id = if known is Some && self.pooled_at(*known.unwrap(), constant) {
 			*known.unwrap()
 		} else {
 			self.pool.len
@@ -1383,7 +1383,7 @@ impl Backend {
 	mut method& select(inst: Inst) {
 		let test = self.fetch(inst.pointer, 1, FIRST);
 		let home = self.home(inst.to);
-		if home.is_none() {
+		if home is None {
 			let skip = self.placeholder(
 				self.encoders.jump_if_zero,
 				Option(usize)::Some(test),
@@ -1417,7 +1417,7 @@ impl Backend {
 			return;
 		}
 		let home = self.home(inst.to);
-		if home.is_some() {
+		if home is Some {
 			self.bring(inst.from, inst.size, home.unwrap());
 		} else {
 			self.send(self.at(inst.to), inst.from, inst.size);
@@ -1441,7 +1441,7 @@ impl Backend {
 		while done < inst.count {
 			let step = chunk(inst.count - done);
 			let value = self.bits(inst.list + done, step);
-			if home.is_some() {
+			if home is Some {
 				self.constant(register, value);
 			} else if !self.framed(self.at(inst.to.after(done)), step, value) {
 				self.constant(register, value);
@@ -1509,7 +1509,7 @@ impl Backend {
 		}
 		let pointer = self.fetch(inst.pointer, 8, FIRST);
 		let home = self.home(inst.to);
-		if home.is_some() {
+		if home is Some {
 			self.memory(self.encoders.load, home.unwrap(), pointer, inst.offset, inst.size);
 			return;
 		}
@@ -1531,7 +1531,7 @@ impl Backend {
 		}
 		let pointer = self.fetch(inst.pointer, 8, FIRST);
 		let home = self.home(inst.from);
-		if home.is_some() {
+		if home is Some {
 			self.memory(self.encoders.store, home.unwrap(), pointer, inst.offset, inst.size);
 			return;
 		}
@@ -1598,7 +1598,7 @@ impl Backend {
 			let register = *self.operands.try_index(plan.operands.start + i).unwrap();
 			let suited = self.suited(argument.place, register);
 			if *self.pinned.try_index(plan.operands.start + i).unwrap()
-				|| (suited.is_none() && self.home(argument.place).is_some())
+				|| (suited is None && self.home(argument.place) is Some)
 			{
 				self.bring(argument.place, self.word(argument.size, argument.ty), register);
 			} else {
@@ -1620,12 +1620,12 @@ impl Backend {
 		} else {
 			self.suited(inst.to, scratch)
 		};
-		if home.is_none() {
+		if home is None {
 			return scratch;
 		}
 		for i in 1..inst.count {
 			let other = self.home(self.program.arguments.try_index(inst.list + i).unwrap().place);
-			if other.is_some() && other.unwrap() == home.unwrap() {
+			if other is Some && other.unwrap() == home.unwrap() {
 				return scratch;
 			}
 		}
@@ -1637,7 +1637,7 @@ impl Backend {
 		let form = self.gather(inst, plan);
 		let result = plan.result.or(FIRST);
 		let home = self.suited(inst.to, result);
-		let direct = !plan.fixed && home.is_some();
+		let direct = !plan.fixed && home is Some;
 		for i in 1..self.chosen.len {
 			direct = direct && self.chosen[i] != home.or(FIRST);
 		}
@@ -1651,7 +1651,7 @@ impl Backend {
 				| result.into_u64(),
 			result,
 		);
-		if plan.result.is_some() {
+		if plan.result is Some {
 			self.keep(inst.to, self.word(inst.size, inst.ty), result);
 		}
 	}
@@ -1662,18 +1662,18 @@ impl Backend {
 			return;
 		}
 		let known = self.forms.get(&form);
-		if known.is_some() {
+		if known is Some {
 			self.repeat(*known.unwrap());
 			return;
 		}
 		let start = self.code.len;
-		if plan.result.is_some() {
+		if plan.result is Some {
 			self.pass(*self.registers.try_index(result).unwrap());
 		}
 		for i in 0..self.chosen.len {
 			self.pass(*self.registers.try_index(*self.chosen.try_index(i).unwrap()).unwrap());
 		}
-		self.put(plan.emit.id(), self.chosen.len + plan.result.is_some().into_usize());
+		self.put(plan.emit.id(), self.chosen.len + (plan.result is Some).into_usize());
 		self.forms.insert(form, Span { start: start, count: self.code.len - start });
 	}
 
@@ -1696,7 +1696,7 @@ impl Backend {
 				carrier = self.homes.carrier(rank);
 				rank += 1;
 			}
-			if carrier.is_some() {
+			if carrier is Some {
 				self.into_carrier(carrier.unwrap(), argument);
 			} else {
 				self.send(offset, argument.place, argument.size);
@@ -1719,7 +1719,7 @@ impl Backend {
 
 	mut method& into_carrier(to: usize, argument: Sized) {
 		let home = self.home(argument.place);
-		if home.is_none() || home.unwrap() != to {
+		if home is None || home.unwrap() != to {
 			self.moves.push(Move { to: to, from: home, argument: argument });
 		}
 	}
@@ -1738,7 +1738,7 @@ impl Backend {
 					i += 1;
 					continue;
 				}
-				if move.from.is_some() {
+				if move.from is Some {
 					self.carry(move.to, move.from.unwrap(), 8);
 				} else {
 					self.frame(
@@ -1756,7 +1756,7 @@ impl Backend {
 
 	method& awaited(register: usize) -> bool {
 		for i in 0..self.moves.len {
-			if self.moves[i].from.is_some() && self.moves[i].from.unwrap() == register {
+			if self.moves[i].from is Some && self.moves[i].from.unwrap() == register {
 				return true;
 			}
 		}
@@ -1767,7 +1767,7 @@ impl Backend {
 		let spare: usize = FIRST;
 		self.carry(spare, register, 8);
 		for i in 0..self.moves.len {
-			if self.moves[i].from.is_some() && self.moves[i].from.unwrap() == register {
+			if self.moves[i].from is Some && self.moves[i].from.unwrap() == register {
 				self.moves[i].from = Option(usize)::Some(spare);
 			}
 		}
@@ -1923,11 +1923,11 @@ fn chunk(left: usize) -> usize {
 
 fn usable(shapes: &HashMap(Transfer, Shape), transfer: Transfer, checking: bool) -> Option(Shape) {
 	let key = Shape::key(transfer);
-	if checking || key.is_none() {
+	if checking || key is None {
 		return Option(Shape)::None();
 	}
 	let shape = shapes.get(&key.unwrap());
-	if shape.is_none() || shape.unwrap().field.is_none() {
+	if shape is None || shape.unwrap().field is None {
 		return Option(Shape)::None();
 	}
 	Option(Shape)::Some(*shape.unwrap())
@@ -1940,11 +1940,11 @@ fn study(
 	span: Span,
 ) -> bool {
 	let key = Shape::key(transfer);
-	if key.is_none() {
+	if key is None {
 		return true;
 	}
 	let shape = shapes.get_or_insert(key.unwrap(), Shape::first(span, transfer.offset));
-	if shape.is_none() {
+	if shape is None {
 		return true;
 	}
 	let known = *shape.unwrap();
@@ -1952,7 +1952,7 @@ fn study(
 		*shape.unwrap() = known.second(bytes, span, transfer.offset);
 		return true;
 	}
-	known.field.is_none() || known.predicts(bytes, span, transfer.offset)
+	(known.field is None) || known.predicts(bytes, span, transfer.offset)
 }
 
 fn emit_registers(evaluator: &mut Evaluator, program: &Program, checking: bool) -> Vec(u8) {

@@ -89,11 +89,11 @@ fn offered(hello: str) -> Vec<usize> {
 	let suites = cursor.vector(2);
 	let compression = cursor.vector(1);
 	let listed = cursor.vector(2);
-	if header.is_none()
-		|| session.is_none()
-		|| suites.is_none()
-		|| compression.is_none()
-		|| listed.is_none()
+	if header is None
+		|| session is None
+		|| suites is None
+		|| compression is None
+		|| listed is None
 	{
 		return kinds;
 	}
@@ -101,7 +101,7 @@ fn offered(hello: str) -> Vec<usize> {
 	while !entries.done() {
 		let kind = entries.number(2);
 		let data = entries.vector(2);
-		if kind.is_none() || data.is_none() {
+		if kind is None || data is None {
 			return kinds;
 		}
 		kinds.push(kind.unwrap());
@@ -113,14 +113,14 @@ fn extensions_offered(body: str, hello: str) -> Result<(), TlsError> {
 	let asked = offered(hello);
 	let cursor = Cursor::new(body);
 	let listed = cursor.vector(2);
-	if listed.is_none() || !cursor.done() {
+	if listed is None || !cursor.done() {
 		return refuse<()>(TlsError::MALFORMED);
 	}
 	let entries = Cursor::new(listed.unwrap());
 	while !entries.done() {
 		let kind = entries.number(2);
 		let data = entries.vector(2);
-		if kind.is_none() || data.is_none() {
+		if kind is None || data is None {
 			return refuse<()>(TlsError::MALFORMED);
 		}
 		let code = kind.unwrap();
@@ -142,7 +142,7 @@ fn certificates(body: str) -> Result<Vec<Certificate>, TlsError> {
 	let cursor = Cursor::new(body);
 	let context = cursor.vector(1);
 	let listed = cursor.vector(3);
-	if context.is_none() || listed.is_none() || !cursor.done() || context.unwrap().len != 0 {
+	if context is None || listed is None || !cursor.done() || context.unwrap().len != 0 {
 		return refuse<Vec<Certificate>>(TlsError::MALFORMED);
 	}
 	let found = Vec<Certificate>::new();
@@ -150,7 +150,7 @@ fn certificates(body: str) -> Result<Vec<Certificate>, TlsError> {
 	while !entries.done() {
 		let data = entries.vector(3);
 		let extensions = entries.vector(2);
-		if data.is_none() || extensions.is_none() {
+		if data is None || extensions is None {
 			return refuse<Vec<Certificate>>(TlsError::MALFORMED);
 		}
 		if found.len == CERTIFICATES_MOST {
@@ -172,11 +172,11 @@ fn signature_holds(leaf: &Certificate, body: str, transcript: &Digest) -> Result
 	let cursor = Cursor::new(body);
 	let scheme = cursor.number(2);
 	let signature = cursor.vector(2);
-	if scheme.is_none() || signature.is_none() || !cursor.done() {
+	if scheme is None || signature is None || !cursor.done() {
 		return refuse<()>(TlsError::MALFORMED);
 	}
 	let algorithm = Algorithm::of_scheme(scheme.unwrap());
-	if algorithm.is_none() {
+	if algorithm is None {
 		return refuse<()>(TlsError::BAD_PARAMETER);
 	}
 	let content = String::new();
@@ -323,7 +323,7 @@ impl Handshake {
 		if message.kind == 13 && self.stage == Self::CERTIFICATE {
 			let cursor = Cursor::new(message.body());
 			let context = cursor.vector(1);
-			if context.is_none() {
+			if context is None {
 				return refuse<()>(TlsError::MALFORMED);
 			}
 			let kept = String::new();
@@ -357,7 +357,7 @@ impl Handshake {
 		}
 		let at_certificate = self.transcript.current();
 		let leaf = self.chain.try_index(0);
-		if leaf.is_none() {
+		if leaf is None {
 			return refuse<()>(TlsError::NO_CERTIFICATE);
 		}
 		let holds = signature_holds(leaf.unwrap(), proof.body(), &at_certificate);
@@ -461,7 +461,7 @@ impl<S> Client<S> {
 	}
 
 	mut method& advance(roots: &Roots) -> Result<(), TlsError> {
-		if self.failure.is_some() {
+		if self.failure is Some {
 			return refuse<()>(TlsError::FAILED_BEFORE);
 		}
 		while self.handshake is Some {
@@ -617,7 +617,7 @@ impl<S> Client<S> {
 
 	/// Sends close_notify, telling the server nothing more will be written.
 	mut method& close() -> Result<(), TlsError> {
-		if self.failure.is_some() {
+		if self.failure is Some {
 			return refuse<()>(TlsError::FAILED_BEFORE);
 		}
 		if self.handshake is Some {
@@ -637,7 +637,7 @@ impl<S> Read for Client<S> {
 		into: &mut array_head(u8, n: ideal room),
 		room: usize,
 	) -> Result<usize, IoError> {
-		if self.failure.is_some() || self.handshake is Some {
+		if self.failure is Some || self.handshake is Some {
 			return Result<usize, IoError>::Err(IoError { code: PROTOCOL_ERROR });
 		}
 		self.send_owed();
@@ -669,7 +669,7 @@ impl<S> Read for Client<S> {
 
 impl<S> Write for Client<S> {
 	mut method& write(bytes: str) -> Result<usize, IoError> {
-		if self.failure.is_some() || self.handshake is Some || self.closing {
+		if self.failure is Some || self.handshake is Some || self.closing {
 			return Result<usize, IoError>::Err(IoError { code: PROTOCOL_ERROR });
 		}
 		let flushed = self.records.flush();
