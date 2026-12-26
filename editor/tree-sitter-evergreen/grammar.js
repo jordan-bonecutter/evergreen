@@ -399,7 +399,9 @@ module.exports = grammar({
 
     ensures_clause: ($) => seq('ensures', field('condition', $._bare_expression)),
 
-    modifies_clause: ($) => seq('modifies', $._bare_expression, repeat(seq(',', $._bare_expression))),
+    modifies_clause: ($) => seq('modifies', $._modified_place, repeat(seq(',', $._modified_place))),
+
+    _modified_place: ($) => seq($._bare_expression, optional(seq('if', field('condition', $._bare_expression)))),
 
     trustme_clause: ($) => seq('by', '{', $.trustme, '}'),
 
