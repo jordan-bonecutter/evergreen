@@ -1,0 +1,29 @@
+use std::region::log::Log;
+use std::thread::both;
+
+fn main() {
+	let log = Log::new();
+	let shared = &volatile log;
+	let counts = both(fn() -> usize {
+		let wrote: usize = 0;
+		for i in 0..200 {
+			if Log::append(shared, "evergreen ") {
+				wrote += 1;
+			}
+		}
+		wrote
+	}, fn() -> usize {
+		let longest: usize = 0;
+		for i in 0..200 {
+			let seen = Log::read(shared);
+			if seen.len > longest {
+				longest = seen.len;
+			}
+		}
+		longest
+	});
+	let final_view = Log::read(shared);
+	print("appended {counts.0} and the view ends at {final_view.len}\n");
+	let tail = Log::view(shared, 10);
+	print("the first word is {tail}\n");
+}
