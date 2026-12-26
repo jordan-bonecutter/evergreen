@@ -50,7 +50,7 @@ impl Link {
 				if failed is None {
 					Option(TransferError)::None()
 				} else {
-					Option(TransferError)::Some(TransferError::tls(failed.unwrap()))
+					Option(TransferError)::Some(TransferError::tls(failed as Some))
 				}
 			}
 		}
@@ -130,12 +130,12 @@ impl Future for Fetch {
 				return Option(Result<Response, TransferError>)::None();
 			}
 			self.shaking = Option(Handshaking)::None();
-			let done = shaken.unwrap();
+			let done = shaken as Some;
 			if done is Err {
 				return self.fail(TransferError::tls(done.error()));
 			}
 			self.reader = Option(BufReader<Link>)::Some(
-				BufReader<Link>::new(Link::Secure(done.unwrap()), BUFFER)
+				BufReader<Link>::new(Link::Secure(done as Ok), BUFFER)
 			);
 		}
 		if self.reader is None {
@@ -149,9 +149,9 @@ impl Future for Fetch {
 				if failed is None {
 					return Option(Result<Response, TransferError>)::None();
 				}
-				return self.fail(failed.unwrap());
+				return self.fail(failed as Some);
 			}
-			self.sent += wrote.unwrap();
+			self.sent += wrote as Ok;
 		}
 		let fills: usize = 0;
 		while self.parser.needs_more() {
@@ -167,7 +167,7 @@ impl Future for Fetch {
 					if failed is None {
 						return Option(Result<Response, TransferError>)::None();
 					}
-					return self.fail(failed.unwrap());
+					return self.fail(failed as Some);
 				}
 				if reader.buffered().len == 0 {
 					self.parser.end();
@@ -184,7 +184,7 @@ impl Future for Fetch {
 			return self.fail(TransferError::http(parsed.error()));
 		}
 		Option(Result<Response, TransferError>)::Some(
-			Result<Response, TransferError>::Ok(parsed.unwrap())
+			Result<Response, TransferError>::Ok(parsed as Ok)
 		)
 	}
 }
@@ -213,7 +213,7 @@ fn request(method: str, link: str, headers: Headers, body: str, roots: Rc(Roots)
 	if parsed is Err {
 		return Fetch::failed(TransferError::url(parsed.error()));
 	}
-	let url = parsed.unwrap();
+	let url = parsed as Ok;
 	let scheme = url.scheme.as_str();
 	let secure = scheme == "https";
 	if !secure && scheme != "http" {
@@ -224,7 +224,7 @@ fn request(method: str, link: str, headers: Headers, body: str, roots: Rc(Roots)
 		return Fetch::failed(TransferError::no_address());
 	}
 	let port: u16 = url.port.or(if secure { 443 } else { 80 });
-	let connected = Stream::connect(SocketAddr { ip: ip.unwrap(), port: port });
+	let connected = Stream::connect(SocketAddr { ip: ip as Some, port: port });
 	if connected is Err {
 		return Fetch::failed(TransferError::io(connected.error()));
 	}
@@ -239,14 +239,14 @@ fn request(method: str, link: str, headers: Headers, body: str, roots: Rc(Roots)
 	request.write_to(&mut fetch.output);
 	if !secure {
 		fetch.reader = Option(BufReader<Link>)::Some(
-			BufReader<Link>::new(Link::Plain(connected.unwrap()), BUFFER)
+			BufReader<Link>::new(Link::Plain(connected as Ok), BUFFER)
 		);
 		return fetch;
 	}
-	let shaking = handshaking(connected.unwrap(), url.host.as_str(), roots);
+	let shaking = handshaking(connected as Ok, url.host.as_str(), roots);
 	if shaking is Err {
 		return Fetch::failed(TransferError::tls(shaking.error()));
 	}
-	fetch.shaking = Option(Handshaking)::Some(shaking.unwrap());
+	fetch.shaking = Option(Handshaking)::Some(shaking as Ok);
 	fetch
 }

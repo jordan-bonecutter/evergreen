@@ -123,18 +123,18 @@ impl Flags {
 		for slot in 0..routine.slots.len {
 			self.flag.push(routine.slots.index(slot).size == 1);
 			if routine.slots.index(slot).incoming is Some {
-				*self.writes.try_index(slot).unwrap() = 2;
+				*(self.writes.try_index(slot) as Some) = 2;
 			}
 		}
 		for at in 0..routine.insts.len {
 			let inst = routine.insts.index(at);
 			if inst.kind == Inst::ADDRESS {
-				*self.flag.try_index(inst.from.slot).unwrap() = false;
-				*self.writes.try_index(inst.from.slot).unwrap() = 2;
-				*self.exposed.try_index(inst.from.slot).unwrap() = true;
+				*self.flag.try_index(inst.from.slot).or_panic() = false;
+				*self.writes.try_index(inst.from.slot).or_panic() = 2;
+				*(self.exposed.try_index(inst.from.slot) as Some) = true;
 				self.shared = true;
-			} else if inst.writes() && *self.writes.try_index(inst.to.slot).unwrap() < 2 {
-				*self.writes.try_index(inst.to.slot).unwrap() += 1;
+			} else if inst.writes() && *self.writes.try_index(inst.to.slot).or_panic() < 2 {
+				*(self.writes.try_index(inst.to.slot) as Some) += 1;
 			}
 		}
 		self.watch = Vec(usize)::filled(NOTHING, routine.insts.len);
@@ -153,13 +153,13 @@ impl Flags {
 			if inst.opens() {
 				let owned = inst.kind == Inst::IF
 					&& before != NOTHING
-					&& *self.skips.try_index(before).unwrap() != UNSET;
+					&& *self.skips.try_index(before).or_panic() != UNSET;
 				self.opens.push(at);
 				self.owners.push(if owned { before } else { NOTHING });
 			} else if inst.kind == Inst::ELSE {
 				let owner = *self.owners.last();
 				if owner != NOTHING {
-					*self.skips.try_index(owner).unwrap() = if at == *self.opens.last() + 1 {
+					*self.skips.try_index(owner).or_panic() = if at == *self.opens.last() + 1 {
 						1
 					} else {
 						UNSET
@@ -168,17 +168,17 @@ impl Flags {
 			} else if inst.kind == Inst::END {
 				let open = self.opens.pop().expect("`end` without a block");
 				self.owners.pop();
-				if routine.insts.try_index(open).unwrap().kind == Inst::BLOCK {
+				if routine.insts.try_index(open).or_panic().kind == Inst::BLOCK {
 					self.ahead(&routine.insts, arguments, evaluator, open, at);
 					closed = open;
-					*self.lone.try_index(open).unwrap() = *self.entries.try_index(open).unwrap()
+					*self.lone.try_index(open).or_panic() = *self.entries.try_index(open).or_panic()
 						== 1
-						&& self.halts(routine.insts.try_index(at - 1).unwrap());
+						&& self.halts(routine.insts.try_index(at - 1).or_panic());
 				}
 			} else if inst.kind == Inst::BRANCH {
 				*self.entries
-					.try_index(*self.opens.try_index(self.opens.len - 1 - inst.number).unwrap())
-					.unwrap() += 1;
+					.try_index(*self.opens.try_index(self.opens.len - 1 - inst.number).or_panic())
+					.or_panic() += 1;
 			}
 		}
 	}
@@ -190,17 +190,17 @@ impl Flags {
 		at: usize,
 		test: Place,
 	) -> Option(Place) {
-		let inst = *insts.try_index(at).unwrap();
+		let inst = *insts.try_index(at).or_panic();
 		if inst.kind != Inst::OP
 			|| inst.count != 1
 			|| !inst.to.eq(test)
-			|| !evaluator.ops.try_index(inst.number).unwrap().negation
-			|| *self.writes.try_index(test.slot).unwrap() != 1
+			|| !evaluator.ops.try_index(inst.number).or_panic().negation
+			|| *self.writes.try_index(test.slot).or_panic() != 1
 			|| read_twice(insts, arguments, test.slot)
 		{
 			return Option(Place)::None();
 		}
-		let operand = arguments.try_index(inst.list).unwrap().place;
+		let operand = arguments.try_index(inst.list).or_panic().place;
 		if self.tracked(operand) { Option(Place)::Some(operand) } else { Option(Place)::None() }
 	}
 
@@ -211,23 +211,23 @@ impl Flags {
 		at: usize,
 		test: Place,
 	) -> Option(Place) {
-		let constant = *insts.try_index(at).unwrap();
-		let inst = *insts.try_index(at + 1).unwrap();
+		let constant = *insts.try_index(at).or_panic();
+		let inst = *insts.try_index(at + 1).or_panic();
 		if constant.kind != Inst::LITERAL
 			|| constant.count != 1
 			|| inst.kind != Inst::OP
 			|| inst.count != 2
 			|| !inst.to.eq(test)
-			|| evaluator.ops.try_index(inst.number).unwrap().fold == 0
-			|| *self.writes.try_index(test.slot).unwrap() != 1
-			|| *self.writes.try_index(constant.to.slot).unwrap() != 1
+			|| evaluator.ops.try_index(inst.number).or_panic().fold == 0
+			|| *self.writes.try_index(test.slot).or_panic() != 1
+			|| *self.writes.try_index(constant.to.slot).or_panic() != 1
 			|| read_twice(insts, arguments, test.slot)
 			|| read_twice(insts, arguments, constant.to.slot)
 		{
 			return Option(Place)::None();
 		}
-		let first = arguments.try_index(inst.list).unwrap().place;
-		let second = arguments.try_index(inst.list + 1).unwrap().place;
+		let first = arguments.try_index(inst.list).or_panic().place;
+		let second = arguments.try_index(inst.list + 1).or_panic().place;
 		let tag = if second.eq(constant.to) { first } else { second };
 		if (first.eq(constant.to) || second.eq(constant.to))
 			&& !tag.eq(constant.to)
@@ -250,10 +250,10 @@ impl Flags {
 		if join.via == NOTHING || known >= UNKNOWN {
 			return if join.via == NOTHING { truth(known) } else { UNKNOWN };
 		}
-		let constant = *insts.try_index(join.via - 1).unwrap();
-		let inst = *insts.try_index(join.via).unwrap();
-		let number = (*bytes.try_index(constant.list).unwrap()).into_usize();
-		if arguments.try_index(inst.list).unwrap().place.eq(constant.to) {
+		let constant = *insts.try_index(join.via - 1).or_panic();
+		let inst = *insts.try_index(join.via).or_panic();
+		let number = (*bytes.try_index(constant.list).or_panic()).into_usize();
+		if arguments.try_index(inst.list).or_panic().place.eq(constant.to) {
 			folded(evaluator, inst.number, number, known)
 		} else {
 			folded(evaluator, inst.number, known, number)
@@ -265,7 +265,7 @@ impl Flags {
 			return canon.slot;
 		}
 		if self.tracked(argument.place) {
-			*self.value.try_index(argument.place.slot).unwrap()
+			*self.value.try_index(argument.place.slot).or_panic()
 		} else {
 			UNKNOWN
 		}
@@ -283,54 +283,66 @@ impl Flags {
 			next += 1;
 		}
 		if next + 2 >= insts.len
-			|| insts.try_index(next).unwrap().kind != Inst::IF
-			|| !self.tracked(insts.try_index(next).unwrap().from)
+			|| insts.try_index(next).or_panic().kind != Inst::IF
+			|| !self.tracked((insts.try_index(next) as Some).from)
 		{
 			return;
 		}
-		*self.watch.try_index(open).unwrap() = insts.try_index(next).unwrap().from.slot;
+		*self.watch.try_index(open).or_panic() = (insts.try_index(next) as Some).from.slot;
 		let flipped = if next == end + 2 {
-			self.inverted(insts, arguments, evaluator, end + 1, insts.try_index(next).unwrap().from)
+			self.inverted(
+				insts,
+				arguments,
+				evaluator,
+				end + 1,
+				(insts.try_index(next) as Some).from,
+			)
 		} else {
 			Option(Place)::None()
 		};
 		let tag = if next == end + 3 {
-			self.numbered(insts, arguments, evaluator, end + 1, insts.try_index(next).unwrap().from)
+			self.numbered(
+				insts,
+				arguments,
+				evaluator,
+				end + 1,
+				(insts.try_index(next) as Some).from,
+			)
 		} else {
 			Option(Place)::None()
 		};
 		if flipped is Some {
-			*self.watch.try_index(open).unwrap() = flipped.unwrap().slot;
+			*(self.watch.try_index(open) as Some) = (flipped as Some).slot;
 		} else if tag is Some {
-			*self.watch.try_index(open).unwrap() = tag.unwrap().slot;
-			*self.vias.try_index(open).unwrap() = next - 1;
+			*(self.watch.try_index(open) as Some) = (tag as Some).slot;
+			*self.vias.try_index(open).or_panic() = next - 1;
 		} else if next != end + 1 {
 			return;
 		}
 		let flip: usize = if flipped is Some { 1 } else { 0 };
-		let turned = insts.try_index(next + 1).unwrap().kind == Inst::ELSE;
+		let turned = insts.try_index(next + 1).or_panic().kind == Inst::ELSE;
 		let arm = if turned { next + 2 } else { next + 1 };
 		let leave = arm;
-		while leave < insts.len && leave - arm < NEAR && plain(insts.try_index(leave).unwrap()) {
+		while leave < insts.len && leave - arm < NEAR && plain(insts.try_index(leave) as Some) {
 			leave += 1;
 		}
 		if leave + 1 < insts.len
-			&& insts.try_index(leave).unwrap().kind == Inst::BRANCH
-			&& insts.try_index(leave).unwrap().number != 0
-			&& insts.try_index(leave + 1).unwrap().kind == Inst::END
+			&& insts.try_index(leave).or_panic().kind == Inst::BRANCH
+			&& (insts.try_index(leave) as Some).number != 0
+			&& insts.try_index(leave + 1).or_panic().kind == Inst::END
 		{
-			*self.leaves.try_index(open).unwrap() = if turned { flip } else { 1 - flip };
-			*self.beyond.try_index(open).unwrap() = insts.try_index(leave).unwrap().number;
+			*self.leaves.try_index(open).or_panic() = if turned { flip } else { 1 - flip };
+			*self.beyond.try_index(open).or_panic() = (insts.try_index(leave) as Some).number;
 			if leave != arm {
-				*self.arms.try_index(open).unwrap() = arm;
+				*self.arms.try_index(open).or_panic() = arm;
 			}
 		} else if flipped is None && tag is None {
-			*self.skips.try_index(open).unwrap() = 0;
+			*self.skips.try_index(open).or_panic() = 0;
 		}
 	}
 
 	method& stops(inst: Inst) -> bool {
-		inst.kind == Inst::CALL && !*self.returns.try_index(inst.number).unwrap()
+		inst.kind == Inst::CALL && !*self.returns.try_index(inst.number).or_panic()
 	}
 
 	method& halts(inst: &Inst) -> bool {
@@ -338,7 +350,7 @@ impl Flags {
 	}
 
 	method& tracked(place: Place) -> bool {
-		place.offset == 0 && *self.flag.try_index(place.slot).unwrap()
+		place.offset == 0 && *self.flag.try_index(place.slot).or_panic()
 	}
 
 	mut method& decide(
@@ -388,7 +400,7 @@ impl Flags {
 		insts: &Vec(Inst),
 		at: usize,
 	) {
-		let inst = *insts.try_index(at).unwrap();
+		let inst = *insts.try_index(at).or_panic();
 		let kind = inst.kind;
 		let stopped = self.stopped;
 		self.stopped = false;
@@ -396,7 +408,7 @@ impl Flags {
 			self.block(inst, at);
 		} else if kind == Inst::LOOP {
 			for i in 0..self.listed.len {
-				self.set(*self.listed.try_index(i).unwrap(), UNKNOWN);
+				self.set(*(self.listed.try_index(i) as Some), UNKNOWN);
 			}
 			self.joins.push(Join::new(kind, self.depth, 1, self.log.len));
 			self.depth += 1;
@@ -422,7 +434,7 @@ impl Flags {
 			}
 			if inst.defines() {
 				let known = if kind == Inst::OP
-					&& *self.writes.try_index(inst.to.slot).unwrap() == 1
+					&& *self.writes.try_index(inst.to.slot).or_panic() == 1
 					&& self.tracked(inst.to)
 				{
 					self.compared(bytes, arguments, evaluator, insts, inst)
@@ -440,42 +452,42 @@ impl Flags {
 			return UNKNOWN;
 		}
 		if inst.kind == Inst::LITERAL && inst.count == 1 {
-			return (*bytes.try_index(inst.list).unwrap()).into_usize();
+			return (*bytes.try_index(inst.list).or_panic()).into_usize();
 		}
 		if inst.kind == Inst::COPY && inst.size == 1 && self.tracked(inst.from) {
-			return *self.value.try_index(inst.from.slot).unwrap();
+			return *self.value.try_index(inst.from.slot).or_panic();
 		}
 		UNKNOWN
 	}
 
 	mut method& note(inst: Inst, at: usize) {
 		let slot = inst.to.slot;
-		*self.version.try_index(slot).unwrap() += 1;
-		if *self.exposed.try_index(slot).unwrap() {
+		*self.version.try_index(slot).or_panic() += 1;
+		if *self.exposed.try_index(slot).or_panic() {
 			self.memory += 1;
 		}
-		if *self.writes.try_index(slot).unwrap() == 1
+		if *self.writes.try_index(slot).or_panic() == 1
 			&& inst.to.offset == 0
 			&& (inst.kind == Inst::LITERAL || inst.kind == Inst::COPY)
 		{
-			*self.origin.try_index(slot).unwrap() = at;
-			*self.stamp.try_index(slot).unwrap() = self.stamp_of(inst.from.slot);
+			*self.origin.try_index(slot).or_panic() = at;
+			*self.stamp.try_index(slot).or_panic() = self.stamp_of(inst.from.slot);
 		}
 	}
 
 	method& stamp_of(slot: usize) -> usize {
-		if *self.exposed.try_index(slot).unwrap() {
+		if *self.exposed.try_index(slot).or_panic() {
 			self.memory
 		} else {
-			*self.version.try_index(slot).unwrap()
+			*self.version.try_index(slot).or_panic()
 		}
 	}
 
 	method& canon(bytes: &Vec(u8), insts: &Vec(Inst), argument: Sized) -> Canon {
 		let slot = argument.place.slot;
-		let at = *self.origin.try_index(slot).unwrap();
+		let at = *self.origin.try_index(slot).or_panic();
 		if at != NOTHING && argument.place.offset == 0 {
-			let def = *insts.try_index(at).unwrap();
+			let def = *insts.try_index(at).or_panic();
 			if def.kind == Inst::LITERAL && def.count == argument.size && def.count <= 8 {
 				return Canon {
 					kind: Inst::LITERAL,
@@ -491,7 +503,7 @@ impl Flags {
 					slot: def.from.slot,
 					offset: def.from.offset,
 					size: def.size,
-					stamp: *self.stamp.try_index(slot).unwrap(),
+					stamp: *self.stamp.try_index(slot).or_panic(),
 				};
 			}
 		}
@@ -512,50 +524,53 @@ impl Flags {
 		inst: Inst,
 	) -> usize {
 		if !self.tracked(inst.to)
-			|| *self.writes.try_index(inst.to.slot).unwrap() != 1
+			|| *self.writes.try_index(inst.to.slot).or_panic() != 1
 			|| inst.count == 0
 			|| inst.count > 2
 		{
 			return UNKNOWN;
 		}
-		if evaluator.ops.try_index(inst.number).unwrap().negation {
+		if evaluator.ops.try_index(inst.number).or_panic().negation {
 			return self.negated(
-				arguments.try_index(inst.list).unwrap().place.slot,
+				arguments.try_index(inst.list).or_panic().place.slot,
 				evaluator,
 				inst,
 			);
 		}
-		let first = self.canon(bytes, insts, *arguments.try_index(inst.list).unwrap());
+		let first = self.canon(bytes, insts, *arguments.try_index(inst.list).or_panic());
 		let second = if inst.count == 2 {
-			self.canon(bytes, insts, *arguments.try_index(inst.list + 1).unwrap())
+			self.canon(bytes, insts, *arguments.try_index(inst.list + 1).or_panic())
 		} else {
 			first
 		};
-		if inst.count == 2 && evaluator.ops.try_index(inst.number).unwrap().fold != 0 {
-			let left = self.operand(*arguments.try_index(inst.list).unwrap(), first);
-			let right = self.operand(*arguments.try_index(inst.list + 1).unwrap(), second);
+		if inst.count == 2 && (evaluator.ops.try_index(inst.number) as Some).fold != 0 {
+			let left = self.operand(*(arguments.try_index(inst.list) as Some), first);
+			let right = self.operand(*(arguments.try_index(inst.list + 1) as Some), second);
 			if left < UNKNOWN
 				&& right < UNKNOWN
-				&& arguments.try_index(inst.list).unwrap().size == 1
-				&& arguments.try_index(inst.list + 1).unwrap().size == 1
+				&& (arguments.try_index(inst.list) as Some).size == 1
+				&& (arguments.try_index(inst.list + 1) as Some).size == 1
 			{
 				return folded(evaluator, inst.number, left, right);
 			}
 		}
 		let known: usize = UNKNOWN;
-		let opposite = evaluator.ops.try_index(inst.number).unwrap().opposite;
+		let opposite = (evaluator.ops.try_index(inst.number) as Some).opposite;
 		for i in 0..self.tests.len {
 			let earlier = self.tests[i];
 			let same = earlier.number == inst.number;
 			if (same
 				|| opposes(opposite, earlier.number)
-				|| opposes(evaluator.ops.try_index(earlier.number).unwrap().opposite, inst.number))
+				|| opposes(
+					evaluator.ops.try_index(earlier.number).or_panic().opposite,
+					inst.number,
+				))
 				&& earlier.count == inst.count
-				&& truth(*self.value.try_index(earlier.to.slot).unwrap()) < UNKNOWN
-				&& self.canons.try_index(i * 2).unwrap().eq(first)
-				&& self.canons.try_index(i * 2 + 1).unwrap().eq(second)
+				&& truth(*self.value.try_index(earlier.to.slot).or_panic()) < UNKNOWN
+				&& self.canons.try_index(i * 2).or_panic().eq(first)
+				&& self.canons.try_index(i * 2 + 1).or_panic().eq(second)
 			{
-				let value = truth(*self.value.try_index(earlier.to.slot).unwrap());
+				let value = truth(*(self.value.try_index(earlier.to.slot) as Some));
 				known = if same { value } else { 1 - value };
 			}
 		}
@@ -565,24 +580,24 @@ impl Flags {
 
 	mut method& negated(slot: usize, evaluator: &mut Evaluator, inst: Inst) -> usize {
 		for i in 0..self.tests.len {
-			let earlier = *self.tests.try_index(i).unwrap();
-			let opposite = evaluator.ops.try_index(earlier.number).unwrap().opposite;
+			let earlier = *self.tests.try_index(i).or_panic();
+			let opposite = evaluator.ops.try_index(earlier.number).or_panic().opposite;
 			if earlier.to.slot == slot && opposite is Some {
 				let flipped = earlier;
 				flipped.to = inst.to;
-				flipped.number = opposite.unwrap();
+				flipped.number = opposite as Some;
 				self.remember(
 					flipped,
-					*self.canons.try_index(i * 2).unwrap(),
-					*self.canons.try_index(i * 2 + 1).unwrap(),
+					*self.canons.try_index(i * 2).or_panic(),
+					*self.canons.try_index(i * 2 + 1).or_panic(),
 				);
 				break;
 			}
 		}
 		if self.tracked(Place { slot: slot, offset: 0 })
-			&& truth(*self.value.try_index(slot).unwrap()) < UNKNOWN
+			&& truth(*self.value.try_index(slot).or_panic()) < UNKNOWN
 		{
-			1 - truth(*self.value.try_index(slot).unwrap())
+			1 - truth(*(self.value.try_index(slot) as Some))
 		} else {
 			UNKNOWN
 		}
@@ -597,19 +612,19 @@ impl Flags {
 		}
 		let at = self.turn % NEAR;
 		self.turn += 1;
-		*self.tests.try_index(at).unwrap() = inst;
-		*self.canons.try_index(at * 2).unwrap() = first;
-		*self.canons.try_index(at * 2 + 1).unwrap() = second;
+		*(self.tests.try_index(at) as Some) = inst;
+		*self.canons.try_index(at * 2).or_panic() = first;
+		*self.canons.try_index(at * 2 + 1).or_panic() = second;
 	}
 
 	mut method& set(slot: usize, known: usize) {
-		if *self.value.try_index(slot).unwrap() == known {
+		if *self.value.try_index(slot).or_panic() == known {
 			return;
 		}
-		self.log.push(slot * KINDS + *self.value.try_index(slot).unwrap());
-		*self.value.try_index(slot).unwrap() = known;
-		if !*self.noted.try_index(slot).unwrap() {
-			*self.noted.try_index(slot).unwrap() = true;
+		self.log.push(slot * KINDS + *(self.value.try_index(slot) as Some));
+		*(self.value.try_index(slot) as Some) = known;
+		if !*self.noted.try_index(slot).or_panic() {
+			*(self.noted.try_index(slot) as Some) = true;
 			self.listed.push(slot);
 		}
 	}
@@ -624,22 +639,21 @@ impl Flags {
 		let at = self.log.len;
 		while at > mark {
 			at -= 1;
-			*self.value.try_index(*self.log.try_index(at).unwrap() / KINDS).unwrap() = *self.log
-				.try_index(at)
-				.unwrap()
-				% KINDS;
+			*self.value
+				.try_index(*self.log.try_index(at).or_panic() / KINDS)
+				.or_panic() = *(self.log.try_index(at) as Some) % KINDS;
 		}
 	}
 
 	mut method& kill(from: usize, to: usize) {
 		for at in from..to {
-			*self.value.try_index(*self.log.try_index(at).unwrap() / KINDS).unwrap() = UNKNOWN;
+			*self.value.try_index(*self.log.try_index(at).or_panic() / KINDS).or_panic() = UNKNOWN;
 		}
 	}
 
 	method& rewritten(join: Join) -> bool {
 		for at in join.mark + 1..join.middle {
-			if *self.log.try_index(at).unwrap() / KINDS == join.test {
+			if *self.log.try_index(at).or_panic() / KINDS == join.test {
 				return true;
 			}
 		}
@@ -647,24 +661,24 @@ impl Flags {
 	}
 
 	method& watched(join: Join) -> usize {
-		if join.watch == NOTHING { UNKNOWN } else { *self.value.try_index(join.watch).unwrap() }
+		if join.watch == NOTHING { UNKNOWN } else { *self.value.try_index(join.watch).or_panic() }
 	}
 
 	mut method& block(inst: Inst, at: usize) {
 		let join = Join::new(Inst::BLOCK, self.depth, 1, self.log.len);
-		join.skips = *self.skips.try_index(at).unwrap();
+		join.skips = *self.skips.try_index(at).or_panic();
 		if join.skips != UNSET {
 			self.output.push(Inst::mark(Inst::BLOCK));
 			join.skip = self.depth;
 			join.depth += 1;
 			self.depth += 1;
 		}
-		join.watch = *self.watch.try_index(at).unwrap();
-		join.lone = *self.lone.try_index(at).unwrap();
-		join.leaves = *self.leaves.try_index(at).unwrap();
-		join.beyond = *self.beyond.try_index(at).unwrap();
-		join.arm = *self.arms.try_index(at).unwrap();
-		join.via = *self.vias.try_index(at).unwrap();
+		join.watch = *self.watch.try_index(at).or_panic();
+		join.lone = *self.lone.try_index(at).or_panic();
+		join.leaves = *self.leaves.try_index(at).or_panic();
+		join.beyond = *self.beyond.try_index(at).or_panic();
+		join.arm = *self.arms.try_index(at).or_panic();
+		join.via = *self.vias.try_index(at).or_panic();
 		self.depth += 1;
 		self.output.push(inst);
 		self.joins.push(join);
@@ -674,10 +688,10 @@ impl Flags {
 		let join = Join::new(Inst::IF, NOTHING, 0, self.log.len);
 		if self.tracked(inst.from) {
 			join.test = inst.from.slot;
-			join.taken = truth(*self.value.try_index(inst.from.slot).unwrap());
+			join.taken = truth(*self.value.try_index(inst.from.slot).or_panic());
 		}
 		join.alive = join.taken != 1;
-		if join.taken == UNKNOWN || *self.entries.try_index(at).unwrap() != 0 {
+		if join.taken == UNKNOWN || *self.entries.try_index(at).or_panic() != 0 {
 			join.depth = self.depth;
 			join.ends = 1;
 			self.depth += 1;
@@ -694,7 +708,7 @@ impl Flags {
 	mut method& resume(inst: Inst) {
 		let join = Join::new(Inst::IF, self.outer, 1, self.log.len);
 		join.test = inst.from.slot;
-		join.taken = if self.dead { 0 } else { truth(*self.value.try_index(join.test).unwrap()) };
+		join.taken = if self.dead { 0 } else { truth(*self.value.try_index(join.test).or_panic()) };
 		join.entries = self.skipped;
 		join.alive = join.taken != 1 && !self.dead;
 		self.outer = NOTHING;
@@ -714,12 +728,12 @@ impl Flags {
 
 	mut method& otherwise(stopped: bool) {
 		let last = self.joins.len - 1;
-		let join = *self.joins.try_index(last).unwrap();
-		self.joins.try_index(last).unwrap().other = true;
-		self.joins.try_index(last).unwrap().alive = join.taken != 0 && !self.dead && !stopped;
+		let join = *self.joins.try_index(last).or_panic();
+		(self.joins.try_index(last) as Some).other = true;
+		(self.joins.try_index(last) as Some).alive = join.taken != 0 && !self.dead && !stopped;
 		self.dead = join.taken == 1;
 		if join.taken == UNKNOWN {
-			self.joins.try_index(last).unwrap().middle = self.log.len;
+			(self.joins.try_index(last) as Some).middle = self.log.len;
 			self.undo(join.mark);
 			self.output.push(Inst::mark(Inst::ELSE));
 			self.assume(join.test, 0);
@@ -760,8 +774,8 @@ impl Flags {
 		if join.lone && halted && join.entries == 1 && join.skipped == 0 {
 			for at in join.kept..join.kept_end {
 				self.set(
-					*self.kept.try_index(at).unwrap() / KINDS,
-					*self.kept.try_index(at).unwrap() % KINDS,
+					*self.kept.try_index(at).or_panic() / KINDS,
+					*(self.kept.try_index(at) as Some) % KINDS,
 				);
 			}
 		}
@@ -780,7 +794,7 @@ impl Flags {
 
 	mut method& straighten() {
 		let last = self.joins.len - 1;
-		let join = *self.joins.try_index(last).unwrap();
+		let join = *self.joins.try_index(last).or_panic();
 		if !self.dead
 			|| join.kind == Inst::LOOP
 			|| join.entries == 0
@@ -793,7 +807,7 @@ impl Flags {
 		let jump = self.output[self.output.len - 1];
 		if jump.kind == Inst::BRANCH && jump.number == 0 {
 			self.output.pop();
-			self.joins.try_index(last).unwrap().entries -= 1;
+			(self.joins.try_index(last) as Some).entries -= 1;
 			self.dead = false;
 			self.changed = true;
 		}
@@ -806,14 +820,14 @@ impl Flags {
 		evaluator: &mut Evaluator,
 	) {
 		let last = self.joins.len - 1;
-		let join = *self.joins.try_index(last).unwrap();
+		let join = *self.joins.try_index(last).or_panic();
 		let known = self.watched(join);
 		if join.leaves == self.derived(insts, arguments, bytes, evaluator, join, known)
 			|| join.skips == truth(known)
 		{
 			self.branch(insts, arguments, bytes, evaluator, last);
 		} else {
-			self.joins.try_index(last).unwrap().agree = meet(join.agree, known);
+			(self.joins.try_index(last) as Some).agree = meet(join.agree, known);
 		}
 	}
 
@@ -824,14 +838,14 @@ impl Flags {
 		evaluator: &mut Evaluator,
 		target: usize,
 	) {
-		let join = *self.joins.try_index(target).unwrap();
+		let join = *self.joins.try_index(target).or_panic();
 		let raw = if join.kind == Inst::BLOCK { self.watched(join) } else { UNKNOWN };
 		let known = self.derived(insts, arguments, bytes, evaluator, join, raw);
 		self.dead = true;
 		if join.leaves == known && join.arm != NOTHING {
 			let at = join.arm;
-			while plain(insts.try_index(at).unwrap()) {
-				let inst = *insts.try_index(at).unwrap();
+			while plain(insts.try_index(at).or_panic()) {
+				let inst = *(insts.try_index(at) as Some);
 				self.output.push(inst);
 				self.set(inst.to.slot, self.written(bytes, inst));
 				self.note(inst, at);
@@ -844,7 +858,7 @@ impl Flags {
 			self.changed = true;
 		} else if join.skips == known {
 			self.output.push(Inst::branch(self.depth - 1 - join.skip));
-			self.joins.try_index(target).unwrap().skipped += 1;
+			(self.joins.try_index(target) as Some).skipped += 1;
 			self.changed = true;
 		} else {
 			self.arrive(target);
@@ -852,19 +866,19 @@ impl Flags {
 	}
 
 	mut method& arrive(target: usize) {
-		let join = *self.joins.try_index(target).unwrap();
+		let join = *self.joins.try_index(target).or_panic();
 		self.output.push(Inst::branch(self.depth - 1 - join.depth));
 		if join.kind != Inst::LOOP {
 			if join.lone && join.entries == 0 {
-				self.joins.try_index(target).unwrap().kept = self.kept.len;
+				(self.joins.try_index(target) as Some).kept = self.kept.len;
 				for at in join.mark..self.log.len {
-					let slot = *self.log.try_index(at).unwrap() / KINDS;
-					self.kept.push(slot * KINDS + *self.value.try_index(slot).unwrap());
+					let slot = *(self.log.try_index(at) as Some) / KINDS;
+					self.kept.push(slot * KINDS + *self.value.try_index(slot).or_panic());
 				}
-				self.joins.try_index(target).unwrap().kept_end = self.kept.len;
+				(self.joins.try_index(target) as Some).kept_end = self.kept.len;
 			}
-			self.joins.try_index(target).unwrap().entries += 1;
-			self.joins.try_index(target).unwrap().agree = meet(join.agree, self.watched(join));
+			(self.joins.try_index(target) as Some).entries += 1;
+			(self.joins.try_index(target) as Some).agree = meet(join.agree, self.watched(join));
 		}
 	}
 }
@@ -903,7 +917,7 @@ fn read_twice(insts: &Vec(Inst), arguments: &Vec(Sized), slot: usize) -> bool {
 		reads += (inst.from.slot == slot).into_usize() + (inst.pointer.slot == slot).into_usize();
 		if inst.kind == Inst::OP || inst.kind == Inst::CALL {
 			for i in 0..inst.count {
-				reads += (arguments.try_index(inst.list + i).unwrap().place.slot
+				reads += (arguments.try_index(inst.list + i).or_panic().place.slot
 					== slot).into_usize();
 			}
 		}
@@ -926,7 +940,7 @@ fn meet(agreed: usize, known: usize) -> usize {
 }
 
 fn opposes(opposite: Option(usize), number: usize) -> bool {
-	opposite is Some && opposite.unwrap() == number
+	opposite is Some && (opposite as Some) == number
 }
 
 fn decide(evaluator: &mut Evaluator, program: &mut Program, returns: Vec(bool)) {

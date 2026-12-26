@@ -53,9 +53,9 @@ impl Ownership {
 		}
 		if self.answers[ty] == UNKNOWN {
 			let holds = evaluator.moves(ty);
-			*self.answers.try_index(ty).unwrap() = if holds { OWNING } else { PLAIN };
+			*(self.answers.try_index(ty) as Some) = if holds { OWNING } else { PLAIN };
 		}
-		*self.answers.try_index(ty).unwrap() == OWNING
+		*(self.answers.try_index(ty) as Some) == OWNING
 	}
 
 	mut method& sharing(evaluator: &mut Evaluator, ty: usize) -> bool {
@@ -88,14 +88,14 @@ impl Ownership {
 
 	mut method& finds(evaluator: &mut Evaluator, ty: usize, seeks: usize) -> bool {
 		let found = self.reaches(evaluator, ty, seeks);
-		*self.reach.try_index(ty * STORES + seeks - 1).unwrap() = if found {
+		*self.reach.try_index(ty * STORES + seeks - 1).or_panic() = if found {
 			OWNING
 		} else {
 			PLAIN
 		};
 		for i in 0..self.open.len {
-			let key = *self.open.try_index(i).unwrap();
-			*self.reach.try_index(key).unwrap() = if found { UNKNOWN } else { PLAIN };
+			let key = *(self.open.try_index(i) as Some);
+			*self.reach.try_index(key).or_panic() = if found { UNKNOWN } else { PLAIN };
 		}
 		self.open.clear();
 		found
@@ -114,7 +114,7 @@ impl Ownership {
 		}
 		let cycles = self.cycles;
 		self.reach[key] = VISITING;
-		let info = *evaluator.types.all.try_index(ty).unwrap();
+		let info = *evaluator.types.all.try_index(ty).or_panic();
 		let writes = seeks == WRITES || seeks == STORES;
 		let wanted: usize = if seeks == SHARES || seeks == ALIASES {
 			TypeInfo::SHARED
@@ -136,7 +136,7 @@ impl Ownership {
 			|| loose
 			|| (info.kind == wanted && (!writes || info.mutable))
 			|| self.any(evaluator, ty, seeks);
-		*self.reach.try_index(key).unwrap() = if found {
+		*self.reach.try_index(key).or_panic() = if found {
 			OWNING
 		} else if self.cycles == cycles {
 			PLAIN
@@ -155,7 +155,7 @@ impl Ownership {
 			return;
 		}
 		seen.push(key);
-		let info = *evaluator.types.all.try_index(ty).unwrap();
+		let info = *evaluator.types.all.try_index(ty).or_panic();
 		if info.is_pointer() || info.wraps() {
 			self.stored(evaluator, info.of, within || info.kind == TypeInfo::SHARED, seen);
 		}
@@ -165,7 +165,7 @@ impl Ownership {
 	}
 
 	mut method& any(evaluator: &mut Evaluator, ty: usize, seeks: usize) -> bool {
-		let info = *evaluator.types.all.try_index(ty).unwrap();
+		let info = *evaluator.types.all.try_index(ty).or_panic();
 		let through = (seeks == SHARES
 			|| seeks == LENDS
 			|| ((seeks == WRITES || seeks == STORES) && info.kind != TypeInfo::REF))
@@ -182,7 +182,7 @@ impl Ownership {
 	}
 
 	mut method& bits(evaluator: &mut Evaluator, ty: usize, offset: usize) -> usize {
-		let info = *evaluator.types.all.try_index(ty).unwrap();
+		let info = *evaluator.types.all.try_index(ty).or_panic();
 		if info.kind == TypeInfo::OWNED || info.kind == TypeInfo::SHARED {
 			return OWNS;
 		}
@@ -190,7 +190,7 @@ impl Ownership {
 			return LENT;
 		}
 		if info.kind == TypeInfo::ARRAY {
-			let stride = evaluator.types.all.try_index(info.of).unwrap().size;
+			let stride = evaluator.types.all.try_index(info.of).or_panic().size;
 			if stride != 0 {
 				return self.bits(evaluator, info.of, offset % stride);
 			}
@@ -201,7 +201,7 @@ impl Ownership {
 				found = found
 					| self.bits(
 						evaluator,
-						*evaluator.types.members.try_index(info.of + i).unwrap(),
+						*evaluator.types.members.try_index(info.of + i).or_panic(),
 						offset,
 					);
 			}
@@ -211,7 +211,8 @@ impl Ownership {
 			for i in 0..fields.count {
 				let field = evaluator.types.field(fields, i);
 				if field.offset <= offset
-					&& offset < field.offset + evaluator.types.all.try_index(field.ty).unwrap().size
+					&& offset
+						< field.offset + evaluator.types.all.try_index(field.ty).or_panic().size
 				{
 					found = self.bits(evaluator, field.ty, offset - field.offset);
 				}
@@ -230,7 +231,7 @@ impl Ownership {
 		let key = Reach { ty: ty, low: low, high: high };
 		let known = self.leads.get(&key);
 		let span = if known is Some {
-			*known.unwrap()
+			*(known as Some)
 		} else {
 			let items = Vec(usize)::new();
 			self.leading(evaluator, ty, low, high, &mut items);
@@ -242,7 +243,7 @@ impl Ownership {
 			made
 		};
 		for i in span.start..span.start + span.count {
-			let item = *self.items.try_index(i).unwrap();
+			let item = *self.items.try_index(i).or_panic();
 			if !found.contains(&item) {
 				found.push(item);
 			}
@@ -262,20 +263,20 @@ impl Ownership {
 		{
 			return;
 		}
-		let info = *evaluator.types.all.try_index(ty).unwrap();
+		let info = *evaluator.types.all.try_index(ty).or_panic();
 		if info.abstract || evaluator.unsealed(ty) != 0 {
 			found.push(0);
 		} else if info.is_pointer() {
 			let item = info.of;
-			while evaluator.types.all.try_index(item).unwrap().wraps() {
-				item = evaluator.types.all.try_index(item).unwrap().of;
+			while evaluator.types.all.try_index(item).or_panic().wraps() {
+				item = (evaluator.types.all.try_index(item) as Some).of;
 			}
 			let known: usize = if item == evaluator.types.never { 0 } else { item };
 			if low == 0 && !found.contains(&known) {
 				found.push(known);
 			}
 		} else if info.kind == TypeInfo::ARRAY || info.kind == TypeInfo::ARRAY_HEAD {
-			let stride = evaluator.types.all.try_index(info.of).unwrap().size;
+			let stride = evaluator.types.all.try_index(info.of).or_panic().size;
 			let within = stride != 0 && high != 0 && low / stride == (high - 1) / stride;
 			if within {
 				self.leading(evaluator, info.of, low % stride, (high - 1) % stride + 1, found);
@@ -284,14 +285,14 @@ impl Ownership {
 			}
 		} else if info.kind == TypeInfo::UNION {
 			for i in 0..info.count {
-				let member = *evaluator.types.members.try_index(info.of + i).unwrap();
+				let member = *evaluator.types.members.try_index(info.of + i).or_panic();
 				self.leading(evaluator, member, low, high, found);
 			}
 		} else if info.kind == TypeInfo::STRUCT {
 			let fields = evaluator.fields(ty, 0);
 			for i in 0..fields.count {
 				let field = evaluator.types.field(fields, i);
-				let end = field.offset + evaluator.types.all.try_index(field.ty).unwrap().size;
+				let end = field.offset + evaluator.types.all.try_index(field.ty).or_panic().size;
 				if field.offset < high && low < end {
 					let from = if low > field.offset { low - field.offset } else { 0 };
 					self.leading(evaluator, field.ty, from, high.min(end) - field.offset, found);
@@ -312,7 +313,7 @@ impl Ownership {
 
 	method& lists(span: Span, item: usize) -> bool {
 		for i in span.start..span.start + span.count {
-			if *self.items.try_index(i).unwrap() == item {
+			if *self.items.try_index(i).or_panic() == item {
 				return true;
 			}
 		}
@@ -322,7 +323,7 @@ impl Ownership {
 	mut method& closure(evaluator: &mut Evaluator, ty: usize) -> Span {
 		let known = self.closures.get(&ty);
 		if known is Some {
-			return *known.unwrap();
+			return *(known as Some);
 		}
 		let reached = Vec(usize)::new();
 		reached.push(ty);
@@ -349,16 +350,16 @@ impl Ownership {
 		}
 		if self.spans[key] is None {
 			let span = self.split(evaluator, ty, apart, at);
-			*self.spans.try_index(key).unwrap() = Option(Span)::Some(span);
+			*self.spans.try_index(key).or_panic() = Option(Span)::Some(span);
 		}
-		self.spans.try_index(key).unwrap().unwrap()
+		(self.spans.try_index(key) as Some).or_panic()
 	}
 
 	mut method& split(evaluator: &mut Evaluator, ty: usize, apart: bool, at: usize) -> Span {
 		if !self.owning(evaluator, ty) {
 			return Span { start: 0, count: 0 };
 		}
-		let kind = evaluator.types.all.try_index(ty).unwrap().kind;
+		let kind = evaluator.types.all.try_index(ty).or_panic().kind;
 		let whole = kind == TypeInfo::STRUCT
 			&& !apart
 			&& (destructor(evaluator, ty) != 0 || !self.inherits(evaluator, ty));
@@ -366,21 +367,21 @@ impl Ownership {
 			|| kind == TypeInfo::SHARED
 			|| kind == TypeInfo::UNION
 			|| whole
-			|| evaluator.types.all.try_index(ty).unwrap().abstract
+			|| evaluator.types.all.try_index(ty).or_panic().abstract
 		{
 			self.leaves.push(Leaf {
 				offset: 0,
-				size: evaluator.types.all.try_index(ty).unwrap().size,
+				size: evaluator.types.all.try_index(ty).or_panic().size,
 				ty: ty,
 			});
 			return Span { start: self.leaves.len - 1, count: 1 };
 		}
 		if kind == TypeInfo::ARRAY {
-			let of = evaluator.types.all.try_index(ty).unwrap().of;
+			let of = (evaluator.types.all.try_index(ty) as Some).of;
 			let inner = self.parts(evaluator, of, false, at);
 			let start = self.leaves.len;
-			for i in 0..evaluator.types.all.try_index(ty).unwrap().count {
-				self.shifted(inner, i * evaluator.types.all.try_index(of).unwrap().size);
+			for i in 0..evaluator.types.all.try_index(ty).or_panic().count {
+				self.shifted(inner, i * evaluator.types.all.try_index(of).or_panic().size);
 			}
 			return Span { start: start, count: self.leaves.len - start };
 		}
@@ -391,7 +392,7 @@ impl Ownership {
 		for i in 0..fields.count {
 			let field = evaluator.types.field(fields, i).ty;
 			if !apart
-				&& evaluator.types.all.try_index(field).unwrap().kind == TypeInfo::UNION
+				&& evaluator.types.all.try_index(field).or_panic().kind == TypeInfo::UNION
 				&& evaluator.needs_drop(field)
 			{
 				evaluator.fail(
@@ -421,7 +422,7 @@ impl Ownership {
 
 	mut method& shifted(inner: Span, by: usize) {
 		for i in 0..inner.count {
-			let leaf = *self.leaves.try_index(inner.start + i).unwrap();
+			let leaf = *self.leaves.try_index(inner.start + i).or_panic();
 			self.leaves.push(Leaf { offset: leaf.offset + by, size: leaf.size, ty: leaf.ty });
 		}
 	}
@@ -429,5 +430,5 @@ impl Ownership {
 
 fn destructor(evaluator: &mut Evaluator, ty: usize) -> usize {
 	let found = evaluator.destructor(ty);
-	if found is Some { found.unwrap().id() } else { 0 }
+	if found is Some { (found as Some).id() } else { 0 }
 }

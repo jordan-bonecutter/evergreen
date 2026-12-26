@@ -38,7 +38,7 @@ type Layout = struct {
 fn advance(font: &Font, key: GlyphKey, advances: &mut HashMap(GlyphKey, f32)) -> f32 {
 	let known = advances.get(&key);
 	if known is Some {
-		return *known.unwrap();
+		return *(known as Some);
 	}
 	let found = font.advance(key.glyph);
 	advances.insert(key, found);
@@ -84,7 +84,7 @@ fn shaped(
 	for character in &mut characters {
 		let glyph = font.glyph(character);
 		if previous is Some {
-			x += font.kerning(previous.unwrap(), glyph) * scale;
+			x += font.kerning(previous as Some, glyph) * scale;
 		}
 		glyphs.push(GlyphAt { glyph: glyph, x: x });
 		x += advance(font, GlyphKey { sized: sized, glyph: glyph }, advances) * scale
@@ -130,7 +130,7 @@ fn measure<M: Clone>(
 		Text(words) => {
 			let face = FaceSize::of(faces.index(words.style.face), words.style.size);
 			let text = shaped(words, face, faces, advances, glyphs);
-			let slot = boxes.try_index(index).unwrap();
+			let slot = boxes.try_index(index) as Some;
 			slot.content = text;
 			slot.count = glyphs.len - first;
 			slot.sized = face;
@@ -142,10 +142,10 @@ fn measure<M: Clone>(
 	let (inner_width, inner_height) = if folded.has(GROW) || bottom.inside() is None {
 		(Option<f32>::None(), Option<f32>::None())
 	} else {
-		let inner = boxes.try_index(index + 1).unwrap();
+		let inner = boxes.try_index(index + 1).or_panic();
 		(inner.width, inner.height)
 	};
-	let slot = boxes.try_index(index).unwrap();
+	let slot = boxes.try_index(index).or_panic();
 	slot.width = if folded.has(WIDTH) {
 		Option<f32>::Some(folded.width)
 	} else {
@@ -181,7 +181,7 @@ fn arranged<M: Clone>(
 	}
 	let inside = bottom.inside();
 	if inside is Some {
-		return measure<M>(inside.unwrap(), faces, advances, boxes, glyphs);
+		return measure<M>(inside as Some, faces, advances, boxes, glyphs);
 	}
 	let children = bottom.children();
 	if children is None {
@@ -191,13 +191,13 @@ fn arranged<M: Clone>(
 	let stack = bottom.body is Stack;
 	let main: f32 = 0.0;
 	let cross: f32 = 0.0;
-	for child in children.unwrap().iter() {
+	for child in (children as Some).iter() {
 		let wanted = measure<M>(child, faces, advances, boxes, glyphs);
 		let length = along(row, wanted.width, wanted.height);
 		main = if stack { main.max(length) } else { main + length };
 		cross = cross.max(along(!row, wanted.width, wanted.height));
 	}
-	let count = children.unwrap().len;
+	let count = (children as Some).len;
 	if count > 1 && !stack {
 		main += gap(bottom) * (count - 1).into_f32();
 	}
@@ -228,7 +228,7 @@ fn place<M: Clone>(
 	boxes: &mut Vec<Placed>,
 	stacked_grow: &mut bool,
 ) {
-	let slot = boxes.try_index(index).unwrap();
+	let slot = boxes.try_index(index).or_panic();
 	let rect = Rect {
 		x: offered.x + slot.shift.x,
 		y: offered.y + slot.shift.y,
@@ -256,7 +256,7 @@ fn place<M: Clone>(
 		}
 		Text(words) => {}
 		Icon(symbol) => {
-			let icon = boxes.try_index(index).unwrap();
+			let icon = boxes.try_index(index) as Some;
 			icon.content = Rect {
 				x: inner.x,
 				y: inner.y,
@@ -266,20 +266,20 @@ fn place<M: Clone>(
 		}
 		MaskedBy(masked) => {
 			place<M>(masked.inside.get(), index + 1, inner, boxes, stacked_grow);
-			let at = boxes.try_index(index + 1).unwrap().end;
+			let at = boxes.try_index(index + 1).or_panic().end;
 			place<M>(masked.by.get(), at, inner, boxes, stacked_grow);
 		}
 		_ => {
 			let inside = bottom.inside();
 			if inside is Some {
-				place<M>(inside.unwrap(), index + 1, inner, boxes, stacked_grow);
+				place<M>(inside as Some, index + 1, inner, boxes, stacked_grow);
 			}
 		}
 	}
 }
 
 fn sized_at(boxes: &Vec<Placed>, at: usize) -> (Rect, usize) {
-	let slot = boxes.try_index(at).unwrap();
+	let slot = boxes.try_index(at).or_panic();
 	(slot.rect, slot.end)
 }
 
@@ -367,16 +367,16 @@ fn gather<M: Clone>(
 	y: f32,
 	targets: &mut Vec<Target<M>>,
 ) {
-	let slot = boxes.try_index(index).unwrap();
+	let slot = boxes.try_index(index).or_panic();
 	let rect = slot.rect;
 	let inside = rect.contains(x, y);
 	if !inside && slot.clip {
 		return;
 	}
 	let extra = top.extra();
-	let handlers = if inside && extra is Some { extra.unwrap().handlers.len } else { 0 };
+	let handlers = if inside && extra is Some { (extra as Some).handlers.len } else { 0 };
 	for at in 0..handlers {
-		let handler = extra.unwrap().handlers.try_index(at).unwrap();
+		let handler = (extra as Some).handlers.try_index(at).or_panic();
 		if handler.0.takes_press() {
 			targets.push(Target<M> {
 				on: handler.0,
@@ -392,7 +392,7 @@ fn gather<M: Clone>(
 	let bottom = bottom<M>(top);
 	let wrapped = bottom.inside();
 	if wrapped is Some {
-		gather<M>(wrapped.unwrap(), index + 1, boxes, x, y, targets);
+		gather<M>(wrapped as Some, index + 1, boxes, x, y, targets);
 		return;
 	}
 	let children = bottom.children();
@@ -401,13 +401,13 @@ fn gather<M: Clone>(
 	}
 	let start = targets.len;
 	let at = index + 1;
-	for child in children.unwrap().iter() {
+	for child in (children as Some).iter() {
 		let before = targets.len;
 		gather<M>(child, at, boxes, x, y, targets);
 		if targets.len > before && before > start {
 			hidden<M>(targets, start, before);
 		}
-		at = boxes.try_index(at).unwrap().end;
+		at = boxes.try_index(at).or_panic().end;
 	}
 }
 

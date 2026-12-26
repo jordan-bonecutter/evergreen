@@ -40,8 +40,9 @@ impl Completion {
 		let tokens = finder.line_tokens(at, false);
 		let last = tokens.len - 2;
 		let typed = is_word(&tokens, last, "")
-			&& tokens.try_index(last).unwrap().at + tokens.try_index(last).unwrap().text.len == at;
-		let prefix = if typed { tokens.try_index(last).unwrap().text } else { "" };
+			&& tokens.try_index(last).or_panic().at + (tokens.try_index(last) as Some).text.len
+				== at;
+		let prefix = if typed { (tokens.try_index(last) as Some).text } else { "" };
 		let before: usize = if typed { last - 1 } else { last };
 		let completion = Self {
 			finder: finder,
@@ -91,41 +92,41 @@ impl Completion {
 	mut method& analysed(tokens: &Vec(Token), dot: usize) -> usize {
 		let probes = Vec(usize)::new();
 		if is_word(tokens, dot - 1, "") {
-			probes.push(tokens.try_index(dot - 1).unwrap().at);
+			probes.push(tokens.try_index(dot - 1).or_panic().at);
 			if is_punct(tokens, dot - 2, ".") {
-				probes.push(tokens.try_index(dot - 2).unwrap().at);
+				probes.push(tokens.try_index(dot - 2).or_panic().at);
 			}
 			let local = self.finder.local(
-				tokens.try_index(dot - 1).unwrap().text,
-				tokens.try_index(dot - 1).unwrap().at,
+				tokens.try_index(dot - 1).or_panic().text,
+				tokens.try_index(dot - 1).or_panic().at,
 			);
-			if local is Some && !local.unwrap().is_module() && !is_punct(tokens, dot - 2, ".") {
+			if local is Some && !(local as Some).is_module() && !is_punct(tokens, dot - 2, ".") {
 				let found = *self.finder.evaluator.tree.nodes
-					.try_index(local.unwrap().node)
-					.unwrap();
+					.try_index((local as Some).node)
+					.or_panic();
 				if found.kind == LET {
 					probes.push(
 						self.finder.evaluator.tree.nodes
 							.try_index(Let::of(&found).value)
-							.unwrap().at
+							.or_panic().at
 					);
 				}
 			}
 		} else if is_punct(tokens, dot - 1, ")") {
-			probes.push(tokens.try_index(opening(tokens, dot - 1)).unwrap().at);
+			probes.push(tokens.try_index(opening(tokens, dot - 1)).or_panic().at);
 		}
 		for i in 0..probes.len {
 			let offset = probes[i] - self.finder.source.start;
 			let mapped = self.analysis.mapped(self.finder.source.path, self.finder.live, offset);
 			let types: Vec(str) = if mapped is Some {
-				self.analysis.types_at(self.finder.source.path, mapped.unwrap())
+				self.analysis.types_at(self.finder.source.path, mapped as Some)
 			} else {
 				Vec(str)::new()
 			};
 			if types.len != 0 {
 				let named = self.finder.global(self.finder.module, type_name(types[0]));
-				if named is Some && !named.unwrap().is_module() {
-					return self.finder.type_body(named.unwrap().node);
+				if named is Some && !(named as Some).is_module() {
+					return self.finder.type_body((named as Some).node);
 				}
 			}
 		}
@@ -167,19 +168,19 @@ impl Completion {
 		if start == end || live[start] < 'A' || live[start] > 'Z' {
 			return NONE;
 		}
-		let name = live.try_slice(start, end).unwrap();
+		let name = live.try_slice(start, end).or_panic();
 		let target = self.finder.named(name, self.finder.source.start + start);
-		if target is None || target.unwrap().is_module() || target.unwrap().node == NONE {
+		if target is None || (target as Some).is_module() || (target as Some).node == NONE {
 			return NONE;
 		}
-		self.finder.type_body(target.unwrap().node)
+		self.finder.type_body((target as Some).node)
 	}
 
 	mut method& fields(body: usize) {
 		let members = self.finder.members(body);
 		for i in 0..members.len {
 			let member = members[i];
-			if self.finder.evaluator.tree.nodes.try_index(member).unwrap().kind == BINDING {
+			if self.finder.evaluator.tree.nodes.try_index(member).or_panic().kind == BINDING {
 				let name = self.finder.name_of(member);
 				if self.accepts(name) {
 					let detail = self.finder
@@ -206,7 +207,7 @@ impl Completion {
 		if base is None {
 			return;
 		}
-		let target = base.unwrap();
+		let target = base as Some;
 		if target.whole {
 			self.directory_items(self.finder.directory_of(target));
 			return;
@@ -246,7 +247,7 @@ impl Completion {
 		}
 		let members = self.finder.members(body);
 		for i in 0..members.len {
-			if self.finder.evaluator.tree.nodes.try_index(members[i]).unwrap().kind != BINDING {
+			if self.finder.evaluator.tree.nodes.try_index(members[i]).or_panic().kind != BINDING {
 				self.add_node(members[i], self.member_kind(members[i]));
 			}
 		}
@@ -254,11 +255,11 @@ impl Completion {
 
 	mut method& module_items(scope: usize, through_glob: bool, uses: bool) {
 		let list = self.finder.evaluator.scopes.tables
-			.try_index(self.finder.evaluator.scopes.all.try_index(scope).unwrap().table)
-			.unwrap().list;
+			.try_index(self.finder.evaluator.scopes.all.try_index(scope).or_panic().table)
+			.or_panic().list;
 		for i in 0..self.finder.evaluator.tree.count(list) {
 			let item = self.finder.evaluator.tree.item(list, i);
-			let found = *self.finder.evaluator.tree.nodes.try_index(item).unwrap();
+			let found = *self.finder.evaluator.tree.nodes.try_index(item).or_panic();
 			if found.kind != USE {
 				self.add_node(item, self.member_kind(item));
 			} else if uses && !Use::of(&found).glob {
@@ -290,7 +291,7 @@ impl Completion {
 			shown.push_str(if i == 0 { "use " } else { "::" });
 			shown.push_str(names[i]);
 		}
-		let name = *names.try_index(names.len - 1).unwrap();
+		let name = *names.try_index(names.len - 1).or_panic();
 		let bound = if rename == NONE { name } else { self.finder.name_of(rename) };
 		if rename != NONE {
 			shown.push_str(" as ");
@@ -304,21 +305,21 @@ impl Completion {
 		if target is None {
 			return;
 		}
-		if !target.unwrap().is_module() {
-			self.type_members(target.unwrap().node);
+		if !(target as Some).is_module() {
+			self.type_members((target as Some).node);
 			return;
 		}
-		let scope = self.finder.scope_at(target.unwrap().at);
+		let scope = self.finder.scope_at((target as Some).at);
 		self.module_items(scope, true, true);
 	}
 
 	method& takes_self(node: usize) -> bool {
-		let found = *self.finder.evaluator.tree.nodes.try_index(node).unwrap();
+		let found = *self.finder.evaluator.tree.nodes.try_index(node).or_panic();
 		if found.kind == BINDING {
 			return true;
 		}
 		if found.kind == CONST {
-			return self.finder.evaluator.tree.nodes.try_index(Let::of(&found).value).unwrap().kind
+			return self.finder.evaluator.tree.nodes.try_index(Let::of(&found).value).or_panic().kind
 				== CALL;
 		}
 		if found.kind != FUNCTION {
@@ -326,13 +327,13 @@ impl Completion {
 		}
 		let parameters = self.finder.evaluator.tree.declarations
 			.try_index(Function::of(&found).declaration)
-			.unwrap().parameters;
+			.or_panic().parameters;
 		self.finder.evaluator.tree.count(parameters) != 0
 			&& self.finder.name_of(self.finder.evaluator.tree.item(parameters, 0)) == "self"
 	}
 
 	method& member_kind(node: usize) -> usize {
-		let found = *self.finder.evaluator.tree.nodes.try_index(node).unwrap();
+		let found = *self.finder.evaluator.tree.nodes.try_index(node).or_panic();
 		if found.kind == BINDING {
 			return FIELD_ITEM;
 		}
@@ -340,7 +341,7 @@ impl Completion {
 			return if self.takes_self(node) { METHOD_ITEM } else { FUNCTION_ITEM };
 		}
 		let file = self.finder.evaluator.sources.file_at(found.at);
-		if file.text.try_after(found.at - file.start).unwrap().starts_with("type") {
+		if file.text.try_after(found.at - file.start).or_panic().starts_with("type") {
 			STRUCT_ITEM
 		} else {
 			CONSTANT_ITEM
@@ -352,7 +353,7 @@ impl Completion {
 		if self.accepts(name) {
 			let declared = self.finder.declared(self.finder.target(node));
 			let detail = declared.lines().next().or("");
-			let found = *self.finder.evaluator.tree.nodes.try_index(node).unwrap();
+			let found = *self.finder.evaluator.tree.nodes.try_index(node).or_panic();
 			let insert = if found.kind == FUNCTION && self.snippets {
 				self.snippet(name, Function::of(&found).declaration)
 			} else {
@@ -372,7 +373,7 @@ impl Completion {
 	method& snippet(name: str, declaration: usize) -> String {
 		let parameters = self.finder.evaluator.tree.declarations
 			.try_index(declaration)
-			.unwrap().parameters;
+			.or_panic().parameters;
 		let shown = String::new();
 		shown.push_str(name);
 		shown.push('(');

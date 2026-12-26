@@ -36,9 +36,9 @@ fn cookie(address: &Address) -> Option<Cookie> {
 	let named = variable("XAUTHORITY");
 	let home = variable("HOME");
 	let path = if named is Some {
-		named.unwrap().into_string()
+		(named as Some).into_string()
 	} else if home is Some {
-		"{home.unwrap()}/.Xauthority".into_string()
+		"{home as Some}/.Xauthority".into_string()
 	} else {
 		return Option<Cookie>::None();
 	};
@@ -47,7 +47,7 @@ fn cookie(address: &Address) -> Option<Cookie> {
 		return Option<Cookie>::None();
 	}
 	let host = read_file("/proc/sys/kernel/hostname").or(String::new());
-	Cookie::find(file.unwrap().as_str(), host.as_str().trim(), address.number.as_str())
+	Cookie::find((file as Some).as_str(), host.as_str().trim(), address.number.as_str())
 }
 
 fn greeting(cookie: &Option<Cookie>) -> String {
@@ -74,7 +74,7 @@ fn written(socket: &Socket, bytes: str) -> Result<(), String> {
 				"cannot write to the X server: {count.error()}".into_string()
 			);
 		}
-		let done = count.unwrap();
+		let done = count as Ok;
 		if done == 0 || done > rest.len {
 			return Result<(), String>::Err("the X server stopped reading".into_string());
 		}
@@ -89,20 +89,20 @@ impl Connection {
 		if display is None {
 			return Result<Connection, String>::Err("DISPLAY is not set".into_string());
 		}
-		let found = Address::parse(display.unwrap());
+		let found = Address::parse(display as Some);
 		if found is None {
 			return Result<Connection, String>::Err(
-				"DISPLAY {display.unwrap()} names no local X server".into_string()
+				"DISPLAY {display as Some} names no local X server".into_string()
 			);
 		}
-		let address = found.unwrap();
+		let address = found as Some;
 		let opened = connect(address.path.as_str());
 		if opened is Err {
 			return Result<Connection, String>::Err(
 				"cannot reach the X server at {address.path}: {opened.error()}".into_string()
 			);
 		}
-		let socket = opened.unwrap();
+		let socket = opened as Ok;
 		let hello = written(&socket, greeting(&cookie(&address)).as_str());
 		if hello is Err {
 			return Result<Connection, String>::Err(hello.error());
@@ -127,7 +127,7 @@ impl Connection {
 		inbox.consume(length);
 		Result<Connection, String>::Ok(Self {
 			socket: socket,
-			setup: setup.unwrap(),
+			setup: setup as Ok,
 			inbox: inbox,
 			queued: Vec<Event>::new(),
 			sent: 0,
@@ -168,7 +168,7 @@ impl Connection {
 				"a request longer than the X server takes".into_string()
 			);
 		}
-		let done = written(&self.socket, sealed.unwrap().as_str());
+		let done = written(&self.socket, (sealed as Some).as_str());
 		if done is Err {
 			return Result<u16, String>::Err(done.error());
 		}
@@ -181,12 +181,12 @@ impl Connection {
 		if sent is Err {
 			return Result<Reply, String>::Err(sent.error());
 		}
-		let sequence = sent.unwrap();
+		let sequence = sent as Ok;
 		let answer = Option<Result<Reply, String>>::None();
 		while answer is None {
 			answer = self.awaited(sequence);
 		}
-		answer.unwrap()
+		(answer as Some)
 	}
 
 	mut method& awaited(sequence: u16) -> Option<Result<Reply, String>> {
@@ -194,7 +194,7 @@ impl Connection {
 		if next is Err {
 			return Option<Result<Reply, String>>::Some(Result<Reply, String>::Err(next.error()));
 		}
-		let found = next.unwrap();
+		let found = next as Ok;
 		if found is None {
 			let read = Self::read(&self.socket, &mut self.inbox, WAITING);
 			if read is Err {
@@ -204,7 +204,7 @@ impl Connection {
 			}
 			return Option<Result<Reply, String>>::None();
 		}
-		let event = found.unwrap();
+		let event = found as Some;
 		if event is Answered && (&event as Answered).sequence == sequence {
 			return Option<Result<Reply, String>>::Some(
 				Result<Reply, String>::Ok(event as Answered)
@@ -232,7 +232,7 @@ impl Connection {
 		if found is None {
 			return false;
 		}
-		self.queued.remove(found.unwrap());
+		self.queued.remove(found as Some);
 		true
 	}
 
@@ -246,7 +246,7 @@ impl Connection {
 			if read is Err {
 				return Result<Option<Event>, String>::Err(read.error());
 			}
-			if !read.unwrap() {
+			if !(read as Ok) {
 				return next;
 			}
 			next = self.inbox.next(self.completion);

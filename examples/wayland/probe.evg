@@ -22,23 +22,23 @@ fn probe() -> Result<(), WaylandError> {
 	if made is Err {
 		return Result<(), WaylandError>::Err(WaylandError::Io(made.error()));
 	}
-	let wire = opened.unwrap();
-	let epoll = made.unwrap();
+	let wire = opened as Ok;
+	let epoll = made as Ok;
 	epoll.watch(wire.descriptor(), 0);
 	let discovered = discover(&mut wire, &mut epoll);
 	if discovered is Err {
 		return Result<(), WaylandError>::Err(discovered.error());
 	}
-	let (registry, globals) = discovered.unwrap();
+	let (registry, globals) = discovered as Ok;
 	if globals.compositor is None || globals.shm is None || globals.wm_base is None {
 		return Result<(), WaylandError>::Err(
 			WaylandError::Missing("wl_compositor, wl_shm or xdg_wm_base")
 		);
 	}
 	let compositor = Compositor {
-		id: registry.bind(globals.compositor.unwrap().0, "wl_compositor", 4, &mut wire)
+		id: registry.bind((globals.compositor as Some).0, "wl_compositor", 4, &mut wire)
 	};
-	let shm = Shm { id: registry.bind(globals.shm.unwrap().0, "wl_shm", 1, &mut wire) };
+	let shm = Shm { id: registry.bind((globals.shm as Some).0, "wl_shm", 1, &mut wire) };
 	let memory = SharedMemory::new(64 * 64 * 4);
 	if memory is Err {
 		return Result<(), WaylandError>::Err(WaylandError::Io(memory.error()));
@@ -56,14 +56,14 @@ fn probe() -> Result<(), WaylandError> {
 		if waited is Err {
 			return Result<(), WaylandError>::Err(waited.error());
 		}
-		drained = waited.unwrap();
+		drained = waited as Ok;
 		let next = wire.next();
 		while next is Some {
-			let got = next.unwrap();
+			let got = next as Some;
 			if got is Err {
 				return Result<(), WaylandError>::Err(got.error());
 			}
-			let message = got.unwrap();
+			let message = got as Ok;
 			if message.object == DISPLAY {
 				let answered = refused(&message);
 				if answered is Err {

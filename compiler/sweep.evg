@@ -36,9 +36,9 @@ impl Sweep {
 		for at in 0..routine.insts.len {
 			let inst = routine.insts.index(at);
 			if inst.defines() {
-				*self.writes.try_index(inst.to.slot).unwrap() += 1;
+				*self.writes.try_index(inst.to.slot).or_panic() += 1;
 			} else if inst.kind == Inst::ADDRESS {
-				*self.writes.try_index(inst.from.slot).unwrap() += 1;
+				*self.writes.try_index(inst.from.slot).or_panic() += 1;
 			}
 		}
 		let kept: usize = 0;
@@ -48,13 +48,13 @@ impl Sweep {
 			let to = inst.to.slot;
 			let unwritten = inst.kind == Inst::COPY
 				&& inst.size != 0
-				&& *self.writes.try_index(inst.from.slot).unwrap() == 0;
+				&& *self.writes.try_index(inst.from.slot).or_panic() == 0;
 			if unwritten {
-				*self.writes.try_index(to).unwrap() -= 1;
+				*self.writes.try_index(to).or_panic() -= 1;
 				if latest.len == 0 {
 					latest = looped(&routine.insts, arguments, routine.slots.len);
 				}
-				if *latest.try_index(to).unwrap() <= at + 1 {
+				if *latest.try_index(to).or_panic() <= at + 1 {
 					continue;
 				}
 			}
@@ -63,7 +63,7 @@ impl Sweep {
 				if unwritten {
 					moved.size = 0;
 				}
-				*routine.insts.try_index(kept).unwrap() = moved;
+				*routine.insts.try_index(kept).or_panic() = moved;
 			}
 			kept += 1;
 		}
@@ -92,11 +92,13 @@ impl Sweep {
 		let at = routine.insts.len;
 		while at > 0 {
 			at -= 1;
-			let inst = routine.insts.try_index(at).unwrap();
-			if !*self.idle.try_index(at).unwrap() || *self.read.try_index(inst.to.slot).unwrap() {
+			let inst = routine.insts.try_index(at).or_panic();
+			if !*self.idle.try_index(at).or_panic()
+				|| *self.read.try_index(inst.to.slot).or_panic()
+			{
 				self.reads(inst, arguments);
 			} else {
-				*self.passed.try_index(inst.to.slot).unwrap() = true;
+				*self.passed.try_index(inst.to.slot).or_panic() = true;
 				self.pending.push(at);
 			}
 		}
@@ -104,12 +106,12 @@ impl Sweep {
 			self.found = false;
 			let waiting: usize = 0;
 			for k in 0..self.pending.len {
-				let at = *self.pending.try_index(k).unwrap();
-				let inst = routine.insts.try_index(at).unwrap();
-				if *self.read.try_index(inst.to.slot).unwrap() {
+				let at = *(self.pending.try_index(k) as Some);
+				let inst = routine.insts.try_index(at).or_panic();
+				if *self.read.try_index(inst.to.slot).or_panic() {
 					self.reads(inst, arguments);
 				} else {
-					*self.pending.try_index(waiting).unwrap() = at;
+					*self.pending.try_index(waiting).or_panic() = at;
 					waiting += 1;
 				}
 			}
@@ -117,11 +119,11 @@ impl Sweep {
 		}
 		let kept: usize = 0;
 		for at in 0..routine.insts.len {
-			if !*self.idle.try_index(at).unwrap()
-				|| *self.read.try_index(routine.insts.index(at).to.slot).unwrap()
+			if !*self.idle.try_index(at).or_panic()
+				|| *self.read.try_index(routine.insts.index(at).to.slot).or_panic()
 			{
 				if kept != at {
-					*routine.insts.try_index(kept).unwrap() = routine.insts[at];
+					*routine.insts.try_index(kept).or_panic() = routine.insts[at];
 				}
 				kept += 1;
 			}
@@ -133,7 +135,7 @@ impl Sweep {
 		let kind = inst.kind;
 		if kind == Inst::OP || kind == Inst::CALL {
 			for i in 0..inst.count {
-				self.mark(arguments.try_index(inst.list + i).unwrap().place.slot);
+				self.mark(arguments.try_index(inst.list + i).or_panic().place.slot);
 			}
 		} else if kind == Inst::ADDRESS
 			|| (kind == Inst::COPY && inst.size != 0)
@@ -150,9 +152,9 @@ impl Sweep {
 	}
 
 	mut method& mark(slot: usize) {
-		if !*self.read.try_index(slot).unwrap() {
-			*self.read.try_index(slot).unwrap() = true;
-			self.found = self.found || *self.passed.try_index(slot).unwrap();
+		if !*self.read.try_index(slot).or_panic() {
+			*(self.read.try_index(slot) as Some) = true;
+			self.found = self.found || *self.passed.try_index(slot).or_panic();
 		}
 	}
 }
@@ -184,7 +186,7 @@ fn looped(insts: &Vec(Inst), arguments: &Vec(Sized), slots: usize) -> Vec(usize)
 				for i in 0..inst.count {
 					raise_latest(
 						&mut latest,
-						arguments.try_index(inst.list + i).unwrap().place.slot,
+						arguments.try_index(inst.list + i).or_panic().place.slot,
 						inner,
 					);
 				}

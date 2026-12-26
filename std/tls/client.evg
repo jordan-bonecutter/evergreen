@@ -97,14 +97,14 @@ fn offered(hello: str) -> Vec<usize> {
 	{
 		return kinds;
 	}
-	let entries = Cursor::new(listed.unwrap());
+	let entries = Cursor::new(listed as Some);
 	while !entries.done() {
 		let kind = entries.number(2);
 		let data = entries.vector(2);
 		if kind is None || data is None {
 			return kinds;
 		}
-		kinds.push(kind.unwrap());
+		kinds.push(kind as Some);
 	}
 	kinds
 }
@@ -116,14 +116,14 @@ fn extensions_offered(body: str, hello: str) -> Result<(), TlsError> {
 	if listed is None || !cursor.done() {
 		return refuse<()>(TlsError::MALFORMED);
 	}
-	let entries = Cursor::new(listed.unwrap());
+	let entries = Cursor::new(listed as Some);
 	while !entries.done() {
 		let kind = entries.number(2);
 		let data = entries.vector(2);
 		if kind is None || data is None {
 			return refuse<()>(TlsError::MALFORMED);
 		}
-		let code = kind.unwrap();
+		let code = kind as Some;
 		let known = false;
 		for at in 0..asked.len {
 			known = known || asked[at] == code;
@@ -131,7 +131,7 @@ fn extensions_offered(body: str, hello: str) -> Result<(), TlsError> {
 		if !known || code == 13 || code == 41 || code == 43 || code == 44 || code == 51 {
 			return refuse<()>(TlsError::UNKNOWN_EXTENSION);
 		}
-		if code == 0 && data.unwrap().len != 0 {
+		if code == 0 && (data as Some).len != 0 {
 			return refuse<()>(TlsError::MALFORMED);
 		}
 	}
@@ -142,11 +142,11 @@ fn certificates(body: str) -> Result<Vec<Certificate>, TlsError> {
 	let cursor = Cursor::new(body);
 	let context = cursor.vector(1);
 	let listed = cursor.vector(3);
-	if context is None || listed is None || !cursor.done() || context.unwrap().len != 0 {
+	if context is None || listed is None || !cursor.done() || (context as Some).len != 0 {
 		return refuse<Vec<Certificate>>(TlsError::MALFORMED);
 	}
 	let found = Vec<Certificate>::new();
-	let entries = Cursor::new(listed.unwrap());
+	let entries = Cursor::new(listed as Some);
 	while !entries.done() {
 		let data = entries.vector(3);
 		let extensions = entries.vector(2);
@@ -156,11 +156,11 @@ fn certificates(body: str) -> Result<Vec<Certificate>, TlsError> {
 		if found.len == CERTIFICATES_MOST {
 			return refuse<Vec<Certificate>>(TlsError::TOO_LONG);
 		}
-		let parsed = Certificate::parse(data.unwrap());
+		let parsed = Certificate::parse(data as Some);
 		if parsed is Err {
 			return Result<Vec<Certificate>, TlsError>::Err(TlsError::certificate(parsed.error()));
 		}
-		found.push(parsed.unwrap());
+		found.push(parsed as Ok);
 	}
 	if found.len == 0 {
 		return refuse<Vec<Certificate>>(TlsError::NO_CERTIFICATE);
@@ -175,7 +175,7 @@ fn signature_holds(leaf: &Certificate, body: str, transcript: &Digest) -> Result
 	if scheme is None || signature is None || !cursor.done() {
 		return refuse<()>(TlsError::MALFORMED);
 	}
-	let algorithm = Algorithm::of_scheme(scheme.unwrap());
+	let algorithm = Algorithm::of_scheme(scheme as Some);
 	if algorithm is None {
 		return refuse<()>(TlsError::BAD_PARAMETER);
 	}
@@ -183,7 +183,7 @@ fn signature_holds(leaf: &Certificate, body: str, transcript: &Digest) -> Result
 	content.push_str(CONTEXT);
 	content.push(0);
 	content.push_str(transcript.as_str());
-	if !leaf.key.verify(algorithm.unwrap(), content.as_str(), signature.unwrap()) {
+	if !leaf.key.verify(algorithm as Some, content.as_str(), signature as Some) {
 		return refuse<()>(TlsError::BAD_SIGNATURE);
 	}
 	Result<(), TlsError>::Ok(())
@@ -260,7 +260,7 @@ impl Handshake {
 		if answer is Err {
 			return Result<(), TlsError>::Err(answer.error());
 		}
-		let read = answer.unwrap();
+		let read = answer as Ok;
 		if read is Retry {
 			if self.stage == Self::RETRIED {
 				return refuse<()>(TlsError::UNEXPECTED);
@@ -327,7 +327,7 @@ impl Handshake {
 				return refuse<()>(TlsError::MALFORMED);
 			}
 			let kept = String::new();
-			kept.push_str(context.unwrap());
+			kept.push_str(context as Some);
 			self.request = Option(String)::Some(kept);
 			self.transcript.add(message.bytes.as_str());
 			self.stage = Self::REQUESTED;
@@ -340,7 +340,7 @@ impl Handshake {
 		if chain is Err {
 			return Result<(), TlsError>::Err(chain.error());
 		}
-		let presented = chain.unwrap();
+		let presented = chain as Ok;
 		let trusted = verify_chain(&presented, roots, self.host.as_str(), self.now);
 		if trusted is Err {
 			return Result<(), TlsError>::Err(TlsError::certificate(trusted.error()));
@@ -360,7 +360,7 @@ impl Handshake {
 		if leaf is None {
 			return refuse<()>(TlsError::NO_CERTIFICATE);
 		}
-		let holds = signature_holds(leaf.unwrap(), proof.body(), &at_certificate);
+		let holds = signature_holds(leaf as Some, proof.body(), &at_certificate);
 		if holds is Err {
 			return holds;
 		}
@@ -449,7 +449,7 @@ impl<S> Client<S> {
 		if started is Err {
 			return started;
 		}
-		started.unwrap().shaken(roots)
+		(started as Ok).shaken(roots)
 	}
 
 	method shaken(roots: &Roots) -> Result<Client<S>, TlsError> {
@@ -482,7 +482,7 @@ impl<S> Client<S> {
 				}
 				let taken = (&mut self.handshake as Some).take(
 					&mut self.records,
-					next.unwrap(),
+					next as Ok,
 					roots,
 				);
 				if taken is Err {
@@ -520,7 +520,7 @@ impl<S> Client<S> {
 				}
 				return Result<bool, TlsError>::Err(error);
 			}
-			let record = next.unwrap();
+			let record = next as Ok;
 			if record.kind == APPLICATION_DATA && record.body.len() != 0 {
 				self.plain = record.body;
 				self.taken = 0;
@@ -561,11 +561,11 @@ impl<S> Client<S> {
 	mut method& after_handshake() -> Result<(), TlsError> {
 		let taken = self.records.take_message();
 		while taken is Some {
-			let message = taken.unwrap();
+			let message = taken as Some;
 			if message is Err {
 				return Result<(), TlsError>::Err(message.error());
 			}
-			let whole = message.unwrap();
+			let whole = message as Ok;
 			if whole.kind == 24 {
 				let body = whole.body();
 				if body.len != 1 || body.data[0] > 1 || !self.records.between_messages() {
@@ -653,7 +653,7 @@ impl<S> Read for Client<S> {
 				}
 				return self.failed(error);
 			}
-			if !more.unwrap() {
+			if !(more as Ok) {
 				return Result<usize, IoError>::Ok(0);
 			}
 		}

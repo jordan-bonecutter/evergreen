@@ -65,7 +65,7 @@ impl Library {
 	}
 
 	method& resolve_loose(module: usize, word: str) -> Option<usize> {
-		let path = self.tree.modules.try_index(module).unwrap().path;
+		let path = self.tree.modules.try_index(module).or_panic().path;
 		let local = self.names.find(path, word);
 		if local is Some {
 			return local;
@@ -83,7 +83,7 @@ impl Library {
 		if at is None {
 			return "";
 		}
-		for file in self.tree.modules.try_index(at.unwrap()).unwrap().files.iter() {
+		for file in self.tree.modules.try_index(at as Some).or_panic().files.iter() {
 			if file.path == path {
 				return "src/{source_page_of(module, file.part)}#{leaf(path, 47)}";
 			}
@@ -93,7 +93,7 @@ impl Library {
 
 	method& href(at: usize) -> String {
 		let target = self.names.target(at);
-		"{page_of(self.tree.modules.try_index(target.module).unwrap().path)}#{target.anchor}"
+		"{page_of(self.tree.modules.try_index(target.module).or_panic().path)}#{target.anchor}"
 	}
 }
 
@@ -107,24 +107,24 @@ fn place_impl(
 	let owner = typed(names, resolve(tree, names, place, declaration.type_name()), false);
 	let named_trait = declaration.trait_name();
 	let implemented = if named_trait is Some {
-		typed(names, resolve(tree, names, place, named_trait.unwrap()), true)
+		typed(names, resolve(tree, names, place, named_trait as Some), true)
 	} else {
 		Option<usize>::None()
 	};
-	let home = if owner is Some { names.target(owner.unwrap()).module } else { place.module };
+	let home = if owner is Some { names.target(owner as Some).module } else { place.module };
 	let owner_name = if owner is Some {
-		names.target(owner.unwrap()).name
+		names.target(owner as Some).name
 	} else {
 		declaration.type_name()
 	};
-	let home_path = tree.modules.try_index(home).unwrap().path;
+	let home_path = tree.modules.try_index(home).or_panic().path;
 	let file = tree.modules
 		.try_index(place.module)
-		.unwrap().files
+		.or_panic().files
 		.try_index(place.file)
-		.unwrap().path;
+		.or_panic().path;
 	let anchor = if named_trait is Some {
-		let wanted = "{owner_name}.{named_trait.unwrap()}".leak().as_str();
+		let wanted = "{owner_name}.{named_trait as Some}".leak().as_str();
 		let at = names.add(
 			home_path,
 			Target {
@@ -132,7 +132,7 @@ fn place_impl(
 				path: file,
 				line: declaration.line,
 				anchor: wanted,
-				name: "{owner_name}::{named_trait.unwrap()}".leak().as_str(),
+				name: "{owner_name}::{named_trait as Some}".leak().as_str(),
 				kind: Kind::Impl(),
 			},
 		);
@@ -170,7 +170,7 @@ fn typed(names: &Names, found: Option<usize>, wants_trait: bool) -> Option<usize
 	if found is None {
 		return found;
 	}
-	let kind = names.target(found.unwrap()).kind;
+	let kind = names.target(found as Some).kind;
 	if (wants_trait && kind is Trait) || (!wants_trait && kind is Type) {
 		return found;
 	}
@@ -178,12 +178,12 @@ fn typed(names: &Names, found: Option<usize>, wants_trait: bool) -> Option<usize
 }
 
 fn resolve(tree: &Tree, names: &Names, place: Place, word: str) -> Option<usize> {
-	let module = tree.modules.try_index(place.module).unwrap();
+	let module = tree.modules.try_index(place.module).or_panic();
 	let local = names.find(module.path, word);
 	if local is Some {
 		return local;
 	}
-	let used = through_uses(tree, names, &module.files.try_index(place.file).unwrap().uses, word);
+	let used = through_uses(tree, names, &module.files.try_index(place.file).or_panic().uses, word);
 	if used is Some {
 		return used;
 	}
@@ -212,7 +212,7 @@ fn through(tree: &Tree, names: &Names, prefix: str, word: str) -> Option<usize> 
 		return Option<usize>::None();
 	}
 	let found = names.find(outer, word);
-	if found is Some && stem_of(names.target(found.unwrap()).path) == last_segment(prefix) {
+	if found is Some && stem_of(names.target(found as Some).path) == last_segment(prefix) {
 		return found;
 	}
 	Option<usize>::None()

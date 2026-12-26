@@ -143,7 +143,7 @@ fn fitted(evaluator: &mut Evaluator, value: Option(Integer128), at: usize) -> Va
 	if value is None {
 		return evaluator.error(at, "this number does not fit: {Integer128::RANGE}");
 	}
-	Value::integer(value.unwrap())
+	Value::integer(value as Some)
 }
 
 fn kept(evaluator: &mut Evaluator, value: Integer128, at: usize) -> Value {
@@ -164,19 +164,19 @@ fn unknown(evaluator: &Evaluator, value: Value) -> bool {
 	}
 	let span = if value.kind == Value::LIST { value.span() } else { Span { start: 0, count: 0 } };
 	for i in 0..span.count {
-		if unknown(evaluator, *evaluator.values.try_index(span.start + i).unwrap()) {
+		if unknown(evaluator, *evaluator.values.try_index(span.start + i).or_panic()) {
 			return true;
 		}
 	}
 	let fields = if value.kind == Value::STRUCT {
-		evaluator.tree.count(evaluator.types.all.try_index(value.instance_of().of).unwrap().body)
+		evaluator.tree.count(evaluator.types.all.try_index(value.instance_of().of).or_panic().body)
 	} else {
 		0
 	};
 	for i in 0..fields {
 		if unknown(
 			evaluator,
-			*evaluator.values.try_index(value.instance_of().fields + i).unwrap(),
+			*evaluator.values.try_index(value.instance_of().fields + i).or_panic(),
 		) {
 			return true;
 		}
@@ -227,8 +227,8 @@ fn same_run(evaluator: &mut Evaluator, left: usize, right: usize, count: usize, 
 	for i in 0..count {
 		if !same(
 			evaluator,
-			*evaluator.values.try_index(left + i).unwrap(),
-			*evaluator.values.try_index(right + i).unwrap(),
+			*evaluator.values.try_index(left + i).or_panic(),
+			*evaluator.values.try_index(right + i).or_panic(),
 			at,
 		) {
 			return false;
@@ -239,8 +239,8 @@ fn same_run(evaluator: &mut Evaluator, left: usize, right: usize, count: usize, 
 
 fn less(evaluator: &Evaluator, left: Span, right: Span) -> bool {
 	for i in 0..usize::min(left.count, right.count) {
-		let a = evaluator.values.try_index(left.start + i).unwrap().number().low;
-		let b = evaluator.values.try_index(right.start + i).unwrap().number().low;
+		let a = evaluator.values.try_index(left.start + i).or_panic().number().low;
+		let b = evaluator.values.try_index(right.start + i).or_panic().number().low;
 		if a != b {
 			return a < b;
 		}
@@ -255,11 +255,11 @@ fn concat(evaluator: &mut Evaluator, left: Span, right: Span) -> Value {
 	}
 	if left.start + left.count != end {
 		for i in 0..left.count {
-			evaluator.values.push(*evaluator.values.try_index(left.start + i).unwrap());
+			evaluator.values.push(*evaluator.values.try_index(left.start + i).or_panic());
 		}
 	}
 	for i in 0..right.count {
-		evaluator.values.push(*evaluator.values.try_index(right.start + i).unwrap());
+		evaluator.values.push(*evaluator.values.try_index(right.start + i).or_panic());
 	}
 	Value::list(evaluator.values.len - left.count - right.count, left.count + right.count)
 }

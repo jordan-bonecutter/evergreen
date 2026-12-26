@@ -92,7 +92,7 @@ impl Kernel {
 		if order.child >= self.users.len {
 			return Reply::Not(Fault::BadUser());
 		}
-		let child = self.users.try_index(order.child).unwrap();
+		let child = self.users.try_index(order.child) as Some;
 		if child.parent != user {
 			return Reply::Not(Fault::Refused());
 		}
@@ -104,7 +104,7 @@ impl Kernel {
 		if order.child >= self.users.len {
 			return Reply::Not(Fault::BadUser());
 		}
-		let child = self.users.try_index(order.child).unwrap();
+		let child = self.users.try_index(order.child) as Some;
 		if child.parent != user {
 			return Reply::Not(Fault::Refused());
 		}
@@ -116,7 +116,7 @@ impl Kernel {
 		let found = self.walk(path.as_str());
 		let node = Node::File(0);
 		if found is Some {
-			node = found.unwrap();
+			node = found as Some;
 		} else {
 			if !make {
 				return Reply::Not(Fault::Missing());
@@ -125,17 +125,17 @@ impl Kernel {
 			if created is None {
 				return Reply::Not(Fault::Missing());
 			}
-			node = created.unwrap();
+			node = created as Some;
 		}
 		if node is Dir {
 			return Reply::Not(Fault::NotAFile());
 		}
-		let who = self.users.try_index(user).unwrap();
+		let who = self.users.try_index(user).or_panic();
 		let slot: usize = 0;
 		let open = Option<OpenFile>::Some(OpenFile { node: node, at: 0 });
 		while slot < who.files.len {
-			if who.files.try_index(slot).unwrap() is None {
-				*who.files.try_index(slot).unwrap() = open;
+			if (who.files.try_index(slot) as Some) is None {
+				*(who.files.try_index(slot) as Some) = open;
 				return Reply::Did(slot);
 			}
 			slot += 1;
@@ -145,21 +145,21 @@ impl Kernel {
 	}
 
 	method& handle(user: usize, fd: usize) -> Option<OpenFile> {
-		let who = self.users.try_index(user).unwrap();
+		let who = self.users.try_index(user).or_panic();
 		let held = who.files.try_index(fd);
 		if held is None {
 			return Option<OpenFile>::None();
 		}
-		*held.unwrap()
+		*(held as Some)
 	}
 
 	mut method& closed(user: usize, fd: usize) -> Reply {
-		let who = self.users.try_index(user).unwrap();
+		let who = self.users.try_index(user).or_panic();
 		let held = who.files.try_index(fd);
-		if held is None || held.unwrap() is None {
+		if held is None || (held as Some) is None {
 			return Reply::Not(Fault::BadDescriptor());
 		}
-		*who.files.try_index(fd).unwrap() = Option<OpenFile>::None();
+		*(who.files.try_index(fd) as Some) = Option<OpenFile>::None();
 		Reply::Did(0)
 	}
 
@@ -168,10 +168,10 @@ impl Kernel {
 		if open is None {
 			return Reply::Not(Fault::BadDescriptor());
 		}
-		let moved = open.unwrap();
+		let moved = open as Some;
 		moved.at = to;
-		let who = self.users.try_index(user).unwrap();
-		*who.files.try_index(fd).unwrap() = Option<OpenFile>::Some(moved);
+		let who = self.users.try_index(user).or_panic();
+		*who.files.try_index(fd).or_panic() = Option<OpenFile>::Some(moved);
 		Reply::Did(to)
 	}
 
@@ -180,11 +180,11 @@ impl Kernel {
 		if open is None {
 			return Reply::Not(Fault::BadDescriptor());
 		}
-		let node = open.unwrap().node;
+		let node = (open as Some).node;
 		if !(node is File) {
 			return Reply::Not(Fault::NotAFile());
 		}
-		let body = self.bodies.try_index(node as File).unwrap();
+		let body = self.bodies.try_index(node as File).or_panic();
 		Reply::Did(body.bytes.len)
 	}
 
@@ -193,11 +193,11 @@ impl Kernel {
 		if open is None {
 			return Reply::Not(Fault::BadDescriptor());
 		}
-		let node = open.unwrap().node;
+		let node = (open as Some).node;
 		if !(node is File) {
 			return Reply::Not(Fault::NotAFile());
 		}
-		let body = self.bodies.try_index(node as File).unwrap();
+		let body = self.bodies.try_index(node as File).or_panic();
 		while body.bytes.len < len {
 			body.bytes.push(0);
 		}
@@ -212,20 +212,20 @@ impl Kernel {
 		if open is None {
 			return Reply::Not(Fault::BadDescriptor());
 		}
-		let moved = open.unwrap();
+		let moved = open as Some;
 		if !(moved.node is File) {
 			return Reply::Not(Fault::NotAFile());
 		}
-		let body = self.bodies.try_index(moved.node as File).unwrap();
+		let body = self.bodies.try_index(moved.node as File).or_panic();
 		let text = String::new();
 		let got: usize = 0;
 		while got < count && moved.at + got < body.bytes.len {
-			text.push(*body.bytes.try_index(moved.at + got).unwrap());
+			text.push(*body.bytes.try_index(moved.at + got).or_panic());
 			got += 1;
 		}
 		moved.at += got;
-		let who = self.users.try_index(user).unwrap();
-		*who.files.try_index(fd).unwrap() = Option<OpenFile>::Some(moved);
+		let who = self.users.try_index(user).or_panic();
+		*who.files.try_index(fd).or_panic() = Option<OpenFile>::Some(moved);
 		Reply::Text(text)
 	}
 
@@ -234,22 +234,22 @@ impl Kernel {
 		if open is None {
 			return Reply::Not(Fault::BadDescriptor());
 		}
-		let moved = open.unwrap();
+		let moved = open as Some;
 		if !(moved.node is File) {
 			return Reply::Not(Fault::NotAFile());
 		}
-		let body = self.bodies.try_index(moved.node as File).unwrap();
+		let body = self.bodies.try_index(moved.node as File).or_panic();
 		let text = data.as_str();
 		for i in 0..text.len {
 			let at = moved.at + i;
 			while body.bytes.len <= at {
 				body.bytes.push(0);
 			}
-			*body.bytes.try_index(at).unwrap() = text.data[i];
+			*(body.bytes.try_index(at) as Some) = text.data[i];
 		}
 		moved.at += text.len;
-		let who = self.users.try_index(user).unwrap();
-		*who.files.try_index(fd).unwrap() = Option<OpenFile>::Some(moved);
+		let who = self.users.try_index(user).or_panic();
+		*who.files.try_index(fd).or_panic() = Option<OpenFile>::Some(moved);
 		Reply::Did(text.len)
 	}
 
@@ -265,9 +265,9 @@ impl Kernel {
 	}
 
 	method& looked(room: usize, name: str) -> Option<Node> {
-		let entries = self.rooms.try_index(room).unwrap();
+		let entries = self.rooms.try_index(room).or_panic();
 		for i in 0..entries.len {
-			let entry = entries.try_index(i).unwrap();
+			let entry = entries.try_index(i) as Some;
 			if entry.name.as_str().eq(name) {
 				return Option<Node>::Some(entry.node);
 			}
@@ -297,7 +297,7 @@ impl Kernel {
 					if found is None {
 						return Option<Node>::None();
 					}
-					here = found.unwrap();
+					here = found as Some;
 				}
 				from = at + 1;
 			}
@@ -320,7 +320,7 @@ impl Kernel {
 			return Option<Node>::None();
 		}
 		let parent = self.walk(str { data: &path.data[0..cut] as &const array_head(u8), len: cut });
-		if parent is None || !(parent.unwrap() is Dir) {
+		if parent is None || !((parent as Some) is Dir) {
 			return Option<Node>::None();
 		}
 		let name = str {
@@ -330,7 +330,7 @@ impl Kernel {
 		if name.len == 0 {
 			return Option<Node>::None();
 		}
-		let room = parent.unwrap() as Dir;
+		let room = (parent as Some) as Dir;
 		if self.looked(room, name) is Some {
 			return Option<Node>::None();
 		}
@@ -344,7 +344,7 @@ impl Kernel {
 		}
 		let owned = String::new();
 		owned.push_str(name);
-		self.rooms.try_index(room).unwrap().push(Entry { name: owned, node: node });
+		self.rooms.try_index(room).or_panic().push(Entry { name: owned, node: node });
 		Option<Node>::Some(node)
 	}
 	mut method& make_lane() -> usize {
@@ -356,7 +356,11 @@ impl Kernel {
 		self.answers.push(Option<Reply>::None());
 		let seq = self.answers.len - 1;
 		if lane < self.lanes.len {
-			self.lanes.try_index(lane).unwrap().push(Envelope { user: user, seq: seq, call: call });
+			(self.lanes.try_index(lane) as Some).push(Envelope {
+				user: user,
+				seq: seq,
+				call: call,
+			});
 		}
 		seq
 	}
@@ -365,12 +369,12 @@ impl Kernel {
 		if lane >= self.lanes.len {
 			return Option<Envelope>::None();
 		}
-		self.lanes.try_index(lane).unwrap().pop()
+		(self.lanes.try_index(lane) as Some).pop()
 	}
 
 	mut method& serve_answer(seq: usize, reply: Reply) {
 		if seq < self.answers.len {
-			*self.answers.try_index(seq).unwrap() = Option<Reply>::Some(reply);
+			*(self.answers.try_index(seq) as Some) = Option<Reply>::Some(reply);
 		}
 	}
 
@@ -378,7 +382,7 @@ impl Kernel {
 		if seq >= self.answers.len {
 			return Option<Reply>::None();
 		}
-		replace(Option<Reply>)(self.answers.try_index(seq).unwrap(), Option<Reply>::None())
+		replace(Option<Reply>)(self.answers.try_index(seq) as Some, Option<Reply>::None())
 	}
 
 	method& routed_path(user: usize, path: str) -> Option<Route> {
@@ -391,9 +395,9 @@ impl Kernel {
 			if who >= self.users.len {
 				return Option<Route>::None();
 			}
-			let one = self.users.try_index(who).unwrap();
+			let one = self.users.try_index(who) as Some;
 			for m in 0..one.mounts.len {
-				let mount = one.mounts.try_index(m).unwrap();
+				let mount = one.mounts.try_index(m) as Some;
 				let at = mount.at.as_str();
 				if at.len <= path.len && (!found || at.len > best_len) {
 					let same = true;
@@ -440,9 +444,9 @@ impl Kernel {
 		if user >= self.users.len {
 			return Dispatch::Done(Reply::Not(Fault::BadUser()));
 		}
-		let layered = self.users.try_index(user).unwrap().layer;
+		let layered = (self.users.try_index(user) as Some).layer;
 		if layered is Some {
-			let lane = layered.unwrap();
+			let lane = layered as Some;
 			let seq = self.post(lane, user, call);
 			return Dispatch::Posted(Posting { seq: seq, adopt: Option<usize>::None() });
 		}
@@ -466,7 +470,7 @@ impl Kernel {
 		if away is None {
 			return Dispatch::Done(self.opened(user, opening.path, opening.make));
 		}
-		let route = away.unwrap();
+		let route = away as Some;
 		let seq = self.post(
 			route.lane,
 			user,
@@ -480,7 +484,7 @@ impl Kernel {
 		if away is None {
 			return Dispatch::Done(self.made(user, making.path, making.directory));
 		}
-		let route = away.unwrap();
+		let route = away as Some;
 		let seq = self.post(
 			route.lane,
 			user,
@@ -494,14 +498,14 @@ impl Kernel {
 		if open is None {
 			return Dispatch::Done(Reply::Not(Fault::BadDescriptor()));
 		}
-		let node = open.unwrap().node;
+		let node = (open as Some).node;
 		if !(node is Away) {
 			return Dispatch::Done(self.native(user, call));
 		}
 		let remote = node as Away;
 		if closing {
-			let who = self.users.try_index(user).unwrap();
-			*who.files.try_index(fd).unwrap() = Option<OpenFile>::None();
+			let who = self.users.try_index(user).or_panic();
+			*who.files.try_index(fd).or_panic() = Option<OpenFile>::None();
 		}
 		let sent = self.refit(call, remote.fd);
 		let seq = self.post(remote.lane, user, sent);
@@ -528,7 +532,7 @@ impl Kernel {
 		if user >= self.users.len {
 			return Reply::Not(Fault::BadUser());
 		}
-		let who = self.users.try_index(user).unwrap();
+		let who = self.users.try_index(user) as Some;
 		let open = Option<OpenFile>::Some(OpenFile {
 			node: Node::Away(Remote { lane: lane, fd: remote_fd }),
 			at: 0,

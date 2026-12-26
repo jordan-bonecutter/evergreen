@@ -90,7 +90,7 @@ impl Parser {
 		if self.repeat() is Some {
 			self.fail(NESTED_REPEAT);
 		}
-		Node::repeated(repeat.unwrap(), body)
+		Node::repeated(repeat as Some, body)
 	}
 
 	mut method& repeat() -> Option(Repeat) {
@@ -108,7 +108,7 @@ impl Parser {
 		if repeat is None || !self.takes('?') {
 			return repeat;
 		}
-		let eager = repeat.unwrap();
+		let eager = repeat as Some;
 		Option(Repeat)::Some(Repeat { min: eager.min, more: eager.more, greedy: false })
 	}
 
@@ -136,18 +136,18 @@ impl Parser {
 		}
 		if endless {
 			return Option(Repeat)::Some(Repeat {
-				min: min.unwrap(),
+				min: min as Some,
 				more: Option(usize)::None(),
 				greedy: true,
 			});
 		}
-		if max.unwrap() < min.unwrap() {
+		if (max as Some) < (min as Some) {
 			self.fail(BAD_REPEAT);
 			return Option(Repeat)::None();
 		}
 		Option(Repeat)::Some(Repeat {
-			min: min.unwrap(),
-			more: Option(usize)::Some(max.unwrap() - min.unwrap()),
+			min: min as Some,
+			more: Option(usize)::Some((max as Some) - (min as Some)),
 			greedy: true,
 		})
 	}
@@ -230,7 +230,7 @@ impl Parser {
 		if group is None {
 			return body;
 		}
-		Node::capture(group.unwrap(), body)
+		Node::capture(group as Some, body)
 	}
 
 	mut method& escape() -> Node {
@@ -242,7 +242,7 @@ impl Parser {
 		self.at += 1;
 		let set = named_set(byte);
 		if set is Some {
-			return Node::class(set.unwrap());
+			return Node::class(set as Some);
 		}
 		if byte == 'b' {
 			return Node::look(Look { kind: WORD_EDGE });
@@ -260,7 +260,7 @@ impl Parser {
 		if literal is None {
 			return Node::empty();
 		}
-		Node::literal(literal.unwrap())
+		Node::literal(literal as Some)
 	}
 
 	mut method& escaped(byte: u8) -> Option(u8) {
@@ -282,7 +282,7 @@ impl Parser {
 			self.fail(BAD_ESCAPE);
 			return Option(u8)::None();
 		}
-		Option(u8)::Some((high.unwrap() << 4) | low.unwrap())
+		Option(u8)::Some(((high as Some) << 4) | (low as Some))
 	}
 
 	mut method& hex() -> Option(u8) {
@@ -291,7 +291,7 @@ impl Parser {
 			return Option(u8)::None();
 		}
 		self.at += 1;
-		hex_value(digit.unwrap())
+		hex_value(digit as Some)
 	}
 
 	mut method& class() -> Node {
@@ -314,17 +314,17 @@ impl Parser {
 			return;
 		}
 		let after = self.byte_at(self.at + 1);
-		if !self.sees('-') || after is None || after.unwrap() == ']' {
-			set.add(low.unwrap(), low.unwrap());
+		if !self.sees('-') || after is None || (after as Some) == ']' {
+			set.add(low as Some, low as Some);
 			return;
 		}
 		self.at += 1;
 		let high = self.class_byte(set);
-		if high is None || high.unwrap() < low.unwrap() {
+		if high is None || (high as Some) < (low as Some) {
 			self.fail(BAD_RANGE);
 			return;
 		}
-		set.add(low.unwrap(), high.unwrap());
+		set.add(low as Some, high as Some);
 	}
 
 	mut method& class_byte(set: &mut ByteSet) -> Option(u8) {
@@ -333,14 +333,14 @@ impl Parser {
 			return byte;
 		}
 		self.at += 1;
-		if byte.unwrap() >= 0x80 {
+		if (byte as Some) >= 0x80 {
 			self.fail(NOT_ASCII);
 			return Option(u8)::None();
 		}
-		if byte.unwrap() == '[' && self.sees(':') && self.named_class(set) {
+		if (byte as Some) == '[' && self.sees(':') && self.named_class(set) {
 			return Option(u8)::None();
 		}
-		if byte.unwrap() != '\\' {
+		if (byte as Some) != '\\' {
 			return byte;
 		}
 		let escaped = self.byte_at(self.at);
@@ -349,12 +349,12 @@ impl Parser {
 			return escaped;
 		}
 		self.at += 1;
-		let named = named_set(escaped.unwrap());
+		let named = named_set(escaped as Some);
 		if named is Some {
-			set.include(&named.unwrap());
+			set.include(&(named as Some));
 			return Option(u8)::None();
 		}
-		self.escaped(escaped.unwrap())
+		self.escaped(escaped as Some)
 	}
 
 	mut method& named_class(set: &mut ByteSet) -> bool {
@@ -366,15 +366,15 @@ impl Parser {
 		if end is None {
 			return false;
 		}
-		let name = rest.slice(0, end.unwrap());
+		let name = rest.slice(0, end as Some);
 		let negated = name.starts_with("^");
 		let named = ByteSet::posix(if negated { name.after(1) } else { name });
 		if named is None {
 			self.fail(NAMED_CLASS);
 			return true;
 		}
-		self.at += end.unwrap() + 3;
-		set.include(&(if negated { named.unwrap().inverted() } else { named.unwrap() }));
+		self.at += (end as Some) + 3;
+		set.include(&(if negated { (named as Some).inverted() } else { named as Some }));
 		true
 	}
 }

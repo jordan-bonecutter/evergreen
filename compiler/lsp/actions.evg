@@ -34,9 +34,9 @@ impl Actions {
 		if text.find_str("`as` does not convert numbers: write `") is Some {
 			self.converted(text, at, diagnostic);
 		} else if text.starts_with("there is no `") && text.ends_with("` in scope") {
-			self.imported(text.try_slice(13, text.len - 10).unwrap(), diagnostic);
+			self.imported(text.try_slice(13, text.len - 10).or_panic(), diagnostic);
 		} else if text.starts_with("`&const T` is a type")
-			&& self.finder.live.try_after(at).unwrap().starts_with("&const ")
+			&& self.finder.live.try_after(at).or_panic().starts_with("&const ")
 		{
 			self.replaced("Borrow with `&`", at, at + 7, "&", diagnostic);
 		} else if text.starts_with("expected `") {
@@ -45,13 +45,13 @@ impl Actions {
 	}
 
 	mut method& converted(message: str, at: usize, diagnostic: Json) {
-		let opening = message.find_str("write `").unwrap() + 7;
-		let rest = message.try_after(opening).unwrap();
+		let opening = message.find_str("write `").or_panic() + 7;
+		let rest = message.try_after(opening).or_panic();
 		let close = rest.find('`');
-		if close is None || !self.finder.live.try_after(at).unwrap().starts_with("as ") {
+		if close is None || !self.finder.live.try_after(at).or_panic().starts_with("as ") {
 			return;
 		}
-		let method = rest.try_slice(0, close.unwrap()).unwrap();
+		let method = rest.try_slice(0, close as Some).or_panic();
 		let from = at;
 		while from > 0 && is_space(self.finder.live[from - 1]) {
 			from -= 1;
@@ -66,24 +66,24 @@ impl Actions {
 	}
 
 	mut method& lent(message: str, at: usize, diagnostic: Json) {
-		let parts = message.try_after(10).unwrap().cut('`');
-		if parts is None || !parts.unwrap().after.starts_with(", found `") {
+		let parts = message.try_after(10).or_panic().cut('`');
+		if parts is None || !(parts as Some).after.starts_with(", found `") {
 			return;
 		}
-		let wanted = parts.unwrap().before;
-		let found = parts.unwrap().after.try_after(9).unwrap();
+		let wanted = (parts as Some).before;
+		let found = (parts as Some).after.try_after(9).or_panic();
 		let end = found.find('`');
 		if end is None {
 			return;
 		}
-		let given = found.try_slice(0, end.unwrap()).unwrap();
-		if wanted.starts_with("&mut ") && wanted.try_after(5).unwrap() == given {
+		let given = found.try_slice(0, end as Some).or_panic();
+		if wanted.starts_with("&mut ") && wanted.try_after(5).or_panic() == given {
 			self.replaced("Borrow with `&mut`", at, at, "&mut ", diagnostic);
-		} else if wanted.starts_with("&") && wanted.try_after(1).unwrap() == given {
+		} else if wanted.starts_with("&") && wanted.try_after(1).or_panic() == given {
 			self.replaced("Borrow with `&`", at, at, "&", diagnostic);
 		} else if given.starts_with("&")
-			&& (given.try_after(1).unwrap() == wanted
-				|| given.starts_with("&mut ") && given.try_after(5).unwrap() == wanted)
+			&& (given.try_after(1).or_panic() == wanted
+				|| given.starts_with("&mut ") && given.try_after(5).or_panic() == wanted)
 		{
 			self.replaced("Read through the reference with `*`", at, at, "*", diagnostic);
 		} else if message.find_str("this function writes no result type") is Some {
@@ -99,10 +99,10 @@ impl Actions {
 		let body = *self.finder.evaluator.tree.nodes
 			.try_index(
 				self.finder.evaluator.tree.declarations
-					.try_index(declaration.unwrap())
-					.unwrap().body
+					.try_index(declaration as Some)
+					.or_panic().body
 			)
-			.unwrap();
+			.or_panic();
 		if body.kind != BLOCK || body.at < self.finder.source.start {
 			return;
 		}
@@ -149,7 +149,7 @@ impl Actions {
 	mut method& extracted(from: usize, to: usize) {
 		if to <= from
 			|| to > self.finder.live.len
-			|| self.finder.live.try_slice(from, to).unwrap().find('\n') is Some
+			|| self.finder.live.try_slice(from, to).or_panic().find('\n') is Some
 		{
 			return;
 		}
@@ -160,8 +160,8 @@ impl Actions {
 		{
 			indent -= 1;
 		}
-		let spaces = self.finder.live.try_slice(indent, statement).unwrap();
-		let chosen = self.finder.live.try_slice(from, to).unwrap().trim();
+		let spaces = self.finder.live.try_slice(indent, statement).or_panic();
+		let chosen = self.finder.live.try_slice(from, to).or_panic().trim();
 		let edits = Vec(String)::new();
 		edits.push(
 			edit(
@@ -222,13 +222,13 @@ fn statement_start(text: str, from: usize) -> usize {
 fn declares(text: str, name: str) -> bool {
 	for line in text.lines() {
 		let rest = if line.starts_with("fn ") {
-			line.try_after(3).unwrap()
+			line.try_after(3).or_panic()
 		} else if line.starts_with("ideal fn ") {
-			line.try_after(9).unwrap()
+			line.try_after(9).or_panic()
 		} else if line.starts_with("type ") {
-			line.try_after(5).unwrap()
+			line.try_after(5).or_panic()
 		} else if line.starts_with("const ") {
-			line.try_after(6).unwrap()
+			line.try_after(6).or_panic()
 		} else {
 			""
 		};
@@ -241,9 +241,9 @@ fn declares(text: str, name: str) -> bool {
 
 fn module_path(path: str, home: str, program: str) -> String {
 	let relative = if path.starts_with(program) && program.len != 0 {
-		path.try_after(program.len + 1).unwrap()
+		path.try_after(program.len + 1).or_panic()
 	} else if path.starts_with(home) {
-		path.try_after(home.len + 1).unwrap()
+		path.try_after(home.len + 1).or_panic()
 	} else {
 		""
 	};
@@ -251,7 +251,7 @@ fn module_path(path: str, home: str, program: str) -> String {
 	if relative.len < 4 || !relative.ends_with(".evg") {
 		return named;
 	}
-	let stem = relative.try_slice(0, relative.len - 4).unwrap();
+	let stem = relative.try_slice(0, relative.len - 4).or_panic();
 	if stem.starts_with("machines/")
 		|| stem.starts_with("platforms/")
 		|| stem.starts_with("core/")
@@ -276,7 +276,7 @@ fn import_offset(text: str) -> usize {
 		while end < text.len && text[end] != '\n' {
 			end += 1;
 		}
-		if text.try_slice(at, end).unwrap().starts_with("use ") {
+		if text.try_slice(at, end).or_panic().starts_with("use ") {
 			last = usize::min(end + 1, text.len);
 		}
 		at = end + 1;

@@ -80,8 +80,8 @@ impl Picture {
 		}
 		let single = scan.parts.len == 1;
 		let first = *self.frame.components
-			.try_index(scan.parts.try_index(0).unwrap().component)
-			.unwrap();
+			.try_index(scan.parts.try_index(0).or_panic().component)
+			.or_panic();
 		let columns = if single { self.frame.block_columns(first) } else { self.frame.columns() };
 		let rows = if single { self.frame.block_rows(first) } else { self.frame.rows() };
 		let units = columns * rows;
@@ -97,8 +97,8 @@ impl Picture {
 		}
 		for at in 0..scan.parts.len {
 			let index = scan.parts[at].component;
-			let component = *self.frame.components.try_index(index).unwrap();
-			let plane = self.planes.try_index(index).unwrap();
+			let component = *self.frame.components.try_index(index).or_panic();
+			let plane = self.planes.try_index(index).or_panic();
 			let height = if streaming {
 				component.down * 8
 			} else {
@@ -161,8 +161,8 @@ impl Picture {
 	) -> bool {
 		let single = scan.parts.len == 1;
 		for at in 0..scan.parts.len {
-			let part = scan.parts.try_index(at).unwrap();
-			let component = *self.frame.components.try_index(part.component).unwrap();
+			let part = scan.parts.try_index(at) as Some;
+			let component = *self.frame.components.try_index(part.component).or_panic();
 			let across: usize = if single { 1 } else { component.across };
 			let down: usize = if single { 1 } else { component.down };
 			for dy in 0..down {
@@ -172,16 +172,16 @@ impl Picture {
 						&part.dc,
 						&part.ac,
 						&part.quant,
-						predictions.try_index(at).unwrap(),
+						predictions.try_index(at).or_panic(),
 						coefficients,
 					);
 					if end is None {
 						return false;
 					}
-					let plane = self.planes.try_index(part.component).unwrap();
+					let plane = self.planes.try_index(part.component).or_panic();
 					idct(
 						coefficients,
-						end.unwrap(),
+						end as Some,
 						&mut plane.samples,
 						((row * down + dy) * plane.width + column * across + dx) * 8,
 						plane.width,
@@ -195,8 +195,8 @@ impl Picture {
 	mut method& refine(scan: &Scan, data: str, restart: usize) -> bool {
 		let single = scan.parts.len == 1;
 		let first = *self.frame.components
-			.try_index(scan.parts.try_index(0).unwrap().component)
-			.unwrap();
+			.try_index(scan.parts.try_index(0).or_panic().component)
+			.or_panic();
 		let columns = if single { self.frame.block_columns(first) } else { self.frame.columns() };
 		let rows = if single { self.frame.block_rows(first) } else { self.frame.rows() };
 		let units = columns * rows;
@@ -204,7 +204,7 @@ impl Picture {
 			return false;
 		}
 		for at in 0..scan.parts.len {
-			let part = scan.parts.try_index(at).unwrap();
+			let part = scan.parts.try_index(at) as Some;
 			self.spectrum.latch(part.component, part.quant);
 			if self.layered {
 				self.spectrum.mark(part.component, scan.start, scan.end, scan.low);
@@ -225,8 +225,8 @@ impl Picture {
 				run = 0;
 			}
 			for at in 0..scan.parts.len {
-				let part = scan.parts.try_index(at).unwrap();
-				let component = *self.frame.components.try_index(part.component).unwrap();
+				let part = scan.parts.try_index(at) as Some;
+				let component = *self.frame.components.try_index(part.component).or_panic();
 				let across: usize = if single { 1 } else { component.across };
 				let down: usize = if single { 1 } else { component.down };
 				for dy in 0..down {
@@ -240,7 +240,7 @@ impl Picture {
 								row,
 								&mut bits,
 								&part.dc,
-								predictions.try_index(at).unwrap(),
+								predictions.try_index(at) as Some,
 								0,
 							)
 								&& self.spectrum.ac_first(
@@ -287,7 +287,7 @@ impl Picture {
 								row,
 								&mut bits,
 								&part.dc,
-								predictions.try_index(at).unwrap(),
+								predictions.try_index(at) as Some,
 								scan.low,
 							)
 						} else {
@@ -314,7 +314,7 @@ impl Picture {
 		let block: array(i16, 64) = [0; 64];
 		let smoothing = self.smoothing();
 		for index in 0..self.planes.len {
-			let component = *self.frame.components.try_index(index).unwrap();
+			let component = *self.frame.components.try_index(index).or_panic();
 			let columns = self.frame.columns() * component.across;
 			let rows = self.frame.rows() * component.down;
 			let plane = Plane::new(columns * 8, rows * 8);
@@ -332,13 +332,13 @@ impl Picture {
 					);
 				}
 			}
-			*self.planes.try_index(index).unwrap() = plane;
+			*(self.planes.try_index(index) as Some) = plane;
 		}
 	}
 
 	method& row(component: usize, y: usize, origin: usize, into: &mut String) -> str {
-		let sampling = *self.frame.components.try_index(component).unwrap();
-		let plane = self.planes.try_index(component).unwrap();
+		let sampling = *self.frame.components.try_index(component).or_panic();
+		let plane = self.planes.try_index(component).or_panic();
 		let wide = 2 * sampling.across == self.frame.across;
 		let tall = 2 * sampling.down == self.frame.down;
 		let width = (self.frame.width * sampling.across + self.frame.across - 1)
@@ -373,12 +373,12 @@ impl Picture {
 			if self.planes.len == 1 {
 				grey_row(first, &mut image.bytes, y * width, width);
 			} else if halved {
-				let sampling = *self.frame.components.try_index(1).unwrap();
+				let sampling = *self.frame.components.try_index(1).or_panic();
 				let line = y * sampling.down / self.frame.down - origin * 8 * sampling.down;
 				ycc_row_halved(
 					first,
-					self.planes.try_index(1).unwrap().row(line),
-					self.planes.try_index(2).unwrap().row(line),
+					(self.planes.try_index(1) as Some).row(line),
+					(self.planes.try_index(2) as Some).row(line),
 					&mut image.bytes,
 					y * 3 * width,
 					width,
@@ -429,9 +429,9 @@ impl Picture {
 	}
 
 	method& is_halved() -> bool {
-		let luma = *self.frame.components.try_index(0).unwrap();
-		let blue = *self.frame.components.try_index(1).unwrap();
-		let red = *self.frame.components.try_index(2).unwrap();
+		let luma = *self.frame.components.try_index(0).or_panic();
+		let blue = *self.frame.components.try_index(1).or_panic();
+		let red = *self.frame.components.try_index(2).or_panic();
 		luma.across == self.frame.across
 			&& luma.down == self.frame.down
 			&& blue.across * 2 == self.frame.across
@@ -446,7 +446,7 @@ impl Picture {
 		}
 		let useful = false;
 		for index in 0..self.frame.components.len {
-			let component = *self.frame.components.try_index(index).unwrap();
+			let component = *(self.frame.components.try_index(index) as Some);
 			let quant = self.spectrum.quant(index);
 			let known = self.spectrum.known_bits(index);
 			if !self.spectrum.is_latched(index) || known[0] < 0 {
@@ -515,7 +515,7 @@ impl Picture {
 		let block: array(i16, 64) = [0; 64];
 		let smoothing = self.smoothing();
 		for index in 0..self.frame.components.len {
-			let component = *self.frame.components.try_index(index).unwrap();
+			let component = *(self.frame.components.try_index(index) as Some);
 			let columns = self.frame.columns() * component.across;
 			let rows = self.frame.rows() * component.down;
 			let plane = Deep::new(columns * 8, rows * 8);
@@ -533,7 +533,7 @@ impl Picture {
 		if made is None {
 			return made;
 		}
-		let image = made.unwrap();
+		let image = made as Some;
 		let width = self.frame.width;
 		let lines = Vec(Vec(i64))::new();
 		for index in 0..planes.len {
@@ -583,7 +583,7 @@ impl Picture {
 		if !self.is_whole() || made is None {
 			return Option(Image)::None();
 		}
-		let image = made.unwrap();
+		let image = made as Some;
 		self.rows(&mut image, 0, self.frame.height, 0, transform);
 		Option(Image)::Some(image)
 	}

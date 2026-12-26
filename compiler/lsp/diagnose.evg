@@ -24,7 +24,7 @@ fn diagnose(root: &Root, documents: &Documents, spots: &Vec(Location), probe: Op
 	for i in 0..documents.paths.len {
 		evaluator.unsaved.insert(
 			documents.paths[i],
-			documents.texts.try_index(i).unwrap().as_str(),
+			documents.texts.try_index(i).or_panic().as_str(),
 		);
 	}
 	if root.kind == Root::LIBRARY {
@@ -45,14 +45,14 @@ fn diagnose(root: &Root, documents: &Documents, spots: &Vec(Location), probe: Op
 	let lowering = Lowering::new(&mut evaluator);
 	lowering.watch.on = true;
 	let probed: Option(usize) = if probe is Some {
-		enclosing(lowering.evaluator, &probe.unwrap())
+		enclosing(lowering.evaluator, &(probe as Some))
 	} else {
 		Option(usize)::None()
 	};
 	for i in 0..spots.len {
 		let skipped = enclosing(lowering.evaluator, spots.index(i));
-		if skipped is Some && (probed is None || skipped.unwrap() != probed.unwrap()) {
-			lowering.watch.skipped.push(skipped.unwrap());
+		if skipped is Some && (probed is None || (skipped as Some) != probed as Some) {
+			lowering.watch.skipped.push(skipped as Some);
 		}
 	}
 	if root.kind == Root::PROGRAM {
@@ -60,7 +60,7 @@ fn diagnose(root: &Root, documents: &Documents, spots: &Vec(Location), probe: Op
 		lowering.evaluator.preload(program);
 		let main = lowering.evaluator.function_named(program, "main", 0);
 		if main is Some {
-			lowering.start(entered(&mut lowering, main.unwrap()));
+			lowering.start(entered(&mut lowering, main as Some));
 		}
 	}
 	let check = Check::new(&mut lowering);
@@ -68,7 +68,7 @@ fn diagnose(root: &Root, documents: &Documents, spots: &Vec(Location), probe: Op
 	let proofs = Proofs::closed();
 	let verifier = Verifier::new(&mut lowering, &mut check.borrows, &mut proofs);
 	if probe is Some {
-		verifier.probe = absolute(verifier.lowering.evaluator, &probe.unwrap());
+		verifier.probe = absolute(verifier.lowering.evaluator, &(probe as Some));
 		verifier.all();
 		return;
 	}
@@ -81,7 +81,7 @@ fn absolute(evaluator: &Evaluator, spot: &Location) -> usize {
 	if source is None {
 		return 0;
 	}
-	source.unwrap().start + spot.offset_in(source.unwrap().text)
+	(source as Some).start + spot.offset_in((source as Some).text)
 }
 
 fn library_files(root: &Root, documents: &Documents) -> Vec(str) {
@@ -105,18 +105,18 @@ fn enclosing(evaluator: &mut Evaluator, spot: &Location) -> Option(usize) {
 	if source is None {
 		return Option(usize)::None();
 	}
-	let file = source.unwrap();
+	let file = source as Some;
 	let at = file.start + spot.offset_in(file.text);
 	let found = Option(usize)::None();
 	for i in 0..evaluator.tree.declarations.len {
 		let declaration = evaluator.tree.declarations[i];
-		let body = *evaluator.tree.nodes.try_index(declaration.body).unwrap();
+		let body = *evaluator.tree.nodes.try_index(declaration.body).or_panic();
 		let inside = !declaration.ideal
 			&& body.kind == BLOCK
 			&& declaration.at >= file.start
 			&& declaration.at <= at
 			&& at <= block_end(&file, body.at);
-		if inside && (found is None || declaration.at > found.unwrap()) {
+		if inside && (found is None || declaration.at > (found as Some)) {
 			found = Option(usize)::Some(declaration.at);
 		}
 	}

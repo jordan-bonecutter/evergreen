@@ -291,7 +291,7 @@ impl<M> Node<M> {
 		if extra is None {
 			return false;
 		}
-		for handler in extra.unwrap().handlers.iter() {
+		for handler in (extra as Some).handlers.iter() {
 			if wanted.call(handler.0) {
 				return true;
 			}
@@ -388,7 +388,7 @@ impl<M> Node<M> {
 	method& ticking(into: &mut Vec<(usize, M)>) {
 		let extra = self.extra();
 		if extra is Some {
-			for handler in extra.unwrap().handlers.iter() {
+			for handler in (extra as Some).handlers.iter() {
 				let count = match handler.0 {
 					Tick(every) => every.count,
 					_ => 0,
@@ -400,11 +400,11 @@ impl<M> Node<M> {
 		}
 		let inside = self.inside();
 		if inside is Some {
-			inside.unwrap().ticking(into);
+			(inside as Some).ticking(into);
 		}
 		let children = self.children();
 		if children is Some {
-			for child in children.unwrap().iter() {
+			for child in (children as Some).iter() {
 				child.ticking(into);
 			}
 		}
@@ -416,7 +416,7 @@ impl<M> Node<M> {
 		}
 		let extra = self.extra();
 		if extra is Some {
-			for handler in extra.unwrap().handlers.iter() {
+			for handler in (extra as Some).handlers.iter() {
 				if handler.0 is Frame {
 					into.push(handler.1.clone());
 				}
@@ -424,11 +424,11 @@ impl<M> Node<M> {
 		}
 		let inside = self.inside();
 		if inside is Some {
-			inside.unwrap().framed(into);
+			(inside as Some).framed(into);
 		}
 		let children = self.children();
 		if children is Some {
-			for child in children.unwrap().iter() {
+			for child in (children as Some).iter() {
 				child.framed(into);
 			}
 		}
@@ -438,7 +438,7 @@ impl<M> Node<M> {
 fn moving<M: Clone>(node: &const Node<M>) -> bool {
 	let children = node.children();
 	children is Some
-		&& children.unwrap().iter().any(fn(child: &Node<M>) -> bool { child.animates() })
+		&& (children as Some).iter().any(fn(child: &Node<M>) -> bool { child.animates() })
 }
 
 fn mapped<M: Clone, N: Clone, F: Call<M, N>>(node: Node<M>, with: &mut F) -> Node<N> {
@@ -448,7 +448,7 @@ fn mapped<M: Clone, N: Clone, F: Call<M, N>>(node: Node<M>, with: &mut F) -> Nod
 		let inner = Vec<(On, N)>::with_capacity(kept.len);
 		let handler = kept.pop();
 		while handler is Some {
-			let (on, message) = handler.unwrap();
+			let (on, message) = handler as Some;
 			inner.push((on, with.call(message)));
 			handler = kept.pop();
 		}
@@ -483,7 +483,7 @@ fn mapped_all<M: Clone, N: Clone, F: Call<M, N>>(
 	let mapped = Vec<Node<N>>::with_capacity(children.len);
 	let child = children.pop();
 	while child is Some {
-		mapped.push(mapped<M, N, F>(child.unwrap(), with));
+		mapped.push(mapped<M, N, F>(child as Some, with));
 		child = children.pop();
 	}
 	reversed<Node<N>>(mapped)

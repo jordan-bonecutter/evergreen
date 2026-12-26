@@ -65,7 +65,7 @@ impl Areas {
 	}
 
 	method& number(area: Option<AreaId<Home: self.all>>) -> usize {
-		if area is Some { area.unwrap().at } else { 0 }
+		if area is Some { (area as Some).at } else { 0 }
 	}
 
 	method& hash(area: &Area<Home: self.all>) -> usize {
@@ -85,9 +85,9 @@ impl Areas {
 	) -> AreaId<Home: self.all> {
 		let mask = self.table.len - 1;
 		let at = mix(parent, how, low, high, slot) & mask;
-		let entry = *self.table.try_index(at).unwrap();
+		let entry = *self.table.try_index(at).or_panic();
 		while self.real(entry) {
-			let found = *self.all.try_index(entry).unwrap();
+			let found = *self.all.try_index(entry).or_panic();
 			if self.number(found.parent) == parent
 				&& found.low == low
 				&& found.high == high
@@ -97,7 +97,7 @@ impl Areas {
 				return entry;
 			}
 			at = (at + 1) & mask;
-			entry = *self.table.try_index(at).unwrap();
+			entry = *self.table.try_index(at).or_panic();
 		}
 		self.none
 	}
@@ -105,7 +105,7 @@ impl Areas {
 	mut method& keyed(area: Area<Home: self.all>) -> AreaId<Home: self.all> {
 		let mask = self.table.len - 1;
 		let at = self.hash(&area) & mask;
-		while self.real(*self.table.try_index(at).unwrap()) {
+		while self.real(*self.table.try_index(at).or_panic()) {
 			at = (at + 1) & mask;
 		}
 		let made = self.all.push(area);
@@ -113,7 +113,7 @@ impl Areas {
 		self.rooted.push(0);
 		self.shades.push(Shade { ty: 0, name: 0 });
 		self.bearings.push(Rooted<Home: self.all> { ty: 0, area: self.none });
-		*self.table.try_index(at).unwrap() = made;
+		*(self.table.try_index(at) as Some) = made;
 		if self.all.len() * 2 >= self.table.len {
 			self.grow();
 		}
@@ -126,10 +126,10 @@ impl Areas {
 		for i in 1..self.all.len() {
 			let id = self.all.id(i);
 			let at = self.hash(&self.all[id]) & mask;
-			while self.real(*self.table.try_index(at).unwrap()) {
+			while self.real(*self.table.try_index(at).or_panic()) {
 				at = (at + 1) & mask;
 			}
-			*self.table.try_index(at).unwrap() = id;
+			*(self.table.try_index(at) as Some) = id;
 		}
 	}
 
@@ -156,7 +156,7 @@ impl Areas {
 		low: usize,
 		high: usize,
 	) -> AreaId<Home: self.all> {
-		let above = *self.all.try_index(parent).unwrap();
+		let above = *self.all.try_index(parent).or_panic();
 		let known = self.known(parent.at, how, low, high, above.slot);
 		if self.real(known) {
 			return known;
@@ -174,7 +174,7 @@ impl Areas {
 			under: above.under,
 		});
 		if how == DEEP {
-			self.all.try_index(made).unwrap().under = Option<AreaId<Home: self.all>>::Some(made);
+			self.all.try_index(made).or_panic().under = Option<AreaId<Home: self.all>>::Some(made);
 		}
 		made
 	}
@@ -185,7 +185,7 @@ impl Areas {
 		low: usize,
 		high: usize,
 	) -> AreaId<Home: self.all> {
-		let above = *self.all.try_index(parent).unwrap();
+		let above = *self.all.try_index(parent).or_panic();
 		if above.how == VIEW {
 			return if how == VIEW {
 				parent
@@ -205,7 +205,7 @@ impl Areas {
 			return self.cast(parent, within.seen(true));
 		}
 		let under = self.make(
-			self.all.try_index(above.under.unwrap()).unwrap().parent.unwrap(),
+			self.all.try_index(above.under as Some).or_panic().parent.or_panic(),
 			DEEP,
 			if how == DEEP && above.how == DEEP { low } else { 0 },
 			WHOLE,
@@ -225,7 +225,7 @@ impl Areas {
 		low: usize,
 		size: usize,
 	) -> AreaId<Home: self.all> {
-		let whole = *self.all.try_index(area).unwrap();
+		let whole = *self.all.try_index(area).or_panic();
 		if whole.under is Some {
 			return if whole.shaded() { self.tightened(area, low, size) } else { area };
 		}
@@ -240,7 +240,7 @@ impl Areas {
 		if whole.how == ROOT {
 			self.root(whole.slot, from, to)
 		} else {
-			self.make(whole.parent.unwrap(), whole.how, from, to)
+			self.make(whole.parent.or_panic(), whole.how, from, to)
 		}
 	}
 
@@ -249,11 +249,11 @@ impl Areas {
 		base: AreaId<Home: self.all>,
 		to: AreaId<Home: self.all>,
 	) -> AreaId<Home: self.all> {
-		let found = *self.all.try_index(area).unwrap();
-		let from = *self.all.try_index(base).unwrap();
+		let found = *self.all.try_index(area).or_panic();
+		let from = *self.all.try_index(base).or_panic();
 		if found.depth > from.depth {
 			return self.child(
-				self.rebased(found.parent.unwrap(), base, to),
+				self.rebased(found.parent.or_panic(), base, to),
 				found.how,
 				found.low,
 				found.high,
@@ -268,9 +268,9 @@ impl Areas {
 	}
 
 	mut method& place(area: AreaId<Home: self.all>) -> AreaId<Home: self.all> {
-		let view = self.all.try_index(area).unwrap();
+		let view = self.all.try_index(area).or_panic();
 		if view.how == VIEW {
-			self.narrow(view.parent.unwrap(), view.low, view.high - view.low)
+			self.narrow(view.parent.or_panic(), view.low, view.high - view.low)
 		} else if view.how == DEEP {
 			self.unviewed(area)
 		} else {
@@ -279,7 +279,7 @@ impl Areas {
 	}
 
 	mut method& unviewed(area: AreaId<Home: self.all>) -> AreaId<Home: self.all> {
-		if !self.all.try_index(area).unwrap().shaded() || !self.shadow(area).view {
+		if !self.all.try_index(area).or_panic().shaded() || !self.shadow(area).view {
 			return area;
 		}
 		self.cast(area, self.shadow(area).seen(false))
@@ -298,12 +298,12 @@ impl Areas {
 	}
 
 	method& shadow(area: AreaId<Home: self.all>) -> &Shadow {
-		self.shadows.try_index(self.all.try_index(area).unwrap().low - 1).unwrap()
+		self.shadows.try_index(self.all.try_index(area).or_panic().low - 1).or_panic()
 	}
 
 	mut method& cast(area: AreaId<Home: self.all>, shadow: Shadow) -> AreaId<Home: self.all> {
 		let name = self.name(shadow);
-		self.make(self.all.try_index(area).unwrap().parent.unwrap(), DEEP, name, WHOLE)
+		self.make(self.all.try_index(area).or_panic().parent.or_panic(), DEEP, name, WHOLE)
 	}
 
 	mut method& name(shadow: Shadow) -> usize {
@@ -317,8 +317,8 @@ impl Areas {
 		}
 		let key = shadow.hash();
 		while self.named.get(&key) is Some {
-			let known = *self.named.get(&key).unwrap();
-			if self.shadows.try_index(known - 1).unwrap().same(&shadow) {
+			let known = *self.named.get(&key).or_panic();
+			if self.shadows.try_index(known - 1).or_panic().same(&shadow) {
 				return known;
 			}
 			key += 1;
@@ -329,13 +329,13 @@ impl Areas {
 	}
 
 	method& amid(base: AreaId<Home: self.all>, area: AreaId<Home: self.all>) -> bool {
-		let found = *self.all.try_index(area).unwrap();
+		let found = *self.all.try_index(area).or_panic();
 		if found.how == VIEW {
-			return self.amid(base, found.parent.unwrap());
+			return self.amid(base, found.parent.or_panic());
 		}
-		let above = *self.all.try_index(base).unwrap();
+		let above = *self.all.try_index(base).or_panic();
 		let around = self.plain(area);
-		let depth = self.all.try_index(around).unwrap().depth;
+		let depth = self.all.try_index(around).or_panic().depth;
 		if found.under is None && depth <= above.depth {
 			return false;
 		}
@@ -348,7 +348,7 @@ impl Areas {
 	}
 
 	method& hops(area: AreaId<Home: self.all>) -> usize {
-		let found = *self.all.try_index(area).unwrap();
+		let found = *self.all.try_index(area).or_panic();
 		if found.borrowed == 0 {
 			return 0;
 		}
@@ -356,16 +356,16 @@ impl Areas {
 	}
 
 	method& twice(area: AreaId<Home: self.all>) -> bool {
-		let last = self.all.try_index(area).unwrap().borrowed;
+		let last = self.all.try_index(area).or_panic().borrowed;
 		last != 0
 			&& self.all
-				.try_index(self.all.try_index(self.above(area, last)).unwrap().parent.unwrap())
-				.unwrap().borrowed
+				.try_index(self.all.try_index(self.above(area, last)).or_panic().parent.or_panic())
+				.or_panic().borrowed
 				!= 0
 	}
 
 	method& sharp(area: AreaId<Home: self.all>) -> bool {
-		!self.all.try_index(area).unwrap().lent() || !self.twice(area)
+		!self.all.try_index(area).or_panic().lent() || !self.twice(area)
 	}
 
 	mut method& far(area: AreaId<Home: self.all>, how: usize) -> AreaId<Home: self.all> {
@@ -373,15 +373,15 @@ impl Areas {
 	}
 
 	method& frozen(area: AreaId<Home: self.all>) -> bool {
-		let found = *self.all.try_index(area).unwrap();
+		let found = *self.all.try_index(area).or_panic();
 		found.how == FROZEN
 			|| (found.how == OWNED
-				&& self.all.try_index(found.parent.unwrap()).unwrap().how == FROZEN)
+				&& self.all.try_index(found.parent.or_panic()).or_panic().how == FROZEN)
 	}
 
 	method& blurred(area: AreaId<Home: self.all>, ty: usize) -> AreaId<Home: self.all> {
-		if *self.rooted.try_index(area.at).unwrap() == ty {
-			*self.blurs.try_index(area.at).unwrap()
+		if *self.rooted.try_index(area.at).or_panic() == ty {
+			*self.blurs.try_index(area.at).or_panic()
 		} else {
 			self.none
 		}
@@ -393,7 +393,7 @@ impl Areas {
 		anchor: AreaId<Home: self.all>,
 	) -> AreaId<Home: self.all> {
 		let top = self.above(area, 1);
-		let through = if self.all.try_index(top).unwrap().how == BORROWED {
+		let through = if self.all.try_index(top).or_panic().how == BORROWED {
 			top
 		} else {
 			self.child(self.above(area, 0), BORROWED, 0, WHOLE)
@@ -403,13 +403,13 @@ impl Areas {
 		} else {
 			self.far(through, BORROWED)
 		};
-		*self.blurs.try_index(area.at).unwrap() = blurred;
-		*self.rooted.try_index(area.at).unwrap() = ty;
+		*self.blurs.try_index(area.at).or_panic() = blurred;
+		*self.rooted.try_index(area.at).or_panic() = ty;
 		blurred
 	}
 
 	method& bearing(area: AreaId<Home: self.all>, ty: usize) -> AreaId<Home: self.all> {
-		let known = *self.bearings.try_index(area.at).unwrap();
+		let known = *self.bearings.try_index(area.at).or_panic();
 		if known.ty == ty { known.area } else { self.none }
 	}
 
@@ -418,30 +418,30 @@ impl Areas {
 		ty: usize,
 		to: AreaId<Home: self.all>,
 	) -> AreaId<Home: self.all> {
-		*self.bearings.try_index(area.at).unwrap() = Rooted<Home: self.all> { ty: ty, area: to };
+		*self.bearings.try_index(area.at).or_panic() = Rooted<Home: self.all> { ty: ty, area: to };
 		to
 	}
 
 	method& covers(base: AreaId<Home: self.all>, area: AreaId<Home: self.all>) -> bool {
-		let around = *self.all.try_index(self.plain(area)).unwrap();
-		let whole = *self.all.try_index(base).unwrap();
+		let around = *self.all.try_index(self.plain(area)).or_panic();
+		let whole = *self.all.try_index(base).or_panic();
 		if around.depth < whole.depth || !self.inside(base, area) {
 			return false;
 		}
-		let top = *self.all.try_index(self.above(self.plain(area), whole.depth)).unwrap();
+		let top = *self.all.try_index(self.above(self.plain(area), whole.depth)).or_panic();
 		whole.low <= top.low && top.high <= whole.high
 	}
 
 	method& chain(area: AreaId<Home: self.all>) -> Vec(usize) {
-		let found = Vec(usize)::filled(0, self.all.try_index(area).unwrap().depth);
+		let found = Vec(usize)::filled(0, self.all.try_index(area).or_panic().depth);
 		let at = area;
-		while self.all.try_index(at).unwrap().depth != 0 {
-			*found.try_index(self.all.try_index(at).unwrap().depth - 1).unwrap() = at.at;
-			at = self.all.try_index(at).unwrap().parent.unwrap();
+		while self.all.try_index(at).or_panic().depth != 0 {
+			*found.try_index(self.all.try_index(at).or_panic().depth - 1).or_panic() = at.at;
+			at = self.all.try_index(at).or_panic().parent.or_panic();
 		}
 		let end: usize = 0;
 		while end < found.len
-			&& (end == 0 || self.all.try_index(self.at(found[end - 1])).unwrap().how != DEEP)
+			&& (end == 0 || self.all.try_index(self.at(found[end - 1])).or_panic().how != DEEP)
 		{
 			end += 1;
 		}
@@ -450,16 +450,20 @@ impl Areas {
 	}
 
 	method& encloses(outer: AreaId<Home: self.all>, inner: AreaId<Home: self.all>) -> bool {
-		let wide = *self.all.try_index(outer).unwrap();
+		let wide = *self.all.try_index(outer).or_panic();
 		let beneath = wide.how == DEEP;
-		let base = if beneath { *self.all.try_index(wide.parent.unwrap()).unwrap() } else { wide };
-		let narrow = *self.all.try_index(inner).unwrap();
+		let base = if beneath {
+			*self.all.try_index(wide.parent.or_panic()).or_panic()
+		} else {
+			wide
+		};
+		let narrow = *self.all.try_index(inner).or_panic();
 		let held = if narrow.under is Some { self.plain(inner) } else { inner };
-		let depth = self.all.try_index(held).unwrap().depth;
+		let depth = self.all.try_index(held).or_panic().depth;
 		if depth < base.depth || (beneath && depth == base.depth && narrow.under is None) {
 			return false;
 		}
-		let top = *self.all.try_index(self.above(held, base.depth)).unwrap();
+		let top = *self.all.try_index(self.above(held, base.depth)).or_panic();
 		(top.how == base.how || (Self::through(top.how) && Self::through(base.how)))
 			&& top.slot == base.slot
 			&& self.number(top.parent) == self.number(base.parent)
@@ -472,25 +476,25 @@ impl Areas {
 	}
 
 	mut method& widened(area: AreaId<Home: self.all>) -> AreaId<Home: self.all> {
-		let found = *self.all.try_index(area).unwrap();
+		let found = *self.all.try_index(area).or_panic();
 		if found.depth == 0 {
 			return self.root(found.slot, 0, WHOLE);
 		}
 		if found.how != DEEP && found.under is Some {
-			return found.under.unwrap();
+			return found.under as Some;
 		}
 		if found.how != DEEP && (found.low != 0 || found.high != WHOLE) {
-			return self.make(found.parent.unwrap(), found.how, 0, WHOLE);
+			return self.make(found.parent.or_panic(), found.how, 0, WHOLE);
 		}
-		found.parent.unwrap()
+		found.parent.or_panic()
 	}
 
 	mut method& hull(
 		one: AreaId<Home: self.all>,
 		other: AreaId<Home: self.all>,
 	) -> Option<AreaId<Home: self.all>> {
-		let left = *self.all.try_index(one).unwrap();
-		let right = *self.all.try_index(other).unwrap();
+		let left = *self.all.try_index(one).or_panic();
+		let right = *self.all.try_index(other).or_panic();
 		if left.depth == 0
 			|| left.how == DEEP
 			|| right.how != left.how
@@ -502,7 +506,7 @@ impl Areas {
 		}
 		Option<AreaId<Home: self.all>>::Some(
 			self.make(
-				left.parent.unwrap(),
+				left.parent.or_panic(),
 				left.how,
 				left.low.min(right.low),
 				left.high.max(right.high),
@@ -511,18 +515,18 @@ impl Areas {
 	}
 
 	method& plain(area: AreaId<Home: self.all>) -> AreaId<Home: self.all> {
-		let under = self.all.try_index(area).unwrap().under;
+		let under = self.all.try_index(area).or_panic().under;
 		if under is None {
 			area
 		} else {
-			self.all.try_index(under.unwrap()).unwrap().parent.unwrap()
+			self.all.try_index(under as Some).or_panic().parent.or_panic()
 		}
 	}
 
 	method& above(area: AreaId<Home: self.all>, depth: usize) -> AreaId<Home: self.all> {
 		let at = area;
-		while self.all.try_index(at).unwrap().depth > depth {
-			at = self.all.try_index(at).unwrap().parent.unwrap();
+		while self.all.try_index(at).or_panic().depth > depth {
+			at = self.all.try_index(at).or_panic().parent.or_panic();
 		}
 		at
 	}
@@ -531,23 +535,23 @@ impl Areas {
 		let left = a;
 		let right = b;
 		while left.at != right.at {
-			let one = *self.all.try_index(left).unwrap();
-			let other = *self.all.try_index(right).unwrap();
+			let one = *self.all.try_index(left).or_panic();
+			let other = *self.all.try_index(right).or_panic();
 			if one.how != other.how || one.low >= other.high || other.low >= one.high {
 				return false;
 			}
 			if one.how == ROOT {
 				return one.slot == other.slot;
 			}
-			left = one.parent.unwrap();
-			right = other.parent.unwrap();
+			left = one.parent.or_panic();
+			right = other.parent.or_panic();
 		}
 		true
 	}
 
 	method& joined(a: AreaId<Home: self.all>, b: AreaId<Home: self.all>) -> bool {
-		let high = self.all.try_index(a).unwrap().depth;
-		let deep = self.all.try_index(b).unwrap().depth;
+		let high = self.all.try_index(a).or_panic().depth;
+		let deep = self.all.try_index(b).or_panic().depth;
 		let depth = if high < deep { high } else { deep };
 		self.same(self.above(a, depth), self.above(b, depth))
 	}
@@ -555,24 +559,24 @@ impl Areas {
 	method& overlap(a: AreaId<Home: self.all>, b: AreaId<Home: self.all>) -> bool {
 		let one = self.plain(a);
 		let other = self.plain(b);
-		let high = self.all.try_index(one).unwrap().depth;
-		let deep = self.all.try_index(other).unwrap().depth;
-		let far = self.all.try_index(a).unwrap().borrowed > high;
-		let wide = self.all.try_index(b).unwrap().borrowed > deep;
+		let high = self.all.try_index(one).or_panic().depth;
+		let deep = self.all.try_index(other).or_panic().depth;
+		let far = self.all.try_index(a).or_panic().borrowed > high;
+		let wide = self.all.try_index(b).or_panic().borrowed > deep;
 		if far || wide {
-			let beneath = (far || self.all.try_index(one).unwrap().borrowed > deep)
-				&& (wide || self.all.try_index(other).unwrap().borrowed > high);
+			let beneath = (far || self.all.try_index(one).or_panic().borrowed > deep)
+				&& (wide || self.all.try_index(other).or_panic().borrowed > high);
 			return beneath && self.joined(one, other);
 		}
 		let least = if high < deep { high } else { deep };
-		self.all.try_index(one).unwrap().borrowed <= least
-			&& self.all.try_index(other).unwrap().borrowed <= least
+		self.all.try_index(one).or_panic().borrowed <= least
+			&& self.all.try_index(other).or_panic().borrowed <= least
 			&& self.joined(one, other)
 	}
 
 	method& dies(killed: AreaId<Home: self.all>, how: usize, area: AreaId<Home: self.all>) -> bool {
-		let found = *self.all.try_index(area).unwrap();
-		let gone = *self.all.try_index(killed).unwrap();
+		let found = *self.all.try_index(area).or_panic();
+		let gone = *self.all.try_index(killed).or_panic();
 		if found.under is None && found.depth <= gone.depth {
 			let inside = how == MOVED
 				|| (how == WIPED && gone.low <= found.low && found.high <= gone.high);
@@ -586,9 +590,9 @@ impl Areas {
 			return true;
 		}
 		if how == TAKEN && found.how == VIEW && found.depth == gone.depth + 1 {
-			return self.spans(gone, *self.all.try_index(found.parent.unwrap()).unwrap(), found);
+			return self.spans(gone, *self.all.try_index(found.parent.or_panic()).or_panic(), found);
 		}
-		let above = self.all.try_index(base).unwrap().depth;
+		let above = self.all.try_index(base).or_panic().depth;
 		if above < gone.depth {
 			return if found.how == DEEP {
 				gone.borrowed <= above
@@ -613,10 +617,10 @@ impl Areas {
 	}
 
 	method& inside(base: AreaId<Home: self.all>, area: AreaId<Home: self.all>) -> bool {
-		let found = *self.all.try_index(area).unwrap();
-		let depth = self.all.try_index(base).unwrap().depth;
+		let found = *self.all.try_index(area).or_panic();
+		let depth = self.all.try_index(base).or_panic().depth;
 		let around = self.plain(area);
-		let above = self.all.try_index(around).unwrap().depth;
+		let above = self.all.try_index(around).or_panic().depth;
 		if found.under is None && above < depth {
 			return false;
 		}
@@ -626,10 +630,10 @@ impl Areas {
 	method& meets(holder: AreaId<Home: self.all>, area: AreaId<Home: self.all>) -> bool {
 		let left = self.plain(holder);
 		let right = self.plain(area);
-		let high = self.all.try_index(left).unwrap().depth;
-		let deep = self.all.try_index(right).unwrap().depth;
-		if (self.all.try_index(area).unwrap().under is None && deep < high)
-			|| (self.all.try_index(holder).unwrap().under is None && high < deep)
+		let high = self.all.try_index(left).or_panic().depth;
+		let deep = self.all.try_index(right).or_panic().depth;
+		if (self.all.try_index(area).or_panic().under is None && deep < high)
+			|| (self.all.try_index(holder).or_panic().under is None && high < deep)
 		{
 			return false;
 		}
@@ -637,20 +641,20 @@ impl Areas {
 	}
 
 	method& holds(area: AreaId<Home: self.all>, holder: AreaId<Home: self.all>) -> bool {
-		let found = *self.all.try_index(area).unwrap();
+		let found = *self.all.try_index(area).or_panic();
 		let base = self.plain(area);
 		let inner = self.plain(holder);
-		let distant = self.all.try_index(holder).unwrap().borrowed
-			> self.all.try_index(inner).unwrap().depth
-			|| self.all.try_index(inner).unwrap().borrowed
-				> self.all.try_index(base).unwrap().depth;
+		let distant = self.all.try_index(holder).or_panic().borrowed
+			> self.all.try_index(inner).or_panic().depth
+			|| self.all.try_index(inner).or_panic().borrowed
+				> self.all.try_index(base).or_panic().depth;
 		(found.under is None || found.how == DEEP || distant) && self.within(base, holder)
 	}
 
 	method& within(base: AreaId<Home: self.all>, area: AreaId<Home: self.all>) -> bool {
 		let inner = self.plain(area);
-		if self.all.try_index(inner).unwrap().depth < self.all.try_index(base).unwrap().depth
-			&& self.all.try_index(area).unwrap().under is None
+		if self.all.try_index(inner).or_panic().depth < self.all.try_index(base).or_panic().depth
+			&& self.all.try_index(area).or_panic().under is None
 		{
 			return false;
 		}
@@ -659,12 +663,13 @@ impl Areas {
 
 	method& reaches(from: AreaId<Home: self.all>, area: AreaId<Home: self.all>) -> bool {
 		let base = self.plain(from);
-		if from.at == base.at || self.all.try_index(from).unwrap().how == DEEP {
+		if from.at == base.at || self.all.try_index(from).or_panic().how == DEEP {
 			return self.within(base, area);
 		}
 		let inner = self.plain(area);
-		(self.all.try_index(area).unwrap().under is Some
-			|| self.all.try_index(inner).unwrap().depth > self.all.try_index(base).unwrap().depth)
+		(self.all.try_index(area).or_panic().under is Some
+			|| self.all.try_index(inner).or_panic().depth
+				> self.all.try_index(base).or_panic().depth)
 			&& self.joined(base, inner)
 	}
 }

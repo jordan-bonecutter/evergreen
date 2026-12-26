@@ -64,13 +64,13 @@ impl Summary {
 	}
 
 	method& holds(floor: Floor) -> bool {
-		let rough = *self.rough.try_index(floor.slot).unwrap();
+		let rough = *self.rough.try_index(floor.slot).or_panic();
 		((rough >> floor.pointer) | (rough >> floor.length)) & 1 == 0
 	}
 
 	mut method& roughen(slot: usize, words: usize) -> bool {
-		let known = *self.rough.try_index(slot).unwrap();
-		*self.rough.try_index(slot).unwrap() = known | words;
+		let known = *self.rough.try_index(slot).or_panic();
+		*(self.rough.try_index(slot) as Some) = known | words;
 		known | words != known && self.floors.len != 0
 	}
 
@@ -88,8 +88,8 @@ impl Summary {
 	mut method& tie(tie: Tie) -> bool {
 		let mask = self.slots.len - 1;
 		let at = tie.hash() & mask;
-		while *self.slots.try_index(at).unwrap() != 0 {
-			let known = *self.ties.try_index(*self.slots.try_index(at).unwrap() - 1).unwrap();
+		while *self.slots.try_index(at).or_panic() != 0 {
+			let known = *self.ties.try_index(*(self.slots.try_index(at) as Some) - 1).or_panic();
 			if known.holder == tie.holder && known.origin == tie.origin {
 				return false;
 			}
@@ -97,7 +97,7 @@ impl Summary {
 		}
 		self.ties.push(tie);
 		self.roster.add(tie);
-		*self.slots.try_index(at).unwrap() = self.ties.len;
+		*(self.slots.try_index(at) as Some) = self.ties.len;
 		if self.ties.len * 2 >= self.slots.len {
 			self.grow();
 		}
@@ -109,10 +109,10 @@ impl Summary {
 		let mask = self.slots.len - 1;
 		for i in 0..self.ties.len {
 			let at = self.ties[i].hash() & mask;
-			while *self.slots.try_index(at).unwrap() != 0 {
+			while *self.slots.try_index(at).or_panic() != 0 {
 				at = (at + 1) & mask;
 			}
-			*self.slots.try_index(at).unwrap() = i + 1;
+			*(self.slots.try_index(at) as Some) = i + 1;
 		}
 	}
 

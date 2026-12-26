@@ -23,7 +23,7 @@ fn settle(program: &mut Program) {
 }
 
 fn joined(bytes: &Vec(u8), insts: &Vec(Inst), at: usize, output: &mut Vec(Inst)) -> usize {
-	if insts.try_index(at).unwrap().kind != Inst::IF {
+	if insts.try_index(at).or_panic().kind != Inst::IF {
 		return at;
 	}
 	let end = close(insts, at);
@@ -31,9 +31,9 @@ fn joined(bytes: &Vec(u8), insts: &Vec(Inst), at: usize, output: &mut Vec(Inst))
 	if other == end || end + 3 >= insts.len {
 		return at;
 	}
-	let test = *insts.try_index(end + 2).unwrap();
+	let test = *insts.try_index(end + 2).or_panic();
 	let last = close(insts, end + 2);
-	if insts.try_index(end + 1).unwrap().kind != Inst::BLOCK
+	if insts.try_index(end + 1).or_panic().kind != Inst::BLOCK
 		|| test.kind != Inst::IF
 		|| test.from.offset != 0
 		|| last >= insts.len
@@ -47,21 +47,21 @@ fn joined(bytes: &Vec(u8), insts: &Vec(Inst), at: usize, output: &mut Vec(Inst))
 		return at;
 	}
 	let condition = output.pop();
-	if condition is Some && !decides(condition.unwrap(), insts.try_index(at).unwrap()) {
-		output.push(condition.unwrap());
+	if condition is Some && !decides(condition as Some, insts.try_index(at) as Some) {
+		output.push(condition as Some);
 		condition = Option(Inst)::None();
 	}
-	output.push(*insts.try_index(end + 1).unwrap());
+	output.push(*insts.try_index(end + 1).or_panic());
 	if condition is Some {
-		output.push(condition.unwrap());
+		output.push(condition as Some);
 	}
 	let turn = otherwise_or_end(insts, end + 2, last);
 	let depth: usize = 0;
 	for i in at..end {
 		if i == other {
-			arm(insts, yes.unwrap(), end + 3, turn, last, output);
+			arm(insts, yes as Some, end + 3, turn, last, output);
 		}
-		let inst = *insts.try_index(i).unwrap();
+		let inst = *insts.try_index(i).or_panic();
 		if inst.kind == Inst::END {
 			depth -= 1;
 		} else if inst.kind == Inst::BRANCH && inst.number >= depth {
@@ -72,8 +72,8 @@ fn joined(bytes: &Vec(u8), insts: &Vec(Inst), at: usize, output: &mut Vec(Inst))
 		}
 		output.push(inst);
 	}
-	arm(insts, no.unwrap(), end + 3, turn, last, output);
-	output.push(*insts.try_index(end).unwrap());
+	arm(insts, no as Some, end + 3, turn, last, output);
+	output.push(*insts.try_index(end).or_panic());
 	last + 1
 }
 
@@ -90,14 +90,14 @@ fn arm(
 	output: &mut Vec(Inst),
 ) {
 	for i in if taken { from } else { turn + 1 }..if taken { turn } else { to } {
-		output.push(*insts.try_index(i).unwrap());
+		output.push(*insts.try_index(i).or_panic());
 	}
 }
 
 fn otherwise_or_end(insts: &Vec(Inst), at: usize, end: usize) -> usize {
 	let depth: usize = 0;
 	for i in at + 1..end {
-		let inst = insts.try_index(i).unwrap();
+		let inst = insts.try_index(i).or_panic();
 		if inst.opens() {
 			depth += 1;
 		} else if inst.kind == Inst::END {
@@ -114,7 +114,7 @@ fn known(bytes: &Vec(u8), insts: &Vec(Inst), from: usize, to: usize, flag: usize
 	let at = to;
 	while at > from + 1 {
 		at -= 1;
-		let inst = *insts.try_index(at).unwrap();
+		let inst = *insts.try_index(at).or_panic();
 		if inst.kind >= Inst::BLOCK || inst.kind == Inst::ADDRESS {
 			return Option(bool)::None();
 		}
@@ -122,7 +122,7 @@ fn known(bytes: &Vec(u8), insts: &Vec(Inst), from: usize, to: usize, flag: usize
 			continue;
 		}
 		if inst.kind == Inst::LITERAL && inst.to.offset == 0 && inst.count == 1 {
-			return Option(bool)::Some(*bytes.try_index(inst.list).unwrap() != 0);
+			return Option(bool)::Some(*bytes.try_index(inst.list).or_panic() != 0);
 		}
 		if inst.kind != Inst::COPY
 			|| inst.to.offset != 0

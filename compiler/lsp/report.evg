@@ -20,7 +20,7 @@ impl Report {
 		for each in errors.lines() {
 			if each.starts_with("K\t") {
 				known.push_str("\n  ");
-				known.push_str(each.try_after(2).unwrap());
+				known.push_str(each.try_after(2).or_panic());
 			} else if !found {
 				line = each;
 				found = true;
@@ -28,7 +28,7 @@ impl Report {
 		}
 		let colon = line.find_str(": ");
 		let place: Option(Location) = if colon is Some {
-			placed(line.slice(0, colon.unwrap()), documents)
+			placed(line.slice(0, colon as Some), documents)
 		} else {
 			Option(Location)::None()
 		};
@@ -41,8 +41,8 @@ impl Report {
 			};
 		}
 		Self {
-			location: place.unwrap(),
-			message: line.after(colon.unwrap() + 2),
+			location: place as Some,
+			message: line.after((colon as Some) + 2),
 			known: known.leak().as_str(),
 			related: related(line, documents).leak().as_str(),
 		}
@@ -67,14 +67,16 @@ fn related(message: str, documents: &Documents) -> String {
 	let rest = message;
 	let at = rest.find_str(" at /");
 	while at is Some {
-		rest = rest.try_after(at.unwrap() + 4).unwrap();
+		rest = rest.try_after((at as Some) + 4).or_panic();
 		let end: usize = 0;
 		while end < rest.len && rest[end] != ' ' && rest[end] != ',' && rest[end] != ';' {
 			end += 1;
 		}
-		let place = placed(rest.try_slice(0, end).unwrap(), documents);
+		let place = placed(rest.try_slice(0, end).or_panic(), documents);
 		if place is Some {
-			found.push("\{\"location\":{place.unwrap().json()},\"message\":\"referred to here\"\}");
+			found.push(
+				"\{\"location\":{(place as Some).json()},\"message\":\"referred to here\"\}"
+			);
 		}
 		at = rest.find_str(" at /");
 	}
@@ -86,22 +88,22 @@ fn placed(spelled: str, documents: &Documents) -> Option(Location) {
 	if parts is None {
 		return Option(Location)::None();
 	}
-	let numbers = parts.unwrap().after.cut(':');
+	let numbers = (parts as Some).after.cut(':');
 	if numbers is None
-		|| !all_digits(numbers.unwrap().before)
-		|| !all_digits(numbers.unwrap().after)
+		|| !all_digits((numbers as Some).before)
+		|| !all_digits((numbers as Some).after)
 	{
 		return Option(Location)::None();
 	}
-	let row = usize::parse(numbers.unwrap().before);
-	let column = usize::parse(numbers.unwrap().after);
-	if row is None || column is None || row.unwrap() == 0 || column.unwrap() == 0 {
+	let row = usize::parse((numbers as Some).before);
+	let column = usize::parse((numbers as Some).after);
+	if row is None || column is None || (row as Some) == 0 || (column as Some) == 0 {
 		return Option(Location)::None();
 	}
 	let location = Location {
-		path: parts.unwrap().before,
-		line: row.unwrap() - 1,
-		character: column.unwrap() - 1,
+		path: (parts as Some).before,
+		line: (row as Some) - 1,
+		character: (column as Some) - 1,
 		length: 1,
 	};
 	let text = documents.contents(location.path);

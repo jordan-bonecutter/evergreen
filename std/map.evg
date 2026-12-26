@@ -18,8 +18,8 @@ ideal fn HashMap(K: type, V: type) -> type {
 		method& slot(key: &K) -> usize {
 			let mask = self.slots.len - 1;
 			let at = key.hash().into_usize_trunc() & mask;
-			while *self.slots.try_index(at).unwrap() != 0
-				&& *self.keys.try_index(*self.slots.try_index(at).unwrap() - 1).unwrap() != *key
+			while *self.slots.try_index(at).or_panic() != 0
+				&& *self.keys.try_index(*(self.slots.try_index(at) as Some) - 1).or_panic() != *key
 			{
 				at = (at + 1) & mask;
 			}
@@ -28,25 +28,25 @@ ideal fn HashMap(K: type, V: type) -> type {
 
 		/// Whether `key` is in the map.
 		method& contains(key: &K) -> bool {
-			*self.slots.try_index(self.slot(key)).unwrap() != 0
+			*self.slots.try_index(self.slot(key)).or_panic() != 0
 		}
 
 		/// The value for `key`, or `None`.
 		method& get(key: &K) -> Option(&const V) {
-			let entry = *self.slots.try_index(self.slot(key)).unwrap();
+			let entry = *self.slots.try_index(self.slot(key)).or_panic();
 			if entry == 0 {
 				return Option(&const V)::None();
 			}
-			Option(&const V)::Some(self.values.try_index(entry - 1).unwrap())
+			Option(&const V)::Some(self.values.try_index(entry - 1).or_panic())
 		}
 
 		/// The value for `key`; aborts when it is absent. `map[&key]` calls this.
 		method& index(key: &const K) -> &V {
-			let entry = *self.slots.try_index(self.slot(key)).unwrap();
+			let entry = *self.slots.try_index(self.slot(key)).or_panic();
 			if entry == 0 {
 				abort("the key is not in the map");
 			}
-			self.values.try_index(entry - 1).unwrap()
+			self.values.try_index(entry - 1).or_panic()
 		}
 
 		/// Sets the value for `key`, replacing the one held.
@@ -55,14 +55,14 @@ ideal fn HashMap(K: type, V: type) -> type {
 				self.grow();
 			}
 			let at = self.slot(&key);
-			let entry = *self.slots.try_index(at).unwrap();
+			let entry = *self.slots.try_index(at).or_panic();
 			if entry != 0 {
-				*self.values.try_index(entry - 1).unwrap() = value;
+				*self.values.try_index(entry - 1).or_panic() = value;
 				return;
 			}
 			self.keys.push(key);
 			self.values.push(value);
-			*self.slots.try_index(at).unwrap() = self.keys.len;
+			*(self.slots.try_index(at) as Some) = self.keys.len;
 		}
 
 		/// Probes once: the value already held for `key`, or `None` after inserting `value`.
@@ -71,13 +71,13 @@ ideal fn HashMap(K: type, V: type) -> type {
 				self.grow();
 			}
 			let at = self.slot(&key);
-			let entry = *self.slots.try_index(at).unwrap();
+			let entry = *self.slots.try_index(at).or_panic();
 			if entry != 0 {
-				return Option(&V)::Some(self.values.try_index(entry - 1).unwrap());
+				return Option(&V)::Some(self.values.try_index(entry - 1).or_panic());
 			}
 			self.keys.push(key);
 			self.values.push(value);
-			*self.slots.try_index(at).unwrap() = self.keys.len;
+			*(self.slots.try_index(at) as Some) = self.keys.len;
 			Option(&V)::None()
 		}
 
@@ -85,7 +85,7 @@ ideal fn HashMap(K: type, V: type) -> type {
 			self.slots = Vec(usize)::filled(0, self.slots.len * 2);
 			for entry in 0..self.keys.len {
 				let at = self.slot(self.keys.index(entry));
-				*self.slots.try_index(at).unwrap() = entry + 1;
+				*self.slots.try_index(at).or_panic() = entry + 1;
 			}
 		}
 	}

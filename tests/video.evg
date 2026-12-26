@@ -26,7 +26,7 @@ fn tiny() -> String {
 
 fn changed(stream: str, at: usize, byte: u8) -> String {
 	let copy = bytes(stream);
-	*copy.bytes.try_index(at).unwrap() = byte;
+	*copy.bytes.try_index(at).or_panic() = byte;
 	copy
 }
 
@@ -45,7 +45,7 @@ fn outcome(stream: str) -> Outcome {
 	let total: u64 = 0;
 	let next = decoder.next();
 	while next is Some {
-		let decoded = next.unwrap();
+		let decoded = next as Some;
 		if decoded is Err {
 			return Outcome {
 				frames: frames,
@@ -63,7 +63,7 @@ fn outcome(stream: str) -> Outcome {
 fn show(name: str, stream: str) {
 	let seen = outcome(stream);
 	if seen.error is Some {
-		print("{name}: {seen.frames} frames, then: {seen.error.unwrap()}\n");
+		print("{name}: {seen.frames} frames, then: {seen.error as Some}\n");
 	} else {
 		print("{name}: {seen.frames} frames\n");
 	}
@@ -83,7 +83,7 @@ fn headers() {
 	let sequence: array(u8, 8) = [0x14, 0x00, 0xF0, 0x13, 0xFF, 0xFF, 0xE0, 0x18];
 	let parsed = Sequence::parse(str { data: &sequence[0..8], len: 8 });
 	if parsed is Ok {
-		let found = parsed.unwrap();
+		let found = parsed as Ok;
 		print(
 			"sequence: {found.width}x{found.height}, {found.columns}x{found.rows} macroblocks, rate {found.rate}, intra[0] {found.intra[0]}, intra[63] {found.intra[63]}\n"
 		);
@@ -109,7 +109,7 @@ fn headers() {
 	let predicted: array(u8, 5) = [0x00, 0x50, 0xFF, 0xFF, 0xA0];
 	let header = Header::parse(str { data: &predicted[0..5], len: 5 });
 	if header is Ok {
-		let found = header.unwrap();
+		let found = header as Ok;
 		if found.coding is Predicted {
 			let reach = found.coding as Predicted;
 			print(
@@ -135,12 +135,12 @@ fn compared() {
 	let at: usize = 0;
 	let next = decoder.next();
 	while next is Some {
-		let decoded = next.unwrap();
+		let decoded = next as Some;
 		if decoded is Err {
 			print("tiny: {decoded.error()}\n");
 			return;
 		}
-		let frame = decoded.unwrap();
+		let frame = decoded as Ok;
 		let yuv = frame.to_yuv();
 		let largest: usize = 0;
 		let squares: u64 = 0;
@@ -197,7 +197,7 @@ fn attacks() {
 		let mutated = changed(text, at, (state >> 32).into_u8_trunc());
 		let seen = outcome(mutated.as_str());
 		if seen.error is Some {
-			let code = seen.error.unwrap().code.into_usize();
+			let code = (seen.error as Some).code.into_usize();
 			if code < 10 {
 				codes[code] += 1;
 			}

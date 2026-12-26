@@ -58,12 +58,12 @@ impl Inequalities {
 			return;
 		}
 		let plain: usize = 0;
-		for i in 0..terms.all.try_index(part).unwrap().count {
+		for i in 0..terms.all.try_index(part).or_panic().count {
 			if !self.is_hub(terms.child(part, i)) {
 				plain += 1;
 			}
 		}
-		for i in 0..terms.all.try_index(part).unwrap().count {
+		for i in 0..(terms.all.try_index(part) as Some).count {
 			let atom = terms.child(part, i);
 			if plain == 0 || !self.is_hub(atom) {
 				self.mentions.add(atom, part);
@@ -85,8 +85,8 @@ impl Inequalities {
 			self.version += 1;
 		}
 		while self.trail.len > bounds {
-			let old = self.trail.pop().unwrap();
-			*self.bounds.try_index(old.part).unwrap() = old;
+			let old = self.trail.pop() as Some;
+			*self.bounds.try_index(old.part).or_panic() = old;
 		}
 		self.mentions.truncate(mentions);
 	}
@@ -102,7 +102,7 @@ impl Inequalities {
 
 	mut method& take(terms: &mut Terms, part: usize, sign: isize, constant: isize) {
 		let start = self.elimination.atoms.len;
-		for i in 0..terms.all.try_index(part).unwrap().count {
+		for i in 0..terms.all.try_index(part).or_panic().count {
 			let atom = terms.child(part, i);
 			if self.unseen(atom) {
 				self.frontier.push(atom);
@@ -118,18 +118,23 @@ impl Inequalities {
 				self.elimination.coefficients.truncate(start);
 				return;
 			}
-			self.elimination.term(weight.unwrap(), atom);
+			self.elimination.term(weight as Some, atom);
 		}
-		self.elimination.close(start, constant, terms.all.try_index(part).unwrap().dense);
+		self.elimination.close(start, constant, (terms.all.try_index(part) as Some).dense);
 	}
 
 	mut method& gather(terms: &mut Terms, atom: usize) {
 		let at = self.mentions.first(atom);
 		let taken: usize = 0;
 		while at != 0 && taken < NEWEST && self.elimination.rows.len < GATHERED {
-			let entry = *self.mentions.entries.try_index(at).unwrap();
+			let entry = *self.mentions.entries.try_index(at).or_panic();
 			if self.unseen(entry.item) {
-				self.take(terms, entry.item, 1, self.bounds.try_index(entry.item).unwrap().offset);
+				self.take(
+					terms,
+					entry.item,
+					1,
+					self.bounds.try_index(entry.item).or_panic().offset,
+				);
 				taken += 1;
 			}
 			at = entry.next;
@@ -148,7 +153,7 @@ impl Inequalities {
 			return last.entailed;
 		}
 		let mark = terms.numbers.mark();
-		let dense = terms.all.try_index(part).unwrap().dense;
+		let dense = terms.all.try_index(part).or_panic().dense;
 		let start: isize = if dense { Numbers::EPSILON } else { 1 };
 		let opposite = terms.numbers.combined(start, -1, offset);
 		if opposite is None {
@@ -158,7 +163,7 @@ impl Inequalities {
 		self.stamp += 1;
 		self.frontier.clear();
 		self.elimination.clear();
-		self.take(terms, part, -1, opposite.unwrap());
+		self.take(terms, part, -1, opposite as Some);
 		let visited: usize = 0;
 		while visited < self.frontier.len {
 			self.gather(terms, self.frontier[visited]);
@@ -167,7 +172,7 @@ impl Inequalities {
 		self.frontier.sort_descending();
 		let entailed = self.elimination.refuted(&mut terms.numbers, &self.frontier);
 		terms.numbers.release(mark);
-		*self.answers.try_index(part).unwrap() = Answer {
+		*(self.answers.try_index(part) as Some) = Answer {
 			version: self.version,
 			offset: offset,
 			entailed: entailed,

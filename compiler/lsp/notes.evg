@@ -39,7 +39,7 @@ impl Notes {
 
 	mut method& typings() {
 		for i in 0..self.lowering.watch.typed.len {
-			let typed = *self.lowering.watch.typed.try_index(i).unwrap();
+			let typed = *self.lowering.watch.typed.try_index(i).or_panic();
 			if self.types.get(&typed.at) is None {
 				self.types.insert(typed.at, typed.ty);
 			}
@@ -51,7 +51,7 @@ impl Notes {
 
 	mut method& calls() {
 		for i in 0..self.lowering.watch.called.len {
-			let called = *self.lowering.watch.called.try_index(i).unwrap();
+			let called = *self.lowering.watch.called.try_index(i).or_panic();
 			if self.calls.get(&called.at) is None {
 				self.calls.insert(called.at, called.function);
 			}
@@ -71,22 +71,22 @@ impl Notes {
 
 	method& declaration(function: usize) -> declaration::Declaration {
 		*self.lowering.evaluator.tree.declarations
-			.try_index(self.lowering.evaluator.functions.try_index(function).unwrap().declaration)
-			.unwrap()
+			.try_index(self.lowering.evaluator.functions.try_index(function).or_panic().declaration)
+			.or_panic()
 	}
 
 	mut method& bindings() {
 		let tree = &self.lowering.evaluator.tree;
 		for node in 0..tree.nodes.len {
-			let found = *tree.nodes.try_index(node).unwrap();
+			let found = *tree.nodes.try_index(node).or_panic();
 			if found.kind == LET && self.watched(found.at) && Let::of(&found).annotation == NONE {
 				let binding = Let::of(&found);
-				let ty = self.types.get(&tree.nodes.try_index(binding.value).unwrap().at);
+				let ty = self.types.get(&tree.nodes.try_index(binding.value).or_panic().at);
 				let file = self.lowering.evaluator.sources.file_at(found.at);
 				let from = found.at - file.start;
-				if ty is Some && file.text.try_after(from).unwrap().starts_with("let ") {
+				if ty is Some && file.text.try_after(from).or_panic().starts_with("let ") {
 					let end = word_position(file.text, from + 4, binding.name) + binding.name.len;
-					self.add("L\t{file.path}\t{end}\t{self.lowering.show(*ty.unwrap())}\n");
+					self.add("L\t{file.path}\t{end}\t{self.lowering.show(*(ty as Some))}\n");
 				}
 			}
 		}
@@ -95,11 +95,11 @@ impl Notes {
 	mut method& arguments() {
 		let tree = &self.lowering.evaluator.tree;
 		for node in 0..tree.nodes.len {
-			let found = *tree.nodes.try_index(node).unwrap();
+			let found = *tree.nodes.try_index(node).or_panic();
 			if found.kind == CALL && self.watched(found.at) && self.opens_call(found.at) {
 				let function = self.calls.get(&found.at);
 				if function is Some {
-					self.argument_names(Call::of(&found), *function.unwrap(), found.at);
+					self.argument_names(Call::of(&found), *(function as Some), found.at);
 				}
 			}
 		}
@@ -113,7 +113,7 @@ impl Notes {
 	mut method& argument_names(call: Call, function: usize, at: usize) {
 		let tree = &self.lowering.evaluator.tree;
 		let declaration = self.declaration(function);
-		let skipped: usize = if tree.nodes.try_index(call.callee).unwrap().kind == FIELD {
+		let skipped: usize = if tree.nodes.try_index(call.callee).or_panic().kind == FIELD {
 			1
 		} else {
 			0
@@ -145,7 +145,7 @@ impl Notes {
 	}
 
 	method& spelled(node: usize) -> str {
-		let found = *self.lowering.evaluator.tree.nodes.try_index(node).unwrap();
+		let found = *self.lowering.evaluator.tree.nodes.try_index(node).or_panic();
 		if found.kind == NAME {
 			return Named::of(&found).name;
 		}
@@ -162,18 +162,18 @@ impl Notes {
 		for function in 0..self.lowering.evaluator.functions.len {
 			let declared = self.declaration(function);
 			let index = if function < self.lowering.indexes.len {
-				*self.lowering.indexes.try_index(function).unwrap()
+				*(self.lowering.indexes.try_index(function) as Some)
 			} else {
 				Option(usize)::None()
 			};
 			if declared.at != 0
 				&& !declared.ideal
 				&& index is Some
-				&& index.unwrap() < borrows.summaries.len
+				&& (index as Some) < borrows.summaries.len
 				&& (self.watched(declared.at) || self.reached.contains(&function))
 				&& self.spelled_out(declared.at)
 			{
-				let written = self.written(borrows, index.unwrap());
+				let written = self.written(borrows, index as Some);
 				if written.len() != 0 {
 					self.add("W\t{self.place(declared.at)}\t{written}\n");
 				}
@@ -183,7 +183,7 @@ impl Notes {
 
 	method& spelled_out(at: usize) -> bool {
 		let file = self.lowering.evaluator.sources.file_at(at);
-		let text = file.text.try_after(at - file.start).unwrap();
+		let text = file.text.try_after(at - file.start).or_panic();
 		text.starts_with("fn ")
 			|| text.starts_with("method")
 			|| text.starts_with("mut method")
@@ -192,9 +192,9 @@ impl Notes {
 
 	method& written(borrows: &Borrows, index: usize) -> String {
 		let shown = String::new();
-		let routine = self.lowering.program.routines.try_index(index).unwrap();
+		let routine = self.lowering.program.routines.try_index(index).or_panic();
 		for slot in 0..routine.slots.len {
-			let storage = *routine.slots.try_index(slot).unwrap();
+			let storage = *(routine.slots.try_index(slot) as Some);
 			if storage.incoming is Some
 				&& borrows.written(index, slot)
 				&& storage.name.len != 0

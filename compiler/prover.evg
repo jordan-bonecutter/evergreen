@@ -79,7 +79,7 @@ impl Prover {
 			return self.terms.number(value.into_isize());
 		}
 		let exact = self.terms.numbers.integer(Integer128::from(value.into_u64()));
-		if exact is Some { self.terms.number(exact.unwrap()) } else { self.fresh("giant") }
+		if exact is Some { self.terms.number(exact as Some) } else { self.fresh("giant") }
 	}
 
 	mut method& rational(name: str) -> usize {
@@ -87,7 +87,7 @@ impl Prover {
 	}
 
 	method& figure(term: usize) -> Option(isize) {
-		let info = *self.terms.all.try_index(term).unwrap();
+		let info = *self.terms.all.try_index(term).or_panic();
 		if info.kind == Term::NUMBER { Option(isize)::Some(info.value) } else { self.level(term) }
 	}
 
@@ -138,15 +138,15 @@ impl Prover {
 		if raw is None {
 			return Option(Integer128)::None();
 		}
-		if raw.unwrap() < Numbers::BASE {
-			return Option(Integer128)::Some(Integer128::signed(raw.unwrap()));
+		if (raw as Some) < Numbers::BASE {
+			return Option(Integer128)::Some(Integer128::signed(raw as Some));
 		}
-		self.terms.numbers.fraction(raw.unwrap()).narrow()
+		self.terms.numbers.fraction(raw as Some).narrow()
 	}
 
 	method& constant(term: usize) -> Option(isize) {
 		let known = self.level(term);
-		if known is Some && known.unwrap() < Numbers::BASE {
+		if known is Some && (known as Some) < Numbers::BASE {
 			known
 		} else {
 			Option(isize)::None()
@@ -157,7 +157,7 @@ impl Prover {
 		let found = Vec(usize)::new();
 		let member = term;
 		while member < self.classes.members.len {
-			let kind = self.terms.all.try_index(member).unwrap().kind;
+			let kind = self.terms.all.try_index(member).or_panic().kind;
 			if member != term && (kind == Term::SUM || kind == Term::NUMBER) {
 				found.push(member);
 			}
@@ -172,7 +172,7 @@ impl Prover {
 	method& level(term: usize) -> Option(isize) {
 		let member = term;
 		while member < self.classes.members.len {
-			let info = self.terms.all.try_index(member).unwrap();
+			let info = self.terms.all.try_index(member).or_panic();
 			if info.kind == Term::NUMBER {
 				return Option(isize)::Some(info.value);
 			}
@@ -233,7 +233,7 @@ impl Prover {
 	}
 
 	mut method& rewind(mark: usize) {
-		self.restore(*self.marks.try_index(mark).unwrap());
+		self.restore(*self.marks.try_index(mark).or_panic());
 		self.marks.truncate(mark + 1);
 	}
 
@@ -299,7 +299,7 @@ impl Prover {
 		}
 		self.depth += 1;
 		while self.classes.moved.len > 0 {
-			let member = self.classes.moved.pop().unwrap();
+			let member = self.classes.moved.pop() as Some;
 			self.follow(member);
 		}
 		self.depth -= 1;
@@ -360,7 +360,7 @@ impl Prover {
 		if entry.by <= 0 {
 			return self.terms.truth;
 		}
-		let info = *self.terms.all.try_index(form).unwrap();
+		let info = *self.terms.all.try_index(form).or_panic();
 		if info.kind == Term::NUMBER {
 			return self.halved(entry, self.number(0), info.value);
 		}
@@ -426,13 +426,13 @@ impl Prover {
 	}
 
 	mut method& regrouped(member: usize) {
-		let kind = self.terms.all.try_index(member).unwrap().kind;
+		let kind = self.terms.all.try_index(member).or_panic().kind;
 		if kind != Term::SUM && kind != Term::NUMBER {
 			return;
 		}
 		let root = self.classes.find(member);
 		for i in 0..self.quotients.len {
-			let entry = *self.quotients.try_index(i).unwrap();
+			let entry = *self.quotients.try_index(i).or_panic();
 			if entry.argument != member && self.classes.find(entry.argument) == root {
 				let known = self.decomposed(entry, member);
 				if known != self.terms.truth {
@@ -461,7 +461,7 @@ impl Prover {
 	}
 
 	mut method& learn(fact: usize) {
-		let info = *self.terms.all.try_index(fact).unwrap();
+		let info = *self.terms.all.try_index(fact).or_panic();
 		if info.kind == Term::AT_MOST {
 			self.limit(fact, info.value);
 		} else if info.kind == Term::BOTH {
@@ -491,7 +491,7 @@ impl Prover {
 	}
 
 	mut method& pin(part: usize, offset: isize) {
-		let count = self.terms.all.try_index(part).unwrap().count;
+		let count = self.terms.all.try_index(part).or_panic().count;
 		if count > 2
 			|| self.terms.factor(part, 0).abs() != 1
 			|| (count == 2 && self.terms.factor(part, 1) != -self.terms.factor(part, 0))
@@ -499,8 +499,8 @@ impl Prover {
 			return;
 		}
 		let first = self.terms.child(part, 0);
-		if !*self.terms.argued.try_index(first).unwrap()
-			&& (count == 1 || !*self.terms.argued.try_index(self.terms.child(part, 1)).unwrap())
+		if !*self.terms.argued.try_index(first).or_panic()
+			&& (count == 1 || !*self.terms.argued.try_index(self.terms.child(part, 1)).or_panic())
 		{
 			return;
 		}
@@ -525,15 +525,15 @@ impl Prover {
 		while self.mirrors.len <= part {
 			self.mirrors.push(0);
 		}
-		if *self.mirrors.try_index(part).unwrap() == 0 {
-			*self.mirrors.try_index(part).unwrap() = self.terms.mirrored(part);
+		if *(self.mirrors.try_index(part) as Some) == 0 {
+			*(self.mirrors.try_index(part) as Some) = self.terms.mirrored(part);
 		}
-		*self.mirrors.try_index(part).unwrap()
+		*(self.mirrors.try_index(part) as Some)
 	}
 
 	mut method& deny(proposition: usize) {
 		self.unite(proposition, self.terms.falsity);
-		if self.terms.all.try_index(proposition).unwrap().kind == Term::EQUAL {
+		if self.terms.all.try_index(proposition).or_panic().kind == Term::EQUAL {
 			let apart = self.terms.apart(proposition);
 			self.accept(apart);
 		}
@@ -543,13 +543,13 @@ impl Prover {
 		let first = self.literals.len;
 		self.flatten(clause);
 		for i in first..self.literals.len {
-			let opposite = self.terms.not(*self.literals.try_index(i).unwrap());
+			let opposite = self.terms.not(*(self.literals.try_index(i) as Some));
 			self.watching.add(opposite, clause);
 		}
 		self.literals.truncate(first);
 		self.terms.atoms(clause, &mut self.literals);
 		for i in first..self.literals.len {
-			self.about.add(*self.literals.try_index(i).unwrap(), clause);
+			self.about.add(*(self.literals.try_index(i) as Some), clause);
 		}
 		self.literals.truncate(first);
 		self.fire(clause);
@@ -562,7 +562,7 @@ impl Prover {
 			&mut self.applications,
 		);
 		for i in first..self.applications.len {
-			let pattern = *self.applications.try_index(i).unwrap();
+			let pattern = *self.applications.try_index(i).or_panic();
 			if !self.shadowed(pattern, self.terms.child(fact, 0), first) {
 				self.matching.add(self.terms.child(pattern, 0), self.triggers.len);
 				self.triggers.push(Trigger { fact: fact, pattern: pattern });
@@ -573,7 +573,7 @@ impl Prover {
 
 	method& shadowed(pattern: usize, variable: usize, first: usize) -> bool {
 		for i in first..self.applications.len {
-			let other = *self.applications.try_index(i).unwrap();
+			let other = *(self.applications.try_index(i) as Some);
 			if other != pattern && self.plainer(other, pattern, variable) {
 				return true;
 			}
@@ -582,8 +582,8 @@ impl Prover {
 	}
 
 	method& plainer(plain: usize, pattern: usize, variable: usize) -> bool {
-		let count = self.terms.all.try_index(plain).unwrap().count;
-		if count != self.terms.all.try_index(pattern).unwrap().count {
+		let count = self.terms.all.try_index(plain).or_panic().count;
+		if count != self.terms.all.try_index(pattern).or_panic().count {
 			return false;
 		}
 		for i in 0..count {
@@ -598,7 +598,7 @@ impl Prover {
 	mut method& wake(fact: usize) {
 		let at = self.watching.first(fact);
 		while at != 0 {
-			let entry = *self.watching.entries.try_index(at).unwrap();
+			let entry = *self.watching.entries.try_index(at).or_panic();
 			self.fire(entry.item);
 			at = entry.next;
 		}
@@ -612,7 +612,7 @@ impl Prover {
 	}
 
 	mut method& flatten(proposition: usize) {
-		let kind = self.terms.all.try_index(proposition).unwrap().kind;
+		let kind = self.terms.all.try_index(proposition).or_panic().kind;
 		if kind != Term::EITHER && kind != Term::IMPLIES {
 			self.literals.push(proposition);
 			return;
@@ -635,9 +635,9 @@ impl Prover {
 			}
 		}
 		for i in first..self.literals.len {
-			let opposite = self.terms.not(*self.literals.try_index(i).unwrap());
+			let opposite = self.terms.not(*self.literals.try_index(i).or_panic());
 			if open < 2 && !self.holds(opposite) && !(thorough && self.direct(opposite)) {
-				forced = *self.literals.try_index(i).unwrap();
+				forced = *self.literals.try_index(i).or_panic();
 				open += 1;
 			}
 		}
@@ -646,7 +646,7 @@ impl Prover {
 	}
 
 	method& holds(proposition: usize) -> bool {
-		let info = *self.terms.all.try_index(proposition).unwrap();
+		let info = *self.terms.all.try_index(proposition).or_panic();
 		let truth = self.classes.find(self.terms.truth);
 		if truth == self.classes.find(self.terms.falsity)
 			|| truth == self.classes.find(proposition)
@@ -667,7 +667,7 @@ impl Prover {
 	}
 
 	mut method& direct(proposition: usize) -> bool {
-		let info = *self.terms.all.try_index(proposition).unwrap();
+		let info = *self.terms.all.try_index(proposition).or_panic();
 		self.classes.enlist(&mut self.terms, proposition);
 		self.propagate();
 		if self.holds(proposition) {
@@ -679,7 +679,7 @@ impl Prover {
 			let together = self.terms.not(apart);
 			self.direct(together)
 		} else if info.kind == Term::NOT
-			&& self.terms.all.try_index(self.terms.child(proposition, 0)).unwrap().kind
+			&& self.terms.all.try_index(self.terms.child(proposition, 0)).or_panic().kind
 				== Term::EQUAL
 		{
 			let apart = self.terms.apart(self.terms.child(proposition, 0));
@@ -699,7 +699,7 @@ impl Prover {
 		if self.direct(proposition) {
 			return true;
 		}
-		if self.terms.all.try_index(proposition).unwrap().kind != Term::EITHER {
+		if self.terms.all.try_index(proposition).or_panic().kind != Term::EITHER {
 			return false;
 		}
 		let mark = self.snapshot();
@@ -711,7 +711,7 @@ impl Prover {
 	}
 
 	mut method& derive(goal: usize) -> bool {
-		let kind = self.terms.all.try_index(goal).unwrap().kind;
+		let kind = self.terms.all.try_index(goal).or_panic().kind;
 		if kind == Term::APPLY {
 			let settled = self.settled(goal);
 			self.unite(goal, settled);
@@ -756,8 +756,8 @@ impl Prover {
 	}
 
 	mut method& matched(left: usize, right: usize) -> bool {
-		let first = *self.terms.all.try_index(left).unwrap();
-		let second = *self.terms.all.try_index(right).unwrap();
+		let first = *self.terms.all.try_index(left).or_panic();
+		let second = *self.terms.all.try_index(right).or_panic();
 		if first.kind != Term::APPLY
 			|| second.kind != Term::APPLY
 			|| first.count != second.count
@@ -779,7 +779,7 @@ impl Prover {
 	}
 
 	mut method& settled(term: usize) -> usize {
-		let info = *self.terms.all.try_index(term).unwrap();
+		let info = *self.terms.all.try_index(term).or_panic();
 		if info.kind == Term::SUM {
 			self.terms.linear.clear();
 			self.terms.linear.shift(&mut self.terms.numbers, 1, info.value);
@@ -819,7 +819,7 @@ impl Prover {
 		} else {
 			let arbitrary = self.terms.unknown("index");
 			let body = self.terms.replaced(right, left, arbitrary);
-			if self.plain || self.terms.all.try_index(body).unwrap().kind != Term::IMPLIES {
+			if self.plain || self.terms.all.try_index(body).or_panic().kind != Term::IMPLIES {
 				return self.derive(body);
 			}
 			let guard = self.terms.child(body, 0);
@@ -844,9 +844,9 @@ impl Prover {
 	mut method& written(index: usize, guard: usize, rest: usize) -> bool {
 		let seen = Vec(usize)::new();
 		for i in 0..self.triggers.len {
-			let known = self.triggers.try_index(i).unwrap().fact;
+			let known = self.triggers.try_index(i).or_panic().fact;
 			let body = self.terms.child(known, 1);
-			if self.terms.all.try_index(body).unwrap().kind != Term::IMPLIES {
+			if self.terms.all.try_index(body).or_panic().kind != Term::IMPLIES {
 				continue;
 			}
 			let premise = self.terms.replaced(
@@ -855,7 +855,7 @@ impl Prover {
 				index,
 			);
 			let other = self.terms.not(premise);
-			if self.terms.all.try_index(other).unwrap().kind != Term::EQUAL
+			if self.terms.all.try_index(other).or_panic().kind != Term::EQUAL
 				|| !self.reads(other, index)
 				|| seen.contains(&other)
 			{
@@ -882,11 +882,11 @@ impl Prover {
 		self.terms.applications(rest, &mut self.applications);
 		let found = false;
 		for i in first..self.applications.len {
-			let read = *self.applications.try_index(i).unwrap();
-			for k in 1..self.terms.all.try_index(read).unwrap().count {
+			let read = *(self.applications.try_index(i) as Some);
+			for k in 1..self.terms.all.try_index(read).or_panic().count {
 				let part = self.terms.child(read, k);
 				found = found
-					|| (self.terms.all.try_index(part).unwrap().kind == Term::SUM
+					|| (self.terms.all.try_index(part).or_panic().kind == Term::SUM
 						&& self.terms.offsets(part, index));
 			}
 		}
@@ -899,15 +899,15 @@ impl Prover {
 		self.terms.applications(rest, &mut self.applications);
 		let found = false;
 		for i in first..self.applications.len {
-			let read = *self.applications.try_index(i).unwrap();
+			let read = *self.applications.try_index(i).or_panic();
 			let at: usize = if found || !self.reads(read, index) {
 				0
 			} else {
 				self.matching.first(self.terms.child(read, 0))
 			};
 			while at != 0 && !found {
-				let entry = *self.matching.entries.try_index(at).unwrap();
-				let fact = self.triggers.try_index(entry.item).unwrap().fact;
+				let entry = *self.matching.entries.try_index(at).or_panic();
+				let fact = self.triggers.try_index(entry.item).or_panic().fact;
 				found = self.shifted(self.terms.child(fact, 0), self.terms.child(fact, 1));
 				at = entry.next;
 			}
@@ -928,9 +928,9 @@ impl Prover {
 		let ends = Vec(usize)::new();
 		let last: usize = 0;
 		for i in 0..self.triggers.len {
-			let known = self.triggers.try_index(i).unwrap().fact;
+			let known = self.triggers.try_index(i).or_panic().fact;
 			let body = self.terms.child(known, 1);
-			if known != last && self.terms.all.try_index(body).unwrap().kind == Term::IMPLIES {
+			if known != last && self.terms.all.try_index(body).or_panic().kind == Term::IMPLIES {
 				let range = self.terms.replaced(
 					self.terms.child(body, 0),
 					self.terms.child(known, 0),
@@ -944,15 +944,15 @@ impl Prover {
 		for i in 0..ends.len {
 			proved = proved
 				|| (i < FORKS
-					&& self.world(index, *ends.try_index(i).unwrap(), rest, searched)
-					&& self.outside(index, *ends.try_index(i).unwrap(), rest, searched));
+					&& self.world(index, *(ends.try_index(i) as Some), rest, searched)
+					&& self.outside(index, *(ends.try_index(i) as Some), rest, searched));
 		}
 		self.restore(mark);
 		proved
 	}
 
 	mut method& limits(guard: usize, near: bool, ends: &mut Vec(usize)) {
-		let kind = self.terms.all.try_index(guard).unwrap().kind;
+		let kind = self.terms.all.try_index(guard).or_panic().kind;
 		if kind == Term::BOTH {
 			self.limits(self.terms.child(guard, 0), near, ends);
 			self.limits(self.terms.child(guard, 1), near, ends);
@@ -966,14 +966,14 @@ impl Prover {
 			return false;
 		}
 		if near {
-			let value = self.terms.all.try_index(end).unwrap().value;
+			let value = self.terms.all.try_index(end).or_panic().value;
 			let reach = self.offset(value, 1, -(GAP as isize) - 1);
 			return !self.holds(end)
 				&& reach is Some
 				&& self.inequalities.covers(
 					&self.terms.numbers,
 					self.terms.child(end, 0),
-					reach.unwrap(),
+					reach as Some,
 				);
 		}
 		!self.direct(end) && !self.near(end)
@@ -981,7 +981,7 @@ impl Prover {
 
 	mut method& near(end: usize) -> bool {
 		let past = self.terms.not(end);
-		let info = *self.terms.all.try_index(past).unwrap();
+		let info = *self.terms.all.try_index(past).or_panic();
 		let reach = self.offset(-(GAP as isize), -1, info.value);
 		if !self.stepping(past) || reach is None {
 			return false;
@@ -990,7 +990,7 @@ impl Prover {
 		self.accept(past);
 		let last = self.terms.unary(
 			Term::AT_MOST,
-			reach.unwrap(),
+			reach as Some,
 			self.mirror(self.terms.child(past, 0)),
 		);
 		let near = !self.holds(self.terms.falsity) && self.direct(last);
@@ -1029,16 +1029,16 @@ impl Prover {
 		self.terms.applications(rest, &mut reads);
 		let next: usize = 0;
 		while next < reads.len {
-			let read = *reads.try_index(next).unwrap();
-			let place = if next < places.len { *places.try_index(next).unwrap() } else { 0 };
+			let read = *(reads.try_index(next) as Some);
+			let place = if next < places.len { *(places.try_index(next) as Some) } else { 0 };
 			let at = if place != 0 || self.reads(read, index) {
 				self.matching.first(self.terms.child(read, 0))
 			} else {
 				0
 			};
 			while at != 0 {
-				let entry = *self.matching.entries.try_index(at).unwrap();
-				let trigger = *self.triggers.try_index(entry.item).unwrap();
+				let entry = *self.matching.entries.try_index(at).or_panic();
+				let trigger = *self.triggers.try_index(entry.item).or_panic();
 				let variable = self.terms.child(trigger.fact, 0);
 				let value = self.terms.binding(trigger.pattern, read, variable);
 				if value != 0
@@ -1079,7 +1079,7 @@ impl Prover {
 		self.sides(seam, &mut ends);
 		let proved = false;
 		for i in 0..ends.len {
-			let end = *ends.try_index(i).unwrap();
+			let end = *(ends.try_index(i) as Some);
 			proved = proved
 				|| (i < FORKS
 					&& self.supposed(index, end, rest)
@@ -1090,7 +1090,7 @@ impl Prover {
 	}
 
 	mut method& sides(range: usize, ends: &mut Vec(usize)) {
-		let kind = self.terms.all.try_index(range).unwrap().kind;
+		let kind = self.terms.all.try_index(range).or_panic().kind;
 		if kind == Term::BOTH {
 			self.sides(self.terms.child(range, 0), ends);
 			self.sides(self.terms.child(range, 1), ends);
@@ -1104,21 +1104,21 @@ impl Prover {
 		self.terms.applications(rest, &mut self.applications);
 		let seam: usize = 0;
 		for i in first..self.applications.len {
-			let read = *self.applications.try_index(i).unwrap();
+			let read = *(self.applications.try_index(i) as Some);
 			let at = if self.reads(read, index) {
 				self.matching.first(self.terms.child(read, 0))
 			} else {
 				0
 			};
 			while at != 0 && seam == 0 {
-				let entry = *self.matching.entries.try_index(at).unwrap();
-				let trigger = *self.triggers.try_index(entry.item).unwrap();
+				let entry = *self.matching.entries.try_index(at).or_panic();
+				let trigger = *self.triggers.try_index(entry.item).or_panic();
 				let variable = self.terms.child(trigger.fact, 0);
 				let body = self.terms.child(trigger.fact, 1);
 				let value = self.terms.binding(trigger.pattern, read, variable);
 				if value != 0
 					&& value != index
-					&& self.terms.all.try_index(body).unwrap().kind == Term::IMPLIES
+					&& self.terms.all.try_index(body).or_panic().kind == Term::IMPLIES
 				{
 					seam = self.terms.replaced(self.terms.child(body, 0), variable, value);
 				}
@@ -1130,7 +1130,7 @@ impl Prover {
 	}
 
 	method& reads(read: usize, index: usize) -> bool {
-		for i in 1..self.terms.all.try_index(read).unwrap().count {
+		for i in 1..self.terms.all.try_index(read).or_panic().count {
 			if self.terms.child(read, i) == index {
 				return true;
 			}
@@ -1140,7 +1140,7 @@ impl Prover {
 
 	method& said(facts: &Vec(usize), values: &Vec(usize), fact: usize, value: usize) -> bool {
 		for i in 0..facts.len {
-			if *facts.try_index(i).unwrap() == fact && *values.try_index(i).unwrap() == value {
+			if *(facts.try_index(i) as Some) == fact && *values.try_index(i).or_panic() == value {
 				return true;
 			}
 		}
@@ -1148,7 +1148,7 @@ impl Prover {
 	}
 
 	mut method& carried(goal: usize) -> bool {
-		let kind = self.terms.all.try_index(goal).unwrap().kind;
+		let kind = self.terms.all.try_index(goal).or_panic().kind;
 		if self.holds(goal) {
 			return true;
 		}
@@ -1196,12 +1196,12 @@ impl Prover {
 		let first = self.applications.len;
 		self.terms.applications(about, &mut self.applications);
 		for i in first..self.applications.len {
-			self.instantiate(*self.applications.try_index(i).unwrap());
+			self.instantiate(*self.applications.try_index(i).or_panic());
 		}
 		self.sweep(about);
 		let fired: usize = 0;
 		for i in first..self.applications.len {
-			let read = *self.applications.try_index(i).unwrap();
+			let read = *self.applications.try_index(i).or_panic();
 			let before = fired + 1;
 			while before != fired && fired < SWEPT {
 				before = fired;
@@ -1219,7 +1219,7 @@ impl Prover {
 		let fired: usize = 0;
 		let at = self.about.first(atom);
 		while at != 0 {
-			let entry = *self.about.entries.try_index(at).unwrap();
+			let entry = *self.about.entries.try_index(at).or_panic();
 			if self.unseen(entry.item) {
 				self.press(entry.item);
 				fired += 1;
@@ -1231,7 +1231,7 @@ impl Prover {
 
 	mut method& outside(index: usize, end: usize, rest: usize, searched: bool) -> bool {
 		let past = self.terms.not(end);
-		let info = *self.terms.all.try_index(past).unwrap();
+		let info = *self.terms.all.try_index(past).or_panic();
 		if !self.stepping(past) {
 			return false;
 		}
@@ -1248,14 +1248,14 @@ impl Prover {
 			let low = self.offset(-step, -1, info.value);
 			proved = step <= GAP as isize && low is Some;
 			if proved {
-				let here = self.terms.unary(Term::AT_MOST, low.unwrap(), other);
+				let here = self.terms.unary(Term::AT_MOST, low as Some, other);
 				proved = self.world(index, here, rest, searched);
 			}
 			step += 1;
 			let high = self.offset(step, 1, info.value);
 			proved = proved && high is Some;
 			if proved {
-				let further = self.terms.unary(Term::AT_MOST, high.unwrap(), part);
+				let further = self.terms.unary(Term::AT_MOST, high as Some, part);
 				self.accept(further);
 			}
 		}
@@ -1269,10 +1269,10 @@ impl Prover {
 		let tried = Vec(usize)::new();
 		let proved = false;
 		for i in first..self.literals.len {
-			let at = self.about.first(*self.literals.try_index(i).unwrap());
+			let at = self.about.first(*self.literals.try_index(i).or_panic());
 			while at != 0 && !proved && tried.len < FORKS {
-				let entry = *self.about.entries.try_index(at).unwrap();
-				let clause = *self.terms.all.try_index(entry.item).unwrap();
+				let entry = *self.about.entries.try_index(at).or_panic();
+				let clause = *self.terms.all.try_index(entry.item).or_panic();
 				if clause.kind == Term::IMPLIES {
 					let condition = self.terms.child(entry.item, 0);
 					let opposite = self.terms.not(condition);
@@ -1313,7 +1313,7 @@ impl Prover {
 		let opposite = self.terms.not(goal);
 		let at = self.watching.first(opposite);
 		while at != 0 {
-			let entry = *self.watching.entries.try_index(at).unwrap();
+			let entry = *self.watching.entries.try_index(at).or_panic();
 			if self.forced(entry.item, true) == goal {
 				return true;
 			}
@@ -1328,12 +1328,12 @@ impl Prover {
 		self.terms.applications(goal, &mut self.applications);
 		let at = self.watching.first(self.terms.not(goal));
 		while at != 0 {
-			let entry = *self.watching.entries.try_index(at).unwrap();
+			let entry = *self.watching.entries.try_index(at).or_panic();
 			self.terms.applications(entry.item, &mut self.applications);
 			at = entry.next;
 		}
 		for i in 0..self.applications.len {
-			self.instantiate(*self.applications.try_index(i).unwrap());
+			self.instantiate(*self.applications.try_index(i).or_panic());
 		}
 		self.applications.truncate(first);
 		let proved = self.echoed(goal)
@@ -1344,7 +1344,7 @@ impl Prover {
 	}
 
 	mut method& echoed(goal: usize) -> bool {
-		if self.terms.all.try_index(goal).unwrap().kind != Term::EITHER {
+		if self.terms.all.try_index(goal).or_panic().kind != Term::EITHER {
 			return false;
 		}
 		let mark = self.snapshot();
@@ -1355,12 +1355,12 @@ impl Prover {
 		let refuted = self.holds(self.terms.falsity);
 		let tried: usize = 0;
 		for i in first..self.literals.len {
-			let atom = *self.literals.try_index(i).unwrap();
+			let atom = *self.literals.try_index(i).or_panic();
 			let member = self.twin(atom);
 			while member != atom && tried < SWEPT && !refuted {
 				let at = self.about.first(member);
 				while at != 0 && tried < SWEPT && !refuted {
-					let entry = *self.about.entries.try_index(at).unwrap();
+					let entry = *self.about.entries.try_index(at).or_panic();
 					refuted = self.forced(entry.item, true) == self.terms.falsity;
 					tried += 1;
 					at = entry.next;
@@ -1387,9 +1387,9 @@ impl Prover {
 			}
 			let end = self.classes.trail.len;
 			for i in scanned..end {
-				let step = *self.classes.trail.try_index(i).unwrap();
+				let step = *self.classes.trail.try_index(i).or_panic();
 				if !step.joined
-					&& self.terms.all.try_index(step.term).unwrap().kind == Term::APPLY
+					&& self.terms.all.try_index(step.term).or_panic().kind == Term::APPLY
 				{
 					self.instantiate(step.term);
 				}
@@ -1403,9 +1403,9 @@ impl Prover {
 	}
 
 	method& stepping(bound: usize) -> bool {
-		let info = *self.terms.all.try_index(bound).unwrap();
+		let info = *self.terms.all.try_index(bound).or_panic();
 		info.kind == Term::AT_MOST
-			&& !self.terms.all.try_index(self.terms.child(bound, 0)).unwrap().dense
+			&& !self.terms.all.try_index(self.terms.child(bound, 0)).or_panic().dense
 			&& !self.terms.numbers.strict(info.value)
 	}
 
@@ -1414,7 +1414,7 @@ impl Prover {
 	}
 
 	mut method& denied(goal: usize) -> bool {
-		let info = *self.terms.all.try_index(goal).unwrap();
+		let info = *self.terms.all.try_index(goal).or_panic();
 		if !self.stepping(goal) {
 			return false;
 		}
@@ -1423,7 +1423,7 @@ impl Prover {
 			|| !self.inequalities.covers(
 				&self.terms.numbers,
 				self.terms.child(goal, 0),
-				reach.unwrap(),
+				reach as Some,
 			)
 		{
 			return false;
@@ -1436,7 +1436,7 @@ impl Prover {
 			let weaker = if slack == 0 || level is None {
 				goal
 			} else {
-				self.terms.unary(Term::AT_MOST, level.unwrap(), self.terms.child(goal, 0))
+				self.terms.unary(Term::AT_MOST, level as Some, self.terms.child(goal, 0))
 			};
 			refuted = self.holds(weaker) || self.against(weaker);
 			if refuted {
@@ -1454,12 +1454,12 @@ impl Prover {
 		let refuted = self.holds(self.terms.falsity);
 		let end = self.classes.trail.len;
 		for i in mark.steps..end {
-			let step = *self.classes.trail.try_index(i).unwrap();
+			let step = *self.classes.trail.try_index(i).or_panic();
 			refuted = refuted || (step.joined && self.torn(step.term));
 		}
 		for i in 0..self.open.len {
 			refuted = refuted
-				|| self.forced(*self.open.try_index(i).unwrap(), true) == self.terms.falsity;
+				|| self.forced(*self.open.try_index(i).or_panic(), true) == self.terms.falsity;
 		}
 		self.restore(mark);
 		refuted
@@ -1467,7 +1467,7 @@ impl Prover {
 
 	mut method& torn(member: usize) -> bool {
 		let root = self.classes.find(member);
-		if self.terms.all.try_index(root).unwrap().kind == Term::TRUTH {
+		if self.terms.all.try_index(root).or_panic().kind == Term::TRUTH {
 			return false;
 		}
 		let below = self.terms.compared(member, root, 1);
@@ -1488,9 +1488,9 @@ impl Prover {
 		let first = self.literals.len;
 		self.terms.atoms(term, &mut self.literals);
 		for i in first..self.literals.len {
-			let atom = *self.literals.try_index(i).unwrap();
+			let atom = *self.literals.try_index(i).or_panic();
 			if self.unseen(atom) {
-				if self.terms.all.try_index(atom).unwrap().kind == Term::APPLY {
+				if self.terms.all.try_index(atom).or_panic().kind == Term::APPLY {
 					self.frontier.push(atom);
 				} else {
 					self.leaves.push(atom);
@@ -1511,12 +1511,12 @@ impl Prover {
 		let fired: usize = 0;
 		while visited < self.frontier.len || waiting < self.leaves.len {
 			if visited == self.frontier.len {
-				self.frontier.push(*self.leaves.try_index(waiting).unwrap());
+				self.frontier.push(*(self.leaves.try_index(waiting) as Some));
 				waiting += 1;
 			}
-			let at = self.about.first(*self.frontier.try_index(visited).unwrap());
+			let at = self.about.first(*self.frontier.try_index(visited).or_panic());
 			while at != 0 && fired < SWEPT {
-				let entry = *self.about.entries.try_index(at).unwrap();
+				let entry = *self.about.entries.try_index(at).or_panic();
 				if self.unseen(entry.item) {
 					self.reach(entry.item);
 					self.press(entry.item);
@@ -1542,7 +1542,7 @@ impl Prover {
 		self.flatten(clause);
 		let choice: usize = 0;
 		for i in first..self.literals.len {
-			let literal = *self.literals.try_index(i).unwrap();
+			let literal = *self.literals.try_index(i).or_panic();
 			let opposite = self.terms.not(literal);
 			if self.direct(literal) {
 				choice = 0;
@@ -1560,7 +1560,7 @@ impl Prover {
 		let choices = Vec(usize)::new();
 		let clauses = Vec(usize)::new();
 		for i in 0..self.open.len {
-			let choice = self.pick(*self.open.try_index(i).unwrap());
+			let choice = self.pick(*self.open.try_index(i).or_panic());
 			let opposite = self.terms.not(choice);
 			if choice != 0
 				&& choices.len < CASES
@@ -1568,11 +1568,11 @@ impl Prover {
 				&& !choices.contains(&opposite)
 			{
 				choices.push(choice);
-				clauses.push(*self.open.try_index(i).unwrap());
+				clauses.push(*self.open.try_index(i).or_panic());
 			}
 		}
 		for i in 0..clauses.len {
-			if self.spread(clauses[i], *choices.try_index(i).unwrap(), goal, from) {
+			if self.spread(clauses[i], *choices.try_index(i).or_panic(), goal, from) {
 				return true;
 			}
 		}
@@ -1604,8 +1604,8 @@ impl Prover {
 	mut method& instantiate(target: usize) {
 		let at = self.matching.first(self.terms.child(target, 0));
 		while at != 0 {
-			let entry = *self.matching.entries.try_index(at).unwrap();
-			self.specialize(*self.triggers.try_index(entry.item).unwrap(), target);
+			let entry = *self.matching.entries.try_index(at).or_panic();
+			self.specialize(*self.triggers.try_index(entry.item).or_panic(), target);
 			at = entry.next;
 		}
 	}
@@ -1624,8 +1624,8 @@ impl Prover {
 	}
 
 	method& same(left: usize, right: usize) -> bool {
-		let first = *self.terms.all.try_index(left).unwrap();
-		let second = *self.terms.all.try_index(right).unwrap();
+		let first = *self.terms.all.try_index(left).or_panic();
+		let second = *self.terms.all.try_index(right).or_panic();
 		if self.classes.find(left) == self.classes.find(right) {
 			return true;
 		}

@@ -14,26 +14,26 @@ impl Channel {
 
 	mut method& fill() -> bool {
 		let count = read_more(0, &mut self.pending);
-		count is Some && count.unwrap() != 0
+		count is Some && (count as Some) != 0
 	}
 
 	mut method& take() -> Option(String) {
 		if !self.holds_message() {
 			return Option(String)::None();
 		}
-		let start = self.body_start().unwrap();
+		let start = self.body_start().or_panic();
 		let end = start + self.length();
 		let body = String::new();
-		body.push_str(self.pending.as_str().try_slice(start, end).unwrap());
+		body.push_str(self.pending.as_str().try_slice(start, end).or_panic());
 		let rest = String::new();
-		rest.push_str(self.pending.as_str().try_after(end).unwrap());
+		rest.push_str(self.pending.as_str().try_after(end).or_panic());
 		self.pending = rest;
 		Option(String)::Some(body)
 	}
 
 	method& holds_message() -> bool {
 		let start = self.body_start();
-		start is Some && self.pending.len() >= start.unwrap() + self.length()
+		start is Some && self.pending.len() >= (start as Some) + self.length()
 	}
 
 	method& body_start() -> Option(usize) {
@@ -41,13 +41,13 @@ impl Channel {
 		if header is None {
 			return Option(usize)::None();
 		}
-		Option(usize)::Some(header.unwrap() + HEADER_END.len)
+		Option(usize)::Some((header as Some) + HEADER_END.len)
 	}
 
 	method& length() -> usize {
 		let text = self.pending.as_str();
 		let at = text.find_str(LENGTH).expect("a message without a Content-Length") + LENGTH.len;
-		let end = at + text.after(at).find('\r').unwrap();
+		let end = at + text.after(at).find('\r').or_panic();
 		usize::parse(text.slice(at, end).trim()).expect("a Content-Length that is not a number")
 	}
 }

@@ -5,7 +5,7 @@ use value::Value;
 fn encode(evaluator: &mut Evaluator, value: Value, ty: usize, at: usize, to: &mut Vec(u8)) {
 	let size = evaluator.layout(ty, at);
 	let start = to.len;
-	let kind = evaluator.types.all.try_index(ty).unwrap().kind;
+	let kind = evaluator.types.all.try_index(ty).or_panic().kind;
 	let base = evaluator.refined(ty);
 	if base != 0 {
 		evaluator.kept(value, ty, at);
@@ -14,7 +14,7 @@ fn encode(evaluator: &mut Evaluator, value: Value, ty: usize, at: usize, to: &mu
 	}
 	let member = evaluator.member_of(value);
 	if member != 0 && value.instance_of().of == ty {
-		if evaluator.types.all.try_index(member).unwrap().kind != TypeInfo::SHAPE {
+		if evaluator.types.all.try_index(member).or_panic().kind != TypeInfo::SHAPE {
 			encode(evaluator, evaluator.first(value), member, at, to);
 		}
 		pad(to, start + size);
@@ -41,7 +41,7 @@ fn encode(evaluator: &mut Evaluator, value: Value, ty: usize, at: usize, to: &mu
 			pad(to, start + field.offset);
 			encode(
 				evaluator,
-				*evaluator.values.try_index(value.instance_of().fields + i).unwrap(),
+				*evaluator.values.try_index(value.instance_of().fields + i).or_panic(),
 				field.ty,
 				at,
 				to,
@@ -51,13 +51,13 @@ fn encode(evaluator: &mut Evaluator, value: Value, ty: usize, at: usize, to: &mu
 		evaluator.kept(value, ty, at);
 	} else if kind == TypeInfo::ARRAY
 		&& value.kind == Value::LIST
-		&& value.span().count == evaluator.types.all.try_index(ty).unwrap().count
+		&& value.span().count == evaluator.types.all.try_index(ty).or_panic().count
 	{
-		let element = evaluator.types.all.try_index(ty).unwrap().of;
+		let element = (evaluator.types.all.try_index(ty) as Some).of;
 		for i in 0..value.span().count {
 			encode(
 				evaluator,
-				*evaluator.values.try_index(value.span().start + i).unwrap(),
+				*evaluator.values.try_index(value.span().start + i).or_panic(),
 				element,
 				at,
 				to,
@@ -81,7 +81,7 @@ fn pad(to: &mut Vec(u8), len: usize) {
 
 fn from_literal(evaluator: &mut Evaluator, value: Value, ty: usize, at: usize, to: &mut Vec(u8)) {
 	if evaluator.float_of(value) == ty {
-		let bits = evaluator.values.try_index(value.instance_of().fields).unwrap().number().low;
+		let bits = evaluator.values.try_index(value.instance_of().fields).or_panic().number().low;
 		for i in 0..evaluator.layout(ty, at) {
 			to.push((bits >> (8 * i.into_u64())).into_u8_trunc());
 		}
@@ -92,7 +92,7 @@ fn from_literal(evaluator: &mut Evaluator, value: Value, ty: usize, at: usize, t
 		evaluator.error(at, "`{evaluator.types.show(ty)}` cannot be written as a literal");
 		return;
 	}
-	if evaluator.tree.count(evaluator.types.all.try_index(ty).unwrap().facts) != 0 {
+	if evaluator.tree.count(evaluator.types.all.try_index(ty).or_panic().facts) != 0 {
 		evaluator.fail(
 			at,
 			"`{evaluator.types.show(ty)}` has facts, and the bytes `from_literal` gives are not checked against them: write the struct",
@@ -103,16 +103,16 @@ fn from_literal(evaluator: &mut Evaluator, value: Value, ty: usize, at: usize, t
 		evaluator.blame = at;
 	}
 	let decimal = evaluator.as_type(
-		evaluator.member(evaluator.prelude_scope(at), "Decimal", at).unwrap(),
+		evaluator.member(evaluator.prelude_scope(at), "Decimal", at).or_panic(),
 		at,
 	);
-	let fraction = evaluator.parameter(evaluator.signature(convert.unwrap()), 0) == decimal;
+	let fraction = evaluator.parameter(evaluator.signature(convert as Some), 0) == decimal;
 	let given = value;
 	if fraction && value.kind == Value::INTEGER {
 		evaluator.pending.push(value);
 		evaluator.pending.push(Value::integer(0));
 		given = evaluator.call(
-			evaluator.function_named(evaluator.prelude_scope(at), "decimal", at).unwrap(),
+			evaluator.function_named(evaluator.prelude_scope(at), "decimal", at).or_panic(),
 			2,
 			at,
 		);
@@ -122,7 +122,7 @@ fn from_literal(evaluator: &mut Evaluator, value: Value, ty: usize, at: usize, t
 		evaluator.fail(at, "a `{evaluator.types.show(ty)}` has no fraction");
 	}
 	evaluator.pending.push(given);
-	let bytes = evaluator.call(convert.unwrap(), 1, at);
+	let bytes = evaluator.call(convert as Some, 1, at);
 	evaluator.blame = outer;
 	if !evaluator.bytes_into(bytes, to) {
 		evaluator.error(at, "expected a list of bytes");

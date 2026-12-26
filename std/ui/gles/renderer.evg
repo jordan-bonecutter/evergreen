@@ -145,8 +145,8 @@ fn linked(vertex_text: str, text: str) -> Option<GlProgram> {
 		return Option::None();
 	}
 	let program = gles::create_program();
-	gles::attach_shader(program, vertex.unwrap());
-	gles::attach_shader(program, fragment.unwrap());
+	gles::attach_shader(program, vertex as Some);
+	gles::attach_shader(program, fragment as Some);
 	named(program, 0, "a_position\0");
 	named(program, 1, "a_uv\0");
 	named(program, 2, "a_colour\0");
@@ -204,7 +204,7 @@ fn streaming(vertex: str, fragment: str) -> Option<Streaming> {
 	if program is None {
 		return Option::None();
 	}
-	let made = program.unwrap();
+	let made = program as Some;
 	Option::Some(Streaming {
 		program: made,
 		viewport: uniform(made, "u_viewport\0"),
@@ -219,7 +219,7 @@ fn feeding(vertex: str, fragment: str) -> Option<Feeding> {
 	if program is None {
 		return Option::None();
 	}
-	let made = program.unwrap();
+	let made = program as Some;
 	Option::Some(Feeding {
 		program: made,
 		viewport: uniform(made, "u_viewport\0"),
@@ -238,7 +238,7 @@ fn masked_feeding() -> Option<Masked<Feeding>> {
 	if made is None {
 		return Option::None();
 	}
-	Option::Some(Masked<Feeding> { by: made.unwrap(), masking: Masking::of(made.unwrap().program) })
+	Option::Some(Masked<Feeding> { by: made as Some, masking: Masking::of((made as Some).program) })
 }
 
 fn once<T, F: Call<(), Option<T>>>(slot: &mut Option<Option<T>>, make: F) -> Option<&mut T> {
@@ -261,7 +261,7 @@ fn ready<T>(slot: &mut Option<Option<T>>) -> Option<&mut T> {
 fn forgotten<T>(slot: &mut Option<Option<Masked<T>>>) {
 	let made = ready<Masked<T>>(slot);
 	if made is Some {
-		made.unwrap().masking.forget();
+		(made as Some).masking.forget();
 	}
 }
 
@@ -285,7 +285,7 @@ fn plain_compositing() -> Option<Compositing> {
 	if program is None {
 		return Option::None();
 	}
-	Option::Some(Compositing::of(program.unwrap()))
+	Option::Some(Compositing::of(program as Some))
 }
 
 fn masked_compositing() -> Option<Masked<Compositing>> {
@@ -293,7 +293,7 @@ fn masked_compositing() -> Option<Masked<Compositing>> {
 	if program is None {
 		return Option::None();
 	}
-	let made = program.unwrap();
+	let made = program as Some;
 	Option::Some(Masked<Compositing> { by: Compositing::of(made), masking: Masking::of(made) })
 }
 
@@ -330,7 +330,7 @@ fn shading() -> Option<Masked<Shading>> {
 	if program is None {
 		return Option::None();
 	}
-	let made = program.unwrap();
+	let made = program as Some;
 	Option::Some(Masked<Shading> {
 		by: Shading {
 			program: made,
@@ -348,8 +348,8 @@ fn masked_streaming() -> Option<Masked<Streaming>> {
 		return Option::None();
 	}
 	Option::Some(Masked<Streaming> {
-		by: made.unwrap(),
-		masking: Masking::of(made.unwrap().program),
+		by: made as Some,
+		masking: Masking::of((made as Some).program),
 	})
 }
 
@@ -390,9 +390,9 @@ impl Masking {
 		for slot in 0..masks.count {
 			let index = batch.sets.try_index(masks.from + slot);
 			let kept = self.slots.try_index(slot);
-			if index is Some && kept is Some && *kept.unwrap() != *index.unwrap() {
-				*kept.unwrap() = *index.unwrap();
-				self.sent(batch, slot, *index.unwrap());
+			if index is Some && kept is Some && *(kept as Some) != *(index as Some) {
+				*(kept as Some) = *(index as Some);
+				self.sent(batch, slot, *(index as Some));
 			}
 		}
 	}
@@ -402,15 +402,19 @@ impl Masking {
 		if found is None {
 			return;
 		}
-		let mask = *found.unwrap();
+		let mask = *(found as Some);
 		let at = slot * MOST_STOPS;
-		gles::uniform_1f(*self.kinds.try_index(slot).unwrap(), mask.kind());
-		gles::uniform_2f(*self.origins.try_index(slot).unwrap(), mask.rect.x, mask.rect.y);
-		gles::uniform_2f(*self.sizes.try_index(slot).unwrap(), mask.rect.width, mask.rect.height);
+		gles::uniform_1f(*self.kinds.try_index(slot).or_panic(), mask.kind());
+		gles::uniform_2f(*self.origins.try_index(slot).or_panic(), mask.rect.x, mask.rect.y);
+		gles::uniform_2f(*self.sizes.try_index(slot).or_panic(), mask.rect.width, mask.rect.height);
 		if mask.ramp is None {
-			gles::uniform_2f(*self.stops.try_index(at).unwrap(), mask.edges.top, mask.edges.right);
 			gles::uniform_2f(
-				*self.stops.try_index(at + 1).unwrap(),
+				*self.stops.try_index(at).or_panic(),
+				mask.edges.top,
+				mask.edges.right,
+			);
+			gles::uniform_2f(
+				*self.stops.try_index(at + 1).or_panic(),
 				mask.edges.bottom,
 				mask.edges.left,
 			);
@@ -420,9 +424,9 @@ impl Masking {
 			let stop = batch.stops.try_index(mask.first + step);
 			if stop is Some {
 				gles::uniform_2f(
-					*self.stops.try_index(at + step).unwrap(),
-					stop.unwrap().at,
-					stop.unwrap().alpha,
+					*self.stops.try_index(at + step).or_panic(),
+					(stop as Some).at,
+					(stop as Some).alpha,
 				);
 			}
 		}
@@ -435,7 +439,7 @@ impl Renderer {
 		if program is None {
 			return Option::None();
 		}
-		let made = program.unwrap();
+		let made = program as Some;
 		let most = gles::integer(gles::MAX_TEXTURE_SIZE).max(0).into_usize();
 		let renderer = Renderer {
 			plain: Shading {
@@ -506,14 +510,14 @@ impl Renderer {
 		if dirty is None {
 			return;
 		}
-		let band = dirty.unwrap();
+		let band = dirty as Some;
 		let size = atlas.size;
 		let start = band.top.checked_mul(size);
 		let end = band.bottom.checked_mul(size);
 		if size == 0 || start is None || end is None {
 			return;
 		}
-		let (from, to) = (start.unwrap(), end.unwrap());
+		let (from, to) = (start as Some, end as Some);
 		if from < to && to <= atlas.alpha.len {
 			self.bind(self.atlas);
 			gles::alpha_rows(band.top, size, &atlas.alpha.data[from..to], to - from);
@@ -546,7 +550,7 @@ impl Renderer {
 			self.plain();
 			return &mut self.plain;
 		}
-		let held = masked.unwrap();
+		let held = masked as Some;
 		if self.switch(held.by.program) {
 			gles::uniform_2f(held.by.viewport, area.width.into_f32(), area.height.into_f32());
 		}
@@ -568,7 +572,7 @@ impl Renderer {
 		if found is None {
 			return Option::None();
 		}
-		let picture = found.unwrap();
+		let picture = found as Some;
 		let kept = self.textures.drawn(picture);
 		if kept is Some {
 			return kept;
@@ -584,8 +588,8 @@ impl Renderer {
 		if width == 0 || height == 0 || width > 65536 || height > 65536 || area is None {
 			return Option::None();
 		}
-		let needed = area.unwrap().checked_mul(4);
-		if needed is None || needed.unwrap() > count || count == 0 {
+		let needed = (area as Some).checked_mul(4);
+		if needed is None || (needed as Some) > count || count == 0 {
 			return Option::None();
 		}
 		let made = GlTexture { name: 0 };
@@ -605,7 +609,7 @@ impl Renderer {
 		if masks.count > 0 {
 			let masked = once(&mut self.masked_live, masked_streaming);
 			if masked is Some {
-				let held = masked.unwrap();
+				let held = masked as Some;
 				let chosen = held.by;
 				if self.switch(chosen.program) {
 					gles::uniform_2f(
@@ -622,7 +626,7 @@ impl Renderer {
 		if linked is None {
 			return Option::None();
 		}
-		let plain = *linked.unwrap();
+		let plain = *(linked as Some);
 		if self.switch(plain.program) {
 			gles::uniform_2f(plain.viewport, area.width.into_f32(), area.height.into_f32());
 		}
@@ -639,7 +643,7 @@ impl Renderer {
 		if found is None {
 			return;
 		}
-		let shown = *found.unwrap();
+		let shown = *(found as Some);
 		if shown is None {
 			return;
 		}
@@ -647,8 +651,8 @@ impl Renderer {
 		if chosen is None {
 			return;
 		}
-		let external = shown.unwrap();
-		let streaming = chosen.unwrap();
+		let external = shown as Some;
+		let streaming = chosen as Some;
 		gles::uniform_2f(streaming.s, external.s.0, external.s.1);
 		gles::uniform_2f(streaming.t, external.t.0, external.t.1);
 		gles::uniform_2f(streaming.offset, external.offset.0, external.offset.1);
@@ -660,7 +664,7 @@ impl Renderer {
 		if masks.count > 0 {
 			let masked = once(&mut self.masked_feeding, masked_feeding);
 			if masked is Some {
-				let held = masked.unwrap();
+				let held = masked as Some;
 				let chosen = held.by;
 				if self.switch(chosen.program) {
 					gles::uniform_2f(
@@ -677,7 +681,7 @@ impl Renderer {
 		if linked is None {
 			return Option::None();
 		}
-		let plain = *linked.unwrap();
+		let plain = *(linked as Some);
 		if self.switch(plain.program) {
 			gles::uniform_2f(plain.viewport, area.width.into_f32(), area.height.into_f32());
 		}
@@ -695,7 +699,7 @@ impl Renderer {
 			|| pairs > 65536
 			|| height > 65536
 			|| needed is None
-			|| needed.unwrap() > count / 4
+			|| (needed as Some) > count / 4
 		{
 			return Option::None();
 		}
@@ -712,7 +716,7 @@ impl Renderer {
 			sampled(gles::NEAREST);
 			self.planes.push(Plane { frames: frames, texture: made, serial: 0, drawn: false });
 		}
-		let plane = self.planes.try_index(at).unwrap();
+		let plane = self.planes.try_index(at).or_panic();
 		plane.drawn = true;
 		let texture = plane.texture;
 		if plane.serial != shot.serial {
@@ -734,12 +738,12 @@ impl Renderer {
 		if found is None || feeds is None {
 			return;
 		}
-		let shot = feeds.unwrap().newest(*found.unwrap());
+		let shot = (feeds as Some).newest(*(found as Some));
 		if shot is None {
 			return;
 		}
-		let held = shot.unwrap();
-		let texture = self.plane(*found.unwrap(), held);
+		let held = shot as Some;
+		let texture = self.plane(*(found as Some), held);
 		if texture is None {
 			return;
 		}
@@ -747,11 +751,11 @@ impl Renderer {
 		if chosen is None {
 			return;
 		}
-		let feeding = chosen.unwrap();
+		let feeding = chosen as Some;
 		gles::uniform_1f(feeding.pairs, (held.stride / 4).into_f32());
 		gles::uniform_1f(feeding.shown, (held.width * 2).into_f32() / held.stride.into_f32());
 		gles::uniform_1f(feeding.mirrored, if held.mirrored { 1.0 } else { 0.0 });
-		self.bind(texture.unwrap());
+		self.bind(texture as Some);
 		drawn(draw, self.frame(area, window_height));
 	}
 
@@ -780,7 +784,7 @@ impl Renderer {
 			self.skipped += 1;
 			return;
 		}
-		let bounds = *found.unwrap();
+		let bounds = *(found as Some);
 		if self.passes.len == 0 {
 			self.window = gles::bound_framebuffer();
 		}
@@ -791,10 +795,10 @@ impl Renderer {
 		self.bound = GlTexture { name: 0 };
 		if content is None || mask is None {
 			if content is Some {
-				self.targets.release(content.unwrap());
+				self.targets.release(content as Some);
 			}
 			if mask is Some {
-				self.targets.release(mask.unwrap());
+				self.targets.release(mask as Some);
 			}
 			self.skipped = 1;
 			gles::bind_framebuffer(self.framebuffer());
@@ -806,14 +810,14 @@ impl Renderer {
 			height: height.into_i32_trunc(),
 		};
 		self.passes.push(Pass {
-			content: content.unwrap(),
-			mask: mask.unwrap(),
+			content: content as Some,
+			mask: mask as Some,
 			frame: frame,
 			masking: false,
 		});
-		self.targets.bind(content.unwrap());
+		self.targets.bind(content as Some);
 		viewed(frame, area);
-		cleared(content.unwrap());
+		cleared(content as Some);
 	}
 
 	mut method& turn(area: Area) {
@@ -836,7 +840,7 @@ impl Renderer {
 		if done is None {
 			return;
 		}
-		let pass = done.unwrap();
+		let pass = done as Some;
 		let frame = self.frame(area, window_height);
 		gles::bind_framebuffer(self.framebuffer());
 		viewed(frame, area);
@@ -855,7 +859,7 @@ impl Renderer {
 		if masks.count > 0 {
 			let masked = once(&mut self.masked_composite, masked_compositing);
 			if masked is Some {
-				let held = masked.unwrap();
+				let held = masked as Some;
 				if self.switch(held.by.program) {
 					held.by.readied(area);
 				}
@@ -867,7 +871,7 @@ impl Renderer {
 		if plain is None {
 			return false;
 		}
-		let held = plain.unwrap();
+		let held = plain as Some;
 		if self.switch(held.program) {
 			held.readied(area);
 		}
@@ -908,10 +912,10 @@ impl Renderer {
 		if texture is None {
 			return;
 		}
-		let alpha = texture.unwrap().name == self.atlas.name;
+		let alpha = (texture as Some).name == self.atlas.name;
 		let frame = self.frame(area, window_height);
 		let shading = self.shade(batch, draw.masks, area);
-		self.bind(texture.unwrap());
+		self.bind(texture as Some);
 		shading.sampling(alpha);
 		drawn(draw, frame);
 	}
@@ -922,16 +926,16 @@ impl Renderer {
 		if width == 0 || height == 0 || width > 65536 || height > 65536 || area is None {
 			return Option::None();
 		}
-		let size = area.unwrap().checked_mul(4);
+		let size = (area as Some).checked_mul(4);
 		if size is None {
 			return Option::None();
 		}
-		let pixels = Vec<u8>::filled(0, size.unwrap());
+		let pixels = Vec<u8>::filled(0, size as Some);
 		let linked = once(&mut self.streaming, plain_streaming);
 		if pixels.len == 0 || linked is None {
 			return Option::None();
 		}
-		let streaming = *linked.unwrap();
+		let streaming = *(linked as Some);
 		let window = gles::bound_framebuffer();
 		let target = self.targets.acquire(width, height);
 		self.bound = GlTexture { name: 0 };
@@ -939,7 +943,7 @@ impl Renderer {
 			gles::bind_framebuffer(window);
 			return Option::None();
 		}
-		let made = target.unwrap();
+		let made = target as Some;
 		let rect = Rect { x: 0.0, y: 0.0, width: width.into_f32(), height: height.into_f32() };
 		let uv = sample.uv;
 		let quad = Quad {

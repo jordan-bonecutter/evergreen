@@ -10,7 +10,7 @@ use std::objc::selector::Selector;
 const PING: usize = 1;
 
 fn selector(name: str) -> Selector {
-	Selector::named(name).unwrap()
+	Selector::named(name).or_panic()
 }
 
 fn ping() {
@@ -21,8 +21,8 @@ fn ping() {
 }
 
 fn listener() -> Class {
-	let object = Class::named("NSObject\0").unwrap();
-	let definition = Definition::new(object, "Listener\0").unwrap();
+	let object = Class::named("NSObject\0").or_panic();
+	let definition = Definition::new(object, "Listener\0").or_panic();
 	print("added ping: {definition.method(selector("ping:scale:\0"), PING, "q32@0:8q16d24\0")}\n");
 	print("conforms {definition.protocol("Listening\0")}\n");
 	definition.register()
@@ -34,9 +34,9 @@ fn main() {
 		return;
 	}
 	let pool = Pool::new();
-	let class = Class::named("Counter\0").unwrap();
+	let class = Class::named("Counter\0").or_panic();
 	print("no such class {Class::named("Nothing\0") is None}\n");
-	let counter = class.send(selector("new\0"), &Arguments::none()).or_panic().object().unwrap();
+	let counter = class.send(selector("new\0"), &Arguments::none()).or_panic().object().or_panic();
 	let sum = counter.send(selector("add:\0"), &Arguments::none().long(2));
 	print("add {sum.or_panic().long()}\n");
 	let wrong = counter.send(selector("add:\0"), &Arguments::none().double(2.0));
@@ -52,12 +52,16 @@ fn main() {
 	);
 	let bounds = counter.send(selector("bounds\0"), &Arguments::none()).or_panic().rect();
 	print("bounds {bounds.x} {bounds.y} {bounds.width} {bounds.height}\n");
-	let name = counter.send(selector("name\0"), &Arguments::none()).or_panic().object().unwrap();
-	print("the name is a {name.class().word() == Class::named("NSObject\0").unwrap().word()}\n");
+	let name = counter.send(selector("name\0"), &Arguments::none()).or_panic().object().or_panic();
+	print("the name is a {name.class().word() == Class::named("NSObject\0").or_panic().word()}\n");
 	counter.send(selector("call:\0"), &Arguments::none().text("evergreen\0")).or_panic();
 	let made = listener();
-	let alloc = made.send(selector("alloc\0"), &Arguments::none()).or_panic().object().unwrap();
-	let listening = alloc.send(selector("init\0"), &Arguments::none()).or_panic().object().unwrap();
+	let alloc = made.send(selector("alloc\0"), &Arguments::none()).or_panic().object().or_panic();
+	let listening = alloc
+		.send(selector("init\0"), &Arguments::none())
+		.or_panic()
+		.object()
+		.or_panic();
 	counter.send(selector("setDelegate:\0"), &Arguments::none().object(&listening)).or_panic();
 	counter.send(selector("fire\0"), &Arguments::none()).or_panic();
 }

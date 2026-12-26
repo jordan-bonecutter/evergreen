@@ -42,14 +42,14 @@ impl Inline {
 			returns.push(program.routines[i].returns());
 			let insts = &program.routines[i].insts;
 			for j in 0..insts.len {
-				if insts[j].kind == Inst::CALL && *reached.try_index(i).unwrap() {
+				if insts[j].kind == Inst::CALL && *reached.try_index(i).or_panic() {
 					let callee = insts[j].number;
-					*sites.try_index(callee).unwrap() += 1;
-					let first = *callers.try_index(callee).unwrap();
+					*sites.try_index(callee).or_panic() += 1;
+					let first = *(callers.try_index(callee) as Some);
 					if first is None {
-						*callers.try_index(callee).unwrap() = Option(usize)::Some(i);
-					} else if first.unwrap() != i {
-						*shared.try_index(callee).unwrap() = true;
+						*(callers.try_index(callee) as Some) = Option(usize)::Some(i);
+					} else if (first as Some) != i {
+						*(shared.try_index(callee) as Some) = true;
 					}
 				}
 			}
@@ -75,28 +75,32 @@ impl Inline {
 
 	mut method& all() {
 		self.settle(0);
-		*self.called.try_index(0).unwrap() = true;
+		*self.called.try_index(0).or_panic() = true;
 		self.prune();
 	}
 
 	mut method& settle(index: usize) {
-		*self.states.try_index(index).unwrap() = OPEN;
-		for i in 0..self.program.routines.try_index(index).unwrap().insts.len {
-			let inst = *self.program.routines.try_index(index).unwrap().insts.try_index(i).unwrap();
-			if inst.kind == Inst::CALL && *self.states.try_index(inst.number).unwrap() == UNSEEN {
+		*self.states.try_index(index).or_panic() = OPEN;
+		for i in 0..self.program.routines.try_index(index).or_panic().insts.len {
+			let inst = *self.program.routines
+				.try_index(index)
+				.or_panic().insts
+				.try_index(i)
+				.or_panic();
+			if inst.kind == Inst::CALL && *self.states.try_index(inst.number).or_panic() == UNSEEN {
 				self.settle(inst.number);
 			}
 		}
 		self.roomy = self.grown(index) > LIMIT;
 		self.rewrite(index);
-		let routine = self.program.routines.try_index(index).unwrap();
+		let routine = self.program.routines.try_index(index).or_panic();
 		let length = routine.insts.len;
 		let spare = length <= LEAF_LIMIT
-			&& length * *self.sites.try_index(index).unwrap() <= length + GROWTH
+			&& length * *self.sites.try_index(index).or_panic() <= length + GROWTH
 			&& self.leaf(index);
-		*self.states.try_index(index).unwrap() = if *self.called.try_index(index).unwrap()
-			|| !*self.returns.try_index(index).unwrap()
-			|| *self.apart.try_index(index).unwrap()
+		*(self.states.try_index(index) as Some) = if *self.called.try_index(index).or_panic()
+			|| !*self.returns.try_index(index).or_panic()
+			|| *self.apart.try_index(index).or_panic()
 		{
 			LARGE
 		} else if length <= LIMIT {
@@ -111,25 +115,25 @@ impl Inline {
 	}
 
 	method& alone(index: usize) -> bool {
-		let caller = *self.callers.try_index(index).unwrap();
-		caller is Some && caller.unwrap() != index && !*self.shared.try_index(index).unwrap()
+		let caller = *self.callers.try_index(index).or_panic();
+		caller is Some && (caller as Some) != index && !*self.shared.try_index(index).or_panic()
 	}
 
 	method& inherited(spliced: usize, callee: usize) -> bool {
-		let caller = *self.callers.try_index(callee).unwrap();
+		let caller = *self.callers.try_index(callee).or_panic();
 		self.looping.len != 0
 			&& *self.looping.last()
-			&& *self.states.try_index(callee).unwrap() == SOLE_CALLER
-			&& *self.sites.try_index(callee).unwrap() == 1
-			&& *self.sites.try_index(spliced).unwrap() == 1
+			&& *self.states.try_index(callee).or_panic() == SOLE_CALLER
+			&& *self.sites.try_index(callee).or_panic() == 1
+			&& *self.sites.try_index(spliced).or_panic() == 1
 			&& caller is Some
-			&& caller.unwrap() == spliced
+			&& (caller as Some) == spliced
 	}
 
 	method& leaf(index: usize) -> bool {
-		let insts = &self.program.routines.try_index(index).unwrap().insts;
+		let insts = &self.program.routines.try_index(index).or_panic().insts;
 		for i in 0..insts.len {
-			if insts[i].kind == Inst::CALL && *self.returns.try_index(insts[i].number).unwrap() {
+			if insts[i].kind == Inst::CALL && *self.returns.try_index(insts[i].number).or_panic() {
 				return false;
 			}
 		}
@@ -137,30 +141,30 @@ impl Inline {
 	}
 
 	method& grown(index: usize) -> usize {
-		let insts = &self.program.routines.try_index(index).unwrap().insts;
+		let insts = &self.program.routines.try_index(index).or_panic().insts;
 		let length = insts.len;
 		for i in 0..insts.len {
 			if insts[i].kind == Inst::CALL
-				&& *self.states.try_index(insts[i].number).unwrap() == SMALL
+				&& *self.states.try_index(insts[i].number).or_panic() == SMALL
 			{
-				length += self.program.routines.try_index(insts[i].number).unwrap().insts.len;
+				length += self.program.routines.try_index(insts[i].number).or_panic().insts.len;
 			}
 		}
 		length
 	}
 
 	mut method& rewrite(index: usize) {
-		let insts = self.program.routines.try_index(index).unwrap().insts.take();
+		let insts = self.program.routines.try_index(index).or_panic().insts.take();
 		self.caller = index;
 		self.addressed = Vec(bool)::filled(
 			false,
-			self.program.routines.try_index(index).unwrap().slots.len,
+			(self.program.routines.try_index(index) as Some).slots.len,
 		);
 		for i in 0..insts.len {
 			if insts[i].kind == Inst::ADDRESS {
-				*self.addressed.try_index(insts[i].from.slot).unwrap() = true;
+				*self.addressed.try_index(insts[i].from.slot).or_panic() = true;
 			} else if insts[i].kind == Inst::DATA_ADDRESS {
-				*self.read.try_index(insts[i].number).unwrap() = true;
+				*self.read.try_index(insts[i].number).or_panic() = true;
 			}
 		}
 		self.looping.clear();
@@ -174,21 +178,21 @@ impl Inline {
 				self.looping.pop();
 			}
 		}
-		self.program.routines.try_index(index).unwrap().insts = self.output.take();
+		self.program.routines.try_index(index).or_panic().insts = self.output.take();
 	}
 
 	mut method& step(inst: Inst) {
 		if inst.kind != Inst::CALL {
 			self.output.push(inst);
-		} else if *self.states.try_index(inst.number).unwrap() == SMALL
-			|| (self.roomy && *self.states.try_index(inst.number).unwrap() == LEAF)
-			|| (*self.states.try_index(inst.number).unwrap() == SOLE_CALLER
+		} else if *self.states.try_index(inst.number).or_panic() == SMALL
+			|| (self.roomy && *(self.states.try_index(inst.number) as Some) == LEAF)
+			|| (*(self.states.try_index(inst.number) as Some) == SOLE_CALLER
 				&& self.looping.len != 0
 				&& *self.looping.last())
 		{
 			self.splice(inst);
 		} else {
-			*self.called.try_index(inst.number).unwrap() = true;
+			*self.called.try_index(inst.number).or_panic() = true;
 			self.output.push(inst);
 		}
 	}
@@ -197,9 +201,13 @@ impl Inline {
 		self.place_slots(call);
 		self.output.push(Inst::mark(Inst::BLOCK));
 		let depth: usize = 0;
-		for i in 0..self.program.routines.try_index(call.number).unwrap().insts.len {
+		for i in 0..self.program.routines.try_index(call.number).or_panic().insts.len {
 			let inst = self.relocated(
-				*self.program.routines.try_index(call.number).unwrap().insts.try_index(i).unwrap()
+				*self.program.routines
+					.try_index(call.number)
+					.or_panic().insts
+					.try_index(i)
+					.or_panic()
 			);
 			if inst.opens() {
 				depth += 1;
@@ -212,13 +220,13 @@ impl Inline {
 				self.output.push(Inst::branch(depth));
 			} else if inst.kind == Inst::CALL
 				&& self.roomy
-				&& *self.states.try_index(inst.number).unwrap() == LEAF
+				&& *self.states.try_index(inst.number).or_panic() == LEAF
 			{
 				let outer = self.places.take();
 				self.splice(inst);
 				self.places = outer;
 			} else if inst.kind == Inst::CALL && self.inherited(call.number, inst.number) {
-				*self.called.try_index(inst.number).unwrap() = false;
+				*self.called.try_index(inst.number).or_panic() = false;
 				let outer = self.places.take();
 				self.splice(inst);
 				self.places = outer;
@@ -233,12 +241,12 @@ impl Inline {
 	}
 
 	mut method& place_slots(call: Inst) {
-		let returned = self.program.routines.try_index(call.number).unwrap().returned_slot();
+		let returned = self.program.routines.try_index(call.number).or_panic().returned_slot();
 		self.places.clear();
-		for i in 0..self.program.routines.try_index(call.number).unwrap().slots.len {
+		for i in 0..(self.program.routines.try_index(call.number) as Some).slots.len {
 			let place = if i < call.count && self.lends(call, i) {
-				self.program.arguments.try_index(call.list + i).unwrap().place
-			} else if returned is Some && returned.unwrap() == i {
+				self.program.arguments.try_index(call.list + i).or_panic().place
+			} else if returned is Some && (returned as Some) == i {
 				call.to
 			} else {
 				self.fresh(call.number, i)
@@ -246,28 +254,28 @@ impl Inline {
 			self.places.push(place);
 		}
 		for i in 0..call.count {
-			let argument = *self.program.arguments.try_index(call.list + i).unwrap();
-			self.copy(*self.places.try_index(i).unwrap(), argument.place, argument.size);
+			let argument = *self.program.arguments.try_index(call.list + i).or_panic();
+			self.copy(*self.places.try_index(i).or_panic(), argument.place, argument.size);
 		}
 	}
 
 	method& lends(call: Inst, parameter: usize) -> bool {
-		let lent = self.program.arguments.try_index(call.list + parameter).unwrap().place.slot;
+		let lent = self.program.arguments.try_index(call.list + parameter).or_panic().place.slot;
 		lent < self.addressed.len
 			&& !self.addressed[lent]
-			&& !self.program.routines.try_index(call.number).unwrap().changes(parameter)
+			&& !self.program.routines.try_index(call.number).or_panic().changes(parameter)
 	}
 
 	mut method& fresh(callee: usize, slot: usize) -> Place {
 		let storage = *self.program.routines
 			.try_index(callee)
-			.unwrap().slots
+			.or_panic().slots
 			.try_index(slot)
-			.unwrap();
+			.or_panic();
 		storage.incoming = Option(usize)::None();
-		self.program.routines.try_index(self.caller).unwrap().slots.push(storage);
+		self.program.routines.try_index(self.caller).or_panic().slots.push(storage);
 		Place {
-			slot: self.program.routines.try_index(self.caller).unwrap().slots.len - 1,
+			slot: (self.program.routines.try_index(self.caller) as Some).slots.len - 1,
 			offset: 0,
 		}
 	}
@@ -279,9 +287,9 @@ impl Inline {
 	}
 
 	mut method& relocated(inst: Inst) -> Inst {
-		inst.to = inst.to.within(*self.places.try_index(inst.to.slot).unwrap());
-		inst.from = inst.from.within(*self.places.try_index(inst.from.slot).unwrap());
-		inst.pointer = inst.pointer.within(*self.places.try_index(inst.pointer.slot).unwrap());
+		inst.to = inst.to.within(*self.places.try_index(inst.to.slot).or_panic());
+		inst.from = inst.from.within(*self.places.try_index(inst.from.slot).or_panic());
+		inst.pointer = inst.pointer.within(*self.places.try_index(inst.pointer.slot).or_panic());
 		if inst.kind == Inst::OP || inst.kind == Inst::CALL {
 			inst.list = self.relocated_arguments(inst);
 		}
@@ -291,9 +299,9 @@ impl Inline {
 	mut method& relocated_arguments(inst: Inst) -> usize {
 		let list = self.program.arguments.len;
 		for i in 0..inst.count {
-			let argument = *self.program.arguments.try_index(inst.list + i).unwrap();
+			let argument = *self.program.arguments.try_index(inst.list + i).or_panic();
 			argument.place = argument.place.within(
-				*self.places.try_index(argument.place.slot).unwrap()
+				*self.places.try_index(argument.place.slot).or_panic()
 			);
 			self.program.arguments.push(argument);
 		}
@@ -305,7 +313,7 @@ impl Inline {
 		let kept: usize = 0;
 		for i in 0..self.states.len {
 			numbers.push(kept);
-			if *self.called.try_index(i).unwrap() {
+			if *self.called.try_index(i).or_panic() {
 				self.program.routines.swap(kept, i);
 				kept += 1;
 			}
@@ -315,17 +323,17 @@ impl Inline {
 		let moved = Vec(usize)::new();
 		for i in 0..data.len {
 			moved.push(self.program.data.len);
-			if *self.read.try_index(i).unwrap() {
+			if *self.read.try_index(i).or_panic() {
 				self.program.data.push(data[i]);
 			}
 		}
 		for i in 0..kept {
-			let insts = &mut self.program.routines.try_index(i).unwrap().insts;
+			let insts = &mut self.program.routines.try_index(i).or_panic().insts;
 			for j in 0..insts.len {
 				if insts[j].kind == Inst::CALL {
-					insts[j].number = *numbers.try_index(insts[j].number).unwrap();
+					insts[j].number = *numbers.try_index(insts[j].number).or_panic();
 				} else if insts[j].kind == Inst::DATA_ADDRESS {
-					insts[j].number = *moved.try_index(insts[j].number).unwrap();
+					insts[j].number = *moved.try_index(insts[j].number).or_panic();
 				}
 			}
 		}
@@ -335,15 +343,15 @@ impl Inline {
 fn reachable(program: &Program) -> Vec(bool) {
 	let reached = Vec(bool)::filled(false, program.routines.len);
 	let work = Vec(usize)::new();
-	*reached.try_index(0).unwrap() = true;
+	*reached.try_index(0).or_panic() = true;
 	work.push(0);
 	while work.len != 0 {
-		let index = work.pop().unwrap();
-		let insts = &program.routines.try_index(index).unwrap().insts;
+		let index = work.pop() as Some;
+		let insts = &program.routines.try_index(index).or_panic().insts;
 		for j in 0..insts.len {
 			let callee = insts[j].number;
-			if insts[j].kind == Inst::CALL && !*reached.try_index(callee).unwrap() {
-				*reached.try_index(callee).unwrap() = true;
+			if insts[j].kind == Inst::CALL && !*reached.try_index(callee).or_panic() {
+				*(reached.try_index(callee) as Some) = true;
 				work.push(callee);
 			}
 		}

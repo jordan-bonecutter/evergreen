@@ -54,7 +54,7 @@ impl Spectrum {
 			return spectrum;
 		}
 		for at in 0..frame.components.len {
-			let component = *frame.components.try_index(at).unwrap();
+			let component = *(frame.components.try_index(at) as Some);
 			let width = frame.columns() * component.across;
 			spectrum.blocks.push(zeroed_words(width * frame.rows() * component.down * BLOCK));
 			spectrum.widths.push(width);
@@ -69,18 +69,18 @@ impl Spectrum {
 	}
 
 	method& quant(component: usize) -> Quant {
-		self.quants.try_index(component).unwrap().or(Quant { steps: [0; 64] })
+		self.quants.try_index(component).or_panic().or(Quant { steps: [0; 64] })
 	}
 
 	mut method& latch(component: usize, quant: Quant) {
 		let slot = self.quants.try_index(component);
-		if slot is Some && slot.unwrap() is None {
-			*slot.unwrap() = Option(Quant)::Some(quant);
+		if slot is Some && (slot as Some) is None {
+			*(slot as Some) = Option(Quant)::Some(quant);
 		}
 	}
 
 	method& base(component: usize, column: usize, row: usize) -> usize {
-		(row * *self.widths.try_index(component).unwrap() + column) * BLOCK
+		(row * *self.widths.try_index(component).or_panic() + column) * BLOCK
 	}
 
 	mut method& dc_first(
@@ -93,14 +93,14 @@ impl Spectrum {
 		low: u32,
 	) -> bool where low <= 15 {
 		let base = self.base(component, column, row);
-		let block = self.blocks.try_index(component).unwrap();
+		let block = self.blocks.try_index(component).or_panic();
 		fitted(block, base);
 		bits.top_up();
 		let category = dc.decode(bits);
-		if category is None || category.unwrap() > self.largest_dc {
+		if category is None || (category as Some) > self.largest_dc {
 			return false;
 		}
-		*prediction = *prediction + bits.take(category.unwrap().into_u64());
+		*prediction = *prediction + bits.take((category as Some).into_u64());
 		block[base] = (*prediction << (low.into_i32())).into_i16_trunc();
 		!bits.is_overrun()
 	}
@@ -113,7 +113,7 @@ impl Spectrum {
 		low: u32,
 	) -> bool where low <= 15 {
 		let base = self.base(component, column, row);
-		let block = self.blocks.try_index(component).unwrap();
+		let block = self.blocks.try_index(component).or_panic();
 		fitted(block, base);
 		bits.top_up();
 		if bits.raw(1) == 1 {
@@ -138,7 +138,7 @@ impl Spectrum {
 			return true;
 		}
 		let base = self.base(component, column, row);
-		let block = self.blocks.try_index(component).unwrap();
+		let block = self.blocks.try_index(component).or_panic();
 		fitted(block, base);
 		let at = start;
 		while at <= end {
@@ -159,8 +159,8 @@ impl Spectrum {
 			if symbol is None {
 				return false;
 			}
-			let zeros = (symbol.unwrap() >> 4).into_usize();
-			let size = (symbol.unwrap() & 15).into_u64();
+			let zeros = ((symbol as Some) >> 4).into_usize();
+			let size = ((symbol as Some) & 15).into_u64();
 			if size == 0 && zeros < 15 {
 				*run = (1 << (zeros.into_u32())) + bits.raw(zeros.into_u64()) - 1;
 				break;
@@ -189,7 +189,7 @@ impl Spectrum {
 		run: &mut u32,
 	) -> bool where low <= 15 {
 		let base = self.base(component, column, row);
-		let block = self.blocks.try_index(component).unwrap();
+		let block = self.blocks.try_index(component).or_panic();
 		fitted(block, base);
 		let at = start;
 		if *run == 0 {
@@ -199,8 +199,8 @@ impl Spectrum {
 				if symbol is None {
 					return false;
 				}
-				let zeros = (symbol.unwrap() >> 4).into_i32();
-				let size = symbol.unwrap() & 15;
+				let zeros = ((symbol as Some) >> 4).into_i32();
+				let size = (symbol as Some) & 15;
 				let value: i32 = 0;
 				if size == 1 {
 					let one: i32 = 1 << (low.into_i32());
@@ -254,7 +254,7 @@ impl Spectrum {
 		if slot is None {
 			return;
 		}
-		let known = slot.unwrap();
+		let known = slot as Some;
 		for at in start..(end + 1).min(10) {
 			known[at] = low.into_i32();
 		}
@@ -262,17 +262,17 @@ impl Spectrum {
 
 	method& is_latched(component: usize) -> bool {
 		let slot = self.quants.try_index(component);
-		slot is Some && slot.unwrap() is Some
+		slot is Some && (slot as Some) is Some
 	}
 
 	method& known_bits(component: usize) -> array(i32, 10) {
 		let slot = self.known.try_index(component);
-		if slot is None { [-1; 10] } else { *slot.unwrap() }
+		if slot is None { [-1; 10] } else { *(slot as Some) }
 	}
 
 	method& copy(component: usize, column: usize, row: usize, into: &mut array(i16, 64)) {
 		let base = self.base(component, column, row);
-		let block = self.blocks.try_index(component).unwrap();
+		let block = self.blocks.try_index(component).or_panic();
 		fitted(block, base);
 		for at in 0..64 {
 			into[at] = block[base + at];
@@ -281,7 +281,7 @@ impl Spectrum {
 
 	method& dc(component: usize, column: usize, row: usize) -> i64 {
 		let base = self.base(component, column, row);
-		let block = self.blocks.try_index(component).unwrap();
+		let block = self.blocks.try_index(component).or_panic();
 		fitted(block, base);
 		block[base].into_i64()
 	}

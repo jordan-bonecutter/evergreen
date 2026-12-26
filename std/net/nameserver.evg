@@ -21,7 +21,7 @@ fn nameserver() -> Option(Ipv4) {
 	let lines = text.get().as_str().lines();
 	let line = lines.next();
 	while line is Some {
-		let trimmed = line.unwrap().trim();
+		let trimmed = (line as Some).trim();
 		if trimmed.starts_with("nameserver") {
 			let address = Ipv4::parse(trimmed.after(10).trim());
 			if address is Some {
@@ -45,7 +45,7 @@ fn question(host: str, id: u16) -> Option(String) {
 	let labels = host.split('.');
 	let label = labels.next();
 	while label is Some {
-		let text = label.unwrap();
+		let text = label as Some;
 		if text.len == 0 || text.len > 63 {
 			return Option(String)::None();
 		}
@@ -90,23 +90,26 @@ fn address(reply: str, id: u16) -> Option(Ipv4) {
 	if ident is None || questions is None || answers is None || reply.len < 12 {
 		return Option(Ipv4)::None();
 	}
-	if ident.unwrap() != id.into_usize() || reply.data[2] & 0x80 == 0 || reply.data[3] & 0x0f != 0 {
+	if (ident as Some) != id.into_usize()
+		|| reply.data[2] & 0x80 == 0
+		|| reply.data[3] & 0x0f != 0
+	{
 		return Option(Ipv4)::None();
 	}
 	let at: usize = 12;
-	for step in 0..questions.unwrap() {
+	for step in 0..(questions as Some) {
 		let past = past_name(reply, at);
 		if past is None {
 			return Option(Ipv4)::None();
 		}
-		at = past.unwrap() + 4;
+		at = (past as Some) + 4;
 	}
-	for step in 0..answers.unwrap() {
+	for step in 0..(answers as Some) {
 		let past = past_name(reply, at);
 		if past is None {
 			return Option(Ipv4)::None();
 		}
-		let start = past.unwrap();
+		let start = past as Some;
 		let kind = number(reply, start);
 		let class = number(reply, start + 2);
 		let length = number(reply, start + 8);
@@ -114,8 +117,8 @@ fn address(reply: str, id: u16) -> Option(Ipv4) {
 			return Option(Ipv4)::None();
 		}
 		let data = start + 10;
-		let size = length.unwrap();
-		if kind.unwrap() == 1 && class.unwrap() == 1 && size == 4 {
+		let size = length as Some;
+		if (kind as Some) == 1 && (class as Some) == 1 && size == 4 {
 			if data > reply.len || reply.len - data < 4 {
 				return Option(Ipv4)::None();
 			}
@@ -148,7 +151,7 @@ fn ask(server: Ipv4, host: str) -> Option(Ipv4) {
 	if made is Err {
 		return Option(Ipv4)::None();
 	}
-	let waiter = made.unwrap();
+	let waiter = made as Ok;
 	waiter.watch(channel.descriptor, 0);
 	let woken = Vec<usize>::new();
 	let reply: array(u8, REPLY_MOST) = [0; REPLY_MOST];
@@ -161,7 +164,7 @@ fn ask(server: Ipv4, host: str) -> Option(Ipv4) {
 		if woken.len != 0 {
 			let got = channel.receive(&mut reply[0..REPLY_MOST], REPLY_MOST);
 			if got is Ok {
-				let count = got.unwrap().min(REPLY_MOST);
+				let count = (got as Ok).min(REPLY_MOST);
 				return address(str { data: &reply[0..count], len: count }, id);
 			}
 		}
@@ -174,5 +177,5 @@ fn ask_nameserver(host: str) -> Option(Ipv4) {
 	if server is None {
 		return Option(Ipv4)::None();
 	}
-	ask(server.unwrap(), host)
+	ask(server as Some, host)
 }

@@ -25,7 +25,7 @@ fn part(lengths: &Vec(u8), from: usize, to: usize) -> Vec(u8)
 	let i = from;
 	fact taken = part.len == i - from && from <= i && i <= to;
 	while i < to {
-		part.push(*lengths.try_index(i).unwrap());
+		part.push(*lengths.try_index(i).or_panic());
 		i += 1;
 	}
 	part
@@ -68,7 +68,7 @@ impl Inflater {
 			if self.bits.count < 3 {
 				return Option(Vec(u8))::None();
 			}
-			*lengths.try_index(order(i)).unwrap() = (self.bits.word & 7).into_u8();
+			*lengths.try_index(order(i)).or_panic() = (self.bits.word & 7).into_u8();
 			self.bits.skip(3);
 		}
 		Option(Vec(u8))::Some(lengths)
@@ -83,7 +83,7 @@ impl Inflater {
 			if found is None {
 				return Option(Vec(u8))::None();
 			}
-			let entry = found.unwrap();
+			let entry = found as Some;
 			let symbol = entry.step.count;
 			let run = entry.step.number(self.bits.word);
 			if entry.number_bits() > self.bits.count
@@ -114,17 +114,17 @@ impl Inflater {
 		}
 		self.bits.skip(14);
 		let first = self.first_lengths(sent);
-		if first is None || !tables.set_runs(&first.unwrap()) {
+		if first is None || !tables.set_runs(&(first as Some)) {
 			return false;
 		}
 		let read = self.read_lengths(tables, literals + distances);
 		if read is None {
 			return false;
 		}
-		let lengths = read.unwrap();
+		let lengths = read as Some;
 		let main = part(&lengths, 0, literals);
 		let back = part(&lengths, literals, literals + distances);
-		tables.set(&main, &back, ((*main.try_index(END).unwrap()).into_usize()).max(1) - 1)
+		tables.set(&main, &back, ((*(main.try_index(END) as Some)).into_usize()).max(1) - 1)
 	}
 
 	mut method& put_literals(step: Step) {
@@ -162,7 +162,7 @@ impl Inflater {
 		if found is None {
 			return false;
 		}
-		let back = found.unwrap();
+		let back = found as Some;
 		if back.number_bits() > self.bits.count {
 			return false;
 		}
@@ -188,7 +188,7 @@ impl Inflater {
 			bits.refill();
 			let entry = tables.main.entries
 				.try_index((bits.word & mask).into_usize_trunc())
-				.unwrap();
+				.or_panic();
 			if !entry.is_whole() {
 				break;
 			}
@@ -212,7 +212,9 @@ impl Inflater {
 
 	mut method& fast(tables: &Tables) -> bool {
 		while self.steps(tables) {
-			let entry = *tables.main.entries.try_index(tables.main.place(self.bits.word)).unwrap();
+			let entry = *tables.main.entries
+				.try_index(tables.main.place(self.bits.word))
+				.or_panic();
 			if !entry.is_number() || self.bits.count < MOST_SPLIT {
 				return true;
 			}

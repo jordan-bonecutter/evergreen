@@ -86,7 +86,7 @@ impl Repeats {
 	}
 
 	mut method& reuse(evaluator: &mut Evaluator, program: &mut Program, index: usize) {
-		self.count(program.routines.try_index(index).unwrap(), &program.arguments);
+		self.count(program.routines.try_index(index).or_panic(), &program.arguments);
 		self.literals.clear();
 		self.brief.clear();
 		self.floating.clear();
@@ -100,7 +100,7 @@ impl Repeats {
 		self.shelf_loads.clear();
 		self.stale = 0;
 		self.outer = NOTHING;
-		let insts = program.routines.try_index(index).unwrap().insts.take();
+		let insts = (program.routines.try_index(index) as Some).insts.take();
 		for at in 0..insts.len {
 			let inst = insts[at];
 			if inst.kind == Inst::LOOP {
@@ -114,7 +114,7 @@ impl Repeats {
 			}
 			if inst.opens() {
 				let straight = inst.kind == Inst::BLOCK
-					&& *self.entries.try_index(at).unwrap() == 0;
+					&& *self.entries.try_index(at).or_panic() == 0;
 				self.marks.push(self.loads.len);
 				self.marks.push(if straight { NOTHING } else { self.literals.len });
 				self.marks.push(self.alive.len);
@@ -122,10 +122,10 @@ impl Repeats {
 			} else if inst.kind == Inst::ELSE {
 				self.forget(
 					*self.opened.last(),
-					*self.marks.try_index(self.marks.len - 2).unwrap(),
-					*self.marks.try_index(self.marks.len - 1).unwrap(),
+					*self.marks.try_index(self.marks.len - 2).or_panic(),
+					*(self.marks.try_index(self.marks.len - 1) as Some),
 				);
-				self.unload(*self.marks.try_index(self.marks.len - 3).unwrap());
+				self.unload(*self.marks.try_index(self.marks.len - 3).or_panic());
 			} else if inst.kind == Inst::END {
 				let alive = self.marks.pop().expect("`end` without a block");
 				let literals = self.marks.pop().expect("`end` without a block");
@@ -135,7 +135,7 @@ impl Repeats {
 					self.forget(open, literals, alive);
 					self.unload(loads);
 				}
-				if *self.lone.try_index(open).unwrap() {
+				if *self.lone.try_index(open).or_panic() {
 					self.restore(open);
 				}
 				if open == self.outer {
@@ -143,60 +143,58 @@ impl Repeats {
 				}
 			} else if inst.kind == Inst::BRANCH {
 				let depth = self.opened.len - 1 - inst.number;
-				if *self.lone.try_index(*self.opened.try_index(depth).unwrap()).unwrap() {
-					self.shelve(*self.opened.try_index(depth).unwrap(), depth);
+				if *self.lone.try_index(*self.opened.try_index(depth).or_panic()).or_panic() {
+					self.shelve(*(self.opened.try_index(depth) as Some), depth);
 				}
 			}
 			let first = if inst.kind == Inst::OP && inst.count != 0 {
-				program.arguments.try_index(inst.list).unwrap().place.slot
+				program.arguments.try_index(inst.list).or_panic().place.slot
 			} else {
 				0
 			};
 			let second = if inst.kind == Inst::OP && inst.count == 2 {
-				program.arguments.try_index(inst.list + 1).unwrap().place.slot
+				program.arguments.try_index(inst.list + 1).or_panic().place.slot
 			} else {
 				first
 			};
 			self.read(inst, &mut program.arguments);
 			let single = inst.writes()
-				&& self.single(program.routines.try_index(index).unwrap(), inst);
+				&& self.single(program.routines.try_index(index) as Some, inst);
 			if single
 				&& inst.kind == Inst::LOAD
 				&& inst.count != Inst::VOLATILE
 				&& self.stable(inst.pointer.slot)
-				&& self.loaded(program.routines.try_index(index).unwrap(), self.reading(inst))
+				&& self.loaded(program.routines.try_index(index) as Some, self.reading(inst))
 			{
 				continue;
 			}
 			if single
 				&& inst.kind == Inst::COPY
 				&& inst.size != 0
-				&& *self.exposed.try_index(inst.from.slot).unwrap()
-				&& self.copied(program.routines.try_index(index).unwrap(), inst)
+				&& *self.exposed.try_index(inst.from.slot).or_panic()
+				&& self.copied(program.routines.try_index(index) as Some, inst)
 			{
 				continue;
 			}
 			if single
 				&& inst.kind == Inst::OP
-				&& evaluator.ops.try_index(inst.number).unwrap().fold != 0
+				&& evaluator.ops.try_index(inst.number).or_panic().fold != 0
 			{
 				inst = self.folds.folded(evaluator, program, index, inst);
 			}
 			if single && inst.kind == Inst::LITERAL {
-				*self.folds.known.try_index(inst.to.slot).unwrap() = (index + 1) * Folds::APART
+				*self.folds.known.try_index(inst.to.slot).or_panic() = (index + 1) * Folds::APART
 					+ inst.list;
 			}
 			let float = single
 				&& inst.kind == Inst::LITERAL
 				&& evaluator.types.all
 					.try_index(
-						program.routines
-							.try_index(index)
-							.unwrap().slots
+						(program.routines.try_index(index) as Some).slots
 							.try_index(inst.to.slot)
-							.unwrap().ty
+							.or_panic().ty
 					)
-					.unwrap().float;
+					.or_panic().float;
 			if float {
 				self.literal(
 					&program.bytes,
@@ -208,7 +206,7 @@ impl Repeats {
 			} else if single && inst.kind == Inst::OP && self.purity.of(evaluator, inst) {
 				self.operation(&program.arguments, inst, index, first, second);
 			} else if (inst.kind == Inst::OFFSET || inst.kind == Inst::ELEMENT)
-				&& *self.written.try_index(inst.to.slot).unwrap() == 1
+				&& *self.written.try_index(inst.to.slot).or_panic() == 1
 				&& inst.to.offset == 0
 			{
 				self.address(self.reading(inst));
@@ -216,33 +214,31 @@ impl Repeats {
 				self.output.push(self.reading(inst));
 			}
 			if inst.writes() {
-				*self.settled.try_index(inst.to.slot).unwrap() = true;
+				*self.settled.try_index(inst.to.slot).or_panic() = true;
 				self.overwrite(inst.to.slot);
 			}
 			if single && inst.kind == Inst::COPY && inst.size != 0 {
-				self.alias(program.routines.try_index(index).unwrap(), self.reading(inst));
-				let known = *self.folds.known.try_index(inst.from.slot).unwrap();
+				self.alias(program.routines.try_index(index) as Some, self.reading(inst));
+				let known = *self.folds.known.try_index(inst.from.slot).or_panic();
 				if known / Folds::APART == index + 1
 					&& inst.from.offset == 0
-					&& program.routines
-						.try_index(index)
-						.unwrap().slots
+					&& (program.routines.try_index(index) as Some).slots
 						.try_index(inst.from.slot)
-						.unwrap().size
+						.or_panic().size
 						== inst.size
 				{
-					*self.folds.known.try_index(inst.to.slot).unwrap() = known;
+					*self.folds.known.try_index(inst.to.slot).or_panic() = known;
 				}
 			}
 		}
-		program.routines.try_index(index).unwrap().insts = self.output.take();
+		(program.routines.try_index(index) as Some).insts = self.output.take();
 	}
 
 	mut method& alias(routine: &Routine, copy: Inst) {
 		let from = copy.from.slot;
 		if copy.from.offset != 0
-			|| routine.slots.try_index(from).unwrap().size != copy.size
-			|| *self.exposed.try_index(from).unwrap()
+			|| routine.slots.try_index(from).or_panic().size != copy.size
+			|| *self.exposed.try_index(from).or_panic()
 			|| from == copy.to.slot
 		{
 			return;
@@ -250,22 +246,24 @@ impl Repeats {
 		if self.aliases.len == 32 {
 			self.release();
 		}
-		*self.same.try_index(copy.to.slot).unwrap() = from;
-		*self.sources.try_index(from).unwrap() = true;
+		*self.same.try_index(copy.to.slot).or_panic() = from;
+		*self.sources.try_index(from).or_panic() = true;
 		self.aliases.push(copy.to.slot);
 	}
 
 	mut method& overwrite(slot: usize) {
-		if *self.same.try_index(slot).unwrap() == slot && !*self.sources.try_index(slot).unwrap() {
+		if *self.same.try_index(slot).or_panic() == slot
+			&& !*self.sources.try_index(slot).or_panic()
+		{
 			return;
 		}
 		let kept: usize = 0;
 		for i in 0..self.aliases.len {
 			let alias = self.aliases[i];
-			if alias == slot || *self.same.try_index(alias).unwrap() == slot {
-				*self.same.try_index(alias).unwrap() = alias;
+			if alias == slot || *self.same.try_index(alias).or_panic() == slot {
+				*(self.same.try_index(alias) as Some) = alias;
 			} else {
-				*self.aliases.try_index(kept).unwrap() = alias;
+				*self.aliases.try_index(kept).or_panic() = alias;
 				kept += 1;
 			}
 		}
@@ -279,13 +277,13 @@ impl Repeats {
 		let kept: usize = 0;
 		for i in 0..self.aliases.len {
 			let alias = self.aliases[i];
-			if (open == NOTHING || *self.latest.try_index(alias).unwrap() > open)
-				&& *self.latest.try_index(*self.same.try_index(alias).unwrap()).unwrap()
+			if (open == NOTHING || *self.latest.try_index(alias).or_panic() > open)
+				&& *self.latest.try_index(*self.same.try_index(alias).or_panic()).or_panic()
 					> self.outer
 			{
-				*self.same.try_index(alias).unwrap() = alias;
+				*(self.same.try_index(alias) as Some) = alias;
 			} else {
-				*self.aliases.try_index(kept).unwrap() = alias;
+				*self.aliases.try_index(kept).or_panic() = alias;
 				kept += 1;
 			}
 		}
@@ -294,7 +292,7 @@ impl Repeats {
 
 	mut method& release() {
 		for i in 0..self.aliases.len {
-			*self.same.try_index(self.aliases[i]).unwrap() = self.aliases[i];
+			*self.same.try_index(self.aliases[i]).or_panic() = self.aliases[i];
 		}
 		self.aliases.clear();
 	}
@@ -302,9 +300,9 @@ impl Repeats {
 	mut method& disturbs(evaluator: &mut Evaluator, inst: Inst) -> bool {
 		let kind = inst.kind;
 		kind == Inst::STORE
-			|| (kind == Inst::CALL && *self.returns.try_index(inst.number).unwrap())
+			|| (kind == Inst::CALL && *self.returns.try_index(inst.number).or_panic())
 			|| (kind == Inst::OP && !self.purity.quiet(evaluator, inst))
-			|| (inst.writes() && *self.exposed.try_index(inst.to.slot).unwrap())
+			|| (inst.writes() && *self.exposed.try_index(inst.to.slot).or_panic())
 	}
 
 	mut method& unload(loads: usize) {
@@ -313,20 +311,20 @@ impl Repeats {
 	}
 
 	mut method& loaded(routine: &Routine, load: Inst) -> bool {
-		let ty = routine.slots.try_index(load.to.slot).unwrap().ty;
+		let ty = routine.slots.try_index(load.to.slot).or_panic().ty;
 		for i in self.stale..self.loads.len {
 			let other = self.loads.index(i);
 			if other.kind == Inst::LOAD
-				&& *self.value.try_index(other.pointer.slot).unwrap()
-					== *self.value.try_index(load.pointer.slot).unwrap()
+				&& *self.value.try_index(other.pointer.slot).or_panic()
+					== *self.value.try_index(load.pointer.slot).or_panic()
 				&& other.pointer.offset == load.pointer.offset
 				&& other.offset == load.offset
 				&& other.size == load.size
-				&& routine.slots.try_index(other.to.slot).unwrap().ty == ty
+				&& routine.slots.try_index(other.to.slot).or_panic().ty == ty
 			{
-				*self.same.try_index(load.to.slot).unwrap() = other.to.slot;
-				*self.value.try_index(load.to.slot).unwrap() = other.to.slot;
-				*self.settled.try_index(load.to.slot).unwrap() = true;
+				*self.same.try_index(load.to.slot).or_panic() = other.to.slot;
+				*self.value.try_index(load.to.slot).or_panic() = other.to.slot;
+				*self.settled.try_index(load.to.slot).or_panic() = true;
 				return true;
 			}
 		}
@@ -338,18 +336,18 @@ impl Repeats {
 	}
 
 	mut method& copied(routine: &Routine, copy: Inst) -> bool {
-		let ty = routine.slots.try_index(copy.to.slot).unwrap().ty;
+		let ty = routine.slots.try_index(copy.to.slot).or_panic().ty;
 		for i in self.stale..self.loads.len {
 			let other = self.loads.index(i);
 			if other.kind == Inst::COPY
 				&& other.from.slot == copy.from.slot
 				&& other.from.offset == copy.from.offset
 				&& other.size == copy.size
-				&& routine.slots.try_index(other.to.slot).unwrap().ty == ty
+				&& routine.slots.try_index(other.to.slot).or_panic().ty == ty
 			{
-				*self.same.try_index(copy.to.slot).unwrap() = other.to.slot;
-				*self.value.try_index(copy.to.slot).unwrap() = other.to.slot;
-				*self.settled.try_index(copy.to.slot).unwrap() = true;
+				*self.same.try_index(copy.to.slot).or_panic() = other.to.slot;
+				*self.value.try_index(copy.to.slot).or_panic() = other.to.slot;
+				*self.settled.try_index(copy.to.slot).or_panic() = true;
 				return true;
 			}
 		}
@@ -376,16 +374,16 @@ impl Repeats {
 		at: usize,
 	) -> bool {
 		if at + 1 >= insts.len
-			|| *self.uses.try_index(insts.try_index(at).unwrap().to.slot).unwrap() != 1
+			|| *self.uses.try_index(insts.try_index(at).or_panic().to.slot).or_panic() != 1
 		{
 			return false;
 		}
-		let next = insts.try_index(at + 1).unwrap();
+		let next = insts.try_index(at + 1).or_panic();
 		next.kind == Inst::OP
 			&& next.count == 2
-			&& arguments.try_index(next.list + 1).unwrap().place.slot
-				== insts.try_index(at).unwrap().to.slot
-			&& evaluator.ops.try_index(next.number).unwrap().immediate is Some
+			&& arguments.try_index(next.list + 1).or_panic().place.slot
+				== (insts.try_index(at) as Some).to.slot
+			&& evaluator.ops.try_index(next.number).or_panic().immediate is Some
 	}
 
 	mut method& count(routine: &Routine, arguments: &Vec(Sized)) {
@@ -406,8 +404,8 @@ impl Repeats {
 			self.same.push(slot);
 			self.value.push(slot);
 			if routine.slots.index(slot).incoming is Some {
-				*self.settled.try_index(slot).unwrap() = true;
-				*self.written.try_index(slot).unwrap() = 1;
+				*(self.settled.try_index(slot) as Some) = true;
+				*(self.written.try_index(slot) as Some) = 1;
 			}
 		}
 		self.entries = Vec(usize)::filled(0, routine.insts.len);
@@ -418,35 +416,35 @@ impl Repeats {
 				self.marks.push(at);
 			} else if inst.kind == Inst::END {
 				let open = self.marks.pop().expect("`end` without a block");
-				if *self.entries.try_index(open).unwrap() == 1
-					&& routine.insts.try_index(open).unwrap().kind == Inst::BLOCK
+				if *self.entries.try_index(open).or_panic() == 1
+					&& (routine.insts.try_index(open) as Some).kind == Inst::BLOCK
 				{
-					*self.lone.try_index(open).unwrap() = self.halts(
-						routine.insts.try_index(at - 1).unwrap()
+					*(self.lone.try_index(open) as Some) = self.halts(
+						routine.insts.try_index(at - 1).or_panic()
 					);
 				}
 			} else if inst.kind == Inst::BRANCH {
 				*self.entries
-					.try_index(*self.marks.try_index(self.marks.len - 1 - inst.number).unwrap())
-					.unwrap() += 1;
+					.try_index(*self.marks.try_index(self.marks.len - 1 - inst.number).or_panic())
+					.or_panic() += 1;
 			}
 			if inst.kind == Inst::ADDRESS {
-				*self.written.try_index(inst.from.slot).unwrap() += 2;
-				*self.exposed.try_index(inst.from.slot).unwrap() = true;
+				*self.written.try_index(inst.from.slot).or_panic() += 2;
+				*(self.exposed.try_index(inst.from.slot) as Some) = true;
 			}
 			if inst.writes() {
-				*self.written.try_index(inst.to.slot).unwrap() += 1;
-				*self.latest.try_index(inst.to.slot).unwrap() = at + 1;
+				*self.written.try_index(inst.to.slot).or_panic() += 1;
+				*(self.latest.try_index(inst.to.slot) as Some) = at + 1;
 			}
 			if inst.kind == Inst::OP || inst.kind == Inst::CALL {
 				for i in 0..inst.count {
 					*self.uses
-						.try_index(arguments.try_index(inst.list + i).unwrap().place.slot)
-						.unwrap() += 1;
+						.try_index(arguments.try_index(inst.list + i).or_panic().place.slot)
+						.or_panic() += 1;
 				}
 			} else {
-				*self.uses.try_index(inst.from.slot).unwrap() += 1;
-				*self.uses.try_index(inst.pointer.slot).unwrap() += 1;
+				*self.uses.try_index(inst.from.slot).or_panic() += 1;
+				*self.uses.try_index(inst.pointer.slot).or_panic() += 1;
 			}
 		}
 	}
@@ -454,26 +452,26 @@ impl Repeats {
 	method& halts(inst: &Inst) -> bool {
 		inst.kind == Inst::RETURN
 			|| inst.kind == Inst::BRANCH
-			|| (inst.kind == Inst::CALL && !*self.returns.try_index(inst.number).unwrap())
+			|| (inst.kind == Inst::CALL && !*self.returns.try_index(inst.number).or_panic())
 	}
 
 	method& single(routine: &Routine, inst: Inst) -> bool {
 		let size = if inst.kind == Inst::LITERAL { inst.count } else { inst.size };
-		*self.written.try_index(inst.to.slot).unwrap() == 1
+		*self.written.try_index(inst.to.slot).or_panic() == 1
 			&& inst.to.offset == 0
-			&& routine.slots.try_index(inst.to.slot).unwrap().size == size
+			&& routine.slots.try_index(inst.to.slot).or_panic().size == size
 	}
 
 	mut method& number(bytes: &Vec(u8), inst: Inst) {
 		for i in 0..self.literals.len {
-			let other = *self.literals.try_index(i).unwrap();
-			if !*self.floating.try_index(i).unwrap()
+			let other = *(self.literals.try_index(i) as Some);
+			if !*self.floating.try_index(i).or_panic()
 				&& other.count == inst.count
 				&& same_bytes(bytes, other.list, inst.list, inst.count)
 			{
-				*self.value.try_index(inst.to.slot).unwrap() = *self.value
+				*self.value.try_index(inst.to.slot).or_panic() = *self.value
 					.try_index(other.to.slot)
-					.unwrap();
+					.or_panic();
 				self.output.push(inst);
 				return;
 			}
@@ -486,20 +484,20 @@ impl Repeats {
 
 	mut method& literal(bytes: &Vec(u8), inst: Inst, taken: bool) {
 		for i in 0..self.literals.len {
-			let other = *self.literals.try_index(i).unwrap();
-			if !*self.floating.try_index(i).unwrap()
+			let other = *(self.literals.try_index(i) as Some);
+			if !*self.floating.try_index(i).or_panic()
 				|| other.count != inst.count
 				|| !same_bytes(bytes, other.list, inst.list, inst.count)
 			{
 				continue;
 			}
-			*self.value.try_index(inst.to.slot).unwrap() = *self.value
+			*self.value.try_index(inst.to.slot).or_panic() = *self.value
 				.try_index(other.to.slot)
-				.unwrap();
-			if taken || *self.brief.try_index(i).unwrap() {
+				.or_panic();
+			if taken || *self.brief.try_index(i).or_panic() {
 				self.output.push(inst);
 			} else {
-				*self.same.try_index(inst.to.slot).unwrap() = other.to.slot;
+				*self.same.try_index(inst.to.slot).or_panic() = other.to.slot;
 			}
 			return;
 		}
@@ -516,9 +514,9 @@ impl Repeats {
 		first: usize,
 		second: usize,
 	) {
-		let left = *arguments.try_index(inst.list).unwrap();
+		let left = *arguments.try_index(inst.list).or_panic();
 		let right = if inst.count == 2 {
-			*arguments.try_index(inst.list + 1).unwrap()
+			*arguments.try_index(inst.list + 1).or_panic()
 		} else {
 			left
 		};
@@ -531,9 +529,9 @@ impl Repeats {
 		let repeat = Computation {
 			routine: routine,
 			number: inst.number,
-			left: *self.value.try_index(left_slot).unwrap() * APART + left.place.offset,
+			left: *self.value.try_index(left_slot).or_panic() * APART + left.place.offset,
 			right: if inst.count == 2 {
-				*self.value.try_index(right_slot).unwrap() * APART + right.place.offset
+				*self.value.try_index(right_slot).or_panic() * APART + right.place.offset
 			} else {
 				NOTHING
 			},
@@ -541,16 +539,16 @@ impl Repeats {
 		};
 		let earlier = self.found.get(&repeat);
 		if earlier is Some
-			&& *earlier.unwrap() < self.keys.len
-			&& self.keys.try_index(*earlier.unwrap()).unwrap().eq(repeat)
+			&& *(earlier as Some) < self.keys.len
+			&& self.keys.try_index(*(earlier as Some)).or_panic().eq(repeat)
 		{
-			let first = *self.alive.try_index(*earlier.unwrap()).unwrap();
-			*self.same.try_index(inst.to.slot).unwrap() = first;
-			*self.value.try_index(inst.to.slot).unwrap() = first;
+			let first = *self.alive.try_index(*(earlier as Some)).or_panic();
+			*self.same.try_index(inst.to.slot).or_panic() = first;
+			*self.value.try_index(inst.to.slot).or_panic() = first;
 			if self.output.len != 0
 				&& self.output.last().kind == Inst::LITERAL
 				&& self.output.last().to.slot == right.place.slot
-				&& *self.uses.try_index(right.place.slot).unwrap() == 1
+				&& *self.uses.try_index(right.place.slot).or_panic() == 1
 			{
 				self.output.pop();
 			}
@@ -571,20 +569,20 @@ impl Repeats {
 		for i in self.stale..self.loads.len {
 			let other = self.loads.index(i);
 			if other.kind == inst.kind
-				&& *self.value.try_index(other.pointer.slot).unwrap()
-					== *self.value.try_index(inst.pointer.slot).unwrap()
+				&& *self.value.try_index(other.pointer.slot).or_panic()
+					== *self.value.try_index(inst.pointer.slot).or_panic()
 				&& other.pointer.offset == inst.pointer.offset
 				&& other.offset == inst.offset
 				&& other.number == inst.number
 				&& other.size == inst.size
 				&& other.count == inst.count
 				&& (!element
-					|| (*self.value.try_index(other.from.slot).unwrap()
-						== *self.value.try_index(inst.from.slot).unwrap()
+					|| (*self.value.try_index(other.from.slot).or_panic()
+						== *self.value.try_index(inst.from.slot).or_panic()
 						&& other.from.offset == inst.from.offset))
 			{
-				*self.same.try_index(inst.to.slot).unwrap() = other.to.slot;
-				*self.value.try_index(inst.to.slot).unwrap() = other.to.slot;
+				*self.same.try_index(inst.to.slot).or_panic() = other.to.slot;
+				*self.value.try_index(inst.to.slot).or_panic() = other.to.slot;
 				return;
 			}
 		}
@@ -592,7 +590,7 @@ impl Repeats {
 			self.stale += 1;
 		}
 		if !element && inst.to.offset == 0 && inst.pointer.offset == 0 {
-			*self.shifted.try_index(inst.to.slot).unwrap() = inst.pointer.slot * APART
+			*self.shifted.try_index(inst.to.slot).or_panic() = inst.pointer.slot * APART
 				+ inst.offset;
 		}
 		self.loads.push(inst);
@@ -600,7 +598,7 @@ impl Repeats {
 	}
 
 	mut method& shelve(block: usize, depth: usize) {
-		let loads = *self.marks.try_index(depth * 3).unwrap();
+		let loads = *self.marks.try_index(depth * 3).or_panic();
 		let kept = Kept {
 			block: block,
 			alive: self.shelf.len,
@@ -609,12 +607,12 @@ impl Repeats {
 			loads_end: 0,
 			stale: usize::min(self.stale, loads),
 		};
-		for i in *self.marks.try_index(depth * 3 + 2).unwrap()..self.alive.len {
-			self.shelf.push(*self.alive.try_index(i).unwrap());
-			self.shelf_keys.push(*self.keys.try_index(i).unwrap());
+		for i in *self.marks.try_index(depth * 3 + 2).or_panic()..self.alive.len {
+			self.shelf.push(*(self.alive.try_index(i) as Some));
+			self.shelf_keys.push(*self.keys.try_index(i).or_panic());
 		}
 		for i in usize::max(self.stale, loads)..self.loads.len {
-			self.shelf_loads.push(*self.loads.try_index(i).unwrap());
+			self.shelf_loads.push(*(self.loads.try_index(i) as Some));
 		}
 		kept.alive_end = self.shelf.len;
 		kept.loads_end = self.shelf_loads.len;
@@ -625,16 +623,16 @@ impl Repeats {
 		let at = self.kept.len;
 		while at > 0 {
 			at -= 1;
-			let kept = *self.kept.try_index(at).unwrap();
+			let kept = *self.kept.try_index(at).or_panic();
 			if kept.block == block {
 				for i in kept.alive..kept.alive_end {
-					self.found.insert(*self.shelf_keys.try_index(i).unwrap(), self.alive.len);
-					self.alive.push(*self.shelf.try_index(i).unwrap());
-					self.keys.push(*self.shelf_keys.try_index(i).unwrap());
+					self.found.insert(*self.shelf_keys.try_index(i).or_panic(), self.alive.len);
+					self.alive.push(*self.shelf.try_index(i).or_panic());
+					self.keys.push(*(self.shelf_keys.try_index(i) as Some));
 				}
 				self.stale = usize::min(kept.stale, self.loads.len);
 				for i in kept.loads..kept.loads_end {
-					self.loads.push(*self.shelf_loads.try_index(i).unwrap());
+					self.loads.push(*self.shelf_loads.try_index(i).or_panic());
 				}
 				if self.loads.len - self.stale > RECENT {
 					self.stale = self.loads.len - RECENT;
@@ -649,18 +647,18 @@ impl Repeats {
 	}
 
 	method& stable(slot: usize) -> bool {
-		*self.written.try_index(slot).unwrap() == 1 && *self.settled.try_index(slot).unwrap()
+		*self.written.try_index(slot).or_panic() == 1 && *self.settled.try_index(slot).or_panic()
 	}
 
 	method& moved(place: Place) -> Place {
-		Place { slot: *self.same.try_index(place.slot).unwrap(), offset: place.offset }
+		Place { slot: *self.same.try_index(place.slot).or_panic(), offset: place.offset }
 	}
 
 	method& read(inst: Inst, arguments: &mut Vec(Sized)) {
 		if inst.kind == Inst::OP || inst.kind == Inst::CALL {
 			for i in 0..inst.count {
-				arguments.try_index(inst.list + i).unwrap().place = self.moved(
-					arguments.try_index(inst.list + i).unwrap().place
+				arguments.try_index(inst.list + i).or_panic().place = self.moved(
+					arguments.try_index(inst.list + i).or_panic().place
 				);
 			}
 		}
@@ -686,9 +684,9 @@ impl Repeats {
 		}
 		if (kind == Inst::LOAD || kind == Inst::STORE || kind == Inst::OFFSET)
 			&& read.pointer.offset == 0
-			&& *self.shifted.try_index(read.pointer.slot).unwrap() != NOTHING
+			&& *self.shifted.try_index(read.pointer.slot).or_panic() != NOTHING
 		{
-			let shift = *self.shifted.try_index(read.pointer.slot).unwrap();
+			let shift = *(self.shifted.try_index(read.pointer.slot) as Some);
 			read.pointer = Place { slot: shift / APART, offset: 0 };
 			read.offset += shift % APART;
 		}
@@ -698,7 +696,7 @@ impl Repeats {
 
 fn same_bytes(bytes: &Vec(u8), left: usize, right: usize, count: usize) -> bool {
 	for i in 0..count {
-		if *bytes.try_index(left + i).unwrap() != *bytes.try_index(right + i).unwrap() {
+		if *bytes.try_index(left + i).or_panic() != *bytes.try_index(right + i).or_panic() {
 			return false;
 		}
 	}

@@ -40,13 +40,13 @@ fn paint<M: Clone>(
 	selection: &Option<Selection>,
 	reused: &mut Option<usize>,
 ) {
-	let placed = layout.boxes.try_index(index).unwrap();
+	let placed = layout.boxes.try_index(index).or_panic();
 	if placed.opacity < 1.0 {
 		list.commands.push(Command::Opacity(placed.opacity));
 	}
 	let mask = mask_of<M>(top);
 	if mask is Some {
-		list.commands.push(Command::Mask(MaskBox::of(mask.unwrap(), placed.rect, &mut list.stops)));
+		list.commands.push(Command::Mask(MaskBox::of(mask as Some, placed.rect, &mut list.stops)));
 	}
 	if !(placed.paint is Clear) {
 		list.commands.push(
@@ -105,7 +105,7 @@ fn paint<M: Clone>(
 			let size = list.size(fed.frames);
 			if size is Some {
 				let inner = placed.rect.inset(placed.margin);
-				let (width, height) = size.unwrap();
+				let (width, height) = size as Some;
 				let fitted = Fitted::of(fed.fit, inner, width, height);
 				list.commands.push(
 					Command::Frames(DrawnPicture {
@@ -121,12 +121,12 @@ fn paint<M: Clone>(
 		}
 		Text(words) => {
 			highlight(list, index, placed, &layout.glyphs, selection);
-			let first = if *reused is Some { reused.unwrap() } else { list.glyphs.len };
+			let first = if *reused is Some { *reused as Some } else { list.glyphs.len };
 			if *reused is Some {
 				*reused = Option<usize>::Some(first + placed.count);
 			} else {
 				for at in placed.first..placed.first + placed.count {
-					let shaped = *layout.glyphs.try_index(at).unwrap();
+					let shaped = *layout.glyphs.try_index(at).or_panic();
 					list.glyphs.push(GlyphAt {
 						glyph: shaped.glyph,
 						x: shaped.x + placed.content.x,
@@ -148,21 +148,21 @@ fn paint<M: Clone>(
 			list.commands.push(Command::Layer(placed.rect.inset(placed.margin)));
 			paint<M>(list, masked.inside.get(), index + 1, layout, faces, selection, reused);
 			list.commands.push(Command::LayerMask());
-			let at = layout.boxes.try_index(index + 1).unwrap().end;
+			let at = layout.boxes.try_index(index + 1).or_panic().end;
 			paint<M>(list, masked.by.get(), at, layout, faces, selection, reused);
 			list.commands.push(Command::Unlayer());
 		}
 		_ => {
 			let inside = bottom.inside();
 			if inside is Some {
-				paint<M>(list, inside.unwrap(), index + 1, layout, faces, selection, reused);
+				paint<M>(list, inside as Some, index + 1, layout, faces, selection, reused);
 			}
 			let children = bottom.children();
 			if children is Some {
 				let at = index + 1;
-				for child in children.unwrap().iter() {
+				for child in (children as Some).iter() {
 					paint<M>(list, child, at, layout, faces, selection, reused);
-					at = layout.boxes.try_index(at).unwrap().end;
+					at = layout.boxes.try_index(at).or_panic().end;
 				}
 			}
 		}
@@ -191,7 +191,7 @@ fn highlight(
 	}
 	list.commands.push(
 		Command::Fill(Shape {
-			rect: rect.unwrap(),
+			rect: rect as Some,
 			radius: 0.0,
 			paint: Paint::Solid(selection.get().colour),
 		})

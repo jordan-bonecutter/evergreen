@@ -62,7 +62,7 @@ fn semantic_tokens(finder: &mut Finder, analysis: &Analysis) -> String {
 				let delta_start = if delta_line == 0 { character - column } else { character };
 				data.push_str(if data.len() == 0 { "" } else { "," });
 				data.push_str(
-					"{delta_line},{delta_start},{token.text.len},{kind.unwrap() / 16},{kind.unwrap() % 16}".as_str()
+					"{delta_line},{delta_start},{token.text.len},{(kind as Some) / 16},{(kind as Some) % 16}".as_str()
 				);
 				line = row;
 				column = character;
@@ -77,7 +77,7 @@ fn binders_by_name(finder: &Finder) -> Chains {
 	for i in 0..finder.binders.len {
 		let name = finder.name_of(finder.binders[i].node);
 		let known = chains.first.get(&name);
-		chains.next.push(if known is Some { *known.unwrap() } else { usize::MAX });
+		chains.next.push(if known is Some { *(known as Some) } else { usize::MAX });
 		chains.first.insert(name, i);
 	}
 	chains
@@ -90,15 +90,15 @@ fn binder_at(finder: &Finder, binders: &Chains, name: str, at: usize) -> Option(
 	}
 	let found = Option(usize)::None();
 	let closest: usize = 0;
-	let index = *head.unwrap();
+	let index = *(head as Some);
 	while index != usize::MAX && index < finder.binders.len {
-		let binder = *finder.binders.try_index(index).unwrap();
-		let start = finder.evaluator.tree.nodes.try_index(binder.node).unwrap().at;
+		let binder = *(finder.binders.try_index(index) as Some);
+		let start = finder.evaluator.tree.nodes.try_index(binder.node).or_panic().at;
 		if start <= at && binder.sees(at) && start >= closest {
 			closest = start;
 			found = Option(usize)::Some(index);
 		}
-		index = *binders.next.try_index(index).unwrap();
+		index = *binders.next.try_index(index).or_panic();
 	}
 	found
 }
@@ -109,13 +109,13 @@ fn mutated(finder: &Finder, tokens: &Vec(Token), binders: &Chains) -> Vec(bool) 
 		let token = tokens[i];
 		let lent = i >= 2 && token_is(tokens, i - 1, "mut") && token_is(tokens, i - 2, "&");
 		let written = i + 1 < tokens.len
-			&& tokens.try_index(i + 1).unwrap().kind == PUNCT
-			&& is_assignment(tokens.try_index(i + 1).unwrap().text)
+			&& (tokens.try_index(i + 1) as Some).kind == PUNCT
+			&& is_assignment((tokens.try_index(i + 1) as Some).text)
 			&& !token_is(tokens, i - 1, "let");
 		if token.kind == WORD && (lent || written) && !token_is(tokens, i - 1, ".") {
 			let binder = binder_at(finder, binders, token.text, token.at);
 			if binder is Some {
-				*marks.try_index(binder.unwrap()).unwrap() = true;
+				*marks.try_index(binder as Some).or_panic() = true;
 			}
 		}
 	}
@@ -131,7 +131,7 @@ fn classify(
 	binders: &Chains,
 	mutated: &Vec(bool),
 ) -> Option(usize) {
-	let token = *tokens.try_index(i).unwrap();
+	let token = *tokens.try_index(i).or_panic();
 	let after_dot = token_is(tokens, i - 1, ".");
 	let called = token_is(tokens, i + 1, "(");
 	if token.text[0] >= 'A' && token.text[0] <= 'Z' {
@@ -146,10 +146,10 @@ fn classify(
 		return Option(usize)::Some(METHOD_TOKEN * 16 + DECLARATION);
 	}
 	if called {
-		let open = tokens.try_index(i + 1).unwrap().at - finder.source.start;
+		let open = tokens.try_index(i + 1).or_panic().at - finder.source.start;
 		let mapped = mapping.apply(open);
 		let flags = if mapped is Some {
-			analysis.flags_at(finder.source.path, mapped.unwrap())
+			analysis.flags_at(finder.source.path, mapped as Some)
 		} else {
 			""
 		};
@@ -174,8 +174,8 @@ fn classify(
 	if binder is None {
 		return Option(usize)::None();
 	}
-	let found = *finder.binders.try_index(binder.unwrap()).unwrap();
-	let node = *finder.evaluator.tree.nodes.try_index(found.node).unwrap();
+	let found = *finder.binders.try_index(binder as Some).or_panic();
+	let node = *finder.evaluator.tree.nodes.try_index(found.node).or_panic();
 	let kind = if node.kind == LET || finder.binds(found.node) {
 		VARIABLE_TOKEN
 	} else {
@@ -184,7 +184,7 @@ fn classify(
 	let declaring = token.at <= found.named && token.at + token.text.len >= found.named
 		|| node.kind != LET && token.at == node.at;
 	let modifiers = (if declaring { DECLARATION } else { 0 })
-		+ (if *mutated.try_index(binder.unwrap()).unwrap() { MUTABLE } else { 0 });
+		+ (if *mutated.try_index(binder as Some).or_panic() { MUTABLE } else { 0 });
 	Option(usize)::Some(kind * 16 + modifiers)
 }
 

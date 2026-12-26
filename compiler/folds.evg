@@ -21,7 +21,7 @@ impl Folds {
 	}
 
 	method& start(routine: usize, slot: usize) -> Option(usize) {
-		let known = *self.known.try_index(slot).unwrap();
+		let known = *self.known.try_index(slot).or_panic();
 		if known / APART != routine + 1 {
 			return Option(usize)::None();
 		}
@@ -36,22 +36,22 @@ impl Folds {
 	) -> Inst {
 		let base = evaluator.pending.len;
 		for i in 0..inst.count {
-			let argument = *program.arguments.try_index(inst.list + i).unwrap();
+			let argument = *program.arguments.try_index(inst.list + i).or_panic();
 			let start = self.start(routine, argument.place.slot);
 			if start is None
 				|| argument.place.offset != 0
 				|| inst.size == 0
 				|| program.routines
 					.try_index(routine)
-					.unwrap().slots
+					.or_panic().slots
 					.try_index(argument.place.slot)
-					.unwrap().size
+					.or_panic().size
 					!= argument.size
 			{
 				evaluator.pending.truncate(base);
 				return inst;
 			}
-			let bytes = Span { start: start.unwrap(), count: argument.size };
+			let bytes = Span { start: start as Some, count: argument.size };
 			let operand = if argument.size <= 8 {
 				Value::integer(
 					Integer128::from(little_endian(&program.bytes, bytes.start, bytes.count))
@@ -83,7 +83,7 @@ impl Folds {
 		if self.listing && !self.listed.contains(&inst.number) {
 			self.listed.push(inst.number);
 			print(
-				"{described(evaluator, evaluator.ops.try_index(inst.number).unwrap().function)}\n"
+				"{described(evaluator, evaluator.ops.try_index(inst.number).or_panic().function)}\n"
 			);
 		}
 		let literal = Inst::literal(inst.to, start, inst.size);
@@ -113,12 +113,12 @@ fn computed(
 	}
 	let tentative = evaluator.tentative;
 	evaluator.tentative = false;
-	let number = evaluator.op_of(method.unwrap());
+	let number = evaluator.op_of(method as Some);
 	let base = evaluator.pending.len;
-	evaluator.pending.push(*evaluator.values.try_index(left.instance_of().fields).unwrap());
+	evaluator.pending.push(*evaluator.values.try_index(left.instance_of().fields).or_panic());
 	if right is Some {
 		evaluator.pending.push(
-			*evaluator.values.try_index(right.unwrap().instance_of().fields).unwrap()
+			*evaluator.values.try_index((right as Some).instance_of().fields).or_panic()
 		);
 	}
 	let result = evaluator.call(folder(evaluator, number), evaluator.pending.len - base, at);
@@ -131,7 +131,7 @@ fn computed(
 		return evaluator.error(at, "this is not known at compile time");
 	}
 	let bits = Integer128::from(little_endian(&bytes, 0, bytes.len));
-	if evaluator.signature(method.unwrap()).result == ty {
+	if evaluator.signature(method as Some).result == ty {
 		evaluator.float(ty, bits)
 	} else {
 		Value::boolean(bits != 0)
@@ -142,14 +142,14 @@ fn listed(evaluator: &mut Evaluator, bytes: &Vec(u8), of: Span) -> Value {
 	let base = evaluator.pending.len;
 	for i in 0..of.count {
 		evaluator.pending.push(
-			Value::count((*bytes.try_index(of.start + i).unwrap()).into_usize())
+			Value::count((*bytes.try_index(of.start + i).or_panic()).into_usize())
 		);
 	}
 	evaluator.collect(base)
 }
 
 fn folder(evaluator: &mut Evaluator, number: usize) -> usize {
-	let op = *evaluator.ops.try_index(number).unwrap();
+	let op = *evaluator.ops.try_index(number).or_panic();
 	if op.within == usize::MAX {
 		return op.fold - 1;
 	}
@@ -160,16 +160,16 @@ fn folder(evaluator: &mut Evaluator, number: usize) -> usize {
 			"`fold:` takes an ideal function from the operands to the result",
 		);
 	}
-	evaluator.ops.try_index(number).unwrap().fold = fold.id() + 1;
-	evaluator.ops.try_index(number).unwrap().within = usize::MAX;
+	evaluator.ops.try_index(number).or_panic().fold = fold.id() + 1;
+	(evaluator.ops.try_index(number) as Some).within = usize::MAX;
 	fold.id()
 }
 
 fn described(evaluator: &mut Evaluator, function: usize) -> String {
 	let signature = evaluator.signature(function);
 	let declaration = *evaluator.tree.declarations
-		.try_index(evaluator.functions.try_index(function).unwrap().declaration)
-		.unwrap();
+		.try_index(evaluator.functions.try_index(function).or_panic().declaration)
+		.or_panic();
 	let text = evaluator.sources.place(evaluator.at(declaration.body));
 	text.push(' ');
 	text.push_str(evaluator.shown(Value::of_type(evaluator.parameter(signature, 0))).as_str());

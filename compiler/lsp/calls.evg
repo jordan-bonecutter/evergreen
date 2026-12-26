@@ -23,13 +23,13 @@ const FUNCTION_KIND: usize = 12;
 fn prepare_calls(finder: &mut Finder, at: usize, analysis: &Analysis) -> String {
 	let target = finder.target_at(at, analysis);
 	if target is None
-		|| target.unwrap().is_module()
-		|| finder.evaluator.tree.nodes.try_index(target.unwrap().node).unwrap().kind != FUNCTION
+		|| (target as Some).is_module()
+		|| finder.evaluator.tree.nodes.try_index((target as Some).node).or_panic().kind != FUNCTION
 	{
 		return "null";
 	}
-	let place = finder.location(target.unwrap());
-	"[{item(finder.name_of(target.unwrap().node), &place)}]"
+	let place = finder.location(target as Some);
+	"[{item(finder.name_of((target as Some).node), &place)}]"
 }
 
 fn incoming_calls(
@@ -43,7 +43,7 @@ fn incoming_calls(
 	if found is None {
 		return "[]";
 	}
-	let references = found.unwrap();
+	let references = found as Some;
 	let places = references.everywhere(finder, analysis, documents, root);
 	let callers = Vec(Location)::new();
 	let names = Vec(str)::new();
@@ -57,8 +57,8 @@ fn incoming_calls(
 				let caller = Location::within(
 					place.path,
 					text,
-					header.unwrap(),
-					word_after(text.try_after(header.unwrap()).unwrap(), 0).len,
+					header as Some,
+					word_after(text.try_after(header as Some).or_panic(), 0).len,
 				);
 				let known = Option(usize)::None();
 				for j in 0..callers.len {
@@ -68,18 +68,18 @@ fn incoming_calls(
 				}
 				if known is None {
 					callers.push(caller);
-					names.push(word_after(text.try_after(header.unwrap()).unwrap(), 0));
+					names.push(word_after(text.try_after(header as Some).or_panic(), 0));
 					sites.push(Vec(String)::new());
 					known = Option(usize)::Some(callers.len - 1);
 				}
-				sites.try_index(known.unwrap()).unwrap().push(place.range());
+				sites.try_index(known as Some).or_panic().push(place.range());
 			}
 		}
 	}
 	let shown = Vec(String)::new();
 	for i in 0..callers.len {
 		shown.push(
-			"\{\"from\":{item(*names.try_index(i).unwrap(), callers.try_index(i).unwrap())},\"fromRanges\":{json_array(sites.try_index(i).unwrap())}\}"
+			"\{\"from\":{item(*names.try_index(i).or_panic(), callers.try_index(i) as Some)},\"fromRanges\":{json_array(sites.try_index(i).or_panic())}\}"
 		);
 	}
 	json_array(&shown)
@@ -87,10 +87,10 @@ fn incoming_calls(
 
 fn outgoing_calls(finder: &mut Finder, at: usize, analysis: &Analysis) -> String {
 	let target = finder.target_at(at, analysis);
-	if target is None || target.unwrap().is_module() || !finder.holds(target.unwrap().node) {
+	if target is None || (target as Some).is_module() || !finder.holds((target as Some).node) {
 		return "[]";
 	}
-	let found = *finder.evaluator.tree.nodes.try_index(target.unwrap().node).unwrap();
+	let found = *finder.evaluator.tree.nodes.try_index((target as Some).node).or_panic();
 	if found.kind != FUNCTION {
 		return "[]";
 	}
@@ -98,9 +98,9 @@ fn outgoing_calls(finder: &mut Finder, at: usize, analysis: &Analysis) -> String
 		.try_index(
 			finder.evaluator.tree.declarations
 				.try_index(Function::of(&found).declaration)
-				.unwrap().body
+				.or_panic().body
 		)
-		.unwrap();
+		.or_panic();
 	if body.kind != BLOCK {
 		return "[]";
 	}
@@ -117,16 +117,16 @@ fn outgoing_calls(finder: &mut Finder, at: usize, analysis: &Analysis) -> String
 			Option(usize)::None()
 		};
 		let spot = if mapped is Some {
-			analysis.called_at(finder.source.path, mapped.unwrap())
+			analysis.called_at(finder.source.path, mapped as Some)
 		} else {
 			Option(Spot)::None()
 		};
 		if spot is Some {
-			let text = read_file(spot.unwrap().path).or(String::new()).leak().as_str();
-			let opened = documents_text(analysis, spot.unwrap().path, text);
-			let name_at = name_after_keyword(opened, spot.unwrap().at);
-			let name = word_after(opened.try_after(name_at).unwrap(), 0);
-			let callee = Location::within(spot.unwrap().path, opened, name_at, name.len);
+			let text = read_file((spot as Some).path).or(String::new()).leak().as_str();
+			let opened = documents_text(analysis, (spot as Some).path, text);
+			let name_at = name_after_keyword(opened, (spot as Some).at);
+			let name = word_after(opened.try_after(name_at).or_panic(), 0);
+			let callee = Location::within((spot as Some).path, opened, name_at, name.len);
 			let known = Option(usize)::None();
 			for j in 0..callees.len {
 				if callees[j].same_place(&callee) {
@@ -144,15 +144,15 @@ fn outgoing_calls(finder: &mut Finder, at: usize, analysis: &Analysis) -> String
 				word -= 1;
 			}
 			sites
-				.try_index(known.unwrap())
-				.unwrap()
+				.try_index(known as Some)
+				.or_panic()
 				.push(Location::within(finder.source.path, finder.live, word, open - word).range());
 		}
 	}
 	let shown = Vec(String)::new();
 	for i in 0..callees.len {
 		shown.push(
-			"\{\"to\":{item(*names.try_index(i).unwrap(), callees.try_index(i).unwrap())},\"fromRanges\":{json_array(sites.try_index(i).unwrap())}\}"
+			"\{\"to\":{item(*names.try_index(i).or_panic(), callees.try_index(i) as Some)},\"fromRanges\":{json_array(sites.try_index(i).or_panic())}\}"
 		);
 	}
 	json_array(&shown)
@@ -160,11 +160,11 @@ fn outgoing_calls(finder: &mut Finder, at: usize, analysis: &Analysis) -> String
 
 fn documents_text(analysis: &Analysis, path: str, fallback: str) -> str {
 	let seen = analysis.snapshot.text(path);
-	if seen is Some { seen.unwrap() } else { fallback }
+	if seen is Some { seen as Some } else { fallback }
 }
 
 fn name_after_keyword(text: str, at: usize) -> usize {
-	let rest = text.try_after(usize::min(at, text.len)).unwrap();
+	let rest = text.try_after(usize::min(at, text.len)).or_panic();
 	let opening = keyword(rest);
 	let skipped = at + opening.len;
 	while skipped < text.len && text[skipped] == ' ' {
@@ -180,7 +180,7 @@ fn header_before(text: str, at: usize) -> Option(usize) {
 		while start > 0 && text[start - 1] != '\n' {
 			start -= 1;
 		}
-		let line = text.try_slice(start, end).unwrap();
+		let line = text.try_slice(start, end).or_panic();
 		let trimmed = trimmed_start(line);
 		let opening = keyword(trimmed);
 		if opening.len != 0

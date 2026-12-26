@@ -19,8 +19,8 @@ fn workspace_symbols(verdicts: &Vec(Verdict), query: str, documents: &Documents)
 	let files = Vec(str)::new();
 	let directories = Vec(str)::new();
 	for i in 0..verdicts.len {
-		directories.push(verdicts.try_index(i).unwrap().root.home);
-		directories.push(verdicts.try_index(i).unwrap().root.program);
+		directories.push((verdicts.try_index(i) as Some).root.home);
+		directories.push((verdicts.try_index(i) as Some).root.program);
 	}
 	directories.push(if verdicts.len == 0 { default_home() } else { "" });
 	directories.sort();
@@ -40,7 +40,7 @@ fn workspace_symbols(verdicts: &Vec(Verdict), query: str, documents: &Documents)
 	ranked.sort_by(Ranked::before);
 	let shown = Vec(String)::new();
 	for i in 0..usize::min(ranked.len, MOST) {
-		shown.push(ranked.try_index(i).unwrap().shown.copy());
+		shown.push((ranked.try_index(i) as Some).shown.copy());
 	}
 	json_array(&shown)
 }
@@ -57,7 +57,7 @@ fn declared_in(path: str, text: str, query: str, ranked: &mut Vec(Ranked)) {
 		while indent < end && is_space(text[indent]) {
 			indent += 1;
 		}
-		let line = text.try_slice(indent, end).unwrap();
+		let line = text.try_slice(indent, end).or_panic();
 		if indent == start && line.starts_with("impl") {
 			container = implemented(line);
 		} else if indent == start {
@@ -101,26 +101,26 @@ fn trimmed_start(text: str) -> str {
 	while at < text.len && is_space(text[at]) {
 		at += 1;
 	}
-	text.try_after(at).unwrap()
+	text.try_after(at).or_panic()
 }
 
 fn word_after(line: str, from: usize) -> str {
-	let rest = trimmed_start(line.try_after(from).unwrap());
+	let rest = trimmed_start(line.try_after(from).or_panic());
 	let end: usize = 0;
 	while is_word_byte(rest, end) {
 		end += 1;
 	}
-	rest.try_slice(0, end).unwrap()
+	rest.try_slice(0, end).or_panic()
 }
 
 fn implemented(line: str) -> str {
-	let rest = line.try_after(4).unwrap();
+	let rest = line.try_after(4).or_panic();
 	let words = rest.find_str(" for ");
-	let named = if words is Some { rest.try_after(words.unwrap() + 5).unwrap() } else { rest };
+	let named = if words is Some { rest.try_after((words as Some) + 5).or_panic() } else { rest };
 	let trimmed = trimmed_start(named);
 	if trimmed.starts_with("<") {
 		let close = trimmed.find('>');
-		return if close is Some { word_after(trimmed, close.unwrap() + 1) } else { "" };
+		return if close is Some { word_after(trimmed, (close as Some) + 1) } else { "" };
 	}
 	word_after(trimmed, 0)
 }

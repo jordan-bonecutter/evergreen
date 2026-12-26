@@ -32,10 +32,10 @@ fn counted(lengths: &Vec(u8), coded: &Vec(u16)) -> Vec(u16) {
 		*counts
 			.try_index(
 				(*lengths
-					.try_index((*coded.try_index(i).unwrap()).into_usize())
-					.unwrap()).into_usize()
+					.try_index((*(coded.try_index(i) as Some)).into_usize())
+					.or_panic()).into_usize()
 			)
-			.unwrap() += 1;
+			.or_panic() += 1;
 	}
 	counts
 }
@@ -54,7 +54,7 @@ impl Code {
 		let coded = coded_symbols(lengths);
 		let next = counted(lengths, &coded);
 		self.measure(&mut next, (lengths.len() - coded.len()).into_u16());
-		if *self.used.try_index(15).unwrap() <= FULL_CODE_SPACE {
+		if *self.used.try_index(15).or_panic() <= FULL_CODE_SPACE {
 			self.sort(lengths, &coded, &mut next);
 		}
 	}
@@ -63,60 +63,60 @@ impl Code {
 		let used: u32 = 0;
 		let first = uncoded;
 		for length in 1..16 {
-			let count = *next.try_index(length).unwrap();
-			*self.first.try_index(length).unwrap() = first;
-			*next.try_index(length).unwrap() = first;
+			let count = *next.try_index(length).or_panic();
+			*self.first.try_index(length).or_panic() = first;
+			*(next.try_index(length) as Some) = first;
 			first += count;
 			used += (count.into_u32()) << (15 - length.into_u32());
-			*self.used.try_index(length).unwrap() = used;
+			*self.used.try_index(length).or_panic() = used;
 		}
-		*self.first.try_index(16).unwrap() = first;
+		*self.first.try_index(16).or_panic() = first;
 	}
 
 	mut method& sort(lengths: &Vec(u8), coded: &Vec(u16), next: &mut Vec(u16)) {
 		for i in 0..coded.len() {
-			let symbol = *coded.try_index(i).unwrap();
-			let length = (*lengths.try_index(symbol.into_usize()).unwrap()).into_usize();
-			let k = *next.try_index(length).unwrap();
-			let rank = (k - *self.first.try_index(length).unwrap()).into_u32();
-			*self.sorted.try_index(k.into_usize()).unwrap() = symbol;
-			*self.words.try_index(k.into_usize()).unwrap() = reversed15(
-				*self.used.try_index(length - 1).unwrap() + (rank << (15 - length.into_u32()))
+			let symbol = *(coded.try_index(i) as Some);
+			let length = (*lengths.try_index(symbol.into_usize()).or_panic()).into_usize();
+			let k = *next.try_index(length).or_panic();
+			let rank = (k - *self.first.try_index(length).or_panic()).into_u32();
+			*self.sorted.try_index(k.into_usize()).or_panic() = symbol;
+			*self.words.try_index(k.into_usize()).or_panic() = reversed15(
+				*self.used.try_index(length - 1).or_panic() + (rank << (15 - length.into_u32()))
 			).into_u16();
-			*next.try_index(length).unwrap() = k + 1;
+			*(next.try_index(length) as Some) = k + 1;
 		}
 	}
 
 	method& is_whole() -> bool {
-		*self.used.try_index(15).unwrap() == FULL_CODE_SPACE
+		*self.used.try_index(15).or_panic() == FULL_CODE_SPACE
 	}
 
 	method& is_lone() -> bool {
-		*self.used.try_index(15).unwrap() == FULL_CODE_SPACE / 2
-			&& *self.used.try_index(1).unwrap() == FULL_CODE_SPACE / 2
+		*self.used.try_index(15).or_panic() == FULL_CODE_SPACE / 2
+			&& *(self.used.try_index(1) as Some) == FULL_CODE_SPACE / 2
 	}
 
 	method& is_codeless() -> bool {
-		*self.used.try_index(15).unwrap() == 0
+		*self.used.try_index(15).or_panic() == 0
 	}
 
 	method& find(word: u64) -> Coded {
 		let code = reversed15((word & 0x7fff).into_u32());
-		if code >= *self.used.try_index(15).unwrap() {
+		if code >= *self.used.try_index(15).or_panic() {
 			return Coded::none();
 		}
 		let length: usize = 15;
 		fact short = 1 <= length && length <= 15;
-		while length > 1 && code < *self.used.try_index(length - 1).unwrap() {
+		while length > 1 && code < *(self.used.try_index(length - 1) as Some) {
 			length -= 1;
 		}
-		let rank = (code - *self.used.try_index(length - 1).unwrap()) >> (15 - length.into_u32());
+		let rank = (code - *(self.used.try_index(length - 1) as Some)) >> (15 - length.into_u32());
 		Coded {
 			symbol: (*self.sorted
 				.try_index(
-					(*self.first.try_index(length).unwrap()).into_usize() + rank.into_usize()
+					(*self.first.try_index(length).or_panic()).into_usize() + rank.into_usize()
 				)
-				.unwrap()).into_usize(),
+				.or_panic()).into_usize(),
 			length: length,
 		}
 	}

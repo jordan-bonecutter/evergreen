@@ -54,13 +54,13 @@ impl Written {
 	}
 
 	method& holds(set: usize, slot: usize) -> bool {
-		let word = *self.sets.try_index(set * self.words + slot / 64).unwrap();
+		let word = *self.sets.try_index(set * self.words + slot / 64).or_panic();
 		(word >> (slot % 64).into_u64()) & 1 != 0
 	}
 
 	mut method& mark(set: usize, slot: usize, written: bool) {
 		let bit = (1 as u64) << (slot % 64).into_u64();
-		let word = self.sets.try_index(set * self.words + slot / 64).unwrap();
+		let word = self.sets.try_index(set * self.words + slot / 64).or_panic();
 		*word = if written { *word | bit } else { *word & (bit ^ NEVER) };
 	}
 
@@ -81,7 +81,7 @@ impl Written {
 
 	method& possible(set: usize) -> bool {
 		for i in 0..self.words {
-			if *self.sets.try_index(set * self.words + i).unwrap() != NEVER {
+			if *self.sets.try_index(set * self.words + i).or_panic() != NEVER {
 				return true;
 			}
 		}
@@ -117,7 +117,7 @@ impl Written {
 	}
 
 	method& word(set: usize, at: usize) -> u64 {
-		*self.sets.try_index(at).unwrap() | *self.sets.try_index(set * self.words + at).unwrap()
+		*self.sets.try_index(at).or_panic() | *self.sets.try_index(set * self.words + at).or_panic()
 	}
 
 	mut method& add(case: Case) {
@@ -139,16 +139,16 @@ impl Written {
 		let news = false;
 		let left = Vec(u64)::filled(NEVER, self.words);
 		for i in 0..self.cases.len {
-			let case = *self.cases.try_index(i).unwrap();
+			let case = *(self.cases.try_index(i) as Some);
 			if case.slot != slot {
 				continue;
 			}
-			let meant = case.value is Some && case.value.unwrap() == value;
+			let meant = case.value is Some && (case.value as Some) == value;
 			if meant != equal {
 				news = news || self.possible(i + 1);
 			}
 			for k in 0..left.len {
-				let word = self.sets.try_index((i + 1) * self.words + k).unwrap();
+				let word = self.sets.try_index((i + 1) * self.words + k).or_panic();
 				if meant != equal {
 					*word = NEVER;
 				}
@@ -156,18 +156,18 @@ impl Written {
 			}
 		}
 		for k in 0..left.len {
-			let word = self.sets.try_index(k).unwrap();
+			let word = self.sets.try_index(k).or_panic();
 			*word = *word | left[k];
 		}
 		for i in 0..if news { self.twins.len } else { 0 } {
-			let twin = *self.twins.try_index(i).unwrap();
+			let twin = *(self.twins.try_index(i) as Some);
 			if twin.slot != slot {
 				continue;
 			}
 			if twin.asks is None {
 				self.learn(twin.other, value, equal);
 			} else {
-				self.learn(twin.other, twin.asks.unwrap(), twin.equal == ((value != 0) == equal));
+				self.learn(twin.other, twin.asks as Some, twin.equal == ((value != 0) == equal));
 			}
 		}
 	}
@@ -187,14 +187,14 @@ impl Written {
 	mut method& keep(last: &Vec(usize), at: usize, gone: usize) {
 		let kept: usize = 0;
 		for i in 0..self.cases.len {
-			let case = *self.cases.try_index(i).unwrap();
+			let case = *(self.cases.try_index(i) as Some);
 			if alive(last, at, gone, case.slot) {
 				if kept != i {
-					*self.cases.try_index(kept).unwrap() = case;
+					*self.cases.try_index(kept).or_panic() = case;
 					for k in 0..self.words {
-						*self.sets.try_index((kept + 1) * self.words + k).unwrap() = *self.sets
+						*self.sets.try_index((kept + 1) * self.words + k).or_panic() = *self.sets
 							.try_index((i + 1) * self.words + k)
-							.unwrap();
+							.or_panic();
 					}
 				}
 				kept += 1;
@@ -204,9 +204,9 @@ impl Written {
 		self.sets.truncate((kept + 1) * self.words);
 		kept = 0;
 		for i in 0..self.twins.len {
-			let twin = *self.twins.try_index(i).unwrap();
+			let twin = *(self.twins.try_index(i) as Some);
 			if alive(last, at, gone, twin.slot) && alive(last, at, gone, twin.other) {
-				*self.twins.try_index(kept).unwrap() = twin;
+				*self.twins.try_index(kept).or_panic() = twin;
 				kept += 1;
 			}
 		}
@@ -216,20 +216,20 @@ impl Written {
 	mut method& same(slot: usize, from: usize) {
 		let known = self.twins.len;
 		for i in 0..known {
-			let twin = *self.twins.try_index(i).unwrap();
+			let twin = *(self.twins.try_index(i) as Some);
 			if twin.slot == from && twin.asks is Some {
-				self.asks(slot, twin.other, twin.asks.unwrap(), twin.equal);
+				self.asks(slot, twin.other, twin.asks as Some, twin.equal);
 			}
 		}
 		self.twins.push(Twin { slot: slot, other: from, asks: Option(u64)::None(), equal: true });
 		self.twins.push(Twin { slot: from, other: slot, asks: Option(u64)::None(), equal: true });
 		let count = self.cases.len;
 		for i in 0..count {
-			let case = *self.cases.try_index(i).unwrap();
+			let case = *(self.cases.try_index(i) as Some);
 			if case.slot == from {
 				self.cases.push(Case { slot: slot, value: case.value });
 				for k in 0..self.words {
-					self.sets.push(*self.sets.try_index((i + 1) * self.words + k).unwrap());
+					self.sets.push(*self.sets.try_index((i + 1) * self.words + k).or_panic());
 				}
 			}
 		}
@@ -244,7 +244,7 @@ impl Written {
 			equal: equal,
 		});
 		for i in 0..known {
-			let twin = *self.twins.try_index(i).unwrap();
+			let twin = *(self.twins.try_index(i) as Some);
 			if twin.slot == other && value == 0 && twin.asks is Some {
 				self.twins.push(Twin {
 					slot: flag,
@@ -268,7 +268,9 @@ impl Written {
 		joined.live = true;
 		joined.words = self.words;
 		for i in 0..self.words {
-			joined.sets.push(*self.sets.try_index(i).unwrap() & *other.sets.try_index(i).unwrap());
+			joined.sets.push(
+				*self.sets.try_index(i).or_panic() & *other.sets.try_index(i).or_panic()
+			);
 		}
 		self.meet(other, &self.cases, &mut joined);
 		self.meet(other, &other.cases, &mut joined);
@@ -312,5 +314,5 @@ impl Written {
 
 fn alive(last: &Vec(usize), at: usize, gone: usize, slot: usize) -> bool {
 	let read = last.try_index(slot);
-	slot != gone && (read is None || *read.unwrap() >= at)
+	slot != gone && (read is None || *(read as Some) >= at)
 }

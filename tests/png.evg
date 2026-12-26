@@ -17,7 +17,7 @@ fn show(name: str, file: str) {
 		print("{name}: {decoded.error()}\n");
 		return;
 	}
-	let image = decoded.unwrap();
+	let image = decoded as Ok;
 	print("{name}: {image.width}x{image.height}, channels {image.format.channels}\n");
 	for y in 0..image.height {
 		let row = image.row(y);
@@ -30,7 +30,7 @@ fn show(name: str, file: str) {
 }
 
 fn pattern(width: usize, height: usize, format: Format, shades: usize) -> Image where shades > 0 {
-	let image = Image::new(width, height, format).unwrap();
+	let image = Image::new(width, height, format).or_panic();
 	let pixel = String::new();
 	for y in 0..height {
 		for x in 0..width {
@@ -49,13 +49,13 @@ fn pattern(width: usize, height: usize, format: Format, shades: usize) -> Image 
 }
 
 fn round_trip(name: str, image: &Image) {
-	let file = encode(image).unwrap();
+	let file = encode(image).or_panic();
 	let decoded = decode(file.as_str());
 	if decoded is Err {
 		print("{name}: {decoded.error()}\n");
 		return;
 	}
-	let back = decoded.unwrap();
+	let back = decoded as Ok;
 	let same = back.width == image.width
 		&& back.height == image.height
 		&& back.format.channels == image.format.channels
@@ -99,7 +99,7 @@ fn damaged(file: str) {
 	for at in 8..file.len {
 		let changed = String::new();
 		changed.push_str(file);
-		let byte = changed.bytes.try_index(at).unwrap();
+		let byte = changed.bytes.try_index(at) as Some;
 		*byte = *byte ^ 16;
 		let error = refusal(changed.as_str());
 		changes += (error != Error { code: 255 }).into_usize();
@@ -110,14 +110,14 @@ fn damaged(file: str) {
 	);
 	let unsigned = String::new();
 	unsigned.push_str(file);
-	*unsigned.bytes.try_index(1).unwrap() = 0;
+	*unsigned.bytes.try_index(1).or_panic() = 0;
 	print("signature: {refusal(unsigned.as_str())}\n");
 	let header = String::new();
 	header.push_str(file.try_slice(16, 29).expect("a header"));
-	*header.bytes.try_index(8).unwrap() = 3;
+	*(header.bytes.try_index(8) as Some) = 3;
 	print("depth 3: {refusal(with_header(file, header.as_str()).as_str())}\n");
-	*header.bytes.try_index(8).unwrap() = 8;
-	*header.bytes.try_index(9).unwrap() = 3;
+	*(header.bytes.try_index(8) as Some) = 8;
+	*(header.bytes.try_index(9) as Some) = 3;
 	print("no palette: {refusal(with_header(file, header.as_str()).as_str())}\n");
 	print("unknown critical chunk: {refusal(with_chunk(file, 33, 0x41424344, "?").as_str())}\n");
 	print(
@@ -155,6 +155,6 @@ fn main() {
 	}
 	round_trip("one pixel", &pattern(1, 1, Format::RGB, 256));
 	print("an empty image is encoded: {yes(encode(&pattern(0, 3, Format::RGB, 256)) is Some)}\n");
-	let file = encode(&pattern(5, 4, Format::RGB, 256)).unwrap();
+	let file = encode(&pattern(5, 4, Format::RGB, 256)).or_panic();
 	damaged(file.as_str());
 }

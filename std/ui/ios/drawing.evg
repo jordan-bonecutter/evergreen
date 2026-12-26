@@ -28,7 +28,7 @@ type Drawing = struct {
 };
 
 fn selector(name: str) -> Selector {
-	Selector::named(name).unwrap()
+	Selector::named(name).or_panic()
 }
 
 fn current(context: &Id) -> bool {
@@ -36,10 +36,11 @@ fn current(context: &Id) -> bool {
 	if class is None {
 		return false;
 	}
-	let set = class
-		.unwrap()
-		.send(selector("setCurrentContext:\0"), &Arguments::none().object(context));
-	set is Ok && set.unwrap().boolean()
+	let set = (class as Some).send(
+		selector("setCurrentContext:\0"),
+		&Arguments::none().object(context),
+	);
+	set is Ok && (set as Ok).boolean()
 }
 
 fn context() -> Option<Id> {
@@ -47,19 +48,19 @@ fn context() -> Option<Id> {
 	if class is None {
 		return Option::None();
 	}
-	let allocated = class.unwrap().send(selector("alloc\0"), &Arguments::none()).to_option();
+	let allocated = (class as Some).send(selector("alloc\0"), &Arguments::none()).to_option();
 	if allocated is None {
 		return Option::None();
 	}
-	let object = allocated.unwrap().object();
+	let object = (allocated as Some).object();
 	if object is None {
 		return Option::None();
 	}
-	let made = object.unwrap().send(selector("initWithAPI:\0"), &Arguments::none().word(GLES2));
+	let made = (object as Some).send(selector("initWithAPI:\0"), &Arguments::none().word(GLES2));
 	if made is Err {
 		return Option::None();
 	}
-	made.unwrap().object()
+	(made as Ok).object()
 }
 
 fn size(value: i32) -> usize {
@@ -72,16 +73,16 @@ impl Drawing {
 		if made is None {
 			return Option::None();
 		}
-		let context = made.unwrap();
+		let context = made as Some;
 		let layered = view.send(selector("layer\0"), &Arguments::none()).to_option();
 		if !current(&context) || layered is None {
 			return Option::None();
 		}
-		let found = layered.unwrap().object();
+		let found = (layered as Some).object();
 		if found is None {
 			return Option::None();
 		}
-		let layer = found.unwrap();
+		let layer = found as Some;
 		layer.send(selector("setOpaque:\0"), &Arguments::none().boolean(true));
 		let framebuffer = GlFramebuffer { name: 0 };
 		let renderbuffer = GlRenderbuffer { name: 0 };
@@ -97,7 +98,7 @@ impl Drawing {
 			layer: layer,
 			framebuffer: framebuffer,
 			renderbuffer: renderbuffer,
-			renderer: renderer.unwrap(),
+			renderer: renderer as Some,
 			width: 0,
 			height: 0,
 		};
@@ -113,7 +114,7 @@ impl Drawing {
 			selector("renderbufferStorage:fromDrawable:\0"),
 			&Arguments::none().word(framebuffer::RENDERBUFFER.into_u64()).object(&self.layer),
 		);
-		if given is Err || !given.unwrap().boolean() {
+		if given is Err || !(given as Ok).boolean() {
 			return false;
 		}
 		framebuffer::attach(self.renderbuffer);
@@ -138,6 +139,6 @@ impl Drawing {
 			selector("presentRenderbuffer:\0"),
 			&Arguments::none().word(framebuffer::RENDERBUFFER.into_u64()),
 		);
-		shown is Ok && shown.unwrap().boolean()
+		shown is Ok && (shown as Ok).boolean()
 	}
 }

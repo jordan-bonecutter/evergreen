@@ -38,7 +38,7 @@ impl Numbers {
 		if raw < BASE {
 			return Fraction::whole(Whole::signed(raw));
 		}
-		self.fractions.try_index((raw - BASE).into_usize_bits()).unwrap().copy()
+		self.fractions.try_index((raw - BASE).into_usize_bits()).or_panic().copy()
 	}
 
 	mut method& stored(fraction: Fraction) -> Option(isize) {
@@ -75,7 +75,7 @@ impl Numbers {
 			+ factor.into_usize_bits() * 7
 			+ amount.into_usize_bits())
 			% 256;
-		let known = *self.sums.try_index(slot).unwrap();
+		let known = *self.sums.try_index(slot).or_panic();
 		if known.total != 0
 			&& known.base == base
 			&& known.factor == factor
@@ -86,11 +86,11 @@ impl Numbers {
 		let total = self.fraction(base).plus(&self.fraction(factor).scaled(&self.fraction(amount)));
 		let made = self.stored(total);
 		if made is Some && !self.scratch {
-			*self.sums.try_index(slot).unwrap() = RememberedSum {
+			*(self.sums.try_index(slot) as Some) = RememberedSum {
 				base: base,
 				factor: factor,
 				amount: amount,
-				total: made.unwrap(),
+				total: made as Some,
 			};
 		}
 		made
@@ -98,8 +98,8 @@ impl Numbers {
 
 	mut method& opposite(raw: isize) -> Option(isize) {
 		let at = (raw - BASE).into_usize_bits();
-		if at < self.opposites.len && *self.opposites.try_index(at).unwrap() != 0 {
-			return Option(isize)::Some(*self.opposites.try_index(at).unwrap());
+		if at < self.opposites.len && *(self.opposites.try_index(at) as Some) != 0 {
+			return Option(isize)::Some(*(self.opposites.try_index(at) as Some));
 		}
 		let value = self.fraction(raw);
 		value.numerator = value.numerator.negated();
@@ -109,7 +109,7 @@ impl Numbers {
 			while self.opposites.len <= at {
 				self.opposites.push(0);
 			}
-			*self.opposites.try_index(at).unwrap() = made.unwrap();
+			*(self.opposites.try_index(at) as Some) = made as Some;
 		}
 		made
 	}
@@ -150,7 +150,7 @@ impl Numbers {
 		if raw < BASE {
 			return Option(isize)::Some(raw);
 		}
-		let epsilon = self.fractions.try_index((raw - BASE).into_usize_bits()).unwrap().epsilon;
+		let epsilon = self.fractions.try_index((raw - BASE).into_usize_bits()).or_panic().epsilon;
 		let strict: isize = if epsilon > 0 { 1 } else { 0 };
 		if epsilon == strict {
 			return Option(isize)::Some(raw);
@@ -176,13 +176,13 @@ impl Numbers {
 		if right < BASE {
 			return self.versus(left, right);
 		}
-		let one = self.fractions.try_index((left - BASE).into_usize_bits()).unwrap();
-		let other = self.fractions.try_index((right - BASE).into_usize_bits()).unwrap();
+		let one = self.fractions.try_index((left - BASE).into_usize_bits()).or_panic();
+		let other = self.fractions.try_index((right - BASE).into_usize_bits()).or_panic();
 		one.order(other)
 	}
 
 	method& versus(handle: isize, small: isize) -> isize {
-		let value = self.fractions.try_index((handle - BASE).into_usize_bits()).unwrap();
+		let value = self.fractions.try_index((handle - BASE).into_usize_bits()).or_panic();
 		if value.epsilon == 0 && value.is_integer() && !value.numerator.is_zero() {
 			return value.numerator.sign();
 		}
@@ -211,7 +211,7 @@ impl Numbers {
 
 	method& sign(raw: isize) -> isize {
 		if raw >= BASE {
-			self.fractions.try_index((raw - BASE).into_usize_bits()).unwrap().sign()
+			self.fractions.try_index((raw - BASE).into_usize_bits()).or_panic().sign()
 		} else if raw > 0 {
 			1
 		} else if raw < 0 {
@@ -222,7 +222,8 @@ impl Numbers {
 	}
 
 	method& strict(raw: isize) -> bool {
-		raw >= BASE && self.fractions.try_index((raw - BASE).into_usize_bits()).unwrap().epsilon > 0
+		raw >= BASE
+			&& self.fractions.try_index((raw - BASE).into_usize_bits()).or_panic().epsilon > 0
 	}
 
 	method& same(left: isize, right: isize) -> bool {
@@ -233,7 +234,7 @@ impl Numbers {
 		if raw < BASE {
 			raw.into_usize_bits()
 		} else {
-			self.fractions.try_index((raw - BASE).into_usize_bits()).unwrap().hash()
+			self.fractions.try_index((raw - BASE).into_usize_bits()).or_panic().hash()
 		}
 	}
 

@@ -28,7 +28,7 @@ fn signed_by(child: &Certificate, issuer: &Certificate) -> Option(X509Error) {
 		return Option(X509Error)::Some(X509Error { kind: X509Error::UNSUPPORTED });
 	}
 	if !issuer.key.verify(
-		child.algorithm.unwrap(),
+		child.algorithm as Some,
 		child.signed.as_str(),
 		child.signature.as_str(),
 	) {
@@ -46,7 +46,7 @@ fn issues(issuer: &Certificate, child: &Certificate, below: usize, now: Timestam
 	if !issuer.authority || !issuer.signs_certificates {
 		return Option(X509Error)::Some(X509Error { kind: X509Error::NOT_A_CA });
 	}
-	if issuer.path_length is Some && below > issuer.path_length.unwrap() {
+	if issuer.path_length is Some && below > (issuer.path_length as Some) {
 		return Option(X509Error)::Some(X509Error { kind: X509Error::TOO_LONG_A_CHAIN });
 	}
 	let timely = current(issuer, now);
@@ -59,7 +59,7 @@ fn issues(issuer: &Certificate, child: &Certificate, below: usize, now: Timestam
 fn names(certificate: &Certificate, host: str) -> bool {
 	let address = address_of(without_dot(host));
 	if address is Some {
-		let wanted = address.unwrap();
+		let wanted = address as Some;
 		let listed = &certificate.addresses;
 		for at in 0..listed.len {
 			if listed[at].as_str() == wanted.as_str() {
@@ -70,7 +70,7 @@ fn names(certificate: &Certificate, host: str) -> bool {
 			return false;
 		}
 		let named = address_of(certificate.common_name.get().as_str());
-		return named is Some && named.unwrap().as_str() == wanted.as_str();
+		return named is Some && (named as Some).as_str() == wanted.as_str();
 	}
 	if host.find(':') is Some || host.find('[') is Some || host.find('%') is Some {
 		return false;
@@ -99,7 +99,7 @@ fn verify_chain(
 	let leaf = &presented[0];
 	let timely = current(leaf, now);
 	if timely is Some {
-		return Result<(), X509Error>::Err(timely.unwrap());
+		return Result<(), X509Error>::Err(timely as Some);
 	}
 	if !leaf.for_servers {
 		return reject<()>(X509Error::NOT_FOR_SERVERS);
@@ -122,35 +122,35 @@ fn verify_chain(
 		if child is None {
 			return reject<()>(X509Error::MALFORMED);
 		}
-		let subject = child.unwrap();
+		let subject = child as Some;
 		for root in 0..anchors.len {
 			let found = issues(&anchors[root], subject, below, now);
 			if found is None {
 				return Result<(), X509Error>::Ok(());
 			}
-			if found.unwrap().kind != X509Error::UNKNOWN_ISSUER {
-				failure = found.unwrap();
+			if (found as Some).kind != X509Error::UNKNOWN_ISSUER {
+				failure = found as Some;
 			}
 		}
 		let next: Option(usize) = Option(usize)::None();
 		for candidate in 1..presented.len {
 			let taken = used.try_index(candidate);
-			if next is None && taken is Some && !*taken.unwrap() {
+			if next is None && taken is Some && !*(taken as Some) {
 				let found = issues(&presented[candidate], subject, below, now);
 				if found is None {
 					next = Option(usize)::Some(candidate);
-				} else if found.unwrap().kind != X509Error::UNKNOWN_ISSUER {
-					failure = found.unwrap();
+				} else if (found as Some).kind != X509Error::UNKNOWN_ISSUER {
+					failure = found as Some;
 				}
 			}
 		}
 		if next is None {
 			return Result<(), X509Error>::Err(failure);
 		}
-		at = next.unwrap();
+		at = next as Some;
 		let mark = used.try_index(at);
 		if mark is Some {
-			*mark.unwrap() = true;
+			*(mark as Some) = true;
 		}
 		below += 1;
 	}

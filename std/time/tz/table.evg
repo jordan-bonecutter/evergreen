@@ -78,16 +78,16 @@ fn abbreviation(characters: str, at: u8) -> Result<Abbreviation, ZoneError> {
 	if rest is None {
 		return Result<Abbreviation, ZoneError>::Err(ZoneError::INDEX);
 	}
-	let text = rest.unwrap();
+	let text = rest as Some;
 	let end = text.find(0);
 	if end is None {
 		return Result<Abbreviation, ZoneError>::Err(ZoneError::ABBREVIATION);
 	}
-	let found = Abbreviation::of(text.slice(0, end.unwrap()));
+	let found = Abbreviation::of(text.slice(0, end as Some));
 	if found is None {
 		return Result<Abbreviation, ZoneError>::Err(ZoneError::ABBREVIATION);
 	}
-	Result<Abbreviation, ZoneError>::Ok(found.unwrap())
+	Result<Abbreviation, ZoneError>::Ok(found as Some)
 }
 
 fn time(cursor: &mut Cursor, wide: bool) -> i64 {
@@ -106,7 +106,7 @@ fn footer(rest: str) -> Result<Option<Posix>, ZoneError> {
 	if end is None {
 		return Result<Option<Posix>, ZoneError>::Err(ZoneError::FOOTER);
 	}
-	let spec = text.slice(0, end.unwrap());
+	let spec = text.slice(0, end as Some);
 	if spec.len == 0 {
 		return Result<Option<Posix>, ZoneError>::Ok(Option<Posix>::None());
 	}
@@ -114,13 +114,13 @@ fn footer(rest: str) -> Result<Option<Posix>, ZoneError> {
 	if rule is None {
 		return Result<Option<Posix>, ZoneError>::Err(ZoneError::FOOTER);
 	}
-	Result<Option<Posix>, ZoneError>::Ok(Option<Posix>::Some(rule.unwrap()))
+	Result<Option<Posix>, ZoneError>::Ok(Option<Posix>::Some(rule as Some))
 }
 
 fn block(cursor: &mut Cursor, counts: &Counts, wide: bool) -> Result<Table, ZoneError> {
 	let disagreement = agreed(counts);
 	if disagreement is Some {
-		return Result<Table, ZoneError>::Err(disagreement.unwrap());
+		return Result<Table, ZoneError>::Err(disagreement as Some);
 	}
 	let size = block_size(counts, if wide { 8 } else { 4 });
 	if size > cursor.rest.len.into_u64() {
@@ -169,9 +169,9 @@ fn block(cursor: &mut Cursor, counts: &Counts, wide: bool) -> Result<Table, Zone
 			return Result<Table, ZoneError>::Err(named_as.error());
 		}
 		types.push(ZoneInfo {
-			offset: offset.unwrap(),
+			offset: offset as Some,
 			dst: dst == 1,
-			abbreviation: named_as.unwrap(),
+			abbreviation: named_as as Ok,
 		});
 	}
 	Result<Table, ZoneError>::Ok(Table {
@@ -189,7 +189,7 @@ impl Table {
 		if first is Err {
 			return Result<Table, ZoneError>::Err(first.error());
 		}
-		let header = first.unwrap();
+		let header = first as Ok;
 		if header.version == 0 {
 			return block(&mut cursor, &header, false);
 		}
@@ -202,7 +202,7 @@ impl Table {
 		if second is Err {
 			return Result<Table, ZoneError>::Err(second.error());
 		}
-		let wide = second.unwrap();
+		let wide = second as Ok;
 		if wide.version != header.version {
 			return Result<Table, ZoneError>::Err(ZoneError::MAGIC);
 		}
@@ -214,8 +214,8 @@ impl Table {
 		if rule is Err {
 			return Result<Table, ZoneError>::Err(rule.error());
 		}
-		let found = table.unwrap();
-		found.rule = rule.unwrap();
+		let found = table as Ok;
+		found.rule = rule as Ok;
 		Result<Table, ZoneError>::Ok(found)
 	}
 
@@ -240,7 +240,7 @@ impl Table {
 	method& first() -> ZoneInfo {
 		let found = self.types.try_index(0);
 		if found is Some {
-			return *found.unwrap();
+			return *(found as Some);
 		}
 		ZoneInfo {
 			offset: Offset::utc(),
@@ -268,9 +268,9 @@ impl Table {
 		for at in self.after(from)..self.after(to) {
 			let kind = self.kinds.try_index(at);
 			if kind is Some {
-				let found = self.types.try_index(kind.unwrap().into_usize());
+				let found = self.types.try_index((kind as Some).into_usize());
 				if found is Some {
-					add_offset(into, found.unwrap().offset);
+					add_offset(into, (found as Some).offset);
 				}
 			}
 		}
@@ -295,10 +295,10 @@ impl Table {
 		if kind is None {
 			return self.first();
 		}
-		let found = self.types.try_index(kind.unwrap().into_usize());
+		let found = self.types.try_index((kind as Some).into_usize());
 		if found is None {
 			return self.first();
 		}
-		*found.unwrap()
+		*(found as Some)
 	}
 }

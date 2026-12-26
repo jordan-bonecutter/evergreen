@@ -36,10 +36,10 @@ use verifier::Verifier;
 use words::part;
 
 fn main() {
-	if argument(1) is Some && argument(1).unwrap() == "fmt" {
+	if argument(1) is Some && argument(1).or_panic() == "fmt" {
 		tool::run();
 	}
-	if argument(1) is Some && argument(1).unwrap() == "mod" {
+	if argument(1) is Some && argument(1).or_panic() == "mod" {
 		start_module();
 	}
 	let options = Options::read();
@@ -60,7 +60,7 @@ fn main() {
 	let lowering = Lowering::new(&mut evaluator);
 	if options.library {
 		for index in 0..options.inputs.len {
-			lowering.evaluator.load(*options.inputs.try_index(index).unwrap(), 0);
+			lowering.evaluator.load(*(options.inputs.try_index(index) as Some), 0);
 		}
 	} else {
 		lowering.start(entry(&mut lowering, options.input));
@@ -114,12 +114,12 @@ fn main() {
 fn sound(evaluator: &Evaluator, program: &Program) {
 	let returns = returners(&program.routines);
 	for index in 0..program.routines.len {
-		let routine = program.routines.try_index(index).unwrap();
+		let routine = program.routines.try_index(index) as Some;
 		let found = unwritten(evaluator, program, routine, &returns);
 		if found is Some {
 			evaluator.fail(
-				routine.slots.try_index(found.unwrap()).unwrap().at,
-				"compiler error: routine {index} reads slot {found.unwrap()} before anything writes it",
+				routine.slots.try_index(found as Some).or_panic().at,
+				"compiler error: routine {index} reads slot {found as Some} before anything writes it",
 			);
 		}
 	}
@@ -133,13 +133,13 @@ fn entry(lowering: &mut Lowering, input: str) -> usize {
 	if main is None {
 		stop("the program has no `fn main`");
 	}
-	entered(lowering, main.unwrap())
+	entered(lowering, main as Some)
 }
 
 fn entered(lowering: &mut Lowering, main: usize) -> usize {
 	let at = lowering.evaluator.tree.declarations
-		.try_index(lowering.evaluator.functions.try_index(main).unwrap().declaration)
-		.unwrap().at;
+		.try_index(lowering.evaluator.functions.try_index(main).or_panic().declaration)
+		.or_panic().at;
 	if lowering.signed(main, at).result == lowering.evaluator.types.unit {
 		return main;
 	}
@@ -149,7 +149,7 @@ fn entered(lowering: &mut Lowering, main: usize) -> usize {
 		0,
 	);
 	lowering.evaluator.pending.push(Value::of_type(lowering.evaluator.item_type(main)));
-	lowering.evaluator.call(finish.unwrap(), 1, at).id()
+	lowering.evaluator.call(finish.or_panic(), 1, at).id()
 }
 
 fn pointer_size(evaluator: &mut Evaluator, machine: usize) -> usize {
