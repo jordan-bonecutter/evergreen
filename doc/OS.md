@@ -105,17 +105,20 @@ reference manuals).
 
 ## What comes next
 
-1. **Page tables in Evergreen** (waiting on board Q92). A table is the
-   hardware's page of 512 entries beside the frames it holds, and each entry
-   says it maps nothing or exactly the frame it holds. Mapping a frame moves
-   it into the table, so mapping one frame twice is a move error, and each
-   change is proven for that entry alone. Then loading the tables and
-   forgetting a translation are the only trusted operations for memory,
-   trusted to do what the tables say. This needs one language answer: may a
-   program read the address a pointer holds and reason about it (Q92). Without
-   that, mapping itself would have to be trusted, and the count would double.
-2. **Frames that come back.** Unmapping gives a frame back; a free list of
-   frames needs the same answer as 1.
+1. **Page tables in Evergreen — done.** `Table` is the hardware's page of
+   512 entries beside the frames it holds, and its fact says each entry maps
+   nothing or exactly the frame it holds, at the address `address()` reads.
+   Mapping moves the frame in — a second mapping is a move error — and each
+   change is one `update` proving only its entry. Unmapping hands the frame
+   back: frames that come back fell out of the same type. `examples/os`
+   clones the live tree from `cr3`, grafts a proven leaf at five gibibytes,
+   adopts the new space, and reads one value through both translations.
+   Still open, both waiting on prover reach: the second W^X flavor in one
+   fact (entry flags beyond the data form need non-constant or disjunctive
+   terms) and a proven birth (repeat literals do not yet carry their
+   contents, so `fresh_table` is trusted).
+2. **Guard pages and runtime W^X.** Thread stacks want unmapped pages under
+   them in spaces the OS now builds itself.
 3. **More processors.** The IOAPIC for device lines, the other processors
    started by their own startup messages, one heap per processor through FS
    as on Linux. `std::sync::Mutex` already works on plain memory; waiting
