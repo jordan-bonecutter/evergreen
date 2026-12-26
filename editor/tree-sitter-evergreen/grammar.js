@@ -245,7 +245,7 @@ function sepTrailing(rule, separator) {
 module.exports = grammar({
   name: 'evergreen',
 
-  extras: ($) => [/\s/, $.line_comment],
+  extras: ($) => [/\s/, $.doc_comment],
 
   word: ($) => $.identifier,
 
@@ -889,6 +889,6 @@ module.exports = grammar({
 
     identifier: (_) => /[A-Za-z_][A-Za-z0-9_]*/,
 
-    line_comment: (_) => token(seq('//', /[^\n]*/)),
+    doc_comment: (_) => token(seq('///', /[^\n]*/)),
   },
 });

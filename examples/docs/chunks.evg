@@ -63,13 +63,15 @@ fn next_start(text: str, from: usize, indent: usize) -> Stop ensures result.at <
 			}
 		} else if byte == '"' || byte == '\'' {
 			quote = byte;
+		} else if byte == '/' && doubled(text, at) {
+			quote = '\n';
 		} else if opens(byte) {
 			depth += 1;
 		} else if closes(byte) {
 			if depth > 0 {
 				depth -= 1;
 			}
-		} else if byte == '\n' && depth == 0 && starts(text, at, indent) {
+		} else if byte == '\n' && depth == 0 && starts(text, at, indent) && !after_doc(text, at) {
 			return Stop { at: at, lines: lines };
 		}
 	}
@@ -89,7 +91,26 @@ fn starts(text: str, line: usize, indent: usize) -> bool {
 		}
 	}
 	let first = text.data[line + indent];
-	(first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z') || first == '&' || first == '#'
+	(first >= 'a' && first <= 'z')
+		|| (first >= 'A' && first <= 'Z')
+		|| first == '&'
+		|| first == '#'
+		|| first == '/'
+}
+
+fn after_doc(text: str, line: usize) -> bool {
+	if line == 0 || line > text.len {
+		return false;
+	}
+	let start = line - 1;
+	fact inside = start <= text.len;
+	while start > 0 && text.data[start - 1] != '\n' {
+		start -= 1;
+	}
+	let previous = text.try_slice(start, line);
+	previous is Some && previous.unwrap().trim().starts_with(
+		"///"
+	)
 }
 
 fn closes(byte: u8) -> bool {
@@ -108,4 +129,8 @@ fn lines_in(text: str) -> usize {
 		}
 	}
 	count
+}
+
+fn doubled(text: str, at: usize) -> bool {
+	at < text.len && text.data[at] == '/'
 }

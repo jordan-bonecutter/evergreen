@@ -32,6 +32,7 @@ const PROTOCOL_ERROR = 71;
 const CERTIFICATES_MOST = 16;
 const CONTEXT = "                                                                TLS 1.3, server CertificateVerify";
 
+/// A TLS 1.3 client session over the stream `S`; it is itself `Read` and `Write`, carrying the plain bytes.
 type Client<S: Read + Write> = struct {
 	records: Records<S>;
 	plain: String;
@@ -180,6 +181,7 @@ fn expect<S: Read + Write>(records: &mut Records<S>, kind: u8) -> Result<Message
 }
 
 impl<S> Client<S> {
+	/// Runs a TLS 1.3 handshake for `host` over `stream`, checking the server's chain against `roots`.
 	fn over(stream: S, host: str, roots: &Roots) -> Result<Client<S>, TlsError> {
 		let random: array(u8, 32) = [0; 32];
 		let secret: array(u8, 32) = [0; 32];
@@ -476,6 +478,7 @@ impl<S> Client<S> {
 		Result<usize, IoError>::Err(IoError { code: PROTOCOL_ERROR })
 	}
 
+	/// The name of the cipher suite the server chose.
 	method& suite() -> str {
 		if self.records.incoming is Some
 			&& self.records.incoming.get().suite == AES_128_GCM_SHA256
@@ -485,6 +488,7 @@ impl<S> Client<S> {
 		"TLS_CHACHA20_POLY1305_SHA256"
 	}
 
+	/// Sends close_notify, telling the server nothing more will be written.
 	mut method& close() -> Result<(), TlsError> {
 		if self.failure.is_some() {
 			return refuse<()>(TlsError::FAILED_BEFORE);

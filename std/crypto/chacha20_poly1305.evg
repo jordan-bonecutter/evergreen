@@ -2,11 +2,13 @@ use std::crypto::aes_gcm::TAG;
 use std::crypto::chacha20::ChaCha20;
 use std::crypto::poly1305::Poly1305;
 
+/// The ChaCha20-Poly1305 AEAD (RFC 8439) with a 32-byte key.
 type ChaCha20Poly1305 = struct {
 	key: array(u8, 32);
 };
 
 impl ChaCha20Poly1305 {
+	/// An AEAD keyed with `key`.
 	fn new(key: str) -> Self where key.len == 32 {
 		let bytes: array(u8, 32) = [0; 32];
 		for at in 0..32 {
@@ -15,6 +17,7 @@ impl ChaCha20Poly1305 {
 		Self { key: bytes }
 	}
 
+	/// `plain` encrypted under `nonce`, followed by the 16-byte tag over it and the unencrypted `extra`.
 	method& seal(nonce: str, extra: str, plain: str) -> String where nonce.len == 12 {
 		let cipher = ChaCha20::new(str { data: &self.key[0..32], len: 32 }, nonce);
 		let sealed = cipher.apply(1, plain);
@@ -23,6 +26,7 @@ impl ChaCha20Poly1305 {
 		sealed
 	}
 
+	/// The plain text of what `seal` gave, or `None` when the tag does not match.
 	method& open(nonce: str, extra: str, sealed: str) -> Option(String) where nonce.len == 12 {
 		if sealed.len < TAG {
 			return Option(String)::None();

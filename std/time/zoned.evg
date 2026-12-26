@@ -13,6 +13,7 @@ use std::time::tz::time_zone::TimeZone;
 use std::time::weekday::Weekday;
 use std::time::zoned_error::ZonedError;
 
+/// An instant in a time zone, with the civil date, time and offset it has there worked out once when it is made.
 type Zoned = struct {
 	timestamp: Timestamp;
 	zone: TimeZone;
@@ -106,11 +107,13 @@ fn agreeing(given: OffsetDateTime, by_minute: bool, zone: TimeZone) -> Result<Zo
 }
 
 impl Zoned {
+	/// The instant `at` as seen in `zone`.
 	fn new(at: Timestamp, zone: TimeZone) -> Zoned {
 		let offset = zone.to_offset(at);
 		Zoned { timestamp: at, datetime: at.local(offset), offset: offset, zone: zone }
 	}
 
+	/// The instant of `local` at `offset`, shown in `zone` whatever offset the zone has there; an error when it is outside the range of a `Timestamp`.
 	fn from_local(local: DateTime, offset: Offset, zone: TimeZone) -> Result<Zoned, ZonedError> {
 		let at = OffsetDateTime { local: local, offset: offset }.timestamp();
 		if at.is_none() {
@@ -119,15 +122,18 @@ impl Zoned {
 		Result<Zoned, ZonedError>::Ok(Zoned::new(at.unwrap(), zone))
 	}
 
+	/// The current instant in the system's time zone.
 	fn now() -> Zoned {
 		Zoned::new(Timestamp::now(), TimeZone::system())
 	}
 
+	/// Reads RFC 9557 text such as `2024-03-10T03:30:00-04:00[America/New_York]`, looking the zone up in the system's database.
 	fn parse(text: str) -> Result<Zoned, ZonedError> {
 		let database = Database::system();
 		Zoned::parse_with(&mut database, text)
 	}
 
+	/// Reads RFC 9557 text, looking the zone up in `database`, for text parsed often.
 	fn parse_with(database: &mut Database, text: str) -> Result<Zoned, ZonedError> {
 		let open = text.find('[');
 		if open is None {
@@ -151,6 +157,7 @@ impl Zoned {
 		agreeing(moment, sign != '+' && sign != '-', zone.unwrap())
 	}
 
+	/// The same instant in the same zone; the zone is shared, not copied.
 	method& copy() -> Zoned {
 		Zoned {
 			timestamp: self.timestamp,
@@ -160,62 +167,77 @@ impl Zoned {
 		}
 	}
 
+	/// The instant.
 	method& timestamp() -> Timestamp {
 		self.timestamp
 	}
 
+	/// The time zone.
 	method& zone() -> &TimeZone {
 		&self.zone
 	}
 
+	/// The zone's offset from UTC at this instant.
 	method& offset() -> Offset {
 		self.offset
 	}
 
+	/// The civil date and time at this instant in the zone.
 	method& datetime() -> DateTime {
 		self.datetime
 	}
 
+	/// The civil date in the zone.
 	method& date() -> Date {
 		self.datetime.date
 	}
 
+	/// The time of day in the zone.
 	method& time() -> TimeOfDay {
 		self.datetime.time
 	}
 
+	/// The year in the zone.
 	method& year() -> usize {
 		self.datetime.date.year()
 	}
 
+	/// The month in the zone.
 	method& month() -> Month {
 		self.datetime.date.month()
 	}
 
+	/// The day of the month in the zone.
 	method& day() -> usize {
 		self.datetime.date.day()
 	}
 
+	/// The hour in the zone.
 	method& hour() -> usize {
 		self.datetime.time.hour.into_usize()
 	}
 
+	/// The minute in the zone.
 	method& minute() -> usize {
 		self.datetime.time.minute.into_usize()
 	}
 
+	/// The second in the zone.
 	method& second() -> usize {
 		self.datetime.time.second.into_usize()
 	}
 
+	/// The day of the week in the zone.
 	method& weekday() -> Weekday {
 		self.datetime.date.weekday()
 	}
 
+	/// The same instant seen in `zone`.
 	method& with_zone(zone: TimeZone) -> Zoned {
 		Zoned::new(self.timestamp, zone)
 	}
 
+	/// The instant `span` later in the same zone, or `None` past the range of a `Timestamp`; the wall clock may move by more or less across a change of offset.
 	method& checked_add(span: Nanoseconds) -> Option(Zoned) {
 		let at = self.timestamp.try_add(span);
 		if at.is_none() {
@@ -224,6 +246,7 @@ impl Zoned {
 		Option(Zoned)::Some(Zoned::new(at.unwrap(), self.zone.copy()))
 	}
 
+	/// Writes RFC 9557 text: the offset rounded to the minute and the zone's name, or its exact offset when it has no name.
 	method& format(to: &mut String) {
 		self.datetime.format(to);
 		fraction(self.datetime.time.nanosecond.into_usize(), to);

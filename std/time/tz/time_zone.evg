@@ -16,6 +16,7 @@ use std::time::tz::zone::Zone;
 use std::time::tz::zone_error::ZoneError;
 use std::time::tz::zone_info::ZoneInfo;
 
+/// A time zone's rules, shared by an `Rc` so a copy is cheap.
 type TimeZone = struct {
 	zone: Rc(Zone);
 };
@@ -38,22 +39,27 @@ impl TimeZone {
 		TimeZone::made(named(name), Rules::Tabled(table))
 	}
 
+	/// UTC, named `UTC`.
 	fn utc() -> TimeZone {
 		TimeZone::of(Option<str>::Some("UTC"), Table::fixed(ZoneInfo::fixed(Offset::utc())))
 	}
 
+	/// A zone with no name that is always at `offset`.
 	fn fixed(offset: Offset) -> TimeZone {
 		TimeZone::of(Option<str>::None(), Table::fixed(ZoneInfo::fixed(offset)))
 	}
 
+	/// UTC with no name, what `system` gives when it finds no zone; `is_fallback` is true.
 	fn fallback() -> TimeZone {
 		TimeZone::made(Option<String>::None(), Rules::Fallback())
 	}
 
+	/// The browser's zone, asked for its offset at each instant.
 	fn browser() -> TimeZone {
 		TimeZone::made(Option<String>::None(), Rules::Browser())
 	}
 
+	/// A zone read from TZif bytes (RFC 8536, versions 1 to 4), which may be untrusted.
 	fn tzif(name: Option<str>, bytes: str) -> Result<TimeZone, ZoneError> {
 		let table = Table::parse(bytes);
 		if table is Err {
@@ -62,6 +68,7 @@ impl TimeZone {
 		Result<TimeZone, ZoneError>::Ok(TimeZone::of(name, table.unwrap()))
 	}
 
+	/// A zone with no name following a POSIX `TZ` rule such as `EST5EDT,M3.2.0,M11.1.0`.
 	fn posix(spec: str) -> Result<TimeZone, ZoneError> {
 		let rule = Posix::parse(spec);
 		if rule is None {
@@ -72,19 +79,23 @@ impl TimeZone {
 		)
 	}
 
+	/// The zone named `name`, such as `America/New_York`, from the system's database.
 	fn get(name: str) -> Result<TimeZone, ZoneError> {
 		let database = Database::system();
 		database.get(name)
 	}
 
+	/// The system's zone: `TZ`, then `/etc/localtime` or what the platform keeps; never fails, giving the fallback when nothing is found.
 	fn system() -> TimeZone {
 		local_zone()
 	}
 
+	/// Another handle to the same zone.
 	method& copy() -> TimeZone {
 		TimeZone { zone: self.zone.copy() }
 	}
 
+	/// The zone's name, or `None` for a fixed offset, a POSIX rule, the browser's zone or the fallback.
 	method& name() -> Option<str> {
 		let zone = self.zone.get();
 		if zone.name is None {
@@ -93,18 +104,22 @@ impl TimeZone {
 		Option<str>::Some(zone.name.get().as_str())
 	}
 
+	/// Whether this is the fallback `system` gives when it finds no zone.
 	method& is_fallback() -> bool {
 		self.zone.get().rules is Fallback
 	}
 
+	/// The offset, daylight saving flag and abbreviation in force at `at`.
 	method& info(at: Timestamp) -> ZoneInfo {
 		self.zone.get().info_at(at.seconds)
 	}
 
+	/// The offset from UTC in force at `at`.
 	method& to_offset(at: Timestamp) -> Offset {
 		self.info(at).offset
 	}
 
+	/// The offsets a civil time can have here: `Unique`, or `Gap` or `Fold` around a change of offset.
 	method& to_ambiguous(local: DateTime) -> Ambiguous {
 		let zone = self.zone.get();
 		let seconds = local.date.epoch_day() * DAY + local.time.second_of_day().into_i64();

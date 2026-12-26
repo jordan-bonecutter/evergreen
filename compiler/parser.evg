@@ -1,4 +1,5 @@
 use declaration::Declaration;
+use doc_comment::DocComment;
 use integer::Integer128;
 use marks;
 use marks::Marks;
@@ -13,6 +14,8 @@ type Parser = struct {
 	sources: &const Sources;
 	tree: &mut Tree;
 	tokens: Vec(Token);
+	docs: Vec(DocComment);
+	doc: usize;
 	at: usize;
 	angled: bool;
 	fielding: bool;
@@ -117,7 +120,20 @@ impl Parser {
 			}
 			self.marks.mark(Marks::ITEM, first, self.at, 0);
 		}
+		if self.doc < self.docs.len {
+			self.sources.fail(self.docs.try_index(self.doc).unwrap().at, DocComment::MISPLACED);
+		}
 		self.tree.list(&items)
+	}
+
+	mut method& documented() {
+		while self.doc < self.docs.len && self.docs.try_index(self.doc).unwrap().next <= self.at {
+			let doc = *self.docs.try_index(self.doc).unwrap();
+			if doc.next < self.at || doc.spaced || self.is("use") {
+				self.sources.fail(doc.at, DocComment::MISPLACED);
+			}
+			self.doc += 1;
+		}
 	}
 
 	mut method& attach(items: &Vec(usize)) {
@@ -1448,6 +1464,7 @@ impl Parser {
 	}
 
 	mut method& item(member: bool) -> usize {
+		self.documented();
 		let at = self.position();
 		if self.eat("use") {
 			return self.import(at);

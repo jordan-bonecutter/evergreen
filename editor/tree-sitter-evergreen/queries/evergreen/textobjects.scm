@@ -64,6 +64,6 @@
 (return_statement
   value: (_)? @return.inner) @return.outer
 
-(line_comment) @comment.outer
+(doc_comment) @comment.outer
 
 (number) @number.inner

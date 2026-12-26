@@ -8,9 +8,9 @@ use std::video::h264::sps::Sps;
 use std::video::h264::stream::Stream;
 use std::video::h264::weights::Weights;
 
-const P: u32 = 0;
-const B: u32 = 1;
-const I: u32 = 2;
+const P_SLICE: u32 = 0;
+const B_SLICE: u32 = 1;
+const I_SLICE: u32 = 2;
 
 type Header = struct {
 	first: usize;
@@ -119,25 +119,25 @@ impl Header {
 		if pps.redundant && stream.ue() != 0 {
 			return ParsedHeader::Err(Error::UNSUPPORTED);
 		}
-		let direct_spatial = kind == B && stream.flag();
+		let direct_spatial = kind == B_SLICE && stream.flag();
 		let counts: array(usize, 2) = [0, 0];
-		if kind != I {
+		if kind != I_SLICE {
 			counts[0] = pps.references[0].min(32);
-			if kind == B {
+			if kind == B_SLICE {
 				counts[1] = pps.references[1].min(32);
 			}
 			if stream.flag() {
 				counts[0] = stream.ue_below(32).into_usize() + 1;
-				if kind == B {
+				if kind == B_SLICE {
 					counts[1] = stream.ue_below(32).into_usize() + 1;
 				}
 			}
 		}
-		let first_changes = changes(stream, kind != I);
-		let second_changes = changes(stream, kind == B);
+		let first_changes = changes(stream, kind != I_SLICE);
+		let second_changes = changes(stream, kind == B_SLICE);
 		let weights = Weights::none();
-		if (pps.weighted && kind == P) || (pps.bipred == 1 && kind == B) {
-			weights = Weights::parse(stream, counts, if kind == B { 2 } else { 1 });
+		if (pps.weighted && kind == P_SLICE) || (pps.bipred == 1 && kind == B_SLICE) {
+			weights = Weights::parse(stream, counts, if kind == B_SLICE { 2 } else { 1 });
 		}
 		let long_term = false;
 		let adaptive = false;
@@ -154,7 +154,7 @@ impl Header {
 			}
 		}
 		let cabac_init: u32 = 0;
-		if pps.cabac && kind != I {
+		if pps.cabac && kind != I_SLICE {
 			cabac_init = stream.ue_below(3);
 		}
 		let qp = pps.qp + stream.se_within(-51, 51);

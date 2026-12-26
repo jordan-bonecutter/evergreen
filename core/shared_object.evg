@@ -7,6 +7,7 @@ type Object = struct {
 	name: list(Byte);
 	needed: list(list(Byte));
 	imports: list(list(Byte));
+	weak: list(list(Byte));
 	exports: list(list(Byte));
 	door: Integer;
 	storage: Integer;
@@ -17,7 +18,7 @@ const SECTIONS: Integer = 9;
 const SYMBOLS_AT: Integer = 64 + 56 * SEGMENTS;
 const SYMBOL: Integer = 24;
 const RELOCATION: Integer = 24;
-const ENTRY: Integer = 16;
+const DYNAMIC_ENTRY_SIZE: Integer = 16;
 const SECTION: Integer = 64;
 const FIXED_ENTRIES: Integer = 12;
 
@@ -25,11 +26,12 @@ const LOADED: Integer = 1;
 const HEADERS: Integer = 6;
 const READ: Integer = 4;
 const DYNAMIC: Integer = 2;
-const STACK: Integer = 0x6474E551;
+const GNU_STACK: Integer = 0x6474E551;
 const READ_WRITE: Integer = 6;
 const READ_EXECUTE: Integer = 5;
 
 const GLOBAL_FUNCTION: Integer = 0x12;
+const WEAK_FUNCTION: Integer = 0x22;
 const TEXT_SECTION: Integer = 7;
 
 ideal fn ended(text: list(Byte)) -> list(Byte) {
@@ -107,7 +109,7 @@ ideal fn dynamic_at(object: Object) -> Integer {
 }
 
 ideal fn dynamic_size(object: Object) -> Integer {
-	ENTRY * (object.needed.len() + FIXED_ENTRIES)
+	DYNAMIC_ENTRY_SIZE * (object.needed.len() + FIXED_ENTRIES)
 }
 
 ideal fn sections_at(object: Object) -> Integer {
@@ -175,9 +177,24 @@ ideal fn hashes(object: Object) -> list(Byte) {
 	little_endian(count, 4) ++ little_endian(symbol_count(object), 4) ++ heads ++ chains
 }
 
-ideal fn symbol(name: Integer, section: Integer, address: Integer, size: Integer) -> list(Byte) {
+ideal fn binding(object: Object, name: list(Byte)) -> Integer {
+	for i in 0..object.weak.len() {
+		if object.weak[i] == name {
+			return WEAK_FUNCTION;
+		}
+	}
+	GLOBAL_FUNCTION
+}
+
+ideal fn symbol(
+	name: Integer,
+	binding: Integer,
+	section: Integer,
+	address: Integer,
+	size: Integer,
+) -> list(Byte) {
 	little_endian(name, 4)
-		++ [Byte::from(GLOBAL_FUNCTION), 0]
+		++ [Byte::from(binding), 0]
 		++ little_endian(section, 2)
 		++ little_endian(address, 8)
 		++ little_endian(size, 8)
@@ -187,13 +204,15 @@ ideal fn symbols(object: Object) -> list(Byte) {
 	let bytes = zeros(SYMBOL);
 	let named = 1 + object.needed.len();
 	for i in 0..object.imports.len() {
-		bytes = bytes ++ symbol(string_at(object, named + i), 0, 0, 0);
+		bytes = bytes
+			++ symbol(string_at(object, named + i), binding(object, object.imports[i]), 0, 0, 0);
 	}
 	named = named + object.imports.len();
 	for i in 0..object.exports.len() {
 		bytes = bytes
 			++ symbol(
 				string_at(object, named + i),
+				GLOBAL_FUNCTION,
 				TEXT_SECTION,
 				code_address(object) + object.door * i,
 				object.door,
@@ -310,7 +329,7 @@ ideal fn sections(object: Object, code_size: Integer) -> list(Byte) {
 		)
 		++ mapped(17, 5, 2, hash_at(object), hash_size(object), 1, 0, 4)
 		++ mapped(23, 4, 2, relocations_at(object), RELOCATION * imports, 1, 0, RELOCATION)
-		++ mapped(33, 6, 3, dynamic_at(object), dynamic_size(object), 2, 0, ENTRY)
+		++ mapped(33, 6, 3, dynamic_at(object), dynamic_size(object), 2, 0, DYNAMIC_ENTRY_SIZE)
 		++ mapped(42, 1, 3, table_at(object), 8 * imports, 0, 0, 8)
 		++ section(47, 1, 6, code_address(object), code_offset(object), code_size, 0, 0, 16, 0)
 		++ section(53, 3, 0, 0, section_names_at(object), section_names().len(), 0, 0, 1, 0)
@@ -347,7 +366,7 @@ ideal fn image(object: Object, code_size: Integer) -> list(Byte) {
 			dynamic_size(object),
 			8,
 		)
-		++ segment(STACK, READ_WRITE, 0, 0, 0, 16);
+		++ segment(GNU_STACK, READ_WRITE, 0, 0, 0, 16);
 	let tables = identity
 		++ header
 		++ segments

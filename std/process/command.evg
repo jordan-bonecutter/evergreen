@@ -1,0 +1,176 @@
+use platform::epoll::NON_BLOCKING;
+use platform::epoll::SET_STATUS;
+use platform::epoll::fcntl;
+use platform::spawn::spawn;
+use platform::system::CLOSE_ON_EXEC;
+use platform::system::READ;
+use platform::system::close;
+use platform::system::duplicate_above;
+use platform::system::pipe2;
+use std::fs::open_terminated;
+use std::io_error::IoError;
+use std::result::Result;
+use std::terminated::terminated;
+
+const INVALID = -22;
+
+type Command = struct {
+	names: Vec(String);
+} where {
+	fact named = self.names.len != 0;
+};
+
+type Ends = struct {
+	reading: isize;
+	writing: isize;
+} where {
+	fact open = self.reading >= 0 && self.writing >= 0;
+};
+
+fn address(text: str) -> usize by {trustme} {
+	text.data as usize
+}
+
+fn addresses(names: &Vec(String)) -> Option(Vec(usize)) {
+	let all = Vec(usize)::new();
+	for i in 0..names.len {
+		let name = names[i].as_str();
+		let end = name.find(0);
+		if end is None || end.unwrap() + 1 != name.len {
+			return Option(Vec(usize))::None();
+		}
+		all.push(address(name));
+	}
+	all.push(0);
+	Option(Vec(usize))::Some(all)
+}
+
+fn lifted(descriptor: isize) -> isize {
+	if descriptor < 0 || descriptor >= 3 {
+		return descriptor;
+	}
+	let moved = duplicate_above(descriptor, 3);
+	close(descriptor);
+	moved
+}
+
+fn opened() -> Result<isize, IoError> {
+	let input = lifted(open_terminated("/dev/null\0", READ | CLOSE_ON_EXEC, 0));
+	if input < 0 {
+		return Result<isize, IoError>::Err(IoError::of(input));
+	}
+	Result<isize, IoError>::Ok(input)
+}
+
+fn ends() -> Result<Ends, IoError> {
+	let pair: array(i32, 2) = [0, 0];
+	let status = pipe2(&mut pair, CLOSE_ON_EXEC);
+	if status < 0 {
+		return Result<Ends, IoError>::Err(IoError::of(status));
+	}
+	let reading = lifted(pair[0].into_isize());
+	let writing = lifted(pair[1].into_isize());
+	if reading >= 0 && writing >= 0 {
+		return Result<Ends, IoError>::Ok(Ends { reading: reading, writing: writing });
+	}
+	if reading >= 0 {
+		close(reading);
+	}
+	if writing >= 0 {
+		close(writing);
+	}
+	Result<Ends, IoError>::Err(IoError::of(reading.min(writing)))
+}
+
+fn launched(
+	program: str,
+	arguments: &Vec(usize),
+	input: isize,
+	output: isize,
+	errors: isize,
+) -> isize {
+	let count = arguments.len;
+	if count == 0 || !terminated(program) {
+		return INVALID;
+	}
+	let list = &arguments.data[0..count] as &array_head(usize);
+	if list[count - 1] != 0 {
+		return INVALID;
+	}
+	spawn(program.data, program.len, list, count, input, output, errors)
+}
+
+impl Command {
+	fn new<M: IntoString>(program: M) -> Self {
+		let names = Vec(String)::new();
+		names.push("{program.into_string()}\0");
+		Self { names: names }
+	}
+
+	method arg<M: IntoString>(argument: M) -> Self {
+		self.names.push("{argument.into_string()}\0");
+		self
+	}
+
+	method& spawn() -> Result<Child, IoError> {
+		let arguments = addresses(&self.names);
+		if arguments is None {
+			return Result<Child, IoError>::Err(IoError::of(INVALID));
+		}
+		let input = opened();
+		if input is Err {
+			return Result<Child, IoError>::Err(input.error());
+		}
+		let output = ends();
+		if output is Err {
+			close(input.unwrap());
+			return Result<Child, IoError>::Err(output.error());
+		}
+		let errors = ends();
+		if errors is Err {
+			close(input.unwrap());
+			output.unwrap().close();
+			return Result<Child, IoError>::Err(errors.error());
+		}
+		start(
+			self.names[0].as_str(),
+			&arguments.unwrap(),
+			input.unwrap(),
+			output.unwrap(),
+			errors.unwrap(),
+		)
+	}
+}
+
+impl Ends {
+	method close() {
+		close(self.reading);
+		close(self.writing);
+	}
+}
+
+fn start(
+	program: str,
+	arguments: &Vec(usize),
+	input: isize,
+	output: Ends,
+	errors: Ends,
+) -> Result<Child, IoError> {
+	let id = launched(program, arguments, input, output.writing, errors.writing);
+	close(input);
+	close(output.writing);
+	close(errors.writing);
+	if id < 0 {
+		close(output.reading);
+		close(errors.reading);
+		return Result<Child, IoError>::Err(IoError::of(id));
+	}
+	fcntl(output.reading, SET_STATUS, NON_BLOCKING);
+	fcntl(errors.reading, SET_STATUS, NON_BLOCKING);
+	Result<Child, IoError>::Ok(Child {
+		id: id,
+		stdout: Pipe { descriptor: output.reading },
+		stderr: Pipe { descriptor: errors.reading },
+		ended: Option(Exit)::None(),
+	})
+}

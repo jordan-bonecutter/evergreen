@@ -27,6 +27,6 @@
   "else" @indent.branch)
 
 [
-  (line_comment)
+  (doc_comment)
   (string)
 ] @indent.auto
