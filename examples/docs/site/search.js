@@ -3,10 +3,10 @@
   var root = document.currentScript.getAttribute("data-root") || "";
   function page(m) { return root + MODULES[m].split("::").join(".") + ".html"; }
   function score(name, q) {
-    var low = name.toLowerCase(), dot = low.lastIndexOf(".");
-    if (low === q || low.slice(dot + 1) === q) return 0;
+    var low = name.toLowerCase(), cut = low.lastIndexOf("::"), last = cut < 0 ? low : low.slice(cut + 2);
+    if (low === q || last === q) return 0;
     if (low.indexOf(q) === 0) return 1;
-    if (low.slice(dot + 1).indexOf(q) === 0) return 2;
+    if (last.indexOf(q) === 0) return 2;
     return -1;
   }
   function find(q) {

@@ -15,7 +15,18 @@ fail() {
 grep -q 'href="std.ui.html#Node"' "$out/std.ui.native.html" || fail "std::ui::native does not link std::ui's Node"
 grep -q 'href="std.html#VecIter.Iterator"' "$out/std.html" || fail "Iterator does not list VecIter among its implementers"
 grep -q 'href="std.ui.html"' "$out/index.html" || fail "the index does not list std::ui"
+grep -q '<i>use</i> std::ui::native::[A-Za-z_]*;' "$out/std.ui.native.html" || fail "std::ui::native's use line is not Evergreen"
+grep -q '^\["Vec::push",' "$out/search.js" || fail "the search index does not spell Vec::push"
+grep -q '>Vec::push</a>' "$out/std.html" || fail "std's index does not spell Vec::push"
+if sed 's/<[^>]*>//g' "$out/index.html" | grep -q 'std\.ui'; then
+	fail "the index spells a module path with dots"
+fi
 names=$(grep -c '^\["' "$out/search.js")
 [ "$names" -gt 4000 ] || fail "the search index holds only $names names"
-grep -q 'id="L1"' "$out/src/std.vec.evg.html" || fail "std/vec.evg has no source page"
-echo "docs ok: $names names"
+grep -q 'href="src/std.html#vec.evg-L' "$out/std.html" || fail "Vec's members do not link into std's source page"
+grep -q 'id="vec.evg-L1"' "$out/src/std.html" || fail "std's source page does not hold std/vec.evg"
+files=$(find "$out" -type f | wc -l)
+[ "$files" -lt 200 ] || fail "the site has $files files"
+large=$(find "$out" -type f -size +1500k)
+[ -z "$large" ] || fail "pages over 1.5 MB: $large"
+echo "docs ok: $names names, $files files"
