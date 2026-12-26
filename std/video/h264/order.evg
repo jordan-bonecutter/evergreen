@@ -23,25 +23,25 @@ impl Order {
 		self.previous_offset
 	}
 
-	mut method& count(header: &Header, sps: &Sps) -> i64 {
+	mut method& count(header: &Header, sps: &Sps) -> array(i64, 2) {
 		let offset = self.frame_offset(header, sps);
 		let found = if sps.order_type == 0 {
 			self.lsb_count(header, sps)
 		} else if sps.order_type == 1 {
 			cycle_count(header, sps, offset)
 		} else if header.idr {
-			0
+			[0, 0]
 		} else if header.reference {
-			2 * (offset + header.frame.into_i64())
+			[2 * (offset + header.frame.into_i64()), 2 * (offset + header.frame.into_i64())]
 		} else {
-			2 * (offset + header.frame.into_i64()) - 1
+			[2 * (offset + header.frame.into_i64()) - 1, 2 * (offset + header.frame.into_i64()) - 1]
 		};
 		self.previous_frame = header.frame;
 		self.previous_offset = offset;
 		found
 	}
 
-	mut method& lsb_count(header: &Header, sps: &Sps) -> i64 {
+	mut method& lsb_count(header: &Header, sps: &Sps) -> array(i64, 2) {
 		if header.idr {
 			self.previous_msb = 0;
 			self.previous_lsb = 0;
@@ -60,7 +60,10 @@ impl Order {
 			self.previous_lsb = lsb;
 		}
 		let top = msb + lsb;
-		top.min(top + header.bottom_delta.into_i64())
+		if header.field {
+			return [top, top];
+		}
+		[top, top + header.bottom_delta.into_i64()]
 	}
 
 	mut method& pass(frame: u32, sps: &Sps) {
@@ -78,7 +81,7 @@ impl Order {
 	}
 }
 
-fn cycle_count(header: &Header, sps: &Sps, offset: i64) -> i64 {
+fn cycle_count(header: &Header, sps: &Sps, offset: i64) -> array(i64, 2) {
 	let length = sps.cycle.len.min(255).into_i64();
 	let absolute = if length != 0 { offset + header.frame.into_i64() } else { 0 };
 	if !header.reference && absolute > 0 {
@@ -101,6 +104,12 @@ fn cycle_count(header: &Header, sps: &Sps, offset: i64) -> i64 {
 		expected += sps.non_reference_offset.into_i64();
 	}
 	let top = expected + header.deltas[0].into_i64();
-	let bottom = top + sps.bottom_offset.into_i64() + header.deltas[1].into_i64();
-	top.min(bottom)
+	if header.field && header.bottom {
+		let bottom = expected + sps.bottom_offset.into_i64() + header.deltas[0].into_i64();
+		return [bottom, bottom];
+	}
+	if header.field {
+		return [top, top];
+	}
+	[top, top + sps.bottom_offset.into_i64() + header.deltas[1].into_i64()]
 }

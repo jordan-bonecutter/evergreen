@@ -32,18 +32,18 @@ fn limits(qp_p: i32, qp_q: i32, info: &Info, depth: u8) -> Limits {
 	}
 }
 
-fn far(a: i32, b: i32) -> bool {
-	(a - b).abs() >= 4
+fn far(a: i32, b: i32, limit: i32) -> bool {
+	(a - b).abs() >= limit
 }
 
-fn moved(p: &Info, pr: usize, q: &Info, qr: usize, pl: usize, ql: usize) -> bool {
+fn moved(p: &Info, pr: usize, q: &Info, qr: usize, pl: usize, ql: usize, limit: i32) -> bool {
 	let pa = (pl.min(1) * 32 + pr.min(15) * 2) % 64;
 	let qa = (ql.min(1) * 32 + qr.min(15) * 2) % 64;
-	far(p.mvs[pa].into_i32(), q.mvs[qa].into_i32())
-		|| far(p.mvs[pa + 1].into_i32(), q.mvs[qa + 1].into_i32())
+	far(p.mvs[pa].into_i32(), q.mvs[qa].into_i32(), 4)
+		|| far(p.mvs[pa + 1].into_i32(), q.mvs[qa + 1].into_i32(), limit)
 }
 
-fn motion_strength(p: &Info, pr: usize, q: &Info, qr: usize) -> u32 {
+fn motion_strength(p: &Info, pr: usize, q: &Info, qr: usize, limit: i32) -> u32 {
 	let p8 = (pr / 8) * 2 + (pr % 4) / 2;
 	let q8 = (qr / 8) * 2 + (qr % 4) / 2;
 	let p0 = p.pictures[p8 % 4];
@@ -60,7 +60,7 @@ fn motion_strength(p: &Info, pr: usize, q: &Info, qr: usize) -> u32 {
 		let qq = if q0 >= 0 { q0 } else { q1 };
 		let pl: usize = if p0 >= 0 { 0 } else { 1 };
 		let ql: usize = if q0 >= 0 { 0 } else { 1 };
-		if pp != qq || moved(p, pr, q, qr, pl, ql) {
+		if pp != qq || moved(p, pr, q, qr, pl, ql, limit) {
 			return 1;
 		}
 		return 0;
@@ -71,8 +71,8 @@ fn motion_strength(p: &Info, pr: usize, q: &Info, qr: usize) -> u32 {
 	if !((p0 == q0 && p1 == q1) || (p0 == q1 && p1 == q0)) {
 		return 1;
 	}
-	let straight = moved(p, pr, q, qr, 0, 0) || moved(p, pr, q, qr, 1, 1);
-	let crossed = moved(p, pr, q, qr, 0, 1) || moved(p, pr, q, qr, 1, 0);
+	let straight = moved(p, pr, q, qr, 0, 0, limit) || moved(p, pr, q, qr, 1, 1, limit);
+	let crossed = moved(p, pr, q, qr, 0, 1, limit) || moved(p, pr, q, qr, 1, 0, limit);
 	if p0 != p1 {
 		if p0 == q0 {
 			return straight.into_u32();
@@ -93,14 +93,14 @@ fn has_coefficients(info: &Info, r: usize) -> bool {
 	info.counts[r % 16] != 0
 }
 
-fn strength(p: &Info, pr: usize, q: &Info, qr: usize, edge: bool) -> u32 {
+fn strength(p: &Info, pr: usize, q: &Info, qr: usize, edge: bool, limit: i32) -> u32 {
 	if p.intra() || q.intra() {
 		return if edge { 4 } else { 3 };
 	}
 	if has_coefficients(p, pr) || has_coefficients(q, qr) {
 		return 2;
 	}
-	motion_strength(p, pr, q, qr)
+	motion_strength(p, pr, q, qr, limit)
 }
 
 fn filter_samples<D: Depth>(
@@ -220,6 +220,7 @@ fn filter_edge<D: Depth>(
 	offset: usize,
 	across: bool,
 	luma_too: bool,
+	field: bool,
 ) {
 	let strengths: array(u32, 4) = [0; 4];
 	let any = false;
@@ -232,7 +233,14 @@ fn filter_edge<D: Depth>(
 		} else {
 			raster(k, 3)
 		};
-		strengths[k] = strength(p, pr, q, qr, offset == 0);
+		strengths[k] = strength(
+			p,
+			pr,
+			q,
+			qr,
+			offset == 0 && (across || !field),
+			if field { 2 } else { 4 },
+		);
 		any = any || strengths[k] != 0;
 	}
 	if !any {
@@ -313,7 +321,7 @@ fn filter_edge<D: Depth>(
 	}
 }
 
-fn deblock<D: Depth>(picture: &mut Picture<D>) {
+fn deblock<D: Depth>(picture: &mut Picture<D>, field: bool) {
 	let columns = picture.frame.columns;
 	for address in 0..picture.infos.len {
 		let q = picture.infos[address];
@@ -329,14 +337,14 @@ fn deblock<D: Depth>(picture: &mut Picture<D>) {
 					if found is Some {
 						let p = *(found as Some);
 						if q.filter == 0 || p.slice == q.slice {
-							filter_edge(picture, column, row, &q, &p, 0, across, true);
+							filter_edge(picture, column, row, &q, &p, 0, across, true, field);
 						}
 					}
 				}
 				for offset in 1..4 {
 					let luma_too = !q.transform_8x8 || offset == 2;
 					if luma_too || (picture.frame.chroma == 2 && !across) {
-						filter_edge(picture, column, row, &q, &q, offset, across, luma_too);
+						filter_edge(picture, column, row, &q, &q, offset, across, luma_too, field);
 					}
 				}
 			}

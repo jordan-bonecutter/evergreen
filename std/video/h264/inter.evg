@@ -135,12 +135,17 @@ fn predict_block<D: Depth>(
 	width: usize,
 	height: usize,
 	into: &mut Predicted,
+	shift: i32,
 ) -> bool {
-	let found = slots.try_index(slot);
+	let found = slots.try_index(slot / 4);
 	if found is None {
 		return false;
 	}
-	let reference = &(found as Some).picture.frame;
+	let view = (found as Some).view(slot % 4);
+	if view is None {
+		return false;
+	}
+	let reference = &(view as Some).frame;
 	luma(
 		&reference.luma,
 		x + (mvx >> 2).into_i64(),
@@ -162,6 +167,7 @@ fn predict_block<D: Depth>(
 		return true;
 	}
 	let cx = x / 2 + (mvx >> 3).into_i64();
+	let mvy = mvy + if reference.chroma == 1 { shift } else { 0 };
 	if reference.chroma == 2 {
 		let cy = y + (mvy >> 2).into_i64();
 		let fy = (mvy & 3) << 1;
@@ -182,6 +188,16 @@ type Choice = struct {
 	poc: i64;
 };
 
+fn chroma_shift(structure: usize, part: usize) -> i32 {
+	if structure == 1 && part == 2 {
+		-2
+	} else if structure == 2 && part == 1 {
+		2
+	} else {
+		0
+	}
+}
+
 fn choice<D: Depth>(
 	slots: &Vec(Slot<D>),
 	list: &Vec(usize),
@@ -198,7 +214,7 @@ fn choice<D: Depth>(
 		return Option(Choice)::None();
 	}
 	let slot = *(found as Some);
-	let entry = slots.try_index(slot);
+	let entry = slots.try_index(slot / 4);
 	if entry is None {
 		return Option(Choice)::None();
 	}
@@ -206,7 +222,7 @@ fn choice<D: Depth>(
 		slot: slot,
 		weight: [1, 1, 1],
 		offset: [0, 0, 0],
-		poc: (entry as Some).poc,
+		poc: (entry as Some).poc_of(slot % 4),
 	};
 	if weights.explicit {
 		for part in 0..3 {
@@ -370,6 +386,7 @@ fn predict_inter<D: Depth>(
 	parts: &Partitions,
 	column: usize,
 	row: usize,
+	structure: usize,
 ) -> Option(Predicted) {
 	let made = Predicted { luma: [0; 256], cb: [0; 256], cr: [0; 256] };
 	let single: array(Predicted, 2) = [made, made];
@@ -403,12 +420,13 @@ fn predict_inter<D: Depth>(
 					region.width * 4,
 					region.height * 4,
 					&mut single[list],
+					chroma_shift(structure, chosen.slot % 4),
 				) {
 					return Option(Predicted)::None();
 				}
-				let entry = slots.try_index(chosen.slot);
+				let entry = slots.try_index(chosen.slot / 4);
 				if entry is Some {
-					let id = (entry as Some).id;
+					let id = (entry as Some).id * 4 + (chosen.slot % 4).into_i32_trunc();
 					for row in region.y..(region.y + region.height).min(4) {
 						for column in region.x..(region.x + region.width).min(4) {
 							info.pictures[list * 4 + eighth(column, row)] = id;

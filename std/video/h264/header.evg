@@ -17,6 +17,8 @@ type Header = struct {
 	kind: u32;
 	picture: usize;
 	frame: u32;
+	field: bool;
+	bottom: bool;
 	idr: bool;
 	reference: bool;
 	idr_id: u32;
@@ -100,8 +102,20 @@ impl Header {
 		false
 	}
 
+	method& structure() -> usize {
+		if !self.field {
+			0
+		} else if self.bottom {
+			2
+		} else {
+			1
+		}
+	}
+
 	method& same_picture(other: &Header) -> bool {
 		self.picture == other.picture
+			&& self.field == other.field
+			&& self.bottom == other.bottom
 			&& self.frame == other.frame
 			&& self.reference == other.reference
 			&& self.order_lsb == other.order_lsb
@@ -129,6 +143,11 @@ impl Header {
 		}
 		let sps = (found_sps as Some);
 		let frame = stream.read(sps.frame_bits);
+		let field = !sps.frames_only && stream.flag();
+		let bottom = field && stream.flag();
+		if !field && sps.adaptive {
+			return ParsedHeader::Err(Error::UNSUPPORTED);
+		}
 		let idr = unit == 5;
 		let idr_id: u32 = 0;
 		if idr {
@@ -139,13 +158,13 @@ impl Header {
 		let deltas: array(i32, 2) = [0, 0];
 		if sps.order_type == 0 {
 			order_lsb = stream.read(sps.order_bits);
-			if pps.field_order {
+			if pps.field_order && !field {
 				bottom_delta = stream.se();
 			}
 		}
 		if sps.order_type == 1 && !sps.always_zero {
 			deltas[0] = stream.se();
-			if pps.field_order {
+			if pps.field_order && !field {
 				deltas[1] = stream.se();
 			}
 		}
@@ -219,6 +238,8 @@ impl Header {
 			kind: kind,
 			picture: pps.id,
 			frame: frame,
+			field: field,
+			bottom: bottom,
 			idr: idr,
 			reference: reference,
 			idr_id: idr_id,

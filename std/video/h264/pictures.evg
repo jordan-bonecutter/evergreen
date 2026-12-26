@@ -18,6 +18,8 @@ use std::video::h264::slice::Shared;
 use std::video::h264::slice::decode;
 use std::video::h264::references::References;
 use std::video::h264::header::B;
+use std::video::h264::pairing::Pairing;
+use std::video::h264::picture::interleave;
 use std::video::h264::sps::Sps;
 use std::video::h264::stream::Stream;
 use std::video::h264::waiting::Waiting;
@@ -32,6 +34,7 @@ type Pictures<D: Depth = Eight> = struct {
 	epoch: u64;
 	started: Option(Started<D>);
 	previous_reference: u32;
+	pairing: Option(Pairing<D>);
 };
 
 impl<D> Pictures<D> {
@@ -44,6 +47,7 @@ impl<D> Pictures<D> {
 			epoch: 0,
 			started: Option(Started<D>)::None(),
 			previous_reference: 0,
+			pairing: Option(Pairing<D>)::None(),
 		}
 	}
 
@@ -93,7 +97,12 @@ impl<D> Pictures<D> {
 			let current = self.started.get();
 			if current.header.same_picture(&header) {
 				current.slices += 1;
-				let references = self.references(&header, sps, pps, current.poc);
+				let references = self.references(
+					&header,
+					sps,
+					pps,
+					current.pocs[0].min(current.pocs[1]),
+				);
 				let shared = Shared<D> {
 					header: &header,
 					pps: pps,
@@ -122,22 +131,36 @@ impl<D> Pictures<D> {
 			return Done::Err(Error::ORDER);
 		}
 		let sps = (found_sps as Some);
-		if header.idr {
+		let structure = header.structure();
+		let pairs = self.pairs_with(&header);
+		let pair: Option(usize) = Option(usize)::None();
+		if pairs && header.reference && self.pairing is Some {
+			pair = self.pairing.get().slot;
+		}
+		if !pairs {
+			self.flush_pair();
+		}
+		if header.idr && !pairs {
 			self.epoch += 1;
 			self.previous_reference = 0;
-		} else {
+		} else if !pairs {
 			self.fill_gap(header.frame, sps);
 		}
-		let made = self.fresh(sps);
+		let made = if structure == 0 { self.fresh(sps) } else { Picture<D>::new_field(sps) };
 		if made is None {
 			return Done::Err(Error::TOO_LARGE);
 		}
-		let poc = self.order.count(&header, sps);
+		if structure != 0 {
+			self.dpb.prepare_fields();
+		}
+		let pocs = self.order.count(&header, sps);
+		let poc = pocs[0].min(pocs[1]);
 		let dequant = Dequant::new(&pps.scaling);
 		self.started = Option(Started<D>)::Some(Started<D> {
 			picture: (made as Some),
 			header: header,
-			poc: poc,
+			pocs: pocs,
+			pair: pair,
 			slices: 1,
 		});
 		let current = self.started.get();
@@ -170,15 +193,16 @@ impl<D> Pictures<D> {
 			let copy = (latest as Some).copy();
 			self.dpb.slide(missing, sps);
 			self.order.pass(missing, sps);
-			self.dpb.keep(copy, missing, 0, Option(u32)::None());
+			self.dpb.keep(copy, missing, [0, 0], Option(u32)::None());
 			self.previous_reference = missing;
 			missing = (missing + 1) % most;
 		}
 	}
 
 	method& references(header: &Header, sps: &Sps, pps: &Pps, poc: i64) -> References {
-		let first = self.dpb.initial(header, sps, poc, 0);
-		let second = self.dpb.initial(header, sps, poc, 1);
+		let structure = header.structure();
+		let first = self.dpb.initial(header, sps, poc, 0, structure);
+		let second = self.dpb.initial(header, sps, poc, 1, structure);
 		if header.kind == B && second.len > 1 && first == second {
 			second.swap(0, 1);
 		}
@@ -188,8 +212,8 @@ impl<D> Pictures<D> {
 		while second.len > header.counts[1] {
 			second.pop();
 		}
-		first = self.dpb.modified(header, sps, 0, first);
-		second = self.dpb.modified(header, sps, 1, second);
+		first = self.dpb.modified(header, sps, 0, first, structure);
+		second = self.dpb.modified(header, sps, 1, second, structure);
 		let mode: u32 = if header.weights.explicit {
 			1
 		} else if header.kind == B && pps.bipred == 2 {
@@ -204,24 +228,30 @@ impl<D> Pictures<D> {
 			poc: poc,
 			spatial: header.direct_spatial,
 			inference: sps.direct_inference,
+			structure: structure,
 		}
 	}
 
 	mut method& finish(sets: &Sets, started: Started<D>) {
 		let picture = started.picture;
-		deblock(&mut picture);
 		let header = &started.header;
+		let structure = header.structure();
+		deblock(&mut picture, structure != 0);
 		let resets = header.resets();
 		if resets {
 			self.epoch += 1;
-			self.order.reset((0 - header.bottom_delta.into_i64()).max(0));
+			let top = if structure == 0 { (0 - header.bottom_delta.into_i64()).max(0) } else { 0 };
+			self.order.reset(top);
 		}
-		let poc: i64 = if resets { 0 } else { started.poc };
-		self.waiting.push(Waiting<D> { frame: picture.frame.copy(), epoch: self.epoch, poc: poc });
-		if !header.reference {
-			self.spare = Option(Picture<D>)::Some(picture);
-			return;
-		}
+		let pocs: array(i64, 2) = if resets {
+			[
+				started.pocs[0] - started.pocs[0].min(started.pocs[1]),
+				started.pocs[1] - started.pocs[0].min(started.pocs[1]),
+			]
+		} else {
+			started.pocs
+		};
+		let frame: u32 = if resets { 0 } else { header.frame };
 		let found_pps = sets.picture(header.picture);
 		if found_pps is None {
 			return;
@@ -230,13 +260,142 @@ impl<D> Pictures<D> {
 		if found_sps is None {
 			return;
 		}
-		let long = self.dpb.mark(header, (found_sps as Some));
-		let frame: u32 = if resets { 0 } else { header.frame };
+		let sps = (found_sps as Some);
+		if structure != 0 {
+			self.finish_field(sps, header, picture, pocs[0], frame, started.pair);
+			return;
+		}
+		self.waiting.push(Waiting<D> {
+			frame: picture.frame.copy(),
+			epoch: self.epoch,
+			poc: pocs[0].min(pocs[1]),
+		});
+		if !header.reference {
+			self.spare = Option(Picture<D>)::Some(picture);
+			return;
+		}
+		let long = self.dpb.mark(header, sps, 0, Option(usize)::None());
 		self.previous_reference = frame;
-		self.spare = self.dpb.keep(picture, frame, poc, long);
+		self.spare = self.dpb.keep(picture, frame, pocs, long);
+	}
+
+	mut method& finish_field(
+		sps: &Sps,
+		header: &Header,
+		picture: Picture<D>,
+		poc: i64,
+		frame: u32,
+		pair: Option(usize),
+	) {
+		let parity: usize = if header.bottom { 1 } else { 0 };
+		let held = replace(Option(Pairing<D>))(&mut self.pairing, Option(Pairing<D>)::None());
+		if header.reference {
+			let long = self.dpb.mark(header, sps, header.structure(), pair);
+			self.previous_reference = frame;
+			if pair is Some {
+				let at = (pair as Some);
+				self.dpb.pair_field(at, picture, parity, poc, long);
+				let shown = self.dpb.shown(at);
+				if shown is Some {
+					let pair_poc = self.dpb.poc_at(at);
+					self.waiting.push(Waiting<D> {
+						frame: (shown as Some),
+						epoch: self.epoch,
+						poc: pair_poc,
+					});
+				}
+				return;
+			}
+			let whole = self.fresh(sps);
+			if whole is None {
+				return;
+			}
+			let kept = self.dpb.keep_field((whole as Some), picture, parity, frame, poc, long);
+			self.spare = kept.1;
+			self.pairing = Option(Pairing<D>)::Some(Pairing<D> {
+				slot: Option(usize)::Some(kept.0),
+				frame: Option(Picture<D>)::None(),
+				parity: parity,
+				frame_num: frame,
+				pocs: [poc, poc],
+			});
+			return;
+		}
+		if held is Some {
+			let first = (held as Some);
+			if first.slot is None
+				&& first.frame is Some
+				&& first.parity != parity
+				&& first.frame_num == frame
+			{
+				let whole = (first.frame as Some);
+				interleave(&picture.frame, &mut whole.frame, parity == 1);
+				self.waiting.push(Waiting<D> {
+					frame: whole.frame,
+					epoch: self.epoch,
+					poc: first.pocs[0].min(poc),
+				});
+				return;
+			}
+			self.pairing = Option(Pairing<D>)::Some(first);
+			self.flush_pair();
+		}
+		let made = self.fresh(sps);
+		if made is None {
+			return;
+		}
+		let whole = (made as Some);
+		interleave(&picture.frame, &mut whole.frame, parity == 1);
+		self.pairing = Option(Pairing<D>)::Some(Pairing<D> {
+			slot: Option(usize)::None(),
+			frame: Option(Picture<D>)::Some(whole),
+			parity: parity,
+			frame_num: frame,
+			pocs: [poc, poc],
+		});
+	}
+
+	method& pairs_with(header: &Header) -> bool {
+		if !header.field || header.idr || self.pairing is None {
+			return false;
+		}
+		let first = self.pairing.get();
+		let parity: usize = if header.bottom { 1 } else { 0 };
+		first.parity != parity
+			&& first.frame_num == header.frame
+			&& (first.slot is Some) == header.reference
+	}
+
+	mut method& flush_pair() {
+		let held = replace(Option(Pairing<D>))(&mut self.pairing, Option(Pairing<D>)::None());
+		if held is None {
+			return;
+		}
+		let first = (held as Some);
+		if first.frame is Some {
+			self.waiting.push(Waiting<D> {
+				frame: (first.frame as Some).frame,
+				epoch: self.epoch,
+				poc: first.pocs[0],
+			});
+			return;
+		}
+		if first.slot is Some {
+			let shown = self.dpb.shown((first.slot as Some));
+			if shown is Some {
+				self.waiting.push(Waiting<D> {
+					frame: (shown as Some),
+					epoch: self.epoch,
+					poc: first.pocs[0],
+				});
+			}
+		}
 	}
 
 	mut method& take(finishing: bool) -> Option(Frame<D>) {
+		if finishing {
+			self.flush_pair();
+		}
 		if self.waiting.len == 0 || (!finishing && self.waiting.len <= REORDER) {
 			return Option(Frame<D>)::None();
 		}

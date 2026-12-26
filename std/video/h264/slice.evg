@@ -25,6 +25,9 @@ use std::video::h264::inter::derive;
 use std::video::h264::inter::parse_b;
 use std::video::h264::inter::parse_p;
 use std::video::h264::direct::spatial;
+use std::video::h264::direct::BLANK;
+use std::video::h264::direct::Colocated;
+use std::video::h264::direct::colocations;
 use std::video::h264::direct::temporal;
 use std::video::h264::slot::SHORT;
 use std::video::h264::inter::predict_inter;
@@ -200,7 +203,15 @@ fn intra_macroblock<D: Depth>(
 		*qp = next_qp(*qp, delta, header);
 	}
 	set_qp(info, *qp, pps, header);
-	let coded = residual(stream, &around, info, dequant, header.chroma_format, header.lossless);
+	let coded = residual(
+		stream,
+		&around,
+		info,
+		dequant,
+		header.chroma_format,
+		header.lossless,
+		header.field,
+	);
 	if stream.failed() {
 		return Done::Err(Error::DATA);
 	}
@@ -230,36 +241,50 @@ fn directs<D: Depth>(
 	parts: &Partitions,
 	shared: &Shared<D>,
 	address: usize,
+	columns: usize,
 ) {
 	if !parts.direct[0] && !parts.direct[1] && !parts.direct[2] && !parts.direct[3] {
 		return;
 	}
 	let references = shared.references;
-	let found: Option(&const Info) = Option(&const Info)::None();
+	let cols: array(Colocated, 16) = [BLANK; 16];
+	let mode: u8 = 0;
 	let short = false;
 	let later = references.poc;
 	let first = references.lists[1].try_index(0);
 	if first is Some {
-		let slot = shared.slots.try_index(*(first as Some));
+		let entry = *(first as Some);
+		let slot = shared.slots.try_index(entry / 4);
 		if slot is Some {
 			let chosen = (slot as Some);
-			found = chosen.picture.infos.try_index(address);
-			short = chosen.marking == SHORT;
-			later = chosen.poc;
+			short = chosen.marked(entry % 4, SHORT);
+			later = chosen.poc_of(entry % 4);
+			let made = colocations(
+				chosen,
+				entry % 4,
+				references.structure,
+				references.poc,
+				address,
+				columns,
+				references.inference,
+			);
+			cols = made.0;
+			mode = made.1;
 		}
 	}
 	if references.spatial {
-		spatial(info, around, found, short, parts.direct, references.inference);
+		spatial(info, around, &cols, short, parts.direct);
 	} else {
 		temporal(
 			info,
-			found,
+			&cols,
+			mode,
+			references.structure,
 			shared.slots,
 			&references.lists[0],
 			later,
 			references.poc,
 			parts.direct,
-			references.inference,
 		);
 	}
 }
@@ -300,7 +325,7 @@ fn inter_macroblock<D: Depth>(
 		info.direct16 = kind == 0;
 		info.direct = parts.direct;
 	}
-	directs(info, &around, &parts, shared, address);
+	directs(info, &around, &parts, shared, address, columns);
 	derive(&parts, info, &around);
 	info.cbp = coded_pattern(stream, false, shared.header.chroma_format);
 	if info.cbp & 15 != 0
@@ -322,6 +347,7 @@ fn inter_macroblock<D: Depth>(
 		shared.dequant,
 		shared.header.chroma_format,
 		shared.header.lossless,
+		shared.header.field,
 	);
 	if stream.failed() {
 		return Done::Err(Error::DATA);
@@ -352,6 +378,7 @@ fn predict_and_place<D: Depth>(
 		parts,
 		column,
 		row,
+		references.structure,
 	);
 	if predicted is None {
 		return Done::Err(Error::DATA);
@@ -385,7 +412,7 @@ fn skip_macroblock<D: Depth>(
 		parts.direct = [true, true, true, true];
 		info.direct16 = true;
 		info.direct = parts.direct;
-		directs(info, &around, &parts, shared, address);
+		directs(info, &around, &parts, shared, address, columns);
 	}
 	let coded = Coded::new();
 	predict_and_place(picture, address, info, &parts, &coded, shared)

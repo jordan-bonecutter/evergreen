@@ -3,6 +3,7 @@ use std::video::eight::Eight;
 use std::video::frame::Frame;
 use std::video::h264::info::Info;
 use std::video::h264::sps::Sps;
+use std::video::plane::Plane;
 
 type Picture<D: Depth = Eight> = struct {
 	frame: Frame<D>;
@@ -33,6 +34,56 @@ impl<D> Picture<D> {
 		Option(Picture<D>)::Some(Picture<D> { frame: frame, infos: infos })
 	}
 
+	fn new_field(sps: &Sps) -> Option(Picture<D>) {
+		let rows = sps.rows / 2;
+		let made = Frame<D>::cropped(
+			sps.columns,
+			rows,
+			0,
+			0,
+			sps.columns * 16,
+			rows * 16,
+			sps.depth,
+			sps.chroma_depth,
+			sps.chroma,
+		);
+		if made is None {
+			return Option(Picture<D>)::None();
+		}
+		Option(Picture<D>)::Some(Picture<D>::around((made as Some)))
+	}
+
+	fn around(frame: Frame<D>) -> Picture<D> {
+		let infos = Vec(Info)::new();
+		for at in 0..frame.columns * frame.rows {
+			infos.push(Info::empty());
+		}
+		Picture<D> { frame: frame, infos: infos }
+	}
+
+	fn split(whole: &Picture<D>, bottom: bool) -> Option(Picture<D>) {
+		let rows = whole.frame.rows / 2;
+		let made = Frame<D>::cropped(
+			whole.frame.columns,
+			rows.max(1),
+			0,
+			0,
+			whole.frame.columns * 16,
+			rows.max(1) * 16,
+			whole.frame.luma.depth,
+			whole.frame.cb.depth,
+			whole.frame.chroma,
+		);
+		if made is None {
+			return Option(Picture<D>)::None();
+		}
+		let field = (made as Some);
+		unweave(&whole.frame.luma, &mut field.luma, bottom);
+		unweave(&whole.frame.cb, &mut field.cb, bottom);
+		unweave(&whole.frame.cr, &mut field.cr, bottom);
+		Option(Picture<D>)::Some(Picture<D> { frame: field, infos: Vec(Info)::new() })
+	}
+
 	method& copy() -> Picture<D> {
 		Picture<D> { frame: self.frame.copy(), infos: self.infos.copy() }
 	}
@@ -40,6 +91,46 @@ impl<D> Picture<D> {
 	mut method& clear() {
 		for info in &mut self.infos {
 			info.slice = 0;
+		}
+	}
+}
+
+fn interleave<D: Depth>(field: &Frame<D>, frame: &mut Frame<D>, bottom: bool) {
+	weave(&field.luma, &mut frame.luma, bottom);
+	weave(&field.cb, &mut frame.cb, bottom);
+	weave(&field.cr, &mut frame.cr, bottom);
+}
+
+fn weave<D: Depth>(field: &Plane<D>, frame: &mut Plane<D>, bottom: bool) {
+	let shift: usize = if bottom { 1 } else { 0 };
+	if field.width != frame.width || field.width == 0 {
+		return;
+	}
+	for y in 0..field.height {
+		let row = y * 2 + shift;
+		if row < frame.height {
+			let from = field.at(0, y);
+			let to = frame.at(0, row);
+			for x in 0..field.width {
+				frame.samples[to + x] = field.samples[from + x];
+			}
+		}
+	}
+}
+
+fn unweave<D: Depth>(frame: &Plane<D>, field: &mut Plane<D>, bottom: bool) {
+	let shift: usize = if bottom { 1 } else { 0 };
+	if field.width != frame.width || field.width == 0 {
+		return;
+	}
+	for y in 0..field.height {
+		let row = y * 2 + shift;
+		if row < frame.height {
+			let from = frame.at(0, row);
+			let to = field.at(0, y);
+			for x in 0..field.width {
+				field.samples[to + x] = frame.samples[from + x];
+			}
 		}
 	}
 }

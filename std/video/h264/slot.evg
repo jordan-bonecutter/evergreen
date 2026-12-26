@@ -8,9 +8,77 @@ const LONG: u8 = 2;
 
 type Slot<D: Depth = Eight> = struct {
 	picture: Picture<D>;
+	top: Option(Picture<D>);
+	bottom: Option(Picture<D>);
+	fields: bool;
 	frame_num: u32;
-	poc: i64;
-	marking: u8;
+	pocs: array(i64, 2);
+	markings: array(u8, 2);
 	long_index: u32;
 	id: i32;
 };
+
+impl<D> Slot<D> {
+	method& poc_of(part: usize) -> i64 {
+		if part == 1 {
+			self.pocs[0]
+		} else if part == 2 {
+			self.pocs[1]
+		} else {
+			self.pocs[0].min(self.pocs[1])
+		}
+	}
+
+	method& marked(part: usize, kind: u8) -> bool {
+		if part == 1 {
+			self.markings[0] == kind
+		} else if part == 2 {
+			self.markings[1] == kind
+		} else {
+			self.markings[0] == kind && self.markings[1] == kind
+		}
+	}
+
+	method& holds(kind: u8) -> bool {
+		self.markings[0] == kind || self.markings[1] == kind
+	}
+
+	method& referenced() -> bool {
+		self.markings[0] != UNUSED || self.markings[1] != UNUSED
+	}
+
+	method& reference_poc(kind: u8) -> i64 {
+		if self.markings[0] == kind && self.markings[1] != kind {
+			return self.pocs[0];
+		}
+		if self.markings[1] == kind && self.markings[0] != kind {
+			return self.pocs[1];
+		}
+		self.pocs[0].min(self.pocs[1])
+	}
+
+	method& view(part: usize) -> Option(&Picture<D>) {
+		if part == 1 {
+			if self.top is None {
+				return Option(&Picture<D>)::None();
+			}
+			return Option(&Picture<D>)::Some(self.top.get());
+		}
+		if part == 2 {
+			if self.bottom is None {
+				return Option(&Picture<D>)::None();
+			}
+			return Option(&Picture<D>)::Some(self.bottom.get());
+		}
+		Option(&Picture<D>)::Some(&self.picture)
+	}
+
+	mut method& mark(part: usize, kind: u8) {
+		if part != 2 {
+			self.markings[0] = kind;
+		}
+		if part != 1 {
+			self.markings[1] = kind;
+		}
+	}
+}

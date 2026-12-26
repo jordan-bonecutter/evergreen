@@ -26,6 +26,8 @@ type Sps = struct {
 	chroma_depth: u8;
 	chroma: u8;
 	lossless: bool;
+	frames_only: bool;
+	adaptive: bool;
 } where {
 	fact sized = 1 <= self.columns
 		&& self.columns <= 1024
@@ -114,10 +116,12 @@ impl Sps {
 		let references = stream.ue_below(17).into_usize();
 		stream.skip(1);
 		let columns = stream.ue_below(1024).into_usize() + 1;
-		let rows = stream.ue_below(1024).into_usize() + 1;
+		let units = stream.ue_below(1024).into_usize() + 1;
 		let frames_only = stream.flag();
-		if !frames_only {
-			return ParsedSps::Err(Error::UNSUPPORTED);
+		let adaptive = !frames_only && stream.flag();
+		let rows = if frames_only { units } else { units * 2 };
+		if rows > 1024 {
+			return ParsedSps::Err(Error::TOO_LARGE);
 		}
 		let direct_inference = stream.flag();
 		let left: usize = 0;
@@ -125,7 +129,7 @@ impl Sps {
 		let width = columns * 16;
 		let height = rows * 16;
 		let unit_x: usize = if chroma == 1 || chroma == 2 { 2 } else { 1 };
-		let unit_y: usize = if chroma == 1 { 2 } else { 1 };
+		let unit_y: usize = (if chroma == 1 { 2 } else { 1 }) * if frames_only { 1 } else { 2 };
 		if stream.flag() {
 			left = stream.ue_below(8192).into_usize() * unit_x;
 			let right = stream.ue_below(8192).into_usize() * unit_x;
@@ -163,6 +167,8 @@ impl Sps {
 			chroma_depth: chroma_depth,
 			chroma: chroma,
 			lossless: lossless,
+			frames_only: frames_only,
+			adaptive: adaptive,
 		})
 	}
 }

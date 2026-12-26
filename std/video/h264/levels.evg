@@ -14,6 +14,8 @@ use std::video::h264::info::Info;
 use std::video::h264::info::PCM;
 use std::video::h264::scans::ZIGZAG_4X4;
 use std::video::h264::scans::ZIGZAG_8X8;
+use std::video::h264::scans::FIELD_4X4;
+use std::video::h264::scans::FIELD_8X8;
 
 const FLAG_OFFSETS: array(u16, 14) = [
 	85, 89, 93, 97, 101, 1012, 460, 464, 468, 1016, 472, 476, 480, 1020,
@@ -23,6 +25,12 @@ const SIGNIFICANT_OFFSETS: array(u16, 14) = [
 ];
 const LAST_OFFSETS: array(u16, 14) = [
 	166, 181, 195, 210, 213, 417, 572, 587, 601, 690, 616, 631, 645, 748,
+];
+const FIELD_SIGNIFICANT_OFFSETS: array(u16, 14) = [
+	277, 292, 306, 321, 324, 436, 776, 791, 805, 675, 820, 835, 849, 733,
+];
+const FIELD_LAST_OFFSETS: array(u16, 14) = [
+	338, 353, 367, 382, 385, 451, 864, 879, 893, 699, 908, 923, 937, 757,
 ];
 const LEVEL_OFFSETS: array(u16, 14) = [
 	227, 237, 247, 257, 266, 426, 952, 962, 972, 708, 982, 992, 1002, 766,
@@ -43,8 +51,12 @@ fn coefficients(
 			return 0;
 		}
 	}
-	let significant_offsets = SIGNIFICANT_OFFSETS;
-	let last_offsets = LAST_OFFSETS;
+	let significant_offsets = if engine.field {
+		FIELD_SIGNIFICANT_OFFSETS
+	} else {
+		SIGNIFICANT_OFFSETS
+	};
+	let last_offsets = if engine.field { FIELD_LAST_OFFSETS } else { LAST_OFFSETS };
 	let level_offsets = LEVEL_OFFSETS;
 	let significant_base = significant_offsets[kind].into_usize();
 	let last_base = last_offsets[kind].into_usize();
@@ -208,8 +220,8 @@ fn luma_cabac(
 	let qp = plane_qp(info, which);
 	let base = which * 16;
 	let first = which * 4 + if which > 0 { 2 } else { 0 };
-	let zigzag = ZIGZAG_4X4;
-	let zigzag_large = ZIGZAG_8X8;
+	let zigzag = if coded.field { FIELD_4X4 } else { ZIGZAG_4X4 };
+	let zigzag_large = if coded.field { FIELD_8X8 } else { ZIGZAG_8X8 };
 	let levels: array(i32, 64) = [0; 64];
 	let list: usize = if intra { which } else { 3 + which };
 	if whole {
@@ -328,6 +340,7 @@ fn residual_cabac(
 ) -> Coded {
 	let coded = Coded::new();
 	coded.bypass = lossless && info.qp == 0;
+	coded.field = engine.field;
 	luma_cabac(engine, around, info, dequant, &mut coded, 0, format);
 	if format == 3 {
 		luma_cabac(engine, around, info, dequant, &mut coded, 1, format);
@@ -339,7 +352,7 @@ fn residual_cabac(
 	}
 	let intra = info.intra();
 	let list: usize = if intra { 0 } else { 3 };
-	let zigzag = ZIGZAG_4X4;
+	let zigzag = if coded.field { FIELD_4X4 } else { ZIGZAG_4X4 };
 	let levels: array(i32, 64) = [0; 64];
 	let blocks: usize = if format == 2 { 8 } else { 4 };
 	let rows = blocks / 2;

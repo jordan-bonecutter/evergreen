@@ -10,6 +10,8 @@ use std::video::h264::info::Info;
 use std::video::h264::residual::residual_block;
 use std::video::h264::scans::ZIGZAG_4X4;
 use std::video::h264::scans::ZIGZAG_8X8;
+use std::video::h264::scans::FIELD_4X4;
+use std::video::h264::scans::FIELD_8X8;
 use std::video::h264::stream::Stream;
 use std::video::h264::transform::hadamard_4x4;
 
@@ -29,7 +31,7 @@ fn luma_dc(
 	base: usize,
 	into: &mut Coded,
 ) {
-	let zigzag = ZIGZAG_4X4;
+	let zigzag = if into.field { FIELD_4X4 } else { ZIGZAG_4X4 };
 	let matrix: array(i32, 16) = [0; 16];
 	for scan in 0..16 {
 		matrix[zigzag[scan].into_usize() & 15] = levels[scan];
@@ -101,8 +103,8 @@ fn luma_residual(
 	let whole = info.kind == INTRA_16X16;
 	let qp = plane_qp(info, plane);
 	let base = plane.min(2) * 16;
-	let zigzag = ZIGZAG_4X4;
-	let zigzag_large = ZIGZAG_8X8;
+	let zigzag = if coded.field { FIELD_4X4 } else { ZIGZAG_4X4 };
+	let zigzag_large = if coded.field { FIELD_8X8 } else { ZIGZAG_8X8 };
 	let list: usize = if intra { plane.min(2) } else { 3 + plane.min(2) };
 	let large: usize = if intra { plane.min(2) * 2 } else { plane.min(2) * 2 + 1 };
 	let levels: array(i32, 16) = [0; 16];
@@ -170,9 +172,11 @@ fn residual(
 	dequant: &Dequant,
 	format: u8,
 	lossless: bool,
+	field: bool,
 ) -> Coded {
 	let coded = Coded::new();
 	coded.bypass = lossless && info.qp == 0;
+	coded.field = field;
 	luma_residual(stream, around, info, dequant, &mut coded, 0);
 	if format == 3 {
 		luma_residual(stream, around, info, dequant, &mut coded, 1);
@@ -184,7 +188,7 @@ fn residual(
 	}
 	let intra = info.intra();
 	let list: usize = if intra { 0 } else { 3 };
-	let zigzag = ZIGZAG_4X4;
+	let zigzag = if coded.field { FIELD_4X4 } else { ZIGZAG_4X4 };
 	let levels: array(i32, 16) = [0; 16];
 	let chroma = info.cbp >> 4;
 	let blocks: usize = if format == 2 { 8 } else { 4 };
