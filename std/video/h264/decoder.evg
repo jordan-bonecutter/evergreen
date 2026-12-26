@@ -98,16 +98,28 @@ impl Decoder {
 		Done::Ok(())
 	}
 
-	mut method& fresh(width: usize, height: usize) -> Option(Picture) {
+	mut method& fresh(sequence: usize) -> Option(Picture) {
 		let spare = replace(Option(Picture))(&mut self.spare, Option(Picture)::None());
+		let found = self.sets.sequence(sequence);
+		if found is None {
+			return Option(Picture)::None();
+		}
+		let sps = (found as Some);
 		if spare is Some {
 			let picture = (spare as Some);
-			if picture.frame.width == width && picture.frame.height == height {
+			if picture.frame.is_shaped(
+				sps.columns,
+				sps.rows,
+				sps.left,
+				sps.top,
+				sps.width,
+				sps.height,
+			) {
 				picture.clear();
 				return Option(Picture)::Some(picture);
 			}
 		}
-		Picture::new(width, height)
+		Picture::new(sps)
 	}
 
 	mut method& sample(data: str) -> Done {
@@ -209,7 +221,7 @@ impl Decoder {
 		} else {
 			self.fill_gap(header.frame, pps.sequence);
 		}
-		let made = self.fresh(sps.width, sps.height);
+		let made = self.fresh(pps.sequence);
 		if made is None {
 			return Done::Err(Error::TOO_LARGE);
 		}

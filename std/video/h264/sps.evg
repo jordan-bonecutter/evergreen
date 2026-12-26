@@ -17,14 +17,16 @@ type Sps = struct {
 	columns: usize;
 	rows: usize;
 	direct_inference: bool;
+	left: usize;
+	top: usize;
 	width: usize;
 	height: usize;
 	scaling: Scaling;
 } where {
 	fact sized = 1 <= self.columns
-		&& self.columns <= 256
+		&& self.columns <= 1024
 		&& 1 <= self.rows
-		&& self.rows <= 256
+		&& self.rows <= 1024
 		&& self.id < 32
 		&& 4 <= self.frame_bits
 		&& self.frame_bits <= 16
@@ -93,25 +95,27 @@ impl Sps {
 		}
 		let references = stream.ue_below(17).into_usize();
 		stream.skip(1);
-		let columns = stream.ue_below(256).into_usize() + 1;
-		let rows = stream.ue_below(256).into_usize() + 1;
+		let columns = stream.ue_below(1024).into_usize() + 1;
+		let rows = stream.ue_below(1024).into_usize() + 1;
 		let frames_only = stream.flag();
 		if !frames_only {
 			return ParsedSps::Err(Error::UNSUPPORTED);
 		}
 		let direct_inference = stream.flag();
+		let left: usize = 0;
+		let top: usize = 0;
 		let width = columns * 16;
 		let height = rows * 16;
 		if stream.flag() {
-			let left = stream.ue();
-			let right = stream.ue_below(8).into_usize() * 2;
-			let top = stream.ue();
-			let bottom = stream.ue_below(8).into_usize() * 2;
-			if left != 0 || top != 0 {
-				return ParsedSps::Err(Error::UNSUPPORTED);
+			left = stream.ue_below(8192).into_usize() * 2;
+			let right = stream.ue_below(8192).into_usize() * 2;
+			top = stream.ue_below(8192).into_usize() * 2;
+			let bottom = stream.ue_below(8192).into_usize() * 2;
+			if left + right >= width || top + bottom >= height {
+				return ParsedSps::Err(Error::HEADER);
 			}
-			width -= right;
-			height -= bottom;
+			width -= left + right;
+			height -= top + bottom;
 		}
 		if stream.failed() {
 			return ParsedSps::Err(Error::HEADER);
@@ -130,6 +134,8 @@ impl Sps {
 			columns: columns,
 			rows: rows,
 			direct_inference: direct_inference,
+			left: left,
+			top: top,
 			width: width,
 			height: height,
 			scaling: scaling,

@@ -1,26 +1,30 @@
 use std::video::plane::Plane;
 
+const MOST_MACROBLOCKS: usize = 139264;
+
 type Frame = struct {
 	width: usize;
 	height: usize;
 	columns: usize;
 	rows: usize;
+	left: usize;
+	top: usize;
 	luma: Plane;
 	cb: Plane;
 	cr: Plane;
 } where {
 	fact shaped = 1 <= self.columns
-		&& self.columns <= 256
+		&& self.columns <= 1024
 		&& 1 <= self.rows
-		&& self.rows <= 256
+		&& self.rows <= 1024
 		&& self.luma.width == self.columns * 16
 		&& self.luma.height == self.rows * 16
 		&& self.cb.width == self.columns * 8
 		&& self.cb.height == self.rows * 8
 		&& self.cr.width == self.columns * 8
 		&& self.cr.height == self.rows * 8
-		&& self.width <= self.columns * 16
-		&& self.height <= self.rows * 16;
+		&& self.left + self.width <= self.columns * 16
+		&& self.top + self.height <= self.rows * 16;
 };
 
 impl Frame {
@@ -28,9 +32,31 @@ impl Frame {
 		if width == 0 || height == 0 || width > 4096 || height > 4096 {
 			return Option(Frame)::None();
 		}
-		let columns = (width + 15) / 16;
-		let rows = (height + 15) / 16;
-		fact counted = columns >= 1 && columns <= 256 && rows >= 1 && rows <= 256;
+		Frame::cropped((width + 15) / 16, (height + 15) / 16, 0, 0, width, height)
+	}
+
+	fn cropped(
+		columns: usize,
+		rows: usize,
+		left: usize,
+		top: usize,
+		width: usize,
+		height: usize,
+	) -> Option(Frame) {
+		if columns == 0
+			|| rows == 0
+			|| columns > 1024
+			|| rows > 1024
+			|| columns * rows > MOST_MACROBLOCKS
+		{
+			return Option(Frame)::None();
+		}
+		if width == 0 || height == 0 || left > columns * 16 || columns * 16 - left < width {
+			return Option(Frame)::None();
+		}
+		if top > rows * 16 || rows * 16 - top < height {
+			return Option(Frame)::None();
+		}
 		let luma = Plane::new(columns * 16, rows * 16);
 		let cb = Plane::new(columns * 8, rows * 8);
 		let cr = Plane::new(columns * 8, rows * 8);
@@ -42,10 +68,28 @@ impl Frame {
 			height: height,
 			columns: columns,
 			rows: rows,
+			left: left,
+			top: top,
 			luma: (luma as Some),
 			cb: (cb as Some),
 			cr: (cr as Some),
 		})
+	}
+
+	method& is_shaped(
+		columns: usize,
+		rows: usize,
+		left: usize,
+		top: usize,
+		width: usize,
+		height: usize,
+	) -> bool {
+		self.columns == columns
+			&& self.rows == rows
+			&& self.left == left
+			&& self.top == top
+			&& self.width == width
+			&& self.height == height
 	}
 
 	method& chroma_width() -> usize ensures result <= self.cb.width {
@@ -56,17 +100,28 @@ impl Frame {
 		(self.height + 1) / 2
 	}
 
+	method& luma_row(y: usize) -> str {
+		self.luma.visible(self.left, self.top + y, self.width)
+	}
+
+	method& cb_row(y: usize) -> str {
+		self.cb.visible(self.left / 2, self.top / 2 + y, self.chroma_width())
+	}
+
+	method& cr_row(y: usize) -> str {
+		self.cr.visible(self.left / 2, self.top / 2 + y, self.chroma_width())
+	}
+
 	method& to_yuv() -> String {
 		let out = String::new();
 		for y in 0..self.height {
-			out.push_str(self.luma.row(y, self.width));
-		}
-		let width = self.chroma_width();
-		for y in 0..self.chroma_height() {
-			out.push_str(self.cb.row(y, width));
+			out.push_str(self.luma_row(y));
 		}
 		for y in 0..self.chroma_height() {
-			out.push_str(self.cr.row(y, width));
+			out.push_str(self.cb_row(y));
+		}
+		for y in 0..self.chroma_height() {
+			out.push_str(self.cr_row(y));
 		}
 		out
 	}
@@ -77,6 +132,8 @@ impl Frame {
 			height: self.height,
 			columns: self.columns,
 			rows: self.rows,
+			left: self.left,
+			top: self.top,
 			luma: self.luma.copy(),
 			cb: self.cb.copy(),
 			cr: self.cr.copy(),
