@@ -168,6 +168,7 @@ function expressions(bare) {
       node($, 'path_expression'),
       node($, 'index_expression'),
       node($, 'marker_expression'),
+      node($, 'try_expression'),
       node($, 'generic_expression'),
       ...(bare ? [] : [$.struct_expression]),
       $._primary,
@@ -195,6 +196,13 @@ function expressions(bare) {
       '[',
       field('index', choice($._expression, $.open_range)),
       ']',
+    ),
+
+    // `x?`: the payload of an `Ok` or `Some`, or an early return of the
+    // `Err` or `None`.
+    [name('try_expression')]: ($) => seq(
+      field('value', postfix($)),
+      '?',
     ),
 
     // `x@name`: `x` as it was at the marker `@name;`.
@@ -399,7 +407,9 @@ module.exports = grammar({
 
     ensures_clause: ($) => seq('ensures', field('condition', $._bare_expression)),
 
-    modifies_clause: ($) => seq('modifies', $._bare_expression, repeat(seq(',', $._bare_expression))),
+    modifies_clause: ($) => seq('modifies', $._modified_place, repeat(seq(',', $._modified_place))),
+
+    _modified_place: ($) => seq($._bare_expression, optional(seq('if', field('condition', $._bare_expression)))),
 
     trustme_clause: ($) => seq('by', '{', $.trustme, '}'),
 

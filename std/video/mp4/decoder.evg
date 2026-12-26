@@ -18,19 +18,12 @@ type Decoder = struct {
 impl Decoder {
 	/// A decoder for the MP4 bytes `file`, or the `Error` met reading its movie or its track's parameter sets.
 	fn new(file: str) -> Result<Decoder, Error> {
-		let parsed = Movie::parse(file);
-		if parsed is Err {
-			return Result<Decoder, Error>::Err(parsed.error());
-		}
-		let movie = parsed.unwrap();
+		let movie = Movie::parse(file)?;
 		let count = movie.video.samples.len;
-		let made = std::video::h264::decoder::Decoder::new(&movie.video.config);
-		if made is Err {
-			return Result<Decoder, Error>::Err(made.error());
-		}
+		let pictures = std::video::h264::decoder::Decoder::new(&movie.video.config)?;
 		Result<Decoder, Error>::Ok(Decoder {
 			movie: movie,
-			pictures: made.unwrap(),
+			pictures: pictures,
 			next_sample: 0,
 			end: count,
 			failed: false,
@@ -38,20 +31,13 @@ impl Decoder {
 	}
 
 	fn part(file: str, first: usize, end: usize) -> Result<Decoder, Error> {
-		let made = Decoder::new(file);
-		if made is Err {
-			return made;
-		}
-		let decoder = made.unwrap();
+		let decoder = Decoder::new(file)?;
 		let size = decoder.movie.video.config.length_size;
 		for at in 0..first.min(decoder.movie.video.samples.len) {
 			let data = decoder.movie.video.samples[at].data;
 			for nal in Nals::over(data, size) {
 				if nal.len > 0 && (nal.data[0] & 31 == 7 || nal.data[0] & 31 == 8) {
-					let done = decoder.pictures.parameters(nal);
-					if done is Err {
-						return Result<Decoder, Error>::Err(done.error());
-					}
+					decoder.pictures.parameters(nal)?;
 				}
 			}
 		}

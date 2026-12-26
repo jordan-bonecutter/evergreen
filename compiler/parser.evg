@@ -22,6 +22,7 @@ type Parser = struct {
 	ideal: bool;
 	bodiless: bool;
 	apart: bool;
+	holed: bool;
 	origins: Vec(usize);
 	marks: Marks;
 };
@@ -1764,9 +1765,9 @@ impl Parser {
 			let clause = self.at;
 			self.at += 1;
 			if listing {
-				modified.push(self.bare());
+				modified.push(self.modified());
 				while self.eat(",") {
-					modified.push(self.bare());
+					modified.push(self.modified());
 				}
 			} else if promised {
 				ensures.push(self.oriented(self.bare()));
@@ -1786,6 +1787,8 @@ impl Parser {
 		}
 		let operation = self.at;
 		let is_op = self.eat("=");
+		let holed = self.holed;
+		self.holed = false;
 		let body: usize = if is_op {
 			self.expression()
 		} else if self.bodiless && self.eat(";") {
@@ -1793,6 +1796,7 @@ impl Parser {
 		} else {
 			self.block()
 		};
+		self.holed = holed;
 		if is_op {
 			self.marks.mark(Marks::CLAUSE, operation, self.at, 0);
 		}
@@ -2615,6 +2619,18 @@ impl Parser {
 			} else if symbol == "@" {
 				self.at += 1;
 				value = self.recalled(value, at);
+			} else if symbol == "?" {
+				if self.holed {
+					self.fail(
+						"a `?` in a `\{\}` hole would return from the string the literal builds, not from the function; give the value a name with `let` first"
+					);
+				}
+				self.at += 1;
+				value = self.tree.add(Node {
+					kind: UNARY,
+					at: at,
+					payload: Unary { operator: TRY, operand: value },
+				});
 			} else {
 				break;
 			}
@@ -2770,7 +2786,10 @@ impl Parser {
 				continue;
 			}
 			self.at += 1;
+			let holed = self.holed;
+			self.holed = true;
 			pieces.push(self.expression());
+			self.holed = holed;
 			if self.token().kind != HOLE_CLOSE {
 				self.fail("expected `\}`, found {self.shown()}");
 			}
@@ -2873,6 +2892,20 @@ impl Parser {
 			kind: IF,
 			at: at,
 			payload: If { condition: condition, then: then, otherwise: otherwise },
+		})
+	}
+
+	mut method& modified() -> usize {
+		let at = self.position();
+		let place = self.bare();
+		if !self.eat("if") {
+			return place;
+		}
+		let condition = self.bare();
+		self.tree.add(Node {
+			kind: IF,
+			at: at,
+			payload: If { condition: condition, then: place, otherwise: NONE },
 		})
 	}
 }

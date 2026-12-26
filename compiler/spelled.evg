@@ -1,0 +1,48 @@
+use areas::Areas;
+use type_info::TypeInfo;
+use types::Types;
+
+fn spelled(types: &Types, areas: &Areas, area: usize, name: str, ty: usize) -> String {
+	let chain = areas.chain(areas.at(area));
+	let text = "{name}";
+	let starred = false;
+	for i in 0..chain.len {
+		let level = *areas.all.try_index(areas.at(chain[i])).unwrap();
+		let info = *types.all.try_index(ty).unwrap();
+		ty = if ty != 0 && info.is_pointer() { info.of } else { 0 };
+		if level.how == Areas::DEEP {
+			return "what {text} reaches";
+		}
+		let low = level.low;
+		let high = level.high;
+		let walking = ty != 0;
+		let named = false;
+		while walking {
+			walking = false;
+			let inner = *types.all.try_index(ty).unwrap();
+			high = high.min(inner.size);
+			if inner.kind == TypeInfo::STRUCT {
+				for j in 0..inner.fields.count {
+					let field = types.field(inner.fields, j);
+					let wide = types.all.try_index(field.ty).unwrap().size;
+					if !walking && field.offset <= low && high <= field.offset + wide {
+						text.push_str(".{field.name}".as_str());
+						low -= field.offset;
+						high -= field.offset;
+						ty = field.ty;
+						walking = true;
+						named = true;
+					}
+				}
+			}
+		}
+		let size: usize = if ty == 0 { 0 } else { types.all.try_index(ty).unwrap().size };
+		let entire = low == 0 && (high == Areas::WHOLE || (ty != 0 && high >= size));
+		if !entire {
+			let end = if high == Areas::WHOLE { String::new() } else { "{high}" };
+			text.push_str("[{low}..{end}]".as_str());
+		}
+		starred = entire && !named && i + 1 == chain.len;
+	}
+	if starred { "*{text}" } else { text }
+}

@@ -380,15 +380,18 @@ fn set<T>(v: &mut Vec<T>, value: T)
 
 - `push` and `reserve` keep every item; `pop`, `swap`, `insert`, `truncate`
   and the others that write an item below the length end what is known of
-  all of them. A pushed item is not known equal to the value pushed.
-- Items that are not numbers are not followed: a struct pushed into a `Vec`,
-  or an `Option<T>` in an array, is not known after the write, and a
-  `forall` about such items is not carried past a write to one of them.
+  all of them. A pushed item is known equal to the value pushed.
+- A struct item is followed field by field: a write to one field leaves its
+  siblings and the other items as they were, and an item of an array of
+  structs holds its type's facts (`self.tag == 0 => typeof(self.payload) ==
+  T` for an `Option<T>`), so a `forall` over `Option` items is carried past a
+  `replace` of one of them (`tests/compound_items.evg`).
 - A caller that has stated nothing about items skips an item `ensures` at
   its calls. That skips a use, never a proof.
 - A chain of about three calls is followed; after that, state it again.
-- The item is a number (`u8`, `usize`, ...). In a generic body the items of
-  a `Vec<T>` may only be compared with each other.
+- The item is a number (`u8`, `usize`, ...) or a struct whose fields are.
+  In a generic body the items of a `Vec<T>` may only be compared with each
+  other.
 
 **Values move.** When a `Vec` reallocates, its items move to a new block. A
 reference into the old block is dead; what was known of an item still is:
@@ -460,6 +463,30 @@ if v[0] == 7 {
 
 What an item points at is forgotten here too, and `std::mem::replace` promises
 nothing of what it returns.
+
+**Frames.** A call changes only what its callee writes. Each function's
+write set is worked out once, while that function is checked: places reached
+from its parameters, as fields and `*`, a run behind a pointer counting as
+one place. `EVG_TRACE=1` prints them (`foo modifies *y if the test at
+a.evg:2:9 holds`). A write under an `if` on parameters the function never
+assigns, or after an early `return` from one, carries that test: the caller
+replays it on its arguments and keeps the place's value where it is false.
+
+```evg
+fn foo(x: usize, y: &mut usize) {
+    if x & 0x1 == 0 {
+        *y += 1;
+    }
+}
+```
+
+After `foo(3, &mut y)`, and inside `if x & 0x1 != 0` after `foo(x, &mut y)`,
+`y` keeps its value. `modifies` may state the places instead, each with an
+optional condition, a proposition over the values at entry:
+`modifies pair.a, pair.b if wide`. Every write of the body to a parameter the
+clause names must land in a named place, and where the place has a
+condition, the condition must hold at the write (or follow from the
+callee's own condition, at a call). Callers see the stated places.
 
 ### 5. Named propositions
 

@@ -248,6 +248,7 @@
   "=" "+=" "-=" "*=" "/=" "%=" "&=" "|=" "^=" "<<=" ">>="
   ".."
   "->"
+  "?"
 ] @operator
 
 (use_wildcard) @character.special
