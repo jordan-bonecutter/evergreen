@@ -1,5 +1,103 @@
 use machine::register::*;
+use platform::frame::Frame;
+use platform::page::Page;
+use platform::system::memory_in;
+use platform::system::memory_in_wide;
+use platform::system::memory_out;
+use platform::system::take_frame;
+use platform::table::Table;
+use std::option::Option;
+
+const PRESENT_BIT: u64 = 1;
+const POINTS: u64 = 3;
+const WIDE_PAGE: u64 = 0x80;
+const HOME_BITS: u64 = 0x000FFFFFFFFFF000;
+const GRAFT_SLOT: usize = 5;
 
 fn load_tables(top: usize) = register_op([0x0F, 0x22, 0xD8], operands: [RAX]);
 
 fn forget_translation(address: usize) = register_op([0x0F, 0x01, 0x38], operands: [RAX]);
+
+fn read_tables() -> usize = register_op([0x0F, 0x20, 0xD8], result: RAX);
+
+fn current_tables() -> usize by {trustme} {
+	read_tables()
+}
+
+fn adopted(top: usize) by {trustme} {
+	load_tables(top);
+}
+
+fn forgotten(address: usize) by {trustme} {
+	forget_translation(address);
+}
+
+fn through(address: usize, value: u32) by {trustme} {
+	memory_out(address, value);
+}
+
+fn through_in(address: usize) -> u32 by {trustme} {
+	memory_in(address)
+}
+
+fn table_word(page: usize, index: usize) -> u64 where index < 512 by {trustme} {
+	memory_in_wide(page + 8 * index)
+}
+
+fn blank_page() -> Page {
+	take_frame().expect("no frame for a translation page").zeroed()
+}
+
+fn copied_leaf(live: usize) -> Page {
+	let page = blank_page();
+	for i in 0..512 {
+		page.memory[i] = table_word(live, i);
+	}
+	page
+}
+
+fn copied_directory(live: usize, keep: &mut Vec<Page>) -> Page {
+	let page = blank_page();
+	for i in 0..512 {
+		let entry = table_word(live, i);
+		if entry & PRESENT_BIT == 0 || entry & WIDE_PAGE != 0 {
+			page.memory[i] = entry;
+		} else {
+			let held = copied_leaf((entry & HOME_BITS).into_usize());
+			page.memory[i] = address(&*held.memory).into_u64() | (entry & 0xFFF);
+			keep.push(held);
+		}
+	}
+	page
+}
+
+fn cloned_space(graft: &const Table, slot: usize, keep: &mut Vec<Page>) -> usize {
+	if slot >= 512 {
+		return 0;
+	}
+	let live_top = current_tables();
+	let live_pointers = (table_word(live_top, 0) & HOME_BITS).into_usize();
+	let new_pointers = blank_page();
+	for i in 0..512 {
+		let entry = table_word(live_pointers, i);
+		if entry & PRESENT_BIT == 0 {
+			new_pointers.memory[i] = 0;
+		} else {
+			let held = copied_directory((entry & HOME_BITS).into_usize(), keep);
+			new_pointers.memory[i] = address(&*held.memory).into_u64() | (entry & 0xFFF);
+			keep.push(held);
+		}
+	}
+	let graft_directory = blank_page();
+	graft_directory.memory[0] = address(&*graft.entries.memory).into_u64() | POINTS;
+	if slot < 512 {
+		new_pointers.memory[slot] = address(&*graft_directory.memory).into_u64() | POINTS;
+	}
+	keep.push(graft_directory);
+	let new_top = blank_page();
+	new_top.memory[0] = address(&*new_pointers.memory).into_u64() | POINTS;
+	keep.push(new_pointers);
+	let root = address(&*new_top.memory);
+	keep.push(new_top);
+	root
+}
