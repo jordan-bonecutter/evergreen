@@ -688,8 +688,7 @@ module.exports = grammar({
     update_statement: ($) => seq(
       'update',
       field('fact', $._bare_expression),
-      'with',
-      field('promises', $.promise_list),
+      optional(seq('with', field('promises', $.promise_list))),
       'by',
       field('body', $.block),
     ),

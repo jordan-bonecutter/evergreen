@@ -724,7 +724,7 @@ die only while another remains. The last one is cast back:
 
 ```evg
 if self.payload.count > 1 {
-    update self.count_is_accurate with {} by {
+    update self.count_is_accurate by {
         self.payload.count -= 1;
         let gone = self.payload;
     }
