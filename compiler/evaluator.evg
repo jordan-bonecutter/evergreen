@@ -2517,8 +2517,26 @@ impl Evaluator {
 				return true;
 			}
 		}
-		let drop = self.type_member(ty, "drop", 0);
-		drop.is_some() && drop.unwrap().kind == Value::FUNCTION && !self.patterned(drop.unwrap())
+		let drop = self.destructor(ty);
+		drop.is_some() && !self.patterned(drop.unwrap())
+	}
+
+	mut method& destructor(ty: usize) -> Option(Value) {
+		let found = self.type_member(ty, "drop", 0);
+		if found.is_none() || found.unwrap().kind != Value::FUNCTION {
+			return Option(Value)::None();
+		}
+		if self.types.all.try_index(ty).unwrap().abstract || self.patterned(found.unwrap()) {
+			return found;
+		}
+		let owner = if self.unsealed(ty) != 0 { self.unsealed(ty) } else { ty };
+		let trait = self.drop_trait();
+		if trait != 0 && self.claimed(owner, trait, false) { found } else { Option(Value)::None() }
+	}
+
+	mut method& drop_trait() -> usize {
+		let found = self.member(self.prelude_scope(0), "Drop", 0);
+		if found.is_some() && found.unwrap().kind == Value::TYPE { found.unwrap().id() } else { 0 }
 	}
 
 	mut method& instance(of: usize, with: usize) -> usize {

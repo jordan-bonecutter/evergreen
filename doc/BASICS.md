@@ -90,15 +90,14 @@ instances where the condition holds. The condition asks `needs_drop` or
 usize`):
 
 ```evg
-impl<T> Option<T> where needs_drop(T) {
+impl<T> Drop for Slot<T> where needs_drop(T) {
     method drop() { ... }
 }
 ```
 
-`Option<u64>` has no `drop` and is `Copy`; `Option<String>` has one.
-`Result` says `where needs_drop(T) || needs_drop(E)`. `where writable(Self)`
-is for a struct that holds a `&T`; see Perfect references. With a trait, `impl<T>
-Drop for Slot<T> where needs_drop(T)`, another impl of that trait is refused.
+`Slot<u64>` has no `drop` and is `Copy`; `Slot<String>` has one, and
+another impl of `Drop` for `Slot` is refused. `where writable(Self)` is for
+a struct that holds a `&T`; see Perfect references.
 
 A trait is a set of members a type may implement:
 
@@ -633,7 +632,10 @@ holding one does this in its `drop`, on every path, as `Option` and
 `Result` do where their content needs a drop. A type needs no drop when it has no `drop` and holds nothing
 that needs one (numbers, `bool`, `()`, references, `!Copy` types without a
 `drop`, and structs, tuples, arrays and unions of those); a union of such
-members is dropped as nothing. A `drop` you write always runs, whatever the
+members is dropped as nothing. A destructor is written only as `Drop`'s
+member, in `impl Drop for T` (or `impl Drop { ... }` after the struct an
+`ideal fn` returns); a `drop` in any other `impl` is refused, and the
+compiler finds a destructor through the trait, never by the name. A `drop` you write always runs, whatever the
 fields are, and its type is not `Copy`. It has no `where`,
 because it also runs where nobody can prove it: say it as a `fact` of the type.
 The `drop` a pattern generates only
