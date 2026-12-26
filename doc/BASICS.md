@@ -1155,7 +1155,9 @@ first, then the directory's module, then the prelude.
 
 `evergreen DIRECTORY` compiles `DIRECTORY/main.evg`. `evergreen mod init` starts
 a program in the current directory: it writes a `main.evg` whose `main` returns
-`Result<(), String>`, and refuses when one is already there.
+`Result<(), String>`, and refuses when one is already there. `evergreen build
+DIRECTORY` is the same as `evergreen DIRECTORY`; any other word that is not a
+file or directory is an unknown command.
 
 Items are `type Name = ...;`, `const NAME = ...;`, `fn`, `ideal fn` and
 `impl Name { ... }`. In running code `const PIECES: u8 = 200;` is a `u8`, as is
@@ -1213,6 +1215,25 @@ method too, so a type can share templates:
 ```evg
 const format = integer_formatter(Self);
 ```
+
+### Installing
+
+`tools/install.sh` builds the compiler and the language server and copies them
+to `~/.local/bin/evg` and `~/.local/bin/evergreen-lsp` (`EVG_BIN` names another
+directory). Each carries `core`, `std`, `machines` and `platforms` inside
+itself, so those two files are the whole install.
+
+The compiler takes its library from, in order: `--root DIR`, the `EVG_ROOT`
+variable, the checkout of the path it was run by (`build/stage2`), the current
+directory when it is a checkout, the checkout its binary really lives in (after
+symbolic links), and last the library it carries, whose files print as
+`<evg>/std/...`. A compiler that carries none says to pass `--root` or set
+`EVG_ROOT`. The language server looks first for a checkout above the file it is
+given, then in the same order, and writes the library it carries out to
+`~/.cache/evg/library-ID/` (or under `EVG_CACHE`) so go to definition opens
+real files. `verify.sh` builds `compiler/bundler.evg`, which packs the library
+into `build/library.bundle`, and `--bundle FILE` appends it to the compiler
+being built.
 
 ## Statements
 

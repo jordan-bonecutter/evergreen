@@ -6,7 +6,6 @@ use lsp::imports::named;
 use lsp::pairing::Pairing;
 use lsp::root::Root;
 use lsp::root::in_library;
-use options::default_home;
 use packages::defines_main;
 use path::join;
 use path::parent;
@@ -244,25 +243,25 @@ impl Discovery {
 }
 
 fn first_root(path: str, documents: &Documents) -> Root {
-	Discovery::new(home_of(path), documents).first(path)
+	Discovery::new(home_of(path, documents.home), documents).first(path)
 }
 
 fn tell_roots(paths: &Vec(str), documents: &Documents, further: bool) {
 	let homes = Vec(str)::new();
 	for i in 0..paths.len {
-		homes.push(home_of(paths[i]));
+		homes.push(home_of(paths[i], documents.home));
 	}
 	homes.sort();
 	homes.dedup();
 	for i in 0..homes.len {
 		let discovery = Discovery::new(homes[i], documents);
 		for j in 0..paths.len {
-			if home_of(paths[j]) == homes[i] {
+			if home_of(paths[j], documents.home) == homes[i] {
 				discovery.lead(paths[j]);
 			}
 		}
 		for j in 0..paths.len {
-			if further && home_of(paths[j]) == homes[i] {
+			if further && home_of(paths[j], documents.home) == homes[i] {
 				discovery.follow(paths[j]);
 			}
 		}
@@ -293,10 +292,10 @@ fn top_of(path: str) -> str {
 	directory
 }
 
-fn home_of(path: str) -> str {
+fn home_of(path: str, fallback: str) -> str {
 	let directory = parent(path);
 	while directory.len != 0 && !is_file(join(directory, "core/prelude.evg")) {
 		directory = parent(directory);
 	}
-	if directory.len == 0 { default_home() } else { directory }
+	if directory.len == 0 { fallback } else { directory }
 }
