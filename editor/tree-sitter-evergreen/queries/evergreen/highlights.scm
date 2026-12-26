@@ -169,6 +169,7 @@
 [
   (ideal)
   (mutable_specifier)
+  "derive"
 ] @keyword.modifier
 
 [

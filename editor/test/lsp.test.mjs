@@ -244,6 +244,12 @@ await check('patterns, match, ranges, ideal fields and conversions', async () =>
   client.change(syntax, text);
   const field = await request(client, 'textDocument/hover', syntax, text, 'exact: Integer', 2);
   assert.match(field.contents.value, /ideal exact: Integer/);
+  const marked = text.replace('derive(Clone, Eq, Hash)', 'derive(Clone, Ha');
+  client.change(syntax, marked);
+  const d = at(marked, 'derive(Clone, Ha', 16);
+  const derived = await client.at('textDocument/completion', syntax, d.line, d.character);
+  assert.deepEqual(derived.items.map((item) => item.label), ['Hash'], JSON.stringify(derived.items));
+  client.change(syntax, text);
 });
 
 await check('diagnostics follow unsaved edits', async () => {

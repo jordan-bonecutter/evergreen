@@ -1,0 +1,652 @@
+use component::Component;
+use declaration::Declaration;
+use node::*;
+use operator::*;
+use rule::Rule;
+use std::result::Result;
+use symbol::Symbol;
+use tree::Tree;
+
+/// What a `derive(...)` marker asked of one type definition, and the code it writes.
+type Derive = struct {
+	name: str;
+	generic: bool;
+	pattern: bool;
+	at: usize;
+	parts: Vec(Component);
+	rules: Vec(Rule);
+};
+
+fn step(tree: &mut Tree, base: usize, name: str, at: usize) -> usize {
+	tree.add(Node { kind: PATH, at: at, payload: Access { base: base, name: name } })
+}
+
+fn library(tree: &mut Tree, module: str, item: str, at: usize) -> usize {
+	let root = tree.named("core::std", at);
+	step(tree, step(tree, root, module, at), item, at)
+}
+
+fn serde(tree: &mut Tree, module: str, item: str, at: usize) -> usize {
+	let root = tree.named("core::std", at);
+	step(tree, step(tree, step(tree, root, "serde", at), module, at), item, at)
+}
+
+fn call(tree: &mut Tree, callee: usize, arguments: &Vec(usize), at: usize) -> usize {
+	let bound = Vec(usize)::new();
+	for i in 0..arguments.len {
+		bound.push(tree.bound("", arguments[i], at));
+	}
+	let list = tree.list(&bound);
+	tree.add(Node { kind: CALL, at: at, payload: Call { callee: callee, arguments: list } })
+}
+
+fn call1(tree: &mut Tree, callee: usize, argument: usize, at: usize) -> usize {
+	let arguments = Vec(usize)::new();
+	arguments.push(argument);
+	call(tree, callee, &arguments, at)
+}
+
+fn call2(tree: &mut Tree, callee: usize, first: usize, second: usize, at: usize) -> usize {
+	let arguments = Vec(usize)::new();
+	arguments.push(first);
+	arguments.push(second);
+	call(tree, callee, &arguments, at)
+}
+
+fn text(tree: &mut Tree, bytes: str, at: usize) -> usize {
+	tree.add(Node { kind: TEXT, at: at, payload: Text { bytes: bytes } })
+}
+
+fn flagged(tree: &mut Tree, value: bool, at: usize) -> usize {
+	tree.add(Node { kind: BOOLEAN, at: at, payload: Flag { value: value } })
+}
+
+fn conditional(
+	tree: &mut Tree,
+	condition: usize,
+	then: usize,
+	otherwise: usize,
+	at: usize,
+) -> usize {
+	tree.add(Node {
+		kind: IF,
+		at: at,
+		payload: If { condition: condition, then: then, otherwise: otherwise },
+	})
+}
+
+fn returned(tree: &mut Tree, value: usize, at: usize) -> usize {
+	tree.add(Node { kind: RETURN, at: at, payload: Return { value: value } })
+}
+
+fn bind(tree: &mut Tree, name: str, value: usize, at: usize) -> usize {
+	tree.add(Node {
+		kind: LET,
+		at: at,
+		payload: Let { name: name, annotation: NONE, value: value, code: Symbol::of(name).code },
+	})
+}
+
+fn only(tree: &mut Tree, statement: usize, at: usize) -> usize {
+	let statements = Vec(usize)::new();
+	statements.push(statement);
+	tree.block(&statements, NONE, at)
+}
+
+fn tail(tree: &mut Tree, value: usize, at: usize) -> usize {
+	tree.block(&Vec(usize)::new(), value, at)
+}
+
+fn own(tree: &mut Tree, at: usize) -> usize {
+	let ty = tree.named("Self", at);
+	tree.bound("self", tree.lent(ty, false, at), at)
+}
+
+fn helper(tree: &mut Tree, maker: usize, part: &Component, at: usize) -> usize {
+	call2(tree, maker, part.ty, text(tree, part.name, at), at)
+}
+
+fn picked(tree: &mut Tree, maker: usize, part: &Component, at: usize) -> usize {
+	let arguments = Vec(usize)::new();
+	arguments.push(part.ty);
+	arguments.push(text(tree, part.name, at));
+	arguments.push(text(tree, part.read_by.or(""), at));
+	call(tree, maker, &arguments, at)
+}
+
+/// `held` itself when the part's type is `Copy`, so the copy is known equal and the facts
+/// that read it hold of the copy; otherwise what `copier` makes of `lent`.
+fn copied(tree: &mut Tree, part: &Component, held: usize, lent: usize) -> usize {
+	let at = part.at;
+	let copy = picked(tree, library(tree, "clone", "copier", at), part, at);
+	conditional(
+		tree,
+		call1(tree, tree.named("core::copyable", at), part.ty, at),
+		tail(tree, held, at),
+		tail(tree, call1(tree, copy, lent, at), at),
+		at,
+	)
+}
+
+fn result_type(tree: &mut Tree, at: usize) -> usize {
+	call2(
+		tree,
+		library(tree, "result", "Result", at),
+		tree.named("Self", at),
+		serde(tree, "data_error", "DataError", at),
+		at,
+	)
+}
+
+fn failed(tree: &mut Tree, error: usize, at: usize) -> usize {
+	returned(tree, call1(tree, step(tree, result_type(tree, at), "Err", at), error, at), at)
+}
+
+impl Derive {
+	/// The member a marker's `wanted` trait asks for: a method in the trait's `impl`, or for a
+	/// generic type a `const` holding the function, as `Vec`'s `eq` and `hash` are.
+	mut method& member(tree: &mut Tree, wanted: str) -> usize {
+		let at = self.at;
+		let parameters = Vec(usize)::new();
+		let body: usize = NONE;
+		let result: usize = NONE;
+		let name: str = "";
+		if wanted == "Clone" {
+			name = "clone";
+			parameters.push(own(tree, at));
+			result = tree.named("Self", at);
+			body = self.cloned(tree);
+		} else if wanted == "Eq" {
+			name = "eq";
+			parameters.push(own(tree, at));
+			let other = tree.named("Self", at);
+			parameters.push(tree.bound("other", tree.lent(other, false, at), at));
+			result = tree.named("core::bool", at);
+			body = self.compared(tree);
+		} else if wanted == "Hash" {
+			name = "hash";
+			parameters.push(own(tree, at));
+			result = tree.named("core::u64", at);
+			body = self.hashed(tree);
+		} else if wanted == "Serialize" {
+			name = "serialize";
+			parameters.push(own(tree, at));
+			result = serde(tree, "data", "Data", at);
+			body = self.written(tree);
+		} else {
+			name = "deserialize";
+			let data = serde(tree, "data", "Data", at);
+			parameters.push(tree.bound("from", tree.lent(data, false, at), at));
+			result = result_type(tree, at);
+			body = self.read(tree);
+		}
+		let declaration = tree.declare(Declaration {
+			name: if self.generic { "" } else { name },
+			ideal: false,
+			parameters: tree.list(&parameters),
+			result: result,
+			defaults: Tree::EMPTY,
+			requires: Tree::EMPTY,
+			ensures: Tree::EMPTY,
+			modifies: Tree::EMPTY,
+			body: body,
+			is_op: false,
+			trusted: false,
+			at: at,
+			generic: false,
+			bounds: Tree::EMPTY,
+			apart: false,
+			prop: false,
+			lemma: false,
+			captures: false,
+			variant: Tree::EMPTY,
+			inferred: NONE,
+		});
+		let function = tree.add(Node {
+			kind: FUNCTION,
+			at: at,
+			payload: Function { declaration: declaration },
+		});
+		if !self.generic {
+			return function;
+		}
+		tree.add(Node {
+			kind: CONST,
+			at: at,
+			payload: Let {
+				name: name,
+				annotation: NONE,
+				value: function,
+				code: Symbol::of(name).code,
+			},
+		})
+	}
+
+	/// The trait `wanted` names, as the `impl` that claims it would.
+	mut method& claim(tree: &mut Tree, wanted: str) -> usize {
+		let at = self.at;
+		if wanted == "Clone" {
+			return library(tree, "clone", "Clone", at);
+		}
+		if wanted == "Eq" {
+			return library(tree, "eq", "Eq", at);
+		}
+		if wanted == "Hash" {
+			return library(tree, "hash", "Hash", at);
+		}
+		if wanted == "Serialize" {
+			return serde(tree, "serialize", "Serialize", at);
+		}
+		serde(tree, "deserialize", "Deserialize", at)
+	}
+
+	method& own_part(tree: &mut Tree, part: &Component) -> usize {
+		tree.part(tree.named("self", part.at), part.name, part.at)
+	}
+
+	mut method& variant(tree: &mut Tree, subject: str, part: &Component) -> usize {
+		let at = part.at;
+		tree.joined(IS, tree.named(subject, at), tree.named(part.name, at), at)
+	}
+
+	mut method& payload(tree: &mut Tree, subject: str, part: &Component) -> usize {
+		let at = part.at;
+		tree.cast(tree.named(subject, at), tree.named(part.name, at), at)
+	}
+
+	mut method& made(tree: &mut Tree, part: &Component, payload: usize) -> usize {
+		let at = part.at;
+		let maker = step(tree, tree.named("Self", at), part.name, at);
+		if payload == NONE {
+			call(tree, maker, &Vec(usize)::new(), at)
+		} else {
+			call1(tree, maker, payload, at)
+		}
+	}
+
+	/// One arm per variant, each under its test, the last under the obligation that it is
+	/// the only variant left, as a `match` is written.
+	mut method& arms(tree: &mut Tree, values: &Vec(usize)) -> usize {
+		let i = self.parts.len - 1;
+		let part = *self.parts.try_index(i).unwrap();
+		let lone = Vec(usize)::new();
+		lone.push(tree.stated("match", self.variant(tree, "self", &part), part.at));
+		let chain = tree.block(&lone, *values.try_index(i).unwrap(), part.at);
+		while i != 0 {
+			i -= 1;
+			let part = *self.parts.try_index(i).unwrap();
+			chain = conditional(
+				tree,
+				self.variant(tree, "self", &part),
+				tail(tree, *values.try_index(i).unwrap(), part.at),
+				chain,
+				part.at,
+			);
+		}
+		tail(tree, chain, self.at)
+	}
+
+	mut method& cloned(tree: &mut Tree) -> usize {
+		let at = self.at;
+		if self.pattern {
+			let values = Vec(usize)::new();
+			for i in 0..self.parts.len {
+				let part = self.parts[i];
+				let payload: usize = NONE;
+				if part.ty != NONE {
+					let held = tree.add(Node {
+						kind: UNARY,
+						at: part.at,
+						payload: Unary {
+							operator: DEREF,
+							operand: self.payload(tree, "self", &part),
+						},
+					});
+					payload = copied(tree, &part, held, self.payload(tree, "self", &part));
+				}
+				values.push(self.made(tree, &part, payload));
+			}
+			return self.arms(tree, &values);
+		}
+		let fields = Vec(usize)::new();
+		for i in 0..self.parts.len {
+			let part = self.parts[i];
+			let value = if part.ideal {
+				self.own_part(tree, &part)
+			} else {
+				copied(
+					tree,
+					&part,
+					self.own_part(tree, &part),
+					tree.lent(self.own_part(tree, &part), false, part.at),
+				)
+			};
+			fields.push(tree.bound(part.name, value, part.at));
+		}
+		let literal = tree.add(Node {
+			kind: LITERAL,
+			at: at,
+			payload: Literal { ty: tree.named("Self", at), fields: tree.list(&fields) },
+		});
+		tail(tree, literal, at)
+	}
+
+	mut method& compared(tree: &mut Tree) -> usize {
+		let at = self.at;
+		if self.pattern {
+			let values = Vec(usize)::new();
+			for i in 0..self.parts.len {
+				let part = self.parts[i];
+				let same = self.variant(tree, "other", &part);
+				if part.ty != NONE {
+					let equal = helper(
+						tree,
+						library(tree, "eq", "equality", part.at),
+						&part,
+						part.at,
+					);
+					same = tree.joined(
+						AND,
+						same,
+						call2(
+							tree,
+							equal,
+							self.payload(tree, "self", &part),
+							self.payload(tree, "other", &part),
+							part.at,
+						),
+						part.at,
+					);
+				}
+				values.push(same);
+			}
+			return self.arms(tree, &values);
+		}
+		let all: usize = NONE;
+		for i in 0..self.parts.len {
+			let part = self.parts[i];
+			if part.ideal {
+				continue;
+			}
+			let equal = helper(tree, library(tree, "eq", "equality", part.at), &part, part.at);
+			let theirs = tree.part(tree.named("other", part.at), part.name, part.at);
+			let same = call2(
+				tree,
+				equal,
+				tree.lent(self.own_part(tree, &part), false, part.at),
+				tree.lent(theirs, false, part.at),
+				part.at,
+			);
+			all = if all == NONE { same } else { tree.joined(AND, all, same, part.at) };
+		}
+		tail(tree, if all == NONE { flagged(tree, true, at) } else { all }, at)
+	}
+
+	mut method& hashed(tree: &mut Tree) -> usize {
+		let at = self.at;
+		if self.pattern {
+			let values = Vec(usize)::new();
+			for i in 0..self.parts.len {
+				let part = self.parts[i];
+				let start = library(tree, "hash", "START", part.at);
+				let hash = call2(
+					tree,
+					library(tree, "hash", "mixed", part.at),
+					start,
+					tree.number(i, part.at),
+					part.at,
+				);
+				if part.ty != NONE {
+					let hashing = helper(
+						tree,
+						library(tree, "hash", "hashing", part.at),
+						&part,
+						part.at,
+					);
+					hash = call2(
+						tree,
+						library(tree, "hash", "mixed", part.at),
+						hash,
+						call1(tree, hashing, self.payload(tree, "self", &part), part.at),
+						part.at,
+					);
+				}
+				values.push(hash);
+			}
+			return self.arms(tree, &values);
+		}
+		let hash = library(tree, "hash", "START", at);
+		for i in 0..self.parts.len {
+			let part = self.parts[i];
+			if part.ideal {
+				continue;
+			}
+			let hashing = helper(tree, library(tree, "hash", "hashing", part.at), &part, part.at);
+			hash = call2(
+				tree,
+				library(tree, "hash", "mixed", part.at),
+				hash,
+				call1(
+					tree,
+					hashing,
+					tree.lent(self.own_part(tree, &part), false, part.at),
+					part.at,
+				),
+				part.at,
+			);
+		}
+		tail(tree, hash, at)
+	}
+
+	mut method& written(tree: &mut Tree) -> usize {
+		let at = self.at;
+		if self.pattern {
+			let values = Vec(usize)::new();
+			for i in 0..self.parts.len {
+				let part = self.parts[i];
+				let payload = if part.ty == NONE {
+					call(
+						tree,
+						step(tree, serde(tree, "data", "Data", part.at), "Unit", part.at),
+						&Vec(usize)::new(),
+						part.at,
+					)
+				} else {
+					let encoder = helper(
+						tree,
+						serde(tree, "serialize", "encoder", part.at),
+						&part,
+						part.at,
+					);
+					call1(tree, encoder, self.payload(tree, "self", &part), part.at)
+				};
+				values.push(
+					call2(
+						tree,
+						step(tree, serde(tree, "data", "Data", part.at), "variant", part.at),
+						text(tree, part.name, part.at),
+						payload,
+						part.at,
+					)
+				);
+			}
+			return self.arms(tree, &values);
+		}
+		let data = call(
+			tree,
+			step(tree, serde(tree, "data", "Data", at), "record", at),
+			&Vec(usize)::new(),
+			at,
+		);
+		for i in 0..self.parts.len {
+			let part = self.parts[i];
+			if part.ideal {
+				continue;
+			}
+			let encoder = helper(
+				tree,
+				serde(tree, "serialize", "encoder", part.at),
+				&part,
+				part.at,
+			);
+			let value = call1(
+				tree,
+				encoder,
+				tree.lent(self.own_part(tree, &part), false, part.at),
+				part.at,
+			);
+			data = call2(
+				tree,
+				tree.part(data, "field", part.at),
+				text(tree, part.name, part.at),
+				value,
+				part.at,
+			);
+		}
+		tail(tree, data, at)
+	}
+
+	/// The decoded `part` in a local of its own, or an early `Err`.
+	mut method& decoded(tree: &mut Tree, part: &Component, statements: &mut Vec(usize)) -> usize {
+		let at = part.at;
+		let held = "decoded {part.name}".leak().as_str();
+		let decoder = helper(tree, serde(tree, "deserialize", "decoder", at), part, at);
+		statements.push(
+			bind(
+				tree,
+				held,
+				call2(tree, decoder, tree.named("from", at), text(tree, part.name, at), at),
+				at,
+			)
+		);
+		let error = tree.add(Node {
+			kind: CALL,
+			at: at,
+			payload: Call {
+				callee: tree.part(tree.named(held, at), "error", at),
+				arguments: Tree::EMPTY,
+			},
+		});
+		statements.push(
+			conditional(
+				tree,
+				tree.joined(IS, tree.named(held, at), tree.named("Err", at), at),
+				only(tree, failed(tree, error, at), at),
+				NONE,
+				at,
+			)
+		);
+		tree.add(Node {
+			kind: CALL,
+			at: at,
+			payload: Call {
+				callee: tree.part(tree.named(held, at), "unwrap", at),
+				arguments: Tree::EMPTY,
+			},
+		})
+	}
+
+	mut method& ok(tree: &mut Tree, value: usize, at: usize) -> usize {
+		call1(tree, step(tree, result_type(tree, at), "Ok", at), value, at)
+	}
+
+	mut method& read(tree: &mut Tree) -> usize {
+		let at = self.at;
+		let statements = Vec(usize)::new();
+		if self.pattern {
+			let tag = tree.add(Node {
+				kind: CALL,
+				at: at,
+				payload: Call {
+					callee: tree.part(tree.named("from", at), "tag", at),
+					arguments: Tree::EMPTY,
+				},
+			});
+			for i in 0..self.parts.len {
+				let part = self.parts[i];
+				let arm = Vec(usize)::new();
+				let payload: usize = if part.ty == NONE {
+					NONE
+				} else {
+					self.decoded(tree, &part, &mut arm)
+				};
+				arm.push(
+					returned(tree, self.ok(tree, self.made(tree, &part, payload), part.at), part.at)
+				);
+				let named = tree.add(Node {
+					kind: CALL,
+					at: part.at,
+					payload: Call {
+						callee: tree.part(tree.named("from", part.at), "tag", part.at),
+						arguments: Tree::EMPTY,
+					},
+				});
+				statements.push(
+					conditional(
+						tree,
+						tree.joined(EQ, named, text(tree, part.name, part.at), part.at),
+						tree.block(&arm, NONE, part.at),
+						NONE,
+						part.at,
+					)
+				);
+			}
+			let unknown = call2(
+				tree,
+				step(tree, serde(tree, "data_error", "DataError", at), "unknown", at),
+				text(tree, self.name, at),
+				tag,
+				at,
+			);
+			let refused = call1(tree, step(tree, result_type(tree, at), "Err", at), unknown, at);
+			return tree.block(&statements, refused, at);
+		}
+		let fields = Vec(usize)::new();
+		for i in 0..self.parts.len {
+			let part = self.parts[i];
+			let value = self.decoded(tree, &part, &mut statements);
+			let local = "self.{part.name}".leak().as_str();
+			statements.push(bind(tree, local, value, part.at));
+			fields.push(tree.bound(part.name, tree.named(local, part.at), part.at));
+		}
+		for i in 0..self.rules.len {
+			let rule = self.rules[i];
+			let broken = call2(
+				tree,
+				step(tree, serde(tree, "data_error", "DataError", rule.at), "broken", rule.at),
+				text(tree, self.name, rule.at),
+				text(tree, rule.name, rule.at),
+				rule.at,
+			);
+			let test = tree.add(Node {
+				kind: UNARY,
+				at: rule.at,
+				payload: Unary { operator: NOT, operand: rule.check.or(NONE) },
+			});
+			statements.push(
+				conditional(
+					tree,
+					test,
+					only(tree, failed(tree, broken, rule.at), rule.at),
+					NONE,
+					rule.at,
+				)
+			);
+		}
+		let literal = tree.add(Node {
+			kind: LITERAL,
+			at: at,
+			payload: Literal { ty: tree.named("Self", at), fields: tree.list(&fields) },
+		});
+		tree.block(&statements, self.ok(tree, literal, at), at)
+	}
+}
+
+/// Whether `name` is a trait `derive(...)` writes.
+fn derivable(name: str) -> bool {
+	name == "Clone"
+		|| name == "Eq"
+		|| name == "Hash"
+		|| name == "Serialize"
+		|| name == "Deserialize"
+}

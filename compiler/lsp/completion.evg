@@ -21,7 +21,8 @@ const MODULE = 9;
 const KEYWORD = 14;
 const CONSTANT_ITEM = 21;
 const STRUCT_ITEM = 22;
-const KEYWORDS = "let fn if else while for in return break continue struct type const use impl method mut ideal where ensures fact prop lemma update with by trustme forall as is infer match pattern true false self Self";
+const KEYWORDS = "let fn if else while for in return break continue struct type const use impl method mut ideal where ensures fact prop lemma update with by trustme forall as is infer match pattern derive true false self Self";
+const DERIVED = "Clone Eq Hash Serialize Deserialize";
 const ROOTS = "core std machine platform";
 
 type Completion = struct {
@@ -53,7 +54,11 @@ impl Completion {
 		if literal != NONE && !is_punct(&tokens, before, ".") && !is_punct(&tokens, before, "::") {
 			completion.fields(literal);
 		}
-		if is_punct(&tokens, before, ".") {
+		if in_derive(&tokens, before) {
+			for name in DERIVED.split(' ') {
+				completion.add_word(name, STRUCT_ITEM, "written by the compiler, field by field");
+			}
+		} else if is_punct(&tokens, before, ".") {
 			completion.after_dot(&tokens, before, at);
 		} else if is_punct(&tokens, before, "::") {
 			completion.after_path(&tokens, before, at);
@@ -392,4 +397,16 @@ fn use_kind(name: str, segments: usize) -> usize {
 		return FUNCTION_ITEM;
 	}
 	if name.len > 1 && name[1] >= 'A' && name[1] <= 'Z' { CONSTANT_ITEM } else { STRUCT_ITEM }
+}
+
+/// Whether the token at `before` is inside a `derive(...)` marker's list of traits.
+fn in_derive(tokens: &Vec(Token), before: usize) -> bool {
+	let at = before;
+	while at < tokens.len && (is_word(tokens, at, "") || is_punct(tokens, at, ",")) {
+		if at == 0 {
+			return false;
+		}
+		at -= 1;
+	}
+	at != 0 && is_punct(tokens, at, "(") && is_word(tokens, at - 1, "derive")
 }

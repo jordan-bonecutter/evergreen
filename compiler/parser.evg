@@ -1,12 +1,17 @@
+use component::Component;
 use declaration::Declaration;
+use derive::Derive;
+use derive::derivable;
 use doc_comment::DocComment;
 use integer::Integer128;
 use marks;
 use marks::Marks;
 use node::*;
 use operator::*;
+use rule::Rule;
 use sources::Sources;
 use symbol::Symbol;
+use std::result::Result;
 use token::*;
 use tree::Tree;
 
@@ -732,7 +737,7 @@ impl Parser {
 		let defaults = Vec(usize)::new();
 		self.generics(&mut names, &mut bounds, &mut defaults);
 		self.expect("=");
-		let value = self.defined();
+		let value = self.defined(name, true);
 		let same = Vec(usize)::new();
 		let clauses = self.at;
 		while self.is("where") {
@@ -1066,12 +1071,10 @@ impl Parser {
 		self.tree.block(&gone, NONE, at)
 	}
 
-	mut method& pattern(at: usize) -> usize {
+	mut method& pattern(at: usize, names: &mut Vec(Token), payloads: &mut Vec(usize)) -> usize {
 		self.at += 1;
 		let open = self.at;
 		self.expect("\{");
-		let names = Vec(Token)::new();
-		let payloads = Vec(usize)::new();
 		while !self.eat("\}") {
 			let first = self.at;
 			names.push(*self.token());
@@ -1517,7 +1520,7 @@ impl Parser {
 			self.at += 1;
 			let word = self.word();
 			self.at += 1;
-			let value = self.defined();
+			let value = self.defined(word.text, false);
 			if self.is("where") {
 				value = self.refined(value, at);
 			}
@@ -1700,17 +1703,258 @@ impl Parser {
 			return Let { name: name, annotation: annotation, value: value, code: code };
 		}
 		self.expect("=");
-		let value = self.defined();
+		let value = self.defined(name, false);
 		self.expect(";");
 		Let { name: name, annotation: annotation, value: value, code: code }
 	}
 
-	mut method& defined() -> usize {
+	mut method& defined(name: str, generic: bool) -> usize {
+		if self.is("derive") && self.ahead_is(1, "(") {
+			return self.derived(name, generic);
+		}
+		self.shaped(&mut Vec(Token)::new(), &mut Vec(usize)::new())
+	}
+
+	mut method& shaped(names: &mut Vec(Token), payloads: &mut Vec(usize)) -> usize {
 		let declares = self.is("pattern")
 			&& self.ahead_is(1, "\{")
 			&& self.ahead(2).kind == WORD
 			&& (self.ahead_is(3, "(") || self.ahead_is(3, ",") || self.ahead_is(3, "\}"));
-		if declares { self.pattern(self.position()) } else { self.expression() }
+		if declares { self.pattern(self.position(), names, payloads) } else { self.expression() }
+	}
+
+	mut method& derived(name: str, generic: bool) -> usize {
+		let at = self.position();
+		self.at += 1;
+		let open = self.at;
+		self.expect("(");
+		let wanted = Vec(str)::new();
+		while !self.eat(")") {
+			let first = self.at;
+			let here = self.position();
+			let word = self.name();
+			if !derivable(word) {
+				self.sources.fail(
+					here,
+					"`derive` writes `Clone`, `Eq`, `Hash`, `Serialize` and `Deserialize`; `{word}` is not one of them",
+				);
+			}
+			if wanted.contains(&word) {
+				self.sources.fail(here, "`{word}` is derived once");
+			}
+			wanted.push(word);
+			self.marks.mark(Marks::ELEMENT, first, self.at, 0);
+			if !self.is(")") {
+				self.expect(",");
+			}
+		}
+		self.marks.mark(Marks::CALL, open, self.at, 0);
+		if wanted.len == 0 || name == "" {
+			self.sources.fail(
+				at,
+				"`derive(...)` names the traits a type definition derives, as in `type Key = derive(Eq, Hash) struct \{ ... \};`",
+			);
+		}
+		let start = self.at;
+		let names = Vec(Token)::new();
+		let payloads = Vec(usize)::new();
+		let value = self.shaped(&mut names, &mut payloads);
+		if self.tree.nodes.try_index(value).unwrap().kind != STRUCT {
+			self.sources.fail(at, "`derive` marks a `struct` or a `pattern`");
+		}
+		let body = Body::of(&self.tree.expect(value, STRUCT));
+		let request = Derive {
+			name: name,
+			generic: generic,
+			pattern: names.len != 0,
+			at: at,
+			parts: Vec(Component)::new(),
+			rules: Vec(Rule)::new(),
+		};
+		if request.pattern {
+			for i in 0..names.len {
+				request.parts.push(Component {
+					name: names[i].text,
+					ty: *payloads.try_index(i).unwrap(),
+					ideal: false,
+					at: names[i].at,
+					read_by: Option(str)::None(),
+				});
+			}
+		} else {
+			self.components(body.fields, &mut request.parts);
+			for i in 0..self.tree.count(body.facts) {
+				request.rules.push(
+					self.rule(self.tree.item(body.facts, i), &mut request.parts, start)
+				);
+			}
+		}
+		if wanted.contains(&"Deserialize") {
+			self.decodable(&request);
+		}
+		for i in 0..wanted.len {
+			self.given(value, &mut request, wanted[i]);
+		}
+		value
+	}
+
+	mut method& components(fields: usize, parts: &mut Vec(Component)) {
+		for i in 0..self.tree.count(fields) {
+			let field = self.tree.expect(self.tree.item(fields, i), BINDING);
+			let bound = Binding::of(&field);
+			let stated = *self.tree.nodes.try_index(bound.value).unwrap();
+			let ideal = stated.kind == UNARY && Unary::of(&stated).operator == ERASED;
+			parts.push(Component {
+				name: bound.name,
+				ty: if ideal { Unary::of(&stated).operand } else { bound.value },
+				ideal: ideal,
+				at: field.at,
+				read_by: Option(str)::None(),
+			});
+		}
+	}
+
+	method& decodable(request: &Derive) {
+		for i in 0..request.parts.len {
+			if request.parts[i].ideal {
+				self.sources.fail(
+					request.parts[i].at,
+					"`derive(Deserialize)` cannot decode the ideal field `{request.parts[i].name}`: it is never stored, so no data holds it. Write `Deserialize` by hand",
+				);
+			}
+		}
+		for i in 0..request.rules.len {
+			let rule = request.rules[i];
+			if rule.check is Err {
+				self.sources.fail(
+					rule.at,
+					"`derive(Deserialize)` checks each fact of `{request.name}` on the decoded fields, and the program cannot check `{rule.name}`: it {rule.check.error()}. Write `Deserialize` by hand",
+				);
+			}
+		}
+	}
+
+	mut method& given(target: usize, request: &mut Derive, wanted: str) {
+		let found = self.tree.expect(target, STRUCT);
+		let body = Body::of(&found);
+		let member = request.member(self.tree, wanted);
+		let before = self.tree.count(body.items);
+		let members = self.with(body.items, member);
+		let traits = body.traits;
+		let subs = self.half(body.only, 1);
+		if !request.generic {
+			let claim = request.claim(self.tree, wanted);
+			traits = self.with(body.traits, claim);
+			members = self.subscoped(members, before, claim, target, &mut subs);
+		}
+		*self.tree.nodes.try_index(target).unwrap() = Node {
+			kind: STRUCT,
+			at: found.at,
+			payload: Body {
+				fields: body.fields,
+				items: members,
+				facts: body.facts,
+				traits: traits,
+				only: if subs == self.half(body.only, 1) {
+					body.only
+				} else {
+					self.both(self.half(body.only, 0), subs)
+				},
+			},
+		};
+	}
+
+	/// The fact `fact` parsed again with each `self.field` read from the local `self.field`,
+	/// as `derive(Deserialize)` checks it before it builds the value; marks what it reads.
+	mut method& rule(fact: usize, parts: &mut Vec(Component), from: usize) -> Rule {
+		let node = self.tree.expect(fact, FACT);
+		let stated = Fact::of(&node);
+		let token = from;
+		while token < self.tokens.len && self.tokens[token].at != node.at {
+			token += 1;
+		}
+		let saved = self.at;
+		let marked = self.marks.items.len;
+		let first = self.tree.nodes.len;
+		self.at = token + 3;
+		let test = self.expression();
+		self.at = saved;
+		self.marks.rewind(marked);
+		let end = self.tree.nodes.len;
+		let why: Option(str) = Option(str)::None();
+		let consumed = Vec(usize)::new();
+		for i in first..end {
+			let found = *self.tree.nodes.try_index(i).unwrap();
+			if found.kind == FIELD {
+				let access = Access::of(&found);
+				let base = *self.tree.nodes.try_index(access.base).unwrap();
+				if base.kind != NAME || Named::of(&base).name != "self" {
+					continue;
+				}
+				consumed.push(access.base);
+				let part = parts.len;
+				for j in 0..parts.len {
+					if parts[j].name == access.name {
+						part = j;
+					}
+				}
+				if part == parts.len {
+					why = Option(str)::Some("calls a member of `self` whole");
+					continue;
+				}
+				if parts.try_index(part).unwrap().ideal {
+					why = Option(str)::Some("reads an ideal field, which is never stored");
+					continue;
+				}
+				if parts.try_index(part).unwrap().read_by is None {
+					parts.try_index(part).unwrap().read_by = Option(str)::Some(stated.name);
+				}
+				let local = "self.{access.name}".leak().as_str();
+				*self.tree.nodes.try_index(i).unwrap() = Node {
+					kind: NAME,
+					at: found.at,
+					payload: Named { name: local, code: Symbol::of(local).code },
+				};
+			} else if found.kind == FORALL {
+				why = Option(str)::Some("speaks of every item, with `forall`");
+			} else if found.kind == NAME && proof_only(Named::of(&found).name) {
+				why = Option(str)::Some("asks what only a proof can, such as `typeof` or `old`");
+			} else if found.kind == BINARY && Binary::of(&found).operator == IMPLIES {
+				let joined = Binary::of(&found);
+				let unless = self.tree.add(Node {
+					kind: UNARY,
+					at: found.at,
+					payload: Unary { operator: NOT, operand: joined.left },
+				});
+				*self.tree.nodes.try_index(i).unwrap() = Node {
+					kind: BINARY,
+					at: found.at,
+					payload: Binary { operator: OR, left: unless, right: joined.right },
+				};
+			} else if found.kind == BINARY && Binary::of(&found).operator == IFF {
+				let joined = Binary::of(&found);
+				*self.tree.nodes.try_index(i).unwrap() = Node {
+					kind: BINARY,
+					at: found.at,
+					payload: Binary { operator: EQ, left: joined.left, right: joined.right },
+				};
+			}
+		}
+		for i in first..end {
+			let found = *self.tree.nodes.try_index(i).unwrap();
+			if found.kind == NAME && Named::of(&found).name == "self" && !consumed.contains(&i) {
+				why = Option(str)::Some("reads `self` whole");
+			}
+		}
+		Rule {
+			name: stated.name,
+			at: node.at,
+			check: if why is Some {
+				Result<usize, str>::Err(why.unwrap())
+			} else {
+				Result<usize, str>::Ok(test)
+			},
+		}
 	}
 
 	mut method& function(ideal: bool, receiver: usize, at: usize) -> usize {
@@ -2917,4 +3161,13 @@ fn follows_arguments(symbol: Symbol) -> bool {
 		|| symbol == "by"
 		|| symbol == "as"
 		|| symbol == "for"
+}
+
+fn proof_only(name: str) -> bool {
+	name == "typeof"
+		|| name == "old"
+		|| name == "plane"
+		|| name == "exists"
+		|| name == "consistent"
+		|| name == "inconsistent"
 }
