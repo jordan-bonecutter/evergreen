@@ -1338,7 +1338,7 @@ Believed and not checked by anything:
 - `std::alloc` takes the number `reserve` returns for the address of that
   many fresh bytes, in `carve`; its other claims are listed in
   `doc/ALLOCATORS.md`.
-- `Global::keep` (`std/alloc.evg`): the global allocator never frees what
+- `Global::keep` (`std/alloc/alloc.evg`): the global allocator never frees what
   a `Leaked<u8>` owns, so the `StaticStr` it returns borrows nothing. That
   the owner came from `Global` is not checked (`doc/ALLOCATORS.md`).
 - The stack arguments of a door (`platform::stack::stack_argument`) are raw:

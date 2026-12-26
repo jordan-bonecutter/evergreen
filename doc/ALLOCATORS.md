@@ -44,7 +44,7 @@ Jordan's ruling since: the defaulted parameter goes last, `Vec<T, A = Global>`.
 
 ## The trait
 
-`std/alloc.evg`:
+`std/alloc/alloc.evg`:
 
 ```evg
 trait Allocator {
@@ -72,7 +72,7 @@ self.bytes))`. It has no `drop`, so a block that is not passed on is refused
 - `free` takes a block back.
 
 It works in bytes, so the trait has no generic method. `resize(T, A)` and
-`free<T, A>` in `std/alloc.evg` are the typed layer `Vec` calls. `free`
+`free<T, A>` in `std/alloc/alloc.evg` are the typed layer `Vec` calls. `free`
 and `Box` are proven casts of owned memory
 (`doc/LOGIC.md`, "Owned memory"); `resize` is `by {trustme}`.
 
