@@ -38,7 +38,9 @@ and variables on its `# inputs:` line. A folder counts as the names of its
 `.evg` files with no line starting `fn main(`, which must agree with
 `packages.evg`'s `defines_main`. Only passes are remembered, in `tests/`
 under the proof cache's root (`EVG_CACHE`, `XDG_CACHE_HOME/evg` or
-`~/.cache/evg`), written by rename and shared by worktrees. A check script
+`~/.cache/evg`), each manifest written by rename and each pass an empty
+file, so lanes and worktrees share them safely. A folder's listing is checked
+again only after some step has run. A check script
 with no `# inputs:` line always runs: `audio`, `wayland`, `x11`, `os`,
 `tls`, `android_jni` and `ml_dsa` depend on the machine, the network or
 fresh random input. Not seen: a file a program reads as it runs that no

@@ -12,9 +12,6 @@ commit=$(git diff --quiet 2>/dev/null && git diff --cached --quiet 2>/dev/null &
 ./seed/target/release/seed compiler/main.evg --stamp $commit -o build/stage1
 rm -f build/*.proofs build/aarch64/*.proofs
 ./build/stage1 compiler/main.evg --stamp $commit -o build/stage2
-./build/stage2 compiler/main.evg --stamp $commit --check -o build/stage3
-cmp build/stage2 build/stage3
-echo "fixed point"
 source tests/cache.sh
 cache_setup "$all" build/stage2
 timed=(editor/test examples/async_http/check.sh examples/async_fetch/check.sh)
@@ -96,6 +93,11 @@ drain() {
 }
 trap 'for each in $(jobs -p); do quell "$each"; done' EXIT
 trap 'exit 143' TERM INT
+fixed() {
+	./build/stage2 compiler/main.evg --stamp $1 --check -o build/stage3
+	cmp build/stage2 build/stage3
+	echo "fixed point"
+}
 suite() {
 	EVG=build/stage2 bash "$@"
 }
@@ -195,6 +197,7 @@ for flag in avx2 bmi1 bmi2 fma movbe abm f16c; do
 done
 mkdir -p build/aarch64
 arm=$(command -v qemu-aarch64 || command -v qemu-aarch64-static || true)
+lane fixed "$commit"
 shards 2 suite tests/proofs.sh
 shards 2 suite tests/run.sh
 lane arm_tests "$arm"
