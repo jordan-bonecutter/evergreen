@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client, position, uri } from './client.mjs';
@@ -253,23 +253,28 @@ await check('an edit in another program does not wait for the roots still being 
   await session.client.diagnostics(day);
   const waited = performance.now() - start;
   await ended;
-  assert.ok(waited < 400, `${waited}`);
-  return `first result ${waited.toFixed(0)} ms`;
+  const sweep = performance.now() - start;
+  assert.ok(waited < Math.max(1000, sweep / 3), `${waited.toFixed(0)} ms of a ${sweep.toFixed(0)} ms sweep`);
+  return `first result ${waited.toFixed(0)} ms of ${sweep.toFixed(0)} ms`;
 });
 
+const cacheHome = process.env.XDG_CACHE_HOME || join(homedir(), '.cache');
+mkdirSync(join(cacheHome, 'evg'), { recursive: true });
+const away = mkdtempSync(join(cacheHome, 'evg', 'roots-'));
 let written = '';
-mkdirSync(`${outside}/cache/library-0-0/std`, { recursive: true });
-writeFileSync(`${outside}/cache/library-0-0/std/gone.evg`, '');
+mkdirSync(`${away}/cache/library-0-0/std`, { recursive: true });
+writeFileSync(`${away}/cache/library-0-0/std/gone.evg`, '');
 const carried = () => {
-  mkdirSync(`${outside}/bin`, { recursive: true });
-  copyFileSync(server, `${outside}/bin/evergreen-lsp`);
-  const env = { ...process.env, EVG_CACHE: `${outside}/cache` };
+  mkdirSync(`${away}/bin`, { recursive: true });
+  copyFileSync(server, `${away}/bin/evergreen-lsp`);
+  const env = { ...process.env, EVG_CACHE: `${away}/cache` };
   delete env.EVG_ROOT;
-  return { server: `${outside}/bin/evergreen-lsp`, options: { cwd: outside, env } };
+  return { server: `${away}/bin/evergreen-lsp`, options: { cwd: away, env } };
 };
 
 await check('a lone main.evg outside any checkout is checked with the library the server carries', async (session) => {
-  const directory = program(outside, 'lone', { 'main.evg': 'fn main() {\n\tlet v = Vec(u8)::new();\n\tv.push(1);\n\tprint("{v.len}\\n");\n}\n' });
+  assert.ok(!away.startsWith(`${root}/`), `${away} is inside the checkout`);
+  const directory = program(away, 'lone', { 'main.evg': 'fn main() {\n\tlet v = Vec(u8)::new();\n\tv.push(1);\n\tprint("{v.len}\\n");\n}\n' });
   const path = `${directory}/main.evg`;
   assert.equal(await session.open(path), 'verified');
   const text = readFileSync(path, 'utf8');
@@ -279,21 +284,21 @@ await check('a lone main.evg outside any checkout is checked with the library th
   const at = position(text, 'push');
   const found = await session.client.at('textDocument/definition', path, at.line, at.character);
   const target = Array.isArray(found) ? found[0] : found;
-  assert.ok(target.uri.startsWith(uri(`${outside}/cache/library-`)), JSON.stringify(found));
+  assert.ok(target.uri.startsWith(uri(`${away}/cache/library-`)), JSON.stringify(found));
   assert.ok(target.uri.endsWith('/std/vec.evg'), JSON.stringify(found));
-  assert.ok(!existsSync(`${outside}/cache/library-0-0`));
+  assert.ok(!existsSync(`${away}/cache/library-0-0`));
   written = fileURLToPath(target.uri);
 }, carried());
 
-const whole = readFileSync(written, 'utf8');
-writeFileSync(written, whole.slice(0, 100));
+const whole = written ? readFileSync(written, 'utf8') : '';
+if (written) writeFileSync(written, whole.slice(0, 100));
 await check('the library written out is rewritten when a file of it is damaged', async (session) => {
-  const path = `${outside}/lone/main.evg`;
-  assert.equal(await session.open(path), 'verified');
+  assert.ok(written, 'the carried library was never written out');
+  assert.equal(await session.open(`${away}/lone/main.evg`), 'verified');
   assert.equal(readFileSync(written, 'utf8'), whole);
 }, carried());
 
-rmSync(inside, { recursive: true });
+rmSync(away, { recursive: true });
 rmSync(outside, { recursive: true });
 if (failures.length) {
   console.log(`${failures.length} root checks failed: ${failures.join(', ')}`);

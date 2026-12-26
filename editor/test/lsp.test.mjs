@@ -244,6 +244,85 @@ await check('patterns, match, ranges, ideal fields and conversions', async () =>
   client.change(syntax, text);
   const field = await request(client, 'textDocument/hover', syntax, text, 'exact: Integer', 2);
   assert.match(field.contents.value, /ideal exact: Integer/);
+  const marked = text.replace('derive(Clone, Eq, Hash)', 'derive(Clone, Ha');
+  client.change(syntax, marked);
+  const d = at(marked, 'derive(Clone, Ha', 16);
+  const derived = await client.at('textDocument/completion', syntax, d.line, d.character);
+  assert.deepEqual(derived.items.map((item) => item.label), ['Hash'], JSON.stringify(derived.items));
+  client.change(syntax, text);
+});
+
+await check('a renamed import leads to the item, and renaming it renames only the local name', async () => {
+  const renamed = `${here}/renamed/main.evg`;
+  const text = readFileSync(renamed, 'utf8');
+  const done = client.checked();
+  client.open(renamed, text);
+  assert.equal(await done, 'verified');
+  const image = `${root}/std/image/image.evg`;
+  const found = await request(client, 'textDocument/definition', renamed, text, 'Bitmap::new', 2);
+  assert.equal(found[0].uri, uri(image));
+  assert.equal(found[0].range.start.line, at(readFileSync(image, 'utf8'), 'type Image').line);
+  const hover = await request(client, 'textDocument/hover', renamed, text, '&Bitmap', 2);
+  assert.match(hover.contents.value, /type Image = struct/);
+  assert.match(hover.contents.value, /imported here as `Bitmap`/);
+  const edit = await request(client, 'textDocument/rename', renamed, text, '&Bitmap', 2, { newName: 'Picture' });
+  assert.deepEqual(Object.keys(edit.changes), [uri(renamed)]);
+  assert.deepEqual(edit.changes[uri(renamed)].map((e) => e.range.start.line), [1, 3, 8]);
+  const typed = text.replace('\tif made', '\tlet other = Bit\n\tif made');
+  client.change(renamed, typed);
+  const p = at(typed, 'Bit\n', 3);
+  const completion = await client.at('textDocument/completion', renamed, p.line, p.character);
+  const names = completion.items.map((item) => item.label);
+  assert.ok(names.includes('Bitmap') && !names.includes('Image'), names.join(' '));
+  client.change(renamed, text);
+});
+
+await check('a module named as a type is an error, and definition and hover go to the module', async () => {
+  const modules = `${here}/modules/main.evg`;
+  const text = readFileSync(modules, 'utf8');
+  const waiting = settled(client, modules, (d) => d.length === 1);
+  client.open(modules, text);
+  const diagnostics = await waiting;
+  assert.match(diagnostics[0].message, /^`time` is a module, not a type; name one of its types, such as `time::\w+`$/);
+  assert.equal(diagnostics[0].range.start.line, at(text, 'timestamp: time').line);
+  const directory = `${root}/std/time/`;
+  const used = await request(client, 'textDocument/definition', modules, text, 'std::time;', 6);
+  assert.equal(used.length, 1);
+  assert.ok(used[0].uri.startsWith(uri(directory)), used[0].uri);
+  assert.equal(used[0].range.start.line, 0);
+  const typed = await request(client, 'textDocument/definition', modules, text, 'timestamp: time', 12);
+  assert.deepEqual(typed, used);
+  const file = await request(client, 'textDocument/definition', modules, text, 'std::time::zoned', 12);
+  assert.equal(file[0].uri, uri(`${directory}zoned.evg`));
+  const zoned = await request(client, 'textDocument/definition', modules, text, 'zoned::Zoned', 2);
+  assert.deepEqual(zoned, file);
+  const member = await request(client, 'textDocument/definition', modules, text, 'zoned::Zoned', 8);
+  assert.equal(member[0].uri, uri(`${directory}zoned.evg`));
+  assert.equal(member[0].range.start.line, at(readFileSync(`${directory}zoned.evg`, 'utf8'), 'type Zoned').line);
+  const hover = await request(client, 'textDocument/hover', modules, text, 'std::time;', 6);
+  assert.match(hover.contents.value, /module `time`, the directory `.*std\/time`/);
+  assert.equal(await request(client, 'textDocument/rename', modules, text, 'std::time;', 6, { newName: 'clock' }), null);
+  const listing = text.replace('fn main() {}', 'fn main() {\n\tlet stamp = time::Zo\n}');
+  client.change(modules, listing);
+  const p = at(listing, 'time::Zo', 8);
+  const completion = await client.at('textDocument/completion', modules, p.line, p.character);
+  assert.ok(completion.items.some((item) => item.label === 'Zoned'), JSON.stringify(completion.items.map((i) => i.label)));
+  client.change(modules, text);
+});
+
+await check('hover lists the long facts after the short ones: item facts, then what a slot holds', async () => {
+  const facts = `${here}/facts/main.evg`;
+  const text = readFileSync(facts, 'utf8');
+  const done = client.checked();
+  client.open(facts, text);
+  assert.equal(await done, 'verified');
+  const inside = await request(client, 'textDocument/hover', facts, text, 'sum += 1', 1);
+  const known = inside.contents.value.split('known here:\n')[1];
+  const forall = known.indexOf('- `forall(i: Integer) where 0 <= i && i < v.len { v[i] < 10 }`');
+  assert.ok(forall > 0, known);
+  assert.ok(known.indexOf('v.len') < forall, known);
+  const held = await request(client, 'textDocument/hover', facts, text, 'let shown', 5);
+  assert.match(held.contents.value, /- `held holds a \w+`/);
 });
 
 await check('diagnostics follow unsaved edits', async () => {

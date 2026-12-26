@@ -1,0 +1,132 @@
+use std::json::serde::decode;
+use std::json::serde::encode;
+use std::serde::data::Data;
+
+type Range = derive(Clone, Eq, Hash, Serialize, Deserialize) struct {
+	low: u8;
+	high: u8;
+	label: String;
+} where {
+	fact ordered = self.low <= self.high;
+	fact some = self.low == 0 => self.high != 0;
+};
+
+type Shape = derive(Clone, Eq, Hash, Serialize, Deserialize) pattern {
+	Circle(u32),
+	Span(Range),
+	Flag(bool),
+	Empty,
+};
+
+type Drawing = derive(Clone, Eq, Serialize, Deserialize) struct {
+	title: String;
+	first: Shape;
+	second: Shape;
+	scale: f64;
+	offset: i16;
+};
+
+type Pair<T> = derive(Clone, Eq, Hash, Serialize, Deserialize) struct {
+	left: T;
+	right: T;
+};
+
+type Measured = derive(Clone, Eq, Hash, Serialize) struct {
+	raw: u64;
+	ideal exact: Integer;
+} where {
+	fact close = self.raw <= self.exact;
+};
+
+fn range(low: u8, high: u8, label: str) -> Range where low <= high && low != 0 {
+	Range { low: low, high: high, label: "{label}" }
+}
+
+fn decoded(text: str) {
+	let data = decode(text);
+	if data is Err {
+		print("not JSON: {data.error()}\n");
+		return;
+	}
+	let drawing = Drawing::deserialize(&data.unwrap());
+	if drawing is Err {
+		print("refused: {drawing.error()}\n");
+		return;
+	}
+	print("decoded {encode(&drawing.unwrap().serialize())}\n");
+}
+
+fn main() {
+	let a = range(1, 3, "a");
+	let b = a.clone();
+	b.label.push('!');
+	print(
+		"clone: {a == a.clone()} {a == b} {a.hash() == a.clone().hash()} {a.hash() == b.hash()}\n"
+	);
+	print("hash: {range(1, 3, "a").hash()} {Shape::Empty().hash()} {Shape::Circle(1).hash()}\n");
+	let shapes = Vec<Shape>::new();
+	shapes.push(Shape::Circle(2));
+	shapes.push(Shape::Span(a.clone()));
+	shapes.push(Shape::Flag(true));
+	shapes.push(Shape::Empty());
+	for i in 0..shapes.len {
+		let shape = shapes[i].clone();
+		let same: usize = 0;
+		for j in 0..shapes.len {
+			if shapes[j] == shape {
+				same += 1;
+			}
+		}
+		print(
+			"{encode(&shape.serialize())} equals {same}, hash kept {shape.hash() == shapes[i].hash()}\n"
+		);
+	}
+	print("Circle(2) == Circle(3): {Shape::Circle(2) == Shape::Circle(3)}\n");
+	let drawing = Drawing {
+		title: "plan",
+		first: Shape::Span(a.clone()),
+		second: Shape::Circle(9),
+		scale: 1.5,
+		offset: -4,
+	};
+	let text = encode(&drawing.serialize());
+	print("{text}\n");
+	let back = Drawing::deserialize(&decode(text.as_str()).or_panic()).or_panic();
+	print(
+		"round trip: {back == drawing} {back.first.hash() == drawing.first.hash()} {back.clone() == drawing}\n"
+	);
+	decoded(
+		"\{\"title\":\"t\",\"first\":\{\"Span\":\{\"low\":7,\"high\":3,\"label\":\"x\"}},\"second\":\{\"Empty\":null},\"scale\":0,\"offset\":0}"
+	);
+	decoded(
+		"\{\"title\":\"t\",\"first\":\{\"Span\":\{\"low\":0,\"high\":0,\"label\":\"z\"}},\"second\":\{\"Empty\":null},\"scale\":0,\"offset\":0}"
+	);
+	decoded(
+		"\{\"title\":\"t\",\"first\":\{\"Hexagon\":6},\"second\":\{\"Empty\":null},\"scale\":0,\"offset\":0}"
+	);
+	decoded(
+		"\{\"title\":\"t\",\"first\":\{\"Circle\":-6},\"second\":\{\"Empty\":null},\"scale\":0,\"offset\":0}"
+	);
+	decoded(
+		"\{\"title\":\"t\",\"first\":\{\"Flag\":true},\"second\":\{\"Empty\":null},\"scale\":2}"
+	);
+	decoded(
+		"\{\"title\":\"t\",\"first\":\{\"Flag\":false},\"second\":\{\"Circle\":4294967295},\"scale\":2,\"offset\":-32768}"
+	);
+	decoded(
+		"\{\"title\":\"t\",\"first\":\{\"Flag\":false},\"second\":\{\"Empty\":null},\"scale\":2,\"offset\":40000}"
+	);
+	decoded("[1, 2]");
+	let pair = Pair<u16> { left: 1, right: 2 };
+	let words = Pair<String> { left: "x", right: "y" };
+	print(
+		"generic: {pair == pair.clone()} {pair == Pair<u16> { left: 2, right: 1 }} {encode(&words.clone().serialize())}\n"
+	);
+	let decoded_pair = Pair<u16>::deserialize(&decode("\{\"left\":5,\"right\":6}").or_panic());
+	print("generic decoded: {decoded_pair.or_panic() == Pair<u16> { left: 5, right: 6 }}\n");
+	let measured = Measured { raw: 3, exact: 4 };
+	print(
+		"ideal: {measured == measured.clone()} {measured.hash() == Measured { raw: 3, exact: 5 }.hash()} {encode(&measured.serialize())}\n"
+	);
+	print("data: {encode(&Data::Bytes(Vec<u8>::new().with(1).with(255)))}\n");
+}

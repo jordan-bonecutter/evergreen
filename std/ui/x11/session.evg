@@ -4,7 +4,11 @@ use std::result::Result;
 use std::time::duration::Nanoseconds;
 use std::time::instant::Instant;
 use std::ui::app::App;
+use std::ui::colour::Colour;
+use std::ui::native::rect::Rect;
 use std::ui::native::software::render;
+use std::ui::native::software::span;
+use std::ui::native::software::wipe;
 use std::ui::native::stage::Stage;
 use std::ui::x11::keys::Keys;
 use std::x11::clipboard::Clipboard;
@@ -16,7 +20,7 @@ use std::x11::pointer::Pointer;
 use std::x11::request::Request;
 use std::x11::selection_request::SelectionRequest;
 use std::x11::shm::Shm;
-use std::x11::shm::painted;
+use std::x11::shm::painted_within;
 use std::x11::window::Window;
 
 const PERIOD = 16666667;
@@ -25,7 +29,7 @@ const CONTROL: u16 = 0x4;
 const MOUSE = 0;
 const MOST_SIDE: usize = 8192;
 
-type Session<M: Copy, A: App<M>> = struct {
+type Session<M: Clone, A: App<M>> = struct {
 	stage: Stage<M, A>;
 	connection: Connection;
 	window: Window;
@@ -76,12 +80,12 @@ impl<M, A> Session<M, A> {
 			connection: connection,
 			window: window,
 			clipboard: clipboard,
-			shm: Option<Shm>::None(),
+			shm: Option::None(),
 			image: blank(width, height),
 			pixels: String::new(),
 			keys: keys,
 			scale: scale,
-			due: Option<Instant>::None(),
+			due: Option::None(),
 			last: Instant::now(),
 			presenting: false,
 			exposed: false,
@@ -96,10 +100,10 @@ impl<M, A> Session<M, A> {
 			wake = timer;
 		}
 		if wake is None {
-			return Option<Nanoseconds>::None();
+			return Option::None();
 		}
 		let left = wake.unwrap() - now;
-		Option<Nanoseconds>::Some(if left.count < 0 { Nanoseconds { count: 0 } } else { left })
+		Option::Some(if left.count < 0 { Nanoseconds { count: 0 } } else { left })
 	}
 
 	mut method& want() {
@@ -108,7 +112,7 @@ impl<M, A> Session<M, A> {
 		}
 		let now = Instant::now();
 		let next = self.last + period();
-		self.due = Option<Instant>::Some(if next < now { now } else { next });
+		self.due = Option::Some(if next < now { now } else { next });
 	}
 
 	mut method& heard() -> Result<(), String> {
@@ -135,7 +139,7 @@ impl<M, A> Session<M, A> {
 				print("X error {failure.code} on request {failure.major}.{failure.minor}\n");
 				if self.shm is Some && failure.major == self.shm.get().opcode {
 					print("MIT-SHM refused; sending pixels with PutImage\n");
-					self.shm = Option<Shm>::None();
+					self.shm = Option::None();
 					self.presenting = false;
 					self.exposed = true;
 					self.want();
@@ -265,7 +269,7 @@ impl<M, A> Session<M, A> {
 			return Result<(), String>::Ok(());
 		}
 		let due = self.due.unwrap();
-		self.due = Option<Instant>::None();
+		self.due = Option::None();
 		self.last = due;
 		self.stage.answer(self.stage.gestures.frame());
 		self.stage.tick(now);
@@ -277,13 +281,18 @@ impl<M, A> Session<M, A> {
 	}
 
 	mut method& draw() -> Result<(), String> {
-		let changed = self.stage.frame(self.image.width, self.image.height, self.scale);
-		if !changed && !self.exposed {
+		let area = self.stage.repaint(self.image.width, self.image.height, self.scale);
+		if area is None && !self.exposed {
 			return Result<(), String>::Ok(());
 		}
-		self.exposed = false;
-		if changed {
-			cleared(&mut self.image);
+		let whole = Rect {
+			x: 0.0,
+			y: 0.0,
+			width: self.image.width.into_f32(),
+			height: self.image.height.into_f32(),
+		};
+		if area is Some {
+			wipe(&mut self.image, area.unwrap(), Colour::BLACK);
 			render(
 				&mut self.image,
 				&self.stage.batch,
@@ -291,19 +300,34 @@ impl<M, A> Session<M, A> {
 				&self.stage.list.pictures,
 			);
 		}
+		let sent = if self.exposed || area is None { whole } else { area.unwrap() };
+		self.exposed = false;
 		if self.image.width == 0 || self.image.height == 0 {
 			return Result<(), String>::Ok(());
 		}
 		let visual = self.connection.setup.screen.visual;
 		if self.shm is Some {
-			painted(&self.image, &mut self.shm.get().memory, &visual);
+			let (left, right) = span(sent.x, sent.right(), self.image.width);
+			let (top, bottom) = span(sent.y, sent.bottom(), self.image.height);
+			painted_within(
+				&self.image,
+				&mut self.shm.get().memory,
+				&visual,
+				(left, top, right, bottom),
+			);
 			let put = self.shm
 				.get()
-				.put(
+				.put_within(
 					&mut self.connection,
 					&self.window,
 					self.image.width.into_u16_trunc(),
 					self.image.height.into_u16_trunc(),
+					(
+						left.into_u16_trunc(),
+						top.into_u16_trunc(),
+						(right - left).into_u16_trunc(),
+						(bottom - top).into_u16_trunc(),
+					),
 				);
 			if put is Err {
 				return Result<(), String>::Err(put.error());

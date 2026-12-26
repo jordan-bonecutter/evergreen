@@ -1,0 +1,128 @@
+use std::box::Box;
+use std::serde::entry::Entry;
+use std::serde::field::Field;
+use std::serde::tagged::Tagged;
+
+/// The data model `Serialize` writes and `Deserialize` reads, which a format such as
+/// `std::json` turns into bytes and back. A value is written out whole as a tree, so it
+/// allocates; that is the simple correct form while a trait member cannot be generic over a
+/// streaming writer.
+type Data = pattern {
+	Unit,
+	Bool(bool),
+	Unsigned(u64),
+	Signed(i64),
+	Float(f64),
+	Text(String),
+	Bytes(Vec<u8>),
+	Sequence(Vec<Data>),
+	Map(Vec<Entry>),
+	Struct(Vec<Field>),
+	Variant(Tagged),
+};
+
+impl Data {
+	/// A struct with no fields yet.
+	fn record() -> Self ensures result is Struct {
+		Self::Struct(Vec<Field>::new())
+	}
+
+	/// This struct with the field `name` added.
+	method field(name: str, value: Data) -> Self where self is Struct ensures result is Struct {
+		let fields = self as Struct;
+		fields.push(Field { name: "{name}", value: value });
+		Self::Struct(fields)
+	}
+
+	/// The variant `name` holding `value`.
+	fn variant(name: str, value: Data) -> Self {
+		Self::Variant(Tagged { name: "{name}", value: Box<Data>::new(value) })
+	}
+
+	/// What is held under `name`: a struct's field, or the payload of the variant `name`.
+	method& get(name: str) -> Option(&Data) {
+		if self is Struct {
+			let fields = &self as Struct;
+			for at in 0..fields.len {
+				if fields[at].name.as_str() == name {
+					return Option(&Data)::Some(&fields[at].value);
+				}
+			}
+		} else if self is Variant {
+			let tagged = &self as Variant;
+			if tagged.name.as_str() == name {
+				return Option(&Data)::Some(tagged.value.get());
+			}
+		}
+		Option(&Data)::None()
+	}
+
+	/// The name of the variant held: a `Variant`'s, or that of a struct's one field, as a
+	/// self-describing format such as JSON writes a variant; empty for anything else.
+	method& tag() -> str {
+		if self is Variant {
+			return (&self as Variant).name.as_str();
+		}
+		if self is Struct {
+			let fields = &self as Struct;
+			if fields.len == 1 {
+				return fields[0].name.as_str();
+			}
+		}
+		""
+	}
+
+	/// The number held, when it is whole and from 0 to `u64::MAX`.
+	method& as_u64() -> Option(u64) {
+		if self is Unsigned {
+			return Option(u64)::Some(*(&self as Unsigned));
+		}
+		if self is Signed {
+			let number = *(&self as Signed);
+			if number >= 0 {
+				return Option(u64)::Some(number.into_u64());
+			}
+		}
+		Option(u64)::None()
+	}
+
+	/// The number held, when it is whole and fits an `i64`.
+	method& as_i64() -> Option(i64) {
+		if self is Signed {
+			return Option(i64)::Some(*(&self as Signed));
+		}
+		if self is Unsigned {
+			let number = *(&self as Unsigned);
+			if number <= 0x7FFFFFFFFFFFFFFF {
+				return Option(i64)::Some(number.into_i64());
+			}
+		}
+		Option(i64)::None()
+	}
+
+	/// The number held, as the nearest `f64`.
+	method& as_f64() -> Option(f64) {
+		match self {
+			Float(number) => Option(f64)::Some(*number),
+			Unsigned(number) => Option(f64)::Some((*number).into_f64()),
+			Signed(number) => Option(f64)::Some((*number).into_f64()),
+			_ => Option(f64)::None(),
+		}
+	}
+
+	/// The flag held.
+	method& as_bool() -> Option(bool) {
+		if self is Bool {
+			return Option(bool)::Some(*(&self as Bool));
+		}
+		Option(bool)::None()
+	}
+
+	/// The text held.
+	method& as_str() -> Option(str) {
+		if self is Text {
+			return Option(str)::Some((&self as Text).as_str());
+		}
+		Option(str)::None()
+	}
+}

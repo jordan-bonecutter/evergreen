@@ -1,0 +1,77 @@
+use body::Body;
+use message::Message;
+use std::download::download::Download;
+use std::rc::Rc;
+use std::ui::app::App;
+use std::ui::colour::Colour;
+use std::ui::event::Event;
+use std::ui::face::Face;
+use std::ui::line::Line;
+use std::ui::node::Node;
+use std::ui::paint::Paint;
+use std::ui::text_style::TextStyle;
+use std::ui::web::outside::Outside;
+
+const URL = "../../examples/ui_native/LiberationSans-Regular.ttf";
+
+type Page = Node<Message>;
+
+type Reader = struct {
+	asked: bool;
+	body: Option<Rc(String)>;
+	opened: usize;
+};
+
+fn label(text: String) -> Page {
+	Page::text(
+		text,
+		TextStyle { face: Face::PLATFORM, size: 16.0, colour: Colour::BLACK, tracking: 0.0 },
+	)
+		.height(20.0)
+		.width(200.0)
+}
+
+impl App<Message> for Reader {
+	mut method& update(message: Message, event: &Event) {
+		match message {
+			Arrived(body) => {
+				print("arrived: {body.get().len()} bytes, held {body.payload.count} times\n");
+				self.body = Option<Rc(String)>::Some(body);
+			}
+			Failed => {
+				print("the download failed\n");
+			}
+			Open(body) => {
+				self.opened += 1;
+				let same = self.body is Some && body.same(self.body.get());
+				print(
+					"open {self.opened}: {body.get().len()} bytes, the same string {same}, held {body.payload.count} times\n"
+				);
+			}
+		}
+	}
+
+	method& view() -> Page {
+		if self.body is None {
+			return label("downloading");
+		}
+		let body = self.body.get();
+		Page::column(
+			Line::start(0.0),
+			Vec<Page>::new()
+				.with(label("first").on_click(Message::Open(body.clone())))
+				.with(label("second").on_click(Message::Open(body.clone())))
+				.with(label("third").on_click(Message::Open(body.clone()))),
+		).background(Paint::Solid(Colour::WHITE))
+	}
+}
+
+impl Outside<Body> for Reader {
+	mut method& work() -> Option(Body) {
+		if self.asked {
+			return Option(Body)::None();
+		}
+		self.asked = true;
+		Option(Body)::Some(Body { download: Download::start(URL), seen: 0 })
+	}
+}

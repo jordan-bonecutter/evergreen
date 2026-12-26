@@ -1,0 +1,67 @@
+use evaluator::Evaluator;
+use node::CONST;
+use node::Let;
+use path::name;
+use value::Value;
+
+fn module_hint(evaluator: &mut Evaluator, value: Value, wanted: str) -> Option(String) {
+	if value.kind != Value::MODULE && value.kind != Value::DIRECTORY {
+		return Option(String)::None();
+	}
+	let called = module_name(evaluator, value);
+	let example = if value.kind == Value::MODULE {
+		type_in(evaluator, value.id())
+	} else {
+		type_in_directory(evaluator, value.path())
+	};
+	let kinds = if wanted == "type" { "types" } else { "items" };
+	let start = "`{called}` is a module, not a {wanted}; name one of its {kinds}";
+	if example.is_none() {
+		return Option(String)::Some(start);
+	}
+	Option(String)::Some("{start.as_str()}, such as `{called}::{example.unwrap()}`")
+}
+
+fn module_name(evaluator: &Evaluator, value: Value) -> str {
+	if value.kind == Value::DIRECTORY {
+		return name(value.path());
+	}
+	let path = evaluator.packages.paths.get(&value.id());
+	if path.is_none() {
+		return "_";
+	}
+	let file = name(*path.unwrap());
+	file.slice(0, if file.ends_with(".evg") { file.len - 4 } else { file.len })
+}
+
+fn type_in_directory(evaluator: &mut Evaluator, directory: str) -> Option(str) {
+	let files = evaluator.package_files(evaluator.roots.package_home(directory));
+	for i in 0..files.len {
+		let found = type_in(evaluator, evaluator.unused(files[i], 0));
+		if found.is_some() {
+			return found;
+		}
+	}
+	Option(str)::None()
+}
+
+fn type_in(evaluator: &Evaluator, scope: usize) -> Option(str) {
+	let list = evaluator.scopes.tables
+		.try_index(evaluator.scopes.all.try_index(scope).unwrap().table)
+		.unwrap().list;
+	for i in 0..evaluator.tree.count(list) {
+		let node = *evaluator.tree.nodes.try_index(evaluator.tree.item(list, i)).unwrap();
+		if node.kind == CONST {
+			let called = Let::of(&node).name;
+			if called.len > 1
+				&& called[0] >= 'A'
+				&& called[0] <= 'Z'
+				&& called[1] >= 'a'
+				&& called[1] <= 'z'
+			{
+				return Option(str)::Some(called);
+			}
+		}
+	}
+	Option(str)::None()
+}

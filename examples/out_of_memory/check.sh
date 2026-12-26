@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# inputs: examples/out_of_memory/**
 set -u
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 compiler=${1:?usage: check.sh path/to/evergreen-compiler}

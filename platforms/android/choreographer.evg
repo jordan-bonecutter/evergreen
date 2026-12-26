@@ -1,9 +1,14 @@
 use machine::foreign::*;
 use machine::types::*;
 use platform::elf::imported;
+use platform::native::Native;
 
-fn instance() -> usize
-	by {trustme}
+/// The `AChoreographer` of the calling thread, which lives as long as that thread.
+type Choreographer = struct {
+	native: &const Native<Choreographer>;
+};
+
+fn raw_instance() -> usize
 	= register_op(
 		foreign(imported("AChoreographer_getInstance"), ""),
 		result: WORD,
@@ -17,9 +22,12 @@ fn raw_post_frame(choreographer: usize, callback: usize, data: usize)
 		clobbers: CLOBBERED,
 	);
 
-fn post_frame(choreographer: usize, entry: usize, data: usize)
-	where choreographer != 0 && entry < DOORS
-	by {trustme}
-{
-	raw_post_frame(choreographer, door(entry), data);
+impl Choreographer {
+	fn current() -> Option<Choreographer> by {trustme} {
+		let word = raw_instance();
+		if word == 0 {
+			return Option<Choreographer>::None();
+		}
+		Option<Choreographer>::Some(Choreographer { native: word as &const Native<Choreographer> })
+	}
 }

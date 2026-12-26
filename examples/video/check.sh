@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# inputs: examples/video/** tool:ffmpeg
 set -eu
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 compiler=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")

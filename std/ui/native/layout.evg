@@ -3,7 +3,6 @@ use std::font::glyph_at::GlyphAt;
 use std::font::scalars::Scalars;
 use std::map::HashMap;
 use std::ui::align::Align;
-use std::ui::drag::Drag;
 use std::ui::event::Event;
 use std::ui::fold::CLIP;
 use std::ui::fold::GROW;
@@ -13,6 +12,7 @@ use std::ui::fold::bottom;
 use std::ui::fold::folded;
 use std::ui::folded::Folded;
 use std::ui::gesture::deepest;
+use std::ui::gesture::taken;
 use std::ui::line::Line;
 use std::ui::native::face_size::FaceSize;
 use std::ui::native::faces::Faces;
@@ -98,7 +98,7 @@ fn sized(width: f32, height: f32) -> Rect {
 	Rect { x: 0.0, y: 0.0, width: width, height: height }
 }
 
-fn measure<M: Copy>(
+fn measure<M: Clone>(
 	top: &Node<M>,
 	faces: &mut Faces,
 	advances: &mut HashMap(GlyphKey, f32),
@@ -164,7 +164,7 @@ fn measure<M: Copy>(
 	slot.rect
 }
 
-fn arranged<M: Copy>(
+fn arranged<M: Clone>(
 	bottom: &Node<M>,
 	faces: &mut Faces,
 	advances: &mut HashMap(GlyphKey, f32),
@@ -204,7 +204,7 @@ fn arranged<M: Copy>(
 	oriented(row, 0.0, 0.0, main, cross)
 }
 
-fn gap<M: Copy>(node: &Node<M>) -> f32 {
+fn gap<M: Clone>(node: &Node<M>) -> f32 {
 	match &node.body {
 		Row(row) => row.line.gap,
 		Column(column) => column.line.gap,
@@ -221,7 +221,7 @@ fn spot(inner: Rect, width: f32, height: f32, across: Align, down: Align) -> Rec
 	}
 }
 
-fn place<M: Copy>(
+fn place<M: Clone>(
 	top: &Node<M>,
 	index: usize,
 	offered: Rect,
@@ -283,7 +283,7 @@ fn sized_at(boxes: &Vec<Placed>, at: usize) -> (Rect, usize) {
 	(slot.rect, slot.end)
 }
 
-fn stacked<M: Copy>(
+fn stacked<M: Clone>(
 	place: Place,
 	children: &Vec<Node<M>>,
 	index: usize,
@@ -308,7 +308,7 @@ fn stacked<M: Copy>(
 	}
 }
 
-fn lined<M: Copy>(
+fn lined<M: Clone>(
 	row: bool,
 	line: Line,
 	children: &Vec<Node<M>>,
@@ -359,7 +359,7 @@ fn lined<M: Copy>(
 	}
 }
 
-fn gather<M: Copy>(
+fn gather<M: Clone>(
 	top: &Node<M>,
 	index: usize,
 	boxes: &Vec<Placed>,
@@ -380,7 +380,7 @@ fn gather<M: Copy>(
 		if handler.0.takes_press() {
 			targets.push(Target<M> {
 				on: handler.0,
-				message: handler.1,
+				message: handler.1.clone(),
 				node: index,
 				left: rect.x,
 				top: rect.y,
@@ -399,19 +399,27 @@ fn gather<M: Copy>(
 	if children is None {
 		return;
 	}
-	let topmost = Vec<Target<M>>::new();
+	let start = targets.len;
 	let at = index + 1;
 	for child in children.unwrap().iter() {
-		let found = Vec<Target<M>>::new();
-		gather<M>(child, at, boxes, x, y, &mut found);
-		if found.len > 0 {
-			topmost = found;
+		let before = targets.len;
+		gather<M>(child, at, boxes, x, y, targets);
+		if targets.len > before && before > start {
+			hidden<M>(targets, start, before);
 		}
 		at = boxes.try_index(at).unwrap().end;
 	}
-	for target in topmost.iter() {
-		targets.push(*target);
+}
+
+/// Drops the targets from `start` to `end`, which a later sibling covers, and moves the ones after down.
+fn hidden<M: Clone>(targets: &mut Vec<Target<M>>, start: usize, end: usize)
+	where end <= targets.len
+{
+	let found = targets.len - end;
+	for i in 0..found {
+		targets.swap(start + i, end + i);
 	}
+	targets.truncate(start + found);
 }
 
 impl Layout {
@@ -425,7 +433,7 @@ impl Layout {
 		}
 	}
 
-	mut method& run<M: Copy>(page: &Node<M>, faces: &mut Faces, width: f32, height: f32) {
+	mut method& run<M: Clone>(page: &Node<M>, faces: &mut Faces, width: f32, height: f32) {
 		self.boxes.clear();
 		self.glyphs.clear();
 		if self.advances.len() > MOST_ADVANCES {
@@ -447,7 +455,7 @@ impl Layout {
 		untold
 	}
 
-	method& under<M: Copy>(page: &Node<M>, x: f32, y: f32) -> Vec<Target<M>> {
+	method& under<M: Clone>(page: &Node<M>, x: f32, y: f32) -> Vec<Target<M>> {
 		let targets = Vec<Target<M>>::new();
 		if self.boxes.len > 0 {
 			gather<M>(page, 0, &self.boxes, x, y, &mut targets);
@@ -455,10 +463,9 @@ impl Layout {
 		targets
 	}
 
-	method& hit<M: Copy>(page: &Node<M>, x: f32, y: f32, kind: On) -> Option<(M, Event)> {
+	method& hit<M: Clone>(page: &Node<M>, x: f32, y: f32, kind: On) -> Option<(M, Event)> {
 		let targets = self.under<M>(page, x, y);
-		deepest(&targets, fn(on: On) -> bool { on.name() == kind.name() }).map(fn(
-			target: Target<M>
-		) -> (M, Event) { target.told(kind.name(), Option<Drag>::None()) })
+		let at = deepest(&targets, fn(on: On) -> bool { on.name() == kind.name() });
+		taken<M>(targets, at, kind.name())
 	}
 }

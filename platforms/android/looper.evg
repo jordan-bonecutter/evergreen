@@ -1,13 +1,18 @@
 use machine::foreign::*;
 use machine::types::*;
 use platform::elf::imported;
+use platform::native::Native;
 
 const INPUT_EVENTS: i32 = 1;
 const CALLBACK: i32 = -2;
 
+/// The `ALooper` of the thread the platform calls in on, which lives as long as that thread.
 type Looper = struct {
-	address: usize;
+	native: &const Native<Looper>;
 };
+
+fn raw_for_thread() -> usize
+	= register_op(foreign(imported("ALooper_forThread"), ""), result: WORD, clobbers: CLOBBERED);
 
 fn raw_add(
 	looper: usize,
@@ -24,13 +29,6 @@ fn raw_add(
 		clobbers: CLOBBERED,
 	);
 
-fn add(looper: Looper, descriptor: isize, entry: usize, data: usize) -> bool
-	where entry < DOORS
-	by {trustme}
-{
-	raw_add(looper.address, descriptor, CALLBACK, INPUT_EVENTS, door(entry), data) == 1
-}
-
 fn raw_remove(looper: usize, descriptor: isize) -> i32
 	= register_op(
 		foreign(imported("ALooper_removeFd"), "ww"),
@@ -39,6 +37,16 @@ fn raw_remove(looper: usize, descriptor: isize) -> i32
 		clobbers: CLOBBERED,
 	);
 
-fn remove(looper: Looper, descriptor: isize) by {trustme} {
-	raw_remove(looper.address, descriptor);
+impl Looper {
+	fn current() -> Option<Looper> by {trustme} {
+		let word = raw_for_thread();
+		if word == 0 {
+			return Option<Looper>::None();
+		}
+		Option<Looper>::Some(Looper { native: word as &const Native<Looper> })
+	}
+
+	method& remove(descriptor: isize) by {trustme} {
+		raw_remove(address(self.native), descriptor);
+	}
 }

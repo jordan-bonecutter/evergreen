@@ -137,7 +137,7 @@
   function: (identifier) @function.builtin)
   (#any-of? @function.builtin
     "owned" "shared" "list" "array" "array_head" "size_of" "align_of"
-    "fail" "register_op" "stack_op" "has_member" "needs_drop"
+    "fail" "register_op" "stack_op" "has_member" "needs_drop" "type_id"
     "old" "typeof" "share_count" "plane" "shape" "writable" "returnof" "address"))
 
 (make_type_expression
@@ -169,6 +169,7 @@
 [
   (ideal)
   (mutable_specifier)
+  "derive"
 ] @keyword.modifier
 
 [
@@ -192,6 +193,9 @@
   "is"
 ] @keyword.operator
 
+(use_declaration
+  "as" @keyword.import)
+
 (variant
   name: (identifier) @constructor)
 
@@ -211,7 +215,6 @@
   "modifies"
   "fact"
   "prop"
-  "lemma"
   "forall"
   "update"
   "with"
@@ -248,6 +251,7 @@
   "=" "+=" "-=" "*=" "/=" "%=" "&=" "|=" "^=" "<<=" ">>="
   ".."
   "->"
+  "?"
 ] @operator
 
 (use_wildcard) @character.special

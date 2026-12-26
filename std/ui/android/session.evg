@@ -1,19 +1,13 @@
-use platform::choreographer;
 use platform::content_rect::ContentRect;
 use platform::egl;
 use platform::egl_display::EglDisplay;
 use platform::input;
+use platform::guest::Guest;
+use platform::hosting::Host;
 use platform::input_event::InputEvent;
-use platform::input_queue::InputQueue;
-use platform::looper;
-use platform::window::Window;
 use std::async::future::Future;
 use std::epoll::driven::Driven;
 use std::time::instant::Instant;
-use std::ui::android::doors::FRAME;
-use std::ui::android::doors::HEARD;
-use std::ui::android::doors::INPUT;
-use std::ui::android::doors::WORKED;
 use std::ui::android::drawing::Drawing;
 use std::ui::android::outside::Outside;
 use std::ui::android::say::say;
@@ -25,18 +19,13 @@ use std::ui::gles::external::External;
 use std::ui::gles::sample::Sample;
 use std::ui::native::stage::Stage;
 
-type Session<M: Copy, A: App<M> + Outside> = struct {
+type Session<M: Clone, A: App<M> + Outside> = struct {
 	stage: Stage<M, A>;
 	display: EglDisplay;
-	window: Option<Window>;
 	drawing: Option<Drawing>;
-	queue: Option<InputQueue>;
 	content: Option<ContentRect>;
 	scale: f32;
 	tasks: Driven<A::Work>;
-	listening: Vec<isize>;
-	posted: bool;
-	ended: bool;
 	armed: Option<Instant>;
 } where A::Work::Out == M;
 
@@ -45,31 +34,21 @@ impl<M, A> Session<M, A> {
 		Self {
 			stage: stage,
 			display: egl::display(),
-			window: Option<Window>::None(),
 			drawing: Option<Drawing>::None(),
-			queue: Option<InputQueue>::None(),
 			content: Option<ContentRect>::None(),
 			scale: scale,
 			tasks: tasks,
-			listening: Vec<isize>::new(),
-			posted: false,
-			ended: false,
 			armed: Option<Instant>::None(),
 		}
 	}
 
-	mut method& ask(address: usize) {
-		let frames = choreographer::instance();
-		if !self.posted && frames != 0 {
-			choreographer::post_frame(frames, FRAME, address);
-			self.posted = true;
-		}
-	}
-
-	mut method& open(window: Window, address: usize) {
+	mut method& open(host: &mut Host) {
 		self.close();
-		self.window = Option<Window>::Some(window);
-		self.drawing = Drawing::open(self.display, window, &mut self.stage.glyphs.atlas);
+		let window = host.window();
+		if window is None {
+			return;
+		}
+		self.drawing = Drawing::open(self.display, window.unwrap(), &mut self.stage.glyphs.atlas);
 		if self.drawing is None {
 			say("no surface\0");
 		} else {
@@ -79,7 +58,7 @@ impl<M, A> Session<M, A> {
 				lives.unwrap().attach();
 			}
 		}
-		self.ask(address);
+		host.frame();
 	}
 
 	mut method& close() {
@@ -93,45 +72,42 @@ impl<M, A> Session<M, A> {
 		}
 	}
 
-	mut method& window_destroyed(address: usize) {
+	mut method& closed(host: &mut Host) {
 		self.close();
-		self.window = Option<Window>::None();
-		self.lose(address);
+		self.lose(host);
 	}
 
-	mut method& lose(address: usize) {
+	mut method& lose(host: &mut Host) {
 		if self.stage.lose() {
-			self.settle(address);
+			self.settle(host);
 		}
 	}
 
-	mut method& redraw(address: usize) {
+	mut method& redraw(host: &mut Host) {
 		if self.drawing is Some {
 			self.drawing.get().fresh = true;
 		}
-		self.ask(address);
+		host.frame();
 	}
 
-	mut method& frame(now: Instant, address: usize) {
-		self.posted = false;
+	mut method& tick(now: Instant, host: &mut Host) {
 		let moved = self.stage.answer(self.stage.gestures.frame());
 		let ticked = self.stage.tick(now);
-		self.draw(address);
+		self.draw(host);
 		self.timed();
 		if moved || ticked {
-			self.settle(address);
+			self.settle(host);
 		}
 		if self.drawing is Some && self.stage.animating() {
-			self.ask(address);
+			host.frame();
 		}
 	}
 
-	mut method& draw(address: usize) {
+	mut method& draw(host: &mut Host) {
 		self.sized();
-		if self.drawing is None || self.window is None {
+		if self.drawing is None || host.window() is None {
 			return;
 		}
-		let window = *self.window.get();
 		let surface = self.drawing.get().surface;
 		let width = egl::width(self.display, surface);
 		let height = egl::height(self.display, surface);
@@ -175,12 +151,15 @@ impl<M, A> Session<M, A> {
 			height,
 		);
 		if !shown && egl::error() == egl::CONTEXT_LOST {
-			self.open(window, address);
+			self.open(host);
 			return;
 		}
 		self.answered(samples);
-		if width != window.width() || height != window.height() {
-			self.redraw(address);
+		let window = host.window();
+		if window is Some
+			&& (width != window.unwrap().width() || height != window.unwrap().height())
+		{
+			self.redraw(host);
 		}
 	}
 
@@ -216,12 +195,12 @@ impl<M, A> Session<M, A> {
 		}
 	}
 
-	method& origin() -> (f32, f32) {
-		if self.window is None {
+	method& origin(host: &mut Host) -> (f32, f32) {
+		let window = host.window();
+		if window is None {
 			return (0.0, 0.0);
 		}
-		let window = *self.window.get();
-		let area = self.area(window.width(), window.height());
+		let area = self.area(window.unwrap().width(), window.unwrap().height());
 		(area.x.into_f32(), area.y.into_f32())
 	}
 
@@ -237,44 +216,16 @@ impl<M, A> Session<M, A> {
 		Area { x: x, y: y, width: right - x, height: bottom - y }
 	}
 
-	mut method& listen(queue: InputQueue, address: usize) {
-		let looper = input::looper();
-		if looper is Some {
-			input::attach(queue, looper.unwrap(), INPUT, address);
-			self.queue = Option<InputQueue>::Some(queue);
-		}
-	}
-
-	mut method& deafen(address: usize) {
-		if self.queue is Some {
-			input::detach(self.queue.take());
-		}
-		self.lose(address);
-	}
-
-	mut method& input(address: usize) {
-		if self.queue is None {
-			return;
-		}
-		let queue = *self.queue.get();
-		let event = InputEvent { address: 0 };
-		while input::next(queue, &mut event) >= 0 {
-			if !input::pre_dispatch(queue, event) {
-				input::finish(queue, event, self.touch(event, address));
-			}
-		}
-	}
-
-	mut method& touch(event: InputEvent, address: usize) -> bool {
+	mut method& touch(event: &const InputEvent, host: &mut Host) -> bool {
 		if input::kind(event) != input::MOTION {
 			return false;
 		}
 		let action = input::action(event);
 		let motion = input::motion(action);
 		let index = input::index(action);
-		let origin = self.origin();
+		let origin = self.origin(host);
 		if motion == input::CANCEL {
-			self.lose(address);
+			self.lose(host);
 			return true;
 		}
 		if motion == input::MOVE {
@@ -283,11 +234,11 @@ impl<M, A> Session<M, A> {
 				if pointer is Some {
 					let x = input::x(event, at) - origin.0;
 					let y = input::y(event, at) - origin.1;
-					self.answer(self.stage.move(pointer.unwrap(), x, y), address);
+					self.answer(self.stage.move(pointer.unwrap(), x, y), host);
 				}
 			}
 			if self.stage.gestures.moving() {
-				self.ask(address);
+				host.frame();
 			}
 			return true;
 		}
@@ -299,39 +250,36 @@ impl<M, A> Session<M, A> {
 		}
 		if motion == input::DOWN || motion == input::POINTER_DOWN {
 			if motion == input::DOWN {
-				self.lose(address);
+				self.lose(host);
 			}
 			let first = self.stage.gestures.first();
-			self.answer(self.stage.press(pointer.unwrap(), x, y, Instant::now()), address);
+			self.answer(self.stage.press(pointer.unwrap(), x, y, Instant::now()), host);
 			let due = self.stage.gestures.deadline();
 			if first && due is Some {
 				self.tasks.alarm(due.unwrap());
 			}
 		} else if motion == input::UP || motion == input::POINTER_UP {
-			self.answer(self.stage.lift(pointer.unwrap(), x, y), address);
+			self.answer(self.stage.lift(pointer.unwrap(), x, y), host);
 		}
 		true
 	}
 
-	mut method& answer(told: Option<(M, Event)>, address: usize) {
+	mut method& answer(told: Option<(M, Event)>, host: &mut Host) {
 		if self.stage.answer(told) {
-			self.settle(address);
+			self.settle(host);
 		}
 	}
 
-	mut method& start(address: usize) {
-		let found = input::looper();
-		if found is Some {
-			looper::add(found.unwrap(), self.tasks.descriptor(), WORKED, address);
-		}
-		self.settle(address);
+	mut method& start(host: &mut Host) {
+		host.work(self.tasks.descriptor());
+		self.settle(host);
 	}
 
-	mut method& alarmed(address: usize) {
+	mut method& alarmed(host: &mut Host) {
 		let now = Instant::now();
 		self.stage.answer(self.stage.gestures.tick(now));
 		self.stage.timed(now);
-		self.settle(address);
+		self.settle(host);
 		self.timed();
 	}
 
@@ -343,7 +291,7 @@ impl<M, A> Session<M, A> {
 		self.armed = due;
 	}
 
-	mut method& settle(address: usize) {
+	mut method& settle(host: &mut Host) {
 		while true {
 			let work = self.stage.app.work();
 			while work is Some {
@@ -356,43 +304,70 @@ impl<M, A> Session<M, A> {
 			}
 			self.stage.tell(done.unwrap());
 		}
-		let found = input::looper();
-		if found is Some {
-			let on = found.unwrap();
-			let wanted = self.stage.app.listens();
-			for i in 0..self.listening.len {
-				if !wanted.contains(&self.listening[i]) {
-					looper::remove(on, self.listening[i]);
-				}
-			}
-			for i in 0..wanted.len {
-				if !self.listening.contains(&wanted[i]) {
-					looper::add(on, wanted[i], HEARD, address);
-				}
-			}
-			self.listening = wanted;
-		}
+		host.listen(&self.stage.app.listens());
 		if self.stage.changed && self.drawing is Some {
-			self.ask(address);
+			host.frame();
 		}
 	}
 
-	mut method& hear(descriptor: isize, address: usize) {
+	mut method& hear(descriptor: isize, host: &mut Host) {
 		self.stage.app.heard(descriptor);
 		self.stage.changed = true;
-		self.settle(address);
+		self.settle(host);
+	}
+}
+
+impl<M, A> Guest for Session<M, A> {
+	mut method& started(host: &mut Host) {
+		self.start(host);
+		say("created\0");
 	}
 
-	mut method& forget() {
-		let found = input::looper();
-		if found is None {
-			return;
+	mut method& destroyed(host: &mut Host) {
+		self.lose(host);
+		host.forget();
+		self.stage.app.destroyed();
+		self.closed(host);
+		let lives = self.stage.app.lives();
+		if lives is Some {
+			lives.unwrap().end();
 		}
-		let on = found.unwrap();
-		for i in 0..self.listening.len {
-			looper::remove(on, self.listening[i]);
-		}
-		self.listening.clear();
-		looper::remove(on, self.tasks.descriptor());
+	}
+
+	mut method& window_created(host: &mut Host) {
+		self.open(host);
+	}
+
+	mut method& window_changed(host: &mut Host) {
+		self.redraw(host);
+	}
+
+	mut method& window_destroyed(host: &mut Host) {
+		self.closed(host);
+	}
+
+	mut method& queue_destroyed(host: &mut Host) {
+		self.lose(host);
+	}
+
+	mut method& content_changed(host: &mut Host, content: ContentRect) {
+		self.content = Option<ContentRect>::Some(content);
+		host.frame();
+	}
+
+	mut method& frame(host: &mut Host, nanoseconds: u64) {
+		self.tick(Instant { nanoseconds: nanoseconds }, host);
+	}
+
+	mut method& heard(host: &mut Host, descriptor: isize) {
+		self.hear(descriptor, host);
+	}
+
+	mut method& worked(host: &mut Host) {
+		self.alarmed(host);
+	}
+
+	mut method& touched(host: &mut Host, event: &const InputEvent) -> bool {
+		self.touch(event, host)
 	}
 }

@@ -1,0 +1,78 @@
+use inst::Inst;
+use lowering::Lowering;
+use purity::Purity;
+use std::mem::replace;
+
+/// Which routines leave no trace when run: a function that returns nothing,
+/// takes nothing it could write through, states an `ensures`, and whose body
+/// stores nothing, drops nothing, loops nowhere, runs only quiet operations and
+/// calls only such functions or itself with a smaller first argument. A call to
+/// one is proven like any call and then erased, so its `ensures` is a proof.
+type Effects = struct {
+	states: Vec(u8);
+	purity: Purity;
+};
+
+impl Effects {
+	const UNKNOWN = 0;
+	const VISITING = 1;
+	const NONE = 2;
+	const SOME = 3;
+
+	fn of(lowering: &mut Lowering) -> Vec(bool) {
+		let count = lowering.program.routines.len;
+		let effects = Self { states: Vec(u8)::filled(UNKNOWN, count), purity: Purity::new() };
+		let erased = Vec(bool)::with_capacity(count);
+		for index in 0..count {
+			erased.push(effects.none(lowering, index));
+		}
+		erased
+	}
+
+	mut method& none(lowering: &mut Lowering, index: usize) -> bool {
+		if *self.states.try_index(index).unwrap() == UNKNOWN {
+			*self.states.try_index(index).unwrap() = VISITING;
+			let quiet = self.quiet(lowering, index);
+			*self.states.try_index(index).unwrap() = if quiet { NONE } else { SOME };
+		}
+		*self.states.try_index(index).unwrap() == NONE
+	}
+
+	mut method& quiet(lowering: &mut Lowering, index: usize) -> bool {
+		let function = *lowering.queue.try_index(index).unwrap();
+		if !lowering.erasable(function) {
+			return false;
+		}
+		let ghost = false;
+		let claimed = false;
+		let next: usize = 0;
+		while next < lowering.program.routines.try_index(index).unwrap().insts.len {
+			let inst = *lowering.program.routines
+				.try_index(index)
+				.unwrap().insts
+				.try_index(next)
+				.unwrap();
+			next += 1;
+			let kind = inst.kind;
+			if kind == Inst::GHOST || kind == Inst::REAL {
+				ghost = kind == Inst::GHOST;
+			} else if ghost || kind >= Inst::BUILT {
+				claimed = claimed || (kind == Inst::CLAIM && inst.number == Inst::SMALLER);
+			} else if kind == Inst::LOOP || kind == Inst::STORE || kind == Inst::DROP {
+				return false;
+			} else if kind == Inst::OP && !self.purity.quiet(lowering.evaluator, inst) {
+				return false;
+			} else if kind == Inst::CALL {
+				let fine = if inst.number == index {
+					replace(bool)(&mut claimed, false)
+				} else {
+					self.none(lowering, inst.number)
+				};
+				if !fine {
+					return false;
+				}
+			}
+		}
+		true
+	}
+}

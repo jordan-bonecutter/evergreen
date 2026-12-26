@@ -153,6 +153,14 @@ impl Cx<'_, '_> {
         }
     }
 
+    fn holds(&self, place: TypeId, want: TypeId) -> bool {
+        match (self.low.eval.kind(place), self.low.eval.kind(want)) {
+            (Kind::Union(members), _) => members.contains(&want),
+            (Kind::ArrayHead(place), Kind::ArrayHead(want)) => self.holds(*place, *want),
+            _ => false,
+        }
+    }
+
     fn fits(&mut self, found: TypeId, want: TypeId, span: Span) -> Res<()> {
         let relaxed = match (self.low.eval.kind(found), self.low.eval.kind(want)) {
             (Kind::Never, _) => true,
@@ -776,7 +784,8 @@ impl Cx<'_, '_> {
             ExprKind::Ref(mutable, inner) => {
                 let inner = self.expr(inner, expected.and_then(|expected| self.pointee(expected)))?;
                 let pointer = self.address(inner);
-                let ty = self.eval().intern(Kind::Ref(*mutable, inner.ty));
+                let held = expected.and_then(|expected| self.pointee(expected)).filter(|want| self.holds(inner.ty, *want));
+                let ty = self.eval().intern(Kind::Ref(*mutable, held.unwrap_or(inner.ty)));
                 Ok(Operand { ty, loc: Loc::Frame(pointer), fresh: false })
             }
             ExprKind::Binary(operator, left, right) => self.binary(*operator, left, right, span),

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# inputs: examples/android_ui/** examples/ui_native/LiberationSans-Regular.ttf tests/shared/** platforms/wasm32-web/*.mjs tool:llvm-readelf tool:clang tool:ld.lld tool:qemu-aarch64 tool:node env:ANDROID_HOME
 set -eu
 set -o pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

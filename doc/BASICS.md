@@ -34,7 +34,8 @@ An actual expression that mentions no local variable is evaluated by the
 compiler. `if` on such a condition compiles only the branch taken, which is
 how a template asks about its type: `if has_member(T, "copy") { ... }`,
 `if needs_drop(T) { ... }`. `shares(T)` asks whether a `T` holds a `shared`
-pointer anywhere, behind references and owners too.
+pointer anywhere, behind references and owners too, and `copyable(T)` whether
+a `T` is `Copy`.
 
 ## Generics and traits
 
@@ -154,6 +155,8 @@ fn width<T>() -> usize where size_of(T) == 8 ensures result == 8 { size_of(T) }
 ```
 
 `where align_of(T) <= 8` and `where !needs_drop(T)` work the same way.
+`type_id(T)` is a number no other type has in the program, for code that
+stores a value as a word and must check the type it reads it back as.
 `width<u8>()` is refused, and so is a generic that calls `width<T>()` without
 the same `where`.
 
@@ -210,6 +213,62 @@ each(fn(value: usize) { seen.push(value); total += value; }, 5);
 
 `Copy` is automatic: every type whose parts neither own nor write (`&mut`) is
 `Copy`. A type opts out with `impl !Copy for Ticket { }`, and then moves.
+`Clone` (`method& clone() -> Self`) is how a generic asks for another: every
+`Copy` type is `Clone`, its `clone` a copy of its bytes with no call, and
+another type is with `impl Clone for X`.
+
+### Derived traits
+
+`derive(...)` before `struct` or `pattern` in a type definition asks the
+compiler to write those traits' members, field by field (variant by variant
+for a pattern). It is not a macro, and the list is fixed: `Clone`, `Eq`,
+`Hash`, `Serialize`, `Deserialize`.
+
+```evg
+type Range = derive(Clone, Eq, Hash, Serialize, Deserialize) struct {
+    low: u8;
+    high: u8;
+} where {
+    fact ordered = self.low <= self.high;
+};
+
+type Shape = derive(Clone, Eq, Serialize) pattern { Circle(u32), Span(Range), Empty };
+```
+
+| Trait | Member | Written as |
+|---|---|---|
+| `std::clone::Clone` | `method& clone() -> Self` | a `Copy` field copied as it is, any other by its `clone` |
+| `std::eq::Eq` | `method& eq(other: &Self) -> bool`, so `==` | every field's `==`; a pattern compares the variant, then the payload |
+| `std::hash::Hash` | `method& hash() -> u64`, what a `HashMap` key needs | the fields' hashes folded FNV-style; a `bool` hashes as 0 or 1; a pattern folds in its variant's index |
+| `std::serde::serialize::Serialize` | `method& serialize() -> Data` | a struct of the fields by name; a pattern a variant of its name holding the payload (`Unit` for none) |
+| `std::serde::deserialize::Deserialize` | `fn deserialize(from: &Data) -> Result<Self, DataError>` | each field decoded, then each fact checked, then the ordinary literal |
+
+A field whose type cannot do it is an error that names it: `` `derive(Eq)`:
+the field `secret` is a `Opaque`, which has no `eq` ``. Numbers, `bool`,
+`str` and `String` serialize as themselves; a number decodes only when it
+fits its field (`try_into_*`).
+
+A decoded value never breaks its type's facts. `deserialize` checks each
+fact on the decoded fields (with `=>` read as `!a || b`) and returns
+`DataError::Broken` naming the type and the fact
+(`` the decoded `Range` breaks its fact `ordered` ``). The value is then made
+by the struct literal, whose facts the prover proves from those checks:
+nothing is trusted. A fact the program cannot check, one with `forall`,
+`typeof` or `old`, or one that reads an ideal field or `self` whole, refuses
+`derive(Deserialize)` and names the fact, and so does an ideal field. A
+pattern refuses a variant it does not have (`DataError::Unknown`).
+
+Ideal fields: `clone` gives the copy the same value (it is a proposition's
+expression), and `eq`, `hash` and `serialize` leave them out, since nothing
+stores them. `clone()` promises nothing about the value it makes, so a fact
+that reads a field that is not `Copy` refuses `derive(Clone)`; write that
+`Clone` by hand with the `ensures` the fact needs.
+
+On a generic type the members are `const`s holding functions, as `Vec`'s
+`eq` and `hash` are: each instance is checked where it is used, and the type
+claims no trait. So a generic derived type satisfies a bound per instance,
+not by trait claim, and `Pair<Opaque>` is refused at the `==` that needs
+`Opaque`'s `eq`.
 
 ## Types
 
@@ -332,6 +391,20 @@ code too, `array(u8, sides(NOWHERE))`. A payload made at runtime (a `Vec`, a
 type may implement the same variants with
 `impl Shape for Other`. See `doc/PATTERNS.md`.
 
+A value takes the type its place names: a `return`, a field, a parameter or
+`let x: T`. Where the place gives `Option<u64>`, `Option::None()` and
+`Option::Some(3)` are its members, `Vec::new()` likewise, and a generic
+function's or method's parameters may be told by its result, `let o:
+Option<u8> = none();`. Nothing looks ahead to later uses: `let a = Option::None();` is
+refused (`` `Option::None` takes its type from where it goes, and nothing there
+says it ``), and so is the receiver of a method chain.
+
+`[a, b, c]` is an `array(T, 3)`, `T` from the place or else from `a`. It stays
+an array; `Vec::from_array([a, b])` makes a `Vec` of one. A generic may take
+an array of any length, `fn total<N: Integer>(items: array(u64, N))`, and `N`
+is told by the argument. Such a function is verified for each length used,
+not once.
+
 `a[i]` on an `array(T, n)` or a `Vec` is a proof obligation: `i < n`. A loop
 bound or an `if` that panics is enough. An index that cannot be known
 beforehand is asked for: `v.try_index(i)` is an `Option(&T)`.
@@ -452,9 +525,12 @@ a reference is not cast: `as` changes a value you own, and a `&mut Even` only po
 Three forms still take a reference, and each leaves what is pointed at the
 type it was: one that may write less (`&mut T as &const T`); a reference put
 in or taken out of a union (`item as (&T | shape(&T))`); and a type said where the
-place is borrowed, `&place as &T`, which is either the member the place is
-proven to hold (below) or a wide view of numbers (`doc/LOGIC.md`). A
-reference already held in a local, a parameter or a field is never cast.
+place is borrowed, `&place as &T`, a wide view of numbers (`doc/LOGIC.md`). A
+reference already held in a local, a parameter or a field is never cast. A
+place proven to hold one member of its union borrows as that member wherever
+the type is asked for, with no cast: `&self.payload` returned as a `&T`
+(below). With nothing asking, as in a `let` without a type, `&place as &T`
+says it.
 (`&value as Circle` on a pattern is not a cast but the variant's `get`.)
 
 Narrowing a union you own takes it, as a move does: a reference that pointed
@@ -511,9 +587,9 @@ length still reads it until `push` stores there, which ends it.
 `run[low..high] = shape(T)::uninit()` makes every item of a run a `shape(T)` and
 stores nothing; it proves no item holds a `T` that needs a drop.
 
-`self.data[at] as T` and `&self.data[at] as &T` are then obligations the
-`forall` meets at `i == at`. `&mut place as &mut T` is checked the same
-way and needs a place that may be written. Writing an item or `self.len` breaks
+`self.data[at] as T` and `&self.data[at]` returned as a `&T` are then
+obligations the `forall` meets at `i == at`. `&mut place` given as a `&mut T`
+is checked the same way and needs a place that may be written. Writing an item or `self.len` breaks
 the fact, so both go in one `update`:
 
 ```evg
@@ -582,7 +658,7 @@ fn initialize(to: &mut array_head(u8 | shape(u8), n: ideal count), from: &array_
 
 `String::push_str` copies into `self.bytes.data[len..len + text.len]` and
 adds `text.len` to `len` in one `update`. A slice whose items all hold `T`
-casts to an array of `T`: `&self.bytes.data[0..len] as &array_head(u8)`.
+borrows as an array of `T`: `str { data: &self.bytes.data[0..len], len: len }`.
 
 `std::sort` is a merge sort over two such arrays. It moves items between
 them and has no `trustme`: its loop facts say which items of `items` and of
@@ -1064,7 +1140,13 @@ two files declaring one name are refused. A file holding `fn main` stays out of
 its directory's module; it is a program made of itself and every other file
 there. `use` lines belong to their own file. `use std::time::Date;` names an
 item of a directory's module; while the tree moves over, a file is also still a
-module, so `use std::time::date::Date;` names the same item. Paths start at
+module, so `use std::time::date::Date;` names the same item. A file hides a
+same-named item of its directory (`std::http::fetch` is the file `fetch.evg`),
+so `std/str/text.evg` holds `str` and `std/utf8/view.evg` holds `utf8`. A
+directory's module offers its items, not its files' `use`s.
+`use std::image::image::Image as Bitmap;` binds the item as `Bitmap` in this
+file and not as `Image`; `Bitmap` is `Image`, the same type, and a module
+renames the same way (`use std::image as pictures;`). Paths start at
 `core`, `std`, `machine`, `platform`, or else at the program's own directory;
 under `machine` and `platform` a narrower directory's file replaces the broader
 one of the same name before the module forms. Everything in
@@ -1177,6 +1259,17 @@ returns is empty; when `e` has no `next` it asks `e.iter()` for what has, so
 `for item in &mut values` gives each `&mut` item. Method calls and field accesses borrow or dereference the
 receiver as needed.
 
+`value?` returns early: on a `Result` it is the `Ok` payload, or the function
+returns `Err` with the error; on an `Option` it is the `Some` payload, or the
+function returns `None`. It is postfix and binds like a call
+(`read(path)?.parse()?`), and is exactly `let v = value; if v is Err { return
+R::Err(v as Err); } v as Ok` with `R` the function's result type, so drops,
+borrows and proofs are a written `return`'s. The function must return the same
+kind, and a `Result` with the same error type: nothing converts on its own, so
+map first (`.map_error(f)?`, `.ok_or(error)?`, `.to_option()?`). Refused in a
+proposition, outside a function, in a `{}` hole (it would return from the
+builder) and in an `-> infer` function before a `return` has given the type.
+
 `"{a} and {b.len()}"` builds a `String` by calling `format(&self, to: &mut
 String)` on each hole. Write `\{` for a brace. A literal without holes is a
 `str`, and a `String` where one is wanted: a `let` or argument of that type,
@@ -1190,6 +1283,11 @@ argument of a parameter whose type is a type parameter bound by `IntoString`
 that nothing else has told yet; everywhere else it is the `String` it was.
 `o.expect("no user {id}")` formats nothing and allocates nothing unless `o`
 is empty.
+
+`print` and `eprint` take any `S: StringLike` (`get() -> str`, borrowed from
+`self`): `str`, `String` and `StaticStr` implement it. A literal without holes
+is there a `str`, so `print("hey\n")` and `print(s)` for `s: str` allocate
+nothing; a literal with holes is the `String` it builds.
 
 A `StringBuilder<F>` holds `fn(to: &mut String)`, the closure that writes the
 pieces, so it is a closure in everything (see `doc/LAMBDAS.md`): a hole is
@@ -1205,8 +1303,10 @@ function takes one as `M: IntoString` and returns one with `-> infer`.
 `fn main()` exits with 0. `fn main() -> Result<(), String>` may fail: an
 `err` is written to stderr with a newline and the program exits with 1 (on
 wasm32-web the page's `run` rejects). The compiler then enters through
-`std::finish::finish(main)`; a `main` returning anything else is refused:
-`` `fn main` does not implement `Call<(), Result<(), String>>` ``.
+`std::finish::finish(main)`; `fn main() -> infer` is the type its body
+gives, as if written. A `main` returning anything else is refused:
+`` `fn main` does not implement `Call<(), Result<(), String>>` ``. There a
+`counted(text)?` on a `Result<usize, String>` ends the program with its error.
 
 ```evg
 fn main() -> Result<(), String> {
@@ -1219,7 +1319,7 @@ fn main() -> Result<(), String> {
 ## Doc comments
 
 Evergreen has no comments. A declaration may carry doc lines: `///` lines
-directly above a type, `fn`, `const`, `trait`, `prop`, `lemma` or a member of
+directly above a type, `fn`, `const`, `trait`, `prop` or a member of
 an `impl` or `trait`, with no blank line between them and it.
 
 ```evg
@@ -1269,10 +1369,11 @@ formatting once did.
 |--------|-------|
 | `std::str` | `str`: borrowed bytes. `len`, `slice` and `after` (proven bounds), `try_slice`, `try_after`, `find`, `find_str`, `cut`, `trim`, `split`, `split_str`, `lines`, `starts_with`, `==`, `<`, `hash`; `until(text, stops)`, `same_ignoring_case`, `is_digit`, `is_space`, `hex_value` |
 | `std::string` | `String`, which is `String<Global>`: owned, growable. `push`, `push_str`, `as_str`, `leak` (a `StaticStr`); `String<A>::new_in(alloc)` in another allocator |
+| `std::string_like` | `StringLike`: `get() -> str`, the text read in place, implemented by `str`, `String` and `StaticStr`. `print` and `eprint` take one |
 | `std::into_string`, `std::string_builder` | `IntoString`: `into_string() -> String`, implemented by `str`, `String` and `StringBuilder<F>`, what a literal with holes is where an `M: IntoString` is asked for (see Statements). `panic`, `Option::expect` and `Result::expect` take one |
 | `std::static_str` | `StaticStr`: bytes never freed, so it borrows nothing and needs no owner. `String::leak()` and `Global::keep(leaked)` make one, as does a literal's (`StaticStr { data: "main".data, len: 4 }`); `Copy`, `as_str`, `==`, `hash`, prints. See `doc/ALLOCATORS.md`, "Leaking" |
 | `std::option` | `Option<T>`, a pattern of `Some(T)` and `None` (`held is Some`, `held as Some`, `match`): `is_some`, `unwrap`, `expect`, `or`, `map(f)`, `and_then(f)`, `or_else(f)`, `or_with(f)` (each `f` a `CallOnce`), `ok_or(error)` (a `Result`), `take`, and `get()` where `self is Some`: a `&T` to the payload, writable when the `Option` is (`get().push(x)`, `*o.get() += 1`) |
-| `std::vec` | `Vec<T>`, which is `Vec<T, Global>`; `Vec<T, A>` for another `Allocator`, made with `new_in(alloc)` or `with_capacity_in(capacity, alloc)`. `filled`, `push`, `pop`, `v[i]`, `last`, `insert`, `remove`, `swap`, `sort`, `sort_descending`, `sort_by(less)`, `sort_by_key(key)` (stable radix sort on a `u64` key, for `Copy` items), `binary_search`, `sum`, `iter` (a `VecIter` as writable as the borrow written: `for item in &mut values`), `copy`, `dedup`, `==`, `hash`. `Vec<T>::leak()` gives up the vector for a `Leaked<T>`, the owner of its items with no `drop`, and `Vec<T>::adopt(kept)` takes one back; `part()` does the same and leaves the vector empty. `Leaked<u8>::as_str()` lends the bytes. See `doc/ALLOCATORS.md`, "Leaking" |
+| `std::vec` | `Vec<T>`, which is `Vec<T, Global>`; `Vec<T, A>` for another `Allocator`, made with `new_in(alloc)` or `with_capacity_in(capacity, alloc)`. `filled`, `from_array([a, b])`, `push`, `pop`, `v[i]`, `last`, `insert`, `remove`, `swap`, `sort`, `sort_descending`, `sort_by(less)`, `sort_by_key(key)` (stable radix sort on a `u64` key, for `Copy` items), `binary_search`, `sum`, `iter` (a `VecIter` as writable as the borrow written: `for item in &mut values`), `copy`, `dedup`, `==`, `hash`. `Vec<T>::leak()` gives up the vector for a `Leaked<T>`, the owner of its items with no `drop`, and `Vec<T>::adopt(kept)` takes one back; `part()` does the same and leaves the vector empty. `Leaked<u8>::as_str()` lends the bytes. See `doc/ALLOCATORS.md`, "Leaking" |
 | `std::arena`, `std::id` | `Arena<T>` and `Id<T, In: arena>`, an index whose type says which arena it belongs to (`In` is a path to the arena: a local, a parameter, `self.field`), so an id of one arena is not accepted by another. `push(value)` returns the id and `ensures` it is in range; `arena[id]` needs `id.at < arena.items.len` proven, as `v[i]` does, and `try_index(id)` tests it; `pop` is allowed and ends what was known. `id(at)`, `len`, `is_empty`, `iter`. A struct that keeps an arena and an id states `fact kept = self.root.at < self.nodes.items.len;`; an id kept in a `Vec` or in an item is read with `try_index`. See `doc/IDEAL.md` |
 | `std::search` | `partition_point(T, Key, before)`: a binary search of a `Vec(T)` for the first item that is not `before` a key; `partition_point_in(T, A, Key, before)` for a `Vec<T, A>` |
 | `std::utf8` | `prop utf8(bytes, len)`: RFC 3629 said of each position below `len`: a continuation byte has its lead within the three bytes before it with only continuation bytes between (`led`), and a lead byte is one of 194 to 244 with its continuation bytes after it, inside `len`, and the second in the range its lead allows (`two`, `three`, `four`). `valid(text: str) -> bool ensures result => utf8(text.data, text.len)`, proven; a function that needs it says `where utf8(text.data, text.len)`. A cut where a scalar starts, a pushed scalar and two runs joined are proven from the fact with nothing written about UTF-8 (`tests/utf8_push.evg`, `tests/utf8_append.evg`). `Utf8View`: a borrowed run with the fact `utf8(self.data, self.len)`, held until its bytes are written (see `doc/LOGIC.md`). `Utf8View::validate(text: str) -> Result<Utf8View, str>` checks at run time; `starts(at)` says whether a scalar starts there; `before(to)` and `after(from)` need a proven boundary, `try_before` and `try_after` check it; `as_str` |
@@ -1282,12 +1383,13 @@ formatting once did.
 | `std::iterator` | `Iterator`: `type Item;` and `next() -> Option(Item)`, implemented by `Split`, `SplitStr` and `VecIter<T>`. Every iterator has the trait's own methods, which chain: `map(f)`, `filter(f)` and `zip(other)` are lazy (`Mapped`, `Filtered`, `Zipped`, iterators themselves); `find(f)`, `position(f)`, `any(f)`, `all(f)`, `fold(start, f)`, `count()`, `sum()` and `collect()` (a `Vec<Item>`) run it. Each takes any `Call` of the item, so over `values.iter()` a function takes the `&const usize` the iterator gives (over `(&mut values).iter()` a `&mut usize`, which a function of a `&const usize` takes too): `values.iter().filter(fn(item: &const usize) -> bool { *item > 3 }).map(fn(item: &const usize) -> usize { *item * 2 }).sum()`. `filter` and `find` use the item after asking, so theirs is `Copy` (`where Self::Item == T` with `T: Copy`) |
 | `std::pairs` | `Pairs::below(n)`: every `Pair` of indices `first < second < n` |
 | `std::grid`, `std::cell` | `Grid<T>`, or `Grid<T, A>` in another allocator: `filled`, `grid[cell]`. `Cell`: `column`, `row`, `left`, `right`, `above`, `below` |
+| `std::serde` | The data model `Serialize` writes and `Deserialize` reads (see Derived traits). `data::Data` is a pattern of `Unit`, `Bool`, `Unsigned(u64)`, `Signed(i64)`, `Float(f64)`, `Text(String)`, `Bytes(Vec<u8>)`, `Sequence`, `Map` (of `entry::Entry`), `Struct` (of `field::Field`), `Variant` (a `tagged::Tagged`): `Data::record().field(name, value)`, `Data::variant(name, value)`, `get(name)`, `tag()`, `as_u64`, `as_i64`, `as_f64`, `as_bool`, `as_str`. A value is written out whole as a tree, so it allocates; a streaming writer waits for a trait member that may be generic over one. `data_error::DataError`: `Missing(field)`, `Wrong((field, wanted))`, `Unknown((type, tag))`, `Broken((type, fact))` |
 | `std::map` | `HashMap(K, V)`: `insert`, `get`, `contains`, `map[&key]`; `get_or_insert(key, value)` probes once, returning the value already there or none after inserting. `K` needs `hash` and `eq` |
 | `std::box` | `Box<T>`, which is `Box<T, Global>`: one `T` on the heap. `new(value)`, `new_in(value, alloc)`, `get()` (the `T`, as writable as the `Box`), `unwrap()` (the `T`, and the memory freed), `leak()` (the `owned(T)`) and `adopt(kept)`. Dropping it drops the `T` and frees the memory. See `doc/ALLOCATORS.md`, "Box" |
-| `std::rc` | `Rc(T)`: `new`, `copy`, `get`, `same(&other)` (both are copies of one), `address()`. The value is dropped with the last copy |
+| `std::rc` | `Rc(T)`: `new`, `clone` (a count, `copy` its old name), `get`, `same(&other)` (both are copies of one), `address()`. The value is dropped with the last copy |
 | `std::alloc` | `Allocator`: `try_allocate(bytes)`, `try_resize(old, wanted)`, `free(old)`, over a `Block` that holds its size; the first two return a `Result`, and `Vec` ends in `out of memory` on a failure. `Global`, the default, has no bytes; the trait is the only way to get and return memory. See `doc/ALLOCATORS.md` |
-| `std::io` | `print`, `eprint`, `panic` |
-| `std::fs`, `std::env` | `read_file(path)`, `write_file(path, bytes)`, `append_file(path, bytes)` (creates the file, writes at its end), `rename(from, to)` (replaces `to`), `remove(path)` (a file, not a directory), each a `bool`; `list_directory(path)`: an `Option(Vec<String>)` of the names in it, without `.` and `..`, in no order; `is_file`, `is_directory`; `argument(i)`. On wasm32-wasi and iOS `rename`, `remove` and `list_directory` fail |
+| `std::io` | `print` and `eprint` take any `S: StringLike` (a literal, `str`, `String`, `StaticStr`) and allocate nothing to write it; `panic` |
+| `std::fs`, `std::env` | `read_file(path)`, `write_file(path, bytes)`, `append_file(path, bytes)` (creates the file, writes at its end), `rename(from, to)` (replaces `to`), `remove(path)` (a file, not a directory), `make_directory_path(path)` (`mkdir -p`: true when `path` is a directory afterwards), each a `bool`; `file_size(path)`: an `Option(u64)` from `stat`, following a link (a directory gives `stat`'s size for it, not what it holds); `list_directory(path)`: an `Option(Vec<String>)` of the names in it, without `.` and `..`, in no order; `is_file`, `is_directory`; `argument(i)`. On wasm32-wasi and iOS `rename`, `remove`, `list_directory` and `file_size` fail, and on wasm32-wasi `make_directory_path` |
 | `std::slice` | `Slice<T>`: a borrowed run and its length, `data` and `len` |
 | `std::zlib::zlib` | `compress(bytes) -> String`, `decompress(stream) -> Option(String)`: zlib streams (RFC 1950/1951) |
 | `std::zeroed` | `zeroed(count) -> Vec(u8)`: `count` zero bytes, written 16 at a time |
@@ -1309,7 +1411,7 @@ formatting once did.
 | `std::shared_memory` | Linux only. `SharedMemory::new(len)`: `len` zero bytes (an error for 0) in a sealed memfd mapped for writing, `bytes` (an `owned(array_head(u8))` of `len`) and `descriptor` to pass to another process; unmapped and closed when dropped |
 | `std::process` | Linux and Android. `Command::new(program).arg(a).arg(b)` (`program` is a path; nothing searches `PATH`), `spawn()`, a `Result<Child, IoError>`: a program that cannot run (missing, not executable) is the `Err` with its error, and so is a program or argument holding a zero byte. `Child`: `stdout` and `stderr` are `Pipe`s, each a nonblocking `descriptor` an app watches with `std::async::epoll` or an Android looper; `Read::read` gives `Ok(0)` at the end and, while the pipe is empty, an `Err` whose `would_block()` is true. Read both pipes as the child runs and `wait()` after both end: a pipe holds 64 KiB, and a child that fills one blocks until it is read, so a `wait()` before reading may never return. `kill()` sends `SIGKILL` (and nothing once the child is reaped), `wait()` is a `Result<Exit, IoError>`, `try_wait()` an `Option(Exit)` that never blocks. `Exit` is a pattern of `Code(i32)` and `Signal(i32)` and prints as `code 3` or `signal 9`. Stdin is `/dev/null`, and the child starts with every signal unblocked. Every descriptor is made close-on-exec and kept above 2, so a parent whose 0, 1 or 2 is closed still hands the right ends over and nothing else leaks into the child. An executable has no libc, so it forks: between `fork` and `execve` the child makes only async-signal-safe system calls on what the parent built first (argv, the terminated path, envp): it clears its signal mask, `dup2`s onto 0, 1 and 2, `execve`s, and when any of those fails writes the one-byte error to a close-on-exec pipe the parent reads, then `_exit(127)`. Nothing allocates and nothing locks there, since other threads may hold the allocator's lists. Its environment is the one the kernel gave the program. A shared object (an APK's library, `--platform android/aarch64/shared`, or `x86_64-linux/shared`) calls libc's `posix_spawn` and passes libc's `environ`, the live environment of the process, so an APK's child sees `PATH`, `ANDROID_ROOT`, `ANDROID_DATA` and `BOOTCLASSPATH`; the file actions `dup2` the three ends, and the attributes give an empty signal mask and every catchable signal its default action. The `posix_spawn` functions are weak imports: bionic has them from Android 9 (API 28), so `std::process` needs Android 9, where `spawn()` is otherwise the error `ENOSYS`, and other APKs load on older Android unaffected. bionic's `posix_spawn` does not report a failed `execve`, so the program is first checked with `faccessat(X_OK)`; a program that passes that and still cannot run is a `Child` that exits with code 127 there. `EINTR` is retried. Dropping a `Child` reaps it if it has exited; a running child is never killed by a drop, so one that may still run must be `wait()`ed, or it stays a zombie once it ends. If something else reaps the child (`SIGCHLD` ignored, another `wait`), `try_wait()` stays `None` and `wait()` gives the error |
 | `std::wayland` | Linux only. The Wayland wire protocol over the socket, no libwayland: `connection::Connection` (`open()` from `WAYLAND_DISPLAY`, `new_id`, `send`, `pass` with a descriptor, `flush`, `fill`, `next`), `inbox::Inbox` (a byte stream into `Message`s, a lying size refused), `reader::Reader` (`uint`, `int`, `fixed`, `string`, `array`, each an `Option`), and one type per interface used (`Display`, `Registry`, `Compositor`, `Surface`, `Shm`, `ShmPool`, `Buffer`, `WmBase`, `XdgSurface`, `Toplevel`, `Seat`, `Pointer`, `Keyboard`, `Touch`, `Output`, `CursorShapes`, `Decorations`, `DataDeviceManager`, `DataDevice`, `DataSource`): requests are methods, `X::event(message)` decodes, `None` when malformed. Errors are `WaylandError`. `keymap::Keymap::parse(text)`: the evdev keys of `c`, `q` and `Escape` in an xkb keymap, the US ones where it says nothing |
-| `std::json` | `parser::parse(text)`: a `Result<Value, JsonError>` (RFC 8259, UTF-8 checked, nesting at most 64 deep, `parse_within(text, depth)` for another limit); never panics. `value::Value` is a pattern of `Null`, `Bool`, `Number` (its text, so `as_u64`, `as_i64` and `as_f64` read it exactly), `Text`, `List`, `Object`: `get(name)`, `at(i)`, `read_text(name)`, `read_u64`, `read_i64`, `read_f64`, `read_bool` (a `ShapeError` naming the member), and `Value::object().with(name, value)` to build; `"{value}"` writes it. Traits `FromJson` and `ToJson` |
+| `std::json` | `parser::parse(text)`: a `Result<Value, JsonError>` (RFC 8259, UTF-8 checked, nesting at most 64 deep, `parse_within(text, depth)` for another limit); never panics. `value::Value` is a pattern of `Null`, `Bool`, `Number` (its text, so `as_u64`, `as_i64` and `as_f64` read it exactly), `Text`, `List`, `Object`: `get(name)`, `at(i)`, `read_text(name)`, `read_u64`, `read_i64`, `read_f64`, `read_bool` (a `ShapeError` naming the member), and `Value::object().with(name, value)` to build; `"{value}"` writes it. Traits `FromJson` and `ToJson`. `serde::encode(&data)` writes a `std::serde` `Data` as JSON text (a struct is an object, a variant `{"Name": payload}`, a sequence, bytes or a map of `[key, value]` pairs an array, `Unit` and a float that is not finite `null`), and `serde::decode(text)` reads it back: `encode(&value.serialize())`, then `T::deserialize(&data)` on what `decode` gives |
 | `std::url` | `url::Url::parse`, `url.join(reference)` (RFC 3986 §5.2: a relative reference resolved against `url`, dot segments removed; a reference with no `//` host, `g:h`, is the error a URL with no host is), `query::Query` (`parse`, `get`), `escape::escape`, `unescape` |
 | `std::http` | no I/O: `Request`, `Response`, `Headers`, `RequestParser` and `ResponseParser` (`feed(bytes)` returns how many it used, `needs_more`, `end`, `finish`), `Limits`. Over any `Read + Write`: `exchange::send`, `serve_connection` with a `Handler`. Over TCP: `server::serve(listener, handler, limits)`, `client::get(url)`, `post(url, kind, body)`, `ask(method, url, &headers, body)` (the headers go after `Host` and `Connection: close`, and a `Host` or `Connection` among them replaces that one) |
 | `std::sync` | x86_64-linux only. `mutex::Mutex<T>` holds a `Volatile(T)`: `new(value)`, then through a `&volatile Mutex<T>`: `lock(m)` spins until this thread's view is consistent, `try_lock(m)`, `get(m)` gives the `&mut T` while it is, `unlock(m)`, `with(m, f)` runs `f` on the `&mut T` between the two; by value, `into_inner()` gives the `T` back and a drop drops it, locked or not. A function may return with it locked: nobody can lock it again |
@@ -1318,12 +1420,12 @@ formatting once did.
 | `std::async` | waiting without threads; see Async. `future::Future`, `map`, `then`, `join`, `select`, `timeout`, `repeat` with `step::Step`, `one_of::OneOf` with `either::Either`, `sleep`, `executor::Executor`, `block_on`, `virtual_time::VirtualTime`, the `reactor::Reactor` trait |
 | `std::epoll` | Linux and Android: the `Reactor` on epoll, and the futures it waits for. `Epoll`, `Driven`, `listener::Listener`, `stream::Stream` (`Stream::connect(address)` without waiting: a refusal shows at the first write), `accept`, `fill`, `write_all` |
 | `std::http::async_server` | x86_64-linux only. `serve_async(listener, handler, limits, idle, most)`: the same `Handler` as `server::serve`, any number of connections on one thread, each closed after `idle` without progress, at most `most` at once |
-| `std::http::fetch` | x86_64-linux and Android. `fetch(link, headers, roots)` is a `Future` of a `Result<Response, TransferError>` for one `GET` of an `http://` or `https://` link, connecting, shaking hands, sending and reading without ever blocking, so it runs as an `Outside::work()` or on any `Executor`; `headers` go out with it (a `Range` asks for a piece), `roots` is an `Rc(Roots)` kept across fetches, and `.timeout(span)` bounds it. A host that is not an address or `localhost` is still looked up by the blocking `std::net::dns::resolve`. A name with no address is `TransferError::NO_ADDRESS`; a poll that has read 16 buffers wakes itself and yields. A TLS failure is a `TransferError::TLS` that prints as its `TlsError` |
+| `std::http::fetch` | x86_64-linux and Android. `fetch(link, headers, roots)` is a `Future` of a `Result<Response, TransferError>` for one `GET` of an `http://` or `https://` link, connecting, shaking hands, sending and reading without ever blocking, so it runs as an `Outside::work()` or on any `Executor`; `headers` go out with it (a `Range` asks for a piece), `roots` is an `Rc(Roots)` kept across fetches, and `.timeout(span)` bounds it. `request(method, link, headers, body, roots)` is the same for any method, `body` sent with its `Content-Length`, and `fetch` is its `GET` with no body; a method, header name or value that could inject a line is refused as `ask` refuses it, `CONNECT` is `TransferError::TUNNEL`, and a `HEAD` reads no body. `.limits(Limits { head, body })` caps the response, `Limits::usual()` (1 MiB of head, 64 MiB of body) unless set; a declared length over the cap fails before the body is read and otherwise reading stops at the first byte past it, an `HttpError` `HEAD_TOO_LARGE` or `BODY_TOO_LARGE`. A host that is not an address or `localhost` is still looked up by the blocking `std::net::dns::resolve`. A name with no address is `TransferError::NO_ADDRESS`; a poll that has read 16 buffers wakes itself and yields. A TLS failure is a `TransferError::TLS` that prints as its `TlsError` |
 | `std::web` | routing in the manner of axum, over `std::http`. `Router<S>::new().route("/users/:id", get(handler1(show)).delete(handler1(remove))).nest("/api", api).fallback(handler0(missing)).layer(Logging::new()).with_state(state)` gives a `Service`, a `Handler`; `serve::serve(address, &mut service)` runs it on `async_server`. A template's segment is literal, `:name` or a last `*name`; a literal beats a `:name`, which beats a `*name`, segment by segment, and a path that matches with the wrong method is a 405 with `Allow`. The router is a chain of generic structs, dispatched statically. A handler is a plain function of `&mut S` and up to three extractors, wrapped by `handler0` … `handler3` (the arity cannot be told under one name): `Path<T>` (`u32`, `u64`, `i64`, `String`), `Params`, `Query<T: FromQuery>`, `JsonBody<T: FromJson>`, `Body`, `HeaderMap`; one that fails answers 400, 415 or 422 instead of calling it. It returns any `IntoResponse` (`std::http::into_response`): `Response`, `text(...)`, `html(...)`, `json(value)` (`Json<T: ToJson>`), `Status::NOT_FOUND`, `Status::CREATED.with(body)`, and `Reply<T, E>`, the `Result` of two of them. A `Layer` has `before(request)`, which may answer instead, and `after(carry, request, &mut response)`; `Logging` and `Timing` (a `Server-Timing` header) ship |
 | `std::random` | `fill_random(bytes, count)`: random bytes from the system (`getrandom`, `random_get`); false when it has none |
 | `std::uuid` | `Uuid`: 16 bytes. `parse` (an `Option`; the 8-4-4-4-12 text only), `"{id}"`, `text` (an `array(u8, 36)`), `version`, `variant`, `v4()`, `v7(unix_milliseconds)`, both an `Option`, and `v4_from(random)`, `v7_from(unix_milliseconds, random)`, `unix_milliseconds`, `==`, `<`, `hash` |
 | `std::regex` | `Regex::compile(pattern)`: RE2 syntax on bytes, matched in time linear in the text (Pike VM, leftmost-first). Gives a `Result<Regex, Error>` (`"{error}"` names the fault and its byte). `is_match`, `find` (a `Span`, `span.of(text)`), `captures` (`get(group)`, an `Option(Span)`), `matches` (`for` every match). Literals, `.`, `[a-z]`, `[^…]`, `[[:alpha:]]`, `\d \w \s` and capitals, `\xHH`, `^ $ \A \z \b \B`, `\|`, `( )`, `(?: )`, `* + ? {n} {n,} {n,m}` and lazy `?`. At most 15 groups and 2048 instructions. No Unicode classes, flags or named groups; `.` and classes match one byte, `\xHH` is a byte |
-| `std::ui` | `app::App<M>` (`update(message, event)`, `view() -> Node<M>`), `node::Node<M>`, `style::Style`, `event::Event`; wasm32-web only: `app::run(app)`, `fetch::fetch(path)`, `web::run::run_working(app, font, faces)` for an app that is also a `web::outside::Outside<W>`: each `work()` future runs on the page's `web::browser::Browser` reactor and its result reaches `update`. `std::ui::native`: `Layout`, `DisplayList`, `Batch`, `Glyphs`, `software::render`, the GLES2 shaders, `stage::Stage` (an app and its frame, rebuilt only when changed; `copied()` and `unselect()` for the text a `.selectable(colour)` node's selection holds). Android activity only: `gles::renderer::Renderer`, `android::run::run(start)`. iOS only: `ios::run::run(start)`. x86_64-linux under X11: `x11::run::run(title, start)`, a `Result`. Linux under Wayland: `wayland::run::run(app, title, font)` and `system_font()`. See `doc/UI.md` |
+| `std::ui` | `app::App<M>` (`update(message, event)`, `view() -> Node<M>`; `M: Clone`, which every `Copy` type is: the runtime clones a message it tells again and moves one it tells last; an expensive clone is the author's choice, use `Rc` for big data), `node::Node<M>`, `style::Style`, `event::Event`; wasm32-web only: `app::run(app)`, `fetch::fetch(path)`, `web::run::run_working(app, font, faces)` for an app that is also a `web::outside::Outside<W>`: each `work()` future runs on the page's `web::browser::Browser` reactor and its result reaches `update`. `std::ui::native`: `Layout`, `DisplayList`, `Batch`, `Glyphs`, `software::render`, the GLES2 shaders, `stage::Stage` (an app and its frame, rebuilt only when changed; `copied()` and `unselect()` for the text a `.selectable(colour)` node's selection holds; `repaint(width, height, scale)`, the device-pixel area a software backend draws again, with `software::wipe`). Android activity only: `gles::renderer::Renderer`, `android::run::run(start)`. iOS only: `ios::run::run(start)`. x86_64-linux under X11: `x11::run::run(title, start)`, a `Result`. Linux under Wayland: `wayland::run::run(app, title, font)` and `system_font()`. See `doc/UI.md` |
 | `std::x11` | the X11 core protocol over the local socket, with no libX11 or libxcb, every answer decoded totally. `connection::Connection::open()` (from `DISPLAY` and `XAUTHORITY`'s `MIT-MAGIC-COOKIE-1`, else no auth): `setup` (`screen`, its chosen 24 or 32 bit TrueColor `visual`), `send(request)`, `ask(request)` (a `Reply`, events read meanwhile kept), `event()` (an `event::Event`, `None` when nothing is waiting), `id()`. `request::Request::new(opcode, data).card8(…).card16(…).card32(…).text(…)`; `window::Window::open(connection, title, width, height)`, `put(…)` (PutImage in pieces under the request limit); `shm::Shm::open(connection, opcode, bytes)` and `put` (MIT-SHM); `clipboard::Clipboard::open(connection, window)`, `own(selection, text, time)`, `answer(request, longest)` (the `SelectionNotify` and property every `SelectionRequest` gets), `forget(selection)`. `std::shared_memory::SharedMemory::make(len)`: a System V segment |
 | `std::html` | wasm32-web only. `app::App<M>` (`update(message, event)`, `view() -> Element<M>`), `app::run(app)`, `element::Element<M>`: tags, attributes, text and handlers diffed onto the page's DOM, looked after by the page's CSS; `event::Event`, `fetch::fetch(path)`. See `doc/HTML.md` |
 | `std::font` | `font::Font::parse(file)`, which owns the `String`: TrueType (`cmap` 4 and 12, `glyf`, `hmtx`, `kern`), checked; `glyph(character)`, `advance`, `kerning`, `outline`. `pen::Pen`: the glyphs of a line, left to right. `rasterizer::Rasterizer::render(font, glyph, size)`: anti-aliased coverage |
@@ -1332,10 +1434,10 @@ formatting once did.
 | `std::jni` | Java from an Android activity, with no Java source. `vm::Vm::of(activity)`, `vm.with(fn(env: &const Env) { … })` (the thread is attached for the call); `Env`: `find_class`, `text(str)`, `bytes(str)`, `objects(class, count)`, `activity(activity)`, `frame(capacity, f)`. `Local<K>` is a local reference (`K` is `Any`, `Class`, `Text`, `Bytes` or `Objects`), deleted when dropped and unable to outlive its `Env`: `class`, `is`, `narrow<N>()` (checked), `global()`, `call(method, arguments)`, `get(field)`, `set(field, object)` (the object checked against the field's type); a `Local<Class>` has `instance_method`, `static_method`, `constructor`, `field`, `call_static`, `construct`, `get_static`, `register(name, signature, door)`; `Local<Text>::to_string`, `Local<Bytes>::copy`, `Local<Objects>`: `len`, `item`, `put`. `Global<K>` may be kept; `local(env)`. `Arguments::none().int(1).object(&text)` is checked against the signature at each call, every call returns a `Result<_, Thrown>` holding the exception's text, and a `Returned` is read with `int()`, `long()`, `boolean()`, `float()`, `double()`, `object()`. Java calls in through `doors::Doors`: `load(env, loader, run, invoke)` loads a class written by `dex::dex` at compile time, `door(env, id)` is a `Runnable`, `implement(env, interface, id)` any interface; `dex_loader(env, file, parent)` and `class_from(env, loader, name)` load another class `dex` wrote, whose `Shape` may hold `fields` and `codes`: methods with bytecode bodies (`words`, with `called(k)` naming its `calls` and `read(k)` the shape's `fields`), for work that must run on a thread Evergreen may not, such as a `Binder`'s `onTransact`; a `Coded` named `<init>` or `<clinit>` is a constructor, and a shape that has its own `<init>` and no `natives` gets no `(J)V` constructor or `id` field, so the framework can make it itself, as it makes a `NotificationListenerService` from an APK's `classes.dex`; `arrival::Arrival::here()` in the door gives the `Env` and the arguments. `utf16::encode` and `decode` convert leniently. See `examples/android_jni` |
 | `std::terminated` | `terminated(text)`: whether a `str` ends in a zero byte, proven, for what C reads up to one |
 | `std::crypto` | Primitives for a TLS 1.3 client, from the RFCs, with no `trustme`. `hash::Hash` (`new`, `update`, `finish`, `digest`, `block_size`), implemented by `sha256::Sha256`, `sha384::Sha384` and `sha512::Sha512` (FIPS 180-4); each gives a `digest::Digest` of up to 64 bytes (`as_str`, prints as hex). `hmac::Hmac<H>` (RFC 2104: `new(key)`, `update`, `finish`, `mac`); `hkdf::extract<H>` and `expand<H>` (RFC 5869); `key_schedule::expand_label<H>` and `derive_secret<H>` (RFC 8446 7.1). `chacha20::ChaCha20` (`new(key, nonce)`, `keystream(counter)`, `apply(counter, bytes)`), `poly1305::Poly1305` (`new(key)`, `update`, `finish`, `mac`) and `chacha20_poly1305::ChaCha20Poly1305` (`new(key)`, `seal(nonce, extra, plain)` gives the text and its tag, `open` gives an `Option`), RFC 8439; ChaCha20 runs four blocks at once in `u32x4` lanes. `x25519::x25519(scalar, point)` and `x25519_public_key(secret)` (RFC 7748) over `field25519::Field25519`, five 51-bit limbs whose products are `wide::Wide` pairs of `u64` (`mul_high` where the machine has it). `aes_gcm::AesGcm` (`new(key)` of 16 or 32 bytes, `seal`, `open`; NIST SP 800-38D) over `aes::Aes`, bitsliced four blocks to eight `u64` planes with the Boyar-Peralta S-box circuit, and `ghash::Ghash`, whose carry-less products are integer multiplications of bits four apart: no table is indexed by secret data. `ed25519::ed25519_public_key`, `sign` and `verify_ed25519` (RFC 8032) over `edwards25519::Edwards25519` and `scalar25519::Scalar25519`; `ecdsa_p256::verify_p256(public, digest, r, s)` (FIPS 186-4; the key uncompressed, `r` and `s` raw, not DER) over `p256_point::P256Point` and `montgomery::Montgomery`, 256-bit residues in 32-bit limbs. Signing and secret scalars use ladders and masks; ECDSA verification works on public data and may branch. `hex::encode`, `decode`. Bounds and totality are proven; constant time is by construction and review, not proof: no branch and no load index depends on secret data |
-| `std::math::big` | Unsigned integers of up to 128 32-bit limbs (4096 bits), least significant first, one limb per `u64`. `limbs::limbs_of(bytes)` reads big-endian bytes, `to_big_endian(&limbs, length)` writes them, `all_zero`; `LIMBS`, `LIMB_MASK`. `modulus::Modulus::new(bytes)` takes an odd modulus (an `Option`; leading zero bytes skipped) and works in Montgomery form: `into`, `out`, `one`, `mul`, `add`, `sub`, `inverse_of` (Fermat, so the modulus must be prime), and `below(&value)` compares with the modulus; `power(&base, exponent)` takes and gives ordinary values, a `u64` exponent by square-and-multiply (`x^0` is 1). Not constant time |
-| `std::crypto` (verification) | `rsa::RsaPublicKey::new(modulus, exponent)` (1024 to 4096 bits, exponent of at most 8 bytes), `verify_pkcs1<H>` and `verify_pss<H>` (salt the digest's length) over `std::math::big`'s `Modulus`; `ecdsa_p384::verify(public, digest, r, s)` over `p384_point::P384Point` on the same modulus. `ml_dsa::MlDsa87PublicKey::parse(bytes)` (2592 bytes, else `None`) and `key.verify(message, signature)` (a 4627-byte signature): FIPS 204 ML-DSA, pure (not HashML-DSA) with the empty context, so it accepts what OpenSSL's `pkeyutl -sign` and BouncyCastle's `MLDSASigner` make; `MlDsa65PublicKey` (1952 and 3309 bytes) and `MlDsa44PublicKey` (1312 and 2420) are the same code over another `MlDsaLevel`. The hint is decoded strictly (indices increasing within a row, counts within ω, the unused slots zero), so a signature has one encoding; verification only, no keys or signing. It hashes with `shake::Shake` (FIPS 202: `shake128()`, `shake256()`, `update`, then `finish()` gives a `Squeezed` stream with `byte()` and `bytes(count)`). Public keys and signatures only, so these branch freely on that public data and are not constant time |
-| `std::x509` | `certificate::Certificate::parse(der)`: a `Result<Certificate, X509Error>`, total on any bytes (DER nesting at most 32 deep); validity, subject and issuer, `alt_names` (DNS names), `common_name`, `key` (`PublicKey`: RSA, P-256, P-384, Ed25519 or `Unsupported`), basic constraints, key usage, extended key usage. `chain::verify_chain(presented, roots, host, now)` builds a path of at most 8 to a root, checking time, CA flag, key usage, path length, server purpose and each signature; a host matches a DNS name, or the CN when there are none, by RFC 6125 with one whole left-most `*` label. `roots::Roots` (`new`, `add`, `from_pem`, `add_pem`), `system_roots::system_roots()` reads the first bundle found under `/etc`, or else the first of Android's system stores with a certificate in it, `/apex/com.android.conscrypt/cacerts` (Android 14 on) and `/system/etc/security/cacerts`, a PEM file a certificate; certificates a user added are not read. Not checked: name constraints (refused when critical), policies, revocation (CRL, OCSP), IP addresses |
-| `std::tls` | A TLS 1.3 client (RFC 8446), x86_64-linux for `connect`. `connect::connect(host, port)` resolves the name with `std::net::dns::resolve`, checks the chain against the system roots and returns a `client::Client<TcpStream>`; `connect_with(host, port, &roots)`; `Client<S>::over(stream, host, &roots)` on any `Read + Write`. The engine is sans-io: `Client<S>::start(stream, host)` queues the ClientHello and `advance(&roots)` takes the handshake as far as the stream allows, so a stream that answers with an error mid-way (a non-blocking socket's would-block) leaves it whole to be advanced again; an I/O error from `read`, `write` or `flush()` is the stream's and does not fail the `Client`, and sealed records wait in an outbox until written, never more than one record of data, one KeyUpdate answering any number of requests, or one close_notify however often `close()` is called. More than 32 records in a row without data, or a third change_cipher_spec, ends the connection, so a peer cannot keep a poll busy. Two change_cipher_specs are allowed on purpose: RFC 8446 §5 has a client drop them before the server's Finished, and while a compliant server sends exactly one (Appendix D.4), some send one after a HelloRetryRequest and again after the ServerHello. A KeyUpdate the server asks for always goes out before the next record of data, and nothing is written after `close()`. A `Client` is itself `Read` and `Write` (so `std::http::exchange::send` works over it), `close()` sends close_notify, `suite()` names the cipher suite; a failure is a `TlsError` (`failure`), and a read gives 0 at close_notify. TLS_AES_128_GCM_SHA256 and TLS_CHACHA20_POLY1305_SHA256 with X25519; HelloRetryRequest with a cookie, KeyUpdate, an empty Certificate for a CertificateRequest. No TLS 1.2, resumption, 0-RTT, client certificates or ALPN. Records are length-checked before anything is allocated and a bad peer gets an alert, never a panic. Keys are not wiped after use; constant time is std::crypto's |
+| `std::math::big` | Unsigned integers as 32-bit limbs, least significant first, one limb per `u64`, worked on through `&array_head(u64, n: ideal count)` views, so a stack array and a `Vec` take the same code. `limbs`: `read_big_endian(to, count, bytes)`, `written_big_endian(limbs, count, length)`, `is_zero`, `less`, `equal`, `add_in` and `sub_in` (a shorter run into a longer one, giving the carry or borrow), `multiply_into`, `shift_left_in` and `shift_right_in` (under 32 bits); `limbs_of`, `to_big_endian` and `all_zero` for `LIMBS` (128); `LIMB_MASK`. `residue`: the same in Montgomery form below an odd modulus (`montgomery_into`, `modular_add_in`, `modular_sub_in`, `reduce_in`, `double_in`). `montgomery::Montgomery(N)`: an odd modulus of at most `N` limbs on the stack, values `array(u64, N)`; `new(bytes)` (an `Option`; leading zero bytes skipped), `number(bytes)`, `into`, `out`, `one`, `mul`, `add`, `sub`, `inverse_of` (Fermat, so the modulus must be prime), `below(&value)`, `lowered`, and `power(&base, exponent)` on ordinary values with a `u64` exponent (`x^0` is 1). `modulus::Modulus` is `Montgomery(128)` (4096 bits, RSA); P-384 uses `Montgomery(12)`. `natural::Natural`: any size, in a `Vec`: `zero`, `from_u64`, `from_big_endian`, `to_big_endian(length)`, `bytes()` (fewest), `bits`, `is_zero`, `eq`, `lt`, `plus`, `minus` (an `Option`, `None` below zero), `times`, `shifted_left(bits)`, `shifted_right(bits)`, `copy`. Not constant time |
+| `std::crypto` (verification) | `rsa::RsaPublicKey::new(modulus, exponent)` (1024 to 4096 bits, exponent of at most 8 bytes), `verify_pkcs1<H>` and `verify_pss<H>` (salt the digest's length) over `std::math::big`'s `Modulus`; `ecdsa_p384::verify(public, digest, r, s)` over `p384_point::P384Point` on a `Montgomery(12)`. `ml_dsa::MlDsa87PublicKey::parse(bytes)` (2592 bytes, else `None`) and `key.verify(message, signature)` (a 4627-byte signature): FIPS 204 ML-DSA, pure (not HashML-DSA) with the empty context, so it accepts what OpenSSL's `pkeyutl -sign` and BouncyCastle's `MLDSASigner` make; `MlDsa65PublicKey` (1952 and 3309 bytes) and `MlDsa44PublicKey` (1312 and 2420) are the same code over another `MlDsaLevel`. The hint is decoded strictly (indices increasing within a row, counts within ω, the unused slots zero), so a signature has one encoding; verification only, no keys or signing. It hashes with `shake::Shake` (FIPS 202: `shake128()`, `shake256()`, `update`, then `finish()` gives a `Squeezed` stream with `byte()` and `bytes(count)`). Public keys and signatures only, so these branch freely on that public data and are not constant time |
+| `std::x509` | `certificate::Certificate::parse(der)`: a `Result<Certificate, X509Error>`, total on any bytes (DER nesting at most 32 deep); validity, subject and issuer, `alt_names` (DNS names), `common_name`, `key` (`PublicKey`: RSA, P-256, P-384, Ed25519 or `Unsupported`), basic constraints, key usage, extended key usage. `chain::verify_chain(presented, roots, host, now)` builds a path of at most 8 to a root, checking time, CA flag, key usage, path length, server purpose and each signature; a host name matches a DNS name, or the CN when there is no subjectAltName, by RFC 6125 with one whole left-most `*` label; an IPv4 or IPv6 literal host, a trailing dot dropped, matches an iPAddress name byte for byte (`addresses`, only those of 4 or 16 bytes kept), or the CN read as an address when there is no subjectAltName at all (RFC 6125 §6.4.4), and never a DNS name; any other host holding `:`, `[` or `%` matches nothing. `fetch`'s URLs and `std::net::dns::resolve` are IPv4 only, so an IPv6 host reaches this only through `Client::over`. `roots::Roots` (`new`, `add`, `from_pem`, `add_pem`), `system_roots::system_roots()` reads the first bundle found under `/etc`, or else the first of Android's system stores with a certificate in it, `/apex/com.android.conscrypt/cacerts` (Android 14 on) and `/system/etc/security/cacerts`, a PEM file a certificate; certificates a user added are not read. Not checked: name constraints (refused when critical), policies, revocation (CRL, OCSP) |
+| `std::tls` | A TLS 1.3 client (RFC 8446), x86_64-linux for `connect`. `connect::connect(host, port)` resolves the name with `std::net::dns::resolve`, checks the chain against the system roots and returns a `client::Client<TcpStream>`; `connect_with(host, port, &roots)`; `Client<S>::over(stream, host, &roots)` on any `Read + Write`. The engine is sans-io: `Client<S>::start(stream, host)` queues the ClientHello and `advance(&roots)` takes the handshake as far as the stream allows, so a stream that answers with an error mid-way (a non-blocking socket's would-block) leaves it whole to be advanced again; an I/O error from `read`, `write` or `flush()` is the stream's and does not fail the `Client`, and sealed records wait in an outbox until written, never more than one record of data, one KeyUpdate answering any number of requests, or one close_notify however often `close()` is called. More than 32 records in a row without data, or a third change_cipher_spec, ends the connection, so a peer cannot keep a poll busy. Two change_cipher_specs are allowed on purpose: RFC 8446 §5 has a client drop them before the server's Finished, and while a compliant server sends exactly one (Appendix D.4), some send one after a HelloRetryRequest and again after the ServerHello. A KeyUpdate the server asks for always goes out before the next record of data, and nothing is written after `close()`. A `Client` is itself `Read` and `Write` (so `std::http::exchange::send` works over it), `close()` sends close_notify, `suite()` names the cipher suite; a failure is a `TlsError` (`failure`), and a read gives 0 at close_notify; a connection that ends without it is `CLOSED_EARLY` during the handshake and `TRUNCATED` after. An IP literal host is checked against the chain but sent with no server_name (RFC 6066 §3). TLS_AES_128_GCM_SHA256 and TLS_CHACHA20_POLY1305_SHA256 with X25519; HelloRetryRequest with a cookie, KeyUpdate, an empty Certificate for a CertificateRequest. No TLS 1.2, resumption, 0-RTT, client certificates or ALPN. Records are length-checked before anything is allocated and a bad peer gets an alert, never a panic. Keys are not wiped after use; constant time is std::crypto's |
 | `core::integer` | `power(T)`, `digit_counter(T)`: `const pow = power(u64);` |
 
 ### Time

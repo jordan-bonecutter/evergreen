@@ -1,0 +1,230 @@
+use platform::system::CREATE;
+use platform::system::APPEND;
+use platform::system::DIRECTORY;
+use platform::system::READ;
+use platform::system::close;
+use platform::system::getdents64;
+use platform::system::make_directory;
+use platform::system::open;
+use platform::system::read;
+use platform::system::unlink;
+
+const CHUNK = 1 << 16;
+const LISTING = 16384;
+const NAME_AT = 19;
+
+fn receive(
+	file: isize,
+	buffer: &mut array_head(u8 | shape(u8), n: ideal room),
+	room: usize,
+	failed: &mut bool,
+) -> usize
+	ensures result <= room
+	ensures forall(i: Integer) where 0 <= i && i < result { typeof(buffer[i]) == u8 }
+	ensures forall(i: Integer) where result <= i && i < room {
+		typeof(buffer[i]) == old(typeof(buffer[i]))
+	}
+{
+	let count = read(file, buffer, room);
+	*failed = count < 0;
+	if *failed {
+		return 0;
+	}
+	if count.into_usize() > room {
+		abort("a read filled more than its buffer holds");
+	}
+	count.into_usize()
+}
+
+fn open_path(path: str, flags: isize, mode: isize) -> isize {
+	let name = "{path}\0";
+	open_terminated(name.as_str(), flags, mode)
+}
+
+fn open_terminated(path: str, flags: isize, mode: isize) -> isize {
+	if path.len == 0 {
+		return -1;
+	}
+	if path.data[path.len - 1] != 0 {
+		return -1;
+	}
+	open(path.data, path.len, flags, mode)
+}
+
+fn read_file(path: str) -> Option(String) {
+	let file = open_path(path, READ, 0);
+	if file < 0 {
+		return Option(String)::None();
+	}
+	let text = read_all(file);
+	close(file);
+	text
+}
+
+fn read_all(file: isize) -> Option(String) {
+	let text = String::new();
+	let count = read_more(file, &mut text);
+	while count.is_some() && count.unwrap() != 0 {
+		count = read_more(file, &mut text);
+	}
+	if count.is_none() {
+		return Option(String)::None();
+	}
+	Option(String)::Some(text)
+}
+
+fn read_more(file: isize, text: &mut String) -> Option(usize) {
+	let failed = false;
+	let count: usize = 0;
+	text.bytes.reserve(CHUNK);
+	update text.bytes.initialized_up_to_length with {} by {
+		count = receive(
+			file,
+			&mut text.bytes.data[text.bytes.len..text.bytes.len + CHUNK],
+			CHUNK,
+			&mut failed,
+		);
+		text.bytes.len += count;
+	}
+	if failed { Option(usize)::None() } else { Option(usize)::Some(count) }
+}
+
+fn write_executable(path: str, bytes: str) -> bool {
+	let file = open_path(path, CREATE, 0x1ED);
+	if file < 0 {
+		return false;
+	}
+	let written = write_all(file, bytes);
+	close(file);
+	written
+}
+
+fn write_file(path: str, bytes: str) -> bool {
+	let file = open_path(path, CREATE, 0x1A4);
+	if file < 0 {
+		return false;
+	}
+	let written = write_all(file, bytes);
+	close(file);
+	written
+}
+
+fn append_file(path: str, bytes: str) -> bool {
+	let file = open_path(path, APPEND, 0x1A4);
+	if file < 0 {
+		return false;
+	}
+	let written = write_all(file, bytes);
+	close(file);
+	written
+}
+
+fn rename(from: str, to: str) -> bool {
+	let source = "{from}\0";
+	let target = "{to}\0";
+	let named = source.as_str();
+	let renamed = target.as_str();
+	named.len != 0
+		&& renamed.len != 0
+		&& named.data[named.len - 1] == 0
+		&& renamed.data[renamed.len - 1] == 0
+		&& platform::system::rename(named.data, named.len, renamed.data, renamed.len) >= 0
+}
+
+fn remove(path: str) -> bool {
+	let name = "{path}\0";
+	let terminated = name.as_str();
+	terminated.len != 0
+		&& terminated.data[terminated.len - 1] == 0
+		&& unlink(terminated.data, terminated.len) >= 0
+}
+
+/// Makes the directory `path` and each missing parent, as `mkdir -p` does; true when `path` is a directory afterwards, also when it already was.
+fn make_directory_path(path: str) -> bool {
+	for at in 1..path.len {
+		if path.data[at] == '/' {
+			make_one(path.slice(0, at));
+		}
+	}
+	make_one(path);
+	is_directory(path)
+}
+
+fn make_one(path: str) {
+	let name = "{path}\0";
+	let terminated = name.as_str();
+	if terminated.len != 0 && terminated.data[terminated.len - 1] == 0 {
+		make_directory(terminated.data, terminated.len, 0x1ED);
+	}
+}
+
+/// The size in bytes of the file at `path`, following a link, from `stat`; `None` when there is nothing there to stat. A directory gives the size `stat` reports for it, which says nothing about what it holds.
+fn file_size(path: str) -> Option(u64) {
+	let name = "{path}\0";
+	let terminated = name.as_str();
+	if terminated.len == 0 || terminated.data[terminated.len - 1] != 0 {
+		return Option(u64)::None();
+	}
+	let size = platform::system::file_size(terminated.data, terminated.len);
+	if size < 0 { Option(u64)::None() } else { Option(u64)::Some(size.into_u64()) }
+}
+
+fn list_directory(path: str) -> Option(Vec<String>) {
+	let folder = open_path(path, DIRECTORY, 0);
+	if folder < 0 {
+		return Option(Vec<String>)::None();
+	}
+	let names = Vec<String>::new();
+	let buffer = Vec(u8)::filled(0, LISTING);
+	let count = entries(folder, &mut buffer);
+	while count > 0 && count.into_usize() <= LISTING {
+		let filled = count.into_usize();
+		let at: usize = 0;
+		while at < filled {
+			let length = entry_byte(&buffer, at + 16).into_usize()
+				| (entry_byte(&buffer, at + 17).into_usize() << 8);
+			if length <= NAME_AT || length > filled - at {
+				at = filled;
+			} else {
+				let name = String::new();
+				let offset = at + NAME_AT;
+				while offset < at + length && entry_byte(&buffer, offset) != 0 {
+					name.push(entry_byte(&buffer, offset));
+					offset += 1;
+				}
+				if name.as_str() != "." && name.as_str() != ".." {
+					names.push(name);
+				}
+				at += length;
+			}
+		}
+		count = entries(folder, &mut buffer);
+	}
+	close(folder);
+	if count < 0 { Option(Vec<String>)::None() } else { Option(Vec<String>)::Some(names) }
+}
+
+fn entries(folder: isize, buffer: &mut Vec(u8)) -> isize where buffer.len == LISTING {
+	getdents64(folder, &mut buffer.data[0..LISTING], LISTING)
+}
+
+fn entry_byte(buffer: &Vec(u8), at: usize) -> u8 {
+	if at < buffer.len { buffer[at] } else { 0 }
+}
+
+fn is_directory(path: str) -> bool {
+	opens(path, DIRECTORY)
+}
+
+fn is_file(path: str) -> bool {
+	opens(path, READ) && !is_directory(path)
+}
+
+fn opens(path: str, flags: isize) -> bool {
+	let file = open_path(path, flags, 0);
+	if file < 0 {
+		return false;
+	}
+	close(file);
+	true
+}

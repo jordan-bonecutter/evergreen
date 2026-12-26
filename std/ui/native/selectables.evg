@@ -5,6 +5,7 @@ use std::ui::fold::bottom;
 use std::ui::native::caret::Caret;
 use std::ui::native::layout::Layout;
 use std::ui::native::placed::Placed;
+use std::ui::native::rect::Rect;
 use std::ui::native::selection::Selection;
 use std::ui::node::Node;
 
@@ -16,14 +17,14 @@ fn end_of(boxes: &Vec<Placed>, at: usize) -> usize {
 	boxes.try_index(at).map(fn(placed: &Placed) -> usize { placed.end }).or(at + 1)
 }
 
-fn element_at<M: Copy>(
+fn element_at<M: Clone>(
 	top: &Node<M>,
 	index: usize,
 	wanted: usize,
 	boxes: &Vec<Placed>,
 ) -> Option<&Node<M>> {
 	if index == wanted {
-		return Option<&Node<M>>::Some(top);
+		return Option::Some(top);
 	}
 	let bottom = bottom<M>(top);
 	match &bottom.body {
@@ -42,7 +43,7 @@ fn element_at<M: Copy>(
 	}
 	let children = bottom.children();
 	if children is None {
-		return Option<&Node<M>>::None();
+		return Option::None();
 	}
 	let at = index + 1;
 	for child in children.unwrap().iter() {
@@ -52,32 +53,32 @@ fn element_at<M: Copy>(
 		}
 		at = end;
 	}
-	Option<&Node<M>>::None()
+	Option::None()
 }
 
-fn text_at<M: Copy>(page: &Node<M>, layout: &Layout, wanted: usize) -> Option<&String> {
+fn text_at<M: Clone>(page: &Node<M>, layout: &Layout, wanted: usize) -> Option<&String> {
 	let found = element_at<M>(page, 0, wanted, &layout.boxes);
 	if found is None {
-		return Option<&String>::None();
+		return Option::None();
 	}
 	match &bottom<M>(found.unwrap()).body {
-		Text(words) => Option<&String>::Some(&words.text),
-		_ => Option<&String>::None(),
+		Text(words) => Option::Some(&words.text),
+		_ => Option::None(),
 	}
 }
 
-fn colour_at<M: Copy>(page: &Node<M>, layout: &Layout, wanted: usize) -> Option<Colour> {
+fn colour_at<M: Clone>(page: &Node<M>, layout: &Layout, wanted: usize) -> Option<Colour> {
 	let found = element_at<M>(page, 0, wanted, &layout.boxes);
 	if found is None {
-		return Option<Colour>::None();
+		return Option::None();
 	}
 	match &bottom<M>(found.unwrap()).body {
-		Selectable(wrapped) => Option<Colour>::Some(wrapped.by),
-		_ => Option<Colour>::None(),
+		Selectable(wrapped) => Option::Some(wrapped.by),
+		_ => Option::None(),
 	}
 }
 
-fn selectable_under<M: Copy>(
+fn selectable_under<M: Clone>(
 	top: &Node<M>,
 	index: usize,
 	boxes: &Vec<Placed>,
@@ -86,17 +87,17 @@ fn selectable_under<M: Copy>(
 ) -> Option<usize> {
 	let slot = boxes.try_index(index);
 	if slot is None {
-		return Option<usize>::None();
+		return Option::None();
 	}
 	let inside = slot.unwrap().rect.contains(x, y);
 	if !inside && slot.unwrap().clip {
-		return Option<usize>::None();
+		return Option::None();
 	}
 	let bottom = bottom<M>(top);
 	let here = if inside && bottom.body is Selectable {
 		Option<usize>::Some(index)
 	} else {
-		Option<usize>::None()
+		Option::None()
 	};
 	let deeper = Option<usize>::None();
 	let wrapped = bottom.inside();
@@ -168,7 +169,7 @@ fn line_near(layout: &Layout, area: usize, x: f32, y: f32) -> Option<usize> {
 				None => true,
 			};
 			if better {
-				best = Option<(usize, f32, f32)>::Some((index, down, across));
+				best = Option::Some((index, down, across));
 			}
 		}
 	}
@@ -178,16 +179,13 @@ fn line_near(layout: &Layout, area: usize, x: f32, y: f32) -> Option<usize> {
 fn caret_at(layout: &Layout, area: usize, x: f32, y: f32) -> Option<Caret> {
 	let line = line_near(layout, area, x, y);
 	if line is None {
-		return Option<Caret>::None();
+		return Option::None();
 	}
 	let placed = layout.boxes.try_index(line.unwrap());
 	if placed is None {
-		return Option<Caret>::None();
+		return Option::None();
 	}
-	Option<Caret>::Some(Caret {
-		text: line.unwrap(),
-		at: boundary(placed.unwrap(), &layout.glyphs, x),
-	})
+	Option::Some(Caret { text: line.unwrap(), at: boundary(placed.unwrap(), &layout.glyphs, x) })
 }
 
 fn kind(scalar: u32) -> u8 {
@@ -240,7 +238,7 @@ fn piece(text: str, from: usize, to: usize) -> str {
 	text.try_slice(byte_at(text, from), byte_at(text, to)).or("")
 }
 
-fn selected<M: Copy>(page: &Node<M>, layout: &Layout, selection: &Selection) -> String {
+fn selected<M: Clone>(page: &Node<M>, layout: &Layout, selection: &Selection) -> String {
 	let copied = String::new();
 	let pieces: usize = 0;
 	let (first, last) = (selection.first(), selection.last());
@@ -260,4 +258,80 @@ fn selected<M: Copy>(page: &Node<M>, layout: &Layout, selection: &Selection) -> 
 		}
 	}
 	copied
+}
+
+fn lit(
+	index: usize,
+	placed: &Placed,
+	glyphs: &Vec<GlyphAt>,
+	selection: &Option<Selection>,
+) -> Option<Rect,> {
+	if selection is None {
+		return Option<Rect>::None();
+	}
+	let span = selection.get().span(index, placed.count);
+	if span is None {
+		return Option<Rect>::None();
+	}
+	let (from, to) = span.unwrap();
+	let left = glyph_edge(placed, glyphs, from);
+	let line = placed.content;
+	Option<Rect>::Some(Rect {
+		x: left,
+		y: line.y,
+		width: glyph_edge(placed, glyphs, to) - left,
+		height: line.height,
+	})
+}
+
+fn reached(selection: &Option<Selection>, reach: Option<(usize, usize)>) -> Option<(usize, usize)> {
+	if selection is None {
+		return reach;
+	}
+	let (first, last) = (selection.get().first().text, selection.get().last().text);
+	if reach is None {
+		return Option<(usize, usize)>::Some((first, last));
+	}
+	let (from, to) = reach.unwrap();
+	Option<(usize, usize)>::Some((from.min(first), to.max(last)))
+}
+
+fn covered(area: Option<Rect>, lit: Option<Rect>, scale: f32) -> Option<Rect> {
+	if lit is None {
+		return area;
+	}
+	let drawn = lit.unwrap().snapped(scale).outset(1.0);
+	Option<Rect>::Some(if area is None { drawn } else { area.unwrap().join(&drawn) })
+}
+
+fn recoloured(was: &Option<Selection>, now: &Option<Selection>) -> bool {
+	was is Some && now is Some && was.get().colour != now.get().colour
+}
+
+fn damage(
+	layout: &Layout,
+	was: &Option<Selection>,
+	now: &Option<Selection>,
+	scale: f32,
+) -> Option<Rect,> {
+	let reach = reached(was, reached(now, Option<(usize, usize)>::None()));
+	if reach is None {
+		return Option<Rect>::None();
+	}
+	let (from, to) = reach.unwrap();
+	let every = recoloured(was, now);
+	let area = Option<Rect>::None();
+	for index in from..to + 1 {
+		let placed = layout.boxes.try_index(index);
+		if placed is Some && placed.unwrap().count > 0 {
+			let before = lit(index, placed.unwrap(), &layout.glyphs, was);
+			let after = lit(index, placed.unwrap(), &layout.glyphs, now);
+			let same = before is None && after is None
+				|| before is Some && after is Some && before.unwrap() == after.unwrap();
+			if every || !same {
+				area = covered(covered(area, before, scale), after, scale);
+			}
+		}
+	}
+	area
 }

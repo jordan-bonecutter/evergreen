@@ -16,6 +16,7 @@ type Selector = struct {
 	selection: Option<Selection>;
 	pointer: Option<usize>;
 	clicks: Option<Clicks>;
+	aim: Option<(f32, f32)>;
 };
 
 impl Selector {
@@ -24,6 +25,7 @@ impl Selector {
 			selection: Option<Selection>::None(),
 			pointer: Option<usize>::None(),
 			clicks: Option<Clicks>::None(),
+			aim: Option<(f32, f32)>::None(),
 		}
 	}
 
@@ -31,7 +33,7 @@ impl Selector {
 		self.pointer is Some && *self.pointer.get() == pointer
 	}
 
-	mut method& start<M: Copy>(
+	mut method& start<M: Clone>(
 		page: &Node<M>,
 		layout: &Layout,
 		area: usize,
@@ -59,6 +61,7 @@ impl Selector {
 			focus: focus,
 		});
 		self.pointer = Option<usize>::Some(pointer);
+		self.aim = Option<(f32, f32)>::None();
 		true
 	}
 
@@ -66,13 +69,24 @@ impl Selector {
 		self.pointer is Some
 	}
 
-	mut method& moved(layout: &Layout, pointer: usize, x: f32, y: f32) -> bool {
-		if !self.holds(pointer) || self.selection is None || self.clicks is None {
+	mut method& moved(pointer: usize, x: f32, y: f32) {
+		if self.holds(pointer) && self.selection is Some && self.clicks is Some {
+			if self.clicks.get().count == 1 {
+				self.aim = Option<(f32, f32)>::Some((x, y));
+			}
+		}
+	}
+
+	method& aiming() -> bool {
+		self.aim is Some
+	}
+
+	mut method& settle(layout: &Layout) -> bool {
+		if self.aim is None || self.selection is None {
+			self.aim = Option<(f32, f32)>::None();
 			return false;
 		}
-		if self.clicks.get().count > 1 {
-			return false;
-		}
+		let (x, y) = self.aim.take();
 		let selection = self.selection.get();
 		let caret = caret_at(layout, selection.area, x, y);
 		if caret is None || caret.unwrap() == selection.focus {
@@ -84,11 +98,13 @@ impl Selector {
 
 	mut method& lifted() -> bool {
 		self.pointer = Option<usize>::None();
+		self.aim = Option<(f32, f32)>::None();
 		self.selection is Some && self.selection.get().empty() && self.clear()
 	}
 
 	mut method& clear() -> bool {
 		self.pointer = Option<usize>::None();
+		self.aim = Option<(f32, f32)>::None();
 		if self.selection is None {
 			return false;
 		}
@@ -96,14 +112,14 @@ impl Selector {
 		true
 	}
 
-	method& text<M: Copy>(page: &Node<M>, layout: &Layout) -> Option<String> {
+	method& text<M: Clone>(page: &Node<M>, layout: &Layout) -> Option<String> {
 		if self.selection is None || self.selection.get().empty() {
 			return Option<String>::None();
 		}
 		Option<String>::Some(selected<M>(page, layout, self.selection.get()))
 	}
 
-	mut method& keep<M: Copy>(page: &Node<M>, layout: &Layout) {
+	mut method& keep<M: Clone>(page: &Node<M>, layout: &Layout) {
 		if self.selection is None {
 			return;
 		}
@@ -133,7 +149,7 @@ fn kept(layout: &Layout, caret: Caret, area: usize, end: usize) -> Option<Caret>
 	Option<Caret>::Some(Caret { text: caret.text, at: caret.at.min(placed.unwrap().count) })
 }
 
-fn grown<M: Copy>(page: &Node<M>, layout: &Layout, caret: Caret, x: f32, clicks: usize) -> (
+fn grown<M: Clone>(page: &Node<M>, layout: &Layout, caret: Caret, x: f32, clicks: usize) -> (
 	Caret,
 	Caret,
 ) {

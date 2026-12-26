@@ -380,15 +380,18 @@ fn set<T>(v: &mut Vec<T>, value: T)
 
 - `push` and `reserve` keep every item; `pop`, `swap`, `insert`, `truncate`
   and the others that write an item below the length end what is known of
-  all of them. A pushed item is not known equal to the value pushed.
-- Items that are not numbers are not followed: a struct pushed into a `Vec`,
-  or an `Option<T>` in an array, is not known after the write, and a
-  `forall` about such items is not carried past a write to one of them.
+  all of them. A pushed item is known equal to the value pushed.
+- A struct item is followed field by field: a write to one field leaves its
+  siblings and the other items as they were, and an item of an array of
+  structs holds its type's facts (`self.tag == 0 => typeof(self.payload) ==
+  T` for an `Option<T>`), so a `forall` over `Option` items is carried past a
+  `replace` of one of them (`tests/compound_items.evg`).
 - A caller that has stated nothing about items skips an item `ensures` at
   its calls. That skips a use, never a proof.
 - A chain of about three calls is followed; after that, state it again.
-- The item is a number (`u8`, `usize`, ...). In a generic body the items of
-  a `Vec<T>` may only be compared with each other.
+- The item is a number (`u8`, `usize`, ...) or a struct whose fields are.
+  In a generic body the items of a `Vec<T>` may only be compared with each
+  other.
 
 **Values move.** When a `Vec` reallocates, its items move to a new block. A
 reference into the old block is dead; what was known of an item still is:
@@ -460,6 +463,30 @@ if v[0] == 7 {
 
 What an item points at is forgotten here too, and `std::mem::replace` promises
 nothing of what it returns.
+
+**Frames.** A call changes only what its callee writes. Each function's
+write set is worked out once, while that function is checked: places reached
+from its parameters, as fields and `*`, a run behind a pointer counting as
+one place. `EVG_TRACE=1` prints them (`foo modifies *y if the test at
+a.evg:2:9 holds`). A write under an `if` on parameters the function never
+assigns, or after an early `return` from one, carries that test: the caller
+replays it on its arguments and keeps the place's value where it is false.
+
+```evg
+fn foo(x: usize, y: &mut usize) {
+    if x & 0x1 == 0 {
+        *y += 1;
+    }
+}
+```
+
+After `foo(3, &mut y)`, and inside `if x & 0x1 != 0` after `foo(x, &mut y)`,
+`y` keeps its value. `modifies` may state the places instead, each with an
+optional condition, a proposition over the values at entry:
+`modifies pair.a, pair.b if wide`. Every write of the body to a parameter the
+clause names must land in a named place, and where the place has a
+condition, the condition must hold at the write (or follow from the
+callee's own condition, at a call). Callers see the stated places.
 
 ### 5. Named propositions
 
@@ -601,9 +628,10 @@ call cannot take an argument through which the callee could reach it, under
 any name. A read through another name for it learns nothing.
 
 **A transition.** Inconsistent reads are allowed; inconsistent writes are
-not. Inconsistent writes are not allowed except inside a range of a
-`Volatile(array(T, N))` this thread holds alone, which no other thread's view
-covers (ranges, below). A read through a `&volatile` is allowed and assumes
+not. A write through a `&volatile` must be proven consistent: an item of a
+`Volatile(array(T, N))` is written only where the compiler proves its index is
+inside the range this thread holds, which no other thread's view covers
+(ranges, below). A read through a `&volatile` is allowed and assumes
 nothing, a plain write through one is refused, and an atomic transition is how
 a write earns a consistent view. An `update` of a place behind a `&volatile` is a
 transition: other threads see the place, so nothing in it is written but
@@ -676,9 +704,9 @@ nobody's. In a struct's fact `consistent(r)` says `r` is published and
 carries its own view: how much of the published part it has seen, and the
 range it holds, if any. In a contract `consistent(r)` says `r` is inside one of
 the two, and `inconsistent(r)` that `r` starts at or past what it has seen and
-holds none of it. An item is written through the `&volatile` only inside the
-range this thread holds, and a slice `&place[low..high]` is taken only of a
-consistent range; any other item is read one word at a time and assumes
+holds none of it. Writing an item through the `&volatile` asks for a proof that
+its index is inside the range this thread holds, and a slice
+`&place[low..high]` is taken only of a consistent range; any other item is read one word at a time and assumes
 nothing. A transition's line names a range, and the compiler decides what the
 operation did from the facts, which hold whether or not it took effect:
 
@@ -714,10 +742,11 @@ of `low <= i < high`. A thread's view is already a pair of terms the facts name,
 never a count from zero, so the claim machinery stays: the ring adds kinds of
 mark, not a new model.
 
-**`lemma`.** Induction over a number with no loop to carry it.
+**Erased functions.** Induction over a number with no loop to carry it is a
+recursive function whose purpose is its `ensures`.
 
 ```evg
-lemma twice(n: usize, total: usize) where total == 2 * n ensures total >= n {
+fn twice(n: usize, total: usize) where total == 2 * n ensures total >= n {
     if n == 0 {
         return;
     }
@@ -725,23 +754,29 @@ lemma twice(n: usize, total: usize) where total == 2 * n ensures total >= n {
 }
 ```
 
-A `lemma` is written as a function that returns nothing, and it is never
-run: a call proves the `where`, learns the `ensures`, and leaves no code,
-not even for its arguments. Its body is the proof, checked like any body.
-The first parameter is the measure. A call to itself must pass a first
-argument that is not negative and is smaller than its own, so the calls end
-and the callee's `ensures` is the induction hypothesis. Because it is never
-run it has no loops and no assignments, takes nothing it could write
-through, and calls only lemmas; two lemmas cannot call each other. Each of
-these would let `ensures false` be proven by code that never returns.
+A function is erased when running it could change nothing: it returns
+nothing, states an `ensures`, takes nothing it could write through, and
+its body stores nothing, drops nothing, has no loop, runs only quiet
+operations and calls only erased functions. A call to it proves the
+`where`, learns the `ensures`, and is then left out of the code; the
+function itself is never emitted. Its body is the proof, checked like any
+body. Such a function may call itself: its first parameter must be a
+number, and the call must pass a first argument that is not negative and
+is smaller than its own, so the calls end and the callee's `ensures` is
+the induction hypothesis. Two such functions calling each other are not
+erased, nor is one whose first parameter is not a number. Anything the
+compiler cannot see is effect-free keeps the call, which costs time and
+never soundness: a function that is run cannot prove `ensures false` by
+never returning without also never returning to its caller.
 
 A proof by cases returns in every case, one `if` each, which keeps every
-goal small. `shorter` in `tests/lemma.evg` cuts a recursive `prop` short:
+goal small. `shorter` in `tests/induction.evg` cuts a recursive `prop`
+short:
 
 ```evg
 prop zeros(bytes, count) = count == 0 || (bytes[count - 1] == 0 && zeros(bytes, count - 1));
 
-lemma shorter(n: usize, a: &array_head(u8, n: ideal room), room: usize, k: usize)
+fn shorter(n: usize, a: &array_head(u8, n: ideal room), room: usize, k: usize)
     where k <= n && n <= room && zeros(a, n)
     ensures zeros(a, k)
 {
@@ -752,11 +787,11 @@ lemma shorter(n: usize, a: &array_head(u8, n: ideal room), room: usize, k: usize
 }
 ```
 
-Nothing in `std` is a lemma. A fact that holds position by position is
-better said with a `forall`: `std::utf8` says every byte of a valid run is
-right where it stands, so a cut at a scalar's start, a pushed scalar and
-two runs joined are proven from the fact itself (section 4), with no
-induction.
+`raise` in `std/heap/class.evg` is one; most facts that hold position by
+position are better said with a `forall`: `std::utf8` says every byte of a
+valid run is right where it stands, so a cut at a scalar's start, a pushed
+scalar and two runs joined are proven from the fact itself (section 4),
+with no induction.
 
 Not there yet: `Integer` parameters, and an `if` on a proposition. The
 parameters are machine numbers and the `if`s are ordinary conditions.
@@ -1039,7 +1074,7 @@ fn insert(to: &mut array_head(u8, n: ideal room), room: usize, count: usize, gap
 ```
 
 Seventeen lines: four of contract, the marker and three loop facts, no hint
-in the loop body and no lemma. Without the marker the loop facts have no
+in the loop body and no induction. Without the marker the loop facts have no
 name for the values on entry (`old` is an `ensures` word), so the function
 would need a second run holding a copy.
 
@@ -1053,6 +1088,28 @@ cannot be read after it, where not every path passed it; inside a loop body
 it means this pass. A marker before a loop can be read inside the loop and
 in its facts. A lambda's body sees only its own markers, and a `where`, an
 `ensures`, a struct's fact and a `prop` see none.
+
+## Borrows a fact retypes
+
+A union place proven to hold one member borrows as that member. Where a `&T`
+is asked for (a result, a field, an argument, a typed `let`) and the place is
+`T | ...`, or a run of such items is asked for as an `array_head(T)`, `&place`
+is a `&T`, and the obligation is the one a cast would carry, `typeof(place) ==
+T` for each item, proven from flow or from the fact of the struct that holds
+it. `Option::get` returns `&self.payload` under `where self is Some`;
+`String` hands out `str { data: &self.bytes.data[0..len], len: len }`. No type
+changes: the place already is a `T` there, and the borrow says so. It is an
+ordinary borrow otherwise. Two references reaching the place passed to one
+call, one able to write, are refused whatever types they wear
+(`tests/reject/fact_borrow_two_views.evg`). The fact it rests on is about the
+bytes and lasts until they are written: any write to the place, through
+another reference or by the owner, ends the borrow, and a later use is refused
+(`fact_borrow_stale_view`, `fact_borrow_after_emptied`); a write that leaves
+the value alone, such as only clearing the flag, leaves the borrow valid
+(`tests/fact_borrow.evg`). A reference forged from an address is a cast
+nothing checks and compiles only in `by {trustme}` (`fact_borrow_forged`).
+With nothing asking for the member, the borrow keeps the union type and
+`&place as &T` names it.
 
 ## Wide views
 
@@ -1252,11 +1309,18 @@ assumes about the outside world:
   byte, which the `where` puts inside the slice.
 - `gather` (wasm32-wasi): `reserve` gave the bytes it asked for and
   `args_get` writes the pointers and the text inside them.
-- `Activity::at` (android): a number that is not 0
-  and came from Android as its activity is the address of an
-  `ANativeActivity`.
-- `Activity::callbacks`: the activity's `callbacks` field, when not 0, is
-  the address of its sixteen callbacks.
+- `serve` (android, `platforms/android/serve.evg`): what Android passes
+  through each of the doors below `JNI` is what that callback takes (an
+  `ANativeActivity`, its window, queue or content rectangle, or the data
+  `serve` asked to be given back), every callback `serve` or a `Head` asks
+  for is given the address of a record `serve` made, a record whose first
+  word is `type_id(T)` holds a `T`, and a record is freed only when no
+  descriptor, queue or frame still names it. `Head::frame`, `work`, `listen`
+  and the `Host` members ask for those callbacks; a `Head` cannot be made
+  outside `serve`, since its `Key` cannot be written.
+- `Activity::record`, `Window::width`, `input::next` and the other members
+  of a handle: the reference came from `serve`, which lends it only while
+  its slot holds it.
 - `egl::choose_config`, `egl::create_context`: EGL reads the attributes up
   to the first `NONE`, which the `where` puts inside the slice, and writes
   one config and one count.
@@ -1270,47 +1334,41 @@ assumes about the outside world:
 - `gles::alpha_image`, `gles::alpha_rows`: with an unpack alignment of 1,
   which each sets first, GL reads `width * (count / width)` bytes, no more
   than the slice.
-- `instance::keep`, `held`, `release`: an activity's `instance` that is not
-  0 is what `keep` made of an `owned(T)`, for the same `T`, not yet
-  released, and used by one door at a time (Android calls them all on the
-  main thread).
-- `ContentRect::at`: a number that is not 0 and came from Android with
-  `onContentRectChanged` is the address of four `i32`s.
 - `std::jni` (48, the only ones in `std` that speak for a system): Java's
   JNI does what its specification says when given a live reference, a
   method or field id of that class and arguments of the signature's kinds.
   The types give the first (a reference is made only there, is not `Copy`
   and cannot leave its `Local` or `Global`); each function checks the rest
   at run time and clears or returns any exception before it returns. Not
-  checked: the class of an object argument, that `Arrival` is asked in a
-  door Java entered, and that an `Attachment` or `Frame` made by hand
+  checked: the class of an object argument, that `Arrival` asks for no more
+  arguments than the native method of its door takes, and that an `Attachment` or `Frame` made by hand
   (`Vm::attach`, `Env::push`) stays on its thread and is dropped in order;
   `Vm::with` and `Env::frame` do both.
 - `log::write_log`: the system reads the tag and the text up to their first
   zero bytes, which the `where` puts inside the slices.
 
-- In `activity/`, each function that hands a handle's number to Android
+- In `activity/`, each function that hands a handle to Android
   (`Window::width`, `egl::swap_buffers`, `input::finish`,
-  `gles::compile_shader`, ... 30 of them): the number is one Android gave
-  for that kind of thing and still honours. Nothing checks this: see below.
+  `gles::compile_shader`, ... 30 of them): Android still honours it. For the
+  `&const Native<K>` handles `serve` sees to that within an event; for the
+  EGL and GL numbers nothing does: see below.
 
 `argument` and `Ended::text`, and wasm32-wasi's `write` and `open`, are proven.
 `std::fs` tests that a path ends in a zero byte before `open`.
 
 Believed and not checked by anything:
 
-- A handle is a struct with an open number (`Window { address: usize }`),
-  so `Window { address: 0x41414141 }.width()` compiles and crashes in C.
-  `Activity::at`, `ContentRect::at`, `instance::held` and `release` take any
-  number that is not 0. `gles::attribute` and `draw_elements` are sound only
-  with buffers bound that hold what the indices reach. What C passes through
-  a door is a number (`machine::foreign::register_argument`), and
-  `std::ui::android` is where it becomes a `Window`. Making these unforgeable
-  needs a decision about handles (board Q55).
+- An Android handle (`Window`, `InputQueue`, `InputEvent`, `Activity`) is
+  lent as a borrow for one event, but a borrow may still be stored in the
+  app's own state and read at a later event, after its native object is
+  gone: a plane that dies at another door's event is not expressible. The
+  EGL handles are still structs with an open number (Android's EGL checks
+  them). `gles::attribute` and `draw_elements` are sound only with buffers
+  bound that hold what the indices reach.
 - `std::alloc` takes the number `reserve` returns for the address of that
   many fresh bytes, in `carve`; its other claims are listed in
   `doc/ALLOCATORS.md`.
-- `Global::keep` (`std/alloc.evg`): the global allocator never frees what
+- `Global::keep` (`std/alloc/alloc.evg`): the global allocator never frees what
   a `Leaked<u8>` owns, so the `StaticStr` it returns borrows nothing. That
   the owner came from `Global` is not checked (`doc/ALLOCATORS.md`).
 - The stack arguments of a door (`platform::stack::stack_argument`) are raw:

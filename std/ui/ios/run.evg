@@ -3,7 +3,6 @@ use platform::instance::*;
 use platform::system::argument_count;
 use platform::system::argument_list;
 use platform::uikit::application_main;
-use std::box::Box;
 use std::env::argument;
 use std::font::font::Font;
 use std::fs::read_file;
@@ -38,15 +37,15 @@ fn sent(to: &Id, name: str, arguments: &Arguments) -> Option<Returned> {
 fn made(class: Class, name: str, arguments: &Arguments) -> Option<Id> {
 	let allocated = class.send(selector("alloc\0"), &Arguments::none()).to_option();
 	if allocated is None {
-		return Option<Id>::None();
+		return Option::None();
 	}
 	let object = allocated.unwrap().object();
 	if object is None {
-		return Option<Id>::None();
+		return Option::None();
 	}
 	let done = sent(&object.unwrap(), name, arguments);
 	if done is None {
-		return Option<Id>::None();
+		return Option::None();
 	}
 	done.unwrap().object()
 }
@@ -89,7 +88,7 @@ fn launch() by {trustme} {
 fn font() -> Option<Font> {
 	let program = argument(0);
 	if program is None {
-		return Option<Font>::None();
+		return Option::None();
 	}
 	let path = program.unwrap();
 	let end = path.len;
@@ -98,7 +97,7 @@ fn font() -> Option<Font> {
 	}
 	let file = read_file("{path.slice(0, end)}font.ttf".as_str());
 	if file is None {
-		return Option<Font>::None();
+		return Option::None();
 	}
 	Font::parse(file.unwrap())
 }
@@ -109,17 +108,17 @@ fn linked(ticker: &Id) -> Option<Id> {
 		&Arguments::none().object(ticker).selector(selector("frame:\0")),
 	);
 	if link is Err {
-		return Option<Id>::None();
+		return Option::None();
 	}
 	let found = link.unwrap().object();
 	let main = class("NSRunLoop\0").send(selector("mainRunLoop\0"), &Arguments::none()).to_option();
 	let named = string("kCFRunLoopDefaultMode\0");
 	if found is None || main is None || named is None {
-		return Option<Id>::None();
+		return Option::None();
 	}
 	let run_loop = main.unwrap().object();
 	if run_loop is None {
-		return Option<Id>::None();
+		return Option::None();
 	}
 	let display = found.unwrap();
 	let mode = named.unwrap();
@@ -128,10 +127,10 @@ fn linked(ticker: &Id) -> Option<Id> {
 		"addToRunLoop:forMode:\0",
 		&Arguments::none().object(&run_loop.unwrap()).object(&mode),
 	);
-	Option<Id>::Some(display)
+	Option::Some(display)
 }
 
-fn launched<M: Copy, A: App<M>, F: CallOnce<(), A>>(start: F) -> bool {
+fn launched<M: Clone, A: App<M>, F: CallOnce<(), A>>(start: F) -> bool {
 	let screens = class("UIScreen\0")
 		.send(selector("mainScreen\0"), &Arguments::none())
 		.to_option();
@@ -166,13 +165,12 @@ fn launched<M: Copy, A: App<M>, F: CallOnce<(), A>>(start: F) -> bool {
 	sent(&window, "setRootViewController:\0", &Arguments::none().object(&controller));
 	sent(&window, "makeKeyAndVisible\0", &Arguments::none());
 	let stage = Stage<M, A>::new(start(), Faces::new(face.unwrap(), Vec<Loaded>::new()));
-	let address = keep<Session<M, A>>(
-		Box<Session<M, A>>::new(Session<M, A>::new(stage, window, view, scale.into_f32())).leak()
-	);
-	if address == 0 {
+	keep<Session<M, A>>(Session<M, A>::new(stage, window, view, scale.into_f32()));
+	let kept = instance<Session<M, A>>();
+	if kept is None {
 		return false;
 	}
-	let session = held<Session<M, A>>(address);
+	let session = kept.unwrap();
 	session.laid_out();
 	let ticker = made(class("EvergreenTicker\0"), "init\0", &Arguments::none());
 	if ticker is Some {
@@ -181,7 +179,7 @@ fn launched<M: Copy, A: App<M>, F: CallOnce<(), A>>(start: F) -> bool {
 	true
 }
 
-fn run<M: Copy, A: App<M>, F: CallOnce<(), A>>(start: F) {
+fn run<M: Clone, A: App<M>, F: CallOnce<(), A>>(start: F) {
 	let entry = entered();
 	if entry == 0 {
 		launch();
@@ -196,11 +194,11 @@ fn run<M: Copy, A: App<M>, F: CallOnce<(), A>>(start: F) {
 		arrival.give(class("CAEAGLLayer\0").word());
 		return;
 	}
-	let address = saved();
-	if address == 0 {
+	let kept = instance<Session<M, A>>();
+	if kept is None {
 		return;
 	}
-	let session = held<Session<M, A>>(address);
+	let session = kept.unwrap();
 	if entry == FRAME {
 		session.frame(Instant::now());
 	} else if entry == LAID_OUT {

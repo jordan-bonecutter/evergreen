@@ -1,0 +1,209 @@
+use std::math::big::limbs::LIMB_MASK;
+use std::math::big::limbs::add_in;
+use std::math::big::limbs::equal;
+use std::math::big::limbs::less;
+use std::math::big::limbs::multiply_into;
+use std::math::big::limbs::read_big_endian;
+use std::math::big::limbs::shift_left_in;
+use std::math::big::limbs::shift_right_in;
+use std::math::big::limbs::sub_in;
+use std::math::big::limbs::written_big_endian;
+
+/// An unsigned integer of any size: 32-bit limbs in `u64`s, least significant first, on the heap.
+type Natural = struct {
+	limbs: Vec<u64>;
+} where {
+	fact held = self.limbs.len != 0;
+};
+
+fn copied(limbs: &Vec<u64>, from: usize, count: usize) -> Vec<u64>
+	where from + count <= limbs.len
+	ensures result.len == count
+{
+	let copy = Vec<u64>::filled(0, count);
+	for at in 0..count {
+		copy[at] = limbs[from + at];
+	}
+	copy
+}
+
+impl Natural {
+	/// Zero.
+	fn zero() -> Self {
+		Self { limbs: Vec<u64>::filled(0, 1) }
+	}
+
+	/// `value` as a `Natural`.
+	fn from_u64(value: u64) -> Self {
+		Self::trimmed(Vec<u64>::new().with(value & LIMB_MASK).with(value >> 32))
+	}
+
+	/// The number in the big-endian `bytes`.
+	fn from_big_endian(bytes: str) -> Self {
+		let limbs = Vec<u64>::filled(0, bytes.len / 4 + 1);
+		read_big_endian(&mut limbs.data[0..limbs.len] as &mut array_head(u64), limbs.len, bytes);
+		Self::trimmed(limbs)
+	}
+
+	fn trimmed(limbs: Vec<u64>) -> Self {
+		if limbs.len == 0 {
+			return Self::zero();
+		}
+		fact kept = limbs.len != 0;
+		while limbs.len > 1 && limbs[limbs.len - 1] == 0 {
+			limbs.pop();
+		}
+		Self { limbs: limbs }
+	}
+
+	/// How many limbs are left below the top zero ones.
+	method& significant() -> usize ensures result <= self.limbs.len {
+		let top = self.limbs.len;
+		fact inside = top <= self.limbs.len;
+		while top > 0 && self.limbs[top - 1] == 0 {
+			top -= 1;
+		}
+		top
+	}
+
+	/// Whether the number is zero.
+	method& is_zero() -> bool {
+		self.significant() == 0
+	}
+
+	/// How many bits the number takes; 0 for zero.
+	method& bits() -> usize {
+		let top = self.significant();
+		if top == 0 {
+			return 0;
+		}
+		32 * (top - 1) + (64 - self.limbs[top - 1].leading_zeros().into_usize())
+	}
+
+	/// The low `length` bytes, big-endian, with zeros in front when the number is shorter.
+	method& to_big_endian(length: usize) -> String {
+		written_big_endian(
+			&self.limbs.data[0..self.limbs.len] as &array_head(u64),
+			self.limbs.len,
+			length,
+		)
+	}
+
+	/// The number in as few big-endian bytes as hold it; none for zero.
+	method& bytes() -> String {
+		self.to_big_endian((self.bits() + 7) / 8)
+	}
+
+	/// A copy of the number.
+	method& copy() -> Self {
+		Self { limbs: copied(&self.limbs, 0, self.limbs.len) }
+	}
+
+	/// Whether `self` and `other` are the same number.
+	method& eq(other: &Self) -> bool {
+		let count = self.significant();
+		count == other.significant()
+			&& equal(
+				&self.limbs.data[0..count] as &array_head(u64),
+				&other.limbs.data[0..count] as &array_head(u64),
+				count,
+			)
+	}
+
+	/// Whether `self` is smaller than `other`.
+	method& lt(other: &Self) -> bool {
+		let count = self.significant();
+		let others = other.significant();
+		if count != others {
+			return count < others;
+		}
+		less(
+			&self.limbs.data[0..count] as &array_head(u64),
+			&other.limbs.data[0..count] as &array_head(u64),
+			count,
+		)
+	}
+
+	/// `self + other`.
+	method& plus(other: &Self) -> Self {
+		if self.limbs.len < other.limbs.len {
+			return other.plus(self);
+		}
+		let sum = copied(&self.limbs, 0, self.limbs.len);
+		let carry = add_in(
+			&mut sum.data[0..sum.len] as &mut array_head(u64),
+			&other.limbs.data[0..other.limbs.len] as &array_head(u64),
+			sum.len,
+			other.limbs.len,
+		);
+		Self::trimmed(sum.with(carry))
+	}
+
+	/// `self - other`, or `None` when `other` is larger.
+	method& minus(other: &Self) -> Option(Self) {
+		if self.lt(other) {
+			return Option(Self)::None();
+		}
+		let difference = copied(&self.limbs, 0, self.limbs.len);
+		let count = other.significant().min(difference.len);
+		sub_in(
+			&mut difference.data[0..difference.len] as &mut array_head(u64),
+			&other.limbs.data[0..count] as &array_head(u64),
+			difference.len,
+			count,
+		);
+		Option(Self)::Some(Self::trimmed(difference))
+	}
+
+	/// `self * other`.
+	method& times(other: &Self) -> Self {
+		if other.limbs.len > usize::MAX - self.limbs.len {
+			panic(
+				"a product of {self.limbs.len} and {other.limbs.len} limbs does not fit in memory"
+			);
+		}
+		let product = Vec<u64>::filled(0, self.limbs.len + other.limbs.len);
+		multiply_into(
+			&mut product.data[0..product.len] as &mut array_head(u64),
+			&self.limbs.data[0..self.limbs.len] as &array_head(u64),
+			&other.limbs.data[0..other.limbs.len] as &array_head(u64),
+			product.len,
+			self.limbs.len,
+			other.limbs.len,
+		);
+		Self::trimmed(product)
+	}
+
+	/// `self * 2^bits`.
+	method& shifted_left(bits: usize) -> Self {
+		let whole = bits / 32;
+		if whole >= usize::MAX - self.limbs.len {
+			panic("a number shifted left by {bits} bits does not fit in memory");
+		}
+		let limbs = Vec<u64>::filled(0, whole + self.limbs.len + 1);
+		for at in 0..self.limbs.len {
+			limbs[whole + at] = self.limbs[at];
+		}
+		shift_left_in(
+			&mut limbs.data[0..limbs.len] as &mut array_head(u64),
+			limbs.len,
+			(bits % 32).into_u64(),
+		);
+		Self::trimmed(limbs)
+	}
+
+	/// `self / 2^bits`, rounded down.
+	method& shifted_right(bits: usize) -> Self {
+		let whole = bits / 32;
+		if whole >= self.limbs.len {
+			return Self::zero();
+		}
+		let limbs = copied(&self.limbs, whole, self.limbs.len - whole);
+		shift_right_in(
+			&mut limbs.data[0..limbs.len] as &mut array_head(u64),
+			limbs.len,
+			(bits % 32).into_u64(),
+		);
+		Self::trimmed(limbs)
+	}
+}

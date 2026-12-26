@@ -1,0 +1,37 @@
+use message::Message;
+use std::async::context::Context;
+use std::async::future::Future;
+use std::download::download::Download;
+use std::download::end::End;
+use std::rc::Rc;
+
+type Body = struct {
+	download: Download;
+	seen: usize;
+};
+
+impl Future for Body {
+	type Out = Message;
+
+	mut method& poll(context: &mut Context) -> Option(Message) {
+		while true {
+			let arrived = self.download.after(self.seen).poll(context);
+			if arrived is None {
+				return Option(Message)::None();
+			}
+			let progress = arrived.unwrap();
+			self.seen = progress.loaded;
+			if progress.end is Some {
+				let whole = progress.end.unwrap() is Complete;
+				return Option(Message)::Some(
+					if whole {
+						Message::Arrived(Rc(String)::new(self.download.bytes()))
+					} else {
+						Message::Failed()
+					}
+				);
+			}
+		}
+		Option(Message)::None()
+	}
+}

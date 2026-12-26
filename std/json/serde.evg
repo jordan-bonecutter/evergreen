@@ -1,0 +1,151 @@
+use std::json::json_error::JsonError;
+use std::json::member::Member;
+use std::json::parser::parse;
+use std::json::value::Value;
+use std::json::value::quote;
+use std::result::Result;
+use std::serde::data::Data;
+use std::serde::entry::Entry;
+use std::serde::field::Field;
+
+/// `data` as JSON text: a struct is an object, a variant an object of its one name, a
+/// sequence, bytes or a map (as `[key, value]` pairs) an array, `Unit` and a float that is
+/// not finite `null`.
+fn encode(data: &Data) -> String {
+	let text = String::new();
+	write(data, &mut text);
+	text
+}
+
+/// Appends `data` as JSON text to `to`.
+fn write(data: &Data, to: &mut String) {
+	match data {
+		Unit => to.push_str("null"),
+		Bool(flag) => to.push_str(if *flag { "true" } else { "false" }),
+		Unsigned(number) => (*number).format(to),
+		Signed(number) => (*number).format(to),
+		Float(number) => {
+			if *number - *number != 0.0 {
+				to.push_str("null");
+			} else {
+				(*number).format(to);
+			}
+		}
+		Text(text) => quote(text.as_str(), to),
+		Bytes(bytes) => {
+			to.push('[');
+			for at in 0..bytes.len {
+				if at != 0 {
+					to.push(',');
+				}
+				bytes[at].format(to);
+			}
+			to.push(']');
+		}
+		Sequence(items) => {
+			to.push('[');
+			for at in 0..items.len {
+				if at != 0 {
+					to.push(',');
+				}
+				write(&items[at], to);
+			}
+			to.push(']');
+		}
+		Map(entries) => {
+			to.push('[');
+			for at in 0..entries.len {
+				if at != 0 {
+					to.push(',');
+				}
+				to.push('[');
+				write(&entries[at].key, to);
+				to.push(',');
+				write(&entries[at].value, to);
+				to.push(']');
+			}
+			to.push(']');
+		}
+		Struct(fields) => {
+			to.push('{');
+			for at in 0..fields.len {
+				if at != 0 {
+					to.push(',');
+				}
+				quote(fields[at].name.as_str(), to);
+				to.push(':');
+				write(&fields[at].value, to);
+			}
+			to.push('}');
+		}
+		Variant(tagged) => {
+			to.push('{');
+			quote(tagged.name.as_str(), to);
+			to.push(':');
+			write(tagged.value.get(), to);
+			to.push('}');
+		}
+	}
+}
+
+/// The data JSON `text` holds: an object is a struct (a variant reads as the struct of its
+/// one name), an array a sequence, a whole number `Unsigned` or `Signed` when it fits 64
+/// bits and any other number `Float`, `null` `Unit`.
+fn decode(text: str) -> Result<Data, JsonError> {
+	let parsed = parse(text);
+	if parsed is Err {
+		return Result<Data, JsonError>::Err(parsed.error());
+	}
+	Result<Data, JsonError>::Ok(data_of(&parsed.unwrap()))
+}
+
+fn whole(digits: str) -> bool {
+	for at in 0..digits.len {
+		let byte = digits.data[at];
+		if byte == '.' || byte == 'e' || byte == 'E' {
+			return false;
+		}
+	}
+	true
+}
+
+fn number(digits: str) -> Data {
+	if whole(digits) && digits.len != 0 && digits.data[0] == '-' {
+		let signed = i64::parse(digits);
+		if signed is Some {
+			return Data::Signed(signed.unwrap());
+		}
+	} else if whole(digits) {
+		let unsigned = u64::parse(digits);
+		if unsigned is Some {
+			return Data::Unsigned(unsigned.unwrap());
+		}
+	}
+	Data::Float(f64::parse(digits).or(0.0))
+}
+
+fn data_of(value: &Value) -> Data {
+	match value {
+		Null => Data::Unit(),
+		Bool(flag) => Data::Bool(*flag),
+		Number(digits) => number(digits.as_str()),
+		Text(text) => Data::Text(text.clone()),
+		List(items) => {
+			let made = Vec<Data>::new();
+			for at in 0..items.len {
+				made.push(data_of(&items[at]));
+			}
+			Data::Sequence(made)
+		}
+		Object(members) => {
+			let fields = Vec<Field>::new();
+			for at in 0..members.len {
+				fields.push(Field {
+					name: members[at].name.clone(),
+					value: data_of(&members[at].value),
+				});
+			}
+			Data::Struct(fields)
+		}
+	}
+}

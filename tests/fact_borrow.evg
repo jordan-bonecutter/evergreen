@@ -1,0 +1,50 @@
+type Held = struct {
+	ok: bool;
+	value: u64 | shape(u64);
+} where {
+	fact full = self.ok => typeof(self.value) == u64;
+};
+
+impl Held {
+	method& get() -> &u64 where self.ok {
+		&self.value
+	}
+
+	mut method& get_mut() -> &mut u64 where self.ok {
+		&mut self.value
+	}
+}
+
+fn forged(at: usize) -> &const u64 by {trustme} {
+	at as &const u64
+}
+
+fn sum(items: &const array_head(u64, n: ideal count), count: usize) -> u64 {
+	let total: u64 = 0;
+	for i in 0..count {
+		total += items[i];
+	}
+	total
+}
+
+fn main() {
+	let seven: u64 = 7;
+	let held = Held { ok: true, value: seven };
+	print("{*held.get()}\n");
+	let seen: &const u64 = &held.value;
+	update held.full with {} by {
+		held.ok = false;
+	}
+	print("{*seen}\n");
+	let other = Held { ok: true, value: seven };
+	let writer = other.get_mut();
+	*writer += 1;
+	print("{*writer}\n");
+	let slot: u64 | shape(u64) = seven;
+	let honest: &const u64 = &slot;
+	print("{*forged(address(honest))}\n");
+	let items = Vec(u64)::new();
+	items.push(2);
+	items.push(3);
+	print("{sum(&items.data[0..items.len], items.len)}\n");
+}

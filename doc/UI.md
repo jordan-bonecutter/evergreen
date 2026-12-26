@@ -49,7 +49,7 @@ fn main() {
 The program is a model, a message type, and two functions:
 
 ```evg
-trait App<M: Copy> {
+trait App<M: Clone> {
     mut method& update(message: M, event: &Event);
     method& view() -> Node<M>;
     method& scale(platform: f32) -> f32 { platform }
@@ -75,8 +75,20 @@ Why this and not the others, with the language as it is today:
 
 **Handlers are messages, not closures**, for the same reason signals are out:
 a `Node<M>` holds handlers of many nodes in one tree, so they must share one
-type, and a closure's type is its own. A message is also `Copy`, comparable
+type, and a closure's type is its own. A message is also `Clone`, comparable
 and printable, which a closure is not.
+
+**Messages are `Clone`.** A `Copy` type is `Clone` already, its `clone` a copy
+of its bytes, so a plain message needs nothing. One that owns something says
+`impl Clone for Message`. The runtime calls `clone` where a message stays and
+is told again, and moves it where it is told for the last time: each delivery
+of a drag or touch that goes on, of a frame or an `every` message, and each
+handler under a press when it starts are one clone; a click, a hold, the end
+of a drag or touch, `map` and a `work()` result move. Pressed, ticking and
+dropped pages drop the messages they held. An expensive clone is the author's
+choice; use `Rc` for big data: `examples/ui/downloaded` downloads a body into
+an `Rc(String)`, and each of the page's handlers holding it costs a count, not
+a copy.
 
 What the language makes awkward is in Gaps below.
 
@@ -349,7 +361,8 @@ deadline is a timer on node 0.
 
 **Parts.** A part of a page is a function that gives a `Node`. One that has no
 messages of its own is generic over them: the dashboard's
-`round<M: Copy>(label, message: M) -> Node<M>` is a round button in any page.
+`round<M: Copy>(label, message: M) -> Node<M>` is a round button in any page
+(`Copy` is enough, being `Clone`).
 One that does has its own model, message type and `update`, and its view
 takes the page's conversion and builds the page's nodes directly: the
 dashboard keeps a `Climate` whose `view<M, F: Call<Change, M>>(told: F) ->
@@ -1411,9 +1424,20 @@ boundary nearest it (a character's middle decides).
 - **Drawing.** Each selected text gets a fill of the colour behind its
   glyphs, from its first selected character's left edge to its last's
   right, a line high, drawn by the batch like any fill (scaled and snapped
-  to device pixels). A selection change rebuilds the display list and the
-  batch, not the view or layout, and `Stage::answer` says it changed so
-  each backend asks for a frame as it does after a message.
+  to device pixels). A move while selecting only records the point and
+  `Stage::answer` says a frame is wanted; the frame turns the last point
+  into a caret, so a burst of motion events costs one search. A selection
+  change keeps the view, the layout and the display list's glyphs; the
+  commands are rebuilt, and the batch skips each text whose ink (the tiles
+  it covered when last batched in full) misses the area drawn.
+  `Stage::repaint(width, height, scale)` is `frame` for a software
+  backend: it gives the device-pixel area to draw again (the whole screen
+  after a layout, else the old and new highlights of the lines whose
+  highlight changed, `None` for no change) and batches only that area, so
+  X11 and Wayland wipe and render that area of the kept image and send
+  just it (`ShmPutImage` of the area, `damage_buffer` of what each buffer
+  lacks). A drag across 2000 lines of a 1280x720 window costs about 5M
+  instructions a frame instead of 290M (0.7 ms instead of 46).
 - **Copying.** `stage.copied()` is the selected text, the pieces of each
   text joined by a line feed, or `None` for no or an empty selection.
   X11 and Wayland put it on the system clipboard (X11, Wayland, below). The
@@ -1428,7 +1452,9 @@ boundary nearest it (a character's middle decides).
 past a line's end, clicks, double and triple clicks, a slow second click,
 a two-byte letter, a click on a handler inside, a click away, a selectable
 inside an `on_drag` row, the view changing under the selection and taking
-it away, and a scale of 2.
+it away, and a scale of 2. `tests/ui_selection_damage.evg` drags across
+lines at a scale of 1.5 and checks after every frame that the repainted
+areas leave the same pixels as a full frame.
 
 ### Cost
 
@@ -1490,7 +1516,9 @@ fn main() {
 
 `std::ui::android::run::run(start)` is the whole of `main`: Android enters
 through doors (`doc/ARCHITECTURE.md`, "A shared object"), so there is no loop
-of ours and the model lives behind the activity's `instance` in a `Session`.
+of ours. `platform::serve::serve` owns the doors: it installs the activity's
+callbacks, keeps each native handle in a slot of its record and calls the
+`Session` (a `platform::guest::Guest`) with each event.
 `start` runs once, when the activity is made; `M` and `A` are told by its
 type. The web's `run` (How it runs on the web) holds the same `Stage` in a
 `Screen`. Three layers:
@@ -1499,7 +1527,7 @@ type. The web's `run` (How it runs on the web) holds the same `Stage` in a
 |---|---|
 | `std::ui::native::stage::Stage<M, A>` | platform-free: the app, its `Faces`, its page, `Layout`, `DisplayList`, `Batch`, `Glyphs`. `frame(width, height, platform)` takes the size in device pixels and the platform's scale, asks `App::scale` for the one used, rebuilds only when the model changed (`view()` again) or the size or scale did (layout again), and says whether it did; `press(pointer, x, y, at)` gives `Layout::under` to its `Gestures`, and `move` and `lift` go to them, each position divided by the scale; `answer` hands what they told to `App::update` |
 | `std::ui::gles::renderer::Renderer` | GLES2: links the shader pair, binds attributes 0 to 4, one vertex and one index buffer streamed each frame, the atlas a `GL_ALPHA` texture uploaded whole when made and then only `take_dirty()`'s rows, a scissor and a `glDrawElements` per `Draw`, premultiplied blending. A picture's draw binds its texture, uploaded on its first draw (see Pictures) |
-| `std::ui::android` | the doors: `Session` (window, EGL surface and context, input queue, content rectangle), `Drawing` (what lives and dies with a GL context) |
+| `std::ui::android` | `Launch` (what is made when the activity is), `Session` (EGL surface and context, content rectangle, the events it is given), `Drawing` (what lives and dies with a GL context) |
 
 **Frames.** A frame is asked of `AChoreographer` only when something changed:
 a tap that hit a handler, a new window or context, a resize, a redraw Android

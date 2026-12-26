@@ -1,13 +1,17 @@
+use areas::Areas;
 use atom::Atom;
 use borrows::Borrows;
 use builtin;
 use cell::Cell;
+use claimed::Claimed;
+use effects::Effects;
 use doubt::Doubt;
 use clause::cast_named;
 use corners::bounded;
 use corners::cornered;
 use clause::fact_named;
 use clause::unmet;
+use cut::Cut;
 use exposure::Exposure;
 use factored::Factored;
 use fork::Fork;
@@ -39,9 +43,11 @@ use write::Write;
 use sized::Sized;
 use span::Span;
 use spot::Spot;
+use stretch::Stretch;
 use std::map::HashMap;
 use std::mem::replace;
 use term::Term;
+use touched::Touched;
 use transit::Transit;
 use type_info::TypeInfo;
 use wipe::Wipe;
@@ -60,7 +66,10 @@ type Verifier = struct {
 	locals: usize;
 	forks: Vec(Fork);
 	assumed: Vec(usize);
+	claimed: Vec(Claimed);
+	changes: usize;
 	known: Vec(usize);
+	upheld: Vec(usize);
 	loose: Vec(Cell);
 	windows: Vec(Spot);
 	suspended: Vec(Object);
@@ -75,6 +84,11 @@ type Verifier = struct {
 	transits: Vec(Transit);
 	gathered: Option(usize);
 	shift: usize;
+	operations: Vec(usize);
+	preset: usize;
+	modeling: bool;
+	contracted: usize;
+	stated: Vec(usize);
 	leaving: usize;
 	live: bool;
 	base: usize;
@@ -94,6 +108,7 @@ type Verifier = struct {
 	paired: usize;
 	quotient: usize;
 	viewed: usize;
+	memberof: usize;
 	prefix: usize;
 	bounds: usize;
 	valued: bool;
@@ -151,7 +166,10 @@ impl Verifier {
 			locals: 0,
 			forks: Vec(Fork)::new(),
 			assumed: Vec(usize)::new(),
+			claimed: Vec(Claimed)::new(),
+			changes: 0,
 			known: Vec(usize)::new(),
+			upheld: Vec(usize)::new(),
 			loose: Vec(Cell)::new(),
 			windows: Vec(Spot)::new(),
 			suspended: Vec(Object)::new(),
@@ -166,6 +184,11 @@ impl Verifier {
 			transits: Vec(Transit)::new(),
 			gathered: Option(usize)::None(),
 			shift: 0,
+			operations: Vec(usize)::new(),
+			preset: 0,
+			modeling: false,
+			contracted: 0,
+			stated: Vec(usize)::new(),
 			leaving: 0,
 			live: true,
 			base: 0,
@@ -185,6 +208,7 @@ impl Verifier {
 			paired: 0,
 			quotient: 0,
 			viewed: 0,
+			memberof: 0,
 			prefix: 0,
 			bounds: 0,
 			valued: false,
@@ -208,6 +232,7 @@ impl Verifier {
 	}
 
 	mut method& all() {
+		self.lowering.erased = Effects::of(self.lowering);
 		if self.probe != 0 {
 			let probed = self.probed();
 			if probed.is_some() {
@@ -270,9 +295,9 @@ impl Verifier {
 	mut method& itemed(index: usize, at: usize, count: usize) -> bool {
 		for i in 0..count {
 			let inst = *self.stream(index, true).try_index(at + 1 + i).unwrap();
+			let of = self.lowering.evaluator.types.all.try_index(inst.ty).unwrap().of;
 			if inst.kind == Inst::ELEMENT
-				&& self.numbered(self.lowering.evaluator.types.all.try_index(inst.ty).unwrap().of)
-					!= 0
+				&& (self.numbered(of) != 0 || self.lowering.kind(of) == TypeInfo::STRUCT)
 			{
 				return true;
 			}
@@ -470,7 +495,7 @@ impl Verifier {
 	mut method& strip(index: usize) {
 		let insts = self.lowering.program.routines.try_index(index).unwrap().insts.take();
 		let output = Vec(Inst)::with_capacity(insts.len);
-		copy_real(&insts, 0, insts.len, &mut output);
+		copy_real(&insts, 0, insts.len, &self.lowering.erased, &mut output);
 		self.lowering.program.routines.try_index(index).unwrap().insts = output;
 	}
 
@@ -484,8 +509,10 @@ impl Verifier {
 		self.paired = self.prover.function("paired");
 		self.quotient = self.prover.function("quotient");
 		self.viewed = self.prover.function("viewed");
+		self.memberof = self.prover.function("memberof");
 		self.prefix = self.prover.function("prefix");
 		self.shift = self.prover.function("shift");
+		self.operations.clear();
 		self.shifts.clear();
 		self.writes.clear();
 		self.atoms.clear();
@@ -502,8 +529,10 @@ impl Verifier {
 		self.wraps.clear();
 		self.vows.clear();
 		self.wiped.clear();
+		self.changes = 0;
 		self.erased = false;
 		self.valued = false;
+		self.upheld.clear();
 		self.itemized = false;
 		self.naming = false;
 		self.pointees.clear();
@@ -511,6 +540,7 @@ impl Verifier {
 		self.exposed.clear();
 		self.forks.clear();
 		self.assumed.clear();
+		self.claimed.clear();
 		self.known.clear();
 		self.suspended.clear();
 		self.settled.clear();
@@ -531,6 +561,8 @@ impl Verifier {
 		self.eager = false;
 		self.heeding = false;
 		self.current = index;
+		self.stated.clear();
+		self.modeling = self.guarding(index);
 		self.locals = self.lowering.program.routines.try_index(index).unwrap().slots.len;
 		self.lives.measure(
 			self.lowering.program.routines.try_index(index).unwrap(),
@@ -573,10 +605,38 @@ impl Verifier {
 			} else if inst.kind == Inst::RESUME {
 				self.suspended.pop();
 			} else if self.live {
+				if !self.borrows.summaries.try_index(index).unwrap().owed.is_empty() {
+					self.owes(inst, i);
+				}
 				self.step(inst);
 			}
 			if self.cells.len >= limit {
 				limit = self.prune(i);
+			}
+		}
+	}
+
+	mut method& owes(inst: Inst, at: usize) {
+		let owed = self.borrows.summaries.try_index(self.current).unwrap().owed.copy();
+		for i in 0..owed.len {
+			if owed[i].inst == at {
+				let goal = self.guarded(owed[i].guard, &self.stated.copy());
+				let calling = if owed[i].calling != 0 && inst.kind == Inst::CALL {
+					let tests = self.probes(inst, owed[i].calling);
+					self.guarded(owed[i].calling, &tests)
+				} else {
+					0
+				};
+				if goal == 0 {
+					continue;
+				}
+				let wanted = if calling == 0 { goal } else { self.prover.implies(calling, goal) };
+				if !self.prover.prove(wanted) {
+					self.lowering.fail(
+						inst.at,
+						"this writes a place that the `modifies` of this function names only under a condition, which may not hold here",
+					);
+				}
 			}
 		}
 	}
@@ -1418,7 +1478,7 @@ impl Verifier {
 		self.handed(spot, of);
 		self.release();
 		self.sweep();
-		self.surrender(spot, of, self.read(self.spot(inst.pointer), self.lowering.raw), usize::MAX);
+		self.surrender(spot, of, self.read(self.spot(inst.pointer), self.lowering.raw));
 		for i in 0..members.len {
 			self.label(members[i].spot(), members[i].ty, members[i].term);
 		}
@@ -1453,10 +1513,14 @@ impl Verifier {
 		false
 	}
 
-	mut method& surrender(spot: Spot, ty: usize, pointer: usize, words: usize) {
+	mut method& surrender(spot: Spot, ty: usize, pointer: usize) {
+		self.yielded(spot, ty, pointer);
+		self.overwrite(spot, 0, self.reach(ty), ty);
+	}
+
+	mut method& yielded(spot: Spot, ty: usize, pointer: usize) {
 		let origin = self.exposed.try_index(spot.region).unwrap().origin;
 		let info = *self.lowering.evaluator.types.all.try_index(ty).unwrap();
-		let size = self.reach(ty);
 		if self.is_element(spot, ty) {
 			self.retag(origin, self.prover.fresh("member"));
 		} else if origin.slice
@@ -1466,47 +1530,36 @@ impl Verifier {
 		{
 			self.rewrite(origin, self.run(pointer));
 		}
-		if words == usize::MAX {
-			self.overwrite(spot, 0, size, ty);
-			return;
-		}
-		let open: usize = 64;
-		let step = self.borrows.word_size;
-		for word in 0..65 {
-			let set = word < 64 && (words >> word) & 1 != 0 && word * step < size;
-			if set && open == 64 {
-				open = word;
-			}
-			if !set && open != 64 {
-				let to = if word == 64 || word * step > size { size } else { word * step };
-				self.overwrite(spot, open * step, to, ty);
-				open = 64;
-			}
-		}
 	}
 
-	mut method& handed_within(spot: Spot, ty: usize, words: usize, base: usize) {
-		if words == usize::MAX || self.model(ty) != COMPOUND {
+	mut method& handed_range(spot: Spot, ty: usize, low: usize, high: usize) {
+		if low == 0 && high >= self.reach(ty) || self.model(ty) != COMPOUND {
 			self.handed(spot, ty);
 			return;
 		}
 		let fields = self.lowering.evaluator.fields(ty, 0);
 		for i in 0..fields.count {
 			let field = self.lowering.evaluator.types.field(fields, i);
-			let from = base + field.offset;
-			let part = self.borrows.mask(from, from + self.reach(field.ty));
-			if part & words == part {
-				self.handed(spot.shifted(field.offset), field.ty);
-			} else if part & words != 0 {
-				self.handed_within(spot.shifted(field.offset), field.ty, words, from);
+			let end = field.offset + self.reach(field.ty);
+			if field.offset < high && low < end {
+				if low <= field.offset && end <= high {
+					self.handed(spot.shifted(field.offset), field.ty);
+				} else {
+					self.handed_range(
+						spot.shifted(field.offset),
+						field.ty,
+						if low > field.offset { low - field.offset } else { 0 },
+						high - field.offset,
+					);
+				}
 			}
 		}
 	}
 
-	mut method& passed(spot: Spot, ty: usize, words: usize, callee: usize, slot: usize) {
+	mut method& passed(spot: Spot, ty: usize, callee: usize, slot: usize, tests: &Vec(usize)) {
 		let info = *self.lowering.evaluator.types.all.try_index(ty).unwrap();
 		let at = self.find(spot, info.size, Cell::VALUE);
-		let whole = words == usize::MAX
+		let whole = self.borrows.whole(callee, slot)
 			|| info.kind != TypeInfo::REF
 			|| !info.mutable
 			|| self.lowering.is_never(info.of);
@@ -1517,21 +1570,240 @@ impl Verifier {
 		let pointer = self.cells[at].term;
 		let target = self.target(pointer);
 		let lanes = self.tails(target, callee, slot);
-		self.handed_within(
-			target,
-			info.of,
-			(words | self.borrows.through(callee, slot)) & !lanes,
-			0,
-		);
-		if words & !lanes != 0 {
-			self.surrender(target, info.of, pointer, words & !lanes);
+		let places = self.borrows.places(callee, slot);
+		let cuts = Vec(Cut)::new();
+		for i in 0..places.len {
+			let chain = self.borrows.chain(self.borrows.areas.at(places[i].area));
+			if chain.len == 0 {
+				self.handed(spot, ty);
+				return;
+			}
+			let guard: usize = if chain.len < 2 && !self.holds_cells(target.region) {
+				0
+			} else {
+				self.guarded(places[i].guard, tests)
+			};
+			if guard != 0 && self.prover.prove(self.prover.not(guard)) {
+				continue;
+			}
+			let level = *self.borrows.areas.all.try_index(self.borrows.areas.at(chain[0])).unwrap();
+			let deep = level.how == Areas::DEEP;
+			let pieces = self.unlaned(
+				if deep { 0 } else { level.low },
+				if deep { FAR } else { level.high.min(self.reach(info.of)) },
+				lanes,
+			);
+			for j in 0..pieces.len {
+				if deep || chain.len < 2 {
+					self.handed_range(target, info.of, pieces[j].low, pieces[j].high);
+					cuts.push(Cut {
+						spot: target,
+						from: pieces[j].low,
+						to: pieces[j].high,
+						ty: info.of,
+						guard: guard,
+					});
+				} else {
+					self.walk(target, info.of, &chain, 0, pieces[j], guard, &mut cuts);
+				}
+			}
 		}
+		let surrendered = false;
+		for i in 0..cuts.len {
+			if cuts[i].spot == target && !surrendered {
+				self.yielded(target, info.of, pointer);
+				surrendered = true;
+			}
+			self.cut(cuts[i]);
+		}
+	}
+
+	mut method& cut(cut: Cut) {
+		let kept = Vec(Cell)::new();
+		let count: usize = if cut.guard == 0 { 0 } else { self.cells.len };
+		for i in 0..count {
+			let cell = *self.cells.try_index(i).unwrap();
+			if cell.kind == Cell::VALUE
+				&& cell.within(
+					cut.spot.region,
+					cut.spot.offset + cut.from,
+					cut.spot.offset + cut.to,
+				)
+			{
+				kept.push(cell);
+			}
+		}
+		self.overwrite(cut.spot, cut.from, cut.to, cut.ty);
+		for i in 0..kept.len {
+			let cell = kept[i];
+			let after = self.fresh(cell.ty);
+			self.know(
+				self.prover.implies(self.prover.not(cut.guard), self.prover.equal(after, cell.term))
+			);
+			cell.term = after;
+			self.remember(cell);
+		}
+	}
+
+	mut method& guarded(guard: usize, tests: &Vec(usize)) -> usize {
+		let term: usize = 0;
+		for k in 0..tests.len.min(32) {
+			for holds in 0..2 {
+				if (guard >> (2 * k + holds)) & 1 != 0 && tests[k] != 0 {
+					let literal = if holds == 0 {
+						tests[k]
+					} else {
+						self.prover.not(tests[k])
+					};
+					term = if term == 0 { literal } else { self.prover.both(term, literal) };
+				}
+			}
+		}
+		term
+	}
+
+	mut method& probes(inst: Inst, wanted: usize) -> Vec(usize) {
+		let terms = Vec(usize)::new();
+		let callee = inst.number;
+		let count = self.borrows.summaries.try_index(callee).unwrap().probes.len;
+		if count == 0 || wanted == 0 {
+			return terms;
+		}
+		let windows = Vec(Spot)::new();
+		for i in 0..inst.count {
+			windows.push(
+				self.spot(self.lowering.program.arguments.try_index(inst.list + i).unwrap().place)
+			);
+		}
+		let slots = self.lowering.program.routines.try_index(callee).unwrap().slots.len;
+		let windows = replace(Vec(Spot))(&mut self.windows, windows);
+		let base = replace(usize)(&mut self.base, self.region(slots, false));
+		let live = self.live;
+		for i in 0..count {
+			let probe = *self.borrows.summaries
+				.try_index(callee)
+				.unwrap().probes
+				.try_index(i)
+				.unwrap();
+			if (wanted >> (2 * i.min(31))) & 3 == 0 {
+				terms.push(0);
+				continue;
+			}
+			if probe.stated {
+				terms.push(
+					if probe.at != 0 && probe.at <= self.windows.len {
+						self.read(self.windows[probe.at - 1], self.lowering.known.boolean)
+					} else if self.contracted == 0 {
+						0
+					} else {
+						self.read(
+							Spot { region: self.contracted + probe.at, offset: 0 },
+							self.lowering.known.boolean,
+						)
+					}
+				);
+				continue;
+			}
+			for j in 0..probe.code.count {
+				self.step(
+					*self.borrows.summaries
+						.try_index(callee)
+						.unwrap().code
+						.try_index(probe.code.start + j)
+						.unwrap()
+				);
+			}
+			terms.push(self.decided_by(probe.test));
+		}
+		self.retire(self.base, slots);
+		self.windows = windows;
+		self.base = base;
+		self.live = live;
+		terms
+	}
+
+	mut method& walk(
+		spot: Spot,
+		ty: usize,
+		chain: &Vec(usize),
+		i: usize,
+		piece: Stretch,
+		guard: usize,
+		cuts: &mut Vec(Cut),
+	) where i + 1 < chain.len {
+		let next = *self.borrows.areas.all.try_index(self.borrows.areas.at(chain[i + 1])).unwrap();
+		let inner = self.pointed(ty, piece.low);
+		let size = self.lowering.evaluator.types.pointer_size;
+		let at = self.find(spot.shifted(piece.low), size, Cell::VALUE);
+		if next.how == Areas::DEEP
+			|| inner == 0
+			|| piece.high - piece.low != size
+			|| at >= self.cells.len
+			|| !self.aimed(self.cells[at].term)
+		{
+			self.handed_range(spot, ty, piece.low, piece.high);
+			return;
+		}
+		let target = self.target(self.cells[at].term);
+		let of = self.lowering.pointee(inner);
+		let low = next.low;
+		let high = next.high.min(self.reach(of));
+		if high <= low {
+			return;
+		}
+		if i + 2 == chain.len {
+			self.handed_range(target, of, low, high);
+			cuts.push(Cut { spot: target, from: low, to: high, ty: of, guard: guard });
+			return;
+		}
+		self.walk(target, of, chain, i + 1, Stretch { low: low, high: high }, guard, cuts);
+	}
+
+	mut method& pointed(ty: usize, offset: usize) -> usize {
+		let info = *self.lowering.evaluator.types.all.try_index(ty).unwrap();
+		if offset == 0 && info.is_pointer() {
+			return ty;
+		}
+		if info.kind != TypeInfo::STRUCT {
+			return 0;
+		}
+		let fields = self.lowering.evaluator.fields(ty, 0);
+		for i in 0..fields.count {
+			let field = self.lowering.evaluator.types.field(fields, i);
+			let size = self.lowering.evaluator.types.all.try_index(field.ty).unwrap().size;
+			if field.offset <= offset && offset < field.offset + size {
+				return self.pointed(field.ty, offset - field.offset);
+			}
+		}
+		0
+	}
+
+	method& unlaned(low: usize, high: usize, lanes: usize) -> Vec(Stretch) {
+		let pieces = Vec(Stretch)::new();
+		let step = self.borrows.word_size;
+		let from = low;
+		let at = low;
+		while lanes != 0 && step != 0 && at < high && at / step < 64 {
+			let word = at / step;
+			let next = (word + 1) * step;
+			if (lanes >> word) & 1 != 0 {
+				if from < at {
+					pieces.push(Stretch { low: from, high: at });
+				}
+				from = next.min(high);
+			}
+			at = next;
+		}
+		if from < high {
+			pieces.push(Stretch { low: from, high: high });
+		}
+		pieces
 	}
 
 	mut method& tails(whole: Spot, callee: usize, slot: usize) -> usize {
 		let size = self.borrows.word_size;
 		let word = self.lowering.known.word;
-		let words = self.borrows.words(callee, slot);
+		let words = self.borrows.straight(callee, slot);
 		let floors = self.borrows.floors(callee, slot);
 		let lanes: usize = 0;
 		for i in 0..floors.len {
@@ -1723,6 +1995,24 @@ impl Verifier {
 		self.frame(0);
 		self.promise(self.current, false, true);
 		self.base = 0;
+		let probes = self.borrows.summaries.try_index(self.current).unwrap().probes.len;
+		for i in 0..probes {
+			let probe = *self.borrows.summaries
+				.try_index(self.current)
+				.unwrap().probes
+				.try_index(i)
+				.unwrap();
+			self.stated.push(
+				if probe.stated {
+					self.read(
+						Spot { region: self.entry + probe.at, offset: 0 },
+						self.lowering.known.boolean,
+					)
+				} else {
+					0
+				}
+			);
+		}
 	}
 
 	mut method& promise(index: usize, late: bool, trusting: bool) {
@@ -1974,7 +2264,7 @@ impl Verifier {
 		false
 	}
 
-	mut method& changed(written: usize) {
+	mut method& changed(written: usize, from: usize, to: usize) {
 		let at = written;
 		while self.exposed.try_index(at).unwrap().origin.of != 0 {
 			let origin = self.exposed.try_index(at).unwrap().origin;
@@ -2012,10 +2302,34 @@ impl Verifier {
 						self.reshift(before, after, origin.index);
 						self.since(before, after, origin.index);
 					}
+					if at == written && !origin.slice {
+						self.siblings(origin, before, after, from, to);
+					}
 				}
 				return;
 			}
 			at = origin.array.region;
+		}
+	}
+
+	mut method& siblings(origin: Origin, before: usize, after: usize, from: usize, to: usize) {
+		if origin.of == 0 || self.lowering.kind(origin.of) != TypeInfo::STRUCT {
+			return;
+		}
+		let leaves = Vec(Cell)::new();
+		self.leaves(origin.of, 0, &mut leaves);
+		let old = self.valued_at(before, origin.index);
+		let new = self.valued_at(after, origin.index);
+		for i in 0..leaves.len {
+			let leaf = leaves[i];
+			if leaf.offset + leaf.size <= from || to <= leaf.offset {
+				self.know(
+					self.prover.equal(
+						self.projected(new, origin.of, leaf.offset, leaf.ty),
+						self.projected(old, origin.of, leaf.offset, leaf.ty),
+					)
+				);
+			}
 		}
 	}
 
@@ -2179,7 +2493,7 @@ impl Verifier {
 			return;
 		}
 		if self.valued {
-			self.changed(region);
+			self.changed(region, from, to);
 		}
 		let mark = self.borrows.planes.len;
 		let written = Span { start: mark, count: 0 };
@@ -2228,10 +2542,19 @@ impl Verifier {
 			&& self.prover.prove(self.prover.not(self.prover.equal(left.index, right.index)))
 	}
 
-	method& placed(origin: Origin) -> usize {
+	mut method& placed(origin: Origin) -> usize {
 		for i in 0..self.pointees.len {
 			let spot = self.pointees[i].spot;
-			if spot.offset == 0 && self.exposed.try_index(spot.region).unwrap().origin == origin {
+			let other = self.exposed.try_index(spot.region).unwrap().origin;
+			let index = origin.index;
+			other.index = index;
+			if spot.offset == 0
+				&& other == origin
+				&& self.prover.joined(
+					self.exposed.try_index(spot.region).unwrap().origin.index,
+					index,
+				)
+			{
 				return self.pointees[i].term;
 			}
 		}
@@ -2389,6 +2712,9 @@ impl Verifier {
 	mut method& rewind(mark: usize, assumed: usize, known: usize) {
 		self.prover.rewind(mark);
 		self.assumed.truncate(assumed);
+		while self.claimed.len != 0 && self.claimed.last().assumed >= assumed {
+			self.claimed.pop();
+		}
 		while self.settled.len != 0 && self.settled.last().since >= assumed {
 			self.settled.pop();
 		}
@@ -2564,6 +2890,9 @@ impl Verifier {
 	}
 
 	mut method& forget(region: usize, from: usize, to: usize) {
+		if self.exposed.try_index(region).unwrap().origin.of != 0 {
+			self.changes += 1;
+		}
 		self.wiped.push(Wipe { region: region, from: from, to: to, aimed: false });
 		self.unsettle(region, from, to);
 		let held = self.exposed.try_index(region).unwrap().held;
@@ -2715,10 +3044,108 @@ impl Verifier {
 
 	mut method& is_item(spot: Spot, ty: usize) -> bool {
 		let origin = self.exposed.try_index(spot.region).unwrap().origin;
-		spot.offset == 0
-			&& origin.run
-			&& !origin.slice
-			&& self.lowering.alike(self.numbered(origin.of), ty)
+		origin.run && !origin.slice && (self.is_whole(spot, ty) || self.is_field(spot, ty))
+	}
+
+	mut method& is_whole(spot: Spot, ty: usize) -> bool {
+		let origin = self.exposed.try_index(spot.region).unwrap().origin;
+		spot.offset == 0 && self.lowering.alike(self.numbered(origin.of), ty)
+	}
+
+	mut method& is_field(spot: Spot, ty: usize) -> bool {
+		let origin = self.exposed.try_index(spot.region).unwrap().origin;
+		let model = self.model(ty);
+		origin.of != 0
+			&& self.fielded(origin.of)
+			&& (model == NUMERIC || model == OPAQUE || self.lowering.kind(ty) == TypeInfo::UNION)
+			&& spot.offset + self.extent(ty) <= self.extent(origin.of)
+	}
+
+	mut method& fielded(of: usize) -> bool {
+		let kind = self.lowering.kind(of);
+		if kind == TypeInfo::STRUCT {
+			return true;
+		}
+		let member = if kind == TypeInfo::UNION { self.lowering.sole(of) } else { 0 };
+		member != 0 && self.lowering.kind(member) == TypeInfo::STRUCT
+	}
+
+	mut method& item_term(values: usize, spot: Spot, ty: usize) -> usize {
+		let origin = self.exposed.try_index(spot.region).unwrap().origin;
+		let whole = self.valued_at(values, origin.index);
+		if self.is_whole(spot, ty) || (spot.offset == 0 && self.lowering.alike(origin.of, ty)) {
+			return whole;
+		}
+		let of = if self.lowering.kind(origin.of) == TypeInfo::UNION {
+			self.lowering.sole(origin.of)
+		} else {
+			origin.of
+		};
+		self.projected(whole, of, spot.offset, ty)
+	}
+
+	mut method& projected(whole: usize, of: usize, offset: usize, ty: usize) -> usize {
+		let fields = self.lowering.evaluator.fields(of, 0);
+		for i in 0..fields.count {
+			let field = self.lowering.evaluator.types.field(fields, i);
+			let size = self.extent(field.ty);
+			if field.ideal
+				|| offset < field.offset
+				|| offset + self.extent(ty) > field.offset + size
+			{
+				continue;
+			}
+			if self.lowering.kind(field.ty) == TypeInfo::STRUCT {
+				return self.projected(
+					self.viewing(whole, field.offset, field.ty),
+					field.ty,
+					offset - field.offset,
+					ty,
+				);
+			}
+			if offset == field.offset && self.lowering.alike(field.ty, ty) {
+				return self.viewing(whole, offset, ty);
+			}
+			if self.lowering.kind(field.ty) == TypeInfo::UNION {
+				return self.viewing(
+					self.viewing(whole, field.offset, field.ty),
+					offset - field.offset,
+					ty,
+				);
+			}
+		}
+		self.viewing(whole, offset, ty)
+	}
+
+	mut method& viewing(whole: usize, offset: usize, ty: usize) -> usize {
+		let owned = self.lowering.kind(ty) == TypeInfo::OWNED;
+		let arguments = Vec(usize)::new();
+		arguments.push(whole);
+		arguments.push(self.prover.natural(offset));
+		arguments.push(self.code_of(if owned { self.lowering.raw } else { ty }));
+		self.prover.apply(self.viewed, &arguments)
+	}
+
+	mut method& leaves(of: usize, base: usize, into: &mut Vec(Cell)) {
+		let fields = self.lowering.evaluator.fields(of, 0);
+		for i in 0..fields.count {
+			let field = self.lowering.evaluator.types.field(fields, i);
+			if field.ideal {
+				continue;
+			}
+			if self.lowering.kind(field.ty) == TypeInfo::STRUCT {
+				self.leaves(field.ty, base + field.offset, into);
+			} else if self.model(field.ty) != EMPTY && self.model(field.ty) != LOGICAL {
+				into.push(Cell {
+					region: 0,
+					offset: base + field.offset,
+					size: self.extent(field.ty),
+					term: 0,
+					ty: field.ty,
+					kind: Cell::VALUE,
+				});
+			}
+		}
 	}
 
 	mut method& numbered(of: usize) -> usize {
@@ -2750,11 +3177,7 @@ impl Verifier {
 		{
 			return self.shifted(self.contents(exposure.origin.array), exposure.origin.index);
 		}
-		if run.offset != 0
-			|| run.region < self.locals
-			|| !exposure.shared
-			|| exposure.origin.of != 0
-		{
+		if run.region < self.locals || !exposure.shared || exposure.origin.of != 0 {
 			return self.prover.fresh("values");
 		}
 		let at = self.find(run, FAR, Cell::VALUES);
@@ -2767,11 +3190,8 @@ impl Verifier {
 		for i in 0..self.cells.len {
 			let cell = *self.cells.try_index(i).unwrap();
 			let origin = self.exposed.try_index(cell.region).unwrap().origin;
-			if cell.kind == Cell::VALUE
-				&& origin.array == run
-				&& self.is_item(cell.spot(), cell.ty)
-			{
-				self.know(self.prover.equal(self.valued_at(values, origin.index), cell.term));
+			if origin.array == run {
+				self.itemize(values, cell);
 			}
 		}
 		self.note(Cell {
@@ -2783,6 +3203,25 @@ impl Verifier {
 			kind: Cell::VALUES,
 		});
 		values
+	}
+
+	mut method& itemize(values: usize, cell: Cell) {
+		if cell.kind == Cell::VALUE && self.is_item(cell.spot(), cell.ty) {
+			self.know(self.prover.equal(self.item_term(values, cell.spot(), cell.ty), cell.term));
+		} else if cell.kind == Cell::TAG && self.is_item(cell.spot(), cell.ty) {
+			self.know(
+				self.prover.equal(
+					self.member_of(self.item_term(values, cell.spot(), cell.ty)),
+					cell.term,
+				)
+			);
+		}
+	}
+
+	mut method& member_of(value: usize) -> usize {
+		let arguments = Vec(usize)::new();
+		arguments.push(value);
+		self.prover.apply(self.memberof, &arguments)
 	}
 
 	mut method& freeze(spot: Spot) {
@@ -2819,13 +3258,15 @@ impl Verifier {
 		if held.is_none()
 			&& !named
 			&& !(self.prover.quantified(origin.index)
-				&& (self.itemized || self.model(origin.of) == NUMERIC))
+				&& (self.itemized
+					|| self.model(origin.of) == NUMERIC
+					|| self.model(origin.of) == COMPOUND))
 		{
 			return 0;
 		}
 		self.itemized = self.itemized || named;
 		let values = if held.is_some() { held.unwrap().term } else { self.contents(origin.array) };
-		let term = self.valued_at(values, origin.index);
+		let term = self.item_term(values, spot, ty);
 		if self.model(ty) == NUMERIC {
 			let range = self.range(ty);
 			self.know(self.prover.at_most(range.low, term));
@@ -3084,6 +3525,11 @@ impl Verifier {
 		if at < self.cells.len {
 			return self.cells[at].term;
 		}
+		if self.is_item(spot, ty)
+			&& (self.valued || self.exposed.try_index(spot.region).unwrap().stated)
+		{
+			return self.member_of(self.read(spot, ty));
+		}
 		let whole = self.find(spot, self.extent(ty), Cell::VALUE);
 		let value = if whole < self.cells.len
 			&& self.lowering.alike(self.cells.try_index(whole).unwrap().ty, ty)
@@ -3336,6 +3782,9 @@ impl Verifier {
 
 	mut method& write(spot: Spot, ty: usize, term: usize) {
 		let size = self.extent(ty);
+		if self.is_item(spot, ty) {
+			self.changes += 1;
+		}
 		self.overwrite(spot, 0, size, ty);
 		if !self.exposed.try_index(spot.region).unwrap().vague {
 			self.remember(Cell {
@@ -3351,9 +3800,7 @@ impl Verifier {
 			let origin = self.exposed.try_index(spot.region).unwrap().origin;
 			let held = self.found(origin.array, FAR, Cell::VALUES);
 			if held.is_some() {
-				self.know(
-					self.prover.equal(self.valued_at(held.unwrap().term, origin.index), term)
-				);
+				self.know(self.prover.equal(self.item_term(held.unwrap().term, spot, ty), term));
 			}
 		}
 	}
@@ -3437,6 +3884,15 @@ impl Verifier {
 			if !self.exposed.try_index(to.region).unwrap().vague {
 				self.remember(cell);
 			}
+		}
+		let origin = self.exposed.try_index(to.region).unwrap().origin;
+		let held = if self.valued && origin.run && !origin.slice {
+			self.found(origin.array, FAR, Cell::VALUES)
+		} else {
+			Option(Cell)::None()
+		};
+		for i in 0..if held.is_some() { moved.len } else { 0 } {
+			self.itemize(held.unwrap().term, moved[i]);
 		}
 	}
 
@@ -4006,8 +4462,8 @@ impl Verifier {
 		}
 		let term = self.prover.fresh("element");
 		let outer = self.exposed.try_index(whole.region).unwrap().origin;
-		let run = (info.kind == TypeInfo::ARRAY_HEAD || info.kind == TypeInfo::ARRAY)
-			&& whole.offset == 0
+		let run = (info.kind == TypeInfo::ARRAY
+			|| (info.kind == TypeInfo::ARRAY_HEAD && whole.offset == 0))
 			&& whole.region >= self.locals
 			&& self.exposed.try_index(whole.region).unwrap().shared
 			&& outer.of == 0;
@@ -4028,9 +4484,10 @@ impl Verifier {
 			low = outer.index;
 		}
 		let plain = self.model(origin.of) == NUMERIC;
-		if stated && origin.run && !origin.slice && plain {
+		let fielded = self.fielded(origin.of);
+		if stated && origin.run && !origin.slice && (plain || fielded) {
 			let values = self.contents(origin.array);
-			if inst.count == Inst::FLOORED {
+			if inst.count == Inst::FLOORED && plain {
 				self.prover.consider(self.valued_at(values, origin.index));
 				self.floor(
 					inst,
@@ -4041,7 +4498,15 @@ impl Verifier {
 				return;
 			}
 		}
-		let named = stated && origin.run && !plain && self.own();
+		if stated
+			&& origin.run
+			&& !origin.slice
+			&& info.kind == TypeInfo::ARRAY
+			&& self.lowering.kind(origin.of) == TypeInfo::STRUCT
+		{
+			self.uphold(origin, info.count, whole, inst.at);
+		}
+		let named = stated && origin.run && !plain && !fielded && self.own();
 		self.naming = self.naming || named;
 		let known = self.placed(origin);
 		if known != FAR {
@@ -4063,6 +4528,43 @@ impl Verifier {
 		self.exposed.try_index(region).unwrap().planes = planes;
 		self.aim(term, Spot { region: region, offset: 0 });
 		self.point(inst.to, term);
+	}
+
+	mut method& uphold(origin: Origin, count: usize, whole: Spot, at: usize) {
+		if self.lowering.stated_of(origin.of).is_none() {
+			return;
+		}
+		for i in 0..self.suspended.len {
+			if self.lowering.alike(self.suspended.try_index(i).unwrap().ty, origin.of) {
+				return;
+			}
+		}
+		let values = self.contents(origin.array);
+		if self.upheld.contains(&values) {
+			return;
+		}
+		self.upheld.push(values);
+		let variable = self.bound();
+		let each = origin;
+		each.index = variable;
+		let region = self.region(1, true);
+		self.exposed.try_index(region).unwrap().origin = each;
+		self.exposed.try_index(region).unwrap().planes = self.zone(whole, origin.size);
+		let mark = self.prover.mark();
+		let assumed = self.assumed.len;
+		let known = self.known.len;
+		let spot = Spot { region: region, offset: 0 };
+		self.stated(Object { spot: spot, ty: origin.of }, spot, true, at);
+		let body = self.prover.truth(true);
+		for i in assumed..self.assumed.len {
+			body = self.prover.both(body, *self.assumed.try_index(i).unwrap());
+		}
+		self.rewind(mark, assumed, known);
+		let inside = self.prover.both(
+			self.prover.at_most(self.prover.number(0), variable),
+			self.prover.less(variable, self.prover.natural(count)),
+		);
+		self.assume(self.prover.all(variable, self.prover.implies(inside, body)));
 	}
 
 	mut method& floor(inst: Inst, origin: Origin, value: usize, planes: Span) {
@@ -4268,6 +4770,8 @@ impl Verifier {
 		}
 		if !self.trusting
 			&& inst.number != Inst::GIVEN
+			&& (inst.number != Inst::SMALLER
+				|| *self.lowering.erased.try_index(self.current).unwrap())
 			&& !self.prover.prove(fact)
 			&& !(self.likened() && self.prover.prove(fact))
 		{
@@ -4293,10 +4797,10 @@ impl Verifier {
 			if inst.number == Inst::INSIDE {
 				self.blame(inst.at, "cannot prove this slice is inside the array", fact);
 			}
-			if inst.number == Inst::OWNED {
+			if inst.number == Inst::HELD_WRITE {
 				self.blame(
 					inst.at,
-					"cannot prove this item is inside the range this thread holds, the only place a `&volatile` view may be written",
+					"cannot prove this index is inside a range this thread holds consistently, and a write through a `&volatile` must be proven consistent",
 					fact,
 				);
 			}
@@ -4317,7 +4821,7 @@ impl Verifier {
 			if inst.number == Inst::SMALLER {
 				self.lowering.fail(
 					inst.at,
-					"cannot prove the first argument is smaller than the lemma's own and not negative",
+					"cannot prove the first argument is smaller than this function's own and not negative",
 				);
 			}
 			if inst.number == Inst::COVERS {
@@ -4401,6 +4905,14 @@ impl Verifier {
 				"cannot prove the `{spoken(self.checking)}` at {self.lowering.evaluator.sources.place(inst.at)}",
 				fact,
 			);
+		}
+		if self.probe != 0 && self.prover.quantified(fact) {
+			self.claimed.push(Claimed {
+				fact: fact,
+				at: inst.at,
+				assumed: self.assumed.len,
+				changes: self.changes,
+			});
 		}
 		self.assume(fact);
 	}
@@ -4657,8 +5169,11 @@ impl Verifier {
 			self.obey(inst, rule.unwrap());
 		}
 		let reach = cornered(self, inst);
+		let modeled = self.modeled(inst);
 		let promise = self.pledge(inst.number);
-		let term = if promise != 0 { self.granted(inst, promise - 1) } else { 0 };
+		self.preset = modeled;
+		let term = if promise != 0 { self.granted(inst, promise - 1) } else { modeled };
+		self.preset = 0;
 		if term == 0 {
 			self.disturb(inst);
 		} else {
@@ -4666,6 +5181,104 @@ impl Verifier {
 		}
 		if reach.is_some() {
 			bounded(self, inst, reach.unwrap());
+		}
+	}
+
+	method& guarding(index: usize) -> bool {
+		let insts = &self.lowering.program.routines.try_index(index).unwrap().insts;
+		for i in 0..insts.len {
+			if insts[i].kind == Inst::CALL {
+				let places = &self.borrows.summaries.try_index(insts[i].number).unwrap().places;
+				for j in 0..places.len {
+					if places[j].guard != 0 {
+						return true;
+					}
+				}
+			}
+		}
+		false
+	}
+
+	method& holds_cells(region: usize) -> bool {
+		self.exposed.try_index(region).unwrap().held != 0
+	}
+
+	mut method& modeled(inst: Inst) -> usize {
+		let op = *self.lowering.evaluator.ops.try_index(inst.number).unwrap();
+		let name = self.lowering.name(op.function);
+		if !self.modeling
+			|| (name != "and" && name != "or" && name != "xor")
+			|| op.raw
+			|| self.model(inst.ty) != NUMERIC
+			|| inst.count == 0
+			|| self.lowering.evaluator.type_member(inst.ty, "MIN", 0).is_none()
+		{
+			return 0;
+		}
+		let operands = Vec(usize)::new();
+		let constant = self.unsigned(inst.ty);
+		for i in 0..inst.count {
+			let argument = *self.lowering.program.arguments.try_index(inst.list + i).unwrap();
+			let model = self.model(argument.ty);
+			if model != NUMERIC && model != LOGICAL {
+				return 0;
+			}
+			let term = self.read(self.spot(argument.place), argument.ty);
+			let value = self.prover.whole(term);
+			constant = constant
+				&& model == NUMERIC
+				&& self.unsigned(argument.ty)
+				&& value.is_some()
+				&& !value.unwrap().is_negative()
+				&& value.unwrap().high == 0;
+			operands.push(term);
+		}
+		if constant {
+			let folded = self.folded(inst, &operands);
+			if folded != 0 {
+				return folded;
+			}
+		}
+		while self.operations.len <= inst.number {
+			self.operations.push(0);
+		}
+		if self.operations[inst.number] == 0 {
+			self.operations[inst.number] = self.prover.function("operation");
+		}
+		let term = self.prover.apply(self.operations[inst.number], &operands);
+		let range = self.range(inst.ty);
+		self.know(self.prover.at_most(range.low, term));
+		self.know(self.prover.at_most(term, range.high));
+		term
+	}
+
+	mut method& unsigned(ty: usize) -> bool {
+		let low = self.lowering.evaluator.type_member(ty, "MIN", 0);
+		low.is_some() && !low.unwrap().number().is_negative() && self.model(ty) == NUMERIC
+	}
+
+	mut method& folded(inst: Inst, operands: &Vec(usize)) -> usize {
+		if operands.len != 2 {
+			return 0;
+		}
+		let name = self.lowering.name(
+			self.lowering.evaluator.ops.try_index(inst.number).unwrap().function
+		);
+		let left = self.prover.whole(operands[0]);
+		let right = self.prover.whole(operands[1]);
+		if left.is_none() || right.is_none() {
+			return 0;
+		}
+		let first = left.unwrap();
+		let second = right.unwrap();
+		if name == "and" {
+			self.constant(first & second)
+		} else if name == "or" {
+			self.constant(first | second)
+		} else if name == "xor" {
+			self.constant(first ^ second)
+		} else {
+			0
 		}
 	}
 
@@ -4736,7 +5349,7 @@ impl Verifier {
 				*self.terms.try_index(step.to.slot).unwrap() = self.lettered(step);
 			} else if step.kind == Inst::RELATE {
 				if result == 0 && (step.from.slot == 0 || step.pointer.slot == 0) {
-					result = self.fresh(inst.ty);
+					result = if self.preset != 0 { self.preset } else { self.fresh(inst.ty) };
 					*self.terms.try_index(0).unwrap() = result;
 				}
 				*self.terms.try_index(step.to.slot).unwrap() = self.related(
@@ -4972,7 +5585,9 @@ impl Verifier {
 		self.promise(inst.number, false, false);
 		let frame = replace(usize)(&mut self.base, 0);
 		let kept = self.windows.take();
+		self.contracted = frame;
 		self.disturb(inst);
+		self.contracted = 0;
 		self.windows = kept;
 		self.base = frame;
 		self.promise(inst.number, true, true);
@@ -5009,6 +5624,20 @@ impl Verifier {
 	}
 
 	mut method& stir(inst: Inst) {
+		let wanted: usize = 0;
+		if inst.kind == Inst::CALL {
+			let places = &self.borrows.summaries.try_index(inst.number).unwrap().places;
+			for i in 0..places.len {
+				wanted = wanted | places[i].guard;
+			}
+		}
+		let tests = if inst.kind == Inst::CALL {
+			self.probes(inst, wanted)
+		} else {
+			Vec(usize)::new()
+		};
+		let touched = Vec(Touched)::new();
+		let narrow = inst.kind == Inst::CALL && self.touches(inst.number, &mut touched);
 		for i in 0..inst.count {
 			let argument = *self.lowering.program.arguments.try_index(inst.list + i).unwrap();
 			if inst.kind != Inst::CALL {
@@ -5018,13 +5647,7 @@ impl Verifier {
 					self.handed(self.spot(argument.place), argument.ty);
 				}
 			} else if self.borrows.written(inst.number, i) {
-				self.passed(
-					self.spot(argument.place),
-					argument.ty,
-					self.borrows.words(inst.number, i),
-					inst.number,
-					i,
-				);
+				self.passed(self.spot(argument.place), argument.ty, inst.number, i, &tests);
 			}
 			let written = inst.kind != Inst::CALL || self.borrows.written(inst.number, i);
 			if self.lowering.volatile(argument.ty) && (written || self.transits.len == 0) {
@@ -5032,7 +5655,11 @@ impl Verifier {
 			}
 			if self.lowering.sharing(argument.ty) {
 				self.stale(FAR, true, 0);
-				self.stale(FAR, false, argument.ty);
+				if !narrow {
+					self.stale(FAR, false, argument.ty);
+				} else {
+					self.spare(&touched, argument.ty);
+				}
 			}
 		}
 		self.release();
@@ -5040,6 +5667,134 @@ impl Verifier {
 		let to = self.spot(inst.to);
 		self.clear(to.region, to.offset, to.offset + self.reach(inst.ty));
 		self.live = !self.lowering.is_never(inst.ty);
+	}
+
+	mut method& touches(callee: usize, touched: &mut Vec(Touched)) -> bool {
+		let summary = self.borrows.summaries.try_index(callee).unwrap();
+		if summary.shares || summary.blind || summary.counted == 0 || !self.bodied(callee) {
+			return false;
+		}
+		let count = self.lowering.program.routines.try_index(callee).unwrap().slots.len;
+		for slot in 0..summary.counted.min(count) {
+			if self.borrows.written(callee, slot) && self.borrows.whole(callee, slot) {
+				return false;
+			}
+		}
+		if summary.counted < count && summary.written >> summary.counted.min(63) != 0 {
+			return false;
+		}
+		let places = summary.places.copy();
+		for i in 0..places.len {
+			let area = self.borrows.areas.at(places[i].area);
+			let root = *self.borrows.areas.all.try_index(area).unwrap();
+			let chain = self.borrows.chain(area);
+			if root.slot >= count {
+				return false;
+			}
+			let ty = self.lowering.program.routines
+				.try_index(callee)
+				.unwrap().slots
+				.try_index(root.slot)
+				.unwrap().ty;
+			let at = self.borrows.areas.all
+				.try_index(self.borrows.areas.above(area, 0))
+				.unwrap().low;
+			for j in 0..chain.len {
+				let level = *self.borrows.areas.all
+					.try_index(self.borrows.areas.at(chain[j]))
+					.unwrap();
+				let pointer = self.pointed(ty, at);
+				if pointer == 0 || level.how == Areas::DEEP {
+					return false;
+				}
+				let info = *self.lowering.evaluator.types.all.try_index(pointer).unwrap();
+				ty = info.of;
+				let high = level.high.min(self.reach(ty));
+				if j + 1 == chain.len
+					&& (high <= level.low
+						|| self.lowering.sharing(
+							self.borrows.reference(self.lowering, ty, level.low, high - level.low)
+						))
+				{
+					return false;
+				}
+				if info.kind == TypeInfo::SHARED {
+					if j + 1 != chain.len {
+						return false;
+					}
+					touched.push(Touched { ty: ty, low: level.low, high: high });
+				}
+				at = level.low;
+			}
+		}
+		true
+	}
+
+	method& bodied(index: usize) -> bool {
+		let function = *self.lowering.queue.try_index(index).unwrap();
+		let declaration = self.lowering.evaluator.functions
+			.try_index(function)
+			.unwrap().declaration;
+		self.lowering.evaluator.tree.declarations.try_index(declaration).unwrap().body != 0
+			&& !self.lowering.trusts(index)
+	}
+
+	mut method& spare(touched: &Vec(Touched), handed: usize) {
+		let kept: usize = 0;
+		for i in 0..self.cells.len {
+			let cell = *self.cells.try_index(i).unwrap();
+			let model = self.model(cell.ty);
+			let number = cell.kind == Cell::VALUE && (model == NUMERIC || model == LOGICAL);
+			if number
+				&& self.exposed.try_index(cell.region).unwrap().remote
+				&& !self.unshared(cell.region, handed)
+				&& !self.untouched(cell, touched)
+			{
+				self.wiped.push(Wipe {
+					region: cell.region,
+					from: cell.offset,
+					to: cell.offset + cell.size,
+					aimed: false,
+				});
+				self.unsettle(cell.region, 0, FAR);
+			} else {
+				*self.cells.try_index(kept).unwrap() = cell;
+				kept += 1;
+			}
+		}
+		self.cells.truncate(kept);
+	}
+
+	mut method& untouched(cell: Cell, touched: &Vec(Touched)) -> bool {
+		if touched.is_empty() {
+			return true;
+		}
+		let held = self.exposed.try_index(cell.region).unwrap().planes;
+		if held.count == 0 || self.exposed.try_index(cell.region).unwrap().origin.of != 0 {
+			return false;
+		}
+		for i in 0..held.count {
+			let plane = *self.borrows.planes.try_index(held.start + i).unwrap();
+			if plane.at == 0 {
+				return false;
+			}
+			let area = *self.borrows.areas.all.try_index(plane).unwrap();
+			if area.under.is_some() || area.low != 0 || area.depth == 0 {
+				return false;
+			}
+			let ty = self.borrows.beneath_type(self.lowering, plane);
+			if ty == 0 {
+				return false;
+			}
+			for j in 0..touched.len {
+				let apart = cell.offset + cell.size <= touched[j].low
+					|| touched[j].high <= cell.offset;
+				if !self.lowering.alike(ty, touched[j].ty) || !apart {
+					return false;
+				}
+			}
+		}
+		true
 	}
 
 	mut method& unheld(spot: Spot, ty: usize, retyped: bool) {
@@ -5071,7 +5826,7 @@ impl Verifier {
 		while self.loose.len != 0 {
 			let memory = self.loose.pop().unwrap();
 			self.handed(memory.spot(), memory.ty);
-			self.surrender(memory.spot(), memory.ty, memory.term, usize::MAX);
+			self.surrender(memory.spot(), memory.ty, memory.term);
 		}
 	}
 
@@ -5415,7 +6170,7 @@ impl Verifier {
 			}
 			if far && written && pointer {
 				let to = self.landing(start, at, argument.place, 0);
-				to.words = self.borrows.words(inst.number, i);
+				to.words = self.borrows.straight(inst.number, i);
 				to.size = self.reach(self.lowering.pointee(argument.ty));
 				if to.size == FAR || self.erased {
 					to.base = FAR;
@@ -5693,7 +6448,13 @@ fn spoken(checking: usize) -> str {
 	}
 }
 
-fn copy_real(insts: &Vec(Inst), from: usize, to: usize, output: &mut Vec(Inst)) {
+fn copy_real(
+	insts: &Vec(Inst),
+	from: usize,
+	to: usize,
+	erased: &Vec(bool),
+	output: &mut Vec(Inst),
+) {
 	let ghost = false;
 	let at = from;
 	while at < to {
@@ -5702,7 +6463,10 @@ fn copy_real(insts: &Vec(Inst), from: usize, to: usize, output: &mut Vec(Inst)) 
 		at += 1;
 		if kind == Inst::GHOST || kind == Inst::REAL {
 			ghost = kind == Inst::GHOST;
-		} else if !ghost && kind < Inst::BUILT {
+		} else if !ghost
+			&& kind < Inst::BUILT
+			&& !(kind == Inst::CALL && *erased.try_index(inst.number).unwrap())
+		{
 			if kind == Inst::OP && output.len > 1 && waits(output, output.len - 2) {
 				let load = output.pop().unwrap();
 				let literal = output.pop().unwrap();
@@ -5719,11 +6483,11 @@ fn copy_real(insts: &Vec(Inst), from: usize, to: usize, output: &mut Vec(Inst)) 
 				let other = otherwise(insts, at - 1, end);
 				let then = if other != 0 { other } else { end };
 				if other != 0 {
-					copy_real(insts, other + 1, end, output);
+					copy_real(insts, other + 1, end, erased, output);
 				}
 				output.push(Inst::mark(Inst::ELSE));
 				let bare = output.len;
-				copy_real(insts, at, then, output);
+				copy_real(insts, at, then, erased, output);
 				if output.len == bare {
 					output.pop();
 				}
