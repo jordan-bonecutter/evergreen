@@ -168,10 +168,10 @@ fn held(
 		return Result<Held, Thrown>::Err(Thrown::because("no global reference"));
 	}
 	Result<Held, Thrown>::Ok(Held {
-		attached: Option<GlTexture>::Some(texture),
-		latest: Option<External>::None(),
-		asked: Option<Asked>::None(),
-		pixels: Option<Vec<u8>>::None(),
+		attached: Option::Some(texture),
+		latest: Option::None(),
+		asked: Option::None(),
+		pixels: Option::None(),
 		images: kept_images.unwrap(),
 		surface: kept_surface.unwrap(),
 		matrix: kept_matrix.unwrap(),
@@ -191,7 +191,7 @@ fn external(env: &const Env, held: &Held) -> Option<External> {
 		held.floats.local(env),
 	);
 	if held.attached is None || images is None || matrix is None || floats is None {
-		return Option<External>::None();
+		return Option::None();
 	}
 	if images.get().call_named("updateTexImage", "()V", &Arguments::none()) is Err
 		|| images
@@ -202,10 +202,10 @@ fn external(env: &const Env, held: &Held) -> Option<External> {
 				&Arguments::none().object(floats.get()),
 			) is Err
 	{
-		return Option<External>::None();
+		return Option::None();
 	}
 	let m = matrix.get();
-	Option<External>::Some(External {
+	Option::Some(External {
 		texture: *held.attached.get(),
 		s: (entry(m, 0), entry(m, 4)),
 		t: (entry(m, 1), entry(m, 5)),
@@ -231,7 +231,7 @@ fn released(env: &const Env, held: Held) {
 fn attached(env: &const Env, held: &Held) -> Option<GlTexture> {
 	let images = held.images.local(env);
 	if images is None {
-		return Option<GlTexture>::None();
+		return Option::None();
 	}
 	let texture = GlTexture { name: 0 };
 	gles::generate_texture(&mut texture);
@@ -246,9 +246,9 @@ fn attached(env: &const Env, held: &Held) -> Option<GlTexture> {
 		gles::delete_texture(texture);
 		let line = "no live picture on the new context: {attaching.error().message}\0";
 		say(line.as_str());
-		return Option<GlTexture>::None();
+		return Option::None();
 	}
-	Option<GlTexture>::Some(texture)
+	Option::Some(texture)
 }
 
 fn detached(env: &const Env, held: &Held) {
@@ -260,7 +260,7 @@ fn detached(env: &const Env, held: &Held) {
 
 impl Lives {
 	fn new(vm: Option<Vm>) -> Self {
-		Self { vm: vm, current: false, slots: Vec<Slot>::new(), feeds: Feeds::new() }
+		Self { vm: vm, current: false, slots: Vec::new(), feeds: Feeds::new() }
 	}
 
 	method& java() -> Option<Attachment> {
@@ -270,11 +270,11 @@ impl Lives {
 	method& held(live: Live) -> Option<&Held> {
 		let slot = self.slots.try_index(live.index);
 		if slot is None || slot.unwrap().generation != live.generation {
-			return Option<&Held>::None();
+			return Option::None();
 		}
 		match &slot.unwrap().held {
-			Some(held) => Option<&Held>::Some(held),
-			None => Option<&Held>::None(),
+			Some(held) => Option::Some(held),
+			None => Option::None(),
 		}
 	}
 
@@ -287,7 +287,7 @@ impl Lives {
 			|| width > MOST_SIDE
 			|| height > MOST_SIDE
 		{
-			return Option<Live>::None();
+			return Option::None();
 		}
 		let texture = GlTexture { name: 0 };
 		gles::generate_texture(&mut texture);
@@ -297,17 +297,12 @@ impl Lives {
 			gles::delete_texture(texture);
 			let line = "no live picture: {made.error().message}\0";
 			say(line.as_str());
-			return Option<Live>::None();
+			return Option::None();
 		}
 		let at = self.free();
 		let slot = self.slots.try_index(at).unwrap();
-		slot.held = Option<Held>::Some(made.unwrap());
-		Option<Live>::Some(Live {
-			index: at,
-			generation: slot.generation,
-			width: width,
-			height: height,
-		})
+		slot.held = Option::Some(made.unwrap());
+		Option::Some(Live { index: at, generation: slot.generation, width: width, height: height })
 	}
 
 	mut method& free() -> usize {
@@ -316,7 +311,7 @@ impl Lives {
 				return at;
 			}
 		}
-		self.slots.push(Slot { generation: 0, held: Option<Held>::None() });
+		self.slots.push(Slot { generation: 0, held: Option::None() });
 		self.slots.len - 1
 	}
 
@@ -324,11 +319,11 @@ impl Lives {
 		let held = self.held(live);
 		let attachment = self.java();
 		if held is None || attachment is None {
-			return Option<Global<Any>>::None();
+			return Option::None();
 		}
 		let local = held.unwrap().surface.local(&attachment.get().env);
 		if local is None {
-			return Option<Global<Any>>::None();
+			return Option::None();
 		}
 		local.get().global()
 	}
@@ -419,7 +414,7 @@ impl Lives {
 		}
 		match &mut found.unwrap().held {
 			Some(held) => {
-				held.asked = Option<Asked>::Some(Asked {
+				held.asked = Option::Some(Asked {
 					live: live,
 					uv: Rect {
 						x: region.x / wide,
@@ -439,16 +434,16 @@ impl Lives {
 	mut method& sampled(live: Live) -> Option<Vec<u8>> {
 		let found = self.slots.try_index(live.index);
 		if found is None || found.unwrap().generation != live.generation {
-			return Option<Vec<u8>>::None();
+			return Option::None();
 		}
 		match &mut found.unwrap().held {
 			Some(held) => {
 				if held.pixels is None {
-					return Option<Vec<u8>>::None();
+					return Option::None();
 				}
-				Option<Vec<u8>>::Some(held.pixels.take())
+				Option::Some(held.pixels.take())
 			}
-			None => Option<Vec<u8>>::None(),
+			None => Option::None(),
 		}
 	}
 
@@ -465,7 +460,7 @@ impl Lives {
 							uv: wanted.uv,
 							width: wanted.width,
 							height: wanted.height,
-							pixels: Option<Vec<u8>>::None(),
+							pixels: Option::None(),
 						});
 					}
 				}
@@ -485,7 +480,7 @@ impl Lives {
 			{
 				match &mut found.unwrap().held {
 					Some(held) => {
-						held.pixels = Option<Vec<u8>>::Some(sample.pixels.take());
+						held.pixels = Option::Some(sample.pixels.take());
 					}
 					None => {}
 				}
@@ -515,8 +510,8 @@ impl Lives {
 			let slot = self.slots.try_index(at).unwrap();
 			if slot.held is Some && slot.held.get().attached is Some {
 				let held = slot.held.get();
-				held.attached = Option<GlTexture>::None();
-				held.latest = Option<External>::None();
+				held.attached = Option::None();
+				held.latest = Option::None();
 				if attachment is Some {
 					detached(&attachment.get().env, held);
 				}

@@ -27,6 +27,7 @@ use ownership::destructor;
 use pair::Pair;
 use paused::Paused;
 use place::Place;
+use placed::Placed;
 use program::Program;
 use program::padded;
 use routine::Routine;
@@ -3350,6 +3351,9 @@ impl Lowering {
 			return;
 		}
 		self.generalized.insert(template, true);
+		if self.evaluator.counted(declaration, scope) {
+			return;
+		}
 		let used = self.used;
 		self.used = !self.evaluator.owned(scope);
 		let made = self.evaluator.abstract(declaration, scope, 0);
@@ -5277,6 +5281,7 @@ impl Lowering {
 		receiver: Operand,
 		first: usize,
 		arguments: usize,
+		expected: usize,
 		at: usize,
 	) -> Operand {
 		let generics = self.evaluator.tree.declarations
@@ -5351,6 +5356,12 @@ impl Lowering {
 				}
 			);
 		}
+		let result = self.evaluator.tree.declarations
+			.try_index(self.evaluator.templated(template).unwrap())
+			.unwrap().result;
+		if expected != 0 && result != NONE {
+			self.evaluator.unify(result, expected, scope, generics);
+		}
 		self.evaluator.settle(template, scope);
 		for i in 0..plain {
 			if self.evaluator.tree.nodes
@@ -5409,12 +5420,76 @@ impl Lowering {
 		let value = self.evaluator.binding(arguments, index).value;
 		let annotation = self.evaluator.binding(parameters, first + index).value;
 		let want = self.evaluator.hoped(annotation, scope, generics);
+		if want == 0 {
+			want = self.listed_array(annotation, value, scope, generics);
+		} else {
+			self.told_length(annotation, value, want, generics);
+		}
 		let at = self.evaluator.at(value);
 		let lazy = want == 0
 			&& self.evaluator.tree.nodes.try_index(value).unwrap().kind == FORMAT
 			&& self.deferred(annotation, bounds, scope, generics);
 		let operand = if lazy { self.builder(value, at) } else { self.expr(value, want) };
 		self.learned(operand, want, annotation, at, scope, generics)
+	}
+
+	mut method& listed_array(
+		annotation: usize,
+		value: usize,
+		scope: usize,
+		generics: usize,
+	) -> usize {
+		let list = *self.evaluator.tree.nodes.try_index(value).unwrap();
+		let wanted = *self.evaluator.tree.nodes.try_index(annotation).unwrap();
+		if list.kind != LIST || wanted.kind != CALL {
+			return 0;
+		}
+		let call = Call::of(&wanted);
+		if self.evaluator.tree.count(call.arguments) != 2
+			|| self.evaluator.unsettled(call.callee, scope, generics)
+		{
+			return 0;
+		}
+		let callee = self.evaluator.eval(call.callee, scope);
+		let of = self.evaluator.binding(call.arguments, 0).value;
+		if callee.kind != Value::BUILTIN
+			|| callee.id() != builtin::ARRAY
+			|| self.evaluator.unsettled(of, scope, generics)
+		{
+			return 0;
+		}
+		self.evaluator.types.sequence(
+			TypeInfo::ARRAY,
+			self.evaluator.type_at(of, scope),
+			self.evaluator.tree.count(Items::of(&list).items),
+		)
+	}
+
+	mut method& told_length(annotation: usize, value: usize, want: usize, generics: usize) {
+		let list = *self.evaluator.tree.nodes.try_index(value).unwrap();
+		let wanted = *self.evaluator.tree.nodes.try_index(annotation).unwrap();
+		if list.kind != LIST || wanted.kind != CALL || self.kind(want) != TypeInfo::ARRAY {
+			return;
+		}
+		let arguments = Call::of(&wanted).arguments;
+		if self.evaluator.tree.count(arguments) != 2 {
+			return;
+		}
+		let length = *self.evaluator.tree.nodes
+			.try_index(self.evaluator.binding(arguments, 1).value)
+			.unwrap();
+		let count = self.evaluator.tree.count(Items::of(&list).items);
+		let told = self.evaluator.types.all.try_index(want).unwrap().count;
+		if length.kind != NAME
+			|| self.evaluator.position(generics, Named::of(&length).name).is_none()
+			|| count == told
+		{
+			return;
+		}
+		self.fail(
+			list.at,
+			"`{Named::of(&length).name}` is {told}, told by an earlier argument, and this list has {count}: every list that says `{Named::of(&length).name}` has one length",
+		);
 	}
 
 	mut method& deferred(annotation: usize, bounds: usize, scope: usize, generics: usize) -> bool {
@@ -5515,7 +5590,7 @@ impl Lowering {
 			if self.evaluator.templated(method).is_none() {
 				self.fail(at, "`{name}` needs its type arguments, as in `{name}<T>(...)`");
 			}
-			return self.inferred(method, receiver, 1, arguments, at);
+			return self.inferred(method, receiver, 1, arguments, 0, at);
 		}
 		self.made(receiver, method, arguments, 0, at)
 	}
@@ -6912,6 +6987,15 @@ impl Lowering {
 			items = Items::of(&found).items;
 			count = self.evaluator.tree.count(items);
 		}
+		let first = self.nothing;
+		let taken = expected == 0 && count != 0;
+		if taken {
+			first = self.expr(
+				if repeated { filler } else { self.evaluator.tree.item(items, 0) },
+				0,
+			);
+			expected = self.evaluator.types.sequence(TypeInfo::ARRAY, first.ty, count);
+		}
 		if self.kind(expected) != TypeInfo::ARRAY {
 			self.fail(
 				at,
@@ -6929,7 +7013,7 @@ impl Lowering {
 		let result = self.temp(expected, at);
 		for i in 0..count {
 			let item = if repeated { filler } else { self.evaluator.tree.item(items, i) };
-			let operand = self.expr(item, of);
+			let operand = if i == 0 && taken { first } else { self.expr(item, of) };
 			self.fits(operand.ty, of, self.evaluator.at(item));
 			self.keeps(operand, of, self.evaluator.at(item));
 			self.store(result.part(of, i * stride), operand, self.evaluator.at(item));
@@ -7094,7 +7178,7 @@ impl Lowering {
 		self.expr(self.evaluator.binding(call.arguments, 0).value, self.known.boolean)
 	}
 
-	mut method& invoke(call: Call, at: usize) -> Operand {
+	mut method& invoke(call: Call, expected: usize, at: usize) -> Operand {
 		let target = *self.evaluator.tree.nodes.try_index(call.callee).unwrap();
 		if target.kind == FIELD {
 			let access = Access::of(&target);
@@ -7180,7 +7264,7 @@ impl Lowering {
 			return self.proven(callee.id(), call.arguments, at);
 		}
 		if self.evaluator.templated(callee.id()).is_some() {
-			return self.inferred(callee.id(), self.nothing, 0, call.arguments, at);
+			return self.inferred(callee.id(), self.nothing, 0, call.arguments, expected, at);
 		}
 		self.direct(callee.id(), call.arguments, at)
 	}
@@ -7475,7 +7559,13 @@ impl Lowering {
 
 	mut method& expr(node: usize, expected: usize) -> Operand {
 		self.descend(node);
+		let placed = self.evaluator.placed;
+		let found = self.evaluator.tree.nodes.try_index(node).unwrap();
+		if found.kind == CALL {
+			self.evaluator.placed = Placed { path: Call::of(found).callee, ty: expected };
+		}
 		let value = self.lower(node, expected);
+		self.evaluator.placed = placed;
 		self.depth -= 1;
 		if self.watch.on {
 			self.watch.typed.push(TypedAt { at: self.evaluator.at(node), ty: value.ty });
@@ -7489,7 +7579,8 @@ impl Lowering {
 		let at = self.evaluator.at(node);
 		let pieces = kind == CAST
 			|| kind == LITERAL
-			|| ((kind == LIST || kind == REPEAT) && self.kind(expected) == TypeInfo::ARRAY);
+			|| ((kind == LIST || kind == REPEAT)
+				&& (expected == 0 || self.kind(expected) == TypeInfo::ARRAY));
 		if self.ghost && kind == IF {
 			let covered = Vec(str)::new();
 			return self.chosen(If::of(&found), &mut covered, at);
@@ -7564,7 +7655,7 @@ impl Lowering {
 			return self.field(base, access.name, node == self.target, at);
 		}
 		if kind == CALL {
-			return self.invoke(Call::of(&found), at);
+			return self.invoke(Call::of(&found), expected, at);
 		}
 		if kind == INDEX {
 			let index = Index::of(&found);

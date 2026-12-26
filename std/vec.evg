@@ -23,6 +23,19 @@ fn grown(capacity: usize, len: usize, extra: usize) -> usize
 	doubled.max(len + extra)
 }
 
+fn moved_into<T, N: Integer>(
+	to: &mut array_head(T | shape(T), n: ideal n),
+	n: usize,
+	items: array(T, N),
+)
+	where N <= n
+	ensures forall(i: Integer) where 0 <= i && i < N { typeof(to[i]) == T }
+	ensures forall(i: Integer) where N <= i && i < n { typeof(to[i]) == old(typeof(to[i])) }
+	by {trustme}
+{
+	*(&mut to[0..N] as &mut (array(T, N) | shape(array(T, N)))) = items;
+}
+
 fn index_past_end(at: usize, len: usize) -> never {
 	panic("index {at} is past the end of a Vec of {len}")
 }
@@ -339,6 +352,20 @@ impl<T> Vec<T> {
 		ensures capacity <= result.capacity
 	{
 		Self::with_capacity_in(capacity, Global {})
+	}
+
+	/// The items of `items`, moved into a vector of exactly their number: the one place a list
+	/// literal `[a, b]` becomes a `Vec`, so the allocation is written where it happens.
+	fn from_array<N: Integer>(items: array(T, N)) -> Self ensures result.len == N {
+		let made = Self::with_capacity(N);
+		if N == 0 {
+			return made;
+		}
+		update made.initialized_up_to_length with {} by {
+			moved_into<T, N>(&mut made.data[0..made.capacity], made.capacity, items);
+			made.len = N;
+		}
+		made
 	}
 
 	/// A vector of `count` copies of `value`.

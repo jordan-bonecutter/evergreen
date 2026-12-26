@@ -58,7 +58,9 @@ machine or platform are left out by name there). The
 abstract `T` is the worst case of a type: it is opaque bytes of unknown size
 that may own, lend and write, it has only its bounds' members, and
 `size_of(T)` and `needs_drop(T)` lower to unknown values, so both arms of an
-`if` on them are verified. What it calls is lowered for the same `T`, so the
+`if` on them are verified. A generic with a count parameter (`N: Integer`, the
+length of an `array(T, N)`) has no abstract instance: each length used is
+verified as its own function. What it calls is lowered for the same `T`, so the
 summaries the proof relies on cover what any type could do.
 
 One thing about `T` is left to the types that are used: whether what it holds
