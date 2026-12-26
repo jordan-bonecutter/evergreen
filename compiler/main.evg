@@ -61,7 +61,7 @@ fn main() {
 			lowering.evaluator.load(*options.inputs.try_index(index).unwrap(), 0);
 		}
 	} else {
-		lowering.start(entry(lowering.evaluator, options.input));
+		lowering.start(entry(&mut lowering, options.input));
 	}
 	let check = Check::new(&mut lowering);
 	check.all();
@@ -120,36 +120,31 @@ fn sound(evaluator: &Evaluator, program: &Program) {
 	}
 }
 
-fn entry(evaluator: &mut Evaluator, input: str) -> usize {
-	let program = evaluator.load(input, 0);
-	evaluator.package(parent(input), 0);
-	evaluator.preload(program);
-	let main = evaluator.function_named(program, "main", 0);
+fn entry(lowering: &mut Lowering, input: str) -> usize {
+	let program = lowering.evaluator.load(input, 0);
+	lowering.evaluator.package(parent(input), 0);
+	lowering.evaluator.preload(program);
+	let main = lowering.evaluator.function_named(program, "main", 0);
 	if main.is_none() {
 		stop("the program has no `fn main`");
 	}
-	entered(evaluator, main.unwrap())
+	entered(lowering, main.unwrap())
 }
 
-fn entered(evaluator: &mut Evaluator, main: usize) -> usize {
-	if evaluator.signature(main).result == evaluator.types.unit {
+fn entered(lowering: &mut Lowering, main: usize) -> usize {
+	let at = lowering.evaluator.tree.declarations
+		.try_index(lowering.evaluator.functions.try_index(main).unwrap().declaration)
+		.unwrap().at;
+	if lowering.signed(main, at).result == lowering.evaluator.types.unit {
 		return main;
 	}
-	let finish = evaluator.function_named(
-		evaluator.load(join(evaluator.roots.std, "finish.evg"), 0),
+	let finish = lowering.evaluator.function_named(
+		lowering.evaluator.load(join(lowering.evaluator.roots.std, "finish.evg"), 0),
 		"finish",
 		0,
 	);
-	evaluator.pending.push(Value::of_type(evaluator.item_type(main)));
-	evaluator
-		.call(
-			finish.unwrap(),
-			1,
-			evaluator.tree.declarations
-				.try_index(evaluator.functions.try_index(main).unwrap().declaration)
-				.unwrap().at,
-		)
-		.id()
+	lowering.evaluator.pending.push(Value::of_type(lowering.evaluator.item_type(main)));
+	lowering.evaluator.call(finish.unwrap(), 1, at).id()
 }
 
 fn pointer_size(evaluator: &mut Evaluator, machine: usize) -> usize {

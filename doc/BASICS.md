@@ -1184,7 +1184,8 @@ function takes one as `M: IntoString` and returns one with `-> infer`.
 `fn main()` exits with 0. `fn main() -> Result<(), String>` may fail: an
 `err` is written to stderr with a newline and the program exits with 1 (on
 wasm32-web the page's `run` rejects). The compiler then enters through
-`std::finish::finish(main)`; a `main` returning anything else is refused:
+`std::finish::finish(main)`; `fn main() -> infer` is the type its body
+gives, as if written. A `main` returning anything else is refused:
 `` `fn main` does not implement `Call<(), Result<(), String>>` ``.
 
 ```evg
