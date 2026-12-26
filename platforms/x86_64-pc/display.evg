@@ -63,13 +63,8 @@ fn display_address(register: u32) -> u32 {
 	0x80000000 | (2 << 11) | (register & 0xFC)
 }
 
-fn find_display() -> Option<Display> {
-	let none = Option<Display>::None();
-	let seen = screen();
-	if seen is None {
-		return none;
-	}
-	let gop = seen.unwrap();
+fn find_engine_bar() -> Option<usize> {
+	let none = Option<usize>::None();
 	let id = pci_in(display_address(0));
 	if id & 0xFFFF != INTEL || !tiger_lake(id >> 16) {
 		return none;
@@ -77,12 +72,33 @@ fn find_display() -> Option<Display> {
 	if pci_in(display_address(4)) & ENABLE_MEMORY == 0 {
 		return none;
 	}
-	if pci_in(display_address(0x14)) != 0 || pci_in(display_address(0x1C)) != 0 {
+	if pci_in(display_address(0x14)) != 0 {
 		return none;
 	}
 	let bar = (pci_in(display_address(0x10)) & 0xFFFFFFF0).into_usize();
+	if bar == 0 {
+		return none;
+	}
+	Option<usize>::Some(bar)
+}
+
+fn find_display() -> Option<Display> {
+	let none = Option<Display>::None();
+	let seen = screen();
+	if seen is None {
+		return none;
+	}
+	let gop = seen.unwrap();
+	let found = find_engine_bar();
+	if found is None {
+		return none;
+	}
+	let bar = found.unwrap();
+	if pci_in(display_address(0x1C)) != 0 {
+		return none;
+	}
 	let aperture = (pci_in(display_address(0x18)) & 0xFFFFFFF0).into_usize();
-	if bar == 0 || aperture == 0 {
+	if aperture == 0 {
 		return none;
 	}
 	let surface = gpu_in(bar, PLANE_SURFACE) & 0xFFFFF000;

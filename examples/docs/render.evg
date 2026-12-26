@@ -1,0 +1,205 @@
+fn escape(into: &mut String, text: str) {
+	for at in 0..text.len {
+		let byte = text.data[at];
+		if byte == '<' {
+			into.push_str("&lt;");
+		} else if byte == '>' {
+			into.push_str("&gt;");
+		} else if byte == '&' {
+			into.push_str("&amp;");
+		} else if byte == '"' {
+			into.push_str("&quot;");
+		} else {
+			into.push(byte);
+		}
+	}
+}
+
+fn escaped(text: str) -> String {
+	let into = String::new();
+	escape(&mut into, text);
+	into
+}
+
+fn linked(
+	library: &Library,
+	into: &mut String,
+	signature: str,
+	place: Place,
+	own: str,
+	bound: &Vec<str>,
+) {
+	let named = own.len == 0;
+	let at: usize = 0;
+	fact inside = at <= signature.len;
+	while at < signature.len {
+		let end = word_end(signature, at);
+		if end == at {
+			escape(into, signature.slice(at, at + 1));
+			at += 1;
+		} else {
+			let reach = spelled(library, into, signature, at, end, place, own, bound, &mut named);
+			at = if reach >= end && reach <= signature.len { reach } else { end };
+		}
+	}
+}
+
+fn spelled(
+	library: &Library,
+	into: &mut String,
+	signature: str,
+	at: usize,
+	end: usize,
+	place: Place,
+	own: str,
+	bound: &Vec<str>,
+	named: &mut bool,
+) -> usize where at < end && end <= signature.len {
+	let word = signature.slice(at, end);
+	let chain = chain_end(signature, at);
+	let before: u8 = if at == 0 { ' ' } else { signature.data[at - 1] };
+	if (word == "std" || word == "core") && chain > end && before != ':' {
+		let path = signature.slice(at, chain);
+		link_or_plain(library, into, path, library.through(parent_path(path), last_segment(path)));
+		return chain;
+	}
+	if !*named && word == own {
+		into.push_str("<b>{word}</b>".as_str());
+		*named = true;
+	} else if is_keyword(word) {
+		into.push_str("<i>{word}</i>".as_str());
+	} else if before == '.'
+		|| before == ':'
+		|| is_digit(word.data[0])
+		|| binds(signature, end)
+		|| holds(bound, word)
+	{
+		into.push_str(word);
+	} else {
+		link_or_plain(library, into, word, library.resolve(place, word));
+	}
+	end
+}
+
+fn link_or_plain(library: &Library, into: &mut String, text: str, found: Option<usize>) {
+	if found is Some {
+		into.push_str("<a href=\"{library.href(found.unwrap())}\">{text}</a>".as_str());
+	} else {
+		into.push_str(text);
+	}
+}
+
+fn holds(names: &Vec<str>, word: str) -> bool {
+	for name in names.iter() {
+		if *name == word {
+			return true;
+		}
+	}
+	false
+}
+
+fn binds(text: str, end: usize) -> bool {
+	end < text.len && text.data[end] == ':' && (end + 1 >= text.len || text.data[end + 1] != ':')
+}
+
+fn bound_names(signature: str, own: str, into: &mut Vec<str>) {
+	let at: usize = 0;
+	fact inside = at <= signature.len;
+	while at < signature.len {
+		let end = word_end(signature, at);
+		if end == at {
+			at += 1;
+		} else {
+			binder(signature, at, end, own, into);
+			at = end;
+		}
+	}
+}
+
+fn binder(signature: str, at: usize, end: usize, own: str, into: &mut Vec<str>)
+	where at < end && end <= signature.len
+{
+	let word = signature.slice(at, end);
+	if binds(signature, end) {
+		into.push(word);
+	}
+	if (word == "impl" || word == own) && end < signature.len && signature.data[end] == '<' {
+		listed(signature.after(end), into);
+	}
+}
+
+fn listed(list: str, into: &mut Vec<str>) {
+	let depth: usize = 0;
+	let expecting = false;
+	let at: usize = 0;
+	fact inside = at <= list.len;
+	while at < list.len {
+		let byte = list.data[at];
+		let end = word_end(list, at);
+		if end > at {
+			if expecting {
+				into.push(list.slice(at, end));
+			}
+			expecting = false;
+		} else if byte == '<' || byte == '(' {
+			depth += 1;
+			expecting = depth == 1;
+		} else if byte == '>' || byte == ')' {
+			if depth <= 1 {
+				return;
+			}
+			depth -= 1;
+		} else if byte == ',' {
+			expecting = depth == 1;
+		}
+		at = if end > at { end } else { at + 1 };
+	}
+}
+
+fn word_end(text: str, at: usize) -> usize
+	ensures at <= text.len => at <= result && result <= text.len
+{
+	if at >= text.len {
+		return at;
+	}
+	let end = at;
+	fact inside = at <= end && end <= text.len;
+	while end < text.len && is_word(text.data[end]) {
+		end += 1;
+	}
+	end
+}
+
+fn chain_end(text: str, at: usize) -> usize
+	ensures at <= text.len => at <= result && result <= text.len
+{
+	if at >= text.len {
+		return at;
+	}
+	let end = word_end(text, at);
+	fact inside = at <= end && end <= text.len;
+	while end < text.len
+		&& text.len - end > 2
+		&& text.data[end] == ':'
+		&& text.data[end + 1] == ':'
+		&& is_word(text.data[end + 2])
+	{
+		end = word_end(text, end + 2);
+	}
+	end
+}
+
+fn is_digit(byte: u8) -> bool {
+	byte >= '0' && byte <= '9'
+}
+
+fn is_keyword(word: str) -> bool {
+	for keyword in "fn ideal method mut type struct trait impl pattern where ensures fact prop lemma const self Self result old forall exists typeof as by trustme owned shared update with if else return never infer for in let match is true false volatile".split(
+		' '
+	) {
+		if keyword == word {
+			return true;
+		}
+	}
+	false
+}
