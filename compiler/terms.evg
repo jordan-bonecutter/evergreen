@@ -21,6 +21,9 @@ type Terms = struct {
 };
 
 impl Terms {
+	const DEGREE = 4;
+	const SPREAD = 64;
+
 	fn new() -> Self {
 		let terms = Self {
 			all: Vec(Term)::new(),
@@ -325,15 +328,125 @@ impl Terms {
 
 	mut method& product(left: usize, right: usize) -> usize {
 		if self.all.try_index(left).unwrap().kind == Term::NUMBER {
-			self.scaled(right, self.all.try_index(left).unwrap().value)
-		} else if self.all.try_index(right).unwrap().kind == Term::NUMBER {
-			self.scaled(left, self.all.try_index(right).unwrap().value)
-		} else {
-			self.children.push(self.times);
-			self.children.push(left.min(right));
-			self.children.push(left.max(right));
-			self.finish(Term::APPLY, 0, 3)
+			return self.scaled(right, self.all.try_index(left).unwrap().value);
 		}
+		if self.all.try_index(right).unwrap().kind == Term::NUMBER {
+			return self.scaled(left, self.all.try_index(right).unwrap().value);
+		}
+		let expanded = self.expanded(left, right);
+		if expanded != 0 {
+			return expanded;
+		}
+		self.children.push(self.times);
+		self.children.push(left.min(right));
+		self.children.push(left.max(right));
+		self.finish(Term::APPLY, 0, 3)
+	}
+
+	method& width(term: usize) -> usize {
+		let info = *self.all.try_index(term).unwrap();
+		if info.kind == Term::SUM { info.count + 1 } else { 1 }
+	}
+
+	method& addend(term: usize, at: usize) -> usize {
+		let info = *self.all.try_index(term).unwrap();
+		if info.kind != Term::SUM {
+			term
+		} else if at < info.count {
+			self.child(term, at)
+		} else {
+			0
+		}
+	}
+
+	method& weight(term: usize, at: usize) -> isize {
+		let info = *self.all.try_index(term).unwrap();
+		if info.kind != Term::SUM {
+			1
+		} else if at < info.count {
+			self.factor(term, at)
+		} else {
+			info.value
+		}
+	}
+
+	mut method& expanded(left: usize, right: usize) -> usize {
+		let across = self.width(left);
+		let down = self.width(right);
+		if across * down > SPREAD {
+			return 0;
+		}
+		self.linear.clear();
+		for i in 0..across {
+			for j in 0..down {
+				let one = self.addend(left, i);
+				let other = self.addend(right, j);
+				let first = self.weight(left, i);
+				let second = self.weight(right, j);
+				if first != 0 && second != 0 {
+					if one == 0 && other == 0 {
+						self.linear.shift(&mut self.numbers, first, second);
+					} else if one == 0 || other == 0 {
+						self.linear.add(&mut self.numbers, first, second, one + other);
+					} else {
+						let monomial = self.monomial(one, other);
+						if monomial == 0 {
+							return 0;
+						}
+						self.linear.add(&mut self.numbers, first, second, monomial);
+					}
+				}
+			}
+		}
+		if !self.linear.fits {
+			return 0;
+		}
+		self.combination()
+	}
+
+	method& degree(atom: usize) -> usize {
+		if self.monomial_of(atom) { self.all.try_index(atom).unwrap().count - 1 } else { 1 }
+	}
+
+	method& monomial_of(atom: usize) -> bool {
+		let info = *self.all.try_index(atom).unwrap();
+		if info.kind != Term::APPLY || self.child(atom, 0) != self.times {
+			return false;
+		}
+		for i in 1..info.count {
+			let kind = self.all.try_index(self.child(atom, i)).unwrap().kind;
+			if kind == Term::SUM || kind == Term::NUMBER {
+				return false;
+			}
+		}
+		true
+	}
+
+	method& factor_of(atom: usize, at: usize) -> usize {
+		if self.monomial_of(atom) { self.child(atom, at + 1) } else { atom }
+	}
+
+	mut method& monomial(one: usize, other: usize) -> usize {
+		let first = self.degree(one);
+		let second = self.degree(other);
+		if first + second > DEGREE {
+			return 0;
+		}
+		self.children.push(self.times);
+		let i: usize = 0;
+		let j: usize = 0;
+		while i < first || j < second {
+			let take_first = j == second
+				|| (i < first && self.factor_of(one, i) <= self.factor_of(other, j));
+			if take_first {
+				self.children.push(self.factor_of(one, i));
+				i += 1;
+			} else {
+				self.children.push(self.factor_of(other, j));
+				j += 1;
+			}
+		}
+		self.finish(Term::APPLY, 0, first + second + 1)
 	}
 
 	mut method& compared(left: usize, right: usize, gap: isize) -> usize {
@@ -462,7 +575,11 @@ impl Terms {
 		let left = *self.stack.try_index(first).unwrap();
 		let right = *self.stack.last();
 		if info.kind == Term::APPLY && left == self.times {
-			self.product(*self.stack.try_index(first + 1).unwrap(), right)
+			let made = *self.stack.try_index(first + 1).unwrap();
+			for i in first + 2..self.stack.len {
+				made = self.product(made, *self.stack.try_index(i).unwrap());
+			}
+			made
 		} else if info.kind == Term::APPLY {
 			for i in first..self.stack.len {
 				self.children.push(*self.stack.try_index(i).unwrap());

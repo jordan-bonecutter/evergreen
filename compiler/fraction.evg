@@ -19,7 +19,12 @@ impl Fraction {
 		let negative = numerator.negative != denominator.negative;
 		let top = numerator.magnitude();
 		let bottom = denominator.magnitude();
-		let common = top.common(&bottom);
+		let twos = bottom.trailing_zeros();
+		let common = if bottom.length() == twos + 1 {
+			Whole::power(twos.min(top.trailing_zeros()))
+		} else {
+			top.common(&bottom)
+		};
 		if common.length() == common.trailing_zeros() + 1 {
 			top = top.shifted_right(common.trailing_zeros());
 			bottom = bottom.shifted_right(common.trailing_zeros());
@@ -108,7 +113,12 @@ impl Fraction {
 	}
 
 	method& order(other: &Self) -> isize {
-		let order = if self.is_integer() && other.is_integer() {
+		let mine = self.numerator.sign();
+		let theirs = other.numerator.sign();
+		if mine != theirs {
+			return if mine < theirs { -1 } else { 1 };
+		}
+		let order = if self.denominator.magnitude_order(&other.denominator) == 0 {
 			self.numerator.order(&other.numerator)
 		} else {
 			self.numerator
@@ -136,6 +146,90 @@ impl Fraction {
 		let quotient = self.numerator.divided(&self.denominator, false);
 		let remainder = self.numerator.divided(&self.denominator, true);
 		if remainder.sign() > 0 { quotient.plus(&Whole::unsigned(1)) } else { quotient }
+	}
+
+	method& negated() -> Self {
+		Self {
+			numerator: self.numerator.negated(),
+			denominator: self.denominator.copy(),
+			epsilon: 0 - self.epsilon,
+		}
+	}
+
+	method& float_bits(size: usize, upward: bool) -> u64 {
+		let sign: u64 = if size == 8 { 1 << 63 } else { 1 << 31 };
+		let bits = self.rounded_bits(size, upward);
+		if self.epsilon == 0 || !self.on_float(bits, size) {
+			return bits;
+		}
+		let magnitude = bits & (sign - 1);
+		let negative = bits & sign != 0 && magnitude != 0;
+		if (self.epsilon > 0) != negative {
+			return (bits & sign) | (magnitude + 1);
+		}
+		if magnitude == 0 {
+			return sign | 1;
+		}
+		(bits & sign) | (magnitude - 1)
+	}
+
+	method& on_float(bits: u64, size: usize) -> bool {
+		let back = Self::float(bits, size);
+		back.numerator.order(&self.numerator) == 0 && back.denominator.order(&self.denominator) == 0
+	}
+
+	method& rounded_bits(size: usize, upward: bool) -> u64 {
+		let wide = size == 8;
+		let fraction: usize = if wide { 52 } else { 23 };
+		let bias: usize = if wide { 1023 } else { 127 };
+		let sign: u64 = if wide { 1 << 63 } else { 1 << 31 };
+		let infinity: u64 = if wide { 0x7FF0000000000000 } else { 0x7F800000 };
+		let negative = self.numerator.negative;
+		let away = upward != negative;
+		let flag: u64 = if negative { sign } else { 0 };
+		if self.numerator.is_zero() {
+			return 0;
+		}
+		let top = self.numerator.magnitude();
+		let length = top.length();
+		let below = self.denominator.length();
+		let exponent = length.into_isize_bits() - below.into_isize_bits();
+		let low = if exponent >= 0 {
+			top.magnitude_order(&self.denominator.shifted_left(exponent.into_usize_bits()))
+		} else {
+			top.shifted_left((0 - exponent).into_usize_bits()).magnitude_order(&self.denominator)
+		};
+		if low < 0 {
+			exponent -= 1;
+		}
+		let lowest = 1 - bias.into_isize_bits();
+		let scale = if exponent < lowest { lowest } else { exponent };
+		let shift = fraction.into_isize_bits() - scale;
+		let scaled = if shift >= 0 {
+			top.shifted_left(shift.into_usize_bits())
+		} else {
+			top.copy()
+		};
+		let bottom = if shift >= 0 {
+			self.denominator.copy()
+		} else {
+			self.denominator.shifted_left((0 - shift).into_usize_bits())
+		};
+		let quotient = scaled.divided(&bottom, false);
+		let exact = scaled.divided(&bottom, true).is_zero();
+		if !exact && away {
+			quotient = quotient.plus(&Whole::unsigned(1));
+		}
+		let mantissa = quotient.digit(0) | (quotient.digit(1) << 32);
+		let field = (scale + bias.into_isize_bits()).into_u64_bits();
+		if exponent < lowest {
+			return flag | mantissa;
+		}
+		let biased = (field << fraction.into_u64()) + mantissa - (1 << fraction.into_u64());
+		if biased >= infinity {
+			return flag | if away { infinity } else { infinity - 1 };
+		}
+		flag | biased
 	}
 
 	method& narrow() -> Option(Integer128) {
