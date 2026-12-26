@@ -2,6 +2,7 @@ use std::result::Result;
 use std::video::error::Error;
 use std::video::h264::shown::Shown;
 use std::video::mp4::movie::Movie;
+use std::video::mp4::nals::Nals;
 
 type Decoded = Result<Shown, Error>;
 
@@ -9,6 +10,7 @@ type Decoder = struct {
 	movie: Movie;
 	pictures: std::video::h264::decoder::Decoder;
 	next_sample: usize;
+	end: usize;
 	failed: bool;
 };
 
@@ -19,6 +21,7 @@ impl Decoder {
 			return Result<Decoder, Error>::Err(parsed.error());
 		}
 		let movie = parsed.unwrap();
+		let count = movie.video.samples.len;
 		let made = std::video::h264::decoder::Decoder::new(&movie.video.config);
 		if made is Err {
 			return Result<Decoder, Error>::Err(made.error());
@@ -27,8 +30,54 @@ impl Decoder {
 			movie: movie,
 			pictures: made.unwrap(),
 			next_sample: 0,
+			end: count,
 			failed: false,
 		})
+	}
+
+	fn part(file: str, first: usize, end: usize) -> Result<Decoder, Error> {
+		let made = Decoder::new(file);
+		if made is Err {
+			return made;
+		}
+		let decoder = made.unwrap();
+		let size = decoder.movie.video.config.length_size;
+		for at in 0..first.min(decoder.movie.video.samples.len) {
+			let data = decoder.movie.video.samples[at].data;
+			for nal in Nals::over(data, size) {
+				if nal.len > 0 && (nal.data[0] & 31 == 7 || nal.data[0] & 31 == 8) {
+					let done = decoder.pictures.parameters(nal);
+					if done is Err {
+						return Result<Decoder, Error>::Err(done.error());
+					}
+				}
+			}
+		}
+		decoder.next_sample = first;
+		decoder.end = end;
+		Result<Decoder, Error>::Ok(decoder)
+	}
+
+	method& boundaries(parts: usize) -> Vec(usize) {
+		let samples = &self.movie.video.samples;
+		let size = self.movie.video.config.length_size;
+		let made = Vec(usize)::new();
+		made.push(0);
+		let wanted = parts.max(1);
+		for part in 1..wanted {
+			let goal = samples.len * part / wanted;
+			let found: Option(usize) = Option(usize)::None();
+			for at in goal..samples.len {
+				if found is None && at > *made.last() && starts_fresh(samples[at].data, size) {
+					found = Option(usize)::Some(at);
+				}
+			}
+			if found is Some {
+				made.push((found as Some));
+			}
+		}
+		made.push(samples.len);
+		made
 	}
 
 	mut method& next() -> Option(Decoded) {
@@ -38,7 +87,7 @@ impl Decoder {
 				return Option(Decoded)::Some(Decoded::Ok((shown as Some)));
 			}
 			let sample = self.movie.video.samples.try_index(self.next_sample);
-			if sample is None {
+			if sample is None || self.next_sample >= self.end {
 				let last = self.pictures.take(true);
 				if last is Some {
 					return Option(Decoded)::Some(Decoded::Ok((last as Some)));
@@ -56,4 +105,13 @@ impl Decoder {
 		}
 		Option(Decoded)::None()
 	}
+}
+
+fn starts_fresh(data: str, size: usize) -> bool {
+	for nal in Nals::over(data, size) {
+		if nal.len > 0 && nal.data[0] & 31 == 5 {
+			return true;
+		}
+	}
+	false
 }

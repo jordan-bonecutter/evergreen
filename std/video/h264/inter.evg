@@ -267,45 +267,52 @@ fn mix(
 	most: i32,
 ) {
 	let both = used[0] && used[1];
-	let list: usize = if used[0] { 0 } else { 1 };
+	let first = used[0];
 	let w0 = choices[0].weight[part % 3];
 	let w1 = choices[1].weight[part % 3];
 	let o0 = choices[0].offset[part % 3];
 	let o1 = choices[1].offset[part % 3];
-	let single_weight = if list == 0 { w0 } else { w1 };
-	let single_offset = if list == 0 { o0 } else { o1 };
-	let round = 1 << shift.max(0).min(8);
+	let amount = shift.max(0).min(8);
+	let round = 1 << amount;
 	let average = (o0 + o1 + 1) >> 1;
-	for j in 0..height.min(16) {
-		let target = ((top + j) * 16 + left) & 255;
+	let wide = width.min(16);
+	let tall = height.min(16);
+	for j in 0..tall {
+		let target = (top + j) * 16 + left;
 		let source = j * 16;
-		for i in 0..width.min(16) {
-			let x = a[(source + i) & 255];
-			let y = b[(source + i) & 255];
-			let value = if both {
-				if mode == 1 {
-					(((x * w0 + y * w1 + round) >> (shift + 1).max(0).min(9)) + average)
-						.max(0)
-						.min(most)
-				} else if mode == 2 {
-					((x * pair.0 + y * pair.1 + 32) >> 6).max(0).min(most)
-				} else {
-					(x + y + 1) >> 1
-				}
-			} else if mode == 1 {
-				weigh(
-					if list == 0 { x } else { y },
-					single_weight,
-					single_offset,
-					shift.max(0).into_u32(),
-					most,
-				)
-			} else if list == 0 {
-				x
-			} else {
-				y
-			};
-			into[(target + i) & 255] = value;
+		if both && mode == 1 {
+			for i in 0..wide {
+				let x = a[(source + i) & 255];
+				let y = b[(source + i) & 255];
+				into[(target + i) & 255] = (((x * w0 + y * w1 + round) >> (amount + 1)) + average)
+					.max(0)
+					.min(most);
+			}
+		} else if both && mode == 2 {
+			for i in 0..wide {
+				let x = a[(source + i) & 255];
+				let y = b[(source + i) & 255];
+				into[(target + i) & 255] = ((x * pair.0 + y * pair.1 + 32) >> 6).max(0).min(most);
+			}
+		} else if both {
+			for i in 0..wide {
+				into[(target + i) & 255] = (a[(source + i) & 255] + b[(source + i) & 255] + 1) >> 1;
+			}
+		} else if mode == 1 {
+			let weight = if first { w0 } else { w1 };
+			let offset = if first { o0 } else { o1 };
+			for i in 0..wide {
+				let x = if first { a[(source + i) & 255] } else { b[(source + i) & 255] };
+				into[(target + i) & 255] = weigh(x, weight, offset, amount.into_u32_bits(), most);
+			}
+		} else if first {
+			for i in 0..wide {
+				into[(target + i) & 255] = a[(source + i) & 255];
+			}
+		} else {
+			for i in 0..wide {
+				into[(target + i) & 255] = b[(source + i) & 255];
+			}
 		}
 	}
 }
