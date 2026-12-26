@@ -3,6 +3,7 @@ use std::font::floor::clamp;
 use std::font::floor::floor;
 use std::image::format::Format;
 use std::image::image::Image;
+use std::ui::colour::Colour;
 use std::ui::feeds::Feeds;
 use std::ui::frames::Frames;
 use std::ui::image::colour;
@@ -433,4 +434,28 @@ fn blend(target: &mut Image, x: usize, y: usize, source: Texel) {
 	target.bytes[at + 1] = byte(result.green);
 	target.bytes[at + 2] = byte(result.blue);
 	target.bytes[at + 3] = byte(result.alpha);
+}
+
+fn span(start: f32, end: f32, length: usize) -> (usize, usize) {
+	let low = clamp(start, 0.0, length.into_f32()).into_usize_trunc();
+	let high = clamp(end, 0.0, length.into_f32()).into_usize_trunc();
+	(low, high.max(low))
+}
+
+fn wipe(target: &mut Image, area: Rect, colour: Colour) {
+	let (left, right) = span(area.x, area.right(), target.width);
+	let (top, bottom) = span(area.y, area.bottom(), target.height);
+	let count = target.bytes.len;
+	for y in top..bottom {
+		let end = (4 * (y * target.width + right)).min(count);
+		let at = (4 * (y * target.width + left)).min(end);
+		fact inside = at <= end;
+		while end - at >= 4 {
+			target.bytes[at] = colour.red;
+			target.bytes[at + 1] = colour.green;
+			target.bytes[at + 2] = colour.blue;
+			target.bytes[at + 3] = colour.alpha;
+			at += 4;
+		}
+	}
 }

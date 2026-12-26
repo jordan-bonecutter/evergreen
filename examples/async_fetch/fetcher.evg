@@ -8,8 +8,9 @@ use std::crc32::crc32;
 use std::env::argument;
 use std::fs::read_file;
 use std::http::fetch::Fetch;
-use std::http::fetch::fetch;
+use std::http::fetch::request;
 use std::http::headers::Headers;
+use std::http::limits::Limits;
 use std::rc::Rc;
 use std::result::Result;
 use std::time::duration::Nanoseconds;
@@ -27,6 +28,10 @@ fn main() -> Result<(), String> {
 	let roots = Rc(Roots)::new(Roots::from_pem(pem.as_str()));
 	let range = argument(3).or("");
 	let patience = i64::parse(argument(4).or("30000")).or(30000);
+	let method = argument(5).or("GET");
+	let body = argument(6).or("");
+	let most = usize::parse(argument(7).or("")).or(Limits::usual().body);
+	let head_most = usize::parse(argument(8).or("")).or(Limits::usual().head);
 	let headers = Headers::new();
 	if range.len != 0 {
 		headers.add("Range", "bytes={range}".as_str());
@@ -36,8 +41,13 @@ fn main() -> Result<(), String> {
 		return Result<(), String>::Err("epoll: {made.error()}");
 	}
 	let executor = Executor<Job, Epoll>::new(made.unwrap());
+	let asked = request(method, link, headers, body, roots);
 	executor.spawn(
-		Job::Left(fetch(link, headers, roots).timeout(Nanoseconds { count: patience * 1000000 }))
+		Job::Left(
+			asked
+				.limits(Limits { head: head_most, body: most })
+				.timeout(Nanoseconds { count: patience * 1000000 })
+		)
 	);
 	executor.spawn(tick());
 	let ticks: usize = 0;

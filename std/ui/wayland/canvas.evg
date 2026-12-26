@@ -2,6 +2,8 @@ use std::image::image::Image;
 use std::io_error::IoError;
 use std::result::Result;
 use std::shared_memory::SharedMemory;
+use std::ui::native::rect::Rect;
+use std::ui::native::software::span;
 use std::wayland::buffer::Buffer;
 use std::wayland::connection::Connection;
 use std::wayland::shm::Shm;
@@ -16,6 +18,7 @@ type Canvas = struct {
 	width: usize;
 	height: usize;
 	busy: bool;
+	stale: Rect;
 };
 
 impl Canvas {
@@ -36,19 +39,41 @@ impl Canvas {
 			width: width,
 			height: height,
 			busy: false,
+			stale: Rect { x: 0.0, y: 0.0, width: width.into_f32(), height: height.into_f32() },
 		})
 	}
 
-	mut method& paint(image: &Image) {
+	mut method& spoil(area: &Rect) {
+		self.stale = if self.stale.width > 0.0 && self.stale.height > 0.0 {
+			self.stale.join(area)
+		} else {
+			*area
+		};
+	}
+
+	mut method& paint(image: &Image) -> Rect {
+		let area = self.stale;
+		self.stale = Rect::EMPTY;
+		let (left, right) = span(area.x, area.right(), self.width.min(image.width));
+		let (top, bottom) = span(area.y, area.bottom(), self.height.min(image.height));
 		let count = image.bytes.len.min(self.memory.len);
-		let at: usize = 0;
-		fact inside = at <= count;
-		while count - at >= 4 {
-			self.memory.bytes[at] = image.bytes[at + 2];
-			self.memory.bytes[at + 1] = image.bytes[at + 1];
-			self.memory.bytes[at + 2] = image.bytes[at];
-			self.memory.bytes[at + 3] = 255;
-			at += 4;
+		for y in top..bottom {
+			let end = (4 * (y * image.width + right)).min(count);
+			let at = (4 * (y * image.width + left)).min(end);
+			fact inside = at <= end;
+			while end - at >= 4 {
+				self.memory.bytes[at] = image.bytes[at + 2];
+				self.memory.bytes[at + 1] = image.bytes[at + 1];
+				self.memory.bytes[at + 2] = image.bytes[at];
+				self.memory.bytes[at + 3] = 255;
+				at += 4;
+			}
+		}
+		Rect {
+			x: left.into_f32(),
+			y: top.into_f32(),
+			width: (right - left).into_f32(),
+			height: (bottom - top).into_f32(),
 		}
 	}
 

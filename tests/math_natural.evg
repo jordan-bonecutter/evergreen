@@ -1,0 +1,100 @@
+use std::crypto::hex::decode;
+use std::crypto::hex::encode;
+use std::math::big::limbs::add_in;
+use std::math::big::limbs::limbs_of;
+use std::math::big::limbs::multiply_into;
+use std::math::big::limbs::to_big_endian;
+use std::math::big::limbs::written_big_endian;
+use std::math::big::modulus::Modulus;
+use std::math::big::montgomery::Montgomery;
+use std::math::big::natural::Natural;
+
+const MERSENNE127 = "7fffffffffffffffffffffffffffffff";
+const MERSENNE521 = "01ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+const A = "fedcba98765432100123456789abcdef";
+const B = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
+
+fn bytes(text: str) -> String {
+	decode(text).expect("not hex: {text}")
+}
+
+fn natural(hex: str) -> Natural {
+	Natural::from_big_endian(bytes(hex).as_str())
+}
+
+fn shown(value: &Natural) -> String {
+	encode(value.bytes().as_str())
+}
+
+fn small_stack() {
+	let m = Montgomery(4)::new(bytes(MERSENNE127).as_str()).expect("an odd modulus of four limbs");
+	let base = Montgomery(4)::number(bytes("03").as_str());
+	let power = m.power(&base, 0xfedcba9876543210);
+	print(
+		"4 limbs: 3^fedcba9876543210 mod 2^127-1 = {encode(written_big_endian(&power[0..4], 4, 16).as_str())}\n"
+	);
+	let seven = m.into(&Montgomery(4)::number(bytes("07").as_str()));
+	let one = m.out(&m.mul(&seven, &m.inverse_of(&seven)));
+	print("4 limbs: 7 * 7^-1 = {encode(written_big_endian(&one[0..4], 4, 2).as_str())}\n");
+	print(
+		"4 limbs: a 17-byte modulus is refused: {Montgomery(4)::new(bytes("01{MERSENNE127}").as_str()).is_none()}\n"
+	);
+	let wide = Modulus::new(bytes(MERSENNE127).as_str()).expect("the same modulus in 128 limbs");
+	let again = wide.power(&limbs_of(bytes("1234567890abcdef").as_str()), 65537);
+	let small = m.power(&Montgomery(4)::number(bytes("1234567890abcdef").as_str()), 65537);
+	let left = encode(to_big_endian(&again, 16).as_str());
+	let right = encode(written_big_endian(&small[0..4], 4, 16).as_str());
+	print("4 and 128 limbs agree on 1234567890abcdef^65537: {left == right} ({right})\n");
+}
+
+fn known_answers() {
+	let a = natural(A);
+	let b = natural(B);
+	print("a + b = {shown(&a.plus(&b))}\n");
+	print("a * b = {shown(&a.times(&b))}\n");
+	print("a - b = {shown(&a.minus(&b).expect("a is larger"))}\n");
+	print("b - a is none: {b.minus(&a).is_none()}\n");
+	print("a * b >> 77 = {shown(&a.times(&b).shifted_right(77))}\n");
+	print("a << 100 = {shown(&a.shifted_left(100))}\n");
+	print("b < a: {b.lt(&a)}, a < b: {a.lt(&b)}, a == a: {a.eq(&a.copy())}, a == b: {a.eq(&b)}\n");
+	let factorial = Natural::from_u64(1);
+	for at in 1..31 {
+		factorial = factorial.times(&Natural::from_u64(at.into_u64()));
+	}
+	print("30! = {shown(&factorial)}, {factorial.bits()} bits\n");
+	let mersenne = Natural::from_u64(1)
+		.shifted_left(521)
+		.minus(&Natural::from_u64(1))
+		.expect("2^521 is larger");
+	print("2^521 - 1 from shifts: {mersenne.eq(&natural(MERSENNE521))}, {mersenne.bits()} bits\n");
+	let big = mersenne.times(&mersenne).plus(&mersenne);
+	print(
+		"(2^521 - 1)^2 + 2^521 - 1 = 2^1042 - 2^521: {big.eq(&Natural::from_u64(1).shifted_left(1042).minus(&Natural::from_u64(1).shifted_left(521)).expect("larger"))}\n"
+	);
+	let nothing = a.minus(&a).expect("equal");
+	print(
+		"a - a is zero: {nothing.is_zero()}, {nothing.bytes().len()} bytes, {Natural::zero().bits()} bits\n"
+	);
+	print("leading zero bytes are dropped: {shown(&natural("0000002a"))}\n");
+}
+
+fn stack_and_heap_agree() {
+	let a: array(u64, 8) = Montgomery(8)::number(bytes(A).as_str());
+	let b: array(u64, 4) = Montgomery(4)::number(bytes(B).as_str());
+	let sum = a;
+	add_in(&mut sum[0..8], &b[0..4], 8, 4);
+	let product: array(u64, 12) = [0; 12];
+	multiply_into(&mut product[0..12], &a[0..8], &b[0..4], 12, 8, 4);
+	let stacked_sum = encode(written_big_endian(&sum[0..8], 8, 17).as_str());
+	let stacked_product = encode(written_big_endian(&product[0..12], 12, 32).as_str());
+	let heap_sum = encode(natural(A).plus(&natural(B)).to_big_endian(17).as_str());
+	let heap_product = encode(natural(A).times(&natural(B)).to_big_endian(32).as_str());
+	print("stack and Vec sums agree: {stacked_sum == heap_sum} ({stacked_sum})\n");
+	print("stack and Vec products agree: {stacked_product == heap_product}\n");
+}
+
+fn main() {
+	small_stack();
+	known_answers();
+	stack_and_heap_agree();
+}

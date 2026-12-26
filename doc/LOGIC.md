@@ -380,15 +380,18 @@ fn set<T>(v: &mut Vec<T>, value: T)
 
 - `push` and `reserve` keep every item; `pop`, `swap`, `insert`, `truncate`
   and the others that write an item below the length end what is known of
-  all of them. A pushed item is not known equal to the value pushed.
-- Items that are not numbers are not followed: a struct pushed into a `Vec`,
-  or an `Option<T>` in an array, is not known after the write, and a
-  `forall` about such items is not carried past a write to one of them.
+  all of them. A pushed item is known equal to the value pushed.
+- A struct item is followed field by field: a write to one field leaves its
+  siblings and the other items as they were, and an item of an array of
+  structs holds its type's facts (`self.tag == 0 => typeof(self.payload) ==
+  T` for an `Option<T>`), so a `forall` over `Option` items is carried past a
+  `replace` of one of them (`tests/compound_items.evg`).
 - A caller that has stated nothing about items skips an item `ensures` at
   its calls. That skips a use, never a proof.
 - A chain of about three calls is followed; after that, state it again.
-- The item is a number (`u8`, `usize`, ...). In a generic body the items of
-  a `Vec<T>` may only be compared with each other.
+- The item is a number (`u8`, `usize`, ...) or a struct whose fields are.
+  In a generic body the items of a `Vec<T>` may only be compared with each
+  other.
 
 **Values move.** When a `Vec` reallocates, its items move to a new block. A
 reference into the old block is dead; what was known of an item still is:
@@ -460,6 +463,30 @@ if v[0] == 7 {
 
 What an item points at is forgotten here too, and `std::mem::replace` promises
 nothing of what it returns.
+
+**Frames.** A call changes only what its callee writes. Each function's
+write set is worked out once, while that function is checked: places reached
+from its parameters, as fields and `*`, a run behind a pointer counting as
+one place. `EVG_TRACE=1` prints them (`foo modifies *y if the test at
+a.evg:2:9 holds`). A write under an `if` on parameters the function never
+assigns, or after an early `return` from one, carries that test: the caller
+replays it on its arguments and keeps the place's value where it is false.
+
+```evg
+fn foo(x: usize, y: &mut usize) {
+    if x & 0x1 == 0 {
+        *y += 1;
+    }
+}
+```
+
+After `foo(3, &mut y)`, and inside `if x & 0x1 != 0` after `foo(x, &mut y)`,
+`y` keeps its value. `modifies` may state the places instead, each with an
+optional condition, a proposition over the values at entry:
+`modifies pair.a, pair.b if wide`. Every write of the body to a parameter the
+clause names must land in a named place, and where the place has a
+condition, the condition must hold at the write (or follow from the
+callee's own condition, at a call). Callers see the stated places.
 
 ### 5. Named propositions
 
@@ -601,9 +628,10 @@ call cannot take an argument through which the callee could reach it, under
 any name. A read through another name for it learns nothing.
 
 **A transition.** Inconsistent reads are allowed; inconsistent writes are
-not. Inconsistent writes are not allowed except inside a range of a
-`Volatile(array(T, N))` this thread holds alone, which no other thread's view
-covers (ranges, below). A read through a `&volatile` is allowed and assumes
+not. A write through a `&volatile` must be proven consistent: an item of a
+`Volatile(array(T, N))` is written only where the compiler proves its index is
+inside the range this thread holds, which no other thread's view covers
+(ranges, below). A read through a `&volatile` is allowed and assumes
 nothing, a plain write through one is refused, and an atomic transition is how
 a write earns a consistent view. An `update` of a place behind a `&volatile` is a
 transition: other threads see the place, so nothing in it is written but
@@ -676,9 +704,9 @@ nobody's. In a struct's fact `consistent(r)` says `r` is published and
 carries its own view: how much of the published part it has seen, and the
 range it holds, if any. In a contract `consistent(r)` says `r` is inside one of
 the two, and `inconsistent(r)` that `r` starts at or past what it has seen and
-holds none of it. An item is written through the `&volatile` only inside the
-range this thread holds, and a slice `&place[low..high]` is taken only of a
-consistent range; any other item is read one word at a time and assumes
+holds none of it. Writing an item through the `&volatile` asks for a proof that
+its index is inside the range this thread holds, and a slice
+`&place[low..high]` is taken only of a consistent range; any other item is read one word at a time and assumes
 nothing. A transition's line names a range, and the compiler decides what the
 operation did from the facts, which hold whether or not it took effect:
 

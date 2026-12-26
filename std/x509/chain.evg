@@ -1,7 +1,9 @@
 use std::result::Result;
 use std::time::timestamp::Timestamp;
 use std::x509::certificate::Certificate;
+use std::x509::host_name::address_of;
 use std::x509::host_name::matches;
+use std::x509::host_name::without_dot;
 use std::x509::roots::Roots;
 use std::x509::x509_error::X509Error;
 use std::x509::x509_error::reject;
@@ -55,6 +57,24 @@ fn issues(issuer: &Certificate, child: &Certificate, below: usize, now: Timestam
 }
 
 fn names(certificate: &Certificate, host: str) -> bool {
+	let address = address_of(without_dot(host));
+	if address is Some {
+		let wanted = address.unwrap();
+		let listed = &certificate.addresses;
+		for at in 0..listed.len {
+			if listed[at].as_str() == wanted.as_str() {
+				return true;
+			}
+		}
+		if certificate.alt_names is Some || certificate.common_name is None {
+			return false;
+		}
+		let named = address_of(certificate.common_name.get().as_str());
+		return named is Some && named.unwrap().as_str() == wanted.as_str();
+	}
+	if host.find(':').is_some() || host.find('[').is_some() || host.find('%').is_some() {
+		return false;
+	}
 	if certificate.alt_names is Some {
 		let listed = certificate.alt_names.get();
 		for at in 0..listed.len {

@@ -49,6 +49,28 @@ fn painted(from: &Image, into: &mut Segment, visual: &Visual) {
 	}
 }
 
+fn painted_within(
+	from: &Image,
+	into: &mut Segment,
+	visual: &Visual,
+	area: (usize, usize, usize, usize),
+) {
+	let (left, top, right, bottom) = area;
+	let count = from.bytes.len.min(into.len);
+	for y in top..bottom {
+		let end = (4 * (y * from.width + right)).min(count);
+		let at = (4 * (y * from.width + left)).min(end);
+		fact inside = at <= end;
+		while end - at >= 4 {
+			into.data[at + visual.red] = from.bytes[at];
+			into.data[at + visual.green] = from.bytes[at + 1];
+			into.data[at + visual.blue] = from.bytes[at + 2];
+			into.data[at + visual.spare] = 255;
+			at += 4;
+		}
+	}
+}
+
 impl Shm {
 	fn open(connection: &mut Connection, opcode: u8, len: usize) -> Option<Shm> {
 		let made = Segment::make(len);
@@ -80,18 +102,29 @@ impl Shm {
 		width: u16,
 		height: u16,
 	) -> Result<u16, String> {
+		self.put_within(connection, window, width, height, (0, 0, width, height))
+	}
+
+	method& put_within(
+		connection: &mut Connection,
+		window: &Window,
+		width: u16,
+		height: u16,
+		area: (u16, u16, u16, u16),
+	) -> Result<u16, String> {
+		let (x, y, across, down) = area;
 		connection.send(
 			Request::new(self.opcode, SHM_PUT_IMAGE)
 				.card32(window.id)
 				.card32(window.gc)
 				.card16(width)
 				.card16(height)
-				.card16(0)
-				.card16(0)
-				.card16(width)
-				.card16(height)
-				.int16(0)
-				.int16(0)
+				.card16(x)
+				.card16(y)
+				.card16(across)
+				.card16(down)
+				.int16(x.into_i16_trunc())
+				.int16(y.into_i16_trunc())
 				.card8(window.depth)
 				.card8(Z_PIXMAP)
 				.card8(1)
