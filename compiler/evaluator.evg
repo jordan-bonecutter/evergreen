@@ -2542,6 +2542,18 @@ impl Evaluator {
 		inner
 	}
 
+	method& made_by(value: Value) -> str {
+		if value.kind != Value::TYPE {
+			return "";
+		}
+		let spelled = self.spellings.get(&value.id());
+		if spelled.is_none() {
+			return "";
+		}
+		let declaration = self.tree.declarations.try_index(spelled.unwrap().declaration).unwrap();
+		if declaration.generic { "" } else { declaration.name }
+	}
+
 	mut method& satisfies(value: Value, bound: usize, scope: usize, at: usize) {
 		let wanted = self.type_at(bound, scope);
 		if self.types.all.try_index(wanted).unwrap().kind == TypeInfo::INTEGER {
@@ -2557,6 +2569,8 @@ impl Evaluator {
 				&& !self.lends(*self.named.get(&value.id()).unwrap());
 			let why = if once {
 				"; its body moves a local out of the closure, so it is called once".into_string()
+			} else if self.cloning(wanted) && self.made_by(value) != "" {
+				"; every `Copy` type is, and `impl Clone \{ ... \}` after the struct `{self.made_by(value)}` returns gives another its `clone`"
 			} else if self.cloning(wanted) {
 				"; every `Copy` type is, and `impl Clone for {self.shown(value)}` gives another its `clone`"
 			} else {

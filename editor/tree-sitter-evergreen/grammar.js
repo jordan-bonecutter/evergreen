@@ -833,7 +833,17 @@ module.exports = grammar({
       field('fields', $.field_declaration_list),
       optional(seq('where', field('facts', $.fact_list))),
       optional(seq('impl', field('members', $.member_list))),
+      repeat($.trait_claim),
     )),
+
+    // `} impl Clone { ... }`: the struct an `ideal fn` returns claims a trait.
+    trait_claim: ($) => seq(
+      'impl',
+      optional('!'),
+      field('trait', $.identifier),
+      optional(field('trait_arguments', $.type_arguments)),
+      field('body', $.member_list),
+    ),
 
     // A struct whose `where` is the declaration's: `} where A::Out == B::Out;`.
     _plain_struct_type: ($) => seq('struct', field('fields', $.field_declaration_list)),

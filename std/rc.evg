@@ -1,4 +1,5 @@
 use std::box::Box;
+use std::clone::Clone;
 use std::counted::Counted;
 
 /// A shared, counted `T` on the heap: copies are cheap and the value is dropped with the last one.
@@ -17,17 +18,6 @@ ideal fn Rc(T: type) -> type {
 
 		/// The old name of `clone`, written out rather than calling it until every caller says `clone`.
 		method& copy() -> Self {
-			update self.count_is_accurate with {} by {
-				if self.payload.count == usize::MAX {
-					panic("an Rc cannot be shared more than {usize::MAX} times");
-				}
-				self.payload.count += 1;
-				Self { payload: self.payload }
-			}
-		}
-
-		/// Another handle to the same value, counted: a clone costs a count, not a copy of the value.
-		method& clone() -> Self {
 			update self.count_is_accurate with {} by {
 				if self.payload.count == usize::MAX {
 					panic("an Rc cannot be shared more than {usize::MAX} times");
@@ -60,6 +50,17 @@ ideal fn Rc(T: type) -> type {
 				}
 			} else {
 				let last = Box<Counted(T)>::adopt(self.payload as owned(Counted(T)));
+			}
+		}
+	} impl Clone {
+		/// Another handle to the same value, counted: a clone costs a count, not a copy of the value.
+		method& clone() -> Self {
+			update self.count_is_accurate with {} by {
+				if self.payload.count == usize::MAX {
+					panic("an Rc cannot be shared more than {usize::MAX} times");
+				}
+				self.payload.count += 1;
+				Self { payload: self.payload }
 			}
 		}
 	}
