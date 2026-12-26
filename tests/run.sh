@@ -4,7 +4,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 source tests/cache.sh
 compiler=${EVG:-build/stage1}
 out=build/tests
-mkdir -p "$out"
+mkdir -p "$out/untouched"
 failed=0
 program() {
 	if ! "$1" "tests/$2.evg" --check -o "$out/$2"; then
@@ -23,9 +23,13 @@ checked() {
 	fi
 }
 refused() {
+	rm -f "$out/untouched/$2"
 	if ! "$1" "tests/reject/$2.evg" -o "$out/$2" 2>&1 | cmp -s - "tests/reject/$2.err"; then
 		echo "FAIL reject/$2: wrong error"
 		return 1
+	fi
+	if [ -n "${EVG_INPUTS:-}" ] && ! grep -q '^proofs ' "$EVG_INPUTS"; then
+		: > "$out/untouched/$2"
 	fi
 }
 prover() {
