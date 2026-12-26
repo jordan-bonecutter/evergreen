@@ -5,7 +5,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 compiler=${1:?usage: check.sh path/to/evergreen-compiler}
 root=$(cd "$here/../.." && pwd)
 mkdir -p "$root/build/ui"
-for example in dashboard swipe faces layers slide reach picture masks node_masks; do
+for example in dashboard swipe faces layers slide reach picture masks node_masks downloaded; do
 	program=$root/build/ui/$example.wasm
 	(cd "$here/$example" && "$compiler" main.evg --machine wasm32 --platform wasm32-web --root "$root" ${CHECK:+--check} -o "$program")
 	node --no-warnings "$root/platforms/wasm32-web/run.mjs" "$program" "$here/$example/script" | cmp - "$here/$example/expected"

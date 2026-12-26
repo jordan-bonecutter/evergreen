@@ -5507,6 +5507,10 @@ impl Lowering {
 		if read is Some {
 			return read.unwrap();
 		}
+		let copied = self.copied(receiver, name, arguments, at);
+		if copied is Some {
+			return copied.unwrap();
+		}
 		let method = self.find_method(receiver.ty, name, at);
 		if !self.is_ideal(method) {
 			return self.sent(receiver, method, arguments, at);
@@ -6604,6 +6608,30 @@ impl Lowering {
 		let copy = self.temp(place.ty, at);
 		self.store(copy, place, at);
 		Option(Operand)::Some(copy)
+	}
+
+	mut method& copied(receiver: Operand, name: str, given: usize, at: usize) -> Option(Operand) {
+		if name != "clone"
+			|| self.evaluator.tree.count(given) != 0
+			|| self.find(receiver.ty, name, at) != 0
+		{
+			return Option(Operand)::None();
+		}
+		let place = receiver;
+		while self.pointee(place.ty) != 0 {
+			place = self.deref(place, at);
+		}
+		let copy = self.evaluator.copying();
+		if copy.is_none() || !self.evaluator.implements(place.ty, copy.unwrap()) {
+			return Option(Operand)::None();
+		}
+		self.receiving = 0;
+		if self.ghost {
+			return Option(Operand)::Some(place);
+		}
+		let made = self.temp(place.ty, at);
+		self.store(made, place, at);
+		Option(Operand)::Some(made)
 	}
 
 	mut method& refine(value: Operand, target: usize, at: usize) -> Operand {
