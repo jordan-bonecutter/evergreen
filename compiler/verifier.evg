@@ -11,7 +11,8 @@ use clause::unmet;
 use exposure::Exposure;
 use factored::Factored;
 use fork::Fork;
-use giant::Giant;
+use float_term::FloatTerm;
+use fraction::Fraction;
 use hull::Hull;
 use inst::Inst;
 use inst::close;
@@ -67,7 +68,6 @@ type Verifier = struct {
 	settled: Vec(Settled);
 	ranges: Vec(Range);
 	models: Vec(usize);
-	giants: Vec(Giant);
 	viewers: Vec(usize);
 	shifts: Vec(Shift);
 	writes: Vec(Write);
@@ -106,7 +106,7 @@ type Verifier = struct {
 	vows: Vec(usize);
 	lives: Lives;
 	terms: Vec(usize);
-	floats: Vec(Giant);
+	floats: Vec(FloatTerm);
 	rank: usize;
 	erased: bool;
 	heeding: bool;
@@ -158,7 +158,6 @@ impl Verifier {
 			settled: Vec(Settled)::new(),
 			ranges: Vec(Range)::new(),
 			models: Vec(usize)::new(),
-			giants: Vec(Giant)::new(),
 			viewers: Vec(usize)::new(),
 			shifts: Vec(Shift)::new(),
 			writes: Vec(Write)::new(),
@@ -197,7 +196,7 @@ impl Verifier {
 			wraps: Vec(Wrap)::new(),
 			vows: Vec(usize)::new(),
 			terms: Vec(usize)::new(),
-			floats: Vec(Giant)::new(),
+			floats: Vec(FloatTerm)::new(),
 			rank: 0,
 			erased: false,
 			heeding: false,
@@ -491,7 +490,6 @@ impl Verifier {
 		self.gathered = Option(usize)::None();
 		self.doubts.clear();
 		self.asked = Option(usize)::None();
-		self.giants.clear();
 		self.floats.clear();
 		self.rank = 0;
 		self.ranges.clear();
@@ -1949,11 +1947,20 @@ impl Verifier {
 			}
 		}
 		let zero = self.prover.number(0);
-		let both = self.prover.both(
-			self.prover.at_most(zero, left),
-			self.prover.at_most(zero, right),
-		);
-		self.know(self.prover.implies(both, self.prover.at_most(zero, product)));
+		if left == right {
+			self.know(self.prover.at_most(zero, product));
+		} else {
+			let both = self.prover.both(
+				self.prover.at_most(zero, left),
+				self.prover.at_most(zero, right),
+			);
+			self.know(self.prover.implies(both, self.prover.at_most(zero, product)));
+		}
+		if self.prover.terms.all.try_index(product).unwrap().dense {
+			let nothing = self.prover.equal(product, zero);
+			self.know(self.prover.implies(self.prover.equal(left, zero), nothing));
+			self.know(self.prover.implies(self.prover.equal(right, zero), nothing));
+		}
 		for i in 0..self.products.len {
 			self.ordered(made, *self.products.try_index(i).unwrap());
 		}
@@ -1962,6 +1969,11 @@ impl Verifier {
 	}
 
 	mut method& ordered(one: Factored, other: Factored) {
+		if self.prover.terms.all.try_index(one.product).unwrap().dense
+			|| self.prover.terms.all.try_index(other.product).unwrap().dense
+		{
+			return;
+		}
 		if one.left == other.left {
 			self.stepped(one.product, one.right, other.product, other.right, one.left);
 		} else if one.right == other.right {
@@ -2023,7 +2035,7 @@ impl Verifier {
 
 	mut method& classify(ty: usize) -> usize {
 		let info = *self.lowering.evaluator.types.all.try_index(ty).unwrap();
-		if info.kind == TypeInfo::INTEGER {
+		if info.kind == TypeInfo::INTEGER || info.kind == TypeInfo::RATIONAL {
 			IDEAL
 		} else if info.kind == TypeInfo::STRUCT {
 			COMPOUND
@@ -2085,36 +2097,15 @@ impl Verifier {
 		if value.magnitude().fits(62) {
 			return self.prover.number(value.low.into_isize_bits());
 		}
-		for i in 0..self.giants.len {
-			if self.giants[i].value == value {
-				return self.giants[i].term;
-			}
-		}
-		let term = self.prover.hub("giant");
-		let edge = self.prover.number(1 << 62);
-		if value.is_negative() {
-			self.know(
-				self.prover.at_most(term, self.prover.difference(self.prover.number(0), edge))
-			);
-		} else {
-			self.know(self.prover.at_most(edge, term));
-		}
-		for i in 0..self.giants.len {
-			let other = *self.giants.try_index(i).unwrap();
-			self.know(
-				if other.value < value {
-					self.prover.less(other.term, term)
-				} else {
-					self.prover.less(term, other.term)
-				}
-			);
-		}
-		self.giants.push(Giant { value: value, term: term });
-		term
+		let exact = self.prover.terms.numbers.integer(value);
+		if exact.is_some() { self.prover.exact(exact.unwrap()) } else { self.prover.fresh("giant") }
 	}
 
 	mut method& fresh(ty: usize) -> usize {
 		let model = self.model(ty);
+		if ty == self.lowering.rational {
+			return self.prover.rational("rational");
+		}
 		if model != NUMERIC {
 			return self.prover.fresh(if model == LOGICAL { "truth" } else { "value" });
 		}
@@ -3787,20 +3778,38 @@ impl Verifier {
 			}
 		}
 		let term = self.prover.fresh("value");
-		self.floats.push(Giant { value: key, term: term });
-		let magnitude = if size == 8 { bits & 0x7FFFFFFFFFFFFFFF } else { bits & 0x7FFFFFFF };
-		let rank = if magnitude == bits || magnitude > infinity(size) {
-			Integer128::from(magnitude)
-		} else {
-			Integer128::from(magnitude).neg()
-		};
-		self.know(self.prover.equal(self.ranked(term), self.constant(rank)));
+		self.floats.push(FloatTerm { value: key, term: term });
+		let exact = self.prover.terms.numbers.float(bits, size);
+		if exact.is_some() {
+			self.know(self.prover.equal(self.ranked(term), self.prover.exact(exact.unwrap())));
+		}
 		term
+	}
+
+	mut method& ratio(top: usize, bottom: usize) -> usize {
+		let numerator = self.prover.figure(top);
+		let denominator = self.prover.figure(bottom);
+		if numerator.is_none() || denominator.is_none() || denominator.unwrap() == 0 {
+			return self.prover.rational("rational");
+		}
+		let numbers = &mut self.prover.terms.numbers;
+		let made = numbers.stored(
+			Fraction::reduced(
+				numbers.fraction(numerator.unwrap()).numerator,
+				numbers.fraction(denominator.unwrap()).numerator,
+				0,
+			)
+		);
+		if made.is_some() {
+			self.prover.exact(made.unwrap())
+		} else {
+			self.prover.rational("rational")
+		}
 	}
 
 	mut method& ranked(value: usize) -> usize {
 		if self.rank == 0 {
-			self.rank = self.prover.function("rank");
+			self.rank = self.prover.rational("value");
 		}
 		let arguments = Vec(usize)::new();
 		arguments.push(value);
@@ -3813,8 +3822,13 @@ impl Verifier {
 		let top = if operator == LT || operator == LE { high } else { low };
 		self.prover.both(
 			self.compare(operator, low, high),
-			self.prover.at_most(top, self.constant(Integer128::from(infinity(size)))),
+			self.prover.at_most(top, self.edge(size)),
 		)
+	}
+
+	mut method& edge(size: usize) -> usize {
+		let exact = self.prover.terms.numbers.float(infinity(size), size);
+		if exact.is_some() { self.prover.exact(exact.unwrap()) } else { self.prover.fresh("edge") }
 	}
 
 	mut method& claim(inst: Inst) {
@@ -4121,6 +4135,10 @@ impl Verifier {
 			made
 		} else if operator == Inst::DENIED {
 			self.prover.not(left)
+		} else if operator == Inst::EXACT {
+			if model == OPAQUE { self.ranked(left) } else { left }
+		} else if operator == Inst::RATIO {
+			self.ratio(left, right)
 		} else if operator == AND {
 			self.prover.both(left, right)
 		} else if operator == OR {

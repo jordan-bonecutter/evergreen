@@ -1,6 +1,6 @@
 # Proofs about floats
 
-Status: order (5) and corner bounds (5b) are built; `examples/rattle/ray_tracer` proves its colours finite and in range (5c). Values (3.1, Q39) are not. This says what Rattle proves for the same program, how Evergreen could prove it, in what order, and what Jordan has to rule on first (F1 to F6 at the end).
+Status: order (5), corner bounds (5b) and values (5d, Q39) are built; `examples/rattle/ray_tracer` proves its colours finite and in range (5c). This says what Rattle proves for the same program, how Evergreen could prove it, in what order, and what Jordan has to rule on first (F1 to F6 at the end).
 
 ## 1. What Rattle states and how
 
@@ -140,7 +140,7 @@ Stage 1 is reached with corner bounds (5b).
 
 ## 5b. Corner bounds (F2)
 
-A machine op may say `corners: [d, ...]`, one domain per operand: `ANYWHERE`, `NOT_ZERO`, `NOT_NEGATIVE` (`core::float_fold`). It is `by {trustme}` like an `ensures`. Where every operand is held between two finite literals (an integer: its literal bounds, else its type), the verifier folds the op at the 2^n corners with its own `fold:` and assumes the result lies between the least and the greatest; when they agree on a nonzero number it is that number. Sound because round-to-nearest is monotone and the exact op on such a box is extreme at a corner: `add sub mul min max neg` anywhere, `div` with a divisor box without zero, `sqrt` on a box that is not negative, conversions to a float. A finite box rules out `inf - inf` and `0 * inf`. Bounds are read from the prover's bounds table at the op (direct facts and `if`s, the 62-bit "giant" ranks included), so an op whose operands have no literal bounds costs nothing. Known limits: a relation between two unknowns is not used (`x / (x + c)` stays unbounded; `1 - c / (x + c)` is bounded); a bound does not cross a call unless the callee states it; the `sqrt` fold declines a subnormal corner; an op on literals only whose result is 2 or more in magnitude is skipped, since each new giant rank adds an ordering fact against every other and crowds the prover's newest-mentions window.
+A machine op may say `corners: [d, ...]`, one domain per operand: `ANYWHERE`, `NOT_ZERO`, `NOT_NEGATIVE` (`core::float_fold`). It is `by {trustme}` like an `ensures`. Where every operand is held between two finite literals (an integer: its literal bounds, else its type), the verifier folds the op at the 2^n corners with its own `fold:` and assumes the result lies between the least and the greatest; when they agree on a nonzero number it is that number. Sound because round-to-nearest is monotone and the exact op on such a box is extreme at a corner: `add sub mul min max neg` anywhere, `div` with a divisor box without zero, `sqrt` on a box that is not negative, conversions to a float. A finite box rules out `inf - inf` and `0 * inf`. Bounds are read from the prover's bounds table at the op (direct facts and `if`s), as exact rationals rounded outward to floats, so an op whose operands have no literal bounds costs nothing. Known limits: a relation between two unknowns is not used (`x / (x + c)` stays unbounded; `1 - c / (x + c)` is bounded); a bound does not cross a call unless the callee states it; the `sqrt` fold declines a subnormal corner.
 
 ## 5c. What the ray tracer proves
 
@@ -150,6 +150,12 @@ A machine op may say `corners: [d, ...]`, one domain per operand: `ANYWHERE`, `N
 - Runtime-checked: `std::trig`'s `sin` and `cos` lie in `[-1, 1]` (Q42: trig is proven separately; `within_one` panics otherwise).
 - Two clamps the exact geometry makes no-ops, each a contract: a unit component is in `[-1, 1]` (`share`), and a block hit's coordinate is inside its slab when `t` is between the slab's enter and exit (`Slab::at`). Neither fired at 32x18 or 96x54.
 - Not proven: the hit point is on the shape, the nearest hit, accuracy against exact arithmetic. That needs Q39's values (`x as Rational`) and products of unknowns the solver can multiply out; today `times(a, b)` is opaque.
+
+## 5d. Values (Q39)
+
+A float in a proposition is its exact value: `x as Rational`, and the order of 5 is the order of those values (infinities at `±2^1024`, NaN at `2^1025`). The solver's numbers are exact fractions of big integers (`compiler/numbers.evg`: a machine word below 2^62, past it an index into a table of fractions; past 4096 bits a step is left out, never decided). Strict and non-strict bounds are kept apart for rationals (a constant carries an infinitesimal), integer bounds still round to the next integer. Products are multiplied out to monomials (LOGIC.md, 3). This replaced the 62-bit "giant" ranks, whose pairwise ordering facts crowded out the facts they were meant to serve (`tests/float_wide.evg`: eight bounded floats called with literals).
+
+What stage 3 in the tracer still needs is the link from a float op to the exact result: per-op `ensures` that `result as Rational` is within an ulp-relative bound of `self as Rational + other as Rational` (3.2), and ideal `Rational` fields (Q40 allows only `Integer`) so `Near` can carry the exact value. The geometry itself is proven in exact form (`tests/sphere_lemmas.evg`).
 
 ## 6. Questions for Jordan
 

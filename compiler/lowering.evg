@@ -71,6 +71,7 @@ type Lowering = struct {
 	mentions: Vec(u8);
 	depth: usize;
 	integer: usize;
+	rational: usize;
 	meta: usize;
 	ghost: bool;
 	target: usize;
@@ -170,6 +171,7 @@ impl Lowering {
 			nothing: Operand::frame(evaluator.types.unit, Place::none(), false),
 			diverged: Operand::frame(evaluator.types.never, Place::none(), false),
 			integer: evaluator.types.simple(TypeInfo::INTEGER),
+			rational: evaluator.types.simple(TypeInfo::RATIONAL),
 			meta: evaluator.types.simple(TypeInfo::TYPE),
 			evaluator: evaluator,
 			program: Program::new(),
@@ -2814,12 +2816,10 @@ impl Lowering {
 			self.flipped -= 1;
 			return self.settle(if operator == EQ { same } else { self.negate(same, at) }, at);
 		}
-		let right = self.settle(
-			self.expr(binary.right, if self.float(left.ty) { left.ty } else { 0 }),
-			at,
-		);
-		if left.ty == self.known.decimal && self.float(right.ty) {
-			left = self.expr(binary.left, right.ty);
+		let hint: usize = if self.float(left.ty) || left.ty == self.rational { left.ty } else { 0 };
+		let right = self.settle(self.expr(binary.right, hint), at);
+		if left.ty == self.known.decimal && (self.float(right.ty) || right.ty == self.rational) {
+			left = self.settle(self.expr(binary.left, right.ty), at);
 		}
 		if left.ty == self.known.decimal || right.ty == self.known.decimal {
 			self.fail(at, "a number with a fraction is compared with a float in a proposition");
@@ -2833,7 +2833,10 @@ impl Lowering {
 		if !logical && !arithmetic && !is_comparison(operator) {
 			self.fail(at, "this operator cannot appear in a proposition");
 		}
-		let numbers = self.numeric(left.ty, at) && self.numeric(right.ty, at);
+		let exact = (left.ty == self.rational || right.ty == self.rational)
+			&& self.exactly(left.ty)
+			&& self.exactly(right.ty);
+		let numbers = exact || (self.numeric(left.ty, at) && self.numeric(right.ty, at));
 		let truths = left.ty == self.known.boolean && right.ty == self.known.boolean;
 		let alike = left.ty == right.ty;
 		let equality = operator == EQ || operator == NE;
@@ -2932,11 +2935,60 @@ impl Lowering {
 		false
 	}
 
+	method& exactly(ty: usize) -> bool {
+		ty == self.rational || ty == self.integer
+	}
+
+	mut method& exact(node: usize, at: usize) -> Operand {
+		if !self.ghost {
+			self.fail(at, "a `Rational` exists only in a proposition");
+		}
+		let value = self.settle(self.expr(node, self.rational), at);
+		if value.ty == self.rational {
+			return value;
+		}
+		if !self.float(value.ty) && !self.numeric(value.ty, at) {
+			self.fail(at, "`as Rational` reads a float or a number, not a `{self.show(value.ty)}`");
+		}
+		self.related(Inst::EXACT, value, value, at)
+	}
+
+	mut method& ratio(value: Value, at: usize) -> Operand {
+		if value.kind == Value::INTEGER {
+			return self.constant(value, at);
+		}
+		if value.kind != Value::STRUCT || value.instance_of().of != self.known.decimal {
+			return self.constant(value, at);
+		}
+		let fields = value.instance_of().fields;
+		let digits = *self.evaluator.values.try_index(fields).unwrap();
+		let places = self.evaluator.values.try_index(fields + 1).unwrap().number();
+		let power = Integer128::from(1);
+		for i in 0..places.low.min(38) {
+			power = power * Integer128::from(10);
+		}
+		let top = self.constant(digits, at);
+		let bottom = self.constant(Value::integer(power), at);
+		self.related(Inst::RATIO, top, bottom, at)
+	}
+
 	mut method& related(operator: usize, left: Operand, right: Operand, at: usize) -> Operand {
 		let first = Sized { place: self.frame(left, at), size: 0, ty: left.ty };
 		let second = Sized { place: self.frame(right, at), size: 0, ty: right.ty };
 		let arithmetic = operator == ADD || operator == SUB || operator == MUL;
-		let to = self.temp(if arithmetic { self.integer } else { self.known.boolean }, at);
+		let exact = operator == Inst::EXACT
+			|| operator == Inst::RATIO
+			|| (arithmetic && (left.ty == self.rational || right.ty == self.rational));
+		let to = self.temp(
+			if exact {
+				self.rational
+			} else if arithmetic {
+				self.integer
+			} else {
+				self.known.boolean
+			},
+			at,
+		);
 		self.emit(Inst::relate(to.place, operator, first, second), to.ty, at);
 		to
 	}
@@ -6067,6 +6119,9 @@ impl Lowering {
 			return payload.unwrap();
 		}
 		let target = self.evaluator.value_type(cast.target, self.scope);
+		if target == self.rational {
+			return self.exact(cast.value, at);
+		}
 		let base = self.evaluator.refined(target);
 		let claiming = replace(usize)(
 			&mut self.claiming,
@@ -7214,7 +7269,9 @@ impl Lowering {
 				if known.unwrap().kind == Value::FUNCTION {
 					return self.constant(self.evaluator.plain(known.unwrap(), at), at);
 				}
-				return if self.float(expected) && self.evaluator.float_of(known.unwrap()) == 0 {
+				return if expected != 0 && expected == self.rational {
+					self.ratio(known.unwrap(), at)
+				} else if self.float(expected) && self.evaluator.float_of(known.unwrap()) == 0 {
 					self.materialize(known.unwrap(), expected, at)
 				} else {
 					self.constant(known.unwrap(), at)
@@ -7280,6 +7337,10 @@ impl Lowering {
 			}
 			self.odd = !self.odd;
 			self.flipped -= 1;
+			if self.ghost && unary.operator == NEG && inner.ty == self.rational {
+				let zero = self.constant(Value::count(0), at);
+				return self.related(SUB, zero, inner, at);
+			}
 			return if unary.operator == NEG {
 				self.send(inner, "neg", at)
 			} else {

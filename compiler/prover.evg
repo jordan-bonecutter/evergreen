@@ -1,8 +1,10 @@
 use classes::Classes;
 use postings::Postings;
+use integer::Integer128;
 use integer::signed;
 use inequalities::Inequalities;
 use mark::Mark;
+use numbers::Numbers;
 use term::Term;
 use terms::Terms;
 use trigger::Trigger;
@@ -69,7 +71,24 @@ impl Prover {
 	}
 
 	mut method& natural(value: usize) -> usize {
-		if value < 1 << 62 { self.terms.number(value.into_isize()) } else { self.fresh("giant") }
+		if value < 1 << 62 {
+			return self.terms.number(value.into_isize());
+		}
+		let exact = self.terms.numbers.integer(Integer128::from(value.into_u64()));
+		if exact.is_some() { self.terms.number(exact.unwrap()) } else { self.fresh("giant") }
+	}
+
+	mut method& rational(name: str) -> usize {
+		self.terms.rational(name)
+	}
+
+	method& figure(term: usize) -> Option(isize) {
+		let info = *self.terms.all.try_index(term).unwrap();
+		if info.kind == Term::NUMBER { Option(isize)::Some(info.value) } else { self.level(term) }
+	}
+
+	mut method& exact(raw: isize) -> usize {
+		self.terms.number(raw)
 	}
 
 	mut method& fresh(name: str) -> usize {
@@ -111,6 +130,15 @@ impl Prover {
 	}
 
 	method& constant(term: usize) -> Option(isize) {
+		let known = self.level(term);
+		if known.is_some() && known.unwrap() < Numbers::BASE {
+			known
+		} else {
+			Option(isize)::None()
+		}
+	}
+
+	method& level(term: usize) -> Option(isize) {
 		let member = term;
 		while member < self.classes.members.len {
 			let info = self.terms.all.try_index(member).unwrap();
@@ -286,7 +314,9 @@ impl Prover {
 			self.accept(self.terms.falsity);
 		}
 		self.inequalities.bound(&self.terms, self.terms.child(fact, 0), offset);
-		self.pin(self.terms.child(fact, 0), offset);
+		if offset < Numbers::BASE {
+			self.pin(self.terms.child(fact, 0), offset);
+		}
 	}
 
 	mut method& pin(part: usize, offset: isize) {
@@ -303,7 +333,8 @@ impl Prover {
 		{
 			return;
 		}
-		if !self.inequalities.covers(self.mirror(part), -offset) {
+		let mirror = self.mirror(part);
+		if !self.inequalities.covers(&self.terms.numbers, mirror, -offset) {
 			return;
 		}
 		let positive = self.terms.factor(part, 0) == 1;
@@ -451,7 +482,11 @@ impl Prover {
 		{
 			true
 		} else if info.kind == Term::AT_MOST {
-			self.inequalities.covers(self.terms.child(proposition, 0), info.value)
+			self.inequalities.covers(
+				&self.terms.numbers,
+				self.terms.child(proposition, 0),
+				info.value,
+			)
 		} else if info.kind == Term::EQUAL {
 			self.classes.find(self.terms.child(proposition, 0))
 				== self.classes.find(self.terms.child(proposition, 1))
@@ -467,7 +502,7 @@ impl Prover {
 		if self.holds(proposition) {
 			true
 		} else if info.kind == Term::AT_MOST {
-			self.inequalities.entails(&self.terms, self.terms.child(proposition, 0), info.value)
+			self.inequalities.entails(&mut self.terms, self.terms.child(proposition, 0), info.value)
 		} else if info.kind == Term::EQUAL {
 			let apart = self.terms.apart(proposition);
 			let together = self.terms.not(apart);
@@ -572,7 +607,7 @@ impl Prover {
 		let info = *self.terms.all.try_index(term).unwrap();
 		if info.kind == Term::SUM {
 			self.terms.linear.clear();
-			self.terms.linear.shift(1, info.value);
+			self.terms.linear.shift(&mut self.terms.numbers, 1, info.value);
 			for i in 0..info.count {
 				self.terms.spread(
 					self.classes.find(self.terms.child(term, i)),
@@ -714,9 +749,19 @@ impl Prover {
 	}
 
 	mut method& splits(end: usize, near: bool) -> bool {
+		if !self.stepping(end) {
+			return false;
+		}
 		if near {
-			let reach = self.terms.all.try_index(end).unwrap().value - GAP as isize - 1;
-			return !self.holds(end) && self.inequalities.covers(self.terms.child(end, 0), reach);
+			let value = self.terms.all.try_index(end).unwrap().value;
+			let reach = self.offset(value, 1, -(GAP as isize) - 1);
+			return !self.holds(end)
+				&& reach.is_some()
+				&& self.inequalities.covers(
+					&self.terms.numbers,
+					self.terms.child(end, 0),
+					reach.unwrap(),
+				);
 		}
 		!self.direct(end) && !self.near(end)
 	}
@@ -724,14 +769,15 @@ impl Prover {
 	mut method& near(end: usize) -> bool {
 		let past = self.terms.not(end);
 		let info = *self.terms.all.try_index(past).unwrap();
-		if info.kind != Term::AT_MOST {
+		let reach = self.offset(-(GAP as isize), -1, info.value);
+		if !self.stepping(past) || reach.is_none() {
 			return false;
 		}
 		let mark = self.snapshot();
 		self.accept(past);
 		let last = self.terms.unary(
 			Term::AT_MOST,
-			-info.value - GAP as isize,
+			reach.unwrap(),
 			self.mirror(self.terms.child(past, 0)),
 		);
 		let near = !self.holds(self.terms.falsity) && self.direct(last);
@@ -973,7 +1019,7 @@ impl Prover {
 	mut method& outside(index: usize, end: usize, rest: usize, searched: bool) -> bool {
 		let past = self.terms.not(end);
 		let info = *self.terms.all.try_index(past).unwrap();
-		if info.kind != Term::AT_MOST {
+		if !self.stepping(past) {
 			return false;
 		}
 		if !self.near(end) {
@@ -986,11 +1032,19 @@ impl Prover {
 		let proved = true;
 		let step: isize = 0;
 		while proved && !self.holds(self.terms.falsity) {
-			let here = self.terms.unary(Term::AT_MOST, -info.value - step, other);
-			proved = step <= GAP as isize && self.world(index, here, rest, searched);
+			let low = self.offset(-step, -1, info.value);
+			proved = step <= GAP as isize && low.is_some();
+			if proved {
+				let here = self.terms.unary(Term::AT_MOST, low.unwrap(), other);
+				proved = self.world(index, here, rest, searched);
+			}
 			step += 1;
-			let further = self.terms.unary(Term::AT_MOST, info.value + step, part);
-			self.accept(further);
+			let high = self.offset(step, 1, info.value);
+			proved = proved && high.is_some();
+			if proved {
+				let further = self.terms.unary(Term::AT_MOST, high.unwrap(), part);
+				self.accept(further);
+			}
 		}
 		self.restore(mark);
 		proved
@@ -1135,10 +1189,29 @@ impl Prover {
 		false
 	}
 
+	method& stepping(bound: usize) -> bool {
+		let info = *self.terms.all.try_index(bound).unwrap();
+		info.kind == Term::AT_MOST
+			&& !self.terms.all.try_index(self.terms.child(bound, 0)).unwrap().dense
+			&& !self.terms.numbers.strict(info.value)
+	}
+
+	mut method& offset(base: isize, factor: isize, amount: isize) -> Option(isize) {
+		self.terms.numbers.combined(base, factor, amount)
+	}
+
 	mut method& denied(goal: usize) -> bool {
 		let info = *self.terms.all.try_index(goal).unwrap();
-		if info.kind != Term::AT_MOST
-			|| !self.inequalities.covers(self.terms.child(goal, 0), info.value - GAP as isize)
+		if !self.stepping(goal) {
+			return false;
+		}
+		let reach = self.offset(info.value, 1, -(GAP as isize));
+		if reach.is_none()
+			|| !self.inequalities.covers(
+				&self.terms.numbers,
+				self.terms.child(goal, 0),
+				reach.unwrap(),
+			)
 		{
 			return false;
 		}
@@ -1146,14 +1219,11 @@ impl Prover {
 		let refuted = false;
 		for step in 0..GAP {
 			let slack = GAP - 1 - step;
-			let weaker = if slack != 0 {
-				self.terms.unary(
-					Term::AT_MOST,
-					info.value - slack.into_isize(),
-					self.terms.child(goal, 0),
-				)
-			} else {
+			let level = self.offset(info.value, 1, -slack.into_isize());
+			let weaker = if slack == 0 || level.is_none() {
 				goal
+			} else {
+				self.terms.unary(Term::AT_MOST, level.unwrap(), self.terms.child(goal, 0))
 			};
 			refuted = self.holds(weaker) || self.against(weaker);
 			if refuted {

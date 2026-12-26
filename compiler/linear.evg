@@ -1,4 +1,4 @@
-use exact::Exact;
+use numbers::Numbers;
 
 type Linear = struct {
 	constant: isize;
@@ -19,13 +19,16 @@ impl Linear {
 		self.fits = true;
 	}
 
-	mut method& shift(factor: isize, amount: isize) {
-		let shifted = Exact::combined(self.constant, factor, amount);
-		self.constant = shifted.value;
-		self.fits = self.fits && shifted.fits;
+	mut method& shift(numbers: &mut Numbers, factor: isize, amount: isize) {
+		let shifted = numbers.combined(self.constant, factor, amount);
+		if shifted.is_some() {
+			self.constant = shifted.unwrap();
+		} else {
+			self.fits = false;
+		}
 	}
 
-	mut method& add(factor: isize, coefficient: isize, atom: usize) {
+	mut method& add(numbers: &mut Numbers, factor: isize, coefficient: isize, atom: usize) {
 		let at = self.atoms.len;
 		while at > 0 && *self.atoms.try_index(at - 1).unwrap() > atom {
 			at -= 1;
@@ -35,14 +38,17 @@ impl Linear {
 			self.coefficients.insert(at, 0);
 			at += 1;
 		}
-		let total = Exact::combined(
+		let total = numbers.combined(
 			*self.coefficients.try_index(at - 1).unwrap(),
 			factor,
 			coefficient,
 		);
-		*self.coefficients.try_index(at - 1).unwrap() = total.value;
-		self.fits = self.fits && total.fits;
-		if total.value == 0 {
+		if total.is_none() {
+			self.fits = false;
+			return;
+		}
+		*self.coefficients.try_index(at - 1).unwrap() = total.unwrap();
+		if total.unwrap() == 0 {
 			self.atoms.remove(at - 1);
 			self.coefficients.remove(at - 1);
 		}
@@ -64,17 +70,33 @@ impl Linear {
 		divisor
 	}
 
-	mut method& tighten() {
-		if !self.fits {
+	method& whole() -> bool {
+		for i in 0..self.coefficients.len {
+			if self.coefficients[i] >= Numbers::BASE {
+				return false;
+			}
+		}
+		true
+	}
+
+	mut method& tighten(numbers: &mut Numbers, integral: bool) {
+		if !self.fits || !integral || !self.whole() {
 			return;
 		}
 		let divisor = self.divisor();
-		if divisor < 2 {
+		if divisor < 2 && self.constant < Numbers::BASE {
 			return;
 		}
-		for i in 0..self.coefficients.len {
-			self.coefficients[i] = self.coefficients[i] / divisor;
+		if divisor >= 2 {
+			for i in 0..self.coefficients.len {
+				self.coefficients[i] = self.coefficients[i] / divisor;
+			}
 		}
-		self.constant = self.constant / divisor + (self.constant % divisor > 0).into_isize();
+		let level = numbers.tightened(self.constant, divisor.max(1));
+		if level.is_some() {
+			self.constant = level.unwrap();
+		} else {
+			self.fits = false;
+		}
 	}
 }

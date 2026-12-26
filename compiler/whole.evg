@@ -1,0 +1,389 @@
+use integer::Integer128;
+
+type Whole = struct {
+	negative: bool;
+	digits: Vec(u32);
+};
+
+impl Whole {
+	fn zero() -> Self {
+		Self { negative: false, digits: Vec(u32)::new() }
+	}
+
+	fn unsigned(value: u64) -> Self {
+		let whole = Self::zero();
+		let rest = value;
+		while rest != 0 {
+			whole.digits.push(rest.into_u32_trunc());
+			rest = rest >> 32;
+		}
+		whole
+	}
+
+	fn signed(value: isize) -> Self {
+		let bits = value.into_u64_bits();
+		let zero: u64 = 0;
+		let whole = Self::unsigned(if value < 0 { zero - bits } else { bits });
+		whole.negative = value < 0;
+		whole
+	}
+
+	fn wide(value: Integer128) -> Self {
+		let magnitude = value.magnitude();
+		let whole = Self::unsigned(magnitude.low);
+		if magnitude.high != 0 {
+			while whole.digits.len < 2 {
+				whole.digits.push(0);
+			}
+			whole.digits.push(magnitude.high.into_u32_trunc());
+			if magnitude.high >> 32 != 0 {
+				whole.digits.push((magnitude.high >> 32).into_u32_trunc());
+			}
+		}
+		whole.negative = value.is_negative();
+		whole
+	}
+
+	fn power(bits: usize) -> Self {
+		Self::unsigned(1).shifted_left(bits)
+	}
+
+	method& copy() -> Self {
+		let digits = Vec(u32)::new();
+		digits.extend(&self.digits);
+		Self { negative: self.negative, digits: digits }
+	}
+
+	method& is_zero() -> bool {
+		self.digits.len == 0
+	}
+
+	method& is_one() -> bool {
+		!self.negative && self.digits.len == 1 && self.digits[0] == 1
+	}
+
+	method& sign() -> isize {
+		if self.digits.len == 0 {
+			0
+		} else if self.negative {
+			-1
+		} else {
+			1
+		}
+	}
+
+	method& digit(at: usize) -> u64 {
+		if at < self.digits.len { self.digits[at].into_u64() } else { 0 }
+	}
+
+	method& length() -> usize {
+		if self.digits.len == 0 {
+			return 0;
+		}
+		let top = self.digits.last().into_u64();
+		32 * self.digits.len + 32 - top.leading_zeros().into_usize()
+	}
+
+	method& trailing_zeros() -> usize {
+		for i in 0..self.digits.len {
+			if self.digits[i] != 0 {
+				return 32 * i + self.digits[i].into_u64().trailing_zeros().into_usize();
+			}
+		}
+		0
+	}
+
+	method& small() -> Option(isize) {
+		if self.digits.len > 2 {
+			return Option(isize)::None();
+		}
+		let magnitude = self.digit(0) | (self.digit(1) << 32);
+		if magnitude >= 1 << 62 {
+			return Option(isize)::None();
+		}
+		let value = magnitude.into_isize_bits();
+		Option(isize)::Some(if self.negative { -value } else { value })
+	}
+
+	method& magnitude_order(other: &Self) -> isize {
+		if self.digits.len != other.digits.len {
+			return if self.digits.len < other.digits.len { -1 } else { 1 };
+		}
+		let at = self.digits.len;
+		while at > 0 {
+			at -= 1;
+			let mine = self.digit(at);
+			let theirs = other.digit(at);
+			if mine != theirs {
+				return if mine < theirs { -1 } else { 1 };
+			}
+		}
+		0
+	}
+
+	method& order(other: &Self) -> isize {
+		if self.sign() != other.sign() {
+			return if self.sign() < other.sign() { -1 } else { 1 };
+		}
+		if self.negative { other.magnitude_order(self) } else { self.magnitude_order(other) }
+	}
+
+	method& negated() -> Self {
+		let whole = self.copy();
+		whole.negative = !self.negative && self.digits.len != 0;
+		whole
+	}
+
+	method& plus(other: &Self) -> Self {
+		if self.negative == other.negative {
+			return Self::trimmed(self.negative, Self::sum(self, other));
+		}
+		if self.magnitude_order(other) >= 0 {
+			Self::trimmed(self.negative, Self::difference(self, other))
+		} else {
+			Self::trimmed(other.negative, Self::difference(other, self))
+		}
+	}
+
+	method& minus(other: &Self) -> Self {
+		self.plus(&other.negated())
+	}
+
+	method& times(other: &Self) -> Self {
+		let digits = Vec(u32)::filled(0, self.digits.len + other.digits.len);
+		for i in 0..self.digits.len {
+			let carry: u64 = 0;
+			let mine = self.digits[i].into_u64();
+			for j in 0..other.digits.len {
+				let at = i + j;
+				let total = mine * other.digits[j].into_u64() + Self::digit_of(&digits, at) + carry;
+				*digits.try_index(at).unwrap() = total.into_u32_trunc();
+				carry = total >> 32;
+			}
+			let at = i + other.digits.len;
+			if at < digits.len {
+				digits[at] = carry.into_u32_trunc();
+			}
+		}
+		Self::trimmed(self.negative != other.negative, digits)
+	}
+
+	method& shifted_left(bits: usize) -> Self {
+		let words = bits / 32;
+		let rest = (bits % 32).into_u64();
+		let digits = Vec(u32)::filled(0, words);
+		let carry: u64 = 0;
+		for i in 0..self.digits.len {
+			let moved = (self.digits[i].into_u64() << rest) | carry;
+			digits.push(moved.into_u32_trunc());
+			carry = moved >> 32;
+		}
+		digits.push(carry.into_u32_trunc());
+		Self::trimmed(self.negative, digits)
+	}
+
+	method& shifted_right(bits: usize) -> Self {
+		let words = bits / 32;
+		let rest = (bits % 32).into_u64();
+		let digits = Vec(u32)::new();
+		for i in words..self.digits.len {
+			let low = self.digits[i].into_u64() >> rest;
+			let high: u64 = if rest == 0 {
+				0
+			} else {
+				(self.digit(i + 1) << (32 - rest)) & 0xFFFFFFFF
+			};
+			digits.push((low | high).into_u32_trunc());
+		}
+		Self::trimmed(self.negative, digits)
+	}
+
+	method& bit(at: usize) -> u64 {
+		(self.digit(at / 32) >> (at % 32).into_u64()) & 1
+	}
+
+	method& ceiling_by(divisor: isize) -> Self {
+		let whole = Self::signed(divisor);
+		let quotient = self.divided(&whole, false);
+		let rest = self.divided(&whole, true);
+		if rest.sign() * whole.sign() > 0 { quotient.plus(&Self::unsigned(1)) } else { quotient }
+	}
+
+	method& halved(divisor: u64, remainder: bool) -> Self {
+		if divisor == 0 {
+			return Self::zero();
+		}
+		let digits = Vec(u32)::filled(0, self.digits.len);
+		let rest: u64 = 0;
+		let at = self.digits.len;
+		while at > 0 {
+			at -= 1;
+			let current = (rest << 32) | self.digit(at);
+			*digits.try_index(at).unwrap() = (current / divisor).into_u32_trunc();
+			rest = current % divisor;
+		}
+		if remainder {
+			let left = Self::unsigned(rest);
+			left.negative = self.negative && rest != 0;
+			return left;
+		}
+		Self::trimmed(self.negative, digits)
+	}
+
+	method& divided(other: &Self, remainder: bool) -> Self {
+		let twos = other.trailing_zeros();
+		if !other.is_zero() && other.length() == twos + 1 {
+			let quotient = self.shifted_right(twos);
+			if remainder {
+				return self.minus(&quotient.shifted_left(twos));
+			}
+			return if other.negative { quotient.negated() } else { quotient };
+		}
+		if other.digits.len == 1 {
+			let short = self.halved(other.digit(0), remainder);
+			if !remainder && other.negative {
+				return short.negated();
+			}
+			return short;
+		}
+		let quotient = Vec(u32)::filled(0, self.digits.len);
+		let rest = Self::zero();
+		let divisor = other.copy();
+		divisor.negative = false;
+		let at = self.length();
+		while at > 0 {
+			at -= 1;
+			rest = rest.shifted_left(1);
+			if self.bit(at) == 1 {
+				rest = rest.plus(&Self::unsigned(1));
+			}
+			if !divisor.is_zero() && rest.magnitude_order(&divisor) >= 0 {
+				rest = rest.minus(&divisor);
+				let word = at / 32;
+				if word < quotient.len {
+					quotient[word] = quotient[word] | (1 << (at % 32).into_u64()).into_u32_trunc();
+				}
+			}
+		}
+		if remainder {
+			rest.negative = self.negative && !rest.is_zero();
+			return rest;
+		}
+		Self::trimmed(self.negative != other.negative, quotient)
+	}
+
+	method& common(other: &Self) -> Self {
+		if self.is_zero() {
+			return other.magnitude();
+		}
+		if other.is_zero() {
+			return self.magnitude();
+		}
+		let shift = self.trailing_zeros().min(other.trailing_zeros());
+		let a = self.magnitude().shifted_right(self.trailing_zeros());
+		let b = other.magnitude().shifted_right(other.trailing_zeros());
+		while !b.is_zero() {
+			if a.magnitude_order(&b) > 0 {
+				let kept = a;
+				a = b;
+				b = kept;
+			}
+			b = b.minus(&a);
+			if !b.is_zero() {
+				b = b.shifted_right(b.trailing_zeros());
+			}
+		}
+		a.shifted_left(shift)
+	}
+
+	method& magnitude() -> Self {
+		let whole = self.copy();
+		whole.negative = false;
+		whole
+	}
+
+	method& hash() -> usize {
+		let hash: usize = if self.negative { 0x51 } else { 0x17 };
+		for i in 0..self.digits.len {
+			hash = (hash ^ self.digits[i].into_usize()) * 0x9E3779B97F4A7C15;
+		}
+		hash
+	}
+
+	method& show() -> String {
+		let shown = String::new();
+		if self.is_zero() {
+			shown.push('0');
+			return shown;
+		}
+		let chunks = Vec(u64)::new();
+		let rest = self.magnitude();
+		let billion = Self::unsigned(1000000000);
+		while !rest.is_zero() {
+			let part = rest.divided(&billion, true);
+			chunks.push(part.digit(0));
+			rest = rest.divided(&billion, false);
+		}
+		if self.negative {
+			shown.push('-');
+		}
+		let at = chunks.len;
+		while at > 0 {
+			at -= 1;
+			let chunk = *chunks.try_index(at).unwrap();
+			let digits = if at + 1 == chunks.len { "{chunk}" } else { Self::padded(chunk) };
+			shown.push_str(digits.as_str());
+		}
+		shown
+	}
+
+	fn digit_of(digits: &Vec(u32), at: usize) -> u64 {
+		if at < digits.len { digits[at].into_u64() } else { 0 }
+	}
+
+	fn sum(a: &Self, b: &Self) -> Vec(u32) {
+		let digits = Vec(u32)::new();
+		let carry: u64 = 0;
+		for i in 0..a.digits.len.max(b.digits.len) {
+			let total = a.digit(i) + b.digit(i) + carry;
+			digits.push(total.into_u32_trunc());
+			carry = total >> 32;
+		}
+		digits.push(carry.into_u32_trunc());
+		digits
+	}
+
+	fn difference(a: &Self, b: &Self) -> Vec(u32) {
+		let digits = Vec(u32)::new();
+		let borrow: u64 = 0;
+		for i in 0..a.digits.len {
+			let taken = b.digit(i) + borrow;
+			let mine = a.digit(i);
+			if mine >= taken {
+				digits.push((mine - taken).into_u32_trunc());
+				borrow = 0;
+			} else {
+				digits.push((mine + (1 << 32) - taken).into_u32_trunc());
+				borrow = 1;
+			}
+		}
+		digits
+	}
+
+	fn trimmed(negative: bool, digits: Vec(u32)) -> Self {
+		while digits.len > 0 && *digits.last() == 0 {
+			digits.pop();
+		}
+		Self { negative: negative && digits.len != 0, digits: digits }
+	}
+
+	fn padded(chunk: u64) -> String {
+		let digits = "{chunk}";
+		let shown = String::new();
+		for i in digits.len()..9 {
+			shown.push('0');
+		}
+		shown.push_str(digits.as_str());
+		shown
+	}
+}

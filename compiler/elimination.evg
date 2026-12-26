@@ -1,5 +1,6 @@
 use postings::Postings;
 use linear::Linear;
+use numbers::Numbers;
 use row::Row;
 
 type Elimination = struct {
@@ -43,31 +44,33 @@ impl Elimination {
 		self.atoms.push(atom);
 	}
 
-	mut method& close(start: usize, constant: isize) {
+	mut method& close(start: usize, constant: isize, dense: bool) {
 		self.ending.add(*self.atoms.last(), self.rows.len);
-		self.rows.push(Row { start: start, end: self.atoms.len, constant: constant });
+		self.rows.push(Row { start: start, end: self.atoms.len, constant: constant, dense: dense });
 	}
 
-	mut method& refuted(descending: &Vec(usize)) -> bool {
+	mut method& refuted(numbers: &mut Numbers, descending: &Vec(usize)) -> bool {
 		self.derived = 0;
 		self.contradicted = false;
 		let next: usize = 0;
 		while next < descending.len && !self.contradicted && self.derived < DERIVED {
-			self.eliminate(descending[next]);
+			self.eliminate(numbers, descending[next]);
 			next += 1;
 		}
 		self.contradicted
 	}
 
-	mut method& eliminate(atom: usize) {
+	mut method& eliminate(numbers: &mut Numbers, atom: usize) {
 		self.uppers.clear();
 		self.lowers.clear();
 		let at = self.ending.first(atom);
 		while at != 0 {
 			let entry = *self.ending.entries.try_index(at).unwrap();
-			if *self.coefficients
-				.try_index(self.rows.try_index(entry.item).unwrap().end - 1)
-				.unwrap()
+			if numbers.sign(
+				*self.coefficients
+					.try_index(self.rows.try_index(entry.item).unwrap().end - 1)
+					.unwrap()
+			)
 				> 0
 			{
 				self.uppers.push(entry.item);
@@ -76,7 +79,7 @@ impl Elimination {
 			}
 			at = entry.next;
 		}
-		let defined = self.defined();
+		let defined = self.defined(numbers);
 		for i in 0..self.uppers.len {
 			for j in 0..self.lowers.len {
 				if !self.contradicted
@@ -84,6 +87,7 @@ impl Elimination {
 					&& (!defined || (i == 0) != (j == 0))
 				{
 					self.combine(
+						numbers,
 						*self.rows.try_index(*self.uppers.try_index(i).unwrap()).unwrap(),
 						*self.rows.try_index(*self.lowers.try_index(j).unwrap()).unwrap(),
 					);
@@ -92,10 +96,11 @@ impl Elimination {
 		}
 	}
 
-	mut method& defined() -> bool {
+	mut method& defined(numbers: &mut Numbers) -> bool {
 		for i in 0..self.uppers.len {
 			for j in 0..self.lowers.len {
 				if self.opposite(
+					numbers,
 					*self.rows.try_index(*self.uppers.try_index(i).unwrap()).unwrap(),
 					*self.rows.try_index(*self.lowers.try_index(j).unwrap()).unwrap(),
 				) {
@@ -108,18 +113,20 @@ impl Elimination {
 		false
 	}
 
-	method& opposite(upper: Row, lower: Row) -> bool {
+	mut method& opposite(numbers: &mut Numbers, upper: Row, lower: Row) -> bool {
 		if upper.end - upper.start != lower.end - lower.start
-			|| upper.constant + lower.constant != 0
+			|| !cancels(numbers, upper.constant, lower.constant)
 		{
 			return false;
 		}
 		for i in 0..upper.end - upper.start {
 			if *self.atoms.try_index(upper.start + i).unwrap()
 				!= *self.atoms.try_index(lower.start + i).unwrap()
-				|| *self.coefficients.try_index(upper.start + i).unwrap()
-					+ *self.coefficients.try_index(lower.start + i).unwrap()
-					!= 0
+				|| !cancels(
+					numbers,
+					*self.coefficients.try_index(upper.start + i).unwrap(),
+					*self.coefficients.try_index(lower.start + i).unwrap(),
+				)
 			{
 				return false;
 			}
@@ -127,20 +134,25 @@ impl Elimination {
 		true
 	}
 
-	mut method& combine(upper: Row, lower: Row) {
+	mut method& combine(numbers: &mut Numbers, upper: Row, lower: Row) {
 		self.sum.clear();
-		self.weigh(upper, -*self.coefficients.try_index(lower.end - 1).unwrap());
-		self.weigh(lower, *self.coefficients.try_index(upper.end - 1).unwrap());
-		self.sum.tighten();
+		let lowest = numbers.combined(0, -1, *self.coefficients.try_index(lower.end - 1).unwrap());
+		if lowest.is_none() {
+			return;
+		}
+		self.weigh(numbers, upper, lowest.unwrap());
+		self.weigh(numbers, lower, *self.coefficients.try_index(upper.end - 1).unwrap());
+		let dense = upper.dense || lower.dense;
+		self.sum.tighten(numbers, !dense);
 		self.derived += 1;
 		if !self.sum.fits {
 			return;
 		}
 		if self.sum.atoms.len == 0 {
-			self.contradicted = self.sum.constant > 0;
+			self.contradicted = numbers.sign(self.sum.constant) > 0;
 			return;
 		}
-		if self.repeated() {
+		if self.repeated(numbers) {
 			return;
 		}
 		let start = self.atoms.len;
@@ -150,14 +162,14 @@ impl Elimination {
 				*self.sum.atoms.try_index(i).unwrap(),
 			);
 		}
-		self.close(start, self.sum.constant);
+		self.close(start, self.sum.constant, dense);
 	}
 
-	method& repeated() -> bool {
+	method& repeated(numbers: &Numbers) -> bool {
 		let at = self.ending.first(*self.sum.atoms.last());
 		while at != 0 {
 			let entry = *self.ending.entries.try_index(at).unwrap();
-			if self.implied(*self.rows.try_index(entry.item).unwrap()) {
+			if self.implied(numbers, *self.rows.try_index(entry.item).unwrap()) {
 				return true;
 			}
 			at = entry.next;
@@ -165,14 +177,18 @@ impl Elimination {
 		false
 	}
 
-	method& implied(by: Row) -> bool {
-		if by.end - by.start != self.sum.atoms.len || by.constant < self.sum.constant {
+	method& implied(numbers: &Numbers, by: Row) -> bool {
+		if by.end - by.start != self.sum.atoms.len
+			|| !numbers.at_least(by.constant, self.sum.constant)
+		{
 			return false;
 		}
 		for i in 0..self.sum.atoms.len {
 			if *self.atoms.try_index(by.start + i).unwrap() != self.sum.atoms[i]
-				|| *self.coefficients.try_index(by.start + i).unwrap()
-					!= *self.sum.coefficients.try_index(i).unwrap()
+				|| !numbers.same(
+					*self.coefficients.try_index(by.start + i).unwrap(),
+					*self.sum.coefficients.try_index(i).unwrap(),
+				)
 			{
 				return false;
 			}
@@ -180,14 +196,23 @@ impl Elimination {
 		true
 	}
 
-	mut method& weigh(row: Row, factor: isize) {
-		self.sum.shift(factor, row.constant);
+	mut method& weigh(numbers: &mut Numbers, row: Row, factor: isize) {
+		self.sum.shift(numbers, factor, row.constant);
 		for i in row.start..row.end - 1 {
 			self.sum.add(
+				numbers,
 				factor,
 				*self.coefficients.try_index(i).unwrap(),
 				*self.atoms.try_index(i).unwrap(),
 			);
 		}
 	}
+}
+
+fn cancels(numbers: &mut Numbers, left: isize, right: isize) -> bool {
+	if left < Numbers::BASE && right < Numbers::BASE {
+		return left + right == 0;
+	}
+	let total = numbers.combined(left, 1, right);
+	total.is_some() && total.unwrap() == 0
 }

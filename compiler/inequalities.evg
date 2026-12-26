@@ -1,7 +1,7 @@
 use answer::Answer;
 use bound::Bound;
 use elimination::Elimination;
-use exact::Exact;
+use numbers::Numbers;
 use postings::Postings;
 use terms::Terms;
 
@@ -37,8 +37,10 @@ impl Inequalities {
 		}
 	}
 
-	method& covers(part: usize, offset: isize) -> bool {
-		part < self.bounds.len && self.bounds[part].known && self.bounds[part].offset >= offset
+	method& covers(numbers: &Numbers, part: usize, offset: isize) -> bool {
+		part < self.bounds.len
+			&& self.bounds[part].known
+			&& numbers.at_least(self.bounds[part].offset, offset)
 	}
 
 	mut method& bound(terms: &Terms, part: usize, offset: isize) {
@@ -46,7 +48,7 @@ impl Inequalities {
 			self.bounds.push(Bound { part: self.bounds.len, offset: 0, known: false });
 		}
 		let old = self.bounds[part];
-		if old.known && old.offset >= offset {
+		if old.known && terms.numbers.at_least(old.offset, offset) {
 			return;
 		}
 		self.trail.push(old);
@@ -98,19 +100,30 @@ impl Inequalities {
 		unseen
 	}
 
-	mut method& take(terms: &Terms, part: usize, sign: isize, constant: isize) {
+	mut method& take(terms: &mut Terms, part: usize, sign: isize, constant: isize) {
 		let start = self.elimination.atoms.len;
 		for i in 0..terms.all.try_index(part).unwrap().count {
 			let atom = terms.child(part, i);
 			if self.unseen(atom) {
 				self.frontier.push(atom);
 			}
-			self.elimination.term(sign * terms.factor(part, i), atom);
+			let factor = terms.factor(part, i);
+			let weight = if sign == 1 {
+				Option(isize)::Some(factor)
+			} else {
+				terms.numbers.combined(0, -1, factor)
+			};
+			if weight.is_none() {
+				self.elimination.atoms.truncate(start);
+				self.elimination.coefficients.truncate(start);
+				return;
+			}
+			self.elimination.term(weight.unwrap(), atom);
 		}
-		self.elimination.close(start, constant);
+		self.elimination.close(start, constant, terms.all.try_index(part).unwrap().dense);
 	}
 
-	mut method& gather(terms: &Terms, atom: usize) {
+	mut method& gather(terms: &mut Terms, atom: usize) {
 		let at = self.mentions.first(atom);
 		let taken: usize = 0;
 		while at != 0 && taken < NEWEST && self.elimination.rows.len < GATHERED {
@@ -123,13 +136,9 @@ impl Inequalities {
 		}
 	}
 
-	mut method& entails(terms: &Terms, part: usize, offset: isize) -> bool {
-		let opposite = Exact::combined(1, -1, offset);
-		if self.covers(part, offset) {
+	mut method& entails(terms: &mut Terms, part: usize, offset: isize) -> bool {
+		if self.covers(&terms.numbers, part, offset) {
 			return true;
-		}
-		if !opposite.fits {
-			return false;
 		}
 		while self.answers.len <= part {
 			self.answers.push(Answer { version: 0, offset: 0, entailed: false });
@@ -138,17 +147,26 @@ impl Inequalities {
 		if last.version == self.version && last.offset == offset {
 			return last.entailed;
 		}
+		let mark = terms.numbers.mark();
+		let dense = terms.all.try_index(part).unwrap().dense;
+		let start: isize = if dense { Numbers::EPSILON } else { 1 };
+		let opposite = terms.numbers.combined(start, -1, offset);
+		if opposite.is_none() {
+			terms.numbers.release(mark);
+			return false;
+		}
 		self.stamp += 1;
 		self.frontier.clear();
 		self.elimination.clear();
-		self.take(terms, part, -1, opposite.value);
+		self.take(terms, part, -1, opposite.unwrap());
 		let visited: usize = 0;
 		while visited < self.frontier.len {
 			self.gather(terms, self.frontier[visited]);
 			visited += 1;
 		}
 		self.frontier.sort_descending();
-		let entailed = self.elimination.refuted(&self.frontier);
+		let entailed = self.elimination.refuted(&mut terms.numbers, &self.frontier);
+		terms.numbers.release(mark);
 		*self.answers.try_index(part).unwrap() = Answer {
 			version: self.version,
 			offset: offset,

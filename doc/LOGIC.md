@@ -233,8 +233,8 @@ still an unspecified value in a proposition, like an index past the end.
 
 ### 3. Integer arithmetic
 
-The solver handles statements built from integers, `+`, `-`, `<`, `<=`,
-`==`, and multiplication **by a constant**. There is no `by {omega}` to
+The solver handles statements built from integers, `+`, `-`, `*`, `<`, `<=`
+and `==`. There is no `by {omega}` to
 write: it is always on, and bounded, so on a large enough problem it gives
 up rather than search. Two opposite bounds (`a <= b` and `b <= a`) make
 `a == b`, which is how `at == text.len` is known after a loop.
@@ -249,9 +249,19 @@ whether any integer point is left on the right side of all the lines. None
 left is a contradiction. It knows integers have gaps, so `2 * x == 1` is
 false for it, and `x < y` is the same as `x + 1 <= y`.
 
+Products are multiplied out: `(a + b) * (a + b)` is the same term as
+`a * a + 2 * a * b + b * b`, each product of unknowns (a monomial) one more
+unknown to the linear part. A product whose result would hold a monomial of
+more than four factors, or that multiplies more than 64 pairs of terms
+(`DEGREE`, `SPREAD` in `compiler/terms.evg`), stays one opaque number, as
+every product was before. A square `p * p` is known `>= 0`, two factors
+`>= 0` give a product `>= 0`, and for rationals a factor `== 0` gives a
+product `== 0`. Nothing else multiplies a fact: from `q == 0` to `a * q ==
+0` is that last rule, which is what a proof by "multiply both sides" needs
+to be written as (`tests/sphere_lemmas.evg`).
+
 What it cannot do:
 
-- `x * y` with two unknowns. It treats the product as one opaque number.
 - `&`, `|`, `^`. Opaque, except that the result is in range. Shifts by a
   constant are fine: they are multiplication or division by a constant.
 
@@ -264,8 +274,10 @@ ensures (T::MIN <= a + b && a + b <= T::MAX) => result == a + b
 
 So you get the sum only once the solver knows it fits. If it might not fit,
 `result` is just some `usize`, and any fact that needed the sum fails. Inside
-a proposition all arithmetic is exact integer math: a step whose numbers pass
-the solver's 63 bits is left out, so it proves less, never something false. When a proof fails and
+a proposition all arithmetic is exact integer math. The solver's numbers are
+exact rationals: below 2^62 a machine word, past it a fraction of two big
+integers (`compiler/numbers.evg`); a step whose numbers pass 4096 bits is left
+out, so it proves less, never something false. When a proof fails and
 would succeed were such a sum known to fit, the error names it: ``the operation at
 …:4:10 may not fit in `usize`, and then nothing is known of its result``. So
 `if x + 2 > len { return false; }` does not give `ensures result => x + 2 <=
@@ -1052,10 +1064,17 @@ written `a <= b && b <= a`, and that is what the `==` of code that runs is
 known to compute; so `x == x` in code is not known true, and `a == b` in a
 proposition gives no order (both may be NaN).
 
-The solver gives each float an integer `rank` (its bits as sign and magnitude,
-both zeros at 0, every NaN above the infinity); `a < b` is `rank(a) < rank(b)
-&& rank(b) <= rank(infinity)`. It knows no float arithmetic beyond what the
-machine's ops promise (below): two literals are not compared.
+`x as Rational` is the exact number a float stands for: every finite float is
+a fraction, `0.1` is `3602879701896397 / 2^55`. In a proposition a `Rational`
+takes `+`, `-`, `*`, a unary `-`, and comparisons, with an `Integer` (a
+literal) or a literal with a fraction (`0.1` there is exactly one tenth);
+a machine number joins it as `n as Rational`. The solver orders floats by
+that value: `a < b` is `a as Rational < b as Rational && b as Rational <=
+inf`, where an infinity counts as `±2^1024` (`±2^128` for `f32`) and every NaN
+as `2^1025` (`2^129`), so `x as Rational` held between two finite numbers
+says `x` is a finite number. Two literals compare exactly. Between unknown
+rationals `<` is strict: `x < 1` does not give `x <= 0.5`.
+`tests/rational_values.evg`, `tests/sphere_lemmas.evg`.
 
 An op that says `corners:` in the machine file carries bounds. Where each
 operand is known between two finite literals (or, for an integer, inside its

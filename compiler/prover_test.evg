@@ -1,3 +1,4 @@
+use integer::Integer128;
 use elimination::Elimination;
 use prover::Prover;
 use std::env::argument;
@@ -984,6 +985,41 @@ fn quantified_outside_its_guard() -> bool {
 		&& prover.prove(prover.at_most(inside, nine))
 }
 
+fn dense_is_not_integral() -> bool {
+	let prover = Prover::new();
+	let x = prover.rational("x");
+	let y = prover.fresh("y");
+	prover.assume(prover.less(x, prover.number(1)));
+	prover.assume(prover.less(y, prover.number(1)));
+	prover.prove(prover.at_most(y, prover.number(0)))
+		&& !prover.prove(prover.at_most(x, prover.number(0)))
+		&& prover.prove(prover.less(x, prover.number(2)))
+}
+
+fn wide_constants_compare() -> bool {
+	let prover = Prover::new();
+	let x = prover.fresh("x");
+	let huge = prover.exact(prover.terms.numbers.integer(Integer128::from(1) << 100).unwrap());
+	let larger = prover.exact(prover.terms.numbers.integer(Integer128::from(3) << 100).unwrap());
+	prover.assume(prover.at_most(x, huge));
+	prover.prove(prover.less(x, larger))
+		&& !prover.prove(prover.less(larger, x))
+		&& !prover.prove(prover.less(x, huge))
+}
+
+fn products_multiply_out() -> bool {
+	let prover = Prover::new();
+	let a = prover.fresh("a");
+	let b = prover.fresh("b");
+	let sum = prover.sum(a, b);
+	let square = prover.product(sum, sum);
+	let expanded = prover.sum(
+		prover.sum(prover.product(a, a), prover.product(b, b)),
+		prover.product(prover.number(2), prover.product(a, b)),
+	);
+	square == expanded
+}
+
 fn main() {
 	if argument(3).is_some() {
 		timing(
@@ -995,6 +1031,9 @@ fn main() {
 	}
 	let failures: usize = 0;
 	failures += check(lookup(), "lookup");
+	failures += check(dense_is_not_integral(), "x < 1 over the rationals does not give x <= 0");
+	failures += check(wide_constants_compare(), "constants past 2^62 compare exactly");
+	failures += check(products_multiply_out(), "(a + b) * (a + b) is a*a + 2*a*b + b*b");
 	failures += check(transitivity(), "transitivity: a < b, b < c |- a < c");
 	failures += check(index_in_bounds(), "i < n, n <= len |- i < len");
 	failures += check(successor_in_bounds(), "i < len |- i + 1 <= len");

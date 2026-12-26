@@ -2,6 +2,7 @@ use folds::folder;
 use inst::Inst;
 use inst::little_endian;
 use integer::Integer128;
+use fraction::Fraction;
 use interval::Interval;
 use operator::LE;
 use value::Value;
@@ -73,9 +74,6 @@ fn cornered(verifier: &mut Verifier, inst: Inst) -> Option(Interval) {
 			high = found.unwrap();
 		}
 	}
-	if known && !low.magnitude().fits(62) {
-		return Option(Interval)::None();
-	}
 	Option(Interval)::Some(Interval { low: low, high: high })
 }
 
@@ -93,39 +91,64 @@ fn bounded(verifier: &mut Verifier, inst: Inst, reach: Interval) {
 }
 
 fn finite(verifier: &mut Verifier, value: usize, ty: usize) -> Option(Interval) {
-	let top = Integer128::from(infinity(verifier.extent(ty)));
-	let reach = reached(verifier, verifier.ranked(value), Interval { low: top.neg(), high: top });
-	if !(top.neg() < reach.low) || !(reach.high < top) {
+	let size = verifier.extent(ty);
+	let atom = verifier.ranked(value);
+	let below = extreme(verifier, atom, -1);
+	let above = extreme(verifier, atom, 1);
+	if below.is_none() || above.is_none() {
 		return Option(Interval)::None();
 	}
-	Option(Interval)::Some(reach)
+	let low = below.unwrap();
+	let high = above.unwrap();
+	let edge = Fraction::float(infinity(size), size);
+	if edge.negated().order(&low) >= 0 || high.order(&edge) >= 0 {
+		return Option(Interval)::None();
+	}
+	let bottom = ranked(low.float_bits(size, false), size);
+	let top = ranked(high.float_bits(size, true), size);
+	if bottom.is_none() || top.is_none() {
+		return Option(Interval)::None();
+	}
+	Option(Interval)::Some(Interval { low: bottom.unwrap(), high: top.unwrap() })
 }
 
 fn counted(verifier: &mut Verifier, value: usize, ty: usize) -> Option(Interval) {
 	let low = verifier.lowering.evaluator.type_member(ty, "MIN", 0).unwrap().number();
 	let high = verifier.lowering.evaluator.type_member(ty, "MAX", 0).unwrap().number();
-	Option(Interval)::Some(reached(verifier, value, Interval { low: low, high: high }))
+	let below = extreme(verifier, value, -1);
+	let above = extreme(verifier, value, 1);
+	if below.is_some() {
+		let level = Fraction::whole(below.unwrap().ceiling()).narrow();
+		if level.is_some() && low < level.unwrap() {
+			low = level.unwrap();
+		}
+	}
+	if above.is_some() {
+		let level = Fraction::whole(above.unwrap().floor()).narrow();
+		if level.is_some() && level.unwrap() < high {
+			high = level.unwrap();
+		}
+	}
+	Option(Interval)::Some(Interval { low: low, high: high })
 }
 
-fn reached(verifier: &mut Verifier, atom: usize, start: Interval) -> Interval {
-	let known = rank_level(verifier, atom);
+fn extreme(verifier: &mut Verifier, atom: usize, sign: isize) -> Option(Fraction) {
+	let known = verifier.prover.level(atom);
 	if known.is_some() {
-		return Interval { low: known.unwrap(), high: known.unwrap() };
+		return Option(Fraction)::Some(verifier.prover.terms.numbers.fraction(known.unwrap()));
 	}
-	let low = start.low;
-	let high = start.high;
+	let best = Option(Fraction)::None();
 	let member = atom;
 	while member < verifier.prover.classes.members.len {
 		let at = verifier.prover.inequalities.mentions.first(member);
 		while at != 0 {
 			let entry = *verifier.prover.inequalities.mentions.entries.try_index(at).unwrap();
-			let above = limit(verifier, entry.item, member, 1);
-			if above.is_some() && above.unwrap() < high {
-				high = above.unwrap();
-			}
-			let below = limit(verifier, entry.item, member, -1);
-			if below.is_some() && low < below.unwrap() {
-				low = below.unwrap();
+			let found = limit(verifier, entry.item, member, sign);
+			if found.is_some() {
+				let candidate = found.unwrap();
+				if best is None || sign * candidate.order(best.get()) < 0 {
+					best = Option(Fraction)::Some(candidate);
+				}
 			}
 			at = entry.next;
 		}
@@ -134,53 +157,34 @@ fn reached(verifier: &mut Verifier, atom: usize, start: Interval) -> Interval {
 			break;
 		}
 	}
-	Interval { low: low, high: high }
+	best
 }
 
-fn limit(verifier: &mut Verifier, part: usize, member: usize, sign: isize) -> Option(Integer128) {
+fn limit(verifier: &mut Verifier, part: usize, member: usize, sign: isize) -> Option(Fraction) {
 	if part >= verifier.prover.inequalities.bounds.len
 		|| !verifier.prover.inequalities.bounds[part].known
 	{
-		return Option(Integer128)::None();
+		return Option(Fraction)::None();
 	}
-	let rest = Integer128::signed(verifier.prover.inequalities.bounds[part].offset);
+	let numbers = &verifier.prover.terms.numbers;
+	let rest = numbers.fraction(verifier.prover.inequalities.bounds[part].offset);
 	let found = false;
 	for i in 0..verifier.prover.terms.all.try_index(part).unwrap().count {
 		let atom = verifier.prover.terms.child(part, i);
 		let factor = verifier.prover.terms.factor(part, i);
-		let known = rank_level(verifier, atom);
+		let known = verifier.prover.level(atom);
 		if atom == member && factor == sign && !found {
 			found = true;
 		} else if known.is_some() {
-			rest = rest + Integer128::signed(factor) * known.unwrap();
+			rest = rest.plus(&numbers.fraction(factor).scaled(&numbers.fraction(known.unwrap())));
 		} else {
-			return Option(Integer128)::None();
+			return Option(Fraction)::None();
 		}
 	}
 	if !found {
-		return Option(Integer128)::None();
+		return Option(Fraction)::None();
 	}
-	Option(Integer128)::Some(if sign == 1 { rest.neg() } else { rest })
-}
-
-fn rank_level(verifier: &Verifier, atom: usize) -> Option(Integer128) {
-	let known = verifier.prover.constant(atom);
-	if known.is_some() {
-		return Option(Integer128)::Some(Integer128::signed(known.unwrap()));
-	}
-	let member = atom;
-	while member < verifier.prover.classes.members.len {
-		for i in 0..verifier.giants.len {
-			if verifier.giants[i].term == member {
-				return Option(Integer128)::Some(verifier.giants[i].value);
-			}
-		}
-		member = verifier.prover.classes.members[member].next;
-		if member == atom {
-			break;
-		}
-	}
-	Option(Integer128)::None()
+	Option(Fraction)::Some(if sign == 1 { rest.negated() } else { rest })
 }
 
 fn allowed(reach: Interval, domain: usize) -> bool {
