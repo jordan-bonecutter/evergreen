@@ -1,0 +1,96 @@
+use std::math::big::limbs::LIMB_MASK;
+use std::math::big::limbs::add_in;
+use std::math::big::limbs::less;
+use std::math::big::limbs::shift_left_in;
+use std::math::big::limbs::sub_in;
+
+/// The 32-bit `-1 / odd` modulo `2^32`, the Montgomery factor of a modulus whose lowest limb is `odd`.
+fn negated_inverse(odd: u64) -> u64 {
+	let inverse: u64 = 1;
+	for step in 0..5 {
+		inverse = (inverse * (2 - odd * inverse)) & LIMB_MASK;
+	}
+	(0 - inverse) & LIMB_MASK
+}
+
+/// Takes the `count` limbs of `modulus` from `value` with `top` above it once when that leaves no borrow.
+fn reduce_in(
+	value: &mut array_head(u64, n: ideal count),
+	top: u64,
+	modulus: &array_head(u64, n: ideal count),
+	count: usize,
+) {
+	if top != 0 || !less(value, modulus, count) {
+		sub_in(value, modulus, count, count);
+	}
+}
+
+/// Doubles `value` below `modulus`, both of `count` limbs.
+fn double_in(
+	value: &mut array_head(u64, n: ideal count),
+	modulus: &array_head(u64, n: ideal count),
+	count: usize,
+) {
+	let top = shift_left_in(value, count, 1);
+	reduce_in(value, top, modulus, count);
+}
+
+/// Adds `b` into `to`, both below `modulus` and all of `count` limbs.
+fn modular_add_in(
+	to: &mut array_head(u64, n: ideal count),
+	b: &array_head(u64, n: ideal count),
+	modulus: &array_head(u64, n: ideal count),
+	count: usize,
+) {
+	let top = add_in(to, b, count, count);
+	reduce_in(to, top, modulus, count);
+}
+
+/// Subtracts `b` from `to`, both below `modulus` and all of `count` limbs.
+fn modular_sub_in(
+	to: &mut array_head(u64, n: ideal count),
+	b: &array_head(u64, n: ideal count),
+	modulus: &array_head(u64, n: ideal count),
+	count: usize,
+) {
+	if sub_in(to, b, count, count) != 0 {
+		add_in(to, modulus, count, count);
+	}
+}
+
+/// Writes the Montgomery product `a * b / 2^(32 * count)` below `modulus` into `to` for an odd `modulus`, all of `count` limbs.
+fn montgomery_into(
+	to: &mut array_head(u64, n: ideal count),
+	a: &array_head(u64, n: ideal count),
+	b: &array_head(u64, n: ideal count),
+	modulus: &array_head(u64, n: ideal count),
+	count: usize,
+) where 1 <= count {
+	let inverse = negated_inverse(modulus[0]);
+	for at in 0..count {
+		to[at] = 0;
+	}
+	let high: u64 = 0;
+	for i in 0..count {
+		let factor = b[i];
+		let carry: u64 = 0;
+		for j in 0..count {
+			let total = to[j] + a[j] * factor + carry;
+			to[j] = total & LIMB_MASK;
+			carry = total >> 32;
+		}
+		let top = high + carry;
+		let higher = top >> 32;
+		let reducer = (to[0] * inverse) & LIMB_MASK;
+		carry = (to[0] + reducer * modulus[0]) >> 32;
+		for j in 1..count {
+			let total = to[j] + reducer * modulus[j] + carry;
+			to[j - 1] = total & LIMB_MASK;
+			carry = total >> 32;
+		}
+		let shifted = (top & LIMB_MASK) + carry;
+		to[count - 1] = shifted & LIMB_MASK;
+		high = higher + (shifted >> 32);
+	}
+	reduce_in(to, high, modulus, count);
+}

@@ -1,33 +1,180 @@
 const LIMBS = 128;
 const LIMB_MASK: u64 = 0xffffffff;
 
-fn limbs_of(bytes: str) -> array(u64, LIMBS) {
-	let limbs: array(u64, LIMBS) = [0; LIMBS];
+/// Writes the big-endian `bytes` into the `count` 32-bit limbs at `to`, least significant first, dropping what does not fit.
+fn read_big_endian(to: &mut array_head(u64, n: ideal count), count: usize, bytes: str) {
+	for at in 0..count {
+		to[at] = 0;
+	}
 	for at in 0..bytes.len {
 		let place = bytes.len - 1 - at;
 		let limb = place / 4;
-		if limb < LIMBS {
-			limbs[limb] = limbs[limb] | (bytes.data[at].into_u64() << (8 * (place % 4)).into_u64());
+		if limb < count {
+			to[limb] = to[limb] | (bytes.data[at].into_u64() << (8 * (place % 4)).into_u64());
 		}
 	}
-	limbs
 }
 
-fn to_big_endian(limbs: &array(u64, LIMBS), length: usize) -> String {
+/// The low `length` bytes of the `count` limbs at `limbs`, big-endian.
+fn written_big_endian(
+	limbs: &array_head(u64, n: ideal count),
+	count: usize,
+	length: usize,
+) -> String {
 	let bytes = String::new();
 	for at in 0..length {
 		let place = length - 1 - at;
 		let limb = place / 4;
-		let byte = if limb < LIMBS { limbs[limb] >> (8 * (place % 4)).into_u64() } else { 0 };
+		let byte = if limb < count { limbs[limb] >> (8 * (place % 4)).into_u64() } else { 0 };
 		bytes.push(byte.into_u8_trunc());
 	}
 	bytes
 }
 
-fn all_zero(value: &array(u64, LIMBS)) -> bool {
+/// Whether every one of the `count` limbs at `value` is zero.
+fn is_zero(value: &array_head(u64, n: ideal count), count: usize) -> bool {
 	let any: u64 = 0;
-	for at in 0..LIMBS {
+	for at in 0..count {
 		any = any | value[at];
 	}
 	any == 0
+}
+
+/// Whether the `count` limbs at `a` are a smaller number than the `count` at `b`.
+fn less(
+	a: &array_head(u64, n: ideal count),
+	b: &array_head(u64, n: ideal count),
+	count: usize,
+) -> bool {
+	let borrow: u64 = 0;
+	for at in 0..count {
+		borrow = (a[at] - b[at] - borrow) >> 63;
+	}
+	borrow == 1
+}
+
+/// Whether the `count` limbs at `a` and at `b` are the same number.
+fn equal(
+	a: &array_head(u64, n: ideal count),
+	b: &array_head(u64, n: ideal count),
+	count: usize,
+) -> bool {
+	let differ: u64 = 0;
+	for at in 0..count {
+		differ = differ | (a[at] ^ b[at]);
+	}
+	differ == 0
+}
+
+/// Adds the `len` limbs at `from` into the `count` at `to` and returns the carry out of the top.
+fn add_in(
+	to: &mut array_head(u64, n: ideal count),
+	from: &array_head(u64, n: ideal len),
+	count: usize,
+	len: usize,
+) -> u64 where len <= count {
+	let carry: u64 = 0;
+	for at in 0..len {
+		let total = to[at] + from[at] + carry;
+		to[at] = total & LIMB_MASK;
+		carry = total >> 32;
+	}
+	let at = len;
+	while carry != 0 && at < count {
+		let total = to[at] + carry;
+		to[at] = total & LIMB_MASK;
+		carry = total >> 32;
+		at += 1;
+	}
+	carry
+}
+
+/// Subtracts the `len` limbs at `from` from the `count` at `to` and returns the borrow out of the top.
+fn sub_in(
+	to: &mut array_head(u64, n: ideal count),
+	from: &array_head(u64, n: ideal len),
+	count: usize,
+	len: usize,
+) -> u64 where len <= count {
+	let borrow: u64 = 0;
+	for at in 0..len {
+		let total = to[at] - from[at] - borrow;
+		to[at] = total & LIMB_MASK;
+		borrow = total >> 63;
+	}
+	let at = len;
+	while borrow != 0 && at < count {
+		let total = to[at] - borrow;
+		to[at] = total & LIMB_MASK;
+		borrow = total >> 63;
+		at += 1;
+	}
+	borrow
+}
+
+/// Writes the product of the `a_len` limbs at `a` and the `b_len` at `b` into the `total` at `to`.
+fn multiply_into(
+	to: &mut array_head(u64, n: ideal total),
+	a: &array_head(u64, n: ideal a_len),
+	b: &array_head(u64, n: ideal b_len),
+	total: usize,
+	a_len: usize,
+	b_len: usize,
+) where a_len + b_len <= total {
+	for at in 0..total {
+		to[at] = 0;
+	}
+	for i in 0..b_len {
+		let factor = b[i];
+		let carry: u64 = 0;
+		for j in 0..a_len {
+			let sum = to[i + j] + a[j] * factor + carry;
+			to[i + j] = sum & LIMB_MASK;
+			carry = sum >> 32;
+		}
+		to[i + a_len] = carry;
+	}
+}
+
+/// Shifts the `count` limbs at `to` left by `bits` below 32 and returns what leaves the top.
+fn shift_left_in(to: &mut array_head(u64, n: ideal count), count: usize, bits: u64) -> u64
+	where bits < 32
+{
+	let carry: u64 = 0;
+	for at in 0..count {
+		let total = (to[at] << bits) | carry;
+		to[at] = total & LIMB_MASK;
+		carry = total >> 32;
+	}
+	carry
+}
+
+/// Shifts the `count` limbs at `to` right by `bits` below 32, filling the top with zeros.
+fn shift_right_in(to: &mut array_head(u64, n: ideal count), count: usize, bits: u64)
+	where bits < 32
+{
+	let carry: u64 = 0;
+	for step in 0..count {
+		let at = count - 1 - step;
+		let limb = to[at];
+		to[at] = (limb >> bits) | carry;
+		carry = (limb << (32 - bits)) & LIMB_MASK;
+	}
+}
+
+/// The big-endian `bytes` as `LIMBS` limbs.
+fn limbs_of(bytes: str) -> array(u64, LIMBS) {
+	let limbs: array(u64, LIMBS) = [0; LIMBS];
+	read_big_endian(&mut limbs[0..LIMBS], LIMBS, bytes);
+	limbs
+}
+
+/// The low `length` bytes of `limbs`, big-endian.
+fn to_big_endian(limbs: &array(u64, LIMBS), length: usize) -> String {
+	written_big_endian(&limbs[0..LIMBS], LIMBS, length)
+}
+
+/// Whether every limb of `value` is zero.
+fn all_zero(value: &array(u64, LIMBS)) -> bool {
+	is_zero(&value[0..LIMBS], LIMBS)
 }
