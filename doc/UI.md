@@ -137,7 +137,7 @@ is compiled with `instantiateStreaming`, falling back to `instantiate`.
 | `Node<M>` | |
 |---|---|
 | `row(line, children)`, `column(line, children)`, `stack(place, children)` | a container; see Elements |
-| `text(text, style)`, `icon(icon, size, colour)`, `picture(picture, fit)`, `live(live, fit)` | a leaf; `live` draws a picture Android keeps changing, see Live pictures |
+| `text(text, style)`, `icon(icon, size, colour)`, `picture(picture, fit)`, `live(live, fit)`, `frames(feed, fit)` | a leaf; `live` draws a picture Android keeps changing, see Live pictures; `frames` the newest frame the app showed, see Streamed frames |
 | `empty()` | an empty stack: nothing drawn, no size of its own, for a spacer (`.width(8.0)`, `.grow()`) or a box that is only its background |
 | `.margin(edges)`, `.width(units)`, `.height(units)`, `.grow()`, `.background(paint)`, `.rounded(paint, radius)`, `.clip()`, `.clip_rounded(radius)`, `.offset(x, y)`, `.opacity(o)`, `.mask(mask)`, `.fade(edges)` | a new element around this one; see Elements and Masks |
 | `.masked_by(node)` | this node with its alpha multiplied by what `node` draws, each pixel; see Masked by a node |
@@ -1117,11 +1117,90 @@ after the second frame that samples is the frame before it. Touches alone:
 `tests/ui_gestures.evg`; the software renderer:
 `examples/ui_native/pictures.evg`.
 
+### Streamed frames
+
+A feed is a run of frames the app is handed, as a camera's, that std::ui
+copies and draws: Android only, as Live pictures are. `std::ui::frames::Frames`
+is `struct { index, generation }`, a Copy handle to a feed of the app's
+`Lives`, answered only while its generation is the slot's, as a `Live` is.
+The app calls these from `update` or `heard`:
+
+| `Lives` | |
+|---|---|
+| `frames() -> Frames` | a new feed, or a dropped slot again with its generation one higher; nothing is shown until `show` |
+| `show(feed, frame) -> bool` | copies the frame into the feed; `false`, copying nothing, for a dropped or stale handle or a frame it refuses (below) |
+| `drop_frames(feed)` | frees the feed's buffers and bumps its generation; a dropped or stale handle is ignored |
+
+A `std::ui::frame::Frame` is `pattern { Uyvy(Uyvy) }`, and a
+`std::ui::uyvy::Uyvy` is `struct { pixels: Slice<u8>, width, height,
+stride, mirrored }`: rows of `stride` bytes, each pair of pixels the four
+bytes U Y0 V Y1. `show` refuses a side of 0 or past 4096, a `stride` that is
+not a multiple of 4, past 16384 or less than `width * 2`, and fewer than
+`stride * height` bytes. It copies exactly `stride * height` of them, so
+the borrow ends with the call and is never kept across the update into the
+draw. The copy goes into the feed's back buffer, one of two `Vec<u8>` it
+keeps and reuses, which then becomes the newest with a serial one past the
+last; a serial of 0 is a buffer never shown. `std::ui::feeds::Feeds` is that store, with no GL
+and no JNI; `Lives` keeps one and the three calls above are its `open`,
+`show` and `close`.
+
+`Node::frames(feed, fit)` places the newest frame as `Node::picture` does,
+by its `width` and `height`, and animates, so the page draws every frame
+while one is on it. The display list cannot ask the app, so before each
+draw the session gives the stage `Feeds::sizes()`, each shown feed's size,
+as `DisplayList::sizes`; a change marks the stage changed, so the view is
+asked again and the page laid out anew. A feed with no frame
+yet, dropped or stale has no size and draws nothing. The display list keeps
+each drawn feed's handle in `DisplayList::frames`, and a draw's texture is
+`Frames(n)`.
+
+The renderer gets the `Feeds` beside the display list's handles and keeps
+a `Plane` per feed: a `GL_TEXTURE_2D` of `GL_RGBA` texels, `stride / 4`
+wide and `height` tall, so each texel is one U Y0 V Y1 pair, with
+`GL_NEAREST` and `GL_CLAMP_TO_EDGE`. A draw uploads the newest buffer with
+`glTexImage2D` only when its serial is not the one uploaded last, so two
+shows before a draw upload once and a frame with none uploads nothing. A
+plane a frame does not draw is deleted at that frame's sweep, and a new
+context starts with none. The third program,
+`FRAMES_FRAGMENT_SHADER` (and its masked copy, each linked at its first
+use), is `FeedGl`'s in the CarUI launcher: `x = (mirrored ? 1 - u : u) *
+shown`, where `u_shown` is `width * 2 / stride` and crops the padding past
+`width`; `p = x * pairs`; the pair fetched at the centre of texel
+`floor(p)`, so the texel and the parity always agree; Y0 when
+`fract(p) < 0.5`, else Y1;
+then BT.601 limited range, `y = 1.164 (Y - 16/255)`, `R = y + 1.596 (V -
+0.5)`, `G = y - 0.392 (U - 0.5) - 0.813 (V - 0.5)`, `B = y + 2.017 (U -
+0.5)`, clamped, opaque. Mirroring flips the whole frame before a fit
+crops it, so a cover stays centred. The rounding, clip, colour and masks
+are the first program's. `x * pairs` wants `highp`: under `mediump` a wide
+frame may take the wrong luma of a pair. The software renderer does the
+same per pixel, which is how it is tested: that checks the formula, the
+parity, the crop, the mirror and the fit, but not the GLSL itself or GL's
+choice of nearest texel. The web and iOS draw nothing.
+
+Later: zero copy from an owned mapped region, so a camera's buffer is
+uploaded without the copy, and `Rgba` and `Nv12` variants of `Frame`.
+
+Tests: `tests/ui_feeds.evg` opens a feed, shows frames into it (a copy:
+the bytes changed after a show do not reach it; the two buffers alternate
+and keep their capacity), refuses short, empty, unaligned, too narrow and
+too wide frames, a stride past 16384, a height past 4096 and a dropped,
+stale or forged handle, and opens a slot again with a new generation. `examples/ui_native/feeds.evg` draws a 4 by 2
+frame in a stride of 12 (black, white, red, red over green, green, blue,
+blue, with bright padding past the width) through the software renderer,
+filling, mirrored, contained, and covering mirrored (the middle two pixels
+of each row, swapped), each pixel within 3 of its colour, and
+nothing for a feed never shown or dropped. The stand-in's trace
+(`examples/android_ui/expected`, from `-- tap Lights`) has the frames
+between the live picture and the box under the fade: the 3 by 2 upload,
+the masked frames program with `u_pairs` 3 and `u_shown` 8/12, one upload
+for two shows, an upload on the new context, and nothing after the drop.
+
 ### What the GPU gets
 
 `Batch` is `vertices: Vec<Vertex>`, `indices: Vec<u16>` (two triangles a
 quad) and `draws: Vec<Draw>`. A `Draw` is a texture (`Atlas`,
-`Picture(n)`, `Live(n)`, or a layer's markers and composite, Masked by a
+`Picture(n)`, `Live(n)`, `Frames(n)`, or a layer's markers and composite, Masked by a
 node), a scissor rectangle (whole pixels, as the clips are snapped;
 the renderer takes the whole pixels it touches, floor of the left and top
 and ceiling of the right and bottom, each edge on its own), `base` (the
@@ -1448,7 +1527,7 @@ Work: Future;` whose `Out` is the app's message. Its methods all have defaults:
 | `listens() -> Vec<isize>` | descriptors the model listens to, asked after every update |
 | `faces(vm, env, activity) -> Vec<Loaded>` | the app's fonts, parsed, by `Face`; asked once, when the activity is made, before the session exists |
 | `heard(descriptor)` | one of them is readable; an update with no message |
-| `lives() -> Option<&mut Lives>` | the app's live pictures (Live pictures), or `None`, the default |
+| `lives() -> Option<&mut Lives>` | the app's live pictures and feeds (Live pictures, Streamed frames), or `None`, the default |
 | `destroyed()` | once, when the activity is destroyed, after the looper stops listening to its descriptors: undo what `created` set up (unregister, unbind, close) |
 
 Work runs in a `std::epoll::driven::Driven`: an `Executor` over an `Epoll`

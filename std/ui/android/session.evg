@@ -19,6 +19,7 @@ use std::ui::android::outside::Outside;
 use std::ui::android::say::say;
 use std::ui::app::App;
 use std::ui::event::Event;
+use std::ui::feeds::Feeds;
 use std::ui::gles::area::Area;
 use std::ui::gles::external::External;
 use std::ui::gles::sample::Sample;
@@ -126,6 +127,7 @@ impl<M, A> Session<M, A> {
 	}
 
 	mut method& draw(address: usize) {
+		self.sized();
 		if self.drawing is None || self.window is None {
 			return;
 		}
@@ -146,10 +148,19 @@ impl<M, A> Session<M, A> {
 			say("no grow in a stack\0");
 		}
 		let externals = self.externals();
-		if !changed && !self.drawing.get().fresh && self.stage.list.lives.len == 0 {
+		if !changed
+			&& !self.drawing.get().fresh
+			&& self.stage.list.lives.len == 0
+			&& self.stage.list.frames.len == 0
+		{
 			return;
 		}
 		let samples = self.samples();
+		let lives = self.stage.app.lives();
+		let feeds = match lives {
+			Some(held) => Option<&Feeds>::Some(&held.feeds),
+			None => Option<&Feeds>::None(),
+		};
 		let drawing = self.drawing.get();
 		let shown = drawing.show(
 			self.display,
@@ -157,6 +168,8 @@ impl<M, A> Session<M, A> {
 			&mut self.stage.glyphs.atlas,
 			&self.stage.list.pictures,
 			&externals,
+			&self.stage.list.frames,
+			feeds,
 			&mut samples,
 			area,
 			height,
@@ -169,6 +182,15 @@ impl<M, A> Session<M, A> {
 		if width != window.width() || height != window.height() {
 			self.redraw(address);
 		}
+	}
+
+	mut method& sized() {
+		let lives = self.stage.app.lives();
+		if lives is None {
+			return;
+		}
+		let sizes = lives.unwrap().feeds.sizes();
+		self.stage.sized(sizes);
 	}
 
 	mut method& externals() -> Vec<Option<External>> {
