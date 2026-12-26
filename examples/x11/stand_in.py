@@ -7,7 +7,10 @@ import sys
 path, mode = sys.argv[1], sys.argv[2]
 cookie = bytes(range(16))
 names = {1: "CreateWindow", 8: "MapWindow", 16: "InternAtom", 18: "ChangeProperty", 55: "CreateGC",
-         72: "PutImage", 78: "CreateColormap", 98: "QueryExtension", 101: "GetKeyboardMapping"}
+         72: "PutImage", 78: "CreateColormap", 98: "QueryExtension", 101: "GetKeyboardMapping",
+         22: "SetSelectionOwner", 25: "SendEvent"}
+keysyms = {24: 0x71, 54: 0x63, 9: 0xff1b}
+requestor = 0x400
 
 
 def setup_reply():
@@ -36,6 +39,14 @@ def read_exactly(conn, count):
             return None
         data += more
     return data
+
+
+def asking(time, owner, selection, target, prop):
+    return struct.pack("<BxHIIIIII4x", 30, 0, time, owner, requestor, selection, target, prop)
+
+
+def clearing(owner, selection):
+    return struct.pack("<BxHIII16x", 29, 0, 9, owner, selection)
 
 
 def pointer(kind, detail, window, x, y, state):
@@ -67,6 +78,7 @@ elif name != b"MIT-MAGIC-COOKIE-1" or data != cookie:
 else:
     conn.sendall(setup_reply())
 sequence = 0
+notified = 0
 atoms = {}
 window = 0
 height = 0
@@ -94,7 +106,7 @@ while True:
         if opcode == 16:
             length = struct.unpack("<H", request[4:6])[0]
             text = request[8:8 + length].decode()
-            atoms[text] = 100 + len(atoms)
+            atoms.setdefault(text, 100 + len(atoms))
             if mode == "liar":
                 conn.sendall(struct.pack("<BxHI", 1, sequence, 0xffffffff) + b"\0" * 24)
             else:
@@ -105,7 +117,7 @@ while True:
             print(shown, request[8:15].decode(), "absent")
         elif opcode == 101:
             first, count = request[4], request[5]
-            symbols = b"".join(struct.pack("<I", 0x71 if first + at == 24 else 0) for at in range(count))
+            symbols = b"".join(struct.pack("<I", keysyms.get(first + at, 0)) for at in range(count))
             conn.sendall(struct.pack("<BBHI24x", 1, 1, sequence, count) + symbols)
             print(shown, first, count)
         elif opcode == 1:
@@ -117,7 +129,9 @@ while True:
             prop, kind, fmt = struct.unpack("<IIB", request[8:17])
             count = struct.unpack("<I", request[20:24])[0]
             value = request[24:24 + count * fmt // 8]
-            print(shown, prop, kind, fmt, value.decode() if fmt == 8 else struct.unpack("<I", value)[0])
+            on = struct.unpack("<I", request[4:8])[0]
+            shown_value = value.decode() if fmt == 8 else " ".join(str(w) for w in struct.unpack("<%dI" % count, value))
+            print(*([shown] + (["on requestor"] if on == requestor else []) + [prop, kind, fmt, shown_value]))
         elif opcode == 72:
             w, h, x, y = struct.unpack("<HHhh", request[12:20])
             pixel = request[24:28].hex()
@@ -134,10 +148,46 @@ while True:
                     conn.sendall(pointer(4, 1, window, 18, 105, 0) + pointer(5, 1, window, 18, 105, 0))
                     print("clicked")
                 elif step == "clicked":
+                    step = "dragged"
+                    conn.sendall(pointer(4, 1, window, 14, 150, 0) + pointer(6, 0, window, 200, 180, 0x100)
+                                 + pointer(5, 1, window, 200, 180, 0x100))
+                    print("dragged across the paragraph")
+                elif step == "dragged":
+                    step = "copying"
+                    conn.sendall(pointer(2, 54, window, 200, 180, 4))
+                    print("pressed control c")
+                elif step == "escaped":
                     step = "quitting"
                     conn.sendall(pointer(6, 0, window, 20, 20, 0) + pointer(4, 4, window, 20, 20, 0)
                                  + pointer(2, 24, window, 20, 20, 4))
                     print("scrolled and pressed control q")
+        elif opcode == 22:
+            owner, selection, time = struct.unpack("<III", request[4:16])
+            named = {v: k for k, v in atoms.items()}.get(selection, "PRIMARY" if selection == 1 else str(selection))
+            print(shown, named, "by our window" if owner == window else hex(owner))
+            if named == "CLIPBOARD":
+                notified = 0
+                conn.sendall(asking(5, window, atoms["CLIPBOARD"], atoms["UTF8_STRING"], 300))
+                print("asked for CLIPBOARD as UTF8_STRING into property 300")
+        elif opcode == 25:
+            to, code = struct.unpack("<I", request[4:8])[0], request[12]
+            time, req, selection, target, prop = struct.unpack("<IIIII", request[16:36])
+            print(shown, "SelectionNotify" if code == 31 else code, "to requestor" if to == requestor else hex(to),
+                  "target", target, "property", prop)
+            notified += 1
+            if notified == 1:
+                conn.sendall(asking(6, window, atoms["CLIPBOARD"], atoms["TARGETS"], 0))
+                print("asked for TARGETS with no property")
+            elif notified == 2:
+                conn.sendall(asking(7, window, atoms["CLIPBOARD"], 31, 301))
+                print("asked for STRING")
+            elif notified == 3:
+                conn.sendall(clearing(window, atoms["CLIPBOARD"]) + asking(8, window, atoms["CLIPBOARD"], atoms["UTF8_STRING"], 302))
+                print("took CLIPBOARD away and asked again")
+            elif notified == 4:
+                step = "escaped"
+                conn.sendall(pointer(2, 9, window, 200, 180, 0))
+                print("pressed escape")
         else:
             print(shown)
         if opcode == 8:

@@ -1610,15 +1610,33 @@ Button 1 is the one pointer of the stage's `Gestures` (press, motion,
 release), as a finger is on Android; buttons 2 to 7, the wheel among them,
 are ignored, as std::ui has no scroll. Control-Q (the keycodes that
 `GetKeyboardMapping` maps to `q`) and the window manager's close end `run`
-with `Ok`. The scale is the screen's dots per inch, its pixels over its
+with `Ok`.
+
+**Copying.** A release that leaves text selected (Selectable text) owns
+`PRIMARY` with it, and Control-C (the keycodes mapped to `c`) owns
+`CLIPBOARD` with `stage.copied()`, each by `SetSelectionOwner` at the
+event's time; Escape (mapped to `Escape`) clears the selection.
+`std::x11::clipboard::Clipboard` keeps the text of each selection it owns
+until `SelectionClear` and answers every `SelectionRequest` with exactly
+one `SelectionNotify` sent to the requestor: `TARGETS` (`TARGETS` and
+`UTF8_STRING`) and `UTF8_STRING` are written into the asked property (the
+target's name for an old client that names none) by `ChangeProperty`;
+any other target, a selection it does not hold, a request naming another
+owner, and text longer than one request takes (no `INCR`) are refused with
+property `None`, and a request with no requestor is not answered. The
+decode is the event's fixed 32 bytes (`tests/x11_wire.evg` checks each case
+and cut requests). The scale is the screen's dots per inch, its pixels over its
 millimetres, over 96, to the nearest quarter, from 1 to 4. The platform font
 is the first of Liberation Sans, DejaVu Sans, Noto Sans and Adwaita Sans
 found under `/usr/share/fonts`.
 
 `examples/x11/check.sh` runs the counter against a stand-in server
 (`stand_in.py`): the handshake with a cookie, the window and its
-properties, two frames in `PutImage` pieces, a click counted, a scroll
-ignored and Control-Q; a server refusing a client with no cookie, and one
+properties, two frames in `PutImage` pieces, a click counted, a drag
+across the paragraph owning `PRIMARY`, Control-C owning `CLIPBOARD`, the
+stand-in asking for its `UTF8_STRING` (the bytes printed), `TARGETS`,
+`STRING` (refused) and again after taking it away (refused), Escape
+clearing the highlight, a scroll ignored and Control-Q; a server refusing a client with no cookie, and one
 lying about a reply's length, each end it with an error. With `DISPLAY`
 set it also opens the real window and `examples/x11/poke.evg` clicks it
 with `SendEvent` and closes it. `build/x11/main` is the counter.

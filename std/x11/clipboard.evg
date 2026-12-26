@@ -1,0 +1,118 @@
+use std::result::Result;
+use std::x11::connection::Connection;
+use std::x11::request::REQUEST_UNITS;
+use std::x11::request::Request;
+use std::x11::selection_request::SelectionRequest;
+use std::x11::window::ATOM;
+use std::x11::window::atom;
+use std::x11::window::property;
+use std::x11::window::word;
+use std::x11::wire::padded;
+
+const SET_SELECTION_OWNER: u8 = 22;
+const SEND_EVENT: u8 = 25;
+const SELECTION_NOTIFY: u8 = 31;
+const PRIMARY: u32 = 1;
+const PROPERTY_HEAD = 24;
+const REFUSED: u32 = 0;
+
+type Clipboard = struct {
+	window: u32;
+	clipboard: u32;
+	targets: u32;
+	utf8: u32;
+	held: Vec<(u32, String)>;
+};
+
+fn notified(asked: &SelectionRequest, property: u32) -> Request {
+	Request::new(SEND_EVENT, 0)
+		.card32(asked.requestor)
+		.card32(0)
+		.card8(SELECTION_NOTIFY)
+		.card8(0)
+		.card16(0)
+		.card32(asked.time)
+		.card32(asked.requestor)
+		.card32(asked.selection)
+		.card32(asked.target)
+		.card32(property)
+		.card32(0)
+		.card32(0)
+}
+
+impl Clipboard {
+	fn open(connection: &mut Connection, window: u32) -> Result<Clipboard, String> {
+		let named = Vec<u32>::new();
+		for wanted in Vec<str>::new().with("CLIPBOARD").with("TARGETS").with("UTF8_STRING").iter() {
+			let found = atom(connection, *wanted);
+			if found is Err {
+				return Result<Clipboard, String>::Err(found.error());
+			}
+			named.push(found.unwrap());
+		}
+		if named.len != 3 {
+			return Result<Clipboard, String>::Err("the X server named too few atoms".into_string());
+		}
+		Result<Clipboard, String>::Ok(Self {
+			window: window,
+			clipboard: named[0],
+			targets: named[1],
+			utf8: named[2],
+			held: Vec<(u32, String)>::new(),
+		})
+	}
+
+	mut method& own(selection: u32, text: String, time: u32) -> Request {
+		self.forget(selection);
+		self.held.push((selection, text));
+		Request::new(SET_SELECTION_OWNER, 0).card32(self.window).card32(selection).card32(time)
+	}
+
+	mut method& forget(selection: u32) {
+		let at: usize = 0;
+		while at < self.held.len {
+			if self.held[at].0 == selection {
+				self.held.remove(at);
+			} else {
+				at += 1;
+			}
+		}
+	}
+
+	method& holding(selection: u32) -> Option<&String> {
+		for held in self.held.iter() {
+			if held.0 == selection {
+				return Option<&String>::Some(&held.1);
+			}
+		}
+		Option<&String>::None()
+	}
+
+	method& answer(asked: &SelectionRequest, longest: usize) -> Vec<Request> {
+		let into = if asked.property == 0 { asked.target } else { asked.property };
+		let held = self.holding(asked.selection);
+		let answers = Vec<Request>::new();
+		if asked.requestor == 0 {
+			return answers;
+		}
+		if held is None || asked.owner != self.window {
+			return answers.with(notified(asked, REFUSED));
+		}
+		if asked.target == self.targets {
+			let offered = word(self.targets);
+			offered.push_str(word(self.utf8).as_str());
+			return answers
+				.with(property(asked.requestor, into, ATOM, 32, 2, offered.as_str()))
+				.with(notified(asked, into));
+		}
+		let text = held.unwrap().as_str();
+		if asked.target != self.utf8
+			|| PROPERTY_HEAD + padded(text.len) > longest.min(REQUEST_UNITS) * 4
+		{
+			return answers.with(notified(asked, REFUSED));
+		}
+		answers
+			.with(property(asked.requestor, into, self.utf8, 8, text.len, text))
+			.with(notified(asked, into))
+	}
+}
