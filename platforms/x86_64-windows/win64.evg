@@ -1,0 +1,82 @@
+use core::bytes::little_endian;
+use machine::asm::*;
+use machine::machine::store;
+use machine::register::*;
+
+const WORDS: list(Register) = [RCX, RDX, R8, R9];
+const FLOATS: list(Register) = [XMM0, XMM1, XMM2, XMM3];
+const SPARE_WORDS: list(Register) = [R10, RAX, RBX, RSI, RDI, R12, R13, R14];
+const SPARE_FLOATS: list(Register) = [
+	XMM4, XMM5, XMM6, XMM7, XMM8, XMM9, XMM10, XMM11, XMM12, XMM13, XMM14, XMM15,
+];
+const SHADOW: Integer = 32;
+const CLOBBERED: list(Register) = [
+	RAX, RCX, RDX, R8, R9, R10, R11, XMM0, XMM1, XMM2, XMM3, XMM4, XMM5,
+];
+const WORD: Register = RAX;
+const FLOAT: Register = XMM0;
+
+const POP_RSP: list(Byte) = [0x5C];
+const CALL_ABSOLUTE: list(Byte) = [0xFF, 0x14, 0x25];
+
+ideal fn floating(kinds: list(Byte), index: Integer) -> Boolean {
+	kinds[index] == "f"[0]
+}
+
+ideal fn spare_rank(kinds: list(Byte), index: Integer) -> Integer {
+	let count = 0;
+	for i in WORDS.len()..index {
+		if floating(kinds, i) == floating(kinds, index) {
+			count = count + 1;
+		}
+	}
+	count
+}
+
+ideal fn place(kinds: list(Byte), index: Integer) -> Register {
+	if index < WORDS.len() {
+		return if floating(kinds, index) { FLOATS[index] } else { WORDS[index] };
+	}
+	let spares = if floating(kinds, index) { SPARE_FLOATS } else { SPARE_WORDS };
+	let rank = spare_rank(kinds, index);
+	if rank >= spares.len() {
+		fail("a Windows function takes at most ", WORDS.len() + SPARE_WORDS.len(), " arguments");
+	}
+	spares[rank]
+}
+
+ideal fn places(kinds: list(Byte)) -> list(Register) {
+	let all: list(Register) = [];
+	for i in 0..kinds.len() {
+		all = all ++ [place(kinds, i)];
+	}
+	all
+}
+
+ideal fn pushed(from: Register) -> list(Byte) {
+	if from.float { lea(RSP, RSP, -8) ++ store(from, RSP, 0, 8) } else { push_r(from) }
+}
+
+ideal fn imported_call(slot: Integer, kinds: list(Byte)) -> list(Byte) {
+	let all = places(kinds);
+	let pushes: list(Byte) = [];
+	let stacked = 0;
+	for i in 0..kinds.len() {
+		if i >= WORDS.len() {
+			pushes = pushed(all[i]) ++ pushes;
+			stacked = stacked + 1;
+		}
+	}
+	let even = 1 - stacked % 2;
+	let padding: list(Byte) = if even == 1 { push_r(R11) } else { [] };
+	mov_rr(R11, RSP)
+		++ alu_ri(AND, RSP, 0xFFFFFFF0)
+		++ push_r(R11)
+		++ padding
+		++ pushes
+		++ alu_ri(SUB, RSP, SHADOW)
+		++ CALL_ABSOLUTE
+		++ little_endian(slot, 4)
+		++ lea(RSP, RSP, SHADOW + 8 * (stacked + even))
+		++ POP_RSP
+}

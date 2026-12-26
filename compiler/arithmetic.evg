@@ -3,6 +3,7 @@ use integer::Integer128;
 use operator::*;
 use span::Span;
 use value::Value;
+use whole::Whole;
 
 fn operate(
 	evaluator: &mut Evaluator,
@@ -71,6 +72,9 @@ fn operate(
 			)
 		);
 	}
+	if left.is_integer() && right.is_integer() {
+		return wholes(evaluator, operator, left, right, at);
+	}
 	evaluator.error(
 		at,
 		"this operator does not apply to `{evaluator.shown(left)}` and `{evaluator.shown(right)}`",
@@ -100,62 +104,117 @@ fn integers(
 	if is_ordering(operator) {
 		return Value::boolean(ordered(operator, left < right, right < left));
 	}
-	if operator == ADD {
-		return fitted(evaluator, left.checked_add(right), at);
+	let quick = small(operator, left, right);
+	if quick is Some {
+		return Value::integer(quick as Some);
 	}
-	if operator == SUB {
-		return fitted(evaluator, left.checked_add(-right), at);
+	wholes(evaluator, operator, Value::integer(left), Value::integer(right), at)
+}
+
+fn wholes(
+	evaluator: &mut Evaluator,
+	operator: usize,
+	left: Value,
+	right: Value,
+	at: usize,
+) -> Value {
+	let first = evaluator.whole_of(left);
+	let second = evaluator.whole_of(right);
+	if is_ordering(operator) {
+		let order = first.order(&second);
+		return Value::boolean(ordered(operator, order < 0, order > 0));
 	}
-	if operator == MUL {
-		return fitted(evaluator, left.checked_mul(right), at);
+	if operator != ADD
+		&& operator != SUB
+		&& operator != MUL
+		&& operator != DIV
+		&& operator != REM
+		&& operator != BIT_AND
+		&& operator != BIT_OR
+		&& operator != BIT_XOR
+		&& operator != SHL
+		&& operator != SHR
+	{
+		return evaluator.error(at, "this operator does not apply to Integers");
 	}
-	if (operator == DIV || operator == REM) && right == 0 {
+	if (operator == DIV || operator == REM) && second.is_zero() {
 		return evaluator.error(at, "division by zero");
 	}
+	if (operator == SHL || operator == SHR) && second.negative {
+		return evaluator.error(
+			at,
+			"a shift by {second.show()}: the count of a shift is not negative",
+		);
+	}
+	if operator == SHL && !first.is_zero() && second.length() > 32 {
+		return evaluator.error(at, "an ideal number grew past 2^24 bits");
+	}
+	let count = second.digit(0).into_usize();
+	if (operator == SHL && !first.is_zero() && first.length() + count > Whole::MOST + 1)
+		|| (operator == MUL && first.length() + second.length() > Whole::MOST + 1)
+	{
+		return evaluator.error(at, "an ideal number grew past 2^24 bits");
+	}
+	let made = if operator == ADD {
+		first.plus(&second)
+	} else if operator == SUB {
+		first.minus(&second)
+	} else if operator == MUL {
+		first.times(&second)
+	} else if operator == DIV || operator == REM {
+		first.divided(&second, operator == REM)
+	} else if operator == BIT_AND || operator == BIT_OR || operator == BIT_XOR {
+		first.bitwise(&second, operator)
+	} else if operator == SHL {
+		first.shifted_left(if first.is_zero() { 0 } else { count })
+	} else {
+		first.floored_right(if second.length() > 32 { first.length() } else { count })
+	};
+	evaluator.grown(made, at)
+}
+
+fn small(operator: usize, left: Integer128, right: Integer128) -> Option(Integer128) {
+	if operator == ADD {
+		return left.checked_add(right);
+	}
+	if operator == SUB {
+		return left.checked_add(-right);
+	}
+	if operator == MUL {
+		return left.checked_mul(right);
+	}
+	if (operator == DIV || operator == REM) && right == 0 {
+		return Option(Integer128)::None();
+	}
 	if operator == DIV {
-		return Value::integer(left / right);
+		return Option(Integer128)::Some(left / right);
 	}
 	if operator == REM {
-		return Value::integer(left % right);
+		return Option(Integer128)::Some(left % right);
 	}
 	if operator == BIT_AND {
-		return kept(evaluator, left & right, at);
+		return kept(left & right);
 	}
 	if operator == BIT_OR {
-		return Value::integer(left | right);
+		return kept(left | right);
 	}
 	if operator == BIT_XOR {
-		return kept(evaluator, left ^ right, at);
+		return kept(left ^ right);
 	}
 	if (operator == SHL || operator == SHR) && right.is_negative() {
-		return evaluator.error(at, "a shift by {right}: the count of a shift is not negative");
+		return Option(Integer128)::None();
 	}
 	if operator == SHL {
-		return fitted(evaluator, left.checked_shl(right), at);
+		return left.checked_shl(right);
 	}
 	if operator == SHR {
-		return Value::integer(left >> if right < 127 { right } else { 127 });
+		return Option(Integer128)::Some(left >> if right < 127 { right } else { 127 });
 	}
-	evaluator.error(at, "this operator does not apply to Integers")
+	Option(Integer128)::None()
 }
 
-fn fitted(evaluator: &mut Evaluator, value: Option(Integer128), at: usize) -> Value {
-	if value is None {
-		return evaluator.error(at, "this number does not fit: {Integer128::RANGE}");
-	}
-	Value::integer(value as Some)
-}
-
-fn kept(evaluator: &mut Evaluator, value: Integer128, at: usize) -> Value {
-	fitted(
-		evaluator,
-		if value.is_lowest() {
-			Option(Integer128)::None()
-		} else {
-			Option(Integer128)::Some(value)
-		},
-		at,
-	)
+fn kept(value: Integer128) -> Option(Integer128) {
+	if value.is_lowest() { Option(Integer128)::None() } else { Option(Integer128)::Some(value) }
 }
 
 fn unknown(evaluator: &Evaluator, value: Value) -> bool {
@@ -191,6 +250,9 @@ fn same(evaluator: &mut Evaluator, left: Value, right: Value, at: usize) -> bool
 	}
 	if kind == Value::INTEGER {
 		return left.number() == right.number();
+	}
+	if kind == Value::HUGE {
+		return evaluator.whole_of(left).order(&evaluator.whole_of(right)) == 0;
 	}
 	if kind == Value::BOOLEAN {
 		return left.truth() == right.truth();

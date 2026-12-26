@@ -38,13 +38,13 @@ tree() {
 
 fn deepest(top: &Node) -> &Node {
 	let inside = top.inside();
-	if inside is None { top } else { deepest(inside.unwrap()) }
+	if inside is None { top } else { deepest(inside as Some) }
 }
 
 fn walked(top: &Node) -> &Node {
 	let at = top;
 	while at.inside() is Some {
-		at = at.inside().unwrap();
+		at = at.inside().or_panic();
 	}
 	at
 }
@@ -53,14 +53,14 @@ fn last(top: &mut Node) -> &mut Node {
 	if top.inside() is None {
 		return top;
 	}
-	last(top.within().unwrap())
+	last(top.within().or_panic())
 }
 
 fn names(node: &Node, into: &mut Vec<str>) {
 	into.push(node.name.as_str());
 	let inside = node.inside();
 	if inside is Some {
-		names(inside.unwrap(), into);
+		names(inside as Some, into);
 	}
 }
 
@@ -68,7 +68,7 @@ fn rename(node: &mut Node) {
 	node.name = "node {node.count}";
 	let inside = node.within();
 	if inside is Some {
-		rename(inside.unwrap());
+		rename(inside as Some);
 	}
 }
 
@@ -95,11 +95,11 @@ cycle() {
 		printf 'type Kind%d = struct {\n\tname: String;\n' "$i"
 		each "$1" '\tof#: Vec<Kind#>;'
 		printf '};\n\nfn walk%d(kind: &mut Kind%d) {\n\tkind.name = "walked";\n' "$i" "$i"
-		each "$1" '\tfor i in 0..kind.of#.len {\n\t\twalk#(kind.of#.try_index(i).unwrap());\n\t}'
+		each "$1" '\tfor i in 0..kind.of#.len {\n\t\twalk#(kind.of#.try_index(i) as Some);\n\t}'
 		printf '}\n\n'
 	done
 	printf 'fn main() {\n\tlet kinds = Vec<Kind1>::new();\n'
-	printf '\tfor i in 0..kinds.len {\n\t\twalk1(kinds.try_index(i).unwrap());\n\t}\n}\n'
+	printf '\tfor i in 0..kinds.len {\n\t\twalk1(kinds.try_index(i) as Some);\n\t}\n}\n'
 }
 
 used='	print("{deepest(&tree).name} {walked(&tree).count}\n");

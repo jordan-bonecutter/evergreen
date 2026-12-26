@@ -309,3 +309,5 @@
 
 (ideal_path
   (identifier) @variable)
+(cfg_test
+  value: (string) @string)

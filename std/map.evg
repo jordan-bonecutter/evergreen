@@ -1,3 +1,7 @@
+use std::alloc::out_of_memory;
+use std::out_of_memory::OutOfMemory;
+use std::result::Result;
+
 /// A hash table from `K` to `V`, open addressing with linear probing; `K` needs `hash` and `eq`.
 ideal fn HashMap(K: type, V: type) -> type {
 	struct {
@@ -5,9 +9,26 @@ ideal fn HashMap(K: type, V: type) -> type {
 		values: Vec(V);
 		slots: Vec(usize);
 	} impl {
-		/// An empty map.
+		/// An empty map with room for four keys; out of memory is a panic.
 		fn new() -> Self {
-			Self { keys: Vec(K)::new(), values: Vec(V)::new(), slots: Vec(usize)::filled(0, 8) }
+			let made = Self::try_new();
+			if made is Err {
+				out_of_memory();
+			}
+			made as Ok
+		}
+
+		/// An empty map with room for four keys, or `OutOfMemory`.
+		fn try_new() -> Result<Self, OutOfMemory> {
+			let slots = Vec(usize)::try_filled(0, 8);
+			if slots is Err {
+				return Result<Self, OutOfMemory>::Err(slots.error());
+			}
+			Result<Self, OutOfMemory>::Ok(Self {
+				keys: Vec(K)::new(),
+				values: Vec(V)::new(),
+				slots: slots as Ok,
+			})
 		}
 
 		/// How many keys the map holds.

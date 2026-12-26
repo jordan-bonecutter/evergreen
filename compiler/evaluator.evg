@@ -5,6 +5,7 @@ use builtin;
 use builtins::builtin_call;
 use builtins::builtin_table;
 use builtins::writes;
+use cfg::Cfg;
 use closure::Closure;
 use declaration::Declaration;
 use declared::Declared;
@@ -54,6 +55,7 @@ use type_info::TypeInfo;
 use types::Types;
 use value::Value;
 use variants;
+use whole::Whole;
 
 const UNUSUAL = 1;
 
@@ -63,6 +65,7 @@ type Evaluator = struct {
 	types: Types;
 	scopes: Scopes;
 	values: Vec(Value);
+	wholes: Vec(Whole);
 	pending: Vec(Value);
 	ideals: usize;
 	frame: usize;
@@ -141,6 +144,7 @@ impl Evaluator {
 			types: types,
 			scopes: Scopes::new(),
 			values: Vec(Value)::new(),
+			wholes: Vec(Whole)::new(),
 			pending: Vec(Value)::new(),
 			chosen: Vec(usize)::new(),
 			functions: Vec(FnInfo)::new(),
@@ -228,6 +232,32 @@ impl Evaluator {
 		Value::unit()
 	}
 
+	method& whole_of(value: Value) -> Whole {
+		if value.kind == Value::HUGE {
+			return self.wholes.try_index(value.huge_at()).or_panic().copy();
+		}
+		Whole::wide(value.number())
+	}
+
+	method& cut(value: Value) -> Integer128 {
+		if value.kind == Value::INTEGER {
+			return value.number();
+		}
+		self.wholes.try_index(value.huge_at()).or_panic().cut()
+	}
+
+	mut method& grown(whole: Whole, at: usize) -> Value {
+		if whole.length() > Whole::MOST {
+			return self.error(at, "an ideal number grew past 2^24 bits");
+		}
+		let small = whole.narrow();
+		if small is Some {
+			return Value::integer(small as Some);
+		}
+		self.wholes.push(whole);
+		Value::huge(self.wholes.len - 1)
+	}
+
 	mut method& fractional(value: Value) -> bool {
 		if value.kind != Value::STRUCT {
 			return false;
@@ -275,7 +305,7 @@ impl Evaluator {
 			}
 			return self.collect(base);
 		}
-		if value.kind != Value::INTEGER && !self.fractional(value) {
+		if !value.is_integer() && !self.fractional(value) {
 			return value;
 		}
 		let bytes = Vec(u8)::new();
@@ -295,7 +325,7 @@ impl Evaluator {
 	}
 
 	mut method& joined(value: Value, node: usize, scope: usize, float: usize) -> Value {
-		let own = if value.kind == Value::INTEGER {
+		let own = if value.is_integer() {
 			self.settled(node, scope).or(0)
 		} else {
 			self.float_of(value)
@@ -512,6 +542,7 @@ impl Evaluator {
 			holed: false,
 			origins: Vec(usize)::new(),
 			marks: Marks::off(),
+			cfg: Option(Cfg)::Some(Cfg::of(&self.roots)),
 		};
 		let first = self.tree.nodes.len;
 		let items = parser.file();
@@ -665,7 +696,7 @@ impl Evaluator {
 		if file is None {
 			self.fail(at, "cannot read {path}");
 		}
-		(file as Some)
+		file as Some
 	}
 
 	mut method& member(scope: usize, name: str, at: usize) -> Option(Value) {
@@ -984,7 +1015,7 @@ impl Evaluator {
 		}
 		let left = self.eval(binary.left, scope);
 		let right = self.eval(binary.right, scope);
-		if left.kind != Value::INTEGER || right.kind != Value::INTEGER {
+		if !left.is_integer() || !right.is_integer() {
 			return Option(usize)::Some(
 				if is_comparison(binary.operator) {
 					0
@@ -1012,9 +1043,11 @@ impl Evaluator {
 		let high = self.type_member(ty, "MAX", at);
 		if low is Some
 			&& high is Some
-			&& (value.number() < (low as Some).number() || (high as Some).number() < value.number())
+			&& (value.kind == Value::HUGE
+				|| value.number() < (low as Some).number()
+				|| (high as Some).number() < value.number())
 		{
-			self.error(at, "{value.number()} does not fit `{self.types.show(ty)}`");
+			self.error(at, "{self.shown(value)} does not fit `{self.types.show(ty)}`");
 		}
 	}
 
@@ -1025,7 +1058,7 @@ impl Evaluator {
 
 	mut method& keeps_type(value: Value, node: usize, scope: usize) -> bool {
 		if !self.tentative
-			|| (value.kind != Value::INTEGER
+			|| (!value.is_integer()
 				&& value.kind != Value::BOOLEAN
 				&& value.kind != Value::LIST
 				&& self.float_of(value) == 0
@@ -1175,7 +1208,7 @@ impl Evaluator {
 			return value.instance_of().of == ty;
 		}
 		if kind == TypeInfo::INTEGER {
-			return value.kind == Value::INTEGER;
+			return value.is_integer();
 		}
 		if kind == TypeInfo::BOOLEAN {
 			return value.kind == Value::BOOLEAN;
@@ -1425,7 +1458,7 @@ impl Evaluator {
 		if found is None {
 			return self.error(at, self.unoffered(value, name));
 		}
-		(found as Some)
+		found as Some
 	}
 
 	method& unoffered(value: Value, name: str) -> String {
@@ -2617,7 +2650,7 @@ impl Evaluator {
 	mut method& satisfies(value: Value, bound: usize, scope: usize, at: usize) {
 		let wanted = self.type_at(bound, scope);
 		if self.types.all.try_index(wanted).or_panic().kind == TypeInfo::INTEGER {
-			if value.kind != Value::INTEGER {
+			if !value.is_integer() {
 				self.error(at, "expected an Integer, found `{self.shown(value)}`");
 			}
 		} else if (self.types.all.try_index(wanted) as Some).kind != TypeInfo::TRAIT {
@@ -2701,7 +2734,7 @@ impl Evaluator {
 		if found is None {
 			self.fail(0, "the target does not define `{name}`");
 		}
-		(found as Some)
+		found as Some
 	}
 
 	mut method& mentioned(node: usize, named: Named, at: usize, scope: usize) -> Value {
@@ -2776,7 +2809,7 @@ impl Evaluator {
 			}
 			return self.error(at, "there is no `{name}` in scope");
 		}
-		(root as Some)
+		root as Some
 	}
 
 	method& renamed_as(file: usize, name: str) -> Option(str) {
@@ -3572,17 +3605,34 @@ impl Evaluator {
 		if value.kind == Value::INTEGER {
 			return value.number();
 		}
-		self.error(self.at(node), "expected an Integer, found `{self.shown(value)}`");
+		self.error(self.at(node), self.not_counted(value));
 		0
 	}
 
-	mut method& count(node: usize, scope: usize) -> usize {
-		let count = self.integer(node, scope);
-		if count.high != 0 || count.low > TypeInfo::MOST as u64 {
-			self.error(self.at(node), "expected a count between 0 and 2^31 - 1, found {count}");
-			return 0;
+	method& not_counted(value: Value) -> String {
+		if value.kind == Value::HUGE {
+			return "{self.shown(value)} is too far from 0 to count with";
 		}
-		count.low.into_usize()
+		"expected an Integer, found `{self.shown(value)}`"
+	}
+
+	mut method& count(node: usize, scope: usize) -> usize {
+		let value = self.eval(node, scope);
+		if value.kind == Value::INTEGER
+			&& value.number().high == 0
+			&& value.number().low <= TypeInfo::MOST as u64
+		{
+			return value.number().low.into_usize();
+		}
+		if value.is_integer() {
+			self.error(
+				self.at(node),
+				"expected a count between 0 and 2^31 - 1, found {self.shown(value)}",
+			);
+		} else {
+			self.error(self.at(node), self.not_counted(value));
+		}
+		0
 	}
 
 	mut method& arguments(list: usize, scope: usize) -> usize {
@@ -4079,6 +4129,8 @@ impl Evaluator {
 		let kind = value.kind;
 		if kind == Value::INTEGER {
 			value.number().format(to);
+		} else if kind == Value::HUGE {
+			to.push_str(self.wholes.try_index(value.huge_at()).or_panic().show().as_str());
 		} else if kind == Value::BOOLEAN {
 			to.push_str(if value.truth() { "true" } else { "false" });
 		} else if kind == Value::UNIT {
@@ -4153,6 +4205,15 @@ impl Evaluator {
 		if kind == Value::INTEGER {
 			self.memo.words.push(value.number().low.into_usize());
 			self.memo.words.push(value.number().high.into_usize());
+			return true;
+		}
+		if kind == Value::HUGE {
+			let whole = self.wholes.try_index(value.huge_at()).or_panic();
+			self.memo.words.push(whole.negative.into_usize());
+			self.memo.words.push(whole.digits.len);
+			for i in 0..whole.digits.len {
+				self.memo.words.push(whole.digits[i].into_usize());
+			}
 			return true;
 		}
 		if kind == Value::BOOLEAN {
@@ -5157,7 +5218,7 @@ impl Evaluator {
 				&& declaration.generic
 				&& i - base < self.tree.count(declaration.parameters)
 				&& self.is_ideal(self.binding(declaration.parameters, i - base));
-			let counts = self.pending.try_index(i).or_panic().kind == Value::INTEGER
+			let counts = self.pending.try_index(i).or_panic().is_integer()
 				&& declaration.generic
 				&& self.counts(
 					self.functions.try_index(function).or_panic().declaration,
@@ -5574,7 +5635,7 @@ impl Evaluator {
 		{
 			return receiver;
 		}
-		if read.starts_with("into_") && receiver.kind == Value::INTEGER {
+		if read.starts_with("into_") && receiver.is_integer() {
 			let into = self.member(self.prelude_scope(at), read.try_after(5).or(""), at);
 			if into is Some && (into as Some).kind == Value::TYPE {
 				self.within(receiver, (into as Some).id(), at);
@@ -5644,12 +5705,22 @@ impl Evaluator {
 		if base.kind != Value::LIST {
 			return self.error(at, "only a list can be indexed here");
 		}
-		let position = self.integer(index.index, scope);
+		let found = self.eval(index.index, scope);
 		let span = base.span();
-		if position.high != 0 || position.low >= span.count.into_u64() {
-			return self.error(at, "index {position} is outside a list of {span.count}");
+		if found.kind == Value::INTEGER
+			&& found.number().high == 0
+			&& found.number().low < span.count.into_u64()
+		{
+			return *self.values.try_index(span.start + found.number().low.into_usize()).or_panic();
 		}
-		*self.values.try_index(span.start + position.low.into_usize()).or_panic()
+		if !found.is_integer() {
+			self.error(self.at(index.index), self.not_counted(found));
+			if span.count != 0 {
+				return *self.values.try_index(span.start).or_panic();
+			}
+		}
+		let shown = if found.is_integer() { self.shown(found) } else { "0".into_string() };
+		self.error(at, "index {shown} is outside a list of {span.count}")
 	}
 
 	mut method& unary(unary: Unary, scope: usize, at: usize) -> Value {
@@ -5680,6 +5751,9 @@ impl Evaluator {
 		}
 		if unary.operator == NEG && value.kind == Value::INTEGER {
 			return Value::integer(-value.number());
+		}
+		if unary.operator == NEG && value.kind == Value::HUGE {
+			return self.grown(self.whole_of(value).negated(), at);
 		}
 		if unary.operator == NOT && value.kind == Value::BOOLEAN {
 			return Value::boolean(!value.truth());
@@ -5764,8 +5838,8 @@ impl Evaluator {
 			return if self.member_of(value) == 0 { value } else { self.first(value) };
 		}
 		let kind = self.types.all.try_index(target).or_panic().kind;
-		if kind == TypeInfo::BYTE && value.kind == Value::INTEGER && !value.is_byte() {
-			return self.error(at, "{value.number()} is not a Byte");
+		if kind == TypeInfo::BYTE && value.is_integer() && !value.is_byte() {
+			return self.error(at, "{self.shown(value)} is not a Byte");
 		}
 		if (self.types.all.try_index(target) as Some).is_ideal() {
 			return value;

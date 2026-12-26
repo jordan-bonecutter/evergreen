@@ -2,6 +2,7 @@ use integer::Integer128;
 use elimination::Elimination;
 use prover::Prover;
 use std::env::argument;
+use whole::Whole;
 
 fn check(ok: bool, name: str) -> usize {
 	if ok {
@@ -1013,6 +1014,15 @@ fn wide_constants_compare() -> bool {
 		&& !prover.prove(prover.less(x, huge))
 }
 
+fn wide_wholes_decline() -> bool {
+	let prover = Prover::new();
+	let fits = prover.exact(prover.terms.numbers.whole(Whole::power(120)).or_panic());
+	let past = prover.exact(prover.terms.numbers.whole(Whole::power(200)).or_panic());
+	prover.whole(fits) is Some
+		&& prover.whole(fits).or_panic() == Integer128::from(1) << 120
+		&& prover.whole(past) is None
+}
+
 fn products_multiply_out() -> bool {
 	let prover = Prover::new();
 	let a = prover.fresh("a");
@@ -1039,6 +1049,10 @@ fn main() {
 	failures += check(lookup(), "lookup");
 	failures += check(dense_is_not_integral(), "x < 1 over the rationals does not give x <= 0");
 	failures += check(wide_constants_compare(), "constants past 2^62 compare exactly");
+	failures += check(
+		wide_wholes_decline(),
+		"a constant past 126 bits is not read as a 128-bit one",
+	);
 	failures += check(products_multiply_out(), "(a + b) * (a + b) is a*a + 2*a*b + b*b");
 	failures += check(transitivity(), "transitivity: a < b, b < c |- a < c");
 	failures += check(index_in_bounds(), "i < n, n <= len |- i < len");

@@ -2531,8 +2531,23 @@ impl Lowering {
 				"an ideal parameter says which value a type belongs to, and a proposition cannot read it; what must hold of that value is a `where` on the function that uses both",
 			);
 		}
-		if value.kind != Value::BOOLEAN && value.kind != Value::INTEGER {
+		if value.kind != Value::BOOLEAN && !value.is_integer() {
 			self.fail(at, "`{self.evaluator.shown(value)}` cannot appear in a proposition");
+		}
+		if value.kind == Value::HUGE {
+			let whole = self.evaluator.whole_of(value);
+			let words = whole.words(whole.digits.len + 1);
+			let start = self.program.bytes.len;
+			for i in 0..words.len {
+				for j in 0..4 {
+					self.program.bytes.push(
+						(words[i].into_u64() >> (8 * j).into_u64()).into_u8_trunc()
+					);
+				}
+			}
+			let made = self.temp(self.integer, at);
+			self.emit(Inst::spelled(made.place, start, 4 * words.len), made.ty, at);
+			return made;
 		}
 		let truth = value.kind == Value::BOOLEAN;
 		let number = if truth {
@@ -3323,7 +3338,7 @@ impl Lowering {
 	}
 
 	mut method& ratio(value: Value, at: usize) -> Operand {
-		if value.kind == Value::INTEGER {
+		if value.is_integer() {
 			return self.constant(value, at);
 		}
 		if value.kind != Value::STRUCT || value.instance_of().of != self.known.decimal {
@@ -5024,7 +5039,7 @@ impl Lowering {
 			self.typeless(at, "this number needs a type, as in `let x: f64 = 1.5;`");
 		} else if ty == 0 && value.kind == Value::STRUCT {
 			ty = value.instance_of().of;
-		} else if ty == 0 && value.kind == Value::INTEGER {
+		} else if ty == 0 && value.is_integer() {
 			self.typeless(at, "this number needs a type, as in `let x: u64 = 1;`");
 		} else if ty == 0 && module_hint(self.evaluator, value, "value") is Some {
 			self.fail(at, module_hint(self.evaluator, value, "value").or_panic());
@@ -5395,7 +5410,7 @@ impl Lowering {
 		if found is None {
 			self.fail(at, "this method takes `{self.show(want)}`, found `{self.show(operand.ty)}`");
 		}
-		(found as Some)
+		found as Some
 	}
 
 	method& item(ty: usize) -> Option(usize) {

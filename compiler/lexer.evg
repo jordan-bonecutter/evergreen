@@ -141,7 +141,7 @@ impl Lexer {
 		} else {
 			10
 		};
-		let value: Integer128 = 0;
+		let value = Option(Integer128)::Some(0);
 		let prefix: usize = if radix == 10 { 0 } else { 2 };
 		for i in prefix..digits.len {
 			if digits[i] == '_' {
@@ -151,16 +151,18 @@ impl Lexer {
 			if digit >= radix {
 				self.fail(from, "`{digits}` is not a number");
 			}
-			let next = value.checked_mul(Integer128::from(radix));
-			if next is Some {
-				next = (next as Some).checked_add(Integer128::from(digit));
+			if value is Some {
+				value = (value as Some).checked_mul(Integer128::from(radix));
 			}
-			if next is None {
-				self.fail(from, "`{digits}` does not fit: {Integer128::RANGE}");
+			if value is Some {
+				value = (value as Some).checked_add(Integer128::from(digit));
 			}
-			value = next as Some;
 		}
-		self.tokens.push(Token::numeral(self.start + from, value));
+		if value is Some {
+			self.tokens.push(Token::numeral(self.start + from, value as Some));
+		} else {
+			self.tokens.push(Token::huge(self.start + from, digits));
+		}
 	}
 
 	mut method& decimal(from: usize, to: usize) {

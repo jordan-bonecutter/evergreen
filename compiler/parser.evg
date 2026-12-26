@@ -1,3 +1,4 @@
+use cfg::Cfg;
 use component::Component;
 use declaration::Declaration;
 use derive::Derive;
@@ -29,6 +30,7 @@ type Parser = struct {
 	holed: bool;
 	origins: Vec(usize);
 	marks: Marks;
+	cfg: Option(Cfg);
 };
 
 impl Parser {
@@ -78,6 +80,9 @@ impl Parser {
 		if token.kind == NUMERAL {
 			return "`{token.value}`";
 		}
+		if token.kind == HUGE {
+			return "`{token.text}`";
+		}
 		if token.kind == END {
 			return "the end of the file";
 		}
@@ -115,13 +120,22 @@ impl Parser {
 		let items = Vec(usize)::new();
 		while self.token().kind != END {
 			let first = self.at;
+			let nodes = self.tree.nodes.len;
+			let lists = self.tree.lists.len;
+			let declarations = self.tree.declarations.len;
+			let origins = self.origins.len;
+			let kept = self.configured();
 			if self.is("impl")
 				&& (self.ahead(1).kind == WORD || self.ahead_is(1, "<") || self.ahead_is(1, "!"))
 			{
 				self.at += 1;
-				self.attach(&items);
+				self.attach(&items, kept);
 			} else {
-				self.item_into(&mut items, false);
+				self.item_into(&mut items, false, first, kept);
+			}
+			if !kept {
+				self.tree.cut(nodes, lists, declarations);
+				self.origins.truncate(origins);
 			}
 			self.marks.mark(Marks::ITEM, first, self.at, 0);
 		}
@@ -131,17 +145,17 @@ impl Parser {
 		self.tree.list(&items)
 	}
 
-	mut method& documented() {
+	mut method& documented(first: usize) {
 		while self.doc < self.docs.len && (self.docs.try_index(self.doc) as Some).next <= self.at {
 			let doc = *(self.docs.try_index(self.doc) as Some);
-			if doc.next < self.at || doc.spaced || self.is("use") {
+			if doc.next < first || doc.spaced || self.is("use") {
 				self.sources.fail(doc.at, DocComment::MISPLACED);
 			}
 			self.doc += 1;
 		}
 	}
 
-	mut method& attach(items: &Vec(usize)) {
+	mut method& attach(items: &Vec(usize), kept: bool) {
 		let names = Vec(usize)::new();
 		let bounds = Vec(usize)::new();
 		let defaults = Vec(usize)::new();
@@ -178,6 +192,10 @@ impl Parser {
 		let target = self.implemented(items, name);
 		let found = *self.tree.nodes.try_index(target).or_panic();
 		if found.kind != STRUCT && found.kind != MAKE_TYPE {
+			if !kept {
+				self.unclaimed();
+				return;
+			}
 			self.sources.fail(
 				(self.tree.nodes.try_index(named) as Some).at,
 				"`impl {name}` needs `type {name} = struct` above it in this file",
@@ -208,6 +226,7 @@ impl Parser {
 			);
 		}
 		self.marks.mark(Marks::CLAUSES, clauses, self.at, 0);
+		let made = found;
 		if fixed.len > 1 {
 			if found.kind != STRUCT {
 				self.sources.fail(
@@ -230,7 +249,7 @@ impl Parser {
 				self.with(self.half(body.only, 0), self.tree.list(&fixed)),
 				self.half(body.only, 1),
 			);
-			*self.tree.nodes.try_index(target).or_panic() = Node {
+			made = Node {
 				kind: STRUCT,
 				at: found.at,
 				payload: Body {
@@ -242,20 +261,31 @@ impl Parser {
 				},
 			};
 		} else if found.kind == STRUCT {
-			self.gather(target, first, claimed);
+			made = self.gather(target, first, claimed);
 		} else {
-			let made = MakeType::of(&found);
-			let members = self.claiming(made.items, claimed);
-			let traits = if claimed { self.with(made.traits, first) } else { made.traits };
-			*self.tree.nodes.try_index(target).or_panic() = Node {
+			let making = MakeType::of(&found);
+			let members = self.claiming(making.items, claimed);
+			let traits = if claimed { self.with(making.traits, first) } else { making.traits };
+			made = Node {
 				kind: MAKE_TYPE,
 				at: found.at,
-				payload: MakeType { arguments: made.arguments, items: members, traits: traits },
+				payload: MakeType { arguments: making.arguments, items: members, traits: traits },
 			};
+		}
+		if kept {
+			*self.tree.nodes.try_index(target).or_panic() = made;
 		}
 	}
 
-	mut method& gather(target: usize, first: usize, claimed: bool) {
+	/// Reads the rest of a dropped `impl` whose type this target does not have.
+	mut method& unclaimed() {
+		while self.eat("where") {
+			self.bare();
+		}
+		self.members(Tree::EMPTY);
+	}
+
+	mut method& gather(target: usize, first: usize, claimed: bool) -> Node {
 		let found = self.tree.expect(target, STRUCT);
 		let body = Body::of(&found);
 		let before = self.tree.count(body.items);
@@ -267,7 +297,7 @@ impl Parser {
 		} else if subs != Tree::EMPTY {
 			self.unconcealed(members, before, subs);
 		}
-		*self.tree.nodes.try_index(target).or_panic() = Node {
+		Node {
 			kind: STRUCT,
 			at: found.at,
 			payload: Body {
@@ -281,7 +311,7 @@ impl Parser {
 					self.both(self.half(body.only, 0), subs)
 				},
 			},
-		};
+		}
 	}
 
 	method& half(both: usize, which: usize) -> usize {
@@ -800,11 +830,25 @@ impl Parser {
 		self.expect("\{");
 		while !self.eat("\}") {
 			let first = self.at;
+			let nodes = self.tree.nodes.len;
+			let lists = self.tree.lists.len;
+			let declarations = self.tree.declarations.len;
+			let origins = self.origins.len;
+			let kept = self.configured();
 			if self.is("impl") {
+				if first != self.at {
+					self.fail(
+						"a variant has no `#[cfg(...)]`: the pattern's variants are the same everywhere"
+					);
+				}
 				variants.push(*self.ahead(1));
 				self.variant(&mut items);
 			} else {
-				self.item_into(&mut items, true);
+				self.item_into(&mut items, true, first, kept);
+			}
+			if !kept {
+				self.tree.cut(nodes, lists, declarations);
+				self.origins.truncate(origins);
 			}
 			self.marks.mark(Marks::ITEM, first, self.at, 0);
 		}
@@ -834,7 +878,7 @@ impl Parser {
 				self.marks.mark(Marks::ITEM, first, self.at, 0);
 				continue;
 			}
-			let item = self.item(true);
+			let item = self.item(true, first);
 			self.marks.mark(Marks::ITEM, first, self.at, 0);
 			let found = *self.tree.nodes.try_index(item).or_panic();
 			let called = if found.kind == FUNCTION {
@@ -1486,15 +1530,79 @@ impl Parser {
 		})
 	}
 
-	mut method& item_into(items: &mut Vec(usize), member: bool) {
-		let item = self.item(member);
-		if item != NONE {
+	mut method& item_into(items: &mut Vec(usize), member: bool, first: usize, kept: bool) {
+		let item = self.item(member, first);
+		if item != NONE && kept {
 			items.push(item);
 		}
 	}
 
-	mut method& item(member: bool) -> usize {
-		self.documented();
+	/// Reads the `#[cfg(...)]` attributes before an item; whether all of them hold for the target.
+	mut method& configured() -> bool {
+		let kept = true;
+		while self.is("#") && self.ahead_is(1, "[") && self.ahead_is(2, "cfg") {
+			self.at += 3;
+			self.glued();
+			kept = self.predicate() && kept;
+			self.expect(")");
+			self.expect("]");
+		}
+		kept
+	}
+
+	/// Reads one condition of a `#[cfg(...)]`; whether it holds for the target.
+	mut method& predicate() -> bool {
+		let at = self.position();
+		if self.token().kind != WORD {
+			self.fail(CFG_SHAPE);
+		}
+		let key = self.name();
+		if key == "any" || key == "all" || key == "not" {
+			self.glued();
+			let count: usize = 0;
+			let any = false;
+			let all = true;
+			while !self.eat(")") {
+				let holds = self.predicate();
+				any = any || holds;
+				all = all && holds;
+				count += 1;
+				if !self.is(")") {
+					self.expect(",");
+				}
+			}
+			if key == "not" && count != 1 {
+				self.sources.fail(at, "`not(...)` takes one condition");
+			}
+			return if key == "any" { any } else if key == "all" { all } else { !all };
+		}
+		if key != "platform" && key != "machine" {
+			self.sources.fail(at, "`cfg` asks about `platform` or `machine`, not `{key}`");
+		}
+		if !self.eat("=") || self.token().kind != QUOTE {
+			self.sources.fail(
+				at,
+				"`{key}` is given as a string, as in `{key} = \"{example(key)}\"`",
+			);
+		}
+		let value = self.take_text();
+		if self.cfg is None {
+			return true;
+		}
+		let holds = (self.cfg as Some).holds(key == "platform", value);
+		if holds is None {
+			self.sources.fail(at, "`{key} = \"{value}\"` names no directory under `{key}s/`");
+		}
+		holds as Some
+	}
+
+	mut method& glued() {
+		self.marks.mark(Marks::GLUED, self.at, self.at + 1, 0);
+		self.expect("(");
+	}
+
+	mut method& item(member: bool, first: usize) -> usize {
+		self.documented(first);
 		let at = self.position();
 		if self.eat("use") {
 			return self.import(at);
@@ -1559,10 +1667,13 @@ impl Parser {
 		if self.eat("#") {
 			self.expect("[");
 			if self.name() != "no_inline" {
-				self.fail("the only attribute is `#[no_inline]`");
+				self.fail("the attributes are `#[cfg(...)]` and `#[no_inline]`");
 			}
 			self.expect("]");
 			self.apart = true;
+			if self.is("#") {
+				self.fail("`#[cfg(...)]` goes before `#[no_inline]`");
+			}
 		}
 		let mutable = member && self.is("mut") && self.ahead_is(1, "method");
 		if mutable {
@@ -2279,6 +2390,9 @@ impl Parser {
 		while !self.eat("\}") {
 			let at = self.position();
 			let first = self.at;
+			if self.is("#") {
+				self.fail(ATTRIBUTE_PLACE);
+			}
 			let erased = self.is("ideal") && self.ahead(1).kind == WORD;
 			if erased {
 				self.at += 1;
@@ -2449,6 +2563,9 @@ impl Parser {
 	mut method& statement() -> usize {
 		let at = self.position();
 		let symbol = self.token().symbol;
+		if symbol == "#" {
+			self.fail(ATTRIBUTE_PLACE);
+		}
 		if symbol == "let" {
 			self.at += 1;
 			if self.eat("(") {
@@ -3017,6 +3134,23 @@ impl Parser {
 			self.at += 1;
 			return self.tree.add(Node { kind: NUMBER, at: at, payload: Number { value: value } });
 		}
+		if kind == HUGE {
+			let spelling = self.token().text;
+			self.at += 1;
+			let arguments = Vec(usize)::new();
+			arguments.push(
+				self.plain(
+					self.tree.add(Node { kind: TEXT, at: at, payload: Text { bytes: spelling } }),
+					at,
+				)
+			);
+			let callee = self.tree.named("core::numeral", at);
+			return self.tree.add(Node {
+				kind: CALL,
+				at: at,
+				payload: Call { callee: callee, arguments: self.tree.list(&arguments) },
+			});
+		}
 		if kind == DECIMAL {
 			self.at += 1;
 			return self.decimal(false, at);
@@ -3130,7 +3264,8 @@ impl Parser {
 			while self.is("impl") && (self.ahead(1).kind == WORD || self.ahead_is(1, "!")) {
 				self.at += 1;
 				let first = self.binary(UNION, false);
-				self.gather(made, first, true);
+				let gathered = self.gather(made, first, true);
+				*self.tree.nodes.try_index(made).or_panic() = gathered;
 			}
 			return made;
 		}
@@ -3199,6 +3334,13 @@ impl Parser {
 	}
 }
 
+const CFG_SHAPE = "`cfg` holds one condition: `platform = \"...\"`, `machine = \"...\"`, or `any(...)`, `all(...)` or `not(...)` of conditions";
+const ATTRIBUTE_PLACE = "an attribute marks an item (a `fn`, `type`, `const`, `trait`, `prop`, `use`, `impl` or a member), not a statement or a field";
+
+fn example(key: str) -> str {
+	if key == "platform" { "x86_64-linux" } else { "x86_64" }
+}
+
 fn in_arguments(token: &Token) -> bool {
 	let symbol = token.symbol;
 	if token.kind == WORD {
@@ -3211,6 +3353,7 @@ fn in_arguments(token: &Token) -> bool {
 			&& symbol != "else";
 	}
 	token.kind == NUMERAL
+		|| token.kind == HUGE
 		|| symbol == "::"
 		|| symbol == ","
 		|| symbol == "&"

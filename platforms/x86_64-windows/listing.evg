@@ -1,0 +1,95 @@
+use platform::kernel32::*;
+use platform::system::bounded;
+use platform::wide::narrow;
+use std::vec::Vec;
+
+const FULL_DIRECTORY: u32 = 14;
+const NO_MORE_FILES: u32 = 18;
+const NEXT_AT: usize = 0;
+const NAME_LENGTH_AT: usize = 60;
+const NAME_AT: usize = 68;
+const RECORD_LENGTH_AT: usize = 16;
+const RECORD_NAME_AT: usize = 19;
+const SMALLEST: usize = 1024;
+const TOO_SMALL: isize = -122;
+const OVERFLOWED: isize = -111;
+
+fn byte(bytes: &Vec<u8>, at: usize) -> u32 {
+	let found = bytes.try_index(at);
+	if found is Some { (*(found as Some)).into_u32() } else { 0 }
+}
+
+fn half(bytes: &Vec<u8>, at: usize) -> u16 {
+	(byte(bytes, at) | (byte(bytes, at + 1) << 8)).into_u16_trunc()
+}
+
+fn word(bytes: &Vec<u8>, at: usize) -> usize {
+	(byte(bytes, at)
+		| (byte(bytes, at + 1) << 8)
+		| (byte(bytes, at + 2) << 16)
+		| (byte(bytes, at + 3) << 24)).into_usize()
+}
+
+fn name_units(entries: &Vec<u8>, at: usize) -> Vec<u16> {
+	let units = Vec<u16>::new();
+	let count = word(entries, at + NAME_LENGTH_AT) / 2;
+	for k in 0..count {
+		units.push(half(entries, at + NAME_AT + 2 * k));
+	}
+	units
+}
+
+fn fetched(handle: isize, entries: &mut Vec<u8>) -> isize where entries.len > 0 {
+	let count = bounded(entries.len);
+	if get_file_information(handle, FULL_DIRECTORY, &mut entries.data[0..count], count) != 0 {
+		return 1;
+	}
+	let error = get_last_error();
+	if error == NO_MORE_FILES { 0 } else { -(error.into_isize()) }
+}
+
+/// Fills `buffer` with the next directory entries of `handle` as Linux `getdents64` records (the name from byte 19, ended by a zero, the record's length at 16): the bytes written, 0 at the end, or a negative error. Entries are asked for into half of `count`, and no record is longer than one and a half times the entry it comes from, so every entry asked for fits.
+fn list_into(handle: isize, buffer: &mut array_head(u8, n: ideal count), count: usize) -> isize {
+	let room = bounded(count);
+	if room < SMALLEST {
+		return TOO_SMALL;
+	}
+	let entries = Vec<u8>::filled(0, room / 2);
+	if entries.len == 0 {
+		return TOO_SMALL;
+	}
+	let got = fetched(handle, &mut entries);
+	if got <= 0 {
+		return got;
+	}
+	let written: usize = 0;
+	let at: usize = 0;
+	let more = true;
+	fact within = written <= room;
+	while more {
+		let name = narrow(&name_units(&entries, at));
+		if name.len() > room / 2 || written > room {
+			return OVERFLOWED;
+		}
+		let length = (RECORD_NAME_AT + name.len() + 8) / 8 * 8;
+		if length > room - written {
+			return OVERFLOWED;
+		}
+		for i in 0..length {
+			buffer[written + i] = 0;
+		}
+		buffer[written + RECORD_LENGTH_AT] = (length & 0xFF).into_u8_trunc();
+		buffer[written + RECORD_LENGTH_AT + 1] = (length >> 8).into_u8_trunc();
+		let bytes = name.as_str();
+		for j in 0..bytes.len {
+			if RECORD_NAME_AT + j < length {
+				buffer[written + RECORD_NAME_AT + j] = bytes.data[j];
+			}
+		}
+		written += length;
+		let next = word(&entries, at + NEXT_AT);
+		more = next != 0;
+		at += next;
+	}
+	written.into_isize()
+}

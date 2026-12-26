@@ -71,10 +71,18 @@ self.bytes))`. It has no `drop`, so a block that is not passed on is refused
   would be verified for each type again.
 - `free` takes a block back.
 
-It works in bytes, so the trait has no generic method. `resize(T, A)` and
-`free<T, A>` in `std/alloc/alloc.evg` are the typed layer `Vec` calls. `free`
-and `Box` are proven casts of owned memory
-(`doc/LOGIC.md`, "Owned memory"); `resize` is `by {trustme}`.
+It works in bytes, so the trait has no generic method. `try_resize(T, A)`,
+`resize(T, A)` and `free<T, A>` in `std/alloc/alloc.evg` are the typed layer
+`Vec` calls. `free` and `Box` are proven casts of owned memory
+(`doc/LOGIC.md`, "Owned memory"); `try_resize` is `by {trustme}` and gives
+`OutOfMemory` back with the old storage restored, and `resize` is the checked
+edge that calls it and ends in `out of memory`.
+
+Every allocating constructor is such a pair: the plain one (`Box::new`,
+`Vec::with_capacity`, `Vec::filled`, `HashMap::new`, ...) ends in `out of
+memory`, and its `try_` sibling returns a `Result<_, OutOfMemory>` and never
+reaches `out_of_memory`, so one implementation exists and the panic is at the
+edge. A size past a `usize` is the same `OutOfMemory`.
 
 ## What is trusted
 
@@ -108,7 +116,7 @@ owner at a chosen place: `returned` is true only while every owned run is a
 whole class. A `split(run, k)` in one program, freed in halves, had `Global`
 hand out memory that was still owned.
 
-- `resize(T, A)`: the first `capacity` items are what they were after
+- `try_resize(T, A)`: the first `capacity` items are what they were after
   `Allocator::try_resize` moved their bytes. The casts either side are the
   proven ones, and they leave every item `()`; nothing in the logic says that
   bytes moved by an allocator are still the `T`s they were, and the trait's
