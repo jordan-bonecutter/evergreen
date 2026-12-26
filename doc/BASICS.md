@@ -1184,6 +1184,11 @@ that nothing else has told yet; everywhere else it is the `String` it was.
 `o.expect("no user {id}")` formats nothing and allocates nothing unless `o`
 is empty.
 
+`print` and `eprint` take any `S: StringLike` (`get() -> str`, borrowed from
+`self`): `str`, `String` and `StaticStr` implement it. A literal without holes
+is there a `str`, so `print("hey\n")` and `print(s)` for `s: str` allocate
+nothing; a literal with holes is the `String` it builds.
+
 A `StringBuilder<F>` holds `fn(to: &mut String)`, the closure that writes the
 pieces, so it is a closure in everything (see `doc/LAMBDAS.md`): a hole is
 evaluated when `into_string` runs, not where the literal stands; a local a
@@ -1264,6 +1269,7 @@ formatting once did.
 |--------|-------|
 | `std::str` | `str`: borrowed bytes. `len`, `slice` and `after` (proven bounds), `try_slice`, `try_after`, `find`, `find_str`, `cut`, `trim`, `split`, `split_str`, `lines`, `starts_with`, `==`, `<`, `hash`; `until(text, stops)`, `same_ignoring_case`, `is_digit`, `is_space`, `hex_value` |
 | `std::string` | `String`, which is `String<Global>`: owned, growable. `push`, `push_str`, `as_str`, `leak` (a `StaticStr`); `String<A>::new_in(alloc)` in another allocator |
+| `std::string_like` | `StringLike`: `get() -> str`, the text read in place, implemented by `str`, `String` and `StaticStr`. `print` and `eprint` take one |
 | `std::into_string`, `std::string_builder` | `IntoString`: `into_string() -> String`, implemented by `str`, `String` and `StringBuilder<F>`, what a literal with holes is where an `M: IntoString` is asked for (see Statements). `panic`, `Option::expect` and `Result::expect` take one |
 | `std::static_str` | `StaticStr`: bytes never freed, so it borrows nothing and needs no owner. `String::leak()` and `Global::keep(leaked)` make one, as does a literal's (`StaticStr { data: "main".data, len: 4 }`); `Copy`, `as_str`, `==`, `hash`, prints. See `doc/ALLOCATORS.md`, "Leaking" |
 | `std::option` | `Option<T>`, a pattern of `Some(T)` and `None` (`held is Some`, `held as Some`, `match`): `is_some`, `unwrap`, `expect`, `or`, `map(f)`, `and_then(f)`, `or_else(f)`, `or_with(f)` (each `f` a `CallOnce`), `ok_or(error)` (a `Result`), `take`, and `get()` where `self is Some`: a `&T` to the payload, writable when the `Option` is (`get().push(x)`, `*o.get() += 1`) |
@@ -1281,7 +1287,7 @@ formatting once did.
 | `std::box` | `Box<T>`, which is `Box<T, Global>`: one `T` on the heap. `new(value)`, `new_in(value, alloc)`, `get()` (the `T`, as writable as the `Box`), `unwrap()` (the `T`, and the memory freed), `leak()` (the `owned(T)`) and `adopt(kept)`. Dropping it drops the `T` and frees the memory. See `doc/ALLOCATORS.md`, "Box" |
 | `std::rc` | `Rc(T)`: `new`, `copy`, `get`, `same(&other)` (both are copies of one), `address()`. The value is dropped with the last copy |
 | `std::alloc` | `Allocator`: `try_allocate(bytes)`, `try_resize(old, wanted)`, `free(old)`, over a `Block` that holds its size; the first two return a `Result`, and `Vec` ends in `out of memory` on a failure. `Global`, the default, has no bytes; the trait is the only way to get and return memory. See `doc/ALLOCATORS.md` |
-| `std::io` | `print`, `eprint`, `panic` |
+| `std::io` | `print` and `eprint` take any `S: StringLike` (a literal, `str`, `String`, `StaticStr`) and allocate nothing to write it; `panic` |
 | `std::fs`, `std::env` | `read_file(path)`, `write_file(path, bytes)`, `append_file(path, bytes)` (creates the file, writes at its end), `rename(from, to)` (replaces `to`), `remove(path)` (a file, not a directory), `make_directory_path(path)` (`mkdir -p`: true when `path` is a directory afterwards), each a `bool`; `file_size(path)`: an `Option(u64)` from `stat`, following a link (a directory gives `stat`'s size for it, not what it holds); `list_directory(path)`: an `Option(Vec<String>)` of the names in it, without `.` and `..`, in no order; `is_file`, `is_directory`; `argument(i)`. On wasm32-wasi and iOS `rename`, `remove`, `list_directory` and `file_size` fail, and on wasm32-wasi `make_directory_path` |
 | `std::slice` | `Slice<T>`: a borrowed run and its length, `data` and `len` |
 | `std::zlib::zlib` | `compress(bytes) -> String`, `decompress(stream) -> Option(String)`: zlib streams (RFC 1950/1951) |
