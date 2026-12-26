@@ -1054,6 +1054,28 @@ it means this pass. A marker before a loop can be read inside the loop and
 in its facts. A lambda's body sees only its own markers, and a `where`, an
 `ensures`, a struct's fact and a `prop` see none.
 
+## Borrows a fact retypes
+
+A union place proven to hold one member borrows as that member. Where a `&T`
+is asked for (a result, a field, an argument, a typed `let`) and the place is
+`T | ...`, or a run of such items is asked for as an `array_head(T)`, `&place`
+is a `&T`, and the obligation is the one a cast would carry, `typeof(place) ==
+T` for each item, proven from flow or from the fact of the struct that holds
+it. `Option::get` returns `&self.payload` under `where self is Some`;
+`String` hands out `str { data: &self.bytes.data[0..len], len: len }`. No type
+changes: the place already is a `T` there, and the borrow says so. It is an
+ordinary borrow otherwise. Two references reaching the place passed to one
+call, one able to write, are refused whatever types they wear
+(`tests/reject/fact_borrow_two_views.evg`). The fact it rests on is about the
+bytes and lasts until they are written: any write to the place, through
+another reference or by the owner, ends the borrow, and a later use is refused
+(`fact_borrow_stale_view`, `fact_borrow_after_emptied`); a write that leaves
+the value alone, such as only clearing the flag, leaves the borrow valid
+(`tests/fact_borrow.evg`). A reference forged from an address is a cast
+nothing checks and compiles only in `by {trustme}` (`fact_borrow_forged`).
+With nothing asking for the member, the borrow keeps the union type and
+`&place as &T` names it.
+
 ## Wide views
 
 A run of numbers can be read or written as one wider value, with `as` and no

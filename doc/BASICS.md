@@ -452,9 +452,12 @@ a reference is not cast: `as` changes a value you own, and a `&mut Even` only po
 Three forms still take a reference, and each leaves what is pointed at the
 type it was: one that may write less (`&mut T as &const T`); a reference put
 in or taken out of a union (`item as (&T | shape(&T))`); and a type said where the
-place is borrowed, `&place as &T`, which is either the member the place is
-proven to hold (below) or a wide view of numbers (`doc/LOGIC.md`). A
-reference already held in a local, a parameter or a field is never cast.
+place is borrowed, `&place as &T`, a wide view of numbers (`doc/LOGIC.md`). A
+reference already held in a local, a parameter or a field is never cast. A
+place proven to hold one member of its union borrows as that member wherever
+the type is asked for, with no cast: `&self.payload` returned as a `&T`
+(below). With nothing asking, as in a `let` without a type, `&place as &T`
+says it.
 (`&value as Circle` on a pattern is not a cast but the variant's `get`.)
 
 Narrowing a union you own takes it, as a move does: a reference that pointed
@@ -511,9 +514,9 @@ length still reads it until `push` stores there, which ends it.
 `run[low..high] = shape(T)::uninit()` makes every item of a run a `shape(T)` and
 stores nothing; it proves no item holds a `T` that needs a drop.
 
-`self.data[at] as T` and `&self.data[at] as &T` are then obligations the
-`forall` meets at `i == at`. `&mut place as &mut T` is checked the same
-way and needs a place that may be written. Writing an item or `self.len` breaks
+`self.data[at] as T` and `&self.data[at]` returned as a `&T` are then
+obligations the `forall` meets at `i == at`. `&mut place` given as a `&mut T`
+is checked the same way and needs a place that may be written. Writing an item or `self.len` breaks
 the fact, so both go in one `update`:
 
 ```evg
@@ -582,7 +585,7 @@ fn initialize(to: &mut array_head(u8 | shape(u8), n: ideal count), from: &array_
 
 `String::push_str` copies into `self.bytes.data[len..len + text.len]` and
 adds `text.len` to `len` in one `update`. A slice whose items all hold `T`
-casts to an array of `T`: `&self.bytes.data[0..len] as &array_head(u8)`.
+borrows as an array of `T`: `str { data: &self.bytes.data[0..len], len: len }`.
 
 `std::sort` is a merge sort over two such arrays. It moves items between
 them and has no `trustme`: its loop facts say which items of `items` and of

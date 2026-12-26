@@ -231,8 +231,8 @@ instruction and no new term in the prover. A variant's `active` is a
 
 One rule of the verifier was widened for `get`. A function that returns a
 `&T` into a struct with facts proves them for whatever the caller writes
-there. When the reference is to one member of a union (`&self.payload as
-&P`), the caller can only write a `P`, so the union still holds a `P`
+there. When the reference is to one member of a union (`&self.payload`
+returned as a `&P`), the caller can only write a `P`, so the union still holds a `P`
 afterwards. A `&mut P` handed to a call was already treated this way.
 
 ## In the compiler
