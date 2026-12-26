@@ -149,8 +149,8 @@ while True:
                     print("clicked")
                 elif step == "clicked":
                     step = "dragged"
-                    conn.sendall(pointer(4, 1, window, 14, 150, 0) + pointer(6, 0, window, 200, 180, 0x100)
-                                 + pointer(5, 1, window, 200, 180, 0x100))
+                    conn.sendall(pointer(4, 1, window, 2, 150, 0) + pointer(6, 0, window, 590, 185, 0x100)
+                                 + pointer(5, 1, window, 590, 185, 0x100))
                     print("dragged across the paragraph")
                 elif step == "dragged":
                     step = "copying"

@@ -1551,8 +1551,8 @@ cuts a glyph, differ by up to 226, and every other pixel by at most 8.
 `examples/wayland` is the counter as a Linux desktop window, all Evergreen
 and no libwayland: `std::ui::wayland::run::run(app, title, font)` connects
 to `$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY`, speaks the wire protocol
-(`std::wayland`, one type per interface) and loops until the window closes
-or Escape is pressed. `system_font()` finds Liberation Sans, DejaVu Sans or
+(`std::wayland`, one type per interface) and loops until the window closes,
+Control-Q is pressed, or Escape with nothing selected. `system_font()` finds Liberation Sans, DejaVu Sans or
 Noto Sans.
 
 | | |
@@ -1560,12 +1560,26 @@ Noto Sans.
 | Window | `xdg_wm_base` → `xdg_surface` → `xdg_toplevel`, server-side decorations when offered; the size the compositor configures, 800×480 when it leaves it to us |
 | Pixels | `software::render` into an RGBA `Image`, copied into one of two `wl_shm` XRGB buffers in a sealed memfd (`std::shared_memory`), the memfd passed with `SCM_RIGHTS`; a buffer is reused only after `wl_buffer.release` |
 | Frames | a frame is drawn after a change, and the next only when the compositor's frame callback is done, so an idle window does nothing and an `on_frame` page runs at its pace |
-| Input | `wl_pointer` left button and motion, and `wl_touch`, go to `Stage::press`, `move`, `lift` in buffer pixels; a hold's or an `every`'s deadline is the wait's timeout; Escape closes. The cursor is the compositor's arrow (`wp_cursor_shape_v1`) |
+| Input | `wl_pointer` left button and motion, and `wl_touch`, go to `Stage::press`, `move`, `lift` in buffer pixels; a hold's or an `every`'s deadline is the wait's timeout. Escape clears a selection, or closes when there is none; Control-Q closes. The cursor is the compositor's arrow (`wp_cursor_shape_v1`) |
+| Keys | the seat's keymap (`xkb_v1`, read from its descriptor, at most 1 MB) is read only for the keys whose first symbol is `c`, `q` and `Escape` (`std::wayland::keymap`), from its `xkb_keycodes` names and aliases and the first level of group 1 of its `xkb_symbols` keys; a symbol it does not find keeps the evdev key of a US keyboard (`KEY_C`, `KEY_Q`, `KEY_ESC`). Control is bit 2 of `wl_keyboard.modifiers` (depressed or latched), as xkbcommon puts the eight real modifiers first in every keymap |
+| Copying | Control-C makes a `wl_data_source` offering `text/plain;charset=utf-8` and `text/plain` with `stage.copied()` and sets it as the seat's selection with the key's serial; each `send` for one of those writes the text into the descriptor it carries, without blocking (the rest when epoll says it may write, at most 8 at once) and with `SIGPIPE` ignored so a reader that leaves early is an error, not death; any other type's descriptor is closed unwritten. `cancelled` destroys the source; the offers the compositor makes are destroyed unread (no paste) |
 | Scale | the largest `wl_output` scale among the outputs the surface is on is the buffer scale and the platform scale given to `App::scale` |
 
 The compositor is another process: every message is length-checked, a size
 below 8, not a multiple of 4 or above 4096 ends the connection, and a short
 or lying argument makes that message `Malformed` (`examples/wayland/wire.evg`).
+A data offer naming an id outside the compositor's range (below `0xFF000000`)
+is ignored, never destroyed, so the compositor cannot make the client destroy
+one of its own objects. `tests/wayland_keymap.evg` reads a Dvorak keymap
+(an alias, a `symbols[Group1]=` key, comments), cuts it at every byte,
+overwrites it and feeds noise; nothing panics, and what it cannot read keeps
+the US keys. `examples/wayland/check.sh` runs the counter against a
+stand-in compositor (`stand_in.py`): a drag across the paragraph is drawn
+highlighted, Control with the qwerty `c` key does nothing under that
+keymap and with its `c` key sets the selection, the stand-in pastes it
+through a pipe (one already closed first, then `text/plain;charset=utf-8`,
+the bytes printed, then `image/png`, refused), cancels it and sees the
+source destroyed, and Escape clears the highlight and then closes.
 At 1280×720 the counter renders in 4 ms a frame (2 ms of it clearing and
 copying), the dashboard in 166 ms: the software renderer, not the protocol,
 is the cost.

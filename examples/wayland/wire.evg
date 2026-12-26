@@ -1,6 +1,8 @@
 use std::result::Result;
 use std::wayland::arguments::Arguments;
 use std::wayland::callback::Callback;
+use std::wayland::data_device::DataDevice;
+use std::wayland::data_source::DataSource;
 use std::wayland::display::Display;
 use std::wayland::inbox::Inbox;
 use std::wayland::keyboard::Keyboard;
@@ -104,8 +106,9 @@ fn show(message: &Message) -> String {
 		return Keyboard::event(message)
 			.map(fn(event: std::wayland::keyboard_event::KeyboardEvent) -> String {
 				match event {
-					Keymap => "keymap",
-					Key(key) => "key {key.0} pressed {key.1}",
+					Keymap(keymap) => "keymap format {keymap.0} size {keymap.1}",
+					Key(key) => "key {key.key} pressed {key.pressed} serial {key.serial}",
+					Modifiers(modifiers) => "modifiers {modifiers}",
 					Ignored => "keyboard ignored",
 				}
 			})
@@ -153,6 +156,27 @@ fn show(message: &Message) -> String {
 			})
 			.or("malformed surface event");
 	}
+	if object == 13 {
+		return DataSource::event(message)
+			.map(fn(event: std::wayland::data_source_event::DataSourceEvent) -> String {
+				match event {
+					Send(mime) => "send {mime}",
+					Cancelled => "cancelled",
+					Ignored => "data source ignored",
+				}
+			})
+			.or("malformed data source event");
+	}
+	if object == 14 {
+		return DataDevice::event(message)
+			.map(fn(event: std::wayland::data_device_event::DataDeviceEvent) -> String {
+				match event {
+					Offered(offer) => "data offer {offer}",
+					Ignored => "data device ignored",
+				}
+			})
+			.or("malformed data device event");
+	}
 	"object {object}"
 }
 
@@ -192,6 +216,13 @@ fn transcript() -> String {
 		.with(framed(7, 1, Arguments::new().uint(8).uint(12)))
 		.with(framed(8, 0, Arguments::new().uint(1).uint(48000)))
 		.with(framed(8, 3, Arguments::new().uint(9).uint(104).uint(1).uint(1)))
+		.with(framed(8, 4, Arguments::new().uint(10).uint(4).uint(1).uint(2).uint(0)))
+		.with(framed(13, 0, Arguments::new().uint(0)))
+		.with(framed(13, 1, Arguments::new().string("text/plain;charset=utf-8")))
+		.with(framed(13, 2, Arguments::new()))
+		.with(framed(14, 0, Arguments::new().uint(0xFF000003)))
+		.with(framed(14, 0, Arguments::new().uint(12)))
+		.with(framed(14, 5, Arguments::new().uint(0)))
 		.with(framed(9, 0, Arguments::new().uint(10).uint(105).uint(12).int(-1).int(256).int(512)))
 		.with(framed(9, 2, Arguments::new().uint(106).int(-1).int(384).int(640)))
 		.with(framed(9, 1, Arguments::new().uint(11).uint(107).int(-1)))
@@ -303,6 +334,14 @@ fn main() {
 	decoded("pointer opcode 200", message(7, 200, Arguments::new()));
 	decoded("key cut short", message(8, 3, Arguments::new().uint(1).uint(2).uint(3)));
 	decoded("keymap cut short", message(8, 0, Arguments::new().uint(1)));
+	decoded("modifiers cut short", message(8, 4, Arguments::new().uint(1).uint(4).uint(0).uint(0)));
+	decoded("send without its type", message(13, 1, Arguments::new()));
+	decoded("send with a null type", message(13, 1, Arguments::new().uint(0)));
+	decoded("send type longer than the body", message(13, 1, Arguments::new().uint(64).uint(0)));
+	decoded("target with a null type", message(13, 0, Arguments::new().uint(0)));
+	decoded("data source opcode 9", message(13, 9, Arguments::new()));
+	decoded("data offer cut short", message(14, 0, Arguments::new()));
+	decoded("data offer naming one of ours", message(14, 0, Arguments::new().uint(5)));
 	decoded(
 		"touch down cut short",
 		message(9, 0, Arguments::new().uint(1).uint(2).uint(3).int(4).int(5)),

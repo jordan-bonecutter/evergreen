@@ -1,0 +1,39 @@
+use platform::epoll::NON_BLOCKING;
+use platform::epoll::SET_STATUS;
+use platform::epoll::WOULD_BLOCK;
+use platform::epoll::fcntl;
+use platform::system::close;
+use platform::system::write;
+
+type Pouring = struct {
+	descriptor: isize;
+	bytes: String;
+	at: usize;
+};
+
+impl Pouring {
+	fn of(descriptor: isize, bytes: String) -> Self {
+		fcntl(descriptor, SET_STATUS, NON_BLOCKING);
+		Self { descriptor: descriptor, bytes: bytes, at: 0 }
+	}
+
+	mut method& pour() -> bool {
+		let rest = self.bytes.as_str().try_after(self.at).or("");
+		while rest.len > 0 {
+			let count = write(self.descriptor, rest.data, rest.len);
+			if count == -WOULD_BLOCK {
+				return false;
+			}
+			if count <= 0 || count.into_usize() > rest.len {
+				return true;
+			}
+			self.at += count.into_usize();
+			rest = rest.after(count.into_usize());
+		}
+		true
+	}
+
+	method drop() {
+		close(self.descriptor);
+	}
+}

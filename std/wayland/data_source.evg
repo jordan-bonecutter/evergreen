@@ -1,0 +1,31 @@
+use std::wayland::arguments::Arguments;
+use std::wayland::connection::Connection;
+use std::wayland::data_source_event::DataSourceEvent;
+use std::wayland::message::Message;
+use std::wayland::reader::Reader;
+
+type DataSource = struct {
+	id: u32;
+};
+
+impl DataSource {
+	method& offer(mime: str, wire: &mut Connection) {
+		wire.send(self.id, 0, Arguments::new().string(mime));
+	}
+
+	method& destroy(wire: &mut Connection) {
+		wire.send(self.id, 1, Arguments::new());
+	}
+
+	fn event(message: &Message) -> Option<DataSourceEvent> {
+		if message.opcode == 1 {
+			return Reader::of(message)
+				.string()
+				.map(fn(mime: str) -> DataSourceEvent { DataSourceEvent::Send("{mime}") });
+		}
+		if message.opcode == 2 {
+			return Option<DataSourceEvent>::Some(DataSourceEvent::Cancelled());
+		}
+		Option<DataSourceEvent>::Some(DataSourceEvent::Ignored())
+	}
+}
