@@ -75,6 +75,7 @@ type Verifier = struct {
 	transits: Vec(Transit);
 	gathered: Option(usize);
 	shift: usize;
+	steady: usize;
 	leaving: usize;
 	live: bool;
 	base: usize;
@@ -166,6 +167,7 @@ impl Verifier {
 			transits: Vec(Transit)::new(),
 			gathered: Option(usize)::None(),
 			shift: 0,
+			steady: 0,
 			leaving: 0,
 			live: true,
 			base: 0,
@@ -208,6 +210,7 @@ impl Verifier {
 	}
 
 	mut method& all() {
+		self.lowering.mark_frozen();
 		if self.probe != 0 {
 			let probed = self.probed();
 			if probed.is_some() {
@@ -486,6 +489,7 @@ impl Verifier {
 		self.viewed = self.prover.function("viewed");
 		self.prefix = self.prover.function("prefix");
 		self.shift = self.prover.function("shift");
+		self.steady = self.prover.function("steady");
 		self.shifts.clear();
 		self.writes.clear();
 		self.atoms.clear();
@@ -3471,6 +3475,19 @@ impl Verifier {
 		term
 	}
 
+	mut method& unchanging(inst: Inst) {
+		let model = self.model(inst.ty);
+		if model != NUMERIC && model != OPAQUE {
+			return;
+		}
+		let arguments = Vec(usize)::new();
+		arguments.push(self.read(self.spot(inst.pointer), self.lowering.raw));
+		arguments.push(self.prover.natural(inst.offset));
+		arguments.push(self.prover.natural(inst.size));
+		let kept = self.prover.apply(self.steady, &arguments);
+		self.know(self.prover.equal(self.read(self.spot(inst.to), inst.ty), kept));
+	}
+
 	mut method& behind(place: Place) -> Spot {
 		let spot = self.spot(place);
 		let pointer = self.read(spot, self.lowering.raw);
@@ -3523,6 +3540,9 @@ impl Verifier {
 			}
 			if inst.count == Inst::VOLATILE {
 				self.clear(from.region, from.offset, from.offset + inst.size);
+			}
+			if inst.list == Inst::FROZEN_READ {
+				self.unchanging(inst);
 			}
 		} else if kind == Inst::STORE {
 			let to = self.behind(inst.pointer).shifted(inst.offset);
@@ -3833,6 +3853,9 @@ impl Verifier {
 					"cannot prove this is the only `shared` pointer to its target",
 				);
 			}
+			let owner = self.prover.fresh("pointer");
+			self.aim(owner, spot);
+			self.point(inst.pointer, owner);
 			return;
 		}
 		if how == Inst::DIED && !self.prover.prove(self.prover.less(one, count)) {

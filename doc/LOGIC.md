@@ -910,6 +910,72 @@ What it costs in precision:
 A program with no such struct pays nothing: every check above is skipped
 when no fact reads through a reference.
 
+## Facts that read through a chain
+
+A struct's fact may name a chain of fields that starts at one of its own
+fields and steps through `shared` pointers, as many as the chain states:
+`self.a.b.c`, each step a field of the type before it, a `shared` step read
+through. The text names the path; nothing searches for one. A fact that
+reads a `shared` field of the struct itself is the claim above, and reads
+nothing else; a chain starts with a field held by value.
+
+```evg
+type Part = struct {
+    file: Rc(String);
+    start: usize;
+    len: usize;
+} where {
+    fact inside = self.start + self.len <= self.file.payload.data.bytes.len;
+};
+```
+
+Other `Part`s, and every other `Rc(String)`, share the file. So the rule is
+
+> the bytes a chain fact reads behind a `shared` pointer are frozen.
+
+For each such fact the compiler records the bytes it reads behind each
+`shared` step: the leaf fields it names (here `len` inside the `Vec` inside the
+`Counted(String)`), and the pointer fields of the steps between. Then
+anywhere in the program:
+
+- a write through a `shared` pointer to the same type (or another instance
+  of the same generic struct) that overlaps those bytes is refused where it
+  is written:
+
+  ```
+  these bytes are read by `Part`'s fact `inside` through a `shared` pointer, so they are frozen: writing them could break that fact for another holder
+  ```
+
+- taking a `&volatile` of them is refused the same way, since an atomic
+  operation writes through one;
+- everything else of the target stays as it was: `count` beside `data` is
+  still written by `Rc`, and `cap` beside `len` by nobody here.
+
+A frozen read is checked for a struct the program mentions, even one it
+never builds, so the refusal does not wait for the first `Part`.
+
+Why this is sound. Behind a `shared` pointer only a number or a boolean is
+written, and only by a store or an atomic operation through a `&volatile`;
+both are refused on frozen bytes. A `&mut` is never taken from behind a
+`shared`, and what an `owned` behind one holds is read-only there. The only
+other way to the bytes is `shared(T) as owned(T)`, whose obligation is
+`share_count == 1`: the one who casts holds the last pointer, so no `Part`
+elsewhere reads the target. So while any pointer to the target lives, the
+frozen bytes keep the value they had when it became shared, and the fact is
+an ordinary fact about the struct's own fields: proven when the struct is
+built or handed on, assumed where it arrives, and held until one of its
+own fields is written, as every struct fact is. The fact held until write
+(the views above) and Q60's transitions never meet a write to frozen bytes;
+they govern the struct's own fields as before.
+
+The verifier uses the freeze: a frozen read through a pointer `p` is the
+same unknown, a function of `p`, wherever it is read, so it survives calls and
+writes through other pointers, and two pointers proven equal read equal
+bytes (`Rc::copy` ensures `result.payload == self.payload`, which is how
+`Part::slice` proves a new `Part` without a check). `shared(T) as owned(T)`
+gives the owned pointer a fresh name, so bytes written after that cast, and
+shared again, are never confused with what was frozen before it.
+
 ## Ideal fields
 
 ```evg

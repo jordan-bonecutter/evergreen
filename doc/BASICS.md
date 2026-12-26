@@ -634,6 +634,13 @@ each prove the fact for that target or sit in an `update` of it, with or
 without an `Rc` in view. So `Counted` is a plain struct with open fields,
 and `bare.count = 1` is rejected. One struct claims a given `shared` type.
 
+A fact may also read along a chain of the struct's own fields that passes
+through `shared` pointers, and then it reads the struct's other fields too:
+`std::font`'s `Part` states `self.start + self.len <= self.file.payload.data.bytes.len`.
+The bytes it reads behind a `shared` are frozen for the whole program: a write
+to them through any `shared`, and a `&volatile` of them, is refused (see
+`doc/LOGIC.md`, "Facts that read through a chain").
+
 Only a number or a boolean is written through a `shared`. A `shared` may
 die only while another remains. The last one is cast back:
 `shared(T) as owned(T)` is the obligation `share_count == 1`. This is

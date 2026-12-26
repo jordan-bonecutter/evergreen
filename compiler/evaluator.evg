@@ -2818,8 +2818,79 @@ impl Evaluator {
 					self.types.all.try_index(pointer).unwrap().claim = id;
 					self.types.claimed.push(pointer);
 				}
+			} else if self.crosses(id, Fact::of(&self.tree.expect(node, FACT)).value) {
+				self.types.chained.push(id);
+				return;
 			}
 		}
+	}
+
+	mut method& crosses(id: usize, node: usize) -> bool {
+		let found = *self.tree.nodes.try_index(node).unwrap();
+		let kind = found.kind;
+		if kind == FIELD {
+			let crossed = false;
+			return (self.chained_type(id, node, &mut crossed) != 0 && crossed)
+				|| self.crosses(id, Access::of(&found).base);
+		}
+		if kind == BINARY {
+			let binary = Binary::of(&found);
+			return self.crosses(id, binary.left) || self.crosses(id, binary.right);
+		}
+		if kind == INDEX {
+			let index = Index::of(&found);
+			return self.crosses(id, index.base) || self.crosses(id, index.index);
+		}
+		if kind == FORALL {
+			let all = Forall::of(&found);
+			return self.crosses(id, all.guard) || self.crosses(id, all.body);
+		}
+		if kind == CALL {
+			let call = Call::of(&found);
+			for i in 0..self.tree.count(call.arguments) {
+				if self.crosses(id, self.binding(call.arguments, i).value) {
+					return true;
+				}
+			}
+			return false;
+		}
+		if kind == UNARY {
+			return self.crosses(id, Unary::of(&found).operand);
+		}
+		if kind == CAST {
+			return self.crosses(id, Cast::of(&found).value);
+		}
+		false
+	}
+
+	mut method& chained_type(id: usize, node: usize, crossed: &mut bool) -> usize {
+		let found = *self.tree.nodes.try_index(node).unwrap();
+		if found.kind == NAME {
+			return if Named::of(&found).name == "self" { id } else { 0 };
+		}
+		if found.kind != FIELD {
+			return 0;
+		}
+		let access = Access::of(&found);
+		let base = self.chained_type(id, access.base, crossed);
+		if base == 0 {
+			return 0;
+		}
+		let holder = base;
+		if self.types.all.try_index(base).unwrap().kind == TypeInfo::SHARED {
+			holder = self.types.all.try_index(base).unwrap().of;
+			*crossed = true;
+		}
+		if self.types.all.try_index(holder).unwrap().kind != TypeInfo::STRUCT {
+			return 0;
+		}
+		let fields = self.fields(holder, 0);
+		for i in 0..fields.count {
+			if self.types.field(fields, i).name == access.name {
+				return self.types.field(fields, i).ty;
+			}
+		}
+		0
 	}
 
 	mut method& through(id: usize, value: usize) -> Option(Field) {
