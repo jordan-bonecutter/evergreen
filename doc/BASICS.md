@@ -326,7 +326,7 @@ share its name with its payload: `Press(Press)`.
 `figure as Circle` takes the payload once the variant is proven, and
 `match &mut figure` binds references. A `match` covers every variant or ends
 in `_`. A variant of constants is a constant, alone, in a struct or an array:
-`const NOWHERE = Shape::Empty();`. `is`, `as` and `match` work on one in ideal
+`const NOWHERE = Shape::Empty();`, and the filler of `[Shape::Empty(); 8]`. `is`, `as` and `match` work on one in ideal
 code too, `array(u8, sides(NOWHERE))`. A payload made at runtime (a `Vec`, a
 `Box`) is refused, and so is a variant whose `make` is written by hand. Another
 type may implement the same variants with

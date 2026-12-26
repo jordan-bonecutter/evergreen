@@ -389,6 +389,14 @@ fn set<T>(v: &mut Vec<T>, value: T)
 - Two array fields of one struct are known apart: a write to an item of one
   keeps what is known of every item of the other, so a fact may pair them
   (`entry[i] == address + flags[i]`, `tests/sibling_items.evg`).
+- A repeat literal `[x; n]` of a constant `x` (a number, a struct of
+  constants, a variant of constants such as `Option<T>::None()`) holds the
+  same value in every item, so a `forall` over its items is known where it
+  is born, in the struct it builds and behind the pointer it is stored
+  through (`*memory = [0; n]` gives `memory[i] == 0`,
+  `tests/repeat_birth.evg`). An `x` made at run time is evaluated per item
+  and gives no `forall`; a write through an index to a local array ends
+  what is known of its items.
 - Gap: an item fact whose sides differ by one of two constants
   (`e[i] == a + 3 || e[i] == a + 7`) is not carried past a write to that
   item; keep the constant in a second array and pair them as above.
