@@ -8,20 +8,24 @@ use std::gpu::target::Target;
 use std::gpu::transfer::Transfer;
 use std::gpu::work::Work;
 
+/// A GPU's fences; `software()` is the executor whose answers every hardware tier must match.
 type Gpu = struct {
 	fences: Vec<u64>;
 };
 
 impl Gpu {
+	/// The software executor, with no fences yet.
 	fn software() -> Gpu {
 		Gpu { fences: Vec<u64>::new() }
 	}
 
+	/// A new fence at zero, returning its number.
 	mut method& fence() -> usize {
 		self.fences.push(0);
 		self.fences.len - 1
 	}
 
+	/// The value `fence` holds, zero for a fence that does not exist.
 	method& fence_value(fence: usize) -> u64 {
 		let found = self.fences.try_index(fence);
 		if found is None {
@@ -39,6 +43,7 @@ fn size_of(regions: &Vec<Region>, at: usize) -> usize {
 	found.unwrap().size()
 }
 
+/// Runs `commands` in order on `queue` (the software executor has only queue 0), taking the regions and giving them back in the `Outcome`; a command that fails, such as one reaching past a region's end, stops the rest.
 fn submit(
 	gpu: &mut Gpu,
 	queue: usize,

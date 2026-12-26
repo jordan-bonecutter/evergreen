@@ -44,7 +44,7 @@ vim.api.nvim_create_autocmd('FileType', {
   group = group,
   pattern = filetypes,
   callback = function(args)
-    vim.bo[args.buf].commentstring = '// %s'
+    vim.bo[args.buf].commentstring = '/// %s'
     if not loaded or not pcall(vim.treesitter.start, args.buf, 'evergreen') then
       return
     end

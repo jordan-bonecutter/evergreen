@@ -26,11 +26,11 @@ impl Inline {
 	const SMALL = 2;
 	const LEAF = 3;
 	const LARGE = 4;
-	const HOT = 5;
+	const SOLE_CALLER = 5;
 	const LIMIT = 25;
-	const ALONE = 300;
+	const LEAF_LIMIT = 300;
 	const GROWTH = 100;
-	const OWN = 128;
+	const SOLE_CALLER_LIMIT = 128;
 
 	fn new(program: &mut Program, apart: Vec(bool)) -> Self {
 		let sites = Vec(usize)::filled(0, program.routines.len);
@@ -91,7 +91,7 @@ impl Inline {
 		self.rewrite(index);
 		let routine = self.program.routines.try_index(index).unwrap();
 		let length = routine.insts.len;
-		let spare = length <= ALONE
+		let spare = length <= LEAF_LIMIT
 			&& length * *self.sites.try_index(index).unwrap() <= length + GROWTH
 			&& self.leaf(index);
 		*self.states.try_index(index).unwrap() = if *self.called.try_index(index).unwrap()
@@ -103,8 +103,8 @@ impl Inline {
 			SMALL
 		} else if spare {
 			LEAF
-		} else if length <= OWN && self.alone(index) {
-			HOT
+		} else if length <= SOLE_CALLER_LIMIT && self.alone(index) {
+			SOLE_CALLER
 		} else {
 			LARGE
 		};
@@ -119,7 +119,7 @@ impl Inline {
 		let caller = *self.callers.try_index(callee).unwrap();
 		self.looping.len != 0
 			&& *self.looping.last()
-			&& *self.states.try_index(callee).unwrap() == HOT
+			&& *self.states.try_index(callee).unwrap() == SOLE_CALLER
 			&& *self.sites.try_index(callee).unwrap() == 1
 			&& *self.sites.try_index(spliced).unwrap() == 1
 			&& caller.is_some()
@@ -182,7 +182,7 @@ impl Inline {
 			self.output.push(inst);
 		} else if *self.states.try_index(inst.number).unwrap() == SMALL
 			|| (self.roomy && *self.states.try_index(inst.number).unwrap() == LEAF)
-			|| (*self.states.try_index(inst.number).unwrap() == HOT
+			|| (*self.states.try_index(inst.number).unwrap() == SOLE_CALLER
 				&& self.looping.len != 0
 				&& *self.looping.last())
 		{

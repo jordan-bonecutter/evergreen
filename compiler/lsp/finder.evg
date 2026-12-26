@@ -1,3 +1,4 @@
+use doc_comment::DocComment;
 use evaluator::Evaluator;
 use marks::Marks;
 use lexer::Lexer;
@@ -61,12 +62,15 @@ impl Finder {
 			text: loaded,
 			start: start,
 			tokens: Vec(Token)::new(),
+			docs: Vec(DocComment)::new(),
 		};
 		lexer.all();
 		let parser = Parser {
 			sources: &evaluator.sources,
 			tree: &mut evaluator.tree,
 			tokens: lexer.tokens,
+			docs: lexer.docs,
+			doc: 0,
 			at: 0,
 			angled: false,
 			fielding: false,
@@ -160,6 +164,7 @@ impl Finder {
 			text: self.live.try_slice(from, to).unwrap(),
 			start: self.source.start + from,
 			tokens: Vec(Token)::new(),
+			docs: Vec(DocComment)::new(),
 		};
 		lexer.all();
 		lexer.tokens
@@ -193,6 +198,7 @@ impl Finder {
 				shown.push_str("```evergreen\n");
 				shown.push_str(declared);
 				shown.push_str("\n```\n");
+				shown.push_str(self.doc_of(targets[i]).as_str());
 			}
 			let writes = self.writes(targets[i], analysis);
 			if writes.is_some() {
@@ -437,6 +443,12 @@ impl Finder {
 			scan(file.text, from, ";")
 		};
 		file.text.try_slice(from, to).unwrap().trim()
+	}
+
+	method& doc_of(target: Target) -> String {
+		let file = *self.evaluator.sources.file_at(target.at);
+		let found = *self.evaluator.tree.nodes.try_index(target.node).unwrap();
+		doc_text(file.text, found.at - file.start)
 	}
 
 	method& body_of(node: usize) -> usize {
@@ -1322,4 +1334,35 @@ fn symbol_kind(kind: usize, member: bool) -> usize {
 		return if member { METHOD_SYMBOL } else { FUNCTION_SYMBOL };
 	}
 	CONSTANT_SYMBOL
+}
+
+fn doc_text(text: str, from: usize) -> String {
+	let start = from;
+	while start > 0 && text[start - 1] != '\n' {
+		start -= 1;
+	}
+	let lines = Vec(str)::new();
+	while start > 0 {
+		let begin = start - 1;
+		while begin > 0 && text[begin - 1] != '\n' {
+			begin -= 1;
+		}
+		let line = text.try_slice(begin, start - 1).unwrap().trim();
+		if !line.starts_with(
+			"///"
+		) {
+			break;
+		}
+		let words = line.try_after(3).unwrap();
+		lines.push(if words.starts_with(" ") { words.try_after(1).unwrap() } else { words });
+		start = begin;
+	}
+	let shown = String::new();
+	let i = lines.len;
+	while i > 0 {
+		i -= 1;
+		shown.push_str(*lines.try_index(i).unwrap());
+		shown.push('\n');
+	}
+	shown
 }

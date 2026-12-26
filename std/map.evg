@@ -1,13 +1,16 @@
+/// A hash table from `K` to `V`, open addressing with linear probing; `K` needs `hash` and `eq`.
 ideal fn HashMap(K: type, V: type) -> type {
 	struct {
 		keys: Vec(K);
 		values: Vec(V);
 		slots: Vec(usize);
 	} impl {
+		/// An empty map.
 		fn new() -> Self {
 			Self { keys: Vec(K)::new(), values: Vec(V)::new(), slots: Vec(usize)::filled(0, 8) }
 		}
 
+		/// How many keys the map holds.
 		method& len() -> usize {
 			self.keys.len
 		}
@@ -23,10 +26,12 @@ ideal fn HashMap(K: type, V: type) -> type {
 			at
 		}
 
+		/// Whether `key` is in the map.
 		method& contains(key: &K) -> bool {
 			*self.slots.try_index(self.slot(key)).unwrap() != 0
 		}
 
+		/// The value for `key`, or `None`.
 		method& get(key: &K) -> Option(&const V) {
 			let entry = *self.slots.try_index(self.slot(key)).unwrap();
 			if entry == 0 {
@@ -35,6 +40,7 @@ ideal fn HashMap(K: type, V: type) -> type {
 			Option(&const V)::Some(self.values.try_index(entry - 1).unwrap())
 		}
 
+		/// The value for `key`; aborts when it is absent. `map[&key]` calls this.
 		method& index(key: &const K) -> &V {
 			let entry = *self.slots.try_index(self.slot(key)).unwrap();
 			if entry == 0 {
@@ -43,6 +49,7 @@ ideal fn HashMap(K: type, V: type) -> type {
 			self.values.try_index(entry - 1).unwrap()
 		}
 
+		/// Sets the value for `key`, replacing the one held.
 		mut method& insert(key: K, value: V) {
 			if self.keys.len * 2 >= self.slots.len {
 				self.grow();
@@ -58,6 +65,7 @@ ideal fn HashMap(K: type, V: type) -> type {
 			*self.slots.try_index(at).unwrap() = self.keys.len;
 		}
 
+		/// Probes once: the value already held for `key`, or `None` after inserting `value`.
 		mut method& get_or_insert(key: K, value: V) -> Option(&V) {
 			if self.keys.len * 2 >= self.slots.len {
 				self.grow();

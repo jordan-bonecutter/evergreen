@@ -73,9 +73,9 @@ await check('every error of the program is reported, not only the first', async 
   assert.match(proof.message, /known here:\n(.|\n)*i <= v.len/);
 });
 
-await check('hover shows the declaration and the type the compiler gave', async () => {
+await check('hover shows the declaration, its doc comment and the type the compiler gave', async () => {
   const hover = await request(client, 'textDocument/hover', main, mainText, 'double(3)', 1);
-  assert.match(hover.contents.value, /fn double\(x: usize\) -> usize/);
+  assert.match(hover.contents.value, /fn double\(x: usize\) -> usize\n```\nTwice `x`.\n/);
   assert.match(hover.contents.value, /`usize`/);
   const local = await request(client, 'textDocument/hover', main, mainText, 'v.push', 0);
   assert.match(local.contents.value, /`Vec<usize>`/);

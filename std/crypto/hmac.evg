@@ -1,12 +1,14 @@
 use std::crypto::digest::Digest;
 use std::crypto::hash::Hash;
 
+/// HMAC (RFC 2104) over the hash `H`.
 type Hmac<H: Hash> = struct {
 	inner: H;
 	outer: H;
 };
 
 impl<H> Hmac<H> {
+	/// An HMAC keyed with `key`, fed nothing yet.
 	fn new(key: str) -> Self {
 		let block = H::block_size();
 		let zeroed: array(u8, 128) = [0; 128];
@@ -29,16 +31,19 @@ impl<H> Hmac<H> {
 		Self { inner: inner, outer: outer }
 	}
 
+	/// The HMAC of `bytes` under `key`.
 	fn mac(key: str, bytes: str) -> Digest ensures 32 <= result.len {
 		let hmac = Self::new(key);
 		hmac.update(bytes);
 		hmac.finish()
 	}
 
+	/// Feeds `bytes` to the MAC.
 	mut method& update(bytes: str) {
 		self.inner.update(bytes);
 	}
 
+	/// The MAC of everything fed.
 	method finish() -> Digest ensures 32 <= result.len {
 		let outer = self.outer;
 		outer.update(self.inner.finish().as_str());

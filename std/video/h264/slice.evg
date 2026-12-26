@@ -8,9 +8,9 @@ use std::video::h264::cavlc::residual;
 use std::video::h264::coded::Coded;
 use std::video::h264::dequant::Dequant;
 use std::video::h264::header::Header;
-use std::video::h264::header::B;
-use std::video::h264::header::I;
-use std::video::h264::header::P;
+use std::video::h264::header::B_SLICE;
+use std::video::h264::header::I_SLICE;
+use std::video::h264::header::P_SLICE;
 use std::video::h264::info::INTRA_16X16;
 use std::video::h264::info::INTRA_4X4;
 use std::video::h264::info::INTRA_8X8;
@@ -260,7 +260,7 @@ fn inter_macroblock(
 	parts.inference = shared.references.inference;
 	info.kind = INTER;
 	info.mb_type = kind.min(255).into_u8_trunc();
-	if shared.header.kind == P {
+	if shared.header.kind == P_SLICE {
 		parse_p(stream, kind, shared.header.counts[0], &mut parts);
 	} else {
 		parse_b(stream, kind, shared.header.counts, &mut parts);
@@ -335,7 +335,7 @@ fn skip_macroblock(
 	set_qp(info, qp, shared.pps);
 	let parts = Partitions::new();
 	parts.inference = shared.references.inference;
-	if shared.header.kind == P {
+	if shared.header.kind == P_SLICE {
 		let mv = skipped(info, &around);
 		fill(info, 0, 0, 0, 4, 4, 0, mv);
 		parts.refs = [0, 0, 0, 0, -1, -1, -1, -1];
@@ -374,7 +374,7 @@ fn decode(stream: &mut Stream, picture: &mut Picture, slice: u32, shared: &Share
 	let address = header.first;
 	let qp = header.qp;
 	while true {
-		if header.kind != I {
+		if header.kind != I_SLICE {
 			let run = stream.ue();
 			if run.into_usize() > total {
 				return Done::Err(Error::MACROBLOCK);
@@ -400,8 +400,14 @@ fn decode(stream: &mut Stream, picture: &mut Picture, slice: u32, shared: &Share
 		}
 		let info = fresh_info(slice, header);
 		let kind = stream.ue();
-		let first_intra: u32 = if header.kind == P { 5 } else if header.kind == B { 23 } else { 0 };
-		let done = if header.kind != I && kind < first_intra {
+		let first_intra: u32 = if header.kind == P_SLICE {
+			5
+		} else if header.kind == B_SLICE {
+			23
+		} else {
+			0
+		};
+		let done = if header.kind != I_SLICE && kind < first_intra {
 			inter_macroblock(stream, picture, address, kind, &mut info, &mut qp, shared)
 		} else {
 			let intra_kind = kind - first_intra;

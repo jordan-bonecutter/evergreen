@@ -9,6 +9,8 @@ fn emptied<T>(full: owned(T)) -> owned(T | shape(T)) {
 	hole
 }
 
+/// One `T` on the heap of the allocator `A`, `Global` unless named.
+/// Dropping it drops the `T` and frees the memory.
 type Box<T, A: Allocator = Global> = struct {
 	data: owned(T) | ();
 	alloc: A;
@@ -17,6 +19,7 @@ type Box<T, A: Allocator = Global> = struct {
 };
 
 impl<T, A> Box<T, A> {
+	/// Moves `value` into memory taken from `alloc`.
 	fn new_in(value: T, alloc: A) -> Self {
 		let got = alloc.try_allocate(size_of(T));
 		if got is Err {
@@ -27,10 +30,12 @@ impl<T, A> Box<T, A> {
 		Self { data: memory as owned(T), alloc: alloc }
 	}
 
+	/// The boxed value, as writable as the `Box`.
 	method& get() -> &T {
 		&**(&self.data as &owned(T))
 	}
 
+	/// Moves the value out and frees the memory.
 	method unwrap() -> T {
 		let hole = self.data as owned(T) as owned(T | shape(T));
 		let value = *hole as T;
@@ -45,14 +50,17 @@ impl<T, A> Box<T, A> {
 }
 
 impl<T> Box<T> {
+	/// Moves `value` onto the heap.
 	fn new(value: T) -> Self {
 		Self::new_in(value, Global {})
 	}
 
+	/// Gives up the box for an `owned(T)`, which nothing will free unless `adopt` takes it back.
 	method leak() -> owned(T) {
 		self.data as owned(T)
 	}
 
+	/// Takes back an `owned(T)` from `leak` as a box that frees it.
 	fn adopt(kept: owned(T)) -> Self {
 		Self { data: kept, alloc: Global {} }
 	}

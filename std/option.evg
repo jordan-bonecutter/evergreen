@@ -4,21 +4,26 @@ fn empty() -> never {
 	abort("this Option is empty")
 }
 
+/// A value that may be absent: `Some(T)` or `None`.
 type Option<T> = pattern { Some(T), None };
 
 impl<T> Option<T> {
+	/// Whether a value is held.
 	method& is_some() -> bool {
 		self is Some
 	}
 
+	/// Whether no value is held.
 	method& is_none() -> bool {
 		self is None
 	}
 
+	/// A reference to the held value, where `self is Some` is proven; writable when the `Option` is.
 	method& get() -> &T where self is Some ensures plane(result) == plane(self.payload) {
 		&self.payload as &T
 	}
 
+	/// The held value; aborts on `None`.
 	method unwrap() -> T ensures self is Some && result == (old(self) as Some) {
 		if self is Some {
 			return self.payload as T;
@@ -26,6 +31,7 @@ impl<T> Option<T> {
 		empty()
 	}
 
+	/// The held value; panics with `message` on `None`.
 	method expect<M: IntoString>(message: M) -> T
 		ensures self is Some && result == (old(self) as Some)
 	{
@@ -35,6 +41,7 @@ impl<T> Option<T> {
 		panic(message)
 	}
 
+	/// The held value, or `fallback` on `None`.
 	method or(fallback: T) -> T {
 		if self is Some {
 			return self.payload as T;
@@ -43,6 +50,7 @@ impl<T> Option<T> {
 		fallback
 	}
 
+	/// `f` of the held value, or `None`.
 	method map<U, F: CallOnce<T, U>>(f: F) -> Option<U> ensures result is Some <=> self is Some {
 		if self is Some {
 			return Option<U>::Some(f(self.payload as T));
@@ -51,6 +59,7 @@ impl<T> Option<T> {
 		Option<U>::None()
 	}
 
+	/// `f` of the held value, which may itself be `None`, or `None`.
 	method and_then<U, F: CallOnce<T, Option<U>>>(f: F) -> Option<U>
 		ensures self is None => result is None
 	{
@@ -61,6 +70,7 @@ impl<T> Option<T> {
 		Option<U>::None()
 	}
 
+	/// This `Option` when it holds a value, otherwise what `f` gives.
 	method or_else<F: CallOnce<(), Option<T>>>(f: F) -> Option<T>
 		ensures self is Some => result is Some
 	{
@@ -71,6 +81,7 @@ impl<T> Option<T> {
 		f()
 	}
 
+	/// The held value, or `f()` on `None`; `f` runs only then.
 	method or_with<F: CallOnce<(), T>>(f: F) -> T {
 		if self is Some {
 			return self.payload as T;
@@ -79,6 +90,7 @@ impl<T> Option<T> {
 		f()
 	}
 
+	/// `Ok` of the held value, or `Err(error)` on `None`.
 	method ok_or<E>(error: E) -> Result<T, E> ensures result is Ok <=> self is Some {
 		if self is Some {
 			return Result<T, E>::Ok(self.payload as T);
@@ -87,6 +99,7 @@ impl<T> Option<T> {
 		Result<T, E>::Err(error)
 	}
 
+	/// Moves the held value out, where `self is Some` is proven, leaving `None`.
 	mut method& take() -> T where self is Some ensures self is None {
 		update self.Some with {
 			self is None;

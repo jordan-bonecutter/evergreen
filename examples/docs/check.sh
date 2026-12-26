@@ -23,6 +23,10 @@ if sed 's/<[^>]*>//g' "$out/index.html" | grep -q 'std\.ui'; then
 fi
 names=$(grep -c '^\["' "$out/search.js")
 [ "$names" -gt 4000 ] || fail "the search index holds only $names names"
+grep -q '<p class="doc">An owned, growable run of <code>T</code>' "$out/std.html" || fail "Vec's doc comment is not under its heading"
+grep -q '<span class="gist">An owned, growable run' "$out/std.html" || fail "the index does not summarise Vec by its doc comment"
+grep -q 'id="Vec.push"' "$out/std.html" && grep -A3 'id="Vec.push"' "$out/std.html" | grep -q 'class="doc">Appends' || fail "a member's doc comment is not shown"
+grep -q 'std.audio.wav.html">std::audio::wav</a></td><td>Decodes a WAVE file' "$out/index.html" || fail "a module without a BASICS row is not summarised by its namesake file's doc comment"
 grep -q 'href="src/std.html#vec.evg-L' "$out/std.html" || fail "Vec's members do not link into std's source page"
 grep -q 'id="vec.evg-L1"' "$out/src/std.html" || fail "std's source page does not hold std/vec.evg"
 files=$(find "$out" -type f | wc -l)

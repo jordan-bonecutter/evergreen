@@ -1,18 +1,21 @@
 use std::box::Box;
 use std::counted::Counted;
 
+/// A shared, counted `T` on the heap: copies are cheap and the value is dropped with the last one.
 ideal fn Rc(T: type) -> type {
 	struct {
 		payload: shared(Counted(T));
 	} where {
 		fact count_is_accurate = self.payload.count == share_count(self.payload);
 	} impl {
+		/// Moves `value` onto the heap with a count of one.
 		fn new(value: T) -> Self {
 			let fresh = Box<Counted(T)>::new(Counted(T) { data: value, count: 1 }).leak();
 			fresh.count = 1;
 			Self { payload: fresh as shared(Counted(T)) }
 		}
 
+		/// Another handle to the same value, counted.
 		method& copy() -> Self {
 			update self.count_is_accurate with {} by {
 				if self.payload.count == usize::MAX {
@@ -23,14 +26,17 @@ ideal fn Rc(T: type) -> type {
 			}
 		}
 
+		/// Where the shared value lives, for telling handles apart.
 		method& address() -> usize by {trustme} {
 			self.payload as usize
 		}
 
+		/// Whether both handles share one value.
 		method& same(other: &const Self) -> bool {
 			self.address() == other.address()
 		}
 
+		/// The shared value, read only.
 		method& get() -> &const T {
 			&self.payload.data
 		}

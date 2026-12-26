@@ -1,6 +1,7 @@
 use std::crypto::chacha20::little_word;
 const LIMB: u64 = 0x3ffffff;
 
+/// The Poly1305 one-time authenticator (RFC 8439) with a 32-byte key.
 type Poly1305 = struct {
 	r: array(u64, 5);
 	pad: array(u32, 4);
@@ -12,6 +13,7 @@ type Poly1305 = struct {
 };
 
 impl Poly1305 {
+	/// An authenticator for the one-time `key`, fed nothing yet.
 	fn new(key: str) -> Self where key.len == 32 {
 		let t0 = little_word(key, 0);
 		let t1 = little_word(key, 4);
@@ -33,12 +35,14 @@ impl Poly1305 {
 		Self { r: r, pad: pad, sum: [0; 5], block: [0; 16], filled: 0 }
 	}
 
+	/// The 16-byte tag of `bytes` under the one-time `key`.
 	fn mac(key: str, bytes: str) -> array(u8, 16) where key.len == 32 {
 		let poly = Self::new(key);
 		poly.update(bytes);
 		poly.finish()
 	}
 
+	/// Feeds `bytes` to the authenticator.
 	mut method& update(bytes: str) {
 		let at: usize = 0;
 		let filled = self.filled;
@@ -91,6 +95,7 @@ impl Poly1305 {
 		}
 	}
 
+	/// The 16-byte tag of everything fed.
 	method finish() -> array(u8, 16) {
 		let h = self.sum;
 		if self.filled != 0 {

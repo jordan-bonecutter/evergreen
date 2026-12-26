@@ -1,18 +1,23 @@
+/// The outcome of something that can fail: `Ok(T)` or `Err(E)`.
 type Result<T, E> = pattern { Ok(T), Err(E) };
 
 impl<T, E> Result<T, E> {
+	/// A reference to the `Ok` value, where `self is Ok` is proven; writable when the `Result` is.
 	method& get() -> &T where self is Ok ensures plane(result) == plane(self.payload) {
 		&self.payload as &T
 	}
 
+	/// The `Ok` value, where `self is Ok` is proven.
 	method unwrap() -> T where self is Ok ensures result == (self as Ok) {
 		self.payload as T
 	}
 
+	/// The `Err` value, where `self is Err` is proven.
 	method error() -> E where self is Err ensures result == (self as Err) {
 		self.payload as E
 	}
 
+	/// The `Ok` value; panics with `message` on `Err`.
 	method expect<M: IntoString>(message: M) -> T ensures self is Ok && result == (self as Ok) {
 		if self is Ok {
 			return self.payload as T;
@@ -20,6 +25,7 @@ impl<T, E> Result<T, E> {
 		panic(message)
 	}
 
+	/// The `Ok` value; aborts on `Err`.
 	method or_panic() -> T ensures self is Ok && result == (self as Ok) {
 		if self is Ok {
 			return self.payload as T;
@@ -27,6 +33,7 @@ impl<T, E> Result<T, E> {
 		abort("or_panic on an error")
 	}
 
+	/// The `Ok` value, or `fallback` on `Err`.
 	method or(fallback: T) -> T {
 		if self is Ok {
 			return self.payload as T;
@@ -35,6 +42,7 @@ impl<T, E> Result<T, E> {
 		fallback
 	}
 
+	/// `f` of the `Ok` value; an `Err` passes through.
 	method map<U, F: CallOnce<T, U>>(f: F) -> Result<U, E> ensures result is Ok <=> self is Ok {
 		if self is Ok {
 			return Result<U, E>::Ok(f(self.payload as T));
@@ -42,6 +50,7 @@ impl<T, E> Result<T, E> {
 		Result<U, E>::Err(self.payload as E)
 	}
 
+	/// `f` of the `Err` value; an `Ok` passes through.
 	method map_error<G, F: CallOnce<E, G>>(f: F) -> Result<T, G>
 		ensures result is Ok <=> self is Ok
 	{
@@ -51,6 +60,7 @@ impl<T, E> Result<T, E> {
 		Result<T, G>::Err(f(self.payload as E))
 	}
 
+	/// `f` of the `Ok` value, which may fail in turn; an `Err` passes through.
 	method and_then<U, F: CallOnce<T, Result<U, E>>>(f: F) -> Result<U, E>
 		ensures self is Err => result is Err
 	{
@@ -60,6 +70,7 @@ impl<T, E> Result<T, E> {
 		Result<U, E>::Err(self.payload as E)
 	}
 
+	/// This `Ok`, or what `f` makes of the `Err`.
 	method or_else<G, F: CallOnce<E, Result<T, G>>>(f: F) -> Result<T, G>
 		ensures self is Ok => result is Ok
 	{
@@ -69,6 +80,7 @@ impl<T, E> Result<T, E> {
 		f(self.payload as E)
 	}
 
+	/// The `Ok` value, or `f` of the `Err` value.
 	method or_with<F: CallOnce<E, T>>(f: F) -> T {
 		if self is Ok {
 			return self.payload as T;
@@ -76,6 +88,7 @@ impl<T, E> Result<T, E> {
 		f(self.payload as E)
 	}
 
+	/// `Some` of the `Ok` value, or `None` on `Err`.
 	method to_option() -> Option<T> ensures result is Some <=> self is Ok {
 		if self is Ok {
 			return Option<T>::Some(self.payload as T);
