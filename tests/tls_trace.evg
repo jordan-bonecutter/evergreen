@@ -54,11 +54,13 @@ type Replay = struct {
 	incoming: String;
 	at: usize;
 	sent: String;
+	jammed: bool;
+	refusals: usize;
 };
 
 impl Replay {
 	fn of(incoming: String) -> Self {
-		Self { incoming: incoming, at: 0, sent: String::new() }
+		Self { incoming: incoming, at: 0, sent: String::new(), jammed: false, refusals: 0 }
 	}
 }
 
@@ -79,8 +81,61 @@ impl Read for Replay {
 
 impl Write for Replay {
 	mut method& write(bytes: str) -> Result<usize, IoError> {
+		if self.jammed || self.refusals != 0 {
+			self.refusals = self.refusals - self.refusals.min(1);
+			return Result<usize, IoError>::Err(IoError { code: STALLED });
+		}
 		self.sent.push_str(bytes);
 		Result<usize, IoError>::Ok(bytes.len)
+	}
+}
+
+const STALLED = 11;
+
+type Stutter = struct {
+	incoming: String;
+	at: usize;
+	sent: String;
+	turn: usize;
+	stalls: usize;
+};
+
+impl Stutter {
+	mut method& stalled() -> bool {
+		self.turn += 1;
+		if self.turn % 2 == 1 {
+			self.stalls += 1;
+		}
+		self.turn % 2 == 1
+	}
+}
+
+impl Read for Stutter {
+	mut method& read(
+		into: &mut array_head(u8, n: ideal room),
+		room: usize,
+	) -> Result<usize, IoError> {
+		if self.stalled() {
+			return Result<usize, IoError>::Err(IoError { code: STALLED });
+		}
+		let rest = self.incoming.as_str().try_after(self.at).or("");
+		let count = rest.len.min(room).min(3);
+		for at in 0..count {
+			into[at] = rest.data[at];
+		}
+		self.at += count;
+		Result<usize, IoError>::Ok(count)
+	}
+}
+
+impl Write for Stutter {
+	mut method& write(bytes: str) -> Result<usize, IoError> {
+		if self.stalled() {
+			return Result<usize, IoError>::Err(IoError { code: STALLED });
+		}
+		let count = bytes.len.min(5);
+		self.sent.push_str(bytes.slice(0, count));
+		Result<usize, IoError>::Ok(count)
 	}
 }
 
@@ -255,6 +310,9 @@ fn hello_shape() {
 }
 
 const RFC_CERTIFICATE = "308201ac30820115a003020102020102300d06092a864886f70d01010b0500300e310c300a06035504031303727361301e170d3136303733303031323335395a170d3236303733303031323335395a300e310c300a0603550403130372736130819f300d06092a864886f70d010101050003818d0030818902818100b4bb498f8279303d980836399b36c6988c0c68de55e1bdb826d3901a2461eafd2de49a91d015abbc9a95137ace6c1af19eaa6af98c7ced43120998e187a80ee0ccb0524b1b018c3e0b63264d449a6d38e22a5fda430846748030530ef0461c8ca9d9efbfae8ea6d1d03e2bd193eff0ab9a8002c47428a6d35a8d88d79f7f1e3f0203010001a31a301830090603551d1304023000300b0603551d0f0404030205a0300d06092a864886f70d01010b05000381810085aad2a0e5b9276b908c65f73a7267170618a54c5f8a7b337d2df7a594365417f2eae8f8a58c8f8172f9319cf36b7fd6c55b80f21a03015156726096fd335e5e67f2dbf102702e608ccae6bec1fc63a42a99be5c3eb7107c3c54e9b9eb2bd5203b1c3b84e0a8b2f759409ba3eac9d91d402dcc0cc8f8961229ac9187b42b4de1";
+const CERTIFICATE_REQUEST = "0d000003000000";
+const RETRY_RECORD = "1603030039020000350303cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c00130100000d002b00020304002c00030001aa";
+const CHACHA_HELLO_RECORD = "160303005a020000560303a6af06a4121860dc5e6e60249cd34c95930c8ac5cb1434dac155772ed3e2692800130300002e00330024001d0020c9828876112095fe66762bdbf7c672e156d6cc253b833df1dd69b1b04e751f0f002b00020304";
 const CLIENT_RANDOM = "cb34ecb1e78163ba1c38c6dacb196a6dffa21a8d9912ec18a2ef6283024dece7";
 
 fn fixed(hex: str) -> array(u8, 32) {
@@ -287,7 +345,7 @@ fn engine_replay() {
 		server_name: "rsa",
 	};
 	let now = Timestamp::from_unix(1577836800, 0).expect("2020");
-	let opened = Client<Replay>::handshake(Replay::of(incoming), hello, "rsa", &roots, now);
+	let opened = Client<Replay>::begin(Replay::of(incoming), hello, "rsa", now).shaken(&roots);
 	if opened is Err {
 		print("the RFC 8448 handshake failed: {opened.error()}\n");
 		return;
@@ -327,6 +385,308 @@ fn engine_replay() {
 	);
 }
 
+fn engine_stuttering() {
+	let incoming = bytes(SERVER_HELLO_RECORD);
+	incoming.push_str(bytes(SERVER_HANDSHAKE_RECORD).as_str());
+	incoming.push_str(bytes(TICKET_RECORD).as_str());
+	incoming.push_str(bytes(SERVER_APPLICATION_RECORD).as_str());
+	incoming.push_str(bytes(SERVER_ALERT_RECORD).as_str());
+	let roots = Roots::new();
+	roots.add(
+		Certificate::parse(bytes(RFC_CERTIFICATE).as_str()).expect("the RFC certificate parses")
+	);
+	let hello = ClientHello {
+		message: bytes(CLIENT_HELLO),
+		random: fixed(CLIENT_RANDOM),
+		secret: fixed(CLIENT_PRIVATE),
+		server_name: "rsa",
+	};
+	let now = Timestamp::from_unix(1577836800, 0).expect("2020");
+	let stutter = Stutter { incoming: incoming, at: 0, sent: String::new(), turn: 0, stalls: 0 };
+	let client = Client<Stutter>::begin(stutter, hello, "rsa", now);
+	let done = client.advance(&roots);
+	let resumed: usize = 0;
+	while done is Err && done.error().kind == TlsError::IO && done.error().code == STALLED {
+		resumed += 1;
+		done = client.advance(&roots);
+	}
+	if done is Err {
+		print("the stuttering handshake failed: {done.error()}\n");
+		return;
+	}
+	print("the stuttering handshake resumed often: {resumed > 100}\n");
+	let wanted = bytes(CLIENT_HELLO_RECORD);
+	wanted.push_str(bytes(CLIENT_FINISHED_RECORD).as_str());
+	same(
+		"the stuttering client's side of the handshake",
+		client.records.reader.source.sent.as_str(),
+		encode(wanted.as_str()).as_str(),
+	);
+	client.records.reader.source.sent = String::new();
+	let payload = bytes(APPLICATION_PAYLOAD);
+	let wrote = client.write(payload.as_str());
+	while wrote is Err && wrote.error().code == STALLED {
+		wrote = client.write(payload.as_str());
+	}
+	print("the payload went in whole: {wrote.or(0) == payload.len()}\n");
+	let flushed = client.flush();
+	while flushed is Err && flushed.error().code == STALLED {
+		flushed = client.flush();
+	}
+	same(
+		"the stuttering application record",
+		client.records.reader.source.sent.as_str(),
+		CLIENT_APPLICATION_RECORD,
+	);
+	let received = String::new();
+	let room: array(u8, 16) = [0; 16];
+	let got = client.read(&mut room[0..16], 16);
+	while (got is Ok && got.unwrap() != 0) || (got is Err && got.error().code == STALLED) {
+		if got is Ok {
+			let count = got.unwrap().min(16);
+			received.push_str(str { data: &room[0..count], len: count });
+		}
+		got = client.read(&mut room[0..16], 16);
+	}
+	same("the stuttering server's application data", received.as_str(), APPLICATION_PAYLOAD);
+	print("then the stuttering server closed: {got is Ok}\n");
+	client.records.reader.source.sent = String::new();
+	let closed = client.close();
+	while closed is Err && closed.error().code == STALLED {
+		closed = client.close();
+	}
+	same(
+		"the stuttering client's one close_notify",
+		client.records.reader.source.sent.as_str(),
+		CLIENT_ALERT_RECORD,
+	);
+}
+
+fn stuttering_alert() {
+	let hello = ClientHello {
+		message: bytes(CLIENT_HELLO),
+		random: fixed(CLIENT_RANDOM),
+		secret: fixed(CLIENT_PRIVATE),
+		server_name: "rsa",
+	};
+	let now = Timestamp::from_unix(1577836800, 0).expect("2020");
+	let stutter = Stutter {
+		incoming: bytes("15030300020228"),
+		at: 0,
+		sent: String::new(),
+		turn: 0,
+		stalls: 0,
+	};
+	let client = Client<Stutter>::begin(stutter, hello, "rsa", now);
+	let done = client.advance(&Roots::new());
+	while done is Err && done.error().kind == TlsError::IO {
+		done = client.advance(&Roots::new());
+	}
+	if done is Ok {
+		print("an alert through stalls: accepted\n");
+		return;
+	}
+	print(
+		"an alert through stalls: {done.error()}, after {client.records.reader.source.stalls} stalls\n"
+	);
+}
+
+fn flight(messages: str) -> String {
+	let traffic = bytes(SERVER_HANDSHAKE_TRAFFIC);
+	let text = traffic.as_str();
+	if text.len != 32 {
+		panic("a secret is 32 bytes");
+	}
+	let protection = Protection::new(AES_128_GCM_SHA256, Digest::of(text));
+	let all = bytes(SERVER_HELLO_RECORD);
+	all.push_str(sealed(&mut protection, HANDSHAKE, messages).as_str());
+	all
+}
+
+fn joined(first: str, second: str, third: str, fourth: str) -> String {
+	"{first}{second}{third}{fourth}"
+}
+
+fn out_of_order() {
+	engine_refused(
+		"the RFC flight sealed again",
+		flight(
+			joined(ENCRYPTED_EXTENSIONS, CERTIFICATE, CERTIFICATE_VERIFY, SERVER_FINISHED).as_str()
+		),
+		"rsa",
+	);
+	engine_refused(
+		"Finished in place of CertificateVerify",
+		flight(joined(ENCRYPTED_EXTENSIONS, CERTIFICATE, SERVER_FINISHED, "").as_str()),
+		"rsa",
+	);
+	engine_refused(
+		"CertificateVerify in place of Certificate",
+		flight(joined(ENCRYPTED_EXTENSIONS, CERTIFICATE_VERIFY, "", "").as_str()),
+		"rsa",
+	);
+	engine_refused(
+		"a second CertificateRequest",
+		flight(
+			joined(
+				ENCRYPTED_EXTENSIONS,
+				CERTIFICATE_REQUEST,
+				CERTIFICATE_REQUEST,
+				CERTIFICATE,
+			).as_str()
+		),
+		"rsa",
+	);
+	engine_refused("a ServerHello in place of EncryptedExtensions", flight(SERVER_HELLO), "rsa");
+	let twice = bytes(RETRY_RECORD);
+	twice.push_str(bytes(RETRY_RECORD).as_str());
+	engine_refused("a retry after a retry", twice, "rsa");
+	let switched = bytes(RETRY_RECORD);
+	switched.push_str(bytes(CHACHA_HELLO_RECORD).as_str());
+	engine_refused("another suite after a retry", switched, "rsa");
+	let changes = bytes("140303000101140303000101140303000101");
+	engine_refused("three change_cipher_specs", changes, "rsa");
+}
+
+fn updates(count: usize, jammed: bool) {
+	let incoming = bytes(SERVER_HELLO_RECORD);
+	incoming.push_str(bytes(SERVER_HANDSHAKE_RECORD).as_str());
+	let traffic = bytes(SERVER_APPLICATION_TRAFFIC);
+	let text = traffic.as_str();
+	if text.len != 32 {
+		panic("a secret is 32 bytes");
+	}
+	let protection = Protection::new(AES_128_GCM_SHA256, Digest::of(text));
+	for at in 0..count {
+		incoming.push_str(sealed(&mut protection, HANDSHAKE, "1800000101").as_str());
+		protection = protection.updated();
+	}
+	incoming.push_str(sealed(&mut protection, APPLICATION_DATA, APPLICATION_PAYLOAD).as_str());
+	let roots = Roots::new();
+	roots.add(
+		Certificate::parse(bytes(RFC_CERTIFICATE).as_str()).expect("the RFC certificate parses")
+	);
+	let hello = ClientHello {
+		message: bytes(CLIENT_HELLO),
+		random: fixed(CLIENT_RANDOM),
+		secret: fixed(CLIENT_PRIVATE),
+		server_name: "rsa",
+	};
+	let now = Timestamp::from_unix(1577836800, 0).expect("2020");
+	let opened = Client<Replay>::begin(Replay::of(incoming), hello, "rsa", now).shaken(&roots);
+	if opened is Err {
+		print("{count} key updates: the handshake failed: {opened.error()}\n");
+		return;
+	}
+	let client = opened.unwrap();
+	client.records.reader.source.sent = String::new();
+	client.records.reader.source.jammed = jammed;
+	let room: array(u8, 64) = [0; 64];
+	let got = client.read(&mut room[0..64], 64);
+	if got is Err && client.failure is Some {
+		print("{count} key updates: {*client.failure.get()}\n");
+		return;
+	}
+	print(
+		"{count} key updates, writes jammed {jammed}: read {got.or(0)} bytes, {client.records.outbox.len()} waiting\n"
+	);
+	client.records.reader.source.jammed = false;
+	client.write_all("hi");
+	print("then sent {client.records.reader.source.sent.len()} bytes\n");
+}
+
+fn record_at(sent: str, at: usize) -> Option((u8, String)) {
+	let rest = sent.try_after(at).or("");
+	if rest.len < 5 {
+		return Option((u8, String))::None();
+	}
+	let length = (rest.data[3].into_usize() << 8) | rest.data[4].into_usize();
+	let record = rest.try_slice(0, 5 + length);
+	if record.is_none() {
+		return Option((u8, String))::None();
+	}
+	let whole = String::new();
+	whole.push_str(record.unwrap());
+	Option((u8, String))::Some((rest.data[0], whole))
+}
+
+fn update_before_data() {
+	let incoming = bytes(SERVER_HELLO_RECORD);
+	incoming.push_str(bytes(SERVER_HANDSHAKE_RECORD).as_str());
+	let traffic = bytes(SERVER_APPLICATION_TRAFFIC);
+	let text = traffic.as_str();
+	if text.len != 32 {
+		panic("a secret is 32 bytes");
+	}
+	let protection = Protection::new(AES_128_GCM_SHA256, Digest::of(text));
+	incoming.push_str(sealed(&mut protection, HANDSHAKE, "1800000101").as_str());
+	protection = protection.updated();
+	incoming.push_str(sealed(&mut protection, APPLICATION_DATA, APPLICATION_PAYLOAD).as_str());
+	let roots = Roots::new();
+	roots.add(
+		Certificate::parse(bytes(RFC_CERTIFICATE).as_str()).expect("the RFC certificate parses")
+	);
+	let hello = ClientHello {
+		message: bytes(CLIENT_HELLO),
+		random: fixed(CLIENT_RANDOM),
+		secret: fixed(CLIENT_PRIVATE),
+		server_name: "rsa",
+	};
+	let now = Timestamp::from_unix(1577836800, 0).expect("2020");
+	let client = Client<Replay>::begin(Replay::of(incoming), hello, "rsa", now)
+		.shaken(&roots)
+		.expect("the RFC handshake");
+	client.records.reader.source.sent = String::new();
+	client.records.reader.source.jammed = true;
+	let first = client.write("a");
+	let room: array(u8, 64) = [0; 64];
+	let got = client.read(&mut room[0..64], 64);
+	client.records.reader.source.jammed = false;
+	client.records.reader.source.refusals = 1;
+	let stalled = client.write("b");
+	print(
+		"a write while jammed: {first.or(0)}, the read: {got.or(0)}, a write refused once: {stalled is Err}\n"
+	);
+	let second = if stalled is Err { client.write("b") } else { stalled };
+	let sent = client.records.reader.source.sent.as_str();
+	let traffic = bytes(CLIENT_APPLICATION_TRAFFIC);
+	let secret = traffic.as_str();
+	if secret.len != 32 {
+		panic("a secret is 32 bytes");
+	}
+	let reading = Protection::new(AES_128_GCM_SHA256, Digest::of(secret));
+	let at: usize = 0;
+	let order = String::new();
+	let next = record_at(sent, at);
+	while next is Some {
+		let (kind, whole) = next.unwrap();
+		let text = whole.as_str();
+		if text.len < 5 {
+			panic("a record has a header");
+		}
+		let header: array(u8, 5) = [
+			text.data[0],
+			text.data[1],
+			text.data[2],
+			text.data[3],
+			text.data[4],
+		];
+		let inner = reading.open(&header, text.after(5));
+		if inner is Err {
+			order.push_str("unreadable ");
+		} else {
+			let record = inner.unwrap();
+			order.push_str("{record.kind}:{encode(record.body.as_str())} ".as_str());
+			if record.kind == HANDSHAKE {
+				reading = reading.updated();
+			}
+		}
+		at += text.len;
+		next = record_at(sent, at);
+	}
+	print("then {second.or(0)} more, in order: {order.as_str().trim()}\n");
+}
+
 fn engine_refused(name: str, incoming: String, host: str) {
 	let roots = Roots::new();
 	roots.add(
@@ -339,7 +699,7 @@ fn engine_refused(name: str, incoming: String, host: str) {
 		server_name: "rsa",
 	};
 	let now = Timestamp::from_unix(1577836800, 0).expect("2020");
-	let opened = Client<Replay>::handshake(Replay::of(incoming), hello, host, &roots, now);
+	let opened = Client<Replay>::begin(Replay::of(incoming), hello, host, now).shaken(&roots);
 	if opened is Ok {
 		print("{name}: accepted\n");
 		return;
@@ -380,6 +740,13 @@ fn engine_hostile() {
 fn main() {
 	handshake_trace();
 	engine_replay();
+	engine_stuttering();
+	stuttering_alert();
+	out_of_order();
+	updates(3, false);
+	updates(20, true);
+	updates(40, false);
+	update_before_data();
 	engine_hostile();
 	refused("an oversized record", "1603034801", false);
 	refused("a plaintext alert", "15030300020228", false);
