@@ -208,6 +208,14 @@ a wide view may point anywhere in a run. After a call that may move a run,
 as `push` may, an item's address is a new unknown
 (`tests/address.evg`, `tests/reject/address_moved.evg`).
 
+Moving a value keeps what it is. An `owned` pointer copied to a new place is
+the same pointer, so what it points at has the same address; a union is the
+union of the parts it holds; and `replace` promises `*slot == value` and
+`result == old(*slot)`. So after
+`replace(Option(Frame))(&mut slot, Option(Frame)::Some(frame))`,
+`address(&*((slot as Some).memory))` is the `address(&*frame.memory)` read
+before (`tests/address_moves.evg`).
+
 `x as T` in a proposition is the `T` inside `x`, and it means something
 only where `x` holds a `T`. A comparison that reads through one is proven
 only together with `typeof(x) == T`, and under a `!` or before a `=>` it is
@@ -339,7 +347,8 @@ A quantified fact that reads `a[i]` is used at `i == k` for an `a[k]` in
 the goal, and not also at `k - 1` because its body reads `a[i + 1]`.
 
 `data[i]` in a proposition is one value for one `i` when `data` is a run
-behind a pointer (`array_head`, so a `str`'s bytes). `data[k] = x` changes
+behind a pointer (`array_head`, so a `str`'s bytes, or an `array(T, n)` a
+pointer points at, `tests/array_frame.evg`). `data[k] = x` changes
 the value at `k` and no other, so a `forall` over the rest still holds. A
 call or a write through another pointer that can reach the run leaves
 nothing known of any element.
@@ -372,6 +381,9 @@ fn set<T>(v: &mut Vec<T>, value: T)
 - `push` and `reserve` keep every item; `pop`, `swap`, `insert`, `truncate`
   and the others that write an item below the length end what is known of
   all of them. A pushed item is not known equal to the value pushed.
+- Items that are not numbers are not followed: a struct pushed into a `Vec`,
+  or an `Option<T>` in an array, is not known after the write, and a
+  `forall` about such items is not carried past a write to one of them.
 - A caller that has stated nothing about items skips an item `ensures` at
   its calls. That skips a use, never a proof.
 - A chain of about three calls is followed; after that, state it again.

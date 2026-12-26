@@ -1875,7 +1875,7 @@ impl Verifier {
 
 	mut method& rehome(term: usize, to: Spot) -> usize {
 		let moved = self.prover.fresh("pointer");
-		self.know(self.prover.equal(self.run(moved), self.run(term)));
+		self.know(self.prover.equal(moved, term));
 		if !self.aimed(term) {
 			return moved;
 		}
@@ -2618,11 +2618,14 @@ impl Verifier {
 		}
 		let item = (self.valued || named) && self.is_item(spot, ty);
 		let view: usize = if item { 0 } else { self.view(spot, ty) };
+		let held: usize = if item { self.item(spot, ty) } else { view };
+		let term = if held != 0 { held } else { self.fresh(ty) };
+		if !item && self.lowering.kind(ty) == TypeInfo::UNION {
+			self.contains(spot, size, term);
+		}
 		if view != 0 {
 			return view;
 		}
-		let held: usize = if item { self.item(spot, ty) } else { 0 };
-		let term = if held != 0 { held } else { self.fresh(ty) };
 		let cell = Cell {
 			region: spot.region,
 			offset: spot.offset,
@@ -2688,6 +2691,26 @@ impl Verifier {
 			}
 		}
 		0
+	}
+
+	mut method& contains(spot: Spot, size: usize, whole: usize) {
+		for i in 0..self.cells.len {
+			let cell = *self.cells.try_index(i).unwrap();
+			let model = self.model(cell.ty);
+			if cell.kind == Cell::VALUE
+				&& cell.region == spot.region
+				&& spot.offset <= cell.offset
+				&& cell.offset + cell.size <= spot.offset + size
+				&& (model == NUMERIC || model == OPAQUE)
+			{
+				let owned = self.lowering.kind(cell.ty) == TypeInfo::OWNED;
+				let arguments = Vec(usize)::new();
+				arguments.push(whole);
+				arguments.push(self.prover.natural(cell.offset - spot.offset));
+				arguments.push(self.code_of(if owned { self.lowering.raw } else { cell.ty }));
+				self.know(self.prover.equal(self.prover.apply(self.viewed, &arguments), cell.term));
+			}
+		}
 	}
 
 	mut method& is_item(spot: Spot, ty: usize) -> bool {
@@ -3903,13 +3926,17 @@ impl Verifier {
 	}
 
 	mut method& located(inst: Inst) {
-		let arguments = Vec(usize)::new();
-		arguments.push(self.read(self.spot(inst.from), self.lowering.raw));
-		let term = self.prover.apply(self.address, &arguments);
+		let term = self.addressed(self.read(self.spot(inst.from), self.lowering.raw));
 		let range = self.range(self.lowering.known.word);
 		self.know(self.prover.at_most(range.low, term));
 		self.know(self.prover.at_most(term, range.high));
 		self.write(self.spot(inst.to), self.lowering.known.word, term);
+	}
+
+	mut method& addressed(pointer: usize) -> usize {
+		let arguments = Vec(usize)::new();
+		arguments.push(pointer);
+		self.prover.apply(self.address, &arguments)
 	}
 
 	mut method& run(pointer: usize) -> usize {
@@ -3979,7 +4006,7 @@ impl Verifier {
 		}
 		let term = self.prover.fresh("element");
 		let outer = self.exposed.try_index(whole.region).unwrap().origin;
-		let run = info.kind == TypeInfo::ARRAY_HEAD
+		let run = (info.kind == TypeInfo::ARRAY_HEAD || info.kind == TypeInfo::ARRAY)
 			&& whole.offset == 0
 			&& whole.region >= self.locals
 			&& self.exposed.try_index(whole.region).unwrap().shared

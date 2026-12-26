@@ -1,0 +1,63 @@
+use std::async::context::Context;
+use std::async::future::Future;
+use std::epoll::stream::Stream;
+use std::io_error::IoError;
+use std::rc::Rc;
+use std::result::Result;
+use std::tls::client::Client;
+use std::tls::tls_error::TlsError;
+use std::x509::roots::Roots;
+
+type Handshaking = struct {
+	client: Option(Client<Stream>);
+	roots: Rc(Roots);
+};
+
+fn stalled(client: &mut Client<Stream>, context: &mut Context, error: IoError) -> Option(TlsError) {
+	if client.failure is Some {
+		return client.failure;
+	}
+	let settled = client.stream().watched.settle<()>(context, Result<(), IoError>::Err(error));
+	if settled is None {
+		return Option(TlsError)::None();
+	}
+	Option(TlsError)::Some(TlsError::io(error))
+}
+
+impl Future for Handshaking {
+	type Out = Result<Client<Stream>, TlsError>;
+
+	mut method& poll(context: &mut Context) -> Option(Result<Client<Stream>, TlsError>) {
+		if self.client is None {
+			return Option(Result<Client<Stream>, TlsError>)::None();
+		}
+		let client = &mut self.client as Some;
+		let advanced = client.advance(self.roots.get());
+		if advanced is Err && advanced.error().kind == TlsError::IO {
+			let failed = stalled(client, context, IoError { code: advanced.error().code });
+			if failed is None {
+				return Option(Result<Client<Stream>, TlsError>)::None();
+			}
+		}
+		if advanced is Err {
+			self.client = Option(Client<Stream>)::None();
+			return Option(Result<Client<Stream>, TlsError>)::Some(
+				Result<Client<Stream>, TlsError>::Err(advanced.error())
+			);
+		}
+		Option(Result<Client<Stream>, TlsError>)::Some(
+			Result<Client<Stream>, TlsError>::Ok(self.client.take())
+		)
+	}
+}
+
+fn handshaking(stream: Stream, host: str, roots: Rc(Roots)) -> Result<Handshaking, TlsError> {
+	let started = Client<Stream>::start(stream, host);
+	if started is Err {
+		return Result<Handshaking, TlsError>::Err(started.error());
+	}
+	Result<Handshaking, TlsError>::Ok(Handshaking {
+		client: Option(Client<Stream>)::Some(started.unwrap()),
+		roots: roots,
+	})
+}

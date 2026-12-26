@@ -1,0 +1,223 @@
+use std::async::context::Context;
+use std::async::future::Future;
+use std::epoll::stream::Stream;
+use std::buf_reader::BufReader;
+use std::http::connection::BUFFER;
+use std::http::headers::Headers;
+use std::http::limits::Limits;
+use std::http::request::Request;
+use std::http::response::Response;
+use std::http::response_parser::ResponseParser;
+use std::http::transfer_error::TransferError;
+use std::io_error::IoError;
+use std::mem::replace;
+use std::net::dns::resolve;
+use std::net::socket_addr::SocketAddr;
+use std::rc::Rc;
+use std::read::Read;
+use std::result::Result;
+use std::tls::client::Client;
+use std::tls::handshaking::Handshaking;
+use std::tls::handshaking::handshaking;
+use std::tls::handshaking::stalled;
+use std::url::url::Url;
+use std::write::Write;
+use std::x509::roots::Roots;
+
+const FILLS_MOST = 16;
+
+type Link = pattern {
+	Plain(Stream),
+	Secure(Client<Stream>),
+};
+
+impl Link {
+	mut method& stalled(context: &mut Context, error: IoError) -> Option(TransferError) {
+		match self {
+			Plain(stream) => {
+				let settled = stream.watched.settle<()>(context, Result<(), IoError>::Err(error));
+				if settled is None {
+					Option(TransferError)::None()
+				} else {
+					Option(TransferError)::Some(TransferError::io(error))
+				}
+			}
+			Secure(client) => {
+				let failed = stalled(client, context, error);
+				if failed is None {
+					Option(TransferError)::None()
+				} else {
+					Option(TransferError)::Some(TransferError::tls(failed.unwrap()))
+				}
+			}
+		}
+	}
+}
+
+impl Read for Link {
+	mut method& read(
+		into: &mut array_head(u8, n: ideal room),
+		room: usize,
+	) -> Result<usize, IoError> {
+		match self {
+			Plain(stream) => stream.read(into, room),
+			Secure(client) => client.read(into, room),
+		}
+	}
+}
+
+impl Write for Link {
+	mut method& write(bytes: str) -> Result<usize, IoError> {
+		match self {
+			Plain(stream) => stream.write(bytes),
+			Secure(client) => client.write(bytes),
+		}
+	}
+}
+
+type Fetch = struct {
+	failure: Option(TransferError);
+	shaking: Option(Handshaking);
+	reader: Option(BufReader<Link>);
+	output: String;
+	sent: usize;
+	parser: ResponseParser;
+};
+
+impl Fetch {
+	fn new() -> Self {
+		Self {
+			failure: Option(TransferError)::None(),
+			shaking: Option(Handshaking)::None(),
+			reader: Option(BufReader<Link>)::None(),
+			output: String::new(),
+			sent: 0,
+			parser: ResponseParser::new(Limits::usual(), false),
+		}
+	}
+
+	fn failed(error: TransferError) -> Self {
+		let fetch = Self::new();
+		fetch.failure = Option(TransferError)::Some(error);
+		fetch
+	}
+
+	mut method& fail(error: TransferError) -> Option(Result<Response, TransferError>) {
+		self.reader = Option(BufReader<Link>)::None();
+		Option(Result<Response, TransferError>)::Some(Result<Response, TransferError>::Err(error))
+	}
+}
+
+impl Future for Fetch {
+	type Out = Result<Response, TransferError>;
+
+	mut method& poll(context: &mut Context) -> Option(Result<Response, TransferError>) {
+		if self.failure is Some {
+			return self.fail(self.failure.take());
+		}
+		if self.shaking is Some {
+			let shaken = (&mut self.shaking as Some).poll(context);
+			if shaken is None {
+				return Option(Result<Response, TransferError>)::None();
+			}
+			self.shaking = Option(Handshaking)::None();
+			let done = shaken.unwrap();
+			if done is Err {
+				return self.fail(TransferError::tls(done.error()));
+			}
+			self.reader = Option(BufReader<Link>)::Some(
+				BufReader<Link>::new(Link::Secure(done.unwrap()), BUFFER)
+			);
+		}
+		if self.reader is None {
+			return Option(Result<Response, TransferError>)::None();
+		}
+		let reader = &mut self.reader as Some;
+		while self.sent < self.output.len() {
+			let wrote = reader.source.write(self.output.as_str().after(self.sent));
+			if wrote is Err {
+				let failed = reader.source.stalled(context, wrote.error());
+				if failed is None {
+					return Option(Result<Response, TransferError>)::None();
+				}
+				return self.fail(failed.unwrap());
+			}
+			self.sent += wrote.unwrap();
+		}
+		let fills: usize = 0;
+		while self.parser.needs_more() {
+			if reader.buffered().len == 0 {
+				if fills == FILLS_MOST {
+					context.wake_at(context.now);
+					return Option(Result<Response, TransferError>)::None();
+				}
+				fills += 1;
+				let filled = reader.fill();
+				if filled is Err {
+					let failed = reader.source.stalled(context, filled.error());
+					if failed is None {
+						return Option(Result<Response, TransferError>)::None();
+					}
+					return self.fail(failed.unwrap());
+				}
+				if reader.buffered().len == 0 {
+					self.parser.end();
+				}
+			}
+			reader.consume(self.parser.feed(reader.buffered()));
+		}
+		self.reader = Option(BufReader<Link>)::None();
+		let parsed = replace(ResponseParser)(
+			&mut self.parser,
+			ResponseParser::new(Limits::usual(), false),
+		).finish();
+		if parsed is Err {
+			return self.fail(TransferError::http(parsed.error()));
+		}
+		Option(Result<Response, TransferError>)::Some(
+			Result<Response, TransferError>::Ok(parsed.unwrap())
+		)
+	}
+}
+
+fn fetch(link: str, headers: Headers, roots: Rc(Roots)) -> Fetch {
+	let parsed = Url::parse(link);
+	if parsed is Err {
+		return Fetch::failed(TransferError::url(parsed.error()));
+	}
+	let url = parsed.unwrap();
+	let scheme = url.scheme.as_str();
+	let secure = scheme == "https";
+	if !secure && scheme != "http" {
+		return Fetch::failed(TransferError::unsupported());
+	}
+	let ip = resolve(url.host.as_str());
+	if ip.is_none() {
+		return Fetch::failed(TransferError::no_address());
+	}
+	let port: u16 = url.port.or(if secure { 443 } else { 80 });
+	let connected = Stream::connect(SocketAddr { ip: ip.unwrap(), port: port });
+	if connected is Err {
+		return Fetch::failed(TransferError::io(connected.error()));
+	}
+	let request = Request::new("GET", url.target().as_str());
+	request.headers.add("Host", url.authority().as_str());
+	request.headers.add("Connection", "close");
+	for at in 0..headers.fields.len {
+		request.headers.set(headers.fields[at].name.as_str(), headers.fields[at].value.as_str());
+	}
+	let fetch = Fetch::new();
+	request.write_to(&mut fetch.output);
+	if !secure {
+		fetch.reader = Option(BufReader<Link>)::Some(
+			BufReader<Link>::new(Link::Plain(connected.unwrap()), BUFFER)
+		);
+		return fetch;
+	}
+	let shaking = handshaking(connected.unwrap(), url.host.as_str(), roots);
+	if shaking is Err {
+		return Fetch::failed(TransferError::tls(shaking.error()));
+	}
+	fetch.shaking = Option(Handshaking)::Some(shaking.unwrap());
+	fetch
+}

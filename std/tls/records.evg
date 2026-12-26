@@ -14,12 +14,15 @@ use std::tls::tls_error::refuse;
 use std::write::Write;
 
 const MESSAGE_MOST = 1 << 17;
+const CHANGES_MOST = 2;
 
 type Records<S: Read + Write> = struct {
 	reader: BufReader<S>;
 	incoming: Option(Protection);
 	outgoing: Option(Protection);
 	messages: String;
+	outbox: String;
+	changes: usize;
 };
 
 fn closing(body: str) -> TlsError {
@@ -39,6 +42,8 @@ impl<S> Records<S> {
 			incoming: Option(Protection)::None(),
 			outgoing: Option(Protection)::None(),
 			messages: String::new(),
+			outbox: String::new(),
+			changes: 0,
 		}
 	}
 
@@ -116,7 +121,8 @@ impl<S> Records<S> {
 			let record = next.unwrap();
 			let body = record.body.as_str();
 			if record.kind == CHANGE_CIPHER_SPEC {
-				if body.len != 1 || body.data[0] != 1 {
+				self.changes += 1;
+				if body.len != 1 || body.data[0] != 1 || self.changes > CHANGES_MOST {
 					return refuse<Message>(TlsError::UNEXPECTED);
 				}
 			} else if record.kind == ALERT {
@@ -159,31 +165,43 @@ impl<S> Records<S> {
 		self.messages.len() == 0
 	}
 
-	mut method& send(kind: u8, bytes: str) -> Result<(), TlsError> {
+	mut method& queue(kind: u8, bytes: str) {
 		let rest = bytes;
 		let first = true;
 		while first || rest.len != 0 {
 			first = false;
 			let piece = rest.slice(0, rest.len.min(PLAIN_MOST));
-			let record = if self.outgoing is Some {
-				self.outgoing.get().seal(kind, piece)
+			if self.outgoing is Some {
+				self.outbox.push_str(self.outgoing.get().seal(kind, piece).as_str());
 			} else {
-				let plain = String::new();
-				plain.push(kind);
-				plain.push(3);
-				plain.push(if kind == HANDSHAKE { 1 } else { 3 });
-				plain.push((piece.len >> 8).into_u8_trunc());
-				plain.push(piece.len.into_u8_trunc());
-				plain.push_str(piece);
-				plain
-			};
-			let failed = self.reader.source.write_all(record.as_str());
-			if failed.is_some() {
-				return Result<(), TlsError>::Err(TlsError::io(failed.unwrap()));
+				self.outbox.push(kind);
+				self.outbox.push(3);
+				self.outbox.push(if kind == HANDSHAKE { 1 } else { 3 });
+				self.outbox.push((piece.len >> 8).into_u8_trunc());
+				self.outbox.push(piece.len.into_u8_trunc());
+				self.outbox.push_str(piece);
 			}
 			rest = rest.after(piece.len);
 		}
+	}
+
+	mut method& flush() -> Result<(), TlsError> {
+		while self.outbox.len() != 0 {
+			let waiting = self.outbox.as_str();
+			let wrote = self.reader.source.write(waiting);
+			if wrote is Err {
+				return Result<(), TlsError>::Err(TlsError::io(wrote.error()));
+			}
+			let rest = String::new();
+			rest.push_str(waiting.after(wrote.unwrap().min(waiting.len)));
+			self.outbox = rest;
+		}
 		Result<(), TlsError>::Ok(())
+	}
+
+	mut method& send(kind: u8, bytes: str) -> Result<(), TlsError> {
+		self.queue(kind, bytes);
+		self.flush()
 	}
 
 	mut method& alert(description: u8) {
