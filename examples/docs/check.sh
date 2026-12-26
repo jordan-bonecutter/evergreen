@@ -30,8 +30,39 @@ grep -q 'id="Vec.push"' "$out/std.html" && grep -A3 'id="Vec.push"' "$out/std.ht
 grep -q 'std.audio.wav.html">std::audio::wav</a></td><td>Decodes a WAVE file' "$out/index.html" || fail "a module without a BASICS row is not summarised by its namesake file's doc comment"
 grep -q 'href="src/std.html#vec.evg-L' "$out/std.html" || fail "Vec's members do not link into std's source page"
 grep -q 'id="vec.evg-L1"' "$out/src/std.html" || fail "std's source page does not hold std/vec.evg"
+grep 'id="Vec.push"' "$out/std.html" | grep -q '<b>push</b>(value: T)' || fail "Vec::push links its generic parameter T"
+grep 'id="Vec.try_index"' "$out/std.html" | grep -q '<b>try_index</b>(at: <a href="machine.html#usize">usize</a>)' || fail "Vec::try_index's usize does not link to the machine's usize"
+grep -q '<i>trait</i> <b>App</b>&lt;M: <a href="std.html#Clone">Clone</a>&gt;' "$out/std.ui.html" || fail "std::ui's App does not link std's Clone, or links its parameter M"
+grep -q '<b>decimal</b>(digits: <a href="core.html#Integer">Integer</a>' "$out/core.html" || fail "core::decimal's Integer does not link to the built-in type"
+grep -q '^pre a { color: inherit; }' "$out/style.css" || fail "signature links do not keep the code colour"
+read -r links signed missed < <(cd "$out" && find . -name '*.html' | sed 's|^\./||' | sort | xargs awk '
+FNR == 1 { page = FILENAME; folder = page; sub(/[^\/]*$/, "", folder); known[page] = 1; inside = 0 }
+{
+	rest = $0
+	while (match(rest, / id="[^"]*"/)) { known[page "#" substr(rest, RSTART + 5, RLENGTH - 6)] = 1; rest = substr(rest, RSTART + RLENGTH) }
+	rest = $0
+	while (match(rest, /<pre|<\/pre>|href="[^"]*"/)) {
+		token = substr(rest, RSTART, RLENGTH); rest = substr(rest, RSTART + RLENGTH)
+		if (token == "<pre") { inside = 1; continue }
+		if (token == "</pre>") { inside = 0; continue }
+		href = substr(token, 7, length(token) - 7)
+		if (href ~ /^[a-z]+:/ || href !~ /(\.html|^)(#|$)/) continue
+		cut = index(href, "#"); file = cut ? substr(href, 1, cut - 1) : href
+		target = file == "" ? page : folder file
+		while (target ~ /[^\/.][^\/]*\/\.\.\//) sub(/[^\/.][^\/]*\/\.\.\//, "", target)
+		if (cut) target = target "#" substr(href, cut + 1)
+		links++; if (inside) signed++
+		wanted[links] = target; from[links] = page
+	}
+}
+END {
+	for (i = 1; i <= links; i++) if (!(wanted[i] in known)) { missed++; if (missed <= 10) print "missing " wanted[i] " from " from[i] > "/dev/stderr" }
+	print links + 0, signed + 0, missed + 0
+}')
+[ "$missed" -eq 0 ] || fail "$missed of $links links reach no page or id"
+[ "$signed" -gt 15000 ] || fail "only $signed links sit inside signatures"
 files=$(find "$out" -type f | wc -l)
 [ "$files" -lt 200 ] || fail "the site has $files files"
 large=$(find "$out" -type f -size +1500k)
 [ -z "$large" ] || fail "pages over 1.5 MB: $large"
-echo "docs ok: $names names, $files files"
+echo "docs ok: $names names, $files files, $links links ($signed in signatures), every one reaching its id"
