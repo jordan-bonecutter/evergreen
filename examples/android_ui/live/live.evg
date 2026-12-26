@@ -49,6 +49,8 @@ const GLIDE = Easing { x1: 0.2, y1: 0.9, x2: 0.2, y2: 1.0 };
 const FALL = Milliseconds { count: 300 };
 const TURN: f32 = 100.0;
 const TABS: usize = 6;
+const COUNT = Milliseconds { count: 100 };
+const COUNTS: usize = 2;
 
 type Fall = pattern {
 	Still,
@@ -67,6 +69,7 @@ type Running = struct {
 	screen: Option<Live>;
 	reused: Option<Live>;
 	probes: usize;
+	counted: Option<usize>;
 };
 
 fn tick() -> impl Future {
@@ -267,6 +270,9 @@ impl App<Shown> for Running {
 			}
 			Held => {
 				print("held\n");
+				if self.stopped {
+					self.counted = Option<usize>::Some(0);
+				}
 				self.stopped = true;
 				self.fall = Fall::Asked();
 			}
@@ -287,11 +293,21 @@ impl App<Shown> for Running {
 			Clicked => {
 				print("clicked\n");
 			}
+			Counted => {
+				let count = self.counted.or(0) + 1;
+				print("counted {count}\n");
+				self.counted = if count < COUNTS {
+					Option<usize>::Some(count)
+				} else {
+					Option<usize>::None()
+				};
+			}
 		}
 	}
 
 	method& view() -> Node<Shown> {
 		let board = page(&self.board, self.fall is Still, &self.art);
+		let board = if self.counted is Some { board.every(COUNT, Shown::Counted()) } else { board };
 		if self.screen is None {
 			return board;
 		}

@@ -155,7 +155,7 @@ A handler is an `On` and a message beside it: `handlers: Vec<(On, M)>`.
 | `Click` | a press that ends inside the slop | pointer events on the canvas | touches |
 | `Drag(Axis)` | a press that passes the slop | pointer events on the canvas | touches |
 | `Hold(Milliseconds)` | a press that stays inside the slop | pointer events and a timer | touches and the `Driven` timer |
-| `Tick(Milliseconds)` | `every` | a timer | none yet |
+| `Tick(Milliseconds)` | `every` | a timer | the stage's `Ticks`, woken like a hold |
 | `Frame` | `on_frame` | `requestAnimationFrame` | `AChoreographer` |
 
 `Event` is `target`, the number of the node in the tree's order (0 for a
@@ -1402,7 +1402,8 @@ descriptors to match. An app with no work gives `type Work = Pending<M>;` (`std:
 stdin and stops listening when stdin ends; a swipe left chooses the next tab
 and a hold stops the gauge, whose speed then falls to 0 in 300 ms by `on_frame`
 and a `Tween`. The stand-in's vsyncs are 100 ms apart, so the fall is four
-frames, and the vsync after it finds no frame asked for.
+frames, and the vsync after it finds no frame asked for. A hold after the
+stop puts an `every` of 100 ms on the page that counts two ticks and leaves.
 
 **Touch.** The input queue is attached to the main thread's looper, so events
 arrive through a door, not by polling; `preDispatch` first, every event
@@ -1419,7 +1420,14 @@ the index against the count, so a stale index is no pointer; like
 set for whichever finger's press is the first press, also a second finger
 beside a touch. A hold's
 deadline is an alarm in the `Driven` timer (`Driven::alarm`), and the session
-asks the recogniser for it whenever that wakes it. A drag's moves are kept
+asks the recogniser for it whenever that wakes it. So is the earliest due
+`every`: natively the stage keeps a `std::ui::native::ticks::Ticks`, found
+again in the tree's order whenever the page is rebuilt (an `every` keeps its
+due time while its place and period stay), and `Stage::timed(now)` tells each
+due one once and moves it on by whole periods from its last due time, so a
+clock does not creep and a late wake tells it once. X11 and Wayland wait for
+`Stage::wake()`, the earlier of a hold and a tick, and iOS's display link
+asks every frame. With no `every` on the page nothing is armed. A drag's moves are kept
 until the frame, which sends the latest. A lost window or input queue cancels
 a drag. No scroll, fling, pressed state, keys or IME.
 
@@ -1502,7 +1510,7 @@ Noto Sans.
 | Window | `xdg_wm_base` → `xdg_surface` → `xdg_toplevel`, server-side decorations when offered; the size the compositor configures, 800×480 when it leaves it to us |
 | Pixels | `software::render` into an RGBA `Image`, copied into one of two `wl_shm` XRGB buffers in a sealed memfd (`std::shared_memory`), the memfd passed with `SCM_RIGHTS`; a buffer is reused only after `wl_buffer.release` |
 | Frames | a frame is drawn after a change, and the next only when the compositor's frame callback is done, so an idle window does nothing and an `on_frame` page runs at its pace |
-| Input | `wl_pointer` left button and motion, and `wl_touch`, go to `Stage::press`, `move`, `lift` in buffer pixels; a hold's deadline is the wait's timeout; Escape closes. The cursor is the compositor's arrow (`wp_cursor_shape_v1`) |
+| Input | `wl_pointer` left button and motion, and `wl_touch`, go to `Stage::press`, `move`, `lift` in buffer pixels; a hold's or an `every`'s deadline is the wait's timeout; Escape closes. The cursor is the compositor's arrow (`wp_cursor_shape_v1`) |
 | Scale | the largest `wl_output` scale among the outputs the surface is on is the buffer scale and the platform scale given to `App::scale` |
 
 The compositor is another process: every message is length-checked, a size
@@ -1545,8 +1553,8 @@ System V segment (`ShmPutImage`, the next frame drawn after its
 only when the page changed, on `Expose` and after a resize
 (`ConfigureNotify`). X11's core protocol has no vsync, so a frame waits for
 a steady 60 Hz tick (16.67 ms after the last); the Present extension is the
-upgrade. Waiting is one `Epoll` on the socket with the tick or a hold's
-deadline as its patience: idle is free.
+upgrade. Waiting is one `Epoll` on the socket with the tick, a hold's
+or an `every`'s deadline as its patience: idle is free.
 
 Button 1 is the one pointer of the stage's `Gestures` (press, motion,
 release), as a finger is on Android; buttons 2 to 7, the wheel among them,
@@ -1594,4 +1602,3 @@ software renderer, a per-pixel reference, is the whole cost.
    literal (`some` now ensures `(result as Some) == x`).
 6. **The web has no text input and no accessibility tree.** Text input
    through a hidden `<input>` and an accessibility tree are planned.
-   Natively `every` has no timer yet.
