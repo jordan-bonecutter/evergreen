@@ -209,7 +209,8 @@ writes `self.inner`. A `while` that reads `self.items.len` each time can.
 `proofs` gives every routine the verifier is about to run a 128-bit key, and
 `proven` keeps the keys of the routines that proved in a file under
 `$EVG_CACHE`, else `$XDG_CACHE_HOME/evg`, else `~/.cache/evg` (named by the
-compiler's path, salted inside by its binary, so another build resets it);
+compiler's path, salted inside by its binary, so another build resets it,
+and by `$EVG_CACHE_IDENTITY` when set, so one binary can keep two caches);
 with none of those set it sits next to the compiler as `<compiler>.proofs`.
 A routine whose key is there is not run again. The file is read once and
 written once, and only when a key was added. Nothing turns this off: a proof
