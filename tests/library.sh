@@ -47,6 +47,7 @@ library x86_64 x86_64-pc/uefi "$X11|$WEB|$JNI|$LINUX|$WIDE|$METAL|$OBJC"
 library wasm32 wasm32-wasi "$X11|$WEB|$JNI|$LINUX|$WIDE|$STATIC|$OBJC"
 library wasm32 wasm32-web "$X11|/std/(env|fs)/|/std/x509/system_roots\.evg$|/std/ui/(android|ios|wayland)/|$JNI|$LINUX|$WIDE|$STATIC|$OBJC"
 library aarch64/shared ios/aarch64 "$X11|$WEB|$JNI|$LINUX|$WIDE|$STATIC"
+library x86_64 x86_64-windows "$X11|$WEB|$JNI|$LINUX|$WIDE|$STATIC|$OBJC"
 cached library/option_reference -- "$EVG" --library --root "$PWD" --machine x86_64 --platform x86_64-linux tests/library/option_reference.evg
 untyped() {
 	root=build/untyped

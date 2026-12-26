@@ -52,7 +52,7 @@ for source in tests/*.evg; do
 	cached "wasm/$name" "file tests/$name.out" "glob platforms/wasm32-wasi/*.mjs" "tool node" -- wasm "$name"
 done
 echo "wasm tests pass"
-for check in shared net main root zone process twice ios returnof_std module_where ml_dsa; do
+for check in shared net main root zone process twice ios windows returnof_std module_where ml_dsa; do
 	cached_script "tests/$check/check.sh" bash "tests/$check/check.sh" "$PWD/build/stage2"
 done
 lacking=
