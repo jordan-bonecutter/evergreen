@@ -380,15 +380,18 @@ fn set<T>(v: &mut Vec<T>, value: T)
 
 - `push` and `reserve` keep every item; `pop`, `swap`, `insert`, `truncate`
   and the others that write an item below the length end what is known of
-  all of them. A pushed item is not known equal to the value pushed.
-- Items that are not numbers are not followed: a struct pushed into a `Vec`,
-  or an `Option<T>` in an array, is not known after the write, and a
-  `forall` about such items is not carried past a write to one of them.
+  all of them. A pushed item is known equal to the value pushed.
+- A struct item is followed field by field: a write to one field leaves its
+  siblings and the other items as they were, and an item of an array of
+  structs holds its type's facts (`self.tag == 0 => typeof(self.payload) ==
+  T` for an `Option<T>`), so a `forall` over `Option` items is carried past a
+  `replace` of one of them (`tests/compound_items.evg`).
 - A caller that has stated nothing about items skips an item `ensures` at
   its calls. That skips a use, never a proof.
 - A chain of about three calls is followed; after that, state it again.
-- The item is a number (`u8`, `usize`, ...). In a generic body the items of
-  a `Vec<T>` may only be compared with each other.
+- The item is a number (`u8`, `usize`, ...) or a struct whose fields are.
+  In a generic body the items of a `Vec<T>` may only be compared with each
+  other.
 
 **Values move.** When a `Vec` reallocates, its items move to a new block. A
 reference into the old block is dead; what was known of an item still is:

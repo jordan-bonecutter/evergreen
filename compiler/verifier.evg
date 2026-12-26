@@ -61,6 +61,7 @@ type Verifier = struct {
 	forks: Vec(Fork);
 	assumed: Vec(usize);
 	known: Vec(usize);
+	upheld: Vec(usize);
 	loose: Vec(Cell);
 	windows: Vec(Spot);
 	suspended: Vec(Object);
@@ -94,6 +95,7 @@ type Verifier = struct {
 	paired: usize;
 	quotient: usize;
 	viewed: usize;
+	memberof: usize;
 	prefix: usize;
 	bounds: usize;
 	valued: bool;
@@ -152,6 +154,7 @@ impl Verifier {
 			forks: Vec(Fork)::new(),
 			assumed: Vec(usize)::new(),
 			known: Vec(usize)::new(),
+			upheld: Vec(usize)::new(),
 			loose: Vec(Cell)::new(),
 			windows: Vec(Spot)::new(),
 			suspended: Vec(Object)::new(),
@@ -185,6 +188,7 @@ impl Verifier {
 			paired: 0,
 			quotient: 0,
 			viewed: 0,
+			memberof: 0,
 			prefix: 0,
 			bounds: 0,
 			valued: false,
@@ -270,9 +274,9 @@ impl Verifier {
 	mut method& itemed(index: usize, at: usize, count: usize) -> bool {
 		for i in 0..count {
 			let inst = *self.stream(index, true).try_index(at + 1 + i).unwrap();
+			let of = self.lowering.evaluator.types.all.try_index(inst.ty).unwrap().of;
 			if inst.kind == Inst::ELEMENT
-				&& self.numbered(self.lowering.evaluator.types.all.try_index(inst.ty).unwrap().of)
-					!= 0
+				&& (self.numbered(of) != 0 || self.lowering.kind(of) == TypeInfo::STRUCT)
 			{
 				return true;
 			}
@@ -484,6 +488,7 @@ impl Verifier {
 		self.paired = self.prover.function("paired");
 		self.quotient = self.prover.function("quotient");
 		self.viewed = self.prover.function("viewed");
+		self.memberof = self.prover.function("memberof");
 		self.prefix = self.prover.function("prefix");
 		self.shift = self.prover.function("shift");
 		self.shifts.clear();
@@ -504,6 +509,7 @@ impl Verifier {
 		self.wiped.clear();
 		self.erased = false;
 		self.valued = false;
+		self.upheld.clear();
 		self.itemized = false;
 		self.naming = false;
 		self.pointees.clear();
@@ -1974,7 +1980,7 @@ impl Verifier {
 		false
 	}
 
-	mut method& changed(written: usize) {
+	mut method& changed(written: usize, from: usize, to: usize) {
 		let at = written;
 		while self.exposed.try_index(at).unwrap().origin.of != 0 {
 			let origin = self.exposed.try_index(at).unwrap().origin;
@@ -2012,10 +2018,34 @@ impl Verifier {
 						self.reshift(before, after, origin.index);
 						self.since(before, after, origin.index);
 					}
+					if at == written && !origin.slice {
+						self.siblings(origin, before, after, from, to);
+					}
 				}
 				return;
 			}
 			at = origin.array.region;
+		}
+	}
+
+	mut method& siblings(origin: Origin, before: usize, after: usize, from: usize, to: usize) {
+		if origin.of == 0 || self.lowering.kind(origin.of) != TypeInfo::STRUCT {
+			return;
+		}
+		let leaves = Vec(Cell)::new();
+		self.leaves(origin.of, 0, &mut leaves);
+		let old = self.valued_at(before, origin.index);
+		let new = self.valued_at(after, origin.index);
+		for i in 0..leaves.len {
+			let leaf = leaves[i];
+			if leaf.offset + leaf.size <= from || to <= leaf.offset {
+				self.know(
+					self.prover.equal(
+						self.projected(new, origin.of, leaf.offset, leaf.ty),
+						self.projected(old, origin.of, leaf.offset, leaf.ty),
+					)
+				);
+			}
 		}
 	}
 
@@ -2179,7 +2209,7 @@ impl Verifier {
 			return;
 		}
 		if self.valued {
-			self.changed(region);
+			self.changed(region, from, to);
 		}
 		let mark = self.borrows.planes.len;
 		let written = Span { start: mark, count: 0 };
@@ -2228,10 +2258,19 @@ impl Verifier {
 			&& self.prover.prove(self.prover.not(self.prover.equal(left.index, right.index)))
 	}
 
-	method& placed(origin: Origin) -> usize {
+	mut method& placed(origin: Origin) -> usize {
 		for i in 0..self.pointees.len {
 			let spot = self.pointees[i].spot;
-			if spot.offset == 0 && self.exposed.try_index(spot.region).unwrap().origin == origin {
+			let other = self.exposed.try_index(spot.region).unwrap().origin;
+			let index = origin.index;
+			other.index = index;
+			if spot.offset == 0
+				&& other == origin
+				&& self.prover.joined(
+					self.exposed.try_index(spot.region).unwrap().origin.index,
+					index,
+				)
+			{
 				return self.pointees[i].term;
 			}
 		}
@@ -2715,10 +2754,108 @@ impl Verifier {
 
 	mut method& is_item(spot: Spot, ty: usize) -> bool {
 		let origin = self.exposed.try_index(spot.region).unwrap().origin;
-		spot.offset == 0
-			&& origin.run
-			&& !origin.slice
-			&& self.lowering.alike(self.numbered(origin.of), ty)
+		origin.run && !origin.slice && (self.is_whole(spot, ty) || self.is_field(spot, ty))
+	}
+
+	mut method& is_whole(spot: Spot, ty: usize) -> bool {
+		let origin = self.exposed.try_index(spot.region).unwrap().origin;
+		spot.offset == 0 && self.lowering.alike(self.numbered(origin.of), ty)
+	}
+
+	mut method& is_field(spot: Spot, ty: usize) -> bool {
+		let origin = self.exposed.try_index(spot.region).unwrap().origin;
+		let model = self.model(ty);
+		origin.of != 0
+			&& self.fielded(origin.of)
+			&& (model == NUMERIC || model == OPAQUE || self.lowering.kind(ty) == TypeInfo::UNION)
+			&& spot.offset + self.extent(ty) <= self.extent(origin.of)
+	}
+
+	mut method& fielded(of: usize) -> bool {
+		let kind = self.lowering.kind(of);
+		if kind == TypeInfo::STRUCT {
+			return true;
+		}
+		let member = if kind == TypeInfo::UNION { self.lowering.sole(of) } else { 0 };
+		member != 0 && self.lowering.kind(member) == TypeInfo::STRUCT
+	}
+
+	mut method& item_term(values: usize, spot: Spot, ty: usize) -> usize {
+		let origin = self.exposed.try_index(spot.region).unwrap().origin;
+		let whole = self.valued_at(values, origin.index);
+		if self.is_whole(spot, ty) || (spot.offset == 0 && self.lowering.alike(origin.of, ty)) {
+			return whole;
+		}
+		let of = if self.lowering.kind(origin.of) == TypeInfo::UNION {
+			self.lowering.sole(origin.of)
+		} else {
+			origin.of
+		};
+		self.projected(whole, of, spot.offset, ty)
+	}
+
+	mut method& projected(whole: usize, of: usize, offset: usize, ty: usize) -> usize {
+		let fields = self.lowering.evaluator.fields(of, 0);
+		for i in 0..fields.count {
+			let field = self.lowering.evaluator.types.field(fields, i);
+			let size = self.extent(field.ty);
+			if field.ideal
+				|| offset < field.offset
+				|| offset + self.extent(ty) > field.offset + size
+			{
+				continue;
+			}
+			if self.lowering.kind(field.ty) == TypeInfo::STRUCT {
+				return self.projected(
+					self.viewing(whole, field.offset, field.ty),
+					field.ty,
+					offset - field.offset,
+					ty,
+				);
+			}
+			if offset == field.offset && self.lowering.alike(field.ty, ty) {
+				return self.viewing(whole, offset, ty);
+			}
+			if self.lowering.kind(field.ty) == TypeInfo::UNION {
+				return self.viewing(
+					self.viewing(whole, field.offset, field.ty),
+					offset - field.offset,
+					ty,
+				);
+			}
+		}
+		self.viewing(whole, offset, ty)
+	}
+
+	mut method& viewing(whole: usize, offset: usize, ty: usize) -> usize {
+		let owned = self.lowering.kind(ty) == TypeInfo::OWNED;
+		let arguments = Vec(usize)::new();
+		arguments.push(whole);
+		arguments.push(self.prover.natural(offset));
+		arguments.push(self.code_of(if owned { self.lowering.raw } else { ty }));
+		self.prover.apply(self.viewed, &arguments)
+	}
+
+	mut method& leaves(of: usize, base: usize, into: &mut Vec(Cell)) {
+		let fields = self.lowering.evaluator.fields(of, 0);
+		for i in 0..fields.count {
+			let field = self.lowering.evaluator.types.field(fields, i);
+			if field.ideal {
+				continue;
+			}
+			if self.lowering.kind(field.ty) == TypeInfo::STRUCT {
+				self.leaves(field.ty, base + field.offset, into);
+			} else if self.model(field.ty) != EMPTY && self.model(field.ty) != LOGICAL {
+				into.push(Cell {
+					region: 0,
+					offset: base + field.offset,
+					size: self.extent(field.ty),
+					term: 0,
+					ty: field.ty,
+					kind: Cell::VALUE,
+				});
+			}
+		}
 	}
 
 	mut method& numbered(of: usize) -> usize {
@@ -2750,11 +2887,7 @@ impl Verifier {
 		{
 			return self.shifted(self.contents(exposure.origin.array), exposure.origin.index);
 		}
-		if run.offset != 0
-			|| run.region < self.locals
-			|| !exposure.shared
-			|| exposure.origin.of != 0
-		{
+		if run.region < self.locals || !exposure.shared || exposure.origin.of != 0 {
 			return self.prover.fresh("values");
 		}
 		let at = self.find(run, FAR, Cell::VALUES);
@@ -2767,11 +2900,8 @@ impl Verifier {
 		for i in 0..self.cells.len {
 			let cell = *self.cells.try_index(i).unwrap();
 			let origin = self.exposed.try_index(cell.region).unwrap().origin;
-			if cell.kind == Cell::VALUE
-				&& origin.array == run
-				&& self.is_item(cell.spot(), cell.ty)
-			{
-				self.know(self.prover.equal(self.valued_at(values, origin.index), cell.term));
+			if origin.array == run {
+				self.itemize(values, cell);
 			}
 		}
 		self.note(Cell {
@@ -2783,6 +2913,25 @@ impl Verifier {
 			kind: Cell::VALUES,
 		});
 		values
+	}
+
+	mut method& itemize(values: usize, cell: Cell) {
+		if cell.kind == Cell::VALUE && self.is_item(cell.spot(), cell.ty) {
+			self.know(self.prover.equal(self.item_term(values, cell.spot(), cell.ty), cell.term));
+		} else if cell.kind == Cell::TAG && self.is_item(cell.spot(), cell.ty) {
+			self.know(
+				self.prover.equal(
+					self.member_of(self.item_term(values, cell.spot(), cell.ty)),
+					cell.term,
+				)
+			);
+		}
+	}
+
+	mut method& member_of(value: usize) -> usize {
+		let arguments = Vec(usize)::new();
+		arguments.push(value);
+		self.prover.apply(self.memberof, &arguments)
 	}
 
 	mut method& freeze(spot: Spot) {
@@ -2819,13 +2968,15 @@ impl Verifier {
 		if held.is_none()
 			&& !named
 			&& !(self.prover.quantified(origin.index)
-				&& (self.itemized || self.model(origin.of) == NUMERIC))
+				&& (self.itemized
+					|| self.model(origin.of) == NUMERIC
+					|| self.model(origin.of) == COMPOUND))
 		{
 			return 0;
 		}
 		self.itemized = self.itemized || named;
 		let values = if held.is_some() { held.unwrap().term } else { self.contents(origin.array) };
-		let term = self.valued_at(values, origin.index);
+		let term = self.item_term(values, spot, ty);
 		if self.model(ty) == NUMERIC {
 			let range = self.range(ty);
 			self.know(self.prover.at_most(range.low, term));
@@ -3083,6 +3234,11 @@ impl Verifier {
 		let at = self.find(spot, self.extent(ty), Cell::TAG);
 		if at < self.cells.len {
 			return self.cells[at].term;
+		}
+		if self.is_item(spot, ty)
+			&& (self.valued || self.exposed.try_index(spot.region).unwrap().stated)
+		{
+			return self.member_of(self.read(spot, ty));
 		}
 		let whole = self.find(spot, self.extent(ty), Cell::VALUE);
 		let value = if whole < self.cells.len
@@ -3351,9 +3507,7 @@ impl Verifier {
 			let origin = self.exposed.try_index(spot.region).unwrap().origin;
 			let held = self.found(origin.array, FAR, Cell::VALUES);
 			if held.is_some() {
-				self.know(
-					self.prover.equal(self.valued_at(held.unwrap().term, origin.index), term)
-				);
+				self.know(self.prover.equal(self.item_term(held.unwrap().term, spot, ty), term));
 			}
 		}
 	}
@@ -3437,6 +3591,15 @@ impl Verifier {
 			if !self.exposed.try_index(to.region).unwrap().vague {
 				self.remember(cell);
 			}
+		}
+		let origin = self.exposed.try_index(to.region).unwrap().origin;
+		let held = if self.valued && origin.run && !origin.slice {
+			self.found(origin.array, FAR, Cell::VALUES)
+		} else {
+			Option(Cell)::None()
+		};
+		for i in 0..if held.is_some() { moved.len } else { 0 } {
+			self.itemize(held.unwrap().term, moved[i]);
 		}
 	}
 
@@ -4006,8 +4169,8 @@ impl Verifier {
 		}
 		let term = self.prover.fresh("element");
 		let outer = self.exposed.try_index(whole.region).unwrap().origin;
-		let run = (info.kind == TypeInfo::ARRAY_HEAD || info.kind == TypeInfo::ARRAY)
-			&& whole.offset == 0
+		let run = (info.kind == TypeInfo::ARRAY
+			|| (info.kind == TypeInfo::ARRAY_HEAD && whole.offset == 0))
 			&& whole.region >= self.locals
 			&& self.exposed.try_index(whole.region).unwrap().shared
 			&& outer.of == 0;
@@ -4028,9 +4191,10 @@ impl Verifier {
 			low = outer.index;
 		}
 		let plain = self.model(origin.of) == NUMERIC;
-		if stated && origin.run && !origin.slice && plain {
+		let fielded = self.fielded(origin.of);
+		if stated && origin.run && !origin.slice && (plain || fielded) {
 			let values = self.contents(origin.array);
-			if inst.count == Inst::FLOORED {
+			if inst.count == Inst::FLOORED && plain {
 				self.prover.consider(self.valued_at(values, origin.index));
 				self.floor(
 					inst,
@@ -4041,7 +4205,15 @@ impl Verifier {
 				return;
 			}
 		}
-		let named = stated && origin.run && !plain && self.own();
+		if stated
+			&& origin.run
+			&& !origin.slice
+			&& info.kind == TypeInfo::ARRAY
+			&& self.lowering.kind(origin.of) == TypeInfo::STRUCT
+		{
+			self.uphold(origin, info.count, whole, inst.at);
+		}
+		let named = stated && origin.run && !plain && !fielded && self.own();
 		self.naming = self.naming || named;
 		let known = self.placed(origin);
 		if known != FAR {
@@ -4063,6 +4235,43 @@ impl Verifier {
 		self.exposed.try_index(region).unwrap().planes = planes;
 		self.aim(term, Spot { region: region, offset: 0 });
 		self.point(inst.to, term);
+	}
+
+	mut method& uphold(origin: Origin, count: usize, whole: Spot, at: usize) {
+		if self.lowering.stated_of(origin.of).is_none() {
+			return;
+		}
+		for i in 0..self.suspended.len {
+			if self.lowering.alike(self.suspended.try_index(i).unwrap().ty, origin.of) {
+				return;
+			}
+		}
+		let values = self.contents(origin.array);
+		if self.upheld.contains(&values) {
+			return;
+		}
+		self.upheld.push(values);
+		let variable = self.bound();
+		let each = origin;
+		each.index = variable;
+		let region = self.region(1, true);
+		self.exposed.try_index(region).unwrap().origin = each;
+		self.exposed.try_index(region).unwrap().planes = self.zone(whole, origin.size);
+		let mark = self.prover.mark();
+		let assumed = self.assumed.len;
+		let known = self.known.len;
+		let spot = Spot { region: region, offset: 0 };
+		self.stated(Object { spot: spot, ty: origin.of }, spot, true, at);
+		let body = self.prover.truth(true);
+		for i in assumed..self.assumed.len {
+			body = self.prover.both(body, *self.assumed.try_index(i).unwrap());
+		}
+		self.rewind(mark, assumed, known);
+		let inside = self.prover.both(
+			self.prover.at_most(self.prover.number(0), variable),
+			self.prover.less(variable, self.prover.natural(count)),
+		);
+		self.assume(self.prover.all(variable, self.prover.implies(inside, body)));
 	}
 
 	mut method& floor(inst: Inst, origin: Origin, value: usize, planes: Span) {
