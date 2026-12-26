@@ -334,6 +334,9 @@ Event)` out, with no platform in it (`tests/ui_gestures.evg`).
   was at the down, the phases a drag's. Each pointer is its own; moves are not held for the
   frame. A lost window or input queue cancels every touch where it last was
   (`Stage::lose`).
+- **Selection.** A press inside a `.selectable` that no later target
+  covers is the selection's, before the recogniser sees it, as a touch
+  target's is (Selectable text); a press anywhere else clears it.
 
 On the web the canvas listens for `pointerdown`, `pointermove`, `pointerup`
 and `pointercancel`, and captures each pointer pressed on it
@@ -1334,6 +1337,13 @@ boundary nearest it (a character's middle decides).
   each backend asks for a frame as it does after a message.
 - **Copying.** `stage.copied()` is the selected text, the pieces of each
   text joined by a line feed, or `None` for no or an empty selection.
+  X11 and Wayland put it on the system clipboard (X11, Wayland, below). The
+  others draw the selection and keep it to themselves: the web would hand
+  `copied()` to `navigator.clipboard.writeText` from a `keydown` for
+  Control-C or Command-C through one more import; Android to
+  `ClipboardManager.setPrimaryClip` through JNI, from a long press, as
+  touch selection there begins; iOS to `UIPasteboard.generalPasteboard`'s
+  `string` through `objc`, from an edit menu.
 
 `tests/ui_selection.evg` drags within a line, backwards across lines and
 past a line's end, clicks, double and triple clicks, a slow second click,
