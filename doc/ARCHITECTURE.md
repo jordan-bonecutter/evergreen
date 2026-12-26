@@ -528,6 +528,12 @@ README.
 `--machine aarch64/shared --platform ios/aarch64` gives a Mach-O executable
 whose every system function is a libSystem import; see `doc/IOS.md`.
 
+### Windows
+
+`--machine x86_64 --platform x86_64-windows` gives a PE32+ console executable
+whose every system function is a KERNEL32 import called with the Win64
+convention from the platform, no compiler change; see `doc/WINDOWS.md`.
+
 ### What an operation computes
 
 An operation may say what it computes beside how it is encoded:
