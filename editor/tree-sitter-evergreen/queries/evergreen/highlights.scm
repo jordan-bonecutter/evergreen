@@ -138,7 +138,7 @@
   (#any-of? @function.builtin
     "owned" "shared" "list" "array" "array_head" "size_of" "align_of"
     "fail" "register_op" "stack_op" "has_member" "needs_drop"
-    "old" "typeof" "share_count" "plane" "shape" "writable" "returnof"))
+    "old" "typeof" "share_count" "plane" "shape" "writable" "returnof" "address"))
 
 (make_type_expression
   function: (identifier) @function.builtin)

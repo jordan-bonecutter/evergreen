@@ -198,6 +198,15 @@ A contradiction is two things in one group that are known to differ.
 This is what lets a fact about `self.len` survive when you copy it into
 `let n = self.len`.
 
+`address(p)` is an unknown `usize` of the pointer `p`, and nothing more: two
+reads of one reference are equal, so are the addresses of one place reached
+twice while nothing moved it (`address(&x) == address(&x)`, an `ensures
+address(result) == address(item)` of a function that returns `item`). It is
+never known to differ from another address, to be above 0 or to be aligned:
+a wide view may point anywhere in a run. After a call that may move a run,
+as `push` may, an item's address is a new unknown
+(`tests/address.evg`, `tests/reject/address_moved.evg`).
+
 `x as T` in a proposition is the `T` inside `x`, and it means something
 only where `x` holds a `T`. A comparison that reads through one is proven
 only together with `typeof(x) == T`, and under a `!` or before a `=>` it is
