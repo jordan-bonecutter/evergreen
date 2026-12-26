@@ -82,6 +82,59 @@ fn borrowed(text: &Option(String)) -> Option(str) {
 	Option(str)::Some((&text as Some).as_str())
 }
 
+fn without_dots(path: str) -> String {
+	let kept = Vec<str>::new();
+	let rest = path;
+	while rest.len != 0 {
+		if rest.starts_with("../") {
+			rest = rest.after(3);
+		} else if rest.starts_with("./") || rest.starts_with("/./") {
+			rest = rest.after(2);
+		} else if rest == "/." {
+			rest = rest.slice(0, 1);
+		} else if rest.starts_with("/../") {
+			rest = rest.after(3);
+			kept.pop();
+		} else if rest == "/.." {
+			rest = rest.slice(0, 1);
+			kept.pop();
+		} else if rest == "." || rest == ".." {
+			rest = rest.after(rest.len);
+		} else {
+			let start: usize = if rest.starts_with("/") { 1 } else { 0 };
+			let end = start + until(rest.after(start), "/");
+			kept.push(rest.slice(0, end));
+			rest = rest.after(end);
+		}
+	}
+	let joined = String::new();
+	for at in 0..kept.len {
+		joined.push_str(kept[at]);
+	}
+	joined
+}
+
+fn directory_of(path: str) -> str {
+	let end: usize = 0;
+	for at in 0..path.len {
+		if path.data[at] == '/' {
+			end = at + 1;
+		}
+	}
+	let directory = path.try_slice(0, end);
+	if end == 0 || directory is None { "/" } else { directory.unwrap() }
+}
+
+fn dotless(parsed: Result<Url, UrlError>) -> Result<Url, UrlError> {
+	if parsed is Err {
+		return parsed;
+	}
+	let url = parsed.unwrap();
+	let path = without_dots(url.path.as_str());
+	url.path = path;
+	Result<Url, UrlError>::Ok(url)
+}
+
 impl Url {
 	fn parse(text: str) -> Result<Url, UrlError> {
 		for at in 0..text.len {
@@ -130,6 +183,35 @@ impl Url {
 			query: optional(query, asked),
 			fragment: optional(fragment, marked(rest, '#')),
 		})
+	}
+
+	method& join(reference: str) -> Result<Url, UrlError> {
+		let colon = scheme_length(reference);
+		if colon != 0 && colon < reference.len && reference.data[colon] == ':' {
+			return dotless(Url::parse(reference));
+		}
+		if reference.len >= 2 && reference.data[0] == '/' && reference.data[1] == '/' {
+			return dotless(Url::parse("{self.scheme}:{reference}".as_str()));
+		}
+		let path = reference.slice(0, until(reference, "?#"));
+		let rest = reference.after(path.len);
+		let target = String::new();
+		if path.len == 0 {
+			target.push_str(self.path.as_str());
+			if !marked(rest, '?') && self.query is Some {
+				target.push('?');
+				target.push_str(self.query().unwrap());
+			}
+		} else if path.starts_with("/") {
+			target.push_str(without_dots(path).as_str());
+		} else {
+			let merged = "{directory_of(self.path.as_str())}{path}";
+			target.push_str(without_dots(merged.as_str()).as_str());
+		}
+		target.push_str(rest);
+		Url::parse(
+			"{self.scheme}://{self.authority()}{target}".as_str()
+		)
 	}
 
 	method& port_or_default() -> Option(u16) {

@@ -1,3 +1,4 @@
+use std::video::depth::Depth;
 use std::video::h264::slice::Done;
 use std::result::Result;
 use std::video::error::Error;
@@ -47,51 +48,22 @@ use std::video::h264::syntax::reference;
 use std::video::h264::syntax::skip_flag;
 use std::video::h264::syntax::transform_flag;
 
-fn pcm_cabac(
+fn pcm_cabac<D: Depth>(
 	engine: &mut Engine,
-	picture: &mut Picture,
+	picture: &mut Picture<D>,
 	column: usize,
 	row: usize,
 	info: &mut Info,
-	shared: &Shared,
+	shared: &Shared<D>,
 ) {
 	engine.stream.align();
-	for y in 0..16 {
-		for x in 0..16 {
-			store(
-				&mut picture.frame.luma,
-				column * 16 + x,
-				row * 16 + y,
-				(engine.stream.read(8) & 255).into_i32(),
-			);
-		}
-	}
-	for y in 0..8 {
-		for x in 0..8 {
-			store(
-				&mut picture.frame.cb,
-				column * 8 + x,
-				row * 8 + y,
-				(engine.stream.read(8) & 255).into_i32(),
-			);
-		}
-	}
-	for y in 0..8 {
-		for x in 0..8 {
-			store(
-				&mut picture.frame.cr,
-				column * 8 + x,
-				row * 8 + y,
-				(engine.stream.read(8) & 255).into_i32(),
-			);
-		}
-	}
+	read_pcm(&mut engine.stream, &mut picture.frame, column, row);
 	engine.restart();
 	info.kind = PCM;
-	info.counts = [16; 24];
+	info.counts = [16; 48];
 	info.cbp = 47;
 	info.dc_coded = [true, true, true];
-	set_qp(info, 0, shared.pps);
+	set_qp(info, shared.header.luma_offset, shared.pps, shared.header);
 }
 
 fn modes(engine: &mut Engine, info: &mut Info, around: &Around, constrained: bool) {
@@ -122,15 +94,15 @@ fn modes(engine: &mut Engine, info: &mut Info, around: &Around, constrained: boo
 	}
 }
 
-fn intra(
+fn intra<D: Depth>(
 	engine: &mut Engine,
-	picture: &mut Picture,
+	picture: &mut Picture<D>,
 	address: usize,
 	kind: u32,
 	info: &mut Info,
 	qp: &mut i32,
 	previous: &mut bool,
-	shared: &Shared,
+	shared: &Shared<D>,
 ) -> Done {
 	let columns = picture.frame.columns.max(1);
 	let column = address % columns;
@@ -155,19 +127,30 @@ fn intra(
 		let luma: u32 = if kind >= 13 { 15 } else { 0 };
 		info.cbp = ((chroma << 4) | luma).into_u8_trunc();
 	}
-	info.chroma_mode = chroma_mode(engine, &around);
+	let format = shared.header.chroma_format;
+	if format == 1 || format == 2 {
+		info.chroma_mode = chroma_mode(engine, &around);
+	}
 	if info.kind != INTRA_16X16 {
-		info.cbp = pattern(engine, &around);
+		info.cbp = pattern(engine, &around, format == 1 || format == 2);
 	}
 	let before = *previous;
 	*previous = false;
 	if info.cbp != 0 || info.kind == INTRA_16X16 {
 		let delta = qp_delta(engine, before);
 		*previous = delta != 0;
-		*qp = (*qp + delta.max(-26).min(25) + 52) % 52;
+		let half = shared.header.luma_offset / 2;
+		*qp = next_qp(*qp, delta.max(-26 - half).min(25 + half), shared.header);
 	}
-	set_qp(info, *qp, shared.pps);
-	let coded = residual_cabac(engine, &around, info, shared.dequant);
+	set_qp(info, *qp, shared.pps, shared.header);
+	let coded = residual_cabac(
+		engine,
+		&around,
+		info,
+		shared.dequant,
+		shared.header.chroma_format,
+		shared.header.lossless,
+	);
 	if engine.failed() {
 		return Done::Err(Error::DATA);
 	}
@@ -315,15 +298,15 @@ fn bidirectional_parts(
 	}
 }
 
-fn predicted(
+fn predicted<D: Depth>(
 	engine: &mut Engine,
-	picture: &mut Picture,
+	picture: &mut Picture<D>,
 	address: usize,
 	kind: u32,
 	info: &mut Info,
 	qp: &mut i32,
 	previous: &mut bool,
-	shared: &Shared,
+	shared: &Shared<D>,
 ) -> Done {
 	let columns = picture.frame.columns.max(1);
 	let column = address % columns;
@@ -339,9 +322,13 @@ fn predicted(
 		info.direct16 = kind == 0;
 		bidirectional_parts(engine, info, &around, kind, shared.header.counts, &mut parts);
 	}
-	directs(info, &around, &parts, shared, address);
+	directs(info, &around, &parts, shared, address, columns);
 	derive(&parts, info, &around);
-	info.cbp = pattern(engine, &around);
+	info.cbp = pattern(
+		engine,
+		&around,
+		shared.header.chroma_format == 1 || shared.header.chroma_format == 2,
+	);
 	if info.cbp & 15 != 0
 		&& shared.pps.transform_8x8
 		&& !small_parts(&parts, shared.references.inference)
@@ -353,10 +340,18 @@ fn predicted(
 	if info.cbp != 0 {
 		let delta = qp_delta(engine, before);
 		*previous = delta != 0;
-		*qp = (*qp + delta.max(-26).min(25) + 52) % 52;
+		let half = shared.header.luma_offset / 2;
+		*qp = next_qp(*qp, delta.max(-26 - half).min(25 + half), shared.header);
 	}
-	set_qp(info, *qp, shared.pps);
-	let coded = residual_cabac(engine, &around, info, shared.dequant);
+	set_qp(info, *qp, shared.pps, shared.header);
+	let coded = residual_cabac(
+		engine,
+		&around,
+		info,
+		shared.dequant,
+		shared.header.chroma_format,
+		shared.header.lossless,
+	);
 	if engine.failed() {
 		return Done::Err(Error::DATA);
 	}
@@ -372,6 +367,7 @@ fn predicted(
 		&parts,
 		column,
 		row,
+		references.structure,
 	);
 	if made is None {
 		return Done::Err(Error::DATA);
@@ -380,10 +376,15 @@ fn predicted(
 	Done::Ok(())
 }
 
-fn decode_cabac(stream: Stream, picture: &mut Picture, slice: u32, shared: &Shared) -> Done {
+fn decode_cabac<D: Depth>(
+	stream: Stream,
+	picture: &mut Picture<D>,
+	slice: u32,
+	shared: &Shared<D>,
+) -> Done {
 	let header = shared.header;
 	let model: usize = if header.kind == I_SLICE { 0 } else { header.cabac_init.into_usize() + 1 };
-	let engine = Engine::start(stream, header.qp, model);
+	let engine = Engine::start(stream, header.qp - header.luma_offset, model, header.field);
 	let columns = picture.frame.columns.max(1);
 	let total = picture.infos.len;
 	let address = header.first;

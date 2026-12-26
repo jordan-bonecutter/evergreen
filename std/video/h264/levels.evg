@@ -11,13 +11,30 @@ use std::video::h264::dequant::scale_small;
 use std::video::h264::engine::Engine;
 use std::video::h264::info::INTRA_16X16;
 use std::video::h264::info::Info;
+use std::video::h264::info::PCM;
 use std::video::h264::scans::ZIGZAG_4X4;
 use std::video::h264::scans::ZIGZAG_8X8;
+use std::video::h264::scans::FIELD_4X4;
+use std::video::h264::scans::FIELD_8X8;
 
-const FLAG_OFFSETS: array(u8, 6) = [0, 4, 8, 12, 16, 0];
-const SIGNIFICANT_OFFSETS: array(u16, 6) = [105, 120, 134, 149, 152, 402];
-const LAST_OFFSETS: array(u16, 6) = [166, 181, 195, 210, 213, 417];
-const LEVEL_OFFSETS: array(u16, 6) = [227, 237, 247, 257, 266, 426];
+const FLAG_OFFSETS: array(u16, 14) = [
+	85, 89, 93, 97, 101, 1012, 460, 464, 468, 1016, 472, 476, 480, 1020,
+];
+const SIGNIFICANT_OFFSETS: array(u16, 14) = [
+	105, 120, 134, 149, 152, 402, 484, 499, 513, 660, 528, 543, 557, 718,
+];
+const LAST_OFFSETS: array(u16, 14) = [
+	166, 181, 195, 210, 213, 417, 572, 587, 601, 690, 616, 631, 645, 748,
+];
+const FIELD_SIGNIFICANT_OFFSETS: array(u16, 14) = [
+	277, 292, 306, 321, 324, 436, 776, 791, 805, 675, 820, 835, 849, 733,
+];
+const FIELD_LAST_OFFSETS: array(u16, 14) = [
+	338, 353, 367, 382, 385, 451, 864, 879, 893, 699, 908, 923, 937, 757,
+];
+const LEVEL_OFFSETS: array(u16, 14) = [
+	227, 237, 247, 257, 266, 426, 952, 962, 972, 708, 982, 992, 1002, 766,
+];
 
 fn coefficients(
 	engine: &mut Engine,
@@ -26,15 +43,20 @@ fn coefficients(
 	flag: Option(u32),
 	into: &mut array(i32, 64),
 ) -> usize {
-	let kind = category.min(5);
+	let kind = category.min(13);
+	let large = kind == 5 || kind == 9 || kind == 13;
 	if flag is Some {
 		let flags = FLAG_OFFSETS;
-		if !engine.decision(85 + flags[kind].into_usize() + (flag as Some).into_usize()) {
+		if !engine.decision(flags[kind].into_usize() + (flag as Some).into_usize()) {
 			return 0;
 		}
 	}
-	let significant_offsets = SIGNIFICANT_OFFSETS;
-	let last_offsets = LAST_OFFSETS;
+	let significant_offsets = if engine.field {
+		FIELD_SIGNIFICANT_OFFSETS
+	} else {
+		SIGNIFICANT_OFFSETS
+	};
+	let last_offsets = if engine.field { FIELD_LAST_OFFSETS } else { LAST_OFFSETS };
 	let level_offsets = LEVEL_OFFSETS;
 	let significant_base = significant_offsets[kind].into_usize();
 	let last_base = last_offsets[kind].into_usize();
@@ -46,8 +68,8 @@ fn coefficients(
 	let at: usize = 0;
 	while at + 1 < most {
 		let increment = if kind == 3 {
-			at.min(2)
-		} else if kind == 5 {
+			(at / (most / 4).max(1)).min(2)
+		} else if large {
 			engine.significant[at & 63].into_usize()
 		} else {
 			at
@@ -56,8 +78,8 @@ fn coefficients(
 			marks[at & 63] = true;
 			found += 1;
 			let last = if kind == 3 {
-				at.min(2)
-			} else if kind == 5 {
+				(at / (most / 4).max(1)).min(2)
+			} else if large {
 				engine.last[at & 63].into_usize()
 			} else {
 				at
@@ -109,7 +131,10 @@ fn flag_term(found: Option((&const Info, usize)), intra: bool, base: usize) -> u
 		return intra.into_u32();
 	}
 	let pair = (found as Some);
-	(pair.0.counts[(base + pair.1) % 24] != 0).into_u32()
+	if pair.1 >= 48 {
+		return 0;
+	}
+	(pair.0.counts[(base + pair.1) % 48] != 0).into_u32()
 }
 
 fn neighbour_counts(here: &const Info, around: &Around, x: i64, y: i64) -> Option(
@@ -134,12 +159,13 @@ fn neighbour_counts(here: &const Info, around: &Around, x: i64, y: i64) -> Optio
 	Option((&const Info, usize))::Some(((around.top as Some), raster(x.into_usize_trunc(), 3)))
 }
 
-fn chroma_neighbour(here: &const Info, around: &Around, x: i64, y: i64) -> Option(
+fn chroma_neighbour(here: &const Info, around: &Around, x: i64, y: i64, rows: usize) -> Option(
 	(&const Info, usize)
 ) {
+	let last = rows.max(1) - 1;
 	if x >= 0 && y >= 0 {
 		return Option((&const Info, usize))::Some(
-			(here, (y.into_usize_trunc() & 1) * 2 + (x.into_usize_trunc() & 1))
+			(here, y.into_usize_trunc().min(3) * 2 + (x.into_usize_trunc() & 1))
 		);
 	}
 	if x < 0 {
@@ -147,13 +173,29 @@ fn chroma_neighbour(here: &const Info, around: &Around, x: i64, y: i64) -> Optio
 			return Option((&const Info, usize))::None();
 		}
 		return Option((&const Info, usize))::Some(
-			((around.left as Some), (y.into_usize_trunc() & 1) * 2 + 1)
+			((around.left as Some), y.into_usize_trunc().min(3) * 2 + 1)
 		);
 	}
 	if around.top is None {
 		return Option((&const Info, usize))::None();
 	}
-	Option((&const Info, usize))::Some(((around.top as Some), 2 + (x.into_usize_trunc() & 1)))
+	Option((&const Info, usize))::Some(
+		((around.top as Some), last.min(3) * 2 + (x.into_usize_trunc() & 1))
+	)
+}
+
+fn large_neighbour(here: &const Info, around: &Around, x: i64, y: i64) -> Option(
+	(&const Info, usize)
+) {
+	let found = neighbour_counts(here, around, x, y);
+	if found is None || (x >= 0 && y >= 0) {
+		return found;
+	}
+	let pair = (found as Some);
+	if pair.0.transform_8x8 || pair.0.kind == PCM || pair.0.skip {
+		return found;
+	}
+	Option((&const Info, usize))::Some((here, 48))
 }
 
 fn dc_term(found: Option(&const Info), intra: bool, which: usize) -> u32 {
@@ -163,107 +205,159 @@ fn dc_term(found: Option(&const Info), intra: bool, which: usize) -> u32 {
 	(found as Some).dc_coded[which.min(2)].into_u32()
 }
 
+fn luma_cabac(
+	engine: &mut Engine,
+	around: &Around,
+	info: &mut Info,
+	dequant: &Dequant,
+	coded: &mut Coded,
+	plane: usize,
+	format: u8,
+) {
+	let intra = info.intra();
+	let whole = info.kind == INTRA_16X16;
+	let which = plane.min(2);
+	let qp = plane_qp(info, which);
+	let base = which * 16;
+	let first = which * 4 + if which > 0 { 2 } else { 0 };
+	let zigzag = if coded.field { FIELD_4X4 } else { ZIGZAG_4X4 };
+	let zigzag_large = if coded.field { FIELD_8X8 } else { ZIGZAG_8X8 };
+	let levels: array(i32, 64) = [0; 64];
+	let list: usize = if intra { which } else { 3 + which };
+	if whole {
+		let flag = dc_term(around.left, intra, which) + 2 * dc_term(around.top, intra, which);
+		levels = [0; 64];
+		let count = coefficients(engine, first, 16, Option(u32)::Some(flag), &mut levels);
+		info.dc_coded[which] = count > 0;
+		let small: array(i32, 16) = [0; 16];
+		for at in 0..16 {
+			small[at] = levels[at];
+		}
+		luma_dc(&small, dequant, qp, list, base, coded);
+	}
+	for index in 0..16 {
+		info.counts[base + raster(block_x(index), block_y(index))] = 0;
+	}
+	if info.transform_8x8 {
+		let large: usize = if intra { which * 2 } else { which * 2 + 1 };
+		for block in 0..4 {
+			if info.cbp & (1 << block.into_u8_trunc()) != 0 {
+				let x = (block & 1) * 2;
+				let y = (block / 2) * 2;
+				let flag = if format == 3 {
+					let left = flag_term(
+						large_neighbour(info, around, x.into_i64() - 1, y.into_i64()),
+						intra,
+						base,
+					);
+					let top = flag_term(
+						large_neighbour(info, around, x.into_i64(), y.into_i64() - 1),
+						intra,
+						base,
+					);
+					Option(u32)::Some(left + 2 * top)
+				} else {
+					Option(u32)::None()
+				};
+				levels = [0; 64];
+				let category: usize = if which == 0 { 5 } else { first + 3 };
+				let count = coefficients(engine, category, 64, flag, &mut levels);
+				let stored = count.min(64).into_u8_trunc();
+				info.counts[base + raster(x, y)] = stored;
+				info.counts[base + raster(x + 1, y)] = stored;
+				info.counts[base + raster(x, y + 1)] = stored;
+				info.counts[base + raster(x + 1, y + 1)] = stored;
+				if count > 0 {
+					let at = which * 4 + block;
+					for scan in 0..64 {
+						if levels[scan] != 0 {
+							let position = zigzag_large[scan].into_usize() & 63;
+							coded.coefficients[(at * 64 + position) % 768] = scale_large(
+								levels[scan],
+								dequant.large_at(large, qp, position),
+								qp,
+								coded.bypass,
+							);
+						}
+					}
+					coded.nonzero[base + block] = true;
+				}
+			}
+		}
+		return;
+	}
+	for index in 0..16 {
+		let x = block_x(index);
+		let y = block_y(index);
+		let r = raster(x, y);
+		if info.cbp & (1 << (index / 4).into_u8_trunc()) != 0 {
+			let left = flag_term(
+				neighbour_counts(info, around, x.min(4).into_i64() - 1, y.min(4).into_i64()),
+				intra,
+				base,
+			);
+			let top = flag_term(
+				neighbour_counts(info, around, x.min(4).into_i64(), y.min(4).into_i64() - 1),
+				intra,
+				base,
+			);
+			levels = [0; 64];
+			let category = first + if whole { 1 } else { 2 };
+			let start: usize = if whole { 1 } else { 0 };
+			let count = coefficients(
+				engine,
+				category,
+				16 - start,
+				Option(u32)::Some(left + 2 * top),
+				&mut levels,
+			);
+			info.counts[base + r] = count.min(16).into_u8_trunc();
+			if count > 0 {
+				for scan in 0..16 - start {
+					if levels[scan] != 0 {
+						let position = zigzag[(scan + start) & 15].into_usize() & 15;
+						coded.coefficients[(base + r) * 16 + position] = scale_small(
+							levels[scan],
+							dequant.small_at(list, qp, position),
+							qp,
+							coded.bypass,
+						);
+					}
+				}
+				coded.nonzero[base + r] = true;
+			}
+		}
+	}
+}
+
 fn residual_cabac(
 	engine: &mut Engine,
 	around: &Around,
 	info: &mut Info,
 	dequant: &Dequant,
+	format: u8,
+	lossless: bool,
 ) -> Coded {
 	let coded = Coded::new();
+	coded.bypass = lossless && info.qp == 0;
+	coded.field = engine.field;
+	luma_cabac(engine, around, info, dequant, &mut coded, 0, format);
+	if format == 3 {
+		luma_cabac(engine, around, info, dequant, &mut coded, 1, format);
+		luma_cabac(engine, around, info, dequant, &mut coded, 2, format);
+		return coded;
+	}
+	if format == 0 {
+		return coded;
+	}
 	let intra = info.intra();
-	let whole = info.kind == INTRA_16X16;
-	let qp = info.qp;
-	let zigzag = ZIGZAG_4X4;
-	let zigzag_large = ZIGZAG_8X8;
-	let levels: array(i32, 64) = [0; 64];
-	if whole {
-		let flag = dc_term(around.left, intra, 0) + 2 * dc_term(around.top, intra, 0);
-		levels = [0; 64];
-		let count = coefficients(engine, 0, 16, Option(u32)::Some(flag), &mut levels);
-		info.dc_coded[0] = count > 0;
-		let small: array(i32, 16) = [0; 16];
-		for at in 0..16 {
-			small[at] = levels[at];
-		}
-		luma_dc(&small, dequant, qp, &mut coded);
-	}
 	let list: usize = if intra { 0 } else { 3 };
-	for index in 0..16 {
-		info.counts[raster(block_x(index), block_y(index))] = 0;
-	}
-	if info.transform_8x8 {
-		let large: usize = if intra { 0 } else { 1 };
-		for block in 0..4 {
-			if info.cbp & (1 << block.into_u8_trunc()) != 0 {
-				levels = [0; 64];
-				let count = coefficients(engine, 5, 64, Option(u32)::None(), &mut levels);
-				let x = (block & 1) * 2;
-				let y = (block / 2) * 2;
-				let stored = count.min(64).into_u8_trunc();
-				info.counts[raster(x, y)] = stored;
-				info.counts[raster(x + 1, y)] = stored;
-				info.counts[raster(x, y + 1)] = stored;
-				info.counts[raster(x + 1, y + 1)] = stored;
-				if count > 0 {
-					for scan in 0..64 {
-						if levels[scan] != 0 {
-							let position = zigzag_large[scan].into_usize() & 63;
-							coded.coefficients[(block * 64 + position) % 384] = scale_large(
-								levels[scan],
-								dequant.large_at(large, qp, position),
-								qp,
-							);
-						}
-					}
-					coded.nonzero[block] = true;
-				}
-			}
-		}
-	} else {
-		for index in 0..16 {
-			let x = block_x(index);
-			let y = block_y(index);
-			let r = raster(x, y);
-			if info.cbp & (1 << (index / 4).into_u8_trunc()) != 0 {
-				let left = flag_term(
-					neighbour_counts(info, around, x.min(4).into_i64() - 1, y.min(4).into_i64()),
-					intra,
-					0,
-				);
-				let top = flag_term(
-					neighbour_counts(info, around, x.min(4).into_i64(), y.min(4).into_i64() - 1),
-					intra,
-					0,
-				);
-				levels = [0; 64];
-				let category: usize = if whole { 1 } else { 2 };
-				let start: usize = if whole { 1 } else { 0 };
-				let count = coefficients(
-					engine,
-					category,
-					16 - start,
-					Option(u32)::Some(left + 2 * top),
-					&mut levels,
-				);
-				info.counts[r] = count.min(16).into_u8_trunc();
-				if count > 0 {
-					for scan in 0..16 - start {
-						if levels[scan] != 0 {
-							let position = zigzag[(scan + start) & 15].into_usize() & 15;
-							coded.coefficients[r * 16 + position] = scale_small(
-								levels[scan],
-								dequant.small_at(list, qp, position),
-								qp,
-							);
-						}
-					}
-					coded.nonzero[r] = true;
-				}
-			}
-		}
-	}
-	for at in 16..24 {
-		info.counts[at] = 0;
+	let zigzag = if coded.field { FIELD_4X4 } else { ZIGZAG_4X4 };
+	let levels: array(i32, 64) = [0; 64];
+	let blocks: usize = if format == 2 { 8 } else { 4 };
+	let rows = blocks / 2;
+	for at in 16..16 + 2 * blocks {
+		info.counts[at % 48] = 0;
 	}
 	let chroma = info.cbp >> 4;
 	if chroma != 0 {
@@ -271,31 +365,29 @@ fn residual_cabac(
 			let flag = dc_term(around.left, intra, 1 + component)
 				+ 2 * dc_term(around.top, intra, 1 + component);
 			levels = [0; 64];
-			let count = coefficients(engine, 3, 4, Option(u32)::Some(flag), &mut levels);
+			let count = coefficients(engine, 3, blocks, Option(u32)::Some(flag), &mut levels);
 			info.dc_coded[1 + component] = count > 0;
 			let small: array(i32, 16) = [0; 16];
-			for at in 0..4 {
+			for at in 0..8 {
 				small[at] = levels[at];
 			}
-			chroma_dc(
-				&small,
-				dequant,
-				list + 1 + component,
-				info.chroma_qp[component],
-				component,
-				&mut coded,
-			);
+			let qpc = info.chroma_qp[component];
+			if format == 2 {
+				tall_dc(&small, dequant, list + 1 + component, qpc, 16 + component * 8, &mut coded);
+			} else {
+				chroma_dc(&small, dequant, list + 1 + component, qpc, component, &mut coded);
+			}
 		}
 	}
 	if chroma == 2 {
 		for component in 0..2 {
 			let qpc = info.chroma_qp[component];
-			let base = 16 + component * 4;
-			for k in 0..4 {
+			let base = 16 + component * blocks;
+			for k in 0..blocks {
 				let x = (k & 1).into_i64();
-				let y = (k / 2).min(1).into_i64();
-				let left = flag_term(chroma_neighbour(info, around, x - 1, y), intra, base);
-				let top = flag_term(chroma_neighbour(info, around, x, y - 1), intra, base);
+				let y = (k / 2).min(3).into_i64();
+				let left = flag_term(chroma_neighbour(info, around, x - 1, y, rows), intra, base);
+				let top = flag_term(chroma_neighbour(info, around, x, y - 1, rows), intra, base);
 				levels = [0; 64];
 				let count = coefficients(
 					engine,
@@ -304,19 +396,21 @@ fn residual_cabac(
 					Option(u32)::Some(left + 2 * top),
 					&mut levels,
 				);
-				info.counts[base + k] = count.min(16).into_u8_trunc();
+				let at = (base + k) % 48;
+				info.counts[at] = count.min(16).into_u8_trunc();
 				if count > 0 {
 					for scan in 0..15 {
 						if levels[scan] != 0 {
 							let position = zigzag[(scan + 1) & 15].into_usize() & 15;
-							coded.coefficients[(base + k) * 16 + position] = scale_small(
+							coded.coefficients[at * 16 + position] = scale_small(
 								levels[scan],
 								dequant.small_at(list + 1 + component, qpc, position),
 								qpc,
+								coded.bypass,
 							);
 						}
 					}
-					coded.nonzero[base + k] = true;
+					coded.nonzero[at] = true;
 				}
 			}
 		}

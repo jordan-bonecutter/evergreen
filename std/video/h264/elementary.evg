@@ -1,0 +1,55 @@
+use std::result::Result;
+use std::video::error::Error;
+use std::video::h264::shown::Shown;
+use std::video::h264::decoder::Decoder;
+use std::video::h264::units::Units;
+
+type Elementary = struct {
+	units: Units;
+	pictures: Decoder;
+	failed: bool;
+};
+
+impl Elementary {
+	fn new(stream: str) -> Elementary {
+		Elementary { units: Units::over(stream), pictures: Decoder::empty(4), failed: false }
+	}
+
+	fn starts(file: str) -> bool {
+		file.len >= 4
+			&& file.data[0] == 0
+			&& file.data[1] == 0
+			&& (file.data[2] == 1 || (file.data[2] == 0 && file.data[3] == 1))
+	}
+
+	mut method& next() -> Option(Result<Shown, Error>) {
+		while !self.failed {
+			let shown = self.pictures.take(false);
+			if shown is Some {
+				return Option(Result<Shown, Error>)::Some(
+					Result<Shown, Error>::Ok((shown as Some))
+				);
+			}
+			let units = self.units;
+			let unit = units.next();
+			self.units = units;
+			if unit is None {
+				self.failed = true;
+				let last = self.pictures.take(true);
+				if last is Some {
+					self.failed = false;
+					return Option(Result<Shown, Error>)::Some(
+						Result<Shown, Error>::Ok((last as Some))
+					);
+				}
+				return Option(Result<Shown, Error>)::None();
+			}
+			let done = self.pictures.unit((unit as Some));
+			if done is Err {
+				self.failed = true;
+				return Option(Result<Shown, Error>)::Some(Result<Shown, Error>::Err(done.error()));
+			}
+		}
+		Option(Result<Shown, Error>)::None()
+	}
+}

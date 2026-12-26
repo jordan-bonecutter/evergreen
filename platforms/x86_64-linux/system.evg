@@ -10,6 +10,8 @@ const READ = 0;
 const READ_WRITE = 2;
 const CREATE = 0x241;
 const DIRECTORY = 0x10000;
+const APPEND = 0x441;
+const TIMED_OUT = 110;
 const HERE: Integer = -100;
 const CHILD_ENDED: Integer = 17;
 const CLOSE_ON_EXEC = 0x80000;
@@ -109,6 +111,41 @@ fn make_directory(path: &const array_head(u8, n: ideal len), len: usize, mode: i
 	by {trustme}
 {
 	raw_make_directory(path as usize, mode)
+}
+
+fn raw_rename(from: usize, to: usize) -> isize
+	= register_op(
+		mov_ri(RDI, HERE) ++ mov_ri(RDX, HERE) ++ system_call(264),
+		operands: [RSI, R10],
+		result: RAX,
+		clobbers: [RCX, R11, RDI, RDX],
+	);
+
+fn rename(
+	from: &const array_head(u8, n: ideal from_len),
+	from_len: usize,
+	to: &const array_head(u8, n: ideal to_len),
+	to_len: usize,
+) -> isize
+	where 1 <= from_len && from[from_len - 1] == 0 && 1 <= to_len && to[to_len - 1] == 0
+	by {trustme}
+{
+	raw_rename(from as usize, to as usize)
+}
+
+fn raw_unlink(path: usize) -> isize
+	= register_op(
+		mov_ri(RDI, HERE) ++ mov_ri(RDX, 0) ++ system_call(263),
+		operands: [RSI],
+		result: RAX,
+		clobbers: [RCX, R11, RDI, RDX],
+	);
+
+fn unlink(path: &const array_head(u8, n: ideal len), len: usize) -> isize
+	where 1 <= len && path[len - 1] == 0
+	by {trustme}
+{
+	raw_unlink(path as usize)
 }
 
 fn raw_read_link(path: usize, buffer: usize, count: usize) -> isize

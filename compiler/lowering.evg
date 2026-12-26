@@ -71,6 +71,7 @@ type Lowering = struct {
 	mentions: Vec(u8);
 	depth: usize;
 	integer: usize;
+	rational: usize;
 	meta: usize;
 	ghost: bool;
 	target: usize;
@@ -170,6 +171,7 @@ impl Lowering {
 			nothing: Operand::frame(evaluator.types.unit, Place::none(), false),
 			diverged: Operand::frame(evaluator.types.never, Place::none(), false),
 			integer: evaluator.types.simple(TypeInfo::INTEGER),
+			rational: evaluator.types.simple(TypeInfo::RATIONAL),
 			meta: evaluator.types.simple(TypeInfo::TYPE),
 			evaluator: evaluator,
 			program: Program::new(),
@@ -2601,6 +2603,14 @@ impl Lowering {
 	}
 
 	mut method& viewing(call: Call, consistent: bool, at: usize) -> Operand {
+		if self.evaluator.tree.count(call.arguments) == 1 {
+			let asked = *self.evaluator.tree.nodes
+				.try_index(self.evaluator.binding(call.arguments, 0).value)
+				.unwrap();
+			if asked.kind == INDEX && self.range(Index::of(&asked).index).is_some() {
+				return self.spanned(Index::of(&asked), consistent, at);
+			}
+		}
 		let value = if self.evaluator.tree.count(call.arguments) == 1 {
 			self.expr(self.evaluator.binding(call.arguments, 0).value, 0)
 		} else {
@@ -2622,6 +2632,210 @@ impl Lowering {
 			self.settle_rank(member, tag);
 		}
 		self.settle(self.related(EQ, tag, member, at), at)
+	}
+
+	mut method& spanned(index: Index, consistent: bool, at: usize) -> Operand {
+		let whole = self.expr(index.base, 0);
+		if !self.ranged(whole.ty) {
+			self.fail(
+				at,
+				"`consistent(x[a..b])` and `inconsistent(x[a..b])` ask about a range of one `Volatile(array(T, N))` place",
+			);
+		}
+		let range = self.range(index.index).unwrap();
+		if range.left == NONE || range.right == NONE {
+			self.fail(
+				at,
+				"a range of a `Volatile(array(T, N))` says where it starts and ends, `x[low..high]`",
+			);
+		}
+		let low = self.bound(range.left, at);
+		let high = self.bound(range.right, at);
+		self.settle(self.claimed_range(whole, low, high, consistent, self.stating, at), at)
+	}
+
+	mut method& claimed_range(
+		whole: Operand,
+		low: Operand,
+		high: Operand,
+		consistent: bool,
+		global: bool,
+		at: usize,
+	) -> Operand {
+		let count = self.evaluator.types.all.try_index(self.sole(whole.ty)).unwrap().count;
+		let ordered = self.related(
+			AND,
+			self.related(LE, low, high, at),
+			self.related(LE, high, self.constant(Value::count(count), at), at),
+			at,
+		);
+		if global && !consistent {
+			let held = self.span(whole, Inst::HELD, at);
+			return self.related(AND, ordered, self.related(LE, held, low, at), at);
+		}
+		let shared = self.span(whole, if global { Inst::PUBLISHED } else { Inst::SEEN }, at);
+		let inside = if consistent {
+			self.related(LE, high, shared, at)
+		} else {
+			self.related(LE, shared, low, at)
+		};
+		if !global {
+			let from = self.span(whole, Inst::OWNED_FROM, at);
+			let to = self.span(whole, Inst::OWNED_TO, at);
+			inside = if consistent {
+				self.related(
+					OR,
+					inside,
+					self.related(
+						AND,
+						self.related(LE, from, low, at),
+						self.related(LE, high, to, at),
+						at,
+					),
+					at,
+				)
+			} else {
+				self.related(
+					AND,
+					inside,
+					self.related(
+						OR,
+						self.related(
+							OR,
+							self.related(LE, high, from, at),
+							self.related(LE, to, low, at),
+							at,
+						),
+						self.related(
+							OR,
+							self.related(LE, to, from, at),
+							self.related(LE, high, low, at),
+							at,
+						),
+						at,
+					),
+					at,
+				)
+			};
+		}
+		if !consistent {
+			return self.related(AND, ordered, inside, at);
+		}
+		self.related(
+			AND,
+			ordered,
+			self.related(OR, self.related(LE, high, low, at), inside, at),
+			at,
+		)
+	}
+
+	mut method& unclaimed(place: Operand, at: usize) {
+		let stated = self.ghost;
+		if !stated {
+			self.ghost = true;
+			self.insts.push(Inst::mark(Inst::GHOST));
+		}
+		let zero = self.constant(Value::count(0), at);
+		for end in Inst::SEEN..Inst::HELD + 1 {
+			self.respan(place, end, zero, at);
+		}
+		if !stated {
+			self.insts.push(Inst::mark(Inst::REAL));
+			self.ghost = false;
+		}
+	}
+
+	mut method& span(whole: Operand, end: usize, at: usize) -> Operand {
+		let to = self.temp(self.integer, at);
+		let inst = Inst::about(Inst::SPAN, whole, end);
+		inst.to = to.place;
+		self.emit(inst, whole.ty, at);
+		to
+	}
+
+	mut method& respan(whole: Operand, end: usize, value: Operand, at: usize) {
+		let inst = Inst::about(Inst::SPAN, whole, end);
+		inst.size = Inst::SET;
+		inst.from = self.frame(value, at);
+		self.emit(inst, whole.ty, at);
+	}
+
+	mut method& ranged(ty: usize) -> bool {
+		self.seated(ty) && self.kind(self.sole(ty)) == TypeInfo::ARRAY
+	}
+
+	mut method& ranged_index(current: Operand, base: usize, index: usize, at: usize) -> Operand {
+		let array = current.member(self.sole(current.ty));
+		let aimed = *self.evaluator.tree.nodes.try_index(self.target).unwrap();
+		let writing = self.target != 0
+			&& aimed.kind == INDEX
+			&& Index::of(&aimed).base == base
+			&& Index::of(&aimed).index == index;
+		let range = self.range(index);
+		array.volatile = writing || range.is_none();
+		array.mutable = writing;
+		array.perfect = false;
+		let pointer = self.address(array, at);
+		if !writing && range.is_none() {
+			let found = self.element(array, pointer, index);
+			found.volatile = true;
+			found.mutable = false;
+			return found;
+		}
+		if writing && range.is_some() {
+			self.fail(at, "a range of a `Volatile(array(T, N))` is written one item at a time");
+		}
+		let low = self.bound(if writing { index } else { range.unwrap().left }, at);
+		let high = if writing {
+			low
+		} else if range.unwrap().right == NONE {
+			self.fail(at, "a slice says where it ends, `a[low..high]`")
+		} else {
+			self.bound(range.unwrap().right, at)
+		};
+		let stated = self.ghost;
+		if !stated {
+			self.ghost = true;
+			self.insts.push(Inst::mark(Inst::GHOST));
+		}
+		let fine = if writing {
+			self.related(
+				AND,
+				self.related(LE, self.span(current, Inst::OWNED_FROM, at), low, at),
+				self.related(LT, low, self.span(current, Inst::OWNED_TO, at), at),
+				at,
+			)
+		} else {
+			self.claimed_range(current, low, high, true, false, at)
+		};
+		if stated {
+			self.doubt(fine.place, fine.ty, at);
+		} else {
+			self.emit(
+				Inst::claim(fine.place, if writing { Inst::OWNED } else { Inst::VIEWED }),
+				fine.ty,
+				at,
+			);
+			self.insts.push(Inst::mark(Inst::REAL));
+			self.ghost = false;
+		}
+		if writing {
+			let to = self.step(
+				array,
+				pointer,
+				low,
+				if self.ghost { Inst::STATED } else { Inst::INDEXED },
+				at,
+			);
+			return Operand::behind(
+				self.evaluator.types.all.try_index(array.ty).unwrap().of,
+				to,
+				0,
+				true,
+				false,
+			);
+		}
+		self.slice_between(array, pointer, low, high, at)
 	}
 
 	method& seated(ty: usize) -> bool {
@@ -2707,6 +2921,9 @@ impl Lowering {
 		}
 		if self.seated(place.ty) {
 			self.emit(Inst::about(Inst::TAG, place, self.spare(place.ty)), place.ty, at);
+			if self.ranged(place.ty) {
+				self.unclaimed(place, at);
+			}
 		} else if self.is_member(place.ty, member) {
 			self.emit(Inst::about(Inst::TAG, place, member), place.ty, at);
 		}
@@ -2814,12 +3031,10 @@ impl Lowering {
 			self.flipped -= 1;
 			return self.settle(if operator == EQ { same } else { self.negate(same, at) }, at);
 		}
-		let right = self.settle(
-			self.expr(binary.right, if self.float(left.ty) { left.ty } else { 0 }),
-			at,
-		);
-		if left.ty == self.known.decimal && self.float(right.ty) {
-			left = self.expr(binary.left, right.ty);
+		let hint: usize = if self.float(left.ty) || left.ty == self.rational { left.ty } else { 0 };
+		let right = self.settle(self.expr(binary.right, hint), at);
+		if left.ty == self.known.decimal && (self.float(right.ty) || right.ty == self.rational) {
+			left = self.settle(self.expr(binary.left, right.ty), at);
 		}
 		if left.ty == self.known.decimal || right.ty == self.known.decimal {
 			self.fail(at, "a number with a fraction is compared with a float in a proposition");
@@ -2829,11 +3044,24 @@ impl Lowering {
 		self.shields.truncate(shielding);
 		self.depths.truncate(shielding);
 		let logical = operator == AND || operator == OR || operator == IMPLIES || operator == IFF;
-		let arithmetic = operator == ADD || operator == SUB || operator == MUL;
+		let arithmetic = operator == ADD
+			|| operator == SUB
+			|| operator == MUL
+			|| operator == DIV
+			|| operator == REM;
 		if !logical && !arithmetic && !is_comparison(operator) {
 			self.fail(at, "this operator cannot appear in a proposition");
 		}
-		let numbers = self.numeric(left.ty, at) && self.numeric(right.ty, at);
+		if (operator == DIV || operator == REM) && !self.divisible(left.ty, at) {
+			self.fail(
+				at,
+				"a proposition divides only an unsigned machine number, where `/` and `%` mean the same as when they run",
+			);
+		}
+		let exact = (left.ty == self.rational || right.ty == self.rational)
+			&& self.exactly(left.ty)
+			&& self.exactly(right.ty);
+		let numbers = exact || (self.numeric(left.ty, at) && self.numeric(right.ty, at));
 		let truths = left.ty == self.known.boolean && right.ty == self.known.boolean;
 		let alike = left.ty == right.ty;
 		let equality = operator == EQ || operator == NE;
@@ -2853,6 +3081,14 @@ impl Lowering {
 		}
 		let made = self.related(operator, left, right, at);
 		self.settle(made, at)
+	}
+
+	mut method& divisible(ty: usize, at: usize) -> bool {
+		if ty == self.integer || self.kind(ty) != TypeInfo::MADE {
+			return false;
+		}
+		let low = self.evaluator.type_member(ty, "MIN", at);
+		low.is_some() && !low.unwrap().number().is_negative()
 	}
 
 	method& maker(value: Operand) -> usize {
@@ -2932,11 +3168,64 @@ impl Lowering {
 		false
 	}
 
+	method& exactly(ty: usize) -> bool {
+		ty == self.rational || ty == self.integer
+	}
+
+	mut method& exact(node: usize, at: usize) -> Operand {
+		if !self.ghost {
+			self.fail(at, "a `Rational` exists only in a proposition");
+		}
+		let value = self.settle(self.expr(node, self.rational), at);
+		if value.ty == self.rational {
+			return value;
+		}
+		if !self.float(value.ty) && !self.numeric(value.ty, at) {
+			self.fail(at, "`as Rational` reads a float or a number, not a `{self.show(value.ty)}`");
+		}
+		self.related(Inst::EXACT, value, value, at)
+	}
+
+	mut method& ratio(value: Value, at: usize) -> Operand {
+		if value.kind == Value::INTEGER {
+			return self.constant(value, at);
+		}
+		if value.kind != Value::STRUCT || value.instance_of().of != self.known.decimal {
+			return self.constant(value, at);
+		}
+		let fields = value.instance_of().fields;
+		let digits = *self.evaluator.values.try_index(fields).unwrap();
+		let places = self.evaluator.values.try_index(fields + 1).unwrap().number();
+		let power = Integer128::from(1);
+		for i in 0..places.low.min(38) {
+			power = power * Integer128::from(10);
+		}
+		let top = self.constant(digits, at);
+		let bottom = self.constant(Value::integer(power), at);
+		self.related(Inst::RATIO, top, bottom, at)
+	}
+
 	mut method& related(operator: usize, left: Operand, right: Operand, at: usize) -> Operand {
 		let first = Sized { place: self.frame(left, at), size: 0, ty: left.ty };
 		let second = Sized { place: self.frame(right, at), size: 0, ty: right.ty };
-		let arithmetic = operator == ADD || operator == SUB || operator == MUL;
-		let to = self.temp(if arithmetic { self.integer } else { self.known.boolean }, at);
+		let arithmetic = operator == ADD
+			|| operator == SUB
+			|| operator == MUL
+			|| operator == DIV
+			|| operator == REM;
+		let exact = operator == Inst::EXACT
+			|| operator == Inst::RATIO
+			|| (arithmetic && (left.ty == self.rational || right.ty == self.rational));
+		let to = self.temp(
+			if exact {
+				self.rational
+			} else if arithmetic {
+				self.integer
+			} else {
+				self.known.boolean
+			},
+			at,
+		);
 		self.emit(Inst::relate(to.place, operator, first, second), to.ty, at);
 		to
 	}
@@ -5653,9 +5942,19 @@ impl Lowering {
 		if range.right == NONE {
 			self.fail(at, "a slice says where it ends, `a[low..high]`");
 		}
-		let info = *self.evaluator.types.all.try_index(whole.ty).unwrap();
 		let low = self.bound(range.left, at);
 		let high = self.bound(range.right, at);
+		self.slice_between(whole, pointer, low, high, at)
+	}
+
+	mut method& slice_between(
+		whole: Operand,
+		pointer: Place,
+		low: Operand,
+		high: Operand,
+		at: usize,
+	) -> Operand {
+		let info = *self.evaluator.types.all.try_index(whole.ty).unwrap();
 		let start = self.step(whole, pointer, low, Inst::SLICED, at);
 		let stated = self.ghost;
 		if !stated {
@@ -5742,6 +6041,9 @@ impl Lowering {
 		}
 		let current = self.expr(base, 0);
 		while self.kind(current.ty) != TypeInfo::ARRAY {
+			if current.volatile && self.ranged(current.ty) {
+				return self.ranged_index(current, base, index, at);
+			}
 			let run = if self.kind(current.ty) == TypeInfo::UNION {
 				self.run(current.ty)
 			} else {
@@ -6067,6 +6369,9 @@ impl Lowering {
 			return payload.unwrap();
 		}
 		let target = self.evaluator.value_type(cast.target, self.scope);
+		if target == self.rational {
+			return self.exact(cast.value, at);
+		}
 		let base = self.evaluator.refined(target);
 		let claiming = replace(usize)(
 			&mut self.claiming,
@@ -7214,7 +7519,9 @@ impl Lowering {
 				if known.unwrap().kind == Value::FUNCTION {
 					return self.constant(self.evaluator.plain(known.unwrap(), at), at);
 				}
-				return if self.float(expected) && self.evaluator.float_of(known.unwrap()) == 0 {
+				return if expected != 0 && expected == self.rational {
+					self.ratio(known.unwrap(), at)
+				} else if self.float(expected) && self.evaluator.float_of(known.unwrap()) == 0 {
 					self.materialize(known.unwrap(), expected, at)
 				} else {
 					self.constant(known.unwrap(), at)
@@ -7280,6 +7587,10 @@ impl Lowering {
 			}
 			self.odd = !self.odd;
 			self.flipped -= 1;
+			if self.ghost && unary.operator == NEG && inner.ty == self.rational {
+				let zero = self.constant(Value::count(0), at);
+				return self.related(SUB, zero, inner, at);
+			}
 			return if unary.operator == NEG {
 				self.send(inner, "neg", at)
 			} else {
@@ -8186,10 +8497,16 @@ impl Lowering {
 		} else {
 			*self.evaluator.tree.nodes.try_index(held).unwrap()
 		};
+		if (consistent != NONE || inconsistent != NONE)
+			&& named.kind == INDEX
+			&& self.range(Index::of(&named).index).is_some()
+		{
+			return self.shifted(update, place, Index::of(&named), consistent != NONE, at);
+		}
 		if held == NONE || named.kind != FIELD {
 			self.fail(
 				at,
-				"an `update` of a place behind a `&volatile` is a transition, and its one line is `consistent(place.field)`, `inconsistent(place.field)` or `typeof(place.field) == T`",
+				"an `update` of a place behind a `&volatile` is a transition, and its one line is `consistent(place.field)`, `inconsistent(place.field)`, the same of a range `place.field[low..high]`, or `typeof(place.field) == T`",
 			);
 		}
 		let access = Access::of(&named);
@@ -8220,6 +8537,22 @@ impl Lowering {
 		if !self.is_member(union.ty, claim) {
 			self.fail(at, "`{self.show(union.ty)}` does not hold a `{self.show(claim)}`");
 		}
+		self.atomic_by(update, at);
+		self.insts.push(Inst::mark(Inst::GHOST));
+		let poised = Inst::about(Inst::HOLD, place, Inst::POISED);
+		poised.list = union.offset - place.offset;
+		self.emit(poised, place.ty, at);
+		self.insts.push(Inst::mark(Inst::REAL));
+		self.transiting = true;
+		let value = self.expr(update.body, 0);
+		self.transiting = false;
+		let tag = Inst::about(Inst::TAG, union, claim);
+		tag.list = 1;
+		self.emit(tag, union.ty, at);
+		value
+	}
+
+	mut method& atomic_by(update: Update, at: usize) {
 		let body = Block::of(&self.evaluator.tree.expect(update.body, BLOCK));
 		let call = if self.evaluator.tree.count(body.statements) == 0 && body.tail != NONE {
 			*self.evaluator.tree.nodes.try_index(body.tail).unwrap()
@@ -8232,17 +8565,55 @@ impl Lowering {
 				"the `by` of a transition is one call of an atomic operation, one whose `ensures` is `atomic(...)`",
 			);
 		}
+	}
+
+	mut method& shifted(
+		update: Update,
+		place: Operand,
+		index: Index,
+		consistent: bool,
+		at: usize,
+	) -> Operand {
+		let named = *self.evaluator.tree.nodes.try_index(index.base).unwrap();
+		let range = self.range(index.index).unwrap();
+		if named.kind != FIELD || range.left == NONE || range.right == NONE {
+			self.fail(
+				at,
+				"a range transition names a range of a field, `consistent(place.field[low..high])`",
+			);
+		}
+		let access = Access::of(&named);
+		let base = self.expr(access.base, 0);
+		let whole = self.instance(base, access.name, at);
+		let union = self.field(whole, access.name, false, at);
+		if whole.place != place.place || whole.offset != place.offset || !self.ranged(union.ty) {
+			self.fail(
+				at,
+				"a range transition changes a field of the struct it names that holds `Volatile(array(T, N))`",
+			);
+		}
+		self.atomic_by(update, at);
 		self.insts.push(Inst::mark(Inst::GHOST));
 		let poised = Inst::about(Inst::HOLD, place, Inst::POISED);
 		poised.list = union.offset - place.offset;
+		poised.size = 1;
 		self.emit(poised, place.ty, at);
 		self.insts.push(Inst::mark(Inst::REAL));
 		self.transiting = true;
 		let value = self.expr(update.body, 0);
 		self.transiting = false;
-		let tag = Inst::about(Inst::TAG, union, claim);
-		tag.list = 1;
-		self.emit(tag, union.ty, at);
+		self.insts.push(Inst::mark(Inst::GHOST));
+		self.ghost = true;
+		let zero = self.constant(Value::count(0), at);
+		let low = self.related(ADD, self.bound(range.left, at), zero, at);
+		let high = self.related(ADD, self.bound(range.right, at), zero, at);
+		self.ghost = false;
+		self.insts.push(Inst::mark(Inst::REAL));
+		let shift = Inst::about(Inst::SPAN, union, consistent.into_usize());
+		shift.size = Inst::SHIFT;
+		shift.from = low.place;
+		shift.to = high.place;
+		self.emit(shift, union.ty, at);
 		value
 	}
 

@@ -1,9 +1,12 @@
+use std::video::depth::Depth;
+use std::video::eight::Eight;
 use std::mem::replace;
-use std::video::h264::change::Change;
 use std::video::h264::header::B_SLICE;
 use std::video::h264::header::Header;
 use std::video::h264::operation::Operation;
+use std::video::frame::Frame;
 use std::video::h264::picture::Picture;
+use std::video::h264::picture::interleave;
 use std::video::h264::ranked::Ranked;
 use std::video::h264::slot::LONG;
 use std::video::h264::slot::SHORT;
@@ -11,49 +14,111 @@ use std::video::h264::slot::Slot;
 use std::video::h264::slot::UNUSED;
 use std::video::h264::sps::Sps;
 
-type Dpb = struct {
-	slots: Vec(Slot);
+type Dpb<D: Depth = Eight> = struct {
+	slots: Vec(Slot<D>);
 	max_long: i64;
 	next_id: i32;
 };
 
-impl Dpb {
-	fn new() -> Dpb {
-		Dpb { slots: Vec(Slot)::new(), max_long: -1, next_id: 0 }
+fn alternated(stores: &Vec(usize), parities: &Vec(u8), structure: usize) -> Vec(usize) {
+	let made = Vec(usize)::new();
+	if structure == 0 {
+		for at in 0..stores.len {
+			made.push(stores[at] * 4);
+		}
+		return made;
+	}
+	let same = Vec(usize)::new();
+	let other = Vec(usize)::new();
+	for at in 0..stores.len.min(parities.len) {
+		let held = parities[at];
+		let own: u8 = if structure == 1 { 1 } else { 2 };
+		let opposite: u8 = 3 - own;
+		if held & own != 0 {
+			same.push(stores[at] * 4 + structure);
+		}
+		if held & opposite != 0 {
+			other.push(stores[at] * 4 + 3 - structure);
+		}
+	}
+	let a: usize = 0;
+	let b: usize = 0;
+	while a < same.len || b < other.len {
+		if a < same.len {
+			made.push(same[a]);
+			a += 1;
+		}
+		if b < other.len {
+			made.push(other[b]);
+			b += 1;
+		}
+	}
+	made
+}
+
+impl<D> Dpb<D> {
+	fn new() -> Dpb<D> {
+		Dpb<D> { slots: Vec(Slot<D>)::new(), max_long: -1, next_id: 0 }
 	}
 
 	mut method& forget() {
 		for slot in &mut self.slots {
-			slot.marking = UNUSED;
+			slot.markings = [UNUSED, UNUSED];
 		}
 		self.max_long = -1;
 	}
 
-	method& wrap(slot: &Slot, frame: u32, sps: &Sps) -> i64 {
+	method& wrap(slot: &Slot<D>, frame: u32, sps: &Sps) -> i64 {
 		let number = slot.frame_num.into_i64();
 		if slot.frame_num > frame { number - (1 << sps.frame_bits.into_i64()) } else { number }
 	}
 
-	method& short_count() -> usize {
+	method& number(slot: &Slot<D>, part: usize, frame: u32, sps: &Sps, structure: usize) -> i64 {
+		let wrapped = self.wrap(slot, frame, sps);
+		if structure == 0 { wrapped } else { 2 * wrapped + (part == structure).into_i64() }
+	}
+
+	method& long_number(slot: &Slot<D>, part: usize, structure: usize) -> i64 {
+		let index = slot.long_index.into_i64();
+		if structure == 0 { index } else { 2 * index + (part == structure).into_i64() }
+	}
+
+	method& latest() -> Option(&Picture<D>) {
+		let best: usize = 0;
+		let newest: i32 = -1;
+		for at in 0..self.slots.len {
+			if self.slots[at].referenced() && self.slots[at].id > newest {
+				best = at;
+				newest = self.slots[at].id;
+			}
+		}
+		let found = self.slots.try_index(best);
+		if newest < 0 || found is None {
+			return Option(&Picture<D>)::None();
+		}
+		Option(&Picture<D>)::Some(&(found as Some).picture)
+	}
+
+	method& stored() -> usize {
 		let count: usize = 0;
 		for slot in &self.slots {
-			if slot.marking != UNUSED {
+			if slot.referenced() {
 				count += 1;
 			}
 		}
 		count
 	}
 
-	mut method& slide(header: &Header, sps: &Sps) {
-		if self.short_count() < sps.references.max(1) {
+	mut method& slide(frame: u32, sps: &Sps) {
+		if self.stored() < sps.references.max(1) {
 			return;
 		}
 		let oldest: Option(usize) = Option(usize)::None();
 		let lowest: i64 = 0;
 		for at in 0..self.slots.len {
 			let slot = &self.slots[at];
-			if slot.marking == SHORT {
-				let wrapped = self.wrap(slot, header.frame, sps);
+			if slot.holds(SHORT) {
+				let wrapped = self.wrap(slot, frame, sps);
 				if oldest is None || wrapped < lowest {
 					oldest = Option(usize)::Some(at);
 					lowest = wrapped;
@@ -63,52 +128,84 @@ impl Dpb {
 		if oldest is Some {
 			let found = self.slots.try_index((oldest as Some));
 			if found is Some {
-				(found as Some).marking = UNUSED;
-			}
-		}
-	}
-
-	mut method& drop_long_index(index: u32) {
-		for slot in &mut self.slots {
-			if slot.marking == LONG && slot.long_index == index {
-				slot.marking = UNUSED;
-			}
-		}
-	}
-
-	mut method& operate(operation: &Operation, header: &Header, sps: &Sps) -> bool {
-		let wanted = header.frame.into_i64() - operation.difference.into_i64() - 1;
-		if operation.kind == 1 || operation.kind == 3 {
-			for at in 0..self.slots.len {
-				let matched = self.slots[at].marking == SHORT
-					&& self.wrap(&self.slots[at], header.frame, sps) == wanted;
-				if matched {
-					if operation.kind == 3 {
-						self.drop_long_index(operation.index);
-						self.slots[at].marking = LONG;
-						self.slots[at].long_index = operation.index;
-					} else {
-						self.slots[at].marking = UNUSED;
+				let slot = (found as Some);
+				for parity in 0..2 {
+					if slot.markings[parity] == SHORT {
+						slot.markings[parity] = UNUSED;
 					}
 				}
 			}
+		}
+	}
+
+	mut method& drop_long_index(index: u32, except: Option(usize)) {
+		for at in 0..self.slots.len {
+			let kept = except is Some && (except as Some) == at;
+			let slot = &mut self.slots[at];
+			if !kept && slot.holds(LONG) && slot.long_index == index {
+				for parity in 0..2 {
+					if slot.markings[parity] == LONG {
+						slot.markings[parity] = UNUSED;
+					}
+				}
+			}
+		}
+	}
+
+	mut method& set_mark(entry: usize, kind: u8, index: u32) {
+		let found = self.slots.try_index(entry / 4);
+		if found is Some {
+			let slot = (found as Some);
+			slot.mark(entry % 4, kind);
+			if kind == LONG {
+				slot.long_index = index;
+			}
+		}
+	}
+
+	mut method& operate(operation: &Operation, header: &Header, sps: &Sps, structure: usize) {
+		let current = if structure == 0 {
+			header.frame.into_i64()
+		} else {
+			2 * header.frame.into_i64() + 1
+		};
+		let wanted = current - operation.difference.into_i64() - 1;
+		if operation.kind == 1 {
+			let found = self.find(wanted, SHORT, header.frame, sps, structure);
+			if found is Some {
+				self.set_mark((found as Some), UNUSED, 0);
+			}
 		} else if operation.kind == 2 {
-			self.drop_long_index(operation.index);
+			let found = self.find(operation.index.into_i64(), LONG, header.frame, sps, structure);
+			if found is Some {
+				self.set_mark((found as Some), UNUSED, 0);
+			}
+		} else if operation.kind == 3 {
+			let found = self.find(wanted, SHORT, header.frame, sps, structure);
+			if found is Some {
+				let entry = (found as Some);
+				self.drop_long_index(operation.index, Option(usize)::Some(entry / 4));
+				self.set_mark(entry, LONG, operation.index);
+			}
 		} else if operation.kind == 4 {
 			self.max_long = operation.index.into_i64() - 1;
 			for slot in &mut self.slots {
-				if slot.marking == LONG && slot.long_index.into_i64() > self.max_long {
-					slot.marking = UNUSED;
+				if slot.holds(LONG) && slot.long_index.into_i64() > self.max_long {
+					for parity in 0..2 {
+						if slot.markings[parity] == LONG {
+							slot.markings[parity] = UNUSED;
+						}
+					}
 				}
 			}
 		} else if operation.kind == 5 {
 			self.forget();
-			return true;
 		}
-		false
 	}
 
-	mut method& mark(header: &Header, sps: &Sps) -> Option(u32) {
+	mut method& mark(header: &Header, sps: &Sps, structure: usize, pair: Option(usize)) -> Option(
+		u32
+	) {
 		if header.idr {
 			self.forget();
 			if header.long_term {
@@ -118,83 +215,220 @@ impl Dpb {
 			return Option(u32)::None();
 		}
 		if !header.adaptive {
-			self.slide(header, sps);
+			if pair is Some {
+				let first = self.slots.try_index((pair as Some));
+				if first is Some && (first as Some).holds(LONG) {
+					return Option(u32)::Some((first as Some).long_index);
+				}
+				return Option(u32)::None();
+			}
+			self.slide(header.frame, sps);
 			return Option(u32)::None();
 		}
 		let long: Option(u32) = Option(u32)::None();
 		for operation in &header.operations {
 			if operation.kind == 6 {
-				self.drop_long_index(operation.index);
+				self.drop_long_index(operation.index, pair);
 				long = Option(u32)::Some(operation.index);
 			} else {
-				self.operate(operation, header, sps);
+				self.operate(operation, header, sps, structure);
+			}
+		}
+		if long is None && pair is Some {
+			let first = self.slots.try_index((pair as Some));
+			if first is Some && (first as Some).holds(LONG) {
+				return Option(u32)::Some((first as Some).long_index);
 			}
 		}
 		long
 	}
 
-	mut method& keep(picture: Picture, frame_num: u32, poc: i64, long: Option(u32)) -> Option(
-		Picture
-	) {
-		let id = self.next_id;
-		self.next_id += 1;
-		let marking = if long is Some { LONG } else { SHORT };
+	mut method& keep(
+		picture: Picture<D>,
+		frame_num: u32,
+		pocs: array(i64, 2),
+		long: Option(u32),
+	) -> Option(Picture<D>) {
+		let kind = if long is Some { LONG } else { SHORT };
 		let index = if long is Some { (long as Some) } else { 0 };
-		for at in 0..self.slots.len {
-			if self.slots[at].marking == UNUSED {
-				let slot = &mut self.slots[at];
-				slot.frame_num = frame_num;
-				slot.poc = poc;
-				slot.marking = marking;
-				slot.long_index = index;
-				slot.id = id;
-				return Option(Picture)::Some(replace(Picture)(&mut slot.picture, picture));
-			}
-		}
-		self.slots.push(Slot {
+		let made = Slot<D> {
 			picture: picture,
+			top: Option(Picture<D>)::None(),
+			bottom: Option(Picture<D>)::None(),
+			fields: false,
 			frame_num: frame_num,
-			poc: poc,
-			marking: marking,
+			pocs: pocs,
+			markings: [kind, kind],
 			long_index: index,
-			id: id,
-		});
-		Option(Picture)::None()
+			id: self.next_id,
+		};
+		self.next_id += 1;
+		self.store(made).1
 	}
 
-	method& initial(header: &Header, sps: &Sps, poc: i64, list: usize) -> Vec(usize) {
+	mut method& keep_field(
+		frame: Picture<D>,
+		field: Picture<D>,
+		parity: usize,
+		frame_num: u32,
+		poc: i64,
+		long: Option(u32),
+	) -> (usize, Option(Picture<D>)) {
+		let markings: array(u8, 2) = [UNUSED, UNUSED];
+		markings[parity.min(1)] = if long is Some { LONG } else { SHORT };
+		interleave(&field.frame, &mut frame.frame, parity == 1);
+		let made = Slot<D> {
+			picture: frame,
+			top: Option(Picture<D>)::None(),
+			bottom: Option(Picture<D>)::None(),
+			fields: true,
+			frame_num: frame_num,
+			pocs: [poc, poc],
+			markings: markings,
+			long_index: if long is Some { (long as Some) } else { 0 },
+			id: self.next_id,
+		};
+		if parity == 0 {
+			made.top = Option(Picture<D>)::Some(field);
+		} else {
+			made.bottom = Option(Picture<D>)::Some(field);
+		}
+		self.next_id += 1;
+		self.store(made)
+	}
+
+	mut method& store(made: Slot<D>) -> (usize, Option(Picture<D>)) {
+		for at in 0..self.slots.len {
+			if !self.slots[at].referenced() {
+				let old = replace(Slot<D>)(&mut self.slots[at], made);
+				return (at, Option(Picture<D>)::Some(old.picture));
+			}
+		}
+		self.slots.push(made);
+		(self.slots.len - 1, Option(Picture<D>)::None())
+	}
+
+	mut method& pair_field(
+		at: usize,
+		field: Picture<D>,
+		parity: usize,
+		poc: i64,
+		long: Option(u32),
+	) {
+		let found = self.slots.try_index(at);
+		if found is None {
+			return;
+		}
+		let slot = (found as Some);
+		slot.pocs[parity.min(1)] = poc;
+		slot.markings[parity.min(1)] = if long is Some { LONG } else { SHORT };
+		if long is Some {
+			slot.long_index = (long as Some);
+		}
+		interleave(&field.frame, &mut slot.picture.frame, parity == 1);
+		if parity == 0 {
+			slot.top = Option(Picture<D>)::Some(field);
+		} else {
+			slot.bottom = Option(Picture<D>)::Some(field);
+		}
+	}
+
+	method& poc_at(at: usize) -> i64 {
+		let found = self.slots.try_index(at);
+		if found is None {
+			return 0;
+		}
+		(found as Some).poc_of(0)
+	}
+
+	method& shown(at: usize) -> Option(Frame<D>) {
+		let found = self.slots.try_index(at);
+		if found is None {
+			return Option(Frame<D>)::None();
+		}
+		Option(Frame<D>)::Some((found as Some).picture.frame.copy())
+	}
+
+	mut method& prepare_fields() {
+		for slot in &mut self.slots {
+			if slot.referenced() && !slot.fields && (slot.top is None || slot.bottom is None) {
+				slot.top = Picture<D>::split(&slot.picture, false);
+				slot.bottom = Picture<D>::split(&slot.picture, true);
+			}
+		}
+	}
+
+	method& initial(header: &Header, sps: &Sps, poc: i64, list: usize, structure: usize) -> Vec(
+		usize
+	) {
 		let first = Ranked::new();
 		let second = Ranked::new();
 		let longs = Ranked::new();
 		for at in 0..self.slots.len {
 			let slot = &self.slots[at];
-			if slot.marking == LONG {
+			let long = if structure == 0 { slot.marked(0, LONG) } else { slot.holds(LONG) };
+			let short = if structure == 0 { slot.marked(0, SHORT) } else { slot.holds(SHORT) };
+			if long {
 				longs.insert(at, slot.long_index.into_i64());
-			} else if slot.marking == SHORT {
+			}
+			if short {
+				let own = if structure == 0 { slot.poc_of(0) } else { slot.reference_poc(SHORT) };
 				if header.kind != B_SLICE {
 					first.insert(at, 0 - self.wrap(slot, header.frame, sps));
-				} else if (slot.poc < poc) == (list == 0) {
-					first.insert(at, if slot.poc < poc { 0 - slot.poc } else { slot.poc });
+				} else if (own <= poc) == (list == 0) {
+					first.insert(at, if own <= poc { 0 - own } else { own });
 				} else {
-					second.insert(at, if slot.poc < poc { 0 - slot.poc } else { slot.poc });
+					second.insert(at, if own <= poc { 0 - own } else { own });
 				}
 			}
 		}
-		let made = first.slots;
+		let shorts = first.slots;
 		for at in &second.slots {
-			made.push(*at);
+			shorts.push(*at);
 		}
-		for at in &longs.slots {
+		let made = alternated(&shorts, &self.parities(&shorts, SHORT), structure);
+		let tail = alternated(&longs.slots, &self.parities(&longs.slots, LONG), structure);
+		for at in &tail {
 			made.push(*at);
 		}
 		made
 	}
 
-	method& modified(header: &Header, sps: &Sps, list: usize, initial: Vec(usize)) -> Vec(usize) {
+	method& parities(stores: &Vec(usize), kind: u8) -> Vec(u8) {
+		let made = Vec(u8)::new();
+		for at in 0..stores.len {
+			let found = self.slots.try_index(stores[at]);
+			let held: u8 = 0;
+			if found is Some {
+				let slot = (found as Some);
+				if slot.markings[0] == kind {
+					held = held | 1;
+				}
+				if slot.markings[1] == kind {
+					held = held | 2;
+				}
+			}
+			made.push(held);
+		}
+		made
+	}
+
+	method& modified(
+		header: &Header,
+		sps: &Sps,
+		list: usize,
+		initial: Vec(usize),
+		structure: usize,
+	) -> Vec(usize) {
 		let made = initial;
 		let count = header.counts[list.min(1)].min(32);
-		let most = 1 << sps.frame_bits.into_i64();
-		let current = header.frame.into_i64();
+		let fields = structure != 0;
+		let most = (1 << sps.frame_bits.into_i64()) * if fields { 2 } else { 1 };
+		let current = if fields {
+			2 * header.frame.into_i64() + 1
+		} else {
+			header.frame.into_i64()
+		};
 		let predicted = current;
 		let index: usize = 0;
 		for change in &header.changes[list.min(1)] {
@@ -209,19 +443,9 @@ impl Dpb {
 				}
 				predicted = unwrapped;
 				let number = if unwrapped > current { unwrapped - most } else { unwrapped };
-				for at in 0..self.slots.len {
-					let slot = &self.slots[at];
-					if slot.marking == SHORT && self.wrap(slot, header.frame, sps) == number {
-						wanted = Option(usize)::Some(at);
-					}
-				}
+				wanted = self.find(number, SHORT, header.frame, sps, structure);
 			} else if change.idc == 2 {
-				for at in 0..self.slots.len {
-					let slot = &self.slots[at];
-					if slot.marking == LONG && slot.long_index == change.value {
-						wanted = Option(usize)::Some(at);
-					}
-				}
+				wanted = self.find(change.value.into_i64(), LONG, header.frame, sps, structure);
 			}
 			if wanted is Some && index <= made.len {
 				let chosen = (wanted as Some);
@@ -241,5 +465,25 @@ impl Dpb {
 			made.pop();
 		}
 		made
+	}
+
+	method& find(target: i64, kind: u8, frame: u32, sps: &Sps, structure: usize) -> Option(usize) {
+		let found: Option(usize) = Option(usize)::None();
+		for at in 0..self.slots.len {
+			for part in 0..3 {
+				if (part == 0) == (structure == 0) {
+					let slot = &self.slots[at];
+					let number = if kind == SHORT {
+						self.number(slot, part, frame, sps, structure)
+					} else {
+						self.long_number(slot, part, structure)
+					};
+					if slot.marked(part, kind) && number == target {
+						found = Option(usize)::Some(at * 4 + part);
+					}
+				}
+			}
+		}
+		found
 	}
 }

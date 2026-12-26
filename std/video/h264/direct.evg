@@ -1,3 +1,4 @@
+use std::video::depth::Depth;
 use std::video::h264::around::Around;
 use std::video::h264::around::raster;
 use std::video::h264::info::Info;
@@ -5,6 +6,8 @@ use std::video::h264::motion::eighth;
 use std::video::h264::motion::fill;
 use std::video::h264::motion::neighbour;
 use std::video::h264::motion::predict_motion;
+use std::video::h264::picture::Picture;
+use std::video::h264::slot::LONG;
 use std::video::h264::slot::Slot;
 
 type Colocated = struct {
@@ -18,7 +21,7 @@ fn minimum_positive(a: i32, b: i32) -> i32 {
 	if a >= 0 && b >= 0 { a.min(b) } else { a.max(b) }
 }
 
-fn colocated(found: Option(&const Info), x: usize, y: usize) -> Colocated {
+fn colocated(found: Option(&Info), x: usize, y: usize) -> Colocated {
 	if found is None {
 		return Colocated { reference: -1, x: 0, y: 0, picture: -1 };
 	}
@@ -37,6 +40,93 @@ fn colocated(found: Option(&const Info), x: usize, y: usize) -> Colocated {
 	}
 }
 
+const BLANK: Colocated = Colocated { reference: -1, x: 0, y: 0, picture: -1 };
+
+fn colocations<D: Depth>(
+	slot: &Slot<D>,
+	part: usize,
+	structure: usize,
+	poc: i64,
+	address: usize,
+	columns: usize,
+	inference: bool,
+) -> (array(Colocated, 16), u8) {
+	let width = columns.max(1);
+	if structure == 0 && slot.fields {
+		let top = (slot.pocs[0] - poc).abs();
+		let bottom = (slot.pocs[1] - poc).abs();
+		let view = slot.view(if top < bottom { 1 } else { 2 });
+		if view is None {
+			return ([BLANK; 16], 2);
+		}
+		return (from_field((view as Some), address, width, inference), 2);
+	}
+	if structure != 0 && !slot.fields {
+		return (from_frame(&slot.picture, address, width, inference), 1);
+	}
+	let view = slot.view(part);
+	if view is None {
+		return ([BLANK; 16], 0);
+	}
+	(alike((view as Some), address, inference), 0)
+}
+
+fn from_field<D: Depth>(
+	field: &Picture<D>,
+	address: usize,
+	columns: usize,
+	inference: bool,
+) -> array(Colocated, 16) {
+	let made: array(Colocated, 16) = [BLANK; 16];
+	let width = columns.max(1);
+	let pair_row = address / width / 2;
+	let found = field.infos.try_index(width * pair_row + address % width);
+	let lower = 2 * ((address / width) % 2);
+	for y in 0..4 {
+		for x in 0..4 {
+			let place = corner(x, y, inference);
+			made[y * 4 + x] = colocated(found, place.0, (lower + place.1 / 2).min(3));
+		}
+	}
+	made
+}
+
+fn from_frame<D: Depth>(
+	frame: &Picture<D>,
+	address: usize,
+	columns: usize,
+	inference: bool,
+) -> array(Colocated, 16) {
+	let made: array(Colocated, 16) = [BLANK; 16];
+	let width = columns.max(1);
+	let base = 2 * width * (address / width) + address % width;
+	let above = frame.infos.try_index(base);
+	let below = frame.infos.try_index(base + width);
+	for y in 0..4 {
+		for x in 0..4 {
+			let place = corner(x, y, inference);
+			made[y * 4 + x] = if place.1 >= 2 {
+				colocated(below, place.0, 2)
+			} else {
+				colocated(above, place.0, 0)
+			};
+		}
+	}
+	made
+}
+
+fn alike<D: Depth>(picture: &Picture<D>, address: usize, inference: bool) -> array(Colocated, 16) {
+	let made: array(Colocated, 16) = [BLANK; 16];
+	let found = picture.infos.try_index(address);
+	for y in 0..4 {
+		for x in 0..4 {
+			let place = corner(x, y, inference);
+			made[y * 4 + x] = colocated(found, place.0, place.1);
+		}
+	}
+	made
+}
+
 fn corner(x: usize, y: usize, inference: bool) -> (usize, usize) {
 	if !inference {
 		return (x, y);
@@ -47,10 +137,9 @@ fn corner(x: usize, y: usize, inference: bool) -> (usize, usize) {
 fn spatial(
 	info: &mut Info,
 	around: &Around,
-	found: Option(&const Info),
+	cols: &array(Colocated, 16),
 	short: bool,
 	subs: array(bool, 4),
-	inference: bool,
 ) {
 	let done: array(bool, 16) = [false; 16];
 	let references: array(i32, 2) = [-1, -1];
@@ -90,8 +179,7 @@ fn spatial(
 	for row in 0..4 {
 		for column in 0..4 {
 			if subs[eighth(column, row)] {
-				let place = corner(column, row, inference);
-				let col = colocated(found, place.0, place.1);
+				let col = cols[row * 4 + column];
 				let still = short
 					&& col.reference == 0
 					&& col.x >= -1
@@ -112,50 +200,72 @@ fn spatial(
 	}
 }
 
-fn temporal(
+fn temporal<D: Depth>(
 	info: &mut Info,
-	found: Option(&const Info),
-	slots: &Vec(Slot),
+	cols: &array(Colocated, 16),
+	mode: u8,
+	structure: usize,
+	slots: &Vec(Slot<D>),
 	first: &Vec(usize),
 	later_poc: i64,
 	poc: i64,
 	subs: array(bool, 4),
-	inference: bool,
 ) {
 	for row in 0..4 {
 		for column in 0..4 {
 			if subs[eighth(column, row)] {
-				let place = corner(column, row, inference);
-				let col = colocated(found, place.0, place.1);
+				let col = cols[row * 4 + column];
+				let vertical = if mode == 1 {
+					col.y / 2
+				} else if mode == 2 {
+					col.y * 2
+				} else {
+					col.y
+				};
 				let index: usize = 0;
 				let matched = false;
 				if col.reference >= 0 {
 					for at in 0..first.len {
-						let slot = slots.try_index(first[at]);
-						if !matched && slot is Some && (slot as Some).id == col.picture {
-							index = at;
-							matched = true;
+						let entry = first[at];
+						let slot = slots.try_index(entry / 4);
+						if !matched && slot is Some {
+							let id = (slot as Some).id;
+							let part = (entry % 4).into_i32_trunc();
+							let same = if mode == 1 {
+								id == col.picture / 4 && part.into_usize_trunc() == structure
+							} else if mode == 2 {
+								id == col.picture / 4
+							} else {
+								id * 4 + part == col.picture
+							};
+							if same {
+								index = at;
+								matched = true;
+							}
 						}
 					}
 				}
 				let earlier_poc = poc;
+				let long = false;
 				let chosen = first.try_index(index);
 				if chosen is Some {
-					let slot = slots.try_index(*(chosen as Some));
+					let entry = *(chosen as Some);
+					let slot = slots.try_index(entry / 4);
 					if slot is Some {
-						earlier_poc = (slot as Some).poc;
+						earlier_poc = (slot as Some).poc_of(entry % 4);
+						long = (slot as Some).marked(entry % 4, LONG);
 					}
 				}
 				let tb = (poc - earlier_poc).max(-128).min(127);
 				let td = (later_poc - earlier_poc).max(-128).min(127);
-				let forward: (i32, i32) = (col.x, col.y);
+				let forward: (i32, i32) = (col.x, vertical);
 				let backward: (i32, i32) = (0, 0);
-				if td != 0 {
+				if td != 0 && !long {
 					let half = if td < 0 { (0 - td) / 2 } else { td / 2 };
 					let tx = (16384 + half.min(64)).checked_div(td).or(0);
 					let scale = ((tb * tx + 32) >> 6).max(-1024).min(1023).into_i32_trunc();
-					forward = ((scale * col.x + 128) >> 8, (scale * col.y + 128) >> 8);
-					backward = (forward.0 - col.x, forward.1 - col.y);
+					forward = ((scale * col.x + 128) >> 8, (scale * vertical + 128) >> 8);
+					backward = (forward.0 - col.x, forward.1 - vertical);
 				}
 				fill(info, 0, column, row, 1, 1, index.min(31).into_i32(), forward);
 				fill(info, 1, column, row, 1, 1, 0, backward);

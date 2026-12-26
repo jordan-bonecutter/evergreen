@@ -1,0 +1,262 @@
+use integer::Integer128;
+use whole::Whole;
+
+type Fraction = struct {
+	numerator: Whole;
+	denominator: Whole;
+	epsilon: isize;
+};
+
+impl Fraction {
+	fn whole(value: Whole) -> Self {
+		Self { numerator: value, denominator: Whole::unsigned(1), epsilon: 0 }
+	}
+
+	fn reduced(numerator: Whole, denominator: Whole, epsilon: isize) -> Self {
+		if numerator.is_zero() || denominator.is_one() {
+			return Self { numerator: numerator, denominator: Whole::unsigned(1), epsilon: epsilon };
+		}
+		let negative = numerator.negative != denominator.negative;
+		let top = numerator.magnitude();
+		let bottom = denominator.magnitude();
+		let twos = bottom.trailing_zeros();
+		let common = if bottom.length() == twos + 1 {
+			Whole::power(twos.min(top.trailing_zeros()))
+		} else {
+			top.common(&bottom)
+		};
+		if common.length() == common.trailing_zeros() + 1 {
+			top = top.shifted_right(common.trailing_zeros());
+			bottom = bottom.shifted_right(common.trailing_zeros());
+		} else {
+			top = top.divided(&common, false);
+			bottom = bottom.divided(&common, false);
+		}
+		top.negative = negative;
+		Self { numerator: top, denominator: bottom, epsilon: epsilon }
+	}
+
+	fn float(bits: u64, size: usize) -> Self {
+		let wide = size == 8;
+		let fraction: u64 = if wide { 52 } else { 23 };
+		let top: u64 = if wide { 0x7FF } else { 0xFF };
+		let bias: usize = if wide { 1075 } else { 150 };
+		let negative = (bits >> (if wide { 63 } else { 31 })) & 1 == 1;
+		let exponent = (bits >> fraction) & top;
+		let mantissa = bits & ((1 << fraction) - 1);
+		if exponent == top {
+			let edge: usize = if wide { 1024 } else { 128 };
+			let beyond = Whole::power(edge + (mantissa != 0).into_usize());
+			beyond.negative = negative && mantissa == 0;
+			return Self::whole(beyond);
+		}
+		let scale: usize = if exponent == 0 { 1 } else { exponent.into_usize() };
+		let significand = Whole::unsigned(
+			if exponent == 0 { mantissa } else { mantissa | (1 << fraction) }
+		);
+		significand.negative = negative && !significand.is_zero();
+		if scale >= bias {
+			return Self::whole(significand.shifted_left(scale - bias));
+		}
+		Self::reduced(significand, Whole::power(bias - scale), 0)
+	}
+
+	method& copy() -> Self {
+		Self {
+			numerator: self.numerator.copy(),
+			denominator: self.denominator.copy(),
+			epsilon: self.epsilon,
+		}
+	}
+
+	method& is_integer() -> bool {
+		self.denominator.is_one()
+	}
+
+	method& sign() -> isize {
+		let sign = self.numerator.sign();
+		if sign != 0 {
+			sign
+		} else if self.epsilon > 0 {
+			1
+		} else if self.epsilon < 0 {
+			-1
+		} else {
+			0
+		}
+	}
+
+	method& plus(other: &Self) -> Self {
+		let epsilon = self.epsilon + other.epsilon;
+		if self.denominator.magnitude_order(&other.denominator) == 0 {
+			return Self::reduced(
+				self.numerator.plus(&other.numerator),
+				self.denominator.copy(),
+				epsilon,
+			);
+		}
+		Self::reduced(
+			self.numerator
+				.times(&other.denominator)
+				.plus(&other.numerator.times(&self.denominator)),
+			self.denominator.times(&other.denominator),
+			epsilon,
+		)
+	}
+
+	method& scaled(amount: &Self) -> Self {
+		Self::reduced(
+			self.numerator.times(&amount.numerator),
+			self.denominator.times(&amount.denominator),
+			self.numerator.sign() * amount.epsilon,
+		)
+	}
+
+	method& order(other: &Self) -> isize {
+		let mine = self.numerator.sign();
+		let theirs = other.numerator.sign();
+		if mine != theirs {
+			return if mine < theirs { -1 } else { 1 };
+		}
+		let order = if self.denominator.magnitude_order(&other.denominator) == 0 {
+			self.numerator.order(&other.numerator)
+		} else {
+			self.numerator
+				.times(&other.denominator)
+				.order(&other.numerator.times(&self.denominator))
+		};
+		if order != 0 {
+			order
+		} else if self.epsilon < other.epsilon {
+			-1
+		} else if self.epsilon > other.epsilon {
+			1
+		} else {
+			0
+		}
+	}
+
+	method& floor() -> Whole {
+		let quotient = self.numerator.divided(&self.denominator, false);
+		let remainder = self.numerator.divided(&self.denominator, true);
+		if remainder.negative { quotient.minus(&Whole::unsigned(1)) } else { quotient }
+	}
+
+	method& ceiling() -> Whole {
+		let quotient = self.numerator.divided(&self.denominator, false);
+		let remainder = self.numerator.divided(&self.denominator, true);
+		if remainder.sign() > 0 { quotient.plus(&Whole::unsigned(1)) } else { quotient }
+	}
+
+	method& negated() -> Self {
+		Self {
+			numerator: self.numerator.negated(),
+			denominator: self.denominator.copy(),
+			epsilon: 0 - self.epsilon,
+		}
+	}
+
+	method& float_bits(size: usize, upward: bool) -> u64 {
+		let sign: u64 = if size == 8 { 1 << 63 } else { 1 << 31 };
+		let bits = self.rounded_bits(size, upward);
+		if self.epsilon == 0 || !self.on_float(bits, size) {
+			return bits;
+		}
+		let magnitude = bits & (sign - 1);
+		let negative = bits & sign != 0 && magnitude != 0;
+		if (self.epsilon > 0) != negative {
+			return (bits & sign) | (magnitude + 1);
+		}
+		if magnitude == 0 {
+			return sign | 1;
+		}
+		(bits & sign) | (magnitude - 1)
+	}
+
+	method& on_float(bits: u64, size: usize) -> bool {
+		let back = Self::float(bits, size);
+		back.numerator.order(&self.numerator) == 0 && back.denominator.order(&self.denominator) == 0
+	}
+
+	method& rounded_bits(size: usize, upward: bool) -> u64 {
+		let wide = size == 8;
+		let fraction: usize = if wide { 52 } else { 23 };
+		let bias: usize = if wide { 1023 } else { 127 };
+		let sign: u64 = if wide { 1 << 63 } else { 1 << 31 };
+		let infinity: u64 = if wide { 0x7FF0000000000000 } else { 0x7F800000 };
+		let negative = self.numerator.negative;
+		let away = upward != negative;
+		let flag: u64 = if negative { sign } else { 0 };
+		if self.numerator.is_zero() {
+			return 0;
+		}
+		let top = self.numerator.magnitude();
+		let length = top.length();
+		let below = self.denominator.length();
+		let exponent = length.into_isize_bits() - below.into_isize_bits();
+		let low = if exponent >= 0 {
+			top.magnitude_order(&self.denominator.shifted_left(exponent.into_usize_bits()))
+		} else {
+			top.shifted_left((0 - exponent).into_usize_bits()).magnitude_order(&self.denominator)
+		};
+		if low < 0 {
+			exponent -= 1;
+		}
+		let lowest = 1 - bias.into_isize_bits();
+		let scale = if exponent < lowest { lowest } else { exponent };
+		let shift = fraction.into_isize_bits() - scale;
+		let scaled = if shift >= 0 {
+			top.shifted_left(shift.into_usize_bits())
+		} else {
+			top.copy()
+		};
+		let bottom = if shift >= 0 {
+			self.denominator.copy()
+		} else {
+			self.denominator.shifted_left((0 - shift).into_usize_bits())
+		};
+		let quotient = scaled.divided(&bottom, false);
+		let exact = scaled.divided(&bottom, true).is_zero();
+		if !exact && away {
+			quotient = quotient.plus(&Whole::unsigned(1));
+		}
+		let mantissa = quotient.digit(0) | (quotient.digit(1) << 32);
+		let field = (scale + bias.into_isize_bits()).into_u64_bits();
+		if exponent < lowest {
+			return flag | mantissa;
+		}
+		let biased = (field << fraction.into_u64()) + mantissa - (1 << fraction.into_u64());
+		if biased >= infinity {
+			return flag | if away { infinity } else { infinity - 1 };
+		}
+		flag | biased
+	}
+
+	method& narrow() -> Option(Integer128) {
+		if !self.is_integer() || self.epsilon != 0 || self.numerator.length() > 126 {
+			return Option(Integer128)::None();
+		}
+		let magnitude = Integer128 {
+			low: self.numerator.digit(0) | (self.numerator.digit(1) << 32),
+			high: self.numerator.digit(2) | (self.numerator.digit(3) << 32),
+		};
+		Option(Integer128)::Some(if self.numerator.negative { magnitude.neg() } else { magnitude })
+	}
+
+	method& length() -> usize {
+		self.numerator.length().max(self.denominator.length())
+	}
+
+	method& hash() -> usize {
+		(self.numerator.hash() ^ self.denominator.hash() * 31) + self.epsilon.into_usize_bits()
+	}
+
+	method& show() -> String {
+		let shown = self.numerator.show();
+		if !self.is_integer() {
+			shown.push('/');
+			shown.push_str(self.denominator.show().as_str());
+		}
+		shown
+	}
+}

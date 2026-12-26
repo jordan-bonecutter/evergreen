@@ -1,8 +1,30 @@
 use std::env::argument;
 use std::fs::read_file;
 use std::fs::write_file;
+use std::io::write_all;
 use std::result::Result;
+use std::video::error::Error;
+use std::video::h264::shown::Shown;
+use std::video::h264::elementary::Elementary;
 use std::video::mp4::decoder::Decoder;
+
+fn keep(
+	decoded: Result<Shown, Error>,
+	out: &mut String,
+	count: usize,
+	streaming: bool,
+) -> Result<(), String,> {
+	if decoded is Err {
+		return Result<(), String>::Err("frame {count}: {decoded.error()}");
+	}
+	let yuv = decoded.unwrap().to_yuv();
+	if streaming {
+		write_all(1, yuv.as_str());
+	} else {
+		out.push_str(yuv.as_str());
+	}
+	Result<(), String>::Ok(())
+}
 
 fn play(from: str, to: str) -> Result<(), String> {
 	let file = read_file(from);
@@ -10,33 +32,89 @@ fn play(from: str, to: str) -> Result<(), String> {
 		return Result<(), String>::Err("cannot read {from}");
 	}
 	let bytes = file.unwrap();
-	let made = Decoder::new(bytes.as_str());
-	if made is Err {
-		return Result<(), String>::Err("{from}: {made.error()}");
-	}
-	let decoder = made.unwrap();
 	let out = String::new();
 	let count: usize = 0;
-	let next = decoder.next();
-	while next.is_some() {
-		let decoded = next.unwrap();
-		if decoded is Err {
-			return Result<(), String>::Err("frame {count}: {decoded.error()}");
+	let streaming = to == "-";
+	if Elementary::starts(bytes.as_str()) {
+		let units = Elementary::new(bytes.as_str());
+		let next = units.next();
+		while next.is_some() {
+			let kept = keep(next.unwrap(), &mut out, count, streaming);
+			if kept is Err && !streaming {
+				write_file(to, out.as_str());
+				return kept;
+			}
+			if kept is Err {
+				return kept;
+			}
+			count += 1;
+			next = units.next();
 		}
-		out.push_str(decoded.unwrap().to_yuv().as_str());
-		count += 1;
-		next = decoder.next();
+	} else {
+		let made = Decoder::new(bytes.as_str());
+		if made is Err {
+			return Result<(), String>::Err("{from}: {made.error()}");
+		}
+		let decoder = made.unwrap();
+		let next = decoder.next();
+		while next.is_some() {
+			let kept = keep(next.unwrap(), &mut out, count, streaming);
+			if kept is Err && !streaming {
+				write_file(to, out.as_str());
+				return kept;
+			}
+			if kept is Err {
+				return kept;
+			}
+			count += 1;
+			next = decoder.next();
+		}
 	}
-	write_file(to, out.as_str());
-	print("{count} frames\n");
+	if streaming {
+		eprint("{count} frames\n");
+	} else {
+		write_file(to, out.as_str());
+		print("{count} frames\n");
+	}
 	Result<(), String>::Ok(())
+}
+
+fn number(text: str) -> usize {
+	let value: usize = 0;
+	for at in 0..text.len {
+		let digit = text.data[at];
+		if digit >= 48 && digit <= 57 && value < 1000 {
+			value = value * 10 + (digit - 48).into_usize();
+		}
+	}
+	value
 }
 
 fn main() -> Result<(), String> {
 	let from = argument(1);
 	let to = argument(2);
 	if from.is_none() || to.is_none() {
-		return Result<(), String>::Err("usage: h264 movie.mp4 frames.yuv");
+		return Result<(), String>::Err("usage: h264 movie.mp4|stream.264 frames.yuv|- [threads]");
+	}
+	let threads = argument(3);
+	if threads.is_some() && number(threads.unwrap()) > 1 {
+		let path = from.unwrap();
+		let file = read_file(path);
+		if file.is_none() {
+			return Result<(), String>::Err("cannot read {path}");
+		}
+		let bytes = file.unwrap();
+		let decoded = decode_parallel(bytes.as_str(), number(threads.unwrap()));
+		if decoded is Err {
+			return Result<(), String>::Err(decoded.error());
+		}
+		let out = decoded.unwrap();
+		if to.unwrap() == "-" {
+			write_all(1, out.as_str());
+		} else {
+			write_file(to.unwrap(), out.as_str());
+		}
+		return Result<(), String>::Ok(());
 	}
 	play(from.unwrap(), to.unwrap())
 }

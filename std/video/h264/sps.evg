@@ -17,19 +17,32 @@ type Sps = struct {
 	columns: usize;
 	rows: usize;
 	direct_inference: bool;
+	left: usize;
+	top: usize;
 	width: usize;
 	height: usize;
 	scaling: Scaling;
+	depth: u8;
+	chroma_depth: u8;
+	chroma: u8;
+	lossless: bool;
+	frames_only: bool;
+	adaptive: bool;
 } where {
 	fact sized = 1 <= self.columns
-		&& self.columns <= 256
+		&& self.columns <= 1024
 		&& 1 <= self.rows
-		&& self.rows <= 256
+		&& self.rows <= 1024
 		&& self.id < 32
 		&& 4 <= self.frame_bits
 		&& self.frame_bits <= 16
 		&& 4 <= self.order_bits
-		&& self.order_bits <= 16;
+		&& self.order_bits <= 16
+		&& 8 <= self.depth
+		&& self.depth <= 14
+		&& 8 <= self.chroma_depth
+		&& self.chroma_depth <= 14
+		&& self.chroma <= 3;
 };
 
 type ParsedSps = Result<Sps, Error>;
@@ -51,26 +64,35 @@ fn high(profile: u8) -> bool {
 }
 
 impl Sps {
+	method& luma_offset() -> i32 ensures 0 <= result && result <= 36 {
+		6 * (self.depth.into_i32() - 8)
+	}
+
+	method& chroma_offset() -> i32 ensures 0 <= result && result <= 36 {
+		6 * (self.chroma_depth.into_i32() - 8)
+	}
+
 	fn parse(payload: str) -> ParsedSps {
 		let stream = Stream::over(payload);
 		let profile = stream.read(8).into_u8_trunc();
 		stream.skip(16);
 		let id = stream.ue_below(32).into_usize();
 		let scaling = Scaling::flat();
+		let depth: u8 = 8;
+		let chroma_depth: u8 = 8;
+		let chroma: u8 = 1;
+		let lossless = false;
 		if high(profile) {
-			let chroma = stream.ue();
-			if chroma != 1 {
+			chroma = stream.ue_below(4).into_u8();
+			if chroma == 3 && stream.flag() {
 				return ParsedSps::Err(Error::UNSUPPORTED);
 			}
-			let luma_depth = stream.ue();
-			let chroma_depth = stream.ue();
-			let bypass = stream.flag();
-			if luma_depth != 0 || chroma_depth != 0 || bypass {
-				return ParsedSps::Err(Error::UNSUPPORTED);
-			}
+			depth = stream.ue_below(7).into_u8() + 8;
+			chroma_depth = stream.ue_below(7).into_u8() + 8;
+			lossless = stream.flag();
 			if stream.flag() {
 				let flat = Scaling::flat();
-				scaling = Scaling::parse(&mut stream, &flat, true, 2);
+				scaling = Scaling::parse(&mut stream, &flat, true, if chroma == 3 { 6 } else { 2 });
 			}
 		}
 		let frame_bits = stream.ue_below(13).into_u64() + 4;
@@ -93,25 +115,31 @@ impl Sps {
 		}
 		let references = stream.ue_below(17).into_usize();
 		stream.skip(1);
-		let columns = stream.ue_below(256).into_usize() + 1;
-		let rows = stream.ue_below(256).into_usize() + 1;
+		let columns = stream.ue_below(1024).into_usize() + 1;
+		let units = stream.ue_below(1024).into_usize() + 1;
 		let frames_only = stream.flag();
-		if !frames_only {
-			return ParsedSps::Err(Error::UNSUPPORTED);
+		let adaptive = !frames_only && stream.flag();
+		let rows = if frames_only { units } else { units * 2 };
+		if rows > 1024 {
+			return ParsedSps::Err(Error::TOO_LARGE);
 		}
 		let direct_inference = stream.flag();
+		let left: usize = 0;
+		let top: usize = 0;
 		let width = columns * 16;
 		let height = rows * 16;
+		let unit_x: usize = if chroma == 1 || chroma == 2 { 2 } else { 1 };
+		let unit_y: usize = (if chroma == 1 { 2 } else { 1 }) * if frames_only { 1 } else { 2 };
 		if stream.flag() {
-			let left = stream.ue();
-			let right = stream.ue_below(8).into_usize() * 2;
-			let top = stream.ue();
-			let bottom = stream.ue_below(8).into_usize() * 2;
-			if left != 0 || top != 0 {
-				return ParsedSps::Err(Error::UNSUPPORTED);
+			left = stream.ue_below(8192).into_usize() * unit_x;
+			let right = stream.ue_below(8192).into_usize() * unit_x;
+			top = stream.ue_below(8192).into_usize() * unit_y;
+			let bottom = stream.ue_below(8192).into_usize() * unit_y;
+			if left + right >= width || top + bottom >= height {
+				return ParsedSps::Err(Error::HEADER);
 			}
-			width -= right;
-			height -= bottom;
+			width -= left + right;
+			height -= top + bottom;
 		}
 		if stream.failed() {
 			return ParsedSps::Err(Error::HEADER);
@@ -130,9 +158,17 @@ impl Sps {
 			columns: columns,
 			rows: rows,
 			direct_inference: direct_inference,
+			left: left,
+			top: top,
 			width: width,
 			height: height,
 			scaling: scaling,
+			depth: depth,
+			chroma_depth: chroma_depth,
+			chroma: chroma,
+			lossless: lossless,
+			frames_only: frames_only,
+			adaptive: adaptive,
 		})
 	}
 }

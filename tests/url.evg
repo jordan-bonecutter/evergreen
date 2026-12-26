@@ -51,6 +51,17 @@ fn asked(text: str) {
 	);
 }
 
+fn joined(base: &Url, reference: str, expected: str) {
+	let made = base.join(reference);
+	if made is Err {
+		print("`{reference}` error: {made.error()}, RFC 3986 gives {expected}\n");
+		return;
+	}
+	let text = "{made.unwrap()}";
+	let verdict = if text.as_str() == expected { "as RFC 3986 gives" } else { "NOT {expected}" };
+	print("`{reference}` = {text} {verdict}\n");
+}
+
 fn main() {
 	show(
 		"http://example.com"
@@ -147,4 +158,223 @@ fn main() {
 	asked("");
 	asked("a=%4");
 	asked("%=1");
+	let parsed = Url::parse(
+		"http://a/b/c/d;p?q"
+	);
+	if parsed is Err {
+		return;
+	}
+	let base = parsed.unwrap();
+	joined(&base, "g:h", "g:h");
+	joined(
+		&base,
+		"g",
+		"http://a/b/c/g",
+	);
+	joined(
+		&base,
+		"./g",
+		"http://a/b/c/g",
+	);
+	joined(
+		&base,
+		"g/",
+		"http://a/b/c/g/",
+	);
+	joined(
+		&base,
+		"/g",
+		"http://a/g",
+	);
+	joined(
+		&base,
+		"//g",
+		"http://g",
+	);
+	joined(
+		&base,
+		"?y",
+		"http://a/b/c/d;p?y",
+	);
+	joined(
+		&base,
+		"g?y",
+		"http://a/b/c/g?y",
+	);
+	joined(
+		&base,
+		"#s",
+		"http://a/b/c/d;p?q#s",
+	);
+	joined(
+		&base,
+		"g#s",
+		"http://a/b/c/g#s",
+	);
+	joined(
+		&base,
+		"g?y#s",
+		"http://a/b/c/g?y#s",
+	);
+	joined(
+		&base,
+		";x",
+		"http://a/b/c/;x",
+	);
+	joined(
+		&base,
+		"g;x",
+		"http://a/b/c/g;x",
+	);
+	joined(
+		&base,
+		"g;x?y#s",
+		"http://a/b/c/g;x?y#s",
+	);
+	joined(
+		&base,
+		"",
+		"http://a/b/c/d;p?q",
+	);
+	joined(
+		&base,
+		".",
+		"http://a/b/c/",
+	);
+	joined(
+		&base,
+		"./",
+		"http://a/b/c/",
+	);
+	joined(
+		&base,
+		"..",
+		"http://a/b/",
+	);
+	joined(
+		&base,
+		"../",
+		"http://a/b/",
+	);
+	joined(
+		&base,
+		"../g",
+		"http://a/b/g",
+	);
+	joined(
+		&base,
+		"../..",
+		"http://a/",
+	);
+	joined(
+		&base,
+		"../../",
+		"http://a/",
+	);
+	joined(
+		&base,
+		"../../g",
+		"http://a/g",
+	);
+	joined(
+		&base,
+		"../../../g",
+		"http://a/g",
+	);
+	joined(
+		&base,
+		"../../../../g",
+		"http://a/g",
+	);
+	joined(
+		&base,
+		"/./g",
+		"http://a/g",
+	);
+	joined(
+		&base,
+		"/../g",
+		"http://a/g",
+	);
+	joined(
+		&base,
+		"g.",
+		"http://a/b/c/g.",
+	);
+	joined(
+		&base,
+		".g",
+		"http://a/b/c/.g",
+	);
+	joined(
+		&base,
+		"g..",
+		"http://a/b/c/g..",
+	);
+	joined(
+		&base,
+		"..g",
+		"http://a/b/c/..g",
+	);
+	joined(
+		&base,
+		"./../g",
+		"http://a/b/g",
+	);
+	joined(
+		&base,
+		"./g/.",
+		"http://a/b/c/g/",
+	);
+	joined(
+		&base,
+		"g/./h",
+		"http://a/b/c/g/h",
+	);
+	joined(
+		&base,
+		"g/../h",
+		"http://a/b/c/h",
+	);
+	joined(
+		&base,
+		"g;x=1/./y",
+		"http://a/b/c/g;x=1/y",
+	);
+	joined(
+		&base,
+		"g;x=1/../y",
+		"http://a/b/c/y",
+	);
+	joined(
+		&base,
+		"g?y/./x",
+		"http://a/b/c/g?y/./x",
+	);
+	joined(
+		&base,
+		"g?y/../x",
+		"http://a/b/c/g?y/../x",
+	);
+	joined(
+		&base,
+		"g#s/./x",
+		"http://a/b/c/g#s/./x",
+	);
+	joined(
+		&base,
+		"g#s/../x",
+		"http://a/b/c/g#s/../x",
+	);
+	joined(&base, "http:g", "http:g");
+	let bare = Url::parse(
+		"http://h"
+	);
+	if bare is Ok {
+		joined(
+			&bare.unwrap(),
+			"g",
+			"http://h/g",
+		);
+	}
 }

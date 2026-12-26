@@ -1,4 +1,5 @@
 use linear::Linear;
+use numbers::Numbers;
 use term::Term;
 
 type Terms = struct {
@@ -9,6 +10,7 @@ type Terms = struct {
 	hashes: Vec(usize);
 	argued: Vec(bool);
 	linear: Linear;
+	numbers: Numbers;
 	stack: Vec(usize);
 	opposites: Vec(usize);
 	walked: Vec(usize);
@@ -19,6 +21,9 @@ type Terms = struct {
 };
 
 impl Terms {
+	const DEGREE = 4;
+	const SPREAD = 64;
+
 	fn new() -> Self {
 		let terms = Self {
 			all: Vec(Term)::new(),
@@ -28,6 +33,7 @@ impl Terms {
 			hashes: Vec(usize)::new(),
 			argued: Vec(bool)::new(),
 			linear: Linear::new(),
+			numbers: Numbers::new(),
 			stack: Vec(usize)::new(),
 			opposites: Vec(usize)::new(),
 			walked: Vec(usize)::new(),
@@ -47,24 +53,39 @@ impl Terms {
 		if kind == Term::SUM { 2 * count } else { count }
 	}
 
-	method& hash(kind: usize, value: isize, start: usize, words: usize) -> usize {
-		let hash = (kind ^ value.into_usize_bits() * 0x9E3779B97F4A7C15) * 0xBF58476D1CE4E5B9;
-		for i in 0..words {
+	method& hash(kind: usize, value: isize, start: usize, count: usize) -> usize {
+		let hash = (kind ^ self.numbers.hash(value) * 0x9E3779B97F4A7C15) * 0xBF58476D1CE4E5B9;
+		for i in 0..count {
 			hash = (hash ^ *self.children.try_index(start + i).unwrap()) * 0x9E3779B97F4A7C15;
+		}
+		if kind == Term::SUM {
+			for i in count..2 * count {
+				let word = *self.children.try_index(start + i).unwrap();
+				hash = (hash ^ self.numbers.hash(word.into_isize_bits())) * 0x9E3779B97F4A7C15;
+			}
 		}
 		hash >> 32
 	}
 
 	method& same(term: usize, kind: usize, value: isize, start: usize, count: usize) -> bool {
 		let known = *self.all.try_index(term).unwrap();
-		if known.kind != kind || known.value != value || known.count != count {
+		if known.kind != kind || known.count != count || !self.numbers.same(known.value, value) {
 			return false;
 		}
-		for i in 0..self.words(kind, count) {
+		for i in 0..count {
 			if *self.children.try_index(known.start + i).unwrap()
 				!= *self.children.try_index(start + i).unwrap()
 			{
 				return false;
+			}
+		}
+		if kind == Term::SUM {
+			for i in count..2 * count {
+				let mine = *self.children.try_index(known.start + i).unwrap();
+				let theirs = *self.children.try_index(start + i).unwrap();
+				if !self.numbers.same(mine.into_isize_bits(), theirs.into_isize_bits()) {
+					return false;
+				}
 			}
 		}
 		true
@@ -101,7 +122,7 @@ impl Terms {
 		if self.all.len * 2 >= self.slots.len {
 			self.grow();
 		}
-		let hash = self.hash(kind, value, start, self.words(kind, count));
+		let hash = self.hash(kind, value, start, count);
 		let at = self.slot(hash, kind, value, start, count);
 		let found = *self.slots.try_index(at).unwrap();
 		if found != 0 {
@@ -114,12 +135,23 @@ impl Terms {
 			start: start,
 			count: count,
 			applies: kind == Term::APPLY,
+			dense: false,
 		};
 		for i in 0..count {
-			term.applies = term.applies
-				|| self.all
-					.try_index(*self.children.try_index(start + i).unwrap())
-					.unwrap().applies;
+			let child = *self.all.try_index(*self.children.try_index(start + i).unwrap()).unwrap();
+			term.applies = term.applies || child.applies;
+			term.dense = term.dense || (kind == Term::SUM && child.dense);
+		}
+		if kind == Term::APPLY {
+			let function = *self.children.try_index(start).unwrap();
+			term.dense = self.all.try_index(function).unwrap().dense;
+			for i in 1..count {
+				term.dense = term.dense
+					|| (function == self.times
+						&& self.all
+							.try_index(*self.children.try_index(start + i).unwrap())
+							.unwrap().dense);
+			}
 		}
 		self.all.push(term);
 		self.argued.push(false);
@@ -165,12 +197,21 @@ impl Terms {
 	}
 
 	mut method& unknown(name: str) -> usize {
+		self.made(name, false)
+	}
+
+	mut method& rational(name: str) -> usize {
+		self.made(name, true)
+	}
+
+	mut method& made(name: str, dense: bool) -> usize {
 		self.all.push(Term {
 			kind: Term::UNKNOWN,
 			value: 0,
 			start: self.names.len,
 			count: 0,
 			applies: false,
+			dense: dense,
 		});
 		self.argued.push(false);
 		self.hashes.push(0);
@@ -199,12 +240,13 @@ impl Terms {
 	mut method& spread(term: usize, factor: isize) {
 		let info = *self.all.try_index(term).unwrap();
 		if info.kind != Term::NUMBER && info.kind != Term::SUM {
-			self.linear.add(factor, 1, term);
+			self.linear.add(&mut self.numbers, factor, 1, term);
 			return;
 		}
-		self.linear.shift(factor, info.value);
+		self.linear.shift(&mut self.numbers, factor, info.value);
 		for i in 0..info.count {
 			self.linear.add(
+				&mut self.numbers,
 				factor,
 				self.factor(term, i),
 				*self.children.try_index(info.start + i).unwrap(),
@@ -235,14 +277,25 @@ impl Terms {
 		}
 	}
 
+	method& dense_atoms() -> bool {
+		for i in 0..self.linear.atoms.len {
+			if self.all.try_index(self.linear.atoms[i]).unwrap().dense {
+				return true;
+			}
+		}
+		false
+	}
+
 	mut method& bounded() -> usize {
-		self.linear.tighten();
-		let offset = self.linear.constant;
-		if !self.linear.fits {
+		let integral = !self.dense_atoms();
+		self.linear.tighten(&mut self.numbers, integral);
+		let settled = self.numbers.settled(self.linear.constant);
+		if !self.linear.fits || settled.is_none() {
 			return self.unknown("overflow");
 		}
+		let offset = settled.unwrap();
 		if self.linear.atoms.len == 0 {
-			return if offset <= 0 { self.truth } else { self.falsity };
+			return if self.numbers.sign(offset) <= 0 { self.truth } else { self.falsity };
 		}
 		self.linear.constant = 0;
 		let part = self.total();
@@ -260,7 +313,7 @@ impl Terms {
 		self.linear.clear();
 		self.spread(left, 1);
 		self.spread(right, -1);
-		if self.linear.fits && self.linear.atoms.len == 0 {
+		if self.linear.fits && self.linear.atoms.len == 0 && self.linear.constant < Numbers::BASE {
 			Option(isize)::Some(self.linear.constant)
 		} else {
 			Option(isize)::None()
@@ -275,22 +328,133 @@ impl Terms {
 
 	mut method& product(left: usize, right: usize) -> usize {
 		if self.all.try_index(left).unwrap().kind == Term::NUMBER {
-			self.scaled(right, self.all.try_index(left).unwrap().value)
-		} else if self.all.try_index(right).unwrap().kind == Term::NUMBER {
-			self.scaled(left, self.all.try_index(right).unwrap().value)
-		} else {
-			self.children.push(self.times);
-			self.children.push(left.min(right));
-			self.children.push(left.max(right));
-			self.finish(Term::APPLY, 0, 3)
+			return self.scaled(right, self.all.try_index(left).unwrap().value);
 		}
+		if self.all.try_index(right).unwrap().kind == Term::NUMBER {
+			return self.scaled(left, self.all.try_index(right).unwrap().value);
+		}
+		let expanded = self.expanded(left, right);
+		if expanded != 0 {
+			return expanded;
+		}
+		self.children.push(self.times);
+		self.children.push(left.min(right));
+		self.children.push(left.max(right));
+		self.finish(Term::APPLY, 0, 3)
+	}
+
+	method& width(term: usize) -> usize {
+		let info = *self.all.try_index(term).unwrap();
+		if info.kind == Term::SUM { info.count + 1 } else { 1 }
+	}
+
+	method& addend(term: usize, at: usize) -> usize {
+		let info = *self.all.try_index(term).unwrap();
+		if info.kind != Term::SUM {
+			term
+		} else if at < info.count {
+			self.child(term, at)
+		} else {
+			0
+		}
+	}
+
+	method& weight(term: usize, at: usize) -> isize {
+		let info = *self.all.try_index(term).unwrap();
+		if info.kind != Term::SUM {
+			1
+		} else if at < info.count {
+			self.factor(term, at)
+		} else {
+			info.value
+		}
+	}
+
+	mut method& expanded(left: usize, right: usize) -> usize {
+		let across = self.width(left);
+		let down = self.width(right);
+		if across * down > SPREAD {
+			return 0;
+		}
+		self.linear.clear();
+		for i in 0..across {
+			for j in 0..down {
+				let one = self.addend(left, i);
+				let other = self.addend(right, j);
+				let first = self.weight(left, i);
+				let second = self.weight(right, j);
+				if first != 0 && second != 0 {
+					if one == 0 && other == 0 {
+						self.linear.shift(&mut self.numbers, first, second);
+					} else if one == 0 || other == 0 {
+						self.linear.add(&mut self.numbers, first, second, one + other);
+					} else {
+						let monomial = self.monomial(one, other);
+						if monomial == 0 {
+							return 0;
+						}
+						self.linear.add(&mut self.numbers, first, second, monomial);
+					}
+				}
+			}
+		}
+		if !self.linear.fits {
+			return 0;
+		}
+		self.combination()
+	}
+
+	method& degree(atom: usize) -> usize {
+		if self.monomial_of(atom) { self.all.try_index(atom).unwrap().count - 1 } else { 1 }
+	}
+
+	method& monomial_of(atom: usize) -> bool {
+		let info = *self.all.try_index(atom).unwrap();
+		if info.kind != Term::APPLY || self.child(atom, 0) != self.times {
+			return false;
+		}
+		for i in 1..info.count {
+			let kind = self.all.try_index(self.child(atom, i)).unwrap().kind;
+			if kind == Term::SUM || kind == Term::NUMBER {
+				return false;
+			}
+		}
+		true
+	}
+
+	method& factor_of(atom: usize, at: usize) -> usize {
+		if self.monomial_of(atom) { self.child(atom, at + 1) } else { atom }
+	}
+
+	mut method& monomial(one: usize, other: usize) -> usize {
+		let first = self.degree(one);
+		let second = self.degree(other);
+		if first + second > DEGREE {
+			return 0;
+		}
+		self.children.push(self.times);
+		let i: usize = 0;
+		let j: usize = 0;
+		while i < first || j < second {
+			let take_first = j == second
+				|| (i < first && self.factor_of(one, i) <= self.factor_of(other, j));
+			if take_first {
+				self.children.push(self.factor_of(one, i));
+				i += 1;
+			} else {
+				self.children.push(self.factor_of(other, j));
+				j += 1;
+			}
+		}
+		self.finish(Term::APPLY, 0, first + second + 1)
 	}
 
 	mut method& compared(left: usize, right: usize, gap: isize) -> usize {
 		self.linear.clear();
 		self.spread(left, 1);
 		self.spread(right, -1);
-		self.linear.shift(1, gap);
+		let strict = gap == 1 && self.dense_atoms();
+		self.linear.shift(&mut self.numbers, 1, if strict { Numbers::EPSILON } else { gap });
 		self.bounded()
 	}
 
@@ -344,10 +508,16 @@ impl Terms {
 		} else if info.kind == Term::NOT {
 			self.child(proposition, 0)
 		} else if info.kind == Term::AT_MOST {
+			let part = self.child(proposition, 0);
+			let step: isize = if self.all.try_index(part).unwrap().dense {
+				Numbers::EPSILON
+			} else {
+				1
+			};
 			self.linear.clear();
-			self.spread(self.child(proposition, 0), -1);
-			self.linear.shift(-1, info.value);
-			self.linear.shift(1, 1);
+			self.spread(part, -1);
+			self.linear.shift(&mut self.numbers, -1, info.value);
+			self.linear.shift(&mut self.numbers, 1, step);
 			self.bounded()
 		} else if info.kind == Term::BOTH || info.kind == Term::EITHER {
 			let left = self.not(self.child(proposition, 0));
@@ -405,7 +575,11 @@ impl Terms {
 		let left = *self.stack.try_index(first).unwrap();
 		let right = *self.stack.last();
 		if info.kind == Term::APPLY && left == self.times {
-			self.product(*self.stack.try_index(first + 1).unwrap(), right)
+			let made = *self.stack.try_index(first + 1).unwrap();
+			for i in first + 2..self.stack.len {
+				made = self.product(made, *self.stack.try_index(i).unwrap());
+			}
+			made
 		} else if info.kind == Term::APPLY {
 			for i in first..self.stack.len {
 				self.children.push(*self.stack.try_index(i).unwrap());
@@ -413,7 +587,7 @@ impl Terms {
 			self.finish(Term::APPLY, 0, info.count)
 		} else if info.kind == Term::SUM {
 			self.linear.clear();
-			self.linear.shift(1, info.value);
+			self.linear.shift(&mut self.numbers, 1, info.value);
 			for i in 0..info.count {
 				self.spread(
 					*self.stack.try_index(first + i).unwrap(),
@@ -425,7 +599,7 @@ impl Terms {
 			self.combination()
 		} else if info.kind == Term::AT_MOST {
 			self.linear.clear();
-			self.linear.shift(1, info.value);
+			self.linear.shift(&mut self.numbers, 1, info.value);
 			self.spread(left, 1);
 			self.bounded()
 		} else if info.kind == Term::EQUAL {
@@ -557,10 +731,15 @@ impl Terms {
 	method& series(sum: usize, sign: isize, separator: str) -> String {
 		let shown = String::new();
 		for i in 0..self.all.try_index(sum).unwrap().count {
-			let factor = sign * self.factor(sum, i);
-			if factor > 0 {
+			let factor = self.factor(sum, i);
+			if sign * self.numbers.sign(factor) > 0 {
 				let atom = self.show(self.child(sum, i));
-				append(&mut shown, separator, if factor == 1 { atom } else { "{factor}*{atom}" });
+				let size = self.numbers.size(factor);
+				append(
+					&mut shown,
+					separator,
+					if size.as_str() == "1" { atom } else { "{size}*{atom}" },
+				);
 			}
 		}
 		shown
@@ -569,7 +748,7 @@ impl Terms {
 	method& show(term: usize) -> String {
 		let info = *self.all.try_index(term).unwrap();
 		if info.kind == Term::NUMBER {
-			"{info.value}"
+			self.numbers.show(info.value)
 		} else if info.kind == Term::UNKNOWN {
 			"{*self.names.try_index(info.start).unwrap()}"
 		} else if info.kind == Term::BOUND {
@@ -586,19 +765,21 @@ impl Terms {
 			let added = self.series(term, 1, " + ");
 			let taken = self.series(term, -1, " - ");
 			if info.value != 0 || added.len() == 0 {
-				append(&mut added, " + ", "{info.value}");
+				append(&mut added, " + ", self.numbers.show(info.value));
 			}
 			if taken.len() == 0 { added } else { "{added} - {taken}" }
 		} else if info.kind == Term::AT_MOST {
 			let left = self.series(self.child(term, 0), 1, " + ");
 			let right = self.series(self.child(term, 0), -1, " + ");
-			let limit = -info.value;
-			if left.len() == 0 || info.value > 0 && right.len() != 0 {
-				append(&mut left, " + ", "{info.value}");
-			} else if right.len() == 0 || info.value < 0 {
-				append(&mut right, " + ", "{limit}");
+			let sign = self.numbers.sign(info.value);
+			let shown = self.numbers.size(info.value);
+			if left.len() == 0 || sign > 0 && right.len() != 0 {
+				append(&mut left, " + ", if sign < 0 { "-{shown}" } else { shown });
+			} else if right.len() == 0 || sign < 0 {
+				append(&mut right, " + ", if sign > 0 { "-{shown}" } else { shown });
 			}
-			"{left} <= {right}"
+			let relation = if self.numbers.strict(info.value) { "<" } else { "<=" };
+			"{left} {relation} {right}"
 		} else if info.kind == Term::NOT {
 			"!{self.show(self.child(term, 0))}"
 		} else if info.kind == Term::ALL {

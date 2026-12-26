@@ -20,24 +20,20 @@ fn converted(frame: &Frame, format: Format) -> Option(Image) {
 	let height = frame.height;
 	let bytes = Vec(u8)::new();
 	for y in 0..height {
-		let luma = frame.luma.row(y, width);
-		let line = y / 2;
-		if line < frame.cb.height {
-			let blue = frame.cb.row(line, frame.cb.width);
-			let red = frame.cr.row(line, frame.cr.width);
-			for x in 0..luma.len {
-				let half = x / 2;
-				if half < blue.len && half < red.len {
-					let brightness = 76309 * (luma.data[x].into_i32() - 16);
-					let b = blue.data[half].into_i32() - 128;
-					let r = red.data[half].into_i32() - 128;
-					bytes.push(clamped_byte(brightness + 104597 * r));
-					bytes.push(clamped_byte(brightness - 25675 * b - 53279 * r));
-					bytes.push(clamped_byte(brightness + 132201 * b));
-					if format.has_alpha() {
-						bytes.push(255);
-					}
-				}
+		let luma = frame.luma_row(y);
+		let line = if frame.chroma >= 2 { y } else { y / 2 };
+		let blue = frame.cb_row(line);
+		let red = frame.cr_row(line);
+		for x in 0..luma.len {
+			let half = if frame.chroma == 3 { x } else { x / 2 };
+			let brightness = 76309 * (luma.data[x].into_i32() - 16);
+			let b = if half < blue.len { blue.data[half].into_i32() - 128 } else { 0 };
+			let r = if half < red.len { red.data[half].into_i32() - 128 } else { 0 };
+			bytes.push(clamped_byte(brightness + 104597 * r));
+			bytes.push(clamped_byte(brightness - 25675 * b - 53279 * r));
+			bytes.push(clamped_byte(brightness + 132201 * b));
+			if format.has_alpha() {
+				bytes.push(255);
 			}
 		}
 	}
