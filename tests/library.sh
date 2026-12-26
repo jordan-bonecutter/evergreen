@@ -12,7 +12,7 @@ STATIC='/std/(sync|region|kernel)/|/std/thread/'
 WEB='/std/(ui|html|download|event_field)/|/std/fetch\.evg$'
 OBJC='/std/objc/'
 X11='/std/(ui/)?x11/'
-METAL='/std/(env|fs)/|/std/(tls|x509)/|/std/time/(timestamp|offset_date_time)\.evg$'
+METAL='/std/(env|fs)/|/std/tls/(connect|handshaking)\.evg$|/std/x509/system_roots\.evg$'
 narrowest() {
 	local path=$1
 	while [ -d "$PWD/platforms/$path" ]; do
