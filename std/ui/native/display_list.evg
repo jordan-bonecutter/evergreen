@@ -4,6 +4,7 @@ use std::ui::fold::mask_of;
 use std::ui::native::command::Command;
 use std::ui::native::drawn_icon::DrawnIcon;
 use std::ui::native::drawn_picture::DrawnPicture;
+use std::ui::native::drawn_stroke::DrawnStroke;
 use std::ui::native::faces::Faces;
 use std::ui::native::fitted::Fitted;
 use std::ui::native::layout::Layout;
@@ -24,6 +25,7 @@ use std::ui::stop::Stop;
 type DisplayList = struct {
 	commands: Vec<Command>;
 	glyphs: Vec<GlyphAt>;
+	points: Vec<(f32, f32)>;
 	pictures: Vec<Picture>;
 	lives: Vec<Live>;
 	frames: Vec<Frames>;
@@ -68,6 +70,27 @@ fn paint<M: Clone>(
 					icon: symbol.get().icon,
 					rect: placed.content,
 					paint: symbol.get().paint,
+				})
+			);
+		}
+		Stroke(boxed) => {
+			let stroked = boxed.get();
+			let first = list.points.len;
+			for point in stroked.points.iter() {
+				list.points.push(*point);
+			}
+			list.commands.push(
+				Command::Stroke(DrawnStroke {
+					first: first,
+					count: list.points.len - first,
+					x: placed.content.x,
+					y: placed.content.y,
+					width: stroked.width,
+					cap: stroked.cap,
+					join: stroked.join,
+					dash: stroked.dash,
+					gap: stroked.gap,
+					paint: stroked.paint,
 				})
 			);
 		}
@@ -203,6 +226,7 @@ impl DisplayList {
 		Self {
 			commands: Vec<Command>::new(),
 			glyphs: Vec<GlyphAt>::new(),
+			points: Vec<(f32, f32)>::new(),
 			pictures: Vec<Picture>::new(),
 			lives: Vec<Live>::new(),
 			frames: Vec<Frames>::new(),
@@ -242,6 +266,7 @@ impl DisplayList {
 		reused: Option<usize>,
 	) {
 		self.commands.clear();
+		self.points.clear();
 		self.pictures.clear();
 		self.lives.clear();
 		self.frames.clear();

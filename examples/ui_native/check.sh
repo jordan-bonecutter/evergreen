@@ -7,7 +7,7 @@ compiler=${1:?usage: check.sh path/to/evergreen-compiler}
 root=$(cd "$here/../.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-for program in main bench damage atlas layers frame pictures masks node_masks feeds; do
+for program in main bench damage atlas layers frame pictures masks node_masks feeds strokes; do
 	(cd "$here" && "$compiler" "$program.evg" --root "$root" ${CHECK:+--check} -o "$work/$program")
 done
 cd "$here"
@@ -29,6 +29,8 @@ done
 "$work/masks" | cmp - "$here/masks.out"
 "$work/node_masks" | cmp - "$here/node_masks.out"
 "$work/feeds" | cmp - "$here/feeds.out"
+"$work/strokes" | cmp - "$here/strokes.out"
+"$work/strokes" png | cmp - "$here/strokes.png"
 "$work/frame" 3 > /dev/null
 "$compiler" main.evg --root "$root" --machine aarch64 --platform android/aarch64 ${CHECK:+--check} -o "$work/arm64"
 arm=$(command -v qemu-aarch64 || command -v qemu-aarch64-static || true)
