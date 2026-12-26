@@ -1,5 +1,5 @@
 (function () {
-  var KINDS = ["fn", "method", "prop", "lemma", "const", "type", "trait", "impl", "fact"];
+  var KINDS = ["fn", "method", "prop", "const", "type", "trait", "impl", "fact"];
   var root = document.currentScript.getAttribute("data-root") || "";
   function page(m) { return root + MODULES[m].split("::").join(".") + ".html"; }
   function score(name, q) {

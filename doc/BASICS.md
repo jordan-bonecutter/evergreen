@@ -1284,7 +1284,7 @@ fn main() -> Result<(), String> {
 ## Doc comments
 
 Evergreen has no comments. A declaration may carry doc lines: `///` lines
-directly above a type, `fn`, `const`, `trait`, `prop`, `lemma` or a member of
+directly above a type, `fn`, `const`, `trait`, `prop` or a member of
 an `impl` or `trait`, with no blank line between them and it.
 
 ```evg
