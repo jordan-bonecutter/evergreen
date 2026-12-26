@@ -1714,6 +1714,47 @@ impl Evaluator {
 		self.member(self.instance(dropping.unwrap().id(), id), name, at)
 	}
 
+	/// The scopes `type_member` searches for a member of `id`, in its order, without evaluating any member.
+	mut method& member_scopes(id: usize) -> Vec(usize) {
+		let found = Vec(usize)::new();
+		let info = *self.types.all.try_index(id).unwrap();
+		if info.scope == 0 {
+			return found;
+		}
+		if !info.abstract {
+			found.push(info.scope);
+		}
+		let narrow = self.narrowed(id);
+		while narrow != 0 && narrow != info.scope {
+			found.push(narrow);
+			narrow = self.scopes.all.try_index(narrow).unwrap().parent;
+		}
+		for i in 0..self.tree.count(info.traits) {
+			let claim = self.tree.item(info.traits, i);
+			if self.tree.nodes.try_index(claim).unwrap().kind != UNARY {
+				self.claimed_scope(&mut found, id, self.type_at(claim, info.scope));
+			}
+		}
+		for i in 0..self.tree.count(info.only) {
+			let fixed = self.tree.item(info.only, i);
+			let claim = self.pledged(fixed);
+			if claim != 0 && self.stands(fixed, id) {
+				self.claimed_scope(&mut found, id, self.type_at(claim, info.scope));
+			}
+		}
+		let dropping = self.member(self.prelude_scope(0), "Drop", 0);
+		if info.abstract && dropping.is_some() && dropping.unwrap().kind == Value::TYPE {
+			found.push(self.instance(dropping.unwrap().id(), id));
+		}
+		found
+	}
+
+	mut method& claimed_scope(found: &mut Vec(usize), id: usize, claimed: usize) {
+		if self.types.all.try_index(claimed).unwrap().kind == TypeInfo::TRAIT {
+			found.push(self.instance(claimed, id));
+		}
+	}
+
 	mut method& any(trait: usize, member: usize) -> usize {
 		let at = self.tree.declarations.try_index(member).unwrap().at;
 		let key = self.function(member, self.types.all.try_index(trait).unwrap().scope);

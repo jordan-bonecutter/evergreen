@@ -1,16 +1,24 @@
 use borrows::Borrows;
+use declaration::Declaration;
+use lexer::is_digit;
 use lexer::is_letter;
 use lowering::Lowering;
 use lsp::documents::Documents;
+use lsp::finder::doc_text;
 use lsp::scan::scan;
 use lsp::scan::word_position;
 use node::*;
+use slot::Slot;
 use spelled::spelled;
 use std::map::HashMap;
+use tree::Tree;
 use type_info::TypeInfo;
+use value::Value;
+
+const REACH = 1;
 
 type Notes = struct {
-	lowering: &Lowering;
+	lowering: &mut Lowering;
 	documents: &Documents;
 	lines: String;
 	seen: HashMap(str, bool);
@@ -47,6 +55,299 @@ impl Notes {
 				self.add("T\t{self.place(typed.at)}\t{self.lowering.show(typed.ty)}\n");
 			}
 		}
+	}
+
+	mut method& members() {
+		let queue = Vec(usize)::new();
+		let depth = HashMap(usize, usize)::new();
+		for i in 0..self.lowering.watch.typed.len {
+			let typed = *self.lowering.watch.typed.try_index(i).unwrap();
+			let bottom = self.bottom(typed.ty);
+			if self.watched(typed.at) && !depth.contains(&bottom) {
+				depth.insert(bottom, 0);
+				queue.push(bottom);
+			}
+		}
+		let next: usize = 0;
+		while next < queue.len {
+			let id = queue[next];
+			let near = *depth.get(&id).unwrap();
+			let reached = self.listed(id);
+			for i in 0..reached.len {
+				let bottom = self.bottom(reached[i]);
+				if near < REACH && !depth.contains(&bottom) {
+					depth.insert(bottom, near + 1);
+					queue.push(bottom);
+				}
+			}
+			next += 1;
+		}
+	}
+
+	method& bottom(ty: usize) -> usize {
+		let inner = ty;
+		while self.lowering.pointee(inner) != 0 {
+			inner = self.lowering.pointee(inner);
+		}
+		inner
+	}
+
+	mut method& listed(id: usize) -> Vec(usize) {
+		let reached = Vec(usize)::new();
+		let key = self.lowering.show(id);
+		let info = *self.lowering.evaluator.types.all.try_index(id).unwrap();
+		if info.kind == TypeInfo::STRUCT && !self.patterned(info) {
+			for i in 0..info.fields.count {
+				let field = *self.lowering.evaluator.types.fields
+					.try_index(info.fields.start + i)
+					.unwrap();
+				if !field.ideal && field.name.len != 0 && is_letter(field.name[0]) {
+					let shown = self.lowering.show(field.ty);
+					self.member(
+						key.as_str(),
+						"field\t{field.name}\t{shown}\t{field.name}: {shown}\t",
+					);
+					reached.push(field.ty);
+				}
+			}
+		}
+		let scopes = self.lowering.evaluator.member_scopes(id);
+		for i in 0..scopes.len {
+			self.scope_members(key.as_str(), scopes[i], &mut reached);
+		}
+		reached
+	}
+
+	mut method& scope_members(key: str, scope: usize, reached: &mut Vec(usize)) {
+		let held = *self.lowering.evaluator.scopes.all.try_index(scope).unwrap();
+		let list = self.lowering.evaluator.scopes.tables.try_index(held.table).unwrap().list;
+		for i in 0..self.lowering.evaluator.tree.count(list) {
+			let declaration = self.method(self.lowering.evaluator.tree.item(list, i));
+			let header = if declaration.is_some() {
+				self.header(declaration.unwrap().at)
+			} else {
+				Option(String)::None()
+			};
+			if header.is_some() {
+				let declared = declaration.unwrap();
+				let signature = self.instantiated(scope, key, header.unwrap().as_str());
+				let slot = *self.lowering.evaluator.scopes.slots.try_index(held.slots + i).unwrap();
+				let result = self.result_of(slot);
+				let shown = if result != 0 {
+					reached.push(result);
+					self.lowering.show(result)
+				} else {
+					returned(signature.as_str()).into_string()
+				};
+				self.member(
+					key,
+					"method\t{declared.name}\t{shown}\t{signature}\t{self.doc(declared.at)}",
+				);
+			}
+			let item = self.lowering.evaluator.tree.item(list, i);
+			let constant = self.computed(item);
+			if constant.is_some() {
+				let at = self.lowering.evaluator.tree.nodes.try_index(item).unwrap().at;
+				let written = self.header(at);
+				let slot = *self.lowering.evaluator.scopes.slots.try_index(held.slots + i).unwrap();
+				let result = self.result_of(slot);
+				if result != 0 {
+					reached.push(result);
+				}
+				let shown = if result != 0 { self.lowering.show(result) } else { String::new() };
+				if written.is_some() {
+					let name = constant.unwrap();
+					let signature = self.instantiated(scope, key, written.unwrap().as_str());
+					self.member(key, "method\t{name}\t{shown}\t{signature}\t{self.doc(at)}");
+				}
+			}
+		}
+	}
+
+	method& computed(item: usize) -> Option(str) {
+		let tree = &self.lowering.evaluator.tree;
+		let found = *tree.nodes.try_index(item).unwrap();
+		if found.kind != CONST
+			|| tree.nodes.try_index(Let::of(&found).value).unwrap().kind != CALL
+		{
+			return Option(str)::None();
+		}
+		Option(str)::Some(Let::of(&found).name)
+	}
+
+	method& patterned(info: TypeInfo) -> bool {
+		let tagged = false;
+		let carried = false;
+		for i in 0..info.fields.count {
+			let field = self.lowering.evaluator.types.field(info.fields, i);
+			tagged = tagged || field.name == "tag";
+			carried = carried || field.name == "payload";
+		}
+		tagged && carried
+	}
+
+	mut method& member(key: str, listed: String) {
+		self.add("M\t{key}\t{self.lines.len()}\t{listed}\n");
+	}
+
+	method& doc(at: usize) -> String {
+		let file = self.lowering.evaluator.sources.file_at(at);
+		let shown = String::new();
+		let text = doc_text(file.text, at - file.start);
+		for i in 0..text.len() {
+			shown.push(if text.as_str()[i] == '\n' { 0x1f } else { text.as_str()[i] });
+		}
+		shown
+	}
+
+	method& result_of(slot: Slot) -> usize {
+		if slot.state != Slot::DONE || slot.value.kind != Value::FUNCTION {
+			return 0;
+		}
+		let signature = self.lowering.evaluator.functions
+			.try_index(slot.value.id())
+			.unwrap().signature;
+		if signature.is_some() { signature.unwrap().result } else { 0 }
+	}
+
+	method& method(item: usize) -> Option(Declaration) {
+		let tree = &self.lowering.evaluator.tree;
+		let found = *tree.nodes.try_index(item).unwrap();
+		if found.kind != FUNCTION {
+			return Option(Declaration)::None();
+		}
+		let declaration = Function::of(&found).declaration;
+		let declared = *tree.declarations.try_index(declaration).unwrap();
+		let body = *tree.nodes.try_index(declared.body).unwrap();
+		if declared.generic && body.kind == BLOCK && Block::of(&body).tail != NONE {
+			let inner = *tree.nodes.try_index(Block::of(&body).tail).unwrap();
+			if inner.kind != FUNCTION {
+				return Option(Declaration)::None();
+			}
+			declaration = Function::of(&inner).declaration;
+			declared = *tree.declarations.try_index(declaration).unwrap();
+		}
+		if declared.variant != Tree::EMPTY
+			|| tree.count(declared.parameters) == 0
+			|| self.lowering.evaluator.binding(declared.parameters, 0).name != "self"
+		{
+			return Option(Declaration)::None();
+		}
+		Option(Declaration)::Some(declared)
+	}
+
+	method& header(at: usize) -> Option(String) {
+		let file = self.lowering.evaluator.sources.file_at(at);
+		let text = file.text;
+		let shown = String::new();
+		let i = at - file.start;
+		while text.try_after(i).or("").starts_with("#[") {
+			while i < text.len && text[i] != ']' {
+				i += 1;
+			}
+			i += 1;
+			while i < text.len && (text[i] == ' ' || text[i] == '\n' || text[i] == '\t') {
+				i += 1;
+			}
+		}
+		let rest = text.try_after(i).or("");
+		if !rest.starts_with("fn ")
+			&& !rest.starts_with("method")
+			&& !rest.starts_with("mut method")
+			&& !rest.starts_with("ideal ")
+			&& !rest.starts_with("const ")
+		{
+			return Option(String)::None();
+		}
+		let assigned = rest.starts_with("const ");
+		let depth: usize = 0;
+		let space = false;
+		let comma = false;
+		while i < text.len {
+			let byte = text[i];
+			let lone = !assigned && byte == '=' && is_space(text, i + 1) && is_space(text, i - 1);
+			if depth == 0
+				&& (byte == '{'
+					|| byte == ';'
+					|| lone
+					|| starts_word(text, i, "where")
+					|| starts_word(text, i, "ensures")
+					|| starts_word(text, i, "by"))
+			{
+				break;
+			}
+			if byte == '(' || byte == '[' {
+				depth += 1;
+			} else if (byte == ')' || byte == ']') && depth > 0 {
+				depth -= 1;
+			}
+			let closing = byte == ')' || byte == ']';
+			if byte == ' ' || byte == '\n' || byte == '\t' {
+				space = true;
+			} else if byte == ',' {
+				comma = true;
+			} else {
+				let opened = shown.len() != 0
+					&& (shown.as_str()[shown.len() - 1] == '('
+						|| shown.as_str()[shown.len() - 1] == '[');
+				if comma && !closing {
+					shown.push(',');
+				}
+				if (space || comma) && shown.len() != 0 && !closing && !opened {
+					shown.push(' ');
+				}
+				space = false;
+				comma = false;
+				shown.push(byte);
+			}
+			i += 1;
+		}
+		Option(String)::Some(shown)
+	}
+
+	method& instantiated(scope: usize, key: str, header: str) -> String {
+		let shown = String::new();
+		let i: usize = 0;
+		while i < header.len {
+			if !is_letter(header[i])
+				|| (i > 0 && (is_letter(header[i - 1]) || is_digit(header[i - 1])))
+			{
+				shown.push(header[i]);
+				i += 1;
+				continue;
+			}
+			let end = i;
+			while end < header.len && (is_letter(header[end]) || is_digit(header[end])) {
+				end += 1;
+			}
+			let word = header.try_slice(i, end).unwrap();
+			if word == "Self" {
+				shown.push_str(key);
+			} else {
+				shown.push_str(self.bound(scope, word).as_str());
+			}
+			i = end;
+		}
+		shown
+	}
+
+	method& bound(scope: usize, word: str) -> String {
+		let scopes = &self.lowering.evaluator.scopes;
+		let inner = scope;
+		while inner != 0 {
+			let local = scopes.local(inner, word);
+			if local != 0 {
+				let value = scopes.locals.try_index(local).unwrap().value;
+				if value.kind == Value::TYPE {
+					return self.lowering.show(value.id());
+				}
+				let shown = String::new();
+				self.lowering.evaluator.show(value, &mut shown);
+				return shown;
+			}
+			inner = scopes.all.try_index(inner).unwrap().parent;
+		}
+		word.into_string()
 	}
 
 	mut method& calls() {
@@ -221,4 +522,19 @@ impl Notes {
 		}
 		shown
 	}
+}
+
+fn starts_word(text: str, at: usize, word: str) -> bool {
+	(at == 0 || !is_letter(text[at - 1]))
+		&& text.try_after(at).unwrap().starts_with(word)
+		&& (at + word.len >= text.len || !is_letter(text[at + word.len]))
+}
+
+fn returned(signature: str) -> str {
+	let arrow = signature.find_str(") -> ");
+	if arrow.is_none() { "()" } else { signature.try_after(arrow.unwrap() + 5).unwrap() }
+}
+
+fn is_space(text: str, at: usize) -> bool {
+	at < text.len && (text[at] == ' ' || text[at] == '\n' || text[at] == '\t')
 }
