@@ -1615,8 +1615,7 @@ platform file other platforms do not have: `std::net` uses
 of a value of 1 byte, or of 2, 4 or 8 where `machine::has::WORD_FILL`; its `where` is
 that size and room for the items, and `*value` refuses a type that is not `Copy`; so
 `Vec::filled` of such a type is one instruction),
-`Global::keep` (a `Leaked<u8>` kept for good as a `StaticStr`: `doc/ALLOCATORS.md`, "Leaking"), and the system views on Linux: `mapped_memory::map_readable` (a
-shared mapping as a `str`), `net::local::receive_message` (`recvmsg` with one
+`Global::keep` (a `Leaked<u8>` kept for good as a `StaticStr`: `doc/ALLOCATORS.md`, "Leaking"), and the system views on Linux: `net::local::receive_message` (`recvmsg` with one
 buffer and room for passed descriptors), `net::local::send_message` (`sendmsg` of
 one buffer and those descriptors) and `SharedMemory::new` and its `drop` (a sealed
 memfd mapped as `len` zero bytes, and `munmap`), and `std::jni`, whose 49 are the JNI calls themselves. The rest of `std` is checked. What the system promises is stated in `platforms/`, not in
