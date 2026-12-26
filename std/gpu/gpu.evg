@@ -1,0 +1,127 @@
+use std::gpu::command::Command;
+use std::gpu::kernel::Kernel;
+use std::gpu::kernel::INDEX_KERNEL;
+use std::gpu::outcome::Outcome;
+use std::gpu::paint::Paint;
+use std::gpu::region::Region;
+use std::gpu::target::Target;
+use std::gpu::transfer::Transfer;
+use std::gpu::work::Work;
+
+type Gpu = struct {
+	fences: Vec<u64>;
+};
+
+impl Gpu {
+	fn software() -> Gpu {
+		Gpu { fences: Vec<u64>::new() }
+	}
+
+	mut method& fence() -> usize {
+		self.fences.push(0);
+		self.fences.len - 1
+	}
+
+	method& fence_value(fence: usize) -> u64 {
+		let found = self.fences.try_index(fence);
+		if found is None {
+			return 0;
+		}
+		*found.unwrap()
+	}
+}
+
+fn size_of(regions: &Vec<Region>, at: usize) -> usize {
+	let found = regions.try_index(at);
+	if found is None {
+		return 0;
+	}
+	found.unwrap().size()
+}
+
+fn submit(
+	gpu: &mut Gpu,
+	queue: usize,
+	regions: Vec<Region>,
+	kernels: &Vec<Kernel>,
+	commands: &Vec<Command>,
+) -> Outcome {
+	let completed = queue == 0;
+	for step in 0..commands.len {
+		if completed {
+			let command = commands.try_index(step);
+			if command is Some {
+				completed = run(gpu, &mut regions, kernels, command.unwrap());
+			}
+		}
+	}
+	Outcome { regions: regions, completed: completed }
+}
+
+fn run(gpu: &mut Gpu, regions: &mut Vec<Region>, kernels: &Vec<Kernel>, command: &Command) -> bool {
+	match *command {
+		Copy(carry) => copied(regions, carry),
+		Fill(paint) => filled(regions, paint),
+		Dispatch(work) => worked(regions, kernels, work),
+		Barrier => true,
+		Signal(target) => signaled(gpu, target),
+		Wait(target) => gpu.fence_value(target.fence) >= target.value,
+	}
+}
+
+fn signaled(gpu: &mut Gpu, target: Target) -> bool {
+	let found = gpu.fences.try_index(target.fence);
+	if found is None {
+		return false;
+	}
+	*found.unwrap() = target.value;
+	true
+}
+
+fn copied(regions: &mut Vec<Region>, carry: Transfer) -> bool {
+	if carry.from == carry.to {
+		return false;
+	}
+	if carry.from_at + carry.bytes > size_of(regions, carry.from) {
+		return false;
+	}
+	if carry.to_at + carry.bytes > size_of(regions, carry.to) {
+		return false;
+	}
+	for i in 0..carry.bytes {
+		let value = regions.try_index(carry.from).unwrap().byte(carry.from_at + i);
+		regions.try_index(carry.to).unwrap().put_byte(carry.to_at + i, value);
+	}
+	true
+}
+
+fn filled(regions: &mut Vec<Region>, paint: Paint) -> bool {
+	if (paint.at + paint.words) * 4 > size_of(regions, paint.to) {
+		return false;
+	}
+	if paint.words == 0 {
+		return true;
+	}
+	for i in 0..paint.words {
+		regions.try_index(paint.to).unwrap().put_word(paint.at + i, paint.value);
+	}
+	true
+}
+
+fn worked(regions: &mut Vec<Region>, kernels: &Vec<Kernel>, work: Work) -> bool {
+	let kind = kernels.try_index(work.kernel);
+	if kind is None {
+		return false;
+	}
+	if kind.unwrap().machine != 0 || kind.unwrap().entry != INDEX_KERNEL {
+		return false;
+	}
+	let count = work.width * work.height * work.depth;
+	if (work.at + count) * 4 > size_of(regions, work.target) {
+		return false;
+	}
+	for index in 0..count {
+		regions.try_index(work.target).unwrap().put_word(work.at + index, index.into_u32_trunc());
+	}
+	true
+}

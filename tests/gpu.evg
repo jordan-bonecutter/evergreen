@@ -1,0 +1,39 @@
+use std::gpu::command::Command;
+use std::gpu::gpu::Gpu;
+use std::gpu::gpu::submit;
+use std::gpu::kernel::Kernel;
+use std::gpu::paint::Paint;
+use std::gpu::region::Region;
+use std::gpu::target::Target;
+use std::gpu::transfer::Transfer;
+use std::gpu::work::Work;
+
+fn main() {
+	let gpu = Gpu::software();
+	let done = gpu.fence();
+	let regions = Vec<Region>::new();
+	regions.push(Region::new(1).expect("no region"));
+	regions.push(Region::new(1).expect("no region"));
+	let kernels = Vec<Kernel>::new();
+	kernels.push(Kernel::index_filler());
+	let commands = Vec<Command>::new();
+	commands.push(Command::Fill(Paint { to: 0, at: 0, words: 1024, value: 0x11223344 }));
+	commands.push(Command::Copy(Transfer { from: 0, from_at: 0, to: 1, to_at: 512, bytes: 64 }));
+	commands.push(
+		Command::Dispatch(Work { kernel: 0, width: 8, height: 4, depth: 2, target: 1, at: 0 })
+	);
+	commands.push(Command::Barrier());
+	commands.push(Command::Signal(Target { fence: done, value: 7 }));
+	commands.push(Command::Wait(Target { fence: done, value: 7 }));
+	let outcome = submit(&mut gpu, 0, regions, &kernels, &commands);
+	print("completed {outcome.completed}\n");
+	let back = outcome.regions;
+	print("filled {back.try_index(0).unwrap().word(0)} {back.try_index(0).unwrap().word(1023)}\n");
+	print("copied {back.try_index(1).unwrap().word(128)}\n");
+	print("indexed {back.try_index(1).unwrap().word(0)} {back.try_index(1).unwrap().word(63)}\n");
+	print("fence {gpu.fence_value(done)}\n");
+	let bad = Vec<Command>::new();
+	bad.push(Command::Wait(Target { fence: done, value: 9 }));
+	let refused = submit(&mut gpu, 0, back, &kernels, &bad);
+	print("waited too far {refused.completed}\n");
+}
