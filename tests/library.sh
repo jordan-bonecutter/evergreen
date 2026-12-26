@@ -2,6 +2,7 @@
 set -e
 set -o pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
+source tests/cache.sh
 EVG=${EVG:-build/stage2}
 WIDE='/std/jpeg/(colour32|packing|ycc32)\.evg$'
 JNI='/std/jni/(arguments|arrival|attachment|doors|env|field|frame|global|local|method|returned|value|vm)\.evg$'
@@ -20,13 +21,20 @@ narrowest() {
 		path=${path%/*}
 	done | awk -F/ '!seen[$NF]++'
 }
+verified() {
+	local machine=$1 platform=$2
+	shift 2
+	printf '%s\n' "$@" | xargs "$EVG" --library --root "$PWD" --machine "$machine" --platform "$platform"
+}
 library() {
-	{
+	local files
+	files=$({
 		find "$PWD/core" "$PWD/std" -name '*.evg'
 		narrowest "$2"
 		find "$PWD/machines/${1%%/*}" -maxdepth 1 -name '*.evg'
 		find "$PWD/machines/$1" -maxdepth 1 -name '*.evg'
-	} | sort -u | grep -Ev "$3" | xargs "$EVG" --library --root "$PWD" --machine "$1" --platform "$2"
+	} | sort -u | grep -Ev "$3")
+	cached "library/$1 on $2" -- verified "$1" "$2" $files
 }
 library x86_64 x86_64-linux "$WEB|$JNI|$WIDE|$OBJC"
 library x86_64/v3 x86_64-linux "$WEB|$JNI|$OBJC"
@@ -39,23 +47,24 @@ library x86_64 x86_64-pc/uefi "$X11|$WEB|$JNI|$LINUX|$WIDE|$METAL|$OBJC"
 library wasm32 wasm32-wasi "$X11|$WEB|$JNI|$LINUX|$WIDE|$STATIC|$OBJC"
 library wasm32 wasm32-web "$X11|/std/(env|fs)\.evg$|/std/x509/system_roots\.evg$|/std/ui/(android|ios|wayland)/|$JNI|$LINUX|$WIDE|$STATIC|$OBJC"
 library aarch64/shared ios/aarch64 "$X11|$WEB|$JNI|$LINUX|$WIDE|$STATIC"
-"$EVG" --library --root "$PWD" --machine x86_64 --platform x86_64-linux tests/library/option_reference.evg
-root=build/untyped
-rm -rf "$root"
-mkdir -p "$root"
-cp -r core std machines platforms "$root"
-sed -i 's/^\tlet filled: usize = 0;/\tlet filled = 0;/' "$root/std/random.evg"
-wanted="$root/std/random.evg:4:15: this number needs a type, as in \`let x: u64 = 1;\`, needed by \`fill_random\` called at tests/library/untyped.evg:5:13"
-if [ "$("$EVG" --root "$root" tests/library/untyped.evg -o build/untyped/out 2>&1)" != "$wanted" ]; then
-	echo "FAIL library/untyped: a number without a type in the library is not reported where it stands"
-	exit 1
-fi
-cp tests/library/std/spill.evg "$root/std/spill.evg"
-"$EVG" --root "$root" tests/library/spilled_numbers.evg --check -o build/untyped/numbers
-[ "$(build/untyped/numbers)" = 2 ]
-wanted="tests/library/spilled_writers.evg:6:17: \`same\` moves values of \`T\` in a way a \`&mut\` cannot be, and here \`T\` is \`&mut usize\`: at $root/std/spill.evg:4:12 two references passed to this call reach \`items\`, and one of them can write to it"
-if [ "$("$EVG" --root "$root" tests/library/spilled_writers.evg -o build/untyped/out 2>&1)" != "$wanted" ]; then
-	echo "FAIL library/spilled_writers: a type only the library asks for is not borrow-checked"
-	exit 1
-fi
+cached library/option_reference -- "$EVG" --library --root "$PWD" --machine x86_64 --platform x86_64-linux tests/library/option_reference.evg
+untyped() {
+	root=build/untyped
+	rm -rf "$root" && mkdir -p "$root" && cp -r core std machines platforms "$root" || return 1
+	sed -i 's/^\tlet filled: usize = 0;/\tlet filled = 0;/' "$root/std/random.evg" || return 1
+	wanted="$root/std/random.evg:4:15: this number needs a type, as in \`let x: u64 = 1;\`, needed by \`fill_random\` called at tests/library/untyped.evg:5:13"
+	if [ "$("$EVG" --root "$root" tests/library/untyped.evg -o build/untyped/out 2>&1)" != "$wanted" ]; then
+		echo "FAIL library/untyped: a number without a type in the library is not reported where it stands"
+		return 1
+	fi
+	cp tests/library/std/spill.evg "$root/std/spill.evg" || return 1
+	"$EVG" --root "$root" tests/library/spilled_numbers.evg --check -o build/untyped/numbers || return 1
+	[ "$(build/untyped/numbers)" = 2 ] || return 1
+	wanted="tests/library/spilled_writers.evg:6:17: \`same\` moves values of \`T\` in a way a \`&mut\` cannot be, and here \`T\` is \`&mut usize\`: at $root/std/spill.evg:4:12 two references passed to this call reach \`items\`, and one of them can write to it"
+	if [ "$("$EVG" --root "$root" tests/library/spilled_writers.evg -o build/untyped/out 2>&1)" != "$wanted" ]; then
+		echo "FAIL library/spilled_writers: a type only the library asks for is not borrow-checked"
+		return 1
+	fi
+}
+cached library/untyped "glob core/**" "glob std/**" "glob machines/**" "glob platforms/**" "glob tests/library/**" -- untyped
 echo "the library is verified"

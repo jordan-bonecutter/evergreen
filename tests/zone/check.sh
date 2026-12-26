@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# inputs: tests/zone/** /usr/share/zoneinfo/** /etc/localtime platforms/wasm32-web/*.mjs tool:node tool:qemu-aarch64 tool:qemu-aarch64-static
 set -eu
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 compiler=${1:?usage: check.sh path/to/evergreen-compiler}

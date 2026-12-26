@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# inputs: examples/async_http/** tool:python3
 set -eu
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 compiler=${1:?usage: check.sh path/to/evergreen-compiler}

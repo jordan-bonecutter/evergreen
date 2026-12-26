@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# inputs: examples/html/** platforms/wasm32-web/*.mjs tool:node examples/ui_native/*.ttf
 set -eu
 set -o pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
