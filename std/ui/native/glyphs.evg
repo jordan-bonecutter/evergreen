@@ -7,15 +7,22 @@ use std::ui::native::atlas::Atlas;
 use std::ui::native::face_size::FaceSize;
 use std::ui::native::glyph_key::GlyphKey;
 use std::ui::native::icon_key::IconKey;
+use std::ui::native::drawn_path::DrawnPath;
 use std::ui::native::lookup::Lookup;
+use std::ui::native::path_tile::PathTile;
+use std::ui::native::inker::Inker;
 use std::ui::native::tile_key::TileKey;
 use std::ui::native::tile::Tile;
 use std::ui::native::vector::draw;
+use std::ui::segment::Segment;
 
 type Glyphs = struct {
 	atlas: Atlas;
 	tiles: HashMap(TileKey, Option<Tile>);
 	icons: HashMap(IconKey, Option<Tile>);
+	paths: HashMap(u64, PathTile);
+	shapes: Vec<f32>;
+	inker: Inker;
 	rasterizer: Rasterizer;
 	nonzero: Nonzero;
 };
@@ -26,6 +33,9 @@ impl Glyphs {
 			atlas: Atlas::new(size),
 			tiles: HashMap(TileKey, Option<Tile>)::new(),
 			icons: HashMap(IconKey, Option<Tile>)::new(),
+			paths: HashMap(u64, PathTile)::new(),
+			shapes: Vec<f32>::new(),
+			inker: Inker::new(),
 			rasterizer: Rasterizer::new(),
 			nonzero: Nonzero::new(),
 		}
@@ -39,6 +49,7 @@ impl Glyphs {
 		self.atlas = Atlas::new(size);
 		self.tiles = HashMap(TileKey, Option<Tile>)::new();
 		self.icons = HashMap(IconKey, Option<Tile>)::new();
+		self.forget_paths();
 		true
 	}
 
@@ -46,6 +57,20 @@ impl Glyphs {
 		self.atlas.clear();
 		self.tiles = HashMap(TileKey, Option<Tile>)::new();
 		self.icons = HashMap(IconKey, Option<Tile>)::new();
+		self.forget_paths();
+	}
+
+	mut method& forget_paths() {
+		self.paths = HashMap(u64, PathTile)::new();
+		self.shapes.clear();
+	}
+
+	mut method& evict_paths() -> bool {
+		if !self.atlas.evict_paths() {
+			return false;
+		}
+		self.forget_paths();
+		true
 	}
 
 	mut method& find(font: &Font, sized: FaceSize, glyph: u16, scale: f32) -> Lookup {
@@ -100,6 +125,44 @@ impl Glyphs {
 		self.atlas.copy_nonzero(&self.nonzero, x, y);
 		let tile = Tile { x: x, y: y, width: width, height: height, left: 0, top: 0 };
 		self.icons.insert(key, Option::Some(tile));
+		Lookup::Drawn(tile)
+	}
+
+	mut method& find_path(
+		segments: &Vec<Segment>,
+		drawn: &DrawnPath,
+		scale: f32,
+		most: usize,
+	) -> Lookup {
+		let key = self.inker.prepare(segments, drawn, scale);
+		if key is None {
+			return Lookup::Blank();
+		}
+		let known = self.paths.get(&(key as Some));
+		if known is Some && self.inker.matches(&self.shapes, (known as Some).from) {
+			return Lookup::Drawn((known as Some).tile);
+		}
+		let below = self.atlas.bottom + GUTTER;
+		let tallest = if most > below { most - below } else { 0 };
+		let widest = if most > GUTTER { most - GUTTER } else { 0 };
+		let corner = self.inker.draw(&mut self.nonzero, widest, tallest);
+		if corner is None {
+			return Lookup::Blank();
+		}
+		let (left, top) = corner as Some;
+		let width = self.nonzero.width;
+		let height = self.nonzero.height;
+		let spot = self.atlas.place_path(width, height);
+		if spot is None {
+			return Lookup::Full();
+		}
+		let (x, y) = spot as Some;
+		self.atlas.copy_nonzero(&self.nonzero, x, y);
+		let tile = Tile { x: x, y: y, width: width, height: height, left: left, top: top };
+		self.paths.insert(key as Some, PathTile { tile: tile, from: self.shapes.len });
+		for value in self.inker.shape.iter() {
+			self.shapes.push(*value);
+		}
 		Lookup::Drawn(tile)
 	}
 }

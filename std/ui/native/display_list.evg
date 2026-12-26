@@ -3,6 +3,7 @@ use std::ui::fold::bottom;
 use std::ui::fold::mask_of;
 use std::ui::native::command::Command;
 use std::ui::native::drawn_icon::DrawnIcon;
+use std::ui::native::drawn_path::DrawnPath;
 use std::ui::native::drawn_picture::DrawnPicture;
 use std::ui::native::faces::Faces;
 use std::ui::native::fitted::Fitted;
@@ -19,11 +20,13 @@ use std::ui::live::Live;
 use std::ui::node::Node;
 use std::ui::paint::Paint;
 use std::ui::picture::Picture;
+use std::ui::segment::Segment;
 use std::ui::stop::Stop;
 
 type DisplayList = struct {
 	commands: Vec<Command>;
 	glyphs: Vec<GlyphAt>;
+	segments: Vec<Segment>;
 	pictures: Vec<Picture>;
 	lives: Vec<Live>;
 	frames: Vec<Frames>;
@@ -68,6 +71,23 @@ fn paint<M: Clone>(
 					icon: symbol.get().icon,
 					rect: placed.content,
 					paint: symbol.get().paint,
+				})
+			);
+		}
+		Path(boxed) => {
+			let inked = boxed.get();
+			let first = list.segments.len;
+			for segment in inked.path.segments.iter() {
+				list.segments.push(*segment);
+			}
+			list.commands.push(
+				Command::Path(DrawnPath {
+					first: first,
+					count: list.segments.len - first,
+					x: placed.content.x,
+					y: placed.content.y,
+					ink: inked.ink,
+					paint: inked.paint,
 				})
 			);
 		}
@@ -203,6 +223,7 @@ impl DisplayList {
 		Self {
 			commands: Vec<Command>::new(),
 			glyphs: Vec<GlyphAt>::new(),
+			segments: Vec<Segment>::new(),
 			pictures: Vec<Picture>::new(),
 			lives: Vec<Live>::new(),
 			frames: Vec<Frames>::new(),
@@ -242,6 +263,7 @@ impl DisplayList {
 		reused: Option<usize>,
 	) {
 		self.commands.clear();
+		self.segments.clear();
 		self.pictures.clear();
 		self.lives.clear();
 		self.frames.clear();

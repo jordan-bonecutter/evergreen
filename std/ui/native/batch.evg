@@ -6,6 +6,7 @@ use std::ui::native::display_list::DisplayList;
 use std::ui::native::draw::Draw;
 use std::ui::native::drawn_icon::DrawnIcon;
 use std::ui::native::drawn_picture::DrawnPicture;
+use std::ui::native::drawn_path::DrawnPath;
 use std::ui::native::faces::Faces;
 use std::ui::native::glyphs::Glyphs;
 use std::ui::native::lookup::Lookup;
@@ -38,6 +39,7 @@ type Batch = struct {
 	sets: Vec<usize>;
 	set: Masks;
 	scale: f32;
+	most: usize;
 	layers: Vec<Rect>;
 	layering: Vec<Option<usize>>;
 	floors: Vec<usize>;
@@ -75,6 +77,7 @@ impl Batch {
 			sets: Vec<usize>::new(),
 			set: Masks::NONE,
 			scale: 1.0,
+			most: 0,
 			layers: Vec<Rect>::new(),
 			layering: Vec<Option<usize>>::new(),
 			floors: Vec<usize>::new(),
@@ -111,13 +114,49 @@ impl Batch {
 		scale: f32,
 		most: usize,
 	) -> bool {
+		self.most = most;
+		self.scale = scale;
 		if self.fill(list, faces, glyphs, area, inked, scale) {
 			return true;
 		}
+		if glyphs.evict_paths()
+			&& self.prime(list, faces, glyphs)
+			&& self.fill(list, faces, glyphs, area, inked, scale)
+		{
+			return true;
+		}
 		glyphs.clear();
-		while !self.fill(list, faces, glyphs, area, inked, scale) {
+		while !(self.prime(list, faces, glyphs)
+			&& self.fill(list, faces, glyphs, area, inked, scale))
+		{
 			if !glyphs.grow(most) {
 				return false;
+			}
+		}
+		true
+	}
+
+	mut method& prime(list: &DisplayList, faces: &mut Faces, glyphs: &mut Glyphs) -> bool {
+		for command in list.commands.iter() {
+			match *command {
+				Text(run) => {
+					let font = faces.sized(run.sized);
+					for at in run.first..run.first + run.count {
+						let glyph = *list.glyphs.try_index(at).or_panic();
+						if glyphs.find(font, run.sized, glyph.glyph, self.scale) is Full {
+							return false;
+						}
+					}
+				}
+				Icon(drawn) => {
+					let rect = drawn.rect.scaled(self.scale);
+					if Corners::of(drawn.paint) is Some
+						&& glyphs.find_icon(&drawn.icon, rect.width.min(rect.height)) is Full
+					{
+						return false;
+					}
+				}
+				_ => {}
 			}
 		}
 		true
@@ -168,6 +207,9 @@ impl Batch {
 				}
 				Icon(drawn) => {
 					fitted = self.icon(drawn, glyphs) && fitted;
+				}
+				Path(drawn) => {
+					fitted = self.path(drawn, list, glyphs) && fitted;
 				}
 				Picture(drawn) => {
 					self.picture(Texture::Picture(drawn.index), drawn);
@@ -329,6 +371,31 @@ impl Batch {
 					Rect {
 						x: floor(rect.x + 0.5),
 						y: floor(rect.y + 0.5),
+						width: tile.width.into_f32(),
+						height: tile.height.into_f32(),
+					},
+					glyphs.atlas.size,
+					corners as Some,
+				);
+				true
+			}
+		}
+	}
+
+	mut method& path(drawn: DrawnPath, list: &DisplayList, glyphs: &mut Glyphs) -> bool {
+		let corners = Corners::of(drawn.paint);
+		if corners is None {
+			return true;
+		}
+		match glyphs.find_path(&list.segments, &drawn, self.scale, self.most) {
+			Blank => { true }
+			Full => { false }
+			Drawn(tile) => {
+				self.tile(
+					tile,
+					Rect {
+						x: floor(drawn.x * self.scale + 0.5) + tile.left.into_f32(),
+						y: floor(drawn.y * self.scale + 0.5) + tile.top.into_f32(),
 						width: tile.width.into_f32(),
 						height: tile.height.into_f32(),
 					},

@@ -1,12 +1,11 @@
-use std::font::cubic::cubic;
 use std::font::nonzero::Nonzero;
-use std::trig::atan2;
 use std::trig::cos;
 use std::trig::TAU;
 use std::trig::sin;
 use std::ui::icon::Icon;
+use std::ui::native::flat::Flat;
+use std::ui::path::Path;
 
-const PIECES: usize = 12;
 const DISC_SEGMENTS: usize = 16;
 
 type Scanner = struct {
@@ -115,26 +114,14 @@ impl Scanner {
 	}
 }
 
-type Tracer = struct {
-	scale: f32;
-	shift_x: f32;
-	shift_y: f32;
-	half: f32;
-	x: f32;
-	y: f32;
-	start_x: f32;
-	start_y: f32;
-	points: Vec<(f32, f32)>;
-};
-
-fn polygon(nonzero: &mut Nonzero, points: &Vec<(f32, f32)>) {
-	if points.len < 3 {
+fn polygon(nonzero: &mut Nonzero, points: &Vec<(f32, f32)>, from: usize, to: usize) {
+	if to - from < 3 {
 		return;
 	}
-	for at in 0..points.len {
-		let from = points[at];
-		let to = points[(at + 1) % points.len];
-		nonzero.edge(from.0, from.1, to.0, to.1);
+	for at in from..to {
+		let from_point = *points.try_index(at).or_panic();
+		let to_point = *points.try_index(if at + 1 == to { from } else { at + 1 }).or_panic();
+		nonzero.edge(from_point.0, from_point.1, to_point.0, to_point.1);
 	}
 }
 
@@ -146,7 +133,7 @@ fn disc(nonzero: &mut Nonzero, x: f32, y: f32, radius: f32) {
 		ring.push((x + radius * cos(angle).into_f32(), y + radius * sin(angle).into_f32()));
 	}
 	nonzero.shape();
-	polygon(nonzero, &ring);
+	polygon(nonzero, &ring, 0, count);
 }
 
 fn band(nonzero: &mut Nonzero, a: (f32, f32), b: (f32, f32), half: f32) {
@@ -164,209 +151,122 @@ fn band(nonzero: &mut Nonzero, a: (f32, f32), b: (f32, f32), half: f32) {
 	quad.push((b.0 - nx, b.1 - ny));
 	quad.push((a.0 - nx, a.1 - ny));
 	nonzero.shape();
-	polygon(nonzero, &quad);
+	polygon(nonzero, &quad, 0, 4);
 }
 
-impl Tracer {
-	fn new(scale: f32, shift_x: f32, shift_y: f32, half: f32) -> Self {
-		Self {
-			scale: scale,
-			shift_x: shift_x,
-			shift_y: shift_y,
-			half: half,
-			x: 0.0,
-			y: 0.0,
-			start_x: 0.0,
-			start_y: 0.0,
-			points: Vec::new(),
-		}
-	}
-
-	mut method& to(x: f32, y: f32) {
-		self.points.push(((x + self.shift_x) * self.scale, (y + self.shift_y) * self.scale));
-		self.x = x;
-		self.y = y;
-	}
-
-	mut method& finish(nonzero: &mut Nonzero, closed: bool) {
-		if self.half == 0.0 {
-			polygon(nonzero, &self.points);
-		} else if self.points.len > 1 {
-			for at in 0..self.points.len {
-				let point = self.points[at];
-				disc(nonzero, point.0, point.1, self.half);
-				if at + 1 < self.points.len {
-					band(nonzero, point, self.points[at + 1], self.half);
+fn trace(flat: &Flat, half: f32, nonzero: &mut Nonzero) {
+	let from: usize = 0;
+	for subpath in flat.subpaths.iter() {
+		let (to, closed) = *subpath;
+		if half == 0.0 {
+			polygon(nonzero, &flat.points, from, to);
+		} else if to - from > 1 {
+			for at in from..to {
+				let point = *flat.points.try_index(at).or_panic();
+				disc(nonzero, point.0, point.1, half);
+				if at + 1 < to {
+					band(nonzero, point, *flat.points.try_index(at + 1).or_panic(), half);
 				}
 			}
 			if closed {
-				band(nonzero, *self.points.last(), self.points[0], self.half);
+				band(
+					nonzero,
+					*flat.points.try_index(to - 1).or_panic(),
+					*flat.points.try_index(from).or_panic(),
+					half,
+				);
 			}
 		}
-		self.points.clear();
+		from = to;
 	}
+}
 
-	mut method& cubic(x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
-		let x0 = self.x;
-		let y0 = self.y;
-		let count: usize = PIECES;
-		for step in 1..count + 1 {
-			let t = step.into_f32() / count.into_f32();
-			self.to(cubic(t, x0, x1, x2, x), cubic(t, y0, y1, y2, y));
+fn parse(text: str) -> Path {
+	let path = Path::new();
+	let scanner = Scanner { text: text, at: 0 };
+	let command: u8 = 77;
+	let previous: u8 = 77;
+	let x: f32 = 0.0;
+	let y: f32 = 0.0;
+	let start_x: f32 = 0.0;
+	let start_y: f32 = 0.0;
+	let control_x: f32 = 0.0;
+	let control_y: f32 = 0.0;
+	while scanner.at < scanner.text.len {
+		let next = scanner.command();
+		if next is Some {
+			command = next as Some;
+		} else if !scanner.more() {
+			scanner.at += 1;
+			continue;
+		}
+		let relative = command >= 97;
+		let base_x = if relative { x } else { 0.0 };
+		let base_y = if relative { y } else { 0.0 };
+		let upper = if relative { command - 32 } else { command };
+		let smooth = (upper == 83 && (previous == 67 || previous == 83))
+			|| (upper == 84 && (previous == 81 || previous == 84));
+		let mirror_x = if smooth { 2.0 * x - control_x } else { x };
+		let mirror_y = if smooth { 2.0 * y - control_y } else { y };
+		previous = upper;
+		if upper == 90 {
+			path = path.close();
+			x = start_x;
+			y = start_y;
+			continue;
+		}
+		if !scanner.more() {
+			continue;
+		}
+		if upper == 77 {
+			let to_x = base_x + scanner.number();
+			let to_y = base_y + scanner.number();
+			path = path.move_to(to_x, to_y);
+			start_x = to_x;
+			start_y = to_y;
+			x = to_x;
+			y = to_y;
+			command = if relative { 108 } else { 76 };
+		} else if upper == 76 || upper == 72 || upper == 86 {
+			let to_x = if upper == 86 { x } else { base_x + scanner.number() };
+			let to_y = if upper == 72 { y } else { base_y + scanner.number() };
+			path = path.line_to(to_x, to_y);
+			x = to_x;
+			y = to_y;
+		} else if upper == 67 || upper == 83 {
+			let x1 = if upper == 67 { base_x + scanner.number() } else { mirror_x };
+			let y1 = if upper == 67 { base_y + scanner.number() } else { mirror_y };
+			control_x = base_x + scanner.number();
+			control_y = base_y + scanner.number();
+			let to_x = base_x + scanner.number();
+			let to_y = base_y + scanner.number();
+			path = path.cubic_to(x1, y1, control_x, control_y, to_x, to_y);
+			x = to_x;
+			y = to_y;
+		} else if upper == 81 || upper == 84 {
+			control_x = if upper == 81 { base_x + scanner.number() } else { mirror_x };
+			control_y = if upper == 81 { base_y + scanner.number() } else { mirror_y };
+			let to_x = base_x + scanner.number();
+			let to_y = base_y + scanner.number();
+			path = path.quad_to(control_x, control_y, to_x, to_y);
+			x = to_x;
+			y = to_y;
+		} else if upper == 65 {
+			let rx = scanner.number();
+			let ry = scanner.number();
+			let degrees = scanner.number();
+			let large = scanner.flag();
+			let sweep = scanner.flag();
+			let to_x = base_x + scanner.number();
+			let to_y = base_y + scanner.number();
+			path = path.arc_to(rx, ry, degrees, large, sweep, to_x, to_y);
+			x = to_x;
+			y = to_y;
+		} else {
+			scanner.number();
 		}
 	}
-
-	mut method& quadratic(x1: f32, y1: f32, x: f32, y: f32) {
-		let x0 = self.x;
-		let y0 = self.y;
-		self.cubic(
-			x0 + (x1 - x0) * 2.0 / 3.0,
-			y0 + (y1 - y0) * 2.0 / 3.0,
-			x + (x1 - x) * 2.0 / 3.0,
-			y + (y1 - y) * 2.0 / 3.0,
-			x,
-			y,
-		);
-	}
-
-	mut method& arc(rx: f32, ry: f32, degrees: f32, large: bool, sweep: bool, x: f32, y: f32) {
-		let x1 = self.x.into_f64();
-		let y1 = self.y.into_f64();
-		let x2 = x.into_f64();
-		let y2 = y.into_f64();
-		let radius_x = rx.abs().into_f64();
-		let radius_y = ry.abs().into_f64();
-		if radius_x == 0.0 || radius_y == 0.0 || (x1 == x2 && y1 == y2) {
-			self.to(x, y);
-			return;
-		}
-		let phi = degrees.into_f64() * TAU / 360.0;
-		let c = cos(phi);
-		let s = sin(phi);
-		let dx = 0.5 * (x1 - x2);
-		let dy = 0.5 * (y1 - y2);
-		let px = c * dx + s * dy;
-		let py = c * dy - s * dx;
-		let stretch = px * px / (radius_x * radius_x) + py * py / (radius_y * radius_y);
-		if stretch > 1.0 {
-			radius_x *= stretch.sqrt();
-			radius_y *= stretch.sqrt();
-		}
-		let top = radius_x * radius_x * radius_y * radius_y
-			- radius_x * radius_x * py * py
-			- radius_y * radius_y * px * px;
-		let bottom = radius_x * radius_x * py * py + radius_y * radius_y * px * px;
-		let root = (top / bottom).max(0.0).sqrt();
-		let sign: f64 = if large == sweep { -1.0 } else { 1.0 };
-		let cx = sign * root * radius_x * py / radius_y;
-		let cy = sign * root * radius_y * px.neg() / radius_x;
-		let centre_x = c * cx - s * cy + 0.5 * (x1 + x2);
-		let centre_y = s * cx + c * cy + 0.5 * (y1 + y2);
-		let start = atan2((py - cy) / radius_y, (px - cx) / radius_x);
-		let end = atan2((py.neg() - cy) / radius_y, (px.neg() - cx) / radius_x);
-		let span = end - start;
-		if !sweep && span > 0.0 {
-			span -= TAU;
-		} else if sweep && span < 0.0 {
-			span += TAU;
-		}
-		let pieces: usize = PIECES;
-		let steps = (span.abs() / TAU * 4.0 * pieces.into_f64()).into_usize_trunc().max(2);
-		for step in 1..steps + 1 {
-			let angle = start + span * step.into_f64() / steps.into_f64();
-			let ex = radius_x * cos(angle);
-			let ey = radius_y * sin(angle);
-			self.to(
-				(centre_x + c * ex - s * ey).into_f32(),
-				(centre_y + s * ex + c * ey).into_f32(),
-			);
-		}
-		self.x = x;
-		self.y = y;
-	}
-
-	mut method& trace(path: str, nonzero: &mut Nonzero) {
-		let scanner = Scanner { text: path, at: 0 };
-		let command: u8 = 77;
-		let previous: u8 = 77;
-		let control_x: f32 = 0.0;
-		let control_y: f32 = 0.0;
-		while scanner.at < scanner.text.len {
-			let next = scanner.command();
-			if next is Some {
-				command = next as Some;
-			} else if !scanner.more() {
-				scanner.at += 1;
-				continue;
-			}
-			let relative = command >= 97;
-			let base_x = if relative { self.x } else { 0.0 };
-			let base_y = if relative { self.y } else { 0.0 };
-			let upper = if relative { command - 32 } else { command };
-			let smooth = (upper == 83 && (previous == 67 || previous == 83))
-				|| (upper == 84 && (previous == 81 || previous == 84));
-			let mirror_x = if smooth { 2.0 * self.x - control_x } else { self.x };
-			let mirror_y = if smooth { 2.0 * self.y - control_y } else { self.y };
-			previous = upper;
-			if upper == 90 {
-				self.finish(nonzero, true);
-				let x = self.start_x;
-				let y = self.start_y;
-				self.to(x, y);
-				continue;
-			}
-			if !scanner.more() {
-				continue;
-			}
-			if upper == 77 {
-				self.finish(nonzero, false);
-				let x = base_x + scanner.number();
-				let y = base_y + scanner.number();
-				self.to(x, y);
-				self.start_x = x;
-				self.start_y = y;
-				command = if relative { 108 } else { 76 };
-			} else if upper == 76 {
-				let x = base_x + scanner.number();
-				let y = base_y + scanner.number();
-				self.to(x, y);
-			} else if upper == 72 {
-				let x = base_x + scanner.number();
-				let y = self.y;
-				self.to(x, y);
-			} else if upper == 86 {
-				let x = self.x;
-				let y = base_y + scanner.number();
-				self.to(x, y);
-			} else if upper == 67 || upper == 83 {
-				let x1 = if upper == 67 { base_x + scanner.number() } else { mirror_x };
-				let y1 = if upper == 67 { base_y + scanner.number() } else { mirror_y };
-				control_x = base_x + scanner.number();
-				control_y = base_y + scanner.number();
-				let x = base_x + scanner.number();
-				let y = base_y + scanner.number();
-				self.cubic(x1, y1, control_x, control_y, x, y);
-			} else if upper == 81 || upper == 84 {
-				control_x = if upper == 81 { base_x + scanner.number() } else { mirror_x };
-				control_y = if upper == 81 { base_y + scanner.number() } else { mirror_y };
-				let x = base_x + scanner.number();
-				let y = base_y + scanner.number();
-				self.quadratic(control_x, control_y, x, y);
-			} else if upper == 65 {
-				let rx = scanner.number();
-				let ry = scanner.number();
-				let degrees = scanner.number();
-				let large = scanner.flag();
-				let sweep = scanner.flag();
-				let x = base_x + scanner.number();
-				let y = base_y + scanner.number();
-				self.arc(rx, ry, degrees, large, sweep, x, y);
-			} else {
-				scanner.number();
-			}
-		}
-		self.finish(nonzero, false);
-	}
+	path
 }
 
 fn draw(icon: &Icon, size: f32, nonzero: &mut Nonzero) -> bool {
@@ -375,8 +275,13 @@ fn draw(icon: &Icon, size: f32, nonzero: &mut Nonzero) -> bool {
 		return false;
 	}
 	let scale = size / icon.view;
-	Tracer::new(scale, icon.x, icon.y, 0.0).trace(icon.fill, nonzero);
-	Tracer::new(scale, icon.x, icon.y, 0.5 * icon.stroke * scale).trace(icon.line, nonzero);
+	let flat = Flat::new();
+	let fill = parse(icon.fill);
+	flat.flatten(&fill.segments, 0, fill.segments.len, scale, (icon.x, icon.y), true);
+	trace(&flat, 0.0, nonzero);
+	let line = parse(icon.line);
+	flat.flatten(&line.segments, 0, line.segments.len, scale, (icon.x, icon.y), true);
+	trace(&flat, 0.5 * icon.stroke * scale, nonzero);
 	nonzero.fill();
 	true
 }

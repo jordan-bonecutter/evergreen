@@ -2,9 +2,11 @@ use std::box::Box;
 use std::time::duration::Milliseconds;
 use std::ui::axis::Axis;
 use std::ui::body::Body;
+use std::ui::cap::Cap;
 use std::ui::colour::Colour;
 use std::ui::edges::Edges;
 use std::ui::fed::Fed;
+use std::ui::fill::Fill;
 use std::ui::fit::Fit;
 use std::ui::fold::ANIMATES;
 use std::ui::fold::BACKGROUND;
@@ -16,12 +18,16 @@ use std::ui::fold::MARGIN;
 use std::ui::fold::MASK;
 use std::ui::fold::OFFSET;
 use std::ui::fold::OPACITY;
+use std::ui::fold::STRAY;
 use std::ui::fold::WIDTH;
 use std::ui::fold::ends;
 use std::ui::fold::joins;
 use std::ui::frames::Frames;
 use std::ui::gradient::Gradient;
 use std::ui::icon::Icon;
+use std::ui::ink::Ink;
+use std::ui::inked::Inked;
+use std::ui::join::Join;
 use std::ui::line::Line;
 use std::ui::live::Live;
 use std::ui::lined::Lined;
@@ -30,6 +36,8 @@ use std::ui::handlers::Handlers;
 use std::ui::on::On;
 use std::ui::paint::Paint;
 use std::ui::painted::Painted;
+use std::ui::path::Path;
+use std::ui::pen::Pen;
 use std::ui::picture::Picture;
 use std::ui::pictured::Pictured;
 use std::ui::place::Place;
@@ -118,6 +126,76 @@ impl<M> Node<M> {
 				Box<Symbol>::new(Symbol { icon: icon, size: size, paint: Paint::Shade(gradient) })
 			)
 		)
+	}
+
+	/// A leaf drawing `path` as a line `width` units wide, in units from its top left, painted with `paint`, with `Butt` caps, `Miter` joins and no dashes until asked; `Path::polyline(points)` makes the path through a list of points. Its box reaches the farthest point of the path plus half the width, and the stroke is drawn beyond it where it goes further.
+	fn stroke(path: Path, width: f32, paint: Paint) -> Self {
+		let pen = Pen { width: width, cap: Cap::Butt(), join: Join::Miter(), dash: 0.0, gap: 0.0 };
+		Self::of(
+			Body<M>::Path(
+				Box<Inked>::new(Inked { path: path, ink: Ink::Stroke(pen), paint: paint })
+			)
+		)
+	}
+
+	/// A leaf filling inside `path`, in units from its top left, painted with `paint`, each subpath closed back to its start, by the `NonZero` rule until asked; its box reaches the farthest point of the path.
+	fn fill(path: Path, paint: Paint) -> Self {
+		let ink = Ink::Fill(Fill::NonZero());
+		Self::of(Body<M>::Path(Box<Inked>::new(Inked { path: path, ink: ink, paint: paint })))
+	}
+
+	/// This stroke with its ends drawn as `cap`, `Butt` until asked; on any node but a `Node::stroke` it does nothing, and the platform says so once.
+	method caps(cap: Cap) -> Self {
+		if self.body is Path {
+			let inked = (&mut self.body as Path).get();
+			if inked.ink is Stroke {
+				(&mut inked.ink as Stroke).cap = cap;
+				return self;
+			}
+		}
+		self.kinds = self.kinds | STRAY;
+		self
+	}
+
+	/// This stroke with its corners drawn as `join`, `Miter` until asked; the corners between the commands of its path take it, while a curve bends smoothly; on any node but a `Node::stroke` it does nothing, and the platform says so once.
+	method joins(join: Join) -> Self {
+		if self.body is Path {
+			let inked = (&mut self.body as Path).get();
+			if inked.ink is Stroke {
+				(&mut inked.ink as Stroke).join = join;
+				return self;
+			}
+		}
+		self.kinds = self.kinds | STRAY;
+		self
+	}
+
+	/// This stroke drawn in dashes `dash` units long with `gap` between, from the start of each subpath along its length, curves included; a dash or gap of 0 or less leaves it solid, and on any node but a `Node::stroke` it does nothing, and the platform says so once.
+	method dashed(dash: f32, gap: f32) -> Self {
+		if self.body is Path {
+			let inked = (&mut self.body as Path).get();
+			if inked.ink is Stroke {
+				let pen = &mut inked.ink as Stroke;
+				pen.dash = dash;
+				pen.gap = gap;
+				return self;
+			}
+		}
+		self.kinds = self.kinds | STRAY;
+		self
+	}
+
+	/// This fill by `rule`, `Fill::NonZero()` until asked; on any node but a `Node::fill` it does nothing, and the platform says so once.
+	method rule(rule: Fill) -> Self {
+		if self.body is Path {
+			let inked = (&mut self.body as Path).get();
+			if inked.ink is Fill {
+				inked.ink = Ink::Fill(rule);
+				return self;
+			}
+		}
+		self.kinds = self.kinds | STRAY;
+		self
 	}
 
 	/// A leaf drawing `picture`, fitted to its box by `fit`.
@@ -519,6 +597,7 @@ fn mapped_body<M: Clone, N: Clone, F: Call<M, N>>(body: Body<M>, with: &mut F) -
 		Selectable(wrapped) => Body<N>::Selectable(mapped_wrap<Colour, M, N, F>(wrapped, with)),
 		Text(words) => Body<N>::Text(words),
 		Icon(symbol) => Body<N>::Icon(symbol),
+		Path(inked) => Body<N>::Path(inked),
 		Picture(pictured) => Body<N>::Picture(pictured),
 		Live(streamed) => Body<N>::Live(streamed),
 		Frames(fed) => Body<N>::Frames(fed),

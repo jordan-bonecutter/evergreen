@@ -5,6 +5,7 @@ use lsp::json::json_array;
 use lsp::json::quoted;
 use lsp::location::Location;
 use lsp::root::Root;
+use lsp::root::holding;
 use lsp::scan::is_word_byte;
 use lsp::scan::scan;
 use lsp::uri::uri_of;
@@ -129,7 +130,7 @@ impl Actions {
 				&& files[i] != self.finder.source.path
 				&& declares(self.documents.contents(files[i]).as_str(), name)
 			{
-				let module = module_path(files[i], self.root.home, self.root.program);
+				let module = module_path(files[i], &self.root.homes, self.root.program);
 				if module.len() != 0 {
 					let line = "use {module}::{name};\n";
 					let at = import_offset(self.finder.live);
@@ -239,11 +240,12 @@ fn declares(text: str, name: str) -> bool {
 	false
 }
 
-fn module_path(path: str, home: str, program: str) -> String {
+fn module_path(path: str, homes: &Vec(str), program: str) -> String {
+	let home = holding(homes, path);
 	let relative = if path.starts_with(program) && program.len != 0 {
 		path.try_after(program.len + 1).or_panic()
-	} else if path.starts_with(home) {
-		path.try_after(home.len + 1).or_panic()
+	} else if home is Some {
+		path.try_after((home as Some).len + 1).or_panic()
 	} else {
 		""
 	};

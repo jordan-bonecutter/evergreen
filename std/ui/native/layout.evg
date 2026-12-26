@@ -7,15 +7,18 @@ use std::ui::event::Event;
 use std::ui::fold::CLIP;
 use std::ui::fold::GROW;
 use std::ui::fold::HEIGHT;
+use std::ui::fold::STRAY;
 use std::ui::fold::WIDTH;
 use std::ui::fold::bottom;
 use std::ui::fold::folded;
 use std::ui::folded::Folded;
 use std::ui::gesture::deepest;
 use std::ui::gesture::taken;
+use std::ui::inked::Inked;
 use std::ui::line::Line;
 use std::ui::native::face_size::FaceSize;
 use std::ui::native::faces::Faces;
+use std::ui::native::flat::Flat;
 use std::ui::native::glyph_key::GlyphKey;
 use std::ui::native::placed::Placed;
 use std::ui::native::rect::Rect;
@@ -25,14 +28,17 @@ use std::ui::place::Place;
 use std::ui::target::Target;
 use std::ui::words::Words;
 
+const GROWN: u8 = 1;
+const STRAYED: u8 = 2;
+const OVERLONG: u8 = 4;
 const MOST_ADVANCES = 65536;
 
 type Layout = struct {
 	boxes: Vec<Placed>;
 	glyphs: Vec<GlyphAt>;
 	advances: HashMap(GlyphKey, f32);
-	stacked_grow: bool;
-	told: bool;
+	noted: u8;
+	told: u8;
 };
 
 fn advance(font: &Font, key: GlyphKey, advances: &mut HashMap(GlyphKey, f32)) -> f32 {
@@ -98,12 +104,32 @@ fn sized(width: f32, height: f32) -> Rect {
 	Rect { x: 0.0, y: 0.0, width: width, height: height }
 }
 
+fn reach(inked: &Inked, noted: &mut u8) -> Rect {
+	let half = match inked.ink {
+		Stroke(pen) => 0.5 * pen.width.max(0.0),
+		Fill(_) => 0.0,
+	};
+	let flat = Flat::new();
+	flat.flatten(&inked.path.segments, 0, inked.path.segments.len, 1.0, (0.0, 0.0), false);
+	if flat.overlong {
+		*noted = *noted | OVERLONG;
+	}
+	let right: f32 = 0.0;
+	let bottom: f32 = 0.0;
+	for point in flat.points.iter() {
+		right = right.max(point.0 + half);
+		bottom = bottom.max(point.1 + half);
+	}
+	sized(right, bottom)
+}
+
 fn measure<M: Clone>(
 	top: &Node<M>,
 	faces: &mut Faces,
 	advances: &mut HashMap(GlyphKey, f32),
 	boxes: &mut Vec<Placed>,
 	glyphs: &mut Vec<GlyphAt>,
+	noted: &mut u8,
 ) -> Rect {
 	let index = boxes.len;
 	let first = glyphs.len;
@@ -137,7 +163,12 @@ fn measure<M: Clone>(
 			text
 		}
 		Icon(symbol) => sized(symbol.get().size, symbol.get().size),
-		_ => arranged<M>(bottom, faces, advances, boxes, glyphs),
+		Path(inked) => {
+			let reached = reach(inked.get(), noted);
+			(boxes.try_index(index) as Some).content = reached;
+			reached
+		}
+		_ => arranged<M>(bottom, faces, advances, boxes, glyphs, noted),
 	};
 	let (inner_width, inner_height) = if folded.has(GROW) || bottom.inside() is None {
 		(Option<f32>::None(), Option<f32>::None())
@@ -170,18 +201,19 @@ fn arranged<M: Clone>(
 	advances: &mut HashMap(GlyphKey, f32),
 	boxes: &mut Vec<Placed>,
 	glyphs: &mut Vec<GlyphAt>,
+	noted: &mut u8,
 ) -> Rect {
 	match &bottom.body {
 		MaskedBy(masked) => {
-			let content = measure<M>(masked.inside.get(), faces, advances, boxes, glyphs);
-			measure<M>(masked.by.get(), faces, advances, boxes, glyphs);
+			let content = measure<M>(masked.inside.get(), faces, advances, boxes, glyphs, noted);
+			measure<M>(masked.by.get(), faces, advances, boxes, glyphs, noted);
 			return content;
 		}
 		_ => {}
 	}
 	let inside = bottom.inside();
 	if inside is Some {
-		return measure<M>(inside as Some, faces, advances, boxes, glyphs);
+		return measure<M>(inside as Some, faces, advances, boxes, glyphs, noted);
 	}
 	let children = bottom.children();
 	if children is None {
@@ -192,7 +224,7 @@ fn arranged<M: Clone>(
 	let main: f32 = 0.0;
 	let cross: f32 = 0.0;
 	for child in (children as Some).iter() {
-		let wanted = measure<M>(child, faces, advances, boxes, glyphs);
+		let wanted = measure<M>(child, faces, advances, boxes, glyphs, noted);
 		let length = along(row, wanted.width, wanted.height);
 		main = if stack { main.max(length) } else { main + length };
 		cross = cross.max(along(!row, wanted.width, wanted.height));
@@ -226,8 +258,11 @@ fn place<M: Clone>(
 	index: usize,
 	offered: Rect,
 	boxes: &mut Vec<Placed>,
-	stacked_grow: &mut bool,
+	noted: &mut u8,
 ) {
+	if top.kinds & STRAY != 0 {
+		*noted = *noted | STRAYED;
+	}
 	let slot = boxes.try_index(index).or_panic();
 	let rect = Rect {
 		x: offered.x + slot.shift.x,
@@ -246,13 +281,13 @@ fn place<M: Clone>(
 	let bottom = bottom<M>(top);
 	match &bottom.body {
 		Row(row) => {
-			lined<M>(true, row.line, &row.children, index, inner, boxes, stacked_grow);
+			lined<M>(true, row.line, &row.children, index, inner, boxes, noted);
 		}
 		Column(column) => {
-			lined<M>(false, column.line, &column.children, index, inner, boxes, stacked_grow);
+			lined<M>(false, column.line, &column.children, index, inner, boxes, noted);
 		}
 		Stack(stack) => {
-			stacked<M>(stack.place, &stack.children, index, inner, boxes, stacked_grow);
+			stacked<M>(stack.place, &stack.children, index, inner, boxes, noted);
 		}
 		Text(words) => {}
 		Icon(symbol) => {
@@ -265,14 +300,14 @@ fn place<M: Clone>(
 			};
 		}
 		MaskedBy(masked) => {
-			place<M>(masked.inside.get(), index + 1, inner, boxes, stacked_grow);
+			place<M>(masked.inside.get(), index + 1, inner, boxes, noted);
 			let at = boxes.try_index(index + 1).or_panic().end;
-			place<M>(masked.by.get(), at, inner, boxes, stacked_grow);
+			place<M>(masked.by.get(), at, inner, boxes, noted);
 		}
 		_ => {
 			let inside = bottom.inside();
 			if inside is Some {
-				place<M>(inside as Some, index + 1, inner, boxes, stacked_grow);
+				place<M>(inside as Some, index + 1, inner, boxes, noted);
 			}
 		}
 	}
@@ -289,21 +324,17 @@ fn stacked<M: Clone>(
 	index: usize,
 	rect: Rect,
 	boxes: &mut Vec<Placed>,
-	stacked_grow: &mut bool,
+	noted: &mut u8,
 ) {
 	let at = index + 1;
 	for child in children.iter() {
-		*stacked_grow = *stacked_grow || child.body is Grow;
+		if child.body is Grow {
+			*noted = *noted | GROWN;
+		}
 		let (wanted, end) = sized_at(boxes, at);
 		let width = if place.across is Stretch { rect.width } else { wanted.width };
 		let height = if place.down is Stretch { rect.height } else { wanted.height };
-		place<M>(
-			child,
-			at,
-			spot(rect, width, height, place.across, place.down),
-			boxes,
-			stacked_grow,
-		);
+		place<M>(child, at, spot(rect, width, height, place.across, place.down), boxes, noted);
 		at = end;
 	}
 }
@@ -315,7 +346,7 @@ fn lined<M: Clone>(
 	index: usize,
 	rect: Rect,
 	boxes: &mut Vec<Placed>,
-	stacked_grow: &mut bool,
+	noted: &mut u8,
 ) {
 	let room = along(row, rect.width, rect.height);
 	let depth = along(!row, rect.width, rect.height);
@@ -352,7 +383,7 @@ fn lined<M: Clone>(
 			at,
 			oriented(row, cursor, side + slack(line.across, depth - cross), main, cross),
 			boxes,
-			stacked_grow,
+			noted,
 		);
 		cursor += main + line.gap;
 		at = end;
@@ -428,8 +459,8 @@ impl Layout {
 			boxes: Vec<Placed>::new(),
 			glyphs: Vec<GlyphAt>::new(),
 			advances: HashMap(GlyphKey, f32)::new(),
-			stacked_grow: false,
-			told: false,
+			noted: 0,
+			told: 0,
 		}
 	}
 
@@ -439,19 +470,26 @@ impl Layout {
 		if self.advances.len() > MOST_ADVANCES {
 			self.advances = HashMap(GlyphKey, f32)::new();
 		}
-		measure<M>(page, faces, &mut self.advances, &mut self.boxes, &mut self.glyphs);
+		measure<M>(
+			page,
+			faces,
+			&mut self.advances,
+			&mut self.boxes,
+			&mut self.glyphs,
+			&mut self.noted,
+		);
 		place<M>(
 			page,
 			0,
 			Rect { x: 0.0, y: 0.0, width: width, height: height },
 			&mut self.boxes,
-			&mut self.stacked_grow,
+			&mut self.noted,
 		);
 	}
 
-	mut method& untold() -> bool {
-		let untold = self.stacked_grow && !self.told;
-		self.told = self.stacked_grow;
+	mut method& untold() -> u8 {
+		let untold = self.noted ^ self.told;
+		self.told = self.noted;
 		untold
 	}
 
