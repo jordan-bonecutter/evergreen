@@ -305,6 +305,10 @@ A number changes type with a member named for the type it becomes:
 | `bool` | `into_u8()` … `into_isize()` | 1 or 0 |
 | floats | `into_f32()`, `into_f64()` | the nearest float of the other width |
 | floats | `into_u8_trunc()` … `into_isize_trunc()` | the whole part, when it fits the type and `i64`; otherwise what the machine gives: on x86_64 the low bits of `i64::MIN`, on aarch64 and wasm32 those of the nearest `i64` (0 for NaN) |
+| floats, `u32`, `u64` | `x.into_u64_bits()`, `n.into_f64_bits()`, and `into_u32_bits`, `into_f32_bits` | the same bits as the other type of the same width |
+| integers, floats | `T::read_le(&bytes[a..a + 8])`, `T::read_be(…)` | a `T` from exactly its bytes, least significant first or most; the run is `&const array_head(u8, n: ideal size_of(T))`. `read_le` is one load on every machine we have (all are little-endian); `read_be` turns the bytes one by one |
+| integers, floats | `x.write_le(&mut bytes[a..a + 8])`, `x.write_be(…)` | the bytes of `x` into exactly as many: plain bytes or spare room (`&mut array_head(u8 \| shape(u8))`), which all hold a `u8` after |
+| vectors | `V::read_le(&bytes[a..a + 16])`, `v.write_le(…)`; `V::read_lanes(I)(&items[a..a + k])`, `V::write_lanes(I)(v, &mut items[a..a + k])` | a vector from or into bytes, each lane least significant first, or from or into a run of its lanes held as `I`, an integer of the lane's width (`u16x8::read_lanes(i16)`) |
 
 Floats have text too, `f32` and `f64` alike:
 
@@ -525,7 +529,7 @@ a reference is not cast: `as` changes a value you own, and a `&mut Even` only po
 Three forms still take a reference, and each leaves what is pointed at the
 type it was: one that may write less (`&mut T as &const T`); a reference put
 in or taken out of a union (`item as (&T | shape(&T))`); and a type said where the
-place is borrowed, `&place as &T`, a wide view of numbers (`doc/LOGIC.md`). A
+place is borrowed, `&place as &T`, the member a fact proves. A
 reference already held in a local, a parameter or a field is never cast. A
 place proven to hold one member of its union borrows as that member wherever
 the type is asked for, with no cast: `&self.payload` returned as a `&T`
@@ -667,10 +671,11 @@ at least 0 and the divisor above 0, so `len / 2 <= len`. An unsigned `&` is
 at most either operand, so `word & mask <= mask`. A `bool` cast to an
 integer is 1 when it holds and 0 when it does not.
 
-A slice of numbers casts to one wider number or vector of exactly its bytes,
-`*(&bytes.data[at..at + 8] as &const u64)`, and a slice of `T | shape(T)` to a
-`&mut (W | shape(W))` that initialises them all when written: see Wide views in
-`doc/LOGIC.md`.
+Bytes become a wider number by a member, never a cast: `u64::read_le(&bytes[a..a + 8])`
+reads, `word.write_le(&mut bytes[a..a + 8])` writes (the conversions table). A
+`&mut array_head(T)` may be lent where a `&mut array_head(T | shape(T))` is asked
+when the callee's `ensures` gives back a `T` in every item, as `write_le`'s does;
+see Wide views in `doc/LOGIC.md`.
 
 Any other cast, such as an integer to a pointer or `&T` to `&mut T`, compiles
 only inside a `by {trustme}` function.
@@ -1040,6 +1045,10 @@ fn close(fd: isize) -> isize
     by {trustme}
     = register_op(system_call(3), operands: [RDI], result: RAX, clobbers: [RCX, R11]);
 ```
+
+Likewise a run of numbers is viewed as one wider value (`&bytes[a..a + 8] as
+&const u64`) only under `machines/` and `core/`, where the `read_le` family is
+made; anywhere else it is refused and names the member.
  `--platform x86_64-pc` is a PC with no operating
 system: the program is a multiboot image (`qemu-system-x86_64 -kernel`, or
 GRUB) whose start enters long mode with the first 4 GiB mapped one to one

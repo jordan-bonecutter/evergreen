@@ -3796,7 +3796,7 @@ impl Lowering {
 		found.kind == Value::BOOLEAN && found.truth()
 	}
 
-	mut method& viewed(value: Operand, target: usize, at: usize) -> bool {
+	mut method& viewed(value: Operand, target: usize, written: usize, at: usize) -> bool {
 		let from = *self.evaluator.types.all.try_index(value.ty).unwrap();
 		let to = *self.evaluator.types.all.try_index(target).unwrap();
 		if from.kind != TypeInfo::REF || to.kind != TypeInfo::REF || from.grant() < to.grant() {
@@ -3819,6 +3819,9 @@ impl Lowering {
 		}
 		if item == 0 || wide % item != 0 {
 			self.fail(at, "a `{self.show(whole)}` is not a whole number of `{self.show(narrow)}`");
+		}
+		if !self.evaluator.roots.numbers(self.evaluator.sources.file_at(at).path) {
+			self.unviewed(narrow, self.named_type(written, whole), wide / item, at);
 		}
 		if self.evaluator.types.all.try_index(whole).unwrap().alignment
 			> self.evaluator.types.all.try_index(narrow).unwrap().alignment
@@ -3850,6 +3853,37 @@ impl Lowering {
 			self.ghost = false;
 		}
 		true
+	}
+
+	mut method& named_type(node: usize, ty: usize) -> String {
+		let inner = node;
+		while inner != NONE {
+			let found = *self.evaluator.tree.nodes.try_index(inner).unwrap();
+			if found.kind == BORROW {
+				inner = Borrow::of(&found).operand;
+			} else if found.kind == BINARY {
+				inner = Binary::of(&found).left;
+			} else if found.kind == NAME {
+				return "{Named::of(&found).name}";
+			} else {
+				inner = NONE;
+			}
+		}
+		self.show(ty)
+	}
+
+	mut method& unviewed(narrow: usize, wide: String, count: usize, at: usize) -> never {
+		let run = self.show(narrow);
+		if self.size(narrow, at) == 1 {
+			self.fail(
+				at,
+				"`&array_head({run})` does not become a `&{wide}`: read the bytes, as in `{wide}::read_le(&bytes[a..a + {count}])`, and write them with `x.write_le(&mut bytes[a..a + {count}])`",
+			);
+		}
+		self.fail(
+			at,
+			"`&array_head({run})` does not become a `&{wide}`: read the lanes, as in `{wide}::read_lanes({run})(&items[a..a + {count}])`, and write them with `{wide}::write_lanes({run})(x, &mut items[a..a + {count}])`",
+		)
 	}
 
 	mut method& room(ty: usize) -> usize {
@@ -5040,9 +5074,15 @@ impl Lowering {
 		} else if grant == TypeInfo::CONSTANT {
 			returned = signature.constant;
 		}
+		let roomed: u64 = 0;
 		for i in 0..count {
 			let argument = *self.operands.try_index(base + i).unwrap();
 			let want = self.evaluator.parameter(signature, i);
+			if i < 64 && !self.ghost && self.rooms(argument.ty, want) {
+				roomed = roomed | (1 << i.into_u64());
+				self.program.roomed.push(self.program.arguments.len);
+				argument.ty = want;
+			}
 			let carried = upgrading && self.lendable(argument.ty, want);
 			if self.lendable(argument.ty, want) {
 				argument.lent = argument.lent || (carried && grant == TypeInfo::MUTABLE);
@@ -5105,12 +5145,78 @@ impl Lowering {
 			self.emit(inst, returned, at);
 		}
 		for i in 0..count {
+			if i < 64 && (roomed >> i.into_u64()) & 1 == 1 {
+				self.refilled(
+					self.program.arguments.try_index(list + i).unwrap().place,
+					self.evaluator.parameter(signature, i),
+					at,
+				);
+			}
+		}
+		for i in 0..count {
 			if self.operands.try_index(base + i).unwrap().lent {
 				self.hold(self.operands.try_index(base + i).unwrap().guard, at);
 			}
 		}
 		self.operands.truncate(base);
 		result
+	}
+
+	mut method& rooms(found: usize, want: usize) -> bool {
+		if found == want || self.kind(found) != TypeInfo::REF || self.kind(want) != TypeInfo::REF {
+			return false;
+		}
+		let from = *self.evaluator.types.all.try_index(found).unwrap();
+		let to = *self.evaluator.types.all.try_index(want).unwrap();
+		if from.grant() != TypeInfo::MUTABLE
+			|| to.grant() != TypeInfo::MUTABLE
+			|| from.volatile
+			|| to.volatile
+			|| self.kind(from.of) != TypeInfo::ARRAY_HEAD
+			|| self.kind(to.of) != TypeInfo::ARRAY_HEAD
+		{
+			return false;
+		}
+		let items = self.evaluator.types.all.try_index(from.of).unwrap().of;
+		let room = self.evaluator.types.all.try_index(to.of).unwrap().of;
+		self.sole(room) != 0 && self.sole(room) == items
+	}
+
+	mut method& refilled(pointer: Place, room: usize, at: usize) {
+		self.ghost = true;
+		self.insts.push(Inst::mark(Inst::GHOST));
+		let run = self.pointee(room);
+		let item = self.evaluator.types.all.try_index(run).unwrap().of;
+		let head = self.deref(Operand::frame(room, pointer, false), at);
+		let length = self.measure(Operand::frame(self.raw, pointer, false), at);
+		let variable = self.slot(self.integer, at);
+		self.quantified += 1;
+		self.insts.push(Inst::bind(variable, at));
+		let index = Operand::frame(self.integer, variable, false);
+		let slot = Operand::behind(
+			item,
+			self.step(head, head.place, index, Inst::STATED, at),
+			0,
+			true,
+			false,
+		);
+		let held = self.temp(self.meta, at);
+		self.emit(Inst::number(held.place, self.sole(item).into_u64(), 0), held.ty, at);
+		let back = self.related(EQ, self.active(slot, at), held, at);
+		let inside = self.related(
+			AND,
+			self.related(LE, self.constant(Value::count(0), at), index, at),
+			self.related(LT, index, length, at),
+			at,
+		);
+		let body = self.related(IMPLIES, inside, back, at);
+		let all = self.temp(self.known.boolean, at);
+		self.emit(Inst::every(all.place, variable, self.frame(body, at)), all.ty, at);
+		let claim = Inst::claim(all.place, Inst::ROOMED);
+		claim.pointer = pointer;
+		self.emit(claim, all.ty, at);
+		self.insts.push(Inst::mark(Inst::REAL));
+		self.ghost = false;
 	}
 
 	mut method& find(ty: usize, name: str, at: usize) -> usize {
@@ -5766,7 +5872,13 @@ impl Lowering {
 				self.hidden_from(calling, signature, first + i, value, within);
 			}
 			let operand = self.expr(value, want);
-			let given = if self.lendable(operand.ty, want) { operand.ty } else { want };
+			let given = if self.lendable(operand.ty, want)
+				|| (!self.ghost && self.rooms(operand.ty, want))
+			{
+				operand.ty
+			} else {
+				want
+			};
 			self.operands.push(
 				Operand::frame(given, self.passed(operand, given, within), operand.fresh).guarded(
 					operand
@@ -6588,7 +6700,7 @@ impl Lowering {
 		if self.rehouses(value.ty, target) {
 			return self.rehouse(value, target, written, at);
 		}
-		let checked = self.viewed(value, target, at)
+		let checked = self.viewed(value, target, written, at)
 			|| inward
 			|| self.is_member(value.ty, target)
 			|| self.relaxed(value.ty, target)

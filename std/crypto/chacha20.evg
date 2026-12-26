@@ -137,9 +137,9 @@ impl ChaCha20 {
 			let stream = self.batch(next);
 			for piece in 0..BATCH / 16 {
 				let from = at + 16 * piece;
-				let text = *(&bytes.data[from..from + 16] as &const u8x16);
-				let key = *(&stream[16 * piece..16 * piece + 16] as &const u8x16);
-				*(&mut mixed[16 * piece..16 * piece + 16] as &mut u8x16) = text ^ key;
+				let text = u8x16::read_le(&bytes.data[from..from + 16]);
+				let key = u8x16::read_le(&stream[16 * piece..16 * piece + 16]);
+				(text ^ key).write_le(&mut mixed[16 * piece..16 * piece + 16]);
 			}
 			out.push_str(str { data: &mixed[0..BATCH], len: BATCH });
 			at += BATCH;
@@ -183,16 +183,14 @@ fn store(out: &mut array(u8, BATCH), word: usize, a: u32x4, b: u32x4, c: u32x4, 
 	let low_next = halves_of_pairs(interleave_low_pairs(c, d));
 	let high = halves_of_pairs(interleave_high_pairs(a, b));
 	let high_next = halves_of_pairs(interleave_high_pairs(c, d));
-	*(&mut out[word..word + 16] as &mut u32x4) = pairs_of_halves(
-		interleave_low_halves(low, low_next)
+	pairs_of_halves(interleave_low_halves(low, low_next)).write_le(&mut out[word..word + 16]);
+	pairs_of_halves(interleave_high_halves(low, low_next)).write_le(
+		&mut out[64 + word..64 + word + 16]
 	);
-	*(&mut out[64 + word..64 + word + 16] as &mut u32x4) = pairs_of_halves(
-		interleave_high_halves(low, low_next)
+	pairs_of_halves(interleave_low_halves(high, high_next)).write_le(
+		&mut out[128 + word..128 + word + 16]
 	);
-	*(&mut out[128 + word..128 + word + 16] as &mut u32x4) = pairs_of_halves(
-		interleave_low_halves(high, high_next)
-	);
-	*(&mut out[192 + word..192 + word + 16] as &mut u32x4) = pairs_of_halves(
-		interleave_high_halves(high, high_next)
+	pairs_of_halves(interleave_high_halves(high, high_next)).write_le(
+		&mut out[192 + word..192 + word + 16]
 	);
 }

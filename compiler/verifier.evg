@@ -71,6 +71,8 @@ type Verifier = struct {
 	known: Vec(usize);
 	upheld: Vec(usize);
 	loose: Vec(Cell);
+	lent_tags: Vec(Cell);
+	lent_at: Vec(Spot);
 	windows: Vec(Spot);
 	suspended: Vec(Object);
 	holding: Vec(Object);
@@ -171,6 +173,8 @@ impl Verifier {
 			known: Vec(usize)::new(),
 			upheld: Vec(usize)::new(),
 			loose: Vec(Cell)::new(),
+			lent_tags: Vec(Cell)::new(),
+			lent_at: Vec(Spot)::new(),
 			windows: Vec(Spot)::new(),
 			suspended: Vec(Object)::new(),
 			holding: Vec(Object)::new(),
@@ -4763,6 +4767,13 @@ impl Verifier {
 	}
 
 	mut method& claim(inst: Inst) {
+		self.checked(inst);
+		if inst.number == Inst::ROOMED {
+			self.given_back(self.spot(inst.pointer));
+		}
+	}
+
+	mut method& checked(inst: Inst) {
 		let fact = self.read(self.spot(inst.from), self.lowering.known.boolean);
 		if self.gathered is Some {
 			self.gathered = Option(usize)::Some(self.prover.both(self.gathered.unwrap(), fact));
@@ -4808,6 +4819,13 @@ impl Verifier {
 				self.blame(
 					inst.at,
 					"cannot prove this range is in this thread's consistent view, so it is read one word at a time",
+					fact,
+				);
+			}
+			if inst.number == Inst::ROOMED {
+				self.blame(
+					inst.at,
+					"cannot prove this call gives back a whole item in every place it was lent as room: its `ensures` must say each one holds its type again",
 					fact,
 				);
 			}
@@ -5608,11 +5626,53 @@ impl Verifier {
 				continue;
 			}
 			let pointer = self.read(self.spot(argument.place), self.lowering.raw);
-			if self.aimed(pointer) {
+			if !self.aimed(pointer) {
+				continue;
+			}
+			if !self.roomed(inst.list + i) {
 				self.narrowed_to(self.target(pointer), of, &mut kept);
+				continue;
+			}
+			let origin = self.exposed.try_index(self.target(pointer).region).unwrap().origin;
+			if origin.slice {
+				self.lent_tags.push(Cell {
+					region: origin.array.region,
+					offset: origin.array.offset,
+					size: 1,
+					term: self.tags(origin.array, origin.of),
+					ty: origin.of,
+					kind: Cell::MAP,
+				});
+				self.lent_at.push(self.spot(argument.place));
 			}
 		}
 		kept
+	}
+
+	method& roomed(argument: usize) -> bool {
+		let lent = &self.lowering.program.roomed;
+		for i in 0..lent.len {
+			if lent[i] == argument {
+				return true;
+			}
+		}
+		false
+	}
+
+	mut method& given_back(at: Spot) {
+		let j: usize = 0;
+		while j < self.lent_at.len {
+			if *self.lent_at.try_index(j).unwrap() == at {
+				self.note(*self.lent_tags.try_index(j).unwrap());
+				let last = self.lent_at.len - 1;
+				self.lent_tags.swap(j, last);
+				self.lent_at.swap(j, last);
+				self.lent_tags.truncate(last);
+				self.lent_at.truncate(last);
+			} else {
+				j += 1;
+			}
+		}
 	}
 
 	mut method& disturb(inst: Inst) {

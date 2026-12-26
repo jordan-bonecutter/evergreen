@@ -161,10 +161,20 @@ impl Cx<'_, '_> {
         }
     }
 
+    fn rooms(&self, found: TypeId, want: TypeId) -> bool {
+        match (self.low.eval.kind(found), self.low.eval.kind(want)) {
+            (Kind::ArrayHead(items), Kind::ArrayHead(room)) => match self.low.eval.kind(*room) {
+                Kind::Union(members) => members.contains(items),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
     fn fits(&mut self, found: TypeId, want: TypeId, span: Span) -> Res<()> {
         let relaxed = match (self.low.eval.kind(found), self.low.eval.kind(want)) {
             (Kind::Never, _) => true,
-            (Kind::Ref(_, found), Kind::Ref(_, want)) => found == want,
+            (Kind::Ref(_, found), Kind::Ref(_, want)) => found == want || self.rooms(*found, *want),
             (_, Kind::Union(members)) => members.contains(&found),
             _ => false,
         };
@@ -754,6 +764,12 @@ impl Cx<'_, '_> {
                 {
                     let receiver = self.expr(receiver, None)?;
                     return self.method(receiver, name, known, arguments, span);
+                }
+                if let ExprKind::Name(name) = &callee.kind
+                    && name == "forge"
+                    && arguments.len() == 2
+                {
+                    return self.cast(&arguments[1].value, &arguments[0].value, span);
                 }
                 let scope = self.scope;
                 let Value::Fn(function) = self.eval().eval(callee, scope)? else { return fail(span, "this cannot be called") };
