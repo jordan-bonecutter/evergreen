@@ -1,4 +1,5 @@
 use std::wayland::keyboard_event::KeyboardEvent;
+use std::wayland::keystroke::Keystroke;
 use std::wayland::message::Message;
 use std::wayland::reader::Reader;
 
@@ -15,7 +16,9 @@ impl Keyboard {
 			if format is None || size is None {
 				return Option<KeyboardEvent>::None();
 			}
-			return Option<KeyboardEvent>::Some(KeyboardEvent::Keymap());
+			return Option<KeyboardEvent>::Some(
+				KeyboardEvent::Keymap((format.unwrap(), size.unwrap()))
+			);
 		}
 		if message.opcode == 3 {
 			let serial = reader.uint();
@@ -26,7 +29,29 @@ impl Keyboard {
 				return Option<KeyboardEvent>::None();
 			}
 			return Option<KeyboardEvent>::Some(
-				KeyboardEvent::Key((key.unwrap(), state.unwrap() == 1))
+				KeyboardEvent::Key(Keystroke {
+					serial: serial.unwrap(),
+					key: key.unwrap(),
+					pressed: state.unwrap() == 1,
+				})
+			);
+		}
+		if message.opcode == 4 {
+			let serial = reader.uint();
+			let depressed = reader.uint();
+			let latched = reader.uint();
+			let locked = reader.uint();
+			let group = reader.uint();
+			if serial is None
+				|| depressed is None
+				|| latched is None
+				|| locked is None
+				|| group is None
+			{
+				return Option<KeyboardEvent>::None();
+			}
+			return Option<KeyboardEvent>::Some(
+				KeyboardEvent::Modifiers(depressed.unwrap() | latched.unwrap())
 			);
 		}
 		Option<KeyboardEvent>::Some(KeyboardEvent::Ignored())

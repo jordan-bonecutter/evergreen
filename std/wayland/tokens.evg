@@ -1,0 +1,74 @@
+type Tokens = struct {
+	rest: str;
+};
+
+fn worded(byte: u8) -> bool {
+	byte >= '0' && byte <= '9'
+		|| byte >= 'a' && byte <= 'z'
+		|| byte >= 'A' && byte <= 'Z'
+		|| byte == '_'
+		|| byte == '+'
+		|| byte == '-'
+		|| byte == '.'
+}
+
+fn blank(byte: u8) -> bool {
+	byte == ' ' || byte == '\t' || byte == '\n' || byte == '\r'
+}
+
+fn skipped(text: str) -> str {
+	let rest = text;
+	let more = true;
+	while more {
+		more = false;
+		while rest.len > 0 && blank(rest.data[0]) {
+			rest = rest.after(1);
+		}
+		if rest.starts_with(
+			"//"
+		) || rest.starts_with("#") {
+			rest = rest.try_after(rest.find('\n').or(rest.len)).or("");
+			more = true;
+		}
+	}
+	rest
+}
+
+fn token_length(text: str) -> usize {
+	if text.len == 0 {
+		return 0;
+	}
+	let first = text.data[0];
+	if first == '<' {
+		return text.find('>').map(fn(at: usize) -> usize { at + 1 }).or(text.len);
+	}
+	if first == '"' {
+		return text.after(1).find('"').map(fn(at: usize) -> usize { at + 2 }).or(text.len);
+	}
+	let length: usize = 0;
+	while length < text.len && worded(text.data[length]) {
+		length += 1;
+	}
+	length.max(1)
+}
+
+impl Tokens {
+	fn of(text: str) -> Self {
+		Self { rest: text }
+	}
+
+	mut method& next() -> Option<str> {
+		let rest = skipped(self.rest);
+		let length = token_length(rest);
+		self.rest = rest.try_after(length).or("");
+		if length == 0 {
+			return Option<str>::None();
+		}
+		rest.try_slice(0, length)
+	}
+
+	mut method& expect(wanted: str) -> bool {
+		let found = self.next();
+		found is Some && found.unwrap() == wanted
+	}
+}

@@ -52,6 +52,16 @@ on Linux's KVM, so `verify.sh` boots it on every run.
   in proven code draws it with a public-domain 8 by 8 font carried in the
   image as data, two screen pixels per font dot, wrapping to the top when
   the bottom is reached. Without a screen it costs one flag.
+- **The GPU.** `std::gpu` is the six-command interface — copy, fill,
+  dispatch, barrier, signal, wait, over owned regions and open kernels —
+  whose software executor pins the semantics every hardware tier must match
+  (`tests/gpu`). On a Tiger Lake machine the display engine flips two
+  GPU-mapped back buffers tear-free, and the blitter engine runs submitted
+  commands: the OS wakes the GT, programs its cache tables, writes the GPU's
+  own page tables as proven code — the system's first — builds the ring
+  context the hardware expects, and submits through the execlists queue with
+  a polled fence. Any other machine honestly reports no GPU and keeps the
+  software executor.
 - **Threads.** `std::thread::both` runs a pair. The task gets a new stack
   with its own heap at the top, begun by copying the caller's frame as
   Linux's clone does; switching is one operation that saves six registers,
@@ -61,18 +71,37 @@ on Linux's KVM, so `verify.sh` boots it on every run.
 
 ## What is trusted
 
-`grep trustme platforms/x86_64-pc` is the list, twelve functions:
-`serial_out`, `serial_in` (COM1's eight registers, which touch no memory),
-`exit`, `free_memory` (the boot loader's map is true), `reserve` and
-`take_frame` (hand out memory nobody else holds), `ticks`,
-`wait_for_interrupt` and `tick_every` (the timer only increments a counter),
-`both` (a fresh stack and heap handed to one task, merged back when it ends),
-and `compare_and_swap` and `atomic_store` (one instruction each, atomic), the
-same two words as on Linux.
+`grep trustme platforms/x86_64-pc` is the list. What matters is the amount of
+trusted code, not the count of entries: nearly every entry is one to three
+lines, a single instruction or register touch with a stated contract, and the
+logic above every one of them is proven. By area:
+
+- **The machine**: `serial_out`, `serial_in`, `exit`, `free_memory` (the
+  boot loader's or the firmware's map is true), `reserve` and `take_frame`
+  (memory nobody else holds), `pci_in`, `clock_register` (one CMOS register),
+  `cpu_features`, `crystal`, `hardware_random`, `monotonic` (one instruction
+  each).
+- **Time**: `ticks`, `wait_for_interrupt`, `measured_second` and `tick_every`
+  (the timer only increments a counter; the measurement ports are the PIT's).
+- **Threads**: six small primitives under a proven `both` — a fresh heap,
+  the heap base, a frame copied to begin, a switch, a leave, a merge — and
+  `compare_and_swap` with `atomic_store`, the same two words as on Linux.
+- **The screen and the GPU**: `screen` and `pixel` behind the `Screen` fact
+  with the `fits` lemma (one nonlinear step the prover will not carry),
+  `gpu_in`/`gpu_out` and the translation-table pair bounded to the device's
+  register window, `flush_span`, and `owned_words`/`owned_wide` with `fence_stores` (a
+  reserved page is this array) under the blitter. The display and blitter
+  drivers themselves — discovery, validation, the GPU's own page tables, the
+  ring context, submission — are proven code over these.
+
 Below them are raw operations no other code may call: port and memory-mapped
 in and out, the platform's own words, and, waiting for their first caller,
-loading the page tables (`mov cr3`) and forgetting one translation (`invlpg`).
-Plus the boot bytes, as on Linux.
+loading the CPU's page tables (`mov cr3`) and forgetting one translation
+(`invlpg`). Plus the boot bytes, as on Linux. Two tables of plain data are
+carried with their provenance: the 8 by 8 console font (Hepper and Sondaar,
+public domain) and the GPU cache-control values (register facts extracted
+from the i915 driver's data tables, cross-checked against the processor
+reference manuals).
 
 ## What comes next
 
