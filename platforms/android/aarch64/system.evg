@@ -10,6 +10,8 @@ const READ = 0;
 const OPEN_READ_WRITE = 2;
 const CREATE = 0x241;
 const DIRECTORY = 0x4000;
+const APPEND = 0x441;
+const TIMED_OUT = 110;
 const HERE: Integer = -100;
 const CHILD_ENDED: Integer = 17;
 const CLOSE_ON_EXEC = 0x80000;
@@ -52,6 +54,41 @@ fn variable(name: str) -> Option(str) {
 		}
 	}
 	Option(str)::None()
+}
+
+fn raw_rename(from: usize, to: usize) -> isize
+	= register_op(
+		mov_ri(X0, HERE) ++ mov_ri(X2, HERE) ++ mov_ri(X4, 0) ++ system_call(276),
+		operands: [X1, X3],
+		result: X0,
+		clobbers: [X2, X4],
+	);
+
+fn rename(
+	from: &const array_head(u8, n: ideal from_len),
+	from_len: usize,
+	to: &const array_head(u8, n: ideal to_len),
+	to_len: usize,
+) -> isize
+	where 1 <= from_len && from[from_len - 1] == 0 && 1 <= to_len && to[to_len - 1] == 0
+	by {trustme}
+{
+	raw_rename(from as usize, to as usize)
+}
+
+fn raw_unlink(path: usize) -> isize
+	= register_op(
+		mov_ri(X0, HERE) ++ mov_ri(X2, 0) ++ system_call(35),
+		operands: [X1],
+		result: X0,
+		clobbers: [X2],
+	);
+
+fn unlink(path: &const array_head(u8, n: ideal len), len: usize) -> isize
+	where 1 <= len && path[len - 1] == 0
+	by {trustme}
+{
+	raw_unlink(path as usize)
 }
 
 fn raw_make_directory(path: usize, mode: isize) -> isize

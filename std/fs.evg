@@ -1,11 +1,16 @@
 use platform::system::CREATE;
+use platform::system::APPEND;
 use platform::system::DIRECTORY;
 use platform::system::READ;
 use platform::system::close;
+use platform::system::getdents64;
 use platform::system::open;
 use platform::system::read;
+use platform::system::unlink;
 
 const CHUNK = 1 << 16;
+const LISTING = 16384;
+const NAME_AT = 19;
 
 fn receive(
 	file: isize,
@@ -101,6 +106,83 @@ fn write_file(path: str, bytes: str) -> bool {
 	let written = write_all(file, bytes);
 	close(file);
 	written
+}
+
+fn append_file(path: str, bytes: str) -> bool {
+	let file = open_path(path, APPEND, 0x1A4);
+	if file < 0 {
+		return false;
+	}
+	let written = write_all(file, bytes);
+	close(file);
+	written
+}
+
+fn rename(from: str, to: str) -> bool {
+	let source = "{from}\0";
+	let target = "{to}\0";
+	let named = source.as_str();
+	let renamed = target.as_str();
+	named.len != 0
+		&& renamed.len != 0
+		&& named.data[named.len - 1] == 0
+		&& renamed.data[renamed.len - 1] == 0
+		&& platform::system::rename(named.data, named.len, renamed.data, renamed.len) >= 0
+}
+
+fn remove(path: str) -> bool {
+	let name = "{path}\0";
+	let terminated = name.as_str();
+	terminated.len != 0
+		&& terminated.data[terminated.len - 1] == 0
+		&& unlink(terminated.data, terminated.len) >= 0
+}
+
+fn list_directory(path: str) -> Option(Vec<String>) {
+	let folder = open_path(path, DIRECTORY, 0);
+	if folder < 0 {
+		return Option(Vec<String>)::None();
+	}
+	let names = Vec<String>::new();
+	let buffer = Vec(u8)::filled(0, LISTING);
+	let count = entries(folder, &mut buffer);
+	while count > 0 && count.into_usize() <= LISTING {
+		let filled = count.into_usize();
+		let at: usize = 0;
+		while at < filled {
+			let length = entry_byte(&buffer, at + 16).into_usize()
+				| (entry_byte(&buffer, at + 17).into_usize() << 8);
+			if length <= NAME_AT || length > filled - at {
+				at = filled;
+			} else {
+				let name = String::new();
+				let offset = at + NAME_AT;
+				while offset < at + length && entry_byte(&buffer, offset) != 0 {
+					name.push(entry_byte(&buffer, offset));
+					offset += 1;
+				}
+				if name.as_str() != "." && name.as_str() != ".." {
+					names.push(name);
+				}
+				at += length;
+			}
+		}
+		count = entries(folder, &mut buffer);
+	}
+	close(folder);
+	if count < 0 { Option(Vec<String>)::None() } else { Option(Vec<String>)::Some(names) }
+}
+
+fn entries(folder: isize, buffer: &mut Vec(u8)) -> isize where buffer.len == LISTING {
+	getdents64(
+		folder,
+		&mut buffer.data[0..LISTING] as &mut array_head(u8, n: ideal LISTING),
+		LISTING,
+	)
+}
+
+fn entry_byte(buffer: &Vec(u8), at: usize) -> u8 {
+	if at < buffer.len { buffer[at] } else { 0 }
 }
 
 fn is_directory(path: str) -> bool {

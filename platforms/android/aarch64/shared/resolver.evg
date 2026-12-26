@@ -1,0 +1,60 @@
+use machine::foreign::*;
+use machine::types::*;
+use platform::elf::imported;
+use platform::sockets::INTERNET;
+use platform::sockets::STREAM;
+use platform::system::storage;
+use std::net::ipv4::Ipv4;
+
+const GETADDRINFO: isize = imported("getaddrinfo");
+
+fn getaddrinfo(host: usize, service: usize, hints: usize, found: usize) -> i32
+	= register_op(
+		foreign(imported("getaddrinfo"), "wwww"),
+		operands: places("wwww"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn freeaddrinfo(found: usize)
+	= register_op(
+		foreign(imported("freeaddrinfo"), "w"),
+		operands: places("w"),
+		clobbers: CLOBBERED,
+	);
+
+fn lookup(host: str) -> Option(Ipv4) {
+	if host.len == 0 || host.find(0).is_some() {
+		return Option(Ipv4)::None();
+	}
+	let name = "{host}\0";
+	asked(name.as_str())
+}
+
+fn asked(name: str) -> Option(Ipv4) by {trustme} {
+	let base = (storage() as usize).into_isize();
+	let slot = (base + GETADDRINFO).into_usize_bits() as &const array_head(usize);
+	if slot[0] == 0 {
+		return Option(Ipv4)::None();
+	}
+	let hints: array(usize, 6) = [INTERNET << 32, STREAM, 0, 0, 0, 0];
+	let found: usize = 0;
+	if getaddrinfo(name.data as usize, 0, &hints as usize, &mut found as usize) != 0 {
+		return Option(Ipv4)::None();
+	}
+	let address = Option(Ipv4)::None();
+	let entry = found;
+	while entry != 0 && address is None {
+		let halves = entry as &const array_head(i32);
+		let words = entry as &const array_head(usize);
+		if halves[1] == INTERNET && words[4] != 0 {
+			let bytes = words[4] as &const array_head(u8);
+			address = Option(Ipv4)::Some(Ipv4 { octets: [bytes[4], bytes[5], bytes[6], bytes[7]] });
+		}
+		entry = words[5];
+	}
+	if found != 0 {
+		freeaddrinfo(found);
+	}
+	address
+}

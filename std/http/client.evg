@@ -1,6 +1,10 @@
 use std::buf_reader::BufReader;
 use std::http::connection::BUFFER;
 use std::http::exchange::send;
+use std::http::head::is_token;
+use std::http::head::is_value;
+use std::http::headers::Headers;
+use std::http::http_error::HttpError;
 use std::http::limits::Limits;
 use std::http::request::Request;
 use std::http::response::Response;
@@ -34,7 +38,21 @@ fn fetch(request: Request, address: SocketAddr, limits: Limits) -> Result<Respon
 	send<TcpStream>(&mut reader, &request, limits)
 }
 
-fn ask(method: str, link: str, kind: str, body: str) -> Result<Response, TransferError> {
+fn refused(kind: usize) -> Result<Response, TransferError> {
+	Result<Response, TransferError>::Err(TransferError::http(HttpError { kind: kind }))
+}
+
+fn ask(method: str, link: str, headers: &Headers, body: str) -> Result<Response, TransferError> {
+	if !is_token(method) {
+		return refused(HttpError::BAD_START_LINE);
+	}
+	for at in 0..headers.fields.len {
+		if !is_token(headers.fields[at].name.as_str())
+			|| !is_value(headers.fields[at].value.as_str())
+		{
+			return refused(HttpError::BAD_HEADER);
+		}
+	}
 	let parsed = Url::parse(link);
 	if parsed is Err {
 		return Result<Response, TransferError>::Err(TransferError::url(parsed.error()));
@@ -45,19 +63,27 @@ fn ask(method: str, link: str, kind: str, body: str) -> Result<Response, Transfe
 		return Result<Response, TransferError>::Err(TransferError::unsupported());
 	}
 	let request = Request::new(method, url.target().as_str());
-	request.headers.add("Host", url.authority().as_str());
-	request.headers.add("Connection", "close");
-	if kind.len != 0 {
-		request.headers.add("Content-Type", kind);
+	if headers.get("Host") is None {
+		request.headers.add("Host", url.authority().as_str());
+	}
+	if headers.get("Connection") is None {
+		request.headers.add("Connection", "close");
+	}
+	for at in 0..headers.fields.len {
+		request.headers.add(headers.fields[at].name.as_str(), headers.fields[at].value.as_str());
 	}
 	request.body.push_str(body);
 	fetch(request, address.unwrap(), Limits::usual())
 }
 
 fn get(link: str) -> Result<Response, TransferError> {
-	ask("GET", link, "", "")
+	ask("GET", link, &Headers::new(), "")
 }
 
 fn post(link: str, kind: str, body: str) -> Result<Response, TransferError> {
-	ask("POST", link, kind, body)
+	let headers = Headers::new();
+	if kind.len != 0 {
+		headers.add("Content-Type", kind);
+	}
+	ask("POST", link, &headers, body)
 }

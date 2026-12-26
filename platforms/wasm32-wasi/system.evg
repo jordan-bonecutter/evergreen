@@ -11,14 +11,19 @@ const READ = 0;
 const CREATE = 9;
 const DIRECTORY = 2;
 const WOULD_BLOCK = 6;
+const APPEND = 16;
+const TIMED_OUT = 73;
 
 const PREOPENED = 3;
 const FOLLOW_LINKS = 1;
+const MADE: isize = 1;
+const AT_END: usize = 1;
 const MAY_READ = 2;
 const MAY_WRITE = 64;
 const WORD = 4;
 
 const OVERFLOW: isize = 61;
+const UNSUPPORTED: isize = 52;
 
 fn args_sizes_get(count: &mut usize, size: &mut usize) -> isize
 	by {trustme}
@@ -147,17 +152,18 @@ fn write(fd: isize, buffer: &array_head(u8, n: ideal count), count: usize) -> is
 fn open(path: &const array_head(u8, n: ideal len), len: usize, flags: isize, mode: isize) -> isize
 	where 1 <= len && path[len - 1] == 0
 {
-	let rights: u64 = if flags == CREATE { MAY_WRITE } else { MAY_READ };
+	let appending = flags == APPEND;
+	let rights: u64 = if flags == CREATE || appending { MAY_WRITE } else { MAY_READ };
 	let file: isize = 0;
 	let error = path_open(
 		PREOPENED,
 		FOLLOW_LINKS,
 		&path[0..len - 1],
 		len - 1,
-		flags,
+		if appending { MADE } else { flags },
 		rights,
 		rights,
-		0,
+		if appending { AT_END } else { 0 },
 		&mut file,
 	);
 	if error != 0 { -error } else { file }
@@ -174,4 +180,25 @@ fn random(buffer: &mut array_head(u8, n: ideal count), count: usize) -> isize {
 	}
 	let done = count.try_into_isize();
 	if done is Err { -OVERFLOW } else { done.unwrap() }
+}
+
+fn rename(
+	from: &const array_head(u8, n: ideal from_len),
+	from_len: usize,
+	to: &const array_head(u8, n: ideal to_len),
+	to_len: usize,
+) -> isize
+	where 1 <= from_len && from[from_len - 1] == 0 && 1 <= to_len && to[to_len - 1] == 0
+{
+	-UNSUPPORTED
+}
+
+fn unlink(path: &const array_head(u8, n: ideal len), len: usize) -> isize
+	where 1 <= len && path[len - 1] == 0
+{
+	-UNSUPPORTED
+}
+
+fn getdents64(fd: isize, buffer: &mut array_head(u8, n: ideal count), count: usize) -> isize {
+	-UNSUPPORTED
 }

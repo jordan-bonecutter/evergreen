@@ -39,6 +39,7 @@ for source in tests/*.evg; do
 done
 echo "wasm tests pass"
 bash tests/shared/check.sh "$PWD/build/stage2"
+bash tests/net/check.sh "$PWD/build/stage2"
 bash tests/main/check.sh "$PWD/build/stage2"
 bash tests/zone/check.sh "$PWD/build/stage2"
 bash tests/process/check.sh "$PWD/build/stage2"
