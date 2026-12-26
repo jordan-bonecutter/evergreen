@@ -274,6 +274,10 @@ not by trait claim, and `Pair<Opaque>` is refused at the `==` that needs
 
 | Type | Meaning |
 |------|---------|
+| `Integer` | an ideal whole number from `-(2^127 - 1)` to `2^127 - 1`; past that is a compile error |
+| `Boolean` | an ideal truth value |
+| `Byte` | an ideal byte; a string literal is a `list(Byte)` |
+| `list(T)` | an ideal, immutable sequence of `T` |
 | `make_type(size: n, alignment: a)` | `n` opaque bytes; its `impl` gives them meaning |
 | `struct { fields }` | fields in order |
 | `(A, B)` | a tuple: a struct with the fields `0` and `1` and no name |

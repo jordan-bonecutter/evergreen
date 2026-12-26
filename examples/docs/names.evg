@@ -2,17 +2,25 @@ use std::map::HashMap;
 type Names = struct {
 	targets: Vec<Target>;
 	named: HashMap(str, usize);
+	claimed_twice: Vec<str>;
 };
 
 impl Names {
 	fn new() -> Self {
-		Self { targets: Vec<Target>::new(), named: HashMap(str, usize)::new() }
+		Self {
+			targets: Vec<Target>::new(),
+			named: HashMap(str, usize)::new(),
+			claimed_twice: Vec<str>::new(),
+		}
 	}
 
 	mut method& add(module: str, target: Target) -> usize {
 		let anchor = target.anchor;
 		let key = "{module} {anchor}".leak().as_str();
 		let tried: usize = 1;
+		if self.named.contains(&key) && !holds(&self.claimed_twice, key) {
+			self.claimed_twice.push(key);
+		}
 		while self.named.contains(&key) {
 			tried += 1;
 			anchor = "{target.anchor}-{tried}".leak().as_str();
@@ -35,6 +43,14 @@ impl Names {
 		let key = "{module} {name}";
 		let known = self.named.get(&key.as_str());
 		if known is Some { Option<usize>::Some(*known.unwrap()) } else { Option<usize>::None() }
+	}
+
+	method& unique(module: str, name: str) -> Option<usize> {
+		let key = "{module} {name}";
+		if holds(&self.claimed_twice, key.as_str()) {
+			return Option<usize>::None();
+		}
+		self.find(module, name)
 	}
 
 	method& target(at: usize) -> &Target {
