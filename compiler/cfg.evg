@@ -1,33 +1,29 @@
-use path::join;
 use roots::Roots;
-use std::fs::is_directory;
 
-/// The target a `#[cfg(...)]` asks about: the machine and platform being compiled, and the
-/// directories holding every machine and platform there is.
+/// The target a `#[cfg(...)]` asks about: the machine and platform being compiled, and the roots
+/// that hold every machine and platform there is.
 type Cfg = struct {
-	machines: str;
 	machine: str;
-	platforms: str;
 	platform: str;
+	roots: &const Roots;
 };
 
 impl Cfg {
 	/// The target `roots` compiles for.
 	fn of(roots: &Roots) -> Self {
 		Self {
-			machines: roots.machines,
 			machine: roots.machine.try_after(roots.machines.len + 1).or(""),
-			platforms: roots.platforms,
 			platform: roots.platform.try_after(roots.platforms.len + 1).or(""),
+			roots: roots,
 		}
 	}
 
 	/// Whether `machine = "value"` (or `platform`, when `platform` is true) holds: the target is
 	/// `value` or a directory inside it. `None` when no such machine or platform exists.
 	method& holds(platform: bool, value: str) -> Option(bool) {
-		let top = if platform { self.platforms } else { self.machines };
+		let top = if platform { "platforms" } else { "machines" };
 		let target = if platform { self.platform } else { self.machine };
-		if !is_named(value) || !is_directory(join(top, value)) {
+		if !is_named(value) || !self.roots.has_target(top, value) {
 			return Option(bool)::None();
 		}
 		let inside = target.len > value.len

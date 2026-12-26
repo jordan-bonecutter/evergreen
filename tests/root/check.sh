@@ -25,6 +25,8 @@ mkdir -p "$out/overlay/platforms"
 cp -r "$root/platforms/x86_64-linux" "$out/overlay/platforms/x86_64-linux"
 cp "$here/stamp.evg" "$out/overlay/platforms/x86_64-linux/stamp.evg"
 cp "$here/stamped.evg" "$out/app/stamped.evg"
+cp "$here/configured.evg" "$here/overlaid_platform.evg" "$out/app"
+mkdir -p "$out/overlay/platforms/plan9"
 cd "$out/app"
 transcript() {
 	local status=0
@@ -78,6 +80,14 @@ transcript() {
 	transcript "$out/bin/evg" stamped.evg --root "$out/library" -o stamped
 	echo "a module directory comes whole from the first root holding it:"
 	transcript "$out/bin/evg" mixed.evg --root "$out/overlay" --root "$out/library" -o mixed
+	echo "cfg asks the carried library which platforms exist:"
+	transcript "$out/bin/evg" configured.evg -o configured
+	./configured
+	echo "a platform only an overlay holds satisfies cfg:"
+	transcript "$out/bin/evg" overlaid_platform.evg --root "$out/overlay" -o overlaid
+	./overlaid
+	echo "without the overlay that platform does not exist:"
+	transcript "$out/bin/evg" overlaid_platform.evg -o overlaid
 	echo "unknown command:"
 	transcript "$out/bin/evg" biuld .
 	echo "no library:"
