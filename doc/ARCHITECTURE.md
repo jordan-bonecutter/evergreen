@@ -45,7 +45,10 @@ fresh random input. Not seen: a file a program reads as it runs that no
 compile read and no `# inputs:` line names, and any tool a script does not
 name. The last line before `VERIFIED` counts the steps run and skipped.
 `EVG_TEST_TIMES=file` appends each step run as its start, end and name,
-tab-separated, to find the slow ones.
+tab-separated, to find the slow ones. A compile also names on `EVG_INPUTS`
+the file of remembered proofs it opened, which is not an input; a reject
+whose compile in `tests/reject` opened none during this run is not refused
+again by `tests/proofs.sh`, since remembered proofs cannot reach it.
 
 ## The pipeline
 

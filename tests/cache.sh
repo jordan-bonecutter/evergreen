@@ -183,7 +183,7 @@ cache_digest() {
 }
 
 cache_normal() {
-	sort -u | awk -v root="$EVG_TEST_ROOT" '{
+	sort -u | awk -v root="$EVG_TEST_ROOT" '$1 != "proofs" {
 		kind = $1
 		path = substr($0, length(kind) + 2)
 		if (substr(path, 1, 1) != "/") path = root "/" path
