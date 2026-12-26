@@ -1,0 +1,277 @@
+use directory::evergreen_tree;
+use options::stop;
+use path::join;
+use path::parent;
+use path::real;
+use proofs::Proofs;
+use proofs::spell;
+use platform::system::remove_directory;
+use proven::word;
+use std::fs::is_directory;
+use std::fs::list_directory;
+use std::fs::remove;
+use std::fs::read_file;
+use std::fs::write_file;
+use std::map::HashMap;
+use std::zlib::deflate::deflate::deflate;
+use std::zlib::inflate::inflater::inflate;
+
+const MARK = 0x4C444E5542475645;
+
+type Bundle = struct {
+	names: Vec(str);
+	texts: HashMap(str, str);
+	links: HashMap(str, str);
+	folders: HashMap(str, bool);
+};
+
+impl Bundle {
+	fn none() -> Self {
+		Self {
+			names: Vec(str)::new(),
+			texts: HashMap(str, str)::new(),
+			links: HashMap(str, str)::new(),
+			folders: HashMap(str, bool)::new(),
+		}
+	}
+
+	fn gather(home: str) -> Self {
+		let bundle = Self::none();
+		let root = real(home);
+		bundle.take(home, root, "core");
+		bundle.take(home, root, "std");
+		bundle.take(home, root, "machines");
+		bundle.take(home, root, "platforms");
+		bundle
+	}
+
+	fn carried(binary: String) -> Option(Self) {
+		let end = binary.bytes.len;
+		let last = word(&binary.bytes, end - usize::min(8, end));
+		if end >= 24 && (last == Proofs::STAMP || last == Proofs::COMMIT) {
+			end -= 24;
+		}
+		if end < 16 || word(&binary.bytes, end - 8) != MARK {
+			return Option(Self)::None();
+		}
+		let length = word(&binary.bytes, end - 16).into_usize_trunc();
+		if length > end - 16 {
+			return Option(Self)::None();
+		}
+		let stream = binary.leak().as_str().try_slice(end - 16 - length, end - 16);
+		if stream.is_none() {
+			return Option(Self)::None();
+		}
+		Self::unpacked(stream.unwrap())
+	}
+
+	fn unpacked(stream: str) -> Option(Self) {
+		let inflated = inflate(stream);
+		if inflated.is_none() {
+			return Option(Self)::None();
+		}
+		let whole = inflated.unwrap();
+		if whole.used != stream.len {
+			return Option(Self)::None();
+		}
+		let bundle = Self::none();
+		let rest = whole.data.leak().as_str();
+		while rest.len != 0 {
+			let name = rest.cut(0);
+			if name.is_none() {
+				return Option(Self)::None();
+			}
+			let target = name.unwrap().after.cut(0);
+			if target.is_none() {
+				return Option(Self)::None();
+			}
+			let text = target.unwrap().after.cut(0);
+			if text.is_none() {
+				return Option(Self)::None();
+			}
+			if target.unwrap().before.len != 0 {
+				bundle.link(name.unwrap().before, target.unwrap().before);
+			} else {
+				bundle.add(name.unwrap().before, text.unwrap().before);
+			}
+			rest = text.unwrap().after;
+		}
+		Option(Self)::Some(bundle)
+	}
+
+	mut method& take(home: str, root: str, folder: str) {
+		let found = Vec(str)::new();
+		evergreen_tree(join(home, folder), &mut found);
+		found.sort();
+		for i in 0..found.len {
+			let path = found[i];
+			let name = path.after(usize::min(home.len + 1, path.len));
+			let place = real(path);
+			if under(root, place) && place.after(root.len + 1) != name {
+				self.link(name, place.after(root.len + 1));
+			} else {
+				let file = read_file(path);
+				let text = if file.is_some() { file.unwrap().leak().as_str() } else { "\0" };
+				if text.find(0).is_some() {
+					stop("cannot bundle {path} into the compiler");
+				}
+				self.add(name, text);
+			}
+		}
+	}
+
+	mut method& add(name: str, text: str) {
+		self.names.push(name);
+		self.texts.insert(name, text);
+		self.enclose(name);
+	}
+
+	mut method& link(name: str, target: str) {
+		self.names.push(name);
+		self.links.insert(name, target);
+		self.enclose(name);
+	}
+
+	mut method& enclose(name: str) {
+		let folder = parent(name);
+		while folder.len != 0 && !self.folders.contains(&folder) {
+			self.folders.insert(folder, true);
+			folder = parent(folder);
+		}
+	}
+
+	method& packed() -> String {
+		let archive = String::new();
+		for i in 0..self.names.len {
+			let name = self.names[i];
+			archive.push_str(name);
+			archive.push(0);
+			let target = self.links.get(&name);
+			if target.is_some() {
+				archive.push_str(*target.unwrap());
+				archive.push(0);
+			} else {
+				archive.push(0);
+				archive.push_str(*self.texts.get(&name).unwrap());
+			}
+			archive.push(0);
+		}
+		deflate(archive.as_str())
+	}
+
+	method& refreshed(directory: str) -> Option(bool) {
+		let wrote = false;
+		for i in 0..self.names.len {
+			let path = join(directory, self.names[i]);
+			let text = self.text(self.names[i]).or("");
+			let held = read_file(path);
+			if held.is_none() || held.unwrap().as_str() != text {
+				make_path(parent(path));
+				if !write_file(path, text) {
+					return Option(bool)::None();
+				}
+				wrote = true;
+			}
+		}
+		Option(bool)::Some(wrote)
+	}
+
+	method& is_empty() -> bool {
+		self.names.len == 0
+	}
+
+	method& located(name: str) -> str {
+		let target = self.links.get(&name);
+		if target.is_some() { *target.unwrap() } else { name }
+	}
+
+	method& text(name: str) -> Option(str) {
+		let text = self.texts.get(&self.located(name));
+		if text.is_some() { Option(str)::Some(*text.unwrap()) } else { Option(str)::None() }
+	}
+
+	method& has_file(name: str) -> bool {
+		self.texts.contains(&name) || self.links.contains(&name)
+	}
+
+	method& has_folder(name: str) -> bool {
+		self.folders.contains(&name)
+	}
+
+	method& files_in(folder: str, found: &mut Vec(str)) {
+		for i in 0..self.names.len {
+			if parent(self.names[i]) == folder {
+				found.push(self.names[i]);
+			}
+		}
+	}
+}
+
+fn unfolded(compiler: str) -> Option(str) {
+	let cache = cache_root();
+	let binary = read_file(compiler);
+	if cache.is_none() || binary.is_none() {
+		return Option(str)::None();
+	}
+	let whole = binary.unwrap();
+	let id = identity(&whole.bytes);
+	let low = id.low.into_usize_trunc();
+	let high = id.high.into_usize_trunc();
+	let cached = cache.unwrap().leak().as_str();
+	let kept = "library-{low}-{high}".leak().as_str();
+	let directory = join(cached, kept);
+	let bundle = Bundle::carried(whole);
+	if bundle.is_none() {
+		return Option(str)::None();
+	}
+	let wrote = bundle.unwrap().refreshed(directory);
+	if wrote.is_none() {
+		return Option(str)::None();
+	}
+	if wrote.unwrap() {
+		prune(cached, kept);
+	}
+	Option(str)::Some(directory)
+}
+
+fn prune(cache: str, kept: str) {
+	let names = list_directory(cache).or(Vec<String>::new());
+	for i in 0..names.len {
+		let name = names[i].as_str();
+		if name.starts_with("library-") && name != kept {
+			erase(join(cache, name));
+		}
+	}
+}
+
+fn erase(path: str) {
+	if !is_directory(path) {
+		remove(path);
+		return;
+	}
+	let names = list_directory(path).or(Vec<String>::new());
+	for i in 0..names.len {
+		erase(join(path, names[i].as_str()));
+	}
+	let terminated = "{path}\0";
+	let name = terminated.as_str();
+	if name.len != 0 && name.data[name.len - 1] == 0 {
+		remove_directory(name.data, name.len);
+	}
+}
+
+fn make_path(directory: str) {
+	if directory.len == 0 || is_directory(directory) {
+		return;
+	}
+	make_path(parent(directory));
+	make_directory_path(directory);
+}
+
+fn attach(image: &mut Vec(u8), packed: str) {
+	for i in 0..packed.len {
+		image.push(packed[i]);
+	}
+	spell(image, packed.len.into_u64());
+	spell(image, MARK);
+}
