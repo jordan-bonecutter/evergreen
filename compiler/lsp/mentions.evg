@@ -6,7 +6,9 @@ fn mentions_in(text: str) -> Vec(str) {
 	let seen = HashMap(str, bool)::new();
 	let at: usize = 0;
 	while at + 1 < text.len {
-		if text[at] == '/' && text[at + 1] == '/' {
+		if is_configured(text, at) {
+			at = item_end(text, at);
+		} else if text[at] == '/' && text[at + 1] == '/' {
 			at = line_end(text, at);
 		} else if is_word_byte(text, at) {
 			let end = path_end(text, at);
@@ -48,6 +50,61 @@ fn word_end(text: str, from: usize) -> usize {
 fn line_end(text: str, from: usize) -> usize {
 	let end = from;
 	while end < text.len && text[end] != '\n' {
+		end += 1;
+	}
+	end
+}
+
+/// Whether `at` starts a line's `#[cfg(...)]`: the item under it never names a target's module,
+/// whether or not it is compiled.
+fn is_configured(text: str, at: usize) -> bool {
+	let start = line_start(text, at);
+	text.try_slice(at, at + 6).or("") == "#[cfg(" && indent_end(text, start) == at
+}
+
+/// Where the next line after the item marked at `at` starts: the attribute and doc lines, the
+/// item's first line, and every line after it that is blank, indented deeper, or closes a bracket
+/// at the attribute's depth.
+fn item_end(text: str, at: usize) -> usize {
+	let depth = at - line_start(text, at);
+	let next = line_end(text, at) + 1;
+	while next < text.len
+		&& indent_end(text, next) - next == depth
+		&& marks_item(text, indent_end(text, next))
+	{
+		next = line_end(text, next) + 1;
+	}
+	next = line_end(text, next) + 1;
+	while next < text.len && continues(text, next, depth) {
+		next = line_end(text, next) + 1;
+	}
+	usize::min(next, text.len)
+}
+
+fn marks_item(text: str, at: usize) -> bool {
+	let head = text.try_slice(at, at + 3).or("");
+	head == "///" || head.starts_with("#[")
+}
+
+fn continues(text: str, start: usize, depth: usize) -> bool {
+	let first = indent_end(text, start);
+	if first >= text.len || text[first] == '\n' || first - start > depth {
+		return true;
+	}
+	first - start == depth && (text[first] == '}' || text[first] == ')' || text[first] == ']')
+}
+
+fn line_start(text: str, at: usize) -> usize {
+	let start = usize::min(at, text.len);
+	while start > 0 && text[start - 1] != '\n' {
+		start -= 1;
+	}
+	start
+}
+
+fn indent_end(text: str, start: usize) -> usize {
+	let end = start;
+	while end < text.len && (text[end] == '\t' || text[end] == ' ') {
 		end += 1;
 	}
 	end

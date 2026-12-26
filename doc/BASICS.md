@@ -1209,8 +1209,8 @@ after the type inside an ideal fn. A field written `ideal count: Integer;`
 is read only by propositions, takes no memory and makes no code (see
 `doc/LOGIC.md`).
 
-`#[no_inline]` before a `fn` or a method keeps it a call. It is the only
-attribute.
+`#[no_inline]` before a `fn` or a method keeps it a call. The only other
+attribute is `#[cfg(...)]` (see "Conditional compilation").
 
 ```evg
 type Counter = struct {
@@ -1273,6 +1273,47 @@ given, then in the same order (overlays included), and writes the library it car
 real files. `verify.sh` builds `compiler/bundler.evg`, which packs the library
 into `build/library.bundle`, and `--bundle FILE` appends it to the compiler
 being built.
+## Conditional compilation
+
+`#[cfg(...)]` before an item keeps the item only when the target being
+compiled meets the condition, as in Rust:
+
+```evg
+#[cfg(platform = "wasm32-web")]
+use platform::fetch::request;
+
+#[cfg(any(platform = "x86_64-linux", platform = "android"))]
+fn home() -> str { ... }
+```
+
+- A condition is `platform = "..."`, `machine = "..."`, or `any(...)`,
+  `all(...)` or `not(...)` of conditions; `not` takes one, `any()` never
+  holds and `all()` always does. Several `#[cfg]`s on one item must all
+  hold, and they come before `#[no_inline]`.
+- The keys are the two halves of the target, `--machine` and `--platform`.
+  A value names a directory under `machines/` or `platforms/` and holds for
+  that target and every narrower one inside it: `machine = "x86_64"` holds
+  for `x86_64/v3` and `x86_64/shared`, `platform = "android"` for
+  `android/aarch64/shared/native_activity`, `platform = "x86_64-pc"` for
+  `x86_64-pc/uefi`. A value naming no directory is refused. Linux is not one
+  platform (`x86_64-linux` and `android` both run it): write `any(...)`.
+- It marks a `fn`, `type`, `const`, `trait`, `prop`, `use`, an `impl` block
+  or a member of an `impl` or `trait`; on a statement, a field or a
+  pattern's variant it is refused.
+- An item whose condition fails is dropped as soon as its file is parsed,
+  before any name is resolved. It must parse, but the names in it need not
+  exist on this target, two variants may share a name, and a caller outside
+  the condition gets the usual ``there is no `x` in scope``.
+- The target is fixed by `--machine` and `--platform` before any file is
+  read, so a condition never waits on an import: a dropped
+  `use platform::x;` is never resolved and never refuses the target. The
+  language server, which guesses a program's target from the `platform::`
+  modules that resolve, skips `#[cfg]` items while it guesses (they do not
+  vote), then checks that one target: dropped items get no diagnostics,
+  hover or definitions. They are not dimmed.
+
+`std/fetch.evg` is wasm32-web's alone, under `#[cfg(platform = "wasm32-web")]`,
+so the library check reads it on every target.
 
 ## Statements
 
@@ -1399,6 +1440,7 @@ formatting once did.
   Lists of plain numbers fill each line and keep the author's line breaks.
 - At most one blank line is kept where the author left one; none is added.
   Doc comments are kept verbatim, one per line, above their declaration.
+  Each `#[...]` attribute goes on its own line above its item.
 
 ## The library
 
@@ -1646,6 +1688,7 @@ signed ones `abs`. `text[i]` on a `str` panics past the end.
 A library that needs a system call the platform lacks imports it from a
 platform file other platforms do not have: `std::net` uses
 `platform::sockets`, so a wasm32-wasi program that names it does not compile.
+An item that exists only on some targets carries a `#[cfg(...)]` instead.
 
 `grep trustme std` is short: the allocator (`std::alloc`: `Global::try_allocate`, `Global::free`, `resize`;
 `free` and `std::box` are proven casts of owned memory; `mem::block_at`, a 16-byte load, and the 16-byte stores of
