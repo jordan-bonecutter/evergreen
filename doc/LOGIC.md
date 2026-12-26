@@ -430,6 +430,10 @@ if v[0] == 7 {
 }
 ```
 
+An address is not a value: one taken before the call is not known equal to
+the same item's address after it (`tests/reject/address_moved_valued.evg`),
+while the item still equals what it held (`tests/address_moved_values.evg`).
+
 One clause says so, `modifies run[old(n)..]`:
 
 ```evg

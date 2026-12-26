@@ -1856,8 +1856,10 @@ impl Verifier {
 			let holder = whole.shifted(floors[i].pointer * size);
 			let length = whole.shifted(floors[i].length * size);
 			if ((lanes & words) >> floors[i].pointer) & 1 != 0 {
+				let run = self.behind_spot(holder);
+				self.moves(run.region);
 				let moved = self.prover.fresh("pointer");
-				self.aim(moved, self.behind_spot(holder));
+				self.aim(moved, run);
 				self.write(holder, self.lowering.raw, moved);
 			}
 			if ((lanes & words) >> floors[i].length) & 1 != 0 {
@@ -2093,6 +2095,7 @@ impl Verifier {
 				frozen: false,
 				stated: false,
 				recent: 0,
+				since: 0,
 			});
 		}
 		self.exposed.len - count
@@ -2590,7 +2593,7 @@ impl Verifier {
 
 	mut method& placed(origin: Origin) -> usize {
 		for i in 0..self.pointees.len {
-			let spot = self.pointees[i].spot;
+			let spot = self.pointees.try_index(i).unwrap().spot;
 			let other = self.exposed.try_index(spot.region).unwrap().origin;
 			let index = origin.index;
 			other.index = index;
@@ -2601,10 +2604,21 @@ impl Verifier {
 					index,
 				)
 			{
-				return self.pointees[i].term;
+				return self.pointer(spot);
 			}
 		}
 		FAR
+	}
+
+	mut method& moves(region: usize) {
+		self.exposed.try_index(region).unwrap().since = self.pointees.len;
+		let count = self.exposed.len;
+		for i in 0..count {
+			let origin = self.exposed.try_index(i).unwrap().origin;
+			if origin.of != 0 && origin.array.region == region && i != region {
+				self.moves(i);
+			}
+		}
 	}
 
 	mut method& spill(spot: Spot, size: usize) {
@@ -4090,8 +4104,9 @@ impl Verifier {
 	}
 
 	mut method& pointer(spot: Spot) -> usize {
+		let since = self.exposed.try_index(spot.region).unwrap().since;
 		for i in 0..self.pointees.len {
-			if self.pointees[i].spot == spot {
+			if self.pointees[i].spot == spot && i >= since {
 				return self.pointees[i].term;
 			}
 		}
