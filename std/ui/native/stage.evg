@@ -8,6 +8,7 @@ use std::ui::native::display_list::DisplayList;
 use std::ui::native::faces::Faces;
 use std::ui::native::glyphs::Glyphs;
 use std::ui::native::layout::Layout;
+use std::ui::native::ticks::Ticks;
 use std::ui::node::Node;
 
 const ATLAS = 512;
@@ -27,6 +28,7 @@ type Stage<M: Copy, A: App<M>> = struct {
 	scale: f32;
 	changed: bool;
 	gestures: Gestures<M>;
+	ticks: Ticks<M>;
 };
 
 impl<M, A> Stage<M, A> {
@@ -45,6 +47,7 @@ impl<M, A> Stage<M, A> {
 			scale: 1.0,
 			changed: true,
 			gestures: Gestures<M>::new(),
+			ticks: Ticks<M>::new(),
 		}
 	}
 
@@ -57,6 +60,7 @@ impl<M, A> Stage<M, A> {
 		}
 		if self.changed {
 			self.page = self.app.view();
+			self.ticks.timed(&self.page, Instant::now());
 			self.changed = false;
 		}
 		self.width = width;
@@ -130,6 +134,23 @@ impl<M, A> Stage<M, A> {
 		let ticked = frames.len > 0;
 		self.changed = self.changed || ticked;
 		ticked
+	}
+
+	mut method& timed(now: Instant) -> bool {
+		let told = self.ticks.rung(now);
+		let event = Event::of(0, "tick", Option<Drag>::None());
+		for message in told.iter() {
+			self.app.update(*message, &event);
+		}
+		let rang = told.len > 0;
+		self.changed = self.changed || rang;
+		rang
+	}
+
+	method& wake() -> Option<Instant> {
+		let hold = self.gestures.deadline();
+		let tick = self.ticks.deadline();
+		if hold is None || tick is Some && *tick.get() < *hold.get() { tick } else { hold }
 	}
 
 	method& animating() -> bool {

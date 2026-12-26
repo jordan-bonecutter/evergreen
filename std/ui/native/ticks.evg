@@ -1,0 +1,59 @@
+use std::time::instant::Instant;
+use std::ui::native::tick::Tick;
+use std::ui::node::Node;
+
+const MILLISECOND: u64 = 1000000;
+
+type Ticks<M: Copy> = struct {
+	all: Vec<Tick<M>>;
+};
+
+fn due<M: Copy>(all: &Vec<Tick<M>>, at: usize, period: u64, now: Instant) -> Instant {
+	let old = all.try_index(at);
+	if old is Some && old.unwrap().period == period {
+		return old.unwrap().due;
+	}
+	Instant { nanoseconds: now.nanoseconds + period }
+}
+
+impl<M> Ticks<M> {
+	fn new() -> Self {
+		Self { all: Vec<Tick<M>>::new() }
+	}
+
+	mut method& timed(page: &Node<M>, now: Instant) {
+		let found = Vec<(usize, M)>::new();
+		page.ticking(&mut found);
+		let kept = Vec<Tick<M>>::new();
+		for at in 0..found.len {
+			let (milliseconds, message) = found[at];
+			let period = milliseconds.into_u64() * MILLISECOND;
+			if period > 0 {
+				let due = due<M>(&self.all, at, period, now);
+				kept.push(Tick<M> { period: period, message: message, due: due });
+			}
+		}
+		self.all = kept;
+	}
+
+	method& deadline() -> Option<Instant> {
+		let earliest = Option<Instant>::None();
+		for tick in self.all.iter() {
+			if earliest is None || tick.due < *earliest.get() {
+				earliest = Option<Instant>::Some(tick.due);
+			}
+		}
+		earliest
+	}
+
+	mut method& rung(now: Instant) -> Vec<M> {
+		let told = Vec<M>::new();
+		for at in 0..self.all.len {
+			let tick = &mut self.all[at];
+			if tick.rang(now) {
+				told.push(tick.message);
+			}
+		}
+		told
+	}
+}

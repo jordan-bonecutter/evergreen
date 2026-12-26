@@ -1,0 +1,52 @@
+use std::time::duration::Milliseconds;
+use std::time::instant::Instant;
+use std::ui::line::Line;
+use std::ui::native::ticks::Ticks;
+use std::ui::node::Node;
+
+const MILLISECOND: u64 = 1000000;
+
+fn at(milliseconds: u64) -> Instant {
+	Instant { nanoseconds: milliseconds * MILLISECOND }
+}
+
+fn page(fast: u8, slow: Milliseconds) -> Node<u8>
+	where slow.count > 0 && slow.count <= 1000
+{
+	Node<u8>::row(
+		Line::start(0.0),
+		Vec<Node<u8>>::new()
+			.with(Node<u8>::empty().every(Milliseconds { count: 100 }, fast))
+			.with(Node<u8>::empty().every(slow, 9)),
+	)
+}
+
+fn said(ticks: &mut Ticks<u8>, milliseconds: u64) {
+	let told = ticks.rung(at(milliseconds));
+	let line = "at {milliseconds}:".into_string();
+	for message in told.iter() {
+		line.push_str(" {*message}".as_str());
+	}
+	let next = ticks.deadline();
+	if next is Some {
+		line.push_str(", next at {next.unwrap().nanoseconds / MILLISECOND}".as_str());
+	}
+	print("{line}\n");
+}
+
+fn main() {
+	let ticks = Ticks<u8>::new();
+	print("no every: next {ticks.deadline() is Some}\n");
+	ticks.timed(&page(1, Milliseconds { count: 1000 }), at(0));
+	said(&mut ticks, 99);
+	said(&mut ticks, 130);
+	said(&mut ticks, 230);
+	said(&mut ticks, 470);
+	ticks.timed(&page(2, Milliseconds { count: 1000 }), at(480));
+	said(&mut ticks, 500);
+	said(&mut ticks, 1000);
+	ticks.timed(&page(2, Milliseconds { count: 250 }), at(1010));
+	said(&mut ticks, 1300);
+	ticks.timed(&Node<u8>::empty(), at(1310));
+	said(&mut ticks, 5000);
+}

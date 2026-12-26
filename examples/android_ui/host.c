@@ -1134,6 +1134,12 @@ int main(int argc, char **argv) {
 	finger(UP, 0, 105, 145);
 	listener(0, 1, listener_data);
 	frame();
+	say("-- that hold came after the stop, so the page counts every 100 ms: two ticks, each due a period after the last; then the count leaves the page and nothing more is counted\n");
+	for (int ticks = 0; ticks < 2 && wait_readable("tasks", 2); ticks++)
+		tasks->callback(tasks->descriptor, 1, tasks->data);
+	frame();
+	if (wait_readable("tasks", 1))
+		tasks->callback(tasks->descriptor, 1, tasks->data);
 	say("-- destroyed\n");
 	callbacks.input_queue_destroyed(&activity, &queue);
 	callbacks.window_destroyed(&activity, &window);

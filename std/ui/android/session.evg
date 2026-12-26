@@ -36,6 +36,7 @@ type Session<M: Copy, A: App<M> + Outside> = struct {
 	listening: Vec<isize>;
 	posted: bool;
 	ended: bool;
+	armed: Option<Instant>;
 } where A::Work::Out == M;
 
 impl<M, A> Session<M, A> {
@@ -52,6 +53,7 @@ impl<M, A> Session<M, A> {
 			listening: Vec<isize>::new(),
 			posted: false,
 			ended: false,
+			armed: Option<Instant>::None(),
 		}
 	}
 
@@ -114,6 +116,7 @@ impl<M, A> Session<M, A> {
 		let moved = self.stage.answer(self.stage.gestures.frame());
 		let ticked = self.stage.tick(now);
 		self.draw(address);
+		self.timed();
 		if moved || ticked {
 			self.settle(address);
 		}
@@ -303,8 +306,19 @@ impl<M, A> Session<M, A> {
 	}
 
 	mut method& alarmed(address: usize) {
-		self.stage.answer(self.stage.gestures.tick(Instant::now()));
+		let now = Instant::now();
+		self.stage.answer(self.stage.gestures.tick(now));
+		self.stage.timed(now);
 		self.settle(address);
+		self.timed();
+	}
+
+	mut method& timed() {
+		let due = self.stage.ticks.deadline();
+		if due is Some && !(self.armed is Some && *self.armed.get() == *due.get()) {
+			self.tasks.alarm(*due.get());
+		}
+		self.armed = due;
 	}
 
 	mut method& settle(address: usize) {
