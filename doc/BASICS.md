@@ -7,8 +7,10 @@ them in Evergreen code, and the compiler runs that code at compile time.
 
 Ideal code runs in the compiler. Actual code runs in the program.
 
-Ideal values: `Integer` (from `-(2^127 - 1)` to `2^127 - 1`; past that is a
-compile error), `Boolean`, `Byte`, `list(T)`, structs, types and functions. A string literal is a `list(Byte)`. Ideal values are
+Ideal values: `Integer` (exact at any size: `1 << 400` and `100!` are
+Integers, and only taking a machine type asks a value to fit; a result past
+2^24 bits is a compile error, a guard on the compiler's memory, not a limit of
+the language), `Boolean`, `Byte`, `list(T)`, structs, types and functions. A string literal is a `list(Byte)`. Ideal values are
 immutable and are never borrowed.
 
 An `ideal fn` takes ideal arguments and returns an ideal value, which may be a
@@ -1188,7 +1190,9 @@ written to get another type, and `let n: u32 = PIECES + 1;` is refused. The
 compiler works out arithmetic on constants, and each step must fit: `PIECES +
 100` is refused, as 300 does not fit `u8`. `const PIECES = 200;` is an `Integer`
 and takes the type wanted where it is used. In a proposition, an array length or
-an `ideal fn` both are exact, so `array(u8, PIECES + 100)` has 300 items.
+an `ideal fn` both are exact, so `array(u8, PIECES + 100)` has 300 items. On
+Integers `/` rounds toward zero, `%` takes the dividend's sign, `>>` rounds
+down, and `& | ^` act on two's complement.
 
 `const GAP: f32 = 28.0;` is an `f32` everywhere, also in a proposition and an
 `ideal fn`. `const THIRD: f32 = 1.0 / 3.0;` may use `+ - * /`, a unary minus and
