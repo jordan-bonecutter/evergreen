@@ -3,7 +3,10 @@ use std::async::future::Future;
 use std::epoll::stream::Stream;
 use std::buf_reader::BufReader;
 use std::http::connection::BUFFER;
+use std::http::head::is_token;
+use std::http::head::is_value;
 use std::http::headers::Headers;
+use std::http::http_error::HttpError;
 use std::http::limits::Limits;
 use std::http::request::Request;
 use std::http::response::Response;
@@ -85,21 +88,27 @@ type Fetch = struct {
 };
 
 impl Fetch {
-	fn new() -> Self {
+	fn new(to_head: bool) -> Self {
 		Self {
 			failure: Option(TransferError)::None(),
 			shaking: Option(Handshaking)::None(),
 			reader: Option(BufReader<Link>)::None(),
 			output: String::new(),
 			sent: 0,
-			parser: ResponseParser::new(Limits::usual(), false),
+			parser: ResponseParser::new(Limits::usual(), to_head),
 		}
 	}
 
 	fn failed(error: TransferError) -> Self {
-		let fetch = Self::new();
+		let fetch = Self::new(false);
 		fetch.failure = Option(TransferError)::Some(error);
 		fetch
+	}
+
+	/// Caps the response's head and body at `limits`; without it they are `Limits::usual()`, 1 MiB of head and 64 MiB of body. A `Content-Length` over the cap fails before the body is read, and otherwise reading stops at the first byte past it; the error is the `HttpError` `HEAD_TOO_LARGE` or `BODY_TOO_LARGE`.
+	method limits(limits: Limits) -> Self {
+		self.parser.limits = limits;
+		self
 	}
 
 	mut method& fail(error: TransferError) -> Option(Result<Response, TransferError>) {
@@ -180,7 +189,26 @@ impl Future for Fetch {
 	}
 }
 
+/// One `GET` of `link`, as `request` makes it with no body.
 fn fetch(link: str, headers: Headers, roots: Rc(Roots)) -> Fetch {
+	request("GET", link, headers, "", roots)
+}
+
+/// One `method` request for an `http://` or `https://` `link`, `body` sent with its `Content-Length`; `headers` go out after `Host` and `Connection: close`, replacing either. A method or header that is not a token, or a value holding a control byte, is refused before connecting, as is `CONNECT`, whose answer is a tunnel and not a response; a `HEAD` reads no body.
+fn request(method: str, link: str, headers: Headers, body: str, roots: Rc(Roots)) -> Fetch {
+	if !is_token(method) {
+		return Fetch::failed(TransferError::http(HttpError { kind: HttpError::BAD_START_LINE }));
+	}
+	if method == "CONNECT" {
+		return Fetch::failed(TransferError::tunnel());
+	}
+	for at in 0..headers.fields.len {
+		if !is_token(headers.fields[at].name.as_str())
+			|| !is_value(headers.fields[at].value.as_str())
+		{
+			return Fetch::failed(TransferError::http(HttpError { kind: HttpError::BAD_HEADER }));
+		}
+	}
 	let parsed = Url::parse(link);
 	if parsed is Err {
 		return Fetch::failed(TransferError::url(parsed.error()));
@@ -200,13 +228,14 @@ fn fetch(link: str, headers: Headers, roots: Rc(Roots)) -> Fetch {
 	if connected is Err {
 		return Fetch::failed(TransferError::io(connected.error()));
 	}
-	let request = Request::new("GET", url.target().as_str());
+	let request = Request::new(method, url.target().as_str());
 	request.headers.add("Host", url.authority().as_str());
 	request.headers.add("Connection", "close");
 	for at in 0..headers.fields.len {
 		request.headers.set(headers.fields[at].name.as_str(), headers.fields[at].value.as_str());
 	}
-	let fetch = Fetch::new();
+	request.body.push_str(body);
+	let fetch = Fetch::new(method == "HEAD");
 	request.write_to(&mut fetch.output);
 	if !secure {
 		fetch.reader = Option(BufReader<Link>)::Some(

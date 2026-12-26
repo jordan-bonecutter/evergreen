@@ -20,4 +20,8 @@ openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out leaf.key 2> 
 openssl req -new -key leaf.key -subj "/CN=localhost" -out leaf.csr 2> /dev/null
 openssl x509 -req -in leaf.csr -CA ca.pem -CAkey ca.key -extfile leaf.ext "${period[@]}" \
 	-sha384 -set_serial 7 -out leaf.pem 2> /dev/null
+printf 'subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n' > ip.ext
+openssl req -new -key leaf.key -subj "/CN=Fetch By Address" -out ip.csr 2> /dev/null
+openssl x509 -req -in ip.csr -CA ca.pem -CAkey ca.key -extfile ip.ext "${period[@]}" \
+	-sha384 -set_serial 8 -out ip.pem 2> /dev/null
 python3 "$here/check.py" "$work"

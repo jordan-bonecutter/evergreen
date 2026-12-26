@@ -4,6 +4,7 @@ use platform::system::DIRECTORY;
 use platform::system::READ;
 use platform::system::close;
 use platform::system::getdents64;
+use platform::system::make_directory;
 use platform::system::open;
 use platform::system::read;
 use platform::system::unlink;
@@ -136,6 +137,36 @@ fn remove(path: str) -> bool {
 	terminated.len != 0
 		&& terminated.data[terminated.len - 1] == 0
 		&& unlink(terminated.data, terminated.len) >= 0
+}
+
+/// Makes the directory `path` and each missing parent, as `mkdir -p` does; true when `path` is a directory afterwards, also when it already was.
+fn make_directory_path(path: str) -> bool {
+	for at in 1..path.len {
+		if path.data[at] == '/' {
+			make_one(path.slice(0, at));
+		}
+	}
+	make_one(path);
+	is_directory(path)
+}
+
+fn make_one(path: str) {
+	let name = "{path}\0";
+	let terminated = name.as_str();
+	if terminated.len != 0 && terminated.data[terminated.len - 1] == 0 {
+		make_directory(terminated.data, terminated.len, 0x1ED);
+	}
+}
+
+/// The size in bytes of the file at `path`, following a link, from `stat`; `None` when there is nothing there to stat. A directory gives the size `stat` reports for it, which says nothing about what it holds.
+fn file_size(path: str) -> Option(u64) {
+	let name = "{path}\0";
+	let terminated = name.as_str();
+	if terminated.len == 0 || terminated.data[terminated.len - 1] != 0 {
+		return Option(u64)::None();
+	}
+	let size = platform::system::file_size(terminated.data, terminated.len);
+	if size < 0 { Option(u64)::None() } else { Option(u64)::Some(size.into_u64()) }
 }
 
 fn list_directory(path: str) -> Option(Vec<String>) {
