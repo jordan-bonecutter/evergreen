@@ -1,0 +1,69 @@
+use platform::atomic::atomic_load;
+use platform::atomic::atomic_store;
+use platform::atomic::compare_and_swap;
+
+const ROOM: usize = 16;
+const LOCKED: usize = 17;
+
+type Log = struct {
+	state: usize;
+	bytes: Volatile(array(u8, 16));
+} where {
+	fact open = self.state < LOCKED
+		=> consistent(self.bytes[0..self.state]) && inconsistent(self.bytes[self.state..ROOM]);
+	fact shut = self.state >= LOCKED
+		=> consistent(self.bytes[0..self.state - LOCKED])
+			&& !inconsistent(self.bytes[self.state - LOCKED..ROOM]);
+};
+
+fn loaded(log: &volatile Log) -> usize
+	ensures result < LOCKED => consistent(log.bytes[0..result])
+	ensures result >= LOCKED => consistent(log.bytes[0..result - LOCKED])
+{
+	update log.open with {
+		consistent(log.bytes[0..log.state % LOCKED]);
+	} by {
+		atomic_load(&log.state)
+	}
+}
+
+fn taken(log: &volatile Log, seen: usize) -> usize
+	where seen < ROOM
+	ensures result == seen => consistent(log.bytes[seen..ROOM]) && inconsistent(log.bytes[0..seen])
+{
+	update log.shut with {
+		consistent(log.bytes[log.state - LOCKED..ROOM + 4]);
+	} by {
+		compare_and_swap(&log.state, seen, seen + LOCKED)
+	}
+}
+
+fn published(log: &volatile Log, from: usize, to: usize)
+	where consistent(log.bytes[from..ROOM])
+		&& inconsistent(log.bytes[0..from])
+		&& from < ROOM
+		&& from <= to
+		&& to <= ROOM
+{
+	update log.open with {
+		consistent(log.bytes[0..to]);
+	} by {
+		atomic_store(&log.state, to)
+	}
+}
+
+fn work(shared: &volatile Log) {
+	let seen = shared.state;
+	if seen >= ROOM {
+		return;
+	}
+	if taken(shared, seen) == seen {
+		published(shared, seen, seen);
+	}
+}
+
+fn main() {
+	let empty: array(u8, 16) = [0; 16];
+	let log = Log { state: 0, bytes: empty };
+	work(&volatile log);
+}

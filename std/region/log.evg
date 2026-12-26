@@ -1,66 +1,95 @@
+use platform::atomic::atomic_load;
 use platform::atomic::atomic_store;
 use platform::atomic::compare_and_swap;
 
 const ROOM: usize = 4096;
+const LOCKED: usize = 4097;
 
 type Log = struct {
-	gate: usize;
-	written: usize;
+	state: usize;
 	bytes: Volatile(array(u8, 4096));
+} where {
+	fact open = self.state < LOCKED
+		=> consistent(self.bytes[0..self.state]) && inconsistent(self.bytes[self.state..ROOM]);
+	fact shut = self.state >= LOCKED
+		=> consistent(self.bytes[0..self.state - LOCKED])
+			&& !inconsistent(self.bytes[self.state - LOCKED..ROOM]);
 };
 
 impl Log {
 	fn new() -> Log {
 		let empty: array(u8, 4096) = [0; 4096];
-		Log { gate: 0, written: 0, bytes: empty }
+		Log { state: 0, bytes: empty }
 	}
 
-	fn observed(log: &volatile Log) -> usize
-		ensures result <= 4096
-		by {trustme}
-	{
-		*(&log.written as &const usize)
+	fn observed(log: &volatile Log) -> usize ensures consistent(log.bytes[0..result]) {
+		let state = Log::loaded(log);
+		if state < LOCKED {
+			return state;
+		}
+		state - LOCKED
 	}
 
-	fn view(log: &volatile Log, have: usize) -> str
-		where have <= 4096
-		ensures result.len == have
-		by {trustme}
+	fn loaded(log: &volatile Log) -> usize
+		ensures result < LOCKED => consistent(log.bytes[0..result])
+		ensures result >= LOCKED => consistent(log.bytes[0..result - LOCKED])
 	{
-		str { data: &log.bytes as &const array_head(u8), len: have }
+		update log.open with {
+			consistent(log.bytes[0..log.state % LOCKED]);
+		} by {
+			atomic_load(&log.state)
+		}
+	}
+
+	fn view(log: &volatile Log, have: usize) -> str ensures result.len <= have {
+		let seen = Log::observed(log);
+		let shown = if have < seen { have } else { seen };
+		str { data: &log.bytes[0..shown] as &const array_head(u8), len: shown }
 	}
 
 	fn read(log: &volatile Log) -> str {
 		let have = Log::observed(log);
-		Log::view(log, have)
+		str { data: &log.bytes[0..have] as &const array_head(u8), len: have }
 	}
 
-	fn stored(log: &volatile Log, at: usize, value: u8) where at < 4096 by {trustme} {
-		let open = &log.bytes as &mut array(u8, 4096);
-		open[at] = value;
+	fn taken(log: &volatile Log, seen: usize) -> usize
+		where seen < ROOM
+		ensures result == seen
+			=> consistent(log.bytes[seen..ROOM]) && inconsistent(log.bytes[0..seen])
+	{
+		update log.shut with {
+			consistent(log.bytes[log.state - LOCKED..ROOM]);
+		} by {
+			compare_and_swap(&log.state, seen, seen + LOCKED)
+		}
 	}
 
-	fn published(log: &volatile Log, count: usize) where count <= 4096 by {trustme} {
-		atomic_store(&log.written as &volatile usize, count);
+	fn published(log: &volatile Log, from: usize, to: usize)
+		where consistent(log.bytes[from..ROOM])
+			&& inconsistent(log.bytes[0..from])
+			&& from < ROOM
+			&& from <= to
+			&& to <= ROOM
+	{
+		update log.open with {
+			consistent(log.bytes[0..to]);
+		} by {
+			atomic_store(&log.state, to)
+		}
 	}
 
 	fn append(log: &volatile Log, data: str) -> bool {
-		if compare_and_swap(&log.gate as &volatile usize, 0, 1) != 0 {
+		let seen = log.state;
+		if seen >= ROOM || data.len > ROOM - seen {
 			return false;
 		}
-		let have = Log::observed(log);
-		let count = data.len;
-		let fits = count <= ROOM && have <= ROOM - count;
-		if fits {
-			for i in 0..count {
-				let at = have + i;
-				if at < 4096 {
-					Log::stored(log, at, data.data[i]);
-				}
-			}
-			Log::published(log, have + count);
+		if Log::taken(log, seen) != seen {
+			return false;
 		}
-		atomic_store(&log.gate as &volatile usize, 0);
-		fits
+		for i in 0..data.len {
+			log.bytes[seen + i] = data[i];
+		}
+		Log::published(log, seen, seen + data.len);
+		true
 	}
 }

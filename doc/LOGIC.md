@@ -106,6 +106,7 @@ You rarely ask for a proof yourself. Obligations show up on their own:
 | a `return` | the function's `ensures` |
 | a value of `type T = ... where p` | `p` for that value |
 | a machine operation, such as `a / b` | its `where`: for integer `/` and `%`, `b != 0`, and on a signed type not `MIN / -1` |
+| `x / 2` or `x % 2` in a proposition | nothing: allowed on an unsigned machine number and a positive constant, meaning what they mean when they run |
 | `let x: u8 = 300` | nothing: the type's `from_literal` runs at compile time and refuses it |
 | `x + y` on `f64` | nothing: the result is defined, even when it is infinity or NaN, and unknown to the solver |
 | `data[i]` | `i` is in bounds and the plane is alive |
@@ -588,9 +589,11 @@ call cannot take an argument through which the callee could reach it, under
 any name. A read through another name for it learns nothing.
 
 **A transition.** Inconsistent reads are allowed; inconsistent writes are
-not. A read through a `&volatile` is allowed and assumes nothing, a plain
-write through one is refused, and an atomic transition is how a write earns
-a consistent view. An `update` of a place behind a `&volatile` is a
+not. Inconsistent writes are not allowed except inside a range of a
+`Volatile(array(T, N))` this thread holds alone, which no other thread's view
+covers (ranges, below). A read through a `&volatile` is allowed and assumes
+nothing, a plain write through one is refused, and an atomic transition is how
+a write earns a consistent view. An `update` of a place behind a `&volatile` is a
 transition: other threads see the place, so nothing in it is written but
 one atomic operation, and what a thread learns is whether it is the one
 thread that may use a `Volatile(T)`.
@@ -635,6 +638,69 @@ writes; today one view at a time is all a transition grants, which is what
 A field of `T | shape(T)` may be transitioned the same way, with
 the line `typeof(place) == T`: the place holds the `T` while no thread does,
 and a `shape(T)` while one does.
+
+**Ranges.** A `Volatile(array(T, N))` place is claimed a range at a time,
+`consistent(place[low..high])` and `inconsistent(place[low..high])`, which
+`std::region::log` uses for its append-only log:
+
+```evg
+type Log = struct {
+    state: usize;
+    bytes: Volatile(array(u8, 4096));
+} where {
+    fact open = self.state < LOCKED
+        => consistent(self.bytes[0..self.state]) && inconsistent(self.bytes[self.state..ROOM]);
+    fact shut = self.state >= LOCKED
+        => consistent(self.bytes[0..self.state - LOCKED])
+        && !inconsistent(self.bytes[self.state - LOCKED..ROOM]);
+};
+```
+
+Every thread sees the same two marks: items below the published mark are
+consistent for every thread and are never written again, items from it up to
+the held mark belong to the one thread that holds them, and the rest is
+nobody's. In a struct's fact `consistent(r)` says `r` is published and
+`inconsistent(r)` that no thread holds or has published any of it. A thread
+carries its own view: how much of the published part it has seen, and the
+range it holds, if any. In a contract `consistent(r)` says `r` is inside one of
+the two, and `inconsistent(r)` that `r` starts at or past what it has seen and
+holds none of it. An item is written through the `&volatile` only inside the
+range this thread holds, and a slice `&place[low..high]` is taken only of a
+consistent range; any other item is read one word at a time and assumes
+nothing. A transition's line names a range, and the compiler decides what the
+operation did from the facts, which hold whether or not it took effect:
+
+- an operation that leaves the facts true as they were is a look: the line's
+  range must be published, and this thread then sees everything published at
+  that instant (`atomic_load`);
+- taking a range needs nothing held, starts exactly at the published mark (a
+  gap is refused), and must make the facts true with this thread holding it
+  (`compare_and_swap`);
+- `consistent(place[0..high])` by the thread that holds a range publishes up to
+  `high`, which may not be below the published mark nor past what it holds,
+  and gives the rest of its range up;
+- `inconsistent(r)` covering all it holds gives the range up unpublished.
+
+The published mark only grows, so what a thread has seen stays consistent. A
+call that may make a transition forgets this thread's view of what it is given,
+and borrows into the array end at the next transition, as at a `Mutex`'s
+unlock.
+
+A single-producer single-consumer ring is the next user and fits the same
+claims. Its words `head` and `tail` are counters that only grow, and the item
+at counter `c` lives at `c % N`. The consumer holds the full slots
+`[tail..head)` and the producer the free ones `[head..tail + N)`; nothing is
+published. A push writes inside the producer's range and hands `[head..head + 1)`
+to the consumer with one store of `head`; a pop reads inside the consumer's
+range and hands `[tail..tail + 1)` back with one store of `tail`. Its facts read
+`consistent(self.items[self.tail..self.head])` for the full slots and the same
+of `[head..tail + N]` for the free ones, each held by one side. What it needs
+beyond the log: two held ranges per place, each with its own start and end
+term, where the log's one held range starts at its published mark, and
+membership tested as `(i - low) % N < high - low` with `high - low <= N` instead
+of `low <= i < high`. A thread's view is already a pair of terms the facts name,
+never a count from zero, so the claim machinery stays: the ring adds kinds of
+mark, not a new model.
 
 **`lemma`.** Induction over a number with no loop to carry it.
 
