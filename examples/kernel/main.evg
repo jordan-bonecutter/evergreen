@@ -1,0 +1,49 @@
+use std::kernel::call::Call;
+use std::kernel::kernel::Kernel;
+use std::kernel::making::Making;
+use std::kernel::opening::Opening;
+use std::kernel::reading::Reading;
+use std::kernel::reply::Reply;
+use std::kernel::seeking::Seeking;
+use std::kernel::writing::Writing;
+use std::string::String;
+
+fn text(label: str) -> String {
+	let made = String::new();
+	made.push_str(label);
+	made
+}
+
+fn fd_of(reply: Reply) -> usize {
+	match reply {
+		Did(n) => n,
+		Text(ignored) => 0,
+		Not(fault) => 0,
+	}
+}
+
+fn main() {
+	let kernel = Kernel::new();
+	let me: usize = 0;
+	kernel.sys(me, Call::Make(Making { path: text("etc"), directory: true }));
+	let fd = fd_of(kernel.sys(me, Call::Open(Opening { path: text("etc/motd"), make: true })));
+	kernel.sys(me, Call::Write(Writing { fd: fd, data: text("files are shared memory") }));
+	kernel.sys(me, Call::Seek(Seeking { fd: fd, to: 10 }));
+	let got = kernel.sys(me, Call::Read(Reading { fd: fd, count: 6 }));
+	if got is Text {
+		let view = (got as Text).as_str();
+		print("read back {view}\n");
+	}
+	let size = kernel.sys(me, Call::Size(fd));
+	print("the file holds {fd_of(size)} bytes\n");
+	let child = fd_of(kernel.sys(me, Call::Spawn()));
+	print("spawned user {child}\n");
+	let their = fd_of(
+		kernel.sys(child, Call::Open(Opening { path: text("etc/motd"), make: false }))
+	);
+	let theirs = kernel.sys(child, Call::Read(Reading { fd: their, count: 5 }));
+	if theirs is Text {
+		let view = (theirs as Text).as_str();
+		print("the child reads {view}\n");
+	}
+}
