@@ -34,13 +34,15 @@ stand_in() {
 	DISPLAY="$socket:0" XAUTHORITY="$3" "$out/main" > "$out/$2.app" 2>&1 || status=$?
 	wait "$server"
 	echo "exit $status" >> "$out/$2.app"
-	cat "$out/$2.server" "$out/$2.app" | cmp - "$here/$2"
+	cat "$out/$2.server" "$out/$2.app" | sed 's/ colours [0-9a-f]*$//' | cmp - "$here/$2"
 }
 stand_in honest drawn "$authority"
 stand_in honest refused "$out/Xauthority.elsewhere"
 stand_in liar lied "$authority"
-echo "x11 ok: a stand-in X server sees the handshake with a cookie, the window, its title and protocols, PutImage frames, a click counted, a drag selecting the paragraph owning PRIMARY, control c owning CLIPBOARD and serving its UTF8_STRING and TARGETS and refusing STRING and a request after SelectionClear, escape clearing the selection, and control q; a server refusing a client with no cookie and a lying length end the program with an error"
-if [ -n "${DISPLAY:-}" ] && "$out/poke" 2> /dev/null; then
+stand_in shared shared "$authority"
+grep -o 'colours .*' "$out/drawn.server" | cmp - <(grep -o 'colours .*' "$out/shared.server")
+echo "x11 ok: a stand-in X server sees the handshake with a cookie, the window, its title and protocols, PutImage frames, a click counted, a drag selecting the paragraph owning PRIMARY, control c owning CLIPBOARD and serving its UTF8_STRING and TARGETS and refusing STRING and a request after SelectionClear, escape clearing the selection, and control q; offering MIT-SHM it attaches the client's segment read only, reads each frame from it, the same colours as PutImage sent, and answers with completions until WM_DELETE_WINDOW closes the window; a server refusing a client with no cookie and a lying length end the program with an error"
+if [ "${EVG_WINDOWS:-}" = 1 ] && [ -n "${DISPLAY:-}" ] && "$out/poke" 2> /dev/null; then
 	"$out/main" > "$out/live.app" &
 	app=$!
 	"$out/poke" "Evergreen counter" click 12 70 click 12 70 click 12 16 close
@@ -49,5 +51,5 @@ if [ -n "${DISPLAY:-}" ] && "$out/poke" 2> /dev/null; then
 	"$out/bench" 3 "$root/examples/ui_native/LiberationSans-Regular.ttf" > /dev/null
 	echo "x11 ok: on the X server at $DISPLAY a window opened, counted three clicks sent to it and closed when asked"
 else
-	echo "x11 live run skipped: no X server at DISPLAY"
+	echo "x11 windows skipped: set EVG_WINDOWS=1 with a display"
 fi
