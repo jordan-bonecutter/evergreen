@@ -2,40 +2,27 @@ use std::regex::byte_set::ByteSet;
 use std::regex::group::Group;
 use std::regex::look::Look;
 use std::regex::repeat::Repeat;
+use std::regex::shape::Shape;
 
-const LITERAL = 0;
-const CLASS = 1;
-const ASSERT = 2;
-const SEQUENCE = 3;
-const CHOICE = 4;
-const CAPTURE = 5;
-const REPEATED = 6;
 const HUGE = 1 << 20;
 
 type Node = struct {
-	kind: u8;
+	shape: Shape;
 	size: usize;
 	parts: Vec(Node);
-	held: () | u8 | ByteSet | Look | Group | Repeat;
-} where {
-	fact holds_byte = self.kind == LITERAL <=> typeof(self.held) == u8;
-	fact holds_set = self.kind == CLASS <=> typeof(self.held) == ByteSet;
-	fact holds_look = self.kind == ASSERT <=> typeof(self.held) == Look;
-	fact holds_group = self.kind == CAPTURE <=> typeof(self.held) == Group;
-	fact holds_repeat = self.kind == REPEATED <=> typeof(self.held) == Repeat;
 };
 
 impl Node {
 	fn literal(byte: u8) -> Self {
-		Self { kind: LITERAL, size: 1, parts: Vec(Node)::new(), held: byte }
+		Self { shape: Shape::Literal(byte), size: 1, parts: Vec(Node)::new() }
 	}
 
 	fn class(set: ByteSet) -> Self {
-		Self { kind: CLASS, size: 1, parts: Vec(Node)::new(), held: set }
+		Self { shape: Shape::Class(set), size: 1, parts: Vec(Node)::new() }
 	}
 
 	fn look(look: Look) -> Self {
-		Self { kind: ASSERT, size: 1, parts: Vec(Node)::new(), held: look }
+		Self { shape: Shape::Assert(look), size: 1, parts: Vec(Node)::new() }
 	}
 
 	fn empty() -> Self {
@@ -44,30 +31,30 @@ impl Node {
 
 	fn sequence(parts: Vec(Node)) -> Self {
 		let size = 1 + total(&parts);
-		Self { kind: SEQUENCE, size: size, parts: parts, held: () }
+		Self { shape: Shape::Sequence(), size: size, parts: parts }
 	}
 
 	fn choice(parts: Vec(Node)) -> Self {
 		let size = parts.len + total(&parts);
-		Self { kind: CHOICE, size: size, parts: parts, held: () }
+		Self { shape: Shape::Choice(), size: size, parts: parts }
 	}
 
 	fn capture(group: Group, body: Node) -> Self {
 		let size = 2 + body.size;
-		Self { kind: CAPTURE, size: size, parts: only(body), held: group }
+		Self { shape: Shape::Capture(group), size: size, parts: only(body) }
 	}
 
 	fn repeated(repeat: Repeat, body: Node) -> Self {
 		let copies = repeat.min + repeat.more.or(1);
 		let size = (2 + copies * (1 + body.size)).min(HUGE);
-		Self { kind: REPEATED, size: size, parts: only(body), held: repeat }
+		Self { shape: Shape::Repeated(repeat), size: size, parts: only(body) }
 	}
 
 	method& matches_empty() -> bool {
-		if self.kind == LITERAL || self.kind == CLASS {
+		if self.shape is Literal || self.shape is Class {
 			return false;
 		}
-		if self.kind == CHOICE {
+		if self.shape is Choice {
 			for part in self.parts.iter() {
 				if part.matches_empty() {
 					return true;
@@ -75,7 +62,7 @@ impl Node {
 			}
 			return false;
 		}
-		if self.kind == REPEATED && (self.held as Repeat).min == 0 {
+		if self.shape is Repeated && (self.shape as Repeated).min == 0 {
 			return true;
 		}
 		all_match_empty(&self.parts)
