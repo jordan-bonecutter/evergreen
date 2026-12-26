@@ -261,7 +261,7 @@ module.exports = grammar({
   ],
 
   rules: {
-    source_file: ($) => repeat(choice($._item, $.impl_block, $.trait_declaration, $.prop_declaration, $.lemma_declaration)),
+    source_file: ($) => repeat(choice($._item, $.impl_block, $.trait_declaration, $.prop_declaration)),
 
     // ---------------------------------------------------------------- items
 
@@ -339,15 +339,6 @@ module.exports = grammar({
       '=',
       field('value', $._expression),
       ';',
-    ),
-
-    // `Parser::item`: a `lemma` is written as a function with no result and
-    // is never run; its calls are erased.
-    lemma_declaration: ($) => seq(
-      'lemma',
-      field('name', $.identifier),
-      $._signature,
-      $._item_body,
     ),
 
     prop_parameters: ($) => seq('(', optional(seq($.identifier, repeat(seq(',', $.identifier)), optional(','))), ')'),

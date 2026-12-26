@@ -2,6 +2,7 @@ use atom::Atom;
 use borrows::Borrows;
 use builtin;
 use cell::Cell;
+use effects::Effects;
 use doubt::Doubt;
 use clause::cast_named;
 use corners::bounded;
@@ -208,6 +209,7 @@ impl Verifier {
 	}
 
 	mut method& all() {
+		self.lowering.erased = Effects::of(self.lowering);
 		if self.probe != 0 {
 			let probed = self.probed();
 			if probed.is_some() {
@@ -470,7 +472,7 @@ impl Verifier {
 	mut method& strip(index: usize) {
 		let insts = self.lowering.program.routines.try_index(index).unwrap().insts.take();
 		let output = Vec(Inst)::with_capacity(insts.len);
-		copy_real(&insts, 0, insts.len, &mut output);
+		copy_real(&insts, 0, insts.len, &self.lowering.erased, &mut output);
 		self.lowering.program.routines.try_index(index).unwrap().insts = output;
 	}
 
@@ -4268,6 +4270,8 @@ impl Verifier {
 		}
 		if !self.trusting
 			&& inst.number != Inst::GIVEN
+			&& (inst.number != Inst::SMALLER
+				|| *self.lowering.erased.try_index(self.current).unwrap())
 			&& !self.prover.prove(fact)
 			&& !(self.likened() && self.prover.prove(fact))
 		{
@@ -4317,7 +4321,7 @@ impl Verifier {
 			if inst.number == Inst::SMALLER {
 				self.lowering.fail(
 					inst.at,
-					"cannot prove the first argument is smaller than the lemma's own and not negative",
+					"cannot prove the first argument is smaller than this function's own and not negative",
 				);
 			}
 			if inst.number == Inst::COVERS {
@@ -5693,7 +5697,13 @@ fn spoken(checking: usize) -> str {
 	}
 }
 
-fn copy_real(insts: &Vec(Inst), from: usize, to: usize, output: &mut Vec(Inst)) {
+fn copy_real(
+	insts: &Vec(Inst),
+	from: usize,
+	to: usize,
+	erased: &Vec(bool),
+	output: &mut Vec(Inst),
+) {
 	let ghost = false;
 	let at = from;
 	while at < to {
@@ -5702,7 +5712,10 @@ fn copy_real(insts: &Vec(Inst), from: usize, to: usize, output: &mut Vec(Inst)) 
 		at += 1;
 		if kind == Inst::GHOST || kind == Inst::REAL {
 			ghost = kind == Inst::GHOST;
-		} else if !ghost && kind < Inst::BUILT {
+		} else if !ghost
+			&& kind < Inst::BUILT
+			&& !(kind == Inst::CALL && *erased.try_index(inst.number).unwrap())
+		{
 			if kind == Inst::OP && output.len > 1 && waits(output, output.len - 2) {
 				let load = output.pop().unwrap();
 				let literal = output.pop().unwrap();
@@ -5719,11 +5732,11 @@ fn copy_real(insts: &Vec(Inst), from: usize, to: usize, output: &mut Vec(Inst)) 
 				let other = otherwise(insts, at - 1, end);
 				let then = if other != 0 { other } else { end };
 				if other != 0 {
-					copy_real(insts, other + 1, end, output);
+					copy_real(insts, other + 1, end, erased, output);
 				}
 				output.push(Inst::mark(Inst::ELSE));
 				let bare = output.len;
-				copy_real(insts, at, then, output);
+				copy_real(insts, at, then, erased, output);
 				if output.len == bare {
 					output.pop();
 				}

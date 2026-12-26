@@ -714,10 +714,11 @@ of `low <= i < high`. A thread's view is already a pair of terms the facts name,
 never a count from zero, so the claim machinery stays: the ring adds kinds of
 mark, not a new model.
 
-**`lemma`.** Induction over a number with no loop to carry it.
+**Erased functions.** Induction over a number with no loop to carry it is a
+recursive function whose purpose is its `ensures`.
 
 ```evg
-lemma twice(n: usize, total: usize) where total == 2 * n ensures total >= n {
+fn twice(n: usize, total: usize) where total == 2 * n ensures total >= n {
     if n == 0 {
         return;
     }
@@ -725,23 +726,29 @@ lemma twice(n: usize, total: usize) where total == 2 * n ensures total >= n {
 }
 ```
 
-A `lemma` is written as a function that returns nothing, and it is never
-run: a call proves the `where`, learns the `ensures`, and leaves no code,
-not even for its arguments. Its body is the proof, checked like any body.
-The first parameter is the measure. A call to itself must pass a first
-argument that is not negative and is smaller than its own, so the calls end
-and the callee's `ensures` is the induction hypothesis. Because it is never
-run it has no loops and no assignments, takes nothing it could write
-through, and calls only lemmas; two lemmas cannot call each other. Each of
-these would let `ensures false` be proven by code that never returns.
+A function is erased when running it could change nothing: it returns
+nothing, states an `ensures`, takes nothing it could write through, and
+its body stores nothing, drops nothing, has no loop, runs only quiet
+operations and calls only erased functions. A call to it proves the
+`where`, learns the `ensures`, and is then left out of the code; the
+function itself is never emitted. Its body is the proof, checked like any
+body. Such a function may call itself: its first parameter must be a
+number, and the call must pass a first argument that is not negative and
+is smaller than its own, so the calls end and the callee's `ensures` is
+the induction hypothesis. Two such functions calling each other are not
+erased, nor is one whose first parameter is not a number. Anything the
+compiler cannot see is effect-free keeps the call, which costs time and
+never soundness: a function that is run cannot prove `ensures false` by
+never returning without also never returning to its caller.
 
 A proof by cases returns in every case, one `if` each, which keeps every
-goal small. `shorter` in `tests/lemma.evg` cuts a recursive `prop` short:
+goal small. `shorter` in `tests/induction.evg` cuts a recursive `prop`
+short:
 
 ```evg
 prop zeros(bytes, count) = count == 0 || (bytes[count - 1] == 0 && zeros(bytes, count - 1));
 
-lemma shorter(n: usize, a: &array_head(u8, n: ideal room), room: usize, k: usize)
+fn shorter(n: usize, a: &array_head(u8, n: ideal room), room: usize, k: usize)
     where k <= n && n <= room && zeros(a, n)
     ensures zeros(a, k)
 {
@@ -752,11 +759,11 @@ lemma shorter(n: usize, a: &array_head(u8, n: ideal room), room: usize, k: usize
 }
 ```
 
-Nothing in `std` is a lemma. A fact that holds position by position is
-better said with a `forall`: `std::utf8` says every byte of a valid run is
-right where it stands, so a cut at a scalar's start, a pushed scalar and
-two runs joined are proven from the fact itself (section 4), with no
-induction.
+`raise` in `std/heap/class.evg` is one; most facts that hold position by
+position are better said with a `forall`: `std::utf8` says every byte of a
+valid run is right where it stands, so a cut at a scalar's start, a pushed
+scalar and two runs joined are proven from the fact itself (section 4),
+with no induction.
 
 Not there yet: `Integer` parameters, and an `if` on a proposition. The
 parameters are machine numbers and the `if`s are ordinary conditions.
@@ -1039,7 +1046,7 @@ fn insert(to: &mut array_head(u8, n: ideal room), room: usize, count: usize, gap
 ```
 
 Seventeen lines: four of contract, the marker and three loop facts, no hint
-in the loop body and no lemma. Without the marker the loop facts have no
+in the loop body and no induction. Without the marker the loop facts have no
 name for the values on entry (`old` is an `ensures` word), so the function
 would need a second run holding a copy.
 

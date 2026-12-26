@@ -211,7 +211,6 @@
   "modifies"
   "fact"
   "prop"
-  "lemma"
   "forall"
   "update"
   "with"
