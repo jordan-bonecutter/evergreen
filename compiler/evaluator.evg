@@ -770,6 +770,17 @@ impl Evaluator {
 		Value::of_type(self.variant(known.id(), self.lending))
 	}
 
+	mut method& relent(value: Value) -> Value {
+		if self.lending == TypeInfo::PERFECT || value.kind != Value::TYPE {
+			return value;
+		}
+		let info = *self.types.all.try_index(value.id()).unwrap();
+		if info.kind == TypeInfo::REF && info.is_perfect() {
+			return Value::of_type(self.types.lent(info.of, self.lending));
+		}
+		Value::of_type(self.variant(value.id(), self.lending))
+	}
+
 	mut method& variant(id: usize, grant: usize) -> usize {
 		if grant == TypeInfo::PERFECT || !self.holds(id) {
 			return id;
@@ -2635,7 +2646,7 @@ impl Evaluator {
 		while outer != 0 && self.scopes.all.try_index(outer).unwrap().table == 0 {
 			let local = self.scopes.found(outer, named.name, named.code);
 			if local != 0 {
-				return self.scopes.locals.try_index(local).unwrap().value;
+				return self.relent(self.scopes.locals.try_index(local).unwrap().value);
 			}
 			outer = self.scopes.all.try_index(outer).unwrap().parent;
 		}
@@ -3042,18 +3053,25 @@ impl Evaluator {
 		Span { start: self.types.fields.len - info.count, count: info.count }
 	}
 
-	mut method& tuple(base: usize, at: usize) -> usize {
-		self.types.key.clear();
-		self.types.key.push(TypeInfo::STRUCT);
-		for i in base..self.pending.len {
-			let member = self.as_type(*self.pending.try_index(i).unwrap(), at);
-			if self.types.all.try_index(member).unwrap().is_perfect() {
+	mut method& written_members(fields: usize, base: usize, at: usize) {
+		for i in 0..self.tree.count(fields) {
+			let written = self.tree.nodes.try_index(self.binding(fields, i).value).unwrap().kind
+				== BORROW;
+			let member = self.as_type(*self.pending.try_index(base + i).unwrap(), at);
+			if written && self.types.all.try_index(member).unwrap().is_perfect() {
 				self.fail(
 					at,
 					"a `&T` is what a parameter, a result or a local is; in a tuple write `&const T` or `&mut T`",
 				);
 			}
-			self.types.key.push(member);
+		}
+	}
+
+	mut method& tuple(base: usize, at: usize) -> usize {
+		self.types.key.clear();
+		self.types.key.push(TypeInfo::STRUCT);
+		for i in base..self.pending.len {
+			self.types.key.push(self.as_type(*self.pending.try_index(i).unwrap(), at));
 		}
 		self.pending.truncate(base);
 		self.types.tuple()
@@ -3208,11 +3226,13 @@ impl Evaluator {
 			types.push(self.value_type(self.binding(parameters, i).value, scope));
 		}
 		let result = self.tree.declarations.try_index(declaration).unwrap().result;
+		let perfect = self.returned(result, scope, TypeInfo::PERFECT);
+		let constant = self.returned(result, scope, TypeInfo::CONSTANT);
 		let signature = Signature {
 			parameters: Span { start: self.parameter_types.len, count: types.len },
-			result: self.returned(result, scope, TypeInfo::PERFECT),
-			constant: self.returned(result, scope, TypeInfo::CONSTANT),
-			mutable: self.returned(result, scope, TypeInfo::MUTABLE),
+			result: perfect,
+			constant: constant,
+			mutable: if constant == perfect { perfect } else { 0 },
 		};
 		self.frame = frame;
 		if self.unwritten(declaration) {
@@ -3226,6 +3246,24 @@ impl Evaluator {
 		self.parameter_types.extend(&types);
 		self.functions.try_index(id).unwrap().signature = Option(Signature)::Some(signature);
 		signature
+	}
+
+	mut method& mutable_result(id: usize) -> usize {
+		let signature = self.signature(id);
+		if signature.mutable != 0 || signature.result == 0 {
+			return signature.mutable;
+		}
+		let declaration = self.functions.try_index(id).unwrap().declaration;
+		let frame = self.frame;
+		self.frame = 0;
+		signature.mutable = self.returned(
+			self.tree.declarations.try_index(declaration).unwrap().result,
+			self.functions.try_index(id).unwrap().scope,
+			TypeInfo::MUTABLE,
+		);
+		self.frame = frame;
+		self.functions.try_index(id).unwrap().signature = Option(Signature)::Some(signature);
+		signature.mutable
 	}
 
 	method& unwritten(index: usize) -> bool {
@@ -5622,6 +5660,7 @@ impl Evaluator {
 				types = types && self.pending.try_index(base + i).unwrap().is_type();
 			}
 			if types && self.flow != flow::RUNTIME {
+				self.written_members(literal.fields, base, at);
 				return Value::of_type(self.tuple(base, at));
 			}
 			self.pending.truncate(base);
