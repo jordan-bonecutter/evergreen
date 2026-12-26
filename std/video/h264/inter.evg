@@ -1,3 +1,4 @@
+use std::video::depth::Depth;
 use std::video::frame::Frame;
 use std::video::h264::around::Around;
 use std::video::h264::around::raster;
@@ -115,17 +116,17 @@ fn derive(parts: &Partitions, info: &mut Info, around: &Around) {
 	}
 }
 
-fn weigh(value: i32, weight: i32, offset: i32, shift: u32) -> i32 {
+fn weigh(value: i32, weight: i32, offset: i32, shift: u32, most: i32) -> i32 {
 	let amount = shift.min(8).into_i32();
 	if amount >= 1 {
-		return (((value * weight + (1 << (amount - 1))) >> amount) + offset).max(0).min(255);
+		return (((value * weight + (1 << (amount - 1))) >> amount) + offset).max(0).min(most);
 	}
-	(value * weight + offset).max(0).min(255)
+	(value * weight + offset).max(0).min(most)
 }
 
-fn predict_block(
-	frame: &Frame,
-	slots: &Vec(Slot),
+fn predict_block<D: Depth>(
+	frame: &Frame<D>,
+	slots: &Vec(Slot<D>),
 	slot: usize,
 	x: i64,
 	y: i64,
@@ -164,8 +165,8 @@ type Choice = struct {
 	poc: i64;
 };
 
-fn choice(
-	slots: &Vec(Slot),
+fn choice<D: Depth>(
+	slots: &Vec(Slot<D>),
 	list: &Vec(usize),
 	reference: i32,
 	weights: &Weights,
@@ -230,6 +231,7 @@ fn mix(
 	top: usize,
 	width: usize,
 	height: usize,
+	most: i32,
 ) {
 	let both = used[0] && used[1];
 	let list: usize = if used[0] { 0 } else { 1 };
@@ -251,9 +253,9 @@ fn mix(
 				if mode == 1 {
 					(((x * w0 + y * w1 + round) >> (shift + 1).max(0).min(9)) + average)
 						.max(0)
-						.min(255)
+						.min(most)
 				} else if mode == 2 {
-					((x * pair.0 + y * pair.1 + 32) >> 6).max(0).min(255)
+					((x * pair.0 + y * pair.1 + 32) >> 6).max(0).min(most)
 				} else {
 					(x + y + 1) >> 1
 				}
@@ -263,6 +265,7 @@ fn mix(
 					single_weight,
 					single_offset,
 					shift.max(0).into_u32(),
+					most,
 				)
 			} else if list == 0 {
 				x
@@ -283,6 +286,7 @@ fn combine(
 	mode: u32,
 	pair: (i32, i32),
 	region: &Region,
+	most: array(i32, 2),
 ) {
 	let luma_shift = weights.luma_shift.min(8).into_i32();
 	let chroma_shift = weights.chroma_shift.min(8).into_i32();
@@ -300,6 +304,7 @@ fn combine(
 		region.y * 4,
 		region.width * 4,
 		region.height * 4,
+		most[0],
 	);
 	mix(
 		&mut into.cb,
@@ -315,6 +320,7 @@ fn combine(
 		region.y * 2,
 		region.width * 2,
 		region.height * 2,
+		most[1],
 	);
 	mix(
 		&mut into.cr,
@@ -330,12 +336,13 @@ fn combine(
 		region.y * 2,
 		region.width * 2,
 		region.height * 2,
+		most[1],
 	);
 }
 
-fn predict_inter(
-	frame: &Frame,
-	slots: &Vec(Slot),
+fn predict_inter<D: Depth>(
+	frame: &Frame<D>,
+	slots: &Vec(Slot<D>),
 	lists: &array(Vec(usize), 2),
 	weights: &Weights,
 	mode: u32,
@@ -360,6 +367,9 @@ fn predict_inter(
 					return Option(Predicted)::None();
 				}
 				let chosen = (found as Some);
+				chosen.offset[0] = chosen.offset[0] * ((frame.luma.most() + 1) >> 8);
+				chosen.offset[1] = chosen.offset[1] * ((frame.cb.most() + 1) >> 8);
+				chosen.offset[2] = chosen.offset[2] * ((frame.cr.most() + 1) >> 8);
 				let at = (list * 32 + raster(region.x, region.y) * 2) % 64;
 				let x = (column * 16 + region.x * 4).min(65536).into_i64();
 				let y = (row * 16 + region.y * 4).min(65536).into_i64();
@@ -398,13 +408,23 @@ fn predict_inter(
 		} else {
 			(32, 32)
 		};
-		combine(&mut made, &single, used, &choices, weights, mode, pair, region);
+		combine(
+			&mut made,
+			&single,
+			used,
+			&choices,
+			weights,
+			mode,
+			pair,
+			region,
+			[frame.luma.most(), frame.cb.most()],
+		);
 	}
 	Option(Predicted)::Some(made)
 }
 
-fn residual_blocks(
-	plane: &mut Plane,
+fn residual_blocks<D: Depth>(
+	plane: &mut Plane<D>,
 	left: usize,
 	top: usize,
 	prediction: &array(i32, 256),
@@ -431,8 +451,8 @@ fn residual_blocks(
 	}
 }
 
-fn reconstruct_inter(
-	frame: &mut Frame,
+fn reconstruct_inter<D: Depth>(
+	frame: &mut Frame<D>,
 	column: usize,
 	row: usize,
 	info: &Info,

@@ -1,0 +1,256 @@
+use std::video::depth::Depth;
+use std::video::eight::Eight;
+use std::video::h264::slice::Done;
+use std::mem::replace;
+use std::video::error::Error;
+use std::video::frame::Frame;
+use std::video::h264::arithmetic::decode_cabac;
+use std::video::h264::deblock::deblock;
+use std::video::h264::dequant::Dequant;
+use std::video::h264::dpb::Dpb;
+use std::video::h264::header::Header;
+use std::video::h264::order::Order;
+use std::video::h264::picture::Picture;
+use std::video::h264::pps::Pps;
+use std::video::h264::rbsp::rbsp;
+use std::video::h264::sets::Sets;
+use std::video::h264::slice::Shared;
+use std::video::h264::slice::decode;
+use std::video::h264::references::References;
+use std::video::h264::header::B;
+use std::video::h264::sps::Sps;
+use std::video::h264::stream::Stream;
+use std::video::h264::waiting::Waiting;
+
+const REORDER: usize = 16;
+
+type Pictures<D: Depth = Eight> = struct {
+	dpb: Dpb<D>;
+	order: Order;
+	spare: Option(Picture<D>);
+	waiting: Vec(Waiting<D>);
+	epoch: u64;
+	started: Option(Started<D>);
+	previous_reference: u32;
+};
+
+impl<D> Pictures<D> {
+	fn new() -> Pictures<D> {
+		Pictures<D> {
+			dpb: Dpb<D>::new(),
+			order: Order::new(),
+			spare: Option(Picture<D>)::None(),
+			waiting: Vec(Waiting<D>)::new(),
+			epoch: 0,
+			started: Option(Started<D>)::None(),
+			previous_reference: 0,
+		}
+	}
+
+	mut method& fresh(sps: &Sps) -> Option(Picture<D>) {
+		let spare = replace(Option(Picture<D>))(&mut self.spare, Option(Picture<D>)::None());
+		if spare is Some {
+			let picture = (spare as Some);
+			if picture.frame.is_shaped(
+				sps.columns,
+				sps.rows,
+				sps.left,
+				sps.top,
+				sps.width,
+				sps.height,
+			)
+				&& picture.frame.luma.depth == sps.depth
+				&& picture.frame.cb.depth == sps.chroma_depth
+			{
+				picture.clear();
+				return Option(Picture<D>)::Some(picture);
+			}
+		}
+		Picture<D>::new(sps)
+	}
+
+	mut method& end_picture(sets: &Sets) {
+		let started = replace(Option(Started<D>))(&mut self.started, Option(Started<D>)::None());
+		if started is Some {
+			self.finish(sets, (started as Some));
+		}
+	}
+
+	mut method& slice(sets: &Sets, stream: Stream, header: Header) -> Done {
+		let found_pps = sets.picture(header.picture);
+		if found_pps is None {
+			return Done::Err(Error::ORDER);
+		}
+		let pps = (found_pps as Some);
+		let found_sps = sets.sequence(pps.sequence);
+		if found_sps is None {
+			return Done::Err(Error::ORDER);
+		}
+		let sps = (found_sps as Some);
+		let dequant = Dequant::new(&pps.scaling);
+		if self.started is Some {
+			let current = self.started.get();
+			if current.header.same_picture(&header) {
+				current.slices += 1;
+				let references = self.references(&header, sps, pps, current.poc);
+				let shared = Shared<D> {
+					header: &header,
+					pps: pps,
+					dequant: &dequant,
+					slots: &self.dpb.slots,
+					references: &references,
+				};
+				if pps.cabac {
+					return decode_cabac(stream, &mut current.picture, current.slices, &shared);
+				}
+				return decode(&mut stream, &mut current.picture, current.slices, &shared);
+			}
+		}
+		self.end_picture(sets);
+		self.begin(sets, stream, header)
+	}
+
+	mut method& begin(sets: &Sets, stream: Stream, header: Header) -> Done {
+		let found_pps = sets.picture(header.picture);
+		if found_pps is None {
+			return Done::Err(Error::ORDER);
+		}
+		let pps = (found_pps as Some);
+		let found_sps = sets.sequence(pps.sequence);
+		if found_sps is None {
+			return Done::Err(Error::ORDER);
+		}
+		let sps = (found_sps as Some);
+		if header.idr {
+			self.epoch += 1;
+			self.previous_reference = 0;
+		} else {
+			self.fill_gap(header.frame, sps);
+		}
+		let made = self.fresh(sps);
+		if made is None {
+			return Done::Err(Error::TOO_LARGE);
+		}
+		let poc = self.order.count(&header, sps);
+		let dequant = Dequant::new(&pps.scaling);
+		self.started = Option(Started<D>)::Some(Started<D> {
+			picture: (made as Some),
+			header: header,
+			poc: poc,
+			slices: 1,
+		});
+		let current = self.started.get();
+		let references = self.references(&current.header, sps, pps, poc);
+		let shared = Shared<D> {
+			header: &current.header,
+			pps: pps,
+			dequant: &dequant,
+			slots: &self.dpb.slots,
+			references: &references,
+		};
+		if pps.cabac {
+			return decode_cabac(stream, &mut current.picture, 1, &shared);
+		}
+		decode(&mut stream, &mut current.picture, 1, &shared)
+	}
+
+	mut method& fill_gap(frame: u32, sps: &Sps) {
+		let most: u32 = (1 << sps.frame_bits.into_u32()).max(1);
+		let gap = (frame + most - self.previous_reference - 1) % most;
+		if frame == self.previous_reference || gap == 0 {
+			return;
+		}
+		let missing = (frame + most - gap.min(16)) % most;
+		while missing != frame {
+			let latest = self.dpb.latest();
+			if latest is None {
+				return;
+			}
+			let copy = (latest as Some).copy();
+			self.dpb.slide(missing, sps);
+			self.order.pass(missing, sps);
+			self.dpb.keep(copy, missing, 0, Option(u32)::None());
+			self.previous_reference = missing;
+			missing = (missing + 1) % most;
+		}
+	}
+
+	method& references(header: &Header, sps: &Sps, pps: &Pps, poc: i64) -> References {
+		let first = self.dpb.initial(header, sps, poc, 0);
+		let second = self.dpb.initial(header, sps, poc, 1);
+		if header.kind == B && second.len > 1 && first == second {
+			second.swap(0, 1);
+		}
+		while first.len > header.counts[0] {
+			first.pop();
+		}
+		while second.len > header.counts[1] {
+			second.pop();
+		}
+		first = self.dpb.modified(header, sps, 0, first);
+		second = self.dpb.modified(header, sps, 1, second);
+		let mode: u32 = if header.weights.explicit {
+			1
+		} else if header.kind == B && pps.bipred == 2 {
+			2
+		} else {
+			0
+		};
+		References {
+			lists: [first, second],
+			weights: header.weights,
+			mode: mode,
+			poc: poc,
+			spatial: header.direct_spatial,
+			inference: sps.direct_inference,
+		}
+	}
+
+	mut method& finish(sets: &Sets, started: Started<D>) {
+		let picture = started.picture;
+		deblock(&mut picture);
+		let header = &started.header;
+		let resets = header.resets();
+		if resets {
+			self.epoch += 1;
+			self.order.reset((0 - header.bottom_delta.into_i64()).max(0));
+		}
+		let poc: i64 = if resets { 0 } else { started.poc };
+		self.waiting.push(Waiting<D> { frame: picture.frame.copy(), epoch: self.epoch, poc: poc });
+		if !header.reference {
+			self.spare = Option(Picture<D>)::Some(picture);
+			return;
+		}
+		let found_pps = sets.picture(header.picture);
+		if found_pps is None {
+			return;
+		}
+		let found_sps = sets.sequence((found_pps as Some).sequence);
+		if found_sps is None {
+			return;
+		}
+		let long = self.dpb.mark(header, (found_sps as Some));
+		let frame: u32 = if resets { 0 } else { header.frame };
+		self.previous_reference = frame;
+		self.spare = self.dpb.keep(picture, frame, poc, long);
+	}
+
+	mut method& take(finishing: bool) -> Option(Frame<D>) {
+		if self.waiting.len == 0 || (!finishing && self.waiting.len <= REORDER) {
+			return Option(Frame<D>)::None();
+		}
+		let best: usize = 0;
+		for at in 1..self.waiting.len {
+			let here = &self.waiting[at];
+			let chosen = &self.waiting[best.min(at)];
+			if here.epoch < chosen.epoch || (here.epoch == chosen.epoch && here.poc < chosen.poc) {
+				best = at;
+			}
+		}
+		if best >= self.waiting.len {
+			return Option(Frame<D>)::None();
+		}
+		let shown = self.waiting.remove(best);
+		Option(Frame<D>)::Some(shown.frame)
+	}
+}

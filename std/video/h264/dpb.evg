@@ -1,3 +1,5 @@
+use std::video::depth::Depth;
+use std::video::eight::Eight;
 use std::mem::replace;
 use std::video::h264::change::Change;
 use std::video::h264::header::B;
@@ -11,15 +13,15 @@ use std::video::h264::slot::Slot;
 use std::video::h264::slot::UNUSED;
 use std::video::h264::sps::Sps;
 
-type Dpb = struct {
-	slots: Vec(Slot);
+type Dpb<D: Depth = Eight> = struct {
+	slots: Vec(Slot<D>);
 	max_long: i64;
 	next_id: i32;
 };
 
-impl Dpb {
-	fn new() -> Dpb {
-		Dpb { slots: Vec(Slot)::new(), max_long: -1, next_id: 0 }
+impl<D> Dpb<D> {
+	fn new() -> Dpb<D> {
+		Dpb<D> { slots: Vec(Slot<D>)::new(), max_long: -1, next_id: 0 }
 	}
 
 	mut method& forget() {
@@ -29,12 +31,12 @@ impl Dpb {
 		self.max_long = -1;
 	}
 
-	method& wrap(slot: &Slot, frame: u32, sps: &Sps) -> i64 {
+	method& wrap(slot: &Slot<D>, frame: u32, sps: &Sps) -> i64 {
 		let number = slot.frame_num.into_i64();
 		if slot.frame_num > frame { number - (1 << sps.frame_bits.into_i64()) } else { number }
 	}
 
-	method& latest() -> Option(&Picture) {
+	method& latest() -> Option(&Picture<D>) {
 		let best: usize = 0;
 		let newest: i32 = -1;
 		for at in 0..self.slots.len {
@@ -45,9 +47,9 @@ impl Dpb {
 		}
 		let found = self.slots.try_index(best);
 		if newest < 0 || found is None {
-			return Option(&Picture)::None();
+			return Option(&Picture<D>)::None();
 		}
-		Option(&Picture)::Some(&(found as Some).picture)
+		Option(&Picture<D>)::Some(&(found as Some).picture)
 	}
 
 	method& short_count() -> usize {
@@ -149,8 +151,8 @@ impl Dpb {
 		long
 	}
 
-	mut method& keep(picture: Picture, frame_num: u32, poc: i64, long: Option(u32)) -> Option(
-		Picture
+	mut method& keep(picture: Picture<D>, frame_num: u32, poc: i64, long: Option(u32)) -> Option(
+		Picture<D>
 	) {
 		let id = self.next_id;
 		self.next_id += 1;
@@ -164,10 +166,10 @@ impl Dpb {
 				slot.marking = marking;
 				slot.long_index = index;
 				slot.id = id;
-				return Option(Picture)::Some(replace(Picture)(&mut slot.picture, picture));
+				return Option(Picture<D>)::Some(replace(Picture<D>)(&mut slot.picture, picture));
 			}
 		}
-		self.slots.push(Slot {
+		self.slots.push(Slot<D> {
 			picture: picture,
 			frame_num: frame_num,
 			poc: poc,
@@ -175,7 +177,7 @@ impl Dpb {
 			long_index: index,
 			id: id,
 		});
-		Option(Picture)::None()
+		Option(Picture<D>)::None()
 	}
 
 	method& initial(header: &Header, sps: &Sps, poc: i64, list: usize) -> Vec(usize) {

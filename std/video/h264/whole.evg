@@ -8,8 +8,8 @@ fn whole_left(edges: &Edges, at: i32) -> i32 {
 	edges.samples[(15 - at).into_usize_trunc() & 63]
 }
 
-fn whole_clip(value: i32) -> i32 {
-	value.max(0).min(255)
+fn whole_clip(value: i32, most: i32) -> i32 {
+	value.max(0).min(most)
 }
 
 fn whole_dc(edges: &Edges, size: i32, shift: i32, x: i32, y: i32, chroma: bool) -> i32 {
@@ -32,7 +32,7 @@ fn whole_dc(edges: &Edges, size: i32, shift: i32, x: i32, y: i32, chroma: bool) 
 	if edges.left {
 		return (beside + (size >> 1)) >> shift;
 	}
-	128
+	edges.middle
 }
 
 fn plane(edges: &Edges, size: i32, x: i32, y: i32) -> i32 {
@@ -47,7 +47,7 @@ fn plane(edges: &Edges, size: i32, x: i32, y: i32) -> i32 {
 	let a = 16 * (whole_left(edges, size - 1) + whole_top(edges, size - 1));
 	let b = (scale * horizontal + 32) >> 6;
 	let c = (scale * vertical + 32) >> 6;
-	whole_clip((a + b * (x - half + 1) + c * (y - half + 1) + 16) >> 5)
+	whole_clip((a + b * (x - half + 1) + c * (y - half + 1) + 16) >> 5, edges.most)
 }
 
 fn predict_whole(edges: &Edges, mode: u32, chroma: bool) -> array(i32, 256) {
@@ -56,7 +56,7 @@ fn predict_whole(edges: &Edges, mode: u32, chroma: bool) -> array(i32, 256) {
 	let order: array(u32, 4) = [2, 1, 0, 3];
 	let kind = if chroma { order[(mode & 3).into_usize()] } else { mode & 3 };
 	if kind == 2 {
-		let quarters: array(i32, 4) = [128, 128, 128, 128];
+		let quarters: array(i32, 4) = [edges.middle; 4];
 		if chroma {
 			for at in 0..4 {
 				quarters[at] = whole_dc(
@@ -96,7 +96,8 @@ fn predict_whole(edges: &Edges, mode: u32, chroma: bool) -> array(i32, 256) {
 		for y in 0..size {
 			for x in 0..size {
 				made[(y * 16 + x).into_usize_trunc() & 255] = whole_clip(
-					(a + b * (x - half + 1) + c * (y - half + 1) + 16) >> 5
+					(a + b * (x - half + 1) + c * (y - half + 1) + 16) >> 5,
+					edges.most,
 				);
 			}
 		}

@@ -22,6 +22,8 @@ type Sps = struct {
 	width: usize;
 	height: usize;
 	scaling: Scaling;
+	depth: u8;
+	chroma_depth: u8;
 } where {
 	fact sized = 1 <= self.columns
 		&& self.columns <= 1024
@@ -31,7 +33,11 @@ type Sps = struct {
 		&& 4 <= self.frame_bits
 		&& self.frame_bits <= 16
 		&& 4 <= self.order_bits
-		&& self.order_bits <= 16;
+		&& self.order_bits <= 16
+		&& 8 <= self.depth
+		&& self.depth <= 14
+		&& 8 <= self.chroma_depth
+		&& self.chroma_depth <= 14;
 };
 
 type ParsedSps = Result<Sps, Error>;
@@ -53,21 +59,31 @@ fn high(profile: u8) -> bool {
 }
 
 impl Sps {
+	method& luma_offset() -> i32 ensures 0 <= result && result <= 36 {
+		6 * (self.depth.into_i32() - 8)
+	}
+
+	method& chroma_offset() -> i32 ensures 0 <= result && result <= 36 {
+		6 * (self.chroma_depth.into_i32() - 8)
+	}
+
 	fn parse(payload: str) -> ParsedSps {
 		let stream = Stream::over(payload);
 		let profile = stream.read(8).into_u8_trunc();
 		stream.skip(16);
 		let id = stream.ue_below(32).into_usize();
 		let scaling = Scaling::flat();
+		let depth: u8 = 8;
+		let chroma_depth: u8 = 8;
 		if high(profile) {
 			let chroma = stream.ue();
 			if chroma != 1 {
 				return ParsedSps::Err(Error::UNSUPPORTED);
 			}
-			let luma_depth = stream.ue();
-			let chroma_depth = stream.ue();
+			depth = stream.ue_below(7).into_u8() + 8;
+			chroma_depth = stream.ue_below(7).into_u8() + 8;
 			let bypass = stream.flag();
-			if luma_depth != 0 || chroma_depth != 0 || bypass {
+			if bypass {
 				return ParsedSps::Err(Error::UNSUPPORTED);
 			}
 			if stream.flag() {
@@ -139,6 +155,8 @@ impl Sps {
 			width: width,
 			height: height,
 			scaling: scaling,
+			depth: depth,
+			chroma_depth: chroma_depth,
 		})
 	}
 }

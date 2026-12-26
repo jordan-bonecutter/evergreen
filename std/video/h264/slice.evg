@@ -1,3 +1,5 @@
+use std::video::depth::Depth;
+use std::video::eight::Eight;
 use std::result::Result;
 use std::video::error::Error;
 use std::video::h264::around::Around;
@@ -48,24 +50,35 @@ const INTER_CBP: array(u8, 48) = [
 
 type Done = Result<(), Error>;
 
-fn chroma_qp(qp: i32, offset: i32) -> i32 {
+fn chroma_qp(qp: i32, offset: i32, depth_offset: i32) -> i32 {
 	let table = CHROMA_QP;
-	table[(qp + offset).max(0).min(51).into_usize_trunc() % 52].into_i32()
+	let index = (qp + offset).max(0 - depth_offset).min(51);
+	if index < 0 {
+		return index + depth_offset;
+	}
+	table[index.into_usize_trunc() % 52].into_i32() + depth_offset
 }
 
-fn set_qp(info: &mut Info, qp: i32, pps: &Pps) {
+fn set_qp(info: &mut Info, qp: i32, pps: &Pps, header: &Header) {
 	info.qp = qp;
-	info.chroma_qp[0] = chroma_qp(qp, pps.chroma_offsets[0]);
-	info.chroma_qp[1] = chroma_qp(qp, pps.chroma_offsets[1]);
+	let luma = qp - header.luma_offset;
+	info.chroma_qp[0] = chroma_qp(luma, pps.chroma_offsets[0], header.chroma_offset);
+	info.chroma_qp[1] = chroma_qp(luma, pps.chroma_offsets[1], header.chroma_offset);
 }
 
-fn pcm(
+fn next_qp(qp: i32, delta: i32, header: &Header) -> i32 {
+	let range = 52 + header.luma_offset;
+	(qp + delta + range) % range.max(1)
+}
+
+fn pcm<D: Depth>(
 	stream: &mut Stream,
-	picture: &mut Picture,
+	picture: &mut Picture<D>,
 	column: usize,
 	row: usize,
 	info: &mut Info,
 	pps: &Pps,
+	header: &Header,
 ) {
 	stream.align();
 	for y in 0..16 {
@@ -74,7 +87,7 @@ fn pcm(
 				&mut picture.frame.luma,
 				column * 16 + x,
 				row * 16 + y,
-				(stream.read(8) & 255).into_i32(),
+				(stream.read(picture.frame.luma.depth.into_u64()) & 65535).into_i32(),
 			);
 		}
 	}
@@ -84,7 +97,7 @@ fn pcm(
 				&mut picture.frame.cb,
 				column * 8 + x,
 				row * 8 + y,
-				(stream.read(8) & 255).into_i32(),
+				(stream.read(picture.frame.cb.depth.into_u64()) & 65535).into_i32(),
 			);
 		}
 	}
@@ -94,13 +107,13 @@ fn pcm(
 				&mut picture.frame.cr,
 				column * 8 + x,
 				row * 8 + y,
-				(stream.read(8) & 255).into_i32(),
+				(stream.read(picture.frame.cb.depth.into_u64()) & 65535).into_i32(),
 			);
 		}
 	}
 	info.kind = PCM;
 	info.counts = [16; 24];
-	set_qp(info, 0, pps);
+	set_qp(info, header.luma_offset, pps, header);
 }
 
 fn intra_modes(stream: &mut Stream, info: &mut Info, around: &Around, pps: &Pps) {
@@ -129,9 +142,9 @@ fn intra_modes(stream: &mut Stream, info: &mut Info, around: &Around, pps: &Pps)
 	}
 }
 
-fn intra_macroblock(
+fn intra_macroblock<D: Depth>(
 	stream: &mut Stream,
-	picture: &mut Picture,
+	picture: &mut Picture<D>,
 	address: usize,
 	column: usize,
 	row: usize,
@@ -139,12 +152,13 @@ fn intra_macroblock(
 	info: &mut Info,
 	qp: &mut i32,
 	pps: &Pps,
+	header: &Header,
 	dequant: &Dequant,
 ) -> Done {
 	let around = Around::of(&picture.infos, address, column, picture.frame.columns, info.slice);
 	info.mb_type = kind.min(255).into_u8_trunc();
 	if kind == 25 {
-		pcm(stream, picture, column, row, info, pps);
+		pcm(stream, picture, column, row, info, pps, header);
 		return Done::Ok(());
 	}
 	if kind > 25 {
@@ -169,10 +183,11 @@ fn intra_macroblock(
 		info.cbp = table[stream.ue_below(48).into_usize() % 48];
 	}
 	if info.cbp != 0 || info.kind == INTRA_16X16 {
-		let delta = stream.se_within(-26, 25);
-		*qp = (*qp + delta + 52) % 52;
+		let half = header.luma_offset / 2;
+		let delta = stream.se_within(-26 - half, 25 + half);
+		*qp = next_qp(*qp, delta, header);
 	}
-	set_qp(info, *qp, pps);
+	set_qp(info, *qp, pps, header);
 	let coded = residual(stream, &around, info, dequant);
 	if stream.failed() {
 		return Done::Err(Error::DATA);
@@ -189,15 +204,21 @@ fn intra_macroblock(
 	Done::Ok(())
 }
 
-type Shared = struct {
+type Shared<D: Depth = Eight> = struct {
 	header: &const Header;
 	pps: &const Pps;
 	dequant: &const Dequant;
-	slots: &const Vec(Slot);
+	slots: &const Vec(Slot<D>);
 	references: &const References;
 };
 
-fn directs(info: &mut Info, around: &Around, parts: &Partitions, shared: &Shared, address: usize) {
+fn directs<D: Depth>(
+	info: &mut Info,
+	around: &Around,
+	parts: &Partitions,
+	shared: &Shared<D>,
+	address: usize,
+) {
 	if !parts.direct[0] && !parts.direct[1] && !parts.direct[2] && !parts.direct[3] {
 		return;
 	}
@@ -243,14 +264,14 @@ fn small_parts(parts: &Partitions, inference: bool) -> bool {
 	false
 }
 
-fn inter_macroblock(
+fn inter_macroblock<D: Depth>(
 	stream: &mut Stream,
-	picture: &mut Picture,
+	picture: &mut Picture<D>,
 	address: usize,
 	kind: u32,
 	info: &mut Info,
 	qp: &mut i32,
-	shared: &Shared,
+	shared: &Shared<D>,
 ) -> Done {
 	let columns = picture.frame.columns.max(1);
 	let column = address % columns;
@@ -278,10 +299,11 @@ fn inter_macroblock(
 		info.transform_8x8 = stream.flag();
 	}
 	if info.cbp != 0 {
-		let delta = stream.se_within(-26, 25);
-		*qp = (*qp + delta + 52) % 52;
+		let half = shared.header.luma_offset / 2;
+		let delta = stream.se_within(-26 - half, 25 + half);
+		*qp = next_qp(*qp, delta, shared.header);
 	}
-	set_qp(info, *qp, shared.pps);
+	set_qp(info, *qp, shared.pps, shared.header);
 	let coded = residual(stream, &around, info, shared.dequant);
 	if stream.failed() {
 		return Done::Err(Error::DATA);
@@ -289,13 +311,13 @@ fn inter_macroblock(
 	predict_and_place(picture, address, info, &parts, &coded, shared)
 }
 
-fn predict_and_place(
-	picture: &mut Picture,
+fn predict_and_place<D: Depth>(
+	picture: &mut Picture<D>,
 	address: usize,
 	info: &mut Info,
 	parts: &Partitions,
 	coded: &Coded,
-	shared: &Shared,
+	shared: &Shared<D>,
 ) -> Done {
 	let columns = picture.frame.columns.max(1);
 	let column = address % columns;
@@ -320,19 +342,19 @@ fn predict_and_place(
 	Done::Ok(())
 }
 
-fn skip_macroblock(
-	picture: &mut Picture,
+fn skip_macroblock<D: Depth>(
+	picture: &mut Picture<D>,
 	address: usize,
 	info: &mut Info,
 	qp: i32,
-	shared: &Shared,
+	shared: &Shared<D>,
 ) -> Done {
 	let columns = picture.frame.columns.max(1);
 	let column = address % columns;
 	let around = Around::of(&picture.infos, address, column, columns, info.slice);
 	info.kind = INTER;
 	info.skip = true;
-	set_qp(info, qp, shared.pps);
+	set_qp(info, qp, shared.pps, shared.header);
 	let parts = Partitions::new();
 	parts.inference = shared.references.inference;
 	if shared.header.kind == P {
@@ -360,14 +382,19 @@ fn fresh_info(slice: u32, header: &Header) -> Info {
 	info
 }
 
-fn keep(picture: &mut Picture, address: usize, info: Info) {
+fn keep<D: Depth>(picture: &mut Picture<D>, address: usize, info: Info) {
 	let place = picture.infos.try_index(address);
 	if place is Some {
 		*(place as Some) = info;
 	}
 }
 
-fn decode(stream: &mut Stream, picture: &mut Picture, slice: u32, shared: &Shared) -> Done {
+fn decode<D: Depth>(
+	stream: &mut Stream,
+	picture: &mut Picture<D>,
+	slice: u32,
+	shared: &Shared<D>,
+) -> Done {
 	let header = shared.header;
 	let columns = picture.frame.columns;
 	let total = picture.infos.len;
@@ -415,6 +442,7 @@ fn decode(stream: &mut Stream, picture: &mut Picture, slice: u32, shared: &Share
 				&mut info,
 				&mut qp,
 				shared.pps,
+				shared.header,
 				shared.dequant,
 			)
 		};

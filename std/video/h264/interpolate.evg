@@ -1,28 +1,30 @@
+use std::video::depth::Depth;
 use std::video::plane::Plane;
 
-fn interpolate_clip(value: i32) -> i32 {
-	value.max(0).min(255)
+fn interpolate_clip(value: i32, most: i32) -> i32 {
+	value.max(0).min(most)
 }
 
-fn clamped(plane: &Plane, x: i64, y: i64) -> i32 {
+fn clamped<D: Depth>(plane: &Plane<D>, x: i64, y: i64) -> i32 {
 	if plane.width == 0 || plane.height == 0 {
-		return 128;
+		return (plane.most() + 1) >> 1;
 	}
 	let column = x.max(0).min(plane.width.min(65536).into_i64() - 1).into_usize_trunc();
 	let row = y.max(0).min(plane.height.min(65536).into_i64() - 1).into_usize_trunc();
 	if column >= plane.width || row >= plane.height {
-		return 128;
+		return (plane.most() + 1) >> 1;
 	}
-	plane.samples[plane.at(column, row)].into_i32()
+	D::value(plane.samples[plane.at(column, row)])
 }
 
 type Window = struct {
 	samples: array(i32, 512);
+	most: i32;
 };
 
 impl Window {
-	fn fetch(plane: &Plane, x: i64, y: i64, width: usize, height: usize) -> Window {
-		let made = Window { samples: [0; 512] };
+	fn fetch<D: Depth>(plane: &Plane<D>, x: i64, y: i64, width: usize, height: usize) -> Window {
+		let made = Window { samples: [0; 512], most: plane.most() };
 		let columns = (width + 5).min(21);
 		let rows = (height + 5).min(21);
 		if x >= 2 && y >= 2 && x <= 65536 && y <= 65536 {
@@ -36,7 +38,7 @@ impl Window {
 				for row in 0..rows {
 					let at = plane.at(left, top + row);
 					for column in 0..columns {
-						made.samples[row * 21 + column] = plane.samples[at + column].into_i32();
+						made.samples[row * 21 + column] = D::value(plane.samples[at + column]);
 					}
 				}
 				return made;
@@ -81,11 +83,11 @@ impl Window {
 	}
 
 	method& half_across(i: usize, j: usize) -> i32 {
-		interpolate_clip((self.across(i, j + 2) + 16) >> 5)
+		interpolate_clip((self.across(i, j + 2) + 16) >> 5, self.most)
 	}
 
 	method& half_down(i: usize, j: usize) -> i32 {
-		interpolate_clip((self.down(i + 2, j) + 16) >> 5)
+		interpolate_clip((self.down(i + 2, j) + 16) >> 5, self.most)
 	}
 
 	method& centre(i: usize, j: usize) -> i32 {
@@ -95,7 +97,7 @@ impl Window {
 			+ 20 * self.across(i, j + 3)
 			- 5 * self.across(i, j + 4)
 			+ self.across(i, j + 5);
-		interpolate_clip((total + 512) >> 10)
+		interpolate_clip((total + 512) >> 10, self.most)
 	}
 
 	method& quarter(i: usize, j: usize, fx: i32, fy: i32) -> i32 {
@@ -138,8 +140,8 @@ impl Window {
 	}
 }
 
-fn luma(
-	plane: &Plane,
+fn luma<D: Depth>(
+	plane: &Plane<D>,
 	x: i64,
 	y: i64,
 	fx: i32,
@@ -149,6 +151,7 @@ fn luma(
 	out: &mut array(i32, 256),
 ) {
 	let window = Window::fetch(plane, x, y, width, height);
+	let most = plane.most();
 	let w = width.min(16);
 	let h = height.min(16);
 	if fx == 0 && fy == 0 {
@@ -194,7 +197,7 @@ fn luma(
 					+ 20 * raw[(at + 51) & 511]
 					- 5 * raw[(at + 68) & 511]
 					+ raw[(at + 85) & 511];
-				centre[at & 511] = interpolate_clip((total + 512) >> 10);
+				centre[at & 511] = interpolate_clip((total + 512) >> 10, most);
 			}
 		}
 	}
@@ -237,8 +240,8 @@ fn luma(
 	}
 }
 
-fn chroma_block(
-	plane: &Plane,
+fn chroma_block<D: Depth>(
+	plane: &Plane<D>,
 	x: i64,
 	y: i64,
 	fx: i32,
@@ -265,10 +268,10 @@ fn chroma_block(
 				let above = plane.at(left, top + j);
 				let below = plane.at(left, top + j + 1);
 				for i in 0..w {
-					let a = plane.samples[above + i].into_i32();
-					let b = plane.samples[above + i + 1].into_i32();
-					let c = plane.samples[below + i].into_i32();
-					let d = plane.samples[below + i + 1].into_i32();
+					let a = D::value(plane.samples[above + i]);
+					let b = D::value(plane.samples[above + i + 1]);
+					let c = D::value(plane.samples[below + i]);
+					let d = D::value(plane.samples[below + i + 1]);
 					out[j * 16 + i] = (a_weight * a
 						+ b_weight * b
 						+ c_weight * c

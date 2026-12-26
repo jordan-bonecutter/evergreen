@@ -1,3 +1,4 @@
+use std::video::depth::Depth;
 use std::video::h264::around::raster;
 use std::video::h264::info::Info;
 use std::video::h264::picture::Picture;
@@ -12,15 +13,23 @@ type Limits = struct {
 	alpha: i32;
 	beta: i32;
 	index: usize;
+	scale: i32;
 };
 
-fn limits(qp_p: i32, qp_q: i32, info: &Info) -> Limits {
+fn limits(qp_p: i32, qp_q: i32, info: &Info, depth: u8) -> Limits {
 	let alpha = ALPHA;
 	let beta = BETA;
-	let average = (qp_p + qp_q + 1) >> 1;
+	let offset = 6 * (depth.into_i32() - 8);
+	let scale = 1 << (depth.into_i32() - 8).max(0).min(6);
+	let average = (qp_p + qp_q - 2 * offset + 1) >> 1;
 	let a = (average + info.alpha).max(0).min(51).into_usize_trunc() % 52;
 	let b = (average + info.beta).max(0).min(51).into_usize_trunc() % 52;
-	Limits { alpha: alpha[a].into_i32(), beta: beta[b].into_i32(), index: a }
+	Limits {
+		alpha: alpha[a].into_i32() * scale,
+		beta: beta[b].into_i32() * scale,
+		index: a,
+		scale: scale,
+	}
 }
 
 fn far(a: i32, b: i32) -> bool {
@@ -94,31 +103,33 @@ fn strength(p: &Info, pr: usize, q: &Info, qr: usize, edge: bool) -> u32 {
 	motion_strength(p, pr, q, qr)
 }
 
-fn filter_samples(
-	samples: &mut Vec(u8),
+fn filter_samples<D: Depth>(
+	samples: &mut Vec<D::Sample>,
 	at: usize,
 	step: usize,
 	strength: u32,
 	limits: &Limits,
 	chroma: bool,
+	most: i32,
 )
 	where step <= 65536 && at >= 4 * step && at < samples.len && samples.len - at > 3 * step
 {
-	let p0 = samples[at - step].into_i32();
-	let q0 = samples[at].into_i32();
-	let p1 = samples[at - 2 * step].into_i32();
-	let q1 = samples[at + step].into_i32();
+	let p0 = D::value(samples[at - step]);
+	let q0 = D::value(samples[at]);
+	let p1 = D::value(samples[at - 2 * step]);
+	let q1 = D::value(samples[at + step]);
 	if (p0 - q0).abs() >= limits.alpha
 		|| (p1 - p0).abs() >= limits.beta
 		|| (q1 - q0).abs() >= limits.beta
 	{
 		return;
 	}
-	let p2 = samples[at - 3 * step].into_i32();
-	let q2 = samples[at + 2 * step].into_i32();
+	let p2 = D::value(samples[at - 3 * step]);
+	let q2 = D::value(samples[at + 2 * step]);
 	if strength < 4 {
 		let clips = CLIPS;
-		let clip = clips[(limits.index * 3 + (strength.max(1) - 1).into_usize()) % 156].into_i32();
+		let clip = clips[(limits.index * 3 + (strength.max(1) - 1).into_usize()) % 156].into_i32()
+			* limits.scale;
 		let ap = (p2 - p0).abs();
 		let aq = (q2 - q0).abs();
 		let range = if chroma {
@@ -127,59 +138,61 @@ fn filter_samples(
 			clip + (ap < limits.beta).into_i32() + (aq < limits.beta).into_i32()
 		};
 		let delta = ((((q0 - p0) << 2) + (p1 - q1) + 4) >> 3).max(0 - range).min(range);
-		samples[at - step] = (p0 + delta).max(0).min(255).into_u8_trunc();
-		samples[at] = (q0 - delta).max(0).min(255).into_u8_trunc();
+		samples[at - step] = D::sample(clip_to((p0 + delta), most));
+		samples[at] = D::sample(clip_to((q0 - delta), most));
 		if !chroma {
 			if ap < limits.beta {
-				samples[at - 2 * step] = (p1
-					+ ((p2 + ((p0 + q0 + 1) >> 1) - (p1 << 1)) >> 1).max(0 - clip).min(clip))
-					.max(0)
-					.min(255)
-					.into_u8_trunc();
+				samples[at - 2 * step] = D::sample(
+					clip_to(
+						(p1
+							+ ((p2 + ((p0 + q0 + 1) >> 1) - (p1 << 1)) >> 1)
+								.max(0 - clip)
+								.min(clip)),
+						most,
+					)
+				);
 			}
 			if aq < limits.beta {
-				samples[at + step] = (q1
-					+ ((q2 + ((p0 + q0 + 1) >> 1) - (q1 << 1)) >> 1).max(0 - clip).min(clip))
-					.max(0)
-					.min(255)
-					.into_u8_trunc();
+				samples[at + step] = D::sample(
+					clip_to(
+						(q1
+							+ ((q2 + ((p0 + q0 + 1) >> 1) - (q1 << 1)) >> 1)
+								.max(0 - clip)
+								.min(clip)),
+						most,
+					)
+				);
 			}
 		}
 		return;
 	}
 	let strong = (p0 - q0).abs() < (limits.alpha >> 2) + 2;
 	if !chroma && strong && (p2 - p0).abs() < limits.beta {
-		let p3 = samples[at - 4 * step].into_i32();
-		samples[at - step] = ((p2 + 2 * p1 + 2 * p0 + 2 * q0 + q1 + 4) >> 3)
-			.max(0)
-			.min(255)
-			.into_u8_trunc();
-		samples[at - 2 * step] = ((p2 + p1 + p0 + q0 + 2) >> 2).max(0).min(255).into_u8_trunc();
-		samples[at - 3 * step] = ((2 * p3 + 3 * p2 + p1 + p0 + q0 + 4) >> 3)
-			.max(0)
-			.min(255)
-			.into_u8_trunc();
+		let p3 = D::value(samples[at - 4 * step]);
+		samples[at - step] = D::sample(
+			clip_to(((p2 + 2 * p1 + 2 * p0 + 2 * q0 + q1 + 4) >> 3), most)
+		);
+		samples[at - 2 * step] = D::sample(clip_to(((p2 + p1 + p0 + q0 + 2) >> 2), most));
+		samples[at - 3 * step] = D::sample(
+			clip_to(((2 * p3 + 3 * p2 + p1 + p0 + q0 + 4) >> 3), most)
+		);
 	} else {
-		samples[at - step] = ((2 * p1 + p0 + q1 + 2) >> 2).max(0).min(255).into_u8_trunc();
+		samples[at - step] = D::sample(clip_to(((2 * p1 + p0 + q1 + 2) >> 2), most));
 	}
 	if !chroma && strong && (q2 - q0).abs() < limits.beta {
-		let q3 = samples[at + 3 * step].into_i32();
-		samples[at] = ((p1 + 2 * p0 + 2 * q0 + 2 * q1 + q2 + 4) >> 3)
-			.max(0)
-			.min(255)
-			.into_u8_trunc();
-		samples[at + step] = ((p0 + q0 + q1 + q2 + 2) >> 2).max(0).min(255).into_u8_trunc();
-		samples[at + 2 * step] = ((2 * q3 + 3 * q2 + q1 + q0 + p0 + 4) >> 3)
-			.max(0)
-			.min(255)
-			.into_u8_trunc();
+		let q3 = D::value(samples[at + 3 * step]);
+		samples[at] = D::sample(clip_to(((p1 + 2 * p0 + 2 * q0 + 2 * q1 + q2 + 4) >> 3), most));
+		samples[at + step] = D::sample(clip_to(((p0 + q0 + q1 + q2 + 2) >> 2), most));
+		samples[at + 2 * step] = D::sample(
+			clip_to(((2 * q3 + 3 * q2 + q1 + q0 + p0 + 4) >> 3), most)
+		);
 	} else {
-		samples[at] = ((2 * q1 + q0 + p1 + 2) >> 2).max(0).min(255).into_u8_trunc();
+		samples[at] = D::sample(clip_to(((2 * q1 + q0 + p1 + 2) >> 2), most));
 	}
 }
 
-fn line(
-	plane: &mut Plane,
+fn line<D: Depth>(
+	plane: &mut Plane<D>,
 	x: usize,
 	y: usize,
 	across: bool,
@@ -195,11 +208,11 @@ fn line(
 	if step > 65536 || at < 4 * step || plane.samples.len - at <= 3 * step {
 		return;
 	}
-	filter_samples(&mut plane.samples, at, step, strength, limits, chroma);
+	filter_samples<D>(&mut plane.samples, at, step, strength, limits, chroma, plane.most());
 }
 
-fn filter_edge(
-	picture: &mut Picture,
+fn filter_edge<D: Depth>(
+	picture: &mut Picture<D>,
 	column: usize,
 	row: usize,
 	q: &Info,
@@ -224,7 +237,7 @@ fn filter_edge(
 	if !any {
 		return;
 	}
-	let luma = limits(p.qp, q.qp, q);
+	let luma = limits(p.qp, q.qp, q, picture.frame.luma.depth);
 	for i in 0..16 {
 		let x = column * 16 + if across { offset * 4 } else { i };
 		let y = row * 16 + if across { i } else { offset * 4 };
@@ -234,7 +247,12 @@ fn filter_edge(
 		return;
 	}
 	for component in 0..2 {
-		let chroma = limits(p.chroma_qp[component], q.chroma_qp[component], q);
+		let chroma = limits(
+			p.chroma_qp[component],
+			q.chroma_qp[component],
+			q,
+			picture.frame.cb.depth,
+		);
 		for i in 0..8 {
 			let x = column * 8 + if across { offset * 2 } else { i };
 			let y = row * 8 + if across { i } else { offset * 2 };
@@ -247,7 +265,7 @@ fn filter_edge(
 	}
 }
 
-fn deblock(picture: &mut Picture) {
+fn deblock<D: Depth>(picture: &mut Picture<D>) {
 	let columns = picture.frame.columns;
 	for address in 0..picture.infos.len {
 		let q = picture.infos[address];

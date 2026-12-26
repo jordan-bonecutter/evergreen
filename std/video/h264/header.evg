@@ -33,11 +33,20 @@ type Header = struct {
 	operations: Vec(Operation);
 	cabac_init: u32;
 	qp: i32;
+	luma_offset: i32;
+	chroma_offset: i32;
 	deblocking: u32;
 	alpha_offset: i32;
 	beta_offset: i32;
 } where {
-	fact valid = 0 <= self.qp && self.qp <= 51 && self.cabac_init < 3 && self.kind < 3;
+	fact valid = 0 <= self.qp
+		&& self.qp <= 87
+		&& 0 <= self.luma_offset
+		&& self.luma_offset <= 36
+		&& 0 <= self.chroma_offset
+		&& self.chroma_offset <= 36
+		&& self.cabac_init < 3
+		&& self.kind < 3;
 };
 
 type ParsedHeader = Result<Header, Error>;
@@ -180,7 +189,9 @@ impl Header {
 		if pps.cabac && kind != I {
 			cabac_init = stream.ue_below(3);
 		}
-		let qp = pps.qp + stream.se_within(-51, 51);
+		let qp = pps.qp + stream.se_within(-87, 87);
+		let luma_offset = sps.luma_offset();
+		let chroma_offset = sps.chroma_offset();
 		let deblocking: u32 = 0;
 		let alpha_offset: i32 = 0;
 		let beta_offset: i32 = 0;
@@ -191,7 +202,7 @@ impl Header {
 				beta_offset = stream.se_within(-6, 6) * 2;
 			}
 		}
-		if stream.failed() || qp < 0 || qp > 51 {
+		if stream.failed() || qp < 0 || qp > 51 + luma_offset {
 			return ParsedHeader::Err(Error::HEADER);
 		}
 		ParsedHeader::Ok(Header {
@@ -215,6 +226,8 @@ impl Header {
 			operations: found,
 			cabac_init: cabac_init,
 			qp: qp,
+			luma_offset: luma_offset,
+			chroma_offset: chroma_offset,
 			deblocking: deblocking,
 			alpha_offset: alpha_offset,
 			beta_offset: beta_offset,

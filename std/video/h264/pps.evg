@@ -20,7 +20,7 @@ type Pps = struct {
 	transform_8x8: bool;
 	scaling: Scaling;
 } where {
-	fact sized = self.sequence < 32 && self.id < 256 && 0 <= self.qp && self.qp <= 51;
+	fact sized = self.sequence < 32 && self.id < 256 && 0 <= self.qp && self.qp <= 87;
 };
 
 type ParsedPps = Result<Pps, Error>;
@@ -39,7 +39,7 @@ impl Pps {
 		let second = stream.ue_below(32).into_usize() + 1;
 		let weighted = stream.flag();
 		let bipred = stream.read(2);
-		let qp = stream.se_within(-26, 25) + 26;
+		let initial = stream.se();
 		stream.se();
 		let cb_offset = stream.se_within(-12, 12);
 		let deblocking_control = stream.flag();
@@ -49,7 +49,13 @@ impl Pps {
 		if found is None || bipred == 3 {
 			return ParsedPps::Err(Error::HEADER);
 		}
-		let scaling = (found as Some).scaling;
+		let sps = (found as Some);
+		let offset = sps.luma_offset();
+		if initial < -26 - offset || initial > 25 {
+			return ParsedPps::Err(Error::HEADER);
+		}
+		let qp = initial + 26 + offset;
+		let scaling = sps.scaling;
 		let transform_8x8 = false;
 		let cr_offset = cb_offset;
 		if stream.more() {
