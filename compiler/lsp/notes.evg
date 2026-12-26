@@ -5,6 +5,7 @@ use lsp::documents::Documents;
 use lsp::scan::scan;
 use lsp::scan::word_position;
 use node::*;
+use spelled::spelled;
 use std::map::HashMap;
 use type_info::TypeInfo;
 
@@ -192,7 +193,6 @@ impl Notes {
 	method& written(borrows: &Borrows, index: usize) -> String {
 		let shown = String::new();
 		let routine = self.lowering.program.routines.try_index(index).unwrap();
-		let summary = borrows.summaries.try_index(index).unwrap();
 		for slot in 0..routine.slots.len {
 			let storage = *routine.slots.try_index(slot).unwrap();
 			if storage.incoming.is_some()
@@ -200,75 +200,25 @@ impl Notes {
 				&& storage.name.len != 0
 				&& is_letter(storage.name[0])
 			{
-				let part = self.parts(
-					storage.name,
-					storage.ty,
-					borrows.words(index, slot),
-					borrows.through(index, slot),
-					borrows.word_size,
-				);
-				shown.push_str(if shown.len() == 0 { "" } else { ", " });
-				shown.push_str(part.as_str());
+				let places = borrows.places(index, slot);
+				if borrows.whole(index, slot) || places.is_empty() {
+					shown.push_str(if shown.len() == 0 { "" } else { ", " });
+					shown.push_str("what {storage.name} reaches".as_str());
+				}
+				let listed: usize = if borrows.whole(index, slot) { 0 } else { places.len };
+				for i in 0..listed {
+					let part = spelled(
+						&self.lowering.evaluator.types,
+						&borrows.areas,
+						places[i].area,
+						storage.name,
+						storage.ty,
+					);
+					shown.push_str(if shown.len() == 0 { "" } else { ", " });
+					shown.push_str(part.as_str());
+				}
 			}
 		}
 		shown
 	}
-
-	method& parts(name: str, ty: usize, words: usize, through: usize, word_size: usize) -> String {
-		let types = &self.lowering.evaluator.types;
-		let info = *types.all.try_index(ty).unwrap();
-		let pointee = if info.kind == TypeInfo::REF {
-			*types.all.try_index(info.of).unwrap()
-		} else {
-			info
-		};
-		if pointee.kind != TypeInfo::STRUCT || word_size == 0 || words == usize::MAX {
-			return "*{name}";
-		}
-		let direct = Vec(str)::new();
-		let deep = Vec(str)::new();
-		let sized: usize = 0;
-		for i in 0..pointee.fields.count {
-			let field = types.field(pointee.fields, i);
-			let size = types.all.try_index(field.ty).unwrap().size;
-			sized += if size == 0 { 0 } else { 1 };
-			if touches(words, field.offset, size, word_size) {
-				direct.push(field.name);
-			}
-			if through != usize::MAX && touches(through, field.offset, size, word_size) {
-				deep.push(field.name);
-			}
-		}
-		let shown = String::new();
-		for i in 0..direct.len {
-			shown.push_str(if shown.len() == 0 { "" } else { ", " });
-			shown.push_str("{name}.{direct[i]}".as_str());
-		}
-		let whole = through == usize::MAX || deep.len == sized;
-		for i in 0..deep.len {
-			if !whole {
-				shown.push_str(if shown.len() == 0 { "" } else { ", " });
-				shown.push_str("what {name}.{deep[i]} reaches".as_str());
-			}
-		}
-		if whole && through != 0 {
-			shown.push_str(if shown.len() == 0 { "" } else { ", " });
-			shown.push_str("what {name} reaches".as_str());
-		}
-		if shown.len() == 0 { "*{name}" } else { shown }
-	}
-}
-
-fn touches(words: usize, offset: usize, size: usize, word_size: usize) -> bool {
-	if word_size == 0 || size == 0 {
-		return false;
-	}
-	let first = offset / word_size;
-	let last = (offset + size - 1) / word_size;
-	for word in first..last + 1 {
-		if word < 64 && (words >> word) & 1 != 0 {
-			return true;
-		}
-	}
-	false
 }

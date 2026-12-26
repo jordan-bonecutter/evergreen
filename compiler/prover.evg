@@ -129,6 +129,17 @@ impl Prover {
 		self.terms.gap(left, right)
 	}
 
+	method& whole(term: usize) -> Option(Integer128) {
+		let raw = self.figure(term);
+		if raw.is_none() {
+			return Option(Integer128)::None();
+		}
+		if raw.unwrap() < Numbers::BASE {
+			return Option(Integer128)::Some(Integer128::signed(raw.unwrap()));
+		}
+		self.terms.numbers.fraction(raw.unwrap()).narrow()
+	}
+
 	method& constant(term: usize) -> Option(isize) {
 		let known = self.level(term);
 		if known.is_some() && known.unwrap() < Numbers::BASE {
@@ -603,6 +614,10 @@ impl Prover {
 		true
 	}
 
+	mut method& joined(left: usize, right: usize) -> bool {
+		left == right || self.classes.find(left) == self.classes.find(right)
+	}
+
 	mut method& settled(term: usize) -> usize {
 		let info = *self.terms.all.try_index(term).unwrap();
 		if info.kind == Term::SUM {
@@ -661,7 +676,45 @@ impl Prover {
 	}
 
 	mut method& carries(index: usize, guard: usize, rest: usize) -> bool {
-		self.supposed(index, guard, rest) || self.seamed(index, guard, rest)
+		self.supposed(index, guard, rest)
+			|| self.seamed(index, guard, rest)
+			|| self.written(index, guard, rest)
+	}
+
+	mut method& written(index: usize, guard: usize, rest: usize) -> bool {
+		let seen = Vec(usize)::new();
+		for i in 0..self.triggers.len {
+			let known = self.triggers.try_index(i).unwrap().fact;
+			let body = self.terms.child(known, 1);
+			if self.terms.all.try_index(body).unwrap().kind != Term::IMPLIES {
+				continue;
+			}
+			let premise = self.terms.replaced(
+				self.terms.child(body, 0),
+				self.terms.child(known, 0),
+				index,
+			);
+			let other = self.terms.not(premise);
+			if self.terms.all.try_index(other).unwrap().kind != Term::EQUAL
+				|| !self.reads(other, index)
+				|| seen.contains(&other)
+			{
+				continue;
+			}
+			seen.push(other);
+			if seen.len > FORKS {
+				return false;
+			}
+			let mark = self.snapshot();
+			self.accept(guard);
+			let proved = self.world(index, other, rest, true)
+				&& self.world(index, premise, rest, true);
+			self.restore(mark);
+			if proved {
+				return true;
+			}
+		}
+		false
 	}
 
 	mut method& shifted(index: usize, rest: usize) -> bool {

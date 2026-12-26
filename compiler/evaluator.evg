@@ -15,6 +15,7 @@ use field::Field;
 use flow;
 use folds::computed;
 use head::Head;
+use inputs::consumed;
 use marks::Marks;
 use notes::Notes;
 use fn_info::FnInfo;
@@ -384,7 +385,7 @@ impl Evaluator {
 		self.packages.numbers.insert(home, package);
 		let files = self.package_files(home);
 		for i in 0..files.len {
-			if !defines_main(self.text_of(files[i], at)) {
+			if !defines_main(self.unnoted_text_of(files[i], at)) {
 				let scope = self.unused(files[i], at);
 				if !self.roots.library && self.roots.owns(files[i]) && !self.own.contains(&scope) {
 					self.used(scope);
@@ -404,6 +405,7 @@ impl Evaluator {
 		while more {
 			let listed = if directory.len == 0 { "." } else { directory };
 			let found = Vec(str)::new();
+			consumed("folder", listed);
 			evergreen_files_in(listed, &mut found);
 			found.sort();
 			for i in 0..found.len {
@@ -497,6 +499,7 @@ impl Evaluator {
 			ideal: false,
 			bodiless: false,
 			apart: false,
+			holed: false,
 			origins: Vec(usize)::new(),
 			marks: Marks::off(),
 		};
@@ -637,6 +640,13 @@ impl Evaluator {
 	}
 
 	method& text_of(path: str, at: usize) -> str {
+		if !self.unsaved.contains(&path) {
+			consumed("file", path);
+		}
+		self.unnoted_text_of(path, at)
+	}
+
+	method& unnoted_text_of(path: str, at: usize) -> str {
 		let unsaved = self.unsaved.get(&path);
 		if unsaved.is_some() {
 			return *unsaved.unwrap();
@@ -913,6 +923,9 @@ impl Evaluator {
 		}
 		if found.kind == UNARY {
 			let unary = Unary::of(&found);
+			if unary.operator == TRY {
+				return Option(usize)::None();
+			}
 			let of = self.settled(unary.operand, scope);
 			if unary.operator != NEG || of.or(0) == 0 {
 				return of;
@@ -1353,6 +1366,8 @@ impl Evaluator {
 	mut method& enter(directory: str, name: str, at: usize) -> Option(Value) {
 		let inner = join(directory, name);
 		let file = "{inner}.evg".leak().as_str();
+		consumed("probe", file);
+		consumed("probe", inner);
 		if self.modules.contains(&file) || self.unsaved.contains(&file) || is_file(file) {
 			return Option(Value)::Some(Value::module(self.load(file, at)));
 		}
@@ -2636,9 +2651,35 @@ impl Evaluator {
 			if name == "@" {
 				return self.error(at, "a value at a marker is a local's, read in a proposition");
 			}
+			let renamed = self.renamed_as(file, name);
+			if renamed.is_some() {
+				return self.error(
+					at,
+					"`{name}` is imported as `{renamed.unwrap()}` in this file, and only that name is bound",
+				);
+			}
 			return self.error(at, "there is no `{name}` in scope");
 		}
 		root.unwrap()
+	}
+
+	method& renamed_as(file: usize, name: str) -> Option(str) {
+		if file == 0 {
+			return Option(str)::None();
+		}
+		let list = self.scopes.tables
+			.try_index(self.scopes.all.try_index(file).unwrap().table)
+			.unwrap().list;
+		for i in 0..self.tree.count(list) {
+			let found = *self.tree.nodes.try_index(self.tree.item(list, i)).unwrap();
+			if found.kind == USE && Use::of(&found).rename != NONE {
+				let path = Use::of(&found).path;
+				if self.name_of(self.tree.item(path, self.tree.count(path) - 1)) == name {
+					return Option(str)::Some(self.name_of(Use::of(&found).rename));
+				}
+			}
+		}
+		Option(str)::None()
 	}
 
 	method& is_qualified(scope: usize, name: str) -> bool {
@@ -5342,6 +5383,12 @@ impl Evaluator {
 	}
 
 	mut method& unary(unary: Unary, scope: usize, at: usize) -> Value {
+		if unary.operator == TRY && !self.tentative {
+			self.fail(at, "`?` returns early from the function around it, and there is none here");
+		}
+		if unary.operator == TRY {
+			return self.actual(at);
+		}
 		if unary.operator == DEREF {
 			return self.actual(at);
 		}

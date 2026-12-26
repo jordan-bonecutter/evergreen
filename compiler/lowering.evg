@@ -33,6 +33,7 @@ use routine::Routine;
 use signature::Signature;
 use sized::Sized;
 use span::Span;
+use stretch::Stretch;
 use std::map::HashMap;
 use std::mem::replace;
 use storage::Storage;
@@ -2035,8 +2036,14 @@ impl Lowering {
 		}
 		self.nothing.place = self.slot(self.nothing.ty, declaration.at);
 		self.diverged.place = self.slot(self.diverged.ty, declaration.at);
-		for i in 0..modified {
-			self.modified(self.evaluator.tree.item(declaration.modifies, i), signature);
+		for pass in 0..2 {
+			for i in 0..modified {
+				self.modified(
+					self.evaluator.tree.item(declaration.modifies, i),
+					signature,
+					pass == 0,
+				);
+			}
 		}
 		for i in 0..signature.parameters.count {
 			self.measured(
@@ -2084,9 +2091,26 @@ impl Lowering {
 		Routine { slots: self.slots.take(), insts: insts }
 	}
 
-	mut method& modified(node: usize, signature: Signature) {
+	mut method& modified(entry: usize, signature: Signature, frames: bool) {
+		let given = *self.evaluator.tree.nodes.try_index(entry).unwrap();
+		let node = if given.kind == IF { If::of(&given).then } else { entry };
+		let condition = if given.kind == IF { If::of(&given).condition } else { NONE };
 		let at = self.evaluator.at(node);
 		let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
+		let ranged = found.kind == INDEX && self.range(Index::of(&found).index) is Some;
+		if ranged != frames {
+			return;
+		}
+		if !ranged {
+			self.declared_place(node, condition, signature, at);
+			return;
+		}
+		if condition != NONE {
+			self.fail(
+				self.evaluator.at(condition),
+				"a `modifies` of items from `old(n)` on takes no condition",
+			);
+		}
 		let range = if found.kind == INDEX {
 			self.range(Index::of(&found).index)
 		} else {
@@ -2118,6 +2142,88 @@ impl Lowering {
 		self.insts.truncate(insts);
 		let inst = Inst::about(Inst::FRAME, run, length.offset);
 		self.emit(inst, run.ty, at);
+	}
+
+	mut method& declared_place(node: usize, condition: usize, signature: Signature, at: usize) {
+		let levels = Vec(Stretch)::new();
+		let ty: usize = 0;
+		let root = self.traced(node, &mut levels, &mut ty, signature, at);
+		if levels.is_empty() || !self.writes(self.evaluator.parameter(signature, root.slot - 1)) {
+			self.fail(at, "a `modifies` names a place behind a `&mut` parameter");
+		}
+		let tested: usize = 0;
+		if condition != NONE {
+			let value = self.condition(condition);
+			tested = self.frame(value, at).slot + 1;
+		}
+		for i in 0..levels.len {
+			let inst = Inst::mark(Inst::WRITES);
+			inst.pointer = root;
+			inst.offset = levels[i].low;
+			inst.size = levels[i].high - levels[i].low;
+			inst.count = i;
+			inst.number = tested;
+			self.emit(inst, 0, at);
+		}
+	}
+
+	mut method& traced(
+		node: usize,
+		levels: &mut Vec(Stretch),
+		ty: &mut usize,
+		signature: Signature,
+		at: usize,
+	) -> Place {
+		let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
+		if found.kind == NAME {
+			let named = self.local(Named::of(&found).name);
+			if named.is_none()
+				|| named.unwrap().indirect
+				|| named.unwrap().place.slot == 0
+				|| named.unwrap().place.slot > signature.parameters.count
+			{
+				self.fail(at, "a `modifies` names a place reached from a parameter");
+			}
+			*ty = named.unwrap().ty;
+			return named.unwrap().place;
+		}
+		if found.kind == UNARY && Unary::of(&found).operator == DEREF {
+			let root = self.traced(Unary::of(&found).operand, levels, ty, signature, at);
+			self.dereferenced(levels, ty, at);
+			return root;
+		}
+		if found.kind == FIELD {
+			let root = self.traced(Access::of(&found).base, levels, ty, signature, at);
+			if self.pointee(*ty) != 0 {
+				self.dereferenced(levels, ty, at);
+			}
+			let name = Access::of(&found).name;
+			let fields = if self.kind(*ty) == TypeInfo::STRUCT {
+				self.evaluator.fields(*ty, at)
+			} else {
+				Span { start: 0, count: 0 }
+			};
+			for i in 0..fields.count {
+				let field = self.evaluator.types.field(fields, i);
+				if field.name == name && levels.len != 0 {
+					let narrowed = levels.pop().unwrap();
+					let low = narrowed.low + field.offset;
+					levels.push(Stretch { low: low, high: low + self.size(field.ty, at) });
+					*ty = field.ty;
+					return root;
+				}
+			}
+		}
+		self.fail(at, "a `modifies` names a place: a parameter, then fields and `*`");
+	}
+
+	mut method& dereferenced(levels: &mut Vec(Stretch), ty: &mut usize, at: usize) {
+		let of = self.pointee(*ty);
+		if of == 0 {
+			self.fail(at, "a `modifies` dereferences only a pointer");
+		}
+		levels.push(Stretch { low: 0, high: self.size(of, at) });
+		*ty = of;
 	}
 
 	mut method& pledge(id: usize) -> usize {
@@ -2812,7 +2918,7 @@ impl Lowering {
 			self.doubt(fine.place, fine.ty, at);
 		} else {
 			self.emit(
-				Inst::claim(fine.place, if writing { Inst::OWNED } else { Inst::VIEWED }),
+				Inst::claim(fine.place, if writing { Inst::HELD_WRITE } else { Inst::VIEWED }),
 				fine.ty,
 				at,
 			);
@@ -7603,6 +7709,9 @@ impl Lowering {
 		}
 		if kind == UNARY {
 			let unary = Unary::of(&found);
+			if unary.operator == TRY {
+				return self.tried(unary.operand, expected, at);
+			}
 			if unary.operator == DEREF {
 				let pointer = self.expr(unary.operand, 0);
 				return self.deref(pointer, at);
@@ -8001,7 +8110,13 @@ impl Lowering {
 		} else if kind == UNARY {
 			self.captures.later(
 				Unary::of(found).operand,
-				if Unary::of(found).operator == DEREF { place } else { Capture::READ },
+				if Unary::of(found).operator == DEREF {
+					place
+				} else if Unary::of(found).operator == TRY {
+					Capture::VALUE
+				} else {
+					Capture::READ
+				},
 			);
 		} else if kind == BORROW {
 			self.captures.later(
@@ -8289,6 +8404,10 @@ impl Lowering {
 		} else {
 			self.nothing
 		};
+		self.closed(mark, first, value, at)
+	}
+
+	mut method& closed(mark: usize, first: usize, value: Operand, at: usize) -> Operand {
 		if self.evaluator.heads.len != 0 {
 			self.leaving(mark);
 		}
@@ -8303,6 +8422,132 @@ impl Lowering {
 		}
 		self.insts.push(Inst::leave(first, value.place.slot, self.slots.len));
 		value
+	}
+
+	mut method& tried(operand: usize, expected: usize, at: usize) -> Operand {
+		if self.ghost {
+			self.fail(at, "a `?` returns early, which a proposition cannot");
+		}
+		let mark = self.locals.len;
+		let first = self.slots.len;
+		self.statement(self.evaluator.tree.holding("?", operand, at));
+		let failing = self.failing(self.local("?").unwrap().ty, at);
+		let keeping = if failing == "Err" { "Ok" } else { "Some" };
+		let given = Vec(usize)::new();
+		if failing == "Err" {
+			let payload = self.evaluator.tree.cast(
+				self.evaluator.tree.named("?", at),
+				self.evaluator.tree.named(failing, at),
+				at,
+			);
+			given.push(self.evaluator.tree.bound("", payload, at));
+		}
+		let maker = self.evaluator.tree.add(Node {
+			kind: PATH,
+			at: at,
+			payload: Access { base: self.evaluator.tree.known(self.result, at), name: failing },
+		});
+		let made = self.evaluator.tree.add(Node {
+			kind: CALL,
+			at: at,
+			payload: Call { callee: maker, arguments: self.evaluator.tree.list(&given) },
+		});
+		let leave = Vec(usize)::new();
+		leave.push(
+			self.evaluator.tree.add(Node { kind: RETURN, at: at, payload: Return { value: made } })
+		);
+		let test = self.evaluator.tree.joined(
+			IS,
+			self.evaluator.tree.named("?", at),
+			self.evaluator.tree.named(failing, at),
+			at,
+		);
+		self.statement(
+			self.evaluator.tree.add(Node {
+				kind: IF,
+				at: at,
+				payload: If {
+					condition: test,
+					then: self.evaluator.tree.block(&leave, NONE, at),
+					otherwise: NONE,
+				},
+			})
+		);
+		let kept = self.evaluator.tree.cast(
+			self.evaluator.tree.named("?", at),
+			self.evaluator.tree.named(keeping, at),
+			at,
+		);
+		let value = self.expr(kept, expected);
+		self.closed(mark, first, value, at)
+	}
+
+	mut method& failing(ty: usize, at: usize) -> str {
+		let result = self.result;
+		if result == 0 {
+			self.fail(
+				at,
+				"this `?` may return before the function's `infer` result type is known; a `return` above it gives the type, or write it",
+			);
+		}
+		let given = self.passed_on(ty, at);
+		let wanted = self.passed_on(result, at);
+		if given == "" {
+			self.fail(
+				at,
+				"`?` takes a `Result` or an `Option` by value, and this is a `{self.show(ty)}`",
+			);
+		}
+		if wanted == "" {
+			self.fail(
+				at,
+				"`?` returns early, and this function returns `{self.show(result)}`, which is neither a `Result` nor an `Option`",
+			);
+		}
+		if given == "None" && wanted == "Err" {
+			self.fail(
+				at,
+				"`?` on an `{self.show(ty)}` returns `None` early, and this function returns `{self.show(result)}`, which has no `None`; make it a `Result` first, as in `.ok_or(error)?`",
+			);
+		}
+		if given == "Err" && wanted == "None" {
+			self.fail(
+				at,
+				"`?` on a `{self.show(ty)}` returns its `Err` early, and this function returns `{self.show(result)}`, which has no `Err`; make it an `Option` first, as in `.to_option()?`",
+			);
+		}
+		if given == "None" {
+			return given;
+		}
+		let have = self.evaluator.parameter(
+			self.evaluator.signature(self.variant(ty, "Err", at)),
+			0,
+		);
+		let want = self.evaluator.parameter(
+			self.evaluator.signature(self.variant(result, "Err", at)),
+			0,
+		);
+		if have != want {
+			self.fail(
+				at,
+				"`?` hands the error on as it is: this is a `{self.show(ty)}`, whose error is a `{self.show(have)}`, and the function returns `{self.show(result)}`, whose error is a `{self.show(want)}`; nothing changes an error's type on its own, so map it first, as in `.map_error(fn(error: {self.show(have)}) -> {self.show(want)} \{ ... \})?`",
+			);
+		}
+		given
+	}
+
+	mut method& passed_on(ty: usize, at: usize) -> str {
+		if self.pointee(ty) != 0 {
+			return "";
+		}
+		if self.variant(ty, "Ok", at) != 0 && self.variant(ty, "Err", at) != 0 {
+			return "Err";
+		}
+		if self.variant(ty, "Some", at) != 0 && self.variant(ty, "None", at) != 0 {
+			"None"
+		} else {
+			""
+		}
 	}
 
 	mut method& enter_loop() -> usize {

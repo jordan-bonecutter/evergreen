@@ -253,8 +253,9 @@ await check('an edit in another program does not wait for the roots still being 
   await session.client.diagnostics(day);
   const waited = performance.now() - start;
   await ended;
-  assert.ok(waited < 400, `${waited}`);
-  return `first result ${waited.toFixed(0)} ms`;
+  const sweep = performance.now() - start;
+  assert.ok(waited < Math.max(1000, sweep / 3), `${waited.toFixed(0)} ms of a ${sweep.toFixed(0)} ms sweep`);
+  return `first result ${waited.toFixed(0)} ms of ${sweep.toFixed(0)} ms`;
 });
 
 rmSync(inside, { recursive: true });

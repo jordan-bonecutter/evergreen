@@ -1424,9 +1424,20 @@ boundary nearest it (a character's middle decides).
 - **Drawing.** Each selected text gets a fill of the colour behind its
   glyphs, from its first selected character's left edge to its last's
   right, a line high, drawn by the batch like any fill (scaled and snapped
-  to device pixels). A selection change rebuilds the display list and the
-  batch, not the view or layout, and `Stage::answer` says it changed so
-  each backend asks for a frame as it does after a message.
+  to device pixels). A move while selecting only records the point and
+  `Stage::answer` says a frame is wanted; the frame turns the last point
+  into a caret, so a burst of motion events costs one search. A selection
+  change keeps the view, the layout and the display list's glyphs; the
+  commands are rebuilt, and the batch skips each text whose ink (the tiles
+  it covered when last batched in full) misses the area drawn.
+  `Stage::repaint(width, height, scale)` is `frame` for a software
+  backend: it gives the device-pixel area to draw again (the whole screen
+  after a layout, else the old and new highlights of the lines whose
+  highlight changed, `None` for no change) and batches only that area, so
+  X11 and Wayland wipe and render that area of the kept image and send
+  just it (`ShmPutImage` of the area, `damage_buffer` of what each buffer
+  lacks). A drag across 2000 lines of a 1280x720 window costs about 5M
+  instructions a frame instead of 290M (0.7 ms instead of 46).
 - **Copying.** `stage.copied()` is the selected text, the pieces of each
   text joined by a line feed, or `None` for no or an empty selection.
   X11 and Wayland put it on the system clipboard (X11, Wayland, below). The
@@ -1441,7 +1452,9 @@ boundary nearest it (a character's middle decides).
 past a line's end, clicks, double and triple clicks, a slow second click,
 a two-byte letter, a click on a handler inside, a click away, a selectable
 inside an `on_drag` row, the view changing under the selection and taking
-it away, and a scale of 2.
+it away, and a scale of 2. `tests/ui_selection_damage.evg` drags across
+lines at a scale of 1.5 and checks after every frame that the repainted
+areas leave the same pixels as a full frame.
 
 ### Cost
 

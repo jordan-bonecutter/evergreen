@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# inputs: tracked:*.evg editor/tree-sitter-evergreen/** tool:tree-sitter tool:make tool:cc
 set -eu
 set -o pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../tree-sitter-evergreen"

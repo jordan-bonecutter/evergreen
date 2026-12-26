@@ -13,12 +13,14 @@ use lsp::root::in_library;
 use lsp::scan::word_position;
 use lsp::target::Target;
 use node::FUNCTION;
+use node::NONE;
 use platform::system::exit;
 use token::Token;
 use token::WORD;
 
 type References = struct {
 	wanted: Location;
+	resolved: Location;
 	name: str;
 	local: bool;
 };
@@ -28,6 +30,17 @@ impl References {
 		let target = finder.target_at(at, analysis);
 		if target.is_none() || target.unwrap().is_module() {
 			return Option(References)::None();
+		}
+		let rename = finder.renaming(at);
+		if rename != NONE {
+			let name = finder.name_of(rename);
+			let at = finder.evaluator.tree.nodes.try_index(rename).unwrap().at;
+			return Option(References)::Some(Self {
+				wanted: Location::of(&finder.evaluator.sources, at, name.len),
+				resolved: finder.location(target.unwrap()),
+				name: name,
+				local: true,
+			});
 		}
 		let node = target.unwrap().node;
 		let name = finder.name_of(node);
@@ -40,6 +53,7 @@ impl References {
 			&& finder.declaration_at(target.unwrap().at).is_some();
 		Option(References)::Some(Self {
 			wanted: finder.location(target.unwrap()),
+			resolved: finder.location(target.unwrap()),
 			name: name,
 			local: local,
 		})
@@ -63,7 +77,7 @@ impl References {
 				let target = finder.target_at(token.at, analysis);
 				if target.is_some()
 					&& !target.unwrap().is_module()
-					&& finder.location(target.unwrap()).same_place(&self.wanted)
+					&& finder.location(target.unwrap()).same_place(&self.resolved)
 				{
 					found.push(lines.location(token.at - finder.source.start, self.name.len));
 				}

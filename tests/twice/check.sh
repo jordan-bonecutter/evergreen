@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# inputs: tests/twice/** core/** std/** machines/** platforms/**
 set -eu
 set -o pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

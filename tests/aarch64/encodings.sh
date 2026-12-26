@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# inputs: tests/aarch64/** tool:llvm-mc tool:llvm-objcopy
 set -u
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 compiler=${EVG:-build/stage2}

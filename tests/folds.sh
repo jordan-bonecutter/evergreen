@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# inputs: tests/folds.evg machines/**
 set -u
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 compiler=${EVG:-build/stage2}

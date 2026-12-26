@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# inputs: tests/main/** platforms/wasm32-wasi/*.mjs platforms/wasm32-web/*.mjs tool:node tool:qemu-aarch64 tool:qemu-aarch64-static
 set -eu
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 compiler=${1:?usage: check.sh path/to/evergreen-compiler}
@@ -19,6 +20,9 @@ transcript() {
 "$compiler" "$here/count.evg" --machine aarch64 --platform android/aarch64 -o "$out/count.arm"
 transcript "$out/count" 3 | cmp - "$here/ok.out"
 transcript "$out/count" 12 | cmp - "$here/err.out"
+"$compiler" "$here/tried.evg" -o "$out/tried"
+transcript "$out/tried" 3 | cmp - "$here/ok.out"
+transcript "$out/tried" 12 | cmp - "$here/err.out"
 transcript node --no-warnings "$root/platforms/wasm32-wasi/run.mjs" "$out/count.wasm" 3 | cmp - "$here/ok.out"
 transcript node --no-warnings "$root/platforms/wasm32-wasi/run.mjs" "$out/count.wasm" 12 | cmp - "$here/err.out"
 transcript node --no-warnings "$root/platforms/wasm32-web/run.mjs" "$out/web.wasm" | cmp - "$here/web.out"

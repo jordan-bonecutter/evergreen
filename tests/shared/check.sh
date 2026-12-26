@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# inputs: tests/shared/** tool:cc tool:clang tool:ld.lld tool:qemu-aarch64 env:ANDROID_HOME
 set -eu
 set -o pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

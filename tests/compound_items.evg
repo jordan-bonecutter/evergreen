@@ -1,0 +1,124 @@
+use std::box::Box;
+use std::mem::replace;
+
+type Frame = struct {
+	memory: owned(array(u64, 8));
+} impl {
+	fn new() -> Self {
+		Self { memory: Box<array(u64, 8)>::new([0; 8]).leak() }
+	}
+
+	method drop() {
+		let gone = Box<array(u64, 8)>::adopt(self.memory);
+	}
+};
+
+type Page = struct {
+	memory: owned(array(u64, 8));
+} impl {
+	method drop() {
+		let gone = Box<array(u64, 8)>::adopt(self.memory);
+	}
+};
+
+type Probe = struct {
+	entries: Page;
+	held: array(Option<Frame>, 8);
+} where {
+	fact mapped = forall(i: Integer) where 0 <= i && i < 8 {
+		(self.held[i] is None && self.entries.memory[i] == 0)
+			|| (self.held[i] is Some
+				&& self.entries.memory[i]
+					== address(&*(self.held[i].payload as Frame).memory).into_u64() + 3)
+	};
+};
+
+fn map(table: &mut Probe, at: usize, frame: Frame) -> Option<Frame>
+	where at < 8 && address(&*frame.memory) < 0x100000000
+{
+	update table.mapped with {
+		table.held[at] is Some;
+		table.entries.memory[at]
+			== address(&*(table.held[at].payload as Frame).memory).into_u64() + 3;
+	} by {
+		let home = address(&*frame.memory).into_u64();
+		let old = replace(Option<Frame>)(&mut table.held[at], Option<Frame>::Some(frame));
+		table.entries.memory[at] = home + 3;
+		old
+	}
+}
+
+fn unmap(table: &mut Probe, at: usize) -> Option<Frame> where at < 8 {
+	update table.mapped with {
+		table.held[at] is None;
+		table.entries.memory[at] == 0;
+	} by {
+		let old = replace(Option<Frame>)(&mut table.held[at], Option<Frame>::None());
+		table.entries.memory[at] = 0;
+		old
+	}
+}
+
+type Counters = struct {
+	entries: Page;
+	held: array(Option<u64>, 8);
+} where {
+	fact zero = forall(i: Integer) where 0 <= i && i < 8 { self.entries.memory[i] < 5 };
+	fact none = forall(i: Integer) where 0 <= i && i < 8 { self.held[i] is None };
+};
+
+fn clear_entry(table: &mut Counters, at: usize) where at < 8 {
+	update table.zero with {
+		table.entries.memory[at] < 5;
+	} by {
+		table.entries.memory[at] = 0;
+	}
+}
+
+fn reset_slot(table: &mut Counters, at: usize) -> Option<u64> where at < 8 {
+	update table.none with {
+		table.held[at] is None;
+	} by {
+		replace(Option<u64>)(&mut table.held[at], Option<u64>::None())
+	}
+}
+
+type Pair = struct {
+	a: u64;
+	b: u64;
+};
+
+fn poke(items: &mut array(Pair, 8), at: usize, other: usize)
+	where at < 8
+		&& other < 8
+		&& forall(i: Integer) where 0 <= i && i < 8 { items[i].a == 1 && items[i].b == 2 }
+{
+	items[at].b = 5;
+	let seen = items[other].a;
+	fact sibling = items[at].a == 1;
+	fact elsewhere = at == other || items[other].b == 2;
+}
+
+fn none_but(held: &mut array(Option(u64), 8), at: usize)
+	where at < 8
+		&& forall(i: Integer) where 0 <= i && i < 8 { held[i] is None || (held[i] as Some) == 3 }
+	ensures forall(i: Integer) where 0 <= i && i < 8 { held[i] is None || (held[i] as Some) == 3 }
+{
+	held[at] = Option(u64)::None();
+}
+
+fn main() {
+	let pairs = Vec(Pair)::new();
+	pairs.push(Pair { a: 1, b: 2 });
+	pairs.push(Pair { a: 3, b: 4 });
+	fact two = pairs.len == 2;
+	fact first = pairs[0].a == 1;
+	fact second = pairs[1].b == 4;
+	let frames = Vec(Frame)::new();
+	let frame = Frame::new();
+	let home = address(&*frame.memory);
+	frames.push(frame);
+	fact one = frames.len == 1;
+	fact kept = address(&*frames[0].memory) == home;
+	print("{pairs[0].a} {pairs[1].b} {address(&*frames[0].memory) == home}\n");
+}

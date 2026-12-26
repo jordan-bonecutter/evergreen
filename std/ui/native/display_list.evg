@@ -9,9 +9,8 @@ use std::ui::native::fitted::Fitted;
 use std::ui::native::layout::Layout;
 use std::ui::native::mask_box::MaskBox;
 use std::ui::native::placed::Placed;
-use std::ui::native::rect::Rect;
 use std::ui::native::run::Run;
-use std::ui::native::selectables::glyph_edge;
+use std::ui::native::selectables::lit;
 use std::ui::native::selection::Selection;
 use std::ui::native::shape::Shape;
 use std::ui::frames::Frames;
@@ -39,6 +38,7 @@ fn paint<M: Clone>(
 	layout: &Layout,
 	faces: &Faces,
 	selection: &Option<Selection>,
+	reused: &mut Option<usize>,
 ) {
 	let placed = layout.boxes.try_index(index).unwrap();
 	if placed.opacity < 1.0 {
@@ -121,15 +121,22 @@ fn paint<M: Clone>(
 		}
 		Text(words) => {
 			highlight(list, index, placed, &layout.glyphs, selection);
-			let first = list.glyphs.len;
-			for at in placed.first..placed.first + placed.count {
-				let shaped = *layout.glyphs.try_index(at).unwrap();
-				list.glyphs.push(GlyphAt { glyph: shaped.glyph, x: shaped.x + placed.content.x });
+			let first = if *reused is Some { reused.unwrap() } else { list.glyphs.len };
+			if *reused is Some {
+				*reused = Option<usize>::Some(first + placed.count);
+			} else {
+				for at in placed.first..placed.first + placed.count {
+					let shaped = *layout.glyphs.try_index(at).unwrap();
+					list.glyphs.push(GlyphAt {
+						glyph: shaped.glyph,
+						x: shaped.x + placed.content.x,
+					});
+				}
 			}
 			list.commands.push(
 				Command::Text(Run {
 					first: first,
-					count: list.glyphs.len - first,
+					count: placed.count,
 					sized: placed.sized,
 					colour: words.style.colour,
 					baseline: placed.content.y
@@ -139,22 +146,22 @@ fn paint<M: Clone>(
 		}
 		MaskedBy(masked) => {
 			list.commands.push(Command::Layer(placed.rect.inset(placed.margin)));
-			paint<M>(list, masked.inside.get(), index + 1, layout, faces, selection);
+			paint<M>(list, masked.inside.get(), index + 1, layout, faces, selection, reused);
 			list.commands.push(Command::LayerMask());
 			let at = layout.boxes.try_index(index + 1).unwrap().end;
-			paint<M>(list, masked.by.get(), at, layout, faces, selection);
+			paint<M>(list, masked.by.get(), at, layout, faces, selection, reused);
 			list.commands.push(Command::Unlayer());
 		}
 		_ => {
 			let inside = bottom.inside();
 			if inside is Some {
-				paint<M>(list, inside.unwrap(), index + 1, layout, faces, selection);
+				paint<M>(list, inside.unwrap(), index + 1, layout, faces, selection, reused);
 			}
 			let children = bottom.children();
 			if children is Some {
 				let at = index + 1;
 				for child in children.unwrap().iter() {
-					paint<M>(list, child, at, layout, faces, selection);
+					paint<M>(list, child, at, layout, faces, selection, reused);
 					at = layout.boxes.try_index(at).unwrap().end;
 				}
 			}
@@ -178,24 +185,13 @@ fn highlight(
 	glyphs: &Vec<GlyphAt>,
 	selection: &Option<Selection>,
 ) {
-	if selection is None {
+	let rect = lit(index, placed, glyphs, selection);
+	if rect is None || selection is None {
 		return;
 	}
-	let span = selection.get().span(index, placed.count);
-	if span is None {
-		return;
-	}
-	let (from, to) = span.unwrap();
-	let left = glyph_edge(placed, glyphs, from);
-	let line = placed.content;
 	list.commands.push(
 		Command::Fill(Shape {
-			rect: Rect {
-				x: left,
-				y: line.y,
-				width: glyph_edge(placed, glyphs, to) - left,
-				height: line.height,
-			},
+			rect: rect.unwrap(),
 			radius: 0.0,
 			paint: Paint::Solid(selection.get().colour),
 		})
@@ -225,13 +221,32 @@ impl DisplayList {
 		faces: &Faces,
 		selection: &Option<Selection>,
 	) {
-		self.commands.clear();
 		self.glyphs.clear();
+		self.painted<M>(page, layout, faces, selection, Option<usize>::None());
+	}
+
+	mut method& reselected<M: Clone>(
+		page: &Node<M>,
+		layout: &Layout,
+		faces: &Faces,
+		selection: &Option<Selection>,
+	) {
+		self.painted<M>(page, layout, faces, selection, Option<usize>::Some(0));
+	}
+
+	mut method& painted<M: Clone>(
+		page: &Node<M>,
+		layout: &Layout,
+		faces: &Faces,
+		selection: &Option<Selection>,
+		reused: Option<usize>,
+	) {
+		self.commands.clear();
 		self.pictures.clear();
 		self.lives.clear();
 		self.frames.clear();
 		self.stops.clear();
-		paint<M>(self, page, 0, layout, faces, selection);
+		paint<M>(self, page, 0, layout, faces, selection, &mut reused);
 	}
 
 	method& size(frames: Frames) -> Option<(usize, usize)> {

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# inputs: examples/ui_native/** tool:qemu-aarch64 tool:qemu-aarch64-static
 set -eu
 set -o pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

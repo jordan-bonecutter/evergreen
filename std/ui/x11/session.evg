@@ -4,7 +4,11 @@ use std::result::Result;
 use std::time::duration::Nanoseconds;
 use std::time::instant::Instant;
 use std::ui::app::App;
+use std::ui::colour::Colour;
+use std::ui::native::rect::Rect;
 use std::ui::native::software::render;
+use std::ui::native::software::span;
+use std::ui::native::software::wipe;
 use std::ui::native::stage::Stage;
 use std::ui::x11::keys::Keys;
 use std::x11::clipboard::Clipboard;
@@ -16,7 +20,7 @@ use std::x11::pointer::Pointer;
 use std::x11::request::Request;
 use std::x11::selection_request::SelectionRequest;
 use std::x11::shm::Shm;
-use std::x11::shm::painted;
+use std::x11::shm::painted_within;
 use std::x11::window::Window;
 
 const PERIOD = 16666667;
@@ -277,13 +281,18 @@ impl<M, A> Session<M, A> {
 	}
 
 	mut method& draw() -> Result<(), String> {
-		let changed = self.stage.frame(self.image.width, self.image.height, self.scale);
-		if !changed && !self.exposed {
+		let area = self.stage.repaint(self.image.width, self.image.height, self.scale);
+		if area is None && !self.exposed {
 			return Result<(), String>::Ok(());
 		}
-		self.exposed = false;
-		if changed {
-			cleared(&mut self.image);
+		let whole = Rect {
+			x: 0.0,
+			y: 0.0,
+			width: self.image.width.into_f32(),
+			height: self.image.height.into_f32(),
+		};
+		if area is Some {
+			wipe(&mut self.image, area.unwrap(), Colour::BLACK);
 			render(
 				&mut self.image,
 				&self.stage.batch,
@@ -291,19 +300,34 @@ impl<M, A> Session<M, A> {
 				&self.stage.list.pictures,
 			);
 		}
+		let sent = if self.exposed || area is None { whole } else { area.unwrap() };
+		self.exposed = false;
 		if self.image.width == 0 || self.image.height == 0 {
 			return Result<(), String>::Ok(());
 		}
 		let visual = self.connection.setup.screen.visual;
 		if self.shm is Some {
-			painted(&self.image, &mut self.shm.get().memory, &visual);
+			let (left, right) = span(sent.x, sent.right(), self.image.width);
+			let (top, bottom) = span(sent.y, sent.bottom(), self.image.height);
+			painted_within(
+				&self.image,
+				&mut self.shm.get().memory,
+				&visual,
+				(left, top, right, bottom),
+			);
 			let put = self.shm
 				.get()
-				.put(
+				.put_within(
 					&mut self.connection,
 					&self.window,
 					self.image.width.into_u16_trunc(),
 					self.image.height.into_u16_trunc(),
+					(
+						left.into_u16_trunc(),
+						top.into_u16_trunc(),
+						(right - left).into_u16_trunc(),
+						(bottom - top).into_u16_trunc(),
+					),
 				);
 			if put is Err {
 				return Result<(), String>::Err(put.error());

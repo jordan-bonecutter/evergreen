@@ -13,7 +13,40 @@ def fail(message):
 class Ranged(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
+    def do_HEAD(self):
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(BODY)))
+        self.end_headers()
+
+    def do_POST(self):
+        length = self.headers.get("Content-Length", "none")
+        body = f"{self.command} {length} ".encode() + self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(body)
+
+    do_PUT = do_POST
+
     def do_GET(self):
+        if self.path == "/cut":
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(BODY)))
+            self.end_headers()
+            self.wfile.write(BODY[:1000])
+            self.wfile.flush()
+            self.connection.shutdown(socket.SHUT_RDWR)
+            self.close_connection = True
+            return
+        if self.path == "/endless":
+            self.send_response(200)
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(BODY[:100000])
+            self.wfile.flush()
+            time.sleep(20)
+            return
         if self.path == "/huge":
             self.send_response(200)
             self.send_header("Content-Length", str(1 << 30))
@@ -52,11 +85,11 @@ class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
 
 
-def serving(secure):
+def serving(secure, leaf="leaf"):
     server = Server(("127.0.0.1", 0), Ranged)
     if secure:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.load_cert_chain(f"{work}/leaf.pem", f"{work}/leaf.key")
+        context.load_cert_chain(f"{work}/{leaf}.pem", f"{work}/leaf.key")
         server.socket = context.wrap_socket(server.socket, server_side=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server.server_address[1]
@@ -92,9 +125,9 @@ def trickling(port):
     return listener.getsockname()[1]
 
 
-def fetched(link, roots, span="", patience="30000"):
+def fetched(link, roots, span="", patience="30000", method="GET", body="", most="", head_most=""):
     done = subprocess.run(
-        [f"{work}/fetcher", link, f"{work}/{roots}", span, patience], capture_output=True, timeout=60
+        [f"{work}/fetcher", link, f"{work}/{roots}", span, patience, method, body, most, head_most], capture_output=True, timeout=60
     )
     return (done.stdout + done.stderr).decode().strip()
 
@@ -141,6 +174,11 @@ def summary(status, first, last):
     return f"{status} {span} {len(body)} bytes crc {zlib.crc32(body)}"
 
 
+def echoed(method, body):
+    text = f"{method} {len(body)} {body}".encode()
+    return f"200 none {len(text)} bytes crc {zlib.crc32(text)}"
+
+
 def expect(name, got, wanted, ticks=0):
     seen = re.fullmatch(r"(.*) after (\d+) ticks", got)
     if not seen or seen[1] != wanted or int(seen[2]) < ticks:
@@ -185,3 +223,21 @@ expect("https key update flood", flooded(40), "the server sent too many records 
 silent = socket.create_server(("127.0.0.1", 0))
 quiet = silent.getsockname()[1]
 expect("https silent", fetched(f"https://localhost:{quiet}/", "ca.pem", "0-65535", "300"), "timed out", 20)
+expect("http under a raised limit", fetched(f"http://127.0.0.1:{plain}/ota.bin", "ca.pem", most="200000"), summary(200, 0, last))
+expect("http a length over the limit", fetched(f"http://127.0.0.1:{plain}/ota.bin", "ca.pem", most="199999"), "the body is larger than the limit")
+expect("http endless over the limit", fetched(f"http://127.0.0.1:{plain}/endless", "ca.pem", patience="10000", most="65536"), "the body is larger than the limit")
+expect("https endless over the limit", fetched(f"https://localhost:{secure}/endless", "ca.pem", patience="10000", most="65536"), "the body is larger than the limit")
+expect("http POST", fetched(f"http://127.0.0.1:{plain}/form", "ca.pem", method="POST", body="name=value"), echoed("POST", "name=value"))
+expect("https POST", fetched(f"https://localhost:{secure}/form", "ca.pem", method="POST", body="x" * 70000), echoed("POST", "x" * 70000))
+expect("https empty PUT", fetched(f"https://localhost:{secure}/form", "ca.pem", method="PUT"), echoed("PUT", ""))
+expect("https HEAD", fetched(f"https://localhost:{secure}/ota.bin", "ca.pem", method="HEAD"), "200 none 0 bytes crc 0")
+expect("CONNECT", fetched(f"http://127.0.0.1:{plain}/", "ca.pem", method="CONNECT"), "CONNECT asks for a tunnel, which fetch does not open")
+expect("a method with a space", fetched(f"http://127.0.0.1:{plain}/", "ca.pem", method="GET /x"), "the first line is not a request line or a status line")
+expect("a header holding CR LF", fetched(f"http://127.0.0.1:{plain}/", "ca.pem", "0-1\r\nX-Injected: 1"), "a header line is not `name: value`")
+by_address = serving(True, "ip")
+expect("https to an IP address", fetched(f"https://127.0.0.1:{by_address}/ota.bin", "ca.pem", "0-65535"), summary(206, 0, 65535))
+expect("https to a name the IP-only leaf lacks", fetched(f"https://localhost:{by_address}/ota.bin", "ca.pem", "0-65535"), "the certificate is not for this host name")
+expect("https to an IP address the DNS leaf lacks", fetched(f"https://127.0.0.1:{secure}/ota.bin", "ca.pem", "0-65535"), "the certificate is not for this host name")
+expect("https body cut without close_notify", fetched(f"https://localhost:{secure}/cut", "ca.pem"), "the server closed the connection after the handshake without close_notify")
+expect("https chunked over the limit", fetched(f"https://localhost:{secure}/chunked", "ca.pem", most="1000"), "the body is larger than the limit")
+expect("http head over the limit", fetched(f"http://127.0.0.1:{plain}/ota.bin", "ca.pem", head_most="20"), "the head is larger than the limit")

@@ -1,0 +1,150 @@
+use std::math::big::limbs::less;
+use std::math::big::limbs::read_big_endian;
+use std::math::big::residue::double_in;
+use std::math::big::residue::modular_add_in;
+use std::math::big::residue::modular_sub_in;
+use std::math::big::residue::montgomery_into;
+use std::math::big::residue::reduce_in;
+
+/// An odd modulus of at most `N` 32-bit limbs held on the stack, with numbers below it as `array(u64, N)` in Montgomery form.
+ideal fn Montgomery(N: Integer) -> type {
+	struct {
+		limbs: array(u64, N);
+		count: usize;
+		square: array(u64, N);
+	} where {
+		fact sized = 1 <= self.count && self.count <= N;
+	} impl {
+		/// The odd big-endian `bytes` as a modulus, or `None` when they are even, zero or longer than `N` limbs.
+		fn new(bytes: str) -> Option(Self) {
+			let skipped: usize = 0;
+			fact inside = skipped <= bytes.len;
+			while skipped < bytes.len && bytes.data[skipped] == 0 {
+				skipped += 1;
+			}
+			let digits = bytes.after(skipped);
+			if digits.len == 0 || digits.len > 4 * N || digits.data[digits.len - 1] & 1 == 0 {
+				return Option(Self)::None();
+			}
+			let count = (digits.len + 3) / 4;
+			if count < 1 || count > N {
+				return Option(Self)::None();
+			}
+			let limbs = Self::number(digits);
+			let square: array(u64, N) = [0; N];
+			square[0] = 1;
+			for step in 0..64 * count {
+				double_in(&mut square[0..count], &limbs[0..count], count);
+			}
+			Option(Self)::Some(Self { limbs: limbs, count: count, square: square })
+		}
+
+		/// The number in `bytes`, big-endian, as `N` limbs, dropping what does not fit.
+		fn number(bytes: str) -> array(u64, N) {
+			let limbs: array(u64, N) = [0; N];
+			read_big_endian(&mut limbs[0..N], N, bytes);
+			limbs
+		}
+
+		/// `value` with `top` above it, less the modulus once if that leaves no borrow.
+		method& lowered(value: array(u64, N), top: u64) -> array(u64, N) {
+			reduce_in(&mut value[0..self.count], top, &self.limbs[0..self.count], self.count);
+			value
+		}
+
+		/// Whether `value` is smaller than the modulus.
+		method& below(value: &array(u64, N)) -> bool {
+			less(&value[0..self.count], &self.limbs[0..self.count], self.count)
+		}
+
+		/// The Montgomery product of `a` and `b`.
+		method& mul(a: &array(u64, N), b: &array(u64, N)) -> array(u64, N) {
+			let product: array(u64, N) = [0; N];
+			montgomery_into(
+				&mut product[0..self.count],
+				&a[0..self.count],
+				&b[0..self.count],
+				&self.limbs[0..self.count],
+				self.count,
+			);
+			product
+		}
+
+		/// `base` to the `exponent`, out of Montgomery form, for a `base` that is not in it.
+		method& power(base: &array(u64, N), exponent: u64) -> array(u64, N) {
+			if exponent == 0 {
+				return self.out(&self.one());
+			}
+			let start = self.mul(base, &self.square);
+			let result = start;
+			let bits = 64 - exponent.leading_zeros().into_usize();
+			for step in 1..bits {
+				let at = bits - 1 - step;
+				result = self.mul(&result, &result);
+				if (exponent >> at.into_u64()) & 1 == 1 {
+					result = self.mul(&result, &start);
+				}
+			}
+			self.out(&result)
+		}
+
+		/// `a + b` below the modulus.
+		method& add(a: &array(u64, N), b: &array(u64, N)) -> array(u64, N) {
+			let sum = *a;
+			modular_add_in(
+				&mut sum[0..self.count],
+				&b[0..self.count],
+				&self.limbs[0..self.count],
+				self.count,
+			);
+			sum
+		}
+
+		/// `a - b` below the modulus.
+		method& sub(a: &array(u64, N), b: &array(u64, N)) -> array(u64, N) {
+			let difference = *a;
+			modular_sub_in(
+				&mut difference[0..self.count],
+				&b[0..self.count],
+				&self.limbs[0..self.count],
+				self.count,
+			);
+			difference
+		}
+
+		/// `value` in Montgomery form.
+		method& into(value: &array(u64, N)) -> array(u64, N) {
+			self.mul(value, &self.square)
+		}
+
+		/// `value` out of Montgomery form.
+		method& out(value: &array(u64, N)) -> array(u64, N) {
+			let one: array(u64, N) = [0; N];
+			one[0] = 1;
+			self.mul(value, &one)
+		}
+
+		/// One in Montgomery form.
+		method& one() -> array(u64, N) {
+			let one: array(u64, N) = [0; N];
+			one[0] = 1;
+			self.into(&one)
+		}
+
+		/// The inverse of `value` in Montgomery form, by Fermat, for a prime modulus.
+		method& inverse_of(value: &array(u64, N)) -> array(u64, N) {
+			let exponent = self.limbs;
+			exponent[0] -= 2;
+			let result = self.one();
+			for step in 0..32 * self.count {
+				let at = 32 * self.count - 1 - step;
+				result = self.mul(&result, &result);
+				let limb = at / 32;
+				if limb < N && (exponent[limb] >> (at % 32).into_u64()) & 1 == 1 {
+					result = self.mul(&result, value);
+				}
+			}
+			result
+		}
+	}
+}
