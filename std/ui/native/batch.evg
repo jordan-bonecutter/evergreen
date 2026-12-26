@@ -6,7 +6,7 @@ use std::ui::native::display_list::DisplayList;
 use std::ui::native::draw::Draw;
 use std::ui::native::drawn_icon::DrawnIcon;
 use std::ui::native::drawn_picture::DrawnPicture;
-use std::ui::native::drawn_stroke::DrawnStroke;
+use std::ui::native::drawn_path::DrawnPath;
 use std::ui::native::faces::Faces;
 use std::ui::native::glyphs::Glyphs;
 use std::ui::native::lookup::Lookup;
@@ -119,7 +119,7 @@ impl Batch {
 		if self.fill(list, faces, glyphs, area, inked, scale) {
 			return true;
 		}
-		if glyphs.evict_strokes()
+		if glyphs.evict_paths()
 			&& self.prime(list, faces, glyphs)
 			&& self.fill(list, faces, glyphs, area, inked, scale)
 		{
@@ -208,8 +208,8 @@ impl Batch {
 				Icon(drawn) => {
 					fitted = self.icon(drawn, glyphs) && fitted;
 				}
-				Stroke(drawn) => {
-					fitted = self.stroke(drawn, list, glyphs) && fitted;
+				Path(drawn) => {
+					fitted = self.path(drawn, list, glyphs) && fitted;
 				}
 				Picture(drawn) => {
 					self.picture(Texture::Picture(drawn.index), drawn);
@@ -382,12 +382,12 @@ impl Batch {
 		}
 	}
 
-	mut method& stroke(drawn: DrawnStroke, list: &DisplayList, glyphs: &mut Glyphs) -> bool {
+	mut method& path(drawn: DrawnPath, list: &DisplayList, glyphs: &mut Glyphs) -> bool {
 		let corners = Corners::of(drawn.paint);
 		if corners is None {
 			return true;
 		}
-		match glyphs.find_stroke(&list.points, &drawn, self.scale, self.most) {
+		match glyphs.find_path(&list.segments, &drawn, self.scale, self.most) {
 			Blank => { true }
 			Full => { false }
 			Drawn(tile) => {
