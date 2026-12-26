@@ -11,6 +11,7 @@ use std::jni::env::Env;
 use std::jni::local::Local;
 use std::jni::vm::Vm;
 use std::fs::read_more;
+use std::slice::Slice;
 use std::image::image::Image;
 use std::time::duration::Milliseconds;
 use std::time::duration::Nanoseconds;
@@ -29,6 +30,8 @@ use std::ui::edges::Edges;
 use std::ui::event::Event;
 use std::ui::face::Face;
 use std::ui::fit::Fit;
+use std::ui::frame::Frame;
+use std::ui::frames::Frames;
 use std::ui::hex::hex;
 use std::ui::line::Line;
 use std::ui::live::Live;
@@ -41,6 +44,7 @@ use std::ui::paint::Paint;
 use std::ui::phase::Phase;
 use std::ui::picture::Picture;
 use std::ui::place::Place;
+use std::ui::uyvy::Uyvy;
 
 const REMOTE: isize = 0;
 const BODY = Face { family: "Inter", weight: 400 };
@@ -68,6 +72,7 @@ type Running = struct {
 	lives: Option<Lives>;
 	screen: Option<Live>;
 	reused: Option<Live>;
+	feed: Option<Frames>;
 	probes: usize;
 	counted: Option<usize>;
 };
@@ -168,6 +173,38 @@ fn polled(lives: &mut Lives, live: Live) -> String {
 	line
 }
 
+fn stripes() -> Vec<u8> {
+	let rows: array(u8, 24) = [
+		128, 16, 128, 235, 90, 81, 240, 81, 255, 255, 255, 255,
+		54, 145, 34, 145, 240, 41, 110, 41, 0, 255, 0, 255,
+	];
+	let bytes = Vec<u8>::new();
+	for at in 0..24 {
+		bytes.push(rows[at]);
+	}
+	bytes
+}
+
+fn fed(lives: &mut Lives, feed: Frames, mirrored: bool) -> bool {
+	let bytes = stripes();
+	if bytes.len == 0 {
+		return false;
+	}
+	lives.show(
+		feed,
+		Frame::Uyvy(Uyvy {
+			pixels: Slice<u8> {
+				data: &bytes.data[0..bytes.len] as &const array_head(u8),
+				len: bytes.len,
+			},
+			width: 4,
+			height: 2,
+			stride: 12,
+			mirrored: mirrored,
+		}),
+	)
+}
+
 fn shown(value: f32) -> String {
 	"{value}"
 }
@@ -184,6 +221,11 @@ impl Running {
 			if self.screen is Some {
 				print(asked(lives, *self.screen.get(), REGION, 4, 2));
 			}
+			let feed = lives.frames();
+			self.feed = Option<Frames>::Some(feed);
+			print(
+				"frames {feed.index} of generation {feed.generation}, shown {fed(lives, feed, false)}\n"
+			);
 		} else if tab != 5 && self.screen is Some && self.reused is None {
 			let dropped = *self.screen.get();
 			lives.drop_live(dropped);
@@ -194,6 +236,11 @@ impl Running {
 			);
 			if self.reused is Some {
 				print("off the page: {asked(lives, *self.reused.get(), REGION, 4, 2)}");
+			}
+			if self.feed is Some {
+				let feed = *self.feed.get();
+				lives.drop_frames(feed);
+				print("frames dropped; shown by the dead handle {fed(lives, feed, false)}\n");
 			}
 		}
 	}
@@ -215,6 +262,11 @@ impl Running {
 		print(asked(lives, live, Rect { x: -1.0, y: 8.0, width: 32.0, height: 16.0 }, 4, 2));
 		print(asked(lives, live, Rect { x: 48.0, y: 8.0, width: 32.0, height: 16.0 }, 4, 2));
 		let (width, height): (usize, usize) = if self.probes % 2 == 0 { (4, 2) } else { (2, 4) };
+		if self.feed is Some {
+			print(
+				"frames shown mirrored {self.probes % 2 == 0}: {fed(lives, *self.feed.get(), self.probes % 2 == 0)}\n"
+			);
+		}
 		print(asked(lives, live, REGION, width, height));
 		self.probes += 1;
 	}
@@ -316,13 +368,18 @@ impl App<Shown> for Running {
 			.height(32.0)
 			.on_touch(Shown::Touched())
 			.on_click(Shown::Clicked());
+		let feed = if self.feed is Some {
+			Node<Shown>::frames(*self.feed.get(), Fit::Fill()).width(16.0).height(8.0)
+		} else {
+			Node<Shown>::empty()
+		};
 		let beside = Node<Shown>::empty()
 			.background(Paint::Solid(Colour::WHITE))
 			.width(32.0)
 			.height(32.0);
 		let screen = Node<Shown>::row(
 			Line::start(0.0),
-			Vec<Node<Shown>>::new().with(live).with(beside),
+			Vec<Node<Shown>>::new().with(live).with(feed).with(beside),
 		)
 			.fade(Edges::all(8.0))
 			.margin(Edges { top: 100.0, right: 0.0, bottom: 0.0, left: 100.0 });

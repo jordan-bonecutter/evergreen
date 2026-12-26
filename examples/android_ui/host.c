@@ -1079,6 +1079,7 @@ int main(int argc, char **argv) {
 	frame();
 	say("-- tap Lights: a live picture of 64 by 32 on an external texture and a box beside it under one fade, drawn by the masked external and masked plain programs, each sent the fade once a frame\n");
 	say("-- and a sample of it asked before its first frame, read after that frame's draw by the plain external program into a pooled 4 by 2 target\n");
+	say("-- and between them a 4 by 2 UYVY frame in a stride of 12 on a 3 by 2 RGBA texture, drawn by the masked frames program\n");
 	tap(DOWN, 430, 763);
 	tap(UP, 430, 763);
 	listener(0, 1, listener_data);
@@ -1111,7 +1112,7 @@ int main(int argc, char **argv) {
 	tap(DOWN, 110, 150);
 	tap(UP, 110, 150);
 	listener(0, 1, listener_data);
-	say("-- tap Maps: the live picture is dropped and its slot made again; the old handle draws nothing\n");
+	say("-- tap Maps: the live picture is dropped and its slot made again; the old handle draws nothing, and the frames are dropped, refused by their dead handle and drawn no more\n");
 	tap(DOWN, 50, 763);
 	tap(UP, 50, 763);
 	listener(0, 1, listener_data);

@@ -1,0 +1,173 @@
+use std::mem::initialize;
+use std::slice::Slice;
+use std::ui::frame::Frame;
+use std::ui::frames::Frames;
+use std::ui::framing::Framing;
+use std::ui::image::MOST_SIDE;
+use std::ui::shot::Shot;
+use std::ui::uyvy::Uyvy;
+
+type Feed = struct {
+	generation: usize;
+	open: bool;
+	shots: Vec<Shot>;
+	newest: usize;
+};
+
+type Feeds = struct {
+	feeds: Vec<Feed>;
+};
+
+fn empty() -> Shot {
+	Shot { pixels: Vec<u8>::new(), width: 0, height: 0, stride: 0, mirrored: false, serial: 0 }
+}
+
+fn bytes(frame: &Uyvy) -> Option<usize>
+	ensures result is Some => (result as Some) <= frame.pixels.len
+{
+	let count = frame.stride.checked_mul(frame.height);
+	if count is None
+		|| frame.width == 0
+		|| frame.height == 0
+		|| frame.width > MOST_SIDE
+		|| frame.height > MOST_SIDE
+		|| frame.stride % 4 != 0
+		|| frame.stride > 4 * MOST_SIDE
+		|| frame.width * 2 > frame.stride
+		|| count.unwrap() > frame.pixels.len
+	{
+		return Option<usize>::None();
+	}
+	count
+}
+
+fn holds(feed: &Feed, frames: Frames) -> bool {
+	feed.open && feed.generation == frames.generation
+}
+
+fn copied(into: &mut Vec<u8>, from: Slice<u8>) {
+	let count = from.len;
+	into.clear();
+	if count == 0 {
+		return;
+	}
+	into.reserve(count);
+	update into.initialized_up_to_length with {} by {
+		initialize(&mut into.data[into.len..into.len + count], from.data, count);
+		into.len += count;
+	}
+}
+
+impl Feeds {
+	fn new() -> Self {
+		Self { feeds: Vec<Feed>::new() }
+	}
+
+	mut method& open() -> Frames {
+		for at in 0..self.feeds.len {
+			if !self.feeds[at].open {
+				self.feeds[at].open = true;
+				return Frames { index: at, generation: self.feeds[at].generation };
+			}
+		}
+		self.feeds.push(Feed {
+			generation: 0,
+			open: true,
+			shots: Vec<Shot>::new().with(empty()).with(empty()),
+			newest: 0,
+		});
+		Frames { index: self.feeds.len - 1, generation: 0 }
+	}
+
+	method& feed(frames: Frames) -> Option<&Feed> {
+		let found = self.feeds.try_index(frames.index);
+		if found is None || !holds(found.unwrap(), frames) {
+			return Option<&Feed>::None();
+		}
+		found
+	}
+
+	mut method& opened(frames: Frames) -> Option<&mut Feed> {
+		let found = self.feeds.try_index(frames.index);
+		if found is None || !holds(found.unwrap(), frames) {
+			return Option<&mut Feed>::None();
+		}
+		found
+	}
+
+	mut method& show(frames: Frames, frame: Frame) -> bool {
+		if !(frame is Uyvy) {
+			return false;
+		}
+		let given = frame as Uyvy;
+		let count = bytes(&given);
+		let found = self.opened(frames);
+		if count is None || found is None {
+			return false;
+		}
+		let feed = found.unwrap();
+		let last = feed.shots.try_index(feed.newest);
+		if last is None {
+			return false;
+		}
+		let serial = last.unwrap().serial + 1;
+		let back: usize = if feed.newest == 0 { 1 } else { 0 };
+		let slot = feed.shots.try_index(back);
+		if slot is None {
+			return false;
+		}
+		let shot = slot.unwrap();
+		let wanted = count.unwrap();
+		copied(
+			&mut shot.pixels,
+			Slice<u8> { data: &given.pixels.data[0..wanted] as &const array_head(u8), len: wanted },
+		);
+		shot.width = given.width;
+		shot.height = given.height;
+		shot.stride = given.stride;
+		shot.mirrored = given.mirrored;
+		shot.serial = serial;
+		feed.newest = back;
+		true
+	}
+
+	method& newest(frames: Frames) -> Option<&Shot> {
+		let feed = self.feed(frames);
+		if feed is None {
+			return Option<&Shot>::None();
+		}
+		let shot = feed.unwrap().shots.try_index(feed.unwrap().newest);
+		if shot is None || shot.unwrap().serial == 0 {
+			return Option<&Shot>::None();
+		}
+		shot
+	}
+
+	mut method& close(frames: Frames) {
+		let found = self.opened(frames);
+		if found is None {
+			return;
+		}
+		let feed = found.unwrap();
+		feed.open = false;
+		feed.generation += 1;
+		feed.newest = 0;
+		feed.shots = Vec<Shot>::new().with(empty()).with(empty());
+	}
+
+	method& sizes() -> Vec<Framing> {
+		let sizes = Vec<Framing>::new();
+		for at in 0..self.feeds.len {
+			let frames = Frames { index: at, generation: self.feeds[at].generation };
+			let shot = self.newest(frames);
+			if shot is Some {
+				sizes.push(Framing {
+					frames: frames,
+					width: shot.unwrap().width,
+					height: shot.unwrap().height,
+				});
+			}
+		}
+		sizes
+	}
+}
