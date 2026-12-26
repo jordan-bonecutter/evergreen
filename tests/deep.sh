@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# inputs:
 set -u
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 compiler=${EVG:-build/stage2}

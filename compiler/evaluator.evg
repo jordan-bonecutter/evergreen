@@ -15,6 +15,7 @@ use field::Field;
 use flow;
 use folds::computed;
 use head::Head;
+use inputs::consumed;
 use marks::Marks;
 use notes::Notes;
 use fn_info::FnInfo;
@@ -384,7 +385,7 @@ impl Evaluator {
 		self.packages.numbers.insert(home, package);
 		let files = self.package_files(home);
 		for i in 0..files.len {
-			if !defines_main(self.text_of(files[i], at)) {
+			if !defines_main(self.unnoted_text_of(files[i], at)) {
 				let scope = self.unused(files[i], at);
 				if !self.roots.library && self.roots.owns(files[i]) && !self.own.contains(&scope) {
 					self.used(scope);
@@ -404,6 +405,7 @@ impl Evaluator {
 		while more {
 			let listed = if directory.len == 0 { "." } else { directory };
 			let found = Vec(str)::new();
+			consumed("folder", listed);
 			evergreen_files_in(listed, &mut found);
 			found.sort();
 			for i in 0..found.len {
@@ -637,6 +639,13 @@ impl Evaluator {
 	}
 
 	method& text_of(path: str, at: usize) -> str {
+		if !self.unsaved.contains(&path) {
+			consumed("file", path);
+		}
+		self.unnoted_text_of(path, at)
+	}
+
+	method& unnoted_text_of(path: str, at: usize) -> str {
 		let unsaved = self.unsaved.get(&path);
 		if unsaved.is_some() {
 			return *unsaved.unwrap();
@@ -1353,6 +1362,8 @@ impl Evaluator {
 	mut method& enter(directory: str, name: str, at: usize) -> Option(Value) {
 		let inner = join(directory, name);
 		let file = "{inner}.evg".leak().as_str();
+		consumed("probe", file);
+		consumed("probe", inner);
 		if self.modules.contains(&file) || self.unsaved.contains(&file) || is_file(file) {
 			return Option(Value)::Some(Value::module(self.load(file, at)));
 		}

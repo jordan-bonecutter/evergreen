@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# inputs: tracked:*.evg tests/fmt/** build/fmt-check
 set -eu
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 compiler=$1

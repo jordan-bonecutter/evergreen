@@ -1,38 +1,51 @@
 #!/usr/bin/env bash
 set -u
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
+source tests/cache.sh
 compiler=${EVG:-build/stage1}
 out=build/tests
 mkdir -p "$out"
 failed=0
+program() {
+	if ! "$1" "tests/$2.evg" --check -o "$out/$2"; then
+		echo "FAIL $2: does not compile"
+		return 1
+	fi
+	if ! "$out/$2" | cmp -s - "tests/$2.out"; then
+		echo "FAIL $2: wrong output"
+		return 1
+	fi
+}
+checked() {
+	if ! "$1" "tests/check/$2.evg" --check -o "$out/check_$2" || ! "$out/check_$2" | cmp -s - "tests/check/$2.out"; then
+		echo "FAIL check/$2"
+		return 1
+	fi
+}
+refused() {
+	if ! "$1" "tests/reject/$2.evg" -o "$out/$2" 2>&1 | cmp -s - "tests/reject/$2.err"; then
+		echo "FAIL reject/$2: wrong error"
+		return 1
+	fi
+}
+prover() {
+	if ! "$1" compiler/prover_test.evg -o "$out/prover" || ! "$out/prover" > /dev/null; then
+		echo "FAIL prover"
+		return 1
+	fi
+}
 for source in tests/*.evg; do
 	name=$(basename "$source" .evg)
-	if ! "$compiler" "$source" --check -o "$out/$name"; then
-		echo "FAIL $name: does not compile"
-		failed=1
-	elif ! "$out/$name" | cmp -s - "tests/$name.out"; then
-		echo "FAIL $name: wrong output"
-		failed=1
-	fi
+	cached "tests/$name" "file tests/$name.out" -- program "$compiler" "$name" || failed=1
 done
 for source in tests/check/*.evg; do
 	name=$(basename "$source" .evg)
-	if ! "$compiler" "$source" --check -o "$out/check_$name" || ! "$out/check_$name" | cmp -s - "tests/check/$name.out"; then
-		echo "FAIL check/$name"
-		failed=1
-	fi
+	cached "tests/check/$name" "file tests/check/$name.out" -- checked "$compiler" "$name" || failed=1
 done
 for source in tests/reject/*.evg; do
 	name=$(basename "$source" .evg)
-	if "$compiler" "$source" -o "$out/$name" 2>&1 | cmp -s - "tests/reject/$name.err"; then
-		continue
-	fi
-	echo "FAIL reject/$name: wrong error"
-	failed=1
+	cached "tests/reject/$name" "file tests/reject/$name.err" -- refused "$compiler" "$name" || failed=1
 done
-if ! "$compiler" compiler/prover_test.evg -o "$out/prover" || ! "$out/prover" > /dev/null; then
-	echo "FAIL prover"
-	failed=1
-fi
+cached tests/prover -- prover "$compiler" || failed=1
 [ "$failed" = 0 ] && echo "all tests pass"
 exit "$failed"

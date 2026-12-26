@@ -15,6 +15,29 @@ is the first checked build. `./verify.sh` builds all three stages, requires
 `stage2` and `stage3` to be the same bytes, and runs `tests/`, the Advent of
 Code days and the wasm32 tests.
 
+`./verify.sh` skips a test step that passed before with nothing it consumed
+changed, as Go's test cache does; `./verify.sh --all` runs every step. The
+seed, the stages and the fixed point, the language server and `fmt-check` are
+built every time. A step is one test on one machine, one reject, one proof
+test, one library target, one Advent of Code day, the editor tests, or one
+check script. Its key is the compiler (`build/stage2` hashed without its
+stamp, so a commit alone changes nothing), the step's command and the shell
+functions around it, `EVG_WINDOWS`, `EVG_ONLINE` and `EVG_AUDIO`, and what
+the step consumed: every compile appends to the file `EVG_INPUTS` names the
+files whose text it read, the folders whose `.evg` files it listed, and the
+paths it looked for (`compiler/inputs.evg`), and the step adds what it
+declares, a test its `.out` or `.err` and a check script the globs, tools
+and variables on its `# inputs:` line. A folder counts as the names of its
+`.evg` files with no line starting `fn main(`, which must agree with
+`packages.evg`'s `defines_main`. Only passes are remembered, in `tests/`
+under the proof cache's root (`EVG_CACHE`, `XDG_CACHE_HOME/evg` or
+`~/.cache/evg`), written by rename and shared by worktrees. A check script
+with no `# inputs:` line always runs: `audio`, `wayland`, `x11`, `os`,
+`tls`, `android_jni` and `ml_dsa` depend on the machine, the network or
+fresh random input. Not seen: a file a program reads as it runs that no
+compile read and no `# inputs:` line names, and any tool a script does not
+name. The last line before `VERIFIED` counts the steps run and skipped.
+
 ## The pipeline
 
 `compiler/main.evg` is the whole driver.

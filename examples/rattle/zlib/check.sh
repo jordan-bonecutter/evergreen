@@ -1,4 +1,5 @@
 #!/bin/bash
+# inputs: examples/rattle/zlib/** compiler/*.evg tool:python3
 set -euo pipefail
 
 if [ $# -ne 1 ]; then

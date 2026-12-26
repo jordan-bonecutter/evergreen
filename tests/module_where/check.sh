@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# inputs: tests/module_where/**
 set -eu
 set -o pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
