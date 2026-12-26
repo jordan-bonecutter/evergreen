@@ -4,7 +4,7 @@ use std::ui::on::On;
 use std::ui::phase::Phase;
 use std::ui::touch::Touch;
 
-type Target<M: Copy> = struct {
+type Target<M: Clone> = struct {
 	on: On;
 	message: M;
 	node: usize;
@@ -15,19 +15,34 @@ type Target<M: Copy> = struct {
 };
 
 impl<M> Target<M> {
+	/// The message and the event `kind`, for a target that tells nothing more: its message moves out.
 	method told(kind: str, drag: Option<Drag>) -> (M, Event) {
-		(self.message, Event::of(self.node, kind, drag))
+		let event = Event::of(self.node, kind, drag);
+		(self.message, event)
 	}
 
-	method local(x: f32, y: f32) -> (f32, f32) {
+	/// The same for a target that tells again: the message is cloned.
+	method& retold(kind: str, drag: Option<Drag>) -> (M, Event) {
+		(self.message.clone(), Event::of(self.node, kind, drag))
+	}
+
+	method& local(x: f32, y: f32) -> (f32, f32) {
 		((x - self.left) / self.scale_x, (y - self.top) / self.scale_y)
 	}
 
-	method touched(pointer: usize, phase: Phase, x: f32, y: f32) -> (M, Event) {
+	method& touch(pointer: usize, phase: Phase, x: f32, y: f32) -> Event {
 		let (across, down) = self.local(x, y);
-		(
-			self.message,
-			Event::touched(self.node, Touch { pointer: pointer, phase: phase, x: across, y: down }),
-		)
+		Event::touched(self.node, Touch { pointer: pointer, phase: phase, x: across, y: down })
+	}
+
+	/// The message and a touch event, for the last event of a touch: the message moves out.
+	method touched(pointer: usize, phase: Phase, x: f32, y: f32) -> (M, Event) {
+		let event = self.touch(pointer, phase, x, y);
+		(self.message, event)
+	}
+
+	/// The same for a touch that goes on: the message is cloned.
+	method& retouched(pointer: usize, phase: Phase, x: f32, y: f32) -> (M, Event) {
+		(self.message.clone(), self.touch(pointer, phase, x, y))
 	}
 }

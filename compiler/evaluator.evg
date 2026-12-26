@@ -2282,6 +2282,9 @@ impl Evaluator {
 		if !self.types.all.try_index(ty).unwrap().abstract && self.automatic(wanted) {
 			return !self.moves(ty) && !writes(self, ty);
 		}
+		if self.cloning(wanted) && self.implements(ty, self.copying().unwrap()) {
+			return true;
+		}
 		let function = self.named.get(&ty);
 		if function.is_some() {
 			return self.calls(ty, *function.unwrap(), wanted);
@@ -2411,6 +2414,14 @@ impl Evaluator {
 		}
 	}
 
+	mut method& cloning(wanted: usize) -> bool {
+		let found = self.member(self.prelude_scope(0), "Clone", 0);
+		self.copying().is_some()
+			&& found.is_some()
+			&& found.unwrap().kind == Value::TYPE
+			&& found.unwrap().id() == wanted
+	}
+
 	mut method& automatic(wanted: usize) -> bool {
 		let copy = self.copying();
 		copy.is_some() && copy.unwrap() == wanted
@@ -2504,9 +2515,16 @@ impl Evaluator {
 				&& self.types.all.try_index(value.id()).unwrap().scope != 0
 				&& self.named.get(&value.id()).is_some()
 				&& !self.lends(*self.named.get(&value.id()).unwrap());
+			let why = if once {
+				"; its body moves a local out of the closure, so it is called once".into_string()
+			} else if self.cloning(wanted) {
+				"; every `Copy` type is, and `impl Clone for {self.shown(value)}` gives another its `clone`"
+			} else {
+				String::new()
+			};
 			self.error(
 				at,
-				"`{self.shown(value)}` does not implement `{self.types.show(wanted)}`{if once { "; its body moves a local out of the closure, so it is called once" } else { "" }}",
+				"`{self.shown(value)}` does not implement `{self.types.show(wanted)}`{why}",
 			);
 		} else if self.types.all.try_index(value.id()).unwrap().subs != 0 {
 			self.choose(scope, value.id(), wanted);

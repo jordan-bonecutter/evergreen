@@ -33,6 +33,7 @@ use std::ui::painted::Painted;
 use std::ui::picture::Picture;
 use std::ui::pictured::Pictured;
 use std::ui::place::Place;
+use std::ui::reversed::reversed;
 use std::ui::shift::Shift;
 use std::ui::stacked::Stacked;
 use std::ui::streamed::Streamed;
@@ -44,7 +45,7 @@ use std::ui::wrapped::Wrapped;
 const LONGEST: i64 = 0x7FFFFFFF;
 
 /// One element of a `std::ui` tree: a container, a leaf, or an element around another node, with the handlers that send messages of type `M`.
-type Node<M: Copy> = struct {
+type Node<M: Clone> = struct {
 	body: Body<M>;
 	handlers: Option<Box<Handlers<M>>>;
 	kinds: u16;
@@ -344,7 +345,7 @@ impl<M> Node<M> {
 	}
 
 	/// The same tree with each message passed through `with`, so a part with messages of its own fits in a page of another.
-	method map<N: Copy, F: Call<M, N>>(with: F) -> Node<N> {
+	method map<N: Clone, F: Call<M, N>>(with: F) -> Node<N> {
 		mapped<M, N, F>(self, &mut with)
 	}
 
@@ -397,7 +398,7 @@ impl<M> Node<M> {
 					_ => 0,
 				};
 				if count > 0 {
-					into.push((count.min(LONGEST).into_usize(), handler.1));
+					into.push((count.min(LONGEST).into_usize(), handler.1.clone()));
 				}
 			}
 		}
@@ -421,7 +422,7 @@ impl<M> Node<M> {
 		if extra is Some {
 			for handler in extra.unwrap().handlers.iter() {
 				if handler.0 is Frame {
-					into.push(handler.1);
+					into.push(handler.1.clone());
 				}
 			}
 		}
@@ -438,19 +439,22 @@ impl<M> Node<M> {
 	}
 }
 
-fn moving<M: Copy>(node: &const Node<M>) -> bool {
+fn moving<M: Clone>(node: &const Node<M>) -> bool {
 	let children = node.children();
 	children is Some
 		&& children.unwrap().iter().any(fn(child: &Node<M>) -> bool { child.animates() })
 }
 
-fn mapped<M: Copy, N: Copy, F: Call<M, N>>(node: Node<M>, with: &mut F) -> Node<N> {
+fn mapped<M: Clone, N: Clone, F: Call<M, N>>(node: Node<M>, with: &mut F) -> Node<N> {
 	let handlers = Option<Box<Handlers<N>>>::None();
 	if node.handlers is Some {
-		let kept = (node.handlers as Some).unwrap();
-		let inner = Vec<(On, N)>::with_capacity(kept.handlers.len);
-		for handler in kept.handlers.iter() {
-			inner.push((handler.0, with.call(handler.1)));
+		let kept = reversed<(On, M)>((node.handlers as Some).unwrap().handlers);
+		let inner = Vec<(On, N)>::with_capacity(kept.len);
+		let handler = kept.pop();
+		while handler is Some {
+			let (on, message) = handler.unwrap();
+			inner.push((on, with.call(message)));
+			handler = kept.pop();
 		}
 		handlers = Option<Box<Handlers<N>>>::Some(
 			Box<Handlers<N>>::new(Handlers<N> { handlers: inner })
@@ -464,21 +468,21 @@ fn mapped<M: Copy, N: Copy, F: Call<M, N>>(node: Node<M>, with: &mut F) -> Node<
 	}
 }
 
-fn mapped_inside<M: Copy, N: Copy, F: Call<M, N>>(
+fn mapped_inside<M: Clone, N: Clone, F: Call<M, N>>(
 	inside: Box<Node<M>>,
 	with: &mut F,
 ) -> Box<Node<N>> {
 	Box<Node<N>>::new(mapped<M, N, F>(inside.unwrap(), with))
 }
 
-fn mapped_wrap<T, M: Copy, N: Copy, F: Call<M, N>>(
+fn mapped_wrap<T, M: Clone, N: Clone, F: Call<M, N>>(
 	wrapped: Wrapped<T, M>,
 	with: &mut F,
 ) -> Wrapped<T, N,> {
 	Wrapped<T, N> { by: wrapped.by, inside: mapped_inside<M, N, F>(wrapped.inside, with) }
 }
 
-fn mapped_all<M: Copy, N: Copy, F: Call<M, N>>(
+fn mapped_all<M: Clone, N: Clone, F: Call<M, N>>(
 	children: Vec<Node<M>>,
 	with: &mut F,
 ) -> Vec<Node<N>> {
@@ -488,14 +492,10 @@ fn mapped_all<M: Copy, N: Copy, F: Call<M, N>>(
 		mapped.push(mapped<M, N, F>(child.unwrap(), with));
 		child = children.pop();
 	}
-	let count = mapped.len;
-	for at in 0..count / 2 {
-		mapped.swap(at, count - 1 - at);
-	}
-	mapped
+	reversed<Node<N>>(mapped)
 }
 
-fn mapped_body<M: Copy, N: Copy, F: Call<M, N>>(body: Body<M>, with: &mut F) -> Body<N> {
+fn mapped_body<M: Clone, N: Clone, F: Call<M, N>>(body: Body<M>, with: &mut F) -> Body<N> {
 	match body {
 		Row(lined) => Body<N>::Row(Lined<N> {
 			line: lined.line,

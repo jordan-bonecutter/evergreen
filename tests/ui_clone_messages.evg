@@ -1,0 +1,128 @@
+use std::time::duration::Milliseconds;
+use std::time::instant::Instant;
+use std::ui::axis::Axis;
+use std::ui::event::Event;
+use std::ui::gesture::Gestures;
+use std::ui::line::Line;
+use std::ui::native::ticks::Ticks;
+use std::ui::node::Node;
+use std::ui::on::On;
+use std::ui::target::Target;
+
+type Probe = struct {
+	label: usize;
+};
+
+impl Probe {
+	method drop() {
+		print("  drop {self.label}\n");
+	}
+}
+
+impl Clone for Probe {
+	method& clone() -> Self {
+		print("  clone {self.label}\n");
+		Self { label: self.label }
+	}
+}
+
+type Wrapped = struct {
+	inner: Probe;
+};
+
+impl Clone for Wrapped {
+	method& clone() -> Self {
+		Self { inner: self.inner.clone() }
+	}
+}
+
+fn said(label: str, told: Option<(Probe, Event)>) {
+	if told is None {
+		print("{label}: nothing\n");
+		return;
+	}
+	let (message, event) = told.unwrap();
+	print("{label}: {message.label} {event.kind}\n");
+}
+
+fn target(on: On, label: usize, node: usize) -> Target<Probe> {
+	Target<Probe> {
+		on: on,
+		message: Probe { label: label },
+		node: node,
+		left: 0.0,
+		top: 0.0,
+		scale_x: 1.0,
+		scale_y: 1.0,
+	}
+}
+
+fn pressable() -> Vec<Target<Probe>> {
+	Vec<Target<Probe>>::new()
+		.with(target(On::Drag(Axis::Row()), 1, 1))
+		.with(target(On::Hold(Milliseconds { count: 500 }), 2, 1))
+		.with(target(On::Click(), 3, 2))
+}
+
+fn page() -> Node<Probe> {
+	Node<Probe>::row(
+		Line::start(0.0),
+		Vec<Node<Probe>>::new()
+			.with(Node<Probe>::empty().on_frame(Probe { label: 4 }).on_click(Probe { label: 5 }))
+			.with(Node<Probe>::empty().every(Milliseconds { count: 100 }, Probe { label: 6 })),
+	)
+}
+
+fn after(milliseconds: u64) -> Instant {
+	Instant { nanoseconds: milliseconds * 1000000 }
+}
+
+fn main() {
+	let start = after(0);
+	let gestures = Gestures<Probe>::new();
+
+	print("-- a click moves the clicked message out and drops the rest\n");
+	gestures.press(0, 10.0, 10.0, start, pressable());
+	said("lift", gestures.lift(0, 10.0, 10.0));
+
+	print("-- a drag clones for each event it goes on telling and moves the last one out\n");
+	gestures.press(0, 10.0, 10.0, start, pressable());
+	said("began", gestures.move(0, 30.0, 10.0));
+	gestures.move(0, 40.0, 10.0);
+	said("moved", gestures.frame());
+	said("ended", gestures.lift(0, 40.0, 10.0));
+
+	print("-- a swallowed press drops every message it held\n");
+	gestures.press(0, 10.0, 10.0, start, pressable());
+	gestures.another();
+	said("second lifts", gestures.lift(1, 10.0, 10.0));
+	said("slipped lift", gestures.lift(0, 90.0, 10.0));
+
+	print("-- a hold moves its message out\n");
+	gestures.press(0, 10.0, 10.0, start, pressable());
+	said("held", gestures.tick(after(600)));
+	said("lift", gestures.lift(0, 10.0, 10.0));
+
+	print("-- a touch clones while it goes on and moves out at its end\n");
+	let touching = pressable().with(target(On::Touch(), 7, 2));
+	said("down", gestures.down(0, 10.0, 10.0, start, touching));
+	said("move", gestures.move(0, 12.0, 10.0));
+	said("up", gestures.lift(0, 12.0, 10.0));
+
+	print("-- map moves every message through and clones none\n");
+	let mapped = page().map(fn(inner: Probe) -> Wrapped { Wrapped { inner: inner } });
+	print("mapped\n");
+
+	print("-- each frame clones each frame message once\n");
+	let frames = mapped.frame_messages();
+	print("frames {frames.len}\n");
+	let frames = mapped.frame_messages();
+
+	print("-- an every clones its message when timed and each time it rings\n");
+	let ticks = Ticks<Probe>::new();
+	ticks.timed(&page(), start);
+	let rung = ticks.rung(after(100));
+	print("rung {rung.len}\n");
+
+	print("-- the end drops what is left\n");
+}

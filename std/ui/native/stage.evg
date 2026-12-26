@@ -16,12 +16,13 @@ use std::ui::native::selection::Selection;
 use std::ui::native::selector::Selector;
 use std::ui::native::ticks::Ticks;
 use std::ui::node::Node;
+use std::ui::reversed::reversed;
 use std::ui::target::Target;
 
 const ATLAS = 512;
 const MOST = 4096;
 
-type Stage<M: Copy, A: App<M>> = struct {
+type Stage<M: Clone, A: App<M>> = struct {
 	app: A;
 	faces: Faces;
 	page: Node<M>;
@@ -41,7 +42,7 @@ type Stage<M: Copy, A: App<M>> = struct {
 	shown: Option<Selection>;
 };
 
-fn above<M: Copy>(area: usize, targets: &Vec<Target<M>>) -> bool {
+fn above<M: Clone>(area: usize, targets: &Vec<Target<M>>) -> bool {
 	targets.len == 0 || targets.try_index(targets.len - 1).unwrap().node <= area
 }
 
@@ -235,24 +236,27 @@ impl<M, A> Stage<M, A> {
 
 	mut method& tick(now: Instant) -> bool {
 		let frames = self.page.frame_messages();
-		let event = Event::frame(now);
-		for message in frames.iter() {
-			self.app.update(*message, &event);
-		}
 		let ticked = frames.len > 0;
+		self.updates(frames, Event::frame(now));
 		self.changed = self.changed || ticked;
 		ticked
 	}
 
 	mut method& timed(now: Instant) -> bool {
 		let told = self.ticks.rung(now);
-		let event = Event::of(0, "tick", Option<Drag>::None());
-		for message in told.iter() {
-			self.app.update(*message, &event);
-		}
 		let rang = told.len > 0;
+		self.updates(told, Event::of(0, "tick", Option<Drag>::None()));
 		self.changed = self.changed || rang;
 		rang
+	}
+
+	mut method& updates(messages: Vec<M>, event: Event) {
+		let rest = reversed<M>(messages);
+		let message = rest.pop();
+		while message is Some {
+			self.app.update(message.unwrap(), &event);
+			message = rest.pop();
+		}
 	}
 
 	method& wake() -> Option<Instant> {

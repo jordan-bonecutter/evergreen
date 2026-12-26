@@ -49,7 +49,7 @@ fn main() {
 The program is a model, a message type, and two functions:
 
 ```evg
-trait App<M: Copy> {
+trait App<M: Clone> {
     mut method& update(message: M, event: &Event);
     method& view() -> Node<M>;
     method& scale(platform: f32) -> f32 { platform }
@@ -75,8 +75,20 @@ Why this and not the others, with the language as it is today:
 
 **Handlers are messages, not closures**, for the same reason signals are out:
 a `Node<M>` holds handlers of many nodes in one tree, so they must share one
-type, and a closure's type is its own. A message is also `Copy`, comparable
+type, and a closure's type is its own. A message is also `Clone`, comparable
 and printable, which a closure is not.
+
+**Messages are `Clone`.** A `Copy` type is `Clone` already, its `clone` a copy
+of its bytes, so a plain message needs nothing. One that owns something says
+`impl Clone for Message`. The runtime calls `clone` where a message stays and
+is told again, and moves it where it is told for the last time: each delivery
+of a drag or touch that goes on, of a frame or an `every` message, and each
+handler under a press when it starts are one clone; a click, a hold, the end
+of a drag or touch, `map` and a `work()` result move. Pressed, ticking and
+dropped pages drop the messages they held. An expensive clone is the author's
+choice; use `Rc` for big data: `examples/ui/downloaded` downloads a body into
+an `Rc(String)`, and each of the page's handlers holding it costs a count, not
+a copy.
 
 What the language makes awkward is in Gaps below.
 
@@ -349,7 +361,8 @@ deadline is a timer on node 0.
 
 **Parts.** A part of a page is a function that gives a `Node`. One that has no
 messages of its own is generic over them: the dashboard's
-`round<M: Copy>(label, message: M) -> Node<M>` is a round button in any page.
+`round<M: Copy>(label, message: M) -> Node<M>` is a round button in any page
+(`Copy` is enough, being `Clone`).
 One that does has its own model, message type and `update`, and its view
 takes the page's conversion and builds the page's nodes directly: the
 dashboard keeps a `Climate` whose `view<M, F: Call<Change, M>>(told: F) ->
