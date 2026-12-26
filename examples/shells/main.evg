@@ -1,0 +1,87 @@
+use std::kernel::call::Call;
+use std::kernel::client::lane_for;
+use std::kernel::client::serve_done;
+use std::kernel::client::serve_next;
+use std::kernel::client::syscall;
+use std::kernel::kernel::Kernel;
+use std::kernel::opening::Opening;
+use std::kernel::reading::Reading;
+use std::kernel::reply::Reply;
+use std::kernel::shelling::Shelling;
+use std::kernel::writing::Writing;
+use std::string::String;
+use std::sync::mutex::Mutex;
+use std::thread::both;
+
+fn text(label: str) -> String {
+	let made = String::new();
+	made.push_str(label);
+	made
+}
+
+fn did(reply: Reply) -> usize {
+	match reply {
+		Did(n) => n,
+		Text(ignored) => 0,
+		Not(fault) => 0,
+	}
+}
+
+fn vpn(shared: &volatile Mutex<Kernel>, lane: usize) -> usize {
+	let stored = String::new();
+	let served: usize = 0;
+	while served < 4 {
+		let next = serve_next(shared, lane);
+		if next is Some {
+			let envelope = next.unwrap();
+			let seq = envelope.seq;
+			match envelope.call {
+				Open(opening) => serve_done(shared, seq, Reply::Did(7)),
+				Close(fd) => serve_done(shared, seq, Reply::Did(0)),
+				Seek(seeking) => serve_done(shared, seq, Reply::Did(seeking.to)),
+				Size(fd) => serve_done(shared, seq, Reply::Did(stored.len())),
+				Grow(growing) => serve_done(shared, seq, Reply::Did(growing.len)),
+				Read(reading) => {
+					let out = String::new();
+					out.push_str(stored.as_str());
+					serve_done(shared, seq, Reply::Text(out));
+				}
+				Write(writing) => {
+					stored.clear();
+					stored.push_str("vpn(");
+					stored.push_str(writing.data.as_str());
+					stored.push_str(")");
+					serve_done(shared, seq, Reply::Did(0));
+				}
+				Make(making) => serve_done(shared, seq, Reply::Did(0)),
+				Spawn => serve_done(shared, seq, Reply::Did(0)),
+				Shell(shelling) => serve_done(shared, seq, Reply::Did(0)),
+				Layer(layering) => serve_done(shared, seq, Reply::Did(0)),
+			}
+			served += 1;
+		}
+	}
+	served
+}
+
+fn main() {
+	let state = Mutex<Kernel>::new(Kernel::new());
+	let shared = &volatile state;
+	let child = did(syscall(shared, 0, Call::Spawn()));
+	let lane = lane_for(shared);
+	syscall(shared, 0, Call::Shell(Shelling { child: child, path: text("net"), channel: lane }));
+	let counts = both(fn() -> usize { vpn(shared, lane) }, fn() -> usize {
+		let fd = did(
+			syscall(shared, child, Call::Open(Opening { path: text("net/out"), make: true }))
+		);
+		syscall(shared, child, Call::Write(Writing { fd: fd, data: text("hello") }));
+		let got = syscall(shared, child, Call::Read(Reading { fd: fd, count: 99 }));
+		if got is Text {
+			let view = (got as Text).as_str();
+			print("the child sees {view}\n");
+		}
+		syscall(shared, child, Call::Close(fd));
+		1
+	});
+	print("the shell served {counts.0} calls\n");
+}
