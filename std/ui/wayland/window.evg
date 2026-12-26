@@ -1,4 +1,6 @@
 use platform::system::close;
+use platform::system::ignore_signal;
+use std::fs::read_more;
 use std::async::epoll::Epoll;
 use std::async::reactor::Reactor;
 use std::image::format::Format;
@@ -13,18 +15,25 @@ use std::ui::wayland::canvas::Canvas;
 use std::ui::wayland::canvas::LARGEST;
 use std::ui::wayland::globals::Globals;
 use std::ui::wayland::monitor::Monitor;
+use std::ui::wayland::pouring::Pouring;
 use std::wayland::buffer::Buffer;
 use std::wayland::callback::Callback;
 use std::wayland::compositor::Compositor;
 use std::wayland::connection::Connection;
 use std::wayland::cursor_shape::CursorShape;
 use std::wayland::cursor_shapes::CursorShapes;
+use std::wayland::data_device::DataDevice;
+use std::wayland::data_device_manager::DataDeviceManager;
+use std::wayland::data_source::DataSource;
 use std::wayland::decorations::Decorations;
 use std::wayland::display::DISPLAY;
 use std::wayland::display::Display;
 use std::wayland::display_event::DisplayEvent;
 use std::wayland::keyboard::Keyboard;
 use std::wayland::keyboard_event::KeyboardEvent;
+use std::wayland::keymap::CONTROL;
+use std::wayland::keymap::Keymap;
+use std::wayland::keystroke::Keystroke;
 use std::wayland::message::Message;
 use std::wayland::output::Output;
 use std::wayland::output_event::OutputEvent;
@@ -52,7 +61,12 @@ const WIDTH = 800;
 const HEIGHT = 480;
 const MOST_SCALE = 8;
 const LEFT_BUTTON: u32 = 0x110;
-const ESCAPE: u32 = 1;
+const XKB_V1: u32 = 1;
+const LARGEST_KEYMAP: u32 = 1048576;
+const MOST_POURING = 8;
+const BROKEN_PIPE = 13;
+const PLAIN_TEXT = "text/plain;charset=utf-8";
+const TEXT = "text/plain";
 const MOUSE = 0;
 const BUFFERS = 2;
 
@@ -67,6 +81,13 @@ type Window<M: Copy, A: App<M>> = struct {
 	seat: Option<Seat>;
 	cursor_shapes: Option<CursorShapes>;
 	decorations: Option<Decorations>;
+	data_devices: Option<DataDeviceManager>;
+	data_device: Option<DataDevice>;
+	copied: Option<(DataSource, String)>;
+	retired: Vec<u32>;
+	pourings: Vec<Pouring>;
+	keymap: Keymap;
+	modifiers: u32;
 	monitors: Vec<Monitor>;
 	surface: Surface;
 	shell: XdgSurface;
@@ -208,6 +229,13 @@ impl<M, A> Window<M, A> {
 			seat: Option<Seat>::None(),
 			cursor_shapes: Option<CursorShapes>::None(),
 			decorations: Option<Decorations>::None(),
+			data_devices: Option<DataDeviceManager>::None(),
+			data_device: Option<DataDevice>::None(),
+			copied: Option<(DataSource, String)>::None(),
+			retired: Vec<u32>::new(),
+			pourings: Vec<Pouring>::new(),
+			keymap: Keymap::plain(),
+			modifiers: 0,
 			monitors: Vec<Monitor>::new(),
 			surface: Surface { id: 0 },
 			shell: XdgSurface { id: 0 },
@@ -251,6 +279,22 @@ impl<M, A> Window<M, A> {
 			window.decorations = Option<Decorations>::Some(Decorations {
 				id: window.registry.bind(name, "zxdg_decoration_manager_v1", 1, &mut window.wire)
 			});
+		}
+		if globals.data_devices is Some && window.seat is Some {
+			let (name, version) = globals.data_devices.unwrap();
+			let manager = DataDeviceManager {
+				id: window.registry.bind(
+					name,
+					"wl_data_device_manager",
+					version.min(3),
+					&mut window.wire,
+				)
+			};
+			window.data_device = Option<DataDevice>::Some(
+				manager.get_data_device(window.seat.get(), &mut window.wire)
+			);
+			window.data_devices = Option<DataDeviceManager>::Some(manager);
+			ignore_signal(BROKEN_PIPE);
 		}
 		for output in globals.outputs.iter() {
 			window.monitor(*output);
@@ -305,6 +349,7 @@ impl<M, A> Window<M, A> {
 				}
 				next = self.wire.next();
 			}
+			self.pour();
 			let now = Instant::now();
 			self.stage.answer(self.stage.gestures.tick(now));
 			self.stage.timed(now);
@@ -319,6 +364,7 @@ impl<M, A> Window<M, A> {
 			if answered is Err {
 				return answered;
 			}
+			self.deleted(&message);
 			true
 		} else if object == self.registry.id {
 			self.globals(&message)
@@ -341,6 +387,12 @@ impl<M, A> Window<M, A> {
 			self.typed(&message)
 		} else if self.touch is Some && object == self.touch.get().id {
 			self.touched(&message)
+		} else if self.data_device is Some && object == self.data_device.get().id {
+			self.offered(&message)
+		} else if self.copied is Some && object == self.copied.get().0.id
+			|| self.retired.contains(&object)
+		{
+			self.sourced(&message)
 		} else {
 			self.others(&message)
 		};
@@ -534,7 +586,7 @@ impl<M, A> Window<M, A> {
 				}
 			}
 			Left => {
-				self.stage.answer(self.stage.gestures.cancel(MOUSE));
+				self.stage.answer(self.stage.cancel(MOUSE));
 			}
 			Moved(moved) => {
 				let (x, y) = moved;
@@ -565,21 +617,129 @@ impl<M, A> Window<M, A> {
 			return false;
 		}
 		match event.unwrap() {
-			Keymap => {
-				let keymap = self.wire.take_descriptor();
-				if keymap is Some {
-					close(keymap.unwrap().into_isize());
+			Keymap(keymap) => {
+				let (format, size) = keymap;
+				let descriptor = self.wire.take_descriptor();
+				if descriptor is Some {
+					self.keymap = read_keymap(descriptor.unwrap().into_isize(), format, size);
+					close(descriptor.unwrap().into_isize());
 				}
 			}
-			Key(key) => {
-				let (code, pressed) = key;
-				if code == ESCAPE && pressed {
-					self.open = false;
+			Key(key) => self.pressed(key),
+			Modifiers(modifiers) => {
+				self.modifiers = modifiers;
+			}
+			Ignored => {}
+		}
+		true
+	}
+
+	mut method& pressed(key: Keystroke) {
+		if !key.pressed {
+			return;
+		}
+		let control = self.modifiers & CONTROL != 0;
+		if self.keymap.escapes.contains(&key.key) {
+			if !self.stage.unselect() {
+				self.open = false;
+			}
+		} else if control && self.keymap.quits.contains(&key.key) {
+			self.open = false;
+		} else if control && self.keymap.copies.contains(&key.key) {
+			self.copy(key.serial);
+		}
+	}
+
+	mut method& copy(serial: u32) {
+		let text = self.stage.copied();
+		if text is None || self.data_devices is None || self.data_device is None {
+			return;
+		}
+		let (manager, device) = (*self.data_devices.get(), *self.data_device.get());
+		self.uncopy();
+		let source = manager.create_data_source(&mut self.wire);
+		source.offer(PLAIN_TEXT, &mut self.wire);
+		source.offer(TEXT, &mut self.wire);
+		device.set_selection(&source, serial, &mut self.wire);
+		self.copied = Option<(DataSource, String)>::Some((source, text.unwrap()));
+	}
+
+	mut method& uncopy() {
+		if self.copied is None {
+			return;
+		}
+		let source = self.copied.take().0;
+		source.destroy(&mut self.wire);
+		self.retired.push(source.id);
+	}
+
+	mut method& deleted(message: &Message) {
+		let event = Display::event(message);
+		if event is None || !(event.get() is Deleted) {
+			return;
+		}
+		let id = event.unwrap() as Deleted;
+		let at = self.retired.iter().position(fn(retired: &u32) -> bool { *retired == id });
+		if at is Some {
+			self.retired.remove(at.unwrap());
+		}
+	}
+
+	mut method& offered(message: &Message) -> bool {
+		let event = DataDevice::event(message);
+		if event is None {
+			return false;
+		}
+		match event.unwrap() {
+			Offered(offer) => offer.destroy(&mut self.wire),
+			Ignored => {}
+		}
+		true
+	}
+
+	mut method& sourced(message: &Message) -> bool {
+		let event = DataSource::event(message);
+		if event is None {
+			return false;
+		}
+		let current = self.copied is Some && message.object == self.copied.get().0.id;
+		match event.unwrap() {
+			Send(mime) => {
+				let descriptor = self.wire.take_descriptor();
+				if descriptor is None {
+					return true;
+				}
+				let wanted = mime.as_str() == PLAIN_TEXT || mime.as_str() == TEXT;
+				if current && wanted && self.pourings.len < MOST_POURING {
+					let pouring = Pouring::of(
+						descriptor.unwrap().into_isize(),
+						self.copied.get().1.copy(),
+					);
+					self.epoll.watch(pouring.descriptor, 0);
+					self.pourings.push(pouring);
+				} else {
+					close(descriptor.unwrap().into_isize());
+				}
+			}
+			Cancelled => {
+				if current {
+					self.uncopy();
 				}
 			}
 			Ignored => {}
 		}
 		true
+	}
+
+	mut method& pour() {
+		let at: usize = 0;
+		while at < self.pourings.len {
+			if self.pourings[at].finished() {
+				self.pourings.remove(at);
+			} else {
+				at += 1;
+			}
+		}
 	}
 
 	mut method& touched(message: &Message) -> bool {
@@ -714,6 +874,19 @@ impl<M, A> Window<M, A> {
 		self.surface.commit(&mut self.wire);
 		self.unshown = false;
 	}
+}
+
+fn read_keymap(descriptor: isize, format: u32, size: u32) -> Keymap {
+	if format != XKB_V1 || size == 0 || size > LARGEST_KEYMAP {
+		return Keymap::plain();
+	}
+	let wanted = size.into_usize();
+	let text = String::new();
+	let count = read_more(descriptor, &mut text);
+	while count is Some && count.unwrap() > 0 && text.len() < wanted {
+		count = read_more(descriptor, &mut text);
+	}
+	Keymap::parse(text.as_str().try_slice(0, wanted.min(text.len())).or(""))
 }
 
 fn fitted(side: usize, scale: usize) -> usize ensures result <= LARGEST {

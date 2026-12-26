@@ -8,8 +8,11 @@ use std::ui::native::display_list::DisplayList;
 use std::ui::native::faces::Faces;
 use std::ui::native::glyphs::Glyphs;
 use std::ui::native::layout::Layout;
+use std::ui::native::selectables::selectable_under;
+use std::ui::native::selector::Selector;
 use std::ui::native::ticks::Ticks;
 use std::ui::node::Node;
+use std::ui::target::Target;
 
 const ATLAS = 512;
 const MOST = 4096;
@@ -29,7 +32,13 @@ type Stage<M: Copy, A: App<M>> = struct {
 	changed: bool;
 	gestures: Gestures<M>;
 	ticks: Ticks<M>;
+	selector: Selector;
+	reselected: bool;
 };
+
+fn above<M: Copy>(area: usize, targets: &Vec<Target<M>>) -> bool {
+	targets.len == 0 || targets.try_index(targets.len - 1).unwrap().node <= area
+}
 
 impl<M, A> Stage<M, A> {
 	fn new(app: A, faces: Faces) -> Self {
@@ -48,6 +57,8 @@ impl<M, A> Stage<M, A> {
 			changed: true,
 			gestures: Gestures<M>::new(),
 			ticks: Ticks<M>::new(),
+			selector: Selector::new(),
+			reselected: false,
 		}
 	}
 
@@ -55,24 +66,40 @@ impl<M, A> Stage<M, A> {
 		let given = if platform > 0.0 { platform } else { 1.0 };
 		let wanted = self.app.scale(given);
 		let scale = if wanted > 0.0 { wanted } else { given };
-		if !self.changed && width == self.width && height == self.height && scale == self.scale {
+		let relaid = self.changed
+			|| width != self.width
+			|| height != self.height
+			|| scale != self.scale;
+		if !relaid && !self.reselected {
 			return false;
 		}
-		if self.changed {
-			self.page = self.app.view();
-			self.ticks.timed(&self.page, Instant::now());
-			self.changed = false;
+		if relaid {
+			let viewed = self.changed;
+			if self.changed {
+				self.page = self.app.view();
+				self.ticks.timed(&self.page, Instant::now());
+				self.changed = false;
+			}
+			self.width = width;
+			self.height = height;
+			self.scale = scale;
+			self.layout.run<M>(
+				&self.page,
+				&mut self.faces,
+				width.into_f32() / scale,
+				height.into_f32() / scale,
+			);
+			if viewed {
+				self.selector.keep<M>(&self.page, &self.layout);
+			}
 		}
-		self.width = width;
-		self.height = height;
-		self.scale = scale;
-		self.layout.run<M>(
+		self.reselected = false;
+		self.list.build_selected<M>(
 			&self.page,
-			&mut self.faces,
-			width.into_f32() / scale,
-			height.into_f32() / scale,
+			&self.layout,
+			&self.faces,
+			&self.selector.selection,
 		);
-		self.list.build<M>(&self.page, &self.layout, &self.faces);
 		self.batch.build(
 			&self.list,
 			&mut self.faces,
@@ -87,16 +114,30 @@ impl<M, A> Stage<M, A> {
 
 	mut method& press(pointer: usize, x: f32, y: f32, at: Instant) -> Option<(M, Event)> {
 		let (across, down) = (x / self.scale, y / self.scale);
-		self.gestures.down(
-			pointer,
-			across,
-			down,
-			at,
-			self.layout.under<M>(&self.page, across, down),
-		)
+		let targets = self.layout.under<M>(&self.page, across, down);
+		let area = selectable_under<M>(&self.page, 0, &self.layout.boxes, across, down);
+		if area is Some && self.gestures.first() && above<M>(area.unwrap(), &targets) {
+			if self.selector.start<M>(
+				&self.page,
+				&self.layout,
+				area.unwrap(),
+				pointer,
+				across,
+				down,
+				at,
+			) {
+				self.reselected = true;
+				return Option<(M, Event)>::None();
+			}
+		}
+		if !self.selector.dragging() {
+			self.reselect(self.selector.clear());
+		}
+		self.gestures.down(pointer, across, down, at, targets)
 	}
 
 	mut method& lose() -> bool {
+		self.reselect(self.selector.lifted());
 		let changed = self.answer(self.gestures.lose());
 		let touch = self.gestures.untouch();
 		while touch is Some {
@@ -108,16 +149,37 @@ impl<M, A> Stage<M, A> {
 	}
 
 	mut method& move(pointer: usize, x: f32, y: f32) -> Option<(M, Event)> {
+		if self.selector.holds(pointer) {
+			self.reselect(
+				self.selector.moved(&self.layout, pointer, x / self.scale, y / self.scale)
+			);
+			return Option<(M, Event)>::None();
+		}
 		self.gestures.move(pointer, x / self.scale, y / self.scale)
 	}
 
 	mut method& lift(pointer: usize, x: f32, y: f32) -> Option<(M, Event)> {
+		if self.selector.holds(pointer) {
+			self.reselect(
+				self.selector.moved(&self.layout, pointer, x / self.scale, y / self.scale)
+			);
+			self.reselect(self.selector.lifted());
+			return Option<(M, Event)>::None();
+		}
 		self.gestures.lift(pointer, x / self.scale, y / self.scale)
+	}
+
+	mut method& cancel(pointer: usize) -> Option<(M, Event)> {
+		if self.selector.holds(pointer) {
+			self.reselect(self.selector.lifted());
+			return Option<(M, Event)>::None();
+		}
+		self.gestures.cancel(pointer)
 	}
 
 	mut method& answer(told: Option<(M, Event)>) -> bool {
 		if told is None {
-			return false;
+			return self.reselected;
 		}
 		let (message, event) = told.unwrap();
 		self.app.update(message, &event);
@@ -155,6 +217,20 @@ impl<M, A> Stage<M, A> {
 
 	method& animating() -> bool {
 		self.page.animates()
+	}
+
+	method& copied() -> Option<String> {
+		self.selector.text<M>(&self.page, &self.layout)
+	}
+
+	mut method& unselect() -> bool {
+		let cleared = self.selector.clear();
+		self.reselect(cleared);
+		cleared
+	}
+
+	mut method& reselect(changed: bool) {
+		self.reselected = self.reselected || changed;
 	}
 
 	mut method& tell(message: M) {

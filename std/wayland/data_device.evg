@@ -1,0 +1,34 @@
+use std::wayland::arguments::Arguments;
+use std::wayland::connection::Connection;
+use std::wayland::data_device_event::DataDeviceEvent;
+use std::wayland::data_offer::DataOffer;
+use std::wayland::data_source::DataSource;
+use std::wayland::message::Message;
+use std::wayland::reader::Reader;
+
+const FIRST_SERVER_ID: u32 = 0xFF000000;
+
+type DataDevice = struct {
+	id: u32;
+};
+
+impl DataDevice {
+	method& set_selection(source: &DataSource, serial: u32, wire: &mut Connection) {
+		wire.send(self.id, 1, Arguments::new().uint(source.id).uint(serial));
+	}
+
+	fn event(message: &Message) -> Option<DataDeviceEvent> {
+		if message.opcode != 0 {
+			return Option<DataDeviceEvent>::Some(DataDeviceEvent::Ignored());
+		}
+		Reader::of(message)
+			.uint()
+			.map(fn(id: u32) -> DataDeviceEvent {
+				if id >= FIRST_SERVER_ID {
+					DataDeviceEvent::Offered(DataOffer { id: id })
+				} else {
+					DataDeviceEvent::Ignored()
+				}
+			})
+	}
+}

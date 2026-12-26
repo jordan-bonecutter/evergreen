@@ -1,0 +1,263 @@
+use std::font::glyph_at::GlyphAt;
+use std::font::scalars::Scalars;
+use std::ui::colour::Colour;
+use std::ui::fold::bottom;
+use std::ui::native::caret::Caret;
+use std::ui::native::layout::Layout;
+use std::ui::native::placed::Placed;
+use std::ui::native::selection::Selection;
+use std::ui::node::Node;
+
+const SPACE: u8 = 0;
+const WORD: u8 = 1;
+const MARK: u8 = 2;
+
+fn end_of(boxes: &Vec<Placed>, at: usize) -> usize {
+	boxes.try_index(at).map(fn(placed: &Placed) -> usize { placed.end }).or(at + 1)
+}
+
+fn element_at<M: Copy>(
+	top: &Node<M>,
+	index: usize,
+	wanted: usize,
+	boxes: &Vec<Placed>,
+) -> Option<&Node<M>> {
+	if index == wanted {
+		return Option<&Node<M>>::Some(top);
+	}
+	let bottom = bottom<M>(top);
+	match &bottom.body {
+		MaskedBy(masked) => {
+			let after = end_of(boxes, index + 1);
+			if wanted < after {
+				return element_at<M>(masked.inside.get(), index + 1, wanted, boxes);
+			}
+			return element_at<M>(masked.by.get(), after, wanted, boxes);
+		}
+		_ => {}
+	}
+	let inside = bottom.inside();
+	if inside is Some {
+		return element_at<M>(inside.unwrap(), index + 1, wanted, boxes);
+	}
+	let children = bottom.children();
+	if children is None {
+		return Option<&Node<M>>::None();
+	}
+	let at = index + 1;
+	for child in children.unwrap().iter() {
+		let end = end_of(boxes, at);
+		if wanted < end {
+			return element_at<M>(child, at, wanted, boxes);
+		}
+		at = end;
+	}
+	Option<&Node<M>>::None()
+}
+
+fn text_at<M: Copy>(page: &Node<M>, layout: &Layout, wanted: usize) -> Option<&String> {
+	let found = element_at<M>(page, 0, wanted, &layout.boxes);
+	if found is None {
+		return Option<&String>::None();
+	}
+	match &bottom<M>(found.unwrap()).body {
+		Text(words) => Option<&String>::Some(&words.text),
+		_ => Option<&String>::None(),
+	}
+}
+
+fn colour_at<M: Copy>(page: &Node<M>, layout: &Layout, wanted: usize) -> Option<Colour> {
+	let found = element_at<M>(page, 0, wanted, &layout.boxes);
+	if found is None {
+		return Option<Colour>::None();
+	}
+	match &bottom<M>(found.unwrap()).body {
+		Selectable(wrapped) => Option<Colour>::Some(wrapped.by),
+		_ => Option<Colour>::None(),
+	}
+}
+
+fn selectable_under<M: Copy>(
+	top: &Node<M>,
+	index: usize,
+	boxes: &Vec<Placed>,
+	x: f32,
+	y: f32,
+) -> Option<usize> {
+	let slot = boxes.try_index(index);
+	if slot is None {
+		return Option<usize>::None();
+	}
+	let inside = slot.unwrap().rect.contains(x, y);
+	if !inside && slot.unwrap().clip {
+		return Option<usize>::None();
+	}
+	let bottom = bottom<M>(top);
+	let here = if inside && bottom.body is Selectable {
+		Option<usize>::Some(index)
+	} else {
+		Option<usize>::None()
+	};
+	let deeper = Option<usize>::None();
+	let wrapped = bottom.inside();
+	if wrapped is Some {
+		deeper = selectable_under<M>(wrapped.unwrap(), index + 1, boxes, x, y);
+	}
+	let children = bottom.children();
+	if children is Some {
+		let at = index + 1;
+		for child in children.unwrap().iter() {
+			let found = selectable_under<M>(child, at, boxes, x, y);
+			if found is Some {
+				deeper = found;
+			}
+			at = end_of(boxes, at);
+		}
+	}
+	if deeper is Some { deeper } else { here }
+}
+
+fn gap_to(at: f32, from: f32, to: f32) -> f32 {
+	if at < from {
+		from - at
+	} else if at > to {
+		at - to
+	} else {
+		0.0
+	}
+}
+
+fn glyph_edge(placed: &Placed, glyphs: &Vec<GlyphAt>, at: usize) -> f32 {
+	let x = if at < placed.count {
+		glyphs.try_index(placed.first + at).map(fn(glyph: &GlyphAt) -> f32 { glyph.x }).or(0.0)
+	} else {
+		placed.content.width
+	};
+	placed.content.x + x
+}
+
+fn boundary(placed: &Placed, glyphs: &Vec<GlyphAt>, x: f32) -> usize {
+	for at in 0..placed.count {
+		if x < 0.5 * (glyph_edge(placed, glyphs, at) + glyph_edge(placed, glyphs, at + 1)) {
+			return at;
+		}
+	}
+	placed.count
+}
+
+fn character(placed: &Placed, glyphs: &Vec<GlyphAt>, x: f32) -> usize {
+	let found: usize = 0;
+	for at in 1..placed.count {
+		if glyph_edge(placed, glyphs, at) <= x {
+			found = at;
+		}
+	}
+	found
+}
+
+fn line_near(layout: &Layout, area: usize, x: f32, y: f32) -> Option<usize> {
+	let best = Option<(usize, f32, f32)>::None();
+	for index in area + 1..end_of(&layout.boxes, area) {
+		let found = layout.boxes.try_index(index);
+		if found is Some && found.unwrap().count > 0 {
+			let line = found.unwrap().content;
+			let down = gap_to(y, line.y, line.bottom());
+			let across = gap_to(x, line.x, line.right());
+			let better = match best {
+				Some(held) => down < held.1 || down == held.1 && across < held.2,
+				None => true,
+			};
+			if better {
+				best = Option<(usize, f32, f32)>::Some((index, down, across));
+			}
+		}
+	}
+	best.map(fn(held: (usize, f32, f32)) -> usize { held.0 })
+}
+
+fn caret_at(layout: &Layout, area: usize, x: f32, y: f32) -> Option<Caret> {
+	let line = line_near(layout, area, x, y);
+	if line is None {
+		return Option<Caret>::None();
+	}
+	let placed = layout.boxes.try_index(line.unwrap());
+	if placed is None {
+		return Option<Caret>::None();
+	}
+	Option<Caret>::Some(Caret {
+		text: line.unwrap(),
+		at: boundary(placed.unwrap(), &layout.glyphs, x),
+	})
+}
+
+fn kind(scalar: u32) -> u8 {
+	if scalar == 0x20 || scalar == 0x09 || scalar == 0xa0 || scalar == 0x3000 {
+		SPACE
+	} else if scalar >= 0x80
+		|| scalar == 0x5f
+		|| scalar >= 0x30 && scalar <= 0x39
+		|| scalar >= 0x41 && scalar <= 0x5a
+		|| scalar >= 0x61 && scalar <= 0x7a
+	{
+		WORD
+	} else {
+		MARK
+	}
+}
+
+fn word_around(text: str, at: usize) -> (usize, usize) {
+	let kinds = Vec<u8>::new();
+	for scalar in &mut Scalars::of(text) {
+		kinds.push(kind(scalar));
+	}
+	if at >= kinds.len {
+		return (kinds.len, kinds.len);
+	}
+	let wanted = kinds[at];
+	let from = at;
+	fact before = from < kinds.len;
+	while from > 0 && kinds[from - 1] == wanted {
+		from -= 1;
+	}
+	let to = at + 1;
+	while to < kinds.len && kinds[to] == wanted {
+		to += 1;
+	}
+	(from, to)
+}
+
+fn byte_at(text: str, scalars: usize) -> usize {
+	let walked = Scalars::of(text);
+	for step in 0..scalars {
+		if walked.next() is None {
+			return text.len;
+		}
+	}
+	text.len - walked.rest.len.min(text.len)
+}
+
+fn piece(text: str, from: usize, to: usize) -> str {
+	text.try_slice(byte_at(text, from), byte_at(text, to)).or("")
+}
+
+fn selected<M: Copy>(page: &Node<M>, layout: &Layout, selection: &Selection) -> String {
+	let copied = String::new();
+	let pieces: usize = 0;
+	let (first, last) = (selection.first(), selection.last());
+	for index in first.text..last.text + 1 {
+		let placed = layout.boxes.try_index(index);
+		let text = text_at<M>(page, layout, index);
+		if placed is Some && text is Some {
+			let span = selection.span(index, placed.unwrap().count);
+			if span is Some {
+				if pieces > 0 {
+					copied.push('\n');
+				}
+				let (from, to) = span.unwrap();
+				copied.push_str(piece(text.unwrap().as_str(), from, to));
+				pieces += 1;
+			}
+		}
+	}
+	copied
+}

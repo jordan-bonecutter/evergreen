@@ -39,7 +39,7 @@ stand_in() {
 stand_in honest drawn "$authority"
 stand_in honest refused "$out/Xauthority.elsewhere"
 stand_in liar lied "$authority"
-echo "x11 ok: a stand-in X server sees the handshake with a cookie, the window, its title and protocols, PutImage frames, a click counted, and control q; a server refusing a client with no cookie and a lying length end the program with an error"
+echo "x11 ok: a stand-in X server sees the handshake with a cookie, the window, its title and protocols, PutImage frames, a click counted, a drag selecting the paragraph owning PRIMARY, control c owning CLIPBOARD and serving its UTF8_STRING and TARGETS and refusing STRING and a request after SelectionClear, escape clearing the selection, and control q; a server refusing a client with no cookie and a lying length end the program with an error"
 if [ -n "${DISPLAY:-}" ] && "$out/poke" 2> /dev/null; then
 	"$out/main" > "$out/live.app" &
 	app=$!

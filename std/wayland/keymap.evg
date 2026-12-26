@@ -1,0 +1,183 @@
+use std::wayland::tokens::Tokens;
+
+const OTHER: u8 = 0;
+const KEYCODES: u8 = 1;
+const SYMBOLS: u8 = 2;
+const EVDEV_OFFSET: u32 = 8;
+const LARGEST_CODE: u32 = 0xffff;
+const KEY_ESC: u32 = 1;
+const KEY_Q: u32 = 16;
+const KEY_C: u32 = 46;
+const CONTROL: u32 = 4;
+
+type Keymap = struct {
+	copies: Vec<u32>;
+	quits: Vec<u32>;
+	escapes: Vec<u32>;
+};
+
+fn number(text: str) -> Option<u32> {
+	if text.len == 0 || text.len > 5 {
+		return Option<u32>::None();
+	}
+	let value: u32 = 0;
+	for at in 0..text.len {
+		let digit = text.data[at];
+		if digit < '0' || digit > '9' {
+			return Option<u32>::None();
+		}
+		value = value * 10 + (digit - '0').into_u32();
+	}
+	if value > LARGEST_CODE { Option<u32>::None() } else { Option<u32>::Some(value) }
+}
+
+fn named(tokens: &mut Tokens, name: str, names: &mut Vec<(str, u32)>) {
+	if !tokens.expect("=") {
+		return;
+	}
+	let code = tokens.next().and_then(number);
+	if code is Some && tokens.expect(";") {
+		names.push((name, code.unwrap()));
+	}
+}
+
+fn aliased(tokens: &mut Tokens, aliases: &mut Vec<(str, str)>) {
+	let alias = tokens.next();
+	if alias is None || !tokens.expect("=") {
+		return;
+	}
+	let target = tokens.next();
+	if target is Some && tokens.expect(";") {
+		aliases.push((alias.unwrap(), target.unwrap()));
+	}
+}
+
+fn first_group(group: str) -> bool {
+	group == "Group1" || group == "group1"
+}
+
+fn first_symbol(tokens: &mut Tokens) -> Option<str> {
+	let depth: usize = 1;
+	let previous = "\{";
+	let field = "symbols";
+	let group = "Group1";
+	let token = tokens.next();
+	while token is Some {
+		let word = token.unwrap();
+		if word == "\}" {
+			depth -= 1;
+			if depth == 0 {
+				return Option<str>::None();
+			}
+		} else if word == "\{" {
+			depth += 1;
+		} else if word == "[" {
+			if previous == "\{"
+				|| previous == ","
+				|| previous == "=" && field == "symbols" && first_group(group)
+			{
+				return tokens.next();
+			}
+			if previous != "=" {
+				field = previous;
+				group = tokens.next().or("");
+			}
+		}
+		previous = word;
+		token = tokens.next();
+	}
+	Option<str>::None()
+}
+
+fn keyed(tokens: &mut Tokens, symbols: &mut Vec<(str, str)>) {
+	let name = tokens.next();
+	if name is None || !tokens.expect("\{") {
+		return;
+	}
+	let symbol = first_symbol(tokens);
+	if symbol is Some {
+		symbols.push((symbol.unwrap(), name.unwrap()));
+	}
+}
+
+fn code_of(name: str, names: &Vec<(str, u32)>, aliases: &Vec<(str, str)>) -> Option<u32> {
+	for named in names.iter() {
+		if named.0 == name {
+			return Option<u32>::Some(named.1);
+		}
+	}
+	for alias in aliases.iter() {
+		if alias.0 == name {
+			for named in names.iter() {
+				if named.0 == alias.1 {
+					return Option<u32>::Some(named.1);
+				}
+			}
+		}
+	}
+	Option<u32>::None()
+}
+
+fn evdev(
+	wanted: str,
+	symbols: &Vec<(str, str)>,
+	names: &Vec<(str, u32)>,
+	aliases: &Vec<(str, str)>,
+	otherwise: u32,
+) -> Vec<u32> {
+	let codes = Vec<u32>::new();
+	for symbol in symbols.iter() {
+		if symbol.0 == wanted {
+			let code = code_of(symbol.1, names, aliases);
+			if code is Some && code.unwrap() >= EVDEV_OFFSET {
+				codes.push(code.unwrap() - EVDEV_OFFSET);
+			}
+		}
+	}
+	if codes.len == 0 { codes.with(otherwise) } else { codes }
+}
+
+impl Keymap {
+	fn plain() -> Self {
+		Self {
+			copies: Vec<u32>::new().with(KEY_C),
+			quits: Vec<u32>::new().with(KEY_Q),
+			escapes: Vec<u32>::new().with(KEY_ESC),
+		}
+	}
+
+	fn parse(text: str) -> Self {
+		let names = Vec<(str, u32)>::new();
+		let aliases = Vec<(str, str)>::new();
+		let symbols = Vec<(str, str)>::new();
+		let tokens = Tokens::of(text);
+		let section = OTHER;
+		let token = tokens.next();
+		while token is Some {
+			let word = token.unwrap();
+			if word == "xkb_keycodes" {
+				section = KEYCODES;
+			} else if word == "xkb_symbols" {
+				section = SYMBOLS;
+			} else if word == "xkb_types"
+				|| word == "xkb_compatibility"
+				|| word == "xkb_compat"
+				|| word == "xkb_geometry"
+			{
+				section = OTHER;
+			} else if section == KEYCODES && word.starts_with("<") {
+				named(&mut tokens, word, &mut names);
+			} else if section == KEYCODES && word == "alias" {
+				aliased(&mut tokens, &mut aliases);
+			} else if section == SYMBOLS && word == "key" {
+				keyed(&mut tokens, &mut symbols);
+			}
+			token = tokens.next();
+		}
+		Self {
+			copies: evdev("c", &symbols, &names, &aliases, KEY_C),
+			quits: evdev("q", &symbols, &names, &aliases, KEY_Q),
+			escapes: evdev("Escape", &symbols, &names, &aliases, KEY_ESC),
+		}
+	}
+}
