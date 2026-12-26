@@ -1,0 +1,66 @@
+use platform::atomic::atomic_store;
+use platform::atomic::compare_and_swap;
+
+const ROOM: usize = 4096;
+
+type Log = struct {
+	gate: usize;
+	written: usize;
+	bytes: Volatile(array(u8, 4096));
+};
+
+impl Log {
+	fn new() -> Log {
+		let empty: array(u8, 4096) = [0; 4096];
+		Log { gate: 0, written: 0, bytes: empty }
+	}
+
+	fn observed(log: &volatile Log) -> usize
+		ensures result <= 4096
+		by {trustme}
+	{
+		*(&log.written as &const usize)
+	}
+
+	fn view(log: &volatile Log, have: usize) -> str
+		where have <= 4096
+		ensures result.len == have
+		by {trustme}
+	{
+		str { data: &log.bytes as &const array_head(u8), len: have }
+	}
+
+	fn read(log: &volatile Log) -> str {
+		let have = Log::observed(log);
+		Log::view(log, have)
+	}
+
+	fn stored(log: &volatile Log, at: usize, value: u8) where at < 4096 by {trustme} {
+		let open = &log.bytes as &mut array(u8, 4096);
+		open[at] = value;
+	}
+
+	fn published(log: &volatile Log, count: usize) where count <= 4096 by {trustme} {
+		atomic_store(&log.written as &volatile usize, count);
+	}
+
+	fn append(log: &volatile Log, data: str) -> bool {
+		if compare_and_swap(&log.gate as &volatile usize, 0, 1) != 0 {
+			return false;
+		}
+		let have = Log::observed(log);
+		let count = data.len;
+		let fits = count <= ROOM && have <= ROOM - count;
+		if fits {
+			for i in 0..count {
+				let at = have + i;
+				if at < 4096 {
+					Log::stored(log, at, data.data[i]);
+				}
+			}
+			Log::published(log, have + count);
+		}
+		atomic_store(&log.gate as &volatile usize, 0);
+		fits
+	}
+}
