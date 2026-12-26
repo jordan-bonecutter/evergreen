@@ -23,6 +23,7 @@ type Header = struct {
 	order_lsb: u32;
 	bottom_delta: i32;
 	deltas: array(i32, 2);
+	redundant: u32;
 	direct_spatial: bool;
 	counts: array(usize, 2);
 	changes: array(Vec(Change), 2);
@@ -79,6 +80,27 @@ fn operations(stream: &mut Stream) -> Vec(Operation) {
 }
 
 impl Header {
+	method& resets() -> bool {
+		for operation in &self.operations {
+			if operation.kind == 5 {
+				return true;
+			}
+		}
+		false
+	}
+
+	method& same_picture(other: &Header) -> bool {
+		self.picture == other.picture
+			&& self.frame == other.frame
+			&& self.reference == other.reference
+			&& self.order_lsb == other.order_lsb
+			&& self.bottom_delta == other.bottom_delta
+			&& self.deltas[0] == other.deltas[0]
+			&& self.deltas[1] == other.deltas[1]
+			&& self.idr == other.idr
+			&& self.idr_id == other.idr_id
+	}
+
 	fn parse(stream: &mut Stream, unit: u8, reference: bool, sets: &Sets) -> ParsedHeader {
 		let first = stream.ue();
 		let kind = stream.ue_below(10) % 5;
@@ -116,8 +138,9 @@ impl Header {
 				deltas[1] = stream.se();
 			}
 		}
-		if pps.redundant && stream.ue() != 0 {
-			return ParsedHeader::Err(Error::UNSUPPORTED);
+		let redundant: u32 = 0;
+		if pps.redundant {
+			redundant = stream.ue();
 		}
 		let direct_spatial = kind == B && stream.flag();
 		let counts: array(usize, 2) = [0, 0];
@@ -182,6 +205,7 @@ impl Header {
 			order_lsb: order_lsb,
 			bottom_delta: bottom_delta,
 			deltas: deltas,
+			redundant: redundant,
 			direct_spatial: direct_spatial,
 			counts: counts,
 			changes: [first_changes, second_changes],

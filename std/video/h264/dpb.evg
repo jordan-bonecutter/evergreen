@@ -34,6 +34,22 @@ impl Dpb {
 		if slot.frame_num > frame { number - (1 << sps.frame_bits.into_i64()) } else { number }
 	}
 
+	method& latest() -> Option(&Picture) {
+		let best: usize = 0;
+		let newest: i32 = -1;
+		for at in 0..self.slots.len {
+			if self.slots[at].marking != UNUSED && self.slots[at].id > newest {
+				best = at;
+				newest = self.slots[at].id;
+			}
+		}
+		let found = self.slots.try_index(best);
+		if newest < 0 || found is None {
+			return Option(&Picture)::None();
+		}
+		Option(&Picture)::Some(&(found as Some).picture)
+	}
+
 	method& short_count() -> usize {
 		let count: usize = 0;
 		for slot in &self.slots {
@@ -44,7 +60,7 @@ impl Dpb {
 		count
 	}
 
-	mut method& slide(header: &Header, sps: &Sps) {
+	mut method& slide(frame: u32, sps: &Sps) {
 		if self.short_count() < sps.references.max(1) {
 			return;
 		}
@@ -53,7 +69,7 @@ impl Dpb {
 		for at in 0..self.slots.len {
 			let slot = &self.slots[at];
 			if slot.marking == SHORT {
-				let wrapped = self.wrap(slot, header.frame, sps);
+				let wrapped = self.wrap(slot, frame, sps);
 				if oldest is None || wrapped < lowest {
 					oldest = Option(usize)::Some(at);
 					lowest = wrapped;
@@ -118,7 +134,7 @@ impl Dpb {
 			return Option(u32)::None();
 		}
 		if !header.adaptive {
-			self.slide(header, sps);
+			self.slide(header.frame, sps);
 			return Option(u32)::None();
 		}
 		let long: Option(u32) = Option(u32)::None();

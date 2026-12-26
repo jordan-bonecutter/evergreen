@@ -1,0 +1,61 @@
+use std::iterator::Iterator;
+
+type Units = struct {
+	rest: str;
+};
+
+fn after_start(bytes: str) -> usize ensures result <= bytes.len {
+	let zeros: usize = 0;
+	for at in 0..bytes.len {
+		let byte = bytes.data[at];
+		if byte == 1 && zeros >= 2 {
+			return at + 1;
+		}
+		zeros = if byte == 0 { zeros + 1 } else { 0 };
+	}
+	bytes.len
+}
+
+fn unit_end(bytes: str) -> usize ensures result <= bytes.len {
+	let zeros: usize = 0;
+	for at in 0..bytes.len {
+		let byte = bytes.data[at];
+		if byte <= 1 && zeros >= 2 && at >= 2 {
+			return at - 2;
+		}
+		zeros = if byte == 0 { zeros + 1 } else { 0 };
+	}
+	bytes.len
+}
+
+fn trimmed(unit: str) -> str ensures result.len <= unit.len {
+	let end = unit.len;
+	fact inside = end <= unit.len;
+	while end > 0 && unit.data[end - 1] == 0 {
+		end -= 1;
+	}
+	unit.slice(0, end)
+}
+
+impl Units {
+	fn over(stream: str) -> Units {
+		Units { rest: stream }
+	}
+}
+
+impl Iterator for Units {
+	type Item = str;
+
+	mut method& next() -> Option(str) {
+		while self.rest.len > 0 {
+			let body = self.rest.after(after_start(self.rest));
+			let end = unit_end(body);
+			let unit = trimmed(body.slice(0, end));
+			self.rest = body.after(end);
+			if unit.len > 0 {
+				return Option(str)::Some(unit);
+			}
+		}
+		Option(str)::None()
+	}
+}

@@ -1,0 +1,67 @@
+use h264_files::stream::STREAM_264;
+use h264_files::stream::STREAM_A_SUMS;
+use h264_files::stream::STREAM_B_SUMS;
+use std::video::frame::Frame;
+use std::video::h264::elementary::Elementary;
+
+fn checksum(frame: &Frame) -> u64 {
+	let yuv = frame.to_yuv();
+	let total: u64 = 0;
+	for at in 0..yuv.bytes.len {
+		total += (at % 251 + 1).into_u64() * yuv.bytes[at].into_u64();
+	}
+	total
+}
+
+fn bytes(text: str) -> String {
+	let copy = String::new();
+	copy.push_str(text);
+	copy
+}
+
+fn decoded(stream: str) -> Vec(u64) {
+	let sums = Vec(u64)::new();
+	let units = Elementary::new(stream);
+	let next = units.next();
+	while next.is_some() {
+		let frame = next.unwrap();
+		if frame is Err {
+			return sums;
+		}
+		sums.push(checksum(frame.get()));
+		next = units.next();
+	}
+	sums
+}
+
+fn main() {
+	let data = STREAM_264;
+	let file = bytes(str { data: &data[0..2611], len: 2611 });
+	let first = STREAM_A_SUMS;
+	let second = STREAM_B_SUMS;
+	let sums = decoded(file.as_str());
+	let same: usize = 0;
+	for at in 0..sums.len.min(8) {
+		let wanted = if at < 4 { first[at] } else { second[at - 4] };
+		if sums[at] == wanted {
+			same += 1;
+		}
+	}
+	print(
+		"Annex B with delimiters and SEI, a Main stream at 48x32 then a sliced Baseline one at 64x48 under new parameter sets: {sums.len} decoded, {same} the same as ffmpeg\n"
+	);
+	let state: u64 = 0x2545F4914F6CDD1D;
+	let frames: usize = 0;
+	for round in 0..100 {
+		state = state ^ (state << 13);
+		state = state ^ (state >> 7);
+		state = state ^ (state << 17);
+		let mutated = bytes(file.as_str());
+		let place = mutated.bytes.try_index((state % 2611).into_usize());
+		if place is Some {
+			*(place as Some) = (state >> 40).into_u8_trunc();
+		}
+		frames += decoded(mutated.as_str()).len;
+	}
+	print("100 changed bytes: {frames} pictures in all, no panic\n");
+}

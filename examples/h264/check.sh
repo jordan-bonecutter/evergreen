@@ -12,12 +12,14 @@ if command -v ffmpeg > /dev/null && ffmpeg -hide_banner -encoders 2> /dev/null |
 		-c:v libx264 -profile:v high -bf 3 -pix_fmt yuv420p -c:a aac high.mp4
 	ffmpeg -loglevel error -y -f lavfi -i testsrc=size=160x96:rate=25 -t 1 \
 		-c:v libx264 -profile:v baseline -pix_fmt yuv420p baseline.mp4
-	for movie in high baseline; do
-		./h264 "$movie.mp4" mine.yuv > /dev/null
-		ffmpeg -loglevel error -y -i "$movie.mp4" -fps_mode passthrough -f rawvideo -pix_fmt yuv420p reference.yuv
+	ffmpeg -loglevel error -y -f lavfi -i testsrc2=size=96x64:rate=25 -t 1 \
+		-c:v libx264 -profile:v main -x264opts slices=3 -bsf:v h264_metadata=aud=insert -f h264 stream.264
+	for movie in high.mp4 baseline.mp4 stream.264; do
+		./h264 "$movie" mine.yuv > /dev/null
+		ffmpeg -loglevel error -y -i "$movie" -fps_mode passthrough -f rawvideo -pix_fmt yuv420p reference.yuv
 		cmp mine.yuv reference.yuv
 	done
-	echo "h264 ok: a High profile movie with B pictures and audio and a Baseline one decode to ffmpeg's bytes"
+	echo "h264 ok: a High profile movie with B pictures and audio, a Baseline one and an Annex B stream decode to ffmpeg's bytes"
 else
 	echo "h264 ok: no ffmpeg with libx264 here to make a movie"
 fi
