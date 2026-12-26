@@ -27,12 +27,17 @@ fn module_page(library: &Library, rows: &Vec<Row>, at: usize) -> String {
 	let body = String::new();
 	body.push_str("<nav class=\"crumbs\">{crumbs(library, module.path)}</nav>\n".as_str());
 	body.push_str("<h1><small>module</small> {module.path}</h1>\n".as_str());
+	let told = false;
 	for row in rows.iter() {
 		if row.names_module(module.path) {
 			body.push_str("<p class=\"overview\">");
 			prose(library, &mut body, row.text, at);
 			body.push_str("</p>\n");
+			told = true;
 		}
+	}
+	if !told {
+		documented(library, &mut body, module_doc(library, at), at, "overview");
 	}
 	body.push_str("<pre class=\"use\"><i>use</i> {module.path}::Name;</pre>\n".as_str());
 	children(library, rows, &mut body, at);
@@ -115,6 +120,11 @@ fn summary(library: &Library, rows: &Vec<Row>, into: &mut String, at: usize) {
 			prose(library, into, first_sentence(row.text), at);
 			return;
 		}
+	}
+	let told = module_doc(library, at);
+	if told.len > 0 {
+		prose(library, into, opening_sentence(told), at);
+		return;
 	}
 	let named = Vec<str>::new();
 	let more: usize = 0;
@@ -211,7 +221,14 @@ fn index_line(library: &Library, into: &mut String, at: usize, entry: &Entry, la
 	} else {
 		entry.name
 	};
-	into.push_str("<li><i>{label}</i> <a href=\"#{anchor}\">{entry.name}</a></li>\n".as_str());
+	into.push_str("<li><i>{label}</i> <a href=\"#{anchor}\">{entry.name}</a>".as_str());
+	let doc = declared(library, at, entry).doc;
+	if doc.len > 0 {
+		into.push_str(" <span class=\"gist\">");
+		prose(library, into, opening_sentence(doc), at);
+		into.push_str("</span>");
+	}
+	into.push_str("</li>\n");
 }
 
 fn files(library: &Library, rows: &Vec<Row>, into: &mut String, at: usize) {
@@ -271,7 +288,9 @@ fn plain(library: &Library, into: &mut String, at: usize, entry: &Entry) {
 		"<section class=\"decl\" id=\"{anchor}\">\n<h3><a class=\"self\" href=\"#{anchor}\">{item.name}</a>{source_link(file_path(library, place), item.line)}</h3>\n<pre>".as_str()
 	);
 	linked(library, into, item.signature, place, item.name, &bound);
-	into.push_str("</pre>\n</section>\n");
+	into.push_str("</pre>\n");
+	documented(library, into, item.doc, at, "doc");
+	into.push_str("</section>\n");
 }
 
 fn typed_section(library: &Library, into: &mut String, at: usize, entry: &Entry) {
@@ -291,6 +310,7 @@ fn typed_section(library: &Library, into: &mut String, at: usize, entry: &Entry)
 	);
 	linked(library, into, item.signature, place, item.name, &bound);
 	into.push_str("</pre>\n");
+	documented(library, into, item.doc, at, "doc");
 	if found is None {
 		into.push_str("</section>\n");
 		return;
@@ -396,7 +416,35 @@ fn member_block(
 		"<div class=\"member\" id=\"{anchor}\"><h5><a class=\"self\" href=\"#{anchor}\">{member.name}</a>{source_link(file_path(library, place), member.line)}</h5><pre>".as_str()
 	);
 	linked(library, into, member.signature, place, member.name, &bound);
-	into.push_str("</pre></div>\n");
+	into.push_str("</pre>");
+	documented(library, into, member.doc, place.module, "doc");
+	into.push_str("</div>\n");
+}
+
+fn documented(library: &Library, into: &mut String, doc: str, module: usize, class: str) {
+	if doc.len == 0 {
+		return;
+	}
+	for paragraph in doc.split_str("\n\n") {
+		into.push_str("<p class=\"{class}\">".as_str());
+		prose(library, into, paragraph, module);
+		into.push_str("</p>\n");
+	}
+}
+
+fn module_doc(library: &Library, at: usize) -> str {
+	let module = library.tree.modules.try_index(at).unwrap();
+	let name = last_segment(module.path);
+	for file in module.files.iter() {
+		if stem_of(file.path) == name {
+			for item in file.items.iter() {
+				if item.doc.len > 0 {
+					return item.doc;
+				}
+			}
+		}
+	}
+	""
 }
 
 fn strays(library: &Library, into: &mut String, at: usize) {

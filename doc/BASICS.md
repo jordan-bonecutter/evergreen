@@ -1190,6 +1190,23 @@ fn main() -> Result<(), String> {
 }
 ```
 
+## Doc comments
+
+Evergreen has no comments. A declaration may carry doc lines: `///` lines
+directly above a type, `fn`, `const`, `trait`, `prop`, `lemma` or a member of
+an `impl` or `trait`, with no blank line between them and it.
+
+```evg
+/// The byte length of a frame header.
+const HEADER_BYTES = 12;
+```
+
+`//`, a `///` after code, inside a body, above a `use`, an `impl` or a field,
+or followed by a blank line is refused: "a `///` doc comment sits on its own
+lines directly before a declaration". The language server's hover and the
+documentation site show the text; its first sentence is the declaration's
+line in a module's index.
+
 ## Formatting
 
 `evergreen fmt FILE...` rewrites the files in place; `evergreen fmt --check
@@ -1216,7 +1233,7 @@ formatting once did.
 - A `match` puts one arm per line, `,` after an arm that is not a block.
   Lists of plain numbers fill each line and keep the author's line breaks.
 - At most one blank line is kept where the author left one; none is added.
-  Comments are kept.
+  Doc comments are kept verbatim, one per line, above their declaration.
 
 ## The library
 

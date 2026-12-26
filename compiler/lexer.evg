@@ -1,3 +1,4 @@
+use doc_comment::DocComment;
 use integer::Integer128;
 use sources::Sources;
 use std::str::is_digit;
@@ -12,6 +13,7 @@ type Lexer = struct {
 	text: str;
 	start: usize;
 	tokens: Vec(Token);
+	docs: Vec(DocComment);
 };
 
 impl Lexer {
@@ -35,7 +37,7 @@ impl Lexer {
 			if is_space(byte) {
 				at += 1;
 			} else if byte == '/' && at + 1 < to && self.text[at + 1] == '/' {
-				at = self.line_end(at);
+				at = self.doc_line(at, to);
 			} else if is_letter(byte) {
 				let end = self.word_end(at, to);
 				self.tokens.push(
@@ -63,6 +65,30 @@ impl Lexer {
 				at = self.punct(at, to);
 			}
 		}
+	}
+
+	mut method& doc_line(at: usize, to: usize) -> usize {
+		if at + 2 >= to || self.text[at + 2] != '/' {
+			self.fail(at, DocComment::NO_COMMENTS);
+		}
+		let before = at;
+		while before > 0 && (self.text[before - 1] == ' ' || self.text[before - 1] == '\t') {
+			before -= 1;
+		}
+		if before > 0 && self.text[before - 1] != '\n' {
+			self.fail(at, DocComment::MISPLACED);
+		}
+		let end = self.line_end(at);
+		let next = end + 1;
+		while next < self.text.len && is_space(self.text[next]) && self.text[next] != '\n' {
+			next += 1;
+		}
+		self.docs.push(DocComment {
+			at: self.start + at,
+			next: self.tokens.len,
+			spaced: next >= self.text.len || self.text[next] == '\n',
+		});
+		end
 	}
 
 	method& line_end(from: usize) -> usize {
