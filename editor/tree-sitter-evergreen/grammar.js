@@ -407,6 +407,9 @@ module.exports = grammar({
 
     ideal: (_) => 'ideal',
 
+    // `atomic update` is a transition; `atomic` elsewhere is a plain name.
+    atomic: (_) => 'atomic',
+
     mutable_specifier: (_) => 'mut',
 
     _signature: ($) => seq(
@@ -710,6 +713,7 @@ module.exports = grammar({
     ),
 
     update_statement: ($) => seq(
+      optional($.atomic),
       'update',
       field('fact', $._bare_expression),
       'with',
@@ -804,6 +808,7 @@ module.exports = grammar({
       // when a name follows them.
       prec(1, alias('fact', $.identifier)),
       prec(1, alias('update', $.identifier)),
+      prec(1, alias('atomic', $.identifier)),
     ),
 
     parenthesized_expression: ($) => seq('(', $._expression, ')'),

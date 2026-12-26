@@ -653,10 +653,12 @@ not. A write through a `&volatile` must be proven consistent: an item of a
 inside the range this thread holds, which no other thread's view covers
 (ranges, below). A read through a `&volatile` is allowed and assumes
 nothing, a plain write through one is refused, and an atomic transition is how
-a write earns a consistent view. An `update` of a place behind a `&volatile` is a
-transition: other threads see the place, so nothing in it is written but
-one atomic operation, and what a thread learns is whether it is the one
-thread that may use a `Volatile(T)`.
+a write earns a consistent view. A transition is spelled `atomic update`: it
+updates a fact of a place behind a `&volatile`, which other threads see, so
+nothing in it is written but one atomic operation, and what a thread learns
+is whether it is the one thread that may use a `Volatile(T)`. A plain
+`update` of such a place is refused, and so is an `atomic update` of a place
+no `&volatile` reaches.
 
 ```evg
 type Mutex<T> = struct {
@@ -667,7 +669,7 @@ type Mutex<T> = struct {
 };
 
 fn take(mutex: &volatile Self) -> usize ensures result == 0 => consistent(mutex.data) {
-    update mutex.unlocked with { consistent(mutex.data); } by {
+    atomic update mutex.unlocked with { consistent(mutex.data); } by {
         compare_and_swap(&mutex.word, 0, 1)
     }
 }
@@ -711,6 +713,15 @@ type Log = struct {
     fact published = consistent(self.bytes[0..self.state / 2]);
     fact writing = self.state % 2 == 0 <=> inconsistent(self.bytes[self.state / 2..ROOM]);
 };
+
+fn published(log: &volatile Log, from: usize, to: usize)
+    where consistent(log.bytes[from..ROOM]) && inconsistent(log.bytes[0..from])
+        && from < ROOM && from <= to && to <= ROOM
+{
+    atomic update log.writing with { consistent(log.bytes[0..to]); } by {
+        atomic_store(&log.state, to + to)
+    }
+}
 ```
 
 `state` is the published length doubled, plus one while a writer holds the

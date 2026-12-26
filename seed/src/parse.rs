@@ -564,8 +564,9 @@ impl Parser {
                 self.skip_fact();
                 continue;
             }
-            if self.starts("update") {
-                self.at += 1;
+            let atomic = self.word("atomic") && matches!(self.ahead(1), Tok::Ident(found) if found == "update");
+            if atomic || self.starts("update") {
+                self.at += 1 + atomic as usize;
                 self.bare_expr()?;
                 self.at += 1;
                 self.block()?;
