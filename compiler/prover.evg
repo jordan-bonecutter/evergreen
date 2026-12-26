@@ -5,6 +5,7 @@ use integer::signed;
 use inequalities::Inequalities;
 use mark::Mark;
 use numbers::Numbers;
+use quotient::Quotient;
 use term::Term;
 use terms::Terms;
 use trigger::Trigger;
@@ -29,6 +30,7 @@ type Prover = struct {
 	mirrors: Vec(usize);
 	plain: bool;
 	depth: usize;
+	quotients: Vec(Quotient);
 };
 
 impl Prover {
@@ -39,6 +41,7 @@ impl Prover {
 	const LINKED = 4;
 	const FORKS = 2;
 	const DEPTH = 256;
+	const SPLITS = 16;
 
 	fn new() -> Self {
 		let prover = Self {
@@ -58,6 +61,7 @@ impl Prover {
 			seen: Vec(usize)::new(),
 			stamp: 0,
 			blocker: 0,
+			quotients: Vec(Quotient)::new(),
 			mirrors: Vec(usize)::new(),
 			plain: false,
 			depth: 0,
@@ -147,6 +151,22 @@ impl Prover {
 		} else {
 			Option(isize)::None()
 		}
+	}
+
+	method& forms(term: usize) -> Vec(usize) {
+		let found = Vec(usize)::new();
+		let member = term;
+		while member < self.classes.members.len {
+			let kind = self.terms.all.try_index(member).unwrap().kind;
+			if member != term && (kind == Term::SUM || kind == Term::NUMBER) {
+				found.push(member);
+			}
+			member = self.classes.members[member].next;
+			if member == term {
+				break;
+			}
+		}
+		found
 	}
 
 	method& level(term: usize) -> Option(isize) {
@@ -285,7 +305,147 @@ impl Prover {
 		self.depth -= 1;
 	}
 
+	mut method& divide(function: usize, argument: usize, divisor: usize, by: isize) -> Quotient {
+		let arguments = Vec(usize)::new();
+		arguments.push(argument);
+		arguments.push(divisor);
+		let quotient = self.terms.apply(function, &arguments);
+		let floor = self.terms.scaled(quotient, by);
+		let entry = Quotient {
+			argument: argument,
+			divisor: divisor,
+			by: by,
+			quotient: quotient,
+			remainder: self.terms.combined(argument, -1, floor),
+			function: function,
+		};
+		self.quotients.push(entry);
+		entry
+	}
+
+	mut method& divided(entry: Quotient) -> usize {
+		let floor = self.terms.scaled(entry.quotient, entry.by);
+		let known = self.both(
+			self.at_most(floor, entry.argument),
+			self.less(entry.argument, self.sum(floor, self.number(entry.by))),
+		);
+		let zero = self.number(0);
+		let by = self.number(entry.by);
+		known = self.both(
+			known,
+			self.implies(
+				self.both(self.at_most(zero, entry.argument), self.less(entry.argument, by)),
+				self.equal(entry.quotient, zero),
+			),
+		);
+		known = self.both(
+			known,
+			self.implies(
+				self.both(
+					self.at_most(by, entry.argument),
+					self.less(entry.argument, self.sum(by, by)),
+				),
+				self.equal(entry.quotient, self.number(1)),
+			),
+		);
+		known = self.both(known, self.decomposed(entry, entry.argument));
+		let forms = self.forms(entry.argument);
+		for i in 0..forms.len {
+			known = self.both(known, self.decomposed(entry, forms[i]));
+		}
+		known
+	}
+
+	mut method& decomposed(entry: Quotient, form: usize) -> usize {
+		if entry.by <= 0 {
+			return self.terms.truth;
+		}
+		let info = *self.terms.all.try_index(form).unwrap();
+		if info.kind == Term::NUMBER {
+			return self.halved(entry, self.number(0), info.value);
+		}
+		if info.kind != Term::SUM {
+			return self.terms.truth;
+		}
+		let multiple = self.number(0);
+		let rest: usize = 0;
+		let factor: isize = 0;
+		for i in 0..info.count {
+			let atom = self.terms.child(form, i);
+			let scale = self.terms.factor(form, i);
+			if scale % entry.by == 0 {
+				multiple = self.sum(multiple, self.terms.scaled(atom, scale / entry.by));
+			} else if rest == 0 {
+				rest = atom;
+				factor = scale;
+			} else {
+				return self.terms.truth;
+			}
+		}
+		if rest == 0 {
+			return self.halved(entry, multiple, info.value);
+		}
+		if entry.by > SPLITS {
+			return self.terms.truth;
+		}
+		let arguments = Vec(usize)::new();
+		arguments.push(rest);
+		arguments.push(entry.divisor);
+		let inner = self.terms.apply(entry.function, &arguments);
+		let low = self.terms.scaled(inner, entry.by);
+		let known = self.both(
+			self.at_most(low, rest),
+			self.less(rest, self.sum(low, self.number(entry.by))),
+		);
+		let left_over = self.difference(rest, low);
+		let carried = self.sum(multiple, self.terms.scaled(inner, factor));
+		let value: isize = 0;
+		while value < entry.by {
+			known = self.both(
+				known,
+				self.implies(
+					self.equal(left_over, self.number(value)),
+					self.halved(entry, carried, factor * value + info.value),
+				),
+			);
+			value += 1;
+		}
+		known
+	}
+
+	mut method& halved(entry: Quotient, whole: usize, offset: isize) -> usize {
+		let by = entry.by;
+		if by <= 0 {
+			return self.terms.truth;
+		}
+		let low = if offset >= 0 { offset / by } else { 0 - (by - 1 - offset) / by };
+		self.both(
+			self.equal(entry.quotient, self.sum(whole, self.number(low))),
+			self.equal(entry.remainder, self.number(offset - by * low)),
+		)
+	}
+
+	mut method& regrouped(member: usize) {
+		let kind = self.terms.all.try_index(member).unwrap().kind;
+		if kind != Term::SUM && kind != Term::NUMBER {
+			return;
+		}
+		let root = self.classes.find(member);
+		for i in 0..self.quotients.len {
+			let entry = *self.quotients.try_index(i).unwrap();
+			if entry.argument != member && self.classes.find(entry.argument) == root {
+				let known = self.decomposed(entry, member);
+				if known != self.terms.truth {
+					self.accept(known);
+				}
+			}
+		}
+	}
+
 	mut method& follow(member: usize) {
+		if self.quotients.len != 0 {
+			self.regrouped(member);
+		}
 		let root = self.classes.find(member);
 		if root == self.terms.truth {
 			self.learn(member);
