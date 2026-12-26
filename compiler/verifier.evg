@@ -87,6 +87,7 @@ type Verifier = struct {
 	checking: usize;
 	site: usize;
 	length: usize;
+	address: usize;
 	tagof: usize;
 	members: HashMap(usize, usize);
 	valueof: usize;
@@ -177,6 +178,7 @@ impl Verifier {
 			checking: BODY,
 			site: 0,
 			length: 0,
+			address: 0,
 			tagof: 0,
 			members: HashMap(usize, usize)::new(),
 			valueof: 0,
@@ -474,6 +476,7 @@ impl Verifier {
 	mut method& verify(index: usize) {
 		self.prover = Prover::new();
 		self.length = self.prover.function("length");
+		self.address = self.prover.function("address");
 		self.tagof = self.prover.function("tagof");
 		self.members = HashMap(usize, usize)::new();
 		self.valueof = self.prover.function("valueof");
@@ -3239,6 +3242,8 @@ impl Verifier {
 				self.lowering.known.boolean,
 				self.prover.all(variable, body),
 			);
+		} else if kind == Inst::ADDRESSED {
+			self.located(inst);
 		} else if kind == Inst::COUNT {
 			self.write(
 				self.spot(inst.to),
@@ -3518,6 +3523,16 @@ impl Verifier {
 			}
 		}
 		held.count != 0
+	}
+
+	mut method& located(inst: Inst) {
+		let arguments = Vec(usize)::new();
+		arguments.push(self.read(self.spot(inst.from), self.lowering.raw));
+		let term = self.prover.apply(self.address, &arguments);
+		let range = self.range(self.lowering.known.word);
+		self.know(self.prover.at_most(range.low, term));
+		self.know(self.prover.at_most(term, range.high));
+		self.write(self.spot(inst.to), self.lowering.known.word, term);
 	}
 
 	mut method& run(pointer: usize) -> usize {
@@ -4650,6 +4665,7 @@ impl Verifier {
 				|| inst.kind == Inst::BIND
 				|| inst.kind == Inst::EVERY
 				|| inst.kind == Inst::COUNT
+				|| inst.kind == Inst::ADDRESSED
 				|| inst.kind == Inst::IDEAL
 			{
 				let to = self.spot(inst.to);

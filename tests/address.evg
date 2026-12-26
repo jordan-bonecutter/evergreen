@@ -1,0 +1,68 @@
+type Pair = struct {
+	left: u32;
+	right: u32;
+};
+
+type Pinned = struct {
+	target: &const u64;
+	at: usize;
+} where {
+	fact located = self.at == address(self.target);
+};
+
+fn pin(target: &const u64) -> Pinned {
+	Pinned { target: target, at: address(target) }
+}
+
+fn same(item: &u64) -> &u64 ensures address(result) == address(item) {
+	item
+}
+
+fn where_is<T>(item: &T) -> usize {
+	address(item)
+}
+
+fn bump(item: &mut u64, at: usize) -> usize ensures result == address(item) {
+	*item += 1;
+	if at == address(item) { at } else { address(item) }
+}
+
+fn gap(low: usize, high: usize) -> usize {
+	if high >= low { high - low } else { low - high }
+}
+
+fn main() {
+	let x: u64 = 5;
+	let first = address(&x);
+	let p = &x;
+	let before = address(p);
+	let y = *p + 1;
+	fact stable = before == address(p);
+	let r = same(p);
+	fact kept = address(r) == before;
+	print("{first == before} {y}\n");
+	let pair = Pair { left: 1, right: 2 };
+	print("{gap(address(&pair.left), address(&pair.right))}\n");
+	let items = Vec(u64)::new();
+	items.push(1);
+	items.push(2);
+	items.push(3);
+	print("{gap(address(&items[0]), address(&items[2]))}\n");
+	let run: array(u16, 4) = [1, 2, 3, 4];
+	let slice = &run[1..3];
+	print("{gap(address(&run[0]), address(&slice[1]))}\n");
+	let pinned = pin(&x);
+	fact held = pinned.at == address(pinned.target);
+	print("{pinned.at == first}\n");
+	let m: u64 = 1;
+	let q = &mut m;
+	let seen = address(q);
+	*q = 2;
+	print("{seen == address(q)} {m}\n");
+	let again = bump(q, address(q));
+	fact told = again == address(q);
+	print("{again == seen} {where_is(&pair) == address(&pair.left)} {m}\n");
+	let shared: usize = 9;
+	let watched = &volatile shared;
+	print("{address(watched) == address(&shared)}\n");
+}
