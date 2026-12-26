@@ -1,0 +1,95 @@
+use platform::atomic::atomic_load;
+use platform::atomic::atomic_store;
+use platform::atomic::compare_and_swap;
+
+const ROOM: usize = 4096;
+const LOCKED: usize = 4097;
+
+type Log = struct {
+	state: usize;
+	bytes: Volatile(array(u8, 4096));
+} where {
+	fact open = self.state < LOCKED
+		=> consistent(self.bytes[0..self.state]) && inconsistent(self.bytes[self.state..ROOM]);
+	fact shut = self.state >= LOCKED
+		=> consistent(self.bytes[0..self.state - LOCKED])
+			&& !inconsistent(self.bytes[self.state - LOCKED..ROOM]);
+};
+
+impl Log {
+	fn new() -> Log {
+		let empty: array(u8, 4096) = [0; 4096];
+		Log { state: 0, bytes: empty }
+	}
+
+	fn observed(log: &volatile Log) -> usize ensures consistent(log.bytes[0..result]) {
+		let state = Log::loaded(log);
+		if state < LOCKED {
+			return state;
+		}
+		state - LOCKED
+	}
+
+	fn loaded(log: &volatile Log) -> usize
+		ensures result < LOCKED => consistent(log.bytes[0..result])
+		ensures result >= LOCKED => consistent(log.bytes[0..result - LOCKED])
+	{
+		update log.open with {
+			consistent(log.bytes[0..log.state % LOCKED]);
+		} by {
+			atomic_load(&log.state)
+		}
+	}
+
+	fn view(log: &volatile Log, have: usize) -> str ensures result.len <= have {
+		let seen = Log::observed(log);
+		let shown = if have < seen { have } else { seen };
+		str { data: &log.bytes[0..shown] as &const array_head(u8), len: shown }
+	}
+
+	fn read(log: &volatile Log) -> str {
+		let have = Log::observed(log);
+		str { data: &log.bytes[0..have] as &const array_head(u8), len: have }
+	}
+
+	fn taken(log: &volatile Log, seen: usize) -> usize
+		where seen < ROOM
+		ensures result == seen
+			=> consistent(log.bytes[seen..ROOM]) && inconsistent(log.bytes[0..seen])
+	{
+		update log.shut with {
+			consistent(log.bytes[log.state - LOCKED..ROOM]);
+		} by {
+			compare_and_swap(&log.state, seen, seen + LOCKED)
+		}
+	}
+
+	fn published(log: &volatile Log, from: usize, to: usize)
+		where consistent(log.bytes[from..ROOM])
+			&& inconsistent(log.bytes[0..from])
+			&& from < ROOM
+			&& from <= to
+			&& to <= ROOM
+	{
+		update log.open with {
+			consistent(log.bytes[0..to]);
+		} by {
+			atomic_store(&log.state, to)
+		}
+	}
+
+	fn append(log: &volatile Log, data: str) -> bool {
+		let seen = log.state;
+		if seen >= ROOM || data.len > ROOM - seen {
+			return false;
+		}
+		if Log::taken(log, seen) != seen {
+			return false;
+		}
+		for i in 0..data.len {
+			log.bytes[seen + i] = data[i];
+		}
+		Log::published(log, seen, seen + data.len);
+		true
+	}
+}

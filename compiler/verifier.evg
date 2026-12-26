@@ -91,6 +91,7 @@ type Verifier = struct {
 	members: HashMap(usize, usize);
 	valueof: usize;
 	paired: usize;
+	quotient: usize;
 	viewed: usize;
 	prefix: usize;
 	bounds: usize;
@@ -181,6 +182,7 @@ impl Verifier {
 			members: HashMap(usize, usize)::new(),
 			valueof: 0,
 			paired: 0,
+			quotient: 0,
 			viewed: 0,
 			prefix: 0,
 			bounds: 0,
@@ -478,6 +480,7 @@ impl Verifier {
 		self.members = HashMap(usize, usize)::new();
 		self.valueof = self.prover.function("valueof");
 		self.paired = self.prover.function("paired");
+		self.quotient = self.prover.function("quotient");
 		self.viewed = self.prover.function("viewed");
 		self.prefix = self.prover.function("prefix");
 		self.shift = self.prover.function("shift");
@@ -729,6 +732,10 @@ impl Verifier {
 	}
 
 	mut method& hold(inst: Inst) {
+		if inst.number == Inst::POISED && inst.size == 1 {
+			self.poised_range(inst);
+			return;
+		}
 		if inst.number == Inst::POISED {
 			self.poised(inst);
 			return;
@@ -782,7 +789,373 @@ impl Verifier {
 		} else if held {
 			self.assume(self.prover.not(self.prover.equal(global, kept)));
 		}
-		self.transits.push(Transit { object: object, global: global, held: held });
+		self.transits.push(Transit {
+			before: Vec(Cell)::new(),
+			facts: 0,
+			object: object,
+			global: global,
+			held: held,
+			published: 0,
+			held_to: 0,
+			seen: 0,
+			owned_from: 0,
+			owned_to: 0,
+		});
+	}
+
+	mut method& poised_range(inst: Inst) {
+		let object = self.instance(inst);
+		let spot = object.spot.shifted(inst.list);
+		let union = self.lowering.field_at(object.ty, inst.list);
+		let seen = self.span(spot, union, Inst::SEEN);
+		let owned_from = self.span(spot, union, Inst::OWNED_FROM);
+		let owned_to = self.span(spot, union, Inst::OWNED_TO);
+		let held = self.prover.prove(self.prover.less(owned_from, owned_to));
+		self.clear(
+			object.spot.region,
+			object.spot.offset,
+			object.spot.offset + self.reach(object.ty),
+		);
+		let published = self.prover.fresh("published");
+		let held_to = self.prover.fresh("held");
+		self.assume(self.prover.at_most(seen, published));
+		self.assume(self.prover.at_most(published, held_to));
+		self.assume(self.prover.at_most(held_to, self.natural(self.span_count(union))));
+		let holding = self.prover.both(
+			self.prover.equal(owned_from, published),
+			self.prover.equal(owned_to, held_to),
+		);
+		self.assume(
+			if held {
+				holding
+			} else {
+				self.prover.implies(self.prover.less(owned_from, owned_to), holding)
+			}
+		);
+		let facts = self.spanned_facts(object, spot, union, published, held_to);
+		self.assume(facts);
+		let before = Vec(Cell)::new();
+		for i in 0..self.cells.len {
+			let cell = self.cells[i];
+			if cell.kind == Cell::VALUE
+				&& cell.within(
+					object.spot.region,
+					object.spot.offset,
+					object.spot.offset + self.reach(object.ty),
+				)
+			{
+				before.push(cell);
+			}
+		}
+		self.transits.push(Transit {
+			before: before,
+			facts: facts,
+			object: object,
+			global: 0,
+			held: held,
+			published: published,
+			held_to: held_to,
+			seen: seen,
+			owned_from: owned_from,
+			owned_to: owned_to,
+		});
+	}
+
+	mut method& spanned_facts(
+		object: Object,
+		spot: Spot,
+		union: usize,
+		published: usize,
+		held_to: usize,
+	) -> usize {
+		self.respan(spot, union, Inst::PUBLISHED, published);
+		self.respan(spot, union, Inst::HELD, held_to);
+		self.gather(object)
+	}
+
+	mut method& shift(inst: Inst) {
+		let transit = self.transits.pop().unwrap();
+		let object = transit.object;
+		let spot = self.instance(inst).spot;
+		let union = inst.ty;
+		let low = self.read(self.spot(inst.from), self.lowering.integer);
+		let high = self.read(self.spot(inst.to), self.lowering.integer);
+		let published = transit.published;
+		let held_to = transit.held_to;
+		for i in 0..transit.before.len {
+			let cell = transit.before[i];
+			if self.prover.prove(self.prover.equal(self.read(cell.spot(), cell.ty), cell.term)) {
+				self.write(cell.spot(), cell.ty, cell.term);
+			}
+		}
+		let unchanged = self.prover.truth(true);
+		for i in 0..transit.before.len {
+			let cell = transit.before[i];
+			unchanged = self.prover.both(
+				unchanged,
+				self.prover.equal(self.read(cell.spot(), cell.ty), cell.term),
+			);
+		}
+		let stayed = self.prover.either(
+			unchanged,
+			self.spanned_facts(object, spot, union, published, held_to),
+		);
+		if inst.number == 1 && !transit.held {
+			self.taken_or_seen(inst, transit, spot, low, high, stayed);
+			return;
+		}
+		if !transit.held {
+			self.lowering.fail(
+				inst.at,
+				"cannot prove this thread holds the range it would give up",
+			);
+		}
+		let next_seen = transit.seen;
+		let next_end = published;
+		let moved = if inst.number == 1 {
+			if !self.prover.prove(self.prover.at_most(published, high)) {
+				self.lowering.fail(
+					inst.at,
+					"cannot prove the published range only grows: this would end it before where it ends now",
+				);
+			}
+			if !self.prover.prove(self.prover.at_most(high, held_to)) {
+				self.lowering.fail(
+					inst.at,
+					"cannot prove this thread holds every item it would publish",
+				);
+			}
+			next_seen = high;
+			next_end = high;
+			self.spanned_facts(object, spot, union, high, high)
+		} else {
+			if !self.prover.prove(
+				self.prover.both(
+					self.prover.at_most(low, published),
+					self.prover.at_most(held_to, high),
+				)
+			) {
+				self.lowering.fail(
+					inst.at,
+					"cannot prove the range given up covers all this thread holds",
+				);
+			}
+			self.spanned_facts(object, spot, union, published, published)
+		};
+		if !self.cases(self.prover.either(moved, stayed), stayed) {
+			self.unkept(inst, object);
+		}
+		if self.prover.prove(moved) {
+			self.settle_span(object, spot, union, next_seen, next_end, next_end);
+			return;
+		}
+		self.choose(object, spot, union, moved, transit, next_seen, next_end, next_end);
+	}
+
+	mut method& choose(
+		object: Object,
+		spot: Spot,
+		union: usize,
+		moved: usize,
+		transit: Transit,
+		seen: usize,
+		owned_from: usize,
+		owned_to: usize,
+	) {
+		let after_seen = self.prover.fresh("seen");
+		let after_from = self.prover.fresh("owned");
+		let after_to = self.prover.fresh("owned");
+		self.assume(
+			self.prover.implies(
+				moved,
+				self.prover.both(
+					self.prover.equal(after_seen, seen),
+					self.prover.both(
+						self.prover.equal(after_from, owned_from),
+						self.prover.equal(after_to, owned_to),
+					),
+				),
+			)
+		);
+		self.assume(
+			self.prover.implies(
+				self.prover.not(moved),
+				self.prover.both(
+					self.prover.equal(after_seen, transit.seen),
+					self.prover.both(
+						self.prover.equal(after_from, transit.owned_from),
+						self.prover.equal(after_to, transit.owned_to),
+					),
+				),
+			)
+		);
+		self.settle_span(object, spot, union, after_seen, after_from, after_to);
+	}
+
+	mut method& taken_or_seen(
+		inst: Inst,
+		transit: Transit,
+		spot: Spot,
+		low: usize,
+		high: usize,
+		stayed: usize,
+	) {
+		let object = transit.object;
+		let union = inst.ty;
+		let published = transit.published;
+		if self.prover.prove(stayed) {
+			if !self.cases(self.prover.at_most(high, published), transit.facts) {
+				self.lowering.fail(
+					inst.at,
+					"cannot prove this range is published when the operation takes effect, and this operation takes nothing",
+				);
+			}
+			self.settle_span(object, spot, union, published, transit.owned_from, transit.owned_to);
+			return;
+		}
+		if self.prover.prove(self.prover.less(self.natural(self.span_count(union)), high)) {
+			self.lowering.fail(inst.at, "this range runs past the end of the array");
+		}
+		let moved = self.prover.both(
+			self.prover.both(
+				self.prover.at_most(transit.held_to, published),
+				self.prover.equal(published, low),
+			),
+			self.prover.both(
+				self.prover.both(
+					self.prover.less(low, high),
+					self.prover.at_most(high, self.natural(self.span_count(union))),
+				),
+				self.spanned_facts(object, spot, union, published, high),
+			),
+		);
+		if !self.cases(self.prover.either(moved, stayed), stayed) {
+			let loose = self.prover.both(
+				self.prover.both(
+					self.prover.at_most(transit.held_to, published),
+					self.prover.at_most(published, low),
+				),
+				self.prover.both(
+					self.prover.both(
+						self.prover.less(low, high),
+						self.prover.at_most(high, self.natural(self.span_count(union))),
+					),
+					self.spanned_facts(object, spot, union, published, high),
+				),
+			);
+			if self.cases(self.prover.either(loose, stayed), stayed) {
+				self.lowering.fail(
+					inst.at,
+					"cannot prove this range starts where the published range ends: a range is taken at the published end, so publishing it never leaves a gap",
+				);
+			}
+			self.unkept(inst, object);
+		}
+		let zero = self.natural(0);
+		if self.prover.prove(moved) {
+			self.settle_span(object, spot, union, zero, low, high);
+			return;
+		}
+		self.choose(object, spot, union, moved, transit, zero, low, high);
+	}
+
+	mut method& cases(goal: usize, facts: usize) -> bool {
+		if self.prover.prove(goal) {
+			return true;
+		}
+		let conditions = Vec(usize)::new();
+		self.conditions(facts, &mut conditions);
+		for i in 0..conditions.len {
+			let condition = conditions[i];
+			if self.prover.prove(self.prover.implies(condition, goal))
+				&& self.prover.prove(self.prover.implies(self.prover.not(condition), goal))
+			{
+				return true;
+			}
+		}
+		false
+	}
+
+	mut method& conditions(term: usize, into: &mut Vec(usize)) {
+		let kind = self.prover.terms.all.try_index(term).unwrap().kind;
+		if kind == Term::BOTH || kind == Term::EITHER {
+			self.conditions(self.prover.terms.child(term, 0), into);
+			self.conditions(self.prover.terms.child(term, 1), into);
+		} else if kind == Term::IMPLIES && !into.contains(&self.prover.terms.child(term, 0)) {
+			into.push(self.prover.terms.child(term, 0));
+		}
+	}
+
+	mut method& unkept(inst: Inst, object: Object) -> never {
+		self.lowering.fail(
+			inst.at,
+			"cannot prove the facts of `{self.lowering.show(object.ty)}` hold for every thread whether or not this operation takes effect",
+		)
+	}
+
+	mut method& settle_span(
+		object: Object,
+		spot: Spot,
+		union: usize,
+		seen: usize,
+		owned_from: usize,
+		owned_to: usize,
+	) {
+		self.clear(
+			object.spot.region,
+			object.spot.offset,
+			object.spot.offset + self.reach(object.ty),
+		);
+		self.respan(spot, union, Inst::SEEN, seen);
+		self.respan(spot, union, Inst::OWNED_FROM, owned_from);
+		self.respan(spot, union, Inst::OWNED_TO, owned_to);
+	}
+
+	mut method& span_count(union: usize) -> usize {
+		self.lowering.evaluator.types.all.try_index(self.lowering.sole(union)).unwrap().count
+	}
+
+	mut method& natural(value: usize) -> usize {
+		self.prover.natural(value)
+	}
+
+	mut method& span(spot: Spot, ty: usize, end: usize) -> usize {
+		let size = self.extent(ty);
+		let at = self.find(spot, size, Cell::SPAN + end);
+		if at < self.cells.len {
+			return self.cells.try_index(at).unwrap().term;
+		}
+		let term = self.prover.fresh("span");
+		self.know(self.prover.at_most(self.natural(0), term));
+		if !self.exposed.try_index(spot.region).unwrap().vague {
+			self.remember(Cell {
+				region: spot.region,
+				offset: spot.offset,
+				size: size,
+				term: term,
+				ty: self.lowering.integer,
+				kind: Cell::SPAN + end,
+			});
+		}
+		term
+	}
+
+	mut method& respan(spot: Spot, ty: usize, end: usize, term: usize) {
+		let size = self.extent(ty);
+		self.unsettle(spot.region, spot.offset, spot.offset + size);
+		let at = self.find(spot, size, Cell::SPAN + end);
+		if at < self.cells.len {
+			self.cells.try_index(at).unwrap().term = term;
+		} else if !self.exposed.try_index(spot.region).unwrap().vague {
+			self.remember(Cell {
+				region: spot.region,
+				offset: spot.offset,
+				size: size,
+				term: term,
+				ty: self.lowering.integer,
+				kind: Cell::SPAN + end,
+			});
+		}
 	}
 
 	mut method& transit(inst: Inst) {
@@ -1825,7 +2198,8 @@ impl Verifier {
 				hit = self.touching(written, self.exposed.try_index(last).unwrap().planes)
 					&& !self.distinct(region, last);
 			}
-			if other && hit && !self.spared(region, cell) {
+			let view = cell.kind >= Cell::SPAN && cell.kind < Cell::IDEAL && to - from < cell.size;
+			if other && hit && !view && !self.spared(region, cell) {
 				self.unsettle(cell.region, cell.offset, cell.offset + cell.size);
 			} else {
 				*self.cells.try_index(kept).unwrap() = cell;
@@ -2207,7 +2581,7 @@ impl Verifier {
 			let cell = self.cells.try_index(at).unwrap();
 			if cell.region == region {
 				left -= 1;
-				if cell.within(region, from, to) {
+				if cell.wiped(region, from, to) {
 					first = at;
 					held -= 1;
 				}
@@ -2215,7 +2589,7 @@ impl Verifier {
 		}
 		let kept = first;
 		for i in first..self.cells.len {
-			if !self.cells[i].within(region, from, to) {
+			if !self.cells[i].wiped(region, from, to) {
 				*self.cells.try_index(kept).unwrap() = self.cells[i];
 				kept += 1;
 			}
@@ -3148,7 +3522,11 @@ impl Verifier {
 			self.point(inst.to, data);
 		} else if kind == Inst::LOAD {
 			let from = self.behind(inst.pointer).shifted(inst.offset);
-			self.sent(from, self.spot(inst.to), inst);
+			if inst.count == Inst::VOLATILE && self.is_element(from, inst.ty) {
+				self.write(self.spot(inst.to), inst.ty, self.fresh(inst.ty));
+			} else {
+				self.sent(from, self.spot(inst.to), inst);
+			}
 			if inst.count == Inst::VOLATILE {
 				self.clear(from.region, from.offset, from.offset + inst.size);
 			}
@@ -3263,6 +3641,14 @@ impl Verifier {
 			self.suppose(self.instance(inst).spot, inst.ty, inst.number, term);
 		} else if kind == Inst::VACANT {
 			self.vacant(inst);
+		} else if kind == Inst::SPAN && inst.size == Inst::GET {
+			let term = self.span(self.instance(inst).spot, inst.ty, inst.number);
+			self.write(self.spot(inst.to), self.lowering.integer, term);
+		} else if kind == Inst::SPAN && inst.size == Inst::SET {
+			let term = self.read(self.spot(inst.from), self.lowering.integer);
+			self.respan(self.instance(inst).spot, inst.ty, inst.number, term);
+		} else if kind == Inst::SPAN {
+			self.shift(inst);
 		}
 	}
 
@@ -3556,9 +3942,25 @@ impl Verifier {
 			} else {
 				Option(Cell)::None()
 			};
+			let views = Vec(Cell)::new();
+			for i in 0..self.cells.len {
+				if self.cells[i].kind >= Cell::SPAN
+					&& self.cells[i].kind < Cell::IDEAL
+					&& self.cells[i].within(
+						whole.region,
+						whole.offset,
+						whole.offset + self.reach(inst.ty),
+					)
+				{
+					views.push(self.cells[i]);
+				}
+			}
 			let wiped = self.wiped.len;
 			self.forget(whole.region, whole.offset, whole.offset + self.reach(inst.ty));
 			self.wiped.try_index(wiped).unwrap().aimed = true;
+			for i in 0..views.len {
+				self.remember(views[i]);
+			}
 			if tags.is_some() {
 				self.remember(tags.unwrap());
 			}
@@ -3835,6 +4237,20 @@ impl Verifier {
 			if inst.number == Inst::INSIDE {
 				self.blame(inst.at, "cannot prove this slice is inside the array", fact);
 			}
+			if inst.number == Inst::OWNED {
+				self.blame(
+					inst.at,
+					"cannot prove this item is inside the range this thread holds, the only place a `&volatile` view may be written",
+					fact,
+				);
+			}
+			if inst.number == Inst::VIEWED {
+				self.blame(
+					inst.at,
+					"cannot prove this range is in this thread's consistent view, so it is read one word at a time",
+					fact,
+				);
+			}
 			if inst.number == Inst::WIDE {
 				self.blame(
 					inst.at,
@@ -4085,7 +4501,53 @@ impl Verifier {
 		}
 		let left = self.read(self.spot(inst.from), inst.size);
 		let right = self.read(self.spot(inst.pointer), inst.offset);
+		if operator == DIV || operator == REM {
+			self.write(self.spot(inst.to), inst.ty, self.divided(operator, left, right, inst.at));
+			return;
+		}
 		self.write(self.spot(inst.to), inst.ty, self.related(inst.number, inst.size, left, right));
+	}
+
+	mut method& divided(operator: usize, left: usize, right: usize, at: usize) -> usize {
+		let by = self.prover.gap(right, self.prover.number(0));
+		if by.is_none() || by.unwrap() <= 0 {
+			self.lowering.fail(
+				at,
+				"a proposition divides only by a positive constant, which says exactly what the quotient is",
+			);
+		}
+		let arguments = Vec(usize)::new();
+		arguments.push(left);
+		arguments.push(right);
+		let quotient = self.prover.apply(self.quotient, &arguments);
+		let floor = self.times(quotient, right);
+		self.know(
+			self.prover.both(
+				self.prover.at_most(floor, left),
+				self.prover.less(left, self.prover.sum(floor, right)),
+			)
+		);
+		let zero = self.natural(0);
+		self.know(
+			self.prover.implies(
+				self.prover.both(self.prover.at_most(zero, left), self.prover.less(left, right)),
+				self.prover.equal(quotient, zero),
+			)
+		);
+		self.know(
+			self.prover.implies(
+				self.prover.both(
+					self.prover.at_most(right, left),
+					self.prover.less(left, self.prover.sum(right, right)),
+				),
+				self.prover.equal(quotient, self.natural(1)),
+			)
+		);
+		if operator == DIV {
+			quotient
+		} else {
+			self.prover.difference(left, floor)
+		}
 	}
 
 	mut method& related(operator: usize, ty: usize, left: usize, right: usize) -> usize {
@@ -4504,12 +4966,9 @@ impl Verifier {
 					i,
 				);
 			}
-			if self.lowering.volatile(argument.ty) {
-				self.unheld(
-					self.spot(argument.place),
-					argument.ty,
-					inst.kind != Inst::CALL || self.borrows.written(inst.number, i),
-				);
+			let written = inst.kind != Inst::CALL || self.borrows.written(inst.number, i);
+			if self.lowering.volatile(argument.ty) && (written || self.transits.len == 0) {
+				self.unheld(self.spot(argument.place), argument.ty, written);
 			}
 			if self.lowering.sharing(argument.ty) {
 				self.stale(FAR, true, 0);
@@ -4534,7 +4993,9 @@ impl Verifier {
 		for i in 0..self.cells.len {
 			let cell = self.cells[i];
 			if !retyped
-				&& (cell.kind == Cell::TAG || cell.kind == Cell::MAP)
+				&& (cell.kind == Cell::TAG
+					|| cell.kind == Cell::MAP
+					|| (cell.kind >= Cell::SPAN && cell.kind < Cell::IDEAL))
 				&& cell.within(target.region, target.offset, end)
 			{
 				views.push(cell);
@@ -4632,6 +5093,7 @@ impl Verifier {
 		let at = start + 1;
 		let reached: usize = CALM;
 		let landed = Vec(Landing)::new();
+		let shifting = false;
 		while depth != 0 {
 			let inst = *self.lowering.program.routines
 				.try_index(self.current)
@@ -4651,6 +5113,7 @@ impl Verifier {
 				|| inst.kind == Inst::EVERY
 				|| inst.kind == Inst::COUNT
 				|| inst.kind == Inst::IDEAL
+				|| (inst.kind == Inst::SPAN && inst.size == Inst::GET)
 			{
 				let to = self.spot(inst.to);
 				let slots = &self.lowering.program.routines.try_index(self.current).unwrap().slots;
@@ -4666,7 +5129,11 @@ impl Verifier {
 				if inst.kind == Inst::ADDRESS {
 					self.expose(inst.from.slot);
 				}
-			} else if (inst.kind == Inst::TAG || inst.kind == Inst::IDEALIZE) && inst.count == 0 {
+			} else if (inst.kind == Inst::TAG
+				|| inst.kind == Inst::IDEALIZE
+				|| (inst.kind == Inst::SPAN && inst.size != Inst::GET))
+				&& inst.count == 0
+			{
 				self.clear(inst.pointer.slot, 0, FAR);
 			}
 			let level: usize = if inst.kind == Inst::SHARE
@@ -4678,7 +5145,15 @@ impl Verifier {
 				self.reaching(start, at, inst, &mut landed)
 			};
 			reached = if level > reached { level } else { reached };
+			shifting = shifting || self.shifts_views(inst);
 			at += 1;
+		}
+		let views = Vec(Cell)::new();
+		let watched: usize = if shifting { 0 } else { self.cells.len };
+		for i in 0..watched {
+			if self.cells[i].kind >= Cell::SPAN && self.cells[i].kind < Cell::IDEAL {
+				views.push(self.cells[i]);
+			}
 		}
 		let stirred = reached == STIRRED;
 		let stored = reached != CALM;
@@ -4709,6 +5184,30 @@ impl Verifier {
 				self.rise(Spot { region: landed[i].base, offset: landed[i].offset });
 			}
 		}
+		for i in 0..views.len {
+			if self.find(views[i].spot(), views[i].size, views[i].kind) == self.cells.len {
+				self.remember(views[i]);
+			}
+		}
+	}
+
+	mut method& shifts_views(inst: Inst) -> bool {
+		if (inst.kind == Inst::SPAN && inst.size != Inst::GET)
+			|| (inst.kind == Inst::TAG && inst.list != 0)
+		{
+			return true;
+		}
+		if inst.kind != Inst::CALL && inst.kind != Inst::OP {
+			return false;
+		}
+		for i in 0..inst.count {
+			if self.lowering.volatile(
+				self.lowering.program.arguments.try_index(inst.list + i).unwrap().ty
+			) {
+				return true;
+			}
+		}
+		false
 	}
 
 	mut method& settle(to: Landing) -> Landing {
@@ -4819,7 +5318,10 @@ impl Verifier {
 
 	mut method& reaching(start: usize, at: usize, inst: Inst, landed: &mut Vec(Landing)) -> usize {
 		if inst.kind == Inst::STORE
-			|| ((inst.kind == Inst::IDEALIZE || inst.kind == Inst::TAG) && inst.count == 1)
+			|| ((inst.kind == Inst::IDEALIZE
+				|| inst.kind == Inst::TAG
+				|| (inst.kind == Inst::SPAN && inst.size != Inst::GET))
+				&& inst.count == 1)
 		{
 			let to = self.landing(start, at, inst.pointer, inst.offset);
 			to.size = if inst.kind == Inst::STORE { inst.size } else { self.extent(inst.ty) };
