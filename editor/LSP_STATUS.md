@@ -108,3 +108,7 @@ on `lowering.evg`, now 20 ms).
   hierarchical document symbols, generating `impl` stubs or match arms:
   not built yet.
 - Parse errors stop the check of that program; tree-sitter still highlights.
+- Builtins without a declaration in `core/builtin/builtin.evg`: `fail`,
+  `register_op`, `stack_op`, the type names (`Integer`, `type`, `fn`, ...)
+  and the proof words (`old`, `plane`, `typeof`, `exists`, `consistent`);
+  hover on a proof word could read `doc/LOGIC.md` someday.
