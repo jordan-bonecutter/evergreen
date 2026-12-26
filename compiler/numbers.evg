@@ -1,0 +1,249 @@
+use exact::Exact;
+use fraction::Fraction;
+use integer::Integer128;
+use remembered_sum::RememberedSum;
+use whole::Whole;
+
+type Numbers = struct {
+	fractions: Vec(Fraction);
+	opposites: Vec(isize);
+	sums: Vec(RememberedSum);
+	scratch: bool;
+};
+
+impl Numbers {
+	const BASE: isize = 1 << 62;
+	const EPSILON: isize = 1 << 62;
+	const BITS: usize = 4096;
+
+	fn new() -> Self {
+		let numbers = Self {
+			fractions: Vec(Fraction)::new(),
+			opposites: Vec(isize)::new(),
+			sums: Vec(RememberedSum)::filled(
+				RememberedSum { base: 0, factor: 0, amount: 0, total: 0 },
+				256,
+			),
+			scratch: false,
+		};
+		numbers.fractions.push(Fraction {
+			numerator: Whole::zero(),
+			denominator: Whole::unsigned(1),
+			epsilon: 1,
+		});
+		numbers
+	}
+
+	method& fraction(raw: isize) -> Fraction {
+		if raw < BASE {
+			return Fraction::whole(Whole::signed(raw));
+		}
+		self.fractions.try_index((raw - BASE).into_usize_bits()).unwrap().copy()
+	}
+
+	mut method& stored(fraction: Fraction) -> Option(isize) {
+		if fraction.epsilon == 0 && fraction.is_integer() {
+			let small = fraction.numerator.small();
+			if small.is_some() {
+				return small;
+			}
+		}
+		if fraction.length() > BITS {
+			return Option(isize)::None();
+		}
+		self.fractions.push(fraction);
+		Option(isize)::Some(BASE + (self.fractions.len - 1).into_isize_bits())
+	}
+
+	mut method& combined(base: isize, factor: isize, amount: isize) -> Option(isize) {
+		if factor == 0 || amount == 0 {
+			return Option(isize)::Some(base);
+		}
+		if base == 0 && factor == 1 {
+			return Option(isize)::Some(amount);
+		}
+		if base == 0 && factor == -1 && amount >= BASE {
+			return self.opposite(amount);
+		}
+		if base < BASE && factor < BASE && amount < BASE {
+			let quick = Exact::combined(base, factor, amount);
+			if quick.fits && -BASE < quick.value && quick.value < BASE {
+				return Option(isize)::Some(quick.value);
+			}
+		}
+		let slot = (base.into_usize_bits() * 31
+			+ factor.into_usize_bits() * 7
+			+ amount.into_usize_bits())
+			% 256;
+		let known = *self.sums.try_index(slot).unwrap();
+		if known.total != 0
+			&& known.base == base
+			&& known.factor == factor
+			&& known.amount == amount
+		{
+			return Option(isize)::Some(known.total);
+		}
+		let total = self.fraction(base).plus(&self.fraction(factor).scaled(&self.fraction(amount)));
+		let made = self.stored(total);
+		if made.is_some() && !self.scratch {
+			*self.sums.try_index(slot).unwrap() = RememberedSum {
+				base: base,
+				factor: factor,
+				amount: amount,
+				total: made.unwrap(),
+			};
+		}
+		made
+	}
+
+	mut method& opposite(raw: isize) -> Option(isize) {
+		let at = (raw - BASE).into_usize_bits();
+		if at < self.opposites.len && *self.opposites.try_index(at).unwrap() != 0 {
+			return Option(isize)::Some(*self.opposites.try_index(at).unwrap());
+		}
+		let value = self.fraction(raw);
+		value.numerator = value.numerator.negated();
+		value.epsilon = 0 - value.epsilon;
+		let made = self.stored(value);
+		if made.is_some() && !self.scratch {
+			while self.opposites.len <= at {
+				self.opposites.push(0);
+			}
+			*self.opposites.try_index(at).unwrap() = made.unwrap();
+		}
+		made
+	}
+
+	mut method& integer(value: Integer128) -> Option(isize) {
+		self.stored(Fraction::whole(Whole::wide(value)))
+	}
+
+	mut method& float(bits: u64, size: usize) -> Option(isize) {
+		self.stored(Fraction::float(bits, size))
+	}
+
+	mut method& tightened(raw: isize, divisor: isize) -> Option(isize) where divisor > 0 {
+		if raw < BASE {
+			return Option(isize)::Some(raw / divisor + (raw % divisor > 0).into_isize());
+		}
+		let value = self.fraction(raw);
+		if value.epsilon == 0 && value.is_integer() {
+			if divisor == 1 {
+				return Option(isize)::Some(raw);
+			}
+			return self.stored(Fraction::whole(value.numerator.ceiling_by(divisor)));
+		}
+		let scaled = Fraction::reduced(
+			value.numerator.copy(),
+			value.denominator.times(&Whole::signed(divisor)),
+			0,
+		);
+		let level = if value.epsilon > 0 {
+			scaled.floor().plus(&Whole::unsigned(1))
+		} else {
+			scaled.ceiling()
+		};
+		self.stored(Fraction::whole(level))
+	}
+
+	mut method& settled(raw: isize) -> Option(isize) {
+		if raw < BASE {
+			return Option(isize)::Some(raw);
+		}
+		let epsilon = self.fractions.try_index((raw - BASE).into_usize_bits()).unwrap().epsilon;
+		let strict: isize = if epsilon > 0 { 1 } else { 0 };
+		if epsilon == strict {
+			return Option(isize)::Some(raw);
+		}
+		let value = self.fraction(raw);
+		value.epsilon = strict;
+		self.stored(value)
+	}
+
+	method& order(left: isize, right: isize) -> isize {
+		if left < BASE && right < BASE {
+			return if left < right {
+				-1
+			} else if left > right {
+				1
+			} else {
+				0
+			};
+		}
+		if left < BASE {
+			return -self.versus(right, left);
+		}
+		if right < BASE {
+			return self.versus(left, right);
+		}
+		let one = self.fractions.try_index((left - BASE).into_usize_bits()).unwrap();
+		let other = self.fractions.try_index((right - BASE).into_usize_bits()).unwrap();
+		one.order(other)
+	}
+
+	method& versus(handle: isize, small: isize) -> isize {
+		let value = self.fractions.try_index((handle - BASE).into_usize_bits()).unwrap();
+		if value.is_integer() && !value.numerator.is_zero() {
+			return value.numerator.sign();
+		}
+		value.order(&Fraction::whole(Whole::signed(small)))
+	}
+
+	method& at_least(left: isize, right: isize) -> bool {
+		if left < BASE && right < BASE { left >= right } else { self.order(left, right) >= 0 }
+	}
+
+	method& sign(raw: isize) -> isize {
+		if raw >= BASE {
+			self.fractions.try_index((raw - BASE).into_usize_bits()).unwrap().sign()
+		} else if raw > 0 {
+			1
+		} else if raw < 0 {
+			-1
+		} else {
+			0
+		}
+	}
+
+	method& strict(raw: isize) -> bool {
+		raw >= BASE && self.fractions.try_index((raw - BASE).into_usize_bits()).unwrap().epsilon > 0
+	}
+
+	method& same(left: isize, right: isize) -> bool {
+		left == right || (left >= BASE && right >= BASE && self.order(left, right) == 0)
+	}
+
+	method& hash(raw: isize) -> usize {
+		if raw < BASE {
+			raw.into_usize_bits()
+		} else {
+			self.fractions.try_index((raw - BASE).into_usize_bits()).unwrap().hash()
+		}
+	}
+
+	mut method& mark() -> usize {
+		self.scratch = true;
+		self.fractions.len
+	}
+
+	mut method& release(mark: usize) {
+		self.scratch = false;
+		self.fractions.truncate(mark);
+		if self.opposites.len > mark {
+			self.opposites.truncate(mark);
+		}
+	}
+
+	method& size(raw: isize) -> String {
+		if raw < BASE {
+			return "{raw.abs()}";
+		}
+		let value = self.fraction(raw);
+		value.numerator.negative = false;
+		value.show()
+	}
+
+	method& show(raw: isize) -> String {
+		if raw < BASE { "{raw}" } else { self.fraction(raw).show() }
+	}
+}

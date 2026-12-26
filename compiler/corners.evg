@@ -3,6 +3,7 @@ use inst::Inst;
 use inst::little_endian;
 use integer::Integer128;
 use interval::Interval;
+use numbers::Numbers;
 use operator::LE;
 use value::Value;
 use verifier::Verifier;
@@ -73,9 +74,6 @@ fn cornered(verifier: &mut Verifier, inst: Inst) -> Option(Interval) {
 			high = found.unwrap();
 		}
 	}
-	if known && !low.magnitude().fits(62) {
-		return Option(Interval)::None();
-	}
 	Option(Interval)::Some(Interval { low: low, high: high })
 }
 
@@ -143,7 +141,11 @@ fn limit(verifier: &mut Verifier, part: usize, member: usize, sign: isize) -> Op
 	{
 		return Option(Integer128)::None();
 	}
-	let rest = Integer128::signed(verifier.prover.inequalities.bounds[part].offset);
+	let start = wide(verifier, verifier.prover.inequalities.bounds[part].offset);
+	if start.is_none() {
+		return Option(Integer128)::None();
+	}
+	let rest = start.unwrap();
 	let found = false;
 	for i in 0..verifier.prover.terms.all.try_index(part).unwrap().count {
 		let atom = verifier.prover.terms.child(part, i);
@@ -151,7 +153,7 @@ fn limit(verifier: &mut Verifier, part: usize, member: usize, sign: isize) -> Op
 		let known = rank_level(verifier, atom);
 		if atom == member && factor == sign && !found {
 			found = true;
-		} else if known.is_some() {
+		} else if known.is_some() && factor < Numbers::BASE {
 			rest = rest + Integer128::signed(factor) * known.unwrap();
 		} else {
 			return Option(Integer128)::None();
@@ -164,23 +166,18 @@ fn limit(verifier: &mut Verifier, part: usize, member: usize, sign: isize) -> Op
 }
 
 fn rank_level(verifier: &Verifier, atom: usize) -> Option(Integer128) {
-	let known = verifier.prover.constant(atom);
-	if known.is_some() {
-		return Option(Integer128)::Some(Integer128::signed(known.unwrap()));
+	let known = verifier.prover.level(atom);
+	if known.is_none() {
+		return Option(Integer128)::None();
 	}
-	let member = atom;
-	while member < verifier.prover.classes.members.len {
-		for i in 0..verifier.giants.len {
-			if verifier.giants[i].term == member {
-				return Option(Integer128)::Some(verifier.giants[i].value);
-			}
-		}
-		member = verifier.prover.classes.members[member].next;
-		if member == atom {
-			break;
-		}
+	wide(verifier, known.unwrap())
+}
+
+fn wide(verifier: &Verifier, raw: isize) -> Option(Integer128) {
+	if raw < Numbers::BASE {
+		return Option(Integer128)::Some(Integer128::signed(raw));
 	}
-	Option(Integer128)::None()
+	verifier.prover.terms.numbers.fraction(raw).narrow()
 }
 
 fn allowed(reach: Interval, domain: usize) -> bool {

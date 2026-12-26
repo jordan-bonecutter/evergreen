@@ -255,8 +255,10 @@ ensures (T::MIN <= a + b && a + b <= T::MAX) => result == a + b
 
 So you get the sum only once the solver knows it fits. If it might not fit,
 `result` is just some `usize`, and any fact that needed the sum fails. Inside
-a proposition all arithmetic is exact integer math: a step whose numbers pass
-the solver's 63 bits is left out, so it proves less, never something false. When a proof fails and
+a proposition all arithmetic is exact integer math. The solver's numbers are
+exact rationals: below 2^62 a machine word, past it a fraction of two big
+integers (`compiler/numbers.evg`); a step whose numbers pass 4096 bits is left
+out, so it proves less, never something false. When a proof fails and
 would succeed were such a sum known to fit, the error names it: ``the operation at
 …:4:10 may not fit in `usize`, and then nothing is known of its result``. So
 `if x + 2 > len { return false; }` does not give `ensures result => x + 2 <=

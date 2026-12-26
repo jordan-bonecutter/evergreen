@@ -1,8 +1,10 @@
 use classes::Classes;
 use postings::Postings;
+use integer::Integer128;
 use integer::signed;
 use inequalities::Inequalities;
 use mark::Mark;
+use numbers::Numbers;
 use term::Term;
 use terms::Terms;
 use trigger::Trigger;
@@ -69,7 +71,15 @@ impl Prover {
 	}
 
 	mut method& natural(value: usize) -> usize {
-		if value < 1 << 62 { self.terms.number(value.into_isize()) } else { self.fresh("giant") }
+		if value < 1 << 62 {
+			return self.terms.number(value.into_isize());
+		}
+		let exact = self.terms.numbers.integer(Integer128::from(value.into_u64()));
+		if exact.is_some() { self.terms.number(exact.unwrap()) } else { self.fresh("giant") }
+	}
+
+	mut method& exact(raw: isize) -> usize {
+		self.terms.number(raw)
 	}
 
 	mut method& fresh(name: str) -> usize {
@@ -111,6 +121,15 @@ impl Prover {
 	}
 
 	method& constant(term: usize) -> Option(isize) {
+		let known = self.level(term);
+		if known.is_some() && known.unwrap() < Numbers::BASE {
+			known
+		} else {
+			Option(isize)::None()
+		}
+	}
+
+	method& level(term: usize) -> Option(isize) {
 		let member = term;
 		while member < self.classes.members.len {
 			let info = self.terms.all.try_index(member).unwrap();
@@ -286,7 +305,9 @@ impl Prover {
 			self.accept(self.terms.falsity);
 		}
 		self.inequalities.bound(&self.terms, self.terms.child(fact, 0), offset);
-		self.pin(self.terms.child(fact, 0), offset);
+		if offset < Numbers::BASE {
+			self.pin(self.terms.child(fact, 0), offset);
+		}
 	}
 
 	mut method& pin(part: usize, offset: isize) {
@@ -303,7 +324,8 @@ impl Prover {
 		{
 			return;
 		}
-		if !self.inequalities.covers(self.mirror(part), -offset) {
+		let mirror = self.mirror(part);
+		if !self.inequalities.covers(&self.terms.numbers, mirror, -offset) {
 			return;
 		}
 		let positive = self.terms.factor(part, 0) == 1;
@@ -451,7 +473,11 @@ impl Prover {
 		{
 			true
 		} else if info.kind == Term::AT_MOST {
-			self.inequalities.covers(self.terms.child(proposition, 0), info.value)
+			self.inequalities.covers(
+				&self.terms.numbers,
+				self.terms.child(proposition, 0),
+				info.value,
+			)
 		} else if info.kind == Term::EQUAL {
 			self.classes.find(self.terms.child(proposition, 0))
 				== self.classes.find(self.terms.child(proposition, 1))
@@ -467,7 +493,7 @@ impl Prover {
 		if self.holds(proposition) {
 			true
 		} else if info.kind == Term::AT_MOST {
-			self.inequalities.entails(&self.terms, self.terms.child(proposition, 0), info.value)
+			self.inequalities.entails(&mut self.terms, self.terms.child(proposition, 0), info.value)
 		} else if info.kind == Term::EQUAL {
 			let apart = self.terms.apart(proposition);
 			let together = self.terms.not(apart);
@@ -572,7 +598,7 @@ impl Prover {
 		let info = *self.terms.all.try_index(term).unwrap();
 		if info.kind == Term::SUM {
 			self.terms.linear.clear();
-			self.terms.linear.shift(1, info.value);
+			self.terms.linear.shift(&mut self.terms.numbers, 1, info.value);
 			for i in 0..info.count {
 				self.terms.spread(
 					self.classes.find(self.terms.child(term, i)),
@@ -714,9 +740,14 @@ impl Prover {
 	}
 
 	mut method& splits(end: usize, near: bool) -> bool {
+		let value = self.terms.all.try_index(end).unwrap().value;
+		if value >= Numbers::BASE {
+			return false;
+		}
 		if near {
-			let reach = self.terms.all.try_index(end).unwrap().value - GAP as isize - 1;
-			return !self.holds(end) && self.inequalities.covers(self.terms.child(end, 0), reach);
+			let reach = value - GAP as isize - 1;
+			return !self.holds(end)
+				&& self.inequalities.covers(&self.terms.numbers, self.terms.child(end, 0), reach);
 		}
 		!self.direct(end) && !self.near(end)
 	}
@@ -724,7 +755,7 @@ impl Prover {
 	mut method& near(end: usize) -> bool {
 		let past = self.terms.not(end);
 		let info = *self.terms.all.try_index(past).unwrap();
-		if info.kind != Term::AT_MOST {
+		if info.kind != Term::AT_MOST || info.value >= Numbers::BASE {
 			return false;
 		}
 		let mark = self.snapshot();
@@ -973,7 +1004,7 @@ impl Prover {
 	mut method& outside(index: usize, end: usize, rest: usize, searched: bool) -> bool {
 		let past = self.terms.not(end);
 		let info = *self.terms.all.try_index(past).unwrap();
-		if info.kind != Term::AT_MOST {
+		if info.kind != Term::AT_MOST || info.value >= Numbers::BASE {
 			return false;
 		}
 		if !self.near(end) {
@@ -1138,7 +1169,12 @@ impl Prover {
 	mut method& denied(goal: usize) -> bool {
 		let info = *self.terms.all.try_index(goal).unwrap();
 		if info.kind != Term::AT_MOST
-			|| !self.inequalities.covers(self.terms.child(goal, 0), info.value - GAP as isize)
+			|| info.value >= Numbers::BASE
+			|| !self.inequalities.covers(
+				&self.terms.numbers,
+				self.terms.child(goal, 0),
+				info.value - GAP as isize,
+			)
 		{
 			return false;
 		}

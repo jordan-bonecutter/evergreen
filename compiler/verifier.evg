@@ -67,7 +67,6 @@ type Verifier = struct {
 	settled: Vec(Settled);
 	ranges: Vec(Range);
 	models: Vec(usize);
-	giants: Vec(Giant);
 	viewers: Vec(usize);
 	shifts: Vec(Shift);
 	writes: Vec(Write);
@@ -157,7 +156,6 @@ impl Verifier {
 			settled: Vec(Settled)::new(),
 			ranges: Vec(Range)::new(),
 			models: Vec(usize)::new(),
-			giants: Vec(Giant)::new(),
 			viewers: Vec(usize)::new(),
 			shifts: Vec(Shift)::new(),
 			writes: Vec(Write)::new(),
@@ -488,7 +486,6 @@ impl Verifier {
 		self.gathered = Option(usize)::None();
 		self.doubts.clear();
 		self.asked = Option(usize)::None();
-		self.giants.clear();
 		self.floats.clear();
 		self.rank = 0;
 		self.ranges.clear();
@@ -2082,32 +2079,8 @@ impl Verifier {
 		if value.magnitude().fits(62) {
 			return self.prover.number(value.low.into_isize_bits());
 		}
-		for i in 0..self.giants.len {
-			if self.giants[i].value == value {
-				return self.giants[i].term;
-			}
-		}
-		let term = self.prover.hub("giant");
-		let edge = self.prover.number(1 << 62);
-		if value.is_negative() {
-			self.know(
-				self.prover.at_most(term, self.prover.difference(self.prover.number(0), edge))
-			);
-		} else {
-			self.know(self.prover.at_most(edge, term));
-		}
-		for i in 0..self.giants.len {
-			let other = *self.giants.try_index(i).unwrap();
-			self.know(
-				if other.value < value {
-					self.prover.less(other.term, term)
-				} else {
-					self.prover.less(term, other.term)
-				}
-			);
-		}
-		self.giants.push(Giant { value: value, term: term });
-		term
+		let exact = self.prover.terms.numbers.integer(value);
+		if exact.is_some() { self.prover.exact(exact.unwrap()) } else { self.prover.fresh("giant") }
 	}
 
 	mut method& fresh(ty: usize) -> usize {
