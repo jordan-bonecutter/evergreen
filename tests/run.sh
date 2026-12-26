@@ -32,6 +32,14 @@ refused() {
 		: > "$out/untouched/$2"
 	fi
 }
+refused_on() {
+	local flags
+	read -r -a flags < "tests/reject/$2/flags"
+	if ! "$1" "tests/reject/$2/$3.evg" "${flags[@]}" -o "$out/$2_$3" 2>&1 | cmp -s - "tests/reject/$2/$3.err"; then
+		echo "FAIL reject/$2/$3: wrong error"
+		return 1
+	fi
+}
 prover() {
 	if ! "$1" compiler/prover_test.evg -o "$out/prover" || ! "$out/prover" > /dev/null; then
 		echo "FAIL prover"
@@ -49,6 +57,13 @@ done
 for source in tests/reject/*.evg; do
 	name=$(basename "$source" .evg)
 	cached "tests/reject/$name" "file tests/reject/$name.err" -- refused "$compiler" "$name" || failed=1
+done
+for flags in tests/reject/*/flags; do
+	target=$(basename "$(dirname "$flags")")
+	for source in "tests/reject/$target"/*.evg; do
+		name=$(basename "$source" .evg)
+		cached "tests/reject/$target/$name" "file tests/reject/$target/$name.err" "file $flags" -- refused_on "$compiler" "$target" "$name" || failed=1
+	done
 done
 cached tests/prover -- prover "$compiler" || failed=1
 [ "$failed" = 0 ] && echo "all tests pass"
