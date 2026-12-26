@@ -1,0 +1,38 @@
+use std::box::Box;
+use std::mem::replace;
+
+type Page = struct {
+	words: array(u64, 4);
+};
+
+type Frame = struct {
+	memory: owned(Page);
+} impl {
+	fn new() -> Self {
+		Self { memory: Box<Page>::new(Page { words: [0, 0, 0, 0] }).leak() }
+	}
+
+	method drop() {
+		let gone = Box<Page>::adopt(self.memory);
+	}
+};
+
+fn main() {
+	let slot = Option(Frame)::None();
+	let frame = Frame::new();
+	let home = address(&*frame.memory);
+	let old = replace(Option(Frame))(&mut slot, Option(Frame)::Some(frame));
+	fact held = slot is Some;
+	fact kept = address(&*((slot as Some).memory)) == home;
+	print("{address(&*((slot as Some).memory)) == home} {old is None}\n");
+	let left = Frame::new();
+	let right = Frame::new();
+	let one = address(&*left.memory);
+	let two = address(&*right.memory);
+	let spare = replace(Frame)(&mut left, Frame::new());
+	let back = replace(Frame)(&mut right, spare);
+	let last = replace(Frame)(&mut left, back);
+	fact first = address(&*left.memory) == two;
+	fact second = address(&*right.memory) == one;
+	print("{address(&*left.memory) == two} {address(&*right.memory) == one}\n");
+}

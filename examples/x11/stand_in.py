@@ -1,8 +1,10 @@
+import ctypes
 import os
 import select
 import socket
 import struct
 import sys
+import zlib
 
 path, mode = sys.argv[1], sys.argv[2]
 cookie = bytes(range(16))
@@ -11,6 +13,11 @@ names = {1: "CreateWindow", 8: "MapWindow", 16: "InternAtom", 18: "ChangePropert
          22: "SetSelectionOwner", 25: "SendEvent"}
 keysyms = {24: 0x71, 54: 0x63, 9: 0xff1b}
 requestor = 0x400
+SHM_OPCODE, SHM_EVENT, SHM_RDONLY = 130, 65, 0o10000
+libc = ctypes.CDLL(None, use_errno=True)
+libc.shmat.restype = ctypes.c_void_p
+libc.shmat.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_int]
+libc.shmdt.argtypes = [ctypes.c_void_p]
 
 
 def setup_reply():
@@ -45,6 +52,16 @@ def asking(time, owner, selection, target, prop):
     return struct.pack("<BxHIIIIII4x", 30, 0, time, owner, requestor, selection, target, prop)
 
 
+def colours(pixels):
+    shown = bytearray(pixels)
+    shown[3::4] = bytes(len(shown) // 4)
+    return "%08x" % zlib.crc32(shown)
+
+
+def closing(window, protocols, delete):
+    return struct.pack("<BBHIII16x", 33, 32, 0, window, protocols, delete)
+
+
 def clearing(owner, selection):
     return struct.pack("<BxHIII16x", 29, 0, 9, owner, selection)
 
@@ -77,8 +94,37 @@ elif name != b"MIT-MAGIC-COOKIE-1" or data != cookie:
     sys.exit(0)
 else:
     conn.sendall(setup_reply())
+
+
+def advance():
+    global step
+    if step == "drawing":
+        step = "clicked"
+        conn.sendall(pointer(4, 1, window, 18, 105, 0) + pointer(5, 1, window, 18, 105, 0))
+        print("clicked")
+    elif step == "clicked":
+        step = "dragged"
+        conn.sendall(pointer(4, 1, window, 2, 150, 0) + pointer(6, 0, window, 590, 185, 0x100)
+                     + pointer(5, 1, window, 590, 185, 0x100))
+        print("dragged across the paragraph")
+    elif step == "dragged":
+        step = "copying"
+        conn.sendall(pointer(2, 54, window, 200, 180, 4))
+        print("pressed control c")
+    elif step == "escaped" and mode == "shared":
+        step = "quitting"
+        conn.sendall(closing(window, atoms["WM_PROTOCOLS"], atoms["WM_DELETE_WINDOW"]))
+        print("asked the window to close")
+    elif step == "escaped":
+        step = "quitting"
+        conn.sendall(pointer(6, 0, window, 20, 20, 0) + pointer(4, 4, window, 20, 20, 0)
+                     + pointer(2, 24, window, 20, 20, 4))
+        print("scrolled and pressed control q")
+
+
 sequence = 0
 notified = 0
+segment = None
 atoms = {}
 window = 0
 height = 0
@@ -112,9 +158,32 @@ while True:
             else:
                 conn.sendall(struct.pack("<BxHII20x", 1, sequence, 0, atoms[text]))
             print(shown, text, atoms[text])
+        elif opcode == 98 and mode == "shared":
+            conn.sendall(struct.pack("<BxHIBBBB20x", 1, sequence, 0, 1, SHM_OPCODE, SHM_EVENT, 128))
+            print(shown, request[8:15].decode(), "present")
         elif opcode == 98:
             conn.sendall(struct.pack("<BxHIB23x", 1, sequence, 0, 0))
             print(shown, request[8:15].decode(), "absent")
+        elif opcode == SHM_OPCODE and detail == 1:
+            shmseg, shmid, readonly = struct.unpack("<IIB", request[4:13])
+            segment = libc.shmat(shmid, None, SHM_RDONLY)
+            attached = segment is not None and segment != ctypes.c_void_p(-1).value
+            print("ShmAttach", "read only" if readonly else "writable", "attached" if attached else "refused")
+        elif opcode == SHM_OPCODE and detail == 0:
+            conn.sendall(struct.pack("<BBHIHHHHB15x", 1, 1, sequence, 0, 1, 2, 0, 0, 2))
+            print("ShmQueryVersion")
+        elif opcode == SHM_OPCODE and detail == 3:
+            fields = struct.unpack("<IIHHHHHHhhBBBxII", request[4:40])
+            drawable, w, h, send_event, shmseg, offset = fields[0], fields[2], fields[3], fields[12], fields[13], fields[14]
+            pixels = ctypes.string_at(segment + offset, w * h * 4)
+            print("frame", w, "x", h, "through MIT-SHM, first pixel", pixels[:4].hex(), "colours", colours(pixels))
+            if send_event:
+                conn.sendall(struct.pack("<BxHIHBxII12x", SHM_EVENT, sequence, drawable, 3, SHM_OPCODE, shmseg, offset))
+            advance()
+        elif opcode == SHM_OPCODE and detail == 2:
+            libc.shmdt(segment)
+            segment = None
+            print("ShmDetach")
         elif opcode == 101:
             first, count = request[4], request[5]
             symbols = b"".join(struct.pack("<I", keysyms.get(first + at, 0)) for at in range(count))
@@ -134,33 +203,17 @@ while True:
             print(*([shown] + (["on requestor"] if on == requestor else []) + [prop, kind, fmt, shown_value]))
         elif opcode == 72:
             w, h, x, y = struct.unpack("<HHhh", request[12:20])
-            pixel = request[24:28].hex()
             if rows == 0:
-                first_pixel = pixel
+                first_pixel = request[24:28].hex()
+                pixels = b""
+            pixels += request[24:24 + w * h * 4]
             rows += h
             chunks += 1
             if rows == height:
-                print("frame", w, "x", height, "in", chunks, "PutImage requests, first pixel", first_pixel)
+                print("frame", w, "x", height, "in", chunks, "PutImage requests, first pixel", first_pixel, "colours", colours(pixels))
                 rows = 0
                 chunks = 0
-                if step == "drawing":
-                    step = "clicked"
-                    conn.sendall(pointer(4, 1, window, 18, 105, 0) + pointer(5, 1, window, 18, 105, 0))
-                    print("clicked")
-                elif step == "clicked":
-                    step = "dragged"
-                    conn.sendall(pointer(4, 1, window, 2, 150, 0) + pointer(6, 0, window, 590, 185, 0x100)
-                                 + pointer(5, 1, window, 590, 185, 0x100))
-                    print("dragged across the paragraph")
-                elif step == "dragged":
-                    step = "copying"
-                    conn.sendall(pointer(2, 54, window, 200, 180, 4))
-                    print("pressed control c")
-                elif step == "escaped":
-                    step = "quitting"
-                    conn.sendall(pointer(6, 0, window, 20, 20, 0) + pointer(4, 4, window, 20, 20, 0)
-                                 + pointer(2, 24, window, 20, 20, 4))
-                    print("scrolled and pressed control q")
+                advance()
         elif opcode == 22:
             owner, selection, time = struct.unpack("<III", request[4:16])
             named = {v: k for k, v in atoms.items()}.get(selection, "PRIMARY" if selection == 1 else str(selection))
