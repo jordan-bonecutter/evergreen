@@ -514,7 +514,11 @@ impl<S> Client<S> {
 		while true {
 			let next = self.records.record();
 			if next is Err {
-				return Result<bool, TlsError>::Err(next.error());
+				let error = next.error();
+				if error.kind == TlsError::CLOSED_EARLY {
+					return refuse<bool>(TlsError::TRUNCATED);
+				}
+				return Result<bool, TlsError>::Err(error);
 			}
 			let record = next.unwrap();
 			if record.kind == APPLICATION_DATA && record.body.len() != 0 {
