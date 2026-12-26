@@ -6,8 +6,8 @@ use std::video::h264::around::raster;
 use std::video::h264::cavlc::block_x;
 use std::video::h264::cavlc::block_y;
 use std::video::h264::engine::Engine;
-use std::video::h264::header::I;
-use std::video::h264::header::P;
+use std::video::h264::header::I_SLICE;
+use std::video::h264::header::P_SLICE;
 use std::video::h264::info::INTER;
 use std::video::h264::info::INTRA_16X16;
 use std::video::h264::info::INTRA_4X4;
@@ -333,7 +333,7 @@ fn predicted(
 	info.kind = INTER;
 	info.mb_type = kind.min(255).into_u8_trunc();
 	parts.inference = shared.references.inference;
-	if shared.header.kind == P {
+	if shared.header.kind == P_SLICE {
 		predicted_parts(engine, info, &around, kind, shared.header.counts, &mut parts);
 	} else {
 		info.direct16 = kind == 0;
@@ -382,7 +382,7 @@ fn predicted(
 
 fn decode_cabac(stream: Stream, picture: &mut Picture, slice: u32, shared: &Shared) -> Done {
 	let header = shared.header;
-	let model: usize = if header.kind == I { 0 } else { header.cabac_init.into_usize() + 1 };
+	let model: usize = if header.kind == I_SLICE { 0 } else { header.cabac_init.into_usize() + 1 };
 	let engine = Engine::start(stream, header.qp, model);
 	let columns = picture.frame.columns.max(1);
 	let total = picture.infos.len;
@@ -395,14 +395,14 @@ fn decode_cabac(stream: Stream, picture: &mut Picture, slice: u32, shared: &Shar
 		}
 		let info = fresh_info(slice, header);
 		let skipped = false;
-		if header.kind != I {
+		if header.kind != I_SLICE {
 			let around = Around::of(&picture.infos, address, address % columns, columns, slice);
-			skipped = skip_flag(&mut engine, &around, if header.kind == P { 11 } else { 24 });
+			skipped = skip_flag(&mut engine, &around, if header.kind == P_SLICE { 11 } else { 24 });
 		}
 		let done = if skipped {
 			previous = false;
 			skip_macroblock(picture, address, &mut info, qp, shared)
-		} else if header.kind == I {
+		} else if header.kind == I_SLICE {
 			let kind = intra_type(
 				&mut engine,
 				&Around::of(&picture.infos, address, address % columns, columns, slice),
@@ -412,18 +412,18 @@ fn decode_cabac(stream: Stream, picture: &mut Picture, slice: u32, shared: &Shar
 			intra(&mut engine, picture, address, kind, &mut info, &mut qp, &mut previous, shared)
 		} else {
 			let around = Around::of(&picture.infos, address, address % columns, columns, slice);
-			let kind = if header.kind == P {
+			let kind = if header.kind == P_SLICE {
 				p_type(&mut engine)
 			} else {
 				b_type(&mut engine, &around)
 			};
-			let intra_marker: u32 = if header.kind == P { 5 } else { 23 };
+			let intra_marker: u32 = if header.kind == P_SLICE { 5 } else { 23 };
 			if kind == intra_marker {
 				let suffix = intra_type(
 					&mut engine,
 					&around,
 					false,
-					if header.kind == P { 17 } else { 32 },
+					if header.kind == P_SLICE { 17 } else { 32 },
 				);
 				intra(
 					&mut engine,

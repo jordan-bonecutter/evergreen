@@ -2,9 +2,9 @@ use std::result::Result;
 use std::time::tz::cursor::Cursor;
 use std::time::tz::zone_error::ZoneError;
 
-const START = 24;
-const ENTRY = 52;
-const NAME = 40;
+const HEADER_SIZE = 24;
+const ENTRY_SIZE = 52;
+const NAME_SIZE = 40;
 
 type Packed = struct {
 	bytes: str;
@@ -12,17 +12,17 @@ type Packed = struct {
 	data_at: usize;
 	final_at: usize;
 } where {
-	fact laid = START <= self.index_at
+	fact laid = HEADER_SIZE <= self.index_at
 		&& self.index_at <= self.data_at
 		&& self.data_at <= self.final_at
 		&& self.final_at <= self.bytes.len;
 };
 
 fn entry_named(entry: str, name: str) -> bool {
-	if name.len > NAME || entry.len < NAME {
+	if name.len > NAME_SIZE || entry.len < NAME_SIZE {
 		return false;
 	}
-	entry.slice(0, name.len) == name && (name.len == NAME || entry.data[name.len] == 0)
+	entry.slice(0, name.len) == name && (name.len == NAME_SIZE || entry.data[name.len] == 0)
 }
 
 impl Packed {
@@ -38,11 +38,11 @@ impl Packed {
 		if magic.len != 12 || !magic.starts_with("tzdata") || magic.data[11] != 0 {
 			return Result<Packed, ZoneError>::Err(ZoneError::MAGIC);
 		}
-		if index_at < START
+		if index_at < HEADER_SIZE
 			|| index_at > data_at
 			|| data_at > final_at
 			|| final_at > bytes.len.into_u64()
-			|| (data_at - index_at) % ENTRY != 0
+			|| (data_at - index_at) % ENTRY_SIZE != 0
 		{
 			return Result<Packed, ZoneError>::Err(ZoneError::PACKED);
 		}
@@ -61,15 +61,15 @@ impl Packed {
 	}
 
 	method& len() -> usize {
-		(self.data_at - self.index_at) / ENTRY
+		(self.data_at - self.index_at) / ENTRY_SIZE
 	}
 
 	method& entry(at: usize) -> Option<str> {
-		let from = self.index_at + at * ENTRY;
+		let from = self.index_at + at * ENTRY_SIZE;
 		if at >= self.len() {
 			return Option<str>::None();
 		}
-		self.bytes.try_slice(from, from + ENTRY)
+		self.bytes.try_slice(from, from + ENTRY_SIZE)
 	}
 
 	method& name(at: usize) -> Option<str> {
@@ -77,7 +77,7 @@ impl Packed {
 		if entry is None {
 			return Option<str>::None();
 		}
-		let text = entry.unwrap().slice(0, entry.unwrap().len.min(NAME));
+		let text = entry.unwrap().slice(0, entry.unwrap().len.min(NAME_SIZE));
 		let end = text.find(0);
 		Option<str>::Some(if end is None { text } else { text.slice(0, end.unwrap()) })
 	}
@@ -88,7 +88,7 @@ impl Packed {
 			return Result<str, ZoneError>::Err(ZoneError::MISSING);
 		}
 		let fields = Cursor::new(entry.unwrap());
-		fields.skip(NAME);
+		fields.skip(NAME_SIZE);
 		let offset = fields.long().into_u64();
 		let length = fields.long().into_u64();
 		let from = self.data_at.into_u64() + offset;
