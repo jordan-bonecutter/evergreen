@@ -6616,7 +6616,67 @@ impl Lowering {
 			if self.kind(target) == TypeInfo::UNION { 0 } else if base != 0 { base } else { target },
 		);
 		self.claiming = claiming;
+		if self.numeric(value.ty, at) && self.pointer_like(target) {
+			self.fail(
+				at,
+				"a number does not become a reference: `forge({self.written_type(cast.target, target)}, n)` makes one, and only a `by \{trustme\}` function may call it",
+			);
+		}
 		self.recast(value, target, cast.target, self.borrowing(cast.value), at)
+	}
+
+	mut method& written_type(node: usize, ty: usize) -> String {
+		let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
+		if found.kind == BORROW {
+			let borrow = Borrow::of(&found);
+			let grant = if borrow.mutable {
+				"mut "
+			} else if borrow.constant {
+				"const "
+			} else if borrow.volatile {
+				"volatile "
+			} else {
+				""
+			};
+			return "&{grant}{self.written_type(borrow.operand, self.pointee(ty))}";
+		}
+		if found.kind == NAME {
+			return "{Named::of(&found).name}";
+		}
+		self.show(ty)
+	}
+
+	method& pointer_like(ty: usize) -> bool {
+		let kind = self.kind(ty);
+		kind == TypeInfo::REF || kind == TypeInfo::OWNED || kind == TypeInfo::SHARED
+	}
+
+	mut method& forged(call: Call, at: usize) -> Operand {
+		if self.evaluator.tree.count(call.arguments) != 2 {
+			self.fail(at, "`forge` takes the reference type and the address, `forge(&T, n)`");
+		}
+		if !self.trusted {
+			self.fail(
+				at,
+				"`forge` makes a reference from a number, and only a `by \{trustme\}` function may do that",
+			);
+		}
+		let written = self.evaluator.binding(call.arguments, 0).value;
+		let target = self.evaluator.type_at(written, self.scope);
+		if !self.pointer_like(target) {
+			self.fail(
+				at,
+				"`forge` makes a reference, and `{self.written_type(written, target)}` is not one",
+			);
+		}
+		let value = self.expr(self.evaluator.binding(call.arguments, 1).value, self.known.word);
+		if !self.numeric(value.ty, at) {
+			self.fail(
+				at,
+				"`forge` takes the address as a number, and this is a `{self.show(value.ty)}`",
+			);
+		}
+		self.recast(value, target, written, false, at)
 	}
 
 	mut method& recast(
@@ -7422,6 +7482,9 @@ impl Lowering {
 		let callee = self.evaluator.eval(call.callee, self.scope);
 		if callee.kind == Value::BUILTIN && callee.id() == builtin::ADDRESS {
 			return self.located(call, at);
+		}
+		if callee.kind == Value::BUILTIN && callee.id() == builtin::FORGE {
+			return self.forged(call, at);
 		}
 		let sizes = callee.kind == Value::BUILTIN
 			&& (callee.id() == builtin::SIZE_OF

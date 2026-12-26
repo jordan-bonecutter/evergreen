@@ -840,7 +840,8 @@ trusted functions reach it.
 Every guarantee Evergreen makes is "true, if every `trustme` is true". A
 wrong `trustme` is the only way to get a segfault besides stack overflow. So:
 keep them few, keep them at the bottom of the stack, and `grep trustme` is
-the audit.
+the audit. Inside them, a reference made from a number is always spelled
+`forge(&T, n)`, so `grep forge` lists every such address.
 
 ## Facts about what a struct borrows
 
@@ -1106,8 +1107,8 @@ bytes and lasts until they are written: any write to the place, through
 another reference or by the owner, ends the borrow, and a later use is refused
 (`fact_borrow_stale_view`, `fact_borrow_after_emptied`); a write that leaves
 the value alone, such as only clearing the flag, leaves the borrow valid
-(`tests/fact_borrow.evg`). A reference forged from an address is a cast
-nothing checks and compiles only in `by {trustme}` (`fact_borrow_forged`).
+(`tests/fact_borrow.evg`). A reference made from an address is `forge`,
+which nothing checks and only `by {trustme}` may call (`fact_borrow_forged`).
 With nothing asking for the member, the borrow keeps the union type and
 `&place as &T` names it.
 

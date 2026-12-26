@@ -244,7 +244,7 @@ impl Cx<'_, '_> {
             ExprKind::Name(name) => self.local(name).is_some(),
             ExprKind::Int(_) | ExprKind::Str(_) | ExprKind::Bool(_) | ExprKind::Unit | ExprKind::Struct(_) | ExprKind::MakeType(..) | ExprKind::Fn(_) | ExprKind::Forall => false,
             ExprKind::Path(base, _) | ExprKind::Field(base, _) | ExprKind::Unary(_, base) | ExprKind::Ref(_, base) => self.mentions_local(base),
-            ExprKind::Call(callee, arguments) => self.mentions_local(callee) || any(arguments),
+            ExprKind::Call(callee, arguments) => matches!(&callee.kind, ExprKind::Name(name) if name == "forge") || self.mentions_local(callee) || any(arguments),
             ExprKind::Index(left, right) | ExprKind::Slice(left, right) | ExprKind::Binary(_, left, right) | ExprKind::As(left, right) | ExprKind::Repeat(left, right) => self.mentions_local(left) || self.mentions_local(right),
             ExprKind::Literal(ty, fields) => self.mentions_local(ty) || fields.iter().any(|(_, value)| self.mentions_local(value)),
             ExprKind::List(items) => items.iter().any(|item| self.mentions_local(item)),
@@ -738,6 +738,7 @@ impl Cx<'_, '_> {
         let piecewise = matches!(expr.kind, ExprKind::As(..) | ExprKind::Literal(..)) || (array && matches!(expr.kind, ExprKind::List(_) | ExprKind::Repeat(..)));
         if let ExprKind::Call(callee, arguments) = &expr.kind
             && !matches!(callee.kind, ExprKind::Field(..))
+            && !matches!(&callee.kind, ExprKind::Name(name) if name == "forge")
             && let Some(Value::Fn(template)) = self.ideal(callee)?
             && self.told(template, arguments.len())
         {

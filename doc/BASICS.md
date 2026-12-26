@@ -677,12 +677,15 @@ reads, `word.write_le(&mut bytes[a..a + 8])` writes (the conversions table). A
 when the callee's `ensures` gives back a `T` in every item, as `write_le`'s does;
 see Wide views in `doc/LOGIC.md`.
 
-Any other cast, such as an integer to a pointer or `&T` to `&mut T`, compiles
-only inside a `by {trustme}` function.
+Any other cast, such as `&T` to `&mut T`, compiles only inside a
+`by {trustme}` function.
 
 `address(p)` reads where the reference `p` points, as a `usize`, anywhere. It
 is a read, not a cast: it costs nothing, changes nothing, and gives no way
-back; a `usize` becomes a reference only inside a `by {trustme}` function.
+back. The way back is `forge(&T, n)`, the reference of type `&T` (or `&mut T`,
+`owned(T)`, …) to the address `n`; only a `by {trustme}` function may call it,
+and `n as &T` is refused everywhere and names it, so every reference made from
+a number greps as `forge`.
 What a proposition knows of it is in `doc/LOGIC.md`, "Equality".
 
 A value behind a `&mut` is moved out only when the next thing done writes the
