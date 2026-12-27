@@ -34,6 +34,7 @@ fn builtin_table(types: &mut Types) -> HashMap(str, Value) {
 	table.insert("stack_op", Value::Builtin(builtin::STACK_OP));
 	table.insert("has_member", Value::Builtin(builtin::HAS_MEMBER));
 	table.insert("needs_drop", Value::Builtin(builtin::NEEDS_DROP));
+	table.insert("implements", Value::Builtin(builtin::IMPLEMENTS));
 	table.insert("pointer_free", Value::Builtin(builtin::POINTER_FREE));
 	table.insert("writable", Value::Builtin(builtin::WRITABLE));
 	table.insert("shares", Value::Builtin(builtin::SHARES));
@@ -109,6 +110,9 @@ fn builtin_call(
 		return Value::Type(evaluator.types.sealed(held));
 	}
 	let of = evaluator.type_at(first, scope);
+	if code == builtin::IMPLEMENTS {
+		return builtin_implements(evaluator, of, arguments, scope, at);
+	}
 	if code == builtin::ARRAY {
 		return builtin_array(evaluator, of, arguments, scope, at);
 	}
@@ -202,6 +206,38 @@ fn builtin_array(
 	}
 	let count = evaluator.count(evaluator.binding(arguments, 1).value, scope);
 	Value::Type(evaluator.types.sequence(TypeInfo::ARRAY, of, count))
+}
+
+fn builtin_implements(
+	evaluator: &mut Evaluator,
+	of: usize,
+	arguments: usize,
+	scope: usize,
+	at: usize,
+) -> Value {
+	if evaluator.tree.count(arguments) != 2 {
+		return evaluator.error(at, "`implements` takes a type and a trait: `implements(T, Close)`");
+	}
+	let trait = evaluator.type_at(evaluator.binding(arguments, 1).value, scope);
+	if evaluator.types.all.try_index(trait).or_panic().kind != TypeInfo::TRAIT {
+		return evaluator.error(
+			evaluator.at(evaluator.binding(arguments, 1).value),
+			"`{evaluator.types.show(trait)}` is not a trait",
+		);
+	}
+	if evaluator.implements(of, trait) {
+		return Value::Boolean(true);
+	}
+	if !evaluator.tainted(of) || evaluator.standing {
+		return Value::Boolean(false);
+	}
+	if evaluator.tentative {
+		return evaluator.actual(at);
+	}
+	evaluator.error(
+		at,
+		"a generic knows `{evaluator.types.show(of)}` only by its bounds; an `ideal fn` can ask about a type",
+	)
 }
 
 fn pointer_free(evaluator: &mut Evaluator, ty: usize) -> bool {
