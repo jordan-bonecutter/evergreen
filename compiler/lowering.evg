@@ -1522,6 +1522,14 @@ impl Lowering {
 		self.measures(self.evaluator.types.all.try_index(ty).or_panic().body)
 	}
 
+	method& reads_no_facts() -> bool {
+		let function = self.evaluator.functions.try_index(self.routine);
+		function is Some
+			&& self.evaluator.tree.declarations
+				.try_index((function as Some).declaration)
+				.or_panic().quiet
+	}
+
 	mut method& quiet(ty: usize, name: str) -> bool {
 		while self.tagged.len <= ty {
 			self.tagged.push(Option<bool>::None());
@@ -6453,7 +6461,7 @@ impl Lowering {
 		let facts = self.has_facts(current.ty) && !current.volatile;
 		if facts && self.recalling {
 			self.revisited.push(current);
-		} else if facts && self.quiet(current.ty, name) {
+		} else if facts && (self.quiet(current.ty, name) || self.reads_no_facts()) {
 			self.guards.push(Guard { place: current, next: current.guard, quiet: true });
 			current.guard = self.guards.len - 1;
 		} else if facts {
