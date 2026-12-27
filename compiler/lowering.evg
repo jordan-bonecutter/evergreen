@@ -1,5 +1,6 @@
 use applied::Applied;
 use called_at::CalledAt;
+use keyed::Keyed;
 use builtin;
 use builtins::pointer_free;
 use capture::Capture;
@@ -106,6 +107,7 @@ type Lowering = struct {
 	guards: Vec<Guard>;
 	updating: Vec<Suspended>;
 	stating: bool;
+	keyed: Vec<Keyed>;
 	lent: bool;
 	owner: usize;
 	views: Vec<usize>;
@@ -229,6 +231,7 @@ impl Lowering {
 			guards: Vec<Guard>::new(),
 			updating: Vec<Suspended>::new(),
 			stating: false,
+			keyed: Vec<Keyed>::new(),
 			lent: false,
 			owner: 0,
 			views: Vec<usize>::new(),
@@ -326,6 +329,7 @@ impl Lowering {
 			} else if self.program.facts.len < self.facted.len {
 				let invariant = self.invariant(self.facted[self.program.facts.len]);
 				self.program.facts.push(invariant);
+				self.program.keyed.push(self.keyed.take());
 			} else if self.claimed < self.evaluator.types.claimed.len {
 				self.state(self.evaluator.types.claimed[self.claimed]);
 				self.claimed += 1;
@@ -1211,7 +1215,15 @@ impl Lowering {
 			if self.through != "" || (claim == 0 && field is None) {
 				self.freezes.owner = ty;
 				self.freezes.fact = fact.name;
+				let start = self.insts.len;
 				self.claim(fact.value, Inst::PROVEN);
+				let key = self.key(info, fact.value);
+				if key is Some {
+					let keyed = key as Some;
+					keyed.start = start;
+					keyed.end = self.insts.len;
+					self.keyed.push(keyed);
+				}
 			}
 			self.through = "";
 		}
@@ -1229,6 +1241,65 @@ impl Lowering {
 		self.lent = false;
 		self.holding_mut = false;
 		Routine { slots: self.slots.take(), insts: self.insts.take() }
+	}
+
+	method& key(info: TypeInfo, value: usize) -> Option<Keyed> {
+		let found = *self.evaluator.tree.nodes.try_index(value).or_panic();
+		if found.kind != BINARY || Binary::of(&found).operator != IMPLIES {
+			return Option<Keyed>::None();
+		}
+		self.keyed_by(info, Binary::of(&found).left)
+	}
+
+	method& keyed_by(info: TypeInfo, test: usize) -> Option<Keyed> {
+		let found = *self.evaluator.tree.nodes.try_index(test).or_panic();
+		if found.kind != BINARY {
+			return Option<Keyed>::None();
+		}
+		let operator = Binary::of(&found).operator;
+		if operator == AND {
+			let left = self.keyed_by(info, Binary::of(&found).left);
+			let right = self.keyed_by(info, Binary::of(&found).right);
+			if left is None || right is None {
+				return Option<Keyed>::None();
+			}
+			let merged = left as Some;
+			let other = right as Some;
+			if merged.inside || other.inside || merged.offset != other.offset {
+				return Option<Keyed>::None();
+			}
+			merged.tags.extend(&other.tags);
+			return Option<Keyed>::Some(merged);
+		}
+		if operator != EQ && operator != NE {
+			return Option<Keyed>::None();
+		}
+		let part = *self.evaluator.tree.nodes.try_index(Binary::of(&found).left).or_panic();
+		let number = *self.evaluator.tree.nodes.try_index(Binary::of(&found).right).or_panic();
+		if part.kind != FIELD || number.kind != NUMBER {
+			return Option<Keyed>::None();
+		}
+		let base = *self.evaluator.tree.nodes.try_index(Access::of(&part).base).or_panic();
+		let tag = Number::of(&number).value;
+		if base.kind != NAME || Named::of(&base).name != "self" || tag.high != 0 || tag.low >= 256 {
+			return Option<Keyed>::None();
+		}
+		for i in 0..info.fields.count {
+			let field = self.evaluator.types.field(info.fields, i);
+			if field.name == Access::of(&part).name && !field.ideal {
+				let tags = Vec<isize>::new();
+				tags.push(tag.low.into_isize());
+				return Option<Keyed>::Some(Keyed {
+					start: 0,
+					end: 0,
+					offset: field.offset,
+					ty: field.ty,
+					tags: tags,
+					inside: operator == EQ,
+				});
+			}
+		}
+		Option<Keyed>::None()
 	}
 
 	mut method& buried(ty: usize, offset: usize, wanted: usize) -> bool {
