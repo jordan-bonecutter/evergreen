@@ -1142,8 +1142,8 @@ literal goes through
 `fn from_string(data: &array_head(u8, n: ideal len), len: usize)`. A
 number with no expected type is an error; write `let n: u64 = 0;`.
 
-`platforms/x86_64-linux/` holds the system calls, the entry point and the
-executable header, written the same way. The compiler knows nothing of
+`platforms/parts/linux_x86_64/` holds the system calls, the entry point and the
+executable header of x86_64 Linux, written the same way. The compiler knows nothing of
 either directory beyond the names it looks up in `machine::machine` and
 `platform::platform`, and one rule: an operation is declared only under
 `machines/` or `platforms/`, and a platform's operation is *raw*, callable
@@ -1168,9 +1168,14 @@ plain file `parents` in a platform or machine directory names other
 directories under `platforms/` (or `machines/`), one per line, looked up right
 after it and before the directory above it; each brings its own `parents`
 but not the directories above it, and the first file of a name wins.
-`platforms/x86_64-linux/parents` names `parts/linux`, `parts/threads_x86_64`,
-`parts/software_gpu` and `parts/files`; `android/x86_64` names `parts/android` and then
-`x86_64-linux`, so it is x86_64 Linux with Android's libraries. `platforms/parts/`
+`platforms/x86_64-linux/parents` names `parts/linux_x86_64`, `parts/threads_x86_64`,
+`parts/software_gpu` and `parts/files`; `android/x86_64` names `parts/android` and
+`parts/linux_x86_64`, so both Android ABIs are their kernel's system calls with
+Android's libraries and neither has the desktop's threads or System V shared memory.
+`tests/library/shadowed` lists every file a chain hides; a hidden file the same
+as the one hiding it is an error.
+The trusted contracts of the numbers are written once per machine, and the same
+check fails when x86_64's, aarch64's and wasm32's differ at any member. `platforms/parts/`
 and `machines/parts/` hold only what several targets share and are not targets
 themselves. A parent comes from the first root holding its directory.
 
