@@ -1336,9 +1336,9 @@ everything else from the library below it.
 
 The roots join under `core/`, `std/`, `machines/` and `platforms/`: each name
 there, a file `name.evg` or a directory `name/`, comes from the first root that
-has it, and a directory comes whole. When an overlay has `std/kernel/a.evg` and
-the library has `std/kernel/b.evg`, `std::kernel` is the overlay's directory
-and holds no `b.evg`. A name present in two roots is not an error: the first
+has it, and a directory comes whole: when two roots both hold a directory, the
+first root's is taken entire, and a file only the second root's copy had is not
+seen. A name present in two roots is not an error: the first
 hides the rest. A machine or platform comes whole from the first root holding
 its top directory (`machines/x86_64/` for `--machine x86_64/v3`). A compiler
 that finds no library and carries none says to pass `--root` or set `EVG_ROOT`;
