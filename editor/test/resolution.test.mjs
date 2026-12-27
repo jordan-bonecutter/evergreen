@@ -21,6 +21,8 @@ const cases = [
   { name: '&mut T receiver', after: '\tchanged.bump(1);', typed: '\tchanged.', want: ['bump', 'shown', 'total'], unwanted: ['look'] },
   { name: 'Vec<T> receiver lists push, len and try_index', after: '\tcounters.push(Counter::new());', typed: '\tcounters.', want: ['push', 'len', 'try_index', 'pop'], detail: ['push', /push\(value: Counter\)|push\(\w+: Counter\)/] },
   { name: 'element of a Vec<T> through try_index().unwrap()', after: '\tcounters.push(Counter::new());', typed: '\tcounters.try_index(0).unwrap().', want: ['bump', 'shown'] },
+  { name: 'an iterator of a Vec<T> lists its combinators', after: '\tlet busy = counters', typed: '\tcounters.iter().', want: ['filter', 'map', 'count'] },
+  { name: 'a combinator holding a lambda lists the combinators again', after: '\tlet busy = counters', typed: '\tcounters.iter().filter(fn(counter: &const Counter) -> bool { counter.total > 0 }).', want: ['map', 'count'] },
   { name: 'Option receiver from try_index', after: '\tcounters.push(Counter::new());', typed: '\tcounters.try_index(0).', want: ['unwrap', 'is_some', 'map'] },
   { name: 'trait-bound parameter M: Clone lists clone', after: '\titem.clone()', before: true, typed: '\titem.', want: ['clone'] },
   { name: 'derive(Clone, Eq) writes clone and eq', after: '\tlet point = Point', typed: '\tpoint.', want: ['clone', 'eq', 'x', 'y'] },

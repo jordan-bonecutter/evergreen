@@ -1,5 +1,6 @@
 use lsp::documents::Documents;
 use lsp::finder::doc_text;
+use lsp::receiver::key_of;
 use lsp::scan::scan;
 use lsp::scan::word_position;
 use main::borrows::Borrows;
@@ -181,11 +182,16 @@ impl Notes {
 				let signature = self.instantiated(scope, shown, header.unwrap().as_str());
 				let slot = *self.lowering.evaluator.scopes.slots.try_index(held.slots + i).unwrap();
 				let result = self.result_of(slot);
-				let resulting = if result != 0 {
+				let written = key_of(returned(signature.as_str()));
+				if result != 0 {
 					reached.push(result);
+				}
+				let resulting = if result != 0
+					&& self.lowering.show(self.bottom(result)).as_str() == written.as_str()
+				{
 					self.key(self.bottom(result)).into_string()
 				} else {
-					returned(signature.as_str()).into_string()
+					written
 				};
 				self.member(
 					key,
@@ -400,7 +406,7 @@ impl Notes {
 			if local != 0 {
 				let value = scopes.locals.try_index(local).unwrap().value;
 				if value.kind == Value::TYPE {
-					return self.lowering.show(value.id());
+					return self.unaliased(value.id());
 				}
 				let shown = String::new();
 				self.lowering.evaluator.show(value, &mut shown);
@@ -409,6 +415,24 @@ impl Notes {
 			inner = scopes.all.try_index(inner).unwrap().parent;
 		}
 		word.into_string()
+	}
+
+	/// The type `id` shown as what it is rather than by the name an alias gave it, as `type Item = &T;` names a reference.
+	method& unaliased(id: usize) -> String {
+		let info = *self.lowering.evaluator.types.all.try_index(id).unwrap();
+		if info.kind != TypeInfo::REF || info.name.len == 0 || info.root != 0 {
+			return self.lowering.show(id);
+		}
+		let borrow = if info.mutable {
+			"&mut "
+		} else if info.volatile {
+			"&volatile "
+		} else if info.constant {
+			"&const "
+		} else {
+			"&"
+		};
+		"{borrow}{self.unaliased(info.of)}"
 	}
 
 	mut method& calls() {
