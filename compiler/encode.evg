@@ -19,14 +19,10 @@ fn encode(evaluator: &mut Evaluator, value: Value, ty: usize, at: usize, to: &mu
 		}
 		pad(to, start + size);
 	} else if kind == TypeInfo::MADE
-		|| (kind == TypeInfo::STRUCT
-			&& (value.is_integer() || value.kind == Value::BOOLEAN || value.kind == Value::LIST))
+		|| (kind == TypeInfo::STRUCT && (value.is_integer() || value is Boolean || value is List))
 	{
 		from_literal(evaluator, value, ty, at, to);
-	} else if kind == TypeInfo::STRUCT
-		&& value.kind == Value::STRUCT
-		&& value.instance_of().of == ty
-	{
+	} else if kind == TypeInfo::STRUCT && value is Struct && (value as Struct).of == ty {
 		let fields = evaluator.fields(ty, at);
 		for i in 0..fields.count {
 			let field = evaluator.types.field(fields, i);
@@ -48,7 +44,7 @@ fn encode(evaluator: &mut Evaluator, value: Value, ty: usize, at: usize, to: &mu
 		pad(to, start + size);
 		evaluator.kept(value, ty, at);
 	} else if kind == TypeInfo::ARRAY
-		&& value.kind == Value::LIST
+		&& value is List
 		&& value.span().count == evaluator.types.all.try_index(ty).or_panic().count
 	{
 		let element = (evaluator.types.all.try_index(ty) as Some).of;
@@ -63,7 +59,7 @@ fn encode(evaluator: &mut Evaluator, value: Value, ty: usize, at: usize, to: &mu
 		}
 	} else if evaluator.sources.quoted(at) {
 		evaluator.error(at, "this string literal is a `str`, not a `{evaluator.types.show(ty)}`");
-	} else if kind != TypeInfo::UNIT || value.kind != Value::UNIT {
+	} else if kind != TypeInfo::UNIT || !(value is Unit) {
 		evaluator.error(at, "`{evaluator.shown(value)}` is not a `{evaluator.types.show(ty)}`");
 	}
 	if to.len - start != size {
@@ -108,7 +104,7 @@ fn from_literal(evaluator: &mut Evaluator, value: Value, ty: usize, at: usize, t
 	let given = value;
 	if fraction && value.is_integer() {
 		evaluator.pending.push(value);
-		evaluator.pending.push(Value::integer(0));
+		evaluator.pending.push(Value::Integer(0));
 		given = evaluator.call(
 			evaluator.function_named(evaluator.prelude_scope(at), "decimal", at).or_panic(),
 			2,
@@ -116,7 +112,7 @@ fn from_literal(evaluator: &mut Evaluator, value: Value, ty: usize, at: usize, t
 		);
 	} else if evaluator.float_of(value) != 0 || (fraction && !evaluator.fractional(value)) {
 		evaluator.fail(at, "`{evaluator.shown(value)}` is not a `{evaluator.types.show(ty)}`");
-	} else if !fraction && value.kind == Value::STRUCT && value.instance_of().of == decimal {
+	} else if !fraction && value is Struct && (value as Struct).of == decimal {
 		evaluator.fail(at, "a `{evaluator.types.show(ty)}` has no fraction");
 	}
 	evaluator.pending.push(given);

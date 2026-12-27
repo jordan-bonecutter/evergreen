@@ -722,6 +722,9 @@ impl Parser {
             self.at += named as usize;
             let ideal = named && self.word("ideal") && !matches!(self.ahead(1), Tok::Ident(word) if word == "fn");
             self.at += ideal as usize;
+            if !named {
+                self.eat_word("const");
+            }
             let value = self.expr()?;
             if !ideal {
                 arguments.push(Arg { name, value });

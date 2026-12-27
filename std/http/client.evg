@@ -36,35 +36,35 @@ fn send_to(
 ) -> Result<Response, TransferError> {
 	let connected = TcpStream::connect(address);
 	if connected is Err {
-		return Result::Err(TransferError::io(connected.error()));
+		return Result::Err(TransferError::Io((connected as Err)));
 	}
 	let reader = BufReader<TcpStream>::new(connected as Ok, BUFFER);
 	send<TcpStream>(&mut reader, &request, limits)
 }
 
-fn refused(kind: usize) -> Result<Response, TransferError> {
-	Result::Err(TransferError::http(HttpError { kind: kind }))
+fn refused(error: HttpError) -> Result<Response, TransferError> {
+	Result::Err(TransferError::Http(error))
 }
 
 fn ask(method: str, link: str, headers: &Headers, body: str) -> Result<Response, TransferError> {
 	if !is_token(method) {
-		return refused(HttpError::BAD_START_LINE);
+		return refused(HttpError::BadStartLine());
 	}
 	for at in 0..headers.fields.len {
 		if !is_token(headers.fields[at].name.as_str())
 			|| !is_value(headers.fields[at].value.as_str())
 		{
-			return refused(HttpError::BAD_HEADER);
+			return refused(HttpError::BadHeader());
 		}
 	}
 	let parsed = Url::parse(link);
 	if parsed is Err {
-		return Result::Err(TransferError::url(parsed.error()));
+		return Result::Err(TransferError::Url((parsed as Err)));
 	}
 	let url = parsed as Ok;
 	let address = address_of(&url);
 	if address is None {
-		return Result::Err(TransferError::unsupported());
+		return Result::Err(TransferError::Unsupported());
 	}
 	let request = Request::new(method, url.target().as_str());
 	if headers.get("Host") is None {

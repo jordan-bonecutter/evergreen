@@ -2103,7 +2103,7 @@ impl Parser {
 			if rule.check is Err {
 				self.sources.fail(
 					rule.at,
-					"`derive(Deserialize)` checks each fact of `{request.name}` on the decoded fields, and the program cannot check `{rule.name}`: it {rule.check.error()}. Write `Deserialize` by hand",
+					"`derive(Deserialize)` checks each fact of `{request.name}` on the decoded fields, and the program cannot check `{rule.name}`: it {rule.check as Err}. Write `Deserialize` by hand",
 				);
 			}
 		}
@@ -2491,6 +2491,9 @@ impl Parser {
 		let node = *self.tree.nodes.try_index(annotation).or_panic();
 		if node.kind == BORROW {
 			self.counted(Borrow::of(&node).operand);
+		}
+		if node.kind == UNARY && Unary::of(&node).operator == SEALED {
+			self.counted(Unary::of(&node).operand);
 		}
 		if node.kind == BINARY {
 			self.counted(Binary::of(&node).left);
@@ -3084,7 +3087,16 @@ impl Parser {
 					self.at += 1;
 				}
 			}
-			let value = self.expression();
+			let value = if !named && self.eat("const") {
+				let operand = self.expression();
+				self.tree.add(Node {
+					kind: UNARY,
+					at: at,
+					payload: Unary { operator: SEALED, operand: operand },
+				})
+			} else {
+				self.expression()
+			};
 			self.marks.mark(Marks::ELEMENT, first, self.at, 0);
 			arguments.push(
 				self.tree.add(Node {
