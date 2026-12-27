@@ -139,6 +139,7 @@ grammar() {
 }
 bash tests/docs.sh
 formatted() {
+	git ls-files '*.evg' | grep -v 'tests/reject\|tests/fmt\|tests/teaching' | xargs ./build/stage2 fmt --check
 	./build/stage2 compiler/fmt -o build/fmt-check
 	cached_script tests/fmt/check.sh bash tests/fmt/check.sh "$PWD/build/stage2" "$PWD/build/fmt-check"
 }
