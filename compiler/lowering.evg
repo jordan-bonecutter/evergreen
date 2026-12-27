@@ -43,7 +43,6 @@ use stretch::Stretch;
 use std::map::HashMap;
 use std::mem::replace;
 use storage::Storage;
-use respell::as_written;
 use suspended::Suspended;
 use tree::Tree;
 use type_info::TypeInfo;
@@ -759,13 +758,11 @@ impl Lowering {
 			|| !self.evaluator.types.has_member(subject.ty, member)
 			|| !self.evaluator.types.all.try_index(other).unwrap().is_pointer()
 			|| self.size(other, at) != word
-			|| base == 0
-			|| !self.numeric(base, at)
-			|| self.size(base, at) != word
+			|| base != self.known.word
 		{
 			self.fail(
 				at,
-				"`is` on a union compares its word with zero, so the union is one pointer and one refinement of a pointer-sized number that is always zero, as `Null | owned(T)` is; `{self.show(subject.ty)}` is not one",
+				"`is` on a union compares its word with zero, so the union is one pointer and one refinement of `usize` that is always zero, as `Null | owned(T)` is; `{self.show(subject.ty)}` is not one",
 			);
 		}
 		if self.ghost {
@@ -4221,11 +4218,6 @@ impl Lowering {
 		}
 	}
 
-	mut method& spelled_at(ty: usize, at: usize, declared_first: bool) -> String {
-		let shown = self.show(ty);
-		as_written(self.evaluator, shown, at, &self.slots, declared_first)
-	}
-
 	mut method& unfit(found: usize, want: usize, at: usize) -> never {
 		if self.widens(found, want) {
 			self.fail(
@@ -4254,11 +4246,25 @@ impl Lowering {
 		};
 		self.fail(
 			at,
-			"expected `{self.spelled_at(want, at, false)}`, found `{self.spelled_at(found, at, true)}`{told}{self.crossing(found, want)}{self.since(found)}",
+			"expected `{self.show(want)}`, found `{self.show(found)}`{told}{self.crossing(found, want, at)}{self.since(found)}",
 		)
 	}
 
-	mut method& crossing(found: usize, want: usize) -> String {
+	mut method& crossing(found: usize, want: usize, at: usize) -> String {
+		if found != self.integer
+			&& self.kind(found) == TypeInfo::MADE
+			&& self.kind(want) == TypeInfo::MADE
+			&& self.numeric(found, at)
+			&& self.numeric(want, at)
+			&& !self.evaluator.types.all.try_index(found).unwrap().float
+			&& !self.evaluator.types.all.try_index(want).unwrap().float
+		{
+			let name = self.show(want);
+			if self.member_fn(found, "into_{name}".leak().as_str(), at) == 0 {
+				return "";
+			}
+			return ": numbers of different types do not mix; write `x.into_{name}()` when it is proven to fit, `x.try_into_{name}()` to check at run time, or `x.into_{name}_trunc()` to keep the low bits";
+		}
 		let into = self.evaluator.refined(want) == found;
 		let named = if into { want } else { found };
 		if !into && self.evaluator.refined(found) != want {

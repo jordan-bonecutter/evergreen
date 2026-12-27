@@ -333,8 +333,10 @@ Floats have text too, `f32` and `f64` alike:
 a literal's type. The verifier knows `%` by a positive number is below it and
 `&` is at most either side, so `(n % 10).into_u8()` and `(n & 0xFF).into_u8()`
 pass; it knows nothing of `>>` and `|`, so a byte taken with a shift is
-`_trunc`. `u64` and `usize` are one type on x86_64 and aarch64 and two on
-wasm32, where `into_usize()` on a `u64` needs the proof. Generic code calls
+`_trunc`. `usize` and `isize` are types of their own on every machine, as
+wide as an address: never a `u64` or `u32`, so a mix is refused and
+`n.into_usize()` crosses, proven for free on x86_64 and aarch64 and needing
+`n` to fit on wasm32. Generic code calls
 `I::exact(T)(n)` for the proven conversion and `I::cast(T)(n)` for the low
 bits or a float.
 
@@ -507,8 +509,8 @@ a refinement whose `where` says nothing, so `UserId(n)` makes one with nothing
 to prove and `id.into_usize()`, `id.base()` or `id as usize` read the base;
 `type Names<T> = Vec<T>;` is the same. A right side that builds the type it
 names is that type: `struct`, `pattern`, a union, `make_type`, or a call of an
-`ideal fn ... -> type`, so `type u64 = Unsigned(8);` and `type usize =
-Unsigned(8);` are one type on x86_64. An `impl`'s `type Item = u8;` names its
+`ideal fn ... -> type`, so `type u64 = Unsigned(8);` is the one type
+`Unsigned(8)` makes, and `type usize = UnsignedSize(8);` another. An `impl`'s `type Item = u8;` names its
 associated type; it makes nothing.
 
 Reading one changes nothing. Over a number, `state.into_u8()` gives the base and
