@@ -1,0 +1,116 @@
+use std::iterator::Iterator;
+
+trait Labeled {
+	method& label() -> usize;
+}
+
+type Tag = struct {
+	id: usize;
+};
+
+impl Labeled for Tag {
+	method& label() -> usize {
+		self.id
+	}
+}
+
+type Tags = struct {
+	left: usize;
+};
+
+impl Iterator for Tags {
+	type Item = Tag;
+
+	mut method& next() -> Option<Tag> {
+		if self.left == 0 {
+			return Option<Tag>::None();
+		}
+		self.left -= 1;
+		Option<Tag>::Some(Tag { id: self.left })
+	}
+}
+
+type Down = struct {
+	left: usize;
+};
+
+impl Iterator for Down {
+	type Item = usize;
+
+	mut method& next() -> Option<usize> {
+		if self.left == 0 {
+			return Option<usize>::None();
+		}
+		self.left -= 1;
+		Option<usize>::Some(self.left)
+	}
+}
+
+trait Source {
+	type Item;
+
+	mut method& take() -> Option<Item>;
+
+	method twice<F: Call<Item, bool>>(wanted: F) -> Option<(Item, Item)> where Self::Item: Copy {
+		let me = self;
+		let found = me.take();
+		while found is Some {
+			let item = found.unwrap();
+			if wanted(item) {
+				return Option<(Item, Item)>::Some((item, item));
+			}
+			found = me.take();
+		}
+		Option<(Item, Item)>::None()
+	}
+}
+
+impl Source for Down {
+	type Item = usize;
+
+	mut method& take() -> Option<usize> {
+		self.next()
+	}
+}
+
+type Kept<I: Iterator> = struct {
+	items: I;
+	last: Option<I::Item>;
+} where I::Item: Copy;
+
+impl<I> Kept<I> {
+	mut method& step() -> bool {
+		let found = self.items.next();
+		if found is None {
+			return false;
+		}
+		self.last = found;
+		true
+	}
+}
+
+fn last_of<I: Iterator>(items: I) -> Option<I::Item> where I::Item: Copy {
+	let kept = Kept<I> { items: items, last: Option<I::Item>::None() };
+	while kept.step() {}
+	kept.last
+}
+
+fn labels<I: Iterator>(items: I) -> usize where I::Item: Labeled + Copy {
+	let total: usize = 0;
+	for item in items {
+		total += item.label() + item.label();
+	}
+	total
+}
+
+fn copied<T>(value: T) -> (T, T) where T: Copy {
+	(value, value)
+}
+
+fn main() {
+	let pair = Down { left: 9 }.twice(fn(item: usize) -> bool { item % 4 == 1 }).unwrap();
+	let both = copied<usize>(3);
+	print(
+		"{pair.0 + pair.1} {last_of(Down { left: 4 }).unwrap()} {labels(Tags { left: 4 })} {both.0 + both.1}\n"
+	);
+}

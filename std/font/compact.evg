@@ -1,11 +1,13 @@
 use std::font::charstring::Charstring;
 use std::font::cursor::Cursor;
 use std::font::dict::operands;
+use std::font::font_error::FontError;
 use std::font::index::Index;
 use std::font::operand::ESCAPE;
 use std::font::outline::Outline;
 use std::font::part::Part;
 use std::font::spot::Spot;
+use std::result::Result;
 
 const CHARSTRINGS: u16 = 17;
 const PRIVATE: u16 = 18;
@@ -33,7 +35,7 @@ fn spot_at(table: str, at: usize) -> Option<Spot> {
 	if rest is None {
 		return Option<Spot>::None();
 	}
-	let cursor = Cursor::new(rest.unwrap());
+	let cursor = Cursor::new(rest.or_panic());
 	let index = Index::read(&mut cursor);
 	if cursor.failed { Option<Spot>::None() } else { Option<Spot>::Some(index.spot(at)) }
 }
@@ -48,15 +50,15 @@ fn local(table: str, private: Option<Vec<i32>>) -> Option<Spot> {
 	if settings is None {
 		return Option<Spot>::None();
 	}
-	let subrs = lone(settings.unwrap(), SUBRS);
+	let subrs = lone(settings.or_panic(), SUBRS);
 	if subrs is None {
 		return Option<Spot>::Some(Index::empty().spot(0));
 	}
-	spot_at(table, at + subrs.unwrap())
+	spot_at(table, at + subrs.or_panic())
 }
 
 impl Compact {
-	fn of(file: Part) -> Option<Compact> {
+	fn of(file: Part) -> Result<Compact, FontError> {
 		let table = file.bytes();
 		let cursor = Cursor::new(table);
 		let major = cursor.byte();
@@ -69,28 +71,54 @@ impl Compact {
 		let start_global = table.len - cursor.rest.len;
 		let global = Index::read(&mut cursor);
 		let top = tops.item(0);
-		if major != 1 || header < 4 || cursor.failed || top is None {
-			return Option<Compact>::None();
+		if cursor.failed {
+			return Result::Err(
+				FontError::new("CFF is cut short before its global subroutines end")
+			);
 		}
-		let dict = top.unwrap();
+		if major != 1 {
+			return Result::Err(FontError::new("CFF major version {major} is not 1".as_str()));
+		}
+		if header < 4 {
+			return Result::Err(FontError::new("CFF header size {header} is below 4".as_str()));
+		}
+		if top is None {
+			return Result::Err(FontError::new("CFF has no top DICT"));
+		}
+		let dict = top.or_panic();
+		if operands(dict, ROS) is Some {
+			return Result::Err(FontError::new("CFF is CID-keyed (ROS), which is not read"));
+		}
 		let kind = operands(dict, CHARSTRING_TYPE);
+		if kind is Some && kind.get().len != 1 {
+			return Result::Err(
+				FontError::new("CFF CharstringType has {kind.get().len} operands, not 1".as_str())
+			);
+		}
+		if kind is Some && kind.get()[0] != 2 {
+			return Result::Err(
+				FontError::new("CFF charstring type {kind.get()[0]} is not 2".as_str())
+			);
+		}
 		let start = lone(dict, CHARSTRINGS);
-		if operands(dict, ROS) is Some
-			|| (kind is Some && (kind.get().len != 1 || kind.get()[0] != 2))
-			|| start is None
-		{
-			return Option<Compact>::None();
+		if start is None {
+			return Result::Err(FontError::new("CFF top DICT has no CharStrings"));
 		}
-		let glyphs = spot_at(table, start.unwrap());
+		let glyphs = spot_at(table, start.or_panic());
+		if glyphs is None || glyphs.get().count == 0 {
+			return Result::Err(FontError::new("CFF CharStrings is cut short or holds no glyphs"));
+		}
 		let subrs = local(table, operands(dict, PRIVATE));
-		if glyphs is None || glyphs.get().count == 0 || subrs is None {
-			return Option<Compact>::None();
+		if subrs is None {
+			return Result::Err(
+				FontError::new("CFF Private DICT or its local subroutines are cut short")
+			);
 		}
-		Option<Compact>::Some(Compact {
+		Result::Ok(Compact {
 			table: file,
-			glyphs: glyphs.unwrap(),
+			glyphs: glyphs.or_panic(),
 			global: global.spot(start_global),
-			local: subrs.unwrap(),
+			local: subrs.or_panic(),
 		})
 	}
 
@@ -116,6 +144,6 @@ impl Compact {
 		if code is None {
 			return false;
 		}
-		Charstring::new(global.unwrap(), local.unwrap()).run(code.unwrap(), 0, into)
+		Charstring::new(global.or_panic(), local.or_panic()).run(code.or_panic(), 0, into)
 	}
 }

@@ -38,7 +38,7 @@ fn scratch(bounds: Option<&Rect>) -> Option<Scratch> {
 	if bounds is None {
 		return Option::None();
 	}
-	let rect = *bounds.unwrap();
+	let rect = *bounds.or_panic();
 	let width = rect.width.max(0.0).into_usize_trunc();
 	let height = rect.height.max(0.0).into_usize_trunc();
 	let content = Image::new(width, height, Format::RGBA);
@@ -47,8 +47,8 @@ fn scratch(bounds: Option<&Rect>) -> Option<Scratch> {
 		return Option::None();
 	}
 	Option::Some(Scratch {
-		content: content.unwrap(),
-		mask: mask.unwrap(),
+		content: content.or_panic(),
+		mask: mask.or_panic(),
 		x: rect.x.max(0.0).into_usize_trunc(),
 		y: rect.y.max(0.0).into_usize_trunc(),
 		masking: false,
@@ -93,7 +93,7 @@ fn render_fed(
 			Layer(index) => {
 				let done = scratches.pop().or(Option<Scratch>::None());
 				if done is Some {
-					let layer = done.unwrap();
+					let layer = done.or_panic();
 					drawn(target, &mut scratches, draw, &source, Option::Some(&layer));
 				}
 			}
@@ -138,25 +138,13 @@ fn triangles(
 	let batch = source.batch;
 	for triangle in 0..draw.count / 3 {
 		let at = draw.first + 3 * triangle;
-		let a = vertex_at(batch, draw.base, at);
-		let b = vertex_at(batch, draw.base, at + 1);
-		let c = vertex_at(batch, draw.base, at + 2);
+		let a = batch.vertex(draw.base, at);
+		let b = batch.vertex(draw.base, at + 1);
+		let c = batch.vertex(draw.base, at + 2);
 		if a is Some && b is Some && c is Some {
-			fill(target, x, y, a.unwrap(), b.unwrap(), c.unwrap(), draw, source, layer);
+			fill(target, x, y, a.or_panic(), b.or_panic(), c.or_panic(), draw, source, layer);
 		}
 	}
-}
-
-fn vertex_at(batch: &Batch, base: usize, at: usize) -> Option<Vertex> {
-	let index = batch.indices.try_index(at);
-	if index is None {
-		return Option::None();
-	}
-	let vertex = batch.vertices.try_index(base + (*index.unwrap()).into_usize());
-	if vertex is None {
-		return Option::None();
-	}
-	Option::Some(*vertex.unwrap())
 }
 
 fn edge(a: &Vertex, b: &Vertex, x: f32, y: f32) -> f32 {
@@ -273,7 +261,7 @@ fn fill(
 					1.0,
 				);
 				let texel = if layer is Some {
-					composited(layer.unwrap(), x, y)
+					composited(layer.or_panic(), x, y)
 				} else {
 					sample(draw.texture, u, v, source)
 				};
@@ -313,9 +301,9 @@ fn masked(batch: &Batch, masks: Masks, x: f32, y: f32) -> f32 {
 	for at in masks.from..masks.from + masks.count {
 		let index = batch.sets.try_index(at);
 		if index is Some {
-			let mask = batch.masks.try_index(*index.unwrap());
+			let mask = batch.masks.try_index(*index.or_panic());
 			if mask is Some {
-				alpha = alpha * mask.unwrap().alpha(x, y, &batch.stops);
+				alpha = alpha * mask.or_panic().alpha(x, y, &batch.stops);
 			}
 		}
 	}
@@ -346,14 +334,14 @@ fn sample(texture: Texture, u: f32, v: f32, source: &Source) -> Texel {
 				atlas.size.into_f32() - 1.0,
 			).into_usize_trunc();
 			let alpha = atlas.alpha.try_index(y * atlas.size + x);
-			Texel::grey(if alpha is Some { (*alpha.unwrap()).into_f32() / 255.0 } else { 0.0 })
+			Texel::grey(if alpha is Some { (*alpha.or_panic()).into_f32() / 255.0 } else { 0.0 })
 		}
 		Picture(index) => {
 			let found = pictures.try_index(index);
 			if found is None {
 				return Texel::grey(0.0);
 			}
-			let image = found.unwrap().image();
+			let image = found.or_panic().image();
 			let width = image.width.into_f32();
 			let height = image.height.into_f32();
 			let x = clamp(floor(u * width), 0.0, width - 1.0).into_usize_trunc();
@@ -362,7 +350,7 @@ fn sample(texture: Texture, u: f32, v: f32, source: &Source) -> Texel {
 			if texel is None {
 				return Texel::grey(0.0);
 			}
-			let pixel = texel.unwrap();
+			let pixel = texel.or_panic();
 			let alpha = pixel.alpha.into_f32() / 255.0;
 			Texel {
 				red: pixel.red.into_f32() / 255.0 * alpha,
@@ -376,11 +364,11 @@ fn sample(texture: Texture, u: f32, v: f32, source: &Source) -> Texel {
 			if frames is None || source.feeds is None {
 				return Texel::grey(0.0);
 			}
-			let shot = source.feeds.unwrap().newest(*frames.unwrap());
+			let shot = source.feeds.or_panic().newest(*frames.or_panic());
 			if shot is None {
 				return Texel::grey(0.0);
 			}
-			uyvy(shot.unwrap(), u, v)
+			uyvy(shot.or_panic(), u, v)
 		}
 		_ => Texel::grey(0.0),
 	}
@@ -408,10 +396,10 @@ fn uyvy(shot: &Shot, u: f32, v: f32) -> Texel {
 	if blue_difference is None || first is None || red_difference is None || second is None {
 		return Texel::grey(0.0);
 	}
-	let luma = if p - across < 0.5 { *first.unwrap() } else { *second.unwrap() };
+	let luma = if p - across < 0.5 { *first.or_panic() } else { *second.or_panic() };
 	let y = 1.164 * (luma.into_f32() / 255.0 - 0.0625);
-	let cb = (*blue_difference.unwrap()).into_f32() / 255.0 - 0.5;
-	let cr = (*red_difference.unwrap()).into_f32() / 255.0 - 0.5;
+	let cb = (*blue_difference.or_panic()).into_f32() / 255.0 - 0.5;
+	let cr = (*red_difference.or_panic()).into_f32() / 255.0 - 0.5;
 	Texel {
 		red: clamp(y + 1.596 * cr, 0.0, 1.0),
 		green: clamp(y - 0.392 * cb - 0.813 * cr, 0.0, 1.0),
@@ -442,20 +430,39 @@ fn span(start: f32, end: f32, length: usize) -> (usize, usize) {
 	(low, high.max(low))
 }
 
+fn fill_pairs(to: &mut array_head(u8 | shape(u8), n: ideal n), n: usize, at: usize, pair: u64)
+	where at <= n
+	where forall(i: Integer) where 0 <= i && i < at { typeof(to[i]) == u8 }
+	ensures forall(i: Integer) where 0 <= i && i < n { typeof(to[i]) == u8 }
+{
+	let done = at;
+	fact paired = done <= n && forall(i: Integer) where 0 <= i && i < done { typeof(to[i]) == u8 };
+	while n - done >= 8 {
+		pair.write_le(&mut to[done..done + 8]);
+		done += 8;
+	}
+	fact filled = done <= n && forall(i: Integer) where 0 <= i && i < done { typeof(to[i]) == u8 };
+	while done < n {
+		to[done] = (pair >> (((done - at) % 8) * 8).into_u64()).into_u8_trunc();
+		done += 1;
+	}
+}
+
 fn wipe(target: &mut Image, area: Rect, colour: Colour) {
 	let (left, right) = span(area.x, area.right(), target.width);
 	let (top, bottom) = span(area.y, area.bottom(), target.height);
-	let count = target.bytes.len;
+	let pixel = colour.red.into_u64()
+		| colour.green.into_u64() << 8
+		| colour.blue.into_u64() << 16
+		| colour.alpha.into_u64() << 24;
+	let pair = pixel | pixel << 32;
 	for y in top..bottom {
-		let end = (4 * (y * target.width + right)).min(count);
-		let at = (4 * (y * target.width + left)).min(end);
-		fact inside = at <= end;
-		while end - at >= 4 {
-			target.bytes[at] = colour.red;
-			target.bytes[at + 1] = colour.green;
-			target.bytes[at + 2] = colour.blue;
-			target.bytes[at + 3] = colour.alpha;
-			at += 4;
+		let end = 4 * (y * target.width + right);
+		let at = 4 * (y * target.width + left);
+		if at < end && end <= target.bytes.len {
+			update target.bytes.initialized_up_to_length by {
+				fill_pairs(&mut target.bytes.data[0..end], end, at, pair);
+			}
 		}
 	}
 }

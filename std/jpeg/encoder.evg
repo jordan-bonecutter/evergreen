@@ -255,11 +255,11 @@ impl Encoder {
 		for table in first..last + 1 {
 			let counts = if table == 0 { &coder.luma } else { &coder.chroma };
 			let optimised = optimal(&counts.of(!ac));
-			if optimised.is_none() {
+			if optimised is None {
 				return Option(String)::None();
 			}
-			let spec = optimised.unwrap();
-			*coder.tables.try_index((2 * table + ac.into_usize()) & 3).unwrap() = Codes::of(
+			let spec = optimised as Some;
+			*coder.tables.try_index((2 * table + ac.into_usize()) & 3).or_panic() = Codes::of(
 				spec.as_str()
 			);
 			let payload = String::new();
@@ -300,10 +300,10 @@ impl Encoder {
 			coder.chroma = Counts::new();
 			self.scan(&mut coder, blocks, stage);
 			let markers = self.tables(&mut coder, stage);
-			if markers.is_none() {
+			if markers is None {
 				return Option(String)::None();
 			}
-			coder.sink.segment(markers.unwrap().as_str());
+			coder.sink.segment((markers as Some).as_str());
 			coder.sink.segment(self.start_of_scan(stage).as_str());
 			coder.counting = false;
 			self.scan(&mut coder, blocks, stage);
@@ -345,10 +345,10 @@ impl Encoder {
 		for at in 0..4 {
 			let counts = if at < 2 { &luma } else { &chroma };
 			let spec = optimal(&counts.of(at % 2 == 0));
-			if spec.is_none() {
+			if spec is None {
 				return Option(Vec(Codes))::None();
 			}
-			codes.push(Codes::of(spec.unwrap().as_str()));
+			codes.push(Codes::of((spec as Some).as_str()));
 		}
 		Option(Vec(Codes))::Some(codes)
 	}
@@ -394,7 +394,7 @@ impl Encoder {
 			for class in 0..2 {
 				let payload = String::new();
 				payload.push((class * 16 + table).into_u8());
-				payload.push_str(codes.try_index(2 * table + class).unwrap().spec.as_str());
+				payload.push_str(codes.try_index(2 * table + class).or_panic().spec.as_str());
 				put_marker(&mut out, 0xc4, payload.as_str());
 			}
 		}
@@ -419,7 +419,7 @@ impl Encoder {
 		put_marker(&mut out, 0xe0, str { data: &jfif[0..14], len: 14 });
 		let extended = false;
 		for table in 0..self.components().min(2) {
-			let steps = self.steps.try_index(table).unwrap();
+			let steps = self.steps.try_index(table).or_panic();
 			let wide = false;
 			for at in 0..steps.len {
 				wide = wide || steps[at] > 255;
@@ -504,24 +504,24 @@ fn encode(image: &Image, quality: usize, halved: bool, coding: Coding) -> Result
 		rasters: rasters,
 		sources: sources,
 		firsts: firsts,
-		luma: Quantizer::of(steps.try_index(0).unwrap()),
-		chroma: Quantizer::of(steps.try_index(1).unwrap()),
+		luma: Quantizer::of(steps.try_index(0) as Some),
+		chroma: Quantizer::of(steps.try_index(1) as Some),
 		steps: steps,
 	};
 	let blocks = encoder.walk();
 	if coding == Coding::PROGRESSIVE {
 		let made = encoder.progressive(&blocks, width * height / 2);
-		if made.is_none() {
+		if made is None {
 			return Result<String, Error>::Err(Error::TABLE);
 		}
-		return Result<String, Error>::Ok(made.unwrap());
+		return Result<String, Error>::Ok(made.or_panic());
 	}
 	let codes = if coding == Coding::OPTIMISED {
 		let counted = encoder.count(&blocks);
-		if counted.is_none() {
+		if counted is None {
 			return Result<String, Error>::Err(Error::TABLE);
 		}
-		counted.unwrap()
+		counted as Some
 	} else {
 		let these = Vec(Codes)::new();
 		for table in 0..4 {
@@ -533,10 +533,10 @@ fn encode(image: &Image, quality: usize, halved: bool, coding: Coding) -> Result
 	encoder.put(
 		&blocks,
 		&mut sink,
-		codes.try_index(0).unwrap(),
-		codes.try_index(1).unwrap(),
-		codes.try_index(2).unwrap(),
-		codes.try_index(3).unwrap(),
+		codes.try_index(0).or_panic(),
+		codes.try_index(1).or_panic(),
+		codes.try_index(2).or_panic(),
+		codes.try_index(3).or_panic(),
 	);
 	Result<String, Error>::Ok(sink.finish())
 }

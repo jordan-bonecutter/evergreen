@@ -68,23 +68,23 @@ fn held<M: Clone>(targets: &Vec<Target<M>>, at: Instant) -> Option<(Instant, usi
 	if hold is None {
 		return Option<(Instant, usize)>::None();
 	}
-	let target = targets.try_index(hold.unwrap());
+	let target = targets.try_index(hold as Some);
 	let after = if target is Some {
-		target.unwrap().on.held()
+		(target as Some).on.held()
 	} else {
 		Option<Milliseconds>::None()
 	};
 	if after is None {
 		return Option<(Instant, usize)>::None();
 	}
-	Option<(Instant, usize)>::Some((at.add(after.unwrap().into_nanos()), hold.unwrap()))
+	Option<(Instant, usize)>::Some((at.add((after as Some).into_nanos()), hold as Some))
 }
 
 fn taken<M: Clone>(targets: Vec<Target<M>>, at: Option<usize>, kind: str) -> Option<(M, Event)> {
-	if at is None || at.unwrap() >= targets.len {
+	if at is None || (at as Some) >= targets.len {
 		return Option<(M, Event)>::None();
 	}
-	Option<(M, Event)>::Some(targets.remove(at.unwrap()).told(kind, Option<Drag>::None()))
+	Option<(M, Event)>::Some(targets.remove(at as Some).told(kind, Option<Drag>::None()))
 }
 
 impl<M> Press<M> {
@@ -105,19 +105,19 @@ impl<M> Press<M> {
 		if self.dragging is None {
 			return Option<(M, Event)>::None();
 		}
-		let target = self.targets.try_index(self.dragging.unwrap());
+		let target = self.targets.try_index(self.dragging as Some);
 		if target is None {
 			return Option<(M, Event)>::None();
 		}
-		Option<(M, Event)>::Some(target.unwrap().retold("drag", self.drag(target.unwrap(), phase)))
+		Option<(M, Event)>::Some((target as Some).retold("drag", self.drag(target as Some, phase)))
 	}
 
 	/// The drag is over: its target's message moves out, and the other targets drop theirs.
 	method ended(phase: Phase) -> Option<(M, Event)> {
-		if self.dragging is None || self.dragging.unwrap() >= self.targets.len {
+		if self.dragging is None || (self.dragging as Some) >= self.targets.len {
 			return Option<(M, Event)>::None();
 		}
-		let target = self.targets.remove(self.dragging.unwrap());
+		let target = self.targets.remove(self.dragging as Some);
 		let drag = self.drag(&target, phase);
 		Option<(M, Event)>::Some(target.told("drag", drag))
 	}
@@ -153,7 +153,7 @@ impl<M> Gestures<M> {
 		if found is None {
 			return Option<(M, Event)>::None();
 		}
-		let touch = found.unwrap();
+		let touch = found as Some;
 		touch.x = x;
 		touch.y = y;
 		Option<(M, Event)>::Some(touch.target.retouched(touch.pointer, phase, x, y))
@@ -176,11 +176,11 @@ impl<M> Gestures<M> {
 	) -> Option<(M, Event)> {
 		let stale = self.touching(pointer);
 		if stale is Some {
-			self.touches.remove(stale.unwrap());
+			self.touches.remove(stale as Some);
 		}
 		let touch = topmost_touch(&targets);
-		if touch is Some && touch.unwrap() < targets.len {
-			let target = targets.remove(touch.unwrap());
+		if touch is Some && (touch as Some) < targets.len {
+			let target = targets.remove(touch as Some);
 			self.touches.push(Touching<M> { pointer: pointer, target: target, x: x, y: y });
 			return self.touched(self.touches.len - 1, Phase::Began(), x, y);
 		}
@@ -204,7 +204,7 @@ impl<M> Gestures<M> {
 		if found is None {
 			return Option<(M, Event)>::None();
 		}
-		let (x, y) = (found.unwrap().x, found.unwrap().y);
+		let (x, y) = ((found as Some).x, (found as Some).y);
 		self.untouched(at, Phase::Cancelled(), x, y)
 	}
 
@@ -250,7 +250,7 @@ impl<M> Gestures<M> {
 	mut method& move(pointer: usize, x: f32, y: f32) -> Option<(M, Event)> {
 		let touching = self.touching(pointer);
 		if touching is Some {
-			return self.touched(touching.unwrap(), Phase::Moved(), x, y);
+			return self.touched(touching as Some, Phase::Moved(), x, y);
 		}
 		if !self.presses(pointer) {
 			return Option<(M, Event)>::None();
@@ -287,7 +287,7 @@ impl<M> Gestures<M> {
 
 	mut method& tick(now: Instant) -> Option<(M, Event)> {
 		let due = self.deadline();
-		if due is None || now < due.unwrap() {
+		if due is None || now < (due as Some) {
 			return Option<(M, Event)>::None();
 		}
 		self.hold()
@@ -306,7 +306,7 @@ impl<M> Gestures<M> {
 	mut method& lift(pointer: usize, x: f32, y: f32) -> Option<(M, Event)> {
 		let touching = self.touching(pointer);
 		if touching is Some {
-			return self.untouched(touching.unwrap(), Phase::Ended(), x, y);
+			return self.untouched(touching as Some, Phase::Ended(), x, y);
 		}
 		self.release();
 		if !self.presses(pointer) {
@@ -329,7 +329,7 @@ impl<M> Gestures<M> {
 	mut method& cancel(pointer: usize) -> Option<(M, Event)> {
 		let touching = self.touching(pointer);
 		if touching is Some {
-			return self.cancelled(touching.unwrap());
+			return self.cancelled(touching as Some);
 		}
 		let ours = self.presses(pointer);
 		self.release();

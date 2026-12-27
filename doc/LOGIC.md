@@ -34,20 +34,10 @@ ideal fn Rc(T: type) -> type {
             Self { payload: fresh as shared(Counted(T)) }
         }
 
-        method& copy() -> Self {
-            update self.count_is_accurate by {
-                if self.payload.count == usize::MAX {
-                    panic("an Rc cannot be shared more than {usize::MAX} times");
-                }
-                self.payload.count += 1;
-                Self { payload: self.payload }
-            }
-        }
-
         method& get() -> &const T {
             &self.payload.data
         }
-
+    } impl Drop {
         method drop() {
             if self.payload.count > 1 {
                 update self.count_is_accurate by {
@@ -56,6 +46,16 @@ ideal fn Rc(T: type) -> type {
                 }
             } else {
                 let last = Box<Counted(T)>::adopt(self.payload as owned(Counted(T)));
+            }
+        }
+    } impl Clone {
+        method& clone() -> Self ensures result.payload == self.payload {
+            update self.count_is_accurate by {
+                if self.payload.count == usize::MAX {
+                    panic("an Rc cannot be shared more than {usize::MAX} times");
+                }
+                self.payload.count += 1;
+                Self { payload: self.payload }
             }
         }
     }
@@ -201,7 +201,7 @@ branchy code in small functions.
 numbers, booleans, pointers, structs and tuples (field by field), unions and a
 generic `T`. A tuple may be written out on the right: `result == (a, b)`. It never calls `eq`, so two `String`s that hold the same text in
 different places are not `==` here. This is how `Option::Some(value)`
-promises `(result as Some) == value` and `unwrap` promises it back.
+promises `(result as Some) == value` and `or_panic` promises it back.
 
 If `a == b` then anything computed from `a` equals the same thing computed
 from `b`: `f(a) == f(b)`, `a.len == b.len`, `data[a] == data[b]`. The solver
@@ -359,6 +359,17 @@ item one of them wrote keeps its value across the later ones
 A quantified fact that reads `a[i]` is used at `i == k` for an `a[k]` in
 the goal, and not also at `k - 1` because its body reads `a[i + 1]`.
 
+`a[j]` and `a[k]` are one item when the known bounds force `j == k`, as
+`to + half == low + high` and `low == half` force `to == high`, and a
+`forall` whose bounds leave one index (`0 <= i && i < v.len` with
+`v.len == 1`) is that item. The split takes its ends only from facts that
+read the goal's run or a run stored from it, and past an end the first
+indices are taken one at a time until a known range covers the rest, so
+`1..to`, the item at `to` and `to + 1..len` make `1..len`
+(`tests/point_foralls.evg`). A store to an item of a `T | shape(T)` run
+keeps the value, since its tag takes no bytes, and an item read at an index
+known apart from a store's reads what was there before it.
+
 `data[i]` in a proposition is one value for one `i` when `data` is a run
 behind a pointer (`array_head`, so a `str`'s bytes, or an `array(T, n)` a
 pointer points at, `tests/array_frame.evg`). `data[k] = x` changes
@@ -396,9 +407,8 @@ fn set<T>(v: &mut Vec<T>, value: T)
   all of them. A pushed item is known equal to the value pushed, and a
   `forall` about the items before the push is still known about them, so a
   `forall` over all the items holds again once the pushed one meets it
-  (`tests/push_foralls.evg`). Over a length known to be a constant, such as a
-  push onto an empty `Vec`, the one new item is not yet split off: state the
-  fact for it with `where` on a symbolic length instead.
+  (`tests/push_foralls.evg`), also over a length known to be a constant, such
+  as a push onto an empty `Vec`.
 - An `update` starts from the struct's facts: inside it the facts as they
   stood when it began are known, though no longer about what it writes.
 - A struct item is followed field by field: a write to one field leaves its
@@ -524,7 +534,12 @@ optional condition, a proposition over the values at entry:
 `modifies pair.a, pair.b if wide`. Every write of the body to a parameter the
 clause names must land in a named place, and where the place has a
 condition, the condition must hold at the write (or follow from the
-callee's own condition, at a call). Callers see the stated places.
+callee's own condition, at a call). Callers see the stated places. `Vec`
+states its own: `swap` writes `self.data`; `truncate`, `clear` and `remove`
+write `self.len` and `self.data`; so a caller keeps the capacity across all of
+them and the length across `swap` (`tests/vec_modifies.evg`).
+Places are followed word by word up to 512 words into a value, so a large
+struct keeps a `Vec` length that a call only grows (`tests/frame_wide.evg`).
 
 ### 5. Named propositions
 
@@ -944,9 +959,9 @@ the audit. Inside them, a reference made from a number is always spelled
 
 ## Facts about what a struct borrows
 
-A struct's fact may read through one of the struct's own `&const` fields,
-one step and no further, and never through a `&T` field, which may be a
-`&mut` (`doc/BASICS.md`, "A struct that holds a `&T`"):
+A struct's fact may read through one of the struct's own `&const` or
+`&mut` fields, one step and no further, and never through a `&T` field,
+which may be either (`doc/BASICS.md`, "A struct that holds a `&T`"):
 
 ```evg
 prop ascii(bytes, count) = count == 0 || (bytes[count - 1] < 128 && ascii(bytes, count - 1));
@@ -1003,6 +1018,15 @@ this writes what a view kept in `texts` borrows, and a fact about borrowed bytes
 The check follows the order of the code: bytes may be written before a view
 of them is stored, and never after, in that function. A call counts as a
 write to everything it may write through its arguments.
+
+**A holder.** Through a `&mut` field the struct may also write what its
+fact reads. That is a transition, as for its own fields: a write through
+`self.data` proves the fact again where the statement ends, `update
+self.small with {...} by {...}` spans several, and a `&mut` into the field
+lives one statement. Handing the holder to a call proves the fact there; the
+callee keeps it by the same rule, so after the call the caller has it back.
+A write by anyone else is the rule above: it ends the fact
+(`tests/mut_view.evg`, `tests/reject/mut_view_*.evg`).
 
 **Across a call** nothing new is needed. A call is already refused when two
 of the references it passes reach the same storage and one of them can
@@ -1118,7 +1142,7 @@ they govern the struct's own fields as before.
 The verifier uses the freeze: a frozen read through a pointer `p` is the
 same unknown, a function of `p`, wherever it is read, so it survives calls and
 writes through other pointers, and two pointers proven equal read equal
-bytes (`Rc::copy` ensures `result.payload == self.payload`, which is how
+bytes (`Rc::clone` ensures `result.payload == self.payload`, which is how
 `Part::slice` proves a new `Part` without a check). `shared(T) as owned(T)`
 gives the owned pointer a fresh name, so bytes written after that cast, and
 shared again, are never confused with what was frozen before it.
@@ -1346,7 +1370,7 @@ exactly its bytes, which is how an allocator's bytes become a `T` and go
 back:
 
 ```evg
-let memory = got.unwrap().data as owned(T | shape(T));
+let memory = (got as Ok).data as owned(T | shape(T));
 let items = block.data as owned(array_head(T | shape(T), n: ideal count));
 self.alloc.free(block(hole as owned(array_head(u8 | shape(u8))), size_of(T)));
 ```

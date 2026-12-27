@@ -12,7 +12,6 @@ use std::http::fetch::request;
 use std::http::headers::Headers;
 use std::http::limits::Limits;
 use std::rc::Rc;
-use std::result::Result;
 use std::time::duration::Nanoseconds;
 use std::x509::roots::Roots;
 
@@ -38,7 +37,7 @@ fn main() -> Result<(), String> {
 	if made is Err {
 		return Result<(), String>::Err("epoll: {made.error()}");
 	}
-	let executor = Executor<OneOf<Timeout<Fetch>, Sleep>, Epoll>::new(made.unwrap());
+	let executor = Executor<OneOf<Timeout<Fetch>, Sleep>, Epoll>::new(made as Ok);
 	let asked = request(method, link, headers, body, roots);
 	executor.spawn(
 		OneOf<Timeout<Fetch>, Sleep>::Left(
@@ -59,11 +58,11 @@ fn main() -> Result<(), String> {
 			if finished is None {
 				return Result<(), String>::Err("timed out after {ticks} ticks");
 			}
-			let fetched = finished.unwrap();
+			let fetched = finished as Some;
 			if fetched is Err {
 				return Result<(), String>::Err("{fetched.error()} after {ticks} ticks");
 			}
-			let response = fetched.unwrap();
+			let response = fetched as Ok;
 			let span = response.headers.get("Content-Range").or("none");
 			let body = response.body.as_str();
 			print(

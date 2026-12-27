@@ -29,11 +29,11 @@ fn surface(display: EglDisplay, window: Option<&const Window>) -> Option<EglSurf
 	if config is None {
 		return Option<EglSurface>::None();
 	}
-	let surface = egl::window_surface(display, config.unwrap(), window.unwrap());
-	let context = egl::context(display, config.unwrap());
+	let surface = egl::window_surface(display, config as Some, window as Some);
+	let context = egl::context(display, config as Some);
 	if surface is None
 		|| context is None
-		|| !egl::make_current(display, surface.unwrap(), context.unwrap())
+		|| !egl::make_current(display, surface as Some, context as Some)
 	{
 		return Option<EglSurface>::None();
 	}
@@ -43,27 +43,27 @@ fn surface(display: EglDisplay, window: Option<&const Window>) -> Option<EglSurf
 impl Guest for App {
 	mut method& window_created(host: &mut Host) {
 		self.surface = surface(self.display, host.window());
-		say(if self.surface.is_some() { "drawing\0" } else { "no surface\0" });
+		say(if self.surface is Some { "drawing\0" } else { "no surface\0" });
 		host.frame();
 	}
 
 	mut method& window_destroyed(host: &mut Host) {
-		if self.surface.is_some() {
+		if self.surface is Some {
 			egl::release_current(self.display);
-			egl::destroy_surface(self.display, self.surface.unwrap());
+			egl::destroy_surface(self.display, self.surface as Some);
 		}
 		self.surface = Option<EglSurface>::None();
 		say("window gone\0");
 	}
 
 	mut method& frame(host: &mut Host, nanoseconds: u64) {
-		if self.surface.is_none() {
+		if self.surface is None {
 			return;
 		}
 		let phase = (self.frames % 120).into_f32() / 120.0;
 		gles::clear_color(phase, 0.5, 1.0 - phase, 1.0);
 		gles::clear(gles::COLOR_BUFFER);
-		egl::swap_buffers(self.display, self.surface.unwrap());
+		egl::swap_buffers(self.display, self.surface as Some);
 		self.frames += 1;
 		host.frame();
 	}

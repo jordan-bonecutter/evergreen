@@ -1,3 +1,4 @@
+use platform::assets::Assets;
 use platform::dom::create;
 use platform::dom::frame;
 use platform::dom::insert;
@@ -6,11 +7,11 @@ use platform::dom::set_text;
 use platform::dom::surface;
 use platform::dom::wait;
 use std::async::executor::Executor;
-use std::async::future::Future;
+use std::call_once::CallOnce;
 use std::event_field::field;
 use std::font::font::Font;
 use std::ui::app::App;
-use std::ui::face::Face;
+use std::ui::environment::Environment;
 use std::ui::native::faces::Faces;
 use std::ui::native::loaded::Loaded;
 use std::ui::native::stage::Stage;
@@ -20,6 +21,7 @@ use std::ui::web::screen::Screen;
 
 const TEXT_NODE = 1;
 const CANVAS = 2;
+const FONT = "font.ttf";
 
 fn shown(text: str) {
 	let tag = "p";
@@ -28,36 +30,29 @@ fn shown(text: str) {
 	insert(0, TEXT_NODE, 0);
 }
 
-fn parsed(files: Vec<(Face, Option<String>)>) -> Vec<Loaded> {
-	let found = Vec<Loaded>::new();
-	while files.len > 0 {
-		let (face, file) = files.remove(0);
-		let font = file.and_then(Font::parse);
-		if font is Some {
-			found.push(Loaded { face: face, font: font.unwrap() });
-		} else {
-			print("no font for {face.family} {face.weight}\n");
-		}
-	}
-	found
-}
-
-fn opened<M: Clone, A: App<M>>(
-	app: A,
-	font: Option<Font>,
-	faces: Vec<Loaded>,
-) -> Option<Screen<M, A>> {
-	if font is None {
+fn opened<M: Clone, A: App<M>, F: CallOnce<&mut Environment, A>>(start: F) -> Option<Screen<M, A>> {
+	let assets = Assets::here();
+	let file = assets.read(FONT);
+	if file is None {
 		shown(
-			"This page cannot draw: its font could not be fetched or is not a TrueType or OpenType font."
+			"This page cannot draw: it needs a font.ttf beside the program, a TrueType or OpenType font."
 		);
 		return Option::None();
 	}
+	let font = Font::parse(file.or_panic());
+	if font is Err {
+		shown(
+			"This page cannot draw: the font.ttf beside it does not parse: {font.error()}.".as_str()
+		);
+		return Option::None();
+	}
+	let environment = Environment::new(Faces::new(font.or_panic(), Vec<Loaded>::new()), assets);
+	let app = start(&mut environment);
 	if surface(CANVAS) == 0 {
 		shown("This page cannot draw: the browser gave it no WebGL2 canvas.");
 		return Option::None();
 	}
-	let screen = Screen<M, A>::new(Stage<M, A>::new(app, Faces::new(font.unwrap(), faces)));
+	let screen = Screen<M, A>::new(Stage<M, A>::new(app, environment));
 	if !screen.drawable() {
 		remove(CANVAS);
 		shown("This page cannot draw: its shaders did not compile.");
@@ -66,50 +61,37 @@ fn opened<M: Clone, A: App<M>>(
 	Option::Some(screen)
 }
 
-fn run<M: Clone, A: App<M>>(app: A, font: Option<Font>, faces: Vec<Loaded>) {
-	let opened = opened<M, A>(app, font, faces);
-	if opened is None {
-		return;
-	}
-	let screen = opened.unwrap();
-	while true {
-		screen.take(wait());
-	}
-}
-
-fn settled<M: Clone, W: Future, A: App<M> + Outside<W>>(
+fn settled<M: Clone, A: App<M> + Outside>(
 	screen: &mut Screen<M, A>,
-	tasks: &mut Executor<W, Browser>,
-) where W::Out == M {
+	tasks: &mut Executor<A::Work, Browser>,
+) where A::Work::Out == M {
 	while true {
 		let work = screen.stage.app.work();
 		while work is Some {
-			tasks.spawn(work.unwrap());
+			tasks.spawn(work.or_panic());
 			work = screen.stage.app.work();
 		}
 		let done = tasks.ready();
 		if done is None {
 			break;
 		}
-		screen.stage.tell(done.unwrap());
+		screen.stage.tell(done.or_panic());
 	}
 	if screen.stage.changed {
 		frame();
 	}
 }
 
-fn run_working<M: Clone, W: Future, A: App<M> + Outside<W>>(
-	app: A,
-	font: Option<Font>,
-	faces: Vec<Loaded>,
-) where W::Out == M {
-	let opened = opened<M, A>(app, font, faces);
+fn run<M: Clone, A: App<M> + Outside, F: CallOnce<&mut Environment, A>>(start: F)
+	where A::Work::Out == M
+{
+	let opened = opened<M, A, F>(start);
 	if opened is None {
 		return;
 	}
-	let screen = opened.unwrap();
-	let tasks = Executor<W, Browser>::new(Browser::new());
-	settled<M, W, A>(&mut screen, &mut tasks);
+	let screen = opened.or_panic();
+	let tasks = Executor<A::Work, Browser>::new(Browser::new());
+	settled<M, A>(&mut screen, &mut tasks);
 	while true {
 		let target = wait();
 		if field("type") == "woke" {
@@ -117,6 +99,6 @@ fn run_working<M: Clone, W: Future, A: App<M> + Outside<W>>(
 		} else {
 			screen.take(target);
 		}
-		settled<M, W, A>(&mut screen, &mut tasks);
+		settled<M, A>(&mut screen, &mut tasks);
 	}
 }

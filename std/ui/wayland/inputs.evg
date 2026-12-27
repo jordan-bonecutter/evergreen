@@ -1,0 +1,218 @@
+use platform::system::close;
+use std::fs::read_more;
+use std::time::instant::Instant;
+use std::ui::app::App;
+use std::ui::native::stage::Stage;
+use std::wayland::connection::Connection;
+use std::wayland::cursor_shape::CursorShape;
+use std::wayland::cursor_shapes::CursorShapes;
+use std::wayland::keyboard::Keyboard;
+use std::wayland::keyboard_event::KeyboardEvent;
+use std::wayland::keymap::Keymap;
+use std::wayland::message::Message;
+use std::wayland::pointer::Pointer;
+use std::wayland::pointer_event::PointerEvent;
+use std::wayland::seat::KEYBOARD;
+use std::wayland::seat::POINTER;
+use std::wayland::seat::Seat;
+use std::wayland::seat::TOUCH;
+use std::wayland::seat_event::SeatEvent;
+use std::wayland::touch::Touch;
+use std::wayland::touch_event::TouchEvent;
+
+const LEFT_BUTTON: u32 = 0x110;
+const XKB_V1: u32 = 1;
+const LARGEST_KEYMAP: u32 = 1048576;
+const MOUSE = 0;
+
+type Inputs = struct {
+	pointer: Option<Pointer>;
+	cursor: Option<CursorShape>;
+	keyboard: Option<Keyboard>;
+	touch: Option<Touch>;
+	x: f32;
+	y: f32;
+	fingers: Vec<(usize, f32, f32)>;
+	keymap: Keymap;
+	modifiers: u32;
+};
+
+fn read_keymap(descriptor: isize, format: u32, size: u32) -> Keymap {
+	if format != XKB_V1 || size == 0 || size > LARGEST_KEYMAP {
+		return Keymap::plain();
+	}
+	let wanted = size.into_usize();
+	let text = String::new();
+	let count = read_more(descriptor, &mut text);
+	while count is Some && count.or_panic() > 0 && text.len() < wanted {
+		count = read_more(descriptor, &mut text);
+	}
+	Keymap::parse(text.as_str().try_slice(0, wanted.min(text.len())).or(""))
+}
+
+fn finger(point: i32) -> usize {
+	point.into_u32_bits().into_usize() + 1
+}
+
+impl Inputs {
+	fn new() -> Self {
+		Self {
+			pointer: Option::None(),
+			cursor: Option::None(),
+			keyboard: Option::None(),
+			touch: Option::None(),
+			x: 0.0,
+			y: 0.0,
+			fingers: Vec::new(),
+			keymap: Keymap::plain(),
+			modifiers: 0,
+		}
+	}
+
+	mut method& capable(
+		seat: Seat,
+		message: &Message,
+		cursor_shapes: &Option<CursorShapes>,
+		wire: &mut Connection,
+	) -> bool {
+		let event = Seat::event(message);
+		if event is None {
+			return false;
+		}
+		let told = event.or_panic();
+		if told is Ignored {
+			return true;
+		}
+		let capabilities = told as Capabilities;
+		if capabilities & POINTER != 0 && self.pointer is None {
+			let pointer = seat.get_pointer(wire);
+			if cursor_shapes is Some {
+				self.cursor = Option::Some(cursor_shapes.get().get_pointer(&pointer, wire));
+			}
+			self.pointer = Option::Some(pointer);
+		}
+		if capabilities & KEYBOARD != 0 && self.keyboard is None {
+			self.keyboard = Option::Some(seat.get_keyboard(wire));
+		}
+		if capabilities & TOUCH != 0 && self.touch is None {
+			self.touch = Option::Some(seat.get_touch(wire));
+		}
+		true
+	}
+
+	mut method& pointed<M: Clone, A: App<M>>(
+		message: &Message,
+		scale: usize,
+		stage: &mut Stage<M, A>,
+		wire: &mut Connection,
+	) -> bool {
+		let event = Pointer::event(message);
+		if event is None {
+			return false;
+		}
+		let scale = scale.into_f32();
+		match event.or_panic() {
+			Entered(entered) => {
+				let (serial, x, y) = entered;
+				self.x = x * scale;
+				self.y = y * scale;
+				if self.cursor is Some {
+					self.cursor.get().set_arrow(serial, wire);
+				}
+			}
+			Left => {
+				stage.answer(stage.cancel(MOUSE));
+			}
+			Moved(moved) => {
+				let (x, y) = moved;
+				self.x = x * scale;
+				self.y = y * scale;
+				stage.answer(stage.move(MOUSE, self.x, self.y));
+			}
+			Button(button) => {
+				let (code, pressed) = button;
+				if code == LEFT_BUTTON {
+					let told = if pressed {
+						stage.press(MOUSE, self.x, self.y, Instant::now())
+					} else {
+						stage.lift(MOUSE, self.x, self.y)
+					};
+					stage.answer(told);
+				}
+			}
+			Axis(axis) => {}
+			Ignored => {}
+		}
+		true
+	}
+
+	mut method& typed(event: KeyboardEvent, wire: &mut Connection) {
+		match event {
+			Keymap(keymap) => {
+				let (format, size) = keymap;
+				let descriptor = wire.take_descriptor();
+				if descriptor is Some {
+					self.keymap = read_keymap(descriptor.or_panic().into_isize(), format, size);
+					close(descriptor.or_panic().into_isize());
+				}
+			}
+			Key(key) => {}
+			Modifiers(modifiers) => {
+				self.modifiers = modifiers;
+			}
+			Ignored => {}
+		}
+	}
+
+	mut method& touched<M: Clone, A: App<M>>(
+		message: &Message,
+		scale: usize,
+		stage: &mut Stage<M, A>,
+	) -> bool {
+		let event = Touch::event(message);
+		if event is None {
+			return false;
+		}
+		let scale = scale.into_f32();
+		match event.or_panic() {
+			Down(down) => {
+				let (point, x, y) = down;
+				let at = finger(point);
+				self.fingers.push((at, x * scale, y * scale));
+				stage.answer(stage.press(at, x * scale, y * scale, Instant::now()));
+			}
+			Up(point) => {
+				let at = finger(point);
+				let (x, y) = self.lifted(at);
+				stage.answer(stage.lift(at, x, y));
+			}
+			Moved(moved) => {
+				let (point, x, y) = moved;
+				let at = finger(point);
+				self.lifted(at);
+				self.fingers.push((at, x * scale, y * scale));
+				stage.answer(stage.move(at, x * scale, y * scale));
+			}
+			Cancelled => {
+				self.fingers.clear();
+				stage.lose();
+			}
+			Ignored => {}
+		}
+		true
+	}
+
+	mut method& lifted(at: usize) -> (f32, f32) {
+		let place: (f32, f32) = (0.0, 0.0);
+		let index: usize = 0;
+		while index < self.fingers.len {
+			if self.fingers[index].0 == at {
+				let (gone, x, y) = self.fingers.remove(index);
+				place = (x, y);
+			} else {
+				index += 1;
+			}
+		}
+		place
+	}
+}

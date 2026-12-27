@@ -108,7 +108,7 @@ fn builtin_call(
 		);
 	}
 	if code == builtin::WRITABLE {
-		let info = evaluator.types.all.try_index(of).unwrap();
+		let info = evaluator.types.all.try_index(of).or_panic();
 		return Value::boolean(info.mutable && (info.kind == TypeInfo::REF || info.root != 0));
 	}
 	if code == builtin::COPIES {
@@ -154,7 +154,7 @@ fn of_type(evaluator: &mut Evaluator, code: usize, of: usize, at: usize) -> Valu
 	}
 	if code == builtin::ALIGN_OF {
 		evaluator.layout(of, at);
-		return Value::count(evaluator.types.all.try_index(of).unwrap().alignment);
+		return Value::count(evaluator.types.all.try_index(of).or_panic().alignment);
 	}
 	evaluator.fail(at, "unknown builtin")
 }
@@ -174,7 +174,7 @@ fn builtin_array(
 }
 
 fn pointer_free(evaluator: &mut Evaluator, ty: usize) -> bool {
-	let info = *evaluator.types.all.try_index(ty).unwrap();
+	let info = *evaluator.types.all.try_index(ty).or_panic();
 	if info.abstract {
 		return false;
 	}
@@ -196,7 +196,10 @@ fn pointer_free(evaluator: &mut Evaluator, ty: usize) -> bool {
 	}
 	if info.kind == TypeInfo::UNION {
 		for i in 0..info.count {
-			if !pointer_free(evaluator, *evaluator.types.members.try_index(info.of + i).unwrap()) {
+			if !pointer_free(
+				evaluator,
+				*evaluator.types.members.try_index(info.of + i).or_panic(),
+			) {
 				return false;
 			}
 		}
@@ -214,7 +217,7 @@ fn shares(evaluator: &mut Evaluator, ty: usize, seen: &mut Vec(usize)) -> bool {
 		return false;
 	}
 	seen.push(ty);
-	let info = *evaluator.types.all.try_index(ty).unwrap();
+	let info = *evaluator.types.all.try_index(ty).or_panic();
 	if info.kind == TypeInfo::SHARED {
 		return true;
 	}
@@ -239,7 +242,7 @@ fn shares(evaluator: &mut Evaluator, ty: usize, seen: &mut Vec(usize)) -> bool {
 		}
 	}
 	for i in 0..(if info.kind == TypeInfo::UNION { info.count } else { 0 }) {
-		if shares(evaluator, *evaluator.types.members.try_index(info.of + i).unwrap(), seen) {
+		if shares(evaluator, *evaluator.types.members.try_index(info.of + i).or_panic(), seen) {
 			return true;
 		}
 	}
@@ -261,7 +264,7 @@ fn builtin_has_member(
 	if !evaluator.bytes_into(name, &mut text.bytes) {
 		return evaluator.error(at, "expected a list of bytes");
 	}
-	Value::boolean(evaluator.type_member(of, text.leak().as_str(), at).is_some())
+	Value::boolean(evaluator.type_member(of, text.leak().as_str(), at) is Some)
 }
 
 fn builtin_fail(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: usize) -> Value {
@@ -368,7 +371,7 @@ fn corner_domains(evaluator: &mut Evaluator, value: Value, op: &mut OpInfo) -> b
 	let code: usize = 0;
 	let scale: usize = 1;
 	for i in 0..value.span().count {
-		let domain = *evaluator.values.try_index(value.span().start + i).unwrap();
+		let domain = *evaluator.values.try_index(value.span().start + i).or_panic();
 		if domain.kind != Value::INTEGER || !(domain.number() < Integer128::from(3)) {
 			return false;
 		}
@@ -427,7 +430,7 @@ fn builtin_stack_op(evaluator: &mut Evaluator, arguments: usize, scope: usize, a
 }
 
 fn writes(evaluator: &mut Evaluator, ty: usize) -> bool {
-	let info = *evaluator.types.all.try_index(ty).unwrap();
+	let info = *evaluator.types.all.try_index(ty).or_panic();
 	if info.kind == TypeInfo::REF {
 		return info.mutable;
 	}
@@ -436,7 +439,7 @@ fn writes(evaluator: &mut Evaluator, ty: usize) -> bool {
 	}
 	if info.kind == TypeInfo::UNION {
 		for i in 0..info.count {
-			if writes(evaluator, *evaluator.types.members.try_index(info.of + i).unwrap()) {
+			if writes(evaluator, *evaluator.types.members.try_index(info.of + i).or_panic()) {
 				return true;
 			}
 		}

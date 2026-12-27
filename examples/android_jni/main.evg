@@ -15,7 +15,6 @@ use std::jni::returned::object;
 use std::jni::text::Text;
 use std::jni::thrown::Thrown;
 use std::jni::vm::Vm;
-use std::result::Result;
 use std::ui::android::say::say;
 
 const RAN: usize = JNI;
@@ -25,7 +24,7 @@ const REQUEST: i32 = 7;
 
 fn told(what: str, outcome: Result<String, Thrown>) {
 	let line = if outcome is Ok {
-		"{what} {outcome.unwrap()}\0"
+		"{what} {outcome as Ok}\0"
 	} else {
 		"{what} failed: {outcome.error()}\0"
 	};
@@ -37,7 +36,7 @@ fn string(found: Result<Local<Any>, Thrown>) -> Result<String, Thrown> {
 		return Result<String, Thrown>::Err(found.error());
 	}
 	found
-		.unwrap()
+		.or_panic()
 		.narrow<Text>()
 		.map(fn(text: Local<Text>) -> String { text.to_string() })
 		.ok_or(Thrown::because("not a string"))
@@ -132,7 +131,7 @@ fn permission(env: &const Env, activity: &const Local<Any>, wanted: str) -> Resu
 	if held is Err {
 		return Result<String, Thrown>::Err(held.error());
 	}
-	let state = held.unwrap().int();
+	let state = (held as Ok).int();
 	activity
 		.call(request.get(), &Arguments::none().object(names.get()).int(REQUEST))
 		.map(fn(asked: Returned) -> String { "was {state}, asked" })
@@ -206,7 +205,7 @@ fn created(activity: &const Activity) -> Option<Quiet> {
 	if vm is None {
 		return Option<Quiet>::None();
 	}
-	vm.unwrap().with(fn(env: &const Env) {
+	(vm as Some).with(fn(env: &const Env) {
 		let this = env.activity(activity);
 		if this is Some {
 			told("model", model(env));

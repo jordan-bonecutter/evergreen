@@ -15,7 +15,6 @@ use std::epoll::stream::Stream;
 use std::epoll::write_all::write_all;
 use std::io_error::IoError;
 use std::net::socket_addr::SocketAddr;
-use std::result::Result;
 use std::time::duration::Nanoseconds;
 
 const BUFFER = 4096;
@@ -29,10 +28,10 @@ fn turn(reader: BufReader<Stream>) -> impl Future {
 		let more = count.or(0) != 0;
 		write_all(reader, bytes).map(fn(written: (BufReader<Stream>, Option(IoError))) -> infer {
 			let (reader, failed) = written;
-			if more && failed.is_none() {
+			if more && failed is None {
 				return Step<BufReader<Stream>, bool>::Again(reader);
 			}
-			Step<BufReader<Stream>, bool>::Done(failed.is_none())
+			Step<BufReader<Stream>, bool>::Done(failed is None)
 		})
 	})
 }
@@ -59,13 +58,13 @@ fn serve<E: Future, F: Copy + Call<(Stream, bool), E>>(
 	executor.spawn(OneOf<Accept, E>::Left(accept(listener)));
 	let event = executor.next();
 	while event is Some {
-		let happened = event.unwrap();
+		let happened = event as Some;
 		if happened is Left {
 			let (listener, stream) = happened as Left;
 			executor.spawn(OneOf<Accept, E>::Left(accept(listener)));
 			if stream is Ok {
 				accepted += 1;
-				executor.spawn(OneOf<Accept, E>::Right(echo(stream.unwrap(), accepted % 2 == 0)));
+				executor.spawn(OneOf<Accept, E>::Right(echo(stream as Ok, accepted % 2 == 0)));
 			}
 		}
 		event = executor.next();
@@ -78,7 +77,7 @@ fn main() {
 	if bound is Err || reactor is Err {
 		panic("cannot listen");
 	}
-	let listener = bound.unwrap();
+	let listener = bound as Ok;
 	print("listening on {listener.local_addr().or(SocketAddr::loopback(0))}\n");
-	serve(listener, reactor.unwrap(), echo);
+	serve(listener, reactor as Ok, echo);
 }

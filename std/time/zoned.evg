@@ -28,10 +28,10 @@ fn rounds_to(given: Offset, found: Offset, by_minute: bool) -> bool {
 fn zone_named(database: &mut Database, name: str) -> Result<TimeZone, ZonedError> {
 	if name.starts_with("+") || name.starts_with("-") {
 		let offset = Offset::parse(name);
-		if offset.is_none() {
+		if offset is None {
 			return Result<TimeZone, ZonedError>::Err(ZonedError::Syntax());
 		}
-		return Result<TimeZone, ZonedError>::Ok(TimeZone::fixed(offset.unwrap()));
+		return Result<TimeZone, ZonedError>::Ok(TimeZone::fixed(offset as Some));
 	}
 	let found = database.get(name);
 	if found is Err && name == "UTC" {
@@ -40,7 +40,7 @@ fn zone_named(database: &mut Database, name: str) -> Result<TimeZone, ZonedError
 	if found is Err {
 		return Result<TimeZone, ZonedError>::Err(ZonedError::Zone(found.error()));
 	}
-	Result<TimeZone, ZonedError>::Ok(found.unwrap())
+	Result<TimeZone, ZonedError>::Ok(found as Ok)
 }
 
 fn zone_annotation(annotations: str) -> Option(str) {
@@ -55,8 +55,8 @@ fn zone_annotation(annotations: str) -> Option(str) {
 		if close is None {
 			return Option(str)::None();
 		}
-		let content = inner.slice(0, close.unwrap());
-		left = inner.after(close.unwrap() + 1);
+		let content = inner.slice(0, close as Some);
+		left = inner.after((close as Some) + 1);
 		let critical = content.starts_with("!");
 		let body = if critical { content.after(1) } else { content };
 		let equals = body.find('=');
@@ -70,8 +70,8 @@ fn zone_annotation(annotations: str) -> Option(str) {
 			zone = Option(str)::Some(body);
 		} else if critical
 			|| equals is None
-			|| equals.unwrap() == 0
-			|| equals.unwrap() + 1 == body.len
+			|| (equals as Some) == 0
+			|| (equals as Some) + 1 == body.len
 		{
 			return Option(str)::None();
 		}
@@ -100,10 +100,10 @@ fn agreeing(given: OffsetDateTime, by_minute: bool, zone: TimeZone) -> Result<Zo
 			Option(Offset)::None()
 		},
 	};
-	if found.is_none() {
+	if found is None {
 		return Result<Zoned, ZonedError>::Err(ZonedError::Conflict(wanted));
 	}
-	Zoned::from_local(given.local, found.unwrap(), zone)
+	Zoned::from_local(given.local, found as Some, zone)
 }
 
 impl Zoned {
@@ -116,10 +116,10 @@ impl Zoned {
 	/// The instant of `local` at `offset`, shown in `zone` whatever offset the zone has there; an error when it is outside the range of a `Timestamp`.
 	fn from_local(local: DateTime, offset: Offset, zone: TimeZone) -> Result<Zoned, ZonedError> {
 		let at = OffsetDateTime { local: local, offset: offset }.timestamp();
-		if at.is_none() {
+		if at is None {
 			return Result<Zoned, ZonedError>::Err(ZonedError::Range());
 		}
-		Result<Zoned, ZonedError>::Ok(Zoned::new(at.unwrap(), zone))
+		Result<Zoned, ZonedError>::Ok(Zoned::new(at as Some, zone))
 	}
 
 	/// The current instant in the system's time zone.
@@ -139,32 +139,27 @@ impl Zoned {
 		if open is None {
 			return Result<Zoned, ZonedError>::Err(ZonedError::Syntax());
 		}
-		let head = text.slice(0, open.unwrap());
-		let name = zone_annotation(text.after(open.unwrap()));
+		let head = text.slice(0, open as Some);
+		let name = zone_annotation(text.after(open as Some));
 		let given = OffsetDateTime::parse(head);
-		if name is None || given.is_none() {
+		if name is None || given is None {
 			return Result<Zoned, ZonedError>::Err(ZonedError::Syntax());
 		}
-		let zone = zone_named(database, name.unwrap());
+		let zone = zone_named(database, name as Some);
 		if zone is Err {
 			return Result<Zoned, ZonedError>::Err(zone.error());
 		}
-		let moment = given.unwrap();
+		let moment = given as Some;
 		if head.ends_with("Z") || head.ends_with("-00:00") {
-			return Zoned::from_local(moment.local, moment.offset, zone.unwrap());
+			return Zoned::from_local(moment.local, moment.offset, zone as Ok);
 		}
 		let sign: u8 = if head.len < 9 { 0 } else { head.data[head.len - 9] };
-		agreeing(moment, sign != '+' && sign != '-', zone.unwrap())
+		agreeing(moment, sign != '+' && sign != '-', zone as Ok)
 	}
 
 	/// The same instant in the same zone; the zone is shared, not copied.
 	method& copy() -> Zoned {
-		Zoned {
-			timestamp: self.timestamp,
-			zone: self.zone.copy(),
-			datetime: self.datetime,
-			offset: self.offset,
-		}
+		self.clone()
 	}
 
 	/// The instant.
@@ -240,10 +235,10 @@ impl Zoned {
 	/// The instant `span` later in the same zone, or `None` past the range of a `Timestamp`; the wall clock may move by more or less across a change of offset.
 	method& checked_add(span: Nanoseconds) -> Option(Zoned) {
 		let at = self.timestamp.try_add(span);
-		if at.is_none() {
+		if at is None {
 			return Option(Zoned)::None();
 		}
-		Option(Zoned)::Some(Zoned::new(at.unwrap(), self.zone.copy()))
+		Option(Zoned)::Some(Zoned::new(at as Some, self.zone.copy()))
 	}
 
 	/// Writes RFC 9557 text: the offset rounded to the minute and the zone's name, or its exact offset when it has no name.
@@ -254,10 +249,22 @@ impl Zoned {
 		to.push('[');
 		let name = self.zone.name();
 		if name is Some {
-			to.push_str(name.unwrap());
+			to.push_str(name as Some);
 		} else {
 			self.offset.format_clock(to);
 		}
 		to.push(']');
+	}
+}
+
+impl Clone for Zoned {
+	/// The same instant in the same zone; the zone is shared, not copied.
+	method& clone() -> Self {
+		Zoned {
+			timestamp: self.timestamp,
+			zone: self.zone.copy(),
+			datetime: self.datetime,
+			offset: self.offset,
+		}
 	}
 }

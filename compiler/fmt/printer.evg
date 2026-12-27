@@ -55,8 +55,8 @@ impl Printer {
 	mut method& blank() {
 		let length = self.out.bytes.len;
 		if length >= 2
-			&& *self.out.bytes.try_index(length - 1).unwrap() == '\n'
-			&& *self.out.bytes.try_index(length - 2).unwrap() == '\n'
+			&& *(self.out.bytes.try_index(length - 1) as Some) == '\n'
+			&& *(self.out.bytes.try_index(length - 2) as Some) == '\n'
 		{
 			return;
 		}
@@ -66,7 +66,7 @@ impl Printer {
 
 	mut method& text(source: str, from: usize, to: usize, width: usize) {
 		self.start_text();
-		let piece = source.try_slice(from, to).unwrap();
+		let piece = source.try_slice(from, to).or_panic();
 		self.out.push_str(piece);
 		let last = piece.len;
 		while last > 0 && piece[last - 1] != '\n' {
@@ -86,7 +86,7 @@ fn render(doc: &Doc, source: str) -> String {
 	let ends = Vec(usize)::filled(count, count);
 	let open = Vec(usize)::new();
 	for i in 0..count {
-		let command = doc.commands.try_index(i).unwrap();
+		let command = doc.commands.try_index(i) as Some;
 		let wide: usize = if command.kind == TEXT {
 			command.width
 		} else if command.kind == SPACE || command.kind == LINE || command.kind == FILL {
@@ -94,11 +94,11 @@ fn render(doc: &Doc, source: str) -> String {
 		} else {
 			0
 		};
-		*flat.try_index(i + 1).unwrap() = *flat.try_index(i).unwrap() + wide;
+		*flat.try_index(i + 1).or_panic() = *(flat.try_index(i) as Some) + wide;
 		if command.kind == BEGIN {
 			open.push(i);
 		} else if command.kind == END && open.len != 0 {
-			*ends.try_index(open.pop().unwrap()).unwrap() = i;
+			*ends.try_index(open.pop() as Some).or_panic() = i;
 		}
 	}
 	let hard = Vec(usize)::filled(count, count + 1);
@@ -107,11 +107,11 @@ fn render(doc: &Doc, source: str) -> String {
 	let i = count;
 	while i > 0 {
 		i -= 1;
-		let command = doc.commands.try_index(i).unwrap();
-		*hard.try_index(i).unwrap() = if command.kind == HARD || command.kind == BLANK {
+		let command = doc.commands.try_index(i).or_panic();
+		*hard.try_index(i).or_panic() = if command.kind == HARD || command.kind == BLANK {
 			i
 		} else {
-			*hard.try_index(i + 1).unwrap()
+			*hard.try_index(i + 1).or_panic()
 		};
 		if command.kind == TEXT {
 			run += command.width;
@@ -125,12 +125,12 @@ fn render(doc: &Doc, source: str) -> String {
 		{
 			run = 0;
 		} else if command.kind == END {
-			*after.try_index(i).unwrap() = run;
+			*(after.try_index(i) as Some) = run;
 		}
 	}
 	let printer = Printer::new();
 	for i in 0..count {
-		let command = *doc.commands.try_index(i).unwrap();
+		let command = *(doc.commands.try_index(i) as Some);
 		let kind = command.kind;
 		if kind == TEXT {
 			printer.text(source, command.from, command.to, command.width);
@@ -168,16 +168,16 @@ fn render(doc: &Doc, source: str) -> String {
 		} else if kind == BLANK {
 			printer.blank();
 		} else if kind == BEGIN {
-			let end = *ends.try_index(i).unwrap();
-			let stop = *hard.try_index(i).unwrap();
+			let end = *(ends.try_index(i) as Some);
+			let stop = *hard.try_index(i).or_panic();
 			let fits = if stop < end {
-				printer.place() + *flat.try_index(stop).unwrap() - *flat.try_index(i).unwrap()
+				printer.place() + *flat.try_index(stop).or_panic() - *flat.try_index(i).or_panic()
 					<= WIDTH
 			} else {
 				printer.place()
-					+ *flat.try_index(end).unwrap()
-					- *flat.try_index(i).unwrap()
-					+ *after.try_index(end.min(count - 1)).unwrap()
+					+ *flat.try_index(end).or_panic()
+					- *flat.try_index(i).or_panic()
+					+ *(after.try_index(end.min(count - 1)) as Some)
 					<= WIDTH
 			};
 			printer.broken.push(command.from == 1 || !fits);
@@ -190,7 +190,7 @@ fn render(doc: &Doc, source: str) -> String {
 			}
 			printer.nested.push(applied);
 		} else if kind == UNNEST {
-			if printer.nested.pop().unwrap() {
+			if printer.nested.pop().or_panic() {
 				printer.indent -= 1;
 			}
 		}

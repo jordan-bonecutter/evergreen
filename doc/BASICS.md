@@ -97,15 +97,14 @@ instances where the condition holds. The condition asks `needs_drop` or
 usize`):
 
 ```evg
-impl<T> Option<T> where needs_drop(T) {
+impl<T> Drop for Slot<T> where needs_drop(T) {
     method drop() { ... }
 }
 ```
 
-`Option<u64>` has no `drop` and is `Copy`; `Option<String>` has one.
-`Result` says `where needs_drop(T) || needs_drop(E)`. `where writable(Self)`
-is for a struct that holds a `&T`; see Perfect references. With a trait, `impl<T>
-Drop for Slot<T> where needs_drop(T)`, another impl of that trait is refused.
+`Slot<u64>` has no `drop` and is `Copy`; `Slot<String>` has one, and
+another impl of `Drop` for `Slot` is refused. `where writable(Self)` is for
+a struct that holds a `&T`; see Perfect references.
 
 A trait is a set of members a type may implement:
 
@@ -120,7 +119,10 @@ impl Shape for Square {
 }
 ```
 
-An `impl Trait for Type` sits in the type's file, like any `impl`. Each
+An `impl Trait for Type` sits in the type's file, like any `impl`. The
+struct an `ideal fn` returns claims a trait with `impl Trait { ... }` after
+its own `impl`, as `Rc(T)` claims `Clone`: each instance, `Rc(String)`,
+implements it and is checked where it is made. Each
 member must have the declared signature, and is proven against the trait's
 contract: the trait's `where` must be enough for it and its `ensures` must
 give the trait's. A member the trait gives a body is inherited, and an
@@ -130,6 +132,11 @@ type that implements the trait. It may take type parameters of its own,
 such a member must have its body in the trait, and no `impl` rewrites it. Its
 `where Self::Item == T` names an associated type of whatever implements the
 trait by one of its own parameters. A parameter bound `<T: Shape + Other>` is checked wherever the generic is applied.
+A `where` bounds a type named through a parameter the same way: with `where
+Self::Item: Copy` or `where I::Item: Shape + Other` the body knows the bound
+and each application is refused where the type lacks it. `where T: Copy` is
+`<T: Copy>`. A bound is a `where` of its own (`where I::Item: Copy where by !=
+0`), and only a generic, which is checked where it is applied, may state one.
 
 An associated type may be bounded the way a parameter is, `type Work: Task;`.
 Each `impl` must give a type that implements the bound, and through a
@@ -222,7 +229,12 @@ each(fn(value: usize) { seen.push(value); total += value; }, 5);
 `Copy`. A type opts out with `impl !Copy for Ticket { }`, and then moves.
 `Clone` (`method& clone() -> Self`) is how a generic asks for another: every
 `Copy` type is `Clone`, its `clone` a copy of its bytes with no call, and
-another type is with `impl Clone for X`.
+another type is with `impl Clone for X`. A `clone` may promise more than the
+trait asks, as `Rc::clone` promises `result.payload == self.payload`.
+
+`Option` and `Result` have no `unwrap`, `is_some` or `is_none`: the variant is
+tested with `x is Some`, the value taken with `x as Some` (`x as Ok`) where the
+variant is proven, and `x.or_panic()` takes it and aborts otherwise.
 
 ### Derived traits
 
@@ -333,8 +345,10 @@ Floats have text too, `f32` and `f64` alike:
 a literal's type. The verifier knows `%` by a positive number is below it and
 `&` is at most either side, so `(n % 10).into_u8()` and `(n & 0xFF).into_u8()`
 pass; it knows nothing of `>>` and `|`, so a byte taken with a shift is
-`_trunc`. `u64` and `usize` are one type on x86_64 and aarch64 and two on
-wasm32, where `into_usize()` on a `u64` needs the proof. Generic code calls
+`_trunc`. `usize` and `isize` are types of their own on every machine, as
+wide as an address: never a `u64` or `u32`, so a mix is refused and
+`n.into_usize()` crosses, proven for free on x86_64 and aarch64 and needing
+`n` to fit on wasm32. Generic code calls
 `I::exact(T)(n)` for the proven conversion and `I::cast(T)(n)` for the low
 bits or a float.
 
@@ -434,7 +448,7 @@ beforehand is asked for: `v.try_index(i)` is an `Option(&T)`.
 
 ```evg
 for i in 0..v.len { v[i] += 1; }
-let node = *nodes.try_index(id).unwrap();
+let node = *nodes.try_index(id).or_panic();
 ```
 
 `a / b` and `a % b` on integers are obligations the same way: `b != 0`, and
@@ -507,8 +521,8 @@ a refinement whose `where` says nothing, so `UserId(n)` makes one with nothing
 to prove and `id.into_usize()`, `id.base()` or `id as usize` read the base;
 `type Names<T> = Vec<T>;` is the same. A right side that builds the type it
 names is that type: `struct`, `pattern`, a union, `make_type`, or a call of an
-`ideal fn ... -> type`, so `type u64 = Unsigned(8);` and `type usize =
-Unsigned(8);` are one type on x86_64. An `impl`'s `type Item = u8;` names its
+`ideal fn ... -> type`, so `type u64 = Unsigned(8);` is the one type
+`Unsigned(8)` makes, and `type usize = UnsignedSize(8);` another. An `impl`'s `type Item = u8;` names its
 associated type; it makes nothing.
 
 Reading one changes nothing. Over a number, `state.into_u8()` gives the base and
@@ -663,7 +677,10 @@ holding one does this in its `drop`, on every path, as `Option` and
 `Result` do where their content needs a drop. A type needs no drop when it has no `drop` and holds nothing
 that needs one (numbers, `bool`, `()`, references, `!Copy` types without a
 `drop`, and structs, tuples, arrays and unions of those); a union of such
-members is dropped as nothing. A `drop` you write always runs, whatever the
+members is dropped as nothing. A destructor is written only as `Drop`'s
+member, in `impl Drop for T` (or `impl Drop { ... }` after the struct an
+`ideal fn` returns); a `drop` in any other `impl` is refused, and the
+compiler finds a destructor through the trait, never by the name. A `drop` you write always runs, whatever the
 fields are, and its type is not `Copy`. It has no `where`,
 because it also runs where nobody can prove it: say it as a `fact` of the type.
 The `drop` a pattern generates only
@@ -954,16 +971,29 @@ A `&T` result into a struct with facts is checked like a `&mut`: the facts
 must hold whatever the caller writes there, and such a reference is returned
 at once or kept as a `&const`.
 
-A value may refer to itself: `x.a = Option(&const Foo)::Some(&x);`. Such a
-value cannot be moved, dropped while something reads through the
-reference, or outlived by what holds it. Nothing marks it: this is told
-per value, from its borrows:
+A value may refer to itself: `x.a = Option(&const u64)::Some(&x.n);`, or an
+item of `y` may borrow `y`'s own items. Such a value is immovable while that
+borrow lives. Nothing marks it: it is told per value, from its borrows, so a
+`Vec<Foo>` moves freely until the store that makes it refer to itself.
+
+One rule says what may be done with it: an operation may be given the value
+only if its signature does not claim the storage the value borrows. Taking it
+by value claims everything, so `let w = y`, `take(y)`, `return y` and a
+generic `fn f<T>(v: T)` called with it are refused. A `&` claims nothing. A
+`&mut` claims what the callee's `modifies` names behind it, stated or
+inferred: one that writes only `self.count` may be given a `Doc` whose
+`items` refer to themselves; `push`, which may reallocate the items, may not.
 
 ```
-`x` refers to `x`, whose storage has been moved, dropped, reallocated or freed
-this returns a reference to `x`, which does not outlive the call
-a reference to `w` is stored through `y`, but `w` does not outlive the call
+something `y` holds borrows `y`'s own storage, so `y` cannot move, and `grow` claims that storage: it may write `*v`; it may still be lent as `&`, or as `&mut` to a callee whose `modifies` leaves that storage alone
 ```
+
+The borrow ends when what holds it is overwritten (`x.a = None`) or the
+whole value is replaced (`y = Vec::new()`), and the value moves again. A run
+of items is one place for every index, so overwriting `y[0].a` does not end
+a borrow held in `y`'s items; replacing `y` does. When the borrowed storage
+itself is moved or freed by a call not given the holder, the borrow is dead
+and, like any dead borrow, may not be read or handed on.
 
 A copy of a `Copy` one is a new value whose reference still points at the
 original, and sees its writes. Self-reference that must last lives in a
@@ -1234,18 +1264,21 @@ directory is an unknown command.
 
 Other people's modules come from git, as in Go. `evergreen get URL[@VERSION]`,
 run beside `evg.mod`, fetches the tree at that tag or commit (the remote's
-`HEAD` commit when none is given) into `$EVG_CACHE/mod/NAME@VERSION` (else
-`$XDG_CACHE_HOME/evg`, else `~/.cache/evg`), where NAME is the url's last part
-without `.git`. It writes the line `NAME URL VERSION` to `evg.mod`, replacing
-any line for NAME, and `NAME VERSION sha256:HEX` to `evg.sum`: HEX hashes the
-lines `HASH  PATH`, one per file outside `.git`, sorted by path, each HASH the
-sha256 of its file. A later fetch or cached copy of a version whose tree hashes
-differently is refused. A program then names the module by NAME: `use
-shapes::Square;`. A name is looked for in `core`, `std`, `machine`, `platform`
-and the program's own directory before `evg.mod`, so `get` refuses a NAME a
-folder or file beside `main.evg` already takes. Like `std`, a fetched module
-is checked only where the program reaches it. Versions are exact, and the
-requirements in a fetched module's own `evg.mod` are not followed yet.
+`HEAD` commit when none is given) into `$EVG_CACHE/mod/PLACE@VERSION` (else
+`$XDG_CACHE_HOME/evg`, else `~/.cache/evg`), PLACE being the url without its
+scheme. It writes the line `NAME URL VERSION` to `evg.mod`, where NAME is the
+url's last part without `.git`, replacing any line with that NAME or url, and
+`URL VERSION sha256:HEX` to `evg.sum`: HEX hashes the lines `HASH  PATH`, one per
+file outside `.git`, sorted by path, each HASH the sha256 of its file. A later
+fetch or cached copy of a version whose tree hashes differently is refused. A
+program names the module by NAME, `use shapes::Square;`, never by its url. To
+rename a module, edit NAME in `evg.mod`: the tree and the `evg.sum` line stay,
+being keyed by the url, and a later `get` of that url keeps the new NAME. A name
+is looked for in `core`, `std`, `machine`, `platform` and the program's own
+directory before `evg.mod`, so `get` refuses a NAME a folder or file beside
+`main.evg` already takes. Like `std`, a fetched module is checked only where the
+program reaches it. Versions are exact, and the requirements in a fetched
+module's own `evg.mod` are not followed yet.
 
 Items are `type Name = ...;`, `const NAME = ...;`, `fn`, `ideal fn` and
 `impl Name { ... }`. In running code `const PIECES: u8 = 200;` is a `u8`, as is
@@ -1525,7 +1558,7 @@ formatting once did.
 | `std::string_like` | `StringLike`: `get() -> str`, the text read in place, implemented by `str`, `String` and `StaticStr`. `print` and `eprint` take one |
 | `std::into_string`, `std::string_builder` | `IntoString`: `into_string() -> String`, implemented by `str`, `String` and `StringBuilder<F>`, what a literal with holes is where an `M: IntoString` is asked for (see Statements). `panic`, `Option::expect` and `Result::expect` take one |
 | `std::static_str` | `StaticStr`: bytes never freed, so it borrows nothing and needs no owner. `String::leak()` and `Global::keep(leaked)` make one, as does a literal's (`StaticStr { data: "main".data, len: 4 }`); `Copy`, `as_str`, `==`, `hash`, prints. See `doc/ALLOCATORS.md`, "Leaking" |
-| `std::option` | `Option<T>`, a pattern of `Some(T)` and `None` (`held is Some`, `held as Some`, `match`): `is_some`, `unwrap`, `expect`, `or`, `map(f)`, `and_then(f)`, `or_else(f)`, `or_with(f)` (each `f` a `CallOnce`), `ok_or(error)` (a `Result`), `take`, and `get()` where `self is Some`: a `&T` to the payload, writable when the `Option` is (`get().push(x)`, `*o.get() += 1`) |
+| `std::option` | `Option<T>`, a pattern of `Some(T)` and `None` (`held is Some`, `held as Some`, `match`): `held as Some` where `held is Some` is proven, `or_panic()` (aborts on `None`), `expect`, `or`, `map(f)`, `and_then(f)`, `or_else(f)`, `or_with(f)` (each `f` a `CallOnce`), `ok_or(error)` (a `Result`), `take`, and `get()` where `self is Some`: a `&T` to the payload, writable when the `Option` is (`get().push(x)`, `*o.get() += 1`) |
 | `std::vec` | `Vec<T>`, which is `Vec<T, Global>`; `Vec<T, A>` for another `Allocator`, made with `new_in(alloc)` or `with_capacity_in(capacity, alloc)`. `new` allocates nothing; `with_capacity`, `filled` and `from_array` have `try_` siblings returning `Result<_, OutOfMemory>`. `filled`, `from_array([a, b])`, `push`, `pop`, `v[i]`, `last`, `insert`, `remove`, `swap`, `sort`, `sort_descending`, `sort_by(less)`, `sort_by_key(key)` (stable radix sort on a `u64` key, for `Copy` items), `binary_search`, `rposition(f)` and `rfind(f)` (the last item `f` accepts, scanning from the end), `sum`, `iter` (a `VecIter` as writable as the borrow written: `for item in &mut values`), `copy`, `dedup`, `==`, `hash`. `Vec<T>::leak()` gives up the vector for a `Leaked<T>`, the owner of its items with no `drop`, and `Vec<T>::adopt(kept)` takes one back; `part()` does the same and leaves the vector empty. `Leaked<u8>::as_str()` lends the bytes. See `doc/ALLOCATORS.md`, "Leaking" |
 | `std::arena`, `std::id` | `Arena<T>` and `Id<T, In: arena>`, an index whose type says which arena it belongs to (`In` is a path to the arena: a local, a parameter, `self.field`), so an id of one arena is not accepted by another. `push(value)` returns the id and `ensures` it is in range; `arena[id]` needs `id.at < arena.items.len` proven, as `v[i]` does, and `try_index(id)` tests it; `pop` is allowed and ends what was known. `id(at)`, `len`, `is_empty`, `iter`. A struct that keeps an arena and an id states `fact kept = self.root.at < self.nodes.items.len;`; an id kept in a `Vec` or in an item is read with `try_index`. See `doc/IDEAL.md` |
 | `std::search` | `partition_point(T, Key, before)`: a binary search of a `Vec(T)` for the first item that is not `before` a key; `partition_point_in(T, A, Key, before)` for a `Vec<T, A>` |
@@ -1533,13 +1566,13 @@ formatting once did.
 | `std::iter` | templates built once from types and a named function: `max_of(I, U, f)` (the largest key, where `max_by` gives the item), and `collect_with`, `sum_with`, `count_with`, whose function takes a context first. Folding, counting and collecting are `Iterator`'s own members |
 | `std::call`, `std::call_once`, `std::bound` | `Call<A, R>`; `CallOnce<A, R>`, for what calls its function at most once; and `bind(f, context)`: `f` with its first argument kept |
 | `std::range` | `low..high` in an expression is `Range { low: low, high: high }`, the `Iterator` of the `usize` from `low` up to `high` (none when `low >= high`); `range(low, high)` is the same value. So a count is a chain, `(0..rows).map(width).sum()`, and a range is stored, passed and looped over: `let r = 0..n; for i in r {}`. `..` binds looser than every operator (`0..v.len() + 1`), takes two bounds (`a..b..c` and `a..` are refused) and needs parentheses before a method. `for i in low..high` stays the counted loop, and `x[low..high]` a slice |
-| `std::iterator` | `Iterator`: `type Item;` and `next() -> Option(Item)`, implemented by `Split`, `SplitStr` and `VecIter<T>`. Every iterator has the trait's own methods, which chain: `map(f)`, `filter(f)`, `zip(other)` and `enumerate()` are lazy (`std::iter::mapped::Mapped`, `filtered::Filtered`, `zipped::Zipped`, `enumerated::Enumerated`, whose item is `(usize, Item)`; iterators themselves); `find(f)`, `position(f)`, `any(f)`, `all(f)`, `fold(start, f)`, `max_by(key)`, `min_by(key)`, `for_each(f)`, `count()`, `sum()` and `collect()` (a `Vec<Item>`) run it. `max_by` and `min_by` give the item, not the key: the last with the largest `u64` key, the first with the smallest, or `None` when there is none; `find` and `position` give the first (`self.chores.iter().filter(ready).max_by(priority)` is an `Option<&Chore>`, writable when `self` is). Each takes any `Call` of the item, so over `values.iter()` a function takes the `&const usize` the iterator gives (over `(&mut values).iter()` a `&mut usize`, which a function of a `&const usize` takes too): `values.iter().filter(fn(item: &const usize) -> bool { *item > 3 }).map(fn(item: &const usize) -> usize { *item * 2 }).sum()`. `filter`, `find`, `max_by` and `min_by` use the item after asking, so theirs is `Copy` (`where Self::Item == T` with `T: Copy`): references from `iter()` and numbers, not `&mut` items, which `for_each` writes; `position`, `any` and `all` take the item itself |
+| `std::iterator` | `Iterator`: `type Item;` and `next() -> Option(Item)`, implemented by `Split`, `SplitStr` and `VecIter<T>`. Every iterator has the trait's own methods, which chain: `map(f)`, `filter(f)`, `zip(other)` and `enumerate()` are lazy (`std::iter::mapped::Mapped`, `filtered::Filtered`, `zipped::Zipped`, `enumerated::Enumerated`, whose item is `(usize, Item)`; iterators themselves); `find(f)`, `position(f)`, `any(f)`, `all(f)`, `fold(start, f)`, `max_by(key)`, `min_by(key)`, `for_each(f)`, `count()`, `sum()` and `collect()` (a `Vec<Item>`) run it. `max_by` and `min_by` give the item, not the key: the last with the largest `u64` key, the first with the smallest, or `None` when there is none; `find` and `position` give the first (`self.chores.iter().filter(ready).max_by(priority)` is an `Option<&Chore>`, writable when `self` is). Each takes any `Call` of the item, so over `values.iter()` a function takes the `&const usize` the iterator gives (over `(&mut values).iter()` a `&mut usize`, which a function of a `&const usize` takes too): `values.iter().filter(fn(item: &const usize) -> bool { *item > 3 }).map(fn(item: &const usize) -> usize { *item * 2 }).sum()`. `filter`, `find`, `max_by` and `min_by` use the item after asking, so theirs is `Copy` (`where Self::Item: Copy`): references from `iter()` and numbers, not `&mut` items, which `for_each` writes; `position`, `any` and `all` take the item itself |
 | `std::pairs` | `Pairs::below(n)`: every `Pair` of indices `first < second < n` |
 | `std::grid`, `std::cell` | `Grid<T>`, or `Grid<T, A>` in another allocator: `filled` (`try_filled`), `grid[cell]`. `Cell`: `column`, `row`, `left`, `right`, `above`, `below` |
 | `std::serde` | The data model `Serialize` writes and `Deserialize` reads (see Derived traits). `data::Data` is a pattern of `Unit`, `Bool`, `Unsigned(u64)`, `Signed(i64)`, `Float(f64)`, `Text(String)`, `Bytes(Vec<u8>)`, `Sequence`, `Map` (of `entry::Entry`), `Struct` (of `field::Field`), `Variant` (a `tagged::Tagged`): `Data::record().field(name, value)`, `Data::variant(name, value)`, `get(name)`, `tag()`, `as_u64`, `as_i64`, `as_f64`, `as_bool`, `as_str`. A value is written out whole as a tree, so it allocates; a streaming writer waits for a trait member that may be generic over one. `data_error::DataError`: `Missing(field)`, `Wrong((field, wanted))`, `Unknown((type, tag))`, `Broken((type, fact))` |
 | `std::map` | `HashMap(K, V)`: `new` (`try_new`), `insert`, `get`, `contains`, `map[&key]`; `get_or_insert(key, value)` probes once, returning the value already there or none after inserting. `K` needs `hash` and `eq` |
 | `std::box` | `Box<T>`, which is `Box<T, Global>`: one `T` on the heap. `new(value)`, `new_in(value, alloc)`, `try_new`/`try_new_in` (a `Result<_, OutOfMemory>`), `get()` (the `T`, as writable as the `Box`), `unwrap()` (the `T`, and the memory freed), `leak()` (the `owned(T)`) and `adopt(kept)`. Dropping it drops the `T` and frees the memory. See `doc/ALLOCATORS.md`, "Box" |
-| `std::rc` | `Rc(T)`: `new` (`try_new`), `clone` (a count, `copy` its old name), `get`, `same(&other)` (both are copies of one), `address()`. The value is dropped with the last copy |
+| `std::rc` | `Rc(T)`: `new` (`try_new`), `clone` (a count, `copy` its old name; `Rc(T)` is `Clone`, so it may be a message), `get`, `same(&other)` (both are copies of one), `address()`. The value is dropped with the last copy |
 | `std::alloc` | `Allocator`: `try_allocate(bytes)`, `try_resize(old, wanted)`, `free(old)`, over a `Block` that holds its size; the first two return a `Result`. Every allocating constructor is a pair: the plain one ends in `out of memory`, its `try_` sibling (`Box::try_new`, `Vec::try_with_capacity`, `Vec::try_filled`, `HashMap::try_new`, `Image::try_new`, ...) returns a `Result<_, OutOfMemory>` instead, also for a size past a `usize`; growing (`push`, `reserve`, `insert`) still ends in `out of memory`. `Global`, the default, has no bytes; the trait is the only way to get and return memory. See `doc/ALLOCATORS.md` |
 | `std::io` | `print` and `eprint` take any `S: StringLike` (a literal, `str`, `String`, `StaticStr`) and allocate nothing to write it; `panic` |
 | `std::fs`, `std::env` | `read_file(path)`, `write_file(path, bytes)`, `append_file(path, bytes)` (creates the file, writes at its end), `rename(from, to)` (replaces `to`), `remove(path)` (a file, not a directory), `make_directory_path(path)` (`mkdir -p`: true when `path` is a directory afterwards), each a `bool`; `file_size(path)`: an `Option(u64)` from `stat`, following a link (a directory gives `stat`'s size for it, not what it holds); `list_directory(path)`: an `Option(Vec<String>)` of the names in it, without `.` and `..`, in no order; `is_file`, `is_directory`; `argument(i)`. On wasm32-wasi and iOS `rename`, `remove`, `list_directory` and `file_size` fail, and on wasm32-wasi `make_directory_path` |
@@ -1557,11 +1590,11 @@ formatting once did.
 | `std::video::mp4` | MP4 (ISO/IEC 14496-12) demuxing, no `trustme`. `movie::Movie::parse(file)`: a `Result<Movie, Error>` whose `video` is the first H.264 track (`width`, `height`, `timescale`, `config`: the `avcC` profile, level, NAL length size and parameter sets) with its `samples` in decode order (`data`, `decode` and `present` times, `key`), from `stts`, `ctts`, `stsc`, `stsz`, `stco` or `co64` and `stss`; `others` counts the tracks skipped, such as audio. 64-bit box sizes are read; a box whose size lies is the end of its list, and a sample outside the file is an `Error`. `nals::Nals::over(sample.data, config.length_size)` gives each NAL unit |
 | `std::video::h264` | H.264 (ISO/IEC 14496-10) decoding from the specification, no `trustme`. `std::video::mp4::decoder::Decoder::new(file)`, then `next()` gives each picture in display order as a `Result<Shown, Error>`: `shown::Shown` is a pattern of `Eight(Frame)` and `Deep(Frame<Deep>)`, since the stream decides its depth (`to_yuv()`, and `to_image()` rounding deep samples to 8 bits). Baseline, Main, High, High 10, High 4:2:2 and High 4:4:4 Predictive pictures, progressive or interlaced as field pictures (each field decoded on its own and woven into its frame, frames and fields mixed freely), of 8 to 14 bits in 4:0:0, 4:2:0, 4:2:2 or 4:4:4, lossless transform bypass included, up to 16384 a side and 139264 macroblocks (level 6.2's largest frame), cropped on any edge: CAVLC and CABAC, I, P and B slices, every partition, spatial and temporal direct prediction, explicit and implicit weights, multiple reference pictures with list reordering and marking, the 8x8 transform, scaling matrices, PCM and the deblocking filter, all matching ffmpeg byte for byte; frames come out in picture order. Parameter sets come from the `avcC` box or the samples. `elementary::Elementary::new(stream)` decodes an Annex B byte stream (start codes) the same way; `Elementary::starts(file)` tells one. Pictures are found by the specification's first-slice rules, so parameter sets may change between them; SEI and delimiters are skipped, redundant slices ignored, gaps in `frame_num` filled and memory operation 5 honoured. Macroblock-adaptive frame/field (MBAFF) streams, separate colour planes, SP and SI slices, slice groups and data partitioning are an `Error` (`UNSUPPORTED`), and so is a damaged stream, never a panic. `Decoder::part(file, first, end)` decodes samples `first` to `end` alone (the parameter sets before `first` are read), and `boundaries(parts)` picks sample indices that start with an IDR picture, so independent groups can be decoded on threads and joined in order, as `examples/h264` does with a thread count. See `examples/h264` |
 | `std::image::decoded` | `decoded(image, otherwise)`: the `Result<Image, Error>` decoders return; a damaged file is an `Error` (`"{error}"` says what is wrong), never a panic |
-| `std::result` | `Result<T, E>`, a pattern of `Ok(T)` and `Err(E)` (`outcome is Ok`, `match`): `unwrap()` where `self is Ok` is proven, `get()` (a `&T` to the payload, writable when the `Result` is) where it is, `error()` where it is not, `expect(message)`, `or_panic()`, `or`, `map(f)`, `map_error(f)`, `and_then(f)`, `or_else(f)`, `or_with(f)`, `to_option()`; each `f` is a `CallOnce` and the member is the `if` it stands for, with no call left. The payloads may own memory and differ in size |
+| `std::result` | `Result<T, E>`, in the prelude, a pattern of `Ok(T)` and `Err(E)` (`outcome is Ok`, `match`): `outcome as Ok` where `outcome is Ok` is proven, `get()` (a `&T` to the payload, writable when the `Result` is) where it is, `error()` where it is not, `expect(message)`, `or_panic()`, `or`, `map(f)`, `map_error(f)`, `and_then(f)`, `or_else(f)`, `or_with(f)`, `to_option()`; each `f` is a `CallOnce` and the member is the `if` it stands for, with no call left. The payloads may own memory and differ in size |
 | `std::read`, `std::write` | traits: `Read::read(into, room)` fills bytes that are already there, `Write::write(bytes)`, `write_all` |
 | `std::buf_reader`, `std::buf_writer` | `BufReader<R>`, or `BufReader<R, A>`: `fill`, `buffered`, `consume`, `read_byte`, `read_until`. `BufWriter<W>`, or `BufWriter<W, A>`: `write`, `flush` |
 | `std::net` | Linux and Android. `ipv4::Ipv4`, `socket_addr::SocketAddr` (`parse`), `tcp_listener::TcpListener` (`bind`, `accept`, `local_addr`), `tcp_stream::TcpStream` (`connect`, `connect_timeout(address, Nanoseconds)`, `set_read_timeout(Option(Nanoseconds))`, `set_write_timeout`, `Read`, `Write`, `stop_writing`): a read or write past its timeout, or a connect that does not finish in time, is an `Err` whose `timed_out()` is true, and `None` waits forever. A socket closes when dropped. `dns::resolve(host)`: an `Option(Ipv4)`, an IPv4 literal or `localhost` as is, else an A record from `/etc/resolv.conf`'s first IPv4 server; in an Android shared object (an APK) bionic's `getaddrinfo`, a weak import, so the system's resolver and its private DNS; a static Android executable resolves no names. `local::connect(path)`, `receive_with_descriptors`, `send_with_descriptors` (a Unix socket, descriptors passed beside the bytes) |
-| `std::shared_memory` | Linux only. `SharedMemory::new(len)`: `len` zero bytes (an error for 0) in a sealed memfd mapped for writing, `bytes` (an `owned(array_head(u8))` of `len`) and `descriptor` to pass to another process; unmapped and closed when dropped |
+| `std::shared_memory` | Linux only. `SharedMemory::new(len)`: `len` zero bytes (an error for 0) in a sealed memfd mapped for writing, `bytes` (an `owned(array_head(u8))` of `len`) and `descriptor` to pass to another process; unmapped and closed when dropped. `Mapping::readable(descriptor, len)`: `len` bytes of a descriptor another process handed over, mapped read-only and shared (an error for 0, past `isize::MAX`, or a refused `mmap`; the descriptor may be closed afterwards), `bytes()` a `str` of them; another process may write them at any moment, so only `len` is stable and a fact proven from one read holds for that read alone; unmapped when dropped |
 | `std::process` | Linux and Android. `Command::new(program).arg(a).arg(b)` (`program` is a path; nothing searches `PATH`), `spawn()`, a `Result<Child, IoError>`: a program that cannot run (missing, not executable) is the `Err` with its error, and so is a program or argument holding a zero byte. `Child`: `stdout` and `stderr` are `Pipe`s, each a nonblocking `descriptor` an app watches with `std::async::epoll` or an Android looper; `Read::read` gives `Ok(0)` at the end and, while the pipe is empty, an `Err` whose `would_block()` is true. Read both pipes as the child runs and `wait()` after both end: a pipe holds 64 KiB, and a child that fills one blocks until it is read, so a `wait()` before reading may never return. `kill()` sends `SIGKILL` (and nothing once the child is reaped), `wait()` is a `Result<Exit, IoError>`, `try_wait()` an `Option(Exit)` that never blocks. `Exit` is a pattern of `Code(i32)` and `Signal(i32)` and prints as `code 3` or `signal 9`. Stdin is `/dev/null`, and the child starts with every signal unblocked. Every descriptor is made close-on-exec and kept above 2, so a parent whose 0, 1 or 2 is closed still hands the right ends over and nothing else leaks into the child. An executable has no libc, so it forks: between `fork` and `execve` the child makes only async-signal-safe system calls on what the parent built first (argv, the terminated path, envp): it clears its signal mask, `dup2`s onto 0, 1 and 2, `execve`s, and when any of those fails writes the one-byte error to a close-on-exec pipe the parent reads, then `_exit(127)`. Nothing allocates and nothing locks there, since other threads may hold the allocator's lists. Its environment is the one the kernel gave the program. A shared object (an APK's library, `--platform android/aarch64/shared`, or `x86_64-linux/shared`) calls libc's `posix_spawn` and passes libc's `environ`, the live environment of the process, so an APK's child sees `PATH`, `ANDROID_ROOT`, `ANDROID_DATA` and `BOOTCLASSPATH`; the file actions `dup2` the three ends, and the attributes give an empty signal mask and every catchable signal its default action. The `posix_spawn` functions are weak imports: bionic has them from Android 9 (API 28), so `std::process` needs Android 9, where `spawn()` is otherwise the error `ENOSYS`, and other APKs load on older Android unaffected. bionic's `posix_spawn` does not report a failed `execve`, so the program is first checked with `faccessat(X_OK)`; a program that passes that and still cannot run is a `Child` that exits with code 127 there. `EINTR` is retried. Dropping a `Child` reaps it if it has exited; a running child is never killed by a drop, so one that may still run must be `wait()`ed, or it stays a zombie once it ends. If something else reaps the child (`SIGCHLD` ignored, another `wait`), `try_wait()` stays `None` and `wait()` gives the error |
 | `std::wayland` | Linux only. The Wayland wire protocol over the socket, no libwayland: `connection::Connection` (`open()` from `WAYLAND_DISPLAY`, `new_id`, `send`, `pass` with a descriptor, `flush`, `fill`, `next`), `inbox::Inbox` (a byte stream into `Message`s, a lying size refused), `reader::Reader` (`uint`, `int`, `fixed`, `string`, `array`, each an `Option`), and one type per interface used (`Display`, `Registry`, `Compositor`, `Surface`, `Shm`, `ShmPool`, `Buffer`, `WmBase`, `XdgSurface`, `Toplevel`, `Seat`, `Pointer`, `Keyboard`, `Touch`, `Output`, `CursorShapes`, `Decorations`, `DataDeviceManager`, `DataDevice`, `DataSource`): requests are methods, `X::event(message)` decodes, `None` when malformed. Errors are `WaylandError`. `keymap::Keymap::parse(text)`: the evdev keys of `c`, `q` and `Escape` in an xkb keymap, the US ones where it says nothing |
 | `std::json` | `parser::parse(text)`: a `Result<Value, JsonError>` (RFC 8259, UTF-8 checked, nesting at most 64 deep, `parse_within(text, depth)` for another limit); never panics. `value::Value` is a pattern of `Null`, `Bool`, `Number` (its text, so `as_u64`, `as_i64` and `as_f64` read it exactly), `Text`, `List`, `Object`: `get(name)`, `at(i)`, `read_text(name)`, `read_u64`, `read_i64`, `read_f64`, `read_bool` (a `ShapeError` naming the member), and `Value::object().with(name, value)` to build; `"{value}"` writes it. Traits `FromJson` and `ToJson`. `serde::encode(&data)` writes a `std::serde` `Data` as JSON text (a struct is an object, a variant `{"Name": payload}`, a sequence, bytes or a map of `[key, value]` pairs an array, `Unit` and a float that is not finite `null`), and `serde::decode(text)` reads it back: `encode(&value.serialize())`, then `T::deserialize(&data)` on what `decode` gives |
@@ -1578,10 +1611,10 @@ formatting once did.
 | `std::random` | `fill_random(bytes, count)`: random bytes from the system (`getrandom`, `random_get`); false when it has none |
 | `std::uuid` | `Uuid`: 16 bytes. `parse` (an `Option`; the 8-4-4-4-12 text only), `"{id}"`, `text` (an `array(u8, 36)`), `version`, `variant`, `v4()`, `v7(unix_milliseconds)`, both an `Option`, and `v4_from(random)`, `v7_from(unix_milliseconds, random)`, `unix_milliseconds`, `==`, `<`, `hash` |
 | `std::regex` | `Regex::compile(pattern)`: RE2 syntax on bytes, matched in time linear in the text (Pike VM, leftmost-first). Gives a `Result<Regex, Error>` (`"{error}"` names the fault and its byte). `is_match`, `find` (a `Span`, `span.of(text)`), `captures` (`get(group)`, an `Option(Span)`), `matches` (`for` every match). Literals, `.`, `[a-z]`, `[^…]`, `[[:alpha:]]`, `\d \w \s` and capitals, `\xHH`, `^ $ \A \z \b \B`, `\|`, `( )`, `(?: )`, `* + ? {n} {n,} {n,m}` and lazy `?`. At most 15 groups and 2048 instructions. No Unicode classes, flags or named groups; `.` and classes match one byte, `\xHH` is a byte |
-| `std::ui` | `app::App<M>` (`update(message, event)`, `view() -> Node<M>`; `M: Clone`, which every `Copy` type is: the runtime clones a message it tells again and moves one it tells last; an expensive clone is the author's choice, use `Rc` for big data), `node::Node<M>`, `style::Style`, `event::Event`; wasm32-web only: `app::run(app)`, `fetch::fetch(path)`, `web::run::run_working(app, font, faces)` for an app that is also a `web::outside::Outside<W>`: each `work()` future runs on the page's `web::browser::Browser` reactor and its result reaches `update`. `std::ui::native`: `Layout`, `DisplayList`, `Batch`, `Glyphs`, `software::render`, the GLES2 shaders, `stage::Stage` (an app and its frame, rebuilt only when changed; `copied()` and `unselect()` for the text a `.selectable(colour)` node's selection holds; `repaint(width, height, scale)`, the device-pixel area a software backend draws again, with `software::wipe`). Android activity only: `gles::renderer::Renderer`, `android::run::run(start)`. iOS only: `ios::run::run(start)`. x86_64-linux under X11: `x11::run::run(title, start)`, a `Result`. Linux under Wayland: `wayland::run::run(app, title, font)` and `system_font()`. See `doc/UI.md` |
+| `std::ui` | `app::App<M>` (`update(message, event, environment)`, `view() -> Node<M>`; `M: Clone`, which every `Copy` type is: the runtime clones a message it tells again and moves one it tells last; an expensive clone is the author's choice, use `Rc` for big data), `node::Node<M>`, `style::Style`, `event::Event`; wasm32-web only: `app::run(app)`, `fetch::fetch(path)`, `web::run::run(start)` for an app that is also a `web::outside::Outside` (`type Work`, each `work()` future run on the page's `web::browser::Browser` reactor, its result reaching `update`). `std::ui::native`: `Layout`, `DisplayList`, `Batch`, `Glyphs`, `software::render`, the GLES2 shaders, `stage::Stage` (an app and its frame, rebuilt only when changed; `copied()` and `unselect()` for the text a `.selectable(colour)` node's selection holds; `repaint(width, height, scale)`, the device-pixel area a software backend draws again, with `software::wipe`). Android activity only: `gles::renderer::Renderer`, `android::run::run(start)`. Every platform's `run` takes `start`, given an `environment::Environment` (`faces`, the platform font and the app's own, `faces.add(loaded)`; `read(name)`, a file shipped beside the program, refused above it), which `update` is lent too; the platform font is the platform's (`font.ttf` beside the program on the web). iOS only: `ios::run::run(start)`. x86_64-linux under X11: `x11::run::run(title, start)`, a `Result`. Linux under Wayland: `wayland::run::run(title, start)`, a `Result`; the desktops find the font through fontconfig's sans-serif preference over the XDG font folders (`desktop_font`). See `doc/UI.md` |
 | `std::x11` | the X11 core protocol over the local socket, with no libX11 or libxcb, every answer decoded totally. `connection::Connection::open()` (from `DISPLAY` and `XAUTHORITY`'s `MIT-MAGIC-COOKIE-1`, else no auth): `setup` (`screen`, its chosen 24 or 32 bit TrueColor `visual`), `send(request)`, `ask(request)` (a `Reply`, events read meanwhile kept), `event()` (an `event::Event`, `None` when nothing is waiting), `id()`. `request::Request::new(opcode, data).card8(…).card16(…).card32(…).text(…)`; `window::Window::open(connection, title, width, height)`, `put(…)` (PutImage in pieces under the request limit); `shm::Shm::open(connection, opcode, bytes)` and `put` (MIT-SHM); `clipboard::Clipboard::open(connection, window)`, `own(selection, text, time)`, `answer(request, longest)` (the `SelectionNotify` and property every `SelectionRequest` gets), `forget(selection)`. `segment::Segment::new(len)`: the System V twin of `std::shared_memory::SharedMemory` (same `Result`, `bytes` and `len`) that MIT-SHM attaches by `id` |
 | `std::html` | wasm32-web only. `app::App<M>` (`update(message, event)`, `view() -> Element<M>`), `app::run(app)`, `element::Element<M>`: tags, attributes, text and handlers diffed onto the page's DOM, looked after by the page's CSS; `event::Event`, `fetch::fetch(path)`. See `doc/HTML.md` |
-| `std::font` | `font::Font::parse(file)`, which owns the `String`: TrueType (`cmap` 4 and 12, `glyf`, `hmtx`, `kern`), checked; `glyph(character)`, `advance`, `kerning`, `outline`. `pen::Pen`: the glyphs of a line, left to right. `rasterizer::Rasterizer::render(font, glyph, size)`: anti-aliased coverage |
+| `std::font` | `font::Font::parse(file) -> Result<Font, font_error::FontError>` (the error names the table that refused and why), which owns the `String`: TrueType (`cmap` 4 and 12, `glyf`, `hmtx`, `kern`), checked; `glyph(character)`, `advance`, `kerning`, `outline`. `pen::Pen`: the glyphs of a line, left to right. `rasterizer::Rasterizer::render(font, glyph, size)`: anti-aliased coverage |
 | `std::time` | see Time |
 | `std::objc` | Objective-C from an iOS program (`--platform ios/aarch64`). `Class::named("UIScreen\0")`, `Selector::named("bounds\0")`; `class.send(selector, &arguments)` and `id.send(…)` return `Result<Returned, Refused>`: each message is checked against the method's type encoding before it is sent, and refused when the receiver has no such method, the arguments differ or the result cannot be carried. `Arguments::none()` `.int`, `.long`, `.word`, `.boolean`, `.double`, `.float`, `.point`, `.rect`, `.object(&id)`, `.class`, `.selector`, `.text("…\0")`, `.nil()`; `Returned`: `object()` (an `Option<Id>`), `long()`, `unsigned()`, `boolean()`, `double()`, `float()`, `point()`, `rect()`. `Id` owns one reference: dropping releases, `clone()` retains, results are retained or adopted by the ARC method families (`alloc`, `new`, `copy`, `init` consumes its receiver). `Definition::new(superclass, "Name\0")`, `.method(selector, door, "types\0")`, `.class_method`, `.protocol`, `.register()` make a class whose methods are doors; in a door `Arrival::here()` gives `receiver()`, `word(i)`, `object(i)`, `double(i)` and `give`. `Pool` is an autorelease pool; `text::string("…\0")` an `NSString`. See `doc/IOS.md` |
 | `std::jni` | Java from an Android activity, with no Java source. `vm::Vm::of(activity)`, `vm.with(fn(env: &const Env) { … })` (the thread is attached for the call); `Env`: `find_class`, `text(str)`, `bytes(str)`, `objects(class, count)`, `activity(activity)`, `frame(capacity, f)`. `Local<K>` is a local reference (`K` is `Any`, `Class`, `Text`, `Bytes` or `Objects`), deleted when dropped and unable to outlive its `Env`: `class`, `is`, `narrow<N>()` (checked), `global()`, `call(method, arguments)`, `get(field)`, `set(field, object)` (the object checked against the field's type); a `Local<Class>` has `instance_method`, `static_method`, `constructor`, `field`, `call_static`, `construct`, `get_static`, `register(name, signature, door)`; `Local<Text>::to_string`, `Local<Bytes>::copy`, `Local<Objects>`: `len`, `item`, `put`. `Global<K>` may be kept; `local(env)`. `Arguments::none().int(1).object(&text)` is checked against the signature at each call, every call returns a `Result<_, Thrown>` holding the exception's text, and a `Returned` is read with `int()`, `long()`, `boolean()`, `float()`, `double()`, `object()`. Java calls in through `doors::Doors`: `load(env, loader, run, invoke)` loads a class written by `dex::dex` at compile time, `door(env, id)` is a `Runnable`, `implement(env, interface, id)` any interface; `dex_loader(env, file, parent)` and `class_from(env, loader, name)` load another class `dex` wrote, whose `Shape` may hold `fields` and `codes`: methods with bytecode bodies (`words`, with `called(k)` naming its `calls` and `read(k)` the shape's `fields`), for work that must run on a thread Evergreen may not, such as a `Binder`'s `onTransact`; a `Coded` named `<init>` or `<clinit>` is a constructor, and a shape that has its own `<init>` and no `natives` gets no `(J)V` constructor or `id` field, so the framework can make it itself, as it makes a `NotificationListenerService` from an APK's `classes.dex`; `arrival::Arrival::here()` in the door gives the `Env` and the arguments. `utf16::encode` and `decode` convert leniently. See `examples/android_jni` |
@@ -1770,6 +1803,6 @@ that size and room for the items, and `*value` refuses a type that is not `Copy`
 `Vec::filled` of such a type is one instruction),
 `Global::keep` (a `Leaked<u8>` kept for good as a `StaticStr`: `doc/ALLOCATORS.md`, "Leaking"), and the system views on Linux: `net::local::receive_message` (`recvmsg` with one
 buffer and room for passed descriptors), `net::local::send_message` (`sendmsg` of
-one buffer and those descriptors) and `SharedMemory::new` and its `drop` (a sealed
-memfd mapped as `len` zero bytes, and `munmap`), and `std::jni`, whose 49 are the JNI calls themselves. The rest of `std` is checked. What the system promises is stated in `platforms/`, not in
+one buffer and those descriptors), `SharedMemory::new` (a sealed
+memfd mapped as `len` zero bytes) and `Mapping::readable` (a descriptor mapped read-only as `len` bytes), and `std::jni`, whose 49 are the JNI calls themselves. The rest of `std` is checked. What the system promises is stated in `platforms/`, not in
 `std`, except for JNI: `doc/LOGIC.md`, "What is trusted".

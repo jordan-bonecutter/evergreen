@@ -28,19 +28,19 @@ fn forward(evaluator: &Evaluator, program: &mut Program) {
 				&& homes.brief(slot, at - 1)
 				&& output.len != 0
 				&& output.last().to == inst.from
-				&& program.routines[index].slots.try_index(slot).unwrap().incoming.is_none()
+				&& program.routines[index].slots.try_index(slot).or_panic().incoming is None
 			{
 				let writer = output.len - 1;
-				output.try_index(writer).unwrap().to = inst.to;
+				output.try_index(writer).or_panic().to = inst.to;
 			} else if inst.kind == Inst::ELEMENT
 				&& at != 0
 				&& homes.brief(slot, at - 1)
 				&& fixed(&program.bytes, &output, inst)
 			{
-				let literal = output.pop().unwrap();
+				let literal = output.pop().or_panic();
 				let by = little_endian(&program.bytes, literal.list, literal.count).into_usize()
 					* inst.number;
-				let home = homes.slots.try_index(inst.pointer.slot).unwrap();
+				let home = homes.slots.try_index(inst.pointer.slot).or_panic();
 				if by == 0
 					&& output.len != 0
 					&& (output.last().kind == Inst::ELEMENT
@@ -50,12 +50,10 @@ fn forward(evaluator: &Evaluator, program: &mut Program) {
 					&& home.width != 0
 					&& home.last == at
 					&& program.routines[index].slots
-						.try_index(inst.pointer.slot)
-						.unwrap().incoming
-						.is_none()
+						.try_index(inst.pointer.slot).or_panic().incoming is None
 				{
 					let writer = output.len - 1;
-					output.try_index(writer).unwrap().to = inst.to;
+					output.try_index(writer).or_panic().to = inst.to;
 				} else if foldable(
 					program,
 					&homes,
@@ -69,25 +67,24 @@ fn forward(evaluator: &Evaluator, program: &mut Program) {
 				}
 			} else if inst.kind == Inst::LOAD && at != 0 && literal_waits(&homes, &insts, at) {
 				let literal = output.len - 1;
-				output.push(*output.try_index(literal).unwrap());
-				*output.try_index(literal).unwrap() = inst;
+				output.push(*output.try_index(literal).or_panic());
+				*(output.try_index(literal) as Some) = inst;
 			} else if inst.kind == Inst::OP
-				&& evaluator.ops.try_index(inst.number).unwrap().opposite.is_some()
+				&& evaluator.ops.try_index(inst.number).or_panic().opposite is Some
 				&& negated(evaluator, &homes, program, &insts, at)
 			{
-				insts.try_index(at + 1).unwrap().number = evaluator.ops
-					.try_index(inst.number)
-					.unwrap().opposite
-					.unwrap();
-				insts.try_index(at + 1).unwrap().list = inst.list;
-				insts.try_index(at + 1).unwrap().count = inst.count;
+				insts.try_index(at + 1).or_panic().number = (evaluator.ops.try_index(
+					inst.number
+				) as Some).opposite.or_panic();
+				(insts.try_index(at + 1) as Some).list = inst.list;
+				(insts.try_index(at + 1) as Some).count = inst.count;
 			} else if inst.kind == Inst::OP
-				&& evaluator.ops.try_index(inst.number).unwrap().opposite.is_some()
+				&& (evaluator.ops.try_index(inst.number) as Some).opposite is Some
 				&& jumps(&homes, &insts, at)
 			{
-				inst.number = evaluator.ops.try_index(inst.number).unwrap().opposite.unwrap();
+				inst.number = (evaluator.ops.try_index(inst.number) as Some).opposite.or_panic();
 				output.push(inst);
-				output.push(*insts.try_index(at + 1).unwrap());
+				output.push(*insts.try_index(at + 1).or_panic());
 				output.push(Inst::mark(Inst::ELSE));
 				skipped = at + 1;
 			} else if at != skipped {
@@ -97,7 +94,7 @@ fn forward(evaluator: &Evaluator, program: &mut Program) {
 		program.routines[index].insts = output;
 	}
 	for index in 0..program.routines.len {
-		turn(evaluator, &program.routines.try_index(index).unwrap().insts, &mut program.arguments);
+		turn(evaluator, &(program.routines.try_index(index) as Some).insts, &mut program.arguments);
 	}
 }
 
@@ -112,21 +109,21 @@ fn turn(evaluator: &Evaluator, insts: &Vec(Inst), arguments: &mut Vec(Sized)) {
 		{
 			continue;
 		}
-		let first = *arguments.try_index(inst.list).unwrap();
-		let second = *arguments.try_index(inst.list + 1).unwrap();
+		let first = *arguments.try_index(inst.list).or_panic();
+		let second = *arguments.try_index(inst.list + 1).or_panic();
 		if first.place == literal.to && second.place.slot != literal.to.slot {
-			*arguments.try_index(inst.list).unwrap() = second;
-			*arguments.try_index(inst.list + 1).unwrap() = first;
+			*(arguments.try_index(inst.list) as Some) = second;
+			*(arguments.try_index(inst.list + 1) as Some) = first;
 		}
 	}
 }
 
 fn commutes(evaluator: &Evaluator, op: usize) -> bool {
-	let info = evaluator.ops.try_index(op).unwrap();
+	let info = evaluator.ops.try_index(op).or_panic();
 	let name = evaluator.tree.declarations
-		.try_index(evaluator.functions.try_index(info.function).unwrap().declaration)
-		.unwrap().name;
-	info.immediate.is_some()
+		.try_index(evaluator.functions.try_index(info.function).or_panic().declaration)
+		.or_panic().name;
+	info.immediate is Some
 		&& (name == "add"
 			|| name == "mul"
 			|| name == "and"
@@ -137,16 +134,16 @@ fn commutes(evaluator: &Evaluator, op: usize) -> bool {
 }
 
 fn jumps(homes: &Homes, insts: &Vec(Inst), at: usize) -> bool {
-	if at + 3 >= insts.len || !homes.brief(insts.try_index(at).unwrap().to.slot, at) {
+	if at + 3 >= insts.len || !homes.brief(insts.try_index(at).or_panic().to.slot, at) {
 		return false;
 	}
-	let test = insts.try_index(at + 1).unwrap();
-	let jump = insts.try_index(at + 2).unwrap();
+	let test = insts.try_index(at + 1).or_panic();
+	let jump = insts.try_index(at + 2).or_panic();
 	test.kind == Inst::IF
-		&& test.from.slot == insts.try_index(at).unwrap().to.slot
+		&& test.from.slot == (insts.try_index(at) as Some).to.slot
 		&& jump.kind == Inst::BRANCH
 		&& jump.number != 0
-		&& insts.try_index(at + 3).unwrap().kind == Inst::END
+		&& insts.try_index(at + 3).or_panic().kind == Inst::END
 }
 
 fn negated(
@@ -156,26 +153,26 @@ fn negated(
 	insts: &Vec(Inst),
 	at: usize,
 ) -> bool {
-	let slot = insts.try_index(at).unwrap().to.slot;
+	let slot = insts.try_index(at).or_panic().to.slot;
 	if at + 1 >= insts.len || !homes.brief(slot, at) {
 		return false;
 	}
-	let next = insts.try_index(at + 1).unwrap();
+	let next = insts.try_index(at + 1) as Some;
 	next.kind == Inst::OP
-		&& evaluator.ops.try_index(next.number).unwrap().negation
-		&& program.arguments.try_index(next.list).unwrap().place.slot == slot
+		&& evaluator.ops.try_index(next.number).or_panic().negation
+		&& program.arguments.try_index(next.list).or_panic().place.slot == slot
 }
 
 fn literal_waits(homes: &Homes, insts: &Vec(Inst), at: usize) -> bool {
-	let literal = insts.try_index(at - 1).unwrap();
-	let load = insts.try_index(at).unwrap();
+	let literal = insts.try_index(at - 1).or_panic();
+	let load = insts.try_index(at).or_panic();
 	let slot = literal.to.slot;
 	literal.kind == Inst::LITERAL
 		&& at + 1 < insts.len
-		&& insts.try_index(at + 1).unwrap().kind == Inst::OP
-		&& homes.slots.try_index(slot).unwrap().width != 0
-		&& homes.slots.try_index(slot).unwrap().first == at - 1
-		&& homes.slots.try_index(slot).unwrap().last == at + 1
+		&& (insts.try_index(at + 1) as Some).kind == Inst::OP
+		&& homes.slots.try_index(slot).or_panic().width != 0
+		&& (homes.slots.try_index(slot) as Some).first == at - 1
+		&& (homes.slots.try_index(slot) as Some).last == at + 1
 		&& load.pointer.slot != slot
 		&& load.to.slot != slot
 }
@@ -191,21 +188,21 @@ fn guarded(program: &Program, insts: Vec(Inst)) -> Vec(Inst) {
 			continue;
 		}
 		let branch = at + 3;
-		while insts.try_index(branch).unwrap().kind != Inst::BRANCH {
+		while insts.try_index(branch).or_panic().kind != Inst::BRANCH {
 			branch += 1;
 		}
 		output.push(insts[at]);
 		output.push(Inst::mark(Inst::BLOCK));
-		output.push(*insts.try_index(at + 1).unwrap());
-		output.push(*insts.try_index(at + 2).unwrap());
+		output.push(*insts.try_index(at + 1).or_panic());
+		output.push(*insts.try_index(at + 2).or_panic());
 		output.push(Inst::branch(1));
 		output.push(Inst::mark(Inst::END));
-		output.push(*insts.try_index(end - 2).unwrap());
+		output.push(*insts.try_index(end - 2).or_panic());
 		output.push(Inst::mark(Inst::END));
 		for i in at + 3..branch {
-			output.push(*insts.try_index(i).unwrap());
+			output.push(*(insts.try_index(i) as Some));
 		}
-		output.push(*insts.try_index(end - 1).unwrap());
+		output.push(*insts.try_index(end - 1).or_panic());
 		at = end;
 	}
 	output
@@ -248,7 +245,7 @@ fn guard_end(program: &Program, insts: &Vec(Inst), at: usize) -> usize {
 	{
 		return at;
 	}
-	if program.routines.try_index(insts[close + 1].number).unwrap().returns() {
+	if program.routines.try_index(insts[close + 1].number).or_panic().returns() {
 		return at;
 	}
 	close + 3
@@ -268,7 +265,7 @@ fn fixed(bytes: &Vec(u8), output: &Vec(Inst), element: Inst) -> bool {
 }
 
 fn lasting(homes: &Homes, shift: Inst) -> Inst {
-	shift.count = homes.slots.try_index(shift.to.slot).unwrap().last;
+	shift.count = homes.slots.try_index(shift.to.slot).or_panic().last;
 	shift
 }
 
@@ -285,12 +282,12 @@ fn through(folds: &Vec(Inst), access: Inst, at: usize) -> Inst {
 }
 
 fn foldable(program: &Program, homes: &Homes, insts: &Vec(Inst), at: usize, shift: Inst) -> bool {
-	let home = homes.slots.try_index(shift.to.slot).unwrap();
+	let home = homes.slots.try_index(shift.to.slot).or_panic();
 	if shift.to.offset != 0 || home.first != at || home.last <= at || home.last >= insts.len {
 		return false;
 	}
 	for later in at + 1..home.last + 1 {
-		let inst = insts.try_index(later).unwrap();
+		let inst = insts.try_index(later).or_panic();
 		let access = inst.kind == Inst::LOAD || inst.kind == Inst::STORE;
 		if inst.opens()
 			|| inst.kind == Inst::END
@@ -306,7 +303,7 @@ fn foldable(program: &Program, homes: &Homes, insts: &Vec(Inst), at: usize, shif
 		}
 		if inst.kind == Inst::OP || inst.kind == Inst::CALL {
 			for k in 0..inst.count {
-				if program.arguments.try_index(inst.list + k).unwrap().place.slot == shift.to.slot {
+				if program.arguments.try_index(inst.list + k).or_panic().place.slot == shift.to.slot {
 					return false;
 				}
 			}

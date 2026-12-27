@@ -6,27 +6,28 @@ use main::shown::page;
 use std::async::future::Future;
 use std::async::sleep::sleep;
 use std::font::font::Font;
+use std::fs::read_more;
+use std::image::image::Image;
 use std::jni::any::Any;
 use std::jni::env::Env;
 use std::jni::local::Local;
 use std::jni::vm::Vm;
-use std::fs::read_more;
 use std::slice::Slice;
-use std::image::image::Image;
 use std::time::duration::Milliseconds;
 use std::time::duration::Nanoseconds;
 use std::time::instant::Instant;
+use std::ui::align::Align;
 use std::ui::android::asset::read_asset;
 use std::ui::android::bitmap::decoded;
 use std::ui::android::lives::Lives;
 use std::ui::android::outside::Outside;
 use std::ui::android::say::say;
-use std::ui::align::Align;
 use std::ui::app::App;
 use std::ui::axis::Axis;
 use std::ui::colour::Colour;
 use std::ui::drag::Drag;
 use std::ui::edges::Edges;
+use std::ui::environment::Environment;
 use std::ui::event::Event;
 use std::ui::face::Face;
 use std::ui::fit::Fit;
@@ -37,8 +38,8 @@ use std::ui::line::Line;
 use std::ui::live::Live;
 use std::ui::motion::easing::Easing;
 use std::ui::motion::tween::Tween;
-use std::ui::native::rect::Rect;
 use std::ui::native::loaded::Loaded;
+use std::ui::native::rect::Rect;
 use std::ui::node::Node;
 use std::ui::paint::Paint;
 use std::ui::phase::Phase;
@@ -81,26 +82,25 @@ fn tick() -> impl Future {
 	sleep(PERIOD).map(fn(woke: Instant) -> Shown { Shown::Ticked() })
 }
 
-fn bundled(
-	env: &const Env,
-	activity: &const Local<Any>,
-	face: Face,
-	name: str,
-	into: &mut Vec<Loaded>,
-) {
-	let file = read_asset(env, activity, name);
-	if file is Err {
-		let line = "no asset {name}: {file.error().message}\0";
+fn bundled(environment: &mut Environment, face: Face, name: str) {
+	let file = environment.read(name);
+	if file is None {
+		let line = "no asset {name}\0";
 		say(line.as_str());
 		return;
 	}
-	let font = Font::parse(file.unwrap());
-	if font is None {
-		let line = "asset {name} is not a font\0";
+	let font = Font::parse(file.or_panic());
+	if font is Err {
+		let line = "asset {name} does not parse: {font.error()}\0";
 		say(line.as_str());
 		return;
 	}
-	into.push(Loaded { face: face, font: font.unwrap() });
+	environment.faces.add(Loaded { face: face, font: font.or_panic() });
+}
+
+fn faced(environment: &mut Environment) {
+	bundled(environment, DISPLAY, "Inter-Bold.ttf");
+	bundled(environment, BODY, "Inter-Regular.ttf");
 }
 
 fn art(env: &const Env, activity: &const Local<Any>, name: str) -> Option<Image> {
@@ -110,13 +110,13 @@ fn art(env: &const Env, activity: &const Local<Any>, name: str) -> Option<Image>
 		say(line.as_str());
 		return Option<Image>::None();
 	}
-	let image = decoded(env, file.unwrap().as_str());
+	let image = decoded(env, file.or_panic().as_str());
 	if image is Err {
 		let line = "{name} is not a picture: {image.error().message}\0";
 		say(line.as_str());
 		return Option<Image>::None();
 	}
-	let pixels = image.unwrap();
+	let pixels = image.or_panic();
 	let line = "{name} is {pixels.width} by {pixels.height}:".into_string();
 	for byte in 0..pixels.bytes.len {
 		if byte % 4 == 0 {
@@ -161,7 +161,7 @@ fn polled(lives: &mut Lives, live: Live) -> String {
 	if got is None {
 		return "sampled none\n".into_string();
 	}
-	let bytes = got.unwrap();
+	let bytes = got.or_panic();
 	let line = "sampled {bytes.len} bytes:".into_string();
 	for byte in 0..bytes.len {
 		if byte % 4 == 0 {
@@ -298,13 +298,13 @@ impl Running {
 }
 
 impl App<Shown> for Running {
-	mut method& update(message: Shown, event: &Event) {
+	mut method& update(message: Shown, event: &Event, environment: &mut Environment) {
 		match message {
 			Board(inner) => {
 				if inner is Choose {
 					self.chose(inner as Choose);
 				}
-				self.board.update(inner, event);
+				self.board.update(inner, event, environment);
 			}
 			Ticked => {
 				if !self.stopped {
@@ -437,12 +437,5 @@ impl Outside for Running {
 		if last >= 48 && last < 54 {
 			self.board.chosen = (last - 48).into_usize();
 		}
-	}
-
-	method& faces(vm: Vm, env: &const Env, activity: &const Local<Any>) -> Vec<Loaded> {
-		let loaded = Vec<Loaded>::new();
-		bundled(env, activity, DISPLAY, "Inter-Bold.ttf", &mut loaded);
-		bundled(env, activity, BODY, "Inter-Regular.ttf", &mut loaded);
-		loaded
 	}
 }

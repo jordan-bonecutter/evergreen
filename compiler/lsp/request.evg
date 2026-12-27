@@ -55,21 +55,21 @@ fn answer(
 	if method == "workspace/symbol" {
 		return workspace_symbols(verdicts, text_at(message, "params.query"), documents);
 	}
-	if at(message, "params.item.uri").is_some() {
+	if at(message, "params.item.uri") is Some {
 		let uri = at(message, "params.item.uri");
 		let start = at(message, "params.item.selectionRange.start");
-		if uri.is_none() || start.is_none() {
+		if uri is None || start is None {
 			return "null";
 		}
 		let rewritten = Value::object().with(
 			"params",
 			Value::object()
-				.with("textDocument", Value::object().with("uri", uri.unwrap().copy()))
-				.with("position", start.unwrap().copy()),
+				.with("textDocument", Value::object().with("uri", uri.or_panic().copy()))
+				.with("position", start.or_panic().copy()),
 		);
 		return answer(method, &rewritten, documents, analysis, verdicts);
 	}
-	if at(message, "params.textDocument.uri").is_none() {
+	if at(message, "params.textDocument.uri") is None {
 		return "null";
 	}
 	let path = document_path(message);
@@ -79,12 +79,12 @@ fn answer(
 	if method == "textDocument/formatting" {
 		return found.or("null");
 	}
-	if found.is_some() {
-		return found.unwrap();
+	if found is Some {
+		return found as Some;
 	}
 	let line = at(message, "params.position.line");
 	let character = at(message, "params.position.character");
-	if line.is_some() && character.is_some() {
+	if line is Some && character is Some {
 		found = attempt(
 			method,
 			message,
@@ -98,11 +98,11 @@ fn answer(
 			).as_str(),
 			live,
 		);
-		if found.is_some() {
-			return found.unwrap();
+		if found is Some {
+			return found as Some;
 		}
 	}
-	if line.is_some() {
+	if line is Some {
 		found = attempt(
 			method,
 			message,
@@ -112,8 +112,8 @@ fn answer(
 			blanked(live, count_at(message, "params.position.line")).as_str(),
 			live,
 		);
-		if found.is_some() {
-			return found.unwrap();
+		if found is Some {
+			return found as Some;
 		}
 	}
 	attempt(method, message, documents, analysis, verdicts, saved.as_str(), live).or("null")
@@ -122,7 +122,7 @@ fn answer(
 fn triggers() -> String {
 	let shown = Vec(String)::new();
 	for i in 0..TRIGGERS.len {
-		shown.push(quoted(TRIGGERS.try_slice(i, i + 1).unwrap()));
+		shown.push(quoted(TRIGGERS.try_slice(i, i + 1).or_panic()));
 	}
 	json_array(&shown)
 }
@@ -142,7 +142,7 @@ fn attempt(
 		exit(0);
 	}
 	let ended = child.collect(PATIENCE);
-	if ended is Ok { Option(String)::Some(ended.unwrap()) } else { Option(String)::None() }
+	if ended is Ok { Option(String)::Some(ended as Ok) } else { Option(String)::None() }
 }
 
 fn respond(
@@ -166,9 +166,9 @@ fn respond(
 	if method == "textDocument/selectionRange" {
 		let cursors = Vec(usize)::new();
 		let positions = at(message, "params.positions");
-		let count = if positions.is_some() { positions.unwrap().len() } else { 0 };
+		let count = if positions is Some { positions.or_panic().len() } else { 0 };
 		for i in 0..count {
-			let position = positions.unwrap().at(i).unwrap();
+			let position = positions.or_panic().at(i).or_panic();
 			let place = Location {
 				path: "",
 				line: count_at(position, "line"),
@@ -191,7 +191,7 @@ fn respond(
 	if method == "textDocument/codeAction" {
 		return code_actions(message, &mut finder, documents, &root);
 	}
-	if at(message, "params.position.line").is_none() {
+	if at(message, "params.position.line") is None {
 		return "null";
 	}
 	let line = count_at(message, "params.position.line");
@@ -207,7 +207,7 @@ fn respond(
 				"checked for {root.pairing.platform} on {root.pairing.machine}\n\n".as_str()
 			);
 		}
-		if finder.declaration_at(at).is_some() {
+		if finder.declaration_at(at) is Some {
 			let known = known_at(
 				Location { path: finder.source.path, line: line, character: character, length: 0 },
 				documents,
@@ -245,14 +245,14 @@ fn respond(
 	}
 	if method == "textDocument/implementation" {
 		let target = finder.target_at(at, analysis);
-		if target.is_some() && !target.unwrap().is_module() {
-			let declared = finder.location(target.unwrap());
+		if target is Some && !(target as Some).is_module() {
+			let declared = finder.location(target as Some);
 			let text = documents.contents(declared.path);
 			return implementations(
 				declared.path,
 				text.as_str(),
 				declared.offset_in(text.as_str()),
-				finder.name_of(target.unwrap().node),
+				finder.name_of((target as Some).node),
 				documents,
 				&root,
 			);
@@ -262,7 +262,7 @@ fn respond(
 			finder.source.path,
 			finder.live,
 			word.start,
-			finder.live.try_slice(word.start, word.start + word.count).unwrap(),
+			finder.live.try_slice(word.start, word.start + word.count).or_panic(),
 			documents,
 			&root,
 		);
@@ -281,13 +281,13 @@ fn respond(
 
 fn root_of(path: str, documents: &Documents, verdicts: &Vec(Verdict)) -> Root {
 	let known = leading(path, verdicts);
-	if known.is_some() { known.unwrap().root.copy() } else { first_root(path, documents) }
+	if known is Some { (known as Some).root.copy() } else { first_root(path, documents) }
 }
 
 fn names_main(finder: &Finder, at: usize) -> bool {
 	let start = finder.word_span(at).start;
 	start >= 3
-		&& finder.live.try_after(start - 3).unwrap().starts_with("fn main(")
+		&& finder.live.try_after(start - 3).or_panic().starts_with("fn main(")
 		&& (start == 3 || finder.live[start - 4] == '\n')
 }
 
@@ -304,9 +304,9 @@ fn code_actions(
 		shown: Vec(String)::new(),
 	};
 	let diagnostics = at(message, "params.context.diagnostics");
-	let count = if diagnostics.is_some() { diagnostics.unwrap().len() } else { 0 };
+	let count = if diagnostics is Some { diagnostics.or_panic().len() } else { 0 };
 	for i in 0..count {
-		actions.diagnosed(diagnostics.unwrap().at(i).unwrap());
+		actions.diagnosed(diagnostics.or_panic().at(i).or_panic());
 	}
 	let start = Location {
 		path: "",
@@ -336,10 +336,10 @@ fn referring(
 	root: &Root,
 ) -> String {
 	let found = References::at(finder, at, analysis);
-	if found.is_none() {
+	if found is None {
 		return "null";
 	}
-	let references = found.unwrap();
+	let references = found as Some;
 	if method == "textDocument/prepareRename" {
 		let word = finder.word_span(at);
 		return Location::within(finder.source.path, finder.live, word.start, word.count).range();
@@ -427,7 +427,7 @@ fn assigned(text: str, end: usize) -> bool {
 	if at + 1 >= text.len {
 		return false;
 	}
-	let pair = text.try_slice(at, at + 2).unwrap();
+	let pair = text.try_slice(at, at + 2).or_panic();
 	pair == "+="
 		|| pair == "-="
 		|| pair == "*="
@@ -451,15 +451,15 @@ fn patched(text: str, line: usize, character: usize) -> String {
 		end += 1;
 	}
 	let cursor = usize::min(start + character, end);
-	let before = text.try_slice(start, cursor).unwrap();
+	let before = text.try_slice(start, cursor).or_panic();
 	let result = String::new();
-	result.push_str(text.try_slice(0, cursor).unwrap());
+	result.push_str(text.try_slice(0, cursor).or_panic());
 	if before.ends_with(".") || before.ends_with(":") {
 		result.push('_');
 	}
 	result.push_str(closers(before).as_str());
 	result.push(';');
-	result.push_str(text.try_after(end).unwrap());
+	result.push_str(text.try_after(end).or_panic());
 	result
 }
 
@@ -474,7 +474,7 @@ fn closers(line: str) -> String {
 	}
 	let result = String::new();
 	while open.len != 0 {
-		result.push(if open.pop().unwrap() == '(' { ')' } else { ']' });
+		result.push(if (open.pop() as Some) == '(' { ')' } else { ']' });
 	}
 	result
 }

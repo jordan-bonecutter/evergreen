@@ -5,6 +5,7 @@ use std::font::component::MORE;
 use std::font::component::OFFSETS;
 use std::font::cursor::Cursor;
 use std::font::delta::Delta;
+use std::font::font_error::FontError;
 use std::font::locations::Locations;
 use std::font::outline::Outline;
 use std::font::outline_point::OutlinePoint;
@@ -12,6 +13,7 @@ use std::font::part::Part;
 use std::font::point_kind::PointKind;
 use std::font::tables::Tables;
 use std::font::variations::Variations;
+use std::result::Result;
 
 const ON_CURVE: u8 = 1;
 const X_SHORT: u8 = 2;
@@ -31,19 +33,26 @@ type TrueType = struct {
 };
 
 impl TrueType {
-	fn of(found: &Tables, long_offsets: bool, glyphs: usize) -> Option<TrueType> {
+	fn of(found: &Tables, long_offsets: bool, glyphs: usize) -> Result<TrueType, FontError> {
 		let places = found.find("loca");
 		let outlines = found.find("glyf");
-		if places is None || outlines is None {
-			return Option<TrueType>::None();
+		if places is None {
+			return Result::Err(FontError::new("no loca table"));
 		}
-		let locations = Locations::of(places.unwrap(), long_offsets, glyphs);
+		if outlines is None {
+			return Result::Err(FontError::new("no glyf table"));
+		}
+		let locations = Locations::of(places.or_panic(), long_offsets, glyphs);
 		if locations is None {
-			return Option<TrueType>::None();
+			return Result::Err(
+				FontError::new(
+					"loca holds fewer than the {glyphs + 1} offsets maxp's {glyphs} glyphs need".as_str()
+				)
+			);
 		}
-		Option<TrueType>::Some(TrueType {
-			locations: locations.unwrap(),
-			glyphs: outlines.unwrap(),
+		Result::Ok(TrueType {
+			locations: locations.or_panic(),
+			glyphs: outlines.or_panic(),
 			variations: Variations::of(found),
 		})
 	}
@@ -98,7 +107,7 @@ impl TrueType {
 		if points is None {
 			return 0.0;
 		}
-		let count = points.unwrap();
+		let count = points.or_panic();
 		let budget = Budget { parts: MOST_PARTS, work: MOST_WORK };
 		let tuples = variations.tuples(glyph, count + 4, &mut budget);
 		if tuples is None {
@@ -123,7 +132,7 @@ impl TrueType {
 		if found is None || found.get().len == 0 {
 			return found.map(fn(data: str) -> usize { 0 });
 		}
-		let cursor = Cursor::new(found.unwrap());
+		let cursor = Cursor::new(found.or_panic());
 		let contours = cursor.signed_word();
 		cursor.skip(8);
 		let count: usize = 0;
@@ -163,7 +172,7 @@ impl TrueType {
 		if found is None || depth > DEEPEST_COMPONENT {
 			return false;
 		}
-		let data = found.unwrap();
+		let data = found.or_panic();
 		if data.len == 0 {
 			return true;
 		}
@@ -186,14 +195,14 @@ impl TrueType {
 		if moves is None {
 			return false;
 		}
-		let moved = moves.unwrap();
+		let moved = moves.or_panic();
 		let left = if depth == 0 { shift(&moved, count).x } else { 0.0 };
 		for at in 0..count {
 			let point = into.points.try_index(first + at);
 			let change = shift(&moved, at);
 			if point is Some {
-				point.unwrap().x += change.x - left;
-				point.unwrap().y += change.y;
+				point.or_panic().x += change.x - left;
+				point.or_panic().y += change.y;
 			}
 		}
 		true
@@ -224,7 +233,7 @@ impl TrueType {
 		if moves is None {
 			return false;
 		}
-		let moved = moves.unwrap();
+		let moved = moves.or_panic();
 		let start = into.points.len;
 		for at in 0..parts.len {
 			let part = parts[at];
@@ -254,7 +263,7 @@ impl TrueType {
 
 fn shift(moved: &Vec<Delta>, at: usize) -> Delta {
 	let found = moved.try_index(at);
-	if found is None { Delta { x: 0.0, y: 0.0 } } else { *found.unwrap() }
+	if found is None { Delta { x: 0.0, y: 0.0 } } else { *found.or_panic() }
 }
 
 fn simple(cursor: &mut Cursor, contours: usize, into: &mut Outline, budget: &mut Budget) -> bool {
@@ -294,7 +303,7 @@ fn simple(cursor: &mut Cursor, contours: usize, into: &mut Outline, budget: &mut
 		y += delta(cursor, flags[at], Y_SHORT, Y_SAME);
 		let point = into.points.try_index(first + at);
 		if point is Some {
-			point.unwrap().y = y.into_f32();
+			point.or_panic().y = y.into_f32();
 		}
 	}
 	!cursor.failed

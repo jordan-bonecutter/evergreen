@@ -4,22 +4,22 @@ use spelled::spelled;
 
 fn trace(lowering: &mut Lowering, borrows: &mut Borrows) {
 	for index in 0..borrows.summaries.len.min(lowering.program.routines.len) {
-		if borrows.summaries.try_index(index).unwrap().written == 0 {
+		if (borrows.summaries.try_index(index) as Some).written == 0 {
 			continue;
 		}
-		let text = "{lowering.name(*lowering.queue.try_index(index).unwrap())} modifies";
-		if borrows.summaries.try_index(index).unwrap().counted == 0 {
+		let text = "{lowering.name(*lowering.queue.try_index(index).or_panic())} modifies";
+		if (borrows.summaries.try_index(index) as Some).counted == 0 {
 			text.push_str(" everything it is handed");
 		}
-		let count = borrows.summaries.try_index(index).unwrap().places.len;
+		let count = (borrows.summaries.try_index(index) as Some).places.len;
 		for i in 0..count {
-			let place = *borrows.summaries.try_index(index).unwrap().places.try_index(i).unwrap();
-			let slot = borrows.areas.all.try_index(borrows.areas.at(place.area)).unwrap().slot;
-			let storage = *lowering.program.routines
-				.try_index(index)
-				.unwrap().slots
+			let place = *(borrows.summaries.try_index(index) as Some).places
+				.try_index(i)
+				.or_panic();
+			let slot = borrows.areas.all.try_index(borrows.areas.at(place.area)).or_panic().slot;
+			let storage = *(lowering.program.routines.try_index(index) as Some).slots
 				.try_index(slot)
-				.unwrap();
+				.or_panic();
 			let shown = spelled(
 				&lowering.evaluator.types,
 				&borrows.areas,
@@ -29,20 +29,18 @@ fn trace(lowering: &mut Lowering, borrows: &mut Borrows) {
 			);
 			text.push_str(if i == 0 { " " } else { ", " });
 			text.push_str(shown.as_str());
-			let probes = borrows.summaries.try_index(index).unwrap().probes.len;
+			let probes = (borrows.summaries.try_index(index) as Some).probes.len;
 			for k in 0..probes.min(32) {
 				for holds in 0..2 {
 					if (place.guard >> (2 * k + holds)) & 1 != 0 {
-						let probe = *borrows.summaries
-							.try_index(index)
-							.unwrap().probes
+						let probe = *(borrows.summaries.try_index(index) as Some).probes
 							.try_index(k)
-							.unwrap();
-						let code = &borrows.summaries.try_index(index).unwrap().code;
+							.or_panic();
+						let code = &(borrows.summaries.try_index(index) as Some).code;
 						let at = if probe.code.count == 0 {
 							probe.test.at
 						} else {
-							code.try_index(probe.code.start + probe.code.count - 1).unwrap().at
+							code.try_index(probe.code.start + probe.code.count - 1).or_panic().at
 						};
 						let truth = if holds == 0 { "holds" } else { "fails" };
 						if probe.stated {

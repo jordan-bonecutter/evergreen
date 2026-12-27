@@ -41,14 +41,14 @@ impl Lexer {
 			} else if is_letter(byte) {
 				let end = self.word_end(at, to);
 				self.tokens.push(
-					Token::word(self.start + at, self.text.try_slice(at, end).unwrap())
+					Token::word(self.start + at, self.text.try_slice(at, end).or_panic())
 				);
 				at = end;
 			} else if is_digit(byte) {
 				let end = self.word_end(at, to);
 				if self.tokens.len != 0 && self.tokens.last().symbol == "." {
 					self.tokens.push(
-						Token::word(self.start + at, self.text.try_slice(at, end).unwrap())
+						Token::word(self.start + at, self.text.try_slice(at, end).or_panic())
 					);
 				} else if end + 1 < to && self.text[end] == '.' && is_digit(self.text[end + 1]) {
 					end = self.word_end(end + 1, to);
@@ -124,16 +124,16 @@ impl Lexer {
 		let third: u8 = if at + 2 < to { self.text[at + 2] } else { 0 };
 		let length = punct_length(self.text[at], second, third);
 		if length == 0 {
-			self.fail(at, "unexpected character `{self.text.try_slice(at, at + 1).unwrap()}`");
+			self.fail(at, "unexpected character `{self.text.try_slice(at, at + 1).or_panic()}`");
 		}
 		self.tokens.push(
-			Token::punct(self.start + at, self.text.try_slice(at, at + length).unwrap())
+			Token::punct(self.start + at, self.text.try_slice(at, at + length).or_panic())
 		);
 		at + length
 	}
 
 	mut method& number(from: usize, to: usize) {
-		let digits = self.text.try_slice(from, to).unwrap();
+		let digits = self.text.try_slice(from, to).or_panic();
 		let radix: u64 = if digits.starts_with("0x") {
 			16
 		} else if digits.starts_with("0b") {
@@ -152,14 +152,14 @@ impl Lexer {
 				self.fail(from, "`{digits}` is not a number");
 			}
 			if value is Some {
-				value = value.unwrap().checked_mul(Integer128::from(radix));
+				value = value.or_panic().checked_mul(Integer128::from(radix));
 			}
 			if value is Some {
-				value = value.unwrap().checked_add(Integer128::from(digit));
+				value = value.or_panic().checked_add(Integer128::from(digit));
 			}
 		}
 		if value is Some {
-			self.tokens.push(Token::numeral(self.start + from, value.unwrap()));
+			self.tokens.push(Token::numeral(self.start + from, value.or_panic()));
 		} else {
 			self.tokens.push(Token::huge(self.start + from, digits));
 		}
@@ -176,7 +176,7 @@ impl Lexer {
 			} else if !is_digit(byte) || count == 18 {
 				self.fail(
 					from,
-					"`{self.text.try_slice(from, to).unwrap()}` is not a decimal of at most 18 digits",
+					"`{self.text.try_slice(from, to).or_panic()}` is not a decimal of at most 18 digits",
 				);
 			} else {
 				digits = digits * Integer128::from(10) + Integer128::from((byte - '0').into_u64());
@@ -186,7 +186,7 @@ impl Lexer {
 		if places > 36 {
 			self.fail(
 				from,
-				"`{self.text.try_slice(from, to).unwrap()}` has more than 36 decimal places",
+				"`{self.text.try_slice(from, to).or_panic()}` has more than 36 decimal places",
 			);
 		}
 		self.tokens.push(Token::decimal(self.start + from, digits, places));
@@ -203,10 +203,10 @@ impl Lexer {
 			self.fail(at, "unfinished escape");
 		}
 		let code = ESCAPES.find(self.text[at + 1]);
-		if code.is_none() {
+		if code is None {
 			self.fail(at, "unknown escape");
 		}
-		ESCAPED[code.unwrap()]
+		ESCAPED[code as Some]
 	}
 
 	method& escape_length(at: usize) -> usize {

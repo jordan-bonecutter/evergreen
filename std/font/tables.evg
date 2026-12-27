@@ -1,6 +1,8 @@
 use std::font::big::long;
 use std::font::big::word;
+use std::font::font_error::FontError;
 use std::font::part::Part;
+use std::result::Result;
 
 type Tables = struct {
 	file: Part;
@@ -10,16 +12,24 @@ type Tables = struct {
 };
 
 impl Tables {
-	fn of(file: Part) -> Option<Tables> {
+	fn of(file: Part) -> Result<Tables, FontError> {
 		let bytes = file.bytes();
 		if bytes.len < 12 {
-			return Option<Tables>::None();
+			return Result::Err(
+				FontError::new(
+					"the file is {bytes.len} bytes, shorter than a table directory's 12".as_str()
+				)
+			);
 		}
 		let count = word(bytes, 4).into_usize();
 		if count > (bytes.len - 12) / 16 {
-			return Option<Tables>::None();
+			return Result::Err(
+				FontError::new(
+					"the table directory lists {count} tables, more than the file's {bytes.len} bytes hold".as_str()
+				)
+			);
 		}
-		Option<Tables>::Some(Tables { file: file, count: count })
+		Result::Ok(Tables { file: file, count: count })
 	}
 
 	method& version() -> u32 {

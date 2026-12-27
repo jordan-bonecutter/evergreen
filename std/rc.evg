@@ -1,4 +1,5 @@
 use std::box::Box;
+use std::clone::Clone;
 use std::counted::Counted;
 use std::out_of_memory::OutOfMemory;
 use std::result::Result;
@@ -23,24 +24,13 @@ ideal fn Rc(T: type) -> type {
 			if boxed is Err {
 				return Result<Self, OutOfMemory>::Err(boxed.error());
 			}
-			let fresh = boxed.unwrap().leak();
+			let fresh = (boxed as Ok).leak();
 			fresh.count = 1;
 			Result<Self, OutOfMemory>::Ok(Self { payload: fresh as shared(Counted(T)) })
 		}
 
 		/// The old name of `clone`, written out rather than calling it until every caller says `clone`.
 		method& copy() -> Self ensures result.payload == self.payload {
-			update self.count_is_accurate by {
-				if self.payload.count == usize::MAX {
-					panic("an Rc cannot be shared more than {usize::MAX} times");
-				}
-				self.payload.count += 1;
-				Self { payload: self.payload }
-			}
-		}
-
-		/// Another handle to the same value, counted: a clone costs a count, not a copy of the value.
-		method& clone() -> Self {
 			update self.count_is_accurate by {
 				if self.payload.count == usize::MAX {
 					panic("an Rc cannot be shared more than {usize::MAX} times");
@@ -64,7 +54,7 @@ ideal fn Rc(T: type) -> type {
 		method& get() -> &const T {
 			&self.payload.data
 		}
-
+	} impl Drop {
 		method drop() {
 			if self.payload.count > 1 {
 				update self.count_is_accurate by {
@@ -73,6 +63,17 @@ ideal fn Rc(T: type) -> type {
 				}
 			} else {
 				let last = Box<Counted(T)>::adopt(self.payload as owned(Counted(T)));
+			}
+		}
+	} impl Clone {
+		/// Another handle to the same value, counted: a clone costs a count, not a copy of the value.
+		method& clone() -> Self ensures result.payload == self.payload {
+			update self.count_is_accurate by {
+				if self.payload.count == usize::MAX {
+					panic("an Rc cannot be shared more than {usize::MAX} times");
+				}
+				self.payload.count += 1;
+				Self { payload: self.payload }
 			}
 		}
 	}

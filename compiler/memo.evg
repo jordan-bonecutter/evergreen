@@ -29,7 +29,7 @@ impl Memo {
 	method& hash(key: Span) -> usize {
 		let hash: usize = 0;
 		for i in 0..key.count {
-			hash = (hash ^ *self.words.try_index(key.start + i).unwrap()) * 0x9E3779B97F4A7C15;
+			hash = (hash ^ *self.words.try_index(key.start + i).or_panic()) * 0x9E3779B97F4A7C15;
 		}
 		hash >> 32
 	}
@@ -39,8 +39,8 @@ impl Memo {
 			return false;
 		}
 		for i in 0..key.count {
-			if *self.words.try_index(known.start + i).unwrap()
-				!= *self.words.try_index(key.start + i).unwrap()
+			if *self.words.try_index(known.start + i).or_panic()
+				!= *self.words.try_index(key.start + i).or_panic()
 			{
 				return false;
 			}
@@ -51,10 +51,10 @@ impl Memo {
 	method& slot(key: Span, hash: usize) -> usize {
 		let mask = self.slots.len - 1;
 		let at = hash & mask;
-		while *self.slots.try_index(at).unwrap() != 0
-			&& (*self.hashes.try_index(*self.slots.try_index(at).unwrap() - 1).unwrap() != hash
+		while *self.slots.try_index(at).or_panic() != 0
+			&& (*self.hashes.try_index(*(self.slots.try_index(at) as Some) - 1).or_panic() != hash
 				|| !self.same(
-					*self.keys.try_index(*self.slots.try_index(at).unwrap() - 1).unwrap(),
+					*self.keys.try_index(*(self.slots.try_index(at) as Some) - 1).or_panic(),
 					key,
 				))
 		{
@@ -64,7 +64,7 @@ impl Memo {
 	}
 
 	method& find(key: Span, hash: usize) -> Option(usize) {
-		let entry = *self.slots.try_index(self.slot(key, hash)).unwrap();
+		let entry = *self.slots.try_index(self.slot(key, hash)).or_panic();
 		if entry == 0 { Option(usize)::None() } else { Option(usize)::Some(entry - 1) }
 	}
 
@@ -77,18 +77,18 @@ impl Memo {
 		self.hashes.push(hash);
 		self.values.push(value);
 		self.merged.push(merged);
-		*self.slots.try_index(at).unwrap() = self.keys.len;
+		*self.slots.try_index(at).or_panic() = self.keys.len;
 	}
 
 	mut method& grow() {
 		self.slots = Vec(usize)::filled(0, self.slots.len * 2);
 		let mask = self.slots.len - 1;
 		for entry in 0..self.keys.len {
-			let at = *self.hashes.try_index(entry).unwrap() & mask;
-			while *self.slots.try_index(at).unwrap() != 0 {
+			let at = *self.hashes.try_index(entry).or_panic() & mask;
+			while *self.slots.try_index(at).or_panic() != 0 {
 				at = (at + 1) & mask;
 			}
-			*self.slots.try_index(at).unwrap() = entry + 1;
+			*(self.slots.try_index(at) as Some) = entry + 1;
 		}
 	}
 }

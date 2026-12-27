@@ -53,7 +53,7 @@ impl<S> Records<S> {
 			if got is Err {
 				return Result<(), TlsError>::Err(TlsError::io(got.error()));
 			}
-			if got.unwrap() == 0 {
+			if (got as Ok) == 0 {
 				return refuse<()>(TlsError::CLOSED_EARLY);
 			}
 		}
@@ -112,13 +112,13 @@ impl<S> Records<S> {
 		while true {
 			let ready = self.take_message();
 			if ready is Some {
-				return ready.unwrap();
+				return ready as Some;
 			}
 			let next = self.record();
 			if next is Err {
 				return Result<Message, TlsError>::Err(next.error());
 			}
-			let record = next.unwrap();
+			let record = next as Ok;
 			let body = record.body.as_str();
 			if record.kind == CHANGE_CIPHER_SPEC {
 				self.changes += 1;
@@ -193,7 +193,7 @@ impl<S> Records<S> {
 				return Result<(), TlsError>::Err(TlsError::io(wrote.error()));
 			}
 			let rest = String::new();
-			rest.push_str(waiting.after(wrote.unwrap().min(waiting.len)));
+			rest.push_str(waiting.after((wrote as Ok).min(waiting.len)));
 			self.outbox = rest;
 		}
 		Result<(), TlsError>::Ok(())
@@ -211,8 +211,8 @@ impl<S> Records<S> {
 
 	mut method& fail<T>(error: TlsError) -> Result<T, TlsError> ensures result is Err {
 		let alert = error.alert();
-		if alert.is_some() {
-			self.alert(alert.unwrap());
+		if alert is Some {
+			self.alert(alert as Some);
 		}
 		Result<T, TlsError>::Err(error)
 	}

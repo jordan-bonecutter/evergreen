@@ -1,0 +1,30 @@
+use std::env::argument;
+use std::ui::desktop_font::desktop_font::chosen;
+use std::ui::desktop_font::font_dirs::font_files;
+use std::ui::desktop_font::fontconfig::sans_preferences;
+
+fn told(label: str, families: &Vec<String>, files: &Vec<String>, root: str) {
+	let found = chosen(families, files);
+	let path = if found is Some { found.unwrap().0 } else { "nothing" };
+	let shown = path.as_str().try_after(root.len + 1).or(path.as_str());
+	print("{label}: {shown}\n");
+}
+
+fn main() {
+	let root = argument(1).expect("the fixture folder");
+	let configs = Vec<String>::new()
+		.with("{root}/conf/missing.conf")
+		.with("{root}/conf/10-broken.conf")
+		.with("{root}/conf/60-prefer.conf")
+		.with("{root}/conf/65-later.conf");
+	let families = sans_preferences(&configs);
+	let first = families.try_index(0).map(fn(family: &String) -> String { family.copy() });
+	print("sans-serif preferred: {families.len} families, first {first.or("none")}\n");
+	let everything = font_files(&Vec<String>::new().with("{root}/user").with("{root}/shared"));
+	print("fonts found: {everything.len}\n");
+	told("fontconfig's first family", &families, &everything, root);
+	told("no preference", &Vec<String>::new(), &everything, root);
+	let plain = font_files(&Vec<String>::new().with("{root}/plain"));
+	told("only unknown families", &families, &plain, root);
+	told("no fonts", &families, &Vec<String>::new(), root);
+}

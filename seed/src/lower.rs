@@ -956,12 +956,12 @@ impl Cx<'_, '_> {
                 self.insts.extend([Inst::Block, Inst::Loop]);
                 self.labels += 2;
                 let next = self.send(items, "next", Vec::new(), span)?;
-                let more = self.send(next, "is_some", Vec::new(), span)?;
+                let more = self.send(next, "Some.is", Vec::new(), span)?;
                 self.open_loop(more, span)?;
                 self.insts.push(Inst::Block);
                 self.loops.push((self.labels - 2, self.labels));
                 self.labels += 1;
-                let item = self.send(next, "unwrap", Vec::new(), span)?;
+                let item = self.send(next, "Some.take", Vec::new(), span)?;
                 let item = self.settled(item, span)?;
                 self.locals.push((name.clone(), item));
                 self.block(body, None)?;

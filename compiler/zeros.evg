@@ -13,34 +13,34 @@ type Zeros = struct {
 
 impl Zeros {
 	method& once(slot: usize) -> bool {
-		*self.uses.try_index(slot).unwrap() == 1
+		*self.uses.try_index(slot).or_panic() == 1
 	}
 
 	method& asked(output: &mut Vec(Inst), test: &mut Inst, alone: bool) -> bool {
 		let at = output.len;
 		let read = test.from;
 		while at > 0
-			&& output.try_index(at - 1).unwrap().kind == Inst::COPY
-			&& output.try_index(at - 1).unwrap().to == read
+			&& output.try_index(at - 1).or_panic().kind == Inst::COPY
+			&& (output.try_index(at - 1) as Some).to == read
 			&& (alone || self.once(read.slot))
 		{
 			at -= 1;
-			read = output.try_index(at).unwrap().from;
+			read = (output.try_index(at) as Some).from;
 			alone = false;
 		}
 		if at < 2 {
 			return false;
 		}
-		let op = *output.try_index(at - 1).unwrap();
-		let literal = *output.try_index(at - 2).unwrap();
+		let op = *(output.try_index(at - 1) as Some);
+		let literal = *(output.try_index(at - 2) as Some);
 		if op.kind != Inst::OP
 			|| op.count != 2
 			|| op.to != read
 			|| !(alone || self.once(read.slot))
 			|| literal.kind != Inst::LITERAL
 			|| literal.count != 1
-			|| *self.bytes.try_index(literal.list).unwrap() != 0
-			|| self.arguments.try_index(op.list + 1).unwrap().place != literal.to
+			|| *self.bytes.try_index(literal.list).or_panic() != 0
+			|| self.arguments.try_index(op.list + 1).or_panic().place != literal.to
 			|| !self.once(literal.to.slot)
 		{
 			return false;
@@ -50,7 +50,7 @@ impl Zeros {
 			return false;
 		}
 		output.truncate(at - 2);
-		test.from = self.arguments.try_index(op.list).unwrap().place;
+		test.from = self.arguments.try_index(op.list).or_panic().place;
 		name == "eq"
 	}
 }

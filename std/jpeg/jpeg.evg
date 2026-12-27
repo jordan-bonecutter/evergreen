@@ -58,25 +58,25 @@ fn decoded_as(file: str, smooth: bool) -> Result<Image, Error> {
 	let adobe = Option(u8)::None();
 	while true {
 		let marker = cursor.marker();
-		if marker.is_none() {
+		if marker is None {
 			return Result<Image, Error>::Err(Error::TRUNCATED);
 		}
-		let kind = marker.unwrap();
+		let kind = marker as Some;
 		if kind == END {
-			if found.is_none() {
+			if found is None {
 				return Result<Image, Error>::Err(Error::ORDER);
 			}
-			let picture = found.unwrap();
+			let picture = found as Some;
 			return decoded(picture.image(adobe.or(1)), Error::DATA);
 		}
 		if !is_standalone(kind) {
 			let segment = cursor.segment();
-			if segment.is_none() {
+			if segment is None {
 				return Result<Image, Error>::Err(Error::TRUNCATED);
 			}
-			let data = segment.unwrap();
+			let data = segment as Some;
 			if kind == BASELINE || kind == EXTENDED || kind == PROGRESSIVE {
-				if found.is_some() {
+				if found is Some {
 					return Result<Image, Error>::Err(Error::ORDER);
 				}
 				if data.len < 6
@@ -86,12 +86,12 @@ fn decoded_as(file: str, smooth: bool) -> Result<Image, Error> {
 					return Result<Image, Error>::Err(Error::UNSUPPORTED);
 				}
 				let frame = Frame::parse(data);
-				if frame.is_none() {
+				if frame is None {
 					return Result<Image, Error>::Err(Error::HEADER);
 				}
 				found = Option(Picture)::Some(
 					Picture::new(
-						frame.unwrap(),
+						frame as Some,
 						kind == PROGRESSIVE,
 						smooth,
 						data.data[0] == TWELVE_BIT,
@@ -111,15 +111,15 @@ fn decoded_as(file: str, smooth: bool) -> Result<Image, Error> {
 			} else if kind == ADOBE {
 				adobe = transform(data, adobe);
 			} else if kind == SCAN {
-				if found.is_none() {
+				if found is None {
 					return Result<Image, Error>::Err(Error::ORDER);
 				}
-				let picture = found.unwrap();
+				let picture = found as Some;
 				let scan = Scan::parse(data, &picture.frame, &tables, picture.layered);
 				if scan is Err {
 					return Result<Image, Error>::Err(scan.error());
 				}
-				if !picture.scan(&scan.unwrap(), cursor.entropy(), restart, adobe.or(1)) {
+				if !picture.scan(&scan.or_panic(), cursor.entropy(), restart, adobe.or(1)) {
 					return Result<Image, Error>::Err(Error::DATA);
 				}
 				found = Option(Picture)::Some(picture);

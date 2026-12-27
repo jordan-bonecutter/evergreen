@@ -4,7 +4,6 @@ use std::crypto::hex::encode;
 use std::crypto::x25519::x25519;
 use std::io_error::IoError;
 use std::read::Read;
-use std::result::Result;
 use std::time::timestamp::Timestamp;
 use std::tls::aead::AES_128_GCM_SHA256;
 use std::tls::client::Client;
@@ -291,7 +290,7 @@ fn answer(name: str, body: str) {
 		print("{name}: {read.error()}\n");
 		return;
 	}
-	match read.unwrap() {
+	match (read as Ok) {
 		Hello(hello) => print("{name}: a ServerHello with suite {hello.suite}\n"),
 		Retry(retry) => print("{name}: a retry with a cookie of {retry.cookie.len()} bytes\n"),
 	}
@@ -307,15 +306,15 @@ fn hello_shape() {
 		"ClientHello: type {kind}, {length} bytes after the header, {hello.message.len()} in all\n"
 	);
 	print("{encode(hello.message.as_str())}\n");
-	let named = hello.message.as_str().find_str("example.com").is_some();
+	let named = hello.message.as_str().find_str("example.com") is Some;
 	let literal = ClientHello::new("127.0.0.1", random, [1; 32], "");
-	let sent = literal.message.as_str().find_str("127.0.0.1").is_some();
+	let sent = literal.message.as_str().find_str("127.0.0.1") is Some;
 	print(
 		"a name goes in server_name: {named}; an IP literal does not: {!sent}, {hello.message.len() - literal.message.len()} bytes fewer\n"
 	);
 	let dotted = ClientHello::new("127.0.0.1.", random, [1; 32], "");
 	print(
-		"an IP literal with a trailing dot sends server_name: {dotted.message.as_str().find_str("127.0.0.1").is_some()}\n"
+		"an IP literal with a trailing dot sends server_name: {dotted.message.as_str().find_str("127.0.0.1") is Some}\n"
 	);
 }
 
@@ -360,7 +359,7 @@ fn engine_replay() {
 		print("the RFC 8448 handshake failed: {opened.error()}\n");
 		return;
 	}
-	let client = opened.unwrap();
+	let client = opened as Ok;
 	let wanted = bytes(CLIENT_HELLO_RECORD);
 	wanted.push_str(bytes(CLIENT_FINISHED_RECORD).as_str());
 	same(
@@ -379,8 +378,8 @@ fn engine_replay() {
 	let received = String::new();
 	let room: array(u8, 16) = [0; 16];
 	let got = client.read(&mut room[0..16], 16);
-	while got is Ok && got.unwrap() != 0 {
-		let count = got.unwrap().min(16);
+	while got is Ok && (got as Ok) != 0 {
+		let count = (got as Ok).min(16);
 		received.push_str(str { data: &room[0..count], len: count });
 		got = client.read(&mut room[0..16], 16);
 	}
@@ -416,16 +415,16 @@ fn dropped_after_data() {
 		print("the handshake before the drop failed: {opened.error()}\n");
 		return;
 	}
-	let client = opened.unwrap();
+	let client = opened as Ok;
 	let received: usize = 0;
 	let room: array(u8, 16) = [0; 16];
 	let got = client.read(&mut room[0..16], 16);
-	while got is Ok && got.unwrap() != 0 {
-		received += got.unwrap();
+	while got is Ok && (got as Ok) != 0 {
+		received += got as Ok;
 		got = client.read(&mut room[0..16], 16);
 	}
 	let why = if client.failure is Some {
-		"{client.failure.unwrap()}"
+		"{client.failure as Some}"
 	} else {
 		"no failure" as String
 	};
@@ -488,9 +487,9 @@ fn engine_stuttering() {
 	let received = String::new();
 	let room: array(u8, 16) = [0; 16];
 	let got = client.read(&mut room[0..16], 16);
-	while (got is Ok && got.unwrap() != 0) || (got is Err && got.error().code == STALLED) {
+	while (got is Ok && (got as Ok) != 0) || (got is Err && got.error().code == STALLED) {
 		if got is Ok {
-			let count = got.unwrap().min(16);
+			let count = (got as Ok).min(16);
 			received.push_str(str { data: &room[0..count], len: count });
 		}
 		got = client.read(&mut room[0..16], 16);
@@ -625,7 +624,7 @@ fn updates(count: usize, jammed: bool) {
 		print("{count} key updates: the handshake failed: {opened.error()}\n");
 		return;
 	}
-	let client = opened.unwrap();
+	let client = opened as Ok;
 	client.records.reader.source.sent = String::new();
 	client.records.reader.source.jammed = jammed;
 	let room: array(u8, 64) = [0; 64];
@@ -649,11 +648,11 @@ fn record_at(sent: str, at: usize) -> Option((u8, String)) {
 	}
 	let length = (rest.data[3].into_usize() << 8) | rest.data[4].into_usize();
 	let record = rest.try_slice(0, 5 + length);
-	if record.is_none() {
+	if record is None {
 		return Option((u8, String))::None();
 	}
 	let whole = String::new();
-	whole.push_str(record.unwrap());
+	whole.push_str(record as Some);
 	Option((u8, String))::Some((rest.data[0], whole))
 }
 
@@ -706,7 +705,7 @@ fn update_before_data() {
 	let order = String::new();
 	let next = record_at(sent, at);
 	while next is Some {
-		let (kind, whole) = next.unwrap();
+		let (kind, whole) = next as Some;
 		let text = whole.as_str();
 		if text.len < 5 {
 			panic("a record has a header");
@@ -722,7 +721,7 @@ fn update_before_data() {
 		if inner is Err {
 			order.push_str("unreadable ");
 		} else {
-			let record = inner.unwrap();
+			let record = inner as Ok;
 			order.push_str("{record.kind}:{encode(record.body.as_str())} ".as_str());
 			if record.kind == HANDSHAKE {
 				reading = reading.updated();

@@ -57,7 +57,7 @@ impl Tables {
 		self.main.code.set(lengths);
 		self.back.code.set(back_lengths);
 		if !(self.main.code.is_whole() || self.main.code.is_lone())
-			|| *lengths.try_index(END).unwrap() == 0
+			|| *lengths.try_index(END).or_panic() == 0
 		{
 			return false;
 		}
@@ -89,26 +89,26 @@ impl Tables {
 		while self.main.bits < most {
 			self.main.widen();
 			let bits = self.main.bits;
-			*ends.try_index(bits).unwrap() = self.main.put_literals(bits);
-			self.main.put_lengths(&self.lengths, bits, *ends.try_index(bits).unwrap(), &mut runs);
+			*(ends.try_index(bits) as Some) = self.main.put_literals(bits);
+			self.main.put_lengths(&self.lengths, bits, *(ends.try_index(bits) as Some), &mut runs);
 			for a in 1..bits {
-				if ((*self.main.code.first.try_index(a).unwrap()).into_usize())
-					< *ends.try_index(a).unwrap()
+				if ((*self.main.code.first.try_index(a).or_panic()).into_usize())
+					< *(ends.try_index(a) as Some)
 				{
 					self.main.put_pairs(
 						a,
-						*ends.try_index(a).unwrap(),
+						*(ends.try_index(a) as Some),
 						bits - a,
-						*ends.try_index(bits - a).unwrap(),
+						*(ends.try_index(bits - a) as Some),
 					);
 				}
 			}
 			for n in 0..runs.len() {
-				if (runs.try_index(n).unwrap().bits.into_usize()) < bits {
+				if ((runs.try_index(n) as Some).bits.into_usize()) < bits {
 					self.main.put_matches(
 						&self.back.code,
 						&self.distances,
-						*runs.try_index(n).unwrap(),
+						*(runs.try_index(n) as Some),
 						bits,
 					);
 				}
@@ -125,7 +125,7 @@ impl Tables {
 	}
 
 	method& find(word: u64) -> Entry {
-		let entry = *self.main.entries.try_index(self.main.place(word)).unwrap();
+		let entry = *self.main.entries.try_index(self.main.place(word)).or_panic();
 		if !entry.is_elsewhere() {
 			return entry;
 		}

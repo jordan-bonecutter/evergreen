@@ -404,6 +404,46 @@ await check('a check that stops in a file the editor does not show says so at th
   assert.equal(diagnostics[0].relatedInformation[0].location.uri, uri(`${away}/helper.evg`));
 });
 
+await check('two types named Shape: definition, type definition and members follow the binding, never the name', async () => {
+  const shapes = `${here}/shapes`;
+  const mainPath = `${shapes}/main.evg`;
+  const squarePath = `${shapes}/square/shape.evg`;
+  const roundPath = `${shapes}/round/shape.evg`;
+  const mainText = readFileSync(mainPath, 'utf8');
+  const squareText = readFileSync(squarePath, 'utf8');
+  const roundText = readFileSync(roundPath, 'utf8');
+  client.open(squarePath, squareText);
+  const done = client.checked();
+  client.open(mainPath, mainText);
+  assert.equal(await done, 'verified');
+  const lands = async (method, path, text, needle, offset, target, targetText, targetNeedle, targetOffset) => {
+    const found = await request(client, method, path, text, needle, offset);
+    const place = Array.isArray(found) ? found[0] : found;
+    assert.ok(place, `${needle}: nothing`);
+    assert.equal(place.uri, uri(target), `${needle}: ${JSON.stringify(found)}`);
+    assert.deepEqual(place.range.start, at(targetText, targetNeedle, targetOffset), `${needle}: ${JSON.stringify(found)}`);
+  };
+  const definition = 'textDocument/definition';
+  await lands(definition, mainPath, mainText, 'Shape { radius', 1, roundPath, roundText, 'type Shape', 5);
+  await lands(definition, mainPath, mainText, 'held: Shape', 7, roundPath, roundText, 'type Shape', 5);
+  await lands(definition, squarePath, squareText, 'Shape { side', 1, squarePath, squareText, 'type Shape', 5);
+  await lands(definition, mainPath, mainText, 'use round::Shape', 12, roundPath, roundText, 'type Shape', 5);
+  await lands(definition, mainPath, mainText, 'use square::corners', 13, squarePath, squareText, 'fn corners', 3);
+  await lands(definition, mainPath, mainText, 'circle.size', 8, roundPath, roundText, 'size() ->', 0);
+  await lands(definition, mainPath, mainText, 'boxed.size', 7, squarePath, squareText, 'size() ->', 0);
+  await lands('textDocument/typeDefinition', mainPath, mainText, 'boxed.size', 1, squarePath, squareText, 'type Shape', 5);
+  await lands('textDocument/typeDefinition', mainPath, mainText, 'circle.size', 1, roundPath, roundText, 'type Shape', 5);
+  const typed = mainText.replace('\tlet holder =', '\tlet length = boxed.size;\n\tlet holder =');
+  client.change(mainPath, typed);
+  await lands(definition, mainPath, typed, 'boxed.size;', 7, squarePath, squareText, 'size() ->', 0);
+  const listing = mainText.replace('\tlet holder =', '\tboxed.\n\tlet holder =');
+  client.change(mainPath, listing);
+  const p = at(listing, '\tboxed.\n', 7);
+  const members = (await client.at('textDocument/completion', mainPath, p.line, p.character)).items.map((item) => item.label);
+  assert.ok(members.includes('side') && !members.includes('radius'), members.join(' '));
+  client.change(mainPath, mainText);
+});
+
 await check('diagnostics follow unsaved edits', async () => {
   const fixed = mainText.replace('fn wrong(x: usize) -> bool {\n\tx + 1', 'fn wrong(x: usize) -> bool {\n\tx == 1').replace('if i <= v.len {', 'if i < v.len {');
   const waiting = settled(client, main, (d) => d.length === 0);

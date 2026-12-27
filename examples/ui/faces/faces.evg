@@ -1,11 +1,16 @@
+use std::async::pending::Pending;
+use std::font::font::Font;
 use std::ui::app::App;
 use std::ui::colour::Colour;
+use std::ui::environment::Environment;
 use std::ui::event::Event;
 use std::ui::face::Face;
 use std::ui::line::Line;
+use std::ui::native::loaded::Loaded;
 use std::ui::node::Node;
 use std::ui::paint::Paint;
 use std::ui::text_style::TextStyle;
+use std::ui::web::outside::Outside;
 
 const HEADING = Face { family: "Liberation Sans", weight: 700 };
 
@@ -20,8 +25,12 @@ fn in_face(text: str, face: Face) -> Node<bool> {
 	)
 }
 
+impl Outside for Faces {
+	type Work = Pending<bool>;
+}
+
 impl App<bool> for Faces {
-	mut method& update(faced: bool, event: &Event) {
+	mut method& update(faced: bool, event: &Event, environment: &mut Environment) {
 		self.faced = faced;
 		print("faced {faced}\n");
 	}
@@ -35,4 +44,18 @@ impl App<bool> for Faces {
 				.with(in_face("toggle", Face::PLATFORM).on_click(!self.faced)),
 		).background(Paint::Solid(Colour::WHITE))
 	}
+}
+
+fn faced(environment: &mut Environment) {
+	let file = environment.read("font.ttf");
+	if file is None {
+		print("no font for {HEADING.family} {HEADING.weight}\n");
+		return;
+	}
+	let font = Font::parse(file.unwrap());
+	if font is Err {
+		print("font.ttf does not parse: {font.error()}\n");
+		return;
+	}
+	environment.faces.add(Loaded { face: HEADING, font: font.unwrap() });
 }

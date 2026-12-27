@@ -27,33 +27,33 @@ fn culprit(verifier: &mut Verifier, goal: usize, at: usize) -> String {
 	for i in 0..leaves.len {
 		let cause = cause_of(verifier, leaves[i]);
 		if cause is Some {
-			let event = event_of(verifier, cause.unwrap());
-			if event is Some && returned_by(verifier, cause.unwrap().spot, event.unwrap()) {
-				if given is None || event.unwrap() > given_step {
+			let event = event_of(verifier, cause.or_panic());
+			if event is Some && returned_by(verifier, cause.or_panic().spot, event.or_panic()) {
+				if given is None || event.or_panic() > given_step {
 					given = cause;
-					given_step = event.unwrap();
+					given_step = event.or_panic();
 				}
-			} else if event is Some && (chosen is None || event.unwrap() > step) {
+			} else if event is Some && (chosen is None || event.or_panic() > step) {
 				chosen = cause;
-				step = event.unwrap();
+				step = event.or_panic();
 			}
 		}
 	}
 	let touched = touched(verifier, at);
-	if chosen is Some && (touched is None || touched.unwrap().event.unwrap() <= step) {
-		let cause = chosen.unwrap();
+	if chosen is Some && (touched is None || touched.or_panic().event.or_panic() <= step) {
+		let cause = chosen.or_panic();
 		return told(verifier, cause.spot, cause.size, step);
 	}
 	if touched is Some {
-		let cause = touched.unwrap();
-		return told(verifier, cause.spot, cause.size, cause.event.unwrap());
+		let cause = touched.or_panic();
+		return told(verifier, cause.spot, cause.size, cause.event.or_panic());
 	}
 	let example = example(verifier, goal, &leaves, at);
 	if example.len() != 0 {
 		return example;
 	}
 	if given is Some {
-		let cause = given.unwrap();
+		let cause = given.or_panic();
 		return told(verifier, cause.spot, cause.size, given_step);
 	}
 	"; nothing known here implies it"
@@ -61,10 +61,9 @@ fn culprit(verifier: &mut Verifier, goal: usize, at: usize) -> String {
 
 fn returned_by(verifier: &Verifier, spot: Spot, step: usize) -> bool {
 	let inst = verifier.lowering.program.routines
-		.try_index(verifier.current)
-		.unwrap().insts
+		.try_index(verifier.current).or_panic().insts
 		.try_index(step);
-	inst is Some && inst.unwrap().kind == Inst::CALL && spot.region == inst.unwrap().to.slot
+	inst is Some && inst.or_panic().kind == Inst::CALL && spot.region == inst.or_panic().to.slot
 }
 
 fn touched(verifier: &mut Verifier, at: usize) -> Option(Cause) {
@@ -73,15 +72,14 @@ fn touched(verifier: &mut Verifier, at: usize) -> Option(Cause) {
 	let k = verifier.wiped.len;
 	while found is None && k != 0 {
 		k -= 1;
-		let wipe = *verifier.wiped.try_index(k).unwrap();
+		let wipe = *verifier.wiped.try_index(k).or_panic();
 		let found_inst = verifier.lowering.program.routines
-			.try_index(verifier.current)
-			.unwrap().insts
+			.try_index(verifier.current).or_panic().insts
 			.try_index(wipe.step);
 		if found_inst is None {
 			continue;
 		}
-		let inst = *found_inst.unwrap();
+		let inst = *found_inst.or_panic();
 		let kind = inst.kind;
 		let assigned = (kind == Inst::COPY || kind == Inst::LITERAL || kind == Inst::OP)
 			&& inst.at != 0
@@ -112,9 +110,9 @@ fn touched(verifier: &mut Verifier, at: usize) -> Option(Cause) {
 	let c = verifier.causes.len;
 	while c != 0 {
 		c -= 1;
-		let cause = *verifier.causes.try_index(c).unwrap();
+		let cause = *verifier.causes.try_index(c).or_panic();
 		if cause.event is Some
-			&& (found is None || cause.event.unwrap() > found.unwrap().event.unwrap())
+			&& (found is None || cause.event.or_panic() > found.or_panic().event.or_panic())
 		{
 			let path = spot_path(verifier, cause.spot, cause.size, 0);
 			if rooted(text.as_str(), root(path.as_str())) {
@@ -127,10 +125,8 @@ fn touched(verifier: &mut Verifier, at: usize) -> Option(Cause) {
 
 fn declared_here(verifier: &Verifier, slot: usize, at: usize) -> bool {
 	let storage = *verifier.lowering.program.routines
-		.try_index(verifier.current)
-		.unwrap().slots
-		.try_index(slot)
-		.unwrap();
+		.try_index(verifier.current).or_panic().slots
+		.try_index(slot).or_panic();
 	let sources = &verifier.lowering.evaluator.sources;
 	storage.at == 0
 		|| sources.place(storage.at).as_str().starts_with(line_of(sources.place(at).as_str()))
@@ -141,7 +137,7 @@ fn line_of(place: str) -> str {
 	while k != 0 && place[k - 1] != ':' {
 		k -= 1;
 	}
-	if k == 0 { place } else { place.try_slice(0, k).unwrap() }
+	if k == 0 { place } else { place.try_slice(0, k).or_panic() }
 }
 
 fn root(path: str) -> str {
@@ -150,7 +146,7 @@ fn root(path: str) -> str {
 	while end < path.len && path[end] != '.' && path[end] != '[' {
 		end += 1;
 	}
-	path.try_slice(start, end).unwrap()
+	path.try_slice(start, end).or_panic()
 }
 
 fn rooted(text: str, name: str) -> bool {
@@ -158,7 +154,7 @@ fn rooted(text: str, name: str) -> bool {
 		return false;
 	}
 	for i in 0..text.len - name.len + 1 {
-		if text.try_slice(i, i + name.len).unwrap() == name
+		if text.try_slice(i, i + name.len).or_panic() == name
 			&& (i == 0 || !word_byte(text[i - 1]))
 			&& (i + name.len == text.len
 				|| !word_byte(text[i + name.len])
@@ -174,7 +170,7 @@ fn cause_of(verifier: &Verifier, term: usize) -> Option(Cause) {
 	let k = verifier.causes.len;
 	while k != 0 {
 		k -= 1;
-		let cause = *verifier.causes.try_index(k).unwrap();
+		let cause = *verifier.causes.try_index(k).or_panic();
 		if cause.term == term {
 			return Option(Cause)::Some(cause);
 		}
@@ -186,7 +182,7 @@ fn event_of(verifier: &Verifier, cause: Cause) -> Option(usize) {
 	if cause.event is Some {
 		return cause.event;
 	}
-	let origin = verifier.exposed.try_index(cause.spot.region).unwrap().origin;
+	let origin = verifier.exposed.try_index(cause.spot.region).or_panic().origin;
 	let array = if origin.of != 0 {
 		origin.array
 	} else {
@@ -196,7 +192,7 @@ fn event_of(verifier: &Verifier, cause: Cause) -> Option(usize) {
 	let k = cause.wiped;
 	while k != 0 {
 		k -= 1;
-		let wipe = *verifier.wiped.try_index(k).unwrap();
+		let wipe = *verifier.wiped.try_index(k).or_panic();
 		if !writing(verifier, wipe.step, wipe.region) {
 			continue;
 		}
@@ -213,38 +209,36 @@ fn event_of(verifier: &Verifier, cause: Cause) -> Option(usize) {
 
 fn writing(verifier: &Verifier, step: usize, region: usize) -> bool {
 	let inst = verifier.lowering.program.routines
-		.try_index(verifier.current)
-		.unwrap().insts
+		.try_index(verifier.current).or_panic().insts
 		.try_index(step);
 	if inst is None {
 		return false;
 	}
-	let kind = inst.unwrap().kind;
+	let kind = (inst as Some).kind;
 	kind != Inst::ELEMENT
 		&& kind != Inst::OFFSET
 		&& kind != Inst::ADDRESS
 		&& kind != Inst::LOAD
 		&& !(region < verifier.locals
-			&& inst.unwrap().at != 0
-			&& declared_here(verifier, region, inst.unwrap().at))
+			&& (inst as Some).at != 0
+			&& declared_here(verifier, region, (inst as Some).at))
 }
 
 fn told(verifier: &mut Verifier, spot: Spot, size: usize, step: usize) -> String {
 	let found = verifier.lowering.program.routines
-		.try_index(verifier.current)
-		.unwrap().insts
+		.try_index(verifier.current).or_panic().insts
 		.try_index(step);
 	if found is None {
 		return "; nothing known here implies it";
 	}
-	let inst = *found.unwrap();
+	let inst = *(found as Some);
 	let place = verifier.lowering.evaluator.sources.place(located(verifier, step));
 	let named = spot_named(verifier, spot, size);
 	let what = if named.len() == 0 { "what it reads" } else { named.as_str() };
 	if inst.kind == Inst::CALL {
 		let function = verifier.lowering.queue.try_index(inst.number);
 		let callee = if function is Some {
-			verifier.lowering.spoken(*function.unwrap(), inst.at)
+			verifier.lowering.spoken(*(function as Some), inst.at)
 		} else {
 			spoken_at(&verifier.lowering.evaluator.sources, inst.at)
 		};
@@ -277,7 +271,7 @@ fn told(verifier: &mut Verifier, spot: Spot, size: usize, step: usize) -> String
 }
 
 fn written_inside(verifier: &Verifier, step: usize, region: usize) -> usize {
-	let insts = &verifier.lowering.program.routines.try_index(verifier.current).unwrap().insts;
+	let insts = &verifier.lowering.program.routines.try_index(verifier.current).or_panic().insts;
 	if region >= verifier.locals {
 		return 0;
 	}
@@ -291,20 +285,20 @@ fn written_inside(verifier: &Verifier, step: usize, region: usize) -> usize {
 }
 
 fn located_before(verifier: &Verifier, step: usize) -> usize {
-	let insts = &verifier.lowering.program.routines.try_index(verifier.current).unwrap().insts;
+	let insts = &verifier.lowering.program.routines.try_index(verifier.current).or_panic().insts;
 	let k = step;
 	while k != 0 {
 		k -= 1;
 		let inst = insts.try_index(k);
-		if inst is Some && inst.unwrap().at != 0 {
-			return inst.unwrap().at;
+		if inst is Some && inst.or_panic().at != 0 {
+			return inst.or_panic().at;
 		}
 	}
 	located(verifier, step)
 }
 
 fn located(verifier: &Verifier, step: usize) -> usize {
-	let insts = &verifier.lowering.program.routines.try_index(verifier.current).unwrap().insts;
+	let insts = &verifier.lowering.program.routines.try_index(verifier.current).or_panic().insts;
 	for k in step..insts.len {
 		if insts[k].at != 0 {
 			return insts[k].at;
@@ -318,7 +312,7 @@ fn chased(verifier: &mut Verifier, inst: Inst, spot: Spot, size: usize) -> Strin
 	let written = Option(Plot)::None();
 	let writers: usize = 0;
 	for i in 0..inst.count {
-		let argument = *verifier.lowering.program.arguments.try_index(inst.list + i).unwrap();
+		let argument = *verifier.lowering.program.arguments.try_index(inst.list + i).or_panic();
 		if verifier.lowering.kind(argument.ty) != TypeInfo::REF
 			|| !verifier.borrows.written(inst.number, i)
 		{
@@ -345,7 +339,7 @@ fn chased(verifier: &mut Verifier, inst: Inst, spot: Spot, size: usize) -> Strin
 		written = Option(Plot)::Some(Plot { slot: i, low: 0, high: usize::MAX });
 	}
 	if writers == 1 && written is Some {
-		return followed(verifier, inst.number, written.unwrap());
+		return followed(verifier, inst.number, written.or_panic());
 	}
 	""
 }
@@ -360,7 +354,7 @@ fn followed(verifier: &mut Verifier, callee: usize, plot: Plot) -> String {
 		if summary is None || verifier.lowering.queue.try_index(routine) is None {
 			return "";
 		}
-		let sites = summary.unwrap().sites.copy();
+		let sites = summary.or_panic().sites.copy();
 		for i in 0..sites.len {
 			if sites[i].through is None && sites[i].plot.meets(plot) {
 				if owned(verifier, sites[i].at) {
@@ -369,13 +363,13 @@ fn followed(verifier: &mut Verifier, callee: usize, plot: Plot) -> String {
 				if handed is None {
 					return "";
 				}
-				let by = handed.unwrap().through.unwrap().callee;
+				let by = handed.or_panic().through.or_panic().callee;
 				return noted(
 					verifier,
-					handed.unwrap().at,
+					handed.or_panic().at,
 					handed_by,
 					Option(usize)::None(),
-					routine_named(verifier, by, handed.unwrap().at),
+					routine_named(verifier, by, handed.or_panic().at),
 				);
 			}
 		}
@@ -388,11 +382,11 @@ fn followed(verifier: &mut Verifier, callee: usize, plot: Plot) -> String {
 		if next is None {
 			return "";
 		}
-		if owned(verifier, next.unwrap().at) {
+		if owned(verifier, next.or_panic().at) {
 			handed = next;
 			handed_by = routine;
 		}
-		let handoff = next.unwrap().through.unwrap();
+		let handoff = next.or_panic().through.or_panic();
 		caller = Option(usize)::Some(routine);
 		routine = handoff.callee;
 		plot = handoff.plot;
@@ -405,7 +399,7 @@ fn owned(verifier: &Verifier, at: usize) -> bool {
 }
 
 fn routine_named(verifier: &Verifier, routine: usize, at: usize) -> str {
-	verifier.lowering.spoken(*verifier.lowering.queue.try_index(routine).unwrap(), at)
+	verifier.lowering.spoken(*verifier.lowering.queue.try_index(routine).or_panic(), at)
 }
 
 fn noted(
@@ -419,7 +413,7 @@ fn noted(
 	let how = if callee.len != 0 {
 		", in the call to `{callee}`"
 	} else if caller is Some {
-		", reached through `{routine_named(verifier, caller.unwrap(), at)}`"
+		", reached through `{routine_named(verifier, caller.or_panic(), at)}`"
 	} else {
 		""
 	};
@@ -432,7 +426,7 @@ fn spot_named(verifier: &mut Verifier, spot: Spot, size: usize) -> String {
 		return path;
 	}
 	if path.as_str().starts_with("[") {
-		return "an item of `{path.as_str().try_after(1).unwrap()}`";
+		return "an item of `{path.as_str().try_after(1).or_panic()}`";
 	}
 	"`{path}`"
 }
@@ -441,15 +435,15 @@ fn spot_path(verifier: &mut Verifier, spot: Spot, size: usize, depth: usize) -> 
 	if depth > 2 {
 		return "";
 	}
-	let slots = &verifier.lowering.program.routines.try_index(verifier.current).unwrap().slots;
+	let slots = &verifier.lowering.program.routines.try_index(verifier.current).or_panic().slots;
 	if spot.region < verifier.locals {
-		let storage = *slots.try_index(spot.region).unwrap();
+		let storage = *slots.try_index(spot.region).or_panic();
 		if storage.name.len == 0 {
 			return "";
 		}
 		return "{storage.name}{field_path(verifier, storage.ty, spot.offset, size)}";
 	}
-	let origin = verifier.exposed.try_index(spot.region).unwrap().origin;
+	let origin = verifier.exposed.try_index(spot.region).or_panic().origin;
 	if origin.of != 0 {
 		let array = spot_path(verifier, origin.array, origin.size, depth + 1);
 		let index = verifier.prover.figure(origin.index);
@@ -457,17 +451,17 @@ fn spot_path(verifier: &mut Verifier, spot: Spot, size: usize, depth: usize) -> 
 			return "";
 		}
 		let bare = if array.as_str().starts_with("*") {
-			array.as_str().try_after(1).unwrap()
+			array.as_str().try_after(1).or_panic()
 		} else {
 			array.as_str()
 		};
-		return if index is Some { "{bare}[{index.unwrap()}]" } else { "[{bare}" };
+		return if index is Some { "{bare}[{index.or_panic()}]" } else { "[{bare}" };
 	}
 	for i in 0..verifier.pointees.len {
 		let pointee = verifier.pointees[i];
 		if pointee.spot.region == spot.region && pointee.spot.offset <= spot.offset {
 			for slot in 0..verifier.locals.min(slots.len) {
-				let storage = *slots.try_index(slot).unwrap();
+				let storage = *slots.try_index(slot).or_panic();
 				let at = verifier.find(
 					Spot { region: slot, offset: 0 },
 					verifier.lowering.evaluator.types.pointer_size,
@@ -490,17 +484,15 @@ fn spot_path(verifier: &mut Verifier, spot: Spot, size: usize, depth: usize) -> 
 					&& cell.term == pointee.term
 					&& cell.region < verifier.locals
 					&& storage is Some
-					&& storage.unwrap().name.len != 0
+					&& storage.or_panic().name.len != 0
 				{
-					let name = storage.unwrap().name;
+					let name = storage.or_panic().name;
 					let held = *verifier.lowering.evaluator.types.all
-						.try_index(type_at(verifier, storage.unwrap().ty, cell.offset, cell.size))
-						.unwrap();
+						.try_index(type_at(verifier, storage.or_panic().ty, cell.offset, cell.size)).or_panic();
 					let of = pointed_by(verifier, held);
-					let info = *verifier.lowering.evaluator.types.all.try_index(of).unwrap();
+					let info = *verifier.lowering.evaluator.types.all.try_index(of).or_panic();
 					let item = verifier.lowering.evaluator.types.all
-						.try_index(info.of)
-						.unwrap().size;
+						.try_index(info.of).or_panic().size;
 					if info.kind == TypeInfo::ARRAY_HEAD && item != 0 {
 						return if size > item {
 							"{name}"
@@ -508,7 +500,7 @@ fn spot_path(verifier: &mut Verifier, spot: Spot, size: usize, depth: usize) -> 
 							"{name}[{(spot.offset - pointee.spot.offset) / item}]"
 						};
 					}
-					let holder = field_path(verifier, storage.unwrap().ty, cell.offset, cell.size);
+					let holder = field_path(verifier, storage.or_panic().ty, cell.offset, cell.size);
 					return "*{name}{holder}";
 				}
 			}
@@ -521,12 +513,12 @@ fn field_path(verifier: &Verifier, ty: usize, offset: usize, size: usize) -> Str
 	let shown = String::new();
 	let types = &verifier.lowering.evaluator.types;
 	for depth in 0..8 {
-		let info = *types.all.try_index(ty).unwrap();
+		let info = *types.all.try_index(ty).or_panic();
 		if offset == 0 && size >= info.size || patterned(verifier, info) {
 			return shown;
 		}
 		if info.kind == TypeInfo::ARRAY {
-			let item = types.all.try_index(info.of).unwrap().size;
+			let item = types.all.try_index(info.of).or_panic().size;
 			if item == 0 || size > item {
 				return shown;
 			}
@@ -538,7 +530,7 @@ fn field_path(verifier: &Verifier, ty: usize, offset: usize, size: usize) -> Str
 			let next = Option(usize)::None();
 			for i in 0..info.fields.count {
 				let field = types.field(info.fields, i);
-				let end = field.offset + types.all.try_index(field.ty).unwrap().size;
+				let end = field.offset + types.all.try_index(field.ty).or_panic().size;
 				if next is None && !field.ideal && field.offset <= offset && offset + size <= end {
 					next = Option(usize)::Some(i);
 				}
@@ -546,7 +538,7 @@ fn field_path(verifier: &Verifier, ty: usize, offset: usize, size: usize) -> Str
 			if next is None {
 				return shown;
 			}
-			let field = types.field(info.fields, next.unwrap());
+			let field = types.field(info.fields, next.or_panic());
 			shown.push('.');
 			shown.push_str(field.name);
 			offset -= field.offset;
@@ -574,17 +566,15 @@ fn patterned(verifier: &Verifier, info: TypeInfo) -> bool {
 
 fn example(verifier: &mut Verifier, goal: usize, leaves: &Vec(usize), at: usize) -> String {
 	let known = Vec(KnownTerm)::new();
-	let slots = verifier.lowering.program.routines.try_index(verifier.current).unwrap().slots.len;
+	let slots = verifier.lowering.program.routines.try_index(verifier.current).or_panic().slots.len;
 	let viewed = false;
 	for slot in 0..slots.min(verifier.locals) {
 		viewed = viewed || in_view(verifier, slot, at);
 	}
 	for slot in 0..slots.min(verifier.locals) {
 		let storage = *verifier.lowering.program.routines
-			.try_index(verifier.current)
-			.unwrap().slots
-			.try_index(slot)
-			.unwrap();
+			.try_index(verifier.current).or_panic().slots
+			.try_index(slot).or_panic();
 		if (in_view(verifier, slot, at) || !viewed)
 			&& written(verifier, storage.name, storage.at, at)
 		{
@@ -662,14 +652,14 @@ fn written(verifier: &Verifier, name: str, at: usize, site: usize) -> bool {
 fn stated_at(verifier: &Verifier, at: usize) -> String {
 	let file = verifier.lowering.evaluator.sources.file_at(at);
 	let start = at - file.start;
-	while start != 0 && file.text.try_slice(start - 1, start).unwrap()[0] != '\n' {
+	while start != 0 && file.text.try_slice(start - 1, start).or_panic()[0] != '\n' {
 		start -= 1;
 	}
 	let end = at - file.start;
-	while end < file.text.len && file.text.try_slice(end, end + 1).unwrap()[0] != '\n' {
+	while end < file.text.len && file.text.try_slice(end, end + 1).or_panic()[0] != '\n' {
 		end += 1;
 	}
-	one_line(file.text.try_slice(start, end).unwrap())
+	one_line(file.text.try_slice(start, end).or_panic())
 }
 
 fn valued(verifier: &mut Verifier, known: &Vec(KnownTerm), text: str, open: bool) -> String {
@@ -680,11 +670,11 @@ fn valued(verifier: &mut Verifier, known: &Vec(KnownTerm), text: str, open: bool
 		let term = known[i];
 		if count < MOST_NAMED && !term.logical && mentions(text, term.name) {
 			let value = verifier.prover.figure(term.term);
-			if value is Some && value.unwrap() > 0 - SMALL && value.unwrap() < SMALL {
+			if value is Some && value.or_panic() > 0 - SMALL && value.or_panic() < SMALL {
 				if shown.len() != 0 {
 					shown.push_str(" and ");
 				}
-				shown.push_str("`{term.name}` == {value.unwrap()}".as_str());
+				shown.push_str("`{term.name}` == {value.or_panic()}".as_str());
 				count += 1;
 			} else if open {
 				if loose.len() != 0 {
@@ -707,7 +697,7 @@ fn mentions(text: str, name: str) -> bool {
 		return false;
 	}
 	for i in 0..text.len - name.len + 1 {
-		if text.try_slice(i, i + name.len).unwrap() == name
+		if text.try_slice(i, i + name.len).or_panic() == name
 			&& (i == 0 || !word_byte(text[i - 1]))
 			&& (i + name.len == text.len || !word_byte(text[i + name.len]))
 		{
@@ -763,7 +753,7 @@ fn gather_constants(verifier: &Verifier, term: usize, into: &mut Vec(isize), dep
 	if depth > 6 || into.len >= MOST_CANDIDATES / 2 {
 		return;
 	}
-	let info = *verifier.prover.terms.all.try_index(term).unwrap();
+	let info = *verifier.prover.terms.all.try_index(term).or_panic();
 	if info.kind == Term::NUMBER || info.kind == Term::SUM || info.kind == Term::AT_MOST {
 		if info.value > 0 - SMALL && info.value < SMALL && !into.contains(&info.value) {
 			into.push(info.value);
@@ -778,20 +768,20 @@ fn gather_constants(verifier: &Verifier, term: usize, into: &mut Vec(isize), dep
 }
 
 fn held_instead(verifier: &mut Verifier, inst: Inst) -> String {
-	let info = *verifier.lowering.evaluator.types.all.try_index(inst.ty).unwrap();
+	let info = *verifier.lowering.evaluator.types.all.try_index(inst.ty).or_panic();
 	if info.kind != TypeInfo::UNION {
 		return "";
 	}
 	let spot = verifier.instance(inst).spot;
 	let term = verifier.member(spot, inst.ty);
 	for i in 0..info.count {
-		let member = *verifier.lowering.evaluator.types.members.try_index(info.of + i).unwrap();
+		let member = *verifier.lowering.evaluator.types.members.try_index(info.of + i).or_panic();
 		let code = verifier.code(inst.ty, member);
 		if member != inst.number
 			&& !verifier.lowering.alike(member, inst.number)
 			&& !verifier.prover.prove(verifier.prover.not(verifier.prover.equal(term, code)))
 		{
-			return "; nothing known rules out that it holds a `{verifier.as_spelled(member, inst.at)}`";
+			return "; nothing known rules out that it holds a `{verifier.lowering.show(member)}`";
 		}
 	}
 	""
@@ -803,7 +793,7 @@ fn meaning(verifier: &mut Verifier, at: usize, holder: usize) -> String {
 	let ideal = find(text, "ideal ");
 	if find(text, "array_head(") is Some && ideal is Some {
 		let colon = find(text, ":");
-		let count = text.try_after(ideal.unwrap() + 6).unwrap();
+		let count = text.try_after((ideal as Some) + 6).or_panic();
 		let end: usize = 0;
 		let depth: usize = 0;
 		while end < count.len && (depth != 0 || count[end] != ')') {
@@ -815,18 +805,18 @@ fn meaning(verifier: &mut Verifier, at: usize, holder: usize) -> String {
 			end += 1;
 		}
 		if colon is Some {
-			return ", that `{text.try_slice(0, colon.unwrap()).unwrap()}` holds `{count.try_slice(0, end).unwrap()}` items";
+			return ", that `{text.try_slice(0, colon as Some).or_panic()}` holds `{count.try_slice(0, end).or_panic()}` items";
 		}
 	}
 	if holder != 0 && patterned_at(verifier, at) {
-		return ", that the tag of this `{verifier.as_spelled(holder, verifier.site)}` matches its payload";
+		return ", that the tag of this `{verifier.lowering.show(holder)}` matches its payload";
 	}
 	""
 }
 
 fn patterned_at(verifier: &Verifier, at: usize) -> bool {
 	let file = verifier.lowering.evaluator.sources.file_at(at);
-	let before = file.text.try_slice(0, at - file.start).unwrap();
+	let before = file.text.try_slice(0, at - file.start).or_panic();
 	let k = before.len;
 	while k != 0 {
 		k -= 1;
@@ -834,7 +824,7 @@ fn patterned_at(verifier: &Verifier, at: usize) -> bool {
 			return false;
 		}
 		if before[k] == '{' {
-			return k >= 8 && before.try_slice(k - 8, k).unwrap() == "pattern ";
+			return k >= 8 && before.try_slice(k - 8, k).or_panic() == "pattern ";
 		}
 	}
 	false
@@ -845,7 +835,7 @@ fn find(text: str, wanted: str) -> Option(usize) {
 		return Option(usize)::None();
 	}
 	for i in 0..text.len - wanted.len + 1 {
-		if text.try_slice(i, i + wanted.len).unwrap() == wanted {
+		if text.try_slice(i, i + wanted.len).or_panic() == wanted {
 			return Option(usize)::Some(i);
 		}
 	}
@@ -855,14 +845,14 @@ fn find(text: str, wanted: str) -> Option(usize) {
 fn type_at(verifier: &Verifier, ty: usize, offset: usize, size: usize) -> usize {
 	let types = &verifier.lowering.evaluator.types;
 	for depth in 0..8 {
-		let info = *types.all.try_index(ty).unwrap();
+		let info = *types.all.try_index(ty).or_panic();
 		if offset == 0 && size >= info.size || info.kind != TypeInfo::STRUCT {
 			return ty;
 		}
 		let next = Option(usize)::None();
 		for i in 0..info.fields.count {
 			let field = types.field(info.fields, i);
-			let end = field.offset + types.all.try_index(field.ty).unwrap().size;
+			let end = field.offset + types.all.try_index(field.ty).or_panic().size;
 			if next is None && !field.ideal && field.offset <= offset && offset + size <= end {
 				next = Option(usize)::Some(i);
 			}
@@ -870,7 +860,7 @@ fn type_at(verifier: &Verifier, ty: usize, offset: usize, size: usize) -> usize 
 		if next is None {
 			return ty;
 		}
-		let field = types.field(info.fields, next.unwrap());
+		let field = types.field(info.fields, next.or_panic());
 		offset -= field.offset;
 		ty = field.ty;
 	}
@@ -883,8 +873,8 @@ fn pointed_by(verifier: &Verifier, held: TypeInfo) -> usize {
 	}
 	if held.kind == TypeInfo::UNION {
 		for i in 0..held.count {
-			let member = *verifier.lowering.evaluator.types.members.try_index(held.of + i).unwrap();
-			let info = *verifier.lowering.evaluator.types.all.try_index(member).unwrap();
+			let member = *verifier.lowering.evaluator.types.members.try_index(held.of + i).or_panic();
+			let info = *verifier.lowering.evaluator.types.all.try_index(member).or_panic();
 			if info.kind == TypeInfo::REF || info.kind == TypeInfo::OWNED {
 				return info.of;
 			}

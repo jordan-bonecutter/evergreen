@@ -1,0 +1,92 @@
+use std::font::font::Font;
+use std::fs::read_file;
+use std::ui::desktop_font::font_dirs::font_dirs;
+use std::ui::desktop_font::font_dirs::font_files;
+use std::ui::desktop_font::font_dirs::lowered;
+use std::ui::desktop_font::fontconfig::around;
+use std::ui::desktop_font::fontconfig::fontconfig_files;
+use std::ui::desktop_font::fontconfig::sans_preferences;
+
+const KNOWN = "Liberation Sans,DejaVu Sans,Noto Sans,Adwaita Sans";
+const LAST_RESORT = "/usr/share/fonts/liberation/LiberationSans-Regular.ttf /usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf /usr/share/fonts/TTF/DejaVuSans.ttf /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf /usr/share/fonts/noto/NotoSans-Regular.ttf /usr/share/fonts/truetype/noto/NotoSans-Regular.ttf /usr/share/fonts/Adwaita/AdwaitaSans-Regular.ttf";
+const STYLES = "bold,italic,oblique,light,thin,medium,black,condensed,narrow,mono";
+
+/// The desktop's sans-serif font: the first family fontconfig's files prefer for sans-serif, then
+/// Liberation, DejaVu, Noto or Adwaita Sans, found by file name in the XDG font folders; else any
+/// plain sans there; else the usual paths.
+fn desktop_font() -> Option<Font> {
+	let found = chosen(&sans_preferences(&fontconfig_files()), &font_files(&font_dirs()));
+	if found is Some {
+		return Option<Font>::Some(found.or_panic().1);
+	}
+	for path in LAST_RESORT.split(' ') {
+		let font = parsed(path);
+		if font is Some {
+			return font;
+		}
+	}
+	Option<Font>::None()
+}
+
+/// The first of `families`, then of the known sans families, that names one of `files` and
+/// parses, else the shortest-named plain sans among them, with the path it was read from.
+fn chosen(families: &Vec<String>, files: &Vec<String>) -> Option<(String, Font)> {
+	let wanted = Vec<String>::new();
+	for family in families.iter() {
+		wanted.push(lowered(family.as_str()));
+	}
+	for family in KNOWN.split(',') {
+		wanted.push(lowered(family));
+	}
+	for family in wanted.iter() {
+		for path in files.iter() {
+			if names(stem(path.as_str()).as_str(), family.as_str()) {
+				let font = parsed(path.as_str());
+				if font is Some {
+					return Option<(String, Font)>::Some((path.copy(), font.or_panic()));
+				}
+			}
+		}
+	}
+	let sans = Vec<(usize, String)>::new();
+	for path in files.iter() {
+		let name = stem(path.as_str());
+		if plain_sans(name.as_str()) {
+			sans.push((name.len(), path.copy()));
+		}
+	}
+	sans.sort_by(fn(a: &(usize, String), b: &(usize, String)) -> bool { a.0 < b.0 });
+	for entry in sans.iter() {
+		let font = parsed(entry.1.as_str());
+		if font is Some {
+			return Option<(String, Font)>::Some((entry.1.copy(), font.or_panic()));
+		}
+	}
+	Option<(String, Font)>::None()
+}
+
+fn parsed(path: str) -> Option<Font> {
+	read_file(path).and_then(Font::parse)
+}
+
+fn stem(path: str) -> String {
+	let name = path;
+	let parted = around(name, "/");
+	while parted is Some {
+		name = parted.or_panic().1;
+		parted = around(name, "/");
+	}
+	let dotted = around(name, ".");
+	lowered(if dotted is Some { dotted.or_panic().0 } else { name })
+}
+
+fn names(stem: str, family: str) -> bool {
+	stem == family
+		|| stem.starts_with(family)
+			&& (stem.after(family.len) == "regular" || stem.after(family.len) == "vf")
+}
+
+fn plain_sans(stem: str) -> bool {
+	stem.find_str("sans") is Some
+		&& !STYLES.split(',').any(fn(style: str) -> bool { stem.find_str(style) is Some })
+}

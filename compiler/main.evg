@@ -52,13 +52,13 @@ use words::part;
 const ATTEMPTS = 64;
 
 fn main() {
-	if argument(1).is_some() && argument(1).unwrap() == "fmt" {
+	if argument(1) is Some && argument(1).or_panic() == "fmt" {
 		tool::run();
 	}
-	if argument(1).is_some() && argument(1).unwrap() == "mod" {
+	if argument(1) is Some && argument(1).or_panic() == "mod" {
 		start_module();
 	}
-	if argument(1).is_some() && argument(1).unwrap() == "get" {
+	if argument(1) is Some && argument(1).or_panic() == "get" {
 		get_module();
 	}
 	let options = Options::read();
@@ -78,7 +78,7 @@ fn main() {
 		close(ends[1].into_isize());
 		let text = String::new();
 		let more = read_more(ends[0].into_isize(), &mut text);
-		while more.is_some() && more.unwrap() != 0 {
+		while more is Some && more.or_panic() != 0 {
 			more = read_more(ends[0].into_isize(), &mut text);
 		}
 		close(ends[0].into_isize());
@@ -87,7 +87,7 @@ fn main() {
 		let blamed = Option(usize)::None();
 		let said = String::new();
 		split(text.as_str(), &mut blamed, &mut said);
-		if printed.len == 0 || (status != 0 && blamed.is_some() && !printed.contains(&said)) {
+		if printed.len == 0 || (status != 0 && blamed is Some && !printed.contains(&said)) {
 			eprint(said.as_str());
 			printed.push(said.copy());
 		}
@@ -97,8 +97,8 @@ fn main() {
 			}
 			return;
 		}
-		if blamed.is_none()
-			|| skips.contains(&blamed.unwrap())
+		if blamed is None
+			|| skips.contains(&blamed.or_panic())
 			|| skips.len == ATTEMPTS
 			|| printed.last().as_str() != said.as_str()
 		{
@@ -107,7 +107,7 @@ fn main() {
 			}
 			exit(1);
 		}
-		skips.push(blamed.unwrap());
+		skips.push(blamed.or_panic());
 	}
 }
 
@@ -156,24 +156,24 @@ fn compile(options: Options, skips: Vec(usize)) {
 	);
 	let refused = evaluator.roots.refusal();
 	if refused is Some {
-		stop(refused.unwrap());
+		stop(refused.or_panic());
 	}
 	let machine = evaluator.target_module("machine");
 	evaluator.types.pointer_size = pointer_size(&mut evaluator, machine);
-	let registers = evaluator.member(machine, "registers", 0).is_some();
+	let registers = evaluator.member(machine, "registers", 0) is Some;
 	let lowering = Lowering::new(&mut evaluator);
 	lowering.unverified = skips.copy();
 	lowering.reporting = true;
 	if options.library {
 		for index in 0..options.inputs.len {
-			lowering.evaluator.load(*options.inputs.try_index(index).unwrap(), 0);
+			lowering.evaluator.load(*(options.inputs.try_index(index) as Some), 0);
 		}
 	} else {
 		lowering.start(entry(&mut lowering, options.input));
 	}
 	let check = Check::new(&mut lowering);
 	check.all();
-	if variable("EVG_TRACE").is_some() {
+	if variable("EVG_TRACE") is Some {
 		trace(&mut lowering, &mut check.borrows);
 	}
 	let proofs = Proofs::open(options.compiler);
@@ -208,8 +208,8 @@ fn compile(options: Options, skips: Vec(usize)) {
 		sound(&evaluator, &lowering.program);
 	}
 	let bytes = emit(&mut evaluator, &lowering.program, machine, options.check);
-	if carried.is_some() {
-		attach(&mut bytes, carried.unwrap());
+	if carried is Some {
+		attach(&mut bytes, carried as Some);
 	}
 	if options.stamp {
 		stamp(&mut bytes, options.stamp_id);
@@ -223,12 +223,12 @@ fn compile(options: Options, skips: Vec(usize)) {
 fn sound(evaluator: &Evaluator, program: &Program) {
 	let returns = returners(&program.routines);
 	for index in 0..program.routines.len {
-		let routine = program.routines.try_index(index).unwrap();
+		let routine = program.routines.try_index(index) as Some;
 		let found = unwritten(evaluator, program, routine, &returns);
-		if found.is_some() {
+		if found is Some {
 			evaluator.fail(
-				routine.slots.try_index(found.unwrap()).unwrap().at,
-				"compiler error: routine {index} reads slot {found.unwrap()} before anything writes it",
+				routine.slots.try_index(found as Some).or_panic().at,
+				"compiler error: routine {index} reads slot {found as Some} before anything writes it",
 			);
 		}
 	}
@@ -241,14 +241,14 @@ fn entry(lowering: &mut Lowering, input: str) -> usize {
 	}
 	lowering.evaluator.preload(program);
 	let main = lowering.evaluator.function_named(program, "main", 0);
-	if main.is_none() {
+	if main is None {
 		stop("the program has no `fn main`");
 	}
-	entered(lowering, main.unwrap())
+	entered(lowering, main as Some)
 }
 
 fn emit(evaluator: &mut Evaluator, program: &Program, machine: usize, checking: bool) -> Vec(u8) {
-	if evaluator.member(machine, "registers", 0).is_some() {
+	if evaluator.member(machine, "registers", 0) is Some {
 		backend::emit_registers(evaluator, program, checking)
 	} else {
 		stack_backend::emit_stack(evaluator, program)

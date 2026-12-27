@@ -39,14 +39,14 @@ fn element_at<M: Clone>(
 	}
 	let inside = bottom.inside();
 	if inside is Some {
-		return element_at<M>(inside.unwrap(), index + 1, wanted, boxes);
+		return element_at<M>(inside as Some, index + 1, wanted, boxes);
 	}
 	let children = bottom.children();
 	if children is None {
 		return Option::None();
 	}
 	let at = index + 1;
-	for child in children.unwrap().iter() {
+	for child in (children as Some).iter() {
 		let end = end_of(boxes, at);
 		if wanted < end {
 			return element_at<M>(child, at, wanted, boxes);
@@ -61,7 +61,7 @@ fn text_at<M: Clone>(page: &Node<M>, layout: &Layout, wanted: usize) -> Option<&
 	if found is None {
 		return Option::None();
 	}
-	match &bottom<M>(found.unwrap()).body {
+	match &bottom<M>(found as Some).body {
 		Text(words) => Option::Some(&words.text),
 		_ => Option::None(),
 	}
@@ -72,7 +72,7 @@ fn colour_at<M: Clone>(page: &Node<M>, layout: &Layout, wanted: usize) -> Option
 	if found is None {
 		return Option::None();
 	}
-	match &bottom<M>(found.unwrap()).body {
+	match &bottom<M>(found as Some).body {
 		Selectable(wrapped) => Option::Some(wrapped.by),
 		_ => Option::None(),
 	}
@@ -89,8 +89,8 @@ fn selectable_under<M: Clone>(
 	if slot is None {
 		return Option::None();
 	}
-	let inside = slot.unwrap().rect.contains(x, y);
-	if !inside && slot.unwrap().clip {
+	let inside = (slot as Some).rect.contains(x, y);
+	if !inside && (slot as Some).clip {
 		return Option::None();
 	}
 	let bottom = bottom<M>(top);
@@ -102,12 +102,12 @@ fn selectable_under<M: Clone>(
 	let deeper = Option<usize>::None();
 	let wrapped = bottom.inside();
 	if wrapped is Some {
-		deeper = selectable_under<M>(wrapped.unwrap(), index + 1, boxes, x, y);
+		deeper = selectable_under<M>(wrapped as Some, index + 1, boxes, x, y);
 	}
 	let children = bottom.children();
 	if children is Some {
 		let at = index + 1;
-		for child in children.unwrap().iter() {
+		for child in (children as Some).iter() {
 			let found = selectable_under<M>(child, at, boxes, x, y);
 			if found is Some {
 				deeper = found;
@@ -160,8 +160,8 @@ fn line_near(layout: &Layout, area: usize, x: f32, y: f32) -> Option<usize> {
 	let best = Option<(usize, f32, f32)>::None();
 	for index in area + 1..end_of(&layout.boxes, area) {
 		let found = layout.boxes.try_index(index);
-		if found is Some && found.unwrap().count > 0 {
-			let line = found.unwrap().content;
+		if found is Some && (found as Some).count > 0 {
+			let line = (found as Some).content;
 			let down = gap_to(y, line.y, line.bottom());
 			let across = gap_to(x, line.x, line.right());
 			let better = match best {
@@ -181,11 +181,11 @@ fn caret_at(layout: &Layout, area: usize, x: f32, y: f32) -> Option<Caret> {
 	if line is None {
 		return Option::None();
 	}
-	let placed = layout.boxes.try_index(line.unwrap());
+	let placed = layout.boxes.try_index(line as Some);
 	if placed is None {
 		return Option::None();
 	}
-	Option::Some(Caret { text: line.unwrap(), at: boundary(placed.unwrap(), &layout.glyphs, x) })
+	Option::Some(Caret { text: line as Some, at: boundary(placed as Some, &layout.glyphs, x) })
 }
 
 fn kind(scalar: u32) -> u8 {
@@ -246,13 +246,13 @@ fn selected<M: Clone>(page: &Node<M>, layout: &Layout, selection: &Selection) ->
 		let placed = layout.boxes.try_index(index);
 		let text = text_at<M>(page, layout, index);
 		if placed is Some && text is Some {
-			let span = selection.span(index, placed.unwrap().count);
+			let span = selection.span(index, (placed as Some).count);
 			if span is Some {
 				if pieces > 0 {
 					copied.push('\n');
 				}
-				let (from, to) = span.unwrap();
-				copied.push_str(piece(text.unwrap().as_str(), from, to));
+				let (from, to) = span as Some;
+				copied.push_str(piece((text as Some).as_str(), from, to));
 				pieces += 1;
 			}
 		}
@@ -273,7 +273,7 @@ fn lit(
 	if span is None {
 		return Option<Rect>::None();
 	}
-	let (from, to) = span.unwrap();
+	let (from, to) = span as Some;
 	let left = glyph_edge(placed, glyphs, from);
 	let line = placed.content;
 	Option<Rect>::Some(Rect {
@@ -292,7 +292,7 @@ fn reached(selection: &Option<Selection>, reach: Option<(usize, usize)>) -> Opti
 	if reach is None {
 		return Option<(usize, usize)>::Some((first, last));
 	}
-	let (from, to) = reach.unwrap();
+	let (from, to) = reach as Some;
 	Option<(usize, usize)>::Some((from.min(first), to.max(last)))
 }
 
@@ -300,8 +300,8 @@ fn covered(area: Option<Rect>, lit: Option<Rect>, scale: f32) -> Option<Rect> {
 	if lit is None {
 		return area;
 	}
-	let drawn = lit.unwrap().snapped(scale).outset(1.0);
-	Option<Rect>::Some(if area is None { drawn } else { area.unwrap().join(&drawn) })
+	let drawn = (lit as Some).snapped(scale).outset(1.0);
+	Option<Rect>::Some(if area is None { drawn } else { (area as Some).join(&drawn) })
 }
 
 fn recoloured(was: &Option<Selection>, now: &Option<Selection>) -> bool {
@@ -318,16 +318,16 @@ fn damage(
 	if reach is None {
 		return Option<Rect>::None();
 	}
-	let (from, to) = reach.unwrap();
+	let (from, to) = reach as Some;
 	let every = recoloured(was, now);
 	let area = Option<Rect>::None();
 	for index in from..to + 1 {
 		let placed = layout.boxes.try_index(index);
-		if placed is Some && placed.unwrap().count > 0 {
-			let before = lit(index, placed.unwrap(), &layout.glyphs, was);
-			let after = lit(index, placed.unwrap(), &layout.glyphs, now);
+		if placed is Some && (placed as Some).count > 0 {
+			let before = lit(index, placed as Some, &layout.glyphs, was);
+			let after = lit(index, placed as Some, &layout.glyphs, now);
 			let same = before is None && after is None
-				|| before is Some && after is Some && before.unwrap() == after.unwrap();
+				|| before is Some && after is Some && (before as Some) == after as Some;
 			if every || !same {
 				area = covered(covered(area, before, scale), after, scale);
 			}

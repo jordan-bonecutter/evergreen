@@ -2,6 +2,7 @@ use bundle::Bundle;
 use bundle::unfolded;
 use path::join;
 use path::parent;
+use path::real;
 use path::target;
 use platform::system::exit;
 use platform::system::variable;
@@ -53,12 +54,12 @@ impl Options {
 		};
 		let index: usize = 1;
 		let first = argument(1);
-		if first.is_some() && first.unwrap() == "build" {
+		if first is Some && first.or_panic() == "build" {
 			index = 2;
-		} else if first.is_some() && is_unknown(first.unwrap()) {
-			stop("unknown command `{first.unwrap()}`\n{USAGE}");
+		} else if first is Some && is_unknown(first.or_panic()) {
+			stop("unknown command `{first.or_panic()}`\n{USAGE}");
 		}
-		while argument(index).is_some() {
+		while argument(index) is Some {
 			index += options.read_at(index);
 		}
 		if options.input.len == 0 {
@@ -72,7 +73,7 @@ impl Options {
 	}
 
 	mut method& read_at(index: usize) -> usize {
-		let word = argument(index).unwrap();
+		let word = argument(index).or_panic();
 		if word == "--folds" {
 			self.folds = true;
 			return 1;
@@ -88,8 +89,8 @@ impl Options {
 		if word == "--stamp" {
 			self.stamp = true;
 			let given = argument(index + 1);
-			if given.is_some() && is_commit(given.unwrap()) {
-				self.stamp_id = given.unwrap();
+			if given is Some && is_commit(given as Some) {
+				self.stamp_id = given as Some;
 				return 2;
 			}
 			return 1;
@@ -121,33 +122,33 @@ impl Options {
 			return;
 		}
 		let found = found_home();
-		if found.is_some() {
-			self.homes.push(found.unwrap());
+		if found is Some {
+			self.homes.push(found.or_panic());
 			return;
 		}
 		let binary = read_file(self.compiler);
-		let carried = if binary.is_some() {
-			Bundle::carried(binary.unwrap())
+		let carried = if binary is Some {
+			Bundle::carried(binary.or_panic())
 		} else {
 			Option(Bundle)::None()
 		};
-		if carried.is_none() {
+		if carried is None {
 			stop(
 				"no Evergreen library found: this compiler carries none, so pass --root DIR or set EVG_ROOT to an Evergreen checkout"
 			);
 		}
 		self.homes.push(BUNDLED);
-		self.bundle = carried.unwrap();
+		self.bundle = carried.or_panic();
 	}
 
 	method& carried() -> Option(str) {
-		if self.packed.is_none() {
+		if self.packed is None {
 			return Option(str)::None();
 		}
-		let path = self.packed.unwrap();
+		let path = self.packed.or_panic();
 		let file = read_file(path);
-		let text = if file.is_some() { file.unwrap().leak().as_str() } else { "" };
-		if Bundle::unpacked(text).is_none() {
+		let text = if file is Some { file.or_panic().leak().as_str() } else { "" };
+		if Bundle::unpacked(text) is None {
 			stop("{path} is not a library bundle made by compiler/bundler.evg");
 		}
 		Option(str)::Some(text)
@@ -157,7 +158,7 @@ impl Options {
 fn is_unknown(word: str) -> bool {
 	!word.starts_with("-")
 		&& !word.ends_with(".evg")
-		&& word.find('/').is_none()
+		&& word.find('/') is None
 		&& !is_file(word)
 		&& !is_directory(word)
 }
@@ -190,7 +191,7 @@ fn holds_library(directory: str) -> bool {
 }
 
 fn own_path() -> str {
-	target("/proc/self/exe\0").or(argument(0).unwrap())
+	target("/proc/self/exe\0").or(argument(0).or_panic())
 }
 
 fn checkout(compiler: str) -> Option(str) {
@@ -212,11 +213,11 @@ fn trimmed(directory: str) -> str {
 
 fn value_after(index: usize) -> str {
 	let value = argument(index + 1);
-	if value.is_none() {
-		let word = argument(index).unwrap();
+	if value is None {
+		let word = argument(index).or_panic();
 		stop("`{word}` needs a value");
 	}
-	value.unwrap()
+	value as Some
 }
 
 fn stop(message: String) -> never {
@@ -236,19 +237,25 @@ fn default_homes() -> Vec(str) {
 		}
 	}
 	let found = found_home();
-	homes.push(if found.is_some() { found.unwrap() } else { unfolded(own_path()).or(".") });
+	homes.push(if found is Some { found.or_panic() } else { unfolded(own_path()).or(".") });
 	homes
 }
 
 fn found_home() -> Option(str) {
-	let named = checkout(argument(0).unwrap());
-	if named.is_some() {
-		return named;
+	let named = checkout(argument(0).or_panic());
+	if named is Some {
+		return Option(str)::Some(home_spelling(named as Some));
 	}
 	if holds_library(".") {
 		return Option(str)::Some(".");
 	}
-	checkout(own_path())
+	let own = checkout(own_path());
+	if own is Some { Option(str)::Some(home_spelling(own as Some)) } else { own }
+}
+
+fn home_spelling(home: str) -> str {
+	let found = real(home);
+	if found == real(".") { "." } else { found }
 }
 
 fn is_commit(word: str) -> bool {
@@ -256,7 +263,7 @@ fn is_commit(word: str) -> bool {
 		return false;
 	}
 	for i in 0..word.len {
-		if hex_value(word[i]).is_none() {
+		if hex_value(word[i]) is None {
 			return false;
 		}
 	}

@@ -55,7 +55,7 @@ impl Selects {
 				self.merge(routine, arguments, bytes, &insts, at, count);
 				at += 2 * count + 2;
 			} else {
-				self.output.push(*insts.try_index(at).unwrap());
+				self.output.push(*insts.try_index(at).or_panic());
 			}
 			at += 1;
 		}
@@ -77,8 +77,8 @@ impl Selects {
 		self.theirs.clear();
 		self.written.clear();
 		for i in 1..count + 1 {
-			let ours = *insts.try_index(at + i).unwrap();
-			let theirs = *insts.try_index(other + i).unwrap();
+			let ours = *insts.try_index(at + i).or_panic();
+			let theirs = *insts.try_index(other + i).or_panic();
 			if !matching(ours, theirs)
 				|| (ours.kind == Inst::LITERAL
 					&& !same_bytes(bytes, ours.list, theirs.list, ours.count))
@@ -91,8 +91,8 @@ impl Selects {
 			self.written.push(ours.to.slot);
 			self.written.push(theirs.to.slot);
 			if ours.to.slot != theirs.to.slot {
-				let mine = self.homes.slots.try_index(ours.to.slot).unwrap();
-				let yours = self.homes.slots.try_index(theirs.to.slot).unwrap();
+				let mine = self.homes.slots.try_index(ours.to.slot).or_panic();
+				let yours = self.homes.slots.try_index(theirs.to.slot).or_panic();
 				if mine.first <= at
 					|| mine.last >= other
 					|| yours.first <= other
@@ -105,20 +105,20 @@ impl Selects {
 			}
 		}
 		for i in 1..count + 1 {
-			let ours = *insts.try_index(at + i).unwrap();
-			let theirs = *insts.try_index(other + i).unwrap();
+			let ours = *insts.try_index(at + i).or_panic();
+			let theirs = *insts.try_index(other + i).or_panic();
 			for k in 0..operand_count(ours) {
 				let one = operand(ours, arguments, k);
 				let two = operand(theirs, arguments, k);
-				if one.is_some()
-					&& !self.same(one.unwrap(), two.unwrap())
+				if one is Some
+					&& !self.same(one as Some, two.or_panic())
 					&& !self.free(
 						evaluator,
 						routine,
 						arguments,
 						bytes,
-						one.unwrap(),
-						two.unwrap(),
+						one as Some,
+						two as Some,
 						at,
 					)
 				{
@@ -135,7 +135,7 @@ impl Selects {
 		}
 		for i in 0..self.theirs.len {
 			if self.theirs[i] == theirs.slot {
-				return *self.ours.try_index(i).unwrap() == ours.slot;
+				return *self.ours.try_index(i).or_panic() == ours.slot;
 			}
 		}
 		ours.slot == theirs.slot
@@ -150,8 +150,8 @@ impl Selects {
 		theirs: Place,
 		at: usize,
 	) -> bool {
-		let one = *routine.slots.try_index(ours.slot).unwrap();
-		let two = *routine.slots.try_index(theirs.slot).unwrap();
+		let one = *routine.slots.try_index(ours.slot).or_panic();
+		let two = *routine.slots.try_index(theirs.slot).or_panic();
 		for i in 0..self.written.len {
 			if self.written[i] == ours.slot || self.written[i] == theirs.slot {
 				return false;
@@ -161,12 +161,12 @@ impl Selects {
 			&& theirs.offset == 0
 			&& one.size == two.size
 			&& whole(one.size)
-			&& self.homes.slots.try_index(ours.slot).unwrap().width != 0
-			&& self.homes.slots.try_index(theirs.slot).unwrap().width != 0
-			&& self.homes.slots.try_index(ours.slot).unwrap().first < at
-			&& self.homes.slots.try_index(theirs.slot).unwrap().first < at
-			&& !evaluator.types.all.try_index(one.ty).unwrap().float
-			&& !evaluator.types.all.try_index(two.ty).unwrap().float
+			&& self.homes.slots.try_index(ours.slot).or_panic().width != 0
+			&& self.homes.slots.try_index(theirs.slot).or_panic().width != 0
+			&& (self.homes.slots.try_index(ours.slot) as Some).first < at
+			&& (self.homes.slots.try_index(theirs.slot) as Some).first < at
+			&& !evaluator.types.all.try_index(one.ty).or_panic().float
+			&& !evaluator.types.all.try_index(two.ty).or_panic().float
 	}
 
 	mut method& merge(
@@ -177,23 +177,23 @@ impl Selects {
 		at: usize,
 		count: usize,
 	) {
-		let test = insts.try_index(at).unwrap().from;
+		let test = insts.try_index(at).or_panic().from;
 		self.chosen.clear();
 		for i in 1..count + 1 {
-			let ours = *insts.try_index(at + i).unwrap();
-			let theirs = *insts.try_index(at + 1 + count + i).unwrap();
+			let ours = *insts.try_index(at + i).or_panic();
+			let theirs = *insts.try_index(at + 1 + count + i).or_panic();
 			for k in 0..operand_count(ours) {
 				let one = operand(ours, arguments, k);
 				let two = operand(theirs, arguments, k);
-				if one.is_none() || self.same(one.unwrap(), two.unwrap()) {
+				if one is None || self.same(one as Some, two.or_panic()) {
 					continue;
 				}
 				let picked = Place {
-					slot: self.pick(routine, arguments, bytes, one.unwrap(), two.unwrap(), test),
+					slot: self.pick(routine, arguments, bytes, one as Some, two as Some, test),
 					offset: 0,
 				};
 				if ours.kind == Inst::OP || ours.kind == Inst::CALL {
-					arguments.try_index(ours.list + k).unwrap().place = picked;
+					arguments.try_index(ours.list + k).or_panic().place = picked;
 				} else if k == 0 {
 					ours.from = picked;
 				} else {
@@ -203,7 +203,7 @@ impl Selects {
 			self.body.push(ours);
 		}
 		for i in 0..self.body.len {
-			self.output.push(*self.body.try_index(i).unwrap());
+			self.output.push(*(self.body.try_index(i) as Some));
 		}
 		self.body.clear();
 	}
@@ -219,13 +219,13 @@ impl Selects {
 		let i: usize = 0;
 		while i < self.chosen.len {
 			if self.chosen[i] == ours.slot
-				&& *self.chosen.try_index(i + 1).unwrap() == theirs.slot
+				&& *self.chosen.try_index(i + 1).or_panic() == theirs.slot
 			{
-				return *self.chosen.try_index(i + 2).unwrap();
+				return *self.chosen.try_index(i + 2).or_panic();
 			}
 			i += 3;
 		}
-		let storage = *routine.slots.try_index(ours.slot).unwrap();
+		let storage = *routine.slots.try_index(ours.slot).or_panic();
 		routine.slots.push(Storage {
 			size: storage.size,
 			vague: storage.vague,
@@ -246,23 +246,23 @@ impl Selects {
 }
 
 fn arms(insts: &Vec(Inst), at: usize) -> usize {
-	if insts.try_index(at).unwrap().kind != Inst::IF {
+	if insts.try_index(at).or_panic().kind != Inst::IF {
 		return 0;
 	}
 	let count: usize = 0;
 	let works = false;
 	while at + 1 + count < insts.len
-		&& insts.try_index(at + 1 + count).unwrap().kind <= Inst::CALL
+		&& insts.try_index(at + 1 + count).or_panic().kind <= Inst::CALL
 		&& count <= LONGEST_RUN
 	{
-		works = works || insts.try_index(at + 1 + count).unwrap().kind > Inst::COPY;
+		works = works || insts.try_index(at + 1 + count).or_panic().kind > Inst::COPY;
 		count += 1;
 	}
 	let other = at + 1 + count;
 	let end = other + 1 + count;
 	if !works
 		|| end >= insts.len
-		|| insts.try_index(other).unwrap().kind != Inst::ELSE
+		|| insts.try_index(other).or_panic().kind != Inst::ELSE
 		|| insts.index(end).kind != Inst::END
 	{
 		return 0;
@@ -287,7 +287,7 @@ fn operand_count(inst: Inst) -> usize {
 fn operand(inst: Inst, arguments: &Vec(Sized), k: usize) -> Option(Place) {
 	let kind = inst.kind;
 	if kind == Inst::OP || kind == Inst::CALL {
-		return Option(Place)::Some(arguments.try_index(inst.list + k).unwrap().place);
+		return Option(Place)::Some(arguments.try_index(inst.list + k).or_panic().place);
 	}
 	if k == 0
 		&& (kind == Inst::COPY

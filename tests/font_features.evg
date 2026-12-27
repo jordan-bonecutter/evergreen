@@ -287,8 +287,8 @@ fn benign() -> String {
 
 fn variant(label: str, table: String, names: str) {
 	let parsed = Font::parse(true_type(table.as_str()));
-	if parsed is Some {
-		show(&parsed.unwrap(), label, names);
+	if parsed is Ok {
+		show(&parsed.or_panic(), label, names);
 	}
 }
 
@@ -360,11 +360,11 @@ fn instance() -> Vec<Axis> {
 
 fn exercised(file: String, outline: &mut Outline) -> usize {
 	let parsed = Font::parse(file);
-	if parsed is None {
+	if parsed is Err {
 		return 0;
 	}
 	let font = parsed
-		.unwrap()
+		.or_panic()
 		.featured(&tags("ss01 ss02 ss03 ss04 ss05 ss06 ss07 ss08 ss09 ss10"))
 		.varied(&instance());
 	let seen: usize = 1;
@@ -379,9 +379,9 @@ fn exercised(file: String, outline: &mut Outline) -> usize {
 
 fn widely(count: usize, ranges: usize) {
 	let many = Font::parse(compact("00005000 ffff", wide(count, ranges).as_str()));
-	if many is Some {
+	if many is Ok {
 		print(
-			"{count} lookups, {ranges} ranges over 65535 glyphs: {letters(&many.unwrap().featured(&tags("wide")))}\n"
+			"{count} lookups, {ranges} ranges over 65535 glyphs: {letters(&many.or_panic().featured(&tags("wide")))}\n"
 		);
 	}
 }
@@ -392,11 +392,11 @@ fn main() {
 	let parsed = Font::parse(file.copy());
 	let alone = Font::parse(true_type(gsub("", benign()).as_str()));
 	let outlined = Font::parse(compact("00005000 0005", table.as_str()));
-	if parsed is None || alone is None || outlined is None {
+	if parsed is Err || alone is Err || outlined is Err {
 		print("not parsed\n");
 		return;
 	}
-	let font = parsed.unwrap();
+	let font = parsed.or_panic();
 	show(&font, "plain", "");
 	show(&font, "delta", "ss01");
 	show(&font, "array", "ss02");
@@ -425,12 +425,12 @@ fn main() {
 	for at in 16..18 {
 		let place = outside.bytes.try_index(at);
 		if place is Some {
-			*place.unwrap() = 0xff;
+			*place.or_panic() = 0xff;
 		}
 	}
 	variant("DFLT past the table", outside, "ss08");
 	print("then none: {letters(&font.featured(&tags("ss01")).featured(&tags("")))}\n");
-	let latin = alone.unwrap();
+	let latin = alone.or_panic();
 	show(&latin, "no DFLT", "ss08");
 	show(&latin, "no DFLT", "ss01");
 	print("again: {letters(&font.featured(&tags("ss01")).featured(&tags("ss03")))}\n");
@@ -441,7 +441,7 @@ fn main() {
 		let line = drawn(&first, character);
 		print("varied {character - 64}: {line} {line == drawn(&second, character)}\n");
 	}
-	let compacted = outlined.unwrap();
+	let compacted = outlined.or_panic();
 	show(&compacted, "compact", "ss01 ss03");
 	print("compact A: {drawn(&compacted, 'A' as u32)}\n");
 	print("compact A featured: {drawn(&compacted.featured(&tags("ss01")), 'A' as u32)}\n");
@@ -479,7 +479,7 @@ fn main() {
 			let byte = (state >> 13).into_u8_trunc();
 			let place = damaged.bytes.try_index(at);
 			if place is Some {
-				*place.unwrap() = byte;
+				*place.or_panic() = byte;
 			}
 		}
 		let found = exercised(true_type(damaged.as_str()), &mut outline);

@@ -1,0 +1,129 @@
+use platform::system::close;
+use platform::system::ignore_signal;
+use std::epoll::epoll::Epoll;
+use std::ui::wayland::pouring::Pouring;
+use std::wayland::connection::Connection;
+use std::wayland::data_device::DataDevice;
+use std::wayland::data_device_manager::DataDeviceManager;
+use std::wayland::data_source::DataSource;
+use std::wayland::display::Display;
+use std::wayland::message::Message;
+use std::wayland::seat::Seat;
+
+const MOST_POURING = 8;
+const BROKEN_PIPE = 13;
+const PLAIN_TEXT = "text/plain;charset=utf-8";
+const TEXT = "text/plain";
+
+type Clipboard = struct {
+	data_devices: DataDeviceManager;
+	data_device: DataDevice;
+	copied: Option<(DataSource, String)>;
+	retired: Vec<u32>;
+	pourings: Vec<Pouring>;
+};
+
+impl Clipboard {
+	fn new(data_devices: DataDeviceManager, seat: &Seat, wire: &mut Connection) -> Self {
+		let data_device = data_devices.get_data_device(seat, wire);
+		ignore_signal(BROKEN_PIPE);
+		Self {
+			data_devices: data_devices,
+			data_device: data_device,
+			copied: Option::None(),
+			retired: Vec::new(),
+			pourings: Vec::new(),
+		}
+	}
+
+	method& sends(object: u32) -> bool {
+		self.copied is Some && object == self.copied.get().0.id || self.retired.contains(&object)
+	}
+
+	mut method& copy(text: String, serial: u32, wire: &mut Connection) {
+		self.uncopy(wire);
+		let source = self.data_devices.create_data_source(wire);
+		source.offer(PLAIN_TEXT, wire);
+		source.offer(TEXT, wire);
+		self.data_device.set_selection(&source, serial, wire);
+		self.copied = Option::Some((source, text));
+	}
+
+	mut method& uncopy(wire: &mut Connection) {
+		if self.copied is None {
+			return;
+		}
+		let source = self.copied.take().0;
+		source.destroy(wire);
+		self.retired.push(source.id);
+	}
+
+	mut method& deleted(message: &Message) {
+		let event = Display::event(message);
+		if event is None || !(event.get() is Deleted) {
+			return;
+		}
+		let id = event.or_panic() as Deleted;
+		let at = self.retired.iter().position(fn(retired: &u32) -> bool { *retired == id });
+		if at is Some {
+			self.retired.remove(at.or_panic());
+		}
+	}
+
+	method& offered(message: &Message, wire: &mut Connection) -> bool {
+		let event = DataDevice::event(message);
+		if event is None {
+			return false;
+		}
+		match event.or_panic() {
+			Offered(offer) => offer.destroy(wire),
+			Ignored => {}
+		}
+		true
+	}
+
+	mut method& sourced(message: &Message, wire: &mut Connection, epoll: &mut Epoll) -> bool {
+		let event = DataSource::event(message);
+		if event is None {
+			return false;
+		}
+		let current = self.copied is Some && message.object == self.copied.get().0.id;
+		match event.or_panic() {
+			Send(mime) => {
+				let descriptor = wire.take_descriptor();
+				if descriptor is None {
+					return true;
+				}
+				let wanted = mime.as_str() == PLAIN_TEXT || mime.as_str() == TEXT;
+				if current && wanted && self.pourings.len < MOST_POURING {
+					let pouring = Pouring::of(
+						descriptor.or_panic().into_isize(),
+						self.copied.get().1.copy(),
+					);
+					epoll.watch(pouring.descriptor, 0);
+					self.pourings.push(pouring);
+				} else {
+					close(descriptor.or_panic().into_isize());
+				}
+			}
+			Cancelled => {
+				if current {
+					self.uncopy(wire);
+				}
+			}
+			Ignored => {}
+		}
+		true
+	}
+
+	mut method& pour() {
+		let at: usize = 0;
+		while at < self.pourings.len {
+			if self.pourings[at].finished() {
+				self.pourings.remove(at);
+			} else {
+				at += 1;
+			}
+		}
+	}
+}

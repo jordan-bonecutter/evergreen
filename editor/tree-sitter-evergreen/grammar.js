@@ -318,7 +318,7 @@ module.exports = grammar({
             field('value', choice($._expression, $.pattern_type, $.derived_type)),
             seq(
               field('value', choice(alias($._plain_struct_type, $.struct_type), $.generic_expression)),
-              repeat1(seq('where', field('same', $._bare_expression))),
+              repeat1(seq('where', field('same', choice($._bare_expression, $.where_bound)))),
             ),
           ),
         ),
@@ -433,7 +433,16 @@ module.exports = grammar({
       field('type', $._expression),
     ),
 
-    requires_clause: ($) => seq('where', field('condition', $._bare_expression)),
+    requires_clause: ($) => seq('where', field('condition', choice($._bare_expression, $.where_bound))),
+
+    // `where Self::Item: Copy`: a bound on a type named through a parameter, as
+    // `<T: Copy>` bounds the parameter itself.
+    where_bound: ($) => seq(
+      field('type', $._bare_expression),
+      ':',
+      field('bound', $._type_postfix),
+      repeat(seq('+', field('bound', $._type_postfix))),
+    ),
 
     ensures_clause: ($) => seq('ensures', field('condition', $._bare_expression)),
 
@@ -862,7 +871,17 @@ module.exports = grammar({
       field('fields', $.field_declaration_list),
       optional(seq('where', field('facts', $.fact_list))),
       optional(seq('impl', field('members', $.member_list))),
+      repeat($.trait_claim),
     )),
+
+    // `} impl Clone { ... }`: the struct an `ideal fn` returns claims a trait.
+    trait_claim: ($) => seq(
+      'impl',
+      optional('!'),
+      field('trait', $.identifier),
+      optional(field('trait_arguments', $.type_arguments)),
+      field('body', $.member_list),
+    ),
 
     // A struct whose `where` is the declaration's: `} where A::Out == B::Out;`.
     _plain_struct_type: ($) => seq('struct', field('fields', $.field_declaration_list)),

@@ -1,5 +1,5 @@
 fn module_page(library: &Library, rows: &Vec<Row>, at: usize) -> String {
-	let module = library.tree.modules.try_index(at).unwrap();
+	let module = library.tree.modules.try_index(at).or_panic();
 	let constants = Vec<Entry>::new();
 	let types = Vec<Entry>::new();
 	let functions = Vec<Entry>::new();
@@ -48,7 +48,7 @@ fn module_page(library: &Library, rows: &Vec<Row>, at: usize) -> String {
 	}
 	if example is Some {
 		body.push_str(
-			"<pre class=\"use\"><i>use</i> {module.path}::{example.unwrap()};</pre>\n".as_str()
+			"<pre class=\"use\"><i>use</i> {module.path}::{example as Some};</pre>\n".as_str()
 		);
 	}
 	children(library, rows, &mut body, at);
@@ -116,7 +116,7 @@ fn crumbs(library: &Library, path: str) -> String {
 }
 
 fn children(library: &Library, rows: &Vec<Row>, into: &mut String, at: usize) {
-	let path = library.tree.modules.try_index(at).unwrap().path;
+	let path = library.tree.modules.try_index(at).or_panic().path;
 	let listed = false;
 	for m in 0..library.tree.modules.len {
 		let child = &library.tree.modules[m];
@@ -138,7 +138,7 @@ fn children(library: &Library, rows: &Vec<Row>, into: &mut String, at: usize) {
 }
 
 fn summary(library: &Library, rows: &Vec<Row>, into: &mut String, at: usize) {
-	let module = library.tree.modules.try_index(at).unwrap();
+	let module = library.tree.modules.try_index(at).or_panic();
 	for row in rows.iter() {
 		if row.names_module(module.path) {
 			prose(library, into, first_sentence(row.text), at);
@@ -199,11 +199,14 @@ fn contents(
 	for entry in types.iter() {
 		let item = declared(library, at, entry);
 		index_line(library, into, at, entry, item.kind.label());
-		let owner = library.names.find(library.tree.modules.try_index(at).unwrap().path, item.name);
+		let owner = library.names.find(
+			library.tree.modules.try_index(at).or_panic().path,
+			item.name,
+		);
 		let members = String::new();
 		if owner is Some {
 			for k in 0..item.members.len {
-				let target = library.names.target(owner.unwrap() + 1 + k);
+				let target = library.names.target((owner as Some) + 1 + k);
 				members.push_str(
 					"<li><a href=\"#{target.anchor}\">{target.name}</a></li>".as_str()
 				);
@@ -213,7 +216,7 @@ fn contents(
 			if placed.home == at
 				&& placed.owner is Some
 				&& owner is Some
-				&& placed.owner.unwrap() == owner.unwrap()
+				&& (placed.owner as Some) == (owner as Some)
 				&& placed.implemented is None
 			{
 				let held = impl_of(library, placed);
@@ -239,9 +242,9 @@ fn contents(
 }
 
 fn index_line(library: &Library, into: &mut String, at: usize, entry: &Entry, label: str) {
-	let found = library.names.find(library.tree.modules.try_index(at).unwrap().path, entry.name);
+	let found = library.names.find(library.tree.modules.try_index(at).or_panic().path, entry.name);
 	let anchor = if found is Some {
-		library.names.target(found.unwrap()).anchor
+		library.names.target(found as Some).anchor
 	} else {
 		entry.name
 	};
@@ -256,7 +259,7 @@ fn index_line(library: &Library, into: &mut String, at: usize, entry: &Entry, la
 }
 
 fn files(library: &Library, rows: &Vec<Row>, into: &mut String, at: usize) {
-	let module = library.tree.modules.try_index(at).unwrap();
+	let module = library.tree.modules.try_index(at).or_panic();
 	into.push_str("<h2 id=\"files\">Files</h2>\n<dl class=\"files\">\n");
 	for file in module.files.iter() {
 		let name = leaf(file.path, '/');
@@ -276,33 +279,37 @@ fn files(library: &Library, rows: &Vec<Row>, into: &mut String, at: usize) {
 fn declared(library: &Library, at: usize, entry: &Entry) -> &Declaration {
 	library.tree.modules
 		.try_index(at)
-		.unwrap().files
+		.or_panic().files
 		.try_index(entry.file)
-		.unwrap().items
+		.or_panic().items
 		.try_index(entry.item)
-		.unwrap()
+		.or_panic()
 }
 
 fn impl_of(library: &Library, placed: &Placed) -> &Declaration {
 	library.tree.modules
 		.try_index(placed.place.module)
-		.unwrap().files
+		.or_panic().files
 		.try_index(placed.place.file)
-		.unwrap().items
+		.or_panic().items
 		.try_index(placed.item)
-		.unwrap()
+		.or_panic()
 }
 
 fn file_path(library: &Library, place: Place) -> str {
-	library.tree.modules.try_index(place.module).unwrap().files.try_index(place.file).unwrap().path
+	library.tree.modules
+		.try_index(place.module)
+		.or_panic().files
+		.try_index(place.file)
+		.or_panic().path
 }
 
 fn plain(library: &Library, into: &mut String, at: usize, entry: &Entry) {
 	let item = declared(library, at, entry);
 	let place = Place { module: at, file: entry.file };
-	let found = library.names.find(library.tree.modules.try_index(at).unwrap().path, item.name);
+	let found = library.names.find(library.tree.modules.try_index(at).or_panic().path, item.name);
 	let anchor = if found is Some {
-		library.names.target(found.unwrap()).anchor
+		library.names.target(found as Some).anchor
 	} else {
 		item.name
 	};
@@ -334,9 +341,9 @@ fn typed_section(library: &Library, into: &mut String, at: usize, entry: &Entry)
 	let item = declared(library, at, entry);
 	let place = Place { module: at, file: entry.file };
 	let path = file_path(library, place);
-	let found = library.names.find(library.tree.modules.try_index(at).unwrap().path, item.name);
+	let found = library.names.find(library.tree.modules.try_index(at).or_panic().path, item.name);
 	let anchor = if found is Some {
-		library.names.target(found.unwrap()).anchor
+		library.names.target(found as Some).anchor
 	} else {
 		item.name
 	};
@@ -352,7 +359,7 @@ fn typed_section(library: &Library, into: &mut String, at: usize, entry: &Entry)
 		into.push_str("</section>\n");
 		return;
 	}
-	let owner = found.unwrap();
+	let owner = found as Some;
 	for k in 0..item.members.len {
 		let member = &item.members[k];
 		member_block(
@@ -368,13 +375,13 @@ fn typed_section(library: &Library, into: &mut String, at: usize, entry: &Entry)
 		implementers(library, into, owner);
 	}
 	for placed in library.impls.iter() {
-		if placed.owner is Some && placed.owner.unwrap() == owner && placed.implemented is None {
+		if placed.owner is Some && (placed.owner as Some) == owner && placed.implemented is None {
 			impl_block(library, into, placed, false);
 		}
 	}
 	let shown = false;
 	for placed in library.impls.iter() {
-		if placed.owner is Some && placed.owner.unwrap() == owner && placed.implemented is Some {
+		if placed.owner is Some && (placed.owner as Some) == owner && placed.implemented is Some {
 			if !shown {
 				into.push_str("<h4 class=\"traits\">Implements</h4>\n");
 				shown = true;
@@ -388,14 +395,14 @@ fn typed_section(library: &Library, into: &mut String, at: usize, entry: &Entry)
 fn implementers(library: &Library, into: &mut String, owner: usize) {
 	let listed = false;
 	for placed in library.impls.iter() {
-		if placed.implemented is Some && placed.implemented.unwrap() == owner {
+		if placed.implemented is Some && (placed.implemented as Some) == owner {
 			if !listed {
 				into.push_str(
 					"<h4 class=\"traits\">Implemented by</h4>\n<ul class=\"implementers\">\n"
 				);
 				listed = true;
 			}
-			let home = library.tree.modules.try_index(placed.home).unwrap().path;
+			let home = library.tree.modules.try_index(placed.home).or_panic().path;
 			let held = impl_of(library, placed);
 			into.push_str(
 				"<li><a href=\"{page_of(home)}#{placed.anchor}\">{escaped(held.name)}</a> <small>{home}</small></li>\n".as_str()
@@ -470,7 +477,7 @@ fn documented(library: &Library, into: &mut String, doc: str, module: usize, cla
 }
 
 fn module_doc(library: &Library, at: usize) -> str {
-	let module = library.tree.modules.try_index(at).unwrap();
+	let module = library.tree.modules.try_index(at).or_panic();
 	let name = last_segment(module.path);
 	for file in module.files.iter() {
 		if stem_of(file.path) == name {

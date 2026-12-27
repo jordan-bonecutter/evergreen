@@ -16,7 +16,7 @@ fn offset(table: str, at: usize) -> Option<str> {
 	if found is None {
 		return Option<str>::None();
 	}
-	table.try_after(found.unwrap().into_usize())
+	table.try_after((found as Some).into_usize())
 }
 
 fn tagged(list: str, wanted: str) -> Option<usize> {
@@ -41,20 +41,20 @@ fn defaulted(script: str) -> Option<str> {
 fn language(scripts: str) -> Option<str> {
 	let preferred = tagged(scripts, "DFLT");
 	if preferred is Some {
-		let script = scripts.try_after(preferred.unwrap());
+		let script = scripts.try_after(preferred as Some);
 		let start = try_word(script.or(""), 0);
 		if start is None {
 			return Option<str>::None();
 		}
-		if start.unwrap() != 0 {
-			return offset(script.unwrap(), 0);
+		if (start as Some) != 0 {
+			return offset(script.or_panic(), 0);
 		}
 	}
 	let latin = tagged(scripts, "latn");
 	if latin is None {
 		return Option<str>::None();
 	}
-	scripts.try_after(latin.unwrap()).and_then(defaulted)
+	scripts.try_after(latin as Some).and_then(defaulted)
 }
 
 fn wanted(
@@ -77,7 +77,7 @@ fn wanted(
 		let feature = features.try_after(record.word().into_usize());
 		failed = failed || index >= listed || record.failed || feature is None;
 		if !failed && tags.iter().any(fn(asked: &str) -> bool { *asked == tag }) {
-			let lookup = Cursor::new(feature.unwrap());
+			let lookup = Cursor::new(feature as Some);
 			lookup.skip(2);
 			let count = lookup.word().into_usize();
 			failed = failed || !budget.spend(count);
@@ -85,7 +85,7 @@ fn wanted(
 				let found = chosen.try_index(lookup.word().into_usize());
 				failed = failed || found is None;
 				if found is Some {
-					*found.unwrap() = true;
+					*(found as Some) = true;
 				}
 			}
 			failed = failed || lookup.failed;
@@ -99,7 +99,7 @@ fn wanted(
 
 fn replacement(delta: Option<u16>, substitutes: str, glyph: usize, index: usize) -> Option<u16> {
 	if delta is Some {
-		return Option<u16>::Some((glyph + delta.unwrap().into_usize()).into_u16_trunc());
+		return Option<u16>::Some((glyph + (delta as Some).into_usize()).into_u16_trunc());
 	}
 	try_word(substitutes, 2 * index)
 }
@@ -110,7 +110,7 @@ fn put(step: &mut Vec<u16>, glyph: usize, replaced: Option<u16>)
 {
 	let kept = replaced is Some && replaced.get().into_usize() < step.len;
 	if glyph < step.len {
-		step[glyph] = if kept { replaced.unwrap() } else { glyph.into_u16() };
+		step[glyph] = if kept { replaced as Some } else { glyph.into_u16() };
 	}
 }
 
@@ -131,7 +131,7 @@ fn single(table: str, step: &mut Vec<u16>, budget: &mut Budget) -> bool
 		return false;
 	}
 	let listed = substitutes.or("");
-	let covered = Cursor::new(coverage.unwrap());
+	let covered = Cursor::new(coverage as Some);
 	let kind = covered.word();
 	let count = covered.word().into_usize();
 	if (kind != 1 && kind != 2) || !budget.spend(count) {
@@ -161,7 +161,7 @@ fn extended(wrapper: str) -> Option<str> {
 	if try_word(wrapper, 0).or(0) != 1 || at is None {
 		return Option<str>::None();
 	}
-	wrapper.try_after(at.unwrap().into_usize())
+	wrapper.try_after((at as Some).into_usize())
 }
 
 fn applied(lookup: str, kind: u16, step: &mut Vec<u16>, budget: &mut Budget) -> bool
@@ -182,12 +182,12 @@ fn applied(lookup: str, kind: u16, step: &mut Vec<u16>, budget: &mut Budget) -> 
 			if inner is None {
 				return false;
 			}
-			if inner.unwrap() != SINGLE {
+			if (inner as Some) != SINGLE {
 				continue;
 			}
-			table = extended(table.unwrap());
+			table = extended(table.or_panic());
 		}
-		if table is None || !single(table.unwrap(), step, budget) {
+		if table is None || !single(table as Some, step, budget) {
 			return false;
 		}
 	}
@@ -207,15 +207,15 @@ impl Substitution {
 		{
 			return Option<Substitution>::None();
 		}
-		let system = language(scripts.unwrap());
+		let system = language(scripts as Some);
 		if system is None {
 			return Option<Substitution>::None();
 		}
-		let list = lookups.unwrap();
+		let list = lookups as Some;
 		let budget = Budget { parts: 0, work: MOST_LOOKUP_WORK };
 		let found = wanted(
-			features.unwrap(),
-			system.unwrap(),
+			features as Some,
+			system as Some,
 			tags,
 			try_word(list, 0).or(0).into_usize(),
 			&mut budget,
@@ -231,7 +231,7 @@ impl Substitution {
 		for glyph in 0..glyphs {
 			chosen.push(glyph.into_u16());
 		}
-		let used = found.unwrap();
+		let used = found as Some;
 		fact sized = step.len <= 65536;
 		for lookup in 0..used.len {
 			if !used[lookup] {
@@ -242,16 +242,16 @@ impl Substitution {
 			if kind is None {
 				return Option<Substitution>::None();
 			}
-			if kind.unwrap() != SINGLE && kind.unwrap() != EXTENSION {
+			if (kind as Some) != SINGLE && (kind as Some) != EXTENSION {
 				continue;
 			}
-			if !applied(read.unwrap(), kind.unwrap(), &mut step, &mut budget) {
+			if !applied(read.or_panic(), kind as Some, &mut step, &mut budget) {
 				return Option<Substitution>::None();
 			}
 			for glyph in 0..chosen.len {
 				let next = step.try_index(chosen[glyph].into_usize());
 				if next is Some {
-					chosen[glyph] = *next.unwrap();
+					chosen[glyph] = *(next as Some);
 				}
 			}
 		}
@@ -260,6 +260,6 @@ impl Substitution {
 
 	method& glyph(glyph: u16) -> u16 {
 		let found = self.chosen.try_index(glyph.into_usize());
-		if found is None { glyph } else { *found.unwrap() }
+		if found is None { glyph } else { *(found as Some) }
 	}
 }

@@ -21,7 +21,6 @@ use std::net::socket_addr::SocketAddr;
 use std::net::tcp_listener::TcpListener;
 use std::net::tcp_stream::TcpStream;
 use std::read::Read;
-use std::result::Result;
 use std::time::duration::Nanoseconds;
 use std::time::instant::Instant;
 use std::write::Write;
@@ -51,7 +50,7 @@ fn files() {
 		print("the directory does not list\n");
 		return;
 	}
-	let found = names.unwrap();
+	let found = names as Some;
 	print(
 		"listed {found.len} names: second {listed(&found, "second")}, third {listed(&found, "third")}, first {listed(&found, "first")}, dots {listed(&found, ".") || listed(&found, "..")}\n"
 	);
@@ -63,7 +62,7 @@ fn files() {
 	print("removed {remove("sub/moved")} {remove("second")}, again {remove("sub/moved")}\n");
 	many();
 	print(
-		"now {list_directory(".").unwrap().len} names, a missing directory lists {list_directory("missing").is_some()}\n"
+		"now {list_directory(".").or_panic().len} names, a missing directory lists {list_directory("missing") is Some}\n"
 	);
 }
 
@@ -79,7 +78,7 @@ fn sizes() {
 		"written into it {write_file("deep/er/est/big", big.as_str())}, {write_file("deep/empty", "")}\n"
 	);
 	print(
-		"sizes: {file_size("deep/er/est/big").or(0)} and {file_size("deep/empty").or(1)}, a missing file {file_size("deep/missing").is_some()}\n"
+		"sizes: {file_size("deep/er/est/big").or(0)} and {file_size("deep/empty").or(1)}, a missing file {file_size("deep/missing") is Some}\n"
 	);
 	print(
 		"a path through a file made {make_directory_path("deep/empty/below")}, an empty path {make_directory_path("")}\n"
@@ -106,7 +105,7 @@ fn many() {
 		}
 	}
 	let names = list_directory(".");
-	let count = if names is Some { names.unwrap().len } else { 0 };
+	let count = if names is Some { (names as Some).len } else { 0 };
 	let gone: usize = 0;
 	for at in 0..MANY {
 		if remove(long_name(at).as_str()) {
@@ -132,21 +131,21 @@ fn reads(address: SocketAddr) {
 		print("no connection: {connected.error()}\n");
 		return;
 	}
-	let stream = connected.unwrap();
+	let stream = connected as Ok;
 	print(
-		"set read timeout {stream.set_read_timeout(Option(Nanoseconds)::Some(Nanoseconds { count: PATIENCE })).is_none()}\n"
+		"set read timeout {stream.set_read_timeout(Option(Nanoseconds)::Some(Nanoseconds { count: PATIENCE })) is None}\n"
 	);
 	let room: array(u8, 16) = [0; 16];
 	let since = Instant::now();
 	let got = stream.read(&mut room[0..16], 16);
 	if got is Ok {
-		print("a silent peer gave {got.unwrap()} bytes\n");
+		print("a silent peer gave {got as Ok} bytes\n");
 	} else {
 		print("reading a silent peer {waited(got.error(), since)}\n");
 	}
-	print("cleared {stream.set_read_timeout(Option(Nanoseconds)::None()).is_none()}\n");
+	print("cleared {stream.set_read_timeout(Option(Nanoseconds)::None()) is None}\n");
 	print(
-		"set write timeout {stream.set_write_timeout(Option(Nanoseconds)::Some(Nanoseconds { count: PATIENCE })).is_none()}\n"
+		"set write timeout {stream.set_write_timeout(Option(Nanoseconds)::Some(Nanoseconds { count: PATIENCE })) is None}\n"
 	);
 	let chunk = String::new();
 	for at in 0..CHUNK {
@@ -168,7 +167,7 @@ fn connects(address: SocketAddr, closed: SocketAddr) {
 	let reached = TcpStream::connect_timeout(address, patience);
 	print("a listener accepts a timed connect {reached is Ok}\n");
 	if reached is Ok {
-		let stream = reached.unwrap();
+		let stream = reached as Ok;
 		print("the connected stream writes {stream.write("blocking again").or(0)} bytes\n");
 	}
 	let refused = TcpStream::connect_timeout(closed, patience);
@@ -179,7 +178,7 @@ fn connects(address: SocketAddr, closed: SocketAddr) {
 	if full is Err {
 		return;
 	}
-	let listener = full.unwrap();
+	let listener = full as Ok;
 	let target = listener.local_addr().or(SocketAddr::loopback(0));
 	let held = Vec<TcpStream>::new();
 	for attempt in 0..BACKLOG_MOST {
@@ -189,7 +188,7 @@ fn connects(address: SocketAddr, closed: SocketAddr) {
 			print("once the backlog is full a connect {waited(made.error(), since)}\n");
 			return;
 		}
-		held.push(made.unwrap());
+		held.push(made as Ok);
 	}
 	print("{BACKLOG_MOST} connects never filled the backlog\n");
 }
@@ -199,10 +198,10 @@ fn head(stream: &mut TcpStream) -> String {
 	let room: array(u8, 512) = [0; 512];
 	while !got.as_str().ends_with("\r\n\r\n") {
 		let read = stream.read(&mut room[0..512], 512);
-		if read is Err || read.unwrap() == 0 {
+		if read is Err || (read as Ok) == 0 {
 			return got;
 		}
-		let count = read.unwrap().min(512);
+		let count = (read as Ok).min(512);
 		got.push_str(str { data: &room[0..count], len: count });
 	}
 	got
@@ -213,7 +212,7 @@ fn free_port() -> SocketAddr {
 	if bound is Err {
 		return SocketAddr::loopback(0);
 	}
-	bound.unwrap().local_addr().or(SocketAddr::loopback(0))
+	(bound as Ok).local_addr().or(SocketAddr::loopback(0))
 }
 
 fn refused(what: str, sent: Result<Response, TransferError>) {
@@ -264,13 +263,13 @@ fn headers(address: SocketAddr, listener: &TcpListener) {
 			print("the request failed: {fetched.error()}\n");
 			exit(1);
 		}
-		let response = fetched.unwrap();
+		let response = fetched as Ok;
 		print("{response.status} {response.reason}, the server saw:\n{response.body}");
 		exit(0);
 	}
 	let accepted = listener.accept();
 	if accepted is Ok {
-		let stream = accepted.unwrap();
+		let stream = accepted as Ok;
 		let seen = head(&mut stream);
 		stream.write(
 			"HTTP/1.1 206 Partial Content\r\nContent-Length: {seen.len()}\r\n\r\n{seen}".as_str()
@@ -285,7 +284,7 @@ fn main() {
 	files();
 	sizes();
 	print(
-		"localhost is {resolve("localhost").unwrap()}, 10.1.2.3 is {resolve("10.1.2.3").unwrap()}\n"
+		"localhost is {resolve("localhost").or_panic()}, 10.1.2.3 is {resolve("10.1.2.3").or_panic()}\n"
 	);
 	let first = TcpListener::bind(SocketAddr::loopback(0));
 	let second = TcpListener::bind(SocketAddr::loopback(0));
@@ -294,9 +293,9 @@ fn main() {
 		print("no listener\n");
 		return;
 	}
-	let silent = first.unwrap();
-	let accepting = second.unwrap();
-	let serving = third.unwrap();
+	let silent = first as Ok;
+	let accepting = second as Ok;
+	let serving = third as Ok;
 	reads(silent.local_addr().or(SocketAddr::loopback(0)));
 	connects(accepting.local_addr().or(SocketAddr::loopback(0)), free_port());
 	headers(serving.local_addr().or(SocketAddr::loopback(0)), &serving);

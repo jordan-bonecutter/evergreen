@@ -1,12 +1,14 @@
+use platform::assets::Assets;
 use std::async::reactor::Reactor;
 use std::call_once::CallOnce;
 use std::epoll::epoll::Epoll;
 use std::font::floor::floor;
 use std::font::font::Font;
-use std::fs::read_file;
 use std::result::Result;
 use std::time::instant::Instant;
 use std::ui::app::App;
+use std::ui::desktop_font::desktop_font::desktop_font;
+use std::ui::environment::Environment;
 use std::ui::native::faces::Faces;
 use std::ui::native::loaded::Loaded;
 use std::ui::native::stage::Stage;
@@ -25,26 +27,6 @@ const HEIGHT: f32 = 600.0;
 const GET_KEYBOARD_MAPPING: u8 = 101;
 const INCH_MM: f32 = 25.4;
 const PLAIN_DPI: f32 = 96.0;
-
-fn font() -> Option<Font> {
-	let paths = Vec<str>::new()
-		.with("/usr/share/fonts/liberation/LiberationSans-Regular.ttf")
-		.with("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf")
-		.with("/usr/share/fonts/TTF/DejaVuSans.ttf")
-		.with("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
-		.with("/usr/share/fonts/noto/NotoSans-Regular.ttf")
-		.with("/usr/share/fonts/Adwaita/AdwaitaSans-Regular.ttf");
-	for path in paths.iter() {
-		let file = read_file(*path);
-		if file is Some {
-			let parsed = Font::parse(file.unwrap());
-			if parsed is Some {
-				return parsed;
-			}
-		}
-	}
-	Option::None()
-}
 
 fn scale(screen: &Screen) -> f32 {
 	if screen.width_mm == 0 || screen.width == 0 {
@@ -66,18 +48,23 @@ fn keys(connection: &mut Connection) -> Keys {
 	if asked is Err {
 		return Keys::none();
 	}
-	Keys::mapped(asked.unwrap().bytes.as_str(), first)
+	Keys::mapped(asked.or_panic().bytes.as_str(), first)
 }
 
-fn run<M: Clone, A: App<M>, F: CallOnce<(), A>>(title: str, start: F) -> Result<(), String> {
+fn run<M: Clone, A: App<M>, F: CallOnce<&mut Environment, A>>(
+	title: str,
+	start: F,
+) -> Result<(), String> {
 	let opened = Connection::open();
 	if opened is Err {
 		return Result<(), String>::Err(opened.error());
 	}
-	let connection = opened.unwrap();
-	let face = font();
+	let connection = opened.or_panic();
+	let face = desktop_font();
 	if face is None {
-		return Result<(), String>::Err("no font: none of the usual TrueType paths parses");
+		return Result<(), String>::Err(
+			"no font: no sans-serif TrueType or OpenType file parses in the XDG font folders"
+		);
 	}
 	let scaled = scale(&connection.setup.screen);
 	let width = (WIDTH * scaled).into_usize_trunc();
@@ -94,14 +81,14 @@ fn run<M: Clone, A: App<M>, F: CallOnce<(), A>>(title: str, start: F) -> Result<
 	let shared = extension(&mut connection);
 	let shm = Option<Shm>::None();
 	if shared is Some {
-		let (opcode, first_event) = shared.unwrap();
+		let (opcode, first_event) = shared.or_panic();
 		connection.completion = first_event;
 		shm = Shm::open(&mut connection, opcode, width * height * 4);
 	}
 	if shm is None {
 		print("no MIT-SHM: sending pixels with PutImage\n");
 	}
-	let window = made.unwrap();
+	let window = made.or_panic();
 	let clipboard = Clipboard::open(&mut connection, window.id);
 	if clipboard is Err {
 		return Result<(), String>::Err(clipboard.error());
@@ -111,14 +98,19 @@ fn run<M: Clone, A: App<M>, F: CallOnce<(), A>>(title: str, start: F) -> Result<
 	if reactor is Err {
 		return Result<(), String>::Err("cannot wait for the X server: {reactor.error()}");
 	}
-	let epoll = reactor.unwrap();
+	let epoll = reactor.or_panic();
 	epoll.watch(connection.descriptor(), 0);
-	let stage = Stage<M, A>::new(start(), Faces::new(face.unwrap(), Vec<Loaded>::new()));
+	let environment = Environment::new(
+		Faces::new(face as Some, Vec<Loaded>::new()),
+		Assets::here(),
+	);
+	let app = start(&mut environment);
+	let stage = Stage<M, A>::new(app, environment);
 	let session = Session<M, A>::new(
 		stage,
 		connection,
 		window,
-		clipboard.unwrap(),
+		clipboard.or_panic(),
 		mapped,
 		scaled,
 		width,

@@ -116,6 +116,46 @@ cases() {
 			failed=1
 		fi
 	done
+	crowd() {
+		local turn name
+		for turn in 1 2 3; do
+			for name in basics bufio str_wrong_length option_tag_forged slice_overstated; do
+				if [ -f "tests/$name.evg" ]; then
+					fresh "tests/$name.evg" --check -o "$out/crowd-$1-$name" > /dev/null 2>&1 &&
+						"$out/crowd-$1-$name" | cmp -s - "tests/$name.out" || echo "$name"
+				else
+					fresh "tests/reject/$name.evg" -o "$out/crowd-$1-$name" 2>&1 |
+						cmp -s - "tests/reject/$name.err" || echo "$name"
+				fi
+			done
+		done > "$out/crowd-$1.wrong"
+	}
+	watch() {
+		local size
+		while [ ! -e "$out/crowd.done" ]; do
+			for pf in "$out"/cache/fresh-*.proofs; do
+				size=$(stat -c %s "$pf" 2> /dev/null) || continue
+				if [ "$size" -lt 4128 ] || [ $(((size - 32) & (size - 33))) != 0 ]; then
+					echo "$size"
+				fi
+			done
+		done > "$out/crowd.torn"
+	}
+	rm -f "$out"/cache/fresh-* "$out/crowd.done"
+	watch &
+	watcher=$!
+	crowds=()
+	for each in 1 2 3 4 5 6 7 8; do
+		crowd "$each" &
+		crowds+=($!)
+	done
+	wait "${crowds[@]}"
+	: > "$out/crowd.done"
+	wait "$watcher"
+	if [ -n "$(cat "$out"/crowd-*.wrong)" ] || [ -s "$out/crowd.torn" ] || [ -n "$(find "$out/cache" -name 'fresh-*.next')" ]; then
+		echo "FAIL proofs/crowd: eight compilers sharing one proof file changed a verdict, showed a partial file or left one behind: $(cat "$out"/crowd-*.wrong | sort -u | tr '\n' ' ')$(head -3 "$out/crowd.torn" | tr '\n' ' ')"
+		failed=1
+	fi
 	fresh examples/hello.evg --machine wasm32 --platform wasm32-wasi -o "$out/warm"
 	rm -f "$out"/cache/fresh-*.proofs
 	fresh examples/hello.evg --machine wasm32 --platform wasm32-wasi -o "$out/cold"
@@ -150,7 +190,7 @@ cases() {
 	library op machines/x86_64/unsigned.evg 's/=> result == self + other$/=> result >= self/'
 	library op_where machines/x86_64/unsigned.evg '/method div(/,/= register_op(/s/where other != 0/where other > 1/' '/method div(/,/= register_op(/{/ensures /d;/by {trustme}/d}'
 	library float machines/x86_64/float.evg '/method sqrt()/,/= register_op(/s/self >= 1.0 => (result >= 1.0 \&\& result <= self)/self >= 1.0 => (result >= 0.0 \&\& result <= self)/'
-	library option std/option.evg '/method unwrap()/s/ensures self is Some \&\& result == (old(self) as Some)/ensures self is Some/'
+	library option std/option.evg '/method or_panic()/s/ensures self is Some \&\& result == (old(self) as Some)/ensures self is Some/'
 	rm -f "$out"/cache/fresh-*.proofs
 	fresh examples/hello.evg -o "$out/cold"
 	head -c 24 "$out"/cache/fresh-*.proofs > "$out/before"
