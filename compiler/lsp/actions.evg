@@ -133,7 +133,7 @@ impl Actions {
 				let module = module_path(files[i], &self.root.homes, self.root.program);
 				if module.len() != 0 {
 					let line = "use {module}::{name};\n";
-					let at = import_offset(self.finder.live);
+					let at = import_offset(self.finder.live, line.as_str());
 					self.replaced(
 						"Import `{module}::{name}`".as_str(),
 						at,
@@ -270,7 +270,8 @@ fn module_path(path: str, homes: &Vec(str), program: str) -> String {
 	named
 }
 
-fn import_offset(text: str) -> usize {
+/// Where the line `use ...;` goes among the `use` lines that open `text`, kept in order; at the top, before a blank line, when there are none.
+fn import_offset(text: str, line: str) -> usize {
 	let at: usize = 0;
 	let last: usize = 0;
 	while at < text.len {
@@ -278,8 +279,16 @@ fn import_offset(text: str) -> usize {
 		while end < text.len && text[end] != '\n' {
 			end += 1;
 		}
-		if text.try_slice(at, end).unwrap().starts_with("use ") {
+		let current = text.try_slice(at, end).unwrap();
+		if current.starts_with("use ") {
+			if line.try_slice(0, line.len - 1).unwrap() < current {
+				return at;
+			}
 			last = usize::min(end + 1, text.len);
+		} else if current.len != 0 && !current.starts_with(
+			"///"
+		) {
+			return last;
 		}
 		at = end + 1;
 	}
