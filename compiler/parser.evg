@@ -27,6 +27,7 @@ type Parser = struct {
 	fielding: bool;
 	ideal: bool;
 	bodiless: bool;
+	idealized: bool;
 	apart: bool;
 	holed: bool;
 	origins: Vec(usize);
@@ -1806,6 +1807,20 @@ impl Parser {
 		})
 	}
 
+	mut method& local_prop(at: usize) -> usize {
+		if !self.idealized {
+			self.fail(PROP_PLACE);
+		}
+		self.at += 1;
+		let name = self.token().text;
+		let made = self.prop(at);
+		self.tree.add(Node {
+			kind: LET,
+			at: at,
+			payload: Let { name: name, annotation: NONE, value: made, code: Symbol::of(name).code },
+		})
+	}
+
 	mut method& import(at: usize) -> usize {
 		let names = Vec(usize)::new();
 		let glob = false;
@@ -2194,6 +2209,8 @@ impl Parser {
 		let is_op = self.eat("=");
 		let holed = self.holed;
 		self.holed = false;
+		let idealized = self.idealized;
+		self.idealized = ideal;
 		let body: usize = if is_op {
 			self.expression()
 		} else if self.bodiless && self.eat(";") {
@@ -2202,6 +2219,7 @@ impl Parser {
 			self.block()
 		};
 		self.holed = holed;
+		self.idealized = idealized;
 		if is_op {
 			self.marks.mark(Marks::CLAUSE, operation, self.at, 0);
 		}
@@ -2624,6 +2642,9 @@ impl Parser {
 		}
 		if self.starts("fact") {
 			return self.fact(true);
+		}
+		if self.starts("prop") {
+			return self.local_prop(at);
 		}
 		if self.starts("update") {
 			self.at += 1;
@@ -3346,6 +3367,7 @@ impl Parser {
 }
 
 const CFG_SHAPE = "`cfg` holds one condition: `platform = \"...\"`, `machine = \"...\"`, or `any(...)`, `all(...)` or `not(...)` of conditions";
+const PROP_PLACE = "a prop inside a function belongs to an ideal fn, whose parameters it may name";
 const ATTRIBUTE_PLACE = "an attribute marks an item (a `fn`, `type`, `const`, `trait`, `prop`, `use`, `impl` or a member), not a statement or a field";
 
 fn sample(key: str) -> str {

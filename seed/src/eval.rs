@@ -42,6 +42,7 @@ pub enum Builtin {
     IntegerFrom,
     HasMember,
     NeedsDrop,
+    PointerFree,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -536,6 +537,7 @@ impl Eval {
             "register_op" => return Some(Value::Builtin(Builtin::RegisterOp)),
             "has_member" => return Some(Value::Builtin(Builtin::HasMember)),
             "needs_drop" => return Some(Value::Builtin(Builtin::NeedsDrop)),
+            "pointer_free" => return Some(Value::Builtin(Builtin::PointerFree)),
             _ => return None,
         };
         Some(Value::Type(self.intern(kind)))
@@ -653,6 +655,30 @@ impl Eval {
             info.layout = Some(((size + alignment - 1) / alignment * alignment, alignment));
         }
         Ok(fields)
+    }
+
+    fn pointer_free(&mut self, id: TypeId, span: Span) -> Res<bool> {
+        Ok(match self.types[id as usize].kind.clone() {
+            Kind::Made | Kind::Unit | Kind::Boolean | Kind::Integer | Kind::Byte => true,
+            Kind::Array(of, _) => self.pointer_free(of, span)?,
+            Kind::Struct => {
+                for field in self.fields(id, span)?.iter() {
+                    if !self.pointer_free(field.ty, span)? {
+                        return Ok(false);
+                    }
+                }
+                true
+            }
+            Kind::Union(members) => {
+                for member in members {
+                    if !self.pointer_free(member, span)? {
+                        return Ok(false);
+                    }
+                }
+                true
+            }
+            _ => false,
+        })
     }
 
     pub fn layout(&mut self, id: TypeId, span: Span) -> Res<(u32, u32)> {
@@ -1083,6 +1109,10 @@ impl Eval {
             Builtin::NeedsDrop => {
                 self.type_argument(arguments, scope, span)?;
                 Ok(Value::Bool(false))
+            }
+            Builtin::PointerFree => {
+                let of = self.type_argument(arguments, scope, span)?;
+                Ok(Value::Bool(self.pointer_free(of, span)?))
             }
             Builtin::Fail => {
                 let values = self.arguments(arguments, scope)?;

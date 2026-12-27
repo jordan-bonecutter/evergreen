@@ -579,6 +579,26 @@ It may mention itself only where that can only make it truer: not under
 argument. That is what makes the definition mean something: `prop liar(n) =
 !liar(n);` is refused. An argument cannot hold a `forall`.
 
+**Inside an ideal fn.** `prop` is also a statement of an `ideal fn` body
+(nowhere else in a body). It sees the ideal fn's parameters (`T`, `less`),
+the compile-time `let`s before it and the file's constants, and it is named
+by the propositions written after it in that body: the `where`, `ensures`
+and facts of the fns, lambdas and structs it makes. It means the file-level
+`prop` with those values in place, and an application of the ideal fn makes
+one, so equal arguments share it and other arguments do not. The proof cache
+keys its atoms by where it is written and the closed-over types and
+functions, never by the order instances were made (`tests/fn_props.evg`,
+`tests/reject/fn_prop_*.evg`).
+
+```evg
+ideal fn ordered(T: type, less: fn) -> fn {
+	prop sorted(run, n) = n < 2 || (!less(&run[n - 1], &run[n - 2]) && sorted(run, n - 1));
+	fn(items: &array_head(T, n: ideal len), len: usize) -> bool ensures result => sorted(items, len) {
+		...
+	}
+}
+```
+
 **Calls.** A function that returns `bool` may be called in a proposition
 when it takes no capture and each argument is, or points at, numbers and
 truths (no pointer, no union). `less(&a, &b)` is then a truth that depends

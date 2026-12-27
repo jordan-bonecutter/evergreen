@@ -647,6 +647,7 @@ module.exports = grammar({
       alias($._fact_statement, $.fact),
       $.update_statement,
       $.marker_statement,
+      $.prop_declaration,
       $.assignment,
       $.compound_assignment,
       $.expression_statement,

@@ -7853,12 +7853,24 @@ impl Lowering {
 			self.fail(at, "this cannot be called");
 		}
 		if self.is_prop(callee.id()) {
+			self.reached(callee.id(), self.evaluator.at(call.callee));
 			return self.unfold(callee.id(), call.arguments, at);
 		}
 		if self.evaluator.templated(callee.id()).is_some() {
 			return self.inferred(callee.id(), self.nothing, 0, call.arguments, expected, at);
 		}
 		self.direct(callee.id(), call.arguments, at)
+	}
+
+	mut method& reached(prop: usize, at: usize) {
+		let info = *self.evaluator.functions.try_index(prop).unwrap();
+		let made = self.evaluator.tree.declarations.try_index(info.declaration).unwrap().at;
+		if self.evaluator.scopes.all.try_index(info.scope).unwrap().table == 0 && at < made {
+			self.fail(
+				at,
+				"`{self.name(prop)}` is a `prop` made later in this `ideal fn`, and a proposition names it only after the statement that makes it",
+			);
+		}
 	}
 
 	mut method& unfold(prop: usize, arguments: usize, at: usize) -> Operand {
@@ -8269,7 +8281,8 @@ impl Lowering {
 	}
 
 	mut method& atom(prop: usize, given: &Vec(Operand), at: usize) -> Operand {
-		let chain = self.constant(Value::count(prop), at);
+		let chain = self.temp(self.integer, at);
+		self.emit(Inst::named(chain.place, prop), chain.ty, at);
 		for i in 0..given.len {
 			let argument = *given.try_index(i).unwrap();
 			let run = self.is_run(argument.ty);
