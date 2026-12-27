@@ -29,7 +29,7 @@ impl Read for Stutter {
 		room: usize,
 	) -> Result<usize, IoError> {
 		if self.stalled() {
-			return Result<usize, IoError>::Err(IoError { code: STALLED });
+			return Result::Err(IoError { code: STALLED });
 		}
 		let piece: array(u8, 3) = [0; 3];
 		let most = room.min(3);
@@ -41,14 +41,14 @@ impl Read for Stutter {
 		for at in 0..count {
 			into[at] = piece[at];
 		}
-		Result<usize, IoError>::Ok(count)
+		Result::Ok(count)
 	}
 }
 
 impl Write for Stutter {
 	mut method& write(bytes: str) -> Result<usize, IoError> {
 		if self.stalled() {
-			return Result<usize, IoError>::Err(IoError { code: STALLED });
+			return Result::Err(IoError { code: STALLED });
 		}
 		self.stream.write(bytes.slice(0, bytes.len.min(5)))
 	}
@@ -60,11 +60,11 @@ fn main() -> Result<(), String> {
 	let host = argument(3).or("localhost");
 	let stream = TcpStream::connect(SocketAddr::loopback(port));
 	if stream is Err {
-		return Result<(), String>::Err("connect: {stream.error()}");
+		return Result::Err("connect: {stream.error()}");
 	}
 	let started = Client<Stutter>::start(Stutter { stream: stream as Ok, turn: 0 }, host);
 	if started is Err {
-		return Result<(), String>::Err("{started.error()}");
+		return Result::Err("{started.error()}");
 	}
 	let client = started as Ok;
 	let done = client.advance(&roots);
@@ -72,7 +72,7 @@ fn main() -> Result<(), String> {
 		done = client.advance(&roots);
 	}
 	if done is Err {
-		return Result<(), String>::Err("{done.error()}");
+		return Result::Err("{done.error()}");
 	}
 	let request = "GET / HTTP/1.0\r\n\r\n";
 	let wrote = client.write(request);
@@ -95,12 +95,12 @@ fn main() -> Result<(), String> {
 		got = client.read(&mut room[0..1], 1);
 	}
 	if got is Err {
-		return Result<(), String>::Err("reading failed");
+		return Result::Err("reading failed");
 	}
 	let closed = client.close();
 	while closed is Err && closed.error().kind == TlsError::IO && closed.error().code == STALLED {
 		closed = client.close();
 	}
 	print("{line.as_str().trim()} with {client.suite()}, stuttering, closed {closed is Ok}\n");
-	Result<(), String>::Ok(())
+	Result::Ok(())
 }

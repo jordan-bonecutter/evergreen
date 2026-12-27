@@ -27,9 +27,9 @@ type Client = struct {
 fn socket_path() -> Option<String> {
 	let runtime = variable("XDG_RUNTIME_DIR");
 	if runtime is None {
-		return Option<String>::None();
+		return Option::None();
 	}
-	Option<String>::Some("{(runtime as Some)}/pulse/native")
+	Option::Some("{(runtime as Some)}/pulse/native")
 }
 
 fn cookie() -> String {
@@ -56,14 +56,12 @@ impl Client {
 	fn open(name: str) -> Result<Client, String> {
 		let path = socket_path();
 		if path is None {
-			return Result<Client, String>::Err(
-				"XDG_RUNTIME_DIR is not set, so there is no sound server to find"
-			);
+			return Result::Err("XDG_RUNTIME_DIR is not set, so there is no sound server to find");
 		}
 		let where_ = (path as Some);
 		let opened = connect(where_.as_str());
 		if opened is Err {
-			return Result<Client, String>::Err("{where_}: {opened.error()}");
+			return Result::Err("{where_}: {opened.error()}");
 		}
 		let client = Client { socket: opened as Ok, tag: 0, pending: String::new(), granted: 0 };
 		let auth = Writer::command(AUTH, client.next_tag());
@@ -71,15 +69,15 @@ impl Client {
 		auth.arbitrary(cookie().as_str());
 		let authorised = client.call(auth);
 		if authorised is Err {
-			return Result<Client, String>::Err(authorised.error());
+			return Result::Err(authorised.error());
 		}
 		let naming = Writer::command(SET_CLIENT_NAME, client.next_tag());
 		naming.properties("application.name", name);
 		let named = client.call(naming);
 		if named is Err {
-			return Result<Client, String>::Err(named.error());
+			return Result::Err(named.error());
 		}
-		Result<Client, String>::Ok(client)
+		Result::Ok(client)
 	}
 
 	mut method& next_tag() -> u32 {
@@ -92,15 +90,15 @@ impl Client {
 		while rest.len > 0 {
 			let sent = self.socket.send(rest);
 			if sent is Err {
-				return Result<(), String>::Err("sending to the sound server: {sent.error()}");
+				return Result::Err("sending to the sound server: {sent.error()}");
 			}
 			let count = sent as Ok;
 			if count == 0 || count > rest.len {
-				return Result<(), String>::Err("the sound server stopped taking bytes");
+				return Result::Err("the sound server stopped taking bytes");
 			}
 			rest = rest.after(count);
 		}
-		Result<(), String>::Ok(())
+		Result::Ok(())
 	}
 
 	mut method& fill(wanted: usize) -> Result<(), String> {
@@ -108,35 +106,33 @@ impl Client {
 		while self.pending.as_str().len < wanted {
 			let received = self.socket.receive(&mut room[0..4096], 4096);
 			if received is Err {
-				return Result<(), String>::Err("reading from the sound server: {received.error()}");
+				return Result::Err("reading from the sound server: {received.error()}");
 			}
 			let count = (received as Ok).min(4096);
 			if count == 0 {
-				return Result<(), String>::Err("the sound server closed the connection");
+				return Result::Err("the sound server closed the connection");
 			}
 			self.pending.push_str(str { data: &room[0..count], len: count });
 		}
-		Result<(), String>::Ok(())
+		Result::Ok(())
 	}
 
 	mut method& packet() -> Result<Reply, String> {
 		let header = self.fill(20);
 		if header is Err {
-			return Result<Reply, String>::Err(header.error());
+			return Result::Err(header.error());
 		}
 		let measured = Packet::length(self.pending.as_str());
 		if measured is None {
-			return Result<Reply, String>::Err(
-				"the sound server sent a packet too large to be true"
-			);
+			return Result::Err("the sound server sent a packet too large to be true");
 		}
 		let whole = self.fill(20 + (measured as Some));
 		if whole is Err {
-			return Result<Reply, String>::Err(whole.error());
+			return Result::Err(whole.error());
 		}
 		let parsed = Packet::parse(self.pending.as_str());
 		if parsed is None {
-			return Result<Reply, String>::Err("the sound server sent a damaged packet");
+			return Result::Err("the sound server sent a damaged packet");
 		}
 		let found = (parsed as Some);
 		let body = String::new();
@@ -148,22 +144,22 @@ impl Client {
 		);
 		self.pending = rest;
 		if channel != Packet::CONTROL {
-			return Result<Reply, String>::Ok(Reply { command: 0xFFFFFFFF, tag: 0, body: body });
+			return Result::Ok(Reply { command: 0xFFFFFFFF, tag: 0, body: body });
 		}
 		let reader = Reader::over(body.as_str());
 		let command = reader.u32();
 		let tag = reader.u32();
 		if reader.failed {
-			return Result<Reply, String>::Err("the sound server sent a packet with no command");
+			return Result::Err("the sound server sent a packet with no command");
 		}
-		Result<Reply, String>::Ok(Reply { command: command, tag: tag, body: body })
+		Result::Ok(Reply { command: command, tag: tag, body: body })
 	}
 
 	mut method& call(request: Writer) -> Result<Reply, String> {
 		let tag = self.tag;
 		let sent = self.send(request.packet().as_str());
 		if sent is Err {
-			return Result<Reply, String>::Err(sent.error());
+			return Result::Err(sent.error());
 		}
 		let next = self.packet();
 		while next is Ok {
@@ -171,14 +167,12 @@ impl Client {
 			if reply.command == REQUEST {
 				self.requested(&reply);
 			} else if reply.tag == tag && reply.command == REPLY {
-				return Result<Reply, String>::Ok(reply);
+				return Result::Ok(reply);
 			} else if reply.tag == tag && reply.command == ERROR {
 				let reader = Reader::over(reply.body.as_str());
 				reader.u32();
 				reader.u32();
-				return Result<Reply, String>::Err(
-					"the sound server refused the request: error {reader.u32()}"
-				);
+				return Result::Err("the sound server refused the request: error {reader.u32()}");
 			}
 			next = self.packet();
 		}
@@ -189,14 +183,14 @@ impl Client {
 		while self.granted == 0 {
 			let next = self.packet();
 			if next is Err {
-				return Result<(), String>::Err(next.error());
+				return Result::Err(next.error());
 			}
 			let reply = next as Ok;
 			if reply.command == REQUEST {
 				self.requested(&reply);
 			}
 		}
-		Result<(), String>::Ok(())
+		Result::Ok(())
 	}
 
 	mut method& requested(reply: &Reply) {

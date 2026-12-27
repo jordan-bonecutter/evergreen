@@ -135,7 +135,7 @@ fn extensions_offered(body: str, hello: str) -> Result<(), TlsError> {
 			return refuse<()>(TlsError::MALFORMED);
 		}
 	}
-	Result<(), TlsError>::Ok(())
+	Result::Ok(())
 }
 
 fn certificates(body: str) -> Result<Vec<Certificate>, TlsError> {
@@ -158,14 +158,14 @@ fn certificates(body: str) -> Result<Vec<Certificate>, TlsError> {
 		}
 		let parsed = Certificate::parse(data as Some);
 		if parsed is Err {
-			return Result<Vec<Certificate>, TlsError>::Err(TlsError::certificate(parsed.error()));
+			return Result::Err(TlsError::certificate(parsed.error()));
 		}
 		found.push(parsed as Ok);
 	}
 	if found.len == 0 {
 		return refuse<Vec<Certificate>>(TlsError::NO_CERTIFICATE);
 	}
-	Result<Vec<Certificate>, TlsError>::Ok(found)
+	Result::Ok(found)
 }
 
 fn signature_holds(leaf: &Certificate, body: str, transcript: &Digest) -> Result<(), TlsError> {
@@ -186,7 +186,7 @@ fn signature_holds(leaf: &Certificate, body: str, transcript: &Digest) -> Result
 	if !leaf.key.verify(algorithm as Some, content.as_str(), signature as Some) {
 		return refuse<()>(TlsError::BAD_SIGNATURE);
 	}
-	Result<(), TlsError>::Ok(())
+	Result::Ok(())
 }
 
 fn io_error(error: TlsError) -> IoError {
@@ -258,7 +258,7 @@ impl Handshake {
 		}
 		let answer = ServerAnswer::read(reply.body());
 		if answer is Err {
-			return Result<(), TlsError>::Err(answer.error());
+			return Result::Err(answer.error());
 		}
 		let read = answer as Ok;
 		if read is Retry {
@@ -273,7 +273,7 @@ impl Handshake {
 			self.transcript.add(again.message.as_str());
 			self.retry_suite = retry.suite;
 			self.stage = Self::RETRIED;
-			return Result<(), TlsError>::Ok(());
+			return Result::Ok(());
 		}
 		let server = read as Hello;
 		if self.stage == Self::RETRIED && server.suite != self.retry_suite {
@@ -303,7 +303,7 @@ impl Handshake {
 			Protection::new(self.suite, self.server_traffic)
 		);
 		self.stage = Self::EXTENSIONS;
-		Result<(), TlsError>::Ok(())
+		Result::Ok(())
 	}
 
 	mut method& extended(extensions: Message) -> Result<(), TlsError> {
@@ -316,7 +316,7 @@ impl Handshake {
 		}
 		self.transcript.add(extensions.bytes.as_str());
 		self.stage = Self::CERTIFICATE;
-		Result<(), TlsError>::Ok(())
+		Result::Ok(())
 	}
 
 	mut method& presented(message: Message, roots: &Roots) -> Result<(), TlsError> {
@@ -331,24 +331,24 @@ impl Handshake {
 			self.request = Option<String>::Some(kept);
 			self.transcript.add(message.bytes.as_str());
 			self.stage = Self::REQUESTED;
-			return Result<(), TlsError>::Ok(());
+			return Result::Ok(());
 		}
 		if message.kind != 11 {
 			return refuse<()>(TlsError::UNEXPECTED);
 		}
 		let chain = certificates(message.body());
 		if chain is Err {
-			return Result<(), TlsError>::Err(chain.error());
+			return Result::Err(chain.error());
 		}
 		let presented = chain as Ok;
 		let trusted = verify_chain(&presented, roots, self.host.as_str(), self.now);
 		if trusted is Err {
-			return Result<(), TlsError>::Err(TlsError::certificate(trusted.error()));
+			return Result::Err(TlsError::certificate(trusted.error()));
 		}
 		self.transcript.add(message.bytes.as_str());
 		self.chain = presented;
 		self.stage = Self::VERIFY;
-		Result<(), TlsError>::Ok(())
+		Result::Ok(())
 	}
 
 	mut method& verified(proof: Message) -> Result<(), TlsError> {
@@ -366,7 +366,7 @@ impl Handshake {
 		}
 		self.transcript.add(proof.bytes.as_str());
 		self.stage = Self::FINISHED;
-		Result<(), TlsError>::Ok(())
+		Result::Ok(())
 	}
 
 	mut method& concluded<S: Read + Write>(
@@ -411,7 +411,7 @@ impl Handshake {
 			Protection::new(self.suite, master.derive("c ap traffic", &at_finished))
 		);
 		self.stage = Self::DONE;
-		Result<(), TlsError>::Ok(())
+		Result::Ok(())
 	}
 }
 
@@ -422,7 +422,7 @@ impl<S> Client<S> {
 		if !fill_random(&mut random[0..32], 32) || !fill_random(&mut secret[0..32], 32) {
 			return refuse<Client<S>>(TlsError::NO_RANDOMNESS);
 		}
-		Result<Client<S>, TlsError>::Ok(
+		Result::Ok(
 			Self::begin(stream, ClientHello::new(host, random, secret, ""), host, Timestamp::now())
 		)
 	}
@@ -455,9 +455,9 @@ impl<S> Client<S> {
 	method shaken(roots: &Roots) -> Result<Client<S>, TlsError> {
 		let done = self.advance(roots);
 		if done is Err {
-			return Result<Client<S>, TlsError>::Err(done.error());
+			return Result::Err(done.error());
 		}
-		Result<Client<S>, TlsError>::Ok(self)
+		Result::Ok(self)
 	}
 
 	mut method& advance(roots: &Roots) -> Result<(), TlsError> {
@@ -476,7 +476,7 @@ impl<S> Client<S> {
 				if next is Err {
 					let error = next.error();
 					if error.kind == TlsError::IO {
-						return Result<(), TlsError>::Err(error);
+						return Result::Err(error);
 					}
 					return self.abandon(error);
 				}
@@ -490,7 +490,7 @@ impl<S> Client<S> {
 				}
 			}
 		}
-		Result<(), TlsError>::Ok(())
+		Result::Ok(())
 	}
 
 	mut method& abandon(error: TlsError) -> Result<(), TlsError> {
@@ -505,9 +505,9 @@ impl<S> Client<S> {
 	mut method& flush() -> Result<(), IoError> {
 		let flushed = self.records.flush();
 		if flushed is Err {
-			return Result<(), IoError>::Err(io_error(flushed.error()));
+			return Result::Err(io_error(flushed.error()));
 		}
-		Result<(), IoError>::Ok(())
+		Result::Ok(())
 	}
 
 	mut method& fill() -> Result<bool, TlsError> {
@@ -518,24 +518,22 @@ impl<S> Client<S> {
 				if error.kind == TlsError::CLOSED_EARLY {
 					return refuse<bool>(TlsError::TRUNCATED);
 				}
-				return Result<bool, TlsError>::Err(error);
+				return Result::Err(error);
 			}
 			let record = next as Ok;
 			if record.kind == APPLICATION_DATA && record.body.len() != 0 {
 				self.plain = record.body;
 				self.taken = 0;
 				self.idle = 0;
-				return Result<bool, TlsError>::Ok(true);
+				return Result::Ok(true);
 			}
 			if record.kind == ALERT {
 				let body = record.body.as_str();
 				if body.len == 2 && body.data[1] == 0 {
 					self.closed = true;
-					return Result<bool, TlsError>::Ok(false);
+					return Result::Ok(false);
 				}
-				return Result<bool, TlsError>::Err(
-					TlsError::alerted(if body.len == 2 { body.data[1] } else { 0 })
-				);
+				return Result::Err(TlsError::alerted(if body.len == 2 { body.data[1] } else { 0 }));
 			}
 			if record.kind != APPLICATION_DATA
 				&& (record.kind != HANDSHAKE || record.body.len() == 0)
@@ -550,7 +548,7 @@ impl<S> Client<S> {
 				self.records.messages.push_str(record.body.as_str());
 				let handled = self.after_handshake();
 				if handled is Err {
-					return Result<bool, TlsError>::Err(handled.error());
+					return Result::Err(handled.error());
 				}
 				self.send_owed();
 			}
@@ -563,7 +561,7 @@ impl<S> Client<S> {
 		while taken is Some {
 			let message = taken as Some;
 			if message is Err {
-				return Result<(), TlsError>::Err(message.error());
+				return Result::Err(message.error());
 			}
 			let whole = message as Ok;
 			if whole.kind == 24 {
@@ -582,7 +580,7 @@ impl<S> Client<S> {
 			}
 			taken = self.records.take_message();
 		}
-		Result<(), TlsError>::Ok(())
+		Result::Ok(())
 	}
 
 	mut method& send_owed() {
@@ -602,7 +600,7 @@ impl<S> Client<S> {
 	mut method& failed(error: TlsError) -> Result<usize, IoError> {
 		let sent = self.records.fail<()>(error);
 		self.failure = Option<TlsError>::Some(error);
-		Result<usize, IoError>::Err(IoError { code: PROTOCOL_ERROR })
+		Result::Err(IoError { code: PROTOCOL_ERROR })
 	}
 
 	/// The name of the cipher suite the server chose.
@@ -638,23 +636,23 @@ impl<S> Read for Client<S> {
 		room: usize,
 	) -> Result<usize, IoError> {
 		if self.failure is Some || self.handshake is Some {
-			return Result<usize, IoError>::Err(IoError { code: PROTOCOL_ERROR });
+			return Result::Err(IoError { code: PROTOCOL_ERROR });
 		}
 		self.send_owed();
 		if self.taken >= self.plain.len() {
 			if self.closed {
-				return Result<usize, IoError>::Ok(0);
+				return Result::Ok(0);
 			}
 			let more = self.fill();
 			if more is Err {
 				let error = more.error();
 				if error.kind == TlsError::IO {
-					return Result<usize, IoError>::Err(io_error(error));
+					return Result::Err(io_error(error));
 				}
 				return self.failed(error);
 			}
 			if !(more as Ok) {
-				return Result<usize, IoError>::Ok(0);
+				return Result::Ok(0);
 			}
 		}
 		let rest = self.plain.as_str().try_after(self.taken).or("");
@@ -663,23 +661,23 @@ impl<S> Read for Client<S> {
 			into[at] = rest.data[at];
 		}
 		self.taken += count;
-		Result<usize, IoError>::Ok(count)
+		Result::Ok(count)
 	}
 }
 
 impl<S> Write for Client<S> {
 	mut method& write(bytes: str) -> Result<usize, IoError> {
 		if self.failure is Some || self.handshake is Some || self.closing {
-			return Result<usize, IoError>::Err(IoError { code: PROTOCOL_ERROR });
+			return Result::Err(IoError { code: PROTOCOL_ERROR });
 		}
 		let flushed = self.records.flush();
 		if flushed is Err {
-			return Result<usize, IoError>::Err(io_error(flushed.error()));
+			return Result::Err(io_error(flushed.error()));
 		}
 		self.send_owed();
 		let piece = bytes.slice(0, bytes.len.min(PLAIN_MOST));
 		self.records.queue(APPLICATION_DATA, piece);
 		let ignored = self.records.flush();
-		Result<usize, IoError>::Ok(piece.len)
+		Result::Ok(piece.len)
 	}
 }

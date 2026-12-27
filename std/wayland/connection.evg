@@ -35,7 +35,7 @@ type Connection = struct {
 fn path() -> Option<String> {
 	let display = variable("WAYLAND_DISPLAY").or("wayland-0");
 	if display.starts_with("/") {
-		return Option<String>::Some("{display}");
+		return Option::Some("{display}");
 	}
 	variable("XDG_RUNTIME_DIR").map(fn(directory: str) -> String { "{directory}/{display}" })
 }
@@ -44,13 +44,13 @@ impl Connection {
 	fn open() -> Result<Connection, WaylandError> {
 		let found = path();
 		if found is None {
-			return Result<Connection, WaylandError>::Err(WaylandError::NoDisplay());
+			return Result::Err(WaylandError::NoDisplay());
 		}
 		let connected = connect((found as Some).as_str());
 		if connected is Err {
-			return Result<Connection, WaylandError>::Err(WaylandError::NoDisplay());
+			return Result::Err(WaylandError::NoDisplay());
 		}
-		Result<Connection, WaylandError>::Ok(Self::over(connected as Ok))
+		Result::Ok(Self::over(connected as Ok))
 	}
 
 	fn over(socket: Socket) -> Self {
@@ -103,16 +103,16 @@ impl Connection {
 
 	mut method& flush() -> Result<(), WaylandError> {
 		if self.oversized {
-			return Result<(), WaylandError>::Err(WaylandError::TooLong());
+			return Result::Err(WaylandError::TooLong());
 		}
 		while self.outgoing.len() > 0 {
 			let sent = send_with_descriptors(&self.socket, self.outgoing.as_str(), &self.passing);
 			if sent is Err {
 				let error = sent.error();
 				if error.would_block() {
-					return Result<(), WaylandError>::Ok(());
+					return Result::Ok(());
 				}
-				return Result<(), WaylandError>::Err(WaylandError::Io(error));
+				return Result::Err(WaylandError::Io(error));
 			}
 			self.passing = Descriptors::none();
 			let rest = String::new();
@@ -123,7 +123,7 @@ impl Connection {
 			}
 			self.outgoing = rest;
 		}
-		Result<(), WaylandError>::Ok(())
+		Result::Ok(())
 	}
 
 	mut method& fill() -> Result<bool, WaylandError> {
@@ -131,11 +131,11 @@ impl Connection {
 		while more && self.inbox.bytes.len() < HELD_BYTES {
 			let got = self.receive();
 			if got is Err {
-				return Result<bool, WaylandError>::Err(got.error());
+				return Result::Err(got.error());
 			}
 			more = got as Ok;
 		}
-		Result<bool, WaylandError>::Ok(!more)
+		Result::Ok(!more)
 	}
 
 	mut method& receive() -> Result<bool, WaylandError> {
@@ -150,21 +150,21 @@ impl Connection {
 		if got is Err {
 			let error = got.error();
 			if error.would_block() {
-				return Result<bool, WaylandError>::Ok(false);
+				return Result::Ok(false);
 			}
-			return Result<bool, WaylandError>::Err(WaylandError::Io(error));
+			return Result::Err(WaylandError::Io(error));
 		}
 		let count = got as Ok;
 		for at in 0..descriptors.count {
 			self.hold(descriptors.items[at]);
 		}
 		if count == 0 {
-			return Result<bool, WaylandError>::Err(WaylandError::Closed());
+			return Result::Err(WaylandError::Closed());
 		}
 		if count <= ROOM {
 			self.inbox.push(str { data: &room[0..count], len: count });
 		}
-		Result<bool, WaylandError>::Ok(true)
+		Result::Ok(true)
 	}
 
 	mut method& hold(descriptor: i32) {
@@ -181,9 +181,9 @@ impl Connection {
 
 	mut method& take_descriptor() -> Option<i32> {
 		if self.received.len == 0 {
-			return Option<i32>::None();
+			return Option::None();
 		}
-		Option<i32>::Some(self.received.remove(0))
+		Option::Some(self.received.remove(0))
 	}
 }
 

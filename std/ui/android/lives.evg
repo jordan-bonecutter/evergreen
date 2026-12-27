@@ -60,11 +60,11 @@ fn made(
 ) -> Result<Local<Any>, Thrown,> {
 	let class = env.find_class(name);
 	if class is Err {
-		return Result<Local<Any>, Thrown>::Err(class.error());
+		return Result::Err(class.error());
 	}
 	let constructor = class.get().constructor(signature);
 	if constructor is Err {
-		return Result<Local<Any>, Thrown>::Err(constructor.error());
+		return Result::Err(constructor.error());
 	}
 	class.get().construct(constructor.get(), arguments)
 }
@@ -72,11 +72,11 @@ fn made(
 fn matrix(env: &const Env) -> Result<Local<Any>, Thrown> {
 	let class = env.find_class("java/nio/FloatBuffer");
 	if class is Err {
-		return Result<Local<Any>, Thrown>::Err(class.error());
+		return Result::Err(class.error());
 	}
 	let allocate = class.get().static_method("allocate", "(I)Ljava/nio/FloatBuffer;");
 	if allocate is Err {
-		return Result<Local<Any>, Thrown>::Err(allocate.error());
+		return Result::Err(allocate.error());
 	}
 	object(class.get().call_static(allocate.get(), &Arguments::none().int(16)))
 }
@@ -105,7 +105,7 @@ fn opened_live(
 		&Arguments::none().int(texture.name.into_i32_bits()),
 	);
 	if images is Err {
-		return Result<Held, Thrown>::Err(images.error());
+		return Result::Err(images.error());
 	}
 	releasing(images.get(), surfaced(env, images.get(), texture, width, height))
 }
@@ -120,9 +120,7 @@ fn surfaced(
 	let wide = width.try_into_i32();
 	let high = height.try_into_i32();
 	if wide is Err || high is Err {
-		return Result<Held, Thrown>::Err(
-			Thrown::because("a picture's side does not fit a Java int")
-		);
+		return Result::Err(Thrown::because("a picture's side does not fit a Java int"));
 	}
 	let sized = images.call_named(
 		"setDefaultBufferSize",
@@ -130,7 +128,7 @@ fn surfaced(
 		&Arguments::none().int(wide as Ok).int(high as Ok),
 	);
 	if sized is Err {
-		return Result<Held, Thrown>::Err(sized.error());
+		return Result::Err(sized.error());
 	}
 	let surface = made(
 		env,
@@ -139,7 +137,7 @@ fn surfaced(
 		&Arguments::none().object(images),
 	);
 	if surface is Err {
-		return Result<Held, Thrown>::Err(surface.error());
+		return Result::Err(surface.error());
 	}
 	releasing(surface.get(), held(env, images, surface.get(), texture))
 }
@@ -152,11 +150,11 @@ fn held(
 ) -> Result<Held, Thrown> {
 	let buffer = matrix(env);
 	if buffer is Err {
-		return Result<Held, Thrown>::Err(buffer.error());
+		return Result::Err(buffer.error());
 	}
 	let floats = object(buffer.get().call_named("array", "()[F", &Arguments::none()));
 	if floats is Err {
-		return Result<Held, Thrown>::Err(floats.error());
+		return Result::Err(floats.error());
 	}
 	let (kept_images, kept_surface, kept_matrix, kept_floats) = (
 		kept(images),
@@ -165,9 +163,9 @@ fn held(
 		kept(floats.get()),
 	);
 	if kept_images is Err || kept_surface is Err || kept_matrix is Err || kept_floats is Err {
-		return Result<Held, Thrown>::Err(Thrown::because("no global reference"));
+		return Result::Err(Thrown::because("no global reference"));
 	}
-	Result<Held, Thrown>::Ok(Held {
+	Result::Ok(Held {
 		attached: Option::Some(texture),
 		latest: Option::None(),
 		asked: Option::None(),

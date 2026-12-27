@@ -237,17 +237,17 @@ impl Finder {
 			let key = if mapped is Some {
 				analysis.key_at(self.source.path, mapped.or_panic())
 			} else {
-				Option<str>::None()
+				Option::None()
 			};
 			let spot = if key is Some {
 				analysis.type_declared(key.or_panic())
 			} else {
-				Option<Spot>::None()
+				Option::None()
 			};
 			let found = if spot is Some {
 				self.declared_at(spot.or_panic(), analysis)
 			} else {
-				Option<Target>::None()
+				Option::None()
 			};
 			if found is Some {
 				return "[{self.location(found.or_panic()).json()}]";
@@ -270,7 +270,7 @@ impl Finder {
 		let spot: Option<Spot> = if mapped is Some {
 			analysis.called_at(self.source.path, mapped.or_panic())
 		} else {
-			Option<Spot>::None()
+			Option::None()
 		};
 		if spot is Some {
 			let path = String::new();
@@ -289,11 +289,11 @@ impl Finder {
 
 	method& writes(target: Target, analysis: &Analysis) -> Option<str> {
 		if target.is_module() {
-			return Option<str>::None();
+			return Option::None();
 		}
 		let found = *self.evaluator.tree.nodes.try_index(target.node).or_panic();
 		if found.kind != FUNCTION {
-			return Option<str>::None();
+			return Option::None();
 		}
 		let declared = self.evaluator.tree.declarations
 			.try_index(Function::of(&found).declaration)
@@ -301,7 +301,7 @@ impl Finder {
 		let file = *self.evaluator.sources.file_at(declared);
 		let mapped = analysis.mapped(file.path, file.text, declared - file.start);
 		if mapped is None {
-			return Option<str>::None();
+			return Option::None();
 		}
 		analysis.writes_at(file.path, mapped.or_panic())
 	}
@@ -350,7 +350,7 @@ impl Finder {
 		if found is None {
 			return found;
 		}
-		Option<usize>::Some(found.or_panic() + probe - from)
+		Option::Some(found.or_panic() + probe - from)
 	}
 
 	method& types(at: usize, analysis: &Analysis) -> Vec<str> {
@@ -376,12 +376,12 @@ impl Finder {
 			let mapped = if opens {
 				self.probed(probes[i], analysis)
 			} else {
-				Option<usize>::None()
+				Option::None()
 			};
 			let spot: Option<Spot> = if mapped is Some {
 				analysis.called_at(self.source.path, mapped.or_panic())
 			} else {
-				Option<Spot>::None()
+				Option::None()
 			};
 			if spot is Some {
 				let path = String::new();
@@ -392,7 +392,7 @@ impl Finder {
 				);
 			}
 		}
-		Option<Target>::None()
+		Option::None()
 	}
 
 	mut method& declared_at(spot: Spot, analysis: &Analysis) -> Option<Target> {
@@ -400,10 +400,10 @@ impl Finder {
 		let at: Option<usize> = if live is Some {
 			analysis.unmapped(spot.path, *live.or_panic(), spot.at)
 		} else {
-			Option<usize>::Some(spot.at)
+			Option::Some(spot.at)
 		};
 		if at is None {
-			return Option<Target>::None();
+			return Option::None();
 		}
 		let scope = if spot.path == self.source.path {
 			self.module
@@ -425,10 +425,10 @@ impl Finder {
 				0
 			};
 			if declared == start + at.or_panic() || self.makes(node) == start + at.or_panic() {
-				return Option<Target>::Some(self.target(node));
+				return Option::Some(self.target(node));
 			}
 		}
-		Option<Target>::None()
+		Option::None()
 	}
 
 	/// Where the `struct` or `pattern` a type declaration makes begins, or 0 for any other node.
@@ -605,7 +605,7 @@ impl Finder {
 		}
 		let spot = receiver.member_spot(key, name);
 		if spot is None {
-			return Option<Target>::None();
+			return Option::None();
 		}
 		self.declared_at(spot.or_panic(), analysis)
 	}
@@ -639,7 +639,7 @@ impl Finder {
 	mut method& call_base(tokens: &Vec<Token>, close: usize, at: usize) -> Option<Target> {
 		let callee = opening(tokens, close) - 1;
 		if !is_word(tokens, callee, "") {
-			return Option<Target>::None();
+			return Option::None();
 		}
 		self.named(tokens.try_index(callee).or_panic().text, at)
 	}
@@ -651,12 +651,12 @@ impl Finder {
 		}
 		let owner = self.enclosing(at);
 		if owner != NONE && name == "Self" {
-			return Option<Target>::Some(self.target(owner));
+			return Option::Some(self.target(owner));
 		}
 		let member: Option<Target> = if owner != NONE {
 			self.member_of(self.target(owner), name)
 		} else {
-			Option<Target>::None()
+			Option::None()
 		};
 		if member is Some {
 			return member;
@@ -988,7 +988,7 @@ impl Finder {
 		let member = if body.is_known() {
 			self.member_in(body.node, name)
 		} else {
-			Option<Target>::None()
+			Option::None()
 		};
 		if member is None {
 			return Typed::unknown();
@@ -1011,7 +1011,7 @@ impl Finder {
 	mut method& member_target(receiver: Typed, name: str) -> Option<Target> {
 		let body = self.resolve(receiver);
 		if !body.is_known() {
-			return Option<Target>::None();
+			return Option::None();
 		}
 		self.member_in(body.node, name)
 	}
@@ -1039,7 +1039,7 @@ impl Finder {
 		let template: Option<Target> = if found.kind == CALL {
 			self.path_target(Call::of(&found).callee)
 		} else {
-			Option<Target>::Some(self.target(shape.node))
+			Option::Some(self.target(shape.node))
 		};
 		if template is None || template.or_panic().is_module() {
 			return Typed::unknown();
@@ -1087,7 +1087,7 @@ impl Finder {
 		if shape.env == 0
 			|| self.evaluator.tree.nodes.try_index(shape.node).or_panic().kind != NAME
 		{
-			return Option<Typed>::None();
+			return Option::None();
 		}
 		let frame = *self.frames.try_index(shape.env).or_panic();
 		let name = self.name_of(shape.node);
@@ -1099,13 +1099,13 @@ impl Finder {
 			self.evaluator.tree.count(frame.arguments),
 		) {
 			if self.name_of(self.evaluator.tree.item(parameters, i)) == name {
-				return Option<Typed>::Some(Typed {
+				return Option::Some(Typed {
 					node: self.argument(frame.arguments, i),
 					env: frame.env,
 				});
 			}
 		}
-		Option<Typed>::None()
+		Option::None()
 	}
 
 	method& argument(list: usize, index: usize) -> usize {
@@ -1191,7 +1191,7 @@ impl Finder {
 			return self.item(item);
 		}
 		if self.evaluator.scopes.all.try_index(scope).or_panic().searching {
-			return Option<Target>::None();
+			return Option::None();
 		}
 		self.evaluator.scopes.all.try_index(scope).or_panic().searching = true;
 		let globs = self.evaluator.scopes.tables.try_index(table).or_panic().globs.clone();
@@ -1208,9 +1208,9 @@ impl Finder {
 	method& index_in(table: usize, name: str) -> Option<usize> {
 		let found = self.evaluator.scopes.tables.try_index(table).or_panic().names.get(&name);
 		if found is None {
-			return Option<usize>::None();
+			return Option::None();
 		}
-		Option<usize>::Some(*found.or_panic())
+		Option::Some(*found.or_panic())
 	}
 
 	mut method& through(glob: usize, name: str) -> Option<Target> {
@@ -1224,7 +1224,7 @@ impl Finder {
 	mut method& item(item: usize) -> Option<Target> {
 		let found = *self.evaluator.tree.nodes.try_index(item).or_panic();
 		if found.kind != USE {
-			return Option<Target>::Some(self.target(item));
+			return Option::Some(self.target(item));
 		}
 		let names = self.names(Use::of(&found).path);
 		self.follow(&names)
@@ -1235,19 +1235,19 @@ impl Finder {
 		let module = if root is Some {
 			self.module_of(root.or_panic())
 		} else {
-			Option<Target>::None()
+			Option::None()
 		};
 		self.steps(module, names, 1)
 	}
 
 	mut method& module_of(value: Value) -> Option<Target> {
 		if value.kind == Value::MODULE {
-			return Option<Target>::Some(self.module_target(value.id()));
+			return Option::Some(self.module_target(value.id()));
 		}
 		if value.kind == Value::DIRECTORY {
 			return self.directory_target(value.path());
 		}
-		Option<Target>::None()
+		Option::None()
 	}
 
 	mut method& directory_target(directory: str) -> Option<Target> {
@@ -1259,12 +1259,12 @@ impl Finder {
 			}
 		}
 		if files.len == 0 {
-			return Option<Target>::None();
+			return Option::None();
 		}
 		let named = join(directory, "{name(directory)}.evg".leak().as_str());
 		let chosen = if files.contains(&named) { named } else { files[0] };
 		let scope = self.evaluator.unused(chosen, 0);
-		Option<Target>::Some(Target::directory(self.module_target(scope).at))
+		Option::Some(Target::directory(self.module_target(scope).at))
 	}
 
 	mut method& directory_member(target: Target, name: str) -> Option<Target> {
@@ -1282,7 +1282,7 @@ impl Finder {
 	mut method& sibling(file: usize, name: str) -> Option<Target> {
 		let path = self.evaluator.packages.paths.get(&file);
 		if path is None {
-			return Option<Target>::None();
+			return Option::None();
 		}
 		self.package_item(parent(*path.or_panic()), name)
 	}
@@ -1293,7 +1293,7 @@ impl Finder {
 			&Declared { package: package, name: name }
 		);
 		if declaring is None {
-			return Option<Target>::None();
+			return Option::None();
 		}
 		self.lookup(*declaring.or_panic(), name)
 	}
@@ -1317,7 +1317,7 @@ impl Finder {
 		}
 		let body = self.type_body(target.node);
 		if body == NONE {
-			return Option<Target>::None();
+			return Option::None();
 		}
 		self.member_in(body, name)
 	}
@@ -1326,10 +1326,10 @@ impl Finder {
 		let members = self.members(body);
 		for i in 0..members.len {
 			if self.name_of(members[i]) == name {
-				return Option<Target>::Some(self.target(members[i]));
+				return Option::Some(self.target(members[i]));
 			}
 		}
-		Option<Target>::None()
+		Option::None()
 	}
 
 	mut method& type_body(node: usize) -> usize {
@@ -1517,10 +1517,10 @@ fn word_index(tokens: &Vec<Token>, at: usize) -> Option<usize> {
 	for i in 0..tokens.len {
 		let token = tokens.index(i);
 		if token.kind == WORD && token.at <= at && at <= token.at + token.text.len {
-			return Option<usize>::Some(i);
+			return Option::Some(i);
 		}
 	}
-	Option<usize>::None()
+	Option::None()
 }
 
 fn is_punct(tokens: &Vec<Token>, index: usize, text: str) -> bool {

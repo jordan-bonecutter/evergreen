@@ -246,7 +246,7 @@ impl Encoder {
 	method& tables(coder: &mut Coder, stage: &Stage) -> Option<String> {
 		let markers = String::new();
 		if stage.is_dc() && stage.refines() {
-			return Option<String>::Some(markers);
+			return Option::Some(markers);
 		}
 		let first: usize = if stage.all { 0 } else { stage.component.min(1) };
 		let last = if stage.all { self.components().min(2) - 1 } else { first };
@@ -256,7 +256,7 @@ impl Encoder {
 			let counts = if table == 0 { &coder.luma } else { &coder.chroma };
 			let optimised = optimal(&counts.of(!ac));
 			if optimised is None {
-				return Option<String>::None();
+				return Option::None();
 			}
 			let spec = optimised as Some;
 			*coder.tables.try_index((2 * table + ac.into_usize()) & 3).or_panic() = Codes::of(
@@ -267,7 +267,7 @@ impl Encoder {
 			payload.push_str(spec.as_str());
 			put_marker(&mut markers, 0xc4, payload.as_str());
 		}
-		Option<String>::Some(markers)
+		Option::Some(markers)
 	}
 
 	method& start_of_scan(stage: &Stage) -> String {
@@ -301,7 +301,7 @@ impl Encoder {
 			self.scan(&mut coder, blocks, stage);
 			let markers = self.tables(&mut coder, stage);
 			if markers is None {
-				return Option<String>::None();
+				return Option::None();
 			}
 			coder.sink.segment((markers as Some).as_str());
 			coder.sink.segment(self.start_of_scan(stage).as_str());
@@ -309,7 +309,7 @@ impl Encoder {
 			self.scan(&mut coder, blocks, stage);
 			coder.sink.align();
 		}
-		Option<String>::Some(coder.sink.finish())
+		Option::Some(coder.sink.finish())
 	}
 
 	method& slots() -> array(usize, 8) {
@@ -346,11 +346,11 @@ impl Encoder {
 			let counts = if at < 2 { &luma } else { &chroma };
 			let spec = optimal(&counts.of(at % 2 == 0));
 			if spec is None {
-				return Option<Vec<Codes>>::None();
+				return Option::None();
 			}
 			codes.push(Codes::of((spec as Some).as_str()));
 		}
-		Option<Vec<Codes>>::Some(codes)
+		Option::Some(codes)
 	}
 
 	method& put(
@@ -461,16 +461,16 @@ fn encode(image: &Image, quality: usize, halved: bool, coding: Coding) -> Result
 	let width = image.width;
 	let height = image.height;
 	if quality < 1 || quality > 100 {
-		return Result<String, Error>::Err(Error::QUALITY);
+		return Result::Err(Error::QUALITY);
 	}
 	if width == 0 || height == 0 {
-		return Result<String, Error>::Err(Error::EMPTY);
+		return Result::Err(Error::EMPTY);
 	}
 	if width > 65535 || height > 65535 {
-		return Result<String, Error>::Err(Error::OVERSIZED);
+		return Result::Err(Error::OVERSIZED);
 	}
 	if image.pixels().len / image.format.channels < width * height {
-		return Result<String, Error>::Err(Error::DATA);
+		return Result::Err(Error::DATA);
 	}
 	let grey = image.format.channels < 3;
 	let halving = halved && !grey;
@@ -512,14 +512,14 @@ fn encode(image: &Image, quality: usize, halved: bool, coding: Coding) -> Result
 	if coding == Coding::PROGRESSIVE {
 		let made = encoder.progressive(&blocks, width * height / 2);
 		if made is None {
-			return Result<String, Error>::Err(Error::TABLE);
+			return Result::Err(Error::TABLE);
 		}
-		return Result<String, Error>::Ok(made.or_panic());
+		return Result::Ok(made.or_panic());
 	}
 	let codes = if coding == Coding::OPTIMISED {
 		let counted = encoder.count(&blocks);
 		if counted is None {
-			return Result<String, Error>::Err(Error::TABLE);
+			return Result::Err(Error::TABLE);
 		}
 		counted as Some
 	} else {
@@ -538,5 +538,5 @@ fn encode(image: &Image, quality: usize, halved: bool, coding: Coding) -> Result
 		codes.try_index(2).or_panic(),
 		codes.try_index(3).or_panic(),
 	);
-	Result<String, Error>::Ok(sink.finish())
+	Result::Ok(sink.finish())
 }

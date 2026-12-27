@@ -33,7 +33,7 @@ fn payload(packet: str) -> Option<str> {
 		at += 2;
 	}
 	if at >= packet.len {
-		return Option<str>::None();
+		return Option::None();
 	}
 	let flags = packet.data[at];
 	let skipped: usize = if flags >> 4 == 2 {
@@ -46,46 +46,46 @@ fn payload(packet: str) -> Option<str> {
 		0
 	};
 	if skipped == 0 || packet.len - at < skipped {
-		return Option<str>::None();
+		return Option::None();
 	}
-	Option<str>::Some(packet.after(at + skipped))
+	Option::Some(packet.after(at + skipped))
 }
 
 fn elementary(stream: str) -> Result<String, Error> {
 	if starts(stream, 0, ELEMENTARY) {
-		return Result<String, Error>::Ok(stream.into_string());
+		return Result::Ok(stream.into_string());
 	}
 	if !starts(stream, 0, PACK) {
-		return Result<String, Error>::Err(Error::NOT_VIDEO);
+		return Result::Err(Error::NOT_VIDEO);
 	}
 	let video = String::new();
 	let chosen = Option<u8>::None();
 	let at: usize = 0;
 	while at < stream.len && !starts(stream, at, END) {
 		if stream.len - at < 6 {
-			return Result<String, Error>::Err(Error::TRUNCATED);
+			return Result::Err(Error::TRUNCATED);
 		}
 		let code = stream.data[at + 3];
 		if !(stream.data[at] == 0 && stream.data[at + 1] == 0 && stream.data[at + 2] == 1) {
-			return Result<String, Error>::Err(Error::SYSTEM);
+			return Result::Err(Error::SYSTEM);
 		}
 		if code == PACK {
 			if stream.data[at + 4] >> 6 == 1 {
-				return Result<String, Error>::Err(Error::UNSUPPORTED);
+				return Result::Err(Error::UNSUPPORTED);
 			}
 			if stream.data[at + 4] >> 4 != 2 {
-				return Result<String, Error>::Err(Error::SYSTEM);
+				return Result::Err(Error::SYSTEM);
 			}
 			if stream.len - at < PACK_LEN {
-				return Result<String, Error>::Err(Error::TRUNCATED);
+				return Result::Err(Error::TRUNCATED);
 			}
 			at += PACK_LEN;
 		} else if code < FIRST_STREAM {
-			return Result<String, Error>::Err(Error::SYSTEM);
+			return Result::Err(Error::SYSTEM);
 		} else {
 			let len = (stream.data[at + 4].into_usize() << 8) | stream.data[at + 5].into_usize();
 			if stream.len - at - 6 < len {
-				return Result<String, Error>::Err(Error::TRUNCATED);
+				return Result::Err(Error::TRUNCATED);
 			}
 			let packet = stream.slice(at + 6, at + 6 + len);
 			if code >= FIRST_VIDEO
@@ -94,7 +94,7 @@ fn elementary(stream: str) -> Result<String, Error> {
 			{
 				let carried = payload(packet);
 				if carried is None {
-					return Result<String, Error>::Err(Error::SYSTEM);
+					return Result::Err(Error::SYSTEM);
 				}
 				chosen = Option<u8>::Some(code);
 				video.push_str(carried as Some);
@@ -103,9 +103,9 @@ fn elementary(stream: str) -> Result<String, Error> {
 		}
 	}
 	if chosen is None {
-		return Result<String, Error>::Err(Error::NO_VIDEO_STREAM);
+		return Result::Err(Error::NO_VIDEO_STREAM);
 	}
-	Result<String, Error>::Ok(video)
+	Result::Ok(video)
 }
 
 fn packed(video: str) -> String {

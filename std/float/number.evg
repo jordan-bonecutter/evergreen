@@ -30,18 +30,18 @@ fn signed(text: str) -> (bool, str) {
 fn power_after(text: str) -> Option<i64> {
 	let (negative, digits) = signed(text);
 	if digits.len == 0 {
-		return Option<i64>::None();
+		return Option::None();
 	}
 	let size: i64 = 0;
 	for i in 0..digits.len {
 		if !is_digit(digits.data[i]) {
-			return Option<i64>::None();
+			return Option::None();
 		}
 		if size < FARTHEST {
 			size = size * 10 + (digits.data[i] - '0').into_i64();
 		}
 	}
-	Option<i64>::Some(if negative { -size } else { size })
+	Option::Some(if negative { -size } else { size })
 }
 
 impl Number {
@@ -67,12 +67,12 @@ impl Number {
 					digits += 1;
 				}
 			} else {
-				return Option<Self>::None();
+				return Option::None();
 			}
 			end += 1;
 		}
 		if end == pointed.into_usize() {
-			return Option<Self>::None();
+			return Option::None();
 		}
 		let power = if end == text.len {
 			Option<i64>::Some(0)
@@ -80,9 +80,9 @@ impl Number {
 			power_after(text.after(end + 1))
 		};
 		if power is None {
-			return Option<Self>::None();
+			return Option::None();
 		}
-		Option<Self>::Some(Self {
+		Option::Some(Self {
 			mantissa: text.slice(0, end),
 			digits: digits,
 			first: first,
@@ -120,7 +120,7 @@ impl Number {
 		if self.digits > MOST_DIGITS {
 			let digits = self.digits.try_into_i64();
 			if digits is Err {
-				return Option<bool>::None();
+				return Option::None();
 			}
 			tens += (digits as Ok) - MOST_DIGITS.into_i64() - 1;
 		}
@@ -136,9 +136,7 @@ impl Number {
 		} else {
 			middle.raise(2, half.into_u64_bits() - tens.into_u64_bits());
 		}
-		Option<bool>::Some(
-			if below % 2 == 1 { !middle.above(&value) } else { value.above(&middle) }
-		)
+		Option::Some(if below % 2 == 1 { !middle.above(&value) } else { value.above(&middle) })
 	}
 
 	method& nearest(width: Width) -> Option<u64> {
@@ -147,26 +145,26 @@ impl Number {
 		if cut {
 			let beyond = (self.digits - FIRST_DIGITS).try_into_i64();
 			if beyond is Err {
-				return Option<u64>::None();
+				return Option::None();
 			}
 			tens += beyond as Ok;
 		}
 		if self.first == 0 || tens < -342 {
-			return Option<u64>::Some(0);
+			return Option::Some(0);
 		}
 		if tens > 308 {
-			return Option<u64>::Some(width.infinity());
+			return Option::Some(width.infinity());
 		}
 		let empty = self.first.leading_zeros();
 		let product = power(tens).times(self.first << empty);
 		let top = twos(tens) + 64 - empty.into_i64() - (product.high < TOP_BIT).into_i64();
 		let stored = top + 1 - width.fraction.into_i64() - width.lowest;
 		if stored >= width.highest.into_i64() {
-			return Option<u64>::Some(width.infinity());
+			return Option::Some(width.infinity());
 		}
 		let least = 63 - width.fraction.into_i64();
 		if stored < least - 64 {
-			return Option<u64>::Some(0);
+			return Option::Some(0);
 		}
 		let lost = if stored < 1 { least + 1 - stored } else { least };
 		let bits = product.lifted().high >> 1;
@@ -180,32 +178,30 @@ impl Number {
 		} else {
 			let middle = self.past_middle(below, top - 64 + lost);
 			if middle is None {
-				return Option<u64>::None();
+				return Option::None();
 			}
 			middle as Some
 		};
-		Option<u64>::Some(
-			((stored.max(1) - 1).into_u64() << width.fraction) + below + up.into_u64()
-		)
+		Option::Some(((stored.max(1) - 1).into_u64() << width.fraction) + below + up.into_u64())
 	}
 }
 
 fn parse(text: str, width: Width) -> Option<u64> {
 	if text == "NaN" {
-		return Option<u64>::Some(width.infinity() + (1 << (width.fraction - 1)));
+		return Option::Some(width.infinity() + (1 << (width.fraction - 1)));
 	}
 	let (negative, size) = signed(text);
 	let sign: u64 = if negative { (width.highest + 1) << width.fraction } else { 0 };
 	if size == "inf" {
-		return Option<u64>::Some(sign + width.infinity());
+		return Option::Some(sign + width.infinity());
 	}
 	let number = Number::read(size);
 	if number is None {
-		return Option<u64>::None();
+		return Option::None();
 	}
 	let nearest = (number as Some).nearest(width);
 	if nearest is None {
-		return Option<u64>::None();
+		return Option::None();
 	}
-	Option<u64>::Some(sign + (nearest as Some))
+	Option::Some(sign + (nearest as Some))
 }

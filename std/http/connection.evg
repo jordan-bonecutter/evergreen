@@ -67,10 +67,10 @@ impl Connection {
 			self.deadline = Option<Instant>::Some(context.now + self.idle);
 		}
 		if (self.deadline as Some) <= context.now {
-			return Option<Option<Request>>::Some(Option<Request>::None());
+			return Option::Some(Option<Request>::None());
 		}
 		context.wake_at(self.deadline as Some);
-		Option<Option<Request>>::None()
+		Option::None()
 	}
 
 	mut method& flush(context: &mut Context) -> Option<bool> {
@@ -80,9 +80,9 @@ impl Connection {
 			self.deadline = Option<Instant>::None();
 		}
 		if flushed is None {
-			return Option<bool>::None();
+			return Option::None();
 		}
-		Option<bool>::Some((flushed as Some) is None)
+		Option::Some((flushed as Some) is None)
 	}
 
 	mut method& receive(context: &mut Context) -> Option<bool> {
@@ -90,11 +90,11 @@ impl Connection {
 			if self.reader.buffered().len == 0 {
 				let filled = poll_fill(&mut self.reader, context);
 				if filled is None {
-					return Option<bool>::None();
+					return Option::None();
 				}
 				let count = (filled as Some).or(0);
 				if count == 0 && !self.parser.has_started() {
-					return Option<bool>::Some(false);
+					return Option::Some(false);
 				}
 				self.deadline = Option<Instant>::None();
 				if count == 0 {
@@ -103,13 +103,13 @@ impl Connection {
 			}
 			self.reader.consume(self.parser.feed(self.reader.buffered()));
 		}
-		Option<bool>::Some(true)
+		Option::Some(true)
 	}
 
 	mut method& part(context: &mut Context) -> Option<bool> {
 		if self.unread is None {
 			if self.reader.source.stop_writing() is Some {
-				return Option<bool>::Some(false);
+				return Option::Some(false);
 			}
 			self.unread = Option<usize>::Some(UNREAD);
 		}
@@ -119,12 +119,12 @@ impl Connection {
 			let filled = poll_fill(&mut self.reader, context);
 			if filled is None {
 				self.unread = Option<usize>::Some(left);
-				return Option<bool>::None();
+				return Option::None();
 			}
 			let count = (filled as Some).or(0);
 			left = if count == 0 { 0 } else { left - count.min(left) };
 		}
-		Option<bool>::Some(false)
+		Option::Some(false)
 	}
 
 	mut method& step(context: &mut Context) -> Option<bool> {
@@ -144,14 +144,14 @@ impl Connection {
 			return self.rest(context);
 		}
 		if !(stepped as Some) {
-			return Option<Option<Request>>::Some(Option<Request>::None());
+			return Option::Some(Option<Request>::None());
 		}
 		let parsed = replace(RequestParser)(
 			&mut self.parser,
 			RequestParser::new(self.limits),
 		).finish();
 		if parsed is Ok {
-			return Option<Option<Request>>::Some(Option<Request>::Some(parsed as Ok));
+			return Option::Some(Option<Request>::Some(parsed as Ok));
 		}
 		self.refuse(parsed.error());
 		self.advance(context)

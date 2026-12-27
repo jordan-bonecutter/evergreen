@@ -40,17 +40,17 @@ impl Link {
 			Plain(stream) => {
 				let settled = stream.watched.settle<()>(context, Result<(), IoError>::Err(error));
 				if settled is None {
-					Option<TransferError>::None()
+					Option::None()
 				} else {
-					Option<TransferError>::Some(TransferError::io(error))
+					Option::Some(TransferError::io(error))
 				}
 			}
 			Secure(client) => {
 				let failed = stalled(client, context, error);
 				if failed is None {
-					Option<TransferError>::None()
+					Option::None()
 				} else {
-					Option<TransferError>::Some(TransferError::tls(failed as Some))
+					Option::Some(TransferError::tls(failed as Some))
 				}
 			}
 		}
@@ -113,7 +113,7 @@ impl Fetch {
 
 	mut method& fail(error: TransferError) -> Option<Result<Response, TransferError>> {
 		self.reader = Option<BufReader<Link>>::None();
-		Option<Result<Response, TransferError>>::Some(Result<Response, TransferError>::Err(error))
+		Option::Some(Result<Response, TransferError>::Err(error))
 	}
 }
 
@@ -127,7 +127,7 @@ impl Future for Fetch {
 		if self.shaking is Some {
 			let shaken = (&mut self.shaking as Some).poll(context);
 			if shaken is None {
-				return Option<Result<Response, TransferError>>::None();
+				return Option::None();
 			}
 			self.shaking = Option<Handshaking>::None();
 			let done = shaken as Some;
@@ -139,7 +139,7 @@ impl Future for Fetch {
 			);
 		}
 		if self.reader is None {
-			return Option<Result<Response, TransferError>>::None();
+			return Option::None();
 		}
 		let reader = &mut self.reader as Some;
 		while self.sent < self.output.len() {
@@ -147,7 +147,7 @@ impl Future for Fetch {
 			if wrote is Err {
 				let failed = reader.source.stalled(context, wrote.error());
 				if failed is None {
-					return Option<Result<Response, TransferError>>::None();
+					return Option::None();
 				}
 				return self.fail(failed as Some);
 			}
@@ -158,14 +158,14 @@ impl Future for Fetch {
 			if reader.buffered().len == 0 {
 				if fills == FILLS_MOST {
 					context.wake_at(context.now);
-					return Option<Result<Response, TransferError>>::None();
+					return Option::None();
 				}
 				fills += 1;
 				let filled = reader.fill();
 				if filled is Err {
 					let failed = reader.source.stalled(context, filled.error());
 					if failed is None {
-						return Option<Result<Response, TransferError>>::None();
+						return Option::None();
 					}
 					return self.fail(failed as Some);
 				}
@@ -183,9 +183,7 @@ impl Future for Fetch {
 		if parsed is Err {
 			return self.fail(TransferError::http(parsed.error()));
 		}
-		Option<Result<Response, TransferError>>::Some(
-			Result<Response, TransferError>::Ok(parsed as Ok)
-		)
+		Option::Some(Result<Response, TransferError>::Ok(parsed as Ok))
 	}
 }
 

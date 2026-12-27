@@ -27,9 +27,9 @@ type Aac = struct {
 impl Aac {
 	fn new(rate: usize, channels: usize) -> Option<Aac> {
 		if rate >= 13 || channels < 1 || channels > 2 {
-			return Option<Aac>::None();
+			return Option::None();
 		}
-		Option<Aac>::Some(Aac {
+		Option::Some(Aac {
 			tables: Tables::new(),
 			rate: rate,
 			channels: channels,
@@ -51,7 +51,7 @@ impl Aac {
 		while true {
 			let kind = bits.read(3);
 			if bits.is_overrun() {
-				return Result<(), Error>::Err(Error::TRUNCATED);
+				return Result::Err(Error::TRUNCATED);
 			}
 			if kind == END {
 				break;
@@ -61,7 +61,7 @@ impl Aac {
 			}
 			if kind == SINGLE || kind == LOW_FREQUENCY {
 				if self.channels != 1 || seen != 0 {
-					return Result<(), Error>::Err(Error::UNSUPPORTED);
+					return Result::Err(Error::UNSUPPORTED);
 				}
 				let parsed = self.streams[0].parse(
 					&mut bits,
@@ -76,7 +76,7 @@ impl Aac {
 				seen += 1;
 			} else if kind == PAIR {
 				if self.channels != 2 || seen != 0 {
-					return Result<(), Error>::Err(Error::UNSUPPORTED);
+					return Result::Err(Error::UNSUPPORTED);
 				}
 				let paired = self.pair(&mut bits);
 				if paired is Err {
@@ -105,11 +105,11 @@ impl Aac {
 					bits.read(8);
 				}
 			} else {
-				return Result<(), Error>::Err(Error::UNSUPPORTED);
+				return Result::Err(Error::UNSUPPORTED);
 			}
 		}
 		if seen != self.channels {
-			return Result<(), Error>::Err(Error::DATA);
+			return Result::Err(Error::DATA);
 		}
 		for channel in 0..self.channels {
 			let index = channel.min(1);
@@ -122,7 +122,7 @@ impl Aac {
 				out.push(self.states[1].output.values[n]);
 			}
 		}
-		Result<(), Error>::Ok(())
+		Result::Ok(())
 	}
 
 	mut method& pair(bits: &mut Bits) -> Result<(), Error> {
@@ -133,12 +133,12 @@ impl Aac {
 		if common {
 			let info = Info::parse(bits, self.rate);
 			if info is None {
-				return Result<(), Error>::Err(Error::UNSUPPORTED);
+				return Result::Err(Error::UNSUPPORTED);
 			}
 			let found = (info as Some);
 			mode = bits.read(2);
 			if mode == 3 {
-				return Result<(), Error>::Err(Error::DATA);
+				return Result::Err(Error::DATA);
 			}
 			for group in 0..found.groups.min(8) {
 				for band in 0..found.bands.min(51) {
@@ -158,7 +158,7 @@ impl Aac {
 		if common {
 			self.stereo(mode != 0);
 		}
-		Result<(), Error>::Ok(())
+		Result::Ok(())
 	}
 
 	mut method& stereo(mid_side: bool) {
@@ -218,14 +218,14 @@ fn decode_aac(file: str) -> Result<Frames<f32>, Error> {
 			if decoder is None {
 				at += 1;
 			} else {
-				return Result<Frames<f32>, Error>::Err(Error::DATA);
+				return Result::Err(Error::DATA);
 			}
 		} else {
 			let found = (header as Some);
 			if decoder is None {
 				decoder = Aac::new(found.rate, found.channels);
 				if decoder is None {
-					return Result<Frames<f32>, Error>::Err(Error::UNSUPPORTED);
+					return Result::Err(Error::UNSUPPORTED);
 				}
 			}
 			let frame = rest.try_slice(found.header, found.length);
@@ -233,24 +233,24 @@ fn decode_aac(file: str) -> Result<Frames<f32>, Error> {
 				break;
 			}
 			if found.blocks != 1 {
-				return Result<Frames<f32>, Error>::Err(Error::UNSUPPORTED);
+				return Result::Err(Error::UNSUPPORTED);
 			}
 			let made = decoder.get().block((frame as Some), &mut samples);
 			if made is Err {
-				return Result<Frames<f32>, Error>::Err(made.error());
+				return Result::Err(made.error());
 			}
 			at += found.length;
 		}
 	}
 	if decoder is None {
-		return Result<Frames<f32>, Error>::Err(Error::UNKNOWN_FORMAT);
+		return Result::Err(Error::UNKNOWN_FORMAT);
 	}
 	let made = decoder.get();
 	let channels = Channels::new(made.channels).expect("one or two channels");
 	let rate = Rate::new(made.hertz()).expect("an AAC rate is audible");
 	let frames = Frames<f32>::interleaved(samples, channels, rate);
 	if frames is None {
-		return Result<Frames<f32>, Error>::Err(Error::DATA);
+		return Result::Err(Error::DATA);
 	}
-	Result<Frames<f32>, Error>::Ok((frames as Some))
+	Result::Ok((frames as Some))
 }

@@ -74,7 +74,7 @@ impl Read for Replay {
 			into[at] = rest.data[at];
 		}
 		self.at += count;
-		Result<usize, IoError>::Ok(count)
+		Result::Ok(count)
 	}
 }
 
@@ -82,10 +82,10 @@ impl Write for Replay {
 	mut method& write(bytes: str) -> Result<usize, IoError> {
 		if self.jammed || self.refusals != 0 {
 			self.refusals = self.refusals - self.refusals.min(1);
-			return Result<usize, IoError>::Err(IoError { code: STALLED });
+			return Result::Err(IoError { code: STALLED });
 		}
 		self.sent.push_str(bytes);
-		Result<usize, IoError>::Ok(bytes.len)
+		Result::Ok(bytes.len)
 	}
 }
 
@@ -115,7 +115,7 @@ impl Read for Stutter {
 		room: usize,
 	) -> Result<usize, IoError> {
 		if self.stalled() {
-			return Result<usize, IoError>::Err(IoError { code: STALLED });
+			return Result::Err(IoError { code: STALLED });
 		}
 		let rest = self.incoming.as_str().try_after(self.at).or("");
 		let count = rest.len.min(room).min(3);
@@ -123,18 +123,18 @@ impl Read for Stutter {
 			into[at] = rest.data[at];
 		}
 		self.at += count;
-		Result<usize, IoError>::Ok(count)
+		Result::Ok(count)
 	}
 }
 
 impl Write for Stutter {
 	mut method& write(bytes: str) -> Result<usize, IoError> {
 		if self.stalled() {
-			return Result<usize, IoError>::Err(IoError { code: STALLED });
+			return Result::Err(IoError { code: STALLED });
 		}
 		let count = bytes.len.min(5);
 		self.sent.push_str(bytes.slice(0, count));
-		Result<usize, IoError>::Ok(count)
+		Result::Ok(count)
 	}
 }
 
@@ -644,16 +644,16 @@ fn updates(count: usize, jammed: bool) {
 fn record_at(sent: str, at: usize) -> Option<(u8, String)> {
 	let rest = sent.try_after(at).or("");
 	if rest.len < 5 {
-		return Option<(u8, String)>::None();
+		return Option::None();
 	}
 	let length = (rest.data[3].into_usize() << 8) | rest.data[4].into_usize();
 	let record = rest.try_slice(0, 5 + length);
 	if record is None {
-		return Option<(u8, String)>::None();
+		return Option::None();
 	}
 	let whole = String::new();
 	whole.push_str(record as Some);
-	Option<(u8, String)>::Some((rest.data[0], whole))
+	Option::Some((rest.data[0], whole))
 }
 
 fn update_before_data() {

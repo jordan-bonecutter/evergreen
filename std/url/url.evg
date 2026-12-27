@@ -46,25 +46,25 @@ fn lowered(text: str) -> String {
 
 fn parse_host(text: str) -> Result<String, UrlError> {
 	if text.len == 0 {
-		return Result<String, UrlError>::Err(UrlError::of(UrlError::NO_HOST));
+		return Result::Err(UrlError::of(UrlError::NO_HOST));
 	}
 	for at in 0..text.len {
 		if !in_host(text.data[at]) {
-			return Result<String, UrlError>::Err(UrlError::of(UrlError::BAD_HOST));
+			return Result::Err(UrlError::of(UrlError::BAD_HOST));
 		}
 	}
-	Result<String, UrlError>::Ok(lowered(text))
+	Result::Ok(lowered(text))
 }
 
 fn parse_port(text: str) -> Result<Option<u16>, UrlError> {
 	if text.len <= 1 {
-		return Result<Option<u16>, UrlError>::Ok(Option<u16>::None());
+		return Result::Ok(Option<u16>::None());
 	}
 	let port = u16::parse(text.after(1));
 	if port is None || !is_digit(text.data[1]) {
-		return Result<Option<u16>, UrlError>::Err(UrlError::of(UrlError::BAD_PORT));
+		return Result::Err(UrlError::of(UrlError::BAD_PORT));
 	}
-	Result<Option<u16>, UrlError>::Ok(port)
+	Result::Ok(port)
 }
 
 fn marked(text: str, mark: u8) -> bool ensures result => text.len > 0 {
@@ -77,9 +77,9 @@ fn optional(text: str, present: bool) -> Option<String> {
 
 fn borrowed(text: &Option<String>) -> Option<str> {
 	if text is None {
-		return Option<str>::None();
+		return Option::None();
 	}
-	Option<str>::Some((&text as Some).as_str())
+	Option::Some((&text as Some).as_str())
 }
 
 fn without_dots(path: str) -> String {
@@ -132,40 +132,40 @@ fn dotless(parsed: Result<Url, UrlError>) -> Result<Url, UrlError> {
 	let url = parsed as Ok;
 	let path = without_dots(url.path.as_str());
 	url.path = path;
-	Result<Url, UrlError>::Ok(url)
+	Result::Ok(url)
 }
 
 impl Url {
 	fn parse(text: str) -> Result<Url, UrlError> {
 		for at in 0..text.len {
 			if is_forbidden(text.data[at]) {
-				return Result<Url, UrlError>::Err(UrlError::of(UrlError::FORBIDDEN_BYTE));
+				return Result::Err(UrlError::of(UrlError::FORBIDDEN_BYTE));
 			}
 		}
 		if !escapes_are_whole(text) {
-			return Result<Url, UrlError>::Err(UrlError::of(UrlError::BAD_ESCAPE));
+			return Result::Err(UrlError::of(UrlError::BAD_ESCAPE));
 		}
 		let colon = scheme_length(text);
 		if colon == 0 || colon == text.len || text.data[colon] != ':' {
-			return Result<Url, UrlError>::Err(UrlError::of(UrlError::NO_SCHEME));
+			return Result::Err(UrlError::of(UrlError::NO_SCHEME));
 		}
 		let rest = text.after(colon + 1);
 		if rest.len < 2 || rest.data[0] != '/' || rest.data[1] != '/' {
-			return Result<Url, UrlError>::Err(UrlError::of(UrlError::NO_HOST));
+			return Result::Err(UrlError::of(UrlError::NO_HOST));
 		}
 		let rest = rest.after(2);
 		let authority = rest.slice(0, until(rest, "/?#"));
 		if authority.find('@') is Some {
-			return Result<Url, UrlError>::Err(UrlError::of(UrlError::CREDENTIALS));
+			return Result::Err(UrlError::of(UrlError::CREDENTIALS));
 		}
 		let name = authority.slice(0, until(authority, ":"));
 		let host = parse_host(name);
 		if host is Err {
-			return Result<Url, UrlError>::Err(host.error());
+			return Result::Err(host.error());
 		}
 		let port = parse_port(authority.after(name.len));
 		if port is Err {
-			return Result<Url, UrlError>::Err(port.error());
+			return Result::Err(port.error());
 		}
 		let rest = rest.after(authority.len);
 		let path = rest.slice(0, until(rest, "?#"));
@@ -175,7 +175,7 @@ impl Url {
 		let query = rest.slice(0, until(rest, "#"));
 		let rest = rest.after(query.len);
 		let fragment = if marked(rest, '#') { rest.after(1) } else { rest };
-		Result<Url, UrlError>::Ok(Self {
+		Result::Ok(Self {
 			scheme: lowered(text.slice(0, colon)),
 			host: host as Ok,
 			port: port as Ok,
@@ -218,7 +218,7 @@ impl Url {
 		if self.port is Some || self.scheme.as_str() != "http" {
 			return self.port;
 		}
-		Option<u16>::Some(80)
+		Option::Some(80)
 	}
 
 	method& authority() -> String {

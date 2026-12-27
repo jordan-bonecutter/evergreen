@@ -51,9 +51,9 @@ impl Socket {
 	fn stream() -> Result<Socket, IoError> {
 		let descriptor = socket(INTERNET, STREAM, 0);
 		if descriptor < 0 {
-			return Result<Socket, IoError>::Err(IoError::of(descriptor));
+			return Result::Err(IoError::of(descriptor));
 		}
-		Result<Socket, IoError>::Ok(Self { descriptor: descriptor })
+		Result::Ok(Self { descriptor: descriptor })
 	}
 
 	method& listen(address: SocketAddr) -> Option<IoError> {
@@ -95,7 +95,7 @@ impl Socket {
 	method& settled(patience: Nanoseconds) -> Option<IoError> {
 		let made = Epoll::new();
 		if made is Err {
-			return Option<IoError>::Some(made.error());
+			return Option::Some(made.error());
 		}
 		let waiter = made as Ok;
 		waiter.watch(self.descriptor, 0);
@@ -104,7 +104,7 @@ impl Socket {
 		while woken.len == 0 {
 			let now = Instant::now();
 			if !(now < deadline) {
-				return Option<IoError>::Some(IoError::of(-TIMED_OUT));
+				return Option::Some(IoError::of(-TIMED_OUT));
 			}
 			waiter.wait(Option<Nanoseconds>::Some(deadline - now), &mut woken);
 		}
@@ -137,10 +137,10 @@ impl Socket {
 		let length: u32 = 16;
 		let descriptor = accept(self.descriptor, &mut bytes, &mut length);
 		if descriptor < 0 {
-			return Result<Socket, IoError>::Err(IoError::of(descriptor));
+			return Result::Err(IoError::of(descriptor));
 		}
 		*peer = decode(&bytes);
-		Result<Socket, IoError>::Ok(Self { descriptor: descriptor })
+		Result::Ok(Self { descriptor: descriptor })
 	}
 
 	method& local_addr() -> Result<SocketAddr, IoError> {
@@ -148,9 +148,9 @@ impl Socket {
 		let length: u32 = 16;
 		let status = getsockname(self.descriptor, &mut bytes, &mut length);
 		if status < 0 {
-			return Result<SocketAddr, IoError>::Err(IoError::of(status));
+			return Result::Err(IoError::of(status));
 		}
-		Result<SocketAddr, IoError>::Ok(decode(&bytes))
+		Result::Ok(decode(&bytes))
 	}
 
 	method& receive(
@@ -159,17 +159,17 @@ impl Socket {
 	) -> Result<usize, IoError> {
 		let count = recvfrom(self.descriptor, into, room, 0, 0, 0);
 		if count < 0 {
-			return Result<usize, IoError>::Err(IoError::of(count));
+			return Result::Err(IoError::of(count));
 		}
-		Result<usize, IoError>::Ok(count.into_usize())
+		Result::Ok(count.into_usize())
 	}
 
 	method& send(bytes: str) -> Result<usize, IoError> {
 		let count = sendto(self.descriptor, bytes.data, bytes.len, NO_SIGNAL, 0, 0);
 		if count < 0 {
-			return Result<usize, IoError>::Err(IoError::of(count));
+			return Result::Err(IoError::of(count));
 		}
-		Result<usize, IoError>::Ok(count.into_usize())
+		Result::Ok(count.into_usize())
 	}
 
 	method& stop_writing() -> Option<IoError> {

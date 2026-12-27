@@ -49,23 +49,23 @@ fn default_intra() -> array(u8, 64) {
 
 fn matrix(bits: &mut Bits, loaded: bool, otherwise: array(u8, 64)) -> Option<array(u8, 64)> {
 	if !loaded {
-		return Option<array(u8, 64)>::Some(otherwise);
+		return Option::Some(otherwise);
 	}
 	let read: array(u8, 64) = [0; 64];
 	for at in 0..64 {
 		let weight = bits.read(8);
 		if weight == 0 || weight > 255 {
-			return Option<array(u8, 64)>::None();
+			return Option::None();
 		}
 		read[at] = weight.into_u8();
 	}
-	Option<array(u8, 64)>::Some(read)
+	Option::Some(read)
 }
 
 impl Sequence {
 	fn parse(payload: str) -> Result<Sequence, Error> {
 		if payload.len < 8 {
-			return Result<Sequence, Error>::Err(Error::TRUNCATED);
+			return Result::Err(Error::TRUNCATED);
 		}
 		let bits = Bits::over(payload);
 		let width = (bits.read(12) & 4095).into_usize();
@@ -84,24 +84,24 @@ impl Sequence {
 			|| rate > 8
 			|| !marker
 		{
-			return Result<Sequence, Error>::Err(Error::HEADER);
+			return Result::Err(Error::HEADER);
 		}
 		let columns = (width + 15) / 16;
 		let rows = (height + 15) / 16;
 		if columns > MOST_COLUMNS || rows > MOST_ROWS {
-			return Result<Sequence, Error>::Err(Error::TOO_LARGE);
+			return Result::Err(Error::TOO_LARGE);
 		}
 		let loads_intra = bits.flag();
 		let intra = matrix(&mut bits, loads_intra, default_intra());
 		let loads_non_intra = bits.flag();
 		let non_intra = matrix(&mut bits, loads_non_intra, [16; 64]);
 		if bits.is_overrun() {
-			return Result<Sequence, Error>::Err(Error::TRUNCATED);
+			return Result::Err(Error::TRUNCATED);
 		}
 		if intra is None || non_intra is None || aspect > 15 || rate > 15 {
-			return Result<Sequence, Error>::Err(Error::HEADER);
+			return Result::Err(Error::HEADER);
 		}
-		Result<Sequence, Error>::Ok(Sequence {
+		Result::Ok(Sequence {
 			width: width,
 			height: height,
 			columns: columns,

@@ -29,18 +29,18 @@ fn zone_named(database: &mut Database, name: str) -> Result<TimeZone, ZonedError
 	if name.starts_with("+") || name.starts_with("-") {
 		let offset = Offset::parse(name);
 		if offset is None {
-			return Result<TimeZone, ZonedError>::Err(ZonedError::Syntax());
+			return Result::Err(ZonedError::Syntax());
 		}
-		return Result<TimeZone, ZonedError>::Ok(TimeZone::fixed(offset as Some));
+		return Result::Ok(TimeZone::fixed(offset as Some));
 	}
 	let found = database.get(name);
 	if found is Err && name == "UTC" {
-		return Result<TimeZone, ZonedError>::Ok(TimeZone::utc());
+		return Result::Ok(TimeZone::utc());
 	}
 	if found is Err {
-		return Result<TimeZone, ZonedError>::Err(ZonedError::Zone(found.error()));
+		return Result::Err(ZonedError::Zone(found.error()));
 	}
-	Result<TimeZone, ZonedError>::Ok(found as Ok)
+	Result::Ok(found as Ok)
 }
 
 fn zone_annotation(annotations: str) -> Option<str> {
@@ -48,12 +48,12 @@ fn zone_annotation(annotations: str) -> Option<str> {
 	let left = annotations;
 	while left.len != 0 {
 		if left.data[0] != '[' {
-			return Option<str>::None();
+			return Option::None();
 		}
 		let inner = left.after(1);
 		let close = inner.find(']');
 		if close is None {
-			return Option<str>::None();
+			return Option::None();
 		}
 		let content = inner.slice(0, close as Some);
 		left = inner.after((close as Some) + 1);
@@ -61,11 +61,11 @@ fn zone_annotation(annotations: str) -> Option<str> {
 		let body = if critical { content.after(1) } else { content };
 		let equals = body.find('=');
 		if body.len == 0 || body.find('[') is Some {
-			return Option<str>::None();
+			return Option::None();
 		}
 		if zone is None {
 			if equals is Some {
-				return Option<str>::None();
+				return Option::None();
 			}
 			zone = Option<str>::Some(body);
 		} else if critical
@@ -73,7 +73,7 @@ fn zone_annotation(annotations: str) -> Option<str> {
 			|| (equals as Some) == 0
 			|| (equals as Some) + 1 == body.len
 		{
-			return Option<str>::None();
+			return Option::None();
 		}
 	}
 	zone
@@ -85,23 +85,23 @@ fn agreeing(given: OffsetDateTime, by_minute: bool, zone: TimeZone) -> Result<Zo
 		Unique(offset) => if wanted == offset || rounds_to(wanted, offset, by_minute) {
 			Option<Offset>::Some(offset)
 		} else {
-			Option<Offset>::None()
+			Option::None()
 		},
 		Gap(shift) => Option<Offset>::None(),
 		Fold(shift) => if wanted == shift.before {
-			Option<Offset>::Some(shift.before)
+			Option::Some(shift.before)
 		} else if wanted == shift.after {
-			Option<Offset>::Some(shift.after)
+			Option::Some(shift.after)
 		} else if rounds_to(wanted, shift.before, by_minute) {
-			Option<Offset>::Some(shift.before)
+			Option::Some(shift.before)
 		} else if rounds_to(wanted, shift.after, by_minute) {
-			Option<Offset>::Some(shift.after)
+			Option::Some(shift.after)
 		} else {
-			Option<Offset>::None()
+			Option::None()
 		},
 	};
 	if found is None {
-		return Result<Zoned, ZonedError>::Err(ZonedError::Conflict(wanted));
+		return Result::Err(ZonedError::Conflict(wanted));
 	}
 	Zoned::from_local(given.local, found as Some, zone)
 }
@@ -117,9 +117,9 @@ impl Zoned {
 	fn from_local(local: DateTime, offset: Offset, zone: TimeZone) -> Result<Zoned, ZonedError> {
 		let at = OffsetDateTime { local: local, offset: offset }.timestamp();
 		if at is None {
-			return Result<Zoned, ZonedError>::Err(ZonedError::Range());
+			return Result::Err(ZonedError::Range());
 		}
-		Result<Zoned, ZonedError>::Ok(Zoned::new(at as Some, zone))
+		Result::Ok(Zoned::new(at as Some, zone))
 	}
 
 	/// The current instant in the system's time zone.
@@ -137,17 +137,17 @@ impl Zoned {
 	fn parse_with(database: &mut Database, text: str) -> Result<Zoned, ZonedError> {
 		let open = text.find('[');
 		if open is None {
-			return Result<Zoned, ZonedError>::Err(ZonedError::Syntax());
+			return Result::Err(ZonedError::Syntax());
 		}
 		let head = text.slice(0, open as Some);
 		let name = zone_annotation(text.after(open as Some));
 		let given = OffsetDateTime::parse(head);
 		if name is None || given is None {
-			return Result<Zoned, ZonedError>::Err(ZonedError::Syntax());
+			return Result::Err(ZonedError::Syntax());
 		}
 		let zone = zone_named(database, name as Some);
 		if zone is Err {
-			return Result<Zoned, ZonedError>::Err(zone.error());
+			return Result::Err(zone.error());
 		}
 		let moment = given as Some;
 		if head.ends_with("Z") || head.ends_with("-00:00") {
@@ -231,9 +231,9 @@ impl Zoned {
 	method& checked_add(span: Nanoseconds) -> Option<Zoned> {
 		let at = self.timestamp.try_add(span);
 		if at is None {
-			return Option<Zoned>::None();
+			return Option::None();
 		}
-		Option<Zoned>::Some(Zoned::new(at as Some, self.zone.clone()))
+		Option::Some(Zoned::new(at as Some, self.zone.clone()))
 	}
 
 	/// Writes RFC 9557 text: the offset rounded to the minute and the zone's name, or its exact offset when it has no name.

@@ -36,14 +36,14 @@ fn atom(connection: &mut Connection, name: str) -> Result<u32, String> {
 		Request::new(INTERN_ATOM, 0).card16(name.len.into_u16_trunc()).card16(0).text(name)
 	);
 	if asked is Err {
-		return Result<u32, String>::Err(asked.error());
+		return Result::Err(asked.error());
 	}
 	let reply = (asked as Ok).bytes;
 	let bytes = reply.as_str();
 	if bytes.len < 12 {
-		return Result<u32, String>::Err("an atom's answer cut short".into_string());
+		return Result::Err("an atom's answer cut short".into_string());
 	}
-	Result<u32, String>::Ok(card32(bytes, 8))
+	Result::Ok(card32(bytes, 8))
 }
 
 fn property(window: u32, name: u32, kind: u32, format: u8, count: usize, data: str) -> Request {
@@ -78,12 +78,12 @@ impl Window {
 			.iter() {
 			let found = atom(connection, *wanted);
 			if found is Err {
-				return Result<Window, String>::Err(found.error());
+				return Result::Err(found.error());
 			}
 			named.push(found as Ok);
 		}
 		if named.len != 4 {
-			return Result<Window, String>::Err("the X server named too few atoms".into_string());
+			return Result::Err("the X server named too few atoms".into_string());
 		}
 		let (protocols, delete, name, utf8) = (named[0], named[1], named[2], named[3]);
 		let root = connection.setup.screen.root;
@@ -128,16 +128,10 @@ impl Window {
 		while requests.len > 0 {
 			let sent = connection.send(requests.remove(0));
 			if sent is Err {
-				return Result<Window, String>::Err(sent.error());
+				return Result::Err(sent.error());
 			}
 		}
-		Result<Window, String>::Ok(Window {
-			id: id,
-			gc: gc,
-			depth: depth,
-			protocols: protocols,
-			delete: delete,
-		})
+		Result::Ok(Window { id: id, gc: gc, depth: depth, protocols: protocols, delete: delete })
 	}
 
 	method& put(
@@ -158,9 +152,7 @@ impl Window {
 		let stride = image.width * 4;
 		let room = (connection.setup.longest * 4).max(PUT_HEAD) - PUT_HEAD;
 		if stride == 0 || stride > room {
-			return Result<(), String>::Err(
-				"a window too wide to send without MIT-SHM".into_string()
-			);
+			return Result::Err("a window too wide to send without MIT-SHM".into_string());
 		}
 		let rows = room / stride;
 		let top: usize = 0;
@@ -181,11 +173,11 @@ impl Window {
 					.text(chunk)
 			);
 			if sent is Err {
-				return Result<(), String>::Err(sent.error());
+				return Result::Err(sent.error());
 			}
 			top += count;
 		}
-		Result<(), String>::Ok(())
+		Result::Ok(())
 	}
 
 	method& closes(told: &Told) -> bool {

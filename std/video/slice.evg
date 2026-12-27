@@ -20,17 +20,17 @@ fn increment(bits: &mut Bits, tables: &Tables, most: usize) -> Option<usize> {
 		bits.top_up();
 		let entry = tables.address.look(bits);
 		if entry == 0 {
-			return Option<usize>::None();
+			return Option::None();
 		}
 		bits.skip(length(entry));
 		let step = value(entry);
 		if step == STEP_ESCAPE {
 			total += 33;
 		} else if step != STUFFING {
-			return Option<usize>::Some(total + step.into_usize());
+			return Option::Some(total + step.into_usize());
 		}
 	}
-	Option<usize>::None()
+	Option::None()
 }
 
 fn slice(
@@ -46,12 +46,12 @@ fn slice(
 	let bits = Bits::over(payload);
 	let quantiser = bits.read(5).into_i32_trunc();
 	if quantiser == 0 {
-		return Result<(), Error>::Err(Error::DATA);
+		return Result::Err(Error::DATA);
 	}
 	while bits.flag() {
 		bits.read(8);
 		if bits.is_overrun() {
-			return Result<(), Error>::Err(Error::DATA);
+			return Result::Err(Error::DATA);
 		}
 	}
 	let context = Context::new(quantiser);
@@ -62,16 +62,16 @@ fn slice(
 	while !bits.is_overrun() {
 		bits.top_up();
 		if bits.peek(23) == 0 {
-			return Result<(), Error>::Ok(());
+			return Result::Ok(());
 		}
 		let step = increment(&mut bits, tables, count);
 		if step is None || (step as Some) == 0 {
-			return Result<(), Error>::Err(Error::DATA);
+			return Result::Err(Error::DATA);
 		}
 		let address = following + (step as Some) - 1;
 		let line = address / columns;
 		if line >= frame.rows || address < following {
-			return Result<(), Error>::Err(Error::MACROBLOCK);
+			return Result::Err(Error::MACROBLOCK);
 		}
 		if !first {
 			for skip in following..address {
@@ -87,7 +87,7 @@ fn slice(
 						skipped_row,
 					)
 				{
-					return Result<(), Error>::Err(Error::DATA);
+					return Result::Err(Error::DATA);
 				}
 			}
 		}
@@ -103,10 +103,10 @@ fn slice(
 			address % columns,
 			line,
 		) {
-			return Result<(), Error>::Err(Error::DATA);
+			return Result::Err(Error::DATA);
 		}
 		following = address + 1;
 		first = false;
 	}
-	Result<(), Error>::Err(Error::DATA)
+	Result::Err(Error::DATA)
 }
