@@ -1,76 +1,115 @@
-use std::audio::Bits;
+use std::audio::aac::RATES;
+use std::audio::aac::RATE_INDICES;
+use std::bits::Bits;
 
-const FREQUENCIES: array(u32, 13) = [
-	96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350,
-];
+/// The descriptor tags an esds nests, from ISO 14496-1: the elementary stream, its decoder
+/// configuration, and the decoder's own configuration, here an AudioSpecificConfig.
+const ES_DESCRIPTOR: u32 = 3;
+const DECODER_CONFIG: u32 = 4;
+const DECODER_SPECIFIC: u32 = 5;
+/// A descriptor's length takes one to this many bytes, seven bits each, high bit set on all but
+/// the last.
+const LENGTH_BYTES = 4;
+const LENGTH_MORE: u32 = 0x80;
+/// The ES descriptor's flags: which optional fields follow its ES_ID.
+const DEPENDS_ON: u32 = 0x80;
+const HAS_URL: u32 = 0x40;
+const HAS_OCR: u32 = 0x20;
+/// AudioSpecificConfig's object type for AAC-LC, and the rate index that says the rate follows
+/// as a number.
+const AAC_LC_OBJECT: u32 = 2;
+const EXPLICIT_RATE: usize = 15;
+const EXPLICIT_RATE_BITS = 24;
 
+/// What an MP4 sample entry says an AAC-LC track needs: its rate index and channel count.
 type AacConfig = struct {
 	rate: usize;
 	channels: usize;
 };
 
-fn descriptor_length(bits: &mut Bits) -> usize {
-	let length: usize = 0;
-	for step in 0..4 {
-		let byte = bits.read(8);
-		length = (length << 7) | (byte & 0x7F).into_usize();
-		if byte & 0x80 == 0 {
-			return length;
+/// Reads a descriptor's tag and length, giving whether the tag is `wanted`.
+fn entered(bits: &mut Bits, wanted: u32) -> bool {
+	if bits.read(8) != wanted {
+		return false;
+	}
+	for step in 0..LENGTH_BYTES {
+		if bits.read(8) & LENGTH_MORE == 0 {
+			return true;
 		}
 	}
-	length
+	true
+}
+
+/// Skips an ES descriptor's fields: its ES_ID and the optional ones its flags name.
+fn skip_stream_fields(bits: &mut Bits) {
+	bits.skip(16);
+	let flags = bits.read(8);
+	if flags & DEPENDS_ON != 0 {
+		bits.skip(16);
+	}
+	if flags & HAS_URL != 0 {
+		let length = bits.read(8);
+		for step in 0..length {
+			bits.skip(8);
+		}
+	}
+	if flags & HAS_OCR != 0 {
+		bits.skip(16);
+	}
+}
+
+/// Skips a decoder configuration's fields: object type, stream type, buffer size and bitrates.
+fn skip_decoder_fields(bits: &mut Bits) {
+	bits.skip(8);
+	bits.skip(8);
+	bits.skip(24);
+	bits.skip(32);
+	bits.skip(32);
+}
+
+/// The rate index an AudioSpecificConfig gives, looking a rate it spells out up in the table.
+fn rate_index(bits: &mut Bits) -> usize {
+	let index = bits.read(4).into_usize();
+	if index != EXPLICIT_RATE {
+		return index;
+	}
+	let hertz = bits.read(EXPLICIT_RATE_BITS);
+	let rates = RATES;
+	let found = EXPLICIT_RATE;
+	for at in 0..RATE_INDICES {
+		if rates[at] == hertz {
+			found = at;
+		}
+	}
+	found
 }
 
 impl AacConfig {
 	fn from_esds(body: str) -> Option<AacConfig> {
 		let bits = Bits::over(body);
-		bits.read(32);
-		if bits.read(8) != 3 {
+		bits.skip(32);
+		if !entered(&mut bits, ES_DESCRIPTOR) {
 			return Option::None();
 		}
-		descriptor_length(&mut bits);
-		bits.read(16);
-		let flags = bits.read(8);
-		if flags & 0x80 != 0 {
-			bits.read(16);
-		}
-		if flags & 0x40 != 0 {
-			let skip = bits.read(8);
-			for step in 0..skip {
-				bits.read(8);
-			}
-		}
-		if flags & 0x20 != 0 {
-			bits.read(16);
-		}
-		if bits.read(8) != 4 {
+		skip_stream_fields(&mut bits);
+		if !entered(&mut bits, DECODER_CONFIG) {
 			return Option::None();
 		}
-		descriptor_length(&mut bits);
-		bits.read(32);
-		bits.read(32);
-		bits.read(32);
-		bits.read(8);
-		if bits.read(8) != 5 {
+		skip_decoder_fields(&mut bits);
+		if !entered(&mut bits, DECODER_SPECIFIC) {
 			return Option::None();
 		}
-		descriptor_length(&mut bits);
-		let kind = bits.read(5);
-		let index = bits.read(4).into_usize();
-		if index == 15 {
-			let hertz = bits.read(24);
-			let frequencies = FREQUENCIES;
-			index = 15;
-			for at in 0..13 {
-				if frequencies[at] == hertz {
-					index = at;
-				}
-			}
-		}
+		let object = bits.read(5);
+		let rate = rate_index(&mut bits);
 		let channels = bits.read(4).into_usize();
-		if kind != 2 || index >= 13 || channels < 1 || channels > 2 || bits.is_overrun() {
+		if object != AAC_LC_OBJECT
+			|| rate >= RATE_INDICES
+			|| channels < 1
+			|| channels > 2
+			|| bits.is_overrun()
+		{
 			return Option::None();
 		}
-		Option::Some(AacConfig { rate: index, channels: channels })
+		Option::Some(AacConfig { rate: rate, channels: channels })
 	}
 }

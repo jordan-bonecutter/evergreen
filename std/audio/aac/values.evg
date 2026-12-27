@@ -1,5 +1,12 @@
-use std::audio::Bits;
+use std::bits::Bits;
 use std::audio::Codebook;
+use std::result::Result;
+
+/// An escape's word is this many bits wider than the ones before it, at most this many ones.
+const ESCAPE_BASE_BITS = 4;
+const MAX_ESCAPE_PREFIX = 8;
+/// The largest line an escape codes: its widest word all ones, over the power of two it starts at.
+const LARGEST_ESCAPE = (1 << (MAX_ESCAPE_PREFIX + ESCAPE_BASE_BITS + 1)) - 1;
 
 fn signed_value(bits: &mut Bits, magnitude: i32) -> i32 {
 	if magnitude == 0 {
@@ -8,82 +15,58 @@ fn signed_value(bits: &mut Bits, magnitude: i32) -> i32 {
 	if bits.flag() { 0 - magnitude } else { magnitude }
 }
 
-fn escaped(bits: &mut Bits, value: i32) -> Option<i32> {
-	if value != 16 {
-		return Option::Some(value);
+/// The line an escape book's largest magnitude stands for: a prefix of ones, then a word that
+/// many bits wider than ESCAPE_BASE_BITS, added to the power of two that width starts at.
+fn escaped(bits: &mut Bits, line: i32, largest: i32) -> Result<i32, AacError> {
+	let magnitude = line.abs();
+	if magnitude != largest {
+		return Result::Ok(line);
 	}
 	let ones: u64 = 0;
 	while bits.flag() {
 		ones += 1;
-		if ones > 8 {
-			return Option::None();
+		if ones > MAX_ESCAPE_PREFIX {
+			return refuse(AacError::LongEscape());
 		}
 	}
-	let width = ones.min(8) + 4;
+	let width = ones.min(MAX_ESCAPE_PREFIX) + ESCAPE_BASE_BITS;
 	let extra = bits.read(width).into_i32_bits();
-	Option::Some((1 << width.into_i32()) + extra)
+	let value = (1 << width.into_i32()) + extra;
+	Result::Ok(if line < 0 { 0 - value } else { value })
 }
 
+/// Reads the quantized lines of one band of one window, `width` lines from `start`.
 fn values(
 	bits: &mut Bits,
 	book: &Codebook,
-	kind: u8,
+	index: usize,
 	out: &mut Quantized,
 	start: usize,
 	width: usize,
-) -> bool
-	where start <= 1024 && width <= 1024 - start
+) -> Result<(), AacError>
+	where index < SPECTRAL_BOOKS && start <= FRAME && width <= FRAME - start
 {
+	let shapes = SHAPES;
+	let shape = shapes[index];
+	let dimension = shape.dimension.min(MOST_DIMENSION);
 	let line = start;
 	let end = start + width;
-	if kind <= 4 {
-		while line < end && end - line >= 4 {
-			let index = book.decode(bits).into_i32();
-			let digits: array(i32, 4) = [index / 27, (index / 9) % 3, (index / 3) % 3, index % 3];
-			for k in 0..4 {
-				out.values[line + k] = if kind <= 2 { digits[k] - 1 } else { digits[k] };
+	while line < end && end - line >= dimension {
+		let lines = shape.lines(book.decode(bits).into_i32());
+		if !shape.signed {
+			for k in 0..dimension {
+				lines[k] = signed_value(bits, lines[k]);
 			}
-			if kind > 2 {
-				for k in 0..4 {
-					out.values[line + k] = signed_value(bits, out.values[line + k]);
-				}
-			}
-			line += 4;
 		}
-		return true;
-	}
-	let modulus: i32 = if kind <= 6 {
-		9
-	} else if kind <= 8 {
-		8
-	} else if kind <= 10 {
-		13
-	} else {
-		17
-	};
-	while line < end && end - line >= 2 {
-		let index = book.decode(bits).into_i32();
-		let first = index / modulus;
-		let second = index % modulus;
-		if kind <= 6 {
-			out.values[line] = first - 4;
-			out.values[line + 1] = second - 4;
-		} else {
-			let a = signed_value(bits, first);
-			let b = signed_value(bits, second);
-			if kind == ESCAPE {
-				let x = escaped(bits, first);
-				let y = escaped(bits, second);
-				if x is None || y is None {
-					return false;
-				}
-				a = if a < 0 { 0 - (x as Some) } else { (x as Some) };
-				b = if b < 0 { 0 - (y as Some) } else { (y as Some) };
+		if shape.escape {
+			for k in 0..dimension {
+				lines[k] = escaped(bits, lines[k], shape.largest)?;
 			}
-			out.values[line] = a;
-			out.values[line + 1] = b;
 		}
-		line += 2;
+		for k in 0..dimension {
+			out.values[line + k] = lines[k];
+		}
+		line += dimension;
 	}
-	true
+	Result::Ok(())
 }

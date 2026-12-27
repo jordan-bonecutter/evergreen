@@ -1,253 +1,302 @@
-use std::audio::Bits;
+use std::bits::Bits;
 use std::audio::Channels;
 use std::audio::Error;
 use std::audio::Frames;
 use std::audio::Rate;
 use std::result::Result;
 
-const SINGLE: u32 = 0;
-const PAIR: u32 = 1;
-const LOW_FREQUENCY: u32 = 3;
-const DATA: u32 = 4;
-const FILL: u32 = 6;
-const END: u32 = 7;
+/// A data element's byte count; at its largest an esc_count adds on.
+const DATA_COUNT_BITS = 8;
+const DATA_COUNT_ESCAPE = 255;
+/// A fill element's byte count; at its largest an esc_count adds on, less one.
+const FILL_COUNT_BITS = 4;
+const FILL_COUNT_ESCAPE = 15;
+const ESCAPE_COUNT_BITS = 8;
+/// ms_mask_present: no band, each band by its own flag, every band, or the reserved value.
+const NO_MASK: u32 = 0;
+const EACH_BAND: u32 = 1;
+const EVERY_BAND: u32 = 2;
+const RESERVED_MASK: u32 = 3;
+const MASK_BITS = 2;
+/// The most channels this decoder reads: mono and stereo.
+const MOST_CHANNELS = 2;
+/// The seed of the noise substitution generator, ffmpeg's, so noise bands match its output.
+const NOISE_SEED: u32 = 0x1F2E3D4C;
 
+/// An AAC-LC decoder for one mono or stereo stream at one rate index.
 type Aac = struct {
 	tables: Tables;
 	rate: usize;
+	hertz: Rate;
 	channels: usize;
-	streams: array(Stream, 2);
-	states: array(State, 2);
+	streams: array(Stream, MOST_CHANNELS);
+	states: array(State, MOST_CHANNELS);
 	random: u32;
-	masks: array(bool, 512);
+	masks: array(bool, SLOTS);
 } where {
-	fact sane = self.rate < 13 && 1 <= self.channels && self.channels <= 2;
+	fact sane = self.rate < RATE_INDICES && 1 <= self.channels && self.channels <= MOST_CHANNELS;
 };
 
 impl Aac {
-	fn new(rate: usize, channels: usize) -> Option<Aac> {
-		if rate >= 13 || channels < 1 || channels > 2 {
-			return Option::None();
+	fn new(rate: usize, channels: usize) -> Result<Aac, AacError> {
+		if rate >= RATE_INDICES {
+			return refuse(AacError::ReservedRate());
 		}
-		Option::Some(Aac {
+		if channels < 1 || channels > MOST_CHANNELS {
+			return refuse(AacError::Channels(channels));
+		}
+		let rates = RATES;
+		let hertz = Rate::new(rates[rate]);
+		if hertz is None {
+			return refuse(AacError::ReservedRate());
+		}
+		Result::Ok(Aac {
 			tables: Tables::new(),
 			rate: rate,
+			hertz: (hertz as Some),
 			channels: channels,
 			streams: [Stream::new(), Stream::new()],
 			states: [State::new(), State::new()],
-			random: 0x1F2E3D4C,
-			masks: [false; 512],
+			random: NOISE_SEED,
+			masks: [false; SLOTS],
 		})
 	}
 
 	method& hertz() -> u32 {
-		let rates = RATES;
-		rates[self.rate]
+		self.hertz.hertz
 	}
 
+	method& layout() -> Channels {
+		Channels { count: self.channels }
+	}
+
+	/// Decodes one raw data block, as an ADTS frame or an MP4 sample holds it, and appends its
+	/// samples to `out`, interleaved.
 	mut method& block(data: str, out: &mut Vec<f32>) -> Result<(), Error> {
+		self.raw_block(data, out).map_error(fn(error: AacError) -> Error { Error::Aac(error) })
+	}
+
+	mut method& raw_block(data: str, out: &mut Vec<f32>) -> Result<(), AacError> {
 		let bits = Bits::over(data);
-		let seen: usize = 0;
-		while true {
-			let kind = bits.read(3);
-			if bits.is_overrun() {
-				return Result::Err(Error::TRUNCATED);
-			}
-			if kind == END {
-				break;
-			}
-			if kind != FILL {
-				bits.read(4);
-			}
-			if kind == SINGLE || kind == LOW_FREQUENCY {
-				if self.channels != 1 || seen != 0 {
-					return Result::Err(Error::UNSUPPORTED);
-				}
-				let parsed = self.streams[0].parse(
-					&mut bits,
-					Option<Info>::None(),
-					self.rate,
-					&self.tables,
-					&mut self.random,
-				);
-				if parsed is Err {
-					return parsed;
-				}
-				seen += 1;
-			} else if kind == PAIR {
-				if self.channels != 2 || seen != 0 {
-					return Result::Err(Error::UNSUPPORTED);
-				}
-				let paired = self.pair(&mut bits);
-				if paired is Err {
-					return paired;
-				}
-				seen += 2;
-			} else if kind == DATA {
-				let aligned = bits.flag();
-				let count = bits.read(8).into_usize();
-				if count == 255 {
-					count += bits.read(8).into_usize();
-				}
-				if aligned {
-					bits.align();
-				}
-				for step in 0..count {
-					bits.read(8);
-				}
-			} else if kind == FILL {
-				let count = bits.read(4).into_usize();
-				if count == 15 {
-					count += bits.read(8).into_usize();
-					count -= 1;
-				}
-				for step in 0..count {
-					bits.read(8);
-				}
-			} else {
-				return Result::Err(Error::UNSUPPORTED);
-			}
+		let coded: usize = 0;
+		let element = next_element(&mut bits)?;
+		while !(element is End) {
+			coded += self.element(&mut bits, element, coded)?;
+			element = next_element(&mut bits)?;
 		}
-		if seen != self.channels {
-			return Result::Err(Error::DATA);
+		if coded != self.channels {
+			return refuse(AacError::MissingChannels());
 		}
-		for channel in 0..self.channels {
-			let index = channel.min(1);
-			self.streams[index].shape(self.rate);
-			self.states[index].synthesize(&self.streams[index], &mut self.tables);
-		}
-		for n in 0..1024 {
-			out.push(self.states[0].output.values[n]);
-			if self.channels == 2 {
-				out.push(self.states[1].output.values[n]);
-			}
-		}
+		self.synthesize(out);
 		Result::Ok(())
 	}
 
-	mut method& pair(bits: &mut Bits) -> Result<(), Error> {
+	/// Reads one element, giving how many channels it coded.
+	mut method& element(
+		bits: &mut Bits,
+		element: Element,
+		coded: usize,
+	) -> Result<usize, AacError> {
+		match element {
+			Single => self.single(bits, coded),
+			LowFrequency => self.single(bits, coded),
+			Pair => self.pair(bits, coded),
+			Data => skip_data(bits),
+			Fill => skip_fill(bits),
+			Coupling => refuse(AacError::Coupling()),
+			ProgramConfig => refuse(AacError::ProgramConfig()),
+			End => Result::Ok(0),
+		}
+	}
+
+	mut method& single(bits: &mut Bits, coded: usize) -> Result<usize, AacError> {
+		bits.skip(INSTANCE_TAG_BITS);
+		if self.channels != 1 || coded != 0 {
+			return refuse(AacError::ChannelElement());
+		}
+		self.channel(bits, 0, Option<Info>::None())?;
+		Result::Ok(1)
+	}
+
+	mut method& pair(bits: &mut Bits, coded: usize) -> Result<usize, AacError> {
+		bits.skip(INSTANCE_TAG_BITS);
+		if self.channels != 2 || coded != 0 {
+			return refuse(AacError::ChannelElement());
+		}
 		let common = bits.flag();
-		let shared = Option<Info>::None();
-		let mode: u32 = 0;
-		self.masks = [false; 512];
-		if common {
-			let info = Info::parse(bits, self.rate);
-			if info is None {
-				return Result::Err(Error::UNSUPPORTED);
+		self.masks = [false; SLOTS];
+		if !common {
+			self.channel(bits, 0, Option<Info>::None())?;
+			self.channel(bits, 1, Option<Info>::None())?;
+			return Result::Ok(2);
+		}
+		let info = Info::parse(bits, self.rate)?;
+		let mid_side = self.read_masks(bits, &info)?;
+		let shared = Option<Info>::Some(info);
+		self.channel(bits, 0, shared)?;
+		self.channel(bits, 1, shared)?;
+		self.stereo(mid_side);
+		Result::Ok(2)
+	}
+
+	/// Reads one channel's stream, its window shared with the other's when `shared` holds one.
+	mut method& channel(bits: &mut Bits, index: usize, shared: Option<Info>) -> Result<(), AacError>
+		where index < MOST_CHANNELS
+	{
+		self.streams[index].parse(bits, shared, self.rate, &self.tables, &mut self.random)
+	}
+
+	/// Reads which bands are coded mid/side, giving whether any may be.
+	mut method& read_masks(bits: &mut Bits, info: &Info) -> Result<bool, AacError> {
+		let present = bits.read(MASK_BITS);
+		if present == RESERVED_MASK {
+			return refuse(AacError::ReservedStereoMask());
+		}
+		for group in 0..info.groups.min(MAX_GROUPS) {
+			for band in 0..info.bands.min(MAX_BANDS) {
+				self.masks[slot(group, band)] = present == EVERY_BAND
+					|| (present == EACH_BAND && bits.flag());
 			}
-			let found = (info as Some);
-			mode = bits.read(2);
-			if mode == 3 {
-				return Result::Err(Error::DATA);
-			}
-			for group in 0..found.groups.min(8) {
-				for band in 0..found.bands.min(51) {
-					self.masks[slot(group, band)] = mode == 2 || (mode == 1 && bits.flag());
-				}
-			}
-			shared = Option<Info>::Some(found);
 		}
-		let left = self.streams[0].parse(bits, shared, self.rate, &self.tables, &mut self.random);
-		if left is Err {
-			return left;
-		}
-		let right = self.streams[1].parse(bits, shared, self.rate, &self.tables, &mut self.random);
-		if right is Err {
-			return right;
-		}
-		if common {
-			self.stereo(mode != 0);
-		}
-		Result::Ok(())
+		Result::Ok(present != NO_MASK)
 	}
 
 	mut method& stereo(mid_side: bool) {
 		let info = self.streams[0].info;
 		let window: usize = 0;
-		for group in 0..info.groups.min(8) {
+		for group in 0..info.groups.min(MAX_GROUPS) {
 			let length = info.lengths[group];
-			for band in 0..info.bands.min(51) {
+			for band in 0..info.bands.min(MAX_BANDS) {
 				let at = slot(group, band);
-				let left_kind = self.streams[0].kinds[at];
-				let right_kind = self.streams[1].kinds[at];
-				let width = info.width(band);
+				let masked = mid_side && self.masks[at];
 				for step in 0..length {
-					let start = (window + step) * 128 + info.offsets[band];
-					if start <= 1024 && width <= 1024 - start {
-						if right_kind == OPPOSITE || right_kind == INTENSITY {
-							let sign: f32 = if right_kind == INTENSITY { 1.0 } else { -1.0 };
-							let turned = if mid_side && self.masks[at] { sign.neg() } else { sign };
-							let scale = turned
-								* self.tables.gains[(200 - self.streams[1].scales[at])
-									.max(0)
-									.min(511)
-									.into_usize()];
-							for line in start..start + width {
-								self.streams[1].spectrum.values[line] = self.streams[0].spectrum.values[line]
-									* scale;
-							}
-						} else if mid_side
-							&& self.masks[at]
-							&& left_kind < NOISE
-							&& right_kind < NOISE
-						{
-							for line in start..start + width {
-								let m = self.streams[0].spectrum.values[line];
-								let s = self.streams[1].spectrum.values[line];
-								self.streams[0].spectrum.values[line] = m + s;
-								self.streams[1].spectrum.values[line] = m - s;
-							}
-						}
-					}
+					let start = (window + step) * SHORT_LINES + info.offsets[band];
+					self.stereo_band(at, start, info.width(band), masked);
 				}
 			}
 			window += length;
 		}
 	}
+
+	/// Rebuilds one band of the right channel from intensity stereo, or both from mid/side.
+	mut method& stereo_band(at: usize, start: usize, width: usize, masked: bool) where at < SLOTS {
+		if start > FRAME || width > FRAME - start {
+			return;
+		}
+		let right = self.streams[1].kinds[at];
+		if right is InPhase || right is OutOfPhase {
+			let sign: f32 = if right is InPhase { 1.0 } else { -1.0 };
+			let turned = if masked { sign.neg() } else { sign };
+			let scale = turned * self.tables.gain(0 - self.streams[1].scales[at]);
+			for line in start..start + width {
+				self.streams[1].spectrum.values[line] = self.streams[0].spectrum.values[line]
+					* scale;
+			}
+		} else if masked && self.streams[0].kinds[at].coded() && right.coded() {
+			for line in start..start + width {
+				let mid = self.streams[0].spectrum.values[line];
+				let side = self.streams[1].spectrum.values[line];
+				self.streams[0].spectrum.values[line] = mid + side;
+				self.streams[1].spectrum.values[line] = mid - side;
+			}
+		}
+	}
+
+	/// Shapes and transforms each channel's spectrum and appends the frame, interleaved.
+	mut method& synthesize(out: &mut Vec<f32>) {
+		for channel in 0..self.channels {
+			let index = channel.min(1);
+			self.streams[index].shape(self.rate);
+			self.states[index].synthesize(&self.streams[index], &mut self.tables);
+		}
+		for n in 0..FRAME {
+			out.push(self.states[0].output.values[n]);
+			if self.channels == 2 {
+				out.push(self.states[1].output.values[n]);
+			}
+		}
+	}
+}
+
+fn next_element(bits: &mut Bits) -> Result<Element, AacError> {
+	let elements = ELEMENTS;
+	let element = elements[(bits.read(ELEMENT_ID_BITS) & 7).into_usize()];
+	if bits.is_overrun() {
+		return refuse(AacError::EndsEarly());
+	}
+	Result::Ok(element)
+}
+
+fn skip_data(bits: &mut Bits) -> Result<usize, AacError> {
+	bits.skip(INSTANCE_TAG_BITS);
+	let aligned = bits.flag();
+	let count = bits.read(DATA_COUNT_BITS).into_usize();
+	if count == DATA_COUNT_ESCAPE {
+		count += bits.read(ESCAPE_COUNT_BITS).into_usize();
+	}
+	if aligned {
+		bits.align();
+	}
+	skip_bytes(bits, count);
+	Result::Ok(0)
+}
+
+fn skip_fill(bits: &mut Bits) -> Result<usize, AacError> {
+	let count = bits.read(FILL_COUNT_BITS).into_usize();
+	if count == FILL_COUNT_ESCAPE {
+		count += bits.read(ESCAPE_COUNT_BITS).into_usize();
+		count -= 1;
+	}
+	skip_bytes(bits, count);
+	Result::Ok(0)
+}
+
+fn skip_bytes(bits: &mut Bits, count: usize) {
+	for step in 0..count {
+		bits.skip(8);
+	}
 }
 
 /// Decodes AAC-LC in ADTS frames, mono or stereo, to `f32` samples.
 fn decode_aac(file: str) -> Result<Frames<f32>, Error> {
-	let at: usize = 0;
-	let decoder = Option<Aac>::None();
+	let first = first_frame(file);
+	if first is None {
+		return Result::Err(Error::UnknownFormat());
+	}
+	let (at, opening) = (first as Some);
+	let decoder = Aac::new(opening.rate, opening.channels).map_error(fn(error: AacError) -> Error {
+		Error::Aac(error)
+	})?;
 	let samples = Vec<f32>::new();
 	while at < file.len {
 		let rest = file.after(at);
-		let header = Adts::parse(rest);
-		if header is None {
-			if decoder is None {
-				at += 1;
-			} else {
-				return Result::Err(Error::DATA);
-			}
-		} else {
-			let found = (header as Some);
-			if decoder is None {
-				decoder = Aac::new(found.rate, found.channels);
-				if decoder is None {
-					return Result::Err(Error::UNSUPPORTED);
-				}
-			}
-			let frame = rest.try_slice(found.header, found.length);
-			if frame is None {
-				break;
-			}
-			if found.blocks != 1 {
-				return Result::Err(Error::UNSUPPORTED);
-			}
-			decoder.get().block((frame as Some), &mut samples)?;
-			at += found.length;
+		let header = Adts::parse(rest).map_error(fn(error: AacError) -> Error {
+			Error::Aac(error)
+		})?;
+		let frame = rest.try_slice(header.header, header.length);
+		if frame is None {
+			break;
 		}
+		if header.blocks != 1 {
+			return Result::Err(Error::Aac(AacError::Blocks()));
+		}
+		decoder.block((frame as Some), &mut samples)?;
+		at += header.length;
 	}
-	if decoder is None {
-		return Result::Err(Error::UNKNOWN_FORMAT);
-	}
-	let made = decoder.get();
-	let channels = Channels::new(made.channels).expect("one or two channels");
-	let rate = Rate::new(made.hertz()).expect("an AAC rate is audible");
-	let frames = Frames<f32>::interleaved(samples, channels, rate);
+	let frames = Frames<f32>::interleaved(samples, decoder.layout(), decoder.hertz);
 	if frames is None {
-		return Result::Err(Error::DATA);
+		return Result::Err(Error::Data());
 	}
 	Result::Ok((frames as Some))
+}
+
+/// The first place an ADTS header parses, and the header.
+fn first_frame(file: str) -> Option<(usize, Adts)> {
+	for at in 0..file.len {
+		let header = Adts::parse(file.after(at));
+		if header is Ok {
+			return Option::Some((at, (header as Ok)));
+		}
+	}
+	Option::None()
 }

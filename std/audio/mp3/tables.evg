@@ -1,13 +1,11 @@
 use std::audio::Codebook;
+use std::audio::QUARTER_POWERS;
 use std::audio::four_thirds;
+use std::audio::quarter_gain;
 use std::exp::power_of_two;
 use std::trig::cos;
 use std::trig::sin;
 
-const PI: f64 = 3.14159265358979324;
-const QUARTERS: array(f64, 4) = [
-	1.0, 1.18920711500272107, 1.41421356237309505, 1.68179283050742909,
-];
 const ALIASING: array(f64, 8) = [-0.6, -0.535, -0.33, -0.185, -0.095, -0.041, -0.0142, -0.0037];
 const QUAD_LENGTHS: array(u8, 16) = [6, 6, 6, 6, 6, 6, 5, 5, 5, 5, 5, 4, 4, 4, 4, 1];
 const QUAD_SYMBOLS: array(u8, 16) = [11, 15, 13, 14, 7, 5, 9, 6, 3, 10, 12, 2, 1, 4, 8, 0];
@@ -108,25 +106,21 @@ impl Tables {
 			let whole = value.into_f64();
 			self.powers[value] = four_thirds(whole).into_f32();
 		}
-		let quarters = QUARTERS;
 		for at in 0..512 {
-			let exponent = at.into_i64() - GAIN_OFFSET;
-			let floor = if exponent < 0 { (exponent - 3) / 4 } else { exponent / 4 };
-			let rest = (exponent - floor * 4).max(0).min(3).into_usize();
-			self.gains[at] = (power_of_two(floor) * quarters[rest]).into_f32();
+			self.gains[at] = quarter_gain(at.into_i64() - GAIN_OFFSET);
 		}
 	}
 
 	mut method& fill_cosines() {
 		for i in 0..36 {
 			for k in 0..18 {
-				let angle = PI / 72.0 * (2 * i + 1 + 18).into_f64() * (2 * k + 1).into_f64();
+				let angle = f64::PI / 72.0 * (2 * i + 1 + 18).into_f64() * (2 * k + 1).into_f64();
 				self.long_cosines[i * 18 + k] = cos(angle).into_f32();
 			}
 		}
 		for i in 0..12 {
 			for k in 0..6 {
-				let angle = PI / 24.0 * (2 * i + 1 + 6).into_f64() * (2 * k + 1).into_f64();
+				let angle = f64::PI / 24.0 * (2 * i + 1 + 6).into_f64() * (2 * k + 1).into_f64();
 				self.short_cosines[i * 6 + k] = cos(angle).into_f32();
 			}
 		}
@@ -134,25 +128,25 @@ impl Tables {
 
 	mut method& fill_windows() {
 		for i in 0..36 {
-			let long = sin(PI / 36.0 * (i.into_f64() + 0.5));
+			let long = sin(f64::PI / 36.0 * (i.into_f64() + 0.5));
 			self.windows[i] = long.into_f32();
 			let start: f64 = if i < 18 {
 				long
 			} else if i < 24 {
 				1.0
 			} else if i < 30 {
-				sin(PI / 12.0 * ((i - 18).into_f64() + 0.5))
+				sin(f64::PI / 12.0 * ((i - 18).into_f64() + 0.5))
 			} else {
 				0.0
 			};
 			self.windows[36 + i] = start.into_f32();
 			if i < 12 {
-				self.windows[72 + i] = sin(PI / 12.0 * (i.into_f64() + 0.5)).into_f32();
+				self.windows[72 + i] = sin(f64::PI / 12.0 * (i.into_f64() + 0.5)).into_f32();
 			}
 			let stop: f64 = if i < 6 {
 				0.0
 			} else if i < 12 {
-				sin(PI / 12.0 * ((i - 6).into_f64() + 0.5))
+				sin(f64::PI / 12.0 * ((i - 6).into_f64() + 0.5))
 			} else if i < 18 {
 				1.0
 			} else {
@@ -184,9 +178,9 @@ impl Tables {
 	}
 
 	mut method& fill_intensity() {
-		let quarters = QUARTERS;
+		let quarters = QUARTER_POWERS;
 		for position in 0..7 {
-			let angle = position.into_f64() * PI / 12.0;
+			let angle = position.into_f64() * f64::PI / 12.0;
 			let total = sin(angle) + cos(angle);
 			self.intensity[position] = (sin(angle) / total).into_f32();
 			self.intensity[7 + position] = (cos(angle) / total).into_f32();

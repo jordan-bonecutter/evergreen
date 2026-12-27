@@ -1,3 +1,5 @@
+/// What a channel carries from one frame to the next: the second half of its last block, and the
+/// shape of the window that block ended in.
 type State = struct {
 	overlap: Coefficients;
 	kbd: bool;
@@ -9,57 +11,118 @@ impl State {
 		State { overlap: Coefficients::new(), kbd: false, output: Coefficients::new() }
 	}
 
+	/// Transforms the stream's spectrum to a block, windows it by its sequence, and overlaps its
+	/// first half with the last block's second half to give this frame's output.
 	mut method& synthesize(stream: &Stream, tables: &mut Tables) {
 		let info = stream.info;
-		let previous = self.kbd;
-		let kbd = info.kbd;
-		let transformed: array(f32, 2048) = [0.0; 2048];
-		let windowed: array(f32, 2048) = [0.0; 2048];
-		if info.sequence != SHORT {
-			tables.long.run(&stream.spectrum, 0, &mut transformed);
-			for n in 0..1024 {
-				windowed[n] = if info.sequence == STOP {
-					if n < 448 {
-						0.0
-					} else if n < 576 {
-						transformed[n] * tables.windows.short(previous, n - 448)
-					} else {
-						transformed[n]
-					}
-				} else {
-					transformed[n] * tables.windows.long(previous, n)
-				};
+		let shapes = Shapes { previous: self.kbd, current: info.kbd };
+		let block: array(f32, BLOCK) = [0.0; BLOCK];
+		match info.sequence {
+			OnlyLong => {
+				let transformed = long_transform(stream, tables);
+				long_rise(&transformed, &tables.windows, shapes, &mut block);
+				long_fall(&transformed, &tables.windows, shapes, &mut block);
 			}
-			for n in 1024..2048 {
-				windowed[n] = if info.sequence == START {
-					if n < 1472 {
-						transformed[n]
-					} else if n < 1600 {
-						transformed[n] * tables.windows.short(kbd, 1599 - n)
-					} else {
-						0.0
-					}
-				} else {
-					transformed[n] * tables.windows.long(kbd, 2047 - n)
-				};
+			LongStart => {
+				let transformed = long_transform(stream, tables);
+				long_rise(&transformed, &tables.windows, shapes, &mut block);
+				short_fall(&transformed, &tables.windows, shapes, &mut block);
 			}
-		} else {
-			for window in 0..8 {
-				tables.short.run(&stream.spectrum, window * 128, &mut transformed);
-				let left = if window == 0 { previous } else { kbd };
-				let base = 448 + 128 * window;
-				for n in 0..128 {
-					windowed[base + n] = windowed[base + n]
-						+ transformed[n] * tables.windows.short(left, n);
-					windowed[base + 128 + n] = windowed[base + 128 + n]
-						+ transformed[128 + n] * tables.windows.short(kbd, 127 - n);
-				}
+			LongStop => {
+				let transformed = long_transform(stream, tables);
+				short_rise(&transformed, &tables.windows, shapes, &mut block);
+				long_fall(&transformed, &tables.windows, shapes, &mut block);
 			}
+			EightShort => eight_short(stream, tables, shapes, &mut block),
 		}
-		for n in 0..1024 {
-			self.output.values[n] = windowed[n] + self.overlap.values[n];
-			self.overlap.values[n] = windowed[1024 + n];
+		for n in 0..FRAME {
+			self.output.values[n] = block[n] + self.overlap.values[n];
+			self.overlap.values[n] = block[FRAME + n];
 		}
-		self.kbd = kbd;
+		self.kbd = info.kbd;
+	}
+}
+
+fn long_transform(stream: &Stream, tables: &mut Tables) -> array(f32, BLOCK) {
+	let transformed: array(f32, BLOCK) = [0.0; BLOCK];
+	tables.long.run(&stream.spectrum, 0, &mut transformed);
+	transformed
+}
+
+/// The first half under a long window rising.
+fn long_rise(
+	transformed: &array(f32, BLOCK),
+	windows: &Windows,
+	shapes: Shapes,
+	block: &mut array(f32, BLOCK),
+) {
+	for n in 0..FRAME {
+		block[n] = transformed[n] * windows.long(shapes.previous, n);
+	}
+}
+
+/// The second half under a long window falling.
+fn long_fall(
+	transformed: &array(f32, BLOCK),
+	windows: &Windows,
+	shapes: Shapes,
+	block: &mut array(f32, BLOCK),
+) {
+	for n in FRAME..BLOCK {
+		block[n] = transformed[n] * windows.long(shapes.current, BLOCK - 1 - n);
+	}
+}
+
+/// The first half of a LONG_STOP block: zero, a short window rising where the short windows begin,
+/// then flat.
+fn short_rise(
+	transformed: &array(f32, BLOCK),
+	windows: &Windows,
+	shapes: Shapes,
+	block: &mut array(f32, BLOCK),
+) {
+	for n in SHORTS_BEGIN..SHORTS_BEGIN + SHORT_LINES {
+		block[n] = transformed[n] * windows.short(shapes.previous, n - SHORTS_BEGIN);
+	}
+	for n in SHORTS_BEGIN + SHORT_LINES..FRAME {
+		block[n] = transformed[n];
+	}
+}
+
+/// The second half of a LONG_START block: flat, a short window falling where the short windows
+/// end, then zero.
+fn short_fall(
+	transformed: &array(f32, BLOCK),
+	windows: &Windows,
+	shapes: Shapes,
+	block: &mut array(f32, BLOCK),
+) {
+	for n in FRAME..SHORTS_END - SHORT_LINES {
+		block[n] = transformed[n];
+	}
+	for n in SHORTS_END - SHORT_LINES..SHORTS_END {
+		block[n] = transformed[n] * windows.short(shapes.current, SHORTS_END - 1 - n);
+	}
+}
+
+/// Eight short blocks, each windowed and overlapped with the next, from where the short windows
+/// begin.
+fn eight_short(
+	stream: &Stream,
+	tables: &mut Tables,
+	shapes: Shapes,
+	block: &mut array(f32, BLOCK),
+) {
+	let transformed: array(f32, BLOCK) = [0.0; BLOCK];
+	for window in 0..SHORT_WINDOWS {
+		tables.short.run(&stream.spectrum, window * SHORT_LINES, &mut transformed);
+		let rising = if window == 0 { shapes.previous } else { shapes.current };
+		let base = SHORTS_BEGIN + SHORT_LINES * window;
+		for n in 0..SHORT_LINES {
+			block[base + n] = block[base + n] + transformed[n] * tables.windows.short(rising, n);
+			block[base + SHORT_LINES + n] = block[base + SHORT_LINES + n]
+				+ transformed[SHORT_LINES + n]
+					* tables.windows.short(shapes.current, SHORT_LINES - 1 - n);
+		}
 	}
 }

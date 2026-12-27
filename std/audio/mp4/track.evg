@@ -3,6 +3,23 @@ use std::audio::Reader;
 use std::audio::alac::cookie::Cookie;
 use std::result::Result;
 
+/// A full box's version and flags, and an entry count after them.
+const FULL_BOX_FIELDS = 4;
+const ENTRY_COUNT_BYTES = 4;
+/// A full box's flags after its version byte.
+const FLAGS_BYTES = 3;
+/// The zero a handler box holds before its handler type.
+const PRE_DEFINED_BYTES = 4;
+/// A box's size and type.
+const BOX_HEADER_BYTES = 8;
+/// A sample entry's reserved bytes and data reference index.
+const SAMPLE_ENTRY_BYTES = 8;
+/// A sound sample entry's fields after those, and what QuickTime's versions 1 and 2 add.
+const SOUND_FIELDS_BYTES = 20;
+const SOUND_VERSION_1_BYTES = 16;
+const SOUND_VERSION_2_BYTES = 36;
+
+/// A movie's first sound track: codec, timescale, samples, and the edit list's delay and length.
 type Track = struct {
 	codec: Codec;
 	timescale: u32;
@@ -17,7 +34,7 @@ fn handler(mdia: Option<Atom>) -> u32 {
 		return 0;
 	}
 	let reader = Reader::over((found as Some).body);
-	reader.skip(8);
+	reader.skip(FULL_BOX_FIELDS + PRE_DEFINED_BYTES);
 	reader.u32_be()
 }
 
@@ -27,61 +44,43 @@ fn timescale_of(atom: Option<Atom>) -> u32 {
 	}
 	let reader = Reader::over((atom as Some).body);
 	let version = reader.byte();
-	reader.skip(if version == 1 { 19 } else { 11 });
+	let time_bytes: usize = if version == 1 { 8 } else { 4 };
+	reader.skip(FLAGS_BYTES + 2 * time_bytes);
 	reader.u32_be()
 }
 
-fn codec(stbl: Option<Atom>) -> Option<Codec> {
-	let stsd = inside(stbl, STSD);
-	if stsd is None {
-		return Option::None();
-	}
-	let entries = (stsd as Some).body.try_after(8);
-	if entries is None {
-		return Option::None();
-	}
-	let list = (entries as Some);
+/// The sample description's first entry: its type, and the boxes after its audio fields.
+fn first_entry(stbl: Option<Atom>) -> Option<Atom> {
+	let stsd = inside(stbl, STSD)?;
+	let list = stsd.body.try_after(FULL_BOX_FIELDS + ENTRY_COUNT_BYTES)?;
 	let reader = Reader::over(list);
 	let size = reader.u32_be().into_usize();
 	let kind = reader.u32_be();
-	let entry = list.try_slice(8, size);
-	if entry is None {
-		return Option::None();
-	}
-	let body = (entry as Some);
+	let body = list.try_slice(BOX_HEADER_BYTES, size)?;
 	let fields = Reader::over(body);
-	fields.skip(8);
+	fields.skip(SAMPLE_ENTRY_BYTES);
 	let version = fields.u16_be();
-	let extra: usize = if version == 1 { 16 } else if version == 2 { 36 } else { 0 };
-	let children = body.try_after(28 + extra);
-	if children is None {
-		return Option::None();
+	let extra: usize = if version == 1 {
+		SOUND_VERSION_1_BYTES
+	} else if version == 2 {
+		SOUND_VERSION_2_BYTES
+	} else {
+		0
+	};
+	let children = body.try_after(SAMPLE_ENTRY_BYTES + SOUND_FIELDS_BYTES + extra)?;
+	Option::Some(Atom { kind: kind, body: children })
+}
+
+fn codec(stbl: Option<Atom>) -> Option<Codec> {
+	let entry = first_entry(stbl)?;
+	if entry.kind == MP4A {
+		let esds = find(entry.body, ESDS)?;
+		return Option::Some(Codec::Aac(AacConfig::from_esds(esds.body)?));
 	}
-	if kind == MP4A {
-		let esds = find((children as Some), ESDS);
-		if esds is None {
-			return Option::None();
-		}
-		let config = AacConfig::from_esds((esds as Some).body);
-		if config is None {
-			return Option::None();
-		}
-		return Option::Some(Codec::Aac((config as Some)));
-	}
-	if kind == ALAC {
-		let magic = find((children as Some), ALAC);
-		if magic is None {
-			return Option::None();
-		}
-		let cookie = (magic as Some).body.try_after(4);
-		if cookie is None {
-			return Option::None();
-		}
-		let parsed = Cookie::parse((cookie as Some));
-		if parsed is None {
-			return Option::None();
-		}
-		return Option::Some(Codec::Lossless((parsed as Some)));
+	if entry.kind == ALAC {
+		let magic = find(entry.body, ALAC)?;
+		let cookie = magic.body.try_after(FULL_BOX_FIELDS)?;
+		return Option::Some(Codec::Lossless(Cookie::parse(cookie)?));
 	}
 	Option::None()
 }
@@ -108,6 +107,8 @@ fn sizes(stbl: Option<Atom>) -> Option<Vec<usize>> {
 	Option::Some(measured)
 }
 
+/// Cuts each sample out of the file, chunk by chunk from the chunk offsets, as many from each as
+/// the sample-to-chunk table says.
 fn placed(stbl: Option<Atom>, file: str, lengths: &Vec<usize>) -> Option<Vec<str>> {
 	let wide = inside(stbl, CO64);
 	let chunks = if wide is Some { wide } else { inside(stbl, STCO) };
@@ -117,48 +118,40 @@ fn placed(stbl: Option<Atom>, file: str, lengths: &Vec<usize>) -> Option<Vec<str
 	}
 	let width: usize = if wide is Some { 8 } else { 4 };
 	let offsets = Reader::over((chunks as Some).body);
-	offsets.skip(4);
+	offsets.skip(FULL_BOX_FIELDS);
 	let chunk_count = offsets.u32_be().into_usize();
-	let table = Reader::over((runs as Some).body);
-	table.skip(4);
-	let run_count = table.u32_be().into_usize();
-	let run: usize = 0;
-	let per_chunk: usize = 0;
-	let next_first: usize = 1;
+	let held = Runs::over((runs as Some).body);
 	let found = Vec<str>::new();
 	for chunk in 1..chunk_count.min(offsets.left() / width) + 1 {
-		while run < run_count && chunk == next_first {
-			table.skip(4);
-			per_chunk = table.u32_be().into_usize();
-			table.skip(4);
-			run += 1;
-			let peek = table;
-			next_first = if run < run_count { peek.u32_be().into_usize() } else { 0 };
-		}
+		let wanted = held.samples_in(chunk);
 		let at: u64 = if width == 8 { offsets.u64_be() } else { offsets.u32_be().into_u64() };
-		for step in 0..per_chunk.min(lengths.len - found.len.min(lengths.len)) {
-			let index = found.len;
-			let size = lengths.try_index(index);
-			if size is None {
-				return Option::None();
-			}
-			let length = (*(size as Some)).into_u64();
-			if at > file.len.into_u64() || length > file.len.into_u64() - at {
-				return Option::None();
-			}
-			let from = at.into_usize();
-			let piece = file.try_slice(from, from + length.into_usize());
-			if piece is None {
-				return Option::None();
-			}
-			found.push((piece as Some));
-			at += length;
-		}
+		cut_chunk(file, at, wanted, lengths, &mut found)?;
 	}
-	if found.len != lengths.len || table.short || offsets.short {
+	if found.len != lengths.len || held.table.short || offsets.short {
 		return Option::None();
 	}
 	Option::Some(found)
+}
+
+/// Cuts up to `count` samples from `at` on, the next of `lengths` each, onto `found`.
+fn cut_chunk(
+	file: str,
+	at: u64,
+	count: usize,
+	lengths: &Vec<usize>,
+	found: &mut Vec<str>,
+) -> Option<()> {
+	let from = at;
+	for step in 0..count.min(lengths.len - found.len.min(lengths.len)) {
+		let length = (*lengths.try_index(found.len)?).into_u64();
+		if from > file.len.into_u64() || length > file.len.into_u64() - from {
+			return Option::None();
+		}
+		let start = from.into_usize();
+		found.push(file.try_slice(start, start + length.into_usize())?);
+		from += length;
+	}
+	Option::Some(())
 }
 
 fn edit(trak: str, movie_scale: u32, media_scale: u32) -> (u64, Option<u64>) {
@@ -189,7 +182,7 @@ impl Track {
 	fn parse(file: str) -> Result<Track, Error> {
 		let moov = find(file, MOOV);
 		if moov is None {
-			return Result::Err(Error::UNKNOWN_FORMAT);
+			return Result::Err(Error::UnknownFormat());
 		}
 		let movie_scale = timescale_of(inside(moov, MVHD));
 		let tracks = every((moov as Some).body, TRAK);
@@ -200,16 +193,16 @@ impl Track {
 				let stbl = inside(inside(mdia, MINF), STBL);
 				let found = codec(stbl);
 				if found is None {
-					return Result::Err(Error::UNSUPPORTED);
+					return Result::Err(Error::Unsupported());
 				}
 				let lengths = sizes(stbl);
 				if lengths is None {
-					return Result::Err(Error::HEADER);
+					return Result::Err(Error::Header());
 				}
 				let measured = (lengths as Some);
 				let samples = placed(stbl, file, &measured);
 				if samples is None {
-					return Result::Err(Error::HEADER);
+					return Result::Err(Error::Header());
 				}
 				let scale = timescale_of(inside(mdia, MDHD));
 				let (skip, keep) = edit(trak, movie_scale, scale);
@@ -222,6 +215,6 @@ impl Track {
 				});
 			}
 		}
-		Result::Err(Error::NO_TRACK)
+		Result::Err(Error::NoTrack())
 	}
 }

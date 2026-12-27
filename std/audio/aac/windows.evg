@@ -1,12 +1,17 @@
 use std::trig::sin;
 
-const PI: f64 = 3.14159265358979324;
+/// The Kaiser-Bessel-derived windows' alpha for long and short windows.
+const LONG_ALPHA: f64 = 4.0;
+const SHORT_ALPHA: f64 = 6.0;
+/// Terms of the series the Bessel function is summed to, past where they stop adding anything.
+const BESSEL_TERMS = 60;
 
+/// The zeroth-order modified Bessel function of the first kind, by its power series.
 fn bessel(x: f64) -> f64 {
 	let sum: f64 = 1.0;
 	let term: f64 = 1.0;
 	let half = x / 2.0;
-	for k in 1..60 {
+	for k in 1..BESSEL_TERMS {
 		let step = half / k.into_f64();
 		term = term * step * step;
 		sum = sum + term;
@@ -14,67 +19,66 @@ fn bessel(x: f64) -> f64 {
 	sum
 }
 
+/// The rising halves of the window shapes, sine and Kaiser-Bessel-derived, long and short; a
+/// window falls along its rising half backward.
 type Windows = struct {
 	sine_long: Vec<f32>;
 	sine_short: Vec<f32>;
 	kbd_long: Vec<f32>;
 	kbd_short: Vec<f32>;
 } where {
-	fact sized = self.sine_long.len == 1024
-		&& self.sine_short.len == 128
-		&& self.kbd_long.len == 1024
-		&& self.kbd_short.len == 128;
+	fact sized = self.sine_long.len == FRAME
+		&& self.sine_short.len == SHORT_LINES
+		&& self.kbd_long.len == FRAME
+		&& self.kbd_short.len == SHORT_LINES;
 };
 
-fn kbd(alpha: f64, half: usize, out: &mut array(f32, 1024)) where half <= 1024 {
-	let weights: array(f64, 1025) = [0.0; 1025];
+/// The rising half of a sine window `2 * half` samples long.
+fn sine(half: usize) -> Vec<f32> ensures result.len == half {
+	let window = Vec<f32>::filled(0.0, half);
+	let length = 2 * half;
+	for n in 0..half {
+		window[n] = sin(f64::PI / length.into_f64() * (n.into_f64() + 0.5)).into_f32();
+	}
+	window
+}
+
+/// The rising half of a Kaiser-Bessel-derived window `2 * half` samples long: the root of the
+/// running sum of a Kaiser window over its total.
+fn kbd(alpha: f64, half: usize) -> Vec<f32> where half <= FRAME ensures result.len == half {
+	let weights: array(f64, FRAME + 1) = [0.0; FRAME + 1];
 	let total: f64 = 0.0;
 	let quarter = half.into_f64() / 2.0;
 	for n in 0..half + 1 {
 		let ratio = (n.into_f64() - quarter) / quarter;
-		let weight = bessel(PI * alpha * (1.0 - ratio * ratio).max(0.0).sqrt());
+		let weight = bessel(f64::PI * alpha * (1.0 - ratio * ratio).max(0.0).sqrt());
 		weights[n] = weight;
 		total = total + weight;
 	}
+	let window = Vec<f32>::filled(0.0, half);
 	let running: f64 = 0.0;
 	for n in 0..half {
 		running = running + weights[n];
-		out[n] = (running / total).sqrt().into_f32();
+		window[n] = (running / total).sqrt().into_f32();
 	}
+	window
 }
 
 impl Windows {
 	fn new() -> Windows {
-		let windows = Windows {
-			sine_long: Vec<f32>::filled(0.0, 1024),
-			sine_short: Vec<f32>::filled(0.0, 128),
-			kbd_long: Vec<f32>::filled(0.0, 1024),
-			kbd_short: Vec<f32>::filled(0.0, 128),
-		};
-		for n in 0..1024 {
-			windows.sine_long[n] = sin(PI / 2048.0 * (n.into_f64() + 0.5)).into_f32();
+		Windows {
+			sine_long: sine(FRAME),
+			sine_short: sine(SHORT_LINES),
+			kbd_long: kbd(LONG_ALPHA, FRAME),
+			kbd_short: kbd(SHORT_ALPHA, SHORT_LINES),
 		}
-		for n in 0..128 {
-			windows.sine_short[n] = sin(PI / 256.0 * (n.into_f64() + 0.5)).into_f32();
-		}
-		let long: array(f32, 1024) = [0.0; 1024];
-		kbd(4.0, 1024, &mut long);
-		for n in 0..1024 {
-			windows.kbd_long[n] = long[n];
-		}
-		let short: array(f32, 1024) = [0.0; 1024];
-		kbd(6.0, 128, &mut short);
-		for n in 0..128 {
-			windows.kbd_short[n] = short[n];
-		}
-		windows
 	}
 
-	method& long(kbd: bool, at: usize) -> f32 where at < 1024 {
+	method& long(kbd: bool, at: usize) -> f32 where at < FRAME {
 		if kbd { self.kbd_long[at] } else { self.sine_long[at] }
 	}
 
-	method& short(kbd: bool, at: usize) -> f32 where at < 128 {
+	method& short(kbd: bool, at: usize) -> f32 where at < SHORT_LINES {
 		if kbd { self.kbd_short[at] } else { self.sine_short[at] }
 	}
 }

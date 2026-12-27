@@ -1,18 +1,30 @@
-use std::audio::Bits;
+use std::bits::Bits;
+use std::result::Result;
 
-fn log2(value: u32) -> u32 {
-	if value == 0 {
-		return 0;
-	}
-	31 - value.leading_zeros()
-}
+/// Apple's names: the history is held QBSHIFT bits up, the rice parameter grows by MMULSHIFT
+/// bits a sample, and MDENSHIFT and MOFF shape the zero-run parameter from the history.
+const QBSHIFT = 9;
+const MMULSHIFT = 2;
+const MDENSHIFT = QBSHIFT - MMULSHIFT - 1;
+const MOFF = 1 << (MDENSHIFT - 2);
+/// A history below this starts a run of zeros.
+const ZERO_RUN_HISTORY: u32 = (1 << QBSHIFT) >> MMULSHIFT;
+/// The zero-run parameter is this less the history's top bit.
+const ZERO_RUN_BASE: u32 = 7;
+/// A value this large or larger saturates the history.
+const MEAN_CLAMP: u32 = 0xFFFF;
+/// A prefix of this many ones says the value follows raw.
+const MAX_PREFIX: u32 = 9;
+/// A zero run's length is at most this wide when it is sent raw.
+const ZERO_RUN_BITS: u64 = 16;
 
+/// One adaptive Golomb-Rice value with parameter `k`; a full prefix gives `width` raw bits.
 fn scalar(bits: &mut Bits, k: u32, width: u64) -> u32 where width <= 32 {
 	let ones: u32 = 0;
-	while ones < 9 && bits.flag() {
+	while ones < MAX_PREFIX && bits.flag() {
 		ones += 1;
 	}
-	if ones > 8 {
+	if ones >= MAX_PREFIX {
 		return bits.read(width);
 	}
 	if k == 1 || k == 0 {
@@ -30,48 +42,61 @@ fn scalar(bits: &mut Bits, k: u32, width: u64) -> u32 where width <= 32 {
 	}
 }
 
+/// Reads a plane's residuals into `out`, one for each of its items, each `width` bits at most,
+/// the rice parameter following a running history of their sizes.
 fn residuals(
 	bits: &mut Bits,
-	count: usize,
+	out: &mut Vec<i32>,
 	width: u64,
 	cookie: &Cookie,
 	factor: u32,
-) -> Option<Vec<i32>>
+) -> Result<(), AlacError>
 	where width <= 32
 {
-	let out = Vec<i32>::filled(0, count);
-	let multiplier = cookie.history_mult * factor / 4;
+	let count = out.len;
+	let multiplier = (cookie.history_mult * factor) >> MMULSHIFT;
 	let history = cookie.initial_history;
 	let modifier: u32 = 0;
 	let at: usize = 0;
 	while at < count {
-		let k = log2((history >> 9) + 3).min(cookie.limit);
+		let k = ((history >> QBSHIFT).into_u64() + 3).log2().into_u32().min(cookie.limit);
 		let x = scalar(bits, k, width) + modifier;
 		modifier = 0;
 		out[at] = (x >> 1).into_i32_bits() ^ (0 - (x & 1).into_i32_bits());
-		if x > 0xFFFF {
-			history = 0xFFFF;
-		} else {
-			history = history + x * multiplier - ((history * multiplier) >> 9);
-		}
-		if history < 128 && at + 1 < count {
-			let zero_k = (7 - log2(history).min(7) + ((history + 16) >> 6)).min(cookie.limit);
-			let run = scalar(bits, zero_k, 16).into_usize();
+		history = moved_history(history, x, multiplier);
+		if history < ZERO_RUN_HISTORY && at + 1 < count {
+			let zeros = zero_run(bits, history, cookie.limit);
 			let room = count - at - 1;
-			let zeros = run.min(room);
-			for step in 0..zeros {
+			for step in 0..zeros.min(room) {
 				out[at + 1 + step] = 0;
 			}
-			at += zeros;
-			if run <= 0xFFFF {
+			at += zeros.min(room);
+			if zeros <= MEAN_CLAMP.into_usize() {
 				modifier = 1;
 			}
 			history = 0;
 		}
 		at += 1;
 		if bits.is_overrun() {
-			return Option::None();
+			return refuse(AlacError::EndsEarly());
 		}
 	}
-	Option::Some(out)
+	Result::Ok(())
+}
+
+/// The history after value `x`: a running mean of the values' sizes, saturating on a large one.
+fn moved_history(history: u32, x: u32, multiplier: u32) -> u32 {
+	if x > MEAN_CLAMP {
+		return MEAN_CLAMP;
+	}
+	history + x * multiplier - ((history * multiplier) >> QBSHIFT)
+}
+
+/// The length of a run of zeros. An empty history counts as one, as ffmpeg counts it, so the
+/// output matches its decoder bit for bit.
+fn zero_run(bits: &mut Bits, history: u32, limit: u32) -> usize {
+	let k = (ZERO_RUN_BASE
+		- history.max(1).log2().min(ZERO_RUN_BASE)
+		+ ((history + MOFF) >> MDENSHIFT)).min(limit);
+	scalar(bits, k, ZERO_RUN_BITS).into_usize()
 }

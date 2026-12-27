@@ -1,23 +1,35 @@
 use std::audio::Codebook;
 use std::audio::four_thirds;
-use std::exp::power_of_two;
+use std::audio::quarter_gain;
 
-const LONG_TABLE: array(usize, 13) = [0, 0, 1, 2, 2, 3, 4, 4, 5, 5, 5, 6, 6];
-const SHORT_TABLE: array(usize, 13) = [7, 7, 7, 8, 8, 8, 9, 9, 10, 10, 10, 11, 11];
-const LONG_BANDS: array(usize, 13) = [41, 41, 47, 49, 49, 51, 47, 47, 43, 43, 43, 40, 40];
-const SHORT_BANDS: array(usize, 13) = [12, 12, 12, 14, 14, 14, 15, 15, 15, 15, 15, 15, 15];
-const TNS_LONG_BANDS: array(usize, 13) = [31, 31, 34, 40, 42, 51, 46, 46, 42, 42, 42, 39, 39];
-const TNS_SHORT_BANDS: array(usize, 13) = [9, 9, 10, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14];
-const RATES: array(u32, 13) = [
+/// The sampling frequency each index stands for, from the spec's table of them.
+const RATES: array(u32, RATE_INDICES) = [
 	96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350,
 ];
-const QUARTERS: array(f64, 4) = [
-	1.0, 1.18920711500272107, 1.41421356237309505, 1.68179283050742909,
+/// Which of the scale factor band tables in BAND_OFFSETS a long and a short window use at each
+/// rate index: rates close together share one.
+const LONG_TABLE: array(usize, RATE_INDICES) = [0, 0, 1, 2, 2, 3, 4, 4, 5, 5, 5, 6, 6];
+const SHORT_TABLE: array(usize, RATE_INDICES) = [7, 7, 7, 8, 8, 8, 9, 9, 10, 10, 10, 11, 11];
+/// The bands TNS may filter at most in a long and a short window at each rate index, from the
+/// spec's TNS_MAX_BANDS table for AAC-LC.
+const TNS_LONG_BANDS: array(usize, RATE_INDICES) = [
+	31, 31, 34, 40, 42, 51, 46, 46, 42, 42, 42, 39, 39,
 ];
-const POWERS = 8207;
-
+const TNS_SHORT_BANDS: array(usize, RATE_INDICES) = [
+	9, 9, 10, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14,
+];
+/// Quantized lines are in 16-bit sample units: dividing by this brings samples into -1 to 1.
+const SAMPLE_UNIT: f32 = 32768.0;
+/// A line's magnitude is its quantized value to the 4/3; the largest is an escape's plus a pulse.
+const POWERS = LARGEST_ESCAPE + LARGEST_AMPLITUDE + 1;
+/// Gains are two to a whole number of quarters, from GAIN_BIAS quarters below one up to
+/// GAINS - GAIN_BIAS above it.
+const GAINS = 512;
+const GAIN_BIAS: i32 = 200;
+/// Everything a decoder computes once: the Huffman codebooks, the power and gain tables, the
+/// window shapes and the long and short transforms.
 type Tables = struct {
-	spectral: Vec<Codebook>;
+	spectral: array(Codebook, SPECTRAL_BOOKS);
 	scale: Codebook;
 	powers: Vec<f32>;
 	gains: Vec<f32>;
@@ -25,86 +37,116 @@ type Tables = struct {
 	long: Imdct;
 	short: Imdct;
 } where {
-	fact sized = self.powers.len == POWERS && self.gains.len == 512;
+	fact sized = self.powers.len == POWERS
+		&& self.gains.len == GAINS
+		&& self.long.quarter == FRAME / 2
+		&& self.short.quarter == SHORT_LINES / 2;
 };
-
-fn gain(exponent: i64) -> f32 {
-	let floor = if exponent < 0 { (exponent - 3) / 4 } else { exponent / 4 };
-	let rest = (exponent - floor * 4).max(0).min(3).into_usize();
-	let quarters = QUARTERS;
-	(power_of_two(floor) * quarters[rest]).into_f32()
-}
 
 impl Tables {
 	fn new() -> Tables {
 		let tables = Tables {
-			spectral: Vec<Codebook>::new(),
-			scale: Codebook::empty(),
+			spectral: [
+				spectral_book(0),
+				spectral_book(1),
+				spectral_book(2),
+				spectral_book(3),
+				spectral_book(4),
+				spectral_book(5),
+				spectral_book(6),
+				spectral_book(7),
+				spectral_book(8),
+				spectral_book(9),
+				spectral_book(10),
+			],
+			scale: scale_book(),
 			powers: Vec<f32>::filled(0.0, POWERS),
-			gains: Vec<f32>::filled(0.0, 512),
+			gains: Vec<f32>::filled(0.0, GAINS),
 			windows: Windows::new(),
-			long: Imdct::new(11, 1.0 / 33554432.0),
-			short: Imdct::new(8, 1.0 / 4194304.0),
+			long: Imdct::new(FRAME / 2, 1.0 / (SAMPLE_UNIT * 1024.0)),
+			short: Imdct::new(SHORT_LINES / 2, 1.0 / (SAMPLE_UNIT * 128.0)),
 		};
-		tables.fill_books();
 		for value in 0..POWERS {
 			tables.powers[value] = four_thirds(value.into_f64()).into_f32();
 		}
-		for at in 0..512 {
-			tables.gains[at] = gain(at.into_i64() - 200);
+		for at in 0..GAINS {
+			tables.gains[at] = quarter_gain(at.into_i64() - GAIN_BIAS.into_i64());
 		}
 		tables
 	}
 
-	mut method& fill_books() {
-		let codes = SPECTRAL_CODES;
-		let lengths = SPECTRAL_LENGTHS;
-		let starts = SPECTRAL_STARTS;
-		for book in 0..11 {
-			let wanted: array(u32, 512) = [0; 512];
-			let sizes: array(u8, 512) = [32; 512];
-			let from = starts[book];
-			let count = (starts[book + 1] - starts[book].min(starts[book + 1])).min(512);
-			for at in 0..count {
-				if from + at < 1241 {
-					wanted[at] = codes[from + at];
-					sizes[at] = lengths[from + at];
-				}
-			}
-			self.spectral.push(Codebook::from_codes(&wanted, &sizes, count));
-		}
-		let scale_codes = SCALE_CODES;
-		let scale_lengths = SCALE_LENGTHS;
-		let wanted: array(u32, 512) = [0; 512];
-		let sizes: array(u8, 512) = [32; 512];
-		for at in 0..121 {
-			wanted[at] = scale_codes[at];
-			sizes[at] = scale_lengths[at];
-		}
-		self.scale = Codebook::from_codes(&wanted, &sizes, 121);
+	/// Two to the quarter power `quarters`, held to the table's range.
+	method& gain(quarters: i32) -> f32 {
+		self.gains[(quarters + GAIN_BIAS).max(0).min(GAINS - 1).into_usize()]
+	}
+
+	/// A quantized line's magnitude, its value's to the 4/3.
+	method& power(value: i32) -> f32 {
+		self.powers[value.abs().max(0).min(POWERS - 1).into_usize()]
 	}
 }
 
-fn band_offset(rate: usize, short: bool, band: usize) -> usize where rate < 13 {
-	let long_table = LONG_TABLE;
-	let short_table = SHORT_TABLE;
-	let table = if short { short_table[rate] } else { long_table[rate] };
+fn spectral_book(book: usize) -> Codebook where book < SPECTRAL_BOOKS {
+	let codes = SPECTRAL_CODES;
+	let lengths = SPECTRAL_LENGTHS;
+	let starts = SPECTRAL_STARTS;
+	let wanted: array(u32, 512) = [0; 512];
+	let sizes: array(u8, 512) = [32; 512];
+	let from = starts[book];
+	let count = (starts[book + 1] - starts[book].min(starts[book + 1])).min(512);
+	for at in 0..count {
+		if from + at < SPECTRAL_CODEWORDS {
+			wanted[at] = codes[from + at];
+			sizes[at] = lengths[from + at];
+		}
+	}
+	Codebook::from_codes(&wanted, &sizes, count)
+}
+
+fn scale_book() -> Codebook {
+	let codes = SCALE_CODES;
+	let lengths = SCALE_LENGTHS;
+	let wanted: array(u32, 512) = [0; 512];
+	let sizes: array(u8, 512) = [32; 512];
+	for at in 0..SCALE_CODEWORDS {
+		wanted[at] = codes[at];
+		sizes[at] = lengths[at];
+	}
+	Codebook::from_codes(&wanted, &sizes, SCALE_CODEWORDS)
+}
+
+/// Where band `band` starts in a long or short window at a rate index; past the last band, the
+/// window's end.
+fn band_offset(rate: usize, short: bool, band: usize) -> usize where rate < RATE_INDICES {
+	let table = band_table(rate, short);
 	let starts = BAND_STARTS;
 	let offsets = BAND_OFFSETS;
-	let at = starts[table.min(11)] + band;
-	if at >= starts[table.min(11) + 1] || at >= 401 {
-		return if short { 128 } else { 1024 };
+	let at = starts[table] + band;
+	if at >= starts[table + 1] || at >= BAND_EDGES {
+		return if short { SHORT_LINES } else { FRAME };
 	}
 	offsets[at].into_usize()
 }
 
-fn band_count(rate: usize, short: bool) -> usize where rate < 13 {
-	let long = LONG_BANDS;
-	let shorts = SHORT_BANDS;
-	if short { shorts[rate] } else { long[rate] }
+/// The scale factor bands a long or short window has at a rate index: one fewer than its table's
+/// band edges.
+fn band_count(rate: usize, short: bool) -> usize where rate < RATE_INDICES {
+	let table = band_table(rate, short);
+	let starts = BAND_STARTS;
+	let edges = starts[table + 1] - starts[table].min(starts[table + 1]);
+	edges - edges.min(1)
 }
 
-fn tns_bands(rate: usize, short: bool) -> usize where rate < 13 {
+fn band_table(rate: usize, short: bool) -> usize
+	where rate < RATE_INDICES
+	ensures result < BAND_TABLES
+{
+	let long_table = LONG_TABLE;
+	let short_table = SHORT_TABLE;
+	(if short { short_table[rate] } else { long_table[rate] }).min(BAND_TABLES - 1)
+}
+
+fn tns_bands(rate: usize, short: bool) -> usize where rate < RATE_INDICES {
 	let long = TNS_LONG_BANDS;
 	let shorts = TNS_SHORT_BANDS;
 	if short { shorts[rate] } else { long[rate] }

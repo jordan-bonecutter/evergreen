@@ -1,4 +1,4 @@
-use std::audio::Bits;
+use std::bits::Bits;
 use std::audio::Error;
 use std::audio::Frames;
 use std::audio::Pcm;
@@ -13,21 +13,21 @@ fn metadata(reader: &mut Reader) -> Result<Info, Error> {
 		let length = (reader.byte().into_usize() << 16) | reader.u16_be().into_usize();
 		let body = reader.take(length);
 		if reader.short {
-			return Result::Err(Error::TRUNCATED);
+			return Result::Err(Error::Truncated());
 		}
 		last = kind >= 0x80;
 		if info is None {
 			if kind & 0x7F != 0 {
-				return Result::Err(Error::HEADER);
+				return Result::Err(Error::Header());
 			}
 			info = Info::parse(body);
 			if info is None {
-				return Result::Err(Error::HEADER);
+				return Result::Err(Error::Header());
 			}
 		}
 	}
 	if info is None {
-		return Result::Err(Error::HEADER);
+		return Result::Err(Error::Header());
 	}
 	Result::Ok((info as Some))
 }
@@ -35,7 +35,7 @@ fn metadata(reader: &mut Reader) -> Result<Info, Error> {
 /// Decodes a FLAC file to `Pcm` at the stream's depth, checking every frame's CRCs and the stream's MD5.
 fn decode_flac(file: str) -> Result<Pcm, Error> {
 	if !file.starts_with("fLaC") {
-		return Result::Err(Error::UNKNOWN_FORMAT);
+		return Result::Err(Error::UnknownFormat());
 	}
 	let reader = Reader::over(file.after(4));
 	let info = metadata(&mut reader)?;
@@ -51,12 +51,12 @@ fn decode_flac(file: str) -> Result<Pcm, Error> {
 		frames += read.into_u64();
 		let used = rest.try_after(bits.position());
 		if used is None {
-			return Result::Err(Error::TRUNCATED);
+			return Result::Err(Error::Truncated());
 		}
 		rest = (used as Some);
 	}
 	if info.total != 0 && frames != info.total {
-		return Result::Err(Error::TRUNCATED);
+		return Result::Err(Error::Truncated());
 	}
 	let digest = md5.finish();
 	let blank = true;
@@ -66,11 +66,11 @@ fn decode_flac(file: str) -> Result<Pcm, Error> {
 		same = same && info.md5[at] == digest[at];
 	}
 	if !blank && !same {
-		return Result::Err(Error::CHECKSUM);
+		return Result::Err(Error::Checksum());
 	}
 	let interleaved = Frames<i32>::interleaved(samples, info.channels, info.rate);
 	if interleaved is None {
-		return Result::Err(Error::DATA);
+		return Result::Err(Error::Data());
 	}
 	Result::Ok(Pcm { bits: info.depth, frames: (interleaved as Some) })
 }
@@ -86,32 +86,32 @@ fn frame(
 ) -> Result<usize, Error> {
 	let parsed = Header::parse(bits, info);
 	if parsed is None {
-		return Result::Err(Error::DATA);
+		return Result::Err(Error::Data());
 	}
 	let header = parsed as Some;
 	let start = rest.try_slice(0, bits.position());
 	if start is None || crc.eight_of((start as Some)) != bits.read(8).into_u8_trunc() {
-		return Result::Err(Error::DATA);
+		return Result::Err(Error::Data());
 	}
 	if header.count != info.channels.count || header.depth != info.depth {
-		return Result::Err(Error::UNSUPPORTED);
+		return Result::Err(Error::Unsupported());
 	}
 	let planes = Planes::new(header.size, header.count);
 	let side = header.side_channel();
 	for channel in 0..header.count {
 		let extra: u64 = if header.assignment >= 8 && channel == side { 1 } else { 0 };
 		if !subframe(bits, &mut planes, channel, header.depth + extra) {
-			return Result::Err(Error::DATA);
+			return Result::Err(Error::Data());
 		}
 	}
 	bits.align();
 	let body = rest.try_slice(0, bits.position());
 	let check = bits.read(16).into_u16_trunc();
 	if bits.is_overrun() {
-		return Result::Err(Error::TRUNCATED);
+		return Result::Err(Error::Truncated());
 	}
 	if body is None || crc.sixteen_of((body as Some)) != check {
-		return Result::Err(Error::DATA);
+		return Result::Err(Error::Data());
 	}
 	interleave(&planes, header.assignment, samples, md5, bytes);
 	Result::Ok(header.size)

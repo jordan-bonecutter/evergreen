@@ -139,7 +139,7 @@ fn wav() {
 		}
 	}
 	print("wav truncated at every length: {decoded} decode, {refused} refused\n");
-	let codes: array(usize, 8) = [0; 8];
+	let refusals = Tally::new();
 	let state: u64 = 0x9E3779B97F4A7C15;
 	let clean: usize = 0;
 	for round in 0..2000 {
@@ -149,21 +149,49 @@ fn wav() {
 		let at = (state % 70).into_usize();
 		let decoded = decode_wav(changed(text, at, (state >> 32).into_u8_trunc()).as_str());
 		if decoded is Err {
-			let code = (decoded as Err).code.into_usize();
-			if code < 8 {
-				codes[code] += 1;
-			}
+			refusals.add((decoded as Err));
 		} else {
 			clean += 1;
 		}
 	}
 	print("2000 mutated wav files: {clean} decode");
-	for code in 0..8 {
-		if codes[code] > 0 {
-			print(", {codes[code]} \"{Error { code: code.into_u8() }}\"");
+	print("{refusals}");
+	print("\n");
+}
+
+type Tally = struct {
+	names: Vec<String>;
+	counts: Vec<usize>;
+};
+
+impl Tally {
+	fn new() -> Tally {
+		Tally { names: Vec<String>::new(), counts: Vec<usize>::new() }
+	}
+
+	mut method& add(error: Error) {
+		let text = "{error}";
+		for at in 0..self.names.len {
+			if self.names[at].as_str() == text.as_str() {
+				let count = self.counts.try_index(at);
+				if count is Some {
+					*(count as Some) += 1;
+				}
+				return;
+			}
+		}
+		self.names.push(text);
+		self.counts.push(1);
+	}
+
+	method& format(to: &mut String) {
+		for at in 0..self.names.len {
+			let count = self.counts.try_index(at);
+			if count is Some {
+				to.push_str(", {*(count as Some)} \"{self.names[at]}\"".as_str());
+			}
 		}
 	}
-	print("\n");
 }
 
 fn tiny_flac() -> String {
@@ -238,7 +266,7 @@ fn flac() {
 	print("flac truncated at every length: {decoded} decode, {refused} refused\n");
 	let starts = frame_starts(text);
 	let crc = Crc::new();
-	let codes: array(usize, 8) = [0; 8];
+	let refusals = Tally::new();
 	let state: u64 = 0x2545F4914F6CDD1D;
 	let clean: usize = 0;
 	for round in 0..3000 {
@@ -252,20 +280,13 @@ fn flac() {
 		}
 		let decoded = decode_flac(mutated.as_str());
 		if decoded is Err {
-			let code = (decoded as Err).code.into_usize();
-			if code < 8 {
-				codes[code] += 1;
-			}
+			refusals.add((decoded as Err));
 		} else {
 			clean += 1;
 		}
 	}
 	print("3000 mutated flac files, half with their CRCs repaired: {clean} decode");
-	for code in 0..8 {
-		if codes[code] > 0 {
-			print(", {codes[code]} \"{Error { code: code.into_u8() }}\"");
-		}
-	}
+	print("{refusals}");
 	print("\n");
 }
 
@@ -382,27 +403,20 @@ fn aac() {
 	print("aac seven channels: {aac_summary(changed(text, 3, 0xC0).as_str())}\n");
 	print("aac frame length lies: {aac_summary(changed(text, 4, 0xFF).as_str())}\n");
 	print("aac cut in half: {aac_summary(text.slice(0, text.len / 2))}\n");
-	let codes: array(usize, 8) = [0; 8];
+	let refusals = Tally::new();
 	let decoded: usize = 0;
 	for step in 0..text.len / 13 {
 		let outcome = decode_aac(text.slice(0, step * 13));
 		if outcome is Err {
-			let code = (outcome as Err).code.into_usize();
-			if code < 8 {
-				codes[code] += 1;
-			}
+			refusals.add((outcome as Err));
 		} else {
 			decoded += 1;
 		}
 	}
 	print("aac truncated at every thirteenth length: {decoded} decode");
-	for code in 0..8 {
-		if codes[code] > 0 {
-			print(", {codes[code]} \"{Error { code: code.into_u8() }}\"");
-		}
-	}
+	print("{refusals}");
 	print("\n");
-	let mutated_codes: array(usize, 8) = [0; 8];
+	let mutated_refusals = Tally::new();
 	let clean: usize = 0;
 	let state: u64 = 0x853C49E6748FEA9B;
 	for round in 0..200 {
@@ -412,20 +426,13 @@ fn aac() {
 		let mutated = changed(text, (state % 1508).into_usize(), (state >> 32).into_u8_trunc());
 		let outcome = decode_aac(mutated.as_str());
 		if outcome is Err {
-			let code = (outcome as Err).code.into_usize();
-			if code < 8 {
-				mutated_codes[code] += 1;
-			}
+			mutated_refusals.add((outcome as Err));
 		} else {
 			clean += 1;
 		}
 	}
 	print("200 mutated aac streams: {clean} decode");
-	for code in 0..8 {
-		if mutated_codes[code] > 0 {
-			print(", {mutated_codes[code]} \"{Error { code: code.into_u8() }}\"");
-		}
-	}
+	print("{mutated_refusals}");
 	print("\n");
 }
 
@@ -459,27 +466,20 @@ fn mp4_summary(file: str) -> String {
 }
 
 fn mp4_attacks(name: str, text: str, rounds: usize) {
-	let codes: array(usize, 8) = [0; 8];
+	let refusals = Tally::new();
 	let decoded: usize = 0;
 	for step in 0..text.len / 17 {
 		let outcome = decode_mp4(text.slice(0, step * 17));
 		if outcome is Err {
-			let code = (outcome as Err).code.into_usize();
-			if code < 8 {
-				codes[code] += 1;
-			}
+			refusals.add((outcome as Err));
 		} else {
 			decoded += 1;
 		}
 	}
 	print("{name} truncated at every seventeenth length: {decoded} decode");
-	for code in 0..8 {
-		if codes[code] > 0 {
-			print(", {codes[code]} \"{Error { code: code.into_u8() }}\"");
-		}
-	}
+	print("{refusals}");
 	print("\n");
-	let mutated_codes: array(usize, 8) = [0; 8];
+	let mutated_refusals = Tally::new();
 	let clean: usize = 0;
 	let state: u64 = 0xDA942042E4DD58B5;
 	for round in 0..rounds {
@@ -489,20 +489,13 @@ fn mp4_attacks(name: str, text: str, rounds: usize) {
 		let at = (state % text.len.max(1).into_u64()).into_usize();
 		let outcome = decode_mp4(changed(text, at, (state >> 32).into_u8_trunc()).as_str());
 		if outcome is Err {
-			let code = (outcome as Err).code.into_usize();
-			if code < 8 {
-				mutated_codes[code] += 1;
-			}
+			mutated_refusals.add((outcome as Err));
 		} else {
 			clean += 1;
 		}
 	}
 	print("{rounds} mutated {name} files: {clean} decode");
-	for code in 0..8 {
-		if mutated_codes[code] > 0 {
-			print(", {mutated_codes[code]} \"{Error { code: code.into_u8() }}\"");
-		}
-	}
+	print("{mutated_refusals}");
 	print("\n");
 }
 

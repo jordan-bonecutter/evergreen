@@ -1,0 +1,60 @@
+use std::bits::Bits;
+use std::result::Result;
+
+/// Prediction modes: the adaptive filter alone, or a running sum first.
+const ADAPTIVE: u32 = 0;
+const SUMMED_FIRST: u32 = 15;
+const MODE_BITS = 4;
+const QUANTIZATION_BITS = 4;
+const FACTOR_BITS = 3;
+const ORDER_BITS = 5;
+const COEFFICIENT_BITS = 16;
+
+/// How one channel's residuals become samples: the mode, the filter's quantization shift and
+/// coefficients, and the factor its rice parameter's history grows by.
+type Predictor = struct {
+	mode: u32;
+	shift: u32;
+	factor: u32;
+	order: usize;
+	coefficients: array(i32, COEFFICIENT_ROOM);
+};
+
+impl Predictor {
+	fn parse(bits: &mut Bits, samples: usize) -> Result<Predictor, AlacError> {
+		let mode = bits.read(MODE_BITS);
+		let shift = bits.read(QUANTIZATION_BITS);
+		let factor = bits.read(FACTOR_BITS);
+		let order = (bits.read(ORDER_BITS) & 31).into_usize();
+		if order >= samples {
+			return refuse(AlacError::PredictorOrder());
+		}
+		if shift == 0 {
+			return refuse(AlacError::NoQuantization());
+		}
+		let coefficients: array(i32, COEFFICIENT_ROOM) = [0; COEFFICIENT_ROOM];
+		for turn in 0..order {
+			coefficients[order - 1 - turn] = bits.signed(COEFFICIENT_BITS);
+		}
+		Result::Ok(Predictor {
+			mode: mode,
+			shift: shift,
+			factor: factor,
+			order: order,
+			coefficients: coefficients,
+		})
+	}
+
+	/// Turns a plane of residuals into samples in place.
+	method& run(plane: &mut Vec<i32>, width: u64) -> Result<(), AlacError> where width <= 32 {
+		if self.mode == SUMMED_FIRST {
+			let none: array(i32, COEFFICIENT_ROOM) = [0; COEFFICIENT_ROOM];
+			predict(plane, RUNNING_SUM, &mut none, 0, width);
+		} else if self.mode != ADAPTIVE {
+			return refuse(AlacError::PredictionMode());
+		}
+		let own = self.coefficients;
+		predict(plane, self.order, &mut own, self.shift, width);
+		Result::Ok(())
+	}
+}

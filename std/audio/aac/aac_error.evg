@@ -1,0 +1,78 @@
+use std::result::Result;
+
+/// What an AAC stream holds that this decoder cannot read, named after the syntax it breaks.
+type AacError = pattern {
+	ShortHeader,
+	NoSyncword,
+	Layer,
+	Profile,
+	ReservedRate,
+	FrameLength,
+	Blocks,
+	Channels(usize),
+	EndsEarly,
+	ChannelElement,
+	Coupling,
+	ProgramConfig,
+	MissingChannels,
+	ReservedStereoMask,
+	ReservedBit,
+	Prediction,
+	TooManyBands,
+	ReservedCodebook,
+	SectionOverrun,
+	ScaleFactor,
+	PulseInShort,
+	PulseBand,
+	PulsePosition,
+	TnsOrder,
+	GainControl,
+	BandOverrun,
+	LongEscape,
+};
+
+fn refuse<T>(error: AacError) -> Result<T, AacError> ensures result is Err {
+	Result::Err(error)
+}
+
+impl AacError {
+	method& describe() -> str {
+		match self {
+			ShortHeader => "fewer bytes remain than an ADTS header holds",
+			NoSyncword => "a frame does not start with the ADTS syncword",
+			Layer => "an ADTS header's layer is not 0",
+			Profile => "an ADTS header's profile is not AAC-LC",
+			ReservedRate => "the sampling frequency index is a reserved one",
+			FrameLength => "an ADTS frame is shorter than its own header",
+			Blocks => "an ADTS frame holds more than one raw data block",
+			Channels(_) => "the stream's channel count is not one or two",
+			EndsEarly => "a raw data block ends before its elements do",
+			ChannelElement => "a channel element does not match the stream's channel count",
+			Coupling => "a coupling channel element, which this decoder lacks",
+			ProgramConfig => "a program config element, which this decoder lacks",
+			MissingChannels => "a raw data block ends before every channel is coded",
+			ReservedStereoMask => "the mid/side mask is the reserved value 3",
+			ReservedBit => "a window's reserved bit is set",
+			Prediction => "a window uses prediction, which AAC-LC does not have",
+			TooManyBands => "a window codes more scale factor bands than its rate has",
+			ReservedCodebook => "a section uses the reserved codebook 12",
+			SectionOverrun => "a section runs past the window's last band",
+			ScaleFactor => "a scale factor leaves the range 0 to 255",
+			PulseInShort => "pulse data in a short window",
+			PulseBand => "the first pulse band is past the window's bands",
+			PulsePosition => "a pulse lands past the frame's last line",
+			TnsOrder => "a TNS filter's order is above its window's limit",
+			GainControl => "gain control, which AAC-LC does not have",
+			BandOverrun => "a band runs past the frame's last line",
+			LongEscape => "an escape's prefix is longer than 8 ones",
+		}
+	}
+
+	method& format(to: &mut String) {
+		to.push_str(self.describe());
+		match self {
+			Channels(count) => to.push_str(" ({*count})".as_str()),
+			_ => {}
+		}
+	}
+}
