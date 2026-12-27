@@ -20,10 +20,10 @@ fn run() -> never {
 	}
 	if paths.len == 0 {
 		let input = read_all(0);
-		if input is None {
-			fail("cannot read standard input");
+		if input is Err {
+			fail("cannot read standard input: {input.error()}");
 		}
-		let text = input as Some;
+		let text = input as Ok;
 		let result = formatted("<stdin>", text.as_str());
 		if check {
 			exit(if result.as_str() == text.as_str() { 0 } else { 1 });
@@ -35,17 +35,20 @@ fn run() -> never {
 	for i in 0..paths.len {
 		let path = *(paths.try_index(i) as Some);
 		let read = read_file(path);
-		if read is None {
-			fail("cannot read {path}");
+		if read is Err {
+			fail("cannot read {path}: {read.error()}");
 		}
-		let text = read as Some;
+		let text = read as Ok;
 		let result = formatted(path, text.as_str());
 		if result.as_str() != text.as_str() {
 			changed = true;
 			if check {
 				print("{path}\n");
-			} else if !write_file(path, result.as_str()) {
-				fail("cannot write {path}");
+			} else {
+				let written = write_file(path, result.as_str());
+				if written is Err {
+					fail("cannot write {path}: {written.error()}");
+				}
 			}
 		}
 	}
