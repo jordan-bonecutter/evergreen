@@ -1,0 +1,1089 @@
+use atom::Atom;
+use cause::Cause;
+use cell::Cell;
+use claimed::Claimed;
+use doubt::Doubt;
+use exposure::Exposure;
+use factored::Factored;
+use fork::Fork;
+use float_term::FloatTerm;
+use fraction::Fraction;
+use hull::Hull;
+use inst::Inst;
+use inst::otherwise;
+use object::Object;
+use integer::Integer128;
+use lives::Lives;
+use operator::*;
+use origin::Origin;
+use place::Place;
+use pointee::Pointee;
+use prover::Prover;
+use range::Range;
+use settled::Settled;
+use shift::Shift;
+use write::Write;
+use span::Span;
+use spot::Spot;
+use std::map::HashMap;
+use std::mem::replace;
+use term::Term;
+use tailing::Tailing;
+use transit::Transit;
+use wipe::Wipe;
+use wrap::Wrap;
+
+type Walk = struct {
+	prover: Prover;
+	cells: Vec<Cell>;
+	wiped: Vec<Wipe>;
+	causes: Vec<Cause>;
+	pointees: Vec<Pointee>;
+	aims: Vec<usize>;
+	exposed: Vec<Exposure>;
+	locals: usize;
+	forks: Vec<Fork>;
+	assumed: Vec<usize>;
+	claimed: Vec<Claimed>;
+	changes: usize;
+	known: Vec<usize>;
+	upheld: Vec<usize>;
+	loose: Vec<Cell>;
+	lent_tags: Vec<Cell>;
+	lent_at: Vec<Spot>;
+	windows: Vec<Spot>;
+	suspended: Vec<Object>;
+	holding: Vec<Object>;
+	settled: Vec<Settled>;
+	ranges: Vec<Range>;
+	viewers: Vec<usize>;
+	shifts: Vec<Shift>;
+	writes: Vec<Write>;
+	atoms: Vec<Atom>;
+	transits: Vec<Transit>;
+	tailings: Vec<Tailing>;
+	gathered: Option<usize>;
+	shift: usize;
+	operations: Vec<usize>;
+	preset: usize;
+	modeling: bool;
+	contracted: usize;
+	stated: Vec<usize>;
+	tried: Vec<bool>;
+	steady: usize;
+	leaving: usize;
+	live: bool;
+	base: usize;
+	entry: usize;
+	current: usize;
+	trusting: bool;
+	doubts: Vec<Doubt>;
+	deferred: Vec<Inst>;
+	eager: bool;
+	checking: usize;
+	site: usize;
+	length: usize;
+	address: usize;
+	tagof: usize;
+	members: HashMap(usize, usize);
+	valueof: usize;
+	paired: usize;
+	quotient: usize;
+	viewed: usize;
+	memberof: usize;
+	prefix: usize;
+	bounds: usize;
+	valued: bool;
+	itemized: bool;
+	naming: bool;
+	asked: Option<usize>;
+	products: Vec<Factored>;
+	hulls: Vec<Hull>;
+	wraps: Vec<Wrap>;
+	vows: Vec<usize>;
+	lives: Lives;
+	terms: Vec<usize>;
+	floats: Vec<FloatTerm>;
+	rank: usize;
+	erased: bool;
+	heeding: bool;
+	step: usize;
+};
+
+impl Walk {
+	const FAR = 1 << 62;
+	const BOUNDS = 1 << 40;
+	const PRUNED = 32;
+	const HULLS = 8;
+	const BODY = 0;
+	const WHERE = 1;
+	const ENSURES = 2;
+	const FACT = 3;
+
+	fn new(current: usize) -> Self {
+		let prover = Prover::new();
+		let length = prover.function("length");
+		let address = prover.function("address");
+		let tagof = prover.function("tagof");
+		let valueof = prover.function("valueof");
+		let paired = prover.function("paired");
+		let quotient = prover.function("quotient");
+		let viewed = prover.function("viewed");
+		let memberof = prover.function("memberof");
+		let prefix = prover.function("prefix");
+		let shift = prover.function("shift");
+		let steady = prover.function("steady");
+		Self {
+			prover: prover,
+			cells: Vec<Cell>::new(),
+			wiped: Vec<Wipe>::new(),
+			causes: Vec<Cause>::new(),
+			pointees: Vec<Pointee>::new(),
+			aims: Vec<usize>::new(),
+			exposed: Vec<Exposure>::new(),
+			locals: 0,
+			forks: Vec<Fork>::new(),
+			assumed: Vec<usize>::new(),
+			claimed: Vec<Claimed>::new(),
+			changes: 0,
+			known: Vec<usize>::new(),
+			upheld: Vec<usize>::new(),
+			loose: Vec<Cell>::new(),
+			lent_tags: Vec<Cell>::new(),
+			lent_at: Vec<Spot>::new(),
+			windows: Vec<Spot>::new(),
+			suspended: Vec<Object>::new(),
+			holding: Vec<Object>::new(),
+			settled: Vec<Settled>::new(),
+			ranges: Vec<Range>::new(),
+			viewers: Vec<usize>::new(),
+			shifts: Vec<Shift>::new(),
+			writes: Vec<Write>::new(),
+			atoms: Vec<Atom>::new(),
+			transits: Vec<Transit>::new(),
+			tailings: Vec<Tailing>::new(),
+			gathered: Option<usize>::None(),
+			shift: shift,
+			operations: Vec<usize>::new(),
+			preset: 0,
+			modeling: false,
+			contracted: 0,
+			stated: Vec<usize>::new(),
+			tried: Vec<bool>::new(),
+			steady: steady,
+			leaving: 0,
+			live: true,
+			base: 0,
+			entry: 0,
+			current: current,
+			trusting: false,
+			doubts: Vec<Doubt>::new(),
+			deferred: Vec<Inst>::new(),
+			eager: false,
+			checking: BODY,
+			site: 0,
+			length: length,
+			address: address,
+			tagof: tagof,
+			members: HashMap(usize, usize)::new(),
+			valueof: valueof,
+			paired: paired,
+			quotient: quotient,
+			viewed: viewed,
+			memberof: memberof,
+			prefix: prefix,
+			bounds: 0,
+			valued: false,
+			itemized: false,
+			naming: false,
+			asked: Option<usize>::None(),
+			products: Vec<Factored>::new(),
+			hulls: Vec<Hull>::new(),
+			wraps: Vec<Wrap>::new(),
+			vows: Vec<usize>::new(),
+			lives: Lives::new(),
+			terms: Vec<usize>::new(),
+			floats: Vec<FloatTerm>::new(),
+			rank: 0,
+			erased: false,
+			heeding: false,
+			step: 0,
+		}
+	}
+
+	mut method& prune(at: usize) -> usize {
+		let kept: usize = 0;
+		for i in 0..self.cells.len {
+			let cell = self.cells[i];
+			if cell.region < self.locals
+				&& self.lives.over(cell.region, at)
+				&& !self.exposed.try_index(cell.region).or_panic().shared
+			{
+				(self.exposed.try_index(cell.region) as Some).held -= 1;
+			} else {
+				*self.cells.try_index(kept).or_panic() = cell;
+				kept += 1;
+			}
+		}
+		self.cells.truncate(kept);
+		usize::max(PRUNED, 2 * kept)
+	}
+
+	mut method& cases(goal: usize, facts: usize) -> bool {
+		if self.prover.prove(goal) {
+			return true;
+		}
+		let conditions = Vec<usize>::new();
+		self.conditions(facts, &mut conditions);
+		for i in 0..conditions.len {
+			let condition = conditions[i];
+			if self.prover.prove(self.prover.implies(condition, goal))
+				&& self.prover.prove(self.prover.implies(self.prover.not(condition), goal))
+			{
+				return true;
+			}
+		}
+		false
+	}
+
+	mut method& conditions(term: usize, into: &mut Vec<usize>) {
+		let kind = self.prover.terms.all.try_index(term).or_panic().kind;
+		if kind == Term::BOTH || kind == Term::EITHER {
+			self.conditions(self.prover.terms.child(term, 0), into);
+			self.conditions(self.prover.terms.child(term, 1), into);
+		} else if kind == Term::IMPLIES && !into.contains(&self.prover.terms.child(term, 0)) {
+			into.push(self.prover.terms.child(term, 0));
+		}
+	}
+
+	mut method& natural(value: usize) -> usize {
+		self.prover.natural(value)
+	}
+
+	mut method& guarded(guard: usize, tests: &Vec<usize>) -> usize {
+		let term: usize = 0;
+		for k in 0..tests.len.min(32) {
+			for holds in 0..2 {
+				if (guard >> (2 * k + holds)) & 1 != 0 && tests[k] != 0 {
+					let literal = if holds == 0 {
+						tests[k]
+					} else {
+						self.prover.not(tests[k])
+					};
+					term = if term == 0 { literal } else { self.prover.both(term, literal) };
+				}
+			}
+		}
+		term
+	}
+
+	mut method& region(count: usize, shared: bool) -> usize {
+		for i in 0..count {
+			self.exposed.push(Exposure {
+				shared: shared,
+				remote: shared,
+				vague: false,
+				held: 0,
+				origin: Origin::none(),
+				planes: Span { start: 0, count: 0 },
+				frozen: false,
+				stated: false,
+				recent: 0,
+				since: 0,
+			});
+		}
+		self.exposed.len - count
+	}
+
+	method& moving() -> bool {
+		self.base == 0 && self.windows.len == 0
+	}
+
+	mut method& spared(written: usize, cell: Cell) -> bool {
+		let at = written;
+		while self.exposed.try_index(at).or_panic().origin.of != 0 {
+			let origin = (self.exposed.try_index(at) as Some).origin;
+			if cell.region == origin.array.region {
+				if cell.kind == Cell::FLOOR {
+					return self.prover.prove(self.prover.at_most(cell.term, origin.index));
+				}
+				if cell.kind == Cell::VALUES {
+					let same = cell.offset == origin.array.offset && cell.size == origin.size;
+					return (origin.run && same)
+						|| !cell.within(
+							cell.region,
+							origin.array.offset,
+							origin.array.offset + origin.size,
+						);
+				}
+				return cell.kind == Cell::MAP
+					|| !cell.within(
+						cell.region,
+						origin.array.offset,
+						origin.array.offset + origin.size,
+					);
+			}
+			at = origin.array.region;
+		}
+		false
+	}
+
+	mut method& since(before: usize, after: usize, index: usize) {
+		let earlier: usize = 0;
+		for i in 0..self.writes.len {
+			if (self.writes.try_index(i) as Some).values == before {
+				earlier = i + 1;
+			}
+		}
+		let base = if earlier == 0 {
+			before
+		} else {
+			self.writes.try_index(earlier - 1).or_panic().base
+		};
+		self.writes.push(Write { values: after, base: base, index: index, earlier: earlier });
+		if earlier == 0 {
+			return;
+		}
+		let other = self.bound();
+		let untouched = self.prover.not(self.prover.equal(index, other));
+		let later = Vec<usize>::new();
+		later.push(index);
+		while earlier != 0 {
+			let write = *self.writes.try_index(earlier - 1).or_panic();
+			untouched = self.prover.both(
+				untouched,
+				self.prover.not(self.prover.equal(write.index, other)),
+			);
+			let kept = self.prover.truth(true);
+			for i in 0..later.len {
+				kept = self.prover.both(
+					kept,
+					self.prover.not(self.prover.equal(*(later.try_index(i) as Some), write.index)),
+				);
+			}
+			self.know(
+				self.prover.implies(kept, self.same(self.valueof, after, write.values, write.index))
+			);
+			later.push(write.index);
+			earlier = write.earlier;
+		}
+		self.know(
+			self.prover.all(
+				other,
+				self.prover.implies(untouched, self.same(self.valueof, after, base, other)),
+			)
+		);
+	}
+
+	mut method& missed(values: usize, index: usize) {
+		let at: usize = 0;
+		for i in 0..self.writes.len {
+			if self.writes.try_index(i).or_panic().values == values {
+				at = i + 1;
+			}
+		}
+		while at != 0 {
+			let write = *self.writes.try_index(at - 1).or_panic();
+			if !self.prover.follows(self.prover.not(self.prover.equal(write.index, index))) {
+				return;
+			}
+			let before = if write.earlier == 0 {
+				write.base
+			} else {
+				self.writes.try_index(write.earlier - 1).or_panic().values
+			};
+			self.know(self.same(self.valueof, write.values, before, index));
+			at = write.earlier;
+		}
+	}
+
+	mut method& reshift(before: usize, after: usize, written: usize) {
+		for i in 0..self.shifts.len {
+			let shift = *(self.shifts.try_index(i) as Some);
+			if shift.base == before {
+				let moved = self.shifted(after, shift.index);
+				let other = self.bound();
+				let clear = self.prover.either(
+					self.prover.at_most(self.prover.sum(other, shift.index), written),
+					self.prover.less(written, shift.index),
+				);
+				self.know(
+					self.prover.all(
+						other,
+						self.prover.implies(clear, self.same(self.prefix, moved, shift.term, other)),
+					)
+				);
+			}
+		}
+	}
+
+	mut method& shifted(base: usize, index: usize) -> usize {
+		let fixed = self.prover.constant(index);
+		if fixed is Some && (fixed as Some) == 0 {
+			return base;
+		}
+		self.floored(base, index)
+	}
+
+	mut method& floored(base: usize, index: usize) -> usize {
+		let arguments = Vec<usize>::new();
+		arguments.push(base);
+		arguments.push(index);
+		let term = self.prover.apply(self.shift, &arguments);
+		for i in 0..self.shifts.len {
+			if (self.shifts.try_index(i) as Some).term == term {
+				return term;
+			}
+		}
+		self.shifts.push(Shift { base: base, index: index, term: term });
+		let at = self.bound();
+		let real = self.prover.at_most(self.prover.number(0), at);
+		self.know(
+			self.prover.all(
+				at,
+				self.prover.implies(
+					real,
+					self.prover.equal(
+						self.valued_at(term, at),
+						self.valued_at(base, self.prover.sum(index, at)),
+					),
+				),
+			)
+		);
+		term
+	}
+
+	mut method& bound() -> usize {
+		self.bounds += 1;
+		self.prover.variable(BOUNDS + self.bounds)
+	}
+
+	mut method& likened() -> bool {
+		let learned = false;
+		while self.atoms.len != 0 {
+			let atom = self.atoms.pop() as Some;
+			learned = self.alike(atom.values, atom.length, atom.made) || learned;
+		}
+		learned
+	}
+
+	mut method& alike(values: usize, length: usize, prefix: usize) -> bool {
+		let learned = false;
+		for i in 0..self.cells.len {
+			let cell = *(self.cells.try_index(i) as Some);
+			if cell.kind == Cell::VALUES && cell.term != values {
+				let at = self.bound();
+				let inside = self.prover.both(
+					self.prover.at_most(self.prover.number(0), at),
+					self.prover.less(at, length),
+				);
+				if self.prover.follows(
+					self.prover.all(
+						at,
+						self.prover.implies(inside, self.same(self.valueof, values, cell.term, at)),
+					)
+				) {
+					learned = true;
+					let arguments = Vec<usize>::new();
+					arguments.push(cell.term);
+					arguments.push(length);
+					self.know(
+						self.prover.equal(prefix, self.prover.apply(self.prefix, &arguments))
+					);
+				}
+			}
+		}
+		learned
+	}
+
+	mut method& same(function: usize, after: usize, before: usize, at: usize) -> usize {
+		let arguments = Vec<usize>::new();
+		arguments.push(after);
+		arguments.push(at);
+		let left = self.prover.apply(function, &arguments);
+		*(arguments.try_index(0) as Some) = before;
+		self.prover.equal(left, self.prover.apply(function, &arguments))
+	}
+
+	mut method& distinct(one: usize, other: usize) -> bool {
+		let left = self.exposed.try_index(one).or_panic().origin;
+		let right = self.exposed.try_index(other).or_panic().origin;
+		if left.of == 0 || right.of == 0 || left.array != right.array || left.slice && right.slice {
+			return false;
+		}
+		if left.slice || right.slice {
+			let item = if left.slice { right.index } else { left.index };
+			return self.prover.prove(
+				self.prover.less(item, if left.slice { left.index } else { right.index })
+			);
+		}
+		left.of == right.of
+			&& left.index != right.index
+			&& self.prover.prove(self.prover.not(self.prover.equal(left.index, right.index)))
+	}
+
+	mut method& placed(origin: Origin) -> usize {
+		for i in 0..self.pointees.len {
+			let spot = self.pointees.try_index(i).or_panic().spot;
+			let other = self.exposed.try_index(spot.region).or_panic().origin;
+			let index = origin.index;
+			other.index = index;
+			if spot.offset == 0
+				&& other == origin
+				&& self.prover.joined(
+					(self.exposed.try_index(spot.region) as Some).origin.index,
+					index,
+				)
+			{
+				return self.pointer(spot);
+			}
+		}
+		FAR
+	}
+
+	mut method& moves(region: usize) {
+		self.exposed.try_index(region).or_panic().since = self.pointees.len;
+		let count = self.exposed.len;
+		for i in 0..count {
+			let origin = self.exposed.try_index(i).or_panic().origin;
+			if origin.of != 0 && origin.array.region == region && i != region {
+				self.moves(i);
+			}
+		}
+	}
+
+	method& spot(place: Place) -> Spot {
+		if place.slot < self.windows.len {
+			return self.windows[place.slot].shifted(place.offset);
+		}
+		Spot { region: self.base + place.slot, offset: place.offset }
+	}
+
+	mut method& times(left: usize, right: usize) -> usize {
+		let product = self.prover.product(left, right);
+		let by = self.prover.constant(left);
+		let other = if by is Some { right } else { left };
+		if by is None {
+			by = self.prover.constant(right);
+		}
+		if by is Some {
+			self.know(
+				self.prover.equal(
+					product,
+					self.prover.product(other, self.prover.number(by as Some)),
+				)
+			);
+			return product;
+		}
+		let made = Factored { product: product, left: left, right: right };
+		for i in 0..self.products.len {
+			if (self.products.try_index(i) as Some).product == product {
+				return product;
+			}
+		}
+		let zero = self.prover.number(0);
+		if left == right {
+			self.know(self.prover.at_most(zero, product));
+		} else {
+			let both = self.prover.both(
+				self.prover.at_most(zero, left),
+				self.prover.at_most(zero, right),
+			);
+			self.know(self.prover.implies(both, self.prover.at_most(zero, product)));
+		}
+		if self.prover.terms.all.try_index(product).or_panic().dense {
+			let nothing = self.prover.equal(product, zero);
+			self.know(self.prover.implies(self.prover.equal(left, zero), nothing));
+			self.know(self.prover.implies(self.prover.equal(right, zero), nothing));
+		}
+		for i in 0..self.products.len {
+			self.ordered(made, *(self.products.try_index(i) as Some));
+		}
+		self.products.push(made);
+		product
+	}
+
+	mut method& ordered(one: Factored, other: Factored) {
+		if self.prover.terms.all.try_index(one.product).or_panic().dense
+			|| self.prover.terms.all.try_index(other.product).or_panic().dense
+		{
+			return;
+		}
+		if one.left == other.left {
+			self.stepped(one.product, one.right, other.product, other.right, one.left);
+		} else if one.right == other.right {
+			self.stepped(one.product, one.left, other.product, other.left, one.right);
+		} else if one.left == other.right {
+			self.stepped(one.product, one.right, other.product, other.left, one.left);
+		} else if one.right == other.left {
+			self.stepped(one.product, one.left, other.product, other.right, one.right);
+		}
+	}
+
+	mut method& stepped(first: usize, a: usize, second: usize, b: usize, shared: usize) {
+		let zero = self.prover.number(0);
+		let counted = self.prover.at_most(zero, shared);
+		let up = self.prover.both(counted, self.prover.less(a, b));
+		self.know(
+			self.prover.implies(up, self.prover.at_most(self.prover.sum(first, shared), second))
+		);
+		let down = self.prover.both(counted, self.prover.less(b, a));
+		self.know(
+			self.prover.implies(down, self.prover.at_most(self.prover.sum(second, shared), first))
+		);
+	}
+
+	mut method& know(fact: usize) {
+		self.known.push(fact);
+		self.prover.assume(fact);
+	}
+
+	mut method& assume(fact: usize) {
+		if fact == self.prover.truth(false) {
+			self.live = false;
+		} else if fact != self.prover.truth(true) {
+			self.assumed.push(fact);
+			self.prover.assume(fact);
+		}
+	}
+
+	mut method& rewind(mark: usize, assumed: usize, known: usize) {
+		self.prover.rewind(mark);
+		self.assumed.truncate(assumed);
+		while self.claimed.len != 0 && self.claimed.last().assumed >= assumed {
+			self.claimed.pop();
+		}
+		while self.settled.len != 0 && self.settled.last().since >= assumed {
+			self.settled.pop();
+		}
+		for i in known..self.known.len {
+			self.prover.assume(*(self.known.try_index(i) as Some));
+		}
+	}
+
+	mut method& constant(value: Integer128) -> usize {
+		if value.magnitude().fits(62) {
+			return self.prover.number(value.low.into_isize_bits());
+		}
+		let exact = self.prover.terms.numbers.integer(value);
+		if exact is Some { self.prover.exact(exact as Some) } else { self.prover.fresh("giant") }
+	}
+
+	mut method& find(spot: Spot, size: usize, kind: usize) -> usize {
+		let left = self.exposed.try_index(spot.region).or_panic().held;
+		let recent = (self.exposed.try_index(spot.region) as Some).recent;
+		if left != 0 && recent < self.cells.len && self.cells[recent].covers(spot, size, kind) {
+			return recent;
+		}
+		let at = self.cells.len;
+		while left != 0 && at != 0 {
+			at -= 1;
+			let cell = self.cells.try_index(at).or_panic();
+			if cell.region == spot.region {
+				if cell.covers(spot, size, kind) {
+					(self.exposed.try_index(spot.region) as Some).recent = at;
+					return at;
+				}
+				left -= 1;
+			}
+		}
+		self.cells.len
+	}
+
+	mut method& twin(at: usize, cell: Cell) -> usize {
+		if at < self.cells.len && self.cells[at].covers(cell.spot(), cell.size, cell.kind) {
+			at
+		} else {
+			self.find(cell.spot(), cell.size, cell.kind)
+		}
+	}
+
+	mut method& found(spot: Spot, size: usize, kind: usize) -> Option<Cell> {
+		let at = self.find(spot, size, kind);
+		if at < self.cells.len { Option<Cell>::Some(self.cells[at]) } else { Option<Cell>::None() }
+	}
+
+	mut method& remember(cell: Cell) {
+		self.exposed.try_index(cell.region).or_panic().held += 1;
+		(self.exposed.try_index(cell.region) as Some).recent = self.cells.len;
+		self.cells.push(cell);
+	}
+
+	mut method& empty() {
+		for i in 0..self.cells.len {
+			self.exposed.try_index(self.cells[i].region).or_panic().held = 0;
+		}
+		self.cells.clear();
+	}
+
+	mut method& adopt(cells: Vec<Cell>) -> Vec<Cell> {
+		for i in 0..self.cells.len {
+			self.exposed.try_index(self.cells[i].region).or_panic().held = 0;
+		}
+		for i in 0..cells.len {
+			self.exposed.try_index(cells[i].region).or_panic().held += 1;
+		}
+		replace(Vec<Cell>)(&mut self.cells, cells)
+	}
+
+	mut method& retire(first: usize, count: usize) {
+		let kept: usize = 0;
+		for i in 0..self.cells.len {
+			let cell = self.cells[i];
+			if cell.region < first || cell.region >= first + count {
+				*self.cells.try_index(kept).or_panic() = cell;
+				kept += 1;
+			}
+		}
+		self.cells.truncate(kept);
+	}
+
+	mut method& member_of(value: usize) -> usize {
+		let arguments = Vec<usize>::new();
+		arguments.push(value);
+		self.prover.apply(self.memberof, &arguments)
+	}
+
+	mut method& valued_at(values: usize, index: usize) -> usize {
+		let arguments = Vec<usize>::new();
+		arguments.push(values);
+		arguments.push(index);
+		self.prover.apply(self.valueof, &arguments)
+	}
+
+	mut method& tag(tags: usize, index: usize) -> usize {
+		let arguments = Vec<usize>::new();
+		arguments.push(tags);
+		arguments.push(index);
+		self.prover.apply(self.tagof, &arguments)
+	}
+
+	mut method& misgiving(ordinal: usize) -> usize {
+		let at = self.doubts.len;
+		while at != 0 {
+			at -= 1;
+			let doubt = *self.doubts.try_index(at).or_panic();
+			if doubt.ordinal == ordinal {
+				return doubt.term;
+			}
+		}
+		self.prover.truth(false)
+	}
+
+	method& aimed(term: usize) -> bool {
+		term < self.aims.len && self.aims[term] != 0
+	}
+
+	mut method& aim(term: usize, spot: Spot) {
+		while self.aims.len <= term {
+			self.aims.push(0);
+		}
+		self.pointees.push(Pointee { term: term, spot: spot });
+		self.aims[term] = self.pointees.len;
+	}
+
+	method& target(term: usize) -> Spot {
+		self.pointees.try_index(*self.aims.try_index(term).or_panic() - 1).or_panic().spot
+	}
+
+	mut method& pointer(spot: Spot) -> usize {
+		let since = self.exposed.try_index(spot.region).or_panic().since;
+		for i in 0..self.pointees.len {
+			if self.pointees[i].spot == spot && i >= since {
+				return self.pointees[i].term;
+			}
+		}
+		let term = self.prover.fresh("pointer");
+		self.aim(term, spot);
+		term
+	}
+
+	mut method& within(origin: Origin, count: usize, index: usize) -> usize {
+		self.prover.both(
+			self.prover.at_most(origin.index, index),
+			self.prover.less(index, self.prover.sum(origin.index, count)),
+		)
+	}
+
+	mut method& addressed(pointer: usize) -> usize {
+		let arguments = Vec<usize>::new();
+		arguments.push(pointer);
+		self.prover.apply(self.address, &arguments)
+	}
+
+	mut method& run(pointer: usize) -> usize {
+		let arguments = Vec<usize>::new();
+		arguments.push(pointer);
+		self.prover.apply(self.length, &arguments)
+	}
+
+	mut method& floated(bits: u64, size: usize) -> usize {
+		let key = Integer128 { low: bits, high: size.into_u64() };
+		for i in 0..self.floats.len {
+			if self.floats[i].value == key {
+				return self.floats[i].term;
+			}
+		}
+		let term = self.prover.fresh("value");
+		self.floats.push(FloatTerm { value: key, term: term });
+		let exact = self.prover.terms.numbers.float(bits, size);
+		if exact is Some {
+			self.know(self.prover.equal(self.ranked(term), self.prover.exact(exact as Some)));
+		}
+		term
+	}
+
+	mut method& ratio(top: usize, bottom: usize) -> usize {
+		let numerator = self.prover.figure(top);
+		let denominator = self.prover.figure(bottom);
+		if numerator is None || denominator is None || (denominator as Some) == 0 {
+			return self.prover.rational("rational");
+		}
+		let numbers = &mut self.prover.terms.numbers;
+		let made = numbers.stored(
+			Fraction::reduced(
+				numbers.fraction(numerator as Some).numerator,
+				numbers.fraction(denominator as Some).numerator,
+				0,
+			)
+		);
+		if made is Some {
+			self.prover.exact(made as Some)
+		} else {
+			self.prover.rational("rational")
+		}
+	}
+
+	mut method& ranked(value: usize) -> usize {
+		if self.rank == 0 {
+			self.rank = self.prover.rational("value");
+		}
+		let arguments = Vec<usize>::new();
+		arguments.push(value);
+		self.prover.apply(self.rank, &arguments)
+	}
+
+	mut method& ordering(operator: usize, left: usize, right: usize, size: usize) -> usize {
+		let low = self.ranked(left);
+		let high = self.ranked(right);
+		let top = if operator == LT || operator == LE { high } else { low };
+		self.prover.both(
+			self.compare(operator, low, high),
+			self.prover.at_most(top, self.edge(size)),
+		)
+	}
+
+	mut method& edge(size: usize) -> usize {
+		let exact = self.prover.terms.numbers.float(infinity(size), size);
+		if exact is Some { self.prover.exact(exact as Some) } else { self.prover.fresh("edge") }
+	}
+
+	mut method& iff(left: usize, right: usize) -> usize {
+		self.prover.both(self.prover.implies(left, right), self.prover.implies(right, left))
+	}
+
+	mut method& compare(operator: usize, left: usize, right: usize) -> usize {
+		if operator == EQ {
+			self.prover.equal(left, right)
+		} else if operator == NE {
+			self.prover.not(self.prover.equal(left, right))
+		} else if operator == LT {
+			self.prover.less(left, right)
+		} else if operator == LE {
+			self.prover.at_most(left, right)
+		} else if operator == GT {
+			self.prover.less(right, left)
+		} else {
+			self.prover.at_most(right, left)
+		}
+	}
+
+	method& holds_cells(region: usize) -> bool {
+		self.exposed.try_index(region).or_panic().held != 0
+	}
+
+	mut method& overflow(goal: usize) -> Option<usize> {
+		if !self.fits_from(0, goal) {
+			return Option<usize>::None();
+		}
+		let low: usize = 0;
+		let high = self.wraps.len - 1;
+		while low < high {
+			let middle = high - (high - low) / 2;
+			if self.fits_from(middle, goal) {
+				low = middle;
+			} else {
+				high = middle - 1;
+			}
+		}
+		Option<usize>::Some(low)
+	}
+
+	mut method& fits_from(first: usize, goal: usize) -> bool {
+		if first >= self.wraps.len {
+			return false;
+		}
+		let mark = self.prover.mark();
+		for k in first..self.wraps.len {
+			self.prover.assume(self.prover.equal(self.wraps[k].term, self.wraps[k].ideal));
+		}
+		let proved = self.prover.prove(goal);
+		self.prover.rewind(mark);
+		proved
+	}
+
+	mut method& transported(before: usize, after: usize, count: usize, bound: usize) {
+		let facts = Vec<usize>::new();
+		for i in 0..self.prover.triggers.len {
+			let fact = self.prover.triggers.try_index(i).or_panic().fact;
+			if !facts.contains(&fact) {
+				facts.push(fact);
+			}
+		}
+		for i in 0..facts.len {
+			let fact = facts[i];
+			let body = self.prover.terms.child(fact, 1);
+			if self.prover.terms.all.try_index(body).or_panic().kind != Term::IMPLIES {
+				continue;
+			}
+			let rest = self.prover.terms.child(body, 1);
+			let moved = self.prover.terms.replaced(rest, before, after);
+			if moved == rest || moved == self.prover.truth(true) {
+				continue;
+			}
+			let variable = self.prover.terms.child(fact, 0);
+			let guard = self.prover.terms.child(body, 0);
+			let probe = self.prover.fresh("index");
+			let low = self.prover.at_most(self.prover.number(0), probe);
+			if !self.prover.prove(
+				self.prover.implies(
+					self.prover.both(low, self.prover.less(probe, count)),
+					self.prover.terms.replaced(guard, variable, probe),
+				)
+			) {
+				continue;
+			}
+			let inside = self.prover.both(
+				self.prover.at_most(self.prover.number(0), variable),
+				self.prover.less(variable, bound),
+			);
+			self.know(self.prover.all(variable, self.prover.implies(inside, moved)));
+		}
+	}
+
+	mut method& otherwise() {
+		let top = self.forks.len - 1;
+		self.forks.try_index(top).or_panic().split = true;
+		if !(self.forks.try_index(top) as Some).entered {
+			return;
+		}
+		let kept = Vec<usize>::new();
+		for i in (self.forks.try_index(top) as Some).assumed..self.assumed.len {
+			kept.push(self.assumed[i]);
+		}
+		(self.forks.try_index(top) as Some).kept = kept;
+		(self.forks.try_index(top) as Some).arrived = self.live;
+		let then = self.adopt((self.forks.try_index(top) as Some).cells.clone());
+		(self.forks.try_index(top) as Some).cells = then;
+		self.rewind(
+			(self.forks.try_index(top) as Some).mark,
+			(self.forks.try_index(top) as Some).assumed,
+			(self.forks.try_index(top) as Some).known,
+		);
+		self.live = true;
+		self.assume(self.prover.not((self.forks.try_index(top) as Some).condition));
+	}
+
+	mut method& arrive(at: usize) {
+		let block = self.forks.try_index(at).or_panic();
+		let path = Fork::new(
+			Inst::BLOCK,
+			true,
+			block.mark,
+			block.assumed,
+			block.known,
+			block.wiped,
+			block.opened,
+		);
+		for i in path.assumed..self.assumed.len {
+			path.kept.push(self.assumed[i]);
+		}
+		path.cells = self.cells.clone();
+		path.arrived = true;
+		block.paths.push(path);
+	}
+
+	method& level(fork: &Fork, then: usize, other: usize) -> usize {
+		if self.is_number(then) {
+			return then;
+		}
+		if self.is_number(other) {
+			return other;
+		}
+		for i in 0..fork.kept.len {
+			let fact = fork.kept[i];
+			if self.prover.terms.all.try_index(fact).or_panic().kind == Term::EQUAL {
+				let left = self.prover.terms.child(fact, 0);
+				let right = self.prover.terms.child(fact, 1);
+				if left == then && self.is_number(right) {
+					return right;
+				}
+				if right == then && self.is_number(left) {
+					return left;
+				}
+			}
+		}
+		0
+	}
+
+	method& is_number(term: usize) -> bool {
+		self.prover.terms.all.try_index(term).or_panic().kind == Term::NUMBER
+	}
+
+	mut method& enclose(term: usize, one: usize, other: usize) {
+		let first = self.hull(one);
+		let second = self.hull(other);
+		let below = self.prover.gap(first.low, second.low);
+		let above = if first.low == first.high && second.low == second.high {
+			below
+		} else {
+			self.prover.gap(first.high, second.high)
+		};
+		if below is None || above is None {
+			return;
+		}
+		let low = if (below as Some) < 0 { first.low } else { second.low };
+		let high = if (above as Some) < 0 { second.high } else { first.high };
+		if first.low != first.high || second.low != second.high {
+			self.assume(self.prover.at_most(low, term));
+			self.assume(self.prover.at_most(term, high));
+		}
+		self.hulls.push(Hull { term: term, low: low, high: high });
+	}
+
+	method& hull(term: usize) -> Hull {
+		for back in 0..self.hulls.len.min(HULLS) {
+			let found = *(self.hulls.try_index(self.hulls.len - 1 - back) as Some);
+			if found.term == term {
+				return found;
+			}
+		}
+		Hull { term: term, low: term, high: term }
+	}
+
+	mut method& blur(term: usize) {
+		if self.aimed(term) {
+			let region = self.target(term).region;
+			self.exposed.try_index(region).or_panic().vague = true;
+			if (self.exposed.try_index(region) as Some).origin.of != 0 {
+				self.exposed
+					.try_index((self.exposed.try_index(region) as Some).origin.array.region)
+					.or_panic().vague = true;
+			}
+		}
+	}
+}
+
+fn infinity(size: usize) -> u64 {
+	if size == 8 { 0x7FF0000000000000 } else { 0x7F800000 }
+}

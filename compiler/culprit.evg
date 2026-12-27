@@ -10,6 +10,7 @@ use spot::Spot;
 use term::Term;
 use type_info::TypeInfo;
 use verifier::Verifier;
+use walk::Walk;
 use written_at::WrittenAt;
 
 const MOST_HOPS: usize = 8;
@@ -19,7 +20,7 @@ const SMALL: isize = 1 << 40;
 
 fn culprit(verifier: &mut Verifier, goal: usize, at: usize) -> String {
 	let leaves = Vec<usize>::new();
-	verifier.prover.terms.atoms(goal, &mut leaves);
+	verifier.walk.prover.terms.atoms(goal, &mut leaves);
 	let chosen = Option<Cause>::None();
 	let step: usize = 0;
 	let given = Option<Cause>::None();
@@ -61,7 +62,7 @@ fn culprit(verifier: &mut Verifier, goal: usize, at: usize) -> String {
 
 fn returned_by(verifier: &Verifier, spot: Spot, step: usize) -> bool {
 	let inst = verifier.lowering.program.routines
-		.try_index(verifier.current)
+		.try_index(verifier.walk.current)
 		.or_panic().insts
 		.try_index(step);
 	inst is Some && (inst as Some).kind == Inst::CALL && spot.region == (inst as Some).to.slot
@@ -70,12 +71,12 @@ fn returned_by(verifier: &Verifier, spot: Spot, step: usize) -> bool {
 fn touched(verifier: &mut Verifier, at: usize) -> Option<Cause> {
 	let text = stated_at(verifier, at);
 	let found = Option<Cause>::None();
-	let k = verifier.wiped.len;
+	let k = verifier.walk.wiped.len;
 	while found is None && k != 0 {
 		k -= 1;
-		let wipe = *verifier.wiped.try_index(k).or_panic();
+		let wipe = *verifier.walk.wiped.try_index(k).or_panic();
 		let found_inst = verifier.lowering.program.routines
-			.try_index(verifier.current)
+			.try_index(verifier.walk.current)
 			.or_panic().insts
 			.try_index(wipe.step);
 		if found_inst is None {
@@ -85,10 +86,10 @@ fn touched(verifier: &mut Verifier, at: usize) -> Option<Cause> {
 		let kind = inst.kind;
 		let assigned = (kind == Inst::COPY || kind == Inst::LITERAL || kind == Inst::OP)
 			&& inst.at != 0
-			&& wipe.region < verifier.locals
+			&& wipe.region < verifier.walk.locals
 			&& inst.to.slot == wipe.region
 			&& !declared_here(verifier, wipe.region, inst.at);
-		if wipe.region != Verifier::FAR
+		if wipe.region != Walk::FAR
 			&& wipe.from < wipe.to
 			&& (kind == Inst::CALL
 				&& !returned_by(verifier, Spot { region: wipe.region, offset: 0 }, wipe.step)
@@ -109,10 +110,10 @@ fn touched(verifier: &mut Verifier, at: usize) -> Option<Cause> {
 			}
 		}
 	}
-	let c = verifier.causes.len;
+	let c = verifier.walk.causes.len;
 	while c != 0 {
 		c -= 1;
-		let cause = *verifier.causes.try_index(c).or_panic();
+		let cause = *verifier.walk.causes.try_index(c).or_panic();
 		if cause.event is Some
 			&& (found is None || (cause.event as Some) > (found as Some).event.or_panic())
 		{
@@ -127,7 +128,7 @@ fn touched(verifier: &mut Verifier, at: usize) -> Option<Cause> {
 
 fn declared_here(verifier: &Verifier, slot: usize, at: usize) -> bool {
 	let storage = *verifier.lowering.program.routines
-		.try_index(verifier.current)
+		.try_index(verifier.walk.current)
 		.or_panic().slots
 		.try_index(slot)
 		.or_panic();
@@ -171,10 +172,10 @@ fn rooted(text: str, name: str) -> bool {
 }
 
 fn cause_of(verifier: &Verifier, term: usize) -> Option<Cause> {
-	let k = verifier.causes.len;
+	let k = verifier.walk.causes.len;
 	while k != 0 {
 		k -= 1;
-		let cause = *verifier.causes.try_index(k).or_panic();
+		let cause = *verifier.walk.causes.try_index(k).or_panic();
 		if cause.term == term {
 			return Option<Cause>::Some(cause);
 		}
@@ -186,17 +187,17 @@ fn event_of(verifier: &Verifier, cause: Cause) -> Option<usize> {
 	if cause.event is Some {
 		return cause.event;
 	}
-	let origin = verifier.exposed.try_index(cause.spot.region).or_panic().origin;
+	let origin = verifier.walk.exposed.try_index(cause.spot.region).or_panic().origin;
 	let array = if origin.of != 0 {
 		origin.array
 	} else {
-		Spot { region: Verifier::FAR, offset: 0 }
+		Spot { region: Walk::FAR, offset: 0 }
 	};
 	let end = cause.spot.offset + cause.size;
 	let k = cause.wiped;
 	while k != 0 {
 		k -= 1;
-		let wipe = *verifier.wiped.try_index(k).or_panic();
+		let wipe = *verifier.walk.wiped.try_index(k).or_panic();
 		if !writing(verifier, wipe.step, wipe.region) {
 			continue;
 		}
@@ -213,7 +214,7 @@ fn event_of(verifier: &Verifier, cause: Cause) -> Option<usize> {
 
 fn writing(verifier: &Verifier, step: usize, region: usize) -> bool {
 	let inst = verifier.lowering.program.routines
-		.try_index(verifier.current)
+		.try_index(verifier.walk.current)
 		.or_panic().insts
 		.try_index(step);
 	if inst is None {
@@ -224,14 +225,14 @@ fn writing(verifier: &Verifier, step: usize, region: usize) -> bool {
 		&& kind != Inst::OFFSET
 		&& kind != Inst::ADDRESS
 		&& kind != Inst::LOAD
-		&& !(region < verifier.locals
+		&& !(region < verifier.walk.locals
 			&& (inst as Some).at != 0
 			&& declared_here(verifier, region, (inst as Some).at))
 }
 
 fn told(verifier: &mut Verifier, spot: Spot, size: usize, step: usize) -> String {
 	let found = verifier.lowering.program.routines
-		.try_index(verifier.current)
+		.try_index(verifier.walk.current)
 		.or_panic().insts
 		.try_index(step);
 	if found is None {
@@ -277,8 +278,10 @@ fn told(verifier: &mut Verifier, spot: Spot, size: usize, step: usize) -> String
 }
 
 fn written_inside(verifier: &Verifier, step: usize, region: usize) -> usize {
-	let insts = &verifier.lowering.program.routines.try_index(verifier.current).or_panic().insts;
-	if region >= verifier.locals {
+	let insts = &verifier.lowering.program.routines
+		.try_index(verifier.walk.current)
+		.or_panic().insts;
+	if region >= verifier.walk.locals {
 		return 0;
 	}
 	let end = close(insts, step);
@@ -291,7 +294,9 @@ fn written_inside(verifier: &Verifier, step: usize, region: usize) -> usize {
 }
 
 fn located_before(verifier: &Verifier, step: usize) -> usize {
-	let insts = &verifier.lowering.program.routines.try_index(verifier.current).or_panic().insts;
+	let insts = &verifier.lowering.program.routines
+		.try_index(verifier.walk.current)
+		.or_panic().insts;
 	let k = step;
 	while k != 0 {
 		k -= 1;
@@ -304,7 +309,9 @@ fn located_before(verifier: &Verifier, step: usize) -> usize {
 }
 
 fn located(verifier: &Verifier, step: usize) -> usize {
-	let insts = &verifier.lowering.program.routines.try_index(verifier.current).or_panic().insts;
+	let insts = &verifier.lowering.program.routines
+		.try_index(verifier.walk.current)
+		.or_panic().insts;
 	for k in step..insts.len {
 		if insts[k].at != 0 {
 			return insts[k].at;
@@ -326,13 +333,13 @@ fn chased(verifier: &mut Verifier, inst: Inst, spot: Spot, size: usize) -> Strin
 		}
 		writers += 1;
 		let place = Spot { region: argument.place.slot, offset: argument.place.offset };
-		let at = if place.region < verifier.locals {
-			verifier.find(place, pointer, Cell::VALUE)
+		let at = if place.region < verifier.walk.locals {
+			verifier.walk.find(place, pointer, Cell::VALUE)
 		} else {
-			verifier.cells.len
+			verifier.walk.cells.len
 		};
-		if at < verifier.cells.len && verifier.aimed(verifier.cells[at].term) {
-			let target = verifier.target(verifier.cells[at].term);
+		if at < verifier.walk.cells.len && verifier.walk.aimed(verifier.walk.cells[at].term) {
+			let target = verifier.walk.target(verifier.walk.cells[at].term);
 			if target.region == spot.region && target.offset <= spot.offset {
 				let low = spot.offset - target.offset;
 				return followed(
@@ -441,18 +448,20 @@ fn spot_path(verifier: &mut Verifier, spot: Spot, size: usize, depth: usize) -> 
 	if depth > 2 {
 		return "";
 	}
-	let slots = &verifier.lowering.program.routines.try_index(verifier.current).or_panic().slots;
-	if spot.region < verifier.locals {
+	let slots = &verifier.lowering.program.routines
+		.try_index(verifier.walk.current)
+		.or_panic().slots;
+	if spot.region < verifier.walk.locals {
 		let storage = *slots.try_index(spot.region).or_panic();
 		if storage.name.len == 0 {
 			return "";
 		}
 		return "{storage.name}{field_path(verifier, storage.ty, spot.offset, size)}";
 	}
-	let origin = verifier.exposed.try_index(spot.region).or_panic().origin;
+	let origin = verifier.walk.exposed.try_index(spot.region).or_panic().origin;
 	if origin.of != 0 {
 		let array = spot_path(verifier, origin.array, origin.size, depth + 1);
-		let index = verifier.prover.figure(origin.index);
+		let index = verifier.walk.prover.figure(origin.index);
 		if array.len() == 0 || array.as_str().starts_with("[") {
 			return "";
 		}
@@ -463,32 +472,32 @@ fn spot_path(verifier: &mut Verifier, spot: Spot, size: usize, depth: usize) -> 
 		};
 		return if index is Some { "{bare}[{(index as Some)}]" } else { "[{bare}" };
 	}
-	for i in 0..verifier.pointees.len {
-		let pointee = verifier.pointees[i];
+	for i in 0..verifier.walk.pointees.len {
+		let pointee = verifier.walk.pointees[i];
 		if pointee.spot.region == spot.region && pointee.spot.offset <= spot.offset {
-			for slot in 0..verifier.locals.min(slots.len) {
+			for slot in 0..verifier.walk.locals.min(slots.len) {
 				let storage = *slots.try_index(slot).or_panic();
-				let at = verifier.find(
+				let at = verifier.walk.find(
 					Spot { region: slot, offset: 0 },
 					verifier.lowering.evaluator.types.pointer_size,
 					Cell::VALUE,
 				);
 				if storage.name.len != 0
 					&& verifier.lowering.kind(storage.ty) == TypeInfo::REF
-					&& at < verifier.cells.len
-					&& verifier.cells[at].term == pointee.term
+					&& at < verifier.walk.cells.len
+					&& verifier.walk.cells[at].term == pointee.term
 				{
 					let of = verifier.lowering.pointee(storage.ty);
 					let rest = field_path(verifier, of, spot.offset - pointee.spot.offset, size);
 					return if rest.len() == 0 { "*{storage.name}" } else { "{storage.name}{rest}" };
 				}
 			}
-			for k in 0..verifier.cells.len {
-				let cell = verifier.cells[k];
+			for k in 0..verifier.walk.cells.len {
+				let cell = verifier.walk.cells[k];
 				let storage = slots.try_index(cell.region);
 				if cell.kind == Cell::VALUE
 					&& cell.term == pointee.term
-					&& cell.region < verifier.locals
+					&& cell.region < verifier.walk.locals
 					&& storage is Some
 					&& (storage as Some).name.len != 0
 				{
@@ -579,14 +588,16 @@ fn patterned(verifier: &Verifier, info: TypeInfo) -> bool {
 
 fn example(verifier: &mut Verifier, goal: usize, leaves: &Vec<usize>, at: usize) -> String {
 	let known = Vec<KnownTerm>::new();
-	let slots = verifier.lowering.program.routines.try_index(verifier.current).or_panic().slots.len;
+	let slots = verifier.lowering.program.routines
+		.try_index(verifier.walk.current)
+		.or_panic().slots.len;
 	let viewed = false;
-	for slot in 0..slots.min(verifier.locals) {
+	for slot in 0..slots.min(verifier.walk.locals) {
 		viewed = viewed || in_view(verifier, slot, at);
 	}
-	for slot in 0..slots.min(verifier.locals) {
+	for slot in 0..slots.min(verifier.walk.locals) {
 		let storage = *verifier.lowering.program.routines
-			.try_index(verifier.current)
+			.try_index(verifier.walk.current)
 			.or_panic().slots
 			.try_index(slot)
 			.or_panic();
@@ -616,7 +627,7 @@ fn example(verifier: &mut Verifier, goal: usize, leaves: &Vec<usize>, at: usize)
 		}
 	}
 	let text = stated_at(verifier, at);
-	if verifier.prover.prove(verifier.prover.not(goal)) {
+	if verifier.walk.prover.prove(verifier.walk.prover.not(goal)) {
 		let values = valued(verifier, &known, text.as_str(), false);
 		return if values.len() == 0 {
 			"; it is false here"
@@ -624,19 +635,19 @@ fn example(verifier: &mut Verifier, goal: usize, leaves: &Vec<usize>, at: usize)
 			"; it is false here: {values}"
 		};
 	}
-	let start = verifier.prover.mark();
-	let falsity = verifier.prover.truth(false);
+	let start = verifier.walk.prover.mark();
+	let falsity = verifier.walk.prover.truth(false);
 	let candidates = candidates(verifier, goal);
 	let world = String::new();
 	for i in 0..named.len {
 		let pinned = false;
 		for k in 0..candidates.len {
 			if !pinned {
-				let before = verifier.prover.mark();
-				let value = verifier.prover.number(candidates[k]);
-				verifier.prover.assume(verifier.prover.equal(named[i].term, value));
-				if verifier.prover.prove(falsity) || verifier.prover.prove(goal) {
-					verifier.prover.rewind(before);
+				let before = verifier.walk.prover.mark();
+				let value = verifier.walk.prover.number(candidates[k]);
+				verifier.walk.prover.assume(verifier.walk.prover.equal(named[i].term, value));
+				if verifier.walk.prover.prove(falsity) || verifier.walk.prover.prove(goal) {
+					verifier.walk.prover.rewind(before);
 				} else {
 					if world.len() != 0 {
 						world.push_str(" and ");
@@ -647,7 +658,7 @@ fn example(verifier: &mut Verifier, goal: usize, leaves: &Vec<usize>, at: usize)
 			}
 		}
 	}
-	verifier.prover.rewind(start);
+	verifier.walk.prover.rewind(start);
 	if world.len() != 0 {
 		return "; nothing known rules out {world}";
 	}
@@ -683,7 +694,7 @@ fn valued(verifier: &mut Verifier, known: &Vec<KnownTerm>, text: str, open: bool
 	for i in 0..known.len {
 		let term = known[i];
 		if count < MOST_NAMED && !term.logical && mentions(text, term.name) {
-			let value = verifier.prover.figure(term.term);
+			let value = verifier.walk.prover.figure(term.term);
 			if value is Some && (value as Some) > 0 - SMALL && (value as Some) < SMALL {
 				if shown.len() != 0 {
 					shown.push_str(" and ");
@@ -767,7 +778,7 @@ fn gather_constants(verifier: &Verifier, term: usize, into: &mut Vec<isize>, dep
 	if depth > 6 || into.len >= MOST_CANDIDATES / 2 {
 		return;
 	}
-	let info = *verifier.prover.terms.all.try_index(term).or_panic();
+	let info = *verifier.walk.prover.terms.all.try_index(term).or_panic();
 	if info.kind == Term::NUMBER || info.kind == Term::SUM || info.kind == Term::AT_MOST {
 		if info.value > 0 - SMALL && info.value < SMALL && !into.contains(&info.value) {
 			into.push(info.value);
@@ -777,7 +788,7 @@ fn gather_constants(verifier: &Verifier, term: usize, into: &mut Vec<isize>, dep
 		return;
 	}
 	for i in 0..info.count {
-		gather_constants(verifier, verifier.prover.terms.child(term, i), into, depth + 1);
+		gather_constants(verifier, verifier.walk.prover.terms.child(term, i), into, depth + 1);
 	}
 }
 
@@ -793,7 +804,9 @@ fn held_instead(verifier: &mut Verifier, inst: Inst) -> String {
 		let code = verifier.code(inst.ty, member);
 		if member != inst.number
 			&& !verifier.lowering.alike(member, inst.number)
-			&& !verifier.prover.prove(verifier.prover.not(verifier.prover.equal(term, code)))
+			&& !verifier.walk.prover.prove(
+				verifier.walk.prover.not(verifier.walk.prover.equal(term, code))
+			)
 		{
 			return "; nothing known rules out that it holds a `{verifier.lowering.show(member)}`";
 		}
