@@ -135,10 +135,9 @@ impl Outside for Dashboard {
 
 fn main() {
     run(fn(environment: &mut Environment) -> Dashboard {
-        let font = environment.read("Inter-Bold.ttf").and_then(Font::parse);
-        if font is Some {
-            environment.faces.add(Loaded { face: DISPLAY, font: font.unwrap() });
-        }
+        let file = environment.read("Inter-Bold.ttf").expect("Inter-Bold.ttf ships beside the program");
+        let font = Font::parse(file).expect("Inter-Bold.ttf parses");
+        environment.faces.add(Loaded { face: DISPLAY, font: font });
         Dashboard { chosen: 1, climate: Climate { degrees: 21 }, speed: 88 }
     });
 }
@@ -1532,8 +1531,11 @@ software backend would do the same two passes over the RGBA buffer.
 
 `std::font::font::Font::parse(file)` reads a TrueType font: `cmap` formats 4
 and 12, `hmtx`, `loca`, `glyf` (simple and compound glyphs, with offsets
-and scales) and the format 0 `kern` table, an `Option` for anything
-missing or malformed. Every read of the file is checked or proven against
+and scales) and the format 0 `kern` table, a `Result<Font, FontError>`:
+a file it refuses says which table refused and why (`no cmap table`, `head
+is 40 bytes, shorter than 54`, `CFF charstring type 3 is not 2`), printed
+by `{error}`. A `kern`, `fvar`, `avar` or `gvar` table that does not read is
+left out, not refused: the font still draws, unkerned or at its default. Every read of the file is checked or proven against
 its table's length; there is no `trustme`. A glyph's outline is read with a
 `Cursor` that remembers it ran past the end, and the glyph is refused then;
 a compound glyph may nest 8 deep and have 256 parts in all.
@@ -1874,7 +1876,8 @@ a drag. No scroll, fling, pressed state, keys or IME.
 `Roboto-Regular.ttf` (the variable one: its default outlines are `glyf`),
 `NotoSans-Regular.ttf`, `DroidSans.ttf`; the first that `Font::parse`
 accepts, owned by the `Font` in the session and freed with it. None
-bundled; with none the app logs `no font` and draws nothing.
+bundled; with none the app logs `no font: ` and the last path's refusal
+(`… does not parse: no cmap table`) and draws nothing.
 That is the platform font of Faces; the app's own faces it adds to the
 environment, `start`'s or `update`'s, reading them with
 `environment.read(name)` from the APK's assets. `run` asks `start`, makes

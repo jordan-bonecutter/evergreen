@@ -2,6 +2,7 @@ use std::font::axis::Axis;
 use std::font::big::signed_word;
 use std::font::big::word;
 use std::font::character_map::CharacterMap;
+use std::font::font_error::FontError;
 use std::font::kerning::Kerning;
 use std::font::metrics::Metrics;
 use std::font::outline::Outline;
@@ -10,6 +11,7 @@ use std::font::shapes::Shapes;
 use std::font::substitution::Substitution;
 use std::font::tables::Tables;
 use std::rc::Rc;
+use std::result::Result;
 
 type Font = struct {
 	units: f32;
@@ -27,30 +29,71 @@ type Font = struct {
 };
 
 impl Font {
-	fn parse(file: String) -> Option<Font> {
+	fn parse(file: String) -> Result<Font, FontError> {
 		let tables = Tables::of(Part::of(file));
-		if tables is None {
-			return Option<Font>::None();
+		if tables is Err {
+			return Result::Err(tables.error());
 		}
 		let found = tables.unwrap();
 		let head = found.find("head");
 		let shape = found.find("hhea");
 		let most = found.find("maxp");
 		let advances = found.find("hmtx");
-		let characters = found.find("cmap").and_then(CharacterMap::of);
-		if head is None || shape is None || most is None || advances is None || characters is None {
-			return Option<Font>::None();
+		let map = found.find("cmap");
+		if head is None {
+			return Result::Err(FontError::new("no head table"));
+		}
+		if shape is None {
+			return Result::Err(FontError::new("no hhea table"));
+		}
+		if most is None {
+			return Result::Err(FontError::new("no maxp table"));
+		}
+		if advances is None {
+			return Result::Err(FontError::new("no hmtx table"));
+		}
+		if map is None {
+			return Result::Err(FontError::new("no cmap table"));
+		}
+		let characters = CharacterMap::of(map.unwrap());
+		if characters is None {
+			return Result::Err(
+				FontError::new("cmap has no Unicode subtable of format 4 or 12 that reads whole")
+			);
 		}
 		let header = head.get().bytes();
 		let line = shape.get().bytes();
 		let limits = most.get().bytes();
-		if header.len < 54 || line.len < 36 || limits.len < 6 || word(header, 18) == 0 {
-			return Option<Font>::None();
+		if header.len < 54 {
+			return Result::Err(
+				FontError::new("head is {header.len} bytes, shorter than 54".as_str())
+			);
 		}
-		let metrics = Metrics::of(advances.unwrap(), word(line, 34).into_usize());
+		if line.len < 36 {
+			return Result::Err(
+				FontError::new("hhea is {line.len} bytes, shorter than 36".as_str())
+			);
+		}
+		if limits.len < 6 {
+			return Result::Err(
+				FontError::new("maxp is {limits.len} bytes, shorter than 6".as_str())
+			);
+		}
+		if word(header, 18) == 0 {
+			return Result::Err(FontError::new("head gives 0 units per em"));
+		}
+		let counted = word(line, 34).into_usize();
+		let metrics = Metrics::of(advances.unwrap(), counted);
+		if metrics is None {
+			return Result::Err(
+				FontError::new(
+					"hmtx holds fewer than the {counted} metrics hhea counts, or hhea counts none".as_str()
+				)
+			);
+		}
 		let shapes = Shapes::of(&found, signed_word(header, 50) == 1, word(limits, 4).into_usize());
-		if metrics is None || shapes is None {
-			return Option<Font>::None();
+		if shapes is Err {
+			return Result::Err(shapes.error());
 		}
 		let font = Font {
 			units: word(header, 18).into_f32(),
@@ -67,7 +110,7 @@ impl Font {
 			ascii: [0; 128],
 		};
 		font.tabulate();
-		Option<Font>::Some(font)
+		Result::Ok(font)
 	}
 
 	method& copy() -> Font {

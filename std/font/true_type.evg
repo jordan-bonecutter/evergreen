@@ -5,6 +5,7 @@ use std::font::component::MORE;
 use std::font::component::OFFSETS;
 use std::font::cursor::Cursor;
 use std::font::delta::Delta;
+use std::font::font_error::FontError;
 use std::font::locations::Locations;
 use std::font::outline::Outline;
 use std::font::outline_point::OutlinePoint;
@@ -12,6 +13,7 @@ use std::font::part::Part;
 use std::font::point_kind::PointKind;
 use std::font::tables::Tables;
 use std::font::variations::Variations;
+use std::result::Result;
 
 const ON_CURVE: u8 = 1;
 const X_SHORT: u8 = 2;
@@ -31,17 +33,24 @@ type TrueType = struct {
 };
 
 impl TrueType {
-	fn of(found: &Tables, long_offsets: bool, glyphs: usize) -> Option<TrueType> {
+	fn of(found: &Tables, long_offsets: bool, glyphs: usize) -> Result<TrueType, FontError> {
 		let places = found.find("loca");
 		let outlines = found.find("glyf");
-		if places is None || outlines is None {
-			return Option<TrueType>::None();
+		if places is None {
+			return Result::Err(FontError::new("no loca table"));
+		}
+		if outlines is None {
+			return Result::Err(FontError::new("no glyf table"));
 		}
 		let locations = Locations::of(places.unwrap(), long_offsets, glyphs);
 		if locations is None {
-			return Option<TrueType>::None();
+			return Result::Err(
+				FontError::new(
+					"loca holds fewer than the {glyphs + 1} offsets maxp's {glyphs} glyphs need".as_str()
+				)
+			);
 		}
-		Option<TrueType>::Some(TrueType {
+		Result::Ok(TrueType {
 			locations: locations.unwrap(),
 			glyphs: outlines.unwrap(),
 			variations: Variations::of(found),

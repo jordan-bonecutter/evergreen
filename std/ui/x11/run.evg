@@ -28,7 +28,7 @@ const GET_KEYBOARD_MAPPING: u8 = 101;
 const INCH_MM: f32 = 25.4;
 const PLAIN_DPI: f32 = 96.0;
 
-fn font() -> Option<Font> {
+fn font() -> Result<Font, String> {
 	let paths = Vec<str>::new()
 		.with("/usr/share/fonts/liberation/LiberationSans-Regular.ttf")
 		.with("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf")
@@ -36,16 +36,18 @@ fn font() -> Option<Font> {
 		.with("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
 		.with("/usr/share/fonts/noto/NotoSans-Regular.ttf")
 		.with("/usr/share/fonts/Adwaita/AdwaitaSans-Regular.ttf");
+	let refused = "none of them is there".into_string();
 	for path in paths.iter() {
 		let file = read_file(*path);
 		if file is Some {
-			let parsed = Font::parse(file.unwrap());
-			if parsed is Some {
-				return parsed;
+			let font = Font::parse(file.unwrap());
+			if font is Ok {
+				return Result::Ok(font.unwrap());
 			}
+			refused = "{*path} does not parse: {font.error()}".into_string();
 		}
 	}
-	Option::None()
+	Result::Err(refused)
 }
 
 fn scale(screen: &Screen) -> f32 {
@@ -81,8 +83,8 @@ fn run<M: Clone, A: App<M>, F: CallOnce<&mut Environment, A>>(
 	}
 	let connection = opened.unwrap();
 	let face = font();
-	if face is None {
-		return Result<(), String>::Err("no font: none of the usual TrueType paths parses");
+	if face is Err {
+		return Result<(), String>::Err("no font among the usual TrueType paths: {face.error()}");
 	}
 	let scaled = scale(&connection.setup.screen);
 	let width = (WIDTH * scaled).into_usize_trunc();

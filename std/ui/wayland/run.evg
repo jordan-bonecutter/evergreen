@@ -14,17 +14,19 @@ use std::wayland::wayland_error::WaylandError;
 
 const FONTS = "/usr/share/fonts/liberation/LiberationSans-Regular.ttf /usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf /usr/share/fonts/TTF/DejaVuSans.ttf /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf /usr/share/fonts/noto/NotoSans-Regular.ttf /usr/share/fonts/truetype/noto/NotoSans-Regular.ttf";
 
-fn system_font() -> Option<Font> {
+fn system_font() -> Result<Font, String> {
+	let refused = "none of them is there".into_string();
 	for path in FONTS.split(' ') {
 		let file = read_file(path);
 		if file is Some {
 			let font = Font::parse(file.unwrap());
-			if font is Some {
-				return font;
+			if font is Ok {
+				return Result::Ok(font.unwrap());
 			}
+			refused = "{path} does not parse: {font.error()}".into_string();
 		}
 	}
-	Option::None()
+	Result::Err(refused)
 }
 
 fn run<M: Clone, A: App<M>, F: CallOnce<&mut Environment, A>>(
@@ -36,8 +38,8 @@ fn run<M: Clone, A: App<M>, F: CallOnce<&mut Environment, A>>(
 		return Result<(), WaylandError>::Err(wire.error());
 	}
 	let font = system_font();
-	if font is None {
-		return Result<(), WaylandError>::Err(WaylandError::NoFont());
+	if font is Err {
+		return Result<(), WaylandError>::Err(WaylandError::NoFont(font.error()));
 	}
 	let environment = Environment::new(
 		Faces::new(font.unwrap(), Vec<Loaded>::new()),
