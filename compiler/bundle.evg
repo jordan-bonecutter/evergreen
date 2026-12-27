@@ -55,10 +55,11 @@ impl Bundle {
 		if end < 16 || word(&binary.bytes, end - 8) != MARK {
 			return Option<Self>::None();
 		}
-		let length = word(&binary.bytes, end - 16).into_usize_trunc();
-		if length > end - 16 {
+		let stored = word(&binary.bytes, end - 16);
+		if stored > (end - 16).into_u64() {
 			return Option<Self>::None();
 		}
+		let length = stored.into_usize();
 		let stream = binary.leak().as_str().try_slice(end - 16 - length, end - 16);
 		if stream is None {
 			return Option<Self>::None();
@@ -230,10 +231,8 @@ fn unfolded(compiler: str) -> Option<str> {
 	}
 	let whole = (binary as Some);
 	let id = identity(&whole.bytes);
-	let low = id.low.into_usize_trunc();
-	let high = id.high.into_usize_trunc();
 	let cached = (cache as Some).leak().as_str();
-	let kept = "library-{low}-{high}".leak().as_str();
+	let kept = "library-{id.low}-{id.high}".leak().as_str();
 	let directory = join(cached, kept);
 	let bundle = Bundle::carried(whole);
 	if bundle is None {

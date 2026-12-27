@@ -41,7 +41,7 @@ type Proofs = struct {
 	key: Digest;
 	memo: Vec<Digest>;
 	areas: Vec<Digest>;
-	twins: HashMap(usize, usize);
+	twins: HashMap(u64, usize);
 	stack: Vec<usize>;
 	reach: usize;
 	sound: bool;
@@ -149,7 +149,7 @@ impl Proofs {
 			key: Digest::none(),
 			memo: Vec<Digest>::new(),
 			areas: Vec<Digest>::new(),
-			twins: HashMap(usize, usize)::new(),
+			twins: HashMap(u64, usize)::new(),
 			stack: Vec<usize>::new(),
 			reach: usize::MAX,
 			sound: false,
@@ -549,9 +549,9 @@ impl Proofs {
 	}
 
 	mut method& alone(lowering: &mut Lowering, key: usize, digest: Digest) {
-		let twin = self.twins.get(&(digest.low.into_usize_trunc()));
+		let twin = self.twins.get(&digest.low);
 		if twin is None {
-			self.twins.insert(digest.low.into_usize_trunc(), key);
+			self.twins.insert(digest.low, key);
 			return;
 		}
 		let other = *(twin as Some);
@@ -754,8 +754,8 @@ impl Proofs {
 		into.take((bound is Some).into_usize());
 		if bound is Some {
 			let value = (bound as Some).number();
-			into.take(value.low.into_usize_trunc());
-			into.take(value.high.into_usize_trunc());
+			into.take_u64(value.low);
+			into.take_u64(value.high);
 		}
 	}
 
@@ -1001,12 +1001,10 @@ fn cache_file(compiler: str, salt: Digest, committed: bool) -> Option<str> {
 	let dir = root as Some;
 	make_directory_path(dir.as_str());
 	if committed {
-		let low = salt.low.into_usize_trunc();
-		let high = salt.high.into_usize_trunc();
-		return Option<str>::Some("{dir}/commit-{low}-{high}.proofs".leak().as_str());
+		return Option<str>::Some("{dir}/commit-{salt.low}-{salt.high}.proofs".leak().as_str());
 	}
 	let full = "{compiler}";
-	let key = Digest::of(&full.bytes).low.into_usize_trunc();
+	let key = Digest::of(&full.bytes).low;
 	let file = name(compiler);
 	Option<str>::Some("{dir}/{file}-{key}.proofs".leak().as_str())
 }
