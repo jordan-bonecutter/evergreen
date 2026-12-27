@@ -40,7 +40,7 @@ impl Check {
 	fn new(lowering: &mut Lowering) -> Self {
 		Self {
 			lowering: lowering,
-			borrows: Borrows::new(lowering.evaluator.types.pointer_size),
+			borrows: Borrows::new(lowering.typing.evaluator.types.pointer_size),
 			current: 0,
 			parts: Vec<Span>::new(),
 			starts: Vec<usize>::new(),
@@ -89,7 +89,7 @@ impl Check {
 	}
 
 	mut method& enter(index: usize) {
-		let scope = self.lowering.evaluator.functions
+		let scope = self.lowering.typing.evaluator.functions
 			.try_index(*self.lowering.queue.try_index(index).or_panic())
 			.or_panic().scope;
 		self.current = index;
@@ -124,15 +124,19 @@ impl Check {
 				.try_index(i)
 				.or_panic();
 			let own = slot.incoming is Some && self.member_of(scope, slot.ty);
-			let parts = self.lowering.ownership.parts(
-				self.lowering.evaluator,
+			let parts = self.lowering.typing.ownership.parts(
+				self.lowering.typing.evaluator,
 				slot.ty,
 				own,
 				slot.at,
 			);
 			if parts.count == 0 && self.formed.contains(&i) {
-				let leaves = &mut self.lowering.ownership.leaves;
-				leaves.push(Leaf { offset: 0, size: slot.size, ty: self.lowering.known.word });
+				let leaves = &mut self.lowering.typing.ownership.leaves;
+				leaves.push(Leaf {
+					offset: 0,
+					size: slot.size,
+					ty: self.lowering.typing.known.word,
+				});
 				parts = Span { start: leaves.len - 1, count: 1 };
 			}
 			if parts.count != 0 {
@@ -154,17 +158,17 @@ impl Check {
 	}
 
 	mut method& member_of(function: usize, ty: usize) -> bool {
-		let home = self.lowering.evaluator.types.all.try_index(ty).or_panic().scope;
+		let home = self.lowering.typing.evaluator.types.all.try_index(ty).or_panic().scope;
 		let scope = function;
 		while scope != home
 			&& scope != 0
-			&& self.lowering.evaluator.scopes.all.try_index(scope).or_panic().table == 0
+			&& self.lowering.typing.evaluator.scopes.all.try_index(scope).or_panic().table == 0
 		{
-			scope = (self.lowering.evaluator.scopes.all.try_index(scope) as Some).parent;
+			scope = (self.lowering.typing.evaluator.scopes.all.try_index(scope) as Some).parent;
 		}
-		let narrow = self.lowering.evaluator.narrowed(ty);
+		let narrow = self.lowering.typing.evaluator.narrowed(ty);
 		while narrow != scope && narrow != home && narrow != 0 {
-			narrow = self.lowering.evaluator.scopes.all.try_index(narrow).or_panic().parent;
+			narrow = self.lowering.typing.evaluator.scopes.all.try_index(narrow).or_panic().parent;
 		}
 		home != 0 && scope != 0 && (scope == home || scope == narrow)
 	}
@@ -230,17 +234,20 @@ impl Check {
 	mut method& part(slot: usize, offset: usize) -> String {
 		let function = *self.lowering.queue.try_index(self.current).or_panic();
 		let ty = if self.lowering.captures.closures.get(&function) is Some {
-			self.lowering.evaluator.parameter(self.lowering.evaluator.signature(function), 0)
+			self.lowering.typing.evaluator.parameter(
+				self.lowering.typing.evaluator.signature(function),
+				0,
+			)
 		} else {
 			0
 		};
 		if self.slot(slot).name != "closure" || self.kind(ty) != TypeInfo::STRUCT {
 			return self.named(slot);
 		}
-		let fields = self.lowering.evaluator.fields(ty, 0);
+		let fields = self.lowering.typing.evaluator.fields(ty, 0);
 		let name = "";
 		for i in 0..fields.count {
-			let field = self.lowering.evaluator.types.field(fields, i);
+			let field = self.lowering.typing.evaluator.types.field(fields, i);
 			if field.offset <= offset {
 				name = field.name;
 			}
@@ -249,11 +256,11 @@ impl Check {
 	}
 
 	mut method& owning(ty: usize) -> bool {
-		self.lowering.owning(ty)
+		self.lowering.typing.owning(ty)
 	}
 
 	method& kind(ty: usize) -> usize {
-		self.lowering.evaluator.types.all.try_index(ty).or_panic().kind
+		self.lowering.typing.evaluator.types.all.try_index(ty).or_panic().kind
 	}
 
 	mut method& inst(inst: Inst, index: usize) {
@@ -298,7 +305,7 @@ impl Check {
 
 	mut method& step(inst: Inst, index: usize) {
 		let kind = inst.kind;
-		let pointer = self.lowering.evaluator.types.pointer_size;
+		let pointer = self.lowering.typing.evaluator.types.pointer_size;
 		if kind == Inst::LITERAL {
 			self.write(inst.to, inst.count, inst.ty, index, inst.at);
 		} else if kind == Inst::COPY {
@@ -307,7 +314,7 @@ impl Check {
 		} else if kind == Inst::ADDRESS {
 			self.used(
 				inst.from,
-				self.lowering.evaluator.types.all.try_index(inst.ty).or_panic().size,
+				self.lowering.typing.evaluator.types.all.try_index(inst.ty).or_panic().size,
 				inst.at,
 			);
 			self.bare(inst.from, inst.ty, false, inst.at);
@@ -363,11 +370,11 @@ impl Check {
 			if *self.live.try_index(live).or_panic() && inst.number == Inst::GIVEN {
 				self.dropped(slot, i, inst.at);
 			} else if *(self.live.try_index(live) as Some)
-				&& destructor(self.lowering.evaluator, leaf.ty) != 0
+				&& destructor(self.lowering.typing.evaluator, leaf.ty) != 0
 			{
 				self.fail(
 					inst.at,
-					"the `drop` of a `{self.lowering.show(leaf.ty)}` relies on its type, so `as` cannot change it",
+					"the `drop` of a `{self.lowering.typing.show(leaf.ty)}` relies on its type, so `as` cannot change it",
 				);
 			}
 			*(self.live.try_index(live) as Some) = false;
@@ -469,7 +476,7 @@ impl Check {
 		}
 		let parts = *self.parts.try_index(place.slot).or_panic();
 		let entire = ty == self.slot(place.slot).ty
-			|| self.lowering.is_member(ty, self.slot(place.slot).ty);
+			|| self.lowering.typing.is_member(ty, self.slot(place.slot).ty);
 		if entire && self.slot(place.slot).incoming is Some {
 			self.redropped(at);
 		}
@@ -479,7 +486,7 @@ impl Check {
 			let leaf = self.leaf(parts, i);
 			let member = !bare
 				&& leaf.offset == place.offset
-				&& self.lowering.is_member(leaf.ty, ty);
+				&& self.lowering.typing.is_member(leaf.ty, ty);
 			let beside = !bare
 				&& size == 0
 				&& leaf.size == 0
@@ -491,7 +498,7 @@ impl Check {
 			if !entire && !member && !self.carries(inner, leaf, place.offset) {
 				self.fail(
 					at,
-					"this is part of a `{self.lowering.show(leaf.ty)}`, which has a `drop`, so it cannot be moved out",
+					"this is part of a `{self.lowering.typing.show(leaf.ty)}`, which has a `drop`, so it cannot be moved out",
 				);
 			}
 			*self.live
@@ -545,7 +552,9 @@ impl Check {
 
 	mut method& wanted(place: Place, ty: usize, leaf: Leaf, at: usize) -> usize {
 		let parts = *self.parts.try_index(place.slot).or_panic();
-		if ty == self.slot(place.slot).ty || self.lowering.is_member(ty, self.slot(place.slot).ty) {
+		if ty == self.slot(place.slot).ty
+			|| self.lowering.typing.is_member(ty, self.slot(place.slot).ty)
+		{
 			return self.same(parts, parts.count, 0, leaf);
 		}
 		let inner = self.whole(ty, at);
@@ -606,7 +615,7 @@ impl Check {
 			let leaf = self.leaf(parts, i);
 			if leaf.offset == place.offset
 				&& self.kind(leaf.ty) == TypeInfo::UNION
-				&& self.lowering.is_member(leaf.ty, ty)
+				&& self.lowering.typing.is_member(leaf.ty, ty)
 			{
 				return true;
 			}
@@ -617,7 +626,7 @@ impl Check {
 	method& carries(inner: Span, leaf: Leaf, base: usize) -> bool {
 		for i in 0..inner.count {
 			let part = self.leaf(inner, i);
-			if (part.ty == leaf.ty || self.lowering.relaxed(leaf.ty, part.ty))
+			if (part.ty == leaf.ty || self.lowering.typing.relaxed(leaf.ty, part.ty))
 				&& base + part.offset == leaf.offset
 			{
 				return true;
@@ -627,11 +636,11 @@ impl Check {
 	}
 
 	mut method& whole(ty: usize, at: usize) -> Span {
-		self.lowering.ownership.parts(self.lowering.evaluator, ty, false, at)
+		self.lowering.typing.ownership.parts(self.lowering.typing.evaluator, ty, false, at)
 	}
 
 	method& leaf(parts: Span, index: usize) -> Leaf {
-		*self.lowering.ownership.leaves.try_index(parts.start + index).or_panic()
+		*self.lowering.typing.ownership.leaves.try_index(parts.start + index).or_panic()
 	}
 
 	mut method& gone(slot: usize, offset: usize, at: usize) -> never {
@@ -640,7 +649,7 @@ impl Check {
 		if self.became.contains(&slot) {
 			self.fail(
 				here,
-				"{self.named(slot)} is not a `{self.lowering.show(self.slot(slot).ty)}` on every path here, because of the `as` at {self.lowering.evaluator.sources.place(moved)}",
+				"{self.named(slot)} is not a `{self.lowering.typing.show(self.slot(slot).ty)}` on every path here, because of the `as` at {self.lowering.typing.evaluator.sources.place(moved)}",
 			);
 		}
 		if moved == 0 {
@@ -648,7 +657,7 @@ impl Check {
 		}
 		self.fail(
 			here,
-			"{self.part(slot, offset)} is used after it was moved at {self.lowering.evaluator.sources.place(moved)}",
+			"{self.part(slot, offset)} is used after it was moved at {self.lowering.typing.evaluator.sources.place(moved)}",
 		)
 	}
 
@@ -704,19 +713,19 @@ impl Check {
 	}
 
 	mut method& fills(ty: usize, whole: usize) -> bool {
-		self.lowering.alike(ty, whole)
-			|| self.lowering.relaxed(ty, whole)
-			|| self.lowering.is_member(ty, whole)
+		self.lowering.typing.alike(ty, whole)
+			|| self.lowering.typing.relaxed(ty, whole)
+			|| self.lowering.typing.is_member(ty, whole)
 	}
 
 	mut method& inside(ty: usize, size: usize, offset: usize, whole: usize) -> bool {
 		if self.kind(whole) != TypeInfo::STRUCT {
 			return false;
 		}
-		let fields = self.lowering.evaluator.fields(whole, 0);
+		let fields = self.lowering.typing.evaluator.fields(whole, 0);
 		for i in 0..fields.count {
-			let field = self.lowering.evaluator.types.field(fields, i);
-			let room = self.lowering.evaluator.types.all.try_index(field.ty).or_panic().size;
+			let field = self.lowering.typing.evaluator.types.field(fields, i);
+			let room = self.lowering.typing.evaluator.types.all.try_index(field.ty).or_panic().size;
 			if field.offset == offset && room == size && self.fills(ty, field.ty)
 				|| field.offset <= offset && self.inside(ty, size, offset - field.offset, field.ty)
 			{
@@ -735,7 +744,12 @@ impl Check {
 	}
 
 	mut method& replaced(place: Place, size: usize, ty: usize, whole: Leaf, at: usize) {
-		let parts = self.lowering.ownership.parts(self.lowering.evaluator, whole.ty, true, at);
+		let parts = self.lowering.typing.ownership.parts(
+			self.lowering.typing.evaluator,
+			whole.ty,
+			true,
+			at,
+		);
 		let written = self.whole(ty, at);
 		for i in 0..parts.count {
 			let part = self.leaf(parts, i);
@@ -808,7 +822,7 @@ impl Check {
 	mut method& share(pointer: Place, ty: usize, how: usize, at: usize) {
 		let inst = Inst::about(
 			Inst::SHARE,
-			Operand::behind(self.lowering.pointee(ty), pointer, 0, false, false),
+			Operand::behind(self.lowering.typing.pointee(ty), pointer, 0, false, false),
 			how,
 		);
 		inst.ty = ty;
@@ -822,29 +836,29 @@ impl Check {
 		} else if self.kind(ty) != TypeInfo::UNION {
 			self.call_drop(place, size, ty, at);
 		} else if !self.lowering.trusts(self.current)
-			&& self.lowering.evaluator.needs_drop(ty)
+			&& self.lowering.typing.evaluator.needs_drop(ty)
 			&& !self.unmet()
 		{
 			let when = if ends { "when its scope ends" } else { "here" };
 			self.fail(
 				at,
-				"{self.named(place.slot)} is still `{self.lowering.show(ty)}` {when}; a union cannot go out of scope: say which member it holds or move it",
+				"{self.named(place.slot)} is still `{self.lowering.typing.show(ty)}` {when}; a union cannot go out of scope: say which member it holds or move it",
 			);
 		}
 	}
 
 	mut method& unmet() -> bool {
-		let function = *self.lowering.evaluator.functions
+		let function = *self.lowering.typing.evaluator.functions
 			.try_index(*self.lowering.queue.try_index(self.current).or_panic())
 			.or_panic();
-		let requires = self.lowering.evaluator.tree.declarations
+		let requires = self.lowering.typing.evaluator.tree.declarations
 			.try_index(function.declaration)
 			.or_panic().requires;
 		let found = false;
-		for i in 0..self.lowering.evaluator.tree.count(requires) {
+		for i in 0..self.lowering.typing.evaluator.tree.count(requires) {
 			found = found
-				|| self.lowering.evaluator.dropless(
-					self.lowering.evaluator.tree.item(requires, i),
+				|| self.lowering.typing.evaluator.dropless(
+					self.lowering.typing.evaluator.tree.item(requires, i),
 					function.scope,
 				);
 		}
@@ -852,20 +866,20 @@ impl Check {
 	}
 
 	mut method& call_drop(place: Place, size: usize, ty: usize, at: usize) {
-		let function = destructor(self.lowering.evaluator, ty);
+		let function = destructor(self.lowering.typing.evaluator, ty);
 		if function == 0 {
 			return;
 		}
 		let signature = self.lowering.signed(function, 0);
 		if signature.parameters.count != 1
-			|| self.lowering.evaluator.parameter(signature, 0) != ty
-				&& self.lowering.evaluator.parameter(signature, 0)
-					!= self.lowering.evaluator.unsealed(ty)
-			|| signature.result != self.lowering.evaluator.types.unit
+			|| self.lowering.typing.evaluator.parameter(signature, 0) != ty
+				&& self.lowering.typing.evaluator.parameter(signature, 0)
+					!= self.lowering.typing.evaluator.unsealed(ty)
+			|| signature.result != self.lowering.typing.evaluator.types.unit
 		{
 			self.fail(
 				at,
-				"`drop` of `{self.lowering.show(ty)}` must take `self` and return nothing",
+				"`drop` of `{self.lowering.typing.show(ty)}` must take `self` and return nothing",
 			);
 		}
 		let routine = self.lowering.request(function);
@@ -910,7 +924,7 @@ impl Check {
 			slots.push(Storage {
 				size: leaf.size,
 				vague: false,
-				alignment: self.lowering.evaluator.types.all
+				alignment: self.lowering.typing.evaluator.types.all
 					.try_index(leaf.ty)
 					.or_panic().alignment,
 				incoming: Option<usize>::None(),

@@ -13,7 +13,7 @@ const NOT_ZERO: usize = 1;
 const NOT_NEGATIVE: usize = 2;
 
 fn cornered(verifier: &mut Verifier, inst: Inst) -> Option<Interval> {
-	let corners = verifier.lowering.evaluator.ops.try_index(inst.number).or_panic().corners;
+	let corners = verifier.lowering.typing.evaluator.ops.try_index(inst.number).or_panic().corners;
 	if corners == 0 || inst.count == 0 || inst.count > 2 {
 		return Option::None();
 	}
@@ -26,7 +26,7 @@ fn cornered(verifier: &mut Verifier, inst: Inst) -> Option<Interval> {
 	for i in 0..inst.count {
 		let argument = *verifier.lowering.program.arguments.try_index(inst.list + i).or_panic();
 		let value = verifier.read(verifier.walk.spot(argument.place), argument.ty);
-		let float = verifier.lowering.float(argument.ty);
+		let float = verifier.lowering.typing.float(argument.ty);
 		if float && verifier.walk.rank == 0 {
 			return Option::None();
 		}
@@ -51,7 +51,7 @@ fn cornered(verifier: &mut Verifier, inst: Inst) -> Option<Interval> {
 			let side = *boxes.try_index(i).or_panic();
 			let end = if (corner >> i) & 1 == 1 { side.high } else { side.low };
 			let width = *sizes.try_index(i).or_panic();
-			verifier.lowering.evaluator.pending.push(
+			verifier.lowering.typing.evaluator.pending.push(
 				Value::Integer(
 					Integer128::from(
 						if *floats.try_index(i).or_panic() {
@@ -110,8 +110,8 @@ fn finite(verifier: &mut Verifier, value: usize, ty: usize) -> Option<Interval> 
 }
 
 fn counted(verifier: &mut Verifier, value: usize, ty: usize) -> Option<Interval> {
-	let low = verifier.lowering.evaluator.type_member(ty, "MIN", 0).or_panic().number();
-	let high = verifier.lowering.evaluator.type_member(ty, "MAX", 0).or_panic().number();
+	let low = verifier.lowering.typing.evaluator.type_member(ty, "MIN", 0).or_panic().number();
+	let high = verifier.lowering.typing.evaluator.type_member(ty, "MAX", 0).or_panic().number();
 	let below = extreme(verifier, value, -1);
 	let above = extreme(verifier, value, 1);
 	if below is Some {
@@ -199,7 +199,7 @@ fn fold_corner(
 	count: usize,
 	size: usize,
 ) -> Option<Integer128> {
-	let evaluator = verifier.lowering.evaluator;
+	let evaluator = verifier.lowering.typing.evaluator;
 	let result = evaluator.call(folder(evaluator, op), count, 0);
 	if result.is_integer() {
 		return ranked(evaluator.cut(result).low, size);

@@ -47,20 +47,20 @@ fn diagnose(root: &Root, documents: &Documents, spots: &Vec<Location>, probe: Op
 	let lowering = Lowering::new(&mut evaluator);
 	lowering.watch.on = true;
 	let probed: Option<usize> = if probe is Some {
-		enclosing(lowering.evaluator, &(probe as Some))
+		enclosing(lowering.typing.evaluator, &(probe as Some))
 	} else {
 		Option::None()
 	};
 	for i in 0..spots.len {
-		let skipped = enclosing(lowering.evaluator, spots.index(i));
+		let skipped = enclosing(lowering.typing.evaluator, spots.index(i));
 		if skipped is Some && (probed is None || (skipped as Some) != probed as Some) {
 			lowering.watch.skipped.push(skipped as Some);
 		}
 	}
 	if root.kind == Root::PROGRAM {
-		let program = lowering.evaluator.load(root.path, 0);
-		lowering.evaluator.preload(program);
-		let main = lowering.evaluator.function_named(program, "main", 0);
+		let program = lowering.typing.evaluator.load(root.path, 0);
+		lowering.typing.evaluator.preload(program);
+		let main = lowering.typing.evaluator.function_named(program, "main", 0);
 		if main is Some {
 			lowering.start(entered(&mut lowering, main as Some));
 		}
@@ -68,9 +68,9 @@ fn diagnose(root: &Root, documents: &Documents, spots: &Vec<Location>, probe: Op
 	let check = Check::new(&mut lowering);
 	check.all();
 	let proofs = Proofs::closed();
-	let verifier = Verifier::new(&mut lowering, &mut check.borrows, &mut proofs);
+	let verifier = Verifier::new(&mut lowering, &mut check.borrows, &mut proofs, Vec<usize>::new());
 	if probe is Some {
-		verifier.probe = absolute(verifier.lowering.evaluator, &(probe as Some));
+		verifier.probe = absolute(verifier.lowering.typing.evaluator, &(probe as Some));
 		verifier.all();
 		return;
 	}
