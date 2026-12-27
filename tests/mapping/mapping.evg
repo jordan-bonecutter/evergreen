@@ -6,15 +6,32 @@ use std::result::Result;
 use std::shared_memory::Mapping;
 use std::shared_memory::SharedMemory;
 
+/// Counts distinct ranges, because growing the string while reading can
+/// insert a VMA under the kernel's cursor and show a line twice.
 fn mapped() -> usize {
 	let maps = read_file("/proc/self/maps").expect("/proc/self/maps reads");
-	let count: usize = 0;
+	let seen = Vec<String>::new();
 	for line in maps.as_str().lines() {
 		if line.find_str("r--s") is Some && line.find_str("memfd:evergreen") is Some {
-			count += 1;
+			let dash = line.find_str("-");
+			if dash is Some {
+				let range = "{line.slice(0, dash as Some)}";
+				if !contains(&seen, range.as_str()) {
+					seen.push(range);
+				}
+			}
 		}
 	}
-	count
+	seen.len
+}
+
+fn contains(seen: &Vec<String>, range: str) -> bool {
+	for i in 0..seen.len {
+		if seen[i].as_str() == range {
+			return true;
+		}
+	}
+	false
 }
 
 fn refusal(label: str, outcome: Result<Mapping, IoError>) {
