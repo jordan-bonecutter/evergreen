@@ -35,7 +35,7 @@ ideal fn Rc(T: type) -> type {
         }
 
         method& copy() -> Self {
-            update self.count_is_accurate with {} by {
+            update self.count_is_accurate by {
                 if self.payload.count == usize::MAX {
                     panic("an Rc cannot be shared more than {usize::MAX} times");
                 }
@@ -50,7 +50,7 @@ ideal fn Rc(T: type) -> type {
 
         method drop() {
             if self.payload.count > 1 {
-                update self.count_is_accurate with {} by {
+                update self.count_is_accurate by {
                     self.payload.count -= 1;
                     let gone = self.payload;
                 }
@@ -113,7 +113,7 @@ You rarely ask for a proof yourself. Obligations show up on their own:
 | `*slot = x` where `*slot` is a union | the place holds no member that needs a drop (not asked of the function's own locals) |
 | `run[low..high] = shape(T)::uninit()` | the bounds, and no item of the run holds a member that needs a drop |
 | a `while` loop | the facts stated before it still hold after the body |
-| `update f with {...} by {...}` | `f` holds again after the `by` block |
+| `update f by {...}`, `update f with {...} by {...}` | `f` holds again after the `by` block |
 
 A quotient by a constant is known exactly when its argument is, or is known
 equal to, a sum whose terms are multiples of the divisor but at most one: with
@@ -386,7 +386,14 @@ fn set<T>(v: &mut Vec<T>, value: T)
 
 - `push` and `reserve` keep every item; `pop`, `swap`, `insert`, `truncate`
   and the others that write an item below the length end what is known of
-  all of them. A pushed item is known equal to the value pushed.
+  all of them. A pushed item is known equal to the value pushed, and a
+  `forall` about the items before the push is still known about them, so a
+  `forall` over all the items holds again once the pushed one meets it
+  (`tests/push_foralls.evg`). Over a length known to be a constant, such as a
+  push onto an empty `Vec`, the one new item is not yet split off: state the
+  fact for it with `where` on a symbolic length instead.
+- An `update` starts from the struct's facts: inside it the facts as they
+  stood when it began are known, though no longer about what it writes.
 - A struct item is followed field by field: a write to one field leaves its
   siblings and the other items as they were, and an item of an array of
   structs holds its type's facts (`self.tag == 0 => typeof(self.payload) ==
@@ -422,6 +429,10 @@ if v[0] == 7 {
     fact still = v[0] == 7;
 }
 ```
+
+An address is not a value: one taken before the call is not known equal to
+the same item's address after it (`tests/reject/address_moved_valued.evg`),
+while the item still equals what it held (`tests/address_moved_values.evg`).
 
 One clause says so, `modifies run[old(n)..]`:
 
@@ -627,21 +638,27 @@ path that was taken, exactly as after an `if` and its `else`: with
 which the prover's depth may not reach.
 
 **`update`.** An invariant has to break for a moment: in `Rc::clone` the
-count is bumped before the new share exists. `update` marks that window.
+count is bumped before the new share exists. `update` marks that window
+(`std/rc.evg`):
 
 ```evg
-update self.count_is_accurate with {
-    self.payload.count == old(self.payload.count) + 1;
-    share_count(self.payload) == old(share_count(self.payload)) + 1;
-} by {
-    ...
+method& clone() -> Self {
+    update self.count_is_accurate by {
+        if self.payload.count == usize::MAX {
+            panic("an Rc cannot be shared more than {usize::MAX} times");
+        }
+        self.payload.count += 1;
+        Self { payload: self.payload }
+    }
 }
 ```
 
 Read it as: "`count_is_accurate` held before. Inside `by` it is off. After
-`by`, the `with` lines are true, and from the old fact plus those lines the
-fact holds again." The compiler proves the `with` lines from the code, then
-proves the fact from them. This is one induction step written out by hand.
+`by` it holds again": the count rose by one, and so did the shares, by the
+handle the block returns. When the fact needs a step the prover cannot find
+alone, `with { ...; }` before `by` lists lines the compiler proves from the
+code first, then proves the fact from the old fact plus those lines, as
+`take` below does. This is one induction step written out by hand.
 
 Inside `by` nobody may assume the fact. The struct cannot be copied, and a
 call cannot take an argument through which the callee could reach it, under

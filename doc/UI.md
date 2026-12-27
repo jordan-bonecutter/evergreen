@@ -279,7 +279,7 @@ but which instants are drawn.
 
 `std::exp::exp(x)` is the `f64` exponential the spring needs. A model keeps
 its tween or spring and samples it in `update` with `event.now`, as
-`examples/android_ui/live.evg` does; starting
+`examples/android_ui/live/live.evg` does; starting
 one at the first frame's `now` rather than at the tap's makes the first
 frame drawn its start:
 
@@ -1252,7 +1252,7 @@ and a side past 4096 is refused before any pixel is decoded. A `null`
 bitmap is "BitmapFactory could not decode the bytes"; an exception comes
 back as itself. `Local::call_named(name, signature, arguments)` looks a
 method up on the object's class and calls it, which `asset::read` uses too.
-`examples/android_ui/live.evg` decodes `art.png` and `huge.png` from its
+`examples/android_ui/live/live.evg` decodes `art.png` and `huge.png` from its
 assets in `created`; the stand-in serves a PNG signature as each, measures
 `art.png` 3×2 and `huge.png` 30000×30000, and logs each call, the pixels of
 the first and the refusal of the second.
@@ -1802,7 +1802,7 @@ main thread's looper (`ALooper_addFd`); a door wakes the session, which
 polls only what woke and never waits. After every update the session takes
 new work, runs what is ready to its messages, and adds and removes listened
 descriptors to match. An app with no work gives `type Work = Pending<M>;` (`std::async::pending`).
-`examples/android_ui/live.evg` ticks a gauge with `sleep`, reads a tab from
+`examples/android_ui/live/live.evg` ticks a gauge with `sleep`, reads a tab from
 stdin and stops listening when stdin ends; a swipe left chooses the next tab
 and a hold stops the gauge, whose speed then falls to 0 in 300 ms by `on_frame`
 and a `Tween`. The stand-in's vsyncs are 100 ms apart, so the fall is four
@@ -1862,7 +1862,7 @@ that restarts it, a relaunch) reads every face again, the size of its files
 each time (SF Pro, variable, is 21.6 MB), and the old activity's are freed
 with its session.
 
-`examples/android_ui/live.evg` reads `Inter-Bold.ttf` (the gauges' `Inter
+`examples/android_ui/live/live.evg` reads `Inter-Bold.ttf` (the gauges' `Inter
 700`) and `Inter-Regular.ttf` from its assets and logs any that fails:
 `no asset Inter-Regular.ttf: java.io.FileNotFoundException: …`. The APK
 bundles neither, so on a device both are logged and the gauges are drawn in

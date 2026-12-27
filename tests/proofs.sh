@@ -9,13 +9,11 @@ rm -f "$out"/cache/fresh-*.proofs
 export EVG_CACHE="$PWD/$out/cache"
 cp "${EVG:-build/stage2}" "$out/fresh"
 cp "${EVG:-build/stage2}" "$out/shared"
-printf f >> "$out/fresh"
-printf s >> "$out/shared"
 fresh() {
-	"$out/fresh" --root . "$@"
+	EVG_CACHE_IDENTITY=fresh "$out/fresh" --root . "$@"
 }
 shared() {
-	"$out/shared" --root . "$@"
+	EVG_CACHE_IDENTITY=shared "$out/shared" --root . "$@"
 }
 remembered() {
 	rm -f "$out"/cache/fresh-*.proofs "$out/cold" "$out/warm" "$out/mixed"
@@ -131,17 +129,17 @@ cases() {
 		sed -i "$before" "$out/root/$file"
 		cp "$out/root/$file" "$out/stated"
 		rm -f "$out"/cache/fresh-*.proofs
-		if ! "$out/fresh" --root "$out/root" "tests/proofs/$name.evg" -o "$out/case" || [ "$("$out/case")" != ok ]; then
+		if ! EVG_CACHE_IDENTITY=fresh "$out/fresh" --root "$out/root" "tests/proofs/$name.evg" -o "$out/case" || [ "$("$out/case")" != ok ]; then
 			echo "FAIL proofs/$name: the program is refused"
 			failed=1
 		fi
 		sed -i "$change" "$out/root/$file"
-		if cmp -s "$out/stated" "$out/root/$file" || "$out/fresh" --root "$out/root" "tests/proofs/$name.evg" -o "$out/case" > "$out/warm.err" 2>&1; then
+		if cmp -s "$out/stated" "$out/root/$file" || EVG_CACHE_IDENTITY=fresh "$out/fresh" --root "$out/root" "tests/proofs/$name.evg" -o "$out/case" > "$out/warm.err" 2>&1; then
 			echo "FAIL proofs/$name: a stale proof outlived a change to $file"
 			failed=1
 		fi
 		rm -f "$out"/cache/fresh-*.proofs
-		"$out/fresh" --root "$out/root" "tests/proofs/$name.evg" -o "$out/case" > "$out/cold.err" 2>&1
+		EVG_CACHE_IDENTITY=fresh "$out/fresh" --root "$out/root" "tests/proofs/$name.evg" -o "$out/case" > "$out/cold.err" 2>&1
 		if ! cmp -s "$out/warm.err" "$out/cold.err"; then
 			echo "FAIL proofs/$name: a remembered proof changed the error"
 			failed=1
