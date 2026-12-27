@@ -23,7 +23,7 @@ impl Receiver {
 		}
 		let checked = self.checked(tokens, end);
 		if checked is Some {
-			return Option(String)::Some(key_of(checked.or_panic()));
+			return Option(String)::Some(checked.or_panic().into_string());
 		}
 		let last = *tokens.try_index(end).or_panic();
 		if is_word(tokens, end, "") && is_punct(tokens, end - 1, ".") {
@@ -71,7 +71,7 @@ impl Receiver {
 		let offset = mapped.or_panic()
 			+ tokens.try_index(probe).or_panic().at
 			- tokens.try_index(start).or_panic().at;
-		let types = self.analysis.types_at(self.finder.source.path, offset);
+		let types = self.analysis.keys_at(self.finder.source.path, offset);
 		if types.len == 0 {
 			return Option(str)::None();
 		}
@@ -111,7 +111,12 @@ impl Receiver {
 		if base is None {
 			return Option(str)::None();
 		}
-		let members = self.analysis.members_of(base.or_panic().as_str());
+		let named = base.or_panic();
+		let listed = self.analysis.listed(named.as_str());
+		if listed is None {
+			return Option(str)::None();
+		}
+		let members = self.analysis.members_of(listed.or_panic());
 		for i in 0..members.len {
 			let parts = members[i].split('\t');
 			let kind = parts.next();
@@ -139,7 +144,7 @@ impl Receiver {
 			if mention && self.same_binder(name, found.at, binder) {
 				let typed = self.word_type(found.at, name);
 				if typed is Some {
-					return Option(String)::Some(key_of(typed.or_panic()));
+					return Option(String)::Some(typed.or_panic().into_string());
 				}
 			}
 		}
@@ -161,12 +166,12 @@ impl Receiver {
 			end,
 		);
 		let bound = if mapped is Some {
-			self.analysis.binding_at(self.finder.source.path, mapped.or_panic() + name.len)
+			self.analysis.key_at(self.finder.source.path, mapped.or_panic() + name.len)
 		} else {
 			Option(str)::None()
 		};
 		if bound is Some {
-			Option(String)::Some(key_of(bound.or_panic()))
+			Option(String)::Some(bound.or_panic().into_string())
 		} else {
 			Option(String)::None()
 		}
@@ -189,7 +194,7 @@ impl Receiver {
 		if mapped is None {
 			return Option(str)::None();
 		}
-		let types = self.analysis.types_at(self.finder.source.path, mapped.or_panic());
+		let types = self.analysis.keys_at(self.finder.source.path, mapped.or_panic());
 		if types.len == 0 { Option(str)::None() } else { Option(str)::Some(types[0]) }
 	}
 

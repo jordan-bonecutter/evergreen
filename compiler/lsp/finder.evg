@@ -116,7 +116,7 @@ impl Finder {
 			if self.binds(node) {
 				let at = self.evaluator.tree.nodes.try_index(node).or_panic().at;
 				let named = self.named_end(node);
-				let from = if (self.evaluator.tree.nodes.try_index(node) as Some).kind == LET {
+				let from = if self.evaluator.tree.nodes.try_index(node).or_panic().kind == LET {
 					self.statement_end(node)
 				} else {
 					at
@@ -133,9 +133,9 @@ impl Finder {
 			+ self.declarations.count
 		{
 			let body = self.evaluator.tree.declarations.try_index(declaration).or_panic().body;
-			let parameters = (self.evaluator.tree.declarations.try_index(
-				declaration
-			) as Some).parameters;
+			let parameters = self.evaluator.tree.declarations
+				.try_index(declaration)
+				.or_panic().parameters;
 			if self.evaluator.tree.nodes.try_index(body).or_panic().kind == BLOCK {
 				let end = self.block_end(body);
 				for i in 0..self.evaluator.tree.count(parameters) {
@@ -183,7 +183,7 @@ impl Finder {
 	mut method& definition(at: usize, analysis: &Analysis) -> String {
 		let called = self.called(at, analysis);
 		if called is Some {
-			return "[{self.location(called as Some).json()}]";
+			return "[{self.location(called.or_panic()).json()}]";
 		}
 		let targets = self.definitions(at, analysis);
 		let locations = Vec(String)::new();
@@ -196,7 +196,7 @@ impl Finder {
 	mut method& hover(at: usize, analysis: &Analysis) -> String {
 		let called = self.called(at, analysis);
 		let targets = if called is Some {
-			Vec(Target)::filled(called as Some, 1)
+			Vec(Target)::filled(called.or_panic(), 1)
 		} else {
 			self.definitions(at, analysis)
 		};
@@ -218,7 +218,7 @@ impl Finder {
 			}
 			let writes = self.writes(targets[i], analysis);
 			if writes is Some {
-				shown.push_str("writes `{writes as Some}`\n\n".as_str());
+				shown.push_str("writes `{writes.or_panic()}`\n\n".as_str());
 			}
 		}
 		if types.len != 0 {
@@ -231,16 +231,29 @@ impl Finder {
 	}
 
 	mut method& type_definition(at: usize, analysis: &Analysis) -> String {
-		let types = self.types(at, analysis);
-		if types.len == 0 {
-			return "null";
+		let probes = self.probes(at);
+		for i in 0..probes.len {
+			let mapped = self.probed(probes[i], analysis);
+			let key = if mapped is Some {
+				analysis.key_at(self.source.path, mapped.or_panic())
+			} else {
+				Option(str)::None()
+			};
+			let spot = if key is Some {
+				analysis.type_declared(key.or_panic())
+			} else {
+				Option(Spot)::None()
+			};
+			let found = if spot is Some {
+				self.declared_at(spot.or_panic(), analysis)
+			} else {
+				Option(Target)::None()
+			};
+			if found is Some {
+				return "[{self.location(found.or_panic()).json()}]";
+			}
 		}
-		let name = type_name(types[0]);
-		let found = self.global(self.module, name);
-		if found is None || (found as Some).is_module() {
-			return "null";
-		}
-		"[{self.location(found as Some).json()}]"
+		"null"
 	}
 
 	mut method& target_at(at: usize, analysis: &Analysis) -> Option(Target) {
@@ -255,15 +268,15 @@ impl Finder {
 	mut method& call_target(open: usize, name_end: usize, analysis: &Analysis) -> Option(Target) {
 		let mapped = analysis.mapped(self.source.path, self.live, open - self.source.start);
 		let spot: Option(Spot) = if mapped is Some {
-			analysis.called_at(self.source.path, mapped as Some)
+			analysis.called_at(self.source.path, mapped.or_panic())
 		} else {
 			Option(Spot)::None()
 		};
 		if spot is Some {
 			let path = String::new();
-			path.push_str((spot as Some).path);
+			path.push_str(spot.or_panic().path);
 			let found = self.declared_at(
-				Spot { path: path.leak().as_str(), at: (spot as Some).at },
+				Spot { path: path.leak().as_str(), at: spot.or_panic().at },
 				analysis,
 			);
 			if found is Some {
@@ -290,7 +303,7 @@ impl Finder {
 		if mapped is None {
 			return Option(str)::None();
 		}
-		analysis.writes_at(file.path, mapped as Some)
+		analysis.writes_at(file.path, mapped.or_panic())
 	}
 
 	method& word_span(at: usize) -> Span {
@@ -366,15 +379,15 @@ impl Finder {
 				Option(usize)::None()
 			};
 			let spot: Option(Spot) = if mapped is Some {
-				analysis.called_at(self.source.path, mapped as Some)
+				analysis.called_at(self.source.path, mapped.or_panic())
 			} else {
 				Option(Spot)::None()
 			};
 			if spot is Some {
 				let path = String::new();
-				path.push_str((spot as Some).path);
+				path.push_str(spot.or_panic().path);
 				return self.declared_at(
-					Spot { path: path.leak().as_str(), at: (spot as Some).at },
+					Spot { path: path.leak().as_str(), at: spot.or_panic().at },
 					analysis,
 				);
 			}
@@ -385,7 +398,7 @@ impl Finder {
 	mut method& declared_at(spot: Spot, analysis: &Analysis) -> Option(Target) {
 		let live = self.evaluator.unsaved.get(&spot.path);
 		let at: Option(usize) = if live is Some {
-			analysis.unmapped(spot.path, *(live as Some), spot.at)
+			analysis.unmapped(spot.path, *live.or_panic(), spot.at)
 		} else {
 			Option(usize)::Some(spot.at)
 		};
@@ -411,11 +424,36 @@ impl Finder {
 			} else {
 				0
 			};
-			if declared == start + at.or_panic() {
+			if declared == start + at.or_panic() || self.makes(node) == start + at.or_panic() {
 				return Option(Target)::Some(self.target(node));
 			}
 		}
 		Option(Target)::None()
+	}
+
+	/// Where the `struct` or `pattern` a type declaration makes begins, or 0 for any other node.
+	method& makes(node: usize) -> usize {
+		let found = *self.evaluator.tree.nodes.try_index(node).or_panic();
+		let made = if found.kind == CONST {
+			Let::of(&found).value
+		} else if found.kind == FUNCTION {
+			let body = self.evaluator.tree.declarations
+				.try_index(Function::of(&found).declaration)
+				.or_panic().body;
+			let block = *self.evaluator.tree.nodes.try_index(body).or_panic();
+			if block.kind == BLOCK { Block::of(&block).tail } else { NONE }
+		} else {
+			NONE
+		};
+		if made == NONE {
+			return 0;
+		}
+		let kind = self.evaluator.tree.nodes.try_index(made).or_panic().kind;
+		if kind == STRUCT || kind == MAKE_TYPE {
+			self.evaluator.tree.nodes.try_index(made).or_panic().at
+		} else {
+			0
+		}
 	}
 
 	mut method& symbols() -> String {
@@ -532,7 +570,7 @@ impl Finder {
 		if word is None {
 			return found;
 		}
-		let index = word as Some;
+		let index = word.or_panic();
 		let name = tokens.try_index(index).or_panic().text;
 		if is_punct(&tokens, index - 1, ".") {
 			let chosen = self.member_at(&tokens, index, at, analysis);
@@ -547,7 +585,7 @@ impl Finder {
 			self.named(name, at)
 		};
 		if target is Some {
-			found.push(target as Some);
+			found.push(target.or_panic());
 		}
 		found
 	}
@@ -632,7 +670,7 @@ impl Finder {
 		if word is None {
 			return NONE;
 		}
-		let index = word as Some;
+		let index = word.or_panic();
 		if index > 0 && (is_punct(&tokens, index - 1, ".") || is_punct(&tokens, index - 1, "::")) {
 			return NONE;
 		}
@@ -650,7 +688,7 @@ impl Finder {
 		}
 		let item = self.evaluator.tree.item(
 			self.evaluator.scopes.tables.try_index(table).or_panic().list,
-			found as Some,
+			found.or_panic(),
 		);
 		let node = *self.evaluator.tree.nodes.try_index(item).or_panic();
 		if node.kind == USE { Use::of(&node).rename } else { NONE }
@@ -864,16 +902,16 @@ impl Finder {
 			return Typed::unknown();
 		}
 		let result = self.evaluator.tree.declarations
-			.try_index(declaration as Some)
+			.try_index(declaration.or_panic())
 			.or_panic().result;
 		self.settled(result)
 	}
 
 	mut method& typed_item(target: Option(Target)) -> Typed {
-		if target is None || (target as Some).is_module() {
+		if target is None || target.or_panic().is_module() {
 			return Typed::unknown();
 		}
-		let found = *self.evaluator.tree.nodes.try_index((target as Some).node).or_panic();
+		let found = *self.evaluator.tree.nodes.try_index(target.or_panic().node).or_panic();
 		if found.kind == BINDING {
 			return self.settled(Binding::of(&found).value);
 		}
@@ -909,10 +947,10 @@ impl Finder {
 		} else if callee.kind == NAME {
 			target = self.named(Named::of(&callee).name, callee.at);
 		}
-		if target is None || (target as Some).is_module() {
+		if target is None || target.or_panic().is_module() {
 			return Typed::unknown();
 		}
-		let found = *self.evaluator.tree.nodes.try_index((target as Some).node).or_panic();
+		let found = *self.evaluator.tree.nodes.try_index(target.or_panic().node).or_panic();
 		if found.kind != FUNCTION {
 			return Typed::unknown();
 		}
@@ -955,7 +993,7 @@ impl Finder {
 		if member is None {
 			return Typed::unknown();
 		}
-		let found = *self.evaluator.tree.nodes.try_index((member as Some).node).or_panic();
+		let found = *self.evaluator.tree.nodes.try_index(member.or_panic().node).or_panic();
 		let declared: usize = NONE;
 		if found.kind == BINDING {
 			declared = Binding::of(&found).value;
@@ -992,10 +1030,10 @@ impl Finder {
 		}
 		if found.kind == NAME || found.kind == PATH {
 			let named = self.path_target(shape.node);
-			return if named is None || (named as Some).is_module() {
+			return if named is None || named.or_panic().is_module() {
 				Typed::unknown()
 			} else {
-				self.resolve(Typed { node: (named as Some).node, env: 0 })
+				self.resolve(Typed { node: named.or_panic().node, env: 0 })
 			};
 		}
 		let template: Option(Target) = if found.kind == CALL {
@@ -1003,10 +1041,10 @@ impl Finder {
 		} else {
 			Option(Target)::Some(self.target(shape.node))
 		};
-		if template is None || (template as Some).is_module() {
+		if template is None || template.or_panic().is_module() {
 			return Typed::unknown();
 		}
-		let function = *self.evaluator.tree.nodes.try_index((template as Some).node).or_panic();
+		let function = *self.evaluator.tree.nodes.try_index(template.or_panic().node).or_panic();
 		if function.kind != FUNCTION {
 			return Typed::unknown();
 		}
@@ -1037,7 +1075,7 @@ impl Finder {
 			if found.kind == BORROW {
 				shape = Typed { node: Borrow::of(&found).operand, env: shape.env };
 			} else if bound is Some {
-				shape = bound as Some;
+				shape = bound.or_panic();
 			} else {
 				return shape;
 			}
@@ -1046,9 +1084,7 @@ impl Finder {
 	}
 
 	method& bound(shape: Typed) -> Option(Typed) {
-		if shape.env == 0
-			|| self.evaluator.tree.nodes.try_index(shape.node).or_panic().kind != NAME
-		{
+		if shape.env == 0 || self.evaluator.tree.nodes.try_index(shape.node).or_panic().kind != NAME {
 			return Option(Typed)::None();
 		}
 		let frame = *self.frames.try_index(shape.env).or_panic();
@@ -1128,11 +1164,11 @@ impl Finder {
 			+ self.declarations.count
 		{
 			let start = self.evaluator.tree.declarations.try_index(declaration).or_panic().at;
-			let body = (self.evaluator.tree.declarations.try_index(declaration) as Some).body;
+			let body = self.evaluator.tree.declarations.try_index(declaration).or_panic().body;
 			let end = if self.evaluator.tree.nodes.try_index(body).or_panic().kind == BLOCK {
 				self.block_end(body)
 			} else {
-				(self.evaluator.tree.nodes.try_index(body) as Some).at
+				self.evaluator.tree.nodes.try_index(body).or_panic().at
 			};
 			if start <= at && at <= end && start >= closest {
 				closest = start;
@@ -1148,14 +1184,14 @@ impl Finder {
 		if index is Some {
 			let item = self.evaluator.tree.item(
 				self.evaluator.scopes.tables.try_index(table).or_panic().list,
-				index as Some,
+				index.or_panic(),
 			);
 			return self.item(item);
 		}
-		if (self.evaluator.scopes.all.try_index(scope) as Some).searching {
+		if self.evaluator.scopes.all.try_index(scope).or_panic().searching {
 			return Option(Target)::None();
 		}
-		(self.evaluator.scopes.all.try_index(scope) as Some).searching = true;
+		self.evaluator.scopes.all.try_index(scope).or_panic().searching = true;
 		let globs = self.evaluator.scopes.tables.try_index(table).or_panic().globs.copy();
 		let found = Option(Target)::None();
 		for i in 0..globs.len {
@@ -1172,7 +1208,7 @@ impl Finder {
 		if found is None {
 			return Option(usize)::None();
 		}
-		Option(usize)::Some(*(found as Some))
+		Option(usize)::Some(*found.or_panic())
 	}
 
 	mut method& through(glob: usize, name: str) -> Option(Target) {
@@ -1180,7 +1216,7 @@ impl Finder {
 		if module is None {
 			return module;
 		}
-		self.member_of(module as Some, name)
+		self.member_of(module.or_panic(), name)
 	}
 
 	mut method& item(item: usize) -> Option(Target) {
@@ -1195,7 +1231,7 @@ impl Finder {
 	mut method& follow(names: &Vec(str)) -> Option(Target) {
 		let root = self.evaluator.root(*names.try_index(0).or_panic(), 0);
 		let module = if root is Some {
-			self.module_of(root as Some)
+			self.module_of(root.or_panic())
 		} else {
 			Option(Target)::None()
 		};
@@ -1232,7 +1268,7 @@ impl Finder {
 	mut method& directory_member(target: Target, name: str) -> Option(Target) {
 		let entered = self.evaluator.enter(self.directory_of(target), name, 0);
 		if entered is Some {
-			return self.module_of(entered as Some);
+			return self.module_of(entered.or_panic());
 		}
 		self.package_item(self.directory_of(target), name)
 	}
@@ -1246,7 +1282,7 @@ impl Finder {
 		if path is None {
 			return Option(Target)::None();
 		}
-		self.package_item(parent(*(path as Some)), name)
+		self.package_item(parent(*path.or_panic()), name)
 	}
 
 	mut method& package_item(directory: str, name: str) -> Option(Target) {
@@ -1257,14 +1293,14 @@ impl Finder {
 		if declaring is None {
 			return Option(Target)::None();
 		}
-		self.lookup(*(declaring as Some), name)
+		self.lookup(*declaring.or_panic(), name)
 	}
 
 	mut method& steps(from: Option(Target), names: &Vec(str), skip: usize) -> Option(Target) {
 		let found = from;
 		for i in skip..names.len {
 			if found is Some {
-				found = self.member_of(found as Some, names[i]);
+				found = self.member_of(found.or_panic(), names[i]);
 			}
 		}
 		found
@@ -1310,10 +1346,10 @@ impl Finder {
 		}
 		if found.kind == NAME {
 			let named = self.global(self.scope_at(found.at), Named::of(&found).name);
-			if named is None || (named as Some).is_module() {
+			if named is None || named.or_panic().is_module() {
 				return NONE;
 			}
-			return self.type_body((named as Some).node);
+			return self.type_body(named.or_panic().node);
 		}
 		if found.kind == FUNCTION {
 			let declaration = *self.evaluator.tree.declarations
@@ -1439,7 +1475,7 @@ impl Finder {
 		for i in 0..self.evaluator.sources.files.len {
 			let file = self.evaluator.sources.files[i];
 			let found = self.evaluator.modules.get(&file.path);
-			if found is Some && *(found as Some) == scope {
+			if found is Some && *found.or_panic() == scope {
 				return Target::module(file.start);
 			}
 		}

@@ -56,9 +56,8 @@ impl Completion {
 		let tokens = finder.line_tokens(at, false);
 		let last = tokens.len - 2;
 		let typed = is_word(&tokens, last, "")
-			&& tokens.try_index(last).or_panic().at + (tokens.try_index(last) as Some).text.len
-				== at;
-		let prefix = if typed { (tokens.try_index(last) as Some).text } else { "" };
+			&& tokens.try_index(last).or_panic().at + tokens.try_index(last).or_panic().text.len == at;
+		let prefix = if typed { tokens.try_index(last).or_panic().text } else { "" };
 		let before: usize = if typed { last - 1 } else { last };
 		let completion = Self {
 			finder: finder,
@@ -99,7 +98,11 @@ impl Completion {
 		if key is None {
 			return;
 		}
-		let members = self.analysis.members_of(key.or_panic().as_str());
+		let listed = self.analysis.listed(key.or_panic().as_str());
+		if listed is None {
+			return;
+		}
+		let members = self.analysis.members_of(listed.or_panic());
 		for i in 0..members.len {
 			self.add_member(members[i], i);
 		}
@@ -177,10 +180,10 @@ impl Completion {
 		}
 		let name = live.try_slice(start, end).or_panic();
 		let target = self.finder.named(name, self.finder.source.start + start);
-		if target is None || (target as Some).is_module() || (target as Some).node == NONE {
+		if target is None || target.or_panic().is_module() || target.or_panic().node == NONE {
 			return NONE;
 		}
-		self.finder.type_body((target as Some).node)
+		self.finder.type_body(target.or_panic().node)
 	}
 
 	mut method& fields(body: usize) {
@@ -214,7 +217,7 @@ impl Completion {
 		if base is None {
 			return;
 		}
-		let target = base as Some;
+		let target = base.or_panic();
 		if target.whole {
 			self.directory_items(self.finder.directory_of(target));
 			return;
@@ -238,15 +241,19 @@ impl Completion {
 		}
 		files.sort();
 		files.dedup();
+		let offered = HashMap(str, bool)::new();
 		for i in 0..files.len {
 			let text = documents.contents(files[i]).leak();
+			let module = module_path(files[i], &root.homes, root.program).leak().as_str();
 			for line in text.as_str().lines() {
 				let word = declared_type(line);
-				if word.len != 0 && self.accepts(word) {
-					self.add_import(
-						word,
-						module_path(files[i], &root.homes, root.program).as_str(),
-					);
+				let wanted = word.len != 0
+					&& word.starts_with(self.prefix)
+					&& !self.seen.contains(&word);
+				let path = if wanted { "{module}::{word}".leak().as_str() } else { "" };
+				if wanted && !offered.contains(&path) {
+					offered.insert(path, true);
+					self.add_import(word, module);
 				}
 			}
 		}
@@ -268,7 +275,7 @@ impl Completion {
 		}
 		let kind: usize = STRUCT_ITEM;
 		self.items.push(
-			"\{\"label\":{quoted(name)},\"kind\":{kind},\"detail\":{quoted("use {module}::{name}".as_str())},\"sortText\":\"1{segments}{name}\",\"additionalTextEdits\":[{inserted}]\}"
+			"\{\"label\":{quoted(name)},\"kind\":{kind},\"labelDetails\":\{\"description\":{quoted(module)}\},\"detail\":{quoted("use {module}::{name}".as_str())},\"sortText\":\"1{segments}{name}\",\"additionalTextEdits\":[{inserted}]\}"
 		);
 	}
 
@@ -360,11 +367,11 @@ impl Completion {
 		if target is None {
 			return;
 		}
-		if !(target as Some).is_module() {
-			self.type_members((target as Some).node);
+		if !target.or_panic().is_module() {
+			self.type_members(target.or_panic().node);
 			return;
 		}
-		let scope = self.finder.scope_at((target as Some).at);
+		let scope = self.finder.scope_at(target.or_panic().at);
 		self.module_items(scope, true, true);
 	}
 
