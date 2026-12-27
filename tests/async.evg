@@ -114,6 +114,23 @@ fn yielding<B: Future>(turns: usize, long: B, short: B) where B::Out == usize {
 	print("busy loops of {turns} turns a poll finish {first} then {second}\n");
 }
 
+fn resumed(clock: &mut VirtualTime) {
+	let start = clock.now.nanoseconds;
+	let raced = block_on(pause(3).select(pause(1).map(elapsed)), clock);
+	match raced {
+		Left(won) => {
+			print("select: the long pause won\n");
+		}
+		Right(won) => {
+			let (loser, woke) = won;
+			let late = block_on(loser, clock);
+			print(
+				"select: the short pause at +{woke - start}, then the long one resumed at +{late.nanoseconds - start}\n"
+			);
+		}
+	}
+}
+
 fn main() {
 	let clock = VirtualTime::new();
 	let by_builders = block_on(built(4), &mut clock);
@@ -137,8 +154,9 @@ fn main() {
 	print("a future that owns: {block_on(owning, &mut apart)}\n");
 	let (long, short) = block_on(pause(3).map(elapsed).join(pause(1).map(elapsed)), &mut clock);
 	print("join: {long} and {short} at {clock.now.nanoseconds}\n");
-	let first = block_on(pause(5).map(elapsed).select(pause(2).map(elapsed)), &mut clock);
-	print("select: {first}\n");
+	let first = block_on(pause(5).map(elapsed).first(pause(2).map(elapsed)), &mut clock);
+	print("first: {first}\n");
+	resumed(&mut clock);
 	let late = block_on(pause(4).timeout(Nanoseconds { count: 100 }), &mut clock);
 	let soon = block_on(pause(4).timeout(Nanoseconds { count: 200 }), &mut clock);
 	print(

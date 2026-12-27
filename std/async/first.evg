@@ -1,0 +1,27 @@
+use std::async::context::Context;
+use std::async::future::Future;
+use std::async::select::Select;
+
+/// A `Select` whose two sides give the same type, keeping only the winner's value: the loser is
+/// dropped when the race ends.
+type First<A: Future, B: Future> = struct {
+	racing: Select<A, B>;
+} where A::Out == B::Out;
+
+impl<A, B> Future for First<A, B> {
+	type Out = A::Out;
+
+	mut method& poll(context: &mut Context) -> Option<A::Out> {
+		let ready = self.racing.poll(context)?;
+		match ready {
+			Left(won) => {
+				let (value, loser) = won;
+				Option::Some(value)
+			}
+			Right(won) => {
+				let (loser, value) = won;
+				Option::Some(value)
+			}
+		}
+	}
+}
