@@ -1,0 +1,71 @@
+use std::block::Block;
+use std::out_of_memory::OutOfMemory;
+use std::result::Result;
+
+type Holder = struct {
+	block: Block;
+};
+
+fn wrapped(old: Block) -> Result<Block, OutOfMemory>
+	ensures result is Ok
+		=> forall(i: Integer) where 0 <= i && i < old.bytes {
+			(result as Ok).data[i] == old.data[i]
+		}
+{
+	Result<Block, OutOfMemory>::Ok(old)
+}
+
+fn first(old: Block) -> Result<Block, OutOfMemory>
+	where old.bytes > 0
+	ensures result is Ok => (result as Ok).data[0] == old.data[0]
+{
+	Result<Block, OutOfMemory>::Ok(old)
+}
+
+fn failed(old: Block) -> Result<Block, Block>
+	ensures result is Err
+		=> forall(i: Integer) where 0 <= i && i < old.bytes {
+			(result as Err).data[i] == old.data[i]
+		}
+{
+	Result<Block, Block>::Err(old)
+}
+
+fn held(old: Block) -> Result<Holder, OutOfMemory>
+	ensures result is Ok
+		=> forall(i: Integer) where 0 <= i && i < old.bytes {
+			(result as Ok).block.data[i] == old.data[i]
+		}
+{
+	Result<Holder, OutOfMemory>::Ok(Holder { block: old })
+}
+
+fn unwrapped(old: Block) -> Result<Block, OutOfMemory>
+	ensures result is Ok
+		=> forall(i: Integer) where 0 <= i && i < old.bytes {
+			(result as Ok).data[i] == old.data[i]
+		}
+{
+	let outer = Result<Result<Block, OutOfMemory>, OutOfMemory>::Ok(
+		Result<Block, OutOfMemory>::Ok(old)
+	);
+	if outer is Ok {
+		return outer as Ok;
+	}
+	Result<Block, OutOfMemory>::Err(outer as Err)
+}
+
+type Run = struct {
+	data: owned(array_head(u64 | shape(u64), n: ideal 2));
+};
+
+fn made(bytes: owned(array_head(u8 | shape(u8), n: ideal 16))) -> Result<Run, OutOfMemory>
+	ensures result is Ok => typeof((result as Ok).data[0]) == shape(u64)
+{
+	let data = bytes as owned(array_head(u64 | shape(u64), n: ideal 2));
+	Result<Run, OutOfMemory>::Ok(Run { data: data })
+}
+
+fn main() {
+	print("ok\n");
+}
