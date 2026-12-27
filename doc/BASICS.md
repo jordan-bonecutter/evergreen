@@ -1501,10 +1501,10 @@ to write. A generic writes a `T` when its bound says `T: Format`. Numbers,
 an `if` whose other arm has holes (`if c { "none" } else { "{x}" }`), or
 `"text" as String`.
 
-`panic` and `expect` take any `M: IntoString` (`into_string() -> String`): a
+`panic` and `expect` take any `M: Into<String>` (`into() -> String`): a
 `str`, a `String`, or a literal with holes, which is there a `StringBuilder`
 and not a `String`. A literal with holes is a `StringBuilder` only as the
-argument of a parameter whose type is a type parameter bound by `IntoString`
+argument of a parameter whose type is a type parameter bound by `Into<String>`
 that nothing else has told yet; everywhere else it is the `String` it was.
 `o.expect("no user {id}")` formats nothing and allocates nothing unless `o`
 is empty.
@@ -1516,11 +1516,11 @@ nothing; a literal with holes is the `String` it builds.
 
 A `StringBuilder<F>` holds `fn(to: &mut String)`, the closure that writes the
 pieces, so it is a closure in everything (see `doc/LAMBDAS.md`): a hole is
-evaluated when `into_string` runs, not where the literal stands; a local a
+evaluated when `into` runs, not where the literal stands; a local a
 hole names is moved in when it is not named again, copied when it is `Copy`
 and only read, and borrowed otherwise, and the builder lives no longer than
 what it borrows; a hole cannot move a local out. Its type has no name: a
-function takes one as `M: IntoString` and returns one with `-> infer`.
+function takes one as `M: Into<String>` and returns one with `-> infer`.
 
 ## Errors
 
@@ -1604,7 +1604,7 @@ formatting once did.
 | `std::string` | `String`, which is `String<Global>`: owned, growable. `push`, `push_str`, `as_str`, `leak` (a `StaticStr`); `String<A>::new_in(alloc)` in another allocator |
 | `std::string_like` | `StringLike`: `get() -> str`, the text read in place, implemented by `str`, `String` and `StaticStr`. `print` and `eprint` take one |
 | `std::format` | `Format`: `method& format(to: &mut String)`, the one way a value is written into text; `"{x}"` sends it to each hole (see Statements). In the prelude |
-| `std::into_string`, `std::string_builder` | `IntoString`: `into_string() -> String`, implemented by `str`, `String` and `StringBuilder<F>`, what a literal with holes is where an `M: IntoString` is asked for (see Statements). `panic`, `Option::expect` and `Result::expect` take one |
+| `std::into`, `std::string_builder` | `Into<T>`: `into() -> T`, the value used up into a `T`. `Into<String>` is implemented by `str`, `String` and `StringBuilder<F>`, what a literal with holes is where an `M: Into<String>` is asked for (see Statements). `panic`, `Option::expect`, `Result::expect` and `Command` take one. A type with two `Into` impls is called through a bound, not as `x.into()` |
 | `std::static_str` | `StaticStr`: bytes never freed, so it borrows nothing and needs no owner. `String::leak()` and `Global::keep(leaked)` make one, as does a literal's (`StaticStr { data: "main".data, len: 4 }`); `Copy`, `as_str`, `==`, `hash`, prints. See `doc/ALLOCATORS.md`, "Leaking" |
 | `std::option` | `Option<T>`, a pattern of `Some(T)` and `None` (`held is Some`, `held as Some`, `match`): `held as Some` where `held is Some` is proven, `or_panic()` (aborts on `None`), `expect`, `or`, `map(f)`, `and_then(f)`, `or_else(f)`, `or_with(f)` (each `f` a `CallOnce`), `ok_or(error)` (a `Result`), `take`, and `get()` where `self is Some`: a `&T` to the payload, writable when the `Option` is (`get().push(x)`, `*o.get() += 1`) |
 | `std::vec` | `Vec<T>`, which is `Vec<T, Global>`; `Vec<T, A>` for another `Allocator`, made with `new_in(alloc)` or `with_capacity_in(capacity, alloc)`. `new` allocates nothing; `with_capacity`, `filled` and `from_array` have `try_` siblings returning `Result<_, OutOfMemory>`. `filled`, `from_array([a, b])`, `push`, `pop`, `v[i]` (needs `i < v.len` proven; `try_index` checks at run time), `last`, `remove(at)` (needs `at < v.len`; `try_remove` gives `None` past the end), `insert(at, value)` (needs `at <= v.len`; `try_insert` gives `value` back as `Err`), `swap(a, b)` (needs `a < v.len && b < v.len`), `sort`, `sort_descending`, `sort_by(less)`, `sort_by_key(key)` (stable radix sort on a `u64` key, for `Copy` items), `binary_search`, `rposition(f)` and `rfind(f)` (the last item `f` accepts, scanning from the end), `sum`, `iter` (a `VecIter` as writable as the borrow written: `for item in &mut values`), `clone`, `dedup`, `==`, `hash`. `Vec<T>::leak()` gives up the vector for a `Leaked<T>`, the owner of its items with no `drop`, and `Vec<T>::adopt(kept)` takes one back; `part()` does the same and leaves the vector empty. `Leaked<u8>::as_str()` lends the bytes. See `doc/ALLOCATORS.md`, "Leaking" |
