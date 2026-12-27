@@ -1,0 +1,51 @@
+use std::async::context::Context;
+use std::async::either::Either;
+use std::async::future::Future;
+use any_of::but_last;
+
+/// The first of `futures` to be ready, polled in order, and which it was: `Left` holds what the ones before the last gave.
+ideal fn FirstOf(futures: list(type)) -> type {
+	let Last = futures[futures.len() - 1];
+	if futures.len() == 1 {
+		return struct {
+			last: Last;
+		} impl {
+			method or<B: Future>(next: B) -> FirstOf([Last, B]) {
+				FirstOf([Last, B]) { init: self, last: next }
+			}
+		} impl Future {
+			type Out = Last::Out;
+
+			mut method& poll(context: &mut Context) -> Option<Last::Out> {
+				self.last.poll(context)
+			}
+		};
+	}
+	let Init = FirstOf(but_last(futures));
+	struct {
+		init: Init;
+		last: Last;
+	} impl {
+		method or<B: Future>(next: B) -> FirstOf(futures ++ [B]) {
+			FirstOf(futures ++ [B]) { init: self, last: next }
+		}
+	} impl Future {
+		type Out = Either<Init::Out, Last::Out>;
+
+		mut method& poll(context: &mut Context) -> Option<Either<Init::Out, Last::Out>> {
+			let early = self.init.poll(context);
+			if early is Some {
+				return Option::Some(Either<Init::Out, Last::Out>::Left(early as Some));
+			}
+			let late = self.last.poll(context);
+			if late is Some {
+				return Option::Some(Either<Init::Out, Last::Out>::Right(late as Some));
+			}
+			Option::None()
+		}
+	}
+}
+
+fn first_of<A: Future>(first: A) -> FirstOf([A]) {
+	FirstOf([A]) { last: first }
+}

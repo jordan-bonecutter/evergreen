@@ -1,0 +1,62 @@
+use std::async::context::Context;
+use std::async::future::Future;
+
+ideal fn but_last(items: list(type)) -> list(type) {
+	let kept: list(type) = [];
+	for i in 0..items.len() - 1 {
+		kept = kept ++ [items[i]];
+	}
+	kept
+}
+
+ideal fn one_out(futures: list(type)) -> Boolean {
+	let First = futures[0];
+	let same = true;
+	for F in futures {
+		same = same && F::Out == First::Out;
+	}
+	same
+}
+
+/// The first of `futures` to be ready, polled in order; all give one type, and the others are dropped with it.
+ideal fn AnyOf(futures: list(type)) -> type where one_out(futures) {
+	let Last = futures[futures.len() - 1];
+	if futures.len() == 1 {
+		return struct {
+			last: Last;
+		} impl {
+			method or<B: Future>(next: B) -> AnyOf([Last, B]) where B::Out == Last::Out {
+				AnyOf([Last, B]) { init: self, last: next }
+			}
+		} impl Future {
+			type Out = Last::Out;
+
+			mut method& poll(context: &mut Context) -> Option<Last::Out> {
+				self.last.poll(context)
+			}
+		};
+	}
+	let Init = AnyOf(but_last(futures));
+	struct {
+		init: Init;
+		last: Last;
+	} impl {
+		method or<B: Future>(next: B) -> AnyOf(futures ++ [B]) where B::Out == Last::Out {
+			AnyOf(futures ++ [B]) { init: self, last: next }
+		}
+	} impl Future {
+		type Out = Last::Out;
+
+		mut method& poll(context: &mut Context) -> Option<Last::Out> {
+			let ready = self.init.poll(context);
+			if ready is Some {
+				return ready;
+			}
+			self.last.poll(context)
+		}
+	}
+}
+
+fn any_of<A: Future>(first: A) -> AnyOf([A]) {
+	AnyOf([A]) { last: first }
+}
