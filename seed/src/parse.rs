@@ -363,6 +363,9 @@ impl Parser {
             while listed && self.eat(",") {
                 self.bare_expr()?;
             }
+            if !listed && self.eat(":") {
+                self.binary(UNION, false)?;
+            }
         }
         if self.eat_word("by") {
             self.block()?;

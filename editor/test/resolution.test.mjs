@@ -35,6 +35,7 @@ const cases = [
   { name: 'std::time value', after: '\tlet spent: Nanoseconds', typed: '\tstart.', want: ['elapsed', 'add', 'sub'] },
   { name: 'self inside a method', after: '\t\tself.total += by;', typed: '\t\tself.', want: ['bump', 'shown', 'total'] },
   { name: 'self field chain inside a method', after: '\t\tself.total += by;', typed: '\t\tself.total.', want: ['add', 'eq'] },
+  { name: 'an iterator lists the combinators bounded by `where Self::Item: Copy`', after: '\tlet busy = numbers', typed: '\tnumbers.iter().', want: ['filter', 'find', 'max_by', 'min_by', 'map', 'count'] },
   { name: 'mid-identifier narrows to the prefix', after: '\tlet length = outcome', typed: '\toutcome.ma', want: ['map', 'map_error'], only: true },
   { name: 'mid-identifier on a struct', after: '\tcounter.bump(2);', typed: '\tcounter.bu', want: ['bump'], only: true },
 ];
