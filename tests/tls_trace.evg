@@ -280,14 +280,15 @@ fn refused(name: str, incoming: str, protected: bool) {
 		print("{name}: accepted\n");
 		return;
 	}
-	let error = records.fail<()>(got.error()).error();
+	let failed = records.fail<()>(got as Err);
+	let error = failed as Err;
 	print("{name}: {error}; sent {encode(records.reader.source.sent.as_str())}\n");
 }
 
 fn answer(name: str, body: str) {
 	let read = ServerAnswer::read(bytes(body).as_str());
 	if read is Err {
-		print("{name}: {read.error()}\n");
+		print("{name}: {read as Err}\n");
 		return;
 	}
 	match (read as Ok) {
@@ -356,7 +357,7 @@ fn engine_replay() {
 	let now = Timestamp::from_unix(1577836800, 0).expect("2020");
 	let opened = Client<Replay>::begin(Replay::of(incoming), hello, "rsa", now).shaken(&roots);
 	if opened is Err {
-		print("the RFC 8448 handshake failed: {opened.error()}\n");
+		print("the RFC 8448 handshake failed: {opened as Err}\n");
 		return;
 	}
 	let client = opened as Ok;
@@ -412,7 +413,7 @@ fn dropped_after_data() {
 	let now = Timestamp::from_unix(1577836800, 0).expect("2020");
 	let opened = Client<Replay>::begin(Replay::of(incoming), hello, "rsa", now).shaken(&roots);
 	if opened is Err {
-		print("the handshake before the drop failed: {opened.error()}\n");
+		print("the handshake before the drop failed: {opened as Err}\n");
 		return;
 	}
 	let client = opened as Ok;
@@ -452,12 +453,12 @@ fn engine_stuttering() {
 	let client = Client<Stutter>::begin(stutter, hello, "rsa", now);
 	let done = client.advance(&roots);
 	let resumed: usize = 0;
-	while done is Err && done.error().kind == TlsError::IO && done.error().code == STALLED {
+	while done is Err && (done as Err).kind == TlsError::IO && (done as Err).code == STALLED {
 		resumed += 1;
 		done = client.advance(&roots);
 	}
 	if done is Err {
-		print("the stuttering handshake failed: {done.error()}\n");
+		print("the stuttering handshake failed: {done as Err}\n");
 		return;
 	}
 	print("the stuttering handshake resumed often: {resumed > 100}\n");
@@ -471,12 +472,12 @@ fn engine_stuttering() {
 	client.records.reader.source.sent = String::new();
 	let payload = bytes(APPLICATION_PAYLOAD);
 	let wrote = client.write(payload.as_str());
-	while wrote is Err && wrote.error().code == STALLED {
+	while wrote is Err && (wrote as Err).code == STALLED {
 		wrote = client.write(payload.as_str());
 	}
 	print("the payload went in whole: {wrote.or(0) == payload.len()}\n");
 	let flushed = client.flush();
-	while flushed is Err && flushed.error().code == STALLED {
+	while flushed is Err && (flushed as Err).code == STALLED {
 		flushed = client.flush();
 	}
 	same(
@@ -487,7 +488,7 @@ fn engine_stuttering() {
 	let received = String::new();
 	let room: array(u8, 16) = [0; 16];
 	let got = client.read(&mut room[0..16], 16);
-	while (got is Ok && (got as Ok) != 0) || (got is Err && got.error().code == STALLED) {
+	while (got is Ok && (got as Ok) != 0) || (got is Err && (got as Err).code == STALLED) {
 		if got is Ok {
 			let count = (got as Ok).min(16);
 			received.push_str(str { data: &room[0..count], len: count });
@@ -498,7 +499,7 @@ fn engine_stuttering() {
 	print("then the stuttering server closed: {got is Ok}\n");
 	client.records.reader.source.sent = String::new();
 	let closed = client.close();
-	while closed is Err && closed.error().code == STALLED {
+	while closed is Err && (closed as Err).code == STALLED {
 		closed = client.close();
 	}
 	same(
@@ -525,7 +526,7 @@ fn stuttering_alert() {
 	};
 	let client = Client<Stutter>::begin(stutter, hello, "rsa", now);
 	let done = client.advance(&Roots::new());
-	while done is Err && done.error().kind == TlsError::IO {
+	while done is Err && (done as Err).kind == TlsError::IO {
 		done = client.advance(&Roots::new());
 	}
 	if done is Ok {
@@ -533,7 +534,7 @@ fn stuttering_alert() {
 		return;
 	}
 	print(
-		"an alert through stalls: {done.error()}, after {client.records.reader.source.stalls} stalls\n"
+		"an alert through stalls: {done as Err}, after {client.records.reader.source.stalls} stalls\n"
 	);
 }
 
@@ -621,7 +622,7 @@ fn updates(count: usize, jammed: bool) {
 	let now = Timestamp::from_unix(1577836800, 0).expect("2020");
 	let opened = Client<Replay>::begin(Replay::of(incoming), hello, "rsa", now).shaken(&roots);
 	if opened is Err {
-		print("{count} key updates: the handshake failed: {opened.error()}\n");
+		print("{count} key updates: the handshake failed: {opened as Err}\n");
 		return;
 	}
 	let client = opened as Ok;
@@ -750,7 +751,7 @@ fn engine_refused(name: str, incoming: String, host: str) {
 		print("{name}: accepted\n");
 		return;
 	}
-	print("{name}: {opened.error()}\n");
+	print("{name}: {opened as Err}\n");
 }
 
 fn engine_hostile() {

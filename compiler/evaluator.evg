@@ -1800,9 +1800,15 @@ impl Evaluator {
 			""
 		};
 		if variant != "" && name == "unwrap" {
-			return ": `x as {variant}` takes the value where `x is {variant}` is proven, and `x.or_panic()` aborts otherwise"
+			return ": `x as {variant}` takes the value where `x is {variant}` is proven, and `x.or_panic()` panics otherwise"
 				.leak()
 				.as_str();
+		}
+		if shown.as_str().starts_with("Box<") && name == "unwrap" {
+			return ": `unbox` moves the value out and frees the box";
+		}
+		if variant == "Ok" && name == "error" {
+			return ": `x as Err` takes the error where `x is Err` is proven";
 		}
 		if variant == "Some" && (name == "is_some" || name == "is_none") {
 			return ": test the variant with `x is {if name == "is_some" { "Some" } else { "None" }}`"
@@ -2858,12 +2864,20 @@ impl Evaluator {
 		}
 		let owner = if self.unsealed(ty) != 0 { self.unsealed(ty) } else { ty };
 		let trait = self.drop_trait();
-		if trait != 0 && self.claimed(owner, trait, false) { found } else { Option<Value>::None() }
+		if trait is Some && self.claimed(owner, trait as Some, false) {
+			found
+		} else {
+			Option<Value>::None()
+		}
 	}
 
-	mut method& drop_trait() -> usize {
+	mut method& drop_trait() -> Option<usize> {
 		let found = self.member(self.prelude_scope(0), "Drop", 0);
-		if found is Some && (found as Some).kind == Value::TYPE { (found as Some).id() } else { 0 }
+		if found is Some && (found as Some).kind == Value::TYPE {
+			Option<usize>::Some((found as Some).id())
+		} else {
+			Option<usize>::None()
+		}
 	}
 
 	mut method& instance(of: usize, with: usize) -> usize {
