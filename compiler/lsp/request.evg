@@ -12,11 +12,14 @@ use lsp::folding::folding_ranges;
 use lsp::formatting::formatting;
 use lsp::hints::hints;
 use lsp::implementations::implementations;
-use lsp::json::Json;
-use lsp::json::json_array;
-use lsp::json::quoted;
 use lsp::knowing::known_at;
 use lsp::location::Location;
+use lsp::message::at;
+use lsp::message::count_at;
+use lsp::message::flag_at;
+use lsp::message::json_array;
+use lsp::message::quoted;
+use lsp::message::text_at;
 use lsp::references::References;
 use lsp::root::Root;
 use lsp::scan::is_word_byte;
@@ -31,6 +34,7 @@ use lsp::verdict::leading;
 use lsp::workspace::workspace_symbols;
 use platform::system::exit;
 use std::fs::read_file;
+use std::json::value::Value;
 use std::str::is_digit;
 
 const PATIENCE: u64 = 10000;
@@ -40,7 +44,7 @@ const SERVED = "\"positionEncoding\":\"utf-8\",\"textDocumentSync\":\{\"openClos
 
 fn answer(
 	method: str,
-	message: &Json,
+	message: &Value,
 	documents: &Documents,
 	analysis: &Analysis,
 	verdicts: &Vec(Verdict),
@@ -49,22 +53,23 @@ fn answer(
 		return "\{\"capabilities\":\{{SERVED},\"semanticTokensProvider\":\{{legend()},\"full\":true\},\"completionProvider\":\{\"triggerCharacters\":{triggers()}\}\},\"serverInfo\":\{\"name\":\"evergreen\"\}\}";
 	}
 	if method == "workspace/symbol" {
-		return workspace_symbols(
-			verdicts,
-			message.at("params.query").or(Json::of("\"\"")).string().as_str(),
-			documents,
-		);
+		return workspace_symbols(verdicts, text_at(message, "params.query"), documents);
 	}
-	if message.at("params.item.uri").is_some() {
-		let uri = message.at("params.item.uri");
-		let start = message.at("params.item.selectionRange.start");
+	if at(message, "params.item.uri").is_some() {
+		let uri = at(message, "params.item.uri");
+		let start = at(message, "params.item.selectionRange.start");
 		if uri.is_none() || start.is_none() {
 			return "null";
 		}
-		let rewritten = "\{\"params\":\{\"textDocument\":\{\"uri\":{uri.unwrap().text}\},\"position\":{start.unwrap().text}\}\}";
-		return answer(method, &Json::of(rewritten.as_str()), documents, analysis, verdicts);
+		let rewritten = Value::object().with(
+			"params",
+			Value::object()
+				.with("textDocument", Value::object().with("uri", uri.unwrap().copy()))
+				.with("position", start.unwrap().copy()),
+		);
+		return answer(method, &rewritten, documents, analysis, verdicts);
 	}
-	if message.at("params.textDocument.uri").is_none() {
+	if at(message, "params.textDocument.uri").is_none() {
 		return "null";
 	}
 	let path = document_path(message);
@@ -77,8 +82,8 @@ fn answer(
 	if found.is_some() {
 		return found.unwrap();
 	}
-	let line = message.at("params.position.line");
-	let character = message.at("params.position.character");
+	let line = at(message, "params.position.line");
+	let character = at(message, "params.position.character");
 	if line.is_some() && character.is_some() {
 		found = attempt(
 			method,
@@ -86,7 +91,11 @@ fn answer(
 			documents,
 			analysis,
 			verdicts,
-			patched(live, line.unwrap().number(), character.unwrap().number()).as_str(),
+			patched(
+				live,
+				count_at(message, "params.position.line"),
+				count_at(message, "params.position.character"),
+			).as_str(),
 			live,
 		);
 		if found.is_some() {
@@ -100,7 +109,7 @@ fn answer(
 			documents,
 			analysis,
 			verdicts,
-			blanked(live, line.unwrap().number()).as_str(),
+			blanked(live, count_at(message, "params.position.line")).as_str(),
 			live,
 		);
 		if found.is_some() {
@@ -120,7 +129,7 @@ fn triggers() -> String {
 
 fn attempt(
 	method: str,
-	message: &Json,
+	message: &Value,
 	documents: &Documents,
 	analysis: &Analysis,
 	verdicts: &Vec(Verdict),
@@ -138,7 +147,7 @@ fn attempt(
 
 fn respond(
 	method: str,
-	message: &Json,
+	message: &Value,
 	documents: &Documents,
 	analysis: &Analysis,
 	verdicts: &Vec(Verdict),
@@ -156,12 +165,14 @@ fn respond(
 	}
 	if method == "textDocument/selectionRange" {
 		let cursors = Vec(usize)::new();
-		let positions = message.at("params.positions").or(Json::of("[]")).items();
-		for i in 0..positions.len {
+		let positions = at(message, "params.positions");
+		let count = if positions.is_some() { positions.unwrap().len() } else { 0 };
+		for i in 0..count {
+			let position = positions.unwrap().at(i).unwrap();
 			let place = Location {
 				path: "",
-				line: positions[i].at("line").or(Json::of("0")).number(),
-				character: positions[i].at("character").or(Json::of("0")).number(),
+				line: count_at(position, "line"),
+				character: count_at(position, "character"),
 				length: 0,
 			};
 			cursors.push(place.offset_in(live));
@@ -180,11 +191,11 @@ fn respond(
 	if method == "textDocument/codeAction" {
 		return code_actions(message, &mut finder, documents, &root);
 	}
-	if message.at("params.position.line").is_none() {
+	if at(message, "params.position.line").is_none() {
 		return "null";
 	}
-	let line = message.at("params.position.line").unwrap().number();
-	let character = message.at("params.position.character").unwrap().number();
+	let line = count_at(message, "params.position.line");
+	let character = count_at(message, "params.position.character");
 	let at = finder.offset(line, character);
 	if method == "textDocument/definition" {
 		return finder.definition(at, analysis);
@@ -263,7 +274,7 @@ fn respond(
 		return signature_help(&mut finder, at, analysis);
 	}
 	if method == "textDocument/completion" {
-		return Completion::list(&mut finder, at, analysis, documents.snippets);
+		return Completion::list(&mut finder, at, analysis, documents, &root);
 	}
 	"null"
 }
@@ -280,30 +291,36 @@ fn names_main(finder: &Finder, at: usize) -> bool {
 		&& (start == 3 || finder.live[start - 4] == '\n')
 }
 
-fn code_actions(message: &Json, finder: &mut Finder, documents: &Documents, root: &Root) -> String {
+fn code_actions(
+	message: &Value,
+	finder: &mut Finder,
+	documents: &Documents,
+	root: &Root,
+) -> String {
 	let actions = Actions {
 		finder: finder,
 		documents: documents,
 		root: root,
 		shown: Vec(String)::new(),
 	};
-	let diagnostics = message.at("params.context.diagnostics").or(Json::of("[]")).items();
-	for i in 0..diagnostics.len {
-		actions.diagnosed(diagnostics[i]);
+	let diagnostics = at(message, "params.context.diagnostics");
+	let count = if diagnostics.is_some() { diagnostics.unwrap().len() } else { 0 };
+	for i in 0..count {
+		actions.diagnosed(diagnostics.unwrap().at(i).unwrap());
 	}
 	let start = Location {
 		path: "",
-		line: message.at("params.range.start.line").or(Json::of("0")).number(),
-		character: message.at("params.range.start.character").or(Json::of("0")).number(),
+		line: count_at(message, "params.range.start.line"),
+		character: count_at(message, "params.range.start.character"),
 		length: 0,
 	};
 	let end = Location {
 		path: "",
-		line: message.at("params.range.end.line").or(Json::of("0")).number(),
-		character: message.at("params.range.end.character").or(Json::of("0")).number(),
+		line: count_at(message, "params.range.end.line"),
+		character: count_at(message, "params.range.end.character"),
 		length: 0,
 	};
-	if diagnostics.len == 0 {
+	if count == 0 {
 		actions.extracted(start.offset_in(actions.finder.live), end.offset_in(actions.finder.live));
 	}
 	json_array(&actions.shown)
@@ -311,7 +328,7 @@ fn code_actions(message: &Json, finder: &mut Finder, documents: &Documents, root
 
 fn referring(
 	method: str,
-	message: &Json,
+	message: &Value,
 	finder: &mut Finder,
 	at: usize,
 	analysis: &Analysis,
@@ -344,8 +361,7 @@ fn referring(
 	}
 	let places = references.everywhere(finder, analysis, documents, root);
 	if method == "textDocument/references" {
-		let declared = message.at("params.context.includeDeclaration").or(Json::of("true")).text
-			== "true";
+		let declared = flag_at(message, "params.context.includeDeclaration", true);
 		let shown = Vec(String)::new();
 		for i in 0..places.len {
 			if declared || !places[i].same_place(&references.wanted) {
@@ -354,11 +370,11 @@ fn referring(
 		}
 		return json_array(&shown);
 	}
-	let name = message.at("params.newName").or(Json::of("\"\"")).string();
-	if !is_name(name.as_str()) {
+	let name = text_at(message, "params.newName");
+	if !is_name(name) {
 		return "null";
 	}
-	renamed(&places, name.as_str())
+	renamed(&places, name)
 }
 
 fn renamed(places: &Vec(Location), name: str) -> String {
@@ -475,6 +491,6 @@ fn blanked(text: str, line: usize) -> String {
 	result
 }
 
-fn document_path(message: &Json) -> str {
-	path_of(message.at("params.textDocument.uri").unwrap().string().as_str())
+fn document_path(message: &Value) -> str {
+	path_of(text_at(message, "params.textDocument.uri"))
 }

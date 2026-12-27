@@ -1,20 +1,20 @@
 fn load_row(block: &array(i16, 64), at: usize) -> u16x8 where at <= 56 {
-	*(&block[at..at + 8] as &const u16x8)
+	u16x8::read_lanes(i16)(&block[at..at + 8])
 }
 
 fn store_row(block: &mut array(i16, 64), at: usize, row: u16x8) where at <= 56 {
-	*(&mut block[at..at + 8] as &mut u16x8) = row;
+	u16x8::write_lanes(i16)(row, &mut block[at..at + 8]);
 }
 
 fn store_word(bytes: &mut Vec(u8), at: usize, word: u64)
 	where at <= bytes.len && bytes.len - at >= 8
 	ensures bytes.len == old(bytes.len)
 {
-	*(&mut bytes.data[at..at + 8] as &mut array_head(u8) as &mut u64) = word;
+	word.write_le(&mut bytes.data[at..at + 8] as &mut array_head(u8));
 }
 
 fn word(bytes: &Vec(u8), at: usize) -> u64 where at <= bytes.len && bytes.len - at >= 8 {
-	*(&bytes.data[at..at + 8] as &const (u64 | shape(u64))) as u64
+	u64::read_le(&bytes.data[at..at + 8])
 }
 
 fn append_word(bytes: &mut Vec(u8), word: u64, count: usize)
@@ -22,8 +22,8 @@ fn append_word(bytes: &mut Vec(u8), word: u64, count: usize)
 {
 	let kept = bytes.len + count.min(8);
 	update bytes.initialized_up_to_length with {} by {
-		*(&mut bytes.data[bytes.len..bytes.len + 8] as &mut (u64 | shape(u64))) = word;
-		*(&mut bytes.data[kept..kept + 8] as &mut (u64 | shape(u64))) = shape(u64)::uninit();
+		word.write_le(&mut bytes.data[bytes.len..bytes.len + 8]);
+		bytes.data[kept..kept + 8] = shape(u8)::uninit();
 		bytes.len = kept;
 	}
 }
@@ -31,10 +31,10 @@ fn append_word(bytes: &mut Vec(u8), word: u64, count: usize)
 fn kept() {
 	let a: array(u8, 16) = [1; 16];
 	a[3] = 1;
-	*(&mut a[8..16] as &mut u64) = 0;
-	let before = *(&a[0..8] as &const u64);
-	let after = *(&a[0..8] as &const u64);
-	fact same = before == after;
+	let zero: u64 = 0;
+	zero.write_le(&mut a[8..16]);
+	let before = u64::read_le(&a[0..8]);
+	let after = u64::read_le(&a[0..8]);
 	print("{a[3]} {a[8]} {before == after}\n");
 }
 

@@ -71,10 +71,18 @@ self.bytes))`. It has no `drop`, so a block that is not passed on is refused
   would be verified for each type again.
 - `free` takes a block back.
 
-It works in bytes, so the trait has no generic method. `resize(T, A)` and
-`free<T, A>` in `std/alloc/alloc.evg` are the typed layer `Vec` calls. `free`
-and `Box` are proven casts of owned memory
-(`doc/LOGIC.md`, "Owned memory"); `resize` is `by {trustme}`.
+It works in bytes, so the trait has no generic method. `try_resize(T, A)`,
+`resize(T, A)` and `free<T, A>` in `std/alloc/alloc.evg` are the typed layer
+`Vec` calls. `free` and `Box` are proven casts of owned memory
+(`doc/LOGIC.md`, "Owned memory"); `try_resize` is `by {trustme}` and gives
+`OutOfMemory` back with the old storage restored, and `resize` is the checked
+edge that calls it and ends in `out of memory`.
+
+Every allocating constructor is such a pair: the plain one (`Box::new`,
+`Vec::with_capacity`, `Vec::filled`, `HashMap::new`, ...) ends in `out of
+memory`, and its `try_` sibling returns a `Result<_, OutOfMemory>` and never
+reaches `out_of_memory`, so one implementation exists and the panic is at the
+edge. A size past a `usize` is the same `OutOfMemory`.
 
 ## What is trusted
 
@@ -93,8 +101,9 @@ claim each:
   On x86_64-linux each thread has its own `storage` (read through `FS`), so no
   lock is needed; `std::thread::both` moves a finished thread's lists into its
   own.
-- `carve`: the first two words of `storage` are the `Fresh`; the bytes from
-  `start` to `start + room` came from `reserve` and nobody owns them. What
+- `carve`: the first `SHELVES` words of `storage` (as many as `Fresh` has)
+  are the `Fresh`, and they start zero; the bytes from `start` to
+  `start + room` came from `reserve` and nobody owns them. What
   `Fresh::chunk` writes there (`reserve`'s answer for the size it was asked) is
   part of this claim.
 - `handed`, `returned`: a block handed out for `bytes` is as long as the
@@ -108,7 +117,7 @@ owner at a chosen place: `returned` is true only while every owned run is a
 whole class. A `split(run, k)` in one program, freed in halves, had `Global`
 hand out memory that was still owned.
 
-- `resize(T, A)`: the first `capacity` items are what they were after
+- `try_resize(T, A)`: the first `capacity` items are what they were after
   `Allocator::try_resize` moved their bytes. The casts either side are the
   proven ones, and they leave every item `()`; nothing in the logic says that
   bytes moved by an allocator are still the `T`s they were, and the trait's
@@ -134,6 +143,17 @@ message and exit status for every allocator (`examples/out_of_memory`).
 **`Global` is zero-sized**, so `Vec<T>` is three words and `Global {}` costs
 nothing to make or pass. There is no other way to get memory: the trait's
 three methods are the whole interface, and `Box` holds one value.
+
+**Chunks grow.** `Fresh` asks `reserve` for a chunk when the one it cuts
+from is too short, and counts in `reserved` what it has had, up to `CHUNK`
+(64MB; the fact `counted`). A heap's first chunk is `FIRST` (64KB), its
+second `STEP` (2MB), and each after that is as large as all it has reserved
+so far, in whole `STEP`s, until it is `CHUNK`; a request larger than the next
+chunk gets one of its own size. On x86_64-pc and wasm reserving takes real
+memory, so a thread that allocates a little costs 64KB rather than 64MB. On
+Linux the jump to 2MB keeps the later chunks the size of a huge page: a heap
+that grew 64KB at a time would fault every 4KB instead. `tests/heap_growth`
+shows the sizes.
 
 ### What would remove the last claim
 
@@ -274,11 +294,10 @@ struct.
 
 ## Not built: arenas
 
-A bump arena was written and is not here: branch `allocator` has `std/bump.evg`
-(`Bump`, and `BumpRef`, a `Copy` handle holding `&const Bump` whose `release`
-does nothing) with a benchmark of 2,000,000 short vectors, 20,000 alive at a
-time: 996M instructions and 86 ms in `Global`, 867M and 71 ms with one
-`Bump` per 20,000.
+A bump arena was written on a branch and not merged: `Bump`, and `BumpRef`, a
+`Copy` handle holding `&const Bump` whose `release` does nothing, with a
+benchmark of 2,000,000 short vectors, 20,000 alive at a time: 996M
+instructions and 86 ms in `Global`, 867M and 71 ms with one `Bump` per 20,000.
 
 It is unsound. A block from an arena is an `owned` pointer, not a borrow of
 the arena, and the checker asks that a reference be alive only where a

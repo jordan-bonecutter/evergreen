@@ -7,8 +7,14 @@ them in Evergreen code, and the compiler runs that code at compile time.
 
 Ideal code runs in the compiler. Actual code runs in the program.
 
-Ideal values: `Integer` (from `-(2^127 - 1)` to `2^127 - 1`; past that is a
-compile error), `Boolean`, `Byte`, `list(T)`, structs, types and functions. A string literal is a `list(Byte)`. Ideal values are
+To facilitate metaprogramming the compiler presents a compile time
+environment using ideal types and ideal functions. For instance, the
+`Integer` type is an ideal type which never overflows and represents an
+exact "ideal" integer: `1 << 400` and `100!` are Integers, and only taking a
+machine type asks a value to fit (a result past 2^24 bits is a compile
+error, a guard on the compiler's memory, not a limit of the language).
+Other ideal types include `Boolean`, `Byte`, `list(T)`, structs, patterns,
+types and functions. A string literal is a `list(Byte)`. Ideal values are
 immutable and are never borrowed.
 
 An `ideal fn` takes ideal arguments and returns an ideal value, which may be a
@@ -275,6 +281,10 @@ not by trait claim, and `Pair<Opaque>` is refused at the `==` that needs
 
 | Type | Meaning |
 |------|---------|
+| `Integer` | an ideal whole number from `-(2^127 - 1)` to `2^127 - 1`; past that is a compile error |
+| `Boolean` | an ideal truth value |
+| `Byte` | an ideal byte; a string literal is a `list(Byte)` |
+| `list(T)` | an ideal, immutable sequence of `T` |
 | `make_type(size: n, alignment: a)` | `n` opaque bytes; its `impl` gives them meaning |
 | `struct { fields }` | fields in order |
 | `(A, B)` | a tuple: a struct with the fields `0` and `1` and no name |
@@ -306,6 +316,10 @@ A number changes type with a member named for the type it becomes:
 | `bool` | `into_u8()` … `into_isize()` | 1 or 0 |
 | floats | `into_f32()`, `into_f64()` | the nearest float of the other width |
 | floats | `into_u8_trunc()` … `into_isize_trunc()` | the whole part, when it fits the type and `i64`; otherwise what the machine gives: on x86_64 the low bits of `i64::MIN`, on aarch64 and wasm32 those of the nearest `i64` (0 for NaN) |
+| floats, `u32`, `u64` | `x.into_u64_bits()`, `n.into_f64_bits()`, and `into_u32_bits`, `into_f32_bits` | the same bits as the other type of the same width |
+| integers, floats | `T::read_le(&bytes[a..a + 8])`, `T::read_be(…)` | a `T` from exactly its bytes, least significant first or most; the run is `&const array_head(u8, n: ideal size_of(T))`. `read_le` is one load on every machine we have (all are little-endian); `read_be` turns the bytes one by one |
+| integers, floats | `x.write_le(&mut bytes[a..a + 8])`, `x.write_be(…)` | the bytes of `x` into exactly as many: plain bytes or spare room (`&mut array_head(u8 \| shape(u8))`), which all hold a `u8` after |
+| vectors | `V::read_le(&bytes[a..a + 16])`, `v.write_le(…)`; `V::read_lanes(I)(&items[a..a + k])`, `V::write_lanes(I)(v, &mut items[a..a + k])` | a vector from or into bytes, each lane least significant first, or from or into a run of its lanes held as `I`, an integer of the lane's width (`u16x8::read_lanes(i16)`) |
 
 Floats have text too, `f32` and `f64` alike:
 
@@ -343,8 +357,8 @@ print("{pair.0} {pair.1}\n");
 
 `let (a, b) = pair;` moves `pair` and names its members; the names are not
 nested and there are as many as members. A type parameter is told through a
-tuple, as in `fn first<A, B>(both: (A, B)) -> A`. A member is a `&const T` or
-a `&mut T`, never a `&T`. Tuples are values at runtime only:
+tuple, as in `fn first<A, B>(both: (A, B)) -> A`. A member written there is a `&const T`
+or a `&mut T`, never a `&T`; a type parameter given a `&T`, as an `Item` is, may be one. Tuples are values at runtime only:
 ideal code has tuple types, not tuples.
 
 `let x: usize;` declares a variable without a value. It is used, lent or read in
@@ -526,7 +540,7 @@ a reference is not cast: `as` changes a value you own, and a `&mut Even` only po
 Three forms still take a reference, and each leaves what is pointed at the
 type it was: one that may write less (`&mut T as &const T`); a reference put
 in or taken out of a union (`item as (&T | shape(&T))`); and a type said where the
-place is borrowed, `&place as &T`, a wide view of numbers (`doc/LOGIC.md`). A
+place is borrowed, `&place as &T`, the member a fact proves. A
 reference already held in a local, a parameter or a field is never cast. A
 place proven to hold one member of its union borrows as that member wherever
 the type is asked for, with no cast: `&self.payload` returned as a `&T`
@@ -668,17 +682,21 @@ at least 0 and the divisor above 0, so `len / 2 <= len`. An unsigned `&` is
 at most either operand, so `word & mask <= mask`. A `bool` cast to an
 integer is 1 when it holds and 0 when it does not.
 
-A slice of numbers casts to one wider number or vector of exactly its bytes,
-`*(&bytes.data[at..at + 8] as &const u64)`, and a slice of `T | shape(T)` to a
-`&mut (W | shape(W))` that initialises them all when written: see Wide views in
-`doc/LOGIC.md`.
+Bytes become a wider number by a member, never a cast: `u64::read_le(&bytes[a..a + 8])`
+reads, `word.write_le(&mut bytes[a..a + 8])` writes (the conversions table). A
+`&mut array_head(T)` may be lent where a `&mut array_head(T | shape(T))` is asked
+when the callee's `ensures` gives back a `T` in every item, as `write_le`'s does;
+see Wide views in `doc/LOGIC.md`.
 
-Any other cast, such as an integer to a pointer or `&T` to `&mut T`, compiles
-only inside a `by {trustme}` function.
+Any other cast, such as `&T` to `&mut T`, compiles only inside a
+`by {trustme}` function.
 
 `address(p)` reads where the reference `p` points, as a `usize`, anywhere. It
 is a read, not a cast: it costs nothing, changes nothing, and gives no way
-back; a `usize` becomes a reference only inside a `by {trustme}` function.
+back. The way back is `forge(&T, n)`, the reference of type `&T` (or `&mut T`,
+`owned(T)`, …) to the address `n`; only a `by {trustme}` function may call it,
+and `n as &T` is refused everywhere and names it, so every reference made from
+a number greps as `forge`.
 What a proposition knows of it is in `doc/LOGIC.md`, "Equality".
 
 A value behind a `&mut` is moved out only when the next thing done writes the
@@ -725,7 +743,7 @@ die only while another remains. The last one is cast back:
 
 ```evg
 if self.payload.count > 1 {
-    update self.count_is_accurate with {} by {
+    update self.count_is_accurate by {
         self.payload.count -= 1;
         let gone = self.payload;
     }
@@ -893,7 +911,7 @@ let total = values.iter().map(fn(item: &const usize) -> usize { *item }).sum();
   `values.iter()` reads. Write the borrow for the other:
   `(&mut values).iter()`, `for item in &mut values`.
 - A form fits where one that writes less is wanted. The `&mut` form is not
-  `Copy`. Errors print `VecIter<usize> over &mut` and `over &const`.
+  `Copy`. Errors print the form as `VecIter<usize>` built from `&mut` (or `&const`).
 - A `&T` field is given when its struct is built. Assigning it, or the whole
   struct, behind a pointer is refused: it could be given one that writes
   less. A fact does not read through it.
@@ -1063,6 +1081,10 @@ fn close(fd: isize) -> isize
     by {trustme}
     = register_op(system_call(3), operands: [RDI], result: RAX, clobbers: [RCX, R11]);
 ```
+
+Likewise a run of numbers is viewed as one wider value (`&bytes[a..a + 8] as
+&const u64`) only under `machines/` and `core/`, where the `read_le` family is
+made; anywhere else it is refused and names the member.
  `--platform x86_64-pc` is a PC with no operating
 system: the program is a multiboot image (`qemu-system-x86_64 -kernel`, or
 GRUB) whose start enters long mode with the first 4 GiB mapped one to one
@@ -1178,9 +1200,25 @@ first, then the directory's module, then the prelude.
 
 `evergreen DIRECTORY` compiles `DIRECTORY/main.evg`. `evergreen mod init` starts
 a program in the current directory: it writes a `main.evg` whose `main` returns
-`Result<(), String>`, and refuses when one is already there. `evergreen build
-DIRECTORY` is the same as `evergreen DIRECTORY`; any other word that is not a
-file or directory is an unknown command.
+`Result<(), String>` and an empty `evg.mod`, each only when it is missing,
+and refuses when one is already there. `evergreen build DIRECTORY` is the
+same as `evergreen DIRECTORY`; any other word that is not a file or
+directory is an unknown command.
+
+Other people's modules come from git, as in Go. `evergreen get URL[@VERSION]`,
+run beside `evg.mod`, fetches the tree at that tag or commit (the remote's
+`HEAD` commit when none is given) into `$EVG_CACHE/mod/NAME@VERSION` (else
+`$XDG_CACHE_HOME/evg`, else `~/.cache/evg`), where NAME is the url's last part
+without `.git`. It writes the line `NAME URL VERSION` to `evg.mod`, replacing
+any line for NAME, and `NAME VERSION sha256:HEX` to `evg.sum`: HEX hashes the
+lines `HASH  PATH`, one per file outside `.git`, sorted by path, each HASH the
+sha256 of its file. A later fetch or cached copy of a version whose tree hashes
+differently is refused. A program then names the module by NAME: `use
+shapes::Square;`. A name is looked for in `core`, `std`, `machine`, `platform`
+and the program's own directory before `evg.mod`, so `get` refuses a NAME a
+folder or file beside `main.evg` already takes. Like `std`, a fetched module
+is checked only where the program reaches it. Versions are exact, and the
+requirements in a fetched module's own `evg.mod` are not followed yet.
 
 Items are `type Name = ...;`, `const NAME = ...;`, `fn`, `ideal fn` and
 `impl Name { ... }`. In running code `const PIECES: u8 = 200;` is a `u8`, as is
@@ -1189,7 +1227,9 @@ written to get another type, and `let n: u32 = PIECES + 1;` is refused. The
 compiler works out arithmetic on constants, and each step must fit: `PIECES +
 100` is refused, as 300 does not fit `u8`. `const PIECES = 200;` is an `Integer`
 and takes the type wanted where it is used. In a proposition, an array length or
-an `ideal fn` both are exact, so `array(u8, PIECES + 100)` has 300 items.
+an `ideal fn` both are exact, so `array(u8, PIECES + 100)` has 300 items. On
+Integers `/` rounds toward zero, `%` takes the dividend's sign, `>>` rounds
+down, and `& | ^` act on two's complement.
 
 `const GAP: f32 = 28.0;` is an `f32` everywhere, also in a proposition and an
 `ideal fn`. `const THIRD: f32 = 1.0 / 3.0;` may use `+ - * /`, a unary minus and
@@ -1206,8 +1246,8 @@ after the type inside an ideal fn. A field written `ideal count: Integer;`
 is read only by propositions, takes no memory and makes no code (see
 `doc/LOGIC.md`).
 
-`#[no_inline]` before a `fn` or a method keeps it a call. It is the only
-attribute.
+`#[no_inline]` before a `fn` or a method keeps it a call. The only other
+attribute is `#[cfg(...)]` (see "Conditional compilation").
 
 ```evg
 type Counter = struct {
@@ -1270,6 +1310,47 @@ given, then in the same order (overlays included), and writes the library it car
 real files. `verify.sh` builds `compiler/bundler.evg`, which packs the library
 into `build/library.bundle`, and `--bundle FILE` appends it to the compiler
 being built.
+## Conditional compilation
+
+`#[cfg(...)]` before an item keeps the item only when the target being
+compiled meets the condition, as in Rust:
+
+```evg
+#[cfg(platform = "wasm32-web")]
+use platform::fetch::request;
+
+#[cfg(any(platform = "x86_64-linux", platform = "android"))]
+fn home() -> str { ... }
+```
+
+- A condition is `platform = "..."`, `machine = "..."`, or `any(...)`,
+  `all(...)` or `not(...)` of conditions; `not` takes one, `any()` never
+  holds and `all()` always does. Several `#[cfg]`s on one item must all
+  hold, and they come before `#[no_inline]`.
+- The keys are the two halves of the target, `--machine` and `--platform`.
+  A value names a directory under `machines/` or `platforms/` and holds for
+  that target and every narrower one inside it: `machine = "x86_64"` holds
+  for `x86_64/v3` and `x86_64/shared`, `platform = "android"` for
+  `android/aarch64/shared/native_activity`, `platform = "x86_64-pc"` for
+  `x86_64-pc/uefi`. A value naming no directory is refused. Linux is not one
+  platform (`x86_64-linux` and `android` both run it): write `any(...)`.
+- It marks a `fn`, `type`, `const`, `trait`, `prop`, `use`, an `impl` block
+  or a member of an `impl` or `trait`; on a statement, a field or a
+  pattern's variant it is refused.
+- An item whose condition fails is dropped as soon as its file is parsed,
+  before any name is resolved. It must parse, but the names in it need not
+  exist on this target, two variants may share a name, and a caller outside
+  the condition gets the usual ``there is no `x` in scope``.
+- The target is fixed by `--machine` and `--platform` before any file is
+  read, so a condition never waits on an import: a dropped
+  `use platform::x;` is never resolved and never refuses the target. The
+  language server, which guesses a program's target from the `platform::`
+  modules that resolve, skips `#[cfg]` items while it guesses (they do not
+  vote), then checks that one target: dropped items get no diagnostics,
+  hover or definitions. They are not dimmed.
+
+`std/fetch.evg` is wasm32-web's alone, under `#[cfg(platform = "wasm32-web")]`,
+so the library check reads it on every target.
 
 ## Statements
 
@@ -1334,6 +1415,14 @@ what it borrows; a hole cannot move a local out. Its type has no name: a
 function takes one as `M: IntoString` and returns one with `-> infer`.
 `abort` takes a `str`.
 
+## Errors
+
+A program that does not compile shows the first error of each function whose
+proofs fail, one after another, so every function that needs a change shows
+at once. An error outside a function's proofs, such as a type error, stops the
+compile: when one comes after other errors it is followed by `further checks
+were not run after this error`.
+
 ## main
 
 `fn main()` exits with 0. `fn main() -> Result<(), String>` may fail: an
@@ -1396,6 +1485,7 @@ formatting once did.
   Lists of plain numbers fill each line and keep the author's line breaks.
 - At most one blank line is kept where the author left one; none is added.
   Doc comments are kept verbatim, one per line, above their declaration.
+  Each `#[...]` attribute goes on its own line above its item.
 
 ## The library
 
@@ -1409,33 +1499,33 @@ formatting once did.
 | `std::into_string`, `std::string_builder` | `IntoString`: `into_string() -> String`, implemented by `str`, `String` and `StringBuilder<F>`, what a literal with holes is where an `M: IntoString` is asked for (see Statements). `panic`, `Option::expect` and `Result::expect` take one |
 | `std::static_str` | `StaticStr`: bytes never freed, so it borrows nothing and needs no owner. `String::leak()` and `Global::keep(leaked)` make one, as does a literal's (`StaticStr { data: "main".data, len: 4 }`); `Copy`, `as_str`, `==`, `hash`, prints. See `doc/ALLOCATORS.md`, "Leaking" |
 | `std::option` | `Option<T>`, a pattern of `Some(T)` and `None` (`held is Some`, `held as Some`, `match`): `is_some`, `unwrap`, `expect`, `or`, `map(f)`, `and_then(f)`, `or_else(f)`, `or_with(f)` (each `f` a `CallOnce`), `ok_or(error)` (a `Result`), `take`, and `get()` where `self is Some`: a `&T` to the payload, writable when the `Option` is (`get().push(x)`, `*o.get() += 1`) |
-| `std::vec` | `Vec<T>`, which is `Vec<T, Global>`; `Vec<T, A>` for another `Allocator`, made with `new_in(alloc)` or `with_capacity_in(capacity, alloc)`. `filled`, `from_array([a, b])`, `push`, `pop`, `v[i]`, `last`, `insert`, `remove`, `swap`, `sort`, `sort_descending`, `sort_by(less)`, `sort_by_key(key)` (stable radix sort on a `u64` key, for `Copy` items), `binary_search`, `sum`, `iter` (a `VecIter` as writable as the borrow written: `for item in &mut values`), `copy`, `dedup`, `==`, `hash`. `Vec<T>::leak()` gives up the vector for a `Leaked<T>`, the owner of its items with no `drop`, and `Vec<T>::adopt(kept)` takes one back; `part()` does the same and leaves the vector empty. `Leaked<u8>::as_str()` lends the bytes. See `doc/ALLOCATORS.md`, "Leaking" |
+| `std::vec` | `Vec<T>`, which is `Vec<T, Global>`; `Vec<T, A>` for another `Allocator`, made with `new_in(alloc)` or `with_capacity_in(capacity, alloc)`. `new` allocates nothing; `with_capacity`, `filled` and `from_array` have `try_` siblings returning `Result<_, OutOfMemory>`. `filled`, `from_array([a, b])`, `push`, `pop`, `v[i]`, `last`, `insert`, `remove`, `swap`, `sort`, `sort_descending`, `sort_by(less)`, `sort_by_key(key)` (stable radix sort on a `u64` key, for `Copy` items), `binary_search`, `rposition(f)` and `rfind(f)` (the last item `f` accepts, scanning from the end), `sum`, `iter` (a `VecIter` as writable as the borrow written: `for item in &mut values`), `copy`, `dedup`, `==`, `hash`. `Vec<T>::leak()` gives up the vector for a `Leaked<T>`, the owner of its items with no `drop`, and `Vec<T>::adopt(kept)` takes one back; `part()` does the same and leaves the vector empty. `Leaked<u8>::as_str()` lends the bytes. See `doc/ALLOCATORS.md`, "Leaking" |
 | `std::arena`, `std::id` | `Arena<T>` and `Id<T, In: arena>`, an index whose type says which arena it belongs to (`In` is a path to the arena: a local, a parameter, `self.field`), so an id of one arena is not accepted by another. `push(value)` returns the id and `ensures` it is in range; `arena[id]` needs `id.at < arena.items.len` proven, as `v[i]` does, and `try_index(id)` tests it; `pop` is allowed and ends what was known. `id(at)`, `len`, `is_empty`, `iter`. A struct that keeps an arena and an id states `fact kept = self.root.at < self.nodes.items.len;`; an id kept in a `Vec` or in an item is read with `try_index`. See `doc/IDEAL.md` |
 | `std::search` | `partition_point(T, Key, before)`: a binary search of a `Vec(T)` for the first item that is not `before` a key; `partition_point_in(T, A, Key, before)` for a `Vec<T, A>` |
 | `std::utf8` | `prop utf8(bytes, len)`: RFC 3629 said of each position below `len`: a continuation byte has its lead within the three bytes before it with only continuation bytes between (`led`), and a lead byte is one of 194 to 244 with its continuation bytes after it, inside `len`, and the second in the range its lead allows (`two`, `three`, `four`). `valid(text: str) -> bool ensures result => utf8(text.data, text.len)`, proven; a function that needs it says `where utf8(text.data, text.len)`. A cut where a scalar starts, a pushed scalar and two runs joined are proven from the fact with nothing written about UTF-8 (`tests/utf8_push.evg`, `tests/utf8_append.evg`). `Utf8View`: a borrowed run with the fact `utf8(self.data, self.len)`, held until its bytes are written (see `doc/LOGIC.md`). `Utf8View::validate(text: str) -> Result<Utf8View, str>` checks at run time; `starts(at)` says whether a scalar starts there; `before(to)` and `after(from)` need a proven boundary, `try_before` and `try_after` check it; `as_str` |
-| `std::iter` | `fold(items, start, f)` over any `Iterator` with any `Call<(A, I::Item), A>`; `count(items)`. The rest are still built once from types and a named function: `collect(I, U, f)`, `max_of(I, U, f)`, and `collect_with`, `sum_with`, `count_with`, whose function takes a context first. `const ranges = collect(Split, Range, Range::parse);` |
+| `std::iter` | templates built once from types and a named function: `max_of(I, U, f)` (the largest key, where `max_by` gives the item), and `collect_with`, `sum_with`, `count_with`, whose function takes a context first. Folding, counting and collecting are `Iterator`'s own members |
 | `std::call`, `std::call_once`, `std::bound` | `Call<A, R>`; `CallOnce<A, R>`, for what calls its function at most once; and `bind(f, context)`: `f` with its first argument kept |
 | `std::range` | `low..high` in an expression is `Range { low: low, high: high }`, the `Iterator` of the `usize` from `low` up to `high` (none when `low >= high`); `range(low, high)` is the same value. So a count is a chain, `(0..rows).map(width).sum()`, and a range is stored, passed and looped over: `let r = 0..n; for i in r {}`. `..` binds looser than every operator (`0..v.len() + 1`), takes two bounds (`a..b..c` and `a..` are refused) and needs parentheses before a method. `for i in low..high` stays the counted loop, and `x[low..high]` a slice |
-| `std::iterator` | `Iterator`: `type Item;` and `next() -> Option(Item)`, implemented by `Split`, `SplitStr` and `VecIter<T>`. Every iterator has the trait's own methods, which chain: `map(f)`, `filter(f)` and `zip(other)` are lazy (`Mapped`, `Filtered`, `Zipped`, iterators themselves); `find(f)`, `position(f)`, `any(f)`, `all(f)`, `fold(start, f)`, `count()`, `sum()` and `collect()` (a `Vec<Item>`) run it. Each takes any `Call` of the item, so over `values.iter()` a function takes the `&const usize` the iterator gives (over `(&mut values).iter()` a `&mut usize`, which a function of a `&const usize` takes too): `values.iter().filter(fn(item: &const usize) -> bool { *item > 3 }).map(fn(item: &const usize) -> usize { *item * 2 }).sum()`. `filter` and `find` use the item after asking, so theirs is `Copy` (`where Self::Item == T` with `T: Copy`) |
+| `std::iterator` | `Iterator`: `type Item;` and `next() -> Option(Item)`, implemented by `Split`, `SplitStr` and `VecIter<T>`. Every iterator has the trait's own methods, which chain: `map(f)`, `filter(f)`, `zip(other)` and `enumerate()` are lazy (`std::iter::mapped::Mapped`, `filtered::Filtered`, `zipped::Zipped`, `enumerated::Enumerated`, whose item is `(usize, Item)`; iterators themselves); `find(f)`, `position(f)`, `any(f)`, `all(f)`, `fold(start, f)`, `max_by(key)`, `min_by(key)`, `for_each(f)`, `count()`, `sum()` and `collect()` (a `Vec<Item>`) run it. `max_by` and `min_by` give the item, not the key: the last with the largest `u64` key, the first with the smallest, or `None` when there is none; `find` and `position` give the first (`self.chores.iter().filter(ready).max_by(priority)` is an `Option<&Chore>`, writable when `self` is). Each takes any `Call` of the item, so over `values.iter()` a function takes the `&const usize` the iterator gives (over `(&mut values).iter()` a `&mut usize`, which a function of a `&const usize` takes too): `values.iter().filter(fn(item: &const usize) -> bool { *item > 3 }).map(fn(item: &const usize) -> usize { *item * 2 }).sum()`. `filter`, `find`, `max_by` and `min_by` use the item after asking, so theirs is `Copy` (`where Self::Item == T` with `T: Copy`): references from `iter()` and numbers, not `&mut` items, which `for_each` writes; `position`, `any` and `all` take the item itself |
 | `std::pairs` | `Pairs::below(n)`: every `Pair` of indices `first < second < n` |
-| `std::grid`, `std::cell` | `Grid<T>`, or `Grid<T, A>` in another allocator: `filled`, `grid[cell]`. `Cell`: `column`, `row`, `left`, `right`, `above`, `below` |
+| `std::grid`, `std::cell` | `Grid<T>`, or `Grid<T, A>` in another allocator: `filled` (`try_filled`), `grid[cell]`. `Cell`: `column`, `row`, `left`, `right`, `above`, `below` |
 | `std::serde` | The data model `Serialize` writes and `Deserialize` reads (see Derived traits). `data::Data` is a pattern of `Unit`, `Bool`, `Unsigned(u64)`, `Signed(i64)`, `Float(f64)`, `Text(String)`, `Bytes(Vec<u8>)`, `Sequence`, `Map` (of `entry::Entry`), `Struct` (of `field::Field`), `Variant` (a `tagged::Tagged`): `Data::record().field(name, value)`, `Data::variant(name, value)`, `get(name)`, `tag()`, `as_u64`, `as_i64`, `as_f64`, `as_bool`, `as_str`. A value is written out whole as a tree, so it allocates; a streaming writer waits for a trait member that may be generic over one. `data_error::DataError`: `Missing(field)`, `Wrong((field, wanted))`, `Unknown((type, tag))`, `Broken((type, fact))` |
-| `std::map` | `HashMap(K, V)`: `insert`, `get`, `contains`, `map[&key]`; `get_or_insert(key, value)` probes once, returning the value already there or none after inserting. `K` needs `hash` and `eq` |
-| `std::box` | `Box<T>`, which is `Box<T, Global>`: one `T` on the heap. `new(value)`, `new_in(value, alloc)`, `get()` (the `T`, as writable as the `Box`), `unwrap()` (the `T`, and the memory freed), `leak()` (the `owned(T)`) and `adopt(kept)`. Dropping it drops the `T` and frees the memory. See `doc/ALLOCATORS.md`, "Box" |
-| `std::rc` | `Rc(T)`: `new`, `clone` (a count, `copy` its old name), `get`, `same(&other)` (both are copies of one), `address()`. The value is dropped with the last copy |
-| `std::alloc` | `Allocator`: `try_allocate(bytes)`, `try_resize(old, wanted)`, `free(old)`, over a `Block` that holds its size; the first two return a `Result`, and `Vec` ends in `out of memory` on a failure. `Global`, the default, has no bytes; the trait is the only way to get and return memory. See `doc/ALLOCATORS.md` |
+| `std::map` | `HashMap(K, V)`: `new` (`try_new`), `insert`, `get`, `contains`, `map[&key]`; `get_or_insert(key, value)` probes once, returning the value already there or none after inserting. `K` needs `hash` and `eq` |
+| `std::box` | `Box<T>`, which is `Box<T, Global>`: one `T` on the heap. `new(value)`, `new_in(value, alloc)`, `try_new`/`try_new_in` (a `Result<_, OutOfMemory>`), `get()` (the `T`, as writable as the `Box`), `unwrap()` (the `T`, and the memory freed), `leak()` (the `owned(T)`) and `adopt(kept)`. Dropping it drops the `T` and frees the memory. See `doc/ALLOCATORS.md`, "Box" |
+| `std::rc` | `Rc(T)`: `new` (`try_new`), `clone` (a count, `copy` its old name), `get`, `same(&other)` (both are copies of one), `address()`. The value is dropped with the last copy |
+| `std::alloc` | `Allocator`: `try_allocate(bytes)`, `try_resize(old, wanted)`, `free(old)`, over a `Block` that holds its size; the first two return a `Result`. Every allocating constructor is a pair: the plain one ends in `out of memory`, its `try_` sibling (`Box::try_new`, `Vec::try_with_capacity`, `Vec::try_filled`, `HashMap::try_new`, `Image::try_new`, ...) returns a `Result<_, OutOfMemory>` instead, also for a size past a `usize`; growing (`push`, `reserve`, `insert`) still ends in `out of memory`. `Global`, the default, has no bytes; the trait is the only way to get and return memory. See `doc/ALLOCATORS.md` |
 | `std::io` | `print` and `eprint` take any `S: StringLike` (a literal, `str`, `String`, `StaticStr`) and allocate nothing to write it; `panic` |
 | `std::fs`, `std::env` | `read_file(path)`, `write_file(path, bytes)`, `append_file(path, bytes)` (creates the file, writes at its end), `rename(from, to)` (replaces `to`), `remove(path)` (a file, not a directory), `make_directory_path(path)` (`mkdir -p`: true when `path` is a directory afterwards), each a `bool`; `file_size(path)`: an `Option(u64)` from `stat`, following a link (a directory gives `stat`'s size for it, not what it holds); `list_directory(path)`: an `Option(Vec<String>)` of the names in it, without `.` and `..`, in no order; `is_file`, `is_directory`; `argument(i)`. On wasm32-wasi and iOS `rename`, `remove`, `list_directory` and `file_size` fail, and on wasm32-wasi `make_directory_path` |
 | `std::slice` | `Slice<T>`: a borrowed run and its length, `data` and `len` |
 | `std::zlib::zlib` | `compress(bytes) -> String`, `decompress(stream) -> Option(String)`: zlib streams (RFC 1950/1951) |
 | `std::zeroed` | `zeroed(count) -> Vec(u8)`: `count` zero bytes, written 16 at a time |
 | `std::crc32` | `crc32(bytes) -> u32`: the CRC-32 of zlib and PNG |
-| `std::image::image` | `Image`: `width`, `height`, `format` (`Format::GREY`, `GREY_ALPHA`, `RGB`, `RGBA`), 8-bit `bytes` row by row. `new`, `from_bytes`, `row(y)`, `pixel(x, y)`, `set(x, y, pixel)`, `pixels` |
+| `std::image::image` | `Image`: `width`, `height`, `format` (`Format::GREY`, `GREY_ALPHA`, `RGB`, `RGBA`), 8-bit `bytes` row by row. `new` (`None` past a `usize`), `try_new` (a `Result<_, OutOfMemory>`, which the decoders call), `from_bytes`, `row(y)`, `pixel(x, y)`, `set(x, y, pixel)`, `pixels` |
 | `std::png::png` | `encode(&image) -> Option(String)`, `decode(file) -> Decoded`. Reads every PNG: 1 to 16 bits, palettes, transparency, interlacing; 16-bit samples keep their high byte |
 | `std::jpeg::jpeg` | `decode(file) -> Decoded`: baseline, extended and progressive Huffman JPEG, grey, YCbCr (chroma subsampled by whole factors), RGB, and CMYK or YCCK (YCCK untested: no tool here writes one) converted to RGB as djpeg does, restarts, one or many scans, 8 or 12 bits a sample. A 12-bit file is decoded at 12 bits (32-bit inverse DCT, 16-bit planes) and each sample is shifted down to 8 bits at the end, matching djpeg's 12-bit output shifted right by 4; 12-bit CMYK, arithmetic and lossless files are refused. Chroma is upsampled smoothly and the pixels match libjpeg-turbo's `djpeg -dct int` byte for byte; `decode_replicated(file)` repeats chroma samples instead and matches `djpeg -dct int -nosmooth`. A progressive file whose scans leave coefficients unknown has its blocks smoothed from their neighbours' DC values, as djpeg does |
 | `std::jpeg::encoder` | `encode(&image, quality, halved, coding) -> Encoded`: baseline JPEG, 4:2:0 (`halved`) or 4:4:4, `Coding::STANDARD` or `OPTIMISED` Huffman tables, or `PROGRESSIVE` (libjpeg's default scan script, optimised tables); the same bytes as libjpeg-turbo's `cjpeg -quality q -sample 2x2/1x1 [-optimize | -progressive]`. `Encoded` (`std::image::encoded`) is `Result<String, Error>`: an empty image, one over 65535 a side, or a quality outside 1 to 100 is an `Error`. File bytes go in as a `str` and come out as a `String`, as in `std::png` |
 | `std::video` | MPEG-1 video (ISO/IEC 11172-2), no `trustme`. `decoder::Decoder::new(stream)`: `next()` gives each frame in display order as a `Result<Frame, Error>`, I, P and B pictures; a damaged stream is an `Error`, never a panic, and pictures are at most 4095 by 2800. `encoder::Encoder::new(width, height, settings)`, `push(&frame)`, `finish()`: an elementary stream (`.m1v`) of I and P pictures with motion search; `settings::Settings::constant(quantiser)` or `targeting(bit_rate)`. `frame::Frame<D = Eight>`: `luma`, `cb`, `cr` planes, their `chroma` format (`chroma_format_idc`: 0 grey, whose chroma stays mid-grey, 1 4:2:0, 2 4:2:2, 3 4:4:4) (`plane::Plane<D>`: samples of `D::Sample`, `u8` for `eight::Eight` and `u16` for `deep::Deep`, and their `depth` in bits; a `depth::Depth` says how a sample becomes an `i32` and back, so code generic over `D` is compiled once for each) (padded to whole macroblocks), the visible `width` by `height` from `left`, `top` (`luma_row(y)`, `cb_row`, `cr_row`), `to_yuv()` (16-bit little-endian samples for a `Frame<Deep>`, which `narrowed()` rounds to a `Frame`); `colour::to_image(&frame)` and `from_image(&image)` convert to and from an RGB `Image` (BT.601), `to_rgba` for a `std::ui` `Picture`; `decoder.period()` is the time between frames. `system::elementary(bytes)`: the video of an MPEG-1 system stream (`.mpg`: packs and packets, the first video stream kept, audio skipped) or a bare elementary stream as it is, any bytes giving the video or an `Error`; `system::packed(video)` wraps an elementary stream. See `examples/video`, `examples/video_player` |
-| `std::audio` | Audio, no `trustme`. `Frames<T>`: `channels` (`Channels`, 1 to 8, WAVE order), `rate` (`Rate`, 1 Hz to 768 kHz), `count` and interleaved `samples`, `samples.len == count * channels.count` a fact; `interleaved(samples, channels, rate)`, `at`, `sample`, `put`. `Frames<f32>`: `silent`, `mixed(channels)` (normalised downmix, upmix by role), `resampled(rate)` (linear), `to_i16()` (rounded, clipped); `Frames<i16>`: `to_f32`, `little_endian`. `Pcm`: integer `Frames<i32>` and their `bits`. `Audio` is a pattern of `Integer(Pcm)` and `Float(Frames<f32>)`. Decoders return a `Result` whose `Error` names the fault and never panic on hostile bytes: `wav::wav::decode` (8/16/24/32-bit integer and 32-bit float, `WAVE_FORMAT_EXTENSIBLE`; a data length past the end is cut to the whole frames there); `flac::flac::decode_flac` (a `Pcm` at the stream's depth: fixed and LPC prediction, Rice codes, every channel decorrelation, 4 to 32 bits; each frame's CRC-8 and CRC-16 and the stream's MD5 are checked). `mp3::mp3::decode_mp3` (Layer III of MPEG-1, 2 and 2.5: an `Mp3` of `Frames<f32>` and how many `damaged` frames became silence; the bit reservoir, every block type, mid-side and intensity stereo, ID3v2 skipped, and a LAME or Xing tag's delay and padding trimmed as ffmpeg trims them; within 1 of ffmpeg's 16-bit samples). `aac::aac::decode_aac` (AAC-LC in ADTS, mono or stereo: every window sequence and shape, TNS, pulses, mid-side, intensity and noise substitution with ffmpeg's generator; no SBR or PS, so HE-AAC plays its core at half rate; within 1 of ffmpeg); `aac::aac::Aac::new(rate, channels).block(raw, out)` decodes raw blocks as MP4 holds them. `mp4::mp4::decode_mp4` (the first sound track of an MP4 or M4A: AAC-LC through `Aac`, or ALAC; sample tables placed against the file, one edit list's delay and length applied as ffmpeg applies them); `alac::alac::Alac::new(cookie).packet(data, out)` (Apple Lossless from its published format: adaptive Golomb codes, adaptive prediction, stereo unmixing, shifted low bits, uncompressed frames, 1 to 8 channels in WAVE order; bit for bit with ffmpeg). x86_64-linux only: `pulse::playback::Playback::open(name, channels, rate, muted)`, `write(&frames)` (16-bit), `drain()`, `latency()` (microseconds): a playback stream on the default sink, spoken in the PulseAudio native protocol over `$XDG_RUNTIME_DIR/pulse/native` (PipeWire serves it too) with no client library; `tagstruct` holds its total packet and tag readers. `examples/audio` decodes any of them, plays a tone (`tone`) or a file (`play FILE`) and compares against ffmpeg |
+| `std::audio` | Audio, no `trustme`. `Frames<T>`: `channels` (`Channels`, 1 to 8, WAVE order), `rate` (`Rate`, 1 Hz to 768 kHz), `count` and interleaved `samples`, `samples.len == count * channels.count` a fact; `interleaved(samples, channels, rate)`, `at`, `sample`, `put`. `Frames<f32>`: `silent` (`try_silent`), `mixed(channels)` (normalised downmix, upmix by role), `resampled(rate)` (linear), `to_i16()` (rounded, clipped); `Frames<i16>`: `to_f32`, `little_endian`. `Pcm`: integer `Frames<i32>` and their `bits`. `Audio` is a pattern of `Integer(Pcm)` and `Float(Frames<f32>)`. Decoders return a `Result` whose `Error` names the fault and never panic on hostile bytes: `wav::wav::decode` (8/16/24/32-bit integer and 32-bit float, `WAVE_FORMAT_EXTENSIBLE`; a data length past the end is cut to the whole frames there); `flac::flac::decode_flac` (a `Pcm` at the stream's depth: fixed and LPC prediction, Rice codes, every channel decorrelation, 4 to 32 bits; each frame's CRC-8 and CRC-16 and the stream's MD5 are checked). `mp3::mp3::decode_mp3` (Layer III of MPEG-1, 2 and 2.5: an `Mp3` of `Frames<f32>` and how many `damaged` frames became silence; the bit reservoir, every block type, mid-side and intensity stereo, ID3v2 skipped, and a LAME or Xing tag's delay and padding trimmed as ffmpeg trims them; within 1 of ffmpeg's 16-bit samples). `aac::aac::decode_aac` (AAC-LC in ADTS, mono or stereo: every window sequence and shape, TNS, pulses, mid-side, intensity and noise substitution with ffmpeg's generator; no SBR or PS, so HE-AAC plays its core at half rate; within 1 of ffmpeg); `aac::aac::Aac::new(rate, channels).block(raw, out)` decodes raw blocks as MP4 holds them. `mp4::mp4::decode_mp4` (the first sound track of an MP4 or M4A: AAC-LC through `Aac`, or ALAC; sample tables placed against the file, one edit list's delay and length applied as ffmpeg applies them); `alac::alac::Alac::new(cookie).packet(data, out)` (Apple Lossless from its published format: adaptive Golomb codes, adaptive prediction, stereo unmixing, shifted low bits, uncompressed frames, 1 to 8 channels in WAVE order; bit for bit with ffmpeg). x86_64-linux only: `pulse::playback::Playback::open(name, channels, rate, muted)`, `write(&frames)` (16-bit), `drain()`, `latency()` (microseconds): a playback stream on the default sink, spoken in the PulseAudio native protocol over `$XDG_RUNTIME_DIR/pulse/native` (PipeWire serves it too) with no client library; `tagstruct` holds its total packet and tag readers. `examples/audio` decodes any of them, plays a tone (`tone`) or a file (`play FILE`) and compares against ffmpeg |
 | `std::download` | wasm32-web only. `download::Download::start(url)` streams a body in the browser (`fetch`, cross-origin under CORS); `progress()` is a `progress::Progress` (`loaded`, `total` from Content-Length, `end`: `end::End::Complete`, `Refused(status)` or `Unreachable`; `fraction()`); `after(seen)` is an `arrival::Arrival`, a `Future` ready once more bytes arrive or the download ends; `bytes()` the body so far; dropping it cancels |
 | `std::video::mp4` | MP4 (ISO/IEC 14496-12) demuxing, no `trustme`. `movie::Movie::parse(file)`: a `Result<Movie, Error>` whose `video` is the first H.264 track (`width`, `height`, `timescale`, `config`: the `avcC` profile, level, NAL length size and parameter sets) with its `samples` in decode order (`data`, `decode` and `present` times, `key`), from `stts`, `ctts`, `stsc`, `stsz`, `stco` or `co64` and `stss`; `others` counts the tracks skipped, such as audio. 64-bit box sizes are read; a box whose size lies is the end of its list, and a sample outside the file is an `Error`. `nals::Nals::over(sample.data, config.length_size)` gives each NAL unit |
 | `std::video::h264` | H.264 (ISO/IEC 14496-10) decoding from the specification, no `trustme`. `std::video::mp4::decoder::Decoder::new(file)`, then `next()` gives each picture in display order as a `Result<Shown, Error>`: `shown::Shown` is a pattern of `Eight(Frame)` and `Deep(Frame<Deep>)`, since the stream decides its depth (`to_yuv()`, and `to_image()` rounding deep samples to 8 bits). Baseline, Main, High, High 10, High 4:2:2 and High 4:4:4 Predictive pictures, progressive or interlaced as field pictures (each field decoded on its own and woven into its frame, frames and fields mixed freely), of 8 to 14 bits in 4:0:0, 4:2:0, 4:2:2 or 4:4:4, lossless transform bypass included, up to 16384 a side and 139264 macroblocks (level 6.2's largest frame), cropped on any edge: CAVLC and CABAC, I, P and B slices, every partition, spatial and temporal direct prediction, explicit and implicit weights, multiple reference pictures with list reordering and marking, the 8x8 transform, scaling matrices, PCM and the deblocking filter, all matching ffmpeg byte for byte; frames come out in picture order. Parameter sets come from the `avcC` box or the samples. `elementary::Elementary::new(stream)` decodes an Annex B byte stream (start codes) the same way; `Elementary::starts(file)` tells one. Pictures are found by the specification's first-slice rules, so parameter sets may change between them; SEI and delimiters are skipped, redundant slices ignored, gaps in `frame_num` filled and memory operation 5 honoured. Macroblock-adaptive frame/field (MBAFF) streams, separate colour planes, SP and SI slices, slice groups and data partitioning are an `Error` (`UNSUPPORTED`), and so is a damaged stream, never a panic. `Decoder::part(file, first, end)` decodes samples `first` to `end` alone (the parameter sets before `first` are read), and `boundaries(parts)` picks sample indices that start with an IDR picture, so independent groups can be decoded on threads and joined in order, as `examples/h264` does with a thread count. See `examples/h264` |
@@ -1462,7 +1552,7 @@ formatting once did.
 | `std::uuid` | `Uuid`: 16 bytes. `parse` (an `Option`; the 8-4-4-4-12 text only), `"{id}"`, `text` (an `array(u8, 36)`), `version`, `variant`, `v4()`, `v7(unix_milliseconds)`, both an `Option`, and `v4_from(random)`, `v7_from(unix_milliseconds, random)`, `unix_milliseconds`, `==`, `<`, `hash` |
 | `std::regex` | `Regex::compile(pattern)`: RE2 syntax on bytes, matched in time linear in the text (Pike VM, leftmost-first). Gives a `Result<Regex, Error>` (`"{error}"` names the fault and its byte). `is_match`, `find` (a `Span`, `span.of(text)`), `captures` (`get(group)`, an `Option(Span)`), `matches` (`for` every match). Literals, `.`, `[a-z]`, `[^…]`, `[[:alpha:]]`, `\d \w \s` and capitals, `\xHH`, `^ $ \A \z \b \B`, `\|`, `( )`, `(?: )`, `* + ? {n} {n,} {n,m}` and lazy `?`. At most 15 groups and 2048 instructions. No Unicode classes, flags or named groups; `.` and classes match one byte, `\xHH` is a byte |
 | `std::ui` | `app::App<M>` (`update(message, event)`, `view() -> Node<M>`; `M: Clone`, which every `Copy` type is: the runtime clones a message it tells again and moves one it tells last; an expensive clone is the author's choice, use `Rc` for big data), `node::Node<M>`, `style::Style`, `event::Event`; wasm32-web only: `app::run(app)`, `fetch::fetch(path)`, `web::run::run_working(app, font, faces)` for an app that is also a `web::outside::Outside<W>`: each `work()` future runs on the page's `web::browser::Browser` reactor and its result reaches `update`. `std::ui::native`: `Layout`, `DisplayList`, `Batch`, `Glyphs`, `software::render`, the GLES2 shaders, `stage::Stage` (an app and its frame, rebuilt only when changed; `copied()` and `unselect()` for the text a `.selectable(colour)` node's selection holds; `repaint(width, height, scale)`, the device-pixel area a software backend draws again, with `software::wipe`). Android activity only: `gles::renderer::Renderer`, `android::run::run(start)`. iOS only: `ios::run::run(start)`. x86_64-linux under X11: `x11::run::run(title, start)`, a `Result`. Linux under Wayland: `wayland::run::run(app, title, font)` and `system_font()`. See `doc/UI.md` |
-| `std::x11` | the X11 core protocol over the local socket, with no libX11 or libxcb, every answer decoded totally. `connection::Connection::open()` (from `DISPLAY` and `XAUTHORITY`'s `MIT-MAGIC-COOKIE-1`, else no auth): `setup` (`screen`, its chosen 24 or 32 bit TrueColor `visual`), `send(request)`, `ask(request)` (a `Reply`, events read meanwhile kept), `event()` (an `event::Event`, `None` when nothing is waiting), `id()`. `request::Request::new(opcode, data).card8(…).card16(…).card32(…).text(…)`; `window::Window::open(connection, title, width, height)`, `put(…)` (PutImage in pieces under the request limit); `shm::Shm::open(connection, opcode, bytes)` and `put` (MIT-SHM); `clipboard::Clipboard::open(connection, window)`, `own(selection, text, time)`, `answer(request, longest)` (the `SelectionNotify` and property every `SelectionRequest` gets), `forget(selection)`. `std::shared_memory::SharedMemory::make(len)`: a System V segment |
+| `std::x11` | the X11 core protocol over the local socket, with no libX11 or libxcb, every answer decoded totally. `connection::Connection::open()` (from `DISPLAY` and `XAUTHORITY`'s `MIT-MAGIC-COOKIE-1`, else no auth): `setup` (`screen`, its chosen 24 or 32 bit TrueColor `visual`), `send(request)`, `ask(request)` (a `Reply`, events read meanwhile kept), `event()` (an `event::Event`, `None` when nothing is waiting), `id()`. `request::Request::new(opcode, data).card8(…).card16(…).card32(…).text(…)`; `window::Window::open(connection, title, width, height)`, `put(…)` (PutImage in pieces under the request limit); `shm::Shm::open(connection, opcode, bytes)` and `put` (MIT-SHM); `clipboard::Clipboard::open(connection, window)`, `own(selection, text, time)`, `answer(request, longest)` (the `SelectionNotify` and property every `SelectionRequest` gets), `forget(selection)`. `segment::Segment::new(len)`: the System V twin of `std::shared_memory::SharedMemory` (same `Result`, `bytes` and `len`) that MIT-SHM attaches by `id` |
 | `std::html` | wasm32-web only. `app::App<M>` (`update(message, event)`, `view() -> Element<M>`), `app::run(app)`, `element::Element<M>`: tags, attributes, text and handlers diffed onto the page's DOM, looked after by the page's CSS; `event::Event`, `fetch::fetch(path)`. See `doc/HTML.md` |
 | `std::font` | `font::Font::parse(file)`, which owns the `String`: TrueType (`cmap` 4 and 12, `glyf`, `hmtx`, `kern`), checked; `glyph(character)`, `advance`, `kerning`, `outline`. `pen::Pen`: the glyphs of a line, left to right. `rasterizer::Rasterizer::render(font, glyph, size)`: anti-aliased coverage |
 | `std::time` | see Time |
@@ -1643,8 +1733,9 @@ signed ones `abs`. `text[i]` on a `str` panics past the end.
 A library that needs a system call the platform lacks imports it from a
 platform file other platforms do not have: `std::net` uses
 `platform::sockets`, so a wasm32-wasi program that names it does not compile.
+An item that exists only on some targets carries a `#[cfg(...)]` instead.
 
-`grep trustme std` is short: the allocator (`std::alloc`: `Global::try_allocate`, `Global::free`, `resize`;
+`grep trustme std` is short: the allocator (`std::alloc`: `Global::try_allocate`, `Global::free`, `try_resize`;
 `free` and `std::box` are proven casts of owned memory; `mem::block_at`, a 16-byte load, and the 16-byte stores of
 `mem::initialize` and `zeroed` are proven wide views), `mem::fill` (one `rep stos`
 of a value of 1 byte, or of 2, 4 or 8 where `machine::has::WORD_FILL`; its `where` is

@@ -1,0 +1,38 @@
+use roots::Roots;
+
+/// The target a `#[cfg(...)]` asks about: the machine and platform being compiled, and the roots
+/// that hold every machine and platform there is.
+type Cfg = struct {
+	machine: str;
+	platform: str;
+	roots: &const Roots;
+};
+
+impl Cfg {
+	/// The target `roots` compiles for.
+	fn of(roots: &Roots) -> Self {
+		Self {
+			machine: roots.machine.try_after(roots.machines.len + 1).or(""),
+			platform: roots.platform.try_after(roots.platforms.len + 1).or(""),
+			roots: roots,
+		}
+	}
+
+	/// Whether `machine = "value"` (or `platform`, when `platform` is true) holds: the target is
+	/// `value` or a directory inside it. `None` when no such machine or platform exists.
+	method& holds(platform: bool, value: str) -> Option(bool) {
+		let top = if platform { "platforms" } else { "machines" };
+		let target = if platform { self.platform } else { self.machine };
+		if !is_named(value) || !self.roots.has_target(top, value) {
+			return Option(bool)::None();
+		}
+		let inside = target.len > value.len
+			&& target.starts_with(value)
+			&& target[value.len] == '/';
+		Option(bool)::Some(target == value || inside)
+	}
+}
+
+fn is_named(value: str) -> bool {
+	value.len != 0 && value[0] != '/' && value[value.len - 1] != '/' && value.find('.').is_none()
+}

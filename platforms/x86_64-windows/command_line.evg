@@ -1,0 +1,87 @@
+use std::vec::Vec;
+
+const SPACE: u16 = 0x20;
+const TAB: u16 = 0x09;
+const QUOTE: u16 = 0x22;
+const BACKSLASH: u16 = 0x5C;
+
+fn blank(unit: u16) -> bool {
+	unit == SPACE || unit == TAB
+}
+
+fn after_blanks(line: &Vec<u16>, from: usize) -> usize {
+	let at = from;
+	while at < line.len && blank(line[at]) {
+		at += 1;
+	}
+	at
+}
+
+fn push_backslashes(argument: &mut Vec<u16>, count: usize) {
+	for i in 0..count {
+		argument.push(BACKSLASH);
+	}
+}
+
+fn program(line: &Vec<u16>, name: &mut Vec<u16>) -> usize {
+	if line.len == 0 || line[0] != QUOTE {
+		let at: usize = 0;
+		while at < line.len && !blank(line[at]) {
+			name.push(line[at]);
+			at += 1;
+		}
+		return at;
+	}
+	let at: usize = 1;
+	while at < line.len && line[at] != QUOTE {
+		name.push(line[at]);
+		at += 1;
+	}
+	if at < line.len { at + 1 } else { at }
+}
+
+fn next_argument(line: &Vec<u16>, from: usize, argument: &mut Vec<u16>) -> usize {
+	let at = from;
+	let quoted = false;
+	while at < line.len && (quoted || !blank(line[at])) {
+		let slashes: usize = 0;
+		while at < line.len && line[at] == BACKSLASH {
+			slashes += 1;
+			at += 1;
+		}
+		if at < line.len && line[at] == QUOTE {
+			push_backslashes(argument, slashes / 2);
+			if slashes % 2 == 1 {
+				argument.push(QUOTE);
+				at += 1;
+			} else if quoted && at + 1 < line.len && line[at + 1] == QUOTE {
+				argument.push(QUOTE);
+				at += 2;
+			} else {
+				quoted = !quoted;
+				at += 1;
+			}
+		} else {
+			push_backslashes(argument, slashes);
+			if at < line.len && (quoted || !blank(line[at])) {
+				argument.push(line[at]);
+				at += 1;
+			}
+		}
+	}
+	at
+}
+
+/// The arguments of a Windows command line, split as the C runtime splits them: the program name runs to the next blank or, quoted, to the next quote; after it, blanks part arguments outside quotes, `2n` backslashes before a quote give `n` and the quote opens or closes, `2n + 1` give `n` and a literal quote, `""` inside quotes is a literal quote, and other backslashes are themselves.
+fn split(line: &Vec<u16>) -> Vec<Vec<u16>> {
+	let all = Vec<Vec<u16>>::new();
+	let name = Vec<u16>::new();
+	let at = after_blanks(line, program(line, &mut name));
+	all.push(name);
+	while at < line.len {
+		let next = Vec<u16>::new();
+		at = after_blanks(line, next_argument(line, at, &mut next));
+		all.push(next);
+	}
+	all
+}

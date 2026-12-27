@@ -7,12 +7,12 @@ EVG=${EVG:-build/stage2}
 WIDE='/std/jpeg/(colour32|packing|ycc32)\.evg$'
 JNI='/std/jni/(arguments|arrival|attachment|doors|env|field|frame|global|local|method|returned|value|vm)\.evg$'
 ACTIVITY='/platforms/android/[a-z_]+\.evg$'
-LINUX='/std/(net|epoll|http|wayland|audio/pulse|process)/|/std/tls/(connect|handshaking)\.evg$|/std/mapped_memory/|/std/(shared_memory|segment)\.evg$|/std/web/serve\.evg$'
+LINUX='/std/(net|epoll|http|wayland|audio/pulse|process)/|/std/tls/(connect|handshaking)\.evg$|/std/mapped_memory/|/std/shared_memory\.evg$|/std/web/serve\.evg$'
 STATIC='/std/(sync|region|kernel)/|/std/thread/'
-WEB='/std/(ui|html|download|event_field)/|/std/fetch\.evg$'
+WEB='/std/(ui|html|download|event_field)/'
 OBJC='/std/objc/'
-X11='/std/(ui/)?x11/|/std/segment\.evg$'
-METAL='/std/(env|fs)/|/std/(tls|x509)/|/std/time/(timestamp|offset_date_time)\.evg$'
+X11='/std/(ui/)?x11/'
+METAL='/std/(env|fs)/|/std/tls/(connect|handshaking)\.evg$|/std/x509/system_roots\.evg$'
 narrowest() {
 	local path=$1
 	while [ -d "$PWD/platforms/$path" ]; do
@@ -47,6 +47,7 @@ library x86_64 x86_64-pc/uefi "$X11|$WEB|$JNI|$LINUX|$WIDE|$METAL|$OBJC"
 library wasm32 wasm32-wasi "$X11|$WEB|$JNI|$LINUX|$WIDE|$STATIC|$OBJC"
 library wasm32 wasm32-web "$X11|/std/(env|fs)/|/std/x509/system_roots\.evg$|/std/ui/(android|ios|wayland)/|$JNI|$LINUX|$WIDE|$STATIC|$OBJC"
 library aarch64/shared ios/aarch64 "$X11|$WEB|$JNI|$LINUX|$WIDE|$STATIC"
+library x86_64 x86_64-windows "$X11|$WEB|$JNI|$LINUX|$WIDE|$STATIC|$OBJC"
 cached library/option_reference -- "$EVG" --library --root "$PWD" --machine x86_64 --platform x86_64-linux tests/library/option_reference.evg
 untyped() {
 	root=build/untyped

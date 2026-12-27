@@ -1,7 +1,10 @@
 use std::alloc::Allocator;
 use std::alloc::Global;
+use std::alloc::out_of_memory;
 use std::clone::Clone;
 use std::mem::initialize;
+use std::out_of_memory::OutOfMemory;
+use std::result::Result;
 use std::static_str::StaticStr;
 
 /// Owned, growable bytes in the allocator `A`, `Global` unless named.
@@ -15,11 +18,33 @@ impl String {
 		Self { bytes: Vec<u8>::new() }
 	}
 
-	/// A string holding a copy of the `len` bytes at `data`.
+	/// A string holding a copy of the `len` bytes at `data`; out of memory is a panic.
 	fn from_string(data: &array_head(u8, n: ideal len), len: usize) -> Self {
-		let text = Self::new();
-		text.push_str(str { data: data, len: len });
-		text
+		let made = Self::try_from_string(data, len);
+		if made is Err {
+			out_of_memory();
+		}
+		made.unwrap()
+	}
+
+	/// A string holding a copy of the `len` bytes at `data`, or `OutOfMemory`.
+	fn try_from_string(
+		data: &array_head(u8, n: ideal len),
+		len: usize,
+	) -> Result<Self, OutOfMemory> {
+		let room = Vec<u8>::try_with_capacity(len);
+		if room is Err {
+			return Result<Self, OutOfMemory>::Err(room.error());
+		}
+		let bytes = room.unwrap();
+		if len == 0 {
+			return Result<Self, OutOfMemory>::Ok(Self { bytes: bytes });
+		}
+		update bytes.initialized_up_to_length with {} by {
+			initialize(&mut bytes.data[0..len], data, len);
+			bytes.len = len;
+		}
+		Result<Self, OutOfMemory>::Ok(Self { bytes: bytes })
 	}
 
 	/// Gives up the string's bytes for a `StaticStr`, never freed.
@@ -77,7 +102,7 @@ impl<A> String<A> {
 			return;
 		}
 		self.bytes.reserve(text.len);
-		update self.bytes.initialized_up_to_length with {} by {
+		update self.bytes.initialized_up_to_length by {
 			initialize(
 				&mut self.bytes.data[self.bytes.len..self.bytes.len + text.len],
 				text.data,

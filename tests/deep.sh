@@ -31,16 +31,16 @@ squares() {
 }
 
 refused() {
-	local name=$1 count=$2 column=$3 source=build/tests/deep_$1.evg
+	local name=$1 count=$2 column=$3 cause=$4 source=build/tests/deep_$1.evg
 	"$name" "$count" > "$source"
-	local expected="$source:$((count + 5)):5: cannot prove the \`ensures\` at $source:$((count + 3)):$column"
+	local expected="$source:$((count + 5)):5: cannot prove the \`ensures\` at $source:$((count + 3)):$column; $cause"
 	if [ "$("$compiler" "$source" -o "build/tests/deep_$name" 2>&1)" != "$expected" ]; then
 		echo "FAIL deep/$name: not refused with: $expected"
 		failed=1
 	fi
 }
 
-refused implications 20000 27
-refused squares 10000 20
+refused implications 20000 27 'nothing known rules out `z` == 0 and `x` == 0 and `y` == 0'
+refused squares 10000 20 'it is false here'
 [ "$failed" = 0 ] && echo "deep facts are refused"
 exit "$failed"

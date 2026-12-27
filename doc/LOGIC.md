@@ -35,7 +35,7 @@ ideal fn Rc(T: type) -> type {
         }
 
         method& copy() -> Self {
-            update self.count_is_accurate with {} by {
+            update self.count_is_accurate by {
                 if self.payload.count == usize::MAX {
                     panic("an Rc cannot be shared more than {usize::MAX} times");
                 }
@@ -50,7 +50,7 @@ ideal fn Rc(T: type) -> type {
 
         method drop() {
             if self.payload.count > 1 {
-                update self.count_is_accurate with {} by {
+                update self.count_is_accurate by {
                     self.payload.count -= 1;
                     let gone = self.payload;
                 }
@@ -113,7 +113,7 @@ You rarely ask for a proof yourself. Obligations show up on their own:
 | `*slot = x` where `*slot` is a union | the place holds no member that needs a drop (not asked of the function's own locals) |
 | `run[low..high] = shape(T)::uninit()` | the bounds, and no item of the run holds a member that needs a drop |
 | a `while` loop | the facts stated before it still hold after the body |
-| `update f with {...} by {...}` | `f` holds again after the `by` block |
+| `update f by {...}`, `update f with {...} by {...}` | `f` holds again after the `by` block |
 
 A quotient by a constant is known exactly when its argument is, or is known
 equal to, a sum whose terms are multiples of the divisor but at most one: with
@@ -136,6 +136,13 @@ the hypotheses, and looks for a contradiction. If every way the world could be
 leads to a contradiction, the goal cannot be false, so it is true. If the
 solver finds a world with no contradiction, that world is a counterexample and
 you get an error.
+
+The error says why, in one clause after what failed: the write, call, loop or
+`if` after which what the goal reads stopped being known (`` `pair.high` was
+written by the call to `raise` at f.evg:13:7 ``, with a `note:` line at the
+write itself when it sits in another function), that the goal is false here
+with the values that make it so, or values the counterexample may take
+(`` nothing known rules out `people` == 0 ``).
 
 ```evg
 fn f(x: usize) where x < 10 {
@@ -386,7 +393,14 @@ fn set<T>(v: &mut Vec<T>, value: T)
 
 - `push` and `reserve` keep every item; `pop`, `swap`, `insert`, `truncate`
   and the others that write an item below the length end what is known of
-  all of them. A pushed item is known equal to the value pushed.
+  all of them. A pushed item is known equal to the value pushed, and a
+  `forall` about the items before the push is still known about them, so a
+  `forall` over all the items holds again once the pushed one meets it
+  (`tests/push_foralls.evg`). Over a length known to be a constant, such as a
+  push onto an empty `Vec`, the one new item is not yet split off: state the
+  fact for it with `where` on a symbolic length instead.
+- An `update` starts from the struct's facts: inside it the facts as they
+  stood when it began are known, though no longer about what it writes.
 - A struct item is followed field by field: a write to one field leaves its
   siblings and the other items as they were, and an item of an array of
   structs holds its type's facts (`self.tag == 0 => typeof(self.payload) ==
@@ -422,6 +436,10 @@ if v[0] == 7 {
     fact still = v[0] == 7;
 }
 ```
+
+An address is not a value: one taken before the call is not known equal to
+the same item's address after it (`tests/reject/address_moved_valued.evg`),
+while the item still equals what it held (`tests/address_moved_values.evg`).
 
 One clause says so, `modifies run[old(n)..]`:
 
@@ -650,21 +668,27 @@ path that was taken, exactly as after an `if` and its `else`: with
 which the prover's depth may not reach.
 
 **`update`.** An invariant has to break for a moment: in `Rc::clone` the
-count is bumped before the new share exists. `update` marks that window.
+count is bumped before the new share exists. `update` marks that window
+(`std/rc.evg`):
 
 ```evg
-update self.count_is_accurate with {
-    self.payload.count == old(self.payload.count) + 1;
-    share_count(self.payload) == old(share_count(self.payload)) + 1;
-} by {
-    ...
+method& clone() -> Self {
+    update self.count_is_accurate by {
+        if self.payload.count == usize::MAX {
+            panic("an Rc cannot be shared more than {usize::MAX} times");
+        }
+        self.payload.count += 1;
+        Self { payload: self.payload }
+    }
 }
 ```
 
 Read it as: "`count_is_accurate` held before. Inside `by` it is off. After
-`by`, the `with` lines are true, and from the old fact plus those lines the
-fact holds again." The compiler proves the `with` lines from the code, then
-proves the fact from them. This is one induction step written out by hand.
+`by` it holds again": the count rose by one, and so did the shares, by the
+handle the block returns. When the fact needs a step the prover cannot find
+alone, `with { ...; }` before `by` lists lines the compiler proves from the
+code first, then proves the fact from the old fact plus those lines, as
+`take` below does. This is one induction step written out by hand.
 
 Inside `by` nobody may assume the fact. The struct cannot be copied, and a
 call cannot take an argument through which the callee could reach it, under
@@ -884,7 +908,8 @@ trusted functions reach it.
 Every guarantee Evergreen makes is "true, if every `trustme` is true". A
 wrong `trustme` is the only way to get a segfault besides stack overflow. So:
 keep them few, keep them at the bottom of the stack, and `grep trustme` is
-the audit.
+the audit. Inside them, a reference made from a number is always spelled
+`forge(&T, n)`, so `grep forge` lists every such address.
 
 ## Facts about what a struct borrows
 
@@ -1216,20 +1241,25 @@ bytes and lasts until they are written: any write to the place, through
 another reference or by the owner, ends the borrow, and a later use is refused
 (`fact_borrow_stale_view`, `fact_borrow_after_emptied`); a write that leaves
 the value alone, such as only clearing the flag, leaves the borrow valid
-(`tests/fact_borrow.evg`). A reference forged from an address is a cast
-nothing checks and compiles only in `by {trustme}` (`fact_borrow_forged`).
+(`tests/fact_borrow.evg`). A reference made from an address is `forge`,
+which nothing checks and only `by {trustme}` may call (`fact_borrow_forged`).
 With nothing asking for the member, the borrow keeps the union type and
 `&place as &T` names it.
 
 ## Wide views
 
-A run of numbers can be read or written as one wider value, with `as` and no
-`trustme`:
+Code reads and writes bytes as a wider number with members of the number,
+`u64::read_le(&bytes[a..a + 8])` and `word.write_le(&mut bytes[a..a + 8])`
+(`read_be`, `write_be`; vectors' `read_lanes(I)` and `write_lanes(I)`). Each is
+one wide view, proven and with no `trustme`, written once in `core/byte_order.evg`.
+The view itself is written only under `machines/` and `core/`; elsewhere it is
+refused with `` `&array_head(u8)` does not become a `&u64`: read the bytes, as
+in `u64::read_le(&bytes[a..a + 8])` ``. The rest of this section is the view
+those members are made of:
 
 ```evg
-*(&bytes.data[at..at + 8] as &const u64)
-*(&mut block[at..at + 8] as &mut u16x8) = row;
-*(&mut items.data[items.len..items.len + 8] as &mut (u64 | shape(u64))) = word;
+*(&bytes[0..size_of(T)] as &const T)
+*(&mut to[0..size_of(T)] as &mut (T | shape(T))) = self;
 ```
 
 The cast is written on the borrow of the run, `&run[low..high] as &W`; a
@@ -1256,8 +1286,27 @@ one array and all initialised when read, and a wide write is a write to the
 items. The solver keeps no value across it: a write through the view forgets
 what was known of every item of the array, a write to an item forgets the
 view, and nothing is known of a value read through a view except its range,
-so no proof depends on byte order. Code whose meaning does depend on it says
-so in a `where`: `machine::has::LITTLE_ENDIAN`, as `std::zlib`'s `word` does.
+so no proof depends on byte order. The members name the order they mean:
+`read_le` is the view on a little-endian machine and turns the bytes on a
+big-endian one, and `read_be` the reverse. Every machine here (x86_64, aarch64,
+wasm32) is little-endian.
+
+### Lending items as room
+
+`write_le` takes `&mut array_head(u8 | shape(u8), n: ideal 8)` so that it fills
+spare room, yet it is called on plain bytes too. A `&mut array_head(T)` is
+lent where a `&mut array_head(T | shape(T))` is asked, and right after the
+call the caller proves that every one of the lent items holds a `T` again,
+from the callee's `ensures` alone (`cannot prove this call gives back a whole
+item in every place it was lent as room`). An `ensures` that gives back only
+some of the items does not qualify. Nothing known of the items' values
+survives the call; what is known of their types resumes, as before the call,
+only once that proof is made.
+
+Why it is sound: during the call the items may be empty, but only the callee
+holds them, through a `&mut`. A call that fails does not return: a panic ends
+the process and runs no drop, so no caller ever sees an emptied item. When it
+returns, every item is a `T` again, which is what the caller's type said.
 
 ### Owned memory
 

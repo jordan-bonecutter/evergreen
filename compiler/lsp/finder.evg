@@ -1,15 +1,16 @@
+use cfg::Cfg;
 use declared::Declared;
 use doc_comment::DocComment;
 use evaluator::Evaluator;
-use marks::Marks;
 use lexer::Lexer;
 use lsp::analysis::Analysis;
 use lsp::binder::Binder;
 use lsp::documents::Documents;
 use lsp::frame::Frame;
-use lsp::json::json_array;
-use lsp::json::quoted;
 use lsp::location::Location;
+use lsp::message::json_array;
+use lsp::message::quoted;
+use lsp::receiver::Receiver;
 use lsp::root::Root;
 use lsp::scan::is_word_byte;
 use lsp::scan::scan;
@@ -18,6 +19,7 @@ use lsp::scan::word_position;
 use lsp::spot::Spot;
 use lsp::target::Target;
 use lsp::typed::Typed;
+use marks::Marks;
 use node::*;
 use operator::RANGE;
 use parser::Parser;
@@ -84,6 +86,7 @@ impl Finder {
 			holed: false,
 			origins: Vec(usize)::new(),
 			marks: Marks::off(),
+			cfg: Option(Cfg)::Some(Cfg::of(&evaluator.roots)),
 		};
 		let items = parser.file();
 		let table = evaluator.scopes.table(&evaluator.tree, items, false);
@@ -181,7 +184,7 @@ impl Finder {
 		if called.is_some() {
 			return "[{self.location(called.unwrap()).json()}]";
 		}
-		let targets = self.definitions(at);
+		let targets = self.definitions(at, analysis);
 		let locations = Vec(String)::new();
 		for i in 0..targets.len {
 			locations.push(self.location(targets[i]).json());
@@ -194,7 +197,7 @@ impl Finder {
 		let targets = if called.is_some() {
 			Vec(Target)::filled(called.unwrap(), 1)
 		} else {
-			self.definitions(at)
+			self.definitions(at, analysis)
 		};
 		let types = self.types(at, analysis);
 		let shown = String::new();
@@ -244,7 +247,7 @@ impl Finder {
 		if called.is_some() {
 			return called;
 		}
-		let targets = self.definitions(at);
+		let targets = self.definitions(at, analysis);
 		if targets.len == 0 { Option(Target)::None() } else { Option(Target)::Some(targets[0]) }
 	}
 
@@ -266,7 +269,7 @@ impl Finder {
 				return found;
 			}
 		}
-		let targets = self.definitions(name_end);
+		let targets = self.definitions(name_end, analysis);
 		if targets.len == 0 { Option(Target)::None() } else { Option(Target)::Some(targets[0]) }
 	}
 
@@ -321,10 +324,25 @@ impl Finder {
 		probes
 	}
 
+	/// Where `probe`, next to the word around it, was in the checked text, when that word and the probe read the same there.
+	method& probed(probe: usize, analysis: &Analysis) -> Option(usize) {
+		let word = self.word_span(probe + self.source.start);
+		if word.count == 0 && probe > 0 {
+			word = self.word_span(probe - 1 + self.source.start);
+		}
+		let from = usize::min(word.start, probe);
+		let to = usize::max(word.start + word.count, probe + 1);
+		let found = analysis.unchanged(self.source.path, self.live, from, to);
+		if found.is_none() {
+			return found;
+		}
+		Option(usize)::Some(found.unwrap() + probe - from)
+	}
+
 	method& types(at: usize, analysis: &Analysis) -> Vec(str) {
 		let probes = self.probes(at);
 		for i in 0..probes.len {
-			let mapped = analysis.mapped(self.source.path, self.live, probes[i]);
+			let mapped = self.probed(probes[i], analysis);
 			let found: Vec(str) = if mapped.is_some() {
 				analysis.types_at(self.source.path, mapped.unwrap())
 			} else {
@@ -342,7 +360,7 @@ impl Finder {
 		for i in 0..probes.len {
 			let opens = probes[i] < self.live.len && self.live[probes[i]] == '(';
 			let mapped = if opens {
-				analysis.mapped(self.source.path, self.live, probes[i])
+				self.probed(probes[i], analysis)
 			} else {
 				Option(usize)::None()
 			};
@@ -381,12 +399,18 @@ impl Finder {
 		let start = self.module_target(scope).at;
 		for node in 0..self.evaluator.tree.nodes.len {
 			let found = self.evaluator.tree.nodes[node];
-			if found.kind == FUNCTION
-				&& self.evaluator.tree.declarations
+			let declared = if found.kind == FUNCTION {
+				self.evaluator.tree.declarations
 					.try_index(Function::of(&found).declaration)
 					.unwrap().at
-					== start + at.unwrap()
+			} else if found.kind == CONST
+				|| found.kind == BINDING && Binding::of(&found).name != "self"
 			{
+				found.at
+			} else {
+				0
+			};
+			if declared == start + at.unwrap() {
 				return Option(Target)::Some(self.target(node));
 			}
 		}
@@ -477,9 +501,16 @@ impl Finder {
 	method& body_of(node: usize) -> usize {
 		let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
 		if found.kind == FUNCTION {
-			return self.evaluator.tree.declarations
+			let declared = *self.evaluator.tree.declarations
 				.try_index(Function::of(&found).declaration)
-				.unwrap().body;
+				.unwrap();
+			let body = *self.evaluator.tree.nodes.try_index(declared.body).unwrap();
+			let wrapped = declared.generic
+				&& body.kind == BLOCK
+				&& Block::of(&body).tail != NONE
+				&& self.evaluator.tree.nodes.try_index(Block::of(&body).tail).unwrap().kind
+					== FUNCTION;
+			return if wrapped { self.body_of(Block::of(&body).tail) } else { declared.body };
 		}
 		if found.kind == FOR {
 			return For::of(&found).body;
@@ -493,7 +524,7 @@ impl Finder {
 		NONE
 	}
 
-	mut method& definitions(at: usize) -> Vec(Target) {
+	mut method& definitions(at: usize, analysis: &Analysis) -> Vec(Target) {
 		let tokens = self.line_tokens(at, true);
 		let found = Vec(Target)::new();
 		let word = word_index(&tokens, at);
@@ -503,9 +534,7 @@ impl Finder {
 		let index = word.unwrap();
 		let name = tokens.try_index(index).unwrap().text;
 		if is_punct(&tokens, index - 1, ".") {
-			let receiver = self.receiver(&tokens, index - 1, at);
-			let member = self.member_target(receiver, name);
-			let chosen = if member.is_some() { member } else { self.unique_member(name) };
+			let chosen = self.member_at(&tokens, index, at, analysis);
 			if chosen.is_some() {
 				found.push(chosen.unwrap());
 			}
@@ -520,6 +549,26 @@ impl Finder {
 			found.push(target.unwrap());
 		}
 		found
+	}
+
+	/// The member named at token `index`, after a `.`: through the type the check gave the receiver, else through the receiver's declared type; never a guess by name.
+	mut method& member_at(
+		tokens: &Vec(Token),
+		index: usize,
+		at: usize,
+		analysis: &Analysis,
+	) -> Option(Target) {
+		let name = tokens.try_index(index).unwrap().text;
+		let receiver = Receiver { finder: self, analysis: analysis };
+		let key = receiver.type_of(tokens, index - 2, at);
+		if key.is_none() {
+			return self.member_target(self.receiver(tokens, index - 1, at), name);
+		}
+		let spot = receiver.member_spot(key, name);
+		if spot.is_none() {
+			return Option(Target)::None();
+		}
+		self.declared_at(spot.unwrap(), analysis)
 	}
 
 	mut method& path(tokens: &Vec(Token), last: usize, at: usize) -> Option(Target) {
@@ -618,6 +667,19 @@ impl Finder {
 		}
 		let names = Vec(str)::new();
 		names.push(name);
+		let found = self.follow(&names);
+		if found.is_some() || self.evaluator.builtins.get(&name).is_none() {
+			return found;
+		}
+		self.builtin(name)
+	}
+
+	/// The declaration in `core/builtin/builtin.evg` of a name the compiler provides itself.
+	mut method& builtin(name: str) -> Option(Target) {
+		let names = Vec(str)::new();
+		names.push("core");
+		names.push("builtin");
+		names.push(name);
 		self.follow(&names)
 	}
 
@@ -633,6 +695,19 @@ impl Finder {
 			}
 		}
 		found
+	}
+
+	/// The text over which the binder `node` is seen.
+	method& seen_from(node: usize) -> Span {
+		for i in 0..self.binders.len {
+			if self.binders[i].node == node {
+				return Span {
+					start: self.binders[i].from,
+					count: self.binders[i].to - self.binders[i].from,
+				};
+			}
+		}
+		Span { start: 0, count: 0 }
 	}
 
 	method& visible(at: usize) -> Vec(usize) {
@@ -1058,49 +1133,6 @@ impl Finder {
 			}
 		}
 		found
-	}
-
-	mut method& unique_member(name: str) -> Option(Target) {
-		let found = self.members_named(name);
-		if found.len != 1 {
-			return Option(Target)::None();
-		}
-		Option(Target)::Some(found[0])
-	}
-
-	mut method& members_named(name: str) -> Vec(Target) {
-		let found = Vec(Target)::new();
-		self.load_all();
-		for node in 0..self.evaluator.tree.nodes.len {
-			let kind = self.evaluator.tree.nodes[node].kind;
-			let member: Option(Target) = if kind == STRUCT || kind == MAKE_TYPE {
-				self.member_in(node, name)
-			} else {
-				Option(Target)::None()
-			};
-			if member.is_some() {
-				found.push(member.unwrap());
-			}
-		}
-		found
-	}
-
-	mut method& load_all() {
-		self.evaluator.prelude_scope(0);
-		let file: usize = 0;
-		while file < self.evaluator.sources.files.len {
-			let scope = self.scope_at(self.evaluator.sources.files[file].start);
-			let list = self.evaluator.scopes.tables
-				.try_index(self.evaluator.scopes.all.try_index(scope).unwrap().table)
-				.unwrap().list;
-			for i in 0..self.evaluator.tree.count(list) {
-				let item = self.evaluator.tree.item(list, i);
-				if self.evaluator.tree.nodes.try_index(item).unwrap().kind == USE {
-					self.item(item);
-				}
-			}
-			file += 1;
-		}
 	}
 
 	mut method& lookup(scope: usize, name: str) -> Option(Target) {

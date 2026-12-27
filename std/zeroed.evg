@@ -1,20 +1,42 @@
+use std::alloc::out_of_memory;
+use std::out_of_memory::OutOfMemory;
+use std::result::Result;
+
 fn zeroed(count: usize) -> Vec(u8) ensures result.len == count {
-	let bytes = Vec(u8)::with_capacity(count);
+	let made = try_zeroed(count);
+	if made is Err {
+		out_of_memory();
+	}
+	made.unwrap()
+}
+
+fn try_zeroed(count: usize) -> Result<Vec(u8), OutOfMemory>
+	ensures result is Ok => (result as Ok).len == count
+{
+	let asked = Vec(u8)::try_with_capacity(count);
+	if asked is Err {
+		return Result<Vec(u8), OutOfMemory>::Err(asked.error());
+	}
+	let bytes = asked.unwrap();
 	let zero = u8x16::splat(0);
-	fact room = bytes.len <= count;
+	fact room = bytes.len <= count && count <= bytes.capacity;
 	while count - bytes.len >= 16 {
 		update bytes.initialized_up_to_length with {
 			bytes.len == old(bytes.len) + 16;
 		} by {
-			*(&mut bytes.data[bytes.len..bytes.len + 16] as &mut (u8x16 | shape(u8x16))) = zero;
+			zero.write_le(&mut bytes.data[bytes.len..bytes.len + 16]);
 			bytes.len += 16;
 		}
 	}
-	fact below = bytes.len <= count;
+	let byte: u8 = 0;
+	fact below = bytes.len <= count && count <= bytes.capacity;
 	while bytes.len < count {
-		bytes.push(0);
+		update bytes.initialized_up_to_length with {} by {
+			bytes.data[bytes.len] = byte;
+			bytes.len += 1;
+		}
 	}
-	bytes
+	Result<Vec(u8), OutOfMemory>::Ok(bytes)
 }
 
 fn zeroed_words(count: usize) -> Vec(i16) ensures result.len == count {
@@ -25,7 +47,7 @@ fn zeroed_words(count: usize) -> Vec(i16) ensures result.len == count {
 		update words.initialized_up_to_length with {
 			words.len == old(words.len) + 8;
 		} by {
-			*(&mut words.data[words.len..words.len + 8] as &mut (u16x8 | shape(u16x8))) = zero;
+			u16x8::write_lanes(i16)(zero, &mut words.data[words.len..words.len + 8]);
 			words.len += 8;
 		}
 	}

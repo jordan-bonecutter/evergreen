@@ -76,9 +76,77 @@ fn spelled(
 	{
 		into.push_str(word);
 	} else {
-		link_or_plain(library, into, word, library.resolve(place, word));
+		let found = library.resolve(place, word);
+		if found is Some && in_type_place(signature, at) && !names_a_type(library, found.unwrap()) {
+			into.push_str(word);
+		} else {
+			link_or_plain(library, into, word, found);
+		}
 	}
 	end
+}
+
+fn names_a_type(library: &Library, at: usize) -> bool {
+	let kind = library.names.target(at).kind;
+	kind is Type || kind is Trait
+}
+
+fn in_type_place(text: str, at: usize) -> bool where at <= text.len {
+	let back = at;
+	fact inside = back <= text.len;
+	while back > 0 {
+		let byte = text.data[back - 1];
+		if byte == ' ' || byte == '&' {
+			back -= 1;
+		} else if is_word(byte) {
+			let start = word_start(text, back);
+			let word = text.slice(start, back);
+			if word == "impl" || word == "for" || word == "as" {
+				return true;
+			}
+			if word != "mut" && word != "const" && word != "volatile" {
+				return false;
+			}
+			back = start;
+		} else if byte == ':' {
+			return (back < 2 || text.data[back - 2] != ':') && !in_body(text, back);
+		} else if byte == '>' {
+			return back >= 2 && text.data[back - 2] == '-';
+		} else if byte == '<' {
+			return back >= 2 && is_word(text.data[back - 2]);
+		} else {
+			return false;
+		}
+	}
+	false
+}
+
+fn in_body(text: str, at: usize) -> bool where at <= text.len {
+	if text.starts_with("type ") {
+		return false;
+	}
+	for end in 2..at {
+		let byte = text.data[end - 2];
+		if text.data[end] == ' '
+			&& text.data[end - 1] == '='
+			&& (byte == ' ' || byte == '\t' || byte == '\n')
+		{
+			return true;
+		}
+	}
+	false
+}
+
+fn word_start(text: str, end: usize) -> usize
+	where end <= text.len
+	ensures result <= end
+{
+	let start = end;
+	fact inside = start <= end && end <= text.len;
+	while start > 0 && is_word(text.data[start - 1]) {
+		start -= 1;
+	}
+	start
 }
 
 fn link_or_plain(library: &Library, into: &mut String, text: str, found: Option<usize>) {

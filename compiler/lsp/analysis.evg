@@ -2,6 +2,7 @@ use lsp::documents::Documents;
 use lsp::location::Location;
 use lsp::mapping::Mapping;
 use lsp::record::Record;
+use lsp::scan::is_word_byte;
 use lsp::spot::Spot;
 
 type Analysis = struct {
@@ -135,6 +136,49 @@ impl Analysis {
 		self.payloads(path, at, 'T')
 	}
 
+	method& binding_at(path: str, at: usize) -> Option(str) {
+		let found = self.payloads(path, at, 'L');
+		if found.len == 0 { Option(str)::None() } else { Option(str)::Some(found[0]) }
+	}
+
+	/// The members the check listed for the type it shows as `key`, each `kind\tname\tresult\tsignature\tdoc`: fields, then methods, then trait methods.
+	method& members_of(key: str) -> Vec(str) {
+		let found = Vec(str)::new();
+		let file = self.file(key);
+		if file.is_none() {
+			return found;
+		}
+		let i = self.first(key, 0);
+		while i < self.records.len && self.records[i].file == file.unwrap() {
+			if self.records[i].kind == 'M' {
+				found.push(self.payload(self.records[i]));
+			}
+			i += 1;
+		}
+		found
+	}
+
+	/// Where `live[from..to]` sat in the checked text, when it read the same there and was not part of a longer word.
+	method& unchanged(path: str, live: str, from: usize, to: usize) -> Option(usize) {
+		let start = self.mapped(path, live, from);
+		let end = self.mapped(path, live, to);
+		if start.is_none() || end.is_none() || end.unwrap() < start.unwrap() {
+			return Option(usize)::None();
+		}
+		let seen = self.snapshot.text(path).or(live);
+		let old = seen.try_slice(start.unwrap(), end.unwrap());
+		if old.is_none()
+			|| old.unwrap() != live.try_slice(from, to).or("")
+			|| to > from && is_word_byte(live, to - 1) && is_word_byte(seen, end.unwrap())
+			|| start.unwrap() > 0
+				&& is_word_byte(live, from)
+				&& is_word_byte(seen, start.unwrap() - 1)
+		{
+			return Option(usize)::None();
+		}
+		start
+	}
+
 	method& writes_at(path: str, at: usize) -> Option(str) {
 		let found = self.payloads(path, at, 'W');
 		if found.len == 0 { Option(str)::None() } else { Option(str)::Some(found[0]) }
@@ -190,6 +234,9 @@ fn parsed(paths: &mut Vec(String), all: str, start: usize, end: usize) -> Option
 }
 
 fn interned(paths: &mut Vec(String), path: str) -> usize {
+	if paths.len != 0 && paths.try_index(paths.len - 1).unwrap().as_str() == path {
+		return paths.len - 1;
+	}
 	for i in 0..paths.len {
 		if paths.try_index(i).unwrap().as_str() == path {
 			return i;
