@@ -1,5 +1,14 @@
 use std::audio::Reader;
 
+/// The largest frame, in samples a channel, this decoder takes from a cookie.
+const MOST_FRAME = 65536;
+/// Sample depths ALAC codes.
+const LEAST_DEPTH = 8;
+const MOST_DEPTH = 32;
+/// The bytes between the channel count and the rate: maxRun, maxFrameBytes and avgBitRate.
+const UNUSED_FIELD_BYTES = 10;
+
+/// An ALAC magic cookie, its ALACSpecificConfig: what every packet of the stream shares.
 type Cookie = struct {
 	frame: usize;
 	depth: u64;
@@ -10,11 +19,11 @@ type Cookie = struct {
 	hertz: u32;
 } where {
 	fact sane = 1 <= self.frame
-		&& self.frame <= 65536
-		&& 8 <= self.depth
-		&& self.depth <= 32
+		&& self.frame <= MOST_FRAME
+		&& LEAST_DEPTH <= self.depth
+		&& self.depth <= MOST_DEPTH
 		&& 1 <= self.channels
-		&& self.channels <= 8;
+		&& self.channels <= MOST_CHANNELS;
 };
 
 impl Cookie {
@@ -27,15 +36,15 @@ impl Cookie {
 		let initial_history = reader.byte().into_u32();
 		let limit = reader.byte().into_u32();
 		let channels = reader.byte().into_usize();
-		reader.skip(10);
+		reader.skip(UNUSED_FIELD_BYTES);
 		let hertz = reader.u32_be();
 		if reader.short
 			|| frame < 1
-			|| frame > 65536
-			|| depth < 8
-			|| depth > 32
+			|| frame > MOST_FRAME
+			|| depth < LEAST_DEPTH
+			|| depth > MOST_DEPTH
 			|| channels < 1
-			|| channels > 8
+			|| channels > MOST_CHANNELS
 		{
 			return Option::None();
 		}

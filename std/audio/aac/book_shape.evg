@@ -1,0 +1,52 @@
+/// The most lines one codeword holds.
+const MOST_DIMENSION = 4;
+
+/// How a spectral codebook codes lines: how many each codeword holds, whether their signs are in
+/// the codeword or follow it, the largest magnitude it codes (its LAV), and whether that magnitude
+/// says an escape follows.
+type BookShape = struct {
+	dimension: usize;
+	signed: bool;
+	largest: i32;
+	escape: bool;
+} where {
+	fact sane = (self.dimension == 2 || self.dimension == MOST_DIMENSION)
+		&& 1 <= self.largest
+		&& self.largest <= 16;
+};
+
+/// Each spectral codebook's shape, from the spec's table of spectrum Huffman codebook parameters.
+const SHAPES: array(BookShape, SPECTRAL_BOOKS) = [
+	BookShape { dimension: 4, signed: true, largest: 1, escape: false },
+	BookShape { dimension: 4, signed: true, largest: 1, escape: false },
+	BookShape { dimension: 4, signed: false, largest: 2, escape: false },
+	BookShape { dimension: 4, signed: false, largest: 2, escape: false },
+	BookShape { dimension: 2, signed: true, largest: 4, escape: false },
+	BookShape { dimension: 2, signed: true, largest: 4, escape: false },
+	BookShape { dimension: 2, signed: false, largest: 7, escape: false },
+	BookShape { dimension: 2, signed: false, largest: 7, escape: false },
+	BookShape { dimension: 2, signed: false, largest: 12, escape: false },
+	BookShape { dimension: 2, signed: false, largest: 12, escape: false },
+	BookShape { dimension: 2, signed: false, largest: 16, escape: true },
+];
+
+impl BookShape {
+	/// The values one line can take, and so the radix a codeword's index counts its lines in.
+	method& base() -> i32 ensures result >= 2 {
+		if self.signed { 2 * self.largest + 1 } else { self.largest + 1 }
+	}
+
+	/// The lines a codeword's index stands for, first line first; the signed books' lines are
+	/// centred on zero, the others' are magnitudes.
+	method& lines(index: i32) -> array(i32, MOST_DIMENSION) {
+		let lines: array(i32, MOST_DIMENSION) = [0; MOST_DIMENSION];
+		let rest = index;
+		let base = self.base();
+		for k in 0..self.dimension {
+			let place = self.dimension - 1 - k;
+			lines[place] = rest % base - if self.signed { self.largest } else { 0 };
+			rest = rest / base;
+		}
+		lines
+	}
+}

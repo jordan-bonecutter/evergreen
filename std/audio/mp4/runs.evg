@@ -1,0 +1,32 @@
+use std::audio::Reader;
+
+/// The sample-to-chunk table, read as the chunks go by: how many samples each chunk holds.
+type Runs = struct {
+	table: Reader;
+	count: usize;
+	run: usize;
+	per_chunk: usize;
+	next_first: usize;
+};
+
+impl Runs {
+	fn over(body: str) -> Runs {
+		let table = Reader::over(body);
+		table.skip(FULL_BOX_FIELDS);
+		let count = table.u32_be().into_usize();
+		Runs { table: table, count: count, run: 0, per_chunk: 0, next_first: 1 }
+	}
+
+	/// The samples chunk `chunk` holds, chunks asked for in order from 1.
+	mut method& samples_in(chunk: usize) -> usize {
+		while self.run < self.count && chunk == self.next_first {
+			self.table.skip(4);
+			self.per_chunk = self.table.u32_be().into_usize();
+			self.table.skip(4);
+			self.run += 1;
+			let ahead = self.table;
+			self.next_first = if self.run < self.count { ahead.u32_be().into_usize() } else { 0 };
+		}
+		self.per_chunk
+	}
+}

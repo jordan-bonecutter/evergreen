@@ -1,22 +1,21 @@
-use std::audio::Bits;
+use std::bits::Bits;
 use std::audio::Error;
+use std::audio::aac::ELEMENTS;
+use std::audio::aac::ELEMENT_ID_BITS;
+use std::audio::aac::Element;
 use std::result::Result;
 
-const SINGLE: u32 = 0;
-const PAIR: u32 = 1;
-const LOW_FREQUENCY: u32 = 3;
-const END: u32 = 7;
-const PLACES: array(usize, 64) = [
-	0, 0, 0, 0, 0, 0, 0, 0,
-	0, 1, 0, 0, 0, 0, 0, 0,
-	2, 0, 1, 0, 0, 0, 0, 0,
-	2, 0, 1, 3, 0, 0, 0, 0,
-	2, 0, 1, 3, 4, 0, 0, 0,
-	2, 0, 1, 4, 5, 3, 0, 0,
-	2, 0, 1, 4, 5, 6, 3, 0,
-	2, 6, 7, 0, 1, 4, 5, 3,
-];
+/// An element header's fields after its element id, by width.
+const INSTANCE_TAG_BITS = 4;
+const RESERVED_BITS = 12;
+const SHIFTED_BYTES_BITS = 2;
+const SAMPLE_COUNT_BITS = 32;
+const MIX_SHIFT_BITS = 8;
+const MIX_WEIGHT_BITS = 8;
+/// A low bit moved aside is sent raw, at most this wide.
+const LOW_BITS_MOST: u64 = 16;
 
+/// An Apple Lossless decoder for the stream its cookie describes.
 type Alac = struct {
 	cookie: Cookie;
 };
@@ -26,188 +25,193 @@ impl Alac {
 		Alac { cookie: cookie }
 	}
 
+	/// Decodes one packet, appending its samples interleaved in WAVE order, and gives how many
+	/// samples each channel had.
 	method& packet(data: str, out: &mut Vec<i32>) -> Result<usize, Error> {
+		self.decode(data, out).map_error(fn(error: AlacError) -> Error { Error::Alac(error) })
+	}
+
+	method& decode(data: str, out: &mut Vec<i32>) -> Result<usize, AlacError> {
 		let bits = Bits::over(data);
-		let channel: usize = 0;
-		let count: usize = 0;
+		let elements = ELEMENTS;
 		let planes = Vec<Vec<i32>>::new();
+		let count: usize = 0;
 		while true {
-			let kind = bits.read(3);
-			if kind == END || bits.is_overrun() {
+			let element = elements[(bits.read(ELEMENT_ID_BITS) & 7).into_usize()];
+			if element is End || bits.is_overrun() {
 				break;
 			}
-			if kind != SINGLE && kind != PAIR && kind != LOW_FREQUENCY {
-				return Result::Err(Error::UNSUPPORTED);
+			if !(element is Single || element is LowFrequency || element is Pair) {
+				return refuse(AlacError::UnknownElement());
 			}
-			let channels: usize = if kind == PAIR { 2 } else { 1 };
-			if channel + channels > self.cookie.channels {
-				return Result::Err(Error::DATA);
+			let channels: usize = if element is Pair { 2 } else { 1 };
+			if planes.len + channels > self.cookie.channels {
+				return refuse(AlacError::TooManyChannels());
 			}
 			let decoded = self.element(&mut bits, channels)?;
-			if channel != 0 && decoded.samples != count {
-				return Result::Err(Error::DATA);
+			if planes.len != 0 && decoded.samples != count {
+				return refuse(AlacError::UnequalLengths());
 			}
 			count = decoded.samples;
 			planes.push(decoded.first);
 			if channels == 2 {
 				planes.push(decoded.second);
 			}
-			channel += channels;
 		}
-		if channel != self.cookie.channels {
-			return Result::Err(Error::DATA);
+		if planes.len != self.cookie.channels {
+			return refuse(AlacError::MissingChannels());
 		}
-		let places = PLACES;
-		let order: array(usize, 8) = [0; 8];
-		let row = (channel - 1).min(7) * 8;
-		for plane in 0..channel.min(8) {
-			order[places[row + plane] & 7] = plane;
-		}
-		for at in 0..count {
-			for position in 0..channel.min(8) {
-				let samples = planes.try_index(order[position]);
-				if samples is Some {
-					let value = (samples as Some).try_index(at);
-					out.push(if value is Some { *(value as Some) } else { 0 });
-				}
-			}
-		}
+		interleave(&planes, count, out);
 		Result::Ok(count)
 	}
 
-	method& element(bits: &mut Bits, channels: usize) -> Result<Element, Error>
+	method& element(bits: &mut Bits, channels: usize) -> Result<Decoded, AlacError>
 		where 1 <= channels && channels <= 2
 	{
-		bits.read(4);
-		if bits.read(12) != 0 {
-			return Result::Err(Error::DATA);
+		bits.skip(INSTANCE_TAG_BITS);
+		if bits.read(RESERVED_BITS) != 0 {
+			return refuse(AlacError::ReservedBits());
 		}
 		let sized = bits.flag();
-		let shifted = (bits.read(2) & 3).into_u64() * 8;
-		let raw = bits.flag();
-		let samples = if sized { bits.read(32).into_usize() } else { self.cookie.frame };
-		if samples == 0 || samples > self.cookie.frame || shifted >= self.cookie.depth {
-			return Result::Err(Error::DATA);
+		let shifted = (bits.read(SHIFTED_BYTES_BITS) & 3).into_u64() * 8;
+		let uncompressed = bits.flag();
+		let samples = if sized {
+			bits.read(SAMPLE_COUNT_BITS).into_usize()
+		} else {
+			self.cookie.frame
+		};
+		if samples == 0 || samples > self.cookie.frame {
+			return refuse(AlacError::FrameLength());
 		}
-		if raw {
-			let first = Vec<i32>::new();
-			let second = Vec<i32>::new();
-			for at in 0..samples {
-				first.push(bits.signed(self.cookie.depth));
-				if channels == 2 {
-					second.push(bits.signed(self.cookie.depth));
-				}
-			}
-			if bits.is_overrun() {
-				return Result::Err(Error::TRUNCATED);
-			}
-			return Result::Ok(Element { samples: samples, first: first, second: second });
+		if shifted >= self.cookie.depth {
+			return refuse(AlacError::ShiftTooWide());
 		}
+		if uncompressed {
+			return self.uncompressed(bits, channels, samples);
+		}
+		self.compressed(bits, channels, samples, shifted)
+	}
+
+	/// An element whose samples are stored as they are, channels interleaved.
+	method& uncompressed(
+		bits: &mut Bits,
+		channels: usize,
+		samples: usize,
+	) -> Result<Decoded, AlacError> {
+		let first = Vec<i32>::new();
+		let second = Vec<i32>::new();
+		for at in 0..samples {
+			first.push(bits.signed(self.cookie.depth));
+			if channels == 2 {
+				second.push(bits.signed(self.cookie.depth));
+			}
+		}
+		if bits.is_overrun() {
+			return refuse(AlacError::EndsEarly());
+		}
+		Result::Ok(Decoded { samples: samples, first: first, second: second })
+	}
+
+	/// An element coded as predicted residuals, with its low `shifted` bits sent raw and a stereo
+	/// pair mixed.
+	method& compressed(
+		bits: &mut Bits,
+		channels: usize,
+		samples: usize,
+		shifted: u64,
+	) -> Result<Decoded, AlacError>
+		where 1 <= channels && channels <= 2 && shifted < self.cookie.depth
+	{
 		let width = (self.cookie.depth - shifted + channels.into_u64() - 1).min(32);
-		let mix_shift = bits.read(8);
-		let mix_weight = bits.read(8).into_i32_bits();
-		let modes: array(u32, 2) = [0; 2];
-		let shifts: array(u32, 2) = [0; 2];
-		let factors: array(u32, 2) = [0; 2];
-		let orders: array(usize, 2) = [0; 2];
-		let coefficients: array(i32, 64) = [0; 64];
-		for channel in 0..channels {
-			modes[channel] = bits.read(4);
-			shifts[channel] = bits.read(4);
-			factors[channel] = bits.read(3);
-			let order = (bits.read(5) & 31).into_usize();
-			orders[channel] = order;
-			if order >= samples || shifts[channel] == 0 {
-				return Result::Err(Error::DATA);
-			}
-			for turn in 0..order {
-				coefficients[channel * 32 + order - 1 - turn] = bits.signed(16);
-			}
-		}
+		let mix_shift = bits.read(MIX_SHIFT_BITS);
+		let mix_weight = bits.read(MIX_WEIGHT_BITS).into_i32_bits();
+		let first_predictor = Predictor::parse(bits, samples)?;
+		let second_predictor = if channels == 2 {
+			Predictor::parse(bits, samples)?
+		} else {
+			first_predictor
+		};
 		let low_bits = Vec<i32>::new();
 		if shifted > 0 {
 			for at in 0..samples * channels {
-				low_bits.push(bits.read(shifted.min(16)).into_i32_bits());
+				low_bits.push(bits.read(shifted.min(LOW_BITS_MOST)).into_i32_bits());
 			}
 		}
-		let first = self.plane(
-			bits,
-			samples,
-			width,
-			modes[0],
-			factors[0],
-			orders[0],
-			&coefficients,
-			0,
-			shifts[0],
-		)?;
+		let first = self.plane(bits, samples, width, &first_predictor)?;
 		let second = Vec<i32>::new();
 		if channels == 2 {
-			let made_second = self.plane(
-				bits,
-				samples,
-				width,
-				modes[1],
-				factors[1],
-				orders[1],
-				&coefficients,
-				1,
-				shifts[1],
-			)?;
-			second = made_second;
+			second = self.plane(bits, samples, width, &second_predictor)?;
+			unmix(&mut first, &mut second, mix_shift, mix_weight);
 		}
-		if channels == 2 && mix_weight != 0 && first.len == samples && second.len == samples {
-			for at in 0..samples {
-				let a = first[at];
-				let b = second[at];
-				let side = a - ((b * mix_weight) >> mix_shift.min(31).into_i32());
-				first[at] = side + b;
-				second[at] = side;
-			}
+		restore(&mut first, &low_bits, shifted, 0, channels);
+		if channels == 2 {
+			restore(&mut second, &low_bits, shifted, 1, channels);
 		}
-		if shifted > 0 && first.len == samples {
-			for at in 0..samples {
-				let low = low_bits.try_index(at * channels);
-				first[at] = (first[at] << shifted.into_i32())
-					| if low is Some { *(low as Some) } else { 0 };
-			}
-			if channels == 2 && second.len == samples {
-				for at in 0..samples {
-					let low = low_bits.try_index(at * 2 + 1);
-					second[at] = (second[at] << shifted.into_i32())
-						| if low is Some { *(low as Some) } else { 0 };
-				}
-			}
-		}
-		Result::Ok(Element { samples: samples, first: first, second: second })
+		Result::Ok(Decoded { samples: samples, first: first, second: second })
 	}
 
 	method& plane(
 		bits: &mut Bits,
 		samples: usize,
 		width: u64,
-		mode: u32,
-		factor: u32,
-		order: usize,
-		coefficients: &array(i32, 64),
-		channel: usize,
-		shift: u32,
-	) -> Result<Vec<i32>, Error> where width <= 32 && channel < 2 {
-		let errors = residuals(bits, samples, width, &self.cookie, factor);
-		if errors is None {
-			return Result::Err(Error::TRUNCATED);
+		predictor: &Predictor,
+	) -> Result<Vec<i32>, AlacError>
+		where width <= 32
+	{
+		let plane = Vec<i32>::filled(0, samples);
+		residuals(bits, &mut plane, width, &self.cookie, predictor.factor)?;
+		predictor.run(&mut plane, width)?;
+		Result::Ok(plane)
+	}
+}
+
+/// Undoes a pair's mixing: the first plane held a weighted difference, the second the side.
+fn unmix(first: &mut Vec<i32>, second: &mut Vec<i32>, shift: u32, weight: i32) {
+	if weight == 0 || first.len != second.len {
+		return;
+	}
+	for at in 0..first.len {
+		let a = first[at];
+		let b = second[at];
+		let side = a - ((b * weight) >> shift.min(31).into_i32());
+		first[at] = side + b;
+		second[at] = side;
+	}
+}
+
+/// Puts back the low bits moved aside, `shifted` wide, of one channel of `channels`.
+fn restore(plane: &mut Vec<i32>, low_bits: &Vec<i32>, shifted: u64, channel: usize, channels: usize)
+	where shifted < 32
+{
+	if shifted == 0 {
+		return;
+	}
+	for at in 0..plane.len {
+		let low = low_bits.try_index(at * channels + channel);
+		plane[at] = (plane[at] << shifted.into_i32())
+			| if low is Some { *(low as Some) } else { 0 };
+	}
+}
+
+/// Appends each sample of every plane, channels in WAVE order.
+fn interleave(planes: &Vec<Vec<i32>>, count: usize, out: &mut Vec<i32>) {
+	let channels = planes.len.min(MOST_CHANNELS);
+	if channels == 0 {
+		return;
+	}
+	let places = PLACES;
+	let order: array(usize, MOST_CHANNELS) = [0; MOST_CHANNELS];
+	let row = (channels - 1) * MOST_CHANNELS;
+	for plane in 0..channels {
+		order[places[row + plane] & 7] = plane;
+	}
+	for at in 0..count {
+		for position in 0..channels {
+			let samples = planes.try_index(order[position]);
+			if samples is Some {
+				let value = (samples as Some).try_index(at);
+				out.push(if value is Some { *(value as Some) } else { 0 });
+			}
 		}
-		let found = (errors as Some);
-		if mode == 15 {
-			let none: array(i32, 32) = [0; 32];
-			found = predict(&found, 31, &mut none, 0, width);
-		} else if mode != 0 {
-			return Result::Err(Error::UNSUPPORTED);
-		}
-		let own: array(i32, 32) = [0; 32];
-		for at in 0..32 {
-			own[at] = coefficients[channel * 32 + at];
-		}
-		Result::Ok(predict(&found, order, &mut own, shift, width))
 	}
 }

@@ -14,28 +14,28 @@ const DATA: u32 = 0x61746164;
 fn decode_wav(file: str) -> Result<Audio, Error> {
 	let reader = Reader::over(file);
 	if reader.u32_le() != RIFF {
-		return Result::Err(Error::UNKNOWN_FORMAT);
+		return Result::Err(Error::UnknownFormat());
 	}
 	reader.skip(4);
 	if reader.u32_le() != WAVE {
-		return Result::Err(Error::UNKNOWN_FORMAT);
+		return Result::Err(Error::UnknownFormat());
 	}
 	let format = Option<Format>::None();
 	while !reader.short {
 		let kind = reader.u32_le();
 		let size = reader.u32_le().into_usize();
 		if reader.short {
-			return Result::Err(Error::TRUNCATED);
+			return Result::Err(Error::Truncated());
 		}
 		if kind == DATA {
 			if format is None {
-				return Result::Err(Error::HEADER);
+				return Result::Err(Error::Header());
 			}
 			return Result::Ok(samples((format as Some), reader.rest(), size));
 		}
 		let body = reader.take(size);
 		if reader.short {
-			return Result::Err(Error::TRUNCATED);
+			return Result::Err(Error::Truncated());
 		}
 		if kind == FMT {
 			let parsed = Format::parse(body)?;
@@ -45,7 +45,7 @@ fn decode_wav(file: str) -> Result<Audio, Error> {
 			reader.skip(1);
 		}
 	}
-	Result::Err(Error::TRUNCATED)
+	Result::Err(Error::Truncated())
 }
 
 fn samples(format: Format, rest: str, size: usize) -> Audio {

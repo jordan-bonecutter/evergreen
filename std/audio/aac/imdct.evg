@@ -1,6 +1,8 @@
 use std::trig::cos;
 use std::trig::sin;
 
+/// An inverse MDCT of 2 * quarter spectral lines to 4 * quarter samples, through an FFT of
+/// quarter points with twiddles before and after.
 type Imdct = struct {
 	quarter: usize;
 	fft: Fft;
@@ -10,29 +12,32 @@ type Imdct = struct {
 	imaginary: Vec<f32>;
 	scale: f32;
 } where {
-	fact sized = self.cosines.len == self.quarter
+	fact sized = 2 <= self.quarter
+		&& self.quarter <= FRAME / 2
+		&& self.fft.mask + 1 == self.quarter
+		&& self.cosines.len == self.quarter
 		&& self.sines.len == self.quarter
 		&& self.real.len == self.quarter
 		&& self.imaginary.len == self.quarter;
 };
 
 impl Imdct {
-	fn new(bits: u64, scale: f32) -> Imdct where 3 <= bits && bits <= 12 {
-		let length: usize = 1 << bits.into_usize();
-		let quarter = length / 4;
-		let cosines = Vec<f32>::new();
-		let sines = Vec<f32>::new();
+	/// A transform of `2 * quarter` spectral lines, scaled by `scale`.
+	fn new(quarter: usize, scale: f32) -> Imdct
+		where 2 <= quarter && quarter <= FRAME / 2
+		ensures result.quarter == quarter
+	{
+		let length = 4 * quarter;
+		let cosines = Vec<f32>::filled(0.0, quarter);
+		let sines = Vec<f32>::filled(0.0, quarter);
 		for k in 0..quarter {
-			let angle = TAU * (k.into_f64() + 0.125) / length.into_f64();
-			cosines.push(cos(angle).into_f32());
-			sines.push(sin(angle).into_f32());
-		}
-		if cosines.len != quarter || sines.len != quarter {
-			panic("an IMDCT table has one entry per quarter point");
+			let angle = f64::TAU * (k.into_f64() + 0.125) / length.into_f64();
+			cosines[k] = cos(angle).into_f32();
+			sines[k] = sin(angle).into_f32();
 		}
 		Imdct {
 			quarter: quarter,
-			fft: Fft::new(bits - 2),
+			fft: Fft::new(quarter),
 			cosines: cosines,
 			sines: sines,
 			real: Vec<f32>::filled(0.0, quarter),
@@ -41,16 +46,12 @@ impl Imdct {
 		}
 	}
 
-	mut method& run(spectrum: &Coefficients, from: usize, out: &mut array(f32, 2048)) {
+	/// Transforms the `2 * quarter` lines from `from` into the first `4 * quarter` samples of `out`.
+	mut method& run(spectrum: &Coefficients, from: usize, out: &mut array(f32, BLOCK))
+		where from + 2 * self.quarter <= FRAME
+	{
 		let quarter = self.quarter;
-		if quarter > 512 {
-			return;
-		}
 		let half = 2 * quarter;
-		let eighth = quarter / 2;
-		if from > 1024 || 1024 - from < half || eighth == 0 || 2 * eighth > quarter {
-			return;
-		}
 		for k in 0..quarter {
 			let a = spectrum.values[from + 2 * k];
 			let b = spectrum.values[from + half - 1 - 2 * k];
@@ -60,9 +61,6 @@ impl Imdct {
 			self.imaginary[k] = (b * c - a * s) * self.scale;
 		}
 		self.fft.run(&mut self.real, &mut self.imaginary);
-		if self.real.len != quarter || self.imaginary.len != quarter {
-			return;
-		}
 		for k in 0..quarter {
 			let c = self.cosines[k];
 			let s = self.sines[k];
@@ -71,26 +69,24 @@ impl Imdct {
 			self.real[k] = r * c + i * s;
 			self.imaginary[k] = i * c - r * s;
 		}
+		self.unfold(out);
+	}
+
+	/// Spreads the twiddled quarter into the block's four quarters, with the signs the
+	/// transform's symmetry gives each.
+	method& unfold(out: &mut array(f32, BLOCK)) {
+		let quarter = self.quarter;
+		let half = 2 * quarter;
+		let eighth = quarter / 2;
 		for j in 0..eighth {
-			if j + eighth >= quarter {
-				return;
-			}
-			let a = self.real[eighth + j];
-			let b = self.imaginary[eighth - 1 - j];
-			let c = self.imaginary[j];
-			let d = self.real[quarter - 1 - j];
-			let e = self.imaginary[eighth + j];
-			let f = self.real[eighth - 1 - j];
-			let g = self.real[j];
-			let h = self.imaginary[quarter - 1 - j];
-			out[(2 * j) & 2047] = a;
-			out[(2 * j + 1) & 2047] = 0.0 - b;
-			out[(quarter + 2 * j) & 2047] = c;
-			out[(quarter + 2 * j + 1) & 2047] = 0.0 - d;
-			out[(half + 2 * j) & 2047] = e;
-			out[(half + 2 * j + 1) & 2047] = 0.0 - f;
-			out[(half + quarter + 2 * j) & 2047] = 0.0 - g;
-			out[(half + quarter + 2 * j + 1) & 2047] = h;
+			out[2 * j] = self.real[eighth + j];
+			out[2 * j + 1] = 0.0 - self.imaginary[eighth - 1 - j];
+			out[quarter + 2 * j] = self.imaginary[j];
+			out[quarter + 2 * j + 1] = 0.0 - self.real[quarter - 1 - j];
+			out[half + 2 * j] = self.imaginary[eighth + j];
+			out[half + 2 * j + 1] = 0.0 - self.real[eighth - 1 - j];
+			out[half + quarter + 2 * j] = 0.0 - self.real[j];
+			out[half + quarter + 2 * j + 1] = self.imaginary[quarter - 1 - j];
 		}
 	}
 }

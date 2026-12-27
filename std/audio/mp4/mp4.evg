@@ -5,6 +5,7 @@ use std::audio::Frames;
 use std::audio::Pcm;
 use std::audio::Rate;
 use std::audio::aac::Aac;
+use std::audio::aac::AacError;
 use std::audio::alac::cookie::Cookie;
 use std::audio::alac::Alac;
 use std::result::Result;
@@ -19,21 +20,17 @@ fn decode_mp4(file: str) -> Result<Audio, Error> {
 }
 
 fn aac_track(track: &Track, config: AacConfig) -> Result<Audio, Error> {
-	let made = Aac::new(config.rate, config.channels);
-	if made is None {
-		return Result::Err(Error::UNSUPPORTED);
-	}
-	let decoder = (made as Some);
+	let decoder = Aac::new(config.rate, config.channels).map_error(fn(error: AacError) -> Error {
+		Error::Aac(error)
+	})?;
 	let samples = Vec<f32>::new();
 	for index in 0..track.samples.len {
 		decoder.block(track.samples[index], &mut samples)?;
 	}
 	let trimmed = trim_floats(samples, config.channels, track.skip, track.keep);
-	let channels = Channels::new(config.channels).expect("one or two channels");
-	let rate = Rate::new(decoder.hertz()).expect("an AAC rate is audible");
-	let frames = Frames<f32>::interleaved(trimmed, channels, rate);
+	let frames = Frames<f32>::interleaved(trimmed, decoder.layout(), decoder.hertz);
 	if frames is None {
-		return Result::Err(Error::DATA);
+		return Result::Err(Error::Data());
 	}
 	Result::Ok(Audio::Float((frames as Some)))
 }
@@ -45,14 +42,14 @@ fn alac_track(track: &Track, cookie: Cookie) -> Result<Audio, Error> {
 		decoder.packet(track.samples[index], &mut samples)?;
 	}
 	let trimmed = trim_integers(samples, cookie.channels, track.skip, track.keep);
-	let channels = Channels::new(cookie.channels).expect("a cookie has one to eight channels");
+	let channels = Channels { count: cookie.channels };
 	let rate = Rate::new(cookie.hertz);
 	if rate is None {
-		return Result::Err(Error::HEADER);
+		return Result::Err(Error::Header());
 	}
 	let frames = Frames<i32>::interleaved(trimmed, channels, (rate as Some));
 	if frames is None {
-		return Result::Err(Error::DATA);
+		return Result::Err(Error::Data());
 	}
 	Result::Ok(Audio::Integer(Pcm { bits: cookie.depth, frames: (frames as Some) }))
 }

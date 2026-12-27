@@ -1,5 +1,29 @@
-use std::audio::Bits;
+use std::bits::Bits;
+use std::result::Result;
 
+/// The twelve set bits every ADTS header starts with.
+const SYNCWORD: u32 = 0xFFF;
+const SYNCWORD_BITS = 12;
+/// The fixed and variable header without its CRC.
+const HEADER_BYTES = 7;
+/// The CRC that follows when protection_absent is clear.
+const CRC_BYTES = 2;
+/// The profile field holds the audio object type less one, so 1 is AAC-LC.
+const LOW_COMPLEXITY: u32 = 1;
+/// The fields in header order, by width; those this decoder does not use are skipped.
+const ID_BITS = 1;
+const LAYER_BITS = 2;
+const PROFILE_BITS = 2;
+const RATE_BITS = 4;
+const PRIVATE_BITS = 1;
+const CHANNEL_BITS = 3;
+/// original_copy, home and the two copyright identification bits.
+const COPYRIGHT_BITS = 4;
+const LENGTH_BITS = 13;
+const FULLNESS_BITS = 11;
+const BLOCKS_BITS = 2;
+
+/// One ADTS header: the stream's rate index and channel count, and how its frame is laid out.
 type Adts = struct {
 	rate: usize;
 	channels: usize;
@@ -7,34 +31,43 @@ type Adts = struct {
 	header: usize;
 	blocks: usize;
 } where {
-	fact sane = self.rate < 13 && self.header <= self.length && self.channels <= 7;
+	fact sane = self.rate < RATE_INDICES && self.header <= self.length && self.channels <= 7;
 };
 
 impl Adts {
-	fn parse(bytes: str) -> Option<Adts> {
-		if bytes.len < 7 {
-			return Option::None();
+	fn parse(bytes: str) -> Result<Adts, AacError> {
+		if bytes.len < HEADER_BYTES {
+			return refuse(AacError::ShortHeader());
 		}
 		let bits = Bits::over(bytes);
-		if bits.read(12) != 0xFFF {
-			return Option::None();
+		if bits.read(SYNCWORD_BITS) != SYNCWORD {
+			return refuse(AacError::NoSyncword());
 		}
-		bits.read(1);
-		let layer = bits.read(2);
+		bits.skip(ID_BITS);
+		let layer = bits.read(LAYER_BITS);
 		let absent = bits.flag();
-		let profile = bits.read(2);
-		let rate = bits.read(4).into_usize();
-		bits.read(1);
-		let channels = (bits.read(3) & 7).into_usize();
-		bits.read(4);
-		let length = bits.read(13).into_usize();
-		bits.read(11);
-		let blocks = (bits.read(2) & 3).into_usize() + 1;
-		let header: usize = if absent { 7 } else { 9 };
-		if layer != 0 || profile != 1 || rate >= 13 || length < header {
-			return Option::None();
+		let profile = bits.read(PROFILE_BITS);
+		let rate = bits.read(RATE_BITS).into_usize();
+		bits.skip(PRIVATE_BITS);
+		let channels = (bits.read(CHANNEL_BITS) & 7).into_usize();
+		bits.skip(COPYRIGHT_BITS);
+		let length = bits.read(LENGTH_BITS).into_usize();
+		bits.skip(FULLNESS_BITS);
+		let blocks = (bits.read(BLOCKS_BITS) & 3).into_usize() + 1;
+		let header: usize = if absent { HEADER_BYTES } else { HEADER_BYTES + CRC_BYTES };
+		if layer != 0 {
+			return refuse(AacError::Layer());
 		}
-		Option::Some(Adts {
+		if profile != LOW_COMPLEXITY {
+			return refuse(AacError::Profile());
+		}
+		if rate >= RATE_INDICES {
+			return refuse(AacError::ReservedRate());
+		}
+		if length < header {
+			return refuse(AacError::FrameLength());
+		}
+		Result::Ok(Adts {
 			rate: rate,
 			channels: channels,
 			length: length,

@@ -1,40 +1,50 @@
-use std::audio::Bits;
+use std::bits::Bits;
+use std::result::Result;
 
+/// A long window carries at most this many pulses.
+const MAX_PULSES = 4;
+const PULSE_COUNT_BITS = 2;
+const PULSE_START_BITS = 6;
+const PULSE_OFFSET_BITS = 5;
+const PULSE_AMPLITUDE_BITS = 4;
+const LARGEST_AMPLITUDE = (1 << PULSE_AMPLITUDE_BITS) - 1;
+
+/// A long window's pulse_data: amplitudes added to a few quantized lines' magnitudes.
 type Pulses = struct {
 	count: usize;
-	positions: array(usize, 4);
-	amplitudes: array(i32, 4);
+	positions: array(usize, MAX_PULSES);
+	amplitudes: array(i32, MAX_PULSES);
 };
 
 impl Pulses {
-	fn parse(bits: &mut Bits, info: &Info) -> Option<Pulses> {
-		let pulses = Pulses { count: 0, positions: [0; 4], amplitudes: [0; 4] };
+	fn parse(bits: &mut Bits, info: &Info) -> Result<Pulses, AacError> {
+		let pulses = Pulses { count: 0, positions: [0; MAX_PULSES], amplitudes: [0; MAX_PULSES] };
 		if !bits.flag() {
-			return Option::Some(pulses);
+			return Result::Ok(pulses);
 		}
 		if info.short() {
-			return Option::None();
+			return refuse(AacError::PulseInShort());
 		}
-		pulses.count = (bits.read(2) & 3).into_usize() + 1;
-		let start = bits.read(6).into_usize();
+		pulses.count = (bits.read(PULSE_COUNT_BITS) & 3).into_usize() + 1;
+		let start = bits.read(PULSE_START_BITS).into_usize();
 		if start >= info.total {
-			return Option::None();
+			return refuse(AacError::PulseBand());
 		}
-		let position = info.offsets[start.min(63)];
+		let position = info.offsets[start.min(BAND_ROOM - 1)];
 		for at in 0..pulses.count {
-			position += bits.read(5).into_usize();
-			if position > 1023 {
-				return Option::None();
+			position += bits.read(PULSE_OFFSET_BITS).into_usize();
+			if position >= FRAME {
+				return refuse(AacError::PulsePosition());
 			}
 			pulses.positions[at] = position;
-			pulses.amplitudes[at] = bits.read(4).into_i32_bits();
+			pulses.amplitudes[at] = bits.read(PULSE_AMPLITUDE_BITS).into_i32_bits();
 		}
-		Option::Some(pulses)
+		Result::Ok(pulses)
 	}
 
 	method& apply(quantized: &mut Quantized) {
-		for at in 0..self.count.min(4) {
-			let place = self.positions[at].min(1023);
+		for at in 0..self.count.min(MAX_PULSES) {
+			let place = self.positions[at].min(FRAME - 1);
 			let value = quantized.values[place];
 			quantized.values[place] = if value > 0 {
 				value + self.amplitudes[at]

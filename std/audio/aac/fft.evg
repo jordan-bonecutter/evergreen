@@ -1,11 +1,9 @@
 use std::trig::cos;
 use std::trig::sin;
 
-const TAU: f64 = 6.28318530717958648;
-
+/// A complex FFT of a power-of-two size, its twiddles and bit-reversed order made once.
 type Fft = struct {
 	mask: usize;
-	bits: u64;
 	cosines: Vec<f32>;
 	sines: Vec<f32>;
 	reversed: Vec<usize>;
@@ -16,34 +14,28 @@ type Fft = struct {
 };
 
 impl Fft {
-	fn new(bits: u64) -> Fft where 1 <= bits && bits <= 12 {
-		let size: usize = 1 << bits.into_usize();
-		let cosines = Vec<f32>::new();
-		let sines = Vec<f32>::new();
-		let reversed = Vec<usize>::new();
+	/// An FFT of `size` points, a power of two.
+	fn new(size: usize) -> Fft where 2 <= size && size <= FRAME ensures result.mask + 1 == size {
+		let bits: usize = 0;
+		while bits < 16 && (1 << bits) < size {
+			bits += 1;
+		}
+		let cosines = Vec<f32>::filled(0.0, size);
+		let sines = Vec<f32>::filled(0.0, size);
+		let reversed = Vec<usize>::filled(0, size);
 		for at in 0..size {
-			let angle = TAU * at.into_f64() / size.into_f64();
-			cosines.push(cos(angle).into_f32());
-			sines.push(sin(angle).into_f32());
-			let turned: usize = 0;
-			for bit in 0..bits.into_usize() {
-				if at & (1 << bit) != 0 {
-					turned = turned | (1 << (bits.into_usize() - 1 - bit));
-				}
-			}
-			reversed.push(turned);
+			let angle = f64::TAU * at.into_f64() / size.into_f64();
+			cosines[at] = cos(angle).into_f32();
+			sines[at] = sin(angle).into_f32();
+			reversed[at] = reverse(at, bits);
 		}
-		if cosines.len != size || sines.len != size || reversed.len != size || size == 0 {
-			panic("an FFT table has one entry per point");
-		}
-		Fft { mask: size - 1, bits: bits, cosines: cosines, sines: sines, reversed: reversed }
+		Fft { mask: size - 1, cosines: cosines, sines: sines, reversed: reversed }
 	}
 
-	method& run(real: &mut Vec<f32>, imaginary: &mut Vec<f32>) {
+	method& run(real: &mut Vec<f32>, imaginary: &mut Vec<f32>)
+		where real.len == self.mask + 1 && imaginary.len == self.mask + 1
+	{
 		let mask = self.mask;
-		if real.len != mask + 1 || imaginary.len != mask + 1 {
-			return;
-		}
 		for at in 0..real.len {
 			let other = self.reversed[at] & mask;
 			if other > at {
@@ -79,4 +71,15 @@ impl Fft {
 			span = span * 2;
 		}
 	}
+}
+
+/// `at`'s low `bits` bits in reverse order.
+fn reverse(at: usize, bits: usize) -> usize {
+	let turned: usize = 0;
+	for bit in 0..bits {
+		if at & (1 << bit) != 0 {
+			turned = turned | (1 << (bits - 1 - bit));
+		}
+	}
+	turned
 }

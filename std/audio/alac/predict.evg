@@ -1,7 +1,13 @@
+/// The order that stands for a running sum rather than an adaptive filter.
+const RUNNING_SUM = 31;
+/// Room for a filter's coefficients, above its largest order.
+const COEFFICIENT_ROOM = 32;
+
 fn sign_of(value: i32) -> i32 {
 	if value > 0 { 1 } else if value < 0 { -1 } else { 0 }
 }
 
+/// `value`'s low `width` bits as a signed number.
 fn extend(value: i32, width: u64) -> i32 where width <= 32 {
 	if width == 0 || width >= 32 {
 		return value;
@@ -10,66 +16,78 @@ fn extend(value: i32, width: u64) -> i32 where width <= 32 {
 	(value << unused) >> unused
 }
 
+/// Turns residuals into samples in place: a running sum for RUNNING_SUM, else the adaptive
+/// filter of `order` taps, which nudges its coefficients toward each residual's sign.
 fn predict(
-	errors: &Vec<i32>,
+	samples: &mut Vec<i32>,
 	order: usize,
-	coefficients: &mut array(i32, 32),
+	coefficients: &mut array(i32, COEFFICIENT_ROOM),
 	shift: u32,
 	width: u64,
-) -> Vec<i32>
+)
 	where width <= 32
 {
-	let count = errors.len;
-	let out = Vec<i32>::filled(0, count);
-	if count == 0 {
-		return out;
+	let count = samples.len;
+	if count == 0 || order == 0 {
+		return;
 	}
-	out[0] = errors[0];
-	if order == 0 {
+	if order == RUNNING_SUM {
 		for at in 1..count {
-			out[at] = errors[at];
+			samples[at] = extend(samples[at - 1] + samples[at], width);
 		}
-		return out;
+		return;
 	}
-	if order == 31 {
-		for at in 1..count {
-			out[at] = extend(out[at - 1] + errors[at], width);
-		}
-		return out;
-	}
-	let warm = (order + 1).min(count).min(32);
+	let warm = (order + 1).min(count).min(COEFFICIENT_ROOM);
 	for at in 1..warm {
-		out[at] = extend(out[at - 1] + errors[at], width);
+		samples[at] = extend(samples[at - 1] + samples[at], width);
 	}
 	let one: i64 = 1;
 	let rounding: i64 = if shift == 0 { 0 } else { one << (shift.min(31) - 1).into_i64() };
 	for base in 0..count - warm {
 		let at = base + warm;
-		let d = out[base];
+		let d = samples[base];
 		let sum: i64 = 0;
-		for j in 0..order.min(31) {
+		for j in 0..order.min(RUNNING_SUM) {
 			if j + 1 < count - base {
-				sum += (out[base + 1 + j] - d).into_i64() * coefficients[j].into_i64();
+				sum += (samples[base + 1 + j] - d).into_i64() * coefficients[j].into_i64();
 			}
 		}
-		let error = errors[at];
+		let error = samples[at];
 		let value = ((sum + rounding) >> shift.min(31).into_i64()).into_i32_trunc() + d + error;
-		out[at] = extend(value, width);
-		let sign = sign_of(error);
-		if sign != 0 {
-			let remaining = error;
-			let j: usize = 0;
-			while j < order.min(31) && remaining * sign > 0 {
-				if j + 1 < count - base {
-					let difference = d - out[base + 1 + j];
-					let step = sign_of(difference) * sign;
-					coefficients[j] -= step;
-					remaining -= ((difference * step) >> shift.min(31).into_i32())
-						* (j.into_i32_trunc() + 1);
-				}
-				j += 1;
-			}
-		}
+		samples[at] = extend(value, width);
+		adapt(samples, coefficients, base, order, error, shift);
 	}
-	out
+}
+
+/// Moves each coefficient one step toward shrinking `error`, nearest tap first, until the
+/// error's sign turns.
+fn adapt(
+	samples: &Vec<i32>,
+	coefficients: &mut array(i32, COEFFICIENT_ROOM),
+	base: usize,
+	order: usize,
+	error: i32,
+	shift: u32,
+) {
+	let sign = sign_of(error);
+	if sign == 0 {
+		return;
+	}
+	let count = samples.len;
+	if base >= count {
+		return;
+	}
+	let d = samples[base];
+	let remaining = error;
+	let j: usize = 0;
+	while j < order.min(RUNNING_SUM) && remaining * sign > 0 {
+		if j + 1 < count - base {
+			let difference = d - samples[base + 1 + j];
+			let step = sign_of(difference) * sign;
+			coefficients[j] -= step;
+			remaining -= ((difference * step) >> shift.min(31).into_i32())
+				* (j.into_i32_trunc() + 1);
+		}
+		j += 1;
+	}
 }
