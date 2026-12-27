@@ -46,6 +46,22 @@ prover() {
 		return 1
 	fi
 }
+paired() {
+	local file
+	for file in "$1"/*."$2" "$1"/*."$3"; do
+		[ -e "$file" ] || continue
+		case $file in
+		*."$2") [ -e "${file%.*}.$3" ] || { echo "FAIL $file: no ${file%.*}.$3 beside it"; failed=1; } ;;
+		*) [ -e "${file%.*}.$2" ] || { echo "FAIL $file: no ${file%.*}.$2 beside it, so nothing runs it"; failed=1; } ;;
+		esac
+	done
+}
+paired tests evg out
+paired tests/check evg out
+paired tests/reject evg err
+for flags in tests/reject/*/flags; do
+	paired "$(dirname "$flags")" evg err
+done
 for source in tests/*.evg; do
 	name=$(basename "$source" .evg)
 	cached "tests/$name" "file tests/$name.out" -- program "$compiler" "$name" || failed=1
