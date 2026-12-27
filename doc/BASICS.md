@@ -1839,7 +1839,7 @@ chain (`sleep(span).map(f).timeout(limit)`). A function passed to one is any `Ca
 | `a.join(b)` | both, as a tuple |
 | `a.select(b)` | whichever is first; the other is dropped |
 | `a.timeout(span)` | `a`'s value, or none after `span` |
-| `repeat(start, body)` | the loop with a wait in it: `body(state)` is a future of a `Step`, `Step::Again(state)` or `Step::Done(value)` |
+| `repeat(start, body)` | the loop with a wait in it: `body(state)` is a future of a `Step`, `Step::Again(state)` or `Step::Done(value)`; a poll takes at most 32 turns and then yields, `.turns(n)` sets another `turns::Turns` (never 0) |
 | `OneOf<A, B>::Left(a)`, `Right(b)` | either of two types of future in one type; gives an `Either<A::Out, B::Out>`, a pattern of `Left` and `Right` |
 | `choose(right, state, left, other)` | the `OneOf` of `left(state)` or, when `right`, of `other(state)` |
 | `sleep(span)` | the `Instant` it woke |

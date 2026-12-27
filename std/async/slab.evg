@@ -1,19 +1,23 @@
 use std::async::task::Task;
 
+/// Values filed under the `Task` each was given on insert. `items` and `keys` run side by side:
+/// the item at a place and the task it was filed under. `places` is read by a task's number and
+/// says where its item sits now. `free` holds the tasks whose items were removed, handed out
+/// again before a new number is made.
 type Slab<T> = struct {
 	items: Vec<T>;
-	keys: Vec<usize>;
+	keys: Vec<Task>;
 	places: Vec<usize>;
-	free: Vec<usize>;
+	free: Vec<Task>;
 };
 
 impl<T> Slab<T> {
 	fn new() -> Self {
 		Self {
 			items: Vec<T>::new(),
-			keys: Vec<usize>::new(),
+			keys: Vec<Task>::new(),
 			places: Vec<usize>::new(),
-			free: Vec<usize>::new(),
+			free: Vec<Task>::new(),
 		}
 	}
 
@@ -24,11 +28,10 @@ impl<T> Slab<T> {
 	method& place(task: Task) -> Option<usize>
 		ensures result is Some => (result as Some) < self.keys.len
 	{
-		let key = task.into_usize();
-		let place = self.places.try_index(key)?;
+		let place = self.places.try_index(task.into_usize())?;
 		let at = *place;
 		let holder = self.keys.try_index(at);
-		if holder is Some && *(holder as Some) == key {
+		if holder is Some && *(holder as Some) == task {
 			Option::Some(at)
 		} else {
 			Option::None()
@@ -42,15 +45,15 @@ impl<T> Slab<T> {
 
 	mut method& insert(value: T) -> Task {
 		let spare = self.free.pop();
-		let key = if spare is Some { spare as Some } else { self.places.len };
-		if key == self.places.len {
+		let task = if spare is Some { spare as Some } else { Task(self.places.len) };
+		if task.into_usize() == self.places.len {
 			self.places.push(self.items.len);
 		} else {
-			*self.places.try_index(key).or_panic() = self.items.len;
+			*self.places.try_index(task.into_usize()).or_panic() = self.items.len;
 		}
 		self.items.push(value);
-		self.keys.push(key);
-		Task(key)
+		self.keys.push(task);
+		task
 	}
 
 	mut method& remove(task: Task) -> Option<T> {
@@ -63,9 +66,9 @@ impl<T> Slab<T> {
 		self.items.swap(at, last);
 		self.keys.swap(at, last);
 		let moved = *self.keys.try_index(at).or_panic();
-		*self.places.try_index(moved).or_panic() = at;
+		*self.places.try_index(moved.into_usize()).or_panic() = at;
 		self.keys.pop();
-		self.free.push(task.into_usize());
+		self.free.push(task);
 		self.items.pop()
 	}
 }

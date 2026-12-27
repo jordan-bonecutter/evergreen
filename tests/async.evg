@@ -8,6 +8,7 @@ use std::async::sleep::Sleep;
 use std::async::sleep::sleep;
 use std::async::step::Step;
 use std::async::timeout::Timeout;
+use std::async::turns::Turns;
 use std::async::virtual_time::VirtualTime;
 use std::time::duration::Nanoseconds;
 use std::time::instant::Instant;
@@ -93,6 +94,26 @@ fn idle() {
 	);
 }
 
+fn busy(limit: usize, turns: Turns) -> infer {
+	repeat(0, fn(count: usize) -> infer {
+		sleep(Nanoseconds { count: 0 }).map(fn(woke: Instant) -> infer {
+			if count == limit {
+				return Step<usize, usize>::Done(limit);
+			}
+			Step<usize, usize>::Again(count + 1)
+		})
+	}).turns(turns)
+}
+
+fn yielding<B: Future>(turns: usize, long: B, short: B) where B::Out == usize {
+	let executor = Executor<B, VirtualTime>::new(VirtualTime::new());
+	executor.spawn(long);
+	executor.spawn(short);
+	let first = executor.next().or_panic();
+	let second = executor.next().or_panic();
+	print("busy loops of {turns} turns a poll finish {first} then {second}\n");
+}
+
 fn main() {
 	let clock = VirtualTime::new();
 	let by_builders = block_on(built(4), &mut clock);
@@ -125,4 +146,6 @@ fn main() {
 	);
 	race(built);
 	idle();
+	yielding(32, busy(5, 32), busy(1, 32));
+	yielding(2, busy(5, 2), busy(1, 2));
 }

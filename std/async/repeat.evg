@@ -1,19 +1,34 @@
 use std::async::context::Context;
 use std::async::future::Future;
 use std::async::step::Step;
+use std::async::turns::Turns;
 
-const TURNS = 32;
+/// The turns a `Repeat` takes in one poll unless `Repeat::turns` says otherwise. After its turns a
+/// poll hands the thread back to the executor and asks to be polled again at once, so a body that
+/// never waits cannot starve the other tasks. 32 keeps that yield rare for a busy loop while
+/// bounding how long one task holds the thread.
+const TURNS: Turns = 32;
 
 type Repeat<S, F: Call<S, B>, B: Future, T> = struct {
 	body: F;
 	running: B;
+	turns: Turns;
 } where B::Out == Step<S, T>;
+
+impl<S, F, B, T> Repeat<S, F, B, T> {
+	/// Yields to the executor after `turns` turns in one poll instead of 32; a larger number
+	/// favours this loop's throughput, a smaller one the other tasks' latency.
+	method turns(turns: Turns) -> Self {
+		self.turns = turns;
+		self
+	}
+}
 
 impl<S, F, B, T> Future for Repeat<S, F, B, T> {
 	type Out = T;
 
 	mut method& poll(context: &mut Context) -> Option<T> {
-		for turn in 0..TURNS {
+		for turn in 0..self.turns.into_usize() {
 			let ready = self.running.poll(context)?;
 			match ready {
 				Done(value) => {
@@ -33,5 +48,5 @@ fn repeat<S, F: Call<S, B>, B: Future, T>(start: S, body: F) -> Repeat<S, F, B, 
 	where B::Out == Step<S, T>
 {
 	let running = body.call(start);
-	Repeat<S, F, B, T> { body: body, running: running }
+	Repeat<S, F, B, T> { body: body, running: running, turns: TURNS }
 }
