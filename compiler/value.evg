@@ -2,151 +2,90 @@ use instance::Instance;
 use integer::Integer128;
 use span::Span;
 
-type Held = Integer128 | Span | Instance | usize | bool | str | ();
-
-type Value = struct {
-	kind: usize;
-	held: Held;
-} where {
-	fact integer = self.kind == INTEGER <=> typeof(self.held) == Integer128;
-	fact boolean = self.kind == BOOLEAN <=> typeof(self.held) == bool;
-	fact list = self.kind == LIST || self.kind == NAMED <=> typeof(self.held) == Span;
-	fact instance = self.kind == STRUCT <=> typeof(self.held) == Instance;
-	fact id = (self.kind >= TYPE && self.kind != DIRECTORY && self.kind <= BUILTIN)
-		|| self.kind == HUGE
-		<=> typeof(self.held) == usize;
-	fact directory = self.kind == DIRECTORY <=> typeof(self.held) == str;
+type Value = pattern {
+	Integer(Integer128),
+	Boolean(bool),
+	Unit,
+	List(Span),
+	Struct(Instance),
+	Type(usize),
+	Function(usize),
+	Operation(usize),
+	Module(usize),
+	Directory(str),
+	Builtin(usize),
+	Named(Span),
+	Huge(usize),
 };
 
 impl Value {
-	const INTEGER = 0;
-	const BOOLEAN = 1;
-	const UNIT = 2;
-	const LIST = 3;
-	const STRUCT = 4;
-	const TYPE = 5;
-	const FUNCTION = 6;
-	const OPERATION = 7;
-	const MODULE = 8;
-	const DIRECTORY = 9;
-	const BUILTIN = 10;
-	const NAMED = 11;
-	const HUGE = 12;
-
-	fn integer(value: Integer128) -> Self {
-		Self { kind: INTEGER, held: value }
-	}
-
-	fn huge(at: usize) -> Self {
-		Self { kind: HUGE, held: at }
-	}
-
 	fn count(value: usize) -> Self {
-		Self::integer(Integer128::from(value.into_u64()))
-	}
-
-	fn boolean(value: bool) -> Self {
-		Self { kind: BOOLEAN, held: value }
-	}
-
-	fn unit() -> Self {
-		Self { kind: UNIT, held: () }
+		Self::Integer(Integer128::from(value.into_u64()))
 	}
 
 	fn list(start: usize, count: usize) -> Self {
-		Self { kind: LIST, held: Span { start: start, count: count } }
-	}
-
-	fn named(span: Span) -> Self {
-		Self { kind: NAMED, held: span }
+		Self::List(Span { start: start, count: count })
 	}
 
 	fn instance(of: usize, fields: usize) -> Self {
-		Self { kind: STRUCT, held: Instance { of: of, fields: fields } }
-	}
-
-	fn of_type(id: usize) -> Self {
-		Self { kind: TYPE, held: id }
-	}
-
-	fn function(id: usize) -> Self {
-		Self { kind: FUNCTION, held: id }
-	}
-
-	fn operation(id: usize) -> Self {
-		Self { kind: OPERATION, held: id }
-	}
-
-	fn module(scope: usize) -> Self {
-		Self { kind: MODULE, held: scope }
-	}
-
-	fn directory(path: str) -> Self {
-		Self { kind: DIRECTORY, held: path }
-	}
-
-	fn builtin(code: usize) -> Self {
-		Self { kind: BUILTIN, held: code }
+		Self::Struct(Instance { of: of, fields: fields })
 	}
 
 	method number() -> Integer128 {
-		if self.kind != INTEGER {
-			panic("a value of kind {self.kind} is not an integer");
+		if self is Integer {
+			return self as Integer;
 		}
-		self.held as Integer128
-	}
-
-	method huge_at() -> usize {
-		if self.kind != HUGE {
-			panic("a value of kind {self.kind} is not a huge integer");
-		}
-		self.held as usize
+		panic("a value of kind {self.tag} is not an integer")
 	}
 
 	method is_integer() -> bool {
-		self.kind == INTEGER || self.kind == HUGE
+		self is Integer || self is Huge
 	}
 
 	method truth() -> bool {
-		if self.kind != BOOLEAN {
-			panic("a value of kind {self.kind} is not a boolean");
+		if self is Boolean {
+			return self as Boolean;
 		}
-		self.held as bool
+		panic("a value of kind {self.tag} is not a boolean")
 	}
 
 	method span() -> Span {
-		if self.kind != LIST && self.kind != NAMED {
-			panic("a value of kind {self.kind} is not a list");
+		if self is List {
+			return self as List;
 		}
-		self.held as Span
+		if self is Named {
+			return self as Named;
+		}
+		panic("a value of kind {self.tag} is not a list")
 	}
 
 	method instance_of() -> Instance {
-		if self.kind != STRUCT {
-			panic("a value of kind {self.kind} is not a struct");
+		if self is Struct {
+			return self as Struct;
 		}
-		self.held as Instance
+		panic("a value of kind {self.tag} is not a struct")
 	}
 
 	method id() -> usize {
-		if self.kind < TYPE || self.kind == DIRECTORY || self.kind > BUILTIN {
-			panic("a value of kind {self.kind} holds no id");
+		match self {
+			Type(id) => id,
+			Function(id) => id,
+			Operation(id) => id,
+			Module(id) => id,
+			Builtin(id) => id,
+			_ => panic("a value of kind {self.tag} holds no id"),
 		}
-		self.held as usize
-	}
-
-	method path() -> str {
-		if self.kind != DIRECTORY {
-			panic("a value of kind {self.kind} is not a directory");
-		}
-		self.held as str
 	}
 
 	method is_byte() -> bool {
-		self.kind == INTEGER && self.number().high == 0 && self.number().low < 256
+		if self is Integer {
+			let number = self as Integer;
+			return number.high == 0 && number.low < 256;
+		}
+		false
 	}
 
 	method is_type() -> bool {
-		self.kind == TYPE || self.kind == UNIT
+		self is Type || self is Unit
 	}
 }
