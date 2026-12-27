@@ -356,10 +356,10 @@ There is no x86, wasm, ELF or Linux in `compiler/`. A target is a machine
 and a platform, both Evergreen:
 
 ```
-machines/x86_64/        types, operators as bytes, registers, frame access
-machines/x86_64/v3/     what an x86_64 with AVX2 does differently
+machines/x86_64/               types, operators as bytes, registers, frame access
+machines/x86_64/v3/            what an x86_64 with AVX2 does differently
 machines/wasm32/
-platforms/x86_64-linux/ entry point, system calls, executable header
+platforms/parts/linux_x86_64/  entry point, system calls, executable header
 platforms/wasm32-wasi/
 ```
 

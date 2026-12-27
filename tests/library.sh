@@ -41,8 +41,10 @@ verified() {
 	shift 2
 	printf '%s\n' "$@" | xargs "$EVG" --library --root "$PWD" --machine "$machine" --platform "$platform"
 }
+platforms=()
 library() {
 	local files
+	platforms+=("$2")
 	files=$({
 		find "$PWD/core" "$PWD/std" -name '*.evg'
 		chain platforms "$2" | awk -F/ '!seen[$NF]++'
@@ -60,6 +62,41 @@ library wasm32 wasm32-wasi "$X11|$WEB|$JNI|$LINUX|$WIDE|$STATIC|$OBJC"
 library wasm32 wasm32-web "$X11|/std/(env|fs)/|/std/x509/system_roots\.evg$|/std/ui/(android|ios|wayland)/|$JNI|$LINUX|$WIDE|$STATIC|$OBJC"
 library aarch64/shared ios/aarch64 "$X11|$WEB|$JNI|$LINUX|$WIDE|$STATIC"
 library x86_64 x86_64-windows "$X11|$WEB|$JNI|$LINUX|$WIDE|$STATIC|$OBJC"
+shadowed() {
+	local platform
+	for platform in $(printf '%s\n' "${platforms[@]}" | sort -u); do
+		chain platforms "$platform" | sed "s|^$PWD/||" |
+			awk -F/ -v p="$platform" 'seen[$NF] { print p ": " $0 " hidden by " seen[$NF]; next } { seen[$NF] = $0 }'
+	done
+}
+hidden=$(shadowed)
+while read -r platform file _ _ winner; do
+	if [ -n "$file" ] && cmp -s "$file" "$winner"; then
+		echo "FAIL library/shadowed: $file is the same as $winner, which hides it on ${platform%:}; delete it"
+		exit 1
+	fi
+done <<< "$hidden"
+if [ "$hidden" != "$(cat tests/library/shadowed)" ]; then
+	echo "FAIL library/shadowed: the files a parents chain hides changed; if each is meant, tests/library/shadowed becomes:"
+	echo "$hidden"
+	exit 1
+fi
+contracts() {
+	local files=("machines/$1/signed.evg" "machines/$1/unsigned.evg" "machines/$1/float.evg")
+	[ -f "machines/$1/bits.evg" ] && files+=("machines/$1/bits.evg")
+	awk -f tests/library/contracts.awk "${files[@]}"
+}
+clauses() {
+	awk '{ print substr($0, match($0, / (where|ensures) /) + 1) }' | sort
+}
+for machine in aarch64 wasm32; do
+	differing=$(awk -F'\t' 'NR == FNR { seen[$1] = $2; next } ($1 in seen) && seen[$1] != $2 { print $1 }' \
+		<(contracts x86_64) <(contracts "$machine"))
+	if [ -n "$differing" ] || ! diff <(contracts x86_64 | clauses) <(contracts "$machine" | clauses); then
+		echo "FAIL library/contracts: the trusted number contracts of x86_64 and $machine differ${differing:+ at }$differing"
+		exit 1
+	fi
+done
 cached library/option_reference -- "$EVG" --library --root "$PWD" --machine x86_64 --platform x86_64-linux tests/library/option_reference.evg
 untyped() {
 	root=build/untyped
