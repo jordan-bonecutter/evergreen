@@ -3,69 +3,35 @@ use std::io_error::IoError;
 use std::tls::tls_error::TlsError;
 use std::url::url_error::UrlError;
 
-type TransferError = struct {
-	kind: usize;
-	code: usize;
-	detail: usize;
+type TransferError = pattern {
+	Url(UrlError),
+	Unsupported,
+	Io(IoError),
+	Http(HttpError),
+	Tls(TlsError),
+	NoAddress,
+	Tunnel,
 };
 
 impl TransferError {
-	const URL = 0;
-	const UNSUPPORTED = 1;
-	const IO = 2;
-	const HTTP = 3;
-	const TLS = 4;
-	const NO_ADDRESS = 5;
-	const TUNNEL = 6;
-
-	fn url(error: UrlError) -> Self {
-		Self { kind: Self::URL, code: error.kind, detail: 0 }
-	}
-
-	fn unsupported() -> Self {
-		Self { kind: Self::UNSUPPORTED, code: 0, detail: 0 }
-	}
-
-	fn tunnel() -> Self {
-		Self { kind: Self::TUNNEL, code: 0, detail: 0 }
-	}
-
-	fn no_address() -> Self {
-		Self { kind: Self::NO_ADDRESS, code: 0, detail: 0 }
-	}
-
-	fn io(error: IoError) -> Self {
-		Self { kind: Self::IO, code: error.code, detail: 0 }
-	}
-
-	fn http(error: HttpError) -> Self {
-		Self { kind: Self::HTTP, code: error.kind, detail: 0 }
-	}
-
 	fn tls(error: TlsError) -> Self {
-		if error.kind == TlsError::IO {
-			return Self { kind: Self::IO, code: error.code, detail: 0 };
+		if error is Io {
+			return Self::Io(error as Io);
 		}
-		Self { kind: Self::TLS, code: error.kind, detail: error.code }
+		Self::Tls(error)
 	}
 
 	method& format(to: &mut String) {
-		if self.kind == Self::URL {
-			to.push_str(UrlError { kind: self.code }.describe());
-		} else if self.kind == Self::IO {
-			to.push_str("system error {self.code}".as_str());
-		} else if self.kind == Self::TUNNEL {
-			to.push_str("CONNECT asks for a tunnel, which fetch does not open");
-		} else if self.kind == Self::NO_ADDRESS {
-			to.push_str("the host name has no IPv4 address");
-		} else if self.kind == Self::TLS {
-			TlsError { kind: self.code, code: self.detail }.format(to);
-		} else if self.kind == Self::HTTP {
-			to.push_str(HttpError { kind: self.code }.describe());
-		} else {
-			to.push_str(
+		match self {
+			Url(error) => error.format(to),
+			Unsupported => to.push_str(
 				"only http:// URLs to an IPv4 address or localhost can be fetched"
-			);
+			),
+			Io(error) => error.format(to),
+			Http(error) => error.format(to),
+			Tls(error) => error.format(to),
+			NoAddress => to.push_str("the host name has no IPv4 address"),
+			Tunnel => to.push_str("CONNECT asks for a tunnel, which fetch does not open"),
 		}
 	}
 }

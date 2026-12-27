@@ -5,6 +5,7 @@ use inst::close;
 use knowledge::gather;
 use knowledge::in_view;
 use known_term::KnownTerm;
+use place::Place;
 use plot::Plot;
 use spot::Spot;
 use term::Term;
@@ -614,6 +615,32 @@ fn example(verifier: &mut Verifier, goal: usize, leaves: &Vec<usize>, at: usize)
 			);
 		}
 	}
+	let told = explained(verifier, goal, leaves, &known, stated_at(verifier, at).as_str());
+	if verifier.walk.contract is None
+		|| verifier.walk.stating == 0
+		|| told.len() != 0 && told != "; it is false here"
+	{
+		return told;
+	}
+	let named = Vec<KnownTerm>::new();
+	contracted(verifier, (verifier.walk.contract as Some), &mut named);
+	let stated = explained(
+		verifier,
+		goal,
+		leaves,
+		&named,
+		stated_at(verifier, verifier.walk.stating).as_str(),
+	);
+	if stated.len() > told.len() { stated } else { told }
+}
+
+fn explained(
+	verifier: &mut Verifier,
+	goal: usize,
+	leaves: &Vec<usize>,
+	known: &Vec<KnownTerm>,
+	text: str,
+) -> String {
 	let named = Vec<KnownTerm>::new();
 	for i in 0..leaves.len {
 		for j in 0..known.len {
@@ -626,15 +653,26 @@ fn example(verifier: &mut Verifier, goal: usize, leaves: &Vec<usize>, at: usize)
 			}
 		}
 	}
-	let text = stated_at(verifier, at);
 	if verifier.walk.prover.prove(verifier.walk.prover.not(goal)) {
-		let values = valued(verifier, &known, text.as_str(), false);
+		let values = valued(verifier, known, text, false);
+		if values.len() == 0 {
+			values = world(verifier, &named, goal);
+		}
 		return if values.len() == 0 {
 			"; it is false here"
 		} else {
 			"; it is false here: {values}"
 		};
 	}
+	let found = world(verifier, &named, goal);
+	if found.len() != 0 {
+		return "; nothing known rules out {found}";
+	}
+	let values = valued(verifier, known, text, true);
+	if values.len() == 0 { "" } else { "; here {values}" }
+}
+
+fn world(verifier: &mut Verifier, named: &Vec<KnownTerm>, goal: usize) -> String {
 	let start = verifier.walk.prover.mark();
 	let falsity = verifier.walk.prover.truth(false);
 	let candidates = candidates(verifier, goal);
@@ -659,11 +697,28 @@ fn example(verifier: &mut Verifier, goal: usize, leaves: &Vec<usize>, at: usize)
 		}
 	}
 	verifier.walk.prover.rewind(start);
-	if world.len() != 0 {
-		return "; nothing known rules out {world}";
+	world
+}
+
+fn contracted(verifier: &mut Verifier, contract: usize, known: &mut Vec<KnownTerm>) {
+	let slots = verifier.lowering.program.contracts.try_index(contract).or_panic().slots.len;
+	for slot in 0..verifier.walk.windows.len.min(slots) {
+		let storage = *verifier.lowering.program.contracts
+			.try_index(contract)
+			.or_panic().slots
+			.try_index(slot)
+			.or_panic();
+		if storage.name.len != 0 {
+			gather(
+				verifier,
+				known,
+				storage.name,
+				verifier.walk.spot(Place { slot: slot, offset: 0 }),
+				storage.ty,
+				0,
+			);
+		}
 	}
-	let values = valued(verifier, &known, text.as_str(), true);
-	if values.len() == 0 { "" } else { "; here {values}" }
 }
 
 fn written(verifier: &Verifier, name: str, at: usize, site: usize) -> bool {

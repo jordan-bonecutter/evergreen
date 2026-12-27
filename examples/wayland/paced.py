@@ -203,7 +203,12 @@ while True:
         clicked = None
         waking = now + 0.05 + (len(latencies) % 7) * PERIOD / 7
     if now >= vblank:
-        done = compositor.vblank()
+        try:
+            done = compositor.vblank()
+        except BrokenPipeError:
+            if step == "closing":
+                break
+            raise
         if step == "pulsing":
             pulses += 1
             dones += done

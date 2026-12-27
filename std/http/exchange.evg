@@ -1,6 +1,5 @@
 use std::buf_reader::BufReader;
 use std::http::handler::Handler;
-use std::http::http_error::HttpError;
 use std::http::limits::Limits;
 use std::http::request::Request;
 use std::http::request_parser::RequestParser;
@@ -20,7 +19,7 @@ fn read_request<S: Read>(
 		if reader.buffered().len == 0 {
 			let filled = reader.fill();
 			if filled is Err {
-				return Result::Err(TransferError::io(filled.error()));
+				return Result::Err(TransferError::Io((filled as Err)));
 			}
 			if (filled as Ok) == 0 && !parser.has_started() {
 				return Result::Ok(Option<Request>::None());
@@ -33,7 +32,7 @@ fn read_request<S: Read>(
 	}
 	let parsed = parser.finish();
 	if parsed is Err {
-		return Result::Err(TransferError::http(parsed.error()));
+		return Result::Err(TransferError::Http((parsed as Err)));
 	}
 	Result::Ok(Option<Request>::Some(parsed as Ok))
 }
@@ -48,7 +47,7 @@ fn read_response<S: Read>(
 		if reader.buffered().len == 0 {
 			let filled = reader.fill();
 			if filled is Err {
-				return Result::Err(TransferError::io(filled.error()));
+				return Result::Err(TransferError::Io((filled as Err)));
 			}
 			if reader.buffered().len == 0 {
 				parser.end();
@@ -58,7 +57,7 @@ fn read_response<S: Read>(
 	}
 	let parsed = parser.finish();
 	if parsed is Err {
-		return Result::Err(TransferError::http(parsed.error()));
+		return Result::Err(TransferError::Http((parsed as Err)));
 	}
 	Result::Ok(parsed as Ok)
 }
@@ -72,7 +71,7 @@ fn send<S: Read + Write>(
 	request.write_to(&mut bytes);
 	let failed = reader.source.write_all(bytes.as_str());
 	if failed is Some {
-		return Result::Err(TransferError::io(failed as Some));
+		return Result::Err(TransferError::Io(failed as Some));
 	}
 	read_response<S>(reader, limits, request.method.as_str() == "HEAD")
 }
@@ -87,11 +86,7 @@ fn answer<S: Read + Write>(reader: &mut BufReader<S>, response: &Response, to_he
 }
 
 fn refusal(error: TransferError) -> Response {
-	let status: u16 = if error.kind == TransferError::HTTP {
-		HttpError { kind: error.code }.status()
-	} else {
-		400
-	};
+	let status: u16 = if error is Http { (error as Http).status() } else { 400 };
 	let response = Response::text(status, "{error}\n".as_str());
 	response.headers.add("Connection", "close");
 	response
@@ -106,8 +101,8 @@ fn serve_connection<S: Read + Write, H: Handler>(
 	while open {
 		let read = read_request<S>(reader, limits);
 		if read is Err {
-			let error = read.error();
-			if error.kind == TransferError::HTTP {
+			let error = (read as Err);
+			if error is Http {
 				answer<S>(reader, &refusal(error), false);
 			}
 			return;

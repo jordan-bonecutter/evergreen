@@ -16,17 +16,17 @@ fn probe() -> Result<(), WaylandError> {
 	let opened = Connection::open();
 	let made = Epoll::new();
 	if opened is Err {
-		return Result::Err(opened.error());
+		return Result::Err(opened as Err);
 	}
 	if made is Err {
-		return Result::Err(WaylandError::Io(made.error()));
+		return Result::Err(WaylandError::Io(made as Err));
 	}
 	let wire = opened as Ok;
 	let epoll = made as Ok;
 	epoll.watch(wire.descriptor(), 0);
 	let discovered = discover(&mut wire, &mut epoll);
 	if discovered is Err {
-		return Result::Err(discovered.error());
+		return Result::Err(discovered as Err);
 	}
 	let (registry, globals) = discovered as Ok;
 	if globals.compositor is None || globals.shm is None || globals.wm_base is None {
@@ -38,7 +38,7 @@ fn probe() -> Result<(), WaylandError> {
 	let shm = Shm { id: registry.bind((globals.shm as Some).0, "wl_shm", 1, &mut wire) };
 	let memory = SharedMemory::new(64 * 64 * 4);
 	if memory is Err {
-		return Result::Err(WaylandError::Io(memory.error()));
+		return Result::Err(WaylandError::Io(memory as Err));
 	}
 	let pool = shm.create_pool(memory.get(), &mut wire);
 	let buffer = pool.create_buffer(64, 64, &mut wire);
@@ -51,14 +51,14 @@ fn probe() -> Result<(), WaylandError> {
 	while !done {
 		let waited = wait(&mut wire, &mut epoll, Option<Nanoseconds>::None(), drained);
 		if waited is Err {
-			return Result::Err(waited.error());
+			return Result::Err(waited as Err);
 		}
 		drained = waited as Ok;
 		let next = wire.next();
 		while next is Some {
 			let got = next as Some;
 			if got is Err {
-				return Result::Err(got.error());
+				return Result::Err(got as Err);
 			}
 			let message = got as Ok;
 			if message.object == DISPLAY {

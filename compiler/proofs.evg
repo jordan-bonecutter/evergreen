@@ -5,6 +5,7 @@ use areas::Areas;
 use field::Field;
 use floor::Floor;
 use freed::Freed;
+use hashed::Hashed;
 use inst::Inst;
 use lent::Lent;
 use lowering::Lowering;
@@ -39,9 +40,9 @@ use word_set::WordSet;
 type Proofs = struct {
 	proven: Proven;
 	salt: Digest;
-	key: Digest;
-	memo: Vec<Digest>;
-	areas: Vec<Digest>;
+	key: Option<Digest>;
+	memo: Vec<Hashed>;
+	areas: Vec<Option<Digest>>;
 	twins: HashMap(usize, usize);
 	stack: Vec<usize>;
 	reach: usize;
@@ -121,7 +122,7 @@ impl Proofs {
 	const RULE = 3;
 
 	fn closed() -> Self {
-		Self::over(Proven::closed(), Digest::none())
+		Self::over(Proven::closed(), Digest::seed())
 	}
 
 	fn open(compiler: str) -> Self {
@@ -147,9 +148,9 @@ impl Proofs {
 		Self {
 			proven: proven,
 			salt: salt,
-			key: Digest::none(),
-			memo: Vec<Digest>::new(),
-			areas: Vec<Digest>::new(),
+			key: Option<Digest>::None(),
+			memo: Vec<Hashed>::new(),
+			areas: Vec<Option<Digest>>::new(),
 			twins: HashMap(usize, usize)::new(),
 			stack: Vec<usize>::new(),
 			reach: usize::MAX,
@@ -174,13 +175,14 @@ impl Proofs {
 		self.code(lowering, borrows, BODY, index, &mut made);
 		made.join(self.node(lowering, borrows, index * KINDS + CALLEE));
 		self.ledger(borrows, index, &mut made);
-		self.key = made.sealed();
-		self.sound && self.proven.has(self.key)
+		let key = made.sealed();
+		self.key = Option<Digest>::Some(key);
+		self.sound && self.proven.has(key)
 	}
 
 	mut method& learn() {
-		if self.sound {
-			self.proven.add(self.key);
+		if self.sound && self.key is Some {
+			self.proven.add(self.key as Some);
 		}
 	}
 
@@ -249,9 +251,9 @@ impl Proofs {
 			at: 0,
 		};
 		made.stir();
-		let key = inst.ty * KINDS;
-		if key < self.memo.len && self.memo[key].low != 0 {
-			made.join(self.memo[key]);
+		let known = self.sound_digest(inst.ty * KINDS);
+		if known is Some {
+			made.join(known as Some);
 			*into = made;
 			return;
 		}
@@ -395,36 +397,40 @@ impl Proofs {
 		value: Value,
 		into: &mut Digest,
 	) {
-		into.take(value.kind);
-		if value.kind == Value::TYPE {
-			self.ty(lowering, borrows, value.id(), into);
-		} else if value.kind == Value::FUNCTION {
-			let function = value.id();
-			let routine = if function < lowering.indexes.len {
-				*lowering.indexes.try_index(function).or_panic()
-			} else {
-				Option(usize)::None()
-			};
-			if routine is Some {
-				into.join(self.node(lowering, borrows, (routine as Some) * KINDS + CALLEE));
-			} else {
-				self.spot(
-					&lowering.evaluator.sources,
-					lowering.evaluator.tree.declarations
-						.try_index(
-							lowering.evaluator.functions.try_index(function).or_panic().declaration
-						)
-						.or_panic().at,
-					into,
-				);
+		into.take(value.tag.into_usize());
+		match value {
+			Type(id) => self.ty(lowering, borrows, id, into),
+			Function(function) => {
+				let routine = if function < lowering.indexes.len {
+					*lowering.indexes.try_index(function).or_panic()
+				} else {
+					Option(usize)::None()
+				};
+				if routine is Some {
+					into.join(self.node(lowering, borrows, (routine as Some) * KINDS + CALLEE));
+				} else {
+					self.spot(
+						&lowering.evaluator.sources,
+						lowering.evaluator.tree.declarations
+							.try_index(
+								lowering.evaluator.functions
+									.try_index(function)
+									.or_panic().declaration
+							)
+							.or_panic().at,
+						into,
+					);
+				}
 			}
-		} else if value.is_integer() && value.kind != Value::HUGE {
-			into.take(value.number().low.into_usize());
-			into.take(value.number().high.into_usize());
-		} else if value.kind == Value::BOOLEAN {
-			into.take(value.truth().into_usize());
-		} else if value.kind != Value::UNIT {
-			self.sound = false;
+			Integer(number) => {
+				into.take(number.low.into_usize());
+				into.take(number.high.into_usize());
+			}
+			Boolean(truth) => into.take(truth.into_usize()),
+			Unit => {}
+			_ => {
+				self.sound = false;
+			}
 		}
 	}
 
@@ -469,8 +475,9 @@ impl Proofs {
 
 	mut method& ty(lowering: &mut Lowering, borrows: &mut Borrows, id: usize, into: &mut Digest) {
 		let key = id * KINDS + TYPE;
-		if key < self.memo.len && self.memo[key].low != 0 {
-			into.join(self.memo[key]);
+		let known = self.sound_digest(key);
+		if known is Some {
+			into.join(known as Some);
 		} else {
 			into.join(self.node(lowering, borrows, key));
 		}
@@ -503,14 +510,29 @@ impl Proofs {
 		into.take(at - file.start);
 	}
 
+	method& sound_digest(key: usize) -> Option<Digest> {
+		let found = self.memo.try_index(key);
+		if found is None {
+			return Option<Digest>::None();
+		}
+		let known = *(found as Some);
+		if known is Sound {
+			return Option<Digest>::Some(known as Sound);
+		}
+		Option<Digest>::None()
+	}
+
 	mut method& node(lowering: &mut Lowering, borrows: &mut Borrows, key: usize) -> Digest {
 		while self.memo.len <= key {
-			self.memo.push(Digest::none());
+			self.memo.push(Hashed::Unseen());
 		}
 		let known = *(self.memo.try_index(key) as Some);
-		if !known.is_none() {
-			self.sound = self.sound && known.low != 0;
-			return known;
+		if known is Sound {
+			return known as Sound;
+		}
+		if known is Unsound {
+			self.sound = false;
+			return known as Unsound;
 		}
 		for back in 0..self.stack.len {
 			if *self.stack.try_index(self.stack.len - 1 - back).or_panic() == key {
@@ -540,9 +562,9 @@ impl Proofs {
 			self.alone(lowering, key, done);
 		}
 		if !self.sound {
-			*self.memo.try_index(key).or_panic() = Digest::unsound();
+			*self.memo.try_index(key).or_panic() = Hashed::Unsound(done);
 		} else if closed {
-			*self.memo.try_index(key).or_panic() = done;
+			*self.memo.try_index(key).or_panic() = Hashed::Sound(done);
 		}
 		self.sound = self.sound && sound;
 		self.reach = self.reach.min(reach);
@@ -560,7 +582,7 @@ impl Proofs {
 			return;
 		}
 		if !lowering.alike(other / KINDS, key / KINDS) {
-			*self.memo.try_index(other).or_panic() = Digest::unsound();
+			*self.memo.try_index(other).or_panic() = Hashed::Unsound(digest);
 			self.sound = false;
 		}
 	}
@@ -587,16 +609,16 @@ impl Proofs {
 			volatile: into.flag(info.volatile),
 			scope: 0,
 			body: 0,
-			facts: into.some(info.facts),
+			facts: into.presence(info.facts),
 			size: into.word(info.size),
 			alignment: into.word(info.alignment),
 			fields: Span { start: 0, count: 0 },
 			state: into.word(info.state),
-			claim: into.some(info.claim),
-			traits: into.some(info.traits),
-			only: into.some(info.only),
-			subs: into.some(info.subs),
-			usual: into.some(info.usual),
+			claim: into.presence(info.claim),
+			traits: into.presence(info.traits),
+			only: into.presence(info.only),
+			subs: into.presence(info.subs),
+			usual: into.presence(info.usual),
 			abstract: into.flag(info.abstract),
 			dropless: into.flag(info.dropless),
 			float: into.flag(info.float),
@@ -686,16 +708,16 @@ impl Proofs {
 		value: Value,
 		into: &mut Digest,
 	) {
-		into.take(value.kind);
-		if value.kind == Value::TYPE {
-			self.ty(lowering, borrows, value.id(), into);
+		into.take(value.tag.into_usize());
+		if value is Type {
+			self.ty(lowering, borrows, value as Type, into);
 		} else if lowering.evaluator.is_bytes(value) {
 			let shown = String::new();
 			lowering.evaluator.push_bytes(value, &mut shown);
 			into.text(shown.as_str());
-		} else if value.kind == Value::NAMED {
+		} else if value is Named {
 			return;
-		} else if value.is_integer() || value.kind == Value::BOOLEAN || value.kind == Value::UNIT {
+		} else if value.is_integer() || value is Boolean || value is Unit {
 			let shown = String::new();
 			lowering.evaluator.show(value, &mut shown);
 			into.text(shown.as_str());
@@ -855,9 +877,9 @@ impl Proofs {
 			branch: op.branch,
 			immediate: op.immediate,
 			branch_immediate: op.branch_immediate,
-			fold: into.some(op.fold),
+			fold: into.presence(op.fold),
 			corners: into.word(op.corners),
-			within: into.some(op.within),
+			within: into.presence(op.within),
 			count: into.word(op.count),
 			has_result: into.flag(op.has_result),
 			function: 0,
@@ -929,12 +951,15 @@ impl Proofs {
 	}
 
 	mut method& area(borrows: &mut Borrows, id: usize) -> Digest {
+		if id == 0 {
+			return Digest::seed();
+		}
 		while self.areas.len <= id {
-			self.areas.push(Digest::none());
+			self.areas.push(Option<Digest>::None());
 		}
 		let known = *(self.areas.try_index(id) as Some);
-		if id == 0 || !known.is_none() {
-			return known;
+		if known is Some {
+			return known as Some;
 		}
 		let area = *borrows.areas.all.try_index(borrows.areas.at(id)).or_panic();
 		let made = self.area(borrows, borrows.areas.number(area.parent));
@@ -950,7 +975,7 @@ impl Proofs {
 		};
 		made.take((borrows.areas.number(area.under) != 0).into_usize());
 		let done = made.sealed();
-		*self.areas.try_index(id).or_panic() = done;
+		*self.areas.try_index(id).or_panic() = Option<Digest>::Some(done);
 		done
 	}
 }

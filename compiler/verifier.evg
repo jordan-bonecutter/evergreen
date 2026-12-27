@@ -1644,7 +1644,7 @@ impl Verifier {
 		let word = self.lowering.known.word;
 		let words = self.borrows.straight(callee, slot);
 		let floors = self.borrows.floors(callee, slot);
-		let lanes = WordSet::none();
+		let lanes = WordSet::empty();
 		for i in 0..floors.len {
 			let length = whole.shifted(floors[i].length * size);
 			let holder = whole.shifted(floors[i].pointer * size);
@@ -1872,6 +1872,7 @@ impl Verifier {
 		let split = false;
 		self.walk.deferred.clear();
 		self.walk.trusting = trusting;
+		let outer = replace(Option<usize>)(&mut self.walk.contract, Option<usize>::Some(index));
 		self.walk.checking = if late { Walk::ENSURES } else { Walk::WHERE };
 		let i: usize = 0;
 		while i < self.lowering.program.contracts.try_index(index).or_panic().insts.len {
@@ -1890,6 +1891,7 @@ impl Verifier {
 			}
 			i += 1;
 		}
+		self.walk.contract = outer;
 		self.walk.trusting = false;
 		self.walk.checking = Walk::BODY;
 	}
@@ -4344,6 +4346,7 @@ impl Verifier {
 			inst.count = 0;
 		}
 		let fact = self.read(self.walk.spot(inst.from), self.lowering.known.boolean);
+		self.walk.stating = inst.at;
 		if inst.count != 0 && !self.tries(inst, fact) {
 			return;
 		}

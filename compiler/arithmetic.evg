@@ -16,7 +16,7 @@ fn operate(
 	if evaluator.fractional(left) || evaluator.fractional(right) {
 		return evaluator.typeless(at);
 	}
-	if left.kind == Value::NAMED || right.kind == Value::NAMED {
+	if left is Named || right is Named {
 		return evaluator.error(
 			at,
 			"an ideal parameter says which value a type belongs to, and is erased, so nothing can read it",
@@ -31,12 +31,12 @@ fn operate(
 		);
 	}
 	if operator == EQ || operator == IFF {
-		return Value::boolean(same(evaluator, left, right, at));
+		return Value::Boolean(same(evaluator, left, right, at));
 	}
 	if operator == NE {
-		return Value::boolean(!same(evaluator, left, right, at));
+		return Value::Boolean(!same(evaluator, left, right, at));
 	}
-	if operator == CONCAT && left.kind == Value::LIST && right.kind == Value::LIST {
+	if operator == CONCAT && left is List && right is List {
 		return concat(evaluator, left.span(), right.span());
 	}
 	if (operator == BIT_OR || operator == CARRIED) && left.is_type() && right.is_type() {
@@ -56,22 +56,22 @@ fn operate(
 				"a pointer that may be absent is `Null | owned(T)`, with `std::null::Null`: `()` holds no bytes, so nothing at run time tells it from the pointer, and `Null` is the zero word `is Null` tests",
 			);
 		}
-		return Value::of_type(whole);
+		return Value::Type(whole);
 	}
-	if left.kind == Value::INTEGER && right.kind == Value::INTEGER {
+	if left is Integer && right is Integer {
 		return integers(evaluator, operator, left.number(), right.number(), at);
 	}
-	if left.kind == Value::BOOLEAN && right.kind == Value::BOOLEAN && operator == BIT_AND {
-		return Value::boolean(left.truth() && right.truth());
+	if left is Boolean && right is Boolean && operator == BIT_AND {
+		return Value::Boolean(left.truth() && right.truth());
 	}
-	if left.kind == Value::BOOLEAN && right.kind == Value::BOOLEAN && operator == BIT_OR {
-		return Value::boolean(left.truth() || right.truth());
+	if left is Boolean && right is Boolean && operator == BIT_OR {
+		return Value::Boolean(left.truth() || right.truth());
 	}
-	if left.kind == Value::LIST && right.kind == Value::LIST && is_ordering(operator) {
+	if left is List && right is List && is_ordering(operator) {
 		if !evaluator.is_bytes(left) || !evaluator.is_bytes(right) {
 			return evaluator.error(at, "expected a list of bytes");
 		}
-		return Value::boolean(
+		return Value::Boolean(
 			ordered(
 				operator,
 				less(evaluator, left.span(), right.span()),
@@ -109,13 +109,13 @@ fn integers(
 	at: usize,
 ) -> Value {
 	if is_ordering(operator) {
-		return Value::boolean(ordered(operator, left < right, right < left));
+		return Value::Boolean(ordered(operator, left < right, right < left));
 	}
 	let quick = small(operator, left, right);
 	if quick is Some {
-		return Value::integer((quick as Some));
+		return Value::Integer((quick as Some));
 	}
-	wholes(evaluator, operator, Value::integer(left), Value::integer(right), at)
+	wholes(evaluator, operator, Value::Integer(left), Value::Integer(right), at)
 }
 
 fn wholes(
@@ -129,7 +129,7 @@ fn wholes(
 	let second = evaluator.whole_of(right);
 	if is_ordering(operator) {
 		let order = first.order(&second);
-		return Value::boolean(ordered(operator, order < 0, order > 0));
+		return Value::Boolean(ordered(operator, order < 0, order > 0));
 	}
 	if operator != ADD
 		&& operator != SUB
@@ -225,16 +225,16 @@ fn kept(value: Integer128) -> Option<Integer128> {
 }
 
 fn unknown(evaluator: &Evaluator, value: Value) -> bool {
-	if value.kind == Value::TYPE {
-		return evaluator.tainted(value.id());
+	if value is Type {
+		return evaluator.tainted(value as Type);
 	}
-	let span = if value.kind == Value::LIST { value.span() } else { Span { start: 0, count: 0 } };
+	let span = if value is List { (value as List) } else { Span { start: 0, count: 0 } };
 	for i in 0..span.count {
 		if unknown(evaluator, *evaluator.values.try_index(span.start + i).or_panic()) {
 			return true;
 		}
 	}
-	let fields = if value.kind == Value::STRUCT {
+	let fields = if value is Struct {
 		evaluator.tree.count(evaluator.types.all.try_index(value.instance_of().of).or_panic().body)
 	} else {
 		0
@@ -251,45 +251,33 @@ fn unknown(evaluator: &Evaluator, value: Value) -> bool {
 }
 
 fn same(evaluator: &mut Evaluator, left: Value, right: Value, at: usize) -> bool {
-	let kind = left.kind;
-	if kind != right.kind {
+	if left.tag != right.tag {
 		return false;
 	}
-	if kind == Value::INTEGER {
-		return left.number() == right.number();
-	}
-	if kind == Value::HUGE {
-		return evaluator.whole_of(left).order(&evaluator.whole_of(right)) == 0;
-	}
-	if kind == Value::BOOLEAN {
-		return left.truth() == right.truth();
-	}
-	if kind == Value::UNIT {
-		return true;
-	}
-	if kind == Value::LIST {
-		let span = left.span();
-		return span.count == right.span().count
-			&& same_run(evaluator, span.start, right.span().start, span.count, at);
-	}
-	if kind == Value::STRUCT {
-		let instance = left.instance_of();
-		let count = evaluator.held(instance.of);
-		return instance.of == right.instance_of().of
-			&& same_run(evaluator, instance.fields, right.instance_of().fields, count, at);
-	}
-	if kind == Value::DIRECTORY {
-		return left.path() == right.path();
-	}
-	if kind == Value::TYPE {
-		if left.id() != right.id() && evaluator.erased(left.id()) == evaluator.erased(right.id()) {
-			evaluator.fail(
-				at,
-				"these types differ only in the value they name, which is erased, so nothing can compare them",
-			);
+	match left {
+		Integer(number) => number == right.number(),
+		Huge => evaluator.whole_of(left).order(&evaluator.whole_of(right)) == 0,
+		Boolean(truth) => truth == right.truth(),
+		Unit => true,
+		List(span) => span.count == right.span().count
+			&& same_run(evaluator, span.start, right.span().start, span.count, at),
+		Struct(instance) => {
+			let count = evaluator.held(instance.of);
+			instance.of == right.instance_of().of
+				&& same_run(evaluator, instance.fields, right.instance_of().fields, count, at)
 		}
+		Directory(path) => path == (right as Directory),
+		Type(id) => {
+			if id != right.id() && evaluator.erased(id) == evaluator.erased(right.id()) {
+				evaluator.fail(
+					at,
+					"these types differ only in the value they name, which is erased, so nothing can compare them",
+				);
+			}
+			id == right.id()
+		}
+		_ => left.id() == right.id(),
 	}
-	left.id() == right.id()
 }
 
 fn same_run(evaluator: &mut Evaluator, left: usize, right: usize, count: usize, at: usize) -> bool {

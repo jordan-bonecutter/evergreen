@@ -1,5 +1,6 @@
 use std::regex::byte_set::ByteSet;
-use std::regex::error::*;
+use std::regex::error::Error;
+use std::regex::fault::Fault;
 use std::regex::group::Group;
 use std::regex::look::*;
 use std::regex::node::Node;
@@ -26,15 +27,15 @@ impl Parser {
 	mut method& parse() -> Node {
 		let whole = Node::capture(Group::whole(), self.choice(0));
 		if self.at < self.pattern.len {
-			self.fail(UNEXPECTED_PAREN);
+			self.fail(Fault::UnexpectedParen());
 		}
 		if whole.size > 4 * LIMIT {
-			self.fail(TOO_LARGE);
+			self.fail(Fault::TooLarge());
 		}
 		whole
 	}
 
-	mut method& fail(kind: u8) {
+	mut method& fail(kind: Fault) {
 		if self.error is None {
 			self.error = Option<Error>::Some(Error { kind: kind, at: self.at });
 		}
@@ -88,7 +89,7 @@ impl Parser {
 			return body;
 		}
 		if self.repeat() is Some {
-			self.fail(NESTED_REPEAT);
+			self.fail(Fault::NestedRepeat());
 		}
 		Node::repeated(repeat as Some, body)
 	}
@@ -142,7 +143,7 @@ impl Parser {
 			});
 		}
 		if (max as Some) < (min as Some) {
-			self.fail(BAD_REPEAT);
+			self.fail(Fault::BadRepeat());
 			return Option::None();
 		}
 		Option::Some(Repeat {
@@ -159,7 +160,7 @@ impl Parser {
 			value = value * 10 + (self.pattern.data[self.at] - '0').into_usize();
 			self.at += 1;
 			if value > MOST {
-				self.fail(BAD_REPEAT);
+				self.fail(Fault::BadRepeat());
 			}
 		}
 		if self.at == from { Option<usize>::None() } else { Option<usize>::Some(value) }
@@ -184,7 +185,7 @@ impl Parser {
 		} else if byte == '$' {
 			Node::look(Look { kind: END })
 		} else if byte == '*' || byte == '+' || byte == '?' || (byte == '{' && self.counts()) {
-			self.fail(NOTHING_TO_REPEAT);
+			self.fail(Fault::NothingToRepeat());
 			Node::empty()
 		} else if byte >= 0xC0 {
 			self.character(byte)
@@ -208,24 +209,24 @@ impl Parser {
 
 	mut method& group(depth: usize) -> Node {
 		if depth >= DEPTH {
-			self.fail(TOO_DEEP);
+			self.fail(Fault::TooDeep());
 			return Node::empty();
 		}
 		let group = Option<Group>::None();
 		if self.takes('?') {
 			if !self.takes(':') {
-				self.fail(BAD_GROUP);
+				self.fail(Fault::BadGroup());
 			}
 		} else {
 			group = Group::numbered(self.groups);
 			self.groups += 1;
 			if group is None {
-				self.fail(TOO_MANY_GROUPS);
+				self.fail(Fault::TooManyGroups());
 			}
 		}
 		let body = self.choice(depth + 1);
 		if !self.takes(')') {
-			self.fail(MISSING_PAREN);
+			self.fail(Fault::MissingParen());
 		}
 		if group is None {
 			return body;
@@ -235,7 +236,7 @@ impl Parser {
 
 	mut method& escape() -> Node {
 		if self.at >= self.pattern.len {
-			self.fail(TRAILING_BACKSLASH);
+			self.fail(Fault::TrailingBackslash());
 			return Node::empty();
 		}
 		let byte = self.pattern.data[self.at];
@@ -271,7 +272,7 @@ impl Parser {
 		if control is Some || (byte < 0x80 && !is_word(byte)) {
 			return Option::Some(control.or(byte));
 		}
-		self.fail(BAD_ESCAPE);
+		self.fail(Fault::BadEscape());
 		Option::None()
 	}
 
@@ -279,7 +280,7 @@ impl Parser {
 		let high = self.hex();
 		let low = self.hex();
 		if high is None || low is None {
-			self.fail(BAD_ESCAPE);
+			self.fail(Fault::BadEscape());
 			return Option::None();
 		}
 		Option::Some(((high as Some) << 4) | (low as Some))
@@ -303,7 +304,7 @@ impl Parser {
 			first = false;
 		}
 		if !self.takes(']') {
-			self.fail(MISSING_BRACKET);
+			self.fail(Fault::MissingBracket());
 		}
 		Node::class(if inverted { set.inverted() } else { set })
 	}
@@ -321,7 +322,7 @@ impl Parser {
 		self.at += 1;
 		let high = self.class_byte(set);
 		if high is None || (high as Some) < (low as Some) {
-			self.fail(BAD_RANGE);
+			self.fail(Fault::BadRange());
 			return;
 		}
 		set.add(low as Some, high as Some);
@@ -334,7 +335,7 @@ impl Parser {
 		}
 		self.at += 1;
 		if (byte as Some) >= 0x80 {
-			self.fail(NOT_ASCII);
+			self.fail(Fault::NotAscii());
 			return Option::None();
 		}
 		if (byte as Some) == '[' && self.sees(':') && self.named_class(set) {
@@ -345,7 +346,7 @@ impl Parser {
 		}
 		let escaped = self.byte_at(self.at);
 		if escaped is None {
-			self.fail(TRAILING_BACKSLASH);
+			self.fail(Fault::TrailingBackslash());
 			return escaped;
 		}
 		self.at += 1;
@@ -370,7 +371,7 @@ impl Parser {
 		let negated = name.starts_with("^");
 		let named = ByteSet::posix(if negated { name.after(1) } else { name });
 		if named is None {
-			self.fail(NAMED_CLASS);
+			self.fail(Fault::NamedClass());
 			return true;
 		}
 		self.at += (end as Some) + 3;
