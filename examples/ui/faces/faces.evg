@@ -1,7 +1,8 @@
 use std::async::pending::Pending;
-use std::fetch::fetch;
+use std::font::font::Font;
 use std::ui::app::App;
 use std::ui::colour::Colour;
+use std::ui::environment::Environment;
 use std::ui::event::Event;
 use std::ui::face::Face;
 use std::ui::line::Line;
@@ -10,9 +11,7 @@ use std::ui::node::Node;
 use std::ui::paint::Paint;
 use std::ui::text_style::TextStyle;
 use std::ui::web::outside::Outside;
-use std::ui::web::run::parsed;
 
-const FONT = "../../examples/ui_native/LiberationSans-Regular.ttf";
 const HEADING = Face { family: "Liberation Sans", weight: 700 };
 
 type Faces = struct {
@@ -28,14 +27,10 @@ fn in_face(text: str, face: Face) -> Node<bool> {
 
 impl Outside for Faces {
 	type Work = Pending<bool>;
-
-	method& faces() -> Vec<Loaded> {
-		parsed(Vec<(Face, Option<String>)>::new().with((HEADING, fetch(FONT))))
-	}
 }
 
 impl App<bool> for Faces {
-	mut method& update(faced: bool, event: &Event) {
+	mut method& update(faced: bool, event: &Event, environment: &mut Environment) {
 		self.faced = faced;
 		print("faced {faced}\n");
 	}
@@ -49,4 +44,13 @@ impl App<bool> for Faces {
 				.with(in_face("toggle", Face::PLATFORM).on_click(!self.faced)),
 		).background(Paint::Solid(Colour::WHITE))
 	}
+}
+
+fn faced(environment: &mut Environment) {
+	let font = environment.read("font.ttf").and_then(Font::parse);
+	if font is None {
+		print("no font for {HEADING.family} {HEADING.weight}\n");
+		return;
+	}
+	environment.faces.add(Loaded { face: HEADING, font: font.unwrap() });
 }

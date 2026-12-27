@@ -1,11 +1,10 @@
 use machine::foreign::*;
+use platform::assets::Assets;
 use platform::instance::*;
 use platform::system::argument_count;
 use platform::system::argument_list;
 use platform::uikit::application_main;
-use std::env::argument;
 use std::font::font::Font;
-use std::fs::read_file;
 use std::objc::arguments::Arguments;
 use std::objc::arrival::Arrival;
 use std::objc::class::Class;
@@ -17,13 +16,15 @@ use std::objc::selector::Selector;
 use std::objc::text::string;
 use std::time::instant::Instant;
 use std::ui::app::App;
+use std::ui::environment::Environment;
 use std::ui::ios::doors::*;
 use std::ui::ios::drawing::selector;
-use std::ui::ios::outside::Outside;
 use std::ui::ios::session::Session;
 use std::ui::native::faces::Faces;
+use std::ui::native::loaded::Loaded;
 use std::ui::native::stage::Stage;
 
+const FONT = "font.ttf";
 const TOUCHED = "v32@0:8@16@24\0";
 
 fn class(name: str) -> Class {
@@ -85,23 +86,6 @@ fn launch() by {trustme} {
 	application_main(argument_count(), argument_list(), 0, name.word());
 }
 
-fn font() -> Option<Font> {
-	let program = argument(0);
-	if program is None {
-		return Option::None();
-	}
-	let path = program.unwrap();
-	let end = path.len;
-	while end > 0 && path[end - 1] != '/' {
-		end -= 1;
-	}
-	let file = read_file("{path.slice(0, end)}font.ttf".as_str());
-	if file is None {
-		return Option::None();
-	}
-	Font::parse(file.unwrap())
-}
-
 fn linked(ticker: &Id) -> Option<Id> {
 	let link = class("CADisplayLink\0").send(
 		selector("displayLinkWithTarget:selector:\0"),
@@ -130,7 +114,7 @@ fn linked(ticker: &Id) -> Option<Id> {
 	Option::Some(display)
 }
 
-fn launched<M: Clone, A: App<M> + Outside, F: CallOnce<(), A>>(start: F) -> bool {
+fn launched<M: Clone, A: App<M>, F: CallOnce<&mut Environment, A>>(start: F) -> bool {
 	let screens = class("UIScreen\0")
 		.send(selector("mainScreen\0"), &Arguments::none())
 		.to_option();
@@ -152,7 +136,8 @@ fn launched<M: Clone, A: App<M> + Outside, F: CallOnce<(), A>>(start: F) -> bool
 	let windows = made(class("UIWindow\0"), "initWithFrame:\0", &Arguments::none().rect(rect));
 	let views = made(class("EvergreenView\0"), "initWithFrame:\0", &Arguments::none().rect(rect));
 	let controllers = made(class("UIViewController\0"), "init\0", &Arguments::none());
-	let face = font();
+	let assets = Assets::here();
+	let face = assets.read(FONT).and_then(Font::parse);
 	if windows is None || views is None || controllers is None || face is None {
 		return false;
 	}
@@ -164,9 +149,9 @@ fn launched<M: Clone, A: App<M> + Outside, F: CallOnce<(), A>>(start: F) -> bool
 	sent(&controller, "setView:\0", &Arguments::none().object(&view));
 	sent(&window, "setRootViewController:\0", &Arguments::none().object(&controller));
 	sent(&window, "makeKeyAndVisible\0", &Arguments::none());
-	let app = start();
-	let faces = app.faces();
-	let stage = Stage<M, A>::new(app, Faces::new(face.unwrap(), faces));
+	let environment = Environment::new(Faces::new(face.unwrap(), Vec<Loaded>::new()), assets);
+	let app = start(&mut environment);
+	let stage = Stage<M, A>::new(app, environment);
 	keep<Session<M, A>>(Session<M, A>::new(stage, window, view, scale.into_f32()));
 	let kept = instance<Session<M, A>>();
 	if kept is None {
@@ -181,7 +166,7 @@ fn launched<M: Clone, A: App<M> + Outside, F: CallOnce<(), A>>(start: F) -> bool
 	true
 }
 
-fn run<M: Clone, A: App<M> + Outside, F: CallOnce<(), A>>(start: F) {
+fn run<M: Clone, A: App<M>, F: CallOnce<&mut Environment, A>>(start: F) {
 	let entry = entered();
 	if entry == 0 {
 		launch();

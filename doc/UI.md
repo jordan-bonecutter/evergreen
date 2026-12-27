@@ -25,7 +25,7 @@ impl Outside for Counter {
 }
 
 impl App<isize> for Counter {
-    mut method& update(step: isize, event: &Event) {
+    mut method& update(step: isize, event: &Event, environment: &mut Environment) {
         self.count += step;
     }
 
@@ -42,7 +42,7 @@ impl App<isize> for Counter {
 }
 
 fn main() {
-    run(fn() -> Counter { Counter { count: 0 } });
+    run(fn(environment: &mut Environment) -> Counter { Counter { count: 0 } });
 }
 ```
 
@@ -52,13 +52,14 @@ The program is a model, a message type, and two functions:
 
 ```evg
 trait App<M: Clone> {
-    mut method& update(message: M, event: &Event);
+    mut method& update(message: M, event: &Event, environment: &mut Environment);
     method& view() -> Node<M>;
     method& scale(platform: f32) -> f32 { platform }
 }
 ```
 
 `scale` has a default and is for an app that wants its own (Density, below).
+`environment` is what the app may load while it runs (Environment, below).
 
 `view` is a function of the model and nothing else. It returns the whole
 page as a value, which is laid out and drawn; nothing of the page before is
@@ -94,42 +95,63 @@ a copy.
 
 What the language makes awkward is in Gaps below.
 
+### Environment
+
+`std::ui::environment::Environment` is what an app may load or set while it
+runs, lent to `start` before the first frame and to every `update`; the stage
+owns it, because layout and drawing read it too:
+
+| `Environment` | |
+|---|---|
+| `faces: Faces` | the platform font, the fallback the platform finds itself, and the faces the app added: `faces.add(Loaded { face, font })` appends one (false when the face is the platform's, already there, or the table holds 65535), and the next frame lays the page out in it. Faces are never taken away, so every glyph already cached keeps its face |
+| `read(name) -> Option<String>` | a file the app ships with it, by a relative name: beside the program (`argument(0)`'s directory) on Linux, Windows and WASI, in the bundle on iOS, fetched beside the program on the web, from the APK's `assets/` on Android (`AAssetManager_open` on the asset manager the activity holds, no JNI). A name that is empty, absolute, holds `\`, a NUL, or an empty, `.` or `..` part is refused with `None` on every platform, before the platform is asked, so no name reaches above the program |
+
+So the same lines load a face on every platform. A resident belongs here
+only when the app loads or configures it at run time and the stage or the
+platform reads it back; the rest stays where it is:
+
+- **Model-shaped**, the app's own state: `scale(platform)` stays an `App`
+  function of the model, asked every frame, not a field to set.
+- **Platform-shaped**, lifecycle: `created`, `destroyed`, `work`, `listens`,
+  `heard` stay on each platform's `Outside`.
+- **Not yet**: the time zone is the process's (`TimeZone::system`), a paste
+  will be a message, and Android's `Lives` (a GL-bound resource) waits on
+  `Outside::lives` until a second platform has live pictures.
+
 ## Using it
 
 On the web a program is built with `--machine wasm32 --platform wasm32-web`
 and loaded by `platforms/wasm32-web/evergreen.mjs`. Its `main` is
 `std::ui::web::run::run(start)`, as on every platform: `start` makes the
-app once, and the app is also a `std::ui::web::outside::Outside`, which gives
-`type Work: Future;` (`Pending<M>` for none; each `work()` future runs on the
-page's `Browser` reactor and its result reaches `update`) and declares its
-own faces:
+app once, given the `Environment`, and the app is also a
+`std::ui::web::outside::Outside`, which gives `type Work: Future;`
+(`Pending<M>` for none; each `work()` future runs on the page's `Browser`
+reactor and its result reaches `update`):
 
 ```evg
 impl Outside for Dashboard {
     type Work = Pending<Message>;
-
-    method& faces() -> Vec<Loaded> {
-        parsed(Vec<(Face, Option<String>)>::new().with((DISPLAY, fetch("Inter-Bold.ttf"))))
-    }
 }
 
 fn main() {
-    run(fn() -> Dashboard { Dashboard { chosen: 1, climate: Climate { degrees: 21 }, speed: 88 } });
+    run(fn(environment: &mut Environment) -> Dashboard {
+        let font = environment.read("Inter-Bold.ttf").and_then(Font::parse);
+        if font is Some {
+            environment.faces.add(Loaded { face: DISPLAY, font: font.unwrap() });
+        }
+        Dashboard { chosen: 1, climate: Climate { degrees: 21 }, speed: 88 }
+    });
 }
 ```
 
 The platform font, `Face::PLATFORM`, is never the app's: a browser has no
-system font a page may read, so `run` fetches `font.ttf` beside the
-program, as iOS reads the `font.ttf` beside its binary; the deployment puts
-it there (`examples/ui/check.sh` copies Liberation Sans). `faces()`, asked
-once before the canvas is made, is a `Vec<Loaded>` as Android's
-`Outside::faces` gives (Faces), so one function of the app's can build the
-same faces, varied or featured, for both. `std::fetch::fetch(path)` waits
-for a file of the page's own site and gives its bytes as an
-`Option<String>`, empty unless the answer was 2xx. `parsed(files)` takes a
-`Face` and its file's bytes each: a face whose file is missing or does not
-parse is printed to the console (`no font for Inter 700`) and left out, so
-it is drawn in the platform font. A missing `font.ttf` (or one that does not
+system font a page may read, so `run` reads `font.ttf` beside the program,
+as iOS reads the `font.ttf` beside its binary; the deployment puts it there
+(`examples/ui/check.sh` copies Liberation Sans). On the web
+`environment.read(name)` is `std::fetch::fetch(name)`, which waits for a
+file of the page's own site and gives its bytes, empty unless the answer
+was 2xx. A face whose file is missing or does not parse is the app's to
+report and leave out, it is drawn in the platform font. A missing `font.ttf` (or one that does not
 parse) shows a sentence saying so on the page in a `<p>`, as does a browser
 that gives no WebGL2 context or shaders that do not compile, whose canvas
 is taken off the page so the sentence is seen; nothing is drawn.
@@ -1112,18 +1134,17 @@ before.
 page and the app agree on, given in every `TextStyle`; `Face::PLATFORM` is
 the platform's font.
 
-**Web.** As natively: the faces are the fonts the app's `Outside::faces()`
-gives, parsed (Using it), given to `Faces` with the platform font,
-`font.ttf` beside the program. A
+**Web.** As natively: the faces are the fonts the app adds to
+`environment.faces` (Using it), beside the platform font, `font.ttf`
+beside the program. A
 face is drawn only from the file given for it, never from the browser's
 fonts or `@font-face`. `examples/ui/faces` gives Liberation Sans as `Liberation
 Sans 700` and the platform font, and a click takes the heading's face off.
 
 **Native and web.** `std::ui` reads no font files but the platform font. The app
-declares its own in `Outside::faces` (each platform's `Outside`; a default
-of none) as a table, `Vec<Loaded>`, `Loaded { face: Face, font: Font }`,
-beside the platform font, which stays the fallback:
-`Faces::new(platform, loaded)`. A face's weight is whatever the app made of
+adds its own to the environment's table (Environment), `Loaded { face:
+Face, font: Font }` each, beside the platform font, which stays the
+fallback: `Faces::new(platform, loaded)`, then `faces.add(loaded)`. A face's weight is whatever the app made of
 it: a static file per weight, or one variable file parsed once and varied
 per weight with `font.varied(&axes)` (`wght`), each its own `Loaded`. A file
 that is missing or does not parse is the app's to skip.
@@ -1805,7 +1826,6 @@ Work: Future;` whose `Out` is the app's message. Its methods all have defaults:
 | `created(vm, env, activity)` | once, when the activity is made and before the first work and listens: JNI to set up; Java reaches the app only through a descriptor it listens to, never by calling into Evergreen |
 | `work() -> Option(Work)` | work an update started; asked after every update until none, each run to its message |
 | `listens() -> Vec<isize>` | descriptors the model listens to, asked after every update |
-| `faces(vm, env, activity) -> Vec<Loaded>` | the app's fonts, parsed, by `Face`; asked once, when the activity is made, before the session exists |
 | `heard(descriptor)` | one of them is readable; an update with no message |
 | `lives() -> Option<&mut Lives>` | the app's live pictures and feeds (Live pictures, Streamed frames), or `None`, the default |
 | `destroyed()` | once, when the activity is destroyed, after the looper stops listening to its descriptors: undo what `created` set up (unregister, unbind, close) |
@@ -1855,15 +1875,14 @@ a drag. No scroll, fling, pressed state, keys or IME.
 `NotoSans-Regular.ttf`, `DroidSans.ttf`; the first that `Font::parse`
 accepts, owned by the `Font` in the session and freed with it. None
 bundled; with none the app logs `no font` and draws nothing.
-That is the platform font of Faces; the app's own faces come from
-`Outside::faces(vm, env, activity)`, asked once when the activity is made:
-`run` attaches to the Java VM once, asks `start`, then `faces`, makes the
-session with them, and calls `created` in the same attachment. With no VM,
-or no attachment, the app starts with no faces of its own and logs `no Java
-VM: no faces`; a missing font never stops it.
+That is the platform font of Faces; the app's own faces it adds to the
+environment, `start`'s or `update`'s, reading them with
+`environment.read(name)` from the APK's assets. `run` asks `start`, makes
+the session, then attaches to the Java VM once and calls `created`; with no
+VM it logs `no Java VM` and `created` is not called.
 
 `std::ui::android::asset::read(env, activity, name) -> Result<String,
-Thrown>` reads a file of the APK's `assets/` through JNI:
+Thrown>` reads a file of the APK's `assets/` through JNI, for `created`:
 `getAssets().open(name)`, then `readAllBytes()` (API 33, the level of the
 head unit and Waydroid; older Android has no such method and reads fail
 with `no such method`), and `close()` whenever `open` gave a stream, also
@@ -1878,8 +1897,8 @@ each time (SF Pro, variable, is 21.6 MB), and the old activity's are freed
 with its session.
 
 `examples/android_ui/live/live.evg` reads `Inter-Bold.ttf` (the gauges' `Inter
-700`) and `Inter-Regular.ttf` from its assets and logs any that fails:
-`no asset Inter-Regular.ttf: java.io.FileNotFoundException: …`. The APK
+700`) and `Inter-Regular.ttf` from its assets in `start` and logs any that
+fails: `no asset Inter-Regular.ttf`. The APK
 bundles neither, so on a device both are logged and the gauges are drawn in
 the platform font.
 
@@ -1899,10 +1918,11 @@ of device pixels.
 `check.sh` records every GL and EGL call with a checksum of the bytes it is
 handed and compares the text; the font there is Liberation Sans, served as
 `/system/fonts/DroidSans.ttf` by `qemu -L`, so the first three paths are
-seen to fail. `host.c` also stands in for the Java VM: enough JNI for
-`asset::read`, an asset manager that serves that same file as
-`Inter-Bold.ttf` and throws `FileNotFoundException` for any other name, and
-it logs each `open`, `readAllBytes` and `close`. On the x86_64 emulator (Android 13, SwiftShader GLES) the
+seen to fail. `host.c` also stands in for the asset manager, serving that
+same file as `Inter-Bold.ttf` and nothing for any other name and logging
+each `AAssetManager_open` and `AAsset_close`, and for the Java VM: enough
+JNI for `asset::read` of the pictures, logging each `open`, `readAllBytes`
+and `close`. On the x86_64 emulator (Android 13, SwiftShader GLES) the
 screenshots match `software::render` of the same size and font: mean
 difference 0.011 per channel; 33 pixels in one row, where the song list's clip
 cuts a glyph, differ by up to 226, and every other pixel by at most 8.
@@ -1921,9 +1941,7 @@ cuts a glyph, differ by up to 226, and every other pixel by at most 8.
 and no libwayland: `std::ui::wayland::run::run(title, start)` connects
 to `$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY`, speaks the wire protocol
 (`std::wayland`, one type per interface) and loops until the window closes,
-Control-Q is pressed, or Escape with nothing selected. The app is also a
-`std::ui::wayland::outside::Outside`, whose `faces()` gives its own faces
-(none by default). The platform font is `system_font()`'s, asked by `run`:
+Control-Q is pressed, or Escape with nothing selected. The platform font is `system_font()`'s, asked by `run`:
 Liberation Sans, DejaVu Sans or Noto Sans, or `run` ends with `NoFont`.
 
 | | |
@@ -1959,15 +1977,11 @@ is the cost.
 
 `std::ui::x11::run::run(title, start)` is the whole of `main` on an
 x86_64 Linux desktop with an X server (Xorg, or Xwayland under a Wayland
-compositor), and returns a `Result` for `main` to return. The app is also
-a `std::ui::x11::outside::Outside`, whose `faces()` gives its own faces
-(none by default):
+compositor), and returns a `Result` for `main` to return:
 
 ```evg
-impl Outside for Counter {}
-
 fn main() -> Result<(), String> {
-    run("Evergreen counter", fn() -> Counter { Counter { count: 0 } })
+    run("Evergreen counter", fn(environment: &mut Environment) -> Counter { Counter { count: 0 } })
 }
 ```
 

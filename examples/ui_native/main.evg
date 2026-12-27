@@ -3,29 +3,31 @@ use dashboard::Climate;
 use dashboard::Dashboard;
 use faced::faced;
 use message::Message;
+use platform::assets::Assets;
 use screen::Screen;
 use std::env::argument;
 use std::font::font::Font;
 use std::fs::read_file;
 use std::io::write_all;
 use std::png::png::encode;
+use std::ui::align::Align;
 use std::ui::app::App;
+use std::ui::axis::Axis;
 use std::ui::colour::Colour;
-use std::ui::native::faces::Faces;
-use std::ui::native::loaded::Loaded;
-use std::ui::node::Node;
-use std::ui::on::On;
 use std::ui::edges::Edges;
+use std::ui::environment::Environment;
 use std::ui::face::Face;
 use std::ui::gradient::Gradient;
 use std::ui::icon::Icon;
-use std::ui::axis::Axis;
 use std::ui::line::Line;
-use std::ui::paint::Paint;
-use std::ui::text_style::TextStyle;
-use std::ui::align::Align;
+use std::ui::native::faces::Faces;
+use std::ui::native::loaded::Loaded;
 use std::ui::native::rect::Rect;
+use std::ui::node::Node;
+use std::ui::on::On;
+use std::ui::paint::Paint;
 use std::ui::place::Place;
+use std::ui::text_style::TextStyle;
 
 const SAMPLE = "The quick brown fox jumps over the lazy dog. AVAWAY Ta To Wo 0123456789 é à ü ß ½";
 
@@ -214,30 +216,30 @@ fn show(screen: &Screen) {
 fn main() {
 	let file = read_file("LiberationSans-Regular.ttf").expect("the font is beside the program");
 	let font = Font::parse(file).expect("the font parses");
-	let faces = Faces::new(font.copy(), Vec<Loaded>::new());
+	let environment = Environment::new(Faces::new(font.copy(), Vec<Loaded>::new()), Assets::here());
 	let wanted = argument(1).expect(
 		"usage: main counter|sharp|texels|seam|clip|hairline|shaded|tap|dashboard|text|faces"
 	);
 	if wanted == "counter" {
 		let screen = Screen::new(160, 80);
-		screen.frame<isize>(&Counter { count: 0 }.view(), &mut faces);
+		screen.frame<isize>(&Counter { count: 0 }.view(), &mut environment.faces);
 		show(&screen);
 	} else if wanted == "sharp" {
 		let screen = Screen::scaled(320, 160, 2.0);
-		screen.frame<isize>(&Counter { count: 0 }.view(), &mut faces);
+		screen.frame<isize>(&Counter { count: 0 }.view(), &mut environment.faces);
 		show(&screen);
 	} else if wanted == "texels" {
-		texels(1.0, &mut faces);
-		texels(1.5, &mut faces);
-		texels(2.0, &mut faces);
+		texels(1.0, &mut environment.faces);
+		texels(1.5, &mut environment.faces);
+		texels(2.0, &mut environment.faces);
 	} else if wanted == "seam" {
-		seam(&mut faces);
+		seam(&mut environment.faces);
 	} else if wanted == "clip" {
-		clip(&mut faces);
+		clip(&mut environment.faces);
 	} else if wanted == "hairline" {
-		hairline(&mut faces);
+		hairline(&mut environment.faces);
 	} else if wanted == "shaded" {
-		shaded(&mut faces);
+		shaded(&mut environment.faces);
 	} else if wanted == "tap" {
 		let app = Counter { count: 0 };
 		let screen = Screen::new(160, 80);
@@ -246,11 +248,11 @@ fn main() {
 		for at in 0..5 {
 			let tap = (across[at], down[at]);
 			let page = app.view();
-			screen.frame<isize>(&page, &mut faces);
+			screen.frame<isize>(&page, &mut environment.faces);
 			let hit = screen.layout.hit<isize>(&page, tap.0, tap.1, On::Click());
 			if hit is Some {
 				let (message, event) = hit.unwrap();
-				app.update(message, &event);
+				app.update(message, &event, &mut environment);
 				print(
 					"{tap.0.into_usize_trunc()},{tap.1.into_usize_trunc()}: node {event.target} {event.kind} {message}, count {app.count}\n"
 				);
@@ -264,11 +266,11 @@ fn main() {
 		let low: array(f32, 4) = [443.0, 379.0, 379.0, 200.0];
 		for at in 0..4 {
 			let page = dashboard.view();
-			wide.frame<Message>(&page, &mut faces);
+			wide.frame<Message>(&page, &mut environment.faces);
 			let hit = wide.layout.hit<Message>(&page, right[at], low[at], On::Click());
 			if hit is Some {
 				let (message, event) = hit.unwrap();
-				dashboard.update(message, &event);
+				dashboard.update(message, &event, &mut environment);
 				print(
 					"{right[at].into_usize_trunc()},{low[at].into_usize_trunc()}: node {event.target}, tab {dashboard.chosen}, {dashboard.climate.degrees} degrees\n"
 				);
@@ -280,14 +282,14 @@ fn main() {
 		let screen = Screen::new(800, 480);
 		screen.frame<Message>(
 			&Dashboard { chosen: 1, climate: Climate { degrees: 21 }, speed: 88 }.view(),
-			&mut faces,
+			&mut environment.faces,
 		);
 		show(&screen);
 	} else if wanted == "faces" {
 		faced(&font);
 	} else if wanted == "text" {
 		let screen = Screen::new(640, 180);
-		screen.frame<isize>(&sample(), &mut faces);
+		screen.frame<isize>(&sample(), &mut environment.faces);
 		show(&screen);
 	}
 }

@@ -4,19 +4,16 @@ use main::dashboard::Dashboard;
 use main::shown::Shown;
 use main::shown::page;
 use std::async::pending::Pending;
-use std::fetch::fetch;
+use std::font::font::Font;
 use std::ui::app::App;
+use std::ui::environment::Environment;
 use std::ui::event::Event;
-use std::ui::face::Face;
 use std::ui::image::rgba;
 use std::ui::native::loaded::Loaded;
 use std::ui::node::Node;
 use std::ui::picture::Picture;
 use std::ui::web::outside::Outside;
-use std::ui::web::run::parsed;
 use std::ui::web::run::run;
-
-const FONT = "../../examples/ui_native/LiberationSans-Regular.ttf";
 
 type Web = struct {
 	board: Dashboard;
@@ -25,21 +22,24 @@ type Web = struct {
 
 impl Outside for Web {
 	type Work = Pending<Shown>;
-
-	method& faces() -> Vec<Loaded> {
-		parsed(Vec<(Face, Option<String>)>::new().with((DISPLAY, fetch(FONT))))
-	}
 }
 
 impl App<Shown> for Web {
-	mut method& update(message: Shown, event: &Event) {
+	mut method& update(message: Shown, event: &Event, environment: &mut Environment) {
 		if message is Board {
-			self.board.update(message as Board, event);
+			self.board.update(message as Board, event, environment);
 		}
 	}
 
 	method& view() -> Node<Shown> {
 		page(&self.board, true, &self.art)
+	}
+}
+
+fn faced(environment: &mut Environment) {
+	let font = environment.read("font.ttf").and_then(Font::parse);
+	if font is Some {
+		environment.faces.add(Loaded { face: DISPLAY, font: font.unwrap() });
 	}
 }
 
@@ -56,7 +56,8 @@ fn art() -> Option<Picture> {
 }
 
 fn main() {
-	run(fn() -> Web {
+	run(fn(environment: &mut Environment) -> Web {
+		faced(environment);
 		Web {
 			board: Dashboard { chosen: 1, climate: Climate { degrees: 21 }, speed: 88 },
 			art: art(),

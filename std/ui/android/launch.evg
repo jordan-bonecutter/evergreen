@@ -1,4 +1,5 @@
 use platform::activity::Activity;
+use platform::assets::Assets;
 use platform::configuration::MEDIUM;
 use platform::configuration::density;
 use std::async::future::Future;
@@ -11,6 +12,7 @@ use std::ui::android::outside::Outside;
 use std::ui::android::say::say;
 use std::ui::android::session::Session;
 use std::ui::app::App;
+use std::ui::environment::Environment;
 use std::ui::native::faces::Faces;
 use std::ui::native::loaded::Loaded;
 use std::ui::native::stage::Stage;
@@ -31,8 +33,8 @@ fn system_font() -> Option<Font> {
 }
 
 /// How an app's `Session` is made when its activity is created: the font, the tasks, the app
-/// itself and the faces and calls it asks the Java side for.
-type Launch<M: Clone, A: App<M> + Outside, F: CallOnce<(), A>> = struct {
+/// itself, made in its environment, and the call it asks the Java side for.
+type Launch<M: Clone, A: App<M> + Outside, F: CallOnce<&mut Environment, A>> = struct {
 	start: F;
 } where A::Work::Out == M;
 
@@ -49,27 +51,21 @@ impl<M, A, F> CallOnce<&const Activity, Option<Session<M, A>>> for Launch<M, A, 
 			return Option<Session<M, A>>::None();
 		}
 		let scale = density(activity).into_f32() / MEDIUM.into_f32();
-		let app = self.start.call(());
+		let environment = Environment::new(
+			Faces::new(font.unwrap(), Vec<Loaded>::new()),
+			Assets::of(activity),
+		);
+		let app = self.start.call(&mut environment);
+		let session = Session<M, A>::new(Stage<M, A>::new(app, environment), tasks.unwrap(), scale);
 		let attachment = Vm::of(activity).and_then(fn(vm: Vm) -> Option<Attachment> {
 			vm.attach()
 		});
 		if attachment is None {
-			say("no Java VM: no faces\0");
-			let stage = Stage<M, A>::new(app, Faces::new(font.unwrap(), Vec<Loaded>::new()));
-			return Option<Session<M, A>>::Some(Session<M, A>::new(stage, tasks.unwrap(), scale));
+			say("no Java VM\0");
+			return Option<Session<M, A>>::Some(session);
 		}
 		let java = attachment.get();
 		let this = java.env.activity(activity);
-		let loaded = if this is Some {
-			app.faces(java.vm, &java.env, this.get())
-		} else {
-			Vec<Loaded>::new()
-		};
-		let session = Session<M, A>::new(
-			Stage<M, A>::new(app, Faces::new(font.unwrap(), loaded)),
-			tasks.unwrap(),
-			scale,
-		);
 		if this is Some {
 			session.stage.app.created(java.vm, &java.env, this.get());
 		}

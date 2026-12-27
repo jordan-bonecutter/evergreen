@@ -1,11 +1,13 @@
+use platform::assets::Assets;
 use std::call_once::CallOnce;
 use std::font::font::Font;
 use std::fs::read_file;
 use std::result::Result;
 use std::ui::app::App;
+use std::ui::environment::Environment;
 use std::ui::native::faces::Faces;
+use std::ui::native::loaded::Loaded;
 use std::ui::native::stage::Stage;
-use std::ui::wayland::outside::Outside;
 use std::ui::wayland::window::Window;
 use std::wayland::connection::Connection;
 use std::wayland::wayland_error::WaylandError;
@@ -25,7 +27,7 @@ fn system_font() -> Option<Font> {
 	Option::None()
 }
 
-fn run<M: Clone, A: App<M> + Outside, F: CallOnce<(), A>>(
+fn run<M: Clone, A: App<M>, F: CallOnce<&mut Environment, A>>(
 	title: str,
 	start: F,
 ) -> Result<(), WaylandError> {
@@ -37,9 +39,12 @@ fn run<M: Clone, A: App<M> + Outside, F: CallOnce<(), A>>(
 	if font is None {
 		return Result<(), WaylandError>::Err(WaylandError::NoFont());
 	}
-	let app = start();
-	let faces = app.faces();
-	let stage = Stage<M, A>::new(app, Faces::new(font.unwrap(), faces));
+	let environment = Environment::new(
+		Faces::new(font.unwrap(), Vec<Loaded>::new()),
+		Assets::here(),
+	);
+	let app = start(&mut environment);
+	let stage = Stage<M, A>::new(app, environment);
 	let window = Window<M, A>::open(wire.unwrap(), stage, title);
 	if window is Err {
 		return Result<(), WaylandError>::Err(window.error());
