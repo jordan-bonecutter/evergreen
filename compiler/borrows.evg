@@ -2760,6 +2760,7 @@ impl Borrows {
 			}
 		}
 		self.apart(lowering, inst);
+		self.pins(lowering, inst);
 		let base = self.images.len;
 		let deaths = self.deaths;
 		self.pass += 1;
@@ -3003,18 +3004,7 @@ impl Borrows {
 					&& (one.writes || other.writes)
 					&& self.overlap(lowering, one.origin, other.origin)
 				{
-					if self.within(one) || self.within(other) {
-						let pinned = if self.within(one) { one.origin } else { other.origin };
-						let claim = self.claimed(lowering, inst, pinned);
-						if claim.len() != 0 {
-							let slot = self.areas.all.try_index(pinned).or_panic().slot;
-							lowering.unmoved(
-								self.current,
-								inst.at,
-								self.pinning(lowering, slot, claim),
-							);
-						}
-					} else {
+					if !self.within(one) && !self.within(other) {
 						clash = clash || !self.defer(lowering, inst, one, other);
 					}
 				}
@@ -3034,6 +3024,71 @@ impl Borrows {
 		}
 	}
 
+	/// Refuses a call given a way to write a value that borrows its own storage, unless the callee's signature leaves that storage alone.
+	mut method& pins(lowering: &mut Lowering, inst: &Inst) {
+		if self.quiet {
+			return;
+		}
+		let slots = Vec(usize)::new();
+		for k in 0..inst.count {
+			let argument = *lowering.program.arguments.try_index(inst.list + k).or_panic();
+			if argument.size != 0 && lowering.lends(argument.ty) && self.written(inst.number, k) {
+				let mark = self.found.len;
+				self.carry(lowering, argument.place, argument.size, argument.ty);
+				self.reach(lowering, mark);
+				for i in mark..self.found.len {
+					let origin = *self.areas.all
+						.try_index(self.found.try_index(i).or_panic().origin)
+						.or_panic();
+					if origin.inner() && !slots.contains(&origin.slot) {
+						slots.push(origin.slot);
+					}
+				}
+				self.found.truncate(mark);
+			}
+		}
+		for i in 0..slots.len {
+			let held = self.self_borrows(lowering, slots[i]);
+			for j in 0..held.len {
+				let claim = self.claimed(lowering, inst, held[j]);
+				if claim.len() != 0 {
+					lowering.unmoved(
+						self.current,
+						inst.at,
+						self.pinning(lowering, slots[i], claim),
+					);
+				}
+			}
+		}
+	}
+
+	/// The storage that live borrows held in local `slot` reach inside that same local.
+	mut method& self_borrows(
+		lowering: &mut Lowering,
+		slot: usize,
+	) -> Vec<Id<Area<Home: self.areas.all>, In: self.areas.all>> {
+		let found = Vec<Id<Area<Home: self.areas.all>, In: self.areas.all>>::new();
+		let slots = &lowering.program.routines.try_index(self.current).or_panic().slots;
+		if slot >= slots.len {
+			return found;
+		}
+		let storage = *slots.try_index(slot).or_panic();
+		if storage.size == 0 || !lowering.lends(storage.ty) {
+			return found;
+		}
+		let mark = self.found.len;
+		self.carry(lowering, Place { slot: slot, offset: 0 }, storage.size, storage.ty);
+		for i in mark..self.found.len {
+			let lent = *self.found.try_index(i).or_panic();
+			let origin = *self.areas.all.try_index(lent.origin).or_panic();
+			if !lent.dead && origin.inner() && origin.slot == slot {
+				found.push(lent.origin);
+			}
+		}
+		self.found.truncate(mark);
+		found
+	}
+
 	/// What the callee of `inst` claims of the storage at `origin`, in the words of an error, or nothing when its signature leaves that storage alone.
 	mut method& claimed(
 		lowering: &mut Lowering,
@@ -3045,16 +3100,19 @@ impl Borrows {
 		let name = self.callee_name(lowering, callee);
 		for k in 0..inst.count {
 			let argument = *lowering.program.arguments.try_index(inst.list + k).or_panic();
-			if argument.size == 0 || !lowering.writes(argument.ty) || !self.written(callee, k) {
+			if argument.size == 0 || !lowering.lends(argument.ty) || !self.written(callee, k) {
 				continue;
 			}
 			let mark = self.found.len;
 			self.carry(lowering, argument.place, argument.size, argument.ty);
 			let origins = Vec<Id<Area<Home: self.areas.all>, In: self.areas.all>>::new();
+			for i in mark..self.found.len {
+				origins.push(self.found.try_index(i).or_panic().origin);
+			}
+			self.reach(lowering, mark);
 			let reaches = false;
 			for i in mark..self.found.len {
 				let given = self.found.try_index(i).or_panic().origin;
-				origins.push(given);
 				reaches = reaches || self.areas.joined(self.areas.plain(given), base);
 			}
 			self.found.truncate(mark);
@@ -3150,7 +3208,12 @@ impl Borrows {
 	}
 
 	method& callee_name(lowering: &mut Lowering, callee: usize) -> String {
-		"`{lowering.name(*lowering.queue.try_index(callee).or_panic())}`"
+		let slots = &lowering.program.routines.try_index(callee).or_panic().slots;
+		if !slots.is_empty() && slots.try_index(0).or_panic().name == "closure" {
+			return "the closure called here";
+		}
+		let name = lowering.name(*lowering.queue.try_index(callee).or_panic());
+		if name.len == 0 { "the closure called here" } else { "`{name}`" }
 	}
 
 	/// The first live borrow the value at `place` holds of its own storage, as the slot of that storage.
