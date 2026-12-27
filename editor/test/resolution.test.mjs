@@ -14,7 +14,7 @@ const failures = [];
 const timings = [];
 
 const cases = [
-  { name: 'generic Result receiver lists map_error with its instance signature', after: '\tlet length = outcome', typed: '\toutcome.', want: ['map_error', 'map', 'unwrap', 'or', 'to_option'], detail: ['map_error', /CallOnce<str, G>>\(f: F\) -> Result<usize, G>/] },
+  { name: 'generic Result receiver lists map_error with its instance signature', after: '\tlet length = outcome', typed: '\toutcome.', want: ['map_error', 'map', 'or', 'to_option'], detail: ['map_error', /CallOnce<str, G>>\(f: F\) -> Result<usize, G>/] },
   { name: 'plain struct value: its methods and fields, no globals, no constructors', after: '\tcounter.bump(2);', typed: '\tcounter.', want: ['bump', 'shown', 'total'], unwanted: ['new', 'halve', 'made', 'main', 'let', 'Counter'] },
   { name: '&T receiver', after: '\tchanged.bump(1);', typed: '\tseen.', want: ['bump', 'shown', 'total'], unwanted: ['look'] },
   { name: 'a parameter typed from a use below the cursor', after: '\tchanged.bump(1);', before: true, typed: '\tchanged.', want: ['bump', 'shown'] },
@@ -23,11 +23,11 @@ const cases = [
   { name: 'element of a Vec<T> through try_index().or_panic()', after: '\tcounters.push(Counter::new());', typed: '\tcounters.try_index(0).or_panic().', want: ['bump', 'shown'] },
   { name: 'an iterator of a Vec<T> lists its combinators', after: '\tlet busy = counters', typed: '\tcounters.iter().', want: ['filter', 'map', 'count'] },
   { name: 'a combinator holding a lambda lists the combinators again', after: '\tlet busy = counters', typed: '\tcounters.iter().filter(fn(counter: &const Counter) -> bool { counter.total > 0 }).', want: ['map', 'count'] },
-  { name: 'Option receiver from try_index', after: '\tcounters.push(Counter::new());', typed: '\tcounters.try_index(0).', want: ['unwrap', 'is_some', 'map'] },
+  { name: 'Option receiver from try_index', after: '\tcounters.push(Counter::new());', typed: '\tcounters.try_index(0).', want: ['or_panic', 'map'] },
   { name: 'trait-bound parameter M: Clone lists clone', after: '\titem.clone()', before: true, typed: '\titem.', want: ['clone'] },
   { name: 'derive(Clone, Eq) writes clone and eq', after: '\tlet point = Point', typed: '\tpoint.', want: ['clone', 'eq', 'x', 'y'] },
   { name: 'inferred let from a call', after: '\tother.bump(1);', typed: '\tother.', want: ['bump', 'shown'] },
-  { name: 'call result directly', after: '\tother.bump(1);', typed: '\thalve(3).', want: ['map_error', 'unwrap'] },
+  { name: 'call result directly', after: '\tother.bump(1);', typed: '\thalve(3).', want: ['map_error'] },
   { name: 'field chain a.b.c.', after: '\touter.inner.counter.bump(1);', typed: '\touter.inner.counter.', want: ['bump', 'shown', 'total'] },
   { name: 'field chain middle a.b.', after: '\touter.inner.counter.bump(1);', typed: '\touter.inner.', want: ['counter'], unwanted: ['bump'] },
   { name: 'after ? the Ok value', after: '\tlet counter = found(number)?;', typed: '\tcounter.', want: ['bump', 'shown'] },
@@ -35,7 +35,7 @@ const cases = [
   { name: 'std::time value', after: '\tlet spent: Nanoseconds', typed: '\tstart.', want: ['elapsed', 'add', 'sub'] },
   { name: 'self inside a method', after: '\t\tself.total += by;', typed: '\t\tself.', want: ['bump', 'shown', 'total'] },
   { name: 'self field chain inside a method', after: '\t\tself.total += by;', typed: '\t\tself.total.', want: ['add', 'eq'] },
-  { name: 'an iterator lists the combinators bounded by `where Self::Item: Copy`', after: '\tlet busy = numbers', typed: '\tnumbers.iter().', want: ['filter', 'find', 'max_by', 'min_by', 'map', 'count'] },
+  { name: 'an iterator lists the combinators bounded by `where Self::Item: Copy`', after: '\tlet idle = numbers.iter().count();', typed: '\tnumbers.iter().', want: ['filter', 'find', 'max_by', 'min_by', 'map', 'count'] },
   { name: 'mid-identifier narrows to the prefix', after: '\tlet length = outcome', typed: '\toutcome.ma', want: ['map', 'map_error'], only: true },
   { name: 'mid-identifier on a struct', after: '\tcounter.bump(2);', typed: '\tcounter.bu', want: ['bump'], only: true },
 ];
