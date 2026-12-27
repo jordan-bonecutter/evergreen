@@ -2,6 +2,8 @@ use platform::epoll::*;
 use platform::epoll_event::EpollEvent;
 use platform::system::close;
 use std::async::reactor::Reactor;
+use std::async::source::Source;
+use std::async::task::Task;
 use std::io_error::IoError;
 use std::result::Result;
 use std::time::duration::Nanoseconds;
@@ -50,18 +52,19 @@ impl Reactor for Epoll {
 		Instant::now()
 	}
 
-	mut method& watch(source: isize, task: usize) {
+	mut method& watch(source: Source, task: Task) {
 		let event = EpollEvent {
 			events: READABLE | WRITABLE | PEER_CLOSED | EDGE_TRIGGERED,
-			task: task.into_u32_trunc(),
+			task: task.into_usize().into_u32_trunc(),
 			spare: 0,
 		};
-		if epoll_ctl(self.descriptor, ADD, source, &event) < 0 {
-			epoll_ctl(self.descriptor, MODIFY, source, &event);
+		let descriptor = source.into_isize();
+		if epoll_ctl(self.descriptor, ADD, descriptor, &event) < 0 {
+			epoll_ctl(self.descriptor, MODIFY, descriptor, &event);
 		}
 	}
 
-	mut method& wait(patience: Option<Nanoseconds>, woken: &mut Vec<usize>) {
+	mut method& wait(patience: Option<Nanoseconds>, woken: &mut Vec<Task>) {
 		let room = self.events.len;
 		if room == 0 {
 			return;
@@ -76,7 +79,7 @@ impl Reactor for Epoll {
 			return;
 		}
 		for i in 0..count.into_usize() {
-			woken.push(self.events[i].task.into_usize());
+			woken.push(Task(self.events[i].task.into_usize()));
 		}
 	}
 }

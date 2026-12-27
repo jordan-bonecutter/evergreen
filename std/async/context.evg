@@ -1,19 +1,22 @@
+use std::async::reactor::Reactor;
+use std::async::source::Source;
+use std::async::task::Task;
 use std::time::duration::Nanoseconds;
 use std::time::instant::Instant;
 
 type Context = struct {
 	now: Instant;
-	task: usize;
+	task: Task;
 	deadline: Option<Instant>;
-	sources: Vec<isize>;
+	unwatched: Vec<Source>;
 };
 
 impl Context {
 	fn new(now: Instant) -> Self {
-		Self { now: now, task: 0, deadline: Option<Instant>::None(), sources: Vec<isize>::new() }
+		Self { now: now, task: 0, deadline: Option<Instant>::None(), unwatched: Vec<Source>::new() }
 	}
 
-	mut method& begin(task: usize) {
+	mut method& begin(task: Task) {
 		self.task = task;
 		self.deadline = Option<Instant>::None();
 	}
@@ -34,11 +37,23 @@ impl Context {
 		Option::Some((time as Some) - self.now)
 	}
 
-	mut method& wake_on(source: isize, watcher: &mut Option<usize>) {
+	/// Asks for the running task to be woken when `source` is ready. `watcher` remembers which
+	/// task the source is watched for, so a source already watched for this task is not asked
+	/// for again.
+	mut method& wake_on(source: Source, watcher: &mut Option<Task>) {
 		if watcher is Some && *watcher as Some == self.task {
 			return;
 		}
-		self.sources.push(source);
-		*watcher = Option<usize>::Some(self.task);
+		self.unwatched.push(source);
+		*watcher = Option<Task>::Some(self.task);
+	}
+
+	/// Hands `reactor` the sources asked for since the last call, for the running task. A watch
+	/// lasts, so this is only the new ones, not every source the task waits on.
+	mut method& register<R: Reactor>(reactor: &mut R) {
+		for source in self.unwatched.iter() {
+			reactor.watch(*source, self.task);
+		}
+		self.unwatched.clear();
 	}
 }

@@ -1,3 +1,5 @@
+use std::async::task::Task;
+
 type Slab<T> = struct {
 	items: Vec<T>;
 	keys: Vec<usize>;
@@ -19,9 +21,10 @@ impl<T> Slab<T> {
 		self.items.len
 	}
 
-	method& place(key: usize) -> Option<usize>
+	method& place(task: Task) -> Option<usize>
 		ensures result is Some => (result as Some) < self.keys.len
 	{
+		let key = task.into_usize();
 		let place = self.places.try_index(key)?;
 		let at = *place;
 		let holder = self.keys.try_index(at);
@@ -32,12 +35,12 @@ impl<T> Slab<T> {
 		}
 	}
 
-	method& get(key: usize) -> Option<&T> {
-		let place = self.place(key)?;
+	method& get(task: Task) -> Option<&T> {
+		let place = self.place(task)?;
 		self.items.try_index(place)
 	}
 
-	mut method& insert(value: T) -> usize {
+	mut method& insert(value: T) -> Task {
 		let spare = self.free.pop();
 		let key = if spare is Some { spare as Some } else { self.places.len };
 		if key == self.places.len {
@@ -47,11 +50,11 @@ impl<T> Slab<T> {
 		}
 		self.items.push(value);
 		self.keys.push(key);
-		key
+		Task(key)
 	}
 
-	mut method& remove(key: usize) -> Option<T> {
-		let place = self.place(key);
+	mut method& remove(task: Task) -> Option<T> {
+		let place = self.place(task);
 		if place is None || self.items.len == 0 || self.keys.len != self.items.len {
 			return Option::None();
 		}
@@ -62,7 +65,7 @@ impl<T> Slab<T> {
 		let moved = *self.keys.try_index(at).or_panic();
 		*self.places.try_index(moved).or_panic() = at;
 		self.keys.pop();
-		self.free.push(key);
+		self.free.push(task.into_usize());
 		self.items.pop()
 	}
 }
