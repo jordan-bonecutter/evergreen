@@ -61,7 +61,7 @@ fn parse_port(text: str) -> Result<Option(u16), UrlError> {
 		return Result<Option(u16), UrlError>::Ok(Option(u16)::None());
 	}
 	let port = u16::parse(text.after(1));
-	if port.is_none() || !is_digit(text.data[1]) {
+	if port is None || !is_digit(text.data[1]) {
 		return Result<Option(u16), UrlError>::Err(UrlError::of(UrlError::BAD_PORT));
 	}
 	Result<Option(u16), UrlError>::Ok(port)
@@ -122,14 +122,14 @@ fn directory_of(path: str) -> str {
 		}
 	}
 	let directory = path.try_slice(0, end);
-	if end == 0 || directory is None { "/" } else { directory.unwrap() }
+	if end == 0 || directory is None { "/" } else { directory as Some }
 }
 
 fn dotless(parsed: Result<Url, UrlError>) -> Result<Url, UrlError> {
 	if parsed is Err {
 		return parsed;
 	}
-	let url = parsed.unwrap();
+	let url = parsed as Ok;
 	let path = without_dots(url.path.as_str());
 	url.path = path;
 	Result<Url, UrlError>::Ok(url)
@@ -155,7 +155,7 @@ impl Url {
 		}
 		let rest = rest.after(2);
 		let authority = rest.slice(0, until(rest, "/?#"));
-		if authority.find('@').is_some() {
+		if authority.find('@') is Some {
 			return Result<Url, UrlError>::Err(UrlError::of(UrlError::CREDENTIALS));
 		}
 		let name = authority.slice(0, until(authority, ":"));
@@ -177,8 +177,8 @@ impl Url {
 		let fragment = if marked(rest, '#') { rest.after(1) } else { rest };
 		Result<Url, UrlError>::Ok(Self {
 			scheme: lowered(text.slice(0, colon)),
-			host: host.unwrap(),
-			port: port.unwrap(),
+			host: host as Ok,
+			port: port as Ok,
 			path: "{path}",
 			query: optional(query, asked),
 			fragment: optional(fragment, marked(rest, '#')),
@@ -200,7 +200,7 @@ impl Url {
 			target.push_str(self.path.as_str());
 			if !marked(rest, '?') && self.query is Some {
 				target.push('?');
-				target.push_str(self.query().unwrap());
+				target.push_str(self.query().or_panic());
 			}
 		} else if path.starts_with("/") {
 			target.push_str(without_dots(path).as_str());
@@ -215,14 +215,14 @@ impl Url {
 	}
 
 	method& port_or_default() -> Option(u16) {
-		if self.port.is_some() || self.scheme.as_str() != "http" {
+		if self.port is Some || self.scheme.as_str() != "http" {
 			return self.port;
 		}
 		Option(u16)::Some(80)
 	}
 
 	method& authority() -> String {
-		if self.port.is_some() { "{self.host}:{self.port.unwrap()}" } else { "{self.host}" }
+		if self.port is Some { "{self.host}:{self.port as Some}" } else { "{self.host}" }
 	}
 
 	method& query() -> Option(str) {
@@ -238,7 +238,7 @@ impl Url {
 		target.push_str(if self.path.len() == 0 { "/" } else { self.path.as_str() });
 		if self.query is Some {
 			target.push('?');
-			target.push_str(self.query().unwrap());
+			target.push_str(self.query().or_panic());
 		}
 		target
 	}
@@ -249,11 +249,11 @@ impl Url {
 		);
 		if self.query is Some {
 			to.push('?');
-			to.push_str(self.query().unwrap());
+			to.push_str(self.query().or_panic());
 		}
 		if self.fragment is Some {
 			to.push('#');
-			to.push_str(self.fragment().unwrap());
+			to.push_str(self.fragment().or_panic());
 		}
 	}
 }

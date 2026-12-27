@@ -36,16 +36,16 @@ impl Unwritten {
 		for at in 0..routine.insts.len {
 			let inst = &routine.insts[at];
 			if inst.kind == Inst::ADDRESS {
-				*exposed.try_index(inst.from.slot).unwrap() = true;
+				*exposed.try_index(inst.from.slot).or_panic() = true;
 			}
 			if inst.kind == Inst::OP || inst.kind == Inst::CALL {
 				for i in 0..inst.count {
-					let argument = program.arguments.try_index(inst.list + i).unwrap();
-					*last.try_index(argument.place.slot).unwrap() = at;
+					let argument = program.arguments.try_index(inst.list + i).or_panic();
+					*last.try_index(argument.place.slot).or_panic() = at;
 				}
 			}
-			*last.try_index(inst.from.slot).unwrap() = at;
-			*last.try_index(inst.pointer.slot).unwrap() = at;
+			*last.try_index(inst.from.slot).or_panic() = at;
+			*last.try_index(inst.pointer.slot).or_panic() = at;
 		}
 		Self {
 			evaluator: evaluator,
@@ -65,12 +65,11 @@ impl Unwritten {
 	}
 
 	mut method& read(slot: usize, routine: &Routine) {
-		if self.found.is_none()
+		if self.found is None
 			&& self.now.live
 			&& !self.now.has(slot)
-			&& (self.strict
-				|| !routine.slots.try_index(slot).unwrap().vague
-				|| !*self.seen.try_index(slot).unwrap())
+			&& (!routine.slots.try_index(slot).or_panic().vague
+				|| !*self.seen.try_index(slot).or_panic())
 		{
 			self.found = Option(usize)::Some(slot);
 		}
@@ -78,7 +77,7 @@ impl Unwritten {
 
 	mut method& leave(depth: usize) {
 		if depth < self.kinds.len {
-			self.exits.try_index(self.kinds.len - 1 - depth).unwrap().join(&self.now);
+			self.exits.try_index(self.kinds.len - 1 - depth).or_panic().join(&self.now);
 		}
 		self.now.live = false;
 	}
@@ -88,15 +87,15 @@ impl Unwritten {
 		self.exits.push(Written::dead(slots));
 		self.entries.push(self.now.copy());
 		if inst.kind == Inst::IF {
-			self.entries.try_index(self.entries.len - 1).unwrap().learn(inst.from.slot, 0, true);
+			(self.entries.try_index(self.entries.len - 1) as Some).learn(inst.from.slot, 0, true);
 			self.now.learn(inst.from.slot, 0, false);
 		}
 	}
 
 	mut method& close() {
-		let kind = self.kinds.pop().unwrap();
-		let entry = self.entries.pop().unwrap();
-		let exit = self.exits.pop().unwrap();
+		let kind = self.kinds.pop().or_panic();
+		let entry = self.entries.pop().or_panic();
+		let exit = self.exits.pop().or_panic();
 		if kind == Inst::IF {
 			self.now.join(&entry);
 		}
@@ -106,7 +105,7 @@ impl Unwritten {
 	}
 
 	mut method& given(slot: usize, routine: &Routine) {
-		if self.strict || !routine.slots.try_index(slot).unwrap().vague {
+		if self.strict || !routine.slots.try_index(slot).or_panic().vague {
 			self.read(slot, routine);
 		}
 	}
@@ -116,14 +115,14 @@ impl Unwritten {
 		if kind == Inst::OP {
 			for i in 0..inst.count {
 				self.read(
-					self.program.arguments.try_index(inst.list + i).unwrap().place.slot,
+					self.program.arguments.try_index(inst.list + i).or_panic().place.slot,
 					routine,
 				);
 			}
 		} else if kind == Inst::CALL {
 			for i in 0..inst.count {
 				self.given(
-					self.program.arguments.try_index(inst.list + i).unwrap().place.slot,
+					self.program.arguments.try_index(inst.list + i).or_panic().place.slot,
 					routine,
 				);
 			}
@@ -131,7 +130,7 @@ impl Unwritten {
 			|| (kind == Inst::RETURN && inst.size != 0)
 			|| (kind == Inst::COPY
 				&& inst.size != 0
-				&& inst.size != routine.slots.try_index(inst.to.slot).unwrap().size)
+				&& inst.size != routine.slots.try_index(inst.to.slot).or_panic().size)
 		{
 			self.given(inst.from.slot, routine);
 		} else if kind == Inst::ELEMENT || kind == Inst::IF || kind == Inst::SELECT {
@@ -149,7 +148,7 @@ impl Unwritten {
 
 	mut method& writes(inst: &Inst, routine: &Routine) {
 		let slot = inst.to.slot;
-		let size = routine.slots.try_index(slot).unwrap().size;
+		let size = routine.slots.try_index(slot).or_panic().size;
 		let from = inst.from.slot;
 		if !self.now.live || (inst.kind == Inst::COPY && inst.size != 0 && inst.to.eq(inst.from)) {
 			return;
@@ -157,13 +156,14 @@ impl Unwritten {
 		if whole(size) {
 			self.now.forget(slot);
 		}
-		if inst.kind != Inst::COPY || inst.size == 0 {
+		if inst.kind != Inst::COPY || inst.size == 0 || self.nothing(from, routine) {
 			self.now.write(slot);
-			*self.seen.try_index(slot).unwrap() = true;
+			*self.seen.try_index(slot).or_panic() = true;
 		} else {
 			self.now.follow(slot, from, inst.size == size);
-			let seen = *self.seen.try_index(slot).unwrap() || *self.seen.try_index(from).unwrap();
-			*self.seen.try_index(slot).unwrap() = seen;
+			let seen = *self.seen.try_index(slot).or_panic()
+				|| *self.seen.try_index(from).or_panic();
+			*(self.seen.try_index(slot) as Some) = seen;
 		}
 		if !self.tracked(slot, routine) {
 			return;
@@ -171,7 +171,9 @@ impl Unwritten {
 		if inst.kind == Inst::LITERAL && inst.count == size {
 			self.now.learn(slot, little_endian(&self.program.bytes, inst.list, size), true);
 		} else if inst.kind == Inst::COPY && inst.size == size && from != slot {
-			if self.tracked(from, routine) && routine.slots.try_index(from).unwrap().size == size {
+			if self.tracked(from, routine)
+				&& routine.slots.try_index(from).or_panic().size == size
+			{
 				self.now.same(slot, from);
 				self.outlive(from, slot);
 			}
@@ -180,52 +182,56 @@ impl Unwritten {
 		}
 	}
 
+	method& nothing(slot: usize, routine: &Routine) -> bool {
+		routine.slots.try_index(slot).or_panic().vague && !self.now.has(slot)
+	}
+
 	mut method& outlive(slot: usize, reader: usize) {
-		let last = *self.last.try_index(reader).unwrap();
-		*self.last.try_index(slot).unwrap() = self.last.try_index(slot).unwrap().max(last);
+		let last = *self.last.try_index(reader).or_panic();
+		*self.last.try_index(slot).or_panic() = (self.last.try_index(slot) as Some).max(last);
 	}
 
 	method& tracked(slot: usize, routine: &Routine) -> bool {
-		*self.asked.try_index(slot).unwrap()
-			&& whole(routine.slots.try_index(slot).unwrap().size)
-			&& !*self.exposed.try_index(slot).unwrap()
+		*self.asked.try_index(slot).or_panic()
+			&& whole(routine.slots.try_index(slot).or_panic().size)
+			&& !*self.exposed.try_index(slot).or_panic()
 	}
 
 	mut method& tests(inst: &Inst, routine: &Routine) {
 		if inst.count == 0 {
 			return;
 		}
-		let left = self.program.arguments.try_index(inst.list).unwrap().place.slot;
+		let left = self.program.arguments.try_index(inst.list).or_panic().place.slot;
 		if left == inst.to.slot || !self.tracked(left, routine) {
 			return;
 		}
 		self.outlive(left, inst.to.slot);
-		if self.evaluator.ops.try_index(inst.number).unwrap().negation {
+		if self.evaluator.ops.try_index(inst.number).or_panic().negation {
 			self.now.asks(inst.to.slot, left, 0, true);
 		}
 		if inst.count != 2 {
 			return;
 		}
 		let value = self.now.known(
-			self.program.arguments.try_index(inst.list + 1).unwrap().place.slot
+			self.program.arguments.try_index(inst.list + 1).or_panic().place.slot
 		);
 		let name = op_name(self.evaluator, inst.number);
-		if value.is_some() && (name == "eq" || name == "ne") {
-			self.now.asks(inst.to.slot, left, value.unwrap(), name == "eq");
+		if value is Some && (name == "eq" || name == "ne") {
+			self.now.asks(inst.to.slot, left, value as Some, name == "eq");
 		}
 	}
 
 	mut method& walk(routine: &Routine, from: usize, to: usize) {
 		let slots = routine.slots.len;
 		for at in from..to {
-			let inst = routine.insts.try_index(at).unwrap();
+			let inst = routine.insts.try_index(at).or_panic();
 			let kind = inst.kind;
 			self.reads(inst, routine);
 			if kind == Inst::ADDRESS {
 				self.now.write(inst.from.slot);
-				*self.seen.try_index(inst.from.slot).unwrap() = true;
+				*self.seen.try_index(inst.from.slot).or_panic() = true;
 			}
-			if kind == Inst::CALL && !*self.returns.try_index(inst.number).unwrap() {
+			if kind == Inst::CALL && !*self.returns.try_index(inst.number).or_panic() {
 				self.now.live = false;
 			} else if inst.writes()
 				&& ((kind != Inst::OP && kind != Inst::CALL) || inst.size != 0)
@@ -239,7 +245,7 @@ impl Unwritten {
 			} else if kind == Inst::ELSE && self.kinds.len != 0 {
 				self.leave(0);
 				*self.kinds.last() = kind;
-				self.now = self.entries.try_index(self.entries.len - 1).unwrap().copy();
+				self.now = self.entries.try_index(self.entries.len - 1).or_panic().copy();
 			} else if kind == Inst::END && self.kinds.len != 0 {
 				self.now.tidy(&self.last, at);
 				self.close();
@@ -257,10 +263,10 @@ fn op_name(evaluator: &Evaluator, op: usize) -> str {
 	evaluator.tree.declarations
 		.try_index(
 			evaluator.functions
-				.try_index(evaluator.ops.try_index(op).unwrap().function)
-				.unwrap().declaration
+				.try_index(evaluator.ops.try_index(op).or_panic().function)
+				.or_panic().declaration
 		)
-		.unwrap().name
+		.or_panic().name
 }
 
 fn asked(evaluator: &Evaluator, program: &Program, routine: &Routine) -> Vec(bool) {
@@ -268,21 +274,21 @@ fn asked(evaluator: &Evaluator, program: &Program, routine: &Routine) -> Vec(boo
 	let at = routine.insts.len;
 	while at > 0 {
 		at -= 1;
-		let inst = routine.insts.try_index(at).unwrap();
+		let inst = routine.insts.try_index(at).or_panic();
 		if inst.kind == Inst::IF {
-			*asked.try_index(inst.from.slot).unwrap() = true;
-		} else if !*asked.try_index(inst.to.slot).unwrap() {
+			*asked.try_index(inst.from.slot).or_panic() = true;
+		} else if !*asked.try_index(inst.to.slot).or_panic() {
 			continue;
 		} else if inst.kind == Inst::COPY && inst.size != 0 {
-			*asked.try_index(inst.from.slot).unwrap() = true;
+			*asked.try_index(inst.from.slot).or_panic() = true;
 		} else if inst.kind == Inst::OP {
 			let name = op_name(evaluator, inst.number);
 			let test = name == "eq"
 				|| name == "ne"
-				|| evaluator.ops.try_index(inst.number).unwrap().negation;
+				|| evaluator.ops.try_index(inst.number).or_panic().negation;
 			for i in 0..if test { inst.count } else { 0 } {
-				let read = program.arguments.try_index(inst.list + i).unwrap().place.slot;
-				*asked.try_index(read).unwrap() = true;
+				let read = program.arguments.try_index(inst.list + i).or_panic().place.slot;
+				*asked.try_index(read).or_panic() = true;
 			}
 		}
 	}
@@ -299,9 +305,9 @@ fn unwritten(
 	let walk = Unwritten::new(evaluator, program, routine, returns, Written::none(slots));
 	for slot in 0..slots {
 		let storage = &routine.slots[slot];
-		if storage.incoming.is_some() || storage.size == 0 {
+		if storage.incoming is Some || storage.size == 0 {
 			walk.now.write(slot);
-			*walk.seen.try_index(slot).unwrap() = true;
+			*walk.seen.try_index(slot).or_panic() = true;
 		}
 	}
 	walk.walk(routine, 0, routine.insts.len);
@@ -326,5 +332,5 @@ fn stale(
 	);
 	walk.strict = true;
 	walk.walk(routine, from, to);
-	walk.found.is_some()
+	walk.found is Some
 }

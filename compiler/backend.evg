@@ -93,7 +93,7 @@ impl Backend {
 		}
 		let registers = Vec(Value)::new();
 		for i in 0..listed.span().count {
-			registers.push(*evaluator.values.try_index(listed.span().start + i).unwrap());
+			registers.push(*evaluator.values.try_index(listed.span().start + i).or_panic());
 		}
 		let allocatable = registers.len;
 		let floats = evaluator.call(evaluator.target_function(machine, "float_registers"), 0, 0);
@@ -104,7 +104,7 @@ impl Backend {
 			);
 		}
 		for i in 0..floats.span().count {
-			registers.push(*evaluator.values.try_index(floats.span().start + i).unwrap());
+			registers.push(*evaluator.values.try_index(floats.span().start + i).or_panic());
 		}
 		let returns = Vec(bool)::new();
 		for i in 0..program.routines.len {
@@ -190,15 +190,15 @@ impl Backend {
 
 	mut method& known(transfer: Transfer) -> bool {
 		let known = self.transfers.get(&transfer);
-		if known.is_some() {
-			self.repeat(*known.unwrap());
+		if known is Some {
+			self.repeat(*(known as Some));
 			return true;
 		}
 		let shape = usable(&self.shapes, transfer, self.checking);
-		if shape.is_none() {
+		if shape is None {
 			return false;
 		}
-		shape.unwrap().fill(&mut self.code, transfer.offset);
+		(shape as Some).fill(&mut self.code, transfer.offset);
 		true
 	}
 
@@ -212,7 +212,7 @@ impl Backend {
 
 	method& mismatch(encoder: usize) -> never {
 		self.fail(
-			"`{self.evaluator.tree.declarations.try_index(self.evaluator.functions.try_index(encoder).unwrap().declaration).unwrap().name}` encoded differently from the shape learned for it"
+			"`{self.evaluator.tree.declarations.try_index(self.evaluator.functions.try_index(encoder).or_panic().declaration).or_panic().name}` encoded differently from the shape learned for it"
 		)
 	}
 
@@ -227,7 +227,7 @@ impl Backend {
 			return;
 		}
 		let start = self.code.len;
-		self.pass(*self.registers.try_index(register).unwrap());
+		self.pass(*self.registers.try_index(register).or_panic());
 		self.number(offset);
 		self.count(size);
 		self.put(encoder, 3);
@@ -248,8 +248,8 @@ impl Backend {
 			return;
 		}
 		let start = self.code.len;
-		self.pass(*self.registers.try_index(to).unwrap());
-		self.pass(*self.registers.try_index(from).unwrap());
+		self.pass(*self.registers.try_index(to).or_panic());
+		self.pass(*self.registers.try_index(from).or_panic());
 		self.count(size);
 		self.put(self.encoders.copy, 3);
 		self.learn(transfer, start);
@@ -270,8 +270,8 @@ impl Backend {
 			return;
 		}
 		let start = self.code.len;
-		self.pass(*self.registers.try_index(value).unwrap());
-		self.pass(*self.registers.try_index(pointer).unwrap());
+		self.pass(*self.registers.try_index(value).or_panic());
+		self.pass(*self.registers.try_index(pointer).or_panic());
 		self.count(offset);
 		self.count(size);
 		self.put(encoder, 4);
@@ -299,14 +299,14 @@ impl Backend {
 			return;
 		}
 		let start = self.code.len;
-		self.pass(*self.registers.try_index(register).unwrap());
+		self.pass(*self.registers.try_index(register).or_panic());
 		self.number(offset);
 		self.put(encoder, 2);
 		self.learn(transfer, start);
 	}
 
 	method& home(place: Place) -> Option(usize) {
-		self.homes.slots.try_index(place.slot).unwrap().register
+		self.homes.slots.try_index(place.slot).or_panic().register
 	}
 
 	method& floating(register: usize) -> bool {
@@ -315,7 +315,7 @@ impl Backend {
 
 	method& suited(place: Place, like: usize) -> Option(usize) {
 		let home = self.home(place);
-		if home.is_some() && self.floating(home.unwrap()) == self.floating(like) {
+		if home is Some && self.floating(home as Some) == self.floating(like) {
 			home
 		} else {
 			Option(usize)::None()
@@ -328,8 +328,8 @@ impl Backend {
 
 	mut method& fetch(place: Place, size: usize, scratch: usize) -> usize {
 		let home = self.home(place);
-		if home.is_some() {
-			return home.unwrap();
+		if home is Some {
+			return home as Some;
 		}
 		self.frame(self.encoders.load_frame, scratch, self.at(place), size);
 		scratch
@@ -342,8 +342,8 @@ impl Backend {
 
 	mut method& keep(place: Place, size: usize, register: usize) {
 		let home = self.home(place);
-		if home.is_some() {
-			self.carry(home.unwrap(), register, size);
+		if home is Some {
+			self.carry(home as Some, register, size);
 		} else {
 			self.frame(self.encoders.store_frame, register, self.at(place), size);
 		}
@@ -354,8 +354,8 @@ impl Backend {
 			return;
 		}
 		let home = self.home(from);
-		if home.is_some() {
-			self.frame(self.encoders.store_frame, home.unwrap(), to, size);
+		if home is Some {
+			self.frame(self.encoders.store_frame, home as Some, to, size);
 		} else {
 			self.copy(to, self.at(from), size);
 		}
@@ -366,8 +366,8 @@ impl Backend {
 			return;
 		}
 		let home = self.home(to);
-		if home.is_some() {
-			self.frame(self.encoders.load_frame, home.unwrap(), from, size);
+		if home is Some {
+			self.frame(self.encoders.load_frame, home as Some, from, size);
 		} else {
 			self.copy(self.at(to), from, size);
 		}
@@ -382,16 +382,16 @@ impl Backend {
 		distance: isize,
 	) -> Value {
 		let count: usize = 1;
-		if first.is_some() {
-			self.pass(*self.registers.try_index(first.unwrap()).unwrap());
+		if first is Some {
+			self.pass(*self.registers.try_index(first as Some).or_panic());
 			count += 1;
 		}
-		if second.is_some() {
-			self.pass(*self.registers.try_index(second.unwrap()).unwrap());
+		if second is Some {
+			self.pass(*self.registers.try_index(second as Some).or_panic());
 			count += 1;
 		}
-		if constant.is_some() {
-			self.pass(Value::integer(Integer128::from(constant.unwrap())));
+		if constant is Some {
+			self.pass(Value::integer(Integer128::from(constant as Some)));
 			count += 1;
 		}
 		if size != 0 {
@@ -414,19 +414,19 @@ impl Backend {
 			encoder: encoder,
 			register: ((first.or(MOST_REGISTERS) * (MOST_REGISTERS + 1) + second.or(MOST_REGISTERS))
 				* 2
-				+ constant.is_some().into_usize())
+				+ (constant is Some).into_usize())
 				* 16
 				+ size,
 			offset: distance,
 			size: constant.or(0).into_usize(),
 		};
 		let known = self.encodings.get(&key);
-		if known.is_some() {
-			return *known.unwrap();
+		if known is Some {
+			return *(known as Some);
 		}
 		let shape = usable(&self.encoded_shapes, key, self.checking);
-		if shape.is_some() {
-			return shape.unwrap().fill(&mut self.encoded_bytes, distance);
+		if shape is Some {
+			return (shape as Some).fill(&mut self.encoded_bytes, distance);
 		}
 		let value = self.encoded(encoder, first, second, constant, size, distance);
 		let start = self.encoded_bytes.len;
@@ -443,7 +443,7 @@ impl Backend {
 
 	mut method& paste(span: Span) {
 		for i in 0..span.count {
-			self.code.push(*self.encoded_bytes.try_index(span.start + i).unwrap());
+			self.code.push(*self.encoded_bytes.try_index(span.start + i).or_panic());
 		}
 	}
 
@@ -490,21 +490,21 @@ impl Backend {
 		);
 		if span.count != fixup.length {
 			self.fail(
-				"`{self.evaluator.tree.declarations.try_index(self.evaluator.functions.try_index(fixup.encoder).unwrap().declaration).unwrap().name}` must encode to the same length for every distance"
+				"`{self.evaluator.tree.declarations.try_index(self.evaluator.functions.try_index(fixup.encoder).or_panic().declaration).or_panic().name}` must encode to the same length for every distance"
 			);
 		}
 		for i in 0..fixup.length {
-			*self.code.try_index(fixup.at + i).unwrap() = *self.encoded_bytes
+			*self.code.try_index(fixup.at + i).or_panic() = *self.encoded_bytes
 				.try_index(span.start + i)
-				.unwrap();
+				.or_panic();
 		}
 	}
 
 	mut method& land(chain: usize, to: usize) {
 		let at = chain;
 		while at != 0 {
-			self.patch(*self.fixups.try_index(at).unwrap(), to);
-			at = self.fixups.try_index(at).unwrap().next;
+			self.patch(*self.fixups.try_index(at).or_panic(), to);
+			at = (self.fixups.try_index(at) as Some).next;
 		}
 	}
 
@@ -546,7 +546,7 @@ impl Backend {
 	mut method& take(pinned: Value) {
 		let span = pinned.span();
 		for i in 0..span.count {
-			let value = *self.evaluator.values.try_index(span.start + i).unwrap();
+			let value = *self.evaluator.values.try_index(span.start + i).or_panic();
 			if value.kind != Value::UNIT {
 				self.taken.push(self.register(value));
 			}
@@ -581,7 +581,7 @@ impl Backend {
 	}
 
 	mut method& floats(ty: usize) -> bool {
-		self.evaluator.types.all.try_index(ty).unwrap().float
+		self.evaluator.types.all.try_index(ty).or_panic().float
 	}
 
 	mut method& plan(op: usize) -> Plan {
@@ -589,9 +589,9 @@ impl Backend {
 			self.plans.push(Plan::unknown());
 		}
 		if !self.plans[op].known {
-			self.plans[op] = self.planned(*self.evaluator.ops.try_index(op).unwrap());
+			self.plans[op] = self.planned(*self.evaluator.ops.try_index(op).or_panic());
 		}
-		*self.plans.try_index(op).unwrap()
+		*(self.plans.try_index(op) as Some)
 	}
 
 	mut method& planned(info: OpInfo) -> Plan {
@@ -623,7 +623,7 @@ impl Backend {
 		let first = false;
 		for i in 0..info.count {
 			let pin = if i < pinned.count {
-				*self.evaluator.values.try_index(pinned.start + i).unwrap()
+				*self.evaluator.values.try_index(pinned.start + i).or_panic()
 			} else {
 				Value::unit()
 			};
@@ -636,7 +636,7 @@ impl Backend {
 		let float = info.function != 0 && self.floats(signature.result);
 		if info.has_result && !plan.fixed && info.count != 0 && float == first {
 			plan.result = Option(usize)::Some(
-				*self.operands.try_index(plan.operands.start).unwrap()
+				*self.operands.try_index(plan.operands.start).or_panic()
 			);
 		} else if info.has_result {
 			plan.result = Option(usize)::Some(self.pinned_or_free(info.result, float));
@@ -651,7 +651,7 @@ impl Backend {
 		if inst.kind == Inst::OP {
 			return self.plan(inst.number).busy;
 		}
-		if inst.kind == Inst::CALL && *self.returns.try_index(inst.number).unwrap() {
+		if inst.kind == Inst::CALL && *self.returns.try_index(inst.number).or_panic() {
 			u64::MAX - self.kept
 		} else {
 			0
@@ -659,7 +659,7 @@ impl Backend {
 	}
 
 	method& at(place: Place) -> isize {
-		*self.offsets.try_index(place.slot).unwrap() + signed(place.offset)
+		*self.offsets.try_index(place.slot).or_panic() + signed(place.offset)
 	}
 
 	mut method& entry() {
@@ -675,9 +675,9 @@ impl Backend {
 	mut method& trail(size: usize) {
 		let platform = self.evaluator.target_module("platform");
 		let trailer = self.evaluator.function_named(platform, "trailer", 0);
-		if trailer.is_some() {
+		if trailer is Some {
 			self.count(size);
-			self.put(trailer.unwrap(), 1);
+			self.put(trailer as Some, 1);
 		}
 	}
 
@@ -688,36 +688,36 @@ impl Backend {
 			self.routine(i);
 		}
 		for i in 0..starts.len {
-			self.land(*self.call_fixups.try_index(i).unwrap(), starts[i]);
+			self.land(*self.call_fixups.try_index(i).or_panic(), starts[i]);
 		}
 	}
 
 	mut method& routine(index: usize) {
 		let program = self.program;
-		let routine = program.routines.try_index(index).unwrap();
+		let routine = program.routines.try_index(index).or_panic();
 		self.homes.busy.clear();
 		for i in 0..routine.insts.len {
-			let busy = self.busy(routine.insts.try_index(i).unwrap());
+			let busy = self.busy(routine.insts.try_index(i).or_panic());
 			self.homes.busy.push(busy);
 		}
 		self.homes.float.clear();
 		for i in 0..routine.slots.len {
 			self.homes.float.push(
-				self.evaluator.types.all.try_index(routine.slots.index(i).ty).unwrap().float
+				self.evaluator.types.all.try_index(routine.slots.index(i).ty).or_panic().float
 			);
 		}
 		self.homes.assign(routine, &program.arguments, self.allocatable, self.registers.len);
 		if self.checking {
 			let clashing = clash(self.evaluator, &self.homes, program, routine, &self.returns);
-			if clashing.is_some() {
+			if clashing is Some {
 				self.fail(
-					"routine {index}: slot {clashing.unwrap()} is read around a loop but shares its register inside it"
+					"routine {index}: slot {clashing as Some} is read around a loop but shares its register inside it"
 				);
 			}
 		}
 		let locals = round_up(self.place_slots(routine), Homes::WORD);
 		self.saves = -signed(locals);
-		self.saved = if *self.returns.try_index(index).unwrap() {
+		self.saved = if *self.returns.try_index(index).or_panic() {
 			self.used() & self.kept
 		} else {
 			0
@@ -729,8 +729,8 @@ impl Backend {
 		);
 		self.outgoing = -signed(size);
 		for i in 0..routine.slots.len {
-			if self.homes.slots.try_index(i).unwrap().site == Homes::OUTGOING {
-				*self.offsets.try_index(i).unwrap() = self.outgoing;
+			if self.homes.slots.try_index(i).or_panic().site == Homes::OUTGOING {
+				*self.offsets.try_index(i).or_panic() = self.outgoing;
 			}
 		}
 		self.once(self.encoders.enter, -self.outgoing);
@@ -739,8 +739,8 @@ impl Backend {
 		for i in 0..routine.slots.len {
 			self.arrive(
 				i,
-				routine.slots.try_index(i).unwrap().incoming.is_some(),
-				routine.slots.try_index(i).unwrap().size,
+				routine.slots.try_index(i).or_panic().incoming is Some,
+				(routine.slots.try_index(i) as Some).size,
 			);
 		}
 		self.labels.clear();
@@ -759,38 +759,41 @@ impl Backend {
 	}
 
 	mut method& spill(routine: &Routine, at: usize) {
-		let end = *self.homes.doomed.try_index(at).unwrap();
+		let end = *self.homes.doomed.try_index(at).or_panic();
 		if end == Homes::UNSEEN
-			|| (at != 0 && *self.homes.doomed.try_index(at - 1).unwrap() == end)
-			|| *self.homes.inner.try_index(end).unwrap() == *self.homes.inner.try_index(at).unwrap()
+			|| (at != 0 && *(self.homes.doomed.try_index(at - 1) as Some) == end)
+			|| *self.homes.inner.try_index(end).or_panic()
+				== *self.homes.inner.try_index(at).or_panic()
 		{
 			return;
 		}
 		self.rescue = end;
 		for slot in 0..routine.slots.len {
-			let held = self.homes.slots.try_index(slot).unwrap();
+			let held = self.homes.slots.try_index(slot).or_panic();
 			let home = held.register;
-			let born = held.first < at || routine.slots.try_index(slot).unwrap().incoming.is_some();
-			if home.is_none() || self.kept & bit(home.unwrap()) != 0 || !born || held.last < at {
+			let born = held.first < at || (routine.slots.try_index(slot) as Some).incoming is Some;
+			if home is None || self.kept & bit(home as Some) != 0 || !born || held.last < at {
 				continue;
 			}
 			self.frame(
 				self.encoders.store_frame,
-				home.unwrap(),
-				*self.offsets.try_index(slot).unwrap(),
-				routine.slots.try_index(slot).unwrap().size,
+				home as Some,
+				*self.offsets.try_index(slot).or_panic(),
+				(routine.slots.try_index(slot) as Some).size,
 			);
 			self.spilt.push(slot);
-			self.spilt.push(home.unwrap());
-			self.homes.slots.try_index(slot).unwrap().register = Option(usize)::None();
+			self.spilt.push(home as Some);
+			(self.homes.slots.try_index(slot) as Some).register = Option(usize)::None();
 		}
 	}
 
 	mut method& unspill() {
 		for i in 0..self.spilt.len / 2 {
 			self.homes.slots
-				.try_index(*self.spilt.try_index(i * 2).unwrap())
-				.unwrap().register = Option(usize)::Some(*self.spilt.try_index(i * 2 + 1).unwrap());
+				.try_index(*(self.spilt.try_index(i * 2) as Some))
+				.or_panic().register = Option(usize)::Some(
+				*(self.spilt.try_index(i * 2 + 1) as Some)
+			);
 		}
 		self.spilt.clear();
 	}
@@ -802,39 +805,39 @@ impl Backend {
 		while i < self.late.len {
 			let slot = self.late[i];
 			self.trade(slot);
-			self.arrive(slot, true, routine.slots.try_index(slot).unwrap().size);
+			self.arrive(slot, true, routine.slots.try_index(slot).or_panic().size);
 			i += 1;
 		}
 	}
 
 	mut method& trade(slot: usize) {
-		let held = self.homes.slots.try_index(slot).unwrap();
+		let held = self.homes.slots.try_index(slot).or_panic();
 		let home = held.register;
 		held.register = held.carrier;
 		held.carrier = home;
 	}
 
 	mut method& arrive(slot: usize, given: bool, size: usize) {
-		let held = self.homes.slots.try_index(slot).unwrap();
+		let held = self.homes.slots.try_index(slot).or_panic();
 		let home = held.register;
 		let carrier = held.carrier;
-		if given && !self.entered && home.is_some() && home.unwrap() < self.homes.bound {
+		if given && !self.entered && home is Some && (home as Some) < self.homes.bound {
 			self.late.push(slot);
 			self.trade(slot);
-		} else if carrier.is_some() && home.is_some() {
-			self.carry(home.unwrap(), carrier.unwrap(), 8);
-		} else if carrier.is_some() {
+		} else if carrier is Some && home is Some {
+			self.carry(home as Some, carrier as Some, 8);
+		} else if carrier is Some {
 			self.frame(
 				self.encoders.store_frame,
-				carrier.unwrap(),
-				*self.offsets.try_index(slot).unwrap(),
+				carrier as Some,
+				*self.offsets.try_index(slot).or_panic(),
 				size,
 			);
-		} else if given && home.is_some() {
+		} else if given && home is Some {
 			self.frame(
 				self.encoders.load_frame,
-				home.unwrap(),
-				*self.offsets.try_index(slot).unwrap(),
+				home as Some,
+				*self.offsets.try_index(slot).or_panic(),
 				size,
 			);
 		}
@@ -845,15 +848,15 @@ impl Backend {
 			return 2;
 		}
 		let constant = self.compared(routine, start);
-		let at = start + constant.is_some().into_usize();
-		let inst = *routine.insts.try_index(at).unwrap();
+		let at = start + (constant is Some).into_usize();
+		let inst = *routine.insts.try_index(at).or_panic();
 		let decided = self.decides(routine, at);
 		let tested = !decided
-			&& constant.is_none()
+			&& constant is None
 			&& inst.kind == Inst::LOAD
 			&& self.tested(routine, at);
 		let test = at + (decided || tested).into_usize();
-		let asked = *routine.insts.try_index(test).unwrap();
+		let asked = *routine.insts.try_index(test).or_panic();
 		if asked.kind != Inst::IF {
 			if inst.kind == Inst::LITERAL && self.stored(routine, at) {
 				return 2;
@@ -875,22 +878,22 @@ impl Backend {
 			first = self.fetch(inst.pointer, 8, FIRST);
 			constant = Option(u64)::Some(inst.offset.into_u64());
 			size = inst.size;
-		} else if constant.is_some() {
+		} else if constant is Some {
 			let plan = self.plan(inst.number);
-			let argument = *self.program.arguments.try_index(inst.list).unwrap();
-			encoder = plan.branch_immediate.unwrap();
+			let argument = *self.program.arguments.try_index(inst.list).or_panic();
+			encoder = plan.branch_immediate.or_panic();
 			first = self.fetch(
 				argument.place,
 				self.word(argument.size, argument.ty),
-				*self.operands.try_index(plan.operands.start).unwrap(),
+				*self.operands.try_index(plan.operands.start).or_panic(),
 			);
 		} else if decided {
 			let plan = self.plan(inst.number);
 			self.gather(inst, plan);
-			encoder = plan.branch.unwrap();
-			first = *self.chosen.try_index(0).unwrap();
+			encoder = plan.branch.or_panic();
+			first = *self.chosen.try_index(0).or_panic();
 			second = if inst.count == 2 {
-				Option(usize)::Some(*self.chosen.try_index(1).unwrap())
+				Option(usize)::Some(*self.chosen.try_index(1).or_panic())
 			} else {
 				Option(usize)::None()
 			};
@@ -904,11 +907,11 @@ impl Backend {
 				second,
 				constant,
 				size,
-				routine.insts.try_index(test + 2).unwrap().number - 1,
+				routine.insts.try_index(test + 2).or_panic().number - 1,
 			);
 			return test + 4 - start;
 		}
-		if !decided && (constant.is_none() || tested) && taken(routine, test) {
+		if !decided && (constant is None || tested) && taken(routine, test) {
 			self.exit(
 				if tested {
 					self.encoders.jump_unless_zero_at
@@ -919,7 +922,7 @@ impl Backend {
 				second,
 				constant,
 				size,
-				routine.insts.try_index(test + 1).unwrap().number - 1,
+				routine.insts.try_index(test + 1).or_panic().number - 1,
 			);
 			return test + 3 - start;
 		}
@@ -929,7 +932,7 @@ impl Backend {
 	}
 
 	method& tested(routine: &Routine, at: usize) -> bool {
-		let load = routine.insts.try_index(at).unwrap();
+		let load = routine.insts.try_index(at).or_panic();
 		if load.kind != Inst::LOAD
 			|| at + 1 >= routine.insts.len
 			|| load.to.offset != 0
@@ -937,27 +940,27 @@ impl Backend {
 		{
 			return false;
 		}
-		let test = routine.insts.try_index(at + 1).unwrap();
+		let test = routine.insts.try_index(at + 1) as Some;
 		let slot = load.to.slot;
 		if test.kind != Inst::IF
 			|| test.from.slot != slot
 			|| test.from.offset != 0
 			|| test.size != load.size
-			|| routine.slots.try_index(slot).unwrap().size != load.size
+			|| routine.slots.try_index(slot).or_panic().size != load.size
 			|| self.evaluator.types.all
-				.try_index(routine.slots.try_index(slot).unwrap().ty)
-				.unwrap().float
+				.try_index((routine.slots.try_index(slot) as Some).ty)
+				.or_panic().float
 		{
 			return false;
 		}
-		let home = self.homes.slots.try_index(slot).unwrap();
-		if home.exposed || routine.slots.try_index(slot).unwrap().incoming.is_some() {
+		let home = self.homes.slots.try_index(slot).or_panic();
+		if home.exposed || (routine.slots.try_index(slot) as Some).incoming is Some {
 			return false;
 		}
 		for i in home.first..home.last + 1 {
 			if reads_slot(routine, &self.program.arguments, i, slot)
 				&& (i == 0
-					|| routine.insts.try_index(i).unwrap().kind != Inst::IF
+					|| routine.insts.try_index(i).or_panic().kind != Inst::IF
 					|| !writes_whole(routine, i - 1, slot))
 			{
 				return false;
@@ -967,7 +970,7 @@ impl Backend {
 	}
 
 	mut method& stored(routine: &Routine, at: usize) -> bool {
-		let literal = *routine.insts.try_index(at).unwrap();
+		let literal = *routine.insts.try_index(at).or_panic();
 		if literal.kind != Inst::LITERAL
 			|| !whole(literal.count)
 			|| at + 1 >= routine.insts.len
@@ -976,7 +979,7 @@ impl Backend {
 		{
 			return false;
 		}
-		let store = *routine.insts.try_index(at + 1).unwrap();
+		let store = *(routine.insts.try_index(at + 1) as Some);
 		if store.kind != Inst::STORE
 			|| store.from.slot != literal.to.slot
 			|| store.from.offset != 0
@@ -1018,7 +1021,7 @@ impl Backend {
 		}
 		let start = self.code.len;
 		if encoder == self.encoders.store_constant {
-			self.pass(*self.registers.try_index(pointer).unwrap());
+			self.pass(*self.registers.try_index(pointer).or_panic());
 		}
 		self.number(offset);
 		self.count(size);
@@ -1028,17 +1031,17 @@ impl Backend {
 	}
 
 	method& paired(routine: &Routine, at: usize) -> bool {
-		let number = routine.insts.try_index(at).unwrap().number;
+		let number = routine.insts.try_index(at).or_panic().number;
 		let takes = self.program.takes;
 		if takes == 0 || number < takes || number > takes + 1 {
 			return true;
 		}
-		routine.insts.try_index(if number == takes { at - 1 } else { at + 1 }).unwrap().kind
+		routine.insts.try_index(if number == takes { at - 1 } else { at + 1 }).or_panic().kind
 			== (if number == takes { Inst::CALL } else { Inst::RETURN })
 	}
 
 	method& falls(routine: &Routine, at: usize) -> bool {
-		let depth = routine.insts.try_index(at).unwrap().number;
+		let depth = routine.insts.try_index(at).or_panic().number;
 		if depth >= self.labels.len
 			|| self.labels[self.labels.len - 1 - depth].kind == Inst::LOOP
 			|| at + depth + 1 >= routine.insts.len
@@ -1046,7 +1049,7 @@ impl Backend {
 			return false;
 		}
 		for i in at + 1..at + depth + 2 {
-			if routine.insts.try_index(i).unwrap().kind != Inst::END {
+			if routine.insts.try_index(i).or_panic().kind != Inst::END {
 				return false;
 			}
 		}
@@ -1054,7 +1057,7 @@ impl Backend {
 	}
 
 	mut method& compared(routine: &Routine, at: usize) -> Option(u64) {
-		let literal = *routine.insts.try_index(at).unwrap();
+		let literal = *routine.insts.try_index(at).or_panic();
 		if literal.kind != Inst::LITERAL
 			|| literal.count > 8
 			|| at + 1 >= routine.insts.len
@@ -1062,21 +1065,21 @@ impl Backend {
 		{
 			return Option(u64)::None();
 		}
-		let inst = *routine.insts.try_index(at + 1).unwrap();
+		let inst = *(routine.insts.try_index(at + 1) as Some);
 		let plan = self.plan(inst.number);
 		let slot = literal.to.slot;
 		let program = self.program;
 		if inst.count != 2
-			|| plan.branch_immediate.is_none()
-			|| program.arguments.try_index(inst.list + 1).unwrap().place.slot != slot
-			|| program.arguments.try_index(inst.list).unwrap().place.slot == slot
+			|| plan.branch_immediate is None
+			|| program.arguments.try_index(inst.list + 1).or_panic().place.slot != slot
+			|| program.arguments.try_index(inst.list).or_panic().place.slot == slot
 			|| !self.homes.brief(slot, at)
 		{
 			return Option(u64)::None();
 		}
 		let constant = Option(u64)::Some(self.bits(literal.list, literal.count));
 		if self.encoding(
-			plan.branch_immediate.unwrap(),
+			plan.branch_immediate as Some,
 			Option(usize)::Some(FIRST),
 			Option(usize)::None(),
 			constant,
@@ -1091,7 +1094,7 @@ impl Backend {
 	}
 
 	mut method& decides(routine: &Routine, at: usize) -> bool {
-		let inst = routine.insts.try_index(at).unwrap();
+		let inst = routine.insts.try_index(at).or_panic();
 		if inst.kind != Inst::OP
 			|| inst.count == 0
 			|| inst.count > 2
@@ -1099,31 +1102,31 @@ impl Backend {
 		{
 			return false;
 		}
-		let next = routine.insts.try_index(at + 1).unwrap();
+		let next = routine.insts.try_index(at + 1) as Some;
 		let slot = inst.to.slot;
 		next.kind == Inst::IF
 			&& next.from.slot == slot
 			&& self.homes.brief(slot, at)
-			&& self.plan(inst.number).branch.is_some()
+			&& self.plan(inst.number).branch is Some
 	}
 
 	mut method& feeds(routine: &Routine, at: usize) -> bool {
-		let literal = routine.insts.try_index(at).unwrap();
+		let literal = routine.insts.try_index(at).or_panic();
 		if literal.kind != Inst::LITERAL || at + 1 >= routine.insts.len {
 			return false;
 		}
-		let inst = routine.insts.try_index(at + 1).unwrap();
+		let inst = routine.insts.try_index(at + 1) as Some;
 		if inst.kind != Inst::OP || inst.count != 2 {
 			return false;
 		}
 		let slot = literal.to.slot;
 		let program = self.program;
 		let plan = self.plan(inst.number);
-		program.arguments.try_index(inst.list + 1).unwrap().place.slot == slot
-			&& program.arguments.try_index(inst.list).unwrap().place.slot != slot
+		program.arguments.try_index(inst.list + 1).or_panic().place.slot == slot
+			&& program.arguments.try_index(inst.list).or_panic().place.slot != slot
 			&& self.homes.brief(slot, at)
-			&& plan.immediate.is_some()
-			&& plan.result.is_some()
+			&& plan.immediate is Some
+			&& plan.result is Some
 			&& !self.decides(routine, at + 1)
 	}
 
@@ -1131,23 +1134,23 @@ impl Backend {
 		if !self.feeds(routine, at) {
 			return false;
 		}
-		let literal = *routine.insts.try_index(at).unwrap();
-		let inst = *routine.insts.try_index(at + 1).unwrap();
+		let literal = *routine.insts.try_index(at).or_panic();
+		let inst = *routine.insts.try_index(at + 1).or_panic();
 		let plan = self.plan(inst.number);
-		let argument = *self.program.arguments.try_index(inst.list).unwrap();
-		let scratch = *self.operands.try_index(plan.operands.start).unwrap();
-		let from = if *self.pinned.try_index(plan.operands.start).unwrap() {
+		let argument = *self.program.arguments.try_index(inst.list).or_panic();
+		let scratch = *self.operands.try_index(plan.operands.start).or_panic();
+		let from = if *self.pinned.try_index(plan.operands.start).or_panic() {
 			scratch
 		} else {
 			self.suited(argument.place, scratch).or(scratch)
 		};
 		let result = if plan.fixed {
-			plan.result.unwrap()
+			plan.result.or_panic()
 		} else {
-			self.suited(inst.to, plan.result.unwrap()).or(plan.result.unwrap())
+			self.suited(inst.to, plan.result.or_panic()).or(plan.result as Some)
 		};
 		let span = self.with_immediate(
-			plan.immediate.unwrap(),
+			plan.immediate.or_panic(),
 			result,
 			from,
 			self.bits(literal.list, literal.count),
@@ -1169,15 +1172,15 @@ impl Backend {
 			size: 0,
 		};
 		let known = self.encodings.get(&key);
-		if known.is_some() {
-			return *known.unwrap();
+		if known is Some {
+			return *(known as Some);
 		}
 		let shape = usable(&self.encoded_shapes, key, self.checking);
-		if shape.is_some() {
-			return shape.unwrap().fill(&mut self.encoded_bytes, value.into_isize_bits());
+		if shape is Some {
+			return (shape as Some).fill(&mut self.encoded_bytes, value.into_isize_bits());
 		}
-		self.pass(*self.registers.try_index(result).unwrap());
-		self.pass(*self.registers.try_index(from).unwrap());
+		self.pass(*self.registers.try_index(result).or_panic());
+		self.pass(*self.registers.try_index(from).or_panic());
 		self.pass(Value::integer(Integer128::from(value)));
 		let bytes = self.evaluator.call(encoder, 3, 0);
 		let start = self.encoded_bytes.len;
@@ -1195,14 +1198,14 @@ impl Backend {
 	method& used() -> u64 {
 		let used: u64 = 0;
 		for at in 0..self.homes.busy.len {
-			if *self.homes.doomed.try_index(at).unwrap() == Homes::UNSEEN {
+			if *self.homes.doomed.try_index(at).or_panic() == Homes::UNSEEN {
 				used = used | self.homes.busy[at];
 			}
 		}
 		for slot in 0..self.homes.slots.len {
 			let home = self.homes.slots[slot].register;
-			if home.is_some() && !self.homes.confined(slot) {
-				used = used | bit(home.unwrap());
+			if home is Some && !self.homes.confined(slot) {
+				used = used | bit(home as Some);
 			}
 		}
 		used
@@ -1233,9 +1236,9 @@ impl Backend {
 		self.offsets.clear();
 		for i in 0..routine.slots.len {
 			let slot = routine.slots[i];
-			if slot.incoming.is_some() {
-				self.offsets.push(16 + signed(slot.incoming.unwrap()));
-			} else if self.homes.slots.try_index(i).unwrap().site != Homes::LOCAL {
+			if slot.incoming is Some {
+				self.offsets.push(16 + signed(slot.incoming as Some));
+			} else if self.homes.slots.try_index(i).or_panic().site != Homes::LOCAL {
 				self.offsets.push(16);
 			} else {
 				locals = round_up(locals + slot.size, usize::max(slot.alignment, 1));
@@ -1258,7 +1261,7 @@ impl Backend {
 	method& call_size(inst: Inst) -> usize {
 		let total = padded(inst.size);
 		for i in 0..inst.count {
-			total += padded(self.program.arguments.try_index(inst.list + i).unwrap().size);
+			total += padded(self.program.arguments.try_index(inst.list + i).or_panic().size);
 		}
 		total
 	}
@@ -1268,8 +1271,8 @@ impl Backend {
 			while self.code.len % 8 != 0 {
 				self.code.push(0);
 			}
-			self.land(*self.data_fixups.try_index(i).unwrap(), self.code.len);
-			let blob = *self.program.data.try_index(i).unwrap();
+			self.land(*self.data_fixups.try_index(i).or_panic(), self.code.len);
+			let blob = *self.program.data.try_index(i).or_panic();
 			for j in 0..blob.len {
 				self.code.push(blob[j]);
 			}
@@ -1278,13 +1281,13 @@ impl Backend {
 			self.code.push(0);
 		}
 		for i in 0..self.pool.len {
-			let constant = *self.pool.try_index(i).unwrap();
+			let constant = *self.pool.try_index(i).or_panic();
 			while constant.count > 8 && self.code.len % 16 != 0 {
 				self.code.push(0);
 			}
-			self.land(*self.pool_fixups.try_index(i).unwrap(), self.code.len);
+			self.land(*self.pool_fixups.try_index(i).or_panic(), self.code.len);
 			for j in 0..constant.count {
-				self.code.push(*self.program.bytes.try_index(constant.start + j).unwrap());
+				self.code.push(*self.program.bytes.try_index(constant.start + j).or_panic());
 			}
 		}
 	}
@@ -1292,12 +1295,12 @@ impl Backend {
 	mut method& ahead(register: usize, constant: Span) {
 		let key = constant.count.into_u64();
 		for i in 0..constant.count {
-			key = (key ^ (*self.program.bytes.try_index(constant.start + i).unwrap()).into_u64())
+			key = (key ^ (*self.program.bytes.try_index(constant.start + i).or_panic()).into_u64())
 				* 0x100000001B3;
 		}
 		let known = self.pooled.get(&key);
-		let id = if known.is_some() && self.pooled_at(*known.unwrap(), constant) {
-			*known.unwrap()
+		let id = if known is Some && self.pooled_at(*(known as Some), constant) {
+			*(known as Some)
 		} else {
 			self.pool.len
 		};
@@ -1306,24 +1309,24 @@ impl Backend {
 			self.pool_fixups.push(0);
 			self.pooled.insert(key, id);
 		}
-		*self.pool_fixups.try_index(id).unwrap() = self.compare(
+		*self.pool_fixups.try_index(id).or_panic() = self.compare(
 			self.encoders.constant_ahead,
 			Option(usize)::Some(register),
 			Option(usize)::None(),
 			Option(u64)::Some(constant.count.into_u64()),
 			0,
-			*self.pool_fixups.try_index(id).unwrap(),
+			*(self.pool_fixups.try_index(id) as Some),
 		);
 	}
 
 	method& pooled_at(id: usize, constant: Span) -> bool {
-		let other = *self.pool.try_index(id).unwrap();
+		let other = *self.pool.try_index(id).or_panic();
 		if other.count != constant.count {
 			return false;
 		}
 		for i in 0..constant.count {
-			if *self.program.bytes.try_index(other.start + i).unwrap()
-				!= *self.program.bytes.try_index(constant.start + i).unwrap()
+			if *self.program.bytes.try_index(other.start + i).or_panic()
+				!= *self.program.bytes.try_index(constant.start + i).or_panic()
 			{
 				return false;
 			}
@@ -1333,7 +1336,7 @@ impl Backend {
 
 	method& blank(inst: Inst) -> bool {
 		for i in 0..inst.count {
-			if *self.program.bytes.try_index(inst.list + i).unwrap() != 0 {
+			if *self.program.bytes.try_index(inst.list + i).or_panic() != 0 {
 				return false;
 			}
 		}
@@ -1383,7 +1386,7 @@ impl Backend {
 	mut method& select(inst: Inst) {
 		let test = self.fetch(inst.pointer, 1, FIRST);
 		let home = self.home(inst.to);
-		if home.is_none() {
+		if home is None {
 			let skip = self.placeholder(
 				self.encoders.jump_if_zero,
 				Option(usize)::Some(test),
@@ -1391,13 +1394,13 @@ impl Backend {
 				0,
 			);
 			self.send(self.at(inst.to), inst.from, inst.size);
-			self.patch(*self.fixups.try_index(skip).unwrap(), self.code.len);
+			self.patch(*self.fixups.try_index(skip).or_panic(), self.code.len);
 			return;
 		}
 		let from = self.fetch(inst.from, inst.size, SECOND);
 		let transfer = Transfer {
 			encoder: self.encoders.move_unless_zero,
-			register: (home.unwrap() * MOST_REGISTERS + from) * MOST_REGISTERS + test,
+			register: ((home as Some) * MOST_REGISTERS + from) * MOST_REGISTERS + test,
 			offset: 0,
 			size: 0,
 		};
@@ -1405,9 +1408,9 @@ impl Backend {
 			return;
 		}
 		let start = self.code.len;
-		self.pass(*self.registers.try_index(home.unwrap()).unwrap());
-		self.pass(*self.registers.try_index(from).unwrap());
-		self.pass(*self.registers.try_index(test).unwrap());
+		self.pass(*self.registers.try_index(home as Some).or_panic());
+		self.pass(*self.registers.try_index(from).or_panic());
+		self.pass(*self.registers.try_index(test).or_panic());
 		self.put(self.encoders.move_unless_zero, 3);
 		self.learn(transfer, start);
 	}
@@ -1417,8 +1420,8 @@ impl Backend {
 			return;
 		}
 		let home = self.home(inst.to);
-		if home.is_some() {
-			self.bring(inst.from, inst.size, home.unwrap());
+		if home is Some {
+			self.bring(inst.from, inst.size, home as Some);
 		} else {
 			self.send(self.at(inst.to), inst.from, inst.size);
 		}
@@ -1432,7 +1435,7 @@ impl Backend {
 			return;
 		}
 		if inst.count > 8 && self.floating(register) {
-			self.pass(*self.registers.try_index(register).unwrap());
+			self.pass(*self.registers.try_index(register).or_panic());
 			self.number(0);
 			self.put(self.encoders.constant, 2);
 			return;
@@ -1441,7 +1444,7 @@ impl Backend {
 		while done < inst.count {
 			let step = chunk(inst.count - done);
 			let value = self.bits(inst.list + done, step);
-			if home.is_some() {
+			if home is Some {
 				self.constant(register, value);
 			} else if !self.framed(self.at(inst.to.after(done)), step, value) {
 				self.constant(register, value);
@@ -1471,7 +1474,7 @@ impl Backend {
 			return;
 		}
 		let start = self.code.len;
-		self.pass(*self.registers.try_index(register).unwrap());
+		self.pass(*self.registers.try_index(register).or_panic());
 		self.pass(Value::integer(Integer128::from(bits)));
 		self.put(self.encoders.constant, 2);
 		self.learn(transfer, start);
@@ -1481,7 +1484,7 @@ impl Backend {
 		let value: u64 = 0;
 		for i in 0..count {
 			value = value << 8
-				| (*self.program.bytes.try_index(start + count - 1 - i).unwrap()).into_u64();
+				| (*self.program.bytes.try_index(start + count - 1 - i).or_panic()).into_u64();
 		}
 		value
 	}
@@ -1494,11 +1497,11 @@ impl Backend {
 
 	mut method& data_address(inst: Inst) {
 		let register = self.target(inst.to);
-		*self.data_fixups.try_index(inst.number).unwrap() = self.placeholder(
+		*self.data_fixups.try_index(inst.number).or_panic() = self.placeholder(
 			self.encoders.data_address,
 			Option(usize)::Some(register),
 			Option(usize)::None(),
-			*self.data_fixups.try_index(inst.number).unwrap(),
+			*(self.data_fixups.try_index(inst.number) as Some),
 		);
 		self.keep(inst.to, 8, register);
 	}
@@ -1509,8 +1512,8 @@ impl Backend {
 		}
 		let pointer = self.fetch(inst.pointer, 8, FIRST);
 		let home = self.home(inst.to);
-		if home.is_some() {
-			self.memory(self.encoders.load, home.unwrap(), pointer, inst.offset, inst.size);
+		if home is Some {
+			self.memory(self.encoders.load, home as Some, pointer, inst.offset, inst.size);
 			return;
 		}
 		let done: usize = 0;
@@ -1531,8 +1534,8 @@ impl Backend {
 		}
 		let pointer = self.fetch(inst.pointer, 8, FIRST);
 		let home = self.home(inst.from);
-		if home.is_some() {
-			self.memory(self.encoders.store, home.unwrap(), pointer, inst.offset, inst.size);
+		if home is Some {
+			self.memory(self.encoders.store, home as Some, pointer, inst.offset, inst.size);
 			return;
 		}
 		let done: usize = 0;
@@ -1560,9 +1563,9 @@ impl Backend {
 		};
 		if !self.known(transfer) {
 			let start = self.code.len;
-			self.pass(*self.registers.try_index(into).unwrap());
-			self.pass(*self.registers.try_index(pointer).unwrap());
-			self.pass(*self.registers.try_index(index).unwrap());
+			self.pass(*self.registers.try_index(into).or_panic());
+			self.pass(*self.registers.try_index(pointer).or_panic());
+			self.pass(*self.registers.try_index(index).or_panic());
 			self.count(inst.number);
 			self.put(self.encoders.element, 4);
 			self.learn(transfer, start);
@@ -1581,8 +1584,8 @@ impl Backend {
 		};
 		if !self.known(transfer) {
 			let start = self.code.len;
-			self.pass(*self.registers.try_index(register).unwrap());
-			self.pass(*self.registers.try_index(pointer).unwrap());
+			self.pass(*self.registers.try_index(register).or_panic());
+			self.pass(*self.registers.try_index(pointer).or_panic());
 			self.count(inst.offset);
 			self.put(self.encoders.add_constant, 3);
 			self.learn(transfer, start);
@@ -1594,11 +1597,11 @@ impl Backend {
 		let form: u64 = 0;
 		self.chosen.clear();
 		for i in 0..inst.count {
-			let argument = *self.program.arguments.try_index(inst.list + i).unwrap();
-			let register = *self.operands.try_index(plan.operands.start + i).unwrap();
+			let argument = *self.program.arguments.try_index(inst.list + i).or_panic();
+			let register = *self.operands.try_index(plan.operands.start + i).or_panic();
 			let suited = self.suited(argument.place, register);
-			if *self.pinned.try_index(plan.operands.start + i).unwrap()
-				|| (suited.is_none() && self.home(argument.place).is_some())
+			if *self.pinned.try_index(plan.operands.start + i).or_panic()
+				|| (suited is None && self.home(argument.place) is Some)
 			{
 				self.bring(argument.place, self.word(argument.size, argument.ty), register);
 			} else {
@@ -1620,16 +1623,16 @@ impl Backend {
 		} else {
 			self.suited(inst.to, scratch)
 		};
-		if home.is_none() {
+		if home is None {
 			return scratch;
 		}
 		for i in 1..inst.count {
-			let other = self.home(self.program.arguments.try_index(inst.list + i).unwrap().place);
-			if other.is_some() && other.unwrap() == home.unwrap() {
+			let other = self.home(self.program.arguments.try_index(inst.list + i).or_panic().place);
+			if other is Some && (other as Some) == (home as Some) {
 				return scratch;
 			}
 		}
-		home.unwrap()
+		home as Some
 	}
 
 	mut method& operation(inst: Inst) {
@@ -1637,12 +1640,12 @@ impl Backend {
 		let form = self.gather(inst, plan);
 		let result = plan.result.or(FIRST);
 		let home = self.suited(inst.to, result);
-		let direct = !plan.fixed && home.is_some();
+		let direct = !plan.fixed && home is Some;
 		for i in 1..self.chosen.len {
 			direct = direct && self.chosen[i] != home.or(FIRST);
 		}
 		if direct {
-			result = home.unwrap();
+			result = home.or_panic();
 		}
 		self.run(
 			plan,
@@ -1651,7 +1654,7 @@ impl Backend {
 				| result.into_u64(),
 			result,
 		);
-		if plan.result.is_some() {
+		if plan.result is Some {
 			self.keep(inst.to, self.word(inst.size, inst.ty), result);
 		}
 	}
@@ -1662,18 +1665,18 @@ impl Backend {
 			return;
 		}
 		let known = self.forms.get(&form);
-		if known.is_some() {
-			self.repeat(*known.unwrap());
+		if known is Some {
+			self.repeat(*(known as Some));
 			return;
 		}
 		let start = self.code.len;
-		if plan.result.is_some() {
-			self.pass(*self.registers.try_index(result).unwrap());
+		if plan.result is Some {
+			self.pass(*self.registers.try_index(result).or_panic());
 		}
 		for i in 0..self.chosen.len {
-			self.pass(*self.registers.try_index(*self.chosen.try_index(i).unwrap()).unwrap());
+			self.pass(*self.registers.try_index(*(self.chosen.try_index(i) as Some)).or_panic());
 		}
-		self.put(plan.emit.id(), self.chosen.len + plan.result.is_some().into_usize());
+		self.put(plan.emit.id(), self.chosen.len + (plan.result is Some).into_usize());
 		self.forms.insert(form, Span { start: start, count: self.code.len - start });
 	}
 
@@ -1690,25 +1693,25 @@ impl Backend {
 		let offset = self.outgoing + signed(padded(inst.size));
 		let rank: usize = 0;
 		for i in 0..inst.count {
-			let argument = *self.program.arguments.try_index(inst.list + i).unwrap();
+			let argument = *self.program.arguments.try_index(inst.list + i).or_panic();
 			let carrier = Option(usize)::None();
 			if whole(argument.size) {
 				carrier = self.homes.carrier(rank);
 				rank += 1;
 			}
-			if carrier.is_some() {
-				self.into_carrier(carrier.unwrap(), argument);
+			if carrier is Some {
+				self.into_carrier(carrier as Some, argument);
 			} else {
 				self.send(offset, argument.place, argument.size);
 			}
 			offset += signed(padded(argument.size));
 		}
 		self.deliver();
-		*self.call_fixups.try_index(inst.number).unwrap() = self.placeholder(
+		*self.call_fixups.try_index(inst.number).or_panic() = self.placeholder(
 			self.encoders.call,
 			Option(usize)::None(),
 			Option(usize)::None(),
-			*self.call_fixups.try_index(inst.number).unwrap(),
+			*(self.call_fixups.try_index(inst.number) as Some),
 		);
 		if whole(inst.size) {
 			self.keep(inst.to, inst.size, FIRST);
@@ -1719,7 +1722,7 @@ impl Backend {
 
 	mut method& into_carrier(to: usize, argument: Sized) {
 		let home = self.home(argument.place);
-		if home.is_none() || home.unwrap() != to {
+		if home is None || (home as Some) != to {
 			self.moves.push(Move { to: to, from: home, argument: argument });
 		}
 	}
@@ -1728,7 +1731,7 @@ impl Backend {
 		let stuck = false;
 		while !self.moves.is_empty() {
 			if stuck {
-				self.detour(self.moves.try_index(0).unwrap().to);
+				self.detour(self.moves.try_index(0).or_panic().to);
 			}
 			stuck = true;
 			let i: usize = 0;
@@ -1738,8 +1741,8 @@ impl Backend {
 					i += 1;
 					continue;
 				}
-				if move.from.is_some() {
-					self.carry(move.to, move.from.unwrap(), 8);
+				if move.from is Some {
+					self.carry(move.to, move.from as Some, 8);
 				} else {
 					self.frame(
 						self.encoders.load_frame,
@@ -1756,7 +1759,7 @@ impl Backend {
 
 	method& awaited(register: usize) -> bool {
 		for i in 0..self.moves.len {
-			if self.moves[i].from.is_some() && self.moves[i].from.unwrap() == register {
+			if self.moves[i].from is Some && (self.moves[i].from as Some) == register {
 				return true;
 			}
 		}
@@ -1767,7 +1770,7 @@ impl Backend {
 		let spare: usize = FIRST;
 		self.carry(spare, register, 8);
 		for i in 0..self.moves.len {
-			if self.moves[i].from.is_some() && self.moves[i].from.unwrap() == register {
+			if self.moves[i].from is Some && (self.moves[i].from as Some) == register {
 				self.moves[i].from = Option(usize)::Some(spare);
 			}
 		}
@@ -1806,25 +1809,25 @@ impl Backend {
 	mut method& arrive_at(chain: usize) {
 		let at = chain;
 		while at != 0 {
-			self.patch(*self.fixups.try_index(at).unwrap(), self.code.len);
+			self.patch(*self.fixups.try_index(at).or_panic(), self.code.len);
 			self.landed.push(at);
-			at = self.fixups.try_index(at).unwrap().next;
+			at = (self.fixups.try_index(at) as Some).next;
 		}
 	}
 
 	mut method& escape(depth: usize) {
 		if self.landed_at == self.code.len && !self.landed.is_empty() {
 			let target = self.labels.len - 1 - depth;
-			let label = *self.labels.try_index(target).unwrap();
+			let label = *self.labels.try_index(target).or_panic();
 			for i in 0..self.landed.len {
-				let jump = *self.landed.try_index(i).unwrap();
+				let jump = *(self.landed.try_index(i) as Some);
 				if label.kind == Inst::LOOP {
-					self.patch(*self.fixups.try_index(jump).unwrap(), label.start);
+					self.patch(*self.fixups.try_index(jump).or_panic(), label.start);
 				} else {
-					self.fixups.try_index(jump).unwrap().next = self.labels
-						.try_index(target)
-						.unwrap().exits;
-					self.labels.try_index(target).unwrap().exits = jump;
+					self.fixups.try_index(jump).or_panic().next = (self.labels.try_index(
+						target
+					) as Some).exits;
+					(self.labels.try_index(target) as Some).exits = jump;
 				}
 			}
 			self.landed.clear();
@@ -1849,12 +1852,12 @@ impl Backend {
 		depth: usize,
 	) {
 		let target = self.labels.len - 1 - depth;
-		let label = *self.labels.try_index(target).unwrap();
+		let label = *self.labels.try_index(target).or_panic();
 		let jump = self.compare(encoder, first, second, constant, size, label.exits);
 		if label.kind == Inst::LOOP {
-			self.patch(*self.fixups.try_index(jump).unwrap(), label.start);
+			self.patch(*self.fixups.try_index(jump).or_panic(), label.start);
 		} else {
-			self.labels.try_index(target).unwrap().exits = jump;
+			(self.labels.try_index(target) as Some).exits = jump;
 		}
 	}
 
@@ -1872,29 +1875,29 @@ impl Backend {
 }
 
 fn taken(routine: &Routine, at: usize) -> bool {
-	if at + 2 >= routine.insts.len || routine.insts.try_index(at + 2).unwrap().kind != Inst::END {
+	if at + 2 >= routine.insts.len || routine.insts.try_index(at + 2).or_panic().kind != Inst::END {
 		return false;
 	}
-	let branch = routine.insts.try_index(at + 1).unwrap();
+	let branch = routine.insts.try_index(at + 1).or_panic();
 	branch.kind == Inst::BRANCH && branch.number != 0
 }
 
 fn arm_leaves(routine: &Routine, at: usize) -> bool {
 	if at + 3 >= routine.insts.len
-		|| routine.insts.try_index(at + 1).unwrap().kind != Inst::ELSE
-		|| routine.insts.try_index(at + 3).unwrap().kind != Inst::END
+		|| routine.insts.try_index(at + 1).or_panic().kind != Inst::ELSE
+		|| routine.insts.try_index(at + 3).or_panic().kind != Inst::END
 	{
 		return false;
 	}
-	let branch = routine.insts.try_index(at + 2).unwrap();
+	let branch = routine.insts.try_index(at + 2).or_panic();
 	branch.kind == Inst::BRANCH && branch.number != 0
 }
 
 fn reads_slot(routine: &Routine, arguments: &Vec(Sized), at: usize, slot: usize) -> bool {
-	let inst = routine.insts.try_index(at).unwrap();
+	let inst = routine.insts.try_index(at).or_panic();
 	if inst.kind == Inst::OP || inst.kind == Inst::CALL {
 		for i in 0..inst.count {
-			if arguments.try_index(inst.list + i).unwrap().place.slot == slot {
+			if arguments.try_index(inst.list + i).or_panic().place.slot == slot {
 				return true;
 			}
 		}
@@ -1904,11 +1907,11 @@ fn reads_slot(routine: &Routine, arguments: &Vec(Sized), at: usize, slot: usize)
 }
 
 fn writes_whole(routine: &Routine, at: usize, slot: usize) -> bool {
-	let inst = routine.insts.try_index(at).unwrap();
+	let inst = routine.insts.try_index(at).or_panic();
 	inst.kind == Inst::LOAD
 		&& inst.to.slot == slot
 		&& inst.to.offset == 0
-		&& inst.size == routine.slots.try_index(slot).unwrap().size
+		&& inst.size == routine.slots.try_index(slot).or_panic().size
 }
 
 fn chunk(left: usize) -> usize {
@@ -1923,14 +1926,14 @@ fn chunk(left: usize) -> usize {
 
 fn usable(shapes: &HashMap(Transfer, Shape), transfer: Transfer, checking: bool) -> Option(Shape) {
 	let key = Shape::key(transfer);
-	if checking || key.is_none() {
+	if checking || key is None {
 		return Option(Shape)::None();
 	}
-	let shape = shapes.get(&key.unwrap());
-	if shape.is_none() || shape.unwrap().field.is_none() {
+	let shape = shapes.get(&(key as Some));
+	if shape is None || (shape as Some).field is None {
 		return Option(Shape)::None();
 	}
-	Option(Shape)::Some(*shape.unwrap())
+	Option(Shape)::Some(*(shape as Some))
 }
 
 fn study(
@@ -1940,19 +1943,19 @@ fn study(
 	span: Span,
 ) -> bool {
 	let key = Shape::key(transfer);
-	if key.is_none() {
+	if key is None {
 		return true;
 	}
-	let shape = shapes.get_or_insert(key.unwrap(), Shape::first(span, transfer.offset));
-	if shape.is_none() {
+	let shape = shapes.get_or_insert(key as Some, Shape::first(span, transfer.offset));
+	if shape is None {
 		return true;
 	}
-	let known = *shape.unwrap();
+	let known = *(shape as Some);
 	if !known.settled {
-		*shape.unwrap() = known.second(bytes, span, transfer.offset);
+		*(shape as Some) = known.second(bytes, span, transfer.offset);
 		return true;
 	}
-	known.field.is_none() || known.predicts(bytes, span, transfer.offset)
+	(known.field is None) || known.predicts(bytes, span, transfer.offset)
 }
 
 fn emit_registers(evaluator: &mut Evaluator, program: &Program, checking: bool) -> Vec(u8) {

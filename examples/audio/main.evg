@@ -1,7 +1,6 @@
 use std::env::argument;
 use std::fs::read_file;
 use std::fs::write_file;
-use std::result::Result;
 use std::time::instant::Instant;
 
 fn decode(from: str, to: str) -> Result<(), String> {
@@ -9,14 +8,14 @@ fn decode(from: str, to: str) -> Result<(), String> {
 	if file is None {
 		return Result<(), String>::Err("cannot read {from}");
 	}
-	let bytes = file.unwrap();
+	let bytes = file as Some;
 	let started = Instant::now();
 	let decoded = sniff(bytes.as_str());
 	let spent = started.elapsed();
 	if decoded is Err {
 		return Result<(), String>::Err("{from}: {decoded.error()}");
 	}
-	let audio = decoded.unwrap();
+	let audio = decoded as Ok;
 	write_file(to, audio.to_i16().little_endian().as_str());
 	print(
 		"{audio.len()} frames, {audio.channels()}, {audio.rate()}, decoded in {spent.into_micros()}\n"
@@ -29,12 +28,12 @@ fn wide(from: str, to: str) -> Result<(), String> {
 	if file is None {
 		return Result<(), String>::Err("cannot read {from}");
 	}
-	let bytes = file.unwrap();
+	let bytes = file as Some;
 	let decoded = sniff(bytes.as_str());
 	if decoded is Err {
 		return Result<(), String>::Err("{from}: {decoded.error()}");
 	}
-	let audio = decoded.unwrap();
+	let audio = decoded as Ok;
 	if audio is Float {
 		return Result<(), String>::Err("{from} is not integer audio");
 	}
@@ -58,8 +57,8 @@ fn compare_wide(first: str, second: str) -> Result<(), String> {
 	if a is None || b is None {
 		return Result<(), String>::Err("cannot read both files");
 	}
-	let left = a.unwrap();
-	let right = b.unwrap();
+	let left = a as Some;
+	let right = b as Some;
 	let differing: usize = if left.as_str() == right.as_str() { 0 } else { 1 };
 	print("{differing} {left.bytes.len / 4} {right.bytes.len / 4}\n");
 	Result<(), String>::Ok(())
@@ -71,8 +70,8 @@ fn compare(first: str, second: str) -> Result<(), String> {
 	if a is None || b is None {
 		return Result<(), String>::Err("cannot read both files");
 	}
-	let left = a.unwrap();
-	let right = b.unwrap();
+	let left = a as Some;
+	let right = b as Some;
 	let count = left.bytes.len.min(right.bytes.len) / 2;
 	let largest: i64 = 0;
 	let differing: usize = 0;
@@ -104,12 +103,12 @@ fn played(path: str) -> Result<(), String> {
 	if file is None {
 		return Result<(), String>::Err("cannot read {path}");
 	}
-	let bytes = file.unwrap();
+	let bytes = file as Some;
 	let decoded = sniff(bytes.as_str());
 	if decoded is Err {
 		return Result<(), String>::Err("{path}: {decoded.error()}");
 	}
-	let audio = decoded.unwrap();
+	let audio = decoded as Ok;
 	print("playing {audio.len()} frames, {audio.channels()}, {audio.rate()}\n");
 	play(path, audio.to_f32(), false)
 }
@@ -123,7 +122,7 @@ fn main() -> Result<(), String> {
 		return play("Evergreen check", tone(1, 440.0), true);
 	}
 	if command is Some && (command as Some) == "play" && argument(2) is Some {
-		return played(argument(2).unwrap());
+		return played(argument(2).or_panic());
 	}
 	let first = argument(2);
 	let second = argument(3);
@@ -132,18 +131,18 @@ fn main() -> Result<(), String> {
 			"usage: audio tone | quiet | play FILE | decode FILE OUT.s16 | wide FILE OUT.s32 | compare A.s16 B.s16 | compare_wide A.s32 B.s32"
 		);
 	}
-	let name = command.unwrap();
+	let name = command as Some;
 	if name == "decode" {
-		return decode(first.unwrap(), second.unwrap());
+		return decode(first as Some, second as Some);
 	}
 	if name == "wide" {
-		return wide(first.unwrap(), second.unwrap());
+		return wide(first as Some, second as Some);
 	}
 	if name == "compare_wide" {
-		return compare_wide(first.unwrap(), second.unwrap());
+		return compare_wide(first as Some, second as Some);
 	}
 	if name == "compare" {
-		return compare(first.unwrap(), second.unwrap());
+		return compare(first as Some, second as Some);
 	}
 	Result<(), String>::Err("unknown command {name}")
 }

@@ -104,7 +104,7 @@ fn tile(screen: &Screen) -> Vec<u8> {
 			found.push(
 				*screen.glyphs.atlas.alpha
 					.try_index(row * screen.glyphs.atlas.size + column)
-					.unwrap()
+					.or_panic()
 			);
 		}
 	}
@@ -123,7 +123,7 @@ fn same_tile(a: &Node<usize>, b: &Node<usize>, faces: &mut Faces) -> bool {
 		return false;
 	}
 	for at in 0..first.len {
-		if first[at] != *second.try_index(at).unwrap() {
+		if first[at] != *second.try_index(at).or_panic() {
 			return false;
 		}
 	}
@@ -142,9 +142,9 @@ fn union(faces: &mut Faces) {
 	let screen = Screen::new(320, 200);
 	screen.frame<usize>(&scene(), faces);
 	let image = screen.picture();
-	let crossing = *image.bytes.try_index((50 * 320 + 240) * 4).unwrap();
-	let single = *image.bytes.try_index((50 * 320 + 280) * 4 + 1).unwrap();
-	let arm = *image.bytes.try_index((40 * 320 + 220) * 4).unwrap();
+	let crossing = *image.bytes.try_index((50 * 320 + 240) * 4).or_panic();
+	let single = *image.bytes.try_index((50 * 320 + 280) * 4 + 1).or_panic();
+	let arm = *image.bytes.try_index((40 * 320 + 220) * 4).or_panic();
 	print(
 		"half-green loop: red {crossing} where it crosses itself, {arm} on one arm, green {single} on its side\n"
 	);
@@ -163,7 +163,7 @@ fn miter(faces: &mut Faces) {
 
 fn degenerate(label: str, page: Node<usize>, faces: &mut Faces) {
 	let screen = drawn(&Node<usize>::stack(START, Vec<Node<usize>>::new().with(page)), faces);
-	let placed = screen.layout.boxes.try_index(1).unwrap();
+	let placed = screen.layout.boxes.try_index(1).or_panic();
 	print(
 		"{label}: {screen.batch.vertices.len / 4} quads, box {placed.rect.width}x{placed.rect.height}\n"
 	);
@@ -247,13 +247,13 @@ fn sweep(faces: &mut Faces) {
 		let atlas = &mut screen.glyphs.atlas;
 		largest = largest.max(atlas.size);
 		let dirty = atlas.take_dirty();
-		if frame > 0 && dirty is Some && dirty.unwrap().top < atlas.bottom {
+		if frame > 0 && dirty is Some && dirty.or_panic().top < atlas.bottom {
 			again += 1;
 		}
 		let now = screen.glyphs.paths.len();
 		if now < held {
 			evictions += 1;
-			if dirty is Some && dirty.unwrap().bottom == screen.glyphs.atlas.size {
+			if dirty is Some && dirty.or_panic().bottom == screen.glyphs.atlas.size {
 				uploaded += 1;
 			}
 		}
@@ -270,7 +270,7 @@ fn sweep(faces: &mut Faces) {
 fn fnv(bytes: &Vec<u8>, from: usize, to: usize) -> i64 {
 	let value: u64 = 2166136261;
 	for at in from..to {
-		value = ((value ^ (*bytes.try_index(at).unwrap()).into_u64()) * 16777619) & 0xFFFFFFFF;
+		value = ((value ^ (*bytes.try_index(at).or_panic()).into_u64()) * 16777619) & 0xFFFFFFFF;
 	}
 	(value & 0x7FFFFFFF).into_i64() - if value >= 0x80000000 { 0x80000000 } else { 0 }
 }
@@ -285,7 +285,7 @@ fn uploaded(faces: &mut Faces) {
 		faces,
 	);
 	let atlas = &mut screen.glyphs.atlas;
-	let band = atlas.take_dirty().unwrap();
+	let band = atlas.take_dirty().or_panic();
 	print(
 		"the dashboard's first atlas upload: rows {band.top} to {band.bottom}, {fnv(&atlas.alpha, band.top * atlas.size, band.bottom * atlas.size)}\n"
 	);
@@ -294,7 +294,7 @@ fn uploaded(faces: &mut Faces) {
 fn covered(page: &Node<usize>, x: usize, y: usize, faces: &mut Faces) -> u8 {
 	let screen = Screen::new(80, 80);
 	screen.frame<usize>(page, faces);
-	255 - *screen.picture().bytes.try_index((y * 80 + x) * 4).unwrap()
+	255 - *screen.picture().bytes.try_index((y * 80 + x) * 4).or_panic()
 }
 
 fn turns(faces: &mut Faces) {
@@ -467,7 +467,7 @@ fn overflow(faces: &mut Faces) {
 		);
 	}
 	screen.frame<usize>(&Node<usize>::stack(START, wide), faces);
-	let band = screen.glyphs.atlas.take_dirty().unwrap();
+	let band = screen.glyphs.atlas.take_dirty().or_panic();
 	print(
 		"three strokes too big for the stroke region: atlas {screen.glyphs.atlas.size}, {screen.glyphs.paths.len()} stroke tiles held, {screen.batch.vertices.len / 4} quads, rows {band.top} to {band.bottom} uploaded\n"
 	);
@@ -500,7 +500,7 @@ fn stray(faces: &mut Faces) {
 fn main() {
 	let file = read_file("LiberationSans-Regular.ttf").expect("the font is beside the program");
 	let faces = Faces::new(Font::parse(file).expect("the font parses"), Vec<Loaded>::new());
-	if argument(1).is_some() {
+	if argument(1) is Some {
 		let screen = Screen::new(320, 200);
 		screen.frame<usize>(&scene(), &mut faces);
 		write_all(1, encode(&screen.picture()).expect("a PNG").as_str());

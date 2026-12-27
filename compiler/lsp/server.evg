@@ -104,11 +104,11 @@ impl Server {
 			exit(0);
 		}
 		let message = self.channel.take();
-		while message.is_some() {
-			let text = message.unwrap();
+		while message is Some {
+			let text = message.or_panic();
 			let parsed = parse(text.as_str());
 			if parsed is Ok {
-				self.handle(&parsed.unwrap());
+				self.handle(&parsed.or_panic());
 			}
 			message = self.channel.take();
 		}
@@ -116,10 +116,10 @@ impl Server {
 
 	mut method& handle(message: &Value) {
 		let method = at(message, "method");
-		if method.is_none() || method.unwrap().as_str().is_none() {
+		if method is None || method.or_panic().as_str() is None {
 			return;
 		}
-		let name = method.unwrap().as_str().unwrap();
+		let name = method.or_panic().as_str().or_panic();
 		let id = at(message, "id");
 		if name == "exit" {
 			exit(0);
@@ -149,15 +149,15 @@ impl Server {
 		} else if name == "textDocument/didChange" {
 			let path = document_path(message);
 			let changes = at(message, "params.contentChanges");
-			let change = if changes.is_some() { changes.unwrap().at(0) } else { changes };
-			let text = if change.is_some() { text_at(change.unwrap(), "text") } else { "" };
+			let change = if changes is Some { changes.or_panic().at(0) } else { changes };
+			let text = if change is Some { text_at(change.or_panic(), "text") } else { "" };
 			self.documents.put(path, "{text}");
 			self.schedule(path, DEBOUNCE);
 		} else if name == "textDocument/didClose" {
 			self.documents.close(document_path(message));
-		} else if id.is_some() {
+		} else if id is Some {
 			reply(
-				id.unwrap(),
+				id.or_panic(),
 				answer(name, message, &self.documents, self.analysis_for(message), &self.verdicts),
 			);
 		}
@@ -165,11 +165,11 @@ impl Server {
 
 	method& analysis_for(message: &Value) -> &Analysis {
 		let uri = text_at(message, "params.textDocument.uri");
-		if at(message, "params.textDocument.uri").is_none() {
+		if at(message, "params.textDocument.uri") is None {
 			uri = text_at(message, "params.item.uri");
 		}
 		let found = leading(path_of(uri), &self.verdicts);
-		if found.is_some() { &found.unwrap().analysis } else { &self.empty }
+		if found is Some { &found.or_panic().analysis } else { &self.empty }
 	}
 
 	mut method& schedule(path: str, delay: u64) {
@@ -184,7 +184,7 @@ impl Server {
 			let run = self.running.take();
 			for i in 0..run.focuses.len {
 				let wanted = run.unfinished(run.focuses[i])
-					&& self.documents.text(run.focuses[i]).is_some();
+					&& self.documents.text(run.focuses[i]) is Some;
 				if wanted && !queue.contains(&run.focuses[i]) {
 					queue.push(run.focuses[i]);
 				}
@@ -236,7 +236,7 @@ impl Server {
 			self.find(run);
 			return;
 		}
-		let root = run.roots.try_index(run.at).unwrap();
+		let root = run.roots.try_index(run.at) as Some;
 		run.child = Child::start();
 		if run.child.is_inside() {
 			let spots = Vec(Location)::new();
@@ -276,21 +276,21 @@ impl Server {
 				}
 			}
 			for i in 0..found.len {
-				self.adopt(found.try_index(i).unwrap());
-				run.extend(found.try_index(i).unwrap().copy());
+				self.adopt(found.try_index(i) as Some);
+				run.extend((found.try_index(i) as Some).copy());
 			}
 			self.report_progress(&run);
 			self.attempt(run);
 			return;
 		}
-		let root = run.roots.try_index(run.at).unwrap();
+		let root = run.roots.try_index(run.at).or_panic();
 		let verdict = self.verdict_of(root);
 		verdict.fresh = true;
 		if ended is Ok {
 			verdict.finished = true;
 			verdict.reports = run.reports.take();
 			if root.leads.len != 0 {
-				let analysis = Analysis::of(run.snapshot.copy(), ended.unwrap());
+				let analysis = Analysis::of(run.snapshot.copy(), ended as Ok);
 				for i in 0..verdict.reports.len {
 					analysis.spots.push(verdict.reports[i].location);
 				}
@@ -308,7 +308,7 @@ impl Server {
 		}
 		if !repeated {
 			run.reports.push(report);
-			if root.kind != Root::LIBRARY && run.snapshot.text(report.location.path).is_none() {
+			if root.kind != Root::LIBRARY && run.snapshot.text(report.location.path) is None {
 				for i in 0..usize::max(root.leads.len, 1) {
 					run.reports.push(
 						report.mirrored(if root.leads.len == 0 { root.path } else { root.leads[i] })
@@ -337,7 +337,7 @@ impl Server {
 
 	mut method& renew(focuses: &Vec(str)) {
 		for i in 0..self.verdicts.len {
-			let verdict = self.verdicts.try_index(i).unwrap();
+			let verdict = self.verdicts.try_index(i) as Some;
 			let leads = Vec(str)::new();
 			for j in 0..verdict.root.leads.len {
 				if !focuses.contains(&verdict.root.leads[j]) {
@@ -361,7 +361,7 @@ impl Server {
 			let verdict = self.verdicts.remove(0);
 			let wanted = !verdict.root.includes_any(focuses);
 			for i in 0..found.len {
-				wanted = wanted || found.try_index(i).unwrap().is_same(&verdict.root);
+				wanted = wanted || (found.try_index(i) as Some).is_same(&verdict.root);
 			}
 			if wanted {
 				kept.push(verdict);
@@ -372,7 +372,7 @@ impl Server {
 
 	mut method& adopt(root: &Root) {
 		for i in 0..self.verdicts.len {
-			let verdict = self.verdicts.try_index(i).unwrap();
+			let verdict = self.verdicts.try_index(i) as Some;
 			if verdict.root.is_same(root) {
 				let leads = verdict.root.leads.copy();
 				verdict.root = root.copy();
@@ -385,8 +385,8 @@ impl Server {
 
 	mut method& verdict_of(root: &Root) -> &mut Verdict {
 		for i in 0..self.verdicts.len {
-			if self.verdicts.try_index(i).unwrap().root.is_same(root) {
-				return self.verdicts.try_index(i).unwrap();
+			if (self.verdicts.try_index(i) as Some).root.is_same(root) {
+				return self.verdicts.try_index(i) as Some;
 			}
 		}
 		panic("a root without a verdict")
@@ -396,7 +396,7 @@ impl Server {
 		for i in 0..self.refreshes.len {
 			self.asked += 1;
 			send(
-				"\{\"jsonrpc\":\"2.0\",\"id\":\"refresh-{self.asked}\",\"method\":\"{*self.refreshes.try_index(i).unwrap()}\"\}"
+				"\{\"jsonrpc\":\"2.0\",\"id\":\"refresh-{self.asked}\",\"method\":\"{*(self.refreshes.try_index(i) as Some)}\"\}"
 			);
 		}
 	}
@@ -414,7 +414,7 @@ impl Server {
 
 	method& report_progress(run: &Run) {
 		if self.checking && run.at < run.roots.len {
-			let title = run.roots.try_index(run.at).unwrap().title();
+			let title = (run.roots.try_index(run.at) as Some).title();
 			progressed("\"kind\":\"report\",\"message\":{quoted(title.as_str())}");
 		}
 	}
@@ -426,10 +426,10 @@ impl Server {
 		self.checking = false;
 		let distinct = Vec(Report)::new();
 		for i in 0..run.roots.len {
-			let verdict = self.verdict_of(run.roots.try_index(i).unwrap());
+			let verdict = self.verdict_of(run.roots.try_index(i) as Some);
 			let asked = run.focuses.len != 0 && verdict.root.includes(run.focuses[0]);
 			for j in 0..verdict.reports.len {
-				let report = *verdict.reports.try_index(j).unwrap();
+				let report = *(verdict.reports.try_index(j) as Some);
 				if asked && !agreed(&distinct, &report) {
 					distinct.push(report);
 				}
@@ -445,8 +445,8 @@ impl Server {
 
 	mut method& flag(path: str) -> &mut Flag {
 		for i in 0..self.flagged.len {
-			if self.flagged.try_index(i).unwrap().path == path {
-				return self.flagged.try_index(i).unwrap();
+			if (self.flagged.try_index(i) as Some).path == path {
+				return self.flagged.try_index(i) as Some;
 			}
 		}
 		self.flagged.push(Flag { path: path, diagnostics: "[]", sent: false });
@@ -455,13 +455,13 @@ impl Server {
 
 	mut method& publish(root: &Root) {
 		for i in 0..self.verdicts.len {
-			let verdict = self.verdicts.try_index(i).unwrap();
+			let verdict = self.verdicts.try_index(i) as Some;
 			for j in 0..verdict.reports.len {
-				self.flag(verdict.reports.try_index(j).unwrap().location.path);
+				self.flag(verdict.reports.try_index(j).or_panic().location.path);
 			}
 		}
 		for i in 0..self.flagged.len {
-			let flag = self.flagged.try_index(i).unwrap();
+			let flag = self.flagged.try_index(i) as Some;
 			let shown = json_array(&self.shown(flag.path));
 			if shown.as_str() != flag.diagnostics.as_str()
 				|| !flag.sent && root.includes(flag.path)
@@ -476,14 +476,14 @@ impl Server {
 	method& shown(path: str) -> Vec(String) {
 		let renewed = false;
 		for i in 0..self.verdicts.len {
-			let verdict = self.verdicts.try_index(i).unwrap();
+			let verdict = self.verdicts.try_index(i) as Some;
 			renewed = renewed
 				|| verdict.fresh && (verdict.root.includes(path) || verdict.reports_on(path));
 		}
 		let shown = Vec(String)::new();
 		let before = Vec(Report)::new();
 		for i in 0..self.verdicts.len {
-			let verdict = self.verdicts.try_index(i).unwrap();
+			let verdict = self.verdicts.try_index(i) as Some;
 			for j in 0..verdict.reports.len {
 				let report = verdict.reports[j];
 				if !agreed(&before, &report)
@@ -502,7 +502,7 @@ impl Server {
 		let refuted = false;
 		let among = String::new();
 		for i in 0..self.verdicts.len {
-			let verdict = self.verdicts.try_index(i).unwrap();
+			let verdict = self.verdicts.try_index(i) as Some;
 			refuted = refuted || verdict.root.kind != Root::LIBRARY && verdict.refutes(report);
 			if verdict.fresh && agreed(&verdict.reports, report) {
 				among.push_str(if among.len() == 0 { "" } else { ", " });
@@ -536,7 +536,7 @@ fn name_of(path: str) -> str {
 	while slash > 0 && path[slash - 1] != '/' {
 		slash -= 1;
 	}
-	path.try_after(slash).unwrap()
+	path.try_after(slash).or_panic()
 }
 
 fn reply(id: &Value, result: String) {

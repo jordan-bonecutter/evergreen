@@ -67,7 +67,7 @@ fn summary(file: str) -> String {
 	if decoded is Err {
 		return "{decoded.error()}";
 	}
-	let audio = decoded.unwrap();
+	let audio = decoded as Ok;
 	let pcm = audio.to_i16();
 	let total: i64 = 0;
 	for at in 0..pcm.samples.len {
@@ -97,7 +97,7 @@ fn core() {
 		print(" {mono.samples[at]}");
 	}
 	print("\n");
-	let wide = tone.mixed(Channels::new(6).unwrap());
+	let wide = tone.mixed(Channels::new(6).or_panic());
 	let back = wide.mixed(Channels::STEREO).to_i16();
 	print("5.1 and back: {wide.channels}, then {back.channels}:");
 	for at in 0..back.samples.len {
@@ -108,11 +108,11 @@ fn core() {
 		Vec<f32>::filled(1.5, 4),
 		Channels::MONO,
 		Rate::CD,
-	).unwrap();
+	).or_panic();
 	let clipped = loud.to_i16();
-	print("clipped: {*clipped.samples.try_index(0).unwrap()}\n");
+	print("clipped: {*clipped.samples.try_index(0).or_panic()}\n");
 	let odd = Frames<f32>::interleaved(Vec<f32>::filled(0.0, 3), Channels::STEREO, Rate::CD);
-	print("three samples in stereo: {odd.is_some()}\n");
+	print("three samples in stereo: {odd is Some}\n");
 }
 
 fn wav() {
@@ -178,7 +178,7 @@ fn flac_summary(file: str) -> String {
 	if decoded is Err {
 		return "{decoded.error()}";
 	}
-	let pcm = decoded.unwrap();
+	let pcm = decoded as Ok;
 	let total: i64 = 0;
 	for at in 0..pcm.frames.samples.len {
 		total += pcm.frames.samples[at].into_i64() * (at % 7 + 1).into_i64();
@@ -281,7 +281,7 @@ fn mp3_summary(file: str) -> String {
 	if decoded is Err {
 		return "{decoded.error()}";
 	}
-	let found = decoded.unwrap();
+	let found = decoded as Ok;
 	let pcm = found.audio.to_i16();
 	let total: i64 = 0;
 	for at in 0..pcm.samples.len {
@@ -368,7 +368,7 @@ fn aac_summary(file: str) -> String {
 	if decoded is Err {
 		return "{decoded.error()}";
 	}
-	let pcm = decoded.unwrap().to_i16();
+	let pcm = (decoded as Ok).to_i16();
 	let total: i64 = 0;
 	for at in 0..pcm.samples.len {
 		total += pcm.samples[at].into_i64() * (at % 7 + 1).into_i64();
@@ -456,7 +456,7 @@ fn mp4_summary(file: str) -> String {
 	if decoded is Err {
 		return "{decoded.error()}";
 	}
-	let audio = decoded.unwrap();
+	let audio = decoded as Ok;
 	let pcm = audio.to_i16();
 	let total: i64 = 0;
 	for at in 0..pcm.samples.len {
@@ -558,8 +558,8 @@ fn pulse() {
 		);
 	}
 	let whole = framed.as_str();
-	print("short packet: {Packet::parse(whole.slice(0, whole.len / 2)).is_some()}\n");
-	print("lying length: {Packet::parse(changed(framed.as_str(), 0, 0x7F).as_str()).is_some()}\n");
+	print("short packet: {Packet::parse(whole.slice(0, whole.len / 2)) is Some}\n");
+	print("lying length: {Packet::parse(changed(framed.as_str(), 0, 0x7F).as_str()) is Some}\n");
 	let unterminated = Writer::command(2, 1);
 	unterminated.bytes.push_str("tabc");
 	print("unterminated text: {read_everything(unterminated.bytes.as_str())}\n");
@@ -588,7 +588,7 @@ fn pulse() {
 		let reader = Reader::over(noise.as_str());
 		read_everything(noise.as_str());
 		reader.text();
-		if reader.failed || Packet::parse(noise.as_str()).is_none() {
+		if reader.failed || Packet::parse(noise.as_str()) is None {
 			failures += 1;
 		}
 	}

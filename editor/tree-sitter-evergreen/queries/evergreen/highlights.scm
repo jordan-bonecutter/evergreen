@@ -61,6 +61,9 @@
 (impl_block
   trait: (identifier) @type)
 
+(trait_claim
+  trait: (identifier) @type)
+
 (trait_declaration
   name: (identifier) @type.definition)
 

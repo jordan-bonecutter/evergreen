@@ -44,8 +44,8 @@ impl Imports {
 
 	mut method& text(path: str) -> str {
 		let known = self.texts.get(&path);
-		if known.is_some() {
-			return *known.unwrap();
+		if known is Some {
+			return *(known as Some);
 		}
 		let text = self.documents.contents(path).leak().as_str();
 		self.texts.insert(path, text);
@@ -107,7 +107,7 @@ impl Imports {
 		while refused.len() != before {
 			before = refused.len();
 			for i in 0..files.len {
-				let needed = &reaches.try_index(i).unwrap().files;
+				let needed = &reaches.try_index(i).or_panic().files;
 				for j in 0..needed.len {
 					let spreads = refused.contains(&needed[j]) && !refused.contains(&files[i]);
 					if spreads && !self.optional(needed[j], pairing) {
@@ -135,7 +135,7 @@ impl Imports {
 		let mentions = self.mentioned(path);
 		for i in 0..mentions.len {
 			let first = head(mentions[i]);
-			if !is_shared(first) && self.entered(program, first, "").is_none() {
+			if !is_shared(first) && self.entered(program, first, "") is None {
 				unknown += 1;
 			}
 		}
@@ -166,7 +166,7 @@ impl Imports {
 					self.enter(mention, "", pairing, reached);
 				}
 			} else if program.len != 0 {
-				if self.entered(program, head(mention), "").is_some() {
+				if self.entered(program, head(mention), "") is Some {
 					self.enter(mention, program, pairing, reached);
 				} else {
 					self.enter(self.spelled_out(path, mention), program, pairing, reached);
@@ -188,7 +188,7 @@ impl Imports {
 		for i in 0..mentions.len {
 			let used = mentions[i];
 			if used.ends_with(ending.as_str()) && head(used) != first {
-				return "{used}{mention.try_after(first.len).unwrap()}".leak().as_str();
+				return "{used}{mention.try_after(first.len).or_panic()}".leak().as_str();
 			}
 		}
 		mention
@@ -199,7 +199,7 @@ impl Imports {
 		let directory = program;
 		let top = "";
 		if first == "core" || first == "std" {
-			directory = join(*self.homes.try_index(0).unwrap(), first);
+			directory = join(*self.homes.try_index(0).or_panic(), first);
 		} else if first == "machine" {
 			top = join(serving(&self.homes, "machines", pairing.machine), "machines");
 			directory = join(top, pairing.machine);
@@ -210,10 +210,10 @@ impl Imports {
 		let rest = if is_shared(first) || first == "main" { tail(mention) } else { mention };
 		while rest.len != 0 && rest != "*" {
 			let found = self.looked(directory, head(rest), top);
-			if found.is_none() {
+			if found is None {
 				let item = self.looked_item(directory, head(rest), top);
-				if item.is_some() {
-					reached.reach(item.unwrap());
+				if item is Some {
+					reached.reach(item.or_panic());
 					return;
 				}
 				if top.len != 0 {
@@ -221,7 +221,7 @@ impl Imports {
 				}
 				return;
 			}
-			directory = found.unwrap();
+			directory = found as Some;
 			let module = head(rest);
 			rest = tail(rest);
 			if directory.ends_with(".evg") {
@@ -241,7 +241,7 @@ impl Imports {
 
 	method& shelves(directory: str) -> Vec(str) {
 		let shelves = Vec(str)::new();
-		let lead = *self.homes.try_index(0).unwrap();
+		let lead = *self.homes.try_index(0).or_panic();
 		let top = if directory == join(lead, "core") {
 			"core"
 		} else if directory == join(lead, "std") {
@@ -263,7 +263,7 @@ impl Imports {
 		let shelves = self.shelves(directory);
 		for i in 0..shelves.len {
 			let found = self.entered(shelves[i], name, top);
-			if found.is_some() {
+			if found is Some {
 				return found;
 			}
 		}
@@ -274,7 +274,7 @@ impl Imports {
 		let shelves = self.shelves(directory);
 		for i in 0..shelves.len {
 			let found = self.item_file(shelves[i], name, top);
-			if found.is_some() {
+			if found is Some {
 				return found;
 			}
 		}
@@ -284,7 +284,7 @@ impl Imports {
 	method& library_file(name: str) -> str {
 		for i in 0..self.homes.len {
 			let file = join(self.homes[i], name);
-			if self.documents.text(file).is_some() || is_file(file) {
+			if self.documents.text(file) is Some || is_file(file) {
 				return file;
 			}
 		}
@@ -322,15 +322,15 @@ impl Imports {
 	mut method& item_file(directory: str, name: str, top: str) -> Option(str) {
 		self.index(directory);
 		let found = self.items.get(&join(directory, name));
-		if found.is_some() {
-			return Option(str)::Some(*found.unwrap());
+		if found is Some {
+			return Option(str)::Some(*(found as Some));
 		}
 		let chain = self.chain(top, directory);
 		for i in 1..chain.len {
 			self.index(chain[i]);
 			let further = self.items.get(&join(chain[i], name));
-			if further.is_some() {
-				return Option(str)::Some(*further.unwrap());
+			if further is Some {
+				return Option(str)::Some(*further.or_panic());
 			}
 		}
 		Option(str)::None()
@@ -359,11 +359,11 @@ impl Imports {
 	mut method& entered(directory: str, name: str, top: str) -> Option(str) {
 		let inner = join(directory, name);
 		let known = self.entries.get(&inner);
-		if known.is_some() {
-			return *known.unwrap();
+		if known is Some {
+			return *(known as Some);
 		}
 		let file = "{inner}.evg".leak().as_str();
-		let found = if self.documents.text(file).is_some() || is_file(file) {
+		let found = if self.documents.text(file) is Some || is_file(file) {
 			Option(str)::Some(file)
 		} else if is_directory(inner) {
 			Option(str)::Some(inner)
@@ -372,7 +372,7 @@ impl Imports {
 		};
 		let chain = self.chain(top, directory);
 		for i in 1..chain.len {
-			if found.is_none() {
+			if found is None {
 				found = self.entered(chain[i], name, "");
 			}
 		}
@@ -397,10 +397,10 @@ fn visit_chain(top: str, directory: str, found: &mut Vec(str)) {
 	}
 	found.push(directory);
 	let listing = read_file(join(directory, "parents"));
-	if listing.is_none() {
+	if listing is None {
 		return;
 	}
-	for line in listing.unwrap().leak().as_str().lines() {
+	for line in listing.or_panic().leak().as_str().lines() {
 		let name = line.trim();
 		if name.len != 0 {
 			visit_chain(top, join(top, name), found);
@@ -434,10 +434,10 @@ fn is_shared(name: str) -> bool {
 
 fn head(mention: str) -> str {
 	let end = mention.find_str(SEPARATOR);
-	if end.is_some() { mention.slice(0, end.unwrap()) } else { mention }
+	if end is Some { mention.slice(0, end as Some) } else { mention }
 }
 
 fn tail(mention: str) -> str {
 	let end = mention.find_str(SEPARATOR);
-	if end.is_some() { mention.after(end.unwrap() + SEPARATOR.len) } else { "" }
+	if end is Some { mention.after((end as Some) + SEPARATOR.len) } else { "" }
 }

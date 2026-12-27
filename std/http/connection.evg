@@ -66,10 +66,10 @@ impl Connection {
 		if self.deadline is None {
 			self.deadline = Option(Instant)::Some(context.now + self.idle);
 		}
-		if self.deadline.unwrap() <= context.now {
+		if (self.deadline as Some) <= context.now {
 			return Option(Option(Request))::Some(Option(Request)::None());
 		}
-		context.wake_at(self.deadline.unwrap());
+		context.wake_at(self.deadline as Some);
 		Option(Option(Request))::None()
 	}
 
@@ -82,7 +82,7 @@ impl Connection {
 		if flushed is None {
 			return Option(bool)::None();
 		}
-		Option(bool)::Some(flushed.unwrap().is_none())
+		Option(bool)::Some((flushed as Some) is None)
 	}
 
 	mut method& receive(context: &mut Context) -> Option(bool) {
@@ -92,7 +92,7 @@ impl Connection {
 				if filled is None {
 					return Option(bool)::None();
 				}
-				let count = filled.unwrap().or(0);
+				let count = (filled as Some).or(0);
 				if count == 0 && !self.parser.has_started() {
 					return Option(bool)::Some(false);
 				}
@@ -108,12 +108,12 @@ impl Connection {
 
 	mut method& part(context: &mut Context) -> Option(bool) {
 		if self.unread is None {
-			if self.reader.source.stop_writing().is_some() {
+			if self.reader.source.stop_writing() is Some {
 				return Option(bool)::Some(false);
 			}
 			self.unread = Option(usize)::Some(UNREAD);
 		}
-		let left = self.unread.unwrap();
+		let left = self.unread as Some;
 		while left != 0 {
 			self.reader.consume(self.reader.buffered().len);
 			let filled = poll_fill(&mut self.reader, context);
@@ -121,7 +121,7 @@ impl Connection {
 				self.unread = Option(usize)::Some(left);
 				return Option(bool)::None();
 			}
-			let count = filled.unwrap().or(0);
+			let count = (filled as Some).or(0);
 			left = if count == 0 { 0 } else { left - count.min(left) };
 		}
 		Option(bool)::Some(false)
@@ -129,7 +129,7 @@ impl Connection {
 
 	mut method& step(context: &mut Context) -> Option(bool) {
 		let flushed = self.flush(context);
-		if flushed is None || !flushed.unwrap() {
+		if flushed is None || !(flushed as Some) {
 			return flushed;
 		}
 		if self.closing {
@@ -143,7 +143,7 @@ impl Connection {
 		if stepped is None {
 			return self.rest(context);
 		}
-		if !stepped.unwrap() {
+		if !(stepped as Some) {
 			return Option(Option(Request))::Some(Option(Request)::None());
 		}
 		let parsed = replace(RequestParser)(
@@ -151,7 +151,7 @@ impl Connection {
 			RequestParser::new(self.limits),
 		).finish();
 		if parsed is Ok {
-			return Option(Option(Request))::Some(Option(Request)::Some(parsed.unwrap()));
+			return Option(Option(Request))::Some(Option(Request)::Some(parsed as Ok));
 		}
 		self.refuse(parsed.error());
 		self.advance(context)

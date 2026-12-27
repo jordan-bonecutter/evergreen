@@ -3,7 +3,6 @@ use declaration::Declaration;
 use node::*;
 use operator::*;
 use rule::Rule;
-use std::result::Result;
 use symbol::Symbol;
 use tree::Tree;
 
@@ -267,17 +266,17 @@ impl Derive {
 	/// the only variant left, as a `match` is written.
 	mut method& arms(tree: &mut Tree, values: &Vec(usize)) -> usize {
 		let i = self.parts.len - 1;
-		let part = *self.parts.try_index(i).unwrap();
+		let part = *self.parts.try_index(i).or_panic();
 		let lone = Vec(usize)::new();
 		lone.push(tree.stated("match", self.variant(tree, "self", &part), part.at));
-		let chain = tree.block(&lone, *values.try_index(i).unwrap(), part.at);
+		let chain = tree.block(&lone, *values.try_index(i).or_panic(), part.at);
 		while i != 0 {
 			i -= 1;
-			let part = *self.parts.try_index(i).unwrap();
+			let part = *self.parts.try_index(i).or_panic();
 			chain = conditional(
 				tree,
 				self.variant(tree, "self", &part),
-				tail(tree, *values.try_index(i).unwrap(), part.at),
+				tail(tree, *values.try_index(i).or_panic(), part.at),
 				chain,
 				part.at,
 			);
@@ -535,14 +534,7 @@ impl Derive {
 				at,
 			)
 		);
-		tree.add(Node {
-			kind: CALL,
-			at: at,
-			payload: Call {
-				callee: tree.part(tree.named(held, at), "unwrap", at),
-				arguments: Tree::EMPTY,
-			},
-		})
+		tree.cast(tree.named(held, at), tree.named("Ok", at), at)
 	}
 
 	mut method& ok(tree: &mut Tree, value: usize, at: usize) -> usize {

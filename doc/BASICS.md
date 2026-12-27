@@ -97,15 +97,14 @@ instances where the condition holds. The condition asks `needs_drop` or
 usize`):
 
 ```evg
-impl<T> Option<T> where needs_drop(T) {
+impl<T> Drop for Slot<T> where needs_drop(T) {
     method drop() { ... }
 }
 ```
 
-`Option<u64>` has no `drop` and is `Copy`; `Option<String>` has one.
-`Result` says `where needs_drop(T) || needs_drop(E)`. `where writable(Self)`
-is for a struct that holds a `&T`; see Perfect references. With a trait, `impl<T>
-Drop for Slot<T> where needs_drop(T)`, another impl of that trait is refused.
+`Slot<u64>` has no `drop` and is `Copy`; `Slot<String>` has one, and
+another impl of `Drop` for `Slot` is refused. `where writable(Self)` is for
+a struct that holds a `&T`; see Perfect references.
 
 A trait is a set of members a type may implement:
 
@@ -120,7 +119,10 @@ impl Shape for Square {
 }
 ```
 
-An `impl Trait for Type` sits in the type's file, like any `impl`. Each
+An `impl Trait for Type` sits in the type's file, like any `impl`. The
+struct an `ideal fn` returns claims a trait with `impl Trait { ... }` after
+its own `impl`, as `Rc(T)` claims `Clone`: each instance, `Rc(String)`,
+implements it and is checked where it is made. Each
 member must have the declared signature, and is proven against the trait's
 contract: the trait's `where` must be enough for it and its `ensures` must
 give the trait's. A member the trait gives a body is inherited, and an
@@ -222,7 +224,12 @@ each(fn(value: usize) { seen.push(value); total += value; }, 5);
 `Copy`. A type opts out with `impl !Copy for Ticket { }`, and then moves.
 `Clone` (`method& clone() -> Self`) is how a generic asks for another: every
 `Copy` type is `Clone`, its `clone` a copy of its bytes with no call, and
-another type is with `impl Clone for X`.
+another type is with `impl Clone for X`. A `clone` may promise more than the
+trait asks, as `Rc::clone` promises `result.payload == self.payload`.
+
+`Option` and `Result` have no `unwrap`, `is_some` or `is_none`: the variant is
+tested with `x is Some`, the value taken with `x as Some` (`x as Ok`) where the
+variant is proven, and `x.or_panic()` takes it and aborts otherwise.
 
 ### Derived traits
 
@@ -434,7 +441,7 @@ beforehand is asked for: `v.try_index(i)` is an `Option(&T)`.
 
 ```evg
 for i in 0..v.len { v[i] += 1; }
-let node = *nodes.try_index(id).unwrap();
+let node = *nodes.try_index(id).or_panic();
 ```
 
 `a / b` and `a % b` on integers are obligations the same way: `b != 0`, and
@@ -663,7 +670,10 @@ holding one does this in its `drop`, on every path, as `Option` and
 `Result` do where their content needs a drop. A type needs no drop when it has no `drop` and holds nothing
 that needs one (numbers, `bool`, `()`, references, `!Copy` types without a
 `drop`, and structs, tuples, arrays and unions of those); a union of such
-members is dropped as nothing. A `drop` you write always runs, whatever the
+members is dropped as nothing. A destructor is written only as `Drop`'s
+member, in `impl Drop for T` (or `impl Drop { ... }` after the struct an
+`ideal fn` returns); a `drop` in any other `impl` is refused, and the
+compiler finds a destructor through the trait, never by the name. A `drop` you write always runs, whatever the
 fields are, and its type is not `Copy`. It has no `where`,
 because it also runs where nobody can prove it: say it as a `fact` of the type.
 The `drop` a pattern generates only
@@ -1525,7 +1535,7 @@ formatting once did.
 | `std::string_like` | `StringLike`: `get() -> str`, the text read in place, implemented by `str`, `String` and `StaticStr`. `print` and `eprint` take one |
 | `std::into_string`, `std::string_builder` | `IntoString`: `into_string() -> String`, implemented by `str`, `String` and `StringBuilder<F>`, what a literal with holes is where an `M: IntoString` is asked for (see Statements). `panic`, `Option::expect` and `Result::expect` take one |
 | `std::static_str` | `StaticStr`: bytes never freed, so it borrows nothing and needs no owner. `String::leak()` and `Global::keep(leaked)` make one, as does a literal's (`StaticStr { data: "main".data, len: 4 }`); `Copy`, `as_str`, `==`, `hash`, prints. See `doc/ALLOCATORS.md`, "Leaking" |
-| `std::option` | `Option<T>`, a pattern of `Some(T)` and `None` (`held is Some`, `held as Some`, `match`): `is_some`, `unwrap`, `expect`, `or`, `map(f)`, `and_then(f)`, `or_else(f)`, `or_with(f)` (each `f` a `CallOnce`), `ok_or(error)` (a `Result`), `take`, and `get()` where `self is Some`: a `&T` to the payload, writable when the `Option` is (`get().push(x)`, `*o.get() += 1`) |
+| `std::option` | `Option<T>`, a pattern of `Some(T)` and `None` (`held is Some`, `held as Some`, `match`): `held as Some` where `held is Some` is proven, `or_panic()` (aborts on `None`), `expect`, `or`, `map(f)`, `and_then(f)`, `or_else(f)`, `or_with(f)` (each `f` a `CallOnce`), `ok_or(error)` (a `Result`), `take`, and `get()` where `self is Some`: a `&T` to the payload, writable when the `Option` is (`get().push(x)`, `*o.get() += 1`) |
 | `std::vec` | `Vec<T>`, which is `Vec<T, Global>`; `Vec<T, A>` for another `Allocator`, made with `new_in(alloc)` or `with_capacity_in(capacity, alloc)`. `new` allocates nothing; `with_capacity`, `filled` and `from_array` have `try_` siblings returning `Result<_, OutOfMemory>`. `filled`, `from_array([a, b])`, `push`, `pop`, `v[i]`, `last`, `insert`, `remove`, `swap`, `sort`, `sort_descending`, `sort_by(less)`, `sort_by_key(key)` (stable radix sort on a `u64` key, for `Copy` items), `binary_search`, `rposition(f)` and `rfind(f)` (the last item `f` accepts, scanning from the end), `sum`, `iter` (a `VecIter` as writable as the borrow written: `for item in &mut values`), `copy`, `dedup`, `==`, `hash`. `Vec<T>::leak()` gives up the vector for a `Leaked<T>`, the owner of its items with no `drop`, and `Vec<T>::adopt(kept)` takes one back; `part()` does the same and leaves the vector empty. `Leaked<u8>::as_str()` lends the bytes. See `doc/ALLOCATORS.md`, "Leaking" |
 | `std::arena`, `std::id` | `Arena<T>` and `Id<T, In: arena>`, an index whose type says which arena it belongs to (`In` is a path to the arena: a local, a parameter, `self.field`), so an id of one arena is not accepted by another. `push(value)` returns the id and `ensures` it is in range; `arena[id]` needs `id.at < arena.items.len` proven, as `v[i]` does, and `try_index(id)` tests it; `pop` is allowed and ends what was known. `id(at)`, `len`, `is_empty`, `iter`. A struct that keeps an arena and an id states `fact kept = self.root.at < self.nodes.items.len;`; an id kept in a `Vec` or in an item is read with `try_index`. See `doc/IDEAL.md` |
 | `std::search` | `partition_point(T, Key, before)`: a binary search of a `Vec(T)` for the first item that is not `before` a key; `partition_point_in(T, A, Key, before)` for a `Vec<T, A>` |
@@ -1539,7 +1549,7 @@ formatting once did.
 | `std::serde` | The data model `Serialize` writes and `Deserialize` reads (see Derived traits). `data::Data` is a pattern of `Unit`, `Bool`, `Unsigned(u64)`, `Signed(i64)`, `Float(f64)`, `Text(String)`, `Bytes(Vec<u8>)`, `Sequence`, `Map` (of `entry::Entry`), `Struct` (of `field::Field`), `Variant` (a `tagged::Tagged`): `Data::record().field(name, value)`, `Data::variant(name, value)`, `get(name)`, `tag()`, `as_u64`, `as_i64`, `as_f64`, `as_bool`, `as_str`. A value is written out whole as a tree, so it allocates; a streaming writer waits for a trait member that may be generic over one. `data_error::DataError`: `Missing(field)`, `Wrong((field, wanted))`, `Unknown((type, tag))`, `Broken((type, fact))` |
 | `std::map` | `HashMap(K, V)`: `new` (`try_new`), `insert`, `get`, `contains`, `map[&key]`; `get_or_insert(key, value)` probes once, returning the value already there or none after inserting. `K` needs `hash` and `eq` |
 | `std::box` | `Box<T>`, which is `Box<T, Global>`: one `T` on the heap. `new(value)`, `new_in(value, alloc)`, `try_new`/`try_new_in` (a `Result<_, OutOfMemory>`), `get()` (the `T`, as writable as the `Box`), `unwrap()` (the `T`, and the memory freed), `leak()` (the `owned(T)`) and `adopt(kept)`. Dropping it drops the `T` and frees the memory. See `doc/ALLOCATORS.md`, "Box" |
-| `std::rc` | `Rc(T)`: `new` (`try_new`), `clone` (a count, `copy` its old name), `get`, `same(&other)` (both are copies of one), `address()`. The value is dropped with the last copy |
+| `std::rc` | `Rc(T)`: `new` (`try_new`), `clone` (a count, `copy` its old name; `Rc(T)` is `Clone`, so it may be a message), `get`, `same(&other)` (both are copies of one), `address()`. The value is dropped with the last copy |
 | `std::alloc` | `Allocator`: `try_allocate(bytes)`, `try_resize(old, wanted)`, `free(old)`, over a `Block` that holds its size; the first two return a `Result`. Every allocating constructor is a pair: the plain one ends in `out of memory`, its `try_` sibling (`Box::try_new`, `Vec::try_with_capacity`, `Vec::try_filled`, `HashMap::try_new`, `Image::try_new`, ...) returns a `Result<_, OutOfMemory>` instead, also for a size past a `usize`; growing (`push`, `reserve`, `insert`) still ends in `out of memory`. `Global`, the default, has no bytes; the trait is the only way to get and return memory. See `doc/ALLOCATORS.md` |
 | `std::io` | `print` and `eprint` take any `S: StringLike` (a literal, `str`, `String`, `StaticStr`) and allocate nothing to write it; `panic` |
 | `std::fs`, `std::env` | `read_file(path)`, `write_file(path, bytes)`, `append_file(path, bytes)` (creates the file, writes at its end), `rename(from, to)` (replaces `to`), `remove(path)` (a file, not a directory), `make_directory_path(path)` (`mkdir -p`: true when `path` is a directory afterwards), each a `bool`; `file_size(path)`: an `Option(u64)` from `stat`, following a link (a directory gives `stat`'s size for it, not what it holds); `list_directory(path)`: an `Option(Vec<String>)` of the names in it, without `.` and `..`, in no order; `is_file`, `is_directory`; `argument(i)`. On wasm32-wasi and iOS `rename`, `remove`, `list_directory` and `file_size` fail, and on wasm32-wasi `make_directory_path` |
@@ -1557,7 +1567,7 @@ formatting once did.
 | `std::video::mp4` | MP4 (ISO/IEC 14496-12) demuxing, no `trustme`. `movie::Movie::parse(file)`: a `Result<Movie, Error>` whose `video` is the first H.264 track (`width`, `height`, `timescale`, `config`: the `avcC` profile, level, NAL length size and parameter sets) with its `samples` in decode order (`data`, `decode` and `present` times, `key`), from `stts`, `ctts`, `stsc`, `stsz`, `stco` or `co64` and `stss`; `others` counts the tracks skipped, such as audio. 64-bit box sizes are read; a box whose size lies is the end of its list, and a sample outside the file is an `Error`. `nals::Nals::over(sample.data, config.length_size)` gives each NAL unit |
 | `std::video::h264` | H.264 (ISO/IEC 14496-10) decoding from the specification, no `trustme`. `std::video::mp4::decoder::Decoder::new(file)`, then `next()` gives each picture in display order as a `Result<Shown, Error>`: `shown::Shown` is a pattern of `Eight(Frame)` and `Deep(Frame<Deep>)`, since the stream decides its depth (`to_yuv()`, and `to_image()` rounding deep samples to 8 bits). Baseline, Main, High, High 10, High 4:2:2 and High 4:4:4 Predictive pictures, progressive or interlaced as field pictures (each field decoded on its own and woven into its frame, frames and fields mixed freely), of 8 to 14 bits in 4:0:0, 4:2:0, 4:2:2 or 4:4:4, lossless transform bypass included, up to 16384 a side and 139264 macroblocks (level 6.2's largest frame), cropped on any edge: CAVLC and CABAC, I, P and B slices, every partition, spatial and temporal direct prediction, explicit and implicit weights, multiple reference pictures with list reordering and marking, the 8x8 transform, scaling matrices, PCM and the deblocking filter, all matching ffmpeg byte for byte; frames come out in picture order. Parameter sets come from the `avcC` box or the samples. `elementary::Elementary::new(stream)` decodes an Annex B byte stream (start codes) the same way; `Elementary::starts(file)` tells one. Pictures are found by the specification's first-slice rules, so parameter sets may change between them; SEI and delimiters are skipped, redundant slices ignored, gaps in `frame_num` filled and memory operation 5 honoured. Macroblock-adaptive frame/field (MBAFF) streams, separate colour planes, SP and SI slices, slice groups and data partitioning are an `Error` (`UNSUPPORTED`), and so is a damaged stream, never a panic. `Decoder::part(file, first, end)` decodes samples `first` to `end` alone (the parameter sets before `first` are read), and `boundaries(parts)` picks sample indices that start with an IDR picture, so independent groups can be decoded on threads and joined in order, as `examples/h264` does with a thread count. See `examples/h264` |
 | `std::image::decoded` | `decoded(image, otherwise)`: the `Result<Image, Error>` decoders return; a damaged file is an `Error` (`"{error}"` says what is wrong), never a panic |
-| `std::result` | `Result<T, E>`, a pattern of `Ok(T)` and `Err(E)` (`outcome is Ok`, `match`): `unwrap()` where `self is Ok` is proven, `get()` (a `&T` to the payload, writable when the `Result` is) where it is, `error()` where it is not, `expect(message)`, `or_panic()`, `or`, `map(f)`, `map_error(f)`, `and_then(f)`, `or_else(f)`, `or_with(f)`, `to_option()`; each `f` is a `CallOnce` and the member is the `if` it stands for, with no call left. The payloads may own memory and differ in size |
+| `std::result` | `Result<T, E>`, in the prelude, a pattern of `Ok(T)` and `Err(E)` (`outcome is Ok`, `match`): `outcome as Ok` where `outcome is Ok` is proven, `get()` (a `&T` to the payload, writable when the `Result` is) where it is, `error()` where it is not, `expect(message)`, `or_panic()`, `or`, `map(f)`, `map_error(f)`, `and_then(f)`, `or_else(f)`, `or_with(f)`, `to_option()`; each `f` is a `CallOnce` and the member is the `if` it stands for, with no call left. The payloads may own memory and differ in size |
 | `std::read`, `std::write` | traits: `Read::read(into, room)` fills bytes that are already there, `Write::write(bytes)`, `write_all` |
 | `std::buf_reader`, `std::buf_writer` | `BufReader<R>`, or `BufReader<R, A>`: `fill`, `buffered`, `consume`, `read_byte`, `read_until`. `BufWriter<W>`, or `BufWriter<W, A>`: `write`, `flush` |
 | `std::net` | Linux and Android. `ipv4::Ipv4`, `socket_addr::SocketAddr` (`parse`), `tcp_listener::TcpListener` (`bind`, `accept`, `local_addr`), `tcp_stream::TcpStream` (`connect`, `connect_timeout(address, Nanoseconds)`, `set_read_timeout(Option(Nanoseconds))`, `set_write_timeout`, `Read`, `Write`, `stop_writing`): a read or write past its timeout, or a connect that does not finish in time, is an `Err` whose `timed_out()` is true, and `None` waits forever. A socket closes when dropped. `dns::resolve(host)`: an `Option(Ipv4)`, an IPv4 literal or `localhost` as is, else an A record from `/etc/resolv.conf`'s first IPv4 server; in an Android shared object (an APK) bionic's `getaddrinfo`, a weak import, so the system's resolver and its private DNS; a static Android executable resolves no names. `local::connect(path)`, `receive_with_descriptors`, `send_with_descriptors` (a Unix socket, descriptors passed beside the bytes) |

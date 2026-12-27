@@ -56,8 +56,9 @@ impl Completion {
 		let tokens = finder.line_tokens(at, false);
 		let last = tokens.len - 2;
 		let typed = is_word(&tokens, last, "")
-			&& tokens.try_index(last).unwrap().at + tokens.try_index(last).unwrap().text.len == at;
-		let prefix = if typed { tokens.try_index(last).unwrap().text } else { "" };
+			&& tokens.try_index(last).or_panic().at + (tokens.try_index(last) as Some).text.len
+				== at;
+		let prefix = if typed { (tokens.try_index(last) as Some).text } else { "" };
 		let before: usize = if typed { last - 1 } else { last };
 		let completion = Self {
 			finder: finder,
@@ -95,10 +96,10 @@ impl Completion {
 			dot - 1,
 			at,
 		);
-		if key.is_none() {
+		if key is None {
 			return;
 		}
-		let members = self.analysis.members_of(key.unwrap().as_str());
+		let members = self.analysis.members_of(key.or_panic().as_str());
 		for i in 0..members.len {
 			self.add_member(members[i], i);
 		}
@@ -174,19 +175,19 @@ impl Completion {
 		if start == end || live[start] < 'A' || live[start] > 'Z' {
 			return NONE;
 		}
-		let name = live.try_slice(start, end).unwrap();
+		let name = live.try_slice(start, end).or_panic();
 		let target = self.finder.named(name, self.finder.source.start + start);
-		if target.is_none() || target.unwrap().is_module() || target.unwrap().node == NONE {
+		if target is None || (target as Some).is_module() || (target as Some).node == NONE {
 			return NONE;
 		}
-		self.finder.type_body(target.unwrap().node)
+		self.finder.type_body((target as Some).node)
 	}
 
 	mut method& fields(body: usize) {
 		let members = self.finder.members(body);
 		for i in 0..members.len {
 			let member = members[i];
-			if self.finder.evaluator.tree.nodes.try_index(member).unwrap().kind == BINDING {
+			if self.finder.evaluator.tree.nodes.try_index(member).or_panic().kind == BINDING {
 				let name = self.finder.name_of(member);
 				if self.accepts(name) {
 					let detail = self.finder
@@ -210,10 +211,10 @@ impl Completion {
 		} else if is_word(tokens, colons - 1, "") {
 			base = self.finder.path(tokens, colons - 1, at);
 		}
-		if base.is_none() {
+		if base is None {
 			return;
 		}
-		let target = base.unwrap();
+		let target = base as Some;
 		if target.whole {
 			self.directory_items(self.finder.directory_of(target));
 			return;
@@ -298,7 +299,7 @@ impl Completion {
 		}
 		let members = self.finder.members(body);
 		for i in 0..members.len {
-			if self.finder.evaluator.tree.nodes.try_index(members[i]).unwrap().kind != BINDING {
+			if self.finder.evaluator.tree.nodes.try_index(members[i]).or_panic().kind != BINDING {
 				self.add_node(members[i], self.member_kind(members[i]));
 			}
 		}
@@ -306,11 +307,11 @@ impl Completion {
 
 	mut method& module_items(scope: usize, through_glob: bool, uses: bool) {
 		let list = self.finder.evaluator.scopes.tables
-			.try_index(self.finder.evaluator.scopes.all.try_index(scope).unwrap().table)
-			.unwrap().list;
+			.try_index(self.finder.evaluator.scopes.all.try_index(scope).or_panic().table)
+			.or_panic().list;
 		for i in 0..self.finder.evaluator.tree.count(list) {
 			let item = self.finder.evaluator.tree.item(list, i);
-			let found = *self.finder.evaluator.tree.nodes.try_index(item).unwrap();
+			let found = *self.finder.evaluator.tree.nodes.try_index(item).or_panic();
 			if found.kind != USE {
 				self.add_node(item, self.member_kind(item));
 			} else if uses && !Use::of(&found).glob {
@@ -345,7 +346,7 @@ impl Completion {
 			shown.push_str(if i == 0 { "use " } else { "::" });
 			shown.push_str(names[i]);
 		}
-		let name = *names.try_index(names.len - 1).unwrap();
+		let name = *names.try_index(names.len - 1).or_panic();
 		let bound = if rename == NONE { name } else { self.finder.name_of(rename) };
 		if rename != NONE {
 			shown.push_str(" as ");
@@ -356,24 +357,24 @@ impl Completion {
 
 	mut method& add_glob(item: usize) {
 		let target = self.finder.item(item);
-		if target.is_none() {
+		if target is None {
 			return;
 		}
-		if !target.unwrap().is_module() {
-			self.type_members(target.unwrap().node);
+		if !(target as Some).is_module() {
+			self.type_members((target as Some).node);
 			return;
 		}
-		let scope = self.finder.scope_at(target.unwrap().at);
+		let scope = self.finder.scope_at((target as Some).at);
 		self.module_items(scope, true, true);
 	}
 
 	method& takes_self(node: usize) -> bool {
-		let found = *self.finder.evaluator.tree.nodes.try_index(node).unwrap();
+		let found = *self.finder.evaluator.tree.nodes.try_index(node).or_panic();
 		if found.kind == BINDING {
 			return true;
 		}
 		if found.kind == CONST {
-			return self.finder.evaluator.tree.nodes.try_index(Let::of(&found).value).unwrap().kind
+			return self.finder.evaluator.tree.nodes.try_index(Let::of(&found).value).or_panic().kind
 				== CALL;
 		}
 		if found.kind != FUNCTION {
@@ -381,13 +382,13 @@ impl Completion {
 		}
 		let parameters = self.finder.evaluator.tree.declarations
 			.try_index(Function::of(&found).declaration)
-			.unwrap().parameters;
+			.or_panic().parameters;
 		self.finder.evaluator.tree.count(parameters) != 0
 			&& self.finder.name_of(self.finder.evaluator.tree.item(parameters, 0)) == "self"
 	}
 
 	method& member_kind(node: usize) -> usize {
-		let found = *self.finder.evaluator.tree.nodes.try_index(node).unwrap();
+		let found = *self.finder.evaluator.tree.nodes.try_index(node).or_panic();
 		if found.kind == BINDING {
 			return FIELD_ITEM;
 		}
@@ -395,7 +396,7 @@ impl Completion {
 			return if self.takes_self(node) { METHOD_ITEM } else { FUNCTION_ITEM };
 		}
 		let file = self.finder.evaluator.sources.file_at(found.at);
-		if file.text.try_after(found.at - file.start).unwrap().starts_with("type") {
+		if file.text.try_after(found.at - file.start).or_panic().starts_with("type") {
 			STRUCT_ITEM
 		} else {
 			CONSTANT_ITEM
@@ -407,7 +408,7 @@ impl Completion {
 		if self.accepts(name) {
 			let declared = self.finder.declared(self.finder.target(node));
 			let detail = declared.lines().next().or("");
-			let found = *self.finder.evaluator.tree.nodes.try_index(node).unwrap();
+			let found = *self.finder.evaluator.tree.nodes.try_index(node).or_panic();
 			let insert = if found.kind == FUNCTION && self.snippets {
 				self.snippet(name, Function::of(&found).declaration)
 			} else {
@@ -427,7 +428,7 @@ impl Completion {
 	method& snippet(name: str, declaration: usize) -> String {
 		let parameters = self.finder.evaluator.tree.declarations
 			.try_index(declaration)
-			.unwrap().parameters;
+			.or_panic().parameters;
 		let shown = String::new();
 		shown.push_str(name);
 		shown.push('(');
@@ -454,7 +455,7 @@ impl Completion {
 		if name.len == 0
 			|| !name.starts_with(self.prefix)
 			|| self.seen.contains(&name)
-			|| name.find('.').is_some()
+			|| name.find('.') is Some
 		{
 			return false;
 		}
@@ -522,7 +523,7 @@ fn snippet_of(name: str, signature: str) -> String {
 			break;
 		} else if byte == ':' && depth == 0 && naming {
 			number += 1;
-			let parameter = signature.try_slice(start, i).unwrap().trim();
+			let parameter = signature.try_slice(start, i).or_panic().trim();
 			shown.push_str(if number == 1 { "" } else { ", " });
 			shown.push_str("$\{{number}:{parameter}\}".as_str());
 			naming = false;
@@ -539,11 +540,11 @@ fn snippet_of(name: str, signature: str) -> String {
 /// The name a top-level `type`, `trait` or capitalized `ideal fn` line declares, or nothing.
 fn declared_type(line: str) -> str {
 	let rest = if line.starts_with("type ") {
-		line.try_after(5).unwrap()
+		line.try_after(5).or_panic()
 	} else if line.starts_with("trait ") {
-		line.try_after(6).unwrap()
+		line.try_after(6).or_panic()
 	} else if line.starts_with("ideal fn ") {
-		line.try_after(9).unwrap()
+		line.try_after(9).or_panic()
 	} else {
 		""
 	};
@@ -551,5 +552,5 @@ fn declared_type(line: str) -> str {
 	while is_word_byte(rest, end) {
 		end += 1;
 	}
-	if end == 0 || rest[0] < 'A' || rest[0] > 'Z' { "" } else { rest.try_slice(0, end).unwrap() }
+	if end == 0 || rest[0] < 'A' || rest[0] > 'Z' { "" } else { rest.try_slice(0, end).or_panic() }
 }

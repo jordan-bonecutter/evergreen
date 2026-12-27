@@ -24,13 +24,13 @@ impl Table {
 
 	mut method& clear() {
 		self.bits = 0;
-		*self.entries.try_index(0).unwrap() = Entry::elsewhere();
+		*self.entries.try_index(0).or_panic() = Entry::elsewhere();
 	}
 
 	mut method& widen() where self.bits < 15 ensures self.bits == old(self.bits) + 1 {
 		let size: usize = 1 << self.bits;
 		for at in 0..size {
-			*self.entries.try_index(size + at).unwrap() = *self.entries.try_index(at).unwrap();
+			*self.entries.try_index(size + at).or_panic() = *self.entries.try_index(at).or_panic();
 		}
 		self.bits += 1;
 	}
@@ -41,14 +41,14 @@ impl Table {
 			self.widen();
 			for k in (*self.code.first
 				.try_index(self.bits)
-				.unwrap()).into_usize()..(*self.code.first
+				.or_panic()).into_usize()..(*self.code.first
 				.try_index(self.bits + 1)
-				.unwrap()).into_usize() {
-				let symbol = (*self.code.sorted.try_index(k).unwrap()).into_usize();
+				.or_panic()).into_usize() {
+				let symbol = (*self.code.sorted.try_index(k).or_panic()).into_usize();
 				if symbol < numbers.count() {
 					*self.entries
-						.try_index((*self.code.words.try_index(k).unwrap()).into_usize())
-						.unwrap() = Entry::numbered(numbers, symbol, self.bits);
+						.try_index((*self.code.words.try_index(k).or_panic()).into_usize())
+						.or_panic() = Entry::numbered(numbers, symbol, self.bits);
 				}
 			}
 		}
@@ -64,7 +64,7 @@ impl Table {
 	}
 
 	method& number(numbers: &Numbers, word: u64) -> Option(Entry) {
-		let entry = *self.entries.try_index(self.place(word)).unwrap();
+		let entry = *self.entries.try_index(self.place(word)).or_panic();
 		if entry.is_number() {
 			return Option(Entry)::Some(entry);
 		}
@@ -76,14 +76,14 @@ impl Table {
 	}
 
 	mut method& put_literals(bits: usize) -> usize where bits <= 15 {
-		let k = (*self.code.first.try_index(bits).unwrap()).into_usize();
-		while k < (*self.code.first.try_index(bits + 1).unwrap()).into_usize()
-			&& *self.code.sorted.try_index(k).unwrap() < 256
+		let k = (*self.code.first.try_index(bits).or_panic()).into_usize();
+		while k < (*self.code.first.try_index(bits + 1).or_panic()).into_usize()
+			&& *self.code.sorted.try_index(k).or_panic() < 256
 		{
 			*self.entries
-				.try_index((*self.code.words.try_index(k).unwrap()).into_usize())
-				.unwrap() = Entry {
-				step: Step::literals(*self.code.sorted.try_index(k).unwrap(), 1),
+				.try_index((*self.code.words.try_index(k).or_panic()).into_usize())
+				.or_panic() = Entry {
+				step: Step::literals(*(self.code.sorted.try_index(k) as Some), 1),
 				total: bits.into_u8(),
 			};
 			k += 1;
@@ -94,25 +94,25 @@ impl Table {
 	mut method& put_lengths(lengths: &Numbers, bits: usize, from: usize, runs: &mut Vec(Run))
 		where bits <= 15
 	{
-		for k in from..(*self.code.first.try_index(bits + 1).unwrap()).into_usize() {
-			let symbol = (*self.code.sorted.try_index(k).unwrap()).into_usize();
+		for k in from..(*self.code.first.try_index(bits + 1).or_panic()).into_usize() {
+			let symbol = (*self.code.sorted.try_index(k).or_panic()).into_usize();
 			if 256 < symbol && symbol < 286 {
-				let at = (*self.code.words.try_index(k).unwrap()).into_usize();
+				let at = (*self.code.words.try_index(k).or_panic()).into_usize();
 				let entry = Entry::numbered(lengths, symbol - 257, bits);
-				*self.entries.try_index(at).unwrap() = entry;
+				*self.entries.try_index(at).or_panic() = entry;
 				add_short_runs(runs, &entry, at, bits);
 			}
 		}
 	}
 
 	mut method& put_pairs(a: usize, a_end: usize, b: usize, b_end: usize) where a + b <= 15 {
-		for j in (*self.code.first.try_index(b).unwrap()).into_usize()..b_end {
-			let high = ((*self.code.words.try_index(j).unwrap()).into_usize()) << a;
-			let second = *self.code.sorted.try_index(j).unwrap() << 8;
-			for i in (*self.code.first.try_index(a).unwrap()).into_usize()..a_end {
-				let at = high + (*self.code.words.try_index(i).unwrap()).into_usize();
-				*self.entries.try_index(at).unwrap() = Entry {
-					step: Step::literals(second + *self.code.sorted.try_index(i).unwrap(), 2),
+		for j in (*self.code.first.try_index(b).or_panic()).into_usize()..b_end {
+			let high = ((*self.code.words.try_index(j).or_panic()).into_usize()) << a;
+			let second = *self.code.sorted.try_index(j).or_panic() << 8;
+			for i in (*self.code.first.try_index(a).or_panic()).into_usize()..a_end {
+				let at = high + (*self.code.words.try_index(i).or_panic()).into_usize();
+				*self.entries.try_index(at).or_panic() = Entry {
+					step: Step::literals(second + *self.code.sorted.try_index(i).or_panic(), 2),
 					total: (a + b).into_u8(),
 				};
 			}
@@ -123,10 +123,10 @@ impl Table {
 		where bits <= 15
 	{
 		let rest = bits - run.bits.into_usize();
-		let j = (*back.first.try_index(rest + 1).unwrap()).into_usize();
-		while j > (*back.first.try_index(rest).unwrap()).into_usize() {
+		let j = (*back.first.try_index(rest + 1).or_panic()).into_usize();
+		while j > (*back.first.try_index(rest).or_panic()).into_usize() {
 			j -= 1;
-			let symbol = (*back.sorted.try_index(j).unwrap()).into_usize();
+			let symbol = (*back.sorted.try_index(j).or_panic()).into_usize();
 			if symbol < distances.count() {
 				let entry = Entry::numbered(distances, symbol, bits);
 				if entry.step.base < run.bytes.into_u16()
@@ -136,7 +136,8 @@ impl Table {
 					return;
 				}
 				let at = run.word.into_usize()
-					+ (((*back.words.try_index(j).unwrap()).into_usize()) << run.bits.into_usize());
+					+ (((*back.words.try_index(j).or_panic()).into_usize())
+						<< run.bits.into_usize());
 				let step = Step {
 					low: entry.step.low,
 					base: entry.step.base,
@@ -144,7 +145,7 @@ impl Table {
 					count: 0,
 					run: run.bytes,
 				};
-				*self.entries.try_index(at).unwrap() = Entry {
+				*self.entries.try_index(at).or_panic() = Entry {
 					step: step,
 					total: entry.number_bits().into_u8(),
 				};

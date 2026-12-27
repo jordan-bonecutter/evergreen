@@ -27,14 +27,14 @@ fn is_signed(file: str) -> bool ensures result => file.len >= 8 {
 
 fn unpacked(header: Header, colours: str, alphas: str, packed: str) -> Result<Image, Error> {
 	let layout = Layout::of(header, colours, alphas);
-	if layout.is_none() {
+	if layout is None {
 		return Result<Image, Error>::Err(Error::PALETTE);
 	}
 	let data = decompress(packed);
-	if data.is_none() {
+	if data is None {
 		return Result<Image, Error>::Err(Error::DATA);
 	}
-	decoded(layout.unwrap().image(data.unwrap().as_str()), Error::DATA)
+	decoded((layout as Some).image((data as Some).as_str()), Error::DATA)
 }
 
 fn decode(file: str) -> Result<Image, Error> {
@@ -43,10 +43,10 @@ fn decode(file: str) -> Result<Image, Error> {
 	}
 	let chunks = Chunks { rest: file.after(8) };
 	let found = chunks.next();
-	if found.is_none() {
+	if found is None {
 		return Result<Image, Error>::Err(Error::TRUNCATED);
 	}
-	let first = found.unwrap();
+	let first = found as Some;
 	if !first.intact {
 		return Result<Image, Error>::Err(Error::CHECKSUM);
 	}
@@ -55,10 +55,10 @@ fn decode(file: str) -> Result<Image, Error> {
 	} else {
 		Option(Header)::None()
 	};
-	if read.is_none() {
+	if read is None {
 		return Result<Image, Error>::Err(Error::HEADER);
 	}
-	let header = read.unwrap();
+	let header = read as Some;
 	if !header.is_held() {
 		return Result<Image, Error>::Err(Error::TOO_LARGE);
 	}
@@ -94,7 +94,7 @@ fn decode(file: str) -> Result<Image, Error> {
 
 fn encode(image: &Image) -> Option(String) {
 	let indexed = Indexed::of(image);
-	let header = Header::of(image, indexed.is_some());
+	let header = Header::of(image, indexed is Some);
 	if !header.is_sized() {
 		return Option(String)::None();
 	}
@@ -105,8 +105,8 @@ fn encode(image: &Image) -> Option(String) {
 	let described = String::new();
 	header.write(&mut described);
 	let whole = Chunk::write(&mut file, Chunk::IHDR, described.as_str());
-	let lines = if indexed.is_some() {
-		let mapped = indexed.unwrap();
+	let lines = if indexed is Some {
+		let mapped = indexed as Some;
 		whole = Chunk::write(&mut file, Chunk::PLTE, mapped.colours.as_str()) && whole;
 		if mapped.alphas.len() > 0 {
 			whole = Chunk::write(&mut file, Chunk::TRNS, mapped.alphas.as_str()) && whole;

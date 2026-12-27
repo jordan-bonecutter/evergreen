@@ -63,7 +63,7 @@ impl Formatter {
 
 	mut method& measure(start: usize) {
 		for i in 0..self.tokens.len {
-			let token = *self.tokens.try_index(i).unwrap();
+			let token = *self.tokens.try_index(i).or_panic();
 			let at = token.at - start;
 			self.starts.push(at);
 			self.ends.push(self.token_end(&token, at));
@@ -97,11 +97,11 @@ impl Formatter {
 		}
 		let open = Vec(usize)::new();
 		for i in 0..self.tokens.len {
-			let kind = self.tokens.try_index(i).unwrap().kind;
+			let kind = (self.tokens.try_index(i) as Some).kind;
 			if kind == FORMAT_OPEN {
 				open.push(i);
 			} else if kind == FORMAT_CLOSE && open.len != 0 {
-				*self.atoms.try_index(open.pop().unwrap()).unwrap() = i + 1;
+				*self.atoms.try_index(open.pop() as Some).or_panic() = i + 1;
 			}
 		}
 	}
@@ -142,23 +142,23 @@ impl Formatter {
 		let open = Vec(usize)::new();
 		let next: usize = 0;
 		while next + 3 < marks.len {
-			let kind = *marks.try_index(next).unwrap();
-			let first = *marks.try_index(next + 1).unwrap();
-			let end = *marks.try_index(next + 2).unwrap();
-			let extra = *marks.try_index(next + 3).unwrap();
+			let kind = *marks.try_index(next).or_panic();
+			let first = *marks.try_index(next + 1).or_panic();
+			let end = *marks.try_index(next + 2).or_panic();
+			let extra = *marks.try_index(next + 3).or_panic();
 			next += 4;
 			let adopted = Vec(usize)::new();
 			let kept = Vec(usize)::new();
-			while open.len != 0 && self.regions.try_index(*open.last()).unwrap().first >= first {
-				let child = open.pop().unwrap();
-				if self.regions.try_index(child).unwrap().end <= end {
+			while open.len != 0 && self.regions.try_index(*open.last()).or_panic().first >= first {
+				let child = open.pop() as Some;
+				if self.regions.try_index(child).or_panic().end <= end {
 					adopted.push(child);
 				} else {
 					kept.push(child);
 				}
 			}
 			while kept.len != 0 {
-				open.push(kept.pop().unwrap());
+				open.push(kept.pop() as Some);
 			}
 			let head = self.linked(&mut adopted);
 			self.regions.push(Region {
@@ -179,8 +179,8 @@ impl Formatter {
 		for i in 1..children.len {
 			let j = i;
 			while j > 0
-				&& self.regions.try_index(*children.try_index(j - 1).unwrap()).unwrap().first
-					> self.regions.try_index(*children.try_index(j).unwrap()).unwrap().first
+				&& self.regions.try_index(*children.try_index(j - 1).or_panic()).or_panic().first
+					> self.regions.try_index(*children.try_index(j).or_panic()).or_panic().first
 			{
 				children.swap(j - 1, j);
 				j -= 1;
@@ -190,8 +190,8 @@ impl Formatter {
 		let i = children.len;
 		while i > 0 {
 			i -= 1;
-			let child = *children.try_index(i).unwrap();
-			self.regions.try_index(child).unwrap().next = head;
+			let child = *children.try_index(i).or_panic();
+			self.regions.try_index(child).or_panic().next = head;
 			head = child + 1;
 		}
 		head
@@ -199,35 +199,35 @@ impl Formatter {
 
 	mut method& role(kind: usize, first: usize, end: usize, extra: usize) {
 		if kind == CALL || kind == PARAMS || kind == INDEX || kind == GLUED {
-			*self.tight_before.try_index(first).unwrap() = true;
+			*self.tight_before.try_index(first).or_panic() = true;
 			if self.symbol(first) == "&" {
-				*self.tight_after.try_index(first).unwrap() = false;
+				*self.tight_after.try_index(first).or_panic() = false;
 			}
 		} else if kind == ANGLE {
-			*self.tight_before.try_index(first).unwrap() = true;
-			*self.tight_after.try_index(first).unwrap() = true;
+			*self.tight_before.try_index(first).or_panic() = true;
+			*self.tight_after.try_index(first).or_panic() = true;
 			let close = self.symbol(end - 1);
 			if close == ">" || close == ">>" {
-				*self.tight_before.try_index(end - 1).unwrap() = true;
+				*self.tight_before.try_index(end - 1).or_panic() = true;
 			}
 		} else if kind == BINARY {
-			*self.tight_before.try_index(extra).unwrap() = false;
-			*self.tight_after.try_index(extra).unwrap() = false;
+			*self.tight_before.try_index(extra).or_panic() = false;
+			*self.tight_after.try_index(extra).or_panic() = false;
 		}
 	}
 
 	method& symbol(at: usize) -> str {
-		let token = self.tokens.try_index(at).unwrap();
+		let token = self.tokens.try_index(at).or_panic();
 		if token.kind == PUNCT || token.kind == WORD { token.text } else { "" }
 	}
 
 	method& region(at: usize) -> Region {
-		*self.regions.try_index(at).unwrap()
+		*self.regions.try_index(at).or_panic()
 	}
 
 	method& spaced(before: usize, after: usize) -> bool {
-		if *self.tight_after.try_index(before).unwrap()
-			|| *self.tight_before.try_index(after).unwrap()
+		if *self.tight_after.try_index(before).or_panic()
+			|| *self.tight_before.try_index(after).or_panic()
 		{
 			return false;
 		}
@@ -276,7 +276,7 @@ impl Formatter {
 	}
 
 	method& previous_end() -> usize {
-		if self.last == 0 { 0 } else { *self.ends.try_index(self.last - 1).unwrap() }
+		if self.last == 0 { 0 } else { *self.ends.try_index(self.last - 1).or_panic() }
 	}
 
 	mut method& line(kind: usize) -> usize {
@@ -314,13 +314,13 @@ impl Formatter {
 	}
 
 	mut method& token(at: usize) {
-		self.comments(*self.starts.try_index(at).unwrap());
+		self.comments(*self.starts.try_index(at).or_panic());
 		if !self.fresh && self.last != 0 && self.spaced(self.last - 1, at) {
 			self.doc.add(SPACE, 0, 0, 0);
 		}
-		let stop = *self.atoms.try_index(at).unwrap();
-		let from = *self.starts.try_index(at).unwrap();
-		let to = *self.ends.try_index(stop - 1).unwrap();
+		let stop = *self.atoms.try_index(at).or_panic();
+		let from = *(self.starts.try_index(at) as Some);
+		let to = *self.ends.try_index(stop - 1).or_panic();
 		self.doc.add(TEXT, from, to, self.width(from, to));
 		self.last = stop;
 		self.fresh = false;
@@ -341,7 +341,7 @@ impl Formatter {
 				self.separator(
 					self.blank_in(
 						self.previous_end(),
-						*self.starts.try_index(region.first).unwrap(),
+						*self.starts.try_index(region.first).or_panic(),
 					),
 					HARD,
 				);
@@ -384,7 +384,7 @@ impl Formatter {
 				child = inner.next;
 			} else {
 				self.token(next);
-				next = *self.atoms.try_index(next).unwrap();
+				next = *self.atoms.try_index(next).or_panic();
 			}
 		}
 	}
@@ -440,7 +440,7 @@ impl Formatter {
 		if children.len != 1 {
 			return children.len == 0;
 		}
-		let statement = self.region(*children.try_index(0).unwrap());
+		let statement = self.region(*(children.try_index(0) as Some));
 		let start = self.symbol(statement.first);
 		self.symbol(statement.end - 1) != ";" && start != "while" && start != "for"
 	}
@@ -464,17 +464,17 @@ impl Formatter {
 		let open = region.first;
 		let close = region.end - 1;
 		let children = self.children(at);
-		let inside_from = *self.ends.try_index(open).unwrap();
-		let inside_to = *self.starts.try_index(close).unwrap();
+		let inside_from = *self.ends.try_index(open).or_panic();
+		let inside_to = *self.starts.try_index(close).or_panic();
 		if children.len == 0
-			&& !self.text.try_slice(inside_from, inside_to).unwrap().find_str(
+			&& self.text.try_slice(inside_from, inside_to).or_panic().find_str(
 				"//"
-			).is_some()
+			) is None
 		{
 			self.tight(open, close);
 			return;
 		}
-		let sticky = self.newline_in(inside_from, *self.starts.try_index(open + 1).unwrap());
+		let sticky = self.newline_in(inside_from, *self.starts.try_index(open + 1).or_panic());
 		let forced = self.forced_by_kind(at, parent, &children);
 		let begin: usize = if shared { 0 } else { self.doc.add(BEGIN, 0, 0, 0) };
 		self.token(open);
@@ -485,7 +485,7 @@ impl Formatter {
 		let index: usize = 0;
 		while next < close {
 			let child: usize = if index < children.len {
-				*children.try_index(index).unwrap()
+				*(children.try_index(index) as Some)
 			} else {
 				0
 			};
@@ -493,7 +493,7 @@ impl Formatter {
 				index += 1;
 			} else if index < children.len && self.region(child).first == next {
 				let blank = index != 0
-					&& self.blank_in(self.previous_end(), *self.starts.try_index(next).unwrap());
+					&& self.blank_in(self.previous_end(), *(self.starts.try_index(next) as Some));
 				lines.push(self.separator(blank, LINE));
 				self.emit(child, region.kind);
 				next = self.region(child).end;
@@ -502,7 +502,7 @@ impl Formatter {
 				next += 1;
 			} else {
 				self.token(next);
-				next = *self.atoms.try_index(next).unwrap();
+				next = *self.atoms.try_index(next).or_panic();
 			}
 		}
 		self.doc.add(UNNEST, 0, 0, 0);
@@ -543,11 +543,11 @@ impl Formatter {
 	}
 
 	method& hugs(elements: &Vec(usize)) -> bool {
-		if elements.len == 1 && self.literal_only(self.region(*elements.try_index(0).unwrap())) {
+		if elements.len == 1 && self.literal_only(self.region(*(elements.try_index(0) as Some))) {
 			return true;
 		}
 		for i in 0..elements.len {
-			let element = self.region(*elements.try_index(i).unwrap());
+			let element = self.region(*(elements.try_index(i) as Some));
 			if element.child != 0 {
 				let inner = self.region(element.child - 1);
 				if inner.kind == CLOSURE && inner.first == element.first {
@@ -565,8 +565,8 @@ impl Formatter {
 		let elements = Vec(usize)::new();
 		let all = self.children(at);
 		for i in 0..all.len {
-			if self.region(*all.try_index(i).unwrap()).kind == ELEMENT {
-				elements.push(*all.try_index(i).unwrap());
+			if self.region(*(all.try_index(i) as Some)).kind == ELEMENT {
+				elements.push(*(all.try_index(i) as Some));
 			}
 		}
 		if elements.len == 0 {
@@ -581,7 +581,7 @@ impl Formatter {
 		if self.hugs(&elements) {
 			self.token(open);
 			for i in 0..elements.len {
-				let element = *elements.try_index(i).unwrap();
+				let element = *(elements.try_index(i) as Some);
 				self.emit(element, region.kind);
 				if i + 1 < elements.len {
 					self.token(self.region(element).end);
@@ -595,15 +595,18 @@ impl Formatter {
 		}
 		let begin = self.doc.add(BEGIN, 0, 0, 0);
 		let inside = self.text
-			.try_slice(*self.ends.try_index(open).unwrap(), *self.starts.try_index(close).unwrap())
-			.unwrap();
+			.try_slice(
+				*self.ends.try_index(open).or_panic(),
+				*self.starts.try_index(close).or_panic(),
+			)
+			.or_panic();
 		if inside.find_str(
 			"//"
-		).is_some()
+		) is Some
 			|| (region.kind == PATTERN
 				&& self.newline_in(
-					*self.ends.try_index(open).unwrap(),
-					*self.starts.try_index(open + 1).unwrap(),
+					*(self.ends.try_index(open) as Some),
+					*self.starts.try_index(open + 1).or_panic(),
 				))
 		{
 			self.doc.pin(begin);
@@ -612,7 +615,7 @@ impl Formatter {
 		self.doc.add(NEST, 0, 0, 0);
 		self.line(if brace { LINE } else { SOFT });
 		for i in 0..elements.len {
-			let element = *elements.try_index(i).unwrap();
+			let element = *(elements.try_index(i) as Some);
 			self.emit(element, region.kind);
 			if i + 1 < elements.len {
 				self.token(self.region(element).end);
@@ -632,13 +635,13 @@ impl Formatter {
 
 	method& atoms_only(elements: &Vec(usize)) -> bool {
 		for i in 0..elements.len {
-			let element = self.region(*elements.try_index(i).unwrap());
+			let element = self.region(*(elements.try_index(i) as Some));
 			let start = if self.symbol(element.first) == "-" {
 				element.first + 1
 			} else {
 				element.first
 			};
-			if start >= element.end || element.end != *self.atoms.try_index(start).unwrap() {
+			if start >= element.end || element.end != *self.atoms.try_index(start).or_panic() {
 				return false;
 			}
 		}
@@ -647,35 +650,35 @@ impl Formatter {
 
 	mut method& fill(at: usize, elements: &Vec(usize)) {
 		let region = self.region(at);
-		let first = self.region(*elements.try_index(0).unwrap()).first;
+		let first = self.region(*elements.try_index(0).or_panic()).first;
 		let pinned = self.newline_in(
-			*self.ends.try_index(region.first).unwrap(),
-			*self.starts.try_index(first).unwrap(),
+			*self.ends.try_index(region.first).or_panic(),
+			*self.starts.try_index(first).or_panic(),
 		);
 		let begin = self.doc.add(BEGIN, 0, 0, 0);
 		self.token(region.first);
 		self.doc.add(NEST, 0, 0, 0);
 		self.line(SOFT);
 		for i in 0..elements.len {
-			let element = self.region(*elements.try_index(i).unwrap());
-			self.walk(*elements.try_index(i).unwrap());
+			let element = self.region(*(elements.try_index(i) as Some));
+			self.walk(*(elements.try_index(i) as Some));
 			if i + 1 < elements.len {
 				self.token(element.end);
-				let next = self.region(*elements.try_index(i + 1).unwrap()).first;
+				let next = self.region(*(elements.try_index(i + 1) as Some)).first;
 				if self.newline_in(
-					*self.ends.try_index(element.end).unwrap(),
-					*self.starts.try_index(next).unwrap(),
+					*self.ends.try_index(element.end).or_panic(),
+					*self.starts.try_index(next).or_panic(),
 				) {
 					pinned = true;
 					self.line(LINE);
 				} else {
-					let following = self.region(*elements.try_index(i + 1).unwrap());
-					let from = *self.starts.try_index(next).unwrap();
+					let following = self.region(*(elements.try_index(i + 1) as Some));
+					let from = *(self.starts.try_index(next) as Some);
 					self.doc.add(
 						FILL,
 						0,
 						0,
-						self.width(from, *self.ends.try_index(following.end - 1).unwrap()) + 1,
+						self.width(from, *self.ends.try_index(following.end - 1).or_panic()) + 1,
 					);
 					self.fresh = true;
 				}
@@ -695,7 +698,7 @@ impl Formatter {
 
 	method& calls_in(children: &Vec(usize), from: usize, to: usize) -> bool {
 		for i in 0..children.len {
-			let child = self.region(*children.try_index(i).unwrap());
+			let child = self.region(*(children.try_index(i) as Some));
 			if child.kind == CALL && child.first >= from && child.first < to {
 				return true;
 			}
@@ -711,24 +714,26 @@ impl Formatter {
 		let index: usize = 0;
 		while next < region.end {
 			if index < children.len
-				&& self.region(*children.try_index(index).unwrap()).first <= next
+				&& self.region(*(children.try_index(index) as Some)).first <= next
 			{
-				let child = self.region(*children.try_index(index).unwrap());
+				let child = self.region(*(children.try_index(index) as Some));
 				if child.first == next {
 					next = child.end;
 				}
 				index += 1;
 			} else {
-				if self.symbol(next) == "." && self.tokens.try_index(next).unwrap().kind == PUNCT {
+				if self.symbol(next) == "."
+					&& self.tokens.try_index(next).or_panic().kind == PUNCT
+				{
 					dots.push(next);
 				}
-				next = *self.atoms.try_index(next).unwrap();
+				next = *self.atoms.try_index(next).or_panic();
 			}
 		}
 		let breaks = Vec(usize)::new();
 		for i in 0..dots.len {
-			let from = *dots.try_index(i).unwrap();
-			let to = if i + 1 < dots.len { *dots.try_index(i + 1).unwrap() } else { region.end };
+			let from = *(dots.try_index(i) as Some);
+			let to = if i + 1 < dots.len { *(dots.try_index(i + 1) as Some) } else { region.end };
 			if self.calls_in(&children, from, to) {
 				breaks.push(from);
 			}
@@ -737,26 +742,26 @@ impl Formatter {
 			self.walk(at);
 			return;
 		}
-		let first_break = *breaks.try_index(0).unwrap();
+		let first_break = *(breaks.try_index(0) as Some);
 		let joined = first_break == region.first + 1
 			&& self.width(
-				*self.starts.try_index(region.first).unwrap(),
-				*self.ends.try_index(region.first).unwrap(),
+				*self.starts.try_index(region.first).or_panic(),
+				*self.ends.try_index(region.first).or_panic(),
 			)
 				<= 4;
 		let start: usize = if joined { 1 } else { 0 };
-		let head_end = *breaks.try_index(start).unwrap();
+		let head_end = *(breaks.try_index(start) as Some);
 		self.doc.add(BEGIN, 0, 0, 0);
 		self.walk_range(at, region.first, head_end, false);
 		self.doc.add(NEST, 0, 0, 0);
 		for i in start..breaks.len {
 			self.line(SOFT);
 			let to = if i + 1 < breaks.len {
-				*breaks.try_index(i + 1).unwrap()
+				*(breaks.try_index(i + 1) as Some)
 			} else {
 				region.end
 			};
-			self.walk_range(at, *breaks.try_index(i).unwrap(), to, false);
+			self.walk_range(at, *(breaks.try_index(i) as Some), to, false);
 		}
 		self.doc.add(UNNEST, 0, 0, 0);
 		self.doc.add(END, 0, 0, 0);
@@ -765,7 +770,7 @@ impl Formatter {
 	method& gather(at: usize, operators: &mut Vec(usize), parts: &mut Vec(usize)) {
 		let region = self.region(at);
 		let operator = region.extra;
-		let tier = level(self.tokens.try_index(operator).unwrap().operator);
+		let tier = level(self.tokens.try_index(operator).or_panic().operator);
 		let left = region.child;
 		let flattened = false;
 		if left != 0 {
@@ -773,7 +778,7 @@ impl Formatter {
 			if inner.kind == BINARY
 				&& inner.first == region.first
 				&& inner.end == operator
-				&& level(self.tokens.try_index(inner.extra).unwrap().operator) == tier
+				&& level(self.tokens.try_index(inner.extra).or_panic().operator) == tier
 			{
 				self.gather(left - 1, operators, parts);
 				flattened = true;
@@ -801,7 +806,7 @@ impl Formatter {
 		self.doc.add(NEST, 0, 0, 0);
 		for i in 0..operators.len {
 			self.line(LINE);
-			self.token(*operators.try_index(i).unwrap());
+			self.token(*(operators.try_index(i) as Some));
 			self.part(&parts, i + 1);
 		}
 		self.doc.add(UNNEST, 0, 0, 0);
@@ -813,9 +818,9 @@ impl Formatter {
 	mut method& part(parts: &Vec(usize), index: usize) {
 		let base = index * 3;
 		self.walk_range(
-			*parts.try_index(base).unwrap(),
-			*parts.try_index(base + 1).unwrap(),
-			*parts.try_index(base + 2).unwrap(),
+			*parts.try_index(base).or_panic(),
+			*parts.try_index(base + 1).or_panic(),
+			*parts.try_index(base + 2).or_panic(),
 			false,
 		);
 	}
@@ -824,7 +829,7 @@ impl Formatter {
 		let children = self.children(at);
 		let binary = false;
 		for i in 0..children.len {
-			binary = binary || self.region(*children.try_index(i).unwrap()).kind == BINARY;
+			binary = binary || self.region(*(children.try_index(i) as Some)).kind == BINARY;
 		}
 		if !binary {
 			self.walk(at);
@@ -841,8 +846,8 @@ impl Formatter {
 		let region = self.region(at);
 		let sticky = region.first > 0
 			&& self.newline_in(
-				*self.ends.try_index(region.first - 1).unwrap(),
-				*self.starts.try_index(region.first).unwrap(),
+				*self.ends.try_index(region.first - 1).or_panic(),
+				*self.starts.try_index(region.first).or_panic(),
 			);
 		let children = self.children(at);
 		let lines = Vec(usize)::new();
@@ -850,7 +855,7 @@ impl Formatter {
 		self.doc.add(NEST, 0, 0, 0);
 		for i in 0..children.len {
 			lines.push(self.line(LINE));
-			self.emit(*children.try_index(i).unwrap(), CLAUSES);
+			self.emit(*(children.try_index(i) as Some), CLAUSES);
 		}
 		self.doc.add(UNNEST, 0, 0, 0);
 		if region.end < self.tokens.len && self.symbol(region.end) == "\{" {
@@ -894,7 +899,7 @@ impl Formatter {
 				child = inner.next;
 			} else {
 				self.token(next);
-				next = *self.atoms.try_index(next).unwrap();
+				next = *self.atoms.try_index(next).or_panic();
 			}
 		}
 		if !top {
@@ -949,7 +954,7 @@ impl Formatter {
 		let children = self.children(at);
 		let block = false;
 		for i in 0..children.len {
-			let child = self.region(*children.try_index(i).unwrap());
+			let child = self.region(*(children.try_index(i) as Some));
 			block = block || (child.kind == BLOCK && child.end == region.end);
 		}
 		if !block {

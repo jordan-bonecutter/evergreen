@@ -2,7 +2,6 @@ use std::env::argument;
 use std::fs::read_file;
 use std::fs::write_file;
 use std::io::write_all;
-use std::result::Result;
 use std::video::error::Error;
 use std::video::h264::shown::Shown;
 use std::video::h264::elementary::Elementary;
@@ -17,7 +16,7 @@ fn keep(
 	if decoded is Err {
 		return Result<(), String>::Err("frame {count}: {decoded.error()}");
 	}
-	let yuv = decoded.unwrap().to_yuv();
+	let yuv = (decoded as Ok).to_yuv();
 	if streaming {
 		write_all(1, yuv.as_str());
 	} else {
@@ -28,18 +27,18 @@ fn keep(
 
 fn play(from: str, to: str) -> Result<(), String> {
 	let file = read_file(from);
-	if file.is_none() {
+	if file is None {
 		return Result<(), String>::Err("cannot read {from}");
 	}
-	let bytes = file.unwrap();
+	let bytes = file as Some;
 	let out = String::new();
 	let count: usize = 0;
 	let streaming = to == "-";
 	if Elementary::starts(bytes.as_str()) {
 		let units = Elementary::new(bytes.as_str());
 		let next = units.next();
-		while next.is_some() {
-			let kept = keep(next.unwrap(), &mut out, count, streaming);
+		while next is Some {
+			let kept = keep(next as Some, &mut out, count, streaming);
 			if kept is Err && !streaming {
 				write_file(to, out.as_str());
 				return kept;
@@ -55,10 +54,10 @@ fn play(from: str, to: str) -> Result<(), String> {
 		if made is Err {
 			return Result<(), String>::Err("{from}: {made.error()}");
 		}
-		let decoder = made.unwrap();
+		let decoder = made as Ok;
 		let next = decoder.next();
-		while next.is_some() {
-			let kept = keep(next.unwrap(), &mut out, count, streaming);
+		while next is Some {
+			let kept = keep(next as Some, &mut out, count, streaming);
 			if kept is Err && !streaming {
 				write_file(to, out.as_str());
 				return kept;
@@ -93,28 +92,28 @@ fn number(text: str) -> usize {
 fn main() -> Result<(), String> {
 	let from = argument(1);
 	let to = argument(2);
-	if from.is_none() || to.is_none() {
+	if from is None || to is None {
 		return Result<(), String>::Err("usage: h264 movie.mp4|stream.264 frames.yuv|- [threads]");
 	}
 	let threads = argument(3);
-	if threads.is_some() && number(threads.unwrap()) > 1 {
-		let path = from.unwrap();
+	if threads is Some && number(threads as Some) > 1 {
+		let path = from as Some;
 		let file = read_file(path);
-		if file.is_none() {
+		if file is None {
 			return Result<(), String>::Err("cannot read {path}");
 		}
-		let bytes = file.unwrap();
-		let decoded = decode_parallel(bytes.as_str(), number(threads.unwrap()));
+		let bytes = file as Some;
+		let decoded = decode_parallel(bytes.as_str(), number(threads as Some));
 		if decoded is Err {
 			return Result<(), String>::Err(decoded.error());
 		}
-		let out = decoded.unwrap();
-		if to.unwrap() == "-" {
+		let out = decoded as Ok;
+		if (to as Some) == "-" {
 			write_all(1, out.as_str());
 		} else {
-			write_file(to.unwrap(), out.as_str());
+			write_file(to as Some, out.as_str());
 		}
 		return Result<(), String>::Ok(());
 	}
-	play(from.unwrap(), to.unwrap())
+	play(from as Some, to as Some)
 }

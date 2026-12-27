@@ -77,7 +77,7 @@ impl<T, A> Vec<T, A> {
 		if made is Err {
 			out_of_memory();
 		}
-		made.unwrap()
+		made.or_panic()
 	}
 
 	/// An empty vector in `alloc` with room for at least `capacity` items, or `OutOfMemory`
@@ -180,7 +180,7 @@ impl<T, A> Vec<T, A> {
 	}
 
 	/// The item at `at`, or `None` when `at` is past the end.
-	method& try_index(at: usize) -> Option(&T) {
+	method& try_index(at: usize) -> Option(&T) ensures result is Some <=> at < self.len {
 		if at < self.len { Option(&T)::Some(&self.data[at]) } else { Option(&T)::None() }
 	}
 
@@ -206,11 +206,6 @@ impl<T, A> Vec<T, A> {
 		} else if len < self.len {
 			self.len = len;
 		}
-	}
-
-	method drop() {
-		self.truncate(0);
-		free<T, A>(self.alloc, self.data, self.capacity);
 	}
 
 	/// Exchanges the items at `a` and `b`; panics when either is past the end.
@@ -254,7 +249,7 @@ impl<T, A> Vec<T, A> {
 		for i in at + 1..self.len {
 			self.swap(i - 1, i);
 		}
-		self.pop().unwrap()
+		(self.pop() as Some)
 	}
 
 	/// Appends a copy of every item of `other`.
@@ -269,7 +264,7 @@ impl<T, A> Vec<T, A> {
 	const dedup = fn(self: &mut Self) {
 		let kept: usize = 0;
 		for i in 0..self.len {
-			if kept == 0 || *self.try_index(i).unwrap() != *self.try_index(kept - 1).unwrap() {
+			if kept == 0 || *(self.try_index(i) as Some) != *self.try_index(kept - 1).or_panic() {
 				self.swap(kept, i);
 				kept += 1;
 			}
@@ -323,7 +318,7 @@ impl<T, A> Vec<T, A> {
 		if found is None {
 			return Option<&T>::None();
 		}
-		self.try_index(found.unwrap())
+		self.try_index(found.or_panic())
 	}
 
 	/// Whether some item equals `value`, by a linear search.
@@ -373,6 +368,13 @@ impl<T, A> Vec<T, A> {
 	};
 }
 
+impl<T, A> Drop for Vec<T, A> {
+	method drop() {
+		self.truncate(0);
+		free<T, A>(self.alloc, self.data, self.capacity);
+	}
+}
+
 impl<T> Vec<T> {
 	/// An empty vector; nothing is allocated until the first push.
 	fn new() -> Self ensures result.len == 0 {
@@ -401,7 +403,7 @@ impl<T> Vec<T> {
 		if made is Err {
 			out_of_memory();
 		}
-		made.unwrap()
+		made as Ok
 	}
 
 	/// The items of `items` in a vector of exactly their number, or `OutOfMemory`.
@@ -412,7 +414,7 @@ impl<T> Vec<T> {
 		if room is Err {
 			return Result<Self, OutOfMemory>::Err(room.error());
 		}
-		let made = room.unwrap();
+		let made = room as Ok;
 		if N == 0 {
 			return Result<Self, OutOfMemory>::Ok(made);
 		}
@@ -429,7 +431,7 @@ impl<T> Vec<T> {
 		if made is Err {
 			out_of_memory();
 		}
-		made.unwrap()
+		made as Ok
 	};
 
 	/// A vector of `count` copies of `value`, or `OutOfMemory`.
@@ -440,7 +442,7 @@ impl<T> Vec<T> {
 		if room is Err {
 			return Result<Self, OutOfMemory>::Err(room.error());
 		}
-		let items = room.unwrap();
+		let items = room as Ok;
 		if has_member(T, "copy") {
 			fact room = items.len <= count && count <= items.capacity;
 			while items.len < count {

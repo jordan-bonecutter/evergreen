@@ -17,7 +17,7 @@ use std::fs::write_file;
 use tree_sum::tree_sum;
 
 fn get_module() -> never {
-	if argument(2).is_none() || argument(3).is_some() {
+	if argument(2) is None || argument(3) is Some {
 		refuse_get("usage: evg get <url>[@version]");
 	}
 	if !is_file(MOD_FILE) {
@@ -26,29 +26,29 @@ fn get_module() -> never {
 		);
 	}
 	let cache = cache_root();
-	if cache.is_none() {
+	if cache is None {
 		refuse_get("cannot find a cache folder: set EVG_CACHE, XDG_CACHE_HOME or HOME");
 	}
-	let asked = argument(2).unwrap();
+	let asked = argument(2).or_panic();
 	let at = version_at(asked);
 	let url = asked.slice(0, at);
 	let module = module_of(url);
 	let version = if at < asked.len { asked.try_after(at + 1).or("") } else { head_commit(url) };
 	let requirement = Requirement { name: module, url: url, version: version };
-	let home = cache.unwrap().leak().as_str();
+	let home = cache.or_panic().leak().as_str();
 	let folder = requirement.folder(home).leak().as_str();
 	let sums = read_file(SUM_FILE).or(String::new()).leak().as_str();
 	let recorded = recorded_sum(sums, &requirement);
 	let fresh = !is_directory(folder);
 	let tree = if fresh { fetched(&requirement, home) } else { folder };
 	let sum = tree_sum(tree);
-	if sum.is_none() {
+	if sum is None {
 		refuse_get("cannot read the files of {tree}");
 	}
-	let made = sum.unwrap().leak().as_str();
-	if recorded.is_some() && recorded.unwrap() != made {
+	let made = sum.or_panic().leak().as_str();
+	if recorded is Some && recorded.or_panic() != made {
 		refuse_get(
-			"evg.sum records {module} {version} as {recorded.unwrap()}, but the tree {if fresh { "fetched from" } else { "cached for" }} {url} hashes to {made}.\nThe same version now holds different files: its tag was moved, or the remote or the cache was changed. evg refuses it, as go.sum does: a version names one tree for good. If the change is meant, delete the `{module} {version}` line from evg.sum and run `evg get` again."
+			"evg.sum records {module} {version} as {recorded.or_panic()}, but the tree {if fresh { "fetched from" } else { "cached for" }} {url} hashes to {made}.\nThe same version now holds different files: its tag was moved, or the remote or the cache was changed. evg refuses it, as go.sum does: a version names one tree for good. If the change is meant, delete the `{module} {version}` line from evg.sum and run `evg get` again."
 		);
 	}
 	if fresh && !rename(tree, folder) {
@@ -58,7 +58,7 @@ fn get_module() -> never {
 		MOD_FILE,
 		with_requirement(read_file(MOD_FILE).or(String::new()).as_str(), &requirement).as_str(),
 	);
-	if recorded.is_none() {
+	if recorded is None {
 		write_file(SUM_FILE, "{sums}{module} {version} {made}\n".as_str());
 	}
 	let nested = required(folder);
@@ -133,12 +133,12 @@ fn head_commit(url: str) -> str {
 	if listed is Err {
 		refuse_get(listed.error());
 	}
-	let text = listed.unwrap().leak().as_str();
+	let text = listed.or_panic().leak().as_str();
 	let end = text.find('\t');
-	if end.is_none() {
+	if end is None {
 		refuse_get("{url} names no commit for HEAD; ask for a version with {url}@<tag>");
 	}
-	text.slice(0, end.unwrap())
+	text.slice(0, end.or_panic())
 }
 
 fn fetched(requirement: &Requirement, home: str) -> str {
@@ -208,7 +208,7 @@ fn with_requirement(text: str, requirement: &Requirement) -> String {
 	let placed = false;
 	for line in text.lines() {
 		let known = Requirement::of(line);
-		if known.is_some() && known.unwrap().name == requirement.name {
+		if known is Some && known.or_panic().name == requirement.name {
 			if !placed {
 				written.push_str(requirement.line().as_str());
 				placed = true;

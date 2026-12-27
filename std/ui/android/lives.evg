@@ -127,7 +127,7 @@ fn surfaced(
 	let sized = images.call_named(
 		"setDefaultBufferSize",
 		"(II)V",
-		&Arguments::none().int(wide.unwrap()).int(high.unwrap()),
+		&Arguments::none().int(wide as Ok).int(high as Ok),
 	);
 	if sized is Err {
 		return Result<Held, Thrown>::Err(sized.error());
@@ -172,10 +172,10 @@ fn held(
 		latest: Option::None(),
 		asked: Option::None(),
 		pixels: Option::None(),
-		images: kept_images.unwrap(),
-		surface: kept_surface.unwrap(),
-		matrix: kept_matrix.unwrap(),
-		floats: kept_floats.unwrap(),
+		images: kept_images as Ok,
+		surface: kept_surface as Ok,
+		matrix: kept_matrix as Ok,
+		floats: kept_floats as Ok,
 	})
 }
 
@@ -269,10 +269,10 @@ impl Lives {
 
 	method& held(live: Live) -> Option<&Held> {
 		let slot = self.slots.try_index(live.index);
-		if slot is None || slot.unwrap().generation != live.generation {
+		if slot is None || (slot as Some).generation != live.generation {
 			return Option::None();
 		}
-		match &slot.unwrap().held {
+		match &(slot as Some).held {
 			Some(held) => Option::Some(held),
 			None => Option::None(),
 		}
@@ -300,8 +300,8 @@ impl Lives {
 			return Option::None();
 		}
 		let at = self.free();
-		let slot = self.slots.try_index(at).unwrap();
-		slot.held = Option::Some(made.unwrap());
+		let slot = self.slots.try_index(at).or_panic();
+		slot.held = Option::Some(made as Ok);
 		Option::Some(Live { index: at, generation: slot.generation, width: width, height: height })
 	}
 
@@ -321,7 +321,7 @@ impl Lives {
 		if held is None || attachment is None {
 			return Option::None();
 		}
-		let local = held.unwrap().surface.local(&attachment.get().env);
+		let local = (held as Some).surface.local(&attachment.get().env);
 		if local is None {
 			return Option::None();
 		}
@@ -339,7 +339,7 @@ impl Lives {
 		if found is None {
 			return;
 		}
-		let slot = found.unwrap();
+		let slot = found as Some;
 		if slot.held is None {
 			return;
 		}
@@ -378,8 +378,8 @@ impl Lives {
 		for live in lives.iter() {
 			let slot = self.slots.try_index(live.index);
 			let shown = Option<External>::None();
-			if attachment is Some && slot is Some && slot.unwrap().generation == live.generation {
-				match &mut slot.unwrap().held {
+			if attachment is Some && slot is Some && (slot as Some).generation == live.generation {
+				match &mut (slot as Some).held {
 					Some(held) => {
 						held.latest = external(&attachment.get().env, held);
 						shown = held.latest;
@@ -396,7 +396,7 @@ impl Lives {
 		let found = self.slots.try_index(live.index);
 		let (wide, high) = (live.width.into_f32(), live.height.into_f32());
 		if found is None
-			|| found.unwrap().generation != live.generation
+			|| (found as Some).generation != live.generation
 			|| !self.current
 			|| width == 0
 			|| height == 0
@@ -412,7 +412,7 @@ impl Lives {
 		{
 			return false;
 		}
-		match &mut found.unwrap().held {
+		match &mut (found as Some).held {
 			Some(held) => {
 				held.asked = Option::Some(Asked {
 					live: live,
@@ -433,10 +433,10 @@ impl Lives {
 
 	mut method& sampled(live: Live) -> Option<Vec<u8>> {
 		let found = self.slots.try_index(live.index);
-		if found is None || found.unwrap().generation != live.generation {
+		if found is None || (found as Some).generation != live.generation {
 			return Option::None();
 		}
-		match &mut found.unwrap().held {
+		match &mut (found as Some).held {
 			Some(held) => {
 				if held.pixels is None {
 					return Option::None();
@@ -450,13 +450,13 @@ impl Lives {
 	mut method& samples() -> Vec<Sample> {
 		let asked = Vec<Sample>::new();
 		for at in 0..self.slots.len {
-			match &mut self.slots.try_index(at).unwrap().held {
+			match &mut (self.slots.try_index(at) as Some).held {
 				Some(held) => {
 					if held.asked is Some && held.latest is Some {
 						let wanted = held.asked.take();
 						asked.push(Sample {
 							live: wanted.live,
-							external: held.latest.unwrap(),
+							external: held.latest as Some,
 							uv: wanted.uv,
 							width: wanted.width,
 							height: wanted.height,
@@ -472,13 +472,13 @@ impl Lives {
 
 	mut method& answered(samples: Vec<Sample>) {
 		for at in 0..samples.len {
-			let sample = samples.try_index(at).unwrap();
+			let sample = samples.try_index(at) as Some;
 			let found = self.slots.try_index(sample.live.index);
 			if sample.pixels is Some
 				&& found is Some
-				&& found.unwrap().generation == sample.live.generation
+				&& (found as Some).generation == sample.live.generation
 			{
-				match &mut found.unwrap().held {
+				match &mut (found as Some).held {
 					Some(held) => {
 						held.pixels = Option::Some(sample.pixels.take());
 					}
@@ -495,7 +495,7 @@ impl Lives {
 			return;
 		}
 		for at in 0..self.slots.len {
-			let slot = self.slots.try_index(at).unwrap();
+			let slot = self.slots.try_index(at) as Some;
 			if slot.held is Some && slot.held.get().attached is None {
 				let held = slot.held.get();
 				held.attached = attached(&attachment.get().env, held);
@@ -507,7 +507,7 @@ impl Lives {
 		self.current = false;
 		let attachment = self.java();
 		for at in 0..self.slots.len {
-			let slot = self.slots.try_index(at).unwrap();
+			let slot = self.slots.try_index(at) as Some;
 			if slot.held is Some && slot.held.get().attached is Some {
 				let held = slot.held.get();
 				held.attached = Option::None();

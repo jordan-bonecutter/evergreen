@@ -71,11 +71,11 @@ impl Tracer {
 			return Light::dark();
 		}
 		let first = self.first_hit(ray);
-		if first.is_none() {
+		if first is None {
 			return self.scene.sky.light();
 		}
-		let thing = first.unwrap().thing;
-		let hit = first.unwrap().hit;
+		let thing = (first as Some).thing;
+		let hit = (first as Some).hit;
 		if hit.t <= 0.0 {
 			return Light::dark();
 		}
@@ -97,7 +97,7 @@ impl Tracer {
 
 	method& sunlight(sun: Vec3, hit: Hit) -> Vec3 where aimable(sun) ensures up_to(result, SUNNY) {
 		let ray = Ray::aim(hit.point, sun);
-		if self.first_hit(ray).is_some() {
+		if self.first_hit(ray) is Some {
 			return Vec3::ZERO;
 		}
 		self.scene.sun.color.shining(ray.toward.dot(hit.normal).max(0.0))
@@ -108,37 +108,35 @@ impl Tracer {
 		let crossed = Option(Crossing)::None();
 		let before = Option(f64)::None();
 		for i in 0..self.scene.things.len() {
-			let thing = *self.scene.things.try_index(i).unwrap();
+			let thing = *(self.scene.things.try_index(i) as Some);
 			if thing.shape.round {
 				let t = ray.meets_ball(thing.shape.form as Ball);
-				if t.is_some() && (before.is_none() || t.unwrap() < before.unwrap()) {
+				if t is Some && (before is None || (t as Some) < (before as Some)) {
 					nearest = Option(Thing)::Some(thing);
 					crossed = Option(Crossing)::None();
 					before = t;
 				}
 			} else {
 				let crossing = ray.crossing(thing.shape.form as Block);
-				if crossing.is_some()
-					&& (before.is_none() || crossing.unwrap().t < before.unwrap())
-				{
+				if crossing is Some && (before is None || (crossing as Some).t < (before as Some)) {
 					nearest = Option(Thing)::Some(thing);
 					crossed = crossing;
-					before = Option(f64)::Some(crossing.unwrap().t);
+					before = Option(f64)::Some((crossing as Some).t);
 				}
 			}
 		}
-		if nearest.is_none() {
+		if nearest is None {
 			return Option(Struck)::None();
 		}
-		let thing = nearest.unwrap();
+		let thing = nearest as Some;
 		if thing.shape.round {
 			let hit = ray.hit_ball(thing.shape.form as Ball);
-			if hit.is_none() {
+			if hit is None {
 				return Option(Struck)::None();
 			}
-			return Option(Struck)::Some(Struck { thing: thing, hit: hit.unwrap() });
+			return Option(Struck)::Some(Struck { thing: thing, hit: hit as Some });
 		}
-		let hit = ray.struck(thing.shape.form as Block, crossed.unwrap());
+		let hit = ray.struck(thing.shape.form as Block, crossed.or_panic());
 		Option(Struck)::Some(Struck { thing: thing, hit: hit })
 	}
 }

@@ -19,7 +19,7 @@ impl Packing {
 		let used = Vec(bool)::filled(true, stride * (down + wall));
 		for row in 0..down {
 			for column in 0..across {
-				*used.try_index(row * stride + wall + column).unwrap() = false;
+				*used.try_index(row * stride + wall + column).or_panic() = false;
 			}
 		}
 		Self { presents: presents, stride: stride, used: used, left: region.counts.copy() }
@@ -33,7 +33,7 @@ impl Packing {
 
 	method& has_room(shape: &Vec(Offset), origin: usize) -> bool {
 		for i in 0..shape.len() {
-			if *self.used.try_index(self.square(origin, *shape.try_index(i).unwrap())).unwrap() {
+			if *self.used.try_index(self.square(origin, *(shape.try_index(i) as Some))).or_panic() {
 				return false;
 			}
 		}
@@ -42,13 +42,15 @@ impl Packing {
 
 	mut method& mark(shape: &Vec(Offset), origin: usize, used: bool) {
 		for i in 0..shape.len() {
-			*self.used.try_index(self.square(origin, *shape.try_index(i).unwrap())).unwrap() = used;
+			*self.used
+				.try_index(self.square(origin, *(shape.try_index(i) as Some)))
+				.or_panic() = used;
 		}
 	}
 
 	method& first_free(from: usize) -> Option(usize) {
 		for square in from..self.used.len() {
-			if !*self.used.try_index(square).unwrap() {
+			if !*(self.used.try_index(square) as Some) {
 				return Option(usize)::Some(square);
 			}
 		}
@@ -57,19 +59,19 @@ impl Packing {
 
 	mut method& place(from: usize, spare: usize) -> bool {
 		let free = self.first_free(from);
-		if free.is_none() {
+		if free is None {
 			return true;
 		}
-		let square = free.unwrap();
+		let square = free as Some;
 		let presents = self.presents;
 		for kind in 0..presents.len() {
-			if *self.left.try_index(kind).unwrap() == 0 {
+			if *self.left.try_index(kind).or_panic() == 0 {
 				continue;
 			}
-			*self.left.try_index(kind).unwrap() -= 1;
-			let orientations = &presents.try_index(kind).unwrap().orientations;
+			*(self.left.try_index(kind) as Some) -= 1;
+			let orientations = &presents.try_index(kind).or_panic().orientations;
 			for i in 0..orientations.len() {
-				let shape = orientations.try_index(i).unwrap();
+				let shape = orientations.try_index(i).or_panic();
 				if !self.has_room(shape, square) {
 					continue;
 				}
@@ -79,7 +81,7 @@ impl Packing {
 				}
 				self.mark(shape, square, false);
 			}
-			*self.left.try_index(kind).unwrap() += 1;
+			*(self.left.try_index(kind) as Some) += 1;
 		}
 		spare > 0 && self.place(square + 1, spare - 1)
 	}

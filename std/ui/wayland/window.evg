@@ -143,7 +143,7 @@ fn refused(message: &Message) -> Result<(), WaylandError> {
 	if event is None {
 		return Result<(), WaylandError>::Err(WaylandError::Malformed(message.object));
 	}
-	match event.unwrap() {
+	match (event as Some) {
 		Refused(refusal) => Result<(), WaylandError>::Err(WaylandError::Refused(refusal)),
 		Deleted(id) => Result<(), WaylandError>::Ok(()),
 	}
@@ -160,14 +160,14 @@ fn discover(wire: &mut Connection, epoll: &mut Epoll) -> Result<(Registry, Globa
 		if waited is Err {
 			return Result<(Registry, Globals), WaylandError>::Err(waited.error());
 		}
-		drained = waited.unwrap();
+		drained = waited as Ok;
 		let next = wire.next();
 		while next is Some {
-			let got = next.unwrap();
+			let got = next as Some;
 			if got is Err {
 				return Result<(Registry, Globals), WaylandError>::Err(got.error());
 			}
-			let message = got.unwrap();
+			let message = got as Ok;
 			if message.object == DISPLAY {
 				let answered = refused(&message);
 				if answered is Err {
@@ -180,7 +180,7 @@ fn discover(wire: &mut Connection, epoll: &mut Epoll) -> Result<(Registry, Globa
 						WaylandError::Malformed(message.object)
 					);
 				}
-				globals.heard(event.unwrap());
+				globals.heard(event as Some);
 			} else if message.object == sync.id {
 				done = true;
 			}
@@ -196,13 +196,13 @@ impl<M, A> Window<M, A> {
 		if made is Err {
 			return Result<Self, WaylandError>::Err(WaylandError::Io(made.error()));
 		}
-		let epoll = made.unwrap();
+		let epoll = made as Ok;
 		epoll.watch(wire.descriptor(), 0);
 		let discovered = discover(&mut wire, &mut epoll);
 		if discovered is Err {
 			return Result<Self, WaylandError>::Err(discovered.error());
 		}
-		let (registry, globals) = discovered.unwrap();
+		let (registry, globals) = discovered as Ok;
 		let compositor = globals.compositor.ok_or(WaylandError::Missing("wl_compositor version 4"));
 		let shm = globals.shm.ok_or(WaylandError::Missing("wl_shm"));
 		let wm_base = globals.wm_base.ok_or(WaylandError::Missing("xdg_wm_base"));
@@ -215,14 +215,14 @@ impl<M, A> Window<M, A> {
 		if wm_base is Err {
 			return Result<Self, WaylandError>::Err(wm_base.error());
 		}
-		let (compositor_name, compositor_version) = compositor.unwrap();
+		let (compositor_name, compositor_version) = compositor as Ok;
 		if compositor_version < 4 {
 			return Result<Self, WaylandError>::Err(
 				WaylandError::Missing("wl_compositor version 4")
 			);
 		}
-		let (shm_name, shm_version) = shm.unwrap();
-		let (wm_base_name, wm_base_version) = wm_base.unwrap();
+		let (shm_name, shm_version) = shm as Ok;
+		let (wm_base_name, wm_base_version) = wm_base as Ok;
 		let window = Self {
 			compositor: Compositor {
 				id: registry.bind(compositor_name, "wl_compositor", 4, &mut wire)
@@ -266,25 +266,25 @@ impl<M, A> Window<M, A> {
 			wire: wire,
 		};
 		if globals.seat is Some {
-			let (name, version) = globals.seat.unwrap();
+			let (name, version) = globals.seat as Some;
 			window.seat = Option::Some(Seat {
 				id: window.registry.bind(name, "wl_seat", version.min(5), &mut window.wire)
 			});
 		}
 		if globals.cursor_shapes is Some {
-			let (name, version) = globals.cursor_shapes.unwrap();
+			let (name, version) = globals.cursor_shapes as Some;
 			window.cursor_shapes = Option::Some(CursorShapes {
 				id: window.registry.bind(name, "wp_cursor_shape_manager_v1", 1, &mut window.wire)
 			});
 		}
 		if globals.decorations is Some {
-			let (name, version) = globals.decorations.unwrap();
+			let (name, version) = globals.decorations as Some;
 			window.decorations = Option::Some(Decorations {
 				id: window.registry.bind(name, "zxdg_decoration_manager_v1", 1, &mut window.wire)
 			});
 		}
 		if globals.data_devices is Some && window.seat is Some {
-			let (name, version) = globals.data_devices.unwrap();
+			let (name, version) = globals.data_devices as Some;
 			let manager = DataDeviceManager {
 				id: window.registry.bind(
 					name,
@@ -339,14 +339,14 @@ impl<M, A> Window<M, A> {
 			if waited is Err {
 				return Result<(), WaylandError>::Err(waited.error());
 			}
-			drained = waited.unwrap();
+			drained = waited as Ok;
 			let next = self.wire.next();
 			while next is Some {
-				let got = next.unwrap();
+				let got = next as Some;
 				if got is Err {
 					return Result<(), WaylandError>::Err(got.error());
 				}
-				let heard = self.heard(got.unwrap());
+				let heard = self.heard(got as Ok);
 				if heard is Err {
 					return heard;
 				}
@@ -410,7 +410,7 @@ impl<M, A> Window<M, A> {
 		if event is None {
 			return false;
 		}
-		match event.unwrap() {
+		match (event as Some) {
 			Global(global) => {
 				let (name, interface, version) = global;
 				if interface.as_str() == "wl_output" {
@@ -437,7 +437,7 @@ impl<M, A> Window<M, A> {
 		if serial is None {
 			return false;
 		}
-		self.wm_base.pong(serial.unwrap(), &mut self.wire);
+		self.wm_base.pong(serial as Some, &mut self.wire);
 		true
 	}
 
@@ -446,7 +446,7 @@ impl<M, A> Window<M, A> {
 		if serial is None {
 			return false;
 		}
-		self.shell.ack_configure(serial.unwrap(), &mut self.wire);
+		self.shell.ack_configure(serial as Some, &mut self.wire);
 		self.configured = true;
 		self.unshown = true;
 		true
@@ -457,7 +457,7 @@ impl<M, A> Window<M, A> {
 		if event is None {
 			return false;
 		}
-		match event.unwrap() {
+		match (event as Some) {
 			Configured(size) => {
 				let (width, height) = size;
 				self.width = side(width, WIDTH);
@@ -476,7 +476,7 @@ impl<M, A> Window<M, A> {
 		if event is None {
 			return false;
 		}
-		match event.unwrap() {
+		match (event as Some) {
 			Entered(output) => {
 				self.entered.push(output);
 				self.rescale();
@@ -534,11 +534,11 @@ impl<M, A> Window<M, A> {
 		if event is None {
 			return false;
 		}
-		let told = event.unwrap();
+		let told = event as Some;
 		if told is Scaled {
-			let monitor = self.monitors.try_index(found.unwrap());
+			let monitor = self.monitors.try_index(found as Some);
 			if monitor is Some {
-				monitor.unwrap().scale = told as Scaled;
+				(monitor as Some).scale = told as Scaled;
 			}
 			self.rescale();
 		}
@@ -550,7 +550,7 @@ impl<M, A> Window<M, A> {
 		if event is None {
 			return false;
 		}
-		let told = event.unwrap();
+		let told = event as Some;
 		if told is Ignored {
 			return true;
 		}
@@ -579,7 +579,7 @@ impl<M, A> Window<M, A> {
 			return false;
 		}
 		let scale = self.scale.into_f32();
-		match event.unwrap() {
+		match (event as Some) {
 			Entered(entered) => {
 				let (serial, x, y) = entered;
 				self.x = x * scale;
@@ -619,13 +619,13 @@ impl<M, A> Window<M, A> {
 		if event is None {
 			return false;
 		}
-		match event.unwrap() {
+		match (event as Some) {
 			Keymap(keymap) => {
 				let (format, size) = keymap;
 				let descriptor = self.wire.take_descriptor();
 				if descriptor is Some {
-					self.keymap = read_keymap(descriptor.unwrap().into_isize(), format, size);
-					close(descriptor.unwrap().into_isize());
+					self.keymap = read_keymap((descriptor as Some).into_isize(), format, size);
+					close((descriptor as Some).into_isize());
 				}
 			}
 			Key(key) => self.pressed(key),
@@ -664,7 +664,7 @@ impl<M, A> Window<M, A> {
 		source.offer(PLAIN_TEXT, &mut self.wire);
 		source.offer(TEXT, &mut self.wire);
 		device.set_selection(&source, serial, &mut self.wire);
-		self.copied = Option::Some((source, text.unwrap()));
+		self.copied = Option::Some((source, text as Some));
 	}
 
 	mut method& uncopy() {
@@ -681,10 +681,10 @@ impl<M, A> Window<M, A> {
 		if event is None || !(event.get() is Deleted) {
 			return;
 		}
-		let id = event.unwrap() as Deleted;
+		let id = (event as Some) as Deleted;
 		let at = self.retired.iter().position(fn(retired: &u32) -> bool { *retired == id });
 		if at is Some {
-			self.retired.remove(at.unwrap());
+			self.retired.remove(at as Some);
 		}
 	}
 
@@ -693,7 +693,7 @@ impl<M, A> Window<M, A> {
 		if event is None {
 			return false;
 		}
-		match event.unwrap() {
+		match (event as Some) {
 			Offered(offer) => offer.destroy(&mut self.wire),
 			Ignored => {}
 		}
@@ -706,7 +706,7 @@ impl<M, A> Window<M, A> {
 			return false;
 		}
 		let current = self.copied is Some && message.object == self.copied.get().0.id;
-		match event.unwrap() {
+		match (event as Some) {
 			Send(mime) => {
 				let descriptor = self.wire.take_descriptor();
 				if descriptor is None {
@@ -715,13 +715,13 @@ impl<M, A> Window<M, A> {
 				let wanted = mime.as_str() == PLAIN_TEXT || mime.as_str() == TEXT;
 				if current && wanted && self.pourings.len < MOST_POURING {
 					let pouring = Pouring::of(
-						descriptor.unwrap().into_isize(),
+						(descriptor as Some).into_isize(),
 						self.copied.get().1.copy(),
 					);
 					self.epoll.watch(pouring.descriptor, 0);
 					self.pourings.push(pouring);
 				} else {
-					close(descriptor.unwrap().into_isize());
+					close((descriptor as Some).into_isize());
 				}
 			}
 			Cancelled => {
@@ -751,7 +751,7 @@ impl<M, A> Window<M, A> {
 			return false;
 		}
 		let scale = self.scale.into_f32();
-		match event.unwrap() {
+		match (event as Some) {
 			Down(down) => {
 				let (point, x, y) = down;
 				let at = finger(point);
@@ -805,7 +805,7 @@ impl<M, A> Window<M, A> {
 		let height = fitted(self.height, self.scale);
 		let area = self.stage.repaint(width, height, self.scale.into_f32());
 		if area is Some {
-			self.painted(width, height, area.unwrap());
+			self.painted(width, height, area as Some);
 		}
 		if !self.unshown {
 			return;
@@ -814,7 +814,7 @@ impl<M, A> Window<M, A> {
 		if canvas is None {
 			return;
 		}
-		self.show(canvas.unwrap());
+		self.show(canvas as Some);
 	}
 
 	mut method& canvas(width: usize, height: usize) -> Option<usize>
@@ -837,7 +837,7 @@ impl<M, A> Window<M, A> {
 		if made is Err {
 			return Option::None();
 		}
-		self.canvases.push(made.unwrap());
+		self.canvases.push(made as Ok);
 		Option::Some(self.canvases.len - 1)
 	}
 
@@ -847,7 +847,7 @@ impl<M, A> Window<M, A> {
 			if made is None {
 				return;
 			}
-			self.image = made.unwrap();
+			self.image = made as Some;
 		}
 		wipe(&mut self.image, area, Colour::WHITE);
 		render(
@@ -867,7 +867,7 @@ impl<M, A> Window<M, A> {
 		if found is None {
 			return;
 		}
-		let canvas = found.unwrap();
+		let canvas = found as Some;
 		let fresh = canvas.paint(&self.image);
 		canvas.busy = true;
 		self.surface.attach(&canvas.buffer, &mut self.wire);
@@ -892,7 +892,7 @@ fn read_keymap(descriptor: isize, format: u32, size: u32) -> Keymap {
 	let wanted = size.into_usize();
 	let text = String::new();
 	let count = read_more(descriptor, &mut text);
-	while count is Some && count.unwrap() > 0 && text.len() < wanted {
+	while count is Some && (count as Some) > 0 && text.len() < wanted {
 		count = read_more(descriptor, &mut text);
 	}
 	Keymap::parse(text.as_str().try_slice(0, wanted.min(text.len())).or(""))

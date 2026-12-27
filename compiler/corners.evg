@@ -13,7 +13,7 @@ const NOT_ZERO: usize = 1;
 const NOT_NEGATIVE: usize = 2;
 
 fn cornered(verifier: &mut Verifier, inst: Inst) -> Option(Interval) {
-	let corners = verifier.lowering.evaluator.ops.try_index(inst.number).unwrap().corners;
+	let corners = verifier.lowering.evaluator.ops.try_index(inst.number).or_panic().corners;
 	if corners == 0 || inst.count == 0 || inst.count > 2 {
 		return Option(Interval)::None();
 	}
@@ -24,7 +24,7 @@ fn cornered(verifier: &mut Verifier, inst: Inst) -> Option(Interval) {
 	let sizes = Vec(usize)::new();
 	let domains = corners - 1;
 	for i in 0..inst.count {
-		let argument = *verifier.lowering.program.arguments.try_index(inst.list + i).unwrap();
+		let argument = *verifier.lowering.program.arguments.try_index(inst.list + i).or_panic();
 		let value = verifier.read(verifier.spot(argument.place), argument.ty);
 		let float = verifier.lowering.float(argument.ty);
 		if float && verifier.rank == 0 {
@@ -35,11 +35,11 @@ fn cornered(verifier: &mut Verifier, inst: Inst) -> Option(Interval) {
 		} else {
 			counted(verifier, value, argument.ty)
 		};
-		if reach.is_none() || !allowed(reach.unwrap(), domains % 3) {
+		if reach is None || !allowed(reach as Some, domains % 3) {
 			return Option(Interval)::None();
 		}
-		known = known && reach.unwrap().low == reach.unwrap().high;
-		boxes.push(reach.unwrap());
+		known = known && (reach as Some).low == (reach as Some).high;
+		boxes.push(reach as Some);
 		floats.push(float);
 		sizes.push(verifier.extent(argument.ty));
 		domains /= 3;
@@ -48,13 +48,13 @@ fn cornered(verifier: &mut Verifier, inst: Inst) -> Option(Interval) {
 	let high = low.neg();
 	for corner in 0..1 << inst.count {
 		for i in 0..inst.count {
-			let side = *boxes.try_index(i).unwrap();
+			let side = *boxes.try_index(i).or_panic();
 			let end = if (corner >> i) & 1 == 1 { side.high } else { side.low };
-			let width = *sizes.try_index(i).unwrap();
+			let width = *sizes.try_index(i).or_panic();
 			verifier.lowering.evaluator.pending.push(
 				Value::integer(
 					Integer128::from(
-						if *floats.try_index(i).unwrap() {
+						if *floats.try_index(i).or_panic() {
 							bits(end, width)
 						} else {
 							end.low & mask(width)
@@ -64,14 +64,14 @@ fn cornered(verifier: &mut Verifier, inst: Inst) -> Option(Interval) {
 			);
 		}
 		let found = fold_corner(verifier, inst.number, inst.count, size);
-		if found.is_none() {
+		if found is None {
 			return Option(Interval)::None();
 		}
-		if found.unwrap() < low {
-			low = found.unwrap();
+		if (found as Some) < low {
+			low = found as Some;
 		}
-		if high < found.unwrap() {
-			high = found.unwrap();
+		if high < (found as Some) {
+			high = found as Some;
 		}
 	}
 	Option(Interval)::Some(Interval { low: low, high: high })
@@ -95,38 +95,38 @@ fn finite(verifier: &mut Verifier, value: usize, ty: usize) -> Option(Interval) 
 	let atom = verifier.ranked(value);
 	let below = extreme(verifier, atom, -1);
 	let above = extreme(verifier, atom, 1);
-	if below.is_none() || above.is_none() {
+	if below is None || above is None {
 		return Option(Interval)::None();
 	}
-	let low = below.unwrap();
-	let high = above.unwrap();
+	let low = below as Some;
+	let high = above as Some;
 	let edge = Fraction::float(infinity(size), size);
 	if edge.negated().order(&low) >= 0 || high.order(&edge) >= 0 {
 		return Option(Interval)::None();
 	}
 	let bottom = ranked(low.float_bits(size, false), size);
 	let top = ranked(high.float_bits(size, true), size);
-	if bottom.is_none() || top.is_none() {
+	if bottom is None || top is None {
 		return Option(Interval)::None();
 	}
-	Option(Interval)::Some(Interval { low: bottom.unwrap(), high: top.unwrap() })
+	Option(Interval)::Some(Interval { low: bottom as Some, high: top as Some })
 }
 
 fn counted(verifier: &mut Verifier, value: usize, ty: usize) -> Option(Interval) {
-	let low = verifier.lowering.evaluator.type_member(ty, "MIN", 0).unwrap().number();
-	let high = verifier.lowering.evaluator.type_member(ty, "MAX", 0).unwrap().number();
+	let low = verifier.lowering.evaluator.type_member(ty, "MIN", 0).or_panic().number();
+	let high = verifier.lowering.evaluator.type_member(ty, "MAX", 0).or_panic().number();
 	let below = extreme(verifier, value, -1);
 	let above = extreme(verifier, value, 1);
-	if below.is_some() {
-		let level = Fraction::whole(below.unwrap().ceiling()).narrow();
-		if level.is_some() && low < level.unwrap() {
-			low = level.unwrap();
+	if below is Some {
+		let level = Fraction::whole((below as Some).ceiling()).narrow();
+		if level is Some && low < (level as Some) {
+			low = level as Some;
 		}
 	}
-	if above.is_some() {
-		let level = Fraction::whole(above.unwrap().floor()).narrow();
-		if level.is_some() && level.unwrap() < high {
-			high = level.unwrap();
+	if above is Some {
+		let level = Fraction::whole((above as Some).floor()).narrow();
+		if level is Some && (level as Some) < high {
+			high = level as Some;
 		}
 	}
 	Option(Interval)::Some(Interval { low: low, high: high })
@@ -134,18 +134,18 @@ fn counted(verifier: &mut Verifier, value: usize, ty: usize) -> Option(Interval)
 
 fn extreme(verifier: &mut Verifier, atom: usize, sign: isize) -> Option(Fraction) {
 	let known = verifier.prover.level(atom);
-	if known.is_some() {
-		return Option(Fraction)::Some(verifier.prover.terms.numbers.fraction(known.unwrap()));
+	if known is Some {
+		return Option(Fraction)::Some(verifier.prover.terms.numbers.fraction(known as Some));
 	}
 	let best = Option(Fraction)::None();
 	let member = atom;
 	while member < verifier.prover.classes.members.len {
 		let at = verifier.prover.inequalities.mentions.first(member);
 		while at != 0 {
-			let entry = *verifier.prover.inequalities.mentions.entries.try_index(at).unwrap();
+			let entry = *verifier.prover.inequalities.mentions.entries.try_index(at).or_panic();
 			let found = limit(verifier, entry.item, member, sign);
-			if found.is_some() {
-				let candidate = found.unwrap();
+			if found is Some {
+				let candidate = found as Some;
 				if best is None || sign * candidate.order(best.get()) < 0 {
 					best = Option(Fraction)::Some(candidate);
 				}
@@ -169,14 +169,14 @@ fn limit(verifier: &mut Verifier, part: usize, member: usize, sign: isize) -> Op
 	let numbers = &verifier.prover.terms.numbers;
 	let rest = numbers.fraction(verifier.prover.inequalities.bounds[part].offset);
 	let found = false;
-	for i in 0..verifier.prover.terms.all.try_index(part).unwrap().count {
+	for i in 0..verifier.prover.terms.all.try_index(part).or_panic().count {
 		let atom = verifier.prover.terms.child(part, i);
 		let factor = verifier.prover.terms.factor(part, i);
 		let known = verifier.prover.level(atom);
 		if atom == member && factor == sign && !found {
 			found = true;
-		} else if known.is_some() {
-			rest = rest.plus(&numbers.fraction(factor).scaled(&numbers.fraction(known.unwrap())));
+		} else if known is Some {
+			rest = rest.plus(&numbers.fraction(factor).scaled(&numbers.fraction(known as Some)));
 		} else {
 			return Option(Fraction)::None();
 		}

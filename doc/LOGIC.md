@@ -34,20 +34,10 @@ ideal fn Rc(T: type) -> type {
             Self { payload: fresh as shared(Counted(T)) }
         }
 
-        method& copy() -> Self {
-            update self.count_is_accurate by {
-                if self.payload.count == usize::MAX {
-                    panic("an Rc cannot be shared more than {usize::MAX} times");
-                }
-                self.payload.count += 1;
-                Self { payload: self.payload }
-            }
-        }
-
         method& get() -> &const T {
             &self.payload.data
         }
-
+    } impl Drop {
         method drop() {
             if self.payload.count > 1 {
                 update self.count_is_accurate by {
@@ -56,6 +46,16 @@ ideal fn Rc(T: type) -> type {
                 }
             } else {
                 let last = Box<Counted(T)>::adopt(self.payload as owned(Counted(T)));
+            }
+        }
+    } impl Clone {
+        method& clone() -> Self ensures result.payload == self.payload {
+            update self.count_is_accurate by {
+                if self.payload.count == usize::MAX {
+                    panic("an Rc cannot be shared more than {usize::MAX} times");
+                }
+                self.payload.count += 1;
+                Self { payload: self.payload }
             }
         }
     }
@@ -201,7 +201,7 @@ branchy code in small functions.
 numbers, booleans, pointers, structs and tuples (field by field), unions and a
 generic `T`. A tuple may be written out on the right: `result == (a, b)`. It never calls `eq`, so two `String`s that hold the same text in
 different places are not `==` here. This is how `Option::Some(value)`
-promises `(result as Some) == value` and `unwrap` promises it back.
+promises `(result as Some) == value` and `or_panic` promises it back.
 
 If `a == b` then anything computed from `a` equals the same thing computed
 from `b`: `f(a) == f(b)`, `a.len == b.len`, `data[a] == data[b]`. The solver
@@ -1098,7 +1098,7 @@ they govern the struct's own fields as before.
 The verifier uses the freeze: a frozen read through a pointer `p` is the
 same unknown, a function of `p`, wherever it is read, so it survives calls and
 writes through other pointers, and two pointers proven equal read equal
-bytes (`Rc::copy` ensures `result.payload == self.payload`, which is how
+bytes (`Rc::clone` ensures `result.payload == self.payload`, which is how
 `Part::slice` proves a new `Part` without a check). `shared(T) as owned(T)`
 gives the owned pointer a fresh name, so bytes written after that cast, and
 shared again, are never confused with what was frozen before it.
@@ -1326,7 +1326,7 @@ exactly its bytes, which is how an allocator's bytes become a `T` and go
 back:
 
 ```evg
-let memory = got.unwrap().data as owned(T | shape(T));
+let memory = (got as Ok).data as owned(T | shape(T));
 let items = block.data as owned(array_head(T | shape(T), n: ideal count));
 self.alloc.free(block(hole as owned(array_head(u8 | shape(u8))), size_of(T)));
 ```

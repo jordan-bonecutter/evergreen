@@ -31,7 +31,7 @@ impl Gpu {
 		if found is None {
 			return 0;
 		}
-		*found.unwrap()
+		*(found as Some)
 	}
 }
 
@@ -40,7 +40,7 @@ fn size_of(regions: &Vec<Region>, at: usize) -> usize {
 	if found is None {
 		return 0;
 	}
-	found.unwrap().size()
+	(found as Some).size()
 }
 
 /// Runs `commands` in order on `queue` (the software executor has only queue 0), taking the regions and giving them back in the `Outcome`; a command that fails, such as one reaching past a region's end, stops the rest.
@@ -56,7 +56,7 @@ fn submit(
 		if completed {
 			let command = commands.try_index(step);
 			if command is Some {
-				completed = run(gpu, &mut regions, kernels, command.unwrap());
+				completed = run(gpu, &mut regions, kernels, command as Some);
 			}
 		}
 	}
@@ -79,7 +79,7 @@ fn signaled(gpu: &mut Gpu, target: Target) -> bool {
 	if found is None {
 		return false;
 	}
-	*found.unwrap() = target.value;
+	*(found as Some) = target.value;
 	true
 }
 
@@ -94,8 +94,8 @@ fn copied(regions: &mut Vec<Region>, carry: Transfer) -> bool {
 		return false;
 	}
 	for i in 0..carry.bytes {
-		let value = regions.try_index(carry.from).unwrap().byte(carry.from_at + i);
-		regions.try_index(carry.to).unwrap().put_byte(carry.to_at + i, value);
+		let value = regions.try_index(carry.from).or_panic().byte(carry.from_at + i);
+		regions.try_index(carry.to).or_panic().put_byte(carry.to_at + i, value);
 	}
 	true
 }
@@ -108,7 +108,7 @@ fn filled(regions: &mut Vec<Region>, paint: Paint) -> bool {
 		return true;
 	}
 	for i in 0..paint.words {
-		regions.try_index(paint.to).unwrap().put_word(paint.at + i, paint.value);
+		regions.try_index(paint.to).or_panic().put_word(paint.at + i, paint.value);
 	}
 	true
 }
@@ -118,7 +118,7 @@ fn worked(regions: &mut Vec<Region>, kernels: &Vec<Kernel>, work: Work) -> bool 
 	if kind is None {
 		return false;
 	}
-	if kind.unwrap().machine != 0 || kind.unwrap().entry != INDEX_KERNEL {
+	if (kind as Some).machine != 0 || (kind as Some).entry != INDEX_KERNEL {
 		return false;
 	}
 	let count = work.width * work.height * work.depth;
@@ -126,7 +126,7 @@ fn worked(regions: &mut Vec<Region>, kernels: &Vec<Kernel>, work: Work) -> bool 
 		return false;
 	}
 	for index in 0..count {
-		regions.try_index(work.target).unwrap().put_word(work.at + index, index.into_u32_trunc());
+		regions.try_index(work.target).or_panic().put_word(work.at + index, index.into_u32_trunc());
 	}
 	true
 }

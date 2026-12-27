@@ -53,8 +53,8 @@ impl Scopes {
 
 	mut method& table(tree: &Tree, list: usize, nominal: bool) -> usize {
 		let found = self.by_list.get(&list);
-		if found.is_some() {
-			return *found.unwrap();
+		if found is Some {
+			return *(found as Some);
 		}
 		let count = tree.count(list);
 		let table = Table {
@@ -68,7 +68,7 @@ impl Scopes {
 			let item = tree.item(list, i);
 			if is_glob(tree, item) {
 				table.globs.push(Glob { item: item, target: 0 });
-			} else if table.names.get(&item_name(tree, item)).is_some() {
+			} else if table.names.get(&item_name(tree, item)) is Some {
 				table.repeated = Option(usize)::Some(item);
 			} else {
 				table.names.insert(item_name(tree, item), i);
@@ -95,41 +95,40 @@ impl Scopes {
 			at: 0,
 			mask: 0,
 		});
-		for i in 0..self.tables.try_index(table).unwrap().size {
+		for i in 0..self.tables.try_index(table).or_panic().size {
 			self.slots.push(Slot { state: Slot::UNEVALUATED, value: Value::unit() });
 		}
 		self.all.len - 1
 	}
 
 	mut method& define(scope: usize, index: usize, value: Value) {
-		*self.slots.try_index(self.all.try_index(scope).unwrap().slots + index).unwrap() = Slot {
-			state: Slot::DONE,
-			value: value,
-		};
+		*self.slots
+			.try_index(self.all.try_index(scope).or_panic().slots + index)
+			.or_panic() = Slot { state: Slot::DONE, value: value };
 	}
 
 	mut method& close(scope: usize, mark: usize) {
-		if scope + 1 == self.all.len && !self.all.try_index(scope).unwrap().captured {
+		if scope + 1 == self.all.len && !self.all.try_index(scope).or_panic().captured {
 			self.all.truncate(scope);
 			self.locals.truncate(usize::max(mark, self.outer_locals));
 		}
 	}
 
 	method& local(scope: usize, name: str) -> usize {
-		if self.all.try_index(scope).unwrap().locals == 0 {
+		if self.all.try_index(scope).or_panic().locals == 0 {
 			return 0;
 		}
 		self.found(scope, name, Symbol::of(name).code)
 	}
 
 	method& found(scope: usize, name: str, code: u64) -> usize {
-		let held = self.all.try_index(scope).unwrap();
+		let held = self.all.try_index(scope).or_panic();
 		if held.mask & mask_bit(code) == 0 {
 			return 0;
 		}
 		let at = held.locals;
 		while at != 0 {
-			let local = self.locals.try_index(at).unwrap();
+			let local = self.locals.try_index(at).or_panic();
 			if local.code == code && (code != 0 || local.name == name) {
 				return at;
 			}
@@ -145,17 +144,17 @@ impl Scopes {
 	mut method& bind_coded(scope: usize, name: str, code: u64, value: Value) {
 		let at = self.found(scope, name, code);
 		if at != 0 {
-			self.locals.try_index(at).unwrap().value = value;
+			self.locals.try_index(at).or_panic().value = value;
 			return;
 		}
 		self.locals.push(Local {
 			name: name,
 			code: code,
 			value: value,
-			next: self.all.try_index(scope).unwrap().locals,
+			next: self.all.try_index(scope).or_panic().locals,
 		});
-		self.all.try_index(scope).unwrap().locals = self.locals.len - 1;
-		self.all.try_index(scope).unwrap().mask = self.all.try_index(scope).unwrap().mask
+		(self.all.try_index(scope) as Some).locals = self.locals.len - 1;
+		(self.all.try_index(scope) as Some).mask = (self.all.try_index(scope) as Some).mask
 			| mask_bit(code);
 		if scope + 1 != self.all.len {
 			self.outer_locals = self.locals.len;
@@ -168,10 +167,10 @@ impl Scopes {
 		while inner != 0 {
 			let at = self.found(inner, name, code);
 			if at != 0 {
-				self.locals.try_index(at).unwrap().value = value;
+				self.locals.try_index(at).or_panic().value = value;
 				return true;
 			}
-			inner = self.all.try_index(inner).unwrap().parent;
+			inner = self.all.try_index(inner).or_panic().parent;
 		}
 		false
 	}
@@ -182,14 +181,14 @@ fn mask_bit(code: u64) -> u64 {
 }
 
 fn is_glob(tree: &Tree, item: usize) -> bool {
-	let node = tree.nodes.try_index(item).unwrap();
+	let node = tree.nodes.try_index(item).or_panic();
 	node.kind == USE && Use::of(node).glob
 }
 
 fn item_name(tree: &Tree, item: usize) -> str {
-	let node = tree.nodes.try_index(item).unwrap();
+	let node = tree.nodes.try_index(item).or_panic();
 	if node.kind == FUNCTION {
-		return tree.declarations.try_index(Function::of(node).declaration).unwrap().name;
+		return tree.declarations.try_index(Function::of(node).declaration).or_panic().name;
 	}
 	if node.kind == CONST {
 		return Let::of(node).name;

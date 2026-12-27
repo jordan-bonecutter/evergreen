@@ -124,10 +124,10 @@ impl Proofs {
 
 	fn open(compiler: str) -> Self {
 		let binary = read_file(compiler);
-		if binary.is_none() {
+		if binary is None {
 			return Self::closed();
 		}
-		let bytes = binary.unwrap().bytes;
+		let bytes = (binary as Some).bytes;
 		let salt = identity(&bytes);
 		let chosen = variable("EVG_CACHE_IDENTITY").or("");
 		if chosen.len != 0 {
@@ -135,8 +135,8 @@ impl Proofs {
 			salt = salt.sealed();
 		}
 		let cached = cache_file(compiler, salt, chosen.len == 0 && committed(&bytes));
-		if cached.is_some() {
-			return Self::over(Proven::open(cached.unwrap(), salt), salt);
+		if cached is Some {
+			return Self::over(Proven::open(cached.or_panic(), salt), salt);
 		}
 		Self::over(Proven::open("{compiler}.proofs".leak().as_str(), salt), salt)
 	}
@@ -168,7 +168,7 @@ impl Proofs {
 		made.take(borrows.word_size);
 		made.take((lowering.views.len != 0).into_usize());
 		made.take(lowering.heeds(index).into_usize());
-		made.take(lowering.erased.try_index(index).unwrap().into_usize());
+		made.take(lowering.erased.try_index(index).or_panic().into_usize());
 		self.code(lowering, borrows, BODY, index, &mut made);
 		made.join(self.node(lowering, borrows, index * KINDS + CALLEE));
 		self.ledger(borrows, index, &mut made);
@@ -349,7 +349,7 @@ impl Proofs {
 		}
 		if kind == Inst::NUMBER {
 			for i in 0..inst.size {
-				into.take(lowering.program.bytes.try_index(inst.list + i).unwrap().into_usize());
+				into.take(lowering.program.bytes.try_index(inst.list + i).or_panic().into_usize());
 			}
 		}
 	}
@@ -370,7 +370,7 @@ impl Proofs {
 				)
 			);
 			for i in 0..inst.count {
-				let argument = *lowering.program.arguments.try_index(inst.list + i).unwrap();
+				let argument = *lowering.program.arguments.try_index(inst.list + i).or_panic();
 				let seen = Sized {
 					place: Place {
 						slot: into.word(argument.place.slot),
@@ -384,10 +384,10 @@ impl Proofs {
 			}
 		} else if kind == Inst::LITERAL {
 			for i in 0..inst.count {
-				into.take(lowering.program.bytes.try_index(inst.list + i).unwrap().into_usize());
+				into.take(lowering.program.bytes.try_index(inst.list + i).or_panic().into_usize());
 			}
 		} else if kind == Inst::DATA_ADDRESS {
-			into.take(lowering.program.data.try_index(inst.number).unwrap().len);
+			into.take(lowering.program.data.try_index(inst.number).or_panic().len);
 		} else {
 			self.spot(lowering, inst.at, into);
 		}
@@ -403,17 +403,17 @@ impl Proofs {
 	}
 
 	method& ranks(lowering: &mut Lowering, union: usize, member: usize, into: &mut Digest) {
-		let whole = *lowering.evaluator.types.all.try_index(union).unwrap();
+		let whole = *lowering.evaluator.types.all.try_index(union).or_panic();
 		let held = if whole.kind == TypeInfo::ARRAY_HEAD { whole.of } else { union };
-		let named = *lowering.evaluator.types.all.try_index(member).unwrap();
+		let named = *lowering.evaluator.types.all.try_index(member).or_panic();
 		let one = if named.kind == TypeInfo::ARRAY_HEAD { named.of } else { member };
-		let info = *lowering.evaluator.types.all.try_index(one).unwrap();
+		let info = *lowering.evaluator.types.all.try_index(one).or_panic();
 		into.take(lowering.evaluator.rank(held, one));
 		for i in 0..(if info.kind == TypeInfo::UNION { info.count } else { 0 }) {
 			into.take(
 				lowering.evaluator.rank(
 					held,
-					*lowering.evaluator.types.members.try_index(info.of + i).unwrap(),
+					*lowering.evaluator.types.members.try_index(info.of + i).or_panic(),
 				)
 			);
 		}
@@ -433,13 +433,13 @@ impl Proofs {
 		while self.memo.len <= key {
 			self.memo.push(Digest::none());
 		}
-		let known = *self.memo.try_index(key).unwrap();
+		let known = *(self.memo.try_index(key) as Some);
 		if !known.is_none() {
 			self.sound = self.sound && known.low != 0;
 			return known;
 		}
 		for back in 0..self.stack.len {
-			if *self.stack.try_index(self.stack.len - 1 - back).unwrap() == key {
+			if *self.stack.try_index(self.stack.len - 1 - back).or_panic() == key {
 				self.reach = self.reach.min(self.stack.len - 1 - back);
 				return Digest::back(back);
 			}
@@ -466,9 +466,9 @@ impl Proofs {
 			self.alone(lowering, key, done);
 		}
 		if !self.sound {
-			*self.memo.try_index(key).unwrap() = Digest::unsound();
+			*self.memo.try_index(key).or_panic() = Digest::unsound();
 		} else if closed {
-			*self.memo.try_index(key).unwrap() = done;
+			*self.memo.try_index(key).or_panic() = done;
 		}
 		self.sound = self.sound && sound;
 		self.reach = self.reach.min(reach);
@@ -477,16 +477,16 @@ impl Proofs {
 
 	mut method& alone(lowering: &mut Lowering, key: usize, digest: Digest) {
 		let twin = self.twins.get(&(digest.low.into_usize_trunc()));
-		if twin.is_none() {
+		if twin is None {
 			self.twins.insert(digest.low.into_usize_trunc(), key);
 			return;
 		}
-		let other = *twin.unwrap();
+		let other = *(twin as Some);
 		if other == key {
 			return;
 		}
 		if !lowering.alike(other / KINDS, key / KINDS) {
-			*self.memo.try_index(other).unwrap() = Digest::unsound();
+			*self.memo.try_index(other).or_panic() = Digest::unsound();
 			self.sound = false;
 		}
 	}
@@ -497,7 +497,7 @@ impl Proofs {
 		id: usize,
 		into: &mut Digest,
 	) {
-		let info = *lowering.evaluator.types.all.try_index(id).unwrap();
+		let info = *lowering.evaluator.types.all.try_index(id).or_panic();
 		let kind = info.kind;
 		let laid = info.state == TypeInfo::SIZED || info.state == TypeInfo::UNSIZED;
 		let valued = !info.is_ideal()
@@ -557,7 +557,7 @@ impl Proofs {
 			self.ty(lowering, borrows, info.of, into);
 		}
 		for i in 0..(if kind == TypeInfo::UNION { info.count } else { 0 }) {
-			let member = *lowering.evaluator.types.members.try_index(info.of + i).unwrap();
+			let member = *lowering.evaluator.types.members.try_index(info.of + i).or_panic();
 			self.ty(lowering, borrows, member, into);
 		}
 		if kind == TypeInfo::STRUCT || kind == TypeInfo::MADE {
@@ -568,12 +568,12 @@ impl Proofs {
 		let local: usize = if home == 0 {
 			0
 		} else {
-			lowering.evaluator.scopes.all.try_index(home).unwrap().locals
+			lowering.evaluator.scopes.all.try_index(home).or_panic().locals
 		};
 		while local != 0 {
-			let value = lowering.evaluator.scopes.locals.try_index(local).unwrap().value;
+			let value = lowering.evaluator.scopes.locals.try_index(local).or_panic().value;
 			self.argument(lowering, borrows, value, into);
-			local = lowering.evaluator.scopes.locals.try_index(local).unwrap().next;
+			local = lowering.evaluator.scopes.locals.try_index(local).or_panic().next;
 		}
 		if kind == TypeInfo::STRUCT && valued {
 			let fields = lowering.evaluator.fields(id, 0);
@@ -600,9 +600,9 @@ impl Proofs {
 			into.take(lowering.any_bytes(id, 0).into_usize());
 		}
 		let fact = lowering.stated_of(id);
-		into.take(fact.is_some().into_usize());
-		if fact.is_some() {
-			self.code(lowering, borrows, FACT, fact.unwrap(), into);
+		into.take((fact is Some).into_usize());
+		if fact is Some {
+			self.code(lowering, borrows, FACT, fact as Some, into);
 		}
 	}
 
@@ -631,12 +631,12 @@ impl Proofs {
 	}
 
 	method& named(lowering: &mut Lowering, id: usize, into: &mut Digest) {
-		let info = *lowering.evaluator.types.all.try_index(id).unwrap();
-		let scope = *lowering.evaluator.scopes.all.try_index(info.scope).unwrap();
+		let info = *lowering.evaluator.types.all.try_index(id).or_panic();
+		let scope = *lowering.evaluator.scopes.all.try_index(info.scope).or_panic();
 		let members: usize = if info.abstract {
 			0
 		} else {
-			lowering.evaluator.scopes.tables.try_index(scope.table).unwrap().list
+			lowering.evaluator.scopes.tables.try_index(scope.table).or_panic().list
 		};
 		if info.abstract {
 			into.text(info.name);
@@ -647,14 +647,14 @@ impl Proofs {
 		let function = lowering.evaluator.named.get(&id);
 		self.spot(
 			lowering,
-			if function.is_some() {
+			if function is Some {
 				lowering.evaluator.tree.declarations
 					.try_index(
 						lowering.evaluator.functions
-							.try_index(*function.unwrap())
-							.unwrap().declaration
+							.try_index(*(function as Some))
+							.or_panic().declaration
 					)
-					.unwrap().at
+					.or_panic().at
 			} else {
 				0
 			},
@@ -678,9 +678,9 @@ impl Proofs {
 
 	method& bounds(lowering: &mut Lowering, id: usize, name: str, into: &mut Digest) {
 		let bound = lowering.evaluator.type_member(id, name, 0);
-		into.take(bound.is_some().into_usize());
-		if bound.is_some() {
-			let value = bound.unwrap().number();
+		into.take((bound is Some).into_usize());
+		if bound is Some {
+			let value = (bound as Some).number();
 			into.take(value.low.into_usize_trunc());
 			into.take(value.high.into_usize_trunc());
 		}
@@ -692,7 +692,7 @@ impl Proofs {
 		index: usize,
 		into: &mut Digest,
 	) {
-		let summary = borrows.summaries.try_index(index).unwrap();
+		let summary = borrows.summaries.try_index(index).or_panic();
 		let seen = Summary {
 			status: 0,
 			low: 0,
@@ -721,17 +721,21 @@ impl Proofs {
 			},
 			sites: Vec(WrittenAt)::new(),
 		};
-		let places = borrows.summaries.try_index(index).unwrap().places.len;
+		let places = (borrows.summaries.try_index(index) as Some).places.len;
 		into.take(places);
 		for i in 0..places {
-			let place = *borrows.summaries.try_index(index).unwrap().places.try_index(i).unwrap();
+			let place = *(borrows.summaries.try_index(index) as Some).places
+				.try_index(i)
+				.or_panic();
 			into.join(self.area(borrows, place.area));
 			let seen = Writing { area: place.area, guard: into.word(place.guard) };
 		}
-		let probes = borrows.summaries.try_index(index).unwrap().probes.len;
+		let probes = (borrows.summaries.try_index(index) as Some).probes.len;
 		into.take(probes);
 		for i in 0..probes {
-			let probe = *borrows.summaries.try_index(index).unwrap().probes.try_index(i).unwrap();
+			let probe = *(borrows.summaries.try_index(index) as Some).probes
+				.try_index(i)
+				.or_panic();
 			let seen = Probe {
 				at: 0,
 				test: probe.test,
@@ -740,15 +744,13 @@ impl Proofs {
 			};
 			self.inst(lowering, borrows, &probe.test, into);
 			for j in 0..probe.code.count {
-				let inst = *borrows.summaries
-					.try_index(index)
-					.unwrap().code
+				let inst = *(borrows.summaries.try_index(index) as Some).code
 					.try_index(probe.code.start + j)
-					.unwrap();
+					.or_panic();
 				self.inst(lowering, borrows, &inst, into);
 			}
 		}
-		let counted = borrows.summaries.try_index(index).unwrap().counted;
+		let counted = (borrows.summaries.try_index(index) as Some).counted;
 		for i in 0..counted {
 			let floors = borrows.floors(index, i);
 			into.take(floors.len);
@@ -769,7 +771,7 @@ impl Proofs {
 		index: usize,
 		into: &mut Digest,
 	) {
-		let op = *lowering.evaluator.ops.try_index(index).unwrap();
+		let op = *lowering.evaluator.ops.try_index(index).or_panic();
 		into.text(lowering.name(op.function));
 		let seen = OpInfo {
 			emit: op.emit,
@@ -796,11 +798,11 @@ impl Proofs {
 		};
 		let pledged = self.pledge(lowering, index);
 		into.take((pledged != 0).into_usize());
-		into.take(op.rule.is_some().into_usize());
+		into.take((op.rule is Some).into_usize());
 		if pledged != 0 {
 			self.code(lowering, borrows, RULE, pledged - 1, into);
-		} else if op.rule.is_some() {
-			self.code(lowering, borrows, RULE, op.rule.unwrap(), into);
+		} else if op.rule is Some {
+			self.code(lowering, borrows, RULE, op.rule as Some, into);
 		}
 	}
 
@@ -809,19 +811,19 @@ impl Proofs {
 			self.pledges.push(0);
 		}
 		if self.pledges[op] == 0 {
-			let info = *lowering.evaluator.ops.try_index(op).unwrap();
+			let info = *lowering.evaluator.ops.try_index(op).or_panic();
 			let stated = lowering.evaluator.tree.count(
 				lowering.evaluator.tree.declarations
 					.try_index(
-						lowering.evaluator.functions.try_index(info.function).unwrap().declaration
+						lowering.evaluator.functions.try_index(info.function).or_panic().declaration
 					)
-					.unwrap().ensures
+					.or_panic().ensures
 			)
 				!= 0;
 			self.pledges[op] = if !stated {
 				1
-			} else if info.rule.is_some() {
-				2 + info.rule.unwrap()
+			} else if info.rule is Some {
+				2 + (info.rule as Some)
 			} else {
 				2 + lowering.pledge(info.function)
 			};
@@ -837,10 +839,10 @@ impl Proofs {
 		};
 		into.take(page.count);
 		for slot in 0..page.count {
-			let shelf = *borrows.shelves.try_index(page.start + slot).unwrap();
+			let shelf = *borrows.shelves.try_index(page.start + slot).or_panic();
 			into.take(shelf.count);
 			for i in 0..shelf.count {
-				let tie = *borrows.ledger.try_index(shelf.start + i).unwrap();
+				let tie = *borrows.ledger.try_index(shelf.start + i).or_panic();
 				let seen = Lent<Home: borrows.areas.all> {
 					holder: tie.holder,
 					origin: tie.origin,
@@ -856,11 +858,11 @@ impl Proofs {
 		while self.areas.len <= id {
 			self.areas.push(Digest::none());
 		}
-		let known = *self.areas.try_index(id).unwrap();
+		let known = *(self.areas.try_index(id) as Some);
 		if id == 0 || !known.is_none() {
 			return known;
 		}
-		let area = *borrows.areas.all.try_index(borrows.areas.at(id)).unwrap();
+		let area = *borrows.areas.all.try_index(borrows.areas.at(id)).or_panic();
 		let made = self.area(borrows, borrows.areas.number(area.parent));
 		let seen = Area<Home: borrows.areas.all> {
 			parent: area.parent,
@@ -874,7 +876,7 @@ impl Proofs {
 		};
 		made.take((borrows.areas.number(area.under) != 0).into_usize());
 		let done = made.sealed();
-		*self.areas.try_index(id).unwrap() = done;
+		*self.areas.try_index(id).or_panic() = done;
 		done
 	}
 }
@@ -893,22 +895,22 @@ fn make_directory_path(path: str) {
 
 fn cache_root() -> Option(String) {
 	let chosen = variable("EVG_CACHE");
-	if chosen.is_some() {
-		let dir = chosen.unwrap();
+	if chosen is Some {
+		let dir = chosen as Some;
 		if dir.len != 0 {
 			return Option(String)::Some("{dir}");
 		}
 	}
 	let xdg = variable("XDG_CACHE_HOME");
-	if xdg.is_some() {
-		let dir = xdg.unwrap();
+	if xdg is Some {
+		let dir = xdg as Some;
 		if dir.len != 0 {
 			return Option(String)::Some("{dir}/evg");
 		}
 	}
 	let home = variable("HOME");
-	if home.is_some() {
-		let dir = home.unwrap();
+	if home is Some {
+		let dir = home as Some;
 		if dir.len != 0 {
 			let parent = "{dir}/.cache";
 			make_directory_path(parent.as_str());
@@ -920,10 +922,10 @@ fn cache_root() -> Option(String) {
 
 fn cache_file(compiler: str, salt: Digest, committed: bool) -> Option(str) {
 	let root = cache_root();
-	if root.is_none() {
+	if root is None {
 		return Option(str)::None();
 	}
-	let dir = root.unwrap();
+	let dir = root as Some;
 	make_directory_path(dir.as_str());
 	if committed {
 		let low = salt.low.into_usize_trunc();
@@ -957,9 +959,9 @@ fn stamp(image: &mut Vec(u8), commit: str) {
 	if commit.len == 32 {
 		let low = hex_word(commit, 0);
 		let high = hex_word(commit, 16);
-		if low.is_some() && high.is_some() {
-			spell(image, low.unwrap());
-			spell(image, high.unwrap());
+		if low is Some && high is Some {
+			spell(image, low as Some);
+			spell(image, high as Some);
 			spell(image, Proofs::COMMIT);
 			return;
 		}
@@ -977,10 +979,10 @@ fn hex_word(text: str, from: usize) -> Option(u64) {
 	let made: u64 = 0;
 	for i in from..from + 16 {
 		let digit = hex_value(text[i]);
-		if digit.is_none() {
+		if digit is None {
 			return Option(u64)::None();
 		}
-		made = made * 16 + digit.unwrap().into_u64();
+		made = made * 16 + (digit as Some).into_u64();
 	}
 	Option(u64)::Some(made)
 }
@@ -993,12 +995,12 @@ fn spell(image: &mut Vec(u8), word: u64) {
 
 fn stream(program: &mut Program, which: usize, index: usize) -> &mut Routine {
 	if which == Proofs::BODY {
-		program.routines.try_index(index).unwrap()
+		program.routines.try_index(index).or_panic()
 	} else if which == Proofs::CONTRACT {
-		program.contracts.try_index(index).unwrap()
+		program.contracts.try_index(index).or_panic()
 	} else if which == Proofs::FACT {
-		program.facts.try_index(index).unwrap()
+		program.facts.try_index(index).or_panic()
 	} else {
-		program.rules.try_index(index).unwrap()
+		program.rules.try_index(index).or_panic()
 	}
 }

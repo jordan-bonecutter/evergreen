@@ -201,7 +201,7 @@ fn alpha(screen: &Screen) -> Vec<u8> {
 			found.push(
 				*screen.glyphs.atlas.alpha
 					.try_index(row * screen.glyphs.atlas.size + column)
-					.unwrap()
+					.or_panic()
 			);
 		}
 	}
@@ -214,7 +214,7 @@ fn same_tile(a: Node<usize>, b: Node<usize>, faces: &mut Faces) -> bool {
 		return false;
 	}
 	for at in 0..first.len {
-		if first[at] != *second.try_index(at).unwrap() {
+		if first[at] != *second.try_index(at).or_panic() {
 			return false;
 		}
 	}
@@ -223,7 +223,7 @@ fn same_tile(a: Node<usize>, b: Node<usize>, faces: &mut Faces) -> bool {
 
 fn quads(label: str, page: Node<usize>, faces: &mut Faces) {
 	let screen = drawn(page, faces);
-	let placed = screen.layout.boxes.try_index(1).unwrap();
+	let placed = screen.layout.boxes.try_index(1).or_panic();
 	print(
 		"{label}: {screen.batch.vertices.len / 4} quads, box {placed.rect.width}x{placed.rect.height}\n"
 	);
@@ -232,7 +232,7 @@ fn quads(label: str, page: Node<usize>, faces: &mut Faces) {
 fn covered(page: &Node<usize>, x: usize, y: usize, faces: &mut Faces) -> u8 {
 	let screen = Screen::new(400, 200);
 	screen.frame<usize>(page, faces);
-	255 - *screen.picture().bytes.try_index((y * 400 + x) * 4).unwrap()
+	255 - *screen.picture().bytes.try_index((y * 400 + x) * 4).or_panic()
 }
 
 fn flat(path: &Path, scale: f32) -> Flat {
@@ -249,8 +249,8 @@ fn tolerance() {
 		let worst: f32 = 0.0;
 		for index in 1..flattened.points.len {
 			let (a, b) = (
-				*flattened.points.try_index(index - 1).unwrap(),
-				*flattened.points.try_index(index).unwrap(),
+				*flattened.points.try_index(index - 1).or_panic(),
+				*flattened.points.try_index(index).or_panic(),
 			);
 			let (mx, my) = (0.5 * (a.0 + b.0), 0.5 * (a.1 + b.1));
 			worst = worst.max(radius - (mx * mx + my * my).sqrt());
@@ -267,8 +267,8 @@ fn tolerance() {
 		let t = (index.into_f32() - 0.5) / count.into_f32();
 		let (x, y) = (cubic(t, 0.0, 300.0, -100.0, 400.0), cubic(t, 0.0, -200.0, 400.0, 100.0));
 		let (a, b) = (
-			*flattened.points.try_index(index - 1).unwrap(),
-			*flattened.points.try_index(index).unwrap(),
+			*flattened.points.try_index(index - 1).or_panic(),
+			*flattened.points.try_index(index).or_panic(),
 		);
 		let (dx, dy) = (b.0 - a.0, b.1 - a.1);
 		worst = worst.max(((x - a.0) * dy - (y - a.1) * dx).abs() / (dx * dx + dy * dy).sqrt());
@@ -497,7 +497,7 @@ fn zoom(faces: &mut Faces) {
 		let atlas = &mut screen.glyphs.atlas;
 		largest = largest.max(atlas.size);
 		let dirty = atlas.take_dirty();
-		if frame >= warm && dirty is Some && dirty.unwrap().top < atlas.bottom {
+		if frame >= warm && dirty is Some && dirty.or_panic().top < atlas.bottom {
 			again += 1;
 		}
 		if screen.glyphs.tiles.len() < glyphs_before {
@@ -519,8 +519,8 @@ fn main() {
 	let file = read_file("LiberationSans-Regular.ttf").expect("the font is beside the program");
 	let faces = Faces::new(Font::parse(file).expect("the font parses"), Vec<Loaded>::new());
 	let wanted = argument(1);
-	if wanted.is_some() {
-		let pinned = wanted.unwrap() == "dashes";
+	if wanted is Some {
+		let pinned = wanted.or_panic() == "dashes";
 		let screen = Screen::new(if pinned { 240 } else { 360 }, 200);
 		screen.frame<usize>(&if pinned { dashes() } else { scene() }, &mut faces);
 		write_all(1, encode(&screen.picture()).expect("a PNG").as_str());

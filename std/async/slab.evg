@@ -24,9 +24,9 @@ impl<T> Slab<T> {
 		if place is None {
 			return Option(usize)::None();
 		}
-		let at = *place.unwrap();
+		let at = *(place as Some);
 		let holder = self.keys.try_index(at);
-		if holder is Some && *holder.unwrap() == key {
+		if holder is Some && *(holder as Some) == key {
 			Option(usize)::Some(at)
 		} else {
 			Option(usize)::None()
@@ -38,16 +38,16 @@ impl<T> Slab<T> {
 		if place is None {
 			return Option(&T)::None();
 		}
-		self.items.try_index(place.unwrap())
+		self.items.try_index(place as Some)
 	}
 
 	mut method& insert(value: T) -> usize {
 		let spare = self.free.pop();
-		let key = if spare is Some { spare.unwrap() } else { self.places.len };
+		let key = if spare is Some { spare as Some } else { self.places.len };
 		if key == self.places.len {
 			self.places.push(self.items.len);
 		} else {
-			*self.places.try_index(key).unwrap() = self.items.len;
+			*self.places.try_index(key).or_panic() = self.items.len;
 		}
 		self.items.push(value);
 		self.keys.push(key);
@@ -59,12 +59,12 @@ impl<T> Slab<T> {
 		if place is None || self.items.len == 0 || self.keys.len != self.items.len {
 			return Option(T)::None();
 		}
-		let at = place.unwrap();
+		let at = place as Some;
 		let last = self.items.len - 1;
 		self.items.swap(at, last);
 		self.keys.swap(at, last);
-		let moved = *self.keys.try_index(at).unwrap();
-		*self.places.try_index(moved).unwrap() = at;
+		let moved = *self.keys.try_index(at).or_panic();
+		*self.places.try_index(moved).or_panic() = at;
 		self.keys.pop();
 		self.free.push(key);
 		self.items.pop()
