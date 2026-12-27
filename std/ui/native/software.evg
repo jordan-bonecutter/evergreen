@@ -38,7 +38,7 @@ fn scratch(bounds: Option<&Rect>) -> Option<Scratch> {
 	if bounds is None {
 		return Option::None();
 	}
-	let rect = *bounds.or_panic();
+	let rect = *(bounds as Some);
 	let width = rect.width.max(0.0).into_usize_trunc();
 	let height = rect.height.max(0.0).into_usize_trunc();
 	let content = Image::new(width, height, Format::RGBA);
@@ -47,8 +47,8 @@ fn scratch(bounds: Option<&Rect>) -> Option<Scratch> {
 		return Option::None();
 	}
 	Option::Some(Scratch {
-		content: content.or_panic(),
-		mask: mask.or_panic(),
+		content: (content as Some),
+		mask: (mask as Some),
 		x: rect.x.max(0.0).into_usize_trunc(),
 		y: rect.y.max(0.0).into_usize_trunc(),
 		masking: false,
@@ -93,7 +93,7 @@ fn render_fed(
 			Layer(index) => {
 				let done = scratches.pop().or(Option<Scratch>::None());
 				if done is Some {
-					let layer = done.or_panic();
+					let layer = (done as Some);
 					drawn(target, &mut scratches, draw, &source, Option::Some(&layer));
 				}
 			}
@@ -142,7 +142,7 @@ fn triangles(
 		let b = batch.vertex(draw.base, at + 1);
 		let c = batch.vertex(draw.base, at + 2);
 		if a is Some && b is Some && c is Some {
-			fill(target, x, y, a.or_panic(), b.or_panic(), c.or_panic(), draw, source, layer);
+			fill(target, x, y, (a as Some), (b as Some), (c as Some), draw, source, layer);
 		}
 	}
 }
@@ -261,7 +261,7 @@ fn fill(
 					1.0,
 				);
 				let texel = if layer is Some {
-					composited(layer.or_panic(), x, y)
+					composited((layer as Some), x, y)
 				} else {
 					sample(draw.texture, u, v, source)
 				};
@@ -301,9 +301,9 @@ fn masked(batch: &Batch, masks: Masks, x: f32, y: f32) -> f32 {
 	for at in masks.from..masks.from + masks.count {
 		let index = batch.sets.try_index(at);
 		if index is Some {
-			let mask = batch.masks.try_index(*index.or_panic());
+			let mask = batch.masks.try_index(*(index as Some));
 			if mask is Some {
-				alpha = alpha * mask.or_panic().alpha(x, y, &batch.stops);
+				alpha = alpha * (mask as Some).alpha(x, y, &batch.stops);
 			}
 		}
 	}
@@ -334,14 +334,14 @@ fn sample(texture: Texture, u: f32, v: f32, source: &Source) -> Texel {
 				atlas.size.into_f32() - 1.0,
 			).into_usize_trunc();
 			let alpha = atlas.alpha.try_index(y * atlas.size + x);
-			Texel::grey(if alpha is Some { (*alpha.or_panic()).into_f32() / 255.0 } else { 0.0 })
+			Texel::grey(if alpha is Some { (*(alpha as Some)).into_f32() / 255.0 } else { 0.0 })
 		}
 		Picture(index) => {
 			let found = pictures.try_index(index);
 			if found is None {
 				return Texel::grey(0.0);
 			}
-			let image = found.or_panic().image();
+			let image = (found as Some).image();
 			let width = image.width.into_f32();
 			let height = image.height.into_f32();
 			let x = clamp(floor(u * width), 0.0, width - 1.0).into_usize_trunc();
@@ -350,7 +350,7 @@ fn sample(texture: Texture, u: f32, v: f32, source: &Source) -> Texel {
 			if texel is None {
 				return Texel::grey(0.0);
 			}
-			let pixel = texel.or_panic();
+			let pixel = (texel as Some);
 			let alpha = pixel.alpha.into_f32() / 255.0;
 			Texel {
 				red: pixel.red.into_f32() / 255.0 * alpha,
@@ -364,11 +364,11 @@ fn sample(texture: Texture, u: f32, v: f32, source: &Source) -> Texel {
 			if frames is None || source.feeds is None {
 				return Texel::grey(0.0);
 			}
-			let shot = source.feeds.or_panic().newest(*frames.or_panic());
+			let shot = (source.feeds as Some).newest(*(frames as Some));
 			if shot is None {
 				return Texel::grey(0.0);
 			}
-			uyvy(shot.or_panic(), u, v)
+			uyvy((shot as Some), u, v)
 		}
 		_ => Texel::grey(0.0),
 	}
@@ -396,10 +396,10 @@ fn uyvy(shot: &Shot, u: f32, v: f32) -> Texel {
 	if blue_difference is None || first is None || red_difference is None || second is None {
 		return Texel::grey(0.0);
 	}
-	let luma = if p - across < 0.5 { *first.or_panic() } else { *second.or_panic() };
+	let luma = if p - across < 0.5 { *(first as Some) } else { *(second as Some) };
 	let y = 1.164 * (luma.into_f32() / 255.0 - 0.0625);
-	let cb = (*blue_difference.or_panic()).into_f32() / 255.0 - 0.5;
-	let cr = (*red_difference.or_panic()).into_f32() / 255.0 - 0.5;
+	let cb = (*(blue_difference as Some)).into_f32() / 255.0 - 0.5;
+	let cr = (*(red_difference as Some)).into_f32() / 255.0 - 0.5;
 	Texel {
 		red: clamp(y + 1.596 * cr, 0.0, 1.0),
 		green: clamp(y - 0.392 * cb - 0.813 * cr, 0.0, 1.0),

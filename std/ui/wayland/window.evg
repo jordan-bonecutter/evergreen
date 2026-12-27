@@ -72,7 +72,7 @@ fn refused(message: &Message) -> Result<(), WaylandError> {
 	if event is None {
 		return Result<(), WaylandError>::Err(WaylandError::Malformed(message.object));
 	}
-	match event.or_panic() {
+	match (event as Some) {
 		Refused(refusal) => Result<(), WaylandError>::Err(WaylandError::Refused(refusal)),
 		Deleted(id) => Result<(), WaylandError>::Ok(()),
 	}
@@ -89,14 +89,14 @@ fn discover(wire: &mut Connection, epoll: &mut Epoll) -> Result<(Registry, Globa
 		if waited is Err {
 			return Result<(Registry, Globals), WaylandError>::Err(waited.error());
 		}
-		drained = waited.or_panic();
+		drained = (waited as Ok);
 		let next = wire.next();
 		while next is Some {
-			let got = next.or_panic();
+			let got = (next as Some);
 			if got is Err {
 				return Result<(Registry, Globals), WaylandError>::Err(got.error());
 			}
-			let message = got.or_panic();
+			let message = (got as Ok);
 			if message.object == DISPLAY {
 				let answered = refused(&message);
 				if answered is Err {
@@ -109,7 +109,7 @@ fn discover(wire: &mut Connection, epoll: &mut Epoll) -> Result<(Registry, Globa
 						WaylandError::Malformed(message.object)
 					);
 				}
-				globals.heard(event.or_panic());
+				globals.heard((event as Some));
 			} else if message.object == sync.id {
 				done = true;
 			}
@@ -129,7 +129,7 @@ fn bound(
 	if global is None {
 		return Option::None();
 	}
-	let (name, version) = global.or_panic();
+	let (name, version) = (global as Some);
 	Option::Some(registry.bind(name, interface, version.min(most), wire))
 }
 
@@ -139,13 +139,13 @@ impl<M, A> Window<M, A> {
 		if made is Err {
 			return Result<Self, WaylandError>::Err(WaylandError::Io(made.error()));
 		}
-		let epoll = made.or_panic();
+		let epoll = (made as Ok);
 		epoll.watch(wire.descriptor(), 0);
 		let discovered = discover(&mut wire, &mut epoll);
 		if discovered is Err {
 			return Result<Self, WaylandError>::Err(discovered.error());
 		}
-		let (registry, globals) = discovered.or_panic();
+		let (registry, globals) = (discovered as Ok);
 		let compositor = globals.compositor.ok_or(WaylandError::Missing("wl_compositor version 4"));
 		let shm = globals.shm.ok_or(WaylandError::Missing("wl_shm"));
 		let wm_base = globals.wm_base.ok_or(WaylandError::Missing("xdg_wm_base"));
@@ -200,7 +200,7 @@ impl<M, A> Window<M, A> {
 			if devices is Some {
 				clipboard = Option::Some(
 					Clipboard::new(
-						DataDeviceManager { id: devices.or_panic() },
+						DataDeviceManager { id: (devices as Some) },
 						seat.get(),
 						&mut wire,
 					)
@@ -244,14 +244,14 @@ impl<M, A> Window<M, A> {
 			if waited is Err {
 				return Result<(), WaylandError>::Err(waited.error());
 			}
-			drained = waited.or_panic();
+			drained = (waited as Ok);
 			let next = self.wire.next();
 			while next is Some {
-				let got = next.or_panic();
+				let got = (next as Some);
 				if got is Err {
 					return Result<(), WaylandError>::Err(got.error());
 				}
-				let heard = self.heard(got.or_panic());
+				let heard = self.heard((got as Ok));
 				if heard is Err {
 					return heard;
 				}
@@ -318,7 +318,7 @@ impl<M, A> Window<M, A> {
 		if event is None {
 			return false;
 		}
-		match event.or_panic() {
+		match (event as Some) {
 			Global(global) => {
 				let (name, interface, version) = global;
 				if interface.as_str() == "wl_output" {
@@ -338,7 +338,7 @@ impl<M, A> Window<M, A> {
 		if serial is None {
 			return false;
 		}
-		self.wm_base.pong(serial.or_panic(), &mut self.wire);
+		self.wm_base.pong((serial as Some), &mut self.wire);
 		true
 	}
 
@@ -347,7 +347,7 @@ impl<M, A> Window<M, A> {
 		if event is None {
 			return false;
 		}
-		match event.or_panic() {
+		match (event as Some) {
 			Configured(size) => self.pane.resized(size),
 			Closed => {
 				self.open = false;
@@ -379,7 +379,7 @@ impl<M, A> Window<M, A> {
 		if event is None {
 			return false;
 		}
-		let told = event.or_panic();
+		let told = (event as Some);
 		if told is Key {
 			self.pressed(told as Key);
 		} else {
@@ -402,7 +402,7 @@ impl<M, A> Window<M, A> {
 		} else if control && self.inputs.keymap.copies.contains(&key.key) {
 			let text = self.stage.copied();
 			if text is Some && self.clipboard is Some {
-				self.clipboard.get().copy(text.or_panic(), key.serial, &mut self.wire);
+				self.clipboard.get().copy((text as Some), key.serial, &mut self.wire);
 			}
 		}
 	}
