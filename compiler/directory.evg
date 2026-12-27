@@ -11,18 +11,18 @@ const FILE = 8;
 const LINK = 10;
 
 fn evergreen_files(root: str, found: &mut Vec(str)) {
-	walk(root, found, true, false);
+	walk(root, found, true, false, false);
 }
 
 fn evergreen_files_in(root: str, found: &mut Vec(str)) {
-	walk(root, found, false, true);
+	walk(root, found, false, true, false);
 }
 
-fn evergreen_tree(root: str, found: &mut Vec(str)) {
-	walk(root, found, true, true);
+fn library_tree(root: str, found: &mut Vec(str)) {
+	walk(root, found, true, true, true);
 }
 
-fn walk(root: str, found: &mut Vec(str), deep: bool, links: bool) {
+fn walk(root: str, found: &mut Vec(str), deep: bool, links: bool, parents: bool) {
 	let folder = open_path(root, DIRECTORY, 0);
 	if folder < 0 {
 		return;
@@ -40,7 +40,15 @@ fn walk(root: str, found: &mut Vec(str), deep: bool, links: bool) {
 				name.push(entry_byte(&buffer, at, offset));
 				offset += 1;
 			}
-			visit(root, name.leak().as_str(), entry_byte(&buffer, at, 18), found, deep, links);
+			visit(
+				root,
+				name.leak().as_str(),
+				entry_byte(&buffer, at, 18),
+				found,
+				deep,
+				links,
+				parents,
+			);
 			at = if length == 0 || length > LISTING_BYTES {
 				count.into_usize()
 			} else {
@@ -56,7 +64,15 @@ fn read_entries(folder: isize, buffer: &mut Vec(u8)) -> isize where buffer.len =
 	getdents64(folder, &mut buffer.data[0..LISTING_BYTES], LISTING_BYTES)
 }
 
-fn visit(root: str, name: str, kind: u8, found: &mut Vec(str), deep: bool, links: bool) {
+fn visit(
+	root: str,
+	name: str,
+	kind: u8,
+	found: &mut Vec(str),
+	deep: bool,
+	links: bool,
+	parents: bool,
+) {
 	if name.len == 0
 		|| name[0] == '.'
 		|| name == "build"
@@ -67,8 +83,10 @@ fn visit(root: str, name: str, kind: u8, found: &mut Vec(str), deep: bool, links
 	}
 	let path = join(root, name);
 	if kind == FOLDER && deep {
-		walk(path, found, true, links);
-	} else if name.ends_with(".evg") && (kind == FILE || (kind == LINK && links && is_file(path))) {
+		walk(path, found, true, links, parents);
+	} else if name.ends_with(".evg") && (kind == FILE || (kind == LINK && links && is_file(path)))
+		|| parents && name == "parents" && kind == FILE
+	{
 		found.push(path);
 	}
 }

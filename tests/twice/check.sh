@@ -28,6 +28,6 @@ for home in . "$out"; do
 		"$compiler" --library --root "$home" "${place}std/vec.evg" "$out/std/vec.evg" library/vec.evg
 		"$compiler" --library --root "$home" "${place}platforms/x86_64-linux/system.evg"
 	done
-	"$compiler" --library --root "$home" --platform android/x86_64 platforms/android/x86_64/system.evg platforms/x86_64-linux/system.evg
+	"$compiler" --library --root "$home" --platform android/x86_64 platforms/x86_64-linux/system.evg platforms/android/../x86_64-linux/system.evg
 done
 echo "twice ok: a file reached by two names is one module"

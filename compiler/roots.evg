@@ -1,14 +1,17 @@
 use bundle::Bundle;
 use directory::evergreen_files_in;
+use inputs::consumed;
 use path::first;
 use path::join;
 use path::parent;
 use path::real;
 use std::fs::is_directory;
 use std::fs::is_file;
+use std::fs::list_directory;
 use std::fs::read_file;
 
 const BUNDLED = "<evg>";
+const PARTS = "parts";
 
 type Roots = struct {
 	homes: Vec(str);
@@ -18,6 +21,8 @@ type Roots = struct {
 	machine: str;
 	platforms: str;
 	platform: str;
+	machine_chain: Vec(str);
+	platform_chain: Vec(str);
 	program: str;
 	library: bool;
 	alone: str;
@@ -43,6 +48,8 @@ impl Roots {
 			machine: "",
 			platforms: "",
 			platform: "",
+			machine_chain: Vec(str)::new(),
+			platform_chain: Vec(str)::new(),
 			program: program,
 			library: library,
 			alone: alone,
@@ -52,13 +59,47 @@ impl Roots {
 		roots.machine = join(roots.machines, machine);
 		roots.platforms = join(roots.serving("platforms", platform), "platforms");
 		roots.platform = join(roots.platforms, platform);
+		roots.machine_chain = roots.chain("machines", roots.machines, roots.machine);
+		roots.platform_chain = roots.chain("platforms", roots.platforms, roots.platform);
 		roots
 	}
 
+	method& chain(top: str, shelf: str, narrowest: str) -> Vec(str) {
+		let found = Vec(str)::new();
+		let directory = narrowest;
+		while under(shelf, directory) {
+			self.visit(top, directory, &mut found);
+			directory = parent(directory);
+		}
+		found
+	}
+
+	method& visit(top: str, directory: str, found: &mut Vec(str)) {
+		if found.contains(&directory) {
+			return;
+		}
+		found.push(directory);
+		let listing = join(directory, "parents");
+		consumed("file", listing);
+		let named = self.text(listing);
+		if named.is_none() {
+			return;
+		}
+		for line in named.unwrap().lines() {
+			let name = line.trim();
+			if name.len != 0 {
+				self.visit(top, join(self.holding(join(top, name)), join(top, name)), found);
+			}
+		}
+	}
+
 	method& serving(top: str, target: str) -> str {
-		let unit = join(top, first(target));
+		self.holding(join(top, first(target)))
+	}
+
+	method& holding(folder: str) -> str {
 		for i in 0..self.homes.len {
-			if self.has_folder(join(self.homes[i], unit)) {
+			if self.has_folder(join(self.homes[i], folder)) {
 				return self.homes[i];
 			}
 		}
@@ -143,6 +184,56 @@ impl Roots {
 		false
 	}
 
+	method& refusal() -> Option(String) {
+		let machine = self.machine.try_after(self.machines.len + 1).or("");
+		let platform = self.platform.try_after(self.platforms.len + 1).or("");
+		if first(machine) == PARTS {
+			return Option(String)::Some(self.unaimed("machine", machine));
+		}
+		if first(platform) == PARTS {
+			return Option(String)::Some(self.unaimed("platform", platform));
+		}
+		Option(String)::None()
+	}
+
+	method& unaimed(kind: str, name: str) -> String {
+		let top = "{kind}s".leak().as_str();
+		let message = "`{name}` is a part that {top} share through their `parents` files, not a {kind}; the {top} are";
+		let names = self.folders_under(top);
+		for i in 0..names.len {
+			message.push_str(if i == 0 { " " } else { ", " });
+			message.push_str(names[i]);
+		}
+		message
+	}
+
+	method& folders_under(top: str) -> Vec(str) {
+		let names = Vec(str)::new();
+		for i in 0..self.homes.len {
+			let folder = join(self.homes[i], top);
+			let found = Vec(str)::new();
+			if under(BUNDLED, folder) {
+				self.bundle.folders_in(folder.after(BUNDLED.len + 1), &mut found);
+			} else {
+				let listed = list_directory(folder).or(Vec<String>::new());
+				for j in 0..listed.len {
+					let name = "{listed[j]}".leak().as_str();
+					if is_directory(join(folder, name)) {
+						found.push(name);
+					}
+				}
+			}
+			for j in 0..found.len {
+				let name = found[j];
+				if name != PARTS && !names.contains(&name) {
+					names.push(name);
+				}
+			}
+		}
+		names.sort();
+		names
+	}
+
 	method& files_in(folder: str, found: &mut Vec(str)) {
 		if !under(BUNDLED, folder) {
 			evergreen_files_in(folder, found);
@@ -195,7 +286,7 @@ impl Roots {
 	}
 
 	method& targets(path: str) -> bool {
-		under(self.machines, path) || under(self.platforms, path)
+		self.below("machines", path).is_some() || self.outside(path)
 	}
 
 	method& spoken(path: str) -> String {
@@ -232,31 +323,32 @@ impl Roots {
 	}
 
 	method& outside(path: str) -> bool {
-		under(self.platforms, path)
+		self.below("platforms", path).is_some()
 	}
 
 	method& package_home(directory: str) -> str {
-		if on_chain(self.machines, directory, self.machine) {
+		if self.machine_chain.contains(&directory) {
 			return self.machine;
 		}
-		if on_chain(self.platforms, directory, self.platform) {
+		if self.platform_chain.contains(&directory) {
 			return self.platform;
 		}
 		directory
 	}
 
-	method& narrows(directory: str) -> bool {
-		between(self.machines, directory, self.machine)
-			|| between(self.platforms, directory, self.platform)
+	method& after(directory: str) -> Option(str) {
+		let next = following(&self.machine_chain, directory);
+		if next.is_some() { next } else { following(&self.platform_chain, directory) }
 	}
 }
 
-fn between(root: str, directory: str, narrowest: str) -> bool {
-	(directory == narrowest || under(directory, narrowest)) && under(root, parent(directory))
-}
-
-fn on_chain(root: str, directory: str, narrowest: str) -> bool {
-	(directory == narrowest || under(directory, narrowest)) && under(root, directory)
+fn following(chain: &Vec(str), directory: str) -> Option(str) {
+	for i in 0..chain.len {
+		if chain[i] == directory && i + 1 < chain.len {
+			return Option(str)::Some(chain[i + 1]);
+		}
+	}
+	Option(str)::None()
 }
 
 fn under(directory: str, path: str) -> bool

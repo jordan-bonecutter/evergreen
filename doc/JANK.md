@@ -67,4 +67,3 @@ leave after one run.
 - `impl … where writable(Self)` is a candidate spelling, not README3's. needs Jordan.
 - A function that takes a `Result<S, E>` by value and returns a part of `S` that holds a reference is refused (`this returns a reference to \`returned\``) once `S` is over 40 bytes; at 40 it compiles. `std::jni::returned::Returned` keeps a `f64` result as its bits to stay under. false refusal. open.
 - `platform::activity` finds a directory named `activity` in the platform's path before `activity.evg` above it and then reports `there is no \`Activity\` here`, so the narrowest Android directory is `native_activity/`. wrong-message. open.
-- `platforms/android/x86_64` shares `x86_64-linux`'s files through 14 symbolic links, since a platform has one parent. open.

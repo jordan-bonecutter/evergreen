@@ -148,7 +148,29 @@ pub struct Eval {
     fn_ids: HashMap<(usize, ScopeId), FnId>,
     memo: HashMap<(FnId, Vec<Value>), Value>,
     roots: Roots,
+    chains: [Vec<PathBuf>; 2],
     flow: Flow,
+}
+
+fn chain(shelf: &Path, name: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut dir = shelf.join(name);
+    while dir.starts_with(shelf) && dir != shelf {
+        visit(shelf, dir.clone(), &mut found);
+        dir.pop();
+    }
+    found
+}
+
+fn visit(shelf: &Path, dir: PathBuf, found: &mut Vec<PathBuf>) {
+    if found.contains(&dir) {
+        return;
+    }
+    found.push(dir.clone());
+    let Ok(named) = std::fs::read_to_string(dir.join("parents")) else { return };
+    for name in named.lines().map(str::trim).filter(|name| !name.is_empty()) {
+        visit(shelf, shelf.join(name), found);
+    }
 }
 
 fn cheap(value: &Value) -> bool {
@@ -176,6 +198,7 @@ pub fn list_of(bytes: &[u8]) -> Value {
 
 impl Eval {
     pub fn new(roots: Roots) -> Eval {
+        let chains = [chain(&roots.home.join("machines"), &roots.machine), chain(&roots.home.join("platforms"), &roots.platform)];
         Eval {
             files: Vec::new(),
             types: Vec::new(),
@@ -189,6 +212,7 @@ impl Eval {
             fn_ids: HashMap::new(),
             memo: HashMap::new(),
             roots,
+            chains,
             flow: Flow::Next,
         }
     }
@@ -214,12 +238,20 @@ impl Eval {
             return Ok(());
         }
         self.packages.insert(dir.to_owned(), HashMap::new());
-        let listed = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
-        let mut files: Vec<PathBuf> = match std::fs::read_dir(listed) {
-            Ok(entries) => entries.filter_map(|entry| entry.ok().map(|entry| dir.join(entry.file_name()))).filter(|path| path.extension().is_some_and(|ending| ending == "evg") && listed.join(path.file_name().unwrap_or_default()).is_file()).collect(),
-            Err(_) => Vec::new(),
-        };
-        files.sort();
+        let mut files: Vec<PathBuf> = Vec::new();
+        for dir in self.chain(dir) {
+            let listed = if dir.as_os_str().is_empty() { Path::new(".") } else { &dir };
+            let mut found: Vec<PathBuf> = match std::fs::read_dir(listed) {
+                Ok(entries) => entries.filter_map(|entry| entry.ok().map(|entry| dir.join(entry.file_name()))).filter(|path| path.extension().is_some_and(|ending| ending == "evg") && listed.join(path.file_name().unwrap_or_default()).is_file()).collect(),
+                Err(_) => Vec::new(),
+            };
+            found.sort();
+            for file in found {
+                if !files.iter().any(|known| known.file_name() == file.file_name()) {
+                    files.push(file);
+                }
+            }
+        }
         let mut names: HashMap<String, ScopeId> = HashMap::new();
         for file in files {
             let Ok(scope) = self.load(file.clone(), span) else { continue };
@@ -241,6 +273,7 @@ impl Eval {
     }
 
     fn package_member(&mut self, dir: &Path, name: &str, besides: Option<ScopeId>, span: Span) -> Res<Option<Value>> {
+        let dir = &self.package_home(dir);
         self.package(dir, span)?;
         match self.packages[dir].get(name).copied() {
             Some(scope) if Some(scope) != besides && !self.is_method(scope, name) => self.member(scope, name, span),
@@ -359,12 +392,35 @@ impl Eval {
     }
 
     fn enter(&mut self, dir: &PathBuf, name: &str, span: Span) -> Res<Option<Value>> {
-        let file = dir.join(format!("{name}.evg"));
-        if file.is_file() {
-            return self.load(file, span).map(|scope| Some(Value::Module(scope)));
+        for dir in self.chain(dir) {
+            let file = dir.join(format!("{name}.evg"));
+            if file.is_file() {
+                return self.load(file, span).map(|scope| Some(Value::Module(scope)));
+            }
+            let inner = dir.join(name);
+            if inner.is_dir() {
+                return Ok(Some(Value::Dir(Rc::new(inner))));
+            }
         }
-        let inner = dir.join(name);
-        Ok(inner.is_dir().then(|| Value::Dir(Rc::new(inner))))
+        Ok(None)
+    }
+
+    fn chain(&self, dir: &Path) -> Vec<PathBuf> {
+        for chain in &self.chains {
+            if let Some(at) = chain.iter().position(|each| each == dir) {
+                return chain[at..].to_vec();
+            }
+        }
+        vec![dir.to_owned()]
+    }
+
+    fn package_home(&self, dir: &Path) -> PathBuf {
+        for chain in &self.chains {
+            if chain.iter().any(|each| each == dir) {
+                return chain[0].clone();
+            }
+        }
+        dir.to_owned()
     }
 
     fn step(&mut self, value: Value, name: &str, span: Span) -> Res<Value> {
