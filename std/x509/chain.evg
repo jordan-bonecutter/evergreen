@@ -10,44 +10,47 @@ use std::x509::x509_error::reject;
 
 const LONGEST = 8;
 
-fn current(certificate: &Certificate, now: Timestamp) -> Option(X509Error) {
+fn current(certificate: &Certificate, now: Timestamp) -> Option<X509Error> {
 	if now < certificate.validity.not_before {
-		return Option(X509Error)::Some(X509Error { kind: X509Error::NOT_YET_VALID });
+		return Option::Some(X509Error { kind: X509Error::NOT_YET_VALID });
 	}
 	if certificate.validity.not_after < now {
-		return Option(X509Error)::Some(X509Error { kind: X509Error::EXPIRED });
+		return Option::Some(X509Error { kind: X509Error::EXPIRED });
 	}
-	Option(X509Error)::None()
+	Option::None()
 }
 
-fn signed_by(child: &Certificate, issuer: &Certificate) -> Option(X509Error) {
+fn signed_by(child: &Certificate, issuer: &Certificate) -> Option<X509Error> {
 	if child.issuer.as_str() != issuer.subject.as_str() {
-		return Option(X509Error)::Some(X509Error { kind: X509Error::UNKNOWN_ISSUER });
+		return Option::Some(X509Error { kind: X509Error::UNKNOWN_ISSUER });
 	}
 	if child.algorithm is None || !issuer.key.supported() {
-		return Option(X509Error)::Some(X509Error { kind: X509Error::UNSUPPORTED });
+		return Option::Some(X509Error { kind: X509Error::UNSUPPORTED });
 	}
 	if !issuer.key.verify(
 		child.algorithm as Some,
 		child.signed.as_str(),
 		child.signature.as_str(),
 	) {
-		return Option(X509Error)::Some(X509Error { kind: X509Error::BAD_SIGNATURE });
+		return Option::Some(X509Error { kind: X509Error::BAD_SIGNATURE });
 	}
-	Option(X509Error)::None()
+	Option::None()
 }
 
-fn issues(issuer: &Certificate, child: &Certificate, below: usize, now: Timestamp) -> Option(
-	X509Error
-) {
+fn issues(
+	issuer: &Certificate,
+	child: &Certificate,
+	below: usize,
+	now: Timestamp,
+) -> Option<X509Error> {
 	if child.issuer.as_str() != issuer.subject.as_str() {
-		return Option(X509Error)::Some(X509Error { kind: X509Error::UNKNOWN_ISSUER });
+		return Option::Some(X509Error { kind: X509Error::UNKNOWN_ISSUER });
 	}
 	if !issuer.authority || !issuer.signs_certificates {
-		return Option(X509Error)::Some(X509Error { kind: X509Error::NOT_A_CA });
+		return Option::Some(X509Error { kind: X509Error::NOT_A_CA });
 	}
 	if issuer.path_length is Some && below > (issuer.path_length as Some) {
-		return Option(X509Error)::Some(X509Error { kind: X509Error::TOO_LONG_A_CHAIN });
+		return Option::Some(X509Error { kind: X509Error::TOO_LONG_A_CHAIN });
 	}
 	let timely = current(issuer, now);
 	if timely is Some {
@@ -99,7 +102,7 @@ fn verify_chain(
 	let leaf = &presented[0];
 	let timely = current(leaf, now);
 	if timely is Some {
-		return Result<(), X509Error>::Err(timely as Some);
+		return Result::Err(timely as Some);
 	}
 	if !leaf.for_servers {
 		return reject<()>(X509Error::NOT_FOR_SERVERS);
@@ -110,7 +113,7 @@ fn verify_chain(
 	let anchors = &roots.certificates;
 	for at in 0..anchors.len {
 		if anchors[at].der.as_str() == leaf.der.as_str() {
-			return Result<(), X509Error>::Ok(());
+			return Result::Ok(());
 		}
 	}
 	let used = Vec<bool>::filled(false, presented.len);
@@ -126,26 +129,26 @@ fn verify_chain(
 		for root in 0..anchors.len {
 			let found = issues(&anchors[root], subject, below, now);
 			if found is None {
-				return Result<(), X509Error>::Ok(());
+				return Result::Ok(());
 			}
 			if (found as Some).kind != X509Error::UNKNOWN_ISSUER {
 				failure = found as Some;
 			}
 		}
-		let next: Option(usize) = Option(usize)::None();
+		let next: Option<usize> = Option<usize>::None();
 		for candidate in 1..presented.len {
 			let taken = used.try_index(candidate);
 			if next is None && taken is Some && !*(taken as Some) {
 				let found = issues(&presented[candidate], subject, below, now);
 				if found is None {
-					next = Option(usize)::Some(candidate);
+					next = Option<usize>::Some(candidate);
 				} else if (found as Some).kind != X509Error::UNKNOWN_ISSUER {
 					failure = found as Some;
 				}
 			}
 		}
 		if next is None {
-			return Result<(), X509Error>::Err(failure);
+			return Result::Err(failure);
 		}
 		at = next as Some;
 		let mark = used.try_index(at);

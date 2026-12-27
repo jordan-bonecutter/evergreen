@@ -30,8 +30,8 @@ fn semantic_tokens(finder: &mut Finder, analysis: &Analysis) -> String {
 		sources: &finder.evaluator.sources,
 		text: finder.live,
 		start: finder.source.start,
-		tokens: Vec(Token)::new(),
-		docs: Vec(DocComment)::new(),
+		tokens: Vec<Token>::new(),
+		docs: Vec<DocComment>::new(),
 	};
 	lexer.all();
 	let tokens = lexer.tokens;
@@ -73,7 +73,7 @@ fn semantic_tokens(finder: &mut Finder, analysis: &Analysis) -> String {
 }
 
 fn binders_by_name(finder: &Finder) -> Chains {
-	let chains = Chains { first: HashMap(str, usize)::new(), next: Vec(usize)::new() };
+	let chains = Chains { first: HashMap(str, usize)::new(), next: Vec<usize>::new() };
 	for i in 0..finder.binders.len {
 		let name = finder.name_of(finder.binders[i].node);
 		let known = chains.first.get(&name);
@@ -83,12 +83,12 @@ fn binders_by_name(finder: &Finder) -> Chains {
 	chains
 }
 
-fn binder_at(finder: &Finder, binders: &Chains, name: str, at: usize) -> Option(usize) {
+fn binder_at(finder: &Finder, binders: &Chains, name: str, at: usize) -> Option<usize> {
 	let head = binders.first.get(&name);
 	if head is None {
-		return Option(usize)::None();
+		return Option::None();
 	}
-	let found = Option(usize)::None();
+	let found = Option<usize>::None();
 	let closest: usize = 0;
 	let index = *(head as Some);
 	while index != usize::MAX && index < finder.binders.len {
@@ -96,15 +96,15 @@ fn binder_at(finder: &Finder, binders: &Chains, name: str, at: usize) -> Option(
 		let start = finder.evaluator.tree.nodes.try_index(binder.node).or_panic().at;
 		if start <= at && binder.sees(at) && start >= closest {
 			closest = start;
-			found = Option(usize)::Some(index);
+			found = Option<usize>::Some(index);
 		}
 		index = *binders.next.try_index(index).or_panic();
 	}
 	found
 }
 
-fn mutated(finder: &Finder, tokens: &Vec(Token), binders: &Chains) -> Vec(bool) {
-	let marks = Vec(bool)::filled(false, finder.binders.len);
+fn mutated(finder: &Finder, tokens: &Vec<Token>, binders: &Chains) -> Vec<bool> {
+	let marks = Vec<bool>::filled(false, finder.binders.len);
 	for i in 0..tokens.len {
 		let token = tokens[i];
 		let lent = i >= 2 && token_is(tokens, i - 1, "mut") && token_is(tokens, i - 2, "&");
@@ -126,24 +126,24 @@ fn classify(
 	finder: &Finder,
 	analysis: &Analysis,
 	mapping: &Mapping,
-	tokens: &Vec(Token),
+	tokens: &Vec<Token>,
 	i: usize,
 	binders: &Chains,
-	mutated: &Vec(bool),
-) -> Option(usize) {
+	mutated: &Vec<bool>,
+) -> Option<usize> {
 	let token = *tokens.try_index(i).or_panic();
 	let after_dot = token_is(tokens, i - 1, ".");
 	let called = token_is(tokens, i + 1, "(");
 	if token.text[0] >= 'A' && token.text[0] <= 'Z' {
-		return Option(usize)::None();
+		return Option::None();
 	}
 	if token_is(tokens, i - 1, "fn") {
-		return Option(usize)::Some(FUNCTION_TOKEN * 16 + DECLARATION);
+		return Option::Some(FUNCTION_TOKEN * 16 + DECLARATION);
 	}
 	if token_is(tokens, i - 1, "method")
 		|| token_is(tokens, i - 2, "method") && token_is(tokens, i - 1, "&")
 	{
-		return Option(usize)::Some(METHOD_TOKEN * 16 + DECLARATION);
+		return Option::Some(METHOD_TOKEN * 16 + DECLARATION);
 	}
 	if called {
 		let open = tokens.try_index(i + 1).or_panic().at - finder.source.start;
@@ -160,19 +160,19 @@ fn classify(
 		} else {
 			0
 		};
-		return Option(usize)::Some(
+		return Option::Some(
 			(if after_dot { METHOD_TOKEN } else { FUNCTION_TOKEN }) * 16 + modifiers
 		);
 	}
 	if after_dot {
-		return Option(usize)::Some(PROPERTY_TOKEN * 16);
+		return Option::Some(PROPERTY_TOKEN * 16);
 	}
 	if token_is(tokens, i - 1, "::") || token_is(tokens, i + 1, "::") {
-		return Option(usize)::None();
+		return Option::None();
 	}
 	let binder = binder_at(finder, binders, token.text, token.at);
 	if binder is None {
-		return Option(usize)::None();
+		return Option::None();
 	}
 	let found = *finder.binders.try_index(binder as Some).or_panic();
 	let node = *finder.evaluator.tree.nodes.try_index(found.node).or_panic();
@@ -185,10 +185,10 @@ fn classify(
 		|| node.kind != LET && token.at == node.at;
 	let modifiers = (if declaring { DECLARATION } else { 0 })
 		+ (if *mutated.try_index(binder as Some).or_panic() { MUTABLE } else { 0 });
-	Option(usize)::Some(kind * 16 + modifiers)
+	Option::Some(kind * 16 + modifiers)
 }
 
-fn token_is(tokens: &Vec(Token), index: usize, text: str) -> bool {
+fn token_is(tokens: &Vec<Token>, index: usize, text: str) -> bool {
 	index < tokens.len && tokens.index(index).text == text
 }
 

@@ -41,17 +41,17 @@ fn counts(cursor: &mut Cursor) -> Result<Counts, ZoneError> {
 		characters: cursor.long().into_u64(),
 	};
 	if cursor.failed {
-		return Result<Counts, ZoneError>::Err(ZoneError::TRUNCATED);
+		return Result::Err(ZoneError::TRUNCATED);
 	}
 	if magic != "TZif" || (version != 0 && (version < '2' || version > '4')) {
-		return Result<Counts, ZoneError>::Err(ZoneError::MAGIC);
+		return Result::Err(ZoneError::MAGIC);
 	}
-	Result<Counts, ZoneError>::Ok(found)
+	Result::Ok(found)
 }
 
 fn agreed(counts: &Counts) -> Option<ZoneError> {
 	if counts.leaps != 0 {
-		return Option<ZoneError>::Some(ZoneError::LEAP);
+		return Option::Some(ZoneError::LEAP);
 	}
 	if counts.types == 0
 		|| counts.types > MOST_TYPES
@@ -59,9 +59,9 @@ fn agreed(counts: &Counts) -> Option<ZoneError> {
 		|| (counts.universal != 0 && counts.universal != counts.types)
 		|| (counts.standard != 0 && counts.standard != counts.types)
 	{
-		return Option<ZoneError>::Some(ZoneError::COUNTS);
+		return Option::Some(ZoneError::COUNTS);
 	}
-	Option<ZoneError>::None()
+	Option::None()
 }
 
 fn block_size(counts: &Counts, time: u64) -> u64 {
@@ -76,18 +76,18 @@ fn block_size(counts: &Counts, time: u64) -> u64 {
 fn abbreviation(characters: str, at: u8) -> Result<Abbreviation, ZoneError> {
 	let rest = characters.try_after(at.into_usize());
 	if rest is None {
-		return Result<Abbreviation, ZoneError>::Err(ZoneError::INDEX);
+		return Result::Err(ZoneError::INDEX);
 	}
 	let text = rest as Some;
 	let end = text.find(0);
 	if end is None {
-		return Result<Abbreviation, ZoneError>::Err(ZoneError::ABBREVIATION);
+		return Result::Err(ZoneError::ABBREVIATION);
 	}
 	let found = Abbreviation::of(text.slice(0, end as Some));
 	if found is None {
-		return Result<Abbreviation, ZoneError>::Err(ZoneError::ABBREVIATION);
+		return Result::Err(ZoneError::ABBREVIATION);
 	}
-	Result<Abbreviation, ZoneError>::Ok(found as Some)
+	Result::Ok(found as Some)
 }
 
 fn time(cursor: &mut Cursor, wide: bool) -> i64 {
@@ -96,41 +96,41 @@ fn time(cursor: &mut Cursor, wide: bool) -> i64 {
 
 fn footer(rest: str) -> Result<Option<Posix>, ZoneError> {
 	if rest.len == 0 {
-		return Result<Option<Posix>, ZoneError>::Err(ZoneError::TRUNCATED);
+		return Result::Err(ZoneError::TRUNCATED);
 	}
 	if rest.data[0] != '\n' {
-		return Result<Option<Posix>, ZoneError>::Err(ZoneError::FOOTER);
+		return Result::Err(ZoneError::FOOTER);
 	}
 	let text = rest.after(1);
 	let end = text.find('\n');
 	if end is None {
-		return Result<Option<Posix>, ZoneError>::Err(ZoneError::FOOTER);
+		return Result::Err(ZoneError::FOOTER);
 	}
 	let spec = text.slice(0, end as Some);
 	if spec.len == 0 {
-		return Result<Option<Posix>, ZoneError>::Ok(Option<Posix>::None());
+		return Result::Ok(Option<Posix>::None());
 	}
 	let rule = Posix::parse(spec);
 	if rule is None {
-		return Result<Option<Posix>, ZoneError>::Err(ZoneError::FOOTER);
+		return Result::Err(ZoneError::FOOTER);
 	}
-	Result<Option<Posix>, ZoneError>::Ok(Option<Posix>::Some(rule as Some))
+	Result::Ok(Option<Posix>::Some(rule as Some))
 }
 
 fn block(cursor: &mut Cursor, counts: &Counts, wide: bool) -> Result<Table, ZoneError> {
 	let disagreement = agreed(counts);
 	if disagreement is Some {
-		return Result<Table, ZoneError>::Err(disagreement as Some);
+		return Result::Err(disagreement as Some);
 	}
 	let size = block_size(counts, if wide { 8 } else { 4 });
 	if size > cursor.rest.len.into_u64() {
-		return Result<Table, ZoneError>::Err(ZoneError::TRUNCATED);
+		return Result::Err(ZoneError::TRUNCATED);
 	}
 	let times = Vec<i64>::new();
 	for i in 0..counts.times.into_usize_trunc() {
 		let at = time(cursor, wide);
 		if times.len != 0 && *times.last() >= at {
-			return Result<Table, ZoneError>::Err(ZoneError::ORDER);
+			return Result::Err(ZoneError::ORDER);
 		}
 		times.push(at);
 	}
@@ -138,7 +138,7 @@ fn block(cursor: &mut Cursor, counts: &Counts, wide: bool) -> Result<Table, Zone
 	for i in 0..counts.times.into_usize_trunc() {
 		let kind = cursor.byte();
 		if kind.into_u64() >= counts.types {
-			return Result<Table, ZoneError>::Err(ZoneError::INDEX);
+			return Result::Err(ZoneError::INDEX);
 		}
 		kinds.push(kind);
 	}
@@ -147,7 +147,7 @@ fn block(cursor: &mut Cursor, counts: &Counts, wide: bool) -> Result<Table, Zone
 	let standard = cursor.take(counts.standard.into_usize_trunc());
 	let universal = cursor.take(counts.universal.into_usize_trunc());
 	if cursor.failed {
-		return Result<Table, ZoneError>::Err(ZoneError::TRUNCATED);
+		return Result::Err(ZoneError::TRUNCATED);
 	}
 	let types = Vec<ZoneInfo>::new();
 	let record = Cursor::new(records);
@@ -158,15 +158,15 @@ fn block(cursor: &mut Cursor, counts: &Counts, wide: bool) -> Result<Table, Zone
 		let wall = if i < standard.len { standard.data[i] } else { 0 };
 		let utc = if i < universal.len { universal.data[i] } else { 0 };
 		if dst > 1 || wall > 1 || utc > 1 || (utc == 1 && wall == 0) {
-			return Result<Table, ZoneError>::Err(ZoneError::TYPE);
+			return Result::Err(ZoneError::TYPE);
 		}
 		let offset = Offset::from_seconds(seconds.into_i64());
 		if offset is None {
-			return Result<Table, ZoneError>::Err(ZoneError::OFFSET);
+			return Result::Err(ZoneError::OFFSET);
 		}
 		let named_as = abbreviation(characters, named);
 		if named_as is Err {
-			return Result<Table, ZoneError>::Err(named_as.error());
+			return Result::Err(named_as.error());
 		}
 		types.push(ZoneInfo {
 			offset: offset as Some,
@@ -174,12 +174,7 @@ fn block(cursor: &mut Cursor, counts: &Counts, wide: bool) -> Result<Table, Zone
 			abbreviation: named_as as Ok,
 		});
 	}
-	Result<Table, ZoneError>::Ok(Table {
-		times: times,
-		kinds: kinds,
-		types: types,
-		rule: Option<Posix>::None(),
-	})
+	Result::Ok(Table { times: times, kinds: kinds, types: types, rule: Option<Posix>::None() })
 }
 
 impl Table {
@@ -187,7 +182,7 @@ impl Table {
 		let cursor = Cursor::new(bytes);
 		let first = counts(&mut cursor);
 		if first is Err {
-			return Result<Table, ZoneError>::Err(first.error());
+			return Result::Err(first.error());
 		}
 		let header = first as Ok;
 		if header.version == 0 {
@@ -195,16 +190,16 @@ impl Table {
 		}
 		let skipped = block_size(&header, 4);
 		if skipped > cursor.rest.len.into_u64() {
-			return Result<Table, ZoneError>::Err(ZoneError::TRUNCATED);
+			return Result::Err(ZoneError::TRUNCATED);
 		}
 		cursor.skip(skipped.into_usize_trunc());
 		let second = counts(&mut cursor);
 		if second is Err {
-			return Result<Table, ZoneError>::Err(second.error());
+			return Result::Err(second.error());
 		}
 		let wide = second as Ok;
 		if wide.version != header.version {
-			return Result<Table, ZoneError>::Err(ZoneError::MAGIC);
+			return Result::Err(ZoneError::MAGIC);
 		}
 		let table = block(&mut cursor, &wide, true);
 		if table is Err {
@@ -212,11 +207,11 @@ impl Table {
 		}
 		let rule = footer(cursor.rest);
 		if rule is Err {
-			return Result<Table, ZoneError>::Err(rule.error());
+			return Result::Err(rule.error());
 		}
 		let found = table as Ok;
 		found.rule = rule as Ok;
-		Result<Table, ZoneError>::Ok(found)
+		Result::Ok(found)
 	}
 
 	fn fixed(info: ZoneInfo) -> Table {

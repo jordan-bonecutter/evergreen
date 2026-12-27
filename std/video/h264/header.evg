@@ -28,11 +28,11 @@ type Header = struct {
 	redundant: u32;
 	direct_spatial: bool;
 	counts: array(usize, 2);
-	changes: array(Vec(Change), 2);
+	changes: array(Vec<Change>, 2);
 	weights: Weights;
 	long_term: bool;
 	adaptive: bool;
-	operations: Vec(Operation);
+	operations: Vec<Operation>;
 	cabac_init: u32;
 	qp: i32;
 	luma_offset: i32;
@@ -53,8 +53,8 @@ type Header = struct {
 		&& self.kind < 3;
 };
 
-fn changes(stream: &mut Stream, present: bool) -> Vec(Change) {
-	let found = Vec(Change)::new();
+fn changes(stream: &mut Stream, present: bool) -> Vec<Change> {
+	let found = Vec<Change>::new();
 	if !present || !stream.flag() {
 		return found;
 	}
@@ -69,8 +69,8 @@ fn changes(stream: &mut Stream, present: bool) -> Vec(Change) {
 	found
 }
 
-fn operations(stream: &mut Stream) -> Vec(Operation) {
-	let found = Vec(Operation)::new();
+fn operations(stream: &mut Stream) -> Vec<Operation> {
+	let found = Vec<Operation>::new();
 	for step in 0..100 {
 		let kind = stream.ue();
 		if kind == 0 || kind > 6 || stream.failed() {
@@ -129,22 +129,22 @@ impl Header {
 		let kind = stream.ue_below(10) % 5;
 		let found_pps = sets.picture(stream.ue_below(256).into_usize());
 		if kind > 2 {
-			return Result<Header, Error>::Err(Error::UNSUPPORTED);
+			return Result::Err(Error::UNSUPPORTED);
 		}
 		if found_pps is None {
-			return Result<Header, Error>::Err(Error::ORDER);
+			return Result::Err(Error::ORDER);
 		}
 		let pps = (found_pps as Some);
 		let found_sps = sets.sequence(pps.sequence);
 		if found_sps is None {
-			return Result<Header, Error>::Err(Error::ORDER);
+			return Result::Err(Error::ORDER);
 		}
 		let sps = (found_sps as Some);
 		let frame = stream.read(sps.frame_bits);
 		let field = !sps.frames_only && stream.flag();
 		let bottom = field && stream.flag();
 		if !field && sps.adaptive {
-			return Result<Header, Error>::Err(Error::UNSUPPORTED);
+			return Result::Err(Error::UNSUPPORTED);
 		}
 		let idr = unit == 5;
 		let idr_id: u32 = 0;
@@ -197,7 +197,7 @@ impl Header {
 		}
 		let long_term = false;
 		let adaptive = false;
-		let found = Vec(Operation)::new();
+		let found = Vec<Operation>::new();
 		if reference {
 			if idr {
 				stream.skip(1);
@@ -229,9 +229,9 @@ impl Header {
 			}
 		}
 		if stream.failed() || qp < 0 || qp > 51 + luma_offset {
-			return Result<Header, Error>::Err(Error::HEADER);
+			return Result::Err(Error::HEADER);
 		}
-		Result<Header, Error>::Ok(Header {
+		Result::Ok(Header {
 			first: first.into_usize(),
 			kind: kind,
 			picture: pps.id,

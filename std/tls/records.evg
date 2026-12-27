@@ -18,8 +18,8 @@ const CHANGES_MOST = 2;
 
 type Records<S: Read + Write> = struct {
 	reader: BufReader<S>;
-	incoming: Option(Protection);
-	outgoing: Option(Protection);
+	incoming: Option<Protection>;
+	outgoing: Option<Protection>;
 	messages: String;
 	outbox: String;
 	changes: usize;
@@ -39,8 +39,8 @@ impl<S> Records<S> {
 	fn new(stream: S) -> Self {
 		Self {
 			reader: BufReader<S>::new(stream, 5 + SEALED_MOST),
-			incoming: Option(Protection)::None(),
-			outgoing: Option(Protection)::None(),
+			incoming: Option<Protection>::None(),
+			outgoing: Option<Protection>::None(),
 			messages: String::new(),
 			outbox: String::new(),
 			changes: 0,
@@ -51,19 +51,19 @@ impl<S> Records<S> {
 		while self.reader.buffered().len < count {
 			let got = self.reader.fill();
 			if got is Err {
-				return Result<(), TlsError>::Err(TlsError::io(got.error()));
+				return Result::Err(TlsError::io(got.error()));
 			}
 			if (got as Ok) == 0 {
 				return refuse<()>(TlsError::CLOSED_EARLY);
 			}
 		}
-		Result<(), TlsError>::Ok(())
+		Result::Ok(())
 	}
 
 	mut method& record() -> Result<Record, TlsError> {
 		let filled = self.fill_to(5);
 		if filled is Err {
-			return Result<Record, TlsError>::Err(filled.error());
+			return Result::Err(filled.error());
 		}
 		let start = self.reader.buffered();
 		if start.len < 5 {
@@ -87,7 +87,7 @@ impl<S> Records<S> {
 		}
 		filled = self.fill_to(5 + length);
 		if filled is Err {
-			return Result<Record, TlsError>::Err(filled.error());
+			return Result::Err(filled.error());
 		}
 		let whole = self.reader.buffered();
 		if whole.len < 5 + length {
@@ -102,7 +102,7 @@ impl<S> Records<S> {
 		} else {
 			let copied = String::new();
 			copied.push_str(body);
-			Result<Record, TlsError>::Ok(Record { kind: kind, body: copied })
+			Result::Ok(Record { kind: kind, body: copied })
 		};
 		self.reader.consume((5 + length).min(self.reader.buffered().len));
 		record
@@ -116,7 +116,7 @@ impl<S> Records<S> {
 			}
 			let next = self.record();
 			if next is Err {
-				return Result<Message, TlsError>::Err(next.error());
+				return Result::Err(next.error());
 			}
 			let record = next as Ok;
 			let body = record.body.as_str();
@@ -126,7 +126,7 @@ impl<S> Records<S> {
 					return refuse<Message>(TlsError::UNEXPECTED);
 				}
 			} else if record.kind == ALERT {
-				return Result<Message, TlsError>::Err(closing(body));
+				return Result::Err(closing(body));
 			} else if record.kind != HANDSHAKE || body.len == 0 {
 				return refuse<Message>(TlsError::UNEXPECTED);
 			} else {
@@ -136,19 +136,19 @@ impl<S> Records<S> {
 		abort("a loop that never ends was left")
 	}
 
-	mut method& take_message() -> Option(Result<Message, TlsError>) {
+	mut method& take_message() -> Option<Result<Message, TlsError>> {
 		let waiting = self.messages.as_str();
 		if waiting.len < 4 {
-			return Option(Result<Message, TlsError>)::None();
+			return Option::None();
 		}
 		let length = (waiting.data[1].into_usize() << 16)
 			| (waiting.data[2].into_usize() << 8)
 			| waiting.data[3].into_usize();
 		if length > MESSAGE_MOST {
-			return Option(Result<Message, TlsError>)::Some(refuse<Message>(TlsError::TOO_LONG));
+			return Option::Some(refuse<Message>(TlsError::TOO_LONG));
 		}
 		if waiting.len < 4 + length {
-			return Option(Result<Message, TlsError>)::None();
+			return Option::None();
 		}
 		let kind = waiting.data[0];
 		let bytes = String::new();
@@ -156,9 +156,7 @@ impl<S> Records<S> {
 		let rest = String::new();
 		rest.push_str(waiting.after(4 + length));
 		self.messages = rest;
-		Option(Result<Message, TlsError>)::Some(
-			Result<Message, TlsError>::Ok(Message { kind: kind, bytes: bytes })
-		)
+		Option::Some(Result<Message, TlsError>::Ok(Message { kind: kind, bytes: bytes }))
 	}
 
 	method& between_messages() -> bool {
@@ -190,13 +188,13 @@ impl<S> Records<S> {
 			let waiting = self.outbox.as_str();
 			let wrote = self.reader.source.write(waiting);
 			if wrote is Err {
-				return Result<(), TlsError>::Err(TlsError::io(wrote.error()));
+				return Result::Err(TlsError::io(wrote.error()));
 			}
 			let rest = String::new();
 			rest.push_str(waiting.after((wrote as Ok).min(waiting.len)));
 			self.outbox = rest;
 		}
-		Result<(), TlsError>::Ok(())
+		Result::Ok(())
 	}
 
 	mut method& send(kind: u8, bytes: str) -> Result<(), TlsError> {
@@ -214,6 +212,6 @@ impl<S> Records<S> {
 		if alert is Some {
 			self.alert(alert as Some);
 		}
-		Result<T, TlsError>::Err(error)
+		Result::Err(error)
 	}
 }

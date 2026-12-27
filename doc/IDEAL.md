@@ -19,7 +19,7 @@ type Id<T, In: ideal Arena<T>> = struct {
 mut method& push(value: T) -> Id<T, In: self> ensures self.items.len == old(self.items.len) + 1 ensures result.at == old(self.items.len)
 mut method& pop() -> Option<T>
 method& index(id: Id<T, In: self>) -> &T where id.at < self.items.len
-method& try_index(id: Id<T, In: self>) -> Option(&T)
+method& try_index(id: Id<T, In: self>) -> Option<&T>
 ```
 
 The ideal argument says *which* collection. That the key is in range is

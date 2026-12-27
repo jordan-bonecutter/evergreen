@@ -37,38 +37,38 @@ impl Decoder {
 		for set in &config.sequences {
 			let done = decoder.parameters(*set);
 			if done is Err {
-				return Result<Decoder, Error>::Err(done.error());
+				return Result::Err(done.error());
 			}
 		}
 		for set in &config.pictures {
 			let done = decoder.parameters(*set);
 			if done is Err {
-				return Result<Decoder, Error>::Err(done.error());
+				return Result::Err(done.error());
 			}
 		}
-		Result<Decoder, Error>::Ok(decoder)
+		Result::Ok(decoder)
 	}
 
 	mut method& parameters(nal: str) -> Result<(), Error> {
 		if nal.len == 0 {
-			return Result<(), Error>::Ok(());
+			return Result::Ok(());
 		}
 		let unit = nal.data[0] & 31;
 		let payload = rbsp(nal);
 		if unit == 7 {
 			let parsed = Sps::parse(payload.as_str());
 			if parsed is Err {
-				return Result<(), Error>::Err(parsed.error());
+				return Result::Err(parsed.error());
 			}
 			self.sets.keep_sequence(parsed as Ok);
 		} else if unit == 8 {
 			let parsed = Pps::parse(payload.as_str(), &self.sets);
 			if parsed is Err {
-				return Result<(), Error>::Err(parsed.error());
+				return Result::Err(parsed.error());
 			}
 			self.sets.keep_picture(parsed as Ok);
 		}
-		Result<(), Error>::Ok(())
+		Result::Ok(())
 	}
 
 	mut method& sample(data: str) -> Result<(), Error> {
@@ -79,19 +79,19 @@ impl Decoder {
 			}
 		}
 		self.end_picture();
-		Result<(), Error>::Ok(())
+		Result::Ok(())
 	}
 
 	mut method& unit(nal: str) -> Result<(), Error> {
 		if nal.len == 0 {
-			return Result<(), Error>::Ok(());
+			return Result::Ok(());
 		}
 		let unit = nal.data[0] & 31;
 		if unit == 1 || unit == 5 {
 			return self.slice(nal, unit, (nal.data[0] >> 5) & 3 != 0);
 		}
 		if unit >= 2 && unit <= 4 {
-			return Result<(), Error>::Err(Error::UNSUPPORTED);
+			return Result::Err(Error::UNSUPPORTED);
 		}
 		if (unit >= 6 && unit <= 9) || (unit >= 14 && unit <= 18) {
 			self.end_picture();
@@ -99,7 +99,7 @@ impl Decoder {
 		if unit == 7 || unit == 8 {
 			return self.parameters(nal);
 		}
-		Result<(), Error>::Ok(())
+		Result::Ok(())
 	}
 
 	mut method& end_picture() {
@@ -112,11 +112,11 @@ impl Decoder {
 		let stream = Stream::over(payload.as_str());
 		let parsed = Header::parse(&mut stream, unit, reference, &self.sets);
 		if parsed is Err {
-			return Result<(), Error>::Err(parsed.error());
+			return Result::Err(parsed.error());
 		}
 		let header = parsed as Ok;
 		if header.redundant != 0 {
-			return Result<(), Error>::Ok(());
+			return Result::Ok(());
 		}
 		let deep = header.luma_offset != 0 || header.chroma_offset != 0;
 		if deep != self.deep {
@@ -129,20 +129,20 @@ impl Decoder {
 		self.narrow.slice(&self.sets, stream, header)
 	}
 
-	mut method& take(finishing: bool) -> Option(Shown) {
+	mut method& take(finishing: bool) -> Option<Shown> {
 		if finishing {
 			self.end_picture();
 		}
 		if self.deep {
 			let old = self.narrow.take(true);
 			if old is Some {
-				return Option(Shown)::Some(Shown::Eight((old as Some)));
+				return Option::Some(Shown::Eight((old as Some)));
 			}
 			return self.wide.take(finishing).map(Shown::Deep);
 		}
 		let old = self.wide.take(true);
 		if old is Some {
-			return Option(Shown)::Some(Shown::Deep((old as Some)));
+			return Option::Some(Shown::Deep((old as Some)));
 		}
 		self.narrow.take(finishing).map(Shown::Eight)
 	}

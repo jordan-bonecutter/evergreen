@@ -37,19 +37,19 @@ impl Alac {
 				break;
 			}
 			if kind != SINGLE && kind != PAIR && kind != LOW_FREQUENCY {
-				return Result<usize, Error>::Err(Error::UNSUPPORTED);
+				return Result::Err(Error::UNSUPPORTED);
 			}
 			let channels: usize = if kind == PAIR { 2 } else { 1 };
 			if channel + channels > self.cookie.channels {
-				return Result<usize, Error>::Err(Error::DATA);
+				return Result::Err(Error::DATA);
 			}
 			let element = self.element(&mut bits, channels);
 			if element is Err {
-				return Result<usize, Error>::Err(element.error());
+				return Result::Err(element.error());
 			}
 			let decoded = element as Ok;
 			if channel != 0 && decoded.samples != count {
-				return Result<usize, Error>::Err(Error::DATA);
+				return Result::Err(Error::DATA);
 			}
 			count = decoded.samples;
 			planes.push(decoded.first);
@@ -59,7 +59,7 @@ impl Alac {
 			channel += channels;
 		}
 		if channel != self.cookie.channels {
-			return Result<usize, Error>::Err(Error::DATA);
+			return Result::Err(Error::DATA);
 		}
 		let places = PLACES;
 		let order: array(usize, 8) = [0; 8];
@@ -76,7 +76,7 @@ impl Alac {
 				}
 			}
 		}
-		Result<usize, Error>::Ok(count)
+		Result::Ok(count)
 	}
 
 	method& element(bits: &mut Bits, channels: usize) -> Result<Element, Error>
@@ -84,14 +84,14 @@ impl Alac {
 	{
 		bits.read(4);
 		if bits.read(12) != 0 {
-			return Result<Element, Error>::Err(Error::DATA);
+			return Result::Err(Error::DATA);
 		}
 		let sized = bits.flag();
 		let shifted = (bits.read(2) & 3).into_u64() * 8;
 		let raw = bits.flag();
 		let samples = if sized { bits.read(32).into_usize() } else { self.cookie.frame };
 		if samples == 0 || samples > self.cookie.frame || shifted >= self.cookie.depth {
-			return Result<Element, Error>::Err(Error::DATA);
+			return Result::Err(Error::DATA);
 		}
 		if raw {
 			let first = Vec<i32>::new();
@@ -103,13 +103,9 @@ impl Alac {
 				}
 			}
 			if bits.is_overrun() {
-				return Result<Element, Error>::Err(Error::TRUNCATED);
+				return Result::Err(Error::TRUNCATED);
 			}
-			return Result<Element, Error>::Ok(Element {
-				samples: samples,
-				first: first,
-				second: second,
-			});
+			return Result::Ok(Element { samples: samples, first: first, second: second });
 		}
 		let width = (self.cookie.depth - shifted + channels.into_u64() - 1).min(32);
 		let mix_shift = bits.read(8);
@@ -126,7 +122,7 @@ impl Alac {
 			let order = (bits.read(5) & 31).into_usize();
 			orders[channel] = order;
 			if order >= samples || shifts[channel] == 0 {
-				return Result<Element, Error>::Err(Error::DATA);
+				return Result::Err(Error::DATA);
 			}
 			for turn in 0..order {
 				coefficients[channel * 32 + order - 1 - turn] = bits.signed(16);
@@ -150,7 +146,7 @@ impl Alac {
 			shifts[0],
 		);
 		if made_first is Err {
-			return Result<Element, Error>::Err(made_first.error());
+			return Result::Err(made_first.error());
 		}
 		let first = made_first as Ok;
 		let second = Vec<i32>::new();
@@ -167,7 +163,7 @@ impl Alac {
 				shifts[1],
 			);
 			if made_second is Err {
-				return Result<Element, Error>::Err(made_second.error());
+				return Result::Err(made_second.error());
 			}
 			second = made_second as Ok;
 		}
@@ -194,7 +190,7 @@ impl Alac {
 				}
 			}
 		}
-		Result<Element, Error>::Ok(Element { samples: samples, first: first, second: second })
+		Result::Ok(Element { samples: samples, first: first, second: second })
 	}
 
 	method& plane(
@@ -210,19 +206,19 @@ impl Alac {
 	) -> Result<Vec<i32>, Error> where width <= 32 && channel < 2 {
 		let errors = residuals(bits, samples, width, &self.cookie, factor);
 		if errors is None {
-			return Result<Vec<i32>, Error>::Err(Error::TRUNCATED);
+			return Result::Err(Error::TRUNCATED);
 		}
 		let found = (errors as Some);
 		if mode == 15 {
 			let none: array(i32, 32) = [0; 32];
 			found = predict(&found, 31, &mut none, 0, width);
 		} else if mode != 0 {
-			return Result<Vec<i32>, Error>::Err(Error::UNSUPPORTED);
+			return Result::Err(Error::UNSUPPORTED);
 		}
 		let own: array(i32, 32) = [0; 32];
 		for at in 0..32 {
 			own[at] = coefficients[channel * 32 + at];
 		}
-		Result<Vec<i32>, Error>::Ok(predict(&found, order, &mut own, shift, width))
+		Result::Ok(predict(&found, order, &mut own, shift, width))
 	}
 }

@@ -11,7 +11,7 @@ use synthetic::synthetic;
 fn decode(from: str, to: str) -> Result<(), String> {
 	let stream = read_file(from);
 	if stream is None {
-		return Result<(), String>::Err("cannot read {from}");
+		return Result::Err("cannot read {from}");
 	}
 	let bytes = stream as Some;
 	let decoder = Decoder::new(bytes.as_str());
@@ -21,7 +21,7 @@ fn decode(from: str, to: str) -> Result<(), String> {
 	while next is Some {
 		let decoded = next as Some;
 		if decoded is Err {
-			return Result<(), String>::Err("frame {count}: {decoded.error()}");
+			return Result::Err("frame {count}: {decoded.error()}");
 		}
 		let frame = decoded as Ok;
 		out.push_str(frame.to_yuv().as_str());
@@ -30,10 +30,10 @@ fn decode(from: str, to: str) -> Result<(), String> {
 	}
 	write_file(to, out.as_str());
 	print("{count} frames\n");
-	Result<(), String>::Ok(())
+	Result::Ok(())
 }
 
-fn number(text: Option(str), otherwise: usize) -> usize {
+fn number(text: Option<str>, otherwise: usize) -> usize {
 	if text is None {
 		return otherwise;
 	}
@@ -51,7 +51,7 @@ fn encode(
 ) -> Result<(), String> {
 	let made = Encoder::new(width, height, Settings::constant(quantiser.min(255).into_u8()));
 	if made is Err {
-		return Result<(), String>::Err("encoder: {made.error()}");
+		return Result::Err("encoder: {made.error()}");
 	}
 	let encoder = made as Ok;
 	let raw = String::new();
@@ -60,7 +60,7 @@ fn encode(
 		raw.push_str(frame.to_yuv().as_str());
 		let pushed = encoder.push(&frame);
 		if pushed is Err {
-			return Result<(), String>::Err("frame {time}: {pushed.error()}");
+			return Result::Err("frame {time}: {pushed.error()}");
 		}
 	}
 	let stream = encoder.finish();
@@ -68,21 +68,21 @@ fn encode(
 	let source_path = "{to}.source.yuv";
 	write_file(source_path.as_str(), raw.as_str());
 	print("{count} frames, {stream.len()} bytes\n");
-	Result<(), String>::Ok(())
+	Result::Ok(())
 }
 
 fn compare(first: str, second: str) -> Result<(), String> {
 	let a = read_file(first);
 	let b = read_file(second);
 	if a is None || b is None {
-		return Result<(), String>::Err("cannot read {first} or {second}");
+		return Result::Err("cannot read {first} or {second}");
 	}
 	let left = a as Some;
 	let right = b as Some;
 	let one = left.as_str();
 	let two = right.as_str();
 	if one.len != two.len {
-		return Result<(), String>::Err("{first} has {one.len} bytes and {second} {two.len}");
+		return Result::Err("{first} has {one.len} bytes and {second} {two.len}");
 	}
 	let largest: u8 = 0;
 	let total: u64 = 0;
@@ -94,7 +94,7 @@ fn compare(first: str, second: str) -> Result<(), String> {
 		total += gap.into_u64() * gap.into_u64();
 	}
 	print("{largest} {total}\n");
-	Result<(), String>::Ok(())
+	Result::Ok(())
 }
 
 fn speed(frames: usize, nanoseconds: i64) -> String {
@@ -106,7 +106,7 @@ fn speed(frames: usize, nanoseconds: i64) -> String {
 fn bench_decode(from: str) -> Result<(), String> {
 	let stream = read_file(from);
 	if stream is None {
-		return Result<(), String>::Err("cannot read {from}");
+		return Result::Err("cannot read {from}");
 	}
 	let bytes = stream as Some;
 	let start = Instant::now();
@@ -115,23 +115,23 @@ fn bench_decode(from: str) -> Result<(), String> {
 	let next = decoder.next();
 	while next is Some {
 		if (next as Some) is Err {
-			return Result<(), String>::Err("frame {count} is damaged");
+			return Result::Err("frame {count} is damaged");
 		}
 		count += 1;
 		next = decoder.next();
 	}
 	print("decoded {count} frames, {speed(count, start.elapsed().count)}\n");
-	Result<(), String>::Ok(())
+	Result::Ok(())
 }
 
 fn bench_encode(width: usize, height: usize, count: usize, quantiser: usize) -> Result<(), String> {
-	let frames = Vec(Frame)::new();
+	let frames = Vec<Frame>::new();
 	for time in 0..count {
 		frames.push(synthetic(width, height, time, 12));
 	}
 	let made = Encoder::new(width, height, Settings::constant(quantiser.min(31).into_u8()));
 	if made is Err {
-		return Result<(), String>::Err("encoder: {made.error()}");
+		return Result::Err("encoder: {made.error()}");
 	}
 	let encoder = made as Ok;
 	let start = Instant::now();
@@ -142,7 +142,7 @@ fn bench_encode(width: usize, height: usize, count: usize, quantiser: usize) -> 
 	print(
 		"encoded {count} frames into {stream.len()} bytes, {speed(count, start.elapsed().count)}\n"
 	);
-	Result<(), String>::Ok(())
+	Result::Ok(())
 }
 
 fn main() -> Result<(), String> {
@@ -174,7 +174,5 @@ fn main() -> Result<(), String> {
 			number(argument(7), 0),
 		);
 	}
-	Result<(), String>::Err(
-		"usage: video decode IN OUT | video encode OUT WIDTH HEIGHT FRAMES QUANTISER GRAIN"
-	)
+	Result::Err("usage: video decode IN OUT | video encode OUT WIDTH HEIGHT FRAMES QUANTISER GRAIN")
 }

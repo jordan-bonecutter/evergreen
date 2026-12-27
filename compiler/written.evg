@@ -4,9 +4,9 @@ use twin::Twin;
 type Written = struct {
 	live: bool;
 	words: usize;
-	sets: Vec(u64);
-	cases: Vec(Case);
-	twins: Vec(Twin);
+	sets: Vec<u64>;
+	cases: Vec<Case>;
+	twins: Vec<Twin>;
 };
 
 impl Written {
@@ -17,36 +17,26 @@ impl Written {
 		Self {
 			live: false,
 			words: slots / 64 + 1,
-			sets: Vec(u64)::new(),
-			cases: Vec(Case)::new(),
-			twins: Vec(Twin)::new(),
+			sets: Vec<u64>::new(),
+			cases: Vec<Case>::new(),
+			twins: Vec<Twin>::new(),
 		}
 	}
 
 	fn none(slots: usize) -> Self {
 		let start = Self::dead(slots);
 		start.live = true;
-		start.sets = Vec(u64)::filled(0, start.words);
+		start.sets = Vec<u64>::filled(0, start.words);
 		start
 	}
 
 	fn all_but(slot: usize, slots: usize) -> Self {
 		let start = Self::dead(slots);
 		start.live = true;
-		start.sets = Vec(u64)::filled(NEVER, start.words);
+		start.sets = Vec<u64>::filled(NEVER, start.words);
 		start.mark(0, slots, false);
 		start.mark(0, slot, false);
 		start
-	}
-
-	method& copy() -> Self {
-		Self {
-			live: self.live,
-			words: self.words,
-			sets: self.sets.copy(),
-			cases: self.cases.copy(),
-			twins: self.twins.copy(),
-		}
 	}
 
 	method& has(slot: usize) -> bool {
@@ -88,13 +78,13 @@ impl Written {
 		false
 	}
 
-	method& known(slot: usize) -> Option(u64) {
-		let known = Option(u64)::None();
+	method& known(slot: usize) -> Option<u64> {
+		let known = Option<u64>::None();
 		for i in 0..self.cases.len {
 			let case = self.cases[i];
 			if case.slot == slot && self.possible(i + 1) {
 				if case.value is None || known is Some {
-					return Option(u64)::None();
+					return Option<u64>::None();
 				}
 				known = case.value;
 			}
@@ -113,7 +103,7 @@ impl Written {
 
 	method& given(case: Case) -> usize {
 		let set = self.set(case);
-		if set != 0 { set } else { self.set(Case { slot: case.slot, value: Option(u64)::None() }) }
+		if set != 0 { set } else { self.set(Case { slot: case.slot, value: Option<u64>::None() }) }
 	}
 
 	method& word(set: usize, at: usize) -> u64 {
@@ -134,10 +124,10 @@ impl Written {
 		if !self.live {
 			return;
 		}
-		self.add(Case { slot: slot, value: Option(u64)::None() });
-		self.add(Case { slot: slot, value: Option(u64)::Some(value) });
+		self.add(Case { slot: slot, value: Option<u64>::None() });
+		self.add(Case { slot: slot, value: Option<u64>::Some(value) });
 		let news = false;
-		let left = Vec(u64)::filled(NEVER, self.words);
+		let left = Vec<u64>::filled(NEVER, self.words);
 		for i in 0..self.cases.len {
 			let case = *(self.cases.try_index(i) as Some);
 			if case.slot != slot {
@@ -174,17 +164,17 @@ impl Written {
 
 	mut method& forget(slot: usize) {
 		if self.cases.len != 0 || self.twins.len != 0 {
-			self.keep(&Vec(usize)::new(), 0, slot);
+			self.keep(&Vec<usize>::new(), 0, slot);
 		}
 	}
 
-	mut method& tidy(last: &Vec(usize), at: usize) {
+	mut method& tidy(last: &Vec<usize>, at: usize) {
 		if self.live && (self.cases.len != 0 || self.twins.len != 0) {
 			self.keep(last, at, NOTHING);
 		}
 	}
 
-	mut method& keep(last: &Vec(usize), at: usize, gone: usize) {
+	mut method& keep(last: &Vec<usize>, at: usize, gone: usize) {
 		let kept: usize = 0;
 		for i in 0..self.cases.len {
 			let case = *(self.cases.try_index(i) as Some);
@@ -221,8 +211,8 @@ impl Written {
 				self.asks(slot, twin.other, twin.asks as Some, twin.equal);
 			}
 		}
-		self.twins.push(Twin { slot: slot, other: from, asks: Option(u64)::None(), equal: true });
-		self.twins.push(Twin { slot: from, other: slot, asks: Option(u64)::None(), equal: true });
+		self.twins.push(Twin { slot: slot, other: from, asks: Option<u64>::None(), equal: true });
+		self.twins.push(Twin { slot: from, other: slot, asks: Option<u64>::None(), equal: true });
 		let count = self.cases.len;
 		for i in 0..count {
 			let case = *(self.cases.try_index(i) as Some);
@@ -240,7 +230,7 @@ impl Written {
 		self.twins.push(Twin {
 			slot: flag,
 			other: other,
-			asks: Option(u64)::Some(value),
+			asks: Option<u64>::Some(value),
 			equal: equal,
 		});
 		for i in 0..known {
@@ -261,7 +251,7 @@ impl Written {
 			return;
 		}
 		if !self.live {
-			*self = other.copy();
+			*self = other.clone();
 			return;
 		}
 		let joined = Self::dead(0);
@@ -282,7 +272,7 @@ impl Written {
 		*self = joined;
 	}
 
-	method& meet(other: &Self, cases: &Vec(Case), joined: &mut Self) {
+	method& meet(other: &Self, cases: &Vec<Case>, joined: &mut Self) {
 		for i in 0..cases.len {
 			let case = cases[i];
 			if joined.set(case) == 0 {
@@ -312,7 +302,19 @@ impl Written {
 	}
 }
 
-fn alive(last: &Vec(usize), at: usize, gone: usize, slot: usize) -> bool {
+impl Clone for Written {
+	method& clone() -> Self {
+		Self {
+			live: self.live,
+			words: self.words,
+			sets: self.sets.clone(),
+			cases: self.cases.clone(),
+			twins: self.twins.clone(),
+		}
+	}
+}
+
+fn alive(last: &Vec<usize>, at: usize, gone: usize, slot: usize) -> bool {
 	let read = last.try_index(slot);
 	slot != gone && (read is None || *(read as Some) >= at)
 }

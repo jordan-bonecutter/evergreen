@@ -1,5 +1,5 @@
 use std::async::reactor::Reactor;
-use std::epoll::epoll::Epoll;
+use std::epoll::Epoll;
 use std::shared_memory::SharedMemory;
 use std::time::duration::Nanoseconds;
 use std::ui::wayland::window::discover;
@@ -16,23 +16,21 @@ fn probe() -> Result<(), WaylandError> {
 	let opened = Connection::open();
 	let made = Epoll::new();
 	if opened is Err {
-		return Result<(), WaylandError>::Err(opened.error());
+		return Result::Err(opened.error());
 	}
 	if made is Err {
-		return Result<(), WaylandError>::Err(WaylandError::Io(made.error()));
+		return Result::Err(WaylandError::Io(made.error()));
 	}
 	let wire = opened as Ok;
 	let epoll = made as Ok;
 	epoll.watch(wire.descriptor(), 0);
 	let discovered = discover(&mut wire, &mut epoll);
 	if discovered is Err {
-		return Result<(), WaylandError>::Err(discovered.error());
+		return Result::Err(discovered.error());
 	}
 	let (registry, globals) = discovered as Ok;
 	if globals.compositor is None || globals.shm is None || globals.wm_base is None {
-		return Result<(), WaylandError>::Err(
-			WaylandError::Missing("wl_compositor, wl_shm or xdg_wm_base")
-		);
+		return Result::Err(WaylandError::Missing("wl_compositor, wl_shm or xdg_wm_base"));
 	}
 	let compositor = Compositor {
 		id: registry.bind((globals.compositor as Some).0, "wl_compositor", 4, &mut wire)
@@ -40,7 +38,7 @@ fn probe() -> Result<(), WaylandError> {
 	let shm = Shm { id: registry.bind((globals.shm as Some).0, "wl_shm", 1, &mut wire) };
 	let memory = SharedMemory::new(64 * 64 * 4);
 	if memory is Err {
-		return Result<(), WaylandError>::Err(WaylandError::Io(memory.error()));
+		return Result::Err(WaylandError::Io(memory.error()));
 	}
 	let pool = shm.create_pool(memory.get(), &mut wire);
 	let buffer = pool.create_buffer(64, 64, &mut wire);
@@ -53,14 +51,14 @@ fn probe() -> Result<(), WaylandError> {
 	while !done {
 		let waited = wait(&mut wire, &mut epoll, Option<Nanoseconds>::None(), drained);
 		if waited is Err {
-			return Result<(), WaylandError>::Err(waited.error());
+			return Result::Err(waited.error());
 		}
 		drained = waited as Ok;
 		let next = wire.next();
 		while next is Some {
 			let got = next as Some;
 			if got is Err {
-				return Result<(), WaylandError>::Err(got.error());
+				return Result::Err(got.error());
 			}
 			let message = got as Ok;
 			if message.object == DISPLAY {

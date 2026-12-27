@@ -1,4 +1,4 @@
-use std::image::image::Image;
+use std::image::Image;
 use std::png::chunk::Chunk;
 use std::png::chunks::Chunks;
 use std::image::decoded::decoded;
@@ -7,8 +7,8 @@ use std::png::filter::scanlines;
 use std::png::header::Header;
 use std::png::indexed::Indexed;
 use std::png::layout::Layout;
-use std::zlib::zlib::compress;
-use std::zlib::zlib::decompress;
+use std::zlib::compress;
+use std::zlib::decompress;
 use std::result::Result;
 
 const SIGNATURE: array(u8, 8) = [137, 80, 78, 71, 13, 10, 26, 10];
@@ -28,46 +28,46 @@ fn is_signed(file: str) -> bool ensures result => file.len >= 8 {
 fn unpacked(header: Header, colours: str, alphas: str, packed: str) -> Result<Image, Error> {
 	let layout = Layout::of(header, colours, alphas);
 	if layout is None {
-		return Result<Image, Error>::Err(Error::PALETTE);
+		return Result::Err(Error::PALETTE);
 	}
 	let data = decompress(packed);
 	if data is None {
-		return Result<Image, Error>::Err(Error::DATA);
+		return Result::Err(Error::DATA);
 	}
 	decoded((layout as Some).image((data as Some).as_str()), Error::DATA)
 }
 
 fn decode(file: str) -> Result<Image, Error> {
 	if !is_signed(file) {
-		return Result<Image, Error>::Err(Error::NOT_PNG);
+		return Result::Err(Error::NOT_PNG);
 	}
 	let chunks = Chunks { rest: file.after(8) };
 	let found = chunks.next();
 	if found is None {
-		return Result<Image, Error>::Err(Error::TRUNCATED);
+		return Result::Err(Error::TRUNCATED);
 	}
 	let first = found as Some;
 	if !first.intact {
-		return Result<Image, Error>::Err(Error::CHECKSUM);
+		return Result::Err(Error::CHECKSUM);
 	}
 	let read = if first.kind == Chunk::IHDR {
 		Header::parse(first.data)
 	} else {
-		Option(Header)::None()
+		Option::None()
 	};
 	if read is None {
-		return Result<Image, Error>::Err(Error::HEADER);
+		return Result::Err(Error::HEADER);
 	}
 	let header = read as Some;
 	if !header.is_held() {
-		return Result<Image, Error>::Err(Error::TOO_LARGE);
+		return Result::Err(Error::TOO_LARGE);
 	}
 	let colours: str = "";
 	let alphas: str = "";
 	let packed = String::new();
 	for chunk in chunks {
 		if !chunk.intact {
-			return Result<Image, Error>::Err(Error::CHECKSUM);
+			return Result::Err(Error::CHECKSUM);
 		}
 		if chunk.kind == Chunk::IEND {
 			return unpacked(header, colours, alphas, packed.as_str());
@@ -77,7 +77,7 @@ fn decode(file: str) -> Result<Image, Error> {
 			|| chunk.kind == Chunk::IHDR
 			|| (chunk.kind == Chunk::TRNS && header.colour == Header::PALETTE && colours.len == 0)
 		{
-			return Result<Image, Error>::Err(Error::ORDER);
+			return Result::Err(Error::ORDER);
 		}
 		if chunk.kind == Chunk::PLTE {
 			colours = chunk.data;
@@ -86,17 +86,17 @@ fn decode(file: str) -> Result<Image, Error> {
 		} else if chunk.kind == Chunk::IDAT {
 			packed.push_str(chunk.data);
 		} else if chunk.is_critical() {
-			return Result<Image, Error>::Err(Error::UNKNOWN);
+			return Result::Err(Error::UNKNOWN);
 		}
 	}
-	Result<Image, Error>::Err(Error::TRUNCATED)
+	Result::Err(Error::TRUNCATED)
 }
 
-fn encode(image: &Image) -> Option(String) {
+fn encode(image: &Image) -> Option<String> {
 	let indexed = Indexed::of(image);
 	let header = Header::of(image, indexed is Some);
 	if !header.is_sized() {
-		return Option(String)::None();
+		return Option::None();
 	}
 	let file = String::new();
 	for at in 0..8 {
@@ -117,5 +117,5 @@ fn encode(image: &Image) -> Option(String) {
 	};
 	whole = Chunk::write(&mut file, Chunk::IDAT, compress(lines.as_str()).as_str()) && whole;
 	whole = Chunk::write(&mut file, Chunk::IEND, "") && whole;
-	if whole { Option(String)::Some(file) } else { Option(String)::None() }
+	if whole { Option<String>::Some(file) } else { Option<String>::None() }
 }

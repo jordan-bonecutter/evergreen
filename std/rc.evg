@@ -22,22 +22,11 @@ ideal fn Rc(T: type) -> type {
 		fn try_new(value: T) -> Result<Self, OutOfMemory> {
 			let boxed = Box<Counted(T)>::try_new(Counted(T) { data: value, count: 1 });
 			if boxed is Err {
-				return Result<Self, OutOfMemory>::Err(boxed.error());
+				return Result::Err(boxed.error());
 			}
 			let fresh = (boxed as Ok).leak();
 			fresh.count = 1;
-			Result<Self, OutOfMemory>::Ok(Self { payload: fresh as shared(Counted(T)) })
-		}
-
-		/// The old name of `clone`, written out rather than calling it until every caller says `clone`.
-		method& copy() -> Self ensures result.payload == self.payload {
-			update self.count_is_accurate by {
-				if self.payload.count == usize::MAX {
-					panic("an Rc cannot be shared more than {usize::MAX} times");
-				}
-				self.payload.count += 1;
-				Self { payload: self.payload }
-			}
+			Result::Ok(Self { payload: fresh as shared(Counted(T)) })
 		}
 
 		/// Where the shared value lives, for telling handles apart.

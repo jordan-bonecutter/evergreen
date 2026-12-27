@@ -687,7 +687,7 @@ let path = Path::new()                     // units, from the node's top left
 	.cubic_to(70.0, 20.0, 80.0, 0.0, 90.0, 10.0)  // two controls, end
 	.arc_to(20.0, 10.0, 30.0, false, true, 120.0, 40.0)  // SVG's A: radii, rotation, large, sweep, end
 	.close();                              // back to the subpath's start
-Node<M>::stroke(path.copy(), 6.0, Paint::Solid(colour))
+Node<M>::stroke(path.clone(), 6.0, Paint::Solid(colour))
 	.caps(Cap::Round())        // Cap = pattern { Butt, Round, Square }; Butt until asked
 	.joins(Join::Round())      // Join = pattern { Miter, Round, Bevel }; Miter until asked
 	.dashed(30.0, 22.0)        // dash, gap in units; solid until asked
@@ -703,7 +703,7 @@ where the path last ended (0, 0 at first, a closed subpath's start after
 closed subpath: a stroke runs back to its start and joins there, with no
 caps. `Path::polyline(points)` is the open path through a list of points, a
 line from each to the next (a single point is a line of no length, so a stroke
-draws it as a dot with `Round` or `Square` caps), and `path.copy()` keeps one
+draws it as a dot with `Round` or `Square` caps), and `path.clone()` keeps one
 path for both a fill and the stroke drawn over it. `arc_to` follows SVG: radii
 too small to reach the end are scaled up, keeping their ratio, until they
 just do; a radius of 0 is a line; and an arc ending where it begins is left
@@ -1199,7 +1199,7 @@ missing face, and prints the faces, positions and tiles.
 A picture is an image the app has in memory, such as album art or an app's
 icon, drawn into a box by `Node::picture` (below).
 
-**Pixels.** A picture's image is a `std::image::image::Image` in the
+**Pixels.** A picture's image is a `std::image::Image` in the
 `Format::RGBA` format: a byte a channel, rows top down, alpha straight (not
 premultiplied), which is what Android's `Bitmap.getPixels` and the web's
 `ImageData` hold. `std::ui::image` has functions over it:
@@ -1213,7 +1213,7 @@ is the byte length when the image is RGBA, its sides 1 to 4096 and its bytes
 `colour(image, x, y)` one pixel, checked.
 
 **`std::ui::picture::Picture`** is `struct { image: Rc(Image); }`.
-`Picture::new(image)` shares it; `copy()` is the same picture; `==` is
+`Picture::new(image)` shares it; `clone()` is the same picture; `==` is
 `Rc::same`, never the pixels, so the same pixels made into a picture twice
 are two pictures. `address()` is the `Rc`'s. An app keeps its pictures in
 its model and copies them into each view.
@@ -1529,7 +1529,7 @@ software backend would do the same two passes over the RGBA buffer.
 
 ### Text
 
-`std::font::font::Font::parse(file)` reads a TrueType font: `cmap` formats 4
+`std::font::Font::parse(file)` reads a TrueType font: `cmap` formats 4
 and 12, `hmtx`, `loca`, `glyf` (simple and compound glyphs, with offsets
 and scales) and the format 0 `kern` table, a `Result<Font, FontError>`:
 a file it refuses says which table refused and why (`no cmap table`, `head
@@ -1553,7 +1553,7 @@ file again, a second line of defence that panics with the range and the
 file's size, because the fields are open and the fact cannot be stated (a
 struct's fact does not read through the `Rc`). The advances of `hmtx` are
 copied once into an `Rc(Vec<u16>)`, so `advance` reads no `Part`.
-`varied`, `featured` and `copy` share the file and the advances through
+`varied`, `featured` and `clone` share the file and the advances through
 their `Rc`s; dropping the last `Font` frees them. Nothing borrows the file
 and nothing leaks it.
 
@@ -1835,7 +1835,7 @@ Work: Future;` whose `Out` is the app's message. Its methods all have defaults:
 | `Outside` | |
 |---|---|
 | `created(vm, env, activity)` | once, when the activity is made and before the first work and listens: JNI to set up; Java reaches the app only through a descriptor it listens to, never by calling into Evergreen |
-| `work() -> Option(Work)` | work an update started; asked after every update until none, each run to its message |
+| `work() -> Option<Work>` | work an update started; asked after every update until none, each run to its message |
 | `listens() -> Vec<isize>` | descriptors the model listens to, asked after every update |
 | `heard(descriptor)` | one of them is readable; an update with no message |
 | `lives() -> Option<&mut Lives>` | the app's live pictures and feeds (Live pictures, Streamed frames), or `None`, the default |

@@ -14,7 +14,7 @@ type Substitution = struct {
 fn offset(table: str, at: usize) -> Option<str> {
 	let found = try_word(table, at);
 	if found is None {
-		return Option<str>::None();
+		return Option::None();
 	}
 	table.try_after((found as Some).into_usize())
 }
@@ -25,15 +25,15 @@ fn tagged(list: str, wanted: str) -> Option<usize> {
 		let tag = records.take(4);
 		let at = records.word().into_usize();
 		if !records.failed && tag == wanted {
-			return Option<usize>::Some(at);
+			return Option::Some(at);
 		}
 	}
-	Option<usize>::None()
+	Option::None()
 }
 
 fn defaulted(script: str) -> Option<str> {
 	if try_word(script, 0).or(0) == 0 {
-		return Option<str>::None();
+		return Option::None();
 	}
 	offset(script, 0)
 }
@@ -44,7 +44,7 @@ fn language(scripts: str) -> Option<str> {
 		let script = scripts.try_after(preferred as Some);
 		let start = try_word(script.or(""), 0);
 		if start is None {
-			return Option<str>::None();
+			return Option::None();
 		}
 		if (start as Some) != 0 {
 			return offset(script.or_panic(), 0);
@@ -52,7 +52,7 @@ fn language(scripts: str) -> Option<str> {
 	}
 	let latin = tagged(scripts, "latn");
 	if latin is None {
-		return Option<str>::None();
+		return Option::None();
 	}
 	scripts.try_after(latin as Some).and_then(defaulted)
 }
@@ -92,14 +92,14 @@ fn wanted(
 		}
 	}
 	if failed || indices.failed {
-		return Option<Vec<bool>>::None();
+		return Option::None();
 	}
-	Option<Vec<bool>>::Some(chosen)
+	Option::Some(chosen)
 }
 
 fn replacement(delta: Option<u16>, substitutes: str, glyph: usize, index: usize) -> Option<u16> {
 	if delta is Some {
-		return Option<u16>::Some((glyph + (delta as Some).into_usize()).into_u16_trunc());
+		return Option::Some((glyph + (delta as Some).into_usize()).into_u16_trunc());
 	}
 	try_word(substitutes, 2 * index)
 }
@@ -125,7 +125,7 @@ fn single(table: str, step: &mut Vec<u16>, budget: &mut Budget) -> bool
 	let substitutes = if format == 2 {
 		table.try_slice(6, 6 + 2 * value.or(0).into_usize())
 	} else {
-		Option<str>::Some("")
+		Option::Some("")
 	};
 	if coverage is None || value is None || substitutes is None || (format != 1 && format != 2) {
 		return false;
@@ -159,7 +159,7 @@ fn single(table: str, step: &mut Vec<u16>, budget: &mut Budget) -> bool
 fn extended(wrapper: str) -> Option<str> {
 	let at = try_long(wrapper, 4);
 	if try_word(wrapper, 0).or(0) != 1 || at is None {
-		return Option<str>::None();
+		return Option::None();
 	}
 	wrapper.try_after((at as Some).into_usize())
 }
@@ -205,11 +205,11 @@ impl Substitution {
 			|| features is None
 			|| lookups is None
 		{
-			return Option<Substitution>::None();
+			return Option::None();
 		}
 		let system = language(scripts as Some);
 		if system is None {
-			return Option<Substitution>::None();
+			return Option::None();
 		}
 		let list = lookups as Some;
 		let budget = Budget { parts: 0, work: MOST_LOOKUP_WORK };
@@ -221,10 +221,10 @@ impl Substitution {
 			&mut budget,
 		);
 		if found is None || !found.get().iter().any(fn(used: &bool) -> bool { *used }) {
-			return Option<Substitution>::None();
+			return Option::None();
 		}
 		if glyphs > 65536 {
-			return Option<Substitution>::None();
+			return Option::None();
 		}
 		let chosen = Vec<u16>::with_capacity(glyphs);
 		let step = Vec<u16>::filled(0, glyphs);
@@ -240,13 +240,13 @@ impl Substitution {
 			let read = offset(list, 2 + 2 * lookup);
 			let kind = try_word(read.or(""), 0);
 			if kind is None {
-				return Option<Substitution>::None();
+				return Option::None();
 			}
 			if (kind as Some) != SINGLE && (kind as Some) != EXTENSION {
 				continue;
 			}
 			if !applied(read.or_panic(), kind as Some, &mut step, &mut budget) {
-				return Option<Substitution>::None();
+				return Option::None();
 			}
 			for glyph in 0..chosen.len {
 				let next = step.try_index(chosen[glyph].into_usize());
@@ -255,7 +255,7 @@ impl Substitution {
 				}
 			}
 		}
-		Option<Substitution>::Some(Substitution { chosen: chosen })
+		Option::Some(Substitution { chosen: chosen })
 	}
 
 	method& glyph(glyph: u16) -> u16 {

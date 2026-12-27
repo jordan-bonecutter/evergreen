@@ -33,10 +33,10 @@ impl Packed {
 		let data_at = header.long().into_u64();
 		let final_at = header.long().into_u64();
 		if header.failed {
-			return Result<Packed, ZoneError>::Err(ZoneError::TRUNCATED);
+			return Result::Err(ZoneError::TRUNCATED);
 		}
 		if magic.len != 12 || !magic.starts_with("tzdata") || magic.data[11] != 0 {
-			return Result<Packed, ZoneError>::Err(ZoneError::MAGIC);
+			return Result::Err(ZoneError::MAGIC);
 		}
 		if index_at < HEADER_SIZE
 			|| index_at > data_at
@@ -44,9 +44,9 @@ impl Packed {
 			|| final_at > bytes.len.into_u64()
 			|| (data_at - index_at) % ENTRY_SIZE != 0
 		{
-			return Result<Packed, ZoneError>::Err(ZoneError::PACKED);
+			return Result::Err(ZoneError::PACKED);
 		}
-		Result<Packed, ZoneError>::Ok(Packed {
+		Result::Ok(Packed {
 			bytes: bytes,
 			index_at: index_at.into_usize_trunc(),
 			data_at: data_at.into_usize_trunc(),
@@ -67,7 +67,7 @@ impl Packed {
 	method& entry(at: usize) -> Option<str> {
 		let from = self.index_at + at * ENTRY_SIZE;
 		if at >= self.len() {
-			return Option<str>::None();
+			return Option::None();
 		}
 		self.bytes.try_slice(from, from + ENTRY_SIZE)
 	}
@@ -75,17 +75,17 @@ impl Packed {
 	method& name(at: usize) -> Option<str> {
 		let entry = self.entry(at);
 		if entry is None {
-			return Option<str>::None();
+			return Option::None();
 		}
 		let text = (entry as Some).slice(0, (entry as Some).len.min(NAME_SIZE));
 		let end = text.find(0);
-		Option<str>::Some(if end is None { text } else { text.slice(0, end as Some) })
+		Option::Some(if end is None { text } else { text.slice(0, end as Some) })
 	}
 
 	method& zone(at: usize) -> Result<str, ZoneError> {
 		let entry = self.entry(at);
 		if entry is None {
-			return Result<str, ZoneError>::Err(ZoneError::MISSING);
+			return Result::Err(ZoneError::MISSING);
 		}
 		let fields = Cursor::new(entry as Some);
 		fields.skip(NAME_SIZE);
@@ -93,16 +93,16 @@ impl Packed {
 		let length = fields.long().into_u64();
 		let from = self.data_at.into_u64() + offset;
 		if fields.failed || from + length > self.final_at.into_u64() {
-			return Result<str, ZoneError>::Err(ZoneError::PACKED);
+			return Result::Err(ZoneError::PACKED);
 		}
 		let found = self.bytes.try_slice(
 			from.into_usize_trunc(),
 			(from + length).into_usize_trunc(),
 		);
 		if found is None {
-			return Result<str, ZoneError>::Err(ZoneError::PACKED);
+			return Result::Err(ZoneError::PACKED);
 		}
-		Result<str, ZoneError>::Ok(found as Some)
+		Result::Ok(found as Some)
 	}
 
 	method& find(name: str) -> Result<str, ZoneError> {
@@ -112,6 +112,6 @@ impl Packed {
 				return self.zone(at);
 			}
 		}
-		Result<str, ZoneError>::Err(ZoneError::MISSING)
+		Result::Err(ZoneError::MISSING)
 	}
 }

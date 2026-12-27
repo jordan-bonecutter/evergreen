@@ -1,11 +1,11 @@
 use platform::assets::Assets;
 use std::async::reactor::Reactor;
 use std::env::argument;
-use std::epoll::epoll::Epoll;
-use std::font::font::Font;
+use std::epoll::Epoll;
+use std::font::Font;
 use std::fs::read_file;
 use std::image::format::Format;
-use std::image::image::Image;
+use std::image::Image;
 use std::result::Result;
 use std::time::duration::Nanoseconds;
 use std::time::instant::Instant;
@@ -96,16 +96,16 @@ fn shown(connection: &mut Connection, epoll: &mut Epoll) -> Result<(), String> {
 	while true {
 		let next = connection.event();
 		if next is Err {
-			return Result<(), String>::Err(next.error());
+			return Result::Err(next.error());
 		}
 		let found = next.or_panic();
 		if found is None {
 			epoll.wait(Option<Nanoseconds>::None(), &mut woken);
 		} else if found.or_panic() is Shown {
-			return Result<(), String>::Ok(());
+			return Result::Ok(());
 		}
 	}
-	Result<(), String>::Ok(())
+	Result::Ok(())
 }
 
 fn main() -> Result<(), String> {
@@ -113,11 +113,11 @@ fn main() -> Result<(), String> {
 	let file = read_file(argument(2).or("examples/ui_native/LiberationSans-Regular.ttf"));
 	let font = file.and_then(fn(bytes: String) -> Option<Font> { Font::parse(bytes).to_option() });
 	if font is None {
-		return Result<(), String>::Err("usage: bench [frames] [font.ttf]");
+		return Result::Err("usage: bench [frames] [font.ttf]");
 	}
 	let opened = Connection::open();
 	if opened is Err {
-		return Result<(), String>::Err(opened.error());
+		return Result::Err(opened.error());
 	}
 	let connection = opened.or_panic();
 	let made = Window::open(
@@ -127,19 +127,19 @@ fn main() -> Result<(), String> {
 		HEIGHT.into_u16_trunc(),
 	);
 	if made is Err {
-		return Result<(), String>::Err(made.error());
+		return Result::Err(made.error());
 	}
 	let window = made.or_panic();
 	let shared = extension(&mut connection);
 	if shared is None {
-		return Result<(), String>::Err("the X server has no MIT-SHM");
+		return Result::Err("the X server has no MIT-SHM");
 	}
 	let (opcode, first_event) = shared.or_panic();
 	connection.completion = first_event;
 	let shm = Shm::open(&mut connection, opcode, WIDTH * HEIGHT * 4);
 	let reactor = Epoll::new();
 	if shm is None || reactor is Err {
-		return Result<(), String>::Err("MIT-SHM refused a segment");
+		return Result::Err("MIT-SHM refused a segment");
 	}
 	let segment = shm.or_panic();
 	let epoll = reactor.or_panic();
@@ -175,7 +175,7 @@ fn main() -> Result<(), String> {
 			HEIGHT.into_u16_trunc(),
 		);
 		if sent is Err {
-			return Result<(), String>::Err(sent.error());
+			return Result::Err(sent.error());
 		}
 		let done = shown(&mut connection, &mut epoll);
 		if done is Err {
@@ -192,5 +192,5 @@ fn main() -> Result<(), String> {
 	print(
 		"{frames} frames of {WIDTH}x{HEIGHT} through MIT-SHM: {(rate * 10.0).into_i64_trunc() / 10} fps; medians in ms: stage {median(built)}, software render {median(drawn)}, copy into the segment {median(copied)}, ShmPutImage to completion {median(put)}\n"
 	);
-	Result<(), String>::Ok(())
+	Result::Ok(())
 }

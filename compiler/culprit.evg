@@ -18,11 +18,11 @@ const MOST_CANDIDATES: usize = 24;
 const SMALL: isize = 1 << 40;
 
 fn culprit(verifier: &mut Verifier, goal: usize, at: usize) -> String {
-	let leaves = Vec(usize)::new();
+	let leaves = Vec<usize>::new();
 	verifier.prover.terms.atoms(goal, &mut leaves);
-	let chosen = Option(Cause)::None();
+	let chosen = Option<Cause>::None();
 	let step: usize = 0;
-	let given = Option(Cause)::None();
+	let given = Option<Cause>::None();
 	let given_step: usize = 0;
 	for i in 0..leaves.len {
 		let cause = cause_of(verifier, leaves[i]);
@@ -61,20 +61,22 @@ fn culprit(verifier: &mut Verifier, goal: usize, at: usize) -> String {
 
 fn returned_by(verifier: &Verifier, spot: Spot, step: usize) -> bool {
 	let inst = verifier.lowering.program.routines
-		.try_index(verifier.current).or_panic().insts
+		.try_index(verifier.current)
+		.or_panic().insts
 		.try_index(step);
 	inst is Some && inst.or_panic().kind == Inst::CALL && spot.region == inst.or_panic().to.slot
 }
 
-fn touched(verifier: &mut Verifier, at: usize) -> Option(Cause) {
+fn touched(verifier: &mut Verifier, at: usize) -> Option<Cause> {
 	let text = stated_at(verifier, at);
-	let found = Option(Cause)::None();
+	let found = Option<Cause>::None();
 	let k = verifier.wiped.len;
 	while found is None && k != 0 {
 		k -= 1;
 		let wipe = *verifier.wiped.try_index(k).or_panic();
 		let found_inst = verifier.lowering.program.routines
-			.try_index(verifier.current).or_panic().insts
+			.try_index(verifier.current)
+			.or_panic().insts
 			.try_index(wipe.step);
 		if found_inst is None {
 			continue;
@@ -97,12 +99,12 @@ fn touched(verifier: &mut Verifier, at: usize) -> Option(Cause) {
 			let spot = Spot { region: wipe.region, offset: wipe.from };
 			let path = spot_path(verifier, spot, wipe.to - wipe.from, 0);
 			if rooted(text.as_str(), root(path.as_str())) {
-				found = Option(Cause)::Some(Cause {
+				found = Option<Cause>::Some(Cause {
 					term: 0,
 					spot: spot,
 					size: wipe.to - wipe.from,
 					wiped: k,
-					event: Option(usize)::Some(wipe.step),
+					event: Option<usize>::Some(wipe.step),
 				});
 			}
 		}
@@ -116,7 +118,7 @@ fn touched(verifier: &mut Verifier, at: usize) -> Option(Cause) {
 		{
 			let path = spot_path(verifier, cause.spot, cause.size, 0);
 			if rooted(text.as_str(), root(path.as_str())) {
-				found = Option(Cause)::Some(cause);
+				found = Option<Cause>::Some(cause);
 			}
 		}
 	}
@@ -125,8 +127,10 @@ fn touched(verifier: &mut Verifier, at: usize) -> Option(Cause) {
 
 fn declared_here(verifier: &Verifier, slot: usize, at: usize) -> bool {
 	let storage = *verifier.lowering.program.routines
-		.try_index(verifier.current).or_panic().slots
-		.try_index(slot).or_panic();
+		.try_index(verifier.current)
+		.or_panic().slots
+		.try_index(slot)
+		.or_panic();
 	let sources = &verifier.lowering.evaluator.sources;
 	storage.at == 0
 		|| sources.place(storage.at).as_str().starts_with(line_of(sources.place(at).as_str()))
@@ -166,19 +170,19 @@ fn rooted(text: str, name: str) -> bool {
 	false
 }
 
-fn cause_of(verifier: &Verifier, term: usize) -> Option(Cause) {
+fn cause_of(verifier: &Verifier, term: usize) -> Option<Cause> {
 	let k = verifier.causes.len;
 	while k != 0 {
 		k -= 1;
 		let cause = *verifier.causes.try_index(k).or_panic();
 		if cause.term == term {
-			return Option(Cause)::Some(cause);
+			return Option<Cause>::Some(cause);
 		}
 	}
-	Option(Cause)::None()
+	Option<Cause>::None()
 }
 
-fn event_of(verifier: &Verifier, cause: Cause) -> Option(usize) {
+fn event_of(verifier: &Verifier, cause: Cause) -> Option<usize> {
 	if cause.event is Some {
 		return cause.event;
 	}
@@ -201,15 +205,16 @@ fn event_of(verifier: &Verifier, cause: Cause) -> Option(usize) {
 				&& wipe.from < array.offset + origin.size
 				&& array.offset < wipe.to
 		{
-			return Option(usize)::Some(wipe.step);
+			return Option<usize>::Some(wipe.step);
 		}
 	}
-	Option(usize)::None()
+	Option<usize>::None()
 }
 
 fn writing(verifier: &Verifier, step: usize, region: usize) -> bool {
 	let inst = verifier.lowering.program.routines
-		.try_index(verifier.current).or_panic().insts
+		.try_index(verifier.current)
+		.or_panic().insts
 		.try_index(step);
 	if inst is None {
 		return false;
@@ -226,7 +231,8 @@ fn writing(verifier: &Verifier, step: usize, region: usize) -> bool {
 
 fn told(verifier: &mut Verifier, spot: Spot, size: usize, step: usize) -> String {
 	let found = verifier.lowering.program.routines
-		.try_index(verifier.current).or_panic().insts
+		.try_index(verifier.current)
+		.or_panic().insts
 		.try_index(step);
 	if found is None {
 		return "; nothing known here implies it";
@@ -309,7 +315,7 @@ fn located(verifier: &Verifier, step: usize) -> usize {
 
 fn chased(verifier: &mut Verifier, inst: Inst, spot: Spot, size: usize) -> String {
 	let pointer = verifier.lowering.evaluator.types.pointer_size;
-	let written = Option(Plot)::None();
+	let written = Option<Plot>::None();
 	let writers: usize = 0;
 	for i in 0..inst.count {
 		let argument = *verifier.lowering.program.arguments.try_index(inst.list + i).or_panic();
@@ -336,7 +342,7 @@ fn chased(verifier: &mut Verifier, inst: Inst, spot: Spot, size: usize) -> Strin
 				);
 			}
 		}
-		written = Option(Plot)::Some(Plot { slot: i, low: 0, high: usize::MAX });
+		written = Option<Plot>::Some(Plot { slot: i, low: 0, high: usize::MAX });
 	}
 	if writers == 1 && written is Some {
 		return followed(verifier, inst.number, written.or_panic());
@@ -346,15 +352,15 @@ fn chased(verifier: &mut Verifier, inst: Inst, spot: Spot, size: usize) -> Strin
 
 fn followed(verifier: &mut Verifier, callee: usize, plot: Plot) -> String {
 	let routine = callee;
-	let caller = Option(usize)::None();
-	let handed = Option(WrittenAt)::None();
+	let caller = Option<usize>::None();
+	let handed = Option<WrittenAt>::None();
 	let handed_by: usize = 0;
 	for hop in 0..MOST_HOPS {
 		let summary = verifier.borrows.summaries.try_index(routine);
 		if summary is None || verifier.lowering.queue.try_index(routine) is None {
 			return "";
 		}
-		let sites = summary.or_panic().sites.copy();
+		let sites = summary.or_panic().sites.clone();
 		for i in 0..sites.len {
 			if sites[i].through is None && sites[i].plot.meets(plot) {
 				if owned(verifier, sites[i].at) {
@@ -368,15 +374,15 @@ fn followed(verifier: &mut Verifier, callee: usize, plot: Plot) -> String {
 					verifier,
 					handed.or_panic().at,
 					handed_by,
-					Option(usize)::None(),
+					Option<usize>::None(),
 					routine_named(verifier, by, handed.or_panic().at),
 				);
 			}
 		}
-		let next = Option(WrittenAt)::None();
+		let next = Option<WrittenAt>::None();
 		for i in 0..sites.len {
 			if next is None && sites[i].through is Some && sites[i].plot.meets(plot) {
-				next = Option(WrittenAt)::Some(sites[i]);
+				next = Option<WrittenAt>::Some(sites[i]);
 			}
 		}
 		if next is None {
@@ -387,7 +393,7 @@ fn followed(verifier: &mut Verifier, callee: usize, plot: Plot) -> String {
 			handed_by = routine;
 		}
 		let handoff = next.or_panic().through.or_panic();
-		caller = Option(usize)::Some(routine);
+		caller = Option<usize>::Some(routine);
 		routine = handoff.callee;
 		plot = handoff.plot;
 	}
@@ -406,7 +412,7 @@ fn noted(
 	verifier: &Verifier,
 	at: usize,
 	routine: usize,
-	caller: Option(usize),
+	caller: Option<usize>,
 	callee: str,
 ) -> String {
 	let writer = routine_named(verifier, routine, at);
@@ -488,11 +494,13 @@ fn spot_path(verifier: &mut Verifier, spot: Spot, size: usize, depth: usize) -> 
 				{
 					let name = storage.or_panic().name;
 					let held = *verifier.lowering.evaluator.types.all
-						.try_index(type_at(verifier, storage.or_panic().ty, cell.offset, cell.size)).or_panic();
+						.try_index(type_at(verifier, storage.or_panic().ty, cell.offset, cell.size))
+						.or_panic();
 					let of = pointed_by(verifier, held);
 					let info = *verifier.lowering.evaluator.types.all.try_index(of).or_panic();
 					let item = verifier.lowering.evaluator.types.all
-						.try_index(info.of).or_panic().size;
+						.try_index(info.of)
+						.or_panic().size;
 					if info.kind == TypeInfo::ARRAY_HEAD && item != 0 {
 						return if size > item {
 							"{name}"
@@ -500,7 +508,12 @@ fn spot_path(verifier: &mut Verifier, spot: Spot, size: usize, depth: usize) -> 
 							"{name}[{(spot.offset - pointee.spot.offset) / item}]"
 						};
 					}
-					let holder = field_path(verifier, storage.or_panic().ty, cell.offset, cell.size);
+					let holder = field_path(
+						verifier,
+						storage.or_panic().ty,
+						cell.offset,
+						cell.size,
+					);
 					return "*{name}{holder}";
 				}
 			}
@@ -527,12 +540,12 @@ fn field_path(verifier: &Verifier, ty: usize, offset: usize, size: usize) -> Str
 			offset -= index * item;
 			ty = info.of;
 		} else if info.kind == TypeInfo::STRUCT {
-			let next = Option(usize)::None();
+			let next = Option<usize>::None();
 			for i in 0..info.fields.count {
 				let field = types.field(info.fields, i);
 				let end = field.offset + types.all.try_index(field.ty).or_panic().size;
 				if next is None && !field.ideal && field.offset <= offset && offset + size <= end {
-					next = Option(usize)::Some(i);
+					next = Option<usize>::Some(i);
 				}
 			}
 			if next is None {
@@ -564,8 +577,8 @@ fn patterned(verifier: &Verifier, info: TypeInfo) -> bool {
 	tagged && carried
 }
 
-fn example(verifier: &mut Verifier, goal: usize, leaves: &Vec(usize), at: usize) -> String {
-	let known = Vec(KnownTerm)::new();
+fn example(verifier: &mut Verifier, goal: usize, leaves: &Vec<usize>, at: usize) -> String {
+	let known = Vec<KnownTerm>::new();
 	let slots = verifier.lowering.program.routines.try_index(verifier.current).or_panic().slots.len;
 	let viewed = false;
 	for slot in 0..slots.min(verifier.locals) {
@@ -573,8 +586,10 @@ fn example(verifier: &mut Verifier, goal: usize, leaves: &Vec(usize), at: usize)
 	}
 	for slot in 0..slots.min(verifier.locals) {
 		let storage = *verifier.lowering.program.routines
-			.try_index(verifier.current).or_panic().slots
-			.try_index(slot).or_panic();
+			.try_index(verifier.current)
+			.or_panic().slots
+			.try_index(slot)
+			.or_panic();
 		if (in_view(verifier, slot, at) || !viewed)
 			&& written(verifier, storage.name, storage.at, at)
 		{
@@ -588,7 +603,7 @@ fn example(verifier: &mut Verifier, goal: usize, leaves: &Vec(usize), at: usize)
 			);
 		}
 	}
-	let named = Vec(KnownTerm)::new();
+	let named = Vec<KnownTerm>::new();
 	for i in 0..leaves.len {
 		for j in 0..known.len {
 			if named.len < MOST_NAMED
@@ -662,7 +677,7 @@ fn stated_at(verifier: &Verifier, at: usize) -> String {
 	one_line(file.text.try_slice(start, end).or_panic())
 }
 
-fn valued(verifier: &mut Verifier, known: &Vec(KnownTerm), text: str, open: bool) -> String {
+fn valued(verifier: &mut Verifier, known: &Vec<KnownTerm>, text: str, open: bool) -> String {
 	let shown = String::new();
 	let loose = String::new();
 	let count: usize = 0;
@@ -715,7 +730,7 @@ fn word_byte(byte: u8) -> bool {
 		|| byte >= 'A' && byte <= 'Z'
 }
 
-fn said(named: &Vec(KnownTerm), term: usize) -> bool {
+fn said(named: &Vec<KnownTerm>, term: usize) -> bool {
 	for i in 0..named.len {
 		if named[i].term == term {
 			return true;
@@ -724,12 +739,12 @@ fn said(named: &Vec(KnownTerm), term: usize) -> bool {
 	false
 }
 
-fn candidates(verifier: &mut Verifier, goal: usize) -> Vec(isize) {
-	let constants = Vec(isize)::new();
+fn candidates(verifier: &mut Verifier, goal: usize) -> Vec<isize> {
+	let constants = Vec<isize>::new();
 	constants.push(0);
 	constants.push(1);
 	gather_constants(verifier, goal, &mut constants, 0);
-	let found = Vec(isize)::new();
+	let found = Vec<isize>::new();
 	for i in 0..constants.len {
 		let c = constants[i];
 		let near: array(isize, 6) = [c, c - 1, c + 1, 0 - c, 0 - c - 1, 0 - c + 1];
@@ -749,7 +764,7 @@ fn closer(one: &isize, other: &isize) -> bool {
 	a < b || a == b && *one > *other
 }
 
-fn gather_constants(verifier: &Verifier, term: usize, into: &mut Vec(isize), depth: usize) {
+fn gather_constants(verifier: &Verifier, term: usize, into: &mut Vec<isize>, depth: usize) {
 	if depth > 6 || into.len >= MOST_CANDIDATES / 2 {
 		return;
 	}
@@ -830,16 +845,16 @@ fn patterned_at(verifier: &Verifier, at: usize) -> bool {
 	false
 }
 
-fn find(text: str, wanted: str) -> Option(usize) {
+fn find(text: str, wanted: str) -> Option<usize> {
 	if wanted.len > text.len {
-		return Option(usize)::None();
+		return Option<usize>::None();
 	}
 	for i in 0..text.len - wanted.len + 1 {
 		if text.try_slice(i, i + wanted.len).or_panic() == wanted {
-			return Option(usize)::Some(i);
+			return Option<usize>::Some(i);
 		}
 	}
-	Option(usize)::None()
+	Option<usize>::None()
 }
 
 fn type_at(verifier: &Verifier, ty: usize, offset: usize, size: usize) -> usize {
@@ -849,12 +864,12 @@ fn type_at(verifier: &Verifier, ty: usize, offset: usize, size: usize) -> usize 
 		if offset == 0 && size >= info.size || info.kind != TypeInfo::STRUCT {
 			return ty;
 		}
-		let next = Option(usize)::None();
+		let next = Option<usize>::None();
 		for i in 0..info.fields.count {
 			let field = types.field(info.fields, i);
 			let end = field.offset + types.all.try_index(field.ty).or_panic().size;
 			if next is None && !field.ideal && field.offset <= offset && offset + size <= end {
-				next = Option(usize)::Some(i);
+				next = Option<usize>::Some(i);
 			}
 		}
 		if next is None {
@@ -873,7 +888,9 @@ fn pointed_by(verifier: &Verifier, held: TypeInfo) -> usize {
 	}
 	if held.kind == TypeInfo::UNION {
 		for i in 0..held.count {
-			let member = *verifier.lowering.evaluator.types.members.try_index(held.of + i).or_panic();
+			let member = *verifier.lowering.evaluator.types.members
+				.try_index(held.of + i)
+				.or_panic();
 			let info = *verifier.lowering.evaluator.types.all.try_index(member).or_panic();
 			if info.kind == TypeInfo::REF || info.kind == TypeInfo::OWNED {
 				return info.of;

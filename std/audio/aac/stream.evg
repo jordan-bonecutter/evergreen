@@ -39,7 +39,7 @@ impl Stream {
 
 	mut method& parse(
 		bits: &mut Bits,
-		shared: Option(Info),
+		shared: Option<Info>,
 		rate: usize,
 		tables: &Tables,
 		random: &mut u32,
@@ -52,7 +52,7 @@ impl Stream {
 		} else {
 			let parsed = Info::parse(bits, rate);
 			if parsed is None {
-				return Result<(), Error>::Err(Error::UNSUPPORTED);
+				return Result::Err(Error::UNSUPPORTED);
 			}
 			self.info = (parsed as Some);
 		}
@@ -66,18 +66,18 @@ impl Stream {
 		}
 		let pulses = Pulses::parse(bits, &self.info);
 		if pulses is None {
-			return Result<(), Error>::Err(Error::DATA);
+			return Result::Err(Error::DATA);
 		}
 		self.tns_present = bits.flag();
 		if self.tns_present {
 			let parsed = Tns::parse(bits, self.info.short());
 			if parsed is None {
-				return Result<(), Error>::Err(Error::DATA);
+				return Result::Err(Error::DATA);
 			}
 			self.tns = (parsed as Some);
 		}
 		if bits.flag() {
-			return Result<(), Error>::Err(Error::UNSUPPORTED);
+			return Result::Err(Error::UNSUPPORTED);
 		}
 		let decoded = self.coefficients(bits, tables);
 		if decoded is Err {
@@ -85,7 +85,7 @@ impl Stream {
 		}
 		(pulses as Some).apply(&mut self.quantized);
 		self.dequantize(tables, random);
-		Result<(), Error>::Ok(())
+		Result::Ok(())
 	}
 
 	mut method& shape(rate: usize) where rate < 13 {
@@ -104,7 +104,7 @@ impl Stream {
 			while band < bands {
 				let kind = (bits.read(4) & 15).into_u8();
 				if kind == 12 {
-					return Result<(), Error>::Err(Error::DATA);
+					return Result::Err(Error::DATA);
 				}
 				let length: usize = 0;
 				let more = true;
@@ -114,7 +114,7 @@ impl Stream {
 					more = step == escape && length <= bands;
 				}
 				if length == 0 || length > bands - band || bits.is_overrun() {
-					return Result<(), Error>::Err(Error::DATA);
+					return Result::Err(Error::DATA);
 				}
 				for at in band..band + length {
 					self.kinds[slot(group, at.min(63))] = kind;
@@ -122,7 +122,7 @@ impl Stream {
 				band += length;
 			}
 		}
-		Result<(), Error>::Ok(())
+		Result::Ok(())
 	}
 
 	mut method& scale_factors(bits: &mut Bits, global: i32, tables: &Tables) -> Result<(), Error> {
@@ -150,13 +150,13 @@ impl Stream {
 				} else {
 					regular += tables.scale.decode(bits).into_i32() - 60;
 					if regular < 0 || regular > 255 {
-						return Result<(), Error>::Err(Error::DATA);
+						return Result::Err(Error::DATA);
 					}
 					self.scales[at] = regular;
 				}
 			}
 		}
-		Result<(), Error>::Ok(())
+		Result::Ok(())
 	}
 
 	mut method& coefficients(bits: &mut Bits, tables: &Tables) -> Result<(), Error> {
@@ -169,13 +169,13 @@ impl Stream {
 				if kind != ZERO && kind < NOISE {
 					let book = tables.spectral.try_index((kind - 1).into_usize());
 					if book is None {
-						return Result<(), Error>::Err(Error::DATA);
+						return Result::Err(Error::DATA);
 					}
 					for step in 0..length {
 						let start = (window + step) * 128 + self.info.offsets[band];
 						let width = self.info.width(band);
 						if start > 1024 || width > 1024 - start {
-							return Result<(), Error>::Err(Error::DATA);
+							return Result::Err(Error::DATA);
 						}
 						let read = values(
 							bits,
@@ -186,7 +186,7 @@ impl Stream {
 							width,
 						);
 						if !read {
-							return Result<(), Error>::Err(Error::DATA);
+							return Result::Err(Error::DATA);
 						}
 					}
 				}
@@ -194,9 +194,9 @@ impl Stream {
 			window += length;
 		}
 		if bits.is_overrun() {
-			return Result<(), Error>::Err(Error::TRUNCATED);
+			return Result::Err(Error::TRUNCATED);
 		}
-		Result<(), Error>::Ok(())
+		Result::Ok(())
 	}
 
 	mut method& dequantize(tables: &Tables, random: &mut u32) {

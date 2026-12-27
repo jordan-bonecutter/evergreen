@@ -19,7 +19,7 @@ impl Decoder {
 		let movie = Movie::parse(file)?;
 		let count = movie.video.samples.len;
 		let pictures = std::video::h264::decoder::Decoder::new(&movie.video.config)?;
-		Result<Decoder, Error>::Ok(Decoder {
+		Result::Ok(Decoder {
 			movie: movie,
 			pictures: pictures,
 			next_sample: 0,
@@ -41,21 +41,21 @@ impl Decoder {
 		}
 		decoder.next_sample = first;
 		decoder.end = end;
-		Result<Decoder, Error>::Ok(decoder)
+		Result::Ok(decoder)
 	}
 
-	method& boundaries(parts: usize) -> Vec(usize) {
+	method& boundaries(parts: usize) -> Vec<usize> {
 		let samples = &self.movie.video.samples;
 		let size = self.movie.video.config.length_size;
-		let made = Vec(usize)::new();
+		let made = Vec<usize>::new();
 		made.push(0);
 		let wanted = parts.max(1);
 		for part in 1..wanted {
 			let goal = samples.len * part / wanted;
-			let found: Option(usize) = Option(usize)::None();
+			let found: Option<usize> = Option<usize>::None();
 			for at in goal..samples.len {
 				if found is None && at > *made.last() && starts_fresh(samples[at].data, size) {
-					found = Option(usize)::Some(at);
+					found = Option<usize>::Some(at);
 				}
 			}
 			if found is Some {
@@ -67,34 +67,30 @@ impl Decoder {
 	}
 
 	/// The next frame in display order, an `Error` for a damaged stream, or `None` at the end.
-	mut method& next() -> Option(Result<Shown, Error>) {
+	mut method& next() -> Option<Result<Shown, Error>> {
 		while !self.failed {
 			let shown = self.pictures.take(false);
 			if shown is Some {
-				return Option(Result<Shown, Error>)::Some(
-					Result<Shown, Error>::Ok((shown as Some))
-				);
+				return Option::Some(Result<Shown, Error>::Ok((shown as Some)));
 			}
 			let sample = self.movie.video.samples.try_index(self.next_sample);
 			if sample is None || self.next_sample >= self.end {
 				let last = self.pictures.take(true);
 				if last is Some {
-					return Option(Result<Shown, Error>)::Some(
-						Result<Shown, Error>::Ok((last as Some))
-					);
+					return Option::Some(Result<Shown, Error>::Ok((last as Some)));
 				}
 				self.failed = true;
-				return Option(Result<Shown, Error>)::None();
+				return Option::None();
 			}
 			let data = (sample as Some).data;
 			self.next_sample += 1;
 			let done = self.pictures.sample(data);
 			if done is Err {
 				self.failed = true;
-				return Option(Result<Shown, Error>)::Some(Result<Shown, Error>::Err(done.error()));
+				return Option::Some(Result<Shown, Error>::Err(done.error()));
 			}
 		}
-		Option(Result<Shown, Error>)::None()
+		Option::None()
 	}
 }
 

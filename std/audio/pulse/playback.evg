@@ -41,7 +41,7 @@ impl Playback {
 	fn open(name: str, channels: Channels, rate: Rate, muted: bool) -> Result<Playback, String> {
 		let connected = Client::open(name);
 		if connected is Err {
-			return Result<Playback, String>::Err(connected.error());
+			return Result::Err(connected.error());
 		}
 		let client = connected as Ok;
 		let count = channels.count.into_u8();
@@ -65,7 +65,7 @@ impl Playback {
 		request.properties("media.name", name);
 		let created = client.call(request);
 		if created is Err {
-			return Result<Playback, String>::Err(created.error());
+			return Result::Err(created.error());
 		}
 		let reply = created as Ok;
 		let reader = Reader::over(reply.body.as_str());
@@ -75,22 +75,15 @@ impl Playback {
 		reader.u32();
 		let missing = reader.u32().into_usize();
 		if reader.failed {
-			return Result<Playback, String>::Err("the sound server's stream reply is damaged");
+			return Result::Err("the sound server's stream reply is damaged");
 		}
 		client.granted = missing.min(Packet::MOST);
-		Result<Playback, String>::Ok(Playback {
-			client: client,
-			channel: channel,
-			channels: channels,
-			rate: rate,
-		})
+		Result::Ok(Playback { client: client, channel: channel, channels: channels, rate: rate })
 	}
 
 	mut method& write(frames: &Frames<i16>) -> Result<(), String> {
 		if !frames.channels.eq(self.channels) || !frames.rate.eq(self.rate) {
-			return Result<(), String>::Err(
-				"these frames do not have the stream's channels and rate"
-			);
+			return Result::Err("these frames do not have the stream's channels and rate");
 		}
 		let bytes = frames.little_endian();
 		let rest = bytes.as_str();
@@ -110,7 +103,7 @@ impl Playback {
 			self.client.granted -= self.client.granted.min(piece.len);
 			rest = rest.after(piece.len);
 		}
-		Result<(), String>::Ok(())
+		Result::Ok(())
 	}
 
 	mut method& drain() -> Result<(), String> {
@@ -118,9 +111,9 @@ impl Playback {
 		request.u32(self.channel);
 		let drained = self.client.call(request);
 		if drained is Err {
-			return Result<(), String>::Err(drained.error());
+			return Result::Err(drained.error());
 		}
-		Result<(), String>::Ok(())
+		Result::Ok(())
 	}
 
 	mut method& latency() -> Result<u64, String> {
@@ -129,7 +122,7 @@ impl Playback {
 		request.timeval(0, 0);
 		let answered = self.client.call(request);
 		if answered is Err {
-			return Result<u64, String>::Err(answered.error());
+			return Result::Err(answered.error());
 		}
 		let reply = answered as Ok;
 		let reader = Reader::over(reply.body.as_str());
@@ -143,10 +136,10 @@ impl Playback {
 		let written = reader.s64();
 		let read = reader.s64();
 		if reader.failed {
-			return Result<u64, String>::Err("the sound server's latency reply is damaged");
+			return Result::Err("the sound server's latency reply is damaged");
 		}
 		let queued = (written - read).max(0).into_u64_bits();
 		let per_second = (2 * self.channels.count).into_u64() * self.rate.hertz.into_u64();
-		Result<u64, String>::Ok(sink + queued * 1000000 / per_second.max(1))
+		Result::Ok(sink + queued * 1000000 / per_second.max(1))
 	}
 }

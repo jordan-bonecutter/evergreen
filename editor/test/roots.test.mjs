@@ -283,7 +283,7 @@ const carried = () => {
 
 await check('a lone main.evg outside any checkout is checked with the library the server carries', async (session) => {
   assert.ok(!away.startsWith(`${root}/`), `${away} is inside the checkout`);
-  const directory = program(away, 'lone', { 'main.evg': 'fn main() {\n\tlet v = Vec(u8)::new();\n\tv.push(1);\n\tprint("{v.len}\\n");\n}\n' });
+  const directory = program(away, 'lone', { 'main.evg': 'fn main() {\n\tlet v = Vec<u8>::new();\n\tv.push(1);\n\tprint("{v.len}\\n");\n}\n' });
   const path = `${directory}/main.evg`;
   assert.equal(await session.open(path), 'verified');
   const text = readFileSync(path, 'utf8');
@@ -318,7 +318,7 @@ const layered = () => {
 
 await check('an overlay root named first in EVG_ROOT serves its modules and the checkout serves the rest', async (session) => {
   const directory = program(away, 'layered', {
-    'main.evg': 'use std::kernel::solo;\nuse std::marker::marked;\n\nfn main() {\n\tlet v = Vec(usize)::new();\n\tv.push(marked());\n\tprint("{v.len} {solo()}\\n");\n}\n',
+    'main.evg': 'use std::kernel::solo;\nuse std::marker::marked;\n\nfn main() {\n\tlet v = Vec<usize>::new();\n\tv.push(marked());\n\tprint("{v.len} {solo()}\\n");\n}\n',
   });
   const path = `${directory}/main.evg`;
   const text = readFileSync(path, 'utf8');

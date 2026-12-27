@@ -39,14 +39,14 @@ type Proofs = struct {
 	proven: Proven;
 	salt: Digest;
 	key: Digest;
-	memo: Vec(Digest);
-	areas: Vec(Digest);
+	memo: Vec<Digest>;
+	areas: Vec<Digest>;
 	twins: HashMap(usize, usize);
-	stack: Vec(usize);
+	stack: Vec<usize>;
 	reach: usize;
 	sound: bool;
 	casts: usize;
-	pledges: Vec(usize);
+	pledges: Vec<usize>;
 };
 
 impl Proofs {
@@ -147,14 +147,14 @@ impl Proofs {
 			proven: proven,
 			salt: salt,
 			key: Digest::none(),
-			memo: Vec(Digest)::new(),
-			areas: Vec(Digest)::new(),
+			memo: Vec<Digest>::new(),
+			areas: Vec<Digest>::new(),
 			twins: HashMap(usize, usize)::new(),
-			stack: Vec(usize)::new(),
+			stack: Vec<usize>::new(),
 			reach: usize::MAX,
 			sound: false,
 			casts: usize::MAX,
-			pledges: Vec(usize)::new(),
+			pledges: Vec<usize>::new(),
 		}
 	}
 
@@ -704,23 +704,23 @@ impl Proofs {
 			version: 0,
 			seen: 0,
 			counted: into.word(summary.counted),
-			places: Vec(Writing)::new(),
+			places: Vec<Writing>::new(),
 			probed: false,
-			probes: Vec(Probe)::new(),
-			code: Vec(Inst)::new(),
+			probes: Vec<Probe>::new(),
+			code: Vec<Inst>::new(),
 			named: into.word(summary.named),
-			owed: Vec(Owed)::new(),
-			rough: Vec(WordSet)::new(),
-			floors: Vec(Floor)::new(),
-			frees: Vec(Freed)::new(),
-			ties: Vec(Tie)::new(),
-			slots: Vec(usize)::new(),
+			owed: Vec<Owed>::new(),
+			rough: Vec<WordSet>::new(),
+			floors: Vec<Floor>::new(),
+			frees: Vec<Freed>::new(),
+			ties: Vec<Tie>::new(),
+			slots: Vec<usize>::new(),
 			roster: Roster {
-				areas: Vec(usize)::new(),
-				pairs: Vec(Tie)::new(),
-				slots: Vec(usize)::new(),
+				areas: Vec<usize>::new(),
+				pairs: Vec<Tie>::new(),
+				slots: Vec<usize>::new(),
 			},
-			sites: Vec(WrittenAt)::new(),
+			sites: Vec<WrittenAt>::new(),
 		};
 		let places = (borrows.summaries.try_index(index) as Some).places.len;
 		into.take(places);
@@ -894,19 +894,19 @@ fn make_directory_path(path: str) {
 	make_directory(full.data, full.len, 0x1ED);
 }
 
-fn cache_root() -> Option(String) {
+fn cache_root() -> Option<String> {
 	let chosen = variable("EVG_CACHE");
 	if chosen is Some {
 		let dir = chosen as Some;
 		if dir.len != 0 {
-			return Option(String)::Some("{dir}");
+			return Option<String>::Some("{dir}");
 		}
 	}
 	let xdg = variable("XDG_CACHE_HOME");
 	if xdg is Some {
 		let dir = xdg as Some;
 		if dir.len != 0 {
-			return Option(String)::Some("{dir}/evg");
+			return Option<String>::Some("{dir}/evg");
 		}
 	}
 	let home = variable("HOME");
@@ -915,31 +915,31 @@ fn cache_root() -> Option(String) {
 		if dir.len != 0 {
 			let parent = "{dir}/.cache";
 			make_directory_path(parent.as_str());
-			return Option(String)::Some("{dir}/.cache/evg");
+			return Option<String>::Some("{dir}/.cache/evg");
 		}
 	}
-	Option(String)::None()
+	Option<String>::None()
 }
 
-fn cache_file(compiler: str, salt: Digest, committed: bool) -> Option(str) {
+fn cache_file(compiler: str, salt: Digest, committed: bool) -> Option<str> {
 	let root = cache_root();
 	if root is None {
-		return Option(str)::None();
+		return Option<str>::None();
 	}
 	let dir = root as Some;
 	make_directory_path(dir.as_str());
 	if committed {
 		let low = salt.low.into_usize_trunc();
 		let high = salt.high.into_usize_trunc();
-		return Option(str)::Some("{dir}/commit-{low}-{high}.proofs".leak().as_str());
+		return Option<str>::Some("{dir}/commit-{low}-{high}.proofs".leak().as_str());
 	}
 	let full = "{compiler}";
 	let key = Digest::of(&full.bytes).low.into_usize_trunc();
 	let file = name(compiler);
-	Option(str)::Some("{dir}/{file}-{key}.proofs".leak().as_str())
+	Option<str>::Some("{dir}/{file}-{key}.proofs".leak().as_str())
 }
 
-fn identity(binary: &Vec(u8)) -> Digest {
+fn identity(binary: &Vec<u8>) -> Digest {
 	if binary.len >= 24 {
 		let magic = word(binary, binary.len - 8);
 		if magic == Proofs::STAMP || magic == Proofs::COMMIT {
@@ -952,11 +952,11 @@ fn identity(binary: &Vec(u8)) -> Digest {
 	Digest::of(binary)
 }
 
-fn committed(binary: &Vec(u8)) -> bool {
+fn committed(binary: &Vec<u8>) -> bool {
 	binary.len >= 24 && word(binary, binary.len - 8) == Proofs::COMMIT
 }
 
-fn stamp(image: &mut Vec(u8), commit: str) {
+fn stamp(image: &mut Vec<u8>, commit: str) {
 	if commit.len == 32 {
 		let low = hex_word(commit, 0);
 		let high = hex_word(commit, 16);
@@ -973,22 +973,22 @@ fn stamp(image: &mut Vec(u8), commit: str) {
 	spell(image, Proofs::STAMP);
 }
 
-fn hex_word(text: str, from: usize) -> Option(u64) {
+fn hex_word(text: str, from: usize) -> Option<u64> {
 	if text.len < from + 16 {
-		return Option(u64)::None();
+		return Option<u64>::None();
 	}
 	let made: u64 = 0;
 	for i in from..from + 16 {
 		let digit = hex_value(text[i]);
 		if digit is None {
-			return Option(u64)::None();
+			return Option<u64>::None();
 		}
 		made = made * 16 + (digit as Some).into_u64();
 	}
-	Option(u64)::Some(made)
+	Option<u64>::Some(made)
 }
 
-fn spell(image: &mut Vec(u8), word: u64) {
+fn spell(image: &mut Vec<u8>, word: u64) {
 	for i in 0..8 {
 		image.push((word >> (8 * i).into_u64()).into_u8_trunc());
 	}

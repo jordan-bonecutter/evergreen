@@ -40,7 +40,7 @@ fn coefficients(
 	engine: &mut Engine,
 	category: usize,
 	count: usize,
-	flag: Option(u32),
+	flag: Option<u32>,
 	into: &mut array(i32, 64),
 ) -> usize {
 	let kind = category.min(13);
@@ -126,7 +126,7 @@ fn coefficients(
 	found
 }
 
-fn flag_term(found: Option((&const Info, usize)), intra: bool, base: usize) -> u32 {
+fn flag_term(found: Option<(&const Info, usize)>, intra: bool, base: usize) -> u32 {
 	if found is None {
 		return intra.into_u32();
 	}
@@ -137,56 +137,49 @@ fn flag_term(found: Option((&const Info, usize)), intra: bool, base: usize) -> u
 	(pair.0.counts[(base + pair.1) % 48] != 0).into_u32()
 }
 
-fn neighbour_counts(here: &const Info, around: &Around, x: i64, y: i64) -> Option(
-	(&const Info, usize)
-) {
+fn neighbour_counts(here: &const Info, around: &Around, x: i64, y: i64) -> Option<(
+	&const Info,
+	usize,
+)> {
 	if x >= 0 && y >= 0 {
-		return Option((&const Info, usize))::Some(
-			(here, raster(x.into_usize_trunc(), y.into_usize_trunc()))
-		);
+		return Option::Some((here, raster(x.into_usize_trunc(), y.into_usize_trunc())));
 	}
 	if x < 0 {
 		if around.left is None {
-			return Option((&const Info, usize))::None();
+			return Option::None();
 		}
-		return Option((&const Info, usize))::Some(
-			((around.left as Some), raster(3, y.into_usize_trunc()))
-		);
+		return Option::Some(((around.left as Some), raster(3, y.into_usize_trunc())));
 	}
 	if around.top is None {
-		return Option((&const Info, usize))::None();
+		return Option::None();
 	}
-	Option((&const Info, usize))::Some(((around.top as Some), raster(x.into_usize_trunc(), 3)))
+	Option::Some(((around.top as Some), raster(x.into_usize_trunc(), 3)))
 }
 
-fn chroma_neighbour(here: &const Info, around: &Around, x: i64, y: i64, rows: usize) -> Option(
-	(&const Info, usize)
-) {
+fn chroma_neighbour(here: &const Info, around: &Around, x: i64, y: i64, rows: usize) -> Option<(
+	&const Info,
+	usize,
+)> {
 	let last = rows.max(1) - 1;
 	if x >= 0 && y >= 0 {
-		return Option((&const Info, usize))::Some(
-			(here, y.into_usize_trunc().min(3) * 2 + (x.into_usize_trunc() & 1))
-		);
+		return Option::Some((here, y.into_usize_trunc().min(3) * 2 + (x.into_usize_trunc() & 1)));
 	}
 	if x < 0 {
 		if around.left is None {
-			return Option((&const Info, usize))::None();
+			return Option::None();
 		}
-		return Option((&const Info, usize))::Some(
-			((around.left as Some), y.into_usize_trunc().min(3) * 2 + 1)
-		);
+		return Option::Some(((around.left as Some), y.into_usize_trunc().min(3) * 2 + 1));
 	}
 	if around.top is None {
-		return Option((&const Info, usize))::None();
+		return Option::None();
 	}
-	Option((&const Info, usize))::Some(
-		((around.top as Some), last.min(3) * 2 + (x.into_usize_trunc() & 1))
-	)
+	Option::Some(((around.top as Some), last.min(3) * 2 + (x.into_usize_trunc() & 1)))
 }
 
-fn large_neighbour(here: &const Info, around: &Around, x: i64, y: i64) -> Option(
-	(&const Info, usize)
-) {
+fn large_neighbour(here: &const Info, around: &Around, x: i64, y: i64) -> Option<(
+	&const Info,
+	usize,
+)> {
 	let found = neighbour_counts(here, around, x, y);
 	if found is None || (x >= 0 && y >= 0) {
 		return found;
@@ -195,10 +188,10 @@ fn large_neighbour(here: &const Info, around: &Around, x: i64, y: i64) -> Option
 	if pair.0.transform_8x8 || pair.0.kind == PCM || pair.0.skip {
 		return found;
 	}
-	Option((&const Info, usize))::Some((here, 48))
+	Option::Some((here, 48))
 }
 
-fn dc_term(found: Option(&const Info), intra: bool, which: usize) -> u32 {
+fn dc_term(found: Option<&const Info>, intra: bool, which: usize) -> u32 {
 	if found is None {
 		return intra.into_u32();
 	}
@@ -227,7 +220,7 @@ fn luma_cabac(
 	if whole {
 		let flag = dc_term(around.left, intra, which) + 2 * dc_term(around.top, intra, which);
 		levels = [0; 64];
-		let count = coefficients(engine, first, 16, Option(u32)::Some(flag), &mut levels);
+		let count = coefficients(engine, first, 16, Option<u32>::Some(flag), &mut levels);
 		info.dc_coded[which] = count > 0;
 		let small: array(i32, 16) = [0; 16];
 		for at in 0..16 {
@@ -255,9 +248,9 @@ fn luma_cabac(
 						intra,
 						base,
 					);
-					Option(u32)::Some(left + 2 * top)
+					Option<u32>::Some(left + 2 * top)
 				} else {
-					Option(u32)::None()
+					Option::None()
 				};
 				levels = [0; 64];
 				let category: usize = if which == 0 { 5 } else { first + 3 };
@@ -308,7 +301,7 @@ fn luma_cabac(
 				engine,
 				category,
 				16 - start,
-				Option(u32)::Some(left + 2 * top),
+				Option<u32>::Some(left + 2 * top),
 				&mut levels,
 			);
 			info.counts[base + r] = count.min(16).into_u8_trunc();
@@ -365,7 +358,7 @@ fn residual_cabac(
 			let flag = dc_term(around.left, intra, 1 + component)
 				+ 2 * dc_term(around.top, intra, 1 + component);
 			levels = [0; 64];
-			let count = coefficients(engine, 3, blocks, Option(u32)::Some(flag), &mut levels);
+			let count = coefficients(engine, 3, blocks, Option<u32>::Some(flag), &mut levels);
 			info.dc_coded[1 + component] = count > 0;
 			let small: array(i32, 16) = [0; 16];
 			for at in 0..8 {
@@ -393,7 +386,7 @@ fn residual_cabac(
 					engine,
 					4,
 					15,
-					Option(u32)::Some(left + 2 * top),
+					Option<u32>::Some(left + 2 * top),
 					&mut levels,
 				);
 				let at = (base + k) % 48;

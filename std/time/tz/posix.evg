@@ -91,7 +91,7 @@ impl Reader {
 		self.at = at;
 		let named = text.slice(from, at);
 		if named.len < 3 || (quoted && !self.eat('>')) {
-			return Option<Abbreviation>::None();
+			return Option::None();
 		}
 		Abbreviation::of(named)
 	}
@@ -103,24 +103,24 @@ impl Reader {
 		}
 		let hours = self.number(if most_hours > 99 { 3 } else { 2 });
 		if hours is None || (hours as Some) > most_hours {
-			return Option<i64>::None();
+			return Option::None();
 		}
 		let seconds = (hours as Some) * HOUR;
 		if self.eat(':') {
 			let minutes = self.number(2);
 			if minutes is None || (minutes as Some) > 59 {
-				return Option<i64>::None();
+				return Option::None();
 			}
 			seconds += (minutes as Some) * 60;
 			if self.eat(':') {
 				let rest = self.number(2);
 				if rest is None || (rest as Some) > 59 {
-					return Option<i64>::None();
+					return Option::None();
 				}
 				seconds += rest as Some;
 			}
 		}
-		Option<i64>::Some(sign * seconds)
+		Option::Some(sign * seconds)
 	}
 
 	mut method& moment() -> Option<Moment> {
@@ -135,7 +135,7 @@ impl Reader {
 		if self.eat('J') {
 			let day = self.number(3);
 			if day is None || (day as Some) < 1 || (day as Some) > 365 {
-				return Option<Moment>::None();
+				return Option::None();
 			}
 			found.form = JULIAN;
 			found.day = day as Some;
@@ -146,7 +146,7 @@ impl Reader {
 			let dotted_again = self.eat('.');
 			let day = self.number(1);
 			if month is None || week is None || day is None || !dotted || !dotted_again {
-				return Option<Moment>::None();
+				return Option::None();
 			}
 			if (month as Some) < 1
 				|| (month as Some) > 12
@@ -154,7 +154,7 @@ impl Reader {
 				|| (week as Some) > 5
 				|| (day as Some) > 6
 			{
-				return Option<Moment>::None();
+				return Option::None();
 			}
 			found.form = WEEKDAY;
 			found.month = month as Some;
@@ -163,18 +163,18 @@ impl Reader {
 		} else {
 			let day = self.number(3);
 			if day is None || (day as Some) > 365 {
-				return Option<Moment>::None();
+				return Option::None();
 			}
 			found.day = day as Some;
 		}
 		if self.eat('/') {
 			let time = self.clock(167);
 			if time is None {
-				return Option<Moment>::None();
+				return Option::None();
 			}
 			found.time = time as Some;
 		}
-		Option<Moment>::Some(found)
+		Option::Some(found)
 	}
 }
 
@@ -205,11 +205,11 @@ impl Posix {
 		let standard_name = reader.name();
 		let standard_clock = reader.clock(24);
 		if standard_name is None || standard_clock is None {
-			return Option<Posix>::None();
+			return Option::None();
 		}
 		let standard_offset = Offset::from_seconds(-(standard_clock as Some));
 		if standard_offset is None {
-			return Option<Posix>::None();
+			return Option::None();
 		}
 		let standard = ZoneInfo {
 			offset: standard_offset as Some,
@@ -217,27 +217,24 @@ impl Posix {
 			abbreviation: standard_name as Some,
 		};
 		if reader.ended() {
-			return Option<Posix>::Some(Posix {
-				standard: standard,
-				daylight: Option<Daylight>::None(),
-			});
+			return Option::Some(Posix { standard: standard, daylight: Option<Daylight>::None() });
 		}
 		let daylight_name = reader.name();
 		if daylight_name is None {
-			return Option<Posix>::None();
+			return Option::None();
 		}
 		let next = reader.peek();
 		let daylight_seconds = standard.offset.seconds() + HOUR;
 		if is_digit(next) || next == '+' || next == '-' {
 			let daylight_clock = reader.clock(24);
 			if daylight_clock is None {
-				return Option<Posix>::None();
+				return Option::None();
 			}
 			daylight_seconds = -(daylight_clock as Some);
 		}
 		let daylight_offset = Offset::from_seconds(daylight_seconds);
 		if daylight_offset is None {
-			return Option<Posix>::None();
+			return Option::None();
 		}
 		let rules = if reader.ended() { Reader { text: ",M3.2.0,M11.1.0", at: 0 } } else { reader };
 		let comma = rules.eat(',');
@@ -245,9 +242,9 @@ impl Posix {
 		let comma_again = rules.eat(',');
 		let end = rules.moment();
 		if !comma || !comma_again || start is None || end is None || !rules.ended() {
-			return Option<Posix>::None();
+			return Option::None();
 		}
-		Option<Posix>::Some(Posix {
+		Option::Some(Posix {
 			standard: standard,
 			daylight: Option<Daylight>::Some(Daylight {
 				info: ZoneInfo {

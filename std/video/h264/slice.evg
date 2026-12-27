@@ -170,10 +170,10 @@ fn intra_macroblock<D: Depth>(
 	info.mb_type = kind.min(255).into_u8_trunc();
 	if kind == 25 {
 		pcm(stream, picture, column, row, info, pps, header);
-		return Result<(), Error>::Ok(());
+		return Result::Ok(());
 	}
 	if kind > 25 {
-		return Result<(), Error>::Err(Error::DATA);
+		return Result::Err(Error::DATA);
 	}
 	if kind == 0 {
 		info.kind = INTRA_4X4;
@@ -211,7 +211,7 @@ fn intra_macroblock<D: Depth>(
 		header.field,
 	);
 	if stream.failed() {
-		return Result<(), Error>::Err(Error::DATA);
+		return Result::Err(Error::DATA);
 	}
 	reconstruct_intra(
 		&mut picture.frame,
@@ -222,14 +222,14 @@ fn intra_macroblock<D: Depth>(
 		&around,
 		pps.constrained_intra,
 	);
-	Result<(), Error>::Ok(())
+	Result::Ok(())
 }
 
 type Shared<D: Depth = Eight> = struct {
 	header: &const Header;
 	pps: &const Pps;
 	dequant: &const Dequant;
-	slots: &const Vec(Slot<D>);
+	slots: &const Vec<Slot<D>>;
 	references: &const References;
 };
 
@@ -348,7 +348,7 @@ fn inter_macroblock<D: Depth>(
 		shared.header.field,
 	);
 	if stream.failed() {
-		return Result<(), Error>::Err(Error::DATA);
+		return Result::Err(Error::DATA);
 	}
 	predict_and_place(picture, address, info, &parts, &coded, shared)
 }
@@ -379,10 +379,10 @@ fn predict_and_place<D: Depth>(
 		references.structure,
 	);
 	if predicted is None {
-		return Result<(), Error>::Err(Error::DATA);
+		return Result::Err(Error::DATA);
 	}
 	inter::reconstruct_inter(&mut picture.frame, column, row, info, coded, &(predicted as Some));
-	Result<(), Error>::Ok(())
+	Result::Ok(())
 }
 
 fn skip_macroblock<D: Depth>(
@@ -447,11 +447,11 @@ fn decode<D: Depth>(
 		if header.kind != I_SLICE {
 			let run = stream.ue();
 			if run.into_usize() > total {
-				return Result<(), Error>::Err(Error::MACROBLOCK);
+				return Result::Err(Error::MACROBLOCK);
 			}
 			for step in 0..run {
 				if address >= total {
-					return Result<(), Error>::Err(Error::MACROBLOCK);
+					return Result::Err(Error::MACROBLOCK);
 				}
 				let info = fresh_info(slice, header);
 				let done = skip_macroblock(picture, address, &mut info, qp, shared);
@@ -462,11 +462,11 @@ fn decode<D: Depth>(
 				address += 1;
 			}
 			if run > 0 && !stream.more() {
-				return Result<(), Error>::Ok(());
+				return Result::Ok(());
 			}
 		}
 		if address >= total || columns == 0 {
-			return Result<(), Error>::Err(Error::MACROBLOCK);
+			return Result::Err(Error::MACROBLOCK);
 		}
 		let info = fresh_info(slice, header);
 		let kind = stream.ue();
@@ -501,8 +501,8 @@ fn decode<D: Depth>(
 		keep(picture, address, info);
 		address += 1;
 		if !stream.more() {
-			return Result<(), Error>::Ok(());
+			return Result::Ok(());
 		}
 	}
-	Result<(), Error>::Ok(())
+	Result::Ok(())
 }

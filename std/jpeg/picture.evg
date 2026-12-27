@@ -1,5 +1,5 @@
 use std::image::format::Format;
-use std::image::image::Image;
+use std::image::Image;
 use std::jpeg::bits::Bits;
 use std::jpeg::block::block;
 use std::jpeg::colour::cmyk_row;
@@ -22,8 +22,8 @@ use std::jpeg::spectrum::dequantize_wide;
 
 type Picture = struct {
 	frame: Frame;
-	planes: Vec(Plane);
-	streamed: Option(Image);
+	planes: Vec<Plane>;
+	streamed: Option<Image>;
 	spectrum: Spectrum;
 	smooth: bool;
 	layered: bool;
@@ -32,7 +32,7 @@ type Picture = struct {
 
 impl Picture {
 	fn new(frame: Frame, progressive: bool, smooth: bool, deep: bool) -> Picture {
-		let planes = Vec(Plane)::new();
+		let planes = Vec<Plane>::new();
 		for at in 0..frame.components.len {
 			planes.push(Plane::new(0, 0));
 		}
@@ -40,7 +40,7 @@ impl Picture {
 		Picture {
 			frame: frame,
 			planes: planes,
-			streamed: Option(Image)::None(),
+			streamed: Option<Image>::None(),
 			spectrum: spectrum,
 			smooth: smooth,
 			layered: progressive,
@@ -66,7 +66,7 @@ impl Picture {
 		(self.streamed is None)
 	}
 
-	method& blank(transform: u8) -> Option(Image) {
+	method& blank(transform: u8) -> Option<Image> {
 		Image::try_new(
 			self.frame.width,
 			self.frame.height,
@@ -91,7 +91,7 @@ impl Picture {
 		let streaming = scan.parts.len == self.planes.len
 			&& self.is_untouched()
 			&& !(self.smooth && self.is_subsampled());
-		let made = if streaming { self.blank(transform) } else { Option(Image)::None() };
+		let made = if streaming { self.blank(transform) } else { Option<Image>::None() };
 		if streaming && made is None {
 			return false;
 		}
@@ -109,7 +109,7 @@ impl Picture {
 			}
 		}
 		let every = if restart == 0 { units } else { restart };
-		let predictions = Vec(i32)::filled(0, scan.parts.len);
+		let predictions = Vec<i32>::filled(0, scan.parts.len);
 		let bits = Bits::over(data);
 		let coefficients: array(i16, 64) = [0; 64];
 		let band: usize = if single { 8 } else { 8 * self.frame.down };
@@ -142,7 +142,7 @@ impl Picture {
 					row,
 					transform,
 				);
-				made = Option(Image)::Some(image);
+				made = Option<Image>::Some(image);
 			}
 		}
 		if made is Some {
@@ -154,7 +154,7 @@ impl Picture {
 	mut method& unit(
 		scan: &Scan,
 		bits: &mut Bits,
-		predictions: &mut Vec(i32),
+		predictions: &mut Vec<i32>,
 		coefficients: &mut array(i16, 64),
 		column: usize,
 		row: usize,
@@ -211,7 +211,7 @@ impl Picture {
 			}
 		}
 		let every = if restart == 0 { units } else { restart };
-		let predictions = Vec(i32)::filled(0, scan.parts.len);
+		let predictions = Vec<i32>::filled(0, scan.parts.len);
 		let run: u32 = 0;
 		let bits = Bits::over(data);
 		for unit in 0..units {
@@ -364,9 +364,9 @@ impl Picture {
 		let second = String::new();
 		let third = String::new();
 		let luma = String::new();
-		luma.bytes = Vec(u8)::filled(0, width);
-		second.bytes = Vec(u8)::filled(0, width);
-		third.bytes = Vec(u8)::filled(0, width);
+		luma.bytes = Vec<u8>::filled(0, width);
+		second.bytes = Vec<u8>::filled(0, width);
+		third.bytes = Vec<u8>::filled(0, width);
 		let halved = !rgb && !self.smooth && self.planes.len == 3 && self.is_halved();
 		for y in from..to {
 			let first = self.row(0, y, origin, &mut luma);
@@ -385,7 +385,7 @@ impl Picture {
 				);
 			} else if self.planes.len == 4 {
 				let fourth = String::new();
-				fourth.bytes = Vec(u8)::filled(0, width);
+				fourth.bytes = Vec<u8>::filled(0, width);
 				cmyk_row(
 					first,
 					self.row(1, y, origin, &mut second),
@@ -439,8 +439,8 @@ impl Picture {
 			&& red.down == blue.down
 	}
 
-	method& smoothing() -> Vec(Smoothing) {
-		let all = Vec(Smoothing)::new();
+	method& smoothing() -> Vec<Smoothing> {
+		let all = Vec<Smoothing>::new();
 		if !self.layered {
 			return all;
 		}
@@ -450,13 +450,13 @@ impl Picture {
 			let quant = self.spectrum.quant(index);
 			let known = self.spectrum.known_bits(index);
 			if !self.spectrum.is_latched(index) || known[0] < 0 {
-				return Vec(Smoothing)::new();
+				return Vec<Smoothing>::new();
 			}
 			let steps: array(i64, 10) = [0; 10];
 			let interpolates = true;
 			for at in 0..10 {
 				if quant.steps[at] == 0 {
-					return Vec(Smoothing)::new();
+					return Vec<Smoothing>::new();
 				}
 				steps[at] = quant.steps[at].into_i64();
 				if at > 0 {
@@ -479,7 +479,7 @@ impl Picture {
 			});
 		}
 		if !useful {
-			return Vec(Smoothing)::new();
+			return Vec<Smoothing>::new();
 		}
 		all
 	}
@@ -488,7 +488,7 @@ impl Picture {
 		index: usize,
 		column: usize,
 		row: usize,
-		smoothing: &Vec(Smoothing),
+		smoothing: &Vec<Smoothing>,
 		into: &mut array(i16, 64),
 	) {
 		self.spectrum.copy(index, column, row, into);
@@ -509,8 +509,8 @@ impl Picture {
 		settings.estimate(&window, into);
 	}
 
-	mut method& deep_image(transform: u8) -> Option(Image) {
-		let planes = Vec(Deep)::new();
+	mut method& deep_image(transform: u8) -> Option<Image> {
+		let planes = Vec<Deep>::new();
 		let coefficients: array(i32, 64) = [0; 64];
 		let block: array(i16, 64) = [0; 64];
 		let smoothing = self.smoothing();
@@ -535,9 +535,9 @@ impl Picture {
 		}
 		let image = made as Some;
 		let width = self.frame.width;
-		let lines = Vec(Vec(i64))::new();
+		let lines = Vec<Vec<i64>>::new();
 		for index in 0..planes.len {
-			lines.push(Vec(i64)::filled(0, width));
+			lines.push(Vec<i64>::filled(0, width));
 		}
 		for y in 0..self.frame.height {
 			for index in 0..planes.len.min(lines.len).min(self.frame.components.len) {
@@ -566,25 +566,25 @@ impl Picture {
 				ycc_pixels(&lines[0], &lines[1], &lines[2], &mut image.bytes, 3 * y * width, width);
 			}
 		}
-		Option(Image)::Some(image)
+		Option::Some(image)
 	}
 
-	mut method& image(transform: u8) -> Option(Image) {
+	mut method& image(transform: u8) -> Option<Image> {
 		if self.deep {
 			return self.deep_image(transform);
 		}
 		if self.streamed is Some {
-			return Option(Image)::Some(self.streamed.take());
+			return Option::Some(self.streamed.take());
 		}
 		if self.spectrum.is_kept() {
 			self.transform();
 		}
 		let made = self.blank(transform);
 		if !self.is_whole() || made is None {
-			return Option(Image)::None();
+			return Option::None();
 		}
 		let image = made as Some;
 		self.rows(&mut image, 0, self.frame.height, 0, transform);
-		Option(Image)::Some(image)
+		Option::Some(image)
 	}
 }

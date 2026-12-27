@@ -8,7 +8,7 @@ use platform::timer::*;
 use platform::timespec::Timespec;
 use std::async::executor::Executor;
 use std::async::future::Future;
-use std::epoll::epoll::Epoll;
+use std::epoll::Epoll;
 use std::io_error::IoError;
 use std::result::Result;
 use std::time::instant::Instant;
@@ -25,23 +25,20 @@ impl<F> Driven<F> {
 	fn new() -> Result<Driven<F>, IoError> {
 		let made = Epoll::new();
 		if made is Err {
-			return Result<Driven<F>, IoError>::Err(made.error());
+			return Result::Err(made.error());
 		}
 		let epoll = made as Ok;
 		let timer = timerfd_create(MONOTONIC, 0);
 		if timer < 0 {
-			return Result<Driven<F>, IoError>::Err(IoError::of(timer));
+			return Result::Err(IoError::of(timer));
 		}
 		let event = EpollEvent { events: READABLE | EDGE_TRIGGERED, task: TIMER_TASK, spare: 0 };
 		let added = epoll_ctl(epoll.descriptor, ADD, timer, &event);
 		if added < 0 {
 			close(timer);
-			return Result<Driven<F>, IoError>::Err(IoError::of(added));
+			return Result::Err(IoError::of(added));
 		}
-		Result<Driven<F>, IoError>::Ok(Self {
-			executor: Executor<F, Epoll>::new(epoll),
-			timer: timer,
-		})
+		Result::Ok(Self { executor: Executor<F, Epoll>::new(epoll), timer: timer })
 	}
 
 	method& descriptor() -> isize {
@@ -52,7 +49,7 @@ impl<F> Driven<F> {
 		self.executor.spawn(future);
 	}
 
-	mut method& ready() -> Option(F::Out) {
+	mut method& ready() -> Option<F::Out> {
 		let ready = self.executor.ready();
 		if ready is None {
 			self.arm();

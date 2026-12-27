@@ -1,6 +1,6 @@
 use std::image::format::Format;
-use std::image::image::Image;
-use std::image::image::fits;
+use std::image::Image;
+use std::image::fits;
 use std::png::filter::unfilter;
 use std::png::header::Header;
 use std::png::key::Key;
@@ -11,39 +11,39 @@ use std::png::samples::Samples;
 
 type Layout = struct {
 	header: Header;
-	palette: Option(Palette);
-	key: Option(Key);
+	palette: Option<Palette>;
+	key: Option<Key>;
 };
 
 impl Layout {
-	fn of(header: Header, colours: str, alphas: str) -> Option(Layout) {
+	fn of(header: Header, colours: str, alphas: str) -> Option<Layout> {
 		if header.colour == Header::PALETTE {
 			let palette = Palette::of(colours, alphas);
 			if palette is None {
-				return Option(Layout)::None();
+				return Option::None();
 			}
-			return Option(Layout)::Some(Layout {
+			return Option::Some(Layout {
 				header: header,
 				palette: palette,
-				key: Option(Key)::None(),
+				key: Option<Key>::None(),
 			});
 		}
 		if alphas.len == 0 {
-			return Option(Layout)::Some(Layout {
+			return Option::Some(Layout {
 				header: header,
-				palette: Option(Palette)::None(),
-				key: Option(Key)::None(),
+				palette: Option<Palette>::None(),
+				key: Option<Key>::None(),
 			});
 		}
 		let key = if header.colour == Header::GREY || header.colour == Header::RGB {
 			Key::of(alphas, header.samples())
 		} else {
-			Option(Key)::None()
+			Option::None()
 		};
 		if key is None {
-			return Option(Layout)::None();
+			return Option::None();
 		}
-		Option(Layout)::Some(Layout { header: header, palette: Option(Palette)::None(), key: key })
+		Option::Some(Layout { header: header, palette: Option<Palette>::None(), key: key })
 	}
 
 	method& format() -> Format {
@@ -52,7 +52,7 @@ impl Layout {
 		)
 	}
 
-	method& paint(pixel: &Vec(u16), to: &mut Vec(u8)) -> bool {
+	method& paint(pixel: &Vec<u16>, to: &mut Vec<u8>) -> bool {
 		if self.palette is Some {
 			let index = pixel.try_index(0);
 			return index is Some && (self.palette as Some).paint(*(index as Some), to);
@@ -70,9 +70,9 @@ impl Layout {
 		true
 	}
 
-	method& widen(row: str, columns: usize, to: &mut Vec(u8)) -> bool {
+	method& widen(row: str, columns: usize, to: &mut Vec<u8>) -> bool {
 		let samples = Samples { row: row, depth: self.header.depth.into_usize(), bit: 0 };
-		let pixel = Vec(u16)::new();
+		let pixel = Vec<u16>::new();
 		for column in 0..columns {
 			pixel.clear();
 			for channel in 0..self.header.samples() {
@@ -89,7 +89,7 @@ impl Layout {
 		true
 	}
 
-	method& pixels(data: str, columns: usize, to: &mut Vec(u8)) -> bool {
+	method& pixels(data: str, columns: usize, to: &mut Vec<u8>) -> bool {
 		let line = self.header.line(columns);
 		if self.header.is_direct() && self.key is None {
 			return unfilter(data, line, self.header.unit(), to);
@@ -108,15 +108,15 @@ impl Layout {
 		true
 	}
 
-	method& whole(data: str) -> Option(Image) {
-		let bytes = Vec(u8)::new();
+	method& whole(data: str) -> Option<Image> {
+		let bytes = Vec<u8>::new();
 		if !self.pixels(data, self.header.width, &mut bytes) {
-			return Option(Image)::None();
+			return Option::None();
 		}
 		Image::from_bytes(self.header.width, self.header.height, self.format(), bytes)
 	}
 
-	method& woven(data: str) -> Option(Image) {
+	method& woven(data: str) -> Option<Image> {
 		let lanes = String::new();
 		let rest = data;
 		for index in 0..PASSES {
@@ -125,27 +125,27 @@ impl Layout {
 			let rows: usize = if columns == 0 { 0 } else { pass.rows(self.header.height) };
 			let line = self.header.line(columns) + 1;
 			if !fits(rows, line) {
-				return Option(Image)::None();
+				return Option::None();
 			}
 			let size = rows * line;
 			if rest.len < size || !self.pixels(rest.slice(0, size), columns, &mut lanes.bytes) {
-				return Option(Image)::None();
+				return Option::None();
 			}
 			rest = rest.after(size);
 		}
 		let made = Image::try_new(self.header.width, self.header.height, self.format()).to_option();
 		if rest.len != 0 || made is None {
-			return Option(Image)::None();
+			return Option::None();
 		}
 		let image = made as Some;
 		let spread = lanes.as_str();
 		for index in 0..PASSES {
 			spread = Pass::adam7(index).spread(spread, &mut image);
 		}
-		Option(Image)::Some(image)
+		Option::Some(image)
 	}
 
-	method& image(data: str) -> Option(Image) {
+	method& image(data: str) -> Option<Image> {
 		if self.header.interlaced { self.woven(data) } else { self.whole(data) }
 	}
 }

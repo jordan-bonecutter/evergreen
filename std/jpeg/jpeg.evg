@@ -1,6 +1,6 @@
 use std::image::decoded::decoded;
 use std::image::error::Error;
-use std::image::image::Image;
+use std::image::Image;
 use std::jpeg::cursor::Cursor;
 use std::jpeg::cursor::big16;
 use std::jpeg::frame::Frame;
@@ -31,9 +31,9 @@ fn is_standalone(marker: u8) -> bool {
 	marker == 0x01 || (marker >= 0xd0 && marker <= 0xd7)
 }
 
-fn transform(adobe: str, otherwise: Option(u8)) -> Option(u8) {
+fn transform(adobe: str, otherwise: Option<u8>) -> Option<u8> {
 	if adobe.len >= 12 && adobe.slice(0, 5) == "Adobe" {
-		Option(u8)::Some(adobe.data[11])
+		Option::Some(adobe.data[11])
 	} else {
 		otherwise
 	}
@@ -49,22 +49,22 @@ fn decode_replicated(file: str) -> Result<Image, Error> {
 
 fn decoded_as(file: str, smooth: bool) -> Result<Image, Error> {
 	if file.len < 2 || file.data[0] != 0xff || file.data[1] != START {
-		return Result<Image, Error>::Err(Error::NOT_JPEG);
+		return Result::Err(Error::NOT_JPEG);
 	}
 	let cursor = Cursor { rest: file.after(2) };
 	let tables = Tables::new();
-	let found = Option(Picture)::None();
+	let found = Option<Picture>::None();
 	let restart: usize = 0;
-	let adobe = Option(u8)::None();
+	let adobe = Option<u8>::None();
 	while true {
 		let marker = cursor.marker();
 		if marker is None {
-			return Result<Image, Error>::Err(Error::TRUNCATED);
+			return Result::Err(Error::TRUNCATED);
 		}
 		let kind = marker as Some;
 		if kind == END {
 			if found is None {
-				return Result<Image, Error>::Err(Error::ORDER);
+				return Result::Err(Error::ORDER);
 			}
 			let picture = found as Some;
 			return decoded(picture.image(adobe.or(1)), Error::DATA);
@@ -72,24 +72,24 @@ fn decoded_as(file: str, smooth: bool) -> Result<Image, Error> {
 		if !is_standalone(kind) {
 			let segment = cursor.segment();
 			if segment is None {
-				return Result<Image, Error>::Err(Error::TRUNCATED);
+				return Result::Err(Error::TRUNCATED);
 			}
 			let data = segment as Some;
 			if kind == BASELINE || kind == EXTENDED || kind == PROGRESSIVE {
 				if found is Some {
-					return Result<Image, Error>::Err(Error::ORDER);
+					return Result::Err(Error::ORDER);
 				}
 				if data.len < 6
 					|| (data.data[0] != PRECISION && data.data[0] != TWELVE_BIT)
 					|| (data.data[0] == TWELVE_BIT && data.data[5] == 4)
 				{
-					return Result<Image, Error>::Err(Error::UNSUPPORTED);
+					return Result::Err(Error::UNSUPPORTED);
 				}
 				let frame = Frame::parse(data);
 				if frame is None {
-					return Result<Image, Error>::Err(Error::HEADER);
+					return Result::Err(Error::HEADER);
 				}
-				found = Option(Picture)::Some(
+				found = Option<Picture>::Some(
 					Picture::new(
 						frame as Some,
 						kind == PROGRESSIVE,
@@ -98,33 +98,33 @@ fn decoded_as(file: str, smooth: bool) -> Result<Image, Error> {
 					)
 				);
 			} else if is_other_frame(kind) || kind == ARITHMETIC {
-				return Result<Image, Error>::Err(Error::UNSUPPORTED);
+				return Result::Err(Error::UNSUPPORTED);
 			} else if (kind == HUFFMAN && !tables.code(data))
 				|| (kind == QUANTIZE && !tables.quantize(data))
 			{
-				return Result<Image, Error>::Err(Error::TABLE);
+				return Result::Err(Error::TABLE);
 			} else if kind == RESTART {
 				if data.len != 2 {
-					return Result<Image, Error>::Err(Error::HEADER);
+					return Result::Err(Error::HEADER);
 				}
 				restart = big16(data, 0);
 			} else if kind == ADOBE {
 				adobe = transform(data, adobe);
 			} else if kind == SCAN {
 				if found is None {
-					return Result<Image, Error>::Err(Error::ORDER);
+					return Result::Err(Error::ORDER);
 				}
 				let picture = found as Some;
 				let scan = Scan::parse(data, &picture.frame, &tables, picture.layered);
 				if scan is Err {
-					return Result<Image, Error>::Err(scan.error());
+					return Result::Err(scan.error());
 				}
 				if !picture.scan(&scan.or_panic(), cursor.entropy(), restart, adobe.or(1)) {
-					return Result<Image, Error>::Err(Error::DATA);
+					return Result::Err(Error::DATA);
 				}
-				found = Option(Picture)::Some(picture);
+				found = Option<Picture>::Some(picture);
 			}
 		}
 	}
-	Result<Image, Error>::Err(Error::TRUNCATED)
+	Result::Err(Error::TRUNCATED)
 }

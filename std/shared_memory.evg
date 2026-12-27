@@ -26,12 +26,12 @@ type SharedMemory = struct {
 impl SharedMemory {
 	fn new(size: usize) -> Result<SharedMemory, IoError> by {trustme} {
 		if size == 0 || size > isize::MAX.into_usize() {
-			return Result<SharedMemory, IoError>::Err(IoError { code: UNFIT });
+			return Result::Err(IoError { code: UNFIT });
 		}
 		let name = "evergreen\0";
 		let descriptor = memfd_create(name.data, name.len, CLOSE_ON_EXEC | ALLOW_SEALING);
 		if descriptor < 0 {
-			return Result<SharedMemory, IoError>::Err(IoError::of(descriptor));
+			return Result::Err(IoError::of(descriptor));
 		}
 		let status = ftruncate(descriptor, size.into_isize());
 		if status >= 0 {
@@ -42,9 +42,9 @@ impl SharedMemory {
 		}
 		if status < 0 {
 			close(descriptor);
-			return Result<SharedMemory, IoError>::Err(IoError::of(status));
+			return Result::Err(IoError::of(status));
 		}
-		Result<SharedMemory, IoError>::Ok(Self {
+		Result::Ok(Self {
 			descriptor: descriptor,
 			bytes: forge(owned(array_head(u8)), status.into_usize()),
 			len: size,
@@ -77,16 +77,13 @@ impl Mapping {
 		by {trustme}
 	{
 		if len == 0 || len > isize::MAX.into_usize() {
-			return Result<Mapping, IoError>::Err(IoError { code: UNFIT });
+			return Result::Err(IoError { code: UNFIT });
 		}
 		let address = mmap(0, len, READABLE, SHARED_MAPPING, descriptor, 0);
 		if address < 0 {
-			return Result<Mapping, IoError>::Err(IoError::of(address));
+			return Result::Err(IoError::of(address));
 		}
-		Result<Mapping, IoError>::Ok(Self {
-			bytes: forge(owned(array_head(u8)), address.into_usize()),
-			len: len,
-		})
+		Result::Ok(Self { bytes: forge(owned(array_head(u8)), address.into_usize()), len: len })
 	}
 
 	/// A view of the mapped bytes.

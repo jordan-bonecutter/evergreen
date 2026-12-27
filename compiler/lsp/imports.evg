@@ -20,23 +20,23 @@ use std::map::HashMap;
 const SEPARATOR = "::";
 
 type Imports = struct {
-	homes: Vec(str);
+	homes: Vec<str>;
 	documents: Documents;
 	texts: HashMap(str, str);
-	mentions: HashMap(str, Vec(str));
-	entries: HashMap(str, Option(str));
+	mentions: HashMap(str, Vec<str>);
+	entries: HashMap(str, Option<str>);
 	indexed: HashMap(str, bool);
 	items: HashMap(str, str);
 };
 
 impl Imports {
-	fn new(homes: Vec(str), documents: &Documents) -> Self {
+	fn new(homes: Vec<str>, documents: &Documents) -> Self {
 		Self {
 			homes: homes,
-			documents: documents.copy(),
+			documents: documents.clone(),
 			texts: HashMap(str, str)::new(),
-			mentions: HashMap(str, Vec(str))::new(),
-			entries: HashMap(str, Option(str))::new(),
+			mentions: HashMap(str, Vec<str>)::new(),
+			entries: HashMap(str, Option<str>)::new(),
 			indexed: HashMap(str, bool)::new(),
 			items: HashMap(str, str)::new(),
 		}
@@ -52,7 +52,7 @@ impl Imports {
 		text
 	}
 
-	mut method& program_files(path: str) -> Vec(str) {
+	mut method& program_files(path: str) -> Vec<str> {
 		let reached = Reached::new();
 		reached.reach(path);
 		if lone_entry(path).len == 0 {
@@ -70,7 +70,7 @@ impl Imports {
 		reached.files
 	}
 
-	mut method& lacking(files: &Vec(str), program: str, pairing: Pairing) -> Vec(str) {
+	mut method& lacking(files: &Vec<str>, program: str, pairing: Pairing) -> Vec<str> {
 		let reached = Reached::new();
 		for i in 0..files.len {
 			reached.reach(files[i]);
@@ -86,14 +86,14 @@ impl Imports {
 		reached.lacking
 	}
 
-	mut method& directly_lacking(path: str, pairing: Pairing) -> Vec(str) {
+	mut method& directly_lacking(path: str, pairing: Pairing) -> Vec<str> {
 		let reached = Reached::new();
 		self.follow(path, "", pairing, true, &mut reached);
 		reached.lacking
 	}
 
-	mut method& served(files: &Vec(str), pairing: Pairing) -> Vec(str) {
-		let reaches = Vec(Reached)::new();
+	mut method& served(files: &Vec<str>, pairing: Pairing) -> Vec<str> {
+		let reaches = Vec<Reached>::new();
 		let refused = HashMap(str, bool)::new();
 		for i in 0..files.len {
 			let reached = Reached::new();
@@ -116,7 +116,7 @@ impl Imports {
 				}
 			}
 		}
-		let kept = Vec(str)::new();
+		let kept = Vec<str>::new();
 		for i in 0..files.len {
 			if !refused.contains(&files[i]) {
 				kept.push(files[i]);
@@ -142,12 +142,12 @@ impl Imports {
 		unknown
 	}
 
-	mut method& mentioned(path: str) -> Vec(str) {
+	mut method& mentioned(path: str) -> Vec<str> {
 		if !self.mentions.contains(&path) {
 			let text = self.text(path);
 			self.mentions.insert(path, mentions_in(text));
 		}
-		self.mentions.index(&path).copy()
+		self.mentions.index(&path).clone()
 	}
 
 	mut method& follow(
@@ -239,8 +239,8 @@ impl Imports {
 		}
 	}
 
-	method& shelves(directory: str) -> Vec(str) {
-		let shelves = Vec(str)::new();
+	method& shelves(directory: str) -> Vec<str> {
+		let shelves = Vec<str>::new();
 		let lead = *self.homes.try_index(0).or_panic();
 		let top = if directory == join(lead, "core") {
 			"core"
@@ -259,7 +259,7 @@ impl Imports {
 		shelves
 	}
 
-	mut method& looked(directory: str, name: str, top: str) -> Option(str) {
+	mut method& looked(directory: str, name: str, top: str) -> Option<str> {
 		let shelves = self.shelves(directory);
 		for i in 0..shelves.len {
 			let found = self.entered(shelves[i], name, top);
@@ -267,10 +267,10 @@ impl Imports {
 				return found;
 			}
 		}
-		Option(str)::None()
+		Option::None()
 	}
 
-	mut method& looked_item(directory: str, name: str, top: str) -> Option(str) {
+	mut method& looked_item(directory: str, name: str, top: str) -> Option<str> {
 		let shelves = self.shelves(directory);
 		for i in 0..shelves.len {
 			let found = self.item_file(shelves[i], name, top);
@@ -278,7 +278,7 @@ impl Imports {
 				return found;
 			}
 		}
-		Option(str)::None()
+		Option::None()
 	}
 
 	method& library_file(name: str) -> str {
@@ -300,8 +300,8 @@ impl Imports {
 		false
 	}
 
-	mut method& package_files(directory: str) -> Vec(str) {
-		let listed = Vec(str)::new();
+	mut method& package_files(directory: str) -> Vec<str> {
+		let listed = Vec<str>::new();
 		evergreen_files_in(directory, &mut listed);
 		for i in 0..self.documents.paths.len {
 			if parent(self.documents.paths[i]) == directory {
@@ -310,7 +310,7 @@ impl Imports {
 		}
 		listed.sort();
 		listed.dedup();
-		let files = Vec(str)::new();
+		let files = Vec<str>::new();
 		for i in 0..listed.len {
 			if !defines_main(self.text(listed[i])) {
 				files.push(listed[i]);
@@ -319,21 +319,21 @@ impl Imports {
 		files
 	}
 
-	mut method& item_file(directory: str, name: str, top: str) -> Option(str) {
+	mut method& item_file(directory: str, name: str, top: str) -> Option<str> {
 		self.index(directory);
 		let found = self.items.get(&join(directory, name));
 		if found is Some {
-			return Option(str)::Some(*(found as Some));
+			return Option::Some(*(found as Some));
 		}
 		let chain = self.chain(top, directory);
 		for i in 1..chain.len {
 			self.index(chain[i]);
 			let further = self.items.get(&join(chain[i], name));
 			if further is Some {
-				return Option(str)::Some(*further.or_panic());
+				return Option::Some(*further.or_panic());
 			}
 		}
-		Option(str)::None()
+		Option::None()
 	}
 
 	mut method& index(directory: str) {
@@ -356,7 +356,7 @@ impl Imports {
 		}
 	}
 
-	mut method& entered(directory: str, name: str, top: str) -> Option(str) {
+	mut method& entered(directory: str, name: str, top: str) -> Option<str> {
 		let inner = join(directory, name);
 		let known = self.entries.get(&inner);
 		if known is Some {
@@ -364,11 +364,11 @@ impl Imports {
 		}
 		let file = "{inner}.evg".leak().as_str();
 		let found = if self.documents.text(file) is Some || is_file(file) {
-			Option(str)::Some(file)
+			Option<str>::Some(file)
 		} else if is_directory(inner) {
-			Option(str)::Some(inner)
+			Option::Some(inner)
 		} else {
-			Option(str)::None()
+			Option::None()
 		};
 		let chain = self.chain(top, directory);
 		for i in 1..chain.len {
@@ -380,8 +380,8 @@ impl Imports {
 		found
 	}
 
-	method& chain(top: str, narrowest: str) -> Vec(str) {
-		let found = Vec(str)::new();
+	method& chain(top: str, narrowest: str) -> Vec<str> {
+		let found = Vec<str>::new();
 		let directory = narrowest;
 		while top.len != 0 && directory.len > top.len && directory.starts_with(top) {
 			visit_chain(top, directory, &mut found);
@@ -391,7 +391,7 @@ impl Imports {
 	}
 }
 
-fn visit_chain(top: str, directory: str, found: &mut Vec(str)) {
+fn visit_chain(top: str, directory: str, found: &mut Vec<str>) {
 	if found.contains(&directory) {
 		return;
 	}
@@ -408,7 +408,7 @@ fn visit_chain(top: str, directory: str, found: &mut Vec(str)) {
 	}
 }
 
-fn named(lacking: &Vec(str), prefix: str) -> usize {
+fn named(lacking: &Vec<str>, prefix: str) -> usize {
 	let count: usize = 0;
 	for i in 0..lacking.len {
 		if lacking[i].starts_with(prefix) {

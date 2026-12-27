@@ -23,46 +23,46 @@ type PublicKey = pattern {
 	Unsupported,
 };
 
-fn bits(content: str) -> Option(str) {
+fn bits(content: str) -> Option<str> {
 	if content.len == 0 || content.data[0] != 0 {
-		return Option(str)::None();
+		return Option::None();
 	}
-	Option(str)::Some(content.after(1))
+	Option::Some(content.after(1))
 }
 
-fn unsigned(content: str) -> Option(str) {
+fn unsigned(content: str) -> Option<str> {
 	if content.len == 0 || content.data[0] & 0x80 != 0 {
-		return Option(str)::None();
+		return Option::None();
 	}
 	if content.len > 1 && content.data[0] == 0 && content.data[1] & 0x80 == 0 {
-		return Option(str)::None();
+		return Option::None();
 	}
 	if content.data[0] == 0 {
-		return Option(str)::Some(content.after(1));
+		return Option::Some(content.after(1));
 	}
-	Option(str)::Some(content)
+	Option::Some(content)
 }
 
-fn halves(signature: str, size: usize) -> Option(array(u8, 96)) where size <= 48 {
+fn halves(signature: str, size: usize) -> Option<array(u8, 96)> where size <= 48 {
 	let outer = Der::new(signature);
 	let inside = outer.expect(SEQUENCE);
 	if inside is None || !outer.done() {
-		return Option(array(u8, 96))::None();
+		return Option::None();
 	}
 	let der = Der::new(inside as Some);
 	let joined: array(u8, 96) = [0; 96];
 	for half in 0..2 {
 		let read = der.expect(INTEGER);
 		if read is None {
-			return Option(array(u8, 96))::None();
+			return Option::None();
 		}
 		let number = unsigned(read as Some);
 		if number is None {
-			return Option(array(u8, 96))::None();
+			return Option::None();
 		}
 		let digits = number as Some;
 		if digits.len > size {
-			return Option(array(u8, 96))::None();
+			return Option::None();
 		}
 		let end = if half == 0 { size } else { 2 * size };
 		let start = end - digits.len;
@@ -71,9 +71,9 @@ fn halves(signature: str, size: usize) -> Option(array(u8, 96)) where size <= 48
 		}
 	}
 	if !der.done() {
-		return Option(array(u8, 96))::None();
+		return Option::None();
 	}
-	Option(array(u8, 96))::Some(joined)
+	Option::Some(joined)
 }
 
 fn digest_of<H: Hash>(message: str) -> Digest ensures 32 <= result.len {
@@ -113,21 +113,21 @@ fn ecdsa384<H: Hash>(key: &array(u8, 97), message: str, signature: str) -> bool 
 }
 
 impl PublicKey {
-	fn read(info: str) -> Option(PublicKey) {
+	fn read(info: str) -> Option<PublicKey> {
 		let der = Der::new(info);
 		let identifier = der.expect(SEQUENCE);
 		let key_bits = der.expect(BIT_STRING);
 		if identifier is None || key_bits is None || !der.done() {
-			return Option(PublicKey)::None();
+			return Option::None();
 		}
 		let key = bits(key_bits as Some);
 		if key is None {
-			return Option(PublicKey)::None();
+			return Option::None();
 		}
 		let named = Der::new(identifier as Some);
 		let algorithm = named.expect(OBJECT);
 		if algorithm is None {
-			return Option(PublicKey)::None();
+			return Option::None();
 		}
 		let name = algorithm as Some;
 		let parameters = named.text.after(named.at);
@@ -136,56 +136,56 @@ impl PublicKey {
 			let outer = Der::new(bytes);
 			let inside = outer.expect(SEQUENCE);
 			if inside is None || !outer.done() {
-				return Option(PublicKey)::None();
+				return Option::None();
 			}
 			let numbers = Der::new(inside as Some);
 			let modulus = numbers.expect(INTEGER);
 			let exponent = numbers.expect(INTEGER);
 			if modulus is None || exponent is None || !numbers.done() {
-				return Option(PublicKey)::None();
+				return Option::None();
 			}
 			let n = unsigned(modulus as Some);
 			let e = unsigned(exponent as Some);
 			if n is None || e is None {
-				return Option(PublicKey)::None();
+				return Option::None();
 			}
 			let made = RsaPublicKey::new(n as Some, e as Some);
 			if made is None {
-				return Option(PublicKey)::Some(Self::Unsupported());
+				return Option::Some(Self::Unsupported());
 			}
-			return Option(PublicKey)::Some(Self::Rsa(made as Some));
+			return Option::Some(Self::Rsa(made as Some));
 		}
 		if is(name, "2a8648ce3d0201") && is(parameters, "06082a8648ce3d030107") {
 			if bytes.len != 65 || bytes.data[0] != 4 {
-				return Option(PublicKey)::None();
+				return Option::None();
 			}
 			let point: array(u8, 65) = [0; 65];
 			for at in 0..65 {
 				point[at] = bytes.data[at];
 			}
-			return Option(PublicKey)::Some(Self::P256(point));
+			return Option::Some(Self::P256(point));
 		}
 		if is(name, "2a8648ce3d0201") && is(parameters, "06052b81040022") {
 			if bytes.len != 97 || bytes.data[0] != 4 {
-				return Option(PublicKey)::None();
+				return Option::None();
 			}
 			let point: array(u8, 97) = [0; 97];
 			for at in 0..97 {
 				point[at] = bytes.data[at];
 			}
-			return Option(PublicKey)::Some(Self::P384(point));
+			return Option::Some(Self::P384(point));
 		}
 		if is(name, "2b6570") && parameters.len == 0 {
 			if bytes.len != 32 {
-				return Option(PublicKey)::None();
+				return Option::None();
 			}
 			let point: array(u8, 32) = [0; 32];
 			for at in 0..32 {
 				point[at] = bytes.data[at];
 			}
-			return Option(PublicKey)::Some(Self::Ed25519(point));
+			return Option::Some(Self::Ed25519(point));
 		}
-		Option(PublicKey)::Some(Self::Unsupported())
+		Option::Some(Self::Unsupported())
 	}
 
 	method& verify(algorithm: Algorithm, message: str, signature: str) -> bool {

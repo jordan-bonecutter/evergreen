@@ -27,7 +27,7 @@ type Setup = struct {
 };
 
 fn refused(why: str) -> Result<Setup, String> {
-	Result<Setup, String>::Err(why.into_string())
+	Result::Err(why.into_string())
 }
 
 fn printable(text: str) -> String {
@@ -44,9 +44,9 @@ fn placed(byte: usize, order: u8) -> Option<usize>
 	ensures result is Some => (result as Some) < 4
 {
 	if order == 0 {
-		return Option<usize>::Some(byte);
+		return Option::Some(byte);
 	}
-	Option<usize>::Some(3 - byte)
+	Option::Some(3 - byte)
 }
 
 fn offset(mask: u32, order: u8) -> Option<usize> ensures result is Some => (result as Some) < 4 {
@@ -55,7 +55,7 @@ fn offset(mask: u32, order: u8) -> Option<usize> ensures result is Some => (resu
 			return placed(byte, order);
 		}
 	}
-	Option<usize>::None()
+	Option::None()
 }
 
 fn spare(red: usize, green: usize, blue: usize) -> usize ensures result < 4 {
@@ -69,16 +69,16 @@ fn spare(red: usize, green: usize, blue: usize) -> usize ensures result < 4 {
 
 fn visual(bytes: str, depth: u8, order: u8) -> Option<Visual> where bytes.len == VISUAL {
 	if bytes.data[4] != TRUE_COLOR {
-		return Option<Visual>::None();
+		return Option::None();
 	}
 	let red = offset(card32(bytes, 8), order);
 	let green = offset(card32(bytes, 12), order);
 	let blue = offset(card32(bytes, 16), order);
 	if red is None || green is None || blue is None {
-		return Option<Visual>::None();
+		return Option::None();
 	}
 	let (r, g, b) = (red as Some, green as Some, blue as Some);
-	Option<Visual>::Some(Visual {
+	Option::Some(Visual {
 		id: card32(bytes, 0),
 		depth: depth,
 		red: r,
@@ -101,7 +101,7 @@ fn rank(found: &Visual, root: u32) -> usize {
 fn screen(cursor: &mut Cursor, order: u8, wide: &Vec<u8>) -> Result<Option<Screen>, String> {
 	let fixed = cursor.take(SCREEN);
 	if fixed is None {
-		return Result<Option<Screen>, String>::Err("a screen cut short".into_string());
+		return Result::Err("a screen cut short".into_string());
 	}
 	let block = fixed as Some;
 	let root_visual = card32(block, 32);
@@ -109,14 +109,14 @@ fn screen(cursor: &mut Cursor, order: u8, wide: &Vec<u8>) -> Result<Option<Scree
 	for at in 0..block.data[39].into_usize() {
 		let head = cursor.take(DEPTH);
 		if head is None {
-			return Result<Option<Screen>, String>::Err("a depth cut short".into_string());
+			return Result::Err("a depth cut short".into_string());
 		}
 		let depth = (head as Some).data[0];
 		let usable = wide.iter().any(fn(item: &u8) -> bool { *item == depth });
 		for index in 0..card16(head as Some, 2).into_usize() {
 			let entry = cursor.take(VISUAL);
 			if entry is None {
-				return Result<Option<Screen>, String>::Err("a visual cut short".into_string());
+				return Result::Err("a visual cut short".into_string());
 			}
 			let found = visual(entry as Some, depth, order);
 			if usable && found is Some && (depth == 24 || depth == 32) {
@@ -128,9 +128,9 @@ fn screen(cursor: &mut Cursor, order: u8, wide: &Vec<u8>) -> Result<Option<Scree
 		}
 	}
 	if best is None {
-		return Result<Option<Screen>, String>::Ok(Option<Screen>::None());
+		return Result::Ok(Option<Screen>::None());
 	}
-	Result<Option<Screen>, String>::Ok(
+	Result::Ok(
 		Option<Screen>::Some(Screen {
 			root: card32(block, 0),
 			root_visual: root_visual,
@@ -156,7 +156,7 @@ fn parse(reply: str, wanted: usize) -> Result<Setup, String> {
 		} else {
 			cursor.rest
 		};
-		return Result<Setup, String>::Err("the X server refused: {printable(told)}".into_string());
+		return Result::Err("the X server refused: {printable(told)}".into_string());
 	}
 	let fixed = cursor.take(FIXED);
 	if fixed is None {
@@ -181,7 +181,7 @@ fn parse(reply: str, wanted: usize) -> Result<Setup, String> {
 	for index in 0..block.data[20].into_usize() {
 		let read = screen(&mut cursor, order, &wide);
 		if read is Err {
-			return Result<Setup, String>::Err(read.error());
+			return Result::Err(read.error());
 		}
 		if index == wanted {
 			chosen = read as Ok;
@@ -193,7 +193,7 @@ fn parse(reply: str, wanted: usize) -> Result<Setup, String> {
 	if chosen is None {
 		return refused("the display names a screen the server does not have");
 	}
-	Result<Setup, String>::Ok(Setup {
+	Result::Ok(Setup {
 		base: card32(block, 4),
 		mask: card32(block, 8),
 		longest: card16(block, 18).into_usize(),

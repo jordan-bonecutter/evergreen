@@ -4,14 +4,14 @@ use operator::BIT_OR;
 
 type Whole = struct {
 	negative: bool;
-	digits: Vec(u32);
+	digits: Vec<u32>;
 };
 
 impl Whole {
 	const MOST: usize = 1 << 24;
 
 	fn zero() -> Self {
-		Self { negative: false, digits: Vec(u32)::new() }
+		Self { negative: false, digits: Vec<u32>::new() }
 	}
 
 	fn unsigned(value: u64) -> Self {
@@ -50,12 +50,6 @@ impl Whole {
 
 	fn power(bits: usize) -> Self {
 		Self::unsigned(1).shifted_left(bits)
-	}
-
-	method& copy() -> Self {
-		let digits = Vec(u32)::new();
-		digits.extend(&self.digits);
-		Self { negative: self.negative, digits: digits }
 	}
 
 	method& is_zero() -> bool {
@@ -97,27 +91,27 @@ impl Whole {
 		0
 	}
 
-	method& small() -> Option(isize) {
+	method& small() -> Option<isize> {
 		if self.digits.len > 2 {
-			return Option(isize)::None();
+			return Option<isize>::None();
 		}
 		let magnitude = self.digit(0) | (self.digit(1) << 32);
 		if magnitude >= 1 << 62 {
-			return Option(isize)::None();
+			return Option<isize>::None();
 		}
 		let value = magnitude.into_isize_bits();
-		Option(isize)::Some(if self.negative { -value } else { value })
+		Option<isize>::Some(if self.negative { -value } else { value })
 	}
 
-	method& narrow() -> Option(Integer128) {
+	method& narrow() -> Option<Integer128> {
 		if self.length() > 127 {
-			return Option(Integer128)::None();
+			return Option<Integer128>::None();
 		}
 		let magnitude = Integer128 {
 			low: self.digit(0) | (self.digit(1) << 32),
 			high: self.digit(2) | (self.digit(3) << 32),
 		};
-		Option(Integer128)::Some(if self.negative { magnitude.neg() } else { magnitude })
+		Option<Integer128>::Some(if self.negative { magnitude.neg() } else { magnitude })
 	}
 
 	method& magnitude_order(other: &Self) -> isize {
@@ -144,7 +138,7 @@ impl Whole {
 	}
 
 	method& negated() -> Self {
-		let whole = self.copy();
+		let whole = self.clone();
 		whole.negative = !self.negative && self.digits.len != 0;
 		whole
 	}
@@ -165,7 +159,7 @@ impl Whole {
 	}
 
 	method& times(other: &Self) -> Self {
-		let digits = Vec(u32)::filled(0, self.digits.len + other.digits.len);
+		let digits = Vec<u32>::filled(0, self.digits.len + other.digits.len);
 		for i in 0..self.digits.len {
 			let carry: u64 = 0;
 			let mine = self.digits[i].into_u64();
@@ -186,7 +180,7 @@ impl Whole {
 	method& shifted_left(bits: usize) -> Self {
 		let words = bits / 32;
 		let rest = (bits % 32).into_u64();
-		let digits = Vec(u32)::filled(0, words);
+		let digits = Vec<u32>::filled(0, words);
 		let carry: u64 = 0;
 		for i in 0..self.digits.len {
 			let moved = (self.digits[i].into_u64() << rest) | carry;
@@ -200,7 +194,7 @@ impl Whole {
 	method& shifted_right(bits: usize) -> Self {
 		let words = bits / 32;
 		let rest = (bits % 32).into_u64();
-		let digits = Vec(u32)::new();
+		let digits = Vec<u32>::new();
 		for i in words..self.digits.len {
 			let low = self.digits[i].into_u64() >> rest;
 			let high: u64 = if rest == 0 {
@@ -228,7 +222,7 @@ impl Whole {
 		if divisor == 0 {
 			return Self::zero();
 		}
-		let digits = Vec(u32)::filled(0, self.digits.len);
+		let digits = Vec<u32>::filled(0, self.digits.len);
 		let rest: u64 = 0;
 		let at = self.digits.len;
 		while at > 0 {
@@ -261,9 +255,9 @@ impl Whole {
 			}
 			return short;
 		}
-		let quotient = Vec(u32)::filled(0, self.digits.len);
+		let quotient = Vec<u32>::filled(0, self.digits.len);
 		let rest = Self::zero();
-		let divisor = other.copy();
+		let divisor = other.clone();
 		divisor.negative = false;
 		let at = self.length();
 		while at > 0 {
@@ -312,7 +306,7 @@ impl Whole {
 	}
 
 	method& magnitude() -> Self {
-		let whole = self.copy();
+		let whole = self.clone();
 		whole.negative = false;
 		whole
 	}
@@ -331,7 +325,7 @@ impl Whole {
 			shown.push('0');
 			return shown;
 		}
-		let chunks = Vec(u64)::new();
+		let chunks = Vec<u64>::new();
 		let rest = self.magnitude();
 		let billion = Self::unsigned(1000000000);
 		while !rest.is_zero() {
@@ -352,9 +346,9 @@ impl Whole {
 		shown
 	}
 
-	fn complemented(bytes: &Vec(u8), start: usize, count: usize) -> Self {
+	fn complemented(bytes: &Vec<u8>, start: usize, count: usize) -> Self {
 		let negative = count != 0 && *bytes.try_index(start + count - 1).or_panic() >= 128;
-		let digits = Vec(u32)::new();
+		let digits = Vec<u32>::new();
 		let word: u64 = 0;
 		for i in 0..(count + 3) / 4 * 4 {
 			let byte: u64 = if i < count {
@@ -373,7 +367,7 @@ impl Whole {
 		Self::from_words(digits)
 	}
 
-	fn from_words(words: Vec(u32)) -> Self {
+	fn from_words(words: Vec<u32>) -> Self {
 		if words.len == 0 || *words.last() >> 31 == 0 {
 			return Self::trimmed(false, words);
 		}
@@ -383,8 +377,8 @@ impl Whole {
 		Self::trimmed(false, words).plus(&Self::unsigned(1)).negated()
 	}
 
-	method& words(count: usize) -> Vec(u32) {
-		let words = Vec(u32)::new();
+	method& words(count: usize) -> Vec<u32> {
+		let words = Vec<u32>::new();
 		if !self.negative {
 			for i in 0..count {
 				words.push(self.digit(i).into_u32_trunc());
@@ -435,12 +429,12 @@ impl Whole {
 			.negated()
 	}
 
-	fn digit_of(digits: &Vec(u32), at: usize) -> u64 {
+	fn digit_of(digits: &Vec<u32>, at: usize) -> u64 {
 		if at < digits.len { digits[at].into_u64() } else { 0 }
 	}
 
-	fn sum(a: &Self, b: &Self) -> Vec(u32) {
-		let digits = Vec(u32)::new();
+	fn sum(a: &Self, b: &Self) -> Vec<u32> {
+		let digits = Vec<u32>::new();
 		let carry: u64 = 0;
 		for i in 0..a.digits.len.max(b.digits.len) {
 			let total = a.digit(i) + b.digit(i) + carry;
@@ -451,8 +445,8 @@ impl Whole {
 		digits
 	}
 
-	fn difference(a: &Self, b: &Self) -> Vec(u32) {
-		let digits = Vec(u32)::new();
+	fn difference(a: &Self, b: &Self) -> Vec<u32> {
+		let digits = Vec<u32>::new();
 		let borrow: u64 = 0;
 		for i in 0..a.digits.len {
 			let taken = b.digit(i) + borrow;
@@ -468,7 +462,7 @@ impl Whole {
 		digits
 	}
 
-	fn trimmed(negative: bool, digits: Vec(u32)) -> Self {
+	fn trimmed(negative: bool, digits: Vec<u32>) -> Self {
 		while digits.len > 0 && *digits.last() == 0 {
 			digits.pop();
 		}
@@ -483,5 +477,13 @@ impl Whole {
 		}
 		shown.push_str(digits.as_str());
 		shown
+	}
+}
+
+impl Clone for Whole {
+	method& clone() -> Self {
+		let digits = Vec<u32>::new();
+		digits.extend(&self.digits);
+		Self { negative: self.negative, digits: digits }
 	}
 }

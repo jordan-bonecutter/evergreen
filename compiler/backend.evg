@@ -30,44 +30,44 @@ use value::Value;
 type Backend = struct {
 	evaluator: &mut Evaluator;
 	program: &const Program;
-	labels: Vec(Label);
-	landed: Vec(usize);
+	labels: Vec<Label>;
+	landed: Vec<usize>;
 	landed_at: usize;
 	ended_at: usize;
 	encoders: Encoders;
 	start: usize;
 	header: usize;
-	registers: Vec(Value);
+	registers: Vec<Value>;
 	allocatable: usize;
 	floats: usize;
 	block: usize;
-	code: Vec(u8);
+	code: Vec<u8>;
 	transfers: HashMap(Transfer, Span);
 	forms: HashMap(u64, Span);
 	encodings: HashMap(Transfer, Span);
-	encoded_bytes: Vec(u8);
-	fixups: Vec(Fixup);
-	call_fixups: Vec(usize);
-	data_fixups: Vec(usize);
-	pool: Vec(Span);
-	pool_fixups: Vec(usize);
+	encoded_bytes: Vec<u8>;
+	fixups: Vec<Fixup>;
+	call_fixups: Vec<usize>;
+	data_fixups: Vec<usize>;
+	pool: Vec<Span>;
+	pool_fixups: Vec<usize>;
 	pooled: HashMap(u64, usize);
-	plans: Vec(Plan);
-	operands: Vec(usize);
-	pinned: Vec(bool);
-	chosen: Vec(usize);
-	moves: Vec(Move);
-	taken: Vec(usize);
-	offsets: Vec(isize);
+	plans: Vec<Plan>;
+	operands: Vec<usize>;
+	pinned: Vec<bool>;
+	chosen: Vec<usize>;
+	moves: Vec<Move>;
+	taken: Vec<usize>;
+	offsets: Vec<isize>;
 	outgoing: isize;
 	homes: Homes;
-	returns: Vec(bool);
+	returns: Vec<bool>;
 	kept: u64;
 	saved: u64;
 	saves: isize;
-	late: Vec(usize);
+	late: Vec<usize>;
 	entered: bool;
-	spilt: Vec(usize);
+	spilt: Vec<usize>;
 	rescue: usize;
 	shapes: HashMap(Transfer, Shape);
 	encoded_shapes: HashMap(Transfer, Shape);
@@ -91,7 +91,7 @@ impl Backend {
 		if listed.span().count < 2 {
 			evaluator.fail(0, "the machine needs at least two registers");
 		}
-		let registers = Vec(Value)::new();
+		let registers = Vec<Value>::new();
 		for i in 0..listed.span().count {
 			registers.push(*evaluator.values.try_index(listed.span().start + i).or_panic());
 		}
@@ -106,7 +106,7 @@ impl Backend {
 		for i in 0..floats.span().count {
 			registers.push(*evaluator.values.try_index(floats.span().start + i).or_panic());
 		}
-		let returns = Vec(bool)::new();
+		let returns = Vec<bool>::new();
 		for i in 0..program.routines.len {
 			returns.push(program.routines.index(i).returns());
 		}
@@ -124,39 +124,39 @@ impl Backend {
 			registers: registers,
 			evaluator: evaluator,
 			program: program,
-			code: Vec(u8)::new(),
+			code: Vec<u8>::new(),
 			transfers: HashMap(Transfer, Span)::new(),
 			forms: HashMap(u64, Span)::new(),
 			encodings: HashMap(Transfer, Span)::new(),
 			shapes: HashMap(Transfer, Shape)::new(),
 			encoded_shapes: HashMap(Transfer, Shape)::new(),
 			checking: checking,
-			encoded_bytes: Vec(u8)::new(),
-			fixups: Vec(Fixup)::filled(Fixup::none(), 1),
-			call_fixups: Vec(usize)::filled(0, program.routines.len),
-			data_fixups: Vec(usize)::filled(0, program.data.len),
-			pool: Vec(Span)::new(),
-			pool_fixups: Vec(usize)::new(),
+			encoded_bytes: Vec<u8>::new(),
+			fixups: Vec<Fixup>::filled(Fixup::none(), 1),
+			call_fixups: Vec<usize>::filled(0, program.routines.len),
+			data_fixups: Vec<usize>::filled(0, program.data.len),
+			pool: Vec<Span>::new(),
+			pool_fixups: Vec<usize>::new(),
 			pooled: HashMap(u64, usize)::new(),
-			labels: Vec(Label)::new(),
-			landed: Vec(usize)::new(),
+			labels: Vec<Label>::new(),
+			landed: Vec<usize>::new(),
 			landed_at: 0,
 			ended_at: 0,
-			plans: Vec(Plan)::new(),
-			operands: Vec(usize)::new(),
-			pinned: Vec(bool)::new(),
-			chosen: Vec(usize)::new(),
-			moves: Vec(Move)::new(),
-			taken: Vec(usize)::new(),
-			offsets: Vec(isize)::new(),
+			plans: Vec<Plan>::new(),
+			operands: Vec<usize>::new(),
+			pinned: Vec<bool>::new(),
+			chosen: Vec<usize>::new(),
+			moves: Vec<Move>::new(),
+			taken: Vec<usize>::new(),
+			offsets: Vec<isize>::new(),
 			outgoing: 0,
 			homes: Homes::new(),
 			returns: returns,
 			saved: 0,
 			saves: 0,
-			late: Vec(usize)::new(),
+			late: Vec<usize>::new(),
 			entered: false,
-			spilt: Vec(usize)::new(),
+			spilt: Vec<usize>::new(),
 			rescue: 0,
 		}
 	}
@@ -305,7 +305,7 @@ impl Backend {
 		self.learn(transfer, start);
 	}
 
-	method& home(place: Place) -> Option(usize) {
+	method& home(place: Place) -> Option<usize> {
 		self.homes.slots.try_index(place.slot).or_panic().register
 	}
 
@@ -313,12 +313,12 @@ impl Backend {
 		register >= self.allocatable && register < self.allocatable + self.floats
 	}
 
-	method& suited(place: Place, like: usize) -> Option(usize) {
+	method& suited(place: Place, like: usize) -> Option<usize> {
 		let home = self.home(place);
 		if home is Some && self.floating(home as Some) == self.floating(like) {
 			home
 		} else {
-			Option(usize)::None()
+			Option<usize>::None()
 		}
 	}
 
@@ -375,9 +375,9 @@ impl Backend {
 
 	mut method& encoded(
 		encoder: usize,
-		first: Option(usize),
-		second: Option(usize),
-		constant: Option(u64),
+		first: Option<usize>,
+		second: Option<usize>,
+		constant: Option<u64>,
 		size: usize,
 		distance: isize,
 	) -> Value {
@@ -404,9 +404,9 @@ impl Backend {
 
 	mut method& encoding(
 		encoder: usize,
-		first: Option(usize),
-		second: Option(usize),
-		constant: Option(u64),
+		first: Option<usize>,
+		second: Option<usize>,
+		constant: Option<u64>,
 		size: usize,
 		distance: isize,
 	) -> Span {
@@ -449,18 +449,18 @@ impl Backend {
 
 	mut method& placeholder(
 		encoder: usize,
-		first: Option(usize),
-		second: Option(usize),
+		first: Option<usize>,
+		second: Option<usize>,
 		next: usize,
 	) -> usize {
-		self.compare(encoder, first, second, Option(u64)::None(), 0, next)
+		self.compare(encoder, first, second, Option<u64>::None(), 0, next)
 	}
 
 	mut method& compare(
 		encoder: usize,
-		first: Option(usize),
-		second: Option(usize),
-		constant: Option(u64),
+		first: Option<usize>,
+		second: Option<usize>,
+		constant: Option<u64>,
 		size: usize,
 		next: usize,
 	) -> usize {
@@ -610,7 +610,7 @@ impl Backend {
 		let plan = Plan {
 			known: true,
 			operands: Span { start: self.operands.len, count: info.count },
-			result: Option(usize)::None(),
+			result: Option<usize>::None(),
 			emit: info.emit,
 			branch: info.branch,
 			immediate: info.immediate,
@@ -635,11 +635,11 @@ impl Backend {
 		}
 		let float = info.function != 0 && self.floats(signature.result);
 		if info.has_result && !plan.fixed && info.count != 0 && float == first {
-			plan.result = Option(usize)::Some(
+			plan.result = Option<usize>::Some(
 				*self.operands.try_index(plan.operands.start).or_panic()
 			);
 		} else if info.has_result {
-			plan.result = Option(usize)::Some(self.pinned_or_free(info.result, float));
+			plan.result = Option<usize>::Some(self.pinned_or_free(info.result, float));
 		}
 		for i in 0..self.taken.len {
 			plan.busy = plan.busy | bit(self.taken[i]);
@@ -682,7 +682,7 @@ impl Backend {
 	}
 
 	mut method& routines() {
-		let starts = Vec(usize)::new();
+		let starts = Vec<usize>::new();
 		for i in 0..self.program.routines.len {
 			starts.push(self.code.len);
 			self.routine(i);
@@ -783,7 +783,7 @@ impl Backend {
 			);
 			self.spilt.push(slot);
 			self.spilt.push(home as Some);
-			(self.homes.slots.try_index(slot) as Some).register = Option(usize)::None();
+			(self.homes.slots.try_index(slot) as Some).register = Option<usize>::None();
 		}
 	}
 
@@ -791,7 +791,7 @@ impl Backend {
 		for i in 0..self.spilt.len / 2 {
 			self.homes.slots
 				.try_index(*(self.spilt.try_index(i * 2) as Some))
-				.or_panic().register = Option(usize)::Some(
+				.or_panic().register = Option<usize>::Some(
 				*(self.spilt.try_index(i * 2 + 1) as Some)
 			);
 		}
@@ -871,12 +871,12 @@ impl Backend {
 		}
 		let encoder = self.encoders.jump_if_zero;
 		let first: usize = FIRST;
-		let second = Option(usize)::None();
+		let second = Option<usize>::None();
 		let size: usize = 0;
 		if tested {
 			encoder = self.encoders.jump_if_zero_at;
 			first = self.fetch(inst.pointer, 8, FIRST);
-			constant = Option(u64)::Some(inst.offset.into_u64());
+			constant = Option<u64>::Some(inst.offset.into_u64());
 			size = inst.size;
 		} else if constant is Some {
 			let plan = self.plan(inst.number);
@@ -893,9 +893,9 @@ impl Backend {
 			encoder = plan.branch.or_panic();
 			first = *self.chosen.try_index(0).or_panic();
 			second = if inst.count == 2 {
-				Option(usize)::Some(*self.chosen.try_index(1).or_panic())
+				Option<usize>::Some(*self.chosen.try_index(1).or_panic())
 			} else {
-				Option(usize)::None()
+				Option<usize>::None()
 			};
 		} else {
 			first = self.fetch(asked.from, asked.size, FIRST);
@@ -903,7 +903,7 @@ impl Backend {
 		if arm_leaves(routine, test) {
 			self.exit(
 				encoder,
-				Option(usize)::Some(first),
+				Option<usize>::Some(first),
 				second,
 				constant,
 				size,
@@ -918,7 +918,7 @@ impl Backend {
 				} else {
 					self.encoders.jump_unless_zero
 				},
-				Option(usize)::Some(first),
+				Option<usize>::Some(first),
 				second,
 				constant,
 				size,
@@ -926,7 +926,7 @@ impl Backend {
 			);
 			return test + 3 - start;
 		}
-		let pending = self.compare(encoder, Option(usize)::Some(first), second, constant, size, 0);
+		let pending = self.compare(encoder, Option<usize>::Some(first), second, constant, size, 0);
 		self.open(Inst::IF, pending);
 		test + 1 - start
 	}
@@ -1056,14 +1056,14 @@ impl Backend {
 		true
 	}
 
-	mut method& compared(routine: &Routine, at: usize) -> Option(u64) {
+	mut method& compared(routine: &Routine, at: usize) -> Option<u64> {
 		let literal = *routine.insts.try_index(at).or_panic();
 		if literal.kind != Inst::LITERAL
 			|| literal.count > 8
 			|| at + 1 >= routine.insts.len
 			|| !self.decides(routine, at + 1)
 		{
-			return Option(u64)::None();
+			return Option<u64>::None();
 		}
 		let inst = *(routine.insts.try_index(at + 1) as Some);
 		let plan = self.plan(inst.number);
@@ -1075,20 +1075,20 @@ impl Backend {
 			|| program.arguments.try_index(inst.list).or_panic().place.slot == slot
 			|| !self.homes.brief(slot, at)
 		{
-			return Option(u64)::None();
+			return Option<u64>::None();
 		}
-		let constant = Option(u64)::Some(self.bits(literal.list, literal.count));
+		let constant = Option<u64>::Some(self.bits(literal.list, literal.count));
 		if self.encoding(
 			plan.branch_immediate as Some,
-			Option(usize)::Some(FIRST),
-			Option(usize)::None(),
+			Option<usize>::Some(FIRST),
+			Option<usize>::None(),
 			constant,
 			0,
 			0,
 		).count
 			== 0
 		{
-			return Option(u64)::None();
+			return Option<u64>::None();
 		}
 		constant
 	}
@@ -1311,9 +1311,9 @@ impl Backend {
 		}
 		*self.pool_fixups.try_index(id).or_panic() = self.compare(
 			self.encoders.constant_ahead,
-			Option(usize)::Some(register),
-			Option(usize)::None(),
-			Option(u64)::Some(constant.count.into_u64()),
+			Option<usize>::Some(register),
+			Option<usize>::None(),
+			Option<u64>::Some(constant.count.into_u64()),
 			0,
 			*(self.pool_fixups.try_index(id) as Some),
 		);
@@ -1389,8 +1389,8 @@ impl Backend {
 		if home is None {
 			let skip = self.placeholder(
 				self.encoders.jump_if_zero,
-				Option(usize)::Some(test),
-				Option(usize)::None(),
+				Option<usize>::Some(test),
+				Option<usize>::None(),
 				0,
 			);
 			self.send(self.at(inst.to), inst.from, inst.size);
@@ -1499,8 +1499,8 @@ impl Backend {
 		let register = self.target(inst.to);
 		*self.data_fixups.try_index(inst.number).or_panic() = self.placeholder(
 			self.encoders.data_address,
-			Option(usize)::Some(register),
-			Option(usize)::None(),
+			Option<usize>::Some(register),
+			Option<usize>::None(),
 			*(self.data_fixups.try_index(inst.number) as Some),
 		);
 		self.keep(inst.to, 8, register);
@@ -1619,7 +1619,7 @@ impl Backend {
 
 	method& landing(inst: Inst, plan: Plan, scratch: usize) -> usize {
 		let home = if plan.fixed || inst.size == 0 {
-			Option(usize)::None()
+			Option<usize>::None()
 		} else {
 			self.suited(inst.to, scratch)
 		};
@@ -1694,7 +1694,7 @@ impl Backend {
 		let rank: usize = 0;
 		for i in 0..inst.count {
 			let argument = *self.program.arguments.try_index(inst.list + i).or_panic();
-			let carrier = Option(usize)::None();
+			let carrier = Option<usize>::None();
 			if whole(argument.size) {
 				carrier = self.homes.carrier(rank);
 				rank += 1;
@@ -1709,8 +1709,8 @@ impl Backend {
 		self.deliver();
 		*self.call_fixups.try_index(inst.number).or_panic() = self.placeholder(
 			self.encoders.call,
-			Option(usize)::None(),
-			Option(usize)::None(),
+			Option<usize>::None(),
+			Option<usize>::None(),
 			*(self.call_fixups.try_index(inst.number) as Some),
 		);
 		if whole(inst.size) {
@@ -1771,7 +1771,7 @@ impl Backend {
 		self.carry(spare, register, 8);
 		for i in 0..self.moves.len {
 			if self.moves[i].from is Some && (self.moves[i].from as Some) == register {
-				self.moves[i].from = Option(usize)::Some(spare);
+				self.moves[i].from = Option<usize>::Some(spare);
 			}
 		}
 	}
@@ -1787,8 +1787,8 @@ impl Backend {
 		let last = self.labels.len - 1;
 		let exits = self.placeholder(
 			self.encoders.jump,
-			Option(usize)::None(),
-			Option(usize)::None(),
+			Option<usize>::None(),
+			Option<usize>::None(),
 			self.labels[last].exits,
 		);
 		self.land(self.labels[last].pending, self.code.len);
@@ -1835,19 +1835,19 @@ impl Backend {
 				return;
 			}
 		}
-		self.branch(self.encoders.jump, Option(usize)::None(), Option(usize)::None(), depth);
+		self.branch(self.encoders.jump, Option<usize>::None(), Option<usize>::None(), depth);
 		self.ended_at = self.code.len;
 	}
 
-	mut method& branch(encoder: usize, first: Option(usize), second: Option(usize), depth: usize) {
-		self.exit(encoder, first, second, Option(u64)::None(), 0, depth);
+	mut method& branch(encoder: usize, first: Option<usize>, second: Option<usize>, depth: usize) {
+		self.exit(encoder, first, second, Option<u64>::None(), 0, depth);
 	}
 
 	mut method& exit(
 		encoder: usize,
-		first: Option(usize),
-		second: Option(usize),
-		constant: Option(u64),
+		first: Option<usize>,
+		second: Option<usize>,
+		constant: Option<u64>,
 		size: usize,
 		depth: usize,
 	) {
@@ -1893,7 +1893,7 @@ fn arm_leaves(routine: &Routine, at: usize) -> bool {
 	branch.kind == Inst::BRANCH && branch.number != 0
 }
 
-fn reads_slot(routine: &Routine, arguments: &Vec(Sized), at: usize, slot: usize) -> bool {
+fn reads_slot(routine: &Routine, arguments: &Vec<Sized>, at: usize, slot: usize) -> bool {
 	let inst = routine.insts.try_index(at).or_panic();
 	if inst.kind == Inst::OP || inst.kind == Inst::CALL {
 		for i in 0..inst.count {
@@ -1924,21 +1924,21 @@ fn chunk(left: usize) -> usize {
 	if left >= 2 { 2 } else { 1 }
 }
 
-fn usable(shapes: &HashMap(Transfer, Shape), transfer: Transfer, checking: bool) -> Option(Shape) {
+fn usable(shapes: &HashMap(Transfer, Shape), transfer: Transfer, checking: bool) -> Option<Shape> {
 	let key = Shape::key(transfer);
 	if checking || key is None {
-		return Option(Shape)::None();
+		return Option<Shape>::None();
 	}
 	let shape = shapes.get(&(key as Some));
 	if shape is None || (shape as Some).field is None {
-		return Option(Shape)::None();
+		return Option<Shape>::None();
 	}
-	Option(Shape)::Some(*(shape as Some))
+	Option<Shape>::Some(*(shape as Some))
 }
 
 fn study(
 	shapes: &mut HashMap(Transfer, Shape),
-	bytes: &Vec(u8),
+	bytes: &Vec<u8>,
 	transfer: Transfer,
 	span: Span,
 ) -> bool {
@@ -1958,12 +1958,12 @@ fn study(
 	(known.field is None) || known.predicts(bytes, span, transfer.offset)
 }
 
-fn emit_registers(evaluator: &mut Evaluator, program: &Program, checking: bool) -> Vec(u8) {
+fn emit_registers(evaluator: &mut Evaluator, program: &Program, checking: bool) -> Vec<u8> {
 	let backend = Backend::new(evaluator, program, checking);
 	let header = backend.placeholder(
 		backend.header,
-		Option(usize)::None(),
-		Option(usize)::None(),
+		Option<usize>::None(),
+		Option<usize>::None(),
 		0,
 	);
 	let begun = backend.code.len;

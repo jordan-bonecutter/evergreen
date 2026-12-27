@@ -74,7 +74,7 @@ impl Read for Replay {
 			into[at] = rest.data[at];
 		}
 		self.at += count;
-		Result<usize, IoError>::Ok(count)
+		Result::Ok(count)
 	}
 }
 
@@ -82,10 +82,10 @@ impl Write for Replay {
 	mut method& write(bytes: str) -> Result<usize, IoError> {
 		if self.jammed || self.refusals != 0 {
 			self.refusals = self.refusals - self.refusals.min(1);
-			return Result<usize, IoError>::Err(IoError { code: STALLED });
+			return Result::Err(IoError { code: STALLED });
 		}
 		self.sent.push_str(bytes);
-		Result<usize, IoError>::Ok(bytes.len)
+		Result::Ok(bytes.len)
 	}
 }
 
@@ -115,7 +115,7 @@ impl Read for Stutter {
 		room: usize,
 	) -> Result<usize, IoError> {
 		if self.stalled() {
-			return Result<usize, IoError>::Err(IoError { code: STALLED });
+			return Result::Err(IoError { code: STALLED });
 		}
 		let rest = self.incoming.as_str().try_after(self.at).or("");
 		let count = rest.len.min(room).min(3);
@@ -123,18 +123,18 @@ impl Read for Stutter {
 			into[at] = rest.data[at];
 		}
 		self.at += count;
-		Result<usize, IoError>::Ok(count)
+		Result::Ok(count)
 	}
 }
 
 impl Write for Stutter {
 	mut method& write(bytes: str) -> Result<usize, IoError> {
 		if self.stalled() {
-			return Result<usize, IoError>::Err(IoError { code: STALLED });
+			return Result::Err(IoError { code: STALLED });
 		}
 		let count = bytes.len.min(5);
 		self.sent.push_str(bytes.slice(0, count));
-		Result<usize, IoError>::Ok(count)
+		Result::Ok(count)
 	}
 }
 
@@ -214,7 +214,7 @@ fn handshake_trace() {
 	let server_traffic = handshake.derive("s hs traffic", &at_hello);
 	same("client handshake traffic", client_traffic.as_str(), CLIENT_HANDSHAKE_TRAFFIC);
 	same("server handshake traffic", server_traffic.as_str(), SERVER_HANDSHAKE_TRAFFIC);
-	records.incoming = Option(Protection)::Some(Protection::new(server.suite, server_traffic));
+	records.incoming = Option<Protection>::Some(Protection::new(server.suite, server_traffic));
 	message(&mut records, &mut transcript, "EncryptedExtensions", ENCRYPTED_EXTENSIONS);
 	message(&mut records, &mut transcript, "Certificate", CERTIFICATE);
 	message(&mut records, &mut transcript, "CertificateVerify", CERTIFICATE_VERIFY);
@@ -240,7 +240,7 @@ fn handshake_trace() {
 	ours.push(32);
 	ours.push_str(verify.as_str());
 	same("client Finished", ours.as_str(), CLIENT_FINISHED);
-	records.outgoing = Option(Protection)::Some(Protection::new(server.suite, client_traffic));
+	records.outgoing = Option<Protection>::Some(Protection::new(server.suite, client_traffic));
 	records.send(HANDSHAKE, ours.as_str()).expect("sent");
 	same("client Finished record", records.reader.source.sent.as_str(), CLIENT_FINISHED_RECORD);
 	let outgoing = Protection::new(AES_128_GCM_SHA256, client_application);
@@ -273,7 +273,7 @@ fn refused(name: str, incoming: str, protected: bool) {
 			panic("a secret is 32 bytes");
 		}
 		let secret = Digest::of(text);
-		records.incoming = Option(Protection)::Some(Protection::new(AES_128_GCM_SHA256, secret));
+		records.incoming = Option<Protection>::Some(Protection::new(AES_128_GCM_SHA256, secret));
 	}
 	let got = records.message();
 	if got is Ok {
@@ -641,19 +641,19 @@ fn updates(count: usize, jammed: bool) {
 	print("then sent {client.records.reader.source.sent.len()} bytes\n");
 }
 
-fn record_at(sent: str, at: usize) -> Option((u8, String)) {
+fn record_at(sent: str, at: usize) -> Option<(u8, String)> {
 	let rest = sent.try_after(at).or("");
 	if rest.len < 5 {
-		return Option((u8, String))::None();
+		return Option::None();
 	}
 	let length = (rest.data[3].into_usize() << 8) | rest.data[4].into_usize();
 	let record = rest.try_slice(0, 5 + length);
 	if record is None {
-		return Option((u8, String))::None();
+		return Option::None();
 	}
 	let whole = String::new();
 	whole.push_str(record as Some);
-	Option((u8, String))::Some((rest.data[0], whole))
+	Option::Some((rest.data[0], whole))
 }
 
 fn update_before_data() {

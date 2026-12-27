@@ -23,7 +23,7 @@ use std::tls::client::Client;
 use std::tls::handshaking::Handshaking;
 use std::tls::handshaking::handshaking;
 use std::tls::handshaking::stalled;
-use std::url::url::Url;
+use std::url::Url;
 use std::write::Write;
 use std::x509::roots::Roots;
 
@@ -35,22 +35,22 @@ type Link = pattern {
 };
 
 impl Link {
-	mut method& stalled(context: &mut Context, error: IoError) -> Option(TransferError) {
+	mut method& stalled(context: &mut Context, error: IoError) -> Option<TransferError> {
 		match self {
 			Plain(stream) => {
 				let settled = stream.watched.settle<()>(context, Result<(), IoError>::Err(error));
 				if settled is None {
-					Option(TransferError)::None()
+					Option::None()
 				} else {
-					Option(TransferError)::Some(TransferError::io(error))
+					Option::Some(TransferError::io(error))
 				}
 			}
 			Secure(client) => {
 				let failed = stalled(client, context, error);
 				if failed is None {
-					Option(TransferError)::None()
+					Option::None()
 				} else {
-					Option(TransferError)::Some(TransferError::tls(failed as Some))
+					Option::Some(TransferError::tls(failed as Some))
 				}
 			}
 		}
@@ -79,9 +79,9 @@ impl Write for Link {
 }
 
 type Fetch = struct {
-	failure: Option(TransferError);
-	shaking: Option(Handshaking);
-	reader: Option(BufReader<Link>);
+	failure: Option<TransferError>;
+	shaking: Option<Handshaking>;
+	reader: Option<BufReader<Link>>;
 	output: String;
 	sent: usize;
 	parser: ResponseParser;
@@ -90,9 +90,9 @@ type Fetch = struct {
 impl Fetch {
 	fn new(to_head: bool) -> Self {
 		Self {
-			failure: Option(TransferError)::None(),
-			shaking: Option(Handshaking)::None(),
-			reader: Option(BufReader<Link>)::None(),
+			failure: Option<TransferError>::None(),
+			shaking: Option<Handshaking>::None(),
+			reader: Option<BufReader<Link>>::None(),
 			output: String::new(),
 			sent: 0,
 			parser: ResponseParser::new(Limits::usual(), to_head),
@@ -101,7 +101,7 @@ impl Fetch {
 
 	fn failed(error: TransferError) -> Self {
 		let fetch = Self::new(false);
-		fetch.failure = Option(TransferError)::Some(error);
+		fetch.failure = Option<TransferError>::Some(error);
 		fetch
 	}
 
@@ -111,35 +111,35 @@ impl Fetch {
 		self
 	}
 
-	mut method& fail(error: TransferError) -> Option(Result<Response, TransferError>) {
-		self.reader = Option(BufReader<Link>)::None();
-		Option(Result<Response, TransferError>)::Some(Result<Response, TransferError>::Err(error))
+	mut method& fail(error: TransferError) -> Option<Result<Response, TransferError>> {
+		self.reader = Option<BufReader<Link>>::None();
+		Option::Some(Result<Response, TransferError>::Err(error))
 	}
 }
 
 impl Future for Fetch {
 	type Out = Result<Response, TransferError>;
 
-	mut method& poll(context: &mut Context) -> Option(Result<Response, TransferError>) {
+	mut method& poll(context: &mut Context) -> Option<Result<Response, TransferError>> {
 		if self.failure is Some {
 			return self.fail(self.failure.take());
 		}
 		if self.shaking is Some {
 			let shaken = (&mut self.shaking as Some).poll(context);
 			if shaken is None {
-				return Option(Result<Response, TransferError>)::None();
+				return Option::None();
 			}
-			self.shaking = Option(Handshaking)::None();
+			self.shaking = Option<Handshaking>::None();
 			let done = shaken as Some;
 			if done is Err {
 				return self.fail(TransferError::tls(done.error()));
 			}
-			self.reader = Option(BufReader<Link>)::Some(
+			self.reader = Option<BufReader<Link>>::Some(
 				BufReader<Link>::new(Link::Secure(done as Ok), BUFFER)
 			);
 		}
 		if self.reader is None {
-			return Option(Result<Response, TransferError>)::None();
+			return Option::None();
 		}
 		let reader = &mut self.reader as Some;
 		while self.sent < self.output.len() {
@@ -147,7 +147,7 @@ impl Future for Fetch {
 			if wrote is Err {
 				let failed = reader.source.stalled(context, wrote.error());
 				if failed is None {
-					return Option(Result<Response, TransferError>)::None();
+					return Option::None();
 				}
 				return self.fail(failed as Some);
 			}
@@ -158,14 +158,14 @@ impl Future for Fetch {
 			if reader.buffered().len == 0 {
 				if fills == FILLS_MOST {
 					context.wake_at(context.now);
-					return Option(Result<Response, TransferError>)::None();
+					return Option::None();
 				}
 				fills += 1;
 				let filled = reader.fill();
 				if filled is Err {
 					let failed = reader.source.stalled(context, filled.error());
 					if failed is None {
-						return Option(Result<Response, TransferError>)::None();
+						return Option::None();
 					}
 					return self.fail(failed as Some);
 				}
@@ -175,7 +175,7 @@ impl Future for Fetch {
 			}
 			reader.consume(self.parser.feed(reader.buffered()));
 		}
-		self.reader = Option(BufReader<Link>)::None();
+		self.reader = Option<BufReader<Link>>::None();
 		let parsed = replace(ResponseParser)(
 			&mut self.parser,
 			ResponseParser::new(Limits::usual(), false),
@@ -183,9 +183,7 @@ impl Future for Fetch {
 		if parsed is Err {
 			return self.fail(TransferError::http(parsed.error()));
 		}
-		Option(Result<Response, TransferError>)::Some(
-			Result<Response, TransferError>::Ok(parsed as Ok)
-		)
+		Option::Some(Result<Response, TransferError>::Ok(parsed as Ok))
 	}
 }
 
@@ -238,7 +236,7 @@ fn request(method: str, link: str, headers: Headers, body: str, roots: Rc(Roots)
 	let fetch = Fetch::new(method == "HEAD");
 	request.write_to(&mut fetch.output);
 	if !secure {
-		fetch.reader = Option(BufReader<Link>)::Some(
+		fetch.reader = Option<BufReader<Link>>::Some(
 			BufReader<Link>::new(Link::Plain(connected as Ok), BUFFER)
 		);
 		return fetch;
@@ -247,6 +245,6 @@ fn request(method: str, link: str, headers: Headers, body: str, roots: Rc(Roots)
 	if shaking is Err {
 		return Fetch::failed(TransferError::tls(shaking.error()));
 	}
-	fetch.shaking = Option(Handshaking)::Some(shaking as Ok);
+	fetch.shaking = Option<Handshaking>::Some(shaking as Ok);
 	fetch
 }

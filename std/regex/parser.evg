@@ -15,12 +15,12 @@ type Parser = struct {
 	pattern: str;
 	at: usize;
 	groups: usize;
-	error: Option(Error);
+	error: Option<Error>;
 };
 
 impl Parser {
 	fn new(pattern: str) -> Self {
-		Self { pattern: pattern, at: 0, groups: 1, error: Option(Error)::None() }
+		Self { pattern: pattern, at: 0, groups: 1, error: Option<Error>::None() }
 	}
 
 	mut method& parse() -> Node {
@@ -36,16 +36,16 @@ impl Parser {
 
 	mut method& fail(kind: u8) {
 		if self.error is None {
-			self.error = Option(Error)::Some(Error { kind: kind, at: self.at });
+			self.error = Option<Error>::Some(Error { kind: kind, at: self.at });
 		}
 		self.at = self.pattern.len;
 	}
 
-	method& byte_at(at: usize) -> Option(u8) {
+	method& byte_at(at: usize) -> Option<u8> {
 		if at >= self.pattern.len {
-			return Option(u8)::None();
+			return Option::None();
 		}
-		Option(u8)::Some(self.pattern.data[at])
+		Option::Some(self.pattern.data[at])
 	}
 
 	method& sees(byte: u8) -> bool {
@@ -65,7 +65,7 @@ impl Parser {
 		if !self.sees('|') {
 			return first;
 		}
-		let branches = Vec(Node)::new();
+		let branches = Vec<Node>::new();
 		branches.push(first);
 		while self.takes('|') {
 			branches.push(self.sequence(depth));
@@ -74,7 +74,7 @@ impl Parser {
 	}
 
 	mut method& sequence(depth: usize) -> Node {
-		let parts = Vec(Node)::new();
+		let parts = Vec<Node>::new();
 		while self.at < self.pattern.len && !self.sees('|') && !self.sees(')') {
 			parts.push(self.repeated(depth));
 		}
@@ -93,23 +93,23 @@ impl Parser {
 		Node::repeated(repeat as Some, body)
 	}
 
-	mut method& repeat() -> Option(Repeat) {
+	mut method& repeat() -> Option<Repeat> {
 		let repeat = if self.takes('*') {
-			Option(Repeat)::Some(Repeat { min: 0, more: Option(usize)::None(), greedy: true })
+			Option<Repeat>::Some(Repeat { min: 0, more: Option<usize>::None(), greedy: true })
 		} else if self.takes('+') {
-			Option(Repeat)::Some(Repeat { min: 1, more: Option(usize)::None(), greedy: true })
+			Option::Some(Repeat { min: 1, more: Option<usize>::None(), greedy: true })
 		} else if self.takes('?') {
-			Option(Repeat)::Some(Repeat { min: 0, more: Option(usize)::Some(1), greedy: true })
+			Option::Some(Repeat { min: 0, more: Option<usize>::Some(1), greedy: true })
 		} else if self.sees('{') {
 			self.counted()
 		} else {
-			Option(Repeat)::None()
+			Option::None()
 		};
 		if repeat is None || !self.takes('?') {
 			return repeat;
 		}
 		let eager = repeat as Some;
-		Option(Repeat)::Some(Repeat { min: eager.min, more: eager.more, greedy: false })
+		Option::Some(Repeat { min: eager.min, more: eager.more, greedy: false })
 	}
 
 	mut method& counts() -> bool {
@@ -120,7 +120,7 @@ impl Parser {
 		counted
 	}
 
-	mut method& counted() -> Option(Repeat) {
+	mut method& counted() -> Option<Repeat> {
 		let open = self.at;
 		self.at += 1;
 		let min = self.number();
@@ -132,27 +132,27 @@ impl Parser {
 		}
 		if min is None || (max is None) != endless || !self.takes('}') {
 			self.at = open;
-			return Option(Repeat)::None();
+			return Option::None();
 		}
 		if endless {
-			return Option(Repeat)::Some(Repeat {
+			return Option::Some(Repeat {
 				min: min as Some,
-				more: Option(usize)::None(),
+				more: Option<usize>::None(),
 				greedy: true,
 			});
 		}
 		if (max as Some) < (min as Some) {
 			self.fail(BAD_REPEAT);
-			return Option(Repeat)::None();
+			return Option::None();
 		}
-		Option(Repeat)::Some(Repeat {
+		Option::Some(Repeat {
 			min: min as Some,
-			more: Option(usize)::Some((max as Some) - (min as Some)),
+			more: Option<usize>::Some((max as Some) - (min as Some)),
 			greedy: true,
 		})
 	}
 
-	mut method& number() -> Option(usize) {
+	mut method& number() -> Option<usize> {
 		let from = self.at;
 		let value: usize = 0;
 		while self.at < self.pattern.len && is_digit(self.pattern.data[self.at]) {
@@ -162,7 +162,7 @@ impl Parser {
 				self.fail(BAD_REPEAT);
 			}
 		}
-		if self.at == from { Option(usize)::None() } else { Option(usize)::Some(value) }
+		if self.at == from { Option<usize>::None() } else { Option<usize>::Some(value) }
 	}
 
 	mut method& atom(depth: usize) -> Node {
@@ -194,7 +194,7 @@ impl Parser {
 	}
 
 	mut method& character(lead: u8) -> Node {
-		let bytes = Vec(Node)::new();
+		let bytes = Vec<Node>::new();
 		bytes.push(Node::literal(lead));
 		while self.at < self.pattern.len
 			&& self.pattern.data[self.at] >= 0x80
@@ -211,7 +211,7 @@ impl Parser {
 			self.fail(TOO_DEEP);
 			return Node::empty();
 		}
-		let group = Option(Group)::None();
+		let group = Option<Group>::None();
 		if self.takes('?') {
 			if !self.takes(':') {
 				self.fail(BAD_GROUP);
@@ -263,32 +263,32 @@ impl Parser {
 		Node::literal(literal as Some)
 	}
 
-	mut method& escaped(byte: u8) -> Option(u8) {
+	mut method& escaped(byte: u8) -> Option<u8> {
 		if byte == 'x' {
 			return self.hex_pair();
 		}
 		let control = control_byte(byte);
 		if control is Some || (byte < 0x80 && !is_word(byte)) {
-			return Option(u8)::Some(control.or(byte));
+			return Option::Some(control.or(byte));
 		}
 		self.fail(BAD_ESCAPE);
-		Option(u8)::None()
+		Option::None()
 	}
 
-	mut method& hex_pair() -> Option(u8) {
+	mut method& hex_pair() -> Option<u8> {
 		let high = self.hex();
 		let low = self.hex();
 		if high is None || low is None {
 			self.fail(BAD_ESCAPE);
-			return Option(u8)::None();
+			return Option::None();
 		}
-		Option(u8)::Some(((high as Some) << 4) | (low as Some))
+		Option::Some(((high as Some) << 4) | (low as Some))
 	}
 
-	mut method& hex() -> Option(u8) {
+	mut method& hex() -> Option<u8> {
 		let digit = self.byte_at(self.at);
 		if digit is None {
-			return Option(u8)::None();
+			return Option::None();
 		}
 		self.at += 1;
 		hex_value(digit as Some)
@@ -327,7 +327,7 @@ impl Parser {
 		set.add(low as Some, high as Some);
 	}
 
-	mut method& class_byte(set: &mut ByteSet) -> Option(u8) {
+	mut method& class_byte(set: &mut ByteSet) -> Option<u8> {
 		let byte = self.byte_at(self.at);
 		if byte is None {
 			return byte;
@@ -335,10 +335,10 @@ impl Parser {
 		self.at += 1;
 		if (byte as Some) >= 0x80 {
 			self.fail(NOT_ASCII);
-			return Option(u8)::None();
+			return Option::None();
 		}
 		if (byte as Some) == '[' && self.sees(':') && self.named_class(set) {
-			return Option(u8)::None();
+			return Option::None();
 		}
 		if (byte as Some) != '\\' {
 			return byte;
@@ -352,7 +352,7 @@ impl Parser {
 		let named = named_set(escaped as Some);
 		if named is Some {
 			set.include(&(named as Some));
-			return Option(u8)::None();
+			return Option::None();
 		}
 		self.escaped(escaped as Some)
 	}
@@ -379,38 +379,38 @@ impl Parser {
 	}
 }
 
-fn named_set(letter: u8) -> Option(ByteSet) {
+fn named_set(letter: u8) -> Option<ByteSet> {
 	if letter == 'd' {
-		Option(ByteSet)::Some(ByteSet::digits())
+		Option::Some(ByteSet::digits())
 	} else if letter == 'D' {
-		Option(ByteSet)::Some(ByteSet::digits().inverted())
+		Option::Some(ByteSet::digits().inverted())
 	} else if letter == 'w' {
-		Option(ByteSet)::Some(ByteSet::word())
+		Option::Some(ByteSet::word())
 	} else if letter == 'W' {
-		Option(ByteSet)::Some(ByteSet::word().inverted())
+		Option::Some(ByteSet::word().inverted())
 	} else if letter == 's' {
-		Option(ByteSet)::Some(ByteSet::space())
+		Option::Some(ByteSet::space())
 	} else if letter == 'S' {
-		Option(ByteSet)::Some(ByteSet::space().inverted())
+		Option::Some(ByteSet::space().inverted())
 	} else {
-		Option(ByteSet)::None()
+		Option::None()
 	}
 }
 
-fn control_byte(letter: u8) -> Option(u8) {
+fn control_byte(letter: u8) -> Option<u8> {
 	if letter == 'n' {
-		Option(u8)::Some('\n')
+		Option::Some('\n')
 	} else if letter == 't' {
-		Option(u8)::Some('\t')
+		Option::Some('\t')
 	} else if letter == 'r' {
-		Option(u8)::Some('\r')
+		Option::Some('\r')
 	} else if letter == 'f' {
-		Option(u8)::Some(0x0C)
+		Option::Some(0x0C)
 	} else if letter == 'v' {
-		Option(u8)::Some(0x0B)
+		Option::Some(0x0B)
 	} else if letter == 'a' {
-		Option(u8)::Some(0x07)
+		Option::Some(0x07)
 	} else {
-		Option(u8)::None()
+		Option::None()
 	}
 }

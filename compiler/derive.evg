@@ -12,8 +12,8 @@ type Derive = struct {
 	generic: bool;
 	pattern: bool;
 	at: usize;
-	parts: Vec(Component);
-	rules: Vec(Rule);
+	parts: Vec<Component>;
+	rules: Vec<Rule>;
 };
 
 fn step(tree: &mut Tree, base: usize, name: str, at: usize) -> usize {
@@ -30,8 +30,8 @@ fn serde(tree: &mut Tree, module: str, item: str, at: usize) -> usize {
 	step(tree, step(tree, step(tree, root, "serde", at), module, at), item, at)
 }
 
-fn call(tree: &mut Tree, callee: usize, arguments: &Vec(usize), at: usize) -> usize {
-	let bound = Vec(usize)::new();
+fn call(tree: &mut Tree, callee: usize, arguments: &Vec<usize>, at: usize) -> usize {
+	let bound = Vec<usize>::new();
 	for i in 0..arguments.len {
 		bound.push(tree.bound("", arguments[i], at));
 	}
@@ -40,13 +40,13 @@ fn call(tree: &mut Tree, callee: usize, arguments: &Vec(usize), at: usize) -> us
 }
 
 fn call1(tree: &mut Tree, callee: usize, argument: usize, at: usize) -> usize {
-	let arguments = Vec(usize)::new();
+	let arguments = Vec<usize>::new();
 	arguments.push(argument);
 	call(tree, callee, &arguments, at)
 }
 
 fn call2(tree: &mut Tree, callee: usize, first: usize, second: usize, at: usize) -> usize {
-	let arguments = Vec(usize)::new();
+	let arguments = Vec<usize>::new();
 	arguments.push(first);
 	arguments.push(second);
 	call(tree, callee, &arguments, at)
@@ -87,13 +87,13 @@ fn bind(tree: &mut Tree, name: str, value: usize, at: usize) -> usize {
 }
 
 fn only(tree: &mut Tree, statement: usize, at: usize) -> usize {
-	let statements = Vec(usize)::new();
+	let statements = Vec<usize>::new();
 	statements.push(statement);
 	tree.block(&statements, NONE, at)
 }
 
 fn tail(tree: &mut Tree, value: usize, at: usize) -> usize {
-	tree.block(&Vec(usize)::new(), value, at)
+	tree.block(&Vec<usize>::new(), value, at)
 }
 
 fn own(tree: &mut Tree, at: usize) -> usize {
@@ -106,7 +106,7 @@ fn helper(tree: &mut Tree, maker: usize, part: &Component, at: usize) -> usize {
 }
 
 fn picked(tree: &mut Tree, maker: usize, part: &Component, at: usize) -> usize {
-	let arguments = Vec(usize)::new();
+	let arguments = Vec<usize>::new();
 	arguments.push(part.ty);
 	arguments.push(text(tree, part.name, at));
 	arguments.push(text(tree, part.read_by.or(""), at));
@@ -146,7 +146,7 @@ impl Derive {
 	/// generic type a `const` holding the function, as `Vec`'s `eq` and `hash` are.
 	mut method& member(tree: &mut Tree, wanted: str) -> usize {
 		let at = self.at;
-		let parameters = Vec(usize)::new();
+		let parameters = Vec<usize>::new();
 		let body: usize = NONE;
 		let result: usize = NONE;
 		let name: str = "";
@@ -256,7 +256,7 @@ impl Derive {
 		let at = part.at;
 		let maker = step(tree, tree.named("Self", at), part.name, at);
 		if payload == NONE {
-			call(tree, maker, &Vec(usize)::new(), at)
+			call(tree, maker, &Vec<usize>::new(), at)
 		} else {
 			call1(tree, maker, payload, at)
 		}
@@ -264,10 +264,10 @@ impl Derive {
 
 	/// One arm per variant, each under its test, the last under the obligation that it is
 	/// the only variant left, as a `match` is written.
-	mut method& arms(tree: &mut Tree, values: &Vec(usize)) -> usize {
+	mut method& arms(tree: &mut Tree, values: &Vec<usize>) -> usize {
 		let i = self.parts.len - 1;
 		let part = *self.parts.try_index(i).or_panic();
-		let lone = Vec(usize)::new();
+		let lone = Vec<usize>::new();
 		lone.push(tree.stated("match", self.variant(tree, "self", &part), part.at));
 		let chain = tree.block(&lone, *values.try_index(i).or_panic(), part.at);
 		while i != 0 {
@@ -287,7 +287,7 @@ impl Derive {
 	mut method& cloned(tree: &mut Tree) -> usize {
 		let at = self.at;
 		if self.pattern {
-			let values = Vec(usize)::new();
+			let values = Vec<usize>::new();
 			for i in 0..self.parts.len {
 				let part = self.parts[i];
 				let payload: usize = NONE;
@@ -306,7 +306,7 @@ impl Derive {
 			}
 			return self.arms(tree, &values);
 		}
-		let fields = Vec(usize)::new();
+		let fields = Vec<usize>::new();
 		for i in 0..self.parts.len {
 			let part = self.parts[i];
 			let value = if part.ideal {
@@ -332,7 +332,7 @@ impl Derive {
 	mut method& compared(tree: &mut Tree) -> usize {
 		let at = self.at;
 		if self.pattern {
-			let values = Vec(usize)::new();
+			let values = Vec<usize>::new();
 			for i in 0..self.parts.len {
 				let part = self.parts[i];
 				let same = self.variant(tree, "other", &part);
@@ -383,7 +383,7 @@ impl Derive {
 	mut method& hashed(tree: &mut Tree) -> usize {
 		let at = self.at;
 		if self.pattern {
-			let values = Vec(usize)::new();
+			let values = Vec<usize>::new();
 			for i in 0..self.parts.len {
 				let part = self.parts[i];
 				let start = library(tree, "hash", "START", part.at);
@@ -439,14 +439,14 @@ impl Derive {
 	mut method& written(tree: &mut Tree) -> usize {
 		let at = self.at;
 		if self.pattern {
-			let values = Vec(usize)::new();
+			let values = Vec<usize>::new();
 			for i in 0..self.parts.len {
 				let part = self.parts[i];
 				let payload = if part.ty == NONE {
 					call(
 						tree,
 						step(tree, serde(tree, "data", "Data", part.at), "Unit", part.at),
-						&Vec(usize)::new(),
+						&Vec<usize>::new(),
 						part.at,
 					)
 				} else {
@@ -473,7 +473,7 @@ impl Derive {
 		let data = call(
 			tree,
 			step(tree, serde(tree, "data", "Data", at), "record", at),
-			&Vec(usize)::new(),
+			&Vec<usize>::new(),
 			at,
 		);
 		for i in 0..self.parts.len {
@@ -505,7 +505,7 @@ impl Derive {
 	}
 
 	/// The decoded `part` in a local of its own, or an early `Err`.
-	mut method& decoded(tree: &mut Tree, part: &Component, statements: &mut Vec(usize)) -> usize {
+	mut method& decoded(tree: &mut Tree, part: &Component, statements: &mut Vec<usize>) -> usize {
 		let at = part.at;
 		let held = "decoded {part.name}".leak().as_str();
 		let decoder = helper(tree, serde(tree, "deserialize", "decoder", at), part, at);
@@ -543,7 +543,7 @@ impl Derive {
 
 	mut method& read(tree: &mut Tree) -> usize {
 		let at = self.at;
-		let statements = Vec(usize)::new();
+		let statements = Vec<usize>::new();
 		if self.pattern {
 			let tag = tree.add(Node {
 				kind: CALL,
@@ -555,7 +555,7 @@ impl Derive {
 			});
 			for i in 0..self.parts.len {
 				let part = self.parts[i];
-				let arm = Vec(usize)::new();
+				let arm = Vec<usize>::new();
 				let payload: usize = if part.ty == NONE {
 					NONE
 				} else {
@@ -592,7 +592,7 @@ impl Derive {
 			let refused = call1(tree, step(tree, result_type(tree, at), "Err", at), unknown, at);
 			return tree.block(&statements, refused, at);
 		}
-		let fields = Vec(usize)::new();
+		let fields = Vec<usize>::new();
 		for i in 0..self.parts.len {
 			let part = self.parts[i];
 			let value = self.decoded(tree, &part, &mut statements);
