@@ -326,6 +326,33 @@ static long read_asset(const char *path) {
 	return length;
 }
 
+static long native_at, native_length;
+
+static void *asset_open(void *manager, const char *name, int mode) {
+	if (manager != &assets || !same(name, "Inter-Bold.ttf")) {
+		say("asset open %s: not found\n", name);
+		return 0;
+	}
+	native_length = read_asset("/system/fonts/DroidSans.ttf");
+	native_at = 0;
+	say("asset open %s: %d bytes\n", name, (int)native_length);
+	return &native_at;
+}
+
+static int asset_read(void *opened, unsigned char *into, unsigned long count) {
+	long left = native_length - native_at;
+	if (left > (long)count)
+		left = (long)count;
+	for (long at = 0; at < left; at++)
+		into[at] = asset[native_at + at];
+	native_at += left;
+	return (int)left;
+}
+
+static void asset_close(void *opened) {
+	say("asset close\n");
+}
+
 static const struct object *new_string(const char *text) {
 	struct object *made = &strings[string_count++ % 16];
 	char *into = string_text[(made - strings)];
@@ -935,6 +962,9 @@ const struct import imports[] = {
 	{"AConfiguration_fromAssetManager", configuration_from_assets},
 	{"AConfiguration_getDensity", configuration_density},
 	{"AConfiguration_delete", delete_configuration},
+	{"AAssetManager_open", asset_open},
+	{"AAsset_read", asset_read},
+	{"AAsset_close", asset_close},
 	{0, 0},
 };
 

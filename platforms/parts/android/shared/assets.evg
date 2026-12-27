@@ -1,0 +1,111 @@
+use machine::foreign::*;
+use machine::types::*;
+use platform::activity::Activity;
+use platform::elf::imported;
+use std::terminated::terminated;
+
+const ASSET_STREAMING: i32 = 2;
+const ASSET_CHUNK = 1 << 16;
+
+type Assets = struct {
+	manager: usize;
+};
+
+fn raw_asset_open(manager: usize, name: usize, mode: i32) -> usize
+	= register_op(
+		foreign(imported("AAssetManager_open"), "www"),
+		operands: places("www"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn raw_asset_read(asset: usize, buffer: usize, count: usize) -> i32
+	= register_op(
+		foreign(imported("AAsset_read"), "www"),
+		operands: places("www"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn raw_asset_close(asset: usize)
+	by {trustme}
+	= register_op(
+		foreign(imported("AAsset_close"), "w"),
+		operands: places("w"),
+		clobbers: CLOBBERED,
+	);
+
+fn asset_opened(manager: usize, name: str) -> usize
+	where name.len != 0 && name.data[name.len - 1] == 0
+	by {trustme}
+{
+	raw_asset_open(manager, name.data as usize, ASSET_STREAMING)
+}
+
+fn asset_received(
+	asset: usize,
+	buffer: &mut array_head(u8 | shape(u8), n: ideal room),
+	room: usize,
+) -> isize
+	ensures result <= room.into_isize()
+	ensures forall(i: Integer) where 0 <= i && i < result { typeof(buffer[i]) == u8 }
+	ensures forall(i: Integer) where result <= i && i < room {
+		typeof(buffer[i]) == old(typeof(buffer[i]))
+	}
+	by {trustme}
+{
+	raw_asset_read(asset, buffer as usize, room).into_isize()
+}
+
+fn asset_more(asset: usize, text: &mut String) -> Option<usize> {
+	let count: isize = 0;
+	text.bytes.reserve(ASSET_CHUNK);
+	update text.bytes.initialized_up_to_length by {
+		count = asset_received(
+			asset,
+			&mut text.bytes.data[text.bytes.len..text.bytes.len + ASSET_CHUNK],
+			ASSET_CHUNK,
+		);
+		if count > 0 {
+			text.bytes.len += count.into_usize();
+		}
+	}
+	if count < 0 { Option::None() } else { Option::Some(count.into_usize()) }
+}
+
+fn asset_whole(asset: usize) -> Option<String> {
+	let text = String::new();
+	let count = asset_more(asset, &mut text);
+	while count is Some && count.unwrap() != 0 {
+		count = asset_more(asset, &mut text);
+	}
+	if count is None {
+		return Option::None();
+	}
+	Option::Some(text)
+}
+
+impl Assets {
+	fn here() -> Self {
+		Self { manager: 0 }
+	}
+
+	fn of(activity: &const Activity) -> Self {
+		Self { manager: activity.record().assets }
+	}
+
+	method& read(name: str) -> Option<String> {
+		let owned = "{name}\0";
+		let path = owned.as_str();
+		if self.manager == 0 || !terminated(path) {
+			return Option::None();
+		}
+		let asset = asset_opened(self.manager, path);
+		if asset == 0 {
+			return Option::None();
+		}
+		let text = asset_whole(asset);
+		raw_asset_close(asset);
+		text
+	}
+}

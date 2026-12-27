@@ -1,11 +1,10 @@
 use machine::foreign::*;
+use platform::assets::Assets;
 use platform::instance::*;
 use platform::system::argument_count;
 use platform::system::argument_list;
 use platform::uikit::application_main;
-use std::env::argument;
 use std::font::font::Font;
-use std::fs::read_file;
 use std::objc::arguments::Arguments;
 use std::objc::arrival::Arrival;
 use std::objc::class::Class;
@@ -17,6 +16,7 @@ use std::objc::selector::Selector;
 use std::objc::text::string;
 use std::time::instant::Instant;
 use std::ui::app::App;
+use std::ui::environment::Environment;
 use std::ui::ios::doors::*;
 use std::ui::ios::drawing::selector;
 use std::ui::ios::session::Session;
@@ -24,6 +24,7 @@ use std::ui::native::faces::Faces;
 use std::ui::native::loaded::Loaded;
 use std::ui::native::stage::Stage;
 
+const FONT = "font.ttf";
 const TOUCHED = "v32@0:8@16@24\0";
 
 fn class(name: str) -> Class {
@@ -39,15 +40,15 @@ fn made(class: Class, name: str, arguments: &Arguments) -> Option<Id> {
 	if allocated is None {
 		return Option::None();
 	}
-	let object = (allocated as Some).object();
+	let object = allocated.or_panic().object();
 	if object is None {
 		return Option::None();
 	}
-	let done = sent(&(object as Some), name, arguments);
+	let done = sent(&object.or_panic(), name, arguments);
 	if done is None {
 		return Option::None();
 	}
-	(done as Some).object()
+	done.or_panic().object()
 }
 
 fn define(superclass: str, name: str) -> Definition {
@@ -81,26 +82,8 @@ fn defined() {
 fn launch() by {trustme} {
 	let pool = Pool::new();
 	defined();
-	let named = string("EvergreenDelegate\0");
-	let name = named as Some;
+	let name = string("EvergreenDelegate\0").or_panic();
 	application_main(argument_count(), argument_list(), 0, name.word());
-}
-
-fn font() -> Option<Font> {
-	let program = argument(0);
-	if program is None {
-		return Option::None();
-	}
-	let path = program as Some;
-	let end = path.len;
-	while end > 0 && path[end - 1] != '/' {
-		end -= 1;
-	}
-	let file = read_file("{path.slice(0, end)}font.ttf".as_str());
-	if file is None {
-		return Option::None();
-	}
-	Font::parse(file as Some)
 }
 
 fn linked(ticker: &Id) -> Option<Id> {
@@ -111,76 +94,83 @@ fn linked(ticker: &Id) -> Option<Id> {
 	if link is Err {
 		return Option::None();
 	}
-	let found = (link as Ok).object();
+	let found = link.or_panic().object();
 	let main = class("NSRunLoop\0").send(selector("mainRunLoop\0"), &Arguments::none()).to_option();
 	let named = string("kCFRunLoopDefaultMode\0");
 	if found is None || main is None || named is None {
 		return Option::None();
 	}
-	let run_loop = (main as Some).object();
+	let run_loop = main.or_panic().object();
 	if run_loop is None {
 		return Option::None();
 	}
-	let display = found as Some;
-	let mode = named as Some;
+	let display = found.or_panic();
+	let mode = named.or_panic();
 	sent(
 		&display,
 		"addToRunLoop:forMode:\0",
-		&Arguments::none().object(&(run_loop as Some)).object(&mode),
+		&Arguments::none().object(&run_loop.or_panic()).object(&mode),
 	);
 	Option::Some(display)
 }
 
-fn launched<M: Clone, A: App<M>, F: CallOnce<(), A>>(start: F) -> bool {
+fn launched<M: Clone, A: App<M>, F: CallOnce<&mut Environment, A>>(start: F) -> bool {
 	let screens = class("UIScreen\0")
 		.send(selector("mainScreen\0"), &Arguments::none())
 		.to_option();
 	if screens is None {
 		return false;
 	}
-	let found = (screens as Some).object();
+	let found = screens.or_panic().object();
 	if found is None {
 		return false;
 	}
-	let screen = found as Some;
+	let screen = found.or_panic();
 	let bounds = sent(&screen, "bounds\0", &Arguments::none());
 	let native = sent(&screen, "nativeScale\0", &Arguments::none());
 	if bounds is None || native is None {
 		return false;
 	}
-	let rect = (bounds as Some).rect();
-	let scale = (native as Some).double();
+	let rect = bounds.or_panic().rect();
+	let scale = native.or_panic().double();
 	let windows = made(class("UIWindow\0"), "initWithFrame:\0", &Arguments::none().rect(rect));
 	let views = made(class("EvergreenView\0"), "initWithFrame:\0", &Arguments::none().rect(rect));
 	let controllers = made(class("UIViewController\0"), "init\0", &Arguments::none());
-	let face = font();
+	let assets = Assets::here();
+	let face = assets
+		.read(FONT)
+		.and_then(fn(file: String) -> Option<Font> {
+			Font::parse(file).to_option()
+		});
 	if windows is None || views is None || controllers is None || face is None {
 		return false;
 	}
-	let window = windows as Some;
-	let view = views as Some;
-	let controller = controllers as Some;
+	let window = windows.or_panic();
+	let view = views.or_panic();
+	let controller = controllers.or_panic();
 	sent(&view, "setContentScaleFactor:\0", &Arguments::none().double(scale));
 	sent(&view, "setMultipleTouchEnabled:\0", &Arguments::none().boolean(true));
 	sent(&controller, "setView:\0", &Arguments::none().object(&view));
 	sent(&window, "setRootViewController:\0", &Arguments::none().object(&controller));
 	sent(&window, "makeKeyAndVisible\0", &Arguments::none());
-	let stage = Stage<M, A>::new(start(), Faces::new(face as Some, Vec<Loaded>::new()));
+	let environment = Environment::new(Faces::new(face.or_panic(), Vec<Loaded>::new()), assets);
+	let app = start(&mut environment);
+	let stage = Stage<M, A>::new(app, environment);
 	keep<Session<M, A>>(Session<M, A>::new(stage, window, view, scale.into_f32()));
 	let kept = instance<Session<M, A>>();
 	if kept is None {
 		return false;
 	}
-	let session = kept as Some;
+	let session = kept.or_panic();
 	session.laid_out();
 	let ticker = made(class("EvergreenTicker\0"), "init\0", &Arguments::none());
 	if ticker is Some {
-		session.link = linked(&(ticker as Some));
+		session.link = linked(&ticker.or_panic());
 	}
 	true
 }
 
-fn run<M: Clone, A: App<M>, F: CallOnce<(), A>>(start: F) {
+fn run<M: Clone, A: App<M>, F: CallOnce<&mut Environment, A>>(start: F) {
 	let entry = entered();
 	if entry == 0 {
 		launch();
@@ -199,7 +189,7 @@ fn run<M: Clone, A: App<M>, F: CallOnce<(), A>>(start: F) {
 	if kept is None {
 		return;
 	}
-	let session = kept as Some;
+	let session = kept.or_panic();
 	if entry == FRAME {
 		session.frame(Instant::now());
 	} else if entry == LAID_OUT {

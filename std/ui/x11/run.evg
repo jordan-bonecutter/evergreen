@@ -1,3 +1,4 @@
+use platform::assets::Assets;
 use std::async::reactor::Reactor;
 use std::call_once::CallOnce;
 use std::epoll::epoll::Epoll;
@@ -7,6 +8,7 @@ use std::result::Result;
 use std::time::instant::Instant;
 use std::ui::app::App;
 use std::ui::desktop_font::desktop_font::desktop_font;
+use std::ui::environment::Environment;
 use std::ui::native::faces::Faces;
 use std::ui::native::loaded::Loaded;
 use std::ui::native::stage::Stage;
@@ -49,7 +51,10 @@ fn keys(connection: &mut Connection) -> Keys {
 	Keys::mapped(asked.or_panic().bytes.as_str(), first)
 }
 
-fn run<M: Clone, A: App<M>, F: CallOnce<(), A>>(title: str, start: F) -> Result<(), String> {
+fn run<M: Clone, A: App<M>, F: CallOnce<&mut Environment, A>>(
+	title: str,
+	start: F,
+) -> Result<(), String> {
 	let opened = Connection::open();
 	if opened is Err {
 		return Result<(), String>::Err(opened.error());
@@ -95,7 +100,12 @@ fn run<M: Clone, A: App<M>, F: CallOnce<(), A>>(title: str, start: F) -> Result<
 	}
 	let epoll = reactor.or_panic();
 	epoll.watch(connection.descriptor(), 0);
-	let stage = Stage<M, A>::new(start(), Faces::new(face.or_panic(), Vec<Loaded>::new()));
+	let environment = Environment::new(
+		Faces::new(face as Some, Vec<Loaded>::new()),
+		Assets::here(),
+	);
+	let app = start(&mut environment);
+	let stage = Stage<M, A>::new(app, environment);
 	let session = Session<M, A>::new(
 		stage,
 		connection,

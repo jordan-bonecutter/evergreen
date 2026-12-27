@@ -1,4 +1,5 @@
 use platform::activity::Activity;
+use platform::assets::Assets;
 use platform::configuration::MEDIUM;
 use platform::configuration::density;
 use std::async::future::Future;
@@ -7,40 +8,45 @@ use std::font::font::Font;
 use std::fs::read_file;
 use std::jni::attachment::Attachment;
 use std::jni::vm::Vm;
+use std::result::Result;
 use std::ui::android::outside::Outside;
 use std::ui::android::say::say;
 use std::ui::android::session::Session;
 use std::ui::app::App;
+use std::ui::environment::Environment;
 use std::ui::native::faces::Faces;
 use std::ui::native::loaded::Loaded;
 use std::ui::native::stage::Stage;
 
 const FONTS = "/system/fonts/RobotoStatic-Regular.ttf /system/fonts/Roboto-Regular.ttf /system/fonts/NotoSans-Regular.ttf /system/fonts/DroidSans.ttf";
 
-fn system_font() -> Option<Font> {
+fn system_font() -> Result<Font, String> {
+	let refused = "none of them is there".into_string();
 	for path in FONTS.split(' ') {
 		let file = read_file(path);
 		if file is Some {
-			let font = Font::parse(file as Some);
-			if font is Some {
-				return font;
+			let font = Font::parse(file.or_panic());
+			if font is Ok {
+				return Result::Ok(font.or_panic());
 			}
+			refused = "{path} does not parse: {font.error()}".into_string();
 		}
 	}
-	Option<Font>::None()
+	Result::Err(refused)
 }
 
 /// How an app's `Session` is made when its activity is created: the font, the tasks, the app
-/// itself and the faces and calls it asks the Java side for.
-type Launch<M: Clone, A: App<M> + Outside, F: CallOnce<(), A>> = struct {
+/// itself, made in its environment, and the call it asks the Java side for.
+type Launch<M: Clone, A: App<M> + Outside, F: CallOnce<&mut Environment, A>> = struct {
 	start: F;
 } where A::Work::Out == M;
 
 impl<M, A, F> CallOnce<&const Activity, Option<Session<M, A>>> for Launch<M, A, F> {
 	method call(activity: &const Activity) -> Option<Session<M, A>> {
 		let font = system_font();
-		if font is None {
-			say("no font\0");
+		if font is Err {
+			let line = "no font: {font.error()}\0";
+			say(line.as_str());
 			return Option<Session<M, A>>::None();
 		}
 		let tasks = Driven<A::Work>::new();
@@ -49,27 +55,21 @@ impl<M, A, F> CallOnce<&const Activity, Option<Session<M, A>>> for Launch<M, A, 
 			return Option<Session<M, A>>::None();
 		}
 		let scale = density(activity).into_f32() / MEDIUM.into_f32();
-		let app = self.start.call(());
+		let environment = Environment::new(
+			Faces::new(font.or_panic(), Vec<Loaded>::new()),
+			Assets::of(activity),
+		);
+		let app = self.start.call(&mut environment);
+		let session = Session<M, A>::new(Stage<M, A>::new(app, environment), tasks.or_panic(), scale);
 		let attachment = Vm::of(activity).and_then(fn(vm: Vm) -> Option<Attachment> {
 			vm.attach()
 		});
 		if attachment is None {
-			say("no Java VM: no faces\0");
-			let stage = Stage<M, A>::new(app, Faces::new(font as Some, Vec<Loaded>::new()));
-			return Option<Session<M, A>>::Some(Session<M, A>::new(stage, tasks as Ok, scale));
+			say("no Java VM\0");
+			return Option<Session<M, A>>::Some(session);
 		}
 		let java = attachment.get();
 		let this = java.env.activity(activity);
-		let loaded = if this is Some {
-			app.faces(java.vm, &java.env, this.get())
-		} else {
-			Vec<Loaded>::new()
-		};
-		let session = Session<M, A>::new(
-			Stage<M, A>::new(app, Faces::new(font as Some, loaded)),
-			tasks as Ok,
-			scale,
-		);
 		if this is Some {
 			session.stage.app.created(java.vm, &java.env, this.get());
 		}

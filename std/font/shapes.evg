@@ -1,8 +1,10 @@
 use std::font::axis::Axis;
 use std::font::compact::Compact;
+use std::font::font_error::FontError;
 use std::font::outline::Outline;
 use std::font::tables::Tables;
 use std::font::true_type::TrueType;
+use std::result::Result;
 
 const OTTO: u32 = 0x4f54544f;
 
@@ -12,9 +14,15 @@ type Shapes = pattern {
 };
 
 impl Shapes {
-	fn of(found: &Tables, long_offsets: bool, glyphs: usize) -> Option<Shapes> {
+	fn of(found: &Tables, long_offsets: bool, glyphs: usize) -> Result<Shapes, FontError> {
 		if found.version() == OTTO {
-			return found.find("CFF ").and_then(Compact::of).map(Shapes::Compact);
+			let table = found.find("CFF ");
+			if table is None {
+				return Result::Err(
+					FontError::new("an OpenType font with CFF outlines has no CFF table")
+				);
+			}
+			return Compact::of(table.unwrap()).map(Shapes::Compact);
 		}
 		TrueType::of(found, long_offsets, glyphs).map(Shapes::TrueType)
 	}

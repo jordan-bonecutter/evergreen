@@ -1,12 +1,14 @@
 use main::dashboard::Climate;
 use main::dashboard::Dashboard;
 use main::message::Message;
+use platform::assets::Assets;
 use std::env::argument;
 use std::font::font::Font;
 use std::fs::read_file;
 use std::time::duration::Nanoseconds;
 use std::time::instant::Instant;
 use std::ui::app::App;
+use std::ui::environment::Environment;
 use std::ui::event::Event;
 use std::ui::motion::easing::Easing;
 use std::ui::motion::tween::Tween;
@@ -41,10 +43,10 @@ type Race = struct {
 };
 
 impl App<Lap> for Race {
-	mut method& update(message: Lap, event: &Event) {
+	mut method& update(message: Lap, event: &Event, environment: &mut Environment) {
 		match message {
 			Board(inner) => {
-				self.board.update(inner, event);
+				self.board.update(inner, event, environment);
 			}
 			Moved => {
 				self.board.speed = (self.climb.at(event.now) + 0.5).into_usize_trunc();
@@ -109,7 +111,10 @@ fn main() {
 			easing: GLIDE,
 		},
 	};
-	let stage = Stage<Lap, Race>::new(race, Faces::new(font, Vec<Loaded>::new()));
+	let stage = Stage<Lap, Race>::new(
+		race,
+		Environment::new(Faces::new(font, Vec<Loaded>::new()), Assets::here()),
+	);
 	stage.frame(WIDTH, HEIGHT, 1.0);
 	let spans = Spans {
 		update: Vec<i64>::new(),
@@ -127,13 +132,18 @@ fn main() {
 		stage.page = stage.app.view();
 		stage.changed = false;
 		let viewed = Instant::now();
-		stage.layout.run<Lap>(&stage.page, &mut stage.faces, WIDTH.into_f32(), HEIGHT.into_f32());
+		stage.layout.run<Lap>(
+			&stage.page,
+			&mut stage.environment.faces,
+			WIDTH.into_f32(),
+			HEIGHT.into_f32(),
+		);
 		let laid = Instant::now();
-		stage.list.build<Lap>(&stage.page, &stage.layout, &stage.faces);
+		stage.list.build<Lap>(&stage.page, &stage.layout, &stage.environment.faces);
 		let listed = Instant::now();
 		stage.batch.build(
 			&stage.list,
-			&mut stage.faces,
+			&mut stage.environment.faces,
 			&mut stage.glyphs,
 			WIDTH.into_f32(),
 			HEIGHT.into_f32(),

@@ -96,7 +96,7 @@ fn assembled(text: str) -> String {
 	for token in text.split(' ' as u8) {
 		let named = operator(token);
 		if named is Some {
-			hex(&mut code, named as Some);
+			hex(&mut code, named.or_panic());
 		} else if token.starts_with("x") {
 			hex(&mut code, token.after(1));
 		} else if token.len > 0 {
@@ -340,7 +340,7 @@ fn show(font: &Font, glyph: u16, outline: &mut Outline) {
 
 fn cell(coverage: &Coverage, at: usize) -> f32 {
 	let found = coverage.cells.try_index(at);
-	if found is None { 0.0 } else { *(found as Some) }
+	if found is None { 0.0 } else { *found.or_panic() }
 }
 
 fn covered(font: &Font, glyph: u16, size: f32, raster: &mut Rasterizer) {
@@ -349,7 +349,7 @@ fn covered(font: &Font, glyph: u16, size: f32, raster: &mut Rasterizer) {
 		print("{glyph} not rendered\n");
 		return;
 	}
-	let place = placed as Some;
+	let place = placed.or_panic();
 	let stride = place.width + 2;
 	let total: f32 = 0.0;
 	for y in 0..place.height {
@@ -409,10 +409,10 @@ fn exercised(
 	raster: &mut Rasterizer,
 ) -> usize {
 	let parsed = Font::parse(file);
-	if parsed is None {
+	if parsed is Err {
 		return 0;
 	}
-	let font = (parsed as Some).varied(&Vec<std::font::axis::Axis>::new());
+	let font = parsed.or_panic().varied(&Vec<std::font::axis::Axis>::new());
 	let seen: usize = 1;
 	for glyph in glyphs.iter() {
 		seen += font.outline(*glyph, outline).into_usize();
@@ -423,18 +423,23 @@ fn exercised(
 }
 
 fn parses(label: str, table: String) {
-	print("{label} parses {Font::parse(file(table.as_str())) is Some}\n");
+	let parsed = Font::parse(file(table.as_str()));
+	if parsed is Ok {
+		print("{label} parses\n");
+	} else {
+		print("{label} is refused: {parsed.error()}\n");
+	}
 }
 
 fn main() {
 	let table = usual();
 	let whole = file(table.as_str());
 	let parsed = Font::parse(whole.copy());
-	if parsed is None {
+	if parsed is Err {
 		print("not parsed\n");
 		return;
 	}
-	let font = parsed as Some;
+	let font = parsed.or_panic();
 	let outline = Outline::new();
 	for glyph in 0..24 {
 		show(&font, glyph.into_u16_trunc(), &mut outline);
@@ -450,8 +455,8 @@ fn main() {
 		biased.push(String::new());
 	}
 	let many = Font::parse(file(compact(&glyphs(), &biased, "01", "", true).as_str()));
-	if many is Some {
-		show(&(many as Some), 18, &mut outline);
+	if many is Ok {
+		show(&many.or_panic(), 18, &mut outline);
 	}
 	parses("usual", usual());
 	parses("version 2", compact(&glyphs(), &locals(), "02", "", true));
@@ -498,7 +503,7 @@ fn main() {
 			let shortened = codes.copy();
 			let code = shortened.try_index(glyph);
 			if code is Some {
-				(code as Some).bytes.truncate(cut);
+				code.or_panic().bytes.truncate(cut);
 			}
 			let got = exercised(
 				file(compact(&shortened, &subrs, "01", "", true).as_str()),
@@ -522,7 +527,7 @@ fn main() {
 			let byte = (state >> 13).into_u8_trunc();
 			let place = damaged.bytes.try_index(at);
 			if place is Some {
-				*(place as Some) = byte;
+				*place.or_panic() = byte;
 			}
 		}
 		let got = exercised(file(damaged.as_str()), &all, &mut outline, &mut raster);
