@@ -1,8 +1,13 @@
 use platform::libc::system_property_get;
 use std::terminated::terminated;
-use std::time::tz::source::ANDROID_PACKED;
-
-const SOURCE = ANDROID_PACKED;
+use std::result::Result;
+use std::time::tz::database::Database;
+use std::time::tz::files::android_database;
+use std::time::tz::files::android_zone;
+use std::time::tz::files::first_file;
+use std::time::tz::files::zone_in;
+use std::time::tz::time_zone::TimeZone;
+use std::time::tz::zone_error::ZoneError;
 
 fn timezone_property(value: &mut array(u8, 92)) -> usize ensures result < 92 {
 	let name = "persist.sys.timezone\0";
@@ -11,4 +16,31 @@ fn timezone_property(value: &mut array(u8, 92)) -> usize ensures result < 92 {
 	}
 	let length = system_property_get(name, value);
 	if length < 0 || length >= 92 { 0 } else { length.into_usize() }
+}
+
+/// `TZ`, then the zone `persist.sys.timezone` names.
+fn local_zone() -> TimeZone {
+	let value: array(u8, 92) = [0; 92];
+	let length = timezone_property(&mut value);
+	android_zone(str { data: &value[0..length], len: length })
+}
+
+/// Android's packed tzdata.
+fn system_database() -> Database {
+	android_database()
+}
+
+/// The first packed tzdata file of `paths` that can be read.
+fn packed_file(paths: &Vec<String>) -> Option<String> {
+	first_file(paths)
+}
+
+/// The zone `name` from the first of `directories` holding it.
+fn directory_zone(directories: &Vec<String>, name: str) -> Result<TimeZone, ZoneError> {
+	zone_in(directories, name)
+}
+
+/// Minutes east of UTC the browser's zone gives; with no browser, none.
+fn browser_offset(seconds: i64) -> i64 {
+	0
 }

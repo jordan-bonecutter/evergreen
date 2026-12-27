@@ -1,5 +1,9 @@
 use machine::foreign;
 use machine::register::*;
+use machine::types::*;
+use platform::elf::imported;
+
+const ENVIRON: isize = imported("environ");
 
 ideal fn initial_stack(result: Register) -> list(Byte) {
 	foreign::initial_stack(result)
@@ -7,4 +11,17 @@ ideal fn initial_stack(result: Register) -> list(Byte) {
 
 ideal fn runtime(result: Register) -> list(Byte) {
 	foreign::runtime(result)
+}
+
+fn runtime_address() -> usize = register_op(runtime);
+
+/// libc's `environ`: a shared object has no startup stack of its own, so its variables are the ones
+/// libc keeps for the process.
+fn environment_list() -> usize by {trustme} {
+	let slot = forge(
+		&const array_head(usize),
+		(runtime_address().into_isize() + ENVIRON).into_usize_bits(),
+	);
+	let variables = forge(&const array_head(usize), slot[0]);
+	variables[0]
 }
