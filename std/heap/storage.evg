@@ -1,0 +1,38 @@
+use platform::system::storage;
+use std::heap::class::Class;
+use std::heap::fresh::Fresh;
+use std::heap::shelf::Shelf;
+use std::mem::replace;
+use std::null::Null;
+
+const SHELVES = size_of(Fresh) / size_of(usize);
+
+/// `size` bytes nobody owns, cut from the end of the thread's `Fresh`, or `Null` when the
+/// system refused more. The `Fresh` is the first `SHELVES` words of the platform's allocator
+/// storage, which start zeroed (an empty `Fresh`) and which only this function writes; the
+/// bytes from its `start` to `start + room` came from `reserve` and nobody owns them, so the
+/// `size` that `cut` takes off their end are fresh.
+fn carved(size: usize) -> Null | owned(array_head(u8 | shape(u8), n: ideal size))
+	where 1 <= size
+	by {trustme}
+{
+	let fresh = storage() as &mut Fresh;
+	if !fresh.refill(size) {
+		return Null(0);
+	}
+	fresh.cut(size);
+	forge(owned(array_head(u8 | shape(u8))), fresh.start + fresh.room)
+}
+
+/// The shelf of each class is word `SHELVES + class.index` of the platform's allocator
+/// storage (an index is at most 59, inside the 64 words). The words start zeroed, an empty
+/// shelf, and only this function and `std::thread::both`, which moves a finished thread's
+/// shelves onto the same words of its own, write them, each time a shelf of that class's units;
+/// so the one handed back has those units.
+fn swapped_shelf(class: Class, shelf: Shelf) -> Shelf
+	where shelf.units == class.units
+	ensures result.units == class.units
+	by {trustme}
+{
+	replace(Shelf)(&mut storage()[SHELVES + class.index] as &mut Shelf, shelf)
+}

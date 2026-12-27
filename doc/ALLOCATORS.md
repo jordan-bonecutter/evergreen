@@ -91,21 +91,24 @@ work on: a `Class` (which list, and how many 16-byte units its blocks have,
 with the fact that the units are 1 doubled `index` times), a `Slab` (an owned
 run of whole units), a `Shelf` (one list: `Null` or an owned run whose first
 word is the next `Shelf`, of the same units) and `Fresh` (the numbers of the
-never-used memory, cut from its end). Seven functions are `by {trustme}`, one
-claim each:
+never-used memory, cut from its end). Five functions are `by {trustme}`, one
+claim each; the two that touch `storage` live in `std/heap/storage.evg`, and
+`carve`, `take` and `put` are checked code on top of them:
 
-- `Shelf::is_empty`: an owner's address is never 0.
-- `take`, `put`: word `SHELVES + class.index` of `storage` is that class's
-  `Shelf`, and nobody else holds it during the call. Nothing they call drops a
-  value or asks `Global` for memory, so a `drop` that frees cannot come back in.
-  On x86_64-linux each thread has its own `storage` (read through `FS`), so no
-  lock is needed; `std::thread::both` moves a finished thread's lists into its
-  own.
-- `carve`: the first `SHELVES` words of `storage` (as many as `Fresh` has)
-  are the `Fresh`, and they start zero; the bytes from `start` to
-  `start + room` came from `reserve` and nobody owns them. What
-  `Fresh::chunk` writes there (`reserve`'s answer for the size it was asked) is
-  part of this claim.
+- `swapped_shelf(class, shelf)`: word `SHELVES + class.index` of `storage` is
+  that class's `Shelf`; it stores `shelf` (whose units its `where` says are the
+  class's) and hands back the one that was there, of the same units. Values in,
+  values out, so no caller holds a reference into `storage` and nothing can
+  come back in. On x86_64-linux each thread has its own `storage` (read through
+  `FS`), so no lock is needed; `std::thread::both` moves a finished thread's
+  lists into its own.
+- `carved(size)`: the first `SHELVES` words of `storage` (as many as `Fresh`
+  has) are the `Fresh`, and they start zero; the bytes from `start` to
+  `start + room` came from `reserve` and nobody owns them, so the `size` that
+  `Fresh::cut` takes off their end are an owned run. `refill` and `cut` are
+  checked; what `Fresh::chunk` writes (`reserve`'s answer) is part of this
+  claim. It cannot hand out the `Fresh` itself: its fields are numbers anyone
+  may write.
 - `handed`, `returned`: a block handed out for `bytes` is as long as the
   smallest class that holds `bytes`. `handed` lets the caller see `bytes` of
   it and `returned` takes the whole back.
