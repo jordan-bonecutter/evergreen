@@ -315,7 +315,7 @@ but which instants are drawn.
 | `spring::Spring { target, from, from_velocity, start, k }` | critically damped, in closed form: `at(now)` is `target + (a + (v + k·a)·t)·e^(−k·t)` with `a = from − target`, `v = from_velocity`, `t` the seconds since `start`, `k` in radians a second. `velocity(now)`, `done(now)` once within 0.001 of the target and slower than 0.001·`k` a second, `retarget(now, target)` a spring from the position and velocity at `now`, so both stay continuous. `Spring::resting(position, start, k)` |
 | `mix::mix(from, to, amount)` | a `Colour` between two, interpolated premultiplied as CSS does, `amount` clamped to 0..1 |
 
-`std::exp::exp(x)` is the `f64` exponential the spring needs. A model keeps
+`x.exp()` is the `f64` exponential the spring needs. A model keeps
 its tween or spring and samples it in `update` with `event.now`, as
 `examples/android_ui/live/live.evg` does; starting
 one at the first frame's `now` rather than at the tap's makes the first
