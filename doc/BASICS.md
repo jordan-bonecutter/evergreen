@@ -1104,20 +1104,9 @@ fn close(fd: isize) -> isize
 Likewise a run of numbers is viewed as one wider value (`&bytes[a..a + 8] as
 &const u64`) only under `machines/` and `core/`, where the `read_le` family is
 made; anywhere else it is refused and names the member.
- `--platform x86_64-pc` is a PC with no operating
-system: the program is a multiboot image (`qemu-system-x86_64 -kernel`, or
-GRUB) whose start enters long mode with the first 4 GiB mapped one to one
-(the image's code not writable, nothing writable runnable, a guard page under
-the stack), `print` writes to the COM1 serial port, `exit` writes the QEMU
-`isa-debug-exit` port and halts, and the heap comes from the largest free
-range in the boot loader's memory map, as do the 4 KiB `Frame`s of
-`take_frame()` (`examples/os`, `doc/OS.md`). `std::thread::both` and `std::sync` work on
-the one processor, which runs the pair in turn. Interrupts are
-counted, not run: `platform::interrupts` has `tick_every(hz)` (the local
-APIC timer), `ticks()` and `wait_for_interrupt()`, and a CPU exception prints
-`cpu exception 0x..` and exits with 2. A directory inside a platform narrows it as one
-inside a machine does: `platforms/x86_64-linux/shared/` is a shared object
-that C loads and calls (`doc/ARCHITECTURE.md`, "A shared object").
+ A PC with no operating system under it is the OS repository's
+platform: that repository carries the platform's directory as an overlay root
+over this checkout, which is how a root outside the library adds a platform.
 
 Platforms share files through `parents`, never copies or symbolic links. A
 plain file `parents` in a platform or machine directory names other
@@ -1330,8 +1319,8 @@ directory when it is a checkout, the checkout its binary really lives in (after
 symbolic links), and last the library it carries, whose files print as
 `<evg>/std/...`. It stops at the first that holds a library
 (`core/prelude.evg`); the directories before it are overlays. A project kept
-outside the checkout supplies only its own modules, say `std/kernel/` and
-`platforms/x86_64-pc/`, with `--root ~/os` (or `EVG_ROOT=~/os`) and takes
+outside the checkout supplies only its own modules, say a `std/` directory
+of its own and a platform of its own, with `--root ~/os` (or `EVG_ROOT=~/os`) and takes
 everything else from the library below it.
 
 The roots join under `core/`, `std/`, `machines/` and `platforms/`: each name
@@ -1369,8 +1358,8 @@ fn home() -> str { ... }
   A value names a directory under `machines/` or `platforms/` and holds for
   that target and every narrower one inside it: `machine = "x86_64"` holds
   for `x86_64/v3` and `x86_64/shared`, `platform = "android"` for
-  `android/aarch64/shared/native_activity`, `platform = "x86_64-pc"` for
-  `x86_64-pc/uefi`. A value naming no directory is refused. Linux is not one
+  `android/aarch64/shared/native_activity`, and an overlay root's own
+  platform for the targets inside it. A value naming no directory is refused. Linux is not one
   platform (`x86_64-linux` and `android` both run it): write `any(...)`.
 - It marks a `fn`, `type`, `const`, `trait`, `prop`, `use`, an `impl` block
   or a member of an `impl` or `trait`; on a statement, a field or a
