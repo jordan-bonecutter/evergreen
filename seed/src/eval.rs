@@ -76,6 +76,7 @@ pub struct TypeInfo {
     pub kind: Kind,
     pub name: String,
     pub scope: Option<ScopeId>,
+    pub origin: Option<FnId>,
     body: Option<Rc<Body>>,
     layout: Option<(u32, u32)>,
     fields: Option<Rc<Vec<Field>>>,
@@ -142,6 +143,7 @@ pub struct Eval {
     pub types: Vec<TypeInfo>,
     pub fns: Vec<FnInfo>,
     pub ops: Vec<OpInfo>,
+    pub hints: HashMap<Span, TypeId>,
     scopes: Vec<Scope>,
     modules: HashMap<PathBuf, ScopeId>,
     files_of: HashMap<ScopeId, (PathBuf, Vec<String>, bool)>,
@@ -206,6 +208,7 @@ impl Eval {
             types: Vec::new(),
             fns: Vec::new(),
             ops: Vec::new(),
+            hints: HashMap::new(),
             scopes: Vec::new(),
             modules: HashMap::new(),
             files_of: HashMap::new(),
@@ -459,6 +462,10 @@ impl Eval {
                 let made = self.call(id, Vec::new(), span)?;
                 self.step(made, name, span)
             }
+            Value::Fn(id) => match self.hints.get(&span) {
+                Some(&ty) if self.types[ty as usize].origin == Some(id) => self.type_member(ty, name, span)?.ok_or_else(missing),
+                _ => fail(span, format!("`{name}` takes its type from where it goes, and nothing there says it")),
+            },
             _ => Err(missing()),
         }
     }
@@ -556,7 +563,7 @@ impl Eval {
             Kind::Unit | Kind::Never => Some((0, 1)),
             _ => None,
         };
-        self.types.push(TypeInfo { kind: kind.clone(), name: String::new(), scope: None, body: None, layout, fields: None, busy: false });
+        self.types.push(TypeInfo { kind: kind.clone(), name: String::new(), scope: None, origin: None, body: None, layout, fields: None, busy: false });
         let id = self.types.len() as TypeId - 1;
         self.interned.insert(kind, id);
         id
@@ -571,7 +578,7 @@ impl Eval {
         let inner = self.scope(Some(scope), &body.items);
         self.scopes[scope as usize].captured = true;
         self.scopes[inner as usize].names.insert("Self".to_owned(), Binding::Done(Value::Type(id)));
-        self.types.push(TypeInfo { kind, name: String::new(), scope: Some(inner), body: Some(body.clone()), layout, fields: None, busy: false });
+        self.types.push(TypeInfo { kind, name: String::new(), scope: Some(inner), origin: None, body: Some(body.clone()), layout, fields: None, busy: false });
         id
     }
 
@@ -810,6 +817,7 @@ impl Eval {
             return Ok(value.clone());
         }
         let FnBody::Block(body) = &decl.body else { return fail(span, "an ideal function needs a body") };
+        let before = self.types.len() as TypeId;
         let shown = |eval: &Eval| format!("{}({})", decl.name, arguments.iter().map(|argument| eval.show_value(argument)).collect::<Vec<_>>().join(", "));
         let names = decl.params.iter().zip(&arguments).map(|((name, _), value)| (name.clone(), Binding::Done(value.clone()))).collect();
         self.scopes.push(Scope { parent: Some(self.fns[id as usize].scope), names, annotations: HashMap::new(), globs: Vec::new(), captured: false, searching: false });
@@ -822,6 +830,12 @@ impl Eval {
         };
         if self.scopes.len() as ScopeId == scope + 1 && !self.scopes[scope as usize].captured {
             self.scopes.pop();
+        }
+        if let Value::Type(made) = value
+            && made >= before
+            && self.types[made as usize].origin.is_none()
+        {
+            self.types[made as usize].origin = Some(id);
         }
         let shown = shown(self);
         self.name_type(&value, || shown.clone());
@@ -1029,6 +1043,7 @@ impl Eval {
             }
             ExprKind::Fn(decl) => Ok(Value::Fn(self.function(decl, scope))),
             ExprKind::Forall => Ok(Value::Bool(true)),
+            ExprKind::Try(_) => Err(Fault::actual(span)),
         }
     }
 

@@ -248,7 +248,7 @@ impl Cx<'_, '_> {
             ExprKind::Index(left, right) | ExprKind::Slice(left, right) | ExprKind::Binary(_, left, right) | ExprKind::As(left, right) | ExprKind::Repeat(left, right) => self.mentions_local(left) || self.mentions_local(right),
             ExprKind::Literal(ty, fields) => self.mentions_local(ty) || fields.iter().any(|(_, value)| self.mentions_local(value)),
             ExprKind::List(items) => items.iter().any(|item| self.mentions_local(item)),
-            ExprKind::If(..) | ExprKind::Block(_) => true,
+            ExprKind::If(..) | ExprKind::Block(_) | ExprKind::Try(_) => true,
             ExprKind::Format(pieces) => pieces.iter().any(|piece| matches!(piece, Piece::Hole(hole) if self.mentions_local(hole))),
         }
     }
@@ -749,6 +749,43 @@ impl Cx<'_, '_> {
     }
 
     fn expr(&mut self, expr: &Expr, expected: Option<TypeId>) -> Res<Operand> {
+        let ExprKind::Call(callee, _) = &expr.kind else { return self.placed(expr, expected) };
+        let (ExprKind::Path(..), Some(ty)) = (&callee.kind, expected) else { return self.placed(expr, expected) };
+        self.low.eval.hints.insert(callee.span, ty);
+        let lowered = self.placed(expr, expected);
+        self.low.eval.hints.remove(&callee.span);
+        lowered
+    }
+
+    fn propagate(&mut self, value: &Expr, span: Span) -> Res<Operand> {
+        let held = self.expr(value, None)?;
+        let held = self.settled(held, span)?;
+        let (good, bad) = match (self.member_fn(held.ty, "Ok.is", span)?, self.member_fn(held.ty, "Some.is", span)?) {
+            (Some(_), _) => ("Ok", "Err"),
+            (_, Some(_)) => ("Some", "None"),
+            _ => return fail(span, format!("`?` needs an Option or a Result, found `{}`", self.low.eval.show(held.ty))),
+        };
+        let result = self.result;
+        let made = match self.member_fn(result, bad, span)? {
+            Some(made) if self.low.eval.types[result as usize].origin == self.low.eval.types[held.ty as usize].origin => made,
+            _ => return fail(span, format!("`?` returns early, so the function must return the same kind as `{}`", self.low.eval.show(held.ty))),
+        };
+        let failed = self.send(held, &format!("{bad}.is"), Vec::new(), span)?;
+        let place = self.frame(failed, span)?;
+        self.insts.push(Inst::If((place, 1)));
+        self.labels += 1;
+        let payload = if bad == "Err" { vec![self.send(held, "Err.take", Vec::new(), span)?] } else { Vec::new() };
+        let returned = self.call(made, payload, span)?;
+        self.fits(returned.ty, result, span)?;
+        let size = self.size(result, span)?;
+        let place = self.frame(returned, span)?;
+        self.insts.push(Inst::Return((place, size)));
+        self.labels -= 1;
+        self.insts.push(Inst::End);
+        self.send(held, &format!("{good}.take"), Vec::new(), span)
+    }
+
+    fn placed(&mut self, expr: &Expr, expected: Option<TypeId>) -> Res<Operand> {
         let span = expr.span;
         let array = expected.is_some_and(|ty| matches!(self.low.eval.kind(ty), Kind::Array(..)));
         let piecewise = matches!(expr.kind, ExprKind::As(..) | ExprKind::Literal(..)) || (array && matches!(expr.kind, ExprKind::List(_) | ExprKind::Repeat(..)));
@@ -838,6 +875,7 @@ impl Cx<'_, '_> {
             ExprKind::If(condition, then, otherwise) => self.branch(condition, then, otherwise, expected, span),
             ExprKind::Format(pieces) => self.format(pieces, span),
             ExprKind::Block(block) => self.block(block, expected),
+            ExprKind::Try(value) => self.propagate(value, span),
             _ => fail(span, "this exists only at compile time"),
         }
     }
