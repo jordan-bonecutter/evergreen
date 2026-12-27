@@ -1,0 +1,84 @@
+use std::audio::Channels;
+use std::audio::Rate;
+use std::audio::pulse::command::Command;
+use std::io_error::IoError;
+
+/// What the server's error codes 1 to 26 mean, from PulseAudio's `pa_error_code`.
+const MEANINGS: array(str, 26) = [
+	"access denied",
+	"unknown command",
+	"invalid argument",
+	"entity exists",
+	"no such entity",
+	"connection refused",
+	"protocol error",
+	"timeout",
+	"no authentication key",
+	"internal error",
+	"connection terminated",
+	"entity killed",
+	"invalid server",
+	"module initialization failed",
+	"bad state",
+	"no data",
+	"incompatible protocol version",
+	"too large",
+	"not supported",
+	"unknown error code",
+	"no such extension",
+	"obsolete functionality",
+	"missing implementation",
+	"client forked",
+	"input/output error",
+	"device or resource busy",
+];
+
+/// Why talking to the sound server failed. `Connect` holds the socket path it tried, `Refused`
+/// the request and the server's error code, `Mismatched` the frames' channels and rate and then
+/// the stream's.
+type PulseError = pattern {
+	NoServer,
+	Connect((String, IoError)),
+	Send(IoError),
+	Receive(IoError),
+	Stalled,
+	Closed,
+	TooLarge,
+	Damaged,
+	Unreadable(Command),
+	Refused((Command, u32)),
+	Mismatched((Channels, Rate, Channels, Rate)),
+};
+
+fn meaning(code: u32) -> str {
+	let meanings = MEANINGS;
+	if code >= 1 && code <= 26 { meanings[code.into_usize() - 1] } else { "an unknown error" }
+}
+
+impl PulseError {
+	method& format(to: &mut String) {
+		match self {
+			NoServer => to.push_str(
+				"XDG_RUNTIME_DIR is not set, so there is no sound server to find: name its socket with `.socket(path)`"
+			),
+			Connect(tried) => to.push_str(
+				"{tried.0}: {tried.1} (is PulseAudio or PipeWire running?)".as_str()
+			),
+			Send(error) => to.push_str("sending to the sound server: {error}".as_str()),
+			Receive(error) => to.push_str("reading from the sound server: {error}".as_str()),
+			Stalled => to.push_str("the sound server stopped taking bytes"),
+			Closed => to.push_str("the sound server closed the connection"),
+			TooLarge => to.push_str("the sound server sent a packet over 4 MiB"),
+			Damaged => to.push_str("the sound server sent a damaged packet"),
+			Unreadable(command) => to.push_str(
+				"the sound server's reply to {command} is damaged".as_str()
+			),
+			Refused(refusal) => to.push_str(
+				"the sound server refused {refusal.0}: {meaning(refusal.1)} (error {refusal.1})".as_str()
+			),
+			Mismatched(formats) => to.push_str(
+				"the frames are {formats.0} at {formats.1} but the stream takes {formats.2} at {formats.3}".as_str()
+			),
+		}
+	}
+}

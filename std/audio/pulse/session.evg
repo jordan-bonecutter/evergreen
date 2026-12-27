@@ -1,0 +1,171 @@
+use std::async::step::Step;
+use std::audio::pulse::command::Command;
+use std::audio::pulse::pulse_error::PulseError;
+use std::audio::pulse::reply::Reply;
+use std::audio::pulse::want::Want;
+use std::audio::tagstruct::packet::Packet;
+use std::audio::tagstruct::reader::Reader;
+use std::audio::tagstruct::writer::Writer;
+use std::result::Result;
+
+const ERROR: u32 = 0;
+const REPLY: u32 = 2;
+const REQUEST: u32 = 61;
+const VERSION: u32 = 13;
+const HEADER = 20;
+
+/// The native protocol without its socket. Requests wait in `unsent` for a client to write, the
+/// server's bytes come in through `received`, and `answer` and `room` give what was waited for or
+/// the `Want` that must be met first. `Client` drives one over a blocking socket, `AsyncClient`
+/// from futures.
+type Session = struct {
+	tag: u32;
+	asked: Command;
+	inbox: String;
+	outbox: String;
+	granted: usize;
+};
+
+fn rest(bytes: str, count: usize) -> String {
+	let kept = String::new();
+	kept.push_str(bytes.after(count.min(bytes.len)));
+	kept
+}
+
+impl Session {
+	/// A session whose first request, waiting in `unsent`, authenticates with `cookie`.
+	fn greeting(cookie: &array(u8, 256)) -> Self {
+		let session = Self {
+			tag: 0,
+			asked: Command::Auth(),
+			inbox: String::new(),
+			outbox: String::new(),
+			granted: 0,
+		};
+		let auth = session.request(Command::Auth());
+		auth.u32(VERSION);
+		auth.arbitrary(str { data: &cookie[0..256], len: 256 });
+		session.queue(auth);
+		session
+	}
+
+	/// A request for `command` under the next tag, whose reply `answer` waits for once it is
+	/// queued.
+	mut method& request(command: Command) -> Writer {
+		self.tag += 1;
+		self.asked = command;
+		Writer::command(command.code(), self.tag)
+	}
+
+	mut method& queue(request: Writer) {
+		self.outbox.push_str(request.packet().as_str());
+	}
+
+	mut method& name(name: str) {
+		let naming = self.request(Command::SetClientName());
+		naming.properties("application.name", name);
+		self.queue(naming);
+	}
+
+	method& unsent() -> str {
+		self.outbox.as_str()
+	}
+
+	mut method& sent(count: usize) {
+		self.outbox = rest(self.outbox.as_str(), count);
+	}
+
+	mut method& received(bytes: str) {
+		self.inbox.push_str(bytes);
+	}
+
+	/// The reply to the last request, once everything queued is sent and the reply has come.
+	mut method& answer() -> Result<Step<Want, Reply>, PulseError> {
+		if self.outbox.len() > 0 {
+			return Result::Ok(Step<Want, Reply>::Again(Want::Send()));
+		}
+		let next = self.packet()?;
+		while next is Some {
+			let reply = next as Some;
+			if reply.tag == self.tag && reply.command == REPLY {
+				return Result::Ok(Step<Want, Reply>::Done(reply));
+			}
+			if reply.tag == self.tag && reply.command == ERROR {
+				let reader = Reader::over(reply.body.as_str());
+				reader.u32();
+				reader.u32();
+				return Result::Err(PulseError::Refused((self.asked, reader.u32())));
+			}
+			next = self.packet()?;
+		}
+		Result::Ok(Step<Want, Reply>::Again(Want::Receive()))
+	}
+
+	/// Done once everything queued is sent and the server has asked for audio.
+	mut method& room() -> Result<Step<Want, ()>, PulseError> {
+		if self.outbox.len() > 0 {
+			return Result::Ok(Step<Want, ()>::Again(Want::Send()));
+		}
+		while self.granted == 0 {
+			let next = self.packet()?;
+			if next is None {
+				return Result::Ok(Step<Want, ()>::Again(Want::Receive()));
+			}
+		}
+		Result::Ok(Step<Want, ()>::Done(()))
+	}
+
+	/// Queues as much of `audio` for stream `channel` as the server asked for, in whole frames of
+	/// `frame` bytes, and gives how many bytes it took: at least one frame's worth when it asked
+	/// for less.
+	mut method& play(channel: u32, audio: str, frame: usize) -> usize {
+		let whole = self.granted.min(audio.len) / frame.max(1) * frame;
+		let count = if whole == 0 { audio.len.min(frame) } else { whole };
+		let piece = audio.slice(0, count.min(audio.len));
+		self.outbox.push_str(Packet::audio(channel, piece).as_str());
+		self.granted -= self.granted.min(piece.len);
+		piece.len
+	}
+
+	mut method& packet() -> Result<Option<Reply>, PulseError> {
+		while self.inbox.len() >= HEADER {
+			let measured = Packet::length(self.inbox.as_str());
+			if measured is None {
+				return Result::Err(PulseError::TooLarge());
+			}
+			if self.inbox.len() < HEADER + (measured as Some) {
+				return Result::Ok(Option::None());
+			}
+			let parsed = Packet::parse(self.inbox.as_str());
+			if parsed is None {
+				return Result::Err(PulseError::Damaged());
+			}
+			let found = (parsed as Some);
+			let body = String::new();
+			body.push_str(found.payload);
+			let control = found.channel == Packet::CONTROL;
+			self.inbox = rest(self.inbox.as_str(), HEADER + found.payload.len);
+			if control {
+				let reader = Reader::over(body.as_str());
+				let command = reader.u32();
+				let tag = reader.u32();
+				if reader.failed {
+					return Result::Err(PulseError::Damaged());
+				}
+				if command == REQUEST {
+					self.requested(&mut reader);
+				}
+				return Result::Ok(Option::Some(Reply { command: command, tag: tag, body: body }));
+			}
+		}
+		Result::Ok(Option::None())
+	}
+
+	mut method& requested(reader: &mut Reader) {
+		reader.u32();
+		let bytes = reader.u32().into_usize();
+		if !reader.failed {
+			self.granted = (self.granted + bytes).min(Packet::MOST);
+		}
+	}
+}

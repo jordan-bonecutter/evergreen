@@ -1,0 +1,40 @@
+use std::audio::Channels;
+use std::audio::Frames;
+use std::audio::Rate;
+use std::audio::pulse::async_client::AsyncClient;
+use std::audio::pulse::draining::Draining;
+use std::audio::pulse::starting::Starting;
+use std::audio::pulse::stream::Stream;
+use std::audio::pulse::writing::Writing;
+
+/// A playback stream on the default sink over an `AsyncClient`. Each member is a future that
+/// hands the playback back with its result.
+type AsyncPlayback = struct {
+	client: AsyncClient;
+	stream: Stream;
+};
+
+impl AsyncPlayback {
+	/// A stream named `name` taking 16-bit `channels` at `rate`, silent when `muted`.
+	fn open(
+		client: AsyncClient,
+		name: str,
+		channels: Channels,
+		rate: Rate,
+		muted: bool,
+	) -> Starting {
+		Stream::ask(&mut client.session, name, channels, rate, muted);
+		Starting { client: Option<AsyncClient>::Some(client), channels: channels, rate: rate }
+	}
+
+	/// Writes `frames`, waiting while the server has no room for them.
+	method write(frames: &Frames<i16>) -> Writing {
+		Writing::new(self, frames)
+	}
+
+	/// Waits until everything written has played.
+	method drain() -> Draining {
+		self.stream.drain(&mut self.client.session);
+		Draining { playback: Option<AsyncPlayback>::Some(self) }
+	}
+}

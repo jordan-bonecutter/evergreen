@@ -1,0 +1,46 @@
+use std::async::context::Context;
+use std::async::future::Future;
+use std::audio::Channels;
+use std::audio::Rate;
+use std::audio::pulse::async_client::AsyncClient;
+use std::audio::pulse::async_playback::AsyncPlayback;
+use std::audio::pulse::pulse_error::PulseError;
+use std::audio::pulse::stream::Stream;
+use std::result::Result;
+
+/// Waits for the server to make the stream `AsyncPlayback::open` asked for.
+type Starting = struct {
+	client: Option<AsyncClient>;
+	channels: Channels;
+	rate: Rate;
+};
+
+impl Future for Starting {
+	type Out = Result<AsyncPlayback, PulseError>;
+
+	mut method& poll(context: &mut Context) -> Option<Result<AsyncPlayback, PulseError>> {
+		if self.client is None {
+			return Option::None();
+		}
+		let client = self.client.take();
+		let answered = client.poll_call(context);
+		if answered is None {
+			self.client = Option<AsyncClient>::Some(client);
+			return Option::None();
+		}
+		let reply = answered as Some;
+		if reply is Err {
+			return Option::Some(Result<AsyncPlayback, PulseError>::Err(reply as Err));
+		}
+		let made = Stream::made(&(reply as Ok), &mut client.session, self.channels, self.rate);
+		if made is Err {
+			return Option::Some(Result<AsyncPlayback, PulseError>::Err(made as Err));
+		}
+		Option::Some(
+			Result<AsyncPlayback, PulseError>::Ok(AsyncPlayback {
+				client: client,
+				stream: made as Ok,
+			})
+		)
+	}
+}

@@ -1,0 +1,77 @@
+use std::async::context::Context;
+use std::async::future::Future;
+use std::audio::pulse::async_client::AsyncClient;
+use std::audio::pulse::pulse_error::PulseError;
+use std::result::Result;
+
+/// Authenticates an `AsyncClient` and gives it its name, from `ClientBuilder::opening`. `named`
+/// is whether the name has been asked for, so the reply waited on is the name's.
+type Opening = struct {
+	client: Option<AsyncClient>;
+	failure: Option<PulseError>;
+	name: String;
+	named: bool;
+};
+
+impl Opening {
+	fn new(client: AsyncClient, name: String) -> Self {
+		Self {
+			client: Option<AsyncClient>::Some(client),
+			failure: Option<PulseError>::None(),
+			name: name,
+			named: false,
+		}
+	}
+
+	fn failed(error: PulseError) -> Self {
+		Self {
+			client: Option<AsyncClient>::None(),
+			failure: Option<PulseError>::Some(error),
+			name: String::new(),
+			named: false,
+		}
+	}
+
+	mut method& advance(
+		client: &mut AsyncClient,
+		context: &mut Context,
+	) -> Option<Result<(), PulseError>> {
+		if !self.named {
+			let authenticated = client.poll_call(context)?;
+			if authenticated is Err {
+				return Option::Some(Result<(), PulseError>::Err(authenticated as Err));
+			}
+			client.session.name(self.name.as_str());
+			self.named = true;
+		}
+		let named = client.poll_call(context)?;
+		if named is Err {
+			return Option::Some(Result<(), PulseError>::Err(named as Err));
+		}
+		Option::Some(Result<(), PulseError>::Ok(()))
+	}
+}
+
+impl Future for Opening {
+	type Out = Result<AsyncClient, PulseError>;
+
+	mut method& poll(context: &mut Context) -> Option<Result<AsyncClient, PulseError>> {
+		if self.failure is Some {
+			return Option::Some(Result<AsyncClient, PulseError>::Err(self.failure.take()));
+		}
+		if self.client is None {
+			return Option::None();
+		}
+		let client = self.client.take();
+		let done = self.advance(&mut client, context);
+		if done is None {
+			self.client = Option<AsyncClient>::Some(client);
+			return Option::None();
+		}
+		let opened = done as Some;
+		if opened is Err {
+			return Option::Some(Result<AsyncClient, PulseError>::Err(opened as Err));
+		}
+		Option::Some(Result<AsyncClient, PulseError>::Ok(client))
+	}
+}
