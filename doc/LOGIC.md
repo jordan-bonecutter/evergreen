@@ -948,8 +948,9 @@ fn storage() -> &mut array(usize, 64) = register_op(runtime);
 `write` is checked at each call like a function. `raw_open` takes a number
 for an address, so `open`, trusted, makes that number from a slice whose last
 byte its `where` says is zero. `storage` is the allocator's own words:
-nothing makes it safe to hand out, so it stays raw and only `std::alloc`'s
-trusted functions reach it.
+nothing makes it safe to hand out, so it stays raw and only the two trusted
+functions of `std/heap/storage.evg`, which hand out values, and the thread
+start that moves a finished thread's shelves reach it.
 
 Every guarantee Evergreen makes is "true, if every `trustme` is true". A
 wrong `trustme` is the only way to get a segfault besides stack overflow. So:
@@ -1582,8 +1583,8 @@ Believed and not checked by anything:
   them). `gles::attribute` and `draw_elements` are sound only with buffers
   bound that hold what the indices reach.
 - `std::alloc` takes the number `reserve` returns for the address of that
-  many fresh bytes, in `carve`; its other claims are listed in
-  `doc/ALLOCATORS.md`.
+  many fresh bytes, in `std::heap::storage::carved`; its other claims are listed
+  in `doc/ALLOCATORS.md`.
 - `Global::keep` (`std/alloc/alloc.evg`): the global allocator never frees what
   a `Leaked<u8>` owns, so the `StaticStr` it returns borrows nothing. That
   the owner came from `Global` is not checked (`doc/ALLOCATORS.md`).

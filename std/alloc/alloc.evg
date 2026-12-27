@@ -1,16 +1,16 @@
 use machine::memory::move_bytes;
 use platform::system::exit;
-use platform::system::reserve;
-use platform::system::storage;
 use platform::system::write;
 use std::block::Block;
 use std::heap::class::Class;
 use std::heap::class::LARGEST;
 use std::heap::class::SMALLEST;
+use std::heap::class::WORDS;
 use std::heap::freed::Freed;
-use std::heap::fresh::Fresh;
 use std::heap::shelf::Shelf;
 use std::heap::slab::Slab;
+use std::heap::storage::carved;
+use std::heap::storage::swapped_shelf;
 use std::leaked::Leaked;
 use std::mem::forget;
 use std::not_resized::NotResized;
@@ -18,8 +18,6 @@ use std::null::Null;
 use std::out_of_memory::OutOfMemory;
 use std::result::Result;
 use std::static_str::StaticStr;
-
-const SHELVES = size_of(Fresh) / size_of(usize);
 
 /// A panic would build its message through IntoString inside the very
 /// allocator that just failed, so this writes static bytes raw and exits.
@@ -31,36 +29,35 @@ fn out_of_memory() -> never {
 
 fn carve(class: Class) -> Result<Slab, OutOfMemory>
 	ensures result is Ok => (result as Ok).units == class.units
-	ensures result is Ok => typeof((result as Ok).run[0]) == shape(Freed)
-	by {trustme}
 {
-	let fresh = storage() as &mut Fresh;
-	if !fresh.refill(SMALLEST * class.units) {
+	let bytes = carved(SMALLEST * class.units);
+	if bytes is Null {
+		let refused = bytes as Null;
 		return Result::Err(OutOfMemory {});
 	}
-	fresh.cut(SMALLEST * class.units);
-	let block = fresh.start + fresh.room;
+	let run = bytes as owned(array_head(u8 | shape(u8)));
 	Result::Ok(Slab {
 		units: class.units,
-		run: forge(owned(array_head(Freed | shape(Freed))), block),
+		run: run as owned(array_head(Freed | shape(Freed), n: ideal WORDS * class.units)),
 	})
 }
 
 fn take(class: Class) -> Result<Slab, OutOfMemory>
 	ensures result is Ok => (result as Ok).units == class.units
-	by {trustme}
 {
-	let shelf = &mut storage()[SHELVES + class.index] as &mut Shelf;
-	shelf.pop()
+	let shelf = swapped_shelf(class, Shelf { units: class.units, top: Null(0) });
+	let got = shelf.pop();
+	swapped_shelf(class, shelf);
+	got
 }
 
 fn put(class: Class, slab: Slab)
 	where slab.units == class.units
 	where typeof(slab.run[0]) == shape(Freed)
-	by {trustme}
 {
-	let shelf = &mut storage()[SHELVES + class.index] as &mut Shelf;
+	let shelf = swapped_shelf(class, Shelf { units: class.units, top: Null(0) });
 	shelf.push(slab);
+	swapped_shelf(class, shelf);
 }
 
 fn handed(slab: Slab, bytes: usize) -> Block
