@@ -3701,20 +3701,43 @@ impl Verifier {
 	}
 
 	mut method& behind(place: Place) -> Spot {
-		let spot = self.walk.spot(place);
-		let pointer = self.read(spot, self.lowering.typing.raw);
-		if !self.walk.aimed(pointer) {
-			self.walk.aim(pointer, Spot { region: self.named(spot, pointer), offset: 0 });
-		}
-		self.walk.target(pointer)
+		self.behind_spot(self.walk.spot(place))
 	}
 
 	mut method& behind_spot(spot: Spot) -> Spot {
 		let pointer = self.read(spot, self.lowering.typing.raw);
 		if !self.walk.aimed(pointer) {
-			self.walk.aim(pointer, Spot { region: self.named(spot, pointer), offset: 0 });
+			let same = if self.walk.checking == Walk::ENSURES && !self.walk.trusting {
+				self.equal_pointee(pointer)
+			} else {
+				Option<usize>::None()
+			};
+			self.walk.aim(
+				pointer,
+				if same is Some {
+					self.walk.target(same as Some)
+				} else {
+					Spot { region: self.named(spot, pointer), offset: 0 }
+				},
+			);
 		}
 		self.walk.target(pointer)
+	}
+
+	mut method& equal_pointee(pointer: usize) -> Option<usize> {
+		self.walk.prover.enlist(pointer);
+		let i = self.walk.pointees.len;
+		while i > 0 {
+			i -= 1;
+			let pointee = *self.walk.pointees.try_index(i).or_panic();
+			if i >= self.walk.exposed.try_index(pointee.spot.region).or_panic().since
+				&& pointee.term != pointer
+				&& self.walk.prover.joined(pointee.term, pointer)
+			{
+				return Option<usize>::Some(pointee.term);
+			}
+		}
+		Option<usize>::None()
 	}
 
 	mut method& point(to: Place, term: usize) {
