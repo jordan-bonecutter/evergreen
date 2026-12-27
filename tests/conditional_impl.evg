@@ -1,0 +1,50 @@
+trait Shut {
+	type Out;
+	method shut() -> Out;
+}
+
+type File = struct {
+	n: usize;
+};
+
+impl Shut for File {
+	type Out = usize;
+	method shut() -> usize {
+		self.n
+	}
+}
+
+type Two<L, R> = pattern { Left(L), Right(R) };
+
+impl<L: Shut, R: Shut + Format> Shut for Two<L, R> {
+	type Out = Two<L::Out, R::Out>;
+	method shut() -> Two<L::Out, R::Out> {
+		match self {
+			Left(item) => Two<L::Out, R::Out>::Left(item.shut()),
+			Right(item) => Two<L::Out, R::Out>::Right(item.shut()),
+		}
+	}
+}
+
+impl Format for File {
+	method& format(to: &mut String) {
+		to.push_str("file {self.n}".as_str());
+	}
+}
+
+fn shut<S: Shut>(value: S) -> S::Out {
+	value.shut()
+}
+
+fn main() {
+	let left = shut(Two<File, File>::Left(File { n: 3 }));
+	let right = shut(Two<File, File>::Right(File { n: 4 }));
+	let got = match right {
+		Left(n) => n,
+		Right(n) => n + 10,
+	};
+	print("{left is Left} {got}\n");
+	print(
+		"{implements(Two<File, File>, Shut)} {implements(Two<File, u8>, Shut)} {implements(Two<Two<File, File>, File>, Shut)} {implements(Two<File, Two<File, File>>, Shut)}\n"
+	);
+}

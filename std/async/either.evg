@@ -1,1 +1,41 @@
+use std::async::context::Context;
+use std::async::future::Future;
+
 type Either<L, R> = pattern { Left(L), Right(R) };
+
+impl<L: Future, R: Future> Future for Either<L, R> {
+	type Out = Either<L::Out, R::Out>;
+
+	mut method& poll(context: &mut Context) -> Option<Either<L::Out, R::Out>> {
+		match self {
+			Left(future) => {
+				let ready = future.poll(context);
+				if ready is Some {
+					Option::Some(Either<L::Out, R::Out>::Left(ready as Some))
+				} else {
+					Option::None()
+				}
+			}
+			Right(future) => {
+				let ready = future.poll(context);
+				if ready is Some {
+					Option::Some(Either<L::Out, R::Out>::Right(ready as Some))
+				} else {
+					Option::None()
+				}
+			}
+		}
+	}
+}
+
+fn choose<S, A: Future, B: Future, L: CallOnce<S, A>, R: CallOnce<S, B>>(
+	right: bool,
+	state: S,
+	left: L,
+	other: R,
+) -> Either<A, B> {
+	if right {
+		return Either<A, B>::Right(other(state));
+	}
+	Either<A, B>::Left(left(state))
+}

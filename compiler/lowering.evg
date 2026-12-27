@@ -508,10 +508,31 @@ impl Lowering {
 			scope,
 			self.typing.evaluator.tree.list(&both),
 		);
+		let rule = if self.conditioned(one) || self.conditioned(other) {
+			"a type has one `impl` of a trait, and its bounds and `where` say which instances it covers"
+		} else {
+			"two impls of a trait cover no instance in common"
+		};
 		self.fail(
 			self.typing.evaluator.at(claim),
-			"an earlier `impl` already gives `{self.typing.show(wanted)}` to `{self.typing.evaluator.shown(covered)}`; two impls of a trait cover no instance in common",
+			"an earlier `impl` already gives `{self.typing.show(wanted)}` to `{self.typing.evaluator.shown(covered)}`; {rule}",
 		);
+	}
+
+	/// Whether an `impl` header has a bound or a `where`, which picks the instances it covers.
+	method& conditioned(fixed: usize) -> bool {
+		let next: usize = 2;
+		while next < self.typing.evaluator.tree.count(fixed) {
+			if self.typing.evaluator.tree.nodes
+				.try_index(self.typing.evaluator.tree.item(fixed, next))
+				.or_panic().kind
+				== BOOLEAN
+			{
+				return true;
+			}
+			next += 2;
+		}
+		false
 	}
 
 	mut method& shows(ty: usize, wanted: usize, at: usize) -> bool {
@@ -5538,6 +5559,13 @@ impl Lowering {
 			self.fail(
 				at,
 				"`{shown}` does not implement `Format`, so `\"\{...\}\"` cannot write it: a generic writes a `{shown}` only when its bound says `{shown}: Format`",
+			);
+		}
+		let reason = self.typing.evaluator.uncovered(inner, trait);
+		if reason.len() != 0 {
+			self.fail(
+				at,
+				"`{shown}` does not implement `Format`, so `\"\{...\}\"` cannot write it: {reason}",
 			);
 		}
 		self.fail(

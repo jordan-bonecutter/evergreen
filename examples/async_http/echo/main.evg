@@ -1,8 +1,8 @@
 use main::by_hand::ByHand;
 use std::async::executor::Executor;
 use std::async::future::Future;
-use std::async::one_of::OneOf;
-use std::async::one_of::choose;
+use std::async::either::Either;
+use std::async::either::choose;
 use std::async::repeat::repeat;
 use std::async::step::Step;
 use std::buf_reader::BufReader;
@@ -53,18 +53,18 @@ fn serve<E: Future, F: Copy + Call<(Stream, bool), E>>(
 	reactor: Epoll,
 	echo: F,
 ) {
-	let executor = Executor<OneOf<Accept, E>, Epoll>::new(reactor);
+	let executor = Executor<Either<Accept, E>, Epoll>::new(reactor);
 	let accepted: usize = 0;
-	executor.spawn(OneOf<Accept, E>::Left(accept(listener)));
+	executor.spawn(Either<Accept, E>::Left(accept(listener)));
 	let event = executor.next();
 	while event is Some {
 		let happened = event as Some;
 		if happened is Left {
 			let (listener, stream) = happened as Left;
-			executor.spawn(OneOf<Accept, E>::Left(accept(listener)));
+			executor.spawn(Either<Accept, E>::Left(accept(listener)));
 			if stream is Ok {
 				accepted += 1;
-				executor.spawn(OneOf<Accept, E>::Right(echo(stream as Ok, accepted % 2 == 0)));
+				executor.spawn(Either<Accept, E>::Right(echo(stream as Ok, accepted % 2 == 0)));
 			}
 		}
 		event = executor.next();
