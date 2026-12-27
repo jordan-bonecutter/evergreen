@@ -93,7 +93,7 @@ impl Notes {
 	mut method& key(id: usize) -> str {
 		let known = self.keys.get(&id);
 		if known is Some {
-			return *known.or_panic();
+			return *(known as Some);
 		}
 		let shown = self.lowering.show(id).leak().as_str();
 		let owner = self.owners.get(&shown);
@@ -126,8 +126,8 @@ impl Notes {
 		let held = self.lowering.evaluator.scopes.all.try_index(info.scope).or_panic().table;
 		let list = self.lowering.evaluator.scopes.tables.try_index(held).or_panic().list;
 		let at = self.declared.get(&list);
-		if at is Some && *at.or_panic() != 0 {
-			self.add("D\t{key}\t0\t{self.place(*at.or_panic())}\n");
+		if at is Some && *(at as Some) != 0 {
+			self.add("D\t{key}\t0\t{self.place(*(at as Some))}\n");
 		}
 	}
 
@@ -173,13 +173,13 @@ impl Notes {
 		for i in 0..self.lowering.evaluator.tree.count(list) {
 			let declaration = self.method(self.lowering.evaluator.tree.item(list, i));
 			let header = if declaration is Some {
-				self.header(declaration.or_panic().at)
+				self.header((declaration as Some).at)
 			} else {
 				Option::None()
 			};
 			if header is Some {
-				let declared = declaration.or_panic();
-				let signature = self.instantiated(scope, shown, header.or_panic().as_str());
+				let declared = (declaration as Some);
+				let signature = self.instantiated(scope, shown, (header as Some).as_str());
 				let slot = *self.lowering.evaluator.scopes.slots
 					.try_index(held.slots + i)
 					.or_panic();
@@ -215,7 +215,7 @@ impl Notes {
 				let resulting = if result != 0 { self.key(self.bottom(result)) } else { "" };
 				if written is Some {
 					let name = constant.or_panic();
-					let signature = self.instantiated(scope, shown, written.or_panic().as_str());
+					let signature = self.instantiated(scope, shown, (written as Some).as_str());
 					self.member(
 						key,
 						"method\t{name}\t{resulting}\t{signature}\t{self.place(at)}\t{self.doc(at)}",
@@ -278,7 +278,7 @@ impl Notes {
 		let signature = self.lowering.evaluator.functions
 			.try_index(slot.value.id())
 			.or_panic().signature;
-		if signature is Some { signature.or_panic().result } else { 0 }
+		if signature is Some { (signature as Some).result } else { 0 }
 	}
 
 	method& method(item: usize) -> Option<Declaration> {
@@ -476,8 +476,8 @@ impl Notes {
 				let from = found.at - file.start;
 				if ty is Some && file.text.try_after(from).or_panic().starts_with("let ") {
 					let end = word_position(file.text, from + 4, binding.name) + binding.name.len;
-					self.add("L\t{file.path}\t{end}\t{self.lowering.show(*ty.or_panic())}\n");
-					self.add("K\t{file.path}\t{end}\t{self.key(self.bottom(*ty.or_panic()))}\n");
+					self.add("L\t{file.path}\t{end}\t{self.lowering.show(*(ty as Some))}\n");
+					self.add("K\t{file.path}\t{end}\t{self.key(self.bottom(*(ty as Some)))}\n");
 				}
 			}
 		}
@@ -490,7 +490,7 @@ impl Notes {
 			if found.kind == CALL && self.watched(found.at) && self.opens_call(found.at) {
 				let function = self.calls.get(&found.at);
 				if function is Some {
-					self.argument_names(Call::of(&found), *function.or_panic(), found.at);
+					self.argument_names(Call::of(&found), *(function as Some), found.at);
 				}
 			}
 		}
@@ -560,11 +560,11 @@ impl Notes {
 			if declared.at != 0
 				&& !declared.ideal
 				&& index is Some
-				&& index.or_panic() < borrows.summaries.len
+				&& (index as Some) < borrows.summaries.len
 				&& (self.watched(declared.at) || self.reached.contains(&function))
 				&& self.spelled_out(declared.at)
 			{
-				let written = self.written(borrows, index.or_panic());
+				let written = self.written(borrows, (index as Some));
 				if written.len() != 0 {
 					self.add("W\t{self.place(declared.at)}\t{written}\n");
 				}
@@ -622,7 +622,7 @@ fn starts_word(text: str, at: usize, word: str) -> bool {
 
 fn returned(signature: str) -> str {
 	let arrow = signature.find_str(") -> ");
-	if arrow is None { "()" } else { signature.try_after(arrow.or_panic() + 5).or_panic() }
+	if arrow is None { "()" } else { signature.try_after((arrow as Some) + 5).or_panic() }
 }
 
 fn is_space(text: str, at: usize) -> bool {

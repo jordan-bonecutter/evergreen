@@ -27,25 +27,25 @@ fn culprit(verifier: &mut Verifier, goal: usize, at: usize) -> String {
 	for i in 0..leaves.len {
 		let cause = cause_of(verifier, leaves[i]);
 		if cause is Some {
-			let event = event_of(verifier, cause.or_panic());
-			if event is Some && returned_by(verifier, cause.or_panic().spot, event.or_panic()) {
-				if given is None || event.or_panic() > given_step {
+			let event = event_of(verifier, (cause as Some));
+			if event is Some && returned_by(verifier, (cause as Some).spot, (event as Some)) {
+				if given is None || (event as Some) > given_step {
 					given = cause;
-					given_step = event.or_panic();
+					given_step = (event as Some);
 				}
-			} else if event is Some && (chosen is None || event.or_panic() > step) {
+			} else if event is Some && (chosen is None || (event as Some) > step) {
 				chosen = cause;
-				step = event.or_panic();
+				step = (event as Some);
 			}
 		}
 	}
 	let touched = touched(verifier, at);
-	if chosen is Some && (touched is None || touched.or_panic().event.or_panic() <= step) {
-		let cause = chosen.or_panic();
+	if chosen is Some && (touched is None || (touched as Some).event.or_panic() <= step) {
+		let cause = (chosen as Some);
 		return told(verifier, cause.spot, cause.size, step);
 	}
 	if touched is Some {
-		let cause = touched.or_panic();
+		let cause = (touched as Some);
 		return told(verifier, cause.spot, cause.size, cause.event.or_panic());
 	}
 	let example = example(verifier, goal, &leaves, at);
@@ -53,7 +53,7 @@ fn culprit(verifier: &mut Verifier, goal: usize, at: usize) -> String {
 		return example;
 	}
 	if given is Some {
-		let cause = given.or_panic();
+		let cause = (given as Some);
 		return told(verifier, cause.spot, cause.size, given_step);
 	}
 	"; nothing known here implies it"
@@ -64,7 +64,7 @@ fn returned_by(verifier: &Verifier, spot: Spot, step: usize) -> bool {
 		.try_index(verifier.current)
 		.or_panic().insts
 		.try_index(step);
-	inst is Some && inst.or_panic().kind == Inst::CALL && spot.region == inst.or_panic().to.slot
+	inst is Some && (inst as Some).kind == Inst::CALL && spot.region == (inst as Some).to.slot
 }
 
 fn touched(verifier: &mut Verifier, at: usize) -> Option<Cause> {
@@ -81,7 +81,7 @@ fn touched(verifier: &mut Verifier, at: usize) -> Option<Cause> {
 		if found_inst is None {
 			continue;
 		}
-		let inst = *found_inst.or_panic();
+		let inst = *(found_inst as Some);
 		let kind = inst.kind;
 		let assigned = (kind == Inst::COPY || kind == Inst::LITERAL || kind == Inst::OP)
 			&& inst.at != 0
@@ -114,7 +114,7 @@ fn touched(verifier: &mut Verifier, at: usize) -> Option<Cause> {
 		c -= 1;
 		let cause = *verifier.causes.try_index(c).or_panic();
 		if cause.event is Some
-			&& (found is None || cause.event.or_panic() > found.or_panic().event.or_panic())
+			&& (found is None || (cause.event as Some) > (found as Some).event.or_panic())
 		{
 			let path = spot_path(verifier, cause.spot, cause.size, 0);
 			if rooted(text.as_str(), root(path.as_str())) {
@@ -296,8 +296,8 @@ fn located_before(verifier: &Verifier, step: usize) -> usize {
 	while k != 0 {
 		k -= 1;
 		let inst = insts.try_index(k);
-		if inst is Some && inst.or_panic().at != 0 {
-			return inst.or_panic().at;
+		if inst is Some && (inst as Some).at != 0 {
+			return (inst as Some).at;
 		}
 	}
 	located(verifier, step)
@@ -345,7 +345,7 @@ fn chased(verifier: &mut Verifier, inst: Inst, spot: Spot, size: usize) -> Strin
 		written = Option<Plot>::Some(Plot { slot: i, low: 0, high: usize::MAX });
 	}
 	if writers == 1 && written is Some {
-		return followed(verifier, inst.number, written.or_panic());
+		return followed(verifier, inst.number, (written as Some));
 	}
 	""
 }
@@ -360,7 +360,7 @@ fn followed(verifier: &mut Verifier, callee: usize, plot: Plot) -> String {
 		if summary is None || verifier.lowering.queue.try_index(routine) is None {
 			return "";
 		}
-		let sites = summary.or_panic().sites.clone();
+		let sites = (summary as Some).sites.clone();
 		for i in 0..sites.len {
 			if sites[i].through is None && sites[i].plot.meets(plot) {
 				if owned(verifier, sites[i].at) {
@@ -369,10 +369,10 @@ fn followed(verifier: &mut Verifier, callee: usize, plot: Plot) -> String {
 				if handed is None {
 					return "";
 				}
-				let by = handed.or_panic().through.or_panic().callee;
+				let by = (handed as Some).through.or_panic().callee;
 				return noted(
 					verifier,
-					handed.or_panic().at,
+					(handed as Some).at,
 					handed_by,
 					Option<usize>::None(),
 					routine_named(verifier, by, handed.or_panic().at),
@@ -388,11 +388,11 @@ fn followed(verifier: &mut Verifier, callee: usize, plot: Plot) -> String {
 		if next is None {
 			return "";
 		}
-		if owned(verifier, next.or_panic().at) {
+		if owned(verifier, (next as Some).at) {
 			handed = next;
 			handed_by = routine;
 		}
-		let handoff = next.or_panic().through.or_panic();
+		let handoff = (next as Some).through.or_panic();
 		caller = Option<usize>::Some(routine);
 		routine = handoff.callee;
 		plot = handoff.plot;
@@ -419,7 +419,7 @@ fn noted(
 	let how = if callee.len != 0 {
 		", in the call to `{callee}`"
 	} else if caller is Some {
-		", reached through `{routine_named(verifier, caller.or_panic(), at)}`"
+		", reached through `{routine_named(verifier, (caller as Some), at)}`"
 	} else {
 		""
 	};
@@ -461,7 +461,7 @@ fn spot_path(verifier: &mut Verifier, spot: Spot, size: usize, depth: usize) -> 
 		} else {
 			array.as_str()
 		};
-		return if index is Some { "{bare}[{index.or_panic()}]" } else { "[{bare}" };
+		return if index is Some { "{bare}[{(index as Some)}]" } else { "[{bare}" };
 	}
 	for i in 0..verifier.pointees.len {
 		let pointee = verifier.pointees[i];
@@ -490,11 +490,11 @@ fn spot_path(verifier: &mut Verifier, spot: Spot, size: usize, depth: usize) -> 
 					&& cell.term == pointee.term
 					&& cell.region < verifier.locals
 					&& storage is Some
-					&& storage.or_panic().name.len != 0
+					&& (storage as Some).name.len != 0
 				{
-					let name = storage.or_panic().name;
+					let name = (storage as Some).name;
 					let held = *verifier.lowering.evaluator.types.all
-						.try_index(type_at(verifier, storage.or_panic().ty, cell.offset, cell.size))
+						.try_index(type_at(verifier, (storage as Some).ty, cell.offset, cell.size))
 						.or_panic();
 					let of = pointed_by(verifier, held);
 					let info = *verifier.lowering.evaluator.types.all.try_index(of).or_panic();
@@ -551,7 +551,7 @@ fn field_path(verifier: &Verifier, ty: usize, offset: usize, size: usize) -> Str
 			if next is None {
 				return shown;
 			}
-			let field = types.field(info.fields, next.or_panic());
+			let field = types.field(info.fields, (next as Some));
 			shown.push('.');
 			shown.push_str(field.name);
 			offset -= field.offset;
@@ -685,11 +685,11 @@ fn valued(verifier: &mut Verifier, known: &Vec<KnownTerm>, text: str, open: bool
 		let term = known[i];
 		if count < MOST_NAMED && !term.logical && mentions(text, term.name) {
 			let value = verifier.prover.figure(term.term);
-			if value is Some && value.or_panic() > 0 - SMALL && value.or_panic() < SMALL {
+			if value is Some && (value as Some) > 0 - SMALL && (value as Some) < SMALL {
 				if shown.len() != 0 {
 					shown.push_str(" and ");
 				}
-				shown.push_str("`{term.name}` == {value.or_panic()}".as_str());
+				shown.push_str("`{term.name}` == {(value as Some)}".as_str());
 				count += 1;
 			} else if open {
 				if loose.len() != 0 {
@@ -875,7 +875,7 @@ fn type_at(verifier: &Verifier, ty: usize, offset: usize, size: usize) -> usize 
 		if next is None {
 			return ty;
 		}
-		let field = types.field(info.fields, next.or_panic());
+		let field = types.field(info.fields, (next as Some));
 		offset -= field.offset;
 		ty = field.ty;
 	}
