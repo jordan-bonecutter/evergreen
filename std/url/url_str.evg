@@ -1,0 +1,64 @@
+use std::result::Result;
+use std::url::url_error::UrlError;
+
+prop hex(b) = ('0' <= b && b <= '9') || ('a' <= b && b <= 'f') || ('A' <= b && b <= 'F');
+
+prop escaped(a, i, n) = a[i] != '%' || (i + 3 <= n && hex(a[i + 1]) && hex(a[i + 2]));
+
+prop url_text(a, n) = forall(i: Integer) where 0 <= i && i < n {
+	' ' < a[i] && a[i] != 127 && escaped(a, i, n)
+};
+
+/// A valid URL string as a browser's `fetch` takes it: absolute, `https://host/path`, or
+/// relative to the page, `../fonts/a.ttf`, holding no space or control byte, and every `%`
+/// followed by two hex digits. A literal is checked when the program is compiled;
+/// `UrlStr::parse` checks text at run time.
+type UrlStr = str where url_text(self.data, self.len);
+
+fn is_hex(byte: u8) -> bool ensures result <=> hex(byte) {
+	(byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'f') || (byte >= 'A' && byte <= 'F')
+}
+
+fn whole_escape(text: str, at: usize) -> bool
+	where at < text.len
+	ensures result <=> escaped(text.data, at, text.len)
+{
+	if text.data[at] != '%' {
+		return true;
+	}
+	if text.len - at < 3 {
+		return false;
+	}
+	is_hex(text.data[at + 1]) && is_hex(text.data[at + 2])
+}
+
+impl UrlStr {
+	fn parse(text: str) -> Result<UrlStr, UrlError> {
+		let at: usize = 0;
+		fact inside = at <= text.len;
+		fact prefix = forall(i: Integer) where 0 <= i && i < at {
+			' ' < text.data[i] && text.data[i] != 127 && escaped(text.data, i, text.len)
+		};
+		while at < text.len {
+			let byte = text.data[at];
+			if byte <= ' ' || byte == 127 {
+				return Result::Err(UrlError::ForbiddenByte());
+			}
+			if !whole_escape(text, at) {
+				return Result::Err(UrlError::BadEscape());
+			}
+			at += 1;
+		}
+		Result::Ok(UrlStr(text))
+	}
+
+	method& as_str() -> str {
+		*self.base()
+	}
+}
+
+impl Format for UrlStr {
+	method& format(to: &mut String) {
+		to.push_str(self.as_str());
+	}
+}

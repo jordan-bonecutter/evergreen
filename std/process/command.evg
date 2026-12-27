@@ -5,9 +5,9 @@ use platform::spawn::spawn;
 use platform::system::CLOSE_ON_EXEC;
 use platform::system::READ;
 use platform::system::close;
+use platform::system::open;
 use platform::system::duplicate_above;
 use platform::system::pipe2;
-use std::fs::open_terminated;
 use std::io_error::IoError;
 use std::result::Result;
 use std::terminated::terminated;
@@ -51,11 +51,15 @@ fn lifted(descriptor: isize) -> isize {
 }
 
 fn opened() -> Result<isize, IoError> {
-	let opened = open_terminated("/dev/null\0", READ | CLOSE_ON_EXEC, 0);
-	if opened is Err {
-		return Result<isize, IoError>::Err((opened as Err));
+	let null: str = "/dev/null\0";
+	if !terminated(null) {
+		return Result::Err(IoError::of(INVALID));
 	}
-	let input = lifted(opened as Ok);
+	let opened = open(null.data, null.len, READ | CLOSE_ON_EXEC, 0);
+	if opened < 0 {
+		return Result::Err(IoError::of(opened));
+	}
+	let input = lifted(opened);
 	if input < 0 {
 		return Result::Err(IoError::of(input));
 	}

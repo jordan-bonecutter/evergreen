@@ -12,10 +12,10 @@ use std::async::task::Task;
 use std::epoll::Epoll;
 use std::io_error::IoError;
 use std::result::Result;
+use std::time::duration::Seconds;
 use std::time::instant::Instant;
 
 const TIMER_TASK: u32 = 0xFFFFFFFF;
-const SECOND: u64 = 1000000000;
 
 type Driven<F: Future> = struct {
 	executor: Executor<F, Epoll>;
@@ -64,7 +64,10 @@ impl<F> Driven<F> {
 		let at = if deadline is Some { (deadline as Some).nanoseconds.max(1) } else { 0 };
 		let wanted = TimerSpec {
 			interval: Timespec { seconds: 0, nanoseconds: 0 },
-			value: Timespec { seconds: at / SECOND, nanoseconds: at % SECOND },
+			value: Timespec {
+				seconds: at / Seconds::NANOSECONDS,
+				nanoseconds: at % Seconds::NANOSECONDS,
+			},
 		};
 		timerfd_settime(self.timer, ABSOLUTE, &wanted, 0);
 	}

@@ -40,6 +40,13 @@ impl Floor {
 		let top_right = Cell { column: area.end.column, row: area.start.row };
 		let bottom_left = Cell { column: area.start.column, row: area.end.row };
 		let before = &self.outside_before;
+		if area.start.column > area.end.column
+			|| area.start.row > area.end.row
+			|| area.end.column >= before.columns
+			|| area.end.row >= before.rows
+		{
+			return true;
+		}
 		let outside = before[area.end]
 			+ before[area.start]
 			- before[top_right]
@@ -57,7 +64,7 @@ fn draw_loop(corners: &Vec<Cell>, columns: usize, rows: usize) -> Grid<bool> {
 		);
 		for row in side.start.row..side.end.row {
 			for column in side.start.column..side.end.column {
-				wall[Cell { column: column, row: row }] = true;
+				*wall.try_index(Cell { column: column, row: row }).or_panic() = true;
 			}
 		}
 	}
@@ -73,8 +80,13 @@ fn count_before(outside: &Grid<bool>) -> Grid<u32> {
 			if outside[cell] {
 				in_this_row += 1;
 			}
-			before[cell.below().right()] = before[cell.right()] + in_this_row;
+			let above = counted(&before, cell.right());
+			*before.try_index(cell.below().right()).or_panic() = above + in_this_row;
 		}
 	}
 	before
+}
+
+fn counted(before: &Grid<u32>, cell: Cell) -> u32 {
+	*before.try_index(cell).or_panic()
 }

@@ -3,7 +3,7 @@ use platform::system::fork;
 use platform::system::wait4;
 use std::buf_reader::BufReader;
 use std::io_error::IoError;
-use std::net::socket_addr::SocketAddr;
+use std::net::socket_addr_v4::SocketAddrV4;
 use std::net::tcp_listener::TcpListener;
 use std::net::tcp_stream::TcpStream;
 use std::read::Read;
@@ -24,7 +24,7 @@ fn read_to_end(reader: &mut BufReader<TcpStream>) -> String {
 	got
 }
 
-fn client(address: SocketAddr) -> isize {
+fn client(address: SocketAddrV4) -> isize {
 	let connected = TcpStream::connect(address);
 	if connected is Err {
 		return 2;
@@ -68,16 +68,16 @@ fn serve(listener: &TcpListener) -> bool {
 	reader.source.write_all(reversed(got.as_str()).as_str()) is None
 }
 
-fn free_port() -> SocketAddr {
-	TcpListener::bind(SocketAddr::loopback(0))
-		.and_then(fn(listener: TcpListener) -> Result<SocketAddr, IoError> {
+fn free_port() -> SocketAddrV4 {
+	TcpListener::bind(SocketAddrV4::loopback(0))
+		.and_then(fn(listener: TcpListener) -> Result<SocketAddrV4, IoError> {
 			listener.local_addr()
 		})
-		.or(SocketAddr::loopback(0))
+		.or(SocketAddrV4::loopback(0))
 }
 
 fn exchanged(listener: TcpListener) {
-	let address = listener.local_addr().or(SocketAddr::loopback(0));
+	let address = listener.local_addr().or(SocketAddrV4::loopback(0));
 	let child = fork();
 	if child == 0 {
 		exit(client(address));
@@ -97,8 +97,8 @@ fn exchanged(listener: TcpListener) {
 }
 
 fn main() -> Result<(), String> {
-	print("{SocketAddr::parse("10.0.0.7:8080").or_panic()}\n");
-	TcpListener::bind(SocketAddr::loopback(0))
+	print("{SocketAddrV4::parse("10.0.0.7:8080").or_panic()}\n");
+	TcpListener::bind(SocketAddrV4::loopback(0))
 		.map(exchanged)
 		.map_error(fn(error: IoError) -> String { "bind: {error}" })
 }

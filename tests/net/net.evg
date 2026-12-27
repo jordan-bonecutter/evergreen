@@ -17,7 +17,7 @@ use std::http::response::Response;
 use std::http::transfer_error::TransferError;
 use std::io_error::IoError;
 use std::net::dns::resolve;
-use std::net::socket_addr::SocketAddr;
+use std::net::socket_addr_v4::SocketAddrV4;
 use std::net::tcp_listener::TcpListener;
 use std::net::tcp_stream::TcpStream;
 use std::read::Read;
@@ -133,7 +133,7 @@ fn waited(error: IoError, since: Instant) -> str {
 	}
 }
 
-fn reads(address: SocketAddr) {
+fn reads(address: SocketAddrV4) {
 	let connected = TcpStream::connect(address);
 	if connected is Err {
 		print("no connection: {connected as Err}\n");
@@ -170,7 +170,7 @@ fn reads(address: SocketAddr) {
 	print("256 MiB went to a peer that never reads\n");
 }
 
-fn connects(address: SocketAddr, closed: SocketAddr) {
+fn connects(address: SocketAddrV4, closed: SocketAddrV4) {
 	let patience = Nanoseconds { count: PATIENCE };
 	let reached = TcpStream::connect_timeout(address, patience);
 	print("a listener accepts a timed connect {reached is Ok}\n");
@@ -182,12 +182,12 @@ fn connects(address: SocketAddr, closed: SocketAddr) {
 	if refused is Err {
 		print("a closed port refuses at once, not a timeout: {!(refused as Err).timed_out()}\n");
 	}
-	let full = TcpListener::bind(SocketAddr::loopback(0));
+	let full = TcpListener::bind(SocketAddrV4::loopback(0));
 	if full is Err {
 		return;
 	}
 	let listener = full as Ok;
-	let target = listener.local_addr().or(SocketAddr::loopback(0));
+	let target = listener.local_addr().or(SocketAddrV4::loopback(0));
 	let held = Vec<TcpStream>::new();
 	for attempt in 0..BACKLOG_MOST {
 		let since = Instant::now();
@@ -215,12 +215,12 @@ fn head(stream: &mut TcpStream) -> String {
 	got
 }
 
-fn free_port() -> SocketAddr {
-	let bound = TcpListener::bind(SocketAddr::loopback(0));
+fn free_port() -> SocketAddrV4 {
+	let bound = TcpListener::bind(SocketAddrV4::loopback(0));
 	if bound is Err {
-		return SocketAddr::loopback(0);
+		return SocketAddrV4::loopback(0);
 	}
-	(bound as Ok).local_addr().or(SocketAddr::loopback(0))
+	(bound as Ok).local_addr().or(SocketAddrV4::loopback(0))
 }
 
 fn refused(what: str, sent: Result<Response, TransferError>) {
@@ -231,7 +231,7 @@ fn refused(what: str, sent: Result<Response, TransferError>) {
 	}
 }
 
-fn injected(address: SocketAddr) {
+fn injected(address: SocketAddrV4) {
 	let link = "http://{address}/file";
 	let bad: array(str, 6) = ["X Space", "Colon:Name", "Line\r\nInjected", "", "Nul\0", "Tab\t"];
 	let told: array(str, 6) = [
@@ -253,7 +253,7 @@ fn injected(address: SocketAddr) {
 	refused("a content type holding LF", post(link.as_str(), "text/plain\nX: y", "body"));
 }
 
-fn headers(address: SocketAddr, listener: &TcpListener) {
+fn headers(address: SocketAddrV4, listener: &TcpListener) {
 	injected(address);
 	let child = fork();
 	if child == 0 {
@@ -294,9 +294,9 @@ fn main() {
 	print(
 		"localhost is {resolve("localhost").or_panic()}, 10.1.2.3 is {resolve("10.1.2.3").or_panic()}\n"
 	);
-	let first = TcpListener::bind(SocketAddr::loopback(0));
-	let second = TcpListener::bind(SocketAddr::loopback(0));
-	let third = TcpListener::bind(SocketAddr::loopback(0));
+	let first = TcpListener::bind(SocketAddrV4::loopback(0));
+	let second = TcpListener::bind(SocketAddrV4::loopback(0));
+	let third = TcpListener::bind(SocketAddrV4::loopback(0));
 	if first is Err || second is Err || third is Err {
 		print("no listener\n");
 		return;
@@ -304,7 +304,7 @@ fn main() {
 	let silent = first as Ok;
 	let accepting = second as Ok;
 	let serving = third as Ok;
-	reads(silent.local_addr().or(SocketAddr::loopback(0)));
-	connects(accepting.local_addr().or(SocketAddr::loopback(0)), free_port());
-	headers(serving.local_addr().or(SocketAddr::loopback(0)), &serving);
+	reads(silent.local_addr().or(SocketAddrV4::loopback(0)));
+	connects(accepting.local_addr().or(SocketAddrV4::loopback(0)), free_port());
+	headers(serving.local_addr().or(SocketAddrV4::loopback(0)), &serving);
 }
