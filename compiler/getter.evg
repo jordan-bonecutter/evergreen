@@ -1,12 +1,14 @@
 use git::run_git;
 use path::join;
 use path::name;
+use path::parent;
 use platform::system::exit;
 use proofs::cache_root;
 use requirement::Requirement;
 use requirements::MOD_FILE;
 use requirements::SUM_FILE;
 use requirements::required;
+use requirements::requirements_in;
 use std::env::argument;
 use std::fs::is_directory;
 use std::fs::is_file;
@@ -32,9 +34,10 @@ fn get_module() -> never {
 	let asked = argument(2).or_panic();
 	let at = version_at(asked);
 	let url = asked.slice(0, at);
-	let module = module_of(url);
+	let module = checked(named_in_mod(url).or(module_of(url)));
 	let version = if at < asked.len { asked.try_after(at + 1).or("") } else { head_commit(url) };
 	let requirement = Requirement { name: module, url: url, version: version };
+
 	let home = cache.or_panic().leak().as_str();
 	let folder = requirement.folder(home).leak().as_str();
 	let sums = read_file(SUM_FILE).or(String::new()).leak().as_str();
@@ -48,10 +51,10 @@ fn get_module() -> never {
 	let made = sum.or_panic().leak().as_str();
 	if recorded is Some && recorded.or_panic() != made {
 		refuse_get(
-			"evg.sum records {module} {version} as {recorded.or_panic()}, but the tree {if fresh { "fetched from" } else { "cached for" }} {url} hashes to {made}.\nThe same version now holds different files: its tag was moved, or the remote or the cache was changed. evg refuses it, as go.sum does: a version names one tree for good. If the change is meant, delete the `{module} {version}` line from evg.sum and run `evg get` again."
+			"evg.sum records {module} {version} as {recorded.or_panic()}, but the tree {if fresh { "fetched from" } else { "cached for" }} {url} hashes to {made}.\nThe same version now holds different files: its tag was moved, or the remote or the cache was changed. evg refuses it, as go.sum does: a version names one tree for good. If the change is meant, delete the `{url} {version}` line from evg.sum and run `evg get` again."
 		);
 	}
-	if fresh && !rename(tree, folder) {
+	if fresh && !(make_directory_path("{parent(folder)}/".as_str()) && rename(tree, folder)) {
 		refuse_get("cannot move {tree} to {folder}");
 	}
 	write_file(
@@ -59,7 +62,7 @@ fn get_module() -> never {
 		with_requirement(read_file(MOD_FILE).or(String::new()).as_str(), &requirement).as_str(),
 	);
 	if recorded is None {
-		write_file(SUM_FILE, "{sums}{module} {version} {made}\n".as_str());
+		write_file(SUM_FILE, "{sums}{url} {version} {made}\n".as_str());
 	}
 	let nested = required(folder);
 	if nested.len != 0 {
@@ -79,6 +82,16 @@ fn version_at(asked: str) -> usize ensures result <= asked.len {
 	if at > 0 && asked[at - 1] == '@' { at - 1 } else { asked.len }
 }
 
+fn named_in_mod(url: str) -> Option(str) {
+	let known = requirements_in(read_file(MOD_FILE).or(String::new()).leak().as_str());
+	for i in 0..known.len {
+		if known.try_index(i).or_panic().url == url {
+			return Option(str)::Some(known.try_index(i).or_panic().name);
+		}
+	}
+	Option(str)::None()
+}
+
 fn module_of(url: str) -> str {
 	let end = url.len;
 	fact within = end <= url.len;
@@ -91,9 +104,13 @@ fn module_of(url: str) -> str {
 	} else {
 		last
 	};
+	module
+}
+
+fn checked(module: str) -> str {
 	if !is_word(module) {
 		refuse_get(
-			"`{module}` cannot name a module: the last part of the url must be a word of letters, digits and _"
+			"`{module}` cannot name a module: a module's name is a word of letters, digits and _, the last part of its url unless evg.mod renames it"
 		);
 	}
 	if module == "core" || module == "std" || module == "machine" || module == "platform" {
@@ -142,8 +159,8 @@ fn head_commit(url: str) -> str {
 }
 
 fn fetched(requirement: &Requirement, home: str) -> str {
-	let store = "{home}/mod/.git/{requirement.name}".leak().as_str();
-	let tree = "{home}/mod/.fetching/{requirement.name}@{requirement.version}".leak().as_str();
+	let store = "{home}/mod/.git/{requirement.place()}".leak().as_str();
+	let tree = "{home}/mod/.fetching/{requirement.place()}@{requirement.version}".leak().as_str();
 	make_directory_path("{tree}/".as_str());
 	make_directory_path("{store}/".as_str());
 	if !is_file(join(store, "HEAD")) {
@@ -194,7 +211,7 @@ fn git(arguments: Vec(str)) {
 }
 
 fn recorded_sum(sums: str, requirement: &Requirement) -> Option(str) {
-	let wanted = "{requirement.name} {requirement.version} ";
+	let wanted = "{requirement.url} {requirement.version} ";
 	for line in sums.lines() {
 		if line.starts_with(wanted.as_str()) {
 			return Option(str)::Some(line.try_after(wanted.len()).or("").trim());
@@ -208,7 +225,9 @@ fn with_requirement(text: str, requirement: &Requirement) -> String {
 	let placed = false;
 	for line in text.lines() {
 		let known = Requirement::of(line);
-		if known is Some && known.or_panic().name == requirement.name {
+		if known is Some
+			&& (known.or_panic().name == requirement.name || known.or_panic().url == requirement.url)
+		{
 			if !placed {
 				written.push_str(requirement.line().as_str());
 				placed = true;
