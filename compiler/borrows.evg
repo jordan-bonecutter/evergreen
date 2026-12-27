@@ -2425,6 +2425,22 @@ impl Borrows {
 		let target = self.local(lowering, inst.to, inst.size);
 		let source = self.local(lowering, inst.from, inst.size);
 		if lowering.owning(inst.ty) {
+			let pin = self.pinned(lowering, inst.from, inst.size, inst.ty);
+			if pin is Some {
+				let into = self.title(lowering, inst.to.slot, false);
+				self.immovable(
+					lowering,
+					pin.or_panic(),
+					inst.at,
+					if self.returning(lowering, inst.to.slot) {
+						"returning it moves it to a caller that cannot see the borrow"
+					} else if into == "a temporary" {
+						"this moves it"
+					} else {
+						"this moves it into {into}"
+					},
+				);
+			}
 			self.kill(lowering, source, Areas::MOVED, self.areas.none);
 			if inst.to.slot < self.moved_from.len {
 				*self.moved_from.try_index(inst.to.slot).or_panic() = inst.from.slot + 1;
@@ -2682,7 +2698,7 @@ impl Borrows {
 	mut method& operate(lowering: &mut Lowering, inst: &Inst) {
 		let mark = self.found.len;
 		let target = self.local(lowering, inst.to, inst.size);
-		self.moves(lowering, inst);
+		self.moves(lowering, inst, false);
 		for k in 0..inst.count {
 			let argument = *lowering.program.arguments.try_index(inst.list + k).or_panic();
 			if argument.size != 0 && lowering.writes(argument.ty) {
@@ -2726,7 +2742,7 @@ impl Borrows {
 			(self.summaries.try_index(self.current) as Some).shares = true;
 			self.growth += 1;
 		}
-		self.moves(lowering, inst);
+		self.moves(lowering, inst, true);
 		for k in 0..inst.count {
 			let argument = *lowering.program.arguments.try_index(inst.list + k).or_panic();
 			if argument.size != 0 && lowering.lends(argument.ty) {
@@ -2909,10 +2925,19 @@ impl Borrows {
 		self.pass += 1;
 	}
 
-	mut method& moves(lowering: &mut Lowering, inst: &Inst) {
+	mut method& moves(lowering: &mut Lowering, inst: &Inst, called: bool) {
 		for k in 0..inst.count {
 			let argument = *lowering.program.arguments.try_index(inst.list + k).or_panic();
 			if lowering.owning(argument.ty) {
+				let pin = self.pinned(lowering, argument.place, argument.size, argument.ty);
+				if pin is Some {
+					let taker = if called {
+						self.callee_name(lowering, inst.number)
+					} else {
+						"this operation"
+					};
+					self.immovable(lowering, pin.or_panic(), inst.at, "{taker} takes it by value");
+				}
 				self.kill(
 					lowering,
 					self.local(lowering, argument.place, argument.size),
@@ -2969,7 +2994,6 @@ impl Borrows {
 		for i in 0..self.passed.len {
 			let one = *(self.passed.try_index(i) as Some);
 			let clash = self.hidden(lowering, one, i);
-			let held = false;
 			for j in 0..i {
 				let other = *(self.passed.try_index(j) as Some);
 				let apart = one.via != other.via
@@ -2979,9 +3003,20 @@ impl Borrows {
 					&& (one.writes || other.writes)
 					&& self.overlap(lowering, one.origin, other.origin)
 				{
-					let deferred = self.defer(lowering, inst, one, other);
-					clash = clash || !deferred;
-					held = held || !deferred && (self.within(one) || self.within(other));
+					if self.within(one) || self.within(other) {
+						let pinned = if self.within(one) { one.origin } else { other.origin };
+						let claim = self.claimed(lowering, inst, pinned);
+						if claim.len() != 0 {
+							let slot = self.areas.all.try_index(pinned).or_panic().slot;
+							lowering.unmoved(
+								self.current,
+								inst.at,
+								self.pinning(lowering, slot, claim),
+							);
+						}
+					} else {
+						clash = clash || !self.defer(lowering, inst, one, other);
+					}
 				}
 			}
 			if clash {
@@ -2993,20 +3028,174 @@ impl Borrows {
 				lowering.unmoved(
 					self.current,
 					inst.at,
-					if !held {
-						"two references passed to this call reach {target}, and one of them can write to it"
-					} else {
-						"something {target} holds borrows {target}'s own storage, and this call can write {target}, which may move or free that storage and leave the borrow pointing at freed memory"
-					},
+					"two references passed to this call reach {target}, and one of them can write to it",
 				);
 			}
 		}
 	}
 
+	/// What the callee of `inst` claims of the storage at `origin`, in the words of an error, or nothing when its signature leaves that storage alone.
+	mut method& claimed(
+		lowering: &mut Lowering,
+		inst: &Inst,
+		origin: Id<Area<Home: self.areas.all>, In: self.areas.all>,
+	) -> String {
+		let callee = inst.number;
+		let base = self.areas.plain(origin);
+		let name = self.callee_name(lowering, callee);
+		for k in 0..inst.count {
+			let argument = *lowering.program.arguments.try_index(inst.list + k).or_panic();
+			if argument.size == 0 || !lowering.writes(argument.ty) || !self.written(callee, k) {
+				continue;
+			}
+			let mark = self.found.len;
+			self.carry(lowering, argument.place, argument.size, argument.ty);
+			let origins = Vec<Id<Area<Home: self.areas.all>, In: self.areas.all>>::new();
+			let reaches = false;
+			for i in mark..self.found.len {
+				let given = self.found.try_index(i).or_panic().origin;
+				origins.push(given);
+				reaches = reaches || self.areas.joined(self.areas.plain(given), base);
+			}
+			self.found.truncate(mark);
+			if !reaches {
+				continue;
+			}
+			let parameter = *lowering.program.routines
+				.try_index(callee)
+				.or_panic().slots
+				.try_index(k)
+				.or_panic();
+			if self.whole(callee, k) {
+				return "{name} claims it: it may write all of what `{parameter.name}` reaches";
+			}
+			let places = self.places(callee, k);
+			for i in 0..places.len {
+				let area = self.areas.at(places[i].area);
+				if self.meets(lowering, inst, area, &origins, base) {
+					let shown = spelled(
+						&lowering.evaluator.types,
+						&self.areas,
+						area.at,
+						parameter.name,
+						parameter.ty,
+					);
+					return "{name} claims that storage: it may write `{shown}`";
+				}
+			}
+			let frees = self.summaries.try_index(callee).or_panic().frees.copy();
+			for i in 0..frees.len {
+				let area = self.areas.at(frees[i].area);
+				if self.areas.all.try_index(area).or_panic().slot == k
+					&& self.meets(lowering, inst, area, &origins, base)
+				{
+					let shown = spelled(
+						&lowering.evaluator.types,
+						&self.areas,
+						area.at,
+						parameter.name,
+						parameter.ty,
+					);
+					return "{name} claims that storage: it may free or reallocate `{shown}`";
+				}
+			}
+		}
+		""
+	}
+
+	/// Whether the callee's place `area`, seen from this call, meets the storage `base` or a pointer leading to it.
+	mut method& meets(
+		lowering: &mut Lowering,
+		inst: &Inst,
+		area: Id<Area<Home: self.areas.all>, In: self.areas.all>,
+		origins: &Vec<Id<Area<Home: self.areas.all>, In: self.areas.all>>,
+		base: Id<Area<Home: self.areas.all>, In: self.areas.all>,
+	) -> bool {
+		let place = *self.areas.all.try_index(area).or_panic();
+		if place.depth == 1 && place.how != Areas::DEEP && place.under.is_none() {
+			for j in 0..origins.len {
+				let narrowed = self.areas.narrow(origins[j], place.low, place.high - place.low);
+				if self.areas.joined(self.areas.plain(narrowed), base) {
+					return true;
+				}
+			}
+			return false;
+		}
+		let start = self.images.len;
+		self.pass += 1;
+		let images = self.image(lowering, inst, area);
+		let found = false;
+		for j in 0..images.count {
+			let image = self.images.try_index(images.start + j).or_panic().origin;
+			found = found || self.areas.joined(self.areas.plain(image), base);
+		}
+		self.images.truncate(start);
+		self.pass += 1;
+		found
+	}
+
+	/// Whether the instructions after this one return the value in `slot` before doing anything else.
+	method& returning(lowering: &mut Lowering, slot: usize) -> bool {
+		let insts = &lowering.program.routines.try_index(self.current).or_panic().insts;
+		for at in self.cursor + 1..insts.len {
+			let next = insts[at];
+			if next.kind == Inst::RETURN {
+				return next.from.slot == slot;
+			}
+			if next.kind != Inst::END && next.kind != Inst::LEAVE {
+				return false;
+			}
+		}
+		false
+	}
+
+	method& callee_name(lowering: &mut Lowering, callee: usize) -> String {
+		"`{lowering.name(*lowering.queue.try_index(callee).or_panic())}`"
+	}
+
+	/// The first live borrow the value at `place` holds of its own storage, as the slot of that storage.
+	mut method& pinned(lowering: &mut Lowering, place: Place, size: usize, ty: usize) -> Option(
+		usize
+	) {
+		if size == 0 || !lowering.lends(ty) {
+			return Option(usize)::None();
+		}
+		let mark = self.found.len;
+		let source = self.local(lowering, place, size);
+		self.carry(lowering, place, size, ty);
+		let found = Option(usize)::None();
+		for i in mark..self.found.len {
+			let lent = *self.found.try_index(i).or_panic();
+			let origin = *self.areas.all.try_index(lent.origin).or_panic();
+			if found is None
+				&& !lent.dead
+				&& origin.inner()
+				&& self.moved_into(origin.slot, place.slot)
+				&& (origin.slot != place.slot
+					|| self.areas.joined(source, self.areas.plain(lent.origin)))
+			{
+				found = Option(usize)::Some(origin.slot);
+			}
+		}
+		self.found.truncate(mark);
+		found
+	}
+
+	method& pinning(lowering: &mut Lowering, slot: usize, why: String) -> String {
+		let target = self.title(lowering, slot, false);
+		"something {target} holds borrows {target}'s own storage, so {target} cannot move, and {why}; it may still be lent as `&`, or as `&mut` to a callee whose `modifies` leaves that storage alone"
+	}
+
+	method& immovable(lowering: &mut Lowering, slot: usize, at: usize, why: String) {
+		if self.quiet {
+			return;
+		}
+		lowering.fail(at, self.pinning(lowering, slot, why));
+	}
+
 	/// Whether `passed` is a reference held inside the storage it reaches behind a pointer, rather than one given to the call.
 	method& within(passed: Passed<Home: self.areas.all>) -> bool {
 		passed.via == 0
-			&& self.areas.all.try_index(passed.origin).or_panic().how != Areas::ROOT
 			&& self.areas.all.try_index(passed.holder).or_panic().slot
 				== self.areas.all.try_index(passed.origin).or_panic().slot
 	}
@@ -3915,7 +4104,12 @@ impl Borrows {
 				let lent = *self.found.try_index(i).or_panic();
 				let origin = *self.areas.all.try_index(lent.origin).or_panic();
 				if origin.inner() && self.moved_into(origin.slot, inst.from.slot) {
-					self.borrows_itself(lowering, origin.slot, inst.at);
+					self.immovable(
+						lowering,
+						origin.slot,
+						inst.at,
+						"returning it moves it to a caller that cannot see the borrow",
+					);
 				} else if origin.inner() {
 					self.escapes(lowering, usize::MAX, lent.origin, inst.at);
 				} else if lent.dead {
@@ -4168,17 +4362,6 @@ impl Borrows {
 			at = self.moved_from[at] - 1;
 		}
 		at == from
-	}
-
-	method& borrows_itself(lowering: &mut Lowering, slot: usize, at: usize) {
-		if self.quiet {
-			return;
-		}
-		let target = self.title(lowering, slot, false);
-		lowering.fail(
-			at,
-			"something {target} holds borrows {target}'s own storage, which a caller cannot see; a value whose contents borrow it cannot leave the call",
-		);
 	}
 
 	method& escapes(
