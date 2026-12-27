@@ -2,12 +2,17 @@ use areas::Areas;
 use atom::Atom;
 use borrows::Borrows;
 use builtin;
+use cause::Cause;
 use cell::Cell;
 use claimed::Claimed;
 use effects::Effects;
 use doubt::Doubt;
 use clause::cast_named;
 use corners::bounded;
+use culprit::culprit;
+use culprit::held_instead;
+use culprit::meaning;
+use respell::as_written;
 use corners::cornered;
 use clause::fact_named;
 use clause::unmet;
@@ -62,6 +67,7 @@ type Verifier = struct {
 	prover: Prover;
 	cells: Vec(Cell);
 	wiped: Vec(Wipe);
+	causes: Vec(Cause);
 	pointees: Vec(Pointee);
 	aims: Vec(usize);
 	exposed: Vec(Exposure);
@@ -167,6 +173,7 @@ impl Verifier {
 			prover: Prover::new(),
 			cells: Vec(Cell)::new(),
 			wiped: Vec(Wipe)::new(),
+			causes: Vec(Cause)::new(),
 			pointees: Vec(Pointee)::new(),
 			aims: Vec(usize)::new(),
 			exposed: Vec(Exposure)::new(),
@@ -559,6 +566,8 @@ impl Verifier {
 		self.wraps.clear();
 		self.vows.clear();
 		self.wiped.clear();
+		self.causes.clear();
+		self.step = 0;
 		self.changes = 0;
 		self.erased = false;
 		self.valued = false;
@@ -1670,7 +1679,7 @@ impl Verifier {
 		self.overwrite(cut.spot, cut.from, cut.to, cut.ty);
 		for i in 0..kept.len {
 			let cell = kept[i];
-			let after = self.fresh(cell.ty);
+			let after = self.caused(cell.spot(), cell.ty, Option(usize)::Some(self.step));
 			self.know(
 				self.prover.implies(self.prover.not(cut.guard), self.prover.equal(after, cell.term))
 			);
@@ -2326,6 +2335,13 @@ impl Verifier {
 				let held = self.find(origin.array, origin.size, Cell::VALUES);
 				if held < self.cells.len {
 					let after = self.prover.fresh("values");
+					self.causes.push(Cause {
+						term: after,
+						spot: origin.array,
+						size: origin.size,
+						wiped: self.wiped.len,
+						event: Option(usize)::Some(self.step),
+					});
 					let before = self.cells.try_index(held).unwrap().term;
 					self.cells.try_index(held).unwrap().term = after;
 					self.unsettle(origin.array.region, 0, FAR);
@@ -2653,7 +2669,7 @@ impl Verifier {
 		if self.borrows.spilled.len == 0 {
 			return;
 		}
-		self.wiped.push(Wipe { region: FAR, from: 0, to: FAR, aimed: false });
+		self.wiped.push(Wipe { region: FAR, from: 0, to: FAR, aimed: false, step: self.step });
 		let last: usize = FAR;
 		let hit = false;
 		let kept: usize = 0;
@@ -2881,6 +2897,18 @@ impl Verifier {
 		term
 	}
 
+	mut method& caused(spot: Spot, ty: usize, event: Option(usize)) -> usize {
+		let term = self.fresh(ty);
+		self.causes.push(Cause {
+			term: term,
+			spot: spot,
+			size: self.extent(ty),
+			wiped: self.wiped.len,
+			event: event,
+		});
+		term
+	}
+
 	mut method& narrowed(term: usize, ty: usize) -> usize {
 		let range = self.range(ty);
 		if self.prover.follows(self.prover.at_most(range.low, term))
@@ -2958,7 +2986,7 @@ impl Verifier {
 		if self.exposed.try_index(region).unwrap().origin.of != 0 {
 			self.changes += 1;
 		}
-		self.wiped.push(Wipe { region: region, from: from, to: to, aimed: false });
+		self.wiped.push(Wipe { region: region, from: from, to: to, aimed: false, step: self.step });
 		self.unsettle(region, from, to);
 		let held = self.exposed.try_index(region).unwrap().held;
 		let left = held;
@@ -3020,7 +3048,7 @@ impl Verifier {
 		} else {
 			self.uniform(spot, ty)
 		};
-		let term = if held != 0 { held } else { self.fresh(ty) };
+		let term = if held != 0 { held } else { self.caused(spot, ty, Option(usize)::None()) };
 		if !item && self.lowering.kind(ty) == TypeInfo::UNION {
 			self.contains(spot, size, term);
 		}
@@ -3787,12 +3815,26 @@ impl Verifier {
 		held
 	}
 
+	mut method& as_spelled(ty: usize, at: usize) -> String {
+		let shown = self.lowering.show(ty);
+		as_written(
+			self.lowering.evaluator,
+			shown,
+			at,
+			&self.lowering.program.routines.try_index(self.current).unwrap().slots,
+			true,
+		)
+	}
+
 	mut method& narrow(inst: Inst) {
-		if !self.prover.prove(self.narrows(inst)) {
-			self.lowering.fail(
-				inst.at,
-				"cannot prove this holds a `{cast_named(&self.lowering.evaluator.sources, inst.at, self.lowering.show(inst.number))}`",
-			);
+		let goal = self.narrows(inst);
+		if !self.prover.prove(goal) {
+			let instead = held_instead(self, inst);
+			let message = "cannot prove this holds a `{cast_named(&self.lowering.evaluator.sources, inst.at, self.as_spelled(inst.number, inst.at))}`";
+			if instead.len() != 0 {
+				self.lowering.fail(inst.at, "{message}{instead}");
+			}
+			self.blame(inst.at, message, goal);
 		}
 	}
 
@@ -3908,6 +3950,7 @@ impl Verifier {
 			from: spot.offset,
 			to: spot.offset + size,
 			aimed: false,
+			step: self.step,
 		});
 		self.unsettle(spot.region, spot.offset, spot.offset + size);
 		self.echo(spot.region, spot.offset, spot.offset + size);
@@ -4549,6 +4592,7 @@ impl Verifier {
 					from: cell.offset,
 					to: cell.offset + cell.size,
 					aimed: false,
+					step: self.step,
 				});
 				self.unsettle(cell.region, 0, FAR);
 			} else {
@@ -5093,9 +5137,10 @@ impl Verifier {
 				""
 			};
 			if named != "" {
-				self.lowering.fail(
+				self.blame(
 					self.site,
-					"cannot prove the fact `{named}` of `{self.lowering.show(self.holding.last().ty)}`",
+					"cannot prove the fact `{named}` of `{self.as_spelled(self.holding.last().ty, self.site)}`",
+					fact,
 				);
 			}
 			let relayed = self.lowering.relays.get(
@@ -5120,9 +5165,18 @@ impl Verifier {
 					"`{self.lowering.name(*relayed.unwrap())}` states no `ensures`, so it cannot give the one at {self.lowering.evaluator.sources.place(inst.at)}",
 				);
 			}
+			let said = if self.checking == FACT {
+				meaning(
+					self,
+					inst.at,
+					if self.holding.len != 0 { self.holding.last().ty } else { 0 },
+				)
+			} else {
+				""
+			};
 			self.blame(
 				self.site,
-				"cannot prove the `{spoken(self.checking)}` at {self.lowering.evaluator.sources.place(inst.at)}",
+				"cannot prove the `{spoken(self.checking)}` at {self.lowering.evaluator.sources.place(inst.at)}{said}",
 				fact,
 			);
 		}
@@ -5637,7 +5691,8 @@ impl Verifier {
 	mut method& blame(at: usize, message: String, goal: usize) -> never {
 		let found = self.overflow(goal);
 		if found.is_none() {
-			self.lowering.fail(at, message);
+			let cause = culprit(self, goal, at);
+			self.lowering.fail(at, "{message}{cause}");
 		}
 		let wrap = *self.wraps.try_index(found.unwrap()).unwrap();
 		self.lowering.fail(
@@ -6058,6 +6113,7 @@ impl Verifier {
 					from: cell.offset,
 					to: cell.offset + cell.size,
 					aimed: false,
+					step: self.step,
 				});
 				self.unsettle(cell.region, 0, FAR);
 			} else {
@@ -6195,6 +6251,7 @@ impl Verifier {
 			self.assumed.len,
 			self.known.len,
 			self.wiped.len,
+			at,
 		);
 		if self.live && inst.kind == Inst::IF {
 			fork.condition = self.decided_by(inst);
@@ -6544,6 +6601,7 @@ impl Verifier {
 			block.assumed,
 			block.known,
 			block.wiped,
+			block.opened,
 		);
 		for i in path.assumed..self.assumed.len {
 			path.kept.push(self.assumed[i]);
@@ -6675,7 +6733,7 @@ impl Verifier {
 		{
 			return level;
 		}
-		let term = self.fresh(then.ty);
+		let term = self.caused(then.spot(), then.ty, Option(usize)::Some(fork.opened));
 		if self.aimed(then.term)
 			&& self.aimed(other)
 			&& self.target(then.term) == self.target(other)
