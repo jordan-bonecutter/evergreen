@@ -2270,11 +2270,16 @@ impl Verifier {
 	}
 
 	mut method& siblings(origin: Origin, before: usize, after: usize, from: usize, to: usize) {
-		if origin.of == 0 || self.lowering.typing.kind(origin.of) != TypeInfo::STRUCT {
+		if origin.of == 0 || !self.fielded(origin.of) {
 			return;
 		}
+		let of = if self.lowering.typing.kind(origin.of) == TypeInfo::UNION {
+			self.lowering.typing.sole(origin.of)
+		} else {
+			origin.of
+		};
 		let leaves = Vec<Cell>::new();
-		self.leaves(origin.of, 0, &mut leaves);
+		self.leaves(of, 0, &mut leaves);
 		let old = self.walk.valued_at(before, origin.index);
 		let new = self.walk.valued_at(after, origin.index);
 		for i in 0..leaves.len {
@@ -2282,8 +2287,8 @@ impl Verifier {
 			if leaf.offset + leaf.size <= from || to <= leaf.offset {
 				self.walk.know(
 					self.walk.prover.equal(
-						self.projected(new, origin.of, leaf.offset, leaf.ty),
-						self.projected(old, origin.of, leaf.offset, leaf.ty),
+						self.projected(new, of, leaf.offset, leaf.ty),
+						self.projected(old, of, leaf.offset, leaf.ty),
 					)
 				);
 			}
