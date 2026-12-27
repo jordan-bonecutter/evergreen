@@ -6791,6 +6791,14 @@ impl Lowering {
 		self.expr(right, want)
 	}
 
+	method& leftmost(node: usize) -> usize {
+		let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
+		if found.kind != BINARY || Binary::of(&found).operator != OR {
+			return node;
+		}
+		self.leftmost(Binary::of(&found).left)
+	}
+
 	mut method& asks(node: usize) -> Option(Value) {
 		let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
 		let inner = if found.kind == UNARY {
@@ -6838,17 +6846,19 @@ impl Lowering {
 			return self.tested(binary, at);
 		}
 		if self.ghost {
+			let first = self.leftmost(binary.left);
 			let settled = if binary.operator == OR {
-				self.asks(binary.left)
+				self.asks(first)
 			} else {
 				Option(Value)::None()
 			};
 			if settled.is_some() && settled.unwrap().kind == Value::BOOLEAN {
-				return if settled.unwrap().truth() {
-					self.constant(settled.unwrap(), at)
-				} else {
-					self.expr(binary.right, 0)
-				};
+				if settled.unwrap().truth() {
+					return self.constant(settled.unwrap(), at);
+				}
+				if first == binary.left {
+					return self.expr(binary.right, 0);
+				}
 			}
 			return self.relate(binary, at);
 		}
