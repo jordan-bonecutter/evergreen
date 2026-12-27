@@ -15,6 +15,7 @@ use std::x11::setup::HEAD;
 use std::x11::setup::Setup;
 use std::x11::setup::parse;
 use std::x11::wire::card16;
+use std::x11::x11_error::X11Error;
 
 const ROOM = 4096;
 const WAITING = 0;
@@ -65,16 +66,16 @@ fn greeting(cookie: &Option<Cookie>) -> String {
 		.text(data).bytes
 }
 
-fn written(socket: &Socket, bytes: str) -> Result<(), String> {
+fn written(socket: &Socket, bytes: str) -> Result<(), X11Error> {
 	let rest = bytes;
 	while rest.len > 0 {
 		let count = socket.send(rest);
 		if count is Err {
-			return Result::Err("cannot write to the X server: {count.error()}".into_string());
+			return Result::Err(X11Error::Writing(count.error()));
 		}
 		let done = count as Ok;
 		if done == 0 || done > rest.len {
-			return Result::Err("the X server stopped reading".into_string());
+			return Result::Err(X11Error::Stalled());
 		}
 		rest = rest.after(done);
 	}
@@ -82,21 +83,19 @@ fn written(socket: &Socket, bytes: str) -> Result<(), String> {
 }
 
 impl Connection {
-	fn open() -> Result<Connection, String> {
+	fn open() -> Result<Connection, X11Error> {
 		let display = variable("DISPLAY");
 		if display is None {
-			return Result::Err("DISPLAY is not set".into_string());
+			return Result::Err(X11Error::NoDisplay());
 		}
 		let found = Address::parse(display as Some);
 		if found is None {
-			return Result::Err("DISPLAY {display as Some} names no local X server".into_string());
+			return Result::Err(X11Error::UnknownDisplay((display as Some).into_string()));
 		}
 		let address = found as Some;
 		let opened = connect(address.path.as_str());
 		if opened is Err {
-			return Result::Err(
-				"cannot reach the X server at {address.path}: {opened.error()}".into_string()
-			);
+			return Result::Err(X11Error::Unreachable((address.path.clone(), opened.error())));
 		}
 		let socket = opened as Ok;
 		let hello = written(&socket, greeting(&cookie(&address)).as_str());
@@ -132,14 +131,14 @@ impl Connection {
 		})
 	}
 
-	fn read(socket: &Socket, inbox: &mut Inbox, flags: isize) -> Result<bool, String> {
+	fn read(socket: &Socket, inbox: &mut Inbox, flags: isize) -> Result<bool, X11Error> {
 		let buffer: array(u8, 4096) = [0; 4096];
 		let count = recvfrom(socket.descriptor, &mut buffer[0..ROOM], ROOM, flags, 0, 0);
 		if count == WOULD_BLOCK {
 			return Result::Ok(false);
 		}
 		if count <= 0 {
-			return Result::Err("the X server closed the connection".into_string());
+			return Result::Err(X11Error::Closed());
 		}
 		let got = count.into_usize();
 		inbox.push(str { data: &buffer[0..got], len: got });
@@ -157,10 +156,10 @@ impl Connection {
 		self.setup.base | (self.made * step & mask)
 	}
 
-	mut method& send(request: Request) -> Result<u16, String> {
+	mut method& send(request: Request) -> Result<u16, X11Error> {
 		let sealed = request.sealed(self.setup.longest);
 		if sealed is None {
-			return Result::Err("a request longer than the X server takes".into_string());
+			return Result::Err(X11Error::TooLong());
 		}
 		let done = written(&self.socket, (sealed as Some).as_str());
 		if done is Err {
@@ -170,43 +169,39 @@ impl Connection {
 		Result::Ok(self.sent)
 	}
 
-	mut method& ask(request: Request) -> Result<Reply, String> {
+	mut method& ask(request: Request) -> Result<Reply, X11Error> {
 		let sent = self.send(request);
 		if sent is Err {
 			return Result::Err(sent.error());
 		}
 		let sequence = sent as Ok;
-		let answer = Option<Result<Reply, String>>::None();
+		let answer = Option<Result<Reply, X11Error>>::None();
 		while answer is None {
 			answer = self.awaited(sequence);
 		}
 		answer as Some
 	}
 
-	mut method& awaited(sequence: u16) -> Option<Result<Reply, String>> {
+	mut method& awaited(sequence: u16) -> Option<Result<Reply, X11Error>> {
 		let next = self.inbox.next(self.completion);
 		if next is Err {
-			return Option::Some(Result<Reply, String>::Err(next.error()));
+			return Option::Some(Result<Reply, X11Error>::Err(next.error()));
 		}
 		let found = next as Ok;
 		if found is None {
 			let read = Self::read(&self.socket, &mut self.inbox, WAITING);
 			if read is Err {
-				return Option::Some(Result<Reply, String>::Err(read.error()));
+				return Option::Some(Result<Reply, X11Error>::Err(read.error()));
 			}
 			return Option::None();
 		}
 		let event = found as Some;
 		if event is Answered && (&event as Answered).sequence == sequence {
-			return Option::Some(Result<Reply, String>::Ok(event as Answered));
+			return Option::Some(Result<Reply, X11Error>::Ok(event as Answered));
 		}
 		if event is Failed && (&event as Failed).sequence == sequence {
 			let failure = event as Failed;
-			return Option::Some(
-				Result<Reply, String>::Err(
-					"the X server refused request {failure.major}: error {failure.code}".into_string()
-				)
-			);
+			return Option::Some(Result<Reply, X11Error>::Err(X11Error::Failed(failure)));
 		}
 		self.queued.push(event);
 		Option::None()
@@ -226,7 +221,7 @@ impl Connection {
 		true
 	}
 
-	mut method& event() -> Result<Option<Event>, String> {
+	mut method& event() -> Result<Option<Event>, X11Error> {
 		if self.queued.len > 0 {
 			return Result::Ok(Option<Event>::Some(self.queued.remove(0)));
 		}

@@ -122,8 +122,12 @@ platform reads it back; the rest stays where it is:
 
 On the web a program is built with `--machine wasm32 --platform wasm32-web`
 and loaded by `platforms/wasm32-web/evergreen.mjs`. Its `main` is
-`std::ui::web::run::run(start)`, as on every platform: `start` makes the
-app once, given the `Environment`, and the app is also a
+`std::ui::web::run::run(start)`. Every platform's `run` takes `start`, which makes the
+app once, given the `Environment`; on the web, Android and iOS `run` returns nothing,
+since the platform calls the program back after `main` has returned and a failure is
+shown there (the web's page sentence, Android's log), while the desktops'
+`run(title, start)` returns a `Result` (`WaylandError`, `X11Error`) for `main` to turn
+into its `String`. On the web the app is also a
 `std::ui::web::outside::Outside`, which gives `type Work: Future;`
 (`Pending<M>` for none; each `work()` future runs on the page's `Browser`
 reactor and its result reaches `update`):
@@ -2001,11 +2005,15 @@ is the cost.
 
 `std::ui::x11::run::run(title, start)` is the whole of `main` on an
 x86_64 Linux desktop with an X server (Xorg, or Xwayland under a Wayland
-compositor), and returns a `Result` for `main` to return:
+compositor), and returns a `Result<(), X11Error>` (`std::x11::x11_error`, as
+`std::x11`'s calls give it: no display, the server refusing or closing, a
+malformed answer, an X error, no font) for `main` to turn into its `String`:
 
 ```evg
 fn main() -> Result<(), String> {
-    run("Evergreen counter", fn(environment: &mut Environment) -> Counter { Counter { count: 0 } })
+    run("Evergreen counter", fn(environment: &mut Environment) -> Counter {
+        Counter { count: 0 }
+    }).map_error(fn(error: X11Error) -> String { "{error}" })
 }
 ```
 

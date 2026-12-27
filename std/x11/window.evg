@@ -5,6 +5,7 @@ use std::x11::request::Request;
 use std::x11::told::Told;
 use std::x11::visual::Visual;
 use std::x11::wire::card32;
+use std::x11::x11_error::X11Error;
 
 const CREATE_WINDOW: u8 = 1;
 const MAP_WINDOW: u8 = 8;
@@ -31,7 +32,7 @@ type Window = struct {
 	delete: u32;
 };
 
-fn atom(connection: &mut Connection, name: str) -> Result<u32, String> {
+fn atom(connection: &mut Connection, name: str) -> Result<u32, X11Error> {
 	let asked = connection.ask(
 		Request::new(INTERN_ATOM, 0).card16(name.len.into_u16_trunc()).card16(0).text(name)
 	);
@@ -41,7 +42,7 @@ fn atom(connection: &mut Connection, name: str) -> Result<u32, String> {
 	let reply = (asked as Ok).bytes;
 	let bytes = reply.as_str();
 	if bytes.len < 12 {
-		return Result::Err("an atom's answer cut short".into_string());
+		return Result::Err(X11Error::Malformed("an atom's answer cut short"));
 	}
 	Result::Ok(card32(bytes, 8))
 }
@@ -68,7 +69,7 @@ impl Window {
 		title: str,
 		width: u16,
 		height: u16,
-	) -> Result<Window, String> {
+	) -> Result<Window, X11Error> {
 		let named = Vec<u32>::new();
 		for wanted in Vec<str>::new()
 			.with("WM_PROTOCOLS")
@@ -83,7 +84,7 @@ impl Window {
 			named.push(found as Ok);
 		}
 		if named.len != 4 {
-			return Result::Err("the X server named too few atoms".into_string());
+			return Result::Err(X11Error::Malformed("the X server named too few atoms"));
 		}
 		let (protocols, delete, name, utf8) = (named[0], named[1], named[2], named[3]);
 		let root = connection.setup.screen.root;
@@ -139,7 +140,7 @@ impl Window {
 		image: &Image,
 		visual: &Visual,
 		pixels: &mut String,
-	) -> Result<(), String> {
+	) -> Result<(), X11Error> {
 		pixels.clear();
 		for pixel in 0..image.bytes.len / 4 {
 			let at = 4 * pixel;
@@ -152,7 +153,7 @@ impl Window {
 		let stride = image.width * 4;
 		let room = (connection.setup.longest * 4).max(PUT_HEAD) - PUT_HEAD;
 		if stride == 0 || stride > room {
-			return Result::Err("a window too wide to send without MIT-SHM".into_string());
+			return Result::Err(X11Error::Unsupported("a window too wide to send without MIT-SHM"));
 		}
 		let rows = room / stride;
 		let top: usize = 0;

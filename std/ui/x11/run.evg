@@ -21,6 +21,7 @@ use std::x11::screen::Screen;
 use std::x11::shm::Shm;
 use std::x11::shm::extension;
 use std::x11::window::Window;
+use std::x11::x11_error::X11Error;
 
 const WIDTH: f32 = 800.0;
 const HEIGHT: f32 = 600.0;
@@ -54,17 +55,15 @@ fn keys(connection: &mut Connection) -> Keys {
 fn run<M: Clone, A: App<M>, F: CallOnce<&mut Environment, A>>(
 	title: str,
 	start: F,
-) -> Result<(), String> {
+) -> Result<(), X11Error> {
 	let opened = Connection::open();
 	if opened is Err {
-		return Result<(), String>::Err(opened.error());
+		return Result<(), X11Error>::Err(opened.error());
 	}
 	let connection = (opened as Ok);
 	let face = desktop_font();
 	if face is None {
-		return Result<(), String>::Err(
-			"no font: no sans-serif TrueType or OpenType file parses in the XDG font folders"
-		);
+		return Result<(), X11Error>::Err(X11Error::NoFont());
 	}
 	let scaled = scale(&connection.setup.screen);
 	let width = (WIDTH * scaled).into_usize_trunc();
@@ -76,7 +75,7 @@ fn run<M: Clone, A: App<M>, F: CallOnce<&mut Environment, A>>(
 		height.into_u16_trunc(),
 	);
 	if made is Err {
-		return Result<(), String>::Err(made.error());
+		return Result<(), X11Error>::Err(made.error());
 	}
 	let shared = extension(&mut connection);
 	let shm = Option<Shm>::None();
@@ -91,12 +90,12 @@ fn run<M: Clone, A: App<M>, F: CallOnce<&mut Environment, A>>(
 	let window = made.or_panic();
 	let clipboard = Clipboard::open(&mut connection, window.id);
 	if clipboard is Err {
-		return Result<(), String>::Err(clipboard.error());
+		return Result<(), X11Error>::Err(clipboard.error());
 	}
 	let mapped = keys(&mut connection);
 	let reactor = Epoll::new();
 	if reactor is Err {
-		return Result<(), String>::Err("cannot wait for the X server: {reactor.error()}");
+		return Result<(), X11Error>::Err(X11Error::Waiting(reactor.error()));
 	}
 	let epoll = (reactor as Ok);
 	epoll.watch(connection.descriptor(), 0);
@@ -132,5 +131,5 @@ fn run<M: Clone, A: App<M>, F: CallOnce<&mut Environment, A>>(
 			woken.clear();
 		}
 	}
-	Result<(), String>::Ok(())
+	Result<(), X11Error>::Ok(())
 }
