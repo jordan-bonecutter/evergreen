@@ -39,14 +39,14 @@ impl ResponseParser {
 		self.error is None && !self.is_done()
 	}
 
-	mut method& fail(kind: usize) {
-		self.error = Option<HttpError>::Some(HttpError { kind: kind });
+	mut method& fail(error: HttpError) {
+		self.error = Option<HttpError>::Some(error);
 	}
 
 	mut method& begin() {
 		let parsed = parse_response(self.head.text.as_str());
 		if parsed is Err {
-			self.fail(parsed.error().kind);
+			self.fail(parsed.error());
 			return;
 		}
 		let response = parsed as Ok;
@@ -56,7 +56,7 @@ impl ResponseParser {
 		}
 		let framing = Framing::of(&response.headers);
 		if framing is Err {
-			self.fail(framing.error().kind);
+			self.fail(framing.error());
 			return;
 		}
 		if !self.to_head && !response.has_no_body() {
@@ -83,7 +83,7 @@ impl ResponseParser {
 		}
 		let used = self.head.feed(bytes, self.limits.head);
 		if self.head.is_full(self.limits.head) {
-			self.fail(HttpError::HEAD_TOO_LARGE);
+			self.fail(HttpError::HeadTooLarge());
 		}
 		if !self.head.complete {
 			return used;
@@ -95,7 +95,7 @@ impl ResponseParser {
 	mut method& end() {
 		self.body.end();
 		if self.response is None {
-			self.fail(HttpError::ENDED_EARLY);
+			self.fail(HttpError::EndedEarly());
 		} else if self.error is None {
 			self.error = self.body.error;
 		}
@@ -103,10 +103,10 @@ impl ResponseParser {
 
 	method finish() -> Result<Response, HttpError> {
 		if self.error is Some {
-			return refuse<Response>((self.error as Some).kind);
+			return refuse<Response>(self.error as Some);
 		}
 		if !self.is_done() {
-			return refuse<Response>(HttpError::ENDED_EARLY);
+			return refuse<Response>(HttpError::EndedEarly());
 		}
 		let response = self.response.or_panic();
 		response.body = self.content;

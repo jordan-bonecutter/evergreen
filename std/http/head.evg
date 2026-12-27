@@ -53,7 +53,7 @@ fn after(text: str, at: usize) -> str where at <= text.len {
 
 fn version(text: str) -> Result<u8, HttpError> {
 	if !text.starts_with("HTTP/") {
-		return refuse<u8>(HttpError::BAD_START_LINE);
+		return refuse<u8>(HttpError::BadStartLine());
 	}
 	if text == "HTTP/1.1" {
 		return Result::Ok(1);
@@ -61,7 +61,7 @@ fn version(text: str) -> Result<u8, HttpError> {
 	if text == "HTTP/1.0" {
 		return Result::Ok(0);
 	}
-	refuse<u8>(HttpError::BAD_VERSION)
+	refuse<u8>(HttpError::BadVersion())
 }
 
 fn parse_headers(lines: &mut Split) -> Result<Headers, HttpError> {
@@ -75,7 +75,7 @@ fn parse_headers(lines: &mut Split) -> Result<Headers, HttpError> {
 			return Result::Ok(headers);
 		}
 		if colon == line.len || !is_token(name) || !is_value(value) {
-			return refuse<Headers>(HttpError::BAD_HEADER);
+			return refuse<Headers>(HttpError::BadHeader());
 		}
 		headers.add(name, value);
 	}
@@ -90,14 +90,14 @@ fn parse_request(text: str) -> Result<Request, HttpError> {
 	let target = rest.slice(0, until(rest, " "));
 	let minor = version(after(rest, target.len));
 	if !is_token(method) || target.len == 0 || !is_visible(target) {
-		return refuse<Request>(HttpError::BAD_START_LINE);
+		return refuse<Request>(HttpError::BadStartLine());
 	}
 	if minor is Err {
-		return refuse<Request>(minor.error().kind);
+		return refuse<Request>(minor.error());
 	}
 	let headers = parse_headers(&mut lines);
 	if headers is Err {
-		return refuse<Request>(headers.error().kind);
+		return refuse<Request>(headers.error());
 	}
 	let request = Request::new(method, target);
 	request.minor = minor as Ok;
@@ -120,18 +120,18 @@ fn parse_response(text: str) -> Result<Response, HttpError> {
 	let code = parse_status(rest.slice(0, until(rest, " ")));
 	let reason = after(rest, until(rest, " "));
 	if minor is Err {
-		return refuse<Response>(minor.error().kind);
+		return refuse<Response>(minor.error());
 	}
 	if code is None || !is_value(reason) {
-		return refuse<Response>(HttpError::BAD_START_LINE);
+		return refuse<Response>(HttpError::BadStartLine());
 	}
 	let status = code as Some;
 	if status < 100 || status > 999 {
-		return refuse<Response>(HttpError::BAD_START_LINE);
+		return refuse<Response>(HttpError::BadStartLine());
 	}
 	let headers = parse_headers(&mut lines);
 	if headers is Err {
-		return refuse<Response>(headers.error().kind);
+		return refuse<Response>(headers.error());
 	}
 	let response = Response::new(status);
 	response.reason = "{reason}";

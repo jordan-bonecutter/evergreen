@@ -55,13 +55,13 @@ impl BodyDecoder {
 		self.phase != Self::DONE && self.error is None
 	}
 
-	mut method& fail(kind: usize) {
-		self.error = Option<HttpError>::Some(HttpError { kind: kind });
+	mut method& fail(error: HttpError) {
+		self.error = Option<HttpError>::Some(error);
 	}
 
 	mut method& count(length: usize) {
 		if length > self.room {
-			self.fail(HttpError::BODY_TOO_LARGE);
+			self.fail(HttpError::BodyTooLarge());
 		} else if length != 0 {
 			self.phase = Self::COUNTED;
 			self.left = length;
@@ -73,7 +73,7 @@ impl BodyDecoder {
 	mut method& copy(bytes: str, into: &mut String) -> usize ensures result <= bytes.len {
 		let count = if self.phase == Self::COUNTED { bytes.len.min(self.left) } else { bytes.len };
 		if count > self.room {
-			self.fail(HttpError::BODY_TOO_LARGE);
+			self.fail(HttpError::BodyTooLarge());
 			return 0;
 		}
 		into.push_str(bytes.slice(0, count));
@@ -104,7 +104,7 @@ impl BodyDecoder {
 		} else if self.phase == Self::CHUNK_END && length == 0 {
 			self.phase = Self::CHUNK_SIZE;
 		} else if self.phase != Self::TRAILER || length > self.room {
-			self.fail(HttpError::BAD_CHUNK);
+			self.fail(HttpError::BadChunk());
 		} else {
 			self.room -= length;
 		}
@@ -113,7 +113,7 @@ impl BodyDecoder {
 	mut method& frame(bytes: str) -> usize ensures result <= bytes.len {
 		let end = until(bytes, "\n");
 		if self.line.len() + end > LONGEST_LINE {
-			self.fail(HttpError::BAD_CHUNK);
+			self.fail(HttpError::BadChunk());
 			return 0;
 		}
 		self.line.push_str(bytes.slice(0, end));
@@ -142,7 +142,7 @@ impl BodyDecoder {
 		if self.phase == Self::TO_CLOSE {
 			self.phase = Self::DONE;
 		} else if self.is_reading() {
-			self.fail(HttpError::ENDED_EARLY);
+			self.fail(HttpError::EndedEarly());
 		}
 	}
 }

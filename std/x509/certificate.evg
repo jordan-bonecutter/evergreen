@@ -104,7 +104,7 @@ impl Certificate {
 		let outer = Der::new(bytes);
 		let whole = outer.expect(SEQUENCE);
 		if whole is None || !outer.done() {
-			return reject<Certificate>(X509Error::MALFORMED);
+			return reject<Certificate>(X509Error::Malformed());
 		}
 		let parts = Der::new(whole as Some);
 		let signed = parts.next();
@@ -116,23 +116,23 @@ impl Certificate {
 			|| signature_bits is None
 			|| !parts.done()
 		{
-			return reject<Certificate>(X509Error::MALFORMED);
+			return reject<Certificate>(X509Error::Malformed());
 		}
 		let signature = bits(signature_bits as Some);
 		if signature is None {
-			return reject<Certificate>(X509Error::MALFORMED);
+			return reject<Certificate>(X509Error::Malformed());
 		}
 		let fields = Der::new((signed as Some).content);
 		let version: usize = 0;
 		let explicit = fields.optional(0xa0);
 		if explicit is None {
-			return reject<Certificate>(X509Error::MALFORMED);
+			return reject<Certificate>(X509Error::Malformed());
 		}
 		if (explicit as Some) is Some {
 			let inner = Der::new((explicit as Some) as Some);
 			let number = inner.expect(INTEGER);
 			if number is None || !inner.done() || small_number(number as Some) is None {
-				return reject<Certificate>(X509Error::MALFORMED);
+				return reject<Certificate>(X509Error::Malformed());
 			}
 			version = small_number(number as Some).or_panic();
 		}
@@ -152,17 +152,17 @@ impl Certificate {
 			|| (subject as Some).tag != SEQUENCE
 			|| info is None
 		{
-			return reject<Certificate>(X509Error::MALFORMED);
+			return reject<Certificate>(X509Error::Malformed());
 		}
 		if (inner_algorithm as Some) != (outer_algorithm as Some) {
-			return reject<Certificate>(X509Error::MALFORMED);
+			return reject<Certificate>(X509Error::Malformed());
 		}
 		let algorithm = Algorithm::read(outer_algorithm as Some);
 		let key = PublicKey::read(info as Some);
 		let times = Validity::read(validity as Some);
 		let named = common_name((subject as Some).content);
 		if key is None || times is None || named is None {
-			return reject<Certificate>(X509Error::MALFORMED);
+			return reject<Certificate>(X509Error::Malformed());
 		}
 		let certificate = Self {
 			der: owned(bytes),
@@ -185,7 +185,7 @@ impl Certificate {
 		let subject_unique = fields.optional(0x82);
 		let extensions = fields.optional(0xa3);
 		if unique is None || subject_unique is None || extensions is None || !fields.done() {
-			return reject<Certificate>(X509Error::MALFORMED);
+			return reject<Certificate>(X509Error::Malformed());
 		}
 		if (extensions as Some) is Some {
 			let read = certificate.read_extensions((extensions as Some) as Some);
@@ -200,36 +200,36 @@ impl Certificate {
 		let outer = Der::new(content);
 		let list = outer.expect(SEQUENCE);
 		if list is None || !outer.done() {
-			return Option::Some(X509Error { kind: X509Error::MALFORMED });
+			return Option::Some(X509Error::Malformed());
 		}
 		let seen = Vec<String>::new();
 		let entries = Der::new(list as Some);
 		while !entries.done() {
 			let entry = entries.expect(SEQUENCE);
 			if entry is None {
-				return Option::Some(X509Error { kind: X509Error::MALFORMED });
+				return Option::Some(X509Error::Malformed());
 			}
 			let fields = Der::new(entry as Some);
 			let name = fields.expect(OBJECT);
 			let flag = fields.optional(BOOLEAN);
 			let value = fields.expect(OCTET_STRING);
 			if name is None || flag is None || value is None || !fields.done() {
-				return Option::Some(X509Error { kind: X509Error::MALFORMED });
+				return Option::Some(X509Error::Malformed());
 			}
 			let oid = name as Some;
 			for at in 0..seen.len {
 				if seen[at].as_str() == oid {
-					return Option::Some(X509Error { kind: X509Error::MALFORMED });
+					return Option::Some(X509Error::Malformed());
 				}
 			}
 			seen.push(owned(oid));
 			let critical = (flag as Some) is Some && truth((flag as Some) as Some);
 			let understood = self.read_extension(oid, value as Some);
 			if understood is None {
-				return Option::Some(X509Error { kind: X509Error::MALFORMED });
+				return Option::Some(X509Error::Malformed());
 			}
 			if critical && !(understood as Some) {
-				return Option::Some(X509Error { kind: X509Error::UNKNOWN_CRITICAL });
+				return Option::Some(X509Error::UnknownCritical());
 			}
 		}
 		Option::None()
