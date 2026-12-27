@@ -287,12 +287,11 @@ lines; the old source +0.015%).
 ## `where A::Out == B::Out`
 
 ```evg
-type Select<A: Future, B: Future> = struct {
-    left: A;
-    right: B;
+type First<A: Future, B: Future> = struct {
+    racing: Select<A, B>;
 } where A::Out == B::Out;
 
-fn select<A: Future, B: Future>(left: A, right: B) -> Select<A, B> where A::Out == B::Out
+method first<B: Future>(right: B) -> First<Self, B> where B::Out == Self::Out
 
 fn repeat<S, F: Call<S, B>, B: Future, T>(start: S, body: F) -> Repeat<S, F, B, T> where B::Out == Step<S, T>
 
@@ -313,8 +312,8 @@ parameter, or a type written out.
   of `Chain`: the first is `usize` and the second `str` ``. A generic that
   uses `Chain<A, B>` without stating the same `where` is refused the same
   way, with `A::Item` and `B::Item` named.
-- **Inside** the generic the two are one type: `Select::poll` returns
-  `self.right.poll(context)` as an `Option<A::Out>`. It is still checked
+- **Inside** the generic the two are one type: `First::poll` returns
+  either side's value as an `Option<A::Out>`. It is still checked
   once.
 - **Telling a parameter.** `repeat(0, body)` tells `T` from `B::Out ==
   Step<S, T>` once `B` is known, as it told it from `B: Future<Step<S, T>>`.
