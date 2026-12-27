@@ -38,8 +38,10 @@ false is an error there: `ideal fn Small(T: type) -> type where size_of(T) <= 8`
 
 An actual expression that mentions no local variable is evaluated by the
 compiler. `if` on such a condition compiles only the branch taken, which is
-how a template asks about its type: `if has_member(T, "clone") { ... }`,
-`if needs_drop(T) { ... }`. `shares(T)` asks whether a `T` holds a `shared`
+how a template asks about its type: `if implements(T, Clone) { ... }`,
+`if needs_drop(T) { ... }`. `implements(T, Trait)` takes the trait itself, not
+its name, and agrees with a bound `T: Trait`; `has_member(T, "name")` asks for
+a member that is not a trait's. `shares(T)` asks whether a `T` holds a `shared`
 pointer anywhere, behind references and owners too, `copyable(T)` whether
 a `T` is `Copy`, and `pointer_free(T)` whether a `T` holds no pointer at all
 (`!pointer_free(T) || p` leaves `p` unread when it does, and so does `!pointer_free(T) || a || p`).
@@ -157,7 +159,7 @@ trait's member, and one `impl Trait for X` gives each name once.
 A generic body is checked once, knowing `T` only by its bounds: it may call
 the bounds' members and `drop`, and cannot read its fields or compare it with
 another type. `size_of(T)`, `align_of(T)`, `needs_drop(T)` and
-`has_member(T, ...)` are unknown there, so both arms of an `if` on one are
+`has_member(T, ...)` and `implements(T, ...)` are unknown there, so both arms of an `if` on one are
 checked; only the arm a type takes is compiled for it. A `T` moves;
 `<T: Copy>` lets the body copy it.
 
