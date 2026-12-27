@@ -506,7 +506,12 @@ optional condition, a proposition over the values at entry:
 `modifies pair.a, pair.b if wide`. Every write of the body to a parameter the
 clause names must land in a named place, and where the place has a
 condition, the condition must hold at the write (or follow from the
-callee's own condition, at a call). Callers see the stated places.
+callee's own condition, at a call). Callers see the stated places. `Vec`
+states its own: `swap` writes `self.data`; `truncate`, `clear` and `remove`
+write `self.len` and `self.data`; so a caller keeps the capacity across all of
+them and the length across `swap` (`tests/vec_modifies.evg`).
+Places are followed word by word up to 512 words into a value, so a large
+struct keeps a `Vec` length that a call only grows (`tests/frame_wide.evg`).
 
 ### 5. Named propositions
 
