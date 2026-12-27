@@ -44,6 +44,7 @@ type Batch = struct {
 	layering: Vec<Option<usize>>;
 	floors: Vec<usize>;
 	inks: Vec<Rect>;
+	packing: usize;
 };
 
 fn corner(quad: &Quad, x: f32, y: f32, u: f32, v: f32, colour: Colour) -> Vertex {
@@ -59,6 +60,55 @@ fn corner(quad: &Quad, x: f32, y: f32, u: f32, v: f32, colour: Colour) -> Vertex
 		half_height: 0.5 * quad.shape.height,
 		radius: quad.radius.min(0.5 * quad.shape.width).min(0.5 * quad.shape.height).max(0.0),
 	}
+}
+
+fn triangle_starts(batch: &Batch) -> Vec<(usize, usize)> {
+	let found = Vec<(usize, usize)>::new();
+	for at in 0..batch.draws.len {
+		let draw = batch.draws[at];
+		for triangle in 0..draw.count / 3 {
+			found.push((at, draw.first + 3 * triangle));
+		}
+	}
+	found
+}
+
+fn paints_alike(was: &Batch, old: (usize, usize), now: &Batch, new: (usize, usize)) -> bool {
+	let before = was.draws.try_index(old.0);
+	let after = now.draws.try_index(new.0);
+	if before is None || after is None {
+		return false;
+	}
+	let (one, other) = (before.unwrap(), after.unwrap());
+	if !(one.texture == other.texture && one.clip == other.clip && one.masks == other.masks) {
+		return false;
+	}
+	for corner in 0..3 {
+		let a = was.vertex(one.base, old.1 + corner);
+		let b = now.vertex(other.base, new.1 + corner);
+		if a is None || b is None || !(a.unwrap() == b.unwrap()) {
+			return false;
+		}
+	}
+	true
+}
+
+fn covering(batch: &Batch, spot: (usize, usize), area: Option<Rect>) -> Option<Rect> {
+	let draw = batch.draws.try_index(spot.0);
+	if draw is None {
+		return area;
+	}
+	let covered = area;
+	for corner in 0..3 {
+		let vertex = batch.vertex(draw.unwrap().base, spot.1 + corner);
+		if vertex is Some {
+			let point = Rect { x: vertex.get().x, y: vertex.get().y, width: 0.0, height: 0.0 };
+			covered = Option<Rect>::Some(
+				if covered is Some { covered.unwrap().join(&point) } else { point }
+			);
+		}
+	}
+	covered
 }
 
 impl Batch {
@@ -82,6 +132,7 @@ impl Batch {
 			layering: Vec<Option<usize>>::new(),
 			floors: Vec<usize>::new(),
 			inks: Vec<Rect>::new(),
+			packing: 0,
 		}
 	}
 
@@ -116,6 +167,20 @@ impl Batch {
 	) -> bool {
 		self.most = most;
 		self.scale = scale;
+		let fitted = self.packed(list, faces, glyphs, area, inked, scale, most);
+		self.packing = glyphs.repacked;
+		fitted
+	}
+
+	mut method& packed(
+		list: &DisplayList,
+		faces: &mut Faces,
+		glyphs: &mut Glyphs,
+		area: Rect,
+		inked: bool,
+		scale: f32,
+		most: usize,
+	) -> bool {
 		if self.fill(list, faces, glyphs, area, inked, scale) {
 			return true;
 		}
@@ -548,5 +613,60 @@ impl Batch {
 		self.indices.push(base + 2);
 		self.indices.push(base + 1);
 		self.indices.push(base + 3);
+	}
+
+	/// The vertex the index at `at` names in a draw starting at `base`.
+	method& vertex(base: usize, at: usize) -> Option<Vertex> {
+		let index = self.indices.try_index(at);
+		if index is None {
+			return Option::None();
+		}
+		let vertex = self.vertices.try_index(base + (*index.unwrap()).into_usize());
+		if vertex is None {
+			return Option::None();
+		}
+		Option::Some(*vertex.unwrap())
+	}
+
+	/// True when every draw samples the atlas, unmasked and unlayered, so its triangles alone say what it paints.
+	method& plain() -> bool {
+		self.masks.len == 0
+			&& self.layers.len == 0
+			&& self.draws.iter().all(fn(draw: &Draw) -> bool { draw.texture is Atlas })
+	}
+
+	/// True when `self` and `was` are both `plain` and their atlas coordinates name the same tiles.
+	method& comparable(was: &Batch) -> bool {
+		self.packing == was.packing && self.plain() && was.plain()
+	}
+
+	/// The device pixels that drawing `self` paints differently from drawing `was`, a `comparable`
+	/// batch built over the same screen; `None` when they paint the same.
+	method& damage(was: &Batch) -> Option<Rect> {
+		let (old, new) = (triangle_starts(was), triangle_starts(self));
+		let front: usize = 0;
+		fact ahead = front <= old.len && front <= new.len;
+		while front < old.len
+			&& front < new.len
+			&& paints_alike(was, old[front], self, new[front])
+		{
+			front += 1;
+		}
+		let back: usize = 0;
+		fact behind = front + back <= old.len && front + back <= new.len;
+		while back < old.len - front && back < new.len - front {
+			if !paints_alike(was, old[old.len - back - 1], self, new[new.len - back - 1]) {
+				break;
+			}
+			back += 1;
+		}
+		let area = Option<Rect>::None();
+		for at in front..old.len - back {
+			area = covering(was, old[at], area);
+		}
+		for at in front..new.len - back {
+			area = covering(self, new[at], area);
+		}
+		area.map(fn(covered: Rect) -> Rect { covered.rounded_out().outset(1.0) })
 	}
 }

@@ -138,25 +138,13 @@ fn triangles(
 	let batch = source.batch;
 	for triangle in 0..draw.count / 3 {
 		let at = draw.first + 3 * triangle;
-		let a = vertex_at(batch, draw.base, at);
-		let b = vertex_at(batch, draw.base, at + 1);
-		let c = vertex_at(batch, draw.base, at + 2);
+		let a = batch.vertex(draw.base, at);
+		let b = batch.vertex(draw.base, at + 1);
+		let c = batch.vertex(draw.base, at + 2);
 		if a is Some && b is Some && c is Some {
 			fill(target, x, y, a.unwrap(), b.unwrap(), c.unwrap(), draw, source, layer);
 		}
 	}
-}
-
-fn vertex_at(batch: &Batch, base: usize, at: usize) -> Option<Vertex> {
-	let index = batch.indices.try_index(at);
-	if index is None {
-		return Option::None();
-	}
-	let vertex = batch.vertices.try_index(base + (*index.unwrap()).into_usize());
-	if vertex is None {
-		return Option::None();
-	}
-	Option::Some(*vertex.unwrap())
 }
 
 fn edge(a: &Vertex, b: &Vertex, x: f32, y: f32) -> f32 {
@@ -442,20 +430,39 @@ fn span(start: f32, end: f32, length: usize) -> (usize, usize) {
 	(low, high.max(low))
 }
 
+fn fill_pairs(to: &mut array_head(u8 | shape(u8), n: ideal n), n: usize, at: usize, pair: u64)
+	where at <= n
+	where forall(i: Integer) where 0 <= i && i < at { typeof(to[i]) == u8 }
+	ensures forall(i: Integer) where 0 <= i && i < n { typeof(to[i]) == u8 }
+{
+	let done = at;
+	fact paired = done <= n && forall(i: Integer) where 0 <= i && i < done { typeof(to[i]) == u8 };
+	while n - done >= 8 {
+		pair.write_le(&mut to[done..done + 8]);
+		done += 8;
+	}
+	fact filled = done <= n && forall(i: Integer) where 0 <= i && i < done { typeof(to[i]) == u8 };
+	while done < n {
+		to[done] = (pair >> (((done - at) % 8) * 8).into_u64()).into_u8_trunc();
+		done += 1;
+	}
+}
+
 fn wipe(target: &mut Image, area: Rect, colour: Colour) {
 	let (left, right) = span(area.x, area.right(), target.width);
 	let (top, bottom) = span(area.y, area.bottom(), target.height);
-	let count = target.bytes.len;
+	let pixel = colour.red.into_u64()
+		| colour.green.into_u64() << 8
+		| colour.blue.into_u64() << 16
+		| colour.alpha.into_u64() << 24;
+	let pair = pixel | pixel << 32;
 	for y in top..bottom {
-		let end = (4 * (y * target.width + right)).min(count);
-		let at = (4 * (y * target.width + left)).min(end);
-		fact inside = at <= end;
-		while end - at >= 4 {
-			target.bytes[at] = colour.red;
-			target.bytes[at + 1] = colour.green;
-			target.bytes[at + 2] = colour.blue;
-			target.bytes[at + 3] = colour.alpha;
-			at += 4;
+		let end = 4 * (y * target.width + right);
+		let at = 4 * (y * target.width + left);
+		if at < end && end <= target.bytes.len {
+			update target.bytes.initialized_up_to_length by {
+				fill_pairs(&mut target.bytes.data[0..end], end, at, pair);
+			}
 		}
 	}
 }

@@ -1668,13 +1668,19 @@ boundary nearest it (a character's middle decides).
   commands are rebuilt, and the batch skips each text whose ink (the tiles
   it covered when last batched in full) misses the area drawn.
   `Stage::repaint(width, height, scale)` is `frame` for a software
-  backend: it gives the device-pixel area to draw again (the whole screen
-  after a layout, else the old and new highlights of the lines whose
-  highlight changed, `None` for no change) and batches only that area, so
+  backend: it gives the device-pixel area to draw again (after a layout
+  at the same size and scale, the bounds of the triangles between the
+  longest run alike at the start and at the end of the old and new full
+  batches, or the whole screen when either holds a picture, mask or
+  layer or the atlas repacked its tiles between them; after a resize the
+  whole screen; else the old and new highlights of the lines whose
+  highlight changed; `None` for no change) and batches only that area, so
   X11 and Wayland wipe and render that area of the kept image and send
   just it (`ShmPutImage` of the area, `damage_buffer` of what each buffer
   lacks). A drag across 2000 lines of a 1280x720 window costs about 5M
-  instructions a frame instead of 290M (0.7 ms instead of 46).
+  instructions a frame instead of 290M (0.7 ms instead of 46). A click on
+  the Wayland counter at 3840x2160 device pixels repaints the count's few
+  hundred pixels: 0.3 ms from the click to the commit instead of 30 to 140.
 - **Copying.** `stage.copied()` is the selected text, the pieces of each
   text joined by a line feed, or `None` for no or an empty selection.
   X11 and Wayland put it on the system clipboard (X11, Wayland, below). The
@@ -1691,7 +1697,10 @@ a two-byte letter, a click on a handler inside, a click away, a selectable
 inside an `on_drag` row, the view changing under the selection and taking
 it away, and a scale of 2. `tests/ui_selection_damage.evg` drags across
 lines at a scale of 1.5 and checks after every frame that the repainted
-areas leave the same pixels as a full frame.
+areas leave the same pixels as a full frame. `examples/wayland/paced.py`
+paces frame callbacks at 60 Hz like a compositor and checks that a click
+on an idle counter is committed within 5 ms, that its frames match a full
+repaint, and that an `on_frame` page commits once per callback.
 
 ### Cost
 
