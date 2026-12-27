@@ -7,10 +7,14 @@ them in Evergreen code, and the compiler runs that code at compile time.
 
 Ideal code runs in the compiler. Actual code runs in the program.
 
-Ideal values: `Integer` (exact at any size: `1 << 400` and `100!` are
-Integers, and only taking a machine type asks a value to fit; a result past
-2^24 bits is a compile error, a guard on the compiler's memory, not a limit of
-the language), `Boolean`, `Byte`, `list(T)`, structs, types and functions. A string literal is a `list(Byte)`. Ideal values are
+To facilitate metaprogramming the compiler presents a compile time
+environment using ideal types and ideal functions. For instance, the
+`Integer` type is an ideal type which never overflows and represents an
+exact "ideal" integer: `1 << 400` and `100!` are Integers, and only taking a
+machine type asks a value to fit (a result past 2^24 bits is a compile
+error, a guard on the compiler's memory, not a limit of the language).
+Other ideal types include `Boolean`, `Byte`, `list(T)`, structs, patterns,
+types and functions. A string literal is a `list(Byte)`. Ideal values are
 immutable and are never borrowed.
 
 An `ideal fn` takes ideal arguments and returns an ideal value, which may be a
