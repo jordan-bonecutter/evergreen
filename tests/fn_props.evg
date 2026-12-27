@@ -1,0 +1,55 @@
+fn below(a: &u8, b: &u8) -> bool {
+	*a < *b
+}
+
+fn above(a: &u8, b: &u8) -> bool {
+	*a > *b
+}
+
+ideal fn Ordered(T: type, less: fn) -> type {
+	let keeps = fn(first: &T, second: &T) -> bool { !less(second, first) };
+	prop kept(first, second) = !pointer_free(T) || first <= second;
+	prop sorted(run, length) = length < 2
+		|| (keeps(&run[length - 2], &run[length - 1]) && sorted(run, length - 1));
+	struct {
+		low: T;
+		high: T;
+	} where {
+		fact ordered = kept(self.low, self.high);
+	} impl {
+		fn of(a: T, b: T) -> Self {
+			if b < a { Self { low: b, high: a } } else { Self { low: a, high: b } }
+		}
+
+		fn all(items: &array_head(T, n: ideal len), len: usize) -> bool
+			ensures result => sorted(items, len)
+		{
+			if len < 2 {
+				return true;
+			}
+			let at: usize = 1;
+			fact inside = 1 <= at && at <= len;
+			fact so_far = sorted(items, at);
+			while at < len {
+				if less(&items[at], &items[at - 1]) {
+					return false;
+				}
+				at += 1;
+			}
+			true
+		}
+	}
+}
+
+fn spread(pair: &Ordered(u8, below)) -> u8 {
+	pair.high - pair.low
+}
+
+fn main() {
+	let up = Ordered(u8, below)::of(9, 4);
+	let down = Ordered(u8, above)::of(4, 9);
+	let text = "abd";
+	let rising = Ordered(u8, below)::all(text.data, text.len);
+	let falling = Ordered(u8, above)::all(text.data, text.len);
+	print("{spread(&up)} {up.low} {up.high} {down.low} {down.high} {rising} {falling}\n");
+}

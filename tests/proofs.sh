@@ -79,21 +79,23 @@ cases() {
 	held() {
 		od -An -t u8 -j 24 -N 8 "$out"/cache/fresh-*.proofs | tr -d ' '
 	}
-	for first in first second; do
-		second=$([ "$first" = first ] && echo second || echo first)
-		rm -f "$out"/cache/fresh-*.proofs
-		cp "tests/proofs/order_$first.evg" "$out/case.evg"
-		fresh "$out/case.evg" -o "$out/case" && "$out/case" > "$out/first.out"
-		before=$(held)
-		cp "tests/proofs/order_$second.evg" "$out/case.evg"
-		fresh "$out/case.evg" -o "$out/case" && "$out/case" > "$out/warm.out"
-		after=$(held)
-		rm -f "$out"/cache/fresh-*.proofs
-		fresh "$out/case.evg" -o "$out/case" && "$out/case" > "$out/cold.out"
-		if [ "$before" != "$after" ] || [ "$(held)" != "$before" ] || ! cmp -s "$out/first.out" "$out/warm.out" || ! cmp -s "$out/first.out" "$out/cold.out"; then
-			echo "FAIL proofs/order: verifying the same routines in another order changed a key or an outcome ($before $after $(held))"
-			failed=1
-		fi
+	for pair in order fn_props; do
+		for first in first second; do
+			second=$([ "$first" = first ] && echo second || echo first)
+			rm -f "$out"/cache/fresh-*.proofs
+			cp "tests/proofs/${pair}_$first.evg" "$out/case.evg"
+			fresh "$out/case.evg" -o "$out/case" && "$out/case" > "$out/first.out"
+			before=$(held)
+			cp "tests/proofs/${pair}_$second.evg" "$out/case.evg"
+			fresh "$out/case.evg" -o "$out/case" && "$out/case" > "$out/warm.out"
+			after=$(held)
+			rm -f "$out"/cache/fresh-*.proofs
+			fresh "$out/case.evg" -o "$out/case" && "$out/case" > "$out/cold.out"
+			if [ "$before" != "$after" ] || [ "$(held)" != "$before" ] || ! cmp -s "$out/first.out" "$out/warm.out" || ! cmp -s "$out/first.out" "$out/cold.out"; then
+				echo "FAIL proofs/$pair: verifying the same routines in another order changed a key or an outcome ($before $after $(held))"
+				failed=1
+			fi
+		done
 	done
 	rm -f "$out"/cache/fresh-*.proofs
 	fresh examples/hello.evg -o "$out/cold"

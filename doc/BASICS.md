@@ -42,7 +42,7 @@ how a template asks about its type: `if has_member(T, "clone") { ... }`,
 `if needs_drop(T) { ... }`. `shares(T)` asks whether a `T` holds a `shared`
 pointer anywhere, behind references and owners too, `copyable(T)` whether
 a `T` is `Copy`, and `pointer_free(T)` whether a `T` holds no pointer at all
-(`!pointer_free(T) || p` leaves `p` unread when it does).
+(`!pointer_free(T) || p` leaves `p` unread when it does, and so does `!pointer_free(T) || a || p`).
 
 ## Generics and traits
 

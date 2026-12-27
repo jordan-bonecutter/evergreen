@@ -6871,6 +6871,14 @@ impl Lowering {
 		self.expr(right, want)
 	}
 
+	method& leftmost(node: usize) -> usize {
+		let found = *self.evaluator.tree.nodes.try_index(node).or_panic();
+		if found.kind != BINARY || Binary::of(&found).operator != OR {
+			return node;
+		}
+		self.leftmost(Binary::of(&found).left)
+	}
+
 	mut method& asks(node: usize) -> Option<Value> {
 		let found = *self.evaluator.tree.nodes.try_index(node).or_panic();
 		let inner = if found.kind == UNARY {
@@ -6918,17 +6926,19 @@ impl Lowering {
 			return self.tested(binary, at);
 		}
 		if self.ghost {
+			let first = self.leftmost(binary.left);
 			let settled = if binary.operator == OR {
-				self.asks(binary.left)
+				self.asks(first)
 			} else {
 				Option<Value>::None()
 			};
 			if settled is Some && (settled as Some).kind == Value::BOOLEAN {
-				return if (settled as Some).truth() {
-					self.constant(settled as Some, at)
-				} else {
-					self.expr(binary.right, 0)
-				};
+				if (settled as Some).truth() {
+					return self.constant(settled as Some, at);
+				}
+				if first == binary.left {
+					return self.expr(binary.right, 0);
+				}
 			}
 			return self.relate(binary, at);
 		}
@@ -7933,12 +7943,24 @@ impl Lowering {
 			self.fail(at, "this cannot be called");
 		}
 		if self.is_prop(callee.id()) {
+			self.reached(callee.id(), self.evaluator.at(call.callee));
 			return self.unfold(callee.id(), call.arguments, at);
 		}
 		if self.evaluator.templated(callee.id()) is Some {
 			return self.inferred(callee.id(), self.nothing, 0, call.arguments, expected, at);
 		}
 		self.direct(callee.id(), call.arguments, at)
+	}
+
+	mut method& reached(prop: usize, at: usize) {
+		let info = *self.evaluator.functions.try_index(prop).or_panic();
+		let made = self.evaluator.tree.declarations.try_index(info.declaration).or_panic().at;
+		if self.evaluator.scopes.all.try_index(info.scope).or_panic().table == 0 && at < made {
+			self.fail(
+				at,
+				"`{self.name(prop)}` is a `prop` made later in this `ideal fn`, and a proposition names it only after the statement that makes it",
+			);
+		}
 	}
 
 	mut method& unfold(prop: usize, arguments: usize, at: usize) -> Operand {
@@ -8349,7 +8371,8 @@ impl Lowering {
 	}
 
 	mut method& atom(prop: usize, given: &Vec<Operand>, at: usize) -> Operand {
-		let chain = self.constant(Value::count(prop), at);
+		let chain = self.temp(self.integer, at);
+		self.emit(Inst::named(chain.place, prop), chain.ty, at);
 		for i in 0..given.len {
 			let argument = *(given.try_index(i) as Some);
 			let run = self.is_run(argument.ty);

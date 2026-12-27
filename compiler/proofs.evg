@@ -267,6 +267,7 @@ impl Proofs {
 		let kind = inst.kind;
 		let call = kind == Inst::CALL || kind == Inst::OP;
 		let headed = kind == Inst::NUMBER && inst.size == 0 && inst.list != 0;
+		let named = kind == Inst::NUMBER && inst.size == 0 && inst.offset != 0;
 		let typed = (kind == Inst::NUMBER && inst.ty == lowering.meta)
 			|| kind == Inst::TAG
 			|| kind == Inst::NARROW
@@ -287,13 +288,14 @@ impl Proofs {
 				offset: made.word(inst.pointer.offset),
 			},
 			size: if kind == Inst::RELATE { 0 } else { made.word(inst.size) },
-			offset: if kind == Inst::RELATE || kind == Inst::ELEMENT {
+			offset: if kind == Inst::RELATE || kind == Inst::ELEMENT || named {
 				0
 			} else {
 				made.word(inst.offset)
 			},
 			number: if call
 				|| headed
+				|| named
 				|| typed
 				|| supposed
 				|| kind == Inst::DATA_ADDRESS
@@ -348,10 +350,80 @@ impl Proofs {
 		if headed {
 			into.join(self.node(lowering, borrows, (inst.list - 1) * KINDS + CALLEE));
 		}
+		if named {
+			self.identity(lowering, borrows, inst.offset - 1, into);
+		}
 		if kind == Inst::NUMBER {
 			for i in 0..inst.size {
 				into.take(lowering.program.bytes.try_index(inst.list + i).or_panic().into_usize());
 			}
+		}
+	}
+
+	mut method& identity(
+		lowering: &mut Lowering,
+		borrows: &mut Borrows,
+		prop: usize,
+		into: &mut Digest,
+	) {
+		let info = *lowering.evaluator.functions.try_index(prop).or_panic();
+		self.spot(
+			lowering,
+			lowering.evaluator.tree.declarations.try_index(info.declaration).or_panic().at,
+			into,
+		);
+		let inner = info.scope;
+		while inner != 0 {
+			let scope = *lowering.evaluator.scopes.all.try_index(inner).or_panic();
+			let local = scope.locals;
+			while local != 0 {
+				let value = lowering.evaluator.scopes.locals.try_index(local).or_panic().value;
+				self.enclosed(lowering, borrows, value, into);
+				local = lowering.evaluator.scopes.locals.try_index(local).or_panic().next;
+			}
+			if scope.instance {
+				self.ty(lowering, borrows, lowering.evaluator.implementor(inner), into);
+			}
+			inner = scope.parent;
+		}
+	}
+
+	mut method& enclosed(
+		lowering: &mut Lowering,
+		borrows: &mut Borrows,
+		value: Value,
+		into: &mut Digest,
+	) {
+		into.take(value.kind);
+		if value.kind == Value::TYPE {
+			self.ty(lowering, borrows, value.id(), into);
+		} else if value.kind == Value::FUNCTION {
+			let function = value.id();
+			let routine = if function < lowering.indexes.len {
+				*lowering.indexes.try_index(function).or_panic()
+			} else {
+				Option(usize)::None()
+			};
+			if routine is Some {
+				into.join(self.node(lowering, borrows, (routine as Some) * KINDS + CALLEE));
+			} else {
+				self.spot(
+					lowering,
+					lowering.evaluator.tree.declarations
+						.try_index(
+							lowering.evaluator.functions.try_index(function).or_panic().declaration
+						)
+						.or_panic().at,
+					into,
+				);
+			}
+		} else if value.is_integer() && value.kind != Value::HUGE {
+			into.take(value.number().low.into_usize());
+			into.take(value.number().high.into_usize());
+		} else if value.kind == Value::BOOLEAN {
+			into.take(value.truth().into_usize());
+		} else if value.kind != Value::UNIT {
+			self.sound = false;
 		}
 	}
 
