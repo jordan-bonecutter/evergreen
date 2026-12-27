@@ -1140,7 +1140,8 @@ gives the type's width. They are `bsf` and `bsr` on x86_64 (with a
 conditional move for 0), `tzcnt` and `lzcnt` on `x86_64/v3`, and `ctz` and
 `clz` on wasm32. `log2()`, where the value is not 0, is the place of its
 highest set bit. `f32` and `f64` have `PI` and `TAU`, each its type's nearest
-value.
+value, `x.exp()`, `e^x` (worked in binary64), and `f64::power_of_two(n)`,
+`2^n` for an `i64` `n`.
 
 A `u32` or `u64` has `rotate_left(n)` and `rotate_right(n)`, the count taken
 modulo the width: `rol`/`ror` on x86_64, `ror`/`extr` on aarch64 (left is

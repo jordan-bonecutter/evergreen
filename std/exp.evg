@@ -1,32 +1,59 @@
+/// The natural logarithm of two, the sum of `1 / (k 2^k)` over `k >= 1`, to the 18 digits a
+/// decimal constant holds, more than a binary64 keeps, so it rounds once to the nearest. Ideal
+/// code has no way from an exact sum to a float, so the digits are written out.
 const LN2: f64 = 0.693147180559945309;
-const FARTHEST: f64 = 1100.0;
+/// A binary64 is infinite from `2^1024` on and rounds to zero below `2^-1075`, half its smallest
+/// step, so `e^x` is infinite past `1024 ln 2` and zero below `-1075 ln 2`.
+const OVERFLOWS: f64 = 1024.0 * LN2;
+const VANISHES: f64 = -1075.0 * LN2;
+/// The last power of `x` in `near_zero`'s series: within half of `ln 2` of zero the first term
+/// left out, `x^13 / 13!`, is under `2^-52`.
+const DEGREE: f64 = 12.0;
 
-fn exp(x: f64) -> f64 {
-	let nearest = x / LN2 + if x < 0.0 { -0.5 } else { 0.5 };
-	let twos = nearest.max(-FARTHEST).min(FARTHEST).into_i64_trunc();
-	near_zero(x - twos.into_f64() * LN2) * power_of_two(twos)
+/// `e^x` for a float type, worked in binary64 as `2^twos e^rest` with `rest` within half of
+/// `ln 2` of zero. The power of two is applied in two halves, so neither half overflows or
+/// rounds away where the whole result still fits.
+ideal fn exponential(T: type) -> fn {
+	if size_of(T) == 4 {
+		return fn(self: T) -> T {
+			self.into_f64().exp().into_f32()
+		};
+	}
+	fn(self: T) -> T {
+		if self < VANISHES {
+			return 0.0;
+		}
+		let x = if self > OVERFLOWS { OVERFLOWS } else { self };
+		let twos = (x / LN2 + if x < 0.0 { -0.5 } else { 0.5 }).into_i64_trunc();
+		let half = twos / 2;
+		near_zero(x - twos.into_f64() * LN2) * T::power_of_two(half) * T::power_of_two(twos - half)
+	}
 }
 
+/// `2^exponent` for a float type, by squaring.
+ideal fn doubled(T: type) -> fn {
+	fn(exponent: i64) -> T {
+		let base: T = if exponent < 0 { 0.5 } else { 2.0 };
+		let left = exponent.abs();
+		let power: T = 1.0;
+		while left > 0 {
+			if left % 2 == 1 {
+				power *= base;
+			}
+			base *= base;
+			left /= 2;
+		}
+		power
+	}
+}
+
+/// `e^x` near zero, by its series up to `x^DEGREE / DEGREE!` in Horner's form.
 fn near_zero(x: f64) -> f64 {
 	let sum: f64 = 1.0;
-	let order: f64 = 13.0;
-	while order > 1.0 {
-		order -= 1.0;
+	let order = DEGREE;
+	while order > 0.0 {
 		sum = 1.0 + sum * x / order;
+		order -= 1.0;
 	}
 	sum
-}
-
-fn power_of_two(exponent: i64) -> f64 {
-	let base: f64 = if exponent < 0 { 0.5 } else { 2.0 };
-	let left = exponent.abs();
-	let power: f64 = 1.0;
-	while left > 0 {
-		if left % 2 == 1 {
-			power *= base;
-		}
-		base *= base;
-		left /= 2;
-	}
-	power
 }

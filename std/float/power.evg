@@ -1,40 +1,58 @@
+use core::decimal::bit_length;
+use core::decimal::power_of_ten;
 use std::float::wide::Wide;
 
+/// The powers of ten `power` covers, from `10^LOWEST` on, as `STEPS` strides of `STRIDE`.
 const LOWEST: i64 = -351;
-const HIGH: array(u64, 26) = [
-	0x8049a4ac0c5811ae, 0xcf42894a5dce35ea, 0xa76c582338ed2621, 0x873e4f75e2224e68,
-	0xda7f5bf590966848, 0xb080392cc4349dec, 0x8e938662882af53e, 0xe65829b3046b0afa,
-	0xba121a4650e4ddeb, 0x964e858c91ba2655, 0xf2d56790ab41c2a2, 0xc428d05aa4751e4c,
-	0x9e74d1b791e07e48, 0x8000000000000000, 0xcecb8f27f4200f3a, 0xa70c3c40a64e6c51,
-	0x86f0ac99b4e8dafd, 0xda01ee641a708de9, 0xb01ae745b101e9e4, 0x8e41ade9fbebc27d,
-	0xe5d3ef282a242e81, 0xb9a74a0637ce2ee1, 0x95f83d0a1fb69cd9, 0xf24a01a73cf2dccf,
-	0xc3b8358109e84f07, 0x9e19db92b4e31ba9,
-];
-const LOW: array(u64, 26) = [
-	0x205b896d777d6278, 0x52064cac828675b9, 0xaf2af2b80af6f24e, 0x5a7744a6e804a291,
-	0xaf39a475506a899e, 0xbd8d794d96aacfb3, 0x547eb47b7282ee9c, 0x0cb4a5a3112a5112,
-	0x92f34d62616ce413, 0x3a6a07f8d510f86f, 0xfae27299423fb9c3, 0xaa97e14c3c26b886,
-	0x775ea264cf55347d, 0x0000000000000000, 0x0000000000000000, 0x999090b65f67d924,
-	0x69a028bb3ded71a3, 0xe80e6f4820cc9495, 0x5ec05dcff72e7f8f, 0x14588f13be847307,
-	0x8f1668c8a86da5fa, 0x6d953e2bd7173692, 0x4abdaf101564f98e, 0xbc633b39673c8cec,
-	0x0a862f80ec4700c8, 0x6c07a2c26a8346d1,
-];
-const FIRST: array(u64, 27) = [
-	0x8000000000000000, 0xa000000000000000, 0xc800000000000000, 0xfa00000000000000,
-	0x9c40000000000000, 0xc350000000000000, 0xf424000000000000, 0x9896800000000000,
-	0xbebc200000000000, 0xee6b280000000000, 0x9502f90000000000, 0xba43b74000000000,
-	0xe8d4a51000000000, 0x9184e72a00000000, 0xb5e620f480000000, 0xe35fa931a0000000,
-	0x8e1bc9bf04000000, 0xb1a2bc2ec5000000, 0xde0b6b3a76400000, 0x8ac7230489e80000,
-	0xad78ebc5ac620000, 0xd8d726b7177a8000, 0x878678326eac9000, 0xa968163f0a57b400,
-	0xd3c21bcecceda100, 0x84595161401484a0, 0xa56fa5b99019a5c8,
-];
+const STRIDE = 27;
+const STEPS = 26;
+/// The leading 128 bits of `10^(LOWEST + STRIDE * k)`, split into halves.
+const HIGH: array(u64, STEPS) = strides(64);
+const LOW: array(u64, STEPS) = strides(0);
+/// The leading 64 bits of `10^k` for each `k` below `STRIDE`, all exact.
+const FIRST: array(u64, STRIDE) = firsts();
 
+/// The leading `bits` bits of `10^exponent`, cut off below: the power scaled by a power of two
+/// to lie in `[2^(bits - 1), 2^bits)`. Below zero the power is a divisor, never a power of two,
+/// so the quotient stays under `2^bits`.
+ideal fn leading(exponent: Integer, bits: Integer) -> Integer {
+	if exponent < 0 {
+		let divisor = power_of_ten(0 - exponent);
+		return (1 << (bit_length(divisor) + bits - 1)) / divisor;
+	}
+	let power = power_of_ten(exponent);
+	let length = bit_length(power);
+	if length > bits { power >> (length - bits) } else { power << (bits - length) }
+}
+
+/// One 64-bit half of each stride's 128 leading bits, the half that starts `shift` bits up.
+ideal fn strides(shift: Integer) -> list(Integer) {
+	let halves: list(Integer) = [];
+	for step in 0..STEPS {
+		let bits = leading(LOWEST + STRIDE * step, 128);
+		halves = halves ++ [(bits >> shift) & ((1 << 64) - 1)];
+	}
+	halves
+}
+
+ideal fn firsts() -> list(Integer) {
+	let powers: list(Integer) = [];
+	for exponent in 0..STRIDE {
+		powers = powers ++ [leading(exponent, 64)];
+	}
+	powers
+}
+
+/// The base-two exponent of `10^exponent`'s leading bit, `exponent * log2(10)` rounded down,
+/// through the fixed-point ratio `217706 / 2^16`.
 fn twos(exponent: i64) -> i64 {
 	(exponent * 217706) >> 16
 }
 
-fn power(exponent: i64) -> Wide where LOWEST <= exponent && exponent < LOWEST + 26 * 27 {
+/// The leading 128 bits of `10^exponent`, nearly: a stride's 128 bits times an exact 64-bit
+/// power.
+fn power(exponent: i64) -> Wide where LOWEST <= exponent && exponent < LOWEST + STEPS * STRIDE {
 	let at = (exponent - LOWEST).into_usize();
-	let step = Wide { high: HIGH[at / 27], low: LOW[at / 27] };
-	step.times(FIRST[at % 27]).lifted()
+	let step = Wide { high: HIGH[at / STRIDE], low: LOW[at / STRIDE] };
+	step.times(FIRST[at % STRIDE]).lifted()
 }
