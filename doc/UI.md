@@ -1803,8 +1803,8 @@ fn main() {
 ```
 
 `std::ui::android::run::run(start)` is the whole of `main`: Android enters
-through doors (`doc/ARCHITECTURE.md`, "A shared object"), so there is no loop
-of ours. `platform::serve::serve` owns the doors: it installs the activity's
+through C entries (`doc/ARCHITECTURE.md`, "A shared object"), so there is no
+loop of ours. `platform::serve::serve` owns the entries: it installs the activity's
 callbacks, keeps each native handle in a slot of its record and calls the
 `Session` (a `platform::guest::Guest`) with each event.
 `start` runs once, when the activity is made; `M` and `A` are told by its
@@ -1848,7 +1848,7 @@ Work: Future;` whose `Out` is the app's message. Its methods all have defaults:
 Work runs in a `std::epoll::driven::Driven`: an `Executor` over an `Epoll`
 with a timer descriptor kept armed for its earliest deadline, so the whole of
 it is one descriptor. That descriptor and the ones `listens` gives are on the
-main thread's looper (`ALooper_addFd`); a door wakes the session, which
+main thread's looper (`ALooper_addFd`); its entry wakes the session, which
 polls only what woke and never waits. After every update the session takes
 new work, runs what is ready to its messages, and adds and removes listened
 descriptors to match. An app with no work gives `type Work = Pending<M>;` (`std::async::pending`).
@@ -1860,7 +1860,7 @@ frames, and the vsync after it finds no frame asked for. A hold after the
 stop puts an `every` of 100 ms on the page that counts two ticks and leaves.
 
 **Touch.** The input queue is attached to the main thread's looper, so events
-arrive through a door, not by polling; `preDispatch` first, every event
+arrive through an entry, not by polling; `preDispatch` first, every event
 finished. `DOWN`, `MOVE`, `UP`, `CANCEL`, and `POINTER_DOWN` and `POINTER_UP`
 go to the stage's `Gestures` (Gestures, above) by pointer id
 (`AMotionEvent_getPointerId`), with the position of the action's index

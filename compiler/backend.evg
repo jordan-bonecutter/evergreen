@@ -2,6 +2,8 @@ use arithmetic::same;
 use clash::clash;
 use emitted::Emitted;
 use encoders::Encoders;
+use c_entries::stack_bounds;
+use c_entries::storing;
 use evaluator::Evaluator;
 use fixup::Fixup;
 use homes::Homes;
@@ -50,6 +52,10 @@ type Backend = struct {
 	fixups: Vec<Fixup>;
 	call_fixups: Vec<usize>;
 	data_fixups: Vec<usize>;
+	entry_fixups: Vec<usize>;
+	starts: Vec<usize>;
+	frames: Vec<usize>;
+	begun: usize;
 	pool: Vec<Span>;
 	pool_fixups: Vec<usize>;
 	pooled: HashMap(u64, usize);
@@ -80,6 +86,7 @@ impl Backend {
 	const SECOND = 1;
 	const MOST = 6;
 	const MOST_REGISTERS = 64;
+	const LINKED = 16;
 
 	fn new(evaluator: &mut Evaluator, program: &Program, checking: bool) -> Self {
 		let machine = evaluator.target_module("machine");
@@ -136,6 +143,10 @@ impl Backend {
 			fixups: Vec<Fixup>::filled(Fixup::none(), 1),
 			call_fixups: Vec<usize>::filled(0, program.routines.len),
 			data_fixups: Vec<usize>::filled(0, program.data.len),
+			entry_fixups: Vec<usize>::filled(0, program.routines.len),
+			starts: Vec<usize>::new(),
+			frames: Vec<usize>::filled(0, program.routines.len),
+			begun: 0,
 			pool: Vec<Span>::new(),
 			pool_fixups: Vec<usize>::new(),
 			pooled: HashMap(u64, usize)::new(),
@@ -672,6 +683,175 @@ impl Backend {
 		self.count(probe.span().count);
 		self.put(self.start, 1);
 	}
+	/// Where each routine C enters is entered: the first `c_pointer` or `export` that names it.
+	method& entered_at() -> Vec<Option<usize>> {
+		let sites = Vec<Option<usize>>::filled(Option::None(), self.program.routines.len);
+		for i in 0..self.program.exports.len {
+			let export = self.program.exports[i];
+			let site = sites.try_index(export.routine).or_panic();
+			if *site is None {
+				*site = Option::Some(export.at);
+			}
+		}
+		for index in 0..self.program.routines.len {
+			let insts = &self.program.routines.try_index(index).or_panic().insts;
+			for i in 0..insts.len {
+				if insts[i].kind == Inst::ENTRY {
+					let site = sites.try_index(insts[i].number).or_panic();
+					if *site is None {
+						*site = Option::Some(insts[i].at);
+					}
+				}
+			}
+		}
+		sites
+	}
+
+	/// Writes a C entry after the routines for every routine C may call, and gives where each
+	/// routine's entry lies, empty for a routine C never enters.
+	mut method& entries() -> Vec<Span> {
+		let count = self.program.routines.len;
+		let stubs = Vec<Span>::filled(Span { start: 0, count: 0 }, count);
+		let sites = self.entered_at();
+		let storage = self.evaluator.platform_function("state", "runtime");
+		let threads = storing(self.program, self.evaluator, storage);
+		let bounds = stack_bounds(self.program, &self.frames);
+		let context = self.program.context;
+		let stack = self.program.stack;
+		for index in 0..count {
+			let site = *sites.try_index(index).or_panic();
+			if site is None {
+				continue;
+			}
+			let owned = *bounds.try_index(index).or_panic() is None;
+			let threaded = *threads.try_index(index).or_panic();
+			let made: Option<usize> = if owned {
+				stack
+			} else if threaded {
+				context
+			} else {
+				Option::None()
+			};
+			if (owned || threaded)
+				&& (made is None || *threads.try_index(made.or_panic()).or_panic())
+			{
+				self.evaluator.fail(
+					site as Some,
+					"this function reaches the allocator or has no bound on its stack, and this platform gives a thread C made neither allocator storage nor a stack",
+				);
+			}
+			let start = self.code.len;
+			self.stub(index, made, owned);
+			*stubs.try_index(index).or_panic() = Span {
+				start: start,
+				count: self.code.len - start,
+			};
+		}
+		for index in 0..count {
+			if *sites.try_index(index).or_panic() is Some {
+				self.land(
+					*self.entry_fixups.try_index(index).or_panic(),
+					stubs.try_index(index).or_panic().start,
+				);
+			}
+		}
+		stubs
+	}
+
+	mut method& stub(index: usize, made: Option<usize>, owned: bool) {
+		let routine = self.program.routines.try_index(index).or_panic();
+		let incoming = Vec<usize>::new();
+		for slot in 0..routine.slots.len {
+			let arriving = routine.slots.try_index(slot).or_panic().incoming;
+			if arriving is Some {
+				let place = incoming.len;
+				while place > 0
+					&& routine.slots
+						.try_index(*incoming.try_index(place - 1).or_panic())
+						.or_panic().incoming
+						.or_panic()
+						> (arriving as Some)
+				{
+					place -= 1;
+				}
+				incoming.insert(place, slot);
+			}
+		}
+		let at = self.code.len;
+		let base = self.evaluator.pending.len;
+		self.count(at - self.begun);
+		self.exported_names();
+		let kinds = self.evaluator.pending.len;
+		for i in 0..incoming.len {
+			let float = self.floats(routine.slots.try_index(incoming[i]).or_panic().ty);
+			self.count((if float { "f" } else { "w" })[0].into_usize());
+		}
+		self.pass(self.evaluator.collect(kinds));
+		let sizes = self.evaluator.pending.len;
+		for i in 0..incoming.len {
+			self.count(routine.slots.try_index(incoming[i]).or_panic().size);
+		}
+		self.pass(self.evaluator.collect(sizes));
+		let offsets = self.evaluator.pending.len;
+		for i in 0..incoming.len {
+			self.count(routine.slots.try_index(incoming[i]).or_panic().incoming.or_panic());
+		}
+		self.pass(self.evaluator.collect(offsets));
+		let carriers = self.evaluator.pending.len;
+		for i in 0..incoming.len {
+			let carrier = self.homes.carrier(i);
+			if carrier is Some {
+				self.pass(*self.registers.try_index(carrier as Some).or_panic());
+			}
+		}
+		self.pass(self.evaluator.collect(carriers));
+		let floated = self.evaluator.pending.len;
+		for i in 0..routine.insts.len {
+			let inst = *routine.insts.try_index(i).or_panic();
+			if inst.kind == Inst::RETURN
+				&& self.floats(routine.slots.try_index(inst.from.slot).or_panic().ty)
+				&& self.evaluator.pending.len == floated
+			{
+				self.count(inst.size);
+			}
+		}
+		self.pass(self.evaluator.collect(floated));
+		let context = self.evaluator.pending.len;
+		if made is Some {
+			self.number(signed(*self.starts.try_index(made as Some).or_panic()) - signed(at));
+		}
+		self.pass(self.evaluator.collect(context));
+		self.pass(Value::Boolean(owned));
+		self.number(signed(*self.starts.try_index(index).or_panic()) - signed(at));
+		let platform = self.evaluator.target_module("platform");
+		let entry = self.evaluator.function_named(platform, "entry", 0);
+		if entry is None {
+			self.fail("this platform has no C entry, so nothing may take a function's `c_pointer`");
+		}
+		self.put(entry as Some, self.evaluator.pending.len - base);
+	}
+
+	mut method& headed(size: usize, addresses: &Vec<usize>) {
+		let base = self.evaluator.pending.len;
+		self.count(size);
+		self.exported_names();
+		let listed = self.evaluator.pending.len;
+		for i in 0..addresses.len {
+			self.count(addresses[i]);
+		}
+		self.pass(self.evaluator.collect(listed));
+		self.put(self.header, self.evaluator.pending.len - base);
+	}
+
+	mut method& exported_names() {
+		let names = self.evaluator.pending.len;
+		let program = self.program;
+		for i in 0..program.exports.len {
+			let name = program.exports.try_index(i).or_panic().name;
+			self.pass(self.evaluator.list_of(name));
+		}
+		self.pass(self.evaluator.collect(names));
+	}
 
 	mut method& trail(size: usize) {
 		let platform = self.evaluator.target_module("platform");
@@ -686,6 +866,7 @@ impl Backend {
 		let spans = Vec<Span>::new();
 		for i in 0..self.program.routines.len {
 			let start = self.code.len;
+			self.starts.push(start);
 			self.routine(i);
 			spans.push(Span { start: start, count: self.code.len - start });
 		}
@@ -731,6 +912,7 @@ impl Backend {
 			round_up(locals + Homes::WORD * self.saving() + self.largest_call(routine), 16),
 		);
 		self.outgoing = -signed(size);
+		*self.frames.try_index(index).or_panic() = size + LINKED;
 		for i in 0..routine.slots.len {
 			if self.homes.slots.try_index(i).or_panic().site == Homes::OUTGOING {
 				*self.offsets.try_index(i).or_panic() = self.outgoing;
@@ -1356,6 +1538,8 @@ impl Backend {
 			self.address(inst);
 		} else if kind == Inst::DATA_ADDRESS {
 			self.data_address(inst);
+		} else if kind == Inst::ENTRY {
+			self.entry_address(inst);
 		} else if kind == Inst::LOAD {
 			self.load(inst);
 		} else if kind == Inst::STORE {
@@ -1505,6 +1689,17 @@ impl Backend {
 			Option<usize>::Some(register),
 			Option<usize>::None(),
 			*(self.data_fixups.try_index(inst.number) as Some),
+		);
+		self.keep(inst.to, 8, register);
+	}
+
+	mut method& entry_address(inst: Inst) {
+		let register = self.target(inst.to);
+		*self.entry_fixups.try_index(inst.number).or_panic() = self.placeholder(
+			self.encoders.data_address,
+			Option::Some(register),
+			Option::None(),
+			*self.entry_fixups.try_index(inst.number).or_panic(),
 		);
 		self.keep(inst.to, 8, register);
 	}
@@ -1963,18 +2158,42 @@ fn study(
 
 fn emit_registers(evaluator: &mut Evaluator, program: &Program, checking: bool) -> Emitted {
 	let backend = Backend::new(evaluator, program, checking);
-	let header = backend.placeholder(
-		backend.header,
-		Option<usize>::None(),
-		Option<usize>::None(),
-		0,
-	);
-	let begun = backend.code.len;
+	let exporting = backend.evaluator.tree.count(
+		backend.evaluator.tree.declarations
+			.try_index(backend.evaluator.functions.try_index(backend.header).or_panic().declaration)
+			.or_panic().parameters
+	)
+		== 3;
+	let header: usize = if exporting {
+		backend.headed(0, &Vec<usize>::filled(0, program.exports.len));
+		0
+	} else {
+		backend.placeholder(backend.header, Option::None(), Option::None(), 0)
+	};
+	backend.begun = backend.code.len;
 	backend.entry();
-	let start = Span { start: begun, count: backend.code.len - begun };
+	let start = Span { start: backend.begun, count: backend.code.len - backend.begun };
 	let routines = backend.routines();
+	let entries = backend.entries();
 	backend.data();
-	backend.land(header, backend.code.len);
-	backend.trail(backend.code.len - begun);
-	Emitted { bytes: backend.code.take(), start: start, routines: routines }
+	let size = backend.code.len - backend.begun;
+	if exporting {
+		let addresses = Vec<usize>::new();
+		for i in 0..program.exports.len {
+			let routine = program.exports[i].routine;
+			addresses.push(entries.try_index(routine).or_panic().start - backend.begun);
+		}
+		let written = backend.code.take();
+		backend.headed(size, &addresses);
+		if backend.code.len != backend.begun {
+			backend.fail("the platform's `header` must be as long for every code size");
+		}
+		for i in backend.begun..written.len {
+			backend.code.push(written[i]);
+		}
+	} else {
+		backend.land(header, backend.code.len);
+	}
+	backend.trail(size);
+	Emitted { bytes: backend.code.take(), start: start, routines: routines, entries: entries }
 }

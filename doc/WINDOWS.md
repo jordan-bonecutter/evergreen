@@ -59,9 +59,11 @@ the rest pinned to spare registers and pushed, the stack aligned to 16,
 (`rax`, `rcx`, `rdx`, `r8`–`r11`, `xmm0`–`xmm5`). The callee-saved
 `xmm6`–`xmm15` only matter when Windows calls Evergreen: `start` never
 returns (it calls `ExitProcess`), so nothing is saved yet. A window
-procedure or a thread's start routine will need a Win64 door that saves
-`rbx`, `rbp`, `rdi`, `rsi`, `r12`–`r15` and `xmm6`–`xmm15`, the size of
-`machines/x86_64/shared/foreign.evg`'s doors.
+procedure or a thread's start routine is passed as a typed C entry,
+`c_pointer(f)` (`doc/ARCHITECTURE.md`, "A shared object"), once the platform
+has a Win64 `entry`: the same wrapper `machines/x86_64/shared/foreign.evg`
+writes for System V, saving `rbx`, `rbp`, `rdi`, `rsi`, `r12`–`r15` and
+`xmm6`–`xmm15` and taking the arguments from `rcx`, `rdx`, `r8`, `r9`.
 
 **What is trusted** (`grep trustme platforms/x86_64-windows`): eleven
 KERNEL32 operations whose contract any caller may rely on (`ExitProcess`,
@@ -111,7 +113,7 @@ also runs under it; this machine has none.
 | `std::net` (TCP, UDP, DNS) | real Win32 work | Winsock (`ws2_32.dll`: `WSAStartup`, `socket`, `connect`, `WSASend`…); DNS through the existing resolver over UDP, the servers from `GetNetworkParams` (`iphlpapi`) |
 | `std::tls::connect`, `std::http`, `std::web::serve` | follow `std::net` and the reactor | no Windows code of their own |
 | `std::process` | real Win32 work | `CreateProcessW` with a quoted command line, `CreatePipe` and `STARTUPINFO` handles for the pipes, `WaitForSingleObject`, `GetExitCodeProcess`, `TerminateProcess` |
-| `std::thread`, `std::sync`, `std::region`, `std::kernel` | real Win32 work | `CreateThread` with a committed stack, a per-thread heap through a TLS slot, a Win64 door for the start routine; `WaitOnAddress`/`WakeByAddressSingle` (`api-ms-win-core-synch`) where Linux uses a futex; the atomics are the machine's and carry over |
+| `std::thread`, `std::sync`, `std::region`, `std::kernel` | real Win32 work | `CreateThread` with a committed stack, a per-thread heap through a TLS slot, the start routine a typed C entry (`c_pointer`); `WaitOnAddress`/`WakeByAddressSingle` (`api-ms-win-core-synch`) where Linux uses a futex; the atomics are the machine's and carry over |
 | `std::epoll` (the reactor under net and http) | Linux by nature | I/O completion ports (`CreateIoCompletionPort`, `GetQueuedCompletionStatusEx`); readiness-style code fits `WSAPoll` first, completion-style is the real sibling |
-| `std::wayland`, `std::x11`, `std::ui::{wayland, x11}`, `std::segment` | Linux by nature | Win32 windows (`user32` `CreateWindowExW`, a window procedure door), drawing through GDI `StretchDIBits` for the software renderer, then DXGI/Direct3D 11 or WGL; DWM composes |
+| `std::wayland`, `std::x11`, `std::ui::{wayland, x11}`, `std::segment` | Linux by nature | Win32 windows (`user32` `CreateWindowExW`, the window procedure a typed C entry), drawing through GDI `StretchDIBits` for the software renderer, then DXGI/Direct3D 11 or WGL; DWM composes |
 | `std::audio::pulse` | Linux by nature | WASAPI (`IAudioClient`, `IAudioRenderClient`, COM) |

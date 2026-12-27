@@ -49,6 +49,59 @@ static int unsupported(void) {
 
 char **environ;
 
+static unsigned long arena[4096];
+static unsigned long arena_used;
+
+static void *calloc(unsigned long count, unsigned long size) {
+	unsigned long words = (count * size + 7) / 8;
+	if (arena_used + words > sizeof arena / sizeof arena[0])
+		return 0;
+	arena_used += words;
+	return arena + arena_used - words;
+}
+
+static void free(void *unused) {
+}
+
+static int pthread_once(int *once, void (*routine)(void)) {
+	if (!*once) {
+		*once = 1;
+		routine();
+	}
+	return 0;
+}
+
+static unsigned long stack_room[1 << 15];
+
+static void *mmap(void *at, unsigned long bytes, int access, int flags, int descriptor, long offset) {
+	return (char *)stack_room + sizeof stack_room - bytes;
+}
+
+static int mprotect(void *at, unsigned long bytes, int access) {
+	return 0;
+}
+
+static int munmap(void *at, unsigned long bytes) {
+	return 0;
+}
+
+static void *specific[8];
+static unsigned keys;
+
+static int pthread_key_create(unsigned *key, void (*destructor)(void *)) {
+	*key = keys++;
+	return 0;
+}
+
+static void *pthread_getspecific(unsigned key) {
+	return specific[key];
+}
+
+static int pthread_setspecific(unsigned key, void *value) {
+	specific[key] = value;
+	return 0;
+}
+
 struct addrinfo {
 	int flags, family, socktype, protocol;
 	unsigned length;
@@ -82,5 +135,9 @@ const struct import libc[] = {
 	{"posix_spawn_file_actions_destroy", unsupported}, {"posix_spawnattr_init", unsupported},
 	{"posix_spawnattr_setflags", unsupported}, {"posix_spawnattr_setsigmask", unsupported},
 	{"posix_spawnattr_setsigdefault", unsupported}, {"posix_spawnattr_destroy", unsupported},
-	{"environ", &environ}, {"getaddrinfo", getaddrinfo}, {"freeaddrinfo", freeaddrinfo}, {0, 0},
+	{"environ", &environ}, {"getaddrinfo", getaddrinfo}, {"freeaddrinfo", freeaddrinfo},
+	{"calloc", calloc}, {"free", free}, {"pthread_once", pthread_once},
+	{"pthread_key_create", pthread_key_create}, {"pthread_getspecific", pthread_getspecific},
+	{"pthread_setspecific", pthread_setspecific}, {"mmap", mmap}, {"mprotect", mprotect},
+	{"munmap", munmap}, {0, 0},
 };

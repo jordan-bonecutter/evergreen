@@ -1,3 +1,4 @@
+use export::Export;
 use keyed::Keyed;
 use routine::Routine;
 use sized::Sized;
@@ -13,6 +14,9 @@ type Program = struct {
 	arguments: Vec<Sized>;
 	roomed: Vec<usize>;
 	takes: usize;
+	exports: Vec<Export>;
+	context: Option<usize>;
+	stack: Option<usize>;
 };
 
 impl Program {
@@ -28,6 +32,38 @@ impl Program {
 			arguments: Vec<Sized>::new(),
 			roomed: Vec<usize>::new(),
 			takes: 0,
+			exports: Vec<Export>::new(),
+			context: Option::None(),
+			stack: Option::None(),
+		}
+	}
+
+	/// The routines kept whether or not anything calls them: `main`, each export, and the
+	/// routines that make a foreign thread's context and its own stack.
+	method& roots() -> Vec<usize> {
+		let roots = Vec<usize>::new();
+		roots.push(0);
+		for i in 0..self.exports.len {
+			roots.push(self.exports[i].routine);
+		}
+		if self.context is Some {
+			roots.push(self.context as Some);
+		}
+		if self.stack is Some {
+			roots.push(self.stack as Some);
+		}
+		roots
+	}
+
+	mut method& renumber(numbers: &Vec<usize>) {
+		for i in 0..self.exports.len {
+			self.exports[i].routine = *numbers.try_index(self.exports[i].routine).or_panic();
+		}
+		if self.context is Some {
+			self.context = Option::Some(*numbers.try_index(self.context as Some).or_panic());
+		}
+		if self.stack is Some {
+			self.stack = Option::Some(*numbers.try_index(self.stack as Some).or_panic());
 		}
 	}
 }

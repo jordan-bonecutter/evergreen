@@ -21,7 +21,7 @@ if freestanding "$out/dyld" "$here/host.c" "$here/dyld.c" "$here/libsystem.c" "$
 	qemu-aarch64 "$out/dyld" run "$out/hello" given "$out/kept" | cmp - "$here/expected"
 	qemu-aarch64 "$out/dyld" run "$out/objc" | cmp - "$here/objc.out"
 	echo "ios ok: a stand-in for dyld written in C reads the Mach-O back, binds it and runs it"
-	echo "ios ok: Evergreen sends Objective-C messages checked against their type encodings and defines a class whose methods are doors"
+	echo "ios ok: Evergreen sends Objective-C messages checked against their type encodings and defines a class whose methods are typed C entries"
 elif command -v clang > /dev/null && command -v qemu-aarch64 > /dev/null && { command -v ld.lld > /dev/null || ls "${ANDROID_HOME:-$HOME/Android/Sdk}"/build-tools/*/lld-bin/lld > /dev/null 2>&1; }; then
 	echo "FAIL ios: the stand-in for dyld does not build"
 	exit 1

@@ -1,5 +1,3 @@
-use machine::foreign::*;
-use platform::doors::JNI;
 use platform::indirect::*;
 use std::jni::any::Any;
 use std::jni::env::*;
@@ -8,41 +6,36 @@ use std::jni::reference::Reference;
 use std::jni::thread::Thread;
 use std::mem::forget;
 
+/// Where a native method Java calls starts: the thread Java handed it.
 type Arrival = struct {
 	env: Env;
 };
 
 impl Arrival {
-	fn here() -> Option<Arrival> by {trustme} {
-		let word = register_argument(0);
-		if entered() < JNI || word == 0 {
-			return Option::None();
-		}
-		let slot: usize | Thread = word;
-		Option::Some(Arrival { env: Env { thread: slot as Thread } })
+	fn of(thread: Thread) -> Arrival {
+		Arrival { env: Env { thread: thread } }
 	}
 
-	method& object(index: usize) -> Option<Local<Any>> where index < 5 by {trustme} {
+	/// A local reference of its own to an object Java handed the method; `None` for `null`.
+	method& object(given: &const Reference<Any>) -> Option<Local<Any>> by {trustme} {
 		let env = &self.env;
-		let given = register_argument(1 + index);
-		let word: usize = if given == 0 {
+		let word = *(given as &const usize);
+		let made: usize = if word == 0 {
 			0
 		} else {
-			call2(env.function(NEW_LOCAL), env.word(), given)
+			call2(env.function(NEW_LOCAL), env.word(), word)
 		};
-		if word == 0 {
+		if made == 0 {
 			return Option::None();
 		}
-		let slot: usize | Reference<Any> = word;
+		let slot: usize | Reference<Any> = made;
 		Option::Some(Local<Any> { env: env, thread: env.word(), reference: slot as Reference<Any> })
 	}
 
-	method& long(index: usize) -> i64 where index < 5 by {trustme} {
-		register_argument(1 + index).into_i64()
-	}
-
-	method& give<K>(local: Local<K>) by {trustme} {
-		answer(local.word());
+	/// The object a native method gives Java back, which Java then owns.
+	method& give<K>(local: Local<K>) -> usize by {trustme} {
+		let word = local.word();
 		forget(Local<K>)(local);
+		word
 	}
 }

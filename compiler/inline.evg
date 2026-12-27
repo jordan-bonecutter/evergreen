@@ -76,8 +76,10 @@ impl Inline {
 	/// Inlines what pays and drops the routines no longer called; gives back the number each
 	/// kept routine had before, in their new order.
 	mut method& all() -> Vec<usize> {
-		self.settle(0);
-		*self.called.try_index(0).or_panic() = true;
+		let roots = self.program.roots();
+		for i in 0..roots.len {
+			self.settle_entry(roots[i]);
+		}
 		self.prune()
 	}
 
@@ -91,6 +93,9 @@ impl Inline {
 				.or_panic();
 			if inst.kind == Inst::CALL && *self.states.try_index(inst.number).or_panic() == UNSEEN {
 				self.settle(inst.number);
+			}
+			if inst.kind == Inst::ENTRY {
+				self.settle_entry(inst.number);
 			}
 		}
 		self.roomy = self.grown(index) > LIMIT;
@@ -114,6 +119,39 @@ impl Inline {
 		} else {
 			LARGE
 		};
+	}
+
+	mut method& settle_entry(index: usize) {
+		if *self.states.try_index(index).or_panic() == UNSEEN {
+			self.settle(index);
+		}
+	}
+
+	/// Marks every routine a kept one takes the C entry of as kept too.
+	mut method& entered() {
+		let roots = self.program.roots();
+		for i in 0..roots.len {
+			*self.called.try_index(roots[i]).or_panic() = true;
+		}
+		let changed = true;
+		while changed {
+			changed = false;
+			for i in 0..self.program.routines.len {
+				if !*self.called.try_index(i).or_panic() {
+					continue;
+				}
+				let insts = &self.program.routines.try_index(i).or_panic().insts;
+				for j in 0..insts.len {
+					if insts[j].kind == Inst::ENTRY {
+						let target = self.called.try_index(insts[j].number).or_panic();
+						if !*target {
+							*target = true;
+							changed = true;
+						}
+					}
+				}
+			}
+		}
 	}
 
 	method& alone(index: usize) -> bool {
@@ -311,6 +349,7 @@ impl Inline {
 	}
 
 	mut method& prune() -> Vec<usize> {
+		self.entered();
 		let numbers = Vec<usize>::new();
 		let origins = Vec<usize>::new();
 		let kept: usize = 0;
@@ -326,6 +365,7 @@ impl Inline {
 			}
 		}
 		routines.truncate(kept);
+		self.program.renumber(&numbers);
 		let data = self.program.data.take();
 		let moved = Vec<usize>::new();
 		for i in 0..data.len {
@@ -339,6 +379,8 @@ impl Inline {
 			for j in 0..insts.len {
 				if insts[j].kind == Inst::CALL {
 					insts[j].number = *numbers.try_index(insts[j].number).or_panic();
+				} else if insts[j].kind == Inst::ENTRY {
+					insts[j].number = *numbers.try_index(insts[j].number).or_panic();
 				} else if insts[j].kind == Inst::DATA_ADDRESS {
 					insts[j].number = *moved.try_index(insts[j].number).or_panic();
 				}
@@ -351,14 +393,22 @@ impl Inline {
 fn reachable(program: &Program) -> Vec<bool> {
 	let reached = Vec<bool>::filled(false, program.routines.len);
 	let work = Vec<usize>::new();
-	*reached.try_index(0).or_panic() = true;
-	work.push(0);
+	let roots = program.roots();
+	for i in 0..roots.len {
+		let root = reached.try_index(roots[i]).or_panic();
+		if !*root {
+			*root = true;
+			work.push(roots[i]);
+		}
+	}
 	while work.len != 0 {
 		let index = work.pop() as Some;
 		let insts = &program.routines.try_index(index).or_panic().insts;
 		for j in 0..insts.len {
 			let callee = insts[j].number;
-			if insts[j].kind == Inst::CALL && !*reached.try_index(callee).or_panic() {
+			if (insts[j].kind == Inst::CALL || insts[j].kind == Inst::ENTRY)
+				&& !*reached.try_index(callee).or_panic()
+			{
 				*(reached.try_index(callee) as Some) = true;
 				work.push(callee);
 			}

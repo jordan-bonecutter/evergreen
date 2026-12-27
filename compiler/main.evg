@@ -16,6 +16,7 @@ use getter::get_module;
 use fmt::tool;
 use forward::forward;
 use chains::thread;
+use c_entries::bounded_entries;
 use inline::Inline;
 use locals::localize;
 use pieces::spread;
@@ -184,6 +185,7 @@ fn compile(options: Options, skips: Vec<usize>) {
 	if options.library || skips.len != 0 {
 		return;
 	}
+	bounded_entries(&lowering);
 	let origins = Inline::new(&mut lowering.program, lowering.apart()).all();
 	thread(lowering.typing.evaluator, &mut lowering.program);
 	localize(&mut lowering.program);
@@ -213,7 +215,13 @@ fn compile(options: Options, skips: Vec<usize>) {
 	let bytes = emitted.bytes.take();
 	if options.symbols {
 		let names = routine_names(&mut evaluator, &lowering.queue, &origins);
-		if symbolize(&mut bytes, emitted.start, &emitted.routines, &names) is None {
+		if symbolize(
+			&mut bytes,
+			emitted.start,
+			&emitted.routines,
+			&emitted.entries,
+			&names,
+		) is None {
 			stop(
 				"`--symbols` writes an ELF symbol table, and the {options.platform} platform does not make a 64-bit ELF file: symbols are emitted for Linux and Android today"
 			);

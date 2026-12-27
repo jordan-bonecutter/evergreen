@@ -27,7 +27,7 @@ for source in "$here"/activity/*.evg; do
 done
 echo "shared ok: raw operations are refused outside a trusted function"
 if [ "$(uname -m)" = x86_64 ] && command -v cc > /dev/null; then
-	cc -O1 -o "$out/host" "$here/host.c" -ldl
+	cc -O1 -pthread -o "$out/host" "$here/host.c" -ldl
 	"$out/host" "$out/libevergreen.so" | cmp - "$here/expected"
 	echo "shared ok: C loads an x86_64 object with dlopen, calls it and is called by it"
 else

@@ -1,0 +1,208 @@
+use evaluator::Evaluator;
+use inline::reachable;
+use inst::Inst;
+use lowering::Lowering;
+use program::Program;
+use value::Value;
+
+/// For each routine, whether it or anything it calls runs the operation `storage`: the one
+/// that reaches the allocator's storage through the thread's context.
+fn storing(program: &Program, evaluator: &Evaluator, storage: Option<usize>) -> Vec<bool> {
+	let count = program.routines.len;
+	let found = Vec<bool>::filled(false, count);
+	if storage is None {
+		return found;
+	}
+	let wanted = storage as Some;
+	for index in 0..count {
+		let insts = &program.routines.try_index(index).or_panic().insts;
+		for i in 0..insts.len {
+			if insts[i].kind == Inst::OP {
+				let emit = evaluator.ops.try_index(insts[i].number).or_panic().emit;
+				if emit is Function && (emit as Function) == wanted {
+					*found.try_index(index).or_panic() = true;
+				}
+			}
+		}
+	}
+	let changed = true;
+	while changed {
+		changed = false;
+		for index in 0..count {
+			if *found.try_index(index).or_panic() {
+				continue;
+			}
+			let insts = &program.routines.try_index(index).or_panic().insts;
+			for i in 0..insts.len {
+				if insts[i].kind == Inst::CALL && *found.try_index(insts[i].number).or_panic() {
+					*found.try_index(index).or_panic() = true;
+					changed = true;
+				}
+			}
+		}
+	}
+	found
+}
+
+/// For each routine, the most stack it and what it calls can take, or `None` when it can
+/// reach itself again: its own frame and the largest bound among its callees.
+fn stack_bounds(program: &Program, frames: &Vec<usize>) -> Vec<Option<usize>> {
+	let count = program.routines.len;
+	let bounds = Vec<Option<usize>>::filled(Option::None(), count);
+	let open = Vec<bool>::filled(false, count);
+	let done = Vec<bool>::filled(false, count);
+	for index in 0..count {
+		bound(program, frames, index, &mut bounds, &mut open, &mut done);
+	}
+	bounds
+}
+
+fn bound(
+	program: &Program,
+	frames: &Vec<usize>,
+	index: usize,
+	bounds: &mut Vec<Option<usize>>,
+	open: &mut Vec<bool>,
+	done: &mut Vec<bool>,
+) -> Option<usize> {
+	if *done.try_index(index).or_panic() {
+		return *bounds.try_index(index).or_panic();
+	}
+	if *open.try_index(index).or_panic() {
+		return Option::None();
+	}
+	*open.try_index(index).or_panic() = true;
+	let deepest: usize = 0;
+	let unbounded = false;
+	let insts = &program.routines.try_index(index).or_panic().insts;
+	let dead = dead_ends(program, index);
+	for i in 0..insts.len {
+		if insts[i].kind != Inst::CALL || unbounded || *dead.try_index(i).or_panic() {
+			continue;
+		}
+		let below = bound(program, frames, insts[i].number, bounds, open, done);
+		if below is None {
+			unbounded = true;
+		} else if (below as Some) > deepest {
+			deepest = below as Some;
+		}
+	}
+	*open.try_index(index).or_panic() = false;
+	*done.try_index(index).or_panic() = true;
+	let total: Option<usize> = if unbounded {
+		Option::None()
+	} else {
+		Option::Some(deepest + *frames.try_index(index).or_panic())
+	};
+	*bounds.try_index(index).or_panic() = total;
+	total
+}
+
+/// Refuses a function C may call when the stack it takes has no bound, when it reaches a
+/// routine that can call itself again, on a platform that has no stack of its own to run it on.
+fn bounded_entries(lowering: &Lowering) {
+	let program = &lowering.program;
+	if program.stack is Some {
+		return;
+	}
+	let count = program.routines.len;
+	let reached = reachable(program);
+	let targets = Vec<Option<usize>>::filled(Option::None(), count);
+	for i in 0..program.exports.len {
+		*targets.try_index(program.exports[i].routine).or_panic() = Option::Some(
+			program.exports[i].at
+		);
+	}
+	for index in 0..count {
+		if !*reached.try_index(index).or_panic() {
+			continue;
+		}
+		let insts = &program.routines.try_index(index).or_panic().insts;
+		for i in 0..insts.len {
+			if insts[i].kind == Inst::ENTRY {
+				*targets.try_index(insts[i].number).or_panic() = Option::Some(insts[i].at);
+			}
+		}
+	}
+	let state = Vec<usize>::filled(STACK_UNSEEN, count);
+	for index in 0..count {
+		let site = *targets.try_index(index).or_panic();
+		if site is None {
+			continue;
+		}
+		let cycle = recursion(program, index, &mut state);
+		if cycle is Some {
+			let recurring = cycle as Some;
+			lowering.typing.evaluator.fail(
+				site as Some,
+				"C runs `{entered_name(lowering, index)}` on a stack it sized without asking, and this platform has no stack of its own to give it, so the stack it takes needs a bound, but `{entered_name(lowering, recurring)}` ({entered_place(lowering, recurring)}) can call itself again",
+			);
+		}
+	}
+}
+
+const STACK_UNSEEN = 0;
+const STACK_OPEN = 1;
+const STACK_BOUNDED = 2;
+
+fn recursion(program: &Program, index: usize, state: &mut Vec<usize>) -> Option<usize> {
+	if *state.try_index(index).or_panic() == STACK_BOUNDED {
+		return Option::None();
+	}
+	if *state.try_index(index).or_panic() == STACK_OPEN {
+		return Option::Some(index);
+	}
+	*state.try_index(index).or_panic() = STACK_OPEN;
+	let insts = &program.routines.try_index(index).or_panic().insts;
+	let dead = dead_ends(program, index);
+	for i in 0..insts.len {
+		if insts[i].kind == Inst::CALL && !*dead.try_index(i).or_panic() {
+			let found = recursion(program, insts[i].number, state);
+			if found is Some {
+				return found;
+			}
+		}
+	}
+	*state.try_index(index).or_panic() = STACK_BOUNDED;
+	Option::None()
+}
+
+fn entered_name(lowering: &Lowering, index: usize) -> str {
+	let function = *lowering.queue.try_index(index).or_panic();
+	let declaration = lowering.typing.evaluator.functions
+		.try_index(function)
+		.or_panic().declaration;
+	lowering.typing.evaluator.tree.declarations.try_index(declaration).or_panic().name
+}
+
+/// For each instruction of a routine, whether it is a call on a dead end: a straight run that
+/// ends in a call that never returns. A function C may call is proven not to panic, so it never
+/// takes a run that ends in one, and what such a run calls takes none of its stack.
+fn dead_ends(program: &Program, index: usize) -> Vec<bool> {
+	let insts = &program.routines.try_index(index).or_panic().insts;
+	let dead = Vec<bool>::filled(false, insts.len);
+	let ending = false;
+	let at = insts.len;
+	while at > 0 {
+		at -= 1;
+		let inst = insts.try_index(at).or_panic();
+		if inst.kind >= Inst::BLOCK && inst.kind <= Inst::LEAVE {
+			ending = false;
+		} else if inst.kind == Inst::CALL {
+			if !program.routines.try_index(inst.number).or_panic().returns() {
+				ending = true;
+			}
+			*dead.try_index(at).or_panic() = ending;
+		}
+	}
+	dead
+}
+
+fn entered_place(lowering: &Lowering, index: usize) -> String {
+	let function = *lowering.queue.try_index(index).or_panic();
+	let declaration = lowering.typing.evaluator.functions
+		.try_index(function)
+		.or_panic().declaration;
+	let at = lowering.typing.evaluator.tree.declarations.try_index(declaration).or_panic().at;
+	lowering.typing.evaluator.sources.place(at)
+}

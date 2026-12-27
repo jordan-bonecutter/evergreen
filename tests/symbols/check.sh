@@ -20,7 +20,7 @@ built() {
 named() {
 	local file=$1 name=$2 text value
 	text=$(readelf -SW "$file" | sed 's/^ *\[ *[0-9]*\]//' | awk '$1 == ".text" { print $3, $5 }')
-	value=$(readelf -sW "$file" | awk -v name="$name" '$4 == "FUNC" && $8 == name { print $2; exit }')
+	value=$(readelf -sW "$file" | awk -v name="$name" '$4 == "FUNC" && $8 == name && !found { print $2; found = 1 }')
 	if [ -z "$text" ] || [ -z "$value" ]; then
 		echo "FAIL symbols: $file has no function named $name"
 		exit 1
@@ -54,8 +54,10 @@ if command -v qemu-aarch64 > /dev/null; then
 fi
 built shared.arm64.so "$root/tests/shared/main.evg" --machine aarch64/shared --platform android/aarch64/shared
 named "$out/shared.arm64.so" main::main
+named "$out/shared.arm64.so" main::opened::c_entry
 same "$out/shared.arm64.so"
 built shared.so "$root/tests/shared/main.evg" --machine x86_64/shared --platform x86_64-linux/shared
 named "$out/shared.so" main::main
+named "$out/shared.so" main::opened::c_entry
 same "$out/shared.so"
-echo "symbols ok: executables and shared objects name their routines, and the loaded bytes are those of a build without --symbols"
+echo "symbols ok: executables and shared objects name their routines and C entries, and the loaded bytes are those of a build without --symbols"

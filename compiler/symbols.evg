@@ -6,7 +6,8 @@ const ELF_MAGIC = 0x464C457F;
 const LITTLE_ENDIAN_64 = 0x0102;
 const LOADED = 1;
 
-/// Appends `.symtab` and `.strtab`, naming the start and each routine, to a 64-bit
+/// Appends `.symtab` and `.strtab`, naming the start, each routine and each routine's C entry
+/// (its name with `::c_entry`), to a 64-bit
 /// little-endian ELF image, with a section header table that keeps the image's own sections.
 /// Of the bytes already there only the header's section fields change. `None` when the image
 /// is not such a file.
@@ -14,6 +15,7 @@ fn symbolize(
 	image: &mut Vec<u8>,
 	start: Span,
 	routines: &Vec<Span>,
+	entries: &Vec<Span>,
 	names: &Vec<String>,
 ) -> Option<()> {
 	if number(image, 0, 4)? != ELF_MAGIC || number(image, 4, 2)? != LITTLE_ENDIAN_64 {
@@ -29,7 +31,7 @@ fn symbolize(
 	let shift = shift(image, start.start)?;
 	let text = ran(&sections).or(sections.len);
 	if text == sections.len {
-		sections.push(whole_code(&mut titles, start, routines, shift));
+		sections.push(whole_code(&mut titles, start, routines, entries, shift));
 	}
 	let table = SymbolTable::new(text, shift);
 	if start.start + shift == number(image, 24, 8)? {
@@ -37,6 +39,12 @@ fn symbolize(
 	}
 	for i in 0..routines.len.min(names.len) {
 		table.add(names[i].as_str(), routines[i]);
+	}
+	for i in 0..entries.len.min(names.len) {
+		if entries[i].count != 0 {
+			let label = "{names[i]}::c_entry";
+			table.add(label.as_str(), entries[i]);
+		}
 	}
 	aligned(image);
 	let listed = Section::of(
@@ -74,9 +82,21 @@ fn symbolize(
 	patched(image, 62, named, 2)
 }
 
-/// A `.text` over the start and the routines, for an image whose platform wrote no sections.
-fn whole_code(titles: &mut Vec<u8>, start: Span, routines: &Vec<Span>, shift: usize) -> Section {
+/// A `.text` over the start, the routines and their C entries, for an image whose platform
+/// wrote no sections.
+fn whole_code(
+	titles: &mut Vec<u8>,
+	start: Span,
+	routines: &Vec<Span>,
+	entries: &Vec<Span>,
+	shift: usize,
+) -> Section {
 	let last = if routines.is_empty() { start } else { *routines.last() };
+	for i in 0..entries.len {
+		if entries[i].start + entries[i].count > last.start + last.count {
+			last = entries[i];
+		}
+	}
 	let made = Section::of(
 		titled(titles, ".text"),
 		Section::PROGRAM,
