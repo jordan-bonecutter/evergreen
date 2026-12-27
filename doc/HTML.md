@@ -70,7 +70,7 @@ with its `expected`, as `examples/ui/check.sh` does (see Testing in
 
 `examples/html/docs/` is a documentation viewer: it fetches the `std/`
 sources as one file (each starts with a form feed and its path), reads their
-declarations in Evergreen and shows them; `doc.evg` is the same reader as a
+declarations in Evergreen and shows them; `doc/` is the same reader as a
 command, `doc std::vec`.
 
 | `Element<M>` | |

@@ -1,0 +1,164 @@
+use main::dashboard::Climate;
+use main::dashboard::Dashboard;
+use main::message::Message;
+use std::env::argument;
+use std::font::font::Font;
+use std::fs::read_file;
+use std::time::duration::Nanoseconds;
+use std::time::instant::Instant;
+use std::ui::app::App;
+use std::ui::event::Event;
+use std::ui::motion::easing::Easing;
+use std::ui::motion::tween::Tween;
+use std::ui::native::faces::Faces;
+use std::ui::native::loaded::Loaded;
+use std::ui::native::stage::Stage;
+use std::ui::node::Node;
+
+const WIDTH: usize = 800;
+const HEIGHT: usize = 480;
+const VSYNC: i64 = 16666667;
+const WARM: usize = 10;
+const GLIDE = Easing { x1: 0.2, y1: 0.9, x2: 0.2, y2: 1.0 };
+
+type Lap = pattern {
+	Board(Message),
+	Moved,
+};
+
+type Spans = struct {
+	update: Vec<i64>;
+	view: Vec<i64>;
+	layout: Vec<i64>;
+	list: Vec<i64>;
+	batch: Vec<i64>;
+	frame: Vec<i64>;
+};
+
+type Race = struct {
+	board: Dashboard;
+	climb: Tween;
+};
+
+impl App<Lap> for Race {
+	mut method& update(message: Lap, event: &Event) {
+		match message {
+			Board(inner) => {
+				self.board.update(inner, event);
+			}
+			Moved => {
+				self.board.speed = (self.climb.at(event.now) + 0.5).into_usize_trunc();
+			}
+		}
+	}
+
+	method& view() -> Node<Lap> {
+		self.board
+			.view()
+			.map(fn(inner: Message) -> Lap { Lap::Board(inner) })
+			.on_frame(Lap::Moved())
+	}
+}
+
+fn column(to: &mut String, nanoseconds: i64) {
+	let hundreds = (nanoseconds + 50) / 100;
+	let number = "{hundreds / 10}.{hundreds % 10}";
+	while to.len() % 8 + number.len() < 8 {
+		to.push(' ');
+	}
+	to.push_str(number.as_str());
+}
+
+fn line(name: str, spans: &mut Vec<i64>) {
+	spans.sort();
+	let total: i64 = 0;
+	for span in spans.iter() {
+		total += *span;
+	}
+	let count = spans.len.into_i64_trunc();
+	let text = String::new();
+	text.push_str(name);
+	while text.len() < 16 {
+		text.push(' ');
+	}
+	column(&mut text, spans.try_index(spans.len / 2).map(fn(span: &i64) -> i64 { *span }).or(0));
+	column(&mut text, if count > 0 { total / count } else { 0 });
+	column(
+		&mut text,
+		spans.try_index(spans.len.max(1) - 1).map(fn(span: &i64) -> i64 { *span }).or(0),
+	);
+	text.push('\n');
+	print(text);
+}
+
+fn main() {
+	let frames = argument(1)
+		.and_then(fn(text: str) -> Option<usize> { usize::parse(text) })
+		.or(600);
+	let path = argument(2).or("LiberationSans-Regular.ttf");
+	let file = read_file(path).expect("usage: frame [frames] [font.ttf]");
+	let font = Font::parse(file).expect("the font parses");
+	let start = Instant { nanoseconds: 1000000000 };
+	let race = Race {
+		board: Dashboard { chosen: 1, climate: Climate { degrees: 21 }, speed: 0 },
+		climb: Tween {
+			from: 0.0,
+			to: 240.0,
+			start: start,
+			duration: Nanoseconds { count: VSYNC * (WARM + frames).into_i64_trunc() },
+			easing: GLIDE,
+		},
+	};
+	let stage = Stage<Lap, Race>::new(race, Faces::new(font, Vec<Loaded>::new()));
+	stage.frame(WIDTH, HEIGHT, 1.0);
+	let spans = Spans {
+		update: Vec<i64>::new(),
+		view: Vec<i64>::new(),
+		layout: Vec<i64>::new(),
+		list: Vec<i64>::new(),
+		batch: Vec<i64>::new(),
+		frame: Vec<i64>::new(),
+	};
+	for frame in 0..WARM + frames {
+		let now = start.add(Nanoseconds { count: VSYNC * frame.into_i64_trunc() });
+		let began = Instant::now();
+		stage.tick(now);
+		let updated = Instant::now();
+		stage.page = stage.app.view();
+		stage.changed = false;
+		let viewed = Instant::now();
+		stage.layout.run<Lap>(&stage.page, &mut stage.faces, WIDTH.into_f32(), HEIGHT.into_f32());
+		let laid = Instant::now();
+		stage.list.build<Lap>(&stage.page, &stage.layout, &stage.faces);
+		let listed = Instant::now();
+		stage.batch.build(
+			&stage.list,
+			&mut stage.faces,
+			&mut stage.glyphs,
+			WIDTH.into_f32(),
+			HEIGHT.into_f32(),
+			1.0,
+			stage.most,
+		);
+		let batched = Instant::now();
+		if frame >= WARM {
+			spans.update.push((updated - began).count);
+			spans.view.push((viewed - updated).count);
+			spans.layout.push((laid - viewed).count);
+			spans.list.push((listed - laid).count);
+			spans.batch.push((batched - listed).count);
+			spans.frame.push((batched - began).count);
+		}
+	}
+	print(
+		"dashboard at {WIDTH}x{HEIGHT}: {stage.layout.boxes.len} boxes, {stage.list.glyphs.len} glyphs, {stage.batch.vertices.len} vertices, {stage.batch.draws.len} draws; speed {stage.app.board.speed}\n"
+	);
+	print("{frames} animated frames\n");
+	print("microseconds      median    mean     max\n");
+	line("update", &mut spans.update);
+	line("view", &mut spans.view);
+	line("layout", &mut spans.layout);
+	line("display list", &mut spans.list);
+	line("batch", &mut spans.batch);
+	line("frame", &mut spans.frame);
+}

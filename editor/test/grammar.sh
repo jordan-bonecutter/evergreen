@@ -16,4 +16,8 @@ if ! tree-sitter parse --quiet --paths "$files" > "$files.out" 2>&1; then
 	exit 1
 fi
 tree-sitter query --quiet queries/evergreen/highlights.scm "$root/std/vec.evg" > /dev/null 2>&1
+if ! tree-sitter query queries/evergreen/highlights.scm "$root/examples/modules/shapes/perimeter/main.evg" 2> /dev/null | grep -q 'module, start: (0, 4), end: (0, 8), text: `main`'; then
+	echo "FAIL the editor grammar does not highlight main:: in a use path as a module"
+	exit 1
+fi
 echo "the editor grammar parses every file"

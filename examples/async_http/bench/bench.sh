@@ -5,8 +5,8 @@ compiler=${1:?usage: bench.sh path/to/evergreen-compiler [seconds]}
 seconds=${2:-5}
 work=$(mktemp -d)
 trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$work"' EXIT
-(cd "$here/.." && "$compiler" server.evg -o "$work/async")
-(cd "$here/../../http" && "$compiler" server.evg -o "$work/blocking")
+(cd "$here/.." && "$compiler" . -o "$work/async")
+(cd "$here/../../http" && "$compiler" . -o "$work/blocking")
 go build -o "$work/load" "$here/load.go"
 go build -o "$work/go" "$here/trivial.go"
 
