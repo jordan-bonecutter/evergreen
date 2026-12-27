@@ -10,7 +10,8 @@ mkdir -p build "$bin"
 ./build/stage1 compiler/bundler -o build/bundler
 ./build/bundler . build/library.bundle
 ./build/stage1 compiler/main.evg --bundle build/library.bundle --stamp $commit -o build/stage2
-./build/stage2 compiler/lsp --bundle build/library.bundle -o build/evergreen-lsp
+./build/stage2 compiler/lsp --bundle build/library.bundle -o build/evergreen-lsp.next
+mv build/evergreen-lsp.next build/evergreen-lsp
 place() {
 	cp "$1" "$bin/$2.new"
 	mv "$bin/$2.new" "$bin/$2"
