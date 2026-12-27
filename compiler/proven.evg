@@ -86,7 +86,7 @@ impl Proven {
 		let slot = key.low.into_usize_trunc() & (slots - 1);
 		for tries in 0..slots {
 			let found = self.at(slot);
-			if found == key || found.is_none() {
+			if found == key || vacant(found) {
 				return Option<usize>::Some(slot);
 			}
 			slot = (slot + 1) & (slots - 1);
@@ -118,7 +118,7 @@ impl Proven {
 		if slot is None {
 			return;
 		}
-		if self.at(slot as Some).is_none() {
+		if vacant(self.at(slot as Some)) {
 			self.held += 1;
 		}
 		store(&mut self.bytes, HEADER + ENTRY * (slot as Some), key.low);
@@ -136,7 +136,7 @@ impl Proven {
 		self.reset(salt, slots * 2);
 		for slot in 0..slots {
 			let key = old.at(slot);
-			if !key.is_none() {
+			if !vacant(key) {
 				self.put(key);
 			}
 		}
@@ -173,4 +173,8 @@ fn store(bytes: &mut Vec<u8>, at: usize, word: u64) {
 		return;
 	}
 	word.write_le(&mut bytes.data[at..at + 8] as &mut array_head(u8));
+}
+
+fn vacant(slot: Digest) -> bool {
+	slot.low == 0 && slot.high == 0
 }

@@ -5,6 +5,7 @@ use platform::command_line::split;
 use platform::image::*;
 use platform::kernel32::*;
 use platform::listing::list_into;
+use platform::slot::Slot;
 use platform::state::runtime;
 use platform::wide::*;
 use platform::wide_path::WidePath;
@@ -52,8 +53,6 @@ const NANOSECONDS: u64 = 1000000000;
 ideal fn cache_address(result: Register) -> list(Byte) {
 	mov_ri(result, RUNTIME + ARGUMENTS_AT)
 }
-
-fn cache_start() -> usize = register_op(cache_address);
 
 fn storage() -> &mut array(usize, 64) = register_op(runtime);
 
@@ -154,42 +153,45 @@ fn narrowed(parts: &Vec<Vec<u16>>) -> Vec<String> {
 	texts
 }
 
-fn cached(at: usize) -> Option<Slice<Ended>> by {trustme} {
-	let cache = forge(&mut array(usize, 4), cache_start());
-	if at > 2 || cache[at] == 0 {
+/// The runtime's argument cache, two words per `Slot`, reached only by `cached` and `cache`. It is one global with no lock: two threads asking first at once may each build and store the same list, and a reader between a pointer's store and its length's sees a stale or empty length.
+fn cache_words() -> &mut array(usize, 4) = register_op(cache_address);
+
+fn cached(slot: Slot) -> Option<Slice<Ended>> by {trustme} {
+	let at = slot.word();
+	let words = cache_words();
+	if words[at] == 0 {
 		return Option::None();
 	}
 	Option::Some(Slice<Ended> {
-		data: forge(&const array_head(Ended), cache[at]),
-		len: cache[at + 1],
+		data: forge(&const array_head(Ended), words[at]),
+		len: words[at + 1],
 	})
 }
 
-fn cache(at: usize, made: Slice<Ended>) by {trustme} {
-	let cache = forge(&mut array(usize, 4), cache_start());
-	if at <= 2 {
-		cache[at] = made.data as usize;
-		cache[at + 1] = made.len;
-	}
+fn cache(slot: Slot, made: Slice<Ended>) by {trustme} {
+	let at = slot.word();
+	let words = cache_words();
+	words[at] = made.data as usize;
+	words[at + 1] = made.len;
 }
 
 fn arguments() -> Slice<Ended> {
-	let known = cached(0);
+	let known = cached(Slot::Arguments());
 	if known is Some {
 		return known as Some;
 	}
 	let made = ended(&narrowed(&split(&command_line())));
-	cache(0, made);
+	cache(Slot::Arguments(), made);
 	made
 }
 
 fn environment() -> Slice<Ended> {
-	let known = cached(2);
+	let known = cached(Slot::Environment());
 	if known is Some {
 		return known as Some;
 	}
 	let made = ended(&narrowed(&environment_block()));
-	cache(2, made);
+	cache(Slot::Environment(), made);
 	made
 }
 

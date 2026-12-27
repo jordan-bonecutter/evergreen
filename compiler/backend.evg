@@ -85,7 +85,7 @@ impl Backend {
 		let platform = evaluator.target_module("platform");
 		let lister = evaluator.target_function(machine, "registers");
 		let listed = evaluator.call(lister, 0, 0);
-		if listed.kind != Value::LIST {
+		if !(listed is List) {
 			evaluator.fail(0, "`registers` must return a list");
 		}
 		if listed.span().count < 2 {
@@ -97,7 +97,7 @@ impl Backend {
 		}
 		let allocatable = registers.len;
 		let floats = evaluator.call(evaluator.target_function(machine, "float_registers"), 0, 0);
-		if floats.kind != Value::LIST || allocatable + floats.span().count > 62 {
+		if !(floats is List) || allocatable + (floats as List).count > 62 {
 			evaluator.fail(
 				0,
 				"`float_registers` must return a list, and a machine has at most 62 registers to give out",
@@ -170,7 +170,7 @@ impl Backend {
 	}
 
 	mut method& number(value: isize) {
-		self.pass(Value::integer(Integer128::signed(value)));
+		self.pass(Value::Integer(Integer128::signed(value)));
 	}
 
 	mut method& count(value: usize) {
@@ -391,7 +391,7 @@ impl Backend {
 			count += 1;
 		}
 		if constant is Some {
-			self.pass(Value::integer(Integer128::from(constant as Some)));
+			self.pass(Value::Integer(Integer128::from(constant as Some)));
 			count += 1;
 		}
 		if size != 0 {
@@ -547,7 +547,7 @@ impl Backend {
 		let span = pinned.span();
 		for i in 0..span.count {
 			let value = *self.evaluator.values.try_index(span.start + i).or_panic();
-			if value.kind != Value::UNIT {
+			if !(value is Unit) {
 				self.taken.push(self.register(value));
 			}
 		}
@@ -574,7 +574,7 @@ impl Backend {
 	}
 
 	mut method& pinned_or_free(pinned: Value, float: bool) -> usize {
-		if pinned.kind != Value::UNIT {
+		if !(pinned is Unit) {
 			return self.register(pinned);
 		}
 		if float { self.free_float() } else { self.free() }
@@ -597,16 +597,16 @@ impl Backend {
 	mut method& planned(info: OpInfo) -> Plan {
 		self.taken.clear();
 		self.take(info.operands);
-		if info.result.kind != Value::UNIT {
+		if !(info.result is Unit) {
 			self.taken.push(self.register(info.result));
 		}
 		self.take(info.clobbers);
-		if info.count > MOST && info.emit.kind == Value::FUNCTION {
+		if info.count > MOST && info.emit is Function {
 			self.fail(
 				"a machine operation whose bytes depend on its registers takes at most {MOST} values"
 			);
 		}
-		let fixed = info.emit.kind != Value::FUNCTION;
+		let fixed = !(info.emit is Function);
 		let plan = Plan {
 			known: true,
 			operands: Span { start: self.operands.len, count: info.count },
@@ -615,7 +615,7 @@ impl Backend {
 			branch: info.branch,
 			immediate: info.immediate,
 			branch_immediate: info.branch_immediate,
-			fixed: fixed || info.result.kind != Value::UNIT,
+			fixed: fixed || !(info.result is Unit),
 			busy: 0,
 		};
 		let pinned = info.operands.span();
@@ -625,13 +625,13 @@ impl Backend {
 			let pin = if i < pinned.count {
 				*self.evaluator.values.try_index(pinned.start + i).or_panic()
 			} else {
-				Value::unit()
+				Value::Unit()
 			};
 			let float = info.function != 0 && self.floats(self.evaluator.parameter(signature, i));
 			first = first || (i == 0 && float);
 			let register = self.pinned_or_free(pin, float);
 			self.operands.push(register);
-			self.pinned.push(fixed || pin.kind != Value::UNIT);
+			self.pinned.push(fixed || !(pin is Unit));
 		}
 		let float = info.function != 0 && self.floats(signature.result);
 		if info.has_result && !plan.fixed && info.count != 0 && float == first {
@@ -665,7 +665,7 @@ impl Backend {
 	mut method& entry() {
 		self.number(0);
 		let probe = self.evaluator.call(self.start, 1, 0);
-		if probe.kind != Value::LIST {
+		if !(probe is List) {
 			self.fail("expected a list of bytes");
 		}
 		self.count(probe.span().count);
@@ -1025,7 +1025,7 @@ impl Backend {
 		}
 		self.number(offset);
 		self.count(size);
-		self.pass(Value::integer(Integer128::from(value)));
+		self.pass(Value::Integer(Integer128::from(value)));
 		self.put(encoder, 3 + (encoder == self.encoders.store_constant).into_usize());
 		self.learn(transfer, start);
 	}
@@ -1181,7 +1181,7 @@ impl Backend {
 		}
 		self.pass(*self.registers.try_index(result).or_panic());
 		self.pass(*self.registers.try_index(from).or_panic());
-		self.pass(Value::integer(Integer128::from(value)));
+		self.pass(Value::Integer(Integer128::from(value)));
 		let bytes = self.evaluator.call(encoder, 3, 0);
 		let start = self.encoded_bytes.len;
 		if !self.evaluator.bytes_into(bytes, &mut self.encoded_bytes) {
@@ -1475,7 +1475,7 @@ impl Backend {
 		}
 		let start = self.code.len;
 		self.pass(*self.registers.try_index(register).or_panic());
-		self.pass(Value::integer(Integer128::from(bits)));
+		self.pass(Value::Integer(Integer128::from(bits)));
 		self.put(self.encoders.constant, 2);
 		self.learn(transfer, start);
 	}
@@ -1649,7 +1649,7 @@ impl Backend {
 		}
 		self.run(
 			plan,
-			(if plan.emit.kind == Value::FUNCTION { plan.emit.id().into_u64() } else { 0 }) << 42
+			(if plan.emit is Function { (plan.emit as Function).into_u64() } else { 0 }) << 42
 				| form << 6
 				| result.into_u64(),
 			result,
@@ -1660,7 +1660,7 @@ impl Backend {
 	}
 
 	mut method& run(plan: Plan, form: u64, result: usize) {
-		if plan.emit.kind != Value::FUNCTION {
+		if !(plan.emit is Function) {
 			self.append(plan.emit);
 			return;
 		}

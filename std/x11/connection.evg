@@ -71,7 +71,7 @@ fn written(socket: &Socket, bytes: str) -> Result<(), X11Error> {
 	while rest.len > 0 {
 		let count = socket.send(rest);
 		if count is Err {
-			return Result::Err(X11Error::Writing(count.error()));
+			return Result::Err(X11Error::Writing((count as Err)));
 		}
 		let done = count as Ok;
 		if done == 0 || done > rest.len {
@@ -95,19 +95,19 @@ impl Connection {
 		let address = found as Some;
 		let opened = connect(address.path.as_str());
 		if opened is Err {
-			return Result::Err(X11Error::Unreachable((address.path.clone(), opened.error())));
+			return Result::Err(X11Error::Unreachable((address.path.clone(), (opened as Err))));
 		}
 		let socket = opened as Ok;
 		let hello = written(&socket, greeting(&cookie(&address)).as_str());
 		if hello is Err {
-			return Result::Err(hello.error());
+			return Result::Err(hello as Err);
 		}
 		let inbox = Inbox::new();
 		let length: usize = HEAD;
 		while inbox.waiting().len < length {
 			let read = Self::read(&socket, &mut inbox, WAITING);
 			if read is Err {
-				return Result::Err(read.error());
+				return Result::Err(read as Err);
 			}
 			let head = inbox.waiting();
 			if head.len >= HEAD {
@@ -117,7 +117,7 @@ impl Connection {
 		let answer = inbox.waiting().try_slice(0, length).or("");
 		let setup = parse(answer, address.screen);
 		if setup is Err {
-			return Result::Err(setup.error());
+			return Result::Err(setup as Err);
 		}
 		inbox.consume(length);
 		Result::Ok(Self {
@@ -163,7 +163,7 @@ impl Connection {
 		}
 		let done = written(&self.socket, (sealed as Some).as_str());
 		if done is Err {
-			return Result::Err(done.error());
+			return Result::Err(done as Err);
 		}
 		self.sent = self.sent + 1;
 		Result::Ok(self.sent)
@@ -172,7 +172,7 @@ impl Connection {
 	mut method& ask(request: Request) -> Result<Reply, X11Error> {
 		let sent = self.send(request);
 		if sent is Err {
-			return Result::Err(sent.error());
+			return Result::Err(sent as Err);
 		}
 		let sequence = sent as Ok;
 		let answer = Option<Result<Reply, X11Error>>::None();
@@ -185,13 +185,13 @@ impl Connection {
 	mut method& awaited(sequence: u16) -> Option<Result<Reply, X11Error>> {
 		let next = self.inbox.next(self.completion);
 		if next is Err {
-			return Option::Some(Result<Reply, X11Error>::Err(next.error()));
+			return Option::Some(Result<Reply, X11Error>::Err((next as Err)));
 		}
 		let found = next as Ok;
 		if found is None {
 			let read = Self::read(&self.socket, &mut self.inbox, WAITING);
 			if read is Err {
-				return Option::Some(Result<Reply, X11Error>::Err(read.error()));
+				return Option::Some(Result<Reply, X11Error>::Err((read as Err)));
 			}
 			return Option::None();
 		}
@@ -229,7 +229,7 @@ impl Connection {
 		while next is Ok && next.get() is None {
 			let read = Self::read(&self.socket, &mut self.inbox, DONT_WAIT);
 			if read is Err {
-				return Result::Err(read.error());
+				return Result::Err(read as Err);
 			}
 			if !(read as Ok) {
 				return next;

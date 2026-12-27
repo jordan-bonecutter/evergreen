@@ -101,6 +101,8 @@ type Verifier = struct {
 	preset: usize;
 	modeling: bool;
 	contracted: usize;
+	contract: Option<usize>;
+	stating: usize;
 	stated: Vec<usize>;
 	tried: Vec<bool>;
 	dropped: Vec<bool>;
@@ -210,6 +212,8 @@ impl Verifier {
 			preset: 0,
 			modeling: false,
 			contracted: 0,
+			contract: Option<usize>::None(),
+			stating: 0,
 			stated: Vec<usize>::new(),
 			tried: Vec<bool>::new(),
 			dropped: Vec<bool>::new(),
@@ -1915,7 +1919,7 @@ impl Verifier {
 		let word = self.lowering.known.word;
 		let words = self.borrows.straight(callee, slot);
 		let floors = self.borrows.floors(callee, slot);
-		let lanes = WordSet::none();
+		let lanes = WordSet::empty();
 		for i in 0..floors.len {
 			let length = whole.shifted(floors[i].length * size);
 			let holder = whole.shifted(floors[i].pointer * size);
@@ -2138,6 +2142,7 @@ impl Verifier {
 		let split = false;
 		self.deferred.clear();
 		self.trusting = trusting;
+		let outer = replace(Option<usize>)(&mut self.contract, Option<usize>::Some(index));
 		self.checking = if late { ENSURES } else { WHERE };
 		let i: usize = 0;
 		while i < self.lowering.program.contracts.try_index(index).or_panic().insts.len {
@@ -2154,6 +2159,7 @@ impl Verifier {
 			}
 			i += 1;
 		}
+		self.contract = outer;
 		self.trusting = false;
 		self.checking = BODY;
 	}
@@ -5128,6 +5134,7 @@ impl Verifier {
 			inst.count = 0;
 		}
 		let fact = self.read(self.spot(inst.from), self.lowering.known.boolean);
+		self.stating = inst.at;
 		if inst.count != 0 && !self.tries(inst, fact) {
 			return;
 		}

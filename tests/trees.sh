@@ -32,7 +32,7 @@ tree() {
 	printf '\t\t\t_ => Option<&mut Node>::None(),\n\t\t}\n\t}\n}\n\n'
 	printf 'fn grown(node: Node) -> Node {\n\tNode {\n\t\tbody: match node.body {\n'
 	printf '\t\t\tText(text) => Body::Text(text),\n'
-	each "$1" '\t\t\tWrap#(of) => Body::Wrap#(\n\t\t\t\tWrapped# { by: of.by, inside: Box<Node>::new(grown(of.inside.unwrap())) }\n\t\t\t),'
+	each "$1" '\t\t\tWrap#(of) => Body::Wrap#(\n\t\t\t\tWrapped# { by: of.by, inside: Box<Node>::new(grown(of.inside.unbox())) }\n\t\t\t),'
 	printf '\t\t},\n\t\tname: node.name,\n\t\tcount: node.count + 1,\n\t}\n}\n'
 	cat << 'END'
 

@@ -37,23 +37,23 @@ impl ServerAnswer {
 			|| suite is None
 			|| compression is None
 		{
-			return refuse<ServerAnswer>(TlsError::MALFORMED);
+			return refuse<ServerAnswer>(TlsError::Malformed());
 		}
 		if (version as Some) != 0x0303 || cursor.done() {
-			return refuse<ServerAnswer>(TlsError::NOT_TLS13);
+			return refuse<ServerAnswer>(TlsError::NotTls13());
 		}
 		let chosen = suite as Some;
 		if chosen != AES_128_GCM_SHA256.into_usize()
 			&& chosen != CHACHA20_POLY1305_SHA256.into_usize()
 		{
-			return refuse<ServerAnswer>(TlsError::NO_SHARED_SUITE);
+			return refuse<ServerAnswer>(TlsError::NoSharedSuite());
 		}
 		if (session as Some).len != 0 || (compression as Some) != 0 {
-			return refuse<ServerAnswer>(TlsError::BAD_PARAMETER);
+			return refuse<ServerAnswer>(TlsError::BadParameter());
 		}
 		let listed = cursor.vector(2);
 		if listed is None || !cursor.done() {
-			return refuse<ServerAnswer>(TlsError::MALFORMED);
+			return refuse<ServerAnswer>(TlsError::Malformed());
 		}
 		let retry = is_retry(random as Some);
 		let extensions = Cursor::new(listed as Some);
@@ -65,62 +65,62 @@ impl ServerAnswer {
 			let kind = extensions.number(2);
 			let data = extensions.vector(2);
 			if kind is None || data is None {
-				return refuse<ServerAnswer>(TlsError::MALFORMED);
+				return refuse<ServerAnswer>(TlsError::Malformed());
 			}
 			let inside = Cursor::new(data as Some);
 			let code = kind as Some;
 			if code == 43 {
 				let selected = inside.number(2);
 				if version_seen || selected is None || !inside.done() {
-					return refuse<ServerAnswer>(TlsError::MALFORMED);
+					return refuse<ServerAnswer>(TlsError::Malformed());
 				}
 				if (selected as Some) != 0x0304 {
-					return refuse<ServerAnswer>(TlsError::NOT_TLS13);
+					return refuse<ServerAnswer>(TlsError::NotTls13());
 				}
 				version_seen = true;
 			} else if code == 51 {
 				let named = inside.number(2);
 				if group is Some || named is None {
-					return refuse<ServerAnswer>(TlsError::MALFORMED);
+					return refuse<ServerAnswer>(TlsError::Malformed());
 				}
 				group = named;
 				if !retry {
 					share = inside.vector(2);
 					if share is None {
-						return refuse<ServerAnswer>(TlsError::MALFORMED);
+						return refuse<ServerAnswer>(TlsError::Malformed());
 					}
 				}
 				if !inside.done() {
-					return refuse<ServerAnswer>(TlsError::MALFORMED);
+					return refuse<ServerAnswer>(TlsError::Malformed());
 				}
 			} else if code == 44 && retry {
 				let kept = inside.vector(2);
 				if cookie is Some || kept is None || !inside.done() || (kept as Some).len == 0 {
-					return refuse<ServerAnswer>(TlsError::MALFORMED);
+					return refuse<ServerAnswer>(TlsError::Malformed());
 				}
 				cookie = kept;
 			} else {
-				return refuse<ServerAnswer>(TlsError::UNKNOWN_EXTENSION);
+				return refuse<ServerAnswer>(TlsError::UnknownExtension());
 			}
 		}
 		if !version_seen {
-			return refuse<ServerAnswer>(TlsError::NOT_TLS13);
+			return refuse<ServerAnswer>(TlsError::NotTls13());
 		}
 		let suite_code = chosen.into_u16_trunc();
 		if retry {
 			if group is Some || cookie is None {
-				return refuse<ServerAnswer>(TlsError::BAD_PARAMETER);
+				return refuse<ServerAnswer>(TlsError::BadParameter());
 			}
 			let text = String::new();
 			text.push_str(cookie as Some);
 			return Result::Ok(Self::Retry(RetryRequest { suite: suite_code, cookie: text }));
 		}
 		if group is None || share is None {
-			return refuse<ServerAnswer>(TlsError::BAD_PARAMETER);
+			return refuse<ServerAnswer>(TlsError::BadParameter());
 		}
 		let key = share as Some;
 		if (group as Some) != X25519.into_usize() || key.len != 32 {
-			return refuse<ServerAnswer>(TlsError::NO_SHARED_SUITE);
+			return refuse<ServerAnswer>(TlsError::NoSharedSuite());
 		}
 		let bytes: array(u8, 32) = [0; 32];
 		for at in 0..32 {

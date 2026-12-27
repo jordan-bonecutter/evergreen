@@ -61,7 +61,7 @@ impl Client {
 		let where_ = (path as Some);
 		let opened = connect(where_.as_str());
 		if opened is Err {
-			return Result::Err("{where_}: {opened.error()}");
+			return Result::Err("{where_}: {opened as Err}");
 		}
 		let client = Client { socket: opened as Ok, tag: 0, pending: String::new(), granted: 0 };
 		let auth = Writer::command(AUTH, client.next_tag());
@@ -69,13 +69,13 @@ impl Client {
 		auth.arbitrary(cookie().as_str());
 		let authorised = client.call(auth);
 		if authorised is Err {
-			return Result::Err(authorised.error());
+			return Result::Err(authorised as Err);
 		}
 		let naming = Writer::command(SET_CLIENT_NAME, client.next_tag());
 		naming.properties("application.name", name);
 		let named = client.call(naming);
 		if named is Err {
-			return Result::Err(named.error());
+			return Result::Err(named as Err);
 		}
 		Result::Ok(client)
 	}
@@ -90,7 +90,7 @@ impl Client {
 		while rest.len > 0 {
 			let sent = self.socket.send(rest);
 			if sent is Err {
-				return Result::Err("sending to the sound server: {sent.error()}");
+				return Result::Err("sending to the sound server: {sent as Err}");
 			}
 			let count = sent as Ok;
 			if count == 0 || count > rest.len {
@@ -106,7 +106,7 @@ impl Client {
 		while self.pending.as_str().len < wanted {
 			let received = self.socket.receive(&mut room[0..4096], 4096);
 			if received is Err {
-				return Result::Err("reading from the sound server: {received.error()}");
+				return Result::Err("reading from the sound server: {received as Err}");
 			}
 			let count = (received as Ok).min(4096);
 			if count == 0 {
@@ -120,7 +120,7 @@ impl Client {
 	mut method& packet() -> Result<Reply, String> {
 		let header = self.fill(20);
 		if header is Err {
-			return Result::Err(header.error());
+			return Result::Err(header as Err);
 		}
 		let measured = Packet::length(self.pending.as_str());
 		if measured is None {
@@ -128,7 +128,7 @@ impl Client {
 		}
 		let whole = self.fill(20 + (measured as Some));
 		if whole is Err {
-			return Result::Err(whole.error());
+			return Result::Err(whole as Err);
 		}
 		let parsed = Packet::parse(self.pending.as_str());
 		if parsed is None {
@@ -159,7 +159,7 @@ impl Client {
 		let tag = self.tag;
 		let sent = self.send(request.packet().as_str());
 		if sent is Err {
-			return Result::Err(sent.error());
+			return Result::Err(sent as Err);
 		}
 		let next = self.packet();
 		while next is Ok {
@@ -183,7 +183,7 @@ impl Client {
 		while self.granted == 0 {
 			let next = self.packet();
 			if next is Err {
-				return Result::Err(next.error());
+				return Result::Err(next as Err);
 			}
 			let reply = next as Ok;
 			if reply.command == REQUEST {

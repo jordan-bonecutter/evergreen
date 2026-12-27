@@ -614,9 +614,15 @@ module.exports = grammar({
 
     _type_call_arguments: ($) => seq(
       '(',
-      sepTrailing(choice($._type_argument, alias($._type_named_argument, $.named_argument)), ','),
+      sepTrailing(choice(
+        $._type_argument,
+        alias($._type_named_argument, $.named_argument),
+        alias($._type_const_argument, $.const_argument),
+      ), ','),
       ')',
     ),
+
+    _type_const_argument: ($) => seq('const', field('value', $._type_argument)),
 
     _type_named_argument: ($) => seq(
       field('name', $.identifier),
@@ -780,7 +786,10 @@ module.exports = grammar({
       field('value', $._expression),
     ),
 
-    arguments: ($) => seq('(', sepTrailing(choice($._expression, $.named_argument), ','), ')'),
+    arguments: ($) => seq('(', sepTrailing(choice($._expression, $.named_argument, $.const_argument), ','), ')'),
+
+    // `owned(const T)`: the owner reads and frees the `T`, never writes it.
+    const_argument: ($) => seq('const', field('value', $._expression)),
 
     // `n: ideal len` passes an ideal expression by name.
     named_argument: ($) => seq(

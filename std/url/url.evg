@@ -46,11 +46,11 @@ fn lowered(text: str) -> String {
 
 fn parse_host(text: str) -> Result<String, UrlError> {
 	if text.len == 0 {
-		return Result::Err(UrlError::of(UrlError::NO_HOST));
+		return Result::Err(UrlError::NoHost());
 	}
 	for at in 0..text.len {
 		if !in_host(text.data[at]) {
-			return Result::Err(UrlError::of(UrlError::BAD_HOST));
+			return Result::Err(UrlError::BadHost());
 		}
 	}
 	Result::Ok(lowered(text))
@@ -62,7 +62,7 @@ fn parse_port(text: str) -> Result<Option<u16>, UrlError> {
 	}
 	let port = u16::parse(text.after(1));
 	if port is None || !is_digit(text.data[1]) {
-		return Result::Err(UrlError::of(UrlError::BAD_PORT));
+		return Result::Err(UrlError::BadPort());
 	}
 	Result::Ok(port)
 }
@@ -139,33 +139,33 @@ impl Url {
 	fn parse(text: str) -> Result<Url, UrlError> {
 		for at in 0..text.len {
 			if is_forbidden(text.data[at]) {
-				return Result::Err(UrlError::of(UrlError::FORBIDDEN_BYTE));
+				return Result::Err(UrlError::ForbiddenByte());
 			}
 		}
 		if !escapes_are_whole(text) {
-			return Result::Err(UrlError::of(UrlError::BAD_ESCAPE));
+			return Result::Err(UrlError::BadEscape());
 		}
 		let colon = scheme_length(text);
 		if colon == 0 || colon == text.len || text.data[colon] != ':' {
-			return Result::Err(UrlError::of(UrlError::NO_SCHEME));
+			return Result::Err(UrlError::NoScheme());
 		}
 		let rest = text.after(colon + 1);
 		if rest.len < 2 || rest.data[0] != '/' || rest.data[1] != '/' {
-			return Result::Err(UrlError::of(UrlError::NO_HOST));
+			return Result::Err(UrlError::NoHost());
 		}
 		let rest = rest.after(2);
 		let authority = rest.slice(0, until(rest, "/?#"));
 		if authority.find('@') is Some {
-			return Result::Err(UrlError::of(UrlError::CREDENTIALS));
+			return Result::Err(UrlError::Credentials());
 		}
 		let name = authority.slice(0, until(authority, ":"));
 		let host = parse_host(name);
 		if host is Err {
-			return Result::Err(host.error());
+			return Result::Err(host as Err);
 		}
 		let port = parse_port(authority.after(name.len));
 		if port is Err {
-			return Result::Err(port.error());
+			return Result::Err(port as Err);
 		}
 		let rest = rest.after(authority.len);
 		let path = rest.slice(0, until(rest, "?#"));

@@ -12,27 +12,27 @@ const LONGEST = 8;
 
 fn current(certificate: &Certificate, now: Timestamp) -> Option<X509Error> {
 	if now < certificate.validity.not_before {
-		return Option::Some(X509Error { kind: X509Error::NOT_YET_VALID });
+		return Option::Some(X509Error::NotYetValid());
 	}
 	if certificate.validity.not_after < now {
-		return Option::Some(X509Error { kind: X509Error::EXPIRED });
+		return Option::Some(X509Error::Expired());
 	}
 	Option::None()
 }
 
 fn signed_by(child: &Certificate, issuer: &Certificate) -> Option<X509Error> {
 	if child.issuer.as_str() != issuer.subject.as_str() {
-		return Option::Some(X509Error { kind: X509Error::UNKNOWN_ISSUER });
+		return Option::Some(X509Error::UnknownIssuer());
 	}
 	if child.algorithm is None || !issuer.key.supported() {
-		return Option::Some(X509Error { kind: X509Error::UNSUPPORTED });
+		return Option::Some(X509Error::Unsupported());
 	}
 	if !issuer.key.verify(
 		child.algorithm as Some,
 		child.signed.as_str(),
 		child.signature.as_str(),
 	) {
-		return Option::Some(X509Error { kind: X509Error::BAD_SIGNATURE });
+		return Option::Some(X509Error::BadSignature());
 	}
 	Option::None()
 }
@@ -44,13 +44,13 @@ fn issues(
 	now: Timestamp,
 ) -> Option<X509Error> {
 	if child.issuer.as_str() != issuer.subject.as_str() {
-		return Option::Some(X509Error { kind: X509Error::UNKNOWN_ISSUER });
+		return Option::Some(X509Error::UnknownIssuer());
 	}
 	if !issuer.authority || !issuer.signs_certificates {
-		return Option::Some(X509Error { kind: X509Error::NOT_A_CA });
+		return Option::Some(X509Error::NotACa());
 	}
 	if issuer.path_length is Some && below > (issuer.path_length as Some) {
-		return Option::Some(X509Error { kind: X509Error::TOO_LONG_A_CHAIN });
+		return Option::Some(X509Error::TooLongAChain());
 	}
 	let timely = current(issuer, now);
 	if timely is Some {
@@ -97,7 +97,7 @@ fn verify_chain(
 	now: Timestamp,
 ) -> Result<(), X509Error> {
 	if presented.len == 0 {
-		return reject<()>(X509Error::MALFORMED);
+		return reject<()>(X509Error::Malformed());
 	}
 	let leaf = &presented[0];
 	let timely = current(leaf, now);
@@ -105,10 +105,10 @@ fn verify_chain(
 		return Result::Err(timely as Some);
 	}
 	if !leaf.for_servers {
-		return reject<()>(X509Error::NOT_FOR_SERVERS);
+		return reject<()>(X509Error::NotForServers());
 	}
 	if !names(leaf, host) {
-		return reject<()>(X509Error::WRONG_NAME);
+		return reject<()>(X509Error::WrongName());
 	}
 	let anchors = &roots.certificates;
 	for at in 0..anchors.len {
@@ -119,11 +119,11 @@ fn verify_chain(
 	let used = Vec<bool>::filled(false, presented.len);
 	let at: usize = 0;
 	let below: usize = 0;
-	let failure = X509Error { kind: X509Error::UNKNOWN_ISSUER };
+	let failure = X509Error::UnknownIssuer();
 	for step in 0..LONGEST {
 		let child = presented.try_index(at);
 		if child is None {
-			return reject<()>(X509Error::MALFORMED);
+			return reject<()>(X509Error::Malformed());
 		}
 		let subject = child as Some;
 		for root in 0..anchors.len {
@@ -131,7 +131,7 @@ fn verify_chain(
 			if found is None {
 				return Result::Ok(());
 			}
-			if (found as Some).kind != X509Error::UNKNOWN_ISSUER {
+			if !((found as Some) is UnknownIssuer) {
 				failure = found as Some;
 			}
 		}
@@ -142,7 +142,7 @@ fn verify_chain(
 				let found = issues(&presented[candidate], subject, below, now);
 				if found is None {
 					next = Option<usize>::Some(candidate);
-				} else if (found as Some).kind != X509Error::UNKNOWN_ISSUER {
+				} else if !((found as Some) is UnknownIssuer) {
 					failure = found as Some;
 				}
 			}
@@ -157,5 +157,5 @@ fn verify_chain(
 		}
 		below += 1;
 	}
-	reject<()>(X509Error::TOO_LONG_A_CHAIN)
+	reject<()>(X509Error::TooLongAChain())
 }

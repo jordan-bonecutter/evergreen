@@ -40,14 +40,14 @@ fn hexadecimal(text: str) -> Option<usize> {
 fn agreed_length(headers: &Headers) -> Result<usize, HttpError> {
 	let length = decimal(headers.get("Content-Length").or("").trim());
 	if length is None {
-		return refuse<usize>(HttpError::BAD_LENGTH);
+		return refuse<usize>(HttpError::BadLength());
 	}
 	for at in 0..headers.fields.len {
 		let field = &headers.fields[at];
 		if same_ignoring_case(field.name.as_str(), "Content-Length")
 			&& decimal(field.value.as_str().trim()).or(usize::MAX) != length.or(0)
 		{
-			return refuse<usize>(HttpError::BAD_LENGTH);
+			return refuse<usize>(HttpError::BadLength());
 		}
 	}
 	Result::Ok(length as Some)
@@ -59,7 +59,7 @@ impl Framing {
 			if headers.count("Transfer-Encoding") != 1
 				|| !same_ignoring_case(headers.get("Transfer-Encoding").or("").trim(), "chunked")
 			{
-				return refuse<Framing>(HttpError::BAD_ENCODING);
+				return refuse<Framing>(HttpError::BadEncoding());
 			}
 			return Result::Ok(Self { chunked: true, length: Option<usize>::None() });
 		}
@@ -68,7 +68,7 @@ impl Framing {
 		}
 		let length = agreed_length(headers);
 		if length is Err {
-			return refuse<Framing>(length.error().kind);
+			return refuse<Framing>((length as Err));
 		}
 		Result::Ok(Self { chunked: false, length: Option<usize>::Some(length as Ok) })
 	}
