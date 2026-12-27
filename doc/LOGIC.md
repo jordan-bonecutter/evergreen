@@ -579,6 +579,27 @@ It may mention itself only where that can only make it truer: not under
 argument. That is what makes the definition mean something: `prop liar(n) =
 !liar(n);` is refused. An argument cannot hold a `forall`.
 
+**Calls.** A function that returns `bool` may be called in a proposition
+when it takes no capture and each argument is, or points at, numbers and
+truths (no pointer, no union). `less(&a, &b)` is then a truth that depends
+only on the values behind its arguments, and every call that runs, anywhere
+in the program, teaches `result == less(&a, &b)`. A body that is one
+comparison of fields and parameters (`a.key < b.key || a.key == b.key && a.rank
+< b.rank`, other such calls inside) also gives the solver its meaning, at each
+index a `forall` is used or proven at. This holds only if the function is
+quiet: given the same arguments it gives the same answer and changes
+nothing, so it stores outside its locals, drops, and calls only quiet
+functions or ones that never return. The compiler checks that and refuses the
+proposition otherwise (`tests/comparator_proposition.evg`,
+`tests/reject/comparator_*.evg`).
+
+Not there yet: a call whose argument holds a pointer (a `str`). Its answer
+depends on memory behind the pointer, so the truth would have to change
+exactly when that memory is written. That needs a memory version per kind of
+item (u8 runs, `str` runs, ...) that every store, call and wide view advances
+only for the kinds it may write, so that sorting a run of `str` does not
+forget what is known of the bytes they point at.
+
 ### 6. Induction
 
 The solver never does induction on its own. You do it, in one of four
@@ -600,7 +621,9 @@ through it.
 re-proven at the end of the body. Inside the body and after the loop it is a
 hypothesis. The steps are the iterations. After the loop you know the loop
 facts plus the negated condition, and nothing else about what the body
-changed. A `continue` in a `while` proves the facts where it stands, on its
+changed. A loop inside another carries the outer loop's facts as its own
+wherever they hold as it starts and its body keeps them, so they are never
+restated; one it does not keep is left out of it (`tests/loop_facts_carried.evg`). A `continue` in a `while` proves the facts where it stands, on its
 own path; the end of the body proves them after its `if`s have joined, where
 less is known, so a loop that steps by a width it chose says `continue` in
 each arm. A number an `if`/`else if` chain sets to `x + a`, `x + b`, ... in

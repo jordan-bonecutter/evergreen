@@ -1,0 +1,85 @@
+use inst::Inst;
+use lowering::Lowering;
+use purity::Purity;
+
+/// Which routines a proposition may name: run twice on the same arguments
+/// they give the same answer and change nothing, because they store nothing
+/// outside their own locals, drop nothing, run only quiet operations and call
+/// only such routines. The first instruction that breaks this is kept, so the
+/// error can say what it was.
+type Quiet = struct {
+	states: Vec(u8);
+	purity: Purity;
+	broken: usize;
+};
+
+impl Quiet {
+	const UNKNOWN = 0;
+	const VISITING = 1;
+	const YES = 2;
+	const NO = 3;
+
+	fn new(count: usize) -> Self {
+		Self { states: Vec(u8)::filled(UNKNOWN, count), purity: Purity::new(), broken: 0 }
+	}
+
+	mut method& of(lowering: &mut Lowering, index: usize) -> bool {
+		let state = *self.states.try_index(index).unwrap();
+		if state == UNKNOWN {
+			*self.states.try_index(index).unwrap() = VISITING;
+			let quiet = self.scan(lowering, index);
+			*self.states.try_index(index).unwrap() = if quiet { YES } else { NO };
+		}
+		*self.states.try_index(index).unwrap() != NO
+	}
+
+	mut method& scan(lowering: &mut Lowering, index: usize) -> bool {
+		let ghost = false;
+		let next: usize = 0;
+		while next < lowering.program.routines.try_index(index).unwrap().insts.len {
+			let inst = *lowering.program.routines
+				.try_index(index)
+				.unwrap().insts
+				.try_index(next)
+				.unwrap();
+			next += 1;
+			let kind = inst.kind;
+			if kind == Inst::GHOST || kind == Inst::REAL {
+				ghost = kind == Inst::GHOST;
+			} else if !ghost && !self.allowed(lowering, inst) {
+				if self.broken == 0 {
+					self.broken = inst.at;
+				}
+				return false;
+			}
+		}
+		true
+	}
+
+	mut method& allowed(lowering: &mut Lowering, inst: Inst) -> bool {
+		let kind = inst.kind;
+		if kind == Inst::OP {
+			return self.purity.quiet(lowering.evaluator, inst);
+		}
+		if kind == Inst::CALL {
+			let function = *lowering.queue.try_index(inst.number).unwrap();
+			return lowering.evaluator.signature(function).result == lowering.evaluator.types.never
+				|| self.of(lowering, inst.number);
+		}
+		kind == Inst::LITERAL
+			|| kind == Inst::COPY
+			|| kind == Inst::DATA_ADDRESS
+			|| kind == Inst::LOAD
+			|| kind == Inst::ELEMENT
+			|| kind == Inst::OFFSET
+			|| kind == Inst::NUMBER
+			|| kind == Inst::BLOCK
+			|| kind == Inst::LOOP
+			|| kind == Inst::IF
+			|| kind == Inst::ELSE
+			|| kind == Inst::END
+			|| kind == Inst::BRANCH
+			|| kind == Inst::RETURN
+			|| kind == Inst::LEAVE
+	}
+}

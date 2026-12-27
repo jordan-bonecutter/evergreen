@@ -40,8 +40,9 @@ An actual expression that mentions no local variable is evaluated by the
 compiler. `if` on such a condition compiles only the branch taken, which is
 how a template asks about its type: `if has_member(T, "copy") { ... }`,
 `if needs_drop(T) { ... }`. `shares(T)` asks whether a `T` holds a `shared`
-pointer anywhere, behind references and owners too, and `copyable(T)` whether
-a `T` is `Copy`.
+pointer anywhere, behind references and owners too, `copyable(T)` whether
+a `T` is `Copy`, and `pointer_free(T)` whether a `T` holds no pointer at all
+(`!pointer_free(T) || p` leaves `p` unread when it does).
 
 ## Generics and traits
 
