@@ -38,6 +38,8 @@ use lowering::Lowering;
 use operator::*;
 use origin::Origin;
 use ownership::Ownership;
+use keyed::Keyed;
+use postponed::Postponed;
 use place::Place;
 use pointee::Pointee;
 use proofs::Proofs;
@@ -101,6 +103,8 @@ type Verifier = struct {
 	preset: usize;
 	modeling: bool;
 	contracted: usize;
+	entering: bool;
+	postponed: Vec<Postponed>;
 	contract: Option<usize>;
 	stating: usize;
 	stated: Vec<usize>;
@@ -212,6 +216,8 @@ impl Verifier {
 			preset: 0,
 			modeling: false,
 			contracted: 0,
+			entering: false,
+			postponed: Vec<Postponed>::new(),
 			contract: Option<usize>::None(),
 			stating: 0,
 			stated: Vec<usize>::new(),
@@ -1441,10 +1447,110 @@ impl Verifier {
 		let checking = replace(usize)(&mut self.checking, FACT);
 		let site = replace(usize)(&mut self.site, at);
 		self.holding.push(instance);
-		for i in 0..(self.lowering.program.facts.try_index(routine) as Some).insts.len {
+		let count = (self.lowering.program.facts.try_index(routine) as Some).insts.len;
+		let next: usize = 0;
+		let i: usize = 0;
+		while i < count {
+			let starts = self.lowering.program.keyed.try_index(routine).or_panic().try_index(next);
+			if starts is Some && (starts as Some).start == i {
+				let key = next;
+				next += 1;
+				let tag = self.pinned(window, routine, key);
+				let waits = tag is None
+					&& given
+					&& self.entering
+					&& self.exposed.try_index(window.region).or_panic().origin.of == 0;
+				if waits {
+					self.postponed.push(Postponed {
+						instance: instance,
+						window: window,
+						routine: routine,
+						key: key,
+						at: at,
+					});
+				}
+				if waits || tag is Some && !self.applies(routine, key, tag as Some) {
+					i = self.lowering.program.keyed
+						.try_index(routine)
+						.or_panic()
+						.try_index(key)
+						.or_panic().end;
+					continue;
+				}
+			}
 			self.step(
 				*self.lowering.program.facts
 					.try_index(routine)
+					.or_panic().insts
+					.try_index(i)
+					.or_panic()
+			);
+			i += 1;
+		}
+		self.holding.pop();
+		self.retire(self.base, slots);
+		self.windows = windows;
+		self.base = base;
+		self.trusting = trusting;
+		self.checking = checking;
+		self.site = site;
+		self.settled.push(Settled { object: instance, since: since });
+	}
+
+	mut method& pinned(window: Spot, routine: usize, key: usize) -> Option<isize> {
+		let found = self.lowering.program.keyed
+			.try_index(routine)
+			.or_panic()
+			.try_index(key)
+			.or_panic();
+		let offset = found.offset;
+		let ty = found.ty;
+		self.prover.figure(self.read(window.shifted(offset), ty))
+	}
+
+	method& applies(routine: usize, key: usize, tag: isize) -> bool {
+		self.lowering.program.keyed
+			.try_index(routine)
+			.or_panic()
+			.try_index(key)
+			.or_panic()
+			.applies(tag)
+	}
+
+	mut method& flush() {
+		let postponed = self.postponed.take();
+		for i in 0..postponed.len {
+			self.resumed(postponed[i]);
+		}
+	}
+
+	mut method& resumed(waiting: Postponed) {
+		let tag = self.pinned(waiting.window, waiting.routine, waiting.key);
+		if tag is Some && !self.applies(waiting.routine, waiting.key, tag as Some) {
+			return;
+		}
+		let slots = self.lowering.program.facts.try_index(waiting.routine).or_panic().slots.len;
+		let windows = replace(Vec<Spot>)(&mut self.windows, Vec<Spot>::new());
+		self.windows.push(waiting.window);
+		let base = replace(usize)(&mut self.base, self.region(slots, false));
+		let trusting = replace(bool)(&mut self.trusting, true);
+		let checking = replace(usize)(&mut self.checking, FACT);
+		let site = replace(usize)(&mut self.site, waiting.at);
+		self.holding.push(waiting.instance);
+		let start = self.lowering.program.keyed
+			.try_index(waiting.routine)
+			.or_panic()
+			.try_index(waiting.key)
+			.or_panic().start;
+		let end = self.lowering.program.keyed
+			.try_index(waiting.routine)
+			.or_panic()
+			.try_index(waiting.key)
+			.or_panic().end;
+		for i in start..end {
+			self.step(
+				*self.lowering.program.facts
+					.try_index(waiting.routine)
 					.or_panic().insts
 					.try_index(i)
 					.or_panic()
@@ -1457,7 +1563,6 @@ impl Verifier {
 		self.trusting = trusting;
 		self.checking = checking;
 		self.site = site;
-		self.settled.push(Settled { object: instance, since: since });
 	}
 
 	mut method& plane(inst: Inst) {
@@ -2116,7 +2221,10 @@ impl Verifier {
 			i += 1;
 		}
 		self.frame(0);
+		self.entering = true;
 		self.promise(self.current, false, true);
+		self.entering = false;
+		self.flush();
 		self.base = 0;
 		let probes = self.borrows.summaries.try_index(self.current).or_panic().probes.len;
 		for i in 0..probes {
