@@ -164,15 +164,8 @@ fn block(cursor: &mut Cursor, counts: &Counts, wide: bool) -> Result<Table, Zone
 		if offset is None {
 			return Result::Err(ZoneError::OFFSET);
 		}
-		let named_as = abbreviation(characters, named);
-		if named_as is Err {
-			return Result::Err(named_as as Err);
-		}
-		types.push(ZoneInfo {
-			offset: offset as Some,
-			dst: dst == 1,
-			abbreviation: named_as as Ok,
-		});
+		let named_as = abbreviation(characters, named)?;
+		types.push(ZoneInfo { offset: offset as Some, dst: dst == 1, abbreviation: named_as });
 	}
 	Result::Ok(Table { times: times, kinds: kinds, types: types, rule: Option<Posix>::None() })
 }
@@ -180,11 +173,7 @@ fn block(cursor: &mut Cursor, counts: &Counts, wide: bool) -> Result<Table, Zone
 impl Table {
 	fn parse(bytes: str) -> Result<Table, ZoneError> {
 		let cursor = Cursor::new(bytes);
-		let first = counts(&mut cursor);
-		if first is Err {
-			return Result::Err(first as Err);
-		}
-		let header = first as Ok;
+		let header = counts(&mut cursor)?;
 		if header.version == 0 {
 			return block(&mut cursor, &header, false);
 		}
@@ -193,11 +182,7 @@ impl Table {
 			return Result::Err(ZoneError::TRUNCATED);
 		}
 		cursor.skip(skipped.into_usize_trunc());
-		let second = counts(&mut cursor);
-		if second is Err {
-			return Result::Err(second as Err);
-		}
-		let wide = second as Ok;
+		let wide = counts(&mut cursor)?;
 		if wide.version != header.version {
 			return Result::Err(ZoneError::MAGIC);
 		}
@@ -205,12 +190,9 @@ impl Table {
 		if table is Err {
 			return table;
 		}
-		let rule = footer(cursor.rest);
-		if rule is Err {
-			return Result::Err(rule as Err);
-		}
+		let rule = footer(cursor.rest)?;
 		let found = table as Ok;
-		found.rule = rule as Ok;
+		found.rule = rule;
 		Result::Ok(found)
 	}
 

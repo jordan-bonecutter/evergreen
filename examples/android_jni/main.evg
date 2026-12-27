@@ -43,15 +43,9 @@ fn string(found: Result<Local<Any>, Thrown>) -> Result<String, Thrown> {
 }
 
 fn model(env: &const Env) -> Result<String, Thrown> {
-	let build = env.find_class("android/os/Build");
-	if build is Err {
-		return Result::Err(build as Err);
-	}
-	let field = build.get().field("MODEL", "Ljava/lang/String;", true);
-	if field is Err {
-		return Result::Err(field as Err);
-	}
-	string(object(build.get().get_static(field.get())))
+	let build = env.find_class("android/os/Build")?;
+	let field = build.field("MODEL", "Ljava/lang/String;", true)?;
+	string(object(build.get_static(&field)))
 }
 
 fn missing(env: &const Env) -> Result<String, Thrown> {
@@ -59,11 +53,8 @@ fn missing(env: &const Env) -> Result<String, Thrown> {
 }
 
 fn package(activity: &const Local<Any>) -> Result<String, Thrown> {
-	let name = activity.class().instance_method("getPackageName", "()Ljava/lang/String;");
-	if name is Err {
-		return Result::Err(name as Err);
-	}
-	string(object(activity.call(name.get(), &Arguments::none())))
+	let name = activity.class().instance_method("getPackageName", "()Ljava/lang/String;")?;
+	string(object(activity.call(&name, &Arguments::none())))
 }
 
 fn toast(env: &const Env, activity: &const Local<Any>, words: str) -> Result<String, Thrown> {
@@ -95,11 +86,8 @@ fn toast(env: &const Env, activity: &const Local<Any>, words: str) -> Result<Str
 				make.get(),
 				&Arguments::none().object(activity).object(text.get()).int(SHORT),
 			)
-	);
-	if made is Err {
-		return Result::Err(made as Err);
-	}
-	made.get().call(show.get(), &Arguments::none()).map(fn(shown: Returned) -> String { "shown" })
+	)?;
+	made.call(show.get(), &Arguments::none()).map(fn(shown: Returned) -> String { "shown" })
 }
 
 fn permission(env: &const Env, activity: &const Local<Any>, wanted: str) -> Result<String, Thrown> {
@@ -119,21 +107,12 @@ fn permission(env: &const Env, activity: &const Local<Any>, wanted: str) -> Resu
 	if request is Err {
 		return Result::Err(request as Err);
 	}
-	let names = env.objects(strings.get(), 1);
-	if names is Err {
-		return Result::Err(names as Err);
-	}
-	let put = names.get().put(0, name.get());
-	if put is Err {
-		return Result::Err(put as Err);
-	}
-	let held = activity.call(check.get(), &Arguments::none().object(name.get()));
-	if held is Err {
-		return Result::Err(held as Err);
-	}
-	let state = (held as Ok).int();
+	let names = env.objects(strings.get(), 1)?;
+	names.put(0, name.get())?;
+	let held = activity.call(check.get(), &Arguments::none().object(name.get()))?;
+	let state = held.int();
 	activity
-		.call(request.get(), &Arguments::none().object(names.get()).int(REQUEST))
+		.call(request.get(), &Arguments::none().object(&names).int(REQUEST))
 		.map(fn(asked: Returned) -> String { "was {state}, asked" })
 }
 
@@ -154,14 +133,8 @@ fn posted(env: &const Env, activity: &const Local<Any>) -> Result<String, Thrown
 	if runnables is Err {
 		return Result::Err(runnables as Err);
 	}
-	let parent = object(activity.call(loader.get(), &Arguments::none()));
-	if parent is Err {
-		return Result::Err(parent as Err);
-	}
-	let doors = Doors::load(env, parent.get(), RAN, INVOKED);
-	if doors is Err {
-		return Result::Err(doors as Err);
-	}
+	let parent = object(activity.call(loader.get(), &Arguments::none()))?;
+	let doors = Doors::load(env, &parent, RAN, INVOKED)?;
 	let main_looper = loopers.get().static_method("getMainLooper", "()Landroid/os/Looper;");
 	let make = handlers.get().constructor("(Landroid/os/Looper;)V");
 	let post = handlers.get().instance_method("post", "(Ljava/lang/Runnable;)Z");
@@ -174,13 +147,10 @@ fn posted(env: &const Env, activity: &const Local<Any>) -> Result<String, Thrown
 	if post is Err {
 		return Result::Err(post as Err);
 	}
-	let looper = object(loopers.get().call_static(main_looper.get(), &Arguments::none()));
-	if looper is Err {
-		return Result::Err(looper as Err);
-	}
-	let handler = handlers.get().construct(make.get(), &Arguments::none().object(looper.get()));
-	let direct = doors.get().door(env, 41);
-	let proxied = doors.get().implement(env, runnables.get(), 42);
+	let looper = object(loopers.get().call_static(main_looper.get(), &Arguments::none()))?;
+	let handler = handlers.get().construct(make.get(), &Arguments::none().object(&looper));
+	let direct = doors.door(env, 41);
+	let proxied = doors.implement(env, runnables.get(), 42);
 	if handler is Err {
 		return Result::Err(handler as Err);
 	}
@@ -190,10 +160,7 @@ fn posted(env: &const Env, activity: &const Local<Any>) -> Result<String, Thrown
 	if proxied is Err {
 		return Result::Err(proxied as Err);
 	}
-	let first = handler.get().call(post.get(), &Arguments::none().object(direct.get()));
-	if first is Err {
-		return Result::Err(first as Err);
-	}
+	handler.get().call(post.get(), &Arguments::none().object(direct.get()))?;
 	handler
 		.get()
 		.call(post.get(), &Arguments::none().object(proxied.get()))
@@ -201,11 +168,8 @@ fn posted(env: &const Env, activity: &const Local<Any>) -> Result<String, Thrown
 }
 
 fn created(activity: &const Activity) -> Option<Quiet> {
-	let vm = Vm::of(activity);
-	if vm is None {
-		return Option::None();
-	}
-	(vm as Some).with(fn(env: &const Env) {
+	let vm = Vm::of(activity)?;
+	vm.with(fn(env: &const Env) {
 		let this = env.activity(activity);
 		if this is Some {
 			told("model", model(env));
@@ -220,11 +184,8 @@ fn created(activity: &const Activity) -> Option<Quiet> {
 }
 
 fn identity(door: &const Local<Any>) -> Result<String, Thrown> {
-	let id = door.class().field("id", "J", false);
-	if id is Err {
-		return Result::Err(id as Err);
-	}
-	door.get(id.get()).map(fn(value: Returned) -> String { "{value.long()}" })
+	let id = door.class().field("id", "J", false)?;
+	door.get(&id).map(fn(value: Returned) -> String { "{value.long()}" })
 }
 
 fn ran() {
@@ -239,11 +200,8 @@ fn ran() {
 }
 
 fn named(method: &const Local<Any>) -> Result<String, Thrown> {
-	let name = method.class().instance_method("getName", "()Ljava/lang/String;");
-	if name is Err {
-		return Result::Err(name as Err);
-	}
-	string(object(method.call(name.get(), &Arguments::none())))
+	let name = method.class().instance_method("getName", "()Ljava/lang/String;")?;
+	string(object(method.call(&name, &Arguments::none())))
 }
 
 fn invoked() {

@@ -14,21 +14,13 @@ impl Future for ByHand {
 	mut method& poll(context: &mut Context) -> Option<bool> {
 		while true {
 			while self.reader.buffered().len != 0 {
-				let wrote = self.reader.source.send(context, self.reader.buffered());
-				if wrote is None {
-					return Option::None();
-				}
-				let count = wrote as Some;
+				let count = self.reader.source.send(context, self.reader.buffered())?;
 				if count is Err {
 					return Option::Some(false);
 				}
 				self.reader.consume((count as Ok).min(self.reader.buffered().len));
 			}
-			let filled = poll_fill(&mut self.reader, context);
-			if filled is None {
-				return Option::None();
-			}
-			let count = filled as Some;
+			let count = poll_fill(&mut self.reader, context)?;
 			if count is Err || (count as Ok) == 0 {
 				return Option::Some(count is Ok);
 			}

@@ -91,12 +91,9 @@ impl Field {
 			thread: env.word(),
 			reference: slot as Reference<Any>,
 		};
-		let kind = reflected.class().instance_method("getType", "()Ljava/lang/Class;");
-		if kind is Err {
-			return Result::Err(kind as Err);
-		}
+		let kind = reflected.class().instance_method("getType", "()Ljava/lang/Class;")?;
 		reflected
-			.call(kind.get(), &Arguments::none())
+			.call(&kind, &Arguments::none())
 			.and_then(fn(returned: Returned) -> Result<Local<Any>, Thrown> {
 				returned.object.ok_or(Thrown::because("the field has no type"))
 			})
@@ -114,13 +111,8 @@ impl Field {
 		{
 			return Result::Err(Thrown::because("not an object field of the receiver"));
 		}
-		let kind = self.declared(env);
-		if kind is Err {
-			return Result::Err(kind as Err);
-		}
-		if call3(env.function(IS_INSTANCE), env.word(), value.word(), kind.get().word()) & 0xFF
-			== 0
-		{
+		let kind = self.declared(env)?;
+		if call3(env.function(IS_INSTANCE), env.word(), value.word(), kind.word()) & 0xFF == 0 {
 			return Result::Err(Thrown::because("the value is not an instance of the field's type"));
 		}
 		call4(

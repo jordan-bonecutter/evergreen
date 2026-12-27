@@ -256,11 +256,7 @@ impl Handshake {
 		if reply.kind != 2 {
 			return refuse<()>(TlsError::Unexpected());
 		}
-		let answer = ServerAnswer::read(reply.body());
-		if answer is Err {
-			return Result::Err((answer as Err));
-		}
-		let read = answer as Ok;
+		let read = ServerAnswer::read(reply.body())?;
 		if read is Retry {
 			if self.stage == Self::RETRIED {
 				return refuse<()>(TlsError::Unexpected());
@@ -336,11 +332,7 @@ impl Handshake {
 		if message.kind != 11 {
 			return refuse<()>(TlsError::Unexpected());
 		}
-		let chain = certificates(message.body());
-		if chain is Err {
-			return Result::Err((chain as Err));
-		}
-		let presented = chain as Ok;
+		let presented = certificates(message.body())?;
 		let trusted = verify_chain(&presented, roots, self.host.as_str(), self.now);
 		if trusted is Err {
 			return Result::Err(TlsError::Certificate((trusted as Err)));
@@ -453,10 +445,7 @@ impl<S> Client<S> {
 	}
 
 	method shaken(roots: &Roots) -> Result<Client<S>, TlsError> {
-		let done = self.advance(roots);
-		if done is Err {
-			return Result::Err((done as Err));
-		}
+		self.advance(roots)?;
 		Result::Ok(self)
 	}
 
@@ -546,10 +535,7 @@ impl<S> Client<S> {
 			}
 			if record.kind == HANDSHAKE {
 				self.records.messages.push_str(record.body.as_str());
-				let handled = self.after_handshake();
-				if handled is Err {
-					return Result::Err((handled as Err));
-				}
+				self.after_handshake()?;
 				self.send_owed();
 			}
 		}
@@ -559,11 +545,7 @@ impl<S> Client<S> {
 	mut method& after_handshake() -> Result<(), TlsError> {
 		let taken = self.records.take_message();
 		while taken is Some {
-			let message = taken as Some;
-			if message is Err {
-				return Result::Err((message as Err));
-			}
-			let whole = message as Ok;
+			let whole = (taken as Some)?;
 			if whole.kind == 24 {
 				let body = whole.body();
 				if body.len != 1 || body.data[0] > 1 || !self.records.between_messages() {

@@ -42,12 +42,9 @@ fn cookie(address: &Address) -> Option<Cookie> {
 	} else {
 		return Option::None();
 	};
-	let file = read_file(path.as_str());
-	if file is None {
-		return Option::None();
-	}
+	let file = read_file(path.as_str())?;
 	let host = read_file("/proc/sys/kernel/hostname").or(String::new());
-	Cookie::find((file as Some).as_str(), host.as_str().trim(), address.number.as_str())
+	Cookie::find(file.as_str(), host.as_str().trim(), address.number.as_str())
 }
 
 fn greeting(cookie: &Option<Cookie>) -> String {
@@ -99,31 +96,22 @@ impl Connection {
 			);
 		}
 		let socket = opened as Ok;
-		let hello = written(&socket, greeting(&cookie(&address)).as_str());
-		if hello is Err {
-			return Result::Err(hello as Err);
-		}
+		written(&socket, greeting(&cookie(&address)).as_str())?;
 		let inbox = Inbox::new();
 		let length: usize = HEAD;
 		while inbox.waiting().len < length {
-			let read = Self::read(&socket, &mut inbox, WAITING);
-			if read is Err {
-				return Result::Err(read as Err);
-			}
+			Self::read(&socket, &mut inbox, WAITING)?;
 			let head = inbox.waiting();
 			if head.len >= HEAD {
 				length = HEAD + 4 * card16(head, 6).into_usize();
 			}
 		}
 		let answer = inbox.waiting().try_slice(0, length).or("");
-		let setup = parse(answer, address.screen);
-		if setup is Err {
-			return Result::Err(setup as Err);
-		}
+		let setup = parse(answer, address.screen)?;
 		inbox.consume(length);
 		Result::Ok(Self {
 			socket: socket,
-			setup: setup as Ok,
+			setup: setup,
 			inbox: inbox,
 			queued: Vec<Event>::new(),
 			sent: 0,
@@ -162,20 +150,13 @@ impl Connection {
 		if sealed is None {
 			return Result::Err("a request longer than the X server takes".into_string());
 		}
-		let done = written(&self.socket, (sealed as Some).as_str());
-		if done is Err {
-			return Result::Err(done as Err);
-		}
+		written(&self.socket, (sealed as Some).as_str())?;
 		self.sent = self.sent + 1;
 		Result::Ok(self.sent)
 	}
 
 	mut method& ask(request: Request) -> Result<Reply, String> {
-		let sent = self.send(request);
-		if sent is Err {
-			return Result::Err(sent as Err);
-		}
-		let sequence = sent as Ok;
+		let sequence = self.send(request)?;
 		let answer = Option<Result<Reply, String>>::None();
 		while answer is None {
 			answer = self.awaited(sequence);
@@ -232,11 +213,8 @@ impl Connection {
 		}
 		let next = self.inbox.next(self.completion);
 		while next is Ok && next.get() is None {
-			let read = Self::read(&self.socket, &mut self.inbox, DONT_WAIT);
-			if read is Err {
-				return Result::Err(read as Err);
-			}
-			if !(read as Ok) {
+			let read = Self::read(&self.socket, &mut self.inbox, DONT_WAIT)?;
+			if !read {
 				return next;
 			}
 			next = self.inbox.next(self.completion);

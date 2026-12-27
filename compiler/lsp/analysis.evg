@@ -152,15 +152,12 @@ impl Analysis {
 		if found.len == 0 {
 			return Option::None();
 		}
-		let parts = found[0].cut('\t');
-		if parts is None {
-			return Option::None();
-		}
-		let at = usize::parse((parts as Some).after);
+		let parts = found[0].cut('\t')?;
+		let at = usize::parse(parts.after);
 		if at is None {
 			Option::None()
 		} else {
-			Option::Some(Spot { path: (parts as Some).before, at: (at as Some) })
+			Option::Some(Spot { path: parts.before, at: (at as Some) })
 		}
 	}
 
@@ -186,11 +183,8 @@ impl Analysis {
 		if self.members_of(key).len != 0 {
 			return Option::Some(key);
 		}
-		let open = key.find('<');
-		if open is None {
-			return Option::None();
-		}
-		let head = key.try_slice(0, (open as Some) + 1).or_panic();
+		let open = key.find('<')?;
+		let head = key.try_slice(0, open + 1).or_panic();
 		let found = Option<str>::None();
 		let declared = Option<Spot>::None();
 		for i in 0..self.paths.len {
@@ -246,14 +240,8 @@ impl Analysis {
 		if found.len == 0 {
 			return Option::None();
 		}
-		let parts = found[0].cut('\t');
-		if parts is None {
-			return Option::None();
-		}
-		Option::Some(Spot {
-			path: (parts as Some).before,
-			at: usize::parse((parts as Some).after).or(0),
-		})
+		let parts = found[0].cut('\t')?;
+		Option::Some(Spot { path: parts.before, at: usize::parse(parts.after).or(0) })
 	}
 }
 
@@ -263,23 +251,14 @@ fn parsed(paths: &mut Vec<String>, all: str, start: usize, end: usize) -> Option
 	if kind is None || (kind as Some).before.len != 1 {
 		return Option::None();
 	}
-	let path = (kind as Some).after.cut('\t');
-	if path is None {
-		return Option::None();
-	}
-	let offset = (path as Some).after.cut('\t');
-	if offset is None {
-		return Option::None();
-	}
-	let at = usize::parse((offset as Some).before);
-	if at is None {
-		return Option::None();
-	}
-	let payload = (offset as Some).after;
+	let path = (kind as Some).after.cut('\t')?;
+	let offset = path.after.cut('\t')?;
+	let at = usize::parse(offset.before)?;
+	let payload = offset.after;
 	Option::Some(Record {
 		kind: (kind as Some).before[0],
-		file: interned(paths, (path as Some).before),
-		at: at as Some,
+		file: interned(paths, path.before),
+		at: at,
 		start: end - payload.len,
 		end: end,
 	})

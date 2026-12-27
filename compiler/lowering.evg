@@ -6653,20 +6653,17 @@ impl Lowering {
 
 	mut method& table(base: usize, at: usize) -> Option<Operand> {
 		let kind = self.evaluator.tree.nodes.try_index(base).or_panic().kind;
-		let known = if self.ghost || (kind != NAME && kind != PATH) {
+		let known = (if self.ghost || (kind != NAME && kind != PATH) {
 			Option<Value>::None()
 		} else {
 			self.ideal(base)
-		};
-		if known is None {
-			return Option::None();
-		}
+		})?;
 		let ty = self.evaluator.declared();
 		if ty == 0 || self.kind(ty) != TypeInfo::ARRAY || self.evaluator.textual(ty, at) {
 			return Option::None();
 		}
 		let bytes = String::new();
-		encode(self.evaluator, known as Some, ty, at, &mut bytes.bytes);
+		encode(self.evaluator, known, ty, at, &mut bytes.bytes);
 		let pointer = self.slot(self.raw, at);
 		self.emit(Inst::data_address(pointer, self.data(bytes.leak().as_str())), self.raw, at);
 		Option::Some(Operand::behind(ty, pointer, 0, false, false))

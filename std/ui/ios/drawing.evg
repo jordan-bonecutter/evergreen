@@ -44,19 +44,10 @@ fn current(context: &Id) -> bool {
 }
 
 fn context() -> Option<Id> {
-	let class = Class::named("EAGLContext\0");
-	if class is None {
-		return Option::None();
-	}
-	let allocated = (class as Some).send(selector("alloc\0"), &Arguments::none()).to_option();
-	if allocated is None {
-		return Option::None();
-	}
-	let object = (allocated as Some).object();
-	if object is None {
-		return Option::None();
-	}
-	let made = (object as Some).send(selector("initWithAPI:\0"), &Arguments::none().word(GLES2));
+	let class = Class::named("EAGLContext\0")?;
+	let allocated = class.send(selector("alloc\0"), &Arguments::none()).to_option()?;
+	let object = allocated.object()?;
+	let made = object.send(selector("initWithAPI:\0"), &Arguments::none().word(GLES2));
 	if made is Err {
 		return Option::None();
 	}
@@ -69,36 +60,25 @@ fn size(value: i32) -> usize {
 
 impl Drawing {
 	fn open(view: &Id, atlas: &mut Atlas) -> Option<Drawing> {
-		let made = context();
-		if made is None {
-			return Option::None();
-		}
-		let context = made as Some;
+		let context = context()?;
 		let layered = view.send(selector("layer\0"), &Arguments::none()).to_option();
 		if !current(&context) || layered is None {
 			return Option::None();
 		}
-		let found = (layered as Some).object();
-		if found is None {
-			return Option::None();
-		}
-		let layer = found as Some;
+		let layer = (layered as Some).object()?;
 		layer.send(selector("setOpaque:\0"), &Arguments::none().boolean(true));
 		let framebuffer = GlFramebuffer { name: 0 };
 		let renderbuffer = GlRenderbuffer { name: 0 };
 		gles::generate_framebuffer(&mut framebuffer);
 		gles::bind_framebuffer(framebuffer);
 		framebuffer::generate_renderbuffer(&mut renderbuffer);
-		let renderer = Renderer::new(atlas);
-		if renderer is None {
-			return Option::None();
-		}
+		let renderer = Renderer::new(atlas)?;
 		let drawing = Drawing {
 			context: context,
 			layer: layer,
 			framebuffer: framebuffer,
 			renderbuffer: renderbuffer,
-			renderer: renderer as Some,
+			renderer: renderer,
 			width: 0,
 			height: 0,
 		};

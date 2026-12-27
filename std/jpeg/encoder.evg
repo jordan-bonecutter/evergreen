@@ -254,11 +254,7 @@ impl Encoder {
 		fact paired = last <= 1;
 		for table in first..last + 1 {
 			let counts = if table == 0 { &coder.luma } else { &coder.chroma };
-			let optimised = optimal(&counts.of(!ac));
-			if optimised is None {
-				return Option::None();
-			}
-			let spec = optimised as Some;
+			let spec = optimal(&counts.of(!ac))?;
 			*coder.tables.try_index((2 * table + ac.into_usize()) & 3).or_panic() = Codes::of(
 				spec.as_str()
 			);
@@ -299,11 +295,8 @@ impl Encoder {
 			coder.luma = Counts::new();
 			coder.chroma = Counts::new();
 			self.scan(&mut coder, blocks, stage);
-			let markers = self.tables(&mut coder, stage);
-			if markers is None {
-				return Option::None();
-			}
-			coder.sink.segment((markers as Some).as_str());
+			let markers = self.tables(&mut coder, stage)?;
+			coder.sink.segment(markers.as_str());
 			coder.sink.segment(self.start_of_scan(stage).as_str());
 			coder.counting = false;
 			self.scan(&mut coder, blocks, stage);
@@ -344,11 +337,8 @@ impl Encoder {
 		let codes = Vec<Codes>::new();
 		for at in 0..4 {
 			let counts = if at < 2 { &luma } else { &chroma };
-			let spec = optimal(&counts.of(at % 2 == 0));
-			if spec is None {
-				return Option::None();
-			}
-			codes.push(Codes::of((spec as Some).as_str()));
+			let spec = optimal(&counts.of(at % 2 == 0))?;
+			codes.push(Codes::of(spec.as_str()));
 		}
 		Option::Some(codes)
 	}

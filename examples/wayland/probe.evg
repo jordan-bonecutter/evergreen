@@ -24,11 +24,8 @@ fn probe() -> Result<(), WaylandError> {
 	let wire = opened as Ok;
 	let epoll = made as Ok;
 	epoll.watch(wire.descriptor(), 0);
-	let discovered = discover(&mut wire, &mut epoll);
-	if discovered is Err {
-		return Result::Err(discovered as Err);
-	}
-	let (registry, globals) = discovered as Ok;
+	let discovered = discover(&mut wire, &mut epoll)?;
+	let (registry, globals) = discovered;
 	if globals.compositor is None || globals.shm is None || globals.wm_base is None {
 		return Result::Err(WaylandError::Missing("wl_compositor, wl_shm or xdg_wm_base"));
 	}
@@ -49,18 +46,11 @@ fn probe() -> Result<(), WaylandError> {
 	let done = false;
 	let drained = true;
 	while !done {
-		let waited = wait(&mut wire, &mut epoll, Option<Nanoseconds>::None(), drained);
-		if waited is Err {
-			return Result::Err(waited as Err);
-		}
-		drained = waited as Ok;
+		let waited = wait(&mut wire, &mut epoll, Option<Nanoseconds>::None(), drained)?;
+		drained = waited;
 		let next = wire.next();
 		while next is Some {
-			let got = next as Some;
-			if got is Err {
-				return Result::Err(got as Err);
-			}
-			let message = got as Ok;
+			let message = (next as Some)?;
 			if message.object == DISPLAY {
 				let answered = refused(&message);
 				if answered is Err {

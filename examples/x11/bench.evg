@@ -94,11 +94,7 @@ fn median(spans: Vec<i64>) -> String {
 fn shown(connection: &mut Connection, epoll: &mut Epoll) -> Result<(), String> {
 	let woken = Vec<usize>::new();
 	while true {
-		let next = connection.event();
-		if next is Err {
-			return Result::Err(next as Err);
-		}
-		let found = next.or_panic();
+		let found = connection.event()?;
 		if found is None {
 			epoll.wait(Option<Nanoseconds>::None(), &mut woken);
 		} else if found.or_panic() is Shown {
@@ -115,21 +111,13 @@ fn main() -> Result<(), String> {
 	if font is None {
 		return Result::Err("usage: bench [frames] [font.ttf]");
 	}
-	let opened = Connection::open();
-	if opened is Err {
-		return Result::Err(opened as Err);
-	}
-	let connection = opened.or_panic();
-	let made = Window::open(
+	let connection = Connection::open()?;
+	let window = Window::open(
 		&mut connection,
 		"Evergreen bench",
 		WIDTH.into_u16_trunc(),
 		HEIGHT.into_u16_trunc(),
-	);
-	if made is Err {
-		return Result::Err(made as Err);
-	}
-	let window = made.or_panic();
+	)?;
 	let shared = extension(&mut connection);
 	if shared is None {
 		return Result::Err("the X server has no MIT-SHM");
@@ -168,15 +156,7 @@ fn main() -> Result<(), String> {
 		let rendered = Instant::now();
 		painted(&image, &mut segment.memory, &visual);
 		let painting = Instant::now();
-		let sent = segment.put(
-			&mut connection,
-			&window,
-			WIDTH.into_u16_trunc(),
-			HEIGHT.into_u16_trunc(),
-		);
-		if sent is Err {
-			return Result::Err(sent as Err);
-		}
+		segment.put(&mut connection, &window, WIDTH.into_u16_trunc(), HEIGHT.into_u16_trunc())?;
 		let done = shown(&mut connection, &mut epoll);
 		if done is Err {
 			return done;

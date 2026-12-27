@@ -59,43 +59,27 @@ impl Bundle {
 		if length > end - 16 {
 			return Option::None();
 		}
-		let stream = binary.leak().as_str().try_slice(end - 16 - length, end - 16);
-		if stream is None {
-			return Option::None();
-		}
-		Self::unpacked((stream as Some))
+		let stream = binary.leak().as_str().try_slice(end - 16 - length, end - 16)?;
+		Self::unpacked(stream)
 	}
 
 	fn unpacked(stream: str) -> Option<Self> {
-		let inflated = inflate(stream);
-		if inflated is None {
-			return Option::None();
-		}
-		let whole = (inflated as Some);
+		let whole = inflate(stream)?;
 		if whole.used != stream.len {
 			return Option::None();
 		}
 		let bundle = Self::empty();
 		let rest = whole.data.leak().as_str();
 		while rest.len != 0 {
-			let name = rest.cut(0);
-			if name is None {
-				return Option::None();
-			}
-			let target = (name as Some).after.cut(0);
-			if target is None {
-				return Option::None();
-			}
-			let text = (target as Some).after.cut(0);
-			if text is None {
-				return Option::None();
-			}
-			if (target as Some).before.len != 0 {
-				bundle.link(name.or_panic().before, (target as Some).before);
+			let name = rest.cut(0)?;
+			let target = name.after.cut(0)?;
+			let text = target.after.cut(0)?;
+			if target.before.len != 0 {
+				bundle.link(name.before, target.before);
 			} else {
-				bundle.add(name.or_panic().before, (text as Some).before);
+				bundle.add(name.before, text.before);
 			}
-			rest = (text as Some).after;
+			rest = text.after;
 		}
 		Option::Some(bundle)
 	}
@@ -235,15 +219,9 @@ fn unfolded(compiler: str) -> Option<str> {
 	let cached = (cache as Some).leak().as_str();
 	let kept = "library-{low}-{high}".leak().as_str();
 	let directory = join(cached, kept);
-	let bundle = Bundle::carried(whole);
-	if bundle is None {
-		return Option::None();
-	}
-	let wrote = (bundle as Some).refreshed(directory);
-	if wrote is None {
-		return Option::None();
-	}
-	if (wrote as Some) {
+	let bundle = Bundle::carried(whole)?;
+	let wrote = bundle.refreshed(directory)?;
+	if wrote {
 		prune(cached, kept);
 	}
 	Option::Some(directory)

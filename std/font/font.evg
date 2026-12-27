@@ -30,11 +30,7 @@ type Font = struct {
 
 impl Font {
 	fn parse(file: String) -> Result<Font, FontError> {
-		let tables = Tables::of(Part::of(file));
-		if tables is Err {
-			return Result::Err(tables as Err);
-		}
-		let found = (tables as Ok);
+		let found = Tables::of(Part::of(file))?;
 		let head = found.find("head");
 		let shape = found.find("hhea");
 		let most = found.find("maxp");
@@ -91,10 +87,11 @@ impl Font {
 				)
 			);
 		}
-		let shapes = Shapes::of(&found, signed_word(header, 50) == 1, word(limits, 4).into_usize());
-		if shapes is Err {
-			return Result::Err(shapes as Err);
-		}
+		let shapes = Shapes::of(
+			&found,
+			signed_word(header, 50) == 1,
+			word(limits, 4).into_usize(),
+		)?;
 		let font = Font {
 			units: word(header, 18).into_f32(),
 			ascent: signed_word(line, 4).into_f32(),
@@ -102,7 +99,7 @@ impl Font {
 			gap: signed_word(line, 8).into_f32(),
 			characters: characters.or_panic(),
 			metrics: metrics.or_panic(),
-			shapes: shapes.or_panic(),
+			shapes: shapes,
 			kerning: found.find("kern").and_then(Kerning::of).map(Rc(Kerning)::new),
 			gsub: found.find("GSUB"),
 			glyphs: word(limits, 4).into_usize(),

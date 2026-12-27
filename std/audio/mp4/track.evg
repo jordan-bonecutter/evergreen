@@ -32,66 +32,34 @@ fn timescale_of(atom: Option<Atom>) -> u32 {
 }
 
 fn codec(stbl: Option<Atom>) -> Option<Codec> {
-	let stsd = inside(stbl, STSD);
-	if stsd is None {
-		return Option::None();
-	}
-	let entries = (stsd as Some).body.try_after(8);
-	if entries is None {
-		return Option::None();
-	}
-	let list = (entries as Some);
+	let stsd = inside(stbl, STSD)?;
+	let list = stsd.body.try_after(8)?;
 	let reader = Reader::over(list);
 	let size = reader.u32_be().into_usize();
 	let kind = reader.u32_be();
-	let entry = list.try_slice(8, size);
-	if entry is None {
-		return Option::None();
-	}
-	let body = (entry as Some);
+	let body = list.try_slice(8, size)?;
 	let fields = Reader::over(body);
 	fields.skip(8);
 	let version = fields.u16_be();
 	let extra: usize = if version == 1 { 16 } else if version == 2 { 36 } else { 0 };
-	let children = body.try_after(28 + extra);
-	if children is None {
-		return Option::None();
-	}
+	let children = body.try_after(28 + extra)?;
 	if kind == MP4A {
-		let esds = find((children as Some), ESDS);
-		if esds is None {
-			return Option::None();
-		}
-		let config = AacConfig::from_esds((esds as Some).body);
-		if config is None {
-			return Option::None();
-		}
-		return Option::Some(Codec::Aac((config as Some)));
+		let esds = find(children, ESDS)?;
+		let config = AacConfig::from_esds(esds.body)?;
+		return Option::Some(Codec::Aac(config));
 	}
 	if kind == ALAC {
-		let magic = find((children as Some), ALAC);
-		if magic is None {
-			return Option::None();
-		}
-		let cookie = (magic as Some).body.try_after(4);
-		if cookie is None {
-			return Option::None();
-		}
-		let parsed = Cookie::parse((cookie as Some));
-		if parsed is None {
-			return Option::None();
-		}
-		return Option::Some(Codec::Lossless((parsed as Some)));
+		let magic = find(children, ALAC)?;
+		let cookie = magic.body.try_after(4)?;
+		let parsed = Cookie::parse(cookie)?;
+		return Option::Some(Codec::Lossless(parsed));
 	}
 	Option::None()
 }
 
 fn sizes(stbl: Option<Atom>) -> Option<Vec<usize>> {
-	let found = inside(stbl, STSZ);
-	if found is None {
-		return Option::None();
-	}
-	let reader = Reader::over((found as Some).body);
+	let found = inside(stbl, STSZ)?;
+	let reader = Reader::over(found.body);
 	reader.skip(4);
 	let fixed = reader.u32_be().into_usize();
 	let count = reader.u32_be().into_usize();
@@ -138,20 +106,14 @@ fn placed(stbl: Option<Atom>, file: str, lengths: &Vec<usize>) -> Option<Vec<str
 		let at: u64 = if width == 8 { offsets.u64_be() } else { offsets.u32_be().into_u64() };
 		for step in 0..per_chunk.min(lengths.len - found.len.min(lengths.len)) {
 			let index = found.len;
-			let size = lengths.try_index(index);
-			if size is None {
-				return Option::None();
-			}
-			let length = (*(size as Some)).into_u64();
+			let size = lengths.try_index(index)?;
+			let length = (*size).into_u64();
 			if at > file.len.into_u64() || length > file.len.into_u64() - at {
 				return Option::None();
 			}
 			let from = at.into_usize_trunc();
-			let piece = file.try_slice(from, from + length.into_usize_trunc());
-			if piece is None {
-				return Option::None();
-			}
-			found.push((piece as Some));
+			let piece = file.try_slice(from, from + length.into_usize_trunc())?;
+			found.push(piece);
 			at += length;
 		}
 	}
