@@ -1,0 +1,36 @@
+use platform::system::close;
+use platform::system::write;
+use std::fs::read_all;
+use std::io_error::IoError;
+use std::result::Result;
+use std::write::Write;
+
+/// An open file, closed when dropped. `Path::open` makes one.
+type File = struct {
+	descriptor: isize;
+} where {
+	fact open = self.descriptor >= 0;
+};
+
+impl File {
+	/// Everything from where the file is read up to its end.
+	method& read_to_end() -> Result<String, IoError> {
+		read_all(self.descriptor)
+	}
+}
+
+impl Write for File {
+	mut method& write(bytes: str) -> Result<usize, IoError> {
+		let count = write(self.descriptor, bytes.data, bytes.len);
+		if count < 0 {
+			return Result::Err(IoError::of(count));
+		}
+		Result::Ok(count.into_usize())
+	}
+}
+
+impl Drop for File {
+	method drop() {
+		close(self.descriptor);
+	}
+}

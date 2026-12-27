@@ -13,6 +13,7 @@ const DIRECTORY = 2;
 const WOULD_BLOCK = 6;
 const NOT_FOUND = 44;
 const APPEND = 16;
+const READ_WRITE = 32;
 const TIMED_OUT = 73;
 
 const PREOPENED = 3;
@@ -156,14 +157,21 @@ fn open(path: &const array_head(u8, n: ideal len), len: usize, flags: isize, mod
 	where 1 <= len && path[len - 1] == 0
 {
 	let appending = flags == APPEND;
-	let rights: u64 = if flags == CREATE || appending { MAY_WRITE } else { MAY_READ };
+	let both = flags == READ_WRITE;
+	let rights: u64 = if both {
+		MAY_READ | MAY_WRITE
+	} else if flags == CREATE || appending {
+		MAY_WRITE
+	} else {
+		MAY_READ
+	};
 	let file: isize = 0;
 	let error = path_open(
 		PREOPENED,
 		FOLLOW_LINKS,
 		&path[0..len - 1],
 		len - 1,
-		if appending { MADE } else { flags },
+		if appending { MADE } else if both { 0 } else { flags },
 		rights,
 		rights,
 		if appending { AT_END } else { 0 },

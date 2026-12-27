@@ -1,0 +1,55 @@
+use std::net::address_error::AddressError;
+use std::net::ipv4::Ipv4;
+use std::result::Result;
+use std::cut::Cut;
+use std::str::is_digit;
+
+/// An IPv4 address and a port: std::net speaks IPv4 only.
+type SocketAddrV4 = struct {
+	ip: Ipv4;
+	port: u16;
+};
+
+fn parse_port(text: str) -> Option<u16> {
+	if text.len == 0 || !is_digit(text.data[0]) {
+		return Option::None();
+	}
+	u16::parse(text)
+}
+
+fn looks_v6(cut: Cut) -> bool {
+	cut.after.find(':') is Some && cut.before.find('.') is None
+}
+
+impl SocketAddrV4 {
+	fn loopback(port: u16) -> Self {
+		Self { ip: Ipv4::loopback(), port: port }
+	}
+
+	fn parse(text: str) -> Result<SocketAddrV4, AddressError> {
+		let cut = text.cut(':');
+		if text.starts_with("[") || (cut is Some && looks_v6(cut as Some)) {
+			return Result::Err(AddressError::Ipv6());
+		}
+		if cut is None {
+			return Result::Err(AddressError::NoPort());
+		}
+		let ip = Ipv4::parse((cut as Some).before);
+		if ip is None {
+			return Result::Err(AddressError::BadIp());
+		}
+		let port = parse_port((cut as Some).after);
+		if port is None {
+			return Result::Err(AddressError::BadPort());
+		}
+		Result::Ok(Self { ip: ip as Some, port: port as Some })
+	}
+
+	method& eq(other: Self) -> bool {
+		self.ip == other.ip && self.port == other.port
+	}
+
+	method& format(to: &mut String) {
+		to.push_str("{self.ip}:{self.port}".as_str());
+	}
+}

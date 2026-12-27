@@ -10,7 +10,9 @@ use std::time::duration::Nanoseconds;
 use std::time::instant::Instant;
 
 const BATCH = 256;
+/// The longest wait `epoll_wait` takes in milliseconds, and its spelling of a wait with no end.
 const LONGEST = 0x7FFFFFFF;
+const FOREVER: isize = -1;
 
 type Epoll = struct {
 	descriptor: isize;
@@ -20,12 +22,9 @@ type Epoll = struct {
 	fact batched = self.events.len == BATCH;
 };
 
-fn milliseconds(patience: Option<Nanoseconds>) -> isize {
-	if patience is None {
-		return -1;
-	}
-	let whole = ((patience as Some).count.max(0) + 999999) / 1000000;
-	whole.min(LONGEST).into_isize()
+fn milliseconds(patience: Nanoseconds) -> isize ensures 0 <= result {
+	let count = patience.count.max(0).min(LONGEST * 1000000);
+	((count + 999999) / 1000000).into_isize()
 }
 
 impl Epoll {
@@ -69,12 +68,8 @@ impl Reactor for Epoll {
 		if room == 0 {
 			return;
 		}
-		let count = epoll_wait(
-			self.descriptor,
-			&mut self.events.data[0..room],
-			room,
-			milliseconds(patience),
-		);
+		let timeout = if patience is Some { milliseconds(patience as Some) } else { FOREVER };
+		let count = epoll_wait(self.descriptor, &mut self.events.data[0..room], room, timeout);
 		if count <= 0 {
 			return;
 		}

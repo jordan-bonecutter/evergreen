@@ -9,7 +9,7 @@ use std::async::task::Task;
 use std::epoll::Epoll;
 use std::io_error::IoError;
 use std::net::ipv4::Ipv4;
-use std::net::socket_addr::SocketAddr;
+use std::net::socket_addr_v4::SocketAddrV4;
 use std::result::Result;
 use std::time::duration::Nanoseconds;
 use std::time::instant::Instant;
@@ -22,7 +22,7 @@ type Socket = struct {
 	fact open = self.descriptor >= 0;
 };
 
-fn encode(address: SocketAddr) -> array(u8, 16) {
+fn encode(address: SocketAddrV4) -> array(u8, 16) {
 	let ip = address.ip.octets;
 	[
 		INTERNET,
@@ -44,9 +44,9 @@ fn encode(address: SocketAddr) -> array(u8, 16) {
 	]
 }
 
-fn decode(bytes: &array(u8, 16)) -> SocketAddr {
+fn decode(bytes: &array(u8, 16)) -> SocketAddrV4 {
 	let port = ((bytes[2].into_u16()) << 8) | bytes[3].into_u16();
-	SocketAddr { ip: Ipv4 { octets: [bytes[4], bytes[5], bytes[6], bytes[7]] }, port: port }
+	SocketAddrV4 { ip: Ipv4 { octets: [bytes[4], bytes[5], bytes[6], bytes[7]] }, port: port }
 }
 
 impl Socket {
@@ -58,7 +58,7 @@ impl Socket {
 		Result::Ok(Self { descriptor: descriptor })
 	}
 
-	method& listen(address: SocketAddr) -> Option<IoError> {
+	method& listen(address: SocketAddrV4) -> Option<IoError> {
 		let bytes = encode(address);
 		let on: i32 = 1;
 		let status = setsockopt(self.descriptor, SOCKET_LEVEL, REUSE_ADDRESS, &on, 4);
@@ -71,12 +71,12 @@ impl Socket {
 		IoError::check(status)
 	}
 
-	method& connect(address: SocketAddr) -> Option<IoError> {
+	method& connect(address: SocketAddrV4) -> Option<IoError> {
 		let bytes = encode(address);
 		IoError::check(connect(self.descriptor, &bytes, 16))
 	}
 
-	method& connect_within(address: SocketAddr, patience: Nanoseconds) -> Option<IoError> {
+	method& connect_within(address: SocketAddrV4, patience: Nanoseconds) -> Option<IoError> {
 		let bytes = encode(address);
 		let failed = IoError::check(fcntl(self.descriptor, SET_STATUS, NON_BLOCKING));
 		if failed is Some {
@@ -134,7 +134,7 @@ impl Socket {
 		IoError::check(set_timeout(self.descriptor, SOCKET_LEVEL, option, &time, 16))
 	}
 
-	method& accept(peer: &mut SocketAddr) -> Result<Socket, IoError> {
+	method& accept(peer: &mut SocketAddrV4) -> Result<Socket, IoError> {
 		let bytes: array(u8, 16) = [0; 16];
 		let length: u32 = 16;
 		let descriptor = accept(self.descriptor, &mut bytes, &mut length);
@@ -145,7 +145,7 @@ impl Socket {
 		Result::Ok(Self { descriptor: descriptor })
 	}
 
-	method& local_addr() -> Result<SocketAddr, IoError> {
+	method& local_addr() -> Result<SocketAddrV4, IoError> {
 		let bytes: array(u8, 16) = [0; 16];
 		let length: u32 = 16;
 		let status = getsockname(self.descriptor, &mut bytes, &mut length);
