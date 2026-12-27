@@ -5,8 +5,6 @@ use std::audio::Pcm;
 use std::audio::Reader;
 use std::result::Result;
 
-type Decoded = Result<Pcm, Error>;
-
 fn metadata(reader: &mut Reader) -> Result<Info, Error> {
 	let info = Option(Info)::None();
 	let last = false;
@@ -35,14 +33,14 @@ fn metadata(reader: &mut Reader) -> Result<Info, Error> {
 }
 
 /// Decodes a FLAC file to `Pcm` at the stream's depth, checking every frame's CRCs and the stream's MD5.
-fn decode_flac(file: str) -> Decoded {
+fn decode_flac(file: str) -> Result<Pcm, Error> {
 	if !file.starts_with("fLaC") {
-		return Decoded::Err(Error::UNKNOWN_FORMAT);
+		return Result<Pcm, Error>::Err(Error::UNKNOWN_FORMAT);
 	}
 	let reader = Reader::over(file.after(4));
 	let parsed = metadata(&mut reader);
 	if parsed is Err {
-		return Decoded::Err(parsed.error());
+		return Result<Pcm, Error>::Err(parsed.error());
 	}
 	let info = parsed.unwrap();
 	let crc = Crc::new();
@@ -55,17 +53,17 @@ fn decode_flac(file: str) -> Decoded {
 		let bits = Bits::over(rest);
 		let read = frame(&mut bits, &info, &crc, rest, &mut samples, &mut md5, bytes);
 		if read is Err {
-			return Decoded::Err(read.error());
+			return Result<Pcm, Error>::Err(read.error());
 		}
 		frames += read.unwrap().into_u64();
 		let used = rest.try_after(bits.position());
 		if used is None {
-			return Decoded::Err(Error::TRUNCATED);
+			return Result<Pcm, Error>::Err(Error::TRUNCATED);
 		}
 		rest = (used as Some);
 	}
 	if info.total != 0 && frames != info.total {
-		return Decoded::Err(Error::TRUNCATED);
+		return Result<Pcm, Error>::Err(Error::TRUNCATED);
 	}
 	let digest = md5.finish();
 	let blank = true;
@@ -75,13 +73,13 @@ fn decode_flac(file: str) -> Decoded {
 		same = same && info.md5[at] == digest[at];
 	}
 	if !blank && !same {
-		return Decoded::Err(Error::CHECKSUM);
+		return Result<Pcm, Error>::Err(Error::CHECKSUM);
 	}
 	let interleaved = Frames<i32>::interleaved(samples, info.channels, info.rate);
 	if interleaved is None {
-		return Decoded::Err(Error::DATA);
+		return Result<Pcm, Error>::Err(Error::DATA);
 	}
-	Decoded::Ok(Pcm { bits: info.depth, frames: (interleaved as Some) })
+	Result<Pcm, Error>::Ok(Pcm { bits: info.depth, frames: (interleaved as Some) })
 }
 
 fn frame(

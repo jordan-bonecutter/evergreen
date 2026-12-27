@@ -17,8 +17,6 @@ const PLACES: array(usize, 64) = [
 	2, 6, 7, 0, 1, 4, 5, 3,
 ];
 
-type Done = Result<usize, Error>;
-
 type Alac = struct {
 	cookie: Cookie;
 };
@@ -28,7 +26,7 @@ impl Alac {
 		Alac { cookie: cookie }
 	}
 
-	method& packet(data: str, out: &mut Vec<i32>) -> Done {
+	method& packet(data: str, out: &mut Vec<i32>) -> Result<usize, Error> {
 		let bits = Bits::over(data);
 		let channel: usize = 0;
 		let count: usize = 0;
@@ -39,19 +37,19 @@ impl Alac {
 				break;
 			}
 			if kind != SINGLE && kind != PAIR && kind != LOW_FREQUENCY {
-				return Done::Err(Error::UNSUPPORTED);
+				return Result<usize, Error>::Err(Error::UNSUPPORTED);
 			}
 			let channels: usize = if kind == PAIR { 2 } else { 1 };
 			if channel + channels > self.cookie.channels {
-				return Done::Err(Error::DATA);
+				return Result<usize, Error>::Err(Error::DATA);
 			}
 			let element = self.element(&mut bits, channels);
 			if element is Err {
-				return Done::Err(element.error());
+				return Result<usize, Error>::Err(element.error());
 			}
 			let decoded = element.unwrap();
 			if channel != 0 && decoded.samples != count {
-				return Done::Err(Error::DATA);
+				return Result<usize, Error>::Err(Error::DATA);
 			}
 			count = decoded.samples;
 			planes.push(decoded.first);
@@ -61,7 +59,7 @@ impl Alac {
 			channel += channels;
 		}
 		if channel != self.cookie.channels {
-			return Done::Err(Error::DATA);
+			return Result<usize, Error>::Err(Error::DATA);
 		}
 		let places = PLACES;
 		let order: array(usize, 8) = [0; 8];
@@ -78,7 +76,7 @@ impl Alac {
 				}
 			}
 		}
-		Done::Ok(count)
+		Result<usize, Error>::Ok(count)
 	}
 
 	method& element(bits: &mut Bits, channels: usize) -> Result<Element, Error>

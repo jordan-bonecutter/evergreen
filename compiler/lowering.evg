@@ -4101,7 +4101,35 @@ impl Lowering {
 				"expected `{self.evaluator.contrast(want, found)}`, found `{self.evaluator.contrast(found, want)}`{self.since(found)}",
 			);
 		}
-		self.fail(at, "expected `{self.show(want)}`, found `{self.show(found)}`{self.since(found)}")
+		self.fail(
+			at,
+			"expected `{self.show(want)}`, found `{self.show(found)}`{self.crossing(found, want)}{self.since(found)}",
+		)
+	}
+
+	mut method& crossing(found: usize, want: usize) -> String {
+		let into = self.evaluator.refined(want) == found;
+		let named = if into { want } else { found };
+		if !into && self.evaluator.refined(found) != want {
+			return "";
+		}
+		let facts = self.evaluator.types.all.try_index(named).unwrap().facts;
+		let new = if self.evaluator.tree.count(facts) == 0 {
+			"a `type` declaration is a new type"
+		} else {
+			"a refinement is a type of its own"
+		};
+		if into {
+			let proves = if self.evaluator.tree.count(facts) == 0 {
+				""
+			} else {
+				", which proves its `where`"
+			};
+			return ": {new}: write `{self.show(want)}(x)`{proves}";
+		}
+		let base = self.show(want);
+		let read = if self.numeric(want, 0) { "`x.into_{base}()`, " } else { "" };
+		": {new}: read the `{base}` with {read}`x.base()`, or change a local with `x as {base}`"
 	}
 
 	method& since(ty: usize) -> String {
@@ -6670,9 +6698,14 @@ impl Lowering {
 		}
 		if base == value.ty && !self.ghost {
 			let name = self.show(target);
+			let facts = self.evaluator.types.all.try_index(target).unwrap().facts;
 			self.fail(
 				at,
-				"`as` does not make a `{name}`: write `{name}(...)`, which proves its `where`",
+				if self.evaluator.tree.count(facts) == 0 {
+					"`as` does not make a `{name}`: a `type` declaration is a new type, made with `{name}(...)`"
+				} else {
+					"`as` does not make a `{name}`: write `{name}(...)`, which proves its `where`"
+				},
 			);
 		}
 		if base == value.ty {

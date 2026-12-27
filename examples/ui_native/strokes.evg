@@ -23,12 +23,10 @@ use std::ui::path::Path;
 use std::ui::place::Place;
 use std::ui::text_style::TextStyle;
 
-type Html = Node<usize>;
-
 const START = Place { across: Align::Start(), down: Align::Start() };
 
-fn line(points: Vec<(f32, f32)>, width: f32, colour: Colour) -> Html {
-	Html::stroke(Path::polyline(points), width, Paint::Solid(colour))
+fn line(points: Vec<(f32, f32)>, width: f32, colour: Colour) -> Node<usize> {
+	Node<usize>::stroke(Path::polyline(points), width, Paint::Solid(colour))
 }
 
 fn zigzag(x: f32, y: f32) -> Vec<(f32, f32)> {
@@ -50,15 +48,15 @@ fn wave(x: f32, y: f32, count: usize) -> Vec<(f32, f32)> {
 	points
 }
 
-fn scene() -> Html {
+fn scene() -> Node<usize> {
 	let loop_points = Vec<(f32, f32)>::new()
 		.with((200.0, 70.0))
 		.with((280.0, 30.0))
 		.with((280.0, 70.0))
 		.with((200.0, 30.0));
-	Html::stack(
+	Node<usize>::stack(
 		START,
-		Vec<Html>::new()
+		Vec<Node<usize>>::new()
 			.with(line(zigzag(12.5, 12.0), 8.0, Colour::BLACK))
 			.with(
 				line(zigzag(112.5, 12.0), 8.0, Colour::rgb(200, 40, 40))
@@ -113,13 +111,13 @@ fn tile(screen: &Screen) -> Vec<u8> {
 	found
 }
 
-fn drawn(page: &Html, faces: &mut Faces) -> Screen {
+fn drawn(page: &Node<usize>, faces: &mut Faces) -> Screen {
 	let screen = Screen::new(400, 100);
 	screen.frame<usize>(page, faces);
 	screen
 }
 
-fn same_tile(a: &Html, b: &Html, faces: &mut Faces) -> bool {
+fn same_tile(a: &Node<usize>, b: &Node<usize>, faces: &mut Faces) -> bool {
 	let (first, second) = (tile(&drawn(a, faces)), tile(&drawn(b, faces)));
 	if first.len == 0 || first.len != second.len {
 		return false;
@@ -163,8 +161,8 @@ fn miter(faces: &mut Faces) {
 	);
 }
 
-fn degenerate(label: str, page: Html, faces: &mut Faces) {
-	let screen = drawn(&Html::stack(START, Vec<Html>::new().with(page)), faces);
+fn degenerate(label: str, page: Node<usize>, faces: &mut Faces) {
+	let screen = drawn(&Node<usize>::stack(START, Vec<Node<usize>>::new().with(page)), faces);
 	let placed = screen.layout.boxes.try_index(1).unwrap();
 	print(
 		"{label}: {screen.batch.vertices.len / 4} quads, box {placed.rect.width}x{placed.rect.height}\n"
@@ -207,10 +205,10 @@ fn degenerates(faces: &mut Faces) {
 	);
 }
 
-fn guides(steer: f32) -> Html {
-	let layers = Vec<Html>::new();
+fn guides(steer: f32) -> Node<usize> {
+	let layers = Vec<Node<usize>>::new();
 	layers.push(
-		Html::text(
+		Node<usize>::text(
 			"REVERSE 0123456789".into_string(),
 			TextStyle { face: Face::PLATFORM, size: 20.0, colour: Colour::WHITE, tracking: 0.0 },
 		)
@@ -232,7 +230,7 @@ fn guides(steer: f32) -> Html {
 			layers.push(line(points, 6.0, Colour::rgb(255, 64, 64)).caps(Cap::Round()));
 		}
 	}
-	Html::stack(START, layers)
+	Node<usize>::stack(START, layers)
 }
 
 fn sweep(faces: &mut Faces) {
@@ -293,7 +291,7 @@ fn uploaded(faces: &mut Faces) {
 	);
 }
 
-fn covered(page: &Html, x: usize, y: usize, faces: &mut Faces) -> u8 {
+fn covered(page: &Node<usize>, x: usize, y: usize, faces: &mut Faces) -> u8 {
 	let screen = Screen::new(80, 80);
 	screen.frame<usize>(page, faces);
 	255 - *screen.picture().bytes.try_index((y * 80 + x) * 4).unwrap()
@@ -341,16 +339,16 @@ fn largest(faces: &mut Faces) {
 	}
 }
 
-fn tall(label: str, stroke: Html, texted: bool, faces: &mut Faces) {
+fn tall(label: str, stroke: Node<usize>, texted: bool, faces: &mut Faces) {
 	tall_ordered(label, stroke, texted, false, faces);
 }
 
-fn tall_ordered(label: str, stroke: Html, texted: bool, first: bool, faces: &mut Faces) {
-	let words = Html::text(
+fn tall_ordered(label: str, stroke: Node<usize>, texted: bool, first: bool, faces: &mut Faces) {
+	let words = Node<usize>::text(
 		"Ag".into_string(),
 		TextStyle { face: Face::PLATFORM, size: 20.0, colour: Colour::BLACK, tracking: 0.0 },
 	);
-	let children = Vec<Html>::new();
+	let children = Vec<Node<usize>>::new();
 	if first {
 		children.push(stroke);
 		children.push(words);
@@ -360,7 +358,7 @@ fn tall_ordered(label: str, stroke: Html, texted: bool, first: bool, faces: &mut
 		}
 		children.push(stroke);
 	}
-	let page = Html::stack(START, children);
+	let page = Node<usize>::stack(START, children);
 	let screen = Screen::new(120, 80);
 	screen.layout.run<usize>(&page, faces, 120.0, 80.0);
 	screen.list.build<usize>(&page, &screen.layout, faces);
@@ -377,13 +375,13 @@ fn tall_ordered(label: str, stroke: Html, texted: bool, first: bool, faces: &mut
 	);
 }
 
-fn upright(top: f32, bottom: f32, width: f32) -> Html {
+fn upright(top: f32, bottom: f32, width: f32) -> Node<usize> {
 	line(Vec<(f32, f32)>::new().with((10.0, top)).with((10.0, bottom)), width, Colour::BLACK).caps(
 		Cap::Square()
 	)
 }
 
-fn corner(bottom: f32) -> Html {
+fn corner(bottom: f32) -> Node<usize> {
 	line(
 		Vec<(f32, f32)>::new().with((40.0, 1.0)).with((10.0, 1.0)).with((10.0, bottom)),
 		2.0,
@@ -454,7 +452,7 @@ fn overflow(faces: &mut Faces) {
 	let screen = Screen::new(800, 480);
 	screen.frame<usize>(&guides(0.0), faces);
 	screen.glyphs.atlas.take_dirty();
-	let wide = Vec<Html>::new();
+	let wide = Vec<Node<usize>>::new();
 	for at in 0..3 {
 		let y = 20.0 + 150.0 * at.into_f32();
 		wide.push(
@@ -468,7 +466,7 @@ fn overflow(faces: &mut Faces) {
 			)
 		);
 	}
-	screen.frame<usize>(&Html::stack(START, wide), faces);
+	screen.frame<usize>(&Node<usize>::stack(START, wide), faces);
 	let band = screen.glyphs.atlas.take_dirty().unwrap();
 	print(
 		"three strokes too big for the stroke region: atlas {screen.glyphs.atlas.size}, {screen.glyphs.paths.len()} stroke tiles held, {screen.batch.vertices.len / 4} quads, rows {band.top} to {band.bottom} uploaded\n"
@@ -487,7 +485,7 @@ fn whole(faces: &mut Faces) {
 
 fn stray(faces: &mut Faces) {
 	let screen = Screen::new(120, 80);
-	let page = Html::text(
+	let page = Node<usize>::text(
 		"no stroke".into_string(),
 		TextStyle { face: Face::PLATFORM, size: 12.0, colour: Colour::BLACK, tracking: 0.0 },
 	)

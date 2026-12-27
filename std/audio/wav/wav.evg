@@ -10,39 +10,37 @@ const WAVE: u32 = 0x45564157;
 const FMT: u32 = 0x20746D66;
 const DATA: u32 = 0x61746164;
 
-type Decoded = Result<Audio, Error>;
-
 /// Decodes a WAVE file: 8, 16, 24 or 32-bit integer or 32-bit float samples; a data length past the end is cut to the whole frames there.
-fn decode_wav(file: str) -> Decoded {
+fn decode_wav(file: str) -> Result<Audio, Error> {
 	let reader = Reader::over(file);
 	if reader.u32_le() != RIFF {
-		return Decoded::Err(Error::UNKNOWN_FORMAT);
+		return Result<Audio, Error>::Err(Error::UNKNOWN_FORMAT);
 	}
 	reader.skip(4);
 	if reader.u32_le() != WAVE {
-		return Decoded::Err(Error::UNKNOWN_FORMAT);
+		return Result<Audio, Error>::Err(Error::UNKNOWN_FORMAT);
 	}
 	let format = Option(Format)::None();
 	while !reader.short {
 		let kind = reader.u32_le();
 		let size = reader.u32_le().into_usize();
 		if reader.short {
-			return Decoded::Err(Error::TRUNCATED);
+			return Result<Audio, Error>::Err(Error::TRUNCATED);
 		}
 		if kind == DATA {
 			if format is None {
-				return Decoded::Err(Error::HEADER);
+				return Result<Audio, Error>::Err(Error::HEADER);
 			}
-			return Decoded::Ok(samples((format as Some), reader.rest(), size));
+			return Result<Audio, Error>::Ok(samples((format as Some), reader.rest(), size));
 		}
 		let body = reader.take(size);
 		if reader.short {
-			return Decoded::Err(Error::TRUNCATED);
+			return Result<Audio, Error>::Err(Error::TRUNCATED);
 		}
 		if kind == FMT {
 			let parsed = Format::parse(body);
 			if parsed is Err {
-				return Decoded::Err(parsed.error());
+				return Result<Audio, Error>::Err(parsed.error());
 			}
 			format = Option(Format)::Some(parsed.unwrap());
 		}
@@ -50,7 +48,7 @@ fn decode_wav(file: str) -> Decoded {
 			reader.skip(1);
 		}
 	}
-	Decoded::Err(Error::TRUNCATED)
+	Result<Audio, Error>::Err(Error::TRUNCATED)
 }
 
 fn samples(format: Format, rest: str, size: usize) -> Audio {

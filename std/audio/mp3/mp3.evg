@@ -5,13 +5,11 @@ use std::audio::Frames;
 use std::audio::Rate;
 use std::result::Result;
 
-/// Decoded MP3 audio and how many damaged frames became silence.
+/// Result<Mp3, Error> MP3 audio and how many damaged frames became silence.
 type Mp3 = struct {
 	audio: Frames<f32>;
 	damaged: usize;
 };
-
-type Decoded = Result<Mp3, Error>;
 
 fn word_at(file: str, at: usize) -> u32 {
 	let bytes = file.try_slice(at, at + 4);
@@ -51,7 +49,7 @@ fn frame_at(file: str, at: usize) -> Option(Frame) {
 }
 
 /// Decodes MPEG-1, 2 or 2.5 Layer III audio, skipping an ID3v2 tag and trimming a LAME or Xing tag's delay and padding.
-fn decode_mp3(file: str) -> Decoded {
+fn decode_mp3(file: str) -> Result<Mp3, Error> {
 	let at = tag_length(file).min(file.len);
 	let first = Option(Frame)::None();
 	while at < file.len && first is None {
@@ -61,7 +59,7 @@ fn decode_mp3(file: str) -> Decoded {
 		}
 	}
 	if first is None {
-		return Decoded::Err(Error::UNKNOWN_FORMAT);
+		return Result<Mp3, Error>::Err(Error::UNKNOWN_FORMAT);
 	}
 	let opening = (first as Some).header;
 	let channels = Channels::new(opening.channels).expect("a frame has one or two channels");
@@ -93,7 +91,7 @@ fn decode_mp3(file: str) -> Decoded {
 	};
 	let audio = Frames<f32>::interleaved(trimmed, channels, rate);
 	if audio is None {
-		return Decoded::Err(Error::DATA);
+		return Result<Mp3, Error>::Err(Error::DATA);
 	}
-	Decoded::Ok(Mp3 { audio: (audio as Some), damaged: decoder.damaged })
+	Result<Mp3, Error>::Ok(Mp3 { audio: (audio as Some), damaged: decoder.damaged })
 }

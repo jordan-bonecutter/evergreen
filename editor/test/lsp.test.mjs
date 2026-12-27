@@ -188,6 +188,21 @@ await check('completion knows receiver types, struct literal fields and gives sn
   client.change(main, mainText);
 });
 
+await check('completion through a nominal type lists its own impl, as for a refinement', async () => {
+  try {
+    for (const declared of ['type Ticket = usize;', 'type Ticket = usize where self != 0;']) {
+      const typed = mainText.replace('\tcounter.bump(2);\n', '\tcounter.bump(2);\n\tlet id: Ticket = 4;\n\tid.l\n') + `\n${declared}\n\nimpl Ticket {\n\tmethod later() -> usize {\n\t\tself.into_usize() + 1\n\t}\n}\n`;
+      client.change(main, typed);
+      const p = at(typed, '\tid.l', 5);
+      const members = await client.at('textDocument/completion', main, p.line, p.character);
+      const labels = members.items.map((item) => item.label);
+      assert.deepEqual(labels, ['later'], declared);
+    }
+  } finally {
+    client.change(main, mainText);
+  }
+});
+
 await check('semantic tokens tell parameters, locals, fields and calls apart', async () => {
   const tokens = await client.request('textDocument/semanticTokens/full', { textDocument: { uri: uri(main) } });
   const decoded = [];

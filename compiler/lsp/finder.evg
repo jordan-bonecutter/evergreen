@@ -1253,6 +1253,9 @@ impl Finder {
 
 	mut method& type_body(node: usize) -> usize {
 		let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
+		if found.kind == STRUCT && self.constructed(Body::of(&found)) != NONE {
+			return self.type_body(self.constructed(Body::of(&found)));
+		}
 		if found.kind == STRUCT || found.kind == MAKE_TYPE {
 			return node;
 		}
@@ -1279,6 +1282,34 @@ impl Finder {
 			}
 		}
 		NONE
+	}
+
+	mut method& constructed(body: Body) -> usize {
+		let tree = &self.evaluator.tree;
+		if tree.count(body.facts) != 0 || tree.count(body.fields) != 1 {
+			return NONE;
+		}
+		let field = Binding::of(&tree.expect(tree.item(body.fields, 0), BINDING));
+		let made = *tree.nodes.try_index(field.value).unwrap();
+		if field.name.len != 0 || made.kind != CALL {
+			return NONE;
+		}
+		let callee = *tree.nodes.try_index(Call::of(&made).callee).unwrap();
+		if callee.kind != NAME {
+			return NONE;
+		}
+		let named = self.global(self.scope_at(callee.at), Named::of(&callee).name);
+		if named.is_none() || named.unwrap().is_module() {
+			return NONE;
+		}
+		let function = *self.evaluator.tree.nodes.try_index(named.unwrap().node).unwrap();
+		if function.kind != FUNCTION {
+			return NONE;
+		}
+		let declaration = self.evaluator.tree.declarations
+			.try_index(Function::of(&function).declaration)
+			.unwrap();
+		if declaration.ideal && !declaration.generic { field.value } else { NONE }
 	}
 
 	method& members(body: usize) -> Vec(usize) {
