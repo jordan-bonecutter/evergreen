@@ -359,6 +359,17 @@ item one of them wrote keeps its value across the later ones
 A quantified fact that reads `a[i]` is used at `i == k` for an `a[k]` in
 the goal, and not also at `k - 1` because its body reads `a[i + 1]`.
 
+`a[j]` and `a[k]` are one item when the known bounds force `j == k`, as
+`to + half == low + high` and `low == half` force `to == high`, and a
+`forall` whose bounds leave one index (`0 <= i && i < v.len` with
+`v.len == 1`) is that item. The split takes its ends only from facts that
+read the goal's run or a run stored from it, and past an end the first
+indices are taken one at a time until a known range covers the rest, so
+`1..to`, the item at `to` and `to + 1..len` make `1..len`
+(`tests/point_foralls.evg`). A store to an item of a `T | shape(T)` run
+keeps the value, since its tag takes no bytes, and an item read at an index
+known apart from a store's reads what was there before it.
+
 `data[i]` in a proposition is one value for one `i` when `data` is a run
 behind a pointer (`array_head`, so a `str`'s bytes, or an `array(T, n)` a
 pointer points at, `tests/array_frame.evg`). `data[k] = x` changes
@@ -396,9 +407,8 @@ fn set<T>(v: &mut Vec<T>, value: T)
   all of them. A pushed item is known equal to the value pushed, and a
   `forall` about the items before the push is still known about them, so a
   `forall` over all the items holds again once the pushed one meets it
-  (`tests/push_foralls.evg`). Over a length known to be a constant, such as a
-  push onto an empty `Vec`, the one new item is not yet split off: state the
-  fact for it with `where` on a symbolic length instead.
+  (`tests/push_foralls.evg`), also over a length known to be a constant, such
+  as a push onto an empty `Vec`.
 - An `update` starts from the struct's facts: inside it the facts as they
   stood when it began are known, though no longer about what it writes.
 - A struct item is followed field by field: a write to one field leaves its

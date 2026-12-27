@@ -2503,6 +2503,28 @@ impl Verifier {
 		);
 	}
 
+	mut method& missed(values: usize, index: usize) {
+		let at: usize = 0;
+		for i in 0..self.writes.len {
+			if self.writes.try_index(i).or_panic().values == values {
+				at = i + 1;
+			}
+		}
+		while at != 0 {
+			let write = *self.writes.try_index(at - 1).or_panic();
+			if !self.prover.follows(self.prover.not(self.prover.equal(write.index, index))) {
+				return;
+			}
+			let before = if write.earlier == 0 {
+				write.base
+			} else {
+				self.writes.try_index(write.earlier - 1).or_panic().values
+			};
+			self.know(self.same(self.valueof, write.values, before, index));
+			at = write.earlier;
+		}
+	}
+
 	mut method& reshift(before: usize, after: usize, written: usize) {
 		for i in 0..self.shifts.len {
 			let shift = *(self.shifts.try_index(i) as Some);
@@ -2612,11 +2634,15 @@ impl Verifier {
 	}
 
 	mut method& echo(region: usize, from: usize, to: usize) {
+		if self.valued && self.exposed.try_index(region).or_panic().shared {
+			self.changed(region, from, to);
+		}
+		self.ripple(region, from, to);
+	}
+
+	mut method& ripple(region: usize, from: usize, to: usize) {
 		if !self.exposed.try_index(region).or_panic().shared {
 			return;
-		}
-		if self.valued {
-			self.changed(region, from, to);
 		}
 		let mark = self.borrows.planes.len;
 		let written = Span { start: mark, count: 0 };
@@ -3516,6 +3542,9 @@ impl Verifier {
 		} else {
 			self.contents(origin.array, origin.size, origin.of)
 		};
+		if !self.prover.quantified(origin.index) {
+			self.missed(values, origin.index);
+		}
 		let term = self.item_term(values, spot, ty);
 		if self.model(ty) == NUMERIC {
 			let range = self.range(ty);
@@ -4324,8 +4353,17 @@ impl Verifier {
 			self.transit(inst);
 		} else if kind == Inst::TAG {
 			let spot = self.instance(inst).spot;
-			self.unsettle(spot.region, spot.offset, spot.offset + self.extent(inst.ty));
-			self.echo(spot.region, spot.offset, spot.offset + self.extent(inst.ty));
+			let end = spot.offset + self.extent(inst.ty);
+			self.unsettle(spot.region, spot.offset, end);
+			let kept = self.lowering.sole(inst.ty);
+			if self.is_element(spot, inst.ty)
+				&& kept != 0
+				&& self.extent(kept) == self.extent(inst.ty)
+			{
+				self.ripple(spot.region, spot.offset, end);
+			} else {
+				self.echo(spot.region, spot.offset, end);
+			}
 			if self.lowering.kind(inst.ty) == TypeInfo::ARRAY_HEAD {
 				self.vacate(inst);
 			} else if self.is_wide(spot, inst.ty) {
