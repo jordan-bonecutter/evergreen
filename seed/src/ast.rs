@@ -66,6 +66,7 @@ pub enum ExprKind {
     MakeType(Vec<Arg>, Rc<Body>),
     Fn(Rc<FnDecl>),
     Forall,
+    Try(Box<Expr>),
 }
 
 #[derive(Debug)]

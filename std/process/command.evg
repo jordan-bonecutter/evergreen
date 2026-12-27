@@ -33,12 +33,12 @@ fn addresses(names: &Vec<String>) -> Option<Vec<usize>> {
 		let name = names[i].as_str();
 		let end = name.find(0);
 		if end is None || (end as Some) + 1 != name.len {
-			return Option<Vec<usize>>::None();
+			return Option::None();
 		}
 		all.push(address(name.data));
 	}
 	all.push(0);
-	Option<Vec<usize>>::Some(all)
+	Option::Some(all)
 }
 
 fn lifted(descriptor: isize) -> isize {
@@ -51,23 +51,27 @@ fn lifted(descriptor: isize) -> isize {
 }
 
 fn opened() -> Result<isize, IoError> {
-	let input = lifted(open_terminated("/dev/null\0", READ | CLOSE_ON_EXEC, 0));
-	if input < 0 {
-		return Result<isize, IoError>::Err(IoError::of(input));
+	let opened = open_terminated("/dev/null\0", READ | CLOSE_ON_EXEC, 0);
+	if opened is Err {
+		return Result<isize, IoError>::Err((opened as Err));
 	}
-	Result<isize, IoError>::Ok(input)
+	let input = lifted(opened as Ok);
+	if input < 0 {
+		return Result::Err(IoError::of(input));
+	}
+	Result::Ok(input)
 }
 
 fn ends() -> Result<Ends, IoError> {
 	let pair: array(i32, 2) = [0, 0];
 	let status = pipe2(&mut pair, CLOSE_ON_EXEC);
 	if status < 0 {
-		return Result<Ends, IoError>::Err(IoError::of(status));
+		return Result::Err(IoError::of(status));
 	}
 	let reading = lifted(pair[0].into_isize());
 	let writing = lifted(pair[1].into_isize());
 	if reading >= 0 && writing >= 0 {
-		return Result<Ends, IoError>::Ok(Ends { reading: reading, writing: writing });
+		return Result::Ok(Ends { reading: reading, writing: writing });
 	}
 	if reading >= 0 {
 		close(reading);
@@ -75,7 +79,7 @@ fn ends() -> Result<Ends, IoError> {
 	if writing >= 0 {
 		close(writing);
 	}
-	Result<Ends, IoError>::Err(IoError::of(reading.min(writing)))
+	Result::Err(IoError::of(reading.min(writing)))
 }
 
 fn launched(
@@ -111,24 +115,21 @@ impl Command {
 	method& spawn() -> Result<Child, IoError> {
 		let arguments = addresses(&self.names);
 		if arguments is None {
-			return Result<Child, IoError>::Err(IoError::of(INVALID));
+			return Result::Err(IoError::of(INVALID));
 		}
-		let input = opened();
-		if input is Err {
-			return Result<Child, IoError>::Err(input as Err);
-		}
+		let input = opened()?;
 		let output = ends();
 		if output is Err {
-			close(input as Ok);
-			return Result<Child, IoError>::Err(output as Err);
+			close(input);
+			return Result::Err(output as Err);
 		}
 		let errors = ends();
 		if errors is Err {
-			close(input as Ok);
+			close(input);
 			(output as Ok).close();
-			return Result<Child, IoError>::Err(errors as Err);
+			return Result::Err(errors as Err);
 		}
-		start(self.names[0].as_str(), &(arguments as Some), input as Ok, output as Ok, errors as Ok)
+		start(self.names[0].as_str(), &(arguments as Some), input, output as Ok, errors as Ok)
 	}
 }
 
@@ -153,11 +154,11 @@ fn start(
 	if id < 0 {
 		close(output.reading);
 		close(errors.reading);
-		return Result<Child, IoError>::Err(IoError::of(id));
+		return Result::Err(IoError::of(id));
 	}
 	fcntl(output.reading, SET_STATUS, NON_BLOCKING);
 	fcntl(errors.reading, SET_STATUS, NON_BLOCKING);
-	Result<Child, IoError>::Ok(Child {
+	Result::Ok(Child {
 		id: id,
 		stdout: Pipe { descriptor: output.reading },
 		stderr: Pipe { descriptor: errors.reading },

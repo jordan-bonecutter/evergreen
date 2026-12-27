@@ -1,5 +1,6 @@
 use applied::Applied;
 use called_at::CalledAt;
+use keyed::Keyed;
 use builtins::pointer_free;
 use capture::Capture;
 use clause::spoken_at;
@@ -86,6 +87,7 @@ type Lowering = struct {
 	facts: Vec<usize>;
 	trying: Vec<usize>;
 	stating: bool;
+	keyed: Vec<Keyed>;
 	lent: bool;
 	owner: usize;
 	views: Vec<usize>;
@@ -192,6 +194,7 @@ impl Lowering {
 			facts: Vec<usize>::new(),
 			trying: Vec<usize>::new(),
 			stating: false,
+			keyed: Vec<Keyed>::new(),
 			lent: false,
 			owner: 0,
 			views: Vec<usize>::new(),
@@ -285,6 +288,7 @@ impl Lowering {
 			} else if self.program.facts.len < self.facted.len {
 				let invariant = self.invariant(self.facted[self.program.facts.len]);
 				self.program.facts.push(invariant);
+				self.program.keyed.push(self.keyed.take());
 			} else if self.claimed < self.evaluator.types.claimed.len {
 				self.state(self.evaluator.types.claimed[self.claimed]);
 				self.claimed += 1;
@@ -738,7 +742,7 @@ impl Lowering {
 	mut method& extracted(cast: Cast, at: usize) -> Option<Operand> {
 		let target = *self.evaluator.tree.nodes.try_index(cast.target).or_panic();
 		if target.kind != NAME {
-			return Option<Operand>::None();
+			return Option::None();
 		}
 		let place = cast.value;
 		let found = *self.evaluator.tree.nodes.try_index(place).or_panic();
@@ -752,7 +756,7 @@ impl Lowering {
 		}
 		let make: usize = if ty == 0 { 0 } else { self.variant(ty, Named::of(&target).name, at) };
 		if make == 0 {
-			return Option<Operand>::None();
+			return Option::None();
 		}
 		let value = self.expr(cast.value, 0);
 		let lent = self.pointee(value.ty) != 0;
@@ -770,9 +774,9 @@ impl Lowering {
 			}
 			let given = Vec<Operand>::new();
 			given.push(if lent { self.deref(value, at) } else { value });
-			return Option<Operand>::Some(self.expand(read, &given, false, at));
+			return Option::Some(self.expand(read, &given, false, at));
 		}
-		Option<Operand>::Some(self.payload(value, make, ty, at))
+		Option::Some(self.payload(value, make, ty, at))
 	}
 
 	mut method& payload(value: Operand, make: usize, ty: usize, at: usize) -> Operand {
@@ -1118,7 +1122,15 @@ impl Lowering {
 			if self.through != "" || (claim == 0 && field is None) {
 				self.freezes.owner = ty;
 				self.freezes.fact = fact.name;
+				let start = self.draft.insts.len;
 				self.claim(fact.value, Inst::PROVEN);
+				let key = self.key(info, fact.value);
+				if key is Some {
+					let keyed = key as Some;
+					keyed.start = start;
+					keyed.end = self.draft.insts.len;
+					self.keyed.push(keyed);
+				}
 			}
 			self.through = "";
 		}
@@ -1136,6 +1148,65 @@ impl Lowering {
 		self.lent = false;
 		self.holding_mut = false;
 		Routine { slots: self.draft.slots.take(), insts: self.draft.insts.take() }
+	}
+
+	method& key(info: TypeInfo, value: usize) -> Option<Keyed> {
+		let found = *self.evaluator.tree.nodes.try_index(value).or_panic();
+		if found.kind != BINARY || Binary::of(&found).operator != IMPLIES {
+			return Option<Keyed>::None();
+		}
+		self.keyed_by(info, Binary::of(&found).left)
+	}
+
+	method& keyed_by(info: TypeInfo, test: usize) -> Option<Keyed> {
+		let found = *self.evaluator.tree.nodes.try_index(test).or_panic();
+		if found.kind != BINARY {
+			return Option<Keyed>::None();
+		}
+		let operator = Binary::of(&found).operator;
+		if operator == AND {
+			let left = self.keyed_by(info, Binary::of(&found).left);
+			let right = self.keyed_by(info, Binary::of(&found).right);
+			if left is None || right is None {
+				return Option<Keyed>::None();
+			}
+			let merged = left as Some;
+			let other = right as Some;
+			if merged.inside || other.inside || merged.offset != other.offset {
+				return Option<Keyed>::None();
+			}
+			merged.tags.extend(&other.tags);
+			return Option<Keyed>::Some(merged);
+		}
+		if operator != EQ && operator != NE {
+			return Option<Keyed>::None();
+		}
+		let part = *self.evaluator.tree.nodes.try_index(Binary::of(&found).left).or_panic();
+		let number = *self.evaluator.tree.nodes.try_index(Binary::of(&found).right).or_panic();
+		if part.kind != FIELD || number.kind != NUMBER {
+			return Option<Keyed>::None();
+		}
+		let base = *self.evaluator.tree.nodes.try_index(Access::of(&part).base).or_panic();
+		let tag = Number::of(&number).value;
+		if base.kind != NAME || Named::of(&base).name != "self" || tag.high != 0 || tag.low >= 256 {
+			return Option<Keyed>::None();
+		}
+		for i in 0..info.fields.count {
+			let field = self.evaluator.types.field(info.fields, i);
+			if field.name == Access::of(&part).name && !field.ideal {
+				let tags = Vec<isize>::new();
+				tags.push(tag.low.into_isize());
+				return Option<Keyed>::Some(Keyed {
+					start: 0,
+					end: 0,
+					offset: field.offset,
+					ty: field.ty,
+					tags: tags,
+					inside: operator == EQ,
+				});
+			}
+		}
+		Option<Keyed>::None()
 	}
 
 	mut method& buried(ty: usize, offset: usize, wanted: usize) -> bool {
@@ -1357,6 +1428,14 @@ impl Lowering {
 		self.measures(self.evaluator.types.all.try_index(ty).or_panic().body)
 	}
 
+	method& reads_no_facts() -> bool {
+		let function = self.evaluator.functions.try_index(self.draft.routine);
+		function is Some
+			&& self.evaluator.tree.declarations
+				.try_index((function as Some).declaration)
+				.or_panic().quiet
+	}
+
 	mut method& quiet(ty: usize, name: str) -> bool {
 		while self.tagged.len <= ty {
 			self.tagged.push(Option<bool>::None());
@@ -1549,10 +1628,10 @@ impl Lowering {
 		for i in 0..self.evaluator.tree.count(facts) {
 			let fact = self.struct_fact(facts, i);
 			if fact.name == name {
-				return Option<Fact>::Some(fact);
+				return Option::Some(fact);
 			}
 		}
-		Option<Fact>::None()
+		Option::None()
 	}
 
 	mut method& about(kind: usize, place: Operand, how: usize, at: usize) {
@@ -1688,13 +1767,13 @@ impl Lowering {
 			while local != 0 {
 				let found = *self.evaluator.scopes.locals.try_index(local).or_panic();
 				if found.value is Type && self.stores(found.value as Type) {
-					return Option<Local>::Some(found);
+					return Option::Some(found);
 				}
 				local = found.next;
 			}
 			inner = scope.parent;
 		}
-		Option<Local>::None()
+		Option::None()
 	}
 
 	mut method& unmoved(index: usize, at: usize, message: String) -> never {
@@ -2194,7 +2273,7 @@ impl Lowering {
 		let range = if found.kind == INDEX {
 			self.range(Index::of(&found).index)
 		} else {
-			Option<Binary>::None()
+			Option::None()
 		};
 		let count = if range is Some { self.wrapped((range as Some).left, "old") } else { NONE };
 		if found.kind != INDEX || count == NONE || (range as Some).right != NONE {
@@ -2676,10 +2755,10 @@ impl Lowering {
 			i -= 1;
 			let held = self.draft.locals.try_index(i).or_panic().name;
 			if held.len == name.len + 1 && held.starts_with("@") && held.ends_with(name) {
-				return Option<usize>::Some(i);
+				return Option::Some(i);
 			}
 		}
-		Option<usize>::None()
+		Option::None()
 	}
 
 	mut method& recall(call: Call, named: bool, at: usize) -> Option<Operand> {
@@ -2689,7 +2768,7 @@ impl Lowering {
 		let name = if marker.kind == NAME { Named::of(&marker).name } else { "" };
 		let found = self.marked(name);
 		if found is None && !named {
-			return Option<Operand>::None();
+			return Option::None();
 		}
 		if found is None {
 			self.fail(at, "there is no marker `@{name}` in scope");
@@ -2715,7 +2794,7 @@ impl Lowering {
 			self.recalled.push(id);
 		}
 		self.draft.locals.extend(&later);
-		Option<Operand>::Some(kept)
+		Option::Some(kept)
 	}
 
 	mut method& freeze(value: Operand, at: usize) {
@@ -3714,7 +3793,7 @@ impl Lowering {
 			let kin = if key is Some {
 				self.kin.get(&(key as Some))
 			} else {
-				Option<&const usize>::None()
+				Option::None()
 			};
 			if kin is Some {
 				*self.indexes.try_index(id).or_panic() = Option<usize>::Some(*(kin as Some));
@@ -4047,9 +4126,9 @@ impl Lowering {
 		self.draft.ghost = true;
 		let had = self.held(
 			if run {
-				Option<Operand>::Some(self.measure(value, at))
+				Option::Some(self.measure(value, at))
 			} else {
-				Option<Operand>::None()
+				Option::None()
 			},
 			from,
 			at,
@@ -4069,7 +4148,7 @@ impl Lowering {
 		let count = if stated == NONE {
 			Option<Operand>::None()
 		} else {
-			Option<Operand>::Some(self.expr(stated, 0))
+			Option::Some(self.expr(stated, 0))
 		};
 		if count is Some && !self.numeric((count as Some).ty, at) {
 			self.fail(at, "a length is a number, not a `{self.show((count as Some).ty)}`");
@@ -4900,12 +4979,12 @@ impl Lowering {
 		while i != self.hidden {
 			i -= 1;
 			if self.draft.locals.try_index(i).or_panic().name == name {
-				return Option<Operand>::Some(
+				return Option::Some(
 					self.draft.present((self.draft.locals.try_index(i) as Some).operand)
 				);
 			}
 		}
-		Option<Operand>::None()
+		Option::None()
 	}
 
 	mut method& formed(name: str, place: Operand, at: usize) {
@@ -5010,7 +5089,7 @@ impl Lowering {
 
 	mut method& ideal(node: usize) -> Option<Value> {
 		if self.mentions_local(node) {
-			return Option<Value>::None();
+			return Option::None();
 		}
 		let mark = self.evaluator.pending.len;
 		self.evaluator.tentative = true;
@@ -5018,11 +5097,11 @@ impl Lowering {
 		let value = self.evaluator.eval(node, self.draft.scope);
 		self.evaluator.tentative = false;
 		if self.evaluator.flow != flow::RUNTIME {
-			return Option<Value>::Some(value);
+			return Option::Some(value);
 		}
 		self.evaluator.flow = flow::NEXT;
 		self.evaluator.pending.truncate(mark);
-		Option<Value>::None()
+		Option::None()
 	}
 
 	mut method& decidable(node: usize) -> Option<Value> {
@@ -5033,7 +5112,7 @@ impl Lowering {
 		{
 			known
 		} else {
-			Option<Value>::None()
+			Option::None()
 		}
 	}
 
@@ -5538,10 +5617,10 @@ impl Lowering {
 				&& target != self.evaluator.types.all.try_index(current.ty).or_panic().root)
 		{
 			if target == 0 && current.ty == want {
-				return Option<Operand>::Some(current);
+				return Option::Some(current);
 			}
 			if self.pointee(current.ty) == 0 {
-				return Option<Operand>::None();
+				return Option::None();
 			}
 			current = self.unveiled(
 				self.deref(current, at),
@@ -5555,7 +5634,7 @@ impl Lowering {
 		let lent = Operand::frame(self.lending(current, want), pointer, false);
 		lent.guard = current.guard;
 		lent.lent = self.evaluator.types.all.try_index(want).or_panic().mutable;
-		Option<Operand>::Some(lent)
+		Option::Some(lent)
 	}
 
 	method& unveiled(operand: Operand, wanted: usize) -> Operand {
@@ -5602,9 +5681,9 @@ impl Lowering {
 		}
 		let found = self.evaluator.named.get(&inner);
 		if found is Some && self.evaluator.types.all.try_index(inner).or_panic().scope == 0 {
-			Option<usize>::Some(*(found as Some))
+			Option::Some(*(found as Some))
 		} else {
-			Option<usize>::None()
+			Option::None()
 		}
 	}
 
@@ -5897,7 +5976,7 @@ impl Lowering {
 		let position = if found.kind == NAME {
 			self.evaluator.position(generics, Named::of(&found).name)
 		} else {
-			Option<usize>::None()
+			Option::None()
 		};
 		if position is None || (position as Some) >= self.evaluator.tree.count(bounds) {
 			return false;
@@ -6223,7 +6302,7 @@ impl Lowering {
 		let facts = self.has_facts(current.ty) && !current.volatile;
 		if facts && self.recalling {
 			self.revisited.push(current);
-		} else if facts && self.quiet(current.ty, name) {
+		} else if facts && (self.quiet(current.ty, name) || self.reads_no_facts()) {
 			self.draft.guards.push(Guard { place: current, next: current.guard, quiet: true });
 			current.guard = self.draft.guards.len - 1;
 		} else if facts {
@@ -6395,10 +6474,10 @@ impl Lowering {
 		if found.kind == BINARY {
 			let binary = Binary::of(&found);
 			if binary.operator == RANGE {
-				return Option<Binary>::Some(binary);
+				return Option::Some(binary);
 			}
 		}
-		Option<Binary>::None()
+		Option::None()
 	}
 
 	mut method& step(
@@ -6496,27 +6575,24 @@ impl Lowering {
 
 	mut method& table(base: usize, at: usize) -> Option<Operand> {
 		let kind = self.evaluator.tree.nodes.try_index(base).or_panic().kind;
-		let known = if self.draft.ghost || (kind != NAME && kind != PATH) {
+		let known = (if self.draft.ghost || (kind != NAME && kind != PATH) {
 			Option<Value>::None()
 		} else {
 			self.ideal(base)
-		};
-		if known is None {
-			return Option<Operand>::None();
-		}
+		})?;
 		let ty = self.evaluator.declared();
 		if ty == 0 || self.kind(ty) != TypeInfo::ARRAY || self.evaluator.textual(ty, at) {
-			return Option<Operand>::None();
+			return Option::None();
 		}
 		let bytes = String::new();
-		encode(self.evaluator, known as Some, ty, at, &mut bytes.bytes);
+		encode(self.evaluator, known, ty, at, &mut bytes.bytes);
 		let pointer = self.slot(self.raw, at);
 		self.draft.emit(
 			Inst::data_address(pointer, self.data(bytes.leak().as_str())),
 			self.raw,
 			at,
 		);
-		Option<Operand>::Some(Operand::behind(ty, pointer, 0, false, false))
+		Option::Some(Operand::behind(ty, pointer, 0, false, false))
 	}
 
 	mut method& data(bytes: str) -> usize {
@@ -6768,14 +6844,14 @@ impl Lowering {
 			found
 		};
 		if inner.kind != CALL {
-			return Option<Value>::None();
+			return Option::None();
 		}
 		let callee = self.evaluator.eval(Call::of(&inner).callee, self.draft.scope);
 		if !(callee is Builtin)
 			|| (callee.id() != builtin::NEEDS_DROP && callee.id() != builtin::POINTER_FREE)
 			|| self.asked(Call::of(&inner).arguments)
 		{
-			return Option<Value>::None();
+			return Option::None();
 		}
 		self.ideal(node)
 	}
@@ -6811,7 +6887,7 @@ impl Lowering {
 			let settled = if binary.operator == OR {
 				self.asks(first)
 			} else {
-				Option<Value>::None()
+				Option::None()
 			};
 			if settled is Some && (settled as Some) is Boolean {
 				if (settled as Some).truth() {
@@ -7173,7 +7249,7 @@ impl Lowering {
 
 	mut method& based(receiver: Operand, name: str, given: usize, at: usize) -> Option<Operand> {
 		if !self.unwraps(receiver.ty, name) || self.find(receiver.ty, name, at) != 0 {
-			return Option<Operand>::None();
+			return Option::None();
 		}
 		self.receiving = 0;
 		let place = receiver;
@@ -7188,7 +7264,7 @@ impl Lowering {
 			let ty = self.evaluator.types.lent(place.ty, TypeInfo::CONSTANT);
 			let lent = Operand::frame(ty, self.address(place, at), false);
 			lent.guard = place.guard;
-			return Option<Operand>::Some(lent);
+			return Option::Some(lent);
 		}
 		while self.evaluator.refined(place.ty) != 0 && self.find(place.ty, name, at) == 0 {
 			place = self.field(place, "", false, at);
@@ -7198,14 +7274,14 @@ impl Lowering {
 			|| self.evaluator.tree.count(given) != 0
 			|| self.evaluator.signature(method).result != place.ty
 		{
-			return Option<Operand>::Some(self.method(place, name, given, 0, at));
+			return Option::Some(self.method(place, name, given, 0, at));
 		}
 		if self.draft.ghost {
-			return Option<Operand>::Some(place);
+			return Option::Some(place);
 		}
 		let copy = self.temp(place.ty, at);
 		self.store(copy, place, at);
-		Option<Operand>::Some(copy)
+		Option::Some(copy)
 	}
 
 	mut method& copied(receiver: Operand, name: str, given: usize, at: usize) -> Option<Operand> {
@@ -7213,7 +7289,7 @@ impl Lowering {
 			|| self.evaluator.tree.count(given) != 0
 			|| self.find(receiver.ty, name, at) != 0
 		{
-			return Option<Operand>::None();
+			return Option::None();
 		}
 		let place = receiver;
 		while self.pointee(place.ty) != 0 {
@@ -7221,15 +7297,15 @@ impl Lowering {
 		}
 		let copy = self.evaluator.copying();
 		if copy is None || !self.evaluator.implements(place.ty, copy as Some) {
-			return Option<Operand>::None();
+			return Option::None();
 		}
 		self.receiving = 0;
 		if self.draft.ghost {
-			return Option<Operand>::Some(place);
+			return Option::Some(place);
 		}
 		let made = self.temp(place.ty, at);
 		self.store(made, place, at);
-		Option<Operand>::Some(made)
+		Option::Some(made)
 	}
 
 	mut method& refine(value: Operand, target: usize, at: usize) -> Operand {
@@ -7723,21 +7799,21 @@ impl Lowering {
 			return self.recall(call, false, at);
 		}
 		if name == "old" {
-			return Option<Operand>::Some(self.old(call, at));
+			return Option::Some(self.old(call, at));
 		}
 		if name == "typeof" {
-			return Option<Operand>::Some(self.holds(call, at));
+			return Option::Some(self.holds(call, at));
 		}
 		if name == "atomic" {
-			return Option<Operand>::Some(self.instant(call, at));
+			return Option::Some(self.instant(call, at));
 		}
 		if name == "consistent" || name == "inconsistent" {
-			return Option<Operand>::Some(self.viewing(call, name == "consistent", at));
+			return Option::Some(self.viewing(call, name == "consistent", at));
 		}
 		if name == "share_count" {
-			return Option<Operand>::Some(self.shares(call, at));
+			return Option::Some(self.shares(call, at));
 		}
-		Option<Operand>::None()
+		Option::None()
 	}
 
 	mut method& instant(call: Call, at: usize) -> Operand {
@@ -7790,7 +7866,7 @@ impl Lowering {
 		let held = if target.kind == NAME {
 			self.local(Named::of(&target).name)
 		} else {
-			Option<Operand>::None()
+			Option::None()
 		};
 		if held is Some
 			&& (self.item((held as Some).ty) is Some
@@ -8675,7 +8751,7 @@ impl Lowering {
 			false,
 			at,
 		);
-		Option<Operand>::Some(if capture.borrowed { self.deref(held, at) } else { held })
+		Option::Some(if capture.borrowed { self.deref(held, at) } else { held })
 	}
 
 	mut method& enclose(id: usize) {
@@ -10096,7 +10172,7 @@ fn inverse_of_power_of_two(bits: u64, double: bool) -> Option<u64> {
 	let highest: u64 = if double { 2047 } else { 255 };
 	let exponent = (bits >> fraction) & highest;
 	if bits << (64 - fraction) != 0 || exponent == 0 || exponent >= highest - 1 {
-		return Option<u64>::None();
+		return Option::None();
 	}
-	Option<u64>::Some(bits - (exponent << fraction) + ((highest - 1 - exponent) << fraction))
+	Option::Some(bits - (exponent << fraction) + ((highest - 1 - exponent) << fraction))
 }

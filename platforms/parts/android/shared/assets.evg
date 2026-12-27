@@ -2,13 +2,15 @@ use machine::foreign::*;
 use machine::types::*;
 use platform::activity::Activity;
 use platform::elf::imported;
+use std::result::Result;
 use std::terminated::terminated;
+use std::ui::read_error::ReadError;
 
 const ASSET_STREAMING: i32 = 2;
 const ASSET_CHUNK = 1 << 16;
 
 type Assets = struct {
-	manager: usize;
+	manager: Option<usize>;
 };
 
 fn raw_asset_open(manager: usize, name: usize, mode: i32) -> usize
@@ -86,26 +88,33 @@ fn asset_whole(asset: usize) -> Option<String> {
 }
 
 impl Assets {
+	/// Assets of a program that is not an activity, a test or a tool with no VM: there is no
+	/// AssetManager to ask, so every read is `ReadError::Unavailable`. An activity reads its own
+	/// APK's assets through `of`.
 	fn here() -> Self {
-		Self { manager: 0 }
+		Self { manager: Option::None() }
 	}
 
 	fn of(activity: &const Activity) -> Self {
-		Self { manager: activity.record().assets }
+		let manager = activity.record().assets;
+		Self { manager: if manager == 0 { Option::None() } else { Option::Some(manager) } }
 	}
 
-	method& read(name: str) -> Option<String> {
+	method& read(name: str) -> Result<String, ReadError> {
 		let owned = "{name}\0";
 		let path = owned.as_str();
-		if self.manager == 0 || !terminated(path) {
-			return Option::None();
+		if !terminated(path) {
+			panic("an asset name ends in a zero byte");
 		}
-		let asset = asset_opened(self.manager, path);
+		if self.manager is None {
+			return Result::Err(ReadError::Unavailable());
+		}
+		let asset = asset_opened(*self.manager.get(), path);
 		if asset == 0 {
-			return Option::None();
+			return Result::Err(ReadError::Unavailable());
 		}
 		let text = asset_whole(asset);
 		raw_asset_close(asset);
-		text
+		text.ok_or(ReadError::Unavailable())
 	}
 }

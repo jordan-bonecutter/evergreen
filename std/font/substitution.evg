@@ -12,11 +12,8 @@ type Substitution = struct {
 };
 
 fn offset(table: str, at: usize) -> Option<str> {
-	let found = try_word(table, at);
-	if found is None {
-		return Option::None();
-	}
-	table.try_after((found as Some).into_usize())
+	let found = try_word(table, at)?;
+	table.try_after(found.into_usize())
 }
 
 fn tagged(list: str, wanted: str) -> Option<usize> {
@@ -42,19 +39,13 @@ fn language(scripts: str) -> Option<str> {
 	let preferred = tagged(scripts, "DFLT");
 	if preferred is Some {
 		let script = scripts.try_after(preferred as Some);
-		let start = try_word(script.or(""), 0);
-		if start is None {
-			return Option::None();
-		}
-		if (start as Some) != 0 {
+		let start = try_word(script.or(""), 0)?;
+		if start != 0 {
 			return offset(script.or_panic(), 0);
 		}
 	}
-	let latin = tagged(scripts, "latn");
-	if latin is None {
-		return Option::None();
-	}
-	scripts.try_after(latin as Some).and_then(defaulted)
+	let latin = tagged(scripts, "latn")?;
+	scripts.try_after(latin).and_then(defaulted)
 }
 
 fn wanted(
@@ -207,15 +198,12 @@ impl Substitution {
 		{
 			return Option::None();
 		}
-		let system = language(scripts as Some);
-		if system is None {
-			return Option::None();
-		}
+		let system = language(scripts as Some)?;
 		let list = lookups as Some;
 		let budget = Budget { parts: 0, work: MOST_LOOKUP_WORK };
 		let found = wanted(
 			features as Some,
-			system as Some,
+			system,
 			tags,
 			try_word(list, 0).or(0).into_usize(),
 			&mut budget,
@@ -238,14 +226,11 @@ impl Substitution {
 				continue;
 			}
 			let read = offset(list, 2 + 2 * lookup);
-			let kind = try_word(read.or(""), 0);
-			if kind is None {
-				return Option::None();
-			}
-			if (kind as Some) != SINGLE && (kind as Some) != EXTENSION {
+			let kind = try_word(read.or(""), 0)?;
+			if kind != SINGLE && kind != EXTENSION {
 				continue;
 			}
-			if !applied(read.or_panic(), kind as Some, &mut step, &mut budget) {
+			if !applied(read.or_panic(), kind, &mut step, &mut budget) {
 				return Option::None();
 			}
 			for glyph in 0..chosen.len {

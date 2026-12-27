@@ -12,12 +12,12 @@ const MOST_TYPES = 256;
 
 type Counts = struct {
 	version: u8;
-	universal: u64;
-	standard: u64;
-	leaps: u64;
-	times: u64;
-	types: u64;
-	characters: u64;
+	universal: u32;
+	standard: u32;
+	leaps: u32;
+	times: u32;
+	types: u32;
+	characters: u32;
 };
 
 type Table = struct {
@@ -33,12 +33,12 @@ fn counts(cursor: &mut Cursor) -> Result<Counts, ZoneError> {
 	cursor.skip(15);
 	let found = Counts {
 		version: version,
-		universal: cursor.long().into_u64(),
-		standard: cursor.long().into_u64(),
-		leaps: cursor.long().into_u64(),
-		times: cursor.long().into_u64(),
-		types: cursor.long().into_u64(),
-		characters: cursor.long().into_u64(),
+		universal: cursor.long(),
+		standard: cursor.long(),
+		leaps: cursor.long(),
+		times: cursor.long(),
+		types: cursor.long(),
+		characters: cursor.long(),
 	};
 	if cursor.failed {
 		return Result::Err(ZoneError::TRUNCATED);
@@ -65,12 +65,12 @@ fn agreed(counts: &Counts) -> Option<ZoneError> {
 }
 
 fn block_size(counts: &Counts, time: u64) -> u64 {
-	counts.times * (time + 1)
-		+ counts.types * 6
-		+ counts.characters
-		+ counts.leaps * (time + 4)
-		+ counts.standard
-		+ counts.universal
+	counts.times.into_u64() * (time + 1)
+		+ counts.types.into_u64() * 6
+		+ counts.characters.into_u64()
+		+ counts.leaps.into_u64() * (time + 4)
+		+ counts.standard.into_u64()
+		+ counts.universal.into_u64()
 }
 
 fn abbreviation(characters: str, at: u8) -> Result<Abbreviation, ZoneError> {
@@ -127,7 +127,7 @@ fn block(cursor: &mut Cursor, counts: &Counts, wide: bool) -> Result<Table, Zone
 		return Result::Err(ZoneError::TRUNCATED);
 	}
 	let times = Vec<i64>::new();
-	for i in 0..counts.times.into_usize_trunc() {
+	for i in 0..counts.times.into_usize() {
 		let at = time(cursor, wide);
 		if times.len != 0 && *times.last() >= at {
 			return Result::Err(ZoneError::ORDER);
@@ -135,23 +135,23 @@ fn block(cursor: &mut Cursor, counts: &Counts, wide: bool) -> Result<Table, Zone
 		times.push(at);
 	}
 	let kinds = Vec<u8>::new();
-	for i in 0..counts.times.into_usize_trunc() {
+	for i in 0..counts.times.into_usize() {
 		let kind = cursor.byte();
-		if kind.into_u64() >= counts.types {
+		if kind.into_u32() >= counts.types {
 			return Result::Err(ZoneError::INDEX);
 		}
 		kinds.push(kind);
 	}
-	let records = cursor.take((counts.types * 6).into_usize_trunc());
-	let characters = cursor.take(counts.characters.into_usize_trunc());
-	let standard = cursor.take(counts.standard.into_usize_trunc());
-	let universal = cursor.take(counts.universal.into_usize_trunc());
+	let records = cursor.take(counts.types.into_usize() * 6);
+	let characters = cursor.take(counts.characters.into_usize());
+	let standard = cursor.take(counts.standard.into_usize());
+	let universal = cursor.take(counts.universal.into_usize());
 	if cursor.failed {
 		return Result::Err(ZoneError::TRUNCATED);
 	}
 	let types = Vec<ZoneInfo>::new();
 	let record = Cursor::new(records);
-	for i in 0..counts.types.into_usize_trunc() {
+	for i in 0..counts.types.into_usize() {
 		let seconds = record.signed_long();
 		let dst = record.byte();
 		let named = record.byte();
@@ -192,7 +192,7 @@ impl Table {
 		if skipped > cursor.rest.len.into_u64() {
 			return Result::Err(ZoneError::TRUNCATED);
 		}
-		cursor.skip(skipped.into_usize_trunc());
+		cursor.skip(skipped.into_usize());
 		let second = counts(&mut cursor);
 		if second is Err {
 			return Result::Err(second as Err);

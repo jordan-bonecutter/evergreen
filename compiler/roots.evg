@@ -13,6 +13,7 @@ use std::fs::is_directory;
 use std::fs::is_file;
 use std::fs::list_directory;
 use std::fs::read_file;
+use std::io_error::IoError;
 
 const BUNDLED = "<evg>";
 const PARTS = "parts";
@@ -93,10 +94,10 @@ impl Roots {
 		let listing = join(directory, "parents");
 		consumed("file", listing);
 		let named = self.text(listing);
-		if named is None {
+		if named is Err {
 			return;
 		}
-		for line in (named as Some).lines() {
+		for line in (named as Ok).lines() {
 			let name = line.trim();
 			if name.len != 0 {
 				self.visit(top, join(self.holding(join(top, name)), join(top, name)), found);
@@ -157,16 +158,19 @@ impl Roots {
 		Option<str>::None()
 	}
 
-	method& text(path: str) -> Option<str> {
+	method& text(path: str) -> Result<str, IoError> {
 		if under(BUNDLED, path) {
-			return self.bundle.text(path.after(BUNDLED.len + 1));
+			let held = self.bundle.text(path.after(BUNDLED.len + 1));
+			if held is None {
+				return Result<str, IoError>::Err(IoError::missing());
+			}
+			return Result<str, IoError>::Ok(held as Some);
 		}
 		let file = read_file(path);
-		if file is None {
-			Option<str>::None()
-		} else {
-			Option<str>::Some((file as Some).leak().as_str())
+		if file is Err {
+			return Result<str, IoError>::Err((file as Err));
 		}
+		Result<str, IoError>::Ok((file as Ok).leak().as_str())
 	}
 
 	method& has_file(path: str) -> bool {

@@ -26,11 +26,8 @@ fn bounded(value: i32) -> Result<usize, Thrown>
 fn side(bitmap: &const Local<Any>, name: str) -> Result<usize, Thrown>
 	ensures result is Ok => (result as Ok) <= MOST_SIDE
 {
-	let returned = bitmap.call_named(name, "()I", &Arguments::none());
-	if returned is Err {
-		return Result::Err(returned as Err);
-	}
-	bounded(returned.get().int())
+	let returned = bitmap.call_named(name, "()I", &Arguments::none())?;
+	bounded(returned.int())
 }
 
 fn read_bitmap(env: &const Env, bitmap: &const Local<Any>) -> Result<Image, Thrown> {
@@ -51,27 +48,16 @@ fn read_bitmap(env: &const Env, bitmap: &const Local<Any>) -> Result<Image, Thro
 	if buffers is Err {
 		return Result::Err(buffers as Err);
 	}
-	let allocate = buffers.get().static_method("allocate", "(I)Ljava/nio/IntBuffer;");
-	if allocate is Err {
-		return Result::Err(allocate as Err);
-	}
+	let allocate = buffers.get().static_method("allocate", "(I)Ljava/nio/IntBuffer;")?;
 	let buffer = object(
-		buffers
-			.get()
-			.call_static(allocate.get(), &Arguments::none().int((counted as Some).into_i32()))
-	);
-	if buffer is Err {
-		return Result::Err(buffer as Err);
-	}
-	let ints = object(buffer.get().call_named("array", "()[I", &Arguments::none()));
-	if ints is Err {
-		return Result::Err(ints as Err);
-	}
+		buffers.get().call_static(&allocate, &Arguments::none().int((counted as Some).into_i32()))
+	)?;
+	let ints = object(buffer.call_named("array", "()[I", &Arguments::none()))?;
 	let pixels = bitmap.call_named(
 		"getPixels",
 		"([IIIIIII)V",
 		&Arguments::none()
-			.object(ints.get())
+			.object(&ints)
 			.int(0)
 			.int(across.into_i32())
 			.int(0)
@@ -82,7 +68,7 @@ fn read_bitmap(env: &const Env, bitmap: &const Local<Any>) -> Result<Image, Thro
 	if pixels is Err {
 		return Result::Err(pixels as Err);
 	}
-	let words = ints.get().narrow<Ints>();
+	let words = ints.narrow<Ints>();
 	if words is None {
 		return Result::Err(Thrown::because("IntBuffer.array gave no int array"));
 	}
@@ -112,25 +98,16 @@ fn decoded(env: &const Env, encoded: str) -> Result<Image, Thrown> {
 	if options_class is Err {
 		return Result::Err(options_class as Err);
 	}
-	let made = options_class.get().constructor("()V");
-	if made is Err {
-		return Result::Err(made as Err);
-	}
-	let options = options_class.get().construct(made.get(), &Arguments::none());
-	if options is Err {
-		return Result::Err(options as Err);
-	}
-	let name = env.text("inJustDecodeBounds");
-	if name is Err {
-		return Result::Err(name as Err);
-	}
+	let made = options_class.get().constructor("()V")?;
+	let options = options_class.get().construct(&made, &Arguments::none())?;
+	let name = env.text("inJustDecodeBounds")?;
 	let bounds_only = object(
 		options_class
 			.get()
 			.call_named(
 				"getField",
 				"(Ljava/lang/String;)Ljava/lang/reflect/Field;",
-				&Arguments::none().object(name.get()),
+				&Arguments::none().object(&name),
 			)
 	);
 	if bounds_only is Err {
@@ -140,17 +117,14 @@ fn decoded(env: &const Env, encoded: str) -> Result<Image, Thrown> {
 	if bytes is Err {
 		return Result::Err(bytes as Err);
 	}
-	let setting = bounds_only
+	bounds_only
 		.get()
 		.call_named(
 			"setBoolean",
 			"(Ljava/lang/Object;Z)V",
-			&Arguments::none().object(options.get()).boolean(true),
-		);
-	if setting is Err {
-		return Result::Err(setting as Err);
-	}
-	let measured = factory
+			&Arguments::none().object(&options).boolean(true),
+		)?;
+	factory
 		.get()
 		.call_static(
 			decode.get(),
@@ -158,29 +132,17 @@ fn decoded(env: &const Env, encoded: str) -> Result<Image, Thrown> {
 				.object(bytes.get())
 				.int(0)
 				.int(encoded.len.into_i32())
-				.object(options.get()),
-		);
-	if measured is Err {
-		return Result::Err(measured as Err);
-	}
-	let width = measure(options_class.get(), options.get(), "outWidth");
-	if width is Err {
-		return Result::Err(width as Err);
-	}
-	let height = measure(options_class.get(), options.get(), "outHeight");
-	if height is Err {
-		return Result::Err(height as Err);
-	}
-	let unset = bounds_only
+				.object(&options),
+		)?;
+	measure(options_class.get(), &options, "outWidth")?;
+	measure(options_class.get(), &options, "outHeight")?;
+	bounds_only
 		.get()
 		.call_named(
 			"setBoolean",
 			"(Ljava/lang/Object;Z)V",
-			&Arguments::none().object(options.get()).boolean(false),
-		);
-	if unset is Err {
-		return Result::Err(unset as Err);
-	}
+			&Arguments::none().object(&options).boolean(false),
+		)?;
 	let decoded = factory
 		.get()
 		.call_static(
@@ -189,12 +151,9 @@ fn decoded(env: &const Env, encoded: str) -> Result<Image, Thrown> {
 				.object(bytes.get())
 				.int(0)
 				.int(encoded.len.into_i32())
-				.object(options.get()),
-		);
-	if decoded is Err {
-		return Result::Err(decoded as Err);
-	}
-	let bitmap = (decoded as Ok).object();
+				.object(&options),
+		)?;
+	let bitmap = decoded.object();
 	if bitmap is None {
 		return Result::Err(Thrown::because("BitmapFactory could not decode the bytes"));
 	}
@@ -206,13 +165,7 @@ fn measure(
 	options: &const Local<Any>,
 	name: str,
 ) -> Result<usize, Thrown> {
-	let field = class.field(name, "I", false);
-	if field is Err {
-		return Result::Err(field as Err);
-	}
-	let value = options.get(field.get());
-	if value is Err {
-		return Result::Err(value as Err);
-	}
-	bounded(value.get().int())
+	let field = class.field(name, "I", false)?;
+	let value = options.get(&field)?;
+	bounded(value.int())
 }

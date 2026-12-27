@@ -51,12 +51,9 @@ fn zone_annotation(annotations: str) -> Option<str> {
 			return Option::None();
 		}
 		let inner = left.after(1);
-		let close = inner.find(']');
-		if close is None {
-			return Option::None();
-		}
-		let content = inner.slice(0, close as Some);
-		left = inner.after((close as Some) + 1);
+		let close = inner.find(']')?;
+		let content = inner.slice(0, close);
+		left = inner.after(close + 1);
 		let critical = content.starts_with("!");
 		let body = if critical { content.after(1) } else { content };
 		let equals = body.find('=');
@@ -145,16 +142,13 @@ impl Zoned {
 		if name is None || given is None {
 			return Result::Err(ZonedError::Syntax());
 		}
-		let zone = zone_named(database, name as Some);
-		if zone is Err {
-			return Result::Err(zone as Err);
-		}
+		let zone = zone_named(database, name as Some)?;
 		let moment = given as Some;
 		if head.ends_with("Z") || head.ends_with("-00:00") {
-			return Zoned::from_local(moment.local, moment.offset, zone as Ok);
+			return Zoned::from_local(moment.local, moment.offset, zone);
 		}
 		let sign: u8 = if head.len < 9 { 0 } else { head.data[head.len - 9] };
-		agreeing(moment, sign != '+' && sign != '-', zone as Ok)
+		agreeing(moment, sign != '+' && sign != '-', zone)
 	}
 
 	/// The instant.
@@ -229,11 +223,8 @@ impl Zoned {
 
 	/// The instant `span` later in the same zone, or `None` past the range of a `Timestamp`; the wall clock may move by more or less across a change of offset.
 	method& checked_add(span: Nanoseconds) -> Option<Zoned> {
-		let at = self.timestamp.try_add(span);
-		if at is None {
-			return Option::None();
-		}
-		Option::Some(Zoned::new(at as Some, self.zone.clone()))
+		let at = self.timestamp.try_add(span)?;
+		Option::Some(Zoned::new(at, self.zone.clone()))
 	}
 
 	/// Writes RFC 9557 text: the offset rounded to the minute and the zone's name, or its exact offset when it has no name.

@@ -22,6 +22,7 @@ use std::x11::selection_request::SelectionRequest;
 use std::x11::shm::Shm;
 use std::x11::shm::painted_within;
 use std::x11::window::Window;
+use std::x11::x11_error::X11Error;
 
 const PERIOD = 16666667;
 const MAIN_BUTTON: u8 = 1;
@@ -115,25 +116,25 @@ impl<M, A> Session<M, A> {
 		self.due = Option::Some(if next < now { now } else { next });
 	}
 
-	mut method& heard() -> Result<(), String> {
+	mut method& heard() -> Result<(), X11Error> {
 		while self.open {
 			let next = self.connection.event();
 			if next is Err {
-				return Result<(), String>::Err(next as Err);
+				return Result<(), X11Error>::Err((next as Err));
 			}
 			let found = next as Ok;
 			if found is None {
-				return Result<(), String>::Ok(());
+				return Result<(), X11Error>::Ok(());
 			}
 			let taken = self.take(found as Some);
 			if taken is Err {
 				return taken;
 			}
 		}
-		Result<(), String>::Ok(())
+		Result<(), X11Error>::Ok(())
 	}
 
-	mut method& take(event: Event) -> Result<(), String> {
+	mut method& take(event: Event) -> Result<(), X11Error> {
 		match event {
 			Failed(failure) => {
 				print("X error {failure.code} on request {failure.major}.{failure.minor}\n");
@@ -188,10 +189,10 @@ impl<M, A> Session<M, A> {
 			}
 			Other => {}
 		}
-		Result<(), String>::Ok(())
+		Result<(), X11Error>::Ok(())
 	}
 
-	mut method& typed(key: Keystroke) -> Result<(), String> {
+	mut method& typed(key: Keystroke) -> Result<(), X11Error> {
 		let control = key.state & CONTROL != 0;
 		if control && self.keys.quits.contains(&key.code) {
 			self.open = false;
@@ -200,18 +201,18 @@ impl<M, A> Session<M, A> {
 		} else if self.keys.escapes.contains(&key.code) {
 			self.told(self.stage.unselect());
 		}
-		Result<(), String>::Ok(())
+		Result<(), X11Error>::Ok(())
 	}
 
-	mut method& copy(selection: u32, time: u32) -> Result<(), String> {
+	mut method& copy(selection: u32, time: u32) -> Result<(), X11Error> {
 		let text = self.stage.copied();
 		if text is None {
-			return Result<(), String>::Ok(());
+			return Result<(), X11Error>::Ok(());
 		}
 		self.sent(self.clipboard.own(selection, text as Some, time))
 	}
 
-	mut method& served(asked: &SelectionRequest) -> Result<(), String> {
+	mut method& served(asked: &SelectionRequest) -> Result<(), X11Error> {
 		let answers = self.clipboard.answer(asked, self.connection.setup.longest);
 		while answers.len > 0 {
 			let sent = self.sent(answers.remove(0));
@@ -219,10 +220,10 @@ impl<M, A> Session<M, A> {
 				return sent;
 			}
 		}
-		Result<(), String>::Ok(())
+		Result<(), X11Error>::Ok(())
 	}
 
-	mut method& sent(request: Request) -> Result<(), String> {
+	mut method& sent(request: Request) -> Result<(), X11Error> {
 		self.connection.send(request).map(fn(sequence: u16) -> () { () })
 	}
 
@@ -262,11 +263,11 @@ impl<M, A> Session<M, A> {
 		self.want();
 	}
 
-	mut method& tick(now: Instant) -> Result<(), String> {
+	mut method& tick(now: Instant) -> Result<(), X11Error> {
 		self.told(self.stage.answer(self.stage.gestures.tick(now)));
 		self.told(self.stage.timed(now));
 		if self.due is None || self.presenting || now < (self.due as Some) {
-			return Result<(), String>::Ok(());
+			return Result<(), X11Error>::Ok(());
 		}
 		let due = self.due as Some;
 		self.due = Option::None();
@@ -280,10 +281,10 @@ impl<M, A> Session<M, A> {
 		drawn
 	}
 
-	mut method& draw() -> Result<(), String> {
+	mut method& draw() -> Result<(), X11Error> {
 		let area = self.stage.repaint(self.image.width, self.image.height, self.scale);
 		if area is None && !self.exposed {
-			return Result<(), String>::Ok(());
+			return Result<(), X11Error>::Ok(());
 		}
 		let whole = Rect {
 			x: 0.0,
@@ -303,7 +304,7 @@ impl<M, A> Session<M, A> {
 		let sent = if self.exposed || area is None { whole } else { area as Some };
 		self.exposed = false;
 		if self.image.width == 0 || self.image.height == 0 {
-			return Result<(), String>::Ok(());
+			return Result<(), X11Error>::Ok(());
 		}
 		let visual = self.connection.setup.screen.visual;
 		if self.shm is Some {
@@ -330,10 +331,10 @@ impl<M, A> Session<M, A> {
 					),
 				);
 			if put is Err {
-				return Result<(), String>::Err(put as Err);
+				return Result<(), X11Error>::Err((put as Err));
 			}
 			self.presenting = true;
-			return Result<(), String>::Ok(());
+			return Result<(), X11Error>::Ok(());
 		}
 		self.window.put(&mut self.connection, &self.image, &visual, &mut self.pixels)
 	}

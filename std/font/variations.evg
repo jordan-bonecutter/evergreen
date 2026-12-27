@@ -223,23 +223,15 @@ impl Variations {
 	fn of(found: &Tables) -> Option<Variations> {
 		let axes = found
 			.find("fvar")
-			.and_then(fn(table: Part) -> Option<Axes> { Axes::of(table, found.find("avar")) });
-		if axes is None {
-			return Option::None();
-		}
-		let count = axes.get().count;
+			.and_then(fn(table: Part) -> Option<Axes> { Axes::of(table, found.find("avar")) })?;
+		let count = axes.count;
 		found
 			.find("gvar")
 			.and_then(fn(table: Part) -> Option<GlyphVariations> {
 				GlyphVariations::of(table, count)
 			})
 			.map(fn(glyphs: GlyphVariations) -> Variations {
-				Variations {
-					axes: axes.or_panic(),
-					glyphs: glyphs,
-					coordinates: [0; MOST_AXES],
-					moved: false,
-				}
+				Variations { axes: axes, glyphs: glyphs, coordinates: [0; MOST_AXES], moved: false }
 			})
 	}
 
@@ -262,11 +254,8 @@ impl Variations {
 		let data = found as Some;
 		let header = Cursor::new(data);
 		let counted = header.word();
-		let serialized = data.try_after(header.word().into_usize());
-		if serialized is None {
-			return Option::None();
-		}
-		let body = Cursor::new(serialized as Some);
+		let serialized = data.try_after(header.word().into_usize())?;
+		let body = Cursor::new(serialized);
 		let shared = Vec<usize>::new();
 		if counted & SHARED_POINTS != 0 {
 			numbers(&mut body, total, &mut shared);
@@ -303,11 +292,13 @@ impl Variations {
 			if private {
 				numbers(&mut chunk, total, &mut listed);
 			}
-			let deltas = paired(if private { &listed } else { &shared }, &mut chunk, total, budget);
-			if deltas is None {
-				return Option::None();
-			}
-			tuples.push(Tuple { scalar: scalar, deltas: deltas as Some });
+			let deltas = paired(
+				if private { &listed } else { &shared },
+				&mut chunk,
+				total,
+				budget,
+			)?;
+			tuples.push(Tuple { scalar: scalar, deltas: deltas });
 		}
 		Option::Some(tuples)
 	}

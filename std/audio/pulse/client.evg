@@ -25,11 +25,8 @@ type Client = struct {
 };
 
 fn socket_path() -> Option<String> {
-	let runtime = variable("XDG_RUNTIME_DIR");
-	if runtime is None {
-		return Option::None();
-	}
-	Option::Some("{(runtime as Some)}/pulse/native")
+	let runtime = variable("XDG_RUNTIME_DIR")?;
+	Option::Some("{runtime}/pulse/native")
 }
 
 fn cookie() -> String {
@@ -37,7 +34,7 @@ fn cookie() -> String {
 	let found = if home is None {
 		Option<String>::None()
 	} else {
-		read_file("{(home as Some)}/.config/pulse/cookie".as_str())
+		read_file("{(home as Some)}/.config/pulse/cookie".as_str()).to_option()
 	};
 	if found is Some {
 		let held = (found as Some);
@@ -67,16 +64,10 @@ impl Client {
 		let auth = Writer::command(AUTH, client.next_tag());
 		auth.u32(VERSION);
 		auth.arbitrary(cookie().as_str());
-		let authorised = client.call(auth);
-		if authorised is Err {
-			return Result::Err(authorised as Err);
-		}
+		client.call(auth)?;
 		let naming = Writer::command(SET_CLIENT_NAME, client.next_tag());
 		naming.properties("application.name", name);
-		let named = client.call(naming);
-		if named is Err {
-			return Result::Err(named as Err);
-		}
+		client.call(naming)?;
 		Result::Ok(client)
 	}
 
@@ -118,18 +109,12 @@ impl Client {
 	}
 
 	mut method& packet() -> Result<Reply, String> {
-		let header = self.fill(20);
-		if header is Err {
-			return Result::Err(header as Err);
-		}
+		self.fill(20)?;
 		let measured = Packet::length(self.pending.as_str());
 		if measured is None {
 			return Result::Err("the sound server sent a packet too large to be true");
 		}
-		let whole = self.fill(20 + (measured as Some));
-		if whole is Err {
-			return Result::Err(whole as Err);
-		}
+		self.fill(20 + (measured as Some))?;
 		let parsed = Packet::parse(self.pending.as_str());
 		if parsed is None {
 			return Result::Err("the sound server sent a damaged packet");
@@ -157,10 +142,7 @@ impl Client {
 
 	mut method& call(request: Writer) -> Result<Reply, String> {
 		let tag = self.tag;
-		let sent = self.send(request.packet().as_str());
-		if sent is Err {
-			return Result::Err(sent as Err);
-		}
+		self.send(request.packet().as_str())?;
 		let next = self.packet();
 		while next is Ok {
 			let reply = next as Ok;
@@ -181,11 +163,7 @@ impl Client {
 
 	mut method& wait_for_room() -> Result<(), String> {
 		while self.granted == 0 {
-			let next = self.packet();
-			if next is Err {
-				return Result::Err(next as Err);
-			}
-			let reply = next as Ok;
+			let reply = self.packet()?;
 			if reply.command == REQUEST {
 				self.requested(&reply);
 			}

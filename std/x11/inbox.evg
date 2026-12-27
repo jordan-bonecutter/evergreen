@@ -5,6 +5,7 @@ use std::x11::event::REPLY;
 use std::x11::event::CODE_MASK;
 use std::x11::event::decode;
 use std::x11::wire::card32;
+use std::x11::x11_error::X11Error;
 
 const GENERIC: u8 = 35;
 const ANSWER_UNITS: u32 = 1 << 22;
@@ -14,7 +15,7 @@ type Inbox = struct {
 	start: usize;
 };
 
-fn measured(head: str) -> Result<usize, String>
+fn measured(head: str) -> Result<usize, u32>
 	where head.len >= PACKET
 	ensures result is Ok => (result as Ok) >= PACKET
 {
@@ -23,7 +24,7 @@ fn measured(head: str) -> Result<usize, String>
 	}
 	let units = card32(head, 4);
 	if units > ANSWER_UNITS {
-		return Result::Err("the X server sent an answer of {units} words".into_string());
+		return Result::Err(units);
 	}
 	Result::Ok(PACKET + 4 * units.into_usize())
 }
@@ -50,14 +51,14 @@ impl Inbox {
 		self.start = (self.start + count).min(self.bytes.len());
 	}
 
-	mut method& next(completion: u8) -> Result<Option<Event>, String> {
+	mut method& next(completion: u8) -> Result<Option<Event>, X11Error> {
 		let rest = self.waiting();
 		if rest.len < PACKET {
 			return Result::Ok(Option<Event>::None());
 		}
 		let length = measured(rest);
 		if length is Err {
-			return Result::Err(length as Err);
+			return Result::Err(X11Error::Oversized((length as Err)));
 		}
 		let whole = length as Ok;
 		if rest.len < whole {

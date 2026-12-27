@@ -17,10 +17,7 @@ fn stalled(client: &mut Client<Stream>, context: &mut Context, error: IoError) -
 	if client.failure is Some {
 		return client.failure;
 	}
-	let settled = client.stream().watched.settle<()>(context, Result<(), IoError>::Err(error));
-	if settled is None {
-		return Option::None();
-	}
+	client.stream().watched.settle<()>(context, Result<(), IoError>::Err(error))?;
 	Option::Some(TlsError::Io(error))
 }
 
@@ -34,10 +31,7 @@ impl Future for Handshaking {
 		let client = &mut self.client as Some;
 		let advanced = client.advance(self.roots.get());
 		if advanced is Err && (advanced as Err) is Io {
-			let failed = stalled(client, context, (advanced as Err) as Io);
-			if failed is None {
-				return Option::None();
-			}
+			stalled(client, context, (advanced as Err) as Io)?;
 		}
 		if advanced is Err {
 			self.client = Option<Client<Stream>>::None();
@@ -48,9 +42,6 @@ impl Future for Handshaking {
 }
 
 fn handshaking(stream: Stream, host: str, roots: Rc(Roots)) -> Result<Handshaking, TlsError> {
-	let started = Client<Stream>::start(stream, host);
-	if started is Err {
-		return Result::Err((started as Err));
-	}
-	Result::Ok(Handshaking { client: Option<Client<Stream>>::Some(started as Ok), roots: roots })
+	let started = Client<Stream>::start(stream, host)?;
+	Result::Ok(Handshaking { client: Option<Client<Stream>>::Some(started), roots: roots })
 }

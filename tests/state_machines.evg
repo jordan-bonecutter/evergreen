@@ -27,11 +27,8 @@ type Map<A: Future<T>, T, U, F: Call<T, U>> = struct {
 
 impl<A, T, U, F> Future<U> for Map<A, T, U, F> {
 	mut method& poll() -> Option<U> {
-		let ready = self.inner.poll();
-		if ready is None {
-			return Option::None();
-		}
-		Option::Some(self.with.call(ready as Some))
+		let ready = self.inner.poll()?;
+		Option::Some(self.with.call(ready))
 	}
 }
 
@@ -48,11 +45,8 @@ type Then<A: Future<T>, T, F: Call<T, B>, B: Future<U>, U> = struct {
 impl<A, T, F, B, U> Future<U> for Then<A, T, F, B, U> {
 	mut method& poll() -> Option<U> {
 		if self.second is None {
-			let ready = self.first.poll();
-			if ready is None {
-				return Option::None();
-			}
-			self.second = Option<B>::Some(self.next.call(ready as Some));
+			let ready = self.first.poll()?;
+			self.second = Option<B>::Some(self.next.call(ready));
 		}
 		let second = self.second.take();
 		let ready = second.poll();

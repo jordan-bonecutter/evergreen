@@ -200,11 +200,7 @@ fn drawn(draw: &Draw, frame: Frame) {
 }
 
 fn streaming(vertex: str, fragment: str) -> Option<Streaming> {
-	let program = linked(vertex, fragment);
-	if program is None {
-		return Option::None();
-	}
-	let made = program as Some;
+	let made = linked(vertex, fragment)?;
 	Option::Some(Streaming {
 		program: made,
 		viewport: uniform(made, "u_viewport\0"),
@@ -215,11 +211,7 @@ fn streaming(vertex: str, fragment: str) -> Option<Streaming> {
 }
 
 fn feeding(vertex: str, fragment: str) -> Option<Feeding> {
-	let program = linked(vertex, fragment);
-	if program is None {
-		return Option::None();
-	}
-	let made = program as Some;
+	let made = linked(vertex, fragment)?;
 	Option::Some(Feeding {
 		program: made,
 		viewport: uniform(made, "u_viewport\0"),
@@ -234,11 +226,8 @@ fn plain_feeding() -> Option<Feeding> {
 }
 
 fn masked_feeding() -> Option<Masked<Feeding>> {
-	let made = feeding(MASKED_VERTEX_SHADER, MASKED_FRAMES_FRAGMENT_SHADER);
-	if made is None {
-		return Option::None();
-	}
-	Option::Some(Masked<Feeding> { by: made as Some, masking: Masking::of((made as Some).program) })
+	let made = feeding(MASKED_VERTEX_SHADER, MASKED_FRAMES_FRAGMENT_SHADER)?;
+	Option::Some(Masked<Feeding> { by: made, masking: Masking::of(made.program) })
 }
 
 fn once<T, F: Call<(), Option<T>>>(slot: &mut Option<Option<T>>, make: F) -> Option<&mut T> {
@@ -281,19 +270,12 @@ fn cleared(target: RenderTarget) {
 }
 
 fn plain_compositing() -> Option<Compositing> {
-	let program = linked(VERTEX_SHADER, COMPOSITE_FRAGMENT_SHADER);
-	if program is None {
-		return Option::None();
-	}
-	Option::Some(Compositing::of(program as Some))
+	let program = linked(VERTEX_SHADER, COMPOSITE_FRAGMENT_SHADER)?;
+	Option::Some(Compositing::of(program))
 }
 
 fn masked_compositing() -> Option<Masked<Compositing>> {
-	let program = linked(MASKED_VERTEX_SHADER, MASKED_COMPOSITE_FRAGMENT_SHADER);
-	if program is None {
-		return Option::None();
-	}
-	let made = program as Some;
+	let made = linked(MASKED_VERTEX_SHADER, MASKED_COMPOSITE_FRAGMENT_SHADER)?;
 	Option::Some(Masked<Compositing> { by: Compositing::of(made), masking: Masking::of(made) })
 }
 
@@ -326,11 +308,7 @@ impl Shading {
 }
 
 fn shading() -> Option<Masked<Shading>> {
-	let program = linked(MASKED_VERTEX_SHADER, MASKED_FRAGMENT_SHADER);
-	if program is None {
-		return Option::None();
-	}
-	let made = program as Some;
+	let made = linked(MASKED_VERTEX_SHADER, MASKED_FRAGMENT_SHADER)?;
 	Option::Some(Masked<Shading> {
 		by: Shading {
 			program: made,
@@ -343,14 +321,8 @@ fn shading() -> Option<Masked<Shading>> {
 }
 
 fn masked_streaming() -> Option<Masked<Streaming>> {
-	let made = streaming(MASKED_VERTEX_SHADER, MASKED_LIVE_FRAGMENT_SHADER);
-	if made is None {
-		return Option::None();
-	}
-	Option::Some(Masked<Streaming> {
-		by: made as Some,
-		masking: Masking::of((made as Some).program),
-	})
+	let made = streaming(MASKED_VERTEX_SHADER, MASKED_LIVE_FRAGMENT_SHADER)?;
+	Option::Some(Masked<Streaming> { by: made, masking: Masking::of(made.program) })
 }
 
 impl Masking {
@@ -435,11 +407,7 @@ impl Masking {
 
 impl Renderer {
 	fn new(atlas: &mut Atlas) -> Option<Renderer> {
-		let program = linked(VERTEX_SHADER, FRAGMENT_SHADER);
-		if program is None {
-			return Option::None();
-		}
-		let made = program as Some;
+		let made = linked(VERTEX_SHADER, FRAGMENT_SHADER)?;
 		let most = gles::integer(gles::MAX_TEXTURE_SIZE).max(0).into_usize();
 		let renderer = Renderer {
 			plain: Shading {
@@ -568,11 +536,7 @@ impl Renderer {
 				return Option::None();
 			}
 		};
-		let found = pictures.try_index(index);
-		if found is None {
-			return Option::None();
-		}
-		let picture = found as Some;
+		let picture = pictures.try_index(index)?;
 		let kept = self.textures.drawn(picture);
 		if kept is Some {
 			return kept;
@@ -622,11 +586,8 @@ impl Renderer {
 				return Option::Some(chosen);
 			}
 		}
-		let linked = once(&mut self.streaming, plain_streaming);
-		if linked is None {
-			return Option::None();
-		}
-		let plain = *(linked as Some);
+		let linked = once(&mut self.streaming, plain_streaming)?;
+		let plain = *linked;
 		if self.switch(plain.program) {
 			gles::uniform_2f(plain.viewport, area.width.into_f32(), area.height.into_f32());
 		}
@@ -677,11 +638,8 @@ impl Renderer {
 				return Option::Some(chosen);
 			}
 		}
-		let linked = once(&mut self.feeding, plain_feeding);
-		if linked is None {
-			return Option::None();
-		}
-		let plain = *(linked as Some);
+		let linked = once(&mut self.feeding, plain_feeding)?;
+		let plain = *linked;
 		if self.switch(plain.program) {
 			gles::uniform_2f(plain.viewport, area.width.into_f32(), area.height.into_f32());
 		}
@@ -926,11 +884,8 @@ impl Renderer {
 		if width == 0 || height == 0 || width > 65536 || height > 65536 || area is None {
 			return Option::None();
 		}
-		let size = (area as Some).checked_mul(4);
-		if size is None {
-			return Option::None();
-		}
-		let pixels = Vec<u8>::filled(0, size as Some);
+		let size = (area as Some).checked_mul(4)?;
+		let pixels = Vec<u8>::filled(0, size);
 		let linked = once(&mut self.streaming, plain_streaming);
 		if pixels.len == 0 || linked is None {
 			return Option::None();

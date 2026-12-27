@@ -55,10 +55,11 @@ impl Bundle {
 		if end < 16 || word(&binary.bytes, end - 8) != MARK {
 			return Option<Self>::None();
 		}
-		let length = word(&binary.bytes, end - 16).into_usize_trunc();
-		if length > end - 16 {
+		let stored = word(&binary.bytes, end - 16);
+		if stored > (end - 16).into_u64() {
 			return Option<Self>::None();
 		}
+		let length = stored.into_usize();
 		let stream = binary.leak().as_str().try_slice(end - 16 - length, end - 16);
 		if stream is None {
 			return Option<Self>::None();
@@ -112,7 +113,7 @@ impl Bundle {
 				self.link(name, place.after(root.len + 1));
 			} else {
 				let file = read_file(path);
-				let text = if file is Some { (file as Some).leak().as_str() } else { "\0" };
+				let text = if file is Ok { (file as Ok).leak().as_str() } else { "\0" };
 				if text.find(0) is Some {
 					stop("cannot bundle {path} into the compiler");
 				}
@@ -166,9 +167,9 @@ impl Bundle {
 			let path = join(directory, self.names[i]);
 			let text = self.text(self.names[i]).or("");
 			let held = read_file(path);
-			if held is None || (held as Some).as_str() != text {
+			if held is Err || (held as Ok).as_str() != text {
 				make_path(parent(path));
-				if !write_file(path, text) {
+				if write_file(path, text) is Err {
 					return Option<bool>::None();
 				}
 				wrote = true;
@@ -225,15 +226,13 @@ impl Bundle {
 fn unfolded(compiler: str) -> Option<str> {
 	let cache = cache_root();
 	let binary = read_file(compiler);
-	if cache is None || binary is None {
+	if cache is None || binary is Err {
 		return Option<str>::None();
 	}
-	let whole = (binary as Some);
+	let whole = (binary as Ok);
 	let id = identity(&whole.bytes);
-	let low = id.low.into_usize_trunc();
-	let high = id.high.into_usize_trunc();
 	let cached = (cache as Some).leak().as_str();
-	let kept = "library-{low}-{high}".leak().as_str();
+	let kept = "library-{id.low}-{id.high}".leak().as_str();
 	let directory = join(cached, kept);
 	let bundle = Bundle::carried(whole);
 	if bundle is None {
