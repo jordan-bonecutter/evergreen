@@ -7,6 +7,7 @@ compiler=${1:?usage: check.sh path/to/evergreen-compiler}
 root=$(cd "$here/../.." && pwd)
 work=$root/build/ui
 mkdir -p "$work"
+cp "$root/examples/ui_native/LiberationSans-Regular.ttf" "$work/font.ttf"
 cd "$here"
 "$compiler" sample/main.evg --root "$root" ${CHECK:+--check} -o "$work/video_sample"
 "$work/video_sample" "$work/sample.mpg"

@@ -6,8 +6,9 @@ use platform::dom::set_text;
 use platform::dom::surface;
 use platform::dom::wait;
 use std::async::executor::Executor;
-use std::async::future::Future;
+use std::call_once::CallOnce;
 use std::event_field::field;
+use std::fetch::fetch;
 use std::font::font::Font;
 use std::ui::app::App;
 use std::ui::face::Face;
@@ -20,6 +21,7 @@ use std::ui::web::screen::Screen;
 
 const TEXT_NODE = 1;
 const CANVAS = 2;
+const FONT = "font.ttf";
 
 fn shown(text: str) {
 	let tag = "p";
@@ -42,14 +44,12 @@ fn parsed(files: Vec<(Face, Option<String>)>) -> Vec<Loaded> {
 	found
 }
 
-fn opened<M: Clone, A: App<M>>(
-	app: A,
-	font: Option<Font>,
-	faces: Vec<Loaded>,
-) -> Option<Screen<M, A>> {
+fn opened<M: Clone, A: App<M> + Outside>(app: A) -> Option<Screen<M, A>> {
+	let font = fetch(FONT).and_then(Font::parse);
+	let faces = app.faces();
 	if font is None {
 		shown(
-			"This page cannot draw: its font could not be fetched or is not a TrueType or OpenType font."
+			"This page cannot draw: it needs a font.ttf beside the program, a TrueType or OpenType font."
 		);
 		return Option::None();
 	}
@@ -66,21 +66,10 @@ fn opened<M: Clone, A: App<M>>(
 	Option::Some(screen)
 }
 
-fn run<M: Clone, A: App<M>>(app: A, font: Option<Font>, faces: Vec<Loaded>) {
-	let opened = opened<M, A>(app, font, faces);
-	if opened is None {
-		return;
-	}
-	let screen = opened.unwrap();
-	while true {
-		screen.take(wait());
-	}
-}
-
-fn settled<M: Clone, W: Future, A: App<M> + Outside<W>>(
+fn settled<M: Clone, A: App<M> + Outside>(
 	screen: &mut Screen<M, A>,
-	tasks: &mut Executor<W, Browser>,
-) where W::Out == M {
+	tasks: &mut Executor<A::Work, Browser>,
+) where A::Work::Out == M {
 	while true {
 		let work = screen.stage.app.work();
 		while work is Some {
@@ -98,18 +87,14 @@ fn settled<M: Clone, W: Future, A: App<M> + Outside<W>>(
 	}
 }
 
-fn run_working<M: Clone, W: Future, A: App<M> + Outside<W>>(
-	app: A,
-	font: Option<Font>,
-	faces: Vec<Loaded>,
-) where W::Out == M {
-	let opened = opened<M, A>(app, font, faces);
+fn run<M: Clone, A: App<M> + Outside, F: CallOnce<(), A>>(start: F) where A::Work::Out == M {
+	let opened = opened<M, A>(start());
 	if opened is None {
 		return;
 	}
 	let screen = opened.unwrap();
-	let tasks = Executor<W, Browser>::new(Browser::new());
-	settled<M, W, A>(&mut screen, &mut tasks);
+	let tasks = Executor<A::Work, Browser>::new(Browser::new());
+	settled<M, A>(&mut screen, &mut tasks);
 	while true {
 		let target = wait();
 		if field("type") == "woke" {
@@ -117,6 +102,6 @@ fn run_working<M: Clone, W: Future, A: App<M> + Outside<W>>(
 		} else {
 			screen.take(target);
 		}
-		settled<M, W, A>(&mut screen, &mut tasks);
+		settled<M, A>(&mut screen, &mut tasks);
 	}
 }

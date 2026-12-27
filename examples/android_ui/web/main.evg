@@ -3,14 +3,16 @@ use main::dashboard::DISPLAY;
 use main::dashboard::Dashboard;
 use main::shown::Shown;
 use main::shown::page;
+use std::async::pending::Pending;
 use std::fetch::fetch;
-use std::font::font::Font;
 use std::ui::app::App;
 use std::ui::event::Event;
 use std::ui::face::Face;
 use std::ui::image::rgba;
+use std::ui::native::loaded::Loaded;
 use std::ui::node::Node;
 use std::ui::picture::Picture;
+use std::ui::web::outside::Outside;
 use std::ui::web::run::parsed;
 use std::ui::web::run::run;
 
@@ -20,6 +22,14 @@ type Web = struct {
 	board: Dashboard;
 	art: Option<Picture>;
 };
+
+impl Outside for Web {
+	type Work = Pending<Shown>;
+
+	method& faces() -> Vec<Loaded> {
+		parsed(Vec<(Face, Option<String>)>::new().with((DISPLAY, fetch(FONT))))
+	}
+}
 
 impl App<Shown> for Web {
 	mut method& update(message: Shown, event: &Event) {
@@ -33,7 +43,7 @@ impl App<Shown> for Web {
 	}
 }
 
-fn main() {
+fn art() -> Option<Picture> {
 	let pixels: array(u8, 24) = [
 		255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 128, 0, 0, 0, 0, 16, 32, 48,
 		255,
@@ -42,12 +52,14 @@ fn main() {
 	for at in 0..24 {
 		bytes.push(pixels[at]);
 	}
-	run(
+	rgba(3, 2, bytes).map(Picture::new)
+}
+
+fn main() {
+	run(fn() -> Web {
 		Web {
 			board: Dashboard { chosen: 1, climate: Climate { degrees: 21 }, speed: 88 },
-			art: rgba(3, 2, bytes).map(Picture::new),
-		},
-		fetch(FONT).and_then(Font::parse),
-		parsed(Vec<(Face, Option<String>)>::new().with((DISPLAY, fetch(FONT)))),
-	);
+			art: art(),
+		}
+	});
 }

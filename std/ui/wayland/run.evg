@@ -1,10 +1,11 @@
+use std::call_once::CallOnce;
 use std::font::font::Font;
 use std::fs::read_file;
 use std::result::Result;
 use std::ui::app::App;
 use std::ui::native::faces::Faces;
-use std::ui::native::loaded::Loaded;
 use std::ui::native::stage::Stage;
+use std::ui::wayland::outside::Outside;
 use std::ui::wayland::window::Window;
 use std::wayland::connection::Connection;
 use std::wayland::wayland_error::WaylandError;
@@ -24,12 +25,21 @@ fn system_font() -> Option<Font> {
 	Option::None()
 }
 
-fn run<M: Clone, A: App<M>>(app: A, title: str, font: Font) -> Result<(), WaylandError> {
+fn run<M: Clone, A: App<M> + Outside, F: CallOnce<(), A>>(
+	title: str,
+	start: F,
+) -> Result<(), WaylandError> {
 	let wire = Connection::open();
 	if wire is Err {
 		return Result<(), WaylandError>::Err(wire.error());
 	}
-	let stage = Stage<M, A>::new(app, Faces::new(font, Vec<Loaded>::new()));
+	let font = system_font();
+	if font is None {
+		return Result<(), WaylandError>::Err(WaylandError::NoFont());
+	}
+	let app = start();
+	let faces = app.faces();
+	let stage = Stage<M, A>::new(app, Faces::new(font.unwrap(), faces));
 	let window = Window<M, A>::open(wire.unwrap(), stage, title);
 	if window is Err {
 		return Result<(), WaylandError>::Err(window.error());

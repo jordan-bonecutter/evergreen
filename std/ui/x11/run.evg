@@ -8,9 +8,9 @@ use std::result::Result;
 use std::time::instant::Instant;
 use std::ui::app::App;
 use std::ui::native::faces::Faces;
-use std::ui::native::loaded::Loaded;
 use std::ui::native::stage::Stage;
 use std::ui::x11::keys::Keys;
+use std::ui::x11::outside::Outside;
 use std::ui::x11::session::Session;
 use std::x11::clipboard::Clipboard;
 use std::x11::connection::Connection;
@@ -69,7 +69,10 @@ fn keys(connection: &mut Connection) -> Keys {
 	Keys::mapped(asked.unwrap().bytes.as_str(), first)
 }
 
-fn run<M: Clone, A: App<M>, F: CallOnce<(), A>>(title: str, start: F) -> Result<(), String> {
+fn run<M: Clone, A: App<M> + Outside, F: CallOnce<(), A>>(
+	title: str,
+	start: F,
+) -> Result<(), String> {
 	let opened = Connection::open();
 	if opened is Err {
 		return Result<(), String>::Err(opened.error());
@@ -113,7 +116,9 @@ fn run<M: Clone, A: App<M>, F: CallOnce<(), A>>(title: str, start: F) -> Result<
 	}
 	let epoll = reactor.unwrap();
 	epoll.watch(connection.descriptor(), 0);
-	let stage = Stage<M, A>::new(start(), Faces::new(face.unwrap(), Vec<Loaded>::new()));
+	let app = start();
+	let faces = app.faces();
+	let stage = Stage<M, A>::new(app, Faces::new(face.unwrap(), faces));
 	let session = Session<M, A>::new(
 		stage,
 		connection,

@@ -20,6 +20,10 @@ type Counter = struct {
     count: isize;
 };
 
+impl Outside for Counter {
+    type Work = Pending<isize>;
+}
+
 impl App<isize> for Counter {
     mut method& update(step: isize, event: &Event) {
         self.count += step;
@@ -38,7 +42,7 @@ impl App<isize> for Counter {
 }
 
 fn main() {
-    run(Counter { count: 0 }, fetch("LiberationSans-Regular.ttf").and_then(Font::parse), Vec<Loaded>::new());
+    run(fn() -> Counter { Counter { count: 0 } });
 }
 ```
 
@@ -93,30 +97,39 @@ What the language makes awkward is in Gaps below.
 ## Using it
 
 On the web a program is built with `--machine wasm32 --platform wasm32-web`
-and loaded by `platforms/wasm32-web/evergreen.mjs`. Its `main` fetches and
-parses its fonts and calls `std::ui::web::run::run(app, font, faces)`:
+and loaded by `platforms/wasm32-web/evergreen.mjs`. Its `main` is
+`std::ui::web::run::run(start)`, as on every platform: `start` makes the
+app once, and the app is also a `std::ui::web::outside::Outside`, which gives
+`type Work: Future;` (`Pending<M>` for none; each `work()` future runs on the
+page's `Browser` reactor and its result reaches `update`) and declares its
+own faces:
 
 ```evg
+impl Outside for Dashboard {
+    type Work = Pending<Message>;
+
+    method& faces() -> Vec<Loaded> {
+        parsed(Vec<(Face, Option<String>)>::new().with((DISPLAY, fetch("Inter-Bold.ttf"))))
+    }
+}
+
 fn main() {
-    run(
-        Dashboard { chosen: 1, climate: Climate { degrees: 21 }, speed: 88 },
-        fetch("../../examples/ui_native/LiberationSans-Regular.ttf").and_then(Font::parse),
-        parsed(Vec<(Face, Option<String>)>::new().with((DISPLAY, fetch("Inter-Bold.ttf")))),
-    );
+    run(fn() -> Dashboard { Dashboard { chosen: 1, climate: Climate { degrees: 21 }, speed: 88 } });
 }
 ```
 
-`font` is the platform font, `Face::PLATFORM`, an `Option<Font>`; a browser
-has no system font a page may read. `faces` are the app's own, a
-`Vec<Loaded>` as Android's `Outside::faces` gives (Faces), so one function
-of the app's can build the same faces, varied or featured, for both.
-`std::fetch::fetch(path)` waits for a file of the page's own site and gives
-its bytes as an `Option<String>`, empty unless the answer was 2xx, which
-`and_then(Font::parse)` turns into a font. An app that only fetches and
-parses its faces hands `parsed(files)`, beside `run`, a `Face` and its
-file's bytes each: a face whose file is missing or does not parse is
-printed to the console (`no font for Inter 700`) and left out, so it is
-drawn in the platform font. A platform font that is missing (or did not
+The platform font, `Face::PLATFORM`, is never the app's: a browser has no
+system font a page may read, so `run` fetches `font.ttf` beside the
+program, as iOS reads the `font.ttf` beside its binary; the deployment puts
+it there (`examples/ui/check.sh` copies Liberation Sans). `faces()`, asked
+once before the canvas is made, is a `Vec<Loaded>` as Android's
+`Outside::faces` gives (Faces), so one function of the app's can build the
+same faces, varied or featured, for both. `std::fetch::fetch(path)` waits
+for a file of the page's own site and gives its bytes as an
+`Option<String>`, empty unless the answer was 2xx. `parsed(files)` takes a
+`Face` and its file's bytes each: a face whose file is missing or does not
+parse is printed to the console (`no font for Inter 700`) and left out, so
+it is drawn in the platform font. A missing `font.ttf` (or one that does not
 parse) shows a sentence saying so on the page in a `<p>`, as does a browser
 that gives no WebGL2 context or shaders that do not compile, whose canvas
 is taken off the page so the sentence is seen; nothing is drawn.
@@ -1099,14 +1112,16 @@ before.
 page and the app agree on, given in every `TextStyle`; `Face::PLATFORM` is
 the platform's font.
 
-**Web.** As natively: the faces are fonts the app hands over, parsed, to
-`run` (Using it), given to `Faces` with the platform font. A
+**Web.** As natively: the faces are the fonts the app's `Outside::faces()`
+gives, parsed (Using it), given to `Faces` with the platform font,
+`font.ttf` beside the program. A
 face is drawn only from the file given for it, never from the browser's
 fonts or `@font-face`. `examples/ui/faces` gives Liberation Sans as `Liberation
 Sans 700` and the platform font, and a click takes the heading's face off.
 
-**Native and web.** `std::ui` reads no font files. The app parses its fonts and hands
-them over as a table, `Vec<Loaded>`, `Loaded { face: Face, font: Font }`,
+**Native and web.** `std::ui` reads no font files but the platform font. The app
+declares its own in `Outside::faces` (each platform's `Outside`; a default
+of none) as a table, `Vec<Loaded>`, `Loaded { face: Face, font: Font }`,
 beside the platform font, which stays the fallback:
 `Faces::new(platform, loaded)`. A face's weight is whatever the app made of
 it: a static file per weight, or one variable file parsed once and varied
@@ -1903,11 +1918,13 @@ cuts a glyph, differ by up to 226, and every other pixel by at most 8.
 ### Wayland
 
 `examples/wayland` is the counter as a Linux desktop window, all Evergreen
-and no libwayland: `std::ui::wayland::run::run(app, title, font)` connects
+and no libwayland: `std::ui::wayland::run::run(title, start)` connects
 to `$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY`, speaks the wire protocol
 (`std::wayland`, one type per interface) and loops until the window closes,
-Control-Q is pressed, or Escape with nothing selected. `system_font()` finds Liberation Sans, DejaVu Sans or
-Noto Sans.
+Control-Q is pressed, or Escape with nothing selected. The app is also a
+`std::ui::wayland::outside::Outside`, whose `faces()` gives its own faces
+(none by default). The platform font is `system_font()`'s, asked by `run`:
+Liberation Sans, DejaVu Sans or Noto Sans, or `run` ends with `NoFont`.
 
 | | |
 |---|---|
@@ -1942,9 +1959,13 @@ is the cost.
 
 `std::ui::x11::run::run(title, start)` is the whole of `main` on an
 x86_64 Linux desktop with an X server (Xorg, or Xwayland under a Wayland
-compositor), and returns a `Result` for `main` to return:
+compositor), and returns a `Result` for `main` to return. The app is also
+a `std::ui::x11::outside::Outside`, whose `faces()` gives its own faces
+(none by default):
 
 ```evg
+impl Outside for Counter {}
+
 fn main() -> Result<(), String> {
     run("Evergreen counter", fn() -> Counter { Counter { count: 0 } })
 }

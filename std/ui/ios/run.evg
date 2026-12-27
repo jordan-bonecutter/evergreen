@@ -19,9 +19,9 @@ use std::time::instant::Instant;
 use std::ui::app::App;
 use std::ui::ios::doors::*;
 use std::ui::ios::drawing::selector;
+use std::ui::ios::outside::Outside;
 use std::ui::ios::session::Session;
 use std::ui::native::faces::Faces;
-use std::ui::native::loaded::Loaded;
 use std::ui::native::stage::Stage;
 
 const TOUCHED = "v32@0:8@16@24\0";
@@ -130,7 +130,7 @@ fn linked(ticker: &Id) -> Option<Id> {
 	Option::Some(display)
 }
 
-fn launched<M: Clone, A: App<M>, F: CallOnce<(), A>>(start: F) -> bool {
+fn launched<M: Clone, A: App<M> + Outside, F: CallOnce<(), A>>(start: F) -> bool {
 	let screens = class("UIScreen\0")
 		.send(selector("mainScreen\0"), &Arguments::none())
 		.to_option();
@@ -164,7 +164,9 @@ fn launched<M: Clone, A: App<M>, F: CallOnce<(), A>>(start: F) -> bool {
 	sent(&controller, "setView:\0", &Arguments::none().object(&view));
 	sent(&window, "setRootViewController:\0", &Arguments::none().object(&controller));
 	sent(&window, "makeKeyAndVisible\0", &Arguments::none());
-	let stage = Stage<M, A>::new(start(), Faces::new(face.unwrap(), Vec<Loaded>::new()));
+	let app = start();
+	let faces = app.faces();
+	let stage = Stage<M, A>::new(app, Faces::new(face.unwrap(), faces));
 	keep<Session<M, A>>(Session<M, A>::new(stage, window, view, scale.into_f32()));
 	let kept = instance<Session<M, A>>();
 	if kept is None {
@@ -179,7 +181,7 @@ fn launched<M: Clone, A: App<M>, F: CallOnce<(), A>>(start: F) -> bool {
 	true
 }
 
-fn run<M: Clone, A: App<M>, F: CallOnce<(), A>>(start: F) {
+fn run<M: Clone, A: App<M> + Outside, F: CallOnce<(), A>>(start: F) {
 	let entry = entered();
 	if entry == 0 {
 		launch();
