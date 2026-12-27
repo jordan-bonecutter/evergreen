@@ -16,26 +16,26 @@ type Effects = struct {
 impl Effects {
 	const UNKNOWN = 0;
 	const VISITING = 1;
-	const NONE = 2;
-	const SOME = 3;
+	const TRACELESS = 2;
+	const TRACED = 3;
 
 	fn of(lowering: &mut Lowering) -> Vec<bool> {
 		let count = lowering.program.routines.len;
 		let effects = Self { states: Vec<u8>::filled(UNKNOWN, count), purity: Purity::new() };
 		let erased = Vec<bool>::with_capacity(count);
 		for index in 0..count {
-			erased.push(effects.none(lowering, index));
+			erased.push(effects.traceless(lowering, index));
 		}
 		erased
 	}
 
-	mut method& none(lowering: &mut Lowering, index: usize) -> bool {
+	mut method& traceless(lowering: &mut Lowering, index: usize) -> bool {
 		if *self.states.try_index(index).or_panic() == UNKNOWN {
 			*(self.states.try_index(index) as Some) = VISITING;
 			let quiet = self.quiet(lowering, index);
-			*(self.states.try_index(index) as Some) = if quiet { NONE } else { SOME };
+			*(self.states.try_index(index) as Some) = if quiet { TRACELESS } else { TRACED };
 		}
-		*(self.states.try_index(index) as Some) == NONE
+		*(self.states.try_index(index) as Some) == TRACELESS
 	}
 
 	mut method& quiet(lowering: &mut Lowering, index: usize) -> bool {
@@ -64,7 +64,7 @@ impl Effects {
 				let fine = if inst.number == index {
 					replace(bool)(&mut claimed, false)
 				} else {
-					self.none(lowering, inst.number)
+					self.traceless(lowering, inst.number)
 				};
 				if !fine {
 					return false;

@@ -172,10 +172,10 @@ heap each, or arenas, may bring it back.
 
 `Box<T, A>` (`std/box.evg`) owns one `T` in a block of `size_of(T)` bytes
 from its `alloc: A`. `Box<T>::new(value)` and `Box<T, A>::new_in(value,
-alloc)` make one, `get()` lends the `T` in its three forms, and `unwrap()`
+alloc)` make one, `get()` lends the `T` in its three forms, and `unbox()`
 gives the `T` back and frees the block. Its `drop` drops the `T`, then frees
 the block. Its field is `data: owned(T) | ()` with `fact full = typeof(self.data)
-== owned(T)`: `unwrap` moves the member out with `as`, so the `drop` it
+== owned(T)`: `unbox` moves the member out with `as`, so the `drop` it
 wrote does not run again, and `alloc` drops on its own. No `trustme`.
 `Box<T>::leak()` gives up the `owned(T)` and `Box<T>::adopt(kept)` takes
 one back, as `Vec`'s do; `Rc` and Android's activity instance use them.
