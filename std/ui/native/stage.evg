@@ -1,3 +1,4 @@
+use std::mem::mem::replace;
 use std::time::instant::Instant;
 use std::ui::app::App;
 use std::ui::drag::Drag;
@@ -29,6 +30,7 @@ type Stage<M: Clone, A: App<M>> = struct {
 	layout: Layout;
 	list: DisplayList;
 	batch: Batch;
+	drawn: Batch;
 	glyphs: Glyphs;
 	most: usize;
 	width: usize;
@@ -43,14 +45,14 @@ type Stage<M: Clone, A: App<M>> = struct {
 };
 
 fn above<M: Clone>(area: usize, targets: &Vec<Target<M>>) -> bool {
-	targets.len == 0 || (targets.try_index(targets.len - 1) as Some).node <= area
+	targets.len == 0 || targets.try_index(targets.len - 1).or_panic().node <= area
 }
 
 fn within(changed: Option<Rect>, screen: Rect) -> Option<Rect> {
 	if changed is None {
 		return changed;
 	}
-	let seen = (changed as Some).rounded_out().meet(&screen);
+	let seen = changed.or_panic().rounded_out().meet(&screen);
 	if seen.width > 0.0 && seen.height > 0.0 {
 		Option<Rect>::Some(seen)
 	} else {
@@ -67,6 +69,7 @@ impl<M, A> Stage<M, A> {
 			layout: Layout::new(),
 			list: DisplayList::new(),
 			batch: Batch::new(),
+			drawn: Batch::new(),
 			glyphs: Glyphs::new(ATLAS),
 			most: MOST,
 			width: 0,
@@ -102,7 +105,7 @@ impl<M, A> Stage<M, A> {
 			return Option<Rect>::None();
 		}
 		let screen = Rect { x: 0.0, y: 0.0, width: width.into_f32(), height: height.into_f32() };
-		let area = Option<Rect>::Some(screen);
+		let kept = width == self.width && height == self.height && scale == self.scale;
 		if relaid {
 			let viewed = self.changed;
 			if self.changed {
@@ -122,17 +125,11 @@ impl<M, A> Stage<M, A> {
 			if viewed {
 				self.selector.keep<M>(&self.page, &self.layout);
 			}
-		} else if partial {
-			area = within(
-				damage(&self.layout, &self.shown, &self.selector.selection, scale),
-				screen,
-			);
 		}
+		let selected = self.reselected;
+		let before = self.shown;
 		self.reselected = false;
 		self.shown = self.selector.selection;
-		if area is None {
-			return area;
-		}
 		if relaid {
 			self.list.build_selected<M>(
 				&self.page,
@@ -148,27 +145,69 @@ impl<M, A> Stage<M, A> {
 				&self.selector.selection,
 			);
 		}
+		if !partial {
+			self.batch.build_within(
+				&self.list,
+				&mut self.faces,
+				&mut self.glyphs,
+				screen,
+				false,
+				scale,
+				self.most,
+			);
+			return Option<Rect>::Some(screen);
+		}
+		let area = if selected && !relaid {
+			self.redrawn(screen);
+			within(damage(&self.layout, &before, &self.shown, scale), screen)
+		} else {
+			self.redrawn_within(screen, kept)
+		};
+		if area is None {
+			return area;
+		}
 		self.batch.build_within(
 			&self.list,
 			&mut self.faces,
 			&mut self.glyphs,
-			area as Some,
-			!relaid,
+			area.or_panic(),
+			false,
 			scale,
 			self.most,
 		);
 		area
 	}
 
+	mut method& redrawn(screen: Rect) {
+		self.drawn.build_within(
+			&self.list,
+			&mut self.faces,
+			&mut self.glyphs,
+			screen,
+			false,
+			self.scale,
+			self.most,
+		);
+	}
+
+	mut method& redrawn_within(screen: Rect, kept: bool) -> Option<Rect> {
+		let was = replace(Batch)(&mut self.drawn, Batch::new());
+		self.redrawn(screen);
+		if !(kept && self.drawn.comparable(&was)) {
+			return Option<Rect>::Some(screen);
+		}
+		within(self.drawn.damage(&was), screen)
+	}
+
 	mut method& press(pointer: usize, x: f32, y: f32, at: Instant) -> Option<(M, Event)> {
 		let (across, down) = (x / self.scale, y / self.scale);
 		let targets = self.layout.under<M>(&self.page, across, down);
 		let area = selectable_under<M>(&self.page, 0, &self.layout.boxes, across, down);
-		if area is Some && self.gestures.first() && above<M>(area as Some, &targets) {
+		if area is Some && self.gestures.first() && above<M>(area.or_panic(), &targets) {
 			if self.selector.start<M>(
 				&self.page,
 				&self.layout,
-				area as Some,
+				area.or_panic(),
 				pointer,
 				across,
 				down,
@@ -228,7 +267,7 @@ impl<M, A> Stage<M, A> {
 		if told is None {
 			return self.reselected || self.selector.aiming();
 		}
-		let (message, event) = told as Some;
+		let (message, event) = told.or_panic();
 		self.app.update(message, &event);
 		self.changed = true;
 		true
@@ -254,7 +293,7 @@ impl<M, A> Stage<M, A> {
 		let rest = reversed<M>(messages);
 		let message = rest.pop();
 		while message is Some {
-			self.app.update(message as Some, &event);
+			self.app.update(message.or_panic(), &event);
 			message = rest.pop();
 		}
 	}

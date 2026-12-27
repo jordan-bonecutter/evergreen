@@ -1,0 +1,82 @@
+use platform::system::variable;
+use std::fs::is_directory;
+use std::fs::list_directory;
+
+const DEEPEST = 6;
+const MOST_ENTRIES = 20000;
+
+/// The XDG font folders, the user's first: `$XDG_DATA_HOME/fonts` (or `~/.local/share/fonts`),
+/// `~/.fonts`, then `fonts` under each of `$XDG_DATA_DIRS` (or `/usr/local/share:/usr/share`).
+fn font_dirs() -> Vec<String> {
+	let dirs = Vec<String>::new();
+	let data = variable("XDG_DATA_HOME");
+	let home = variable("HOME");
+	if data is Some {
+		dirs.push("{data.or_panic()}/fonts");
+	} else if home is Some {
+		dirs.push("{home.or_panic()}/.local/share/fonts");
+	}
+	if home is Some {
+		dirs.push("{home.or_panic()}/.fonts");
+	}
+	let shared = variable("XDG_DATA_DIRS").or("/usr/local/share:/usr/share");
+	for folder in shared.split(':') {
+		if folder.len > 0 {
+			dirs.push("{folder}/fonts");
+		}
+	}
+	dirs
+}
+
+/// The TrueType and OpenType files under `dirs`, each folder's in name order, searched at most
+/// `DEEPEST` folders down and `MOST_ENTRIES` entries in all so a strange tree cannot stall startup.
+fn font_files(dirs: &Vec<String>) -> Vec<String> {
+	let files = Vec<String>::new();
+	let waiting = Vec<(String, usize)>::new();
+	for at in 0..dirs.len {
+		waiting.push((dirs[dirs.len - 1 - at].copy(), 0));
+	}
+	let seen: usize = 0;
+	let next = waiting.pop();
+	while next is Some && seen < MOST_ENTRIES {
+		let (folder, depth) = next.or_panic();
+		let names = list_directory(folder.as_str()).or(Vec<String>::new());
+		names.sort_by(fn(a: &String, b: &String) -> bool { a.as_str() < b.as_str() });
+		let inner = Vec<String>::new();
+		for name in names.iter() {
+			seen += 1;
+			let path = "{folder}/{name}";
+			if is_font(name.as_str()) {
+				files.push(path);
+			} else if depth < DEEPEST && is_directory(path.as_str()) {
+				inner.push(path);
+			}
+		}
+		let left = inner.pop();
+		while left is Some {
+			waiting.push((left.or_panic(), depth + 1));
+			left = inner.pop();
+		}
+		next = waiting.pop();
+	}
+	files
+}
+
+fn is_font(name: str) -> bool {
+	let lower = lowered(name);
+	lower.as_str().ends_with(".ttf") || lower.as_str().ends_with(".otf")
+}
+
+/// The ASCII letters, digits and dots of `text`, letters in lower case, the rest dropped.
+fn lowered(text: str) -> String {
+	let kept = String::new();
+	for at in 0..text.len {
+		let byte = text[at];
+		if byte >= 'A' && byte <= 'Z' {
+			kept.push(byte + 32);
+		} else if byte >= 'a' && byte <= 'z' || byte >= '0' && byte <= '9' || byte == '.' {
+			kept.push(byte);
+		}
+	}
+	kept
+}

@@ -1668,13 +1668,19 @@ boundary nearest it (a character's middle decides).
   commands are rebuilt, and the batch skips each text whose ink (the tiles
   it covered when last batched in full) misses the area drawn.
   `Stage::repaint(width, height, scale)` is `frame` for a software
-  backend: it gives the device-pixel area to draw again (the whole screen
-  after a layout, else the old and new highlights of the lines whose
-  highlight changed, `None` for no change) and batches only that area, so
+  backend: it gives the device-pixel area to draw again (after a layout
+  at the same size and scale, the bounds of the triangles between the
+  longest run alike at the start and at the end of the old and new full
+  batches, or the whole screen when either holds a picture, mask or
+  layer or the atlas repacked its tiles between them; after a resize the
+  whole screen; else the old and new highlights of the lines whose
+  highlight changed; `None` for no change) and batches only that area, so
   X11 and Wayland wipe and render that area of the kept image and send
   just it (`ShmPutImage` of the area, `damage_buffer` of what each buffer
   lacks). A drag across 2000 lines of a 1280x720 window costs about 5M
-  instructions a frame instead of 290M (0.7 ms instead of 46).
+  instructions a frame instead of 290M (0.7 ms instead of 46). A click on
+  the Wayland counter at 3840x2160 device pixels repaints the count's few
+  hundred pixels: 0.3 ms from the click to the commit instead of 30 to 140.
 - **Copying.** `stage.copied()` is the selected text, the pieces of each
   text joined by a line feed, or `None` for no or an empty selection.
   X11 and Wayland put it on the system clipboard (X11, Wayland, below). The
@@ -1691,7 +1697,10 @@ a two-byte letter, a click on a handler inside, a click away, a selectable
 inside an `on_drag` row, the view changing under the selection and taking
 it away, and a scale of 2. `tests/ui_selection_damage.evg` drags across
 lines at a scale of 1.5 and checks after every frame that the repainted
-areas leave the same pixels as a full frame.
+areas leave the same pixels as a full frame. `examples/wayland/paced.py`
+paces frame callbacks at 60 Hz like a compositor and checks that a click
+on an idle counter is committed within 5 ms, that its frames match a full
+repaint, and that an `on_frame` page commits once per callback.
 
 ### Cost
 
@@ -1906,8 +1915,19 @@ cuts a glyph, differ by up to 226, and every other pixel by at most 8.
 and no libwayland: `std::ui::wayland::run::run(app, title, font)` connects
 to `$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY`, speaks the wire protocol
 (`std::wayland`, one type per interface) and loops until the window closes,
-Control-Q is pressed, or Escape with nothing selected. `system_font()` finds Liberation Sans, DejaVu Sans or
-Noto Sans.
+Control-Q is pressed, or Escape with nothing selected. `system_font()` is
+`std::ui::desktop_font::desktop_font::desktop_font()`, which X11 shares: the
+families fontconfig's files prefer for sans-serif (`/etc/fonts/conf.d` by
+name with the user's `fontconfig/fonts.conf` and `conf.d` at `50-user`,
+then `local.conf`; only `<alias>` with `<prefer>`, comments dropped, a
+malformed file read as far as it makes sense), then Liberation, DejaVu,
+Noto and Adwaita Sans, are matched by file name (`NotoSans-Regular.ttf`
+is Noto Sans) against the `.ttf` and `.otf` files in the XDG font folders
+(`$XDG_DATA_HOME/fonts`, `~/.fonts`, `fonts` under `$XDG_DATA_DIRS`, 6
+folders deep and 20000 entries at most); failing those, the plain sans
+with the shortest name, then the old fixed paths. On a desktop whose
+`fc-match sans-serif` is FreeSans it reads FreeSans, in about 1 ms;
+`examples/wayland/fonts.evg` checks the order on a made-up tree.
 
 | | |
 |---|---|
@@ -1995,8 +2015,7 @@ property `None`, and a request with no requestor is not answered. The
 decode is the event's fixed 32 bytes (`tests/x11_wire.evg` checks each case
 and cut requests). The scale is the screen's dots per inch, its pixels over its
 millimetres, over 96, to the nearest quarter, from 1 to 4. The platform font
-is the first of Liberation Sans, DejaVu Sans, Noto Sans and Adwaita Sans
-found under `/usr/share/fonts`.
+is `desktop_font()`, as under Wayland (below).
 
 `examples/x11/check.sh` runs the counter against a stand-in server
 (`stand_in.py`): the handshake with a cookie, the window and its

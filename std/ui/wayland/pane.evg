@@ -1,0 +1,220 @@
+use std::image::format::Format;
+use std::image::image::Image;
+use std::time::instant::Instant;
+use std::ui::app::App;
+use std::ui::colour::Colour;
+use std::ui::native::rect::Rect;
+use std::ui::native::software::render;
+use std::ui::native::software::wipe;
+use std::ui::native::stage::Stage;
+use std::ui::wayland::canvas::Canvas;
+use std::ui::wayland::canvas::LARGEST;
+use std::wayland::buffer::Buffer;
+use std::wayland::callback::Callback;
+use std::wayland::compositor::Compositor;
+use std::wayland::connection::Connection;
+use std::wayland::decorations::Decorations;
+use std::wayland::message::Message;
+use std::wayland::shm::Shm;
+use std::wayland::surface::Surface;
+use std::wayland::toplevel::Toplevel;
+use std::wayland::wm_base::WmBase;
+use std::wayland::xdg_surface::XdgSurface;
+
+const WIDTH = 800;
+const HEIGHT = 480;
+const BUFFERS = 2;
+
+type Pane = struct {
+	surface: Surface;
+	shell: XdgSurface;
+	toplevel: Toplevel;
+	shm: Shm;
+	canvases: Vec<Canvas>;
+	image: Image;
+	width: usize;
+	height: usize;
+	configured: bool;
+	unshown: bool;
+	waiting: Option<Callback>;
+};
+
+fn side(size: i32, fallback: usize) -> usize {
+	if size <= 0 {
+		return fallback;
+	}
+	size.into_usize().min(LARGEST)
+}
+
+fn fitted(side: usize, scale: usize) -> usize ensures result <= LARGEST {
+	if scale == 0 {
+		return side.min(LARGEST);
+	}
+	(side.min(LARGEST / scale) * scale).min(LARGEST)
+}
+
+impl Pane {
+	fn new(
+		compositor: &Compositor,
+		wm_base: &WmBase,
+		shm: Shm,
+		decorations: &Option<Decorations>,
+		title: str,
+		wire: &mut Connection,
+	) -> Self {
+		let surface = compositor.create_surface(wire);
+		let shell = wm_base.get_xdg_surface(&surface, wire);
+		let toplevel = shell.get_toplevel(wire);
+		if decorations is Some {
+			decorations.get().get_toplevel_decoration(&toplevel, wire).set_server_side(wire);
+		}
+		toplevel.set_title(title, wire);
+		toplevel.set_app_id(title, wire);
+		surface.commit(wire);
+		Self {
+			surface: surface,
+			shell: shell,
+			toplevel: toplevel,
+			shm: shm,
+			canvases: Vec::new(),
+			image: Image { width: 0, height: 0, format: Format::RGBA, bytes: Vec::new() },
+			width: WIDTH,
+			height: HEIGHT,
+			configured: false,
+			unshown: true,
+			waiting: Option::None(),
+		}
+	}
+
+	mut method& configured(message: &Message, wire: &mut Connection) -> bool {
+		let serial = XdgSurface::configure(message);
+		if serial is None {
+			return false;
+		}
+		self.shell.ack_configure(serial.or_panic(), wire);
+		self.configured = true;
+		self.unshown = true;
+		true
+	}
+
+	mut method& resized(size: (i32, i32)) {
+		let (width, height) = size;
+		self.width = side(width, WIDTH);
+		self.height = side(height, HEIGHT);
+	}
+
+	mut method& framed(object: u32) -> bool {
+		if self.waiting is None || object != self.waiting.get().id {
+			return false;
+		}
+		self.waiting = Option::None();
+		true
+	}
+
+	mut method& released(message: &Message) -> bool {
+		for at in 0..self.canvases.len {
+			if self.canvases[at].buffer.id == message.object {
+				if Buffer::released(message) {
+					self.canvases[at].busy = false;
+				}
+				return true;
+			}
+		}
+		false
+	}
+
+	mut method& draw<M: Clone, A: App<M>>(
+		stage: &mut Stage<M, A>,
+		scale: usize,
+		wire: &mut Connection,
+	) {
+		if !self.configured || self.waiting is Some {
+			return;
+		}
+		let now = Instant::now();
+		stage.answer(stage.gestures.frame());
+		stage.answer(stage.gestures.tick(now));
+		stage.tick(now);
+		let width = fitted(self.width, scale);
+		let height = fitted(self.height, scale);
+		let area = stage.repaint(width, height, scale.into_f32());
+		if area is Some {
+			self.painted(width, height, area.or_panic(), stage);
+		}
+		if !self.unshown {
+			return;
+		}
+		let canvas = self.canvas(width, height, wire);
+		if canvas is None {
+			return;
+		}
+		self.show(canvas.or_panic(), scale, wire);
+	}
+
+	mut method& canvas(width: usize, height: usize, wire: &mut Connection) -> Option<usize>
+		where width <= LARGEST && height <= LARGEST
+	{
+		let at: usize = 0;
+		while at < self.canvases.len {
+			if self.canvases[at].width != width || self.canvases[at].height != height {
+				self.canvases.remove(at).destroy(wire);
+			} else if !self.canvases[at].busy {
+				return Option::Some(at);
+			} else {
+				at += 1;
+			}
+		}
+		if self.canvases.len >= BUFFERS {
+			return Option::None();
+		}
+		let made = Canvas::new(width, height, &self.shm, wire);
+		if made is Err {
+			return Option::None();
+		}
+		self.canvases.push(made.or_panic());
+		Option::Some(self.canvases.len - 1)
+	}
+
+	mut method& painted<M: Clone, A: App<M>>(
+		width: usize,
+		height: usize,
+		area: Rect,
+		stage: &Stage<M, A>,
+	) {
+		if self.image.width != width || self.image.height != height {
+			let made = Image::new(width, height, Format::RGBA);
+			if made is None {
+				return;
+			}
+			self.image = made.or_panic();
+		}
+		wipe(&mut self.image, area, Colour::WHITE);
+		render(&mut self.image, &stage.batch, &stage.glyphs.atlas, &stage.list.pictures);
+		for canvas in &mut self.canvases {
+			canvas.spoil(&area);
+		}
+		self.unshown = true;
+	}
+
+	mut method& show(at: usize, scale: usize, wire: &mut Connection) {
+		let found = self.canvases.try_index(at);
+		if found is None {
+			return;
+		}
+		let canvas = found.or_panic();
+		let fresh = canvas.paint(&self.image);
+		canvas.busy = true;
+		self.surface.attach(&canvas.buffer, wire);
+		self.surface.set_buffer_scale(scale.into_i32_trunc(), wire);
+		self.surface.damage_buffer(
+			fresh.x.into_i32_trunc(),
+			fresh.y.into_i32_trunc(),
+			fresh.width.into_i32_trunc(),
+			fresh.height.into_i32_trunc(),
+			wire,
+		);
+		self.waiting = Option::Some(self.surface.frame(wire));
+		self.surface.commit(wire);
+		self.unshown = false;
+	}
+}

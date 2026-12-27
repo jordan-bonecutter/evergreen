@@ -10,6 +10,9 @@ use std::wayland::shm::Shm;
 use std::wayland::shm_pool::ShmPool;
 
 const LARGEST = 8192;
+const BLUES: u64 = 0x000000ff000000ff;
+const GREENS: u64 = 0x0000ff000000ff00;
+const OPAQUE: u64 = 0xff000000ff000000;
 
 type Canvas = struct {
 	memory: SharedMemory;
@@ -20,6 +23,10 @@ type Canvas = struct {
 	busy: bool;
 	stale: Rect;
 };
+
+fn swapped(pixels: u64) -> u64 {
+	((pixels >> 16) & BLUES) | (pixels & GREENS) | ((pixels & BLUES) << 16) | OPAQUE
+}
 
 impl Canvas {
 	fn new(width: usize, height: usize, shm: &Shm, wire: &mut Connection) -> Result<Canvas, IoError>
@@ -61,12 +68,17 @@ impl Canvas {
 			let end = (4 * (y * image.width + right)).min(count);
 			let at = (4 * (y * image.width + left)).min(end);
 			fact inside = at <= end;
-			while end - at >= 4 {
+			while end - at >= 8 {
+				swapped(u64::read_le(&image.bytes.data[at..at + 8])).write_le(
+					&mut self.memory.bytes[at..at + 8]
+				);
+				at += 8;
+			}
+			if end - at >= 4 {
 				self.memory.bytes[at] = image.bytes[at + 2];
 				self.memory.bytes[at + 1] = image.bytes[at + 1];
 				self.memory.bytes[at + 2] = image.bytes[at];
 				self.memory.bytes[at + 3] = 255;
-				at += 4;
 			}
 		}
 		Rect {
