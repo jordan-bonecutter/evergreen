@@ -1,10 +1,12 @@
 use std::async::reactor::Reactor;
+use std::async::source::Source;
+use std::async::task::Task;
 use std::time::duration::Nanoseconds;
 use std::time::instant::Instant;
 
 type Browser = struct {
-	watching: Vec<(isize, usize)>;
-	woke: Vec<isize>;
+	watching: Vec<(Source, Task)>;
+	woke: Vec<Source>;
 };
 
 impl Browser {
@@ -12,7 +14,7 @@ impl Browser {
 		Self { watching: Vec::new(), woke: Vec::new() }
 	}
 
-	mut method& wake(source: isize) {
+	mut method& wake(source: Source) {
 		self.woke.push(source);
 	}
 }
@@ -22,20 +24,23 @@ impl Reactor for Browser {
 		Instant::now()
 	}
 
-	mut method& watch(source: isize, task: usize) {
-		self.watching.push((source, task));
+	mut method& watch(source: Source, task: Task) {
+		let kept = Vec<(Source, Task)>::new();
+		for watch in self.watching.iter() {
+			if !(watch.0 == source) {
+				kept.push(*watch);
+			}
+		}
+		kept.push((source, task));
+		self.watching = kept;
 	}
 
-	mut method& wait(patience: Option<Nanoseconds>, woken: &mut Vec<usize>) {
-		let waiting = Vec<(isize, usize)>::new();
+	mut method& wait(patience: Option<Nanoseconds>, woken: &mut Vec<Task>) {
 		for watch in self.watching.iter() {
 			if self.woke.contains(&watch.0) {
 				woken.push(watch.1);
-			} else {
-				waiting.push(*watch);
 			}
 		}
-		self.watching = waiting;
 		self.woke.clear();
 	}
 }

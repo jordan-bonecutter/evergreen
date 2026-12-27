@@ -1,22 +1,20 @@
 use std::async::context::Context;
 use std::async::future::Future;
 use std::async::reactor::Reactor;
+use std::async::task::Task;
 
+/// Runs `future` alone on `reactor` until it is ready and gives its value.
 fn block_on<A: Future, R: Reactor>(future: A, reactor: &mut R) -> A::Out {
 	let context = Context::new(reactor.now());
-	let woken = Vec<usize>::new();
-	while true {
-		context.begin(0);
-		let ready = future.poll(&mut context);
-		if ready is Some {
-			return ready as Some;
-		}
-		for i in 0..context.sources.len {
-			reactor.watch(context.sources[i], 0);
-		}
-		context.sources.clear();
+	let woken = Vec<Task>::new();
+	let ready = future.poll(&mut context);
+	while ready is None {
+		context.register(reactor);
+		woken.clear();
 		reactor.wait(context.until(context.deadline), &mut woken);
 		context.now = reactor.now();
+		context.begin(0);
+		ready = future.poll(&mut context);
 	}
-	panic("a loop that never ends was left")
+	ready as Some
 }

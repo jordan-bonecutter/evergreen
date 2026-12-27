@@ -2,13 +2,15 @@ use platform::epoll::NON_BLOCKING;
 use platform::epoll::SET_STATUS;
 use platform::epoll::fcntl;
 use std::async::context::Context;
+use std::async::source::Source;
+use std::async::task::Task;
 use std::io_error::IoError;
 use std::net::socket::Socket;
 use std::result::Result;
 
 type Watched = struct {
 	socket: Socket;
-	watcher: Option<usize>;
+	watcher: Option<Task>;
 };
 
 impl Watched {
@@ -21,7 +23,7 @@ impl Watched {
 	}
 
 	fn of(socket: Socket) -> Self {
-		Self { socket: socket, watcher: Option<usize>::None() }
+		Self { socket: socket, watcher: Option<Task>::None() }
 	}
 
 	mut method& settle<T>(
@@ -35,7 +37,7 @@ impl Watched {
 		if !error.would_block() {
 			return Option::Some(Result<T, IoError>::Err(error));
 		}
-		context.wake_on(self.socket.descriptor, &mut self.watcher);
+		context.wake_on(Source(self.socket.descriptor), &mut self.watcher);
 		Option::None()
 	}
 

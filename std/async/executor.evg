@@ -2,16 +2,17 @@ use std::async::context::Context;
 use std::async::future::Future;
 use std::async::reactor::Reactor;
 use std::async::slab::Slab;
+use std::async::spawned::Spawned;
 use std::async::task::Task;
 use std::async::timers::Timers;
 use std::time::duration::Nanoseconds;
 
 type Executor<F: Future, R: Reactor> = struct {
 	reactor: R;
-	tasks: Slab<Task<F>>;
+	tasks: Slab<Spawned<F>>;
 	timers: Timers;
 	context: Context;
-	woken: Vec<usize>;
+	woken: Vec<Task>;
 	next: usize;
 };
 
@@ -20,10 +21,10 @@ impl<F, R> Executor<F, R> {
 		let now = reactor.now();
 		Self {
 			reactor: reactor,
-			tasks: Slab<Task<F>>::new(),
+			tasks: Slab<Spawned<F>>::new(),
 			timers: Timers::new(),
 			context: Context::new(now),
-			woken: Vec<usize>::new(),
+			woken: Vec<Task>::new(),
 			next: 0,
 		}
 	}
@@ -34,19 +35,10 @@ impl<F, R> Executor<F, R> {
 
 	mut method& spawn(future: F) {
 		self.context.now = self.reactor.now();
-		self.woken.push(self.tasks.insert(Task<F>::new(future)));
+		self.woken.push(self.tasks.insert(Spawned<F>::new(future)));
 	}
 
-	mut method& watch(key: usize) {
-		let next: usize = 0;
-		while next < self.context.sources.len {
-			self.reactor.watch(self.context.sources[next], key);
-			next += 1;
-		}
-		self.context.sources.clear();
-	}
-
-	mut method& poll(key: usize) -> Option<F::Out> {
+	mut method& poll(key: Task) -> Option<F::Out> {
 		let task = self.tasks.get(key)?;
 		self.context.begin(key);
 		let ready = task.future.poll(&mut self.context);
@@ -54,7 +46,7 @@ impl<F, R> Executor<F, R> {
 			task.deadline = self.context.deadline;
 			task.arm(key, &mut self.timers);
 		}
-		self.watch(key);
+		self.context.register(&mut self.reactor);
 		if ready is Some {
 			self.tasks.remove(key);
 		}

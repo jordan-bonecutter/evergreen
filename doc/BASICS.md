@@ -1824,7 +1824,9 @@ trait Future {
 
 `poll` returns nothing while it waits, having told the `Context` what will
 end the wait: `wake_at(time)`, or `wake_on(source, &mut watcher)` for a
-descriptor. A future is polled again only when one of those happens.
+`Source` (a descriptor, or a download in the browser); `watcher`, an
+`Option<Task>`, remembers which task the source is already watched for, since a
+watch lasts. A future is polled again only when one of those happens.
 
 Futures are built from others, as plain generic structs with no allocation
 and no dynamic dispatch. The first five are `Future`'s own methods, so they
