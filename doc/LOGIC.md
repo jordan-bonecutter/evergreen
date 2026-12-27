@@ -878,7 +878,8 @@ trusted functions reach it.
 Every guarantee Evergreen makes is "true, if every `trustme` is true". A
 wrong `trustme` is the only way to get a segfault besides stack overflow. So:
 keep them few, keep them at the bottom of the stack, and `grep trustme` is
-the audit.
+the audit. Inside them, a reference made from a number is always spelled
+`forge(&T, n)`, so `grep forge` lists every such address.
 
 ## Facts about what a struct borrows
 
@@ -1210,20 +1211,25 @@ bytes and lasts until they are written: any write to the place, through
 another reference or by the owner, ends the borrow, and a later use is refused
 (`fact_borrow_stale_view`, `fact_borrow_after_emptied`); a write that leaves
 the value alone, such as only clearing the flag, leaves the borrow valid
-(`tests/fact_borrow.evg`). A reference forged from an address is a cast
-nothing checks and compiles only in `by {trustme}` (`fact_borrow_forged`).
+(`tests/fact_borrow.evg`). A reference made from an address is `forge`,
+which nothing checks and only `by {trustme}` may call (`fact_borrow_forged`).
 With nothing asking for the member, the borrow keeps the union type and
 `&place as &T` names it.
 
 ## Wide views
 
-A run of numbers can be read or written as one wider value, with `as` and no
-`trustme`:
+Code reads and writes bytes as a wider number with members of the number,
+`u64::read_le(&bytes[a..a + 8])` and `word.write_le(&mut bytes[a..a + 8])`
+(`read_be`, `write_be`; vectors' `read_lanes(I)` and `write_lanes(I)`). Each is
+one wide view, proven and with no `trustme`, written once in `core/byte_order.evg`.
+The view itself is written only under `machines/` and `core/`; elsewhere it is
+refused with `` `&array_head(u8)` does not become a `&u64`: read the bytes, as
+in `u64::read_le(&bytes[a..a + 8])` ``. The rest of this section is the view
+those members are made of:
 
 ```evg
-*(&bytes.data[at..at + 8] as &const u64)
-*(&mut block[at..at + 8] as &mut u16x8) = row;
-*(&mut items.data[items.len..items.len + 8] as &mut (u64 | shape(u64))) = word;
+*(&bytes[0..size_of(T)] as &const T)
+*(&mut to[0..size_of(T)] as &mut (T | shape(T))) = self;
 ```
 
 The cast is written on the borrow of the run, `&run[low..high] as &W`; a
@@ -1250,8 +1256,27 @@ one array and all initialised when read, and a wide write is a write to the
 items. The solver keeps no value across it: a write through the view forgets
 what was known of every item of the array, a write to an item forgets the
 view, and nothing is known of a value read through a view except its range,
-so no proof depends on byte order. Code whose meaning does depend on it says
-so in a `where`: `machine::has::LITTLE_ENDIAN`, as `std::zlib`'s `word` does.
+so no proof depends on byte order. The members name the order they mean:
+`read_le` is the view on a little-endian machine and turns the bytes on a
+big-endian one, and `read_be` the reverse. Every machine here (x86_64, aarch64,
+wasm32) is little-endian.
+
+### Lending items as room
+
+`write_le` takes `&mut array_head(u8 | shape(u8), n: ideal 8)` so that it fills
+spare room, yet it is called on plain bytes too. A `&mut array_head(T)` is
+lent where a `&mut array_head(T | shape(T))` is asked, and right after the
+call the caller proves that every one of the lent items holds a `T` again,
+from the callee's `ensures` alone (`cannot prove this call gives back a whole
+item in every place it was lent as room`). An `ensures` that gives back only
+some of the items does not qualify. Nothing known of the items' values
+survives the call; what is known of their types resumes, as before the call,
+only once that proof is made.
+
+Why it is sound: during the call the items may be empty, but only the callee
+holds them, through a `&mut`. A call that fails does not return: a panic ends
+the process and runs no drop, so no caller ever sees an emptied item. When it
+returns, every item is a `T` again, which is what the caller's type said.
 
 ### Owned memory
 
