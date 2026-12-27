@@ -394,36 +394,40 @@ impl Proofs {
 		value: Value,
 		into: &mut Digest,
 	) {
-		into.take(value.kind);
-		if value.kind == Value::TYPE {
-			self.ty(lowering, borrows, value.id(), into);
-		} else if value.kind == Value::FUNCTION {
-			let function = value.id();
-			let routine = if function < lowering.indexes.len {
-				*lowering.indexes.try_index(function).or_panic()
-			} else {
-				Option(usize)::None()
-			};
-			if routine is Some {
-				into.join(self.node(lowering, borrows, (routine as Some) * KINDS + CALLEE));
-			} else {
-				self.spot(
-					lowering,
-					lowering.evaluator.tree.declarations
-						.try_index(
-							lowering.evaluator.functions.try_index(function).or_panic().declaration
-						)
-						.or_panic().at,
-					into,
-				);
+		into.take(value.tag.into_usize());
+		match value {
+			Type(id) => self.ty(lowering, borrows, id, into),
+			Function(function) => {
+				let routine = if function < lowering.indexes.len {
+					*lowering.indexes.try_index(function).or_panic()
+				} else {
+					Option(usize)::None()
+				};
+				if routine is Some {
+					into.join(self.node(lowering, borrows, (routine as Some) * KINDS + CALLEE));
+				} else {
+					self.spot(
+						lowering,
+						lowering.evaluator.tree.declarations
+							.try_index(
+								lowering.evaluator.functions
+									.try_index(function)
+									.or_panic().declaration
+							)
+							.or_panic().at,
+						into,
+					);
+				}
 			}
-		} else if value.is_integer() && value.kind != Value::HUGE {
-			into.take(value.number().low.into_usize());
-			into.take(value.number().high.into_usize());
-		} else if value.kind == Value::BOOLEAN {
-			into.take(value.truth().into_usize());
-		} else if value.kind != Value::UNIT {
-			self.sound = false;
+			Integer(number) => {
+				into.take(number.low.into_usize());
+				into.take(number.high.into_usize());
+			}
+			Boolean(truth) => into.take(truth.into_usize()),
+			Unit => {}
+			_ => {
+				self.sound = false;
+			}
 		}
 	}
 
@@ -685,16 +689,16 @@ impl Proofs {
 		value: Value,
 		into: &mut Digest,
 	) {
-		into.take(value.kind);
-		if value.kind == Value::TYPE {
-			self.ty(lowering, borrows, value.id(), into);
+		into.take(value.tag.into_usize());
+		if value is Type {
+			self.ty(lowering, borrows, value as Type, into);
 		} else if lowering.evaluator.is_bytes(value) {
 			let shown = String::new();
 			lowering.evaluator.push_bytes(value, &mut shown);
 			into.text(shown.as_str());
-		} else if value.kind == Value::NAMED {
+		} else if value is Named {
 			return;
-		} else if value.is_integer() || value.kind == Value::BOOLEAN || value.kind == Value::UNIT {
+		} else if value.is_integer() || value is Boolean || value is Unit {
 			let shown = String::new();
 			lowering.evaluator.show(value, &mut shown);
 			into.text(shown.as_str());
