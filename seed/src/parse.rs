@@ -748,7 +748,14 @@ impl Parser {
                     let pointer = arguments.into_iter().next().unwrap().value;
                     Expr { kind: ExprKind::As(Box::new(pointer), Box::new(Expr { kind: ExprKind::Name("usize".to_owned()), span })), span }
                 } else if makes_type {
-                    let items = if self.eat_word("impl") { self.members()? } else { Vec::new() };
+                    let mut items = Vec::new();
+                    while self.word("impl") && matches!(self.ahead(1), Tok::Ident(_) | Tok::Punct("{")) {
+                        self.at += 1;
+                        if !self.is("{") {
+                            self.binary(UNION, false)?;
+                        }
+                        items.extend(self.members()?);
+                    }
                     let body = Body { fields: Vec::new(), items };
                     Expr { kind: ExprKind::MakeType(arguments, Rc::new(body)), span }
                 } else {

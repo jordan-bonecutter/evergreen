@@ -1489,8 +1489,13 @@ map first (`.map_error(f)?`, `.ok_or(error)?`, `.to_option()?`). Refused in a
 proposition, outside a function, in a `{}` hole (it would return from the
 builder) and in an `-> infer` function before a `return` has given the type.
 
-`"{a} and {b.len()}"` builds a `String` by calling `format(&self, to: &mut
-String)` on each hole. Write `\{` for a brace. A literal without holes is a
+`"{a} and {b.len()}"` builds a `String` by sending each hole the `format`
+of its `impl Format for T { method& format(to: &mut String) { ... } }`
+(`std::format`, in the prelude). As with `Drop`, the compiler finds it through
+the trait, never by the name: a `format` in any other `impl` is refused, and a
+hole whose type does not implement `Format` is an error that shows the `impl`
+to write. A generic writes a `T` when its bound says `T: Format`. Numbers,
+`bool`, `str` and `String` implement it. Write `\{` for a brace. A literal without holes is a
 `str`, and a `String` where one is wanted: a `let` or argument of that type,
 an `if` whose other arm has holes (`if c { "none" } else { "{x}" }`), or
 `"text" as String`.
@@ -1597,6 +1602,7 @@ formatting once did.
 | `std::str` | `str`: borrowed bytes. `len`, `slice` and `after` (proven bounds), `try_slice`, `try_after`, `find`, `find_str`, `cut`, `trim`, `split`, `split_str`, `lines`, `starts_with`, `==`, `<`, `hash`; `until(text, stops)`, `same_ignoring_case`, `is_digit`, `is_space`, `hex_value` |
 | `std::string` | `String`, which is `String<Global>`: owned, growable. `push`, `push_str`, `as_str`, `leak` (a `StaticStr`); `String<A>::new_in(alloc)` in another allocator |
 | `std::string_like` | `StringLike`: `get() -> str`, the text read in place, implemented by `str`, `String` and `StaticStr`. `print` and `eprint` take one |
+| `std::format` | `Format`: `method& format(to: &mut String)`, the one way a value is written into text; `"{x}"` sends it to each hole (see Statements). In the prelude |
 | `std::into_string`, `std::string_builder` | `IntoString`: `into_string() -> String`, implemented by `str`, `String` and `StringBuilder<F>`, what a literal with holes is where an `M: IntoString` is asked for (see Statements). `panic`, `Option::expect` and `Result::expect` take one |
 | `std::static_str` | `StaticStr`: bytes never freed, so it borrows nothing and needs no owner. `String::leak()` and `Global::keep(leaked)` make one, as does a literal's (`StaticStr { data: "main".data, len: 4 }`); `Copy`, `as_str`, `==`, `hash`, prints. See `doc/ALLOCATORS.md`, "Leaking" |
 | `std::option` | `Option<T>`, a pattern of `Some(T)` and `None` (`held is Some`, `held as Some`, `match`): `held as Some` where `held is Some` is proven, `or_panic()` (aborts on `None`), `expect`, `or`, `map(f)`, `and_then(f)`, `or_else(f)`, `or_with(f)` (each `f` a `CallOnce`), `ok_or(error)` (a `Result`), `take`, and `get()` where `self is Some`: a `&T` to the payload, writable when the `Option` is (`get().push(x)`, `*o.get() += 1`) |

@@ -93,6 +93,7 @@ type Lowering = struct {
 	conformed: usize;
 	adopted: usize;
 	relays: HashMap(usize, usize);
+	formats: HashMap(usize, bool);
 	generalized: HashMap(usize, bool);
 	waiting: Vec<usize>;
 	used: bool;
@@ -191,6 +192,7 @@ impl Lowering {
 			conformed: 0,
 			adopted: 0,
 			relays: HashMap(usize, usize)::new(),
+			formats: HashMap(usize, bool)::new(),
 			generalized: HashMap(usize, bool)::new(),
 			waiting: Vec<usize>::new(),
 			used: false,
@@ -5196,7 +5198,11 @@ impl Lowering {
 		let pieces = Items::of(&format).items;
 		let string = self.typing.evaluator.tree.known(self.typing.known.string, at);
 		let sink = self.typing.evaluator.tree.lent(string, true, at);
-		let declaration = self.typing.evaluator.tree.writer(pieces, sink, at);
+		let formats = Vec<usize>::new();
+		let declaration = self.typing.evaluator.tree.writer(pieces, sink, &mut formats, at);
+		for i in 0..formats.len {
+			self.formats.insert(formats[i], true);
+		}
 		let function = Function { declaration: declaration };
 		let write = if self.catches(declaration) {
 			self.closure(function, node, at)
@@ -5461,7 +5467,7 @@ impl Lowering {
 		slot.named()
 	}
 
-	mut method& format(pieces: usize, at: usize) -> Operand {
+	mut method& interpolated(pieces: usize, at: usize) -> Operand {
 		let new = self.typing.member_fn(self.typing.known.string, "new", at);
 		if new == 0 {
 			self.fail(at, "`String` has no `new`");
@@ -5477,14 +5483,67 @@ impl Lowering {
 			let piece = self.typing.evaluator.tree.item(pieces, i);
 			let found = *self.typing.evaluator.tree.nodes.try_index(piece).or_panic();
 			if found.kind != PIECE {
-				let value = self.expr(piece, 0);
-				self.send_with(value, "format", target, self.typing.evaluator.at(piece));
+				let written = self.typing.evaluator.at(piece);
+				let value = self.read(self.expr(piece, 0), written);
+				let format = self.formatter(value.ty, written);
+				self.aim(format, value, 2, written);
+				self.operands.push(target);
+				self.call(format, 2, written);
 			} else if Text::of(&found).bytes.len != 0 {
 				let part = self.text(Text::of(&found).bytes, self.typing.known.text, at);
 				self.send_with(text, "push_str", part, at);
 			}
 		}
 		text
+	}
+
+	/// A machine value `"{x}"` writes, read into a fresh copy: its `format` borrows the copy,
+	/// not the place it was read from.
+	mut method& read(value: Operand, at: usize) -> Operand {
+		if self.draft.ghost || self.typing.kind(value.ty) != TypeInfo::MADE {
+			return value;
+		}
+		let made = self.temp(value.ty, at);
+		self.store(made, value, at);
+		made
+	}
+
+	/// The `format` that `"{x}"` sends an `x` of type `ty`: the member of the `impl Format` of
+	/// `ty`, or of what a reference leads to; a machine type's `impl Format` joins its members.
+	mut method& formatter(ty: usize, at: usize) -> usize {
+		let trait = self.prelude("Format", at).id();
+		let inner = ty;
+		while true {
+			if self.typing.evaluator.implements(inner, trait) {
+				let hidden = self.typing.evaluator.unsealed(inner);
+				if hidden != 0 {
+					return self.offered(inner, hidden, trait, "format", at);
+				}
+				let own = self.typing.evaluator.sub_method(inner, trait, "format", at);
+				return if own is Some {
+					own as Some
+				} else {
+					self.find_method(inner, "format", at)
+				};
+			}
+			if self.typing.pointee(inner) == 0 {
+				break;
+			}
+			inner = self.typing.pointee(inner);
+		}
+		let shown = self.typing.show(inner);
+		if self.typing.evaluator.unsealed(inner) != 0
+			|| self.typing.evaluator.types.all.try_index(inner).or_panic().abstract
+		{
+			self.fail(
+				at,
+				"`{shown}` does not implement `Format`, so `\"\{...\}\"` cannot write it: a generic writes a `{shown}` only when its bound says `{shown}: Format`",
+			);
+		}
+		self.fail(
+			at,
+			"`{shown}` does not implement `Format`, so `\"\{...\}\"` cannot write it: a type is written through `impl Format for {shown} \{ method& format(to: &mut String) \{ ... \} \}`",
+		)
 	}
 
 	mut method& instance(base: Operand, name: str, at: usize) -> Operand {
@@ -6878,6 +6937,14 @@ impl Lowering {
 			let access = Access::of(&target);
 			let receiver = self.expr(access.base, 0);
 			self.receiving = access.base;
+			if self.formats.get(&call.callee) is Some {
+				return self.sent(
+					self.read(receiver, at),
+					self.formatter(receiver.ty, at),
+					call.arguments,
+					at,
+				);
+			}
 			return self.method(receiver, access.name, call.arguments, expected, at);
 		}
 		if target.kind == CALL {
@@ -7753,7 +7820,7 @@ impl Lowering {
 			};
 		}
 		if kind == FORMAT {
-			return self.format(Items::of(&found).items, at);
+			return self.interpolated(Items::of(&found).items, at);
 		}
 		if kind == BLOCK {
 			return self.block(node, expected);
