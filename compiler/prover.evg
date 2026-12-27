@@ -973,11 +973,15 @@ impl Prover {
 		let mark = self.snapshot();
 		self.accept(guard);
 		let ends = Vec(usize)::new();
+		let bearing = self.bearing(rest);
 		let last: usize = 0;
 		for i in 0..self.triggers.len {
 			let known = self.triggers.try_index(i).unwrap().fact;
 			let body = self.terms.child(known, 1);
-			if known != last && self.terms.all.try_index(body).unwrap().kind == Term::IMPLIES {
+			if known != last
+				&& self.terms.all.try_index(body).unwrap().kind == Term::IMPLIES
+				&& *bearing.try_index(i).unwrap()
+			{
 				let range = self.terms.replaced(
 					self.terms.child(body, 0),
 					self.terms.child(known, 0),
@@ -996,6 +1000,64 @@ impl Prover {
 		}
 		self.restore(mark);
 		proved
+	}
+
+	mut method& bearing(rest: usize) -> Vec(bool) {
+		let reads = Vec(usize)::new();
+		self.terms.applications(rest, &mut reads);
+		let bearing = Vec(bool)::filled(false, self.triggers.len);
+		let grown = true;
+		while grown {
+			grown = false;
+			for i in 0..self.triggers.len {
+				let trigger = *self.triggers.try_index(i).unwrap();
+				if !*bearing.try_index(i).unwrap() && self.bears(trigger, &reads) {
+					*bearing.try_index(i).unwrap() = true;
+					grown = true;
+					let more = Vec(usize)::new();
+					self.terms.applications(self.terms.child(trigger.fact, 1), &mut more);
+					reads.extend(&more);
+				}
+			}
+		}
+		bearing
+	}
+
+	method& bears(trigger: Trigger, reads: &Vec(usize)) -> bool {
+		for i in 0..reads.len {
+			if self.fits(
+				trigger.pattern,
+				*reads.try_index(i).unwrap(),
+				self.terms.child(trigger.fact, 0),
+			) {
+				return true;
+			}
+		}
+		false
+	}
+
+	method& fits(pattern: usize, read: usize, variable: usize) -> bool {
+		let from = *self.terms.all.try_index(pattern).unwrap();
+		let to = *self.terms.all.try_index(read).unwrap();
+		if pattern == variable
+			|| self.classes.find(pattern) == self.classes.find(read)
+			|| (from.kind == Term::SUM && self.terms.offsets(pattern, variable))
+		{
+			return true;
+		}
+		if from.kind != Term::APPLY
+			|| to.kind != Term::APPLY
+			|| from.count != to.count
+			|| self.terms.child(pattern, 0) != self.terms.child(read, 0)
+		{
+			return false;
+		}
+		for i in 1..from.count {
+			if !self.fits(self.terms.child(pattern, i), self.terms.child(read, i), variable) {
+				return false;
+			}
+		}
+		true
 	}
 
 	mut method& limits(guard: usize, near: bool, ends: &mut Vec(usize)) {
@@ -1260,6 +1322,7 @@ impl Prover {
 		let first = self.applications.len;
 		self.terms.applications(about, &mut self.applications);
 		for i in first..self.applications.len {
+			self.align(*self.applications.try_index(i).unwrap());
 			self.instantiate(*self.applications.try_index(i).unwrap());
 		}
 		self.sweep(about);
@@ -1299,16 +1362,18 @@ impl Prover {
 		if !self.stepping(past) {
 			return false;
 		}
-		if !self.near(end) {
-			return self.world(index, past, rest, searched);
+		let near = self.near(end);
+		if !near && self.world(index, past, rest, searched) {
+			return true;
 		}
 		let mark = self.snapshot();
 		let part = self.terms.child(past, 0);
 		let other = self.mirror(part);
 		self.accept(past);
 		let proved = true;
+		let peeled = false;
 		let step: isize = 0;
-		while proved && !self.holds(self.terms.falsity) {
+		while proved && !peeled && !self.holds(self.terms.falsity) {
 			let low = self.offset(-step, -1, info.value);
 			proved = step <= GAP as isize && low.is_some();
 			if proved {
@@ -1321,6 +1386,7 @@ impl Prover {
 			if proved {
 				let further = self.terms.unary(Term::AT_MOST, high.unwrap(), part);
 				self.accept(further);
+				peeled = !near && self.world(index, self.terms.truth, rest, searched);
 			}
 		}
 		self.restore(mark);
@@ -1663,6 +1729,55 @@ impl Prover {
 		let proved = self.saturated(goal, from);
 		self.restore(mark);
 		proved
+	}
+
+	mut method& align(application: usize) {
+		if self.terms.all.try_index(application).unwrap().count < 3 {
+			return;
+		}
+		let at = self.classes.users.first(self.terms.child(application, 1));
+		let seen: usize = 0;
+		while at != 0 && seen < SWEPT {
+			let entry = *self.classes.users.entries.try_index(at).unwrap();
+			self.line_up(application, entry.item);
+			seen += 1;
+			at = entry.next;
+		}
+	}
+
+	mut method& line_up(one: usize, other: usize) {
+		let first = *self.terms.all.try_index(one).unwrap();
+		let second = *self.terms.all.try_index(other).unwrap();
+		if second.kind != Term::APPLY
+			|| first.count != second.count
+			|| self.terms.child(one, 0) != self.terms.child(other, 0)
+		{
+			return;
+		}
+		let differs: usize = 0;
+		for i in 2..first.count {
+			if !self.joined(self.terms.child(one, i), self.terms.child(other, i)) {
+				if differs != 0 {
+					return;
+				}
+				differs = i;
+			}
+		}
+		if differs == 0 || !self.joined(self.terms.child(one, 1), self.terms.child(other, 1)) {
+			return;
+		}
+		let left = self.terms.child(one, differs);
+		let right = self.terms.child(other, differs);
+		if self.terms.all.try_index(left).unwrap().kind == Term::NUMBER
+			&& self.terms.all.try_index(right).unwrap().kind == Term::NUMBER
+		{
+			return;
+		}
+		if self.direct(self.terms.compared(left, right, 0))
+			&& self.direct(self.terms.compared(right, left, 0))
+		{
+			self.unite(left, right);
+		}
 	}
 
 	mut method& instantiate(target: usize) {
