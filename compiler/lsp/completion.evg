@@ -1,4 +1,3 @@
-use directory::evergreen_files;
 use lsp::actions::edit;
 use lsp::actions::import_offset;
 use lsp::actions::module_path;
@@ -16,11 +15,13 @@ use lsp::root::Root;
 use lsp::scan::is_word_byte;
 use lsp::target::Target;
 use lsp::typed::Typed;
-use node::*;
-use path::join;
-use path::name;
+use main::directory::evergreen_files;
+use main::node::*;
+use main::packages::defines_main;
+use main::path::join;
+use main::path::name;
+use main::token::Token;
 use std::map::HashMap;
-use token::Token;
 
 const METHOD_ITEM = 2;
 const FUNCTION_ITEM = 3;
@@ -30,10 +31,10 @@ const MODULE = 9;
 const KEYWORD = 14;
 const CONSTANT_ITEM = 21;
 const STRUCT_ITEM = 22;
-const KEYWORDS = "let fn if else while for in return break continue struct type const use impl method mut ideal where ensures fact prop update with by trustme forall as is infer match pattern derive true false self Self";
+const KEYWORDS = "let fn if else while for in return break continue struct type const use impl method mut ideal where ensures fact prop atomic update with by trustme forall as is infer match pattern derive true false self Self";
 const DERIVED = "Clone Eq Hash Serialize Deserialize";
 const IMPORTED_AFTER = 2;
-const ROOTS = "core std machine platform";
+const ROOTS = "core std machine platform main";
 
 type Completion = struct {
 	finder: &mut Finder;
@@ -95,10 +96,10 @@ impl Completion {
 			dot - 1,
 			at,
 		);
-		if key.is_none() {
+		if key is None {
 			return;
 		}
-		let members = self.analysis.members_of(key.unwrap().as_str());
+		let members = self.analysis.members_of(key.or_panic().as_str());
 		for i in 0..members.len {
 			self.add_member(members[i], i);
 		}
@@ -232,14 +233,20 @@ impl Completion {
 			return;
 		}
 		let files = Vec(str)::new();
-		evergreen_files(join(root.home, "std"), &mut files);
+		for i in 0..root.homes.len {
+			evergreen_files(join(root.homes[i], "std"), &mut files);
+		}
 		files.sort();
+		files.dedup();
 		for i in 0..files.len {
 			let text = documents.contents(files[i]).leak();
 			for line in text.as_str().lines() {
 				let word = declared_type(line);
 				if word.len != 0 && self.accepts(word) {
-					self.add_import(word, module_path(files[i], root.home, root.program).as_str());
+					self.add_import(
+						word,
+						module_path(files[i], &root.homes, root.program).as_str(),
+					);
 				}
 			}
 		}
@@ -320,6 +327,9 @@ impl Completion {
 			self.finder.evaluator.roots.package_home(directory)
 		);
 		for i in 0..files.len {
+			if defines_main(self.finder.evaluator.unnoted_text_of(files[i], 0)) {
+				continue;
+			}
 			let scope = self.finder.evaluator.unused(files[i], 0);
 			self.module_items(scope, true, false);
 			let file = name(files[i]);
@@ -513,7 +523,7 @@ fn snippet_of(name: str, signature: str) -> String {
 			break;
 		} else if byte == ':' && depth == 0 && naming {
 			number += 1;
-			let parameter = signature.try_slice(start, i).unwrap().trim();
+			let parameter = signature.try_slice(start, i).or_panic().trim();
 			shown.push_str(if number == 1 { "" } else { ", " });
 			shown.push_str("$\{{number}:{parameter}\}".as_str());
 			naming = false;
@@ -530,11 +540,11 @@ fn snippet_of(name: str, signature: str) -> String {
 /// The name a top-level `type`, `trait` or capitalized `ideal fn` line declares, or nothing.
 fn declared_type(line: str) -> str {
 	let rest = if line.starts_with("type ") {
-		line.try_after(5).unwrap()
+		line.try_after(5).or_panic()
 	} else if line.starts_with("trait ") {
-		line.try_after(6).unwrap()
+		line.try_after(6).or_panic()
 	} else if line.starts_with("ideal fn ") {
-		line.try_after(9).unwrap()
+		line.try_after(9).or_panic()
 	} else {
 		""
 	};
@@ -542,5 +552,5 @@ fn declared_type(line: str) -> str {
 	while is_word_byte(rest, end) {
 		end += 1;
 	}
-	if end == 0 || rest[0] < 'A' || rest[0] > 'Z' { "" } else { rest.try_slice(0, end).unwrap() }
+	if end == 0 || rest[0] < 'A' || rest[0] > 'Z' { "" } else { rest.try_slice(0, end).or_panic() }
 }

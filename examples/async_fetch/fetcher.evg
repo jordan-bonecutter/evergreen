@@ -15,10 +15,8 @@ use std::rc::Rc;
 use std::time::duration::Nanoseconds;
 use std::x509::roots::Roots;
 
-type Job = OneOf<Timeout<Fetch>, Sleep>;
-
-fn tick() -> Job {
-	Job::Right(sleep(Nanoseconds { count: 5000000 }))
+fn tick() -> OneOf<Timeout<Fetch>, Sleep> {
+	OneOf<Timeout<Fetch>, Sleep>::Right(sleep(Nanoseconds { count: 5000000 }))
 }
 
 fn main() -> Result<(), String> {
@@ -39,10 +37,10 @@ fn main() -> Result<(), String> {
 	if made is Err {
 		return Result<(), String>::Err("epoll: {made.error()}");
 	}
-	let executor = Executor<Job, Epoll>::new(made as Ok);
+	let executor = Executor<OneOf<Timeout<Fetch>, Sleep>, Epoll>::new(made as Ok);
 	let asked = request(method, link, headers, body, roots);
 	executor.spawn(
-		Job::Left(
+		OneOf<Timeout<Fetch>, Sleep>::Left(
 			asked
 				.limits(Limits { head: head_most, body: most })
 				.timeout(Nanoseconds { count: patience * 1000000 })

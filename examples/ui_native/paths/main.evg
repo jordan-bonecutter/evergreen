@@ -1,0 +1,536 @@
+use main::screen::Screen;
+use std::env::argument;
+use std::font::cubic::cubic;
+use std::font::font::Font;
+use std::fs::read_file;
+use std::io::write_all;
+use std::png::png::encode;
+use std::trig::TAU;
+use std::trig::cos;
+use std::trig::sin;
+use std::ui::align::Align;
+use std::ui::cap::Cap;
+use std::ui::colour::Colour;
+use std::ui::face::Face;
+use std::ui::fill::Fill;
+use std::ui::join::Join;
+use std::ui::native::faces::Faces;
+use std::ui::native::flat::Flat;
+use std::ui::native::layout::OVERLONG;
+use std::ui::native::layout::STRAYED;
+use std::ui::native::loaded::Loaded;
+use std::ui::node::Node;
+use std::ui::paint::Paint;
+use std::ui::path::Path;
+use std::ui::place::Place;
+use std::ui::text_style::TextStyle;
+
+const START = Place { across: Align::Start(), down: Align::Start() };
+
+fn stroke(path: Path, width: f32, colour: Colour) -> Node<usize> {
+	Node<usize>::stroke(path, width, Paint::Solid(colour))
+}
+
+fn fill(path: Path, colour: Colour) -> Node<usize> {
+	Node<usize>::fill(path, Paint::Solid(colour))
+}
+
+fn circle(path: Path, x: f32, y: f32, radius: f32, sweep: bool) -> Path {
+	path.move_to(x + radius, y)
+		.arc_to(radius, radius, 0.0, false, sweep, x - radius, y)
+		.arc_to(radius, radius, 0.0, false, sweep, x + radius, y)
+		.close()
+}
+
+fn star(x: f32, y: f32, radius: f32) -> Path {
+	let path = Path::new();
+	for at in 0..5 {
+		let angle = TAU * (0.25 + 0.4 * at.into_f64());
+		let (px, py) = (x + radius * cos(angle).into_f32(), y - radius * sin(angle).into_f32());
+		path = if at == 0 { path.move_to(px, py) } else { path.line_to(px, py) };
+	}
+	path.close()
+}
+
+fn square(x: f32, y: f32, side: f32) -> Path {
+	Path::new()
+		.move_to(x, y)
+		.line_to(x + side, y)
+		.line_to(x + side, y + side)
+		.line_to(x, y + side)
+		.close()
+}
+
+fn rings(x: f32, y: f32) -> Path {
+	circle(circle(Path::new(), x - 9.0, y, 18.0, true), x + 9.0, y, 18.0, true)
+}
+
+fn scene() -> Node<usize> {
+	let rounded = Path::new()
+		.move_to(20.0, 110.0)
+		.line_to(60.0, 110.0)
+		.arc_to(10.0, 10.0, 0.0, false, true, 70.0, 120.0)
+		.line_to(70.0, 150.0)
+		.line_to(20.0, 150.0)
+		.close();
+	Node<usize>::stack(
+		START,
+		Vec<Node<usize>>::new()
+			.with(
+				stroke(
+					Path::new().move_to(10.0, 50.0).cubic_to(30.0, 0.0, 60.0, 100.0, 80.0, 30.0),
+					6.0,
+					Colour::rgb(40, 90, 200),
+				).caps(Cap::Round())
+			)
+			.with(
+				stroke(
+					Path::new()
+						.move_to(95.0, 50.0)
+						.quad_to(120.0, 0.0, 145.0, 50.0)
+						.line_to(155.0, 30.0),
+					6.0,
+					Colour::rgb(200, 40, 40),
+				)
+			)
+			.with(
+				stroke(
+					Path::new()
+						.move_to(165.0, 40.0)
+						.arc_to(20.0, 12.0, 30.0, false, true, 205.0, 40.0),
+					4.0,
+					Colour::rgb(30, 140, 60),
+				)
+			)
+			.with(
+				stroke(
+					Path::new()
+						.move_to(215.0, 40.0)
+						.arc_to(2.0, 2.0, 0.0, false, true, 255.0, 40.0),
+					4.0,
+					Colour::rgb(30, 140, 60),
+				)
+			)
+			.with(
+				stroke(
+					Path::new()
+						.move_to(270.0, 30.0)
+						.arc_to(15.0, 15.0, 0.0, true, false, 300.0, 30.0),
+					3.0,
+					Colour::rgb(30, 140, 60),
+				)
+			)
+			.with(stroke(rounded, 5.0, Colour::rgba(0, 0, 0, 160)))
+			.with(fill(star(115.0, 135.0, 28.0), Colour::BLACK))
+			.with(fill(star(180.0, 135.0, 28.0), Colour::BLACK).rule(Fill::EvenOdd()))
+			.with(fill(rings(250.0, 135.0), Colour::rgb(230, 120, 0)))
+			.with(fill(rings(320.0, 135.0), Colour::rgb(230, 120, 0)).rule(Fill::EvenOdd()))
+			.with(
+				stroke(
+					Path::new()
+						.move_to(10.0, 185.0)
+						.cubic_to(100.0, 150.0, 200.0, 215.0, 340.0, 175.0),
+					4.0,
+					Colour::rgb(120, 60, 200),
+				)
+					.caps(Cap::Round())
+					.dashed(12.0, 6.0)
+			),
+	)
+}
+
+fn dashes() -> Node<usize> {
+	let bent = Path::new()
+		.move_to(130.0, 100.0)
+		.line_to(150.0, 60.0)
+		.cubic_to(170.0, 20.0, 200.0, 100.0, 230.0, 30.0)
+		.line_to(230.0, 100.0);
+	Node<usize>::stack(
+		START,
+		Vec<Node<usize>>::new()
+			.with(
+				stroke(circle(Path::new(), 60.0, 60.0, 40.0, true), 4.0, Colour::BLACK).dashed(
+					10.0,
+					6.0,
+				)
+			)
+			.with(
+				stroke(bent, 5.0, Colour::rgb(40, 90, 200))
+					.caps(Cap::Square())
+					.joins(Join::Round())
+					.dashed(14.0, 10.0)
+			)
+			.with(
+				stroke(
+					Path::new()
+						.move_to(105.0, 155.0)
+						.arc_to(45.0, 25.0, 0.0, false, true, 15.0, 155.0)
+						.arc_to(45.0, 25.0, 0.0, false, true, 105.0, 155.0)
+						.close(),
+					3.0,
+					Colour::rgb(200, 40, 40),
+				).dashed(10.0, 6.0)
+			)
+			.with(
+				stroke(square(150.0, 130.0, 45.0), 5.0, Colour::rgb(30, 140, 60))
+					.caps(Cap::Square())
+					.dashed(30.0, 10.0)
+			),
+	)
+}
+
+fn drawn(page: Node<usize>, faces: &mut Faces) -> Screen {
+	let screen = Screen::new(400, 200);
+	screen.frame<usize>(&Node<usize>::stack(START, Vec<Node<usize>>::new().with(page)), faces);
+	screen
+}
+
+fn alpha(screen: &Screen) -> Vec<u8> {
+	let found = Vec<u8>::new();
+	let corners = &screen.batch.vertices;
+	if corners.len < 4 {
+		return found;
+	}
+	let size = screen.glyphs.atlas.size.into_f32();
+	let (top_left, bottom_right) = (corners[corners.len - 4], corners[corners.len - 1]);
+	let (x, y) = ((top_left.u * size).into_usize_trunc(), (top_left.v * size).into_usize_trunc());
+	let width = ((bottom_right.u - top_left.u) * size).into_usize_trunc();
+	let height = ((bottom_right.v - top_left.v) * size).into_usize_trunc();
+	for row in y..y + height {
+		for column in x..x + width {
+			found.push(
+				*screen.glyphs.atlas.alpha
+					.try_index(row * screen.glyphs.atlas.size + column)
+					.or_panic()
+			);
+		}
+	}
+	found
+}
+
+fn same_tile(a: Node<usize>, b: Node<usize>, faces: &mut Faces) -> bool {
+	let (first, second) = (alpha(&drawn(a, faces)), alpha(&drawn(b, faces)));
+	if first.len == 0 || first.len != second.len {
+		return false;
+	}
+	for at in 0..first.len {
+		if first[at] != *second.try_index(at).or_panic() {
+			return false;
+		}
+	}
+	true
+}
+
+fn quads(label: str, page: Node<usize>, faces: &mut Faces) {
+	let screen = drawn(page, faces);
+	let placed = screen.layout.boxes.try_index(1).or_panic();
+	print(
+		"{label}: {screen.batch.vertices.len / 4} quads, box {placed.rect.width}x{placed.rect.height}\n"
+	);
+}
+
+fn covered(page: &Node<usize>, x: usize, y: usize, faces: &mut Faces) -> u8 {
+	let screen = Screen::new(400, 200);
+	screen.frame<usize>(page, faces);
+	255 - *screen.picture().bytes.try_index((y * 400 + x) * 4).or_panic()
+}
+
+fn flat(path: &Path, scale: f32) -> Flat {
+	let flat = Flat::new();
+	flat.flatten(&path.segments, 0, path.segments.len, scale, (0.0, 0.0), false);
+	flat
+}
+
+fn tolerance() {
+	let scales: array(f32, 2) = [1.0, 4.0];
+	for at in 0..2 {
+		let flattened = flat(&circle(Path::new(), 0.0, 0.0, 100.0, true), scales[at]);
+		let radius = 100.0 * scales[at];
+		let worst: f32 = 0.0;
+		for index in 1..flattened.points.len {
+			let (a, b) = (
+				*flattened.points.try_index(index - 1).or_panic(),
+				*flattened.points.try_index(index).or_panic(),
+			);
+			let (mx, my) = (0.5 * (a.0 + b.0), 0.5 * (a.1 + b.1));
+			worst = worst.max(radius - (mx * mx + my * my).sqrt());
+		}
+		print(
+			"a circle of radius 100 at scale {scales[at]}: {flattened.points.len - 1} pieces, within 0.25 pixels: {worst <= 0.25}\n"
+		);
+	}
+	let bend = Path::new().move_to(0.0, 0.0).cubic_to(300.0, -200.0, -100.0, 400.0, 400.0, 100.0);
+	let flattened = flat(&bend, 1.0);
+	let count = flattened.points.len - 1;
+	let worst: f32 = 0.0;
+	for index in 1..count + 1 {
+		let t = (index.into_f32() - 0.5) / count.into_f32();
+		let (x, y) = (cubic(t, 0.0, 300.0, -100.0, 400.0), cubic(t, 0.0, -200.0, 400.0, 100.0));
+		let (a, b) = (
+			*flattened.points.try_index(index - 1).or_panic(),
+			*flattened.points.try_index(index).or_panic(),
+		);
+		let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+		worst = worst.max(((x - a.0) * dy - (y - a.1) * dx).abs() / (dx * dx + dy * dy).sqrt());
+	}
+	print(
+		"a cubic: {count} pieces, each middle within 0.25 pixels of its chord: {worst <= 0.25}\n"
+	);
+	let huge = Path::new().move_to(0.0, 0.0).cubic_to(1000000.0, 0.0, 0.0, 1000000.0, 10.0, 10.0);
+	print("a cubic bending a million pixels: {flat(&huge, 1.0).points.len - 1} pieces\n");
+	let point = Path::new().move_to(5.0, 5.0).cubic_to(5.0, 5.0, 5.0, 5.0, 5.0, 5.0);
+	print("a cubic with every control on its start: {flat(&point, 1.0).points.len - 1} piece\n");
+}
+
+fn degenerates(faces: &mut Faces) {
+	let line = Path::new().move_to(20.0, 20.5).line_to(120.0, 20.5);
+	print(
+		"a cubic with its controls on its ends is the line: {same_tile(stroke(Path::new().move_to(20.0, 20.5).cubic_to(20.0, 20.5, 120.0, 20.5, 120.0, 20.5), 6.0, Colour::BLACK), stroke(line.copy(), 6.0, Colour::BLACK), faces)}\n"
+	);
+	quads(
+		"a cubic with every control on its start, round caps",
+		stroke(
+			Path::new().move_to(20.0, 20.0).cubic_to(20.0, 20.0, 20.0, 20.0, 20.0, 20.0),
+			6.0,
+			Colour::BLACK,
+		).caps(Cap::Round()),
+		faces,
+	);
+	let nothing: f32 = 0.0;
+	quads(
+		"a NaN in a path",
+		stroke(
+			Path::new().move_to(20.0, 20.0).line_to(nothing / nothing, 40.0).line_to(60.0, 20.0),
+			4.0,
+			Colour::BLACK,
+		),
+		faces,
+	);
+	quads(
+		"an infinite control point",
+		fill(
+			Path::new().move_to(20.0, 20.0).quad_to(1.0 / nothing, 40.0, 60.0, 20.0),
+			Colour::BLACK,
+		),
+		faces,
+	);
+	print(
+		"an arc with radii too small to reach is the half circle: {same_tile(stroke(Path::new().move_to(20.0, 50.0).arc_to(2.0, 2.0, 45.0, false, true, 100.0, 50.0), 4.0, Colour::BLACK), stroke(Path::new().move_to(20.0, 50.0).arc_to(40.0, 40.0, 0.0, false, true, 100.0, 50.0), 4.0, Colour::BLACK), faces)}\n"
+	);
+	print(
+		"an arc of radius 0 is the line: {same_tile(stroke(Path::new().move_to(20.0, 20.5).arc_to(0.0, 30.0, 0.0, true, true, 120.0, 20.5), 6.0, Colour::BLACK), stroke(line, 6.0, Colour::BLACK), faces)}\n"
+	);
+	quads(
+		"an arc ending where it starts, round caps",
+		stroke(
+			Path::new().move_to(20.0, 20.0).arc_to(10.0, 10.0, 0.0, true, true, 20.0, 20.0),
+			6.0,
+			Colour::BLACK,
+		).caps(Cap::Round()),
+		faces,
+	);
+	print(
+		"a dashed straight cubic with its controls bunched at its start dashes as the line: {same_tile(stroke(Path::new().move_to(20.0, 20.5).cubic_to(21.0, 20.5, 22.0, 20.5, 320.0, 20.5), 6.0, Colour::BLACK).dashed(17.0, 9.0), stroke(Path::new().move_to(20.0, 20.5).line_to(320.0, 20.5), 6.0, Colour::BLACK).dashed(17.0, 9.0), faces)}\n"
+	);
+}
+
+fn closed(faces: &mut Faces) {
+	let square = Path::new()
+		.move_to(20.0, 20.0)
+		.line_to(60.0, 20.0)
+		.line_to(60.0, 60.0)
+		.line_to(20.0, 60.0);
+	print(
+		"a square's start corner at 18,18: closed {covered(&stroke(square.copy().close(), 6.0, Colour::BLACK), 18, 18, faces)}, open {covered(&stroke(square.line_to(20.0, 20.0), 6.0, Colour::BLACK), 18, 18, faces)}\n"
+	);
+	print(
+		"a closed 45-unit square dashed 30/10, its last dash mitered to its first at 18,18: {covered(&stroke(square(20.0, 20.0, 45.0), 6.0, Colour::BLACK).dashed(30.0, 10.0), 18, 18, faces)}\n"
+	);
+}
+
+fn curvy(lines: usize) -> Path {
+	let path = Path::new().move_to(10.0, 20.0);
+	for at in 0..63 {
+		let x = 10.0 + 0.5 * at.into_f32();
+		path = path.cubic_to(x + 0.1, 10.0, x + 0.4, 30.0, x + 0.5, 20.0);
+	}
+	for at in 0..lines {
+		path = path.line_to(41.5 + 0.01 * at.into_f32(), 20.0);
+	}
+	path
+}
+
+fn overlong(faces: &mut Faces) {
+	let counts: array(usize, 2) = [16384, 16385];
+	for at in 0..2 {
+		let points = Vec<(f32, f32)>::new();
+		for step in 0..counts[at] {
+			points.push((10.0 + 0.001 * step.into_f32(), 20.0));
+		}
+		told(
+			"a polyline of {counts[at]} points",
+			stroke(Path::polyline(points), 4.0, Colour::BLACK),
+			1.0,
+			faces,
+		);
+	}
+	let scales: array(f32, 2) = [1.0, 3.0];
+	for at in 0..2 {
+		told(
+			"a move, 63 cubics and 192 lines, 16384 points' worth, at scale {scales[at]}",
+			stroke(curvy(192), 2.0, Colour::BLACK),
+			scales[at],
+			faces,
+		);
+		told(
+			"a move, 63 cubics and 193 lines, one over, at scale {scales[at]}",
+			stroke(curvy(193), 2.0, Colour::BLACK),
+			scales[at],
+			faces,
+		);
+	}
+}
+
+fn told(label: String, path: Node<usize>, scale: f32, faces: &mut Faces) {
+	let screen = Screen::scaled(360, 240, scale);
+	let page = Node<usize>::stack(START, Vec<Node<usize>>::new().with(path));
+	screen.frame<usize>(&page, faces);
+	let first = screen.layout.untold() & OVERLONG != 0;
+	screen.frame<usize>(&page, faces);
+	print(
+		"{label}: {screen.batch.vertices.len / 4} quads, told {first}, then {screen.layout.untold() & OVERLONG != 0}\n"
+	);
+}
+
+fn rules(faces: &mut Faces) {
+	let middle = covered(&fill(star(50.0, 50.0, 40.0), Colour::BLACK), 50, 50, faces);
+	let hole = covered(
+		&fill(star(50.0, 50.0, 40.0), Colour::BLACK).rule(Fill::EvenOdd()),
+		50,
+		50,
+		faces,
+	);
+	let arm = covered(&fill(star(50.0, 50.0, 40.0), Colour::BLACK), 50, 15, faces);
+	let odd_arm = covered(
+		&fill(star(50.0, 50.0, 40.0), Colour::BLACK).rule(Fill::EvenOdd()),
+		50,
+		15,
+		faces,
+	);
+	print(
+		"a pentagram's middle: NonZero {middle}, EvenOdd {hole}; its top arm {arm} and {odd_arm}\n"
+	);
+	print(
+		"two rings where they overlap: NonZero {covered(&fill(rings(50.0, 50.0), Colour::BLACK), 50, 50, faces)}, EvenOdd {covered(&fill(rings(50.0, 50.0), Colour::BLACK).rule(Fill::EvenOdd()), 50, 50, faces)}\n"
+	);
+	let ring = circle(circle(Path::new(), 50.0, 50.0, 30.0, true), 50.0, 50.0, 15.0, false);
+	print(
+		"a ring whose inner circle runs back, NonZero: middle {covered(&fill(ring.copy(), Colour::BLACK), 50, 50, faces)}, band {covered(&fill(ring, Colour::BLACK), 50, 28, faces)}\n"
+	);
+}
+
+fn stray(faces: &mut Faces) {
+	let screen = Screen::new(120, 80);
+	let line = Path::new().move_to(4.0, 4.0).line_to(40.0, 40.0);
+	let page = Node<usize>::stack(
+		START,
+		Vec<Node<usize>>::new()
+			.with(stroke(line.copy(), 2.0, Colour::BLACK).rule(Fill::EvenOdd()))
+			.with(fill(line, Colour::BLACK).caps(Cap::Round())),
+	);
+	screen.frame<usize>(&page, faces);
+	let first = screen.layout.untold() & STRAYED != 0;
+	screen.frame<usize>(&page, faces);
+	print(
+		"rule on a stroke and caps on a fill are told once: {first}, then {screen.layout.untold() & STRAYED != 0}\n"
+	);
+}
+
+fn zoomed() -> Node<usize> {
+	Node<usize>::stack(
+		START,
+		Vec<Node<usize>>::new()
+			.with(
+				Node<usize>::text(
+					"ZOOM 0123456789".into_string(),
+					TextStyle {
+						face: Face::PLATFORM,
+						size: 16.0,
+						colour: Colour::BLACK,
+						tracking: 0.0,
+					},
+				)
+			)
+			.with(
+				stroke(
+					Path::new().move_to(10.0, 60.0).cubic_to(60.0, 20.0, 120.0, 120.0, 200.0, 40.0),
+					4.0,
+					Colour::rgb(40, 90, 200),
+				)
+					.caps(Cap::Round())
+					.dashed(9.0, 5.0)
+			)
+			.with(fill(star(60.0, 140.0, 40.0), Colour::BLACK).rule(Fill::EvenOdd()))
+			.with(fill(rings(170.0, 140.0), Colour::rgb(230, 120, 0)))
+			.with(
+				stroke(circle(Path::new(), 250.0, 90.0, 30.0, true), 3.0, Colour::rgb(30, 140, 60))
+			),
+	)
+}
+
+fn zoom(faces: &mut Faces) {
+	let screen = Screen::new(800, 480);
+	let page = zoomed();
+	let frames: usize = 600;
+	let warm: usize = 100;
+	let largest: usize = 0;
+	let again: usize = 0;
+	let evicted: usize = 0;
+	let dropped: usize = 0;
+	let held: usize = 0;
+	let most: usize = 0;
+	for frame in 0..frames {
+		let phase = (frame % 200).into_f32() / 100.0;
+		screen.scale = 1.0 + 0.5 * if phase < 1.0 { phase } else { 2.0 - phase };
+		let glyphs_before = screen.glyphs.tiles.len();
+		screen.frame<usize>(&page, faces);
+		let atlas = &mut screen.glyphs.atlas;
+		largest = largest.max(atlas.size);
+		let dirty = atlas.take_dirty();
+		if frame >= warm && dirty is Some && dirty.or_panic().top < atlas.bottom {
+			again += 1;
+		}
+		if screen.glyphs.tiles.len() < glyphs_before {
+			dropped += 1;
+		}
+		let tiles = screen.glyphs.paths.len();
+		if tiles < held {
+			evicted += 1;
+		}
+		held = tiles;
+		most = most.max(tiles);
+	}
+	print(
+		"{frames} frames zooming curved strokes and fills from scale 1 to 1.5 and back beside text: the atlas at most {largest} wide, at most {most} path tiles held, the path region evicted alone in {evicted} frames, glyph tiles dropped in {dropped} frames, glyph rows written after the first {warm} frames in {again}\n"
+	);
+}
+
+fn main() {
+	let file = read_file("LiberationSans-Regular.ttf").expect("the font is beside the program");
+	let faces = Faces::new(Font::parse(file).expect("the font parses"), Vec<Loaded>::new());
+	let wanted = argument(1);
+	if wanted is Some {
+		let pinned = wanted.or_panic() == "dashes";
+		let screen = Screen::new(if pinned { 240 } else { 360 }, 200);
+		screen.frame<usize>(&if pinned { dashes() } else { scene() }, &mut faces);
+		write_all(1, encode(&screen.picture()).expect("a PNG").as_str());
+		return;
+	}
+	tolerance();
+	degenerates(&mut faces);
+	closed(&mut faces);
+	rules(&mut faces);
+	stray(&mut faces);
+	overlong(&mut faces);
+	zoom(&mut faces);
+}

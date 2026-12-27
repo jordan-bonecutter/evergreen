@@ -8,14 +8,14 @@ root=$(cd "$here/../.." && pwd)
 out=$root/build/twice
 rm -rf "$out"
 mkdir -p "$out"
-cp -r "$root/core" "$root/std" "$root/machines" "$root/platforms" "$here"/*.evg "$here/shapes" "$out"
+cp -r "$root/core" "$root/std" "$root/machines" "$root/platforms" "$here"/*.evg "$here/shapes" "$here/link_first" "$out"
 cp -r "$here/calls" "$out/std/calls"
 ln -s shapes "$out/link"
 ln -s std "$out/library"
 cd "$out"
 for home in . "$out"; do
-	for first in shape link; do
-		"$compiler" "${first}_first.evg" --root "$home" --check -o linked
+	for first in main.evg link_first; do
+		"$compiler" "$first" --root "$home" --check -o linked
 		./linked | cmp - "$here/linked.out"
 	done
 	for first in place act; do
@@ -28,6 +28,6 @@ for home in . "$out"; do
 		"$compiler" --library --root "$home" "${place}std/vec.evg" "$out/std/vec.evg" library/vec.evg
 		"$compiler" --library --root "$home" "${place}platforms/x86_64-linux/system.evg"
 	done
-	"$compiler" --library --root "$home" --platform android/x86_64 platforms/android/x86_64/system.evg platforms/x86_64-linux/system.evg
+	"$compiler" --library --root "$home" --platform android/x86_64 platforms/x86_64-linux/system.evg platforms/android/../x86_64-linux/system.evg
 done
 echo "twice ok: a file reached by two names is one module"

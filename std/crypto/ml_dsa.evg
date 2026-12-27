@@ -176,9 +176,6 @@ impl MlDsa87PublicKey {
 	}
 }
 
-type MlDsaPolys = array(array(u64, ML_DSA_N), 7);
-type MlDsaHints = array(array(bool, ML_DSA_N), 8);
-
 fn message_representative(key: str, message: str) -> String {
 	let key_hash = Shake::shake256();
 	key_hash.update(key);
@@ -231,8 +228,8 @@ impl MlDsaLevel {
 	method& commitment(
 		key: str,
 		commitment_hash: str,
-		transformed: &MlDsaPolys,
-		hints: &MlDsaHints,
+		transformed: &array(array(u64, ML_DSA_N), 7),
+		hints: &array(array(bool, ML_DSA_N), 8),
 	) -> Option(String)
 		where key.len == 32 + 320 * self.rows
 	{
@@ -270,39 +267,41 @@ impl MlDsaLevel {
 		Option(String)::Some(encoded)
 	}
 
-	method& transformed_responses(bytes: str) -> Option(MlDsaPolys) {
+	method& transformed_responses(bytes: str) -> Option(array(array(u64, ML_DSA_N), 7)) {
 		let reader = MlDsaBitReader::over(bytes);
-		let z: MlDsaPolys = [[0; ML_DSA_N]; 7];
+		let z: array(array(u64, ML_DSA_N), 7) = [[0; ML_DSA_N]; 7];
 		for column in 0..self.columns {
 			for at in 0..ML_DSA_N {
 				let taken = reader.take(self.gamma1_bits + 1);
 				if taken is None {
-					return Option(MlDsaPolys)::None();
+					return Option(array(array(u64, ML_DSA_N), 7))::None();
 				}
 				let stored = taken as Some;
 				if stored <= self.beta || stored >= 2 * self.gamma1 - self.beta {
-					return Option(MlDsaPolys)::None();
+					return Option(array(array(u64, ML_DSA_N), 7))::None();
 				}
 				z[column][at] = (self.gamma1 + ML_DSA_Q - stored) % ML_DSA_Q;
 			}
 			z[column] = ml_dsa_ntt(z[column]);
 		}
-		Option(MlDsaPolys)::Some(z)
+		Option(array(array(u64, ML_DSA_N), 7))::Some(z)
 	}
 
-	method& hints(bytes: str) -> Option(MlDsaHints) where bytes.len == self.most_hints + self.rows {
-		let marks: MlDsaHints = [[false; ML_DSA_N]; 8];
+	method& hints(bytes: str) -> Option(array(array(bool, ML_DSA_N), 8))
+		where bytes.len == self.most_hints + self.rows
+	{
+		let marks: array(array(bool, ML_DSA_N), 8) = [[false; ML_DSA_N]; 8];
 		let used: usize = 0;
 		for row in 0..self.rows {
 			let end = bytes.data[self.most_hints + row].into_usize();
 			if end < used || end > self.most_hints {
-				return Option(MlDsaHints)::None();
+				return Option(array(array(bool, ML_DSA_N), 8))::None();
 			}
 			let first = used;
 			while used < end {
 				let at = bytes.data[used].into_usize();
 				if used > first && bytes.data[used - 1].into_usize() >= at {
-					return Option(MlDsaHints)::None();
+					return Option(array(array(bool, ML_DSA_N), 8))::None();
 				}
 				marks[row][at] = true;
 				used += 1;
@@ -310,10 +309,10 @@ impl MlDsaLevel {
 		}
 		for at in used..self.most_hints {
 			if bytes.data[at] != 0 {
-				return Option(MlDsaHints)::None();
+				return Option(array(array(bool, ML_DSA_N), 8))::None();
 			}
 		}
-		Option(MlDsaHints)::Some(marks)
+		Option(array(array(bool, ML_DSA_N), 8))::Some(marks)
 	}
 
 	method& ball(seed: str) -> array(u64, ML_DSA_N) {

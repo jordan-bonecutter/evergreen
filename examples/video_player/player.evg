@@ -22,8 +22,6 @@ use std::ui::web::outside::Outside;
 use std::video::error::Error;
 use std::video::system::elementary;
 
-type View = Node<Message>;
-
 const BAR: f32 = 320.0;
 const KIBIBYTE: usize = 1024;
 
@@ -36,15 +34,15 @@ fn lettering(size: f32) -> TextStyle {
 	TextStyle { face: Face::PLATFORM, size: size, colour: Colour::WHITE, tracking: 0.0 }
 }
 
-fn words(text: String, size: f32) -> View {
-	View::text(text, lettering(size))
+fn words(text: String, size: f32) -> Node<Message> {
+	Node<Message>::text(text, lettering(size))
 }
 
-fn centred(children: Vec<View>) -> View {
-	View::stack(
+fn centred(children: Vec<Node<Message>>) -> Node<Message> {
+	Node<Message>::stack(
 		Place::CENTRE,
-		Vec<View>::new().with(
-			View::column(
+		Vec<Node<Message>>::new().with(
+			Node<Message>::column(
 				Line { gap: 16.0, along: Align::Center(), across: Align::Center() },
 				children,
 			)
@@ -52,11 +50,11 @@ fn centred(children: Vec<View>) -> View {
 	)
 }
 
-fn bar(fraction: f32) -> View {
-	View::row(
+fn bar(fraction: f32) -> Node<Message> {
+	Node<Message>::row(
 		Line::start(0.0),
-		Vec<View>::new().with(
-			View::empty()
+		Vec<Node<Message>>::new().with(
+			Node<Message>::empty()
 				.width(BAR * fraction)
 				.height(8.0)
 				.rounded(Paint::Solid(Colour::rgb(64, 160, 255)), 4.0)
@@ -75,8 +73,11 @@ fn counted(progress: &Progress) -> String {
 	"{loaded} of {(progress.total as Some) / KIBIBYTE} KiB"
 }
 
-fn button(label: str, message: Message) -> View {
-	View::stack(Place::CENTRE, Vec<View>::new().with(words(label.into_string(), 16.0)))
+fn button(label: str, message: Message) -> Node<Message> {
+	Node<Message>::stack(
+		Place::CENTRE,
+		Vec<Node<Message>>::new().with(words(label.into_string(), 16.0)),
+	)
 		.margin(Edges { top: 8.0, right: 16.0, bottom: 8.0, left: 16.0 })
 		.rounded(Paint::Solid(Colour::rgba(255, 255, 255, 40)), 8.0)
 		.on_click(message)
@@ -129,28 +130,28 @@ impl Player {
 		}
 	}
 
-	method& fetching(fetching: &Fetching) -> View {
+	method& fetching(fetching: &Fetching) -> Node<Message> {
 		centred(
-			Vec<View>::new()
+			Vec<Node<Message>>::new()
 				.with(words(self.title.into_string(), 20.0))
 				.with(bar(fetching.progress.fraction().or(0.0)))
 				.with(words(counted(&fetching.progress), 14.0))
 		)
 	}
 
-	method& playing(playing: &Playing) -> View {
+	method& playing(playing: &Playing) -> Node<Message> {
 		let label = if playing.clock is Running { "Pause" } else { "Play" };
-		let controls = View::row(
+		let controls = Node<Message>::row(
 			Line { gap: 12.0, along: Align::Center(), across: Align::Center() },
-			Vec<View>::new()
+			Vec<Node<Message>>::new()
 				.with(button(label, Message::Toggle()))
 				.with(button("Restart", Message::Restart()))
 				.with(words("frame {playing.shown}, {playing.seconds()}", 14.0)),
 		);
-		let screen = View::picture(playing.picture.copy(), Fit::Contain()).grow();
-		let page = View::column(
+		let screen = Node<Message>::picture(playing.picture.copy(), Fit::Contain()).grow();
+		let page = Node<Message>::column(
 			Line { gap: 12.0, along: Align::Start(), across: Align::Stretch() },
-			Vec<View>::new().with(screen).with(controls),
+			Vec<Node<Message>>::new().with(screen).with(controls),
 		).margin(Edges::all(16.0));
 		if playing.clock is Running { page.on_frame(Message::Frame()) } else { page }
 	}
@@ -178,12 +179,12 @@ impl App<Message> for Player {
 		self.failed(error);
 	}
 
-	method& view() -> View {
+	method& view() -> Node<Message> {
 		match &self.state {
 			Fetching(fetching) => self.fetching(fetching),
 			Playing(playing) => self.playing(playing),
 			Failed(reason) => centred(
-				Vec<View>::new()
+				Vec<Node<Message>>::new()
 					.with(words(self.title.into_string(), 20.0))
 					.with(words(reason.copy(), 14.0))
 			),

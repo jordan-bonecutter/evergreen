@@ -31,6 +31,7 @@ fn builtin_table(types: &mut Types) -> HashMap(str, Value) {
 	table.insert("stack_op", Value::builtin(builtin::STACK_OP));
 	table.insert("has_member", Value::builtin(builtin::HAS_MEMBER));
 	table.insert("needs_drop", Value::builtin(builtin::NEEDS_DROP));
+	table.insert("pointer_free", Value::builtin(builtin::POINTER_FREE));
 	table.insert("writable", Value::builtin(builtin::WRITABLE));
 	table.insert("shares", Value::builtin(builtin::SHARES));
 	table.insert("copyable", Value::builtin(builtin::COPIES));
@@ -82,10 +83,14 @@ fn builtin_call(
 	}
 	let asks = code == builtin::HAS_MEMBER
 		|| code == builtin::NEEDS_DROP
+		|| code == builtin::POINTER_FREE
 		|| code == builtin::COPIES
 		|| code == builtin::SIZE_OF
 		|| code == builtin::ALIGN_OF
 		|| code == builtin::TYPE_ID;
+	if code == builtin::POINTER_FREE && !evaluator.tainted(of) {
+		return Value::boolean(pointer_free(evaluator, of));
+	}
 	if code == builtin::SHARES {
 		let seen = Vec(usize)::new();
 		return Value::boolean(shares(evaluator, of, &mut seen));
@@ -166,6 +171,45 @@ fn builtin_array(
 	}
 	let count = evaluator.count(evaluator.binding(arguments, 1).value, scope);
 	Value::of_type(evaluator.types.sequence(TypeInfo::ARRAY, of, count))
+}
+
+fn pointer_free(evaluator: &mut Evaluator, ty: usize) -> bool {
+	let info = *evaluator.types.all.try_index(ty).or_panic();
+	if info.abstract {
+		return false;
+	}
+	let hidden = evaluator.unsealed(ty);
+	if hidden != 0 {
+		return pointer_free(evaluator, hidden);
+	}
+	if info.kind == TypeInfo::ARRAY {
+		return pointer_free(evaluator, info.of);
+	}
+	if info.kind == TypeInfo::STRUCT {
+		let fields = evaluator.fields(ty, 0);
+		for i in 0..fields.count {
+			if !pointer_free(evaluator, evaluator.types.field(fields, i).ty) {
+				return false;
+			}
+		}
+		return true;
+	}
+	if info.kind == TypeInfo::UNION {
+		for i in 0..info.count {
+			if !pointer_free(
+				evaluator,
+				*evaluator.types.members.try_index(info.of + i).or_panic(),
+			) {
+				return false;
+			}
+		}
+		return true;
+	}
+	info.kind == TypeInfo::MADE
+		|| info.kind == TypeInfo::UNIT
+		|| info.kind == TypeInfo::BOOLEAN
+		|| info.kind == TypeInfo::INTEGER
+		|| info.kind == TypeInfo::BYTE
 }
 
 fn shares(evaluator: &mut Evaluator, ty: usize, seen: &mut Vec(usize)) -> bool {

@@ -1,6 +1,5 @@
 use std::video::depth::Depth;
 use std::video::eight::Eight;
-use std::video::h264::slice::Done;
 use std::mem::replace;
 use std::video::error::Error;
 use std::video::frame::Frame;
@@ -23,6 +22,7 @@ use std::video::h264::picture::interleave;
 use std::video::h264::sps::Sps;
 use std::video::h264::stream::Stream;
 use std::video::h264::waiting::Waiting;
+use std::result::Result;
 
 const REORDER: usize = 16;
 
@@ -81,15 +81,15 @@ impl<D> Pictures<D> {
 		}
 	}
 
-	mut method& slice(sets: &Sets, stream: Stream, header: Header) -> Done {
+	mut method& slice(sets: &Sets, stream: Stream, header: Header) -> Result<(), Error> {
 		let found_pps = sets.picture(header.picture);
 		if found_pps is None {
-			return Done::Err(Error::ORDER);
+			return Result<(), Error>::Err(Error::ORDER);
 		}
 		let pps = (found_pps as Some);
 		let found_sps = sets.sequence(pps.sequence);
 		if found_sps is None {
-			return Done::Err(Error::ORDER);
+			return Result<(), Error>::Err(Error::ORDER);
 		}
 		let sps = (found_sps as Some);
 		let dequant = Dequant::new(&pps.scaling);
@@ -120,15 +120,15 @@ impl<D> Pictures<D> {
 		self.begin(sets, stream, header)
 	}
 
-	mut method& begin(sets: &Sets, stream: Stream, header: Header) -> Done {
+	mut method& begin(sets: &Sets, stream: Stream, header: Header) -> Result<(), Error> {
 		let found_pps = sets.picture(header.picture);
 		if found_pps is None {
-			return Done::Err(Error::ORDER);
+			return Result<(), Error>::Err(Error::ORDER);
 		}
 		let pps = (found_pps as Some);
 		let found_sps = sets.sequence(pps.sequence);
 		if found_sps is None {
-			return Done::Err(Error::ORDER);
+			return Result<(), Error>::Err(Error::ORDER);
 		}
 		let sps = (found_sps as Some);
 		let structure = header.structure();
@@ -148,7 +148,7 @@ impl<D> Pictures<D> {
 		}
 		let made = if structure == 0 { self.fresh(sps) } else { Picture<D>::new_field(sps) };
 		if made is None {
-			return Done::Err(Error::TOO_LARGE);
+			return Result<(), Error>::Err(Error::TOO_LARGE);
 		}
 		if structure != 0 {
 			self.dpb.prepare_fields();

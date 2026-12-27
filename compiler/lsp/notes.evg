@@ -1,19 +1,19 @@
-use borrows::Borrows;
-use declaration::Declaration;
-use lexer::is_digit;
-use lexer::is_letter;
-use lowering::Lowering;
 use lsp::documents::Documents;
 use lsp::finder::doc_text;
 use lsp::scan::scan;
 use lsp::scan::word_position;
-use node::*;
-use slot::Slot;
-use spelled::spelled;
+use main::borrows::Borrows;
+use main::declaration::Declaration;
+use main::lexer::is_digit;
+use main::lexer::is_letter;
+use main::lowering::Lowering;
+use main::node::*;
+use main::slot::Slot;
+use main::spelled::spelled;
+use main::tree::Tree;
+use main::type_info::TypeInfo;
+use main::value::Value;
 use std::map::HashMap;
-use tree::Tree;
-use type_info::TypeInfo;
-use value::Value;
 
 const REACH = 1;
 
@@ -61,7 +61,7 @@ impl Notes {
 		let queue = Vec(usize)::new();
 		let depth = HashMap(usize, usize)::new();
 		for i in 0..self.lowering.watch.typed.len {
-			let typed = *self.lowering.watch.typed.try_index(i).unwrap();
+			let typed = *self.lowering.watch.typed.try_index(i).or_panic();
 			let bottom = self.bottom(typed.ty);
 			if self.watched(typed.at) && !depth.contains(&bottom) {
 				depth.insert(bottom, 0);
@@ -71,7 +71,7 @@ impl Notes {
 		let next: usize = 0;
 		while next < queue.len {
 			let id = queue[next];
-			let near = *depth.get(&id).unwrap();
+			let near = *depth.get(&id).or_panic();
 			let reached = self.listed(id);
 			for i in 0..reached.len {
 				let bottom = self.bottom(reached[i]);
@@ -95,12 +95,12 @@ impl Notes {
 	mut method& listed(id: usize) -> Vec(usize) {
 		let reached = Vec(usize)::new();
 		let key = self.lowering.show(id);
-		let info = *self.lowering.evaluator.types.all.try_index(id).unwrap();
+		let info = *self.lowering.evaluator.types.all.try_index(id).or_panic();
 		if info.kind == TypeInfo::STRUCT && !self.patterned(info) {
 			for i in 0..info.fields.count {
 				let field = *self.lowering.evaluator.types.fields
 					.try_index(info.fields.start + i)
-					.unwrap();
+					.or_panic();
 				if !field.ideal && field.name.len != 0 && is_letter(field.name[0]) {
 					let shown = self.lowering.show(field.ty);
 					self.member(
@@ -119,19 +119,21 @@ impl Notes {
 	}
 
 	mut method& scope_members(key: str, scope: usize, reached: &mut Vec(usize)) {
-		let held = *self.lowering.evaluator.scopes.all.try_index(scope).unwrap();
-		let list = self.lowering.evaluator.scopes.tables.try_index(held.table).unwrap().list;
+		let held = *self.lowering.evaluator.scopes.all.try_index(scope).or_panic();
+		let list = self.lowering.evaluator.scopes.tables.try_index(held.table).or_panic().list;
 		for i in 0..self.lowering.evaluator.tree.count(list) {
 			let declaration = self.method(self.lowering.evaluator.tree.item(list, i));
-			let header = if declaration.is_some() {
-				self.header(declaration.unwrap().at)
+			let header = if declaration is Some {
+				self.header(declaration.or_panic().at)
 			} else {
 				Option(String)::None()
 			};
-			if header.is_some() {
-				let declared = declaration.unwrap();
-				let signature = self.instantiated(scope, key, header.unwrap().as_str());
-				let slot = *self.lowering.evaluator.scopes.slots.try_index(held.slots + i).unwrap();
+			if header is Some {
+				let declared = declaration.or_panic();
+				let signature = self.instantiated(scope, key, header.or_panic().as_str());
+				let slot = *self.lowering.evaluator.scopes.slots
+					.try_index(held.slots + i)
+					.or_panic();
 				let result = self.result_of(slot);
 				let shown = if result != 0 {
 					reached.push(result);
@@ -146,19 +148,24 @@ impl Notes {
 			}
 			let item = self.lowering.evaluator.tree.item(list, i);
 			let constant = self.computed(item);
-			if constant.is_some() {
-				let at = self.lowering.evaluator.tree.nodes.try_index(item).unwrap().at;
+			if constant is Some {
+				let at = self.lowering.evaluator.tree.nodes.try_index(item).or_panic().at;
 				let written = self.header(at);
-				let slot = *self.lowering.evaluator.scopes.slots.try_index(held.slots + i).unwrap();
+				let slot = *self.lowering.evaluator.scopes.slots
+					.try_index(held.slots + i)
+					.or_panic();
 				let result = self.result_of(slot);
 				if result != 0 {
 					reached.push(result);
 				}
 				let shown = if result != 0 { self.lowering.show(result) } else { String::new() };
-				if written.is_some() {
-					let name = constant.unwrap();
-					let signature = self.instantiated(scope, key, written.unwrap().as_str());
-					self.member(key, "method\t{name}\t{shown}\t{signature}\t{self.place(at)}\t{self.doc(at)}");
+				if written is Some {
+					let name = constant.or_panic();
+					let signature = self.instantiated(scope, key, written.or_panic().as_str());
+					self.member(
+						key,
+						"method\t{name}\t{shown}\t{signature}\t{self.place(at)}\t{self.doc(at)}",
+					);
 				}
 			}
 		}
@@ -166,9 +173,9 @@ impl Notes {
 
 	method& computed(item: usize) -> Option(str) {
 		let tree = &self.lowering.evaluator.tree;
-		let found = *tree.nodes.try_index(item).unwrap();
+		let found = *tree.nodes.try_index(item).or_panic();
 		if found.kind != CONST
-			|| tree.nodes.try_index(Let::of(&found).value).unwrap().kind != CALL
+			|| tree.nodes.try_index(Let::of(&found).value).or_panic().kind != CALL
 		{
 			return Option(str)::None();
 		}
@@ -179,7 +186,7 @@ impl Notes {
 		let tree = &self.lowering.evaluator.tree;
 		for i in 0..tree.count(fields) {
 			if self.lowering.evaluator.binding(fields, i).name == name {
-				return self.place(tree.nodes.try_index(tree.item(fields, i)).unwrap().at);
+				return self.place(tree.nodes.try_index(tree.item(fields, i)).or_panic().at);
 			}
 		}
 		"\t0".into_string()
@@ -216,26 +223,26 @@ impl Notes {
 		}
 		let signature = self.lowering.evaluator.functions
 			.try_index(slot.value.id())
-			.unwrap().signature;
-		if signature.is_some() { signature.unwrap().result } else { 0 }
+			.or_panic().signature;
+		if signature is Some { signature.or_panic().result } else { 0 }
 	}
 
 	method& method(item: usize) -> Option(Declaration) {
 		let tree = &self.lowering.evaluator.tree;
-		let found = *tree.nodes.try_index(item).unwrap();
+		let found = *tree.nodes.try_index(item).or_panic();
 		if found.kind != FUNCTION {
 			return Option(Declaration)::None();
 		}
 		let declaration = Function::of(&found).declaration;
-		let declared = *tree.declarations.try_index(declaration).unwrap();
-		let body = *tree.nodes.try_index(declared.body).unwrap();
+		let declared = *tree.declarations.try_index(declaration).or_panic();
+		let body = *tree.nodes.try_index(declared.body).or_panic();
 		if declared.generic && body.kind == BLOCK && Block::of(&body).tail != NONE {
-			let inner = *tree.nodes.try_index(Block::of(&body).tail).unwrap();
+			let inner = *tree.nodes.try_index(Block::of(&body).tail).or_panic();
 			if inner.kind != FUNCTION {
 				return Option(Declaration)::None();
 			}
 			declaration = Function::of(&inner).declaration;
-			declared = *tree.declarations.try_index(declaration).unwrap();
+			declared = *tree.declarations.try_index(declaration).or_panic();
 		}
 		if declared.variant != Tree::EMPTY
 			|| tree.count(declared.parameters) == 0
@@ -330,7 +337,7 @@ impl Notes {
 			while end < header.len && (is_letter(header[end]) || is_digit(header[end])) {
 				end += 1;
 			}
-			let word = header.try_slice(i, end).unwrap();
+			let word = header.try_slice(i, end).or_panic();
 			if word == "Self" {
 				shown.push_str(key);
 			} else {
@@ -347,7 +354,7 @@ impl Notes {
 		while inner != 0 {
 			let local = scopes.local(inner, word);
 			if local != 0 {
-				let value = scopes.locals.try_index(local).unwrap().value;
+				let value = scopes.locals.try_index(local).or_panic().value;
 				if value.kind == Value::TYPE {
 					return self.lowering.show(value.id());
 				}
@@ -355,7 +362,7 @@ impl Notes {
 				self.lowering.evaluator.show(value, &mut shown);
 				return shown;
 			}
-			inner = scopes.all.try_index(inner).unwrap().parent;
+			inner = scopes.all.try_index(inner).or_panic().parent;
 		}
 		word.into_string()
 	}
@@ -380,7 +387,7 @@ impl Notes {
 		}
 	}
 
-	method& declaration(function: usize) -> declaration::Declaration {
+	method& declaration(function: usize) -> main::declaration::Declaration {
 		*self.lowering.evaluator.tree.declarations
 			.try_index(self.lowering.evaluator.functions.try_index(function).or_panic().declaration)
 			.or_panic()
@@ -536,13 +543,13 @@ impl Notes {
 
 fn starts_word(text: str, at: usize, word: str) -> bool {
 	(at == 0 || !is_letter(text[at - 1]))
-		&& text.try_after(at).unwrap().starts_with(word)
+		&& text.try_after(at).or_panic().starts_with(word)
 		&& (at + word.len >= text.len || !is_letter(text[at + word.len]))
 }
 
 fn returned(signature: str) -> str {
 	let arrow = signature.find_str(") -> ");
-	if arrow.is_none() { "()" } else { signature.try_after(arrow.unwrap() + 5).unwrap() }
+	if arrow is None { "()" } else { signature.try_after(arrow.or_panic() + 5).or_panic() }
 }
 
 fn is_space(text: str, at: usize) -> bool {

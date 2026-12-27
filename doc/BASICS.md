@@ -40,8 +40,9 @@ An actual expression that mentions no local variable is evaluated by the
 compiler. `if` on such a condition compiles only the branch taken, which is
 how a template asks about its type: `if has_member(T, "copy") { ... }`,
 `if needs_drop(T) { ... }`. `shares(T)` asks whether a `T` holds a `shared`
-pointer anywhere, behind references and owners too, and `copyable(T)` whether
-a `T` is `Copy`.
+pointer anywhere, behind references and owners too, `copyable(T)` whether
+a `T` is `Copy`, and `pointer_free(T)` whether a `T` holds no pointer at all
+(`!pointer_free(T) || p` leaves `p` unread when it does).
 
 ## Generics and traits
 
@@ -381,8 +382,16 @@ that needs a drop does not (`` a `Loud` needs its drop before its place is a
 `shape(Loud)` ``).
 
 Storage that may hold a `T` is `T | shape(T)`, the size of a `T`. `T | ()`
-is still a union: a `T` or nothing, as in `() | owned(...)` for a pointer
-that may be absent. A tagged value is a struct of a union and a
+is still a union: a `T` or nothing. A pointer that may be absent is
+`Null | owned(T)`, with `std::null::Null`, `type Null = usize where self ==
+0;`: `Null(0)` stores the zero word, and a pointer is never zero, so
+`x is Null` is one compare of the word with zero and the verifier learns
+`result <=> typeof(x) == Null`. That is Rust's niche, as a rule any union
+of one pointer (`owned`, `shared` or `&`) and one pointer-sized refinement
+whose `where` makes it zero gets; `is` on any other union is refused, and so
+is `() | owned(T)`, since `()` holds no bytes. Every place that makes a
+pointer from a number, `forge` and the allocator, promises it is not zero.
+A tagged value is a struct of a union and a
 tag, and a pattern writes it for you (`std::option::Option` is `pattern {
 Some(T), None }`). A struct literal may leave out a field that may be a
 `shape`, `Slot { full: false }`, and it is one; a field of any other type is
@@ -460,7 +469,7 @@ fn sum(data: &array_head(u8, n: ideal len), len: usize) -> usize
 
 Building the struct, writing either field and calling the function are
 obligations to keep the length true. Behind a union, as in
-`() | owned(array_head(T, n: ideal self.capacity))`, `a.data[i]` also has to
+`Null | owned(array_head(T, n: ideal self.capacity))`, `a.data[i]` also has to
 prove the pointer is there. A parameter, a result and a field always say
 `n`. `as &array_head(T)` takes its length from what is cast; with nothing to
 take it from it is written only inside `by {trustme}`, where alone it is
@@ -498,6 +507,16 @@ literal, proven the same way: `let state: Unlocked = 1;`. Nothing else makes
 one: no `as`, no cast of a reference, of bytes or of owned memory. A generic
 refinement, `type Few<T> = Vec<T> where self.len != 0;`, has a `where` that says
 `self`; one that does not is a bound on its parameters.
+
+A `type` that names a type already there, with no `where`, is a new type too:
+after `type UserId = usize;` a `usize` is not a `UserId`, nor the reverse. It is
+a refinement whose `where` says nothing, so `UserId(n)` makes one with nothing
+to prove and `id.into_usize()`, `id.base()` or `id as usize` read the base;
+`type Names<T> = Vec<T>;` is the same. A right side that builds the type it
+names is that type: `struct`, `pattern`, a union, `make_type`, or a call of an
+`ideal fn ... -> type`, so `type u64 = Unsigned(8);` and `type usize =
+Unsigned(8);` are one type on x86_64. An `impl`'s `type Item = u8;` names its
+associated type; it makes nothing.
 
 Reading one changes nothing. Over a number, `state.into_u8()` gives the base and
 `state.into_usize()` any other number the `where` proves it fits. Over any base,
@@ -592,7 +611,7 @@ An array of unions has one tag per item, and a `forall` says which items
 hold what. This is `Vec`:
 
 ```evg
-data: () | owned(array_head(T | shape(T), n: ideal self.capacity));
+data: Null | owned(array_head(T | shape(T), n: ideal self.capacity));
 ...
 fact initialized_up_to_length = forall(i: Integer) where 0 <= i && i < self.capacity {
     (i < self.len => typeof(self.data[i]) == T)
@@ -705,7 +724,8 @@ is a read, not a cast: it costs nothing, changes nothing, and gives no way
 back. The way back is `forge(&T, n)`, the reference of type `&T` (or `&mut T`,
 `owned(T)`, …) to the address `n`; only a `by {trustme}` function may call it,
 and `n as &T` is refused everywhere and names it, so every reference made from
-a number greps as `forge`.
+a number greps as `forge`. `n` is never zero, which the trusted caller promises:
+a pointer is never the zero word, and `x is Null` relies on it.
 What a proposition knows of it is in `doc/LOGIC.md`, "Equality".
 
 A value behind a `&mut` is moved out only when the next thing done writes the
@@ -865,7 +885,7 @@ struct it reads is assumed, and a call given one forgets what was known of
 what it points at. Only a number of a word or less is read through it (a
 struct, a vector or a pointer is refused), and only an atomic operation
 writes through it. It is never given where a `&const T` or `&T` is asked,
-nor taken into a struct with facts outside a transition (see `doc/LOGIC.md`).
+nor taken into a struct with facts outside an `atomic update`, a transition (see `doc/LOGIC.md`).
 
 On x86_64-linux `platform::atomic` has the two atomic operations, each one
 trusted machine instruction whose `ensures` is `atomic(...)`: everything
@@ -1094,20 +1114,20 @@ fn close(fd: isize) -> isize
 Likewise a run of numbers is viewed as one wider value (`&bytes[a..a + 8] as
 &const u64`) only under `machines/` and `core/`, where the `read_le` family is
 made; anywhere else it is refused and names the member.
- `--platform x86_64-pc` is a PC with no operating
-system: the program is a multiboot image (`qemu-system-x86_64 -kernel`, or
-GRUB) whose start enters long mode with the first 4 GiB mapped one to one
-(the image's code not writable, nothing writable runnable, a guard page under
-the stack), `print` writes to the COM1 serial port, `exit` writes the QEMU
-`isa-debug-exit` port and halts, and the heap comes from the largest free
-range in the boot loader's memory map, as do the 4 KiB `Frame`s of
-`take_frame()` (`examples/os`, `doc/OS.md`). `std::thread::both` and `std::sync` work on
-the one processor, which runs the pair in turn. Interrupts are
-counted, not run: `platform::interrupts` has `tick_every(hz)` (the local
-APIC timer), `ticks()` and `wait_for_interrupt()`, and a CPU exception prints
-`cpu exception 0x..` and exits with 2. A directory inside a platform narrows it as one
-inside a machine does: `platforms/x86_64-linux/shared/` is a shared object
-that C loads and calls (`doc/ARCHITECTURE.md`, "A shared object").
+ A PC with no operating system under it is the OS repository's
+platform: that repository carries the platform's directory as an overlay root
+over this checkout, which is how a root outside the library adds a platform.
+
+Platforms share files through `parents`, never copies or symbolic links. A
+plain file `parents` in a platform or machine directory names other
+directories under `platforms/` (or `machines/`), one per line, looked up right
+after it and before the directory above it; each brings its own `parents`
+but not the directories above it, and the first file of a name wins.
+`platforms/x86_64-linux/parents` names `parts/linux`, `parts/threads_x86_64`
+and `parts/software_gpu`; `android/x86_64` names `parts/android` and then
+`x86_64-linux`, so it is x86_64 Linux with Android's libraries. `platforms/parts/`
+and `machines/parts/` hold only what several targets share and are not targets
+themselves. A parent comes from the first root holding its directory.
 
 ## Vectors
 
@@ -1190,9 +1210,12 @@ Files open inside that directory. `usize` is 4 bytes there.
 
 A directory is a module, as a Go package is: the items of its `.evg` files
 share one namespace, so a file uses its neighbours' items without a `use`, and
-two files declaring one name are refused. A file holding `fn main` stays out of
-its directory's module; it is a program made of itself and every other file
-there. `use` lines belong to their own file. `use std::time::Date;` names an
+two files declaring one name are refused. A program is a directory whose
+`main.evg` holds `fn main`; its other files are the root package. A `main.evg`
+whose parent directory holds one too is rooted at the outermost directory of
+that unbroken chain, as Go's `cmd/x/main.go` is. Any other file holding `fn main` stays out of its
+directory's module and is a program of that one file, taking in nothing of its
+directory. `use` lines belong to their own file. `use std::time::Date;` names an
 item of a directory's module; while the tree moves over, a file is also still a
 module, so `use std::time::date::Date;` names the same item. A file hides a
 same-named item of its directory (`std::http::fetch` is the file `fetch.evg`),
@@ -1201,9 +1224,14 @@ directory's module offers its items, not its files' `use`s.
 `use std::image::image::Image as Bitmap;` binds the item as `Bitmap` in this
 file and not as `Image`; `Bitmap` is `Image`, the same type, and a module
 renames the same way (`use std::image as pictures;`). Paths start at
-`core`, `std`, `machine`, `platform`, or else at the program's own directory;
+`core`, `std`, `machine`, `platform` or `main`, or else at the program's root
+directory, where they name its subdirectories. `main` names the root package
+from anywhere below it (`use main::lowering::Lowering;` in `compiler/lsp/`);
+the root package's own files write the path without it, a lone file has no root
+package, and a directory named `main` beside the root package is refused;
 under `machine` and `platform` a narrower directory's file replaces the broader
-one of the same name before the module forms. Everything in
+one of the same name before the module forms, and the directories a `parents`
+file names join the module too (see "Machines"). Everything in
 `core/prelude.evg` is visible everywhere; a name declared in the file comes
 first, then the directory's module, then the prelude.
 
@@ -1301,22 +1329,22 @@ directory when it is a checkout, the checkout its binary really lives in (after
 symbolic links), and last the library it carries, whose files print as
 `<evg>/std/...`. It stops at the first that holds a library
 (`core/prelude.evg`); the directories before it are overlays. A project kept
-outside the checkout supplies only its own modules, say `std/kernel/` and
-`platforms/x86_64-pc/`, with `--root ~/os` (or `EVG_ROOT=~/os`) and takes
+outside the checkout supplies only its own modules, say a `std/` directory
+of its own and a platform of its own, with `--root ~/os` (or `EVG_ROOT=~/os`) and takes
 everything else from the library below it.
 
 The roots join under `core/`, `std/`, `machines/` and `platforms/`: each name
 there, a file `name.evg` or a directory `name/`, comes from the first root that
-has it, and a directory comes whole. When an overlay has `std/kernel/a.evg` and
-the library has `std/kernel/b.evg`, `std::kernel` is the overlay's directory
-and holds no `b.evg`. A name present in two roots is not an error: the first
+has it, and a directory comes whole: when two roots both hold a directory, the
+first root's is taken entire, and a file only the second root's copy had is not
+seen. A name present in two roots is not an error: the first
 hides the rest. A machine or platform comes whole from the first root holding
 its top directory (`machines/x86_64/` for `--machine x86_64/v3`). A compiler
 that finds no library and carries none says to pass `--root` or set `EVG_ROOT`;
 a `--root` or `EVG_ROOT` entry that is not a directory is refused. The language server looks first for a checkout above the file it is
 given, then in the same order (overlays included), and writes the library it carries out to
 `~/.cache/evg/library-ID/` (or under `EVG_CACHE`) so go to definition opens
-real files. `verify.sh` builds `compiler/bundler.evg`, which packs the library
+real files. `verify.sh` builds `compiler/bundler/`, which packs the library
 into `build/library.bundle`, and `--bundle FILE` appends it to the compiler
 being built.
 ## Conditional compilation
@@ -1340,8 +1368,8 @@ fn home() -> str { ... }
   A value names a directory under `machines/` or `platforms/` and holds for
   that target and every narrower one inside it: `machine = "x86_64"` holds
   for `x86_64/v3` and `x86_64/shared`, `platform = "android"` for
-  `android/aarch64/shared/native_activity`, `platform = "x86_64-pc"` for
-  `x86_64-pc/uefi`. A value naming no directory is refused. Linux is not one
+  `android/aarch64/shared/native_activity`, and an overlay root's own
+  platform for the targets inside it. A value naming no directory is refused. Linux is not one
   platform (`x86_64-linux` and `android` both run it): write `any(...)`.
 - It marks a `fn`, `type`, `const`, `trait`, `prop`, `use`, an `impl` block
   or a member of an `impl` or `trait`; on a statement, a field or a
@@ -1530,15 +1558,15 @@ formatting once did.
 | `std::zeroed` | `zeroed(count) -> Vec(u8)`: `count` zero bytes, written 16 at a time |
 | `std::crc32` | `crc32(bytes) -> u32`: the CRC-32 of zlib and PNG |
 | `std::image::image` | `Image`: `width`, `height`, `format` (`Format::GREY`, `GREY_ALPHA`, `RGB`, `RGBA`), 8-bit `bytes` row by row. `new` (`None` past a `usize`), `try_new` (a `Result<_, OutOfMemory>`, which the decoders call), `from_bytes`, `row(y)`, `pixel(x, y)`, `set(x, y, pixel)`, `pixels` |
-| `std::png::png` | `encode(&image) -> Option(String)`, `decode(file) -> Decoded`. Reads every PNG: 1 to 16 bits, palettes, transparency, interlacing; 16-bit samples keep their high byte |
-| `std::jpeg::jpeg` | `decode(file) -> Decoded`: baseline, extended and progressive Huffman JPEG, grey, YCbCr (chroma subsampled by whole factors), RGB, and CMYK or YCCK (YCCK untested: no tool here writes one) converted to RGB as djpeg does, restarts, one or many scans, 8 or 12 bits a sample. A 12-bit file is decoded at 12 bits (32-bit inverse DCT, 16-bit planes) and each sample is shifted down to 8 bits at the end, matching djpeg's 12-bit output shifted right by 4; 12-bit CMYK, arithmetic and lossless files are refused. Chroma is upsampled smoothly and the pixels match libjpeg-turbo's `djpeg -dct int` byte for byte; `decode_replicated(file)` repeats chroma samples instead and matches `djpeg -dct int -nosmooth`. A progressive file whose scans leave coefficients unknown has its blocks smoothed from their neighbours' DC values, as djpeg does |
-| `std::jpeg::encoder` | `encode(&image, quality, halved, coding) -> Encoded`: baseline JPEG, 4:2:0 (`halved`) or 4:4:4, `Coding::STANDARD` or `OPTIMISED` Huffman tables, or `PROGRESSIVE` (libjpeg's default scan script, optimised tables); the same bytes as libjpeg-turbo's `cjpeg -quality q -sample 2x2/1x1 [-optimize | -progressive]`. `Encoded` (`std::image::encoded`) is `Result<String, Error>`: an empty image, one over 65535 a side, or a quality outside 1 to 100 is an `Error`. File bytes go in as a `str` and come out as a `String`, as in `std::png` |
+| `std::png::png` | `encode(&image) -> Option(String)`, `decode(file) -> Result<Image, Error>`. Reads every PNG: 1 to 16 bits, palettes, transparency, interlacing; 16-bit samples keep their high byte |
+| `std::jpeg::jpeg` | `decode(file) -> Result<Image, Error>`: baseline, extended and progressive Huffman JPEG, grey, YCbCr (chroma subsampled by whole factors), RGB, and CMYK or YCCK (YCCK untested: no tool here writes one) converted to RGB as djpeg does, restarts, one or many scans, 8 or 12 bits a sample. A 12-bit file is decoded at 12 bits (32-bit inverse DCT, 16-bit planes) and each sample is shifted down to 8 bits at the end, matching djpeg's 12-bit output shifted right by 4; 12-bit CMYK, arithmetic and lossless files are refused. Chroma is upsampled smoothly and the pixels match libjpeg-turbo's `djpeg -dct int` byte for byte; `decode_replicated(file)` repeats chroma samples instead and matches `djpeg -dct int -nosmooth`. A progressive file whose scans leave coefficients unknown has its blocks smoothed from their neighbours' DC values, as djpeg does |
+| `std::jpeg::encoder` | `encode(&image, quality, halved, coding) -> Result<String, Error>`: baseline JPEG, 4:2:0 (`halved`) or 4:4:4, `Coding::STANDARD` or `OPTIMISED` Huffman tables, or `PROGRESSIVE` (libjpeg's default scan script, optimised tables); the same bytes as libjpeg-turbo's `cjpeg -quality q -sample 2x2/1x1 [-optimize | -progressive]`. An empty image, one over 65535 a side, or a quality outside 1 to 100 is an `Error`. File bytes go in as a `str` and come out as a `String`, as in `std::png` |
 | `std::video` | MPEG-1 video (ISO/IEC 11172-2), no `trustme`. `decoder::Decoder::new(stream)`: `next()` gives each frame in display order as a `Result<Frame, Error>`, I, P and B pictures; a damaged stream is an `Error`, never a panic, and pictures are at most 4095 by 2800. `encoder::Encoder::new(width, height, settings)`, `push(&frame)`, `finish()`: an elementary stream (`.m1v`) of I and P pictures with motion search; `settings::Settings::constant(quantiser)` or `targeting(bit_rate)`. `frame::Frame<D = Eight>`: `luma`, `cb`, `cr` planes, their `chroma` format (`chroma_format_idc`: 0 grey, whose chroma stays mid-grey, 1 4:2:0, 2 4:2:2, 3 4:4:4) (`plane::Plane<D>`: samples of `D::Sample`, `u8` for `eight::Eight` and `u16` for `deep::Deep`, and their `depth` in bits; a `depth::Depth` says how a sample becomes an `i32` and back, so code generic over `D` is compiled once for each) (padded to whole macroblocks), the visible `width` by `height` from `left`, `top` (`luma_row(y)`, `cb_row`, `cr_row`), `to_yuv()` (16-bit little-endian samples for a `Frame<Deep>`, which `narrowed()` rounds to a `Frame`); `colour::to_image(&frame)` and `from_image(&image)` convert to and from an RGB `Image` (BT.601), `to_rgba` for a `std::ui` `Picture`; `decoder.period()` is the time between frames. `system::elementary(bytes)`: the video of an MPEG-1 system stream (`.mpg`: packs and packets, the first video stream kept, audio skipped) or a bare elementary stream as it is, any bytes giving the video or an `Error`; `system::packed(video)` wraps an elementary stream. See `examples/video`, `examples/video_player` |
 | `std::audio` | Audio, no `trustme`. `Frames<T>`: `channels` (`Channels`, 1 to 8, WAVE order), `rate` (`Rate`, 1 Hz to 768 kHz), `count` and interleaved `samples`, `samples.len == count * channels.count` a fact; `interleaved(samples, channels, rate)`, `at`, `sample`, `put`. `Frames<f32>`: `silent` (`try_silent`), `mixed(channels)` (normalised downmix, upmix by role), `resampled(rate)` (linear), `to_i16()` (rounded, clipped); `Frames<i16>`: `to_f32`, `little_endian`. `Pcm`: integer `Frames<i32>` and their `bits`. `Audio` is a pattern of `Integer(Pcm)` and `Float(Frames<f32>)`. Decoders return a `Result` whose `Error` names the fault and never panic on hostile bytes: `wav::wav::decode` (8/16/24/32-bit integer and 32-bit float, `WAVE_FORMAT_EXTENSIBLE`; a data length past the end is cut to the whole frames there); `flac::flac::decode_flac` (a `Pcm` at the stream's depth: fixed and LPC prediction, Rice codes, every channel decorrelation, 4 to 32 bits; each frame's CRC-8 and CRC-16 and the stream's MD5 are checked). `mp3::mp3::decode_mp3` (Layer III of MPEG-1, 2 and 2.5: an `Mp3` of `Frames<f32>` and how many `damaged` frames became silence; the bit reservoir, every block type, mid-side and intensity stereo, ID3v2 skipped, and a LAME or Xing tag's delay and padding trimmed as ffmpeg trims them; within 1 of ffmpeg's 16-bit samples). `aac::aac::decode_aac` (AAC-LC in ADTS, mono or stereo: every window sequence and shape, TNS, pulses, mid-side, intensity and noise substitution with ffmpeg's generator; no SBR or PS, so HE-AAC plays its core at half rate; within 1 of ffmpeg); `aac::aac::Aac::new(rate, channels).block(raw, out)` decodes raw blocks as MP4 holds them. `mp4::mp4::decode_mp4` (the first sound track of an MP4 or M4A: AAC-LC through `Aac`, or ALAC; sample tables placed against the file, one edit list's delay and length applied as ffmpeg applies them); `alac::alac::Alac::new(cookie).packet(data, out)` (Apple Lossless from its published format: adaptive Golomb codes, adaptive prediction, stereo unmixing, shifted low bits, uncompressed frames, 1 to 8 channels in WAVE order; bit for bit with ffmpeg). x86_64-linux only: `pulse::playback::Playback::open(name, channels, rate, muted)`, `write(&frames)` (16-bit), `drain()`, `latency()` (microseconds): a playback stream on the default sink, spoken in the PulseAudio native protocol over `$XDG_RUNTIME_DIR/pulse/native` (PipeWire serves it too) with no client library; `tagstruct` holds its total packet and tag readers. `examples/audio` decodes any of them, plays a tone (`tone`) or a file (`play FILE`) and compares against ffmpeg |
 | `std::download` | wasm32-web only. `download::Download::start(url)` streams a body in the browser (`fetch`, cross-origin under CORS); `progress()` is a `progress::Progress` (`loaded`, `total` from Content-Length, `end`: `end::End::Complete`, `Refused(status)` or `Unreachable`; `fraction()`); `after(seen)` is an `arrival::Arrival`, a `Future` ready once more bytes arrive or the download ends; `bytes()` the body so far; dropping it cancels |
 | `std::video::mp4` | MP4 (ISO/IEC 14496-12) demuxing, no `trustme`. `movie::Movie::parse(file)`: a `Result<Movie, Error>` whose `video` is the first H.264 track (`width`, `height`, `timescale`, `config`: the `avcC` profile, level, NAL length size and parameter sets) with its `samples` in decode order (`data`, `decode` and `present` times, `key`), from `stts`, `ctts`, `stsc`, `stsz`, `stco` or `co64` and `stss`; `others` counts the tracks skipped, such as audio. 64-bit box sizes are read; a box whose size lies is the end of its list, and a sample outside the file is an `Error`. `nals::Nals::over(sample.data, config.length_size)` gives each NAL unit |
 | `std::video::h264` | H.264 (ISO/IEC 14496-10) decoding from the specification, no `trustme`. `std::video::mp4::decoder::Decoder::new(file)`, then `next()` gives each picture in display order as a `Result<Shown, Error>`: `shown::Shown` is a pattern of `Eight(Frame)` and `Deep(Frame<Deep>)`, since the stream decides its depth (`to_yuv()`, and `to_image()` rounding deep samples to 8 bits). Baseline, Main, High, High 10, High 4:2:2 and High 4:4:4 Predictive pictures, progressive or interlaced as field pictures (each field decoded on its own and woven into its frame, frames and fields mixed freely), of 8 to 14 bits in 4:0:0, 4:2:0, 4:2:2 or 4:4:4, lossless transform bypass included, up to 16384 a side and 139264 macroblocks (level 6.2's largest frame), cropped on any edge: CAVLC and CABAC, I, P and B slices, every partition, spatial and temporal direct prediction, explicit and implicit weights, multiple reference pictures with list reordering and marking, the 8x8 transform, scaling matrices, PCM and the deblocking filter, all matching ffmpeg byte for byte; frames come out in picture order. Parameter sets come from the `avcC` box or the samples. `elementary::Elementary::new(stream)` decodes an Annex B byte stream (start codes) the same way; `Elementary::starts(file)` tells one. Pictures are found by the specification's first-slice rules, so parameter sets may change between them; SEI and delimiters are skipped, redundant slices ignored, gaps in `frame_num` filled and memory operation 5 honoured. Macroblock-adaptive frame/field (MBAFF) streams, separate colour planes, SP and SI slices, slice groups and data partitioning are an `Error` (`UNSUPPORTED`), and so is a damaged stream, never a panic. `Decoder::part(file, first, end)` decodes samples `first` to `end` alone (the parameter sets before `first` are read), and `boundaries(parts)` picks sample indices that start with an IDR picture, so independent groups can be decoded on threads and joined in order, as `examples/h264` does with a thread count. See `examples/h264` |
-| `std::image::decoded` | `Decoded` is `Result<Image, Error>`; a damaged file is an `Error` (`"{error}"` says what is wrong), never a panic |
+| `std::image::decoded` | `decoded(image, otherwise)`: the `Result<Image, Error>` decoders return; a damaged file is an `Error` (`"{error}"` says what is wrong), never a panic |
 | `std::result` | `Result<T, E>`, in the prelude, a pattern of `Ok(T)` and `Err(E)` (`outcome is Ok`, `match`): `outcome as Ok` where `outcome is Ok` is proven, `get()` (a `&T` to the payload, writable when the `Result` is) where it is, `error()` where it is not, `expect(message)`, `or_panic()`, `or`, `map(f)`, `map_error(f)`, `and_then(f)`, `or_else(f)`, `or_with(f)`, `to_option()`; each `f` is a `CallOnce` and the member is the `if` it stands for, with no call left. The payloads may own memory and differ in size |
 | `std::read`, `std::write` | traits: `Read::read(into, room)` fills bytes that are already there, `Write::write(bytes)`, `write_all` |
 | `std::buf_reader`, `std::buf_writer` | `BufReader<R>`, or `BufReader<R, A>`: `fill`, `buffered`, `consume`, `read_byte`, `read_until`. `BufWriter<W>`, or `BufWriter<W, A>`: `write`, `flush` |
@@ -1733,7 +1761,7 @@ while event is Some {
 }
 ```
 
-`block_on(future, &mut reactor)` runs one. `examples/async_http/echo.evg` is
+`block_on(future, &mut reactor)` runs one. `examples/async_http/echo/` is
 the same loop written with `repeat` and by hand.
 
 Integers have `parse`, `format`, `hash`, `min`, `max`, `count_ones`, and
@@ -1750,8 +1778,7 @@ An item that exists only on some targets carries a `#[cfg(...)]` instead.
 of a value of 1 byte, or of 2, 4 or 8 where `machine::has::WORD_FILL`; its `where` is
 that size and room for the items, and `*value` refuses a type that is not `Copy`; so
 `Vec::filled` of such a type is one instruction),
-`Global::keep` (a `Leaked<u8>` kept for good as a `StaticStr`: `doc/ALLOCATORS.md`, "Leaking"), and the system views on Linux: `mapped_memory::map_readable` (a
-shared mapping as a `str`), `net::local::receive_message` (`recvmsg` with one
+`Global::keep` (a `Leaked<u8>` kept for good as a `StaticStr`: `doc/ALLOCATORS.md`, "Leaking"), and the system views on Linux: `net::local::receive_message` (`recvmsg` with one
 buffer and room for passed descriptors), `net::local::send_message` (`sendmsg` of
 one buffer and those descriptors) and `SharedMemory::new` and its `drop` (a sealed
 memfd mapped as `len` zero bytes, and `munmap`), and `std::jni`, whose 49 are the JNI calls themselves. The rest of `std` is checked. What the system promises is stated in `platforms/`, not in

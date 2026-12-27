@@ -1,5 +1,4 @@
 use std::video::depth::Depth;
-use std::video::h264::slice::Done;
 use std::result::Result;
 use std::video::error::Error;
 use std::video::h264::around::Around;
@@ -103,7 +102,7 @@ fn intra<D: Depth>(
 	qp: &mut i32,
 	previous: &mut bool,
 	shared: &Shared<D>,
-) -> Done {
+) -> Result<(), Error> {
 	let columns = picture.frame.columns.max(1);
 	let column = address % columns;
 	let row = address / columns;
@@ -112,7 +111,7 @@ fn intra<D: Depth>(
 	if kind == 25 {
 		pcm_cabac(engine, picture, column, row, info, shared);
 		*previous = false;
-		return Done::Ok(());
+		return Result<(), Error>::Ok(());
 	}
 	if kind == 0 {
 		info.kind = INTRA_4X4;
@@ -152,7 +151,7 @@ fn intra<D: Depth>(
 		shared.header.lossless,
 	);
 	if engine.failed() {
-		return Done::Err(Error::DATA);
+		return Result<(), Error>::Err(Error::DATA);
 	}
 	reconstruct_intra(
 		&mut picture.frame,
@@ -163,7 +162,7 @@ fn intra<D: Depth>(
 		&around,
 		shared.pps.constrained_intra,
 	);
-	Done::Ok(())
+	Result<(), Error>::Ok(())
 }
 
 fn store_reference(info: &mut Info, parts: &mut Partitions, list: usize, sub: usize, value: i8) {
@@ -307,7 +306,7 @@ fn predicted<D: Depth>(
 	qp: &mut i32,
 	previous: &mut bool,
 	shared: &Shared<D>,
-) -> Done {
+) -> Result<(), Error> {
 	let columns = picture.frame.columns.max(1);
 	let column = address % columns;
 	let row = address / columns;
@@ -353,7 +352,7 @@ fn predicted<D: Depth>(
 		shared.header.lossless,
 	);
 	if engine.failed() {
-		return Done::Err(Error::DATA);
+		return Result<(), Error>::Err(Error::DATA);
 	}
 	let references = shared.references;
 	let made = predict_inter(
@@ -370,10 +369,10 @@ fn predicted<D: Depth>(
 		references.structure,
 	);
 	if made is None {
-		return Done::Err(Error::DATA);
+		return Result<(), Error>::Err(Error::DATA);
 	}
 	inter::reconstruct_inter(&mut picture.frame, column, row, info, &coded, &(made as Some));
-	Done::Ok(())
+	Result<(), Error>::Ok(())
 }
 
 fn decode_cabac<D: Depth>(
@@ -381,7 +380,7 @@ fn decode_cabac<D: Depth>(
 	picture: &mut Picture<D>,
 	slice: u32,
 	shared: &Shared<D>,
-) -> Done {
+) -> Result<(), Error> {
 	let header = shared.header;
 	let model: usize = if header.kind == I_SLICE { 0 } else { header.cabac_init.into_usize() + 1 };
 	let engine = Engine::start(stream, header.qp - header.luma_offset, model, header.field);
@@ -392,7 +391,7 @@ fn decode_cabac<D: Depth>(
 	let previous = false;
 	while true {
 		if address >= total {
-			return Done::Err(Error::MACROBLOCK);
+			return Result<(), Error>::Err(Error::MACROBLOCK);
 		}
 		let info = fresh_info(slice, header);
 		let skipped = false;
@@ -453,13 +452,13 @@ fn decode_cabac<D: Depth>(
 			return done;
 		}
 		if engine.failed() {
-			return Done::Err(Error::DATA);
+			return Result<(), Error>::Err(Error::DATA);
 		}
 		keep(picture, address, info);
 		address += 1;
 		if engine.terminate() {
-			return Done::Ok(());
+			return Result<(), Error>::Ok(());
 		}
 	}
-	Done::Ok(())
+	Result<(), Error>::Ok(())
 }

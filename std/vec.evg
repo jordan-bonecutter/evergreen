@@ -1,3 +1,4 @@
+use core::moved::moved_into;
 use machine::has::WORD_FILL;
 use std::alloc::Allocator;
 use std::alloc::Global;
@@ -10,6 +11,7 @@ use std::fnv::PRIME;
 use std::leaked::Leaked;
 use std::mem::fill;
 use std::mem::replace;
+use std::null::Null;
 use std::out_of_memory::OutOfMemory;
 use std::radix::radix_sorter;
 use std::search::partition_point_in;
@@ -24,19 +26,6 @@ fn grown(capacity: usize, len: usize, extra: usize) -> usize
 	}
 	let doubled: usize = if capacity < 2 { 4 } else { capacity * 2 };
 	doubled.max(len + extra)
-}
-
-fn moved_into<T, N: Integer>(
-	to: &mut array_head(T | shape(T), n: ideal n),
-	n: usize,
-	items: array(T, N),
-)
-	where N <= n
-	ensures forall(i: Integer) where 0 <= i && i < N { typeof(to[i]) == T }
-	ensures forall(i: Integer) where N <= i && i < n { typeof(to[i]) == old(typeof(to[i])) }
-	by {trustme}
-{
-	*(&mut to[0..N] as &mut (array(T, N) | shape(array(T, N)))) = items;
 }
 
 fn index_past_end(at: usize, len: usize) -> never {
@@ -61,11 +50,11 @@ fn copies<T: Copy>(items: &mut Vec<T>, value: T, count: usize)
 type Vec<T, A: Allocator = Global> = struct {
 	capacity: usize;
 	len: usize;
-	data: () | owned(array_head(T | shape(T), n: ideal self.capacity));
+	data: Null | owned(array_head(T | shape(T), n: ideal self.capacity));
 	alloc: A;
 } where {
 	fact length_fits = self.len <= self.capacity;
-	fact empty_is_null = self.capacity == 0 <=> typeof(self.data) == ();
+	fact empty_is_null = self.capacity == 0 <=> typeof(self.data) == Null;
 	fact initialized_up_to_length = forall(i: Integer) where 0 <= i && i < self.capacity {
 		(i < self.len => typeof(self.data[i]) == T)
 			&& (needs_drop(T) && self.len <= i => typeof(self.data[i]) != T)
@@ -75,7 +64,7 @@ type Vec<T, A: Allocator = Global> = struct {
 impl<T, A> Vec<T, A> {
 	/// An empty vector in `alloc`; nothing is allocated until the first push.
 	fn new_in(alloc: A) -> Self ensures result.len == 0 {
-		Self { capacity: 0, len: 0, data: (), alloc: alloc }
+		Self { capacity: 0, len: 0, data: Null(0), alloc: alloc }
 	}
 
 	/// An empty vector in `alloc` with room for at least `capacity` items; out of memory is a
@@ -96,7 +85,7 @@ impl<T, A> Vec<T, A> {
 	fn try_with_capacity_in(capacity: usize, alloc: A) -> Result<Self, OutOfMemory>
 		ensures result is Ok => (result as Ok).len == 0 && capacity <= (result as Ok).capacity
 	{
-		let items = Self { capacity: 0, len: 0, data: (), alloc: alloc };
+		let items = Self { capacity: 0, len: 0, data: Null(0), alloc: alloc };
 		if capacity == 0 {
 			return Result<Self, OutOfMemory>::Ok(items);
 		}
@@ -329,7 +318,7 @@ impl<T, A> Vec<T, A> {
 		if found is None {
 			return Option<&T>::None();
 		}
-		self.try_index(found.unwrap())
+		self.try_index(found.or_panic())
 	}
 
 	/// Whether some item equals `value`, by a linear search.
@@ -389,7 +378,7 @@ impl<T, A> Drop for Vec<T, A> {
 impl<T> Vec<T> {
 	/// An empty vector; nothing is allocated until the first push.
 	fn new() -> Self ensures result.len == 0 {
-		Self { capacity: 0, len: 0, data: (), alloc: Global {} }
+		Self { capacity: 0, len: 0, data: Null(0), alloc: Global {} }
 	}
 
 	/// An empty vector with room for at least `capacity` items; out of memory is a panic.
@@ -485,7 +474,7 @@ impl<T> Vec<T> {
 			update self.empty_is_null by {
 				update self.initialized_up_to_length by {
 					let data = self.data as owned(array_head(T | shape(T), n: ideal capacity));
-					self.data = ();
+					self.data = Null(0);
 					self.capacity = 0;
 					self.len = 0;
 					Leaked<T> { capacity: capacity, len: len, data: data }

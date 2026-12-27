@@ -8,7 +8,6 @@ use std::video::h264::pps::Pps;
 use std::video::h264::rbsp::rbsp;
 use std::video::h264::sets::Sets;
 use std::video::h264::shown::Shown;
-use std::video::h264::slice::Done;
 use std::video::h264::sps::Sps;
 use std::video::h264::stream::Stream;
 use std::video::mp4::config::Config;
@@ -50,29 +49,29 @@ impl Decoder {
 		Result<Decoder, Error>::Ok(decoder)
 	}
 
-	mut method& parameters(nal: str) -> Done {
+	mut method& parameters(nal: str) -> Result<(), Error> {
 		if nal.len == 0 {
-			return Done::Ok(());
+			return Result<(), Error>::Ok(());
 		}
 		let unit = nal.data[0] & 31;
 		let payload = rbsp(nal);
 		if unit == 7 {
 			let parsed = Sps::parse(payload.as_str());
 			if parsed is Err {
-				return Done::Err(parsed.error());
+				return Result<(), Error>::Err(parsed.error());
 			}
 			self.sets.keep_sequence(parsed as Ok);
 		} else if unit == 8 {
 			let parsed = Pps::parse(payload.as_str(), &self.sets);
 			if parsed is Err {
-				return Done::Err(parsed.error());
+				return Result<(), Error>::Err(parsed.error());
 			}
 			self.sets.keep_picture(parsed as Ok);
 		}
-		Done::Ok(())
+		Result<(), Error>::Ok(())
 	}
 
-	mut method& sample(data: str) -> Done {
+	mut method& sample(data: str) -> Result<(), Error> {
 		for nal in Nals::over(data, self.length_size) {
 			let done = self.unit(nal);
 			if done is Err {
@@ -80,19 +79,19 @@ impl Decoder {
 			}
 		}
 		self.end_picture();
-		Done::Ok(())
+		Result<(), Error>::Ok(())
 	}
 
-	mut method& unit(nal: str) -> Done {
+	mut method& unit(nal: str) -> Result<(), Error> {
 		if nal.len == 0 {
-			return Done::Ok(());
+			return Result<(), Error>::Ok(());
 		}
 		let unit = nal.data[0] & 31;
 		if unit == 1 || unit == 5 {
 			return self.slice(nal, unit, (nal.data[0] >> 5) & 3 != 0);
 		}
 		if unit >= 2 && unit <= 4 {
-			return Done::Err(Error::UNSUPPORTED);
+			return Result<(), Error>::Err(Error::UNSUPPORTED);
 		}
 		if (unit >= 6 && unit <= 9) || (unit >= 14 && unit <= 18) {
 			self.end_picture();
@@ -100,7 +99,7 @@ impl Decoder {
 		if unit == 7 || unit == 8 {
 			return self.parameters(nal);
 		}
-		Done::Ok(())
+		Result<(), Error>::Ok(())
 	}
 
 	mut method& end_picture() {
@@ -108,16 +107,16 @@ impl Decoder {
 		self.wide.end_picture(&self.sets);
 	}
 
-	mut method& slice(nal: str, unit: u8, reference: bool) -> Done {
+	mut method& slice(nal: str, unit: u8, reference: bool) -> Result<(), Error> {
 		let payload = rbsp(nal);
 		let stream = Stream::over(payload.as_str());
 		let parsed = Header::parse(&mut stream, unit, reference, &self.sets);
 		if parsed is Err {
-			return Done::Err(parsed.error());
+			return Result<(), Error>::Err(parsed.error());
 		}
 		let header = parsed as Ok;
 		if header.redundant != 0 {
-			return Done::Ok(());
+			return Result<(), Error>::Ok(());
 		}
 		let deep = header.luma_offset != 0 || header.chroma_offset != 0;
 		if deep != self.deep {

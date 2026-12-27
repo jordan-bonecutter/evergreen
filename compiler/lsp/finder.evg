@@ -1,8 +1,3 @@
-use cfg::Cfg;
-use declared::Declared;
-use doc_comment::DocComment;
-use evaluator::Evaluator;
-use lexer::Lexer;
 use lsp::analysis::Analysis;
 use lsp::binder::Binder;
 use lsp::documents::Documents;
@@ -19,19 +14,25 @@ use lsp::scan::word_position;
 use lsp::spot::Spot;
 use lsp::target::Target;
 use lsp::typed::Typed;
-use marks::Marks;
-use node::*;
-use operator::RANGE;
-use parser::Parser;
-use path::join;
-use path::name;
-use path::parent;
-use source::Source;
-use span::Span;
-use token::PUNCT;
-use token::Token;
-use token::WORD;
-use value::Value;
+use main::cfg::Cfg;
+use main::declared::Declared;
+use main::doc_comment::DocComment;
+use main::evaluator::Evaluator;
+use main::lexer::Lexer;
+use main::marks::Marks;
+use main::node::*;
+use main::operator::RANGE;
+use main::packages::defines_main;
+use main::parser::Parser;
+use main::path::join;
+use main::path::name;
+use main::path::parent;
+use main::source::Source;
+use main::span::Span;
+use main::token::PUNCT;
+use main::token::Token;
+use main::token::WORD;
+use main::value::Value;
 
 const METHOD_SYMBOL = 6;
 const FIELD_SYMBOL = 8;
@@ -333,18 +334,18 @@ impl Finder {
 		let from = usize::min(word.start, probe);
 		let to = usize::max(word.start + word.count, probe + 1);
 		let found = analysis.unchanged(self.source.path, self.live, from, to);
-		if found.is_none() {
+		if found is None {
 			return found;
 		}
-		Option(usize)::Some(found.unwrap() + probe - from)
+		Option(usize)::Some(found.or_panic() + probe - from)
 	}
 
 	method& types(at: usize, analysis: &Analysis) -> Vec(str) {
 		let probes = self.probes(at);
 		for i in 0..probes.len {
 			let mapped = self.probed(probes[i], analysis);
-			let found: Vec(str) = if mapped.is_some() {
-				analysis.types_at(self.source.path, mapped.unwrap())
+			let found: Vec(str) = if mapped is Some {
+				analysis.types_at(self.source.path, mapped.or_panic())
 			} else {
 				Vec(str)::new()
 			};
@@ -402,7 +403,7 @@ impl Finder {
 			let declared = if found.kind == FUNCTION {
 				self.evaluator.tree.declarations
 					.try_index(Function::of(&found).declaration)
-					.unwrap().at
+					.or_panic().at
 			} else if found.kind == CONST
 				|| found.kind == BINDING && Binding::of(&found).name != "self"
 			{
@@ -410,7 +411,7 @@ impl Finder {
 			} else {
 				0
 			};
-			if declared == start + at.unwrap() {
+			if declared == start + at.or_panic() {
 				return Option(Target)::Some(self.target(node));
 			}
 		}
@@ -503,12 +504,12 @@ impl Finder {
 		if found.kind == FUNCTION {
 			let declared = *self.evaluator.tree.declarations
 				.try_index(Function::of(&found).declaration)
-				.unwrap();
-			let body = *self.evaluator.tree.nodes.try_index(declared.body).unwrap();
+				.or_panic();
+			let body = *self.evaluator.tree.nodes.try_index(declared.body).or_panic();
 			let wrapped = declared.generic
 				&& body.kind == BLOCK
 				&& Block::of(&body).tail != NONE
-				&& self.evaluator.tree.nodes.try_index(Block::of(&body).tail).unwrap().kind
+				&& self.evaluator.tree.nodes.try_index(Block::of(&body).tail).or_panic().kind
 					== FUNCTION;
 			return if wrapped { self.body_of(Block::of(&body).tail) } else { declared.body };
 		}
@@ -535,8 +536,8 @@ impl Finder {
 		let name = tokens.try_index(index).or_panic().text;
 		if is_punct(&tokens, index - 1, ".") {
 			let chosen = self.member_at(&tokens, index, at, analysis);
-			if chosen.is_some() {
-				found.push(chosen.unwrap());
+			if chosen is Some {
+				found.push(chosen.or_panic());
 			}
 			return found;
 		}
@@ -558,17 +559,17 @@ impl Finder {
 		at: usize,
 		analysis: &Analysis,
 	) -> Option(Target) {
-		let name = tokens.try_index(index).unwrap().text;
+		let name = tokens.try_index(index).or_panic().text;
 		let receiver = Receiver { finder: self, analysis: analysis };
 		let key = receiver.type_of(tokens, index - 2, at);
-		if key.is_none() {
+		if key is None {
 			return self.member_target(self.receiver(tokens, index - 1, at), name);
 		}
 		let spot = receiver.member_spot(key, name);
-		if spot.is_none() {
+		if spot is None {
 			return Option(Target)::None();
 		}
-		self.declared_at(spot.unwrap(), analysis)
+		self.declared_at(spot.or_panic(), analysis)
 	}
 
 	mut method& path(tokens: &Vec(Token), last: usize, at: usize) -> Option(Target) {
@@ -586,7 +587,11 @@ impl Finder {
 			let base = self.call_base(tokens, first - 2, at);
 			return self.steps(base, &names, 0);
 		}
-		let base = self.named(*names.try_index(0).or_panic(), at);
+		let base = if *names.try_index(0).or_panic() == "main" {
+			Option(Target)::None()
+		} else {
+			self.named(*names.try_index(0).or_panic(), at)
+		};
 		if base is None {
 			return self.follow(&names);
 		}
@@ -668,7 +673,7 @@ impl Finder {
 		let names = Vec(str)::new();
 		names.push(name);
 		let found = self.follow(&names);
-		if found.is_some() || self.evaluator.builtins.get(&name).is_none() {
+		if found is Some || self.evaluator.builtins.get(&name) is None {
 			return found;
 		}
 		self.builtin(name)
@@ -1208,7 +1213,13 @@ impl Finder {
 	}
 
 	mut method& directory_target(directory: str) -> Option(Target) {
-		let files = self.evaluator.package_files(self.evaluator.roots.package_home(directory));
+		let listed = self.evaluator.package_files(self.evaluator.roots.package_home(directory));
+		let files = Vec(str)::new();
+		for i in 0..listed.len {
+			if !defines_main(self.evaluator.unnoted_text_of(listed[i], 0)) {
+				files.push(listed[i]);
+			}
+		}
 		if files.len == 0 {
 			return Option(Target)::None();
 		}
@@ -1285,6 +1296,9 @@ impl Finder {
 
 	mut method& type_body(node: usize) -> usize {
 		let found = *self.evaluator.tree.nodes.try_index(node).or_panic();
+		if found.kind == STRUCT && self.constructed(Body::of(&found)) != NONE {
+			return self.type_body(self.constructed(Body::of(&found)));
+		}
 		if found.kind == STRUCT || found.kind == MAKE_TYPE {
 			return node;
 		}
@@ -1311,6 +1325,34 @@ impl Finder {
 			}
 		}
 		NONE
+	}
+
+	mut method& constructed(body: Body) -> usize {
+		let tree = &self.evaluator.tree;
+		if tree.count(body.facts) != 0 || tree.count(body.fields) != 1 {
+			return NONE;
+		}
+		let field = Binding::of(&tree.expect(tree.item(body.fields, 0), BINDING));
+		let made = *tree.nodes.try_index(field.value).or_panic();
+		if field.name.len != 0 || made.kind != CALL {
+			return NONE;
+		}
+		let callee = *tree.nodes.try_index(Call::of(&made).callee).or_panic();
+		if callee.kind != NAME {
+			return NONE;
+		}
+		let named = self.global(self.scope_at(callee.at), Named::of(&callee).name);
+		if named is None || named.or_panic().is_module() {
+			return NONE;
+		}
+		let function = *self.evaluator.tree.nodes.try_index(named.or_panic().node).or_panic();
+		if function.kind != FUNCTION {
+			return NONE;
+		}
+		let declaration = self.evaluator.tree.declarations
+			.try_index(Function::of(&function).declaration)
+			.or_panic();
+		if declaration.ideal && !declaration.generic { field.value } else { NONE }
 	}
 
 	method& members(body: usize) -> Vec(usize) {

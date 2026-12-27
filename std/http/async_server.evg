@@ -15,8 +15,6 @@ use std::io_error::IoError;
 use std::result::Result;
 use std::time::duration::Nanoseconds;
 
-type Job = OneOf<Accept, Serving>;
-
 fn serve_async<H: Handler>(
 	listener: Listener,
 	handler: &mut H,
@@ -28,9 +26,9 @@ fn serve_async<H: Handler>(
 	if made is Err {
 		return made.error();
 	}
-	let executor = Executor<Job, Epoll>::new(made as Ok);
+	let executor = Executor<OneOf<Accept, Serving>, Epoll>::new(made.or_panic());
 	let parked = Option(Listener)::None();
-	executor.spawn(Job::Left(accept(listener)));
+	executor.spawn(OneOf<Accept, Serving>::Left(accept(listener)));
 	while true {
 		let event = executor.next().expect("a server always has a task or has returned");
 		if event is Left {
@@ -39,22 +37,26 @@ fn serve_async<H: Handler>(
 				return accepted.error();
 			}
 			if accepted is Ok && executor.len() + 1 < most {
-				executor.spawn(Job::Left(accept(listener)));
+				executor.spawn(OneOf<Accept, Serving>::Left(accept(listener)));
 			} else {
 				parked = Option(Listener)::Some(listener);
 			}
 			if accepted is Ok {
-				executor.spawn(Job::Right(serving(Connection::new(accepted as Ok, limits, idle))));
+				executor.spawn(
+					OneOf<Accept, Serving>::Right(
+						serving(Connection::new(accepted.or_panic(), limits, idle))
+					)
+				);
 			}
 		} else {
 			let asked = event as Right;
 			if asked is Some {
 				let (connection, request) = asked as Some;
 				connection.answer(&request, handler.handle(&request));
-				executor.spawn(Job::Right(serving(connection)));
+				executor.spawn(OneOf<Accept, Serving>::Right(serving(connection)));
 			}
 			if parked is Some && executor.len() < most {
-				executor.spawn(Job::Left(accept(parked.take())));
+				executor.spawn(OneOf<Accept, Serving>::Left(accept(parked.take())));
 			}
 		}
 	}

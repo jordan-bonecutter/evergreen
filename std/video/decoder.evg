@@ -18,8 +18,6 @@ const SEQUENCE: u8 = 0xB3;
 const EXTENSION: u8 = 0xB5;
 const SEQUENCE_END: u8 = 0xB7;
 
-type Decoded = Result<Frame, Error>;
-
 /// Decodes an MPEG-1 video elementary stream (ISO/IEC 11172-2) into frames.
 type Decoder = struct {
 	units: Units;
@@ -99,24 +97,24 @@ impl Decoder {
 		Option(Nanoseconds)::Some(self.pictures.get().sequence.period())
 	}
 
-	mut method& fail(error: Error) -> Option(Decoded) {
+	mut method& fail(error: Error) -> Option(Result<Frame, Error>) {
 		self.failed = true;
-		Option(Decoded)::Some(Decoded::Err(error))
+		Option(Result<Frame, Error>)::Some(Result<Frame, Error>::Err(error))
 	}
 
-	mut method& finish() -> Option(Decoded) {
+	mut method& finish() -> Option(Result<Frame, Error>) {
 		if !(self.pictures is Some) {
 			return self.fail(Error::NOT_VIDEO);
 		}
 		let last = self.pictures.get().flush();
 		self.failed = true;
 		if last is None {
-			return Option(Decoded)::None();
+			return Option(Result<Frame, Error>)::None();
 		}
-		Option(Decoded)::Some(Decoded::Ok((last as Some)))
+		Option(Result<Frame, Error>)::Some(Result<Frame, Error>::Ok((last as Some)))
 	}
 
-	mut method& sequence(unit: Unit, saved: Units) -> Option(Decoded) {
+	mut method& sequence(unit: Unit, saved: Units) -> Option(Result<Frame, Error>) {
 		let parsed = Sequence::parse(unit.payload);
 		if parsed is Err {
 			return self.fail(parsed.error());
@@ -133,13 +131,15 @@ impl Decoder {
 				&& pictures.sequence.height == sequence.height
 			{
 				pictures.sequence = sequence;
-				return Option(Decoded)::None();
+				return Option(Result<Frame, Error>)::None();
 			}
 			if pictures.pending {
 				self.units = saved;
 				let last = pictures.flush();
 				if last is Some {
-					return Option(Decoded)::Some(Decoded::Ok((last as Some)));
+					return Option(Result<Frame, Error>)::Some(
+						Result<Frame, Error>::Ok((last as Some))
+					);
 				}
 			}
 		}
@@ -148,11 +148,11 @@ impl Decoder {
 			return self.fail(Error::TOO_LARGE);
 		}
 		self.pictures = made;
-		Option(Decoded)::None()
+		Option(Result<Frame, Error>)::None()
 	}
 
 	/// The next frame in display order, an `Error` for a damaged stream, or `None` at the end.
-	mut method& next() -> Option(Decoded) {
+	mut method& next() -> Option(Result<Frame, Error>) {
 		while !self.failed {
 			let saved = self.units;
 			let next = self.units.next();
@@ -168,7 +168,9 @@ impl Decoder {
 			} else if unit.code == SEQUENCE_END && self.pictures is Some {
 				let last = self.pictures.get().flush();
 				if last is Some {
-					return Option(Decoded)::Some(Decoded::Ok((last as Some)));
+					return Option(Result<Frame, Error>)::Some(
+						Result<Frame, Error>::Ok((last as Some))
+					);
 				}
 			} else if unit.code == PICTURE && self.pictures is Some {
 				let header = Header::parse(unit.payload);
@@ -186,10 +188,12 @@ impl Decoder {
 				}
 				let shown = decoded as Ok;
 				if shown is Some {
-					return Option(Decoded)::Some(Decoded::Ok((shown as Some)));
+					return Option(Result<Frame, Error>)::Some(
+						Result<Frame, Error>::Ok((shown as Some))
+					);
 				}
 			}
 		}
-		Option(Decoded)::None()
+		Option(Result<Frame, Error>)::None()
 	}
 }

@@ -1,0 +1,244 @@
+use main::screen::Screen;
+use std::font::font::Font;
+use std::fs::read_file;
+use std::image::image::Image;
+use std::time::duration::Milliseconds;
+use std::ui::align::Align;
+use std::ui::axis::Axis;
+use std::ui::colour::Colour;
+use std::ui::edges::Edges;
+use std::ui::event::Event;
+use std::ui::fit::Fit;
+use std::ui::gradient::Gradient;
+use std::ui::icon::Icon;
+use std::ui::image::rgba;
+use std::ui::native::faces::Faces;
+use std::ui::native::loaded::Loaded;
+use std::ui::native::texture::Texture;
+use std::ui::node::Node;
+use std::ui::on::On;
+use std::ui::paint::Paint;
+use std::ui::picture::Picture;
+use std::ui::place::Place;
+
+const WIDTH: usize = 32;
+const HEIGHT: usize = 24;
+const START = Place { across: Align::Start(), down: Align::Start() };
+
+fn page(child: Node<u8>) -> Node<u8> {
+	Node<u8>::stack(START, Vec<Node<u8>>::new().with(child))
+		.background(Paint::Solid(Colour::BLACK))
+		.height(HEIGHT.into_f32())
+		.width(WIDTH.into_f32())
+}
+
+fn white(width: f32, height: f32) -> Node<u8> {
+	Node<u8>::empty().background(Paint::Solid(Colour::WHITE)).height(height).width(width)
+}
+
+fn gradient() -> Node<u8> {
+	Node<u8>::empty()
+		.background(
+			Paint::Shade(Gradient {
+				from: Colour::WHITE,
+				to: Colour::rgb(40, 40, 40),
+				axis: Axis::Row(),
+			})
+		)
+		.height(24.0)
+		.width(24.0)
+}
+
+fn diamond() -> Icon {
+	Icon { fill: "M16,0L32,16L16,32L0,16Z", line: "", stroke: 0.0, view: 32.0, x: 0.0, y: 0.0 }
+}
+
+fn star() -> Node<u8> {
+	Node<u8>::icon(diamond(), 24.0, Colour::WHITE)
+}
+
+fn drawn(child: Node<u8>, faces: &mut Faces) -> Image {
+	let screen = Screen::new(WIDTH, HEIGHT);
+	screen.frame<u8>(&page(child), faces);
+	screen.picture()
+}
+
+fn red(image: &Image, x: usize, y: usize) -> u8 {
+	*image.bytes.try_index((y * WIDTH + x) * 4).or_panic()
+}
+
+fn row(image: &Image, y: usize, width: usize) -> String {
+	let line = String::new();
+	for x in 0..width {
+		line.push_str(" {red(image, x, y)}".as_str());
+	}
+	line
+}
+
+fn product(first: &Image, second: &Image, third: &Image, got: &Image) -> bool {
+	for y in 0..HEIGHT {
+		for x in 0..WIDTH {
+			let wanted = red(first, x, y).into_f32()
+				* red(second, x, y).into_f32()
+				* red(third, x, y).into_f32()
+				/ (255.0 * 255.0);
+			if (red(got, x, y).into_f32() - wanted).abs() > 1.0 {
+				print("  at {x},{y}: {red(got, x, y)}, wanted {wanted}\n");
+				return false;
+			}
+		}
+	}
+	true
+}
+
+fn lit(image: &Image) -> usize {
+	let sum: usize = 0;
+	for y in 0..HEIGHT {
+		for x in 0..WIDTH {
+			sum += red(image, x, y).into_usize();
+		}
+	}
+	sum
+}
+
+fn quarters() -> Picture {
+	let pixels = Vec<u8>::new();
+	for at in 0..4 {
+		pixels.push(255);
+		pixels.push(if at % 2 == 0 { 255 } else { 128 });
+		pixels.push(64);
+		pixels.push(if at < 2 { 255 } else { 128 });
+	}
+	Picture::new(rgba(2, 2, pixels).expect("2 by 2 is 16 bytes"))
+}
+
+fn kind(texture: Texture) -> str {
+	match texture {
+		Atlas => "atlas",
+		Picture(index) => "picture",
+		Live(index) => "live",
+		Frames(index) => "frames",
+		LayerContent(index) => "content",
+		LayerMask => "mask",
+		Layer(index) => "composite",
+	}
+}
+
+fn main() {
+	let file = read_file("LiberationSans-Regular.ttf").expect("the font is beside the program");
+	let faces = Faces::new(Font::parse(file).expect("the font parses"), Vec<Loaded>::new());
+	let whole = drawn(white(32.0, 24.0), &mut faces);
+
+	print("a 24 by 24 gradient masked by a diamond icon\n");
+	let shade = drawn(gradient(), &mut faces);
+	let shape = drawn(star(), &mut faces);
+	let masked = drawn(gradient().masked_by(star()), &mut faces);
+	for y in 0..24 {
+		if y % 3 == 0 {
+			print(" {row(&masked, y, 24)}\n");
+		}
+	}
+	print(
+		"  each pixel is the gradient's times the icon's alpha: {product(&shade, &shape, &whole, &masked)}\n"
+	);
+
+	print("inside a fade the mask, the fade and the gradient multiply\n");
+	let faded = drawn(white(32.0, 24.0).fade(Edges::left(12.0)), &mut faces);
+	let both = drawn(gradient().masked_by(star()).fade(Edges::left(12.0)), &mut faces);
+	print(" {row(&both, 12, 24)}\n");
+	print("  gradient times icon times fade: {product(&shade, &shape, &faded, &both)}\n");
+	let half = drawn(gradient().masked_by(star()).opacity(0.5), &mut faces);
+	let halved = true;
+	for x in 0..24 {
+		let wanted = 0.5 * red(&masked, x, 12).into_f32();
+		halved = halved && (red(&half, x, 12).into_f32() - wanted).abs() <= 1.0;
+	}
+	print("  at opacity 0.5 it is half: {halved}\n");
+
+	print("analytic masks inside either subtree apply once\n");
+	let inner = drawn(white(24.0, 24.0).fade(Edges::all(6.0)), &mut faces);
+	let in_content = drawn(
+		white(24.0, 24.0)
+			.fade(Edges::all(6.0))
+			.masked_by(white(24.0, 24.0))
+			.fade(Edges::left(12.0)),
+		&mut faces,
+	);
+	print(
+		"  in the content, under a fade outside: {product(&inner, &faded, &whole, &in_content)}\n"
+	);
+	let in_mask = drawn(
+		white(24.0, 24.0).masked_by(white(24.0, 24.0).fade(Edges::all(6.0))),
+		&mut faces,
+	);
+	print("  in the mask: {product(&inner, &whole, &whole, &in_mask)}\n");
+
+	print("masks nest: a masked node inside another's content\n");
+	let nested = drawn(
+		gradient().masked_by(star()).masked_by(white(24.0, 24.0).fade(Edges::all(6.0))),
+		&mut faces,
+	);
+	print("  gradient times icon times fade: {product(&shade, &shape, &inner, &nested)}\n");
+
+	let in_mask_nested = drawn(
+		gradient().masked_by(white(24.0, 24.0).masked_by(star())),
+		&mut faces,
+	);
+	print(
+		"  and inside the mask, gradient times white times icon: {product(&shade, &shape, &whole, &in_mask_nested)}\n"
+	);
+
+	print("the mask is laid out in the masked box\n");
+	let small = Node<u8>::icon(diamond(), 8.0, Colour::WHITE);
+	let centred = drawn(
+		white(24.0, 24.0).masked_by(
+			Node<u8>::stack(Place::CENTRE, Vec<Node<u8>>::new().with(small))
+		),
+		&mut faces,
+	);
+	print(" {row(&centred, 12, 24)}\n");
+	let picture = drawn(
+		Node<u8>::picture(quarters(), Fit::Fill()).height(24.0).width(24.0).masked_by(star()),
+		&mut faces,
+	);
+	print("  a picture masked by the icon:{row(&picture, 12, 24)}\n");
+
+	print("a clip that cuts the masked box cuts its passes\n");
+	let screen = Screen::new(WIDTH, HEIGHT);
+	screen.frame<u8>(&page(gradient().masked_by(star()).width(12.0).clip()), &mut faces);
+	let kinds = String::new();
+	for draw in screen.batch.draws.iter() {
+		kinds.push_str(" {kind(draw.texture)}".as_str());
+	}
+	let bounds = *screen.batch.layers.try_index(0).or_panic();
+	print("  draws:{kinds}\n");
+	print("  the layer: {bounds.x},{bounds.y} {bounds.width} by {bounds.height}\n");
+	print("  right of the clip is dark: {red(&screen.picture(), 18, 12) == 0}\n");
+
+	print("the mask takes no presses; the content keeps its own\n");
+	let pressing = page(
+		white(24.0, 24.0).on_click(7).masked_by(white(24.0, 24.0).on_click(9).on_touch(9))
+	);
+	let pressed = Screen::new(WIDTH, HEIGHT);
+	pressed.frame<u8>(&pressing, &mut faces);
+	let under = pressed.layout.under<u8>(&pressing, 4.0, 4.0);
+	let hit = pressed.layout.hit<u8>(&pressing, 4.0, 4.0, On::Click());
+	print(
+		"  targets at 4,4: {under.len}, the press gives {hit.map(fn(told: (u8, Event)) -> u8 { told.0 }).or(0)}\n"
+	);
+	print(
+		"  an empty mask hides it: {lit(&drawn(white(24.0, 24.0).masked_by(Node<u8>::empty()), &mut faces)) == 0}\n"
+	);
+	let timed = white(24.0, 24.0)
+		.on_frame(3)
+		.masked_by(white(24.0, 24.0).on_frame(4).every(Milliseconds { count: 100 }, 5));
+	let moving = Node<u8>::empty().masked_by(white(24.0, 24.0).on_frame(4));
+	print(
+		"  a mask that animates makes the page animate: {moving.animates()}, with {moving.frame_messages().len} frames collected\n"
+	);
+	let ticks = Vec<(usize, u8)>::new();
+	timed.ticking(&mut ticks);
+	print(
+		"  frames {timed.frame_messages().len} from the content, {ticks.len} timers from the mask\n"
+	);
+}

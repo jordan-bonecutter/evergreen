@@ -12,8 +12,6 @@ const DATA: u32 = 4;
 const FILL: u32 = 6;
 const END: u32 = 7;
 
-type Decoded = Result<Frames<f32>, Error>;
-
 type Aac = struct {
 	tables: Tables;
 	rate: usize;
@@ -209,7 +207,7 @@ impl Aac {
 }
 
 /// Decodes AAC-LC in ADTS frames, mono or stereo, to `f32` samples.
-fn decode_aac(file: str) -> Decoded {
+fn decode_aac(file: str) -> Result<Frames<f32>, Error> {
 	let at: usize = 0;
 	let decoder = Option(Aac)::None();
 	let samples = Vec<f32>::new();
@@ -220,14 +218,14 @@ fn decode_aac(file: str) -> Decoded {
 			if decoder is None {
 				at += 1;
 			} else {
-				return Decoded::Err(Error::DATA);
+				return Result<Frames<f32>, Error>::Err(Error::DATA);
 			}
 		} else {
 			let found = (header as Some);
 			if decoder is None {
 				decoder = Aac::new(found.rate, found.channels);
 				if decoder is None {
-					return Decoded::Err(Error::UNSUPPORTED);
+					return Result<Frames<f32>, Error>::Err(Error::UNSUPPORTED);
 				}
 			}
 			let frame = rest.try_slice(found.header, found.length);
@@ -235,24 +233,24 @@ fn decode_aac(file: str) -> Decoded {
 				break;
 			}
 			if found.blocks != 1 {
-				return Decoded::Err(Error::UNSUPPORTED);
+				return Result<Frames<f32>, Error>::Err(Error::UNSUPPORTED);
 			}
 			let made = decoder.get().block((frame as Some), &mut samples);
 			if made is Err {
-				return Decoded::Err(made.error());
+				return Result<Frames<f32>, Error>::Err(made.error());
 			}
 			at += found.length;
 		}
 	}
 	if decoder is None {
-		return Decoded::Err(Error::UNKNOWN_FORMAT);
+		return Result<Frames<f32>, Error>::Err(Error::UNKNOWN_FORMAT);
 	}
 	let made = decoder.get();
 	let channels = Channels::new(made.channels).expect("one or two channels");
 	let rate = Rate::new(made.hertz()).expect("an AAC rate is audible");
 	let frames = Frames<f32>::interleaved(samples, channels, rate);
 	if frames is None {
-		return Decoded::Err(Error::DATA);
+		return Result<Frames<f32>, Error>::Err(Error::DATA);
 	}
-	Decoded::Ok((frames as Some))
+	Result<Frames<f32>, Error>::Ok((frames as Some))
 }

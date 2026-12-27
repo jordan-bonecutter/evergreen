@@ -774,6 +774,7 @@ impl Parser {
 		let value = self.defined(name, true);
 		let same = Vec(usize)::new();
 		let clauses = self.at;
+		let refines = false;
 		while self.is("where") {
 			let clause = self.at;
 			self.at += 1;
@@ -782,6 +783,7 @@ impl Parser {
 			self.marks.mark(Marks::CLAUSE, clause, self.at, 0);
 			if self.selves(first) {
 				value = self.confined(value, stated, at);
+				refines = true;
 				continue;
 			}
 			let rest = self.lifted(stated, &names, &mut same);
@@ -790,6 +792,9 @@ impl Parser {
 			}
 		}
 		self.marks.mark(Marks::CLAUSES, clauses, self.at, 0);
+		if !refines {
+			value = self.nominal(value, at);
+		}
 		self.expect(";");
 		let declaration = self.template(name, &names, &bounds, &defaults, &same, value, "type", at);
 		self.tree.add(Node {
@@ -1648,6 +1653,8 @@ impl Parser {
 			let value = self.defined(word.text, false);
 			if self.is("where") {
 				value = self.refined(value, at);
+			} else if !member {
+				value = self.nominal(value, at);
 			}
 			self.expect(";");
 			return self.tree.add(Node {
@@ -1737,9 +1744,26 @@ impl Parser {
 		named
 	}
 
+	mut method& nominal(base: usize, at: usize) -> usize {
+		let found = *self.tree.nodes.try_index(base).or_panic();
+		let kind = found.kind;
+		if kind == STRUCT
+			|| kind == MAKE_TYPE
+			|| kind == TRAIT
+			|| (kind == BINARY && Binary::of(&found).operator == BIT_OR)
+		{
+			return base;
+		}
+		self.wrapped(base, Vec(usize)::new(), at)
+	}
+
 	mut method& confined(base: usize, value: usize, at: usize) -> usize {
 		let facts = Vec(usize)::new();
 		facts.push(self.tree.stated("", value, at));
+		self.wrapped(base, facts, at)
+	}
+
+	mut method& wrapped(base: usize, facts: Vec(usize), at: usize) -> usize {
 		let fields = Vec(usize)::new();
 		fields.push(self.tree.bound("", base, at));
 		let field_list = self.tree.list(&fields);
@@ -2504,7 +2528,7 @@ impl Parser {
 		})
 	}
 
-	mut method& update(at: usize) -> usize {
+	mut method& update(atomic: bool, at: usize) -> usize {
 		let target = self.bare();
 		let lines = Vec(usize)::new();
 		if self.eat("with") {
@@ -2526,7 +2550,7 @@ impl Parser {
 		self.tree.add(Node {
 			kind: UPDATE,
 			at: at,
-			payload: Update { target: target, lines: list, body: body },
+			payload: Update { target: target, lines: list, body: body, atomic: atomic },
 		})
 	}
 
@@ -2632,7 +2656,11 @@ impl Parser {
 		}
 		if self.starts("update") {
 			self.at += 1;
-			return self.update(at);
+			return self.update(false, at);
+		}
+		if self.is("atomic") && self.ahead_is(1, "update") && self.ahead(2).kind == WORD {
+			self.at += 2;
+			return self.update(true, at);
 		}
 		self.assignment(at)
 	}

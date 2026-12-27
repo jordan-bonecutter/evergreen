@@ -4,8 +4,6 @@
 program compiled to wasm32, and keeps it in step with a model.
 
 ```evg
-type Html = Element<isize>;
-
 type Counter = struct {
     count: isize;
 };
@@ -15,11 +13,11 @@ impl App<isize> for Counter {
         self.count += step;
     }
 
-    method& view() -> Html {
-        Html::div()
-            .with(Html::button("-").on_click(-1))
-            .with(Html::span("{self.count}"))
-            .with(Html::button("+").on_click(1))
+    method& view() -> Element<isize> {
+        Element<isize>::div()
+            .with(Element<isize>::button("-").on_click(-1))
+            .with(Element<isize>::span("{self.count}"))
+            .with(Element<isize>::button("+").on_click(1))
     }
 }
 
@@ -72,7 +70,7 @@ with its `expected`, as `examples/ui/check.sh` does (see Testing in
 
 `examples/html/docs/` is a documentation viewer: it fetches the `std/`
 sources as one file (each starts with a form feed and its path), reads their
-declarations in Evergreen and shows them; `doc.evg` is the same reader as a
+declarations in Evergreen and shows them; `doc/` is the same reader as a
 command, `doc std::vec`.
 
 | `Element<M>` | |

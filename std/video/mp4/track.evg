@@ -67,18 +67,16 @@ fn entry(stbl: Option(Atom)) -> Option(Atom) {
 	first
 }
 
-type Found = Result<Option(Track), Error>;
-
 impl Track {
-	fn parse(trak: str, file: str) -> Found {
+	fn parse(trak: str, file: str) -> Result<Option(Track), Error> {
 		let mdia = Atoms::of_kind(trak, MDIA);
 		if handler(mdia) != VIDE {
-			return Found::Ok(Option(Track)::None());
+			return Result<Option(Track), Error>::Ok(Option(Track)::None());
 		}
 		let stbl = inside(inside(mdia, MINF), STBL);
 		let avc = entry(stbl);
 		if stbl is None || avc is None {
-			return Found::Ok(Option(Track)::None());
+			return Result<Option(Track), Error>::Ok(Option(Track)::None());
 		}
 		let reader = Reader::over((avc as Some).body);
 		reader.skip(24);
@@ -87,17 +85,17 @@ impl Track {
 		reader.skip(50);
 		let avcc = Atoms::of_kind(reader.rest(), AVCC);
 		if reader.short || avcc is None {
-			return Found::Err(Error::HEADER);
+			return Result<Option(Track), Error>::Err(Error::HEADER);
 		}
 		let config = Config::parse((avcc as Some).body);
 		if config is None {
-			return Found::Err(Error::HEADER);
+			return Result<Option(Track), Error>::Err(Error::HEADER);
 		}
 		let found = samples((stbl as Some).body, file);
 		if found is None {
-			return Found::Err(Error::SAMPLES);
+			return Result<Option(Track), Error>::Err(Error::SAMPLES);
 		}
-		Found::Ok(
+		Result<Option(Track), Error>::Ok(
 			Option(Track)::Some(Track {
 				timescale: timescale(mdia),
 				width: width,

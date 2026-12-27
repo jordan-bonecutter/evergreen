@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client, position, uri } from './client.mjs';
 
@@ -188,6 +189,25 @@ await check('completion knows receiver types, struct literal fields and gives sn
   client.change(main, mainText);
 });
 
+await check('completion through a nominal type lists its own impl, as for a refinement', async () => {
+  try {
+    for (const declared of ['type Ticket = usize;', 'type Ticket = usize where self != 0;']) {
+      const declaring = `\n${declared}\n\nimpl Ticket {\n\tmethod later() -> usize {\n\t\tself.into_usize() + 1\n\t}\n}\n`;
+      const done = client.checked();
+      client.change(main, mainText.replace('\tcounter.bump(2);\n', '\tcounter.bump(2);\n\tlet id: Ticket = 4;\n') + declaring);
+      await done;
+      const typed = mainText.replace('\tcounter.bump(2);\n', '\tcounter.bump(2);\n\tlet id: Ticket = 4;\n\tid.l\n') + declaring;
+      client.change(main, typed);
+      const p = at(typed, '\tid.l', 5);
+      const members = await client.at('textDocument/completion', main, p.line, p.character);
+      const labels = members.items.map((item) => item.label);
+      assert.deepEqual(labels, ['later'], declared);
+    }
+  } finally {
+    client.change(main, mainText);
+  }
+});
+
 await check('semantic tokens tell parameters, locals, fields and calls apart', async () => {
   const tokens = await client.request('textDocument/semanticTokens/full', { textDocument: { uri: uri(main) } });
   const decoded = [];
@@ -310,6 +330,23 @@ await check('a module named as a type is an error, and definition and hover go t
   client.change(modules, text);
 });
 
+await check('a subdirectory names the root package main::, and definition follows it', async () => {
+  const user = `${here}/rooted/sub/user.evg`;
+  const text = readFileSync(user, 'utf8');
+  const done = client.checked();
+  client.open(user, text);
+  assert.equal(await done, 'verified');
+  const shape = `${here}/rooted/shape.evg`;
+  const root = await request(client, 'textDocument/definition', user, text, 'main::shape::Shape', 0);
+  assert.equal(root[0].uri, uri(shape));
+  const file = await request(client, 'textDocument/definition', user, text, 'main::shape::Shape', 6);
+  assert.equal(file[0].uri, uri(shape));
+  assert.equal(file[0].range.start.line, 0);
+  const item = await request(client, 'textDocument/definition', user, text, 'main::shape::unit', 13);
+  assert.equal(item[0].uri, uri(shape));
+  assert.equal(item[0].range.start.line, at(readFileSync(shape, 'utf8'), 'fn unit').line);
+});
+
 await check('hover lists the long facts after the short ones: item facts, then what a slot holds', async () => {
   const facts = `${here}/facts/main.evg`;
   const text = readFileSync(facts, 'utf8');
@@ -323,6 +360,48 @@ await check('hover lists the long facts after the short ones: item facts, then w
   assert.ok(known.indexOf('v.len') < forall, known);
   const held = await request(client, 'textDocument/hover', facts, text, 'let shown', 5);
   assert.match(held.contents.value, /- `held holds a \w+`/);
+});
+
+await check('wrong argument types, unknown methods and syntax errors are shown after open and after every change, in a program and alone', async () => {
+  const cases = [
+    [`${here}/errors/shape.evg`, 'squared(self.side)', 'let flag = self.side > 1;'],
+    [`${here}/alone/loose.evg`, 'squared(3)', 'let flag = true;'],
+  ];
+  for (const [path, call, binding] of cases) {
+    const clean = readFileSync(path, 'utf8');
+    const variants = [
+      [clean.replace(call, 'squared(flag)'), 'expected `u8`, found `bool`', 'squared(flag)', 8],
+      [clean.replace(call, 'flag.cube()'), '`bool` has no method `cube`', 'flag.cube()', 9],
+      [clean.replace(binding, 'let = ;'), 'expected a name, found `=`', 'let = ;', 4],
+    ];
+    for (let i = 0; i < variants.length; i++) {
+      const [text, message, needle, offset] = variants[i];
+      const waiting = settled(client, path, (d) => d.some((one) => one.message.startsWith(message)));
+      if (i === 0) client.open(path, text);
+      else client.change(path, text);
+      const diagnostics = await waiting;
+      const shown = diagnostics.find((one) => one.message.startsWith(message));
+      assert.deepEqual(shown.range.start, at(text, needle, offset), `${path}: ${message}`);
+    }
+    const back = settled(client, path, (d) => d.length === 0);
+    client.change(path, clean);
+    await back;
+  }
+});
+
+await check('a check that stops in a file the editor does not show says so at the top of the open file', async () => {
+  const cacheHome = process.env.XDG_CACHE_HOME || join(homedir(), '.cache');
+  mkdirSync(join(cacheHome, 'evg'), { recursive: true });
+  const away = mkdtempSync(join(cacheHome, 'evg', 'stopped-'));
+  writeFileSync(`${away}/main.evg`, 'use helper::twice;\n\nfn main() {\n\tprint("{twice(2)}\\n");\n}\n');
+  writeFileSync(`${away}/helper.evg`, 'fn twice(x: usize) -> usize {\n\tlet = x;\n\tx * 2\n}\n');
+  const path = `${away}/main.evg`;
+  const waiting = settled(client, path, (d) => d.length > 0);
+  client.open(path);
+  const diagnostics = await waiting;
+  assert.deepEqual(diagnostics[0].range.start, { line: 0, character: 0 });
+  assert.match(diagnostics[0].message, /^the check stopped in .*\/helper\.evg:2:6, before reaching this file's errors: expected a name, found `=`$/);
+  assert.equal(diagnostics[0].relatedInformation[0].location.uri, uri(`${away}/helper.evg`));
 });
 
 await check('diagnostics follow unsaved edits', async () => {

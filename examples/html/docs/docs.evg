@@ -1,7 +1,6 @@
 use declaration::Declaration;
 use message::Message;
 use module::Module;
-use paint::Html;
 use paint::painted;
 use std::html::app::App;
 use std::html::element::Element;
@@ -53,9 +52,9 @@ impl Docs {
 		groups
 	}
 
-	method& link(at: usize, text: String) -> Html {
+	method& link(at: usize, text: String) -> Element<Message> {
 		let module = self.modules.try_index(at).or_panic();
-		Html::new("a")
+		Element<Message>::new("a")
 			.attribute("href", "#{slug(module.path.as_str())}")
 			.text(text)
 			.on_click(Message::Select(at))
@@ -65,16 +64,16 @@ impl Docs {
 		self.chosen is Some && (self.chosen as Some) == at
 	}
 
-	method& nav() -> Html {
-		let nav = Html::new("nav").with(
-			Html::input(self.query.copy())
+	method& nav() -> Element<Message> {
+		let nav = Element<Message>::new("nav").with(
+			Element<Message>::input(self.query.copy())
 				.attribute("type", "search")
 				.attribute("placeholder", "Search names")
 				.attribute("aria-label", "Search names")
 				.on_input(Message::Typed())
 		);
 		for group in self.groups().iter() {
-			let list = Html::new("ul");
+			let list = Element<Message>::new("ul");
 			let open = group.0 == self.root();
 			for at in group.1.iter() {
 				let link = self.link(
@@ -82,43 +81,45 @@ impl Docs {
 					"{leaf(self.modules.try_index(*at).or_panic().path.as_str())}",
 				);
 				list = list.with(
-					Html::new("li").with(
+					Element<Message>::new("li").with(
 						if self.chosen(*at) { link.attribute("class", "on") } else { link }
 					)
 				);
 				open = open || self.chosen(*at);
 			}
-			let summary = Html::new("summary")
+			let summary = Element<Message>::new("summary")
 				.text("{group.0} ")
-				.with(Html::new("small").text("{group.1.len}"));
-			nav = nav.with(Html::new("details").flag("open", open).with(summary).with(list));
+				.with(Element<Message>::new("small").text("{group.1.len}"));
+			nav = nav.with(
+				Element<Message>::new("details").flag("open", open).with(summary).with(list)
+			);
 		}
 		nav
 	}
 
-	method& module(at: usize) -> Html {
+	method& module(at: usize) -> Element<Message> {
 		let module = self.modules.try_index(at).or_panic();
-		let meta = Html::new("p")
+		let meta = Element<Message>::new("p")
 			.attribute("class", "meta")
 			.text("{module.file} · {module.lines} lines");
 		for used in module.uses.iter() {
 			let target = self.find(parent(*used));
-			meta = meta.with(Html::span(" · "));
+			meta = meta.with(Element<Message>::span(" · "));
 			meta = meta.with(
 				if target is Some {
 					self.link(target as Some, "{*used}")
 				} else {
-					Html::span("{*used}").attribute("class", "use")
+					Element<Message>::span("{*used}").attribute("class", "use")
 				}
 			);
 		}
-		let page = Html::div()
+		let page = Element<Message>::div()
 			.key(at + 1)
 			.reveal()
 			.with(
-				Html::div()
+				Element<Message>::div()
 					.with(
-						Html::new("h2")
+						Element<Message>::new("h2")
 							.attribute("id", slug(module.path.as_str()))
 							.text(module.path.copy())
 					)
@@ -126,13 +127,15 @@ impl Docs {
 			);
 		if module.items.len == 0 {
 			return page.with(
-				Html::new("p").attribute("class", "empty").text("This module declares nothing.")
+				Element<Message>::new("p")
+					.attribute("class", "empty")
+					.text("This module declares nothing.")
 			);
 		}
-		let index = Html::div().attribute("class", "index");
+		let index = Element<Message>::div().attribute("class", "index");
 		for i in 0..module.items.len {
 			index = index.with(
-				Html::new("a").attribute("href", "#i{i}").text("{module.items[i].name}")
+				Element<Message>::new("a").attribute("href", "#i{i}").text("{module.items[i].name}")
 			);
 		}
 		page = page.with(index);
@@ -142,10 +145,10 @@ impl Docs {
 		page
 	}
 
-	method& overview() -> Html {
+	method& overview() -> Element<Message> {
 		let declarations: usize = 0;
 		let members: usize = 0;
-		let hits = Html::div().attribute("class", "hits");
+		let hits = Element<Message>::div().attribute("class", "hits");
 		for at in 0..self.modules.len {
 			let module = &self.modules[at];
 			declarations += module.items.len;
@@ -161,24 +164,24 @@ impl Docs {
 			}
 			if parent(module.path.as_str()) == self.root() && shown > 0 {
 				hits = hits.with(
-					self.link(at, "{module.path} ").with(Html::new("small").text(names))
+					self.link(at, "{module.path} ").with(Element<Message>::new("small").text(names))
 				);
 			}
 		}
 		let meta = "{self.modules.len} modules · {declarations} declarations · {members} members. Signatures, facts and contracts are read from the source; bodies are left out. Pick a module or search a name.";
-		Html::div()
+		Element<Message>::div()
 			.key(0)
 			.with(
-				Html::div()
-					.with(Html::new("h2").text("{self.root()}"))
-					.with(Html::new("p").attribute("class", "meta").text(meta))
+				Element<Message>::div()
+					.with(Element<Message>::new("h2").text("{self.root()}"))
+					.with(Element<Message>::new("p").attribute("class", "meta").text(meta))
 			)
 			.with(hits)
 	}
 
-	method& search() -> Html {
+	method& search() -> Element<Message> {
 		let wanted = self.query.as_str().trim();
-		let hits = Html::div().attribute("class", "hits");
+		let hits = Element<Message>::div().attribute("class", "hits");
 		let count: usize = 0;
 		for at in 0..self.modules.len {
 			let module = &self.modules[at];
@@ -186,7 +189,7 @@ impl Docs {
 				if count < 300 && !(item.kind is Impl) && mentions(item.name, wanted) {
 					hits = hits.with(
 						self.link(at, "{item.kind.label()} {item.name} ")
-							.with(Html::new("small").text(module.path.copy()))
+							.with(Element<Message>::new("small").text(module.path.copy()))
 					);
 					count += 1;
 				}
@@ -194,7 +197,11 @@ impl Docs {
 					if count < 300 && mentions(member.name, wanted) {
 						hits = hits.with(
 							self.link(at, "{first_line(member.signature)} ")
-								.with(Html::new("small").text("{module.path} · {item.name}"))
+								.with(
+									Element<Message>::new("small").text(
+										"{module.path} · {item.name}"
+									)
+								)
 						);
 						count += 1;
 					}
@@ -208,13 +215,13 @@ impl Docs {
 		} else {
 			" matches"
 		};
-		let results = Html::div()
+		let results = Element<Message>::div()
 			.key(self.modules.len + 1)
-			.with(Html::div().with(Html::new("h2").text("{count}{more}")))
+			.with(Element<Message>::div().with(Element<Message>::new("h2").text("{count}{more}")))
 			.with(hits);
 		if count == 0 {
 			return results.with(
-				Html::new("p")
+				Element<Message>::new("p")
 					.attribute("class", "empty")
 					.text("No declaration has that in its name.")
 			);
@@ -240,7 +247,7 @@ impl App<Message> for Docs {
 		}
 	}
 
-	method& view() -> Html {
+	method& view() -> Element<Message> {
 		let shown = if self.query.as_str().trim().len > 1 {
 			self.search()
 		} else if self.chosen is Some {
@@ -248,43 +255,43 @@ impl App<Message> for Docs {
 		} else {
 			self.overview()
 		};
-		let header = Html::new("header")
+		let header = Element<Message>::new("header")
 			.with(
-				Html::new("h1").with(
-					Html::new("a")
+				Element<Message>::new("h1").with(
+					Element<Message>::new("a")
 						.attribute("href", "#")
 						.text("Evergreen std")
 						.on_click(Message::Back())
 				)
 			)
-			.with(Html::span("{self.modules.len} modules, read by Evergreen"))
+			.with(Element<Message>::span("{self.modules.len} modules, read by Evergreen"))
 			.with(
-				Html::new("a")
+				Element<Message>::new("a")
 					.attribute("href", "./")
 					.attribute("class", "board")
 					.text("Back to the board")
 			);
-		Html::div()
+		Element<Message>::div()
 			.with(header)
 			.with(
-				Html::div()
+				Element<Message>::div()
 					.attribute("class", "wrap")
 					.with(self.nav())
-					.with(Html::new("main").with(shown))
+					.with(Element<Message>::new("main").with(shown))
 			)
 	}
 }
 
-fn item(at: usize, item: &Declaration) -> Html {
-	let section = Html::new("section")
+fn item(at: usize, item: &Declaration) -> Element<Message> {
+	let section = Element<Message>::new("section")
 		.attribute("class", "item")
 		.attribute("id", "i{at}")
-		.with(Html::new("h3").text("{item.kind.label()}"))
+		.with(Element<Message>::new("h3").text("{item.kind.label()}"))
 		.with(painted("", item.signature, if item.kind is Impl { "" } else { item.name }));
 	if item.members.len == 0 {
 		return section;
 	}
-	let members = Html::div().attribute("class", "members");
+	let members = Element<Message>::div().attribute("class", "members");
 	for member in item.members.iter() {
 		members = members.with(painted("m", member.signature, member.name));
 	}

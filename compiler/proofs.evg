@@ -265,6 +265,7 @@ impl Proofs {
 	) {
 		let kind = inst.kind;
 		let call = kind == Inst::CALL || kind == Inst::OP;
+		let headed = kind == Inst::NUMBER && inst.size == 0 && inst.list != 0;
 		let typed = (kind == Inst::NUMBER && inst.ty == lowering.meta)
 			|| kind == Inst::TAG
 			|| kind == Inst::NARROW
@@ -291,6 +292,7 @@ impl Proofs {
 				made.word(inst.offset)
 			},
 			number: if call
+				|| headed
 				|| typed
 				|| supposed
 				|| kind == Inst::DATA_ADDRESS
@@ -301,6 +303,7 @@ impl Proofs {
 				made.word(inst.number)
 			},
 			list: if call
+				|| headed
 				|| kind == Inst::LITERAL
 				|| kind == Inst::IDEALIZE
 				|| (kind == Inst::NUMBER && inst.size != 0)
@@ -340,6 +343,9 @@ impl Proofs {
 		}
 		if call || kind == Inst::LITERAL || kind == Inst::DATA_ADDRESS || kind == Inst::BIND {
 			self.rest(lowering, borrows, inst, into);
+		}
+		if headed {
+			into.join(self.node(lowering, borrows, (inst.list - 1) * KINDS + CALLEE));
 		}
 		if kind == Inst::NUMBER {
 			for i in 0..inst.size {

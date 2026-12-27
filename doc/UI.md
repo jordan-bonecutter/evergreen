@@ -14,8 +14,6 @@ instead; see `doc/HTML.md`. Text input (through a hidden `<input>`) and an
 accessibility tree are planned, not built.
 
 ```evg
-type Html = Node<isize>;
-
 const PLAIN = TextStyle { face: Face::PLATFORM, size: 16.0, colour: Colour::BLACK, tracking: 0.0 };
 
 type Counter = struct {
@@ -27,13 +25,13 @@ impl App<isize> for Counter {
         self.count += step;
     }
 
-    method& view() -> Html {
-        Html::row(
+    method& view() -> Node<isize> {
+        Node<isize>::row(
             Line { gap: 8.0, along: Align::Start(), across: Align::Center() },
-            Vec<Html>::new()
-                .with(Html::text("-", PLAIN).on_click(-1))
-                .with(Html::text("{self.count}", PLAIN))
-                .with(Html::text("+", PLAIN).on_click(1)),
+            Vec<Node<isize>>::new()
+                .with(Node<isize>::text("-", PLAIN).on_click(-1))
+                .with(Node<isize>::text("{self.count}", PLAIN))
+                .with(Node<isize>::text("+", PLAIN).on_click(1)),
         )
             .background(Paint::Solid(Colour::WHITE))
     }
@@ -359,8 +357,6 @@ press counts only with the main button (`button` 0). The canvas is
 `touch-action:none`, so the browser neither scrolls nor zooms it. A hold's
 deadline is a timer on node 0.
 
-`type Html = Node<Message>;` saves writing the message type at every element.
-
 **Parts.** A part of a page is a function that gives a `Node`. One that has no
 messages of its own is generic over them: the dashboard's
 `round<M: Copy>(label, message: M) -> Node<M>` is a round button in any page
@@ -431,7 +427,7 @@ The glue is `platforms/wasm32-web/evergreen.mjs`, shared with `std::html`:
 `std::random` work; output goes to the console.
 
 **GL.** `platforms/wasm32-web/gles.evg` has the functions, names and
-signatures of `platforms/android/gles.evg`, so `std::ui::gles::renderer`
+signatures of `platforms/parts/gles/gles.evg`, so `std::ui::gles::renderer`
 compiles unchanged for both: WebGL2 is GLES3, which takes the renderer's
 GLSL ES 1.00 shaders, its `GL_ALPHA` atlas and its `GL_RGBA` pictures. Each
 wrapper that hands memory to JavaScript says its bounds as the Android one
@@ -494,7 +490,7 @@ did.
 - `examples/ui/node_masks`: render targets made, bound, composited, reused,
   made again after a lost context and deleted (Render targets).
 
-`examples/android_ui/check.sh` also builds `examples/android_ui/web.evg`,
+`examples/android_ui/check.sh` also builds `examples/android_ui/web/`,
 the stand-in's page with its picture and faces, for the web, and compares
 the GL calls of its first frame with those of the stand-in's first frame:
 the same, checksums of the vertices, indices and atlas included. Pixels are
@@ -573,7 +569,7 @@ takes its share and fixes nothing.
 grown box still takes its share, and only what is inside it is that wide.
 
 ```evg
-Html::row(Line::start(0.0), Vec<Html>::new()
+Node<Message>::row(Line::start(0.0), Vec<Node<Message>>::new()
 	.with(label.width(80.0).grow())
 	.with(button))
 ```
@@ -584,10 +580,10 @@ gives the label's element all the room the button leaves, with the label
 child the whole box, so there is nothing left over to share.
 
 ```evg
-Html::stack(Place::CENTRE, Vec<Html>::new().with(dot.grow()))
+Node<Message>::stack(Place::CENTRE, Vec<Node<Message>>::new().with(dot.grow()))
 ```
 
-draws the dot as `Html::stack(Place::CENTRE, Vec<Html>::new().with(dot))`
+draws the dot as `Node<Message>::stack(Place::CENTRE, Vec<Node<Message>>::new().with(dot))`
 does. The layout notes it as it places the stack's children, and the
 platform says it once, as it does a missing face: `no grow in a stack` on
 the web's console and in Android's log (`Layout::untold()`). The Android
@@ -600,7 +596,7 @@ A wrapper is a method returning a new element around the one it is called
 on, so a chain reads inside out, one per line:
 
 ```evg
-Html::text(name(at), lettering(18.0, Colour::WHITE))
+Node<Message>::text(name(at), lettering(18.0, Colour::WHITE))
 	.margin(Edges::all(10.0))
 	.rounded(fill, 10.0)
 	.grow()
@@ -834,12 +830,12 @@ than fit in it; one that draws nothing is not held at all. Because a path is
 flattened in device pixels, its tiles belong to the scale they were drawn
 at, so a zoom that changes the scale every frame makes new tiles every
 frame, and they churn through the path region alone.
-`examples/ui_native/strokes.evg` bends six 16-point guides through 600
+`examples/ui_native/strokes/` bends six 16-point guides through 600
 frames of steering beside a text: the atlas stays 512 wide, a few dozen
 stroke tiles are held at the end, each eviction marks the path region's
 rows dirty down to the last so the renderer uploads them again, and no frame
 writes a glyph's rows again; a frame of three strokes too big for the path
-region evicts the strokes, then clears and grows the atlas to 1024. `examples/ui_native/paths.evg`
+region evicts the strokes, then clears and grows the atlas to 1024. `examples/ui_native/paths/`
 zooms a dashed cubic, an even-odd star, two rings and a stroked circle
 beside a line of text from scale 1 to 1.5 and back three times over 600
 frames: the atlas stays 512 wide, a few dozen path tiles are held at most,
@@ -927,7 +923,7 @@ software renderer multiplies the same four, never all of them.
 `examples/ui/masks` nests five, the outermost a mask that would leave
 nothing, and its check (`uniforms.mjs`) works out the alpha the GL
 uniforms it recorded give at 50 pixels and compares each with the software
-renderer's pixel there; `examples/ui_native/masks.evg` checks that five
+renderer's pixel there; `examples/ui_native/masks/` checks that five
 draw as their innermost four.
 
 Natively the display list has `Command::Mask(MaskBox)` and `Unmask`
@@ -1006,7 +1002,7 @@ inside is within it.
 `software::render` keeps a stack of scratch `Image`s, two for each open
 layer the size of its box, draws each subtree into its own, and draws the
 composite quad by taking, at each pixel, the content's premultiplied texel
-times the mask's alpha. `examples/ui_native/node_masks.evg` checks that a
+times the mask's alpha. `examples/ui_native/node_masks/` checks that a
 gradient masked by an icon is the gradient times the icon's alpha within 1
 at every pixel, inside a fade, at opacity 0.5, nested in the content and in
 the mask, with fades inside either subtree, under a clip, that only the
@@ -1057,8 +1053,8 @@ composite program, with the mask term, at the first composite under a
 mask), then releases both targets. A layer whose targets cannot be made is
 not drawn, nor anything inside it.
 
-The GL calls are declared once in `platforms/android/gles.evg` (which iOS
-links to) and `platforms/wasm32-web/gles.evg`, each a `trustme` with its
+The GL calls are declared once in `platforms/parts/gles/gles.evg` (which
+Android and iOS name in their `parents`) and `platforms/wasm32-web/gles.evg`, each a `trustme` with its
 contract:
 
 | Function | GL | Contract |
@@ -1268,7 +1264,7 @@ it one (`.width` and `.height`, `.grow()`, or a stretching parent). A
 corners; a clip further out cuts it at its rectangle.
 
 Tests: `tests/ui_picture.evg` (fits, refusals, identity, the texture cache,
-BGRA); `examples/ui_native/pictures.evg` (a hand-made display list with a
+BGRA); `examples/ui_native/pictures/` (a hand-made display list with a
 clip and an opacity, and a page with a picture rounded by a clip directly around it
 and one cut by its parent's clip, `Clip` directly around a `Picture`: the batch's draws and quads and the
 software renderer's pixels); `examples/ui/picture`; and the stand-in, whose
@@ -1368,7 +1364,7 @@ dropped, so the next lift finds none; one asked of the new picture, never
 on the page, is still unread at the end. `check.sh` checks that the frame
 after the second frame that samples is the frame before it. Touches alone:
 `tests/ui_gestures.evg`; the software renderer:
-`examples/ui_native/pictures.evg`.
+`examples/ui_native/pictures/`.
 
 ### Streamed frames
 
@@ -1438,7 +1434,7 @@ Tests: `tests/ui_feeds.evg` opens a feed, shows frames into it (a copy:
 the bytes changed after a show do not reach it; the two buffers alternate
 and keep their capacity), refuses short, empty, unaligned, too narrow and
 too wide frames, a stride past 16384, a height past 4096 and a dropped,
-stale or forged handle, and opens a slot again with a new generation. `examples/ui_native/feeds.evg` draws a 4 by 2
+stale or forged handle, and opens a slot again with a new generation. `examples/ui_native/feeds/` draws a 4 by 2
 frame in a stride of 12 (black, white, red, red over green, green, blue,
 blue, with bright padding past the width) through the software renderer,
 filling, mirrored, contained, and covering mirrored (the middle two pixels
@@ -1637,7 +1633,7 @@ one passage, in the tree's order, so a paragraph is a selectable `column`
 of one-line texts:
 
 ```evg
-Html::column(Line::start(2.0), lines).selectable(Colour::SELECTION)
+Node<Message>::column(Line::start(2.0), lines).selectable(Colour::SELECTION)
 ```
 
 The selection is the stage's, not the app's: it is not in the model, needs
@@ -1706,7 +1702,7 @@ difference between 1200 frames and 200, per frame; before is the same
 dashboard written with the `Style` node this replaced (210 nodes and boxes).
 The app builds `Node<Message>` directly; the second pair of columns is the
 same frame in a harness that `map`s the whole page into its own message
-type every frame, as `frame.evg` does.
+type every frame, as `frame/` does.
 
 | | before | now | mapped, before | mapped, now |
 |---|---:|---:|---:|---:|
@@ -1725,7 +1721,7 @@ a handler, and the update walks only the subtrees that animate.
 |---|---:|
 | rasterizing 100 glyphs at 32px, read out of the cells | 3.48M |
 
-`examples/ui_native/frame.evg` times an animated frame end to end: the
+`examples/ui_native/frame/` times an animated frame end to end: the
 dashboard's speed climbs by a `Tween` driven by `on_frame`, a frame each
 16.7 ms, and each frame is timed with `Instant::now()` around the stage's
 steps: the `on_frame` updates, `view()`, `Layout::run`, `DisplayList::build`
@@ -2030,7 +2026,7 @@ software renderer, a per-pixel reference, is the whole cost.
    stored in the tree (`on_input(Message::typed)`), so there is no function
    pointer for it, and `update` takes the `Event` beside the message.
 3. **Type arguments are not told from the expected type.** `Node<Message>::text(..)`
-   at every element, hence the `Html` alias.
+   at every element, written in full: a `type` naming it would be a new type.
 4. **A generic method needs its type arguments**, so a `list.each(items, fn)`
    that maps a closure over an iterator cannot be chained; lists are built
    with a `for`.

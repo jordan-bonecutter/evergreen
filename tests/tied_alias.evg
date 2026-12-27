@@ -2,7 +2,7 @@ use std::arena::Arena;
 use std::id::Id;
 
 type Area<Home: ideal Arena<Area<Home>>> = struct {
-	parent: Option<Id<Area<Home>, In: Home>>;
+	parent: Option<Spot<Home: Home>>;
 	weight: usize;
 };
 
@@ -22,23 +22,27 @@ type Areas = struct {
 impl Areas {
 	fn new() -> Self {
 		let all = Arena<Area<Home: all>>::new();
-		let none = all.push(Area<Home: all> { parent: Option<Spot<Home: all>>::None(), weight: 0 });
+		let none = Spot<Home: all>(
+			all.push(Area<Home: all> { parent: Option<Spot<Home: all>>::None(), weight: 0 })
+		);
 		Self { all: all, none: none, table: Vec<Spot<Home: all>>::filled(none, 4) }
 	}
 
 	mut method& make(parent: Spot<Home: self.all>, weight: usize) -> Spot<Home: self.all> {
-		let made = self.all.push(Area<Home: self.all> {
-			parent: Option<Spot<Home: self.all>>::Some(parent),
-			weight: weight,
-		});
+		let made = Spot<Home: self.all>(
+			self.all.push(Area<Home: self.all> {
+				parent: Option<Spot<Home: self.all>>::Some(parent),
+				weight: weight,
+			})
+		);
 		*self.table.try_index(weight & 3).or_panic() = made;
 		made
 	}
 
 	method& above(area: Spot<Home: self.all>, weight: usize) -> Spot<Home: self.all> {
 		let at = area;
-		while self.all.try_index(at).or_panic().weight > weight {
-			at = self.all.try_index(at).or_panic().parent.or_panic();
+		while self.all.try_index(*at.base()).or_panic().weight > weight {
+			at = self.all.try_index(*at.base()).or_panic().parent.or_panic();
 		}
 		at
 	}
@@ -66,5 +70,7 @@ fn main() {
 	let borrows = Borrows::new();
 	let one = borrows.lend(5);
 	let two = borrows.areas.make(one, 9);
-	print("{borrows.areas.above(two, 6).at} {borrows.loans.try_index(0).or_panic().area.at}\n");
+	print(
+		"{borrows.areas.above(two, 6).base().at} {borrows.loans.try_index(0).or_panic().area.base().at}\n"
+	);
 }

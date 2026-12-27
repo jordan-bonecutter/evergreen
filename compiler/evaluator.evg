@@ -434,15 +434,13 @@ impl Evaluator {
 	method& package_files(home: str) -> Vec(str) {
 		let files = Vec(str)::new();
 		let named = HashMap(str, bool)::new();
-		let directory = home;
-		let more = true;
-		while more {
-			let shelves = self.roots.shelves(directory);
+		let directory = Option(str)::Some(home);
+		while directory is Some {
+			let shelves = self.roots.shelves(directory.or_panic());
 			for i in 0..shelves.len {
 				self.shelf_files(shelves[i], &mut named, &mut files);
 			}
-			more = self.roots.narrows(directory);
-			directory = parent(directory);
+			directory = self.roots.after(directory.or_panic());
 		}
 		files
 	}
@@ -490,7 +488,7 @@ impl Evaluator {
 			return self.package_item(*(known as Some), name, file, at);
 		}
 		let path = self.packages.paths.get(&file);
-		if path is None {
+		if path is None || *path.or_panic() == self.roots.lone {
 			return Option(Value)::None();
 		}
 		let package = self.package(parent(*(path as Some)), at);
@@ -659,6 +657,7 @@ impl Evaluator {
 			return 0;
 		}
 		let value = self.root(first, at);
+		self.main_step(path, at);
 		let i: usize = 1;
 		while value is Some
 			&& (value as Some).kind == Value::DIRECTORY
@@ -1396,6 +1395,7 @@ impl Evaluator {
 	mut method& resolve(path: usize, at: usize) -> Value {
 		let first = self.name_of(self.tree.item(path, 0));
 		let root = self.root(first, at);
+		self.main_step(path, at);
 		if root is None {
 			return self.error(at, "there is no module `{first}`");
 		}
@@ -1419,9 +1419,15 @@ impl Evaluator {
 		if name == "platform" {
 			return Option(Value)::Some(Value::directory(self.roots.platform));
 		}
-		let local = self.enter(self.roots.program, name, at);
-		if local is Some {
-			return local;
+		if name == "main" {
+			return Option(Value)::Some(self.root_package(at));
+		}
+		let found = self.enter(self.roots.program, name, at);
+		if at != 0 && found is Some && found.or_panic().kind == Value::MODULE {
+			self.outside_root(name, at);
+		}
+		if found is Some {
+			return found;
 		}
 		self.requirement_root(name, at)
 	}
@@ -1443,6 +1449,81 @@ impl Evaluator {
 		Option(Value)::Some(Value::directory(folder))
 	}
 
+	mut method& root_package(at: usize) -> Value {
+		if at == 0 {
+			return Value::directory(self.roots.program);
+		}
+		if self.roots.library {
+			self.fail(at, "a library has no root package for `main::` to name");
+		}
+		if self.roots.lone.len != 0 {
+			self.fail(
+				at,
+				"`main::` names a program's root package, and a lone file has none: make the program a directory whose entry is `main.evg`",
+			);
+		}
+		let directory = join(self.roots.program, "main");
+		if self.roots.has_folder(directory) {
+			self.fail(
+				at,
+				"`main` names the root package, so the directory {directory} can never be reached: rename it",
+			);
+		}
+		if parent(self.sources.file_at(at).path) == self.roots.program {
+			self.fail(
+				at,
+				"this file is in the root package, where `main::` names its own package: write the path without it",
+			);
+		}
+		Value::directory(self.roots.program)
+	}
+
+	mut method& outside_root(name: str, at: usize) {
+		if self.roots.library {
+			return;
+		}
+		let from = self.sources.file_at(at).path;
+		if !self.roots.owns(from) {
+			return;
+		}
+		if self.roots.lone.len != 0 {
+			self.fail(
+				at,
+				"`{name}` is a file beside the lone program {self.roots.lone}, which takes in nothing of its directory: make the program a directory whose entry is `main.evg`",
+			);
+		}
+		if parent(from) != self.roots.program {
+			self.fail(
+				at,
+				"`{name}` is in the root package, which a subdirectory names as `main::{name}`",
+			);
+		}
+	}
+
+	mut method& main_step(path: usize, at: usize) {
+		if self.tree.count(path) < 2 || self.name_of(self.tree.item(path, 0)) != "main" {
+			return;
+		}
+		let name = self.name_of(self.tree.item(path, 1));
+		let found = self.enter(self.roots.program, name, at);
+		if found is None {
+			return;
+		}
+		if found.or_panic().kind == Value::DIRECTORY {
+			self.fail(
+				at,
+				"`main` names only the root package's own items; the directory `{name}` is written `{name}::` from anywhere in the program",
+			);
+		}
+		let file = self.packages.paths.get(&found.or_panic().id());
+		if file is Some && defines_main(self.unnoted_text_of(*file.or_panic(), at)) {
+			self.fail(
+				at,
+				"`{name}` holds a `fn main`: it is a program, not part of the root package",
+			);
+		}
+	}
+
 	mut method& enter(directory: str, name: str, at: usize) -> Option(Value) {
 		let shelves = self.roots.shelves(directory);
 		for i in 0..shelves.len {
@@ -1460,8 +1541,9 @@ impl Evaluator {
 				return Option(Value)::Some(Value::directory(inner));
 			}
 		}
-		if self.roots.narrows(directory) {
-			return self.enter(parent(directory), name, at);
+		let next = self.roots.after(directory);
+		if next is Some {
+			return self.enter(next.or_panic(), name, at);
 		}
 		Option(Value)::None()
 	}
@@ -4983,7 +5065,12 @@ impl Evaluator {
 	}
 
 	mut method& path(node: usize, access: Access, scope: usize, at: usize) -> Value {
-		let base = self.eval(access.base, scope);
+		let head = *self.tree.nodes.try_index(access.base).or_panic();
+		let base = if head.kind == NAME && Named::of(&head).name == "main" {
+			self.root_package(at)
+		} else {
+			self.eval(access.base, scope)
+		};
 		self.seeking = scope;
 		if base.kind == Value::FUNCTION {
 			base = self.plain(base, at);
@@ -5090,6 +5177,10 @@ impl Evaluator {
 	}
 
 	mut method& structure(body: Body, scope: usize) -> Value {
+		let built = self.built(body, scope);
+		if built != 0 {
+			return self.eval(built, scope);
+		}
 		let id = self.nominal(TypeInfo::STRUCT, body.fields, body.items, scope);
 		self.types.all.try_index(id).or_panic().facts = body.facts;
 		self.implementing(id, body.traits);
@@ -5101,6 +5192,29 @@ impl Evaluator {
 			}
 		}
 		Value::of_type(id)
+	}
+
+	mut method& built(body: Body, scope: usize) -> usize {
+		if self.tree.count(body.facts) != 0 || self.tree.count(body.fields) != 1 {
+			return 0;
+		}
+		let field = Binding::of(&self.tree.expect(self.tree.item(body.fields, 0), BINDING));
+		let made = *self.tree.nodes.try_index(field.value).or_panic();
+		if field.name.len != 0 || made.kind != CALL {
+			return 0;
+		}
+		let callee = Call::of(&made).callee;
+		if self.tree.nodes.try_index(callee).or_panic().kind == FIELD {
+			return 0;
+		}
+		let found = self.eval(callee, scope);
+		if found.kind != Value::FUNCTION {
+			return 0;
+		}
+		let declaration = self.tree.declarations
+			.try_index(self.functions.try_index(found.id()).or_panic().declaration)
+			.or_panic();
+		if declaration.ideal && !declaration.generic { field.value } else { 0 }
 	}
 
 	mut method& narrowed(id: usize) -> usize {

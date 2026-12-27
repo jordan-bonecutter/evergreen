@@ -56,17 +56,17 @@ fn written(tries: usize) -> Written {
 	Written { attempt: 0, tries: tries, pause: pause(0) }
 }
 
-type Job<B: Future> = OneOf<B, Timeout<Written>>;
-
 fn elapsed(woke: Instant) -> u64 {
 	woke.nanoseconds
 }
 
 fn race<B: Future, F: Copy + Call<usize, B>>(built: F) where B::Out == u64 {
-	let executor = Executor<Job<B>, VirtualTime>::new(VirtualTime::new());
+	let executor = Executor<OneOf<B, Timeout<Written>>, VirtualTime>::new(VirtualTime::new());
 	for tries in 1..6 {
-		executor.spawn(Job<B>::Left(built(tries)));
-		executor.spawn(Job<B>::Right(written(tries).timeout(Nanoseconds { count: 100 })));
+		executor.spawn(OneOf<B, Timeout<Written>>::Left(built(tries)));
+		executor.spawn(
+			OneOf<B, Timeout<Written>>::Right(written(tries).timeout(Nanoseconds { count: 100 }))
+		);
 	}
 	let finished = executor.next();
 	while finished is Some {

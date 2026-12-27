@@ -100,9 +100,10 @@ The font is `font.ttf` beside the executable; `examples/ios/ipa.sh` puts
 Liberation Sans there. The session has no `Driven` tasks yet (those wait on
 `epoll`; iOS has `kqueue`), so an app's `work` and `listens` are not run.
 
-`std::ui::gles` is shared with Android as is: `platforms/ios/gles.evg` and
-the `gl_*` handles are links to Android's, which take `imported` from
-`platform::imports` (a one-line module on each platform).
+`std::ui::gles` is shared with Android as is: `gles.evg` and the `gl_*`
+handles live in `platforms/parts/gles`, a declared parent of both platforms,
+and take `imported` from `platform::imports` (a one-line module on each
+platform).
 `platforms/ios/framebuffer.evg` adds what EAGL needs and EGL did not: a
 framebuffer and a renderbuffer. Metal is the next backend: the same `Batch`,
 its shaders as Metal source compiled on the device by `newLibraryWithSource:`.
