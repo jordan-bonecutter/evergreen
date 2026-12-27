@@ -916,11 +916,12 @@ module.exports = grammar({
       ';',
     ),
 
-    make_type_expression: ($) => seq(
+    make_type_expression: ($) => prec.right(seq(
       field('function', alias('make_type', $.identifier)),
       field('arguments', $.arguments),
       optional(seq('impl', field('members', $.member_list))),
-    ),
+      repeat($.trait_claim),
+    )),
 
     forall_expression: ($) => seq(
       'forall',
