@@ -1,9 +1,10 @@
 use digest::Digest;
 use inputs::consumed;
-use platform::system::CREATE;
-use platform::system::close;
-use std::fs::open_path;
 use std::fs::read_file;
+use std::fs::remove;
+use std::fs::rename;
+use std::fs::write_file;
+use std::random::fill_random;
 
 type Proven = struct {
 	path: str;
@@ -141,13 +142,15 @@ impl Proven {
 			return;
 		}
 		store(&mut self.bytes, 24, self.held.into_u64());
-		let file = open_path(self.path, CREATE, 0x1A4);
-		if file < 0 {
+		let noise: array(u8, 8) = [0; 8];
+		if !fill_random(&mut noise[0..8], 8) {
 			return;
 		}
+		let next = "{self.path}.{u64::read_le(&noise[0..8])}.next";
 		let image = String { bytes: self.bytes.take() };
-		write_all(file, image.as_str());
-		close(file);
+		if !write_file(next.as_str(), image.as_str()) || !rename(next.as_str(), self.path) {
+			remove(next.as_str());
+		}
 	}
 }
 

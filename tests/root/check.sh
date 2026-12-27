@@ -104,4 +104,10 @@ transcript() {
 	echo "no library:"
 	transcript "$out/bin/bare" . -o hello
 } | sed "s#$out#OUT#g" | cmp - "$here/expected.out"
-echo "root ok: the compiler carries its library, --root and EVG_ROOT win and stack as overlays, build is a verb"
+cd "$root"
+relative=$(realpath --relative-to=. "$compiler")
+for spelling in "$relative" "./$relative" "$(realpath "$compiler")" "$root/./$relative"; do
+	env -u EVG_ROOT "$spelling" tests/reject/str_wrong_length.evg -o "$out/spelled" > "$out/spelled.err" 2>&1 || true
+	cmp "$out/spelled.err" tests/reject/str_wrong_length.err
+done
+echo "root ok: the compiler carries its library, --root and EVG_ROOT win and stack as overlays, build is a verb, and errors spell the library the same however the compiler is invoked"
