@@ -9154,6 +9154,15 @@ impl Lowering {
 		if fact.is_none() {
 			self.fail(at, "`{self.show(place.ty)}` has no fact `{access.name}`");
 		}
+		if place.volatile && !update.atomic {
+			self.fail(
+				at,
+				"this place is behind a `&volatile`, so other threads see it: write `atomic update`, whose `by` is one atomic operation",
+			);
+		}
+		if update.atomic && !place.volatile {
+			self.fail(at, "nothing shares this place; write `update`");
+		}
 		if place.volatile {
 			return self.transition(update, place, at);
 		}
@@ -9221,7 +9230,7 @@ impl Lowering {
 		if held == NONE || named.kind != FIELD {
 			self.fail(
 				at,
-				"an `update` of a place behind a `&volatile` is a transition, and its one line is `consistent(place.field)`, `inconsistent(place.field)`, the same of a range `place.field[low..high]`, or `typeof(place.field) == T`",
+				"an `atomic update` is a transition, and its one line is `consistent(place.field)`, `inconsistent(place.field)`, the same of a range `place.field[low..high]`, or `typeof(place.field) == T`",
 			);
 		}
 		let access = Access::of(&named);

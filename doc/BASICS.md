@@ -855,7 +855,7 @@ struct it reads is assumed, and a call given one forgets what was known of
 what it points at. Only a number of a word or less is read through it (a
 struct, a vector or a pointer is refused), and only an atomic operation
 writes through it. It is never given where a `&const T` or `&T` is asked,
-nor taken into a struct with facts outside a transition (see `doc/LOGIC.md`).
+nor taken into a struct with facts outside an `atomic update`, a transition (see `doc/LOGIC.md`).
 
 On x86_64-linux `platform::atomic` has the two atomic operations, each one
 trusted machine instruction whose `ensures` is `atomic(...)`: everything

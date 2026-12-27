@@ -217,6 +217,7 @@
   "prop"
   "forall"
   "update"
+  (atomic)
   "with"
   "by"
 ] @keyword.contract

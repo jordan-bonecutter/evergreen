@@ -20,7 +20,7 @@ fn loaded(log: &volatile Log) -> usize
 	ensures result < LOCKED => consistent(log.bytes[0..result])
 	ensures result >= LOCKED => consistent(log.bytes[0..result - LOCKED])
 {
-	update log.open with {
+	atomic update log.open with {
 		consistent(log.bytes[0..log.state % LOCKED]);
 	} by {
 		atomic_load(&log.state)
@@ -31,7 +31,7 @@ fn taken(log: &volatile Log, seen: usize) -> usize
 	where seen < ROOM
 	ensures result == seen => consistent(log.bytes[seen..ROOM]) && inconsistent(log.bytes[0..seen])
 {
-	update log.shut with {
+	atomic update log.shut with {
 		consistent(log.bytes[log.state - LOCKED..ROOM]);
 	} by {
 		compare_and_swap(&log.state, seen, seen + LOCKED)
@@ -45,7 +45,7 @@ fn published(log: &volatile Log, from: usize, to: usize)
 		&& from <= to
 		&& to <= ROOM
 {
-	update log.open with {
+	atomic update log.open with {
 		consistent(log.bytes[0..to]);
 	} by {
 		log.state = to;
