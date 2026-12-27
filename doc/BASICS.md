@@ -954,16 +954,29 @@ A `&T` result into a struct with facts is checked like a `&mut`: the facts
 must hold whatever the caller writes there, and such a reference is returned
 at once or kept as a `&const`.
 
-A value may refer to itself: `x.a = Option(&const Foo)::Some(&x);`. Such a
-value cannot be moved, dropped while something reads through the
-reference, or outlived by what holds it. Nothing marks it: this is told
-per value, from its borrows:
+A value may refer to itself: `x.a = Option(&const u64)::Some(&x.n);`, or an
+item of `y` may borrow `y`'s own items. Such a value is immovable while that
+borrow lives. Nothing marks it: it is told per value, from its borrows, so a
+`Vec<Foo>` moves freely until the store that makes it refer to itself.
+
+One rule says what may be done with it: an operation may be given the value
+only if its signature does not claim the storage the value borrows. Taking it
+by value claims everything, so `let w = y`, `take(y)`, `return y` and a
+generic `fn f<T>(v: T)` called with it are refused. A `&` claims nothing. A
+`&mut` claims what the callee's `modifies` names behind it, stated or
+inferred: one that writes only `self.count` may be given a `Doc` whose
+`items` refer to themselves; `push`, which may reallocate the items, may not.
 
 ```
-`x` refers to `x`, whose storage has been moved, dropped, reallocated or freed
-this returns a reference to `x`, which does not outlive the call
-a reference to `w` is stored through `y`, but `w` does not outlive the call
+something `y` holds borrows `y`'s own storage, so `y` cannot move, and `grow` claims that storage: it may write `*v`; it may still be lent as `&`, or as `&mut` to a callee whose `modifies` leaves that storage alone
 ```
+
+The borrow ends when what holds it is overwritten (`x.a = None`) or the
+whole value is replaced (`y = Vec::new()`), and the value moves again. A run
+of items is one place for every index, so overwriting `y[0].a` does not end
+a borrow held in `y`'s items; replacing `y` does. When the borrowed storage
+itself is moved or freed by a call not given the holder, the borrow is dead
+and, like any dead borrow, may not be read or handed on.
 
 A copy of a `Copy` one is a new value whose reference still points at the
 original, and sees its writes. Self-reference that must last lives in a
