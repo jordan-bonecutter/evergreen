@@ -1,0 +1,101 @@
+use std::ui::wayland::monitor::Monitor;
+use std::wayland::connection::Connection;
+use std::wayland::message::Message;
+use std::wayland::output::Output;
+use std::wayland::output_event::OutputEvent;
+use std::wayland::registry::Registry;
+use std::wayland::surface::Surface;
+use std::wayland::surface_event::SurfaceEvent;
+
+const MOST_SCALE = 8;
+
+type Outputs = struct {
+	monitors: Vec<Monitor>;
+	entered: Vec<u32>;
+};
+
+impl Outputs {
+	fn new() -> Self {
+		Self { monitors: Vec::new(), entered: Vec::new() }
+	}
+
+	method& scale() -> usize {
+		let scale: usize = 1;
+		for monitor in self.monitors.iter() {
+			if self.entered.contains(&monitor.id) && monitor.scale > 0 {
+				scale = scale.max(monitor.scale.into_usize());
+			}
+		}
+		scale.min(MOST_SCALE)
+	}
+
+	mut method& monitor(output: (u32, u32), registry: &Registry, wire: &mut Connection) {
+		let (name, version) = output;
+		if version < 2 {
+			return;
+		}
+		let id = registry.bind(name, "wl_output", 2, wire);
+		self.monitors.push(Monitor { name: name, id: id, scale: 1 });
+	}
+
+	mut method& removed(name: u32) {
+		let at: usize = 0;
+		while at < self.monitors.len {
+			if self.monitors[at].name == name {
+				let gone = self.monitors.remove(at);
+				self.left(gone.id);
+			} else {
+				at += 1;
+			}
+		}
+	}
+
+	mut method& moved(message: &Message) -> bool {
+		let event = Surface::event(message);
+		if event is None {
+			return false;
+		}
+		match event.unwrap() {
+			Entered(output) => {
+				self.entered.push(output);
+			}
+			Left(output) => {
+				self.left(output);
+			}
+			Ignored => {}
+		}
+		true
+	}
+
+	mut method& left(output: u32) {
+		let at: usize = 0;
+		while at < self.entered.len {
+			if self.entered[at] == output {
+				self.entered.remove(at);
+			} else {
+				at += 1;
+			}
+		}
+	}
+
+	mut method& scaled(message: &Message) -> bool {
+		let found = self.monitors
+			.iter()
+			.position(fn(monitor: &Monitor) -> bool { monitor.id == message.object });
+		if found is None {
+			return true;
+		}
+		let event = Output::event(message);
+		if event is None {
+			return false;
+		}
+		let told = event.unwrap();
+		if told is Scaled {
+			let monitor = self.monitors.try_index(found.unwrap());
+			if monitor is Some {
+				monitor.unwrap().scale = told as Scaled;
+			}
+		}
+		true
+	}
+}

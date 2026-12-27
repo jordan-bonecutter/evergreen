@@ -1,33 +1,19 @@
-use platform::system::close;
-use platform::system::ignore_signal;
 use std::async::reactor::Reactor;
 use std::epoll::epoll::Epoll;
-use std::fs::read_more;
-use std::image::format::Format;
-use std::image::image::Image;
 use std::result::Result;
 use std::time::duration::Nanoseconds;
 use std::time::instant::Instant;
 use std::ui::app::App;
-use std::ui::colour::Colour;
-use std::ui::native::rect::Rect;
-use std::ui::native::software::render;
-use std::ui::native::software::wipe;
 use std::ui::native::stage::Stage;
-use std::ui::wayland::canvas::Canvas;
-use std::ui::wayland::canvas::LARGEST;
+use std::ui::wayland::clipboard::Clipboard;
 use std::ui::wayland::globals::Globals;
-use std::ui::wayland::monitor::Monitor;
-use std::ui::wayland::pouring::Pouring;
-use std::wayland::buffer::Buffer;
-use std::wayland::callback::Callback;
+use std::ui::wayland::inputs::Inputs;
+use std::ui::wayland::outputs::Outputs;
+use std::ui::wayland::pane::Pane;
 use std::wayland::compositor::Compositor;
 use std::wayland::connection::Connection;
-use std::wayland::cursor_shape::CursorShape;
 use std::wayland::cursor_shapes::CursorShapes;
-use std::wayland::data_device::DataDevice;
 use std::wayland::data_device_manager::DataDeviceManager;
-use std::wayland::data_source::DataSource;
 use std::wayland::decorations::Decorations;
 use std::wayland::display::DISPLAY;
 use std::wayland::display::Display;
@@ -35,43 +21,16 @@ use std::wayland::display_event::DisplayEvent;
 use std::wayland::keyboard::Keyboard;
 use std::wayland::keyboard_event::KeyboardEvent;
 use std::wayland::keymap::CONTROL;
-use std::wayland::keymap::Keymap;
 use std::wayland::keystroke::Keystroke;
 use std::wayland::message::Message;
-use std::wayland::output::Output;
-use std::wayland::output_event::OutputEvent;
-use std::wayland::pointer::Pointer;
-use std::wayland::pointer_event::PointerEvent;
 use std::wayland::registry::Registry;
 use std::wayland::registry_event::RegistryEvent;
-use std::wayland::seat::KEYBOARD;
-use std::wayland::seat::POINTER;
 use std::wayland::seat::Seat;
-use std::wayland::seat::TOUCH;
-use std::wayland::seat_event::SeatEvent;
 use std::wayland::shm::Shm;
-use std::wayland::surface::Surface;
-use std::wayland::surface_event::SurfaceEvent;
 use std::wayland::toplevel::Toplevel;
 use std::wayland::toplevel_event::ToplevelEvent;
-use std::wayland::touch::Touch;
-use std::wayland::touch_event::TouchEvent;
 use std::wayland::wayland_error::WaylandError;
 use std::wayland::wm_base::WmBase;
-use std::wayland::xdg_surface::XdgSurface;
-
-const WIDTH = 800;
-const HEIGHT = 480;
-const MOST_SCALE = 8;
-const LEFT_BUTTON: u32 = 0x110;
-const XKB_V1: u32 = 1;
-const LARGEST_KEYMAP: u32 = 1048576;
-const MOST_POURING = 8;
-const BROKEN_PIPE = 13;
-const PLAIN_TEXT = "text/plain;charset=utf-8";
-const TEXT = "text/plain";
-const MOUSE = 0;
-const BUFFERS = 2;
 
 type Window<M: Clone, A: App<M>> = struct {
 	wire: Connection;
@@ -79,47 +38,17 @@ type Window<M: Clone, A: App<M>> = struct {
 	stage: Stage<M, A>;
 	registry: Registry;
 	compositor: Compositor;
-	shm: Shm;
 	wm_base: WmBase;
 	seat: Option<Seat>;
 	cursor_shapes: Option<CursorShapes>;
 	decorations: Option<Decorations>;
-	data_devices: Option<DataDeviceManager>;
-	data_device: Option<DataDevice>;
-	copied: Option<(DataSource, String)>;
-	retired: Vec<u32>;
-	pourings: Vec<Pouring>;
-	keymap: Keymap;
-	modifiers: u32;
-	monitors: Vec<Monitor>;
-	surface: Surface;
-	shell: XdgSurface;
-	toplevel: Toplevel;
-	canvases: Vec<Canvas>;
-	image: Image;
-	pointer: Option<Pointer>;
-	cursor: Option<CursorShape>;
-	keyboard: Option<Keyboard>;
-	touch: Option<Touch>;
-	entered: Vec<u32>;
-	fingers: Vec<(usize, f32, f32)>;
-	width: usize;
-	height: usize;
+	clipboard: Option<Clipboard>;
+	outputs: Outputs;
+	pane: Pane;
+	inputs: Inputs;
 	scale: usize;
-	configured: bool;
-	unshown: bool;
-	waiting: Option<Callback>;
-	x: f32;
-	y: f32;
 	open: bool;
 };
-
-fn side(size: i32, fallback: usize) -> usize {
-	if size <= 0 {
-		return fallback;
-	}
-	size.into_usize().min(LARGEST)
-}
 
 fn wait(
 	wire: &mut Connection,
@@ -190,6 +119,20 @@ fn discover(wire: &mut Connection, epoll: &mut Epoll) -> Result<(Registry, Globa
 	Result<(Registry, Globals), WaylandError>::Ok((registry, globals))
 }
 
+fn bound(
+	global: Option<(u32, u32)>,
+	interface: str,
+	most: u32,
+	registry: &Registry,
+	wire: &mut Connection,
+) -> Option<u32> {
+	if global is None {
+		return Option::None();
+	}
+	let (name, version) = global.unwrap();
+	Option::Some(registry.bind(name, interface, version.min(most), wire))
+}
+
 impl<M, A> Window<M, A> {
 	fn open(wire: Connection, stage: Stage<M, A>, title: str) -> Result<Self, WaylandError> {
 		let made = Epoll::new();
@@ -223,113 +166,75 @@ impl<M, A> Window<M, A> {
 		}
 		let (shm_name, shm_version) = shm.unwrap();
 		let (wm_base_name, wm_base_version) = wm_base.unwrap();
-		let window = Self {
-			compositor: Compositor {
-				id: registry.bind(compositor_name, "wl_compositor", 4, &mut wire)
-			},
-			shm: Shm { id: registry.bind(shm_name, "wl_shm", 1, &mut wire) },
-			wm_base: WmBase { id: registry.bind(wm_base_name, "xdg_wm_base", 1, &mut wire) },
-			seat: Option::None(),
-			cursor_shapes: Option::None(),
-			decorations: Option::None(),
-			data_devices: Option::None(),
-			data_device: Option::None(),
-			copied: Option::None(),
-			retired: Vec::new(),
-			pourings: Vec::new(),
-			keymap: Keymap::plain(),
-			modifiers: 0,
-			monitors: Vec::new(),
-			surface: Surface { id: 0 },
-			shell: XdgSurface { id: 0 },
-			toplevel: Toplevel { id: 0 },
-			canvases: Vec::new(),
-			image: Image { width: 0, height: 0, format: Format::RGBA, bytes: Vec::new() },
-			pointer: Option::None(),
-			cursor: Option::None(),
-			keyboard: Option::None(),
-			touch: Option::None(),
-			entered: Vec::new(),
-			fingers: Vec::new(),
-			width: WIDTH,
-			height: HEIGHT,
-			scale: 1,
-			configured: false,
-			unshown: true,
-			waiting: Option::None(),
-			x: 0.0,
-			y: 0.0,
-			open: true,
-			registry: registry,
-			stage: stage,
-			epoll: epoll,
-			wire: wire,
+		let compositor = Compositor {
+			id: registry.bind(compositor_name, "wl_compositor", 4, &mut wire)
 		};
-		if globals.seat is Some {
-			let (name, version) = globals.seat.unwrap();
-			window.seat = Option::Some(Seat {
-				id: window.registry.bind(name, "wl_seat", version.min(5), &mut window.wire)
-			});
-		}
-		if globals.cursor_shapes is Some {
-			let (name, version) = globals.cursor_shapes.unwrap();
-			window.cursor_shapes = Option::Some(CursorShapes {
-				id: window.registry.bind(name, "wp_cursor_shape_manager_v1", 1, &mut window.wire)
-			});
-		}
-		if globals.decorations is Some {
-			let (name, version) = globals.decorations.unwrap();
-			window.decorations = Option::Some(Decorations {
-				id: window.registry.bind(name, "zxdg_decoration_manager_v1", 1, &mut window.wire)
-			});
-		}
-		if globals.data_devices is Some && window.seat is Some {
-			let (name, version) = globals.data_devices.unwrap();
-			let manager = DataDeviceManager {
-				id: window.registry.bind(
-					name,
-					"wl_data_device_manager",
-					version.min(3),
-					&mut window.wire,
-				)
-			};
-			window.data_device = Option::Some(
-				manager.get_data_device(window.seat.get(), &mut window.wire)
+		let shm = Shm { id: registry.bind(shm_name, "wl_shm", 1, &mut wire) };
+		let wm_base = WmBase { id: registry.bind(wm_base_name, "xdg_wm_base", 1, &mut wire) };
+		let seat = bound(globals.seat, "wl_seat", 5, &registry, &mut wire).map(fn(id: u32) -> Seat {
+			Seat { id: id }
+		});
+		let cursor_shapes = bound(
+			globals.cursor_shapes,
+			"wp_cursor_shape_manager_v1",
+			1,
+			&registry,
+			&mut wire,
+		).map(fn(id: u32) -> CursorShapes { CursorShapes { id: id } });
+		let decorations = bound(
+			globals.decorations,
+			"zxdg_decoration_manager_v1",
+			1,
+			&registry,
+			&mut wire,
+		).map(fn(id: u32) -> Decorations { Decorations { id: id } });
+		let clipboard = Option<Clipboard>::None();
+		if seat is Some {
+			let devices = bound(
+				globals.data_devices,
+				"wl_data_device_manager",
+				3,
+				&registry,
+				&mut wire,
 			);
-			window.data_devices = Option::Some(manager);
-			ignore_signal(BROKEN_PIPE);
+			if devices is Some {
+				clipboard = Option::Some(
+					Clipboard::new(
+						DataDeviceManager { id: devices.unwrap() },
+						seat.get(),
+						&mut wire,
+					)
+				);
+			}
 		}
+		let outputs = Outputs::new();
 		for output in globals.outputs.iter() {
-			window.monitor(*output);
+			outputs.monitor(*output, &registry, &mut wire);
 		}
-		window.surface = window.compositor.create_surface(&mut window.wire);
-		window.shell = window.wm_base.get_xdg_surface(&window.surface, &mut window.wire);
-		window.toplevel = window.shell.get_toplevel(&mut window.wire);
-		if window.decorations is Some {
-			window.decorations
-				.get()
-				.get_toplevel_decoration(&window.toplevel, &mut window.wire)
-				.set_server_side(&mut window.wire);
-		}
-		window.toplevel.set_title(title, &mut window.wire);
-		window.toplevel.set_app_id(title, &mut window.wire);
-		window.surface.commit(&mut window.wire);
-		Result<Self, WaylandError>::Ok(window)
-	}
-
-	mut method& monitor(output: (u32, u32)) {
-		let (name, version) = output;
-		if version < 2 {
-			return;
-		}
-		let id = self.registry.bind(name, "wl_output", 2, &mut self.wire);
-		self.monitors.push(Monitor { name: name, id: id, scale: 1 });
+		let pane = Pane::new(&compositor, &wm_base, shm, &decorations, title, &mut wire);
+		Result<Self, WaylandError>::Ok(Self {
+			wire: wire,
+			epoll: epoll,
+			stage: stage,
+			registry: registry,
+			compositor: compositor,
+			wm_base: wm_base,
+			seat: seat,
+			cursor_shapes: cursor_shapes,
+			decorations: decorations,
+			clipboard: clipboard,
+			outputs: outputs,
+			pane: pane,
+			inputs: Inputs::new(),
+			scale: 1,
+			open: true,
+		})
 	}
 
 	mut method& run() -> Result<(), WaylandError> {
 		let drained = true;
 		while self.open {
-			self.draw();
+			self.pane.draw(&mut self.stage, self.scale, &mut self.wire);
 			let patience = self.stage
 				.wake()
 				.map(fn(due: Instant) -> Nanoseconds {
@@ -352,7 +257,9 @@ impl<M, A> Window<M, A> {
 				}
 				next = self.wire.next();
 			}
-			self.pour();
+			if self.clipboard is Some {
+				self.clipboard.get().pour();
+			}
 			let now = Instant::now();
 			self.stage.answer(self.stage.gestures.tick(now));
 			self.stage.timed(now);
@@ -367,35 +274,36 @@ impl<M, A> Window<M, A> {
 			if answered is Err {
 				return answered;
 			}
-			self.deleted(&message);
+			if self.clipboard is Some {
+				self.clipboard.get().deleted(&message);
+			}
 			true
 		} else if object == self.registry.id {
 			self.globals(&message)
 		} else if object == self.wm_base.id {
 			self.pinged(&message)
-		} else if object == self.shell.id {
-			self.configured(&message)
-		} else if object == self.toplevel.id {
+		} else if object == self.pane.shell.id {
+			self.pane.configured(&message, &mut self.wire)
+		} else if object == self.pane.toplevel.id {
 			self.resized(&message)
-		} else if object == self.surface.id {
-			self.moved(&message)
-		} else if self.waiting is Some && object == self.waiting.get().id {
-			self.waiting = Option::None();
+		} else if object == self.pane.surface.id {
+			let moved = self.outputs.moved(&message);
+			self.rescale();
+			moved
+		} else if self.pane.framed(object) {
 			true
 		} else if self.seat is Some && object == self.seat.get().id {
-			self.capable(*self.seat.get(), &message)
-		} else if self.pointer is Some && object == self.pointer.get().id {
-			self.pointed(&message)
-		} else if self.keyboard is Some && object == self.keyboard.get().id {
+			self.inputs.capable(*self.seat.get(), &message, &self.cursor_shapes, &mut self.wire)
+		} else if self.inputs.pointer is Some && object == self.inputs.pointer.get().id {
+			self.inputs.pointed(&message, self.scale, &mut self.stage, &mut self.wire)
+		} else if self.inputs.keyboard is Some && object == self.inputs.keyboard.get().id {
 			self.typed(&message)
-		} else if self.touch is Some && object == self.touch.get().id {
-			self.touched(&message)
-		} else if self.data_device is Some && object == self.data_device.get().id {
-			self.offered(&message)
-		} else if self.copied is Some && object == self.copied.get().0.id
-			|| self.retired.contains(&object)
-		{
-			self.sourced(&message)
+		} else if self.inputs.touch is Some && object == self.inputs.touch.get().id {
+			self.inputs.touched(&message, self.scale, &mut self.stage)
+		} else if self.clipboard is Some && object == self.clipboard.get().data_device.id {
+			self.clipboard.get().offered(&message, &mut self.wire)
+		} else if self.clipboard is Some && self.clipboard.get().sends(object) {
+			self.clipboard.get().sourced(&message, &mut self.wire, &mut self.epoll)
 		} else {
 			self.others(&message)
 		};
@@ -414,19 +322,12 @@ impl<M, A> Window<M, A> {
 			Global(global) => {
 				let (name, interface, version) = global;
 				if interface.as_str() == "wl_output" {
-					self.monitor((name, version));
+					self.outputs.monitor((name, version), &self.registry, &mut self.wire);
 				}
 			}
 			Removed(name) => {
-				let at: usize = 0;
-				while at < self.monitors.len {
-					if self.monitors[at].name == name {
-						let gone = self.monitors.remove(at);
-						self.left(gone.id);
-					} else {
-						at += 1;
-					}
-				}
+				self.outputs.removed(name);
+				self.rescale();
 			}
 		}
 		true
@@ -441,28 +342,13 @@ impl<M, A> Window<M, A> {
 		true
 	}
 
-	mut method& configured(message: &Message) -> bool {
-		let serial = XdgSurface::configure(message);
-		if serial is None {
-			return false;
-		}
-		self.shell.ack_configure(serial.unwrap(), &mut self.wire);
-		self.configured = true;
-		self.unshown = true;
-		true
-	}
-
 	mut method& resized(message: &Message) -> bool {
 		let event = Toplevel::event(message);
 		if event is None {
 			return false;
 		}
 		match event.unwrap() {
-			Configured(size) => {
-				let (width, height) = size;
-				self.width = side(width, WIDTH);
-				self.height = side(height, HEIGHT);
-			}
+			Configured(size) => self.pane.resized(size),
 			Closed => {
 				self.open = false;
 			}
@@ -471,147 +357,21 @@ impl<M, A> Window<M, A> {
 		true
 	}
 
-	mut method& moved(message: &Message) -> bool {
-		let event = Surface::event(message);
-		if event is None {
-			return false;
-		}
-		match event.unwrap() {
-			Entered(output) => {
-				self.entered.push(output);
-				self.rescale();
-			}
-			Left(output) => {
-				self.left(output);
-			}
-			Ignored => {}
-		}
-		true
-	}
-
-	mut method& left(output: u32) {
-		let at: usize = 0;
-		while at < self.entered.len {
-			if self.entered[at] == output {
-				self.entered.remove(at);
-			} else {
-				at += 1;
-			}
-		}
-		self.rescale();
-	}
-
 	mut method& rescale() {
-		let scale: usize = 1;
-		for monitor in self.monitors.iter() {
-			if self.entered.contains(&monitor.id) && monitor.scale > 0 {
-				scale = scale.max(monitor.scale.into_usize());
-			}
-		}
-		scale = scale.min(MOST_SCALE);
+		let scale = self.outputs.scale();
 		if scale != self.scale {
 			self.scale = scale;
-			self.unshown = true;
+			self.pane.unshown = true;
 		}
 	}
 
 	mut method& others(message: &Message) -> bool {
-		for at in 0..self.canvases.len {
-			if self.canvases[at].buffer.id == message.object {
-				if Buffer::released(message) {
-					self.canvases[at].busy = false;
-				}
-				return true;
-			}
-		}
-		let found = self.monitors
-			.iter()
-			.position(fn(monitor: &Monitor) -> bool { monitor.id == message.object });
-		if found is None {
+		if self.pane.released(message) {
 			return true;
 		}
-		let event = Output::event(message);
-		if event is None {
-			return false;
-		}
-		let told = event.unwrap();
-		if told is Scaled {
-			let monitor = self.monitors.try_index(found.unwrap());
-			if monitor is Some {
-				monitor.unwrap().scale = told as Scaled;
-			}
-			self.rescale();
-		}
-		true
-	}
-
-	mut method& capable(seat: Seat, message: &Message) -> bool {
-		let event = Seat::event(message);
-		if event is None {
-			return false;
-		}
-		let told = event.unwrap();
-		if told is Ignored {
-			return true;
-		}
-		let capabilities = told as Capabilities;
-		if capabilities & POINTER != 0 && self.pointer is None {
-			let pointer = seat.get_pointer(&mut self.wire);
-			if self.cursor_shapes is Some {
-				self.cursor = Option::Some(
-					self.cursor_shapes.get().get_pointer(&pointer, &mut self.wire)
-				);
-			}
-			self.pointer = Option::Some(pointer);
-		}
-		if capabilities & KEYBOARD != 0 && self.keyboard is None {
-			self.keyboard = Option::Some(seat.get_keyboard(&mut self.wire));
-		}
-		if capabilities & TOUCH != 0 && self.touch is None {
-			self.touch = Option::Some(seat.get_touch(&mut self.wire));
-		}
-		true
-	}
-
-	mut method& pointed(message: &Message) -> bool {
-		let event = Pointer::event(message);
-		if event is None {
-			return false;
-		}
-		let scale = self.scale.into_f32();
-		match event.unwrap() {
-			Entered(entered) => {
-				let (serial, x, y) = entered;
-				self.x = x * scale;
-				self.y = y * scale;
-				if self.cursor is Some {
-					self.cursor.get().set_arrow(serial, &mut self.wire);
-				}
-			}
-			Left => {
-				self.stage.answer(self.stage.cancel(MOUSE));
-			}
-			Moved(moved) => {
-				let (x, y) = moved;
-				self.x = x * scale;
-				self.y = y * scale;
-				self.stage.answer(self.stage.move(MOUSE, self.x, self.y));
-			}
-			Button(button) => {
-				let (code, pressed) = button;
-				if code == LEFT_BUTTON {
-					let told = if pressed {
-						self.stage.press(MOUSE, self.x, self.y, Instant::now())
-					} else {
-						self.stage.lift(MOUSE, self.x, self.y)
-					};
-					self.stage.answer(told);
-				}
-			}
-			Axis(axis) => {}
-			Ignored => {}
-		}
-		true
+		let scaled = self.outputs.scaled(message);
+		self.rescale();
+		scaled
 	}
 
 	mut method& typed(message: &Message) -> bool {
@@ -619,20 +379,11 @@ impl<M, A> Window<M, A> {
 		if event is None {
 			return false;
 		}
-		match event.unwrap() {
-			Keymap(keymap) => {
-				let (format, size) = keymap;
-				let descriptor = self.wire.take_descriptor();
-				if descriptor is Some {
-					self.keymap = read_keymap(descriptor.unwrap().into_isize(), format, size);
-					close(descriptor.unwrap().into_isize());
-				}
-			}
-			Key(key) => self.pressed(key),
-			Modifiers(modifiers) => {
-				self.modifiers = modifiers;
-			}
-			Ignored => {}
+		let told = event.unwrap();
+		if told is Key {
+			self.pressed(told as Key);
+		} else {
+			self.inputs.typed(told, &mut self.wire);
 		}
 		true
 	}
@@ -641,270 +392,18 @@ impl<M, A> Window<M, A> {
 		if !key.pressed {
 			return;
 		}
-		let control = self.modifiers & CONTROL != 0;
-		if self.keymap.escapes.contains(&key.key) {
+		let control = self.inputs.modifiers & CONTROL != 0;
+		if self.inputs.keymap.escapes.contains(&key.key) {
 			if !self.stage.unselect() {
 				self.open = false;
 			}
-		} else if control && self.keymap.quits.contains(&key.key) {
+		} else if control && self.inputs.keymap.quits.contains(&key.key) {
 			self.open = false;
-		} else if control && self.keymap.copies.contains(&key.key) {
-			self.copy(key.serial);
-		}
-	}
-
-	mut method& copy(serial: u32) {
-		let text = self.stage.copied();
-		if text is None || self.data_devices is None || self.data_device is None {
-			return;
-		}
-		let (manager, device) = (*self.data_devices.get(), *self.data_device.get());
-		self.uncopy();
-		let source = manager.create_data_source(&mut self.wire);
-		source.offer(PLAIN_TEXT, &mut self.wire);
-		source.offer(TEXT, &mut self.wire);
-		device.set_selection(&source, serial, &mut self.wire);
-		self.copied = Option::Some((source, text.unwrap()));
-	}
-
-	mut method& uncopy() {
-		if self.copied is None {
-			return;
-		}
-		let source = self.copied.take().0;
-		source.destroy(&mut self.wire);
-		self.retired.push(source.id);
-	}
-
-	mut method& deleted(message: &Message) {
-		let event = Display::event(message);
-		if event is None || !(event.get() is Deleted) {
-			return;
-		}
-		let id = event.unwrap() as Deleted;
-		let at = self.retired.iter().position(fn(retired: &u32) -> bool { *retired == id });
-		if at is Some {
-			self.retired.remove(at.unwrap());
-		}
-	}
-
-	mut method& offered(message: &Message) -> bool {
-		let event = DataDevice::event(message);
-		if event is None {
-			return false;
-		}
-		match event.unwrap() {
-			Offered(offer) => offer.destroy(&mut self.wire),
-			Ignored => {}
-		}
-		true
-	}
-
-	mut method& sourced(message: &Message) -> bool {
-		let event = DataSource::event(message);
-		if event is None {
-			return false;
-		}
-		let current = self.copied is Some && message.object == self.copied.get().0.id;
-		match event.unwrap() {
-			Send(mime) => {
-				let descriptor = self.wire.take_descriptor();
-				if descriptor is None {
-					return true;
-				}
-				let wanted = mime.as_str() == PLAIN_TEXT || mime.as_str() == TEXT;
-				if current && wanted && self.pourings.len < MOST_POURING {
-					let pouring = Pouring::of(
-						descriptor.unwrap().into_isize(),
-						self.copied.get().1.copy(),
-					);
-					self.epoll.watch(pouring.descriptor, 0);
-					self.pourings.push(pouring);
-				} else {
-					close(descriptor.unwrap().into_isize());
-				}
-			}
-			Cancelled => {
-				if current {
-					self.uncopy();
-				}
-			}
-			Ignored => {}
-		}
-		true
-	}
-
-	mut method& pour() {
-		let at: usize = 0;
-		while at < self.pourings.len {
-			if self.pourings[at].finished() {
-				self.pourings.remove(at);
-			} else {
-				at += 1;
+		} else if control && self.inputs.keymap.copies.contains(&key.key) {
+			let text = self.stage.copied();
+			if text is Some && self.clipboard is Some {
+				self.clipboard.get().copy(text.unwrap(), key.serial, &mut self.wire);
 			}
 		}
 	}
-
-	mut method& touched(message: &Message) -> bool {
-		let event = Touch::event(message);
-		if event is None {
-			return false;
-		}
-		let scale = self.scale.into_f32();
-		match event.unwrap() {
-			Down(down) => {
-				let (point, x, y) = down;
-				let at = finger(point);
-				self.fingers.push((at, x * scale, y * scale));
-				self.stage.answer(self.stage.press(at, x * scale, y * scale, Instant::now()));
-			}
-			Up(point) => {
-				let at = finger(point);
-				let (x, y) = self.lifted(at);
-				self.stage.answer(self.stage.lift(at, x, y));
-			}
-			Moved(moved) => {
-				let (point, x, y) = moved;
-				let at = finger(point);
-				self.lifted(at);
-				self.fingers.push((at, x * scale, y * scale));
-				self.stage.answer(self.stage.move(at, x * scale, y * scale));
-			}
-			Cancelled => {
-				self.fingers.clear();
-				self.stage.lose();
-			}
-			Ignored => {}
-		}
-		true
-	}
-
-	mut method& lifted(at: usize) -> (f32, f32) {
-		let place: (f32, f32) = (0.0, 0.0);
-		let index: usize = 0;
-		while index < self.fingers.len {
-			if self.fingers[index].0 == at {
-				let (gone, x, y) = self.fingers.remove(index);
-				place = (x, y);
-			} else {
-				index += 1;
-			}
-		}
-		place
-	}
-
-	mut method& draw() {
-		if !self.configured || self.waiting is Some {
-			return;
-		}
-		let now = Instant::now();
-		self.stage.answer(self.stage.gestures.frame());
-		self.stage.answer(self.stage.gestures.tick(now));
-		self.stage.tick(now);
-		let width = fitted(self.width, self.scale);
-		let height = fitted(self.height, self.scale);
-		let area = self.stage.repaint(width, height, self.scale.into_f32());
-		if area is Some {
-			self.painted(width, height, area.unwrap());
-		}
-		if !self.unshown {
-			return;
-		}
-		let canvas = self.canvas(width, height);
-		if canvas is None {
-			return;
-		}
-		self.show(canvas.unwrap());
-	}
-
-	mut method& canvas(width: usize, height: usize) -> Option<usize>
-		where width <= LARGEST && height <= LARGEST
-	{
-		let at: usize = 0;
-		while at < self.canvases.len {
-			if self.canvases[at].width != width || self.canvases[at].height != height {
-				self.canvases.remove(at).destroy(&mut self.wire);
-			} else if !self.canvases[at].busy {
-				return Option::Some(at);
-			} else {
-				at += 1;
-			}
-		}
-		if self.canvases.len >= BUFFERS {
-			return Option::None();
-		}
-		let made = Canvas::new(width, height, &self.shm, &mut self.wire);
-		if made is Err {
-			return Option::None();
-		}
-		self.canvases.push(made.unwrap());
-		Option::Some(self.canvases.len - 1)
-	}
-
-	mut method& painted(width: usize, height: usize, area: Rect) {
-		if self.image.width != width || self.image.height != height {
-			let made = Image::new(width, height, Format::RGBA);
-			if made is None {
-				return;
-			}
-			self.image = made.unwrap();
-		}
-		wipe(&mut self.image, area, Colour::WHITE);
-		render(
-			&mut self.image,
-			&self.stage.batch,
-			&self.stage.glyphs.atlas,
-			&self.stage.list.pictures,
-		);
-		for canvas in &mut self.canvases {
-			canvas.spoil(&area);
-		}
-		self.unshown = true;
-	}
-
-	mut method& show(at: usize) {
-		let found = self.canvases.try_index(at);
-		if found is None {
-			return;
-		}
-		let canvas = found.unwrap();
-		let fresh = canvas.paint(&self.image);
-		canvas.busy = true;
-		self.surface.attach(&canvas.buffer, &mut self.wire);
-		self.surface.set_buffer_scale(self.scale.into_i32_trunc(), &mut self.wire);
-		self.surface.damage_buffer(
-			fresh.x.into_i32_trunc(),
-			fresh.y.into_i32_trunc(),
-			fresh.width.into_i32_trunc(),
-			fresh.height.into_i32_trunc(),
-			&mut self.wire,
-		);
-		self.waiting = Option::Some(self.surface.frame(&mut self.wire));
-		self.surface.commit(&mut self.wire);
-		self.unshown = false;
-	}
-}
-
-fn read_keymap(descriptor: isize, format: u32, size: u32) -> Keymap {
-	if format != XKB_V1 || size == 0 || size > LARGEST_KEYMAP {
-		return Keymap::plain();
-	}
-	let wanted = size.into_usize();
-	let text = String::new();
-	let count = read_more(descriptor, &mut text);
-	while count is Some && count.unwrap() > 0 && text.len() < wanted {
-		count = read_more(descriptor, &mut text);
-	}
-	Keymap::parse(text.as_str().try_slice(0, wanted.min(text.len())).or(""))
-}
-
-fn fitted(side: usize, scale: usize) -> usize ensures result <= LARGEST {
-	if scale == 0 {
-		return side.min(LARGEST);
-	}
-	(side.min(LARGEST / scale) * scale).min(LARGEST)
-}
-
-fn finger(point: i32) -> usize {
-	point.into_u32_bits().into_usize() + 1
 }
