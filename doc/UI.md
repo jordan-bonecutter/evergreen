@@ -431,7 +431,7 @@ The glue is `platforms/wasm32-web/evergreen.mjs`, shared with `std::html`:
 `std::random` work; output goes to the console.
 
 **GL.** `platforms/wasm32-web/gles.evg` has the functions, names and
-signatures of `platforms/android/gles.evg`, so `std::ui::gles::renderer`
+signatures of `platforms/parts/gles/gles.evg`, so `std::ui::gles::renderer`
 compiles unchanged for both: WebGL2 is GLES3, which takes the renderer's
 GLSL ES 1.00 shaders, its `GL_ALPHA` atlas and its `GL_RGBA` pictures. Each
 wrapper that hands memory to JavaScript says its bounds as the Android one
@@ -1057,8 +1057,8 @@ composite program, with the mask term, at the first composite under a
 mask), then releases both targets. A layer whose targets cannot be made is
 not drawn, nor anything inside it.
 
-The GL calls are declared once in `platforms/android/gles.evg` (which iOS
-links to) and `platforms/wasm32-web/gles.evg`, each a `trustme` with its
+The GL calls are declared once in `platforms/parts/gles/gles.evg` (which
+Android and iOS name in their `parents`) and `platforms/wasm32-web/gles.evg`, each a `trustme` with its
 contract:
 
 | Function | GL | Contract |

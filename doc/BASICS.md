@@ -1109,6 +1109,17 @@ APIC timer), `ticks()` and `wait_for_interrupt()`, and a CPU exception prints
 inside a machine does: `platforms/x86_64-linux/shared/` is a shared object
 that C loads and calls (`doc/ARCHITECTURE.md`, "A shared object").
 
+Platforms share files through `parents`, never copies or symbolic links. A
+plain file `parents` in a platform or machine directory names other
+directories under `platforms/` (or `machines/`), one per line, looked up right
+after it and before the directory above it; each brings its own `parents`
+but not the directories above it, and the first file of a name wins.
+`platforms/x86_64-linux/parents` names `parts/linux`, `parts/threads_x86_64`
+and `parts/software_gpu`; `android/x86_64` names `parts/android` and then
+`x86_64-linux`, so it is x86_64 Linux with Android's libraries. `platforms/parts/`
+and `machines/parts/` hold only what several targets share and are not targets
+themselves. A parent comes from the first root holding its directory.
+
 ## Vectors
 
 `u8x16`, `u16x8`, `u32x4` and `u64x2` are 16 bytes read as 16, 8, 4 or 2
@@ -1203,7 +1214,8 @@ file and not as `Image`; `Bitmap` is `Image`, the same type, and a module
 renames the same way (`use std::image as pictures;`). Paths start at
 `core`, `std`, `machine`, `platform`, or else at the program's own directory;
 under `machine` and `platform` a narrower directory's file replaces the broader
-one of the same name before the module forms. Everything in
+one of the same name before the module forms, and the directories a `parents`
+file names join the module too (see "Machines"). Everything in
 `core/prelude.evg` is visible everywhere; a name declared in the file comes
 first, then the directory's module, then the prelude.
 
