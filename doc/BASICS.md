@@ -1148,7 +1148,9 @@ and `parts/software_gpu`; `android/x86_64` names `parts/android` and
 `parts/linux_x86_64`, so both Android ABIs are their kernel's system calls with
 Android's libraries and neither has the desktop's threads or System V shared memory.
 `tests/library/shadowed` lists every file a chain hides; a hidden file the same
-as the one hiding it is an error. `platforms/parts/`
+as the one hiding it is an error.
+The trusted contracts of the numbers are written once per machine, and the same
+check fails when x86_64's, aarch64's and wasm32's differ at any member. `platforms/parts/`
 and `machines/parts/` hold only what several targets share and are not targets
 themselves. A parent comes from the first root holding its directory.
 

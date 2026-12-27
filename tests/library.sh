@@ -81,6 +81,22 @@ if [ "$hidden" != "$(cat tests/library/shadowed)" ]; then
 	echo "$hidden"
 	exit 1
 fi
+contracts() {
+	local files=("machines/$1/signed.evg" "machines/$1/unsigned.evg" "machines/$1/float.evg")
+	[ -f "machines/$1/bits.evg" ] && files+=("machines/$1/bits.evg")
+	awk -f tests/library/contracts.awk "${files[@]}"
+}
+clauses() {
+	awk '{ print substr($0, match($0, / (where|ensures) /) + 1) }' | sort
+}
+for machine in aarch64 wasm32; do
+	differing=$(awk -F'\t' 'NR == FNR { seen[$1] = $2; next } ($1 in seen) && seen[$1] != $2 { print $1 }' \
+		<(contracts x86_64) <(contracts "$machine"))
+	if [ -n "$differing" ] || ! diff <(contracts x86_64 | clauses) <(contracts "$machine" | clauses); then
+		echo "FAIL library/contracts: the trusted number contracts of x86_64 and $machine differ${differing:+ at }$differing"
+		exit 1
+	fi
+done
 cached library/option_reference -- "$EVG" --library --root "$PWD" --machine x86_64 --platform x86_64-linux tests/library/option_reference.evg
 untyped() {
 	root=build/untyped
