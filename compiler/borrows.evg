@@ -447,11 +447,11 @@ impl Borrows {
 			let slot = *(lowering.program.routines.try_index(index) as Some).slots
 				.try_index(i)
 				.or_panic();
-			if slot.incoming is Some && slot.size != 0 && lowering.lends(slot.ty) {
+			if slot.incoming is Some && slot.size != 0 && lowering.typing.lends(slot.ty) {
 				let whole = self.local(lowering, Place { slot: i, offset: 0 }, slot.size);
 				self.seed(lowering, slot.ty, whole, whole);
 			}
-			if slot.incoming is Some && lowering.writes(slot.ty) {
+			if slot.incoming is Some && lowering.typing.writes(slot.ty) {
 				self.writable = self.writable | Self::flag(i);
 			}
 			if slot.incoming is Some {
@@ -490,7 +490,7 @@ impl Borrows {
 			&& self.summaries.try_index(index).or_panic().size() != 0
 			&& self.destructs(lowering, index)
 		{
-			let function = lowering.evaluator.functions
+			let function = lowering.typing.evaluator.functions
 				.try_index(*lowering.queue.try_index(index).or_panic())
 				.or_panic().declaration;
 			let ty = (lowering.program.routines.try_index(index) as Some).slots
@@ -501,9 +501,9 @@ impl Borrows {
 				if held != 0 {
 					held
 				} else {
-					lowering.evaluator.tree.declarations.try_index(function).or_panic().at
+					lowering.typing.evaluator.tree.declarations.try_index(function).or_panic().at
 				},
-				"the `drop` of `{lowering.show(ty)}` cannot use the references its value holds",
+				"the `drop` of `{lowering.typing.show(ty)}` cannot use the references its value holds",
 			);
 		}
 		self.record(index);
@@ -867,27 +867,29 @@ impl Borrows {
 		let ty: usize = 0;
 		if holder != 0 && above.under is None {
 			let crossed = self.reference(lowering, holder, above.low, above.high - above.low);
-			let info = *lowering.evaluator.types.all.try_index(crossed).or_panic();
+			let info = *lowering.typing.evaluator.types.all.try_index(crossed).or_panic();
 			let wrapped = info.kind == TypeInfo::STRUCT;
 			while wrapped {
 				wrapped = false;
-				let fields = lowering.evaluator.fields(crossed, 0);
+				let fields = lowering.typing.evaluator.fields(crossed, 0);
 				for i in 0..fields.count {
-					let field = lowering.evaluator.types.field(fields, i);
+					let field = lowering.typing.evaluator.types.field(fields, i);
 					if !wrapped
 						&& field.offset == 0
-						&& lowering.evaluator.types.all.try_index(field.ty).or_panic().size
+						&& lowering.typing.evaluator.types.all.try_index(field.ty).or_panic().size
 							== info.size
 					{
 						crossed = field.ty;
-						info = *(lowering.evaluator.types.all.try_index(crossed) as Some);
+						info = *(lowering.typing.evaluator.types.all.try_index(crossed) as Some);
 						wrapped = info.kind == TypeInfo::STRUCT;
 					}
 				}
 			}
 			for i in 0..(if info.kind == TypeInfo::UNION { info.count } else { 0 }) {
-				let member = *lowering.evaluator.types.all
-					.try_index(*lowering.evaluator.types.members.try_index(info.of + i).or_panic())
+				let member = *lowering.typing.evaluator.types.all
+					.try_index(
+						*lowering.typing.evaluator.types.members.try_index(info.of + i).or_panic()
+					)
 					.or_panic();
 				if member.is_pointer() {
 					info = member;
@@ -928,8 +930,8 @@ impl Borrows {
 				return true;
 			}
 			let crossed = self.reference(lowering, holder, above.low, above.high - above.low);
-			if lowering.sharing(crossed)
-				|| lowering.evaluator.types.all.try_index(crossed).or_panic().abstract
+			if lowering.typing.sharing(crossed)
+				|| lowering.typing.evaluator.types.all.try_index(crossed).or_panic().abstract
 			{
 				return true;
 			}
@@ -939,7 +941,7 @@ impl Borrows {
 	}
 
 	mut method& stretched(lowering: &mut Lowering, ty: usize, low: usize, high: usize) -> Stretch {
-		let info = *lowering.evaluator.types.all.try_index(ty).or_panic();
+		let info = *lowering.typing.evaluator.types.all.try_index(ty).or_panic();
 		if info.kind == TypeInfo::ARRAY_HEAD {
 			return Stretch { low: 0, high: Areas::WHOLE };
 		}
@@ -949,12 +951,12 @@ impl Borrows {
 		if info.kind != TypeInfo::STRUCT {
 			return Stretch { low: low, high: high };
 		}
-		let fields = lowering.evaluator.fields(ty, 0);
+		let fields = lowering.typing.evaluator.fields(ty, 0);
 		let from = low;
 		let to = high;
 		for i in 0..fields.count {
-			let field = lowering.evaluator.types.field(fields, i);
-			let size = lowering.evaluator.types.all.try_index(field.ty).or_panic().size;
+			let field = lowering.typing.evaluator.types.field(fields, i);
+			let size = lowering.typing.evaluator.types.all.try_index(field.ty).or_panic().size;
 			if size != 0 && field.offset < high && low < field.offset + size {
 				let inner = self.stretched(
 					lowering,
@@ -1054,7 +1056,7 @@ impl Borrows {
 				.try_index(slot)
 				.or_panic();
 			let shown = spelled(
-				&lowering.evaluator.types,
+				&lowering.typing.evaluator.types,
 				&self.areas,
 				area.at,
 				storage.name,
@@ -1221,13 +1223,15 @@ impl Borrows {
 		area: Id<Area<Home: self.areas.all>, In: self.areas.all>,
 	) -> usize {
 		let found = *self.areas.all.try_index(area).or_panic();
-		let whole = *lowering.evaluator.types.all
+		let whole = *lowering.typing.evaluator.types.all
 			.try_index(self.crossed(lowering, area))
 			.or_panic();
 		let info = whole;
 		for i in 0..(if whole.kind == TypeInfo::UNION { whole.count } else { 0 }) {
-			let member = *lowering.evaluator.types.all
-				.try_index(*lowering.evaluator.types.members.try_index(whole.of + i).or_panic())
+			let member = *lowering.typing.evaluator.types.all
+				.try_index(
+					*lowering.typing.evaluator.types.members.try_index(whole.of + i).or_panic()
+				)
 				.or_panic();
 			if member.is_pointer() {
 				info = member;
@@ -1253,7 +1257,7 @@ impl Borrows {
 			return true;
 		}
 		let through = self.crossed(lowering, self.areas.place(area));
-		through != 0 && !lowering.aliases(through, handed)
+		through != 0 && !lowering.typing.aliases(through, handed)
 	}
 
 	mut method& lets(
@@ -1313,7 +1317,7 @@ impl Borrows {
 			whole = whole
 				|| self.areas.all.try_index(self.areas.at(places[i].area)).or_panic().depth == 0;
 		}
-		if whole || lowering.kind(argument.ty) != TypeInfo::REF {
+		if whole || lowering.typing.kind(argument.ty) != TypeInfo::REF {
 			self.reach(lowering, mark);
 			for i in mark..self.found.len {
 				self.wrote(lowering, self.areas.place((self.found.try_index(i) as Some).origin));
@@ -1544,17 +1548,17 @@ impl Borrows {
 	}
 
 	mut method& sealed(lowering: &mut Lowering, inst: &Inst) -> bool {
-		if inst.size != 0 && lowering.lends(inst.ty) {
+		if inst.size != 0 && lowering.typing.lends(inst.ty) {
 			return false;
 		}
 		for k in 0..inst.count {
 			let argument = *lowering.program.arguments.try_index(inst.list + k).or_panic();
 			let open = argument.size != 0
-				&& (lowering.lends(argument.ty) || lowering.writes(argument.ty));
+				&& (lowering.typing.lends(argument.ty) || lowering.typing.writes(argument.ty));
 			let receiver = k == 0
-				&& lowering.kind(argument.ty) == TypeInfo::REF
-				&& lowering.evaluator.types.all
-					.try_index(lowering.pointee(argument.ty))
+				&& lowering.typing.kind(argument.ty) == TypeInfo::REF
+				&& lowering.typing.evaluator.types.all
+					.try_index(lowering.typing.pointee(argument.ty))
 					.or_panic().abstract;
 			if open && !receiver {
 				return false;
@@ -1574,9 +1578,12 @@ impl Borrows {
 
 	mut method& destructs(lowering: &mut Lowering, index: usize) -> bool {
 		let function = *lowering.queue.try_index(index).or_panic();
-		let signature = lowering.evaluator.signature(function);
+		let signature = lowering.typing.evaluator.signature(function);
 		signature.parameters.count == 1
-			&& destructor(lowering.evaluator, lowering.evaluator.parameter(signature, 0))
+			&& destructor(
+				lowering.typing.evaluator,
+				lowering.typing.evaluator.parameter(signature, 0),
+			)
 				== function
 	}
 
@@ -1639,9 +1646,9 @@ impl Borrows {
 			*(steady.try_index(i) as Some) = slot.incoming is Some
 				&& slot.size != 0
 				&& slot.size <= 8
-				&& !lowering.lends(slot.ty)
-				&& !lowering.owning(slot.ty)
-				&& !lowering.evaluator.types.all.try_index(slot.ty).or_panic().is_pointer();
+				&& !lowering.typing.lends(slot.ty)
+				&& !lowering.typing.owning(slot.ty)
+				&& !lowering.typing.evaluator.types.all.try_index(slot.ty).or_panic().is_pointer();
 		}
 		let ghost = false;
 		for k in 0..count {
@@ -1756,7 +1763,7 @@ impl Borrows {
 				if inst.kind == Inst::COPY {
 					sources.push(inst.from.slot);
 				} else if inst.kind == Inst::OP {
-					let op = *lowering.evaluator.ops.try_index(inst.number).or_panic();
+					let op = *lowering.typing.evaluator.ops.try_index(inst.number).or_panic();
 					if op.rule is Some || op.raw {
 						return;
 					}
@@ -1764,8 +1771,8 @@ impl Borrows {
 						let argument = *lowering.program.arguments
 							.try_index(inst.list + i)
 							.or_panic();
-						if lowering.lends(argument.ty)
-							|| lowering.owning(argument.ty)
+						if lowering.typing.lends(argument.ty)
+							|| lowering.typing.owning(argument.ty)
 							|| argument.size > 8
 						{
 							return;
@@ -1969,7 +1976,7 @@ impl Borrows {
 	mut method& step(lowering: &mut Lowering, inst: &Inst) {
 		let kind = inst.kind;
 		self.site = inst.at;
-		let pointer = lowering.evaluator.types.pointer_size;
+		let pointer = lowering.typing.evaluator.types.pointer_size;
 		if kind == Inst::LITERAL {
 			self.write(lowering, inst.to, inst.count, inst.ty);
 		} else if kind == Inst::DATA_ADDRESS {
@@ -1978,7 +1985,7 @@ impl Borrows {
 			self.copy(lowering, inst);
 		} else if kind == Inst::ADDRESS {
 			let origin = self.local(lowering, inst.from, self.span(lowering, inst.ty));
-			self.write(lowering, inst.to, pointer, lowering.raw);
+			self.write(lowering, inst.to, pointer, lowering.typing.raw);
 			self.add(self.local(lowering, inst.to, pointer), origin, false);
 		} else if kind == Inst::OFFSET || kind == Inst::ELEMENT {
 			self.derive(lowering, inst);
@@ -2070,18 +2077,20 @@ impl Borrows {
 			.or_panic();
 		let low = place.offset;
 		let span = size;
-		if lowering.arrayed(slot.ty) {
+		if lowering.typing.arrayed(slot.ty) {
 			let ty = slot.ty;
 			let rest = place.offset;
 			let walking = true;
 			low = 0;
 			while walking {
-				let info = *lowering.evaluator.types.all.try_index(ty).or_panic();
+				let info = *lowering.typing.evaluator.types.all.try_index(ty).or_panic();
 				walking = false;
 				if rest == 0 && span >= info.size {
 					walking = false;
 				} else if info.kind == TypeInfo::ARRAY {
-					let stride = lowering.evaluator.types.all.try_index(info.of).or_panic().size;
+					let stride = lowering.typing.evaluator.types.all
+						.try_index(info.of)
+						.or_panic().size;
 					let apart = true;
 					if stride != 0 && span != 0 {
 						apart = rest / stride != (rest + span - 1) / stride;
@@ -2096,10 +2105,12 @@ impl Borrows {
 						walking = true;
 					}
 				} else if info.kind == TypeInfo::STRUCT {
-					let fields = lowering.evaluator.fields(ty, 0);
+					let fields = lowering.typing.evaluator.fields(ty, 0);
 					for i in 0..fields.count {
-						let field = lowering.evaluator.types.field(fields, i);
-						let wide = lowering.evaluator.types.all.try_index(field.ty).or_panic().size;
+						let field = lowering.typing.evaluator.types.field(fields, i);
+						let wide = lowering.typing.evaluator.types.all
+							.try_index(field.ty)
+							.or_panic().size;
 						if !walking
 							&& wide != 0
 							&& field.offset <= rest
@@ -2120,8 +2131,8 @@ impl Borrows {
 	}
 
 	mut method& span(lowering: &mut Lowering, ty: usize) -> usize {
-		if ty != 0 && lowering.evaluator.measure(ty) {
-			lowering.evaluator.types.all.try_index(ty).or_panic().size
+		if ty != 0 && lowering.typing.evaluator.measure(ty) {
+			lowering.typing.evaluator.types.all.try_index(ty).or_panic().size
 		} else {
 			Areas::WHOLE
 		}
@@ -2140,7 +2151,7 @@ impl Borrows {
 			}
 			owner = (self.holders.try_index(owner) as Some).next;
 		}
-		if *self.into.try_index(to.slot * 2).or_panic() != 0 && lowering.fragile(ty) {
+		if *self.into.try_index(to.slot * 2).or_panic() != 0 && lowering.typing.fragile(ty) {
 			self.kill(lowering, area, Areas::TAKEN, self.areas.none);
 		}
 	}
@@ -2289,8 +2300,8 @@ impl Borrows {
 			.or_panic().slots
 			.try_index(place.slot)
 			.or_panic();
-		let bits = lowering.bits(slot.ty, place.offset);
-		let from = self.local(lowering, place, lowering.evaluator.types.pointer_size);
+		let bits = lowering.typing.bits(slot.ty, place.offset);
+		let from = self.local(lowering, place, lowering.typing.evaluator.types.pointer_size);
 		let owner: usize = if bits == Ownership::OWNS {
 			0
 		} else {
@@ -2316,9 +2327,9 @@ impl Borrows {
 
 	mut method& carry(lowering: &mut Lowering, from: Place, size: usize, ty: usize) {
 		let source = self.local(lowering, from, size);
-		if lowering.kind(ty) == TypeInfo::REF {
+		if lowering.typing.kind(ty) == TypeInfo::REF {
 			let mark = self.found.len;
-			let extent = self.span(lowering, lowering.pointee(ty));
+			let extent = self.span(lowering, lowering.typing.pointee(ty));
 			self.origins(lowering, from);
 			for i in mark..self.found.len {
 				(self.found.try_index(i) as Some).holder = source;
@@ -2346,7 +2357,7 @@ impl Borrows {
 		holder: Id<Area<Home: self.areas.all>, In: self.areas.all>,
 		from: Id<Area<Home: self.areas.all>, In: self.areas.all>,
 	) {
-		let info = *lowering.evaluator.types.all.try_index(ty).or_panic();
+		let info = *lowering.typing.evaluator.types.all.try_index(ty).or_panic();
 		if info.kind == TypeInfo::REF {
 			let beyond = self.areas.child(from, Areas::BORROWED, 0, Areas::WHOLE);
 			self.found.push(Lent<Home: self.areas.all> {
@@ -2355,16 +2366,16 @@ impl Borrows {
 				dead: false,
 			});
 		} else if info.kind == TypeInfo::STRUCT {
-			let fields = lowering.evaluator.fields(ty, 0);
+			let fields = lowering.typing.evaluator.fields(ty, 0);
 			for i in 0..fields.count {
-				let field = lowering.evaluator.types.field(fields, i);
+				let field = lowering.typing.evaluator.types.field(fields, i);
 				self.part(lowering, field.ty, field.offset, holder, from);
 			}
 		} else if info.kind == TypeInfo::UNION {
 			for i in 0..info.count {
 				self.part(
 					lowering,
-					*lowering.evaluator.types.members.try_index(info.of + i).or_panic(),
+					*lowering.typing.evaluator.types.members.try_index(info.of + i).or_panic(),
 					0,
 					holder,
 					from,
@@ -2394,8 +2405,8 @@ impl Borrows {
 		holder: Id<Area<Home: self.areas.all>, In: self.areas.all>,
 		from: Id<Area<Home: self.areas.all>, In: self.areas.all>,
 	) {
-		let size = lowering.evaluator.types.all.try_index(ty).or_panic().size;
-		if size != 0 && lowering.lends(ty) {
+		let size = lowering.typing.evaluator.types.all.try_index(ty).or_panic().size;
+		if size != 0 && lowering.typing.lends(ty) {
 			self.seed(
 				lowering,
 				ty,
@@ -2424,7 +2435,7 @@ impl Borrows {
 		let mark = self.found.len;
 		let target = self.local(lowering, inst.to, inst.size);
 		let source = self.local(lowering, inst.from, inst.size);
-		if lowering.owning(inst.ty) {
+		if lowering.typing.owning(inst.ty) {
 			let pin = self.pinned(lowering, inst.from, inst.size, inst.ty);
 			if pin is Some {
 				let into = self.title(lowering, inst.to.slot, false);
@@ -2452,7 +2463,7 @@ impl Borrows {
 				origin: self.areas.child(source, Areas::OWNED, 0, Areas::WHOLE),
 				dead: false,
 			});
-		} else if inst.size != 0 && lowering.lends(inst.ty) {
+		} else if inst.size != 0 && lowering.typing.lends(inst.ty) {
 			self.carry(lowering, inst.from, inst.size, inst.ty);
 			for i in mark..self.found.len {
 				(self.found.try_index(i) as Some).holder = self.areas.rebased(
@@ -2467,7 +2478,7 @@ impl Borrows {
 	}
 
 	mut method& derive(lowering: &mut Lowering, inst: &Inst) {
-		let pointer = lowering.evaluator.types.pointer_size;
+		let pointer = lowering.typing.evaluator.types.pointer_size;
 		let mark = self.found.len;
 		let target = self.local(lowering, inst.to, pointer);
 		let span = if inst.kind == Inst::OFFSET {
@@ -2486,7 +2497,7 @@ impl Borrows {
 				);
 			}
 		}
-		self.write(lowering, inst.to, pointer, lowering.raw);
+		self.write(lowering, inst.to, pointer, lowering.typing.raw);
 		self.keep(mark, mark);
 	}
 
@@ -2501,7 +2512,12 @@ impl Borrows {
 				Areas::WHOLE,
 			);
 		}
-		self.write(lowering, place, lowering.evaluator.types.pointer_size, lowering.raw);
+		self.write(
+			lowering,
+			place,
+			lowering.typing.evaluator.types.pointer_size,
+			lowering.typing.raw,
+		);
 		self.keep(mark, mark);
 	}
 
@@ -2512,8 +2528,8 @@ impl Borrows {
 		self.alive(lowering, mark, inst.pointer.slot, inst.at);
 		let real = if inst.number != 0 { inst.number } else { inst.ty };
 		let target = self.local(lowering, inst.to, inst.size);
-		let owns = inst.number != 0 && lowering.bits(real, 0) & Ownership::OWNS != 0;
-		let lends = !owns && inst.size != 0 && lowering.lends(real);
+		let owns = inst.number != 0 && lowering.typing.bits(real, 0) & Ownership::OWNS != 0;
+		let lends = !owns && inst.size != 0 && lowering.typing.lends(real);
 		for i in mark..count {
 			let from = self.areas.place(
 				self.areas.narrow((self.found.try_index(i) as Some).origin, inst.offset, inst.size)
@@ -2529,8 +2545,8 @@ impl Borrows {
 				self.reads(lowering, from, target, real);
 			}
 		}
-		if lowering.kind(real) == TypeInfo::REF {
-			let extent = self.span(lowering, lowering.pointee(real));
+		if lowering.typing.kind(real) == TypeInfo::REF {
+			let extent = self.span(lowering, lowering.typing.pointee(real));
 			for i in count..self.found.len {
 				(self.found.try_index(i) as Some).origin = self.areas.narrow(
 					(self.found.try_index(i) as Some).origin,
@@ -2551,7 +2567,7 @@ impl Borrows {
 	) {
 		let source = *self.areas.all.try_index(from).or_panic();
 		let base = self.areas.plain(from);
-		let plain = lowering.kind(ty) == TypeInfo::REF;
+		let plain = lowering.typing.kind(ty) == TypeInfo::REF;
 		let owner = *self.held.try_index(source.slot).or_panic();
 		while owner != 0 {
 			let holder = self.holders.try_index(owner).or_panic().area;
@@ -2585,12 +2601,16 @@ impl Borrows {
 		let count = self.found.len;
 		self.alive(lowering, mark, inst.pointer.slot, inst.at);
 		let source = self.local(lowering, inst.from, inst.size);
-		let spare = self.local(lowering, inst.pointer, lowering.evaluator.types.pointer_size);
-		let fragile = lowering.fragile(inst.ty);
-		if lowering.owning(inst.ty) {
+		let spare = self.local(
+			lowering,
+			inst.pointer,
+			lowering.typing.evaluator.types.pointer_size,
+		);
+		let fragile = lowering.typing.fragile(inst.ty);
+		if lowering.typing.owning(inst.ty) {
 			self.kill(lowering, source, Areas::MOVED, self.areas.none);
 		}
-		if inst.size != 0 && lowering.lends(inst.ty) {
+		if inst.size != 0 && lowering.typing.lends(inst.ty) {
 			self.carry(lowering, inst.from, inst.size, inst.ty);
 		}
 		let end = self.found.len;
@@ -2666,7 +2686,11 @@ impl Borrows {
 		let mark = self.found.len;
 		self.origins(lowering, inst.pointer);
 		self.alive(lowering, mark, inst.pointer.slot, inst.at);
-		let spare = self.local(lowering, inst.pointer, lowering.evaluator.types.pointer_size);
+		let spare = self.local(
+			lowering,
+			inst.pointer,
+			lowering.typing.evaluator.types.pointer_size,
+		);
 		for i in mark..self.found.len {
 			let target = self.areas.place(
 				self.areas.narrow(self.found.try_index(i).or_panic().origin, inst.offset, size)
@@ -2701,10 +2725,10 @@ impl Borrows {
 		self.moves(lowering, inst, false);
 		for k in 0..inst.count {
 			let argument = *lowering.program.arguments.try_index(inst.list + k).or_panic();
-			if argument.size != 0 && lowering.writes(argument.ty) {
+			if argument.size != 0 && lowering.typing.writes(argument.ty) {
 				self.stirs(lowering, argument, inst, OPERATION, 0);
 			}
-			if argument.size != 0 && lowering.lends(argument.ty) {
+			if argument.size != 0 && lowering.typing.lends(argument.ty) {
 				let from = self.found.len;
 				self.carry(lowering, argument.place, argument.size, argument.ty);
 				self.alive(lowering, from, argument.place.slot, inst.at);
@@ -2714,13 +2738,13 @@ impl Borrows {
 				}
 			}
 		}
-		if inst.size == 0 || !lowering.lends(inst.ty) {
+		if inst.size == 0 || !lowering.typing.lends(inst.ty) {
 			self.found.truncate(mark);
 		}
 		self.write(lowering, inst.to, inst.size, inst.ty);
 		self.keep(mark, mark);
 		self.guarded.truncate(0);
-		self.reachable = lowering.kind(inst.ty) != TypeInfo::NEVER;
+		self.reachable = lowering.typing.kind(inst.ty) != TypeInfo::NEVER;
 	}
 
 	mut method& call(lowering: &mut Lowering, inst: &Inst) {
@@ -2745,14 +2769,16 @@ impl Borrows {
 		self.moves(lowering, inst, true);
 		for k in 0..inst.count {
 			let argument = *lowering.program.arguments.try_index(inst.list + k).or_panic();
-			if argument.size != 0 && lowering.lends(argument.ty) {
+			if argument.size != 0 && lowering.typing.lends(argument.ty) {
 				self.checked(lowering, argument, hops, inst.at);
 			}
 			let written = argument.size != 0 && self.written(callee, k);
-			if written && (lowering.writes(argument.ty) || lowering.volatile(argument.ty)) {
+			if written
+				&& (lowering.typing.writes(argument.ty) || lowering.typing.volatile(argument.ty))
+			{
 				self.stirs(lowering, argument, inst, callee, k);
 			} else if written
-				&& lowering.sharing(argument.ty)
+				&& lowering.typing.sharing(argument.ty)
 				&& !self.summaries.try_index(self.current).or_panic().shares
 			{
 				(self.summaries.try_index(self.current) as Some).shares = true;
@@ -2783,7 +2809,7 @@ impl Borrows {
 		}
 		self.linking = false;
 		self.guarded.truncate(0);
-		self.reachable = lowering.kind(inst.ty) != TypeInfo::NEVER;
+		self.reachable = lowering.typing.kind(inst.ty) != TypeInfo::NEVER;
 	}
 
 	mut method& looses(lowering: &mut Lowering, inst: &Inst, callee: usize) {
@@ -2929,7 +2955,7 @@ impl Borrows {
 	mut method& moves(lowering: &mut Lowering, inst: &Inst, called: bool) {
 		for k in 0..inst.count {
 			let argument = *lowering.program.arguments.try_index(inst.list + k).or_panic();
-			if lowering.owning(argument.ty) {
+			if lowering.typing.owning(argument.ty) {
 				let pin = self.pinned(lowering, argument.place, argument.size, argument.ty);
 				if pin is Some {
 					let taker = if called {
@@ -2955,12 +2981,12 @@ impl Borrows {
 		let nested = false;
 		for k in 0..inst.count {
 			let argument = *lowering.program.arguments.try_index(inst.list + k).or_panic();
-			if argument.size != 0 && lowering.lends(argument.ty) {
+			if argument.size != 0 && lowering.typing.lends(argument.ty) {
 				lending += 1;
-				writing = writing || lowering.writes(argument.ty);
+				writing = writing || lowering.typing.writes(argument.ty);
 				nested = nested
-					|| lowering.kind(argument.ty) != TypeInfo::REF
-					|| lowering.lends(lowering.pointee(argument.ty));
+					|| lowering.typing.kind(argument.ty) != TypeInfo::REF
+					|| lowering.typing.lends(lowering.typing.pointee(argument.ty));
 			}
 		}
 		if self.quiet || !writing || (lending == 1 && !nested) {
@@ -2970,7 +2996,7 @@ impl Borrows {
 		let mark = self.found.len;
 		for k in 0..inst.count {
 			let argument = *lowering.program.arguments.try_index(inst.list + k).or_panic();
-			if argument.size != 0 && lowering.lends(argument.ty) {
+			if argument.size != 0 && lowering.typing.lends(argument.ty) {
 				let whole = self.local(lowering, argument.place, argument.size);
 				self.carry(lowering, argument.place, argument.size, argument.ty);
 				self.reaching(
@@ -3032,7 +3058,10 @@ impl Borrows {
 		let slots = Vec(usize)::new();
 		for k in 0..inst.count {
 			let argument = *lowering.program.arguments.try_index(inst.list + k).or_panic();
-			if argument.size != 0 && lowering.lends(argument.ty) && self.written(inst.number, k) {
+			if argument.size != 0
+				&& lowering.typing.lends(argument.ty)
+				&& self.written(inst.number, k)
+			{
 				let mark = self.found.len;
 				self.carry(lowering, argument.place, argument.size, argument.ty);
 				self.reach(lowering, mark);
@@ -3073,7 +3102,7 @@ impl Borrows {
 			return found;
 		}
 		let storage = *slots.try_index(slot).or_panic();
-		if storage.size == 0 || !lowering.lends(storage.ty) {
+		if storage.size == 0 || !lowering.typing.lends(storage.ty) {
 			return found;
 		}
 		let mark = self.found.len;
@@ -3100,7 +3129,10 @@ impl Borrows {
 		let name = self.callee_name(lowering, callee);
 		for k in 0..inst.count {
 			let argument = *lowering.program.arguments.try_index(inst.list + k).or_panic();
-			if argument.size == 0 || !lowering.lends(argument.ty) || !self.written(callee, k) {
+			if argument.size == 0
+				|| !lowering.typing.lends(argument.ty)
+				|| !self.written(callee, k)
+			{
 				continue;
 			}
 			let mark = self.found.len;
@@ -3132,7 +3164,7 @@ impl Borrows {
 				let area = self.areas.at(places[i].area);
 				if self.meets(lowering, inst, area, &origins, base) {
 					let shown = spelled(
-						&lowering.evaluator.types,
+						&lowering.typing.evaluator.types,
 						&self.areas,
 						area.at,
 						parameter.name,
@@ -3148,7 +3180,7 @@ impl Borrows {
 					&& self.meets(lowering, inst, area, &origins, base)
 				{
 					let shown = spelled(
-						&lowering.evaluator.types,
+						&lowering.typing.evaluator.types,
 						&self.areas,
 						area.at,
 						parameter.name,
@@ -3212,7 +3244,7 @@ impl Borrows {
 		if !slots.is_empty() && slots.try_index(0).or_panic().name == "closure" {
 			return "the closure called here";
 		}
-		let name = lowering.name(*lowering.queue.try_index(callee).or_panic());
+		let name = lowering.typing.name(*lowering.queue.try_index(callee).or_panic());
 		if name.len == 0 { "the closure called here" } else { "`{name}`" }
 	}
 
@@ -3223,7 +3255,7 @@ impl Borrows {
 		size: usize,
 		ty: usize,
 	) -> Option<usize> {
-		if size == 0 || !lowering.lends(ty) {
+		if size == 0 || !lowering.typing.lends(ty) {
 			return Option<usize>::None();
 		}
 		let mark = self.found.len;
@@ -3297,7 +3329,8 @@ impl Borrows {
 			return false;
 		}
 		let ty = lowering.program.arguments.try_index(inst.list + via - 1).or_panic().ty;
-		lowering.kind(ty) == TypeInfo::REF && !lowering.lends(lowering.pointee(ty))
+		lowering.typing.kind(ty) == TypeInfo::REF
+			&& !lowering.typing.lends(lowering.typing.pointee(ty))
 	}
 
 	method& doubt(argument: usize) -> usize {
@@ -3309,7 +3342,7 @@ impl Borrows {
 		from: Passed<Home: self.areas.all>,
 		ty: usize,
 	) -> bool {
-		ty == 0 || (if from.sure { lowering.stores(ty) } else { lowering.writes(ty) })
+		ty == 0 || (if from.sure { lowering.typing.stores(ty) } else { lowering.typing.writes(ty) })
 	}
 
 	mut method& reaching(lowering: &mut Lowering, from: Passed<Home: self.areas.all>, mark: usize) {
@@ -3319,7 +3352,7 @@ impl Borrows {
 				continue;
 			}
 			let spot = self.typed(lowering, from, self.areas.place(self.areas.plain(lent.holder)));
-			let info = *lowering.evaluator.types.all.try_index(spot.ty).or_panic();
+			let info = *lowering.typing.evaluator.types.all.try_index(spot.ty).or_panic();
 			let pointer = spot.ty != 0
 				&& info.kind == TypeInfo::REF
 				&& self.areas.all.try_index(lent.holder).or_panic().under is None;
@@ -3376,7 +3409,7 @@ impl Borrows {
 			};
 		}
 		let above = self.typed(lowering, from, found.parent.or_panic());
-		let info = *lowering.evaluator.types.all.try_index(above.ty).or_panic();
+		let info = *lowering.typing.evaluator.types.all.try_index(above.ty).or_panic();
 		let owned = found.how == Areas::OWNED
 			&& (info.kind == TypeInfo::OWNED || info.kind == TypeInfo::SHARED);
 		let borrowed = found.how == Areas::BORROWED && info.kind == TypeInfo::REF;
@@ -3403,12 +3436,12 @@ impl Borrows {
 	}
 
 	mut method& reference(lowering: &mut Lowering, ty: usize, offset: usize, size: usize) -> usize {
-		let info = *lowering.evaluator.types.all.try_index(ty).or_panic();
+		let info = *lowering.typing.evaluator.types.all.try_index(ty).or_panic();
 		if offset == 0 && size >= info.size {
 			return ty;
 		}
 		if info.kind == TypeInfo::ARRAY || info.kind == TypeInfo::ARRAY_HEAD {
-			let stride = lowering.evaluator.types.all.try_index(info.of).or_panic().size;
+			let stride = lowering.typing.evaluator.types.all.try_index(info.of).or_panic().size;
 			return if stride != 0 && offset % stride + size <= stride {
 				self.reference(lowering, info.of, offset % stride, size)
 			} else {
@@ -3416,13 +3449,15 @@ impl Borrows {
 			};
 		}
 		if info.kind == TypeInfo::STRUCT {
-			let fields = lowering.evaluator.fields(ty, 0);
+			let fields = lowering.typing.evaluator.fields(ty, 0);
 			for i in 0..fields.count {
-				let field = lowering.evaluator.types.field(fields, i);
+				let field = lowering.typing.evaluator.types.field(fields, i);
 				if field.offset <= offset
 					&& offset + size
 						<= field.offset
-							+ lowering.evaluator.types.all.try_index(field.ty).or_panic().size
+							+ lowering.typing.evaluator.types.all
+								.try_index(field.ty)
+								.or_panic().size
 				{
 					return self.reference(lowering, field.ty, offset - field.offset, size);
 				}
@@ -3433,7 +3468,7 @@ impl Borrows {
 
 	mut method& below(lowering: &mut Lowering, entry: Passed<Home: self.areas.all>) {
 		let loose = self.areas.all.try_index(entry.origin).or_panic().under is Some;
-		if !loose && entry.ty != 0 && !lowering.lends(entry.ty) {
+		if !loose && entry.ty != 0 && !lowering.typing.lends(entry.ty) {
 			return;
 		}
 		let base = self.areas.place(self.areas.plain(entry.origin));
@@ -3493,7 +3528,7 @@ impl Borrows {
 				&& self.areas.within(other.origin, spot)
 			{
 				let place = self.typed(lowering, other, spot);
-				let lends = place.ty == 0 || lowering.lends(place.ty);
+				let lends = place.ty == 0 || lowering.typing.lends(place.ty);
 				let writes = place.writes && self.writing(lowering, one, place.ty);
 				if lends && (one.writes || writes) {
 					return true;
@@ -3502,7 +3537,7 @@ impl Borrows {
 				&& base.borrowed <= self.areas.all.try_index(spot).or_panic().depth
 				&& self.areas.within(spot, other.origin)
 			{
-				let lends = other.ty == 0 || lowering.lends(other.ty);
+				let lends = other.ty == 0 || lowering.typing.lends(other.ty);
 				let writes = other.writes && self.writing(lowering, one, other.ty);
 				if lends && (one.writes || writes) {
 					return true;
@@ -3661,7 +3696,11 @@ impl Borrows {
 		}
 		let spot = self.typed(lowering, from, area);
 		if holding {
-			return if spot.ty != 0 && !lowering.writes(spot.ty) { area } else { self.areas.none };
+			return if spot.ty != 0 && !lowering.typing.writes(spot.ty) {
+				area
+			} else {
+				self.areas.none
+			};
 		}
 		if spot.writes {
 			self.areas.none
@@ -3829,7 +3868,7 @@ impl Borrows {
 	method& led(lowering: &mut Lowering, shadow: &Shadow) -> Vec<usize> {
 		let items = Vec<usize>::new();
 		for i in 0..shadow.items.len {
-			lowering.led(shadow.items[i], shadow.low, shadow.high, &mut items);
+			lowering.typing.led(shadow.items[i], shadow.low, shadow.high, &mut items);
 		}
 		items
 	}
@@ -3940,7 +3979,7 @@ impl Borrows {
 		let inside = if traced { &kept.owner } else { &kept.items };
 		for i in 0..freed.len {
 			for k in 0..inside.len {
-				if freed[i] == 0 || lowering.owns(freed[i], inside[k]) {
+				if freed[i] == 0 || lowering.typing.owns(freed[i], inside[k]) {
 					return true;
 				}
 			}
@@ -4005,7 +4044,7 @@ impl Borrows {
 			let above = self.items(lowering, at);
 			for i in 0..above.len {
 				for j in 0..found.len {
-					if lowering.cycles_to(found[j], above[i]) {
+					if lowering.typing.cycles_to(found[j], above[i]) {
 						return true;
 					}
 				}
@@ -4035,7 +4074,7 @@ impl Borrows {
 		let place = *self.areas.all.try_index(parent).or_panic();
 		if found.how == Areas::OWNED || found.lent() {
 			for i in 0..above.len {
-				lowering.led(above[i], place.low, place.high, &mut items);
+				lowering.typing.led(above[i], place.low, place.high, &mut items);
 			}
 		}
 		items
@@ -4142,7 +4181,7 @@ impl Borrows {
 				.or_panic().slots
 				.try_index(holder.slot)
 				.or_panic();
-			if lowering.bits(slot.ty, holder.low) == Ownership::OWNS {
+			if lowering.typing.bits(slot.ty, holder.low) == Ownership::OWNS {
 				self.found.push(Lent<Home: self.areas.all> {
 					holder: self.areas.none,
 					origin: self.owned(lowering, from),
@@ -4161,7 +4200,7 @@ impl Borrows {
 	}
 
 	mut method& returns(lowering: &mut Lowering, inst: &Inst) {
-		if inst.size != 0 && lowering.lends(inst.ty) {
+		if inst.size != 0 && lowering.typing.lends(inst.ty) {
 			let mark = self.found.len;
 			let source = self.local(lowering, inst.from, inst.size);
 			let result = self.areas.root(Areas::RESULT, 0, inst.size);
@@ -4371,7 +4410,7 @@ impl Borrows {
 
 	method& why(lowering: &mut Lowering, slot: usize) -> String {
 		if slot < self.cast.len && self.cast[slot] != 0 {
-			return "; {self.title(lowering, slot, false)} was cast at {lowering.evaluator.sources.place(self.cast[slot])}, and `as` takes a value no reference points at";
+			return "; {self.title(lowering, slot, false)} was cast at {lowering.typing.evaluator.sources.place(self.cast[slot])}, and `as` takes a value no reference points at";
 		}
 		let found = lowering.captures.reason(
 			*lowering.queue.try_index(self.current).or_panic(),
@@ -4383,9 +4422,9 @@ impl Borrows {
 		let name = self.title(lowering, slot, false);
 		let reason = found as Some;
 		if reason.why == Reason::LOOPED {
-			return "; {name} was made before the loop the closure at {lowering.evaluator.sources.place(reason.at)} is in, so the closure borrows it";
+			return "; {name} was made before the loop the closure at {lowering.typing.evaluator.sources.place(reason.at)} is in, so the closure borrows it";
 		}
-		"; {name} is used again at {lowering.evaluator.sources.place(reason.at)}, so the closure borrows it"
+		"; {name} is used again at {lowering.typing.evaluator.sources.place(reason.at)}, so the closure borrows it"
 	}
 
 	method& dangling(
@@ -4477,19 +4516,19 @@ impl Borrows {
 }
 
 fn lender(lowering: &mut Lowering, ty: usize) -> usize {
-	let info = *lowering.evaluator.types.all.try_index(ty).or_panic();
+	let info = *lowering.typing.evaluator.types.all.try_index(ty).or_panic();
 	let found: usize = 0;
 	for i in 0..if info.kind == TypeInfo::STRUCT {
-		lowering.evaluator.tree.count(info.body)
+		lowering.typing.evaluator.tree.count(info.body)
 	} else {
 		0
 	} {
-		let field = lowering.evaluator.types.field(info.fields, i).ty;
-		if found == 0 && lowering.kind(field) == TypeInfo::REF {
-			found = lowering.evaluator.tree.nodes
-				.try_index(lowering.evaluator.binding(info.body, i).value)
+		let field = lowering.typing.evaluator.types.field(info.fields, i).ty;
+		if found == 0 && lowering.typing.kind(field) == TypeInfo::REF {
+			found = lowering.typing.evaluator.tree.nodes
+				.try_index(lowering.typing.evaluator.binding(info.body, i).value)
 				.or_panic().at;
-		} else if found == 0 && lowering.lends(field) {
+		} else if found == 0 && lowering.typing.lends(field) {
 			found = lender(lowering, field);
 		}
 	}

@@ -20,6 +20,7 @@ use proven::word;
 use roster::Roster;
 use routine::Routine;
 use sized::Sized;
+use sources::Sources;
 use span::Span;
 use storage::Storage;
 use owed::Owed;
@@ -159,18 +160,23 @@ impl Proofs {
 		}
 	}
 
-	mut method& known(lowering: &mut Lowering, borrows: &mut Borrows, index: usize) -> bool {
+	mut method& known(
+		lowering: &mut Lowering,
+		borrows: &mut Borrows,
+		erased: bool,
+		index: usize,
+	) -> bool {
 		self.sound = self.proven.path.len != 0;
 		if !self.sound {
 			return false;
 		}
 		lowering.serving = index;
 		let made = self.salt;
-		made.take(lowering.evaluator.types.pointer_size);
+		made.take(lowering.typing.evaluator.types.pointer_size);
 		made.take(borrows.word_size);
 		made.take((lowering.views.len != 0).into_usize());
 		made.take(lowering.heeds(index).into_usize());
-		made.take(lowering.erased.try_index(index).or_panic().into_usize());
+		made.take(erased.into_usize());
 		self.code(lowering, borrows, BODY, index, &mut made);
 		made.join(self.node(lowering, borrows, index * KINDS + CALLEE));
 		self.ledger(borrows, index, &mut made);
@@ -270,7 +276,7 @@ impl Proofs {
 		let call = kind == Inst::CALL || kind == Inst::OP;
 		let headed = kind == Inst::NUMBER && inst.size == 0 && inst.list != 0;
 		let named = kind == Inst::NUMBER && inst.size == 0 && inst.offset != 0;
-		let typed = (kind == Inst::NUMBER && inst.ty == lowering.meta)
+		let typed = (kind == Inst::NUMBER && inst.ty == lowering.typing.meta)
 			|| kind == Inst::TAG
 			|| kind == Inst::NARROW
 			|| kind == Inst::REHOUSE
@@ -344,7 +350,11 @@ impl Proofs {
 			self.ty(lowering, borrows, inst.list, into);
 		}
 		if supposed {
-			self.spot(lowering, lowering.evaluator.at(inst.number), into);
+			self.spot(
+				&lowering.typing.evaluator.sources,
+				lowering.typing.evaluator.at(inst.number),
+				into,
+			);
 		}
 		if call || kind == Inst::LITERAL || kind == Inst::DATA_ADDRESS || kind == Inst::BIND {
 			self.rest(lowering, borrows, inst, into);
@@ -368,23 +378,25 @@ impl Proofs {
 		prop: usize,
 		into: &mut Digest,
 	) {
-		let info = *lowering.evaluator.functions.try_index(prop).or_panic();
+		let info = *lowering.typing.evaluator.functions.try_index(prop).or_panic();
 		self.spot(
-			lowering,
-			lowering.evaluator.tree.declarations.try_index(info.declaration).or_panic().at,
+			&lowering.typing.evaluator.sources,
+			lowering.typing.evaluator.tree.declarations.try_index(info.declaration).or_panic().at,
 			into,
 		);
 		let inner = info.scope;
 		while inner != 0 {
-			let scope = *lowering.evaluator.scopes.all.try_index(inner).or_panic();
+			let scope = *lowering.typing.evaluator.scopes.all.try_index(inner).or_panic();
 			let local = scope.locals;
 			while local != 0 {
-				let value = lowering.evaluator.scopes.locals.try_index(local).or_panic().value;
+				let value = lowering.typing.evaluator.scopes.locals
+					.try_index(local)
+					.or_panic().value;
 				self.enclosed(lowering, borrows, value, into);
-				local = lowering.evaluator.scopes.locals.try_index(local).or_panic().next;
+				local = lowering.typing.evaluator.scopes.locals.try_index(local).or_panic().next;
 			}
 			if scope.instance {
-				self.ty(lowering, borrows, lowering.evaluator.implementor(inner), into);
+				self.ty(lowering, borrows, lowering.typing.evaluator.implementor(inner), into);
 			}
 			inner = scope.parent;
 		}
@@ -409,10 +421,10 @@ impl Proofs {
 					into.join(self.node(lowering, borrows, (routine as Some) * KINDS + CALLEE));
 				} else {
 					self.spot(
-						lowering,
-						lowering.evaluator.tree.declarations
+						&lowering.typing.evaluator.sources,
+						lowering.typing.evaluator.tree.declarations
 							.try_index(
-								lowering.evaluator.functions
+								lowering.typing.evaluator.functions
 									.try_index(function)
 									.or_panic().declaration
 							)
@@ -468,7 +480,7 @@ impl Proofs {
 		} else if kind == Inst::DATA_ADDRESS {
 			into.take(lowering.program.data.try_index(inst.number).or_panic().len);
 		} else {
-			self.spot(lowering, inst.at, into);
+			self.spot(&lowering.typing.evaluator.sources, inst.at, into);
 		}
 	}
 
@@ -483,28 +495,28 @@ impl Proofs {
 	}
 
 	method& ranks(lowering: &mut Lowering, union: usize, member: usize, into: &mut Digest) {
-		let whole = *lowering.evaluator.types.all.try_index(union).or_panic();
+		let whole = *lowering.typing.evaluator.types.all.try_index(union).or_panic();
 		let held = if whole.kind == TypeInfo::ARRAY_HEAD { whole.of } else { union };
-		let named = *lowering.evaluator.types.all.try_index(member).or_panic();
+		let named = *lowering.typing.evaluator.types.all.try_index(member).or_panic();
 		let one = if named.kind == TypeInfo::ARRAY_HEAD { named.of } else { member };
-		let info = *lowering.evaluator.types.all.try_index(one).or_panic();
-		into.take(lowering.evaluator.rank(held, one));
+		let info = *lowering.typing.evaluator.types.all.try_index(one).or_panic();
+		into.take(lowering.typing.evaluator.rank(held, one));
 		for i in 0..(if info.kind == TypeInfo::UNION { info.count } else { 0 }) {
 			into.take(
-				lowering.evaluator.rank(
+				lowering.typing.evaluator.rank(
 					held,
-					*lowering.evaluator.types.members.try_index(info.of + i).or_panic(),
+					*lowering.typing.evaluator.types.members.try_index(info.of + i).or_panic(),
 				)
 			);
 		}
 	}
 
-	method& spot(lowering: &mut Lowering, at: usize, into: &mut Digest) {
+	method& spot(sources: &Sources, at: usize, into: &mut Digest) {
 		if at == 0 {
 			into.take(0);
 			return;
 		}
-		let file = lowering.evaluator.sources.file_at(at);
+		let file = sources.file_at(at);
 		into.text(file.path);
 		into.take(at - file.start);
 	}
@@ -580,7 +592,7 @@ impl Proofs {
 		if other == key {
 			return;
 		}
-		if !lowering.alike(other / KINDS, key / KINDS) {
+		if !lowering.typing.alike(other / KINDS, key / KINDS) {
 			*self.memo.try_index(other).or_panic() = Hashed::Unsound(digest);
 			self.sound = false;
 		}
@@ -592,7 +604,7 @@ impl Proofs {
 		id: usize,
 		into: &mut Digest,
 	) {
-		let info = *lowering.evaluator.types.all.try_index(id).or_panic();
+		let info = *lowering.typing.evaluator.types.all.try_index(id).or_panic();
 		let kind = info.kind;
 		let laid = info.state == TypeInfo::SIZED || info.state == TypeInfo::UNSIZED;
 		let valued = !info.is_ideal()
@@ -632,49 +644,49 @@ impl Proofs {
 			self.ty(lowering, borrows, info.root, into);
 		}
 		into.take((id == 0).into_usize());
-		into.take((id == lowering.known.boolean).into_usize());
-		into.take((id == lowering.raw).into_usize());
-		into.take((id == lowering.meta).into_usize());
-		into.take((id == lowering.integer).into_usize());
-		into.take((id == lowering.evaluator.types.unit).into_usize());
+		into.take((id == lowering.typing.known.boolean).into_usize());
+		into.take((id == lowering.typing.raw).into_usize());
+		into.take((id == lowering.typing.meta).into_usize());
+		into.take((id == lowering.typing.integer).into_usize());
+		into.take((id == lowering.typing.evaluator.types.unit).into_usize());
 		into.take(lowering.is_view(id).into_usize());
-		into.take(lowering.evaluator.tainted(id).into_usize());
+		into.take(lowering.typing.evaluator.tainted(id).into_usize());
 		if valued {
-			into.take(lowering.owning(id).into_usize());
-			into.take(lowering.lends(id).into_usize());
-			into.take(lowering.writes(id).into_usize());
-			into.take(lowering.sharing(id).into_usize());
-			into.take(lowering.arrayed(id).into_usize());
-			into.take(lowering.evaluator.moves(id).into_usize());
-			into.take(lowering.evaluator.needs_drop(id).into_usize());
+			into.take(lowering.typing.owning(id).into_usize());
+			into.take(lowering.typing.lends(id).into_usize());
+			into.take(lowering.typing.writes(id).into_usize());
+			into.take(lowering.typing.sharing(id).into_usize());
+			into.take(lowering.typing.arrayed(id).into_usize());
+			into.take(lowering.typing.evaluator.moves(id).into_usize());
+			into.take(lowering.typing.evaluator.needs_drop(id).into_usize());
 		}
 		if info.is_pointer() || info.wraps() {
 			self.ty(lowering, borrows, info.of, into);
 		}
 		for i in 0..(if kind == TypeInfo::UNION { info.count } else { 0 }) {
-			let member = *lowering.evaluator.types.members.try_index(info.of + i).or_panic();
+			let member = *lowering.typing.evaluator.types.members.try_index(info.of + i).or_panic();
 			self.ty(lowering, borrows, member, into);
 		}
 		if kind == TypeInfo::STRUCT || kind == TypeInfo::MADE {
 			self.named(lowering, id, into);
 		}
-		let home = lowering.evaluator.template_of(id);
+		let home = lowering.typing.evaluator.template_of(id);
 		into.take((home != 0).into_usize());
 		let local: usize = if home == 0 {
 			0
 		} else {
-			lowering.evaluator.scopes.all.try_index(home).or_panic().locals
+			lowering.typing.evaluator.scopes.all.try_index(home).or_panic().locals
 		};
 		while local != 0 {
-			let value = lowering.evaluator.scopes.locals.try_index(local).or_panic().value;
+			let value = lowering.typing.evaluator.scopes.locals.try_index(local).or_panic().value;
 			self.argument(lowering, borrows, value, into);
-			local = lowering.evaluator.scopes.locals.try_index(local).or_panic().next;
+			local = lowering.typing.evaluator.scopes.locals.try_index(local).or_panic().next;
 		}
 		if kind == TypeInfo::STRUCT && valued {
-			let fields = lowering.evaluator.fields(id, 0);
+			let fields = lowering.typing.evaluator.fields(id, 0);
 			into.take(fields.count);
 			for i in 0..fields.count {
-				let field = lowering.evaluator.types.field(fields, i);
+				let field = lowering.typing.evaluator.types.field(fields, i);
 				let seen = Field {
 					name: "",
 					ty: 0,
@@ -682,8 +694,12 @@ impl Proofs {
 					ideal: into.flag(field.ideal),
 				};
 				self.spot(
-					lowering,
-					if field.ideal { lowering.evaluator.at(lowering.rooted(id, i)) } else { 0 },
+					&lowering.typing.evaluator.sources,
+					if field.ideal {
+						lowering.typing.evaluator.at(lowering.typing.rooted(id, i))
+					} else {
+						0
+					},
 					into,
 				);
 				self.ty(lowering, borrows, field.ty, into);
@@ -692,7 +708,7 @@ impl Proofs {
 		if kind == TypeInfo::MADE && !info.abstract {
 			self.bounds(lowering, id, "MIN", into);
 			self.bounds(lowering, id, "MAX", into);
-			into.take(lowering.any_bytes(id, 0).into_usize());
+			into.take(lowering.typing.any_bytes(id, 0).into_usize());
 		}
 		let fact = lowering.stated_of(id);
 		into.take((fact is Some).into_usize());
@@ -710,15 +726,15 @@ impl Proofs {
 		into.take(value.tag.into_usize());
 		if value is Type {
 			self.ty(lowering, borrows, value as Type, into);
-		} else if lowering.evaluator.is_bytes(value) {
+		} else if lowering.typing.evaluator.is_bytes(value) {
 			let shown = String::new();
-			lowering.evaluator.push_bytes(value, &mut shown);
+			lowering.typing.evaluator.push_bytes(value, &mut shown);
 			into.text(shown.as_str());
 		} else if value is Named {
 			return;
 		} else if value.is_integer() || value is Boolean || value is Unit {
 			let shown = String::new();
-			lowering.evaluator.show(value, &mut shown);
+			lowering.typing.evaluator.show(value, &mut shown);
 			into.text(shown.as_str());
 		} else {
 			self.sound = false;
@@ -726,26 +742,30 @@ impl Proofs {
 	}
 
 	method& named(lowering: &mut Lowering, id: usize, into: &mut Digest) {
-		let info = *lowering.evaluator.types.all.try_index(id).or_panic();
-		let scope = *lowering.evaluator.scopes.all.try_index(info.scope).or_panic();
+		let info = *lowering.typing.evaluator.types.all.try_index(id).or_panic();
+		let scope = *lowering.typing.evaluator.scopes.all.try_index(info.scope).or_panic();
 		let members: usize = if info.abstract {
 			0
 		} else {
-			lowering.evaluator.scopes.tables.try_index(scope.table).or_panic().list
+			lowering.typing.evaluator.scopes.tables.try_index(scope.table).or_panic().list
 		};
 		if info.abstract {
 			into.text(info.name);
 		}
-		self.spot(lowering, if info.abstract { scope.at } else { 0 }, into);
+		self.spot(
+			&lowering.typing.evaluator.sources,
+			if info.abstract { scope.at } else { 0 },
+			into,
+		);
 		self.first(lowering, info.body, into);
 		self.first(lowering, members, into);
-		let function = lowering.evaluator.named.get(&id);
+		let function = lowering.typing.evaluator.named.get(&id);
 		self.spot(
-			lowering,
+			&lowering.typing.evaluator.sources,
 			if function is Some {
-				lowering.evaluator.tree.declarations
+				lowering.typing.evaluator.tree.declarations
 					.try_index(
-						lowering.evaluator.functions
+						lowering.typing.evaluator.functions
 							.try_index(*(function as Some))
 							.or_panic().declaration
 					)
@@ -758,21 +778,21 @@ impl Proofs {
 	}
 
 	method& first(lowering: &mut Lowering, list: usize, into: &mut Digest) {
-		let count = lowering.evaluator.tree.count(list);
+		let count = lowering.typing.evaluator.tree.count(list);
 		into.take(count);
 		self.spot(
-			lowering,
+			&lowering.typing.evaluator.sources,
 			if count == 0 {
 				0
 			} else {
-				lowering.evaluator.at(lowering.evaluator.tree.item(list, 0))
+				lowering.typing.evaluator.at(lowering.typing.evaluator.tree.item(list, 0))
 			},
 			into,
 		);
 	}
 
 	method& bounds(lowering: &mut Lowering, id: usize, name: str, into: &mut Digest) {
-		let bound = lowering.evaluator.type_member(id, name, 0);
+		let bound = lowering.typing.evaluator.type_member(id, name, 0);
 		into.take((bound is Some).into_usize());
 		if bound is Some {
 			let value = (bound as Some).number();
@@ -866,8 +886,8 @@ impl Proofs {
 		index: usize,
 		into: &mut Digest,
 	) {
-		let op = *lowering.evaluator.ops.try_index(index).or_panic();
-		into.text(lowering.name(op.function));
+		let op = *lowering.typing.evaluator.ops.try_index(index).or_panic();
+		into.text(lowering.typing.name(op.function));
 		let seen = OpInfo {
 			emit: op.emit,
 			operands: op.operands,
@@ -906,11 +926,13 @@ impl Proofs {
 			self.pledges.push(0);
 		}
 		if self.pledges[op] == 0 {
-			let info = *lowering.evaluator.ops.try_index(op).or_panic();
-			let stated = lowering.evaluator.tree.count(
-				lowering.evaluator.tree.declarations
+			let info = *lowering.typing.evaluator.ops.try_index(op).or_panic();
+			let stated = lowering.typing.evaluator.tree.count(
+				lowering.typing.evaluator.tree.declarations
 					.try_index(
-						lowering.evaluator.functions.try_index(info.function).or_panic().declaration
+						lowering.typing.evaluator.functions
+							.try_index(info.function)
+							.or_panic().declaration
 					)
 					.or_panic().ensures
 			)

@@ -41,11 +41,12 @@ impl Notes {
 	}
 
 	method& watched(at: usize) -> bool {
-		at != 0 && self.documents.find(self.lowering.evaluator.sources.file_at(at).path) is Some
+		at != 0
+			&& self.documents.find(self.lowering.typing.evaluator.sources.file_at(at).path) is Some
 	}
 
 	method& place(at: usize) -> String {
-		let file = self.lowering.evaluator.sources.file_at(at);
+		let file = self.lowering.typing.evaluator.sources.file_at(at);
 		"{file.path}\t{at - file.start}"
 	}
 
@@ -56,7 +57,7 @@ impl Notes {
 				self.types.insert(typed.at, typed.ty);
 			}
 			if self.watched(typed.at) {
-				self.add("T\t{self.place(typed.at)}\t{self.lowering.show(typed.ty)}\n");
+				self.add("T\t{self.place(typed.at)}\t{self.lowering.typing.show(typed.ty)}\n");
 				self.add("K\t{self.place(typed.at)}\t{self.key(self.bottom(typed.ty))}\n");
 			}
 		}
@@ -95,7 +96,7 @@ impl Notes {
 		if known is Some {
 			return *(known as Some);
 		}
-		let shown = self.lowering.show(id).leak().as_str();
+		let shown = self.lowering.typing.show(id).leak().as_str();
 		let owner = self.owners.get(&shown);
 		let key = if owner is None {
 			self.owners.insert(shown, id);
@@ -113,7 +114,7 @@ impl Notes {
 			return;
 		}
 		if self.declared.len() == 0 {
-			let tree = &self.lowering.evaluator.tree;
+			let tree = &self.lowering.typing.evaluator.tree;
 			for node in 0..tree.nodes.len {
 				let found = *tree.nodes.try_index(node).or_panic();
 				if found.kind == STRUCT {
@@ -123,8 +124,8 @@ impl Notes {
 				}
 			}
 		}
-		let held = self.lowering.evaluator.scopes.all.try_index(info.scope).or_panic().table;
-		let list = self.lowering.evaluator.scopes.tables.try_index(held).or_panic().list;
+		let held = self.lowering.typing.evaluator.scopes.all.try_index(info.scope).or_panic().table;
+		let list = self.lowering.typing.evaluator.scopes.tables.try_index(held).or_panic().list;
 		let at = self.declared.get(&list);
 		if at is Some && *(at as Some) != 0 {
 			self.add("D\t{key}\t0\t{self.place(*(at as Some))}\n");
@@ -133,8 +134,8 @@ impl Notes {
 
 	method& bottom(ty: usize) -> usize {
 		let inner = ty;
-		while self.lowering.pointee(inner) != 0 {
-			inner = self.lowering.pointee(inner);
+		while self.lowering.typing.pointee(inner) != 0 {
+			inner = self.lowering.typing.pointee(inner);
 		}
 		inner
 	}
@@ -142,16 +143,16 @@ impl Notes {
 	mut method& listed(id: usize) -> Vec<usize> {
 		let reached = Vec<usize>::new();
 		let key = self.key(id);
-		let shown = self.lowering.show(id);
-		let info = *self.lowering.evaluator.types.all.try_index(id).or_panic();
+		let shown = self.lowering.typing.show(id);
+		let info = *self.lowering.typing.evaluator.types.all.try_index(id).or_panic();
 		self.type_place(key, info);
 		if info.kind == TypeInfo::STRUCT && !self.patterned(info) {
 			for i in 0..info.fields.count {
-				let field = *self.lowering.evaluator.types.fields
+				let field = *self.lowering.typing.evaluator.types.fields
 					.try_index(info.fields.start + i)
 					.or_panic();
 				if !field.ideal && field.name.len != 0 && is_letter(field.name[0]) {
-					let typed = self.lowering.show(field.ty);
+					let typed = self.lowering.typing.show(field.ty);
 					self.member(
 						key,
 						"field\t{field.name}\t{self.key(self.bottom(field.ty))}\t{field.name}: {typed}\t{self.field_place(info.body, field.name)}\t",
@@ -160,7 +161,7 @@ impl Notes {
 				}
 			}
 		}
-		let scopes = self.lowering.evaluator.member_scopes(id);
+		let scopes = self.lowering.typing.evaluator.member_scopes(id);
 		for i in 0..scopes.len {
 			self.scope_members(key, shown.as_str(), scopes[i], &mut reached);
 		}
@@ -168,10 +169,12 @@ impl Notes {
 	}
 
 	mut method& scope_members(key: str, shown: str, scope: usize, reached: &mut Vec<usize>) {
-		let held = *self.lowering.evaluator.scopes.all.try_index(scope).or_panic();
-		let list = self.lowering.evaluator.scopes.tables.try_index(held.table).or_panic().list;
-		for i in 0..self.lowering.evaluator.tree.count(list) {
-			let declaration = self.method(self.lowering.evaluator.tree.item(list, i));
+		let held = *self.lowering.typing.evaluator.scopes.all.try_index(scope).or_panic();
+		let list = self.lowering.typing.evaluator.scopes.tables
+			.try_index(held.table)
+			.or_panic().list;
+		for i in 0..self.lowering.typing.evaluator.tree.count(list) {
+			let declaration = self.method(self.lowering.typing.evaluator.tree.item(list, i));
 			let header = if declaration is Some {
 				self.header((declaration as Some).at)
 			} else {
@@ -180,7 +183,7 @@ impl Notes {
 			if header is Some {
 				let declared = (declaration as Some);
 				let signature = self.instantiated(scope, shown, (header as Some).as_str());
-				let slot = *self.lowering.evaluator.scopes.slots
+				let slot = *self.lowering.typing.evaluator.scopes.slots
 					.try_index(held.slots + i)
 					.or_panic();
 				let result = self.result_of(slot);
@@ -189,7 +192,7 @@ impl Notes {
 					reached.push(result);
 				}
 				let resulting = if result != 0
-					&& self.lowering.show(self.bottom(result)).as_str() == written.as_str()
+					&& self.lowering.typing.show(self.bottom(result)).as_str() == written.as_str()
 				{
 					self.key(self.bottom(result)).into_string()
 				} else {
@@ -200,12 +203,12 @@ impl Notes {
 					"method\t{declared.name}\t{resulting}\t{signature}\t{self.place(declared.at)}\t{self.doc(declared.at)}",
 				);
 			}
-			let item = self.lowering.evaluator.tree.item(list, i);
+			let item = self.lowering.typing.evaluator.tree.item(list, i);
 			let constant = self.computed(item);
 			if constant is Some {
-				let at = self.lowering.evaluator.tree.nodes.try_index(item).or_panic().at;
+				let at = self.lowering.typing.evaluator.tree.nodes.try_index(item).or_panic().at;
 				let written = self.header(at);
-				let slot = *self.lowering.evaluator.scopes.slots
+				let slot = *self.lowering.typing.evaluator.scopes.slots
 					.try_index(held.slots + i)
 					.or_panic();
 				let result = self.result_of(slot);
@@ -226,7 +229,7 @@ impl Notes {
 	}
 
 	method& computed(item: usize) -> Option<str> {
-		let tree = &self.lowering.evaluator.tree;
+		let tree = &self.lowering.typing.evaluator.tree;
 		let found = *tree.nodes.try_index(item).or_panic();
 		if found.kind != CONST
 			|| tree.nodes.try_index(Let::of(&found).value).or_panic().kind != CALL
@@ -237,9 +240,9 @@ impl Notes {
 	}
 
 	method& field_place(fields: usize, name: str) -> String {
-		let tree = &self.lowering.evaluator.tree;
+		let tree = &self.lowering.typing.evaluator.tree;
 		for i in 0..tree.count(fields) {
-			if self.lowering.evaluator.binding(fields, i).name == name {
+			if self.lowering.typing.evaluator.binding(fields, i).name == name {
 				return self.place(tree.nodes.try_index(tree.item(fields, i)).or_panic().at);
 			}
 		}
@@ -250,7 +253,7 @@ impl Notes {
 		let tagged = false;
 		let carried = false;
 		for i in 0..info.fields.count {
-			let field = self.lowering.evaluator.types.field(info.fields, i);
+			let field = self.lowering.typing.evaluator.types.field(info.fields, i);
 			tagged = tagged || field.name == "tag";
 			carried = carried || field.name == "payload";
 		}
@@ -262,7 +265,7 @@ impl Notes {
 	}
 
 	method& doc(at: usize) -> String {
-		let file = self.lowering.evaluator.sources.file_at(at);
+		let file = self.lowering.typing.evaluator.sources.file_at(at);
 		let shown = String::new();
 		let text = doc_text(file.text, at - file.start);
 		for i in 0..text.len() {
@@ -275,14 +278,14 @@ impl Notes {
 		if slot.state != Slot::DONE || !(slot.value is Function) {
 			return 0;
 		}
-		let signature = self.lowering.evaluator.functions
+		let signature = self.lowering.typing.evaluator.functions
 			.try_index(slot.value.id())
 			.or_panic().signature;
 		if signature is Some { (signature as Some).result } else { 0 }
 	}
 
 	method& method(item: usize) -> Option<Declaration> {
-		let tree = &self.lowering.evaluator.tree;
+		let tree = &self.lowering.typing.evaluator.tree;
 		let found = *tree.nodes.try_index(item).or_panic();
 		if found.kind != FUNCTION {
 			return Option::None();
@@ -300,7 +303,7 @@ impl Notes {
 		}
 		if declared.variant != Tree::EMPTY
 			|| tree.count(declared.parameters) == 0
-			|| self.lowering.evaluator.binding(declared.parameters, 0).name != "self"
+			|| self.lowering.typing.evaluator.binding(declared.parameters, 0).name != "self"
 		{
 			return Option::None();
 		}
@@ -308,7 +311,7 @@ impl Notes {
 	}
 
 	method& header(at: usize) -> Option<String> {
-		let file = self.lowering.evaluator.sources.file_at(at);
+		let file = self.lowering.typing.evaluator.sources.file_at(at);
 		let text = file.text;
 		let shown = String::new();
 		let i = at - file.start;
@@ -403,7 +406,7 @@ impl Notes {
 	}
 
 	method& bound(scope: usize, word: str) -> String {
-		let scopes = &self.lowering.evaluator.scopes;
+		let scopes = &self.lowering.typing.evaluator.scopes;
 		let inner = scope;
 		while inner != 0 {
 			let local = scopes.local(inner, word);
@@ -413,7 +416,7 @@ impl Notes {
 					return self.unaliased(value as Type);
 				}
 				let shown = String::new();
-				self.lowering.evaluator.show(value, &mut shown);
+				self.lowering.typing.evaluator.show(value, &mut shown);
 				return shown;
 			}
 			inner = scopes.all.try_index(inner).or_panic().parent;
@@ -423,9 +426,9 @@ impl Notes {
 
 	/// The type `id` shown as what it is rather than by the name an alias gave it, as `type Item = &T;` names a reference.
 	method& unaliased(id: usize) -> String {
-		let info = *self.lowering.evaluator.types.all.try_index(id).or_panic();
+		let info = *self.lowering.typing.evaluator.types.all.try_index(id).or_panic();
 		if info.kind != TypeInfo::REF || info.name.len == 0 || info.root != 0 {
-			return self.lowering.show(id);
+			return self.lowering.typing.show(id);
 		}
 		let borrow = if info.mutable {
 			"&mut "
@@ -460,23 +463,25 @@ impl Notes {
 	}
 
 	method& declaration(function: usize) -> main::declaration::Declaration {
-		*self.lowering.evaluator.tree.declarations
-			.try_index(self.lowering.evaluator.functions.try_index(function).or_panic().declaration)
+		*self.lowering.typing.evaluator.tree.declarations
+			.try_index(
+				self.lowering.typing.evaluator.functions.try_index(function).or_panic().declaration
+			)
 			.or_panic()
 	}
 
 	mut method& bindings() {
-		let tree = &self.lowering.evaluator.tree;
+		let tree = &self.lowering.typing.evaluator.tree;
 		for node in 0..tree.nodes.len {
 			let found = *tree.nodes.try_index(node).or_panic();
 			if found.kind == LET && self.watched(found.at) && Let::of(&found).annotation == NONE {
 				let binding = Let::of(&found);
 				let ty = self.types.get(&tree.nodes.try_index(binding.value).or_panic().at);
-				let file = self.lowering.evaluator.sources.file_at(found.at);
+				let file = self.lowering.typing.evaluator.sources.file_at(found.at);
 				let from = found.at - file.start;
 				if ty is Some && file.text.try_after(from).or_panic().starts_with("let ") {
 					let end = word_position(file.text, from + 4, binding.name) + binding.name.len;
-					self.add("L\t{file.path}\t{end}\t{self.lowering.show(*(ty as Some))}\n");
+					self.add("L\t{file.path}\t{end}\t{self.lowering.typing.show(*(ty as Some))}\n");
 					self.add("K\t{file.path}\t{end}\t{self.key(self.bottom(*(ty as Some)))}\n");
 				}
 			}
@@ -484,7 +489,7 @@ impl Notes {
 	}
 
 	mut method& arguments() {
-		let tree = &self.lowering.evaluator.tree;
+		let tree = &self.lowering.typing.evaluator.tree;
 		for node in 0..tree.nodes.len {
 			let found = *tree.nodes.try_index(node).or_panic();
 			if found.kind == CALL && self.watched(found.at) && self.opens_call(found.at) {
@@ -497,12 +502,12 @@ impl Notes {
 	}
 
 	method& opens_call(at: usize) -> bool {
-		let file = self.lowering.evaluator.sources.file_at(at);
+		let file = self.lowering.typing.evaluator.sources.file_at(at);
 		at - file.start < file.text.len && file.text[at - file.start] == '('
 	}
 
 	mut method& argument_names(call: Call, function: usize, at: usize) {
-		let tree = &self.lowering.evaluator.tree;
+		let tree = &self.lowering.typing.evaluator.tree;
 		let declaration = self.declaration(function);
 		let skipped: usize = if tree.nodes.try_index(call.callee).or_panic().kind == FIELD {
 			1
@@ -514,11 +519,13 @@ impl Notes {
 		let shown = false;
 		for i in 0..count {
 			let name = if i + skipped < tree.count(declaration.parameters) {
-				self.lowering.evaluator.binding(declaration.parameters, i + skipped).name
+				self.lowering.typing.evaluator.binding(declaration.parameters, i + skipped).name
 			} else {
 				""
 			};
-			let given = self.spelled(self.lowering.evaluator.binding(call.arguments, i).value);
+			let given = self.spelled(
+				self.lowering.typing.evaluator.binding(call.arguments, i).value
+			);
 			let hidden = name.len == 0
 				|| name == "self"
 				|| declaration.name.len == 0
@@ -536,7 +543,7 @@ impl Notes {
 	}
 
 	method& spelled(node: usize) -> str {
-		let found = *self.lowering.evaluator.tree.nodes.try_index(node).or_panic();
+		let found = *self.lowering.typing.evaluator.tree.nodes.try_index(node).or_panic();
 		if found.kind == NAME {
 			return Named::of(&found).name;
 		}
@@ -550,7 +557,7 @@ impl Notes {
 	}
 
 	mut method& writes(borrows: &Borrows) {
-		for function in 0..self.lowering.evaluator.functions.len {
+		for function in 0..self.lowering.typing.evaluator.functions.len {
 			let declared = self.declaration(function);
 			let index = if function < self.lowering.indexes.len {
 				*self.lowering.indexes.try_index(function).or_panic()
@@ -573,7 +580,7 @@ impl Notes {
 	}
 
 	method& spelled_out(at: usize) -> bool {
-		let file = self.lowering.evaluator.sources.file_at(at);
+		let file = self.lowering.typing.evaluator.sources.file_at(at);
 		let text = file.text.try_after(at - file.start).or_panic();
 		text.starts_with("fn ")
 			|| text.starts_with("method")
@@ -599,7 +606,7 @@ impl Notes {
 				let listed: usize = if borrows.whole(index, slot) { 0 } else { places.len };
 				for i in 0..listed {
 					let part = spelled(
-						&self.lowering.evaluator.types,
+						&self.lowering.typing.evaluator.types,
 						&borrows.areas,
 						places[i].area,
 						storage.name,

@@ -80,7 +80,7 @@ since `compiler/` and `core/` do not use it.
 | Seed | nothing |
 | Tree-sitter, LSP | `inferred_type`, highlighted as a built-in type; `infer` among the completed keywords |
 | Evaluator | for a function with `-> infer`, one walk down the tail of its body to see whether it can give a value |
-| Lowering | a function whose result is not known yet is lowered where it is first called, not when its turn comes. The caller's half-built routine is set aside (`paused.evg`) and taken up again. The work is the same, in another order |
+| Lowering | a function whose result is not known yet is lowered where it is first called, not when its turn comes. The caller's half-built routine (its `Draft`) is set aside and taken up again. The work is the same, in another order |
 | Check, verifier, backend | nothing: they see a signature |
 
 Self-compile, instructions: 6917M before the feature, 6938M with it (+0.3%,

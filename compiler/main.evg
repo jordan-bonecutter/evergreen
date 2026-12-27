@@ -162,11 +162,10 @@ fn compile(options: Options, skips: Vec<usize>) {
 	evaluator.types.pointer_size = pointer_size(&mut evaluator, machine);
 	let registers = evaluator.member(machine, "registers", 0) is Some;
 	let lowering = Lowering::new(&mut evaluator);
-	lowering.unverified = skips.clone();
 	lowering.reporting = true;
 	if options.library {
 		for index in 0..options.inputs.len {
-			lowering.evaluator.load(*(options.inputs.try_index(index) as Some), 0);
+			lowering.typing.evaluator.load(*(options.inputs.try_index(index) as Some), 0);
 		}
 	} else {
 		lowering.start(entry(&mut lowering, options.input));
@@ -177,32 +176,32 @@ fn compile(options: Options, skips: Vec<usize>) {
 		trace(&mut lowering, &mut check.borrows);
 	}
 	let proofs = Proofs::open(options.compiler);
-	Verifier::new(&mut lowering, &mut check.borrows, &mut proofs).all();
+	Verifier::new(&mut lowering, &mut check.borrows, &mut proofs, skips.clone()).all();
 	proofs.proven.save();
 	if options.library || skips.len != 0 {
 		return;
 	}
 	Inline::new(&mut lowering.program, lowering.apart()).all();
-	thread(lowering.evaluator, &mut lowering.program);
+	thread(lowering.typing.evaluator, &mut lowering.program);
 	localize(&mut lowering.program);
 	if registers {
-		part(lowering.evaluator, &mut lowering.program);
+		part(lowering.typing.evaluator, &mut lowering.program);
 	}
-	spread(lowering.evaluator, &mut lowering.program);
+	spread(lowering.typing.evaluator, &mut lowering.program);
 	settle(&mut lowering.program);
 	let returns = reuse(
-		lowering.evaluator,
+		lowering.typing.evaluator,
 		&mut lowering.program,
 		options.folds,
 		returners(&lowering.program.routines),
 	);
-	sweep(lowering.evaluator, &mut lowering.program);
-	decide(lowering.evaluator, &mut lowering.program, returns);
-	reduce(lowering.evaluator, &mut lowering.program);
-	sink(lowering.evaluator, &mut lowering.program);
-	forward(lowering.evaluator, &mut lowering.program);
+	sweep(lowering.typing.evaluator, &mut lowering.program);
+	decide(lowering.typing.evaluator, &mut lowering.program, returns);
+	reduce(lowering.typing.evaluator, &mut lowering.program);
+	sink(lowering.typing.evaluator, &mut lowering.program);
+	forward(lowering.typing.evaluator, &mut lowering.program);
 	if registers {
-		choose(lowering.evaluator, &mut lowering.program);
+		choose(lowering.typing.evaluator, &mut lowering.program);
 	}
 	if options.check {
 		sound(&evaluator, &lowering.program);
@@ -236,12 +235,12 @@ fn sound(evaluator: &Evaluator, program: &Program) {
 }
 
 fn entry(lowering: &mut Lowering, input: str) -> usize {
-	let program = lowering.evaluator.load(input, 0);
-	if lowering.evaluator.roots.lone.len == 0 {
-		lowering.evaluator.package(parent(input), 0);
+	let program = lowering.typing.evaluator.load(input, 0);
+	if lowering.typing.evaluator.roots.lone.len == 0 {
+		lowering.typing.evaluator.package(parent(input), 0);
 	}
-	lowering.evaluator.preload(program);
-	let main = lowering.evaluator.function_named(program, "main", 0);
+	lowering.typing.evaluator.preload(program);
+	let main = lowering.typing.evaluator.function_named(program, "main", 0);
 	if main is None {
 		stop("the program has no `fn main`");
 	}

@@ -7,11 +7,13 @@ const MOST_TERMS = 32;
 
 fn knowledge(verifier: &mut Verifier, at: usize) -> String {
 	let terms = Vec<KnownTerm>::new();
-	let slots = verifier.lowering.program.routines.try_index(verifier.current).or_panic().slots.len;
+	let slots = verifier.lowering.program.routines
+		.try_index(verifier.walk.current)
+		.or_panic().slots.len;
 	for slot in 0..slots {
 		if in_view(verifier, slot, at) {
 			let storage = *verifier.lowering.program.routines
-				.try_index(verifier.current)
+				.try_index(verifier.walk.current)
 				.or_panic().slots
 				.try_index(slot)
 				.or_panic();
@@ -37,24 +39,24 @@ fn knowledge(verifier: &mut Verifier, at: usize) -> String {
 
 fn in_view(verifier: &Verifier, slot: usize, at: usize) -> bool {
 	let storage = *verifier.lowering.program.routines
-		.try_index(verifier.current)
+		.try_index(verifier.walk.current)
 		.or_panic().slots
 		.try_index(slot)
 		.or_panic();
 	storage.name.len != 0
 		&& storage.at <= at
-		&& !verifier.lives.over(slot, verifier.step)
+		&& !verifier.walk.lives.over(slot, verifier.walk.step)
 		&& latest(verifier, slot, at)
 }
 
 fn item_facts(verifier: &mut Verifier, shown: &mut String) {
 	let said = Vec<String>::new();
-	for i in 0..verifier.claimed.len {
-		let claimed = verifier.claimed[i];
-		let file = verifier.lowering.evaluator.sources.file_at(claimed.at);
+	for i in 0..verifier.walk.claimed.len {
+		let claimed = verifier.walk.claimed[i];
+		let file = verifier.lowering.typing.evaluator.sources.file_at(claimed.at);
 		let text = file.text.try_after(claimed.at - file.start).or_panic();
 		let spoken = one_line(text.try_slice(0, proposition_end(text)).or_panic());
-		if claimed.changes == verifier.changes && !said.contains(&spoken) {
+		if claimed.changes == verifier.walk.changes && !said.contains(&spoken) {
 			note(shown, spoken.as_str());
 			said.push(spoken);
 		}
@@ -100,26 +102,30 @@ fn proposition_end(text: str) -> usize {
 
 fn holdings(verifier: &mut Verifier, shown: &mut String, slot: usize) {
 	let storage = *verifier.lowering.program.routines
-		.try_index(verifier.current)
+		.try_index(verifier.walk.current)
 		.or_panic().slots
 		.try_index(slot)
 		.or_panic();
-	let info = *verifier.lowering.evaluator.types.all.try_index(storage.ty).or_panic();
+	let info = *verifier.lowering.typing.evaluator.types.all.try_index(storage.ty).or_panic();
 	if info.kind != TypeInfo::UNION {
 		return;
 	}
 	let term = verifier.member(Spot { region: slot, offset: 0 }, storage.ty);
 	for i in 0..info.count {
-		let member = *verifier.lowering.evaluator.types.members.try_index(info.of + i).or_panic();
+		let member = *verifier.lowering.typing.evaluator.types.members
+			.try_index(info.of + i)
+			.or_panic();
 		let code = verifier.code(storage.ty, member);
-		if verifier.prover.prove(verifier.prover.equal(term, code)) {
-			note(shown, "{storage.name} holds a {verifier.lowering.show(member)}".as_str());
+		if verifier.walk.prover.prove(verifier.walk.prover.equal(term, code)) {
+			note(shown, "{storage.name} holds a {verifier.lowering.typing.show(member)}".as_str());
 		}
 	}
 }
 
 fn latest(verifier: &Verifier, slot: usize, at: usize) -> bool {
-	let slots = &verifier.lowering.program.routines.try_index(verifier.current).or_panic().slots;
+	let slots = &verifier.lowering.program.routines
+		.try_index(verifier.walk.current)
+		.or_panic().slots;
 	let mine = *slots.try_index(slot).or_panic();
 	for other in 0..slots.len {
 		let found = *(slots.try_index(other) as Some);
@@ -146,7 +152,7 @@ fn gather(
 		return;
 	}
 	let model = verifier.model(ty);
-	let info = *verifier.lowering.evaluator.types.all.try_index(ty).or_panic();
+	let info = *verifier.lowering.typing.evaluator.types.all.try_index(ty).or_panic();
 	if model == Verifier::NUMERIC || model == Verifier::IDEAL {
 		terms.push(KnownTerm {
 			name: name,
@@ -163,7 +169,7 @@ fn gather(
 		});
 	} else if info.kind == TypeInfo::STRUCT && depth < 3 {
 		for i in 0..info.fields.count {
-			let field = verifier.lowering.evaluator.types.field(info.fields, i);
+			let field = verifier.lowering.typing.evaluator.types.field(info.fields, i);
 			if !made_by_pattern(verifier, info, field.name) {
 				gather(
 					verifier,
@@ -177,7 +183,7 @@ fn gather(
 		}
 	} else if info.kind == TypeInfo::REF
 		&& depth == 0
-		&& verifier.lowering.evaluator.types.all.try_index(info.of).or_panic().kind
+		&& verifier.lowering.typing.evaluator.types.all.try_index(info.of).or_panic().kind
 			== TypeInfo::STRUCT
 	{
 		let target = verifier.behind_spot(spot);
@@ -192,7 +198,7 @@ fn made_by_pattern(verifier: &Verifier, info: TypeInfo, name: str) -> bool {
 	let tagged = false;
 	let carried = false;
 	for i in 0..info.fields.count {
-		let field = verifier.lowering.evaluator.types.field(info.fields, i);
+		let field = verifier.lowering.typing.evaluator.types.field(info.fields, i);
 		tagged = tagged || field.name == "tag";
 		carried = carried || field.name == "payload";
 	}
@@ -210,14 +216,16 @@ fn relations(verifier: &mut Verifier, terms: &Vec<KnownTerm>) -> String {
 				&& *(same.try_index(j) as Some) == j
 				&& !terms[i].logical
 				&& !terms[j].logical
-				&& verifier.prover.prove(verifier.prover.equal(terms[j].term, terms[i].term))
+				&& verifier.walk.prover.prove(
+					verifier.walk.prover.equal(terms[j].term, terms[i].term)
+				)
 			{
 				*(same.try_index(i) as Some) = j;
 				note(&mut shown, "{terms[j].name} == {terms[i].name}".as_str());
 			}
 		}
 	}
-	let zero = verifier.prover.number(0);
+	let zero = verifier.walk.prover.number(0);
 	for i in 0..count {
 		if *same.try_index(i).or_panic() == i {
 			single(verifier, &mut shown, terms[i], zero);
@@ -260,26 +268,26 @@ const AT_MOST: u8 = 2;
 
 fn single(verifier: &mut Verifier, shown: &mut String, a: KnownTerm, zero: usize) {
 	if a.logical {
-		if verifier.prover.prove(a.term) {
+		if verifier.walk.prover.prove(a.term) {
 			note(shown, a.name);
-		} else if verifier.prover.prove(verifier.prover.not(a.term)) {
+		} else if verifier.walk.prover.prove(verifier.walk.prover.not(a.term)) {
 			note(shown, "!{a.name}".as_str());
 		}
-	} else if verifier.prover.prove(verifier.prover.equal(a.term, zero)) {
+	} else if verifier.walk.prover.prove(verifier.walk.prover.equal(a.term, zero)) {
 		note(shown, "{a.name} == 0".as_str());
-	} else if verifier.prover.prove(verifier.prover.less(zero, a.term)) {
+	} else if verifier.walk.prover.prove(verifier.walk.prover.less(zero, a.term)) {
 		note(shown, if a.signed { "{a.name} > 0" } else { "{a.name} != 0" }.as_str());
-	} else if a.signed && verifier.prover.prove(verifier.prover.at_most(zero, a.term)) {
+	} else if a.signed && verifier.walk.prover.prove(verifier.walk.prover.at_most(zero, a.term)) {
 		note(shown, "{a.name} >= 0".as_str());
 	}
 }
 
 fn order_of(verifier: &mut Verifier, a: usize, b: usize) -> u8 {
-	if verifier.prover.prove(verifier.prover.less(a, b)) {
+	if verifier.walk.prover.prove(verifier.walk.prover.less(a, b)) {
 		return LESS;
 	}
-	if verifier.prover.prove(verifier.prover.at_most(a, b))
-		&& !verifier.prover.prove(verifier.prover.at_most(b, a))
+	if verifier.walk.prover.prove(verifier.walk.prover.at_most(a, b))
+		&& !verifier.walk.prover.prove(verifier.walk.prover.at_most(b, a))
 	{
 		return AT_MOST;
 	}

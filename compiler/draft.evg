@@ -1,0 +1,207 @@
+use form::Form;
+use guard::Guard;
+use inst::Inst;
+use loop::Loop;
+use node::*;
+use operand::Operand;
+use operator::*;
+use place::Place;
+use span::Span;
+use storage::Storage;
+use suspended::Suspended;
+use variable::Variable;
+
+type Draft = struct {
+	slots: Vec<Storage>;
+	insts: Vec<Inst>;
+	locals: Vec<Variable>;
+	typed: Vec<Form>;
+	loops: Vec<Loop>;
+	labels: usize;
+	guards: Vec<Guard>;
+	updating: Vec<Suspended>;
+	held: Vec<Inst>;
+	result: usize;
+	trusted: bool;
+	scope: usize;
+	routine: usize;
+	captured: Span;
+	enclosed: usize;
+	stated: usize;
+	tries: usize;
+	nothing: Operand;
+	diverged: Operand;
+	ghost: bool;
+	late: bool;
+	last: usize;
+};
+
+impl Draft {
+	fn new(nothing: Operand, diverged: Operand) -> Self {
+		Self {
+			slots: Vec<Storage>::new(),
+			insts: Vec<Inst>::new(),
+			locals: Vec<Variable>::new(),
+			typed: Vec<Form>::new(),
+			loops: Vec<Loop>::new(),
+			labels: 0,
+			guards: Vec<Guard>::new(),
+			updating: Vec<Suspended>::new(),
+			held: Vec<Inst>::new(),
+			result: 0,
+			trusted: false,
+			scope: 0,
+			routine: 0,
+			captured: Span { start: 0, count: 0 },
+			enclosed: 0,
+			stated: 0,
+			tries: 0,
+			nothing: nothing,
+			diverged: diverged,
+			ghost: false,
+			late: false,
+			last: 0,
+		}
+	}
+
+	method& nested() -> Draft {
+		Draft {
+			slots: Vec<Storage>::new(),
+			insts: Vec<Inst>::new(),
+			locals: self.locals.clone(),
+			typed: Vec<Form>::new(),
+			loops: Vec<Loop>::new(),
+			labels: self.labels,
+			guards: Vec<Guard>::new(),
+			updating: Vec<Suspended>::new(),
+			held: Vec<Inst>::new(),
+			result: self.result,
+			trusted: self.trusted,
+			scope: self.scope,
+			routine: self.routine,
+			captured: self.captured,
+			enclosed: self.enclosed,
+			stated: 0,
+			tries: 0,
+			nothing: self.nothing,
+			diverged: self.diverged,
+			ghost: false,
+			late: false,
+			last: self.last,
+		}
+	}
+
+	mut method& items(first: usize) {
+		let mark = Inst::mark(Inst::ITEMS);
+		mark.number = self.insts.len - first;
+		self.insts.insert(first, mark);
+	}
+
+	method& maker(value: Operand) -> usize {
+		let i = self.insts.len;
+		while i > 0 {
+			i -= 1;
+			let kind = self.insts.try_index(i).or_panic().kind;
+			if (kind == Inst::TYPEOF || kind == Inst::NUMBER)
+				&& (self.insts.try_index(i) as Some).to == value.place
+			{
+				return i;
+			}
+		}
+		self.insts.len
+	}
+
+	mut method& emit(inst: Inst, ty: usize, at: usize) {
+		inst.ty = ty;
+		inst.at = at;
+		self.insts.push(inst);
+	}
+
+	mut method& open(inst: Inst) {
+		self.insts.push(inst);
+		self.labels += 1;
+	}
+
+	mut method& close() {
+		self.insts.push(Inst::mark(Inst::END));
+		self.labels -= 1;
+	}
+
+	method& present(place: Operand) -> Operand {
+		for i in 0..self.typed.len {
+			let form = self.typed[i];
+			if form.declared == place.place.slot && form.slot != form.declared && !place.indirect {
+				return self.whole(form.slot);
+			}
+		}
+		place
+	}
+
+	method& whole(slot: usize) -> Operand {
+		let ty = self.slots.try_index(slot).or_panic().ty;
+		Operand::frame(ty, Place { slot: slot, offset: 0 }, false)
+	}
+
+	method& form(place: Operand) -> usize {
+		for i in 0..self.typed.len {
+			if self.typed[i].has(place.place.slot)
+				&& !place.indirect
+				&& !place.view
+				&& place.place.offset == 0
+				&& self.whole(place.place.slot).ty == place.ty
+			{
+				return i;
+			}
+		}
+		self.typed.len
+	}
+
+	mut method& become(form: usize, slot: usize, how: usize, at: usize) -> Operand {
+		let held = self.typed.try_index(form).or_panic();
+		let inst = Inst::about(Inst::CHANGED, self.whole(held.slot), how);
+		inst.to = Place { slot: slot, offset: 0 };
+		held.slot = slot;
+		held.at = at;
+		self.emit(inst, self.whole(inst.pointer.slot).ty, at);
+		self.whole(slot)
+	}
+
+	mut method& retarget(target: Operand, given: usize, at: usize) -> Operand {
+		let index = self.form(target);
+		if index == self.typed.len {
+			return target;
+		}
+		let form = *self.typed.try_index(index).or_panic();
+		if form.slot != form.declared && self.whole(form.declared).ty == given {
+			return self.become(index, form.declared, Inst::GIVEN, at);
+		}
+		self.whole(form.slot)
+	}
+
+	method& rank(name: str) -> usize {
+		let i = self.locals.len;
+		while i != 0 {
+			i -= 1;
+			if self.locals.try_index(i).or_panic().name == name {
+				return i;
+			}
+		}
+		self.locals.len
+	}
+
+	method& carried(first: usize) -> usize {
+		if self.loops.len == 0 { first } else { self.loops[0].carried }
+	}
+
+	method& touched(slot: usize, from: usize) -> bool {
+		for i in from..self.insts.len {
+			let inst = self.insts[i];
+			if (inst.writes() && inst.to.slot == slot)
+				|| (inst.kind == Inst::ADDRESS && inst.from.slot == slot)
+			{
+				return true;
+			}
+		}
+		false
+	}
+}
