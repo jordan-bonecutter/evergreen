@@ -7,10 +7,14 @@ them in Evergreen code, and the compiler runs that code at compile time.
 
 Ideal code runs in the compiler. Actual code runs in the program.
 
-Ideal values: `Integer` (exact at any size: `1 << 400` and `100!` are
-Integers, and only taking a machine type asks a value to fit; a result past
-2^24 bits is a compile error, a guard on the compiler's memory, not a limit of
-the language), `Boolean`, `Byte`, `list(T)`, structs, types and functions. A string literal is a `list(Byte)`. Ideal values are
+To facilitate metaprogramming the compiler presents a compile time
+environment using ideal types and ideal functions. For instance, the
+`Integer` type is an ideal type which never overflows and represents an
+exact "ideal" integer: `1 << 400` and `100!` are Integers, and only taking a
+machine type asks a value to fit (a result past 2^24 bits is a compile
+error, a guard on the compiler's memory, not a limit of the language).
+Other ideal types include `Boolean`, `Byte`, `list(T)`, structs, patterns,
+types and functions. A string literal is a `list(Byte)`. Ideal values are
 immutable and are never borrowed.
 
 An `ideal fn` takes ideal arguments and returns an ideal value, which may be a
@@ -906,7 +910,7 @@ let total = values.iter().map(fn(item: &const usize) -> usize { *item }).sum();
   `values.iter()` reads. Write the borrow for the other:
   `(&mut values).iter()`, `for item in &mut values`.
 - A form fits where one that writes less is wanted. The `&mut` form is not
-  `Copy`. Errors print `VecIter<usize> over &mut` and `over &const`.
+  `Copy`. Errors print the form as `VecIter<usize>` built from `&mut` (or `&const`).
 - A `&T` field is given when its struct is built. Assigning it, or the whole
   struct, behind a pointer is refused: it could be given one that writes
   less. A fact does not read through it.
@@ -1195,9 +1199,25 @@ first, then the directory's module, then the prelude.
 
 `evergreen DIRECTORY` compiles `DIRECTORY/main.evg`. `evergreen mod init` starts
 a program in the current directory: it writes a `main.evg` whose `main` returns
-`Result<(), String>`, and refuses when one is already there. `evergreen build
-DIRECTORY` is the same as `evergreen DIRECTORY`; any other word that is not a
-file or directory is an unknown command.
+`Result<(), String>` and an empty `evg.mod`, each only when it is missing,
+and refuses when one is already there. `evergreen build DIRECTORY` is the
+same as `evergreen DIRECTORY`; any other word that is not a file or
+directory is an unknown command.
+
+Other people's modules come from git, as in Go. `evergreen get URL[@VERSION]`,
+run beside `evg.mod`, fetches the tree at that tag or commit (the remote's
+`HEAD` commit when none is given) into `$EVG_CACHE/mod/NAME@VERSION` (else
+`$XDG_CACHE_HOME/evg`, else `~/.cache/evg`), where NAME is the url's last part
+without `.git`. It writes the line `NAME URL VERSION` to `evg.mod`, replacing
+any line for NAME, and `NAME VERSION sha256:HEX` to `evg.sum`: HEX hashes the
+lines `HASH  PATH`, one per file outside `.git`, sorted by path, each HASH the
+sha256 of its file. A later fetch or cached copy of a version whose tree hashes
+differently is refused. A program then names the module by NAME: `use
+shapes::Square;`. A name is looked for in `core`, `std`, `machine`, `platform`
+and the program's own directory before `evg.mod`, so `get` refuses a NAME a
+folder or file beside `main.evg` already takes. Like `std`, a fetched module
+is checked only where the program reaches it. Versions are exact, and the
+requirements in a fetched module's own `evg.mod` are not followed yet.
 
 Items are `type Name = ...;`, `const NAME = ...;`, `fn`, `ideal fn` and
 `impl Name { ... }`. In running code `const PIECES: u8 = 200;` is a `u8`, as is

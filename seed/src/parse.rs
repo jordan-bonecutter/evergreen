@@ -119,7 +119,7 @@ impl Parser {
         let members = self.members()?;
         for item in items {
             let value = match Rc::get_mut(item) {
-                Some(Item::Const { name: found, value }) if *found == name => value,
+                Some(Item::Const { name: found, value, .. }) if *found == name => value,
                 Some(Item::Fn(decl)) if decl.name == name => match Rc::get_mut(decl).map(|decl| &mut decl.body) {
                     Some(FnBody::Block(Block { tail: Some(value), .. })) => &mut **value,
                     _ => continue,
@@ -307,19 +307,17 @@ impl Parser {
             let value = if self.word("pattern") && matches!(self.ahead(1), Tok::Punct("{")) { self.pattern(span)? } else { self.expr()? };
             self.expect(";")?;
             if names.0.is_empty() {
-                return Ok(Some(Rc::new(Item::Const { name, value })));
+                return Ok(Some(Rc::new(Item::Const { name, value, annotation: None })));
             }
             return Ok(Some(Rc::new(Item::Fn(Rc::new(Self::template(name, names, value, "type", span))))));
         }
         if self.eat_word("const") {
             let name = self.ident()?;
-            if self.eat(":") {
-                self.expr()?;
-            }
+            let annotation = if self.eat(":") { Some(self.expr()?) } else { None };
             self.expect("=")?;
             let value = self.expr()?;
             self.expect(";")?;
-            return Ok(Some(Rc::new(Item::Const { name, value })));
+            return Ok(Some(Rc::new(Item::Const { name, value, annotation })));
         }
         if self.eat("#") {
             self.expect("[")?;
@@ -734,7 +732,11 @@ impl Parser {
             if self.eat("(") {
                 let arguments = self.arguments()?;
                 let makes_type = matches!(&value.kind, ExprKind::Name(name) if name == "make_type");
-                value = if makes_type {
+                let addressed = matches!(&value.kind, ExprKind::Name(name) if name == "address") && arguments.len() == 1;
+                value = if addressed {
+                    let pointer = arguments.into_iter().next().unwrap().value;
+                    Expr { kind: ExprKind::As(Box::new(pointer), Box::new(Expr { kind: ExprKind::Name("usize".to_owned()), span })), span }
+                } else if makes_type {
                     let items = if self.eat_word("impl") { self.members()? } else { Vec::new() };
                     let body = Body { fields: Vec::new(), items };
                     Expr { kind: ExprKind::MakeType(arguments, Rc::new(body)), span }

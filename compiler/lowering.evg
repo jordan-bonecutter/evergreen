@@ -42,6 +42,7 @@ use stretch::Stretch;
 use std::map::HashMap;
 use std::mem::replace;
 use storage::Storage;
+use respell::as_written;
 use suspended::Suspended;
 use tree::Tree;
 use type_info::TypeInfo;
@@ -4131,6 +4132,11 @@ impl Lowering {
 		}
 	}
 
+	mut method& spelled_at(ty: usize, at: usize, declared_first: bool) -> String {
+		let shown = self.show(ty);
+		as_written(self.evaluator, shown, at, &self.slots, declared_first)
+	}
+
 	mut method& unfit(found: usize, want: usize, at: usize) -> never {
 		if self.widens(found, want) {
 			self.fail(
@@ -4150,7 +4156,17 @@ impl Lowering {
 				"expected `{self.evaluator.contrast(want, found)}`, found `{self.evaluator.contrast(found, want)}`{self.since(found)}",
 			);
 		}
-		self.fail(at, "expected `{self.show(want)}`, found `{self.show(found)}`{self.since(found)}")
+		let formed = self.evaluator.types.all.try_index(want).unwrap().root != 0
+			|| self.evaluator.types.all.try_index(found).unwrap().root != 0;
+		let told = if formed {
+			": a struct with `&T` fields takes the least of the references it is built from, and only one built from `&mut` writes through them"
+		} else {
+			""
+		};
+		self.fail(
+			at,
+			"expected `{self.spelled_at(want, at, false)}`, found `{self.spelled_at(found, at, true)}`{told}{self.since(found)}",
+		)
 	}
 
 	method& since(ty: usize) -> String {
