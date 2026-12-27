@@ -1,0 +1,69 @@
+type Linkage = struct {
+	parent: usize;
+};
+
+type Realm = struct {
+	users: Vec<Linkage>;
+} where {
+	fact rooted = forall(i: Integer) where 1 <= i && i < self.users.len {
+		self.users[i].parent < self.users.len
+	};
+};
+
+type Tree = struct {
+	links: Vec<Linkage>;
+} where {
+	fact downward = forall(i: Integer) where 1 <= i && i < self.links.len {
+		self.links[i].parent < i
+	};
+};
+
+fn put(items: &mut Vec<usize>, value: usize)
+	where value < 100 && forall(i: Integer) where 0 <= i && i < items.len { items[i] < 100 }
+	ensures forall(i: Integer) where 0 <= i && i < items.len { items[i] < 100 }
+{
+	items.push(value);
+}
+
+fn grown_realm(realm: &mut Realm, parent: usize) -> usize
+	where parent < realm.users.len || realm.users.len == 0
+	ensures result < realm.users.len
+{
+	update realm.rooted with {
+		realm.users.len == old(realm.users.len) + 1;
+	} by {
+		realm.users.push(Linkage { parent: parent });
+	}
+	realm.users.len - 1
+}
+
+fn grown_tree(tree: &mut Tree) {
+	update tree.downward with {
+		tree.links.len == old(tree.links.len) + 1;
+	} by {
+		tree.links.push(Linkage { parent: 0 });
+	}
+}
+
+fn climbed(realm: &const Realm, from: usize) -> usize where from < realm.users.len {
+	if from >= 1 {
+		let up = realm.users[from].parent;
+		return realm.users[up].parent;
+	}
+	0
+}
+
+fn main() {
+	let items = Vec<usize>::new();
+	fact none = forall(i: Integer) where 0 <= i && i < items.len { items[i] < 100 };
+	put(&mut items, 7);
+	put(&mut items, 99);
+	let realm = Realm { users: Vec<Linkage>::new() };
+	let root = grown_realm(&mut realm, 0);
+	let a = grown_realm(&mut realm, root);
+	let b = grown_realm(&mut realm, a);
+	let tree = Tree { links: Vec<Linkage>::new() };
+	grown_tree(&mut tree);
+	grown_tree(&mut tree);
+	print("{items.len} items, {realm.users.len} users climbing to {climbed(&realm, b)}, {tree.links.len} links\n");
+}
