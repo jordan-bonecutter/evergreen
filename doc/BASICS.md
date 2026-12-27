@@ -445,7 +445,9 @@ not once.
 
 `a[i]` on an `array(T, n)` or a `Vec` is a proof obligation: `i < n`. A loop
 bound or an `if` that panics is enough. An index that cannot be known
-beforehand is asked for: `v.try_index(i)` is an `Option<&T>`.
+beforehand is asked for: `v.try_index(i)` is an `Option<&T>`. Its reference
+is not linked to the item, so facts about the run do not survive a write
+through it; a proven index keeps them (`tests/proven_index_overwrite.evg`).
 
 ```evg
 for i in 0..v.len { v[i] += 1; }
