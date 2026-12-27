@@ -374,8 +374,16 @@ that needs a drop does not (`` a `Loud` needs its drop before its place is a
 `shape(Loud)` ``).
 
 Storage that may hold a `T` is `T | shape(T)`, the size of a `T`. `T | ()`
-is still a union: a `T` or nothing, as in `() | owned(...)` for a pointer
-that may be absent. A tagged value is a struct of a union and a
+is still a union: a `T` or nothing. A pointer that may be absent is
+`Null | owned(T)`, with `std::null::Null`, `type Null = usize where self ==
+0;`: `Null(0)` stores the zero word, and a pointer is never zero, so
+`x is Null` is one compare of the word with zero and the verifier learns
+`result <=> typeof(x) == Null`. That is Rust's niche, as a rule any union
+of one pointer (`owned`, `shared` or `&`) and one pointer-sized refinement
+whose `where` makes it zero gets; `is` on any other union is refused, and so
+is `() | owned(T)`, since `()` holds no bytes. Every place that makes a
+pointer from a number, `forge` and the allocator, promises it is not zero.
+A tagged value is a struct of a union and a
 tag, and a pattern writes it for you (`std::option::Option` is `pattern {
 Some(T), None }`). A struct literal may leave out a field that may be a
 `shape`, `Slot { full: false }`, and it is one; a field of any other type is
@@ -453,7 +461,7 @@ fn sum(data: &array_head(u8, n: ideal len), len: usize) -> usize
 
 Building the struct, writing either field and calling the function are
 obligations to keep the length true. Behind a union, as in
-`() | owned(array_head(T, n: ideal self.capacity))`, `a.data[i]` also has to
+`Null | owned(array_head(T, n: ideal self.capacity))`, `a.data[i]` also has to
 prove the pointer is there. A parameter, a result and a field always say
 `n`. `as &array_head(T)` takes its length from what is cast; with nothing to
 take it from it is written only inside `by {trustme}`, where alone it is
@@ -585,7 +593,7 @@ An array of unions has one tag per item, and a `forall` says which items
 hold what. This is `Vec`:
 
 ```evg
-data: () | owned(array_head(T | shape(T), n: ideal self.capacity));
+data: Null | owned(array_head(T | shape(T), n: ideal self.capacity));
 ...
 fact initialized_up_to_length = forall(i: Integer) where 0 <= i && i < self.capacity {
     (i < self.len => typeof(self.data[i]) == T)
@@ -695,7 +703,8 @@ is a read, not a cast: it costs nothing, changes nothing, and gives no way
 back. The way back is `forge(&T, n)`, the reference of type `&T` (or `&mut T`,
 `owned(T)`, …) to the address `n`; only a `by {trustme}` function may call it,
 and `n as &T` is refused everywhere and names it, so every reference made from
-a number greps as `forge`.
+a number greps as `forge`. `n` is never zero, which the trusted caller promises:
+a pointer is never the zero word, and `x is Null` relies on it.
 What a proposition knows of it is in `doc/LOGIC.md`, "Equality".
 
 A value behind a `&mut` is moved out only when the next thing done writes the

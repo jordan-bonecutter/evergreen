@@ -305,7 +305,11 @@ impl Parser {
             let names = self.generics()?;
             self.expect("=")?;
             let value = if self.word("pattern") && matches!(self.ahead(1), Tok::Punct("{")) { self.pattern(span)? } else { self.expr()? };
-            self.expect(";")?;
+            if self.eat_word("where") {
+                self.skip_fact();
+            } else {
+                self.expect(";")?;
+            }
             if names.0.is_empty() {
                 return Ok(Some(Rc::new(Item::Const { name, value, annotation: None })));
             }

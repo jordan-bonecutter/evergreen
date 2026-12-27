@@ -707,6 +707,9 @@ impl Lowering {
 
 	mut method& tested(binary: Binary, at: usize) -> Operand {
 		let subject = self.expr(binary.left, 0);
+		if self.kind(self.bare(subject.ty)) == TypeInfo::UNION {
+			return self.zeroed(subject, self.evaluator.value_type(binary.right, self.scope), at);
+		}
 		let name = Named::of(&self.evaluator.tree.expect(binary.right, NAME)).name;
 		let make = self.variant(self.bare(subject.ty), name, at);
 		if make == 0 {
@@ -725,6 +728,72 @@ impl Lowering {
 		let method = self.part(make, Declaration::IS);
 		self.aim(method, subject, 1, at);
 		self.call(method, 1, at)
+	}
+
+	mut method& zeroed(given: Operand, member: usize, at: usize) -> Operand {
+		let subject = given;
+		while self.pointee(subject.ty) != 0 {
+			subject = self.deref(subject, at);
+		}
+		let info = *self.evaluator.types.all.try_index(subject.ty).unwrap();
+		let other: usize = 0;
+		for i in 0..info.count {
+			let found = *self.evaluator.types.members.try_index(info.of + i).unwrap();
+			if found != member {
+				other = found;
+			}
+		}
+		let base = self.evaluator.refined(member);
+		let word = self.evaluator.types.pointer_size;
+		if info.count != 2
+			|| !self.evaluator.types.has_member(subject.ty, member)
+			|| !self.evaluator.types.all.try_index(other).unwrap().is_pointer()
+			|| self.size(other, at) != word
+			|| base == 0
+			|| !self.numeric(base, at)
+			|| self.size(base, at) != word
+		{
+			self.fail(
+				at,
+				"`is` on a union compares its word with zero, so the union is one pointer and one refinement of a pointer-sized number that is always zero, as `Null | owned(T)` is; `{self.show(subject.ty)}` is not one",
+			);
+		}
+		if self.ghost {
+			return self.related(
+				EQ,
+				self.active(subject, at),
+				self.constant(Value::of_type(member), at),
+				at,
+			);
+		}
+		let read = self.temp(base, at);
+		self.store(read, subject.retyped(base), at);
+		let result = self.operate(EQ, read, self.materialize(Value::count(0), base, at), at);
+		self.insts.push(Inst::mark(Inst::GHOST));
+		self.ghost = true;
+		let sample = self.temp(member, at);
+		self.about(Inst::HOLD, sample, Inst::GIVEN, at);
+		let pinned = self.related(
+			EQ,
+			self.field(sample, "", false, at),
+			self.constant(Value::count(0), at),
+			at,
+		);
+		self.emit(Inst::claim(pinned.place, Inst::ZEROED), pinned.ty, at);
+		let holds = self.related(
+			EQ,
+			self.active(subject, at),
+			self.constant(Value::of_type(member), at),
+			at,
+		);
+		let zero = self.related(EQ, read, self.constant(Value::count(0), at), at);
+		let forward = self.related(IMPLIES, holds, zero, at);
+		self.emit(Inst::claim(forward.place, Inst::GIVEN), forward.ty, at);
+		let backward = self.related(IMPLIES, zero, holds, at);
+		self.emit(Inst::claim(backward.place, Inst::GIVEN), backward.ty, at);
+		self.insts.push(Inst::mark(Inst::REAL));
+		self.ghost = false;
+		result
 	}
 
 	method& root(place: usize) -> usize {

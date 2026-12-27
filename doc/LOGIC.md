@@ -250,7 +250,7 @@ known, also when only arithmetic says so. An index that is a sum follows
 what is known of its parts: with `j == 0`, `a[k + j]` is `a[k]`; with
 `i == at + 2`, `a[i - 1]` is `a[at + 1]`.
 
-`data[i]` on a run that may be absent (`() | owned(array_head(T))`) is
+`data[i]` on a run that may be absent (`Null | owned(array_head(T))`) is
 still an unspecified value in a proposition, like an index past the end.
 
 ### 3. Integer arithmetic

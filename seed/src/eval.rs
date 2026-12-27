@@ -973,6 +973,7 @@ impl Eval {
                 self.call(id, values, span)
             }
             Value::Builtin(builtin) => self.builtin_call(builtin, arguments, scope, span),
+            Value::Type(_) if arguments.len() == 1 => Err(Fault::actual(span)),
             other => fail(span, format!("`{}` cannot be called", self.show_value(&other))),
         }
     }
