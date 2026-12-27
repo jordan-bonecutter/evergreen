@@ -1785,6 +1785,9 @@ impl Lowering {
 		let parameters = self.evaluator.tree.declarations
 			.try_index(self.evaluator.functions.try_index(function).unwrap().declaration)
 			.unwrap().parameters;
+		if signature.mutable == 0 {
+			signature.mutable = self.evaluator.mutable_result(function);
+		}
 		let froms = Vec(str)::new();
 		let tos = Vec(str)::new();
 		let back = Vec(str)::new();
@@ -5198,7 +5201,11 @@ impl Lowering {
 		let returned = signature.result;
 		let upgrading = signature.constant != signature.result;
 		if grant == TypeInfo::MUTABLE {
-			returned = signature.mutable;
+			returned = if signature.mutable == 0 {
+				self.evaluator.mutable_result(function)
+			} else {
+				signature.mutable
+			};
 		} else if grant == TypeInfo::CONSTANT {
 			returned = signature.constant;
 		}
@@ -5510,6 +5517,7 @@ impl Lowering {
 				at,
 			);
 			self.operands.push(this);
+			self.evaluator.settle(template, scope);
 		}
 		let plain: usize = if count == wanted { count } else { 0 };
 		let whole = self.nothing;
@@ -5908,8 +5916,8 @@ impl Lowering {
 		if self.kind(receiver.ty) != TypeInfo::REF
 			&& self.evaluator.types.all.try_index(this.ty).unwrap().mutable
 			&& self.evaluator.types.all.try_index(want).unwrap().is_perfect()
-			&& signature.mutable != signature.result
-			&& self.evaluator.wields(signature.mutable)
+			&& signature.constant != signature.result
+			&& self.evaluator.wields(self.evaluator.mutable_result(method))
 		{
 			this.ty = self.evaluator.types.lent(self.pointee(this.ty), TypeInfo::CONSTANT);
 			this.lent = false;
