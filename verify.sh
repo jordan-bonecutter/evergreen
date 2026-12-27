@@ -32,6 +32,7 @@ if command -v tree-sitter > /dev/null; then
 else
 	echo "editor grammar skipped: no tree-sitter"
 fi
+bash tests/docs.sh
 ./build/stage2 compiler/fmt_check.evg -o build/fmt-check
 cached_script tests/fmt/check.sh bash tests/fmt/check.sh "$PWD/build/stage2" "$PWD/build/fmt-check"
 EVG=build/stage2 bash tests/run.sh
@@ -61,13 +62,17 @@ for flag in avx2 bmi1 bmi2 fma movbe abm f16c; do
 	grep -qw "$flag" /proc/cpuinfo || lacking=$flag
 done
 if [ -z "$lacking" ]; then
-	mkdir -p build/x86_64-v3
+	mkdir -p build/x86_64-v3/v3
 	wide() {
 		./build/stage2 "tests/$1.evg" --machine x86_64/v3 --check -o "build/x86_64-v3/$1" &&
 			"build/x86_64-v3/$1" | cmp - "tests/$1.out"
 	}
 	for source in tests/*.evg; do
 		name=$(basename "$source" .evg)
+		cached "x86_64-v3/$name" "file tests/$name.out" -- wide "$name"
+	done
+	for source in tests/v3/*.evg; do
+		name=v3/$(basename "$source" .evg)
 		cached "x86_64-v3/$name" "file tests/$name.out" -- wide "$name"
 	done
 	for day in aoc/2025/day*/evg; do

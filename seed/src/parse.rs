@@ -567,8 +567,9 @@ impl Parser {
             if self.starts("update") {
                 self.at += 1;
                 self.bare_expr()?;
-                self.at += 1;
-                self.block()?;
+                if self.eat_word("with") {
+                    self.block()?;
+                }
                 self.at += 1;
                 let expr = Expr { kind: ExprKind::Block(self.block()?), span };
                 if self.eat("}") {
