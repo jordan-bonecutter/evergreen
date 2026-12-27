@@ -1,0 +1,184 @@
+use section::Section;
+use span::Span;
+use symbol_table::SymbolTable;
+
+const ELF_MAGIC = 0x464C457F;
+const LITTLE_ENDIAN_64 = 0x0102;
+const LOADED = 1;
+
+/// Appends `.symtab` and `.strtab`, naming the start and each routine, to a 64-bit
+/// little-endian ELF image, with a section header table that keeps the image's own sections.
+/// Of the bytes already there only the header's section fields change. `None` when the image
+/// is not such a file.
+fn symbolize(
+	image: &mut Vec<u8>,
+	start: Span,
+	routines: &Vec<Span>,
+	names: &Vec<String>,
+) -> Option<()> {
+	if number(image, 0, 4)? != ELF_MAGIC || number(image, 4, 2)? != LITTLE_ENDIAN_64 {
+		return Option::None();
+	}
+	let sections = given(image)?;
+	let fresh = sections.len == 1;
+	let titles = Vec<u8>::filled(0, 1);
+	let named = number(image, 62, 2)?;
+	if !fresh {
+		titles = own_names(image, *sections.try_index(named)?)?;
+	}
+	let shift = shift(image, start.start)?;
+	let text = ran(&sections).or(sections.len);
+	if text == sections.len {
+		sections.push(whole_code(&mut titles, start, routines, shift));
+	}
+	let table = SymbolTable::new(text, shift);
+	if start.start + shift == number(image, 24, 8)? {
+		table.add("_start", start);
+	}
+	for i in 0..routines.len.min(names.len) {
+		table.add(names[i].as_str(), routines[i]);
+	}
+	aligned(image);
+	let listed = Section::of(
+		titled(&mut titles, ".symtab"),
+		Section::SYMBOLS,
+		image.len,
+		table.entries.len,
+	);
+	listed.link = sections.len + 1;
+	listed.info = table.entries.len / SymbolTable::BYTES;
+	listed.alignment = 8;
+	listed.each = SymbolTable::BYTES;
+	appended(image, &table.entries);
+	sections.push(listed);
+	sections.push(
+		Section::of(titled(&mut titles, ".strtab"), Section::STRINGS, image.len, table.strings.len)
+	);
+	appended(image, &table.strings);
+	if fresh {
+		named = sections.len;
+		sections.push(Section::of(titled(&mut titles, ".shstrtab"), Section::STRINGS, 0, 0));
+	}
+	let names_section = sections.try_index(named)?;
+	names_section.offset = image.len;
+	names_section.size = titles.len;
+	appended(image, &titles);
+	aligned(image);
+	let headers = image.len;
+	for i in 0..sections.len {
+		sections[i].write(image);
+	}
+	patched(image, 40, headers, 8)?;
+	patched(image, 58, Section::BYTES, 2)?;
+	patched(image, 60, sections.len, 2)?;
+	patched(image, 62, named, 2)
+}
+
+/// A `.text` over the start and the routines, for an image whose platform wrote no sections.
+fn whole_code(titles: &mut Vec<u8>, start: Span, routines: &Vec<Span>, shift: usize) -> Section {
+	let last = if routines.is_empty() { start } else { *routines.last() };
+	let made = Section::of(
+		titled(titles, ".text"),
+		Section::PROGRAM,
+		start.start,
+		last.start + last.count - start.start,
+	);
+	made.flags = Section::RUNS;
+	made.address = start.start + shift;
+	made.alignment = 16;
+	made
+}
+
+fn given(image: &Vec<u8>) -> Option<Vec<Section>> {
+	let at = number(image, 40, 8)?;
+	let count = number(image, 60, 2)?;
+	let sections = Vec<Section>::filled(Section::none(), 1);
+	for i in 1..count {
+		sections.push(Section::read(image, at + Section::BYTES * i)?);
+	}
+	Option::Some(sections)
+}
+
+fn own_names(image: &Vec<u8>, section: Section) -> Option<Vec<u8>> {
+	let bytes = Vec<u8>::with_capacity(section.size);
+	for i in 0..section.size {
+		bytes.push(number(image, section.offset + i, 1)?.into_u8_trunc());
+	}
+	Option::Some(bytes)
+}
+
+fn ran(sections: &Vec<Section>) -> Option<usize> {
+	for i in 0..sections.len {
+		if sections[i].runs() {
+			return Option::Some(i);
+		}
+	}
+	Option::None()
+}
+
+fn shift(image: &Vec<u8>, offset: usize) -> Option<usize> {
+	let at = number(image, 32, 8)?;
+	for i in 0..number(image, 56, 2)? {
+		let header = at + 56 * i;
+		let from = number(image, header + 8, 8)?;
+		let address = number(image, header + 16, 8)?;
+		let held = number(image, header + 32, 8)?;
+		if number(image, header, 4)? == LOADED
+			&& from <= offset
+			&& offset - from < held
+			&& address >= from
+		{
+			return Option::Some(address - from);
+		}
+	}
+	Option::None()
+}
+
+fn titled(titles: &mut Vec<u8>, name: str) -> usize {
+	let at = titles.len;
+	for i in 0..name.len {
+		titles.push(name[i]);
+	}
+	titles.push(0);
+	at
+}
+
+fn appended(image: &mut Vec<u8>, bytes: &Vec<u8>) {
+	for i in 0..bytes.len {
+		image.push(bytes[i]);
+	}
+}
+
+fn aligned(image: &mut Vec<u8>) {
+	while image.len % 8 != 0 {
+		image.push(0);
+	}
+}
+
+/// The `width`-byte little-endian number at `at`; `None` past the end.
+fn number(image: &Vec<u8>, at: usize, width: usize) -> Option<usize> {
+	if at > image.len || image.len - at < width {
+		return Option::None();
+	}
+	let value: usize = 0;
+	for i in 0..width {
+		value = value | (image[at + i].into_usize() << (8 * i));
+	}
+	Option::Some(value)
+}
+
+fn put(to: &mut Vec<u8>, value: usize, width: usize) {
+	for i in 0..width {
+		to.push((value >> (8 * i)).into_u8_trunc());
+	}
+}
+
+fn patched(image: &mut Vec<u8>, at: usize, value: usize, width: usize) -> Option<()> {
+	if at > image.len || image.len - at < width {
+		return Option::None();
+	}
+	for i in 0..width {
+		image[at + i] = (value >> (8 * i)).into_u8_trunc();
+	}
+	Option::Some(())
+}

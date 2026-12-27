@@ -627,6 +627,20 @@ whose every system function is a libSystem import; see `doc/IOS.md`.
 whose every system function is a KERNEL32 import called with the Win64
 convention from the platform, no compiler change; see `doc/WINDOWS.md`.
 
+### Symbols
+
+`--symbols` names every routine for gdb, perf, addr2line and
+llvm-symbolizer: `compiler/symbols.evg` appends `.symtab`, `.strtab` and a
+section header table to the ELF the platform wrote, keeping its sections
+(a shared object's `.dynsym` and `.text`), and patches only the header's
+section fields, so the loaded bytes are those of a build without it. An
+address comes from the `PT_LOAD` holding the code, so no platform constant
+is repeated. A name is the module, the type and the function, with what a
+generic was made for: `main::Board::moved`, `std::vec::Vec<u8>::push`,
+`std::io::print<String>`. A platform that does not write a 64-bit ELF
+refuses the flag. `tests/symbols/check.sh` reads the names back with
+`readelf` and compares the bytes with a build without the flag.
+
 ### What an operation computes
 
 An operation may say what it computes beside how it is encoded:

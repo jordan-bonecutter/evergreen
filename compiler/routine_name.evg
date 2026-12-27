@@ -1,0 +1,116 @@
+use evaluator::Evaluator;
+use roots::Roots;
+
+/// Each kept routine's name, as `std::vec::Vec<u8>::push`; `origins` holds the queue position
+/// each routine had before inlining.
+fn routine_names(
+	evaluator: &mut Evaluator,
+	queue: &Vec<usize>,
+	origins: &Vec<usize>,
+) -> Vec<String> {
+	let names = Vec<String>::with_capacity(origins.len);
+	for i in 0..origins.len {
+		names.push(routine_name(evaluator, *queue.try_index(origins[i]).or_panic()));
+	}
+	names
+}
+
+/// The module path, the type a method belongs to and the function's name, with the types a
+/// generic function was made for: `main::Board::moved`, `std::io::print<String>`.
+fn routine_name(evaluator: &mut Evaluator, function: usize) -> String {
+	let info = *evaluator.functions.try_index(function).or_panic();
+	let declaration = *evaluator.tree.declarations.try_index(info.declaration).or_panic();
+	let file = evaluator.sources.file_at(declaration.at).path;
+	let spelled = module_named(&evaluator.roots, file);
+	if declaration.name.len == 0 {
+		spelled.push_str("::lambda@");
+		let place = evaluator.sources.place(declaration.at);
+		spelled.push_str(place.as_str().try_after(file.len + 1).or(place.as_str()));
+		return spelled;
+	}
+	let made_for = Vec<usize>::new();
+	let scope = info.scope;
+	let listed = false;
+	while scope != 0 {
+		let held = *evaluator.scopes.all.try_index(scope).or_panic();
+		let table = evaluator.scopes.tables.try_index(held.table).or_panic();
+		if table.names.get(&"Self") is Some || evaluator.scopes.local(scope, "Self") != 0 {
+			let own = evaluator.member(scope, "Self", 0);
+			if own is Some && (own as Some) is Type {
+				spelled.push_str("::");
+				spelled.push_str(evaluator.types.show((own as Some).id()).as_str().trim());
+			}
+			break;
+		}
+		listed = listed || evaluator.tree.count(table.list) != 0;
+		let at: usize = if listed { 0 } else { held.locals };
+		while at != 0 {
+			let local = *evaluator.scopes.locals.try_index(at).or_panic();
+			if local.value is Type {
+				made_for.push(local.value.id());
+			}
+			at = local.next;
+		}
+		scope = held.parent;
+	}
+	spelled.push_str("::");
+	spelled.push_str(declaration.name);
+	for i in 0..made_for.len {
+		spelled.push_str(if i == 0 { "<" } else { ", " });
+		spelled.push_str(evaluator.types.show(made_for[made_for.len - 1 - i]).as_str().trim());
+	}
+	if made_for.len != 0 {
+		spelled.push_str(">");
+	}
+	spelled
+}
+
+/// The module a file's items are named through: `std::vec`, `main::lowering`, `platform::system`
+/// (a platform's or machine's parts join its module), with `std::io::io` said once.
+fn module_named(roots: &Roots, file: str) -> String {
+	let platform = roots.below("platforms", file);
+	let machine = roots.below("machines", file);
+	let spoken = if platform is Some {
+		"platform::{stem(platform as Some)}"
+	} else if machine is Some {
+		"machine::{stem(machine as Some)}"
+	} else {
+		roots.spoken(file)
+	};
+	let text = spoken.as_str();
+	let parts = Vec<str>::new();
+	if !text.starts_with("core::")
+		&& !text.starts_with("std::")
+		&& !text.starts_with("machine::")
+		&& !text.starts_with("platform::")
+	{
+		parts.push("main");
+	}
+	for part in text.split(':') {
+		if part.len != 0 {
+			parts.push(part);
+		}
+	}
+	if parts.len >= 2 && parts[parts.len - 1] == parts[parts.len - 2] {
+		parts.pop();
+	}
+	let named = String::new();
+	for i in 0..parts.len {
+		named.push_str(if i == 0 { "" } else { "::" });
+		named.push_str(parts[i]);
+	}
+	named
+}
+
+fn stem(path: str) -> str {
+	let name = last_part(path);
+	if name.ends_with(".evg") { name.slice(0, name.len - 4) } else { name }
+}
+
+fn last_part(path: str) -> str {
+	let start = path.len;
+	while start > 0 && path[start - 1] != '/' {
+		start -= 1;
+	}
+	path.after(start)
+}
