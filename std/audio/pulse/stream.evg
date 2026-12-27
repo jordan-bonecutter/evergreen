@@ -1,0 +1,162 @@
+use std::audio::Channels;
+use std::audio::Frames;
+use std::audio::Rate;
+use std::audio::pulse::command::Command;
+use std::audio::pulse::pulse_error::PulseError;
+use std::audio::pulse::reply::Reply;
+use std::audio::pulse::session::Session;
+use std::audio::tagstruct::packet::Packet;
+use std::audio::tagstruct::reader::Reader;
+use std::result::Result;
+
+const S16LE: u8 = 3;
+const NORMAL_VOLUME: u32 = 0x10000;
+const DEFAULT: u32 = 0xFFFFFFFF;
+/// Speaker positions as the native protocol numbers them.
+const MONO = 0;
+const FRONT_LEFT = 1;
+const FRONT_RIGHT = 2;
+const FRONT_CENTER = 3;
+const REAR_CENTER = 4;
+const REAR_LEFT = 5;
+const REAR_RIGHT = 6;
+const LFE = 7;
+const SIDE_LEFT = 10;
+const SIDE_RIGHT = 11;
+/// The speakers of 1 to 8 channels in WAVE order, the order `Frames` holds them in.
+const LAYOUTS: list(list(Integer)) = [
+	[MONO],
+	[FRONT_LEFT, FRONT_RIGHT],
+	[FRONT_LEFT, FRONT_RIGHT, FRONT_CENTER],
+	[FRONT_LEFT, FRONT_RIGHT, REAR_LEFT, REAR_RIGHT],
+	[FRONT_LEFT, FRONT_RIGHT, FRONT_CENTER, REAR_LEFT, REAR_RIGHT],
+	[FRONT_LEFT, FRONT_RIGHT, FRONT_CENTER, LFE, REAR_LEFT, REAR_RIGHT],
+	[FRONT_LEFT, FRONT_RIGHT, FRONT_CENTER, LFE, REAR_CENTER, SIDE_LEFT, SIDE_RIGHT],
+	[FRONT_LEFT, FRONT_RIGHT, FRONT_CENTER, LFE, REAR_LEFT, REAR_RIGHT, SIDE_LEFT, SIDE_RIGHT],
+];
+/// `LAYOUTS` as rows of 8, the row for `count` channels starting at `(count - 1) * 8`.
+const POSITIONS: array(u8, 64) = rows(LAYOUTS);
+
+ideal fn rows(layouts: list(list(Integer))) -> list(Integer) {
+	let rows: list(Integer) = [];
+	for count in 0..layouts.len() {
+		let layout = layouts[count];
+		for at in 0..8 {
+			rows = rows ++ [if at < layout.len() { layout[at] } else { 0 }];
+		}
+	}
+	rows
+}
+
+/// A playback stream the server has made: the `channel` its audio packets carry, and the
+/// channels and rate of the 16-bit samples it takes.
+type Stream = struct {
+	channel: u32;
+	channels: Channels;
+	rate: Rate;
+};
+
+fn positions(channels: Channels) -> String {
+	let table = POSITIONS;
+	let map = String::new();
+	for at in 0..channels.count {
+		map.push(table[(channels.count - 1) * 8 + at]);
+	}
+	map
+}
+
+impl Stream {
+	/// Queues a request for a stream named `name` on the default sink, silent when `muted`.
+	fn ask(session: &mut Session, name: str, channels: Channels, rate: Rate, muted: bool) {
+		let count = channels.count.into_u8();
+		let request = session.request(Command::CreatePlaybackStream());
+		request.sample_spec(S16LE, count, rate.hertz);
+		request.channel_map(positions(channels).as_str());
+		request.u32(DEFAULT);
+		request.null();
+		request.u32(DEFAULT);
+		request.boolean(false);
+		request.u32(DEFAULT);
+		request.u32(DEFAULT);
+		request.u32(DEFAULT);
+		request.u32(0);
+		request.volume(count, if muted { 0 } else { NORMAL_VOLUME });
+		for flag in 0..7 {
+			request.boolean(false);
+		}
+		request.boolean(muted);
+		request.boolean(false);
+		request.properties("media.name", name);
+		session.queue(request);
+	}
+
+	/// The stream the server's `reply` to `ask` made; the audio it already wants is granted.
+	fn made(
+		reply: &Reply,
+		session: &mut Session,
+		channels: Channels,
+		rate: Rate,
+	) -> Result<Stream, PulseError> {
+		let reader = Reader::over(reply.body.as_str());
+		reader.u32();
+		reader.u32();
+		let channel = reader.u32();
+		reader.u32();
+		let missing = reader.u32().into_usize();
+		if reader.failed {
+			return Result::Err(PulseError::Unreadable(Command::CreatePlaybackStream()));
+		}
+		session.granted = missing.min(Packet::MOST);
+		Result::Ok(Stream { channel: channel, channels: channels, rate: rate })
+	}
+
+	/// The bytes of one frame.
+	method& frame() -> usize {
+		2 * self.channels.count
+	}
+
+	/// The little-endian samples of `frames`, refused when their channels or rate are not the
+	/// stream's.
+	method& samples(frames: &Frames<i16>) -> Result<String, PulseError> {
+		if !frames.channels.eq(self.channels) || !frames.rate.eq(self.rate) {
+			return Result::Err(
+				PulseError::Mismatched((frames.channels, frames.rate, self.channels, self.rate))
+			);
+		}
+		Result::Ok(frames.little_endian())
+	}
+
+	method& drain(session: &mut Session) {
+		let request = session.request(Command::DrainPlaybackStream());
+		request.u32(self.channel);
+		session.queue(request);
+	}
+
+	method& ask_latency(session: &mut Session) {
+		let request = session.request(Command::GetPlaybackLatency());
+		request.u32(self.channel);
+		request.timeval(0, 0);
+		session.queue(request);
+	}
+
+	/// Microseconds until a sample written now is heard, from the server's `reply` to
+	/// `ask_latency`: the sink's latency and the audio queued ahead of it.
+	method& latency(reply: &Reply) -> Result<u64, PulseError> {
+		let reader = Reader::over(reply.body.as_str());
+		reader.u32();
+		reader.u32();
+		let sink = reader.usec();
+		reader.usec();
+		reader.boolean();
+		reader.timeval();
+		reader.timeval();
+		let written = reader.s64();
+		let read = reader.s64();
+		if reader.failed {
+			return Result::Err(PulseError::Unreadable(Command::GetPlaybackLatency()));
+		}
+		let queued = (written - read).max(0).into_u64_bits();
+		let per_second = self.frame().into_u64() * self.rate.hertz.into_u64();
+		Result::Ok(sink + queued * 1000000 / per_second.max(1))
+	}
+}

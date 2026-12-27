@@ -1,0 +1,98 @@
+use platform::system::variable;
+use std::audio::pulse::async_client::AsyncClient;
+use std::audio::pulse::client::Client;
+use std::audio::pulse::opening::Opening;
+use std::audio::pulse::pulse_error::PulseError;
+use std::audio::pulse::session::Session;
+use std::fs::read_file;
+use std::net::local::connect;
+use std::net::socket::Socket;
+use std::result::Result;
+
+/// How to reach the sound server, made by `Client::builder(name)`. `socket` is the server's path,
+/// `$XDG_RUNTIME_DIR/pulse/native` when it is `None`; `cookie` the 256-byte key it checks,
+/// `~/.config/pulse/cookie` or else all zeros when it is `None`.
+type ClientBuilder = struct {
+	name: String;
+	socket: Option<String>;
+	cookie: Option<array(u8, 256)>;
+};
+
+fn runtime_socket() -> Option<String> {
+	let runtime = variable("XDG_RUNTIME_DIR")?;
+	Option::Some("{runtime}/pulse/native")
+}
+
+fn home_cookie() -> array(u8, 256) {
+	let cookie: array(u8, 256) = [0; 256];
+	let home = variable("HOME");
+	if home is None {
+		return cookie;
+	}
+	let found = read_file("{(home as Some)}/.config/pulse/cookie".as_str());
+	if found is Err {
+		return cookie;
+	}
+	let held = (found as Ok).as_str();
+	if held.len == 256 {
+		for at in 0..256 {
+			cookie[at] = held.data[at];
+		}
+	}
+	cookie
+}
+
+impl ClientBuilder {
+	/// Connects to the server at `path` instead of `$XDG_RUNTIME_DIR/pulse/native`.
+	method socket(path: str) -> Self {
+		self.socket = Option<String>::Some("{path}");
+		self
+	}
+
+	/// Authenticates with `cookie` instead of the one in `~/.config/pulse/cookie`.
+	method cookie(cookie: array(u8, 256)) -> Self {
+		self.cookie = Option<array(u8, 256)>::Some(cookie);
+		self
+	}
+
+	/// Connects and authenticates, blocking until the server has answered.
+	method open() -> Result<Client, PulseError> {
+		let (path, socket) = self.connect()?;
+		Client::start(socket, self.greeting(), self.name.as_str())
+	}
+
+	/// Connects at once and gives a future that authenticates.
+	method opening() -> Opening {
+		let connected = self.connect();
+		if connected is Err {
+			return Opening::failed(connected as Err);
+		}
+		let (path, socket) = connected as Ok;
+		let watched = AsyncClient::watch(socket, self.greeting());
+		if watched is Err {
+			return Opening::failed(PulseError::Connect((path, watched as Err)));
+		}
+		Opening::new(watched as Ok, self.name)
+	}
+
+	method& connect() -> Result<(String, Socket), PulseError> {
+		let path = self.path()?;
+		let opened = connect(path.as_str());
+		if opened is Err {
+			return Result::Err(PulseError::Connect((path, opened as Err)));
+		}
+		Result::Ok((path, opened as Ok))
+	}
+
+	method& path() -> Result<String, PulseError> {
+		if self.socket is Some {
+			return Result::Ok(self.socket.get().clone());
+		}
+		runtime_socket().ok_or(PulseError::NoServer())
+	}
+
+	method& greeting() -> Session {
+		let cookie = if self.cookie is Some { self.cookie as Some } else { home_cookie() };
+		Session::greeting(&cookie)
+	}
+}

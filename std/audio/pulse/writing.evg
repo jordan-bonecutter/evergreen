@@ -1,0 +1,71 @@
+use std::async::context::Context;
+use std::async::future::Future;
+use std::audio::Frames;
+use std::audio::pulse::async_playback::AsyncPlayback;
+use std::audio::pulse::pulse_error::PulseError;
+use std::result::Result;
+
+/// Writes the samples of `AsyncPlayback::write`, `at` bytes of them so far, sending each piece
+/// once the server asks for it; `failure` holds why the frames were refused before any was sent.
+type Writing = struct {
+	playback: Option<AsyncPlayback>;
+	samples: String;
+	at: usize;
+	failure: Option<PulseError>;
+};
+
+impl Writing {
+	fn new(playback: AsyncPlayback, frames: &Frames<i16>) -> Self {
+		let samples = playback.stream.samples(frames);
+		let failure = Option<PulseError>::None();
+		if samples is Err {
+			failure = Option<PulseError>::Some(samples as Err);
+			samples = Result<String, PulseError>::Ok(String::new());
+		}
+		Self {
+			playback: Option<AsyncPlayback>::Some(playback),
+			samples: samples as Ok,
+			at: 0,
+			failure: failure,
+		}
+	}
+}
+
+impl Writing {
+	mut method& advance(
+		playback: &mut AsyncPlayback,
+		context: &mut Context,
+	) -> Option<Result<(), PulseError>> {
+		let rest = self.samples.as_str();
+		while self.at < rest.len {
+			let room = playback.client.poll_room(context)?;
+			if room is Err {
+				return Option::Some(room);
+			}
+			let channel = playback.stream.channel;
+			let frame = playback.stream.frame();
+			self.at += playback.client.session.play(channel, rest.after(self.at), frame);
+		}
+		playback.client.poll_flush(context)
+	}
+}
+
+impl Future for Writing {
+	type Out = (AsyncPlayback, Result<(), PulseError>);
+
+	mut method& poll(context: &mut Context) -> Option<(AsyncPlayback, Result<(), PulseError>)> {
+		if self.playback is None {
+			return Option::None();
+		}
+		let playback = self.playback.take();
+		if self.failure is Some {
+			return Option::Some((playback, Result<(), PulseError>::Err(self.failure.take())));
+		}
+		let done = self.advance(&mut playback, context);
+		if done is None {
+			self.playback = Option<AsyncPlayback>::Some(playback);
+			return Option::None();
+		}
+		Option::Some((playback, done as Some))
+	}
+}

@@ -7,6 +7,11 @@ rm -rf "$work"
 mkdir -p "$work"
 (cd "$here" && "$compiler" main.evg ${CHECK:+--check} -o "$work/audio")
 cd "$work"
+timeout 20 ./audio standin > standin.log
+if ! diff "$here/standin.expected" standin.log; then
+	echo "audio: the pulse clients talked to the stand-in server differently than expected"
+	exit 1
+fi
 if [ "${EVG_AUDIO:-}" = 1 ] && [ -S "${XDG_RUNTIME_DIR:-/nonexistent}/pulse/native" ]; then
 	timeout 20 ./audio quiet > quiet.log
 	echo "audio: a muted second of tone went to the default sink: $(cat quiet.log)"

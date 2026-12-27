@@ -2,129 +2,54 @@ use std::audio::Channels;
 use std::audio::Frames;
 use std::audio::Rate;
 use std::audio::pulse::client::Client;
-use std::audio::tagstruct::packet::Packet;
-use std::audio::tagstruct::reader::Reader;
-use std::audio::tagstruct::writer::Writer;
+use std::audio::pulse::pulse_error::PulseError;
+use std::audio::pulse::stream::Stream;
 use std::result::Result;
 
-const S16LE: u8 = 3;
-const NORMAL_VOLUME: u32 = 0x10000;
-const DEFAULT: u32 = 0xFFFFFFFF;
-const POSITIONS: array(u8, 64) = [
-	0, 0, 0, 0, 0, 0, 0, 0,
-	1, 2, 0, 0, 0, 0, 0, 0,
-	1, 2, 3, 0, 0, 0, 0, 0,
-	1, 2, 5, 6, 0, 0, 0, 0,
-	1, 2, 3, 5, 6, 0, 0, 0,
-	1, 2, 3, 7, 5, 6, 0, 0,
-	1, 2, 3, 7, 4, 10, 11, 0,
-	1, 2, 3, 7, 5, 6, 10, 11,
-];
-
+/// A playback stream on the default sink over a blocking `Client`.
 type Playback = struct {
 	client: Client;
-	channel: u32;
-	channels: Channels;
-	rate: Rate;
+	stream: Stream;
 };
 
-fn positions(channels: Channels) -> String {
-	let table = POSITIONS;
-	let map = String::new();
-	for at in 0..channels.count {
-		map.push(table[(channels.count - 1) * 8 + at]);
-	}
-	map
-}
-
 impl Playback {
-	fn open(name: str, channels: Channels, rate: Rate, muted: bool) -> Result<Playback, String> {
-		let client = Client::open(name)?;
-		let count = channels.count.into_u8();
-		let request = Writer::command(CREATE_PLAYBACK_STREAM, client.next_tag());
-		request.sample_spec(S16LE, count, rate.hertz);
-		request.channel_map(positions(channels).as_str());
-		request.u32(DEFAULT);
-		request.null();
-		request.u32(DEFAULT);
-		request.boolean(false);
-		request.u32(DEFAULT);
-		request.u32(DEFAULT);
-		request.u32(DEFAULT);
-		request.u32(0);
-		request.volume(count, if muted { 0 } else { NORMAL_VOLUME });
-		for flag in 0..7 {
-			request.boolean(false);
-		}
-		request.boolean(muted);
-		request.boolean(false);
-		request.properties("media.name", name);
-		let reply = client.call(request)?;
-		let reader = Reader::over(reply.body.as_str());
-		reader.u32();
-		reader.u32();
-		let channel = reader.u32();
-		reader.u32();
-		let missing = reader.u32().into_usize();
-		if reader.failed {
-			return Result::Err("the sound server's stream reply is damaged");
-		}
-		client.granted = missing.min(Packet::MOST);
-		Result::Ok(Playback { client: client, channel: channel, channels: channels, rate: rate })
+	/// A stream named `name` taking 16-bit `channels` at `rate`, silent when `muted`.
+	fn open(
+		client: Client,
+		name: str,
+		channels: Channels,
+		rate: Rate,
+		muted: bool,
+	) -> Result<Playback, PulseError> {
+		Stream::ask(&mut client.session, name, channels, rate, muted);
+		let reply = client.call()?;
+		let stream = Stream::made(&reply, &mut client.session, channels, rate)?;
+		Result::Ok(Playback { client: client, stream: stream })
 	}
 
-	mut method& write(frames: &Frames<i16>) -> Result<(), String> {
-		if !frames.channels.eq(self.channels) || !frames.rate.eq(self.rate) {
-			return Result::Err("these frames do not have the stream's channels and rate");
-		}
-		let bytes = frames.little_endian();
+	/// Writes `frames`, blocking while the server has no room for them.
+	mut method& write(frames: &Frames<i16>) -> Result<(), PulseError> {
+		let bytes = self.stream.samples(frames)?;
 		let rest = bytes.as_str();
-		let frame = 2 * self.channels.count;
 		while rest.len > 0 {
-			let room = self.client.wait_for_room();
-			if room is Err {
-				return room;
-			}
-			let whole = self.client.granted.min(rest.len) / frame * frame;
-			let count = if whole == 0 { rest.len.min(frame) } else { whole };
-			let piece = rest.slice(0, count.min(rest.len));
-			let sent = self.client.send(Packet::audio(self.channel, piece).as_str());
-			if sent is Err {
-				return sent;
-			}
-			self.client.granted -= self.client.granted.min(piece.len);
-			rest = rest.after(piece.len);
+			self.client.room()?;
+			let taken = self.client.session.play(self.stream.channel, rest, self.stream.frame());
+			rest = rest.after(taken.min(rest.len));
 		}
+		self.client.flush()
+	}
+
+	/// Waits until everything written has played.
+	mut method& drain() -> Result<(), PulseError> {
+		self.stream.drain(&mut self.client.session);
+		self.client.call()?;
 		Result::Ok(())
 	}
 
-	mut method& drain() -> Result<(), String> {
-		let request = Writer::command(DRAIN_PLAYBACK_STREAM, self.client.next_tag());
-		request.u32(self.channel);
-		self.client.call(request)?;
-		Result::Ok(())
-	}
-
-	mut method& latency() -> Result<u64, String> {
-		let request = Writer::command(GET_PLAYBACK_LATENCY, self.client.next_tag());
-		request.u32(self.channel);
-		request.timeval(0, 0);
-		let reply = self.client.call(request)?;
-		let reader = Reader::over(reply.body.as_str());
-		reader.u32();
-		reader.u32();
-		let sink = reader.usec();
-		reader.usec();
-		reader.boolean();
-		reader.timeval();
-		reader.timeval();
-		let written = reader.s64();
-		let read = reader.s64();
-		if reader.failed {
-			return Result::Err("the sound server's latency reply is damaged");
-		}
-		let queued = (written - read).max(0).into_u64_bits();
-		let per_second = (2 * self.channels.count).into_u64() * self.rate.hertz.into_u64();
-		Result::Ok(sink + queued * 1000000 / per_second.max(1))
+	/// Microseconds until a sample written now is heard.
+	mut method& latency() -> Result<u64, PulseError> {
+		self.stream.ask_latency(&mut self.client.session);
+		let reply = self.client.call()?;
+		self.stream.latency(&reply)
 	}
 }

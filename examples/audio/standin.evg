@@ -1,0 +1,202 @@
+use std::async::block_on::block_on;
+use std::audio::Channels;
+use std::audio::Frames;
+use std::audio::Rate;
+use std::audio::pulse::async_client::AsyncClient;
+use std::audio::pulse::async_playback::AsyncPlayback;
+use std::audio::pulse::client::Client;
+use std::audio::pulse::opening::Opening;
+use std::audio::pulse::playback::Playback;
+use std::audio::pulse::pulse_error::PulseError;
+use std::audio::pulse::session::Session;
+use std::audio::tagstruct::packet::Packet;
+use std::audio::tagstruct::reader::Reader;
+use std::audio::tagstruct::writer::Writer;
+use std::epoll::Epoll;
+use std::net::socket::Socket;
+use std::net::socket_addr::SocketAddr;
+use std::net::tcp_listener::TcpListener;
+use std::thread::both;
+
+const ERROR: u32 = 0;
+const REPLY: u32 = 2;
+const CREATE_PLAYBACK_STREAM: u32 = 3;
+const AUTH: u32 = 8;
+const DRAIN_PLAYBACK_STREAM: u32 = 12;
+const GET_PLAYBACK_LATENCY: u32 = 14;
+const REQUEST: u32 = 61;
+const CHANNEL: u32 = 4;
+const FIRST_GRANT: u32 = 256;
+
+fn deliver(socket: &Socket, bytes: str) {
+	let rest = bytes;
+	while rest.len > 0 {
+		let sent = socket.send(rest).or(0);
+		if sent == 0 {
+			return;
+		}
+		rest = rest.after(sent.min(rest.len));
+	}
+}
+
+fn next_packet(socket: &Socket, inbox: &mut String) -> Option<String> {
+	let room: array(u8, 4096) = [0; 4096];
+	while Packet::parse(inbox.as_str()) is None {
+		let count = socket.receive(&mut room[0..4096], 4096).or(0).min(4096);
+		if count == 0 {
+			return Option::None();
+		}
+		inbox.push_str(str { data: &room[0..count], len: count });
+	}
+	let whole = String::new();
+	let found = Packet::parse(inbox.as_str()).or_panic();
+	let length = 20 + found.payload.len;
+	whole.push_str(inbox.as_str().slice(0, length.min(inbox.len())));
+	let rest = String::new();
+	rest.push_str(inbox.as_str().after(length.min(inbox.len())));
+	*inbox = rest;
+	Option::Some(whole)
+}
+
+fn serve_one(listener: &TcpListener, refuse: bool) -> usize {
+	let accepted = listener.accept();
+	if accepted is Err {
+		return 0;
+	}
+	let socket = (accepted as Ok).socket;
+	let inbox = String::new();
+	let audio: usize = 0;
+	let next = next_packet(&socket, &mut inbox);
+	while next is Some {
+		let packet = Packet::parse((next as Some).as_str()).or_panic();
+		if packet.channel != Packet::CONTROL {
+			audio += packet.payload.len;
+			let request = Writer::command(REQUEST, 0xFFFFFFFF);
+			request.u32(packet.channel);
+			request.u32(packet.payload.len.into_u32_trunc());
+			deliver(&socket, request.packet().as_str());
+		} else {
+			let reader = Reader::over(packet.payload);
+			let command = reader.u32();
+			let tag = reader.u32();
+			if command == AUTH && refuse {
+				let refusal = Writer::command(ERROR, tag);
+				refusal.u32(1);
+				deliver(&socket, refusal.packet().as_str());
+				return audio;
+			}
+			let filled = Writer::command(REPLY, tag);
+			if command == AUTH {
+				filled.u32(13);
+			} else if command == CREATE_PLAYBACK_STREAM {
+				filled.u32(CHANNEL);
+				filled.u32(0);
+				filled.u32(FIRST_GRANT);
+			} else if command == GET_PLAYBACK_LATENCY {
+				filled.bytes.push('U');
+				filled.raw32(0);
+				filled.raw32(20000);
+				filled.bytes.push('U');
+				filled.raw32(0);
+				filled.raw32(0);
+				filled.boolean(true);
+				filled.timeval(0, 0);
+				filled.timeval(0, 0);
+				filled.bytes.push('r');
+				filled.raw32(0);
+				filled.raw32(audio.into_u32_trunc());
+				filled.bytes.push('r');
+				filled.raw32(0);
+				filled.raw32(0);
+			}
+			deliver(&socket, filled.packet().as_str());
+			if command == DRAIN_PLAYBACK_STREAM {
+				return audio;
+			}
+		}
+		next = next_packet(&socket, &mut inbox);
+	}
+	audio
+}
+
+fn ramp() -> Frames<i16> {
+	let samples = Vec<i16>::new();
+	for at in 0..2000 {
+		samples.push((at % 1000).into_i16_trunc());
+	}
+	Frames<i16>::interleaved(samples, Channels::STEREO, Rate::DVD).expect("whole frames")
+}
+
+fn connected(address: SocketAddr) -> Socket {
+	let socket = Socket::stream().expect("a socket");
+	let failed = socket.connect(address);
+	if failed is Some {
+		panic("cannot reach the stand-in");
+	}
+	socket
+}
+
+fn blocking(address: SocketAddr) -> Result<u64, PulseError> {
+	let client = Client::start(
+		connected(address),
+		Session::greeting(&[0; 256]),
+		"stand-in blocking",
+	)?;
+	let stream = Playback::open(client, "ramp", Channels::STEREO, Rate::DVD, true)?;
+	stream.write(&ramp())?;
+	let latency = stream.latency()?;
+	stream.drain()?;
+	Result::Ok(latency)
+}
+
+fn nonblocking(address: SocketAddr, reactor: &mut Epoll) -> Result<(), PulseError> {
+	let client = AsyncClient::watch(connected(address), Session::greeting(&[0; 256])).expect(
+		"a watched socket"
+	);
+	let opened = block_on(Opening::new(client, "stand-in async"), reactor)?;
+	let playback = block_on(
+		AsyncPlayback::open(opened, "ramp", Channels::STEREO, Rate::DVD, true),
+		reactor,
+	)?;
+	let (written, wrote) = block_on(playback.write(&ramp()), reactor);
+	wrote?;
+	let (drained, done) = block_on(written.drain(), reactor);
+	done
+}
+
+fn refused(address: SocketAddr, reactor: &mut Epoll) -> String {
+	let client = AsyncClient::watch(connected(address), Session::greeting(&[0; 256])).expect(
+		"a watched socket"
+	);
+	let opened = block_on(Opening::new(client, "stand-in refused"), reactor);
+	if opened is Ok {
+		return "opened";
+	}
+	"{opened as Err}"
+}
+
+fn client(address: SocketAddr) {
+	let latency = blocking(address);
+	if latency is Err {
+		print("blocking client: {latency as Err}\n");
+	} else {
+		print("blocking client: latency {latency as Ok} us\n");
+	}
+	let reactor = Epoll::new().expect("an epoll");
+	let played = nonblocking(address, &mut reactor);
+	if played is Err {
+		print("async client: {played as Err}\n");
+	} else {
+		print("async client: opened, played and drained\n");
+	}
+	print("refused: {refused(address, &mut reactor)}\n");
+}
+
+fn standin() {
+	let listener = TcpListener::bind(SocketAddr::loopback(0)).expect("a listener");
+	let address = listener.local_addr().expect("an address");
+	let (counts, nothing) = both(fn() -> (usize, usize, usize) {
+		(serve_one(&listener, false), serve_one(&listener, false), serve_one(&listener, true))
+	}, fn() { client(address) });
+	print("stand-in received {counts.0} and {counts.1} bytes of audio\n");
+}

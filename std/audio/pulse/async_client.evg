@@ -1,0 +1,106 @@
+use std::async::context::Context;
+use std::audio::pulse::pulse_error::PulseError;
+use std::audio::pulse::reply::Reply;
+use std::audio::pulse::session::Session;
+use std::audio::pulse::want::Want;
+use std::epoll::watched::Watched;
+use std::io_error::IoError;
+use std::net::socket::Socket;
+use std::result::Result;
+
+/// A `Session` over a non-blocking socket a reactor watches. Each `poll_` member is `None` while
+/// the socket would block, having asked for the running task to be woken when it is ready.
+type AsyncClient = struct {
+	watched: Watched;
+	session: Session;
+};
+
+impl AsyncClient {
+	fn watch(socket: Socket, session: Session) -> Result<AsyncClient, IoError> {
+		Result::Ok(AsyncClient { watched: Watched::new(socket)?, session: session })
+	}
+
+	/// The reply to the session's last request, once it is sent and answered.
+	mut method& poll_call(context: &mut Context) -> Option<Result<Reply, PulseError>> {
+		while true {
+			let step = self.session.answer();
+			if step is Err {
+				return Option::Some(Result<Reply, PulseError>::Err(step as Err));
+			}
+			match step as Ok {
+				Done(reply) => {
+					return Option::Some(Result<Reply, PulseError>::Ok(reply));
+				}
+				Again(want) => {
+					let served = self.serve(context, want)?;
+					if served is Err {
+						return Option::Some(Result<Reply, PulseError>::Err(served as Err));
+					}
+				}
+			}
+		}
+		panic("a loop that never ends was left")
+	}
+
+	/// Done once what the session holds is sent and the server has asked for audio.
+	mut method& poll_room(context: &mut Context) -> Option<Result<(), PulseError>> {
+		while true {
+			let step = self.session.room();
+			if step is Err {
+				return Option::Some(Result<(), PulseError>::Err(step as Err));
+			}
+			match step as Ok {
+				Done(nothing) => {
+					return Option::Some(Result<(), PulseError>::Ok(()));
+				}
+				Again(want) => {
+					let served = self.serve(context, want)?;
+					if served is Err {
+						return Option::Some(served);
+					}
+				}
+			}
+		}
+		panic("a loop that never ends was left")
+	}
+
+	mut method& poll_flush(context: &mut Context) -> Option<Result<(), PulseError>> {
+		while self.session.unsent().len > 0 {
+			let served = self.serve(context, Want::Send())?;
+			if served is Err {
+				return Option::Some(served);
+			}
+		}
+		Option::Some(Result<(), PulseError>::Ok(()))
+	}
+
+	mut method& serve(context: &mut Context, want: Want) -> Option<Result<(), PulseError>> {
+		match want {
+			Send => {
+				let sent = self.watched.send(context, self.session.unsent())?;
+				if sent is Err {
+					return Option::Some(Result<(), PulseError>::Err(PulseError::Send(sent as Err)));
+				}
+				if (sent as Ok) == 0 {
+					return Option::Some(Result<(), PulseError>::Err(PulseError::Stalled()));
+				}
+				self.session.sent(sent as Ok);
+			}
+			Receive => {
+				let room: array(u8, 4096) = [0; 4096];
+				let received = self.watched.receive(context, &mut room[0..4096], 4096)?;
+				if received is Err {
+					return Option::Some(
+						Result<(), PulseError>::Err(PulseError::Receive(received as Err))
+					);
+				}
+				let count = (received as Ok).min(4096);
+				if count == 0 {
+					return Option::Some(Result<(), PulseError>::Err(PulseError::Closed()));
+				}
+				self.session.received(str { data: &room[0..count], len: count });
+			}
+		}
+		Option::Some(Result<(), PulseError>::Ok(()))
+	}
+}
