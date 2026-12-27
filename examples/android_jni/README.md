@@ -11,9 +11,11 @@ the activity is created it
   Evergreen.
 
 The callbacks need a Java class with `native` methods. `std::jni::dex` writes
-its dex file while the program compiles (`std::jni::doors::DOOR`, 728 bytes
-inside `libmain.so`), and `Doors::load` hands it to `InMemoryDexClassLoader`,
-so Android 8 (API 26) is the oldest that runs this.
+its dex file while the program compiles (`std::jni::callbacks::CALLBACK`, about
+730 bytes inside `libmain.so`), and `Callbacks::load` hands it to
+`InMemoryDexClassLoader` and registers `ran` and `invoked` as its natives, each
+a typed C entry (`c_pointer`), so Android 8 (API 26) is the oldest that runs
+this.
 
 ```sh
 ./examples/android_jni/check.sh build/stage2                    # compile for arm64, read the dex files back with dexdump

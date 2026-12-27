@@ -11,7 +11,7 @@ if [ -n "$links" ]; then
 	exit 1
 fi
 WIDE='/std/jpeg/(colour32|packing|ycc32)\.evg$'
-JNI='/std/jni/(arguments|arrival|attachment|doors|env|field|frame|global|local|method|returned|value|vm)\.evg$'
+JNI='/std/jni/(arguments|arrival|attachment|callbacks|env|field|frame|global|loader|local|method|returned|value|vm)\.evg$'
 ACTIVITY='/platforms/(android|parts/gles)/[a-z_]+\.evg$'
 LINUX='/std/(net|epoll|http|wayland|audio/pulse|process|ui/desktop_font)/|/std/tls/(connect|handshaking)\.evg$|/std/shared_memory\.evg$|/std/web/serve\.evg$'
 STATIC='/std/(sync|region|kernel)/|/std/thread/'

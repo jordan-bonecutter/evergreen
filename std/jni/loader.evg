@@ -1,0 +1,54 @@
+use std::jni::any::Any;
+use std::jni::arguments::Arguments;
+use std::jni::class::Class;
+use std::jni::env::Env;
+use std::jni::local::Local;
+use std::jni::returned::object;
+use std::jni::thrown::Thrown;
+use std::result::Result;
+
+/// A class loader over the dex file `file` (one `dex` wrote while compiling), under `parent`.
+fn dex_loader(env: &const Env, file: str, parent: &const Local<Any>) -> Result<Local<Any>, Thrown> {
+	let bytes = env.bytes(file);
+	let buffers = env.find_class("java/nio/ByteBuffer");
+	let loaders = env.find_class("dalvik/system/InMemoryDexClassLoader");
+	if bytes is Err {
+		return Result::Err(bytes as Err);
+	}
+	if buffers is Err {
+		return Result::Err(buffers as Err);
+	}
+	if loaders is Err {
+		return Result::Err(loaders as Err);
+	}
+	let wrap = buffers.get().static_method("wrap", "([B)Ljava/nio/ByteBuffer;");
+	let made = loaders.get().constructor("(Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;)V");
+	if wrap is Err {
+		return Result::Err(wrap as Err);
+	}
+	if made is Err {
+		return Result::Err(made as Err);
+	}
+	let buffer = object(
+		buffers.get().call_static(wrap.get(), &Arguments::none().object(bytes.get()))
+	)?;
+	loaders.get().construct(made.get(), &Arguments::none().object(&buffer).object(parent))
+}
+
+/// The class `wanted` (dotted, as `dev.evergreen.Callback`) as `loader` loads it.
+fn class_from(
+	env: &const Env,
+	loader: &const Local<Any>,
+	wanted: str,
+) -> Result<Local<Class>, Thrown> {
+	let name = env.text(wanted);
+	let load = loader.class().instance_method("loadClass", "(Ljava/lang/String;)Ljava/lang/Class;");
+	if name is Err {
+		return Result::Err(name as Err);
+	}
+	if load is Err {
+		return Result::Err(load as Err);
+	}
+	let found = object(loader.call(load.get(), &Arguments::none().object(name.get())))?;
+	found.narrow<Class>().ok_or(Thrown::because("not a class"))
+}

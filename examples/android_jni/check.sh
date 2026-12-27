@@ -25,7 +25,7 @@ else
 fi
 dexdump=$(ls "${ANDROID_HOME:-$HOME/Android/Sdk}"/build-tools/*/dexdump 2> /dev/null | tail -1 || true)
 if [ -n "$dexdump" ]; then
-	for class in door listener started; do
+	for class in callback listener started; do
 		(cd "$here" && "$compiler" "$class.evg" --root "$root" ${CHECK:+--check} -o "$out/$class")
 		"$out/$class" > "$out/$class.dex"
 		"$dexdump" "$out/$class.dex" | grep -E "^ +(Class descriptor|Superclass|#[0-9]|name|type|access) +:" | cmp - "$here/$class.txt"

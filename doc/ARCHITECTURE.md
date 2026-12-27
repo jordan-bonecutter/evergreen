@@ -520,9 +520,10 @@ libraries) and then `x86_64-linux`, whose system calls and ELF it uses, and
 | `core/shared_object.evg` | the file: ELF headers, `.dynsym`, `.dynstr`, `.hash`, `.rela.dyn`, `.dynamic`, the table of imported addresses, section headers, all from an `Object` of names. No PLT: one `GLOB_DAT` relocation per import, bound when loaded |
 | `machines/aarch64/shared/foreign.evg`, `machines/x86_64/shared/foreign.evg` | the C calling convention, both ways; a plain executable has no `machine::foreign` |
 | `machines/x86_64/shared/roster.evg` | the registers without `r15`, which a shared object keeps for the platform as aarch64 keeps `x28` |
-| `platforms/*/shared/elf.evg`, `parts/linux/shared/host.evg`, `libc.evg` | the `Object`: its name, the libraries it needs, the names it imports and exports |
-| `platforms/*/shared/stack.evg` | `stack_argument(i)` and `stack_float_argument(i)`, raw: only C knows how many it passed |
-| `platforms/parts/linux/shared/platform.evg` | `start` is the doors, `header` the file |
+| `platforms/*/shared/elf.evg`, `parts/linux/shared/host.evg`, `libc.evg` | the `Object`: its name, the libraries it needs, the names it imports; the exports are the program's own `export`s |
+| `platforms/parts/linux/shared/platform.evg` | `start` is empty, `entry` a C entry, `header` the file with the exports |
+| `platforms/parts/c_entries/context.evg`, `platforms/*/threads.evg` | a thread's context and its own stack, made when an entry first needs them; shared objects and iOS take `context.evg` through their `parents` |
+| `platforms/parts/linux/shared/state.evg` | the allocator's storage is the thread's context; `runtime_address` and `environment_list` (libc's `environ`) read the object's own storage |
 | `platforms/android/` | Android's names (`names.evg`) and the declarations of what `examples/android` and `std::ui::android` call: EGL, GLES2, the input queue, the window, each handle its own one-field type (`EglSurface`, `GlTexture`, `InputQueue`, …) |
 
 **Calling C.** A foreign function is a platform operation, as a system call
@@ -556,43 +557,57 @@ free (`pointed(kinds)`), so stack arguments, alignment and floats are the
 same code. All are raw. `std::jni` calls Java through them: a `JNIEnv` is a
 pointer to a table of 233 such addresses.
 
-**Being called by C.** A shared object has no `start` to run: `start` is 64
-*doors* of 8 bytes each, and the first ones carry the exported names
-(`ANativeActivity_onCreate` is door 0). A door saves what C expects kept and
-Evergreen does not keep, puts an *entry record* on the stack (which door,
-the eight word and eight float argument registers, where the stack arguments
-are, a result, where the runtime's storage and the doors are), points `x28`
-or `r15` at it and calls `main`. So `main` runs once per call from C:
+**Being called by C.** `c_pointer(f)` is the address of a C entry for the
+function `f`, and `export("name", f)` also gives that entry a dynamic symbol;
+both are builtins the compiler answers. `f` is a function value that
+captures nothing (a named function, a generic one's instance such as
+`frame<T>`, or an anonymous `fn` that names no local) whose parameters and
+result are numbers, `bool`s or references. Since C may pass any bits, a
+function taking a reference, a `bool` or a type not every bit pattern is
+(`Thread`, `Reference<Any>`), or having a `where`, is given to C only inside
+a `by {trustme}` function. A closure is refused, as is a struct parameter,
+and so is `c_pointer` on a platform with no C entries. A shared object has
+no `start`; its `main` is only where lowering starts, and never runs.
 
-```evg
-fn main() {
-    let entry = entered();
-    if entry == CREATED {
-        created(register_argument(0));
-    } else if entry == FRAME {
-        frame(register_argument(1));
-    }
-}
-```
+The entry is code the compiler writes after the routines, one per function
+C may call (`backend.evg` `entries`, `machine::foreign::entry`): it saves
+what C keeps and Evergreen does not, stores the argument registers, points
+`r15` or `x28` at a three-word record on its own frame (where the object's
+storage and imports are, a zero word, the thread's context), moves each
+argument to the register or stack slot Evergreen's convention gives it, calls
+`f` and moves a float result to the float register. No Evergreen function is
+already a C function: the argument registers, the scratch registers and the
+platform register all differ, so every entry is such a wrapper, and it costs
+a few stores and loads.
 
-`machine::foreign` has `entered()`, `register_argument(i)` and
-`float_argument(i)` (the i-th word or float that came in a register, `i`
-proven to be one), `answer(word)`, `answer_float(f64)` and
-`door(n)`, the address of door `n`: a C function pointer that enters `main`
-with `entered() == n`. The record is on the caller's stack, so a door may be
-entered while another is open (C calls back during a call to C:
-`tests/shared` sorts with `qsort` and a door) and from any thread. The
-allocator's storage is one per object and has no lock, so memory is only
-safe from one thread at a time.
+An entry is one of three tiers, chosen per function (`c_entries.evg`):
 
-On Android `platform::serve::serve<T: Guest>(start)` is that `main`. It owns
-the door numbers (`platform::doors`; Java's natives get the ones from `JNI`
-up) and the activity's callback table, and keeps one record per activity:
-a `Head` (the `type_id` of `T`, a slot for the window and one for the input
-queue, the descriptors it watches, whether a frame is asked) and then the
-`T`. Every callback it asks for carries that record's address, and a record
-is read only when its `type_id` is `T`'s. A handle is a `&const Native<K>`, a
-reference to bytes nobody may touch, so no safe code makes one from a number.
+| The function | Its entry |
+|---|---|
+| has a bound on its stack and never reaches the allocator's storage | sets up nothing more: the direct path |
+| reaches the allocator (an operation of `platform::state::runtime`, transitively) | calls `platform::context::thread_storage`, which makes the thread's context once per thread C made: a `pthread_once` key, a block from `calloc` holding the allocator's storage, freed by the key's destructor (itself a `c_pointer`) |
+| can call itself again, so its stack has no bound C could know | `thread_stack`: the same context, plus an 8 MiB stack of Evergreen's own under a 64 KiB page nothing may touch, made the first time; the entry runs the function there, so C's stack only ever holds the entry's fixed frame, and an overflow faults on the guard page and kills the process, never unwinding into C. An entry entered again while that stack is in use (C calling back during a call to C) stays on it |
+
+A function's bound is its frame plus the largest bound among what it calls
+(`stack_bounds`, after inlining, with the frame sizes the backend chose);
+calls on a dead end, a straight run that ends in a call that never returns,
+are left out, since a function C may call is proven not to panic. What C
+functions an entry calls take stack this does not count. A platform without
+`context.evg` (none today but the executables, which take no C entries) refuses the last two tiers with the function's
+name and the routine that recurs.
+
+On Android `platform::serve::serve<T: Guest>(start)` exports
+`ANativeActivity_onCreate` as `created<T, F>`, which installs one typed entry
+per callback (`destroyed<T>`, `window_created<T>`, …) in the activity's
+table and keeps one record per activity: a `Head` (the `type_id` of `T`, a
+slot for the window and one for the input queue, the descriptors it watches,
+whether a frame is asked, the entries it hands Android for frames and
+looper events) and then the `T`. Every callback it asks for carries that
+record's address, and a record is read only when its `type_id` is `T`'s.
+`start` captures nothing (`where size_of(F) == 0`), and `created` makes it
+again with `std::mem::stateless`. Serving two app types is refused, since
+the activity has one entry. A handle is a `&const Native<K>`, a reference to
+bytes nobody may touch, so no safe code makes one from a number.
 
 What the compiler needed: `platform::name` falls back as `machine::name`
 did (`Roots` learns where `platforms/` is and walks each target's chain of
@@ -602,9 +617,11 @@ a key that packs six of them (2 lines in `backend.evg`).
 
 What ran where. `tests/shared/check.sh`, in `verify.sh`: C compiled by the
 system `cc` loads the x86_64 object with `dlopen`, calls its export, is
-handed doors and calls them with words, floats, ten words and twelve mixed
-arguments, while Evergreen calls `abs`, `strlen`, `ldexp`, `qsort` with a
-door, and `snprintf` with twelve words and nine floats. The same test and
+handed C entries and calls them with words, floats, ten words and twelve
+mixed arguments, while Evergreen calls `abs`, `strlen`, `ldexp`, `qsort` with
+an entry, and `snprintf` with twelve words and nine floats; on a thread C
+made it calls an allocating entry and recursive ones on Evergreen's stack,
+one of which sorts with a recursive comparator. The same test and
 `examples/android` run for arm64 under `qemu-aarch64`, against a loader and
 a stand-in for Android written in C (`tests/shared/loader.c`,
 `examples/android/host.c`) and compiled by `clang` for arm64, when `clang`,
@@ -612,7 +629,7 @@ a stand-in for Android written in C (`tests/shared/loader.c`,
 activity on an x86_64 Android emulator. No arm64 Android has run it.
 `tests/shared` also calls C through pointers (six words with one over 32
 bits, a float result, a double argument, nine words and nine doubles) and
-calls its own doors through a table it builds, on both machines.
+calls its own entries through a table it builds, on both machines.
 `examples/android_jni` ran on the emulator (Android 13); its log is in its
 README.
 
@@ -781,7 +798,7 @@ and exports are untouched.
 *Fixed boundaries.* On a register machine there is none between routines:
 every call is direct, to a routine of this program; `start` calls `main`
 with nothing; a system call or a call to C is an operation whose registers
-the platform pins, and C enters through a door (A shared object, above).
+the platform pins, and C enters through a C entry (A shared object, above).
 
 ## Where the time goes
 

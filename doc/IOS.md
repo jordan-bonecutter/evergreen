@@ -14,14 +14,14 @@ starts. It is data layout only.
 | Segment | What it holds |
 |---------|---------------|
 | `__PAGEZERO` | 4GB unmapped, as dyld wants of an arm64 executable |
-| `__TEXT` r-x | the header and load commands, `__const` (one word: how far `__DATA` is), `__text` (the doors, the code, the data) |
+| `__TEXT` r-x | the header and load commands, `__const` (one word: how far `__DATA` is), `__text` (`start`, the code, the C entries, the data) |
 | `__DATA` rw- | the runtime's storage (512 bytes), `argc`, `argv`, `envp`, then one pointer per import |
 | `__LINKEDIT` r-- | bind opcodes, the symbol table, its strings; last, so a signer can append the signature |
 
 Pages are 16KB, as on every arm64 iOS device. The type is `MH_EXECUTE` with
 `MH_PIE`; the code is position independent and has no absolute pointers, so
 there are no rebases. `LC_BUILD_VERSION` says iOS 14.0, SDK 17.0. `LC_MAIN`
-points at door 0.
+points at `start`.
 
 **Binds are opcodes, not chained fixups.** `LC_DYLD_INFO_ONLY` with
 `SET_DYLIB_ORDINAL_IMM`, `SET_SYMBOL_TRAILING_FLAGS_IMM`, `SET_TYPE_IMM`,
@@ -53,10 +53,14 @@ past `fixed` there. Darwin's constants differ (`O_CREAT` 0x200, `MAP_ANON`
 0x1000, `CLOCK_MONOTONIC` 6). `random` is `getentropy`, at most 256 bytes a
 call.
 
-`start` is 64 doors as in a shared object, door 0 being `LC_MAIN`. Door 0
-keeps `argc`, `argv` and `envp` in `__DATA`, so `argument(i)` and
-`variable(name)` read them in any later door too. Returning from `main`
-returns to dyld, which calls `exit`.
+`start` is a C `main(argc, argv, envp)`: it keeps `argc`, `argv` and `envp`
+in `__DATA`, so `argument(i)` and `variable(name)` read them, sets the
+`pthread_once_t` of `platform::context` before anything else can run, and
+calls `main`. Returning from `main` returns to dyld, which calls `exit`.
+Every callback is a C entry (`doc/ARCHITECTURE.md`, "A shared object"),
+which finds `__DATA` through the word in `__const`. The allocator's storage
+is the one in `__DATA` on every thread; a C entry whose stack has no bound
+runs on a stack of its own (`platform::context`).
 
 ## Objective-C
 
@@ -73,22 +77,21 @@ makes them safe is the check before each send: `class_getInstanceMethod` and
 doubles spread over float registers; pointers and blocks are refused), and
 the arguments must match them kind by kind.
 
-A class Evergreen defines gets doors as its methods' implementations, so
-UIKit calling a delegate enters `main` with `entered()` naming the method,
-as Android's callbacks do; `UIApplicationMain` never returns, so those
-doors open inside door 0.
+`Definition::method(selector, f, types)` makes `f` (`fn(receiver: usize,
+selector: usize, ...)`) a method's implementation through `c_pointer`; a
+function that takes the method's arguments as its `types` encode them.
 
 ## std::ui on iOS
 
 `std::ui::ios::run::run(start)` is `main` for a `std::ui` app on iOS, as
-`std::ui::android::run::run` is on Android. Door 0 defines three classes and
+`std::ui::android::run::run` is on Android. `main` defines three classes and
 calls `UIApplicationMain`, which never returns: `EvergreenDelegate` (a
 `UIResponder` and `UIApplicationDelegate`), `EvergreenView` (a `UIView` whose
 `+layerClass` is `CAEAGLLayer`, with the four touch methods and
 `layoutSubviews`) and `EvergreenTicker` (the target of a `CADisplayLink`).
-Every other door is one of their methods.
+Each of their methods is a C entry, a generic function of `M` and `A`.
 
-| Door | What it does |
+| Method | What it does |
 |------|--------------|
 | `application:didFinishLaunchingWithOptions:` | the `UIWindow` over `UIScreen.mainScreen.bounds`, the view at `nativeScale`, its controller, the app from `start`, the font, the session (kept in `__DATA`), the display link on the main run loop |
 | `layoutSubviews` | the first time, the EAGL context, framebuffer and renderbuffer on the layer and the GLES2 renderer of `std::ui::gles`; after, the renderbuffer is stored again for the new size |
@@ -127,7 +130,7 @@ mode from the stack, as Apple's ABI puts it), and runs it with arguments
 selectors, reference counts and an `objc_msgSend` that finds the method and
 jumps to it with the argument registers untouched. `objc.evg` sends messages
 with words, doubles and a `CGRect` result, is refused for wrong arguments and
-missing methods, defines a class whose method is a door, and is called back
+missing methods, defines a class whose method is a typed C entry, and is called back
 through it during a message (`objc.out`).
 
 ## An app

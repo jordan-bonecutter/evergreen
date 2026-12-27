@@ -1,9 +1,9 @@
 use machine::asm::*;
 use machine::machine::call;
+use machine::machine::copy;
 use machine::machine::load;
 use machine::machine::store;
 use machine::register::*;
-use machine::simd::to_float;
 use machine::types::*;
 
 const WORDS: list(Register) = [RDI, RSI, RDX, RCX, R8, R9, R10, RAX, RBX, R12, R13, R14];
@@ -17,22 +17,16 @@ const CLOBBERED: list(Register) = [RAX, RCX, RDX, RSI, RDI, R8, R9, R10, R11] ++
 const WORD: Register = RAX;
 const FLOAT: Register = XMM0;
 
-const DOOR: Integer = 8;
-const DOORS: Integer = 64;
 const RUNTIME_AT: Integer = 0;
 const NOTHING_AT: Integer = 8;
-const DOOR_AT: Integer = 16;
-const RESULT_AT: Integer = 24;
-const WORDS_AT: Integer = 32;
-const FLOATS_AT: Integer = 96;
-const STACK_AT: Integer = 160;
-const DOORS_AT: Integer = 168;
-const RECORD: Integer = 184;
-const ARRIVED_AT: Integer = RECORD + 24;
+const STORAGE_AT: Integer = 16;
+const CONTEXT: Integer = 24;
+const SAVES: Integer = 8 * (WORDS_IN_REGISTERS + FLOATS_IN_REGISTERS);
+const STACK_TOP_AT: Integer = 512;
+const STACK_ENTERED_AT: Integer = 520;
 
 const POP_RSP: list(Byte) = [0x5C];
 const CALL_R11: list(Byte) = [0x41, 0xFF, 0xD3];
-const TRAP: list(Byte) = [0xCC];
 
 ideal fn floating(kinds: list(Byte), index: Integer) -> Boolean {
 	kinds[index] == "f"[0]
@@ -114,96 +108,172 @@ ideal fn indirect(kinds: list(Byte)) -> list(Byte) {
 	convention(mov_rr(R11, pointed(kinds)[0]), kinds)
 }
 
-ideal fn arrived() -> list(Byte) {
-	let incoming = [RDI, RSI, RDX, RCX, R8, R9];
-	let bytes = store(R11, R15, DOOR_AT, 8)
+ideal fn rounded_to(value: Integer, to: Integer) -> Integer {
+	(value + to - 1) / to * to
+}
+
+ideal fn outgoing_room(offsets: list(Integer)) -> Integer {
+	let room = 0;
+	for i in 0..offsets.len() {
+		if offsets[i] + 8 > room {
+			room = offsets[i] + 8;
+		}
+	}
+	rounded_to(room, 8)
+}
+
+ideal fn counted(kinds: list(Byte), float: Boolean, most: Integer) -> Integer {
+	let count = 0;
+	for i in 0..kinds.len() {
+		if floating(kinds, i) == float && count < most {
+			count = count + 1;
+		}
+	}
+	count
+}
+
+ideal fn arguments_saved(kinds: list(Byte), at: Integer) -> list(Byte) {
+	let bytes: list(Byte) = [];
+	for i in 0..counted(kinds, false, WORDS_IN_REGISTERS) {
+		bytes = bytes ++ store(WORDS[i], RSP, at + 8 * i, 8);
+	}
+	for i in 0..counted(kinds, true, FLOATS_IN_REGISTERS) {
+		bytes = bytes ++ store(FLOATS[i], RSP, at + 8 * (WORDS_IN_REGISTERS + i), 8);
+	}
+	bytes
+}
+
+ideal fn argument_sources(kinds: list(Byte), saves: Integer, stacked: Integer) -> list(Integer) {
+	let all: list(Integer) = [];
+	let words = 0;
+	let floats = 0;
+	let passed = 0;
+	for i in 0..kinds.len() {
+		if floating(kinds, i) && floats < FLOATS_IN_REGISTERS {
+			all = all ++ [saves + 8 * (WORDS_IN_REGISTERS + floats)];
+		} else if !floating(kinds, i) && words < WORDS_IN_REGISTERS {
+			all = all ++ [saves + 8 * words];
+		} else {
+			all = all ++ [stacked + 8 * passed];
+			passed = passed + 1;
+		}
+		if floating(kinds, i) {
+			floats = floats + 1;
+		} else {
+			words = words + 1;
+		}
+	}
+	all
+}
+
+ideal fn arguments_moved(
+	kinds: list(Byte),
+	sizes: list(Integer),
+	offsets: list(Integer),
+	carriers: list(Register),
+	base: Register,
+	saves: Integer,
+	stacked: Integer,
+) -> list(Byte) {
+	let from = argument_sources(kinds, saves, stacked);
+	let bytes: list(Byte) = [];
+	for i in 0..kinds.len() {
+		if i < carriers.len() {
+			bytes = bytes ++ load(carriers[i], base, from[i], sizes[i]);
+		} else {
+			bytes = bytes ++ load(R11, base, from[i], 8) ++ store(R11, RSP, offsets[i], 8);
+		}
+	}
+	bytes
+}
+
+ideal fn switched(entered: Integer, room: Integer) -> list(Byte) {
+	let away = load(RSP, RAX, STACK_TOP_AT, 8);
+	mov_rr(R12, RSP)
+		++ load(R11, RAX, STACK_ENTERED_AT, 8)
+		++ store(R11, R12, entered, 8)
+		++ store_constant_at(RAX, STACK_ENTERED_AT, 8, 1)
+		++ alu(TEST, R11, R11)
+		++ jump_on(UNEQUAL, away.len())
+		++ away
+		++ lea(RSP, RSP, -room)
+}
+
+ideal fn returned(entered: Integer) -> list(Byte) {
+	load(R10, R15, STORAGE_AT, 8)
+		++ load(R11, R12, entered, 8)
+		++ store(R11, R10, STACK_ENTERED_AT, 8)
+		++ mov_rr(RSP, R12)
+}
+
+ideal fn entry(
+	kinds: list(Byte),
+	sizes: list(Integer),
+	offsets: list(Integer),
+	carriers: list(Register),
+	float_result: list(Integer),
+	runtime: Integer,
+	runtime_word: Boolean,
+	context: list(Integer),
+	owned: Boolean,
+	callee: Integer,
+) -> list(Byte) {
+	if runtime_word {
+		fail("an x86_64 platform's runtime storage is at a distance known while compiling");
+	}
+	let room = outgoing_room(offsets);
+	let saves = room + CONTEXT;
+	let entered = saves + SAVES;
+	let pushed: list(Register) = if owned { [RBX, R15, R12] } else { [RBX, R15] };
+	let kept = 8 * pushed.len() + 8;
+	let frame = rounded_to(entered + 8 + kept, 16) - kept;
+	let stacked = frame + kept;
+	let head: list(Byte) = [];
+	for i in 0..pushed.len() {
+		head = head ++ push_r(pushed[i]);
+	}
+	head = head ++ lea(RSP, RSP, -frame) ++ arguments_saved(kinds, saves) ++ lea(R15, RSP, room);
+	let base = head ++ lea_ahead(R11, runtime - head.len() - lea_ahead(R11, 0).len());
+	let known = base
+		++ store(R11, R15, RUNTIME_AT, 8)
 		++ store_constant_at(R15, NOTHING_AT, 8, 0)
-		++ store_constant_at(R15, RESULT_AT, 8, 0);
-	for i in 0..6 {
-		bytes = bytes ++ store(incoming[i], R15, WORDS_AT + 8 * i, 8);
+		++ store_constant_at(R15, STORAGE_AT, 8, 0);
+	let ready = if context.len() == 0 {
+		known
+	} else {
+		known ++ call(context[0] - known.len() - call(0).len()) ++ store(RAX, R15, STORAGE_AT, 8)
+	};
+	let moved = if owned {
+		ready
+			++ switched(entered, rounded_to(room, 16))
+			++ arguments_moved(kinds, sizes, offsets, carriers, R12, saves, stacked)
+	} else {
+		ready ++ arguments_moved(kinds, sizes, offsets, carriers, RSP, saves, stacked)
+	};
+	let called = moved ++ call(callee - moved.len() - call(0).len());
+	let answered: list(Byte) = if float_result.len() == 0 {
+		[]
+	} else {
+		copy(FLOAT, WORD, float_result[0])
+	};
+	let back: list(Byte) = if owned { returned(entered) } else { [] };
+	let tail = called ++ answered ++ back ++ lea(RSP, RSP, frame);
+	let i = pushed.len();
+	while i > 0 {
+		i = i - 1;
+		tail = tail ++ pop_r(pushed[i]);
 	}
-	for i in 0..8 {
-		bytes = bytes ++ store(FLOATS[i], R15, FLOATS_AT + 8 * i, 8);
-	}
-	bytes ++ lea(R10, R15, ARRIVED_AT) ++ store(R10, R15, STACK_AT, 8)
-}
-
-ideal fn located(at: Integer, distance: Integer, offset: Integer) -> list(Byte) {
-	let address = lea_ahead(R10, 0);
-	lea_ahead(R10, distance - at - address.len()) ++ store(R10, R15, offset, 8)
-}
-
-ideal fn doors(count: Integer, runtime: Integer, main: Integer) -> list(Byte) {
-	if count > 127 {
-		fail("at most 127 doors");
-	}
-	let stubs: list(Byte) = [];
-	for i in 0..count {
-		stubs = stubs ++ [0x6A, Byte::from(i), 0xE9] ++ immediate(DOOR * (count - i) - 7) ++ TRAP;
-	}
-	let enter = stubs
-		++ pop_r(R11)
-		++ push_r(R15)
-		++ push_r(RBX)
-		++ lea(RSP, RSP, -RECORD)
-		++ mov_rr(R15, RSP)
-		++ arrived();
-	let known = enter ++ located(enter.len(), runtime, RUNTIME_AT);
-	let ready = known ++ located(known.len(), 0, DOORS_AT);
-	ready
-		++ call(main - ready.len() - call(0).len())
-		++ load(RAX, R15, RESULT_AT, 8)
-		++ to_float(XMM0, RAX, 8)
-		++ lea(RSP, RSP, RECORD)
-		++ pop_r(RBX)
-		++ pop_r(R15)
-		++ RETURN
+	tail ++ RETURN
 }
 
 ideal fn runtime(result: Register) -> list(Byte) {
 	load(result, R15, RUNTIME_AT, 8)
 }
 
+ideal fn storage(result: Register) -> list(Byte) {
+	load(result, R15, STORAGE_AT, 8)
+}
+
 ideal fn initial_stack(result: Register) -> list(Byte) {
 	lea(result, R15, NOTHING_AT)
 }
-
-ideal fn field(offset: Integer) -> fn {
-	ideal fn(result: Register) -> list(Byte) {
-		load(result, R15, offset, 8)
-	}
-}
-
-ideal fn listed(offset: Integer) -> fn {
-	ideal fn(result: Register, index: Register) -> list(Byte) {
-		lea_scaled(R11, R15, index, 8) ++ load(result, R11, offset, 8)
-	}
-}
-
-ideal fn stack_word(result: Register, index: Register) -> list(Byte) {
-	load(R11, R15, STACK_AT, 8) ++ lea_scaled(R11, R11, index, 8) ++ load(result, R11, 0, 8)
-}
-
-ideal fn answered(value: Register) -> list(Byte) {
-	store(value, R15, RESULT_AT, 8)
-}
-
-ideal fn door_address(result: Register, door: Register) -> list(Byte) {
-	load(R11, R15, DOORS_AT, 8) ++ lea_scaled(result, R11, door, 8)
-}
-
-fn entered() -> usize = register_op(field(DOOR_AT));
-
-fn register_argument(index: usize) -> usize
-	where index < 6
-	= register_op(listed(WORDS_AT), clobbers: [R11]);
-
-fn float_argument(index: usize) -> f64
-	where index < 8
-	= register_op(listed(FLOATS_AT), clobbers: [R11]);
-
-fn answer(value: usize) = register_op(answered);
-
-fn answer_float(value: f64) = register_op(answered);
-
-fn door(number: usize) -> usize where number < DOORS = register_op(door_address, clobbers: [R11]);

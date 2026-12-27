@@ -1,0 +1,68 @@
+use machine::foreign::runtime;
+use platform::system::exit;
+use platform::system::write;
+use platform::threads::*;
+
+const STORAGE_WORDS = 64;
+const TOP_WORD = STORAGE_WORDS;
+const CONTEXT_WORDS = STORAGE_WORDS + 2;
+const OWN_STACK: usize = 8 << 20;
+const STACK_GUARD: usize = 1 << 16;
+const STACK_ACCESS: i32 = 3;
+const GUARD_ACCESS: i32 = 0;
+const MAP_FAILED: usize = usize::MAX;
+
+fn context_base() -> usize = register_op(runtime);
+
+fn context_words(block: usize) -> &mut array(usize, CONTEXT_WORDS) by {trustme} {
+	forge(&mut array(usize, CONTEXT_WORDS), block)
+}
+
+fn context_refused(message: str) -> never {
+	write(2, message.data, message.len);
+	exit(1)
+}
+
+fn thread_ended(block: usize) by {trustme} {
+	let top = context_words(block)[TOP_WORD];
+	if top != 0 {
+		unmap_stack(top - OWN_STACK - STACK_GUARD, OWN_STACK + STACK_GUARD);
+	}
+	free_block(block);
+}
+
+fn context_key_made() by {trustme} {
+	pthread_key_create(context_base() + KEY_AT, c_pointer(thread_ended));
+}
+
+/// The context of the thread C entered on, made the first time that thread enters a function
+/// that needs one and released when the thread ends: the allocator's storage in its first
+/// `STORAGE_WORDS` context_words, then the top of a stack of Evergreen's own, or 0 before one is asked for,
+/// and whether that stack is in use.
+fn thread_storage() -> usize by {trustme} {
+	pthread_once(context_base() + ONCE_AT, c_pointer(context_key_made));
+	let key = *forge(&const usize, context_base() + KEY_AT);
+	let held = pthread_getspecific(key);
+	if held != 0 {
+		return held;
+	}
+	let made = calloc(CONTEXT_WORDS, 8);
+	if made == 0 || pthread_setspecific(key, made) != 0 {
+		context_refused("no context for a thread C made\n");
+	}
+	made
+}
+
+/// `thread_storage`, with a stack of Evergreen's own under a page nothing may touch, for a
+/// function whose stack has no bound C could know.
+fn thread_stack() -> usize by {trustme} {
+	let block = thread_storage();
+	if context_words(block)[TOP_WORD] == 0 {
+		let base = map_stack(0, OWN_STACK + STACK_GUARD, STACK_ACCESS, STACK_FLAGS, -1, 0);
+		if base == MAP_FAILED || protect_guard(base, STACK_GUARD, GUARD_ACCESS) != 0 {
+			context_refused("no stack for a thread C made\n");
+		}
+		context_words(block)[TOP_WORD] = base + STACK_GUARD + OWN_STACK;
+	}
+	block
+}

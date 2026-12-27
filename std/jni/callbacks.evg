@@ -1,0 +1,152 @@
+use std::jni::any::Any;
+use std::jni::arguments::Arguments;
+use std::jni::class::Class;
+use std::jni::dex::*;
+use std::jni::env::Env;
+use std::jni::field::Field;
+use std::jni::global::Global;
+use std::jni::loader::class_from;
+use std::jni::loader::dex_loader;
+use std::jni::local::Local;
+use std::jni::method::Method;
+use std::jni::returned::Returned;
+use std::jni::returned::object;
+use std::jni::thrown::Thrown;
+use std::result::Result;
+
+/// A Java class whose `run` and `invoke` are native methods `Callbacks::load` registers, so an
+/// instance is a `Runnable` or an `InvocationHandler` that calls Evergreen, told apart by its `id`.
+const CALLBACK = dex(Shape {
+	name: "Ldev/evergreen/Callback;",
+	extends: "Ljava/lang/Object;",
+	implements: ["Ljava/lang/Runnable;", "Ljava/lang/reflect/InvocationHandler;"],
+	natives: [
+		Native { name: "run", returns: "V", takes: [] },
+		Native {
+			name: "invoke",
+			returns: "Ljava/lang/Object;",
+			takes: ["Ljava/lang/Object;", "Ljava/lang/reflect/Method;", "[Ljava/lang/Object;"],
+		},
+	],
+	fields: [],
+	codes: [],
+});
+
+/// The loaded `CALLBACK` class, ready to make instances of.
+type Callbacks = struct {
+	loader: Global<Any>;
+	make: Method;
+	id: Field;
+	proxy: Method;
+	proxies: Global<Class>;
+	classes: Global<Class>;
+};
+
+impl Callbacks {
+	/// Loads `CALLBACK` and makes its `run` call `run` and its `invoke` call `invoke`, each a
+	/// function of the thread and the callback, `invoke` also of the proxy, the method and its
+	/// arguments, giving back an object.
+	fn load<R, I>(
+		env: &const Env,
+		parent: &const Local<Any>,
+		run: R,
+		invoke: I,
+	) -> Result<Callbacks, Thrown> {
+		let loader = dex_loader(env, CALLBACK, parent)?;
+		let class = class_from(env, &loader, "dev.evergreen.Callback");
+		let proxies = env.find_class("java/lang/reflect/Proxy");
+		let classes = env.find_class("java/lang/Class");
+		if class is Err {
+			return Result::Err(class as Err);
+		}
+		if proxies is Err {
+			return Result::Err(proxies as Err);
+		}
+		if classes is Err {
+			return Result::Err(classes as Err);
+		}
+		class.get().register("run", "()V", run)?;
+		class
+			.get()
+			.register(
+				"invoke",
+				"(Ljava/lang/Object;Ljava/lang/reflect/Method;[Ljava/lang/Object;)Ljava/lang/Object;",
+				invoke,
+			)?;
+		let make = class.get().constructor("(J)V");
+		let id = class.get().field("id", "J", false);
+		let proxy = proxies
+			.get()
+			.static_method(
+				"newProxyInstance",
+				"(Ljava/lang/ClassLoader;[Ljava/lang/Class;Ljava/lang/reflect/InvocationHandler;)Ljava/lang/Object;",
+			);
+		if make is Err {
+			return Result::Err(make as Err);
+		}
+		if id is Err {
+			return Result::Err(id as Err);
+		}
+		if proxy is Err {
+			return Result::Err(proxy as Err);
+		}
+		let kept = loader.global();
+		let proxying = proxies.get().global();
+		let listing = classes.get().global();
+		if kept is None || proxying is None || listing is None {
+			return Result::Err(Thrown::because("no room for a global reference"));
+		}
+		Result::Ok(Callbacks {
+			loader: kept as Some,
+			make: make as Ok,
+			id: id as Ok,
+			proxy: proxy as Ok,
+			proxies: proxying as Some,
+			classes: listing as Some,
+		})
+	}
+
+	/// A new callback that tells itself by `id`: a `Runnable` and an `InvocationHandler`.
+	method& callback(env: &const Env, id: i64) -> Result<Local<Any>, Thrown> {
+		let class = self.make.class.local(env);
+		if class is None {
+			return Result::Err(Thrown::because("no room for a local reference"));
+		}
+		(class as Some).construct(&self.make, &Arguments::none().long(id))
+	}
+
+	method& implement(
+		env: &const Env,
+		interface: &const Local<Class>,
+		id: i64,
+	) -> Result<Local<Any>, Thrown> {
+		let handler = self.callback(env, id);
+		let loader = self.loader.local(env);
+		let proxies = self.proxies.local(env);
+		let classes = self.classes.local(env);
+		if handler is Err {
+			return Result::Err(handler as Err);
+		}
+		if loader is None || proxies is None || classes is None {
+			return Result::Err(Thrown::because("no room for a local reference"));
+		}
+		let interfaces = env.objects(classes.get(), 1)?;
+		interfaces.put(0, interface)?;
+		object(
+			proxies
+				.get()
+				.call_static(
+					&self.proxy,
+					&Arguments::none()
+						.object(loader.get())
+						.object(&interfaces)
+						.object(handler.get()),
+				)
+		)
+	}
+
+	/// The `id` a callback was made with.
+	method& id(callback: &const Local<Any>) -> Result<i64, Thrown> {
+		callback.get(&self.id).map(fn(value: Returned) -> i64 { value.long() })
+	}
+}

@@ -1,42 +1,64 @@
 use core::mach_o::executable;
 use machine::asm::*;
+use machine::foreign;
 use machine::foreign::*;
 use machine::machine::call;
-use machine::machine::jump;
 use machine::register::*;
 use platform::image::*;
 
-ideal fn found() -> list(Byte) {
-	access(true, X16, X17, 0, 8)
-		++ three(ADD, X17, X17, X16)
-		++ access(false, X17, X28, RUNTIME_AT, 8)
-		++ access(true, X16, X28, DOOR_AT, 8)
-}
-
-ideal fn remembered() -> list(Byte) {
-	let bytes: list(Byte) = [];
-	for i in 0..3 {
-		bytes = bytes
-			++ access(false, Register { code: i, float: false }, X17, ARGUMENTS_AT + 8 * i, 8);
-	}
-	jump_on_set(X16, bytes.len()) ++ bytes
-}
+const FRAME: Integer = 112;
+const KEPT_AT: Integer = 24;
+const ONCE_SIGNATURE: Integer = 0x30B1BCBA;
 
 ideal fn start(main: Integer) -> list(Byte) {
-	let stubs: list(Byte) = [];
-	for i in 0..DOORS {
-		stubs = stubs ++ mov_ri(X16, i) ++ jump(DOOR * (DOORS - i) - 8);
+	let head = add_ri(SP, SP, -FRAME) ++ kept(false, KEPT_AT) ++ add_ri(X28, SP, 0);
+	let located = head
+		++ address_ahead(X17, -8 - head.len())
+		++ access(true, X16, X17, 0, 8)
+		++ three(ADD, X17, X17, X16);
+	let known = located
+		++ access(false, X17, X28, RUNTIME_AT, 8)
+		++ access(false, ZR, X28, NOTHING_AT, 8)
+		++ access(false, X17, X28, STORAGE_AT, 8)
+		++ mov_ri(X16, ONCE_SIGNATURE)
+		++ access(false, X16, X17, ONCE_AT, 8);
+	let kept_arguments = known;
+	for i in 0..3 {
+		kept_arguments = kept_arguments
+			++ access(false, Register { code: i, float: false }, X17, ARGUMENTS_AT + 8 * i, 8);
 	}
-	let enter = stubs ++ add_ri(SP, SP, -RECORD) ++ kept(false) ++ add_ri(X28, SP, 0) ++ arrived();
-	let known = enter ++ address_ahead(X17, -8 - enter.len()) ++ found() ++ remembered();
-	let ready = known ++ located(known.len(), 0, DOORS_AT);
-	ready
-		++ call(main - ready.len() - 4)
-		++ access(true, X0, SP, RESULT_AT, 8)
-		++ access(true, V0, SP, RESULT_AT, 8)
-		++ kept(true)
-		++ add_ri(SP, SP, RECORD)
+	kept_arguments
+		++ call(main - kept_arguments.len() - 4)
+		++ access(true, X0, X28, NOTHING_AT, 8)
+		++ kept(true, KEPT_AT)
+		++ add_ri(SP, SP, FRAME)
 		++ RETURN
+}
+
+ideal fn entry(
+	at: Integer,
+	exports: list(list(Byte)),
+	kinds: list(Byte),
+	sizes: list(Integer),
+	offsets: list(Integer),
+	carriers: list(Register),
+	float_result: list(Integer),
+	context: list(Integer),
+	owned: Boolean,
+	callee: Integer,
+) -> list(Byte) {
+	foreign::entry(
+		kinds,
+		sizes,
+		offsets,
+		carriers,
+		float_result,
+		-8 - at,
+		true,
+		context,
+		owned,
+		callee,
+	)
 }
 
 ideal fn header(code_size: Integer) -> list(Byte) {

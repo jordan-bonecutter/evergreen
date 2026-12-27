@@ -1524,9 +1524,10 @@ assumes about the outside world:
 - `gather` (wasm32-wasi): `reserve` gave the bytes it asked for and
   `args_get` writes the pointers and the text inside them.
 - `serve` (android, `platforms/android/serve.evg`): what Android passes
-  through each of the doors below `JNI` is what that callback takes (an
+  each typed entry `serve` installs is what that callback takes (an
   `ANativeActivity`, its window, queue or content rectangle, or the data
-  `serve` asked to be given back), every callback `serve` or a `Head` asks
+  `serve` asked to be given back), the `start` it makes again with
+  `std::mem::stateless` has no bytes (`where size_of(F) == 0`), every callback `serve` or a `Head` asks
   for is given the address of a record `serve` made, a record whose first
   word is `type_id(T)` holds a `T`, and a record is freed only when no
   descriptor, queue or frame still names it. `Head::frame`, `work`, `listen`
@@ -1554,8 +1555,9 @@ assumes about the outside world:
   The types give the first (a reference is made only there, is not `Copy`
   and cannot leave its `Local` or `Global`); each function checks the rest
   at run time and clears or returns any exception before it returns. Not
-  checked: the class of an object argument, that `Arrival` asks for no more
-  arguments than the native method of its door takes, and that an `Attachment` or `Frame` made by hand
+  checked: the class of an object argument, that a function `register` or
+  `Callbacks::load` makes a native method takes what its signature says Java
+  passes, and that an `Attachment` or `Frame` made by hand
   (`Vm::attach`, `Env::push`) stays on its thread and is dropped in order;
   `Vm::with` and `Env::frame` do both.
 - `log::write_log`: the system reads the tag and the text up to their first
@@ -1575,7 +1577,7 @@ Believed and not checked by anything:
 - An Android handle (`Window`, `InputQueue`, `InputEvent`, `Activity`) is
   lent as a borrow for one event, but a borrow may still be stored in the
   app's own state and read at a later event, after its native object is
-  gone: a plane that dies at another door's event is not expressible. The
+  gone: a plane that dies at another callback's event is not expressible. The
   EGL handles are still structs with an open number (Android's EGL checks
   them). `gles::attribute` and `draw_elements` are sound only with buffers
   bound that hold what the indices reach.
@@ -1585,8 +1587,15 @@ Believed and not checked by anything:
 - `Global::keep` (`std/alloc/alloc.evg`): the global allocator never frees what
   a `Leaked<u8>` owns, so the `StaticStr` it returns borrows nothing. That
   the owner came from `Global` is not checked (`doc/ALLOCATORS.md`).
-- The stack arguments of a door (`platform::stack::stack_argument`) are raw:
-  only C knows how many it passed.
+- A C entry (`c_pointer`, `export`) is called by C with the arguments of its
+  function's signature: nothing checks what C believes the function takes.
+  Only numbers C may choose freely reach one outside a `by {trustme}`
+  function.
+- `platform::context` (shared objects, iOS): `pthread_once`,
+  `pthread_key_create`, `pthread_getspecific`, `pthread_setspecific`,
+  `calloc`, `mmap` and `mprotect` do what POSIX says; the block a key holds
+  is the thread's own, and the stack `thread_stack` maps is used by one
+  entry of that thread at a time, kept by the word beside its top.
 
 `Ended` is a pointer and an `ideal len`, with the fact `data[len] == 0`. So
 `arguments` is the one trusted function there, and `Ended::text`, the scan

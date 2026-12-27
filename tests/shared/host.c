@@ -16,6 +16,10 @@ struct table {
 	void (*keep)(long, long, long, double);
 	double (*blend)(long, long, long, long, long, long, long, long, long, double, double, double, double, double, double, double, double, double);
 	double kept;
+	long (*grow)(long);
+	long (*plain)(long);
+	long (*steps)(long);
+	long (*deep)(int *, long);
 };
 
 static struct table *shared;
@@ -34,6 +38,13 @@ static void keep(long a, long b, long c, double value) {
 
 static double blend(long a, long b, long c, long d, long e, long f, long g, long h, long i, double r, double s, double t, double u, double v, double w, double x, double y, double z) {
 	return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 8 * h + 9 * i + r + 2 * s + 3 * t + 4 * u + 5 * v + 6 * w + 7 * x + 8 * y + 9 * z;
+}
+
+static void *foreign(void *unused) {
+	int items[5] = {4, -2, 9, 1, 0};
+	say("thread grow %d plain %d steps %d", (int)shared->grow(100), (int)shared->plain(7), (int)shared->steps(27));
+	say(" deep %d\n", (int)shared->deep(items, 5));
+	return unused;
 }
 
 int main(int argc, char **argv) {
@@ -62,5 +73,7 @@ int main(int argc, char **argv) {
 	say("through %d", (int)table.through(&table));
 	say(" %.1f\n", table.kept);
 	say("fake %.1f\n", table.fake());
+	say("grow %d steps %d\n", (int)table.grow(10), (int)table.steps(97));
+	on_thread(foreign);
 	return 0;
 }

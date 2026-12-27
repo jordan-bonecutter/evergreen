@@ -1,5 +1,3 @@
-use machine::foreign::DOORS;
-use machine::foreign::door;
 use platform::objc::*;
 use std::objc::class::Class;
 use std::objc::reference::Reference;
@@ -27,25 +25,25 @@ impl Definition {
 		*(&self.class as &const usize)
 	}
 
-	method& method(selector: Selector, number: usize, types: str) -> bool
-		where number < DOORS
-		by {trustme}
-	{
+	/// Makes `implementation` the method `selector` of the class's instances: a function of the
+	/// receiver, the selector and the method's own arguments, as its `types` encode them.
+	method& method<F>(selector: Selector, implementation: F, types: str) -> bool by {trustme} {
 		if !terminated(types) {
 			return false;
 		}
-		add_method(self.word(), selector.word(), door(number), types.data as usize) != 0
+		add_method(self.word(), selector.word(), c_pointer(implementation), types.data as usize)
+			!= 0
 	}
 
-	method& class_method(selector: Selector, number: usize, types: str) -> bool
-		where number < DOORS
+	/// Makes `implementation` the method `selector` of the class itself.
+	method& class_method<F>(selector: Selector, implementation: F, types: str) -> bool
 		by {trustme}
 	{
 		if !terminated(types) {
 			return false;
 		}
 		let meta = object_class(self.word());
-		add_method(meta, selector.word(), door(number), types.data as usize) != 0
+		add_method(meta, selector.word(), c_pointer(implementation), types.data as usize) != 0
 	}
 
 	method& protocol(name: str) -> bool by {trustme} {

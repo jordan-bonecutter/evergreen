@@ -9,6 +9,7 @@ use captures::Captures;
 use declaration::Declaration;
 use encode::encode;
 use evaluator::Evaluator;
+use export::Export;
 use form::Form;
 use freezes::Freezes;
 use frozen::Frozen;
@@ -2851,6 +2852,153 @@ impl Lowering {
 		inst.from = held.place;
 		self.draft.emit(inst, value.ty, at);
 		held.retyped(self.typing.known.word)
+	}
+
+	mut method& c_pointer(call: Call, at: usize) -> Operand {
+		if self.typing.evaluator.tree.count(call.arguments) != 1 {
+			self.fail(at, "`c_pointer(f)` takes one function");
+		}
+		let abstract = false;
+		let routine = self.c_callable(
+			self.typing.evaluator.binding(call.arguments, 0).value,
+			&mut abstract,
+			at,
+		);
+		let to = self.temp(self.typing.known.word, at);
+		self.draft.emit(Inst::entry(to.place, routine), to.ty, at);
+		to
+	}
+
+	mut method& exported(call: Call, at: usize) -> Operand {
+		if self.typing.evaluator.tree.count(call.arguments) != 2 {
+			self.fail(at, "`export(name, f)` takes the symbol's name and a function");
+		}
+		let named = self.typing.evaluator.eval(
+			self.typing.evaluator.binding(call.arguments, 0).value,
+			self.draft.scope,
+		);
+		let bytes = Vec<u8>::new();
+		if !self.typing.evaluator.bytes_into(named, &mut bytes) || bytes.len == 0 {
+			self.fail(at, "`export(name, f)` names its symbol with a string known while compiling");
+		}
+		let name = String::new();
+		for i in 0..bytes.len {
+			name.push(bytes[i]);
+		}
+		let abstract = false;
+		let routine = self.c_callable(
+			self.typing.evaluator.binding(call.arguments, 1).value,
+			&mut abstract,
+			at,
+		);
+		if abstract {
+			return self.draft.nothing;
+		}
+		for i in 0..self.program.exports.len {
+			if self.program.exports[i].name == name.as_str() {
+				if self.program.exports[i].routine != routine {
+					self.fail(at, "`{name}` is already exported as another function");
+				}
+				return self.draft.nothing;
+			}
+		}
+		self.program.exports.push(Export { name: name.leak().as_str(), routine: routine, at: at });
+		self.draft.nothing
+	}
+
+	mut method& c_callable(given: usize, abstract: &mut bool, at: usize) -> usize {
+		if self.typing.evaluator.platform_function("platform", "entry") is None {
+			self.fail(
+				at,
+				"C cannot call into a program built for this platform; a shared object's platform, such as `x86_64-linux/shared`, has C entries",
+			);
+		}
+		let value = self.expr(given, 0);
+		if self.typing.evaluator.tainted(value.ty) {
+			*abstract = true;
+			return 0;
+		}
+		let named = self.typing.evaluator.named.get(&value.ty);
+		if named is None {
+			self.fail(
+				at,
+				"C calls a function by its address alone, so a C entry takes a function that captures nothing, and this is a `{self.typing.show(value.ty)}`",
+			);
+		}
+		if self.typing.size(value.ty, at) != 0 {
+			self.fail(
+				at,
+				"C calls a function by its address alone, so it cannot carry what this closure captures; a C entry takes a function that captures nothing",
+			);
+		}
+		let function = *(named as Some);
+		let scope = self.typing.evaluator.functions.try_index(function).or_panic().scope;
+		if self.typing.evaluator.marked(scope) is Some {
+			*abstract = true;
+			return self.request(function);
+		}
+		let declaration = *self.typing.evaluator.tree.declarations
+			.try_index(self.typing.evaluator.functions.try_index(function).or_panic().declaration)
+			.or_panic();
+		let signature = self.signed(function, at);
+		if self.typing.evaluator.tree.count(declaration.requires) != 0 && !self.draft.trusted {
+			self.fail(
+				at,
+				"C proves nothing before it calls, so `{declaration.name}`, which has a `where`, is given to C only by a `by \{trustme\}` function",
+			);
+		}
+		let trusting = false;
+		for i in 0..signature.parameters.count {
+			let ty = self.typing.evaluator.parameter(signature, i);
+			if !self.c_word(ty, at) {
+				self.fail(
+					at,
+					"C passes numbers, `bool`s and references, so `{declaration.name}` cannot take a `{self.typing.show(ty)}` from it",
+				);
+			}
+			trusting = trusting || !self.any_bits(ty, at);
+		}
+		let result = signature.result;
+		if result != self.typing.evaluator.types.unit
+			&& result != self.typing.evaluator.types.never
+			&& !self.c_word(result, at)
+		{
+			self.fail(
+				at,
+				"C takes back a number, a `bool` or a reference, so `{declaration.name}` cannot give it a `{self.typing.show(result)}`",
+			);
+		}
+		if trusting && !self.draft.trusted {
+			self.fail(
+				at,
+				"C can pass any bits, so `{declaration.name}`, which takes from it a reference, a `bool` or a value not every bit pattern is, is given to C only by a `by \{trustme\}` function",
+			);
+		}
+		if self.program.context is None {
+			let context = self.typing.evaluator.platform_function("context", "thread_storage");
+			let stack = self.typing.evaluator.platform_function("context", "thread_stack");
+			if context is Some && stack is Some {
+				self.program.context = Option::Some(self.request(context as Some));
+				self.program.stack = Option::Some(self.request(stack as Some));
+			}
+		}
+		self.request(function)
+	}
+
+	/// Whether every bit pattern of `ty` is one of its values: a number C may pass as it likes.
+	mut method& any_bits(ty: usize, at: usize) -> bool {
+		let info = *self.typing.evaluator.types.all.try_index(ty).or_panic();
+		info.kind == TypeInfo::MADE
+			&& ty != self.typing.known.boolean
+			&& self.typing.evaluator.tree.count(info.facts) == 0
+			&& (info.float || self.typing.evaluator.method_named(ty, "from_literal", at) is Some)
+	}
+
+	mut method& c_word(ty: usize, at: usize) -> bool {
+		let size = self.typing.size(ty, at);
+		let kind = self.typing.kind(ty);
+		(size == 1 || size == 2 || size == 4 || size == 8)
+			&& (kind == TypeInfo::MADE || kind == TypeInfo::REF)
 	}
 
 	mut method& active(value: Operand, at: usize) -> Operand {
@@ -6777,6 +6925,12 @@ impl Lowering {
 		}
 		if callee is Builtin && (callee as Builtin) == builtin::FORGE {
 			return self.forged(call, at);
+		}
+		if callee is Builtin && (callee as Builtin) == builtin::C_POINTER {
+			return self.c_pointer(call, at);
+		}
+		if callee is Builtin && (callee as Builtin) == builtin::EXPORT {
+			return self.exported(call, at);
 		}
 		let sizes = callee is Builtin
 			&& (callee.id() == builtin::SIZE_OF

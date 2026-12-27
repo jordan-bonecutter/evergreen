@@ -1,24 +1,22 @@
-use machine::foreign::*;
 use platform::activity::Activity;
-use platform::doors::JNI;
 use platform::serve::serve;
 use activity::quiet::Quiet;
 use std::jni::any::Any;
 use std::jni::arguments::Arguments;
 use std::jni::arrival::Arrival;
 use std::jni::class::Class;
-use std::jni::doors::Doors;
+use std::jni::callbacks::Callbacks;
 use std::jni::env::Env;
 use std::jni::local::Local;
+use std::jni::reference::Reference;
 use std::jni::returned::Returned;
 use std::jni::returned::object;
 use std::jni::text::Text;
+use std::jni::thread::Thread;
 use std::jni::thrown::Thrown;
 use std::jni::vm::Vm;
 use std::ui::android::say::say;
 
-const RAN: usize = JNI;
-const INVOKED: usize = JNI + 1;
 const SHORT: i32 = 0;
 const REQUEST: i32 = 7;
 
@@ -134,7 +132,7 @@ fn posted(env: &const Env, activity: &const Local<Any>) -> Result<String, Thrown
 		return Result::Err(runnables as Err);
 	}
 	let parent = object(activity.call(loader.get(), &Arguments::none()))?;
-	let doors = Doors::load(env, &parent, RAN, INVOKED)?;
+	let callbacks = Callbacks::load(env, &parent, ran, invoked)?;
 	let main_looper = loopers.get().static_method("getMainLooper", "()Landroid/os/Looper;");
 	let make = handlers.get().constructor("(Landroid/os/Looper;)V");
 	let post = handlers.get().instance_method("post", "(Ljava/lang/Runnable;)Z");
@@ -149,8 +147,8 @@ fn posted(env: &const Env, activity: &const Local<Any>) -> Result<String, Thrown
 	}
 	let looper = object(loopers.get().call_static(main_looper.get(), &Arguments::none()))?;
 	let handler = handlers.get().construct(make.get(), &Arguments::none().object(&looper));
-	let direct = doors.door(env, 41);
-	let proxied = doors.implement(env, runnables.get(), 42);
+	let direct = callbacks.callback(env, 41);
+	let proxied = callbacks.implement(env, runnables.get(), 42);
 	if handler is Err {
 		return Result::Err(handler as Err);
 	}
@@ -183,19 +181,16 @@ fn created(activity: &const Activity) -> Option<Quiet> {
 	Option::None()
 }
 
-fn identity(door: &const Local<Any>) -> Result<String, Thrown> {
-	let id = door.class().field("id", "J", false)?;
-	door.get(&id).map(fn(value: Returned) -> String { "{value.long()}" })
+fn identity(callback: &const Local<Any>) -> Result<String, Thrown> {
+	let id = callback.class().field("id", "J", false)?;
+	callback.get(&id).map(fn(value: Returned) -> String { "{value.long()}" })
 }
 
-fn ran() {
-	let arrival = Arrival::here();
-	if arrival is None {
-		return;
-	}
-	let door = arrival.get().object(0);
-	if door is Some {
-		told("ran", identity(door.get()));
+fn ran(thread: Thread, callback: Reference<Any>) {
+	let arrival = Arrival::of(thread);
+	let found = arrival.object(&callback);
+	if found is Some {
+		told("ran", identity(found.get()));
 	}
 }
 
@@ -204,26 +199,23 @@ fn named(method: &const Local<Any>) -> Result<String, Thrown> {
 	string(object(method.call(&name, &Arguments::none())))
 }
 
-fn invoked() {
-	let arrival = Arrival::here();
-	if arrival is None {
-		return;
+fn invoked(
+	thread: Thread,
+	callback: Reference<Any>,
+	proxy: Reference<Any>,
+	method: Reference<Any>,
+	arguments: Reference<Any>,
+) -> usize {
+	let arrival = Arrival::of(thread);
+	let found = arrival.object(&callback);
+	let called = arrival.object(&method);
+	if found is Some && called is Some {
+		told("invoked", identity(found.get()));
+		told("through", named(called.get()));
 	}
-	let door = arrival.get().object(0);
-	let method = arrival.get().object(2);
-	if door is Some && method is Some {
-		told("invoked", identity(door.get()));
-		told("through", named(method.get()));
-	}
+	0
 }
 
 fn main() {
-	let entry = entered();
-	if entry == RAN {
-		ran();
-	} else if entry == INVOKED {
-		invoked();
-	} else {
-		serve(fn(activity: &const Activity) -> Option<Quiet> { created(activity) });
-	}
+	serve(fn(activity: &const Activity) -> Option<Quiet> { created(activity) });
 }

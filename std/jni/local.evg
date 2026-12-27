@@ -1,6 +1,3 @@
-use machine::foreign::DOORS;
-use platform::doors::JNI;
-use machine::foreign::door;
 use platform::indirect::*;
 use std::result::Result;
 use std::jni::any::Any;
@@ -232,10 +229,9 @@ impl Local<Class> {
 		field.get(self.env, Option<&const Local<Any>>::None())
 	}
 
-	method& register(name: str, signature: str, entry: usize) -> Result<(), Thrown>
-		where JNI <= entry && entry < DOORS
-		by {trustme}
-	{
+	/// Makes `native` the native method `name` of this class; Java calls it with the thread's
+	/// `Thread` and the object as `Reference<Any>`s, then the method's own arguments.
+	method& register<F>(name: str, signature: str, native: F) -> Result<(), Thrown> by {trustme} {
 		let env = self.env;
 		let named = signature::name(name);
 		let signed = signature::name(signature);
@@ -245,7 +241,7 @@ impl Local<Class> {
 		let native = (
 			(named as Some).as_str().data as usize,
 			(signed as Some).as_str().data as usize,
-			door(entry),
+			c_pointer(native),
 		);
 		call4(env.function(REGISTER), env.word(), self.word(), &native as usize, 1);
 		env.checked(())

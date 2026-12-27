@@ -1,19 +1,8 @@
-use machine::foreign::*;
 use platform::indirect::*;
 use platform::libc::*;
-use platform::stack::*;
+use std::alloc::Allocator;
+use std::alloc::Global;
 
-const OPEN: usize = 0;
-const ADD: usize = 1;
-const SCALE: usize = 2;
-const MANY: usize = 3;
-const MIXED: usize = 4;
-const SORT: usize = 5;
-const COMPARE: usize = 6;
-const FORMAT: usize = 7;
-const LENGTH: usize = 8;
-const THROUGH: usize = 9;
-const FAKE: usize = 10;
 const VERSION: usize = 7;
 
 type Table = struct {
@@ -32,6 +21,10 @@ type Table = struct {
 	keep: usize;
 	blend: usize;
 	kept: f64;
+	grow: usize;
+	plain: usize;
+	steps: usize;
+	deep: usize;
 };
 
 type Functions = struct {
@@ -81,7 +74,7 @@ fn through(table: &mut Table) -> usize by {trustme} {
 }
 
 fn fake() -> f64 by {trustme} {
-	let functions = Functions { reserved: 0, add: door(ADD), scale: door(SCALE) };
+	let functions = Functions { reserved: 0, add: c_pointer(add), scale: c_pointer(scale) };
 	let environment = Environment { functions: &functions };
 	let found = functions(&environment as usize);
 	let sum = call2(found.add, 40, 2);
@@ -100,18 +93,6 @@ fn terminated(text: str) -> usize where text.len != 0 && text.data[text.len - 1]
 	text.data as usize
 }
 
-fn argument(index: usize) -> usize by {trustme} {
-	if index < WORDS_IN_REGISTERS {
-		register_argument(index)
-	} else {
-		stack_argument(index - WORDS_IN_REGISTERS)
-	}
-}
-
-fn stack_float(index: usize) -> f64 by {trustme} {
-	stack_float_argument(index)
-}
-
 fn length(text: usize) -> usize by {trustme} {
 	strlen(text)
 }
@@ -120,33 +101,103 @@ fn open(table: &mut Table) -> usize {
 	if table.version != VERSION {
 		return 0;
 	}
-	table.add = door(ADD);
-	table.scale = door(SCALE);
-	table.many = door(MANY);
-	table.mixed = door(MIXED);
-	table.sort = door(SORT);
-	table.format = door(FORMAT);
-	table.length = door(LENGTH);
-	table.through = door(THROUGH);
-	table.fake = door(FAKE);
+	table.add = c_pointer(add);
+	table.scale = c_pointer(scale);
+	table.many = c_pointer(many);
+	table.mixed = c_pointer(mixed);
+	table.sort = c_pointer(sort);
+	table.format = c_pointer(format);
+	table.length = c_pointer(length);
+	table.through = c_pointer(threaded);
+	table.fake = c_pointer(fake);
+	table.grow = c_pointer(grow);
+	table.plain = c_pointer(plain);
+	table.steps = c_pointer(steps);
+	table.deep = c_pointer(deep_sort);
 	1
 }
 
-fn many() -> usize {
-	let total: usize = 0;
-	for i in 0..10 {
-		total += (i + 1) * argument(i);
-	}
-	total
+fn opened(address: usize) -> usize by {trustme} {
+	if address == 0 { 0 } else { open(table(address)) }
 }
 
-fn mixed() -> f64 {
-	let total = float_argument(0) * argument(0).into_f64()
-		- float_argument(1) * argument(1).into_f64();
-	for i in 2..8 {
-		total = total + float_argument(i);
+fn threaded(address: usize) -> usize by {trustme} {
+	if address == 0 { 0 } else { through(table(address)) }
+}
+
+fn add(a: usize, b: usize) -> usize {
+	a + b
+}
+
+fn scale(value: f64, exponent: i32) -> f64 {
+	ldexp(value, exponent)
+}
+
+fn many(
+	a: usize,
+	b: usize,
+	c: usize,
+	d: usize,
+	e: usize,
+	f: usize,
+	g: usize,
+	h: usize,
+	i: usize,
+	j: usize,
+) -> usize {
+	a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 8 * h + 9 * i + 10 * j
+}
+
+fn mixed(
+	a: usize,
+	r: f64,
+	b: usize,
+	s: f64,
+	t: f64,
+	u: f64,
+	v: f64,
+	w: f64,
+	x: f64,
+	y: f64,
+	z: f64,
+	q: f64,
+) -> f64 {
+	r * a.into_f64() - s * b.into_f64() + t + u + v + w + x + y + z * 100.0 + q * 1000.0
+}
+
+fn grow(count: usize) -> usize {
+	let alloc = Global {};
+	let given: usize = 0;
+	for i in 0..count {
+		let got = alloc.try_allocate(16 * (i % 8 + 1));
+		if got is Ok {
+			given += 1;
+			alloc.free(got as Ok);
+		} else {
+			let refused = got as Err;
+		}
 	}
-	total + stack_float(0) * 100.0 + stack_float(1) * 1000.0
+	given
+}
+
+fn steps(value: usize) -> usize {
+	if value <= 1 { 0 } else { 1 + steps(if value % 2 == 0 { value / 2 } else { 3 * value + 1 }) }
+}
+
+fn deep_order(left: usize, right: usize) -> i32 {
+	if steps(27) != 111 { 0 } else { order(left, right) }
+}
+
+fn deep_sort(items: usize, count: usize) -> usize by {trustme} {
+	if items == 0 {
+		return 0;
+	}
+	qsort(items, count, 4, c_pointer(deep_order));
+	steps(97) + count + abs(number(items) + 3)
+}
+
+fn plain(value: usize) -> usize {
+	value * 3
 }
 
 fn order(left: usize, right: usize) -> i32 {
@@ -160,7 +211,7 @@ fn sort(items: usize, count: usize) -> usize by {trustme} {
 	if items == 0 {
 		return 0;
 	}
-	qsort(items, count, 4, door(COMPARE));
+	qsort(items, count, 4, c_pointer(order));
 	abs(number(items))
 }
 
@@ -195,30 +246,5 @@ fn format(buffer: usize, size: usize) -> i32 by {trustme} {
 }
 
 fn main() {
-	let entry = entered();
-	if entry == OPEN {
-		let address = argument(0);
-		answer(if address == 0 { 0 } else { open(table(address)) });
-	} else if entry == ADD {
-		answer(argument(0) + argument(1));
-	} else if entry == SCALE {
-		answer_float(ldexp(float_argument(0), argument(0).into_i32_trunc()));
-	} else if entry == MANY {
-		answer(many());
-	} else if entry == MIXED {
-		answer_float(mixed());
-	} else if entry == SORT {
-		answer(sort(argument(0), argument(1)));
-	} else if entry == COMPARE {
-		answer(order(argument(0), argument(1)).into_usize_trunc());
-	} else if entry == FORMAT {
-		answer(format(argument(0), argument(1)).into_usize_trunc());
-	} else if entry == LENGTH {
-		answer(length(argument(0)));
-	} else if entry == THROUGH {
-		let address = argument(0);
-		answer(if address == 0 { 0 } else { through(table(address)) });
-	} else if entry == FAKE {
-		answer_float(fake());
-	}
+	export("evergreen", opened);
 }
