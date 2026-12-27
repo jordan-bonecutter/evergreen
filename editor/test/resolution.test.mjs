@@ -113,6 +113,11 @@ const imports = [
     const offered = completion.items.filter((i) => i.additionalTextEdits).map((i) => i.sortText);
     for (const sort of offered) assert.ok(imported.every((s) => s < sort), `${imported} / ${offered}`);
   }],
+  ['two std types of one name are both offered, each with its own use line', async () => {
+    const completion = await completed('\tlet part: Ban');
+    const edits = completion.items.filter((i) => i.label === 'Band').map((i) => i.additionalTextEdits[0].newText).sort();
+    assert.deepEqual(edits, ['use std::jpeg::band::Band;\n', 'use std::ui::native::band::Band;\n']);
+  }],
   ['one letter offers nothing from std and asks again', async () => {
     const completion = await completed('\tlet table: H');
     assert.ok(!completion.items.some((i) => i.additionalTextEdits), completion.items.map((i) => i.label).join(' '));

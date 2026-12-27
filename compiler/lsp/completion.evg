@@ -237,15 +237,19 @@ impl Completion {
 		}
 		files.sort();
 		files.dedup();
+		let offered = HashMap(str, bool)::new();
 		for i in 0..files.len {
 			let text = documents.contents(files[i]).leak();
+			let module = module_path(files[i], &root.homes, root.program).leak().as_str();
 			for line in text.as_str().lines() {
 				let word = declared_type(line);
-				if word.len != 0 && self.accepts(word) {
-					self.add_import(
-						word,
-						module_path(files[i], &root.homes, root.program).as_str(),
-					);
+				let wanted = word.len != 0
+					&& word.starts_with(self.prefix)
+					&& !self.seen.contains(&word);
+				let path = if wanted { "{module}::{word}".leak().as_str() } else { "" };
+				if wanted && !offered.contains(&path) {
+					offered.insert(path, true);
+					self.add_import(word, module);
 				}
 			}
 		}
@@ -267,7 +271,7 @@ impl Completion {
 		}
 		let kind: usize = STRUCT_ITEM;
 		self.items.push(
-			"\{\"label\":{quoted(name)},\"kind\":{kind},\"detail\":{quoted("use {module}::{name}".as_str())},\"sortText\":\"1{segments}{name}\",\"additionalTextEdits\":[{inserted}]\}"
+			"\{\"label\":{quoted(name)},\"kind\":{kind},\"labelDetails\":\{\"description\":{quoted(module)}\},\"detail\":{quoted("use {module}::{name}".as_str())},\"sortText\":\"1{segments}{name}\",\"additionalTextEdits\":[{inserted}]\}"
 		);
 	}
 

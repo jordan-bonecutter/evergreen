@@ -231,16 +231,29 @@ impl Finder {
 	}
 
 	mut method& type_definition(at: usize, analysis: &Analysis) -> String {
-		let types = self.types(at, analysis);
-		if types.len == 0 {
-			return "null";
+		let probes = self.probes(at);
+		for i in 0..probes.len {
+			let mapped = self.probed(probes[i], analysis);
+			let key = if mapped.is_some() {
+				analysis.key_at(self.source.path, mapped.unwrap())
+			} else {
+				Option(str)::None()
+			};
+			let spot = if key.is_some() {
+				analysis.type_declared(key.unwrap())
+			} else {
+				Option(Spot)::None()
+			};
+			let found = if spot.is_some() {
+				self.declared_at(spot.unwrap(), analysis)
+			} else {
+				Option(Target)::None()
+			};
+			if found.is_some() {
+				return "[{self.location(found.unwrap()).json()}]";
+			}
 		}
-		let name = type_name(types[0]);
-		let found = self.global(self.module, name);
-		if found.is_none() || found.unwrap().is_module() {
-			return "null";
-		}
-		"[{self.location(found.unwrap()).json()}]"
+		"null"
 	}
 
 	mut method& target_at(at: usize, analysis: &Analysis) -> Option(Target) {
@@ -411,11 +424,36 @@ impl Finder {
 			} else {
 				0
 			};
-			if declared == start + at.unwrap() {
+			if declared == start + at.unwrap() || self.makes(node) == start + at.unwrap() {
 				return Option(Target)::Some(self.target(node));
 			}
 		}
 		Option(Target)::None()
+	}
+
+	/// Where the `struct` or `pattern` a type declaration makes begins, or 0 for any other node.
+	method& makes(node: usize) -> usize {
+		let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
+		let made = if found.kind == CONST {
+			Let::of(&found).value
+		} else if found.kind == FUNCTION {
+			let body = self.evaluator.tree.declarations
+				.try_index(Function::of(&found).declaration)
+				.unwrap().body;
+			let block = *self.evaluator.tree.nodes.try_index(body).unwrap();
+			if block.kind == BLOCK { Block::of(&block).tail } else { NONE }
+		} else {
+			NONE
+		};
+		if made == NONE {
+			return 0;
+		}
+		let kind = self.evaluator.tree.nodes.try_index(made).unwrap().kind;
+		if kind == STRUCT || kind == MAKE_TYPE {
+			self.evaluator.tree.nodes.try_index(made).unwrap().at
+		} else {
+			0
+		}
 	}
 
 	mut method& symbols() -> String {

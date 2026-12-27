@@ -25,6 +25,9 @@ type Notes = struct {
 	types: HashMap(usize, usize);
 	calls: HashMap(usize, usize);
 	reached: HashMap(usize, bool);
+	keys: HashMap(usize, str);
+	owners: HashMap(str, usize);
+	declared: HashMap(usize, usize);
 };
 
 impl Notes {
@@ -53,6 +56,7 @@ impl Notes {
 			}
 			if self.watched(typed.at) {
 				self.add("T\t{self.place(typed.at)}\t{self.lowering.show(typed.ty)}\n");
+				self.add("K\t{self.place(typed.at)}\t{self.key(self.bottom(typed.ty))}\n");
 			}
 		}
 	}
@@ -84,6 +88,48 @@ impl Notes {
 		}
 	}
 
+	/// The name the member listing files the type `id` under: what it shows as, made unique when another type shows the same.
+	mut method& key(id: usize) -> str {
+		let known = self.keys.get(&id);
+		if known.is_some() {
+			return *known.unwrap();
+		}
+		let shown = self.lowering.show(id).leak().as_str();
+		let owner = self.owners.get(&shown);
+		let key = if owner.is_none() {
+			self.owners.insert(shown, id);
+			shown
+		} else {
+			"{shown}#{id}".leak().as_str()
+		};
+		self.keys.insert(id, key);
+		key
+	}
+
+	/// Records where the type filed under `key` is declared: the `struct` or `pattern` its members' table belongs to.
+	mut method& type_place(key: str, info: TypeInfo) {
+		if info.scope == 0 {
+			return;
+		}
+		if self.declared.len() == 0 {
+			let tree = &self.lowering.evaluator.tree;
+			for node in 0..tree.nodes.len {
+				let found = *tree.nodes.try_index(node).unwrap();
+				if found.kind == STRUCT {
+					self.declared.insert(Body::of(&found).items, found.at);
+				} else if found.kind == MAKE_TYPE {
+					self.declared.insert(MakeType::of(&found).items, found.at);
+				}
+			}
+		}
+		let held = self.lowering.evaluator.scopes.all.try_index(info.scope).unwrap().table;
+		let list = self.lowering.evaluator.scopes.tables.try_index(held).unwrap().list;
+		let at = self.declared.get(&list);
+		if at.is_some() && *at.unwrap() != 0 {
+			self.add("D\t{key}\t0\t{self.place(*at.unwrap())}\n");
+		}
+	}
+
 	method& bottom(ty: usize) -> usize {
 		let inner = ty;
 		while self.lowering.pointee(inner) != 0 {
@@ -94,18 +140,20 @@ impl Notes {
 
 	mut method& listed(id: usize) -> Vec(usize) {
 		let reached = Vec(usize)::new();
-		let key = self.lowering.show(id);
+		let key = self.key(id);
+		let shown = self.lowering.show(id);
 		let info = *self.lowering.evaluator.types.all.try_index(id).unwrap();
+		self.type_place(key, info);
 		if info.kind == TypeInfo::STRUCT && !self.patterned(info) {
 			for i in 0..info.fields.count {
 				let field = *self.lowering.evaluator.types.fields
 					.try_index(info.fields.start + i)
 					.unwrap();
 				if !field.ideal && field.name.len != 0 && is_letter(field.name[0]) {
-					let shown = self.lowering.show(field.ty);
+					let typed = self.lowering.show(field.ty);
 					self.member(
-						key.as_str(),
-						"field\t{field.name}\t{shown}\t{field.name}: {shown}\t{self.field_place(info.body, field.name)}\t",
+						key,
+						"field\t{field.name}\t{self.key(self.bottom(field.ty))}\t{field.name}: {typed}\t{self.field_place(info.body, field.name)}\t",
 					);
 					reached.push(field.ty);
 				}
@@ -113,12 +161,12 @@ impl Notes {
 		}
 		let scopes = self.lowering.evaluator.member_scopes(id);
 		for i in 0..scopes.len {
-			self.scope_members(key.as_str(), scopes[i], &mut reached);
+			self.scope_members(key, shown.as_str(), scopes[i], &mut reached);
 		}
 		reached
 	}
 
-	mut method& scope_members(key: str, scope: usize, reached: &mut Vec(usize)) {
+	mut method& scope_members(key: str, shown: str, scope: usize, reached: &mut Vec(usize)) {
 		let held = *self.lowering.evaluator.scopes.all.try_index(scope).unwrap();
 		let list = self.lowering.evaluator.scopes.tables.try_index(held.table).unwrap().list;
 		for i in 0..self.lowering.evaluator.tree.count(list) {
@@ -130,18 +178,18 @@ impl Notes {
 			};
 			if header.is_some() {
 				let declared = declaration.unwrap();
-				let signature = self.instantiated(scope, key, header.unwrap().as_str());
+				let signature = self.instantiated(scope, shown, header.unwrap().as_str());
 				let slot = *self.lowering.evaluator.scopes.slots.try_index(held.slots + i).unwrap();
 				let result = self.result_of(slot);
-				let shown = if result != 0 {
+				let resulting = if result != 0 {
 					reached.push(result);
-					self.lowering.show(result)
+					self.key(self.bottom(result)).into_string()
 				} else {
 					returned(signature.as_str()).into_string()
 				};
 				self.member(
 					key,
-					"method\t{declared.name}\t{shown}\t{signature}\t{self.place(declared.at)}\t{self.doc(declared.at)}",
+					"method\t{declared.name}\t{resulting}\t{signature}\t{self.place(declared.at)}\t{self.doc(declared.at)}",
 				);
 			}
 			let item = self.lowering.evaluator.tree.item(list, i);
@@ -154,13 +202,13 @@ impl Notes {
 				if result != 0 {
 					reached.push(result);
 				}
-				let shown = if result != 0 { self.lowering.show(result) } else { String::new() };
+				let resulting = if result != 0 { self.key(self.bottom(result)) } else { "" };
 				if written.is_some() {
 					let name = constant.unwrap();
-					let signature = self.instantiated(scope, key, written.unwrap().as_str());
+					let signature = self.instantiated(scope, shown, written.unwrap().as_str());
 					self.member(
 						key,
-						"method\t{name}\t{shown}\t{signature}\t{self.place(at)}\t{self.doc(at)}",
+						"method\t{name}\t{resulting}\t{signature}\t{self.place(at)}\t{self.doc(at)}",
 					);
 				}
 			}
@@ -401,6 +449,7 @@ impl Notes {
 				if ty.is_some() && file.text.try_after(from).unwrap().starts_with("let ") {
 					let end = word_position(file.text, from + 4, binding.name) + binding.name.len;
 					self.add("L\t{file.path}\t{end}\t{self.lowering.show(*ty.unwrap())}\n");
+					self.add("K\t{file.path}\t{end}\t{self.key(self.bottom(*ty.unwrap()))}\n");
 				}
 			}
 		}
