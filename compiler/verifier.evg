@@ -24,6 +24,7 @@ use inst::otherwise;
 use knowledge::knowledge;
 use inst::little_endian;
 use landing::Landing;
+use lent_tag::LentTag;
 use object::Object;
 use integer::Integer128;
 use integer::signed;
@@ -5411,15 +5412,15 @@ impl Verifier {
 				.try_index(self.walk.target(pointer).region)
 				.or_panic().origin;
 			if origin.slice {
-				self.walk.lent_tags.push(Cell {
+				let tag = Cell {
 					region: origin.array.region,
 					offset: origin.array.offset,
 					size: 1,
 					term: self.tags(origin.array, origin.of),
 					ty: origin.of,
 					kind: Cell::MAP,
-				});
-				self.walk.lent_at.push(self.walk.spot(argument.place));
+				};
+				self.walk.lent_tags.push(LentTag { at: self.walk.spot(argument.place), tag: tag });
 			}
 		}
 		kept
@@ -5437,14 +5438,13 @@ impl Verifier {
 
 	mut method& given_back(at: Spot) {
 		let j: usize = 0;
-		while j < self.walk.lent_at.len {
-			if *self.walk.lent_at.try_index(j).or_panic() == at {
-				self.note(*self.walk.lent_tags.try_index(j).or_panic());
-				let last = self.walk.lent_at.len - 1;
+		while j < self.walk.lent_tags.len {
+			if self.walk.lent_tags[j].at == at {
+				let tag = self.walk.lent_tags[j].tag;
+				let last = self.walk.lent_tags.len - 1;
 				self.walk.lent_tags.swap(j, last);
-				self.walk.lent_at.swap(j, last);
 				self.walk.lent_tags.truncate(last);
-				self.walk.lent_at.truncate(last);
+				self.note(tag);
 			} else {
 				j += 1;
 			}
