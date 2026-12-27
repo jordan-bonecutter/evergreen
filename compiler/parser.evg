@@ -902,6 +902,12 @@ impl Parser {
 					"`drop` is the member of `Drop`, so a destructor is written in an `impl Drop`",
 				);
 			}
+			if !claimed && name == "format" {
+				self.sources.fail(
+					found.at,
+					"`format` is the member of `Format`, so how a value prints is written in an `impl Format`",
+				);
+			}
 		}
 		list
 	}
@@ -3222,15 +3228,22 @@ impl Parser {
 				payload: Call { callee: callee, arguments: arguments },
 			});
 		}
-		let items: usize = if self.eat("impl") {
+		let items: usize = if self.is("impl") && self.ahead_is(1, "\{") {
+			self.at += 1;
 			self.claiming(Tree::EMPTY, false)
 		} else {
 			Tree::EMPTY
 		};
+		let traits: usize = Tree::EMPTY;
+		while self.is("impl") && (self.ahead(1).kind == WORD || self.ahead_is(1, "!")) {
+			self.at += 1;
+			traits = self.with(traits, self.binary(UNION, false));
+			items = self.claiming(items, true);
+		}
 		self.tree.add(Node {
 			kind: MAKE_TYPE,
 			at: at,
-			payload: MakeType { arguments: arguments, items: items, traits: Tree::EMPTY },
+			payload: MakeType { arguments: arguments, items: items, traits: traits },
 		})
 	}
 
@@ -3335,7 +3348,7 @@ impl Parser {
 			return self.tree.add(Node { kind: TEXT, at: at, payload: Text { bytes: bytes } });
 		}
 		if kind == FORMAT_OPEN {
-			return self.format(at);
+			return self.interpolation(at);
 		}
 		if kind == WORD {
 			return self.worded(at);
@@ -3365,7 +3378,7 @@ impl Parser {
 		self.fail("expected an expression, found {self.shown()}")
 	}
 
-	mut method& format(at: usize) -> usize {
+	mut method& interpolation(at: usize) -> usize {
 		self.at += 1;
 		let pieces = Vec<usize>::new();
 		while self.token().kind != FORMAT_CLOSE {
