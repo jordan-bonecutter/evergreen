@@ -214,7 +214,7 @@ impl Parser {
 		while self.is("where") {
 			let clause = self.at;
 			self.at += 1;
-			let rest = self.lifted(self.bare(), &names, &mut same);
+			let rest = self.lifted(self.condition(), &names, &mut same);
 			self.marks.mark(Marks::CLAUSE, clause, self.at, 0);
 			if rest != NONE {
 				same.push(rest);
@@ -305,7 +305,7 @@ impl Parser {
 	/// Reads the rest of a dropped `impl` whose type this target does not have.
 	mut method& unclaimed() {
 		while self.eat("where") {
-			self.bare();
+			self.condition();
 		}
 		self.members(Tree::EMPTY);
 	}
@@ -604,14 +604,13 @@ impl Parser {
 					payload: Binding { name: name, value: kind, code: Symbol::of(name).code },
 				})
 			);
-			let wanted = Vec(usize)::new();
-			if self.eat(":") {
-				wanted.push(self.binary(TIGHTEST, false));
-				while self.eat("+") {
-					wanted.push(self.binary(TIGHTEST, false));
+			bounds.push(
+				if self.eat(":") {
+					self.wanted(Tree::EMPTY)
+				} else {
+					self.tree.list(&Vec(usize)::new())
 				}
-			}
-			bounds.push(self.tree.list(&wanted));
+			);
 			if self.eat("=") {
 				defaults.push(self.binary(UNION, false));
 			} else if defaults.len != 0 {
@@ -623,6 +622,82 @@ impl Parser {
 		}
 		self.angled = outer;
 		self.marks.mark(Marks::ANGLE, open, self.at, 0);
+	}
+
+	mut method& wanted(before: usize) -> usize {
+		let wanted = Vec(usize)::new();
+		for i in 0..self.tree.count(before) {
+			wanted.push(self.tree.item(before, i));
+		}
+		wanted.push(self.binary(TIGHTEST, false));
+		while self.eat("+") {
+			wanted.push(self.binary(TIGHTEST, false));
+		}
+		self.tree.list(&wanted)
+	}
+
+	mut method& bounds_clause(
+		stated: usize,
+		names: &Vec(usize),
+		bounds: &mut Vec(usize),
+		same: &mut Vec(usize),
+	) -> bool {
+		if !self.is(":") {
+			return false;
+		}
+		let node = *self.tree.nodes.try_index(stated).unwrap();
+		if node.kind != NAME && node.kind != PATH {
+			self.sources.fail(
+				node.at,
+				"a bound in a `where` is on a type, as in `where Self::Item: Copy`; `.` reads a value",
+			);
+		}
+		if names.len == 0 {
+			self.sources.fail(
+				node.at,
+				"a bound in a `where` is checked wherever a generic is applied, and this takes no type parameters",
+			);
+		}
+		self.at += 1;
+		let own = self.parameter_named(stated, names);
+		if own < bounds.len {
+			bounds[own] = self.wanted(bounds[own]);
+			self.alone();
+			return true;
+		}
+		if node.kind == NAME {
+			self.sources.fail(
+				node.at,
+				"a bound in a `where` is on a type parameter or on a type named through one, such as `Self::Item`",
+			);
+		}
+		let traits = self.wanted(Tree::EMPTY);
+		self.alone();
+		same.push(
+			self.tree.add(Node {
+				kind: BOUND,
+				at: node.at,
+				payload: Bounded { ty: stated, traits: traits },
+			})
+		);
+		true
+	}
+
+	mut method& alone() {
+		if self.is("&&") || self.is("||") || self.is("=>") || self.is("<=>") {
+			self.fail("a bound is a `where` of its own: `where Self::Item: Copy where count > 0`");
+		}
+	}
+
+	mut method& condition() -> usize {
+		let stated = self.bare();
+		if self.is(":") {
+			self.sources.fail(
+				self.tree.nodes.try_index(stated).unwrap().at,
+				"an `impl`'s `where` says which instances its members are for; a bound goes on the type or on a member",
+			);
+		}
+		stated
 	}
 
 	mut method& store() -> usize {
@@ -776,7 +851,11 @@ impl Parser {
 			self.at += 1;
 			let first = self.tree.nodes.len;
 			let stated = self.bare();
+			let bounded = self.bounds_clause(stated, &names, &mut bounds, &mut same);
 			self.marks.mark(Marks::CLAUSE, clause, self.at, 0);
+			if bounded {
+				continue;
+			}
 			if self.selves(first) {
 				value = self.confined(value, stated, at);
 				refines = true;
@@ -2177,9 +2256,12 @@ impl Parser {
 			} else if promised {
 				ensures.push(self.oriented(self.bare()));
 			} else {
-				let rest = self.lifted(self.bare(), &names, &mut same);
-				if rest != NONE {
-					requires.push(rest);
+				let stated = self.bare();
+				if !self.bounds_clause(stated, &names, &mut bounds, &mut same) {
+					let rest = self.lifted(stated, &names, &mut same);
+					if rest != NONE {
+						requires.push(rest);
+					}
 				}
 			}
 			self.marks.mark(Marks::CLAUSE, clause, self.at, 0);
@@ -2341,18 +2423,22 @@ impl Parser {
 		callee.kind == NAME && Named::of(callee).name == name
 	}
 
-	method& names(node: usize, names: &Vec(usize)) -> bool {
+	method& parameter_named(node: usize, names: &Vec(usize)) -> usize {
 		let found = self.tree.nodes.try_index(node).unwrap();
 		if found.kind != NAME {
-			return false;
+			return names.len;
 		}
 		for i in 0..names.len {
 			let named = self.tree.nodes.try_index(*names.index(i)).unwrap();
 			if named.kind == BINDING && Binding::of(named).name == Named::of(found).name {
-				return true;
+				return i;
 			}
 		}
-		false
+		names.len
+	}
+
+	method& names(node: usize, names: &Vec(usize)) -> bool {
+		self.parameter_named(node, names) < names.len
 	}
 
 	method& counted(annotation: usize) {

@@ -2028,6 +2028,14 @@ impl Evaluator {
 		);
 		self.equations(fixed, 1, outer, &mut equal);
 		self.equate(&equal, outer);
+		let required = self.tree.declarations.try_index(declaration).unwrap().requires;
+		for i in 0..self.tree.count(required) {
+			self.assumed(
+				self.tree.item(required, i),
+				outer,
+				self.tree.declarations.try_index(declaration).unwrap().name,
+			);
+		}
 		self.canonical = true;
 		let made = self.call(id, count, self.tree.declarations.try_index(declaration).unwrap().at);
 		self.canonical = false;
@@ -2040,6 +2048,85 @@ impl Evaluator {
 			}
 		}
 		made
+	}
+
+	mut method& assumed(condition: usize, scope: usize, name: str) {
+		let node = *self.tree.nodes.try_index(condition).unwrap();
+		if node.kind != BOUND {
+			return;
+		}
+		let bound = Bounded::of(&node);
+		let value = self.eval(bound.ty, scope);
+		if value.kind != Value::TYPE || !self.types.all.try_index(value.id()).unwrap().abstract {
+			self.demanded(condition, scope, name, node.at);
+			return;
+		}
+		let info = *self.types.all.try_index(value.id()).unwrap();
+		let claims = Vec(usize)::new();
+		for i in 0..self.tree.count(info.traits) {
+			claims.push(self.tree.item(info.traits, i));
+		}
+		let added = self.bounded(
+			bound.traits,
+			scope,
+			"where {condition}".leak().as_str(),
+			info.scope,
+		);
+		for i in 0..self.tree.count(added) {
+			claims.push(self.tree.item(added, i));
+		}
+		let made = info;
+		made.traits = self.tree.list(&claims);
+		let ty = self.types.add(made);
+		self.types.set_size(ty, 8, 8);
+		self.becomes(bound.ty, value.id(), ty, scope);
+	}
+
+	mut method& demanded(condition: usize, scope: usize, name: str, at: usize) {
+		let bound = Bounded::of(&self.tree.expect(condition, BOUND));
+		let value = self.eval(bound.ty, scope);
+		if value.kind != Value::TYPE {
+			self.error(
+				at,
+				"a bound in a `where` is on a type, and `{self.path_spelling(bound.ty)}` is `{self.shown(value)}`",
+			);
+			return;
+		}
+		for i in 0..self.tree.count(bound.traits) {
+			let wanted = self.type_at(self.tree.item(bound.traits, i), scope);
+			if self.types.all.try_index(wanted).unwrap().kind == TypeInfo::TRAIT
+				&& !self.implements(value.id(), wanted)
+			{
+				self.error(
+					at,
+					"`{name}` has `where {self.bound_spelling(bound, scope)}`, and here `{self.path_spelling(bound.ty)}` is `{self.shown(value)}`, which does not implement `{self.types.show(wanted)}`",
+				);
+				return;
+			}
+			self.satisfies(value, self.tree.item(bound.traits, i), scope, at);
+		}
+	}
+
+	mut method& bound_spelling(bound: Bounded, scope: usize) -> String {
+		let spelled = "{self.path_spelling(bound.ty)}:";
+		for i in 0..self.tree.count(bound.traits) {
+			spelled.push_str(if i == 0 { " " } else { " + " });
+			spelled.push_str(
+				self.types.show(self.type_at(self.tree.item(bound.traits, i), scope)).as_str()
+			);
+		}
+		spelled
+	}
+
+	method& path_spelling(node: usize) -> String {
+		let found = self.tree.nodes.try_index(node).unwrap();
+		if found.kind == NAME {
+			return Named::of(found).name.into_string();
+		}
+		if found.kind != PATH {
+			return String::new();
+		}
+		"{self.path_spelling(Access::of(found).base)}::{Access::of(found).name}"
 	}
 
 	mut method& dropless(condition: usize, scope: usize) -> bool {
@@ -4669,7 +4756,14 @@ impl Evaluator {
 		}
 		let required = self.tree.declarations.try_index(declaration).unwrap().requires;
 		for i in 0..self.tree.count(required) {
-			if !self.met(self.tree.item(required, i), scope) {
+			if self.tree.nodes.try_index(self.tree.item(required, i)).unwrap().kind == BOUND {
+				self.demanded(
+					self.tree.item(required, i),
+					scope,
+					self.tree.declarations.try_index(declaration).unwrap().name,
+					at,
+				);
+			} else if !self.met(self.tree.item(required, i), scope) {
 				self.fail(
 					at,
 					"this does not meet the `where` of `{self.tree.declarations.try_index(declaration).unwrap().name}`{self.unequal(self.tree.item(required, i), scope)}",

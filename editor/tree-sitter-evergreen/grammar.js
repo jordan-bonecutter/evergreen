@@ -318,7 +318,7 @@ module.exports = grammar({
             field('value', choice($._expression, $.pattern_type, $.derived_type)),
             seq(
               field('value', choice(alias($._plain_struct_type, $.struct_type), $.generic_expression)),
-              repeat1(seq('where', field('same', $._bare_expression))),
+              repeat1(seq('where', field('same', choice($._bare_expression, $.where_bound)))),
             ),
           ),
         ),
@@ -433,7 +433,16 @@ module.exports = grammar({
       field('type', $._expression),
     ),
 
-    requires_clause: ($) => seq('where', field('condition', $._bare_expression)),
+    requires_clause: ($) => seq('where', field('condition', choice($._bare_expression, $.where_bound))),
+
+    // `where Self::Item: Copy`: a bound on a type named through a parameter, as
+    // `<T: Copy>` bounds the parameter itself.
+    where_bound: ($) => seq(
+      field('type', $._bare_expression),
+      ':',
+      field('bound', $._type_postfix),
+      repeat(seq('+', field('bound', $._type_postfix))),
+    ),
 
     ensures_clause: ($) => seq('ensures', field('condition', $._bare_expression)),
 
