@@ -1,6 +1,5 @@
 use applied::Applied;
 use called_at::CalledAt;
-use builtin;
 use builtins::pointer_free;
 use capture::Capture;
 use clause::spoken_at;
@@ -10,7 +9,6 @@ use captures::Captures;
 use declaration::Declaration;
 use encode::encode;
 use evaluator::Evaluator;
-use flow;
 use form::Form;
 use freezes::Freezes;
 use frozen::Frozen;
@@ -29,7 +27,7 @@ use operator::*;
 use ownership::Ownership;
 use ownership::destructor;
 use pair::Pair;
-use paused::Paused;
+use draft::Draft;
 use place::Place;
 use placed::Placed;
 use program::Program;
@@ -60,36 +58,23 @@ type Lowering = struct {
 	named: Vec<CalledAt>;
 	queue: Vec<usize>;
 	data_ids: HashMap(str, usize);
-	scope: usize;
-	slots: Vec<Storage>;
-	insts: Vec<Inst>;
-	locals: Vec<Variable>;
-	typed: Vec<Form>;
+	draft: Draft;
 	operands: Vec<Operand>;
-	labels: usize;
-	loops: Vec<Loop>;
-	result: usize;
-	last: usize;
 	raw: usize;
 	ownership: Ownership;
 	aliased: HashMap(usize, bool);
 	known: WellKnown;
-	nothing: Operand;
-	diverged: Operand;
 	mentions: Vec<u8>;
 	depth: usize;
 	integer: usize;
 	rational: usize;
 	meta: usize;
-	ghost: bool;
 	target: usize;
 	supposing: Option<usize>;
-	trusted: bool;
 	serving: usize;
 	reporting: bool;
 	blame: usize;
 	unverified: Vec<usize>;
-	late: bool;
 	recalling: bool;
 	factual: Vec<Option<bool>>;
 	tagged: Vec<Option<bool>>;
@@ -98,13 +83,8 @@ type Lowering = struct {
 	claiming: usize;
 	transiting: bool;
 	itemizing: bool;
-	held: Vec<Inst>;
 	facts: Vec<usize>;
-	stated: usize;
-	tries: usize;
 	trying: Vec<usize>;
-	guards: Vec<Guard>;
-	updating: Vec<Suspended>;
 	stating: bool;
 	lent: bool;
 	owner: usize;
@@ -154,9 +134,6 @@ type Lowering = struct {
 	depths: Vec<Integer128>;
 	erased: Vec<bool>;
 	captures: Captures;
-	captured: Span;
-	enclosed: usize;
-	routine: usize;
 	early: Vec<Routine>;
 	earlier: HashMap(usize, usize);
 	kin: HashMap(str, usize);
@@ -181,8 +158,10 @@ impl Lowering {
 			ownership: Ownership::new(),
 			aliased: HashMap(usize, bool)::new(),
 			known: WellKnown::find(evaluator),
-			nothing: Operand::frame(evaluator.types.unit, Place::none(), false),
-			diverged: Operand::frame(evaluator.types.never, Place::none(), false),
+			draft: Draft::new(
+				Operand::frame(evaluator.types.unit, Place::none(), false),
+				Operand::frame(evaluator.types.never, Place::none(), false),
+			),
 			integer: evaluator.types.simple(TypeInfo::INTEGER),
 			rational: evaluator.types.simple(TypeInfo::RATIONAL),
 			meta: evaluator.types.simple(TypeInfo::TYPE),
@@ -193,26 +172,15 @@ impl Lowering {
 			named: Vec<CalledAt>::new(),
 			queue: Vec<usize>::new(),
 			data_ids: HashMap(str, usize)::new(),
-			scope: 0,
-			slots: Vec<Storage>::new(),
-			insts: Vec<Inst>::new(),
-			locals: Vec<Variable>::new(),
-			typed: Vec<Form>::new(),
 			operands: Vec<Operand>::new(),
-			labels: 0,
-			loops: Vec<Loop>::new(),
-			result: 0,
 			mentions: Vec<u8>::new(),
 			depth: 0,
-			ghost: false,
 			target: 0,
 			supposing: Option<usize>::None(),
-			trusted: false,
 			serving: 0,
 			reporting: false,
 			blame: 0,
 			unverified: Vec<usize>::new(),
-			late: false,
 			recalling: false,
 			factual: Vec<Option<bool>>::new(),
 			tagged: Vec<Option<bool>>::new(),
@@ -221,13 +189,8 @@ impl Lowering {
 			claiming: 0,
 			transiting: false,
 			itemizing: false,
-			held: Vec<Inst>::new(),
 			facts: Vec<usize>::new(),
-			stated: 0,
-			tries: 0,
 			trying: Vec<usize>::new(),
-			guards: Vec<Guard>::new(),
-			updating: Vec<Suspended>::new(),
 			stating: false,
 			lent: false,
 			owner: 0,
@@ -277,10 +240,6 @@ impl Lowering {
 			depths: Vec<Integer128>::new(),
 			erased: Vec<bool>::new(),
 			captures: Captures::new(),
-			captured: Span { start: 0, count: 0 },
-			enclosed: 0,
-			routine: 0,
-			last: 0,
 			early: Vec<Routine>::new(),
 			earlier: HashMap(usize, usize)::new(),
 			kin: HashMap(str, usize)::new(),
@@ -355,12 +314,12 @@ impl Lowering {
 		if signature.result != 0 {
 			return signature;
 		}
-		if function == self.routine && self.result != 0 {
+		if function == self.draft.routine && self.draft.result != 0 {
 			return Signature {
 				parameters: signature.parameters,
-				result: self.result,
-				constant: self.result,
-				mutable: self.result,
+				result: self.draft.result,
+				constant: self.draft.result,
+				mutable: self.draft.result,
 			};
 		}
 		if self.evaluator.working.contains(&function) {
@@ -410,97 +369,40 @@ impl Lowering {
 	}
 	mut method& ahead(function: usize) {
 		self.request(function);
-		let paused = self.pause();
+		let frame = self.evaluator.frame;
+		let heads = self.evaluator.heads.take();
+		let nested = self.draft.nested();
+		let paused = replace(Draft)(&mut self.draft, nested);
 		let made = self.function(function);
 		self.earlier.insert(function, self.early.len);
 		self.early.push(made);
-		self.resume(paused);
-	}
-
-	mut method& pause() -> Paused {
-		let paused = Paused {
-			slots: self.slots.take(),
-			insts: self.insts.take(),
-			locals: self.locals.clone(),
-			typed: self.typed.take(),
-			loops: self.loops.take(),
-			guards: self.guards.take(),
-			updating: self.updating.take(),
-			held: self.held.take(),
-			labels: self.labels,
-			result: self.result,
-			trusted: self.trusted,
-			scope: self.scope,
-			routine: self.routine,
-			captured: self.captured,
-			enclosed: self.enclosed,
-			stated: self.stated,
-			tries: self.tries,
-			nothing: self.nothing,
-			diverged: self.diverged,
-			ghost: self.ghost,
-			late: self.late,
-			last: self.last,
-			frame: self.evaluator.frame,
-			heads: self.evaluator.heads.take(),
-		};
-		self.stated = 0;
-		self.tries = 0;
-		self.ghost = false;
-		self.late = false;
-		paused
-	}
-
-	mut method& resume(paused: Paused) {
-		self.slots = paused.slots;
-		self.insts = paused.insts;
-		self.locals.clear();
-		self.locals.extend(&paused.locals);
-		self.typed = paused.typed;
-		self.loops = paused.loops;
-		self.guards = paused.guards;
-		self.updating = paused.updating;
-		self.held = paused.held;
-		self.labels = paused.labels;
-		self.result = paused.result;
-		self.trusted = paused.trusted;
-		self.scope = paused.scope;
-		self.routine = paused.routine;
-		self.captured = paused.captured;
-		self.enclosed = paused.enclosed;
-		self.stated = paused.stated;
-		self.tries = paused.tries;
-		self.nothing = paused.nothing;
-		self.diverged = paused.diverged;
-		self.ghost = paused.ghost;
-		self.late = paused.late;
-		self.last = paused.last;
-		self.evaluator.frame = paused.frame;
-		self.evaluator.heads = paused.heads;
+		self.draft = paused;
+		self.evaluator.frame = frame;
+		self.evaluator.heads = heads;
 	}
 
 	mut method& decide(id: usize, signature: Signature, at: usize) {
-		let info = *self.evaluator.types.all.try_index(self.result).or_panic();
-		let shown = self.evaluator.seal(id, self.result);
+		let info = *self.evaluator.types.all.try_index(self.draft.result).or_panic();
+		let shown = self.evaluator.seal(id, self.draft.result);
 		let known = Signature {
 			parameters: signature.parameters,
 			result: shown,
 			constant: shown,
 			mutable: shown,
 		};
-		if shown == self.result && info.is_perfect() {
+		if shown == self.draft.result && info.is_perfect() {
 			known.constant = self.evaluator.types.lent(info.of, TypeInfo::CONSTANT);
 			known.mutable = self.evaluator.types.lent(info.of, TypeInfo::MUTABLE);
-		} else if shown == self.result {
+		} else if shown == self.draft.result {
 			known.constant = self.evaluator.variant(shown, TypeInfo::CONSTANT);
 			known.mutable = self.evaluator.variant(shown, TypeInfo::MUTABLE);
 		}
 		self.evaluator.functions.try_index(id).or_panic().signature = Option<Signature>::Some(
 			known
 		);
-		let room = padded(self.size(self.result, at));
+		let room = padded(self.size(self.draft.result, at));
 		for i in 0..signature.parameters.count {
-			let slot = self.slots.try_index(i).or_panic();
+			let slot = self.draft.slots.try_index(i).or_panic();
 			slot.incoming = Option<usize>::Some(slot.incoming.or_panic() + room);
 		}
 	}
@@ -725,7 +627,11 @@ impl Lowering {
 	mut method& tested(binary: Binary, at: usize) -> Operand {
 		let subject = self.expr(binary.left, 0);
 		if self.kind(self.bare(subject.ty)) == TypeInfo::UNION {
-			return self.zeroed(subject, self.evaluator.value_type(binary.right, self.scope), at);
+			return self.zeroed(
+				subject,
+				self.evaluator.value_type(binary.right, self.draft.scope),
+				at,
+			);
 		}
 		self.variant_test(
 			subject,
@@ -739,13 +645,13 @@ impl Lowering {
 		if make == 0 {
 			self.fail(at, "`{self.show(self.bare(subject.ty))}` has no variant `{name}`");
 		}
-		if self.ghost || self.part(make, Declaration::PLAIN) != 0 {
+		if self.draft.ghost || self.part(make, Declaration::PLAIN) != 0 {
 			let given = Vec<Operand>::new();
 			given.push(subject);
-			let first = self.insts.len;
+			let first = self.draft.insts.len;
 			let holds = self.expand(self.part(make, Declaration::ACTIVE), &given, true, at);
-			for i in first..if self.ghost { first } else { self.insts.len } {
-				self.insts[i].at = at;
+			for i in first..if self.draft.ghost { first } else { self.draft.insts.len } {
+				self.draft.insts[i].at = at;
 			}
 			return holds;
 		}
@@ -780,7 +686,7 @@ impl Lowering {
 				"`is` on a union compares its word with zero, so the union is one pointer and one refinement of `usize` that is always zero, as `Null | owned(T)` is; `{self.show(subject.ty)}` is not one",
 			);
 		}
-		if self.ghost {
+		if self.draft.ghost {
 			return self.related(
 				EQ,
 				self.active(subject, at),
@@ -791,8 +697,8 @@ impl Lowering {
 		let read = self.temp(base, at);
 		self.store(read, subject.retyped(base), at);
 		let result = self.operate(EQ, read, self.materialize(Value::count(0), base, at), at);
-		self.insts.push(Inst::mark(Inst::GHOST));
-		self.ghost = true;
+		self.draft.insts.push(Inst::mark(Inst::GHOST));
+		self.draft.ghost = true;
 		let sample = self.temp(member, at);
 		self.about(Inst::HOLD, sample, Inst::GIVEN, at);
 		let pinned = self.related(
@@ -801,7 +707,7 @@ impl Lowering {
 			self.constant(Value::count(0), at),
 			at,
 		);
-		self.emit(Inst::claim(pinned.place, Inst::ZEROED), pinned.ty, at);
+		self.draft.emit(Inst::claim(pinned.place, Inst::ZEROED), pinned.ty, at);
 		let holds = self.related(
 			EQ,
 			self.active(subject, at),
@@ -810,11 +716,11 @@ impl Lowering {
 		);
 		let zero = self.related(EQ, read, self.constant(Value::count(0), at), at);
 		let forward = self.related(IMPLIES, holds, zero, at);
-		self.emit(Inst::claim(forward.place, Inst::GIVEN), forward.ty, at);
+		self.draft.emit(Inst::claim(forward.place, Inst::GIVEN), forward.ty, at);
 		let backward = self.related(IMPLIES, zero, holds, at);
-		self.emit(Inst::claim(backward.place, Inst::GIVEN), backward.ty, at);
-		self.insts.push(Inst::mark(Inst::REAL));
-		self.ghost = false;
+		self.draft.emit(Inst::claim(backward.place, Inst::GIVEN), backward.ty, at);
+		self.draft.insts.push(Inst::mark(Inst::REAL));
+		self.draft.ghost = false;
 		result
 	}
 
@@ -842,7 +748,7 @@ impl Lowering {
 		}
 		let ty = self.bare(self.shape(place));
 		if ty == 0 && self.ideal(self.root(place)) is Some {
-			ty = self.evaluator.told(place, self.scope);
+			ty = self.evaluator.told(place, self.draft.scope);
 		}
 		let make: usize = if ty == 0 { 0 } else { self.variant(ty, Named::of(&target).name, at) };
 		if make == 0 {
@@ -854,7 +760,7 @@ impl Lowering {
 		if held != ty && self.variant(held, Named::of(&target).name, at) != 0 {
 			make = self.variant(held, Named::of(&target).name, at);
 		}
-		if self.ghost {
+		if self.draft.ghost {
 			let read = self.part(make, Declaration::PAYLOAD);
 			if read == 0 {
 				self.fail(
@@ -915,7 +821,7 @@ impl Lowering {
 	}
 
 	mut method& armed(block: Block, covered: &Vec<str>, at: usize) -> Operand {
-		let mark = self.locals.len;
+		let mark = self.draft.locals.len;
 		for i in 0..self.evaluator.tree.count(block.statements) {
 			let statement = *self.evaluator.tree.nodes
 				.try_index(self.evaluator.tree.item(block.statements, i))
@@ -923,7 +829,7 @@ impl Lowering {
 			if statement.kind == LET {
 				let bound = Let::of(&statement);
 				let value = self.expr(bound.value, 0);
-				self.locals.push(Variable { name: bound.name, operand: value });
+				self.draft.locals.push(Variable { name: bound.name, operand: value });
 			} else if statement.kind == FACT && Fact::of(&statement).name == "match" {
 				self.covers(
 					Binary::of(&self.evaluator.tree.expect(Fact::of(&statement).value, BINARY)),
@@ -938,7 +844,7 @@ impl Lowering {
 			self.fail(at, "this cannot appear in a proposition yet");
 		}
 		let value = self.proposition(block.tail);
-		self.locals.truncate(mark);
+		self.draft.locals.truncate(mark);
 		value
 	}
 
@@ -1120,7 +1026,7 @@ impl Lowering {
 		}
 		if signature.parameters.count != 2 || taken == own + 1 {
 			for i in signature.parameters.count - taken..signature.parameters.count {
-				let given = self.locals.try_index(i).or_panic().operand;
+				let given = self.draft.locals.try_index(i).or_panic().operand;
 				self.operands.push(
 					if i < own {
 						self.receiver(given, self.evaluator.parameter(have, 0), at)
@@ -1134,13 +1040,13 @@ impl Lowering {
 		if own == 1 {
 			self.operands.push(
 				self.receiver(
-					self.locals.try_index(0).or_panic().operand,
+					self.draft.locals.try_index(0).or_panic().operand,
 					self.evaluator.parameter(have, 0),
 					at,
 				)
 			);
 		}
-		let whole = self.locals.try_index(1).or_panic().operand;
+		let whole = self.draft.locals.try_index(1).or_panic().operand;
 		for i in 0..taken - own {
 			let field = self.evaluator.types.field(self.evaluator.fields(whole.ty, at), i);
 			self.operands.push(whole.part(field.ty, field.offset));
@@ -1160,7 +1066,7 @@ impl Lowering {
 	) -> Operand {
 		for i in 0..have.parameters.count {
 			self.operands.push(
-				self.locals
+				self.draft.locals
 					.try_index(i)
 					.or_panic().operand
 					.retyped(self.evaluator.parameter(have, i))
@@ -1173,12 +1079,12 @@ impl Lowering {
 		self.frames += 1;
 		self.evaluator.frame = self.frames;
 		self.evaluator.heads.clear();
-		self.scope = scope;
-		self.locals.clear();
-		self.typed.clear();
-		self.captured.count = 0;
-		self.guards.clear();
-		self.guards.push(Guard { place: self.nothing, next: 0, quiet: false });
+		self.draft.scope = scope;
+		self.draft.locals.clear();
+		self.draft.typed.clear();
+		self.draft.captured.count = 0;
+		self.draft.guards.clear();
+		self.draft.guards.push(Guard { place: self.draft.nothing, next: 0, quiet: false });
 	}
 
 	mut method& invariant(ty: usize) -> Routine {
@@ -1186,13 +1092,13 @@ impl Lowering {
 		let owner = if claim == 0 { ty } else { claim };
 		let info = *self.evaluator.types.all.try_index(owner).or_panic();
 		self.begin(info.scope);
-		self.ghost = true;
+		self.draft.ghost = true;
 		self.stating = true;
 		let this = self.slot(ty, 0);
 		self.owner = this.slot;
-		self.locals.push(Variable { name: "self", operand: Operand::frame(ty, this, false) });
-		self.nothing.place = self.slot(self.nothing.ty, 0);
-		self.diverged.place = self.slot(self.diverged.ty, 0);
+		self.draft.locals.push(Variable { name: "self", operand: Operand::frame(ty, this, false) });
+		self.draft.nothing.place = self.slot(self.draft.nothing.ty, 0);
+		self.draft.diverged.place = self.slot(self.draft.diverged.ty, 0);
 		for i in 0..self.evaluator.tree.count(info.body) {
 			let field = self.evaluator.types.field(info.fields, i);
 			if claim == 0 {
@@ -1215,7 +1121,7 @@ impl Lowering {
 			}
 			self.through = "";
 		}
-		self.ghost = false;
+		self.draft.ghost = false;
 		self.stating = false;
 		if self.holding_mut {
 			self.holders.push(self.evaluator.erased(ty));
@@ -1228,7 +1134,7 @@ impl Lowering {
 		}
 		self.lent = false;
 		self.holding_mut = false;
-		Routine { slots: self.slots.take(), insts: self.insts.take() }
+		Routine { slots: self.draft.slots.take(), insts: self.draft.insts.take() }
 	}
 
 	mut method& buried(ty: usize, offset: usize, wanted: usize) -> bool {
@@ -1593,7 +1499,7 @@ impl Lowering {
 		if found.kind == BINARY {
 			let binary = Binary::of(&found);
 			let side = if self.length(binary.left) == NONE { binary.right } else { binary.left };
-			let member = self.evaluator.type_at(side, self.scope);
+			let member = self.evaluator.type_at(side, self.draft.scope);
 			let held = self.active(place, at);
 			let active = self.related(EQ, held, self.constant(Value::of_type(member), at), at);
 			let inner = self.sized(place.retyped(member), side);
@@ -1616,7 +1522,7 @@ impl Lowering {
 		let length = self.temp(self.integer, at);
 		let inst = Inst::about(Inst::LENGTH, pointer, 0);
 		inst.to = length.place;
-		self.emit(inst, pointer.ty, at);
+		self.draft.emit(inst, pointer.ty, at);
 		length
 	}
 
@@ -1624,7 +1530,7 @@ impl Lowering {
 		if self.length(annotation) != NONE {
 			let at = self.evaluator.at(annotation);
 			let fact = self.sized(place, annotation);
-			self.emit(Inst::claim(self.frame(fact, at), Inst::PROVEN), fact.ty, at);
+			self.draft.emit(Inst::claim(self.frame(fact, at), Inst::PROVEN), fact.ty, at);
 		}
 	}
 
@@ -1643,30 +1549,35 @@ impl Lowering {
 		if self.kind(place.ty) != TypeInfo::SHARED && !self.invariants.contains(&place.ty) {
 			self.state(place.ty);
 		}
-		self.emit(Inst::about(kind, place, how), place.ty, at);
+		self.draft.emit(Inst::about(kind, place, how), place.ty, at);
 	}
 
 	mut method& hold(guard: usize, at: usize) {
 		let next = guard;
 		while next != 0 {
-			self.about(Inst::HOLD, self.guards.try_index(next).or_panic().place, Inst::PROVEN, at);
-			next = (self.guards.try_index(next) as Some).next;
+			self.about(
+				Inst::HOLD,
+				self.draft.guards.try_index(next).or_panic().place,
+				Inst::PROVEN,
+				at,
+			);
+			next = (self.draft.guards.try_index(next) as Some).next;
 		}
 	}
 
 	mut method& voiced(guard: usize, at: usize) {
 		let next = guard;
 		while next != 0 {
-			if self.guards.try_index(next).or_panic().quiet {
-				(self.guards.try_index(next) as Some).quiet = false;
+			if self.draft.guards.try_index(next).or_panic().quiet {
+				(self.draft.guards.try_index(next) as Some).quiet = false;
 				self.about(
 					Inst::HOLD,
-					(self.guards.try_index(next) as Some).place,
+					(self.draft.guards.try_index(next) as Some).place,
 					Inst::GIVEN,
 					at,
 				);
 			}
-			next = (self.guards.try_index(next) as Some).next;
+			next = (self.draft.guards.try_index(next) as Some).next;
 		}
 	}
 
@@ -1674,8 +1585,8 @@ impl Lowering {
 		self.voiced(guard, at);
 		let next = guard;
 		while next != 0 {
-			self.about(Inst::GUARD, self.guards.try_index(next).or_panic().place, 0, at);
-			next = (self.guards.try_index(next) as Some).next;
+			self.about(Inst::GUARD, self.draft.guards.try_index(next).or_panic().place, 0, at);
+			next = (self.draft.guards.try_index(next) as Some).next;
 		}
 	}
 
@@ -1686,20 +1597,20 @@ impl Lowering {
 		if value.lent && self.writes(kept) {
 			self.fail(
 				at,
-				"a `&mut` into `{self.show(self.guards.try_index(value.guard).or_panic().place.ty)}` must be used at once, because its facts are proven when this statement ends",
+				"a `&mut` into `{self.show(self.draft.guards.try_index(value.guard).or_panic().place.ty)}` must be used at once, because its facts are proven when this statement ends",
 			);
 		}
 		if self.upgrades(kept) {
 			self.fail(
 				at,
-				"a `&` into `{self.show(self.guards.try_index(value.guard).or_panic().place.ty)}` that could be returned is returned at once or kept as a `&const`, because its facts are proven for whatever the caller writes",
+				"a `&` into `{self.show(self.draft.guards.try_index(value.guard).or_panic().place.ty)}` that could be returned is returned at once or kept as a `&const`, because its facts are proven for whatever the caller writes",
 			);
 		}
 	}
 
 	method& upgrades(ty: usize) -> bool {
 		self.evaluator.types.all.try_index(ty).or_panic().is_perfect()
-			&& self.evaluator.types.all.try_index(self.result).or_panic().is_perfect()
+			&& self.evaluator.types.all.try_index(self.draft.result).or_panic().is_perfect()
 	}
 
 	method& fail(at: usize, message: String) -> never {
@@ -1998,8 +1909,8 @@ impl Lowering {
 		if self.evaluator.heads.len == 0 {
 			return;
 		}
-		for i in mark..self.locals.len {
-			self.evaluator.renew((self.locals.try_index(i) as Some).name);
+		for i in mark..self.draft.locals.len {
+			self.evaluator.renew((self.draft.locals.try_index(i) as Some).name);
 		}
 	}
 
@@ -2026,7 +1937,7 @@ impl Lowering {
 	}
 
 	mut method& lower_once(id: usize) -> Routine {
-		self.tries = 0;
+		self.draft.tries = 0;
 		let marked = self.markers;
 		let declaration = *self.evaluator.tree.declarations
 			.try_index(self.evaluator.functions.try_index(id).or_panic().declaration)
@@ -2043,10 +1954,10 @@ impl Lowering {
 			return Routine::empty();
 		}
 		self.begin(self.evaluator.functions.try_index(id).or_panic().scope);
-		self.labels = 0;
-		self.loops.clear();
-		self.result = signature.result;
-		self.trusted = declaration.trusted;
+		self.draft.labels = 0;
+		self.draft.loops.clear();
+		self.draft.result = signature.result;
+		self.draft.trusted = declaration.trusted;
 		let open = signature.result == 0;
 		if open {
 			self.evaluator.working.push(id);
@@ -2058,7 +1969,11 @@ impl Lowering {
 		};
 		let framing = self.evaluator.ideals != 0 && self.depends(id);
 		if framing {
-			self.result = self.framed(self.result, declaration.parameters, declaration.at);
+			self.draft.result = self.framed(
+				self.draft.result,
+				declaration.parameters,
+				declaration.at,
+			);
 		}
 		for i in 0..signature.parameters.count {
 			let ty = if framing {
@@ -2072,24 +1987,29 @@ impl Lowering {
 			};
 			let name = self.evaluator.binding(declaration.parameters, i).name;
 			let place = self.slot(ty, declaration.at);
-			self.slots.try_index(place.slot).or_panic().incoming = Option<usize>::Some(incoming);
-			(self.slots.try_index(place.slot) as Some).name = name;
-			self.locals.push(Variable { name: name, operand: Operand::frame(ty, place, false) });
-			incoming += padded((self.slots.try_index(place.slot) as Some).size);
+			self.draft.slots.try_index(place.slot).or_panic().incoming = Option<usize>::Some(
+				incoming
+			);
+			(self.draft.slots.try_index(place.slot) as Some).name = name;
+			self.draft.locals.push(Variable {
+				name: name,
+				operand: Operand::frame(ty, place, false),
+			});
+			incoming += padded((self.draft.slots.try_index(place.slot) as Some).size);
 		}
 		for i in 0..signature.parameters.count {
-			let held = *self.locals.try_index(i).or_panic();
+			let held = *self.draft.locals.try_index(i).or_panic();
 			self.formed(held.name, held.operand, declaration.at);
 		}
-		self.routine = id;
+		self.draft.routine = id;
 		if self.captures.held.len != 0 {
 			self.enclose(id);
 		}
-		self.nothing.place = self.slot(self.nothing.ty, declaration.at);
-		self.diverged.place = self.slot(self.diverged.ty, declaration.at);
+		self.draft.nothing.place = self.slot(self.draft.nothing.ty, declaration.at);
+		self.draft.diverged.place = self.slot(self.draft.diverged.ty, declaration.at);
 		let relayed = self.relays.get(&id) is Some;
 		let end = if relayed { self.relayed_at(id, declaration.at) } else { declaration.at };
-		self.last = if relayed || self.evaluator.tree.count(declaration.ensures) == 0 {
+		self.draft.last = if relayed || self.evaluator.tree.count(declaration.ensures) == 0 {
 			0
 		} else {
 			self.ending(declaration.body)
@@ -2103,14 +2023,14 @@ impl Lowering {
 			self.give(value, self.given_at(declaration.body, end, relayed));
 		}
 		if open {
-			self.result = if self.result == 0 { value.ty } else { self.result };
+			self.draft.result = if self.draft.result == 0 { value.ty } else { self.draft.result };
 			self.evaluator.working.pop();
 			self.decide(id, signature, declaration.at);
 		}
 		if self.markers != marked {
 			self.place_recalls(marked);
 		}
-		Routine { slots: self.slots.take(), insts: self.insts.take() }
+		Routine { slots: self.draft.slots.take(), insts: self.draft.insts.take() }
 	}
 
 	method& apart() -> Vec<bool> {
@@ -2168,22 +2088,22 @@ impl Lowering {
 			return Routine::empty();
 		}
 		self.begin(self.evaluator.functions.try_index(id).or_panic().scope);
-		self.ghost = true;
+		self.draft.ghost = true;
 		let result = self.slot(signature.result, declaration.at);
 		for i in 0..signature.parameters.count {
 			let ty = self.evaluator.parameter(signature, i);
 			let name = self.evaluator.binding(declaration.parameters, i).name;
-			self.locals.push(Variable {
+			self.draft.locals.push(Variable {
 				name: name,
 				operand: Operand::frame(ty, self.slot(ty, declaration.at), false),
 			});
 		}
-		self.routine = id;
+		self.draft.routine = id;
 		if self.captures.held.len != 0 {
 			self.enclose(id);
 		}
-		self.nothing.place = self.slot(self.nothing.ty, declaration.at);
-		self.diverged.place = self.slot(self.diverged.ty, declaration.at);
+		self.draft.nothing.place = self.slot(self.draft.nothing.ty, declaration.at);
+		self.draft.diverged.place = self.slot(self.draft.diverged.ty, declaration.at);
 		for pass in 0..2 {
 			for i in 0..modified {
 				self.modified(
@@ -2195,16 +2115,16 @@ impl Lowering {
 		}
 		for i in 0..signature.parameters.count {
 			self.measured(
-				self.locals.try_index(i).or_panic().operand,
+				self.draft.locals.try_index(i).or_panic().operand,
 				self.evaluator.binding(declaration.parameters, i).value,
 			);
 		}
 		for i in 0..self.evaluator.tree.count(declaration.requires) {
 			self.claim(self.evaluator.tree.item(declaration.requires, i), Inst::PROVEN);
 		}
-		self.held = self.insts.take();
-		self.late = true;
-		self.locals.push(Variable {
+		self.draft.held = self.draft.insts.take();
+		self.draft.late = true;
+		self.draft.locals.push(Variable {
 			name: "result",
 			operand: Operand::frame(signature.result, result, false),
 		});
@@ -2212,31 +2132,31 @@ impl Lowering {
 		for i in 0..signature.parameters.count {
 			let annotation = self.evaluator.binding(declaration.parameters, i).value;
 			if self.lasting(annotation) {
-				self.measured(self.locals.try_index(i).or_panic().operand, annotation);
+				self.measured(self.draft.locals.try_index(i).or_panic().operand, annotation);
 			}
 		}
 		for i in 0..self.evaluator.tree.count(declaration.ensures) {
 			let clause = self.evaluator.tree.item(declaration.ensures, i);
 			if !self.planes(clause) {
-				let first = self.insts.len;
+				let first = self.draft.insts.len;
 				self.itemizing = false;
 				self.promising = true;
 				self.claim(clause, Inst::PROVEN);
 				self.promising = false;
 				if self.itemizing {
-					self.items(first);
+					self.draft.items(first);
 				}
 			}
 		}
-		self.late = false;
-		self.ghost = false;
-		let promised = self.insts.take();
-		let insts = self.held.take();
+		self.draft.late = false;
+		self.draft.ghost = false;
+		let promised = self.draft.insts.take();
+		let insts = self.draft.held.take();
 		insts.push(Inst::mark(Inst::SPLIT));
 		for i in 0..promised.len {
 			insts.push(promised[i]);
 		}
-		Routine { slots: self.slots.take(), insts: insts }
+		Routine { slots: self.draft.slots.take(), insts: insts }
 	}
 
 	mut method& modified(entry: usize, signature: Signature, frames: bool) {
@@ -2271,7 +2191,7 @@ impl Lowering {
 				"a `modifies` is written `x.items[old(x.len)..]`, the items a function may write",
 			);
 		}
-		let insts = self.insts.len;
+		let insts = self.draft.insts.len;
 		let run = self.expr(Index::of(&found).base, 0);
 		let length = self.expr(count, 0);
 		let slot = run.place.slot;
@@ -2287,9 +2207,9 @@ impl Lowering {
 				"a `modifies` names items and a `usize` length behind one `&mut` parameter",
 			);
 		}
-		self.insts.truncate(insts);
+		self.draft.insts.truncate(insts);
 		let inst = Inst::about(Inst::FRAME, run, length.offset);
-		self.emit(inst, run.ty, at);
+		self.draft.emit(inst, run.ty, at);
 	}
 
 	mut method& declared_place(node: usize, condition: usize, signature: Signature, at: usize) {
@@ -2311,7 +2231,7 @@ impl Lowering {
 			inst.size = levels[i].high - levels[i].low;
 			inst.count = i;
 			inst.number = tested;
-			self.emit(inst, 0, at);
+			self.draft.emit(inst, 0, at);
 		}
 	}
 
@@ -2480,7 +2400,7 @@ impl Lowering {
 		} else {
 			Inst::FOR
 		};
-		self.emit(Inst::sure(to.place, self.frame(value, at), how, first, count), to.ty, at);
+		self.draft.emit(Inst::sure(to.place, self.frame(value, at), how, first, count), to.ty, at);
 		to
 	}
 
@@ -2494,7 +2414,7 @@ impl Lowering {
 	}
 
 	mut method& doubt(place: Place, ty: usize, at: usize) {
-		self.emit(Inst::sure(Place::none(), place, Inst::DOUBT, self.casts, 1), ty, at);
+		self.draft.emit(Inst::sure(Place::none(), place, Inst::DOUBT, self.casts, 1), ty, at);
 		self.casts += 1;
 	}
 
@@ -2540,21 +2460,21 @@ impl Lowering {
 		}
 		let inst = Inst::about(Inst::PLANE, self.pointed(right), 0);
 		inst.from = named.place;
-		self.emit(inst, named.ty, at);
+		self.draft.emit(inst, named.ty, at);
 		true
 	}
 
 	mut method& claim(node: usize, how: usize) {
 		let at = self.evaluator.at(node);
 		let value = self.proposition(node);
-		self.emit(Inst::claim(self.frame(value, at), how), value.ty, at);
+		self.draft.emit(Inst::claim(self.frame(value, at), how), value.ty, at);
 	}
 
 	mut method& every(all: Forall, at: usize) -> Operand {
-		if !self.ghost {
+		if !self.draft.ghost {
 			self.fail(at, "a `forall` belongs in a proposition");
 		}
-		if self.evaluator.type_at(all.annotation, self.scope) != self.integer {
+		if self.evaluator.type_at(all.annotation, self.draft.scope) != self.integer {
 			self.fail(at, "a `forall` variable is an `Integer`");
 		}
 		let block = Block::of(&self.evaluator.tree.expect(all.body, BLOCK));
@@ -2563,12 +2483,12 @@ impl Lowering {
 		}
 		let variable = self.slot(self.integer, at);
 		self.quantified += 1;
-		if self.late {
-			self.held.push(Inst::bind(variable, at));
+		if self.draft.late {
+			self.draft.held.push(Inst::bind(variable, at));
 		} else {
-			self.insts.push(Inst::bind(variable, at));
+			self.draft.insts.push(Inst::bind(variable, at));
 		}
-		self.locals.push(Variable {
+		self.draft.locals.push(Variable {
 			name: all.name,
 			operand: Operand::frame(self.integer, variable, false),
 		});
@@ -2581,9 +2501,9 @@ impl Lowering {
 			self.flipped -= 1;
 			body = self.related(IMPLIES, guard, body, at);
 		}
-		self.locals.pop();
+		self.draft.locals.pop();
 		let to = self.temp(self.known.boolean, at);
-		self.emit(Inst::every(to.place, variable, self.frame(body, at)), to.ty, at);
+		self.draft.emit(Inst::every(to.place, variable, self.frame(body, at)), to.ty, at);
 		to
 	}
 
@@ -2592,27 +2512,27 @@ impl Lowering {
 	}
 
 	mut method& tried_fact(node: usize, how: usize, tried: usize) {
-		self.ghost = true;
-		self.insts.push(Inst::mark(Inst::GHOST));
+		self.draft.ghost = true;
+		self.draft.insts.push(Inst::mark(Inst::GHOST));
 		let at = self.evaluator.at(node);
 		let value = self.proposition(node);
 		let claim = Inst::claim(self.frame(value, at), how);
 		claim.count = tried;
-		self.emit(claim, value.ty, at);
-		self.insts.push(Inst::mark(Inst::REAL));
-		self.ghost = false;
+		self.draft.emit(claim, value.ty, at);
+		self.draft.insts.push(Inst::mark(Inst::REAL));
+		self.draft.ghost = false;
 	}
 
 	mut method& operation(function: usize, operation: Inst, ty: usize, at: usize) {
 		if !self.evaluator.ops.try_index(operation.number).or_panic().ruled {
 			self.rule(function, operation.number, at);
 		}
-		self.emit(operation, ty, at);
+		self.draft.emit(operation, ty, at);
 	}
 
 	mut method& rule(function: usize, op: usize, at: usize) {
 		if self.evaluator.ops.try_index(op).or_panic().raw {
-			if !self.trusted {
+			if !self.draft.trusted {
 				self.fail(
 					at,
 					"`{self.spoken(function, at)}` is a raw operation of the platform, so calling it needs a `by \{trustme\}` function",
@@ -2642,7 +2562,7 @@ impl Lowering {
 	mut method& constant(value: Value, at: usize) -> Operand {
 		if value.kind == Value::TYPE || value.kind == Value::UNIT {
 			let to = self.temp(self.meta, at);
-			self.emit(
+			self.draft.emit(
 				Inst::number(to.place, self.evaluator.as_type(value, at).into_u64(), 0),
 				to.ty,
 				at,
@@ -2676,7 +2596,7 @@ impl Lowering {
 				}
 			}
 			let made = self.temp(self.integer, at);
-			self.emit(Inst::spelled(made.place, start, 4 * words.len), made.ty, at);
+			self.draft.emit(Inst::spelled(made.place, start, 4 * words.len), made.ty, at);
 			return made;
 		}
 		let truth = value.kind == Value::BOOLEAN;
@@ -2686,21 +2606,21 @@ impl Lowering {
 			value.number()
 		};
 		let to = self.temp(if truth { self.known.boolean } else { self.integer }, at);
-		self.emit(Inst::number(to.place, number.low, number.high), to.ty, at);
+		self.draft.emit(Inst::number(to.place, number.low, number.high), to.ty, at);
 		to
 	}
 
 	mut method& old(call: Call, at: usize) -> Operand {
-		if !self.late || self.evaluator.tree.count(call.arguments) != 1 {
+		if !self.draft.late || self.evaluator.tree.count(call.arguments) != 1 {
 			self.fail(at, "`old(x)` is `x` on entry, so it belongs in an `ensures`");
 		}
-		let promised = self.insts.take();
-		self.insts = self.held.take();
-		self.late = false;
+		let promised = self.draft.insts.take();
+		self.draft.insts = self.draft.held.take();
+		self.draft.late = false;
 		self.recalling = true;
 		self.revisited.clear();
 		let casts = self.casts;
-		let first = self.insts.len;
+		let first = self.draft.insts.len;
 		let value = self.expr(self.evaluator.binding(call.arguments, 0).value, 0);
 		self.recalling = false;
 		while self.revisited.len != 0 {
@@ -2715,12 +2635,12 @@ impl Lowering {
 			self.store(kept, value, at);
 		}
 		if self.promising && self.casts != casts {
-			self.items(first);
+			self.draft.items(first);
 			self.itemizing = true;
 		}
-		self.late = true;
-		self.held = self.insts.take();
-		self.insts = promised;
+		self.draft.late = true;
+		self.draft.held = self.draft.insts.take();
+		self.draft.insts = promised;
 		kept
 	}
 
@@ -2730,8 +2650,8 @@ impl Lowering {
 		key.push_str(name);
 		let inst = Inst::mark(Inst::MARKER);
 		inst.number = self.markers;
-		self.insts.push(inst);
-		self.locals.push(Variable {
+		self.draft.insts.push(inst);
+		self.draft.locals.push(Variable {
 			name: key.leak().as_str(),
 			operand: Operand::frame(0, Place { slot: self.markers, offset: 0 }, false),
 		});
@@ -2739,10 +2659,10 @@ impl Lowering {
 	}
 
 	method& marked(name: str) -> Option<usize> {
-		let i = self.locals.len;
+		let i = self.draft.locals.len;
 		while i != self.hidden {
 			i -= 1;
-			let held = self.locals.try_index(i).or_panic().name;
+			let held = self.draft.locals.try_index(i).or_panic().name;
 			if held.len == name.len + 1 && held.starts_with("@") && held.ends_with(name) {
 				return Option<usize>::Some(i);
 			}
@@ -2763,12 +2683,12 @@ impl Lowering {
 			self.fail(at, "there is no marker `@{name}` in scope");
 		}
 		let later = Vec<Variable>::new();
-		for i in (found as Some) + 1..self.locals.len {
-			later.push(*(self.locals.try_index(i) as Some));
+		for i in (found as Some) + 1..self.draft.locals.len {
+			later.push(*(self.draft.locals.try_index(i) as Some));
 		}
-		self.locals.truncate((found as Some) + 1);
-		let id = self.locals.last().operand.place.slot;
-		let present = self.insts.take();
+		self.draft.locals.truncate((found as Some) + 1);
+		let id = self.draft.locals.last().operand.place.slot;
+		let present = self.draft.insts.take();
 		let value = self.expr(self.evaluator.binding(call.arguments, 1).value, 0);
 		let kept = value;
 		if !value.fresh {
@@ -2776,27 +2696,21 @@ impl Lowering {
 			self.store(kept, value, at);
 		}
 		self.freeze(kept, at);
-		let past = self.insts.take();
-		self.insts = present;
+		let past = self.draft.insts.take();
+		self.draft.insts = present;
 		for i in 0..past.len {
 			self.recalls.push(*(past.try_index(i) as Some));
 			self.recalled.push(id);
 		}
-		self.locals.extend(&later);
+		self.draft.locals.extend(&later);
 		Option<Operand>::Some(kept)
-	}
-
-	mut method& items(first: usize) {
-		let mark = Inst::mark(Inst::ITEMS);
-		mark.number = self.insts.len - first;
-		self.insts.insert(first, mark);
 	}
 
 	mut method& freeze(value: Operand, at: usize) {
 		if self.kind(value.ty) == TypeInfo::REF && self.is_run(value.ty) {
 			let inst = Inst::about(Inst::LENGTH, value, Inst::FROZEN);
 			inst.to = value.place;
-			self.emit(inst, value.ty, at);
+			self.draft.emit(inst, value.ty, at);
 		} else if self.pointee(value.ty) != 0 {
 			self.fail(
 				at,
@@ -2843,19 +2757,19 @@ impl Lowering {
 	}
 
 	mut method& place_recalls(first: usize) {
-		let body = self.insts.take();
+		let body = self.draft.insts.take();
 		for i in 0..body.len {
 			let inst = *(body.try_index(i) as Some);
 			if inst.kind != Inst::MARKER {
-				self.insts.push(inst);
+				self.draft.insts.push(inst);
 			} else {
-				self.insts.push(Inst::mark(Inst::GHOST));
+				self.draft.insts.push(Inst::mark(Inst::GHOST));
 				for j in 0..self.recalls.len {
 					if *self.recalled.try_index(j).or_panic() == inst.number {
-						self.insts.push(*(self.recalls.try_index(j) as Some));
+						self.draft.insts.push(*(self.recalls.try_index(j) as Some));
 					}
 				}
-				self.insts.push(Inst::mark(Inst::REAL));
+				self.draft.insts.push(Inst::mark(Inst::REAL));
 			}
 		}
 		let kept: usize = 0;
@@ -2892,7 +2806,7 @@ impl Lowering {
 		let value = if self.evaluator.tree.count(call.arguments) == 1 {
 			self.expr(self.evaluator.binding(call.arguments, 0).value, 0)
 		} else {
-			self.nothing
+			self.draft.nothing
 		};
 		if !self.seated(value.ty) {
 			self.fail(
@@ -3008,18 +2922,18 @@ impl Lowering {
 	}
 
 	mut method& unclaimed(place: Operand, at: usize) {
-		let stated = self.ghost;
+		let stated = self.draft.ghost;
 		if !stated {
-			self.ghost = true;
-			self.insts.push(Inst::mark(Inst::GHOST));
+			self.draft.ghost = true;
+			self.draft.insts.push(Inst::mark(Inst::GHOST));
 		}
 		let zero = self.constant(Value::count(0), at);
 		for end in Inst::SEEN..Inst::HELD + 1 {
 			self.respan(place, end, zero, at);
 		}
 		if !stated {
-			self.insts.push(Inst::mark(Inst::REAL));
-			self.ghost = false;
+			self.draft.insts.push(Inst::mark(Inst::REAL));
+			self.draft.ghost = false;
 		}
 	}
 
@@ -3027,7 +2941,7 @@ impl Lowering {
 		let to = self.temp(self.integer, at);
 		let inst = Inst::about(Inst::SPAN, whole, end);
 		inst.to = to.place;
-		self.emit(inst, whole.ty, at);
+		self.draft.emit(inst, whole.ty, at);
 		to
 	}
 
@@ -3035,7 +2949,7 @@ impl Lowering {
 		let inst = Inst::about(Inst::SPAN, whole, end);
 		inst.size = Inst::SET;
 		inst.from = self.frame(value, at);
-		self.emit(inst, whole.ty, at);
+		self.draft.emit(inst, whole.ty, at);
 	}
 
 	mut method& ranged(ty: usize) -> bool {
@@ -3071,10 +2985,10 @@ impl Lowering {
 		} else {
 			self.bound((range as Some).right, at)
 		};
-		let stated = self.ghost;
+		let stated = self.draft.ghost;
 		if !stated {
-			self.ghost = true;
-			self.insts.push(Inst::mark(Inst::GHOST));
+			self.draft.ghost = true;
+			self.draft.insts.push(Inst::mark(Inst::GHOST));
 		}
 		let fine = if writing {
 			self.related(
@@ -3089,20 +3003,20 @@ impl Lowering {
 		if stated {
 			self.doubt(fine.place, fine.ty, at);
 		} else {
-			self.emit(
+			self.draft.emit(
 				Inst::claim(fine.place, if writing { Inst::HELD_WRITE } else { Inst::VIEWED }),
 				fine.ty,
 				at,
 			);
-			self.insts.push(Inst::mark(Inst::REAL));
-			self.ghost = false;
+			self.draft.insts.push(Inst::mark(Inst::REAL));
+			self.draft.ghost = false;
 		}
 		if writing {
 			let to = self.step(
 				array,
 				pointer,
 				low,
-				if self.ghost { Inst::STATED } else { Inst::INDEXED },
+				if self.draft.ghost { Inst::STATED } else { Inst::INDEXED },
 				at,
 			);
 			return Operand::behind(
@@ -3136,7 +3050,7 @@ impl Lowering {
 		let to = self.temp(self.integer, at);
 		let inst = Inst::about(Inst::COUNT, whole, 0);
 		inst.to = to.place;
-		self.emit(inst, whole.ty, at);
+		self.draft.emit(inst, whole.ty, at);
 		to
 	}
 
@@ -3158,7 +3072,7 @@ impl Lowering {
 		let inst = Inst::mark(Inst::ADDRESSED);
 		inst.to = held.place;
 		inst.from = held.place;
-		self.emit(inst, value.ty, at);
+		self.draft.emit(inst, value.ty, at);
 		held.retyped(self.known.word)
 	}
 
@@ -3167,9 +3081,9 @@ impl Lowering {
 		if self.kind(value.ty) == TypeInfo::UNION {
 			let inst = Inst::about(Inst::TYPEOF, value, 0);
 			inst.to = to.place;
-			self.emit(inst, value.ty, at);
+			self.draft.emit(inst, value.ty, at);
 		} else {
-			self.emit(Inst::number(to.place, value.ty.into_u64(), 0), to.ty, at);
+			self.draft.emit(Inst::number(to.place, value.ty.into_u64(), 0), to.ty, at);
 		}
 		to
 	}
@@ -3198,12 +3112,12 @@ impl Lowering {
 			);
 		}
 		if self.seated(place.ty) {
-			self.emit(Inst::about(Inst::TAG, place, self.spare(place.ty)), place.ty, at);
+			self.draft.emit(Inst::about(Inst::TAG, place, self.spare(place.ty)), place.ty, at);
 			if self.ranged(place.ty) {
 				self.unclaimed(place, at);
 			}
 		} else if self.is_member(place.ty, member) {
-			self.emit(Inst::about(Inst::TAG, place, member), place.ty, at);
+			self.draft.emit(Inst::about(Inst::TAG, place, member), place.ty, at);
 		}
 	}
 
@@ -3223,11 +3137,11 @@ impl Lowering {
 		if self.narrows(value.ty, member) || value.ty != member && self.widens(member, value.ty) {
 			let inst = Inst::about(Inst::NARROW, value, member);
 			inst.size = cast.into_usize();
-			if self.ghost {
+			if self.draft.ghost {
 				self.casts += 1;
 				inst.list = self.casts;
 			}
-			self.emit(inst, value.ty, at);
+			self.draft.emit(inst, value.ty, at);
 		}
 	}
 
@@ -3372,33 +3286,19 @@ impl Lowering {
 		low is Some && !(low as Some).number().is_negative()
 	}
 
-	method& maker(value: Operand) -> usize {
-		let i = self.insts.len;
-		while i > 0 {
-			i -= 1;
-			let kind = self.insts.try_index(i).or_panic().kind;
-			if (kind == Inst::TYPEOF || kind == Inst::NUMBER)
-				&& (self.insts.try_index(i) as Some).to == value.place
-			{
-				return i;
-			}
-		}
-		self.insts.len
-	}
-
 	mut method& settle_rank(named: Operand, found: Operand) {
-		let number = self.maker(named);
-		let tag = self.maker(found);
-		if number == self.insts.len
-			|| tag == self.insts.len
-			|| self.insts.try_index(number).or_panic().kind != Inst::NUMBER
-			|| self.insts.try_index(tag).or_panic().kind != Inst::TYPEOF
+		let number = self.draft.maker(named);
+		let tag = self.draft.maker(found);
+		if number == self.draft.insts.len
+			|| tag == self.draft.insts.len
+			|| self.draft.insts.try_index(number).or_panic().kind != Inst::NUMBER
+			|| self.draft.insts.try_index(tag).or_panic().kind != Inst::TYPEOF
 		{
 			return;
 		}
-		(self.insts.try_index(number) as Some).count = self.evaluator.rank(
-			(self.insts.try_index(tag) as Some).ty,
-			(self.insts.try_index(number) as Some).number,
+		(self.draft.insts.try_index(number) as Some).count = self.evaluator.rank(
+			(self.draft.insts.try_index(tag) as Some).ty,
+			(self.draft.insts.try_index(number) as Some).number,
 		);
 	}
 
@@ -3454,7 +3354,7 @@ impl Lowering {
 	}
 
 	mut method& exact(node: usize, at: usize) -> Operand {
-		if !self.ghost {
+		if !self.draft.ghost {
 			self.fail(at, "a `Rational` exists only in a proposition");
 		}
 		let value = self.settle(self.expr(node, self.rational), at);
@@ -3507,7 +3407,7 @@ impl Lowering {
 			},
 			at,
 		);
-		self.emit(Inst::relate(to.place, operator, first, second), to.ty, at);
+		self.draft.emit(Inst::relate(to.place, operator, first, second), to.ty, at);
 		to
 	}
 
@@ -3821,31 +3721,20 @@ impl Lowering {
 		self.evaluator.layout(ty, at)
 	}
 
-	mut method& emit(inst: Inst, ty: usize, at: usize) {
-		inst.ty = ty;
-		inst.at = at;
-		self.insts.push(inst);
-	}
-
-	mut method& open(inst: Inst) {
-		self.insts.push(inst);
-		self.labels += 1;
-	}
-
 	mut method& ask(place: Place, fresh: bool) {
-		let test = Inst::test(place, 1, self.slots.len);
-		if fresh && self.insts.len > 1 && self.insts.last().to == place {
+		let test = Inst::test(place, 1, self.draft.slots.len);
+		if fresh && self.draft.insts.len > 1 && self.draft.insts.last().to == place {
 			self.against_zero(&mut test);
 		}
-		self.open(test);
+		self.draft.open(test);
 	}
 
 	mut method& against_zero(test: &mut Inst) {
-		let op = *self.insts.last();
-		let loads = self.insts.len > 2
-			&& (self.insts.try_index(self.insts.len - 2) as Some).kind == Inst::LOAD;
-		let at = self.insts.len - if loads { 3 } else { 2 };
-		let zero = *self.insts.try_index(at).or_panic();
+		let op = *self.draft.insts.last();
+		let loads = self.draft.insts.len > 2
+			&& (self.draft.insts.try_index(self.draft.insts.len - 2) as Some).kind == Inst::LOAD;
+		let at = self.draft.insts.len - if loads { 3 } else { 2 };
+		let zero = *self.draft.insts.try_index(at).or_panic();
 		if op.kind != Inst::OP
 			|| op.count != 2
 			|| zero.kind != Inst::LITERAL
@@ -3867,26 +3756,23 @@ impl Lowering {
 		test.ty = read.ty;
 		test.offset = if name == "eq" { Inst::ZERO } else { Inst::NONZERO };
 		if loads {
-			*(self.insts.try_index(at) as Some) = *self.insts.try_index(at + 1).or_panic();
+			*(self.draft.insts.try_index(at) as Some) = *self.draft.insts
+				.try_index(at + 1)
+				.or_panic();
 			at += 1;
 		}
-		self.insts.truncate(at);
-	}
-
-	mut method& close() {
-		self.insts.push(Inst::mark(Inst::END));
-		self.labels -= 1;
+		self.draft.insts.truncate(at);
 	}
 
 	mut method& slot(ty: usize, at: usize) -> Place {
-		self.slots.push(
-			if self.ghost {
+		self.draft.slots.push(
+			if self.draft.ghost {
 				Storage::ghost(ty, at)
 			} else {
 				Storage::temporary(self.evaluator, ty, at)
 			}
 		);
-		Place { slot: self.slots.len - 1, offset: 0 }
+		Place { slot: self.draft.slots.len - 1, offset: 0 }
 	}
 
 	mut method& temp(ty: usize, at: usize) -> Operand {
@@ -4024,10 +3910,10 @@ impl Lowering {
 				"this machine reads a `{self.show(whole)}` only where it is aligned, and a `{self.show(narrow)}` may sit anywhere",
 			);
 		}
-		let stated = self.ghost;
+		let stated = self.draft.ghost;
 		if !stated {
-			self.ghost = true;
-			self.insts.push(Inst::mark(Inst::GHOST));
+			self.draft.ghost = true;
+			self.draft.insts.push(Inst::mark(Inst::GHOST));
 		}
 		let exact = self.related(
 			EQ,
@@ -4038,11 +3924,11 @@ impl Lowering {
 		if stated {
 			self.doubt(exact.place, exact.ty, at);
 		} else {
-			self.emit(Inst::claim(exact.place, Inst::WIDE), exact.ty, at);
+			self.draft.emit(Inst::claim(exact.place, Inst::WIDE), exact.ty, at);
 		}
 		if !stated {
-			self.insts.push(Inst::mark(Inst::REAL));
-			self.ghost = false;
+			self.draft.insts.push(Inst::mark(Inst::REAL));
+			self.draft.ghost = false;
 		}
 		true
 	}
@@ -4099,7 +3985,7 @@ impl Lowering {
 			return self.constant(Value::count(self.size(ty, at)), at);
 		}
 		let answer = self.temp(self.known.word, at);
-		self.emit(Inst::ask(answer.place, builtin::SIZE_OF, ty), answer.ty, at);
+		self.draft.emit(Inst::ask(answer.place, builtin::SIZE_OF, ty), answer.ty, at);
 		answer
 	}
 
@@ -4111,7 +3997,7 @@ impl Lowering {
 	mut method& rehouse(value: Operand, target: usize, annotation: usize, at: usize) -> Operand {
 		let from = self.pointee(value.ty);
 		let to = self.pointee(target);
-		if self.ghost {
+		if self.draft.ghost {
 			self.fail(at, "a proof cannot change what memory is owned as");
 		}
 		let changed = self.temp(target, at);
@@ -4135,7 +4021,7 @@ impl Lowering {
 		let runs = self.kind(to) == TypeInfo::ARRAY_HEAD;
 		let stated = if runs { self.length(annotation) } else { NONE };
 		let bytes = runs && !self.evaluator.tainted(to) && self.size(self.room(to), at) == 1;
-		if runs && stated == NONE && !bytes && self.trusted {
+		if runs && stated == NONE && !bytes && self.draft.trusted {
 			self.store(changed, value, at);
 			return changed;
 		}
@@ -4145,8 +4031,8 @@ impl Lowering {
 				"this cast must say how many `{self.show(self.room(to))}` the memory holds: `owned(array_head({self.show(self.room(to))} | shape({self.show(self.room(to))}), n: ideal count))`",
 			);
 		}
-		self.insts.push(Inst::mark(Inst::GHOST));
-		self.ghost = true;
+		self.draft.insts.push(Inst::mark(Inst::GHOST));
+		self.draft.ghost = true;
 		let had = self.held(
 			if run {
 				Option<Operand>::Some(self.measure(value, at))
@@ -4167,7 +4053,7 @@ impl Lowering {
 			),
 			at,
 		);
-		self.emit(Inst::claim(fits.place, Inst::GIVEN), fits.ty, at);
+		self.draft.emit(Inst::claim(fits.place, Inst::GIVEN), fits.ty, at);
 		let count = if stated == NONE {
 			Option<Operand>::None()
 		} else {
@@ -4180,7 +4066,7 @@ impl Lowering {
 			count = Option<Operand>::Some(had);
 		} else {
 			let exact = self.related(EQ, had, self.held(count, to, at), at);
-			self.emit(Inst::claim(exact.place, Inst::WIDE), exact.ty, at);
+			self.draft.emit(Inst::claim(exact.place, Inst::WIDE), exact.ty, at);
 			if count is Some {
 				let counted = self.related(
 					LE,
@@ -4188,15 +4074,15 @@ impl Lowering {
 					count as Some,
 					at,
 				);
-				self.emit(Inst::claim(counted.place, Inst::WIDE), counted.ty, at);
+				self.draft.emit(Inst::claim(counted.place, Inst::WIDE), counted.ty, at);
 			}
 		}
-		self.insts.push(Inst::mark(Inst::REAL));
-		self.ghost = false;
+		self.draft.insts.push(Inst::mark(Inst::REAL));
+		self.draft.ghost = false;
 		self.store(changed, value, at);
-		self.insts.push(Inst::mark(Inst::GHOST));
-		self.ghost = true;
-		self.emit(
+		self.draft.insts.push(Inst::mark(Inst::GHOST));
+		self.draft.ghost = true;
+		self.draft.emit(
 			Inst::about(
 				Inst::REHOUSE,
 				changed,
@@ -4209,10 +4095,10 @@ impl Lowering {
 		);
 		if runs {
 			let given = self.related(EQ, self.measure(changed, at), count as Some, at);
-			self.emit(Inst::claim(given.place, Inst::GIVEN), given.ty, at);
+			self.draft.emit(Inst::claim(given.place, Inst::GIVEN), given.ty, at);
 		}
-		self.insts.push(Inst::mark(Inst::REAL));
-		self.ghost = false;
+		self.draft.insts.push(Inst::mark(Inst::REAL));
+		self.draft.ghost = false;
 		changed
 	}
 
@@ -4348,10 +4234,10 @@ impl Lowering {
 	}
 
 	method& since(ty: usize) -> String {
-		for i in 0..self.typed.len {
-			let form = self.typed[i];
-			if form.slot != form.declared && self.whole(form.slot).ty == ty {
-				return "; `{self.slots.try_index(form.slot).or_panic().name}` became one at {self.evaluator.sources.place(form.at)}";
+		for i in 0..self.draft.typed.len {
+			let form = self.draft.typed[i];
+			if form.slot != form.declared && self.draft.whole(form.slot).ty == ty {
+				return "; `{self.draft.slots.try_index(form.slot).or_panic().name}` became one at {self.evaluator.sources.place(form.at)}";
 			}
 		}
 		""
@@ -4389,40 +4275,40 @@ impl Lowering {
 	}
 
 	mut method& give(value: Operand, at: usize) {
-		if self.updating.len != 0 {
+		if self.draft.updating.len != 0 {
 			self.fail(at, "this would leave an `update` before its fact is proven");
 		}
-		if self.result == 0 || self.unbound(value.ty) {
-			self.result = value.ty;
+		if self.draft.result == 0 || self.unbound(value.ty) {
+			self.draft.result = value.ty;
 		} else if self.evaluator.working.len != 0
-			&& *self.evaluator.working.last() == self.routine
-			&& value.ty != self.result
-			&& !self.relaxed(value.ty, self.result)
+			&& *self.evaluator.working.last() == self.draft.routine
+			&& value.ty != self.draft.result
+			&& !self.relaxed(value.ty, self.draft.result)
 		{
 			self.fail(
 				at,
-				"this gives a `{self.show(value.ty)}` and an earlier `return` a `{self.show(self.result)}`; a function that returns `infer` returns one type, and each `fn` it makes is a type of its own",
+				"this gives a `{self.show(value.ty)}` and an earlier `return` a `{self.show(self.draft.result)}`; a function that returns `infer` returns one type, and each `fn` it makes is a type of its own",
 			);
 		}
-		if value.ty != self.result
-			&& !self.relaxed(value.ty, self.result)
-			&& self.evaluator.silent(self.routine)
+		if value.ty != self.draft.result
+			&& !self.relaxed(value.ty, self.draft.result)
+			&& self.evaluator.silent(self.draft.routine)
 		{
 			self.fail(
 				at,
-				"expected `{self.show(self.result)}`, found `{self.show(value.ty)}`: this function writes no result type; write `-> infer` or the type",
+				"expected `{self.show(self.draft.result)}`, found `{self.show(value.ty)}`: this function writes no result type; write `-> infer` or the type",
 			);
 		}
-		let place = self.passed(value, self.result, at);
+		let place = self.passed(value, self.draft.result, at);
 		if value.guard != 0 && (value.lent || self.upgrades(value.ty)) {
 			self.voiced(value.guard, at);
 			let lent = Inst::mark(Inst::LEND);
 			lent.pointer = place;
-			self.emit(lent, self.result, at);
+			self.draft.emit(lent, self.draft.result, at);
 			self.hold(value.guard, at);
 		}
-		let size = self.size(self.result, at);
-		self.emit(Inst::returns(place, size), self.result, at);
+		let size = self.size(self.draft.result, at);
+		self.draft.emit(Inst::returns(place, size), self.draft.result, at);
 	}
 
 	mut method& frame(operand: Operand, at: usize) -> Place {
@@ -4430,7 +4316,7 @@ impl Lowering {
 			return operand.place;
 		}
 		let to = self.slot(operand.ty, at);
-		self.emit(self.loading(to, operand, self.size(operand.ty, at), at), operand.ty, at);
+		self.draft.emit(self.loading(to, operand, self.size(operand.ty, at), at), operand.ty, at);
 		self.taken(operand, at);
 		to
 	}
@@ -4439,7 +4325,7 @@ impl Lowering {
 		self.frozen(operand, size);
 		let inst = Inst::load(to, operand.place, operand.offset, size);
 		inst.list = operand.root;
-		if !operand.volatile || self.ghost {
+		if !operand.volatile || self.draft.ghost {
 			return inst;
 		}
 		let info = *self.evaluator.types.all.try_index(operand.ty).or_panic();
@@ -4454,7 +4340,7 @@ impl Lowering {
 	}
 
 	mut method& taken(value: Operand, at: usize) {
-		if !self.ghost && !self.trusted && !value.mutable && self.writes(value.ty) {
+		if !self.draft.ghost && !self.draft.trusted && !value.mutable && self.writes(value.ty) {
 			if self.evaluator.types.all.try_index(value.ty).or_panic().abstract {
 				self.fail(
 					at,
@@ -4463,7 +4349,7 @@ impl Lowering {
 			}
 			self.fail(at, "this can write and is behind a `&`, so it cannot be copied out");
 		}
-		if self.ghost || self.kind(value.ty) != TypeInfo::UNION || !self.owning(value.ty) {
+		if self.draft.ghost || self.kind(value.ty) != TypeInfo::UNION || !self.owning(value.ty) {
 			return;
 		}
 		if !value.mutable {
@@ -4474,7 +4360,7 @@ impl Lowering {
 		}
 		let left = self.evaluator.types.vacancy(value.ty);
 		self.voiced(value.guard, at);
-		self.emit(Inst::about(Inst::TAG, value, left), value.ty, at);
+		self.draft.emit(Inst::about(Inst::TAG, value, left), value.ty, at);
 		self.hold(value.guard, at);
 	}
 
@@ -4493,7 +4379,7 @@ impl Lowering {
 	mut method& claimable(place: Operand) -> bool {
 		self.claiming != 0
 			&& place.volatile
-			&& !self.ghost
+			&& !self.draft.ghost
 			&& self.sole(place.ty) == self.pointee(self.claiming)
 			&& self.evaluator.types.all.try_index(self.claiming).or_panic().mutable
 	}
@@ -4676,7 +4562,7 @@ impl Lowering {
 	}
 
 	mut method& ambiguous(operand: Operand) -> bool {
-		let slot = self.slots.try_index(operand.place.slot).or_panic().ty;
+		let slot = self.draft.slots.try_index(operand.place.slot).or_panic().ty;
 		slot != operand.ty
 			&& self.bits(slot, operand.place.offset) == Ownership::OWNS | Ownership::LENT
 	}
@@ -4686,7 +4572,7 @@ impl Lowering {
 			return operand.place;
 		}
 		let to = self.slot(self.raw, at);
-		if operand.volatile && !self.ghost {
+		if operand.volatile && !self.draft.ghost {
 			self.fail(
 				at,
 				"a `&volatile` view is read one machine word at a time, and a reference read through one would be trusted",
@@ -4695,14 +4581,14 @@ impl Lowering {
 		if !operand.indirect {
 			let owns = self.bits(operand.ty, 0) == Ownership::OWNS;
 			let size = self.evaluator.types.pointer_size;
-			self.emit(Inst::pointer(to, operand.place, size, owns), self.raw, at);
+			self.draft.emit(Inst::pointer(to, operand.place, size, owns), self.raw, at);
 			return to;
 		}
 		self.frozen(operand, self.evaluator.types.pointer_size);
 		let inst = Inst::load(to, operand.place, operand.offset, self.evaluator.types.pointer_size);
 		inst.number = operand.ty;
 		inst.list = operand.root;
-		self.emit(inst, self.raw, at);
+		self.draft.emit(inst, self.raw, at);
 		to
 	}
 
@@ -4735,22 +4621,22 @@ impl Lowering {
 				size: size,
 				at: at,
 			});
-			self.emit(Inst::about(Inst::SHARE, target, Inst::STORED), target.ty, at);
+			self.draft.emit(Inst::about(Inst::SHARE, target, Inst::STORED), target.ty, at);
 		}
 		if target.indirect
-			&& !self.ghost
-			&& !self.trusted
+			&& !self.draft.ghost
+			&& !self.draft.trusted
 			&& self.kind(target.ty) == TypeInfo::UNION
 			&& self.evaluator.moves(target.ty)
 		{
-			self.emit(Inst::about(Inst::VACANT, target, 0), target.ty, at);
+			self.draft.emit(Inst::about(Inst::VACANT, target, 0), target.ty, at);
 		}
 		let vague = self.kind(value.ty) == TypeInfo::SHAPE
 			&& value.fresh
 			&& !value.view
 			&& !value.indirect;
 		if vague && !target.indirect {
-			self.emit(Inst::copy(target.place, self.nothing.place, 0), value.ty, at);
+			self.draft.emit(Inst::copy(target.place, self.draft.nothing.place, 0), value.ty, at);
 		} else if !vague
 			&& (size != 0 || !(target.indirect || value.indirect) || self.owning(value.ty))
 		{
@@ -4884,10 +4770,10 @@ impl Lowering {
 			self.fail(at, self.unassignable(run));
 		}
 		self.voiced(run.guard, at);
-		if !self.trusted {
-			self.emit(Inst::about(Inst::VACANT, run, 0), run.ty, at);
+		if !self.draft.trusted {
+			self.draft.emit(Inst::about(Inst::VACANT, run, 0), run.ty, at);
 		}
-		self.emit(Inst::about(Inst::TAG, run, empty), run.ty, at);
+		self.draft.emit(Inst::about(Inst::TAG, run, empty), run.ty, at);
 		self.hold(run.guard, at);
 	}
 
@@ -4895,14 +4781,14 @@ impl Lowering {
 		if target.indirect {
 			let from = self.frame(value, at);
 			if self.kind(target.ty) != TypeInfo::UNION && self.owning(target.ty) {
-				self.emit(Inst::destroy(target.place, target.offset), target.ty, at);
+				self.draft.emit(Inst::destroy(target.place, target.offset), target.ty, at);
 			}
-			self.emit(Inst::store(target.place, target.offset, from, size), value.ty, at);
+			self.draft.emit(Inst::store(target.place, target.offset, from, size), value.ty, at);
 		} else if value.indirect {
-			self.emit(self.loading(target.place, value, size, at), value.ty, at);
+			self.draft.emit(self.loading(target.place, value, size, at), value.ty, at);
 			self.taken(value, at);
 		} else {
-			self.emit(Inst::copy(target.place, value.place, size), value.ty, at);
+			self.draft.emit(Inst::copy(target.place, value.place, size), value.ty, at);
 		}
 	}
 
@@ -4912,12 +4798,12 @@ impl Lowering {
 		}
 		let to = self.slot(self.raw, at);
 		if operand.indirect {
-			self.emit(Inst::shift(to, operand.place, operand.offset), operand.ty, at);
+			self.draft.emit(Inst::shift(to, operand.place, operand.offset), operand.ty, at);
 		} else {
-			self.emit(Inst::address(to, operand.place), operand.ty, at);
+			self.draft.emit(Inst::address(to, operand.place), operand.ty, at);
 		}
 		if operand.view {
-			self.emit(Inst::view(to), self.raw, at);
+			self.draft.emit(Inst::view(to), self.raw, at);
 		}
 		to
 	}
@@ -4966,93 +4852,42 @@ impl Lowering {
 		if inner.shared && !self.stating {
 			let claim = inner.retyped(operand.ty);
 			self.about(Inst::HOLD, claim, Inst::GIVEN, at);
-			self.guards.push(Guard { place: claim, next: 0, quiet: false });
-			inner.guard = self.guards.len - 1;
+			self.draft.guards.push(Guard { place: claim, next: 0, quiet: false });
+			inner.guard = self.draft.guards.len - 1;
 		}
 		inner
 	}
 
 	method& local(name: str) -> Option<Operand> {
-		let i = self.locals.len;
+		let i = self.draft.locals.len;
 		while i != self.hidden {
 			i -= 1;
-			if self.locals.try_index(i).or_panic().name == name {
+			if self.draft.locals.try_index(i).or_panic().name == name {
 				return Option<Operand>::Some(
-					self.present((self.locals.try_index(i) as Some).operand)
+					self.draft.present((self.draft.locals.try_index(i) as Some).operand)
 				);
 			}
 		}
 		Option<Operand>::None()
 	}
 
-	method& present(place: Operand) -> Operand {
-		for i in 0..self.typed.len {
-			let form = self.typed[i];
-			if form.declared == place.place.slot && form.slot != form.declared && !place.indirect {
-				return self.whole(form.slot);
-			}
-		}
-		place
-	}
-
-	method& whole(slot: usize) -> Operand {
-		let ty = self.slots.try_index(slot).or_panic().ty;
-		Operand::frame(ty, Place { slot: slot, offset: 0 }, false)
-	}
-
 	mut method& formed(name: str, place: Operand, at: usize) {
-		let first = self.slots.len;
+		let first = self.draft.slots.len;
 		let base: usize = if place.indirect { 0 } else { self.evaluator.refined(place.ty) };
 		while base != 0 {
 			let slot = self.slot(base, at).slot;
-			self.slots.try_index(slot).or_panic().name = name;
+			self.draft.slots.try_index(slot).or_panic().name = name;
 			base = self.evaluator.refined(base);
 		}
-		if self.slots.len != first {
-			self.typed.push(Form {
+		if self.draft.slots.len != first {
+			self.draft.typed.push(Form {
 				declared: place.place.slot,
 				first: first,
-				last: self.slots.len - 1,
+				last: self.draft.slots.len - 1,
 				slot: place.place.slot,
 				at: at,
 			});
 		}
-	}
-
-	method& form(place: Operand) -> usize {
-		for i in 0..self.typed.len {
-			if self.typed[i].has(place.place.slot)
-				&& !place.indirect
-				&& !place.view
-				&& place.place.offset == 0
-				&& self.whole(place.place.slot).ty == place.ty
-			{
-				return i;
-			}
-		}
-		self.typed.len
-	}
-
-	mut method& become(form: usize, slot: usize, how: usize, at: usize) -> Operand {
-		let held = self.typed.try_index(form).or_panic();
-		let inst = Inst::about(Inst::CHANGED, self.whole(held.slot), how);
-		inst.to = Place { slot: slot, offset: 0 };
-		held.slot = slot;
-		held.at = at;
-		self.emit(inst, self.whole(inst.pointer.slot).ty, at);
-		self.whole(slot)
-	}
-
-	mut method& retarget(target: Operand, given: usize, at: usize) -> Operand {
-		let index = self.form(target);
-		if index == self.typed.len {
-			return target;
-		}
-		let form = *self.typed.try_index(index).or_panic();
-		if form.slot != form.declared && self.whole(form.declared).ty == given {
-			return self.become(index, form.declared, Inst::GIVEN, at);
-		}
-		self.whole(form.slot)
 	}
 
 	mut method& any_local(list: usize) -> bool {
@@ -5143,7 +4978,7 @@ impl Lowering {
 		let mark = self.evaluator.pending.len;
 		self.evaluator.tentative = true;
 		self.evaluator.constant = 0;
-		let value = self.evaluator.eval(node, self.scope);
+		let value = self.evaluator.eval(node, self.draft.scope);
 		self.evaluator.tentative = false;
 		if self.evaluator.flow != flow::RUNTIME {
 			return Option<Value>::Some(value);
@@ -5155,7 +4990,10 @@ impl Lowering {
 
 	mut method& decidable(node: usize) -> Option<Value> {
 		let known = self.ideal(node);
-		if known is None || self.ghost || self.evaluator.settled(node, self.scope) is Some {
+		if known is None
+			|| self.draft.ghost
+			|| self.evaluator.settled(node, self.draft.scope) is Some
+		{
 			known
 		} else {
 			Option<Value>::None()
@@ -5167,7 +5005,7 @@ impl Lowering {
 		let own = if known is None {
 			Option<usize>::None()
 		} else {
-			self.evaluator.settled(node, self.scope)
+			self.evaluator.settled(node, self.draft.scope)
 		};
 		if own is Some && (own as Some) == 0 { known } else { Option<Value>::None() }
 	}
@@ -5208,7 +5046,7 @@ impl Lowering {
 
 	mut method& materialize(value: Value, expected: usize, at: usize) -> Operand {
 		if value.kind == Value::UNIT {
-			return self.nothing;
+			return self.draft.nothing;
 		}
 		if value.kind == Value::TYPE && self.kind(value.id()) == TypeInfo::SHAPE {
 			let name = self.show(value.id());
@@ -5271,7 +5109,7 @@ impl Lowering {
 		encode(self.evaluator, value, ty, at, &mut self.program.bytes);
 		let to = self.temp(ty, at);
 		if self.program.bytes.len != start {
-			self.emit(Inst::literal(to.place, start, self.program.bytes.len - start), ty, at);
+			self.draft.emit(Inst::literal(to.place, start, self.program.bytes.len - start), ty, at);
 		}
 		to
 	}
@@ -5313,8 +5151,8 @@ impl Lowering {
 			self.keeps(part, field.ty, at);
 			self.store(result.part(field.ty, field.offset), part, at);
 		}
-		self.insts.push(
-			Inst::built(result.place, self.slots.try_index(result.place.slot).or_panic().size)
+		self.draft.insts.push(
+			Inst::built(result.place, self.draft.slots.try_index(result.place.slot).or_panic().size)
 		);
 		if self.has_facts(ty) {
 			self.about(Inst::HOLD, result, Inst::PROVEN, at);
@@ -5339,7 +5177,7 @@ impl Lowering {
 		let data = self.data(bytes);
 		let signature = self.signature(convert, 2, at);
 		let pointer = self.temp(self.evaluator.parameter(signature, 0), at);
-		self.emit(Inst::data_address(pointer.place, data), pointer.ty, at);
+		self.draft.emit(Inst::data_address(pointer.place, data), pointer.ty, at);
 		let length = self.materialize(
 			Value::count(bytes.len),
 			self.evaluator.parameter(signature, 1),
@@ -5363,7 +5201,7 @@ impl Lowering {
 				"`{self.spoken(function, at)}` is a `prop`, so it belongs in a proposition",
 			);
 		}
-		let signature = if self.ghost
+		let signature = if self.draft.ghost
 			&& (self.is_prop(function) || self.evaluator.signature(function).result != 0)
 		{
 			self.evaluator.signature(function)
@@ -5410,7 +5248,7 @@ impl Lowering {
 		if self.watch.on {
 			self.watch.called.push(CalledAt { at: at, function: function });
 		}
-		if self.ghost && self.comparing(function, count) {
+		if self.draft.ghost && self.comparing(function, count) {
 			return self.applied(function, count, at);
 		}
 		let base = self.operands.len - count;
@@ -5420,7 +5258,7 @@ impl Lowering {
 			return kept;
 		}
 		let list = self.program.arguments.len;
-		let lent = self.nothing;
+		let lent = self.draft.nothing;
 		let several = false;
 		let grant: usize = TypeInfo::MUTABLE;
 		for i in 0..count {
@@ -5449,7 +5287,7 @@ impl Lowering {
 		for i in 0..count {
 			let argument = *self.operands.try_index(base + i).or_panic();
 			let want = self.evaluator.parameter(signature, i);
-			if i < 64 && !self.ghost && self.rooms(argument.ty, want) {
+			if i < 64 && !self.draft.ghost && self.rooms(argument.ty, want) {
 				roomed = roomed | (1 << i.into_u64());
 				self.program.roomed.push(self.program.arguments.len);
 				argument.ty = want;
@@ -5500,7 +5338,7 @@ impl Lowering {
 				at,
 				"`{self.spoken(function, at)}` is ideal, so its arguments must be known at compile time",
 			);
-		} else if self.ghost {
+		} else if self.draft.ghost {
 			self.fail(at, "a proposition cannot call `{self.spoken(function, at)}`");
 		} else {
 			self.descends(function, base, at);
@@ -5513,7 +5351,7 @@ impl Lowering {
 				result_size,
 			);
 			inst.offset = self.granted.into_usize();
-			self.emit(inst, returned, at);
+			self.draft.emit(inst, returned, at);
 			if self.comparing(function, count) && self.tells(function, base, count) {
 				self.learn(function, base, count, result, at);
 			}
@@ -5567,15 +5405,15 @@ impl Lowering {
 	}
 
 	mut method& refilled(pointer: Place, room: usize, at: usize) {
-		self.ghost = true;
-		self.insts.push(Inst::mark(Inst::GHOST));
+		self.draft.ghost = true;
+		self.draft.insts.push(Inst::mark(Inst::GHOST));
 		let run = self.pointee(room);
 		let item = self.evaluator.types.all.try_index(run).or_panic().of;
 		let head = self.deref(Operand::frame(room, pointer, false), at);
 		let length = self.measure(Operand::frame(self.raw, pointer, false), at);
 		let variable = self.slot(self.integer, at);
 		self.quantified += 1;
-		self.insts.push(Inst::bind(variable, at));
+		self.draft.insts.push(Inst::bind(variable, at));
 		let index = Operand::frame(self.integer, variable, false);
 		let slot = Operand::behind(
 			item,
@@ -5585,7 +5423,7 @@ impl Lowering {
 			false,
 		);
 		let held = self.temp(self.meta, at);
-		self.emit(Inst::number(held.place, self.sole(item).into_u64(), 0), held.ty, at);
+		self.draft.emit(Inst::number(held.place, self.sole(item).into_u64(), 0), held.ty, at);
 		let back = self.related(EQ, self.active(slot, at), held, at);
 		let inside = self.related(
 			AND,
@@ -5595,12 +5433,12 @@ impl Lowering {
 		);
 		let body = self.related(IMPLIES, inside, back, at);
 		let all = self.temp(self.known.boolean, at);
-		self.emit(Inst::every(all.place, variable, self.frame(body, at)), all.ty, at);
+		self.draft.emit(Inst::every(all.place, variable, self.frame(body, at)), all.ty, at);
 		let claim = Inst::claim(all.place, Inst::ROOMED);
 		claim.pointer = pointer;
-		self.emit(claim, all.ty, at);
-		self.insts.push(Inst::mark(Inst::REAL));
-		self.ghost = false;
+		self.draft.emit(claim, all.ty, at);
+		self.draft.insts.push(Inst::mark(Inst::REAL));
+		self.draft.ghost = false;
 	}
 
 	mut method& find(ty: usize, name: str, at: usize) -> usize {
@@ -5622,7 +5460,7 @@ impl Lowering {
 	mut method& sought(ty: usize, name: str, at: usize) -> usize {
 		let inner = ty;
 		while inner != 0 {
-			let found = self.evaluator.sought(inner, name, self.scope, at);
+			let found = self.evaluator.sought(inner, name, self.draft.scope, at);
 			if found is Some && (found as Some).kind == Value::FUNCTION {
 				return (found as Some).id();
 			}
@@ -5768,13 +5606,13 @@ impl Lowering {
 	}
 
 	mut method& descends(function: usize, base: usize, at: usize) {
-		if function != self.routine || !self.recurs(function, at) {
+		if function != self.draft.routine || !self.recurs(function, at) {
 			return;
 		}
 		let passed = *self.operands.try_index(base).or_panic();
-		let measure = self.locals.try_index(0).or_panic().operand;
-		self.ghost = true;
-		self.insts.push(Inst::mark(Inst::GHOST));
+		let measure = self.draft.locals.try_index(0).or_panic().operand;
+		self.draft.ghost = true;
+		self.draft.insts.push(Inst::mark(Inst::GHOST));
 		let zero = self.constant(Value::count(0), at);
 		let smaller = self.related(
 			AND,
@@ -5782,9 +5620,9 @@ impl Lowering {
 			self.related(LT, passed, measure, at),
 			at,
 		);
-		self.emit(Inst::claim(self.frame(smaller, at), Inst::SMALLER), smaller.ty, at);
-		self.insts.push(Inst::mark(Inst::REAL));
-		self.ghost = false;
+		self.draft.emit(Inst::claim(self.frame(smaller, at), Inst::SMALLER), smaller.ty, at);
+		self.draft.insts.push(Inst::mark(Inst::REAL));
+		self.draft.ghost = false;
 	}
 
 	mut method& direct(function: usize, arguments: usize, at: usize) -> Operand {
@@ -5841,7 +5679,7 @@ impl Lowering {
 			self.evaluator.settle(template, scope);
 		}
 		let plain: usize = if count == wanted { count } else { 0 };
-		let whole = self.nothing;
+		let whole = self.draft.nothing;
 		if count != wanted && count == 1 {
 			whole = self.expr(self.evaluator.binding(arguments, 0).value, 0);
 			self.evaluator.unify_parts(
@@ -5878,7 +5716,7 @@ impl Lowering {
 				);
 			self.operands.push(
 				if waits {
-					self.nothing
+					self.draft.nothing
 				} else {
 					self.inferring(arguments, parameters, i, first, scope, generics, bounds)
 				}
@@ -5896,7 +5734,7 @@ impl Lowering {
 				.try_index(self.evaluator.binding(arguments, i).value)
 				.or_panic().kind
 				== NUMBER
-				&& self.operands.try_index(base + i).or_panic().ty == self.nothing.ty
+				&& self.operands.try_index(base + i).or_panic().ty == self.draft.nothing.ty
 			{
 				let operand = self.inferring(
 					arguments,
@@ -6073,8 +5911,8 @@ impl Lowering {
 		);
 		let result = self.temp(ty, at);
 		self.store(result.part(write.ty, 0), write, at);
-		self.insts.push(
-			Inst::built(result.place, self.slots.try_index(result.place.slot).or_panic().size)
+		self.draft.insts.push(
+			Inst::built(result.place, self.draft.slots.try_index(result.place.slot).or_panic().size)
 		);
 		result
 	}
@@ -6140,7 +5978,7 @@ impl Lowering {
 		given: usize,
 		at: usize,
 	) -> Operand {
-		let values = self.evaluator.arguments(known, self.scope);
+		let values = self.evaluator.arguments(known, self.draft.scope);
 		let made = self.evaluator.call(method, values, at);
 		if made.kind != Value::FUNCTION {
 			self.fail(at, "`{self.name(method)}` is ideal, so it must return the function to call");
@@ -6194,8 +6032,8 @@ impl Lowering {
 	mut method& pack(given: usize, want: usize, at: usize) {
 		let count = self.evaluator.tree.count(given);
 		let info = *self.evaluator.types.all.try_index(want).or_panic();
-		if count == 0 && want == self.nothing.ty {
-			self.operands.push(self.nothing);
+		if count == 0 && want == self.draft.nothing.ty {
+			self.operands.push(self.draft.nothing);
 			return;
 		}
 		if !info.is_tuple() || info.count != count {
@@ -6209,7 +6047,7 @@ impl Lowering {
 
 	method& torn(whole: usize, rest: usize, at: usize) -> usize {
 		let info = *self.evaluator.types.all.try_index(whole).or_panic();
-		if rest == 0 && whole == self.nothing.ty {
+		if rest == 0 && whole == self.draft.nothing.ty {
 			return 0;
 		}
 		if !info.is_tuple() || info.count != rest {
@@ -6258,7 +6096,7 @@ impl Lowering {
 			}
 			let operand = self.expr(value, want);
 			let given = if self.lendable(operand.ty, want)
-				|| (!self.ghost && self.rooms(operand.ty, want))
+				|| (!self.draft.ghost && self.rooms(operand.ty, want))
 			{
 				operand.ty
 			} else {
@@ -6279,10 +6117,10 @@ impl Lowering {
 	}
 
 	mut method& negate(value: Operand, at: usize) -> Operand {
-		if self.ghost && value.ty == self.known.boolean {
+		if self.draft.ghost && value.ty == self.known.boolean {
 			let truth = Sized { place: self.frame(value, at), size: 0, ty: value.ty };
 			let to = self.temp(value.ty, at);
-			self.emit(Inst::relate(to.place, Inst::DENIED, truth, truth), to.ty, at);
+			self.draft.emit(Inst::relate(to.place, Inst::DENIED, truth, truth), to.ty, at);
 			return to;
 		}
 		let op = self.evaluator.op_of(self.find_method(value.ty, "not", at));
@@ -6352,12 +6190,12 @@ impl Lowering {
 		if facts && self.recalling {
 			self.revisited.push(current);
 		} else if facts && self.quiet(current.ty, name) {
-			self.guards.push(Guard { place: current, next: current.guard, quiet: true });
-			current.guard = self.guards.len - 1;
+			self.draft.guards.push(Guard { place: current, next: current.guard, quiet: true });
+			current.guard = self.draft.guards.len - 1;
 		} else if facts {
 			self.about(Inst::HOLD, current, Inst::GIVEN, at);
-			self.guards.push(Guard { place: current, next: current.guard, quiet: false });
-			current.guard = self.guards.len - 1;
+			self.draft.guards.push(Guard { place: current, next: current.guard, quiet: false });
+			current.guard = self.draft.guards.len - 1;
 		}
 		current
 	}
@@ -6382,7 +6220,7 @@ impl Lowering {
 		for i in 0..fields.count {
 			let field = self.evaluator.types.field(fields, i);
 			if field.name == name && field.ideal {
-				if !aimed && !self.ghost {
+				if !aimed && !self.draft.ghost {
 					self.fail(
 						at,
 						"`{name}` is an `ideal` field, so it is read only in a proposition",
@@ -6412,20 +6250,20 @@ impl Lowering {
 		let to = self.temp(self.integer, at);
 		let inst = Inst::about(Inst::IDEAL, whole, field);
 		inst.to = to.place;
-		self.emit(inst, whole.ty, at);
+		self.draft.emit(inst, whole.ty, at);
 		to
 	}
 
 	mut method& erased(node: usize, at: usize) -> Operand {
-		self.ghost = true;
-		self.insts.push(Inst::mark(Inst::GHOST));
+		self.draft.ghost = true;
+		self.draft.insts.push(Inst::mark(Inst::GHOST));
 		let value = self.expr(node, self.integer);
 		if value.ty != self.integer && !self.numeric(value.ty, at) {
 			self.fail(at, "an `ideal` field holds an `Integer`, found `{self.show(value.ty)}`");
 		}
 		let held = Operand::frame(value.ty, self.frame(value, at), false);
-		self.insts.push(Inst::mark(Inst::REAL));
-		self.ghost = false;
+		self.draft.insts.push(Inst::mark(Inst::REAL));
+		self.draft.ghost = false;
 		held
 	}
 
@@ -6433,7 +6271,7 @@ impl Lowering {
 		let inst = Inst::about(Inst::IDEALIZE, whole, field);
 		inst.from = value.place;
 		inst.list = value.ty;
-		self.emit(inst, whole.ty, at);
+		self.draft.emit(inst, whole.ty, at);
 	}
 
 	mut method& suppose(whole: Operand, field: usize, value: usize, at: usize) {
@@ -6505,11 +6343,11 @@ impl Lowering {
 			whole,
 			pointer,
 			position,
-			if self.ghost { Inst::STATED } else { Inst::INDEXED },
+			if self.draft.ghost { Inst::STATED } else { Inst::INDEXED },
 			at,
 		);
-		if self.ghost && self.unfolding.len != 0 && !self.shielded(index) {
-			self.reads.push(self.insts.len - 1);
+		if self.draft.ghost && self.unfolding.len != 0 && !self.shielded(index) {
+			self.reads.push(self.draft.insts.len - 1);
 		}
 		let found = Operand::behind(of, to, 0, whole.mutable, whole.perfect);
 		found.guard = whole.guard;
@@ -6535,11 +6373,11 @@ impl Lowering {
 		how: usize,
 		at: usize,
 	) -> Place {
-		let size: usize = if self.ghost { 0 } else { self.size(position.ty, at) };
+		let size: usize = if self.draft.ghost { 0 } else { self.size(position.ty, at) };
 		let place = self.frame(position, at);
 		let stride = self.size(self.evaluator.types.all.try_index(whole.ty).or_panic().of, at);
 		let to = self.slot(self.raw, at);
-		self.emit(
+		self.draft.emit(
 			Inst::element(
 				to,
 				pointer,
@@ -6576,10 +6414,10 @@ impl Lowering {
 	) -> Operand {
 		let info = *self.evaluator.types.all.try_index(whole.ty).or_panic();
 		let start = self.step(whole, pointer, low, Inst::SLICED, at);
-		let stated = self.ghost;
+		let stated = self.draft.ghost;
 		if !stated {
-			self.ghost = true;
-			self.insts.push(Inst::mark(Inst::GHOST));
+			self.draft.ghost = true;
+			self.draft.insts.push(Inst::mark(Inst::GHOST));
 		}
 		let length = if info.kind == TypeInfo::ARRAY {
 			self.constant(Value::count(info.count), at)
@@ -6596,7 +6434,7 @@ impl Lowering {
 		if stated {
 			self.doubt(inside.place, inside.ty, at);
 		} else {
-			self.emit(Inst::claim(inside.place, Inst::INSIDE), inside.ty, at);
+			self.draft.emit(Inst::claim(inside.place, Inst::INSIDE), inside.ty, at);
 		}
 		let cut = self.related(
 			EQ,
@@ -6604,10 +6442,10 @@ impl Lowering {
 			self.related(SUB, high, low, at),
 			at,
 		);
-		self.emit(Inst::claim(cut.place, Inst::GIVEN), cut.ty, at);
+		self.draft.emit(Inst::claim(cut.place, Inst::GIVEN), cut.ty, at);
 		if !stated {
-			self.insts.push(Inst::mark(Inst::REAL));
-			self.ghost = false;
+			self.draft.insts.push(Inst::mark(Inst::REAL));
+			self.draft.ghost = false;
 		}
 		let found = Operand::behind(
 			self.evaluator.types.sequence(TypeInfo::ARRAY_HEAD, info.of, 0),
@@ -6622,7 +6460,7 @@ impl Lowering {
 
 	mut method& table(base: usize, at: usize) -> Option<Operand> {
 		let kind = self.evaluator.tree.nodes.try_index(base).or_panic().kind;
-		let known = if self.ghost || (kind != NAME && kind != PATH) {
+		let known = if self.draft.ghost || (kind != NAME && kind != PATH) {
 			Option<Value>::None()
 		} else {
 			self.ideal(base)
@@ -6637,7 +6475,11 @@ impl Lowering {
 		let bytes = String::new();
 		encode(self.evaluator, known as Some, ty, at, &mut bytes.bytes);
 		let pointer = self.slot(self.raw, at);
-		self.emit(Inst::data_address(pointer, self.data(bytes.leak().as_str())), self.raw, at);
+		self.draft.emit(
+			Inst::data_address(pointer, self.data(bytes.leak().as_str())),
+			self.raw,
+			at,
+		);
 		Option<Operand>::Some(Operand::behind(ty, pointer, 0, false, false))
 	}
 
@@ -6670,7 +6512,7 @@ impl Lowering {
 				0
 			};
 			if run != 0 {
-				if !self.ghost {
+				if !self.draft.ghost {
 					self.narrow(current, run, false, at);
 				}
 				current = current.member(run);
@@ -6696,7 +6538,7 @@ impl Lowering {
 			self.fail(at, "a `{self.show(base.ty)}` cannot be sliced");
 		}
 		let method = self.find_method(base.ty, "index", at);
-		let item = if self.ghost { self.indexed(method) } else { NONE };
+		let item = if self.draft.ghost { self.indexed(method) } else { NONE };
 		if item != NONE {
 			return self.item_at(base, method, item, index, at);
 		}
@@ -6743,20 +6585,23 @@ impl Lowering {
 		let names = self.evaluator.tree.declarations
 			.try_index(info.declaration)
 			.or_panic().parameters;
-		let first = self.locals.len;
-		self.locals.push(Variable { name: self.evaluator.binding(names, 0).name, operand: base });
-		self.locals.push(Variable {
+		let first = self.draft.locals.len;
+		self.draft.locals.push(Variable {
+			name: self.evaluator.binding(names, 0).name,
+			operand: base,
+		});
+		self.draft.locals.push(Variable {
 			name: self.evaluator.binding(names, 1).name,
 			operand: position,
 		});
 		let hidden = replace(usize)(&mut self.hidden, first);
-		let scope = replace(usize)(&mut self.scope, info.scope);
+		let scope = replace(usize)(&mut self.draft.scope, info.scope);
 		let through = replace(str)(&mut self.through, "");
 		let place = self.expr(item, 0);
-		self.insts.try_index(self.insts.len - 1).or_panic().at = at;
-		self.locals.truncate(first);
+		self.draft.insts.try_index(self.draft.insts.len - 1).or_panic().at = at;
+		self.draft.locals.truncate(first);
 		self.hidden = hidden;
-		self.scope = scope;
+		self.draft.scope = scope;
 		self.through = through;
 		let of = self.pointee(self.evaluator.signature(method).result);
 		if place.ty == of {
@@ -6840,7 +6685,7 @@ impl Lowering {
 		let own = if known is None {
 			Option<usize>::None()
 		} else {
-			self.evaluator.settled(left, self.scope)
+			self.evaluator.settled(left, self.draft.scope)
 		};
 		if own is Some {
 			let second = if (own as Some) == 0 {
@@ -6889,7 +6734,7 @@ impl Lowering {
 		if inner.kind != CALL {
 			return Option<Value>::None();
 		}
-		let callee = self.evaluator.eval(Call::of(&inner).callee, self.scope);
+		let callee = self.evaluator.eval(Call::of(&inner).callee, self.draft.scope);
 		if callee.kind != Value::BUILTIN
 			|| (callee.id() != builtin::NEEDS_DROP && callee.id() != builtin::POINTER_FREE)
 			|| self.asked(Call::of(&inner).arguments)
@@ -6909,15 +6754,15 @@ impl Lowering {
 		let result = self.temp(self.known.boolean, at);
 		let first = self.condition(binary.left);
 		self.store(result, first, at);
-		let forms = self.typed.clone();
-		self.open(Inst::test(result.place, 1, self.slots.len));
+		let forms = self.draft.typed.clone();
+		self.draft.open(Inst::test(result.place, 1, self.draft.slots.len));
 		if binary.operator == OR {
-			self.insts.push(Inst::mark(Inst::ELSE));
+			self.draft.insts.push(Inst::mark(Inst::ELSE));
 		}
 		let second = self.condition(binary.right);
 		self.store(result, second, at);
-		self.close();
-		self.typed = forms;
+		self.draft.close();
+		self.draft.typed = forms;
 		result
 	}
 
@@ -6925,7 +6770,7 @@ impl Lowering {
 		if binary.operator == IS {
 			return self.tested(binary, at);
 		}
-		if self.ghost {
+		if self.draft.ghost {
 			let first = self.leftmost(binary.left);
 			let settled = if binary.operator == OR {
 				self.asks(first)
@@ -6963,10 +6808,12 @@ impl Lowering {
 	}
 
 	mut method& invert(divisor: Operand) -> bool {
-		if !self.evaluator.types.all.try_index(divisor.ty).or_panic().float || self.insts.len == 0 {
+		if !self.evaluator.types.all.try_index(divisor.ty).or_panic().float
+			|| self.draft.insts.len == 0
+		{
 			return false;
 		}
-		let literal = self.insts[self.insts.len - 1];
+		let literal = self.draft.insts[self.draft.insts.len - 1];
 		if literal.kind != Inst::LITERAL
 			|| literal.to != divisor.place
 			|| (literal.count != 4 && literal.count != 8)
@@ -6998,7 +6845,7 @@ impl Lowering {
 		if payload is Some {
 			return payload as Some;
 		}
-		let target = self.evaluator.value_type(cast.target, self.scope);
+		let target = self.evaluator.value_type(cast.target, self.draft.scope);
 		if target == self.rational {
 			return self.exact(cast.value, at);
 		}
@@ -7051,14 +6898,14 @@ impl Lowering {
 		if self.evaluator.tree.count(call.arguments) != 2 {
 			self.fail(at, "`forge` takes the reference type and the address, `forge(&T, n)`");
 		}
-		if !self.trusted {
+		if !self.draft.trusted {
 			self.fail(
 				at,
 				"`forge` makes a reference from a number, and only a `by \{trustme\}` function may do that",
 			);
 		}
 		let written = self.evaluator.binding(call.arguments, 0).value;
-		let target = self.evaluator.type_at(written, self.scope);
+		let target = self.evaluator.type_at(written, self.draft.scope);
 		if !self.pointer_like(target) {
 			self.fail(
 				at,
@@ -7086,7 +6933,7 @@ impl Lowering {
 		if value.ty == target {
 			return value;
 		}
-		if base == value.ty && !self.ghost {
+		if base == value.ty && !self.draft.ghost {
 			let name = self.show(target);
 			let facts = self.evaluator.types.all.try_index(target).or_panic().facts;
 			self.fail(
@@ -7105,7 +6952,7 @@ impl Lowering {
 			return self.unrefined(value, target, at);
 		}
 		if self.kind(value.ty) == TypeInfo::REF
-			&& !self.trusted
+			&& !self.draft.trusted
 			&& !self.relaxed(value.ty, target)
 			&& !borrowed
 		{
@@ -7116,7 +6963,7 @@ impl Lowering {
 		}
 		if self.kind(value.ty) == TypeInfo::SHAPE
 			&& !self.is_member(target, value.ty)
-			&& !self.trusted
+			&& !self.draft.trusted
 		{
 			self.fail(
 				at,
@@ -7170,7 +7017,7 @@ impl Lowering {
 			|| united
 			|| self.widens(value.ty, target)
 			|| self.widens(target, value.ty);
-		if !checked && !self.trusted {
+		if !checked && !self.draft.trusted {
 			self.fail(
 				at,
 				"nothing checks a cast from `{self.show(value.ty)}` to `{self.show(target)}`, so it needs a `by \{trustme\}` function",
@@ -7199,9 +7046,13 @@ impl Lowering {
 			let view = Operand::frame(target, self.peek(value, at), true).guarded(value);
 			if !value.indirect && !value.fresh {
 				view.place = self.slot(target, at);
-				self.emit(Inst::copy(view.place, value.place, self.size(target, at)), target, at);
+				self.draft.emit(
+					Inst::copy(view.place, value.place, self.size(target, at)),
+					target,
+					at,
+				);
 			}
-			self.emit(Inst::view(view.place), target, at);
+			self.draft.emit(Inst::view(view.place), target, at);
 			return view;
 		}
 		if !plain && self.size(target, at) != self.size(value.ty, at) {
@@ -7217,7 +7068,10 @@ impl Lowering {
 			self.store(member, held.member(target), at);
 			return member;
 		}
-		if self.ghost && self.kind(target) == TypeInfo::STRUCT && self.narrows(value.ty, target) {
+		if self.draft.ghost
+			&& self.kind(target) == TypeInfo::STRUCT
+			&& self.narrows(value.ty, target)
+		{
 			value = value.member(target);
 		}
 		let changed = self.temp(target, at);
@@ -7230,7 +7084,7 @@ impl Lowering {
 				false,
 				false,
 			);
-			self.emit(
+			self.draft.emit(
 				Inst::about(Inst::SHARE, whole, if pooled { Inst::POOLED } else { Inst::UNITED }),
 				if pooled { target } else { value.ty },
 				at,
@@ -7240,15 +7094,15 @@ impl Lowering {
 	}
 
 	mut method& unrefined(value: Operand, target: usize, at: usize) -> Operand {
-		if self.ghost || (value.fresh && !value.indirect) {
+		if self.draft.ghost || (value.fresh && !value.indirect) {
 			return self.field(value, "", false, at);
 		}
-		let index = self.form(value);
-		if index != self.typed.len {
-			let form = *self.typed.try_index(index).or_panic();
+		let index = self.draft.form(value);
+		if index != self.draft.typed.len {
+			let form = *self.draft.typed.try_index(index).or_panic();
 			let next = if form.slot == form.declared { form.first } else { form.slot + 1 };
-			self.store(self.whole(next), self.field(value, "", false, at), at);
-			return self.become(index, next, Inst::PROVEN, at);
+			self.store(self.draft.whole(next), self.field(value, "", false, at), at);
+			return self.draft.become(index, next, Inst::PROVEN, at);
 		}
 		let name = self.show(value.ty);
 		self.fail(
@@ -7304,7 +7158,7 @@ impl Lowering {
 		{
 			return Option<Operand>::Some(self.method(place, name, given, 0, at));
 		}
-		if self.ghost {
+		if self.draft.ghost {
 			return Option<Operand>::Some(place);
 		}
 		let copy = self.temp(place.ty, at);
@@ -7328,7 +7182,7 @@ impl Lowering {
 			return Option<Operand>::None();
 		}
 		self.receiving = 0;
-		if self.ghost {
+		if self.draft.ghost {
 			return Option<Operand>::Some(place);
 		}
 		let made = self.temp(place.ty, at);
@@ -7337,7 +7191,7 @@ impl Lowering {
 	}
 
 	mut method& refine(value: Operand, target: usize, at: usize) -> Operand {
-		if self.ghost {
+		if self.draft.ghost {
 			self.fail(
 				at,
 				"a proposition cannot make a `{self.show(target)}`; state it of the `{self.show(value.ty)}`",
@@ -7346,8 +7200,8 @@ impl Lowering {
 		let made = self.temp(target, at);
 		self.keeps(value, value.ty, at);
 		self.store(made.part(value.ty, 0), value, at);
-		self.insts.push(
-			Inst::built(made.place, self.slots.try_index(made.place.slot).or_panic().size)
+		self.draft.insts.push(
+			Inst::built(made.place, self.draft.slots.try_index(made.place.slot).or_panic().size)
 		);
 		self.about(Inst::HOLD, made, Inst::PROVEN, at);
 		made
@@ -7413,8 +7267,8 @@ impl Lowering {
 			self.keeps(operand, field.ty, within);
 			self.store(result.part(field.ty, field.offset), operand, within);
 		}
-		self.insts.push(
-			Inst::built(result.place, self.slots.try_index(result.place.slot).or_panic().size)
+		self.draft.insts.push(
+			Inst::built(result.place, self.draft.slots.try_index(result.place.slot).or_panic().size)
 		);
 		for i in 0..self.operands.len - held {
 			let index = *self.evaluator.chosen.try_index(chosen + i).or_panic();
@@ -7477,7 +7331,7 @@ impl Lowering {
 	}
 
 	mut method& literal(literal: Literal, at: usize) -> Operand {
-		let ty = self.evaluator.type_at(literal.ty, self.scope);
+		let ty = self.evaluator.type_at(literal.ty, self.draft.scope);
 		if self.kind(ty) != TypeInfo::STRUCT {
 			self.fail(at, "`{self.show(ty)}` is not a struct");
 		}
@@ -7561,8 +7415,8 @@ impl Lowering {
 			self.store(self.operands.pop().or_panic(), value, at);
 		}
 		self.omitted(result, fields, chosen, at);
-		self.insts.push(
-			Inst::built(result.place, self.slots.try_index(result.place.slot).or_panic().size)
+		self.draft.insts.push(
+			Inst::built(result.place, self.draft.slots.try_index(result.place.slot).or_panic().size)
 		);
 		let last = self.evaluator.tree.count(literal.fields);
 		while self.operands.len != erased {
@@ -7583,7 +7437,7 @@ impl Lowering {
 	mut method& tuple(members: usize, expected: usize, at: usize) -> Operand {
 		let count = self.evaluator.tree.count(members);
 		if count == 0 {
-			return self.nothing;
+			return self.draft.nothing;
 		}
 		let wanted = *self.evaluator.types.all.try_index(expected).or_panic();
 		let known = wanted.is_tuple() && wanted.count == count;
@@ -7637,8 +7491,8 @@ impl Lowering {
 			self.store(result.part(field.ty, field.offset), operand, within);
 		}
 		self.operands.truncate(base);
-		self.insts.push(
-			Inst::built(result.place, self.slots.try_index(result.place.slot).or_panic().size)
+		self.draft.insts.push(
+			Inst::built(result.place, self.draft.slots.try_index(result.place.slot).or_panic().size)
 		);
 		result
 	}
@@ -7652,13 +7506,13 @@ impl Lowering {
 		let filler: usize = 0;
 		if repeated {
 			let repeat = Repeat::of(&found);
-			count = self.evaluator.count(repeat.count, self.scope);
+			count = self.evaluator.count(repeat.count, self.draft.scope);
 			filler = repeat.value;
 		} else {
 			items = Items::of(&found).items;
 			count = self.evaluator.tree.count(items);
 		}
-		let first = self.nothing;
+		let first = self.draft.nothing;
 		let taken = expected == 0 && count != 0;
 		if taken {
 			first = self.expr(
@@ -7706,7 +7560,7 @@ impl Lowering {
 			if truth {
 				self.block(branch.then, 0);
 			}
-			return self.nothing;
+			return self.draft.nothing;
 		}
 		if truth {
 			self.block(branch.then, expected)
@@ -7722,7 +7576,7 @@ impl Lowering {
 		}
 		let condition = self.condition(branch.condition);
 		let place = self.frame(condition, at);
-		let before = self.typed.clone();
+		let before = self.draft.typed.clone();
 		self.ask(place, condition.fresh);
 		let then = self.block(
 			branch.then,
@@ -7732,21 +7586,21 @@ impl Lowering {
 				expected
 			},
 		);
-		let ours = replace(Vec<Form>)(&mut self.typed, before);
+		let ours = replace(Vec<Form>)(&mut self.draft.typed, before);
 		if branch.otherwise == 0 {
-			self.close();
-			return self.nothing;
+			self.draft.close();
+			return self.draft.nothing;
 		}
 		if self.is_never(then.ty) {
-			self.insts.push(Inst::mark(Inst::ELSE));
+			self.draft.insts.push(Inst::mark(Inst::ELSE));
 			let otherwise = self.expr(branch.otherwise, expected);
-			self.close();
+			self.draft.close();
 			return otherwise;
 		}
 		let result = self.temp(then.ty, at);
 		self.keeps(then, result.ty, at);
 		self.store(result, then, at);
-		self.insts.push(Inst::mark(Inst::ELSE));
+		self.draft.insts.push(Inst::mark(Inst::ELSE));
 		let otherwise = self.expr(
 			branch.otherwise,
 			if expected == 0 { result.ty } else { expected },
@@ -7754,12 +7608,12 @@ impl Lowering {
 		self.fits(otherwise.ty, result.ty, self.evaluator.at(branch.otherwise));
 		self.keeps(otherwise, result.ty, at);
 		self.store(result, otherwise, at);
-		self.close();
+		self.draft.close();
 		if self.is_never(otherwise.ty) {
-			self.typed = ours;
+			self.draft.typed = ours;
 		} else {
-			for i in 0..self.typed.len.min(ours.len) {
-				let form = self.typed.try_index(i) as Some;
+			for i in 0..self.draft.typed.len.min(ours.len) {
+				let form = self.draft.typed.try_index(i) as Some;
 				if form.slot != (ours.try_index(i) as Some).slot {
 					form.slot = form.declared;
 				}
@@ -7801,19 +7655,19 @@ impl Lowering {
 	mut method& forked(branch: If, at: usize) -> Operand {
 		let condition = self.condition(branch.condition);
 		let place = self.frame(condition, at);
-		let before = self.typed.clone();
+		let before = self.draft.typed.clone();
 		self.ask(place, condition.fresh);
 		self.ended(branch.then);
-		self.typed = before;
-		self.insts.push(Inst::mark(Inst::ELSE));
+		self.draft.typed = before;
+		self.draft.insts.push(Inst::mark(Inst::ELSE));
 		self.ended(branch.otherwise);
-		self.close();
-		self.diverged
+		self.draft.close();
+		self.draft.diverged
 	}
 
 	mut method& ended(node: usize) {
-		self.last = self.ending(node);
-		let value = self.expr(node, self.result);
+		self.draft.last = self.ending(node);
+		let value = self.expr(node, self.draft.result);
 		if !self.is_never(value.ty) {
 			self.give(value, self.evaluator.at(node));
 		}
@@ -7845,7 +7699,9 @@ impl Lowering {
 	}
 
 	mut method& instant(call: Call, at: usize) -> Operand {
-		let declaration = self.evaluator.functions.try_index(self.routine).or_panic().declaration;
+		let declaration = self.evaluator.functions
+			.try_index(self.draft.routine)
+			.or_panic().declaration;
 		if !self.promising
 			|| !self.evaluator.tree.declarations.try_index(declaration).or_panic().trusted
 			|| self.evaluator.tree.count(call.arguments) != 1
@@ -7879,13 +7735,13 @@ impl Lowering {
 				return self.made(receiver, method, applied.arguments, call.arguments, at);
 			}
 		}
-		if self.ghost && target.kind == NAME {
+		if self.draft.ghost && target.kind == NAME {
 			let stated = self.stated_call(call, Named::of(&target).name, at);
 			if stated is Some {
 				return stated as Some;
 			}
 		}
-		let hollow = self.evaluator.hollow(call, self.scope);
+		let hollow = self.evaluator.hollow(call, self.draft.scope);
 		if hollow != 0 {
 			return self.temp(hollow, at);
 		}
@@ -7905,7 +7761,7 @@ impl Lowering {
 				.or_panic();
 			return self.method(callee, "call", call.arguments, 0, at);
 		}
-		let callee = self.evaluator.eval(call.callee, self.scope);
+		let callee = self.evaluator.eval(call.callee, self.draft.scope);
 		if callee.kind == Value::BUILTIN && callee.id() == builtin::ADDRESS {
 			return self.located(call, at);
 		}
@@ -7923,9 +7779,9 @@ impl Lowering {
 			if callee.id() != builtin::HAS_MEMBER {
 				let of = self.evaluator.type_at(
 					self.evaluator.binding(call.arguments, 0).value,
-					self.scope,
+					self.draft.scope,
 				);
-				self.emit(Inst::ask(answer.place, callee.id(), of), answer.ty, at);
+				self.draft.emit(Inst::ask(answer.place, callee.id(), of), answer.ty, at);
 			}
 			return answer;
 		}
@@ -7947,7 +7803,7 @@ impl Lowering {
 			return self.unfold(callee.id(), call.arguments, at);
 		}
 		if self.evaluator.templated(callee.id()) is Some {
-			return self.inferred(callee.id(), self.nothing, 0, call.arguments, expected, at);
+			return self.inferred(callee.id(), self.draft.nothing, 0, call.arguments, expected, at);
 		}
 		self.direct(callee.id(), call.arguments, at)
 	}
@@ -7967,7 +7823,7 @@ impl Lowering {
 		let info = *self.evaluator.functions.try_index(prop).or_panic();
 		let declaration = *self.evaluator.tree.declarations.try_index(info.declaration).or_panic();
 		let count = self.evaluator.tree.count(arguments);
-		if !self.ghost {
+		if !self.draft.ghost {
 			self.fail(at, "`{declaration.name}` is a `prop`, so it belongs in a proposition");
 		}
 		if self.evaluator.tree.count(declaration.parameters) != count {
@@ -8037,18 +7893,18 @@ impl Lowering {
 	mut method& expand(prop: usize, given: &Vec<Operand>, truth: bool, at: usize) -> Operand {
 		let info = *self.evaluator.functions.try_index(prop).or_panic();
 		let declaration = *self.evaluator.tree.declarations.try_index(info.declaration).or_panic();
-		let base = self.locals.len;
+		let base = self.draft.locals.len;
 		for i in 0..given.len {
-			self.locals.push(Variable {
+			self.draft.locals.push(Variable {
 				name: self.evaluator.binding(declaration.parameters, i).name,
 				operand: given[i],
 			});
 		}
 		let hidden = self.hidden;
-		let scope = self.scope;
+		let scope = self.draft.scope;
 		let through = self.through;
 		self.hidden = base;
-		self.scope = info.scope;
+		self.draft.scope = info.scope;
 		self.through = "";
 		self.unfolding.push(prop);
 		self.entered.push(self.flipped);
@@ -8073,7 +7929,7 @@ impl Lowering {
 		self.unfolding.pop();
 		if self.recurring.contains(&prop) {
 			for i in first..self.reads.len {
-				self.insts
+				self.draft.insts
 					.try_index(*(self.reads.try_index(i) as Some))
 					.or_panic().count = Inst::FLOORED;
 			}
@@ -8088,15 +7944,15 @@ impl Lowering {
 			);
 		}
 		self.through = through;
-		self.scope = scope;
+		self.draft.scope = scope;
 		self.hidden = hidden;
-		self.locals.truncate(base);
+		self.draft.locals.truncate(base);
 		if !self.recurring.contains(&prop) {
 			return value;
 		}
 		let named = self.atom(prop, given, at);
 		let defined = self.related(IFF, named, value, at);
-		self.emit(Inst::claim(self.frame(defined, at), Inst::GIVEN), defined.ty, at);
+		self.draft.emit(Inst::claim(self.frame(defined, at), Inst::GIVEN), defined.ty, at);
 		named
 	}
 
@@ -8151,15 +8007,15 @@ impl Lowering {
 		for i in 0..count {
 			given.push(*self.operands.try_index(base + i).or_panic());
 		}
-		self.ghost = true;
-		self.insts.push(Inst::mark(Inst::GHOST));
+		self.draft.ghost = true;
+		self.draft.insts.push(Inst::mark(Inst::GHOST));
 		let applied = self.opaque(function, &given, at);
 		let same = self.related(IFF, result, applied, at);
 		let claim = Inst::claim(self.frame(same, at), Inst::QUIETLY);
 		claim.size = self.request(function);
-		self.emit(claim, same.ty, at);
-		self.insts.push(Inst::mark(Inst::REAL));
-		self.ghost = false;
+		self.draft.emit(claim, same.ty, at);
+		self.draft.insts.push(Inst::mark(Inst::REAL));
+		self.draft.ghost = false;
 	}
 
 	mut method& applied(function: usize, count: usize, at: usize) -> Operand {
@@ -8202,7 +8058,7 @@ impl Lowering {
 		}
 		let body = self.expand(function, given, true, at);
 		let defined = self.related(IFF, named, body, at);
-		self.emit(Inst::claim(self.frame(defined, at), Inst::UNFOLDS), defined.ty, at);
+		self.draft.emit(Inst::claim(self.frame(defined, at), Inst::UNFOLDS), defined.ty, at);
 		named
 	}
 
@@ -8210,7 +8066,7 @@ impl Lowering {
 		let chain = self.temp(self.integer, at);
 		let head = Inst::number(chain.place, function.into_u64(), 0);
 		head.list = self.request(function) + 1;
-		self.emit(head, chain.ty, at);
+		self.draft.emit(head, chain.ty, at);
 		for i in 0..given.len {
 			let argument = given[i];
 			let value = if self.kind(argument.ty) == TypeInfo::REF {
@@ -8372,7 +8228,7 @@ impl Lowering {
 
 	mut method& atom(prop: usize, given: &Vec<Operand>, at: usize) -> Operand {
 		let chain = self.temp(self.integer, at);
-		self.emit(Inst::named(chain.place, prop), chain.ty, at);
+		self.draft.emit(Inst::named(chain.place, prop), chain.ty, at);
 		for i in 0..given.len {
 			let argument = *(given.try_index(i) as Some);
 			let run = self.is_run(argument.ty);
@@ -8406,7 +8262,9 @@ impl Lowering {
 	}
 
 	method& handed(frame: usize, position: usize) -> Operand {
-		self.locals.try_index(*self.bases.try_index(frame).or_panic() + position).or_panic().operand
+		self.draft.locals
+			.try_index(*self.bases.try_index(frame).or_panic() + position)
+			.or_panic().operand
 	}
 
 	method& is_handed(frame: usize, position: usize, node: usize) -> bool {
@@ -8496,7 +8354,7 @@ impl Lowering {
 		let values = self.temp(self.integer, at);
 		let inst = Inst::about(Inst::LENGTH, pointer, Inst::VALUES);
 		inst.to = values.place;
-		self.emit(inst, pointer.ty, at);
+		self.draft.emit(inst, pointer.ty, at);
 		values
 	}
 
@@ -8510,7 +8368,7 @@ impl Lowering {
 		let first = Sized { place: self.frame(left, at), size: 0, ty: left.ty };
 		let second = Sized { place: self.frame(right, at), size: 0, ty: right.ty };
 		let to = self.temp(ty, at);
-		self.emit(Inst::relate(to.place, operator, first, second), ty, at);
+		self.draft.emit(Inst::relate(to.place, operator, first, second), ty, at);
 		to
 	}
 
@@ -8518,7 +8376,10 @@ impl Lowering {
 		if self.evaluator.tree.count(arguments) == 0 {
 			return false;
 		}
-		let of = self.evaluator.type_at(self.evaluator.binding(arguments, 0).value, self.scope);
+		let of = self.evaluator.type_at(
+			self.evaluator.binding(arguments, 0).value,
+			self.draft.scope,
+		);
 		self.evaluator.tainted(of)
 	}
 
@@ -8546,21 +8407,23 @@ impl Lowering {
 			|| kind == LITERAL
 			|| ((kind == LIST || kind == REPEAT)
 				&& (expected == 0 || self.kind(expected) == TypeInfo::ARRAY));
-		if self.ghost && kind == IF {
+		if self.draft.ghost && kind == IF {
 			let covered = Vec<str>::new();
 			return self.chosen(If::of(&found), &mut covered, at);
 		}
-		if self.ghost && kind == BLOCK {
+		if self.draft.ghost && kind == BLOCK {
 			let covered = Vec<str>::new();
 			return self.armed(Block::of(&found), &covered, at);
 		}
-		if self.ghost && self.listed(node) != NONE {
+		if self.draft.ghost && self.listed(node) != NONE {
 			let known = self.ideal(node);
 			if known is Some && (known as Some).kind == Value::TYPE {
 				return self.constant(known as Some, at);
 			}
 		}
-		if self.ghost && (kind == FORMAT || kind == LITERAL || kind == LIST || kind == REPEAT) {
+		if self.draft.ghost
+			&& (kind == FORMAT || kind == LITERAL || kind == LIST || kind == REPEAT)
+		{
 			self.fail(at, "this cannot appear in a proposition yet");
 		}
 		if kind == FORALL {
@@ -8571,7 +8434,7 @@ impl Lowering {
 		}
 		if !pieces {
 			let known = self.ideal(node);
-			if known is Some && self.ghost {
+			if known is Some && self.draft.ghost {
 				if (known as Some).kind == Value::FUNCTION {
 					return self.constant(self.evaluator.plain(known as Some, at), at);
 				}
@@ -8586,7 +8449,7 @@ impl Lowering {
 			let own = if known is None {
 				Option<usize>::None()
 			} else {
-				self.evaluator.settled(node, self.scope)
+				self.evaluator.settled(node, self.draft.scope)
 			};
 			if own is Some {
 				return self.materialize(
@@ -8641,12 +8504,12 @@ impl Lowering {
 			self.flipped += 1;
 			self.odd = !self.odd;
 			let inner = self.expr(unary.operand, expected);
-			if self.ghost {
+			if self.draft.ghost {
 				inner = self.settle(inner, at);
 			}
 			self.odd = !self.odd;
 			self.flipped -= 1;
-			if self.ghost && unary.operator == NEG && inner.ty == self.rational {
+			if self.draft.ghost && unary.operator == NEG && inner.ty == self.rational {
 				let zero = self.constant(Value::count(0), at);
 				return self.related(SUB, zero, inner, at);
 			}
@@ -8718,7 +8581,7 @@ impl Lowering {
 			return self.list(found, expected, at);
 		}
 		if kind == IF {
-			return if node == self.last && self.decidable(If::of(&found).condition) is None {
+			return if node == self.draft.last && self.decidable(If::of(&found).condition) is None {
 				self.forked(If::of(&found), at)
 			} else {
 				self.branch(If::of(&found), expected, at)
@@ -8736,30 +8599,24 @@ impl Lowering {
 		self.fail(at, "this exists only at compile time")
 	}
 
-	method& rank(name: str) -> usize {
-		let i = self.locals.len;
-		while i != 0 {
-			i -= 1;
-			if self.locals.try_index(i).or_panic().name == name {
-				return i;
-			}
-		}
-		self.locals.len
-	}
-
 	mut method& variable(name: str, at: usize) -> Option<Operand> {
 		let found = self.local(name);
-		if self.captured.count == 0 || found is None {
+		if self.draft.captured.count == 0 || found is None {
 			return found;
 		}
-		let rank = self.rank(name);
-		if rank < self.enclosed || rank >= self.enclosed + self.captured.count {
+		let rank = self.draft.rank(name);
+		if rank < self.draft.enclosed || rank >= self.draft.enclosed + self.draft.captured.count {
 			return found;
 		}
 		let capture = *self.captures.held
-			.try_index(self.captured.start + rank - self.enclosed)
+			.try_index(self.draft.captured.start + rank - self.draft.enclosed)
 			.or_panic();
-		let held = self.field(self.locals.try_index(0).or_panic().operand, capture.name, false, at);
+		let held = self.field(
+			self.draft.locals.try_index(0).or_panic().operand,
+			capture.name,
+			false,
+			at,
+		);
 		Option<Operand>::Some(if capture.borrowed { self.deref(held, at) } else { held })
 	}
 
@@ -8769,11 +8626,11 @@ impl Lowering {
 		if found is Some {
 			span = *(found as Some);
 		}
-		self.captured = span;
-		self.enclosed = self.locals.len;
+		self.draft.captured = span;
+		self.draft.enclosed = self.draft.locals.len;
 		for i in 0..span.count {
 			let capture = *self.captures.held.try_index(span.start + i).or_panic();
-			self.locals.push(Variable {
+			self.draft.locals.push(Variable {
 				name: capture.name,
 				operand: Operand::frame(capture.ty, Place::none(), false),
 			});
@@ -8835,7 +8692,7 @@ impl Lowering {
 		);
 		let body = self.evaluator.tree.list(&fields);
 		let members = self.evaluator.tree.list(&items);
-		let ty = self.evaluator.nominal(TypeInfo::STRUCT, body, members, self.scope);
+		let ty = self.evaluator.nominal(TypeInfo::STRUCT, body, members, self.draft.scope);
 		self.evaluator.types.all.try_index(ty).or_panic().name = "fn";
 		let call = self.evaluator.method_named(ty, "call", at).or_panic();
 		self.evaluator.named.insert(ty, call);
@@ -8851,25 +8708,28 @@ impl Lowering {
 	}
 
 	method& unbound(ty: usize) -> bool {
-		self.is_never(self.result)
+		self.is_never(self.draft.result)
 			&& self.evaluator.working.len != 0
-			&& *self.evaluator.working.last() == self.routine
+			&& *self.evaluator.working.last() == self.draft.routine
 	}
 
 	mut method& reused(capture: Capture, node: usize, at: usize) -> bool {
-		let rank = self.rank(capture.name);
+		let rank = self.draft.rank(capture.name);
 		if (self.kind(capture.ty) == TypeInfo::REF
 			&& !self.evaluator.types.all.try_index(capture.ty).or_panic().mutable)
-			|| (rank >= self.enclosed && rank < self.enclosed + self.captured.count)
+			|| (rank >= self.draft.enclosed
+				&& rank < self.draft.enclosed + self.draft.captured.count)
 		{
 			return true;
 		}
-		if self.loops.len != 0 && rank < self.loops.last().locals {
+		if self.draft.loops.len != 0 && rank < self.draft.loops.last().locals {
 			self.because(capture.name, Reason::LOOPED, at);
 			return true;
 		}
 		let limit = self.evaluator.tree.declarations
-			.try_index(self.evaluator.functions.try_index(self.routine).or_panic().declaration)
+			.try_index(
+				self.evaluator.functions.try_index(self.draft.routine).or_panic().declaration
+			)
 			.or_panic().body;
 		for i in node + 1..limit {
 			let found = self.evaluator.tree.nodes.try_index(i).or_panic();
@@ -8886,7 +8746,7 @@ impl Lowering {
 		let held = self.local(name).or_panic();
 		if !held.indirect {
 			self.captures.reasons.push(Reason {
-				function: self.routine,
+				function: self.draft.routine,
 				slot: held.place.slot,
 				why: why,
 				at: at,
@@ -8912,7 +8772,7 @@ impl Lowering {
 	mut method& catches(declaration: usize) -> bool {
 		self.captures.caught.clear();
 		self.captures.release(0);
-		if self.locals.len != 0 {
+		if self.draft.locals.len != 0 {
 			self.lambda(declaration);
 		}
 		while self.captures.visits.len != 0 {
@@ -9347,22 +9207,22 @@ impl Lowering {
 	mut method& block(node: usize, expected: usize) -> Operand {
 		let found = self.evaluator.tree.expect(node, BLOCK);
 		let block = Block::of(&found);
-		let mark = self.locals.len;
-		let first = self.slots.len;
+		let mark = self.draft.locals.len;
+		let first = self.draft.slots.len;
 		let diverged = false;
 		let at = self.evaluator.at(if block.tail != 0 { block.tail } else { node });
 		for i in 0..self.evaluator.tree.count(block.statements) {
 			let statement = self.evaluator.tree.item(block.statements, i);
 			diverged = self.statement(statement);
 		}
-		self.facts.truncate(self.facts.len - self.stated);
-		self.stated = 0;
+		self.facts.truncate(self.facts.len - self.draft.stated);
+		self.draft.stated = 0;
 		let value = if block.tail != 0 {
 			self.expr(block.tail, expected)
 		} else if diverged {
-			self.diverged
+			self.draft.diverged
 		} else {
-			self.nothing
+			self.draft.nothing
 		};
 		self.closed(mark, first, value, at)
 	}
@@ -9371,25 +9231,25 @@ impl Lowering {
 		if self.evaluator.heads.len != 0 {
 			self.leaving(mark);
 		}
-		self.locals.truncate(mark);
-		while self.typed.len != 0 && self.typed.last().declared >= first {
-			self.typed.pop();
+		self.draft.locals.truncate(mark);
+		while self.draft.typed.len != 0 && self.draft.typed.last().declared >= first {
+			self.draft.typed.pop();
 		}
 		if value.indirect || (!value.fresh && value.place.slot >= first) {
 			let kept = self.temp(value.ty, at).guarded(value);
 			self.store(kept, value, at);
 			value = kept;
 		}
-		self.insts.push(Inst::leave(first, value.place.slot, self.slots.len));
+		self.draft.insts.push(Inst::leave(first, value.place.slot, self.draft.slots.len));
 		value
 	}
 
 	mut method& tried(operand: usize, expected: usize, at: usize) -> Operand {
-		if self.ghost {
+		if self.draft.ghost {
 			self.fail(at, "a `?` returns early, which a proposition cannot");
 		}
-		let mark = self.locals.len;
-		let first = self.slots.len;
+		let mark = self.draft.locals.len;
+		let first = self.draft.slots.len;
 		self.statement(self.evaluator.tree.holding("?", operand, at));
 		let failing = self.failing(self.local("?").or_panic().ty, at);
 		let keeping = if failing == "Err" { "Ok" } else { "Some" };
@@ -9405,7 +9265,10 @@ impl Lowering {
 		let maker = self.evaluator.tree.add(Node {
 			kind: PATH,
 			at: at,
-			payload: Access { base: self.evaluator.tree.known(self.result, at), name: failing },
+			payload: Access {
+				base: self.evaluator.tree.known(self.draft.result, at),
+				name: failing,
+			},
 		});
 		let made = self.evaluator.tree.add(Node {
 			kind: CALL,
@@ -9451,7 +9314,7 @@ impl Lowering {
 	}
 
 	mut method& failing(ty: usize, at: usize) -> str {
-		let result = self.result;
+		let result = self.draft.result;
 		if result == 0 {
 			self.fail(
 				at,
@@ -9519,11 +9382,11 @@ impl Lowering {
 	}
 
 	mut method& enter_loop() -> usize {
-		let first = self.facts.len - self.stated;
-		self.stated = 0;
-		let carried = self.carried(first);
-		let tried = self.tries;
-		self.tries += first - carried;
+		let first = self.facts.len - self.draft.stated;
+		self.draft.stated = 0;
+		let carried = self.draft.carried(first);
+		let tried = self.draft.tries;
+		self.draft.tries += first - carried;
 		self.trying.push(tried);
 		for i in carried..first {
 			self.tried_fact(
@@ -9532,49 +9395,45 @@ impl Lowering {
 				tried + i - carried + 1,
 			);
 		}
-		self.open(Inst::open(Inst::BLOCK, self.slots.len));
-		self.open(Inst::open(Inst::LOOP, self.slots.len));
+		self.draft.open(Inst::open(Inst::BLOCK, self.draft.slots.len));
+		self.draft.open(Inst::open(Inst::LOOP, self.draft.slots.len));
 		self.loop_facts(carried, first, tried, Inst::GIVEN);
 		first
-	}
-
-	method& carried(first: usize) -> usize {
-		if self.loops.len == 0 { first } else { self.loops[0].carried }
 	}
 
 	mut method& exit_unless(more: Operand, at: usize) -> Vec<Form> {
 		let place = self.frame(more, at);
 		self.ask(place, more.fresh);
-		self.insts.push(Inst::mark(Inst::ELSE));
-		self.insts.push(Inst::branch(2));
-		self.close();
-		self.typed.clone()
+		self.draft.insts.push(Inst::mark(Inst::ELSE));
+		self.draft.insts.push(Inst::branch(2));
+		self.draft.close();
+		self.draft.typed.clone()
 	}
 
 	mut method& loop_body(node: usize, first: usize, restated: bool) {
 		let named: usize = if restated { 0 } else { 1 };
-		self.loops.push(Loop {
-			exit: self.labels - 2,
-			next: self.labels,
+		self.draft.loops.push(Loop {
+			exit: self.draft.labels - 2,
+			next: self.draft.labels,
 			restated: restated,
-			carried: self.carried(first),
+			carried: self.draft.carried(first),
 			tried: *self.trying.last(),
 			own: first,
-			locals: self.locals.len - named,
+			locals: self.draft.locals.len - named,
 		});
-		self.open(Inst::open(Inst::BLOCK, self.slots.len));
+		self.draft.open(Inst::open(Inst::BLOCK, self.draft.slots.len));
 		self.block(node, 0);
-		self.close();
-		self.loops.pop();
+		self.draft.close();
+		self.draft.loops.pop();
 	}
 
 	mut method& again(first: usize, forms: Vec<Form>) {
-		self.typed = forms;
-		self.loop_facts(self.carried(first), first, self.trying.pop().or_panic(), Inst::KEPT);
+		self.draft.typed = forms;
+		self.loop_facts(self.draft.carried(first), first, self.trying.pop().or_panic(), Inst::KEPT);
 		self.facts.truncate(first);
-		self.insts.push(Inst::branch(0));
-		self.close();
-		self.close();
+		self.draft.insts.push(Inst::branch(0));
+		self.draft.close();
+		self.draft.close();
 	}
 
 	mut method& statement(node: usize) -> bool {
@@ -9582,8 +9441,8 @@ impl Lowering {
 		let kind = found.kind;
 		let at = self.evaluator.at(node);
 		if kind != FACT && kind != WHILE && kind != FOR && kind != EACH {
-			self.facts.truncate(self.facts.len - self.stated);
-			self.stated = 0;
+			self.facts.truncate(self.facts.len - self.draft.stated);
+			self.draft.stated = 0;
 		}
 		if kind < LET {
 			let value = self.expr(node, 0);
@@ -9618,8 +9477,8 @@ impl Lowering {
 				self.replacing(assign.target, at);
 			}
 			let value = self.assigned(assign, target);
-			if self.typed.len != 0 {
-				target = self.retarget(target, value.ty, at);
+			if self.draft.typed.len != 0 {
+				target = self.draft.retarget(target, value.ty, at);
 			}
 			self.fits(value.ty, target.ty, at);
 			self.keeps(value, target.ty, at);
@@ -9650,7 +9509,7 @@ impl Lowering {
 			} else {
 				self.fact(fact.value, Inst::PROVEN);
 				self.facts.push(fact.value);
-				self.stated += 1;
+				self.draft.stated += 1;
 			}
 			return false;
 		}
@@ -9660,24 +9519,30 @@ impl Lowering {
 		}
 		if kind == RETURN {
 			let result = Return::of(&found).value;
-			let value = if result == 0 { self.nothing } else { self.expr(result, self.result) };
+			let value = if result == 0 {
+				self.draft.nothing
+			} else {
+				self.expr(result, self.draft.result)
+			};
 			self.give(value, at);
 			return true;
 		}
-		if self.loops.len == 0 {
+		if self.draft.loops.len == 0 {
 			self.fail(at, "this is not inside a loop");
 		}
-		if self.updating.len != 0 && self.updating.last().loops == self.loops.len {
+		if self.draft.updating.len != 0
+			&& self.draft.updating.last().loops == self.draft.loops.len
+		{
 			self.fail(at, "this would leave an `update` before its fact is proven");
 		}
-		let entered = *self.loops.last();
+		let entered = *self.draft.loops.last();
 		if kind == CONTINUE && entered.restated {
 			self.loop_facts(entered.carried, entered.own, entered.tried, Inst::KEPT);
-			self.insts.push(Inst::branch(self.labels - entered.next));
+			self.draft.insts.push(Inst::branch(self.draft.labels - entered.next));
 			return true;
 		}
 		let target = if kind == BREAK { entered.exit } else { entered.next };
-		self.insts.push(Inst::branch(self.labels - 1 - target));
+		self.draft.insts.push(Inst::branch(self.draft.labels - 1 - target));
 		true
 	}
 
@@ -9710,27 +9575,27 @@ impl Lowering {
 			let pointer = self.field(place, (field as Some).name, false, at);
 			place = self.deref(pointer, at).retyped(pointer.ty);
 		}
-		self.insts.push(Inst::mark(Inst::GHOST));
-		self.held = self.insts.take();
-		self.ghost = true;
-		self.late = true;
+		self.draft.insts.push(Inst::mark(Inst::GHOST));
+		self.draft.held = self.draft.insts.take();
+		self.draft.ghost = true;
+		self.draft.late = true;
 		for i in 0..self.evaluator.tree.count(update.lines) {
 			self.claim(self.evaluator.tree.item(update.lines, i), Inst::PROVEN);
 		}
-		self.late = false;
-		self.ghost = false;
-		let lines = self.insts.take();
-		self.insts = self.held.take();
-		self.insts.push(Inst::mark(Inst::REAL));
+		self.draft.late = false;
+		self.draft.ghost = false;
+		let lines = self.draft.insts.take();
+		self.draft.insts = self.draft.held.take();
+		self.draft.insts.push(Inst::mark(Inst::REAL));
 		self.about(Inst::SUSPEND, place, 0, at);
-		self.updating.push(Suspended { loops: self.loops.len });
+		self.draft.updating.push(Suspended { loops: self.draft.loops.len });
 		let value = self.expr(update.body, 0);
-		self.updating.pop();
-		self.insts.push(Inst::mark(Inst::GHOST));
+		self.draft.updating.pop();
+		self.draft.insts.push(Inst::mark(Inst::GHOST));
 		for i in 0..lines.len {
-			self.insts.push(lines[i]);
+			self.draft.insts.push(lines[i]);
 		}
-		self.insts.push(Inst::mark(Inst::REAL));
+		self.draft.insts.push(Inst::mark(Inst::REAL));
 		self.about(Inst::RESUME, place, 0, at);
 		self.about(Inst::HOLD, place, Inst::PROVEN, at);
 		value
@@ -9795,23 +9660,23 @@ impl Lowering {
 		} else if inconsistent != NONE {
 			self.spare(union.ty)
 		} else {
-			self.evaluator.value_type(Binary::of(&line).right, self.scope)
+			self.evaluator.value_type(Binary::of(&line).right, self.draft.scope)
 		};
 		if !self.is_member(union.ty, claim) {
 			self.fail(at, "`{self.show(union.ty)}` does not hold a `{self.show(claim)}`");
 		}
 		self.atomic_by(update, at);
-		self.insts.push(Inst::mark(Inst::GHOST));
+		self.draft.insts.push(Inst::mark(Inst::GHOST));
 		let poised = Inst::about(Inst::HOLD, place, Inst::POISED);
 		poised.list = union.offset - place.offset;
-		self.emit(poised, place.ty, at);
-		self.insts.push(Inst::mark(Inst::REAL));
+		self.draft.emit(poised, place.ty, at);
+		self.draft.insts.push(Inst::mark(Inst::REAL));
 		self.transiting = true;
 		let value = self.expr(update.body, 0);
 		self.transiting = false;
 		let tag = Inst::about(Inst::TAG, union, claim);
 		tag.list = 1;
-		self.emit(tag, union.ty, at);
+		self.draft.emit(tag, union.ty, at);
 		value
 	}
 
@@ -9856,32 +9721,32 @@ impl Lowering {
 			);
 		}
 		self.atomic_by(update, at);
-		self.insts.push(Inst::mark(Inst::GHOST));
+		self.draft.insts.push(Inst::mark(Inst::GHOST));
 		let poised = Inst::about(Inst::HOLD, place, Inst::POISED);
 		poised.list = union.offset - place.offset;
 		poised.size = 1;
-		self.emit(poised, place.ty, at);
-		self.insts.push(Inst::mark(Inst::REAL));
+		self.draft.emit(poised, place.ty, at);
+		self.draft.insts.push(Inst::mark(Inst::REAL));
 		self.transiting = true;
 		let value = self.expr(update.body, 0);
 		self.transiting = false;
-		self.insts.push(Inst::mark(Inst::GHOST));
-		self.ghost = true;
+		self.draft.insts.push(Inst::mark(Inst::GHOST));
+		self.draft.ghost = true;
 		let zero = self.constant(Value::count(0), at);
 		let low = self.related(ADD, self.bound(range.left, at), zero, at);
 		let high = self.related(ADD, self.bound(range.right, at), zero, at);
-		self.ghost = false;
-		self.insts.push(Inst::mark(Inst::REAL));
+		self.draft.ghost = false;
+		self.draft.insts.push(Inst::mark(Inst::REAL));
 		let shift = Inst::about(Inst::SPAN, union, consistent.into_usize());
 		shift.size = Inst::SHIFT;
 		shift.from = low.place;
 		shift.to = high.place;
-		self.emit(shift, union.ty, at);
+		self.draft.emit(shift, union.ty, at);
 		value
 	}
 
 	mut method& atomic(callee: usize) -> bool {
-		let found = self.evaluator.eval(callee, self.scope);
+		let found = self.evaluator.eval(callee, self.draft.scope);
 		if found.kind != Value::FUNCTION {
 			return false;
 		}
@@ -9964,18 +9829,18 @@ impl Lowering {
 	}
 
 	mut method& looped(name: str, at: usize) {
-		if self.loops.len == 0 || self.evaluator.heads.len == 0 {
+		if self.draft.loops.len == 0 || self.evaluator.heads.len == 0 {
 			return;
 		}
 		let tracked = false;
 		for i in 0..self.evaluator.heads.len {
 			tracked = tracked || self.evaluator.heads[i].hash == name.hash();
 		}
-		let i = self.locals.len;
+		let i = self.draft.locals.len;
 		while tracked && i != self.hidden {
 			i -= 1;
-			if self.locals.try_index(i).or_panic().name == name {
-				if i < self.loops.last().locals {
+			if self.draft.locals.try_index(i).or_panic().name == name {
+				if i < self.draft.loops.last().locals {
 					self.fail(
 						at,
 						"a type names `{name}`, which this replaces on each turn of the loop",
@@ -10000,7 +9865,7 @@ impl Lowering {
 		let at = self.evaluator.at(binding.value);
 		let annotation: usize = 0;
 		if binding.annotation != 0 {
-			annotation = self.evaluator.value_type(binding.annotation, self.scope);
+			annotation = self.evaluator.value_type(binding.annotation, self.draft.scope);
 		}
 		let value = self.expr(binding.value, annotation);
 		let ty = if annotation == 0 { value.ty } else { annotation };
@@ -10037,10 +9902,10 @@ impl Lowering {
 			local = self.temp(ty, at);
 			self.store(local, value, at);
 		}
-		self.slots.try_index(local.place.slot).or_panic().name = binding.name;
-		self.locals.push(Variable { name: binding.name, operand: local.named() });
+		self.draft.slots.try_index(local.place.slot).or_panic().name = binding.name;
+		self.draft.locals.push(Variable { name: binding.name, operand: local.named() });
 		if unset {
-			self.emit(Inst::about(Inst::CHANGED, local, Inst::UNSET), ty, at);
+			self.draft.emit(Inst::about(Inst::CHANGED, local, Inst::UNSET), ty, at);
 		}
 		self.formed(binding.name, local, at);
 		self.is_never(value.ty)
@@ -10048,7 +9913,7 @@ impl Lowering {
 
 	mut method& unpack(unpack: Unpack, at: usize) -> bool {
 		let diverged = self.statement(unpack.whole);
-		let ty = self.locals.last().operand.ty;
+		let ty = self.draft.locals.last().operand.ty;
 		let info = *self.evaluator.types.all.try_index(ty).or_panic();
 		let count = self.evaluator.tree.count(unpack.parts);
 		if !info.is_tuple() || info.count != count {
@@ -10103,32 +9968,20 @@ impl Lowering {
 		let more = self.operate(LT, index, limit, at);
 		let forms = self.exit_unless(more, at);
 		self.renewed(range.name, at);
-		self.slots.try_index(index.place.slot).or_panic().name = range.name;
-		self.locals.push(Variable { name: range.name, operand: index.named() });
+		self.draft.slots.try_index(index.place.slot).or_panic().name = range.name;
+		self.draft.locals.push(Variable { name: range.name, operand: index.named() });
 		self.loop_body(range.body, facts, false);
 		if self.evaluator.heads.len != 0 {
-			self.leaving(self.locals.len - 1);
+			self.leaving(self.draft.locals.len - 1);
 		}
-		self.locals.pop();
-		if !risen && self.touched(index.place.slot, past) {
-			*self.insts.try_index(past).or_panic() = Inst::mark(Inst::GHOST);
+		self.draft.locals.pop();
+		if !risen && self.draft.touched(index.place.slot, past) {
+			*self.draft.insts.try_index(past).or_panic() = Inst::mark(Inst::GHOST);
 		}
 		let one = self.materialize(Value::count(1), index.ty, at);
 		let next = self.operate(ADD, index, one, at);
 		self.store(index, next, at);
 		self.again(facts, forms);
-	}
-
-	method& touched(slot: usize, from: usize) -> bool {
-		for i in from..self.insts.len {
-			let inst = self.insts[i];
-			if (inst.writes() && inst.to.slot == slot)
-				|| (inst.kind == Inst::ADDRESS && inst.from.slot == slot)
-			{
-				return true;
-			}
-		}
-		false
 	}
 
 	mut method& lowest(node: usize, ty: usize) -> bool {
@@ -10142,14 +9995,14 @@ impl Lowering {
 	}
 
 	mut method& past(start: Operand, index: Operand, at: usize) -> usize {
-		self.ghost = true;
-		self.insts.push(Inst::mark(Inst::GHOST));
+		self.draft.ghost = true;
+		self.draft.insts.push(Inst::mark(Inst::GHOST));
 		let held = self.related(LE, start, index, at);
 		let place = self.frame(held, at);
-		let claim = self.insts.len;
-		self.emit(Inst::claim(place, Inst::GIVEN), held.ty, at);
-		self.insts.push(Inst::mark(Inst::REAL));
-		self.ghost = false;
+		let claim = self.draft.insts.len;
+		self.draft.emit(Inst::claim(place, Inst::GIVEN), held.ty, at);
+		self.draft.insts.push(Inst::mark(Inst::REAL));
+		self.draft.ghost = false;
 		claim
 	}
 
@@ -10167,13 +10020,13 @@ impl Lowering {
 		let item = self.payload(next, self.variant(self.bare(next.ty), "Some", at), next.ty, at);
 		self.renewed(each.name, at);
 		let given = self.settled(item, at);
-		self.locals.push(Variable { name: each.name, operand: given });
+		self.draft.locals.push(Variable { name: each.name, operand: given });
 		self.formed(each.name, given, at);
 		self.loop_body(each.body, facts, false);
 		if self.evaluator.heads.len != 0 {
-			self.leaving(self.locals.len - 1);
+			self.leaving(self.draft.locals.len - 1);
 		}
-		self.locals.pop();
+		self.draft.locals.pop();
 		self.again(facts, forms);
 	}
 }
