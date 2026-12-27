@@ -1414,7 +1414,28 @@ impl Evaluator {
 		if name == "platform" {
 			return Option(Value)::Some(Value::directory(self.roots.platform));
 		}
-		self.enter(self.roots.program, name, at)
+		let local = self.enter(self.roots.program, name, at);
+		if local.is_some() {
+			return local;
+		}
+		self.requirement_root(name, at)
+	}
+
+	mut method& requirement_root(name: str, at: usize) -> Option(Value) {
+		let requirement = self.roots.requirement(name);
+		if requirement.is_none() {
+			return Option(Value)::None();
+		}
+		let folder = requirement.unwrap().folder(self.roots.cache).leak().as_str();
+		if !is_directory(folder) {
+			return Option(Value)::Some(
+				self.error(
+					at,
+					"`{name}` is required by evg.mod but not fetched: run `evg get {requirement.unwrap().url}@{requirement.unwrap().version}`",
+				)
+			);
+		}
+		Option(Value)::Some(Value::directory(folder))
 	}
 
 	mut method& enter(directory: str, name: str, at: usize) -> Option(Value) {
@@ -1469,6 +1490,12 @@ impl Evaluator {
 	}
 
 	method& unoffered(value: Value, name: str) -> String {
+		if value.kind == Value::DIRECTORY
+			&& parent(value.path()) == self.roots.program
+			&& self.roots.requirement(path::name(value.path())).is_some()
+		{
+			return "there is no `{name}` here: the folder {value.path()} beside the program hides the module `{path::name(value.path())}` that evg.mod requires";
+		}
 		if value.kind != Value::MODULE {
 			return "there is no `{name}` here";
 		}

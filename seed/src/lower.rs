@@ -510,7 +510,14 @@ impl Cx<'_, '_> {
     }
 
     fn index(&mut self, base: &Expr, index: &Expr, span: Span) -> Res<Operand> {
-        let mut base = self.expr(base, None)?;
+        let declared = match &base.kind {
+            ExprKind::Name(name) => {
+                let scope = self.scope;
+                self.eval().annotation(scope, name)?
+            }
+            _ => None,
+        };
+        let mut base = self.expr(base, declared)?;
         loop {
             match self.low.eval.kind(base.ty).clone() {
                 Kind::Array(of, _) => {
