@@ -35,16 +35,10 @@ impl Decoder {
 	fn new(config: &Config) -> Result<Decoder, Error> {
 		let decoder = Decoder::empty(config.length_size);
 		for set in &config.sequences {
-			let done = decoder.parameters(*set);
-			if done is Err {
-				return Result::Err(done as Err);
-			}
+			decoder.parameters(*set)?;
 		}
 		for set in &config.pictures {
-			let done = decoder.parameters(*set);
-			if done is Err {
-				return Result::Err(done as Err);
-			}
+			decoder.parameters(*set)?;
 		}
 		Result::Ok(decoder)
 	}
@@ -56,17 +50,11 @@ impl Decoder {
 		let unit = nal.data[0] & 31;
 		let payload = rbsp(nal);
 		if unit == 7 {
-			let parsed = Sps::parse(payload.as_str());
-			if parsed is Err {
-				return Result::Err(parsed as Err);
-			}
-			self.sets.keep_sequence(parsed as Ok);
+			let parsed = Sps::parse(payload.as_str())?;
+			self.sets.keep_sequence(parsed);
 		} else if unit == 8 {
-			let parsed = Pps::parse(payload.as_str(), &self.sets);
-			if parsed is Err {
-				return Result::Err(parsed as Err);
-			}
-			self.sets.keep_picture(parsed as Ok);
+			let parsed = Pps::parse(payload.as_str(), &self.sets)?;
+			self.sets.keep_picture(parsed);
 		}
 		Result::Ok(())
 	}
@@ -110,11 +98,7 @@ impl Decoder {
 	mut method& slice(nal: str, unit: u8, reference: bool) -> Result<(), Error> {
 		let payload = rbsp(nal);
 		let stream = Stream::over(payload.as_str());
-		let parsed = Header::parse(&mut stream, unit, reference, &self.sets);
-		if parsed is Err {
-			return Result::Err(parsed as Err);
-		}
-		let header = parsed as Ok;
+		let header = Header::parse(&mut stream, unit, reference, &self.sets)?;
 		if header.redundant != 0 {
 			return Result::Ok(());
 		}

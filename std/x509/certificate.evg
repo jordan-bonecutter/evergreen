@@ -55,17 +55,11 @@ fn common_name(name: str) -> Option<Option<String>> {
 	let found: Option<String> = Option<String>::None();
 	let names = Der::new(name);
 	while !names.done() {
-		let set = names.expect(SET);
-		if set is None {
-			return Option::None();
-		}
-		let pairs = Der::new(set as Some);
+		let set = names.expect(SET)?;
+		let pairs = Der::new(set);
 		while !pairs.done() {
-			let pair = pairs.expect(SEQUENCE);
-			if pair is None {
-				return Option::None();
-			}
-			let inside = Der::new(pair as Some);
+			let pair = pairs.expect(SEQUENCE)?;
+			let inside = Der::new(pair);
 			let kind = inside.expect(OBJECT);
 			let value = inside.next();
 			if kind is None || value is None || !inside.done() {
@@ -276,13 +270,8 @@ impl Certificate {
 			let purposes = Der::new(body as Some);
 			let servers = false;
 			while !purposes.done() {
-				let purpose = purposes.expect(OBJECT);
-				if purpose is None {
-					return Option::None();
-				}
-				servers = servers
-					|| is(purpose as Some, SERVER_AUTH)
-					|| is(purpose as Some, ANY_PURPOSE);
+				let purpose = purposes.expect(OBJECT)?;
+				servers = servers || is(purpose, SERVER_AUTH) || is(purpose, ANY_PURPOSE);
 			}
 			self.for_servers = servers;
 			return Option::Some(true);
@@ -295,16 +284,13 @@ impl Certificate {
 			let names = Vec<String>::new();
 			let general = Der::new(body as Some);
 			while !general.done() {
-				let name = general.next();
-				if name is None {
-					return Option::None();
-				}
-				if (name as Some).tag == DNS_NAME {
-					names.push(owned((name as Some).content));
-				} else if (name as Some).tag == IP_ADDRESS
-					&& ((name as Some).content.len == 4 || (name as Some).content.len == 16)
+				let name = general.next()?;
+				if name.tag == DNS_NAME {
+					names.push(owned(name.content));
+				} else if name.tag == IP_ADDRESS
+					&& (name.content.len == 4 || name.content.len == 16)
 				{
-					self.addresses.push(owned((name as Some).content));
+					self.addresses.push(owned(name.content));
 				}
 			}
 			self.alt_names = Option<Vec<String>>::Some(names);

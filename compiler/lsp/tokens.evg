@@ -84,13 +84,10 @@ fn binders_by_name(finder: &Finder) -> Chains {
 }
 
 fn binder_at(finder: &Finder, binders: &Chains, name: str, at: usize) -> Option<usize> {
-	let head = binders.first.get(&name);
-	if head is None {
-		return Option::None();
-	}
+	let head = binders.first.get(&name)?;
 	let found = Option<usize>::None();
 	let closest: usize = 0;
-	let index = *(head as Some);
+	let index = *head;
 	while index != usize::MAX && index < finder.binders.len {
 		let binder = *(finder.binders.try_index(index) as Some);
 		let start = finder.evaluator.tree.nodes.try_index(binder.node).or_panic().at;
@@ -170,11 +167,8 @@ fn classify(
 	if token_is(tokens, i - 1, "::") || token_is(tokens, i + 1, "::") {
 		return Option::None();
 	}
-	let binder = binder_at(finder, binders, token.text, token.at);
-	if binder is None {
-		return Option::None();
-	}
-	let found = *finder.binders.try_index(binder as Some).or_panic();
+	let binder = binder_at(finder, binders, token.text, token.at)?;
+	let found = *finder.binders.try_index(binder).or_panic();
 	let node = *finder.evaluator.tree.nodes.try_index(found.node).or_panic();
 	let kind = if node.kind == LET || finder.binds(found.node) {
 		VARIABLE_TOKEN
@@ -184,7 +178,7 @@ fn classify(
 	let declaring = token.at <= found.named && token.at + token.text.len >= found.named
 		|| node.kind != LET && token.at == node.at;
 	let modifiers = (if declaring { DECLARATION } else { 0 })
-		+ (if *mutated.try_index(binder as Some).or_panic() { MUTABLE } else { 0 });
+		+ (if *mutated.try_index(binder).or_panic() { MUTABLE } else { 0 });
 	Option::Some(kind * 16 + modifiers)
 }
 

@@ -62,11 +62,8 @@ fn dex_loader(env: &const Env, file: str, parent: &const Local<Any>) -> Result<L
 	}
 	let buffer = object(
 		buffers.get().call_static(wrap.get(), &Arguments::none().object(bytes.get()))
-	);
-	if buffer is Err {
-		return Result::Err(buffer as Err);
-	}
-	loaders.get().construct(made.get(), &Arguments::none().object(buffer.get()).object(parent))
+	)?;
+	loaders.get().construct(made.get(), &Arguments::none().object(&buffer).object(parent))
 }
 
 fn class_from(
@@ -82,11 +79,8 @@ fn class_from(
 	if load is Err {
 		return Result::Err(load as Err);
 	}
-	let found = object(loader.call(load.get(), &Arguments::none().object(name.get())));
-	if found is Err {
-		return Result::Err(found as Err);
-	}
-	(found as Ok).narrow<Class>().ok_or(Thrown::because("not a class"))
+	let found = object(loader.call(load.get(), &Arguments::none().object(name.get())))?;
+	found.narrow<Class>().ok_or(Thrown::because("not a class"))
 }
 
 impl Doors {
@@ -96,11 +90,8 @@ impl Doors {
 		run: usize,
 		invoke: usize,
 	) -> Result<Doors, Thrown> where JNI <= run && run < DOORS && JNI <= invoke && invoke < DOORS {
-		let loader = dex_loader(env, DOOR, parent);
-		if loader is Err {
-			return Result::Err(loader as Err);
-		}
-		let class = class_from(env, loader.get(), "dev.evergreen.Door");
+		let loader = dex_loader(env, DOOR, parent)?;
+		let class = class_from(env, &loader, "dev.evergreen.Door");
 		let proxies = env.find_class("java/lang/reflect/Proxy");
 		let classes = env.find_class("java/lang/Class");
 		if class is Err {
@@ -112,20 +103,14 @@ impl Doors {
 		if classes is Err {
 			return Result::Err(classes as Err);
 		}
-		let ran = class.get().register("run", "()V", run);
-		if ran is Err {
-			return Result::Err(ran as Err);
-		}
-		let invoked = class
+		class.get().register("run", "()V", run)?;
+		class
 			.get()
 			.register(
 				"invoke",
 				"(Ljava/lang/Object;Ljava/lang/reflect/Method;[Ljava/lang/Object;)Ljava/lang/Object;",
 				invoke,
-			);
-		if invoked is Err {
-			return Result::Err(invoked as Err);
-		}
+			)?;
 		let make = class.get().constructor("(J)V");
 		let id = class.get().field("id", "J", false);
 		let proxy = proxies
@@ -143,7 +128,7 @@ impl Doors {
 		if proxy is Err {
 			return Result::Err(proxy as Err);
 		}
-		let kept = loader.get().global();
+		let kept = loader.global();
 		let proxying = proxies.get().global();
 		let listing = classes.get().global();
 		if kept is None || proxying is None || listing is None {
@@ -182,14 +167,8 @@ impl Doors {
 		if loader is None || proxies is None || classes is None {
 			return Result::Err(Thrown::because("no room for a local reference"));
 		}
-		let interfaces = env.objects(classes.get(), 1);
-		if interfaces is Err {
-			return Result::Err(interfaces as Err);
-		}
-		let listed = interfaces.get().put(0, interface);
-		if listed is Err {
-			return Result::Err(listed as Err);
-		}
+		let interfaces = env.objects(classes.get(), 1)?;
+		interfaces.put(0, interface)?;
 		object(
 			proxies
 				.get()
@@ -197,7 +176,7 @@ impl Doors {
 					&self.proxy,
 					&Arguments::none()
 						.object(loader.get())
-						.object(interfaces.get())
+						.object(&interfaces)
 						.object(handler.get()),
 				)
 		)

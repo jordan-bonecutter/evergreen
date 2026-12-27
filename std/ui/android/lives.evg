@@ -58,27 +58,15 @@ fn made(
 	signature: str,
 	arguments: &Arguments,
 ) -> Result<Local<Any>, Thrown,> {
-	let class = env.find_class(name);
-	if class is Err {
-		return Result::Err(class as Err);
-	}
-	let constructor = class.get().constructor(signature);
-	if constructor is Err {
-		return Result::Err(constructor as Err);
-	}
-	class.get().construct(constructor.get(), arguments)
+	let class = env.find_class(name)?;
+	let constructor = class.constructor(signature)?;
+	class.construct(&constructor, arguments)
 }
 
 fn matrix(env: &const Env) -> Result<Local<Any>, Thrown> {
-	let class = env.find_class("java/nio/FloatBuffer");
-	if class is Err {
-		return Result::Err(class as Err);
-	}
-	let allocate = class.get().static_method("allocate", "(I)Ljava/nio/FloatBuffer;");
-	if allocate is Err {
-		return Result::Err(allocate as Err);
-	}
-	object(class.get().call_static(allocate.get(), &Arguments::none().int(16)))
+	let class = env.find_class("java/nio/FloatBuffer")?;
+	let allocate = class.static_method("allocate", "(I)Ljava/nio/FloatBuffer;")?;
+	object(class.call_static(&allocate, &Arguments::none().int(16)))
 }
 
 fn kept(local: &const Local<Any>) -> Result<Global<Any>, Thrown> {
@@ -103,11 +91,8 @@ fn opened_live(
 		"android/graphics/SurfaceTexture",
 		"(I)V",
 		&Arguments::none().int(texture.name.into_i32_bits()),
-	);
-	if images is Err {
-		return Result::Err(images as Err);
-	}
-	releasing(images.get(), surfaced(env, images.get(), texture, width, height))
+	)?;
+	releasing(&images, surfaced(env, &images, texture, width, height))
 }
 
 fn surfaced(
@@ -122,24 +107,18 @@ fn surfaced(
 	if wide is Err || high is Err {
 		return Result::Err(Thrown::because("a picture's side does not fit a Java int"));
 	}
-	let sized = images.call_named(
+	images.call_named(
 		"setDefaultBufferSize",
 		"(II)V",
 		&Arguments::none().int(wide as Ok).int(high as Ok),
-	);
-	if sized is Err {
-		return Result::Err(sized as Err);
-	}
+	)?;
 	let surface = made(
 		env,
 		"android/view/Surface",
 		"(Landroid/graphics/SurfaceTexture;)V",
 		&Arguments::none().object(images),
-	);
-	if surface is Err {
-		return Result::Err(surface as Err);
-	}
-	releasing(surface.get(), held(env, images, surface.get(), texture))
+	)?;
+	releasing(&surface, held(env, images, &surface, texture))
 }
 
 fn held(
@@ -148,19 +127,13 @@ fn held(
 	surface: &const Local<Any>,
 	texture: GlTexture,
 ) -> Result<Held, Thrown> {
-	let buffer = matrix(env);
-	if buffer is Err {
-		return Result::Err(buffer as Err);
-	}
-	let floats = object(buffer.get().call_named("array", "()[F", &Arguments::none()));
-	if floats is Err {
-		return Result::Err(floats as Err);
-	}
+	let buffer = matrix(env)?;
+	let floats = object(buffer.call_named("array", "()[F", &Arguments::none()))?;
 	let (kept_images, kept_surface, kept_matrix, kept_floats) = (
 		kept(images),
 		kept(surface),
-		kept(buffer.get()),
-		kept(floats.get()),
+		kept(&buffer),
+		kept(&floats),
 	);
 	if kept_images is Err || kept_surface is Err || kept_matrix is Err || kept_floats is Err {
 		return Result::Err(Thrown::because("no global reference"));
@@ -319,11 +292,8 @@ impl Lives {
 		if held is None || attachment is None {
 			return Option::None();
 		}
-		let local = (held as Some).surface.local(&attachment.get().env);
-		if local is None {
-			return Option::None();
-		}
-		local.get().global()
+		let local = (held as Some).surface.local(&attachment.get().env)?;
+		local.global()
 	}
 
 	mut method& drop_live(live: Live) {

@@ -125,12 +125,9 @@ impl Future for Fetch {
 			return self.fail(self.failure.take());
 		}
 		if self.shaking is Some {
-			let shaken = (&mut self.shaking as Some).poll(context);
-			if shaken is None {
-				return Option::None();
-			}
+			let shaken = (&mut self.shaking as Some).poll(context)?;
 			self.shaking = Option<Handshaking>::None();
-			let done = shaken as Some;
+			let done = shaken;
 			if done is Err {
 				return self.fail(TransferError::tls((done as Err)));
 			}
@@ -145,11 +142,8 @@ impl Future for Fetch {
 		while self.sent < self.output.len() {
 			let wrote = reader.source.write(self.output.as_str().after(self.sent));
 			if wrote is Err {
-				let failed = reader.source.stalled(context, (wrote as Err));
-				if failed is None {
-					return Option::None();
-				}
-				return self.fail(failed as Some);
+				let failed = reader.source.stalled(context, (wrote as Err))?;
+				return self.fail(failed);
 			}
 			self.sent += wrote as Ok;
 		}
@@ -163,11 +157,8 @@ impl Future for Fetch {
 				fills += 1;
 				let filled = reader.fill();
 				if filled is Err {
-					let failed = reader.source.stalled(context, (filled as Err));
-					if failed is None {
-						return Option::None();
-					}
-					return self.fail(failed as Some);
+					let failed = reader.source.stalled(context, (filled as Err))?;
+					return self.fail(failed);
 				}
 				if reader.buffered().len == 0 {
 					self.parser.end();

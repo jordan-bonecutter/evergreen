@@ -35,11 +35,8 @@ type Window = struct {
 fn atom(connection: &mut Connection, name: str) -> Result<u32, X11Error> {
 	let asked = connection.ask(
 		Request::new(INTERN_ATOM, 0).card16(name.len.into_u16_trunc()).card16(0).text(name)
-	);
-	if asked is Err {
-		return Result::Err(asked as Err);
-	}
-	let reply = (asked as Ok).bytes;
+	)?;
+	let reply = asked.bytes;
 	let bytes = reply.as_str();
 	if bytes.len < 12 {
 		return Result::Err(X11Error::Malformed("an atom's answer cut short"));
@@ -77,11 +74,8 @@ impl Window {
 			.with("_NET_WM_NAME")
 			.with("UTF8_STRING")
 			.iter() {
-			let found = atom(connection, *wanted);
-			if found is Err {
-				return Result::Err(found as Err);
-			}
-			named.push(found as Ok);
+			let found = atom(connection, *wanted)?;
+			named.push(found);
 		}
 		if named.len != 4 {
 			return Result::Err(X11Error::Malformed("the X server named too few atoms"));
@@ -127,10 +121,7 @@ impl Window {
 		);
 		requests.push(Request::new(MAP_WINDOW, 0).card32(id));
 		while requests.len > 0 {
-			let sent = connection.send(requests.remove(0));
-			if sent is Err {
-				return Result::Err(sent as Err);
-			}
+			connection.send(requests.remove(0))?;
 		}
 		Result::Ok(Window { id: id, gc: gc, depth: depth, protocols: protocols, delete: delete })
 	}
@@ -160,7 +151,7 @@ impl Window {
 		while top < image.height {
 			let count = rows.min(image.height - top);
 			let chunk = pixels.as_str().try_slice(top * stride, (top + count) * stride).or("");
-			let sent = connection.send(
+			connection.send(
 				Request::new(PUT_IMAGE, Z_PIXMAP)
 					.card32(self.id)
 					.card32(self.gc)
@@ -172,10 +163,7 @@ impl Window {
 					.card8(self.depth)
 					.card16(0)
 					.text(chunk)
-			);
-			if sent is Err {
-				return Result::Err(sent as Err);
-			}
+			)?;
 			top += count;
 		}
 		Result::Ok(())

@@ -87,13 +87,10 @@ impl<T, A> Vec<T, A> {
 	{
 		let items = Self { capacity: 0, len: 0, data: Null(0), alloc: alloc };
 		if capacity == 0 {
-			return Result<Self, OutOfMemory>::Ok(items);
+			return Result::Ok(items);
 		}
-		let grown = try_resize(T, A)(&mut items, capacity);
-		if grown is Err {
-			return Result<Self, OutOfMemory>::Err(grown as Err);
-		}
-		Result<Self, OutOfMemory>::Ok(items)
+		try_resize(T, A)(&mut items, capacity)?;
+		Result::Ok(items)
 	}
 
 	/// How many items the vector holds.
@@ -158,9 +155,9 @@ impl<T, A> Vec<T, A> {
 		ensures self.len == old(self.len) - 1 || (self.len == 0 && old(self.len) == 0)
 	{
 		if self.len == 0 {
-			return Option<T>::None();
+			return Option::None();
 		}
-		Option<T>::Some(self.pop_last())
+		Option::Some(self.pop_last())
 	}
 
 	/// Removes and returns the last item of a vector proven not empty.
@@ -312,19 +309,16 @@ impl<T, A> Vec<T, A> {
 		while at > 0 {
 			at -= 1;
 			if wanted(&self[at]) {
-				return Option<usize>::Some(at);
+				return Option::Some(at);
 			}
 		}
-		Option<usize>::None()
+		Option::None()
 	}
 
 	/// The last item `wanted` accepts, as writable as the borrow it is called on.
 	method& rfind<F: Call<&const T, bool>>(wanted: F) -> Option<&T> {
-		let found = self.rposition(wanted);
-		if found is None {
-			return Option<&T>::None();
-		}
-		self.try_index((found as Some))
+		let found = self.rposition(wanted)?;
+		self.try_index(found)
 	}
 
 	/// Whether some item equals `value`, by a linear search.
@@ -352,9 +346,9 @@ impl<T, A> Vec<T, A> {
 			*item < *wanted
 		})(self, wanted);
 		if at < self.len && *self.index(at) == *wanted {
-			Option<usize>::Some(at)
+			Option::Some(at)
 		} else {
-			Option<usize>::None()
+			Option::None()
 		}
 	};
 
@@ -416,19 +410,15 @@ impl<T> Vec<T> {
 	fn try_from_array<N: Integer>(items: array(T, N)) -> Result<Self, OutOfMemory>
 		ensures result is Ok => (result as Ok).len == N
 	{
-		let room = Self::try_with_capacity(N);
-		if room is Err {
-			return Result<Self, OutOfMemory>::Err(room as Err);
-		}
-		let made = room as Ok;
+		let made = Self::try_with_capacity(N)?;
 		if N == 0 {
-			return Result<Self, OutOfMemory>::Ok(made);
+			return Result::Ok(made);
 		}
 		update made.initialized_up_to_length by {
 			moved_into<T, N>(&mut made.data[0..made.capacity], made.capacity, items);
 			made.len = N;
 		}
-		Result<Self, OutOfMemory>::Ok(made)
+		Result::Ok(made)
 	}
 
 	/// A vector of `count` copies of `value`; out of memory is a panic.
@@ -446,7 +436,7 @@ impl<T> Vec<T> {
 	{
 		let room = Self::try_with_capacity(count);
 		if room is Err {
-			return Result<Self, OutOfMemory>::Err(room as Err);
+			return Result::Err(room as Err);
 		}
 		let items = room as Ok;
 		if has_member(T, "clone") && !copyable(T) {
@@ -469,7 +459,7 @@ impl<T> Vec<T> {
 		} else {
 			copies<T>(&mut items, value, count);
 		}
-		Result<Self, OutOfMemory>::Ok(items)
+		Result::Ok(items)
 	};
 
 	/// Gives up the storage as a `Leaked<T>` that owns the items, leaving the vector empty.

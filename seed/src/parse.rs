@@ -754,6 +754,8 @@ impl Parser {
                 } else {
                     Expr { kind: ExprKind::Call(Box::new(value), arguments), span }
                 };
+            } else if self.eat("?") {
+                value = Expr { kind: ExprKind::Try(Box::new(value)), span };
             } else if self.eat(".") {
                 value = Expr { kind: ExprKind::Field(Box::new(value), self.ident()?), span };
             } else if self.is("<") && self.applies() {

@@ -300,11 +300,8 @@ impl Finder {
 			.try_index(Function::of(&found).declaration)
 			.or_panic().at;
 		let file = *self.evaluator.sources.file_at(declared);
-		let mapped = analysis.mapped(file.path, file.text, declared - file.start);
-		if mapped is None {
-			return Option::None();
-		}
-		analysis.writes_at(file.path, (mapped as Some))
+		let mapped = analysis.mapped(file.path, file.text, declared - file.start)?;
+		analysis.writes_at(file.path, mapped)
 	}
 
 	method& word_span(at: usize) -> Span {
@@ -604,11 +601,8 @@ impl Finder {
 		if key is None {
 			return self.member_target(self.receiver(tokens, index - 1, at), name);
 		}
-		let spot = receiver.member_spot(key, name);
-		if spot is None {
-			return Option::None();
-		}
-		self.declared_at((spot as Some), analysis)
+		let spot = receiver.member_spot(key, name)?;
+		self.declared_at(spot, analysis)
 	}
 
 	mut method& path(tokens: &Vec<Token>, last: usize, at: usize) -> Option<Target> {
@@ -1207,11 +1201,8 @@ impl Finder {
 	}
 
 	method& index_in(table: usize, name: str) -> Option<usize> {
-		let found = self.evaluator.scopes.tables.try_index(table).or_panic().names.get(&name);
-		if found is None {
-			return Option::None();
-		}
-		Option::Some(*(found as Some))
+		let found = self.evaluator.scopes.tables.try_index(table).or_panic().names.get(&name)?;
+		Option::Some(*found)
 	}
 
 	mut method& through(glob: usize, name: str) -> Option<Target> {
@@ -1281,22 +1272,16 @@ impl Finder {
 	}
 
 	mut method& sibling(file: usize, name: str) -> Option<Target> {
-		let path = self.evaluator.packages.paths.get(&file);
-		if path is None {
-			return Option::None();
-		}
-		self.package_item(parent(*(path as Some)), name)
+		let path = self.evaluator.packages.paths.get(&file)?;
+		self.package_item(parent(*path), name)
 	}
 
 	mut method& package_item(directory: str, name: str) -> Option<Target> {
 		let package = self.evaluator.package(directory, 0);
 		let declaring = self.evaluator.packages.items.get(
 			&Declared { package: package, name: name }
-		);
-		if declaring is None {
-			return Option::None();
-		}
-		self.lookup(*(declaring as Some), name)
+		)?;
+		self.lookup(*declaring, name)
 	}
 
 	mut method& steps(from: Option<Target>, names: &Vec<str>, skip: usize) -> Option<Target> {

@@ -64,20 +64,14 @@ fn topmost_touch<M: Clone>(targets: &Vec<Target<M>>) -> Option<usize> {
 }
 
 fn held<M: Clone>(targets: &Vec<Target<M>>, at: Instant) -> Option<(Instant, usize)> {
-	let hold = deepest(targets, fn(on: On) -> bool { on is Hold });
-	if hold is None {
-		return Option::None();
-	}
-	let target = targets.try_index(hold as Some);
-	let after = if target is Some {
+	let hold = deepest(targets, fn(on: On) -> bool { on is Hold })?;
+	let target = targets.try_index(hold);
+	let after = (if target is Some {
 		(target as Some).on.held()
 	} else {
 		Option::None()
-	};
-	if after is None {
-		return Option::None();
-	}
-	Option::Some((at.add((after as Some).into_nanos()), hold as Some))
+	})?;
+	Option::Some((at.add(after.into_nanos()), hold))
 }
 
 fn taken<M: Clone>(targets: Vec<Target<M>>, at: Option<usize>, kind: str) -> Option<(M, Event)> {
@@ -99,11 +93,8 @@ impl<M> Press<M> {
 		if self.dragging is None {
 			return Option::None();
 		}
-		let target = self.targets.try_index(self.dragging as Some);
-		if target is None {
-			return Option::None();
-		}
-		Option::Some((target as Some).retold("drag", self.drag(target as Some, phase)))
+		let target = self.targets.try_index(self.dragging as Some)?;
+		Option::Some(target.retold("drag", self.drag(target, phase)))
 	}
 
 	/// The drag is over: its target's message moves out, and the other targets drop theirs.
@@ -143,11 +134,7 @@ impl<M> Gestures<M> {
 	}
 
 	mut method& touched(at: usize, phase: Phase, x: f32, y: f32) -> Option<(M, Event)> {
-		let found = self.touches.try_index(at);
-		if found is None {
-			return Option::None();
-		}
-		let touch = found as Some;
+		let touch = self.touches.try_index(at)?;
 		touch.x = x;
 		touch.y = y;
 		Option::Some(touch.target.retouched(touch.pointer, phase, x, y))
@@ -194,11 +181,8 @@ impl<M> Gestures<M> {
 	}
 
 	mut method& cancelled(at: usize) -> Option<(M, Event)> {
-		let found = self.touches.try_index(at);
-		if found is None {
-			return Option::None();
-		}
-		let (x, y) = ((found as Some).x, (found as Some).y);
+		let found = self.touches.try_index(at)?;
+		let (x, y) = (found.x, found.y);
 		self.untouched(at, Phase::Cancelled(), x, y)
 	}
 

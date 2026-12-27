@@ -168,11 +168,8 @@ impl Reader {
 			found.day = day as Some;
 		}
 		if self.eat('/') {
-			let time = self.clock(167);
-			if time is None {
-				return Option::None();
-			}
-			found.time = time as Some;
+			let time = self.clock(167)?;
+			found.time = time;
 		}
 		Option::Some(found)
 	}
@@ -207,35 +204,23 @@ impl Posix {
 		if standard_name is None || standard_clock is None {
 			return Option::None();
 		}
-		let standard_offset = Offset::from_seconds(-(standard_clock as Some));
-		if standard_offset is None {
-			return Option::None();
-		}
+		let standard_offset = Offset::from_seconds(-(standard_clock as Some))?;
 		let standard = ZoneInfo {
-			offset: standard_offset as Some,
+			offset: standard_offset,
 			dst: false,
 			abbreviation: standard_name as Some,
 		};
 		if reader.ended() {
 			return Option::Some(Posix { standard: standard, daylight: Option<Daylight>::None() });
 		}
-		let daylight_name = reader.name();
-		if daylight_name is None {
-			return Option::None();
-		}
+		let daylight_name = reader.name()?;
 		let next = reader.peek();
 		let daylight_seconds = standard.offset.seconds() + HOUR;
 		if is_digit(next) || next == '+' || next == '-' {
-			let daylight_clock = reader.clock(24);
-			if daylight_clock is None {
-				return Option::None();
-			}
-			daylight_seconds = -(daylight_clock as Some);
+			let daylight_clock = reader.clock(24)?;
+			daylight_seconds = -daylight_clock;
 		}
-		let daylight_offset = Offset::from_seconds(daylight_seconds);
-		if daylight_offset is None {
-			return Option::None();
-		}
+		let daylight_offset = Offset::from_seconds(daylight_seconds)?;
 		let rules = if reader.ended() { Reader { text: ",M3.2.0,M11.1.0", at: 0 } } else { reader };
 		let comma = rules.eat(',');
 		let start = rules.moment();
@@ -247,11 +232,7 @@ impl Posix {
 		Option::Some(Posix {
 			standard: standard,
 			daylight: Option<Daylight>::Some(Daylight {
-				info: ZoneInfo {
-					offset: daylight_offset as Some,
-					dst: true,
-					abbreviation: daylight_name as Some,
-				},
+				info: ZoneInfo { offset: daylight_offset, dst: true, abbreviation: daylight_name },
 				start: start as Some,
 				end: end as Some,
 			}),
