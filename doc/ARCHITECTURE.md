@@ -79,8 +79,74 @@ time, so their time limits see an idle machine.
 | Check | `check`, `borrows`, `areas`, `ownership`, `summary` | Moves, drops and references. Leaves one summary per routine: what it frees, writes and keeps. Routines that call each other are summarised together until nothing grows, re-checking in each round only those whose callees' summaries grew |
 | Verify | `verifier`, `cell` | Runs each routine symbolically and hands every obligation to the prover. A routine of a generic is run once, with its parameters abstract. A call forgets, behind a `&mut` argument, only the places its callee's summary names: each a path of byte ranges and dereferences from a parameter, written when a test of the callee's own unchanged parameters holds (replayed at the call), so the caller keeps a place's value where that test is false. Facts behind `shared` pointers survive a call whose summary writes nothing of their type at their bytes. Then strips the proof instructions |
 | Prove | `prover`, `terms`, `classes`, `inequalities`, `elimination` | Bounded: equality classes, linear inequalities, a few case splits. It gives up rather than search. Before searching, a goal that an implication's conclusion mentions (a value joined from an `if`) is split once on that implication's condition; whether a sum stays in its type's range is asked without case splits |
-| Inline | `inline`, `chains`, `locals`, `pieces`, `repeats`, `folds`, `sweep`, `flags`, `divisions`, `sinks`, `forward`, `selects` | Splices small routines into their callers and drops what nothing calls; a routine that calls nothing also goes into callers that are already large, even from inside a spliced routine, while its copies add at most `GROWTH` instructions. A routine of up to 128 instructions that only one routine reachable from `main` calls is spliced where that routine calls it inside a loop. A function marked `#[no_inline]` is never spliced. A value whose flag is known in each arm of the `if` that made it has the test that follows moved into the arms (`joins`), which is what makes `try_index(i).unwrap()` one test; the comparison that made the flag stays right before its `if`, so it is one compare and jump. A chain of `&&` or `||` in a condition branches at each test (a `||` whose arm only leaves is one test-and-leave per operand, with no block around them); so is a `&&` value an inlined routine hands to the chain, as its last operand or under a `!`, when nothing else reads it; and a block nothing branches out of is dropped. A read of a copy reads the original while neither is written and the block or arm around the copy has not ended, or past that end when no loop surrounds it or the original is not written from the start of the outermost loop around it on, and a copy out of a slot nothing writes is dropped; a second copy out of an address-taken local reads the first while no store, returning call or write to the local comes between. A float divided by a literal power of two is multiplied by its inverse. A load or store through a pointer that only ever points at one local becomes a copy. A struct slot whose address nobody takes is split into one slot per piece, so each can live in a register. Equal float literals share a slot, equal integer literals count as one value (so `3 * x` twice is computed once), and an operation on machine values that was already computed from the same operands is not computed again: an operation declared inside a machine type is taken to be a function of its operands, as the verifier takes it; a system call is not. A load is not repeated while no store, returning call or memory operation comes between it and an equal one. A field address (`OFFSET`, `ELEMENT`) is not computed twice, and a load or store through a pointer plus a fixed offset uses the base pointer at the summed offset. A block whose end only one branch reaches (its last instruction branches, returns or calls something that never returns) keeps, after its end, what was known at that branch. A comparison of the same values as an earlier one whose result is known, or its opposite, or a `!` of one, takes that known value. A write to a slot nothing reads is dropped. An `if` on a one-byte slot whose value is known on every path to it is replaced by the arm it takes, a branch to a block that is followed by such a test goes where the test would send it, and what follows a branch is dropped. An operation on literals whose machine gave it a `fold:` is computed by `repeats` (`folds`, below). An unsigned division or remainder by a literal becomes a shift or a mask when the literal is a power of two, and otherwise a multiplication by its inverse (`mul_high`, where the machine has one). A computation an early `return` does not need moves below it. An instruction whose result is only copied on writes where the copy went, and a literal moves next to the operation that takes it. An `if` on a byte compared with 0 tests the byte itself, with the arms swapped for `== 0` (lowering does it where the comparison is written, `zeros` after inlining), so a pattern's tag costs what a flag does. A `!` of a comparison becomes the opposite comparison. A comparison whose only use is an `if` that just branches becomes its opposite (`==` and `!=` always, the orderings unless the type is a float), so the branch is one jump. A test that guards a call that never returns, as `unwrap` does, jumps over the call, and the work it guarded follows it. An element at a literal index is the pointer plus a fixed offset, and when only loads and stores in the same straight run use it (as `u64::read_le` and `write_le` inlined do), they take the base pointer at that offset instead (`forward`). A literal that is the first operand of `add`, `mul`, `and`, `or`, `xor`, `eq` or `ne` on machine values becomes the second, so it can be an immediate. On a register machine, an `if` whose two arms do the same work on different operands becomes one copy of that work on operands picked by a conditional move (`selects`, the machine's `move_unless_zero`); an `if` that only picks a value stays a branch |
+| Inline | `inline`, `chains`, `locals`, `pieces`, `repeats`, `folds`, `sweep`, `flags`, `divisions`, `sinks`, `forward`, `selects` | Splices small routines into their callers, drops what nothing calls, and simplifies what results (below) |
 | Emit | `backend`, `stack_backend` | Asks the machine for the bytes of each instruction and the platform for the file around them; `backend` leaves out a branch to where control would fall anyway, and an `if` whose arm only branches away is one `jump_unless_zero`; a value loaded only to be tested is tested in memory (`jump_if_zero_at`), and a literal stored through a pointer or into the frame is one `store_constant`; a slot first written inside an arm within a loop and read on a path that skips that write (a union piece only the longer variant writes) keeps its register through the whole loop |
+
+### Inlining
+
+- **Splicing.** A routine that calls nothing also goes into callers that are
+  already large, even from inside a spliced routine, while its copies add at
+  most `GROWTH` instructions. A routine of up to 128 instructions that only
+  one routine reachable from `main` calls is spliced where that routine calls
+  it inside a loop. `#[no_inline]` is never spliced.
+- **Branches.** A value whose flag is known in each arm of the `if` that made
+  it has the test that follows moved into the arms (`joins`), so
+  `try_index(i).or_panic()` is one test; the comparison that made the flag
+  stays right before its `if`, one compare and jump. A chain of `&&` or `||`
+  in a condition branches at each test (a `||` whose arm only leaves is one
+  test-and-leave per operand, with no block around them), and so does a `&&`
+  value an inlined routine hands to the chain, as its last operand or under a
+  `!`, when nothing else reads it. A block nothing branches out of is
+  dropped. A block whose end only one branch reaches (its last instruction
+  branches, returns or calls something that never returns) keeps, after its
+  end, what was known at that branch. An `if` on a one-byte slot known on every
+  path to it becomes the arm it takes, a branch to a block followed by such a
+  test goes where the test would send it, and what follows a branch is
+  dropped. An `if` on a byte compared with 0 tests the byte, arms swapped for
+  `== 0` (lowering where it is written, `zeros` after inlining), so a
+  pattern's tag costs what a flag does. A `!` of a comparison is the opposite
+  comparison, and so is a comparison whose only use is an `if` that just
+  branches (`==` and `!=` always, the orderings unless the type is a float),
+  so the branch is one jump. A test guarding a call that never returns, as
+  `or_panic` does, jumps over the call, and the guarded work follows it. On a
+  register machine, an `if` whose two arms do the same work on different
+  operands is one copy of that work on operands picked by a conditional move
+  (`selects`, the machine's `move_unless_zero`); an `if` that only picks a
+  value stays a branch.
+- **Copies.** A read of a copy reads the original while neither is written
+  and the block or arm around the copy has not ended, or past that end when
+  no loop surrounds it or the original is not written from the start of the
+  outermost loop around it on. A copy out of a slot nothing writes is
+  dropped. A second copy out of an address-taken local reads the first while
+  no store, returning call or write to the local comes between. An
+  instruction whose result is only copied writes where the copy went. A
+  write to a slot nothing reads is dropped. A load or store through a pointer
+  that only ever points at one local is a copy. A struct slot whose address
+  nobody takes is split into one slot per piece, each able to live in a
+  register.
+- **Repeated work.** Equal float literals share a slot, and equal integer
+  literals are one value (`3 * x` twice is computed once). An operation on
+  machine values already computed from the same operands is not computed
+  again: an operation declared in a machine type is a function of its
+  operands, as the verifier takes it; a system call is not. A load is not
+  repeated while no store, returning call or memory operation comes between.
+  A field address (`OFFSET`, `ELEMENT`) is not computed twice. A comparison of
+  the same values as an earlier one whose result is known, its opposite, or
+  a `!` of one, takes that known value.
+- **Arithmetic and addresses.** An operation on literals whose machine gave
+  it a `fold:` is computed by `repeats` (`folds`, below). A float divided by a
+  literal power of two is multiplied by its inverse. An unsigned division or
+  remainder by a literal is a shift or mask for a power of two, otherwise a
+  multiplication by its inverse (`mul_high`, where the machine has one). A
+  load or store through a pointer plus a fixed offset uses the base pointer at
+  the summed offset. An element at a literal index is the pointer plus a fixed
+  offset, and when only loads and stores in the same straight run use it (as
+  inlined `u64::read_le` and `write_le` do) they take the base pointer at that
+  offset (`forward`). A literal first operand of `add`, `mul`, `and`, `or`,
+  `xor`, `eq` or `ne` on machine values becomes the second, so it can be an
+  immediate.
+- **Placement.** A computation an early `return` does not need moves below
+  it, and a literal moves next to the operation that takes it.
 
 `derive(...)` is written out by the parser too, as patterns are: `derive`
 builds each member from the fields (or variants) and calls into
@@ -440,12 +506,14 @@ platform's directory, then in the directories its `parents` file names, or
 else in the one above, up to `platforms/`. So
 `shared/` holds only what a shared object does differently and keeps the
 system calls of the platform around it. `platforms/android/` holds what
-Android declares on every machine, `android/aarch64/` and `android/x86_64/`
-the system calls and the ELF of each, and `shared/native_activity/` only says
-that the object is `libmain.so`. `android/x86_64` is what an x86_64 emulator
-runs: its `parents` names `parts/android` (Android's resolver, zone and
-`shared/libc.evg`, which names Android's two libraries) and then
-`x86_64-linux`.
+Android declares on every machine and `android/aarch64/` the system calls
+and the ELF of that machine. `android/x86_64/`, what an x86_64 emulator runs,
+holds only `parents` and `shared/`: its `parents` names `parts/android`
+(Android's resolver, zone and `shared/libc.evg`, which names Android's two
+libraries) and then `x86_64-linux`, whose system calls and ELF it uses, and
+`shared/parents` names `parts/android/shared` and `x86_64-linux/shared`.
+`parts/android/shared/native_activity/` only says that the object is
+`libmain.so`.
 
 | File | What it says |
 |------|--------------|
