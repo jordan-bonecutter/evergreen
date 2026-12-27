@@ -1473,7 +1473,6 @@ hole names is moved in when it is not named again, copied when it is `Copy`
 and only read, and borrowed otherwise, and the builder lives no longer than
 what it borrows; a hole cannot move a local out. Its type has no name: a
 function takes one as `M: IntoString` and returns one with `-> infer`.
-`abort` takes a `str`.
 
 ## Errors
 
