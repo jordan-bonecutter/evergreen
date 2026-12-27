@@ -2050,12 +2050,12 @@ impl Evaluator {
 		);
 		self.equations(fixed, 1, outer, &mut equal);
 		self.equate(&equal, outer);
-		let required = self.tree.declarations.try_index(declaration).unwrap().requires;
+		let required = self.tree.declarations.try_index(declaration).or_panic().requires;
 		for i in 0..self.tree.count(required) {
 			self.assumed(
 				self.tree.item(required, i),
 				outer,
-				self.tree.declarations.try_index(declaration).unwrap().name,
+				self.tree.declarations.try_index(declaration).or_panic().name,
 			);
 		}
 		self.canonical = true;
@@ -2077,17 +2077,17 @@ impl Evaluator {
 	}
 
 	mut method& assumed(condition: usize, scope: usize, name: str) {
-		let node = *self.tree.nodes.try_index(condition).unwrap();
+		let node = *self.tree.nodes.try_index(condition).or_panic();
 		if node.kind != BOUND {
 			return;
 		}
 		let bound = Bounded::of(&node);
 		let value = self.eval(bound.ty, scope);
-		if value.kind != Value::TYPE || !self.types.all.try_index(value.id()).unwrap().abstract {
+		if value.kind != Value::TYPE || !self.types.all.try_index(value.id()).or_panic().abstract {
 			self.demanded(condition, scope, name, node.at);
 			return;
 		}
-		let info = *self.types.all.try_index(value.id()).unwrap();
+		let info = *self.types.all.try_index(value.id()).or_panic();
 		let claims = Vec(usize)::new();
 		for i in 0..self.tree.count(info.traits) {
 			claims.push(self.tree.item(info.traits, i));
@@ -2120,7 +2120,7 @@ impl Evaluator {
 		}
 		for i in 0..self.tree.count(bound.traits) {
 			let wanted = self.type_at(self.tree.item(bound.traits, i), scope);
-			if self.types.all.try_index(wanted).unwrap().kind == TypeInfo::TRAIT
+			if self.types.all.try_index(wanted).or_panic().kind == TypeInfo::TRAIT
 				&& !self.implements(value.id(), wanted)
 			{
 				self.error(
@@ -2145,7 +2145,7 @@ impl Evaluator {
 	}
 
 	method& path_spelling(node: usize) -> String {
-		let found = self.tree.nodes.try_index(node).unwrap();
+		let found = self.tree.nodes.try_index(node).or_panic();
 		if found.kind == NAME {
 			return Named::of(found).name.into_string();
 		}
@@ -4823,11 +4823,11 @@ impl Evaluator {
 		}
 		let required = self.tree.declarations.try_index(declaration).or_panic().requires;
 		for i in 0..self.tree.count(required) {
-			if self.tree.nodes.try_index(self.tree.item(required, i)).unwrap().kind == BOUND {
+			if self.tree.nodes.try_index(self.tree.item(required, i)).or_panic().kind == BOUND {
 				self.demanded(
 					self.tree.item(required, i),
 					scope,
-					self.tree.declarations.try_index(declaration).unwrap().name,
+					self.tree.declarations.try_index(declaration).or_panic().name,
 					at,
 				);
 			} else if !self.met(self.tree.item(required, i), scope) {
