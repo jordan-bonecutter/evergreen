@@ -934,9 +934,9 @@ the audit. Inside them, a reference made from a number is always spelled
 
 ## Facts about what a struct borrows
 
-A struct's fact may read through one of the struct's own `&const` fields,
-one step and no further, and never through a `&T` field, which may be a
-`&mut` (`doc/BASICS.md`, "A struct that holds a `&T`"):
+A struct's fact may read through one of the struct's own `&const` or
+`&mut` fields, one step and no further, and never through a `&T` field,
+which may be either (`doc/BASICS.md`, "A struct that holds a `&T`"):
 
 ```evg
 prop ascii(bytes, count) = count == 0 || (bytes[count - 1] < 128 && ascii(bytes, count - 1));
@@ -993,6 +993,15 @@ this writes what a view kept in `texts` borrows, and a fact about borrowed bytes
 The check follows the order of the code: bytes may be written before a view
 of them is stored, and never after, in that function. A call counts as a
 write to everything it may write through its arguments.
+
+**A holder.** Through a `&mut` field the struct may also write what its
+fact reads. That is a transition, as for its own fields: a write through
+`self.data` proves the fact again where the statement ends, `update
+self.small with {...} by {...}` spans several, and a `&mut` into the field
+lives one statement. Handing the holder to a call proves the fact there; the
+callee keeps it by the same rule, so after the call the caller has it back.
+A write by anyone else is the rule above: it ends the fact
+(`tests/mut_view.evg`, `tests/reject/mut_view_*.evg`).
 
 **Across a call** nothing new is needed. A call is already refused when two
 of the references it passes reach the same storage and one of them can

@@ -110,6 +110,8 @@ type Lowering = struct {
 	lent: bool;
 	owner: usize;
 	views: Vec(usize);
+	holders: Vec(usize);
+	holding_mut: bool;
 	residents: Vec(usize);
 	regarded: Vec(usize);
 	heeded: Vec(usize);
@@ -231,6 +233,8 @@ impl Lowering {
 			lent: false,
 			owner: 0,
 			views: Vec(usize)::new(),
+			holders: Vec(usize)::new(),
+			holding_mut: false,
 			residents: Vec(usize)::new(),
 			regarded: Vec(usize)::new(),
 			heeded: Vec(usize)::new(),
@@ -1189,6 +1193,9 @@ impl Lowering {
 		}
 		self.ghost = false;
 		self.stating = false;
+		if self.holding_mut {
+			self.holders.push(self.evaluator.erased(ty));
+		}
 		if self.lent {
 			self.views.push(self.evaluator.erased(ty));
 			self.residents.clear();
@@ -1196,6 +1203,7 @@ impl Lowering {
 			self.heeded.clear();
 		}
 		self.lent = false;
+		self.holding_mut = false;
 		Routine { slots: self.slots.take(), insts: self.insts.take() }
 	}
 
@@ -1293,6 +1301,26 @@ impl Lowering {
 			}
 		}
 		false
+	}
+
+	mut method& lends_mut(ty: usize) -> bool {
+		if self.kind(ty) != TypeInfo::STRUCT || !self.has_facts(ty) {
+			return false;
+		}
+		let fields = self.evaluator.fields(ty, 0);
+		for i in 0..fields.count {
+			let field = self.evaluator.types.all
+				.try_index(self.evaluator.types.field(fields, i).ty)
+				.unwrap();
+			if field.kind == TypeInfo::REF && field.grant() == TypeInfo::MUTABLE {
+				return true;
+			}
+		}
+		false
+	}
+
+	mut method& is_holder(ty: usize) -> bool {
+		self.holders.len != 0 && self.holders.contains(&self.evaluator.erased(ty))
 	}
 
 	mut method& is_view(ty: usize) -> bool {
@@ -4873,7 +4901,7 @@ impl Lowering {
 		if self.stating && info.kind != TypeInfo::OWNED && !claimed && !chained {
 			if operand.indirect
 				|| info.kind != TypeInfo::REF
-				|| info.grant() != TypeInfo::CONSTANT
+				|| (info.grant() != TypeInfo::CONSTANT && info.grant() != TypeInfo::MUTABLE)
 				|| operand.place.slot != self.owner
 			{
 				self.fail(
@@ -4882,12 +4910,17 @@ impl Lowering {
 				);
 			}
 			self.lent = true;
+			self.holding_mut = self.holding_mut || info.grant() == TypeInfo::MUTABLE;
 		}
 		let through = info.kind == TypeInfo::OWNED || info.mutable;
 		let perfect = operand.perfect && (through || info.is_perfect());
 		let inner = Operand::behind(ty, behind, 0, operand.mutable && through, perfect);
 		inner.volatile = operand.volatile || info.volatile;
-		if operand.lent || info.kind == TypeInfo::OWNED || info.is_perfect() {
+		if operand.lent
+			|| info.kind == TypeInfo::OWNED
+			|| info.is_perfect()
+			|| (info.kind == TypeInfo::REF && info.grant() == TypeInfo::MUTABLE)
+		{
 			inner.guard = operand.guard;
 		}
 		inner.shared = self.kind(operand.ty) == TypeInfo::SHARED;
@@ -5447,6 +5480,16 @@ impl Lowering {
 			self.emit(inst, returned, at);
 			if self.comparing(function, count) && self.tells(function, base, count) {
 				self.learn(function, base, count, result, at);
+			}
+			for i in 0..count {
+				let argument = *self.operands.try_index(base + i).unwrap();
+				let info = *self.evaluator.types.all.try_index(argument.ty).unwrap();
+				if info.kind == TypeInfo::REF
+					&& info.grant() == TypeInfo::MUTABLE
+					&& self.lends_mut(self.pointee(argument.ty))
+				{
+					self.about(Inst::HOLD, self.deref(argument, at), Inst::HANDED, at);
+				}
 			}
 		}
 		for i in 0..count {

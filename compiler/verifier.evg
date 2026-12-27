@@ -900,7 +900,8 @@ impl Verifier {
 		if entered && !(self.trusting && self.checking == WHERE) {
 			return;
 		}
-		let given = inst.number == Inst::GIVEN || entered;
+		let handed = inst.number == Inst::HANDED;
+		let given = inst.number == Inst::GIVEN || entered || handed;
 		let pointed = self.lowering.kind(inst.ty) == TypeInfo::SHARED;
 		if given
 			&& !self.trusting
@@ -911,7 +912,15 @@ impl Verifier {
 			self.deferred.push(inst);
 			return;
 		}
+		if handed {
+			self.unsettle(
+				instance.spot.region,
+				instance.spot.offset,
+				instance.spot.offset + self.covered(inst.ty),
+			);
+		}
 		if given
+			&& !handed
 			&& self.lowering.is_view(inst.ty)
 			&& (self.framed(instance.spot, inst.ty) || self.aliased(instance.spot.region))
 		{
