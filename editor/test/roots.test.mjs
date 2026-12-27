@@ -173,7 +173,7 @@ await check('a std file is checked alone, then with the whole library', async (s
 });
 
 for (const [where, base] of [['in the repository', inside], ['in a directory of its own', outside]]) {
-  const short = (title) => title.replace(/^.*?\/(shared|differing|nested|fresh)\//, '');
+  const short = (title) => title.replace(/^.*?\/(shared|differing|nested|fresh|configured)\//, '');
   const checkedOn = (session, paths) => assert.deepEqual(session.checked.map(short), titles(paths));
 
   await check(`two programs share a file ${where}: an error is shown once, and rename changes both`, async (session) => {
