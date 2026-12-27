@@ -195,8 +195,15 @@ while True:
     now = time.monotonic()
     wait = vblank - now if waking is None else min(vblank, waking) - now
     ready, _, _ = select.select([conn], [], [], max(0.0, wait))
-    if ready and not compositor.read():
-        break
+    if ready:
+        try:
+            more = compositor.read()
+        except ConnectionResetError:
+            if step == "closing":
+                break
+            raise
+        if not more:
+            break
     now = time.monotonic()
     if clicked is not None and compositor.commits and compositor.commits[-1] > clicked:
         latencies.append((compositor.commits[-1] - clicked) * 1000)
