@@ -158,7 +158,7 @@ fn certificates(body: str) -> Result<Vec<Certificate>, TlsError> {
 		}
 		let parsed = Certificate::parse(data as Some);
 		if parsed is Err {
-			return Result::Err(TlsError::certificate(parsed.error()));
+			return Result::Err(TlsError::certificate(parsed as Err));
 		}
 		found.push(parsed as Ok);
 	}
@@ -258,7 +258,7 @@ impl Handshake {
 		}
 		let answer = ServerAnswer::read(reply.body());
 		if answer is Err {
-			return Result::Err(answer.error());
+			return Result::Err(answer as Err);
 		}
 		let read = answer as Ok;
 		if read is Retry {
@@ -338,12 +338,12 @@ impl Handshake {
 		}
 		let chain = certificates(message.body());
 		if chain is Err {
-			return Result::Err(chain.error());
+			return Result::Err(chain as Err);
 		}
 		let presented = chain as Ok;
 		let trusted = verify_chain(&presented, roots, self.host.as_str(), self.now);
 		if trusted is Err {
-			return Result::Err(TlsError::certificate(trusted.error()));
+			return Result::Err(TlsError::certificate(trusted as Err));
 		}
 		self.transcript.add(message.bytes.as_str());
 		self.chain = presented;
@@ -455,7 +455,7 @@ impl<S> Client<S> {
 	method shaken(roots: &Roots) -> Result<Client<S>, TlsError> {
 		let done = self.advance(roots);
 		if done is Err {
-			return Result::Err(done.error());
+			return Result::Err(done as Err);
 		}
 		Result::Ok(self)
 	}
@@ -474,7 +474,7 @@ impl<S> Client<S> {
 			} else {
 				let next = self.records.message();
 				if next is Err {
-					let error = next.error();
+					let error = next as Err;
 					if error.kind == TlsError::IO {
 						return Result::Err(error);
 					}
@@ -486,7 +486,7 @@ impl<S> Client<S> {
 					roots,
 				);
 				if taken is Err {
-					return self.abandon(taken.error());
+					return self.abandon(taken as Err);
 				}
 			}
 		}
@@ -505,7 +505,7 @@ impl<S> Client<S> {
 	mut method& flush() -> Result<(), IoError> {
 		let flushed = self.records.flush();
 		if flushed is Err {
-			return Result::Err(io_error(flushed.error()));
+			return Result::Err(io_error(flushed as Err));
 		}
 		Result::Ok(())
 	}
@@ -514,7 +514,7 @@ impl<S> Client<S> {
 		while true {
 			let next = self.records.record();
 			if next is Err {
-				let error = next.error();
+				let error = next as Err;
 				if error.kind == TlsError::CLOSED_EARLY {
 					return refuse<bool>(TlsError::TRUNCATED);
 				}
@@ -548,7 +548,7 @@ impl<S> Client<S> {
 				self.records.messages.push_str(record.body.as_str());
 				let handled = self.after_handshake();
 				if handled is Err {
-					return Result::Err(handled.error());
+					return Result::Err(handled as Err);
 				}
 				self.send_owed();
 			}
@@ -561,7 +561,7 @@ impl<S> Client<S> {
 		while taken is Some {
 			let message = taken as Some;
 			if message is Err {
-				return Result::Err(message.error());
+				return Result::Err(message as Err);
 			}
 			let whole = message as Ok;
 			if whole.kind == 24 {
@@ -645,7 +645,7 @@ impl<S> Read for Client<S> {
 			}
 			let more = self.fill();
 			if more is Err {
-				let error = more.error();
+				let error = more as Err;
 				if error.kind == TlsError::IO {
 					return Result::Err(io_error(error));
 				}
@@ -672,7 +672,7 @@ impl<S> Write for Client<S> {
 		}
 		let flushed = self.records.flush();
 		if flushed is Err {
-			return Result::Err(io_error(flushed.error()));
+			return Result::Err(io_error(flushed as Err));
 		}
 		self.send_owed();
 		let piece = bytes.slice(0, bytes.len.min(PLAIN_MOST));

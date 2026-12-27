@@ -58,7 +58,7 @@ fn wait(
 ) -> Result<bool, WaylandError> {
 	let flushed = wire.flush();
 	if flushed is Err {
-		return Result<bool, WaylandError>::Err(flushed.error());
+		return Result<bool, WaylandError>::Err(flushed as Err);
 	}
 	if drained {
 		let woken = Vec<usize>::new();
@@ -87,20 +87,20 @@ fn discover(wire: &mut Connection, epoll: &mut Epoll) -> Result<(Registry, Globa
 	while !done {
 		let waited = wait(wire, epoll, Option<Nanoseconds>::None(), drained);
 		if waited is Err {
-			return Result<(Registry, Globals), WaylandError>::Err(waited.error());
+			return Result<(Registry, Globals), WaylandError>::Err(waited as Err);
 		}
 		drained = (waited as Ok);
 		let next = wire.next();
 		while next is Some {
 			let got = (next as Some);
 			if got is Err {
-				return Result<(Registry, Globals), WaylandError>::Err(got.error());
+				return Result<(Registry, Globals), WaylandError>::Err(got as Err);
 			}
 			let message = (got as Ok);
 			if message.object == DISPLAY {
 				let answered = refused(&message);
 				if answered is Err {
-					return Result<(Registry, Globals), WaylandError>::Err(answered.error());
+					return Result<(Registry, Globals), WaylandError>::Err(answered as Err);
 				}
 			} else if message.object == registry.id {
 				let event = Registry::event(&message);
@@ -137,26 +137,26 @@ impl<M, A> Window<M, A> {
 	fn open(wire: Connection, stage: Stage<M, A>, title: str) -> Result<Self, WaylandError> {
 		let made = Epoll::new();
 		if made is Err {
-			return Result<Self, WaylandError>::Err(WaylandError::Io(made.error()));
+			return Result<Self, WaylandError>::Err(WaylandError::Io(made as Err));
 		}
 		let epoll = (made as Ok);
 		epoll.watch(wire.descriptor(), 0);
 		let discovered = discover(&mut wire, &mut epoll);
 		if discovered is Err {
-			return Result<Self, WaylandError>::Err(discovered.error());
+			return Result<Self, WaylandError>::Err(discovered as Err);
 		}
 		let (registry, globals) = (discovered as Ok);
 		let compositor = globals.compositor.ok_or(WaylandError::Missing("wl_compositor version 4"));
 		let shm = globals.shm.ok_or(WaylandError::Missing("wl_shm"));
 		let wm_base = globals.wm_base.ok_or(WaylandError::Missing("xdg_wm_base"));
 		if compositor is Err {
-			return Result<Self, WaylandError>::Err(compositor.error());
+			return Result<Self, WaylandError>::Err(compositor as Err);
 		}
 		if shm is Err {
-			return Result<Self, WaylandError>::Err(shm.error());
+			return Result<Self, WaylandError>::Err(shm as Err);
 		}
 		if wm_base is Err {
-			return Result<Self, WaylandError>::Err(wm_base.error());
+			return Result<Self, WaylandError>::Err(wm_base as Err);
 		}
 		let (compositor_name, compositor_version) = compositor.or_panic();
 		if compositor_version < 4 {
@@ -242,14 +242,14 @@ impl<M, A> Window<M, A> {
 				});
 			let waited = wait(&mut self.wire, &mut self.epoll, patience, drained);
 			if waited is Err {
-				return Result<(), WaylandError>::Err(waited.error());
+				return Result<(), WaylandError>::Err(waited as Err);
 			}
 			drained = (waited as Ok);
 			let next = self.wire.next();
 			while next is Some {
 				let got = (next as Some);
 				if got is Err {
-					return Result<(), WaylandError>::Err(got.error());
+					return Result<(), WaylandError>::Err(got as Err);
 				}
 				let heard = self.heard((got as Ok));
 				if heard is Err {

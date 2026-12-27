@@ -132,7 +132,7 @@ impl Future for Fetch {
 			self.shaking = Option<Handshaking>::None();
 			let done = shaken as Some;
 			if done is Err {
-				return self.fail(TransferError::tls(done.error()));
+				return self.fail(TransferError::tls(done as Err));
 			}
 			self.reader = Option<BufReader<Link>>::Some(
 				BufReader<Link>::new(Link::Secure(done as Ok), BUFFER)
@@ -145,7 +145,7 @@ impl Future for Fetch {
 		while self.sent < self.output.len() {
 			let wrote = reader.source.write(self.output.as_str().after(self.sent));
 			if wrote is Err {
-				let failed = reader.source.stalled(context, wrote.error());
+				let failed = reader.source.stalled(context, wrote as Err);
 				if failed is None {
 					return Option::None();
 				}
@@ -163,7 +163,7 @@ impl Future for Fetch {
 				fills += 1;
 				let filled = reader.fill();
 				if filled is Err {
-					let failed = reader.source.stalled(context, filled.error());
+					let failed = reader.source.stalled(context, filled as Err);
 					if failed is None {
 						return Option::None();
 					}
@@ -181,7 +181,7 @@ impl Future for Fetch {
 			ResponseParser::new(Limits::usual(), false),
 		).finish();
 		if parsed is Err {
-			return self.fail(TransferError::http(parsed.error()));
+			return self.fail(TransferError::http(parsed as Err));
 		}
 		Option::Some(Result<Response, TransferError>::Ok(parsed as Ok))
 	}
@@ -209,7 +209,7 @@ fn request(method: str, link: str, headers: Headers, body: str, roots: Rc(Roots)
 	}
 	let parsed = Url::parse(link);
 	if parsed is Err {
-		return Fetch::failed(TransferError::url(parsed.error()));
+		return Fetch::failed(TransferError::url(parsed as Err));
 	}
 	let url = parsed as Ok;
 	let scheme = url.scheme.as_str();
@@ -224,7 +224,7 @@ fn request(method: str, link: str, headers: Headers, body: str, roots: Rc(Roots)
 	let port: u16 = url.port.or(if secure { 443 } else { 80 });
 	let connected = Stream::connect(SocketAddr { ip: ip as Some, port: port });
 	if connected is Err {
-		return Fetch::failed(TransferError::io(connected.error()));
+		return Fetch::failed(TransferError::io(connected as Err));
 	}
 	let request = Request::new(method, url.target().as_str());
 	request.headers.add("Host", url.authority().as_str());
@@ -243,7 +243,7 @@ fn request(method: str, link: str, headers: Headers, body: str, roots: Rc(Roots)
 	}
 	let shaking = handshaking(connected as Ok, url.host.as_str(), roots);
 	if shaking is Err {
-		return Fetch::failed(TransferError::tls(shaking.error()));
+		return Fetch::failed(TransferError::tls(shaking as Err));
 	}
 	fetch.shaking = Option<Handshaking>::Some(shaking as Ok);
 	fetch

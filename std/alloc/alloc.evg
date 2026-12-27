@@ -117,12 +117,12 @@ impl Allocator for Global {
 		if freed is Ok {
 			return Result<Block, OutOfMemory>::Ok(handed(freed as Ok, bytes));
 		}
-		let empty = freed.error();
+		let empty = freed as Err;
 		let carved = carve(class);
 		if carved is Ok {
 			return Result<Block, OutOfMemory>::Ok(handed(carved as Ok, bytes));
 		}
-		Result<Block, OutOfMemory>::Err(carved.error())
+		Result<Block, OutOfMemory>::Err(carved as Err)
 	}
 
 	mut method& try_resize(old: Block, wanted: usize) -> Result<Block, NotResized>
@@ -131,7 +131,7 @@ impl Allocator for Global {
 	{
 		let got = self.try_allocate(wanted);
 		if got is Err {
-			let full = got.error();
+			let full = got as Err;
 			return Result<Block, NotResized>::Err(NotResized { block: old });
 		}
 		let grown = got as Ok;
@@ -169,7 +169,7 @@ ideal fn try_resize(T: type, A: type) -> fn {
 		if items.capacity == 0 {
 			let got = items.alloc.try_allocate(bytes);
 			if got is Err {
-				return Result<(), OutOfMemory>::Err(got.error());
+				return Result<(), OutOfMemory>::Err(got as Err);
 			}
 			items.data = (got as Ok).data as owned(array_head(T | shape(T), n: ideal count));
 		} else {
@@ -183,7 +183,7 @@ ideal fn try_resize(T: type, A: type) -> fn {
 				bytes,
 			);
 			if got is Err {
-				items.data = got.error().block.data as owned(array_head(T | shape(T)));
+				items.data = (got as Err).block.data as owned(array_head(T | shape(T)));
 				return Result<(), OutOfMemory>::Err(OutOfMemory {});
 			}
 			items.data = (got as Ok).data as owned(array_head(T | shape(T), n: ideal count));

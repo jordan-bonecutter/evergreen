@@ -60,34 +60,34 @@ fn main() -> Result<(), String> {
 	let host = argument(3).or("localhost");
 	let stream = TcpStream::connect(SocketAddr::loopback(port));
 	if stream is Err {
-		return Result::Err("connect: {stream.error()}");
+		return Result::Err("connect: {stream as Err}");
 	}
 	let started = Client<Stutter>::start(Stutter { stream: stream as Ok, turn: 0 }, host);
 	if started is Err {
-		return Result::Err("{started.error()}");
+		return Result::Err("{started as Err}");
 	}
 	let client = started as Ok;
 	let done = client.advance(&roots);
-	while done is Err && done.error().kind == TlsError::IO && done.error().code == STALLED {
+	while done is Err && (done as Err).kind == TlsError::IO && (done as Err).code == STALLED {
 		done = client.advance(&roots);
 	}
 	if done is Err {
-		return Result::Err("{done.error()}");
+		return Result::Err("{done as Err}");
 	}
 	let request = "GET / HTTP/1.0\r\n\r\n";
 	let wrote = client.write(request);
-	while wrote is Err && wrote.error().code == STALLED {
+	while wrote is Err && (wrote as Err).code == STALLED {
 		wrote = client.write(request);
 	}
 	let flushed = client.flush();
-	while flushed is Err && flushed.error().code == STALLED {
+	while flushed is Err && (flushed as Err).code == STALLED {
 		flushed = client.flush();
 	}
 	let line = String::new();
 	let room: array(u8, 1) = [0];
 	let got = client.read(&mut room[0..1], 1);
 	while (got is Ok && (got as Ok) == 1 && room[0] != '\n')
-		|| (got is Err && got.error().code == STALLED)
+		|| (got is Err && (got as Err).code == STALLED)
 	{
 		if got is Ok {
 			line.push(room[0]);
@@ -98,7 +98,7 @@ fn main() -> Result<(), String> {
 		return Result::Err("reading failed");
 	}
 	let closed = client.close();
-	while closed is Err && closed.error().kind == TlsError::IO && closed.error().code == STALLED {
+	while closed is Err && (closed as Err).kind == TlsError::IO && (closed as Err).code == STALLED {
 		closed = client.close();
 	}
 	print("{line.as_str().trim()} with {client.suite()}, stuttering, closed {closed is Ok}\n");
