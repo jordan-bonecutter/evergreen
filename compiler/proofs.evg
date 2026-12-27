@@ -19,6 +19,7 @@ use proven::word;
 use roster::Roster;
 use routine::Routine;
 use sized::Sized;
+use sources::Sources;
 use span::Span;
 use storage::Storage;
 use owed::Owed;
@@ -342,7 +343,7 @@ impl Proofs {
 			self.ty(lowering, borrows, inst.list, into);
 		}
 		if supposed {
-			self.spot(lowering, lowering.evaluator.at(inst.number), into);
+			self.spot(&lowering.evaluator.sources, lowering.evaluator.at(inst.number), into);
 		}
 		if call || kind == Inst::LITERAL || kind == Inst::DATA_ADDRESS || kind == Inst::BIND {
 			self.rest(lowering, borrows, inst, into);
@@ -368,7 +369,7 @@ impl Proofs {
 	) {
 		let info = *lowering.evaluator.functions.try_index(prop).or_panic();
 		self.spot(
-			lowering,
+			&lowering.evaluator.sources,
 			lowering.evaluator.tree.declarations.try_index(info.declaration).or_panic().at,
 			into,
 		);
@@ -408,7 +409,7 @@ impl Proofs {
 				into.join(self.node(lowering, borrows, (routine as Some) * KINDS + CALLEE));
 			} else {
 				self.spot(
-					lowering,
+					&lowering.evaluator.sources,
 					lowering.evaluator.tree.declarations
 						.try_index(
 							lowering.evaluator.functions.try_index(function).or_panic().declaration
@@ -462,7 +463,7 @@ impl Proofs {
 		} else if kind == Inst::DATA_ADDRESS {
 			into.take(lowering.program.data.try_index(inst.number).or_panic().len);
 		} else {
-			self.spot(lowering, inst.at, into);
+			self.spot(&lowering.evaluator.sources, inst.at, into);
 		}
 	}
 
@@ -492,12 +493,12 @@ impl Proofs {
 		}
 	}
 
-	method& spot(lowering: &mut Lowering, at: usize, into: &mut Digest) {
+	method& spot(sources: &Sources, at: usize, into: &mut Digest) {
 		if at == 0 {
 			into.take(0);
 			return;
 		}
-		let file = lowering.evaluator.sources.file_at(at);
+		let file = sources.file_at(at);
 		into.text(file.path);
 		into.take(at - file.start);
 	}
@@ -660,7 +661,7 @@ impl Proofs {
 					ideal: into.flag(field.ideal),
 				};
 				self.spot(
-					lowering,
+					&lowering.evaluator.sources,
 					if field.ideal { lowering.evaluator.at(lowering.rooted(id, i)) } else { 0 },
 					into,
 				);
@@ -714,12 +715,12 @@ impl Proofs {
 		if info.abstract {
 			into.text(info.name);
 		}
-		self.spot(lowering, if info.abstract { scope.at } else { 0 }, into);
+		self.spot(&lowering.evaluator.sources, if info.abstract { scope.at } else { 0 }, into);
 		self.first(lowering, info.body, into);
 		self.first(lowering, members, into);
 		let function = lowering.evaluator.named.get(&id);
 		self.spot(
-			lowering,
+			&lowering.evaluator.sources,
 			if function is Some {
 				lowering.evaluator.tree.declarations
 					.try_index(
@@ -739,7 +740,7 @@ impl Proofs {
 		let count = lowering.evaluator.tree.count(list);
 		into.take(count);
 		self.spot(
-			lowering,
+			&lowering.evaluator.sources,
 			if count == 0 {
 				0
 			} else {
