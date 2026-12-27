@@ -2492,6 +2492,9 @@ impl Parser {
 		if node.kind == BORROW {
 			self.counted(Borrow::of(&node).operand);
 		}
+		if node.kind == UNARY && Unary::of(&node).operator == SEALED {
+			self.counted(Unary::of(&node).operand);
+		}
 		if node.kind == BINARY {
 			self.counted(Binary::of(&node).left);
 			self.counted(Binary::of(&node).right);
@@ -3084,7 +3087,16 @@ impl Parser {
 					self.at += 1;
 				}
 			}
-			let value = self.expression();
+			let value = if !named && self.eat("const") {
+				let operand = self.expression();
+				self.tree.add(Node {
+					kind: UNARY,
+					at: at,
+					payload: Unary { operator: SEALED, operand: operand },
+				})
+			} else {
+				self.expression()
+			};
 			self.marks.mark(Marks::ELEMENT, first, self.at, 0);
 			arguments.push(
 				self.tree.add(Node {

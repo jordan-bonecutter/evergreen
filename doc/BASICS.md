@@ -305,6 +305,7 @@ not by trait claim, and `Pair<Opaque>` is refused at the `==` that needs
 | `&volatile T` | a read-only view another thread may change; see Volatile views |
 | `Volatile(T)` | a whole `T` that one thread at a time sees consistent; `consistent(x)`, `inconsistent(x)`; see `doc/LOGIC.md`, A transition |
 | `owned(T)` | a pointer that owns what it points at |
+| `owned(const T)` | owns it, reads it, never writes it; see Owned const storage |
 | `shared(T)` | one of several pointers that own it together |
 | `array_head(T, n: ideal E)` | the first of `E` `T`s; only useful behind a pointer |
 | `array(T, n)` | `n` `T`s in place; a type, and the locals of one function, are smaller than 2 GiB |
@@ -886,9 +887,13 @@ returned, which is why `Rc::get` returns `&const T`.
 
 Inconsistent reads are allowed; inconsistent writes are not.
 `&volatile T` is a view of bytes another thread may change: `&volatile x`
-takes one, and a `&mut` is given where one is asked. It is
-read-only and assumes nothing: each read is a fresh number, no fact of the
-struct it reads is assumed, and a call given one forgets what was known of
+takes one, and a `&mut` is given where one is asked. `&volatile place` needs
+a place this function may write (a local, what an `owned` or a `&mut`
+reaches), a place already behind a `&volatile`, or a number behind a
+`shared`; from behind a `&const`, a `&T` or an `owned(const T)` it is
+refused, since an atomic operation writes through it. It is read-only and
+assumes nothing: each read is a fresh number, no fact of the struct it reads
+is assumed, and a call given one forgets what was known of
 what it points at. Only a number of a word or less is read through it (a
 struct, a vector or a pointer is refused), and only an atomic operation
 writes through it. It is never given where a `&const T` or `&T` is asked,
@@ -902,6 +907,26 @@ just after.
 ```evg
 fn compare_and_swap(x: &volatile usize, old_value: usize, new_value: usize) -> usize
 fn atomic_store(x: &volatile usize, value: usize)
+```
+
+### Owned const storage
+
+`owned(const T)` owns storage that checked code may only read, such as pages
+mapped without write permission. Reads and `&` borrows are free, and a
+borrow of it is a `&const`. Assigning through it, a `&mut`, a `&volatile`
+and a cast back to `owned(T)`, `shared(T)` or a writable reference are
+refused as they are through a `&const`. Only a `by {trustme}` function makes a
+writable plane from a const one. An `owned(T)` is given where an
+`owned(const T)` is asked, since it may write less. `const` governs the bytes,
+not the end of the plane: the owner still ends it, by a drop, an unmap or
+handing the pointer on by value. `T` has no destructor, because a destructor
+writes its storage. The storage must come from an authority whose teardown
+writes nothing, mmap today (`unmap` takes an `owned(const array_head(u8))`).
+The heap's free writes into freed blocks, so heap-backed const storage is
+not offered.
+
+```
+this is behind an `owned(const …)`: its owner frees it but never writes it, so it cannot be assigned; reads are free
 ```
 
 ### A struct that holds a `&T`
@@ -1612,7 +1637,7 @@ formatting once did.
 | `std::read`, `std::write` | traits: `Read::read(into, room)` fills bytes that are already there, `Write::write(bytes)`, `write_all` |
 | `std::buf_reader`, `std::buf_writer` | `BufReader<R>`, or `BufReader<R, A>`: `fill`, `buffered`, `consume`, `read_byte`, `read_until`. `BufWriter<W>`, or `BufWriter<W, A>`: `write`, `flush` |
 | `std::net` | Linux and Android. `ipv4::Ipv4`, `socket_addr::SocketAddr` (`parse`), `tcp_listener::TcpListener` (`bind`, `accept`, `local_addr`), `tcp_stream::TcpStream` (`connect`, `connect_timeout(address, Nanoseconds)`, `set_read_timeout(Option<Nanoseconds>)`, `set_write_timeout`, `Read`, `Write`, `stop_writing`): a read or write past its timeout, or a connect that does not finish in time, is an `Err` whose `timed_out()` is true, and `None` waits forever. A socket closes when dropped. `dns::resolve(host)`: an `Option<Ipv4>`, an IPv4 literal or `localhost` as is, else an A record from `/etc/resolv.conf`'s first IPv4 server; in an Android shared object (an APK) bionic's `getaddrinfo`, a weak import, so the system's resolver and its private DNS; a static Android executable resolves no names. `local::connect(path)`, `receive_with_descriptors`, `send_with_descriptors` (a Unix socket, descriptors passed beside the bytes) |
-| `std::shared_memory` | Linux only. `SharedMemory::new(len)`: `len` zero bytes (an error for 0) in a sealed memfd mapped for writing, `bytes` (an `owned(array_head(u8))` of `len`) and `descriptor` to pass to another process; unmapped and closed when dropped. `Mapping::readable(descriptor, len)`: `len` bytes of a descriptor another process handed over, mapped read-only and shared (an error for 0, past `isize::MAX`, or a refused `mmap`; the descriptor may be closed afterwards), `bytes()` a `str` of them; another process may write them at any moment, so only `len` is stable and a fact proven from one read holds for that read alone; unmapped when dropped |
+| `std::shared_memory` | Linux only. `SharedMemory::new(len)`: `len` zero bytes (an error for 0) in a sealed memfd mapped for writing, `bytes` (an `owned(array_head(u8))` of `len`) and `descriptor` to pass to another process; unmapped and closed when dropped. A process given the descriptor writes the same bytes, so a fact proven from a read holds only while the two agree, by their protocol, that the other is not writing. `Mapping::readable(descriptor, len)`: `len` bytes of a descriptor another process handed over, mapped read-only and shared (an error for 0, past `isize::MAX`, or a refused `mmap`; the descriptor may be closed afterwards), `bytes` an `owned(const array_head(u8))` of `len`, `bytes()` a `str` of them; another process may write them at any moment, so only `len` is stable and a fact proven from one read holds for that read alone; unmapped when dropped |
 | `std::process` | Linux and Android. `Command::new(program).arg(a).arg(b)` (`program` is a path; nothing searches `PATH`), `spawn()`: a `Result<Child, IoError>`, `Err` for a program that cannot run (missing, not executable) or a zero byte in a program or argument. `Child`: `stdout` and `stderr` are `Pipe`s, nonblocking `descriptor`s watched with `std::async::epoll` or an Android looper; `Read::read` gives `Ok(0)` at the end and, while empty, an `Err` whose `would_block()` is true. Read both while the child runs, then `wait()`: a pipe holds 64 KiB and a child that fills one blocks, so `wait()` first may never return |
 | `std::process` (`Child`) | `kill()` sends `SIGKILL` (nothing once reaped); `wait()` is a `Result<Exit, IoError>`, `try_wait()` an `Option<Exit>` that never blocks. `Exit`: a pattern of `Code(i32)` and `Signal(i32)`, printing `code 3` or `signal 9`. Dropping a `Child` reaps it if it has exited; a drop never kills, so a child that may still run must be `wait()`ed or it stays a zombie once it ends. If something else reaps it (`SIGCHLD` ignored, another `wait`), `try_wait()` stays `None` and `wait()` gives the error. `EINTR` is retried |
 | `std::process` (executables) | Stdin is `/dev/null`; the child starts with every signal unblocked. Every descriptor is close-on-exec and above 2, so a parent with 0, 1 or 2 closed hands the right ends over and nothing else leaks. An executable has no libc and forks: between `fork` and `execve` the child makes only async-signal-safe system calls on what the parent built (argv, the terminated path, envp), never allocating or locking, since other threads may hold the allocator's lists. It clears its signal mask, `dup2`s onto 0, 1 and 2 and `execve`s; a failure writes the one-byte error to a close-on-exec pipe the parent reads, then `_exit(127)`. Its environment is the one the kernel gave the program |
