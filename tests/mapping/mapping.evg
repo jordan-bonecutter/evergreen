@@ -1,0 +1,42 @@
+use platform::system::pwrite;
+use std::fs::read_file;
+use std::io::print;
+use std::io_error::IoError;
+use std::result::Result;
+use std::shared_memory::Mapping;
+use std::shared_memory::SharedMemory;
+
+fn mapped() -> usize {
+	let maps = read_file("/proc/self/maps").expect("/proc/self/maps reads");
+	let count: usize = 0;
+	for line in maps.as_str().lines() {
+		if line.find_str("r--s").is_some() && line.find_str("memfd:evergreen").is_some() {
+			count += 1;
+		}
+	}
+	count
+}
+
+fn refusal(label: str, outcome: Result<Mapping, IoError>) {
+	if outcome is Err {
+		print("{label}: {outcome.error()}\n");
+	} else {
+		print("{label}: mapped\n");
+	}
+}
+
+fn main() {
+	let memory = SharedMemory::new(4096).expect("the memfd maps");
+	let greeting = "hi";
+	pwrite(memory.descriptor, greeting.data, greeting.len, 0);
+	{
+		let mapping = Mapping::readable(memory.descriptor, 4096).expect("the memfd maps read-only");
+		let view = mapping.bytes();
+		print("read through the mapping: {view.slice(0, 2)}, {view.len} bytes\n");
+		print("read-only memfd mappings while held: {mapped()}\n");
+	}
+	print("read-only memfd mappings once dropped: {mapped()}\n");
+	refusal("no bytes", Mapping::readable(memory.descriptor, 0));
+	refusal("past isize::MAX", Mapping::readable(memory.descriptor, isize::MAX.into_usize() + 1));
+	refusal("no descriptor", Mapping::readable(-1, 4096));
+}
