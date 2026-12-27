@@ -191,7 +191,11 @@ await check('completion knows receiver types, struct literal fields and gives sn
 await check('completion through a nominal type lists its own impl, as for a refinement', async () => {
   try {
     for (const declared of ['type Ticket = usize;', 'type Ticket = usize where self != 0;']) {
-      const typed = mainText.replace('\tcounter.bump(2);\n', '\tcounter.bump(2);\n\tlet id: Ticket = 4;\n\tid.l\n') + `\n${declared}\n\nimpl Ticket {\n\tmethod later() -> usize {\n\t\tself.into_usize() + 1\n\t}\n}\n`;
+      const declaring = `\n${declared}\n\nimpl Ticket {\n\tmethod later() -> usize {\n\t\tself.into_usize() + 1\n\t}\n}\n`;
+      const done = client.checked();
+      client.change(main, mainText.replace('\tcounter.bump(2);\n', '\tcounter.bump(2);\n\tlet id: Ticket = 4;\n') + declaring);
+      await done;
+      const typed = mainText.replace('\tcounter.bump(2);\n', '\tcounter.bump(2);\n\tlet id: Ticket = 4;\n\tid.l\n') + declaring;
       client.change(main, typed);
       const p = at(typed, '\tid.l', 5);
       const members = await client.at('textDocument/completion', main, p.line, p.character);
