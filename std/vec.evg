@@ -50,7 +50,7 @@ fn copies<T: Copy>(items: &mut Vec<T>, value: T, count: usize)
 {
 	fact room = items.len <= count && count <= items.capacity;
 	while items.len < count {
-		update items.initialized_up_to_length with {} by {
+		update items.initialized_up_to_length by {
 			items.data[items.len] = value;
 			items.len += 1;
 		}
@@ -139,7 +139,7 @@ impl<T, A> Vec<T, A> {
 			self.push_grown(value);
 			return;
 		}
-		update self.initialized_up_to_length with {} by {
+		update self.initialized_up_to_length by {
 			self.data[self.len] = value;
 			self.len += 1;
 		}
@@ -152,7 +152,7 @@ impl<T, A> Vec<T, A> {
 		modifies self.data[old(self.len)..]
 	{
 		self.reserve(1);
-		update self.initialized_up_to_length with {} by {
+		update self.initialized_up_to_length by {
 			self.data[self.len] = value;
 			self.len += 1;
 		}
@@ -177,7 +177,7 @@ impl<T, A> Vec<T, A> {
 
 	/// Removes and returns the last item of a vector proven not empty.
 	mut method& pop_last() -> T where self.len > 0 ensures self.len == old(self.len) - 1 {
-		update self.initialized_up_to_length with {} by {
+		update self.initialized_up_to_length by {
 			self.len -= 1;
 			self.data[self.len] as T
 		}
@@ -236,7 +236,7 @@ impl<T, A> Vec<T, A> {
 		if a == b {
 			return;
 		}
-		update self.initialized_up_to_length with {} by {
+		update self.initialized_up_to_length by {
 			let held = self.data[a];
 			self.data[a] = self.data[b];
 			fact rest = forall(i: Integer) where 0 <= i && i < self.capacity && i != b {
@@ -314,6 +314,28 @@ impl<T, A> Vec<T, A> {
 	/// An iterator over the items, as writable as the borrow it is called on.
 	method& iter() -> VecIter<T, A> {
 		VecIter<T, A> { items: self, at: 0 }
+	}
+
+	/// The index of the last item `wanted` accepts, scanning from the end.
+	method& rposition<F: Call<&const T, bool>>(wanted: F) -> Option<usize> {
+		let at = self.len;
+		fact inside = at <= self.len;
+		while at > 0 {
+			at -= 1;
+			if wanted(&self[at]) {
+				return Option<usize>::Some(at);
+			}
+		}
+		Option<usize>::None()
+	}
+
+	/// The last item `wanted` accepts, as writable as the borrow it is called on.
+	method& rfind<F: Call<&const T, bool>>(wanted: F) -> Option<&T> {
+		let found = self.rposition(wanted);
+		if found is None {
+			return Option<&T>::None();
+		}
+		self.try_index(found.unwrap())
 	}
 
 	/// Whether some item equals `value`, by a linear search.
@@ -406,7 +428,7 @@ impl<T> Vec<T> {
 		if N == 0 {
 			return Result<Self, OutOfMemory>::Ok(made);
 		}
-		update made.initialized_up_to_length with {} by {
+		update made.initialized_up_to_length by {
 			moved_into<T, N>(&mut made.data[0..made.capacity], made.capacity, items);
 			made.len = N;
 		}
@@ -434,7 +456,7 @@ impl<T> Vec<T> {
 		if has_member(T, "copy") {
 			fact room = items.len <= count && count <= items.capacity;
 			while items.len < count {
-				update items.initialized_up_to_length with {} by {
+				update items.initialized_up_to_length by {
 					items.data[items.len] = value.copy();
 					items.len += 1;
 				}
@@ -443,7 +465,7 @@ impl<T> Vec<T> {
 			|| (WORD_FILL && (size_of(T) == 2 || size_of(T) == 4 || size_of(T) == 8))
 		{
 			if count > 0 {
-				update items.initialized_up_to_length with {} by {
+				update items.initialized_up_to_length by {
 					fill(T)(&mut items.data[0..items.capacity], items.capacity, &value, count);
 					items.len = count;
 				}
@@ -458,9 +480,9 @@ impl<T> Vec<T> {
 	mut method& part() -> Leaked<T> where self.capacity != 0 ensures result.len == old(self.len) {
 		let capacity = self.capacity;
 		let len = self.len;
-		update self.length_fits with {} by {
-			update self.empty_is_null with {} by {
-				update self.initialized_up_to_length with {} by {
+		update self.length_fits by {
+			update self.empty_is_null by {
+				update self.initialized_up_to_length by {
 					let data = self.data as owned(array_head(T | shape(T), n: ideal capacity));
 					self.data = Null(0);
 					self.capacity = 0;

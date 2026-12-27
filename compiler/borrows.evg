@@ -62,6 +62,7 @@ type Borrows = struct {
 	pass: usize;
 	deaths: usize;
 	cast: Vec(usize);
+	moved_from: Vec(usize);
 	noted: Vec(usize);
 	round: usize;
 	work: Vec(Freed);
@@ -147,6 +148,7 @@ impl Borrows {
 			pass: 0,
 			deaths: 0,
 			cast: Vec(usize)::new(),
+			moved_from: Vec(usize)::new(),
 			noted: Vec(usize)::new(),
 			round: 0,
 			work: Vec(Freed)::new(),
@@ -407,6 +409,7 @@ impl Borrows {
 		self.held.clear();
 		self.consulted.clear();
 		self.cast.clear();
+		self.moved_from.clear();
 		self.shift();
 		self.wholes.clear();
 		self.holders.clear();
@@ -429,6 +432,7 @@ impl Borrows {
 			self.held.push(0);
 			self.consulted.push(0);
 			self.cast.push(0);
+			self.moved_from.push(0);
 			self.wholes.push(self.areas.none);
 			self.into.push(0);
 			self.into.push(0);
@@ -2394,6 +2398,9 @@ impl Borrows {
 		let source = self.local(lowering, inst.from, inst.size);
 		if lowering.owning(inst.ty) {
 			self.kill(lowering, source, Areas::MOVED, self.areas.none);
+			if inst.to.slot < self.moved_from.len {
+				*self.moved_from.try_index(inst.to.slot).unwrap() = inst.from.slot + 1;
+			}
 		}
 		if inst.number == Inst::OWNER {
 			self.found.push(Lent<Home: self.areas.all> {
@@ -2936,6 +2943,7 @@ impl Borrows {
 		for i in 0..self.passed.len {
 			let one = *self.passed.try_index(i).unwrap();
 			let clash = self.hidden(lowering, one, i);
+			let held = false;
 			for j in 0..i {
 				let other = *self.passed.try_index(j).unwrap();
 				let apart = one.via != other.via
@@ -2945,7 +2953,9 @@ impl Borrows {
 					&& (one.writes || other.writes)
 					&& self.overlap(lowering, one.origin, other.origin)
 				{
-					clash = clash || !self.defer(lowering, inst, one, other);
+					let deferred = self.defer(lowering, inst, one, other);
+					clash = clash || !deferred;
+					held = held || !deferred && (self.within(one) || self.within(other));
 				}
 			}
 			if clash {
@@ -2957,10 +2967,22 @@ impl Borrows {
 				lowering.unmoved(
 					self.current,
 					inst.at,
-					"two references passed to this call reach {target}, and one of them can write to it",
+					if !held {
+						"two references passed to this call reach {target}, and one of them can write to it"
+					} else {
+						"something {target} holds borrows {target}'s own storage, and this call can write {target}, which may move or free that storage and leave the borrow pointing at freed memory"
+					},
 				);
 			}
 		}
+	}
+
+	/// Whether `passed` is a reference held inside the storage it reaches behind a pointer, rather than one given to the call.
+	method& within(passed: Passed<Home: self.areas.all>) -> bool {
+		passed.via == 0
+			&& self.areas.all.try_index(passed.origin).unwrap().how != Areas::ROOT
+			&& self.areas.all.try_index(passed.holder).unwrap().slot
+				== self.areas.all.try_index(passed.origin).unwrap().slot
 	}
 
 	mut method& defer(
@@ -3852,7 +3874,10 @@ impl Borrows {
 			self.carry(lowering, inst.from, inst.size, inst.ty);
 			for i in mark..self.found.len {
 				let lent = *self.found.try_index(i).unwrap();
-				if self.areas.all.try_index(lent.origin).unwrap().inner() {
+				let origin = *self.areas.all.try_index(lent.origin).unwrap();
+				if origin.inner() && self.moved_into(origin.slot, inst.from.slot) {
+					self.borrows_itself(lowering, origin.slot, inst.at);
+				} else if origin.inner() {
 					self.escapes(lowering, usize::MAX, lent.origin, inst.at);
 				} else if lent.dead {
 					self.dangling(lowering, inst.from.slot, lent.origin, inst.at);
@@ -4079,6 +4104,32 @@ impl Borrows {
 		lowering.fail(
 			here,
 			"{holder} refers to {target}, whose storage has been moved, dropped, reallocated or freed{why}",
+		);
+	}
+
+	/// Whether the value in slot `to` is the one slot `from` held, moved there by whole copies.
+	method& moved_into(from: usize, to: usize) -> bool {
+		let at = to;
+		for i in 0..self.moved_from.len {
+			if at == from {
+				return true;
+			}
+			if at >= self.moved_from.len || self.moved_from[at] == 0 {
+				return false;
+			}
+			at = self.moved_from[at] - 1;
+		}
+		at == from
+	}
+
+	method& borrows_itself(lowering: &mut Lowering, slot: usize, at: usize) {
+		if self.quiet {
+			return;
+		}
+		let target = self.title(lowering, slot, false);
+		lowering.fail(
+			at,
+			"something {target} holds borrows {target}'s own storage, which a caller cannot see; a value whose contents borrow it cannot leave the call",
 		);
 	}
 
