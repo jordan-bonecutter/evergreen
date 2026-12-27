@@ -11,7 +11,7 @@ mkdir -p build/wasm
 commit=$(git diff --quiet 2>/dev/null && git diff --cached --quiet 2>/dev/null && git rev-parse HEAD 2>/dev/null | cut -c1-32 || true)
 ./seed/target/release/seed compiler/main.evg --stamp $commit -o build/stage1
 rm -f build/*.proofs build/aarch64/*.proofs
-./build/stage1 compiler/bundler.evg -o build/bundler
+./build/stage1 compiler/bundler -o build/bundler
 ./build/bundler . build/library.bundle
 ./build/stage1 compiler/main.evg --bundle build/library.bundle --stamp $commit -o build/stage2
 source tests/cache.sh
@@ -122,7 +122,7 @@ suite() {
 	EVG=build/stage2 bash "$@"
 }
 lsp() {
-	./build/stage2 compiler/language_server.evg --bundle build/library.bundle --check -o build/evergreen-lsp.next
+	./build/stage2 compiler/lsp --bundle build/library.bundle --check -o build/evergreen-lsp.next
 	mv build/evergreen-lsp.next build/evergreen-lsp
 }
 editor() {
@@ -139,7 +139,7 @@ grammar() {
 }
 bash tests/docs.sh
 formatted() {
-	./build/stage2 compiler/fmt_check.evg -o build/fmt-check
+	./build/stage2 compiler/fmt -o build/fmt-check
 	cached_script tests/fmt/check.sh bash tests/fmt/check.sh "$PWD/build/stage2" "$PWD/build/fmt-check"
 }
 wasm() {

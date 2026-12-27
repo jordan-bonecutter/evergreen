@@ -1,0 +1,31 @@
+use evaluator::Evaluator;
+use lowering::Lowering;
+use options::stop;
+use value::Value;
+
+fn entered(lowering: &mut Lowering, main: usize) -> usize {
+	let at = lowering.evaluator.tree.declarations
+		.try_index(lowering.evaluator.functions.try_index(main).unwrap().declaration)
+		.unwrap().at;
+	if lowering.signed(main, at).result == lowering.evaluator.types.unit {
+		return main;
+	}
+	let finish = lowering.evaluator.function_named(
+		lowering.evaluator.load(
+			lowering.evaluator.roots.file_in(lowering.evaluator.roots.std, "finish.evg"),
+			0,
+		),
+		"finish",
+		0,
+	);
+	lowering.evaluator.pending.push(Value::of_type(lowering.evaluator.item_type(main)));
+	lowering.evaluator.call(finish.unwrap(), 1, at).id()
+}
+
+fn pointer_size(evaluator: &mut Evaluator, machine: usize) -> usize {
+	let size = evaluator.call(evaluator.target_function(machine, "pointer_size"), 0, 0);
+	if size.kind != Value::INTEGER {
+		stop("`pointer_size` must return an Integer");
+	}
+	size.number().low.into_usize()
+}

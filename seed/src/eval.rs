@@ -407,6 +407,7 @@ impl Eval {
             "std" => home.join("std"),
             "machine" => home.join("machines").join(&self.roots.machine),
             "platform" => home.join("platforms").join(&self.roots.platform),
+            "main" => self.roots.program.clone(),
             _ => return self.enter(&self.roots.program.clone(), name, span),
         };
         Ok(Some(Value::Dir(Rc::new(dir))))

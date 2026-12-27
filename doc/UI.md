@@ -490,7 +490,7 @@ did.
 - `examples/ui/node_masks`: render targets made, bound, composited, reused,
   made again after a lost context and deleted (Render targets).
 
-`examples/android_ui/check.sh` also builds `examples/android_ui/web.evg`,
+`examples/android_ui/check.sh` also builds `examples/android_ui/web/`,
 the stand-in's page with its picture and faces, for the web, and compares
 the GL calls of its first frame with those of the stand-in's first frame:
 the same, checksums of the vertices, indices and atlas included. Pixels are
@@ -830,12 +830,12 @@ than fit in it; one that draws nothing is not held at all. Because a path is
 flattened in device pixels, its tiles belong to the scale they were drawn
 at, so a zoom that changes the scale every frame makes new tiles every
 frame, and they churn through the path region alone.
-`examples/ui_native/strokes.evg` bends six 16-point guides through 600
+`examples/ui_native/strokes/` bends six 16-point guides through 600
 frames of steering beside a text: the atlas stays 512 wide, a few dozen
 stroke tiles are held at the end, each eviction marks the path region's
 rows dirty down to the last so the renderer uploads them again, and no frame
 writes a glyph's rows again; a frame of three strokes too big for the path
-region evicts the strokes, then clears and grows the atlas to 1024. `examples/ui_native/paths.evg`
+region evicts the strokes, then clears and grows the atlas to 1024. `examples/ui_native/paths/`
 zooms a dashed cubic, an even-odd star, two rings and a stroked circle
 beside a line of text from scale 1 to 1.5 and back three times over 600
 frames: the atlas stays 512 wide, a few dozen path tiles are held at most,
@@ -923,7 +923,7 @@ software renderer multiplies the same four, never all of them.
 `examples/ui/masks` nests five, the outermost a mask that would leave
 nothing, and its check (`uniforms.mjs`) works out the alpha the GL
 uniforms it recorded give at 50 pixels and compares each with the software
-renderer's pixel there; `examples/ui_native/masks.evg` checks that five
+renderer's pixel there; `examples/ui_native/masks/` checks that five
 draw as their innermost four.
 
 Natively the display list has `Command::Mask(MaskBox)` and `Unmask`
@@ -1002,7 +1002,7 @@ inside is within it.
 `software::render` keeps a stack of scratch `Image`s, two for each open
 layer the size of its box, draws each subtree into its own, and draws the
 composite quad by taking, at each pixel, the content's premultiplied texel
-times the mask's alpha. `examples/ui_native/node_masks.evg` checks that a
+times the mask's alpha. `examples/ui_native/node_masks/` checks that a
 gradient masked by an icon is the gradient times the icon's alpha within 1
 at every pixel, inside a fade, at opacity 0.5, nested in the content and in
 the mask, with fades inside either subtree, under a clip, that only the
@@ -1264,7 +1264,7 @@ it one (`.width` and `.height`, `.grow()`, or a stretching parent). A
 corners; a clip further out cuts it at its rectangle.
 
 Tests: `tests/ui_picture.evg` (fits, refusals, identity, the texture cache,
-BGRA); `examples/ui_native/pictures.evg` (a hand-made display list with a
+BGRA); `examples/ui_native/pictures/` (a hand-made display list with a
 clip and an opacity, and a page with a picture rounded by a clip directly around it
 and one cut by its parent's clip, `Clip` directly around a `Picture`: the batch's draws and quads and the
 software renderer's pixels); `examples/ui/picture`; and the stand-in, whose
@@ -1364,7 +1364,7 @@ dropped, so the next lift finds none; one asked of the new picture, never
 on the page, is still unread at the end. `check.sh` checks that the frame
 after the second frame that samples is the frame before it. Touches alone:
 `tests/ui_gestures.evg`; the software renderer:
-`examples/ui_native/pictures.evg`.
+`examples/ui_native/pictures/`.
 
 ### Streamed frames
 
@@ -1434,7 +1434,7 @@ Tests: `tests/ui_feeds.evg` opens a feed, shows frames into it (a copy:
 the bytes changed after a show do not reach it; the two buffers alternate
 and keep their capacity), refuses short, empty, unaligned, too narrow and
 too wide frames, a stride past 16384, a height past 4096 and a dropped,
-stale or forged handle, and opens a slot again with a new generation. `examples/ui_native/feeds.evg` draws a 4 by 2
+stale or forged handle, and opens a slot again with a new generation. `examples/ui_native/feeds/` draws a 4 by 2
 frame in a stride of 12 (black, white, red, red over green, green, blue,
 blue, with bright padding past the width) through the software renderer,
 filling, mirrored, contained, and covering mirrored (the middle two pixels
@@ -1702,7 +1702,7 @@ difference between 1200 frames and 200, per frame; before is the same
 dashboard written with the `Style` node this replaced (210 nodes and boxes).
 The app builds `Node<Message>` directly; the second pair of columns is the
 same frame in a harness that `map`s the whole page into its own message
-type every frame, as `frame.evg` does.
+type every frame, as `frame/` does.
 
 | | before | now | mapped, before | mapped, now |
 |---|---:|---:|---:|---:|
@@ -1721,7 +1721,7 @@ a handler, and the update walks only the subtrees that animate.
 |---|---:|
 | rasterizing 100 glyphs at 32px, read out of the cells | 3.48M |
 
-`examples/ui_native/frame.evg` times an animated frame end to end: the
+`examples/ui_native/frame/` times an animated frame end to end: the
 dashboard's speed climbs by a `Tween` driven by `on_frame`, a frame each
 16.7 ms, and each frame is timed with `Instant::now()` around the stage's
 steps: the `on_frame` updates, `view()`, `Layout::run`, `DisplayList::build`

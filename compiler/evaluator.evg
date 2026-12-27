@@ -488,7 +488,7 @@ impl Evaluator {
 			return self.package_item(*known.unwrap(), name, file, at);
 		}
 		let path = self.packages.paths.get(&file);
-		if path.is_none() {
+		if path.is_none() || *path.unwrap() == self.roots.lone {
 			return Option(Value)::None();
 		}
 		let package = self.package(parent(*path.unwrap()), at);
@@ -657,6 +657,7 @@ impl Evaluator {
 			return 0;
 		}
 		let value = self.root(first, at);
+		self.main_step(path, at);
 		let i: usize = 1;
 		while value.is_some()
 			&& value.unwrap().kind == Value::DIRECTORY
@@ -1390,6 +1391,7 @@ impl Evaluator {
 	mut method& resolve(path: usize, at: usize) -> Value {
 		let first = self.name_of(self.tree.item(path, 0));
 		let root = self.root(first, at);
+		self.main_step(path, at);
 		if root.is_none() {
 			return self.error(at, "there is no module `{first}`");
 		}
@@ -1413,9 +1415,15 @@ impl Evaluator {
 		if name == "platform" {
 			return Option(Value)::Some(Value::directory(self.roots.platform));
 		}
-		let local = self.enter(self.roots.program, name, at);
-		if local.is_some() {
-			return local;
+		if name == "main" {
+			return Option(Value)::Some(self.root_package(at));
+		}
+		let found = self.enter(self.roots.program, name, at);
+		if at != 0 && found.is_some() && found.unwrap().kind == Value::MODULE {
+			self.outside_root(name, at);
+		}
+		if found.is_some() {
+			return found;
 		}
 		self.requirement_root(name, at)
 	}
@@ -1435,6 +1443,81 @@ impl Evaluator {
 			);
 		}
 		Option(Value)::Some(Value::directory(folder))
+	}
+
+	mut method& root_package(at: usize) -> Value {
+		if at == 0 {
+			return Value::directory(self.roots.program);
+		}
+		if self.roots.library {
+			self.fail(at, "a library has no root package for `main::` to name");
+		}
+		if self.roots.lone.len != 0 {
+			self.fail(
+				at,
+				"`main::` names a program's root package, and a lone file has none: make the program a directory whose entry is `main.evg`",
+			);
+		}
+		let directory = join(self.roots.program, "main");
+		if self.roots.has_folder(directory) {
+			self.fail(
+				at,
+				"`main` names the root package, so the directory {directory} can never be reached: rename it",
+			);
+		}
+		if parent(self.sources.file_at(at).path) == self.roots.program {
+			self.fail(
+				at,
+				"this file is in the root package, where `main::` names its own package: write the path without it",
+			);
+		}
+		Value::directory(self.roots.program)
+	}
+
+	mut method& outside_root(name: str, at: usize) {
+		if self.roots.library {
+			return;
+		}
+		let from = self.sources.file_at(at).path;
+		if !self.roots.owns(from) {
+			return;
+		}
+		if self.roots.lone.len != 0 {
+			self.fail(
+				at,
+				"`{name}` is a file beside the lone program {self.roots.lone}, which takes in nothing of its directory: make the program a directory whose entry is `main.evg`",
+			);
+		}
+		if parent(from) != self.roots.program {
+			self.fail(
+				at,
+				"`{name}` is in the root package, which a subdirectory names as `main::{name}`",
+			);
+		}
+	}
+
+	mut method& main_step(path: usize, at: usize) {
+		if self.tree.count(path) < 2 || self.name_of(self.tree.item(path, 0)) != "main" {
+			return;
+		}
+		let name = self.name_of(self.tree.item(path, 1));
+		let found = self.enter(self.roots.program, name, at);
+		if found.is_none() {
+			return;
+		}
+		if found.unwrap().kind == Value::DIRECTORY {
+			self.fail(
+				at,
+				"`main` names only the root package's own items; the directory `{name}` is written `{name}::` from anywhere in the program",
+			);
+		}
+		let file = self.packages.paths.get(&found.unwrap().id());
+		if file.is_some() && defines_main(self.unnoted_text_of(*file.unwrap(), at)) {
+			self.fail(
+				at,
+				"`{name}` holds a `fn main`: it is a program, not part of the root package",
+			);
+		}
 	}
 
 	mut method& enter(directory: str, name: str, at: usize) -> Option(Value) {
@@ -4908,7 +4991,12 @@ impl Evaluator {
 	}
 
 	mut method& path(node: usize, access: Access, scope: usize, at: usize) -> Value {
-		let base = self.eval(access.base, scope);
+		let head = *self.tree.nodes.try_index(access.base).unwrap();
+		let base = if head.kind == NAME && Named::of(&head).name == "main" {
+			self.root_package(at)
+		} else {
+			self.eval(access.base, scope)
+		};
 		self.seeking = scope;
 		if base.kind == Value::FUNCTION {
 			base = self.plain(base, at);

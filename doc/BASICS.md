@@ -1104,20 +1104,9 @@ fn close(fd: isize) -> isize
 Likewise a run of numbers is viewed as one wider value (`&bytes[a..a + 8] as
 &const u64`) only under `machines/` and `core/`, where the `read_le` family is
 made; anywhere else it is refused and names the member.
- `--platform x86_64-pc` is a PC with no operating
-system: the program is a multiboot image (`qemu-system-x86_64 -kernel`, or
-GRUB) whose start enters long mode with the first 4 GiB mapped one to one
-(the image's code not writable, nothing writable runnable, a guard page under
-the stack), `print` writes to the COM1 serial port, `exit` writes the QEMU
-`isa-debug-exit` port and halts, and the heap comes from the largest free
-range in the boot loader's memory map, as do the 4 KiB `Frame`s of
-`take_frame()` (`examples/os`, `doc/OS.md`). `std::thread::both` and `std::sync` work on
-the one processor, which runs the pair in turn. Interrupts are
-counted, not run: `platform::interrupts` has `tick_every(hz)` (the local
-APIC timer), `ticks()` and `wait_for_interrupt()`, and a CPU exception prints
-`cpu exception 0x..` and exits with 2. A directory inside a platform narrows it as one
-inside a machine does: `platforms/x86_64-linux/shared/` is a shared object
-that C loads and calls (`doc/ARCHITECTURE.md`, "A shared object").
+ A PC with no operating system under it is the OS repository's
+platform: that repository carries the platform's directory as an overlay root
+over this checkout, which is how a root outside the library adds a platform.
 
 Platforms share files through `parents`, never copies or symbolic links. A
 plain file `parents` in a platform or machine directory names other
@@ -1211,9 +1200,12 @@ Files open inside that directory. `usize` is 4 bytes there.
 
 A directory is a module, as a Go package is: the items of its `.evg` files
 share one namespace, so a file uses its neighbours' items without a `use`, and
-two files declaring one name are refused. A file holding `fn main` stays out of
-its directory's module; it is a program made of itself and every other file
-there. `use` lines belong to their own file. `use std::time::Date;` names an
+two files declaring one name are refused. A program is a directory whose
+`main.evg` holds `fn main`; its other files are the root package. A `main.evg`
+whose parent directory holds one too is rooted at the outermost directory of
+that unbroken chain, as Go's `cmd/x/main.go` is. Any other file holding `fn main` stays out of its
+directory's module and is a program of that one file, taking in nothing of its
+directory. `use` lines belong to their own file. `use std::time::Date;` names an
 item of a directory's module; while the tree moves over, a file is also still a
 module, so `use std::time::date::Date;` names the same item. A file hides a
 same-named item of its directory (`std::http::fetch` is the file `fetch.evg`),
@@ -1222,7 +1214,11 @@ directory's module offers its items, not its files' `use`s.
 `use std::image::image::Image as Bitmap;` binds the item as `Bitmap` in this
 file and not as `Image`; `Bitmap` is `Image`, the same type, and a module
 renames the same way (`use std::image as pictures;`). Paths start at
-`core`, `std`, `machine`, `platform`, or else at the program's own directory;
+`core`, `std`, `machine`, `platform` or `main`, or else at the program's root
+directory, where they name its subdirectories. `main` names the root package
+from anywhere below it (`use main::lowering::Lowering;` in `compiler/lsp/`);
+the root package's own files write the path without it, a lone file has no root
+package, and a directory named `main` beside the root package is refused;
 under `machine` and `platform` a narrower directory's file replaces the broader
 one of the same name before the module forms, and the directories a `parents`
 file names join the module too (see "Machines"). Everything in
@@ -1323,8 +1319,8 @@ directory when it is a checkout, the checkout its binary really lives in (after
 symbolic links), and last the library it carries, whose files print as
 `<evg>/std/...`. It stops at the first that holds a library
 (`core/prelude.evg`); the directories before it are overlays. A project kept
-outside the checkout supplies only its own modules, say `std/kernel/` and
-`platforms/x86_64-pc/`, with `--root ~/os` (or `EVG_ROOT=~/os`) and takes
+outside the checkout supplies only its own modules, say a `std/` directory
+of its own and a platform of its own, with `--root ~/os` (or `EVG_ROOT=~/os`) and takes
 everything else from the library below it.
 
 The roots join under `core/`, `std/`, `machines/` and `platforms/`: each name
@@ -1338,7 +1334,7 @@ that finds no library and carries none says to pass `--root` or set `EVG_ROOT`;
 a `--root` or `EVG_ROOT` entry that is not a directory is refused. The language server looks first for a checkout above the file it is
 given, then in the same order (overlays included), and writes the library it carries out to
 `~/.cache/evg/library-ID/` (or under `EVG_CACHE`) so go to definition opens
-real files. `verify.sh` builds `compiler/bundler.evg`, which packs the library
+real files. `verify.sh` builds `compiler/bundler/`, which packs the library
 into `build/library.bundle`, and `--bundle FILE` appends it to the compiler
 being built.
 ## Conditional compilation
@@ -1362,8 +1358,8 @@ fn home() -> str { ... }
   A value names a directory under `machines/` or `platforms/` and holds for
   that target and every narrower one inside it: `machine = "x86_64"` holds
   for `x86_64/v3` and `x86_64/shared`, `platform = "android"` for
-  `android/aarch64/shared/native_activity`, `platform = "x86_64-pc"` for
-  `x86_64-pc/uefi`. A value naming no directory is refused. Linux is not one
+  `android/aarch64/shared/native_activity`, and an overlay root's own
+  platform for the targets inside it. A value naming no directory is refused. Linux is not one
   platform (`x86_64-linux` and `android` both run it): write `any(...)`.
 - It marks a `fn`, `type`, `const`, `trait`, `prop`, `use`, an `impl` block
   or a member of an `impl` or `trait`; on a statement, a field or a
@@ -1755,7 +1751,7 @@ while event is Some {
 }
 ```
 
-`block_on(future, &mut reactor)` runs one. `examples/async_http/echo.evg` is
+`block_on(future, &mut reactor)` runs one. `examples/async_http/echo/` is
 the same loop written with `repeat` and by hand.
 
 Integers have `parse`, `format`, `hash`, `min`, `max`, `count_ones`, and

@@ -2,12 +2,12 @@
 
 ## Language server
 
-`compiler/language_server.evg` is an LSP server written in Evergreen, built
+`compiler/lsp/main.evg` is an LSP server written in Evergreen, built
 from the compiler's own passes (`compiler/lsp/`). `./verify.sh` builds it as
 `build/evergreen-lsp` and drives it with `editor/test/lsp.test.mjs`; by hand:
 
 ```sh
-./build/stage2 compiler/language_server.evg -o build/evergreen-lsp
+./build/stage2 compiler/lsp -o build/evergreen-lsp
 ```
 
 What it gives (status and timings in `editor/LSP_STATUS.md`):
