@@ -25,6 +25,7 @@ use owed::Owed;
 use probe::Probe;
 use summary::Summary;
 use writing::Writing;
+use written_at::WrittenAt;
 use tie::Tie;
 use std::fs::read_file;
 use std::map::HashMap;
@@ -128,7 +129,12 @@ impl Proofs {
 		}
 		let bytes = binary.unwrap().bytes;
 		let salt = identity(&bytes);
-		let cached = cache_file(compiler, salt, committed(&bytes));
+		let chosen = variable("EVG_CACHE_IDENTITY").or("");
+		if chosen.len != 0 {
+			salt.text(chosen);
+			salt = salt.sealed();
+		}
+		let cached = cache_file(compiler, salt, chosen.len == 0 && committed(&bytes));
 		if cached.is_some() {
 			return Self::over(Proven::open(cached.unwrap(), salt), salt);
 		}
@@ -707,6 +713,7 @@ impl Proofs {
 				pairs: Vec(Tie)::new(),
 				slots: Vec(usize)::new(),
 			},
+			sites: Vec(WrittenAt)::new(),
 		};
 		let places = borrows.summaries.try_index(index).unwrap().places.len;
 		into.take(places);

@@ -115,6 +115,7 @@ struct Glob {
 struct Scope {
     parent: Option<ScopeId>,
     names: HashMap<String, Binding>,
+    annotations: HashMap<String, Rc<Item>>,
     globs: Vec<Glob>,
     captured: bool,
     searching: bool,
@@ -287,8 +288,12 @@ impl Eval {
 
     fn scope(&mut self, parent: Option<ScopeId>, items: &[Rc<Item>]) -> ScopeId {
         let mut names = HashMap::new();
+        let mut annotations = HashMap::new();
         let mut globs = Vec::new();
         for item in items {
+            if let Item::Const { name, annotation: Some(_), .. } = &**item {
+                annotations.insert(name.clone(), item.clone());
+            }
             match (&**item, item.name()) {
                 (_, Some(name)) => {
                     names.insert(name.to_owned(), Binding::Item(item.clone()));
@@ -297,8 +302,24 @@ impl Eval {
                 _ => {}
             }
         }
-        self.scopes.push(Scope { parent, names, globs, captured: false, searching: false });
+        self.scopes.push(Scope { parent, names, annotations, globs, captured: false, searching: false });
         self.scopes.len() as ScopeId - 1
+    }
+
+    pub fn annotation(&mut self, scope: ScopeId, name: &str) -> Res<Option<TypeId>> {
+        let mut at = Some(scope);
+        while let Some(id) = at {
+            if self.scopes[id as usize].names.contains_key(name) {
+                let Some(item) = self.scopes[id as usize].annotations.get(name).cloned() else { return Ok(None) };
+                let Item::Const { annotation: Some(annotation), .. } = &*item else { return Ok(None) };
+                return match self.eval(annotation, id)? {
+                    Value::Type(ty) => Ok(Some(ty)),
+                    _ => Ok(None),
+                };
+            }
+            at = self.scopes[id as usize].parent;
+        }
+        Ok(None)
     }
 
     pub fn member(&mut self, scope: ScopeId, name: &str, span: Span) -> Res<Option<Value>> {
@@ -764,7 +785,7 @@ impl Eval {
         let FnBody::Block(body) = &decl.body else { return fail(span, "an ideal function needs a body") };
         let shown = |eval: &Eval| format!("{}({})", decl.name, arguments.iter().map(|argument| eval.show_value(argument)).collect::<Vec<_>>().join(", "));
         let names = decl.params.iter().zip(&arguments).map(|((name, _), value)| (name.clone(), Binding::Done(value.clone()))).collect();
-        self.scopes.push(Scope { parent: Some(self.fns[id as usize].scope), names, globs: Vec::new(), captured: false, searching: false });
+        self.scopes.push(Scope { parent: Some(self.fns[id as usize].scope), names, annotations: HashMap::new(), globs: Vec::new(), captured: false, searching: false });
         let scope = self.scopes.len() as ScopeId - 1;
         let value = self.block(body, scope)?;
         let value = match std::mem::replace(&mut self.flow, Flow::Next) {
