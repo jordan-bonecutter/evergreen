@@ -1,75 +1,51 @@
 use std::result::Result;
 
-type X509Error = struct {
-	kind: usize;
+type X509Error = pattern {
+	Malformed,
+	Unsupported,
+	Expired,
+	NotYetValid,
+	WrongName,
+	UnknownIssuer,
+	BadSignature,
+	NotACa,
+	TooLongAChain,
+	UnknownCritical,
+	NotForServers,
+	TooDeep,
 };
 
-fn reject<T>(kind: usize) -> Result<T, X509Error> ensures result is Err {
-	Result::Err(X509Error { kind: kind })
+fn reject<T>(error: X509Error) -> Result<T, X509Error> ensures result is Err {
+	Result::Err(error)
 }
 
 impl X509Error {
-	const MALFORMED = 0;
-	const UNSUPPORTED = 1;
-	const EXPIRED = 2;
-	const NOT_YET_VALID = 3;
-	const WRONG_NAME = 4;
-	const UNKNOWN_ISSUER = 5;
-	const BAD_SIGNATURE = 6;
-	const NOT_A_CA = 7;
-	const TOO_LONG_A_CHAIN = 8;
-	const UNKNOWN_CRITICAL = 9;
-	const NOT_FOR_SERVERS = 10;
-	const TOO_DEEP = 11;
-
 	method& alert() -> u8 {
-		if self.kind == Self::UNSUPPORTED || self.kind == Self::UNKNOWN_CRITICAL {
-			return 43;
+		match self {
+			Unsupported => 43,
+			UnknownCritical => 43,
+			Expired => 45,
+			NotYetValid => 45,
+			UnknownIssuer => 48,
+			_ => 42,
 		}
-		if self.kind == Self::EXPIRED || self.kind == Self::NOT_YET_VALID {
-			return 45;
-		}
-		if self.kind == Self::UNKNOWN_ISSUER {
-			return 48;
-		}
-		42
 	}
 
 	method& describe() -> str {
-		if self.kind == Self::MALFORMED {
-			return "a certificate is malformed";
+		match self {
+			Malformed => "a certificate is malformed",
+			Unsupported => "a certificate uses an unsupported key or signature algorithm",
+			Expired => "a certificate has expired",
+			NotYetValid => "a certificate is not valid yet",
+			WrongName => "the certificate is not for this host name",
+			UnknownIssuer => "the certificate chain does not lead to a trusted root",
+			BadSignature => "a certificate's signature is wrong",
+			NotACa => "a certificate that signs another is not a certificate authority",
+			TooLongAChain => "the chain is longer than an issuer's path length allows",
+			UnknownCritical => "a certificate has a critical extension this client does not understand",
+			NotForServers => "the certificate is not for TLS servers",
+			TooDeep => "a certificate is nested deeper than the limit",
 		}
-		if self.kind == Self::UNSUPPORTED {
-			return "a certificate uses an unsupported key or signature algorithm";
-		}
-		if self.kind == Self::EXPIRED {
-			return "a certificate has expired";
-		}
-		if self.kind == Self::NOT_YET_VALID {
-			return "a certificate is not valid yet";
-		}
-		if self.kind == Self::WRONG_NAME {
-			return "the certificate is not for this host name";
-		}
-		if self.kind == Self::UNKNOWN_ISSUER {
-			return "the certificate chain does not lead to a trusted root";
-		}
-		if self.kind == Self::BAD_SIGNATURE {
-			return "a certificate's signature is wrong";
-		}
-		if self.kind == Self::NOT_A_CA {
-			return "a certificate that signs another is not a certificate authority";
-		}
-		if self.kind == Self::TOO_LONG_A_CHAIN {
-			return "the chain is longer than an issuer's path length allows";
-		}
-		if self.kind == Self::UNKNOWN_CRITICAL {
-			return "a certificate has a critical extension this client does not understand";
-		}
-		if self.kind == Self::NOT_FOR_SERVERS {
-			return "the certificate is not for TLS servers";
-		}
-		"a certificate is nested deeper than the limit"
 	}
 
 	method& format(to: &mut String) {

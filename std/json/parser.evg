@@ -1,5 +1,6 @@
 use std::json::json_error::JsonError;
 use std::json::json_error::refuse;
+use std::json::json_fault::JsonFault;
 use std::json::member::Member;
 use std::json::value::Value;
 use std::result::Result;
@@ -20,7 +21,7 @@ fn parse(text: str) -> Result<Value, JsonError> {
 
 fn parse_within(text: str, depth: usize) -> Result<Value, JsonError> {
 	if !valid(text) {
-		return refuse<Value>(JsonError::NOT_UTF8, 0);
+		return refuse<Value>(JsonFault::NotUtf8(), 0);
 	}
 	let parser = Parser { text: text, at: 0 };
 	let value = parser.value(depth);
@@ -29,7 +30,7 @@ fn parse_within(text: str, depth: usize) -> Result<Value, JsonError> {
 	}
 	parser.skip_space();
 	if parser.at < text.len {
-		return refuse<Value>(JsonError::TRAILING, parser.at);
+		return refuse<Value>(JsonFault::Trailing(), parser.at);
 	}
 	value
 }
@@ -106,9 +107,9 @@ impl Parser {
 		self.at - from
 	}
 
-	method& failed<T>(kind: usize) -> Result<T, JsonError> {
+	method& failed<T>(kind: JsonFault) -> Result<T, JsonError> {
 		if self.at >= self.text.len {
-			return refuse<T>(JsonError::ENDED_EARLY, self.at);
+			return refuse<T>(JsonFault::EndedEarly(), self.at);
 		}
 		refuse<T>(kind, self.at)
 	}
@@ -116,7 +117,7 @@ impl Parser {
 	mut method& word(word: str, made: Value) -> Result<Value, JsonError> {
 		for at in 0..word.len {
 			if !self.eat(word.data[at]) {
-				return self.failed<Value>(JsonError::UNEXPECTED);
+				return self.failed<Value>(JsonFault::Unexpected());
 			}
 		}
 		Result::Ok(made)
@@ -128,17 +129,17 @@ impl Parser {
 		let leading = self.peek().or(0);
 		let count = self.digits();
 		if count == 0 || (leading == '0' && count > 1) {
-			return refuse<Value>(JsonError::BAD_NUMBER, from);
+			return refuse<Value>(JsonFault::BadNumber(), from);
 		}
 		if self.eat('.') && self.digits() == 0 {
-			return refuse<Value>(JsonError::BAD_NUMBER, from);
+			return refuse<Value>(JsonFault::BadNumber(), from);
 		}
 		if self.eat('e') || self.eat('E') {
 			if !self.eat('+') {
 				self.eat('-');
 			}
 			if self.digits() == 0 {
-				return refuse<Value>(JsonError::BAD_NUMBER, from);
+				return refuse<Value>(JsonFault::BadNumber(), from);
 			}
 		}
 		let digits = self.text.try_slice(from, self.at).or("");
@@ -206,7 +207,7 @@ impl Parser {
 		while true {
 			let next = self.peek();
 			if next is None {
-				return self.failed<String>(JsonError::ENDED_EARLY);
+				return self.failed<String>(JsonFault::EndedEarly());
 			}
 			let byte = next as Some;
 			if byte == '"' {
@@ -214,14 +215,14 @@ impl Parser {
 				return Result::Ok(text);
 			}
 			if byte < ' ' {
-				return self.failed<String>(JsonError::CONTROL_IN_TEXT);
+				return self.failed<String>(JsonFault::ControlInText());
 			}
 			if byte == '\\' {
 				self.at += 1;
 				let at = self.at;
 				if !self.escape(&mut text) {
 					self.at = at;
-					return self.failed<String>(JsonError::BAD_ESCAPE);
+					return self.failed<String>(JsonFault::BadEscape());
 				}
 			} else {
 				text.push(byte);
@@ -249,7 +250,7 @@ impl Parser {
 				return Result::Ok(Value::List(items));
 			}
 			if !self.eat(',') {
-				return self.failed<Value>(JsonError::UNEXPECTED);
+				return self.failed<Value>(JsonFault::Unexpected());
 			}
 		}
 		panic("a loop that never ends was left")
@@ -265,12 +266,12 @@ impl Parser {
 		while true {
 			self.skip_space();
 			if self.peek().or(0) != '"' {
-				return self.failed<Value>(JsonError::UNEXPECTED);
+				return self.failed<Value>(JsonFault::Unexpected());
 			}
 			let name = self.string()?;
 			self.skip_space();
 			if !self.eat(':') {
-				return self.failed<Value>(JsonError::UNEXPECTED);
+				return self.failed<Value>(JsonFault::Unexpected());
 			}
 			members.push(Member { name: name, value: self.value(room)? });
 			self.skip_space();
@@ -278,7 +279,7 @@ impl Parser {
 				return Result::Ok(Value::Object(members));
 			}
 			if !self.eat(',') {
-				return self.failed<Value>(JsonError::UNEXPECTED);
+				return self.failed<Value>(JsonFault::Unexpected());
 			}
 		}
 		panic("a loop that never ends was left")
@@ -288,7 +289,7 @@ impl Parser {
 		self.skip_space();
 		let byte = self.peek().or(0);
 		if (byte == '[' || byte == '{') && room == 0 {
-			return refuse<Value>(JsonError::TOO_DEEP, self.at);
+			return refuse<Value>(JsonFault::TooDeep(), self.at);
 		}
 		if byte == '[' {
 			return self.list(room - 1);
@@ -311,6 +312,6 @@ impl Parser {
 		if byte == '-' || is_digit(byte) {
 			return self.number();
 		}
-		self.failed<Value>(JsonError::UNEXPECTED)
+		self.failed<Value>(JsonFault::Unexpected())
 	}
 }
