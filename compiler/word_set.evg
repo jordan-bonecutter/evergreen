@@ -1,0 +1,123 @@
+type WordSet = struct {
+	chunks: array(usize, 8);
+	rest: bool;
+};
+
+impl WordSet {
+	const CHUNKS = 8;
+	const COUNT = 512;
+
+	fn none() -> Self {
+		Self { chunks: [0; 8], rest: false }
+	}
+
+	fn every() -> Self {
+		Self { chunks: [usize::MAX; 8], rest: true }
+	}
+
+	fn single(word: usize) -> Self {
+		let words = Self::none();
+		words.put(word);
+		words
+	}
+
+	fn span(first: usize, last: usize) -> Self {
+		let words = Self::none();
+		for i in 0..CHUNKS {
+			let low = i * 64;
+			let high = low + 63;
+			if first <= high && low <= last {
+				let from = first.max(low) - low;
+				let to = last.min(high) - low;
+				words.chunks[i] = (usize::MAX << from) & (usize::MAX >> (63 - to));
+			}
+		}
+		words.rest = last >= COUNT;
+		words
+	}
+
+	method& has(word: usize) -> bool {
+		if word >= COUNT {
+			return self.rest;
+		}
+		(self.chunks[word / 64] >> (word % 64)) & 1 != 0
+	}
+
+	method& is_empty() -> bool {
+		if self.rest {
+			return false;
+		}
+		for i in 0..CHUNKS {
+			if self.chunks[i] != 0 {
+				return false;
+			}
+		}
+		true
+	}
+
+	method& full() -> bool {
+		if !self.rest {
+			return false;
+		}
+		for i in 0..CHUNKS {
+			if self.chunks[i] != usize::MAX {
+				return false;
+			}
+		}
+		true
+	}
+
+	mut method& put(word: usize) {
+		if word >= COUNT {
+			self.rest = true;
+		} else {
+			self.chunks[word / 64] = self.chunks[word / 64] | (1 << (word % 64));
+		}
+	}
+
+	method& or(other: WordSet) -> WordSet {
+		let joined = WordSet { chunks: [0; 8], rest: self.rest || other.rest };
+		for i in 0..CHUNKS {
+			joined.chunks[i] = self.chunks[i] | other.chunks[i];
+		}
+		joined
+	}
+
+	method& and(other: WordSet) -> WordSet {
+		let met = WordSet { chunks: [0; 8], rest: self.rest && other.rest };
+		for i in 0..CHUNKS {
+			met.chunks[i] = self.chunks[i] & other.chunks[i];
+		}
+		met
+	}
+
+	method& without(other: WordSet) -> WordSet {
+		let left = WordSet { chunks: [0; 8], rest: self.rest && !other.rest };
+		for i in 0..CHUNKS {
+			left.chunks[i] = self.chunks[i] & !other.chunks[i];
+		}
+		left
+	}
+
+	method& raised(base: usize) -> WordSet {
+		let moved = WordSet { chunks: [0; 8], rest: self.rest };
+		let whole = base / 64;
+		let part = base % 64;
+		for i in 0..CHUNKS {
+			let chunk = self.chunks[i];
+			let to = i + whole;
+			if chunk != 0 && to < CHUNKS {
+				moved.chunks[to] = moved.chunks[to] | (chunk << part);
+			} else if chunk != 0 {
+				moved.rest = true;
+			}
+			let high: usize = if part == 0 { 0 } else { chunk >> (64 - part) };
+			if high != 0 && to + 1 < CHUNKS {
+				moved.chunks[to + 1] = moved.chunks[to + 1] | high;
+			} else if high != 0 {
+				moved.rest = true;
+			}
+		}
+		moved
+	}
+}

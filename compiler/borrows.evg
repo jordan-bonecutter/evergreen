@@ -29,6 +29,7 @@ use summary::Summary;
 use tie::Tie;
 use type_info::TypeInfo;
 use writing::Writing;
+use word_set::WordSet;
 
 type Borrows = struct {
 	areas: Areas;
@@ -92,9 +93,9 @@ type Borrows = struct {
 	weak: bool;
 	callers: Vec(Vec(Relay));
 	relaying: Vec(usize);
-	kept: Vec(usize);
+	kept: Vec(WordSet);
 	passing: usize;
-	exempt: usize;
+	exempt: WordSet;
 	flooring: bool;
 	guard: usize;
 	calling: usize;
@@ -177,9 +178,9 @@ impl Borrows {
 			weak: false,
 			callers: Vec(Vec(Relay))::new(),
 			relaying: Vec(usize)::new(),
-			kept: Vec(usize)::new(),
+			kept: Vec(WordSet)::new(),
 			passing: 0,
-			exempt: 0,
+			exempt: WordSet::none(),
 			flooring: false,
 			guard: 0,
 			calling: 0,
@@ -444,13 +445,13 @@ impl Borrows {
 				self.writable = self.writable | Self::flag(i);
 			}
 			if slot.incoming is Some {
-				self.kept.push(0);
+				self.kept.push(WordSet::none());
 			}
 			while (!self.quiet || framed)
 				&& slot.incoming is Some
 				&& (self.summaries.try_index(index) as Some).rough.len <= i
 			{
-				(self.summaries.try_index(index) as Some).rough.push(0);
+				(self.summaries.try_index(index) as Some).rough.push(WordSet::none());
 			}
 		}
 		if !self.quiet || framed {
@@ -512,11 +513,11 @@ impl Borrows {
 				pointer: self.word(inst.offset),
 				length: self.word(inst.number),
 			};
-			if floor.pointer < LAST && floor.length < LAST {
+			if floor.pointer != usize::MAX && floor.length != usize::MAX {
 				self.summaries.try_index(self.current).or_panic().lay(floor);
-				*self.kept.try_index(slot).or_panic() = *(self.kept.try_index(slot) as Some)
-					| (1 << floor.pointer)
-					| (1 << floor.length);
+				*self.kept.try_index(slot).or_panic() = (self.kept.try_index(slot) as Some)
+					.or(WordSet::single(floor.pointer))
+					.or(WordSet::single(floor.length));
 			}
 			if self.quiet {
 				let root = self.areas.root(slot, 0, Areas::WHOLE);
@@ -623,9 +624,9 @@ impl Borrows {
 
 	method& word(offset: usize) -> usize {
 		if self.word_size == 0 || offset % self.word_size != 0 {
-			LAST
+			usize::MAX
 		} else {
-			(offset / self.word_size).min(LAST)
+			offset / self.word_size
 		}
 	}
 
@@ -637,13 +638,11 @@ impl Borrows {
 		self.summaries.try_index(callee).or_panic().written & Self::flag(slot) != 0
 	}
 
-	method& mask(low: usize, high: usize) -> usize {
+	method& mask(low: usize, high: usize) -> WordSet {
 		if high <= low || self.word_size == 0 {
-			return 0;
+			return WordSet::none();
 		}
-		let first = (low / self.word_size).min(LAST);
-		let last = ((high - 1) / self.word_size).min(LAST);
-		(usize::MAX << first) & (usize::MAX >> (LAST - last))
+		WordSet::span(low / self.word_size, (high - 1) / self.word_size)
 	}
 
 	method& places(callee: usize, slot: usize) -> Vec(Writing) {
@@ -672,38 +671,38 @@ impl Borrows {
 		false
 	}
 
-	method& straight(callee: usize, slot: usize) -> usize {
+	method& straight(callee: usize, slot: usize) -> WordSet {
 		if self.whole(callee, slot) {
-			return usize::MAX;
+			return WordSet::every();
 		}
 		let found = self.places(callee, slot);
-		let words: usize = 0;
+		let words = WordSet::none();
 		for i in 0..found.len {
 			let area = *self.areas.all.try_index(self.areas.at(found[i].area)).or_panic();
 			if area.depth == 1 && area.how == Areas::DEEP {
-				return usize::MAX;
+				return WordSet::every();
 			}
 			if area.depth == 1 && area.under is None {
-				words = words | self.mask(area.low, area.high);
+				words = words.or(self.mask(area.low, area.high));
 			}
 		}
 		words
 	}
 
-	method& words(callee: usize, slot: usize) -> usize {
+	method& words(callee: usize, slot: usize) -> WordSet {
 		if self.whole(callee, slot) {
-			return usize::MAX;
+			return WordSet::every();
 		}
 		let found = self.places(callee, slot);
-		let words: usize = 0;
+		let words = WordSet::none();
 		for i in 0..found.len {
 			let top = *self.areas.all
 				.try_index(self.areas.above(self.areas.at(found[i].area), 1))
 				.or_panic();
 			if top.how == Areas::DEEP || top.under is Some {
-				return usize::MAX;
+				return WordSet::every();
 			}
-			words = words | self.mask(top.low, top.high);
+			words = words.or(self.mask(top.low, top.high));
 		}
 		words
 	}
@@ -1030,12 +1029,12 @@ impl Borrows {
 		}
 	}
 
-	mut method& roughen(slot: usize, words: usize) {
-		if self.flooring && words != 0 && slot < self.kept.len {
+	mut method& roughen(slot: usize, words: WordSet) {
+		if self.flooring && !words.is_empty() && slot < self.kept.len {
 			self.growth += self.summaries
 				.try_index(self.current)
 				.or_panic()
-				.roughen(slot, words & !*(self.kept.try_index(slot) as Some))
+				.roughen(slot, words.without(*(self.kept.try_index(slot) as Some)))
 				.into_usize();
 		}
 	}
@@ -1049,8 +1048,10 @@ impl Borrows {
 		for i in 0..floors.len {
 			let pointer = base + floors[i].pointer;
 			let length = base + floors[i].length;
-			if pointer < LAST && length < LAST {
-				written = written & !((1 << floors[i].pointer) | (1 << floors[i].length));
+			if base != usize::MAX {
+				written = written.without(
+					WordSet::single(floors[i].pointer).or(WordSet::single(floors[i].length))
+				);
 				self.growth += self.summaries
 					.try_index(self.current)
 					.or_panic()
@@ -1061,25 +1062,24 @@ impl Borrows {
 		self.roughen(whole.slot, self.shifted(written, base));
 	}
 
-	method& shifted(words: usize, base: usize) -> usize {
-		let past: usize = if words >> (LAST - base) != 0 { 1 << LAST } else { 0 };
-		((words << base) | past) & self.exempt
+	method& shifted(words: WordSet, base: usize) -> WordSet {
+		words.raised(base).and(self.exempt)
 	}
 
-	method& bits(area: AreaId<Home: self.areas.all>) -> usize {
+	method& bits(area: AreaId<Home: self.areas.all>) -> WordSet {
 		let found = *self.areas.all.try_index(area).or_panic();
 		if self.quiet || found.slot >= self.kept.len {
-			return 0;
+			return WordSet::none();
 		}
-		let spared: usize = if found.slot == self.passing { self.exempt } else { 0 };
+		let spared = if found.slot == self.passing { self.exempt } else { WordSet::none() };
 		if found.under is None && found.depth == 1 && found.borrowed == 1 {
-			return self.mask(found.low, found.high) & !spared;
+			return self.mask(found.low, found.high).without(spared);
 		}
 		let top = *self.areas.all.try_index(self.areas.above(area, 1)).or_panic();
 		if top.how == Areas::BORROWED && top.depth == 1 {
-			self.mask(top.low, top.high) & !spared
+			self.mask(top.low, top.high).without(spared)
 		} else {
-			usize::MAX
+			WordSet::every()
 		}
 	}
 
@@ -1256,7 +1256,7 @@ impl Borrows {
 		if whole || lowering.kind(argument.ty) != TypeInfo::REF {
 			self.reach(lowering, mark);
 			for i in mark..self.found.len {
-				self.wrote(lowering, self.areas.place(self.found.try_index(i).or_panic().origin));
+				self.wrote(lowering, self.areas.place((self.found.try_index(i) as Some).origin));
 			}
 			self.found.truncate(mark);
 			return;
@@ -1271,7 +1271,7 @@ impl Borrows {
 				&& whole.depth == 1
 				&& whole.under is None
 				&& whole.slot < self.kept.len
-				&& self.word(whole.low) < LAST
+				&& self.word(whole.low) != usize::MAX
 			{
 				self.convey(whole, callee, slot);
 			}
@@ -1302,7 +1302,7 @@ impl Borrows {
 		self.calling = 0;
 		self.images.truncate(base);
 		self.pass += 1;
-		self.exempt = 0;
+		self.exempt = WordSet::none();
 	}
 
 	mut method& record(index: usize) {
@@ -1458,7 +1458,7 @@ impl Borrows {
 	mut method& follow() {
 		self.following += 1;
 		for i in 0..self.spilled.len {
-			let area = *self.spilled.try_index(i).or_panic();
+			let area = *(self.spilled.try_index(i) as Some);
 			self.unfollowed(area);
 		}
 		let next: usize = 0;
@@ -1837,7 +1837,7 @@ impl Borrows {
 
 	mut method& settles(lowering: &mut Lowering, top: usize) {
 		for i in 1..self.levels.try_index(top).or_panic().merged.len {
-			let level = self.levels.try_index(top).or_panic();
+			let level = (self.levels.try_index(top) as Some);
 			let state = *level.merged.try_index(i).or_panic();
 			let before: u8 = if i < level.saved.len {
 				*(level.saved.try_index(i) as Some)
@@ -2212,7 +2212,7 @@ impl Borrows {
 
 	mut method& keep(mark: usize, from: usize) {
 		for i in from..self.found.len {
-			let lent = *self.found.try_index(i).or_panic();
+			let lent = *(self.found.try_index(i) as Some);
 			self.add(lent.holder, lent.origin, lent.dead);
 		}
 		self.found.truncate(mark);
@@ -2432,7 +2432,7 @@ impl Borrows {
 		let lends = !owns && inst.size != 0 && lowering.lends(real);
 		for i in mark..count {
 			let from = self.areas.place(
-				self.areas.narrow(self.found.try_index(i).or_panic().origin, inst.offset, inst.size)
+				self.areas.narrow((self.found.try_index(i) as Some).origin, inst.offset, inst.size)
 			);
 			self.note(self.areas.hops(from));
 			if owns {
@@ -2557,7 +2557,7 @@ impl Borrows {
 		self.alive(lowering, mark, inst.pointer.slot, inst.at);
 		for i in mark..self.found.len {
 			let target = self.areas.place(
-				self.areas.narrow(self.found.try_index(i).or_panic().origin, inst.offset, size)
+				self.areas.narrow((self.found.try_index(i) as Some).origin, inst.offset, size)
 			);
 			self.note(self.areas.hops(target));
 			self.wrote(lowering, target);
@@ -2895,10 +2895,10 @@ impl Borrows {
 			next += 1;
 		}
 		for i in 0..self.passed.len {
-			let one = *self.passed.try_index(i).or_panic();
+			let one = *(self.passed.try_index(i) as Some);
 			let clash = self.hidden(lowering, one, i);
 			for j in 0..i {
-				let other = *self.passed.try_index(j).or_panic();
+				let other = *(self.passed.try_index(j) as Some);
 				let apart = one.via != other.via
 					|| one.holder.at == 0
 					|| one.holder.at != other.holder.at;
@@ -3798,7 +3798,7 @@ impl Borrows {
 			self.stock.push(*(self.found.try_index(i) as Some));
 		}
 		self.found.truncate(mark);
-		*self.known.try_index(key).or_panic() = self.era;
+		*(self.known.try_index(key) as Some) = self.era;
 		*self.knowns.try_index(key).or_panic() = span;
 		span
 	}
@@ -3958,7 +3958,7 @@ impl Borrows {
 				owner = (self.holders.try_index(owner) as Some).next;
 			}
 			for i in from..self.found.len {
-				let origin = self.found.try_index(i).or_panic().origin;
+				let origin = (self.found.try_index(i) as Some).origin;
 				self.listed(
 					mark,
 					self.areas.plain(origin),
