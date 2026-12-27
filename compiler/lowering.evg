@@ -42,6 +42,7 @@ use stretch::Stretch;
 use std::map::HashMap;
 use std::mem::replace;
 use storage::Storage;
+use respell::as_written;
 use suspended::Suspended;
 use tree::Tree;
 use type_info::TypeInfo;
@@ -84,6 +85,9 @@ type Lowering = struct {
 	supposing: Option(usize);
 	trusted: bool;
 	serving: usize;
+	reporting: bool;
+	blame: usize;
+	unverified: Vec(usize);
 	late: bool;
 	recalling: bool;
 	factual: Vec(Option(bool));
@@ -199,6 +203,9 @@ impl Lowering {
 			supposing: Option(usize)::None(),
 			trusted: false,
 			serving: 0,
+			reporting: false,
+			blame: 0,
+			unverified: Vec(usize)::new(),
 			late: false,
 			recalling: false,
 			factual: Vec(Option(bool))::new(),
@@ -1566,6 +1573,12 @@ impl Lowering {
 	}
 
 	method& blamed(at: usize, message: String) -> never {
+		if self.reporting && self.blame != 0 {
+			let marker = String::new();
+			marker.bytes.push(1);
+			marker.push_str("{self.blame}\n".as_str());
+			eprint(marker.as_str());
+		}
 		if at != 0 && !self.evaluator.roots.owns(self.evaluator.sources.file_at(at).path) {
 			self.needed(0, message.as_str());
 		}
@@ -1773,6 +1786,9 @@ impl Lowering {
 		let parameters = self.evaluator.tree.declarations
 			.try_index(self.evaluator.functions.try_index(function).unwrap().declaration)
 			.unwrap().parameters;
+		if signature.mutable == 0 {
+			signature.mutable = self.evaluator.mutable_result(function);
+		}
 		let froms = Vec(str)::new();
 		let tos = Vec(str)::new();
 		let back = Vec(str)::new();
@@ -2501,8 +2517,23 @@ impl Lowering {
 				"an ideal parameter says which value a type belongs to, and a proposition cannot read it; what must hold of that value is a `where` on the function that uses both",
 			);
 		}
-		if value.kind != Value::BOOLEAN && value.kind != Value::INTEGER {
+		if value.kind != Value::BOOLEAN && !value.is_integer() {
 			self.fail(at, "`{self.evaluator.shown(value)}` cannot appear in a proposition");
+		}
+		if value.kind == Value::HUGE {
+			let whole = self.evaluator.whole_of(value);
+			let words = whole.words(whole.digits.len + 1);
+			let start = self.program.bytes.len;
+			for i in 0..words.len {
+				for j in 0..4 {
+					self.program.bytes.push(
+						(words[i].into_u64() >> (8 * j).into_u64()).into_u8_trunc()
+					);
+				}
+			}
+			let made = self.temp(self.integer, at);
+			self.emit(Inst::spelled(made.place, start, 4 * words.len), made.ty, at);
+			return made;
 		}
 		let truth = value.kind == Value::BOOLEAN;
 		let number = if truth {
@@ -3293,7 +3324,7 @@ impl Lowering {
 	}
 
 	mut method& ratio(value: Value, at: usize) -> Operand {
-		if value.kind == Value::INTEGER {
+		if value.is_integer() {
 			return self.constant(value, at);
 		}
 		if value.kind != Value::STRUCT || value.instance_of().of != self.known.decimal {
@@ -3813,7 +3844,7 @@ impl Lowering {
 		found.kind == Value::BOOLEAN && found.truth()
 	}
 
-	mut method& viewed(value: Operand, target: usize, at: usize) -> bool {
+	mut method& viewed(value: Operand, target: usize, written: usize, at: usize) -> bool {
 		let from = *self.evaluator.types.all.try_index(value.ty).unwrap();
 		let to = *self.evaluator.types.all.try_index(target).unwrap();
 		if from.kind != TypeInfo::REF || to.kind != TypeInfo::REF || from.grant() < to.grant() {
@@ -3836,6 +3867,9 @@ impl Lowering {
 		}
 		if item == 0 || wide % item != 0 {
 			self.fail(at, "a `{self.show(whole)}` is not a whole number of `{self.show(narrow)}`");
+		}
+		if !self.evaluator.roots.numbers(self.evaluator.sources.file_at(at).path) {
+			self.unviewed(narrow, self.named_type(written, whole), wide / item, at);
 		}
 		if self.evaluator.types.all.try_index(whole).unwrap().alignment
 			> self.evaluator.types.all.try_index(narrow).unwrap().alignment
@@ -3867,6 +3901,37 @@ impl Lowering {
 			self.ghost = false;
 		}
 		true
+	}
+
+	mut method& named_type(node: usize, ty: usize) -> String {
+		let inner = node;
+		while inner != NONE {
+			let found = *self.evaluator.tree.nodes.try_index(inner).unwrap();
+			if found.kind == BORROW {
+				inner = Borrow::of(&found).operand;
+			} else if found.kind == BINARY {
+				inner = Binary::of(&found).left;
+			} else if found.kind == NAME {
+				return "{Named::of(&found).name}";
+			} else {
+				inner = NONE;
+			}
+		}
+		self.show(ty)
+	}
+
+	mut method& unviewed(narrow: usize, wide: String, count: usize, at: usize) -> never {
+		let run = self.show(narrow);
+		if self.size(narrow, at) == 1 {
+			self.fail(
+				at,
+				"`&array_head({run})` does not become a `&{wide}`: read the bytes, as in `{wide}::read_le(&bytes[a..a + {count}])`, and write them with `x.write_le(&mut bytes[a..a + {count}])`",
+			);
+		}
+		self.fail(
+			at,
+			"`&array_head({run})` does not become a `&{wide}`: read the lanes, as in `{wide}::read_lanes({run})(&items[a..a + {count}])`, and write them with `{wide}::write_lanes({run})(x, &mut items[a..a + {count}])`",
+		)
 	}
 
 	mut method& room(ty: usize) -> usize {
@@ -4067,6 +4132,11 @@ impl Lowering {
 		}
 	}
 
+	mut method& spelled_at(ty: usize, at: usize, declared_first: bool) -> String {
+		let shown = self.show(ty);
+		as_written(self.evaluator, shown, at, &self.slots, declared_first)
+	}
+
 	mut method& unfit(found: usize, want: usize, at: usize) -> never {
 		if self.widens(found, want) {
 			self.fail(
@@ -4086,7 +4156,17 @@ impl Lowering {
 				"expected `{self.evaluator.contrast(want, found)}`, found `{self.evaluator.contrast(found, want)}`{self.since(found)}",
 			);
 		}
-		self.fail(at, "expected `{self.show(want)}`, found `{self.show(found)}`{self.since(found)}")
+		let formed = self.evaluator.types.all.try_index(want).unwrap().root != 0
+			|| self.evaluator.types.all.try_index(found).unwrap().root != 0;
+		let told = if formed {
+			": a struct with `&T` fields takes the least of the references it is built from, and only one built from `&mut` writes through them"
+		} else {
+			""
+		};
+		self.fail(
+			at,
+			"expected `{self.spelled_at(want, at, false)}`, found `{self.spelled_at(found, at, true)}`{told}{self.since(found)}",
+		)
 	}
 
 	method& since(ty: usize) -> String {
@@ -4994,7 +5074,7 @@ impl Lowering {
 			self.typeless(at, "this number needs a type, as in `let x: f64 = 1.5;`");
 		} else if ty == 0 && value.kind == Value::STRUCT {
 			ty = value.instance_of().of;
-		} else if ty == 0 && value.kind == Value::INTEGER {
+		} else if ty == 0 && value.is_integer() {
 			self.typeless(at, "this number needs a type, as in `let x: u64 = 1;`");
 		} else if ty == 0 && module_hint(self.evaluator, value, "value").is_some() {
 			self.fail(at, module_hint(self.evaluator, value, "value").unwrap());
@@ -5171,13 +5251,23 @@ impl Lowering {
 		let returned = signature.result;
 		let upgrading = signature.constant != signature.result;
 		if grant == TypeInfo::MUTABLE {
-			returned = signature.mutable;
+			returned = if signature.mutable == 0 {
+				self.evaluator.mutable_result(function)
+			} else {
+				signature.mutable
+			};
 		} else if grant == TypeInfo::CONSTANT {
 			returned = signature.constant;
 		}
+		let roomed: u64 = 0;
 		for i in 0..count {
 			let argument = *self.operands.try_index(base + i).unwrap();
 			let want = self.evaluator.parameter(signature, i);
+			if i < 64 && !self.ghost && self.rooms(argument.ty, want) {
+				roomed = roomed | (1 << i.into_u64());
+				self.program.roomed.push(self.program.arguments.len);
+				argument.ty = want;
+			}
 			let carried = upgrading && self.lendable(argument.ty, want);
 			if self.lendable(argument.ty, want) {
 				argument.lent = argument.lent || (carried && grant == TypeInfo::MUTABLE);
@@ -5240,12 +5330,78 @@ impl Lowering {
 			self.emit(inst, returned, at);
 		}
 		for i in 0..count {
+			if i < 64 && (roomed >> i.into_u64()) & 1 == 1 {
+				self.refilled(
+					self.program.arguments.try_index(list + i).unwrap().place,
+					self.evaluator.parameter(signature, i),
+					at,
+				);
+			}
+		}
+		for i in 0..count {
 			if self.operands.try_index(base + i).unwrap().lent {
 				self.hold(self.operands.try_index(base + i).unwrap().guard, at);
 			}
 		}
 		self.operands.truncate(base);
 		result
+	}
+
+	mut method& rooms(found: usize, want: usize) -> bool {
+		if found == want || self.kind(found) != TypeInfo::REF || self.kind(want) != TypeInfo::REF {
+			return false;
+		}
+		let from = *self.evaluator.types.all.try_index(found).unwrap();
+		let to = *self.evaluator.types.all.try_index(want).unwrap();
+		if from.grant() != TypeInfo::MUTABLE
+			|| to.grant() != TypeInfo::MUTABLE
+			|| from.volatile
+			|| to.volatile
+			|| self.kind(from.of) != TypeInfo::ARRAY_HEAD
+			|| self.kind(to.of) != TypeInfo::ARRAY_HEAD
+		{
+			return false;
+		}
+		let items = self.evaluator.types.all.try_index(from.of).unwrap().of;
+		let room = self.evaluator.types.all.try_index(to.of).unwrap().of;
+		self.sole(room) != 0 && self.sole(room) == items
+	}
+
+	mut method& refilled(pointer: Place, room: usize, at: usize) {
+		self.ghost = true;
+		self.insts.push(Inst::mark(Inst::GHOST));
+		let run = self.pointee(room);
+		let item = self.evaluator.types.all.try_index(run).unwrap().of;
+		let head = self.deref(Operand::frame(room, pointer, false), at);
+		let length = self.measure(Operand::frame(self.raw, pointer, false), at);
+		let variable = self.slot(self.integer, at);
+		self.quantified += 1;
+		self.insts.push(Inst::bind(variable, at));
+		let index = Operand::frame(self.integer, variable, false);
+		let slot = Operand::behind(
+			item,
+			self.step(head, head.place, index, Inst::STATED, at),
+			0,
+			true,
+			false,
+		);
+		let held = self.temp(self.meta, at);
+		self.emit(Inst::number(held.place, self.sole(item).into_u64(), 0), held.ty, at);
+		let back = self.related(EQ, self.active(slot, at), held, at);
+		let inside = self.related(
+			AND,
+			self.related(LE, self.constant(Value::count(0), at), index, at),
+			self.related(LT, index, length, at),
+			at,
+		);
+		let body = self.related(IMPLIES, inside, back, at);
+		let all = self.temp(self.known.boolean, at);
+		self.emit(Inst::every(all.place, variable, self.frame(body, at)), all.ty, at);
+		let claim = Inst::claim(all.place, Inst::ROOMED);
+		claim.pointer = pointer;
+		self.emit(claim, all.ty, at);
+		self.insts.push(Inst::mark(Inst::REAL));
+		self.ghost = false;
 	}
 
 	mut method& find(ty: usize, name: str, at: usize) -> usize {
@@ -5483,6 +5639,7 @@ impl Lowering {
 				at,
 			);
 			self.operands.push(this);
+			self.evaluator.settle(template, scope);
 		}
 		let plain: usize = if count == wanted { count } else { 0 };
 		let whole = self.nothing;
@@ -5881,8 +6038,8 @@ impl Lowering {
 		if self.kind(receiver.ty) != TypeInfo::REF
 			&& self.evaluator.types.all.try_index(this.ty).unwrap().mutable
 			&& self.evaluator.types.all.try_index(want).unwrap().is_perfect()
-			&& signature.mutable != signature.result
-			&& self.evaluator.wields(signature.mutable)
+			&& signature.constant != signature.result
+			&& self.evaluator.wields(self.evaluator.mutable_result(method))
 		{
 			this.ty = self.evaluator.types.lent(self.pointee(this.ty), TypeInfo::CONSTANT);
 			this.lent = false;
@@ -5901,7 +6058,13 @@ impl Lowering {
 				self.hidden_from(calling, signature, first + i, value, within);
 			}
 			let operand = self.expr(value, want);
-			let given = if self.lendable(operand.ty, want) { operand.ty } else { want };
+			let given = if self.lendable(operand.ty, want)
+				|| (!self.ghost && self.rooms(operand.ty, want))
+			{
+				operand.ty
+			} else {
+				want
+			};
 			self.operands.push(
 				Operand::frame(given, self.passed(operand, given, within), operand.fresh).guarded(
 					operand
@@ -6639,7 +6802,67 @@ impl Lowering {
 			if self.kind(target) == TypeInfo::UNION { 0 } else if base != 0 { base } else { target },
 		);
 		self.claiming = claiming;
+		if self.numeric(value.ty, at) && self.pointer_like(target) {
+			self.fail(
+				at,
+				"a number does not become a reference: `forge({self.written_type(cast.target, target)}, n)` makes one, and only a `by \{trustme\}` function may call it",
+			);
+		}
 		self.recast(value, target, cast.target, self.borrowing(cast.value), at)
+	}
+
+	mut method& written_type(node: usize, ty: usize) -> String {
+		let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
+		if found.kind == BORROW {
+			let borrow = Borrow::of(&found);
+			let grant = if borrow.mutable {
+				"mut "
+			} else if borrow.constant {
+				"const "
+			} else if borrow.volatile {
+				"volatile "
+			} else {
+				""
+			};
+			return "&{grant}{self.written_type(borrow.operand, self.pointee(ty))}";
+		}
+		if found.kind == NAME {
+			return "{Named::of(&found).name}";
+		}
+		self.show(ty)
+	}
+
+	method& pointer_like(ty: usize) -> bool {
+		let kind = self.kind(ty);
+		kind == TypeInfo::REF || kind == TypeInfo::OWNED || kind == TypeInfo::SHARED
+	}
+
+	mut method& forged(call: Call, at: usize) -> Operand {
+		if self.evaluator.tree.count(call.arguments) != 2 {
+			self.fail(at, "`forge` takes the reference type and the address, `forge(&T, n)`");
+		}
+		if !self.trusted {
+			self.fail(
+				at,
+				"`forge` makes a reference from a number, and only a `by \{trustme\}` function may do that",
+			);
+		}
+		let written = self.evaluator.binding(call.arguments, 0).value;
+		let target = self.evaluator.type_at(written, self.scope);
+		if !self.pointer_like(target) {
+			self.fail(
+				at,
+				"`forge` makes a reference, and `{self.written_type(written, target)}` is not one",
+			);
+		}
+		let value = self.expr(self.evaluator.binding(call.arguments, 1).value, self.known.word);
+		if !self.numeric(value.ty, at) {
+			self.fail(
+				at,
+				"`forge` takes the address as a number, and this is a `{self.show(value.ty)}`",
+			);
+		}
+		self.recast(value, target, written, false, at)
 	}
 
 	mut method& recast(
@@ -6723,7 +6946,7 @@ impl Lowering {
 		if self.rehouses(value.ty, target) {
 			return self.rehouse(value, target, written, at);
 		}
-		let checked = self.viewed(value, target, at)
+		let checked = self.viewed(value, target, written, at)
 			|| inward
 			|| self.is_member(value.ty, target)
 			|| self.relaxed(value.ty, target)
@@ -6920,6 +7143,7 @@ impl Lowering {
 		let chosen = self.evaluator.initializers(base, literal.fields, at);
 		let held = self.operands.len;
 		let grant: usize = TypeInfo::MUTABLE;
+		let told = false;
 		for i in 0..self.evaluator.tree.count(literal.fields) {
 			let initializer = self.evaluator.binding(literal.fields, i);
 			let field = self.evaluator.types.field(
@@ -6936,6 +7160,7 @@ impl Lowering {
 			};
 			if self.lendable(operand.ty, field.ty) {
 				grant = usize::min(grant, self.lease(operand.ty, field.ty));
+				told = true;
 			}
 			self.operands.push(operand);
 		}
@@ -6954,6 +7179,20 @@ impl Lowering {
 			}
 			if self.lendable(operand.ty, field.ty) {
 				operand.ty = field.ty;
+			}
+			let perfect = self.evaluator.types.field(
+				fields,
+				*self.evaluator.chosen.try_index(chosen + i).unwrap(),
+			);
+			if !told
+				&& perfect.ty != field.ty
+				&& operand.ty != field.ty
+				&& !self.relaxed(operand.ty, field.ty)
+			{
+				self.fail(
+					within,
+					"expected `{self.show(field.ty)}`, found `{self.show(operand.ty)}`: no field of this `{self.show(base)}` is given a reference that tells its form, so it is made in its `&mut` form, the least of none; a literal takes the least of the references given to its `&T` fields, so give one, or write `&const` or `&mut` in the field's type",
+				);
 			}
 			self.fits(operand.ty, field.ty, within);
 			self.keeps(operand, field.ty, within);
@@ -7454,6 +7693,9 @@ impl Lowering {
 		let callee = self.evaluator.eval(call.callee, self.scope);
 		if callee.kind == Value::BUILTIN && callee.id() == builtin::ADDRESS {
 			return self.located(call, at);
+		}
+		if callee.kind == Value::BUILTIN && callee.id() == builtin::FORGE {
+			return self.forged(call, at);
 		}
 		let sizes = callee.kind == Value::BUILTIN
 			&& (callee.id() == builtin::SIZE_OF
@@ -8677,6 +8919,14 @@ impl Lowering {
 		);
 		let value = self.expr(kept, expected);
 		self.closed(mark, first, value, at)
+	}
+
+	mut method& blames(routine: usize) {
+		let id = *self.queue.try_index(routine).unwrap();
+		let declaration = *self.evaluator.tree.declarations
+			.try_index(self.evaluator.functions.try_index(id).unwrap().declaration)
+			.unwrap();
+		self.blame = if self.evaluator.signature(id).result != 0 { declaration.at } else { 0 };
 	}
 
 	mut method& failing(ty: usize, at: usize) -> str {

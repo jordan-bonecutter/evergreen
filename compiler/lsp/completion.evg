@@ -1,16 +1,23 @@
+use lsp::actions::edit;
+use lsp::actions::import_offset;
+use lsp::actions::module_path;
 use lsp::analysis::Analysis;
+use lsp::documents::Documents;
 use lsp::finder::Finder;
 use lsp::finder::is_punct;
 use lsp::finder::is_word;
 use lsp::finder::opening;
 use lsp::finder::type_name;
-use lsp::json::json_array;
-use lsp::json::quoted;
+use lsp::message::json_array;
+use lsp::message::quoted;
+use lsp::receiver::Receiver;
+use lsp::root::Root;
 use lsp::scan::is_word_byte;
 use lsp::target::Target;
 use lsp::typed::Typed;
+use main::directory::evergreen_files;
 use main::node::*;
-use main::packages::defines_main;
+use main::path::join;
 use main::path::name;
 use main::token::Token;
 use std::map::HashMap;
@@ -25,6 +32,7 @@ const CONSTANT_ITEM = 21;
 const STRUCT_ITEM = 22;
 const KEYWORDS = "let fn if else while for in return break continue struct type const use impl method mut ideal where ensures fact prop update with by trustme forall as is infer match pattern derive true false self Self";
 const DERIVED = "Clone Eq Hash Serialize Deserialize";
+const IMPORTED_AFTER = 2;
 const ROOTS = "core std machine platform main";
 
 type Completion = struct {
@@ -37,7 +45,13 @@ type Completion = struct {
 };
 
 impl Completion {
-	fn list(finder: &mut Finder, at: usize, analysis: &Analysis, snippets: bool) -> String {
+	fn list(
+		finder: &mut Finder,
+		at: usize,
+		analysis: &Analysis,
+		documents: &Documents,
+		root: &Root,
+	) -> String {
 		let tokens = finder.line_tokens(at, false);
 		let last = tokens.len - 2;
 		let typed = is_word(&tokens, last, "")
@@ -47,7 +61,7 @@ impl Completion {
 		let completion = Self {
 			finder: finder,
 			analysis: analysis,
-			snippets: snippets,
+			snippets: documents.snippets,
 			prefix: prefix,
 			items: Vec(String)::new(),
 			seen: HashMap(str, bool)::new(),
@@ -66,71 +80,62 @@ impl Completion {
 			completion.after_path(&tokens, before, at);
 		} else {
 			completion.bare(at);
+			completion.importable(documents, root);
 		}
-		"\{\"isIncomplete\":false,\"items\":{json_array(&completion.items)}\}"
+		let incomplete = prefix.len < IMPORTED_AFTER
+			&& !is_punct(&tokens, before, ".")
+			&& !is_punct(&tokens, before, "::");
+		"\{\"isIncomplete\":{incomplete},\"items\":{json_array(&completion.items)}\}"
 	}
 
 	mut method& after_dot(tokens: &Vec(Token), dot: usize, at: usize) {
-		let analysed = self.analysed(tokens, dot);
-		let receiver = self.finder.receiver(tokens, dot, at);
-		let body = if analysed != NONE {
-			Typed { node: analysed, env: 0 }
-		} else {
-			self.finder.resolve(receiver)
-		};
-		if !body.is_known() {
+		let key = Receiver { finder: self.finder, analysis: self.analysis }.type_of(
+			tokens,
+			dot - 1,
+			at,
+		);
+		if key.is_none() {
 			return;
 		}
-		let members = self.finder.members(body.node);
+		let members = self.analysis.members_of(key.unwrap().as_str());
 		for i in 0..members.len {
-			if self.takes_self(members[i]) {
-				self.add_node(members[i], self.member_kind(members[i]));
-			}
+			self.add_member(members[i], i);
 		}
 	}
 
-	mut method& analysed(tokens: &Vec(Token), dot: usize) -> usize {
-		let probes = Vec(usize)::new();
-		if is_word(tokens, dot - 1, "") {
-			probes.push(tokens.try_index(dot - 1).unwrap().at);
-			if is_punct(tokens, dot - 2, ".") {
-				probes.push(tokens.try_index(dot - 2).unwrap().at);
-			}
-			let local = self.finder.local(
-				tokens.try_index(dot - 1).unwrap().text,
-				tokens.try_index(dot - 1).unwrap().at,
-			);
-			if local.is_some() && !local.unwrap().is_module() && !is_punct(tokens, dot - 2, ".") {
-				let found = *self.finder.evaluator.tree.nodes
-					.try_index(local.unwrap().node)
-					.unwrap();
-				if found.kind == LET {
-					probes.push(
-						self.finder.evaluator.tree.nodes
-							.try_index(Let::of(&found).value)
-							.unwrap().at
-					);
-				}
-			}
-		} else if is_punct(tokens, dot - 1, ")") {
-			probes.push(tokens.try_index(opening(tokens, dot - 1)).unwrap().at);
+	mut method& add_member(record: str, index: usize) {
+		let parts = record.split('\t');
+		let kind = parts.next().or("");
+		let name = parts.next().or("");
+		let result = parts.next().or("");
+		let signature = parts.next().or("");
+		let path = parts.next();
+		let offset = parts.next();
+		let doc = parts.next().or("");
+		if !self.accepts(name) {
+			return;
 		}
-		for i in 0..probes.len {
-			let offset = probes[i] - self.finder.source.start;
-			let mapped = self.analysis.mapped(self.finder.source.path, self.finder.live, offset);
-			let types: Vec(str) = if mapped.is_some() {
-				self.analysis.types_at(self.finder.source.path, mapped.unwrap())
-			} else {
-				Vec(str)::new()
-			};
-			if types.len != 0 {
-				let named = self.finder.global(self.finder.module, type_name(types[0]));
-				if named.is_some() && !named.unwrap().is_module() {
-					return self.finder.type_body(named.unwrap().node);
-				}
-			}
+		let documentation = String::new();
+		documentation.push_str("```evergreen\n{signature}\n```\n".as_str());
+		for i in 0..doc.len {
+			documentation.push(if doc[i] == 0x1f { '\n' } else { doc[i] });
 		}
-		NONE
+		let method = kind == "method";
+		let call = if signature.starts_with("const ") {
+			"{name}()$0".into_string()
+		} else {
+			snippet_of(name, signature)
+		};
+		let snippet = if method && self.snippets {
+			",\"insertText\":{quoted(call.as_str())},\"insertTextFormat\":2".leak().as_str()
+		} else {
+			""
+		};
+		let item: usize = if method { METHOD_ITEM } else { FIELD_ITEM };
+		let order = index + 10000;
+		self.items.push(
+			"\{\"label\":{quoted(name)},\"kind\":{item},\"detail\":{quoted(signature)},\"sortText\":\"{order}\",\"documentation\":\{\"kind\":\"markdown\",\"value\":{quoted(documentation.as_str())}\}{snippet}\}"
+		);
 	}
 
 	mut method& literal_type(at: usize) -> usize {
@@ -218,6 +223,45 @@ impl Completion {
 			return;
 		}
 		self.type_members(target.node);
+	}
+
+	/// Types of `std` this file has not imported, once two letters of the name are typed, each adding its `use` line.
+	mut method& importable(documents: &Documents, root: &Root) {
+		if self.prefix.len < IMPORTED_AFTER {
+			return;
+		}
+		let files = Vec(str)::new();
+		evergreen_files(join(root.home, "std"), &mut files);
+		files.sort();
+		for i in 0..files.len {
+			let text = documents.contents(files[i]).leak();
+			for line in text.as_str().lines() {
+				let word = declared_type(line);
+				if word.len != 0 && self.accepts(word) {
+					self.add_import(word, module_path(files[i], root.home, root.program).as_str());
+				}
+			}
+		}
+	}
+
+	mut method& add_import(name: str, module: str) {
+		if module.len == 0 {
+			return;
+		}
+		let line = "use {module}::{name};\n";
+		let at = import_offset(self.finder.live, line.as_str());
+		if at == 0 && !self.finder.live.starts_with("use ") {
+			line.push('\n');
+		}
+		let inserted = edit(self.finder.source.path, self.finder.live, at, at, line.as_str());
+		let segments: usize = 0;
+		for i in 0..module.len {
+			segments += if module[i] == ':' { 1 } else { 0 };
+		}
+		let kind: usize = STRUCT_ITEM;
+		self.items.push(
+			"\{\"label\":{quoted(name)},\"kind\":{kind},\"detail\":{quoted("use {module}::{name}".as_str())},\"sortText\":\"1{segments}{name}\",\"additionalTextEdits\":[{inserted}]\}"
+		);
 	}
 
 	mut method& bare(at: usize) {
@@ -368,7 +412,7 @@ impl Completion {
 				",\"insertText\":{quoted(insert.as_str())},\"insertTextFormat\":2".leak().as_str()
 			};
 			self.items.push(
-				"\{\"label\":{quoted(name)},\"kind\":{kind},\"detail\":{quoted(detail)},\"documentation\":\{\"kind\":\"markdown\",\"value\":{quoted("```evergreen\n{declared}\n```".as_str())}\}{snippet}\}"
+				"\{\"label\":{quoted(name)},\"kind\":{kind},\"detail\":{quoted(detail)},\"sortText\":\"0{name}\",\"documentation\":\{\"kind\":\"markdown\",\"value\":{quoted("```evergreen\n{declared}\n```".as_str())}\}{snippet}\}"
 			);
 		}
 	}
@@ -412,7 +456,9 @@ impl Completion {
 	}
 
 	mut method& push(name: str, kind: usize, detail: str) {
-		self.items.push("\{\"label\":{quoted(name)},\"kind\":{kind},\"detail\":{quoted(detail)}\}");
+		self.items.push(
+			"\{\"label\":{quoted(name)},\"kind\":{kind},\"detail\":{quoted(detail)},\"sortText\":\"0{name}\"\}"
+		);
 	}
 }
 
@@ -437,4 +483,66 @@ fn in_derive(tokens: &Vec(Token), before: usize) -> bool {
 		at -= 1;
 	}
 	at != 0 && is_punct(tokens, at, "(") && is_word(tokens, at - 1, "derive")
+}
+
+/// A snippet calling `name` with a placeholder for each parameter `signature` lists after `self`.
+fn snippet_of(name: str, signature: str) -> String {
+	let shown = String::new();
+	shown.push_str(name);
+	shown.push('(');
+	let depth: usize = 0;
+	let i: usize = 0;
+	while i < signature.len && (signature[i] != '(' || depth != 0) {
+		if signature[i] == '<' {
+			depth += 1;
+		} else if signature[i] == '>' && depth > 0 && signature[i - 1] != '-' {
+			depth -= 1;
+		}
+		i += 1;
+	}
+	let number: usize = 0;
+	let start = i + 1;
+	depth = 0;
+	i = start;
+	let naming = true;
+	while i < signature.len {
+		let byte = signature[i];
+		if byte == '(' || byte == '<' || byte == '[' {
+			depth += 1;
+		} else if (byte == ')' || byte == '>' || byte == ']') && depth > 0 {
+			depth -= 1;
+		} else if byte == ')' {
+			break;
+		} else if byte == ':' && depth == 0 && naming {
+			number += 1;
+			let parameter = signature.try_slice(start, i).unwrap().trim();
+			shown.push_str(if number == 1 { "" } else { ", " });
+			shown.push_str("$\{{number}:{parameter}\}".as_str());
+			naming = false;
+		} else if byte == ',' && depth == 0 {
+			start = i + 1;
+			naming = true;
+		}
+		i += 1;
+	}
+	shown.push_str(")$0");
+	shown
+}
+
+/// The name a top-level `type`, `trait` or capitalized `ideal fn` line declares, or nothing.
+fn declared_type(line: str) -> str {
+	let rest = if line.starts_with("type ") {
+		line.try_after(5).unwrap()
+	} else if line.starts_with("trait ") {
+		line.try_after(6).unwrap()
+	} else if line.starts_with("ideal fn ") {
+		line.try_after(9).unwrap()
+	} else {
+		""
+	};
+	let end: usize = 0;
+	while is_word_byte(rest, end) {
+		end += 1;
+	}
+	if end == 0 || rest[0] < 'A' || rest[0] > 'Z' { "" } else { rest.try_slice(0, end).unwrap() }
 }

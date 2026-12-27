@@ -25,6 +25,7 @@ use owed::Owed;
 use probe::Probe;
 use summary::Summary;
 use writing::Writing;
+use written_at::WrittenAt;
 use tie::Tie;
 use std::fs::read_file;
 use std::map::HashMap;
@@ -128,7 +129,12 @@ impl Proofs {
 		}
 		let bytes = binary.unwrap().bytes;
 		let salt = identity(&bytes);
-		let cached = cache_file(compiler, salt, committed(&bytes));
+		let chosen = variable("EVG_CACHE_IDENTITY").or("");
+		if chosen.len != 0 {
+			salt.text(chosen);
+			salt = salt.sealed();
+		}
+		let cached = cache_file(compiler, salt, chosen.len == 0 && committed(&bytes));
 		if cached.is_some() {
 			return Self::over(Proven::open(cached.unwrap(), salt), salt);
 		}
@@ -294,7 +300,11 @@ impl Proofs {
 			} else {
 				made.word(inst.number)
 			},
-			list: if call || kind == Inst::LITERAL || kind == Inst::IDEALIZE {
+			list: if call
+				|| kind == Inst::LITERAL
+				|| kind == Inst::IDEALIZE
+				|| (kind == Inst::NUMBER && inst.size != 0)
+			{
 				0
 			} else {
 				made.word(if cast { inst.list - self.casts } else { inst.list })
@@ -330,6 +340,11 @@ impl Proofs {
 		}
 		if call || kind == Inst::LITERAL || kind == Inst::DATA_ADDRESS || kind == Inst::BIND {
 			self.rest(lowering, borrows, inst, into);
+		}
+		if kind == Inst::NUMBER {
+			for i in 0..inst.size {
+				into.take(lowering.program.bytes.try_index(inst.list + i).unwrap().into_usize());
+			}
 		}
 	}
 
@@ -600,10 +615,7 @@ impl Proofs {
 			into.text(shown.as_str());
 		} else if value.kind == Value::NAMED {
 			return;
-		} else if value.kind == Value::INTEGER
-			|| value.kind == Value::BOOLEAN
-			|| value.kind == Value::UNIT
-		{
+		} else if value.is_integer() || value.kind == Value::BOOLEAN || value.kind == Value::UNIT {
 			let shown = String::new();
 			lowering.evaluator.show(value, &mut shown);
 			into.text(shown.as_str());
@@ -701,6 +713,7 @@ impl Proofs {
 				pairs: Vec(Tie)::new(),
 				slots: Vec(usize)::new(),
 			},
+			sites: Vec(WrittenAt)::new(),
 		};
 		let places = borrows.summaries.try_index(index).unwrap().places.len;
 		into.take(places);

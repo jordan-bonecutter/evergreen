@@ -1,15 +1,17 @@
 use lsp::documents::Documents;
 use lsp::finder::Finder;
-use lsp::json::Json;
-use lsp::json::json_array;
-use lsp::json::quoted;
 use lsp::location::Location;
+use lsp::message::count_at;
+use lsp::message::json_array;
+use lsp::message::quoted;
+use lsp::message::text_at;
 use lsp::root::Root;
 use lsp::root::holding;
 use lsp::scan::is_word_byte;
 use lsp::scan::scan;
 use lsp::uri::uri_of;
 use main::node::BLOCK;
+use std::json::value::Value;
 use std::str::is_space;
 
 const MOST_IMPORTS = 6;
@@ -22,16 +24,15 @@ type Actions = struct {
 };
 
 impl Actions {
-	mut method& diagnosed(diagnostic: Json) {
-		let message = diagnostic.at("message").or(Json::of("\"\"")).string();
+	mut method& diagnosed(diagnostic: &Value) {
+		let text = text_at(diagnostic, "message");
 		let start = Location {
 			path: self.finder.source.path,
-			line: diagnostic.at("range.start.line").or(Json::of("0")).number(),
-			character: diagnostic.at("range.start.character").or(Json::of("0")).number(),
+			line: count_at(diagnostic, "range.start.line"),
+			character: count_at(diagnostic, "range.start.character"),
 			length: 0,
 		};
 		let at = start.offset_in(self.finder.live);
-		let text = message.as_str();
 		if text.find_str("`as` does not convert numbers: write `").is_some() {
 			self.converted(text, at, diagnostic);
 		} else if text.starts_with("there is no `") && text.ends_with("` in scope") {
@@ -45,7 +46,7 @@ impl Actions {
 		}
 	}
 
-	mut method& converted(message: str, at: usize, diagnostic: Json) {
+	mut method& converted(message: str, at: usize, diagnostic: &Value) {
 		let opening = message.find_str("write `").unwrap() + 7;
 		let rest = message.try_after(opening).unwrap();
 		let close = rest.find('`');
@@ -66,7 +67,7 @@ impl Actions {
 		);
 	}
 
-	mut method& lent(message: str, at: usize, diagnostic: Json) {
+	mut method& lent(message: str, at: usize, diagnostic: &Value) {
 		let parts = message.try_after(10).unwrap().cut('`');
 		if parts.is_none() || !parts.unwrap().after.starts_with(", found `") {
 			return;
@@ -92,7 +93,7 @@ impl Actions {
 		}
 	}
 
-	mut method& resulted(given: str, at: usize, diagnostic: Json) {
+	mut method& resulted(given: str, at: usize, diagnostic: &Value) {
 		let declaration = self.finder.declaration_at(self.finder.source.start + at);
 		if declaration.is_none() {
 			return;
@@ -122,7 +123,7 @@ impl Actions {
 		self.replaced("Write `-> infer`", end, end, " -> infer", diagnostic);
 	}
 
-	mut method& imported(name: str, diagnostic: Json) {
+	mut method& imported(name: str, diagnostic: &Value) {
 		let files = self.root.searched();
 		let offered: usize = 0;
 		for i in 0..files.len {
@@ -133,7 +134,7 @@ impl Actions {
 				let module = module_path(files[i], &self.root.homes, self.root.program);
 				if module.len() != 0 {
 					let line = "use {module}::{name};\n";
-					let at = import_offset(self.finder.live);
+					let at = import_offset(self.finder.live, line.as_str());
 					self.replaced(
 						"Import `{module}::{name}`".as_str(),
 						at,
@@ -179,11 +180,11 @@ impl Actions {
 		);
 	}
 
-	mut method& replaced(title: str, from: usize, to: usize, text: str, diagnostic: Json) {
+	mut method& replaced(title: str, from: usize, to: usize, text: str, diagnostic: &Value) {
 		let edits = Vec(String)::new();
 		edits.push(edit(self.finder.source.path, self.finder.live, from, to, text));
 		self.shown.push(
-			"\{\"title\":{quoted(title)},\"kind\":\"quickfix\",\"diagnostics\":[{diagnostic.text}],\"isPreferred\":{self.shown.len == 0},\"edit\":\{\"changes\":\{{quoted(uri_of(self.finder.source.path).as_str())}:{json_array(&edits)}\}\}\}"
+			"\{\"title\":{quoted(title)},\"kind\":\"quickfix\",\"diagnostics\":[{diagnostic}],\"isPreferred\":{self.shown.len == 0},\"edit\":\{\"changes\":\{{quoted(uri_of(self.finder.source.path).as_str())}:{json_array(&edits)}\}\}\}"
 		);
 	}
 }
@@ -270,7 +271,8 @@ fn module_path(path: str, homes: &Vec(str), program: str) -> String {
 	named
 }
 
-fn import_offset(text: str) -> usize {
+/// Where the line `use ...;` goes among the `use` lines that open `text`, kept in order; at the top, before a blank line, when there are none.
+fn import_offset(text: str, line: str) -> usize {
 	let at: usize = 0;
 	let last: usize = 0;
 	while at < text.len {
@@ -278,8 +280,16 @@ fn import_offset(text: str) -> usize {
 		while end < text.len && text[end] != '\n' {
 			end += 1;
 		}
-		if text.try_slice(at, end).unwrap().starts_with("use ") {
+		let current = text.try_slice(at, end).unwrap();
+		if current.starts_with("use ") {
+			if line.try_slice(0, line.len - 1).unwrap() < current {
+				return at;
+			}
 			last = usize::min(end + 1, text.len);
+		} else if current.len != 0 && !current.starts_with(
+			"///"
+		) {
+			return last;
 		}
 		at = end + 1;
 	}

@@ -1,5 +1,7 @@
 use std::box::Box;
 use std::counted::Counted;
+use std::out_of_memory::OutOfMemory;
+use std::result::Result;
 
 /// A shared, counted `T` on the heap: copies are cheap and the value is dropped with the last one.
 ideal fn Rc(T: type) -> type {
@@ -8,16 +10,27 @@ ideal fn Rc(T: type) -> type {
 	} where {
 		fact count_is_accurate = self.payload.count == share_count(self.payload);
 	} impl {
-		/// Moves `value` onto the heap with a count of one.
+		/// Moves `value` onto the heap with a count of one; out of memory is a panic.
 		fn new(value: T) -> Self {
 			let fresh = Box<Counted(T)>::new(Counted(T) { data: value, count: 1 }).leak();
 			fresh.count = 1;
 			Self { payload: fresh as shared(Counted(T)) }
 		}
 
+		/// Moves `value` onto the heap with a count of one, or drops it and returns `OutOfMemory`.
+		fn try_new(value: T) -> Result<Self, OutOfMemory> {
+			let boxed = Box<Counted(T)>::try_new(Counted(T) { data: value, count: 1 });
+			if boxed is Err {
+				return Result<Self, OutOfMemory>::Err(boxed.error());
+			}
+			let fresh = boxed.unwrap().leak();
+			fresh.count = 1;
+			Result<Self, OutOfMemory>::Ok(Self { payload: fresh as shared(Counted(T)) })
+		}
+
 		/// The old name of `clone`, written out rather than calling it until every caller says `clone`.
 		method& copy() -> Self ensures result.payload == self.payload {
-			update self.count_is_accurate with {} by {
+			update self.count_is_accurate by {
 				if self.payload.count == usize::MAX {
 					panic("an Rc cannot be shared more than {usize::MAX} times");
 				}
@@ -28,7 +41,7 @@ ideal fn Rc(T: type) -> type {
 
 		/// Another handle to the same value, counted: a clone costs a count, not a copy of the value.
 		method& clone() -> Self {
-			update self.count_is_accurate with {} by {
+			update self.count_is_accurate by {
 				if self.payload.count == usize::MAX {
 					panic("an Rc cannot be shared more than {usize::MAX} times");
 				}
@@ -54,7 +67,7 @@ ideal fn Rc(T: type) -> type {
 
 		method drop() {
 			if self.payload.count > 1 {
-				update self.count_is_accurate with {} by {
+				update self.count_is_accurate by {
 					self.payload.count -= 1;
 					let gone = self.payload;
 				}

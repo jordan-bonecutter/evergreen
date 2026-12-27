@@ -1,0 +1,367 @@
+use lsp::analysis::Analysis;
+use lsp::finder::Finder;
+use lsp::finder::is_punct;
+use lsp::finder::is_word;
+use lsp::finder::opening;
+use lsp::scan::is_word_byte;
+use lsp::spot::Spot;
+use lsp::target::Target;
+use main::node::*;
+use main::token::Token;
+
+/// Types the expression before a `.` from what the check recorded: the compiler's type where the text is unchanged since, else the members' result types the check listed, step by step.
+type Receiver = struct {
+	finder: &mut Finder;
+	analysis: &Analysis;
+};
+
+impl Receiver {
+	/// The type the check gave the expression ending at token `end`, or else what its parts lead to.
+	mut method& type_of(tokens: &Vec(Token), end: usize, at: usize) -> Option(String) {
+		if end >= tokens.len {
+			return Option(String)::None();
+		}
+		let checked = self.checked(tokens, end);
+		if checked.is_some() {
+			return Option(String)::Some(key_of(checked.unwrap()));
+		}
+		let last = *tokens.try_index(end).unwrap();
+		if is_word(tokens, end, "") && is_punct(tokens, end - 1, ".") {
+			return self.stepped(self.type_of(tokens, end - 2, at), last.text);
+		}
+		if is_word(tokens, end, "") && !is_punct(tokens, end - 1, "::") {
+			return self.local_type(last.text, last.at);
+		}
+		if is_punct(tokens, end, "?") {
+			let base = self.type_of(tokens, end - 1, at);
+			return if base.is_some() { tried(base.unwrap().as_str()) } else { base };
+		}
+		if !is_punct(tokens, end, ")") {
+			return Option(String)::None();
+		}
+		let open = opening(tokens, end);
+		if is_word(tokens, open - 1, "") && is_punct(tokens, open - 2, ".") {
+			return self.stepped(
+				self.type_of(tokens, open - 3, at),
+				tokens.try_index(open - 1).unwrap().text,
+			);
+		}
+		self.call_type(tokens, open - 1, at)
+	}
+
+	mut method& checked(tokens: &Vec(Token), end: usize) -> Option(str) {
+		let start = chain_start(tokens, end);
+		let probe = end;
+		if is_word(tokens, end, "") && is_punct(tokens, end - 1, ".") {
+			probe = end - 1;
+		} else if is_punct(tokens, end, ")") {
+			probe = opening(tokens, end);
+		}
+		let first = tokens.try_index(start).unwrap().at - self.finder.source.start;
+		let last = tokens.try_index(end).unwrap();
+		let mapped = self.analysis.unchanged(
+			self.finder.source.path,
+			self.finder.live,
+			first,
+			last.at + last.text.len - self.finder.source.start,
+		);
+		if mapped.is_none() {
+			return Option(str)::None();
+		}
+		let offset = mapped.unwrap()
+			+ tokens.try_index(probe).unwrap().at
+			- tokens.try_index(start).unwrap().at;
+		let types = self.analysis.types_at(self.finder.source.path, offset);
+		if types.len == 0 {
+			return Option(str)::None();
+		}
+		Option(str)::Some(if is_punct(tokens, end, "?") { types[types.len - 1] } else { types[0] })
+	}
+
+	mut method& stepped(base: Option(String), name: str) -> Option(String) {
+		let member = self.member(base, name);
+		if member.is_none() {
+			return Option(String)::None();
+		}
+		let parts = member.unwrap().split('\t');
+		let kind = parts.next();
+		let named = parts.next();
+		Option(String)::Some(key_of(parts.next().or("")))
+	}
+
+	/// Where the check said the member `name` of the type it shows as `key` is declared.
+	mut method& member_spot(key: Option(String), name: str) -> Option(Spot) {
+		let member = self.member(key, name);
+		if member.is_none() {
+			return Option(Spot)::None();
+		}
+		let parts = member.unwrap().split('\t');
+		for i in 0..4 {
+			parts.next();
+		}
+		let path = parts.next().or("");
+		let offset = usize::parse(parts.next().or(""));
+		if path.len == 0 || offset.is_none() {
+			return Option(Spot)::None();
+		}
+		Option(Spot)::Some(Spot { path: path, at: offset.unwrap() })
+	}
+
+	method& member(base: Option(String), name: str) -> Option(str) {
+		if base.is_none() {
+			return Option(str)::None();
+		}
+		let members = self.analysis.members_of(base.unwrap().as_str());
+		for i in 0..members.len {
+			let parts = members[i].split('\t');
+			let kind = parts.next();
+			if parts.next().or("") == name {
+				return Option(str)::Some(members[i]);
+			}
+		}
+		Option(str)::None()
+	}
+
+	mut method& local_type(name: str, at: usize) -> Option(String) {
+		let local = self.finder.local(name, at);
+		if local.is_none() || local.unwrap().is_module() {
+			return Option(String)::None();
+		}
+		let binder = local.unwrap().node;
+		let seen = self.finder.seen_from(binder);
+		for node in self.finder.nodes.start..self.finder.nodes.start + self.finder.nodes.count {
+			let found = *self.finder.evaluator.tree.nodes.try_index(node).unwrap();
+			let mention = found.kind == NAME
+				&& seen.start <= found.at
+				&& found.at <= seen.start + seen.count
+				&& Named::of(&found).name == name
+				&& found.at != at;
+			if mention && self.same_binder(name, found.at, binder) {
+				let typed = self.word_type(found.at, name);
+				if typed.is_some() {
+					return Option(String)::Some(key_of(typed.unwrap()));
+				}
+			}
+		}
+		let found = *self.finder.evaluator.tree.nodes.try_index(binder).unwrap();
+		if found.kind == BINDING {
+			return self.spelled(Binding::of(&found).value);
+		}
+		if found.kind != LET {
+			return Option(String)::None();
+		}
+		if Let::of(&found).annotation != NONE {
+			return self.spelled(Let::of(&found).annotation);
+		}
+		let end = self.finder.named_end(binder) - self.finder.source.start;
+		let mapped = self.analysis.unchanged(
+			self.finder.source.path,
+			self.finder.source.text,
+			end - name.len,
+			end,
+		);
+		let bound = if mapped.is_some() {
+			self.analysis.binding_at(self.finder.source.path, mapped.unwrap() + name.len)
+		} else {
+			Option(str)::None()
+		};
+		if bound.is_some() {
+			Option(String)::Some(key_of(bound.unwrap()))
+		} else {
+			Option(String)::None()
+		}
+	}
+
+	method& same_binder(name: str, at: usize, binder: usize) -> bool {
+		let found = self.finder.local(name, at);
+		found.is_some() && found.unwrap().node == binder
+	}
+
+	/// The type the check gave the name `name` the parsed text holds at `at`.
+	method& word_type(at: usize, name: str) -> Option(str) {
+		let from = at - self.finder.source.start;
+		let mapped = self.analysis.unchanged(
+			self.finder.source.path,
+			self.finder.source.text,
+			from,
+			from + name.len,
+		);
+		if mapped.is_none() {
+			return Option(str)::None();
+		}
+		let types = self.analysis.types_at(self.finder.source.path, mapped.unwrap());
+		if types.len == 0 { Option(str)::None() } else { Option(str)::Some(types[0]) }
+	}
+
+	mut method& call_type(tokens: &Vec(Token), callee: usize, at: usize) -> Option(String) {
+		if !is_word(tokens, callee, "") {
+			return Option(String)::None();
+		}
+		let target = if is_punct(tokens, callee - 1, "::") {
+			self.finder.path(tokens, callee, at)
+		} else {
+			self.finder.named(
+				tokens.try_index(callee).unwrap().text,
+				tokens.try_index(callee).unwrap().at,
+			)
+		};
+		if target.is_none() || target.unwrap().is_module() {
+			return Option(String)::None();
+		}
+		let found = *self.finder.evaluator.tree.nodes.try_index(target.unwrap().node).unwrap();
+		if found.kind != FUNCTION {
+			return Option(String)::None();
+		}
+		let result = self.finder.evaluator.tree.declarations
+			.try_index(Function::of(&found).declaration)
+			.unwrap().result;
+		if result == NONE {
+			return Option(String)::None();
+		}
+		if self.finder.is_self(result) && is_word(tokens, callee - 2, "") {
+			return Option(String)::Some(key_of(tokens.try_index(callee - 2).unwrap().text));
+		}
+		self.spelled(result)
+	}
+
+	method& spelled(node: usize) -> Option(String) {
+		let at = self.finder.evaluator.tree.nodes.try_index(node).unwrap().at;
+		let file = self.finder.evaluator.sources.file_at(at);
+		let from = at - file.start;
+		while from > 0 && is_word_byte(file.text, from - 1) {
+			from -= 1;
+		}
+		let shown = type_text(file.text, from);
+		if shown.len == 0 { Option(String)::None() } else { Option(String)::Some(key_of(shown)) }
+	}
+}
+
+/// The first token of the chain of names, calls, indexes and `?` that ends at `end`.
+fn chain_start(tokens: &Vec(Token), end: usize) -> usize {
+	let at = end;
+	while at < tokens.len {
+		if is_punct(tokens, at, "?") {
+			at -= 1;
+		} else if is_punct(tokens, at, ")") {
+			let open = opening(tokens, at);
+			if !is_word(tokens, open - 1, "") {
+				return open;
+			}
+			at = open - 1;
+		} else if is_word(tokens, at, "")
+			&& (is_punct(tokens, at - 1, ".") || is_punct(tokens, at - 1, "::"))
+		{
+			at -= 2;
+		} else {
+			return at;
+		}
+	}
+	0
+}
+
+/// The key the check lists members under: the type shown without borrows, generic arguments in `<>`.
+fn key_of(shown: str) -> String {
+	let text = shown.trim();
+	let stripped = true;
+	while stripped {
+		stripped = false;
+		for prefix in "&mut &const &volatile &".split(' ') {
+			if !stripped && text.starts_with(prefix) {
+				text = text.try_after(prefix.len).unwrap().trim();
+				stripped = true;
+			}
+		}
+	}
+	let key = String::new();
+	let closers = Vec(u8)::new();
+	let i: usize = 0;
+	while i < text.len {
+		let byte = text[i];
+		if byte == ':' && i + 1 < text.len && text[i + 1] == ':' {
+			let word = key.len();
+			while word > 0 && is_word_byte(key.as_str(), word - 1) {
+				word -= 1;
+			}
+			let kept = key.as_str().try_slice(0, word).unwrap().into_string();
+			key = kept;
+			i += 2;
+		} else if byte == '(' {
+			let capital = i > 0 && is_word_byte(text, i - 1) && word_capital(text, i);
+			closers.push(if capital { '>' } else { ')' });
+			key.push(if capital { '<' } else { '(' });
+			i += 1;
+		} else if byte == ')' && closers.len != 0 {
+			key.push(closers.pop().unwrap());
+			i += 1;
+		} else {
+			key.push(byte);
+			i += 1;
+		}
+	}
+	key
+}
+
+fn word_capital(text: str, end: usize) -> bool {
+	let start = end;
+	while start > 0 && is_word_byte(text, start - 1) {
+		start -= 1;
+	}
+	text[start] >= 'A' && text[start] <= 'Z'
+}
+
+/// What `?` leaves of a `Result` or an `Option` shown as `key`: its first argument.
+fn tried(key: str) -> Option(String) {
+	let open = key.find('<');
+	if open.is_none() {
+		return Option(String)::None();
+	}
+	let head = key.try_slice(0, open.unwrap()).unwrap();
+	if head != "Result" && head != "Option" {
+		return Option(String)::None();
+	}
+	let depth: usize = 0;
+	let i = open.unwrap() + 1;
+	while i < key.len {
+		if key[i] == '<' || key[i] == '(' {
+			depth += 1;
+		} else if (key[i] == '>' || key[i] == ')') && depth > 0 {
+			depth -= 1;
+		} else if (key[i] == ',' || key[i] == '>') && depth == 0 {
+			return Option(String)::Some(key_of(key.try_slice(open.unwrap() + 1, i).unwrap()));
+		}
+		i += 1;
+	}
+	Option(String)::None()
+}
+
+/// The type written at `from`: names, paths, borrows and balanced brackets, up to where it ends.
+fn type_text(text: str, from: usize) -> str {
+	let depth: usize = 0;
+	let i = from;
+	while i < text.len {
+		let byte = text[i];
+		if byte == '(' || byte == '<' || byte == '[' {
+			depth += 1;
+		} else if byte == ')' || byte == '>' || byte == ']' {
+			if depth == 0 {
+				break;
+			}
+			depth -= 1;
+		} else if depth == 0
+			&& !is_word_byte(text, i)
+			&& byte != ':'
+			&& byte != '&'
+			&& byte != ' '
+		{
+			break;
+		} else if depth == 0
+			&& byte == ' '
+			&& !text.try_slice(from, i).or("").ends_with("mut")
+			&& !text.try_slice(from, i).or("").ends_with("const")
+		{
+			break;
+		}
+		i += 1;
+	}
+	text.try_slice(from, i).or("").trim()
+}

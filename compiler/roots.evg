@@ -5,6 +5,9 @@ use path::join;
 use path::name;
 use path::parent;
 use path::real;
+use requirement::Requirement;
+use requirements::module_cache;
+use requirements::required;
 use std::fs::is_directory;
 use std::fs::is_file;
 use std::fs::read_file;
@@ -24,6 +27,8 @@ type Roots = struct {
 	library: bool;
 	alone: str;
 	bundle: Bundle;
+	required: Vec(Requirement);
+	cache: str;
 };
 
 impl Roots {
@@ -51,6 +56,8 @@ impl Roots {
 			library: library,
 			alone: alone,
 			bundle: bundle,
+			required: required(program),
+			cache: module_cache(),
 		};
 		roots.machines = join(roots.serving("machines", machine), "machines");
 		roots.machine = join(roots.machines, machine);
@@ -137,6 +144,16 @@ impl Roots {
 		}
 	}
 
+	/// Whether some root, the carried library included, holds the folder `top/name`.
+	method& has_target(top: str, name: str) -> bool {
+		for i in 0..self.homes.len {
+			if self.has_folder(join(self.homes[i], join(top, name))) {
+				return true;
+			}
+		}
+		false
+	}
+
 	method& files_in(folder: str, found: &mut Vec(str)) {
 		if !under(BUNDLED, folder) {
 			evergreen_files_in(folder, found);
@@ -165,7 +182,26 @@ impl Roots {
 			|| !(self.below("core", path).is_some()
 				|| self.below("std", path).is_some()
 				|| self.below("machines", path).is_some()
-				|| self.below("platforms", path).is_some())
+				|| self.below("platforms", path).is_some()
+				|| self.fetched(path))
+	}
+
+	method& requirement(name: str) -> Option(Requirement) {
+		for i in 0..self.required.len {
+			if self.required.try_index(i).unwrap().name == name {
+				return Option(Requirement)::Some(*self.required.try_index(i).unwrap());
+			}
+		}
+		Option(Requirement)::None()
+	}
+
+	method& fetched(path: str) -> bool {
+		for i in 0..self.required.len {
+			if under(self.required.try_index(i).unwrap().folder(self.cache).as_str(), path) {
+				return true;
+			}
+		}
+		false
 	}
 
 	method& homed(path: str) -> str {
@@ -190,6 +226,10 @@ impl Roots {
 
 	method& targets(path: str) -> bool {
 		under(self.machines, path) || under(self.platforms, path)
+	}
+
+	method& numbers(path: str) -> bool {
+		under(self.machines, path) || under(self.core, path)
 	}
 
 	method& spoken(path: str) -> String {

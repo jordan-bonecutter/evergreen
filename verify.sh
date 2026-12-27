@@ -23,7 +23,8 @@ cache_setup "$all" build/stage2
 mv build/evergreen-lsp.next build/evergreen-lsp
 editor() {
 	env -u EVG_INPUTS node editor/test/lsp.test.mjs build/evergreen-lsp &&
-		env -u EVG_INPUTS node editor/test/roots.test.mjs build/evergreen-lsp
+		env -u EVG_INPUTS node editor/test/roots.test.mjs build/evergreen-lsp &&
+		env -u EVG_INPUTS node editor/test/resolution.test.mjs build/evergreen-lsp
 }
 cached editor/test "file build/evergreen-lsp" "glob editor/test/*.mjs" "tracked *.evg" "tool node" -- editor
 if command -v tree-sitter > /dev/null; then
@@ -31,6 +32,7 @@ if command -v tree-sitter > /dev/null; then
 else
 	echo "editor grammar skipped: no tree-sitter"
 fi
+bash tests/docs.sh
 ./build/stage2 compiler/fmt -o build/fmt-check
 cached_script tests/fmt/check.sh bash tests/fmt/check.sh "$PWD/build/stage2" "$PWD/build/fmt-check"
 EVG=build/stage2 bash tests/run.sh
@@ -52,7 +54,7 @@ for source in tests/*.evg; do
 	cached "wasm/$name" "file tests/$name.out" "glob platforms/wasm32-wasi/*.mjs" "tool node" -- wasm "$name"
 done
 echo "wasm tests pass"
-for check in shared net main root zone process twice ios returnof_std module_where ml_dsa; do
+for check in shared net main root zone process twice ios windows returnof_std module_where ml_dsa teaching; do
 	cached_script "tests/$check/check.sh" bash "tests/$check/check.sh" "$PWD/build/stage2"
 done
 lacking=
@@ -60,13 +62,17 @@ for flag in avx2 bmi1 bmi2 fma movbe abm f16c; do
 	grep -qw "$flag" /proc/cpuinfo || lacking=$flag
 done
 if [ -z "$lacking" ]; then
-	mkdir -p build/x86_64-v3
+	mkdir -p build/x86_64-v3/v3
 	wide() {
 		./build/stage2 "tests/$1.evg" --machine x86_64/v3 --check -o "build/x86_64-v3/$1" &&
 			"build/x86_64-v3/$1" | cmp - "tests/$1.out"
 	}
 	for source in tests/*.evg; do
 		name=$(basename "$source" .evg)
+		cached "x86_64-v3/$name" "file tests/$name.out" -- wide "$name"
+	done
+	for source in tests/v3/*.evg; do
+		name=v3/$(basename "$source" .evg)
 		cached "x86_64-v3/$name" "file tests/$name.out" -- wide "$name"
 	done
 	for day in aoc/2025/day*/evg; do

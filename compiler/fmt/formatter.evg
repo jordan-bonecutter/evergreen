@@ -8,6 +8,7 @@ use main::operator::level;
 use main::token::DECIMAL;
 use main::token::FORMAT_CLOSE;
 use main::token::FORMAT_OPEN;
+use main::token::HUGE;
 use main::token::NUMERAL;
 use main::token::PUNCT;
 use main::token::QUOTE;
@@ -119,7 +120,7 @@ impl Formatter {
 		if token.kind == NUMERAL && self.text[at] == '\'' {
 			return if self.text[at + 1] == '\\' { at + 4 } else { at + 3 };
 		}
-		if token.kind == NUMERAL || token.kind == DECIMAL {
+		if token.kind == NUMERAL || token.kind == HUGE || token.kind == DECIMAL {
 			let end = self.word_end(at);
 			if token.kind == DECIMAL && end < self.text.len && self.text[end] == '.' {
 				end = self.word_end(end + 1);
@@ -912,13 +913,34 @@ impl Formatter {
 
 	mut method& item(at: usize) {
 		let region = self.region(at);
-		if self.symbol(region.first) == "#" && region.first + 4 < region.end {
-			self.walk_range(at, region.first, region.first + 4, false);
+		let start = region.first;
+		let end = self.attribute_end(start, region.end);
+		while end < region.end {
+			self.walk_range(at, start, end, false);
 			self.line(HARD);
-			self.walk_range(at, region.first + 4, region.end, false);
-		} else {
-			self.walk(at);
+			start = end;
+			end = self.attribute_end(start, region.end);
 		}
+		self.walk_range(at, start, region.end, false);
+	}
+
+	method& attribute_end(first: usize, end: usize) -> usize {
+		if self.symbol(first) != "#" {
+			return end;
+		}
+		let depth: usize = 0;
+		for at in first + 1..end {
+			let symbol = self.symbol(at);
+			if symbol == "[" {
+				depth += 1;
+			} else if symbol == "]" && depth != 0 {
+				depth -= 1;
+				if depth == 0 {
+					return at + 1;
+				}
+			}
+		}
+		end
 	}
 
 	mut method& arm(at: usize) {

@@ -18,7 +18,7 @@ use std::out_of_memory::OutOfMemory;
 use std::result::Result;
 use std::static_str::StaticStr;
 
-const SHELVES = 2;
+const SHELVES = size_of(Fresh) / size_of(usize);
 
 fn out_of_memory() -> never {
 	let message: str = "out of memory\n";
@@ -39,7 +39,7 @@ fn carve(class: Class) -> Result<Slab, OutOfMemory>
 	let block = fresh.start + fresh.room;
 	Result<Slab, OutOfMemory>::Ok(Slab {
 		units: class.units,
-		run: block as owned(array_head(Freed | shape(Freed))),
+		run: forge(owned(array_head(Freed | shape(Freed))), block),
 	})
 }
 
@@ -66,7 +66,7 @@ fn handed(slab: Slab, bytes: usize) -> Block
 	ensures result.bytes == bytes
 	by {trustme}
 {
-	Block { bytes: bytes, data: slab.run as usize as owned(array_head(u8 | shape(u8))) }
+	Block { bytes: bytes, data: forge(owned(array_head(u8 | shape(u8))), slab.run as usize) }
 }
 
 fn returned(block: Block, units: usize) -> Slab
@@ -75,7 +75,7 @@ fn returned(block: Block, units: usize) -> Slab
 	ensures result.units == units && typeof(result.run[0]) == shape(Freed)
 	by {trustme}
 {
-	Slab { units: units, run: block.data as usize as owned(array_head(Freed | shape(Freed))) }
+	Slab { units: units, run: forge(owned(array_head(Freed | shape(Freed))), block.data as usize) }
 }
 
 fn asked(block: &Block) -> usize
@@ -152,27 +152,23 @@ fn block(data: owned(array_head(u8 | shape(u8), n: ideal bytes)), bytes: usize) 
 	Block { bytes: bytes, data: data }
 }
 
-fn span(count: usize, size: usize) -> usize {
-	let bytes = count * size;
-	if size != 0 && bytes / size != count {
-		panic("cannot allocate {count} items of {size} bytes");
-	}
-	bytes
-}
-
-ideal fn resize(T: type, A: type) -> fn {
-	fn(items: &mut Vec<T, A>, count: usize)
+ideal fn try_resize(T: type, A: type) -> fn {
+	fn(items: &mut Vec<T, A>, count: usize) -> Result<(), OutOfMemory>
 		where count > items.capacity
-		ensures items.capacity == count
+		ensures result is Ok => items.capacity == count
 		ensures items.len == old(items.len)
 		modifies items.data[old(items.len)..]
 		by {trustme}
 	{
-		let bytes = span(count, size_of(T));
+		let size = count.checked_mul(size_of(T));
+		if size is None {
+			return Result<(), OutOfMemory>::Err(OutOfMemory {});
+		}
+		let bytes = size as Some;
 		if items.capacity == 0 {
 			let got = items.alloc.try_allocate(bytes);
 			if got is Err {
-				out_of_memory();
+				return Result<(), OutOfMemory>::Err(got.error());
 			}
 			items.data = got.unwrap().data as owned(array_head(T | shape(T), n: ideal count));
 		} else {
@@ -186,11 +182,27 @@ ideal fn resize(T: type, A: type) -> fn {
 				bytes,
 			);
 			if got is Err {
-				out_of_memory();
+				items.data = got.error().block.data as owned(array_head(T | shape(T)));
+				return Result<(), OutOfMemory>::Err(OutOfMemory {});
 			}
 			items.data = got.unwrap().data as owned(array_head(T | shape(T), n: ideal count));
 		}
 		items.capacity = count;
+		Result<(), OutOfMemory>::Ok(())
+	}
+}
+
+ideal fn resize(T: type, A: type) -> fn {
+	fn(items: &mut Vec<T, A>, count: usize)
+		where count > items.capacity
+		ensures items.capacity == count
+		ensures items.len == old(items.len)
+		modifies items.data[old(items.len)..]
+	{
+		let grown = try_resize(T, A)(items, count);
+		if grown is Err {
+			out_of_memory();
+		}
 	}
 }
 

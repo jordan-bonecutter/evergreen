@@ -14,11 +14,11 @@ mutated files in about 2 s, the server never died).
 | Diagnostics | on open and save, the saved file, first error only | every edit, unsaved buffers of the whole project, debounced 150 ms, a running check cancelled by the next edit; every failing function reported (up to 16), related information from `at path:l:c`, a failed proof lists what the prover knew there; every program that includes the file is checked (below) |
 | Progress | none | `$/progress` begin/end with "verified" or "N errors"; inlay hints and semantic tokens refreshed when a check ends |
 | Hover | declaration text from a syntactic typer | declaration, inferred writes, the type the compiler gave the expression, what the prover knows at the cursor |
-| Definition | syntactic, guessed through unknown receivers | the call the compiler resolved (generics, traits), syntactic fallback |
+| Definition | syntactic, guessed through unknown receivers | the call the compiler resolved (generics, traits); a member through the type the check gave its receiver; a compiler builtin lands in `core/builtin/builtin.evg`; nothing rather than a namesake |
 | Type definition, implementation | no | type of the expression from the check; impl blocks of a type or trait, a trait member's implementations |
 | References, highlight, rename | no | every program that includes the file declaring the name (whole repository for `std` names), read/write kinds, prepare + validated rename |
 | Call hierarchy | no | incoming (by reference) and outgoing (calls the check resolved) |
-| Completion | members by syntactic receiver, paths, scope, keywords | receiver type from the check, struct literal fields, snippets with parameter placeholders, declaration as documentation |
+| Completion | members by syntactic receiver, paths, scope, keywords | after a `.` only the members the check listed for the receiver's type (generic impls with their instance signatures, trait and derived methods, a bound's methods), typed through calls, `?` and field chains; types of `std` not yet imported once two letters are typed, adding the `use` line in order; struct literal fields, snippets, doc comments |
 | Signature help | no | parameters and the active one, through the resolved call |
 | Inlay hints | no | `let` types, parameter names, `writes ...` after a signature |
 | Semantic tokens | no | parameter, variable, property, function, method; `declaration`, `mutable`, `trusted`, `ideal` |
@@ -111,3 +111,7 @@ on `lowering.evg`, now 20 ms).
   hierarchical document symbols, generating `impl` stubs or match arms:
   not built yet.
 - Parse errors stop the check of that program; tree-sitter still highlights.
+- Builtins without a declaration in `core/builtin/builtin.evg`: `fail`,
+  `register_op`, `stack_op`, the type names (`Integer`, `type`, `fn`, ...)
+  and the proof words (`old`, `plane`, `typeof`, `exists`, `consistent`);
+  hover on a proof word could read `doc/LOGIC.md` someday.

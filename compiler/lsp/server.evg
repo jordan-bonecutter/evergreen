@@ -8,10 +8,12 @@ use lsp::discovery::tell_roots;
 use lsp::documents::Documents;
 use lsp::events::Events;
 use lsp::flag::Flag;
-use lsp::json::Json;
-use lsp::json::json_array;
-use lsp::json::quoted;
 use lsp::location::Location;
+use lsp::message::at;
+use lsp::message::flag_at;
+use lsp::message::json_array;
+use lsp::message::quoted;
+use lsp::message::text_at;
 use lsp::report::Report;
 use lsp::request::answer;
 use lsp::request::document_path;
@@ -25,6 +27,8 @@ use lsp::verdict::leading;
 use main::options::default_homes;
 use platform::system::exit;
 use platform::system::monotonic;
+use std::json::parser::parse;
+use std::json::value::Value;
 use std::static_str::StaticStr;
 
 const INPUT = 0;
@@ -102,75 +106,69 @@ impl Server {
 		let message = self.channel.take();
 		while message.is_some() {
 			let text = message.unwrap();
-			self.handle(Json::of(text.as_str()));
+			let parsed = parse(text.as_str());
+			if parsed is Ok {
+				self.handle(&parsed.unwrap());
+			}
 			message = self.channel.take();
 		}
 	}
 
-	mut method& handle(message: Json) {
-		let method = message.at("method");
-		if method.is_none() {
+	mut method& handle(message: &Value) {
+		let method = at(message, "method");
+		if method.is_none() || method.unwrap().as_str().is_none() {
 			return;
 		}
-		let name = method.unwrap().string();
-		let id = message.at("id");
-		if name.as_str() == "exit" {
+		let name = method.unwrap().as_str().unwrap();
+		let id = at(message, "id");
+		if name == "exit" {
 			exit(0);
 		}
-		if name.as_str() == "initialize" {
-			self.progress = message
-				.at("params.capabilities.window.workDoneProgress")
-				.or(Json::of("false")).text
-				== "true";
-			self.documents.snippets = message
-				.at("params.capabilities.textDocument.completion.completionItem.snippetSupport")
-				.or(Json::of("false")).text
-				== "true";
-			if message
-				.at("params.capabilities.workspace.inlayHint.refreshSupport")
-				.or(Json::of("false")).text
-				== "true"
-			{
+		if name == "initialize" {
+			self.progress = flag_at(message, "params.capabilities.window.workDoneProgress", false);
+			self.documents.snippets = flag_at(
+				message,
+				"params.capabilities.textDocument.completion.completionItem.snippetSupport",
+				false,
+			);
+			if flag_at(message, "params.capabilities.workspace.inlayHint.refreshSupport", false) {
 				self.refreshes.push("workspace/inlayHint/refresh");
 			}
-			if message
-				.at("params.capabilities.workspace.semanticTokens.refreshSupport")
-				.or(Json::of("false")).text
-				== "true"
-			{
+			if flag_at(
+				message,
+				"params.capabilities.workspace.semanticTokens.refreshSupport",
+				false,
+			) {
 				self.refreshes.push("workspace/semanticTokens/refresh");
 			}
 		}
-		if name.as_str() == "textDocument/didOpen" {
-			let path = document_path(&message);
-			self.documents.put(path, message.at("params.textDocument.text").unwrap().string());
+		if name == "textDocument/didOpen" {
+			let path = document_path(message);
+			self.documents.put(path, "{text_at(message, "params.textDocument.text")}");
 			self.schedule(path, 0);
-		} else if name.as_str() == "textDocument/didChange" {
-			let path = document_path(&message);
-			let change = message.at("params.contentChanges").unwrap().first().unwrap();
-			self.documents.put(path, change.at("text").unwrap().string());
+		} else if name == "textDocument/didChange" {
+			let path = document_path(message);
+			let changes = at(message, "params.contentChanges");
+			let change = if changes.is_some() { changes.unwrap().at(0) } else { changes };
+			let text = if change.is_some() { text_at(change.unwrap(), "text") } else { "" };
+			self.documents.put(path, "{text}");
 			self.schedule(path, DEBOUNCE);
-		} else if name.as_str() == "textDocument/didClose" {
-			self.documents.close(document_path(&message));
+		} else if name == "textDocument/didClose" {
+			self.documents.close(document_path(message));
 		} else if id.is_some() {
 			reply(
 				id.unwrap(),
-				answer(
-					name.as_str(),
-					&message,
-					&self.documents,
-					self.analysis_for(&message),
-					&self.verdicts,
-				),
+				answer(name, message, &self.documents, self.analysis_for(message), &self.verdicts),
 			);
 		}
 	}
 
-	method& analysis_for(message: &Json) -> &Analysis {
-		let uri = message
-			.at("params.textDocument.uri")
-			.or(message.at("params.item.uri").or(Json::of("\"\"")));
-		let found = leading(path_of(uri.string().as_str()), &self.verdicts);
+	method& analysis_for(message: &Value) -> &Analysis {
+		let uri = text_at(message, "params.textDocument.uri");
+		if at(message, "params.textDocument.uri").is_none() {
+			uri = text_at(message, "params.item.uri");
+		}
+		let found = leading(path_of(uri), &self.verdicts);
 		if found.is_some() { &found.unwrap().analysis } else { &self.empty }
 	}
 
@@ -534,8 +532,8 @@ fn name_of(path: str) -> str {
 	path.try_after(slash).unwrap()
 }
 
-fn reply(id: Json, result: String) {
-	send("\{\"jsonrpc\":\"2.0\",\"id\":{id.text},\"result\":{result}\}");
+fn reply(id: &Value, result: String) {
+	send("\{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{result}\}");
 }
 
 fn notify(uri: str, diagnostics: str) {

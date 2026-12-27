@@ -63,11 +63,10 @@ impl Folds {
 		}
 		let result = evaluator.call(folder(evaluator, inst.number), inst.count, 0);
 		let start = program.bytes.len;
-		if result.kind == Value::INTEGER && inst.size <= 16 {
+		if result.is_integer() && inst.size <= 16 {
+			let cut = evaluator.cut(result);
 			for i in 0..inst.size {
-				program.bytes.push(
-					(result.number() >> Integer128::from(8 * i.into_u64())).low.into_u8_trunc()
-				);
+				program.bytes.push((cut >> Integer128::from(8 * i.into_u64())).low.into_u8_trunc());
 			}
 		} else if !evaluator.bytes_into(result, &mut program.bytes)
 			|| (program.bytes.len != start && program.bytes.len - start != inst.size)
@@ -123,8 +122,8 @@ fn computed(
 	}
 	let result = evaluator.call(folder(evaluator, number), evaluator.pending.len - base, at);
 	evaluator.tentative = tentative;
-	if result.kind == Value::INTEGER {
-		return evaluator.float(ty, result.number());
+	if result.is_integer() {
+		return evaluator.float(ty, evaluator.cut(result));
 	}
 	let bytes = Vec(u8)::new();
 	if !evaluator.bytes_into(result, &mut bytes) || bytes.len == 0 {

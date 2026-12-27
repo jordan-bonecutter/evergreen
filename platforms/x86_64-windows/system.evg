@@ -1,0 +1,396 @@
+use machine::asm::mov_ri;
+use machine::register::Register;
+use machine::types::*;
+use platform::command_line::split;
+use platform::image::*;
+use platform::kernel32::*;
+use platform::listing::list_into;
+use platform::state::runtime;
+use platform::wide::*;
+use platform::wide_path::WidePath;
+use std::ended::Ended;
+use std::option::Option;
+use std::slice::Slice;
+use std::string::String;
+use std::vec::Vec;
+
+const READ = 0;
+const CREATE = 1;
+const APPEND = 2;
+const DIRECTORY = 3;
+const READ_WRITE = 4;
+const WOULD_BLOCK = 10035;
+const TIMED_OUT = 10060;
+const UNSUPPORTED: isize = 50;
+const INPUT: isize = -10;
+const OUTPUT: isize = -11;
+const ERROR_OUTPUT: isize = -12;
+const INVALID: isize = -1;
+const BROKEN_PIPE: u32 = 109;
+const MOST: usize = 0x7FFFFFFF;
+const GENERIC_READ: u32 = 0x80000000;
+const GENERIC_WRITE: u32 = 0x40000000;
+const APPEND_DATA: u32 = 4;
+const LIST_DIRECTORY: u32 = 1;
+const READ_ATTRIBUTES: u32 = 0x80;
+const SHARE_ALL: u32 = 7;
+const CREATE_ALWAYS: u32 = 2;
+const OPEN_EXISTING: u32 = 3;
+const OPEN_ALWAYS: u32 = 4;
+const NORMAL: u32 = 0x80;
+const BACKUP_SEMANTICS: u32 = 0x02000000;
+const REPLACE_EXISTING: u32 = 1;
+const COMMIT_AND_RESERVE: u32 = 0x3000;
+const READ_WRITE_PAGES: u32 = 4;
+const BASIC_INFORMATION: u32 = 0;
+const ATTRIBUTES_AT: usize = 32;
+const DIRECTORY_ATTRIBUTE: u8 = 0x10;
+const UNIX_EPOCH: u64 = 116444736000000000;
+const NANOSECONDS: u64 = 1000000000;
+
+ideal fn cache_address(result: Register) -> list(Byte) {
+	mov_ri(result, RUNTIME + ARGUMENTS_AT)
+}
+
+fn cache_start() -> usize = register_op(cache_address);
+
+fn storage() -> &mut array(usize, 64) = register_op(runtime);
+
+fn failed() -> isize {
+	-(get_last_error().into_isize())
+}
+
+fn handle(fd: isize) -> isize {
+	if fd == 0 {
+		get_std_handle(INPUT)
+	} else if fd == 1 {
+		get_std_handle(OUTPUT)
+	} else if fd == 2 {
+		get_std_handle(ERROR_OUTPUT)
+	} else {
+		fd
+	}
+}
+
+fn bounded(count: usize) -> usize ensures result <= count && result <= MOST {
+	if count > MOST { MOST } else { count }
+}
+
+/// The command line (ended by one zero unit, which is kept) or the environment block (ended by two), copied from where Windows keeps it.
+fn copied(environment: bool) -> Vec<u16> by {trustme} {
+	let start = if environment { get_environment_strings() } else { get_command_line() };
+	let ending: usize = if environment { 2 } else { 1 };
+	let all = Vec<u16>::new();
+	if start == 0 {
+		return all;
+	}
+	let units = forge(&const array_head(u16), start);
+	let zeros: usize = 0;
+	while zeros < ending {
+		let unit = units[all.len];
+		zeros = if unit == 0 { zeros + 1 } else { 0 };
+		all.push(unit);
+	}
+	all
+}
+
+fn parts(units: &Vec<u16>) -> Vec<Vec<u16>> {
+	let all = Vec<Vec<u16>>::new();
+	let part = Vec<u16>::new();
+	for i in 0..units.len {
+		if units[i] != 0 {
+			part.push(units[i]);
+		} else if part.len != 0 {
+			all.push(part.take());
+		}
+	}
+	all
+}
+
+fn packed(texts: &Vec<String>, starts: &mut Vec<usize>) -> Vec<u8> {
+	let block = Vec<u8>::new();
+	for i in 0..texts.len {
+		starts.push(block.len);
+		let text = texts[i].as_str();
+		for j in 0..text.len {
+			block.push(text.data[j]);
+		}
+		block.push(0);
+	}
+	block
+}
+
+fn kept(block: Vec<u8>, starts: Vec<usize>) -> Slice<Ended> by {trustme} {
+	let base = block.leak().data as usize;
+	for i in 0..starts.len {
+		starts[i] = base + starts[i];
+	}
+	let count = starts.len;
+	Slice<Ended> { data: forge(&const array_head(Ended), starts.leak().data as usize), len: count }
+}
+
+fn ended(texts: &Vec<String>) -> Slice<Ended> {
+	let starts = Vec<usize>::new();
+	let block = packed(texts, &mut starts);
+	kept(block, starts)
+}
+
+fn command_line() -> Vec<u16> {
+	let line = copied(false);
+	line.pop();
+	line
+}
+
+fn environment_block() -> Vec<Vec<u16>> {
+	parts(&copied(true))
+}
+
+fn narrowed(parts: &Vec<Vec<u16>>) -> Vec<String> {
+	let texts = Vec<String>::new();
+	for i in 0..parts.len {
+		texts.push(narrow(&parts[i]));
+	}
+	texts
+}
+
+fn cached(at: usize) -> Option<Slice<Ended>> by {trustme} {
+	let cache = forge(&mut array(usize, 4), cache_start());
+	if at > 2 || cache[at] == 0 {
+		return Option<Slice<Ended>>::None();
+	}
+	Option<Slice<Ended>>::Some(Slice<Ended> {
+		data: forge(&const array_head(Ended), cache[at]),
+		len: cache[at + 1],
+	})
+}
+
+fn cache(at: usize, made: Slice<Ended>) by {trustme} {
+	let cache = forge(&mut array(usize, 4), cache_start());
+	if at <= 2 {
+		cache[at] = made.data as usize;
+		cache[at + 1] = made.len;
+	}
+}
+
+fn arguments() -> Slice<Ended> {
+	let known = cached(0);
+	if known is Some {
+		return known.unwrap();
+	}
+	let made = ended(&narrowed(&split(&command_line())));
+	cache(0, made);
+	made
+}
+
+fn environment() -> Slice<Ended> {
+	let known = cached(2);
+	if known is Some {
+		return known.unwrap();
+	}
+	let made = ended(&narrowed(&environment_block()));
+	cache(2, made);
+	made
+}
+
+fn argument(index: usize) -> Option(str) {
+	let all = arguments();
+	if index >= all.len {
+		return Option(str)::None();
+	}
+	Option(str)::Some(all.data[index].text())
+}
+
+fn variable(name: str) -> Option(str) {
+	let prefix = "{name}=";
+	let wanted = prefix.as_str();
+	let all = environment();
+	for i in 0..all.len {
+		let entry = all.data[i].text();
+		if entry.starts_with(wanted) {
+			return Option(str)::Some(entry.after(wanted.len));
+		}
+	}
+	Option(str)::None()
+}
+
+fn read(fd: isize, buffer: &mut array_head(u8 | shape(u8), n: ideal count), count: usize) -> isize
+	ensures forall(i: Integer) where 0 <= i && i < result && i < count { typeof(buffer[i]) == u8 }
+	ensures forall(i: Integer) where 0 <= i && result <= i && i < count {
+		typeof(buffer[i]) == old(typeof(buffer[i]))
+	}
+	by {trustme}
+{
+	let done: u32 = 0;
+	let taken = bounded(count);
+	if read_file(handle(fd), &mut buffer[0..taken], taken, &mut done, 0) != 0 {
+		return done.into_isize();
+	}
+	let error = get_last_error();
+	if error == BROKEN_PIPE { 0 } else { -(error.into_isize()) }
+}
+
+fn write(fd: isize, buffer: &array_head(u8, n: ideal count), count: usize) -> isize {
+	let done: u32 = 0;
+	let taken = bounded(count);
+	if write_file(handle(fd), &buffer[0..taken], taken, &mut done, 0) == 0 {
+		return failed();
+	}
+	done.into_isize()
+}
+
+fn create(path: &WidePath, access: u32, disposition: u32, flags: u32) -> isize by {trustme} {
+	create_file(&path.units[0] as usize, access, SHARE_ALL, 0, disposition, flags, 0)
+}
+
+fn create_folder(path: &WidePath) -> u32 by {trustme} {
+	create_directory(&path.units[0] as usize, 0)
+}
+
+fn delete(path: &WidePath) -> u32 by {trustme} {
+	delete_file(&path.units[0] as usize)
+}
+
+fn replace(from: &WidePath, to: &WidePath) -> u32 by {trustme} {
+	move_file(&from.units[0] as usize, &to.units[0] as usize, REPLACE_EXISTING)
+}
+
+fn opened(path: &WidePath, access: u32, disposition: u32, flags: u32) -> isize {
+	let file = create(path, access, disposition, flags);
+	if file == INVALID { failed() } else { file }
+}
+
+fn is_directory_handle(file: isize) -> bool {
+	let basic: array(u8, 40) = [0; 40];
+	get_file_information(file, BASIC_INFORMATION, &mut basic[0..40], 40) != 0
+		&& basic[ATTRIBUTES_AT] & DIRECTORY_ATTRIBUTE != 0
+}
+
+fn open_directory(path: &WidePath) -> isize {
+	let folder = opened(path, LIST_DIRECTORY, OPEN_EXISTING, BACKUP_SEMANTICS);
+	if folder < 0 || is_directory_handle(folder) {
+		return folder;
+	}
+	close_handle(folder);
+	-UNSUPPORTED
+}
+
+fn open(path: &const array_head(u8, n: ideal len), len: usize, flags: isize, mode: isize) -> isize
+	where 1 <= len && path[len - 1] == 0
+{
+	let named = wide(path, len);
+	if named is None {
+		return -UNSUPPORTED;
+	}
+	let units = named.unwrap();
+	if flags == CREATE {
+		opened(&units, GENERIC_WRITE, CREATE_ALWAYS, NORMAL)
+	} else if flags == APPEND {
+		opened(&units, APPEND_DATA, OPEN_ALWAYS, NORMAL)
+	} else if flags == READ_WRITE {
+		opened(&units, GENERIC_READ | GENERIC_WRITE, OPEN_EXISTING, NORMAL)
+	} else if flags == DIRECTORY {
+		open_directory(&units)
+	} else {
+		opened(&units, GENERIC_READ, OPEN_EXISTING, NORMAL)
+	}
+}
+
+fn close(fd: isize) -> isize {
+	if close_handle(handle(fd)) == 0 { failed() } else { 0 }
+}
+
+fn done(succeeded: u32) -> isize {
+	if succeeded == 0 { failed() } else { 0 }
+}
+
+fn make_directory(path: &const array_head(u8, n: ideal len), len: usize, mode: isize) -> isize
+	where 1 <= len && path[len - 1] == 0
+{
+	let named = wide(path, len);
+	if named is None { -UNSUPPORTED } else { done(create_folder(&named.unwrap())) }
+}
+
+fn unlink(path: &const array_head(u8, n: ideal len), len: usize) -> isize
+	where 1 <= len && path[len - 1] == 0
+{
+	let named = wide(path, len);
+	if named is None { -UNSUPPORTED } else { done(delete(&named.unwrap())) }
+}
+
+fn rename(
+	from: &const array_head(u8, n: ideal from_len),
+	from_len: usize,
+	to: &const array_head(u8, n: ideal to_len),
+	to_len: usize,
+) -> isize
+	where 1 <= from_len && from[from_len - 1] == 0 && 1 <= to_len && to[to_len - 1] == 0
+{
+	let source = wide(from, from_len);
+	let target = wide(to, to_len);
+	if source is None || target is None {
+		return -UNSUPPORTED;
+	}
+	done(replace(&source.unwrap(), &target.unwrap()))
+}
+
+fn file_size(path: &const array_head(u8, n: ideal len), len: usize) -> isize
+	where 1 <= len && path[len - 1] == 0
+{
+	let named = wide(path, len);
+	if named is None {
+		return -UNSUPPORTED;
+	}
+	let file = opened(&named.unwrap(), READ_ATTRIBUTES, OPEN_EXISTING, BACKUP_SEMANTICS);
+	if file < 0 {
+		return file;
+	}
+	let size: u64 = 0;
+	let measured = get_file_size(file, &mut size);
+	close_handle(file);
+	let fits = size.try_into_isize();
+	if measured == 0 || fits is Err { -UNSUPPORTED } else { fits.unwrap() }
+}
+
+fn read_link(
+	path: &const array_head(u8, n: ideal len),
+	len: usize,
+	buffer: &mut array_head(u8, n: ideal count),
+	count: usize,
+) -> isize
+	where 1 <= len && path[len - 1] == 0
+{
+	-UNSUPPORTED
+}
+
+fn getdents64(fd: isize, buffer: &mut array_head(u8, n: ideal count), count: usize) -> isize {
+	list_into(fd, buffer, count)
+}
+
+fn random(buffer: &mut array_head(u8, n: ideal count), count: usize) -> isize {
+	-UNSUPPORTED
+}
+
+fn realtime() -> u64 {
+	let time: u64 = 0;
+	get_system_time(&mut time);
+	if time < UNIX_EPOCH { 0 } else { (time - UNIX_EPOCH) * 100 }
+}
+
+fn monotonic() -> u64 {
+	let count: u64 = 0;
+	let frequency: u64 = 0;
+	query_performance_counter(&mut count);
+	query_performance_frequency(&mut frequency);
+	if frequency == 0 {
+		return 0;
+	}
+	count / frequency * NANOSECONDS + count % frequency * NANOSECONDS / frequency
+}
+
+fn reserve(bytes: usize) -> usize {
+	virtual_alloc(0, bytes, COMMIT_AND_RESERVE, READ_WRITE_PAGES)
+}
+
+fn exit(code: isize) -> never {
+	exit_process(code)
+}
