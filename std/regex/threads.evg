@@ -1,10 +1,8 @@
-use std::regex::inst::*;
 use std::regex::look::Look;
 use std::regex::pc::Pc;
 use std::regex::pc_set::PcSet;
 use std::regex::pending::Pending;
 use std::regex::program::Program;
-use std::regex::slot::Slot;
 use std::regex::thread::Thread;
 use std::regex::undo::Undo;
 
@@ -57,23 +55,27 @@ ideal fn Threads(N: Integer) -> type {
 			let pc = pending.held as Pc;
 			while self.seen.insert(pc) {
 				let inst = program.inst(pc);
-				if inst.kind == SPLIT {
-					stack.push(Pending(N)::follow(inst.held as Pc));
-				} else if inst.kind == SAVE {
-					let slot = (inst.held as Slot).at.into_usize();
-					if slot < N {
-						stack.push(Pending(N)::undo(slot, slots[slot]));
-						slots[slot] = Option(usize)::Some(at);
+				match inst.op {
+					Split(other) => stack.push(Pending(N)::follow(other)),
+					Save(slot) => {
+						let index = slot.at.into_usize();
+						if index < N {
+							stack.push(Pending(N)::undo(index, slots[index]));
+							slots[index] = Option(usize)::Some(at);
+						}
 					}
-				} else if inst.kind == LOOK {
-					if !(inst.held as Look).holds(text, at) {
+					Look(look) => {
+						if !look.holds(text, at) {
+							return;
+						}
+					}
+					Fail => {
 						return;
 					}
-				} else {
-					if inst.kind != FAIL {
+					_ => {
 						self.waiting.push(Thread(N) { pc: pc, slots: *slots });
+						return;
 					}
-					return;
 				}
 				pc = inst.next;
 			}

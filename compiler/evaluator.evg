@@ -47,6 +47,7 @@ use slot::Slot;
 use spelling::Spelling;
 use sources::Sources;
 use span::Span;
+use std::fs::is_directory;
 use std::map::HashMap;
 use std::mem::replace;
 use token::Token;
@@ -806,6 +807,17 @@ impl Evaluator {
 		Value::of_type(self.variant(known.id(), self.lending))
 	}
 
+	mut method& relent(value: Value) -> Value {
+		if self.lending == TypeInfo::PERFECT || value.kind != Value::TYPE {
+			return value;
+		}
+		let info = *self.types.all.try_index(value.id()).or_panic();
+		if info.kind == TypeInfo::REF && info.is_perfect() {
+			return Value::of_type(self.types.lent(info.of, self.lending));
+		}
+		Value::of_type(self.variant(value.id(), self.lending))
+	}
+
 	mut method& variant(id: usize, grant: usize) -> usize {
 		if grant == TypeInfo::PERFECT || !self.holds(id) {
 			return id;
@@ -1407,7 +1419,28 @@ impl Evaluator {
 		if name == "platform" {
 			return Option(Value)::Some(Value::directory(self.roots.platform));
 		}
-		self.enter(self.roots.program, name, at)
+		let local = self.enter(self.roots.program, name, at);
+		if local is Some {
+			return local;
+		}
+		self.requirement_root(name, at)
+	}
+
+	mut method& requirement_root(name: str, at: usize) -> Option(Value) {
+		let requirement = self.roots.requirement(name);
+		if requirement is None {
+			return Option(Value)::None();
+		}
+		let folder = requirement.or_panic().folder(self.roots.cache).leak().as_str();
+		if !is_directory(folder) {
+			return Option(Value)::Some(
+				self.error(
+					at,
+					"`{name}` is required by evg.mod but not fetched: run `evg get {requirement.or_panic().url}@{requirement.or_panic().version}`",
+				)
+			);
+		}
+		Option(Value)::Some(Value::directory(folder))
 	}
 
 	mut method& enter(directory: str, name: str, at: usize) -> Option(Value) {
@@ -1462,6 +1495,12 @@ impl Evaluator {
 	}
 
 	method& unoffered(value: Value, name: str) -> String {
+		if value.kind == Value::DIRECTORY
+			&& parent(value.path()) == self.roots.program
+			&& self.roots.requirement(path::name(value.path())) is Some
+		{
+			return "there is no `{name}` here: the folder {value.path()} beside the program hides the module `{path::name(value.path())}` that evg.mod requires";
+		}
 		if value.kind != Value::MODULE {
 			return "there is no `{name}` here";
 		}
@@ -1778,6 +1817,47 @@ impl Evaluator {
 			return Option(Value)::None();
 		}
 		self.member(self.instance((dropping as Some).id(), id), name, at)
+	}
+
+	/// The scopes `type_member` searches for a member of `id`, in its order, without evaluating any member.
+	mut method& member_scopes(id: usize) -> Vec(usize) {
+		let found = Vec(usize)::new();
+		let info = *self.types.all.try_index(id).or_panic();
+		if info.scope == 0 {
+			return found;
+		}
+		if !info.abstract {
+			found.push(info.scope);
+		}
+		let narrow = self.narrowed(id);
+		while narrow != 0 && narrow != info.scope {
+			found.push(narrow);
+			narrow = self.scopes.all.try_index(narrow).or_panic().parent;
+		}
+		for i in 0..self.tree.count(info.traits) {
+			let claim = self.tree.item(info.traits, i);
+			if self.tree.nodes.try_index(claim).or_panic().kind != UNARY {
+				self.claimed_scope(&mut found, id, self.type_at(claim, info.scope));
+			}
+		}
+		for i in 0..self.tree.count(info.only) {
+			let fixed = self.tree.item(info.only, i);
+			let claim = self.pledged(fixed);
+			if claim != 0 && self.stands(fixed, id) {
+				self.claimed_scope(&mut found, id, self.type_at(claim, info.scope));
+			}
+		}
+		let dropping = self.member(self.prelude_scope(0), "Drop", 0);
+		if info.abstract && dropping is Some && dropping.or_panic().kind == Value::TYPE {
+			found.push(self.instance(dropping.or_panic().id(), id));
+		}
+		found
+	}
+
+	mut method& claimed_scope(found: &mut Vec(usize), id: usize, claimed: usize) {
+		if self.types.all.try_index(claimed).or_panic().kind == TypeInfo::TRAIT {
+			found.push(self.instance(claimed, id));
+		}
 	}
 
 	mut method& any(trait: usize, member: usize) -> usize {
@@ -2742,7 +2822,7 @@ impl Evaluator {
 		while outer != 0 && self.scopes.all.try_index(outer).or_panic().table == 0 {
 			let local = self.scopes.found(outer, named.name, named.code);
 			if local != 0 {
-				return self.scopes.locals.try_index(local).or_panic().value;
+				return self.relent(self.scopes.locals.try_index(local).or_panic().value);
 			}
 			outer = (self.scopes.all.try_index(outer) as Some).parent;
 		}
@@ -3220,18 +3300,25 @@ impl Evaluator {
 		Span { start: self.types.fields.len - info.count, count: info.count }
 	}
 
-	mut method& tuple(base: usize, at: usize) -> usize {
-		self.types.key.clear();
-		self.types.key.push(TypeInfo::STRUCT);
-		for i in base..self.pending.len {
-			let member = self.as_type(*self.pending.try_index(i).or_panic(), at);
-			if self.types.all.try_index(member).or_panic().is_perfect() {
+	mut method& written_members(fields: usize, base: usize, at: usize) {
+		for i in 0..self.tree.count(fields) {
+			let written = self.tree.nodes.try_index(self.binding(fields, i).value).or_panic().kind
+				== BORROW;
+			let member = self.as_type(*self.pending.try_index(base + i).or_panic(), at);
+			if written && self.types.all.try_index(member).or_panic().is_perfect() {
 				self.fail(
 					at,
 					"a `&T` is what a parameter, a result or a local is; in a tuple write `&const T` or `&mut T`",
 				);
 			}
-			self.types.key.push(member);
+		}
+	}
+
+	mut method& tuple(base: usize, at: usize) -> usize {
+		self.types.key.clear();
+		self.types.key.push(TypeInfo::STRUCT);
+		for i in base..self.pending.len {
+			self.types.key.push(self.as_type(*self.pending.try_index(i).or_panic(), at));
 		}
 		self.pending.truncate(base);
 		self.types.tuple()
@@ -3390,11 +3477,13 @@ impl Evaluator {
 			types.push(self.value_type(self.binding(parameters, i).value, scope));
 		}
 		let result = self.tree.declarations.try_index(declaration).or_panic().result;
+		let perfect = self.returned(result, scope, TypeInfo::PERFECT);
+		let constant = self.returned(result, scope, TypeInfo::CONSTANT);
 		let signature = Signature {
 			parameters: Span { start: self.parameter_types.len, count: types.len },
-			result: self.returned(result, scope, TypeInfo::PERFECT),
-			constant: self.returned(result, scope, TypeInfo::CONSTANT),
-			mutable: self.returned(result, scope, TypeInfo::MUTABLE),
+			result: perfect,
+			constant: constant,
+			mutable: if constant == perfect { perfect } else { 0 },
 		};
 		self.frame = frame;
 		if self.unwritten(declaration) {
@@ -3408,6 +3497,24 @@ impl Evaluator {
 		self.parameter_types.extend(&types);
 		self.functions.try_index(id).or_panic().signature = Option(Signature)::Some(signature);
 		signature
+	}
+
+	mut method& mutable_result(id: usize) -> usize {
+		let signature = self.signature(id);
+		if signature.mutable != 0 || signature.result == 0 {
+			return signature.mutable;
+		}
+		let declaration = self.functions.try_index(id).or_panic().declaration;
+		let frame = self.frame;
+		self.frame = 0;
+		signature.mutable = self.returned(
+			self.tree.declarations.try_index(declaration).or_panic().result,
+			self.functions.try_index(id).or_panic().scope,
+			TypeInfo::MUTABLE,
+		);
+		self.frame = frame;
+		self.functions.try_index(id).or_panic().signature = Option(Signature)::Some(signature);
+		signature.mutable
 	}
 
 	method& unwritten(index: usize) -> bool {
@@ -5855,6 +5962,7 @@ impl Evaluator {
 				types = types && self.pending.try_index(base + i).or_panic().is_type();
 			}
 			if types && self.flow != flow::RUNTIME {
+				self.written_members(literal.fields, base, at);
 				return Value::of_type(self.tuple(base, at));
 			}
 			self.pending.truncate(base);

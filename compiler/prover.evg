@@ -855,8 +855,9 @@ impl Prover {
 				index,
 			);
 			let other = self.terms.not(premise);
-			if self.terms.all.try_index(other).or_panic().kind != Term::EQUAL
-				|| !self.reads(other, index)
+			let kind = self.terms.all.try_index(other).or_panic().kind;
+			if !(kind == Term::EQUAL && self.reads(other, index))
+				&& !(kind == Term::AT_MOST && self.bounds_index(other, index))
 				|| seen.contains(&other)
 			{
 				continue;
@@ -1127,6 +1128,23 @@ impl Prover {
 		}
 		self.applications.truncate(first);
 		seam
+	}
+
+	method& bounds_index(bound: usize, index: usize) -> bool {
+		let part = self.terms.child(bound, 0);
+		let info = *self.terms.all.try_index(part).or_panic();
+		if part == index {
+			return true;
+		}
+		if info.kind != Term::SUM {
+			return false;
+		}
+		for i in 0..info.count {
+			if self.terms.child(part, i) == index {
+				return true;
+			}
+		}
+		false
 	}
 
 	method& reads(read: usize, index: usize) -> bool {

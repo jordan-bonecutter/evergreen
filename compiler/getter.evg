@@ -1,0 +1,230 @@
+use git::run_git;
+use path::join;
+use path::name;
+use platform::system::exit;
+use proofs::cache_root;
+use requirement::Requirement;
+use requirements::MOD_FILE;
+use requirements::SUM_FILE;
+use requirements::required;
+use std::env::argument;
+use std::fs::is_directory;
+use std::fs::is_file;
+use std::fs::make_directory_path;
+use std::fs::read_file;
+use std::fs::rename;
+use std::fs::write_file;
+use tree_sum::tree_sum;
+
+fn get_module() -> never {
+	if argument(2) is None || argument(3) is Some {
+		refuse_get("usage: evg get <url>[@version]");
+	}
+	if !is_file(MOD_FILE) {
+		refuse_get(
+			"there is no evg.mod here; run `evg mod init` first, in the folder that holds main.evg"
+		);
+	}
+	let cache = cache_root();
+	if cache is None {
+		refuse_get("cannot find a cache folder: set EVG_CACHE, XDG_CACHE_HOME or HOME");
+	}
+	let asked = argument(2).or_panic();
+	let at = version_at(asked);
+	let url = asked.slice(0, at);
+	let module = module_of(url);
+	let version = if at < asked.len { asked.try_after(at + 1).or("") } else { head_commit(url) };
+	let requirement = Requirement { name: module, url: url, version: version };
+	let home = cache.or_panic().leak().as_str();
+	let folder = requirement.folder(home).leak().as_str();
+	let sums = read_file(SUM_FILE).or(String::new()).leak().as_str();
+	let recorded = recorded_sum(sums, &requirement);
+	let fresh = !is_directory(folder);
+	let tree = if fresh { fetched(&requirement, home) } else { folder };
+	let sum = tree_sum(tree);
+	if sum is None {
+		refuse_get("cannot read the files of {tree}");
+	}
+	let made = sum.or_panic().leak().as_str();
+	if recorded is Some && recorded.or_panic() != made {
+		refuse_get(
+			"evg.sum records {module} {version} as {recorded.or_panic()}, but the tree {if fresh { "fetched from" } else { "cached for" }} {url} hashes to {made}.\nThe same version now holds different files: its tag was moved, or the remote or the cache was changed. evg refuses it, as go.sum does: a version names one tree for good. If the change is meant, delete the `{module} {version}` line from evg.sum and run `evg get` again."
+		);
+	}
+	if fresh && !rename(tree, folder) {
+		refuse_get("cannot move {tree} to {folder}");
+	}
+	write_file(
+		MOD_FILE,
+		with_requirement(read_file(MOD_FILE).or(String::new()).as_str(), &requirement).as_str(),
+	);
+	if recorded is None {
+		write_file(SUM_FILE, "{sums}{module} {version} {made}\n".as_str());
+	}
+	let nested = required(folder);
+	if nested.len != 0 {
+		eprint(
+			"note: {module} has an evg.mod of its own; evg get does not follow what a module requires yet, so add what {module} needs to this evg.mod yourself\n"
+		);
+	}
+	exit(0)
+}
+
+fn version_at(asked: str) -> usize ensures result <= asked.len {
+	let at = asked.len;
+	fact within = at <= asked.len;
+	while at > 0 && asked[at - 1] != '@' && asked[at - 1] != '/' && asked[at - 1] != ':' {
+		at -= 1;
+	}
+	if at > 0 && asked[at - 1] == '@' { at - 1 } else { asked.len }
+}
+
+fn module_of(url: str) -> str {
+	let end = url.len;
+	fact within = end <= url.len;
+	while end > 0 && url[end - 1] == '/' {
+		end -= 1;
+	}
+	let last = name(url.slice(0, end));
+	let module = if last.len >= 4 && last.ends_with(".git") {
+		last.slice(0, last.len - 4)
+	} else {
+		last
+	};
+	if !is_word(module) {
+		refuse_get(
+			"`{module}` cannot name a module: the last part of the url must be a word of letters, digits and _"
+		);
+	}
+	if module == "core" || module == "std" || module == "machine" || module == "platform" {
+		refuse_get("`{module}` already names a root of every program, so a module cannot take it");
+	}
+	if is_directory(module) || is_file("{module}.evg".as_str()) {
+		refuse_get(
+			"`{module}` already names the folder or file {module} beside main.evg, which would hide the module; rename one of them"
+		);
+	}
+	module
+}
+
+fn is_word(text: str) -> bool {
+	if text.len == 0 || text[0] >= '0' && text[0] <= '9' {
+		return false;
+	}
+	for i in 0..text.len {
+		let byte = text[i];
+		if !(byte >= 'a' && byte <= 'z'
+			|| byte >= 'A' && byte <= 'Z'
+			|| byte >= '0' && byte <= '9'
+			|| byte == '_')
+		{
+			return false;
+		}
+	}
+	true
+}
+
+fn head_commit(url: str) -> str {
+	let arguments = Vec(str)::new();
+	arguments.push("ls-remote");
+	arguments.push(url);
+	arguments.push("HEAD");
+	let listed = run_git(&arguments);
+	if listed is Err {
+		refuse_get(listed.error());
+	}
+	let text = listed.or_panic().leak().as_str();
+	let end = text.find('\t');
+	if end is None {
+		refuse_get("{url} names no commit for HEAD; ask for a version with {url}@<tag>");
+	}
+	text.slice(0, end.or_panic())
+}
+
+fn fetched(requirement: &Requirement, home: str) -> str {
+	let store = "{home}/mod/.git/{requirement.name}".leak().as_str();
+	let tree = "{home}/mod/.fetching/{requirement.name}@{requirement.version}".leak().as_str();
+	make_directory_path("{tree}/".as_str());
+	make_directory_path("{store}/".as_str());
+	if !is_file(join(store, "HEAD")) {
+		git(Vec(str)::new().with("init").with("--bare").with("-q").with(store));
+	}
+	git(
+		Vec(str)::new()
+			.with("--git-dir")
+			.with(store)
+			.with("fetch")
+			.with("-q")
+			.with("--depth")
+			.with("1")
+			.with(requirement.url)
+			.with(requirement.version)
+	);
+	git(
+		Vec(str)::new()
+			.with("--git-dir")
+			.with(store)
+			.with("--work-tree")
+			.with(tree)
+			.with("checkout")
+			.with("-q")
+			.with("-f")
+			.with("FETCH_HEAD")
+	);
+	git(
+		Vec(str)::new()
+			.with("--git-dir")
+			.with(store)
+			.with("--work-tree")
+			.with(tree)
+			.with("clean")
+			.with("-q")
+			.with("-f")
+			.with("-d")
+			.with("-x")
+	);
+	tree
+}
+
+fn git(arguments: Vec(str)) {
+	let ran = run_git(&arguments);
+	if ran is Err {
+		refuse_get(ran.error());
+	}
+}
+
+fn recorded_sum(sums: str, requirement: &Requirement) -> Option(str) {
+	let wanted = "{requirement.name} {requirement.version} ";
+	for line in sums.lines() {
+		if line.starts_with(wanted.as_str()) {
+			return Option(str)::Some(line.try_after(wanted.len()).or("").trim());
+		}
+	}
+	Option(str)::None()
+}
+
+fn with_requirement(text: str, requirement: &Requirement) -> String {
+	let written = String::new();
+	let placed = false;
+	for line in text.lines() {
+		let known = Requirement::of(line);
+		if known is Some && known.or_panic().name == requirement.name {
+			if !placed {
+				written.push_str(requirement.line().as_str());
+				placed = true;
+			}
+		} else if line.len != 0 {
+			written.push_str(line);
+			written.push('\n');
+		}
+	}
+	if !placed {
+		written.push_str(requirement.line().as_str());
+	}
+	written
+}
+
+fn refuse_get<M: IntoString>(message: M) -> never {
+	eprint("evg get: {message.into_string()}\n");
+	exit(1)
+}

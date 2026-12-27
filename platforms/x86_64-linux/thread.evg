@@ -72,7 +72,7 @@ fn both<RA, RB, A: CallOnce<(), RA>, B: CallOnce<(), RB>>(task: A, here: B) -> (
 	let low = mapped.into_usize();
 	raw_protect(low, PAGE, 0);
 	let heap = low + STACK - 8;
-	*(heap as &mut usize) = heap - HOME_BYTES;
+	*forge(&mut usize, heap) = heap - HOME_BYTES;
 	let started = Started<RA, A> {
 		tid: 0,
 		task: Option<A>::Some(task),
@@ -81,15 +81,15 @@ fn both<RA, RB, A: CallOnce<(), RA>, B: CallOnce<(), RB>>(task: A, here: B) -> (
 	let home = &mut started as usize;
 	let tid = raw_clone(THREAD, heap - HOME_BYTES - 8, home, home, heap);
 	if tid == 0 {
-		run<RA, A>(home as &mut Started<RA, A>);
+		run<RA, A>(forge(&mut Started<RA, A>, home));
 		raw_leave();
 	}
 	if tid < 0 {
 		abort("cannot start a thread\n");
 	}
 	let mine = here.call(());
-	wait(home as &volatile u32);
-	let other = (heap - HOME_BYTES) as &mut array(usize, 64);
+	wait(forge(&volatile u32, home));
+	let other = forge(&mut array(usize, 64), heap - HOME_BYTES);
 	for index in SHELVES..64 {
 		let from = &mut other[index] as &mut Shelf;
 		let into = &mut storage()[index] as &mut Shelf;
@@ -98,7 +98,7 @@ fn both<RA, RB, A: CallOnce<(), RA>, B: CallOnce<(), RB>>(task: A, here: B) -> (
 		}
 	}
 	raw_unmap(low, STACK);
-	(finished<RA, A>(home as &mut Started<RA, A>), mine)
+	(finished<RA, A>(forge(&mut Started<RA, A>, home)), mine)
 }
 
 #[no_inline]

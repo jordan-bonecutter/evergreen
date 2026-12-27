@@ -62,7 +62,7 @@ impl Bundle {
 		if stream is None {
 			return Option(Self)::None();
 		}
-		Self::unpacked(stream as Some)
+		Self::unpacked(stream.or_panic())
 	}
 
 	fn unpacked(stream: str) -> Option(Self) {
@@ -70,7 +70,7 @@ impl Bundle {
 		if inflated is None {
 			return Option(Self)::None();
 		}
-		let whole = inflated as Some;
+		let whole = inflated.or_panic();
 		if whole.used != stream.len {
 			return Option(Self)::None();
 		}
@@ -81,20 +81,20 @@ impl Bundle {
 			if name is None {
 				return Option(Self)::None();
 			}
-			let target = (name as Some).after.cut(0);
+			let target = name.or_panic().after.cut(0);
 			if target is None {
 				return Option(Self)::None();
 			}
-			let text = (target as Some).after.cut(0);
+			let text = target.or_panic().after.cut(0);
 			if text is None {
 				return Option(Self)::None();
 			}
-			if (target as Some).before.len != 0 {
-				bundle.link((name as Some).before, (target as Some).before);
+			if target.or_panic().before.len != 0 {
+				bundle.link(name.or_panic().before, target.or_panic().before);
 			} else {
-				bundle.add((name as Some).before, (text as Some).before);
+				bundle.add(name.or_panic().before, text.or_panic().before);
 			}
-			rest = (text as Some).after;
+			rest = text.or_panic().after;
 		}
 		Option(Self)::Some(bundle)
 	}
@@ -111,7 +111,7 @@ impl Bundle {
 				self.link(name, place.after(root.len + 1));
 			} else {
 				let file = read_file(path);
-				let text = if file is Some { (file as Some).leak().as_str() } else { "\0" };
+				let text = if file is Some { file.or_panic().leak().as_str() } else { "\0" };
 				if text.find(0) is Some {
 					stop("cannot bundle {path} into the compiler");
 				}
@@ -148,7 +148,7 @@ impl Bundle {
 			archive.push(0);
 			let target = self.links.get(&name);
 			if target is Some {
-				archive.push_str(*(target as Some));
+				archive.push_str(*target.or_panic());
 				archive.push(0);
 			} else {
 				archive.push(0);
@@ -165,7 +165,7 @@ impl Bundle {
 			let path = join(directory, self.names[i]);
 			let text = self.text(self.names[i]).or("");
 			let held = read_file(path);
-			if held is None || (held as Some).as_str() != text {
+			if held is None || held.or_panic().as_str() != text {
 				make_path(parent(path));
 				if !write_file(path, text) {
 					return Option(bool)::None();
@@ -182,12 +182,12 @@ impl Bundle {
 
 	method& located(name: str) -> str {
 		let target = self.links.get(&name);
-		if target is Some { *(target as Some) } else { name }
+		if target is Some { *target.or_panic() } else { name }
 	}
 
 	method& text(name: str) -> Option(str) {
 		let text = self.texts.get(&self.located(name));
-		if text is Some { Option(str)::Some(*(text as Some)) } else { Option(str)::None() }
+		if text is Some { Option(str)::Some(*text.or_panic()) } else { Option(str)::None() }
 	}
 
 	method& has_file(name: str) -> bool {
@@ -213,22 +213,22 @@ fn unfolded(compiler: str) -> Option(str) {
 	if cache is None || binary is None {
 		return Option(str)::None();
 	}
-	let whole = binary as Some;
+	let whole = binary.or_panic();
 	let id = identity(&whole.bytes);
 	let low = id.low.into_usize_trunc();
 	let high = id.high.into_usize_trunc();
-	let cached = (cache as Some).leak().as_str();
+	let cached = cache.or_panic().leak().as_str();
 	let kept = "library-{low}-{high}".leak().as_str();
 	let directory = join(cached, kept);
 	let bundle = Bundle::carried(whole);
 	if bundle is None {
 		return Option(str)::None();
 	}
-	let wrote = (bundle as Some).refreshed(directory);
+	let wrote = bundle.or_panic().refreshed(directory);
 	if wrote is None {
 		return Option(str)::None();
 	}
-	if (wrote as Some) {
+	if wrote.or_panic() {
 		prune(cached, kept);
 	}
 	Option(str)::Some(directory)

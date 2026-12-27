@@ -7,12 +7,12 @@ EVG=${EVG:-build/stage2}
 WIDE='/std/jpeg/(colour32|packing|ycc32)\.evg$'
 JNI='/std/jni/(arguments|arrival|attachment|doors|env|field|frame|global|local|method|returned|value|vm)\.evg$'
 ACTIVITY='/platforms/android/[a-z_]+\.evg$'
-LINUX='/std/(net|epoll|http|wayland|audio/pulse|process)/|/std/tls/(connect|handshaking)\.evg$|/std/mapped_memory/|/std/(shared_memory|segment)\.evg$|/std/web/serve\.evg$'
+LINUX='/std/(net|epoll|http|wayland|audio/pulse|process)/|/std/tls/(connect|handshaking)\.evg$|/std/mapped_memory/|/std/shared_memory\.evg$|/std/web/serve\.evg$'
 STATIC='/std/(sync|region|kernel)/|/std/thread/'
 WEB='/std/(ui|html|download|event_field)/'
 OBJC='/std/objc/'
-X11='/std/(ui/)?x11/|/std/segment\.evg$'
-METAL='/std/(env|fs)/|/std/(tls|x509)/|/std/time/(timestamp|offset_date_time)\.evg$'
+X11='/std/(ui/)?x11/'
+METAL='/std/(env|fs)/|/std/tls/(connect|handshaking)\.evg$|/std/x509/system_roots\.evg$'
 narrowest() {
 	local path=$1
 	while [ -d "$PWD/platforms/$path" ]; do

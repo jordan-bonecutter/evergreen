@@ -1,7 +1,6 @@
 use std::regex::byte_set::ByteSet;
 use std::regex::group::Group;
 use std::regex::inst::Inst;
-use std::regex::look::Look;
 use std::regex::loop::Loop;
 use std::regex::node::*;
 use std::regex::pc::LIMIT;
@@ -79,23 +78,14 @@ impl Compiler {
 		if self.full {
 			return next;
 		}
-		if node.kind == LITERAL {
-			self.emit(Inst::byte(node.held as u8, next))
-		} else if node.kind == CLASS {
-			let set = node.held as ByteSet;
-			self.class(&set, next)
-		} else if node.kind == ASSERT {
-			self.emit(Inst::look(node.held as Look, next))
-		} else if node.kind == SEQUENCE {
-			self.sequence(&node.parts, next)
-		} else if node.kind == CHOICE {
-			self.choice(&node.parts, next)
-		} else if node.kind == CAPTURE {
-			self.capture(node.held as Group, &node.parts, next)
-		} else if node.kind == REPEATED {
-			self.repeated(node.held as Repeat, &node.parts, next)
-		} else {
-			next
+		match node.shape {
+			Literal(byte) => self.emit(Inst::byte(byte, next)),
+			Class(set) => self.class(&set, next),
+			Assert(look) => self.emit(Inst::look(look, next)),
+			Sequence => self.sequence(&node.parts, next),
+			Choice => self.choice(&node.parts, next),
+			Capture(group) => self.capture(group, &node.parts, next),
+			Repeated(repeat) => self.repeated(repeat, &node.parts, next),
 		}
 	}
 

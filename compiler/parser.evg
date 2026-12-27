@@ -1582,18 +1582,18 @@ impl Parser {
 		if !self.eat("=") || self.token().kind != QUOTE {
 			self.sources.fail(
 				at,
-				"`{key}` is given as a string, as in `{key} = \"{example(key)}\"`",
+				"`{key}` is given as a string, as in `{key} = \"{sample(key)}\"`",
 			);
 		}
 		let value = self.take_text();
 		if self.cfg is None {
 			return true;
 		}
-		let holds = (self.cfg as Some).holds(key == "platform", value);
+		let holds = self.cfg.or_panic().holds(key == "platform", value);
 		if holds is None {
 			self.sources.fail(at, "`{key} = \"{value}\"` names no directory under `{key}s/`");
 		}
-		holds as Some
+		holds.or_panic()
 	}
 
 	mut method& glued() {
@@ -1685,6 +1685,16 @@ impl Parser {
 			NONE
 		};
 		let ideal = receiver == NONE && self.eat("ideal");
+		if receiver == NONE && self.is("lemma") {
+			self.fail(
+				"`lemma` is gone: a lemma is an effectless `fn` whose `ensures` states the claim, and a recursive call in its body is the induction step"
+			);
+		}
+		if self.is("pub") {
+			self.fail(
+				"`pub` is gone: every item a module declares can be named by a `use`, and the files of a directory share one namespace"
+			);
+		}
 		if receiver == NONE && !self.eat("fn") {
 			self.fail("expected an item, found {self.shown()}");
 		}
@@ -2140,6 +2150,15 @@ impl Parser {
 			}
 			inferred = self.tree.list(&wanted);
 		}
+		if self.is("->") && self.ahead_is(1, "\{") {
+			self.fail(
+				if name.len == 0 {
+					"a lambda that returns nothing omits `->`; write `fn(...) \{ ... \}`, or name the type (`-> infer` to have it worked out)".into_string()
+				} else {
+					"a function that returns nothing omits `->`; write `fn {name}(...) \{ ... \}`, or name the type"
+				}
+			);
+		}
 		let result: usize = if self.eat("->") { self.bare() } else { NONE };
 		if result != NONE {
 			self.counted(result);
@@ -2487,21 +2506,20 @@ impl Parser {
 
 	mut method& update(at: usize) -> usize {
 		let target = self.bare();
-		if !self.eat("with") {
-			self.fail("expected `with`, found {self.shown()}");
-		}
-		let open = self.at;
-		self.expect("\{");
 		let lines = Vec(usize)::new();
-		while !self.eat("\}") {
-			let first = self.at;
-			lines.push(self.expression());
-			self.expect(";");
-			self.marks.mark(Marks::STATEMENT, first, self.at, 0);
+		if self.eat("with") {
+			let open = self.at;
+			self.expect("\{");
+			while !self.eat("\}") {
+				let first = self.at;
+				lines.push(self.expression());
+				self.expect(";");
+				self.marks.mark(Marks::STATEMENT, first, self.at, 0);
+			}
+			self.marks.mark(Marks::LINES, open, self.at, 0);
 		}
-		self.marks.mark(Marks::LINES, open, self.at, 0);
 		if !self.eat("by") {
-			self.fail("expected `by`, found {self.shown()}");
+			self.fail("expected `with` or `by`, found {self.shown()}");
 		}
 		let body = self.block();
 		let list = self.tree.list(&lines);
@@ -2565,6 +2583,11 @@ impl Parser {
 		let symbol = self.token().symbol;
 		if symbol == "#" {
 			self.fail(ATTRIBUTE_PLACE);
+		}
+		if symbol == "ideal" && self.ahead_is(1, "let") {
+			self.fail(
+				"`ideal let` is gone: write the value with `let` and drop a marker `@name;` where it stands, then read it in a proof as `x@name`"
+			);
 		}
 		if symbol == "let" {
 			self.at += 1;
@@ -3337,7 +3360,7 @@ impl Parser {
 const CFG_SHAPE = "`cfg` holds one condition: `platform = \"...\"`, `machine = \"...\"`, or `any(...)`, `all(...)` or `not(...)` of conditions";
 const ATTRIBUTE_PLACE = "an attribute marks an item (a `fn`, `type`, `const`, `trait`, `prop`, `use`, `impl` or a member), not a statement or a field";
 
-fn example(key: str) -> str {
+fn sample(key: str) -> str {
 	if key == "platform" { "x86_64-linux" } else { "x86_64" }
 }
 

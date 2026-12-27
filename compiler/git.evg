@@ -1,0 +1,85 @@
+use path::join;
+use platform::system::variable;
+use std::fs::is_file;
+use std::process::Command;
+use std::process::Exit;
+use std::process::Pipe;
+use std::read::Read;
+use std::result::Result;
+
+const ROOM = 4096;
+
+fn run_git(arguments: &Vec(str)) -> Result<String, String> {
+	let program = git_program();
+	if program is None {
+		return Result<String, String>::Err(
+			"cannot find git on PATH, and evg get fetches modules with git"
+		);
+	}
+	let command = Command::new(program.or_panic());
+	for i in 0..arguments.len {
+		command = command.arg(arguments[i]);
+	}
+	let started = command.spawn();
+	if started is Err {
+		return Result<String, String>::Err("cannot run git: {started.error()}");
+	}
+	let child = started.or_panic();
+	let out = String::new();
+	let err = String::new();
+	let buffer = Vec(u8)::filled(0, ROOM);
+	let out_done = false;
+	let err_done = false;
+	while !out_done || !err_done {
+		if !out_done {
+			out_done = drained(&mut child.stdout, &mut buffer, &mut out);
+		}
+		if !err_done {
+			err_done = drained(&mut child.stderr, &mut buffer, &mut err);
+		}
+	}
+	let exit = child.wait();
+	if exit is Ok && succeeded(exit.or_panic()) {
+		return Result<String, String>::Ok(out);
+	}
+	let verb = if arguments.len != 0 { arguments[0] } else { "" };
+	Result<String, String>::Err("git {verb} failed: {err.as_str().trim()}")
+}
+
+fn succeeded(exit: Exit) -> bool {
+	match exit {
+		Code(code) => code == 0,
+		Signal(signal) => false,
+	}
+}
+
+fn drained(pipe: &mut Pipe, buffer: &mut Vec(u8), into: &mut String) -> bool
+	where buffer.len == ROOM
+{
+	let got = pipe.read(&mut buffer.data[0..ROOM] as &mut array_head(u8, n: ideal ROOM), ROOM);
+	if got is Err {
+		return !got.error().would_block();
+	}
+	let count = got.or_panic().min(ROOM);
+	if count == 0 {
+		return true;
+	}
+	for i in 0..count {
+		into.push(buffer[i]);
+	}
+	false
+}
+
+fn git_program() -> Option(str) {
+	let path = variable("PATH");
+	if path is None {
+		return Option(str)::None();
+	}
+	for directory in path.or_panic().split(':') {
+		let candidate = join(directory, "git");
+		if directory.len != 0 && is_file(candidate) {
+			return Option(str)::Some(candidate);
+		}
+	}
+	Option(str)::None()
+}

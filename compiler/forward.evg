@@ -13,13 +13,21 @@ fn forward(evaluator: &Evaluator, program: &mut Program) {
 		homes.survey(&program.routines[index], &program.arguments);
 		let insts = program.routines[index].insts.take();
 		let output = Vec(Inst)::new();
+		let folds = Vec(Inst)::new();
 		let skipped = insts.len;
 		for at in 0..insts.len {
 			let inst = insts[at];
 			let slot = inst.from.slot;
-			if inst.kind == Inst::COPY
+			if (inst.kind == Inst::LOAD || inst.kind == Inst::STORE) && folds.len != 0 {
+				inst = through(&folds, inst, at);
+			}
+			if inst.kind == Inst::OFFSET && foldable(program, &homes, &insts, at, inst) {
+				folds.push(lasting(&homes, inst));
+			} else if inst.kind == Inst::COPY
 				&& at != 0
 				&& homes.brief(slot, at - 1)
+				&& output.len != 0
+				&& output.last().to == inst.from
 				&& program.routines[index].slots.try_index(slot).or_panic().incoming is None
 			{
 				let writer = output.len - 1;
@@ -30,14 +38,33 @@ fn forward(evaluator: &Evaluator, program: &mut Program) {
 				&& fixed(&program.bytes, &output, inst)
 			{
 				let literal = output.pop().or_panic();
-				output.push(
-					Inst::shift(
-						inst.to,
-						inst.pointer,
-						little_endian(&program.bytes, literal.list, literal.count).into_usize()
-							* inst.number,
-					)
-				);
+				let by = little_endian(&program.bytes, literal.list, literal.count).into_usize()
+					* inst.number;
+				let home = homes.slots.try_index(inst.pointer.slot).or_panic();
+				if by == 0
+					&& output.len != 0
+					&& (output.last().kind == Inst::ELEMENT
+						|| output.last().kind == Inst::OFFSET
+						|| output.last().kind == Inst::ADDRESS)
+					&& output.last().to == inst.pointer
+					&& home.width != 0
+					&& home.last == at
+					&& program.routines[index].slots
+						.try_index(inst.pointer.slot).or_panic().incoming is None
+				{
+					let writer = output.len - 1;
+					output.try_index(writer).or_panic().to = inst.to;
+				} else if foldable(
+					program,
+					&homes,
+					&insts,
+					at,
+					Inst::shift(inst.to, inst.pointer, by),
+				) {
+					folds.push(lasting(&homes, Inst::shift(inst.to, inst.pointer, by)));
+				} else {
+					output.push(Inst::shift(inst.to, inst.pointer, by));
+				}
 			} else if inst.kind == Inst::LOAD && at != 0 && literal_waits(&homes, &insts, at) {
 				let literal = output.len - 1;
 				output.push(*output.try_index(literal).or_panic());
@@ -235,4 +262,52 @@ fn fixed(bytes: &Vec(u8), output: &Vec(Inst), element: Inst) -> bool {
 		&& literal.count <= 8
 		&& little_endian(bytes, literal.list, literal.count) < 0x80000
 		&& element.number < 0x1000
+}
+
+fn lasting(homes: &Homes, shift: Inst) -> Inst {
+	shift.count = homes.slots.try_index(shift.to.slot).or_panic().last;
+	shift
+}
+
+fn through(folds: &Vec(Inst), access: Inst, at: usize) -> Inst {
+	for i in 0..folds.len {
+		let fold = folds[i];
+		if access.pointer == fold.to && at <= fold.count {
+			access.pointer = fold.pointer;
+			access.offset += fold.offset;
+			return access;
+		}
+	}
+	access
+}
+
+fn foldable(program: &Program, homes: &Homes, insts: &Vec(Inst), at: usize, shift: Inst) -> bool {
+	let home = homes.slots.try_index(shift.to.slot).or_panic();
+	if shift.to.offset != 0 || home.first != at || home.last <= at || home.last >= insts.len {
+		return false;
+	}
+	for later in at + 1..home.last + 1 {
+		let inst = insts.try_index(later).or_panic();
+		let access = inst.kind == Inst::LOAD || inst.kind == Inst::STORE;
+		if inst.opens()
+			|| inst.kind == Inst::END
+			|| inst.kind == Inst::ELSE
+			|| inst.kind == Inst::BRANCH
+			|| inst.to.slot == shift.to.slot
+			|| inst.to.slot == shift.pointer.slot
+			|| inst.from.slot == shift.to.slot
+			|| (!access && inst.pointer.slot == shift.to.slot)
+			|| (access && inst.pointer.slot == shift.to.slot && inst.pointer != shift.to)
+		{
+			return false;
+		}
+		if inst.kind == Inst::OP || inst.kind == Inst::CALL {
+			for k in 0..inst.count {
+				if program.arguments.try_index(inst.list + k).or_panic().place.slot == shift.to.slot {
+					return false;
+				}
+			}
+		}
+	}
+	true
 }

@@ -12,7 +12,7 @@ use std::fs::is_file;
 use std::fs::read_file;
 use std::str::hex_value;
 
-const USAGE = "usage: evergreen [build] <file.evg | directory> [-o out] [--machine m] [--platform p] [--root dir] [--folds] [--library] [--check] [--stamp [commit]] [--bundle file]\n       evergreen fmt [--check] [file.evg...]\n       evergreen mod init";
+const USAGE = "usage: evergreen [build] <file.evg | directory> [-o out] [--machine m] [--platform p] [--root dir] [--folds] [--library] [--check] [--stamp [commit]] [--bundle file]\n       evergreen fmt [--check] [file.evg...]\n       evergreen mod init\n       evergreen get <url>[@version]";
 
 type Options = struct {
 	input: str;
@@ -53,10 +53,10 @@ impl Options {
 		};
 		let index: usize = 1;
 		let first = argument(1);
-		if first is Some && (first as Some) == "build" {
+		if first is Some && first.or_panic() == "build" {
 			index = 2;
-		} else if first is Some && is_unknown(first as Some) {
-			stop("unknown command `{first as Some}`\n{USAGE}");
+		} else if first is Some && is_unknown(first.or_panic()) {
+			stop("unknown command `{first.or_panic()}`\n{USAGE}");
 		}
 		while argument(index) is Some {
 			index += options.read_at(index);
@@ -122,12 +122,12 @@ impl Options {
 		}
 		let found = found_home();
 		if found is Some {
-			self.homes.push(found as Some);
+			self.homes.push(found.or_panic());
 			return;
 		}
 		let binary = read_file(self.compiler);
 		let carried = if binary is Some {
-			Bundle::carried(binary as Some)
+			Bundle::carried(binary.or_panic())
 		} else {
 			Option(Bundle)::None()
 		};
@@ -137,16 +137,16 @@ impl Options {
 			);
 		}
 		self.homes.push(BUNDLED);
-		self.bundle = carried as Some;
+		self.bundle = carried.or_panic();
 	}
 
 	method& carried() -> Option(str) {
 		if self.packed is None {
 			return Option(str)::None();
 		}
-		let path = self.packed as Some;
+		let path = self.packed.or_panic();
 		let file = read_file(path);
-		let text = if file is Some { (file as Some).leak().as_str() } else { "" };
+		let text = if file is Some { file.or_panic().leak().as_str() } else { "" };
 		if Bundle::unpacked(text) is None {
 			stop("{path} is not a library bundle made by compiler/bundler.evg");
 		}
@@ -236,7 +236,7 @@ fn default_homes() -> Vec(str) {
 		}
 	}
 	let found = found_home();
-	homes.push(if found is Some { found as Some } else { unfolded(own_path()).or(".") });
+	homes.push(if found is Some { found.or_panic() } else { unfolded(own_path()).or(".") });
 	homes
 }
 
