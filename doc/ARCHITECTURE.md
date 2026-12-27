@@ -44,7 +44,9 @@ and variables on its `# inputs:` line. A folder counts as the names of its
 `.evg` files with no line starting `fn main(`, which must agree with
 `packages.evg`'s `defines_main`. Only passes are remembered, in `tests/`
 under the proof cache's root (`EVG_CACHE`, `XDG_CACHE_HOME/evg` or
-`~/.cache/evg`), written by rename and shared by worktrees. A check script
+`~/.cache/evg`), each manifest written by rename and each pass an empty
+file, so lanes and worktrees share them safely. A folder's listing is checked
+again only after some step has run. A check script
 with no `# inputs:` line always runs: `audio`, `wayland`, `x11`, `os`,
 `tls`, `android_jni` and `ml_dsa` depend on the machine, the network or
 fresh random input. Not seen: a file a program reads as it runs that no
@@ -55,6 +57,15 @@ tab-separated, to find the slow ones. A compile also names on `EVG_INPUTS`
 the file of remembered proofs it opened, which is not an input; a reject
 whose compile in `tests/reject` opened none during this run is not refused
 again by `tests/proofs.sh`, since remembered proofs cannot reach it.
+
+After the stages, `verify.sh` runs its lanes four at a time (`VERIFY_JOBS=n`
+for another width): each machine's tests, each check script, each example,
+and `tests/run.sh` and `tests/proofs.sh` split by `shards` into halves that
+take every other step (`EVG_TEST_SHARD=i/n`). A lane's output is held until
+the lanes before it finish, so the log reads in a fixed order; the first lane
+to fail ends the run, stopping the lanes after it. The steps named in `timed`
+(the editor tests, the async idle-timeout examples) run afterwards one at a
+time, so their time limits see an idle machine.
 
 ## The pipeline
 
