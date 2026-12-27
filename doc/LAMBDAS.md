@@ -103,7 +103,7 @@ executor after the block it was made in is over. What it owns is dropped
 when it is, once.
 
 ```evg
-fn counter(names: Vec(String)) -> infer {
+fn counter(names: Vec<String>) -> infer {
     let seen: usize = 0;
     keep(fn(value: usize) -> usize { seen += value; seen + names.len })
 }
@@ -123,7 +123,7 @@ a.evg:13:23: ... ; `names` was made before the loop the closure at a.evg:9:21 is
 ```evg
 let by: usize = 3;
 let total: usize = 0;
-let seen = Vec(usize)::new();
+let seen = Vec<usize>::new();
 each(fn(value: usize) { seen.push(value * by); total += value; }, 4);
 ```
 
@@ -262,7 +262,7 @@ with no `trustme`:
 
 ```evg
 trait Future<T> {
-    mut method& poll() -> Option(T);
+    mut method& poll() -> Option<T>;
 }
 
 block_on(each(0, 3, fn(step: usize) -> Sleep { sleep(step) }, fn(step: usize, woken: usize) { log.push(step); }), &mut polls)

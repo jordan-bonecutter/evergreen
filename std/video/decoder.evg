@@ -22,7 +22,7 @@ const SEQUENCE_END: u8 = 0xB7;
 type Decoder = struct {
 	units: Units;
 	tables: Tables;
-	pictures: Option(Pictures);
+	pictures: Option<Pictures>;
 	failed: bool;
 };
 
@@ -35,12 +35,12 @@ fn picture(
 	tables: &Tables,
 	pictures: &mut Pictures,
 	header: Header,
-) -> Result<Option(Frame), Error> {
+) -> Result<Option<Frame>, Error> {
 	let coding = header.coding;
 	if (coding is Predicted && pictures.known < 1)
 		|| (coding is Bidirectional && pictures.known < 2)
 	{
-		return Result<Option(Frame), Error>::Err(Error::ORDER);
+		return Result<Option<Frame>, Error>::Err(Error::ORDER);
 	}
 	let spare = pictures.spare;
 	let older = pictures.older;
@@ -65,7 +65,7 @@ fn picture(
 				&pictures.frames[newer],
 			);
 			if sliced is Err {
-				return Result<Option(Frame), Error>::Err(sliced.error());
+				return Result<Option<Frame>, Error>::Err(sliced.error());
 			}
 		} else if unit.code != USER_DATA && unit.code != EXTENSION {
 			*units = saved;
@@ -73,9 +73,9 @@ fn picture(
 		}
 	}
 	if coding is Bidirectional {
-		return Result<Option(Frame), Error>::Ok(Option(Frame)::Some(pictures.frames[spare].copy()));
+		return Result<Option<Frame>, Error>::Ok(Option<Frame>::Some(pictures.frames[spare].copy()));
 	}
-	Result<Option(Frame), Error>::Ok(pictures.rotate())
+	Result<Option<Frame>, Error>::Ok(pictures.rotate())
 }
 
 impl Decoder {
@@ -84,37 +84,37 @@ impl Decoder {
 		Decoder {
 			units: Units::over(stream),
 			tables: Tables::new(),
-			pictures: Option(Pictures)::None(),
+			pictures: Option<Pictures>::None(),
 			failed: false,
 		}
 	}
 
 	/// The time between frames, once a sequence header has been read.
-	method& period() -> Option(Nanoseconds) {
+	method& period() -> Option<Nanoseconds> {
 		if self.pictures is None {
-			return Option(Nanoseconds)::None();
+			return Option<Nanoseconds>::None();
 		}
-		Option(Nanoseconds)::Some(self.pictures.get().sequence.period())
+		Option<Nanoseconds>::Some(self.pictures.get().sequence.period())
 	}
 
-	mut method& fail(error: Error) -> Option(Result<Frame, Error>) {
+	mut method& fail(error: Error) -> Option<Result<Frame, Error>> {
 		self.failed = true;
-		Option(Result<Frame, Error>)::Some(Result<Frame, Error>::Err(error))
+		Option<Result<Frame, Error>>::Some(Result<Frame, Error>::Err(error))
 	}
 
-	mut method& finish() -> Option(Result<Frame, Error>) {
+	mut method& finish() -> Option<Result<Frame, Error>> {
 		if !(self.pictures is Some) {
 			return self.fail(Error::NOT_VIDEO);
 		}
 		let last = self.pictures.get().flush();
 		self.failed = true;
 		if last is None {
-			return Option(Result<Frame, Error>)::None();
+			return Option<Result<Frame, Error>>::None();
 		}
-		Option(Result<Frame, Error>)::Some(Result<Frame, Error>::Ok((last as Some)))
+		Option<Result<Frame, Error>>::Some(Result<Frame, Error>::Ok((last as Some)))
 	}
 
-	mut method& sequence(unit: Unit, saved: Units) -> Option(Result<Frame, Error>) {
+	mut method& sequence(unit: Unit, saved: Units) -> Option<Result<Frame, Error>> {
 		let parsed = Sequence::parse(unit.payload);
 		if parsed is Err {
 			return self.fail(parsed.error());
@@ -131,13 +131,13 @@ impl Decoder {
 				&& pictures.sequence.height == sequence.height
 			{
 				pictures.sequence = sequence;
-				return Option(Result<Frame, Error>)::None();
+				return Option<Result<Frame, Error>>::None();
 			}
 			if pictures.pending {
 				self.units = saved;
 				let last = pictures.flush();
 				if last is Some {
-					return Option(Result<Frame, Error>)::Some(
+					return Option<Result<Frame, Error>>::Some(
 						Result<Frame, Error>::Ok((last as Some))
 					);
 				}
@@ -148,11 +148,11 @@ impl Decoder {
 			return self.fail(Error::TOO_LARGE);
 		}
 		self.pictures = made;
-		Option(Result<Frame, Error>)::None()
+		Option<Result<Frame, Error>>::None()
 	}
 
 	/// The next frame in display order, an `Error` for a damaged stream, or `None` at the end.
-	mut method& next() -> Option(Result<Frame, Error>) {
+	mut method& next() -> Option<Result<Frame, Error>> {
 		while !self.failed {
 			let saved = self.units;
 			let next = self.units.next();
@@ -168,7 +168,7 @@ impl Decoder {
 			} else if unit.code == SEQUENCE_END && self.pictures is Some {
 				let last = self.pictures.get().flush();
 				if last is Some {
-					return Option(Result<Frame, Error>)::Some(
+					return Option<Result<Frame, Error>>::Some(
 						Result<Frame, Error>::Ok((last as Some))
 					);
 				}
@@ -188,12 +188,12 @@ impl Decoder {
 				}
 				let shown = decoded as Ok;
 				if shown is Some {
-					return Option(Result<Frame, Error>)::Some(
+					return Option<Result<Frame, Error>>::Some(
 						Result<Frame, Error>::Ok((shown as Some))
 					);
 				}
 			}
 		}
-		Option(Result<Frame, Error>)::None()
+		Option<Result<Frame, Error>>::None()
 	}
 }

@@ -18,8 +18,8 @@ const CHANGES_MOST = 2;
 
 type Records<S: Read + Write> = struct {
 	reader: BufReader<S>;
-	incoming: Option(Protection);
-	outgoing: Option(Protection);
+	incoming: Option<Protection>;
+	outgoing: Option<Protection>;
 	messages: String;
 	outbox: String;
 	changes: usize;
@@ -39,8 +39,8 @@ impl<S> Records<S> {
 	fn new(stream: S) -> Self {
 		Self {
 			reader: BufReader<S>::new(stream, 5 + SEALED_MOST),
-			incoming: Option(Protection)::None(),
-			outgoing: Option(Protection)::None(),
+			incoming: Option<Protection>::None(),
+			outgoing: Option<Protection>::None(),
 			messages: String::new(),
 			outbox: String::new(),
 			changes: 0,
@@ -136,19 +136,19 @@ impl<S> Records<S> {
 		abort("a loop that never ends was left")
 	}
 
-	mut method& take_message() -> Option(Result<Message, TlsError>) {
+	mut method& take_message() -> Option<Result<Message, TlsError>> {
 		let waiting = self.messages.as_str();
 		if waiting.len < 4 {
-			return Option(Result<Message, TlsError>)::None();
+			return Option<Result<Message, TlsError>>::None();
 		}
 		let length = (waiting.data[1].into_usize() << 16)
 			| (waiting.data[2].into_usize() << 8)
 			| waiting.data[3].into_usize();
 		if length > MESSAGE_MOST {
-			return Option(Result<Message, TlsError>)::Some(refuse<Message>(TlsError::TOO_LONG));
+			return Option<Result<Message, TlsError>>::Some(refuse<Message>(TlsError::TOO_LONG));
 		}
 		if waiting.len < 4 + length {
-			return Option(Result<Message, TlsError>)::None();
+			return Option<Result<Message, TlsError>>::None();
 		}
 		let kind = waiting.data[0];
 		let bytes = String::new();
@@ -156,7 +156,7 @@ impl<S> Records<S> {
 		let rest = String::new();
 		rest.push_str(waiting.after(4 + length));
 		self.messages = rest;
-		Option(Result<Message, TlsError>)::Some(
+		Option<Result<Message, TlsError>>::Some(
 			Result<Message, TlsError>::Ok(Message { kind: kind, bytes: bytes })
 		)
 	}

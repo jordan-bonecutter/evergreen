@@ -15,7 +15,7 @@ fn adder(by: usize) -> infer {
 fn turn(reader: Reader) -> infer {
     fill(reader).then(fn(filled: (Reader, Result<usize, IoError>)) -> infer {
         ...
-        write_all(reader, bytes).map(fn(written: (Reader, Option(IoError))) -> infer { ... })
+        write_all(reader, bytes).map(fn(written: (Reader, Option<IoError>)) -> infer { ... })
     })
 }
 ```
@@ -156,7 +156,7 @@ fn tick() -> impl Future {
 impl Outside for Running {
     type Work = returnof(tick);
 
-    mut method& work() -> Option(returnof(tick)) { ... Option(returnof(tick))::Some(tick()) }
+    mut method& work() -> Option<returnof(tick)> { ... Option<returnof(tick)>::Some(tick()) }
 }
 
 type Model = struct { step: returnof(adder); held: returnof(kept<u8>); };
@@ -219,7 +219,7 @@ already could write, `type Out = X;` in its `impl`. Inside the trait it is
 trait Iterator {
     type Item;
 
-    mut method& next() -> Option(Item);
+    mut method& next() -> Option<Item>;
 }
 
 impl Iterator for Split {
@@ -314,7 +314,7 @@ parameter, or a type written out.
   uses `Chain<A, B>` without stating the same `where` is refused the same
   way, with `A::Item` and `B::Item` named.
 - **Inside** the generic the two are one type: `Select::poll` returns
-  `self.right.poll(context)` as an `Option(A::Out)`. It is still checked
+  `self.right.poll(context)` as an `Option<A::Out>`. It is still checked
   once.
 - **Telling a parameter.** `repeat(0, body)` tells `T` from `B::Out ==
   Step<S, T>` once `B` is known, as it told it from `B: Future<Step<S, T>>`.

@@ -20,7 +20,7 @@ use std::zlib::inflate::inflater::inflate;
 const MARK = 0x4C444E5542475645;
 
 type Bundle = struct {
-	names: Vec(str);
+	names: Vec<str>;
 	texts: HashMap(str, str);
 	links: HashMap(str, str);
 	folders: HashMap(str, bool);
@@ -29,7 +29,7 @@ type Bundle = struct {
 impl Bundle {
 	fn none() -> Self {
 		Self {
-			names: Vec(str)::new(),
+			names: Vec<str>::new(),
 			texts: HashMap(str, str)::new(),
 			links: HashMap(str, str)::new(),
 			folders: HashMap(str, bool)::new(),
@@ -46,49 +46,49 @@ impl Bundle {
 		bundle
 	}
 
-	fn carried(binary: String) -> Option(Self) {
+	fn carried(binary: String) -> Option<Self> {
 		let end = binary.bytes.len;
 		let last = word(&binary.bytes, end - usize::min(8, end));
 		if end >= 24 && (last == Proofs::STAMP || last == Proofs::COMMIT) {
 			end -= 24;
 		}
 		if end < 16 || word(&binary.bytes, end - 8) != MARK {
-			return Option(Self)::None();
+			return Option<Self>::None();
 		}
 		let length = word(&binary.bytes, end - 16).into_usize_trunc();
 		if length > end - 16 {
-			return Option(Self)::None();
+			return Option<Self>::None();
 		}
 		let stream = binary.leak().as_str().try_slice(end - 16 - length, end - 16);
 		if stream is None {
-			return Option(Self)::None();
+			return Option<Self>::None();
 		}
 		Self::unpacked(stream.or_panic())
 	}
 
-	fn unpacked(stream: str) -> Option(Self) {
+	fn unpacked(stream: str) -> Option<Self> {
 		let inflated = inflate(stream);
 		if inflated is None {
-			return Option(Self)::None();
+			return Option<Self>::None();
 		}
 		let whole = inflated.or_panic();
 		if whole.used != stream.len {
-			return Option(Self)::None();
+			return Option<Self>::None();
 		}
 		let bundle = Self::none();
 		let rest = whole.data.leak().as_str();
 		while rest.len != 0 {
 			let name = rest.cut(0);
 			if name is None {
-				return Option(Self)::None();
+				return Option<Self>::None();
 			}
 			let target = name.or_panic().after.cut(0);
 			if target is None {
-				return Option(Self)::None();
+				return Option<Self>::None();
 			}
 			let text = target.or_panic().after.cut(0);
 			if text is None {
-				return Option(Self)::None();
+				return Option<Self>::None();
 			}
 			if target.or_panic().before.len != 0 {
 				bundle.link(name.or_panic().before, target.or_panic().before);
@@ -97,11 +97,11 @@ impl Bundle {
 			}
 			rest = text.or_panic().after;
 		}
-		Option(Self)::Some(bundle)
+		Option<Self>::Some(bundle)
 	}
 
 	mut method& take(home: str, root: str, folder: str) {
-		let found = Vec(str)::new();
+		let found = Vec<str>::new();
 		library_tree(join(home, folder), &mut found);
 		found.sort();
 		for i in 0..found.len {
@@ -160,7 +160,7 @@ impl Bundle {
 		deflate(archive.as_str())
 	}
 
-	method& refreshed(directory: str) -> Option(bool) {
+	method& refreshed(directory: str) -> Option<bool> {
 		let wrote = false;
 		for i in 0..self.names.len {
 			let path = join(directory, self.names[i]);
@@ -169,12 +169,12 @@ impl Bundle {
 			if held is None || held.or_panic().as_str() != text {
 				make_path(parent(path));
 				if !write_file(path, text) {
-					return Option(bool)::None();
+					return Option<bool>::None();
 				}
 				wrote = true;
 			}
 		}
-		Option(bool)::Some(wrote)
+		Option<bool>::Some(wrote)
 	}
 
 	method& is_empty() -> bool {
@@ -186,9 +186,9 @@ impl Bundle {
 		if target is Some { *target.or_panic() } else { name }
 	}
 
-	method& text(name: str) -> Option(str) {
+	method& text(name: str) -> Option<str> {
 		let text = self.texts.get(&self.located(name));
-		if text is Some { Option(str)::Some(*text.or_panic()) } else { Option(str)::None() }
+		if text is Some { Option<str>::Some(*text.or_panic()) } else { Option<str>::None() }
 	}
 
 	method& has_file(name: str) -> bool {
@@ -199,7 +199,7 @@ impl Bundle {
 		self.folders.contains(&name)
 	}
 
-	method& folders_in(folder: str, found: &mut Vec(str)) {
+	method& folders_in(folder: str, found: &mut Vec<str>) {
 		let prefix = "{folder}/".leak().as_str();
 		for i in 0..self.names.len {
 			let name = self.names[i];
@@ -213,7 +213,7 @@ impl Bundle {
 		}
 	}
 
-	method& files_in(folder: str, found: &mut Vec(str)) {
+	method& files_in(folder: str, found: &mut Vec<str>) {
 		for i in 0..self.names.len {
 			if parent(self.names[i]) == folder && self.names[i].ends_with(".evg") {
 				found.push(self.names[i]);
@@ -222,11 +222,11 @@ impl Bundle {
 	}
 }
 
-fn unfolded(compiler: str) -> Option(str) {
+fn unfolded(compiler: str) -> Option<str> {
 	let cache = cache_root();
 	let binary = read_file(compiler);
 	if cache is None || binary is None {
-		return Option(str)::None();
+		return Option<str>::None();
 	}
 	let whole = binary.or_panic();
 	let id = identity(&whole.bytes);
@@ -237,16 +237,16 @@ fn unfolded(compiler: str) -> Option(str) {
 	let directory = join(cached, kept);
 	let bundle = Bundle::carried(whole);
 	if bundle is None {
-		return Option(str)::None();
+		return Option<str>::None();
 	}
 	let wrote = bundle.or_panic().refreshed(directory);
 	if wrote is None {
-		return Option(str)::None();
+		return Option<str>::None();
 	}
 	if wrote.or_panic() {
 		prune(cached, kept);
 	}
-	Option(str)::Some(directory)
+	Option<str>::Some(directory)
 }
 
 fn prune(cache: str, kept: str) {
@@ -283,7 +283,7 @@ fn make_path(directory: str) {
 	make_directory_path(directory);
 }
 
-fn attach(image: &mut Vec(u8), packed: str) {
+fn attach(image: &mut Vec<u8>, packed: str) {
 	for i in 0..packed.len {
 		image.push(packed[i]);
 	}

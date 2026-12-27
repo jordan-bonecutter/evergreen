@@ -18,17 +18,17 @@ type Der = struct {
 	fact inside = self.at <= self.text.len;
 };
 
-fn structure(text: str, depth: usize) -> Option(X509Error) {
+fn structure(text: str, depth: usize) -> Option<X509Error> {
 	let der = Der::new(text);
 	while !der.done() {
 		let next = der.next();
 		if next is None {
-			return Option(X509Error)::Some(X509Error { kind: X509Error::MALFORMED });
+			return Option<X509Error>::Some(X509Error { kind: X509Error::MALFORMED });
 		}
 		let element = next as Some;
 		if element.tag & 0x20 != 0 {
 			if depth == 0 {
-				return Option(X509Error)::Some(X509Error { kind: X509Error::TOO_DEEP });
+				return Option<X509Error>::Some(X509Error { kind: X509Error::TOO_DEEP });
 			}
 			let inner = structure(element.content, depth - 1);
 			if inner is Some {
@@ -36,7 +36,7 @@ fn structure(text: str, depth: usize) -> Option(X509Error) {
 			}
 		}
 	}
-	Option(X509Error)::None()
+	Option<X509Error>::None()
 }
 
 impl Der {
@@ -48,34 +48,34 @@ impl Der {
 		self.at == self.text.len
 	}
 
-	method& peek() -> Option(u8) {
+	method& peek() -> Option<u8> {
 		if self.at < self.text.len {
-			return Option(u8)::Some(self.text.data[self.at]);
+			return Option<u8>::Some(self.text.data[self.at]);
 		}
-		Option(u8)::None()
+		Option<u8>::None()
 	}
 
-	mut method& byte() -> Option(u8) ensures self.at >= old(self.at) {
+	mut method& byte() -> Option<u8> ensures self.at >= old(self.at) {
 		if self.at >= self.text.len {
-			return Option(u8)::None();
+			return Option<u8>::None();
 		}
 		let byte = self.text.data[self.at];
 		self.at += 1;
-		Option(u8)::Some(byte)
+		Option<u8>::Some(byte)
 	}
 
-	mut method& length() -> Option(usize) ensures self.at >= old(self.at) {
+	mut method& length() -> Option<usize> ensures self.at >= old(self.at) {
 		let first = self.byte();
 		if first is None {
-			return Option(usize)::None();
+			return Option<usize>::None();
 		}
 		let lead = first as Some;
 		if lead < 0x80 {
-			return Option(usize)::Some(lead.into_usize());
+			return Option<usize>::Some(lead.into_usize());
 		}
 		let count = (lead & 0x7f).into_usize();
 		if count == 0 || count > 3 {
-			return Option(usize)::None();
+			return Option<usize>::None();
 		}
 		let value: usize = 0;
 		let entry = self.at;
@@ -83,53 +83,53 @@ impl Der {
 		for step in 0..count {
 			let next = self.byte();
 			if next is None || (step == 0 && (next as Some) == 0) {
-				return Option(usize)::None();
+				return Option<usize>::None();
 			}
 			value = (value << 8) | (next as Some).into_usize();
 		}
 		if value < 0x80 {
-			return Option(usize)::None();
+			return Option<usize>::None();
 		}
-		Option(usize)::Some(value)
+		Option<usize>::Some(value)
 	}
 
-	mut method& next() -> Option(Element) {
+	mut method& next() -> Option<Element> {
 		let start = self.at;
 		let tag = self.byte();
 		if tag is None || (tag as Some) & 0x1f == 0x1f {
-			return Option(Element)::None();
+			return Option<Element>::None();
 		}
 		let length = self.length();
 		if length is None || (length as Some) > self.text.len - self.at {
-			return Option(Element)::None();
+			return Option<Element>::None();
 		}
 		let from = self.at;
 		let to = from + (length as Some);
 		self.at = to;
-		Option(Element)::Some(Element {
+		Option<Element>::Some(Element {
 			tag: tag as Some,
 			content: self.text.slice(from, to),
 			whole: self.text.slice(start, to),
 		})
 	}
 
-	mut method& expect(tag: u8) -> Option(str) {
+	mut method& expect(tag: u8) -> Option<str> {
 		let next = self.next();
 		if next is None || (next as Some).tag != tag {
-			return Option(str)::None();
+			return Option<str>::None();
 		}
-		Option(str)::Some((next as Some).content)
+		Option<str>::Some((next as Some).content)
 	}
 
-	mut method& optional(tag: u8) -> Option(Option(str)) {
+	mut method& optional(tag: u8) -> Option<Option<str>> {
 		let next = self.peek();
 		if next is None || (next as Some) != tag {
-			return Option(Option(str))::Some(Option(str)::None());
+			return Option<Option<str>>::Some(Option<str>::None());
 		}
 		let content = self.expect(tag);
 		if content is None {
-			return Option(Option(str))::None();
+			return Option<Option<str>>::None();
 		}
-		Option(Option(str))::Some(content)
+		Option<Option<str>>::Some(content)
 	}
 }

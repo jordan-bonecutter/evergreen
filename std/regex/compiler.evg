@@ -12,8 +12,8 @@ use std::regex::set_id::SetId;
 use std::regex::slot::GROUPS;
 
 type Compiler = struct {
-	insts: Vec(Inst);
-	sets: Vec(ByteSet);
+	insts: Vec<Inst>;
+	sets: Vec<ByteSet>;
 	emitted: usize;
 	named: usize;
 	full: bool;
@@ -24,13 +24,13 @@ type Compiler = struct {
 };
 
 impl Compiler {
-	fn compile(tree: &Node, groups: usize) -> Option(Program) {
+	fn compile(tree: &Node, groups: usize) -> Option<Program> {
 		if groups > GROUPS {
-			return Option(Program)::None();
+			return Option<Program>::None();
 		}
 		let compiler = Self {
-			insts: Vec(Inst)::filled(Inst::fail(), LIMIT),
-			sets: Vec(ByteSet)::filled(ByteSet::empty(), SETS),
+			insts: Vec<Inst>::filled(Inst::fail(), LIMIT),
+			sets: Vec<ByteSet>::filled(ByteSet::empty(), SETS),
 			emitted: 0,
 			named: 0,
 			full: false,
@@ -38,9 +38,9 @@ impl Compiler {
 		let matched = compiler.emit(Inst::matched());
 		let start = compiler.node(tree, matched);
 		if compiler.full {
-			return Option(Program)::None();
+			return Option<Program>::None();
 		}
-		Option(Program)::Some(Program {
+		Option<Program>::Some(Program {
 			insts: compiler.insts,
 			sets: compiler.sets,
 			start: start,
@@ -59,19 +59,19 @@ impl Compiler {
 		pc
 	}
 
-	mut method& name(set: &ByteSet) -> Option(SetId) {
+	mut method& name(set: &ByteSet) -> Option<SetId> {
 		for at in 0..self.named {
 			if self.sets[at] == *set {
-				return Option(SetId)::Some(SetId { at: at.into_u8() });
+				return Option<SetId>::Some(SetId { at: at.into_u8() });
 			}
 		}
 		if self.named == SETS {
-			return Option(SetId)::None();
+			return Option<SetId>::None();
 		}
 		let id = SetId { at: self.named.into_u8() };
 		self.sets[self.named] = *set;
 		self.named += 1;
-		Option(SetId)::Some(id)
+		Option<SetId>::Some(id)
 	}
 
 	mut method& node(node: &Node, next: Pc) -> Pc {
@@ -98,7 +98,7 @@ impl Compiler {
 		self.emit(Inst::set(id as Some, next))
 	}
 
-	mut method& sequence(parts: &Vec(Node), next: Pc) -> Pc {
+	mut method& sequence(parts: &Vec<Node>, next: Pc) -> Pc {
 		let entry = next;
 		let at = parts.len;
 		fact inside = at <= parts.len;
@@ -109,7 +109,7 @@ impl Compiler {
 		entry
 	}
 
-	mut method& choice(parts: &Vec(Node), next: Pc) -> Pc {
+	mut method& choice(parts: &Vec<Node>, next: Pc) -> Pc {
 		if parts.len == 0 {
 			return next;
 		}
@@ -124,13 +124,13 @@ impl Compiler {
 		entry
 	}
 
-	mut method& capture(group: Group, body: &Vec(Node), next: Pc) -> Pc {
+	mut method& capture(group: Group, body: &Vec<Node>, next: Pc) -> Pc {
 		let close = self.emit(Inst::save(group.close, next));
 		let inside = self.sequence(body, close);
 		self.emit(Inst::save(group.open, inside))
 	}
 
-	mut method& repeated(repeat: Repeat, body: &Vec(Node), next: Pc) -> Pc {
+	mut method& repeated(repeat: Repeat, body: &Vec<Node>, next: Pc) -> Pc {
 		let entry = next;
 		let copies = repeat.min;
 		if repeat.more is Some {
@@ -153,7 +153,7 @@ impl Compiler {
 		entry
 	}
 
-	mut method& looped(greedy: bool, body: &Vec(Node), next: Pc) -> Loop {
+	mut method& looped(greedy: bool, body: &Vec<Node>, next: Pc) -> Loop {
 		let again = self.emit(Inst::fail());
 		let once = self.sequence(body, again);
 		self.insts[again.at.into_usize()] = fork(greedy, once, next);

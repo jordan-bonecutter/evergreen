@@ -8,7 +8,7 @@ use std::result::Result;
 
 type Watched = struct {
 	socket: Socket;
-	watcher: Option(usize);
+	watcher: Option<usize>;
 };
 
 impl Watched {
@@ -21,33 +21,34 @@ impl Watched {
 	}
 
 	fn of(socket: Socket) -> Self {
-		Self { socket: socket, watcher: Option(usize)::None() }
+		Self { socket: socket, watcher: Option<usize>::None() }
 	}
 
-	mut method& settle<T>(context: &mut Context, done: Result<T, IoError>) -> Option(
-		Result<T, IoError>
-	) {
+	mut method& settle<T>(
+		context: &mut Context,
+		done: Result<T, IoError>,
+	) -> Option<Result<T, IoError>> {
 		if done is Ok {
-			return Option(Result<T, IoError>)::Some(done);
+			return Option<Result<T, IoError>>::Some(done);
 		}
 		let error = done.error();
 		if !error.would_block() {
-			return Option(Result<T, IoError>)::Some(Result<T, IoError>::Err(error));
+			return Option<Result<T, IoError>>::Some(Result<T, IoError>::Err(error));
 		}
 		context.wake_on(self.socket.descriptor, &mut self.watcher);
-		Option(Result<T, IoError>)::None()
+		Option<Result<T, IoError>>::None()
 	}
 
 	mut method& receive(
 		context: &mut Context,
 		into: &mut array_head(u8, n: ideal room),
 		room: usize,
-	) -> Option(Result<usize, IoError>) {
+	) -> Option<Result<usize, IoError>> {
 		let received = self.socket.receive(into, room);
 		self.settle(context, received)
 	}
 
-	mut method& send(context: &mut Context, bytes: str) -> Option(Result<usize, IoError>) {
+	mut method& send(context: &mut Context, bytes: str) -> Option<Result<usize, IoError>> {
 		let sent = self.socket.send(bytes);
 		self.settle(context, sent)
 	}

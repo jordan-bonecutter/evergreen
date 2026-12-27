@@ -41,16 +41,16 @@ type Server = struct {
 	channel: Channel;
 	events: Events;
 	documents: Documents;
-	queue: Vec(str);
+	queue: Vec<str>;
 	due: u64;
-	running: Option(Run);
+	running: Option<Run>;
 	told: Vec<StaticStr>;
-	flagged: Vec(Flag);
-	verdicts: Vec(Verdict);
+	flagged: Vec<Flag>;
+	verdicts: Vec<Verdict>;
 	empty: Analysis;
 	progress: bool;
 	checking: bool;
-	refreshes: Vec(str);
+	refreshes: Vec<str>;
 	asked: usize;
 };
 
@@ -62,16 +62,16 @@ impl Server {
 			channel: Channel::new(),
 			events: Events::new(),
 			documents: documents,
-			queue: Vec(str)::new(),
+			queue: Vec<str>::new(),
 			due: 0,
-			running: Option(Run)::None(),
+			running: Option<Run>::None(),
 			told: Vec<StaticStr>::new(),
-			flagged: Vec(Flag)::new(),
-			verdicts: Vec(Verdict)::new(),
+			flagged: Vec<Flag>::new(),
+			verdicts: Vec<Verdict>::new(),
 			empty: Analysis::new(),
 			progress: false,
 			checking: false,
-			refreshes: Vec(str)::new(),
+			refreshes: Vec<str>::new(),
 			asked: 0,
 		}
 	}
@@ -173,7 +173,7 @@ impl Server {
 	}
 
 	mut method& schedule(path: str, delay: u64) {
-		let queue = Vec(str)::new();
+		let queue = Vec<str>::new();
 		queue.push(path);
 		for i in 0..self.queue.len {
 			if !queue.contains(&self.queue[i]) {
@@ -205,9 +205,9 @@ impl Server {
 			snapshot: self.documents.copy(),
 			finding: true,
 			complete: false,
-			roots: Vec(Root)::new(),
+			roots: Vec<Root>::new(),
 			at: 0,
-			reports: Vec(Report)::new(),
+			reports: Vec<Report>::new(),
 			child: Child::start(),
 		});
 	}
@@ -222,7 +222,7 @@ impl Server {
 
 	mut method& watch(run: Run) {
 		self.events.watch(run.child.errors, ANALYSIS);
-		self.running = Option(Run)::Some(run);
+		self.running = Option<Run>::Some(run);
 	}
 
 	mut method& attempt(run: Run) {
@@ -239,11 +239,11 @@ impl Server {
 		let root = run.roots.try_index(run.at) as Some;
 		run.child = Child::start();
 		if run.child.is_inside() {
-			let spots = Vec(Location)::new();
+			let spots = Vec<Location>::new();
 			for i in 0..run.reports.len {
 				spots.push(run.reports[i].location);
 			}
-			diagnose(root, &run.snapshot, &spots, Option(Location)::None());
+			diagnose(root, &run.snapshot, &spots, Option<Location>::None());
 			exit(0);
 		}
 		self.watch(run);
@@ -255,7 +255,7 @@ impl Server {
 		}
 		let run = self.running.take();
 		if !run.child.gather() {
-			self.running = Option(Run)::Some(run);
+			self.running = Option<Run>::Some(run);
 			return;
 		}
 		let ended = run.child.end();
@@ -330,15 +330,15 @@ impl Server {
 
 	mut method& next(run: Run) {
 		run.at += 1;
-		run.reports = Vec(Report)::new();
+		run.reports = Vec<Report>::new();
 		self.report_progress(&run);
 		self.attempt(run);
 	}
 
-	mut method& renew(focuses: &Vec(str)) {
+	mut method& renew(focuses: &Vec<str>) {
 		for i in 0..self.verdicts.len {
 			let verdict = self.verdicts.try_index(i) as Some;
-			let leads = Vec(str)::new();
+			let leads = Vec<str>::new();
 			for j in 0..verdict.root.leads.len {
 				if !focuses.contains(&verdict.root.leads[j]) {
 					leads.push(verdict.root.leads[j]);
@@ -355,8 +355,8 @@ impl Server {
 		}
 	}
 
-	mut method& forget(focuses: &Vec(str), found: &Vec(Root)) {
-		let kept = Vec(Verdict)::new();
+	mut method& forget(focuses: &Vec<str>, found: &Vec<Root>) {
+		let kept = Vec<Verdict>::new();
 		while self.verdicts.len != 0 {
 			let verdict = self.verdicts.remove(0);
 			let wanted = !verdict.root.includes_any(focuses);
@@ -424,7 +424,7 @@ impl Server {
 			return;
 		}
 		self.checking = false;
-		let distinct = Vec(Report)::new();
+		let distinct = Vec<Report>::new();
 		for i in 0..run.roots.len {
 			let verdict = self.verdict_of(run.roots.try_index(i) as Some);
 			let asked = run.focuses.len != 0 && verdict.root.includes(run.focuses[0]);
@@ -473,15 +473,15 @@ impl Server {
 		}
 	}
 
-	method& shown(path: str) -> Vec(String) {
+	method& shown(path: str) -> Vec<String> {
 		let renewed = false;
 		for i in 0..self.verdicts.len {
 			let verdict = self.verdicts.try_index(i) as Some;
 			renewed = renewed
 				|| verdict.fresh && (verdict.root.includes(path) || verdict.reports_on(path));
 		}
-		let shown = Vec(String)::new();
-		let before = Vec(Report)::new();
+		let shown = Vec<String>::new();
+		let before = Vec<Report>::new();
 		for i in 0..self.verdicts.len {
 			let verdict = self.verdicts.try_index(i) as Some;
 			for j in 0..verdict.reports.len {

@@ -55,7 +55,7 @@ Not promised, because false: `div` and wider `mul` (`inf / inf`, `0 * inf`), `su
 
 - Every colour component is finite: light is in `[0, BRIGHTEST]` (`Light`, 1e240), the 289-sample sum in `[0, BRIGHTEST * 1e17]` (`Total`), positions in `[-4, 4]` (`Place`), ray directions have each component in `±[STEEP, 1]` (`Heading`), so every slab division is by a number away from zero and every square root is of a number that is not negative.
 - `develop`'s tone is in `[0, 1]` before it becomes a byte (`fact toned`).
-- The picture is `Grid(Color)`: its shape fact says width times height pixels.
+- The picture is `Grid<Color>`: its shape fact says width times height pixels.
 - Runtime-checked: `std::trig`'s `sin` and `cos` lie in `[-1, 1]` (Q42: trig is proven separately; `within_one` panics otherwise).
 - Two clamps the exact geometry makes no-ops, each a contract: a unit component is in `[-1, 1]` (`share`), and a block hit's coordinate is inside its slab when `t` is between the slab's enter and exit (`Slab::at`).
 - The geometry is proven in exact form on its own (`tests/sphere_lemmas.evg`).

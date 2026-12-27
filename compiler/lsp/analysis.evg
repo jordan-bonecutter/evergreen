@@ -8,9 +8,9 @@ use lsp::spot::Spot;
 type Analysis = struct {
 	snapshot: Documents;
 	text: String;
-	paths: Vec(String);
-	records: Vec(Record);
-	spots: Vec(Location);
+	paths: Vec<String>;
+	records: Vec<Record>;
+	spots: Vec<Location>;
 };
 
 impl Analysis {
@@ -18,15 +18,15 @@ impl Analysis {
 		Self {
 			snapshot: Documents::new(),
 			text: String::new(),
-			paths: Vec(String)::new(),
-			records: Vec(Record)::new(),
-			spots: Vec(Location)::new(),
+			paths: Vec<String>::new(),
+			records: Vec<Record>::new(),
+			spots: Vec<Location>::new(),
 		}
 	}
 
 	fn of(snapshot: Documents, text: String) -> Self {
-		let records = Vec(Record)::new();
-		let paths = Vec(String)::new();
+		let records = Vec<Record>::new();
+		let paths = Vec<String>::new();
 		let start: usize = 0;
 		let all = text.as_str();
 		while start < all.len {
@@ -46,7 +46,7 @@ impl Analysis {
 			text: text,
 			paths: paths,
 			records: records,
-			spots: Vec(Location)::new(),
+			spots: Vec<Location>::new(),
 		}
 	}
 
@@ -55,7 +55,7 @@ impl Analysis {
 		if seen is None { Mapping::same() } else { Mapping::between(live, seen as Some) }
 	}
 
-	method& mapped(path: str, live: str, at: usize) -> Option(usize) {
+	method& mapped(path: str, live: str, at: usize) -> Option<usize> {
 		self.mapping(path, live).apply(at)
 	}
 
@@ -64,17 +64,17 @@ impl Analysis {
 		if seen is None { Mapping::same() } else { Mapping::between(seen as Some, live) }
 	}
 
-	method& unmapped(path: str, live: str, at: usize) -> Option(usize) {
+	method& unmapped(path: str, live: str, at: usize) -> Option<usize> {
 		self.unmapping(path, live).apply(at)
 	}
 
-	method& file(path: str) -> Option(usize) {
+	method& file(path: str) -> Option<usize> {
 		for i in 0..self.paths.len {
 			if (self.paths.try_index(i) as Some).as_str() == path {
-				return Option(usize)::Some(i);
+				return Option<usize>::Some(i);
 			}
 		}
-		Option(usize)::None()
+		Option<usize>::None()
 	}
 
 	method& first(path: str, at: usize) -> usize {
@@ -96,8 +96,8 @@ impl Analysis {
 		low
 	}
 
-	method& payloads(path: str, at: usize, kind: u8) -> Vec(str) {
-		let found = Vec(str)::new();
+	method& payloads(path: str, at: usize, kind: u8) -> Vec<str> {
+		let found = Vec<str>::new();
 		let file = self.file(path);
 		let i = self.first(path, at);
 		while i < self.records.len
@@ -114,8 +114,8 @@ impl Analysis {
 		found
 	}
 
-	method& in_file(path: str) -> Vec(Record) {
-		let found = Vec(Record)::new();
+	method& in_file(path: str) -> Vec<Record> {
+		let found = Vec<Record>::new();
 		let file = self.file(path);
 		if file is None {
 			return found;
@@ -132,41 +132,41 @@ impl Analysis {
 		self.text.as_str().try_slice(record.start, record.end).or_panic()
 	}
 
-	method& types_at(path: str, at: usize) -> Vec(str) {
+	method& types_at(path: str, at: usize) -> Vec<str> {
 		self.payloads(path, at, 'T')
 	}
 
 	/// The keys the member listing files the types the check gave at `at` under, borrows taken off.
-	method& keys_at(path: str, at: usize) -> Vec(str) {
+	method& keys_at(path: str, at: usize) -> Vec<str> {
 		self.payloads(path, at, 'K')
 	}
 
-	method& key_at(path: str, at: usize) -> Option(str) {
+	method& key_at(path: str, at: usize) -> Option<str> {
 		let found = self.keys_at(path, at);
-		if found.len == 0 { Option(str)::None() } else { Option(str)::Some(found[0]) }
+		if found.len == 0 { Option<str>::None() } else { Option<str>::Some(found[0]) }
 	}
 
 	/// Where the type filed under `key` is declared.
-	method& type_declared(key: str) -> Option(Spot) {
+	method& type_declared(key: str) -> Option<Spot> {
 		let found = self.payloads(key, 0, 'D');
 		if found.len == 0 {
-			return Option(Spot)::None();
+			return Option<Spot>::None();
 		}
 		let parts = found[0].cut('\t');
 		if parts is None {
-			return Option(Spot)::None();
+			return Option<Spot>::None();
 		}
 		let at = usize::parse(parts.or_panic().after);
 		if at is None {
-			Option(Spot)::None()
+			Option<Spot>::None()
 		} else {
-			Option(Spot)::Some(Spot { path: parts.or_panic().before, at: at.or_panic() })
+			Option<Spot>::Some(Spot { path: parts.or_panic().before, at: at.or_panic() })
 		}
 	}
 
 	/// The members the check listed for the type it shows as `key`, each `kind\tname\tresult\tsignature\tdoc`: fields, then methods, then trait methods.
-	method& members_of(key: str) -> Vec(str) {
-		let found = Vec(str)::new();
+	method& members_of(key: str) -> Vec<str> {
+		let found = Vec<str>::new();
 		let file = self.file(key);
 		if file is None {
 			return found;
@@ -182,17 +182,17 @@ impl Analysis {
 	}
 
 	/// The key whose members stand for `key`'s: itself when the check listed it, else the one listed instance of the same generic declaration, as when `key` still names a method's own type parameters.
-	method& listed(key: str) -> Option(str) {
+	method& listed(key: str) -> Option<str> {
 		if self.members_of(key).len != 0 {
-			return Option(str)::Some(key);
+			return Option<str>::Some(key);
 		}
 		let open = key.find('<');
 		if open is None {
-			return Option(str)::None();
+			return Option<str>::None();
 		}
 		let head = key.try_slice(0, open.or_panic() + 1).or_panic();
-		let found = Option(str)::None();
-		let declared = Option(Spot)::None();
+		let found = Option<str>::None();
+		let declared = Option<Spot>::None();
 		for i in 0..self.paths.len {
 			let other = self.paths.try_index(i).or_panic().as_str();
 			let spot = self.type_declared(other);
@@ -201,21 +201,21 @@ impl Analysis {
 					&& (declared.or_panic().path != spot.or_panic().path
 						|| declared.or_panic().at != spot.or_panic().at)
 				{
-					return Option(str)::None();
+					return Option<str>::None();
 				}
 				declared = spot;
-				found = Option(str)::Some(other);
+				found = Option<str>::Some(other);
 			}
 		}
 		found
 	}
 
 	/// Where `live[from..to]` sat in the checked text, when it read the same there and was not part of a longer word.
-	method& unchanged(path: str, live: str, from: usize, to: usize) -> Option(usize) {
+	method& unchanged(path: str, live: str, from: usize, to: usize) -> Option<usize> {
 		let start = self.mapped(path, live, from);
 		let end = self.mapped(path, live, to);
 		if start is None || end is None || end.or_panic() < start.or_panic() {
-			return Option(usize)::None();
+			return Option<usize>::None();
 		}
 		let seen = self.snapshot.text(path).or(live);
 		let old = seen.try_slice(start.or_panic(), end.or_panic());
@@ -226,14 +226,14 @@ impl Analysis {
 				&& is_word_byte(live, from)
 				&& is_word_byte(seen, start.or_panic() - 1)
 		{
-			return Option(usize)::None();
+			return Option<usize>::None();
 		}
 		start
 	}
 
-	method& writes_at(path: str, at: usize) -> Option(str) {
+	method& writes_at(path: str, at: usize) -> Option<str> {
 		let found = self.payloads(path, at, 'W');
-		if found.len == 0 { Option(str)::None() } else { Option(str)::Some(found[0]) }
+		if found.len == 0 { Option<str>::None() } else { Option<str>::Some(found[0]) }
 	}
 
 	method& flags_at(path: str, at: usize) -> str {
@@ -241,42 +241,42 @@ impl Analysis {
 		if found.len == 0 { "" } else { found[0] }
 	}
 
-	method& called_at(path: str, at: usize) -> Option(Spot) {
+	method& called_at(path: str, at: usize) -> Option<Spot> {
 		let found = self.payloads(path, at, 'C');
 		if found.len == 0 {
-			return Option(Spot)::None();
+			return Option<Spot>::None();
 		}
 		let parts = found[0].cut('\t');
 		if parts is None {
-			return Option(Spot)::None();
+			return Option<Spot>::None();
 		}
-		Option(Spot)::Some(Spot {
+		Option<Spot>::Some(Spot {
 			path: (parts as Some).before,
 			at: usize::parse((parts as Some).after).or(0),
 		})
 	}
 }
 
-fn parsed(paths: &mut Vec(String), all: str, start: usize, end: usize) -> Option(Record) {
+fn parsed(paths: &mut Vec<String>, all: str, start: usize, end: usize) -> Option<Record> {
 	let line = all.try_slice(start, end).or_panic();
 	let kind = line.cut('\t');
 	if kind is None || (kind as Some).before.len != 1 {
-		return Option(Record)::None();
+		return Option<Record>::None();
 	}
 	let path = (kind as Some).after.cut('\t');
 	if path is None {
-		return Option(Record)::None();
+		return Option<Record>::None();
 	}
 	let offset = (path as Some).after.cut('\t');
 	if offset is None {
-		return Option(Record)::None();
+		return Option<Record>::None();
 	}
 	let at = usize::parse((offset as Some).before);
 	if at is None {
-		return Option(Record)::None();
+		return Option<Record>::None();
 	}
 	let payload = (offset as Some).after;
-	Option(Record)::Some(Record {
+	Option<Record>::Some(Record {
 		kind: (kind as Some).before[0],
 		file: interned(paths, (path as Some).before),
 		at: at as Some,
@@ -285,7 +285,7 @@ fn parsed(paths: &mut Vec(String), all: str, start: usize, end: usize) -> Option
 	})
 }
 
-fn interned(paths: &mut Vec(String), path: str) -> usize {
+fn interned(paths: &mut Vec<String>, path: str) -> usize {
 	if paths.len != 0 && paths.try_index(paths.len - 1).or_panic().as_str() == path {
 		return paths.len - 1;
 	}

@@ -17,13 +17,13 @@ type Receiver = struct {
 
 impl Receiver {
 	/// The type the check gave the expression ending at token `end`, or else what its parts lead to.
-	mut method& type_of(tokens: &Vec(Token), end: usize, at: usize) -> Option(String) {
+	mut method& type_of(tokens: &Vec<Token>, end: usize, at: usize) -> Option<String> {
 		if end >= tokens.len {
-			return Option(String)::None();
+			return Option<String>::None();
 		}
 		let checked = self.checked(tokens, end);
 		if checked is Some {
-			return Option(String)::Some(checked.or_panic().into_string());
+			return Option<String>::Some(checked.or_panic().into_string());
 		}
 		let last = *tokens.try_index(end).or_panic();
 		if is_word(tokens, end, "") && is_punct(tokens, end - 1, ".") {
@@ -37,7 +37,7 @@ impl Receiver {
 			return if base is Some { tried(base.or_panic().as_str()) } else { base };
 		}
 		if !is_punct(tokens, end, ")") {
-			return Option(String)::None();
+			return Option<String>::None();
 		}
 		let open = opening(tokens, end);
 		if is_word(tokens, open - 1, "") && is_punct(tokens, open - 2, ".") {
@@ -49,7 +49,7 @@ impl Receiver {
 		self.call_type(tokens, open - 1, at)
 	}
 
-	mut method& checked(tokens: &Vec(Token), end: usize) -> Option(str) {
+	mut method& checked(tokens: &Vec<Token>, end: usize) -> Option<str> {
 		let start = chain_start(tokens, end);
 		let probe = end;
 		if is_word(tokens, end, "") && is_punct(tokens, end - 1, ".") {
@@ -66,34 +66,34 @@ impl Receiver {
 			last.at + last.text.len - self.finder.source.start,
 		);
 		if mapped is None {
-			return Option(str)::None();
+			return Option<str>::None();
 		}
 		let offset = mapped.or_panic()
 			+ tokens.try_index(probe).or_panic().at
 			- tokens.try_index(start).or_panic().at;
 		let types = self.analysis.keys_at(self.finder.source.path, offset);
 		if types.len == 0 {
-			return Option(str)::None();
+			return Option<str>::None();
 		}
-		Option(str)::Some(if is_punct(tokens, end, "?") { types[types.len - 1] } else { types[0] })
+		Option<str>::Some(if is_punct(tokens, end, "?") { types[types.len - 1] } else { types[0] })
 	}
 
-	mut method& stepped(base: Option(String), name: str) -> Option(String) {
+	mut method& stepped(base: Option<String>, name: str) -> Option<String> {
 		let member = self.member(base, name);
 		if member is None {
-			return Option(String)::None();
+			return Option<String>::None();
 		}
 		let parts = member.or_panic().split('\t');
 		let kind = parts.next();
 		let named = parts.next();
-		Option(String)::Some(key_of(parts.next().or("")))
+		Option<String>::Some(key_of(parts.next().or("")))
 	}
 
 	/// Where the check said the member `name` of the type it shows as `key` is declared.
-	mut method& member_spot(key: Option(String), name: str) -> Option(Spot) {
+	mut method& member_spot(key: Option<String>, name: str) -> Option<Spot> {
 		let member = self.member(key, name);
 		if member is None {
-			return Option(Spot)::None();
+			return Option<Spot>::None();
 		}
 		let parts = member.or_panic().split('\t');
 		for i in 0..4 {
@@ -102,35 +102,35 @@ impl Receiver {
 		let path = parts.next().or("");
 		let offset = usize::parse(parts.next().or(""));
 		if path.len == 0 || offset is None {
-			return Option(Spot)::None();
+			return Option<Spot>::None();
 		}
-		Option(Spot)::Some(Spot { path: path, at: offset.or_panic() })
+		Option<Spot>::Some(Spot { path: path, at: offset.or_panic() })
 	}
 
-	method& member(base: Option(String), name: str) -> Option(str) {
+	method& member(base: Option<String>, name: str) -> Option<str> {
 		if base is None {
-			return Option(str)::None();
+			return Option<str>::None();
 		}
 		let named = base.or_panic();
 		let listed = self.analysis.listed(named.as_str());
 		if listed is None {
-			return Option(str)::None();
+			return Option<str>::None();
 		}
 		let members = self.analysis.members_of(listed.or_panic());
 		for i in 0..members.len {
 			let parts = members[i].split('\t');
 			let kind = parts.next();
 			if parts.next().or("") == name {
-				return Option(str)::Some(members[i]);
+				return Option<str>::Some(members[i]);
 			}
 		}
-		Option(str)::None()
+		Option<str>::None()
 	}
 
-	mut method& local_type(name: str, at: usize) -> Option(String) {
+	mut method& local_type(name: str, at: usize) -> Option<String> {
 		let local = self.finder.local(name, at);
 		if local is None || local.or_panic().is_module() {
-			return Option(String)::None();
+			return Option<String>::None();
 		}
 		let binder = local.or_panic().node;
 		let seen = self.finder.seen_from(binder);
@@ -144,7 +144,7 @@ impl Receiver {
 			if mention && self.same_binder(name, found.at, binder) {
 				let typed = self.word_type(found.at, name);
 				if typed is Some {
-					return Option(String)::Some(typed.or_panic().into_string());
+					return Option<String>::Some(typed.or_panic().into_string());
 				}
 			}
 		}
@@ -153,7 +153,7 @@ impl Receiver {
 			return self.spelled(Binding::of(&found).value);
 		}
 		if found.kind != LET {
-			return Option(String)::None();
+			return Option<String>::None();
 		}
 		if Let::of(&found).annotation != NONE {
 			return self.spelled(Let::of(&found).annotation);
@@ -168,12 +168,12 @@ impl Receiver {
 		let bound = if mapped is Some {
 			self.analysis.key_at(self.finder.source.path, mapped.or_panic() + name.len)
 		} else {
-			Option(str)::None()
+			Option<str>::None()
 		};
 		if bound is Some {
-			Option(String)::Some(bound.or_panic().into_string())
+			Option<String>::Some(bound.or_panic().into_string())
 		} else {
-			Option(String)::None()
+			Option<String>::None()
 		}
 	}
 
@@ -183,7 +183,7 @@ impl Receiver {
 	}
 
 	/// The type the check gave the name `name` the parsed text holds at `at`.
-	method& word_type(at: usize, name: str) -> Option(str) {
+	method& word_type(at: usize, name: str) -> Option<str> {
 		let from = at - self.finder.source.start;
 		let mapped = self.analysis.unchanged(
 			self.finder.source.path,
@@ -192,15 +192,15 @@ impl Receiver {
 			from + name.len,
 		);
 		if mapped is None {
-			return Option(str)::None();
+			return Option<str>::None();
 		}
 		let types = self.analysis.keys_at(self.finder.source.path, mapped.or_panic());
-		if types.len == 0 { Option(str)::None() } else { Option(str)::Some(types[0]) }
+		if types.len == 0 { Option<str>::None() } else { Option<str>::Some(types[0]) }
 	}
 
-	mut method& call_type(tokens: &Vec(Token), callee: usize, at: usize) -> Option(String) {
+	mut method& call_type(tokens: &Vec<Token>, callee: usize, at: usize) -> Option<String> {
 		if !is_word(tokens, callee, "") {
-			return Option(String)::None();
+			return Option<String>::None();
 		}
 		let target = if is_punct(tokens, callee - 1, "::") {
 			self.finder.path(tokens, callee, at)
@@ -211,25 +211,25 @@ impl Receiver {
 			)
 		};
 		if target is None || target.or_panic().is_module() {
-			return Option(String)::None();
+			return Option<String>::None();
 		}
 		let found = *self.finder.evaluator.tree.nodes.try_index(target.or_panic().node).or_panic();
 		if found.kind != FUNCTION {
-			return Option(String)::None();
+			return Option<String>::None();
 		}
 		let result = self.finder.evaluator.tree.declarations
 			.try_index(Function::of(&found).declaration)
 			.or_panic().result;
 		if result == NONE {
-			return Option(String)::None();
+			return Option<String>::None();
 		}
 		if self.finder.is_self(result) && is_word(tokens, callee - 2, "") {
-			return Option(String)::Some(key_of(tokens.try_index(callee - 2).or_panic().text));
+			return Option<String>::Some(key_of(tokens.try_index(callee - 2).or_panic().text));
 		}
 		self.spelled(result)
 	}
 
-	method& spelled(node: usize) -> Option(String) {
+	method& spelled(node: usize) -> Option<String> {
 		let at = self.finder.evaluator.tree.nodes.try_index(node).or_panic().at;
 		let file = self.finder.evaluator.sources.file_at(at);
 		let from = at - file.start;
@@ -237,12 +237,12 @@ impl Receiver {
 			from -= 1;
 		}
 		let shown = type_text(file.text, from);
-		if shown.len == 0 { Option(String)::None() } else { Option(String)::Some(key_of(shown)) }
+		if shown.len == 0 { Option<String>::None() } else { Option<String>::Some(key_of(shown)) }
 	}
 }
 
 /// The first token of the chain of names, calls, indexes and `?` that ends at `end`.
-fn chain_start(tokens: &Vec(Token), end: usize) -> usize {
+fn chain_start(tokens: &Vec<Token>, end: usize) -> usize {
 	let at = end;
 	while at < tokens.len {
 		if is_punct(tokens, at, "?") {
@@ -278,7 +278,7 @@ fn key_of(shown: str) -> String {
 		}
 	}
 	let key = String::new();
-	let closers = Vec(u8)::new();
+	let closers = Vec<u8>::new();
 	let i: usize = 0;
 	while i < text.len {
 		let byte = text[i];
@@ -315,14 +315,14 @@ fn word_capital(text: str, end: usize) -> bool {
 }
 
 /// What `?` leaves of a `Result` or an `Option` shown as `key`: its first argument.
-fn tried(key: str) -> Option(String) {
+fn tried(key: str) -> Option<String> {
 	let open = key.find('<');
 	if open is None {
-		return Option(String)::None();
+		return Option<String>::None();
 	}
 	let head = key.try_slice(0, open.or_panic()).or_panic();
 	if head != "Result" && head != "Option" {
-		return Option(String)::None();
+		return Option<String>::None();
 	}
 	let depth: usize = 0;
 	let i = open.or_panic() + 1;
@@ -332,11 +332,11 @@ fn tried(key: str) -> Option(String) {
 		} else if (key[i] == '>' || key[i] == ')') && depth > 0 {
 			depth -= 1;
 		} else if (key[i] == ',' || key[i] == '>') && depth == 0 {
-			return Option(String)::Some(key_of(key.try_slice(open.or_panic() + 1, i).or_panic()));
+			return Option<String>::Some(key_of(key.try_slice(open.or_panic() + 1, i).or_panic()));
 		}
 		i += 1;
 	}
-	Option(String)::None()
+	Option<String>::None()
 }
 
 /// The type written at `from`: names, paths, borrows and balanced brackets, up to where it ends.

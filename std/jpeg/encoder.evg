@@ -25,19 +25,19 @@ type Encoder = struct {
 	height: usize;
 	halved: bool;
 	components: usize;
-	rasters: Vec(Raster);
+	rasters: Vec<Raster>;
 	sources: array(usize, 4);
 	firsts: array(usize, 4);
-	steps: Vec(Vec(u16));
+	steps: Vec<Vec<u16>>;
 	luma: Quantizer;
 	chroma: Quantizer;
 } where {
 	fact few = 1 <= self.components && self.components <= 3;
 };
 
-fn scaled_table(base: str, quality: usize) -> Vec(u16) where quality >= 1 && quality <= 100 {
+fn scaled_table(base: str, quality: usize) -> Vec<u16> where quality >= 1 && quality <= 100 {
 	let scale = if quality < 50 { 5000 / quality } else { 200 - 2 * quality };
-	let table = Vec(u16)::new();
+	let table = Vec<u16>::new();
 	for at in 0..base.len {
 		table.push(((base.data[at].into_usize() * scale + 50) / 100).max(1).min(32767).into_u16());
 	}
@@ -168,7 +168,7 @@ impl Encoder {
 		}
 	}
 
-	method& walk() -> Vec(Coded) {
+	method& walk() -> Vec<Coded> {
 		let blocks = Blocks::new();
 		let last: i64 = 0;
 		for mcu_row in 0..self.mcu_rows() {
@@ -206,7 +206,7 @@ impl Encoder {
 		((row / 2) * across + column / 2) * 6 + (row % 2) * 2 + column % 2
 	}
 
-	method& scan(coder: &mut Coder, blocks: &Vec(Coded), stage: &Stage) {
+	method& scan(coder: &mut Coder, blocks: &Vec<Coded>, stage: &Stage) {
 		if stage.all {
 			let lasts: array(i64, 4) = [0; 4];
 			let slots = self.slots();
@@ -243,10 +243,10 @@ impl Encoder {
 		coder.flush_run(table);
 	}
 
-	method& tables(coder: &mut Coder, stage: &Stage) -> Option(String) {
+	method& tables(coder: &mut Coder, stage: &Stage) -> Option<String> {
 		let markers = String::new();
 		if stage.is_dc() && stage.refines() {
-			return Option(String)::Some(markers);
+			return Option<String>::Some(markers);
 		}
 		let first: usize = if stage.all { 0 } else { stage.component.min(1) };
 		let last = if stage.all { self.components().min(2) - 1 } else { first };
@@ -256,7 +256,7 @@ impl Encoder {
 			let counts = if table == 0 { &coder.luma } else { &coder.chroma };
 			let optimised = optimal(&counts.of(!ac));
 			if optimised is None {
-				return Option(String)::None();
+				return Option<String>::None();
 			}
 			let spec = optimised as Some;
 			*coder.tables.try_index((2 * table + ac.into_usize()) & 3).or_panic() = Codes::of(
@@ -267,7 +267,7 @@ impl Encoder {
 			payload.push_str(spec.as_str());
 			put_marker(&mut markers, 0xc4, payload.as_str());
 		}
-		Option(String)::Some(markers)
+		Option<String>::Some(markers)
 	}
 
 	method& start_of_scan(stage: &Stage) -> String {
@@ -290,7 +290,7 @@ impl Encoder {
 		marker
 	}
 
-	method& progressive(blocks: &Vec(Coded), room: usize) -> Option(String) {
+	method& progressive(blocks: &Vec<Coded>, room: usize) -> Option<String> {
 		let coder = Coder::new(Sink::after(self.frame(true), room));
 		let stages = script(self.components());
 		for at in 0..stages.len {
@@ -301,7 +301,7 @@ impl Encoder {
 			self.scan(&mut coder, blocks, stage);
 			let markers = self.tables(&mut coder, stage);
 			if markers is None {
-				return Option(String)::None();
+				return Option<String>::None();
 			}
 			coder.sink.segment((markers as Some).as_str());
 			coder.sink.segment(self.start_of_scan(stage).as_str());
@@ -309,7 +309,7 @@ impl Encoder {
 			self.scan(&mut coder, blocks, stage);
 			coder.sink.align();
 		}
-		Option(String)::Some(coder.sink.finish())
+		Option<String>::Some(coder.sink.finish())
 	}
 
 	method& slots() -> array(usize, 8) {
@@ -320,7 +320,7 @@ impl Encoder {
 		if self.halved { 6 } else { self.components() }
 	}
 
-	method& count(blocks: &Vec(Coded)) -> Option(Vec(Codes)) {
+	method& count(blocks: &Vec<Coded>) -> Option<Vec<Codes>> {
 		let luma = Counts::new();
 		let chroma = Counts::new();
 		let predictions: array(i64, 4) = [0; 4];
@@ -341,20 +341,20 @@ impl Encoder {
 				slot = 0;
 			}
 		}
-		let codes = Vec(Codes)::new();
+		let codes = Vec<Codes>::new();
 		for at in 0..4 {
 			let counts = if at < 2 { &luma } else { &chroma };
 			let spec = optimal(&counts.of(at % 2 == 0));
 			if spec is None {
-				return Option(Vec(Codes))::None();
+				return Option<Vec<Codes>>::None();
 			}
 			codes.push(Codes::of((spec as Some).as_str()));
 		}
-		Option(Vec(Codes))::Some(codes)
+		Option<Vec<Codes>>::Some(codes)
 	}
 
 	method& put(
-		blocks: &Vec(Coded),
+		blocks: &Vec<Coded>,
 		sink: &mut Sink,
 		luma_dc: &Codes,
 		luma_ac: &Codes,
@@ -388,7 +388,7 @@ impl Encoder {
 		}
 	}
 
-	method& header(codes: &Vec(Codes)) -> String {
+	method& header(codes: &Vec<Codes>) -> String {
 		let out = self.frame(false);
 		for table in 0..self.components().min(2) {
 			for class in 0..2 {
@@ -477,7 +477,7 @@ fn encode(image: &Image, quality: usize, halved: bool, coding: Coding) -> Result
 	let side: usize = if halving { 16 } else { 8 };
 	let rows = side * ((height + side - 1) / side);
 	let full = separated(image, grey, side * ((width + side - 1) / side), rows);
-	let rasters = Vec(Raster)::new();
+	let rasters = Vec<Raster>::new();
 	let sources: array(usize, 4) = [0; 4];
 	let firsts: array(usize, 4) = [0, rows, 2 * rows, 0];
 	if halving {
@@ -493,7 +493,7 @@ fn encode(image: &Image, quality: usize, halved: bool, coding: Coding) -> Result
 	}
 	let luma_base: array(u8, 64) = LUMA_QUANT;
 	let chroma_base: array(u8, 64) = CHROMA_QUANT;
-	let steps = Vec(Vec(u16))::new();
+	let steps = Vec<Vec<u16>>::new();
 	steps.push(scaled_table(str { data: &luma_base[0..64], len: 64 }, quality));
 	steps.push(scaled_table(str { data: &chroma_base[0..64], len: 64 }, quality));
 	let encoder = Encoder {
@@ -523,7 +523,7 @@ fn encode(image: &Image, quality: usize, halved: bool, coding: Coding) -> Result
 		}
 		counted as Some
 	} else {
-		let these = Vec(Codes)::new();
+		let these = Vec<Codes>::new();
 		for table in 0..4 {
 			these.push(standard(table));
 		}

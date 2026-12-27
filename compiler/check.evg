@@ -18,22 +18,22 @@ type Check = struct {
 	lowering: &mut Lowering;
 	borrows: Borrows;
 	current: usize;
-	parts: Vec(Span);
-	starts: Vec(usize);
-	owners: Vec(usize);
-	live: Vec(bool);
+	parts: Vec<Span>;
+	starts: Vec<usize>;
+	owners: Vec<usize>;
+	live: Vec<bool>;
 	reachable: bool;
-	moves: Vec(usize);
-	formed: Vec(usize);
-	became: Vec(usize);
-	regions: Vec(Region);
-	jumps: Vec(Jump);
-	firsts: Vec(usize);
-	lasts: Vec(usize);
-	patches: Vec(Patch);
-	extra: Vec(Inst);
+	moves: Vec<usize>;
+	formed: Vec<usize>;
+	became: Vec<usize>;
+	regions: Vec<Region>;
+	jumps: Vec<Jump>;
+	firsts: Vec<usize>;
+	lasts: Vec<usize>;
+	patches: Vec<Patch>;
+	extra: Vec<Inst>;
 	ghost: bool;
-	hollow: Option(Inst);
+	hollow: Option<Inst>;
 };
 
 impl Check {
@@ -42,22 +42,22 @@ impl Check {
 			lowering: lowering,
 			borrows: Borrows::new(lowering.evaluator.types.pointer_size),
 			current: 0,
-			parts: Vec(Span)::new(),
-			starts: Vec(usize)::new(),
-			owners: Vec(usize)::new(),
-			live: Vec(bool)::new(),
+			parts: Vec<Span>::new(),
+			starts: Vec<usize>::new(),
+			owners: Vec<usize>::new(),
+			live: Vec<bool>::new(),
 			reachable: true,
-			moves: Vec(usize)::new(),
-			formed: Vec(usize)::new(),
-			became: Vec(usize)::new(),
-			regions: Vec(Region)::new(),
-			jumps: Vec(Jump)::new(),
-			firsts: Vec(usize)::new(),
-			lasts: Vec(usize)::new(),
-			patches: Vec(Patch)::new(),
-			extra: Vec(Inst)::new(),
+			moves: Vec<usize>::new(),
+			formed: Vec<usize>::new(),
+			became: Vec<usize>::new(),
+			regions: Vec<Region>::new(),
+			jumps: Vec<Jump>::new(),
+			firsts: Vec<usize>::new(),
+			lasts: Vec<usize>::new(),
+			patches: Vec<Patch>::new(),
+			extra: Vec<Inst>::new(),
 			ghost: false,
-			hollow: Option(Inst)::None(),
+			hollow: Option<Inst>::None(),
 		}
 	}
 
@@ -146,7 +146,7 @@ impl Check {
 			self.moves.push(0);
 		}
 		self.reachable = true;
-		self.hollow = Option(Inst)::None();
+		self.hollow = Option<Inst>::None();
 		self.regions.clear();
 		self.jumps.clear();
 		self.patches.clear();
@@ -173,7 +173,7 @@ impl Check {
 		if self.hollow is Some {
 			self.unfilled(self.hollow as Some);
 		}
-		let output = Vec(Inst)::new();
+		let output = Vec<Inst>::new();
 		for i in 0..self.firsts.len {
 			let next = self.firsts[i];
 			while next != 0 {
@@ -270,7 +270,7 @@ impl Check {
 			if kind == Inst::IF && self.reachable {
 				self.used(inst.from, inst.size, inst.at);
 			}
-			let saved = if kind == Inst::BLOCK { Vec(bool)::new() } else { self.live.copy() };
+			let saved = if kind == Inst::BLOCK { Vec<bool>::new() } else { self.live.copy() };
 			self.regions.push(Region {
 				kind: kind,
 				slots: inst.number,
@@ -280,7 +280,7 @@ impl Check {
 			});
 		} else if kind == Inst::ELSE {
 			let top = self.regions.len - 1;
-			let then = replace(Vec(bool))(
+			let then = replace(Vec<bool>)(
 				&mut self.live,
 				self.regions.try_index(top).or_panic().saved.copy(),
 			);
@@ -320,7 +320,7 @@ impl Check {
 			} else if self.kind(inst.ty) != TypeInfo::UNION
 				&& self.whole(inst.ty, inst.at).count != 0
 			{
-				self.hollow = Option(Inst)::Some(inst);
+				self.hollow = Option<Inst>::Some(inst);
 			}
 			self.write(inst.to, inst.size, inst.ty, index, inst.at);
 		} else if kind == Inst::STORE {
@@ -388,7 +388,7 @@ impl Check {
 			|| inst.kind == Inst::COPY
 			|| inst.kind == Inst::BUILT;
 		if inst.kind == Inst::STORE && same && inst.size == taken.size {
-			self.hollow = Option(Inst)::None();
+			self.hollow = Option<Inst>::None();
 			self.step(inst, index);
 		} else if local && inst.to.slot != taken.pointer.slot {
 			let quiet = self.extra.len;
@@ -873,7 +873,7 @@ impl Check {
 			size: 0,
 			vague: false,
 			alignment: 1,
-			incoming: Option(usize)::None(),
+			incoming: Option<usize>::None(),
 			ty: signature.result,
 			name: "",
 			at: 0,
@@ -911,7 +911,7 @@ impl Check {
 				alignment: self.lowering.evaluator.types.all
 					.try_index(leaf.ty)
 					.or_panic().alignment,
-				incoming: Option(usize)::None(),
+				incoming: Option<usize>::None(),
 				ty: leaf.ty,
 				name: "",
 				at: inst.at,
@@ -990,13 +990,13 @@ impl Check {
 		self.attach(index, start);
 	}
 
-	mut method& meet(other: &Vec(bool)) {
+	mut method& meet(other: &Vec<bool>) {
 		for i in 0..self.live.len {
 			self.live[i] = self.live[i] && *other.try_index(i).or_panic();
 		}
 	}
 
-	mut method& settle(path: &Vec(bool)) {
+	mut method& settle(path: &Vec<bool>) {
 		let i = self.owners.len;
 		while i != 0 {
 			i -= 1;

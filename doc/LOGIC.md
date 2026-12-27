@@ -225,7 +225,7 @@ Moving a value keeps what it is. An `owned` pointer copied to a new place is
 the same pointer, so what it points at has the same address; a union is the
 union of the parts it holds; and `replace` promises `*slot == value` and
 `result == old(*slot)`. So after
-`replace(Option(Frame))(&mut slot, Option(Frame)::Some(frame))`,
+`replace(Option<Frame>)(&mut slot, Option<Frame>::Some(frame))`,
 `address(&*((slot as Some).memory))` is the `address(&*frame.memory)` read
 before (`tests/address_moves.evg`).
 
@@ -1215,7 +1215,7 @@ pointer, so `to@clean == to` is not known.
 
 Any other pointer would point at what is there now, so a value that may
 hold one is refused: a `&`, an `owned` or a `shared`, alone or inside a
-struct, a tuple, a closure, an array or a union (so an `Option(&T)` and a
+struct, a tuple, a closure, an array or a union (so an `Option<&T>` and a
 `Vec`), and a generic `T`. Read the part you need instead: `(*count)@name`,
 `items.len@name`.
 

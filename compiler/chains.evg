@@ -10,16 +10,16 @@ use sized::Sized;
 use zeros::Zeros;
 
 type Chains = struct {
-	uses: Vec(usize);
-	seen: Vec(usize);
-	labels: Vec(usize);
+	uses: Vec<usize>;
+	seen: Vec<usize>;
+	labels: Vec<usize>;
 	depth: usize;
-	links: Vec(usize);
-	left: Vec(bool);
-	marked: Vec(usize);
-	flips: Vec(usize);
-	lifted: Vec(Inst);
-	output: Vec(Inst);
+	links: Vec<usize>;
+	left: Vec<bool>;
+	marked: Vec<usize>;
+	flips: Vec<usize>;
+	lifted: Vec<Inst>;
+	output: Vec<Inst>;
 };
 
 impl Chains {
@@ -30,25 +30,25 @@ impl Chains {
 
 	fn new() -> Self {
 		Self {
-			uses: Vec(usize)::new(),
-			seen: Vec(usize)::new(),
-			labels: Vec(usize)::new(),
+			uses: Vec<usize>::new(),
+			seen: Vec<usize>::new(),
+			labels: Vec<usize>::new(),
 			depth: 0,
-			links: Vec(usize)::new(),
-			left: Vec(bool)::new(),
-			marked: Vec(usize)::new(),
-			flips: Vec(usize)::new(),
-			lifted: Vec(Inst)::new(),
-			output: Vec(Inst)::new(),
+			links: Vec<usize>::new(),
+			left: Vec<bool>::new(),
+			marked: Vec<usize>::new(),
+			flips: Vec<usize>::new(),
+			lifted: Vec<Inst>::new(),
+			output: Vec<Inst>::new(),
 		}
 	}
 
-	mut method& count(evaluator: &Evaluator, routine: &Routine, arguments: &Vec(Sized)) {
-		self.uses = Vec(usize)::filled(0, routine.slots.len);
+	mut method& count(evaluator: &Evaluator, routine: &Routine, arguments: &Vec<Sized>) {
+		self.uses = Vec<usize>::filled(0, routine.slots.len);
 		while self.seen.len < routine.slots.len {
 			self.seen.push(0);
 		}
-		self.left = Vec(bool)::filled(false, routine.insts.len);
+		self.left = Vec<bool>::filled(false, routine.insts.len);
 		self.marked.clear();
 		self.flips.clear();
 		let before: usize = Inst::BLOCK;
@@ -98,8 +98,8 @@ impl Chains {
 		}
 	}
 
-	mut method& loosen(insts: &mut Vec(Inst)) {
-		self.left = Vec(bool)::filled(false, insts.len);
+	mut method& loosen(insts: &mut Vec<Inst>) {
+		self.left = Vec<bool>::filled(false, insts.len);
 		let spare: usize = 0;
 		for at in 0..insts.len {
 			let kind = insts[at].kind;
@@ -159,7 +159,7 @@ impl Chains {
 			);
 		}
 		if self.marked.len != 0 || self.flips.len != 0 {
-			let flat = Vec(Inst)::new();
+			let flat = Vec<Inst>::new();
 			self.flatten(
 				&(program.routines.try_index(index) as Some).insts,
 				&program.arguments,
@@ -183,11 +183,11 @@ impl Chains {
 	}
 
 	method& flatten(
-		insts: &Vec(Inst),
-		arguments: &Vec(Sized),
+		insts: &Vec<Inst>,
+		arguments: &Vec<Sized>,
 		from: usize,
 		to: usize,
-		out: &mut Vec(Inst),
+		out: &mut Vec<Inst>,
 	) {
 		let at = from;
 		while at < to {
@@ -230,7 +230,7 @@ impl Chains {
 		}
 	}
 
-	mut method& confirm(evaluator: &Evaluator, insts: &Vec(Inst), arguments: &Vec(Sized)) {
+	mut method& confirm(evaluator: &Evaluator, insts: &Vec<Inst>, arguments: &Vec<Sized>) {
 		let kept: usize = 0;
 		for i in 0..self.marked.len {
 			if nested(insts, arguments, self.marked[i]) != 0
@@ -251,7 +251,7 @@ impl Chains {
 		self.flips.truncate(kept);
 	}
 
-	method& only(insts: &Vec(Inst), arguments: &Vec(Sized), at: usize) -> bool {
+	method& only(insts: &Vec<Inst>, arguments: &Vec<Sized>, at: usize) -> bool {
 		let last = at;
 		let next = after(insts, at);
 		while next != 0 && link(insts, next) != NEITHER {
@@ -268,8 +268,8 @@ impl Chains {
 
 	method& negated(
 		evaluator: &Evaluator,
-		insts: &Vec(Inst),
-		arguments: &Vec(Sized),
+		insts: &Vec<Inst>,
+		arguments: &Vec<Sized>,
 		at: usize,
 	) -> bool {
 		let inst = insts.try_index(at).or_panic();
@@ -299,7 +299,7 @@ impl Chains {
 			&& *self.uses.try_index(tested.place.slot).or_panic() == 2
 	}
 
-	mut method& walk(zeros: &Zeros, insts: &Vec(Inst), from: usize, to: usize) {
+	mut method& walk(zeros: &Zeros, insts: &Vec<Inst>, from: usize, to: usize) {
 		let at = from;
 		while at < to {
 			let next = if insts.try_index(at).or_panic().kind == Inst::IF {
@@ -316,7 +316,7 @@ impl Chains {
 		}
 	}
 
-	mut method& tested(zeros: &Zeros, insts: &Vec(Inst), at: usize) -> usize {
+	mut method& tested(zeros: &Zeros, insts: &Vec<Inst>, at: usize) -> usize {
 		let next = self.chain(zeros, insts, at);
 		let test = *insts.try_index(at).or_panic();
 		if next != 0 {
@@ -329,7 +329,7 @@ impl Chains {
 		at + 1
 	}
 
-	mut method& turned(zeros: &Zeros, insts: &Vec(Inst), test: Inst, at: usize) -> usize {
+	mut method& turned(zeros: &Zeros, insts: &Vec<Inst>, test: Inst, at: usize) -> usize {
 		let end = close(insts, at);
 		let other = otherwise(insts, at, end);
 		let then = if other != 0 { other } else { end };
@@ -369,7 +369,7 @@ impl Chains {
 		self.output.push(inst);
 	}
 
-	mut method& chain(zeros: &Zeros, insts: &Vec(Inst), at: usize) -> usize {
+	mut method& chain(zeros: &Zeros, insts: &Vec<Inst>, at: usize) -> usize {
 		let kind = link(insts, at);
 		let base = self.links.len;
 		let last = at;
@@ -390,7 +390,7 @@ impl Chains {
 		next
 	}
 
-	mut method& alone(zeros: &Zeros, insts: &Vec(Inst), base: usize, last: usize) -> bool {
+	mut method& alone(zeros: &Zeros, insts: &Vec<Inst>, base: usize, last: usize) -> bool {
 		*self.seen.try_index(insts.try_index(last).or_panic().from.slot).or_panic() += 1;
 		for i in base..self.links.len {
 			let test = *insts.try_index(self.links[i]).or_panic();
@@ -415,7 +415,7 @@ impl Chains {
 
 	mut method& thread(
 		zeros: &Zeros,
-		insts: &Vec(Inst),
+		insts: &Vec<Inst>,
 		kind: usize,
 		base: usize,
 		last: usize,
@@ -491,7 +491,7 @@ impl Chains {
 
 	mut method& leave(
 		zeros: &Zeros,
-		insts: &Vec(Inst),
+		insts: &Vec<Inst>,
 		base: usize,
 		last: usize,
 		exit: usize,
@@ -507,7 +507,7 @@ impl Chains {
 		last + 3
 	}
 
-	mut method& inside(zeros: &Zeros, insts: &Vec(Inst), from: usize, to: usize, label: usize) {
+	mut method& inside(zeros: &Zeros, insts: &Vec<Inst>, from: usize, to: usize, label: usize) {
 		self.labels.push(label);
 		self.walk(zeros, insts, from, to);
 		self.labels.pop();
@@ -572,7 +572,7 @@ impl Chains {
 	}
 }
 
-fn opener(insts: &Vec(Inst), end: usize) -> usize {
+fn opener(insts: &Vec<Inst>, end: usize) -> usize {
 	let depth: usize = 0;
 	let at = end;
 	while at > 0 {
@@ -590,7 +590,7 @@ fn opener(insts: &Vec(Inst), end: usize) -> usize {
 	0
 }
 
-fn nested(insts: &Vec(Inst), arguments: &Vec(Sized), at: usize) -> usize {
+fn nested(insts: &Vec<Inst>, arguments: &Vec<Sized>, at: usize) -> usize {
 	let end = close(insts, at);
 	if end < at + 4 {
 		return 0;
@@ -625,8 +625,8 @@ fn nested(insts: &Vec(Inst), arguments: &Vec(Sized), at: usize) -> usize {
 }
 
 fn read_count(
-	insts: &Vec(Inst),
-	arguments: &Vec(Sized),
+	insts: &Vec<Inst>,
+	arguments: &Vec<Sized>,
 	from: usize,
 	to: usize,
 	slot: usize,
@@ -651,7 +651,7 @@ fn read_count(
 	found
 }
 
-fn uses_slot(inst: &Inst, arguments: &Vec(Sized), slot: usize) -> bool {
+fn uses_slot(inst: &Inst, arguments: &Vec<Sized>, slot: usize) -> bool {
 	if inst.kind == Inst::OP || inst.kind == Inst::CALL {
 		for i in 0..inst.count {
 			if arguments.try_index(inst.list + i).or_panic().place.slot == slot {
@@ -662,7 +662,7 @@ fn uses_slot(inst: &Inst, arguments: &Vec(Sized), slot: usize) -> bool {
 	inst.to.slot == slot || inst.from.slot == slot || inst.pointer.slot == slot
 }
 
-fn link(insts: &Vec(Inst), at: usize) -> usize {
+fn link(insts: &Vec<Inst>, at: usize) -> usize {
 	let end = close(insts, at);
 	let last = insts.try_index(end - 1).or_panic();
 	if !(last.kind == Inst::COPY || last.kind == Inst::LOAD)
@@ -678,7 +678,7 @@ fn link(insts: &Vec(Inst), at: usize) -> usize {
 	if other == at + 1 { Chains::EITHER } else { Chains::NEITHER }
 }
 
-fn after(insts: &Vec(Inst), at: usize) -> usize {
+fn after(insts: &Vec<Inst>, at: usize) -> usize {
 	let next = close(insts, at) + 1;
 	let tested = insts.try_index(at).or_panic().from;
 	if next < insts.len

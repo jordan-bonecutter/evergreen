@@ -5,9 +5,9 @@ use std::result::Result;
 /// A hash table from `K` to `V`, open addressing with linear probing; `K` needs `hash` and `eq`.
 ideal fn HashMap(K: type, V: type) -> type {
 	struct {
-		keys: Vec(K);
-		values: Vec(V);
-		slots: Vec(usize);
+		keys: Vec<K>;
+		values: Vec<V>;
+		slots: Vec<usize>;
 	} impl {
 		/// An empty map with room for four keys; out of memory is a panic.
 		fn new() -> Self {
@@ -20,13 +20,13 @@ ideal fn HashMap(K: type, V: type) -> type {
 
 		/// An empty map with room for four keys, or `OutOfMemory`.
 		fn try_new() -> Result<Self, OutOfMemory> {
-			let slots = Vec(usize)::try_filled(0, 8);
+			let slots = Vec<usize>::try_filled(0, 8);
 			if slots is Err {
 				return Result<Self, OutOfMemory>::Err(slots.error());
 			}
 			Result<Self, OutOfMemory>::Ok(Self {
-				keys: Vec(K)::new(),
-				values: Vec(V)::new(),
+				keys: Vec<K>::new(),
+				values: Vec<V>::new(),
 				slots: slots.or_panic(),
 			})
 		}
@@ -53,12 +53,12 @@ ideal fn HashMap(K: type, V: type) -> type {
 		}
 
 		/// The value for `key`, or `None`.
-		method& get(key: &K) -> Option(&const V) {
+		method& get(key: &K) -> Option<&const V> {
 			let entry = *self.slots.try_index(self.slot(key)).or_panic();
 			if entry == 0 {
-				return Option(&const V)::None();
+				return Option<&const V>::None();
 			}
-			Option(&const V)::Some(self.values.try_index(entry - 1).or_panic())
+			Option<&const V>::Some(self.values.try_index(entry - 1).or_panic())
 		}
 
 		/// The value for `key`; aborts when it is absent. `map[&key]` calls this.
@@ -87,23 +87,23 @@ ideal fn HashMap(K: type, V: type) -> type {
 		}
 
 		/// Probes once: the value already held for `key`, or `None` after inserting `value`.
-		mut method& get_or_insert(key: K, value: V) -> Option(&V) {
+		mut method& get_or_insert(key: K, value: V) -> Option<&V> {
 			if self.keys.len * 2 >= self.slots.len {
 				self.grow();
 			}
 			let at = self.slot(&key);
 			let entry = *self.slots.try_index(at).or_panic();
 			if entry != 0 {
-				return Option(&V)::Some(self.values.try_index(entry - 1).or_panic());
+				return Option<&V>::Some(self.values.try_index(entry - 1).or_panic());
 			}
 			self.keys.push(key);
 			self.values.push(value);
 			*(self.slots.try_index(at) as Some) = self.keys.len;
-			Option(&V)::None()
+			Option<&V>::None()
 		}
 
 		mut method& grow() {
-			self.slots = Vec(usize)::filled(0, self.slots.len * 2);
+			self.slots = Vec<usize>::filled(0, self.slots.len * 2);
 			for entry in 0..self.keys.len {
 				let at = self.slot(self.keys.index(entry));
 				*self.slots.try_index(at).or_panic() = entry + 1;

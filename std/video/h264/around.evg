@@ -3,19 +3,19 @@ use std::video::h264::info::INTRA_8X8;
 use std::video::h264::info::Info;
 
 type Around = struct {
-	left: Option(&const Info);
-	top: Option(&const Info);
-	right: Option(&const Info);
-	corner: Option(&const Info);
+	left: Option<&const Info>;
+	top: Option<&const Info>;
+	right: Option<&const Info>;
+	corner: Option<&const Info>;
 };
 
-fn find(infos: &const Vec(Info), address: usize, present: bool, slice: u32) -> Option(&const Info) {
+fn find(infos: &const Vec<Info>, address: usize, present: bool, slice: u32) -> Option<&const Info> {
 	if !present {
-		return Option(&const Info)::None();
+		return Option<&const Info>::None();
 	}
 	let found = infos.try_index(address);
 	if found is None || (found as Some).slice != slice {
-		return Option(&const Info)::None();
+		return Option<&const Info>::None();
 	}
 	found
 }
@@ -25,7 +25,7 @@ fn raster(x: usize, y: usize) -> usize ensures result < 16 {
 }
 
 impl Around {
-	fn of(infos: &const Vec(Info), address: usize, x: usize, columns: usize, slice: u32) -> Around {
+	fn of(infos: &const Vec<Info>, address: usize, x: usize, columns: usize, slice: u32) -> Around {
 		let above = address >= columns;
 		Around {
 			left: find(infos, address - 1, x > 0, slice),
@@ -41,19 +41,19 @@ impl Around {
 		x: usize,
 		y: usize,
 		left: bool,
-	) -> Option(u8) {
+	) -> Option<u8> {
 		if left && x > 0 {
-			return Option(u8)::Some(counts[(base + raster(x - 1, y)) % 48]);
+			return Option<u8>::Some(counts[(base + raster(x - 1, y)) % 48]);
 		}
 		if !left && y > 0 {
-			return Option(u8)::Some(counts[(base + raster(x, y - 1)) % 48]);
+			return Option<u8>::Some(counts[(base + raster(x, y - 1)) % 48]);
 		}
 		let other = if left { self.left } else { self.top };
 		if other is None {
-			return Option(u8)::None();
+			return Option<u8>::None();
 		}
 		let at = if left { raster(3, y) } else { raster(x, 3) };
-		Option(u8)::Some((other as Some).counts[(base + at) % 48])
+		Option<u8>::Some((other as Some).counts[(base + at) % 48])
 	}
 
 	method& chroma_count(
@@ -63,21 +63,21 @@ impl Around {
 		x: usize,
 		y: usize,
 		left: bool,
-	) -> Option(u8) {
+	) -> Option<u8> {
 		let start = base.min(32);
 		let last = rows.max(1) - 1;
 		if left && x > 0 {
-			return Option(u8)::Some(counts[(start + y * 2) % 48]);
+			return Option<u8>::Some(counts[(start + y * 2) % 48]);
 		}
 		if !left && y > 0 {
-			return Option(u8)::Some(counts[(start + (y - 1) * 2 + (x & 1)) % 48]);
+			return Option<u8>::Some(counts[(start + (y - 1) * 2 + (x & 1)) % 48]);
 		}
 		let other = if left { self.left } else { self.top };
 		if other is None {
-			return Option(u8)::None();
+			return Option<u8>::None();
 		}
 		let at = if left { start + y * 2 + 1 } else { start + last * 2 + (x & 1) };
-		Option(u8)::Some((other as Some).counts[at % 48])
+		Option<u8>::Some((other as Some).counts[at % 48])
 	}
 
 	method& mode(modes: &array(u8, 16), x: usize, y: usize, left: bool, constrained: bool) -> i32 {
@@ -103,7 +103,7 @@ impl Around {
 	}
 }
 
-fn context(a: Option(u8), b: Option(u8)) -> i32 {
+fn context(a: Option<u8>, b: Option<u8>) -> i32 {
 	if a is Some && b is Some {
 		return ((a as Some).into_i32() + (b as Some).into_i32() + 1) >> 1;
 	}
