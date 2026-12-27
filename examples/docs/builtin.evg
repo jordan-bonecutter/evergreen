@@ -1,0 +1,55 @@
+type Builtin = struct {
+	name: str;
+	spelled: str;
+	text: str;
+};
+
+impl Builtin {
+	fn table(basics: str) -> Vec<Self> {
+		let found = Vec<Self>::new();
+		let start = basics.find_str("\n## Types\n");
+		if start is None {
+			return found;
+		}
+		let inside = false;
+		for line in basics.after(start.unwrap()).lines() {
+			if line.starts_with("| `") {
+				inside = true;
+				let read = Self::read(line);
+				if read is Some {
+					found.push(read.unwrap());
+				}
+			} else if inside && !line.starts_with("|") {
+				return found;
+			}
+		}
+		found
+	}
+
+	fn read(line: str) -> Option<Self> {
+		let row = Row::read(line);
+		let inner = line.try_after(3);
+		if row is None || inner is None {
+			return Option<Self>::None();
+		}
+		let inner = inner.unwrap();
+		let close = inner.find('`');
+		if close is None {
+			return Option<Self>::None();
+		}
+		let spelled = inner.try_slice(0, close.unwrap());
+		if spelled is None {
+			return Option<Self>::None();
+		}
+		let spelled = spelled.unwrap();
+		let end = word_end(spelled, 0);
+		if end == 0 || (end < spelled.len && spelled.data[end] != '(') {
+			return Option<Self>::None();
+		}
+		let name = spelled.slice(0, end);
+		if is_keyword(name) {
+			return Option<Self>::None();
+		}
+		Option<Self>::Some(Self { name: name, spelled: spelled, text: row.unwrap().text })
+	}
+}

@@ -1,4 +1,5 @@
 use backend;
+use bundle::attach;
 use check::Check;
 use repeats::reuse;
 use routine::returners;
@@ -26,7 +27,14 @@ use joins::settle;
 use roots::Roots;
 use selects::choose;
 use stack_backend;
+use platform::system::close;
+use platform::system::dup2;
+use platform::system::exit;
+use platform::system::fork;
+use platform::system::pipe2;
 use platform::system::variable;
+use platform::system::wait4;
+use std::fs::read_more;
 use std::env::argument;
 use std::fs::write_executable;
 use unwritten::unwritten;
@@ -34,6 +42,8 @@ use value::Value;
 use trace::trace;
 use verifier::Verifier;
 use words::part;
+
+const ATTEMPTS = 64;
 
 fn main() {
 	if argument(1).is_some() && argument(1).unwrap() == "fmt" {
@@ -43,21 +53,103 @@ fn main() {
 		start_module();
 	}
 	let options = Options::read();
-	let evaluator = Evaluator::new(Roots {
-		core: join(options.home, "core"),
-		std: join(options.home, "std"),
-		machines: join(options.home, "machines"),
-		machine: join(options.home, "machines/{options.machine}".leak().as_str()),
-		platforms: join(options.home, "platforms"),
-		platform: join(options.home, "platforms/{options.platform}".leak().as_str()),
-		program: parent(options.input),
-		library: options.library,
-		alone: "",
-	});
+	let skips = Vec(usize)::new();
+	let printed = Vec(String)::new();
+	while true {
+		let ends: array(i32, 2) = [0, 0];
+		pipe2(&mut ends, 0);
+		let id = fork();
+		if id == 0 {
+			dup2(ends[1].into_isize(), 2);
+			close(ends[0].into_isize());
+			close(ends[1].into_isize());
+			compile(options, skips);
+			exit(0);
+		}
+		close(ends[1].into_isize());
+		let text = String::new();
+		let more = read_more(ends[0].into_isize(), &mut text);
+		while more.is_some() && more.unwrap() != 0 {
+			more = read_more(ends[0].into_isize(), &mut text);
+		}
+		close(ends[0].into_isize());
+		let status: i32 = 0;
+		wait4(id, &mut status, 0, 0);
+		let blamed = Option(usize)::None();
+		let said = String::new();
+		split(text.as_str(), &mut blamed, &mut said);
+		if printed.len == 0 || (status != 0 && blamed.is_some() && !printed.contains(&said)) {
+			eprint(said.as_str());
+			printed.push(said.copy());
+		}
+		if status == 0 {
+			if skips.len != 0 {
+				exit(1);
+			}
+			return;
+		}
+		if blamed.is_none()
+			|| skips.contains(&blamed.unwrap())
+			|| skips.len == ATTEMPTS
+			|| printed.last().as_str() != said.as_str()
+		{
+			if skips.len != 0 {
+				eprint("further checks were not run after this error\n");
+			}
+			exit(1);
+		}
+		skips.push(blamed.unwrap());
+	}
+}
+
+fn split(text: str, blamed: &mut Option(usize), said: &mut String) {
+	let line = String::new();
+	for i in 0..text.len {
+		let byte = text[i];
+		line.bytes.push(byte);
+		if byte == 10 {
+			let marked = line.as_str();
+			if marked.len > 1 && marked[0] == 1 {
+				*blamed = Option(usize)::Some(digits(marked));
+			} else {
+				said.push_str(marked);
+			}
+			line = String::new();
+		}
+	}
+	said.push_str(line.as_str());
+}
+
+fn digits(marked: str) -> usize {
+	let value: usize = 0;
+	for i in 1..marked.len {
+		let byte = marked[i];
+		if byte >= 48 && byte <= 57 && value < 100000000000 {
+			value = value * 10 + (byte - 48).into_usize();
+		}
+	}
+	value
+}
+
+fn compile(options: Options, skips: Vec(usize)) {
+	let carried = options.carried();
+	let evaluator = Evaluator::new(
+		Roots::new(
+			options.homes,
+			options.machine,
+			options.platform,
+			parent(options.input),
+			options.library,
+			"",
+			options.bundle,
+		)
+	);
 	let machine = evaluator.target_module("machine");
 	evaluator.types.pointer_size = pointer_size(&mut evaluator, machine);
 	let registers = evaluator.member(machine, "registers", 0).is_some();
 	let lowering = Lowering::new(&mut evaluator);
+	lowering.unverified = skips.copy();
+	lowering.reporting = true;
 	if options.library {
 		for index in 0..options.inputs.len {
 			lowering.evaluator.load(*options.inputs.try_index(index).unwrap(), 0);
@@ -73,7 +165,7 @@ fn main() {
 	let proofs = Proofs::open(options.compiler);
 	Verifier::new(&mut lowering, &mut check.borrows, &mut proofs).all();
 	proofs.proven.save();
-	if options.library {
+	if options.library || skips.len != 0 {
 		return;
 	}
 	Inline::new(&mut lowering.program, lowering.apart()).all();
@@ -102,6 +194,9 @@ fn main() {
 		sound(&evaluator, &lowering.program);
 	}
 	let bytes = emit(&mut evaluator, &lowering.program, machine, options.check);
+	if carried.is_some() {
+		attach(&mut bytes, carried.unwrap());
+	}
 	if options.stamp {
 		stamp(&mut bytes, options.stamp_id);
 	}
@@ -144,7 +239,10 @@ fn entered(lowering: &mut Lowering, main: usize) -> usize {
 		return main;
 	}
 	let finish = lowering.evaluator.function_named(
-		lowering.evaluator.load(join(lowering.evaluator.roots.std, "finish.evg"), 0),
+		lowering.evaluator.load(
+			lowering.evaluator.roots.file_in(lowering.evaluator.roots.std, "finish.evg"),
+			0,
+		),
 		"finish",
 		0,
 	);

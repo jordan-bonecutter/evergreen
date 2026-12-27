@@ -161,10 +161,20 @@ impl Cx<'_, '_> {
         }
     }
 
+    fn rooms(&self, found: TypeId, want: TypeId) -> bool {
+        match (self.low.eval.kind(found), self.low.eval.kind(want)) {
+            (Kind::ArrayHead(items), Kind::ArrayHead(room)) => match self.low.eval.kind(*room) {
+                Kind::Union(members) => members.contains(items),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
     fn fits(&mut self, found: TypeId, want: TypeId, span: Span) -> Res<()> {
         let relaxed = match (self.low.eval.kind(found), self.low.eval.kind(want)) {
             (Kind::Never, _) => true,
-            (Kind::Ref(_, found), Kind::Ref(_, want)) => found == want,
+            (Kind::Ref(_, found), Kind::Ref(_, want)) => found == want || self.rooms(*found, *want),
             (_, Kind::Union(members)) => members.contains(&found),
             _ => false,
         };
@@ -234,7 +244,7 @@ impl Cx<'_, '_> {
             ExprKind::Name(name) => self.local(name).is_some(),
             ExprKind::Int(_) | ExprKind::Str(_) | ExprKind::Bool(_) | ExprKind::Unit | ExprKind::Struct(_) | ExprKind::MakeType(..) | ExprKind::Fn(_) | ExprKind::Forall => false,
             ExprKind::Path(base, _) | ExprKind::Field(base, _) | ExprKind::Unary(_, base) | ExprKind::Ref(_, base) => self.mentions_local(base),
-            ExprKind::Call(callee, arguments) => self.mentions_local(callee) || any(arguments),
+            ExprKind::Call(callee, arguments) => matches!(&callee.kind, ExprKind::Name(name) if name == "forge") || self.mentions_local(callee) || any(arguments),
             ExprKind::Index(left, right) | ExprKind::Slice(left, right) | ExprKind::Binary(_, left, right) | ExprKind::As(left, right) | ExprKind::Repeat(left, right) => self.mentions_local(left) || self.mentions_local(right),
             ExprKind::Literal(ty, fields) => self.mentions_local(ty) || fields.iter().any(|(_, value)| self.mentions_local(value)),
             ExprKind::List(items) => items.iter().any(|item| self.mentions_local(item)),
@@ -728,6 +738,7 @@ impl Cx<'_, '_> {
         let piecewise = matches!(expr.kind, ExprKind::As(..) | ExprKind::Literal(..)) || (array && matches!(expr.kind, ExprKind::List(_) | ExprKind::Repeat(..)));
         if let ExprKind::Call(callee, arguments) = &expr.kind
             && !matches!(callee.kind, ExprKind::Field(..))
+            && !matches!(&callee.kind, ExprKind::Name(name) if name == "forge")
             && let Some(Value::Fn(template)) = self.ideal(callee)?
             && self.told(template, arguments.len())
         {
@@ -754,6 +765,12 @@ impl Cx<'_, '_> {
                 {
                     let receiver = self.expr(receiver, None)?;
                     return self.method(receiver, name, known, arguments, span);
+                }
+                if let ExprKind::Name(name) = &callee.kind
+                    && name == "forge"
+                    && arguments.len() == 2
+                {
+                    return self.cast(&arguments[1].value, &arguments[0].value, span);
                 }
                 let scope = self.scope;
                 let Value::Fn(function) = self.eval().eval(callee, scope)? else { return fail(span, "this cannot be called") };

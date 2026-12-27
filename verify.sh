@@ -11,17 +11,20 @@ mkdir -p build/wasm
 commit=$(git diff --quiet 2>/dev/null && git diff --cached --quiet 2>/dev/null && git rev-parse HEAD 2>/dev/null | cut -c1-32 || true)
 ./seed/target/release/seed compiler/main.evg --stamp $commit -o build/stage1
 rm -f build/*.proofs build/aarch64/*.proofs
-./build/stage1 compiler/main.evg --stamp $commit -o build/stage2
-./build/stage2 compiler/main.evg --stamp $commit --check -o build/stage3
+./build/stage1 compiler/bundler.evg -o build/bundler
+./build/bundler . build/library.bundle
+./build/stage1 compiler/main.evg --bundle build/library.bundle --stamp $commit -o build/stage2
+./build/stage2 compiler/main.evg --bundle build/library.bundle --stamp $commit --check -o build/stage3
 cmp build/stage2 build/stage3
 echo "fixed point"
 source tests/cache.sh
 cache_setup "$all" build/stage2
-./build/stage2 compiler/language_server.evg --check -o build/evergreen-lsp.next
+./build/stage2 compiler/language_server.evg --bundle build/library.bundle --check -o build/evergreen-lsp.next
 mv build/evergreen-lsp.next build/evergreen-lsp
 editor() {
 	env -u EVG_INPUTS node editor/test/lsp.test.mjs build/evergreen-lsp &&
-		env -u EVG_INPUTS node editor/test/roots.test.mjs build/evergreen-lsp
+		env -u EVG_INPUTS node editor/test/roots.test.mjs build/evergreen-lsp &&
+		env -u EVG_INPUTS node editor/test/resolution.test.mjs build/evergreen-lsp
 }
 cached editor/test "file build/evergreen-lsp" "glob editor/test/*.mjs" "tracked *.evg" "tool node" -- editor
 if command -v tree-sitter > /dev/null; then
@@ -29,6 +32,7 @@ if command -v tree-sitter > /dev/null; then
 else
 	echo "editor grammar skipped: no tree-sitter"
 fi
+bash tests/docs.sh
 ./build/stage2 compiler/fmt_check.evg -o build/fmt-check
 cached_script tests/fmt/check.sh bash tests/fmt/check.sh "$PWD/build/stage2" "$PWD/build/fmt-check"
 EVG=build/stage2 bash tests/run.sh
@@ -50,7 +54,7 @@ for source in tests/*.evg; do
 	cached "wasm/$name" "file tests/$name.out" "glob platforms/wasm32-wasi/*.mjs" "tool node" -- wasm "$name"
 done
 echo "wasm tests pass"
-for check in shared net main zone process twice ios returnof_std module_where ml_dsa; do
+for check in shared net main root zone process twice ios windows returnof_std module_where ml_dsa; do
 	cached_script "tests/$check/check.sh" bash "tests/$check/check.sh" "$PWD/build/stage2"
 done
 lacking=
@@ -58,13 +62,17 @@ for flag in avx2 bmi1 bmi2 fma movbe abm f16c; do
 	grep -qw "$flag" /proc/cpuinfo || lacking=$flag
 done
 if [ -z "$lacking" ]; then
-	mkdir -p build/x86_64-v3
+	mkdir -p build/x86_64-v3/v3
 	wide() {
 		./build/stage2 "tests/$1.evg" --machine x86_64/v3 --check -o "build/x86_64-v3/$1" &&
 			"build/x86_64-v3/$1" | cmp - "tests/$1.out"
 	}
 	for source in tests/*.evg; do
 		name=$(basename "$source" .evg)
+		cached "x86_64-v3/$name" "file tests/$name.out" -- wide "$name"
+	done
+	for source in tests/v3/*.evg; do
+		name=v3/$(basename "$source" .evg)
 		cached "x86_64-v3/$name" "file tests/$name.out" -- wide "$name"
 	done
 	for day in aoc/2025/day*/evg; do
@@ -91,7 +99,7 @@ for day in aoc/2025/day[0-9][0-9]; do
 done
 compiler() {
 	./build/stage2 compiler/main.evg --machine aarch64 --platform android/aarch64 --check -o build/aarch64/evergreen &&
-		"$1" build/aarch64/evergreen compiler/main.evg --root "$PWD" --stamp $2 -o build/aarch64/stage2 &&
+		"$1" build/aarch64/evergreen compiler/main.evg --root "$PWD" --bundle build/library.bundle --stamp $2 -o build/aarch64/stage2 &&
 		cmp build/aarch64/stage2 build/stage2
 }
 if [ -n "$arm" ]; then

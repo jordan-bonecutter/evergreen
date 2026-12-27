@@ -21,7 +21,7 @@ const INTERRUPTED = 4;
 fn stack_start() -> usize = register_op(initial_stack);
 
 fn arguments() -> Slice<Ended> by {trustme} {
-	let words = stack_start() as &const array_head(usize);
+	let words = forge(&const array_head(usize), stack_start());
 	Slice<Ended> { data: &words[1] as &const array_head(Ended), len: words[0] }
 }
 
@@ -34,7 +34,7 @@ fn argument(index: usize) -> Option(str) {
 }
 
 fn environment() -> Slice<Ended> by {trustme} {
-	let words = stack_start() as &const array_head(usize);
+	let words = forge(&const array_head(usize), stack_start());
 	let start = words[0] + 2;
 	let count: usize = 0;
 	while words[start + count] != 0 {
@@ -106,6 +106,21 @@ fn file_size(path: &const array_head(u8, n: ideal len), len: usize) -> isize
 	let status: array(i64, 16) = [0; 16];
 	let done = raw_status(path as usize, &mut status as usize);
 	if done < 0 { done } else { status[6].into_isize() }
+}
+
+fn raw_remove_directory(path: usize) -> isize
+	= register_op(
+		mov_ri(X0, HERE) ++ mov_ri(X2, 0x200) ++ system_call(35),
+		operands: [X1],
+		result: X0,
+		clobbers: [X2],
+	);
+
+fn remove_directory(path: &const array_head(u8, n: ideal len), len: usize) -> isize
+	where 1 <= len && path[len - 1] == 0
+	by {trustme}
+{
+	raw_remove_directory(path as usize)
 }
 
 fn raw_make_directory(path: usize, mode: isize) -> isize

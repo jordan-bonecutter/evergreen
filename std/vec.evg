@@ -2,12 +2,15 @@ use machine::has::WORD_FILL;
 use std::alloc::Allocator;
 use std::alloc::Global;
 use std::alloc::free;
+use std::alloc::out_of_memory;
 use std::alloc::resize;
+use std::alloc::try_resize;
 use std::fnv::BASIS;
 use std::fnv::PRIME;
 use std::leaked::Leaked;
 use std::mem::fill;
 use std::mem::replace;
+use std::out_of_memory::OutOfMemory;
 use std::radix::radix_sorter;
 use std::search::partition_point_in;
 use std::sort::sorter;
@@ -46,7 +49,7 @@ fn copies<T: Copy>(items: &mut Vec<T>, value: T, count: usize)
 {
 	fact room = items.len <= count && count <= items.capacity;
 	while items.len < count {
-		update items.initialized_up_to_length with {} by {
+		update items.initialized_up_to_length by {
 			items.data[items.len] = value;
 			items.len += 1;
 		}
@@ -75,16 +78,33 @@ impl<T, A> Vec<T, A> {
 		Self { capacity: 0, len: 0, data: (), alloc: alloc }
 	}
 
-	/// An empty vector in `alloc` with room for at least `capacity` items.
+	/// An empty vector in `alloc` with room for at least `capacity` items; out of memory is a
+	/// panic, and `try_with_capacity_in` returns it instead.
 	fn with_capacity_in(capacity: usize, alloc: A) -> Self
 		ensures result.len == 0
 		ensures capacity <= result.capacity
 	{
-		let items = Self { capacity: 0, len: 0, data: (), alloc: alloc };
-		if capacity > 0 {
-			resize(T, A)(&mut items, capacity);
+		let made = Self::try_with_capacity_in(capacity, alloc);
+		if made is Err {
+			out_of_memory();
 		}
-		items
+		made.unwrap()
+	}
+
+	/// An empty vector in `alloc` with room for at least `capacity` items, or `OutOfMemory`
+	/// when `alloc` cannot give the bytes.
+	fn try_with_capacity_in(capacity: usize, alloc: A) -> Result<Self, OutOfMemory>
+		ensures result is Ok => (result as Ok).len == 0 && capacity <= (result as Ok).capacity
+	{
+		let items = Self { capacity: 0, len: 0, data: (), alloc: alloc };
+		if capacity == 0 {
+			return Result<Self, OutOfMemory>::Ok(items);
+		}
+		let grown = try_resize(T, A)(&mut items, capacity);
+		if grown is Err {
+			return Result<Self, OutOfMemory>::Err(grown.error());
+		}
+		Result<Self, OutOfMemory>::Ok(items)
 	}
 
 	/// How many items the vector holds.
@@ -118,7 +138,7 @@ impl<T, A> Vec<T, A> {
 			self.push_grown(value);
 			return;
 		}
-		update self.initialized_up_to_length with {} by {
+		update self.initialized_up_to_length by {
 			self.data[self.len] = value;
 			self.len += 1;
 		}
@@ -131,7 +151,7 @@ impl<T, A> Vec<T, A> {
 		modifies self.data[old(self.len)..]
 	{
 		self.reserve(1);
-		update self.initialized_up_to_length with {} by {
+		update self.initialized_up_to_length by {
 			self.data[self.len] = value;
 			self.len += 1;
 		}
@@ -156,7 +176,7 @@ impl<T, A> Vec<T, A> {
 
 	/// Removes and returns the last item of a vector proven not empty.
 	mut method& pop_last() -> T where self.len > 0 ensures self.len == old(self.len) - 1 {
-		update self.initialized_up_to_length with {} by {
+		update self.initialized_up_to_length by {
 			self.len -= 1;
 			self.data[self.len] as T
 		}
@@ -215,7 +235,7 @@ impl<T, A> Vec<T, A> {
 		if a == b {
 			return;
 		}
-		update self.initialized_up_to_length with {} by {
+		update self.initialized_up_to_length by {
 			let held = self.data[a];
 			self.data[a] = self.data[b];
 			fact rest = forall(i: Integer) where 0 <= i && i < self.capacity && i != b {
@@ -295,6 +315,28 @@ impl<T, A> Vec<T, A> {
 		VecIter<T, A> { items: self, at: 0 }
 	}
 
+	/// The index of the last item `wanted` accepts, scanning from the end.
+	method& rposition<F: Call<&const T, bool>>(wanted: F) -> Option<usize> {
+		let at = self.len;
+		fact inside = at <= self.len;
+		while at > 0 {
+			at -= 1;
+			if wanted(&self[at]) {
+				return Option<usize>::Some(at);
+			}
+		}
+		Option<usize>::None()
+	}
+
+	/// The last item `wanted` accepts, as writable as the borrow it is called on.
+	method& rfind<F: Call<&const T, bool>>(wanted: F) -> Option<&T> {
+		let found = self.rposition(wanted);
+		if found is None {
+			return Option<&T>::None();
+		}
+		self.try_index(found.unwrap())
+	}
+
 	/// Whether some item equals `value`, by a linear search.
 	const contains = fn(self: &Self, value: &T) -> bool {
 		for i in 0..self.len {
@@ -348,7 +390,7 @@ impl<T> Vec<T> {
 		Self { capacity: 0, len: 0, data: (), alloc: Global {} }
 	}
 
-	/// An empty vector with room for at least `capacity` items.
+	/// An empty vector with room for at least `capacity` items; out of memory is a panic.
 	fn with_capacity(capacity: usize) -> Self
 		ensures result.len == 0
 		ensures capacity <= result.capacity
@@ -356,27 +398,64 @@ impl<T> Vec<T> {
 		Self::with_capacity_in(capacity, Global {})
 	}
 
+	/// An empty vector with room for at least `capacity` items, or `OutOfMemory`.
+	fn try_with_capacity(capacity: usize) -> Result<Self, OutOfMemory>
+		ensures result is Ok => (result as Ok).len == 0 && capacity <= (result as Ok).capacity
+	{
+		Self::try_with_capacity_in(capacity, Global {})
+	}
+
 	/// The items of `items`, moved into a vector of exactly their number: the one place a list
 	/// literal `[a, b]` becomes a `Vec`, so the allocation is written where it happens.
 	fn from_array<N: Integer>(items: array(T, N)) -> Self ensures result.len == N {
-		let made = Self::with_capacity(N);
-		if N == 0 {
-			return made;
+		let made = Self::try_from_array<N>(items);
+		if made is Err {
+			out_of_memory();
 		}
-		update made.initialized_up_to_length with {} by {
+		made.unwrap()
+	}
+
+	/// The items of `items` in a vector of exactly their number, or `OutOfMemory`.
+	fn try_from_array<N: Integer>(items: array(T, N)) -> Result<Self, OutOfMemory>
+		ensures result is Ok => (result as Ok).len == N
+	{
+		let room = Self::try_with_capacity(N);
+		if room is Err {
+			return Result<Self, OutOfMemory>::Err(room.error());
+		}
+		let made = room.unwrap();
+		if N == 0 {
+			return Result<Self, OutOfMemory>::Ok(made);
+		}
+		update made.initialized_up_to_length by {
 			moved_into<T, N>(&mut made.data[0..made.capacity], made.capacity, items);
 			made.len = N;
 		}
-		made
+		Result<Self, OutOfMemory>::Ok(made)
 	}
 
-	/// A vector of `count` copies of `value`.
+	/// A vector of `count` copies of `value`; out of memory is a panic.
 	const filled = fn(value: T, count: usize) -> Self ensures result.len == count {
-		let items = Self::with_capacity(count);
+		let made = Self::try_filled(value, count);
+		if made is Err {
+			out_of_memory();
+		}
+		made.unwrap()
+	};
+
+	/// A vector of `count` copies of `value`, or `OutOfMemory`.
+	const try_filled = fn(value: T, count: usize) -> Result<Self, OutOfMemory>
+		ensures result is Ok => (result as Ok).len == count
+	{
+		let room = Self::try_with_capacity(count);
+		if room is Err {
+			return Result<Self, OutOfMemory>::Err(room.error());
+		}
+		let items = room.unwrap();
 		if has_member(T, "copy") {
 			fact room = items.len <= count && count <= items.capacity;
 			while items.len < count {
-				update items.initialized_up_to_length with {} by {
+				update items.initialized_up_to_length by {
 					items.data[items.len] = value.copy();
 					items.len += 1;
 				}
@@ -385,7 +464,7 @@ impl<T> Vec<T> {
 			|| (WORD_FILL && (size_of(T) == 2 || size_of(T) == 4 || size_of(T) == 8))
 		{
 			if count > 0 {
-				update items.initialized_up_to_length with {} by {
+				update items.initialized_up_to_length by {
 					fill(T)(&mut items.data[0..items.capacity], items.capacity, &value, count);
 					items.len = count;
 				}
@@ -393,16 +472,16 @@ impl<T> Vec<T> {
 		} else {
 			copies<T>(&mut items, value, count);
 		}
-		items
+		Result<Self, OutOfMemory>::Ok(items)
 	};
 
 	/// Gives up the storage as a `Leaked<T>` that owns the items, leaving the vector empty.
 	mut method& part() -> Leaked<T> where self.capacity != 0 ensures result.len == old(self.len) {
 		let capacity = self.capacity;
 		let len = self.len;
-		update self.length_fits with {} by {
-			update self.empty_is_null with {} by {
-				update self.initialized_up_to_length with {} by {
+		update self.length_fits by {
+			update self.empty_is_null by {
+				update self.initialized_up_to_length by {
 					let data = self.data as owned(array_head(T | shape(T), n: ideal capacity));
 					self.data = ();
 					self.capacity = 0;

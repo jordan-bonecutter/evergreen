@@ -1,0 +1,85 @@
+#[cfg(platform = "x86_64-linux")]
+use platform::system::exit;
+#[cfg(platform = "wasm32-web")]
+use platform::dom::insert;
+
+/// The bits of a `usize`, told by the machine that runs the test.
+#[cfg(machine = "x86_64")]
+const WORD_BITS: usize = 64;
+#[cfg(machine = "aarch64")]
+const WORD_BITS: usize = 64;
+#[cfg(machine = "wasm32")]
+const WORD_BITS: usize = 32;
+
+#[cfg(any(platform = "x86_64-linux", platform = "android", platform = "wasm32-wasi"))]
+fn place() -> str {
+	"a known platform"
+}
+
+#[cfg(not(any(platform = "x86_64-linux", platform = "android", platform = "wasm32-wasi")))]
+fn place() -> str {
+	Unknown::platform()
+}
+
+#[cfg(all(machine = "x86_64", machine = "wasm32"))]
+fn never() {
+	insert(0, 0, 0);
+	exit(1);
+}
+
+#[cfg(any())]
+type Nothing = struct {
+	gone: Missing;
+};
+
+#[cfg(all())]
+#[cfg(not(any()))]
+fn always() -> bool {
+	true
+}
+
+type Counter = struct {
+	count: usize;
+};
+
+impl Counter {
+	#[cfg(machine = "wasm32")]
+	method& step() -> usize {
+		self.count + 1
+	}
+
+	#[cfg(not(machine = "wasm32"))]
+	#[no_inline]
+	method& step() -> usize {
+		self.count + 1
+	}
+
+	#[cfg(platform = "ios")]
+	method& apple() -> usize {
+		Missing::apple()
+	}
+}
+
+#[cfg(platform = "ios")]
+type Phone = struct {
+	screen: Missing;
+};
+
+#[cfg(platform = "ios")]
+impl Phone {
+	method& size() -> usize {
+		self.screen.size()
+	}
+}
+
+#[cfg(platform = "x86_64-pc")]
+impl Counter {
+	method& bare() -> usize {
+		Missing::bare()
+	}
+}
+
+fn main() {
+	let counter = Counter { count: 1 };
+	print("{place()} {always()} {usize::MAX.count_ones() == WORD_BITS} {counter.step()}\n");
+}

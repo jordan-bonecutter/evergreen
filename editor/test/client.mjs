@@ -7,8 +7,8 @@ export function uri(path) {
 }
 
 export class Client {
-  constructor(server, root) {
-    this.process = spawn(server, [], { stdio: ['pipe', 'pipe', 'pipe'] });
+  constructor(server, root, options = {}) {
+    this.process = spawn(server, [], { stdio: ['pipe', 'pipe', 'pipe'], ...options });
     this.buffer = Buffer.alloc(0);
     this.next = 1;
     this.waiting = new Map();
