@@ -3,13 +3,14 @@ use platform::system::close;
 use platform::system::ftruncate;
 use platform::system::memfd_create;
 use platform::system::mmap;
-use platform::system::munmap;
+use platform::system::unmap;
 use std::io_error::IoError;
 use std::result::Result;
 
 const CLOSE_ON_EXEC = 1;
 const ALLOW_SEALING = 2;
 const SEAL_SHRINK = 2;
+const READABLE = 1;
 const READ_WRITE = 3;
 const SHARED_MAPPING = 1;
 const UNFIT = 22;
@@ -50,8 +51,48 @@ impl SharedMemory {
 		})
 	}
 
-	method drop() by {trustme} {
-		munmap(self.bytes as usize, self.len);
+	method drop() {
+		unmap(self.bytes, self.len);
 		close(self.descriptor);
+	}
+}
+
+/// A read-only shared mapping of `len` bytes of an open descriptor, unmapped when dropped.
+/// Another process may write these bytes at any moment, so `len` is the only stable thing here:
+/// nothing about the contents is stated, and nothing about them may be assumed.
+/// Anything a caller proves from a read holds for that one read only.
+/// The pages are mapped without write permission, so writing through `bytes` faults.
+type Mapping = struct {
+	bytes: owned(array_head(u8, n: ideal self.len));
+	len: usize;
+};
+
+impl Mapping {
+	/// Maps the first `len` bytes of `descriptor` read-only and shared; the descriptor may be closed afterwards.
+	/// An error when `len` is 0 or past `isize::MAX`, or when the system refuses the mapping.
+	fn readable(descriptor: isize, len: usize) -> Result<Mapping, IoError>
+		ensures result is Ok => (result as Ok).len == len
+		by {trustme}
+	{
+		if len == 0 || len > isize::MAX.into_usize() {
+			return Result<Mapping, IoError>::Err(IoError { code: UNFIT });
+		}
+		let address = mmap(0, len, READABLE, SHARED_MAPPING, descriptor, 0);
+		if address < 0 {
+			return Result<Mapping, IoError>::Err(IoError::of(address));
+		}
+		Result<Mapping, IoError>::Ok(Self {
+			bytes: forge(owned(array_head(u8)), address.into_usize()),
+			len: len,
+		})
+	}
+
+	/// A view of the mapped bytes.
+	method& bytes() -> str ensures result.len == self.len {
+		str { data: &self.bytes[0..self.len], len: self.len }
+	}
+
+	method drop() {
+		unmap(self.bytes, self.len);
 	}
 }
