@@ -184,7 +184,7 @@ one back, as `Vec`'s do; `Rc` and Android's activity instance use them.
 
 By value, in a field: `alloc: A`, last, so the other fields keep their
 offsets. `Vec<T, A>::new_in(alloc)` and `with_capacity_in(capacity, alloc)`
-take it. `new`, `with_capacity`, `filled`, `take`, `copy` and `sort_by_key`
+take it. `new`, `with_capacity`, `filled`, `take`, `clone` and `sort_by_key`
 make a `Global {}`, so they are in `impl<T> Vec<T>`, which is `impl<T>
 Vec<T, Global>`, and exist only for `Vec<T>`: `Vec<u8, Tally>::new()` is
 refused at that line (`tests/reject/allocator_new_is_global`). README3
@@ -289,7 +289,7 @@ collection (`tests/reject/allocator_drop_uses_reference`).
 struct.
 
 **4. An `impl` cannot ask more of a parameter than the type does**, so
-`take` and `copy`, which need a second allocator, cannot be given to every
+`take` and `clone`, which need a second allocator, cannot be given to every
 `A: Copy`; they are with `new`, for `Global` only.
 
 ## Not built: arenas
@@ -430,4 +430,4 @@ allocator as `Vec` does; `String` is `String<Global>` by its bare name. Not:
   scratch vector: a scratch `Vec<T, A>` needs a second `A`, so `A: Copy`,
   and scratch memory taken straight from `items.alloc` needs a new `trustme`
   to call its bytes `T | shape(T)`.
-- `take` and `copy` on a `Vec` that is not in `Global`.
+- `take` and `clone` on a `Vec` that is not in `Global`.
