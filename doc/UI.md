@@ -1915,8 +1915,19 @@ cuts a glyph, differ by up to 226, and every other pixel by at most 8.
 and no libwayland: `std::ui::wayland::run::run(app, title, font)` connects
 to `$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY`, speaks the wire protocol
 (`std::wayland`, one type per interface) and loops until the window closes,
-Control-Q is pressed, or Escape with nothing selected. `system_font()` finds Liberation Sans, DejaVu Sans or
-Noto Sans.
+Control-Q is pressed, or Escape with nothing selected. `system_font()` is
+`std::ui::desktop_font::desktop_font::desktop_font()`, which X11 shares: the
+families fontconfig's files prefer for sans-serif (`/etc/fonts/conf.d` by
+name with the user's `fontconfig/fonts.conf` and `conf.d` at `50-user`,
+then `local.conf`; only `<alias>` with `<prefer>`, comments dropped, a
+malformed file read as far as it makes sense), then Liberation, DejaVu,
+Noto and Adwaita Sans, are matched by file name (`NotoSans-Regular.ttf`
+is Noto Sans) against the `.ttf` and `.otf` files in the XDG font folders
+(`$XDG_DATA_HOME/fonts`, `~/.fonts`, `fonts` under `$XDG_DATA_DIRS`, 6
+folders deep and 20000 entries at most); failing those, the plain sans
+with the shortest name, then the old fixed paths. On a desktop whose
+`fc-match sans-serif` is FreeSans it reads FreeSans, in about 1 ms;
+`examples/wayland/fonts.evg` checks the order on a made-up tree.
 
 | | |
 |---|---|
@@ -2004,8 +2015,7 @@ property `None`, and a request with no requestor is not answered. The
 decode is the event's fixed 32 bytes (`tests/x11_wire.evg` checks each case
 and cut requests). The scale is the screen's dots per inch, its pixels over its
 millimetres, over 96, to the nearest quarter, from 1 to 4. The platform font
-is the first of Liberation Sans, DejaVu Sans, Noto Sans and Adwaita Sans
-found under `/usr/share/fonts`.
+is `desktop_font()`, as under Wayland (below).
 
 `examples/x11/check.sh` runs the counter against a stand-in server
 (`stand_in.py`): the handshake with a cookie, the window and its

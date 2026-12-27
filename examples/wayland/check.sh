@@ -6,10 +6,34 @@ compiler=${1:?usage: check.sh path/to/evergreen-compiler}
 root=$(cd "$here/../.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-for program in main wire probe pulse; do
+for program in main wire probe pulse fonts; do
 	(cd "$here" && "$compiler" "$program.evg" --root "$root" ${CHECK:+--check} -o "$work/$program")
 done
 "$work/wire" | cmp - "$here/wire.out"
+fixture=$work/font_tree
+font=$root/examples/ui_native/LiberationSans-Regular.ttf
+mkdir -p "$fixture/conf" "$fixture/user" "$fixture/shared/noto" "$fixture/shared/truetype/liberation" "$fixture/plain"
+printf '<fontconfig><alias><family>sans-serif</family><prefer><family>Broken' > "$fixture/conf/10-broken.conf"
+cat > "$fixture/conf/60-prefer.conf" <<'CONF'
+<fontconfig>
+	<!-- <alias><family>sans-serif</family><prefer><family>Commented Sans</family></prefer></alias> -->
+	<alias><family>serif</family><prefer><family>Some Serif</family></prefer></alias>
+	<alias binding="same">
+		<family> sans-serif </family>
+		<prefer><family>Missing Sans</family><family>DejaVu Sans</family><family>Noto Sans</family></prefer>
+	</alias>
+</fontconfig>
+CONF
+printf '<alias><family>sans-serif</family><prefer><family>Noto Sans</family><family>Later Sans</family></prefer></alias>' > "$fixture/conf/65-later.conf"
+echo "not a font" > "$fixture/user/DejaVuSans.ttf"
+cp "$font" "$fixture/shared/noto/NotoSans-Regular.ttf"
+cp "$font" "$fixture/shared/truetype/liberation/LiberationSans-Regular.ttf"
+cp "$font" "$fixture/shared/DejaVuSansMono.ttf"
+echo "readme" > "$fixture/shared/README"
+cp "$font" "$fixture/plain/FooSans-Bold.ttf"
+cp "$font" "$fixture/plain/FooSans.otf"
+cp "$font" "$fixture/plain/BarSerif.ttf"
+"$work/fonts" "$fixture" | cmp - "$here/fonts.out" || { "$work/fonts" "$fixture"; exit 1; }
 socket=$work/stand_in.sock
 python3 -I "$here/stand_in.py" "$socket" > "$work/selected.server" &
 server=$!

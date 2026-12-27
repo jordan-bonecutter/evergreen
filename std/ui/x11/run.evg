@@ -3,10 +3,10 @@ use std::call_once::CallOnce;
 use std::epoll::epoll::Epoll;
 use std::font::floor::floor;
 use std::font::font::Font;
-use std::fs::read_file;
 use std::result::Result;
 use std::time::instant::Instant;
 use std::ui::app::App;
+use std::ui::desktop_font::desktop_font::desktop_font;
 use std::ui::native::faces::Faces;
 use std::ui::native::loaded::Loaded;
 use std::ui::native::stage::Stage;
@@ -25,26 +25,6 @@ const HEIGHT: f32 = 600.0;
 const GET_KEYBOARD_MAPPING: u8 = 101;
 const INCH_MM: f32 = 25.4;
 const PLAIN_DPI: f32 = 96.0;
-
-fn font() -> Option<Font> {
-	let paths = Vec<str>::new()
-		.with("/usr/share/fonts/liberation/LiberationSans-Regular.ttf")
-		.with("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf")
-		.with("/usr/share/fonts/TTF/DejaVuSans.ttf")
-		.with("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
-		.with("/usr/share/fonts/noto/NotoSans-Regular.ttf")
-		.with("/usr/share/fonts/Adwaita/AdwaitaSans-Regular.ttf");
-	for path in paths.iter() {
-		let file = read_file(*path);
-		if file is Some {
-			let parsed = Font::parse(file.unwrap());
-			if parsed is Some {
-				return parsed;
-			}
-		}
-	}
-	Option::None()
-}
 
 fn scale(screen: &Screen) -> f32 {
 	if screen.width_mm == 0 || screen.width == 0 {
@@ -75,9 +55,11 @@ fn run<M: Clone, A: App<M>, F: CallOnce<(), A>>(title: str, start: F) -> Result<
 		return Result<(), String>::Err(opened.error());
 	}
 	let connection = opened.unwrap();
-	let face = font();
+	let face = desktop_font();
 	if face is None {
-		return Result<(), String>::Err("no font: none of the usual TrueType paths parses");
+		return Result<(), String>::Err(
+			"no font: no sans-serif TrueType or OpenType file parses in the XDG font folders"
+		);
 	}
 	let scaled = scale(&connection.setup.screen);
 	let width = (WIDTH * scaled).into_usize_trunc();
