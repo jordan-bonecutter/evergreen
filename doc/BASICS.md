@@ -703,7 +703,8 @@ is a read, not a cast: it costs nothing, changes nothing, and gives no way
 back. The way back is `forge(&T, n)`, the reference of type `&T` (or `&mut T`,
 `owned(T)`, …) to the address `n`; only a `by {trustme}` function may call it,
 and `n as &T` is refused everywhere and names it, so every reference made from
-a number greps as `forge`.
+a number greps as `forge`. `n` is never zero, which the trusted caller promises:
+a pointer is never the zero word, and `x is Null` relies on it.
 What a proposition knows of it is in `doc/LOGIC.md`, "Equality".
 
 A value behind a `&mut` is moved out only when the next thing done writes the
