@@ -1199,7 +1199,7 @@ missing face, and prints the faces, positions and tiles.
 A picture is an image the app has in memory, such as album art or an app's
 icon, drawn into a box by `Node::picture` (below).
 
-**Pixels.** A picture's image is a `std::image::image::Image` in the
+**Pixels.** A picture's image is a `std::image::Image` in the
 `Format::RGBA` format: a byte a channel, rows top down, alpha straight (not
 premultiplied), which is what Android's `Bitmap.getPixels` and the web's
 `ImageData` hold. `std::ui::image` has functions over it:
@@ -1529,7 +1529,7 @@ software backend would do the same two passes over the RGBA buffer.
 
 ### Text
 
-`std::font::font::Font::parse(file)` reads a TrueType font: `cmap` formats 4
+`std::font::Font::parse(file)` reads a TrueType font: `cmap` formats 4
 and 12, `hmtx`, `loca`, `glyf` (simple and compound glyphs, with offsets
 and scales) and the format 0 `kern` table, a `Result<Font, FontError>`:
 a file it refuses says which table refused and why (`no cmap table`, `head
