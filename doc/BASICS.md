@@ -887,9 +887,13 @@ returned, which is why `Rc::get` returns `&const T`.
 
 Inconsistent reads are allowed; inconsistent writes are not.
 `&volatile T` is a view of bytes another thread may change: `&volatile x`
-takes one, and a `&mut` is given where one is asked. It is
-read-only and assumes nothing: each read is a fresh number, no fact of the
-struct it reads is assumed, and a call given one forgets what was known of
+takes one, and a `&mut` is given where one is asked. `&volatile place` needs
+a place this function may write (a local, what an `owned` or a `&mut`
+reaches), a place already behind a `&volatile`, or a number behind a
+`shared`; from behind a `&const`, a `&T` or an `owned(const T)` it is
+refused, since an atomic operation writes through it. It is read-only and
+assumes nothing: each read is a fresh number, no fact of the struct it reads
+is assumed, and a call given one forgets what was known of
 what it points at. Only a number of a word or less is read through it (a
 struct, a vector or a pointer is refused), and only an atomic operation
 writes through it. It is never given where a `&const T` or `&T` is asked,
