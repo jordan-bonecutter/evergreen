@@ -434,15 +434,13 @@ impl Evaluator {
 	method& package_files(home: str) -> Vec(str) {
 		let files = Vec(str)::new();
 		let named = HashMap(str, bool)::new();
-		let directory = home;
-		let more = true;
-		while more {
-			let shelves = self.roots.shelves(directory);
+		let directory = Option(str)::Some(home);
+		while directory is Some {
+			let shelves = self.roots.shelves(directory.unwrap());
 			for i in 0..shelves.len {
 				self.shelf_files(shelves[i], &mut named, &mut files);
 			}
-			more = self.roots.narrows(directory);
-			directory = parent(directory);
+			directory = self.roots.after(directory.unwrap());
 		}
 		files
 	}
@@ -1539,8 +1537,9 @@ impl Evaluator {
 				return Option(Value)::Some(Value::directory(inner));
 			}
 		}
-		if self.roots.narrows(directory) {
-			return self.enter(parent(directory), name, at);
+		let next = self.roots.after(directory);
+		if next is Some {
+			return self.enter(next.unwrap(), name, at);
 		}
 		Option(Value)::None()
 	}
@@ -5104,6 +5103,10 @@ impl Evaluator {
 	}
 
 	mut method& structure(body: Body, scope: usize) -> Value {
+		let built = self.built(body, scope);
+		if built != 0 {
+			return self.eval(built, scope);
+		}
 		let id = self.nominal(TypeInfo::STRUCT, body.fields, body.items, scope);
 		self.types.all.try_index(id).unwrap().facts = body.facts;
 		self.implementing(id, body.traits);
@@ -5115,6 +5118,29 @@ impl Evaluator {
 			}
 		}
 		Value::of_type(id)
+	}
+
+	mut method& built(body: Body, scope: usize) -> usize {
+		if self.tree.count(body.facts) != 0 || self.tree.count(body.fields) != 1 {
+			return 0;
+		}
+		let field = Binding::of(&self.tree.expect(self.tree.item(body.fields, 0), BINDING));
+		let made = *self.tree.nodes.try_index(field.value).unwrap();
+		if field.name.len != 0 || made.kind != CALL {
+			return 0;
+		}
+		let callee = Call::of(&made).callee;
+		if self.tree.nodes.try_index(callee).unwrap().kind == FIELD {
+			return 0;
+		}
+		let found = self.eval(callee, scope);
+		if found.kind != Value::FUNCTION {
+			return 0;
+		}
+		let declaration = self.tree.declarations
+			.try_index(self.functions.try_index(found.id()).unwrap().declaration)
+			.unwrap();
+		if declaration.ideal && !declaration.generic { field.value } else { 0 }
 	}
 
 	mut method& narrowed(id: usize) -> usize {

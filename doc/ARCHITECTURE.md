@@ -44,7 +44,9 @@ and variables on its `# inputs:` line. A folder counts as the names of its
 `.evg` files with no line starting `fn main(`, which must agree with
 `packages.evg`'s `defines_main`. Only passes are remembered, in `tests/`
 under the proof cache's root (`EVG_CACHE`, `XDG_CACHE_HOME/evg` or
-`~/.cache/evg`), written by rename and shared by worktrees. A check script
+`~/.cache/evg`), each manifest written by rename and each pass an empty
+file, so lanes and worktrees share them safely. A folder's listing is checked
+again only after some step has run. A check script
 with no `# inputs:` line always runs: `audio`, `wayland`, `x11`, `os`,
 `tls`, `android_jni` and `ml_dsa` depend on the machine, the network or
 fresh random input. Not seen: a file a program reads as it runs that no
@@ -55,6 +57,15 @@ tab-separated, to find the slow ones. A compile also names on `EVG_INPUTS`
 the file of remembered proofs it opened, which is not an input; a reject
 whose compile in `tests/reject` opened none during this run is not refused
 again by `tests/proofs.sh`, since remembered proofs cannot reach it.
+
+After the stages, `verify.sh` runs its lanes four at a time (`VERIFY_JOBS=n`
+for another width): each machine's tests, each check script, each example,
+and `tests/run.sh` and `tests/proofs.sh` split by `shards` into halves that
+take every other step (`EVG_TEST_SHARD=i/n`). A lane's output is held until
+the lanes before it finish, so the log reads in a fixed order; the first lane
+to fail ends the run, stopping the lanes after it. The steps named in `timed`
+(the editor tests, the async idle-timeout examples) run afterwards one at a
+time, so their time limits see an idle machine.
 
 ## The pipeline
 
@@ -425,23 +436,25 @@ every test, day and the compiler for aarch64, and runs them when
 it, it calls C, and neither side knows the other is not C.
 
 A platform narrows as a machine does: `platform::name` is `name.evg` in the
-platform's directory or else in the one above, up to `platforms/`. So
+platform's directory, then in the directories its `parents` file names, or
+else in the one above, up to `platforms/`. So
 `shared/` holds only what a shared object does differently and keeps the
 system calls of the platform around it. `platforms/android/` holds what
 Android declares on every machine, `android/aarch64/` and `android/x86_64/`
 the system calls and the ELF of each, and `shared/native_activity/` only says
 that the object is `libmain.so`. `android/x86_64` is what an x86_64 emulator
-runs: its files are links to `x86_64-linux`'s but `shared/libc.evg`, which
-names Android's two libraries.
+runs: its `parents` names `parts/android` (Android's resolver, zone and
+`shared/libc.evg`, which names Android's two libraries) and then
+`x86_64-linux`.
 
 | File | What it says |
 |------|--------------|
 | `core/shared_object.evg` | the file: ELF headers, `.dynsym`, `.dynstr`, `.hash`, `.rela.dyn`, `.dynamic`, the table of imported addresses, section headers, all from an `Object` of names. No PLT: one `GLOB_DAT` relocation per import, bound when loaded |
 | `machines/aarch64/shared/foreign.evg`, `machines/x86_64/shared/foreign.evg` | the C calling convention, both ways; a plain executable has no `machine::foreign` |
 | `machines/x86_64/shared/roster.evg` | the registers without `r15`, which a shared object keeps for the platform as aarch64 keeps `x28` |
-| `platforms/*/shared/elf.evg`, `host.evg`, `libc.evg` | the `Object`: its name, the libraries it needs, the names it imports and exports |
+| `platforms/*/shared/elf.evg`, `parts/linux/shared/host.evg`, `libc.evg` | the `Object`: its name, the libraries it needs, the names it imports and exports |
 | `platforms/*/shared/stack.evg` | `stack_argument(i)` and `stack_float_argument(i)`, raw: only C knows how many it passed |
-| `platforms/*/shared/platform.evg` | `start` is the doors, `header` the file |
+| `platforms/parts/linux/shared/platform.evg` | `start` is the doors, `header` the file |
 | `platforms/android/` | Android's names (`names.evg`) and the declarations of what `examples/android` and `std::ui::android` call: EGL, GLES2, the input queue, the window, each handle its own one-field type (`EglSurface`, `GlTexture`, `InputQueue`, …) |
 
 **Calling C.** A foreign function is a platform operation, as a system call
@@ -514,8 +527,8 @@ is read only when its `type_id` is `T`'s. A handle is a `&const Native<K>`, a
 reference to bytes nobody may touch, so no safe code makes one from a number.
 
 What the compiler needed: `platform::name` falls back as `machine::name`
-did (`Roots` learns where `platforms/` is and `narrows` asks of either
-root, 9 lines), and an operation whose bytes are fixed may take more than 6
+did (`Roots` learns where `platforms/` is and walks each target's chain of
+directories, `parents` files included), and an operation whose bytes are fixed may take more than 6
 values, since only bytes that depend on the registers are remembered under
 a key that packs six of them (2 lines in `backend.evg`).
 

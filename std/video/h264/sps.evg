@@ -45,8 +45,6 @@ type Sps = struct {
 		&& self.chroma <= 3;
 };
 
-type ParsedSps = Result<Sps, Error>;
-
 fn high(profile: u8) -> bool {
 	profile == 100
 		|| profile == 110
@@ -72,7 +70,7 @@ impl Sps {
 		6 * (self.chroma_depth.into_i32() - 8)
 	}
 
-	fn parse(payload: str) -> ParsedSps {
+	fn parse(payload: str) -> Result<Sps, Error> {
 		let stream = Stream::over(payload);
 		let profile = stream.read(8).into_u8_trunc();
 		stream.skip(16);
@@ -85,7 +83,7 @@ impl Sps {
 		if high(profile) {
 			chroma = stream.ue_below(4).into_u8();
 			if chroma == 3 && stream.flag() {
-				return ParsedSps::Err(Error::UNSUPPORTED);
+				return Result<Sps, Error>::Err(Error::UNSUPPORTED);
 			}
 			depth = stream.ue_below(7).into_u8() + 8;
 			chroma_depth = stream.ue_below(7).into_u8() + 8;
@@ -121,7 +119,7 @@ impl Sps {
 		let adaptive = !frames_only && stream.flag();
 		let rows = if frames_only { units } else { units * 2 };
 		if rows > 1024 {
-			return ParsedSps::Err(Error::TOO_LARGE);
+			return Result<Sps, Error>::Err(Error::TOO_LARGE);
 		}
 		let direct_inference = stream.flag();
 		let left: usize = 0;
@@ -136,15 +134,15 @@ impl Sps {
 			top = stream.ue_below(8192).into_usize() * unit_y;
 			let bottom = stream.ue_below(8192).into_usize() * unit_y;
 			if left + right >= width || top + bottom >= height {
-				return ParsedSps::Err(Error::HEADER);
+				return Result<Sps, Error>::Err(Error::HEADER);
 			}
 			width -= left + right;
 			height -= top + bottom;
 		}
 		if stream.failed() {
-			return ParsedSps::Err(Error::HEADER);
+			return Result<Sps, Error>::Err(Error::HEADER);
 		}
-		ParsedSps::Ok(Sps {
+		Result<Sps, Error>::Ok(Sps {
 			id: id,
 			profile: profile,
 			frame_bits: frame_bits,

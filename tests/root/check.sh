@@ -27,6 +27,10 @@ cp "$here/stamp.evg" "$out/overlay/platforms/x86_64-linux/stamp.evg"
 cp "$here/stamped.evg" "$out/app/stamped.evg"
 cp "$here/configured.evg" "$here/overlaid_platform.evg" "$out/app"
 mkdir -p "$out/overlay/platforms/plan9"
+mkdir -p "$out/parted/platforms/parts"
+cp -r "$root/platforms/parts/linux" "$out/parted/platforms/parts/linux"
+cp "$here/shadow.evg" "$out/parted/platforms/parts/linux/shadow.evg"
+cp "$here/shadowed.evg" "$out/app/shadowed.evg"
 cd "$out/app"
 transcript() {
 	local status=0
@@ -78,6 +82,13 @@ transcript() {
 	./stamped
 	echo "the base's platform has no stamp:"
 	transcript "$out/bin/evg" stamped.evg --root "$out/library" -o stamped
+	echo "a platform's parent comes from the first root holding it, the platform from its own:"
+	transcript "$out/bin/evg" shadowed.evg --root "$out/parted" --root "$out/library" -o shadowed
+	./shadowed
+	echo "without that root the parent is the library's:"
+	transcript "$out/bin/evg" shadowed.evg --root "$out/library" -o shadowed
+	echo "a part is not a platform:"
+	transcript "$out/bin/evg" . --root "$out/library" --platform parts/linux -o parted
 	echo "a module directory comes whole from the first root holding it:"
 	transcript "$out/bin/evg" mixed.evg --root "$out/overlay" --root "$out/library" -o mixed
 	echo "cfg asks the carried library which platforms exist:"

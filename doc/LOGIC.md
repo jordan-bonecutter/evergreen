@@ -250,7 +250,7 @@ known, also when only arithmetic says so. An index that is a sum follows
 what is known of its parts: with `j == 0`, `a[k + j]` is `a[k]`; with
 `i == at + 2`, `a[i - 1]` is `a[at + 1]`.
 
-`data[i]` on a run that may be absent (`() | owned(array_head(T))`) is
+`data[i]` on a run that may be absent (`Null | owned(array_head(T))`) is
 still an unspecified value in a proposition, like an index past the end.
 
 ### 3. Integer arithmetic
@@ -579,6 +579,27 @@ It may mention itself only where that can only make it truer: not under
 argument. That is what makes the definition mean something: `prop liar(n) =
 !liar(n);` is refused. An argument cannot hold a `forall`.
 
+**Calls.** A function that returns `bool` may be called in a proposition
+when it takes no capture and each argument is, or points at, numbers and
+truths (no pointer, no union). `less(&a, &b)` is then a truth that depends
+only on the values behind its arguments, and every call that runs, anywhere
+in the program, teaches `result == less(&a, &b)`. A body that is one
+comparison of fields and parameters (`a.key < b.key || a.key == b.key && a.rank
+< b.rank`, other such calls inside) also gives the solver its meaning, at each
+index a `forall` is used or proven at. This holds only if the function is
+quiet: given the same arguments it gives the same answer and changes
+nothing, so it stores outside its locals, drops, and calls only quiet
+functions or ones that never return. The compiler checks that and refuses the
+proposition otherwise (`tests/comparator_proposition.evg`,
+`tests/reject/comparator_*.evg`).
+
+Not there yet: a call whose argument holds a pointer (a `str`). Its answer
+depends on memory behind the pointer, so the truth would have to change
+exactly when that memory is written. That needs a memory version per kind of
+item (u8 runs, `str` runs, ...) that every store, call and wide view advances
+only for the kinds it may write, so that sorting a run of `str` does not
+forget what is known of the bytes they point at.
+
 ### 6. Induction
 
 The solver never does induction on its own. You do it, in one of four
@@ -600,7 +621,9 @@ through it.
 re-proven at the end of the body. Inside the body and after the loop it is a
 hypothesis. The steps are the iterations. After the loop you know the loop
 facts plus the negated condition, and nothing else about what the body
-changed. A `continue` in a `while` proves the facts where it stands, on its
+changed. A loop inside another carries the outer loop's facts as its own
+wherever they hold as it starts and its body keeps them, so they are never
+restated; one it does not keep is left out of it (`tests/loop_facts_carried.evg`). A `continue` in a `while` proves the facts where it stands, on its
 own path; the end of the body proves them after its `if`s have joined, where
 less is known, so a loop that steps by a width it chose says `continue` in
 each arm. A number an `if`/`else if` chain sets to `x + a`, `x + b`, ... in
@@ -677,10 +700,12 @@ not. A write through a `&volatile` must be proven consistent: an item of a
 inside the range this thread holds, which no other thread's view covers
 (ranges, below). A read through a `&volatile` is allowed and assumes
 nothing, a plain write through one is refused, and an atomic transition is how
-a write earns a consistent view. An `update` of a place behind a `&volatile` is a
-transition: other threads see the place, so nothing in it is written but
-one atomic operation, and what a thread learns is whether it is the one
-thread that may use a `Volatile(T)`.
+a write earns a consistent view. A transition is spelled `atomic update`: it
+updates a fact of a place behind a `&volatile`, which other threads see, so
+nothing in it is written but one atomic operation, and what a thread learns
+is whether it is the one thread that may use a `Volatile(T)`. A plain
+`update` of such a place is refused, and so is an `atomic update` of a place
+no `&volatile` reaches.
 
 ```evg
 type Mutex<T> = struct {
@@ -691,7 +716,7 @@ type Mutex<T> = struct {
 };
 
 fn take(mutex: &volatile Self) -> usize ensures result == 0 => consistent(mutex.data) {
-    update mutex.unlocked with { consistent(mutex.data); } by {
+    atomic update mutex.unlocked with { consistent(mutex.data); } by {
         compare_and_swap(&mutex.word, 0, 1)
     }
 }
@@ -735,6 +760,15 @@ type Log = struct {
     fact published = consistent(self.bytes[0..self.state / 2]);
     fact writing = self.state % 2 == 0 <=> inconsistent(self.bytes[self.state / 2..ROOM]);
 };
+
+fn published(log: &volatile Log, from: usize, to: usize)
+    where consistent(log.bytes[from..ROOM]) && inconsistent(log.bytes[0..from])
+        && from < ROOM && from <= to && to <= ROOM
+{
+    atomic update log.writing with { consistent(log.bytes[0..to]); } by {
+        atomic_store(&log.state, to + to)
+    }
+}
 ```
 
 `state` is the published length doubled, plus one while a writer holds the

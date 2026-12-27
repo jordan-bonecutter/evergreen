@@ -4,8 +4,6 @@ use std::video::h264::shown::Shown;
 use std::video::mp4::movie::Movie;
 use std::video::mp4::nals::Nals;
 
-type Decoded = Result<Shown, Error>;
-
 /// Decodes the first H.264 track of an MP4 file into frames.
 type Decoder = struct {
 	movie: Movie;
@@ -69,30 +67,34 @@ impl Decoder {
 	}
 
 	/// The next frame in display order, an `Error` for a damaged stream, or `None` at the end.
-	mut method& next() -> Option(Decoded) {
+	mut method& next() -> Option(Result<Shown, Error>) {
 		while !self.failed {
 			let shown = self.pictures.take(false);
 			if shown is Some {
-				return Option(Decoded)::Some(Decoded::Ok((shown as Some)));
+				return Option(Result<Shown, Error>)::Some(
+					Result<Shown, Error>::Ok((shown as Some))
+				);
 			}
 			let sample = self.movie.video.samples.try_index(self.next_sample);
 			if sample is None || self.next_sample >= self.end {
 				let last = self.pictures.take(true);
 				if last is Some {
-					return Option(Decoded)::Some(Decoded::Ok((last as Some)));
+					return Option(Result<Shown, Error>)::Some(
+						Result<Shown, Error>::Ok((last as Some))
+					);
 				}
 				self.failed = true;
-				return Option(Decoded)::None();
+				return Option(Result<Shown, Error>)::None();
 			}
 			let data = (sample as Some).data;
 			self.next_sample += 1;
 			let done = self.pictures.sample(data);
 			if done is Err {
 				self.failed = true;
-				return Option(Decoded)::Some(Decoded::Err(done.error()));
+				return Option(Result<Shown, Error>)::Some(Result<Shown, Error>::Err(done.error()));
 			}
 		}
-		Option(Decoded)::None()
+		Option(Result<Shown, Error>)::None()
 	}
 }
 

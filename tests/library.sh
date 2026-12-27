@@ -4,22 +4,37 @@ set -o pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 source tests/cache.sh
 EVG=${EVG:-build/stage2}
+links=$(find core std machines platforms -type l)
+if [ -n "$links" ]; then
+	echo "FAIL library/links: a platform or machine shares a file through its parents file, not a symbolic link:"
+	echo "$links"
+	exit 1
+fi
 WIDE='/std/jpeg/(colour32|packing|ycc32)\.evg$'
 JNI='/std/jni/(arguments|arrival|attachment|doors|env|field|frame|global|local|method|returned|value|vm)\.evg$'
-ACTIVITY='/platforms/android/[a-z_]+\.evg$'
-LINUX='/std/(net|epoll|http|wayland|audio/pulse|process)/|/std/tls/(connect|handshaking)\.evg$|/std/mapped_memory/|/std/shared_memory\.evg$|/std/web/serve\.evg$'
+ACTIVITY='/platforms/(android|parts/gles)/[a-z_]+\.evg$'
+LINUX='/std/(net|epoll|http|wayland|audio/pulse|process)/|/std/tls/(connect|handshaking)\.evg$|/std/shared_memory\.evg$|/std/web/serve\.evg$'
 STATIC='/std/(sync|region|kernel)/|/std/thread/'
 WEB='/std/(ui|html|download|event_field)/'
 OBJC='/std/objc/'
 X11='/std/(ui/)?x11/'
 METAL='/std/(env|fs)/|/std/tls/(connect|handshaking)\.evg$|/std/x509/system_roots\.evg$'
-narrowest() {
-	local path=$1
-	while [ -d "$PWD/platforms/$path" ]; do
-		find "$PWD/platforms/$path" -maxdepth 1 -name '*.evg'
+reached() {
+	local top=$1 path=$2 parent
+	find "$PWD/$top/$path" -maxdepth 1 -name '*.evg' | sort
+	if [ -f "$PWD/$top/$path/parents" ]; then
+		while read -r parent; do
+			[ -n "$parent" ] && reached "$top" "$parent"
+		done < "$PWD/$top/$path/parents"
+	fi
+}
+chain() {
+	local top=$1 path=$2
+	while [ -d "$PWD/$top/$path" ]; do
+		reached "$top" "$path"
 		[ "$path" = "${path%/*}" ] && break
 		path=${path%/*}
-	done | awk -F/ '!seen[$NF]++'
+	done
 }
 verified() {
 	local machine=$1 platform=$2
@@ -30,9 +45,8 @@ library() {
 	local files
 	files=$({
 		find "$PWD/core" "$PWD/std" -name '*.evg'
-		narrowest "$2"
-		find "$PWD/machines/${1%%/*}" -maxdepth 1 -name '*.evg'
-		find "$PWD/machines/$1" -maxdepth 1 -name '*.evg'
+		chain platforms "$2" | awk -F/ '!seen[$NF]++'
+		chain machines "$1"
 	} | sort -u | grep -Ev "$3")
 	cached "library/$1 on $2" -- verified "$1" "$2" $files
 }

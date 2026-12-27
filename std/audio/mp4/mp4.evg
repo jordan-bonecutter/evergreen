@@ -9,13 +9,11 @@ use std::audio::alac::cookie::Cookie;
 use std::audio::alac::alac::Alac;
 use std::result::Result;
 
-type Decoded = Result<Audio, Error>;
-
 /// Decodes the first sound track of an MP4 or M4A file, AAC-LC or Apple Lossless, applying an edit list's delay and length.
-fn decode_mp4(file: str) -> Decoded {
+fn decode_mp4(file: str) -> Result<Audio, Error> {
 	let parsed = Track::parse(file);
 	if parsed is Err {
-		return Decoded::Err(parsed.error());
+		return Result<Audio, Error>::Err(parsed.error());
 	}
 	let track = parsed.unwrap();
 	match track.codec {
@@ -24,17 +22,17 @@ fn decode_mp4(file: str) -> Decoded {
 	}
 }
 
-fn aac_track(track: &Track, config: AacConfig) -> Decoded {
+fn aac_track(track: &Track, config: AacConfig) -> Result<Audio, Error> {
 	let made = Aac::new(config.rate, config.channels);
 	if made is None {
-		return Decoded::Err(Error::UNSUPPORTED);
+		return Result<Audio, Error>::Err(Error::UNSUPPORTED);
 	}
 	let decoder = (made as Some);
 	let samples = Vec<f32>::new();
 	for index in 0..track.samples.len {
 		let decoded = decoder.block(track.samples[index], &mut samples);
 		if decoded is Err {
-			return Decoded::Err(decoded.error());
+			return Result<Audio, Error>::Err(decoded.error());
 		}
 	}
 	let trimmed = trim_floats(samples, config.channels, track.skip, track.keep);
@@ -42,31 +40,31 @@ fn aac_track(track: &Track, config: AacConfig) -> Decoded {
 	let rate = Rate::new(decoder.hertz()).expect("an AAC rate is audible");
 	let frames = Frames<f32>::interleaved(trimmed, channels, rate);
 	if frames is None {
-		return Decoded::Err(Error::DATA);
+		return Result<Audio, Error>::Err(Error::DATA);
 	}
-	Decoded::Ok(Audio::Float((frames as Some)))
+	Result<Audio, Error>::Ok(Audio::Float((frames as Some)))
 }
 
-fn alac_track(track: &Track, cookie: Cookie) -> Decoded {
+fn alac_track(track: &Track, cookie: Cookie) -> Result<Audio, Error> {
 	let decoder = Alac::new(cookie);
 	let samples = Vec<i32>::new();
 	for index in 0..track.samples.len {
 		let decoded = decoder.packet(track.samples[index], &mut samples);
 		if decoded is Err {
-			return Decoded::Err(decoded.error());
+			return Result<Audio, Error>::Err(decoded.error());
 		}
 	}
 	let trimmed = trim_integers(samples, cookie.channels, track.skip, track.keep);
 	let channels = Channels::new(cookie.channels).expect("a cookie has one to eight channels");
 	let rate = Rate::new(cookie.hertz);
 	if rate is None {
-		return Decoded::Err(Error::HEADER);
+		return Result<Audio, Error>::Err(Error::HEADER);
 	}
 	let frames = Frames<i32>::interleaved(trimmed, channels, (rate as Some));
 	if frames is None {
-		return Decoded::Err(Error::DATA);
+		return Result<Audio, Error>::Err(Error::DATA);
 	}
-	Decoded::Ok(Audio::Integer(Pcm { bits: cookie.depth, frames: (frames as Some) }))
+	Result<Audio, Error>::Ok(Audio::Integer(Pcm { bits: cookie.depth, frames: (frames as Some) }))
 }
 
 fn span(length: usize, channels: usize, skip: u64, keep: Option(u64)) -> (usize, usize) {

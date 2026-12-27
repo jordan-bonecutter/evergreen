@@ -21,35 +21,32 @@ use std::time::duration::Nanoseconds;
 const BUFFER = 4096;
 const LIFETIME = 5000000000;
 
-type Reader = BufReader<Stream>;
-type Job<E: Future> = OneOf<Accept, E>;
-
-fn turn(reader: Reader) -> impl Future {
-	fill(reader).then(fn(filled: (Reader, Result<usize, IoError>)) -> infer {
+fn turn(reader: BufReader<Stream>) -> impl Future {
+	fill(reader).then(fn(filled: (BufReader<Stream>, Result<usize, IoError>)) -> infer {
 		let (reader, count) = filled;
 		let bytes: String = "{reader.buffered()}";
 		reader.consume(reader.buffered().len);
 		let more = count.or(0) != 0;
-		write_all(reader, bytes).map(fn(written: (Reader, Option(IoError))) -> infer {
+		write_all(reader, bytes).map(fn(written: (BufReader<Stream>, Option(IoError))) -> infer {
 			let (reader, failed) = written;
 			if more && failed.is_none() {
-				return Step<Reader, bool>::Again(reader);
+				return Step<BufReader<Stream>, bool>::Again(reader);
 			}
-			Step<Reader, bool>::Done(failed.is_none())
+			Step<BufReader<Stream>, bool>::Done(failed.is_none())
 		})
 	})
 }
 
-fn built(reader: Reader) -> impl Future {
+fn built(reader: BufReader<Stream>) -> impl Future {
 	repeat(reader, turn).timeout(Nanoseconds { count: LIFETIME })
 }
 
-fn written(reader: Reader) -> impl Future {
+fn written(reader: BufReader<Stream>) -> impl Future {
 	ByHand { reader: reader }.timeout(Nanoseconds { count: LIFETIME })
 }
 
 fn echo(stream: Stream, by_hand: bool) -> infer {
-	choose(by_hand, Reader::new(stream, BUFFER), built, written)
+	choose(by_hand, BufReader<Stream>::new(stream, BUFFER), built, written)
 }
 
 fn serve<E: Future, F: Copy + Call<(Stream, bool), E>>(
@@ -57,18 +54,18 @@ fn serve<E: Future, F: Copy + Call<(Stream, bool), E>>(
 	reactor: Epoll,
 	echo: F,
 ) {
-	let executor = Executor<Job<E>, Epoll>::new(reactor);
+	let executor = Executor<OneOf<Accept, E>, Epoll>::new(reactor);
 	let accepted: usize = 0;
-	executor.spawn(Job<E>::Left(accept(listener)));
+	executor.spawn(OneOf<Accept, E>::Left(accept(listener)));
 	let event = executor.next();
 	while event is Some {
 		let happened = event.unwrap();
 		if happened is Left {
 			let (listener, stream) = happened as Left;
-			executor.spawn(Job<E>::Left(accept(listener)));
+			executor.spawn(OneOf<Accept, E>::Left(accept(listener)));
 			if stream is Ok {
 				accepted += 1;
-				executor.spawn(Job<E>::Right(echo(stream.unwrap(), accepted % 2 == 0)));
+				executor.spawn(OneOf<Accept, E>::Right(echo(stream.unwrap(), accepted % 2 == 0)));
 			}
 		}
 		event = executor.next();

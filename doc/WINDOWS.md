@@ -107,7 +107,7 @@ also runs under it; this machine has none.
 | `std::random` (and `uuid`, TLS keys) | portable with one platform op | `ProcessPrng` in `bcryptprimitives.dll` (a second library; the PE writer already takes several) |
 | `std::time::tz` system zone | portable with one platform op | `GetDynamicTimeZoneInformation` and the CLDR Windows-to-IANA table |
 | `std::x509` system roots | portable with one platform op | `crypt32` `CertOpenSystemStoreW("ROOT")` instead of the `/etc` bundles |
-| `std::mapped_memory`, `std::shared_memory` | real Win32 work, small | `CreateFileMappingW`, `MapViewOfFile`; pagefile-backed sections for shared memory |
+| `std::shared_memory` | real Win32 work, small | `CreateFileMappingW`, `MapViewOfFile`; pagefile-backed sections |
 | `std::net` (TCP, UDP, DNS) | real Win32 work | Winsock (`ws2_32.dll`: `WSAStartup`, `socket`, `connect`, `WSASend`…); DNS through the existing resolver over UDP, the servers from `GetNetworkParams` (`iphlpapi`) |
 | `std::tls::connect`, `std::http`, `std::web::serve` | follow `std::net` and the reactor | no Windows code of their own |
 | `std::process` | real Win32 work | `CreateProcessW` with a quoted command line, `CreatePipe` and `STARTUPINFO` handles for the pipes, `WaitForSingleObject`, `GetExitCodeProcess`, `TerminateProcess` |

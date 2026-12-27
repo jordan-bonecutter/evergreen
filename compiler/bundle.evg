@@ -1,5 +1,6 @@
-use directory::evergreen_tree;
+use directory::library_tree;
 use options::stop;
+use path::first;
 use path::join;
 use path::parent;
 use path::real;
@@ -101,7 +102,7 @@ impl Bundle {
 
 	mut method& take(home: str, root: str, folder: str) {
 		let found = Vec(str)::new();
-		evergreen_tree(join(home, folder), &mut found);
+		library_tree(join(home, folder), &mut found);
 		found.sort();
 		for i in 0..found.len {
 			let path = found[i];
@@ -198,9 +199,23 @@ impl Bundle {
 		self.folders.contains(&name)
 	}
 
+	method& folders_in(folder: str, found: &mut Vec(str)) {
+		let prefix = "{folder}/".leak().as_str();
+		for i in 0..self.names.len {
+			let name = self.names[i];
+			if name.starts_with(prefix) {
+				let rest = name.after(usize::min(prefix.len, name.len));
+				let inner = first(rest);
+				if inner != rest && !found.contains(&inner) {
+					found.push(inner);
+				}
+			}
+		}
+	}
+
 	method& files_in(folder: str, found: &mut Vec(str)) {
 		for i in 0..self.names.len {
-			if parent(self.names[i]) == folder {
+			if parent(self.names[i]) == folder && self.names[i].ends_with(".evg") {
 				found.push(self.names[i]);
 			}
 		}

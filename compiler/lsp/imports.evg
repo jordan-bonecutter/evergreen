@@ -14,6 +14,7 @@ use main::roots::lone_entry;
 use main::roots::program_root;
 use std::fs::is_directory;
 use std::fs::is_file;
+use std::fs::read_file;
 use std::map::HashMap;
 
 const SEPARATOR = "::";
@@ -324,8 +325,13 @@ impl Imports {
 		if found.is_some() {
 			return Option(str)::Some(*found.unwrap());
 		}
-		if top.len != 0 && parent(directory) != top && directory.len > top.len {
-			return self.item_file(parent(directory), name, top);
+		let chain = self.chain(top, directory);
+		for i in 1..chain.len {
+			self.index(chain[i]);
+			let further = self.items.get(&join(chain[i], name));
+			if further.is_some() {
+				return Option(str)::Some(*further.unwrap());
+			}
 		}
 		Option(str)::None()
 	}
@@ -361,13 +367,44 @@ impl Imports {
 			Option(str)::Some(file)
 		} else if is_directory(inner) {
 			Option(str)::Some(inner)
-		} else if top.len != 0 && parent(directory) != top && directory.len > top.len {
-			self.entered(parent(directory), name, top)
 		} else {
 			Option(str)::None()
 		};
+		let chain = self.chain(top, directory);
+		for i in 1..chain.len {
+			if found.is_none() {
+				found = self.entered(chain[i], name, "");
+			}
+		}
 		self.entries.insert(inner, found);
 		found
+	}
+
+	method& chain(top: str, narrowest: str) -> Vec(str) {
+		let found = Vec(str)::new();
+		let directory = narrowest;
+		while top.len != 0 && directory.len > top.len && directory.starts_with(top) {
+			visit_chain(top, directory, &mut found);
+			directory = parent(directory);
+		}
+		found
+	}
+}
+
+fn visit_chain(top: str, directory: str, found: &mut Vec(str)) {
+	if found.contains(&directory) {
+		return;
+	}
+	found.push(directory);
+	let listing = read_file(join(directory, "parents"));
+	if listing.is_none() {
+		return;
+	}
+	for line in listing.unwrap().leak().as_str().lines() {
+		let name = line.trim();
+		if name.len != 0 {
+			visit_chain(top, join(top, name), found);
+		}
 	}
 }
 

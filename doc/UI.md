@@ -14,8 +14,6 @@ instead; see `doc/HTML.md`. Text input (through a hidden `<input>`) and an
 accessibility tree are planned, not built.
 
 ```evg
-type Html = Node<isize>;
-
 const PLAIN = TextStyle { face: Face::PLATFORM, size: 16.0, colour: Colour::BLACK, tracking: 0.0 };
 
 type Counter = struct {
@@ -27,13 +25,13 @@ impl App<isize> for Counter {
         self.count += step;
     }
 
-    method& view() -> Html {
-        Html::row(
+    method& view() -> Node<isize> {
+        Node<isize>::row(
             Line { gap: 8.0, along: Align::Start(), across: Align::Center() },
-            Vec<Html>::new()
-                .with(Html::text("-", PLAIN).on_click(-1))
-                .with(Html::text("{self.count}", PLAIN))
-                .with(Html::text("+", PLAIN).on_click(1)),
+            Vec<Node<isize>>::new()
+                .with(Node<isize>::text("-", PLAIN).on_click(-1))
+                .with(Node<isize>::text("{self.count}", PLAIN))
+                .with(Node<isize>::text("+", PLAIN).on_click(1)),
         )
             .background(Paint::Solid(Colour::WHITE))
     }
@@ -359,8 +357,6 @@ press counts only with the main button (`button` 0). The canvas is
 `touch-action:none`, so the browser neither scrolls nor zooms it. A hold's
 deadline is a timer on node 0.
 
-`type Html = Node<Message>;` saves writing the message type at every element.
-
 **Parts.** A part of a page is a function that gives a `Node`. One that has no
 messages of its own is generic over them: the dashboard's
 `round<M: Copy>(label, message: M) -> Node<M>` is a round button in any page
@@ -431,7 +427,7 @@ The glue is `platforms/wasm32-web/evergreen.mjs`, shared with `std::html`:
 `std::random` work; output goes to the console.
 
 **GL.** `platforms/wasm32-web/gles.evg` has the functions, names and
-signatures of `platforms/android/gles.evg`, so `std::ui::gles::renderer`
+signatures of `platforms/parts/gles/gles.evg`, so `std::ui::gles::renderer`
 compiles unchanged for both: WebGL2 is GLES3, which takes the renderer's
 GLSL ES 1.00 shaders, its `GL_ALPHA` atlas and its `GL_RGBA` pictures. Each
 wrapper that hands memory to JavaScript says its bounds as the Android one
@@ -573,7 +569,7 @@ takes its share and fixes nothing.
 grown box still takes its share, and only what is inside it is that wide.
 
 ```evg
-Html::row(Line::start(0.0), Vec<Html>::new()
+Node<Message>::row(Line::start(0.0), Vec<Node<Message>>::new()
 	.with(label.width(80.0).grow())
 	.with(button))
 ```
@@ -584,10 +580,10 @@ gives the label's element all the room the button leaves, with the label
 child the whole box, so there is nothing left over to share.
 
 ```evg
-Html::stack(Place::CENTRE, Vec<Html>::new().with(dot.grow()))
+Node<Message>::stack(Place::CENTRE, Vec<Node<Message>>::new().with(dot.grow()))
 ```
 
-draws the dot as `Html::stack(Place::CENTRE, Vec<Html>::new().with(dot))`
+draws the dot as `Node<Message>::stack(Place::CENTRE, Vec<Node<Message>>::new().with(dot))`
 does. The layout notes it as it places the stack's children, and the
 platform says it once, as it does a missing face: `no grow in a stack` on
 the web's console and in Android's log (`Layout::untold()`). The Android
@@ -600,7 +596,7 @@ A wrapper is a method returning a new element around the one it is called
 on, so a chain reads inside out, one per line:
 
 ```evg
-Html::text(name(at), lettering(18.0, Colour::WHITE))
+Node<Message>::text(name(at), lettering(18.0, Colour::WHITE))
 	.margin(Edges::all(10.0))
 	.rounded(fill, 10.0)
 	.grow()
@@ -1057,8 +1053,8 @@ composite program, with the mask term, at the first composite under a
 mask), then releases both targets. A layer whose targets cannot be made is
 not drawn, nor anything inside it.
 
-The GL calls are declared once in `platforms/android/gles.evg` (which iOS
-links to) and `platforms/wasm32-web/gles.evg`, each a `trustme` with its
+The GL calls are declared once in `platforms/parts/gles/gles.evg` (which
+Android and iOS name in their `parents`) and `platforms/wasm32-web/gles.evg`, each a `trustme` with its
 contract:
 
 | Function | GL | Contract |
@@ -1637,7 +1633,7 @@ one passage, in the tree's order, so a paragraph is a selectable `column`
 of one-line texts:
 
 ```evg
-Html::column(Line::start(2.0), lines).selectable(Colour::SELECTION)
+Node<Message>::column(Line::start(2.0), lines).selectable(Colour::SELECTION)
 ```
 
 The selection is the stage's, not the app's: it is not in the model, needs
@@ -2030,7 +2026,7 @@ software renderer, a per-pixel reference, is the whole cost.
    stored in the tree (`on_input(Message::typed)`), so there is no function
    pointer for it, and `update` takes the `Event` beside the message.
 3. **Type arguments are not told from the expected type.** `Node<Message>::text(..)`
-   at every element, hence the `Html` alias.
+   at every element, written in full: a `type` naming it would be a new type.
 4. **A generic method needs its type arguments**, so a `list.each(items, fn)`
    that maps a closure over an iterator cannot be chained; lists are built
    with a `for`.

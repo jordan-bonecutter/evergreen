@@ -26,7 +26,9 @@ cache_setup() {
 	export EVG_TEST_ALL=$1
 	export EVG_TEST_TALLY=$PWD/build/cache-tally
 	export EVG_TEST_SINCE=$PWD/build/cache-since
+	export EVG_TEST_RAN=$PWD/build/cache-ran
 	: > "$EVG_TEST_TALLY"
+	: > "$EVG_TEST_RAN"
 	: > "$EVG_TEST_SINCE"
 	local root
 	root=$(cache_root)
@@ -58,6 +60,9 @@ cache_count() {
 	if [ -n "${EVG_TEST_TALLY:-}" ]; then
 		echo "$1" >> "$EVG_TEST_TALLY"
 	fi
+	if [ "$1" = run ] && [ -n "${EVG_TEST_RAN:-}" ]; then
+		printf . >> "$EVG_TEST_RAN"
+	fi
 }
 
 cache_learn() {
@@ -69,7 +74,10 @@ cache_learn() {
 }
 
 cache_settled() {
-	local held=() each
+	local held=() each ran
+	ran=$(< "$EVG_TEST_RAN")
+	[ "${#ran}" = "${cache_ran:-}" ] && return
+	cache_ran=${#ran}
 	for each; do
 		if [ -n "${cache_folders[$each]+set}" ]; then
 			if [ "$each" -nt "$EVG_TEST_SINCE" ]; then
@@ -230,6 +238,10 @@ cached() {
 		shift
 	done
 	shift
+	if [ -n "${EVG_TEST_SHARD:-}" ]; then
+		cache_turn=$((${cache_turn:-0} + 1))
+		[ "$(((cache_turn - 1) % ${EVG_TEST_SHARD#*/}))" = "${EVG_TEST_SHARD%/*}" ] || return 0
+	fi
 	if [ -z "${EVG_TEST_CACHE:-}" ]; then
 		cache_count run
 		cache_timed "$name" "$@"
@@ -272,11 +284,10 @@ cached() {
 	if ! grep -qv '^\(file\|folder\|probe\|glob\|tracked\|tool\|env\) ' "$heard.manifest" &&
 		cache_fresh "$heard.since" "$heard.manifest" &&
 		cache_digest "$action" < "$heard.manifest"; then
-		mkdir -p "$manifests"
+		[ -d "$manifests" ] || mkdir -p "$manifests"
 		manifest=$(sha256sum < "$heard.manifest")
 		mv "$heard.manifest" "$manifests/${manifest%% *}"
-		: > "$heard.pass"
-		mv "$heard.pass" "$EVG_TEST_CACHE/passes/$REPLY"
+		: > "$EVG_TEST_CACHE/passes/$REPLY"
 	fi
 	rm -f "$heard" "$heard.since" "$heard.manifest"
 }
