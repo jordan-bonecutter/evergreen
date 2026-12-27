@@ -33,15 +33,15 @@ fn created<T: Guest, F: CallOnce<&const Activity, Option<T>>>(start: F) by {trus
 	if entered() != CREATED || word == 0 {
 		return;
 	}
-	let record = word as &mut ActivityRecord;
+	let record = forge(&mut ActivityRecord, word);
 	if record.callbacks == 0 {
 		return;
 	}
-	let made = start.call(&Activity { native: word as &const Native<Activity> });
+	let made = start.call(&Activity { native: forge(&const Native<Activity>, word) });
 	if made is None {
 		return;
 	}
-	install(record.callbacks as &mut Callbacks);
+	install(forge(&mut Callbacks, record.callbacks));
 	let id: usize = type_id(T);
 	let key: usize | Key = id;
 	let lodged = Box<Lodged<T>>::new(Lodged<T> {
@@ -58,8 +58,8 @@ fn created<T: Guest, F: CallOnce<&const Activity, Option<T>>>(start: F) by {trus
 		value: made.unwrap(),
 	}).leak() as usize;
 	record.instance = lodged;
-	let held = lodged as &mut Lodged<T>;
-	held.value.started(lodged as &mut Host);
+	let held = forge(&mut Lodged<T>, lodged);
+	held.value.started(forge(&mut Host, lodged));
 	held.head.busy = false;
 }
 
@@ -72,7 +72,7 @@ fn lodging(entry: usize) -> usize by {trustme} {
 		return register_argument(2);
 	}
 	let activity = register_argument(0);
-	if activity == 0 { 0 } else { (activity as &const ActivityRecord).instance }
+	if activity == 0 { 0 } else { forge(&const ActivityRecord, activity).instance }
 }
 
 fn serve<T: Guest, F: CallOnce<&const Activity, Option<T>>>(start: F) by {trustme} {
@@ -82,22 +82,22 @@ fn serve<T: Guest, F: CallOnce<&const Activity, Option<T>>>(start: F) by {trustm
 		return;
 	}
 	let word = lodging(entry);
-	if word == 0 || *(word as &const usize) != type_id(T) {
+	if word == 0 || *forge(&const usize, word) != type_id(T) {
 		return;
 	}
-	let lodged = word as &mut Lodged<T>;
+	let lodged = forge(&mut Lodged<T>, word);
 	let head = &mut lodged.head;
 	if head.busy {
 		return;
 	}
 	head.busy = true;
 	let freed = false;
-	let host = word as &mut Host;
+	let host = forge(&mut Host, word);
 	let guest = &mut lodged.value;
 	if entry == FRAME {
 		head.posted = false;
 		if head.ended {
-			let gone = Box<Lodged<T>>::adopt(word as owned(Lodged<T>));
+			let gone = Box<Lodged<T>>::adopt(forge(owned(Lodged<T>), word));
 			freed = true;
 		} else {
 			guest.frame(host, register_argument(0).into_u64());
@@ -118,7 +118,7 @@ fn serve<T: Guest, F: CallOnce<&const Activity, Option<T>>>(start: F) by {trustm
 			}
 		}
 	} else if entry == DESTROYED {
-		(register_argument(0) as &mut ActivityRecord).instance = 0;
+		forge(&mut ActivityRecord, register_argument(0)).instance = 0;
 		if head.queue is Some {
 			input::detach(head.queue.get());
 			head.queue = Option<InputQueue>::None();
@@ -129,13 +129,15 @@ fn serve<T: Guest, F: CallOnce<&const Activity, Option<T>>>(start: F) by {trustm
 		if head.posted {
 			head.ended = true;
 		} else {
-			let gone = Box<Lodged<T>>::adopt(word as owned(Lodged<T>));
+			let gone = Box<Lodged<T>>::adopt(forge(owned(Lodged<T>), word));
 			freed = true;
 		}
 	} else if entry == WINDOW_CREATED {
 		let window = register_argument(1);
 		if window != 0 {
-			head.window = Option<Window>::Some(Window { native: window as &const Native<Window> });
+			head.window = Option<Window>::Some(Window {
+				native: forge(&const Native<Window>, window)
+			});
 			guest.window_created(host);
 		}
 	} else if entry == WINDOW_RESIZED || entry == REDRAW_NEEDED {
@@ -150,7 +152,7 @@ fn serve<T: Guest, F: CallOnce<&const Activity, Option<T>>>(start: F) by {trustm
 			if head.queue is Some {
 				input::detach(head.queue.get());
 			}
-			let held = InputQueue { native: queue as &const Native<InputQueue> };
+			let held = InputQueue { native: forge(&const Native<InputQueue>, queue) };
 			input::attach(&held, looper.get(), word);
 			head.queue = Option<InputQueue>::Some(held);
 		}
@@ -163,7 +165,7 @@ fn serve<T: Guest, F: CallOnce<&const Activity, Option<T>>>(start: F) by {trustm
 	} else if entry == CONTENT_CHANGED {
 		let rect = register_argument(1);
 		if rect != 0 {
-			guest.content_changed(host, *(rect as &const ContentRect));
+			guest.content_changed(host, *forge(&const ContentRect, rect));
 		}
 	}
 	if !freed {

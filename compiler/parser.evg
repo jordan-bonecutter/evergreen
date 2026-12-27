@@ -1559,7 +1559,7 @@ impl Parser {
 		if !self.eat("=") || self.token().kind != QUOTE {
 			self.sources.fail(
 				at,
-				"`{key}` is given as a string, as in `{key} = \"{example(key)}\"`",
+				"`{key}` is given as a string, as in `{key} = \"{sample(key)}\"`",
 			);
 		}
 		let value = self.take_text();
@@ -1664,6 +1664,16 @@ impl Parser {
 			NONE
 		};
 		let ideal = receiver == NONE && self.eat("ideal");
+		if receiver == NONE && self.is("lemma") {
+			self.fail(
+				"`lemma` is gone: a lemma is an effectless `fn` whose `ensures` states the claim, and a recursive call in its body is the induction step"
+			);
+		}
+		if self.is("pub") {
+			self.fail(
+				"`pub` is gone: every item a module declares can be named by a `use`, and the files of a directory share one namespace"
+			);
+		}
 		if receiver == NONE && !self.eat("fn") {
 			self.fail("expected an item, found {self.shown()}");
 		}
@@ -2569,6 +2579,11 @@ impl Parser {
 		if symbol == "#" {
 			self.fail(ATTRIBUTE_PLACE);
 		}
+		if symbol == "ideal" && self.ahead_is(1, "let") {
+			self.fail(
+				"`ideal let` is gone: write the value with `let` and drop a marker `@name;` where it stands, then read it in a proof as `x@name`"
+			);
+		}
 		if symbol == "let" {
 			self.at += 1;
 			if self.eat("(") {
@@ -3329,7 +3344,7 @@ impl Parser {
 const CFG_SHAPE = "`cfg` holds one condition: `platform = \"...\"`, `machine = \"...\"`, or `any(...)`, `all(...)` or `not(...)` of conditions";
 const ATTRIBUTE_PLACE = "an attribute marks an item (a `fn`, `type`, `const`, `trait`, `prop`, `use`, `impl` or a member), not a statement or a field";
 
-fn example(key: str) -> str {
+fn sample(key: str) -> str {
 	if key == "platform" { "x86_64-linux" } else { "x86_64" }
 }
 

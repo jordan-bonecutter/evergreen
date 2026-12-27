@@ -7,10 +7,14 @@ them in Evergreen code, and the compiler runs that code at compile time.
 
 Ideal code runs in the compiler. Actual code runs in the program.
 
-Ideal values: `Integer` (exact at any size: `1 << 400` and `100!` are
-Integers, and only taking a machine type asks a value to fit; a result past
-2^24 bits is a compile error, a guard on the compiler's memory, not a limit of
-the language), `Boolean`, `Byte`, `list(T)`, structs, types and functions. A string literal is a `list(Byte)`. Ideal values are
+To facilitate metaprogramming the compiler presents a compile time
+environment using ideal types and ideal functions. For instance, the
+`Integer` type is an ideal type which never overflows and represents an
+exact "ideal" integer: `1 << 400` and `100!` are Integers, and only taking a
+machine type asks a value to fit (a result past 2^24 bits is a compile
+error, a guard on the compiler's memory, not a limit of the language).
+Other ideal types include `Boolean`, `Byte`, `list(T)`, structs, patterns,
+types and functions. A string literal is a `list(Byte)`. Ideal values are
 immutable and are never borrowed.
 
 An `ideal fn` takes ideal arguments and returns an ideal value, which may be a
@@ -311,6 +315,10 @@ A number changes type with a member named for the type it becomes:
 | `bool` | `into_u8()` … `into_isize()` | 1 or 0 |
 | floats | `into_f32()`, `into_f64()` | the nearest float of the other width |
 | floats | `into_u8_trunc()` … `into_isize_trunc()` | the whole part, when it fits the type and `i64`; otherwise what the machine gives: on x86_64 the low bits of `i64::MIN`, on aarch64 and wasm32 those of the nearest `i64` (0 for NaN) |
+| floats, `u32`, `u64` | `x.into_u64_bits()`, `n.into_f64_bits()`, and `into_u32_bits`, `into_f32_bits` | the same bits as the other type of the same width |
+| integers, floats | `T::read_le(&bytes[a..a + 8])`, `T::read_be(…)` | a `T` from exactly its bytes, least significant first or most; the run is `&const array_head(u8, n: ideal size_of(T))`. `read_le` is one load on every machine we have (all are little-endian); `read_be` turns the bytes one by one |
+| integers, floats | `x.write_le(&mut bytes[a..a + 8])`, `x.write_be(…)` | the bytes of `x` into exactly as many: plain bytes or spare room (`&mut array_head(u8 \| shape(u8))`), which all hold a `u8` after |
+| vectors | `V::read_le(&bytes[a..a + 16])`, `v.write_le(…)`; `V::read_lanes(I)(&items[a..a + k])`, `V::write_lanes(I)(v, &mut items[a..a + k])` | a vector from or into bytes, each lane least significant first, or from or into a run of its lanes held as `I`, an integer of the lane's width (`u16x8::read_lanes(i16)`) |
 
 Floats have text too, `f32` and `f64` alike:
 
@@ -541,7 +549,7 @@ a reference is not cast: `as` changes a value you own, and a `&mut Even` only po
 Three forms still take a reference, and each leaves what is pointed at the
 type it was: one that may write less (`&mut T as &const T`); a reference put
 in or taken out of a union (`item as (&T | shape(&T))`); and a type said where the
-place is borrowed, `&place as &T`, a wide view of numbers (`doc/LOGIC.md`). A
+place is borrowed, `&place as &T`, the member a fact proves. A
 reference already held in a local, a parameter or a field is never cast. A
 place proven to hold one member of its union borrows as that member wherever
 the type is asked for, with no cast: `&self.payload` returned as a `&T`
@@ -683,17 +691,21 @@ at least 0 and the divisor above 0, so `len / 2 <= len`. An unsigned `&` is
 at most either operand, so `word & mask <= mask`. A `bool` cast to an
 integer is 1 when it holds and 0 when it does not.
 
-A slice of numbers casts to one wider number or vector of exactly its bytes,
-`*(&bytes.data[at..at + 8] as &const u64)`, and a slice of `T | shape(T)` to a
-`&mut (W | shape(W))` that initialises them all when written: see Wide views in
-`doc/LOGIC.md`.
+Bytes become a wider number by a member, never a cast: `u64::read_le(&bytes[a..a + 8])`
+reads, `word.write_le(&mut bytes[a..a + 8])` writes (the conversions table). A
+`&mut array_head(T)` may be lent where a `&mut array_head(T | shape(T))` is asked
+when the callee's `ensures` gives back a `T` in every item, as `write_le`'s does;
+see Wide views in `doc/LOGIC.md`.
 
-Any other cast, such as an integer to a pointer or `&T` to `&mut T`, compiles
-only inside a `by {trustme}` function.
+Any other cast, such as `&T` to `&mut T`, compiles only inside a
+`by {trustme}` function.
 
 `address(p)` reads where the reference `p` points, as a `usize`, anywhere. It
 is a read, not a cast: it costs nothing, changes nothing, and gives no way
-back; a `usize` becomes a reference only inside a `by {trustme}` function.
+back. The way back is `forge(&T, n)`, the reference of type `&T` (or `&mut T`,
+`owned(T)`, …) to the address `n`; only a `by {trustme}` function may call it,
+and `n as &T` is refused everywhere and names it, so every reference made from
+a number greps as `forge`.
 What a proposition knows of it is in `doc/LOGIC.md`, "Equality".
 
 A value behind a `&mut` is moved out only when the next thing done writes the
@@ -908,7 +920,7 @@ let total = values.iter().map(fn(item: &const usize) -> usize { *item }).sum();
   `values.iter()` reads. Write the borrow for the other:
   `(&mut values).iter()`, `for item in &mut values`.
 - A form fits where one that writes less is wanted. The `&mut` form is not
-  `Copy`. Errors print `VecIter<usize> over &mut` and `over &const`.
+  `Copy`. Errors print the form as `VecIter<usize>` built from `&mut` (or `&const`).
 - A `&T` field is given when its struct is built. Assigning it, or the whole
   struct, behind a pointer is refused: it could be given one that writes
   less. A fact does not read through it.
@@ -1078,6 +1090,10 @@ fn close(fd: isize) -> isize
     by {trustme}
     = register_op(system_call(3), operands: [RDI], result: RAX, clobbers: [RCX, R11]);
 ```
+
+Likewise a run of numbers is viewed as one wider value (`&bytes[a..a + 8] as
+&const u64`) only under `machines/` and `core/`, where the `read_le` family is
+made; anywhere else it is refused and names the member.
  `--platform x86_64-pc` is a PC with no operating
 system: the program is a multiboot image (`qemu-system-x86_64 -kernel`, or
 GRUB) whose start enters long mode with the first 4 GiB mapped one to one
@@ -1193,9 +1209,25 @@ first, then the directory's module, then the prelude.
 
 `evergreen DIRECTORY` compiles `DIRECTORY/main.evg`. `evergreen mod init` starts
 a program in the current directory: it writes a `main.evg` whose `main` returns
-`Result<(), String>`, and refuses when one is already there. `evergreen build
-DIRECTORY` is the same as `evergreen DIRECTORY`; any other word that is not a
-file or directory is an unknown command.
+`Result<(), String>` and an empty `evg.mod`, each only when it is missing,
+and refuses when one is already there. `evergreen build DIRECTORY` is the
+same as `evergreen DIRECTORY`; any other word that is not a file or
+directory is an unknown command.
+
+Other people's modules come from git, as in Go. `evergreen get URL[@VERSION]`,
+run beside `evg.mod`, fetches the tree at that tag or commit (the remote's
+`HEAD` commit when none is given) into `$EVG_CACHE/mod/NAME@VERSION` (else
+`$XDG_CACHE_HOME/evg`, else `~/.cache/evg`), where NAME is the url's last part
+without `.git`. It writes the line `NAME URL VERSION` to `evg.mod`, replacing
+any line for NAME, and `NAME VERSION sha256:HEX` to `evg.sum`: HEX hashes the
+lines `HASH  PATH`, one per file outside `.git`, sorted by path, each HASH the
+sha256 of its file. A later fetch or cached copy of a version whose tree hashes
+differently is refused. A program then names the module by NAME: `use
+shapes::Square;`. A name is looked for in `core`, `std`, `machine`, `platform`
+and the program's own directory before `evg.mod`, so `get` refuses a NAME a
+folder or file beside `main.evg` already takes. Like `std`, a fetched module
+is checked only where the program reaches it. Versions are exact, and the
+requirements in a fetched module's own `evg.mod` are not followed yet.
 
 Items are `type Name = ...;`, `const NAME = ...;`, `fn`, `ideal fn` and
 `impl Name { ... }`. In running code `const PIECES: u8 = 200;` is a `u8`, as is
