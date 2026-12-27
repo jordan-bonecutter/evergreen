@@ -1,0 +1,77 @@
+use symbols::number;
+use symbols::put;
+
+/// One ELF64 section header.
+type Section = struct {
+	name: usize;
+	kind: usize;
+	flags: usize;
+	address: usize;
+	offset: usize;
+	size: usize;
+	link: usize;
+	info: usize;
+	alignment: usize;
+	each: usize;
+};
+
+impl Section {
+	const BYTES = 64;
+	const PROGRAM = 1;
+	const SYMBOLS = 2;
+	const STRINGS = 3;
+	const RUNS = 6;
+
+	/// Section zero, which every table starts with.
+	fn none() -> Self {
+		Self::of(0, 0, 0, 0)
+	}
+
+	/// A section of `kind` holding `size` bytes at `offset`, named at `name` in `.shstrtab`.
+	fn of(name: usize, kind: usize, offset: usize, size: usize) -> Self {
+		Self {
+			name: name,
+			kind: kind,
+			flags: 0,
+			address: 0,
+			offset: offset,
+			size: size,
+			link: 0,
+			info: 0,
+			alignment: 1,
+			each: 0,
+		}
+	}
+
+	fn read(image: &Vec<u8>, at: usize) -> Option<Self> {
+		Option::Some(Self {
+			name: number(image, at, 4)?,
+			kind: number(image, at + 4, 4)?,
+			flags: number(image, at + 8, 8)?,
+			address: number(image, at + 16, 8)?,
+			offset: number(image, at + 24, 8)?,
+			size: number(image, at + 32, 8)?,
+			link: number(image, at + 40, 4)?,
+			info: number(image, at + 44, 4)?,
+			alignment: number(image, at + 48, 8)?,
+			each: number(image, at + 56, 8)?,
+		})
+	}
+
+	method& runs() -> bool {
+		self.kind == PROGRAM && self.flags & 4 != 0
+	}
+
+	method& write(to: &mut Vec<u8>) {
+		put(to, self.name, 4);
+		put(to, self.kind, 4);
+		put(to, self.flags, 8);
+		put(to, self.address, 8);
+		put(to, self.offset, 8);
+		put(to, self.size, 8);
+		put(to, self.link, 4);
+		put(to, self.info, 4);
+		put(to, self.alignment, 8);
+		put(to, self.each, 8);
+	}
+}

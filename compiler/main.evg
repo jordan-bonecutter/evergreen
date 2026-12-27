@@ -6,7 +6,10 @@ use routine::returners;
 use sinks::sink;
 use starter::start_module;
 use sweep::sweep;
+use routine_name::routine_names;
+use symbols::symbolize;
 use divisions::reduce;
+use emitted::Emitted;
 use evaluator::Evaluator;
 use flags::decide;
 use getter::get_module;
@@ -181,7 +184,7 @@ fn compile(options: Options, skips: Vec<usize>) {
 	if options.library || skips.len != 0 {
 		return;
 	}
-	Inline::new(&mut lowering.program, lowering.apart()).all();
+	let origins = Inline::new(&mut lowering.program, lowering.apart()).all();
 	thread(lowering.typing.evaluator, &mut lowering.program);
 	localize(&mut lowering.program);
 	if registers {
@@ -206,7 +209,16 @@ fn compile(options: Options, skips: Vec<usize>) {
 	if options.check {
 		sound(&evaluator, &lowering.program);
 	}
-	let bytes = emit(&mut evaluator, &lowering.program, machine, options.check);
+	let emitted = emit(&mut evaluator, &lowering.program, machine, options.check);
+	let bytes = emitted.bytes.take();
+	if options.symbols {
+		let names = routine_names(&mut evaluator, &lowering.queue, &origins);
+		if symbolize(&mut bytes, emitted.start, &emitted.routines, &names) is None {
+			stop(
+				"`--symbols` writes an ELF symbol table, and the {options.platform} platform does not make a 64-bit ELF file: symbols are emitted for Linux and Android today"
+			);
+		}
+	}
 	if carried is Some {
 		attach(&mut bytes, carried as Some);
 	}
@@ -247,10 +259,10 @@ fn entry(lowering: &mut Lowering, input: str) -> usize {
 	entered(lowering, main as Some)
 }
 
-fn emit(evaluator: &mut Evaluator, program: &Program, machine: usize, checking: bool) -> Vec<u8> {
+fn emit(evaluator: &mut Evaluator, program: &Program, machine: usize, checking: bool) -> Emitted {
 	if evaluator.member(machine, "registers", 0) is Some {
 		backend::emit_registers(evaluator, program, checking)
 	} else {
-		stack_backend::emit_stack(evaluator, program)
+		Emitted::bare(stack_backend::emit_stack(evaluator, program))
 	}
 }

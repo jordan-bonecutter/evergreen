@@ -1,5 +1,6 @@
 use arithmetic::same;
 use clash::clash;
+use emitted::Emitted;
 use encoders::Encoders;
 use evaluator::Evaluator;
 use fixup::Fixup;
@@ -681,15 +682,17 @@ impl Backend {
 		}
 	}
 
-	mut method& routines() {
-		let starts = Vec<usize>::new();
+	mut method& routines() -> Vec<Span> {
+		let spans = Vec<Span>::new();
 		for i in 0..self.program.routines.len {
-			starts.push(self.code.len);
+			let start = self.code.len;
 			self.routine(i);
+			spans.push(Span { start: start, count: self.code.len - start });
 		}
-		for i in 0..starts.len {
-			self.land(*self.call_fixups.try_index(i).or_panic(), starts[i]);
+		for i in 0..spans.len {
+			self.land(*self.call_fixups.try_index(i).or_panic(), spans[i].start);
 		}
+		spans
 	}
 
 	mut method& routine(index: usize) {
@@ -1958,7 +1961,7 @@ fn study(
 	(known.field is None) || known.predicts(bytes, span, transfer.offset)
 }
 
-fn emit_registers(evaluator: &mut Evaluator, program: &Program, checking: bool) -> Vec<u8> {
+fn emit_registers(evaluator: &mut Evaluator, program: &Program, checking: bool) -> Emitted {
 	let backend = Backend::new(evaluator, program, checking);
 	let header = backend.placeholder(
 		backend.header,
@@ -1968,9 +1971,10 @@ fn emit_registers(evaluator: &mut Evaluator, program: &Program, checking: bool) 
 	);
 	let begun = backend.code.len;
 	backend.entry();
-	backend.routines();
+	let start = Span { start: begun, count: backend.code.len - begun };
+	let routines = backend.routines();
 	backend.data();
 	backend.land(header, backend.code.len);
 	backend.trail(backend.code.len - begun);
-	backend.code.take()
+	Emitted { bytes: backend.code.take(), start: start, routines: routines }
 }
