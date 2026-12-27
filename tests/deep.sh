@@ -41,6 +41,6 @@ refused() {
 }
 
 refused implications 20000 27 'nothing known rules out `z` == 0 and `x` == 1 and `y` == -20000'
-refused squares 10000 20 'it is false here'
+refused squares 10000 20 'it is false here: `x0` == 0'
 [ "$failed" = 0 ] && echo "deep facts are refused"
 exit "$failed"
