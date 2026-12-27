@@ -1752,8 +1752,10 @@ slim form in `TZDATA_VERSION` and `TZDATA_FORM`. The compiler decodes it
 string), then `/etc/localtime`, the `persist.sys.timezone` property in an
 Android shared object, or the browser's zone through the bundled copy and
 otherwise its offset at each instant. When none of these gives a zone it is
-UTC with no name and `is_fallback()` true. `platform::zone::SOURCE` says which
-of these a platform has.
+UTC with no name and `is_fallback()` true. Each platform's `zone.evg` gives
+`local_zone`, `system_database`, `packed_file`, `directory_zone` and
+`browser_offset`, so a target compiles only its own reader; the zoneinfo and
+Android readers they share are in `std/time/tz/files.evg`.
 
 A `Zoned` is an instant in a zone, as Jiff's is: it keeps the civil
 `DateTime` and `Offset` of its `Timestamp` in its `TimeZone`, worked out once

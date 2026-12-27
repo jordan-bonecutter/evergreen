@@ -1,0 +1,140 @@
+use std::fs::read_file;
+use std::result::Result;
+use std::time::tz::database::Database;
+use std::time::tz::name::is_valid_name;
+use std::time::tz::time_zone::TimeZone;
+use std::time::tz::zone_error::ZoneError;
+
+const LOCALTIME = "/etc/localtime";
+const LINK_LONGEST = 4096;
+
+const ANDROID_FILES: array(str, 2) = [
+	"/apex/com.android.tzdata/current/etc/tz/tzdata",
+	"/system/usr/share/zoneinfo/tzdata",
+];
+
+/// The first of `paths` that can be read.
+fn first_file(paths: &Vec<String>) -> Option<String> {
+	for path in paths.iter() {
+		let read = read_file(path.as_str());
+		if read is Ok {
+			return Option::Some(read as Ok);
+		}
+	}
+	Option::None()
+}
+
+/// The zone `name` from the first of `directories` holding a file of that name that parses, or why none did.
+fn zone_in(directories: &Vec<String>, name: str) -> Result<TimeZone, ZoneError> {
+	let error = ZoneError::MISSING;
+	for directory in directories.iter() {
+		let read = read_file("{directory}/{name}".as_str());
+		if read is Ok {
+			let found = TimeZone::tzif(Option<str>::Some(name), (read as Ok).as_str());
+			if found is Ok {
+				return found;
+			}
+			error = worse(error, found as Err);
+		}
+	}
+	Result::Err(error)
+}
+
+/// The zoneinfo directories: `TZDIR` when set, then `/usr/share/zoneinfo` and `/etc/zoneinfo`.
+fn zoneinfo_database() -> Database {
+	let directories = Vec<String>::new();
+	let chosen = platform::system::variable("TZDIR");
+	if chosen is Some && (chosen as Some).len != 0 {
+		directories.push(text(chosen as Some));
+	}
+	directories.push(text("/usr/share/zoneinfo"));
+	directories.push(text("/etc/zoneinfo"));
+	Database::of(directories, Vec<String>::new(), Option<String>::None(), Option::None())
+}
+
+/// Android's packed tzdata, the updatable copy first.
+fn android_database() -> Database {
+	let packed_paths = Vec<String>::new();
+	let files = ANDROID_FILES;
+	for at in 0..2 {
+		packed_paths.push(text(files[at]));
+	}
+	Database::of(Vec<String>::new(), packed_paths, Option<String>::None(), Option::None())
+}
+
+fn zone_name(path: str) -> Option<str> {
+	let at = path.find_str("zoneinfo/")?;
+	let name = path.try_after(at + 9)?;
+	let deeper = zone_name(name);
+	if deeper is Some {
+		return deeper;
+	}
+	if is_valid_name(name) { Option<str>::Some(name) } else { Option<str>::None() }
+}
+
+fn link_target(path: str) -> Option<String> {
+	let link = "{path}\0";
+	let terminated = link.as_str();
+	let buffer: array(u8, LINK_LONGEST) = [0; LINK_LONGEST];
+	if terminated.len == 0 || terminated.data[terminated.len - 1] != 0 {
+		return Option::None();
+	}
+	let count = platform::system::read_link(
+		terminated.data,
+		terminated.len,
+		&mut buffer[0..LINK_LONGEST],
+		LINK_LONGEST,
+	);
+	if count <= 0 || count.into_usize() >= LINK_LONGEST {
+		return Option::None();
+	}
+	let target = String::new();
+	target.push_str(str { data: &buffer[0..count.into_usize()], len: count.into_usize() });
+	Option::Some(target)
+}
+
+fn file_zone(path: str) -> Result<TimeZone, ZoneError> {
+	let bytes = read_file(path);
+	if bytes is Err {
+		return Result::Err(ZoneError::MISSING);
+	}
+	let target = link_target(path);
+	let named = if target is Some { zone_name(target.get().as_str()) } else { zone_name(path) };
+	TimeZone::tzif(named, (bytes as Ok).as_str())
+}
+
+fn from_variable(database: &mut Database, value: str) -> Result<TimeZone, ZoneError> {
+	if value.len == 0 {
+		return Result::Ok(TimeZone::utc());
+	}
+	let colon = value.data[0] == ':';
+	let spec = if colon { value.after(1) } else { value };
+	if spec.starts_with("/") {
+		return file_zone(spec);
+	}
+	let named = database.get(spec);
+	if named is Ok || colon {
+		return named;
+	}
+	TimeZone::posix(spec)
+}
+
+/// The zone `TZ` names, then `/etc/localtime`, else the fallback.
+fn unix_zone() -> TimeZone {
+	let database = Database::system();
+	let given = platform::system::variable("TZ");
+	if given is Some {
+		return from_variable(&mut database, given as Some).or(TimeZone::fallback());
+	}
+	file_zone(LOCALTIME).or(TimeZone::fallback())
+}
+
+/// The zone `TZ` names, then the one `property` (Android's `persist.sys.timezone`) names, else the fallback.
+fn android_zone(property: str) -> TimeZone {
+	let database = Database::system();
+	let given = platform::system::variable("TZ");
+	if given is Some {
+		return from_variable(&mut database, given as Some).or(TimeZone::fallback());
+	}
+	database.get(property).or(TimeZone::fallback())
+}

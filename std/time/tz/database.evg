@@ -1,22 +1,11 @@
-use platform::zone::SOURCE;
-use std::fs::read_file;
 use std::map::HashMap;
 use std::result::Result;
 use std::static_str::StaticStr;
 use std::time::tz::bundled::tzdata;
 use std::time::tz::name::is_valid_name;
 use std::time::tz::packed::Packed;
-use std::time::tz::source::ANDROID_PACKED;
-use std::time::tz::source::BROWSER_ZONE;
-use std::time::tz::source::NO_SYSTEM_ZONE;
-use std::time::tz::source::ZONEINFO_FILES;
 use std::time::tz::time_zone::TimeZone;
 use std::time::tz::zone_error::ZoneError;
-
-const ANDROID_FILES: array(str, 2) = [
-	"/apex/com.android.tzdata/current/etc/tz/tzdata",
-	"/system/usr/share/zoneinfo/tzdata",
-];
 
 type Database = struct {
 	directories: Vec<String>;
@@ -58,28 +47,9 @@ impl Database {
 		}
 	}
 
+	/// The platform's database: zoneinfo directories, Android's packed file or the bundled copy.
 	fn system() -> Database {
-		let directories = Vec<String>::new();
-		let packed_paths = Vec<String>::new();
-		let bundled = Option<StaticStr>::None();
-		if SOURCE == ZONEINFO_FILES {
-			let chosen = platform::system::variable("TZDIR");
-			if chosen is Some && (chosen as Some).len != 0 {
-				directories.push(text(chosen as Some));
-			}
-			directories.push(text("/usr/share/zoneinfo"));
-			directories.push(text("/etc/zoneinfo"));
-		}
-		if SOURCE == ANDROID_PACKED {
-			let files = ANDROID_FILES;
-			for at in 0..2 {
-				packed_paths.push(text(files[at]));
-			}
-		}
-		if SOURCE == BROWSER_ZONE || SOURCE == NO_SYSTEM_ZONE {
-			bundled = Option<StaticStr>::Some(tzdata());
-		}
-		Database::of(directories, packed_paths, Option<String>::None(), bundled)
+		platform::zone::system_database()
 	}
 
 	fn bundled() -> Database {
@@ -101,32 +71,18 @@ impl Database {
 	}
 
 	mut method& load_packed() {
-		if SOURCE == ZONEINFO_FILES || SOURCE == ANDROID_PACKED {
-			if self.packed is None {
-				for path in self.packed_paths.iter() {
-					if self.packed is None {
-						self.packed = read_file(path.as_str()).to_option();
-					}
-				}
-			}
+		if self.packed is None {
+			self.packed = platform::zone::packed_file(&self.packed_paths);
 		}
 		self.packed_paths.clear();
 	}
 
 	mut method& uncached(name: str) -> Result<TimeZone, ZoneError> {
-		let error = ZoneError::MISSING;
-		if SOURCE == ZONEINFO_FILES || SOURCE == ANDROID_PACKED {
-			for directory in self.directories.iter() {
-				let read = read_file("{directory}/{name}".as_str());
-				if read is Ok {
-					let found = TimeZone::tzif(Option<str>::Some(name), (read as Ok).as_str());
-					if found is Ok {
-						return found;
-					}
-					error = worse(error, found as Err);
-				}
-			}
+		let filed = platform::zone::directory_zone(&self.directories, name);
+		if filed is Ok {
+			return filed;
 		}
+		let error = filed as Err;
 		self.load_packed();
 		if self.packed is Some {
 			let found = found_in(self.packed.get().as_str(), name);
