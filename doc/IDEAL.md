@@ -132,7 +132,7 @@ value; no cast between two key types.
 ## The compiler's own use
 
 The borrow checker's areas are an `Arena`, and every area id it holds is
-an `AreaId<Home: self.all>`. Its ids live in vectors and in the areas
+an `Id<Area<Home: self.all>, In: self.all>`. Its ids live in vectors and in the areas
 themselves, so it reads them with `try_index`: 155 run-time tests, where
 take5 has 159 on plain numbers. What it gains is that an area id is not
 a loan number or a slot.

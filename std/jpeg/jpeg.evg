@@ -1,12 +1,13 @@
-use std::image::decoded::Decoded;
 use std::image::decoded::decoded;
 use std::image::error::Error;
+use std::image::image::Image;
 use std::jpeg::cursor::Cursor;
 use std::jpeg::cursor::big16;
 use std::jpeg::frame::Frame;
 use std::jpeg::picture::Picture;
 use std::jpeg::scan::Scan;
 use std::jpeg::tables::Tables;
+use std::result::Result;
 
 const START: u8 = 0xd8;
 const END: u8 = 0xd9;
@@ -38,17 +39,17 @@ fn transform(adobe: str, otherwise: Option(u8)) -> Option(u8) {
 	}
 }
 
-fn decode(file: str) -> Decoded {
+fn decode(file: str) -> Result<Image, Error> {
 	decoded_as(file, true)
 }
 
-fn decode_replicated(file: str) -> Decoded {
+fn decode_replicated(file: str) -> Result<Image, Error> {
 	decoded_as(file, false)
 }
 
-fn decoded_as(file: str, smooth: bool) -> Decoded {
+fn decoded_as(file: str, smooth: bool) -> Result<Image, Error> {
 	if file.len < 2 || file.data[0] != 0xff || file.data[1] != START {
-		return Decoded::Err(Error::NOT_JPEG);
+		return Result<Image, Error>::Err(Error::NOT_JPEG);
 	}
 	let cursor = Cursor { rest: file.after(2) };
 	let tables = Tables::new();
@@ -58,12 +59,12 @@ fn decoded_as(file: str, smooth: bool) -> Decoded {
 	while true {
 		let marker = cursor.marker();
 		if marker.is_none() {
-			return Decoded::Err(Error::TRUNCATED);
+			return Result<Image, Error>::Err(Error::TRUNCATED);
 		}
 		let kind = marker.unwrap();
 		if kind == END {
 			if found.is_none() {
-				return Decoded::Err(Error::ORDER);
+				return Result<Image, Error>::Err(Error::ORDER);
 			}
 			let picture = found.unwrap();
 			return decoded(picture.image(adobe.or(1)), Error::DATA);
@@ -71,22 +72,22 @@ fn decoded_as(file: str, smooth: bool) -> Decoded {
 		if !is_standalone(kind) {
 			let segment = cursor.segment();
 			if segment.is_none() {
-				return Decoded::Err(Error::TRUNCATED);
+				return Result<Image, Error>::Err(Error::TRUNCATED);
 			}
 			let data = segment.unwrap();
 			if kind == BASELINE || kind == EXTENDED || kind == PROGRESSIVE {
 				if found.is_some() {
-					return Decoded::Err(Error::ORDER);
+					return Result<Image, Error>::Err(Error::ORDER);
 				}
 				if data.len < 6
 					|| (data.data[0] != PRECISION && data.data[0] != TWELVE_BIT)
 					|| (data.data[0] == TWELVE_BIT && data.data[5] == 4)
 				{
-					return Decoded::Err(Error::UNSUPPORTED);
+					return Result<Image, Error>::Err(Error::UNSUPPORTED);
 				}
 				let frame = Frame::parse(data);
 				if frame.is_none() {
-					return Decoded::Err(Error::HEADER);
+					return Result<Image, Error>::Err(Error::HEADER);
 				}
 				found = Option(Picture)::Some(
 					Picture::new(
@@ -97,33 +98,33 @@ fn decoded_as(file: str, smooth: bool) -> Decoded {
 					)
 				);
 			} else if is_other_frame(kind) || kind == ARITHMETIC {
-				return Decoded::Err(Error::UNSUPPORTED);
+				return Result<Image, Error>::Err(Error::UNSUPPORTED);
 			} else if (kind == HUFFMAN && !tables.code(data))
 				|| (kind == QUANTIZE && !tables.quantize(data))
 			{
-				return Decoded::Err(Error::TABLE);
+				return Result<Image, Error>::Err(Error::TABLE);
 			} else if kind == RESTART {
 				if data.len != 2 {
-					return Decoded::Err(Error::HEADER);
+					return Result<Image, Error>::Err(Error::HEADER);
 				}
 				restart = big16(data, 0);
 			} else if kind == ADOBE {
 				adobe = transform(data, adobe);
 			} else if kind == SCAN {
 				if found.is_none() {
-					return Decoded::Err(Error::ORDER);
+					return Result<Image, Error>::Err(Error::ORDER);
 				}
 				let picture = found.unwrap();
 				let scan = Scan::parse(data, &picture.frame, &tables, picture.layered);
 				if scan is Err {
-					return Decoded::Err(scan.error());
+					return Result<Image, Error>::Err(scan.error());
 				}
 				if !picture.scan(&scan.unwrap(), cursor.entropy(), restart, adobe.or(1)) {
-					return Decoded::Err(Error::DATA);
+					return Result<Image, Error>::Err(Error::DATA);
 				}
 				found = Option(Picture)::Some(picture);
 			}
 		}
 	}
-	Decoded::Err(Error::TRUNCATED)
+	Result<Image, Error>::Err(Error::TRUNCATED)
 }

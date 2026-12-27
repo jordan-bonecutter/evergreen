@@ -55,8 +55,6 @@ const INTER_CBP: array(u8, 48) = [
 	36, 40, 39, 43, 45, 46, 17, 18, 20, 24, 19, 21, 26, 28, 23, 27, 29, 30, 22, 25, 38, 41,
 ];
 
-type Done = Result<(), Error>;
-
 fn chroma_qp(qp: i32, offset: i32, depth_offset: i32) -> i32 {
 	let table = CHROMA_QP;
 	let index = (qp + offset).max(0 - depth_offset).min(51);
@@ -167,15 +165,15 @@ fn intra_macroblock<D: Depth>(
 	pps: &Pps,
 	header: &Header,
 	dequant: &Dequant,
-) -> Done {
+) -> Result<(), Error> {
 	let around = Around::of(&picture.infos, address, column, picture.frame.columns, info.slice);
 	info.mb_type = kind.min(255).into_u8_trunc();
 	if kind == 25 {
 		pcm(stream, picture, column, row, info, pps, header);
-		return Done::Ok(());
+		return Result<(), Error>::Ok(());
 	}
 	if kind > 25 {
-		return Done::Err(Error::DATA);
+		return Result<(), Error>::Err(Error::DATA);
 	}
 	if kind == 0 {
 		info.kind = INTRA_4X4;
@@ -213,7 +211,7 @@ fn intra_macroblock<D: Depth>(
 		header.field,
 	);
 	if stream.failed() {
-		return Done::Err(Error::DATA);
+		return Result<(), Error>::Err(Error::DATA);
 	}
 	reconstruct_intra(
 		&mut picture.frame,
@@ -224,7 +222,7 @@ fn intra_macroblock<D: Depth>(
 		&around,
 		pps.constrained_intra,
 	);
-	Done::Ok(())
+	Result<(), Error>::Ok(())
 }
 
 type Shared<D: Depth = Eight> = struct {
@@ -309,7 +307,7 @@ fn inter_macroblock<D: Depth>(
 	info: &mut Info,
 	qp: &mut i32,
 	shared: &Shared<D>,
-) -> Done {
+) -> Result<(), Error> {
 	let columns = picture.frame.columns.max(1);
 	let column = address % columns;
 	let row = address / columns;
@@ -350,7 +348,7 @@ fn inter_macroblock<D: Depth>(
 		shared.header.field,
 	);
 	if stream.failed() {
-		return Done::Err(Error::DATA);
+		return Result<(), Error>::Err(Error::DATA);
 	}
 	predict_and_place(picture, address, info, &parts, &coded, shared)
 }
@@ -362,7 +360,7 @@ fn predict_and_place<D: Depth>(
 	parts: &Partitions,
 	coded: &Coded,
 	shared: &Shared<D>,
-) -> Done {
+) -> Result<(), Error> {
 	let columns = picture.frame.columns.max(1);
 	let column = address % columns;
 	let row = address / columns;
@@ -381,10 +379,10 @@ fn predict_and_place<D: Depth>(
 		references.structure,
 	);
 	if predicted is None {
-		return Done::Err(Error::DATA);
+		return Result<(), Error>::Err(Error::DATA);
 	}
 	inter::reconstruct_inter(&mut picture.frame, column, row, info, coded, &(predicted as Some));
-	Done::Ok(())
+	Result<(), Error>::Ok(())
 }
 
 fn skip_macroblock<D: Depth>(
@@ -393,7 +391,7 @@ fn skip_macroblock<D: Depth>(
 	info: &mut Info,
 	qp: i32,
 	shared: &Shared<D>,
-) -> Done {
+) -> Result<(), Error> {
 	let columns = picture.frame.columns.max(1);
 	let column = address % columns;
 	let around = Around::of(&picture.infos, address, column, columns, info.slice);
@@ -439,7 +437,7 @@ fn decode<D: Depth>(
 	picture: &mut Picture<D>,
 	slice: u32,
 	shared: &Shared<D>,
-) -> Done {
+) -> Result<(), Error> {
 	let header = shared.header;
 	let columns = picture.frame.columns;
 	let total = picture.infos.len;
@@ -449,11 +447,11 @@ fn decode<D: Depth>(
 		if header.kind != I_SLICE {
 			let run = stream.ue();
 			if run.into_usize() > total {
-				return Done::Err(Error::MACROBLOCK);
+				return Result<(), Error>::Err(Error::MACROBLOCK);
 			}
 			for step in 0..run {
 				if address >= total {
-					return Done::Err(Error::MACROBLOCK);
+					return Result<(), Error>::Err(Error::MACROBLOCK);
 				}
 				let info = fresh_info(slice, header);
 				let done = skip_macroblock(picture, address, &mut info, qp, shared);
@@ -464,11 +462,11 @@ fn decode<D: Depth>(
 				address += 1;
 			}
 			if run > 0 && !stream.more() {
-				return Done::Ok(());
+				return Result<(), Error>::Ok(());
 			}
 		}
 		if address >= total || columns == 0 {
-			return Done::Err(Error::MACROBLOCK);
+			return Result<(), Error>::Err(Error::MACROBLOCK);
 		}
 		let info = fresh_info(slice, header);
 		let kind = stream.ue();
@@ -503,8 +501,8 @@ fn decode<D: Depth>(
 		keep(picture, address, info);
 		address += 1;
 		if !stream.more() {
-			return Done::Ok(());
+			return Result<(), Error>::Ok(());
 		}
 	}
-	Done::Ok(())
+	Result<(), Error>::Ok(())
 }

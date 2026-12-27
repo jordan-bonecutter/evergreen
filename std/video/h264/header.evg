@@ -53,8 +53,6 @@ type Header = struct {
 		&& self.kind < 3;
 };
 
-type ParsedHeader = Result<Header, Error>;
-
 fn changes(stream: &mut Stream, present: bool) -> Vec(Change) {
 	let found = Vec(Change)::new();
 	if !present || !stream.flag() {
@@ -126,27 +124,27 @@ impl Header {
 			&& self.idr_id == other.idr_id
 	}
 
-	fn parse(stream: &mut Stream, unit: u8, reference: bool, sets: &Sets) -> ParsedHeader {
+	fn parse(stream: &mut Stream, unit: u8, reference: bool, sets: &Sets) -> Result<Header, Error> {
 		let first = stream.ue();
 		let kind = stream.ue_below(10) % 5;
 		let found_pps = sets.picture(stream.ue_below(256).into_usize());
 		if kind > 2 {
-			return ParsedHeader::Err(Error::UNSUPPORTED);
+			return Result<Header, Error>::Err(Error::UNSUPPORTED);
 		}
 		if found_pps is None {
-			return ParsedHeader::Err(Error::ORDER);
+			return Result<Header, Error>::Err(Error::ORDER);
 		}
 		let pps = (found_pps as Some);
 		let found_sps = sets.sequence(pps.sequence);
 		if found_sps is None {
-			return ParsedHeader::Err(Error::ORDER);
+			return Result<Header, Error>::Err(Error::ORDER);
 		}
 		let sps = (found_sps as Some);
 		let frame = stream.read(sps.frame_bits);
 		let field = !sps.frames_only && stream.flag();
 		let bottom = field && stream.flag();
 		if !field && sps.adaptive {
-			return ParsedHeader::Err(Error::UNSUPPORTED);
+			return Result<Header, Error>::Err(Error::UNSUPPORTED);
 		}
 		let idr = unit == 5;
 		let idr_id: u32 = 0;
@@ -231,9 +229,9 @@ impl Header {
 			}
 		}
 		if stream.failed() || qp < 0 || qp > 51 + luma_offset {
-			return ParsedHeader::Err(Error::HEADER);
+			return Result<Header, Error>::Err(Error::HEADER);
 		}
-		ParsedHeader::Ok(Header {
+		Result<Header, Error>::Ok(Header {
 			first: first.into_usize(),
 			kind: kind,
 			picture: pps.id,
