@@ -1,0 +1,74 @@
+use std::env::argument;
+use std::fs::read_file;
+
+/// Error shapes that say what failed and not why: no event that broke it, no
+/// values that show it false. A compile error is teachable when it names its
+/// cause, so a golden whose message is one of these, with no note line after it,
+/// fails verify. `X` stands for any text between backticks.
+fn untaught(shape: str) -> bool {
+	shape == "cannot prove this fact"
+		|| shape == "cannot prove `X` for `X`"
+		|| shape == "cannot prove the fact `X` of `X`"
+		|| shape == "cannot prove this holds a `X`"
+		|| shape == "the loop does not keep this fact"
+}
+
+fn message(line: str) -> str {
+	for i in 1..line.len {
+		if line[i] == ' '
+			&& line[i - 1] == ':'
+			&& i >= 2
+			&& line[i - 2] >= '0'
+			&& line[i - 2] <= '9'
+		{
+			return line.try_after(i + 1).unwrap();
+		}
+	}
+	line
+}
+
+fn shape(text: str) -> String {
+	let shown = String::new();
+	let quoted = false;
+	for i in 0..text.len {
+		if text[i] == '`' {
+			if !quoted {
+				shown.push_str("`X`");
+			}
+			quoted = !quoted;
+		} else if !quoted {
+			shown.push(text[i]);
+		}
+	}
+	shown
+}
+
+fn unteachable(line: str) -> bool {
+	untaught(shape(message(line)).as_str())
+}
+
+fn main() {
+	let failed = false;
+	let at: usize = 1;
+	while argument(at) is Some {
+		let path = argument(at).unwrap();
+		let text = read_file(path);
+		if text is Some {
+			let lines = Vec(str)::new();
+			for line in text.unwrap().as_str().lines() {
+				lines.push(line);
+			}
+			for i in 0..lines.len {
+				let noted = i + 1 < lines.len && message(lines[i + 1]).starts_with("note: ");
+				if unteachable(lines[i]) && !noted {
+					print("{path}: {lines[i]}\n");
+					failed = true;
+				}
+			}
+		}
+		at += 1;
+	}
+	if failed {
+		panic("these errors say what failed but not why; give each a cause");
+	}
+}

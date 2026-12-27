@@ -1,0 +1,87 @@
+/// `T::read_le`, `T::read_be`: a `T` from exactly its bytes, least or most significant first.
+ideal fn reader(T: type, first_low: Boolean) -> fn {
+	if first_low == machine::has::LITTLE_ENDIAN {
+		return fn(bytes: &const array_head(u8, n: ideal size_of(T))) -> T {
+			*(&*bytes as &const T)
+		};
+	}
+	fn(bytes: &const array_head(u8, n: ideal size_of(T))) -> T {
+		let turned: array(u8, size_of(T)) = [0; size_of(T)];
+		for i in 0..size_of(T) {
+			turned[i] = bytes[size_of(T) - 1 - i];
+		}
+		*(&turned[0..size_of(T)] as &const T)
+	}
+}
+
+/// `x.write_le(to)`, `x.write_be(to)`: the bytes of `x` into exactly as many, which then all hold a `u8`.
+ideal fn writer(T: type, first_low: Boolean) -> fn {
+	if first_low == machine::has::LITTLE_ENDIAN {
+		return fn(self: T, to: &mut array_head(u8 | shape(u8), n: ideal size_of(T)))
+			ensures forall(i: Integer) where 0 <= i && i < size_of(T) { typeof(to[i]) == u8 }
+		{
+			*(&mut to[0..size_of(T)] as &mut (T | shape(T))) = self;
+		};
+	}
+	fn(self: T, to: &mut array_head(u8 | shape(u8), n: ideal size_of(T)))
+		ensures forall(i: Integer) where 0 <= i && i < size_of(T) { typeof(to[i]) == u8 }
+	{
+		let held: array(T, 1) = [self];
+		let bytes = *(&held[0..1] as &const array(u8, size_of(T)));
+		let turned: array(u8, size_of(T)) = [0; size_of(T)];
+		for i in 0..size_of(T) {
+			turned[i] = bytes[size_of(T) - 1 - i];
+		}
+		*(&mut to[0..size_of(T)] as &mut (array(u8, size_of(T))
+			| shape(array(u8, size_of(T))))) = turned;
+	}
+}
+
+/// `V::read_lanes(I)`: a vector from a run of its lanes held as `I`, an integer of the lane's width.
+ideal fn lanes_reader(V: type, lane: Integer, I: type) -> fn {
+	if !is_integer(I) || size_of(I) != lane {
+		fail("a vector's lanes are read from integers of the lane's width");
+	}
+	fn(items: &const array_head(I, n: ideal size_of(V) / lane)) -> V {
+		*(&*items as &const V)
+	}
+}
+
+/// `V::write_lanes(I)(v, to)`: a vector's lanes into a run of `I`, which then all hold an `I`.
+ideal fn lanes_writer(V: type, lane: Integer, I: type) -> fn {
+	if !is_integer(I) || size_of(I) != lane {
+		fail("a vector's lanes are written to integers of the lane's width");
+	}
+	fn(self: V, to: &mut array_head(I | shape(I), n: ideal size_of(V) / lane))
+		ensures forall(i: Integer) where 0 <= i && i < size_of(V) / lane { typeof(to[i]) == I }
+	{
+		*(&mut to[0..size_of(V) / lane] as &mut (V | shape(V))) = self;
+	}
+}
+
+/// `V::read_le`: a vector from bytes, each lane least significant byte first.
+ideal fn lanes_le_reader(V: type) -> fn {
+	if !machine::has::LITTLE_ENDIAN {
+		fail("a vector's lanes are read from little-endian bytes only on a little-endian machine");
+	}
+	reader(V, true)
+}
+
+/// `v.write_le(to)`: a vector into bytes, each lane least significant byte first.
+ideal fn lanes_le_writer(V: type) -> fn {
+	if !machine::has::LITTLE_ENDIAN {
+		fail("a vector's lanes are written as little-endian bytes only on a little-endian machine");
+	}
+	writer(V, true)
+}
+
+/// `x.into_u64_bits()` on an `f64`, `n.into_f64_bits()` on a `u64`, and the same at 32 bits: the same bits as the other type.
+ideal fn same_bits(From: type, To: type) -> fn {
+	if size_of(From) != size_of(To) {
+		fail("a number's bits read as another type give one of the same width");
+	}
+	fn(self: From) -> To {
+		let held: array(From, 1) = [self];
+		*(&held[0..1] as &const To)
+	}
+}

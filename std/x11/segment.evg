@@ -1,0 +1,47 @@
+use platform::shared_memory::CREATE_OWNED;
+use platform::shared_memory::PRIVATE;
+use platform::shared_memory::REMOVE;
+use platform::shared_memory::raw_shmat;
+use platform::shared_memory::raw_shmdt;
+use platform::shared_memory::shmctl;
+use platform::shared_memory::shmget;
+use std::io_error::IoError;
+use std::result::Result;
+
+const UNFIT = 22;
+
+type Segment = struct {
+	id: isize;
+	bytes: owned(array_head(u8, n: ideal self.len));
+	len: usize;
+};
+
+impl Segment {
+	fn new(size: usize) -> Result<Segment, IoError> by {trustme} {
+		if size == 0 || size > isize::MAX.into_usize() {
+			return Result<Segment, IoError>::Err(IoError { code: UNFIT });
+		}
+		let id = shmget(PRIVATE, size, CREATE_OWNED);
+		if id < 0 {
+			return Result<Segment, IoError>::Err(IoError::of(id));
+		}
+		let address = raw_shmat(id, 0, 0);
+		if address < 0 {
+			shmctl(id, REMOVE, 0);
+			return Result<Segment, IoError>::Err(IoError::of(address));
+		}
+		Result<Segment, IoError>::Ok(Self {
+			id: id,
+			bytes: forge(owned(array_head(u8)), address.into_usize()),
+			len: size,
+		})
+	}
+
+	method& remove() {
+		shmctl(self.id, REMOVE, 0);
+	}
+
+	method drop() by {trustme} {
+		raw_shmdt(self.bytes as usize);
+	}
+}

@@ -1,3 +1,4 @@
+use core::byte_order;
 use core::float_fold;
 use core::float_text::fixer;
 use core::float_text::float_formatter;
@@ -35,7 +36,7 @@ ideal fn Float(bytes: Integer) -> type {
 				fail("a float casts to an integer or the other float");
 			}
 			fn(self: Self) -> T
-				ensures (self <= self) <=> (result <= result)
+				ensures float_fold::number(self) <=> float_fold::number(result)
 				ensures self >= 0.0 => result >= 0.0
 				ensures self <= 0.0 => result <= 0.0
 				by {trustme}
@@ -58,6 +59,12 @@ ideal fn Float(bytes: Integer) -> type {
 		const into_isize_trunc = Self::cast(isize);
 		const into_f32 = Self::cast(f32);
 		const into_f64 = Self::cast(f64);
+		const read_le = byte_order::reader(Self, true);
+		const read_be = byte_order::reader(Self, false);
+		const write_le = byte_order::writer(Self, true);
+		const write_be = byte_order::writer(Self, false);
+		const into_u32_bits = byte_order::same_bits(Self, u32);
+		const into_u64_bits = byte_order::same_bits(Self, u64);
 
 		const format = float_formatter(Self);
 		const parse = float_parser(Self);
@@ -99,7 +106,8 @@ ideal fn Float(bytes: Integer) -> type {
 			ensures self < other => self == result
 			ensures other < self => other == result
 			ensures (self <= other && other <= self) => (result <= self && self <= result)
-			ensures (self <= self && other <= other) => (result <= self && result <= other)
+			ensures (float_fold::number(self) && float_fold::number(other))
+				=> (result <= self && result <= other)
 			by {trustme}
 			= register_op(
 				float_pick(NEGATIVE, bytes),
@@ -110,7 +118,8 @@ ideal fn Float(bytes: Integer) -> type {
 			ensures self > other => self == result
 			ensures other > self => other == result
 			ensures (self <= other && other <= self) => (result <= self && self <= result)
-			ensures (self <= self && other <= other) => (result >= self && result >= other)
+			ensures (float_fold::number(self) && float_fold::number(other))
+				=> (result >= self && result >= other)
 			by {trustme}
 			= register_op(
 				float_pick(GREATER, bytes),
@@ -138,7 +147,7 @@ ideal fn Float(bytes: Integer) -> type {
 				corners: [float_fold::ANYWHERE],
 			);
 		method abs() -> Self
-			ensures self <= self => result >= 0.0
+			ensures float_fold::number(self) => result >= 0.0
 			ensures self >= 0.0 => self == result
 			by {trustme}
 			= register_op(float_alone(FLOAT_ABSOLUTE, bytes), fold: float_fold::absolute(bytes));

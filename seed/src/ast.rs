@@ -114,7 +114,7 @@ pub enum StmtKind {
 #[derive(Debug)]
 pub enum Item {
     Use { path: Vec<String>, glob: bool, span: Span },
-    Const { name: String, value: Expr },
+    Const { name: String, value: Expr, annotation: Option<Expr> },
     Fn(Rc<FnDecl>),
 }
 
