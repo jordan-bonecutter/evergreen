@@ -104,7 +104,7 @@ owns it, because layout and drawing read it too:
 | `Environment` | |
 |---|---|
 | `faces: Faces` | the platform font, the fallback the platform finds itself, and the faces the app added: `faces.add(Loaded { face, font })` appends one (false when the face is the platform's, already there, or the table holds 65535), and the next frame lays the page out in it. Faces are never taken away, so every glyph already cached keeps its face |
-| `read(name) -> Option<String>` | a file the app ships with it, by a relative name: beside the program (`argument(0)`'s directory) on Linux, Windows and WASI, in the bundle on iOS, fetched beside the program on the web, from the APK's `assets/` on Android (`AAssetManager_open` on the asset manager the activity holds, no JNI). A name that is empty, absolute, holds `\`, a NUL, or an empty, `.` or `..` part is refused with `None` on every platform, before the platform is asked, so no name reaches above the program |
+| `read(name) -> Result<String, ReadError>` | a file the app ships with it, by a relative name: beside the program (`argument(0)`'s directory) on Linux, Windows and WASI, in the bundle on iOS, fetched beside the program on the web, from the APK's `assets/` on Android (`AAssetManager_open` on the asset manager the activity holds, no JNI). A name that is empty, absolute, holds `\`, a NUL, or an empty, `.` or `..` part is `ReadError::Refused` on every platform, before the platform is asked, so no name reaches above the program (`stays_inside(name)` is that check). Where files sit beside the program, a failure is `ReadError::Io` with the system's `IoError`; Android and the web say no why, so a missing or unreadable asset and an answer that is not 2xx are `ReadError::Unavailable`, as is every read of `Assets::here()` on Android, which has no VM to ask for an asset manager |
 
 So the same lines load a face on every platform. A resident belongs here
 only when the app loads or configures it at run time and the stage or the
@@ -122,8 +122,12 @@ platform reads it back; the rest stays where it is:
 
 On the web a program is built with `--machine wasm32 --platform wasm32-web`
 and loaded by `platforms/wasm32-web/evergreen.mjs`. Its `main` is
-`std::ui::web::run::run(start)`, as on every platform: `start` makes the
-app once, given the `Environment`, and the app is also a
+`std::ui::web::run::run(start)`. Every platform's `run` takes `start`, which makes the
+app once, given the `Environment`; on the web, Android and iOS `run` returns nothing,
+since the platform calls the program back after `main` has returned and a failure is
+shown there (the web's page sentence, Android's log), while the desktops'
+`run(title, start)` returns a `Result` (`WaylandError`, `X11Error`) for `main` to turn
+into its `String`. On the web the app is also a
 `std::ui::web::outside::Outside`, which gives `type Work: Future;`
 (`Pending<M>` for none; each `work()` future runs on the page's `Browser`
 reactor and its result reaches `update`):
@@ -148,8 +152,8 @@ system font a page may read, so `run` reads `font.ttf` beside the program,
 as iOS reads the `font.ttf` beside its binary; the deployment puts it there
 (`examples/ui/check.sh` copies Liberation Sans). On the web
 `environment.read(name)` is `std::fetch::fetch(name)`, which waits for a
-file of the page's own site and gives its bytes, empty unless the answer
-was 2xx. A face whose file is missing or does not parse is the app's to
+file of the page's own site and gives its bytes, `None` (so
+`ReadError::Unavailable`) unless the answer was 2xx. A face whose file is missing or does not parse is the app's to
 report and leave out, it is drawn in the platform font. A missing `font.ttf` (or one that does not
 parse) shows a sentence saying so on the page in a `<p>`, as does a browser
 that gives no WebGL2 context or shaders that do not compile, whose canvas
@@ -1910,7 +1914,7 @@ with its session.
 
 `examples/android_ui/live/live.evg` reads `Inter-Bold.ttf` (the gauges' `Inter
 700`) and `Inter-Regular.ttf` from its assets in `start` and logs any that
-fails: `no asset Inter-Regular.ttf`. The APK
+fails with its reason: `no asset Inter-Regular.ttf: the platform gives no file of that name`. The APK
 bundles neither, so on a device both are logged and the gauges are drawn in
 the platform font.
 
@@ -2001,11 +2005,15 @@ is the cost.
 
 `std::ui::x11::run::run(title, start)` is the whole of `main` on an
 x86_64 Linux desktop with an X server (Xorg, or Xwayland under a Wayland
-compositor), and returns a `Result` for `main` to return:
+compositor), and returns a `Result<(), X11Error>` (`std::x11::x11_error`, as
+`std::x11`'s calls give it: no display, the server refusing or closing, a
+malformed answer, an X error, no font) for `main` to turn into its `String`:
 
 ```evg
 fn main() -> Result<(), String> {
-    run("Evergreen counter", fn(environment: &mut Environment) -> Counter { Counter { count: 0 } })
+    run("Evergreen counter", fn(environment: &mut Environment) -> Counter {
+        Counter { count: 0 }
+    }).map_error(fn(error: X11Error) -> String { "{error}" })
 }
 ```
 

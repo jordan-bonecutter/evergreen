@@ -28,11 +28,16 @@ impl Proven {
 		consumed("proofs", path);
 		let found = read_file(path);
 		let table = Self { path: path, bytes: Vec<u8>::new(), held: 0, fresh: false };
-		if found is Some {
-			let text = found as Some;
+		if found is Ok {
+			let text = found as Ok;
 			table.bytes = text.bytes.take();
 		}
-		table.held = word(&table.bytes, 24).into_usize_trunc();
+		let stored = word(&table.bytes, 24);
+		if stored > (table.slots() / 2).into_u64() {
+			table.reset(salt, SMALLEST);
+			return table;
+		}
+		table.held = stored.into_usize();
 		if !table.fits(salt) {
 			table.reset(salt, SMALLEST);
 		}
@@ -148,7 +153,9 @@ impl Proven {
 		}
 		let next = "{self.path}.{u64::read_le(&noise[0..8])}.next";
 		let image = String { bytes: self.bytes.take() };
-		if !write_file(next.as_str(), image.as_str()) || !rename(next.as_str(), self.path) {
+		if write_file(next.as_str(), image.as_str()) is Err
+			|| rename(next.as_str(), self.path) is Err
+		{
 			remove(next.as_str());
 		}
 	}
