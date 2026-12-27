@@ -1,7 +1,10 @@
 use builtin;
 use evaluator::Evaluator;
 use integer::Integer128;
+use node::UNARY;
+use node::Unary;
 use op_info::OpInfo;
+use operator::SEALED;
 use span::Span;
 use std::map::HashMap;
 use type_info::TypeInfo;
@@ -77,6 +80,23 @@ fn builtin_call(
 		return evaluator.returnof(arguments, scope, at);
 	}
 	let first = evaluator.binding(arguments, 0).value;
+	let node = *evaluator.tree.nodes.try_index(first).or_panic();
+	if code == builtin::OWNED && node.kind == UNARY && Unary::of(&node).operator == SEALED {
+		let held = evaluator.type_at(Unary::of(&node).operand, scope);
+		if evaluator.tainted(held) {
+			return evaluator.error(
+				at,
+				"a generic `{evaluator.types.show(held)}` may have a destructor, which writes its storage when it drops, so it cannot live behind `owned(const ...)`",
+			);
+		}
+		if evaluator.needs_drop(held) {
+			return evaluator.error(
+				at,
+				"a `{evaluator.types.show(held)}` has a destructor, which writes its storage when it drops, so it cannot live behind `owned(const ...)`",
+			);
+		}
+		return Value::of_type(evaluator.types.sealed(held));
+	}
 	let of = evaluator.type_at(first, scope);
 	if code == builtin::ARRAY {
 		return builtin_array(evaluator, of, arguments, scope, at);

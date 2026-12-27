@@ -1559,9 +1559,18 @@ impl Lowering {
 	method& inside(annotation: usize) -> usize {
 		let found = *self.evaluator.tree.nodes.try_index(annotation).or_panic();
 		if found.kind == BORROW {
-			Borrow::of(&found).operand
+			return Borrow::of(&found).operand;
+		}
+		let held = self.named(annotation, "owned", "");
+		let node = if held == NONE {
+			found
 		} else {
-			self.named(annotation, "owned", "")
+			*self.evaluator.tree.nodes.try_index(held).or_panic()
+		};
+		if held != NONE && node.kind == UNARY && Unary::of(&node).operator == SEALED {
+			Unary::of(&node).operand
+		} else {
+			held
 		}
 	}
 
@@ -4216,6 +4225,16 @@ impl Lowering {
 		changed
 	}
 
+	method& unseals(found: usize, want: usize) -> bool {
+		let from = self.evaluator.types.all.try_index(found).or_panic();
+		let to = self.evaluator.types.all.try_index(want).or_panic();
+		from.kind == TypeInfo::OWNED
+			&& from.constant
+			&& ((to.kind == TypeInfo::OWNED && !to.constant)
+				|| to.kind == TypeInfo::SHARED
+				|| (to.kind == TypeInfo::REF && to.grant() != TypeInfo::CONSTANT))
+	}
+
 	method& relaxed(found: usize, want: usize) -> bool {
 		let from = self.evaluator.types.all.try_index(found).or_panic();
 		let to = self.evaluator.types.all.try_index(want).or_panic();
@@ -4229,6 +4248,9 @@ impl Lowering {
 			return from.root != 0
 				&& from.root == self.evaluator.types.root(want)
 				&& from.grant() > to.grant();
+		}
+		if from.kind == TypeInfo::OWNED {
+			return to.kind == TypeInfo::OWNED && !from.constant && to.constant && from.of == to.of;
 		}
 		from.kind == TypeInfo::REF
 			&& to.kind == TypeInfo::REF
@@ -4510,8 +4532,18 @@ impl Lowering {
 	method& unassignable(place: Operand) -> String {
 		if place.volatile {
 			"this is behind a `&volatile`, a view that is not consistent: it may be read but not written, and an atomic transition is how a write earns consistency"
+		} else if place.sealed {
+			"this is behind an `owned(const …)`: its owner frees it but never writes it, so it cannot be assigned; reads are free"
 		} else {
 			"this is behind a `&`, so it cannot be assigned"
+		}
+	}
+
+	method& unborrowable(place: Operand) -> String {
+		if place.sealed {
+			"this is behind an `owned(const …)`: its owner frees it but never writes it, so it cannot be borrowed as `&mut`; reads are free"
+		} else {
+			"this is behind a `&`, so it cannot be borrowed as `&mut`"
 		}
 	}
 
@@ -4948,10 +4980,12 @@ impl Lowering {
 			self.lent = true;
 			self.holding_mut = self.holding_mut || info.grant() == TypeInfo::MUTABLE;
 		}
-		let through = info.kind == TypeInfo::OWNED || info.mutable;
+		let sealed = info.kind == TypeInfo::OWNED && info.constant;
+		let through = (info.kind == TypeInfo::OWNED && !sealed) || info.mutable;
 		let perfect = operand.perfect && (through || info.is_perfect());
 		let inner = Operand::behind(ty, behind, 0, operand.mutable && through, perfect);
 		inner.volatile = operand.volatile || info.volatile;
+		inner.sealed = operand.sealed || sealed;
 		if operand.lent
 			|| info.kind == TypeInfo::OWNED
 			|| info.is_perfect()
@@ -5677,7 +5711,7 @@ impl Lowering {
 			);
 		}
 		if self.evaluator.types.all.try_index(want).or_panic().mutable && !current.mutable {
-			self.fail(at, "this is behind a `&`, so it cannot be borrowed as `&mut`");
+			self.fail(at, self.unborrowable(current));
 		}
 		let pointer = self.address(current, at);
 		let lent = Operand::frame(self.lending(current, want), pointer, false);
@@ -6513,6 +6547,7 @@ impl Lowering {
 		}
 		let found = Operand::behind(of, to, 0, whole.mutable, whole.perfect);
 		found.guard = whole.guard;
+		found.sealed = whole.sealed;
 		found.lent = whole.lent && self.writes(of);
 		found
 	}
@@ -6617,6 +6652,7 @@ impl Lowering {
 			whole.perfect,
 		);
 		found.guard = whole.guard;
+		found.sealed = whole.sealed;
 		found
 	}
 
@@ -7145,6 +7181,12 @@ impl Lowering {
 			let result = self.call(made.id(), 1, at);
 			self.fits(result.ty, target, at);
 			return result;
+		}
+		if self.unseals(value.ty, target) && !self.trusted {
+			self.fail(
+				at,
+				"`{self.show(value.ty)}` is not cast to `{self.show(target)}`: a writable plane never comes from a const one, so only a `by \{trustme\}` function may, promising the bytes may be written",
+			);
 		}
 		let lent = self.kind(value.ty) == TypeInfo::OWNED && self.kind(target) == TypeInfo::REF;
 		let inward = self.inward(value.ty, target);
@@ -8664,7 +8706,13 @@ impl Lowering {
 			let inner = self.expr(borrow.operand, self.pointee(expected));
 			let claimed = borrow.mutable && self.claimable(inner);
 			if borrow.mutable && !inner.mutable && !claimed {
-				self.fail(at, "this is behind a `&`, so it cannot be borrowed as `&mut`");
+				self.fail(at, self.unborrowable(inner));
+			}
+			if borrow.volatile && inner.sealed {
+				self.fail(
+					at,
+					"this is behind an `owned(const …)`: its owner frees it but never writes it, so it is not lent as a `&volatile`, which an atomic operation writes; reads are free",
+				);
 			}
 			if borrow.mutable {
 				self.keeps(inner, inner.ty, at);
