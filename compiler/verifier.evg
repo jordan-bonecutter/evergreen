@@ -4932,10 +4932,13 @@ impl Verifier {
 
 	mut method& divided(operator: usize, left: usize, right: usize, at: usize) -> usize {
 		let by = self.walk.prover.gap(right, self.walk.prover.number(0));
-		if by is None || (by as Some) <= 0 {
+		if by is None {
+			return self.opaquely(operator, left, right);
+		}
+		if (by as Some) <= 0 {
 			self.lowering.fail(
 				at,
-				"a proposition divides only by a positive constant, which says exactly what the quotient is",
+				"a proposition divides only by a positive constant or by a variable, which says exactly what the quotient is",
 			);
 		}
 		if !self.walk.prover.prove(self.walk.prover.at_most(self.walk.prover.number(0), left)) {
@@ -4947,6 +4950,29 @@ impl Verifier {
 		let entry = self.walk.prover.divide(self.walk.quotient, left, right, by as Some);
 		self.walk.know(self.walk.prover.divided(entry));
 		if operator == DIV { entry.quotient } else { entry.remainder }
+	}
+
+	mut method& opaquely(operator: usize, left: usize, right: usize) -> usize {
+		let arguments = Vec<usize>::new();
+		arguments.push(left);
+		arguments.push(right);
+		let quotient = self.walk.prover.apply(self.walk.prover.terms.over, &arguments);
+		let remainder = self.walk.prover.apply(self.walk.prover.terms.modulo, &arguments);
+		let zero = self.walk.prover.number(0);
+		if self.walk.prover.prove(self.walk.prover.less(zero, right))
+			&& self.walk.prover.prove(self.walk.prover.at_most(zero, left))
+		{
+			self.walk.know(self.walk.prover.at_most(zero, remainder));
+			self.walk.know(self.walk.prover.less(remainder, right));
+			self.walk.know(self.walk.prover.at_most(zero, quotient));
+			self.walk.know(
+				self.walk.prover.equal(
+					left,
+					self.walk.prover.sum(self.walk.prover.product(quotient, right), remainder),
+				)
+			);
+		}
+		if operator == DIV { quotient } else { remainder }
 	}
 
 	mut method& related(operator: usize, ty: usize, left: usize, right: usize) -> usize {
