@@ -1307,6 +1307,14 @@ impl Lowering {
 		self.facted.push(ty);
 	}
 
+	/// Queues the facts of `ty` for lowering unless they already are, so the verifier can gather them for an instance
+	/// of it whether or not the program ever builds one.
+	mut method& stating(ty: usize) {
+		if self.typing.kind(ty) != TypeInfo::SHARED && !self.invariants.contains(&ty) {
+			self.state(ty);
+		}
+	}
+
 	mut method& stated_of(ty: usize) -> Option<usize> {
 		let own = self.invariants.get(&ty);
 		let found = if own is Some || !self.typing.evaluator.tied(ty) {
@@ -1513,9 +1521,7 @@ impl Lowering {
 	}
 
 	mut method& about(kind: usize, place: Operand, how: usize, at: usize) {
-		if self.typing.kind(place.ty) != TypeInfo::SHARED && !self.invariants.contains(&place.ty) {
-			self.state(place.ty);
-		}
+		self.stating(place.ty);
 		self.draft.emit(Inst::about(kind, place, how), place.ty, at);
 	}
 
@@ -8908,6 +8914,7 @@ impl Lowering {
 		}
 		self.atomic_by(update, at);
 		self.draft.insts.push(Inst::mark(Inst::GHOST));
+		self.stating(place.ty);
 		let poised = Inst::about(Inst::HOLD, place, Inst::POISED);
 		poised.list = union.offset - place.offset;
 		self.draft.emit(poised, place.ty, at);
@@ -8966,6 +8973,7 @@ impl Lowering {
 		}
 		self.atomic_by(update, at);
 		self.draft.insts.push(Inst::mark(Inst::GHOST));
+		self.stating(place.ty);
 		let poised = Inst::about(Inst::HOLD, place, Inst::POISED);
 		poised.list = union.offset - place.offset;
 		poised.size = 1;

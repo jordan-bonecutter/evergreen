@@ -259,6 +259,21 @@ impl Formatter {
 		false
 	}
 
+	/// Whether a comment sits between two tokens from `open` to `close`; a `//` inside a string literal is not one.
+	method& commented(open: usize, close: usize) -> bool {
+		let next = open;
+		while next < close {
+			let stop = *self.atoms.try_index(next).or_panic();
+			let from = *self.ends.try_index(stop - 1).or_panic();
+			let to = *self.starts.try_index(stop).or_panic();
+			if self.text.try_slice(from, to).or_panic().find_str("//") is Some {
+				return true;
+			}
+			next = stop;
+		}
+		false
+	}
+
 	method& blank_in(from: usize, to: usize) -> bool {
 		let newlines: usize = 0;
 		for at in from..to {
@@ -465,12 +480,7 @@ impl Formatter {
 		let close = region.end - 1;
 		let children = self.children(at);
 		let inside_from = *self.ends.try_index(open).or_panic();
-		let inside_to = *self.starts.try_index(close).or_panic();
-		if children.len == 0
-			&& self.text.try_slice(inside_from, inside_to).or_panic().find_str(
-				"//"
-			) is None
-		{
+		if children.len == 0 && !self.commented(open, close) {
 			self.tight(open, close);
 			return;
 		}
@@ -493,7 +503,7 @@ impl Formatter {
 				index += 1;
 			} else if index < children.len && self.region(child).first == next {
 				let blank = index != 0
-					&& self.blank_in(self.previous_end(), *(self.starts.try_index(next) as Some));
+					&& self.blank_in(self.previous_end(), *self.starts.try_index(next).or_panic());
 				lines.push(self.separator(blank, LINE));
 				self.emit(child, region.kind);
 				next = self.region(child).end;
@@ -594,18 +604,10 @@ impl Formatter {
 			return;
 		}
 		let begin = self.doc.add(BEGIN, 0, 0, 0);
-		let inside = self.text
-			.try_slice(
-				*self.ends.try_index(open).or_panic(),
-				*self.starts.try_index(close).or_panic(),
-			)
-			.or_panic();
-		if inside.find_str(
-			"//"
-		) is Some
+		if self.commented(open, close)
 			|| (region.kind == PATTERN
 				&& self.newline_in(
-					*(self.ends.try_index(open) as Some),
+					*self.ends.try_index(open).or_panic(),
 					*self.starts.try_index(open + 1).or_panic(),
 				))
 		{
