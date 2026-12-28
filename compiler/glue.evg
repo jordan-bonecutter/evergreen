@@ -35,6 +35,15 @@ fn outcome(tree: &mut Tree, at: usize) -> usize {
 /// each field, in the order declared, ended its own way, `close` for one that must be closed and
 /// a drop for one that needs it, the first `Err` the result. 0 when `ty` derives none.
 fn close_glue(evaluator: &mut Evaluator, ty: usize) -> usize {
+	let info = *evaluator.types.all.try_index(ty).or_panic();
+	let at = if info.body != 0 && evaluator.tree.count(info.body) != 0 {
+		evaluator.at(evaluator.tree.item(info.body, 0))
+	} else {
+		evaluator.scopes.all.try_index(info.scope).or_panic().at
+	};
+	if evaluator.gluing.contains(&ty) {
+		evaluator.fault_cycle(ty, at);
+	}
 	let known = evaluator.glues.get(&ty);
 	if known is Some {
 		return *(known as Some);
@@ -43,12 +52,7 @@ fn close_glue(evaluator: &mut Evaluator, ty: usize) -> usize {
 	if !evaluator.derives_close(ty) {
 		return 0;
 	}
-	let info = *evaluator.types.all.try_index(ty).or_panic();
-	let at = if info.body != 0 && evaluator.tree.count(info.body) != 0 {
-		evaluator.at(evaluator.tree.item(info.body, 0))
-	} else {
-		evaluator.scopes.all.try_index(info.scope).or_panic().at
-	};
+	evaluator.gluing.push(ty);
 	let fields = evaluator.fields(ty, 0);
 	let statements = Vec<usize>::new();
 	let tree = &mut evaluator.tree;
@@ -154,5 +158,6 @@ fn close_glue(evaluator: &mut Evaluator, ty: usize) -> usize {
 	evaluator.scopes.all.try_index(scope).or_panic().captured = true;
 	evaluator.scopes.bind(scope, "Fault", Value::Type(fault));
 	evaluator.glues.insert(ty, scope);
+	evaluator.gluing.pop();
 	scope
 }

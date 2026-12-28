@@ -124,8 +124,11 @@ type Evaluator = struct {
 	standing: bool;
 	glues: HashMap(usize, usize);
 	closings: HashMap(usize, bool);
+	provisional: HashMap(usize, bool);
 	ending: Vec<usize>;
-	end_cycles: usize;
+	looped: Vec<usize>;
+	walked: Vec<usize>;
+	gluing: Vec<usize>;
 	lending: usize;
 	constant: usize;
 	constant_scope: usize;
@@ -202,8 +205,11 @@ impl Evaluator {
 			standing: false,
 			glues: HashMap(usize, usize)::new(),
 			closings: HashMap(usize, bool)::new(),
+			provisional: HashMap(usize, bool)::new(),
 			ending: Vec<usize>::new(),
-			end_cycles: 0,
+			looped: Vec<usize>::new(),
+			walked: Vec<usize>::new(),
+			gluing: Vec<usize>::new(),
 			lending: TypeInfo::PERFECT,
 			constant: 0,
 			constant_scope: 0,
@@ -759,6 +765,9 @@ impl Evaluator {
 			} else {
 				self.lent(known, scope, index)
 			};
+		}
+		if state == Slot::BUSY && name == "Fault" && self.gluing.len != 0 {
+			self.fault_cycle(self.gluing[0], at);
 		}
 		if state == Slot::BUSY {
 			return self.error(at, "`{name}` is defined in terms of itself");
@@ -2802,6 +2811,10 @@ impl Evaluator {
 		if known is Some {
 			return *(known as Some);
 		}
+		let provisional = self.provisional.get(&ty);
+		if provisional is Some {
+			return *(provisional as Some);
+		}
 		let info = *self.types.all.try_index(ty).or_panic();
 		if info.kind != TypeInfo::STRUCT
 			|| info.abstract
@@ -2813,33 +2826,94 @@ impl Evaluator {
 			return false;
 		}
 		if self.ending.contains(&ty) {
-			self.end_cycles += 1;
+			self.looped.push(ty);
 			return false;
 		}
-		let trait = self.close_trait();
-		if trait is None
-			|| self.stated(ty, trait as Some, false)
-			|| self.pledges(ty, trait as Some)
+		let close = self.close_trait();
+		let drop = self.drop_trait();
+		if close is None
+			|| self.claims_ever(ty, close as Some)
+			|| drop is Some && self.claims_ever(ty, drop as Some)
 		{
 			return false;
 		}
-		let drop = self.type_member(ty, "drop", 0);
-		if drop is Some && (drop as Some) is Function {
+		let own = self.member(info.scope, "drop", 0);
+		if own is Some && (own as Some) is Function {
 			return false;
 		}
-		let cycles = self.end_cycles;
-		self.ending.push(ty);
-		let fields = self.fields(ty, 0);
-		let found = false;
-		for i in 0..fields.count {
-			let field = self.types.field(fields, i);
-			found = found || !field.ideal && self.closable(field.ty);
+		let top = self.ending.len == 0;
+		while true {
+			self.ending.push(ty);
+			let fields = self.fields(ty, 0);
+			let found = false;
+			for i in 0..fields.count {
+				let field = self.types.field(fields, i);
+				found = found || !field.ideal && self.closable(field.ty);
+			}
+			self.ending.pop();
+			self.provisional.insert(ty, found);
+			self.walked.push(ty);
+			if !top {
+				return found;
+			}
+			if self.ends_settled() {
+				return found;
+			}
 		}
-		self.ending.pop();
-		if self.end_cycles == cycles {
-			self.closings.insert(ty, found);
+		false
+	}
+
+	/// Ends one walk of `derives_close` from a type nobody was asking about. A type met again
+	/// while its own walk was open was answered false for the moment; if every such type came
+	/// out false, the answers stand and are kept. If one came out true, only the true answers
+	/// are kept, since a false may have rested on it, and the walk runs again; each round keeps
+	/// at least one more true, so the rounds end.
+	mut method& ends_settled() -> bool {
+		let broken = false;
+		for i in 0..self.looped.len {
+			let answer = self.provisional.get(self.looped.try_index(i).or_panic());
+			broken = broken || answer is Some && *(answer as Some);
 		}
-		found
+		for i in 0..self.walked.len {
+			let walked = self.walked[i];
+			let answer = self.provisional.get(&walked);
+			if answer is Some && (*(answer as Some) || !broken) {
+				self.closings.insert(walked, *(answer as Some));
+			}
+		}
+		self.provisional = HashMap(usize, bool)::new();
+		self.walked.clear();
+		self.looped.clear();
+		!broken
+	}
+
+	/// Whether an `impl` gives `ty` the trait, whether or not that `impl`'s `where` holds for it.
+	mut method& claims_ever(ty: usize, wanted: usize) -> bool {
+		if self.stated(ty, wanted, false) {
+			return true;
+		}
+		let info = *self.types.all.try_index(ty).or_panic();
+		for i in 0..self.tree.count(info.only) {
+			let claim = self.pledged(self.tree.item(info.only, i));
+			if claim != 0 && self.type_at(claim, info.scope) == wanted {
+				return true;
+			}
+		}
+		false
+	}
+
+	/// Refuses a derived `close` whose `Fault` would be defined through itself.
+	mut method& fault_cycle(ty: usize, at: usize) -> never {
+		let info = *self.types.all.try_index(ty).or_panic();
+		let place = if info.body != 0 && self.tree.count(info.body) != 0 {
+			self.at(self.tree.item(info.body, 0))
+		} else {
+			at
+		};
+		self.fail(
+			place,
+			"`{self.types.show(ty)}` reaches itself through the fields it closes, so the `Fault` of its derived `close` would be defined in terms of itself: write `impl Close for {self.types.show(ty)}` and name the `Fault`",
+		)
 	}
 
 	mut method& closing(wanted: usize) -> bool {
