@@ -191,6 +191,9 @@ body that the two are one type, and each application is refused where they are
 not. It may be joined with anything else the `where` says by `&&`, in any
 order: `where by != 0 && A::Item == usize`. Under `||`, `=>`, `<=>` or `!` it
 is an error.
+Inside the body two types that are one this way compare equal in ideal code,
+so it may apply an `ideal fn` whose `where` compares them, as
+`FirstOf([A, B])` does; any other comparison of its parameters is refused.
 
 A member that only works for some types, such as `sum` or `sort`, is a
 `const` holding a function. It is checked for each type that uses it, and
@@ -1858,6 +1861,7 @@ chain (`sleep(span).map(f).timeout(limit)`). A function passed to one is any `Ca
 | `a.join(b)` | both, as a tuple |
 | `a.select(b)` | whichever is first, beside the other still unfinished: `Either<(A::Out, B), (A, B::Out)>`; `block_on` or poll the loser to keep waiting on it |
 | `a.first(b)` | the same race over one output type, giving only the winner's value; the other is dropped |
+| `SelectOf([A, B, C])`, `FirstOf([A, B, C])` | the types `a.select(b).select(c)` and `a.first(b).first(c)` make, named from a list of any length; their `where` asks each to be a `Future` and, for `FirstOf`, one output type |
 | `a.timeout(span)` | `a`'s value, or none after `span` |
 | `repeat(start, body)` | the loop with a wait in it: `body(state)` is a future of a `Step`, `Step::Again(state)` or `Step::Done(value)`; a poll takes at most 32 turns and then yields, `.turns(n)` sets another `turns::Turns` (never 0) |
 | `Either<A, B>::Left(a)`, `Right(b)` | either of two types of future in one type, a pattern of `Left` and `Right` that is a `Future` when both are; gives an `Either<A::Out, B::Out>` |
