@@ -2,7 +2,7 @@
 
 ## Call
 
-`std::call` holds the trait, and `core/prelude.evg` makes it visible:
+`std::functional::call` holds the trait, and `core/prelude.evg` makes it visible:
 
 ```evg
 trait Call<A, R> {
@@ -143,7 +143,7 @@ trait CallOnce<A, R> {
 }
 ```
 
-`std::call_once` holds it and the prelude makes it visible. Its `call` takes
+`std::functional::call_once` holds it and the prelude makes it visible. Its `call` takes
 the callee itself, so a generic function that asks for `F: CallOnce<A, R>`
 can call its `f` at most once: a second `f(x)` is `` `f` is used after it was
 moved ``, and one in a loop is `` `f` is moved here, but the loop needs it
