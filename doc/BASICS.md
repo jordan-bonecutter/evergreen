@@ -1735,7 +1735,7 @@ formatting once did.
 | `std::mem::slice` | `Slice<T>`: a borrowed run and its length, `data` and `len` |
 | `std::zlib` | `compress(bytes) -> String`, `decompress(stream) -> Option<String>`: zlib streams (RFC 1950/1951) |
 | `std::mem::zeroed` | `zeroed(count) -> Vec<u8>`: `count` zero bytes, written 16 at a time |
-| `std::crc32` | `crc32(bytes) -> u32`: the CRC-32 of zlib and PNG |
+| `std::hash::crc32` | `crc32(bytes) -> u32`: the CRC-32 of zlib and PNG |
 | `std::io::bits` | `Bits::over(bytes)`: a reader of bits, most significant first, that the audio and video decoders share: `read(n)`, `peek(n)`, `skip(n)`, `flag`, `signed`, `unary`, `align`, `consumed`; past the end it reads zeros and `is_overrun()` says so |
 | `std::image` | `Image`: `width`, `height`, `format` (`Format::GREY`, `GREY_ALPHA`, `RGB`, `RGBA`), 8-bit `bytes` row by row. `new` (`None` past a `usize`), `try_new` (a `Result<_, OutOfMemory>`, which the decoders call), `from_bytes`, `row(y)`, `pixel(x, y)`, `set(x, y, pixel)`, `pixels` |
 | `std::png` | `encode(&image) -> Option<String>`, `decode(file) -> Result<Image, Error>`. Reads every PNG: 1 to 16 bits, palettes, transparency, interlacing; 16-bit samples keep their high byte |
