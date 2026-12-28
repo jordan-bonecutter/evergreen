@@ -57,7 +57,7 @@ type Global = struct {
 };
 ```
 
-A `Block` (`std/block.evg`) is a pointer and the number of bytes behind it,
+A `Block` (`std/alloc/blocks.evg`) is a pointer and the number of bytes behind it,
 and the type ties them: `data: owned(array_head(u8 | shape(u8), n: ideal
 self.bytes))`. It has no `drop`, so a block that is not passed on is refused
 (`tests/reject/allocator_block_dropped`).
