@@ -23,6 +23,7 @@ use inst::little_endian;
 use integer::Integer128;
 use layout::round_up;
 use lexer::Lexer;
+use anchor::anchor;
 use applied::Applied;
 use memo::Memo;
 use mention::Mention;
@@ -71,6 +72,7 @@ type Evaluator = struct {
 	ideals: usize;
 	frame: usize;
 	fielding: usize;
+	signing: Option<usize>;
 	heads: Vec<Head>;
 	ties: Notes;
 	plains: Notes;
@@ -137,6 +139,7 @@ impl Evaluator {
 			ideals: 0,
 			frame: 0,
 			fielding: 0,
+			signing: Option<usize>::None(),
 			heads: Vec<Head>::new(),
 			ties: Notes::new(),
 			plains: Notes::new(),
@@ -3662,7 +3665,9 @@ impl Evaluator {
 		let parameters = self.tree.declarations.try_index(declaration).or_panic().parameters;
 		let types = Vec<usize>::new();
 		let frame = self.frame;
+		let signing = self.signing;
 		self.frame = 0;
+		self.signing = Option<usize>::Some(id);
 		for i in 0..self.tree.count(parameters) {
 			types.push(self.value_type(self.binding(parameters, i).value, scope));
 		}
@@ -3676,6 +3681,7 @@ impl Evaluator {
 			mutable: if constant == perfect { perfect } else { 0 },
 		};
 		self.frame = frame;
+		self.signing = signing;
 		if self.unwritten(declaration) {
 			signature = Signature {
 				parameters: signature.parameters,
@@ -3696,13 +3702,16 @@ impl Evaluator {
 		}
 		let declaration = self.functions.try_index(id).or_panic().declaration;
 		let frame = self.frame;
+		let signing = self.signing;
 		self.frame = 0;
+		self.signing = Option<usize>::Some(id);
 		signature.mutable = self.returned(
 			self.tree.declarations.try_index(declaration).or_panic().result,
 			self.functions.try_index(id).or_panic().scope,
 			TypeInfo::MUTABLE,
 		);
 		self.frame = frame;
+		self.signing = signing;
 		self.functions.try_index(id).or_panic().signature = Option<Signature>::Some(signature);
 		signature.mutable
 	}
@@ -3993,9 +4002,25 @@ impl Evaluator {
 			return self.naming("Self~{self.fielding}{rest}".leak().as_str());
 		}
 		if self.frame == 0 {
-			return self.naming(path);
+			return self.naming("{self.anchored(first)}{rest}".leak().as_str());
 		}
 		self.naming("{self.rooted(first)}{rest}".leak().as_str())
+	}
+
+	method& anchored(name: str) -> str {
+		if self.signing is None {
+			return name;
+		}
+		let function = self.signing as Some;
+		let parameters = self.tree.declarations
+			.try_index(self.functions.try_index(function).or_panic().declaration)
+			.or_panic().parameters;
+		for i in 0..self.tree.count(parameters) {
+			if self.binding(parameters, i).name == name {
+				return anchor(function, name);
+			}
+		}
+		name
 	}
 
 	mut method& rooted(name: str) -> String {

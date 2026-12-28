@@ -1,3 +1,4 @@
+use anchor::anchor;
 use capture::Capture;
 use clause::spoken_at;
 use declaration::Declaration;
@@ -285,12 +286,17 @@ impl Typing {
 	mut method& names(function: usize, parameter: usize) -> bool {
 		let roots = Vec<str>::new();
 		roots.push(
-			self.evaluator.binding(
-				self.evaluator.tree.declarations
-					.try_index(self.evaluator.functions.try_index(function).or_panic().declaration)
-					.or_panic().parameters,
-				parameter,
-			).name
+			anchor(
+				function,
+				self.evaluator.binding(
+					self.evaluator.tree.declarations
+						.try_index(
+							self.evaluator.functions.try_index(function).or_panic().declaration
+						)
+						.or_panic().parameters,
+					parameter,
+				).name,
+			)
 		);
 		let signature = self.evaluator.signature(function);
 		for i in 0..signature.parameters.count {
@@ -323,15 +329,18 @@ impl Typing {
 		}
 	}
 
-	mut method& framed(ty: usize, parameters: usize, at: usize) -> usize {
+	mut method& framed(ty: usize, function: usize, at: usize) -> usize {
 		if ty == 0 || !self.evaluator.tied(ty) {
 			return ty;
 		}
+		let parameters = self.evaluator.tree.declarations
+			.try_index(self.evaluator.functions.try_index(function).or_panic().declaration)
+			.or_panic().parameters;
 		let froms = Vec<str>::new();
 		let tos = Vec<str>::new();
 		for i in 0..self.evaluator.tree.count(parameters) {
 			let name = self.evaluator.binding(parameters, i).name;
-			froms.push(name);
+			froms.push(anchor(function, name));
 			tos.push(self.evaluator.rooted(name).leak().as_str());
 		}
 		self.evaluator.rebased(ty, &froms, &tos, at)
