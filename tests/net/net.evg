@@ -134,12 +134,7 @@ fn waited(error: IoError, since: Instant) -> str {
 }
 
 fn reads(address: SocketAddrV4) {
-	let connected = TcpStream::connect(address);
-	if connected is Err {
-		print("no connection: {connected as Err}\n");
-		return;
-	}
-	let stream = connected as Ok;
+	let stream = TcpStream::connect(address).expect("a stream connects to the silent listener");
 	print(
 		"set read timeout {stream.set_read_timeout(Option<Nanoseconds>::Some(Nanoseconds { count: PATIENCE })) is None}\n"
 	);
@@ -159,46 +154,65 @@ fn reads(address: SocketAddrV4) {
 	for at in 0..CHUNK {
 		chunk.push('x');
 	}
-	for round in 0..256 {
-		let since = Instant::now();
-		let sent = stream.write(chunk.as_str());
-		if sent is Err {
-			print("writing to a peer that never reads {waited(sent as Err, since)}\n");
-			return;
-		}
+	let rounds: usize = 0;
+	let since = Instant::now();
+	let sent = Result<usize, IoError>::Ok(0);
+	while rounds < 256 && sent is Ok {
+		since = Instant::now();
+		sent = stream.write(chunk.as_str());
+		rounds += 1;
 	}
-	print("256 MiB went to a peer that never reads\n");
+	if sent is Err {
+		print("writing to a peer that never reads {waited(sent as Err, since)}\n");
+	} else {
+		print("256 MiB went to a peer that never reads\n");
+	}
+	stream.close().expect("a stream to the silent listener closes");
 }
 
 fn connects(address: SocketAddrV4, closed: SocketAddrV4) {
 	let patience = Nanoseconds { count: PATIENCE };
 	let reached = TcpStream::connect_timeout(address, patience);
-	print("a listener accepts a timed connect {reached is Ok}\n");
-	if reached is Ok {
-		let stream = reached as Ok;
-		print("the connected stream writes {stream.write("blocking again").or(0)} bytes\n");
+	match reached {
+		Ok(stream) => {
+			print("a listener accepts a timed connect true\n");
+			print("the connected stream writes {stream.write("blocking again").or(0)} bytes\n");
+			stream.close().expect("a timed connect's stream closes");
+		}
+		Err(error) => {
+			print("a listener accepts a timed connect false\n");
+		}
 	}
 	let refused = TcpStream::connect_timeout(closed, patience);
-	if refused is Err {
-		print("a closed port refuses at once, not a timeout: {!(refused as Err).timed_out()}\n");
+	match refused {
+		Ok(stream) => {
+			stream.close().expect("a stream to a closed port, had it connected, closes");
+		}
+		Err(error) => {
+			print("a closed port refuses at once, not a timeout: {!error.timed_out()}\n");
+		}
 	}
-	let full = TcpListener::bind(SocketAddrV4::loopback(0));
-	if full is Err {
-		return;
-	}
-	let listener = full as Ok;
+	let listener = TcpListener::bind(SocketAddrV4::loopback(0)).expect("a listener binds to loopback");
 	let target = listener.local_addr().or(SocketAddrV4::loopback(0));
 	let held = Vec<TcpStream>::new();
-	for attempt in 0..BACKLOG_MOST {
-		let since = Instant::now();
-		let made = TcpStream::connect_timeout(target, patience);
-		if made is Err {
-			print("once the backlog is full a connect {waited(made as Err, since)}\n");
-			return;
+	let full = Option<IoError>::None();
+	let since = Instant::now();
+	while held.len < BACKLOG_MOST && full is None {
+		since = Instant::now();
+		match TcpStream::connect_timeout(target, patience) {
+			Ok(stream) => held.push(stream),
+			Err(error) => {
+				full = Option::Some(error);
+			}
 		}
-		held.push(made as Ok);
 	}
-	print("{BACKLOG_MOST} connects never filled the backlog\n");
+	if full is Some {
+		print("once the backlog is full a connect {waited(full as Some, since)}\n");
+	} else {
+		print("{BACKLOG_MOST} connects never filled the backlog\n");
+	}
+	held.close().expect("the streams waiting in the backlog close");
+	listener.close().expect("the listener with a full backlog closes");
 }
 
 fn head(stream: &mut TcpStream) -> String {
@@ -216,11 +230,10 @@ fn head(stream: &mut TcpStream) -> String {
 }
 
 fn free_port() -> SocketAddrV4 {
-	let bound = TcpListener::bind(SocketAddrV4::loopback(0));
-	if bound is Err {
-		return SocketAddrV4::loopback(0);
-	}
-	(bound as Ok).local_addr().or(SocketAddrV4::loopback(0))
+	let listener = TcpListener::bind(SocketAddrV4::loopback(0)).expect("a listener binds to loopback");
+	let address = listener.local_addr().or(SocketAddrV4::loopback(0));
+	listener.close().expect("a listener bound only for its port closes");
+	address
 }
 
 fn refused(what: str, sent: Result<Response, TransferError>) {
@@ -270,14 +283,12 @@ fn headers(address: SocketAddrV4, listener: &TcpListener) {
 		print("{response.status} {response.reason}, the server saw:\n{response.body}");
 		exit(0);
 	}
-	let accepted = listener.accept();
-	if accepted is Ok {
-		let stream = accepted as Ok;
-		let seen = head(&mut stream);
-		stream.write(
-			"HTTP/1.1 206 Partial Content\r\nContent-Length: {seen.len()}\r\n\r\n{seen}".as_str()
-		);
-	}
+	let stream = listener.accept().expect("the forked client's connection is accepted");
+	let seen = head(&mut stream);
+	stream.write(
+		"HTTP/1.1 206 Partial Content\r\nContent-Length: {seen.len()}\r\n\r\n{seen}".as_str()
+	);
+	stream.close().expect("the stream answering the forked client closes");
 	let status: i32 = 0;
 	wait4(child, &mut status, 0, 0);
 	print("the client left with {status >> 8}\n");
@@ -289,17 +300,15 @@ fn main() {
 	print(
 		"localhost is {resolve("localhost").or_panic()}, 10.1.2.3 is {resolve("10.1.2.3").or_panic()}\n"
 	);
-	let first = TcpListener::bind(SocketAddrV4::loopback(0));
-	let second = TcpListener::bind(SocketAddrV4::loopback(0));
-	let third = TcpListener::bind(SocketAddrV4::loopback(0));
-	if first is Err || second is Err || third is Err {
-		print("no listener\n");
-		return;
-	}
-	let silent = first as Ok;
-	let accepting = second as Ok;
-	let serving = third as Ok;
+	let silent = TcpListener::bind(SocketAddrV4::loopback(0)).expect("a listener binds to loopback");
+	let accepting = TcpListener::bind(SocketAddrV4::loopback(0))
+		.expect("a second listener binds to loopback");
+	let serving = TcpListener::bind(SocketAddrV4::loopback(0))
+		.expect("a third listener binds to loopback");
 	reads(silent.local_addr().or(SocketAddrV4::loopback(0)));
 	connects(accepting.local_addr().or(SocketAddrV4::loopback(0)), free_port());
 	headers(serving.local_addr().or(SocketAddrV4::loopback(0)), &serving);
+	silent.close().expect("the silent listener closes");
+	accepting.close().expect("the accepting listener closes");
+	serving.close().expect("the serving listener closes");
 }

@@ -47,10 +47,10 @@ impl Connection {
 			return Result::Err(WaylandError::NoDisplay());
 		}
 		let connected = connect((found as Some).as_str());
-		if connected is Err {
-			return Result::Err(WaylandError::NoDisplay());
+		match connected {
+			Ok(socket) => Result::Ok(Self::over(socket)),
+			Err(error) => Result::Err(WaylandError::NoDisplay()),
 		}
-		Result::Ok(Self::over(connected as Ok))
 	}
 
 	fn over(socket: Socket) -> Self {
@@ -184,10 +184,20 @@ impl Connection {
 	}
 }
 
-impl Drop for Connection {
-	method drop() {
+impl Close for Connection {
+	type Fault = IoError;
+
+	/// Closes the descriptors received and not taken, then the socket; the first failure is the
+	/// result.
+	method close() -> Result<(), IoError> {
+		let first = Result<(), IoError>::Ok(());
 		for descriptor in self.received.iter() {
-			close((*descriptor).into_isize());
+			let closed = IoError::status(close((*descriptor).into_isize()));
+			if first is Ok {
+				first = closed;
+			}
 		}
+		let closed = self.socket.close();
+		if first is Ok { closed } else { first }
 	}
 }

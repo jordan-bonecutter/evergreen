@@ -1,4 +1,5 @@
 use site::Site;
+use std::close::abandon;
 use std::http::limits::Limits;
 use std::http::server::serve;
 use std::io_error::IoError;
@@ -6,10 +7,13 @@ use std::net::socket_addr_v4::SocketAddrV4;
 use std::net::tcp_listener::TcpListener;
 
 fn announced(listener: TcpListener) -> Result<TcpListener, String> {
-	listener.local_addr().map(fn(address: SocketAddrV4) -> TcpListener {
-		print("listening on {address}\n");
-		listener
-	}).map_error(fn(error: IoError) -> String { "cannot tell the port: {error}" })
+	let address = listener.local_addr();
+	if address is Err {
+		abandon(listener);
+		return Result::Err("cannot tell the port: {address as Err}");
+	}
+	print("listening on {address as Ok}\n");
+	Result::Ok(listener)
 }
 
 fn main() -> Result<(), String> {
@@ -18,8 +22,8 @@ fn main() -> Result<(), String> {
 		.map_error(fn(error: IoError) -> String { "cannot listen: {error}" })
 		.and_then(announced)
 		.and_then(fn(listener: TcpListener) -> Result<(), String> {
-			Result::Err(
-				"cannot accept: {serve<Site>(&listener, &mut site, Limits { head: 8192, body: 1 << 20 })}"
-			)
+			let ended = serve<Site>(&listener, &mut site, Limits { head: 8192, body: 1 << 20 });
+			abandon(listener);
+			Result::Err("cannot accept: {ended}")
 		})
 }

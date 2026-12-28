@@ -1,4 +1,5 @@
 use std::buf_reader::BufReader;
+use std::close::abandon;
 use std::http::connection::BUFFER;
 use std::http::exchange::send;
 use std::http::head::is_token;
@@ -35,11 +36,23 @@ fn send_to(
 	limits: Limits,
 ) -> Result<Response, TransferError> {
 	let connected = TcpStream::connect(address);
-	if connected is Err {
-		return Result::Err(TransferError::Io((connected as Err)));
+	let stream = match connected {
+		Ok(stream) => stream,
+		Err(error) => {
+			return Result::Err(TransferError::Io(error));
+		}
+	};
+	let reader = BufReader<TcpStream>::new(stream, BUFFER);
+	let response = send<TcpStream>(&mut reader, &request, limits);
+	if response is Err {
+		abandon(reader);
+		return response;
 	}
-	let reader = BufReader<TcpStream>::new(connected as Ok, BUFFER);
-	send<TcpStream>(&mut reader, &request, limits)
+	let closed = reader.close();
+	if closed is Err {
+		return Result::Err(TransferError::Io(closed as Err));
+	}
+	response
 }
 
 fn refused(error: HttpWireError) -> Result<Response, TransferError> {
