@@ -2,12 +2,15 @@ use borrows::Borrows;
 use inst::Inst;
 use jump::Jump;
 use leaf::Leaf;
+use lexer::is_digit;
+use lexer::is_letter;
 use lowering::Lowering;
 use operand::Operand;
 use ownership::destructor;
 use patch::Patch;
 use place::Place;
 use region::Region;
+use sources::Sources;
 use sized::Sized;
 use span::Span;
 use std::mem::replace;
@@ -413,6 +416,8 @@ impl Check {
 			if self.extra.len != quiet {
 				self.unfilled(taken);
 			}
+		} else if inst.kind == Inst::CALL && !self.consumes(inst, taken) {
+			self.called_between(taken, inst);
 		} else if inst.kind != Inst::DROP || !same {
 			self.unfilled(taken);
 		}
@@ -422,6 +427,29 @@ impl Check {
 		self.fail(
 			taken.at,
 			"this is behind a reference, so it can only be moved out when the next thing done writes it back",
+		)
+	}
+
+	/// Whether the call `call` is handed what `taken` moved out, rather than running between
+	/// the move and the write back.
+	method& consumes(call: Inst, taken: Inst) -> bool {
+		for i in 0..call.count {
+			let argument = self.lowering.program.arguments.try_index(call.list + i).or_panic();
+			if argument.place.slot == taken.to.slot {
+				return true;
+			}
+		}
+		false
+	}
+
+	/// The move out of `taken` refused because the call `call` runs before the write back,
+	/// such as a constructor on the line that writes it: naming the call, and binding its
+	/// result first as the way out.
+	method& called_between(taken: Inst, call: Inst) -> never {
+		let sources = &self.lowering.typing.evaluator.modules.sources;
+		self.fail(
+			taken.at,
+			"this is behind a reference, so it can only be moved out when the next thing done writes it back, but the call to `{called(sources, call.at)}` at {sources.place(call.at)} runs first; make the new value on a line before this one (`let value = ...;`), then write `value` back",
 		)
 	}
 
@@ -1150,4 +1178,19 @@ impl Check {
 			self.attach(index, start);
 		}
 	}
+}
+
+/// The callee spelled before the `(` at `at`, a call's place: the path of names it calls.
+fn called(sources: &Sources, at: usize) -> str {
+	let file = sources.file_at(at);
+	let end = at - file.start;
+	let start = end;
+	while start > 0
+		&& (is_letter(file.text[start - 1])
+			|| is_digit(file.text[start - 1])
+			|| file.text[start - 1] == ':')
+	{
+		start -= 1;
+	}
+	file.text.try_slice(start, end).or("")
 }
