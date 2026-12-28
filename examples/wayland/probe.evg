@@ -1,6 +1,8 @@
 use std::async::reactor::Reactor;
 use std::async::source::Source;
+use std::close::abandon;
 use std::epoll::Epoll;
+use std::io_error::IoError;
 use std::shared_memory::SharedMemory;
 use std::time::duration::Nanoseconds;
 use std::ui::wayland::window::discover;
@@ -14,40 +16,45 @@ use std::wayland::shm::Shm;
 use std::wayland::wayland_error::WaylandError;
 
 fn probe() -> Result<(), WaylandError> {
-	let opened = Connection::open();
-	let made = Epoll::new();
-	if opened is Err {
-		return Result::Err(opened as Err);
+	let wire = Connection::open()?;
+	let probed = probed(&mut wire);
+	if probed is Err {
+		abandon(wire);
+		return probed;
 	}
+	wire.close().map_error(fn(error: IoError) -> WaylandError { WaylandError::Io(error) })
+}
+
+fn probed(wire: &mut Connection) -> Result<(), WaylandError> {
+	let made = Epoll::new();
 	if made is Err {
 		return Result::Err(WaylandError::Io(made as Err));
 	}
-	let wire = opened as Ok;
 	let epoll = made as Ok;
 	epoll.watch(Source(wire.descriptor()), 0);
-	let discovered = discover(&mut wire, &mut epoll)?;
+	let discovered = discover(wire, &mut epoll)?;
 	let (registry, globals) = discovered;
 	if globals.compositor is None || globals.shm is None || globals.wm_base is None {
 		return Result::Err(WaylandError::Missing("wl_compositor, wl_shm or xdg_wm_base"));
 	}
 	let compositor = Compositor {
-		id: registry.bind((globals.compositor as Some).0, "wl_compositor", 4, &mut wire)
+		id: registry.bind((globals.compositor as Some).0, "wl_compositor", 4, wire)
 	};
-	let shm = Shm { id: registry.bind((globals.shm as Some).0, "wl_shm", 1, &mut wire) };
+	let shm = Shm { id: registry.bind((globals.shm as Some).0, "wl_shm", 1, wire) };
 	let memory = SharedMemory::new(64 * 64 * 4);
 	if memory is Err {
 		return Result::Err(WaylandError::Io(memory as Err));
 	}
-	let pool = shm.create_pool(memory.get(), &mut wire);
-	let buffer = pool.create_buffer(64, 64, &mut wire);
-	let surface = compositor.create_surface(&mut wire);
-	surface.attach(&buffer, &mut wire);
-	surface.damage_buffer(0, 0, 64, 64, &mut wire);
-	let sync = Display::sync(&mut wire);
+	let pool = shm.create_pool(memory.get(), wire);
+	let buffer = pool.create_buffer(64, 64, wire);
+	let surface = compositor.create_surface(wire);
+	surface.attach(&buffer, wire);
+	surface.damage_buffer(0, 0, 64, 64, wire);
+	let sync = Display::sync(wire);
 	let done = false;
 	let drained = true;
 	while !done {
-		let waited = wait(&mut wire, &mut epoll, Option<Nanoseconds>::None(), drained)?;
+		let waited = wait(wire, &mut epoll, Option<Nanoseconds>::None(), drained)?;
 		drained = waited;
 		let next = wire.next();
 		while next is Some {
@@ -63,8 +70,8 @@ fn probe() -> Result<(), WaylandError> {
 			next = wire.next();
 		}
 	}
-	buffer.destroy(&mut wire);
-	pool.destroy(&mut wire);
+	buffer.destroy(wire);
+	pool.destroy(wire);
 	wire.flush()
 }
 

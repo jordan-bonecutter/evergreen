@@ -1,6 +1,7 @@
 use std::async::reactor::Reactor;
 use std::async::source::Source;
 use std::async::task::Task;
+use std::close::abandon;
 use std::epoll::Epoll;
 use std::result::Result;
 use std::time::duration::Nanoseconds;
@@ -123,36 +124,39 @@ fn bound(
 	Option::Some(registry.bind(name, interface, version.min(most), wire))
 }
 
+/// The registry and globals once discovered, and the names of the three globals a window needs.
+fn required(
+	wire: &mut Connection,
+	epoll: &mut Epoll,
+) -> Result<(Registry, Globals, u32, u32, u32), WaylandError> {
+	let (registry, globals) = discover(wire, epoll)?;
+	let (compositor_name, compositor_version) = globals.compositor
+		.ok_or(WaylandError::Missing("wl_compositor version 4"))?;
+	let (shm_name, shm_version) = globals.shm.ok_or(WaylandError::Missing("wl_shm"))?;
+	let (wm_base_name, wm_base_version) = globals.wm_base
+		.ok_or(WaylandError::Missing("xdg_wm_base"))?;
+	if compositor_version < 4 {
+		return Result::Err(WaylandError::Missing("wl_compositor version 4"));
+	}
+	Result::Ok((registry, globals, compositor_name, shm_name, wm_base_name))
+}
+
 impl<M, A, P> Window<M, A, P> {
 	fn open(wire: Connection, stage: Stage<M, A>, title: str) -> Result<Self, WaylandError> {
-		let made = Epoll::new();
-		if made is Err {
-			return Result<Self, WaylandError>::Err(WaylandError::Io(made as Err));
-		}
-		let epoll = (made as Ok);
+		let epoll = match Epoll::new() {
+			Ok(epoll) => epoll,
+			Err(error) => {
+				abandon(wire);
+				return Result<Self, WaylandError>::Err(WaylandError::Io(error));
+			}
+		};
 		epoll.watch(Source(wire.descriptor()), 0);
-		let discovered = discover(&mut wire, &mut epoll)?;
-		let (registry, globals) = discovered;
-		let compositor = globals.compositor.ok_or(WaylandError::Missing("wl_compositor version 4"));
-		let shm = globals.shm.ok_or(WaylandError::Missing("wl_shm"));
-		let wm_base = globals.wm_base.ok_or(WaylandError::Missing("xdg_wm_base"));
-		if compositor is Err {
-			return Result<Self, WaylandError>::Err(compositor as Err);
+		let found = required(&mut wire, &mut epoll);
+		if found is Err {
+			abandon(wire);
+			return Result<Self, WaylandError>::Err(found as Err);
 		}
-		if shm is Err {
-			return Result<Self, WaylandError>::Err(shm as Err);
-		}
-		if wm_base is Err {
-			return Result<Self, WaylandError>::Err(wm_base as Err);
-		}
-		let (compositor_name, compositor_version) = compositor.or_panic();
-		if compositor_version < 4 {
-			return Result<Self, WaylandError>::Err(
-				WaylandError::Missing("wl_compositor version 4")
-			);
-		}
-		let (shm_name, shm_version) = shm.or_panic();
-		let (wm_base_name, wm_base_version) = wm_base.or_panic();
+		let (registry, globals, compositor_name, shm_name, wm_base_name) = found as Ok;
 		let compositor = Compositor {
 			id: registry.bind(compositor_name, "wl_compositor", 4, &mut wire)
 		};

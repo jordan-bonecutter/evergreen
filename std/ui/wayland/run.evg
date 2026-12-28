@@ -1,6 +1,8 @@
 use platform::assets::Assets;
 use std::call_once::CallOnce;
+use std::close::abandon;
 use std::font::Font;
+use std::io_error::IoError;
 use std::result::Result;
 use std::ui::app::App;
 use std::ui::desktop_font::desktop_font::desktop_font;
@@ -37,14 +39,19 @@ fn painted<M: Clone, A: App<M>, P: Painter, F: CallOnce<&mut Environment, A>>(
 	title: str,
 	start: F,
 ) -> Result<(), WaylandError> {
-	let wire = Connection::open()?;
 	let font = system_font();
 	if font is Err {
 		return Result<(), WaylandError>::Err(WaylandError::NoFont(font as Err));
 	}
+	let wire = Connection::open()?;
 	let environment = Environment::new(Faces::new(font as Ok, Vec<Loaded>::new()), Assets::here());
 	let app = start(&mut environment);
 	let stage = Stage<M, A>::new(app, environment);
 	let window = Window<M, A, P>::open(wire, stage, title)?;
-	window.run()
+	let ran = window.run();
+	if ran is Err {
+		abandon(window);
+		return ran;
+	}
+	window.close().map_error(fn(error: IoError) -> WaylandError { WaylandError::Io(error) })
 }

@@ -1,4 +1,5 @@
 use std::async::source::Source;
+use std::close::abandon;
 use std::epoll::Epoll;
 use std::result::Result;
 use std::slice::Slice;
@@ -76,14 +77,22 @@ impl Screen {
 	/// by `height`.
 	fn open(title: str, width: usize, height: usize) -> Result<Screen, WaylandError> {
 		let wire = Connection::open()?;
-		let made = Epoll::new();
-		if made is Err {
-			return Result::Err(WaylandError::Io(made as Err));
-		}
-		let epoll = made as Ok;
+		let epoll = match Epoll::new() {
+			Ok(epoll) => epoll,
+			Err(error) => {
+				abandon(wire);
+				return Result::Err(WaylandError::Io(error));
+			}
+		};
 		epoll.watch(Source(wire.descriptor()), 0);
-		let (registry, globals) = discover(&mut wire, &mut epoll)?;
+		let found = discover(&mut wire, &mut epoll);
+		if found is Err {
+			abandon(wire);
+			return Result::Err(found as Err);
+		}
+		let (registry, globals) = found as Ok;
 		if globals.compositor is None || globals.shm is None || globals.wm_base is None {
+			abandon(wire);
 			return Result::Err(WaylandError::Missing("wl_compositor, wl_shm or xdg_wm_base"));
 		}
 		let compositor = Compositor {

@@ -3,11 +3,13 @@ use platform::assets::Assets;
 use platform::egl;
 use platform::gles;
 use screen::Screen;
+use std::close::abandon;
 use std::env::try_argument;
 use std::font::Font;
 use std::fs::read_file;
 use std::image::format::Format;
 use std::image::Image;
+use std::io_error::IoError;
 use std::result::Result;
 use std::slice::Slice;
 use std::time::instant::Instant;
@@ -275,7 +277,12 @@ fn main() -> Result<(), String> {
 			reel.push(movie(12 * at));
 		}
 		let count = try_argument(2).map(fn(text: str) -> usize { usize::parse(text).or(0) });
-		return screen.play(&reel, count.or(SHOWN)).map_error(shown);
+		let played = screen.play(&reel, count.or(SHOWN));
+		if played is Err {
+			abandon(screen);
+			return played.map_error(shown);
+		}
+		return screen.close().map_error(fn(error: IoError) -> String { "closing the window: {error}" });
 	}
 	run("Evergreen on the GPU", fn(environment: &mut Environment) -> Gallery {
 		Gallery::new()

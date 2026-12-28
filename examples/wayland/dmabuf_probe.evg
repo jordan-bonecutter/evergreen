@@ -1,4 +1,5 @@
 use std::async::source::Source;
+use std::close::abandon;
 use std::epoll::Epoll;
 use std::result::Result;
 use std::time::duration::Nanoseconds;
@@ -71,21 +72,34 @@ fn created(messages: &Vec<Message>, params: &BufferParams) -> bool {
 
 fn probe() -> Result<String, WaylandError> {
 	let wire = Connection::open()?;
+	let found = probed(&mut wire);
+	if found is Err {
+		abandon(wire);
+		return found;
+	}
+	let closed = wire.close();
+	if closed is Err {
+		return Result::Err(WaylandError::Io(closed as Err));
+	}
+	found
+}
+
+fn probed(wire: &mut Connection) -> Result<String, WaylandError> {
 	let made = Epoll::new();
 	if made is Err {
 		return Result::Err(WaylandError::Io(made as Err));
 	}
 	let epoll = made as Ok;
 	epoll.watch(Source(wire.descriptor()), 0);
-	let (registry, globals) = discover(&mut wire, &mut epoll)?;
+	let (registry, globals) = discover(wire, &mut epoll)?;
 	if globals.dmabuf is None || globals.dmabuf.get().1 < 3 {
 		return Result::Ok("the compositor has no zwp_linux_dmabuf_v1 version 3".into());
 	}
 	let dmabuf = LinuxDmabuf {
-		id: registry.bind(globals.dmabuf.get().0, "zwp_linux_dmabuf_v1", 3, &mut wire)
+		id: registry.bind(globals.dmabuf.get().0, "zwp_linux_dmabuf_v1", 3, wire)
 	};
-	let sync = Display::sync(&mut wire);
-	let offered = listed(&heard(&mut wire, &mut epoll, sync.id)?, &dmabuf);
+	let sync = Display::sync(wire);
+	let offered = listed(&heard(wire, &mut epoll, sync.id)?, &dmabuf);
 	let atlas = Atlas::new(256);
 	let opened = Gpu::open(&mut atlas);
 	if opened is Err {
@@ -100,7 +114,7 @@ fn probe() -> Result<String, WaylandError> {
 		);
 	}
 	let buffer = drawn as Some;
-	let params = dmabuf.create_params(&mut wire);
+	let params = dmabuf.create_params(wire);
 	for at in 0..buffer.planes.len {
 		let plane = &buffer.planes[at];
 		params.add(
@@ -109,17 +123,17 @@ fn probe() -> Result<String, WaylandError> {
 			plane.offset,
 			plane.stride,
 			buffer.modifier,
-			&mut wire,
+			wire,
 		);
 	}
-	params.create(64, 64, XRGB8888, 0, &mut wire);
-	let answer = heard(&mut wire, &mut epoll, params.id);
+	params.create(64, 64, XRGB8888, 0, wire);
+	let answer = heard(wire, &mut epoll, params.id);
 	let modifier = buffer.modifier;
 	let planes = buffer.planes.len;
 	buffer.destroy(gpu.display);
 	gpu.release();
 	let took = created(&answer?, &params);
-	params.destroy(&mut wire);
+	params.destroy(wire);
 	wire.flush()?;
 	if !took {
 		return Result::Ok(
