@@ -31,6 +31,7 @@ use value::Value;
 use code::Code;
 use frame::Frame;
 use plans::Plans;
+use encoded::Encoded;
 
 type Backend = struct {
 	evaluator: &mut Evaluator;
@@ -45,8 +46,7 @@ type Backend = struct {
 	block: usize;
 	transfers: HashMap(Transfer, Span);
 	forms: HashMap(u64, Span);
-	encodings: HashMap(Transfer, Span);
-	encoded_bytes: Vec<u8>;
+	encoded: Encoded;
 	frames: Vec<usize>;
 	plans: Plans;
 	chosen: Vec<usize>;
@@ -56,7 +56,6 @@ type Backend = struct {
 	returns: Vec<bool>;
 	kept: u64;
 	shapes: HashMap(Transfer, Shape);
-	encoded_shapes: HashMap(Transfer, Shape);
 	checking: bool;
 };
 
@@ -120,11 +119,9 @@ impl Backend {
 			code: Code::new(program.routines.len, program.data.len),
 			transfers: HashMap(Transfer, Span)::new(),
 			forms: HashMap(u64, Span)::new(),
-			encodings: HashMap(Transfer, Span)::new(),
+			encoded: Encoded::new(),
 			shapes: HashMap(Transfer, Shape)::new(),
-			encoded_shapes: HashMap(Transfer, Shape)::new(),
 			checking: checking,
-			encoded_bytes: Vec<u8>::new(),
 			frames: Vec<usize>::filled(0, program.routines.len),
 			plans: Plans::new(),
 			chosen: Vec<usize>::new(),
@@ -390,22 +387,22 @@ impl Backend {
 			offset: distance,
 			size: constant.or(0).into_usize(),
 		};
-		let known = self.encodings.get(&key);
+		let known = self.encoded.spans.get(&key);
 		if known is Some {
 			return *(known as Some);
 		}
-		let shape = usable(&self.encoded_shapes, key, self.checking);
+		let shape = usable(&self.encoded.shapes, key, self.checking);
 		if shape is Some {
-			return (shape as Some).fill(&mut self.encoded_bytes, distance);
+			return (shape as Some).fill(&mut self.encoded.bytes, distance);
 		}
 		let value = self.encoded(encoder, first, second, constant, size, distance);
-		let start = self.encoded_bytes.len;
-		if !self.evaluator.bytes_into(value, &mut self.encoded_bytes) {
+		let start = self.encoded.bytes.len;
+		if !self.evaluator.bytes_into(value, &mut self.encoded.bytes) {
 			self.fail("expected a list of bytes");
 		}
-		let span = Span { start: start, count: self.encoded_bytes.len - start };
-		self.encodings.insert(key, span);
-		if !study(&mut self.encoded_shapes, &self.encoded_bytes, key, span) {
+		let span = Span { start: start, count: self.encoded.bytes.len - start };
+		self.encoded.spans.insert(key, span);
+		if !study(&mut self.encoded.shapes, &self.encoded.bytes, key, span) {
 			self.mismatch(encoder);
 		}
 		span
@@ -413,7 +410,7 @@ impl Backend {
 
 	mut method& paste(span: Span) {
 		for i in 0..span.count {
-			self.code.bytes.push(*self.encoded_bytes.try_index(span.start + i).or_panic());
+			self.code.bytes.push(*self.encoded.bytes.try_index(span.start + i).or_panic());
 		}
 	}
 
@@ -464,7 +461,7 @@ impl Backend {
 			);
 		}
 		for i in 0..fixup.length {
-			*self.code.bytes.try_index(fixup.at + i).or_panic() = *self.encoded_bytes
+			*self.code.bytes.try_index(fixup.at + i).or_panic() = *self.encoded.bytes
 				.try_index(span.start + i)
 				.or_panic();
 		}
@@ -1293,25 +1290,25 @@ impl Backend {
 			offset: value.into_isize_bits(),
 			size: 0,
 		};
-		let known = self.encodings.get(&key);
+		let known = self.encoded.spans.get(&key);
 		if known is Some {
 			return *(known as Some);
 		}
-		let shape = usable(&self.encoded_shapes, key, self.checking);
+		let shape = usable(&self.encoded.shapes, key, self.checking);
 		if shape is Some {
-			return (shape as Some).fill(&mut self.encoded_bytes, value.into_isize_bits());
+			return (shape as Some).fill(&mut self.encoded.bytes, value.into_isize_bits());
 		}
 		self.pass(*self.registers.try_index(result).or_panic());
 		self.pass(*self.registers.try_index(from).or_panic());
 		self.pass(Value::Integer(Integer128::from(value)));
 		let bytes = self.evaluator.call(encoder, 3, 0);
-		let start = self.encoded_bytes.len;
-		if !self.evaluator.bytes_into(bytes, &mut self.encoded_bytes) {
+		let start = self.encoded.bytes.len;
+		if !self.evaluator.bytes_into(bytes, &mut self.encoded.bytes) {
 			self.fail("expected a list of bytes");
 		}
-		let span = Span { start: start, count: self.encoded_bytes.len - start };
-		self.encodings.insert(key, span);
-		if !study(&mut self.encoded_shapes, &self.encoded_bytes, key, span) {
+		let span = Span { start: start, count: self.encoded.bytes.len - start };
+		self.encoded.spans.insert(key, span);
+		if !study(&mut self.encoded.shapes, &self.encoded.bytes, key, span) {
 			self.mismatch(encoder);
 		}
 		span
