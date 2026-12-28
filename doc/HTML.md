@@ -86,7 +86,7 @@ command, `doc std::collections::vec`.
 
 `Event` is what the browser said: `value`, the text of the element the event
 came from, and `key`, the key of a keyboard event.
-`std::fetch::fetch(path)`, shared with `std::ui`, waits for a file of the
+`std::download::fetch::fetch(path)`, shared with `std::ui`, waits for a file of the
 page's own site and gives its bytes as an `Option<String>`, empty unless the
 answer was 2xx.
 

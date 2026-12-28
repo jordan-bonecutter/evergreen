@@ -151,7 +151,7 @@ The platform font, `Face::PLATFORM`, is never the app's: a browser has no
 system font a page may read, so `run` reads `font.ttf` beside the program,
 as iOS reads the `font.ttf` beside its binary; the deployment puts it there
 (`examples/ui/check.sh` copies Liberation Sans). On the web
-`environment.read(name)` is `std::fetch::fetch(name)`, which waits for a
+`environment.read(name)` is `std::download::fetch::fetch(name)`, which waits for a
 file of the page's own site and gives its bytes, `None` (so
 `ReadError::Unavailable`) unless the answer was 2xx. A face whose file is missing or does not parse is the app's to
 report and leave out, it is drawn in the platform font. A missing `font.ttf` (or one that does not
