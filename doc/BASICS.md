@@ -785,6 +785,10 @@ refused there. `Option::none()` lets go of an `Option` proven `None`.
 error path that already carries the primary error and nowhere else. An
 `impl Trait` hiding a type that must be closed must be closed too, so it says
 `impl Trait + Close`.
+The async gap: the async combinators have only drop paths and there is no
+`AsyncClose` yet, so the epoll layer's sockets (`std::epoll::descriptor::
+Descriptor`, held by `Stream`, `Listener` and `Datagram`) and `Epoll` itself
+still close when dropped.
 
 A `&mut` slice lent to a call forgets the items inside it and no others. The
 callee's `ensures` says what they hold afterwards:

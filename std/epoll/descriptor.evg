@@ -1,0 +1,61 @@
+use platform::system::close;
+use std::io_error::IoError;
+use std::net::received::Received;
+use std::net::socket::*;
+use std::net::socket_addr_v4::SocketAddrV4;
+use std::result::Result;
+
+/// A socket the epoll reactor watches, closed when dropped. Unlike the blocking `Socket` it keeps
+/// an implicit end: the async combinators have no close path yet, so a future holding it would
+/// have nowhere to close it (the async gap in doc/BASICS.md).
+type Descriptor = struct {
+	descriptor: isize;
+} where {
+	fact open = self.descriptor >= 0;
+};
+
+impl Descriptor {
+	fn of(socket: Socket) -> Self {
+		Self { descriptor: socket.released() }
+	}
+
+	method& connect(address: SocketAddrV4) -> Option<IoError> {
+		connect_on(self.descriptor, address)
+	}
+
+	method& local_addr() -> Result<SocketAddrV4, IoError> {
+		local_addr_on(self.descriptor)
+	}
+
+	method& receive(
+		into: &mut array_head(u8, n: ideal room),
+		room: usize,
+	) -> Result<usize, IoError> {
+		receive_on(self.descriptor, into, room)
+	}
+
+	method& send(bytes: str) -> Result<usize, IoError> {
+		send_on(self.descriptor, bytes)
+	}
+
+	method& receive_from(
+		into: &mut array_head(u8, n: ideal room),
+		room: usize,
+	) -> Result<Received, IoError> {
+		receive_from_on(self.descriptor, into, room)
+	}
+
+	method& send_to(bytes: str, to: SocketAddrV4) -> Result<usize, IoError> {
+		send_to_on(self.descriptor, bytes, to)
+	}
+
+	method& stop_writing() -> Option<IoError> {
+		stop_writing_on(self.descriptor)
+	}
+}
+
+impl Drop for Descriptor {
+	method drop() {
+		close(self.descriptor);
+	}
+}

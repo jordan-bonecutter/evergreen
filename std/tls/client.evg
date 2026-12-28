@@ -408,17 +408,24 @@ impl Handshake {
 	}
 }
 
+/// A ClientHello for `host` with fresh randomness and a fresh key share.
+fn fresh_hello(host: str) -> Result<ClientHello, TlsError> {
+	let random: array(u8, 32) = [0; 32];
+	let secret: array(u8, 32) = [0; 32];
+	if !fill_random(&mut random[0..32], 32) || !fill_random(&mut secret[0..32], 32) {
+		return refuse<ClientHello>(TlsError::NoRandomness());
+	}
+	Result::Ok(ClientHello::new(host, random, secret, ""))
+}
+
 impl<S: Read + Write + Close> Client<S> {
 	fn start(stream: S, host: str) -> Result<Client<S>, TlsError> {
-		let random: array(u8, 32) = [0; 32];
-		let secret: array(u8, 32) = [0; 32];
-		if !fill_random(&mut random[0..32], 32) || !fill_random(&mut secret[0..32], 32) {
+		let hello = fresh_hello(host);
+		if hello is Err {
 			abandon(stream);
-			return refuse<Client<S>>(TlsError::NoRandomness());
+			return Result::Err(hello as Err);
 		}
-		Result::Ok(
-			Self::begin(stream, ClientHello::new(host, random, secret, ""), host, Timestamp::now())
-		)
+		Result::Ok(Self::begin(stream, hello as Ok, host, Timestamp::now()))
 	}
 
 	fn over(stream: S, host: str, roots: &Roots) -> Result<Client<S>, TlsError> {

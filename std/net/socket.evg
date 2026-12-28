@@ -50,6 +50,69 @@ fn decode(bytes: &array(u8, 16)) -> SocketAddrV4 {
 	SocketAddrV4 { ip: Ipv4 { octets: [bytes[4], bytes[5], bytes[6], bytes[7]] }, port: port }
 }
 
+fn connect_on(descriptor: isize, address: SocketAddrV4) -> Option<IoError> {
+	let bytes = encode(address);
+	IoError::check(connect(descriptor, &bytes, 16))
+}
+
+fn local_addr_on(descriptor: isize) -> Result<SocketAddrV4, IoError> {
+	let bytes: array(u8, 16) = [0; 16];
+	let length: u32 = 16;
+	let status = getsockname(descriptor, &mut bytes, &mut length);
+	if status < 0 {
+		return Result::Err(IoError::of(status));
+	}
+	Result::Ok(decode(&bytes))
+}
+
+fn receive_on(
+	descriptor: isize,
+	into: &mut array_head(u8, n: ideal room),
+	room: usize,
+) -> Result<usize, IoError> {
+	let count = recvfrom(descriptor, into, room, 0, 0, 0);
+	if count < 0 {
+		return Result::Err(IoError::of(count));
+	}
+	Result::Ok(count.into_usize())
+}
+
+fn send_on(descriptor: isize, bytes: str) -> Result<usize, IoError> {
+	let count = sendto(descriptor, bytes.data, bytes.len, NO_SIGNAL, 0, 0);
+	if count < 0 {
+		return Result::Err(IoError::of(count));
+	}
+	Result::Ok(count.into_usize())
+}
+
+fn receive_from_on(
+	descriptor: isize,
+	into: &mut array_head(u8, n: ideal room),
+	room: usize,
+) -> Result<Received, IoError> {
+	let bytes: array(u8, 16) = [0; 16];
+	let length: u32 = 16;
+	let whole = recvfrom_internet(descriptor, into, room, &mut bytes, &mut length);
+	if whole < 0 {
+		return Result::Err(IoError::of(whole));
+	}
+	let size = whole.into_usize();
+	Result::Ok(Received { length: size.min(room), whole: size, from: decode(&bytes) })
+}
+
+fn send_to_on(descriptor: isize, bytes: str, to: SocketAddrV4) -> Result<usize, IoError> {
+	let address = encode(to);
+	let count = sendto_internet(descriptor, bytes.data, bytes.len, 0, &address, 16);
+	if count < 0 {
+		return Result::Err(IoError::of(count));
+	}
+	Result::Ok(count.into_usize())
+}
+
+fn stop_writing_on(descriptor: isize) -> Option<IoError> {
+	IoError::check(shutdown(descriptor, STOP_WRITING))
+}
+
 impl Socket {
 	fn stream() -> Result<Socket, IoError> {
 		Self::of_kind(STREAM)
@@ -86,8 +149,7 @@ impl Socket {
 	}
 
 	method& connect(address: SocketAddrV4) -> Option<IoError> {
-		let bytes = encode(address);
-		IoError::check(connect(self.descriptor, &bytes, 16))
+		connect_on(self.descriptor, address)
 	}
 
 	method& connect_within(address: SocketAddrV4, patience: Nanoseconds) -> Option<IoError> {
@@ -160,59 +222,38 @@ impl Socket {
 	}
 
 	method& local_addr() -> Result<SocketAddrV4, IoError> {
-		let bytes: array(u8, 16) = [0; 16];
-		let length: u32 = 16;
-		let status = getsockname(self.descriptor, &mut bytes, &mut length);
-		if status < 0 {
-			return Result::Err(IoError::of(status));
-		}
-		Result::Ok(decode(&bytes))
+		local_addr_on(self.descriptor)
 	}
 
 	method& receive(
 		into: &mut array_head(u8, n: ideal room),
 		room: usize,
 	) -> Result<usize, IoError> {
-		let count = recvfrom(self.descriptor, into, room, 0, 0, 0);
-		if count < 0 {
-			return Result::Err(IoError::of(count));
-		}
-		Result::Ok(count.into_usize())
+		receive_on(self.descriptor, into, room)
 	}
 
 	method& send(bytes: str) -> Result<usize, IoError> {
-		let count = sendto(self.descriptor, bytes.data, bytes.len, NO_SIGNAL, 0, 0);
-		if count < 0 {
-			return Result::Err(IoError::of(count));
-		}
-		Result::Ok(count.into_usize())
+		send_on(self.descriptor, bytes)
 	}
 
 	method& receive_from(
 		into: &mut array_head(u8, n: ideal room),
 		room: usize,
 	) -> Result<Received, IoError> {
-		let bytes: array(u8, 16) = [0; 16];
-		let length: u32 = 16;
-		let whole = recvfrom_internet(self.descriptor, into, room, &mut bytes, &mut length);
-		if whole < 0 {
-			return Result::Err(IoError::of(whole));
-		}
-		let size = whole.into_usize();
-		Result::Ok(Received { length: size.min(room), whole: size, from: decode(&bytes) })
+		receive_from_on(self.descriptor, into, room)
 	}
 
 	method& send_to(bytes: str, to: SocketAddrV4) -> Result<usize, IoError> {
-		let address = encode(to);
-		let count = sendto_internet(self.descriptor, bytes.data, bytes.len, 0, &address, 16);
-		if count < 0 {
-			return Result::Err(IoError::of(count));
-		}
-		Result::Ok(count.into_usize())
+		send_to_on(self.descriptor, bytes, to)
+	}
+
+	/// The descriptor, handed to an owner that ends it itself; nothing closes it here.
+	method released() -> isize ensures result >= 0 {
+		self.descriptor
 	}
 
 	method& stop_writing() -> Option<IoError> {
-		IoError::check(shutdown(self.descriptor, STOP_WRITING))
+		stop_writing_on(self.descriptor)
 	}
 }
 

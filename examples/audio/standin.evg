@@ -12,6 +12,7 @@ use std::audio::pulse::session::Session;
 use std::audio::tagstruct::packet::Packet;
 use std::audio::tagstruct::reader::Reader;
 use std::audio::tagstruct::writer::Writer;
+use std::close::abandon;
 use std::epoll::Epoll;
 use std::net::socket::Socket;
 use std::net::socket_addr_v4::SocketAddrV4;
@@ -59,14 +60,21 @@ fn next_packet(socket: &Socket, inbox: &mut String) -> Option<String> {
 }
 
 fn serve_one(listener: &TcpListener, refuse: bool) -> usize {
-	let accepted = listener.accept();
-	if accepted is Err {
-		return 0;
-	}
-	let socket = (accepted as Ok).socket;
+	let stream = match listener.accept() {
+		Ok(stream) => stream,
+		Err(error) => {
+			return 0;
+		}
+	};
+	let audio = conversed(&stream.socket, refuse);
+	stream.close().expect("a stand-in connection closes");
+	audio
+}
+
+fn conversed(socket: &Socket, refuse: bool) -> usize {
 	let inbox = String::new();
 	let audio: usize = 0;
-	let next = next_packet(&socket, &mut inbox);
+	let next = next_packet(socket, &mut inbox);
 	while next is Some {
 		let packet = Packet::parse((next as Some).as_str()).or_panic();
 		if packet.channel != Packet::CONTROL {
@@ -74,7 +82,7 @@ fn serve_one(listener: &TcpListener, refuse: bool) -> usize {
 			let request = Writer::command(REQUEST, 0xFFFFFFFF);
 			request.u32(packet.channel);
 			request.u32(packet.payload.len.into_u32_trunc());
-			deliver(&socket, request.packet().as_str());
+			deliver(socket, request.packet().as_str());
 		} else {
 			let reader = Reader::over(packet.payload);
 			let command = reader.u32();
@@ -82,7 +90,7 @@ fn serve_one(listener: &TcpListener, refuse: bool) -> usize {
 			if command == AUTH && refuse {
 				let refusal = Writer::command(ERROR, tag);
 				refusal.u32(1);
-				deliver(&socket, refusal.packet().as_str());
+				deliver(socket, refusal.packet().as_str());
 				return audio;
 			}
 			let filled = Writer::command(REPLY, tag);
@@ -109,12 +117,12 @@ fn serve_one(listener: &TcpListener, refuse: bool) -> usize {
 				filled.raw32(0);
 				filled.raw32(0);
 			}
-			deliver(&socket, filled.packet().as_str());
+			deliver(socket, filled.packet().as_str());
 			if command == DRAIN_PLAYBACK_STREAM {
 				return audio;
 			}
 		}
-		next = next_packet(&socket, &mut inbox);
+		next = next_packet(socket, &mut inbox);
 	}
 	audio
 }
@@ -143,6 +151,19 @@ fn blocking(address: SocketAddrV4) -> Result<u64, PulseError> {
 		"stand-in blocking",
 	)?;
 	let stream = Playback::open(client, "ramp", Channels::STEREO, Rate::DVD, true)?;
+	let latency = exercised(&mut stream);
+	if latency is Err {
+		abandon(stream);
+		return latency;
+	}
+	let closed = stream.close();
+	if closed is Err {
+		return Result::Err(PulseError::Closing(closed as Err));
+	}
+	latency
+}
+
+fn exercised(stream: &mut Playback) -> Result<u64, PulseError> {
 	stream.write(&ramp())?;
 	let latency = stream.latency()?;
 	stream.drain()?;
@@ -195,8 +216,10 @@ fn client(address: SocketAddrV4) {
 fn standin() {
 	let listener = TcpListener::bind(SocketAddrV4::loopback(0)).expect("a listener");
 	let address = listener.local_addr().expect("an address");
+	let serving = &listener;
 	let (counts, nothing) = both(fn() -> (usize, usize, usize) {
-		(serve_one(&listener, false), serve_one(&listener, false), serve_one(&listener, true))
+		(serve_one(serving, false), serve_one(serving, false), serve_one(serving, true))
 	}, fn() { client(address) });
 	print("stand-in received {counts.0} and {counts.1} bytes of audio\n");
+	listener.close().expect("the stand-in's listener closes");
 }
