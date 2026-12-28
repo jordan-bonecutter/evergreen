@@ -1,0 +1,21 @@
+use std::ideal::method::Method;
+use std::ideal::struct_builder::StructBuilder;
+
+/// The table of `t`'s members for `T`: a field for each, holding `T`'s own with the receiver
+/// spelled first. Each `T` makes its own table and its own `new`, as select's glue does; a `T`
+/// that does not implement `t`, such as a witness, gives the table's type alone.
+ideal fn vtable(t: type, T: type) -> type {
+	let ret = StructBuilder::new();
+	let slots: list(fn) = [];
+	for m in Method::of(t) {
+		ret = ret.add_field(m.name, m.replace(t, T));
+		if implements(T, t) {
+			slots = slots ++ [member_of(T, m.name)];
+		}
+	}
+	ret.build() impl {
+		fn new() -> Self {
+			from_functions(Self, slots)
+		}
+	}
+}

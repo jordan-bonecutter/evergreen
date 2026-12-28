@@ -7001,7 +7001,14 @@ impl Lowering {
 				"a `{self.typing.show(target)}` holds an address alone, so it cannot carry `{captured}`, which this closure captures; give it a function that captures nothing",
 			);
 		}
-		let function = *(named as Some);
+		let routine = self.held_routine(*(named as Some), target, at);
+		self.draft.emit(Inst::routine_address(to.place, routine), to.ty, at);
+		to
+	}
+
+	/// The routine of `function`, checked to be one a `target` may hold: its parameters and result
+	/// are the pointer's, and it needs no `where`.
+	mut method& held_routine(function: usize, target: usize, at: usize) -> usize {
 		let declaration = *self.typing.evaluator.tree.declarations
 			.try_index(self.typing.evaluator.functions.try_index(function).or_panic().declaration)
 			.or_panic();
@@ -7026,7 +7033,53 @@ impl Lowering {
 				"`{declaration.name}` is a `{self.typing.show(self.signed_type(signature))}`, not a `{self.typing.show(target)}`",
 			);
 		}
-		self.draft.emit(Inst::routine_address(to.place, self.request(function)), to.ty, at);
+		self.request(function)
+	}
+
+	/// `from_functions(S, functions)`: an `S` whose fields hold, in order, the addresses of the
+	/// functions of an ideal list, each checked as `as` checks it.
+	mut method& from_functions(call: Call, at: usize) -> Operand {
+		if self.typing.evaluator.tree.count(call.arguments) != 2 {
+			self.fail(at, "`from_functions` takes a struct type and a list of functions");
+		}
+		let target = self.typing.evaluator.type_at(
+			self.typing.evaluator.binding(call.arguments, 0).value,
+			self.draft.scope,
+		);
+		let functions = self.typing.evaluator.eval(
+			self.typing.evaluator.binding(call.arguments, 1).value,
+			self.draft.scope,
+		);
+		if !(functions is List) || self.typing.kind(target) != TypeInfo::STRUCT {
+			self.fail(at, "`from_functions` takes a struct type and a list of functions");
+		}
+		let fields = self.typing.evaluator.fields(target, at);
+		let count = self.typing.evaluator.store.len(functions as List);
+		if count != fields.count {
+			self.fail(
+				at,
+				"`{self.typing.show(target)}` has {fields.count} fields to fill, and the list of functions holds {count}",
+			);
+		}
+		let to = self.temp(target, at);
+		for i in 0..count {
+			let field = self.typing.evaluator.types.field(fields, i);
+			let function = self.typing.evaluator.store.item(functions as List, i);
+			if !(function is Function)
+				|| !self.typing.evaluator.types.all.try_index(field.ty).or_panic().is_routine()
+			{
+				self.fail(
+					at,
+					"the field `{field.name}` of `{self.typing.show(target)}` is filled by a function, so it is a `fn(..)`",
+				);
+			}
+			let routine = self.held_routine(function as Function, field.ty, at);
+			self.draft.emit(
+				Inst::routine_address(to.part(field.ty, field.offset).place, routine),
+				field.ty,
+				at,
+			);
+		}
 		to
 	}
 
@@ -7935,6 +7988,9 @@ impl Lowering {
 		}
 		if callee is Builtin && (callee as Builtin) == builtin::C_POINTER {
 			return self.c_pointer(call, at);
+		}
+		if callee is Builtin && (callee as Builtin) == builtin::FROM_FUNCTIONS {
+			return self.from_functions(call, at);
 		}
 		if callee is Builtin && (callee as Builtin) == builtin::EXPORT {
 			return self.exported(call, at);
