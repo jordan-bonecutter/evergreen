@@ -1,0 +1,46 @@
+use std::async::context::Context;
+use std::epoll::watched::Watched;
+use std::io_error::IoError;
+use std::net::received::Received;
+use std::net::socket::Socket;
+use std::net::socket_addr_v4::SocketAddrV4;
+use std::result::Result;
+
+/// A UDP socket on the epoll reactor: a send or receive that would block waits for the socket
+/// instead.
+type Datagram = struct {
+	watched: Watched;
+};
+
+impl Datagram {
+	fn bind(address: SocketAddrV4) -> Result<Datagram, IoError> {
+		let socket = Socket::datagram()?;
+		let failed = socket.bind(address);
+		if failed is Some {
+			return Result::Err(failed as Some);
+		}
+		Watched::new(socket).map(fn(watched: Watched) -> Datagram { Self { watched: watched } })
+	}
+
+	method& local_addr() -> Result<SocketAddrV4, IoError> {
+		self.watched.socket.local_addr()
+	}
+
+	mut method& receive_from(
+		context: &mut Context,
+		into: &mut array_head(u8, n: ideal room),
+		room: usize,
+	) -> Option<Result<Received, IoError>> {
+		let received = self.watched.socket.receive_from(into, room);
+		self.watched.settle(context, received)
+	}
+
+	mut method& send_to(
+		context: &mut Context,
+		bytes: str,
+		to: SocketAddrV4,
+	) -> Option<Result<usize, IoError>> {
+		let sent = self.watched.socket.send_to(bytes, to);
+		self.watched.settle(context, sent)
+	}
+}

@@ -1,0 +1,30 @@
+use std::async::context::Context;
+use std::async::future::Future;
+use std::epoll::datagram::Datagram;
+use std::io_error::IoError;
+use std::net::socket_addr_v4::SocketAddrV4;
+use std::result::Result;
+
+type SendTo = struct {
+	datagram: Option<Datagram>;
+	bytes: String;
+	to: SocketAddrV4;
+};
+
+impl Future for SendTo {
+	type Out = (Datagram, Result<usize, IoError>);
+
+	mut method& poll(context: &mut Context) -> Option<(Datagram, Result<usize, IoError>)> {
+		if self.datagram is None {
+			return Option::None();
+		}
+		let sent = (&mut self.datagram as Some).send_to(context, self.bytes.as_str(), self.to)?;
+		let datagram = self.datagram.take();
+		Option::Some((datagram, sent))
+	}
+}
+
+/// Sends `bytes` as one datagram to `to`; gives the socket back beside the count sent.
+fn send_to(datagram: Datagram, bytes: String, to: SocketAddrV4) -> SendTo {
+	SendTo { datagram: Option<Datagram>::Some(datagram), bytes: bytes, to: to }
+}

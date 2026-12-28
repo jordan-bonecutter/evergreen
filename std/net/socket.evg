@@ -9,6 +9,7 @@ use std::async::task::Task;
 use std::epoll::Epoll;
 use std::io_error::IoError;
 use std::net::ipv4::Ipv4;
+use std::net::received::Received;
 use std::net::socket_addr_v4::SocketAddrV4;
 use std::result::Result;
 use std::time::duration::Nanoseconds;
@@ -51,11 +52,24 @@ fn decode(bytes: &array(u8, 16)) -> SocketAddrV4 {
 
 impl Socket {
 	fn stream() -> Result<Socket, IoError> {
-		let descriptor = socket(INTERNET, STREAM, 0);
+		Self::of_kind(STREAM)
+	}
+
+	fn datagram() -> Result<Socket, IoError> {
+		Self::of_kind(DATAGRAM)
+	}
+
+	fn of_kind(kind: isize) -> Result<Socket, IoError> {
+		let descriptor = socket(INTERNET, kind, 0);
 		if descriptor < 0 {
 			return Result::Err(IoError::of(descriptor));
 		}
 		Result::Ok(Self { descriptor: descriptor })
+	}
+
+	method& bind(address: SocketAddrV4) -> Option<IoError> {
+		let bytes = encode(address);
+		IoError::check(bind(self.descriptor, &bytes, 16))
 	}
 
 	method& listen(address: SocketAddrV4) -> Option<IoError> {
@@ -168,6 +182,29 @@ impl Socket {
 
 	method& send(bytes: str) -> Result<usize, IoError> {
 		let count = sendto(self.descriptor, bytes.data, bytes.len, NO_SIGNAL, 0, 0);
+		if count < 0 {
+			return Result::Err(IoError::of(count));
+		}
+		Result::Ok(count.into_usize())
+	}
+
+	method& receive_from(
+		into: &mut array_head(u8, n: ideal room),
+		room: usize,
+	) -> Result<Received, IoError> {
+		let bytes: array(u8, 16) = [0; 16];
+		let length: u32 = 16;
+		let whole = recvfrom_internet(self.descriptor, into, room, &mut bytes, &mut length);
+		if whole < 0 {
+			return Result::Err(IoError::of(whole));
+		}
+		let size = whole.into_usize();
+		Result::Ok(Received { length: size.min(room), whole: size, from: decode(&bytes) })
+	}
+
+	method& send_to(bytes: str, to: SocketAddrV4) -> Result<usize, IoError> {
+		let address = encode(to);
+		let count = sendto_internet(self.descriptor, bytes.data, bytes.len, 0, &address, 16);
 		if count < 0 {
 			return Result::Err(IoError::of(count));
 		}

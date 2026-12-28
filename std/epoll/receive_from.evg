@@ -1,0 +1,41 @@
+use std::async::context::Context;
+use std::async::future::Future;
+use std::epoll::datagram::Datagram;
+use std::io_error::IoError;
+use std::net::received::Received;
+use std::result::Result;
+
+type ReceiveFrom = struct {
+	datagram: Option<Datagram>;
+	buffer: Vec<u8>;
+};
+
+impl Future for ReceiveFrom {
+	type Out = (Datagram, Vec<u8>, Result<Received, IoError>);
+
+	mut method& poll(context: &mut Context) -> Option<(
+		Datagram,
+		Vec<u8>,
+		Result<Received, IoError>,
+	)> {
+		if self.datagram is None {
+			return Option::None();
+		}
+		let room = self.buffer.len;
+		let datagram = &mut self.datagram as Some;
+		let received = if room == 0 {
+			let spare: array(u8, 1) = [0];
+			datagram.receive_from(context, &mut spare[0..0], 0)?
+		} else {
+			datagram.receive_from(context, &mut self.buffer.data[0..room], room)?
+		};
+		let datagram = self.datagram.take();
+		Option::Some((datagram, self.buffer.take(), received))
+	}
+}
+
+/// Receives one datagram into `buffer`, whose length is the room; gives the socket and the
+/// buffer back beside what arrived.
+fn receive_from(datagram: Datagram, buffer: Vec<u8>) -> ReceiveFrom {
+	ReceiveFrom { datagram: Option<Datagram>::Some(datagram), buffer: buffer }
+}
