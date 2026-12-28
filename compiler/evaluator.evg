@@ -7,6 +7,8 @@ use builtins::builtin_table;
 use builtins::writes;
 use cfg::Cfg;
 use closure::Closure;
+use compact::compacted;
+use compact::opened;
 use declaration::Declaration;
 use declared::Declared;
 use doc_comment::DocComment;
@@ -22,7 +24,7 @@ use fn_info::FnInfo;
 use inst::little_endian;
 use integer::Integer128;
 use layout::round_up;
-use lists::Lists;
+use ideals::Ideals;
 use lexer::Lexer;
 use anchor::anchor;
 use applied::Applied;
@@ -70,8 +72,7 @@ type Evaluator = struct {
 	tree: Tree;
 	types: Types;
 	scopes: Scopes;
-	lists: Lists;
-	wholes: Vec<Whole>;
+	store: Ideals;
 	pending: Vec<Value>;
 	ideals: usize;
 	frame: usize;
@@ -164,8 +165,7 @@ impl Evaluator {
 			unknowns: 0,
 			types: types,
 			scopes: Scopes::new(),
-			lists: Lists::new(),
-			wholes: Vec<Whole>::new(),
+			store: Ideals::new(),
 			pending: Vec<Value>::new(),
 			chosen: Vec<usize>::new(),
 			functions: Vec<FnInfo>::new(),
@@ -268,7 +268,7 @@ impl Evaluator {
 
 	method& whole_of(value: Value) -> Whole {
 		if value is Huge {
-			return self.wholes.try_index(value as Huge).or_panic().clone();
+			return self.store.wholes.try_index(value as Huge).or_panic().clone();
 		}
 		Whole::wide(value.number())
 	}
@@ -276,7 +276,7 @@ impl Evaluator {
 	method& cut(value: Value) -> Integer128 {
 		match value {
 			Integer(number) => number,
-			Huge(at) => self.wholes.try_index(at).or_panic().cut(),
+			Huge(at) => self.store.wholes.try_index(at).or_panic().cut(),
 			_ => panic("a value of kind {value.tag} is not an integer"),
 		}
 	}
@@ -289,8 +289,8 @@ impl Evaluator {
 		if small is Some {
 			return Value::Integer(small as Some);
 		}
-		self.wholes.push(whole);
-		Value::Huge(self.wholes.len - 1)
+		self.store.wholes.push(whole);
+		Value::Huge(self.store.wholes.len - 1)
 	}
 
 	mut method& fractional(value: Value) -> bool {
@@ -323,14 +323,14 @@ impl Evaluator {
 	}
 
 	mut method& float(ty: usize, bits: Integer128) -> Value {
-		self.lists.one(ty, Value::Integer(bits))
+		self.store.one(ty, Value::Integer(bits))
 	}
 
 	mut method& floated(value: Value, float: usize, at: usize) -> Value {
 		if value is List {
 			let base = self.pending.len;
-			for i in 0..self.lists.len(value as List) {
-				let item = self.floated(self.lists.item(value as List, i), float, at);
+			for i in 0..self.store.len(value as List) {
+				let item = self.floated(self.store.item(value as List, i), float, at);
 				self.pending.push(item);
 			}
 			return self.collect(base);
@@ -1153,10 +1153,10 @@ impl Evaluator {
 			self.fitting(value, self.refined(ty), at);
 		} else if info.kind == TypeInfo::ARRAY
 			&& value is List
-			&& self.lists.len(value.list()) == info.count
+			&& self.store.len(value.list()) == info.count
 		{
 			for i in 0..info.count {
-				self.fitting(self.lists.item(value.list(), i), info.of, at);
+				self.fitting(self.store.item(value.list(), i), info.of, at);
 			}
 		} else if !(if self.is_text(ty, at) {
 			self.is_bytes(value)
@@ -1213,15 +1213,15 @@ impl Evaluator {
 			return value;
 		}
 		let parts = Vec<Value>::new();
-		let fields = if array { Lists::empty() } else { self.fields(ty, at) };
-		let count = if array { self.lists.len(value.list()) } else { fields.count };
+		let fields = if array { Span { start: 0, count: 0 } } else { self.fields(ty, at) };
+		let count = if array { self.store.len(value.list()) } else { fields.count };
 		for i in 0..count {
 			if array {
-				parts.push(self.measured(self.lists.item(value.list(), i), info.of, at));
+				parts.push(self.measured(self.store.item(value.list(), i), info.of, at));
 			} else if text {
 				parts.push(
 					if self.types.field(fields, i).name == "len" {
-						Value::count(self.lists.len(value.list()))
+						Value::count(self.store.len(value.list()))
 					} else {
 						value
 					}
@@ -1229,7 +1229,7 @@ impl Evaluator {
 			} else {
 				parts.push(
 					self.measured(
-						self.lists.field(value.instance_of(), i),
+						self.store.field(value.instance_of(), i),
 						self.types.field(fields, i).ty,
 						at,
 					)
@@ -1237,9 +1237,9 @@ impl Evaluator {
 			}
 		}
 		if array {
-			Value::List(self.lists.make(&parts, 0))
+			Value::List(self.store.make(&parts, 0))
 		} else {
-			self.lists.instance(ty, &parts, 0)
+			self.store.instance(ty, &parts, 0)
 		}
 	}
 
@@ -1266,9 +1266,9 @@ impl Evaluator {
 		value is List && self.all_are((value as List), (self.types.all.try_index(ty) as Some).of)
 	}
 
-	method& all_are(items: Span, ty: usize) -> bool {
-		for i in 0..self.lists.len(items) {
-			if !self.is_a(self.lists.item(items, i), ty) {
+	method& all_are(items: usize, ty: usize) -> bool {
+		for i in 0..self.store.len(items) {
+			if !self.is_a(self.store.item(items, i), ty) {
 				return false;
 			}
 		}
@@ -3529,7 +3529,7 @@ impl Evaluator {
 		let info = *self.types.all.try_index(ty).or_panic();
 		let whole = value;
 		if !(value is Struct) || (value as Struct).of != ty {
-			whole = self.lists.one(ty, value);
+			whole = self.store.one(ty, value);
 		}
 		let textual = self.textual(ty, at);
 		let mark = self.scopes.locals.len;
@@ -3590,7 +3590,7 @@ impl Evaluator {
 		let info = *self.types.all.try_index(ty).or_panic();
 		let whole = value;
 		if !(value is Struct) || (value as Struct).of != ty {
-			whole = self.lists.one(ty, value);
+			whole = self.store.one(ty, value);
 		}
 		let textual = self.textual(ty, at);
 		let mark = self.scopes.locals.len;
@@ -3635,14 +3635,14 @@ impl Evaluator {
 		}
 		let index = self.broke as Some;
 		let text = if value is Struct {
-			self.lists.field(value.instance_of(), 0)
+			self.store.field(value.instance_of(), 0)
 		} else {
 			value
 		};
 		let byte = if text is List
-			&& index < Integer128::from(self.lists.len(text.list()).into_u64())
+			&& index < Integer128::from(self.store.len(text.list()).into_u64())
 		{
-			self.lists.item(text.list(), index.low.into_usize())
+			self.store.item(text.list(), index.low.into_usize())
 		} else {
 			Value::Unit()
 		};
@@ -3667,14 +3667,14 @@ impl Evaluator {
 	mut method& sound(value: Value, ty: usize, at: usize) {
 		let info = *self.types.all.try_index(ty).or_panic();
 		if info.kind == TypeInfo::ARRAY && value is List {
-			for i in 0..self.lists.len(value.list()) {
-				self.sound(self.lists.item(value.list(), i), info.of, at);
+			for i in 0..self.store.len(value.list()) {
+				self.sound(self.store.item(value.list(), i), info.of, at);
 			}
 		} else if info.kind == TypeInfo::STRUCT && value is Struct && (value as Struct).of == ty {
 			let fields = self.fields(ty, at);
 			for i in 0..fields.count {
 				self.sound(
-					self.lists.field(value.instance_of(), i),
+					self.store.field(value.instance_of(), i),
 					self.types.field(fields, i).ty,
 					at,
 				);
@@ -4422,17 +4422,17 @@ impl Evaluator {
 	}
 
 	mut method& collect(base: usize) -> Value {
-		let list = self.lists.make(&self.pending, base);
+		let list = self.store.make(&self.pending, base);
 		self.pending.truncate(base);
 		Value::List(list)
 	}
 
 	mut method& list_of(bytes: str) -> Value {
-		Value::List(self.lists.text(bytes))
+		Value::List(self.store.text(bytes))
 	}
 
 	mut method& naming(path: str) -> Value {
-		Value::Named(self.lists.text(path))
+		Value::Named(self.store.text(path))
 	}
 
 	method& spelled(value: Value) -> String {
@@ -4710,7 +4710,7 @@ impl Evaluator {
 		false
 	}
 
-	method& rooted_in(span: Span, froms: &Vec<str>) -> bool {
+	method& rooted_in(span: usize, froms: &Vec<str>) -> bool {
 		for i in 0..froms.len {
 			if self.roots(span, froms[i]) {
 				return true;
@@ -4719,13 +4719,13 @@ impl Evaluator {
 		false
 	}
 
-	method& roots(span: Span, root: str) -> bool {
-		let count = self.lists.len(span);
+	method& roots(span: usize, root: str) -> bool {
+		let count = self.store.len(span);
 		if count < root.len {
 			return false;
 		}
 		for i in 0..root.len {
-			let item = self.lists.item(span, i);
+			let item = self.store.item(span, i);
 			if !item.is_byte() || item.number().low != root[i].into_u64() {
 				return false;
 			}
@@ -4733,7 +4733,7 @@ impl Evaluator {
 		if count == root.len {
 			return true;
 		}
-		let next = self.lists.item(span, root.len);
+		let next = self.store.item(span, root.len);
 		next.is_byte() && next.number().low == '.' as u64
 	}
 
@@ -4768,10 +4768,10 @@ impl Evaluator {
 		let span = value.list();
 		for i in 0..froms.len {
 			if self.roots(span, froms[i]) {
-				let to = self.lists.text(*tos.try_index(i).or_panic());
+				let to = self.store.text(*tos.try_index(i).or_panic());
 				let kept = froms[i].len;
-				let rest = self.lists.sub(span, kept, self.lists.len(span) - kept);
-				return Value::Named(self.lists.concat(to, rest));
+				let rest = self.store.sub(span, kept, self.store.len(span) - kept);
+				return Value::Named(self.store.concat(to, rest));
 			}
 		}
 		value
@@ -4855,18 +4855,18 @@ impl Evaluator {
 		if !(value is List) {
 			return false;
 		}
-		self.lists.is_bytes(value as List)
+		self.store.is_bytes(value as List)
 	}
 
 	method& push_bytes(value: Value, to: &mut String) {
 		let list = value.list();
-		for i in 0..self.lists.len(list) {
-			to.push(self.lists.item(list, i).number().low.into_u8_trunc());
+		for i in 0..self.store.len(list) {
+			to.push(self.store.item(list, i).number().low.into_u8_trunc());
 		}
 	}
 
 	method& bytes_into(value: Value, to: &mut Vec<u8>) -> bool {
-		value is List && self.lists.bytes_into(value as List, to)
+		value is List && self.store.bytes_into(value as List, to)
 	}
 
 	method& show_bytes(value: Value, to: &mut String) {
@@ -4878,16 +4878,16 @@ impl Evaluator {
 	method& show(value: Value, to: &mut String) {
 		match value {
 			Integer(number) => number.format(to),
-			Huge(at) => to.push_str(self.wholes.try_index(at).or_panic().show().as_str()),
+			Huge(at) => to.push_str(self.store.wholes.try_index(at).or_panic().show().as_str()),
 			Boolean(truth) => to.push_str(if truth { "true" } else { "false" }),
 			Unit => to.push_str("()"),
 			List(list) => {
 				to.push('[');
-				for i in 0..self.lists.len(list) {
+				for i in 0..self.store.len(list) {
 					if i != 0 {
 						to.push_str(", ");
 					}
-					self.show(self.lists.item(list, i), to);
+					self.show(self.store.item(list, i), to);
 				}
 				to.push(']');
 			}
@@ -4914,29 +4914,6 @@ impl Evaluator {
 		text
 	}
 
-	mut method& key_bytes(span: Span) -> bool {
-		let mark = self.memo.words.len;
-		self.memo.words.push(usize::MAX);
-		let word: usize = 0;
-		let count = self.lists.len(span);
-		for i in 0..count {
-			let item = self.lists.item(span, i);
-			if !item.is_byte() {
-				self.memo.words.truncate(mark);
-				return false;
-			}
-			word = (word << 8) | item.number().low.into_usize();
-			if i % 8 == 7 {
-				self.memo.words.push(word);
-				word = 0;
-			}
-		}
-		if count % 8 != 0 {
-			self.memo.words.push(word);
-		}
-		true
-	}
-
 	mut method& key_value(value: Value) -> bool {
 		self.memo.words.push(value.tag.into_usize());
 		match value {
@@ -4948,7 +4925,7 @@ impl Evaluator {
 				true
 			}
 			Huge(at) => {
-				let whole = self.wholes.try_index(at).or_panic();
+				let whole = self.store.wholes.try_index(at).or_panic();
 				self.memo.words.push(whole.negative.into_usize());
 				self.memo.words.push(whole.digits.len);
 				for i in 0..whole.digits.len {
@@ -4960,16 +4937,11 @@ impl Evaluator {
 				self.memo.words.push(truth.into_usize());
 				true
 			}
-			List(span) => self.key_span(span),
-			Named(span) => self.key_span(span),
+			List(list) => self.key_list(list),
+			Named(list) => self.key_list(list),
 			Struct(instance) => {
 				self.memo.words.push(instance.of);
-				for i in 0..self.held(instance.of) {
-					if !self.key_value(self.lists.field(instance, i)) {
-						return false;
-					}
-				}
-				true
+				self.key_list(instance.fields)
 			}
 			_ => {
 				self.memo.words.push(value.id());
@@ -4978,16 +4950,11 @@ impl Evaluator {
 		}
 	}
 
-	mut method& key_span(span: Span) -> bool {
-		self.memo.words.push(self.lists.len(span));
-		if self.key_bytes(span) {
-			return true;
+	mut method& key_list(list: usize) -> bool {
+		if !self.store.keyable(list) {
+			return false;
 		}
-		for i in 0..self.lists.len(span) {
-			if !self.key_value(self.lists.item(span, i)) {
-				return false;
-			}
-		}
+		self.memo.words.push(self.store.canonical(list));
 		true
 	}
 
@@ -5079,8 +5046,8 @@ impl Evaluator {
 		if mine is Some
 			&& theirs is Some
 			&& (mine as Some).declaration == (theirs as Some).declaration
-			&& self.lists.len((mine as Some).arguments)
-				== self.lists.len((theirs as Some).arguments)
+			&& self.store.len((mine as Some).arguments)
+				== self.store.len((theirs as Some).arguments)
 		{
 			return self.contrast_arguments(*(mine as Some), *(theirs as Some));
 		}
@@ -5138,9 +5105,9 @@ impl Evaluator {
 
 	method& contrast_arguments(mine: Spelling, theirs: Spelling) -> String {
 		let end = usize::max(mine.written, theirs.written);
-		for i in end..self.lists.len(mine.arguments) {
-			let one = self.lists.item(mine.arguments, i);
-			let two = self.lists.item(theirs.arguments, i);
+		for i in end..self.store.len(mine.arguments) {
+			let one = self.store.item(mine.arguments, i);
+			let two = self.store.item(theirs.arguments, i);
 			if one.tag != two.tag || (one is Type && (one as Type) != two.id()) {
 				end = i + 1;
 			}
@@ -5155,8 +5122,8 @@ impl Evaluator {
 			if i != 0 {
 				text.push_str(", ");
 			}
-			let one = self.lists.item(mine.arguments, i);
-			let two = self.lists.item(theirs.arguments, i);
+			let one = self.store.item(mine.arguments, i);
+			let two = self.store.item(theirs.arguments, i);
 			if one is Type && two is Type {
 				text.push_str(self.contrast(one.id(), two.id()).as_str());
 			} else if declaration.generic && one is Named {
@@ -5352,7 +5319,7 @@ impl Evaluator {
 					(value as Type),
 					Spelling {
 						declaration: declaration,
-						arguments: self.lists.make(&self.pending, base),
+						arguments: self.store.make(&self.pending, base),
 						written: written - base,
 					},
 				);
@@ -5547,17 +5514,22 @@ impl Evaluator {
 	}
 
 	mut method& while_statement(repeat: While, scope: usize) {
-		while self.truth(repeat.condition, scope) && self.turn(repeat.body, scope) {}
+		let window = opened(self);
+		while self.truth(repeat.condition, scope) && self.turn(repeat.body, scope) {
+			window = compacted(self, window);
+		}
 	}
 
 	mut method& for_statement(range: For, scope: usize) {
 		let index = self.integer(range.from, scope);
 		let limit = self.integer(range.to, scope);
 		let again = true;
+		let window = opened(self);
 		while again && index < limit {
 			self.scopes.bind(scope, range.name, Value::Integer(index));
 			again = self.turn(range.body, scope);
 			index = index + 1;
+			window = compacted(self, window);
 		}
 	}
 
@@ -5595,10 +5567,13 @@ impl Evaluator {
 		let list = items as List;
 		let again = true;
 		let index: usize = 0;
-		while again && index < self.lists.len(list) {
-			self.scopes.bind(scope, each.name, self.lists.item(list, index));
+		let count = self.store.len(list);
+		let window = opened(self);
+		while again && index < count {
+			self.scopes.bind(scope, each.name, self.store.item(list, index));
 			again = self.turn(each.body, scope);
 			index += 1;
+			window = compacted(self, window);
 		}
 	}
 
@@ -5795,7 +5770,7 @@ impl Evaluator {
 	mut method& repeat(repeat: Repeat, scope: usize) -> Value {
 		let value = self.eval(repeat.value, scope);
 		let count = self.count(repeat.count, scope);
-		Value::List(self.lists.repeated(value, count))
+		Value::List(self.store.repeated(value, count))
 	}
 
 	mut method& implementing(id: usize, traits: usize) {
@@ -6040,7 +6015,7 @@ impl Evaluator {
 		if value is Struct
 			&& self.types.all.try_index(value.instance_of().of).or_panic().kind == TypeInfo::UNION
 		{
-			self.lists.field(value.instance_of(), 1).id()
+			self.store.field(value.instance_of(), 1).id()
 		} else {
 			0
 		}
@@ -6052,7 +6027,7 @@ impl Evaluator {
 	}
 
 	method& first(value: Value) -> Value {
-		self.lists.field(value.instance_of(), 0)
+		self.store.field(value.instance_of(), 0)
 	}
 
 	method& titled(function: usize) -> str {
@@ -6624,7 +6599,7 @@ impl Evaluator {
 			return self.actual(at);
 		}
 		if receiver is List && access.name == "len" {
-			return Value::count(self.lists.len(receiver.list()));
+			return Value::count(self.store.len(receiver.list()));
 		}
 		if receiver is List || receiver is Named {
 			return self.actual(at);
@@ -6665,7 +6640,7 @@ impl Evaluator {
 		if index is None {
 			return self.error(at, "there is no field `{access.name}`");
 		}
-		self.lists.field(instance, index as Some)
+		self.store.field(instance, index as Some)
 	}
 
 	method& field_index(ty: usize, name: str) -> Option<usize> {
@@ -6685,14 +6660,14 @@ impl Evaluator {
 		}
 		let found = self.eval(index.index, scope);
 		let list = base as List;
-		let count = self.lists.len(list);
+		let count = self.store.len(list);
 		if found is Integer && found.number().high == 0 && found.number().low < count.into_u64() {
-			return self.lists.item(list, found.number().low.into_usize());
+			return self.store.item(list, found.number().low.into_usize());
 		}
 		if !found.is_integer() {
 			self.error(self.at(index.index), self.not_counted(found));
 			if count != 0 {
-				return self.lists.item(list, 0);
+				return self.store.item(list, 0);
 			}
 		}
 		let shown = if found.is_integer() { self.shown(found) } else { "0".into() };
@@ -6853,7 +6828,10 @@ impl Evaluator {
 		{
 			return self.actual(at);
 		}
-		let parts = Vec<Value>::filled(Value::Unit(), self.chosen.len - chosen);
+		let base = self.pending.len;
+		for i in chosen..self.chosen.len {
+			self.pending.push(Value::Unit());
+		}
 		for i in 0..self.tree.count(literal.fields) {
 			let field = *self.chosen.try_index(chosen + i).or_panic();
 			let value = self.wanted(
@@ -6861,10 +6839,12 @@ impl Evaluator {
 				scope,
 				self.types.field(self.fields(ty, at), field).ty,
 			);
-			*parts.try_index(field).or_panic() = value;
+			*self.pending.try_index(base + field).or_panic() = value;
 		}
 		self.chosen.truncate(chosen);
-		self.lists.instance(ty, &parts, 0)
+		let made = self.store.instance(ty, &self.pending, base);
+		self.pending.truncate(base);
+		made
 	}
 
 	mut method& initializers(ty: usize, list: usize, at: usize) -> usize {

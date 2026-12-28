@@ -1,0 +1,590 @@
+use halves::Halves;
+use instance::Instance;
+use list_node::ListNode;
+use list_shape::ListShape;
+use value::Value;
+use whole::Whole;
+
+/// The ideal values too big for a `Value`. A list, and a struct as the list of its fields, is an
+/// immutable node: a leaf of values, a leaf of packed bytes, or the join of two lists. A list is
+/// the id of its node and is never changed, so `++` shares both sides. `canonical` gives the one
+/// id that lists of equal items are keyed by: the first such list it was asked about, found
+/// through a table by content hash. `wholes` holds the Integers too wide for 128 bits.
+type Ideals = struct {
+	nodes: Vec<ListNode>;
+	values: Vec<Value>;
+	bytes: Vec<u8>;
+	slots: Vec<usize>;
+	canonicals: usize;
+	byte_hashes: Vec<u64>;
+	wholes: Vec<Whole>;
+};
+
+impl Ideals {
+	const LEAF: usize = 32;
+	const BASE: u64 = 0x100000001B3;
+
+	fn new() -> Self {
+		let ideals = Self {
+			nodes: Vec<ListNode>::new(),
+			values: Vec<Value>::new(),
+			bytes: Vec<u8>::new(),
+			slots: Vec<usize>::filled(0, 1024),
+			canonicals: 0,
+			byte_hashes: Vec<u64>::new(),
+			wholes: Vec<Whole>::new(),
+		};
+		for byte in 0..256 {
+			ideals.byte_hashes.push(ideals.item_hash(Value::count(byte)));
+		}
+		ideals.nodes.push(ListNode {
+			shape: ListShape::Values(0),
+			count: 0,
+			depth: 0,
+			hash: 0,
+			keyable: true,
+		});
+		ideals.canonical(0);
+		ideals
+	}
+
+	fn empty() -> usize {
+		0
+	}
+
+	method& len(list: usize) -> usize {
+		self.nodes.try_index(list).or_panic().count
+	}
+
+	method& item(list: usize, index: usize) -> Value {
+		match self.nodes.try_index(list).or_panic().shape {
+			Values(start) => *self.values.try_index(start + index).or_panic(),
+			Bytes(start) => Value::count(
+				self.bytes.try_index(start + index).or_panic().into_usize()
+			),
+			Join => self.deep_item(list, index),
+		}
+	}
+
+	method& deep_item(list: usize, index: usize) -> Value {
+		let node = *self.nodes.try_index(list).or_panic();
+		let rest = index;
+		while node.shape is Join {
+			let halves = node.shape as Join;
+			let left = *self.nodes.try_index(halves.left).or_panic();
+			if rest < left.count {
+				node = left;
+			} else {
+				node = *self.nodes.try_index(halves.right).or_panic();
+				rest = rest - left.count;
+			}
+		}
+		self.leaf_item(node, rest)
+	}
+
+	method& field(instance: Instance, index: usize) -> Value {
+		self.item(instance.fields, index)
+	}
+
+	mut method& make(items: &Vec<Value>, from: usize) -> usize {
+		let bytes = true;
+		let hash: u64 = 0;
+		let keyable = true;
+		for i in from..items.len {
+			let item = items[i];
+			hash = hash * Ideals::BASE + self.hashed(item);
+			if !item.is_byte() {
+				bytes = false;
+				keyable = keyable && self.keyed(item);
+			}
+		}
+		if items.len <= from {
+			return 0;
+		}
+		let start = if bytes { self.bytes.len } else { self.values.len };
+		for i in from..items.len {
+			if bytes {
+				self.bytes.push(items[i].number().low.into_u8_trunc());
+			} else {
+				self.values.push(items[i]);
+			}
+		}
+		self.leaf(
+			if bytes { ListShape::Bytes(start) } else { ListShape::Values(start) },
+			items.len - from,
+			hash,
+			keyable,
+		)
+	}
+
+	mut method& instance(of: usize, items: &Vec<Value>, from: usize) -> Value {
+		Value::instance(of, self.make(items, from))
+	}
+
+	mut method& one(of: usize, value: Value) -> Value {
+		let hash = self.hashed(value);
+		if value.is_byte() {
+			self.bytes.push(value.number().low.into_u8_trunc());
+			return Value::instance(
+				of,
+				self.leaf(ListShape::Bytes(self.bytes.len - 1), 1, hash, true),
+			);
+		}
+		self.values.push(value);
+		Value::instance(
+			of,
+			self.leaf(ListShape::Values(self.values.len - 1), 1, hash, self.keyed(value)),
+		)
+	}
+
+	mut method& pair(of: usize, first: Value, second: Value) -> Value {
+		let hash = self.hashed(first) * Ideals::BASE + self.hashed(second);
+		if first.is_byte() && second.is_byte() {
+			self.bytes.push(first.number().low.into_u8_trunc());
+			self.bytes.push(second.number().low.into_u8_trunc());
+			return Value::instance(
+				of,
+				self.leaf(ListShape::Bytes(self.bytes.len - 2), 2, hash, true),
+			);
+		}
+		self.values.push(first);
+		self.values.push(second);
+		let keyable = self.keyed(first) && self.keyed(second);
+		Value::instance(of, self.leaf(ListShape::Values(self.values.len - 2), 2, hash, keyable))
+	}
+
+	mut method& text(text: str) -> usize {
+		if text.len == 0 {
+			return 0;
+		}
+		let start = self.bytes.len;
+		let hash: u64 = 0;
+		for i in 0..text.len {
+			hash = hash * Ideals::BASE
+				+ *self.byte_hashes.try_index(text[i].into_usize()).or_panic();
+			self.bytes.push(text[i]);
+		}
+		self.leaf(ListShape::Bytes(start), text.len, hash, true)
+	}
+
+	mut method& repeated(value: Value, count: usize) -> usize {
+		if count == 0 {
+			return 0;
+		}
+		let item = self.hashed(value);
+		let hash: u64 = 0;
+		for i in 0..count {
+			hash = hash * Ideals::BASE + item;
+		}
+		if value.is_byte() {
+			let start = self.bytes.len;
+			self.bytes.reserve(count);
+			for i in 0..count {
+				self.bytes.push(value.number().low.into_u8_trunc());
+			}
+			return self.leaf(ListShape::Bytes(start), count, hash, true);
+		}
+		let start = self.values.len;
+		self.values.reserve(count);
+		for i in 0..count {
+			self.values.push(value);
+		}
+		self.leaf(ListShape::Values(start), count, hash, self.keyed(value))
+	}
+
+	mut method& sub(list: usize, from: usize, count: usize) -> usize {
+		let items = Vec<Value>::new();
+		for i in from..from + count {
+			items.push(self.item(list, i));
+		}
+		self.make(&items, 0)
+	}
+
+	mut method& concat(left: usize, right: usize) -> usize {
+		let first = *self.nodes.try_index(left).or_panic();
+		let second = *self.nodes.try_index(right).or_panic();
+		if first.count == 0 {
+			return right;
+		}
+		if second.count == 0 {
+			return left;
+		}
+		let extended = self.extended(first, second);
+		if extended is Some {
+			return extended as Some;
+		}
+		if first.count + second.count <= Ideals::LEAF {
+			let items = Vec<Value>::new();
+			self.push_items(left, &mut items);
+			self.push_items(right, &mut items);
+			return self.make(&items, 0);
+		}
+		self.join(left, right)
+	}
+
+	method& is_bytes(list: usize) -> bool {
+		let node = *self.nodes.try_index(list).or_panic();
+		match node.shape {
+			Values(start) => {
+				for i in 0..node.count {
+					if !self.values.try_index(start + i).or_panic().is_byte() {
+						return false;
+					}
+				}
+				true
+			}
+			Bytes => true,
+			Join(halves) => self.is_bytes(halves.left) && self.is_bytes(halves.right),
+		}
+	}
+
+	method& bytes_into(list: usize, to: &mut Vec<u8>) -> bool {
+		let base = to.len;
+		to.reserve(self.len(list));
+		if self.copy_bytes(list, to) {
+			return true;
+		}
+		to.truncate(base);
+		false
+	}
+
+	method& keyable(list: usize) -> bool {
+		self.nodes.try_index(list).or_panic().keyable
+	}
+
+	/// The one id every list with the items of `list` meets at.
+	mut method& canonical(list: usize) -> usize {
+		let node = *self.nodes.try_index(list).or_panic();
+		let mask = self.slots.len - 1;
+		let at = slot_of(node.hash) & mask;
+		while *self.slots.try_index(at).or_panic() != 0 {
+			let other = *(self.slots.try_index(at) as Some) - 1;
+			if self.equal(other, list) {
+				return other;
+			}
+			at = (at + 1) & mask;
+		}
+		*self.slots.try_index(at).or_panic() = list + 1;
+		self.canonicals += 1;
+		if self.canonicals * 2 >= self.slots.len {
+			self.grow();
+		}
+		list
+	}
+
+	/// Whether `left` and `right` hold equal items, a list item meeting another by its items.
+	method& equal(left: usize, right: usize) -> bool {
+		if left == right {
+			return true;
+		}
+		let first = *self.nodes.try_index(left).or_panic();
+		let second = *self.nodes.try_index(right).or_panic();
+		if first.count != second.count || first.hash != second.hash {
+			return false;
+		}
+		if first.shape is Join && second.shape is Join {
+			let one = first.shape as Join;
+			let two = second.shape as Join;
+			if self.len(one.left) == self.len(two.left) {
+				return self.equal(one.left, two.left) && self.equal(one.right, two.right);
+			}
+		}
+		if first.shape is Join || second.shape is Join {
+			for i in 0..first.count {
+				if !self.same_item(self.item(left, i), self.item(right, i)) {
+					return false;
+				}
+			}
+			return true;
+		}
+		for i in 0..first.count {
+			if !self.same_item(self.leaf_item(first, i), self.leaf_item(second, i)) {
+				return false;
+			}
+		}
+		true
+	}
+
+	method& same_item(left: Value, right: Value) -> bool {
+		if left.tag != right.tag {
+			return false;
+		}
+		match left {
+			Integer(number) => number == right.number(),
+			Boolean(truth) => truth == right.truth(),
+			Unit => true,
+			List(list) => self.equal(list, right.list()),
+			Named(list) => self.equal(list, right.list()),
+			Struct(instance) => instance.of == right.instance_of().of
+				&& self.equal(instance.fields, right.instance_of().fields),
+			Directory(path) => path == (right as Directory),
+			Huge(at) => same_whole(
+				self.wholes.try_index(at).or_panic(),
+				self.wholes.try_index(right as Huge).or_panic(),
+			),
+			_ => left.id() == right.id(),
+		}
+	}
+
+	method& hashed(value: Value) -> u64 {
+		if value.is_byte() {
+			return *self.byte_hashes.try_index(value.number().low.into_usize()).or_panic();
+		}
+		self.item_hash(value)
+	}
+
+	method& item_hash(value: Value) -> u64 {
+		let tag = value.tag.into_u64() * 0x9E3779B97F4A7C15;
+		match value {
+			Integer(number) => mixed(mixed(tag, number.low), number.high),
+			Boolean(truth) => mixed(tag, truth.into_u64()),
+			Unit => tag,
+			List(list) => mixed(tag, self.nodes.try_index(list).or_panic().hash),
+			Named(list) => mixed(tag, self.nodes.try_index(list).or_panic().hash),
+			Struct(instance) => mixed(
+				mixed(tag, instance.of.into_u64()),
+				self.nodes.try_index(instance.fields).or_panic().hash,
+			),
+			Directory(path) => {
+				let hash = tag;
+				for i in 0..path.len {
+					hash = mixed(hash, path[i].into_u64());
+				}
+				hash
+			}
+			Huge(at) => mixed(tag, sampled(self.wholes.try_index(at).or_panic())),
+			Type(id) => mixed(tag, id.into_u64()),
+			Function(id) => mixed(tag, id.into_u64()),
+			Operation(id) => mixed(tag, id.into_u64()),
+			Module(id) => mixed(tag, id.into_u64()),
+			Builtin(id) => mixed(tag, id.into_u64()),
+		}
+	}
+
+	method& keyed(value: Value) -> bool {
+		match value {
+			Directory => false,
+			List(list) => self.keyable(list),
+			Named(list) => self.keyable(list),
+			Struct(instance) => self.keyable(instance.fields),
+			_ => true,
+		}
+	}
+
+	mut method& leaf(shape: ListShape, count: usize, hash: u64, keyable: bool) -> usize {
+		self.nodes.push(ListNode {
+			shape: shape,
+			count: count,
+			depth: 0,
+			hash: hash,
+			keyable: keyable,
+		});
+		self.nodes.len - 1
+	}
+
+	/// `first` with `second` after it in one leaf, when `first` is a leaf that ends its storage:
+	/// nothing is copied when `second` follows it there, and otherwise only `second`'s items are.
+	mut method& extended(first: ListNode, second: ListNode) -> Option<usize> {
+		if first.shape is Values && second.shape is Values {
+			let start = first.shape as Values;
+			let from = second.shape as Values;
+			if start + first.count == from && from + second.count == self.values.len {
+				return Option::Some(self.grown(first, second));
+			}
+		}
+		if first.shape is Bytes && second.shape is Bytes {
+			let start = first.shape as Bytes;
+			let from = second.shape as Bytes;
+			if start + first.count == from && from + second.count == self.bytes.len {
+				return Option::Some(self.grown(first, second));
+			}
+		}
+		if !(second.shape is Join) && first.shape is Values {
+			let start = first.shape as Values;
+			if start + first.count == self.values.len {
+				for i in 0..second.count {
+					self.values.push(self.leaf_item(second, i));
+				}
+				return Option::Some(self.grown(first, second));
+			}
+		}
+		if second.shape is Bytes && first.shape is Bytes {
+			let start = first.shape as Bytes;
+			let from = second.shape as Bytes;
+			if start + first.count == self.bytes.len {
+				for i in 0..second.count {
+					self.bytes.push(*self.bytes.try_index(from + i).or_panic());
+				}
+				return Option::Some(self.grown(first, second));
+			}
+		}
+		Option<usize>::None()
+	}
+
+	method& leaf_item(node: ListNode, index: usize) -> Value {
+		match node.shape {
+			Values(start) => *self.values.try_index(start + index).or_panic(),
+			Bytes(start) => Value::count(
+				self.bytes.try_index(start + index).or_panic().into_usize()
+			),
+			Join => panic("a join holds no items of its own"),
+		}
+	}
+
+	mut method& grown(first: ListNode, second: ListNode) -> usize {
+		self.leaf(
+			first.shape,
+			first.count + second.count,
+			first.hash * self.power(second.count) + second.hash,
+			first.keyable && second.keyable,
+		)
+	}
+
+	/// `left` then `right` as a tree whose two sides differ in depth by at most one.
+	mut method& join(left: usize, right: usize) -> usize {
+		let high = self.depth(left);
+		let low = self.depth(right);
+		let outer = self.nodes.try_index(left).or_panic().shape;
+		if high > low + 1 && outer is Join {
+			let halves = outer as Join;
+			let joined = self.join(halves.right, right);
+			let inner = self.nodes.try_index(joined).or_panic().shape;
+			if self.depth(joined) > self.depth(halves.left) + 1 && inner is Join {
+				let parts = inner as Join;
+				return self.joined(self.joined(halves.left, parts.left), parts.right);
+			}
+			return self.joined(halves.left, joined);
+		}
+		let other = self.nodes.try_index(right).or_panic().shape;
+		if low > high + 1 && other is Join {
+			let halves = other as Join;
+			let joined = self.join(left, halves.left);
+			let inner = self.nodes.try_index(joined).or_panic().shape;
+			if self.depth(joined) > self.depth(halves.right) + 1 && inner is Join {
+				let parts = inner as Join;
+				return self.joined(parts.left, self.joined(parts.right, halves.right));
+			}
+			return self.joined(joined, halves.right);
+		}
+		self.joined(left, right)
+	}
+
+	method& depth(list: usize) -> u32 {
+		self.nodes.try_index(list).or_panic().depth
+	}
+
+	mut method& joined(left: usize, right: usize) -> usize {
+		let first = *self.nodes.try_index(left).or_panic();
+		let second = *self.nodes.try_index(right).or_panic();
+		self.nodes.push(ListNode {
+			shape: ListShape::Join(Halves { left: left, right: right }),
+			count: first.count + second.count,
+			depth: u32::max(first.depth, second.depth) + 1,
+			hash: first.hash * self.power(second.count) + second.hash,
+			keyable: first.keyable && second.keyable,
+		});
+		self.nodes.len - 1
+	}
+
+	method& power(count: usize) -> u64 {
+		let result: u64 = 1;
+		let base: u64 = Ideals::BASE;
+		let rest = count;
+		while rest != 0 {
+			if rest % 2 == 1 {
+				result = result * base;
+			}
+			base = base * base;
+			rest = rest / 2;
+		}
+		result
+	}
+
+	method& push_items(list: usize, to: &mut Vec<Value>) {
+		let node = *self.nodes.try_index(list).or_panic();
+		if node.shape is Join {
+			let halves = node.shape as Join;
+			self.push_items(halves.left, to);
+			self.push_items(halves.right, to);
+			return;
+		}
+		for i in 0..node.count {
+			to.push(self.leaf_item(node, i));
+		}
+	}
+
+	method& copy_bytes(list: usize, to: &mut Vec<u8>) -> bool {
+		let node = *self.nodes.try_index(list).or_panic();
+		match node.shape {
+			Bytes(start) => {
+				for i in 0..node.count {
+					to.push(*self.bytes.try_index(start + i).or_panic());
+				}
+				true
+			}
+			Values(start) => {
+				for i in 0..node.count {
+					let item = *self.values.try_index(start + i).or_panic();
+					if !item.is_byte() {
+						return false;
+					}
+					to.push(item.number().low.into_u8_trunc());
+				}
+				true
+			}
+			Join(halves) => self.copy_bytes(halves.left, to) && self.copy_bytes(halves.right, to),
+		}
+	}
+
+	mut method& grow() {
+		let old = self.slots.take();
+		self.slots = Vec<usize>::filled(0, old.len * 2);
+		let mask = self.slots.len - 1;
+		for i in 0..old.len {
+			if old[i] != 0 {
+				let at = slot_of(self.nodes.try_index(old[i] - 1).or_panic().hash) & mask;
+				while *self.slots.try_index(at).or_panic() != 0 {
+					at = (at + 1) & mask;
+				}
+				*(self.slots.try_index(at) as Some) = old[i];
+			}
+		}
+	}
+}
+
+fn mixed(hash: u64, part: u64) -> u64 {
+	(hash ^ part) * 0x9E3779B97F4A7C15
+}
+
+fn same_whole(left: &Whole, right: &Whole) -> bool {
+	if left.negative != right.negative || left.digits.len != right.digits.len {
+		return false;
+	}
+	for i in 0..left.digits.len {
+		if left.digits[i] != right.digits[i] {
+			return false;
+		}
+	}
+	true
+}
+
+/// A hash of at most ten of `whole`'s digits, spread across it, so a wide number hashes as fast
+/// as a narrow one.
+fn sampled(whole: &Whole) -> u64 {
+	let count = whole.digits.len;
+	let hash = (count * 2 + whole.negative.into_usize()).into_u64();
+	let step = count / 8 + 1;
+	let at: usize = 0;
+	while at < count {
+		hash = mixed(hash, whole.digits[at].into_u64());
+		at += step;
+	}
+	if count != 0 {
+		hash = mixed(hash, whole.digits[count - 1].into_u64());
+	}
+	hash
+}
+
+fn slot_of(hash: u64) -> usize {
+	(hash >> 32).into_usize_trunc()
+}

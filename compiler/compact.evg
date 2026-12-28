@@ -1,0 +1,98 @@
+use evaluator::Evaluator;
+use flow;
+use std::mem::replace;
+use value::Value;
+use whole::Whole;
+use window::Window;
+
+const SPARE_WHOLES: usize = 4096;
+
+fn opened(evaluator: &Evaluator) -> Window {
+	Window {
+		wholes: evaluator.store.wholes.len,
+		values: evaluator.store.values.len,
+		memo: evaluator.memo.values.len,
+		ops: evaluator.ops.len,
+		next: evaluator.store.wholes.len + SPARE_WHOLES,
+	}
+}
+
+/// Between two turns of an ideal loop, lets go of the wide Integers made since `window` opened
+/// that nothing the evaluator holds still names, and moves the rest down to where it opened. What
+/// can name one is a local, an item's slot, a remembered name, a builtin, a pending argument, the
+/// value last returned, and the lists, memo entries and machine operations made since it opened:
+/// anything older was made before the Integer was.
+fn compacted(evaluator: &mut Evaluator, window: Window) -> Window {
+	if evaluator.store.wholes.len < window.next || evaluator.flow != flow::NEXT {
+		return window;
+	}
+	let mark = window.wholes;
+	let moved = Vec<usize>::filled(0, evaluator.store.wholes.len - mark);
+	let kept = Vec<usize>::new();
+	for i in 0..evaluator.scopes.locals.len {
+		let value = evaluator.scopes.locals[i].value;
+		evaluator.scopes.locals[i].value = renamed(value, mark, &mut moved, &mut kept);
+	}
+	for i in 0..evaluator.scopes.slots.len {
+		let value = evaluator.scopes.slots[i].value;
+		evaluator.scopes.slots[i].value = renamed(value, mark, &mut moved, &mut kept);
+	}
+	for i in 0..evaluator.resolved.values.len {
+		let value = evaluator.resolved.values[i].value;
+		evaluator.resolved.values[i].value = renamed(value, mark, &mut moved, &mut kept);
+	}
+	for i in 0..evaluator.builtins.values.len {
+		let value = evaluator.builtins.values[i];
+		evaluator.builtins.values[i] = renamed(value, mark, &mut moved, &mut kept);
+	}
+	for i in 0..evaluator.pending.len {
+		let value = evaluator.pending[i];
+		evaluator.pending[i] = renamed(value, mark, &mut moved, &mut kept);
+	}
+	evaluator.returned = renamed(evaluator.returned, mark, &mut moved, &mut kept);
+	for i in window.values..evaluator.store.values.len {
+		let value = evaluator.store.values[i];
+		evaluator.store.values[i] = renamed(value, mark, &mut moved, &mut kept);
+	}
+	for i in window.memo..evaluator.memo.values.len {
+		let value = evaluator.memo.values[i];
+		evaluator.memo.values[i] = renamed(value, mark, &mut moved, &mut kept);
+	}
+	for i in window.ops..evaluator.ops.len {
+		let op = evaluator.ops[i];
+		evaluator.ops[i].emit = renamed(op.emit, mark, &mut moved, &mut kept);
+		evaluator.ops[i].operands = renamed(op.operands, mark, &mut moved, &mut kept);
+		evaluator.ops[i].result = renamed(op.result, mark, &mut moved, &mut kept);
+		evaluator.ops[i].clobbers = renamed(op.clobbers, mark, &mut moved, &mut kept);
+	}
+	let survivors = Vec<Whole>::new();
+	for i in 0..kept.len {
+		survivors.push(
+			replace(Whole)(evaluator.store.wholes.try_index(kept[i]).or_panic(), Whole::zero())
+		);
+	}
+	evaluator.store.wholes.truncate(mark);
+	for i in 0..survivors.len {
+		evaluator.store.wholes.push(replace(Whole)(&mut survivors[i], Whole::zero()));
+	}
+	Window {
+		wholes: mark,
+		values: window.values,
+		memo: window.memo,
+		ops: window.ops,
+		next: evaluator.store.wholes.len + SPARE_WHOLES,
+	}
+}
+
+/// `value`, naming the wide Integer's place after the move when it names one made since `mark`.
+fn renamed(value: Value, mark: usize, moved: &mut Vec<usize>, kept: &mut Vec<usize>) -> Value {
+	if !(value is Huge) || (value as Huge) < mark {
+		return value;
+	}
+	let at = (value as Huge) - mark;
+	if *moved.try_index(at).or_panic() == 0 {
+		kept.push(value as Huge);
+		*moved.try_index(at).or_panic() = kept.len;
+	}
+	Value::Huge(mark + *moved.try_index(at).or_panic() - 1)
+}

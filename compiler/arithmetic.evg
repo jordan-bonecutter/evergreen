@@ -1,9 +1,8 @@
 use evaluator::Evaluator;
 use instance::Instance;
 use integer::Integer128;
-use lists::Lists;
+use ideals::Ideals;
 use operator::*;
-use span::Span;
 use type_info::TypeInfo;
 use value::Value;
 use whole::Whole;
@@ -40,7 +39,7 @@ fn operate(
 		return Value::Boolean(!same(evaluator, left, right, at));
 	}
 	if operator == CONCAT && left is List && right is List {
-		return Value::List(evaluator.lists.concat(left.list(), right.list()));
+		return Value::List(evaluator.store.concat(left.list(), right.list()));
 	}
 	if (operator == BIT_OR || operator == CARRIED) && left.is_type() && right.is_type() {
 		let whole = evaluator.types.union(
@@ -128,12 +127,31 @@ fn wholes(
 	right: Value,
 	at: usize,
 ) -> Value {
-	let first = evaluator.whole_of(left);
-	let second = evaluator.whole_of(right);
+	let narrow_left = if left is Huge { Whole::zero() } else { Whole::wide(left.number()) };
+	let narrow_right = if right is Huge { Whole::zero() } else { Whole::wide(right.number()) };
+	let first = if left is Huge {
+		evaluator.store.wholes.try_index(left as Huge).or_panic()
+	} else {
+		&mut narrow_left
+	};
+	let second = if right is Huge {
+		evaluator.store.wholes.try_index(right as Huge).or_panic()
+	} else {
+		&mut narrow_right
+	};
 	if is_ordering(operator) {
-		let order = first.order(&second);
+		let order = first.order(second);
 		return Value::Boolean(ordered(operator, order < 0, order > 0));
 	}
+	let trouble = refusal(operator, first, second);
+	if trouble is Some {
+		return evaluator.error(at, trouble as Some);
+	}
+	let made = combined(operator, first, second);
+	evaluator.grown(made, at)
+}
+
+fn refusal(operator: usize, first: &Whole, second: &Whole) -> Option<String> {
 	if operator != ADD
 		&& operator != SUB
 		&& operator != MUL
@@ -145,42 +163,43 @@ fn wholes(
 		&& operator != SHL
 		&& operator != SHR
 	{
-		return evaluator.error(at, "this operator does not apply to Integers");
+		return Option::Some("this operator does not apply to Integers".into());
 	}
 	if (operator == DIV || operator == REM) && second.is_zero() {
-		return evaluator.error(at, "division by zero");
+		return Option::Some("division by zero".into());
 	}
 	if (operator == SHL || operator == SHR) && second.negative {
-		return evaluator.error(
-			at,
-			"a shift by {second.show()}: the count of a shift is not negative",
-		);
+		return Option::Some("a shift by {second.show()}: the count of a shift is not negative");
 	}
 	if operator == SHL && !first.is_zero() && second.length() > 32 {
-		return evaluator.error(at, "an ideal number grew past 2^24 bits");
+		return Option::Some("an ideal number grew past 2^24 bits".into());
 	}
 	let count = second.digit(0).into_usize();
 	if (operator == SHL && !first.is_zero() && first.length() + count > Whole::MOST + 1)
 		|| (operator == MUL && first.length() + second.length() > Whole::MOST + 1)
 	{
-		return evaluator.error(at, "an ideal number grew past 2^24 bits");
+		return Option::Some("an ideal number grew past 2^24 bits".into());
 	}
-	let made = if operator == ADD {
-		first.plus(&second)
+	Option<String>::None()
+}
+
+fn combined(operator: usize, first: &Whole, second: &Whole) -> Whole {
+	let count = second.digit(0).into_usize();
+	if operator == ADD {
+		first.plus(second)
 	} else if operator == SUB {
-		first.minus(&second)
+		first.minus(second)
 	} else if operator == MUL {
-		first.times(&second)
+		first.times(second)
 	} else if operator == DIV || operator == REM {
-		first.divided(&second, operator == REM)
+		first.divided(second, operator == REM)
 	} else if operator == BIT_AND || operator == BIT_OR || operator == BIT_XOR {
-		first.bitwise(&second, operator)
+		first.bitwise(second, operator)
 	} else if operator == SHL {
 		first.shifted_left(if first.is_zero() { 0 } else { count })
 	} else {
 		first.floored_right(if second.length() > 32 { first.length() } else { count })
-	};
-	evaluator.grown(made, at)
+	}
 }
 
 fn small(operator: usize, left: Integer128, right: Integer128) -> Option<Integer128> {
@@ -231,9 +250,9 @@ fn unknown(evaluator: &Evaluator, value: Value) -> bool {
 	if value is Type {
 		return evaluator.tainted(value as Type);
 	}
-	let list = if value is List { (value as List) } else { Lists::empty() };
-	for i in 0..evaluator.lists.len(list) {
-		if unknown(evaluator, evaluator.lists.item(list, i)) {
+	let list = if value is List { (value as List) } else { Ideals::empty() };
+	for i in 0..evaluator.store.len(list) {
+		if unknown(evaluator, evaluator.store.item(list, i)) {
 			return true;
 		}
 	}
@@ -243,7 +262,7 @@ fn unknown(evaluator: &Evaluator, value: Value) -> bool {
 		0
 	};
 	for i in 0..fields {
-		if unknown(evaluator, evaluator.lists.field(value.instance_of(), i)) {
+		if unknown(evaluator, evaluator.store.field(value.instance_of(), i)) {
 			return true;
 		}
 	}
@@ -256,12 +275,18 @@ fn same(evaluator: &mut Evaluator, left: Value, right: Value, at: usize) -> bool
 	}
 	match left {
 		Integer(number) => number == right.number(),
-		Huge => evaluator.whole_of(left).order(&evaluator.whole_of(right)) == 0,
+		Huge(at) => evaluator.store.wholes
+			.try_index(at)
+			.or_panic()
+			.order(evaluator.store.wholes.try_index(right as Huge).or_panic())
+			== 0,
 		Boolean(truth) => truth == right.truth(),
 		Unit => true,
-		List(list) => same_list(evaluator, list, right.list(), at),
+		List(list) => evaluator.store.equal(list, right.list())
+			|| same_list(evaluator, list, right.list(), at),
 		Struct(instance) => instance.of == right.instance_of().of
-			&& same_fields(evaluator, instance, right.instance_of(), at),
+			&& (evaluator.store.equal(instance.fields, right.instance_of().fields)
+				|| same_fields(evaluator, instance, right.instance_of(), at)),
 		Directory(path) => path == (right as Directory),
 		Type(id) => {
 			if id != right.id() && evaluator.erased(id) == evaluator.erased(right.id()) {
@@ -276,13 +301,13 @@ fn same(evaluator: &mut Evaluator, left: Value, right: Value, at: usize) -> bool
 	}
 }
 
-fn same_list(evaluator: &mut Evaluator, left: Span, right: Span, at: usize) -> bool {
-	let count = evaluator.lists.len(left);
-	if count != evaluator.lists.len(right) {
+fn same_list(evaluator: &mut Evaluator, left: usize, right: usize, at: usize) -> bool {
+	let count = evaluator.store.len(left);
+	if count != evaluator.store.len(right) {
 		return false;
 	}
 	for i in 0..count {
-		if !same(evaluator, evaluator.lists.item(left, i), evaluator.lists.item(right, i), at) {
+		if !same(evaluator, evaluator.store.item(left, i), evaluator.store.item(right, i), at) {
 			return false;
 		}
 	}
@@ -291,23 +316,23 @@ fn same_list(evaluator: &mut Evaluator, left: Span, right: Span, at: usize) -> b
 
 fn same_fields(evaluator: &mut Evaluator, left: Instance, right: Instance, at: usize) -> bool {
 	for i in 0..evaluator.held(left.of) {
-		if !same(evaluator, evaluator.lists.field(left, i), evaluator.lists.field(right, i), at) {
+		if !same(evaluator, evaluator.store.field(left, i), evaluator.store.field(right, i), at) {
 			return false;
 		}
 	}
 	true
 }
 
-fn less(evaluator: &Evaluator, left: Span, right: Span) -> bool {
-	let shorter = usize::min(evaluator.lists.len(left), evaluator.lists.len(right));
+fn less(evaluator: &Evaluator, left: usize, right: usize) -> bool {
+	let shorter = usize::min(evaluator.store.len(left), evaluator.store.len(right));
 	for i in 0..shorter {
-		let a = evaluator.lists.item(left, i).number().low;
-		let b = evaluator.lists.item(right, i).number().low;
+		let a = evaluator.store.item(left, i).number().low;
+		let b = evaluator.store.item(right, i).number().low;
 		if a != b {
 			return a < b;
 		}
 	}
-	evaluator.lists.len(left) < evaluator.lists.len(right)
+	evaluator.store.len(left) < evaluator.store.len(right)
 }
 
 fn absent_pointer(evaluator: &Evaluator, union: usize) -> bool {
