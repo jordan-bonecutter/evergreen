@@ -794,7 +794,8 @@ module.exports = grammar({
     arguments: ($) => seq('(', sepTrailing(choice($._expression, $.named_argument, $.const_argument), ','), ')'),
 
     // `owned(const T)`: the owner reads and frees the `T`, never writes it.
-    const_argument: ($) => seq('const', field('value', $._expression)),
+    // `shared(volatile T)`: holders on any thread, touched only through atomic steps.
+    const_argument: ($) => seq(choice('const', 'volatile'), field('value', $._expression)),
 
     // `n: ideal len` passes an ideal expression by name.
     named_argument: ($) => seq(
