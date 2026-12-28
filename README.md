@@ -1,3 +1,5 @@
+<p align="center"><img src="logo.svg" width="160" alt="Evergreen"></p>
+
 # Evergreen
 
 Evergreen is a systems programming language, aimed to finally be a successor to
