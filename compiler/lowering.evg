@@ -48,6 +48,7 @@ use sized::Sized;
 use span::Span;
 use stretch::Stretch;
 use std::map::HashMap;
+use statement::Statement;
 use std::mem::replace;
 use storage::Storage;
 use suspended::Suspended;
@@ -57,6 +58,7 @@ use type_info::TypeInfo;
 use typed_at::TypedAt;
 use value::Value;
 use variable::Variable;
+use views::Views;
 use watch::Watch;
 
 type Lowering = struct {
@@ -86,17 +88,9 @@ type Lowering = struct {
 	itemizing: bool;
 	facts: Vec<usize>;
 	trying: Vec<usize>;
-	stating: bool;
+	statement: Statement;
 	keyed: Vec<Keyed>;
-	lent: bool;
-	owner: usize;
-	views: Vec<usize>;
-	holders: Vec<usize>;
-	holding_mut: bool;
-	residents: Vec<usize>;
-	regarded: Vec<usize>;
-	heeded: Vec<usize>;
-	through: str;
+	views: Views;
 	freezes: Freezes;
 	claimed: usize;
 	conformed: usize;
@@ -189,17 +183,9 @@ impl Lowering {
 			itemizing: false,
 			facts: Vec<usize>::new(),
 			trying: Vec<usize>::new(),
-			stating: false,
+			statement: Statement::idle(),
 			keyed: Vec<Keyed>::new(),
-			lent: false,
-			owner: 0,
-			views: Vec<usize>::new(),
-			holders: Vec<usize>::new(),
-			holding_mut: false,
-			residents: Vec<usize>::new(),
-			regarded: Vec<usize>::new(),
-			heeded: Vec<usize>::new(),
-			through: "",
+			views: Views::new(),
 			freezes: Freezes::new(),
 			claimed: 0,
 			conformed: 0,
@@ -268,7 +254,7 @@ impl Lowering {
 			|| self.conformed < self.typing.evaluator.implementers.len
 			|| self.adopted < self.typing.evaluator.adopted.len
 			|| self.homed < self.typing.evaluator.homed.len
-			|| self.swept < self.typing.evaluator.own.len
+			|| self.swept < self.typing.evaluator.modules.own.len
 		{
 			if self.conformed < self.typing.evaluator.implementers.len {
 				self.conform(self.typing.evaluator.implementers[self.conformed]);
@@ -303,7 +289,7 @@ impl Lowering {
 				}
 				self.freezes.stated += 1;
 			} else {
-				let module = self.typing.evaluator.own[self.swept];
+				let module = self.typing.evaluator.modules.own[self.swept];
 				self.sweep(module);
 				self.homes(module);
 				self.swept += 1;
@@ -974,10 +960,10 @@ impl Lowering {
 		if other == 0 {
 			return;
 		}
-		let there = self.typing.evaluator.sources.file_at(self.typing.evaluator.at(other)).path;
+		let there = self.typing.evaluator.modules.sources.file_at(self.typing.evaluator.at(other)).path;
 		self.fail(
 			at,
-			"{if there == self.typing.evaluator.sources.file_at(at).path { "an earlier `impl`".into() } else { "an `impl` in {there}" }} already gives `{self.typing.show(claim)}` to `{self.typing.show(ty)}`; a type has one `impl` of a trait, in the type's file or in the trait's",
+			"{if there == self.typing.evaluator.modules.sources.file_at(at).path { "an earlier `impl`".into() } else { "an `impl` in {there}" }} already gives `{self.typing.show(claim)}` to `{self.typing.show(ty)}`; a type has one `impl` of a trait, in the type's file or in the trait's",
 		);
 	}
 
@@ -1234,9 +1220,8 @@ impl Lowering {
 		let info = *self.typing.evaluator.types.all.try_index(owner).or_panic();
 		self.begin(info.scope);
 		self.draft.ghost = true;
-		self.stating = true;
 		let this = self.slot(ty, 0);
-		self.owner = this.slot;
+		self.statement = Statement::of(this.slot);
 		self.draft.locals.push(Variable { name: "self", operand: Operand::frame(ty, this, false) });
 		self.draft.nothing.place = self.slot(self.draft.nothing.ty, 0);
 		self.draft.diverged.place = self.slot(self.draft.diverged.ty, 0);
@@ -1258,9 +1243,9 @@ impl Lowering {
 			}
 			let field = self.typing.evaluator.through(owner, fact.value);
 			if field is Some && (field as Some).ty == ty {
-				self.through = (field as Some).name;
+				self.statement.through = (field as Some).name;
 			}
-			if self.through != "" || (claim == 0 && field is None) {
+			if self.statement.through != "" || (claim == 0 && field is None) {
 				self.freezes.owner = ty;
 				self.freezes.fact = fact.name;
 				let start = self.draft.insts.len;
@@ -1273,21 +1258,16 @@ impl Lowering {
 					self.keyed.push(keyed);
 				}
 			}
-			self.through = "";
+			self.statement.through = "";
 		}
 		self.draft.ghost = false;
-		self.stating = false;
-		if self.holding_mut {
-			self.holders.push(self.typing.evaluator.erased(ty));
+		let stated = replace(Statement)(&mut self.statement, Statement::idle());
+		if stated.holding_mut {
+			self.views.holding.push(self.typing.evaluator.erased(ty));
 		}
-		if self.lent {
-			self.views.push(self.typing.evaluator.erased(ty));
-			self.residents.clear();
-			self.regarded.clear();
-			self.heeded.clear();
+		if stated.lent {
+			self.views.add(self.typing.evaluator.erased(ty));
 		}
-		self.lent = false;
-		self.holding_mut = false;
 		Routine { slots: self.draft.slots.take(), insts: self.draft.insts.take() }
 	}
 
@@ -1353,9 +1333,10 @@ impl Lowering {
 	}
 
 	mut method& regards(ty: usize, seen: &mut Vec<usize>) -> bool {
-		if self.views.len == 0
+		if self.views.viewing.len == 0
 			|| seen.contains(&ty)
-			|| (ty < self.regarded.len && *(self.regarded.try_index(ty) as Some) == VACANT)
+			|| (ty < self.views.regarded.len
+				&& *(self.views.regarded.try_index(ty) as Some) == VACANT)
 		{
 			return false;
 		}
@@ -1388,20 +1369,20 @@ impl Lowering {
 	}
 
 	mut method& heeds(index: usize) -> bool {
-		if self.views.len == 0 {
+		if self.views.viewing.len == 0 {
 			return false;
 		}
-		while self.heeded.len <= index {
-			self.heeded.push(UNASKED);
+		while self.views.heeded.len <= index {
+			self.views.heeded.push(UNASKED);
 		}
-		if *(self.heeded.try_index(index) as Some) == UNASKED {
-			*(self.heeded.try_index(index) as Some) = if self.regarding(index) {
+		if *(self.views.heeded.try_index(index) as Some) == UNASKED {
+			*(self.views.heeded.try_index(index) as Some) = if self.regarding(index) {
 				DWELT
 			} else {
 				VACANT
 			};
 		}
-		*(self.heeded.try_index(index) as Some) == DWELT
+		*(self.views.heeded.try_index(index) as Some) == DWELT
 	}
 
 	mut method& regarding(index: usize) -> bool {
@@ -1409,7 +1390,9 @@ impl Lowering {
 			let ty = (self.program.routines.try_index(index) as Some).slots
 				.try_index(slot)
 				.or_panic().ty;
-			if ty < self.regarded.len && *(self.regarded.try_index(ty) as Some) == VACANT {
+			if ty < self.views.regarded.len
+				&& *(self.views.regarded.try_index(ty) as Some) == VACANT
+			{
 				continue;
 			}
 			let seen = Vec<usize>::new();
@@ -1417,10 +1400,10 @@ impl Lowering {
 				return true;
 			}
 			for i in 0..seen.len {
-				while self.regarded.len <= seen[i] {
-					self.regarded.push(UNASKED);
+				while self.views.regarded.len <= seen[i] {
+					self.views.regarded.push(UNASKED);
 				}
-				*(self.regarded.try_index(seen[i]) as Some) = VACANT;
+				*(self.views.regarded.try_index(seen[i]) as Some) = VACANT;
 			}
 		}
 		false
@@ -1443,11 +1426,13 @@ impl Lowering {
 	}
 
 	mut method& is_holder(ty: usize) -> bool {
-		self.holders.len != 0 && self.holders.contains(&self.typing.evaluator.erased(ty))
+		self.views.holding.len != 0
+			&& self.views.holding.contains(&self.typing.evaluator.erased(ty))
 	}
 
 	mut method& is_view(ty: usize) -> bool {
-		self.views.len != 0 && self.views.contains(&self.typing.evaluator.erased(ty))
+		self.views.viewing.len != 0
+			&& self.views.viewing.contains(&self.typing.evaluator.erased(ty))
 	}
 
 	mut method& state(ty: usize) {
@@ -1477,16 +1462,16 @@ impl Lowering {
 	}
 
 	mut method& resident(ty: usize, offset: usize, size: usize) -> usize {
-		if self.views.len == 0 {
+		if self.views.viewing.len == 0 {
 			return 0;
 		}
-		while self.residents.len <= ty {
-			self.residents.push(UNASKED);
+		while self.views.residents.len <= ty {
+			self.views.residents.push(UNASKED);
 		}
-		let known = *(self.residents.try_index(ty) as Some);
+		let known = *(self.views.residents.try_index(ty) as Some);
 		if known == UNASKED {
 			known = if self.dwelling(ty, 0, usize::MAX) == 0 { VACANT } else { DWELT };
-			*self.residents.try_index(ty).or_panic() = known;
+			*self.views.residents.try_index(ty).or_panic() = known;
 		}
 		if known == VACANT { 0 } else { self.dwelling(ty, offset, size) }
 	}
@@ -1761,7 +1746,7 @@ impl Lowering {
 			self.draft.locals.push(Variable { name: "self", operand: made });
 			let hidden = replace(usize)(&mut self.hidden, first);
 			let scope = replace(usize)(&mut self.draft.scope, info.scope);
-			let through = replace(str)(&mut self.through, "");
+			let through = replace(str)(&mut self.statement.through, "");
 			for i in 0..self.typing.evaluator.tree.count(info.facts) {
 				let fact = self.typing.struct_fact(info.facts, i);
 				if self.typing.evaluator.reads_named(info.scope, fact.value) {
@@ -1772,7 +1757,7 @@ impl Lowering {
 			}
 			self.hidden = hidden;
 			self.draft.scope = scope;
-			self.through = through;
+			self.statement.through = through;
 		}
 		self.draft.locals.truncate(first);
 		if !ghost {
@@ -1896,7 +1881,7 @@ impl Lowering {
 			eprint(marker.as_str());
 		}
 		if at != 0
-			&& !self.typing.evaluator.roots.owns(self.typing.evaluator.sources.file_at(at).path)
+			&& !self.typing.evaluator.modules.roots.owns(self.typing.evaluator.modules.sources.file_at(at).path)
 		{
 			self.needed(0, message.as_str());
 		}
@@ -1904,7 +1889,7 @@ impl Lowering {
 	}
 
 	method& typeless(at: usize, message: str) -> never {
-		if !self.typing.evaluator.roots.owns(self.typing.evaluator.sources.file_at(at).path) {
+		if !self.typing.evaluator.modules.roots.owns(self.typing.evaluator.modules.sources.file_at(at).path) {
 			self.needed(at, message);
 		}
 		self.typing.evaluator.fail(at, "{message}")
@@ -1916,15 +1901,15 @@ impl Lowering {
 		while caller < routine {
 			let site = self.call_site(caller, routine);
 			if site != 0
-				&& self.typing.evaluator.roots.owns(
-					self.typing.evaluator.sources.file_at(site).path
+				&& self.typing.evaluator.modules.roots.owns(
+					self.typing.evaluator.modules.sources.file_at(site).path
 				)
 			{
 				let callee = self.typing.spoken(*self.queue.try_index(routine).or_panic(), site);
 				if at != 0 {
 					self.typing.evaluator.fail(
 						at,
-						"{message}, needed by `{callee}` called at {self.typing.evaluator.sources.place(site)}",
+						"{message}, needed by `{callee}` called at {self.typing.evaluator.modules.sources.place(site)}",
 					);
 				}
 				self.typing.evaluator.fail(site, "{message}, needed by `{callee}` called here");
@@ -1968,8 +1953,8 @@ impl Lowering {
 				site = above;
 				routine = caller - 1;
 				let settled = self.typing.writer(*(self.queue.try_index(routine) as Some)) is None
-					&& self.typing.evaluator.roots.owns(
-						self.typing.evaluator.sources.file_at(site).path
+					&& self.typing.evaluator.modules.roots.owns(
+						self.typing.evaluator.modules.sources.file_at(site).path
 					);
 				caller = if settled { routine } else { 0 };
 			}
@@ -1977,7 +1962,7 @@ impl Lowering {
 		let named = writer.or_panic();
 		self.fail(
 			site,
-			"`{self.typing.spoken(called, site)}` moves values of `{named.name}` in a way a `&mut` cannot be, and here `{named.name}` is `{self.typing.show(named.value.id())}`: at {self.typing.evaluator.sources.place(at)} {message}",
+			"`{self.typing.spoken(called, site)}` moves values of `{named.name}` in a way a `&mut` cannot be, and here `{named.name}` is `{self.typing.show(named.value.id())}`: at {self.typing.evaluator.modules.sources.place(at)} {message}",
 		)
 	}
 
@@ -3245,7 +3230,10 @@ impl Lowering {
 		}
 		let low = self.bound(range.left, at);
 		let high = self.bound(range.right, at);
-		self.settle(self.claimed_range(whole, low, high, consistent, self.stating, at), at)
+		self.settle(
+			self.claimed_range(whole, low, high, consistent, self.statement.stating, at),
+			at,
+		)
 	}
 
 	mut method& claimed_range(
@@ -4318,7 +4306,7 @@ impl Lowering {
 				"a `{self.typing.show(whole)}` is not a whole number of `{self.typing.show(narrow)}`",
 			);
 		}
-		if !self.typing.evaluator.roots.numbers(self.typing.evaluator.sources.file_at(at).path) {
+		if !self.typing.evaluator.modules.roots.numbers(self.typing.evaluator.modules.sources.file_at(at).path) {
 			self.unviewed(narrow, self.typing.named_type(written, whole), wide / item, at);
 		}
 		if self.typing.evaluator.types.all.try_index(whole).or_panic().alignment
@@ -4537,7 +4525,7 @@ impl Lowering {
 		for i in 0..self.draft.typed.len {
 			let form = self.draft.typed[i];
 			if form.slot != form.declared && self.draft.whole(form.slot).ty == ty {
-				return "; `{self.draft.slots.try_index(form.slot).or_panic().name}` became one at {self.typing.evaluator.sources.place(form.at)}";
+				return "; `{self.draft.slots.try_index(form.slot).or_panic().name}` became one at {self.typing.evaluator.modules.sources.place(form.at)}";
 			}
 		}
 		""
@@ -4770,7 +4758,11 @@ impl Lowering {
 	}
 
 	mut method& frozen(operand: Operand, size: usize) {
-		if !self.stating || self.through != "" || !operand.indirect || operand.root == 0 {
+		if !self.statement.stating
+			|| self.statement.through != ""
+			|| !operand.indirect
+			|| operand.root == 0
+		{
 			return;
 		}
 		let read = Frozen {
@@ -4890,26 +4882,28 @@ impl Lowering {
 		if ty == 0 || self.typing.evaluator.unsealed(operand.ty) != 0 {
 			self.fail(at, "`{self.typing.show(operand.ty)}` cannot be dereferenced");
 		}
-		let claimed = self.through != ""
+		let claimed = self.statement.through != ""
 			&& !operand.indirect
 			&& operand.place == self.local("self").or_panic().place;
 		let behind = self.peek(operand, at);
 		let info = self.typing.evaluator.types.all.try_index(operand.ty).or_panic();
 		let chained = info.kind == TypeInfo::SHARED
-			&& ((!operand.indirect && operand.place.slot == self.owner) || operand.root != 0);
-		if self.stating && info.kind != TypeInfo::OWNED && !claimed && !chained {
+			&& ((!operand.indirect && operand.place.slot == self.statement.owner)
+				|| operand.root != 0);
+		if self.statement.stating && info.kind != TypeInfo::OWNED && !claimed && !chained {
 			if operand.indirect
 				|| info.kind != TypeInfo::REF
 				|| (info.grant() != TypeInfo::CONSTANT && info.grant() != TypeInfo::MUTABLE)
-				|| operand.place.slot != self.owner
+				|| operand.place.slot != self.statement.owner
 			{
 				self.fail(
 					at,
 					"a struct's fact reads its own fields, what they own, a chain of fields through `shared` pointers and what a `&const` field borrows, never through another reference",
 				);
 			}
-			self.lent = true;
-			self.holding_mut = self.holding_mut || info.grant() == TypeInfo::MUTABLE;
+			self.statement.lent = true;
+			self.statement.holding_mut = self.statement.holding_mut
+				|| info.grant() == TypeInfo::MUTABLE;
 		}
 		let sealed = info.kind == TypeInfo::OWNED && info.constant;
 		let through = (info.kind == TypeInfo::OWNED && !sealed) || info.mutable;
@@ -4928,7 +4922,7 @@ impl Lowering {
 		if inner.shared {
 			inner.root = ty;
 		}
-		if inner.shared && !self.stating {
+		if inner.shared && !self.statement.stating {
 			let claim = inner.retyped(operand.ty);
 			self.about(Inst::HOLD, claim, Inst::GIVEN, at);
 			self.draft.guards.push(Guard { place: claim, next: 0, quiet: false });
@@ -5542,7 +5536,7 @@ impl Lowering {
 			);
 			self.fail(
 				at,
-				"`{name}` comes from `{header(self.typing.evaluator, home)}` in {self.typing.evaluator.sources.file_at(self.typing.evaluator.at(claim)).path}, the trait's file, and such a method is called where its trait is in sight: `use` the trait or its module here",
+				"`{name}` comes from `{header(self.typing.evaluator, home)}` in {self.typing.evaluator.modules.sources.file_at(self.typing.evaluator.at(claim)).path}, the trait's file, and such a method is called where its trait is in sight: `use` the trait or its module here",
 			);
 		}
 		if method == 0 {
@@ -6613,13 +6607,13 @@ impl Lowering {
 		});
 		let hidden = replace(usize)(&mut self.hidden, first);
 		let scope = replace(usize)(&mut self.draft.scope, info.scope);
-		let through = replace(str)(&mut self.through, "");
+		let through = replace(str)(&mut self.statement.through, "");
 		let place = self.expr(item, 0);
 		self.draft.insts.try_index(self.draft.insts.len - 1).or_panic().at = at;
 		self.draft.locals.truncate(first);
 		self.hidden = hidden;
 		self.draft.scope = scope;
-		self.through = through;
+		self.statement.through = through;
 		let of = self.typing.pointee(self.typing.evaluator.signature(method).result);
 		if place.ty == of {
 			return place;
@@ -7262,7 +7256,7 @@ impl Lowering {
 		}
 		let whole = self.typing.numeric(to, at);
 		if whole && self.typing.numeric(from, at) {
-			let name = cast_named(&self.typing.evaluator.sources, at, self.typing.show(to));
+			let name = cast_named(&self.typing.evaluator.modules.sources, at, self.typing.show(to));
 			let flipped = from != self.typing.integer
 				&& self.typing.size(from, at) == self.typing.size(to, at)
 				&& (self.typing.member_fn(from, "neg", at) != 0)
@@ -7285,7 +7279,7 @@ impl Lowering {
 		let ending = if whole && from != self.typing.known.boolean { "_trunc" } else { "" };
 		self.fail(
 			at,
-			"`as` does not convert numbers: write `.into_{cast_named(&self.typing.evaluator.sources, at, self.typing.show(to))}{ending}()`",
+			"`as` does not convert numbers: write `.into_{cast_named(&self.typing.evaluator.modules.sources, at, self.typing.show(to))}{ending}()`",
 		);
 	}
 
@@ -7897,10 +7891,10 @@ impl Lowering {
 		}
 		let hidden = self.hidden;
 		let scope = self.draft.scope;
-		let through = self.through;
+		let through = self.statement.through;
 		self.hidden = base;
 		self.draft.scope = info.scope;
-		self.through = "";
+		self.statement.through = "";
 		self.unfolding.push(prop);
 		self.entered.push(self.flipped);
 		self.bases.push(base);
@@ -7938,7 +7932,7 @@ impl Lowering {
 				"`{declaration.name}` mentions itself, so it reads a run only below the length that follows it, as `run[length - 1]`",
 			);
 		}
-		self.through = through;
+		self.statement.through = through;
 		self.draft.scope = scope;
 		self.hidden = hidden;
 		self.draft.locals.truncate(base);
@@ -8555,17 +8549,19 @@ impl Lowering {
 			if found is None {
 				self.fail(at, "there is no `{name}` in scope");
 			}
-			if self.through != "" && name == "self" {
+			if self.statement.through != "" && name == "self" {
 				self.fail(
 					at,
-					"a fact that reads through `self.{self.through}` reads nothing else of the struct",
+					"a fact that reads through `self.{self.statement.through}` reads nothing else of the struct",
 				);
 			}
 			return found as Some;
 		}
 		if kind == FIELD {
 			let access = Access::of(&found);
-			if self.through != "" && self.typing.evaluator.own(node, self.through) {
+			if self.statement.through != ""
+				&& self.typing.evaluator.own(node, self.statement.through)
+			{
 				return self.local("self").or_panic();
 			}
 			let base = self.expr(access.base, 0);
