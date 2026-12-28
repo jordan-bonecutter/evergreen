@@ -1,0 +1,194 @@
+/// How many steps the two-symbol Turing machine `table` takes to halt from a blank tape, or a
+/// compile error past `cap`. The table has one entry per state and symbol read, each `write * 100
+/// + move * 10 + next`, where `move` 1 is right and 0 is left, and `next` is the state's number
+/// plus one, or 0 to halt. The tape is two numbers read bit by bit outward from the head: `right`
+/// holds the head's cell in its lowest bit, `left` the cell beside it.
+ideal fn steps(table: list(Integer), cap: Integer) -> Integer {
+	let left = 0;
+	let right = 0;
+	let state = 0;
+	let count = 0;
+	while state >= 0 {
+		if count == cap {
+			fail("the machine runs past {cap} steps");
+		}
+		let entry = table[state * 2 + right % 2];
+		right = right - right % 2 + entry / 100;
+		state = entry % 10 - 1;
+		count += 1;
+		if (entry / 10) % 10 == 1 {
+			left = left * 2 + right % 2;
+			right = right / 2;
+		} else {
+			right = right * 2 + left % 2;
+			left = left / 2;
+		}
+	}
+	count
+}
+
+/// Whether a halting entry can be reached from state 0 at all, whatever the tape holds.
+ideal fn may_halt(table: list(Integer)) -> Boolean {
+	let seen: list(Integer) = [0];
+	let at = 0;
+	while at < seen.len() {
+		let state = seen[at];
+		at += 1;
+		for symbol in 0..2 {
+			let next = table[state * 2 + symbol] % 10 - 1;
+			if next < 0 {
+				return true;
+			}
+			let fresh = true;
+			for k in 0..seen.len() {
+				if seen[k] == next {
+					fresh = false;
+				}
+			}
+			if fresh {
+				seen = seen ++ [next];
+			}
+		}
+	}
+	false
+}
+
+ideal fn lowest(trail: list(Integer), from: Integer) -> Integer {
+	let least = trail[from];
+	for i in from..trail.len() {
+		if trail[i] < least {
+			least = trail[i];
+		}
+	}
+	least
+}
+
+ideal fn highest(trail: list(Integer), from: Integer) -> Integer {
+	let most = trail[from];
+	for i in from..trail.len() {
+		if trail[i] > most {
+			most = trail[i];
+		}
+	}
+	most
+}
+
+/// The steps `table` takes to halt, or -1 once it is shown to run forever: no halting entry is
+/// reachable, the whole tape around the head repeats, or the head twice breaks its record on one
+/// side in one state with the same cells behind it as far as it has wandered back since (a
+/// translated cycler, which repeats that stretch forever). Undecided past `cap`, a compile error.
+ideal fn halts(table: list(Integer), cap: Integer) -> Integer {
+	if !may_halt(table) {
+		return -1;
+	}
+	let left = 0;
+	let right = 0;
+	let state = 0;
+	let count = 0;
+	let at = 0;
+	let trail: list(Integer) = [0];
+	let most = 0;
+	let least = 0;
+	let rights: list(Integer) = [];
+	let lefts: list(Integer) = [];
+	let saved_state = 0;
+	let saved_left = 0;
+	let saved_right = 0;
+	let saving = 1;
+	while count < cap {
+		let entry = table[state * 2 + right % 2];
+		count += 1;
+		state = entry % 10 - 1;
+		if state < 0 {
+			return count;
+		}
+		right = right - right % 2 + entry / 100;
+		if (entry / 10) % 10 == 1 {
+			left = left * 2 + right % 2;
+			right = right / 2;
+			at += 1;
+		} else {
+			right = right * 2 + left % 2;
+			left = left / 2;
+			at -= 1;
+		}
+		trail = trail ++ [at];
+		if state == saved_state && left == saved_left && right == saved_right {
+			return -1;
+		}
+		if count == saving {
+			saved_state = state;
+			saved_left = left;
+			saved_right = right;
+			saving = saving * 2;
+		}
+		if at > most {
+			most = at;
+			for k in 0..rights.len() / 3 {
+				let window = 1 << (at - lowest(trail, rights[k * 3 + 1]));
+				if rights[k * 3] == state && left % window == rights[k * 3 + 2] % window {
+					return -1;
+				}
+			}
+			rights = rights ++ [state, count, left];
+		}
+		if at < least {
+			least = at;
+			for k in 0..lefts.len() / 3 {
+				let window = 1 << (highest(trail, lefts[k * 3 + 1]) - at + 1);
+				if lefts[k * 3] == state && right % window == lefts[k * 3 + 2] % window {
+					return -1;
+				}
+			}
+			lefts = lefts ++ [state, count, right];
+		}
+	}
+	fail(
+		"the machine {written(table)} neither halts nor is shown to run forever within {cap} steps"
+	)
+}
+
+/// A table as text, its entries apart.
+ideal fn written(table: list(Integer)) -> list(Byte) {
+	let text = "[{table[0]}";
+	for i in 1..table.len() {
+		text = text ++ ", {table[i]}";
+	}
+	text ++ "]"
+}
+
+/// The machine numbered `number` among all of `states` states: each entry is one of `4 * states`
+/// moves or a halt, and every halt is the same halt.
+ideal fn machine(states: Integer, number: Integer) -> list(Integer) {
+	let choices = 4 * states + 1;
+	let rest = number;
+	let table: list(Integer) = [];
+	for i in 0..2 * states {
+		let choice = rest % choices;
+		rest = rest / choices;
+		if choice == 0 {
+			table = table ++ [110];
+		} else {
+			let move = choice - 1;
+			table = table ++ [(move % 2) * 100 + ((move / 2) % 2) * 10 + move / 4 + 1];
+		}
+	}
+	table
+}
+
+/// The most steps any halting machine of `states` states takes, found by running every one.
+ideal fn busy_beaver(states: Integer, cap: Integer) -> Integer {
+	let choices = 4 * states + 1;
+	let count = 1;
+	for i in 0..2 * states {
+		count = count * choices;
+	}
+	let most = 0;
+	for number in 0..count {
+		let taken = halts(machine(states, number), cap);
+		if taken > most {
+			most = taken;
+		}
+	}
+	most
+}

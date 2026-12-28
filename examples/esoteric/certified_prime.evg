@@ -1,0 +1,45 @@
+use indivisible::Indivisible;
+
+/// A prime of any size carrying its proof: for each `d` from 2 while `d * d` is at most the value,
+/// the `Indivisible` that shows `d` leaves it a remainder. A divisor past the square root would
+/// pair with one below it, so these are all the trials there are.
+type CertifiedPrime = struct {
+	value: u64;
+	bound: u64;
+	trials: Vec<Indivisible>;
+} where {
+	fact big = self.value >= 2;
+	fact tried = forall(i: Integer) where 0 <= i && i < self.trials.len {
+		self.trials[i].n == self.value && self.trials[i].d == i + 2
+	};
+	fact counted = self.bound == self.trials.len + 2;
+	fact enough = self.bound * self.bound > self.value;
+};
+
+impl CertifiedPrime {
+	fn of(value: u64) -> Option<CertifiedPrime> {
+		if value < 2 {
+			return Option::None();
+		}
+		let trials = Vec<Indivisible>::new();
+		let d: u64 = 2;
+		fact counted = d == trials.len + 2;
+		fact tried = forall(i: Integer) where 0 <= i && i < trials.len {
+			trials[i].n == value && trials[i].d == i + 2
+		};
+		while true {
+			let quotient = value / d;
+			if d > quotient {
+				fact past = d * (d - quotient - 1) >= 0;
+				return Option::Some(CertifiedPrime { value: value, bound: d, trials: trials });
+			}
+			let trial = Indivisible::of(value, d);
+			if trial is None || d == u64::MAX {
+				return Option::None();
+			}
+			trials.push(trial as Some);
+			d += 1;
+		}
+		Option::None()
+	}
+}
