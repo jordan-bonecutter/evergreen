@@ -1,3 +1,4 @@
+use held::held;
 use arithmetic::operate;
 use arithmetic::same;
 use arithmetic::unknown;
@@ -3710,7 +3711,7 @@ impl Evaluator {
 		let byte = if text is List
 			&& index < Integer128::from(self.store.len(text.list()).into_u64())
 		{
-			self.store.item(text.list(), index.low.into_usize())
+			self.store.item(text.list(), held(index.low, "an index"))
 		} else {
 			Value::Unit()
 		};
@@ -4460,11 +4461,11 @@ impl Evaluator {
 
 	mut method& count(node: usize, scope: usize) -> usize {
 		let value = self.eval(node, scope);
-		if value is Integer
-			&& value.number().high == 0
-			&& value.number().low <= TypeInfo::MOST as u64
-		{
-			return value.number().low.into_usize();
+		if value is Integer {
+			let number = value as Integer;
+			if number.high == 0 && number.low <= TypeInfo::MOST as u64 {
+				return number.low.into_usize();
+			}
 		}
 		if value.is_integer() {
 			self.error(
@@ -4988,8 +4989,8 @@ impl Evaluator {
 			Unit => true,
 			Directory => false,
 			Integer(number) => {
-				self.memo.words.push(number.low.into_usize());
-				self.memo.words.push(number.high.into_usize());
+				self.memo.push_u64(number.low);
+				self.memo.push_u64(number.high);
 				true
 			}
 			Huge(at) => {
@@ -6736,8 +6737,11 @@ impl Evaluator {
 		let found = self.eval(index.index, scope);
 		let list = base as List;
 		let count = self.store.len(list);
-		if found is Integer && found.number().high == 0 && found.number().low < count.into_u64() {
-			return self.store.item(list, found.number().low.into_usize());
+		if found is Integer {
+			let number = found as Integer;
+			if number.high == 0 && number.low < count.into_u64() {
+				return self.store.item(list, number.low.into_usize());
+			}
 		}
 		if !found.is_integer() {
 			self.error(self.at(index.index), self.not_counted(found));

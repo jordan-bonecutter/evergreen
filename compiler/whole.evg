@@ -25,7 +25,7 @@ impl Whole {
 	}
 
 	fn signed(value: isize) -> Self {
-		let bits = value.into_u64_bits();
+		let bits = value.into_i64().into_u64_bits();
 		let zero: u64 = 0;
 		let whole = Self::unsigned(if value < 0 { zero - bits } else { bits });
 		whole.negative = value < 0;
@@ -70,7 +70,7 @@ impl Whole {
 		}
 	}
 
-	method& digit(at: usize) -> u64 {
+	method& digit(at: usize) -> u64 ensures result <= 4294967295 {
 		if at < self.digits.len { self.digits[at].into_u64() } else { 0 }
 	}
 
@@ -85,7 +85,8 @@ impl Whole {
 	method& trailing_zeros() -> usize {
 		for i in 0..self.digits.len {
 			if self.digits[i] != 0 {
-				return 32 * i + self.digits[i].into_u64().trailing_zeros().into_usize();
+				return 32 * i
+					+ u64::min(self.digits[i].into_u64().trailing_zeros(), 64).into_usize();
 			}
 		}
 		0
@@ -96,10 +97,11 @@ impl Whole {
 			return Option::None();
 		}
 		let magnitude = self.digit(0) | (self.digit(1) << 32);
-		if magnitude >= 1 << 62 {
+		let half: isize = isize::MAX / 2;
+		if magnitude > half.into_i64().into_u64() {
 			return Option::None();
 		}
-		let value = magnitude.into_isize_bits();
+		let value = magnitude.into_isize();
 		Option::Some(if self.negative { -value } else { value })
 	}
 
@@ -312,11 +314,11 @@ impl Whole {
 	}
 
 	method& hash() -> usize {
-		let hash: usize = if self.negative { 0x51 } else { 0x17 };
+		let hash: u64 = if self.negative { 0x51 } else { 0x17 };
 		for i in 0..self.digits.len {
-			hash = (hash ^ self.digits[i].into_usize()) * 0x9E3779B97F4A7C15;
+			hash = (hash ^ self.digits[i].into_u64()) * 0x9E3779B97F4A7C15;
 		}
-		hash
+		hash.into_usize_trunc()
 	}
 
 	method& show() -> String {

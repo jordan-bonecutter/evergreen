@@ -2988,7 +2988,7 @@ impl Lowering {
 		if value is Type || value is Unit {
 			let to = self.temp(self.typing.meta, at);
 			self.draft.emit(
-				Inst::number(to.place, self.typing.evaluator.as_type(value, at).into_u64(), 0),
+				Inst::number(to.place, self.typing.evaluator.as_type(value, at), 0),
 				to.ty,
 				at,
 			);
@@ -3009,7 +3009,16 @@ impl Lowering {
 		if !(value is Boolean) && !value.is_integer() {
 			self.fail(at, "`{self.typing.evaluator.shown(value)}` cannot appear in a proposition");
 		}
-		if value is Huge {
+		let truth = value is Boolean;
+		let number = if truth {
+			Integer128::from(value.truth().into_u64())
+		} else {
+			self.typing.evaluator.cut(value)
+		};
+		let most: usize = usize::MAX;
+		let low_held = number.low <= most.into_u64();
+		let high_held = number.high <= most.into_u64();
+		if value is Huge || !low_held || !high_held {
 			let whole = self.typing.evaluator.whole_of(value);
 			let words = whole.words(whole.digits.len + 1);
 			let start = self.program.bytes.len;
@@ -3024,14 +3033,12 @@ impl Lowering {
 			self.draft.emit(Inst::spelled(made.place, start, 4 * words.len), made.ty, at);
 			return made;
 		}
-		let truth = value is Boolean;
-		let number = if truth {
-			Integer128::from(value.truth().into_u64())
-		} else {
-			value.number()
-		};
 		let to = self.temp(if truth { self.typing.known.boolean } else { self.typing.integer }, at);
-		self.draft.emit(Inst::number(to.place, number.low, number.high), to.ty, at);
+		self.draft.emit(
+			Inst::number(to.place, number.low.into_usize(), number.high.into_usize()),
+			to.ty,
+			at,
+		);
 		to
 	}
 
@@ -3627,7 +3634,7 @@ impl Lowering {
 			inst.to = to.place;
 			self.draft.emit(inst, value.ty, at);
 		} else {
-			self.draft.emit(Inst::number(to.place, value.ty.into_u64(), 0), to.ty, at);
+			self.draft.emit(Inst::number(to.place, value.ty, 0), to.ty, at);
 		}
 		to
 	}
@@ -5470,11 +5477,7 @@ impl Lowering {
 			false,
 		);
 		let held = self.temp(self.typing.meta, at);
-		self.draft.emit(
-			Inst::number(held.place, self.typing.sole(item).into_u64(), 0),
-			held.ty,
-			at,
-		);
+		self.draft.emit(Inst::number(held.place, self.typing.sole(item), 0), held.ty, at);
 		let back = self.related(EQ, self.active(slot, at), held, at);
 		let inside = self.related(
 			AND,
@@ -8134,7 +8137,7 @@ impl Lowering {
 
 	mut method& opaque(function: usize, given: &Vec<Operand>, at: usize) -> Operand {
 		let chain = self.temp(self.typing.integer, at);
-		let head = Inst::number(chain.place, function.into_u64(), 0);
+		let head = Inst::number(chain.place, function, 0);
 		head.list = self.request(function) + 1;
 		self.draft.emit(head, chain.ty, at);
 		for i in 0..given.len {

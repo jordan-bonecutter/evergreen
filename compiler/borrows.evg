@@ -45,7 +45,7 @@ use loans::Loans;
 /// The one invariant: every area id it holds is inside `areas.all`, as the types say.
 type Borrows = struct {
 	areas: Areas;
-	fates: HashMap(usize, bool);
+	fates: HashMap(u64, bool);
 	marks: Vec<usize>;
 	marking: usize;
 	ended: Vec<usize>;
@@ -117,7 +117,7 @@ impl Borrows {
 		let areas = Areas::new();
 		Self {
 			areas: areas,
-			fates: HashMap(usize, bool)::new(),
+			fates: HashMap(u64, bool)::new(),
 			marks: Vec<usize>::new(),
 			marking: 0,
 			ended: Vec<usize>::new(),
@@ -2236,8 +2236,8 @@ impl Borrows {
 		holder: Id<Area<Home: self.areas.all>, In: self.areas.all>,
 		origin: Id<Area<Home: self.areas.all>, In: self.areas.all>,
 	) -> usize {
-		let mixed = (holder.at * 0x51ED27 + origin.at) * 0x9E3779B97F4A7C15;
-		(mixed >> 32) & (self.lines.len - 1)
+		let mixed = (holder.at.into_u64() * 0x51ED27 + origin.at.into_u64()) * 0x9E3779B97F4A7C15;
+		(mixed >> 32).into_usize_trunc() & (self.lines.len - 1)
 	}
 
 	mut method& lengthen() {
@@ -3945,7 +3945,8 @@ impl Borrows {
 		if gone == 0 || kept == 0 {
 			return true;
 		}
-		let key = ((gone << 31) | kept) * 2 + (how == Areas::TAKEN).into_usize();
+		let key = ((gone.into_u64() << 31) | kept.into_u64()) * 2
+			+ (how == Areas::TAKEN).into_u64();
 		let known = self.fates.get(&key);
 		if known is Some {
 			return *(known as Some);

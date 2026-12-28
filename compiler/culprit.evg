@@ -5,6 +5,7 @@ use inst::close;
 use knowledge::gather;
 use knowledge::in_view;
 use known_term::KnownTerm;
+use numbers::Numbers;
 use place::Place;
 use plot::Plot;
 use spot::Spot;
@@ -17,7 +18,7 @@ use written_at::WrittenAt;
 const MOST_HOPS: usize = 8;
 const MOST_NAMED: usize = 3;
 const MOST_CANDIDATES: usize = 24;
-const SMALL: isize = 1 << 40;
+const SMALL: i64 = 1 << 40;
 
 fn culprit(verifier: &mut Verifier, goal: usize, at: usize) -> String {
 	let leaves = Vec<usize>::new();
@@ -755,8 +756,13 @@ fn valued(verifier: &mut Verifier, known: &Vec<KnownTerm>, text: str, open: bool
 	for i in 0..known.len {
 		let term = known[i];
 		if count < MOST_NAMED && !term.logical && mentions(text, term.name) {
-			let value = verifier.walk.prover.figure(term.term);
-			if value is Some && (value as Some) > 0 - SMALL && (value as Some) < SMALL {
+			let figured = verifier.walk.prover.figure(term.term);
+			let value = if figured is Some {
+				small_whole(&verifier.walk.prover.terms.numbers, figured as Some)
+			} else {
+				Option<i64>::None()
+			};
+			if value is Some {
 				if shown.len() != 0 {
 					shown.push_str(" and ");
 				}
@@ -841,7 +847,9 @@ fn gather_constants(verifier: &Verifier, term: usize, into: &mut Vec<isize>, dep
 	}
 	let info = *verifier.walk.prover.terms.all.try_index(term).or_panic();
 	if info.kind == Term::NUMBER || info.kind == Term::SUM || info.kind == Term::AT_MOST {
-		if info.value > 0 - SMALL && info.value < SMALL && !into.contains(&info.value) {
+		if small_whole(&verifier.walk.prover.terms.numbers, info.value) is Some
+			&& !into.contains(&info.value)
+		{
 			into.push(info.value);
 		}
 	}
@@ -973,4 +981,24 @@ fn pointed_by(verifier: &Verifier, held: TypeInfo) -> usize {
 		}
 	}
 	0
+}
+
+/// The whole number `raw` stands for, when it is one between `-SMALL` and `SMALL`.
+fn small_whole(numbers: &Numbers, raw: isize) -> Option<i64> {
+	let whole = if raw < Numbers::BASE {
+		Option<i64>::Some(raw.into_i64())
+	} else {
+		let fraction = numbers.fraction(raw);
+		let narrow = if fraction.epsilon == 0 { fraction.narrow() } else { Option::None() };
+		if narrow is Some && (narrow as Some).magnitude().fits(40) {
+			Option<i64>::Some((narrow as Some).low.into_i64_bits())
+		} else {
+			Option<i64>::None()
+		}
+	};
+	if whole is Some && (whole as Some) > 0 - SMALL && (whole as Some) < SMALL {
+		whole
+	} else {
+		Option::None()
+	}
 }

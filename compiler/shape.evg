@@ -3,13 +3,13 @@ use transfer::Transfer;
 
 type Shape = struct {
 	sample: Span;
-	value: isize;
+	value: i64;
 	field: Option<Span>;
 	settled: bool;
 };
 
 impl Shape {
-	fn first(sample: Span, value: isize) -> Self {
+	fn first(sample: Span, value: i64) -> Self {
 		Self { sample: sample, value: value, field: Option<Span>::None(), settled: false }
 	}
 
@@ -18,8 +18,7 @@ impl Shape {
 		if class == 0 {
 			return Option::None();
 		}
-		let unaligned = transfer.size != 0
-			&& transfer.offset.into_usize_bits() % transfer.size != 0;
+		let unaligned = transfer.size != 0 && transfer.offset.into_u64_bits() % transfer.size != 0;
 		Option::Some(Transfer {
 			encoder: transfer.encoder,
 			register: transfer.register,
@@ -28,7 +27,7 @@ impl Shape {
 		})
 	}
 
-	method& second(bytes: &Vec<u8>, sample: Span, value: isize) -> Self {
+	method& second(bytes: &Vec<u8>, sample: Span, value: i64) -> Self {
 		Self {
 			sample: self.sample,
 			value: self.value,
@@ -37,7 +36,7 @@ impl Shape {
 		}
 	}
 
-	method& fill(bytes: &mut Vec<u8>, value: isize) -> Span {
+	method& fill(bytes: &mut Vec<u8>, value: i64) -> Span {
 		let start = bytes.len;
 		repeat(bytes, self.sample);
 		let field = self.field.or_panic();
@@ -47,7 +46,7 @@ impl Shape {
 		Span { start: start, count: self.sample.count }
 	}
 
-	method& predicts(bytes: &Vec<u8>, sample: Span, value: isize) -> bool {
+	method& predicts(bytes: &Vec<u8>, sample: Span, value: i64) -> bool {
 		let field = self.field.or_panic();
 		if sample.count != self.sample.count
 			|| !holds(bytes, sample, field.start, field.count, value)
@@ -100,12 +99,12 @@ fn copy_back(
 	}
 }
 
-fn class(value: isize) -> isize {
+fn class(value: i64) -> i64 {
 	if value == 0 {
 		return 0;
 	}
 	let rest = if value < 0 { -(value + 1) } else { value };
-	let bits: isize = 1;
+	let bits: i64 = 1;
 	while rest != 0 {
 		rest = rest >> 1;
 		bits += 1;
@@ -113,7 +112,7 @@ fn class(value: isize) -> isize {
 	if value < 0 { -bits } else { bits }
 }
 
-fn field(bytes: &Vec<u8>, first: Span, x: isize, second: Span, y: isize) -> Option<Span> {
+fn field(bytes: &Vec<u8>, first: Span, x: i64, second: Span, y: i64) -> Option<Span> {
 	if first.count != second.count || x == y {
 		return Option::None();
 	}
@@ -134,9 +133,9 @@ fn field(bytes: &Vec<u8>, first: Span, x: isize, second: Span, y: isize) -> Opti
 	Option::None()
 }
 
-fn holds(bytes: &Vec<u8>, sample: Span, at: usize, width: usize, value: isize) -> bool {
+fn holds(bytes: &Vec<u8>, sample: Span, at: usize, width: usize, value: i64) -> bool {
 	if width < 8 {
-		let limit = 1 << ((8 * width).into_isize() - 1);
+		let limit = 1 << ((8 * width).into_i64() - 1);
 		if value < -limit || value >= limit {
 			return false;
 		}
@@ -161,6 +160,6 @@ fn alike(bytes: &Vec<u8>, first: Span, second: Span, at: usize, width: usize) ->
 	true
 }
 
-fn byte(value: isize, index: usize) -> u8 {
+fn byte(value: i64, index: usize) -> u8 {
 	((value.into_u64_bits() >> (8 * index).into_u64()) & 0xFF).into_u8()
 }

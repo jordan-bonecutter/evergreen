@@ -38,7 +38,7 @@ type Prover = struct {
 	definitions: Vec<usize>;
 	candidates: Vec<usize>;
 	domains: Vec<usize>;
-	eigen_at: Vec<usize>;
+	eigen_at: Vec<u64>;
 	eigen_term: Vec<usize>;
 	integral: usize;
 	dense: usize;
@@ -79,7 +79,7 @@ impl Prover {
 			definitions: Vec<usize>::new(),
 			candidates: Vec<usize>::new(),
 			domains: Vec<usize>::new(),
-			eigen_at: Vec<usize>::new(),
+			eigen_at: Vec<u64>::new(),
 			eigen_term: Vec<usize>::new(),
 			integral: 0,
 			dense: 0,
@@ -93,10 +93,15 @@ impl Prover {
 	}
 
 	mut method& natural(value: usize) -> usize {
-		if value < 1 << 62 {
+		self.natural_u64(value.into_u64())
+	}
+
+	mut method& natural_u64(value: u64) -> usize {
+		let base: isize = Numbers::BASE;
+		if value < base.into_i64().into_u64() {
 			return self.terms.number(value.into_isize());
 		}
-		let exact = self.terms.numbers.integer(Integer128::from(value.into_u64()));
+		let exact = self.terms.numbers.integer(Integer128::from(value));
 		if exact is Some { self.terms.number(exact as Some) } else { self.fresh("giant") }
 	}
 
@@ -203,7 +208,7 @@ impl Prover {
 	method& whole(term: usize) -> Option<Integer128> {
 		let raw = self.figure(term)?;
 		if raw < Numbers::BASE {
-			return Option::Some(Integer128::signed(raw));
+			return Option::Some(Integer128::signed(raw.into_i64()));
 		}
 		self.terms.numbers.fraction(raw).narrow()
 	}
@@ -627,7 +632,7 @@ impl Prover {
 		""
 	}
 
-	mut method& eigen(at: usize, domain: usize, dense: bool) -> usize {
+	mut method& eigen(at: u64, domain: usize, dense: bool) -> usize {
 		for i in 0..self.eigen_at.len {
 			if *self.eigen_at.try_index(i).or_panic() == at {
 				return *self.eigen_term.try_index(i).or_panic();

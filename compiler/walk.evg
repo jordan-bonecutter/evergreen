@@ -1,3 +1,4 @@
+use numbers::Numbers;
 use atom::Atom;
 use cause::Cause;
 use cell::Cell;
@@ -122,8 +123,8 @@ type Walk = struct {
 };
 
 impl Walk {
-	const FAR = 1 << 62;
-	const BOUNDS = 1 << 40;
+	const FAR = usize::MAX / 4 + 1;
+	const BOUNDS = if usize::MAX > 1 << 40 { 1 << 40 } else { usize::MAX / 8 + 1 };
 	const PRUNED = 32;
 	const HULLS = 8;
 	const BODY = 0;
@@ -677,8 +678,10 @@ impl Walk {
 	}
 
 	mut method& constant(value: Integer128) -> usize {
-		if value.magnitude().fits(62) {
-			return self.prover.number(value.low.into_isize_bits());
+		let inline = value.low.into_i64_bits();
+		let base: isize = Numbers::BASE;
+		if value.magnitude().fits(62) && inline < base.into_i64() && inline > -base.into_i64() {
+			return self.prover.number(inline.into_isize());
 		}
 		let exact = self.prover.terms.numbers.integer(value);
 		if exact is Some { self.prover.exact(exact as Some) } else { self.prover.fresh("giant") }
