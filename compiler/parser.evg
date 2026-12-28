@@ -1159,7 +1159,11 @@ impl Parser {
 		if names.len == 0 || names.len > 256 {
 			self.sources.fail(at, "a pattern has 1 to 256 variants");
 		}
-		self.tree.pattern(names, payloads, at)
+		let spreads = Vec<usize>::new();
+		while spreads.len < names.len {
+			spreads.push(Tree::EMPTY);
+		}
+		self.tree.pattern(names, payloads, &spreads, at)
 	}
 
 	method& placed(node: usize) -> bool {
@@ -1228,46 +1232,13 @@ impl Parser {
 			if rest && (!self.is("\}") || bound != "_") {
 				self.sources.fail(arm, "`_` is the last arm and binds nothing");
 			}
-			let test: usize = if rest { NONE } else { self.tree.tested(subject, name, arm) };
-			let statements = Vec<usize>::new();
-			if self.is("\}") && !rest {
-				statements.push(self.tree.stated("match", test, arm));
-			}
-			if bound != "_" {
-				let payload = self.tree.cast(subject, self.tree.named(name, arm), arm);
-				statements.push(
-					self.tree.add(Node {
-						kind: LET,
-						at: arm,
-						payload: Let {
-							name: bound,
-							annotation: NONE,
-							value: payload,
-							code: Symbol::of(bound).code,
-						},
-					})
-				);
-			}
-			tests.push(test);
-			arms.push(self.tree.block(&statements, body, arm));
+			arms.push(self.tree.arm(subject, name, bound, body, self.is("\}"), &mut tests, arm));
 		}
 		self.marks.mark(Marks::ARMS, open, self.at, 0);
 		if arms.len == 0 {
 			self.sources.fail(at, "a `match` has at least one arm");
 		}
-		let chain = arms.pop() as Some;
-		tests.pop();
-		while arms.len != 0 {
-			chain = self.tree.add(Node {
-				kind: IF,
-				at: at,
-				payload: If {
-					condition: tests.pop().or_panic(),
-					then: arms.pop() as Some,
-					otherwise: chain,
-				},
-			});
-		}
+		let chain = self.tree.arms(&mut tests, &mut arms, at);
 		if held.len == 0 { chain } else { self.tree.block(&held, chain, at) }
 	}
 

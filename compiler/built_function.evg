@@ -51,7 +51,7 @@ fn function_from(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: 
 	let total = evaluator.store.len(steps as List);
 	for k in 0..total {
 		let step = evaluator.store.item(steps as List, k);
-		let made = former(evaluator, step, k, count, held, site, at);
+		let made = former(evaluator, step, "{k}", count, held, site, at);
 		if made is None {
 			return Value::Unit();
 		}
@@ -74,11 +74,12 @@ fn function_from(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: 
 	)
 }
 
-/// The expression of one step: the call it makes, or the struct it gives.
+/// The expression of one step: the call it makes, the struct it gives, or its `match`. `k`
+/// tells it from every other step, so the names it binds are its own.
 fn former(
 	evaluator: &mut Evaluator,
 	step: Value,
-	k: usize,
+	k: String,
 	count: usize,
 	held: usize,
 	site: usize,
@@ -95,8 +96,12 @@ fn former(
 	let given = step_part(evaluator, step, "arguments");
 	let made = step_part(evaluator, step, "made");
 	let fields = step_part(evaluator, step, "fields");
-	if !(given is List) || !(fields is List) {
-		evaluator.error(site, "a built function's step holds its arguments and fields as lists");
+	let arms = step_part(evaluator, step, "arms");
+	if !(given is List) || !(fields is List) || !(arms is List) {
+		evaluator.error(
+			site,
+			"a built function's step holds its arguments, fields and arms as lists",
+		);
 		return Option::None();
 	}
 	let values = Vec<usize>::new();
@@ -114,6 +119,9 @@ fn former(
 			return Option::None();
 		}
 		values.push(argument as Some);
+	}
+	if evaluator.store.len(arms as List) != 0 {
+		return matched(evaluator, arms as List, &values, &k, count, held, site, at);
 	}
 	let shape = evaluator.store.len(fields as List);
 	if shape != 0 {
@@ -164,6 +172,82 @@ fn former(
 			payload: Call { callee: target, arguments: list },
 		})
 	)
+}
+
+/// The `match` a step makes on its one value, each arm a block of its own steps, written as the
+/// tree a written `match` is, so it is checked and proven to cover every variant as one is.
+fn matched(
+	evaluator: &mut Evaluator,
+	arms: usize,
+	values: &Vec<usize>,
+	k: &String,
+	count: usize,
+	held: usize,
+	site: usize,
+	at: usize,
+) -> Option<usize> {
+	let lone = if values.len == 1 { values.try_index(0) } else { Option::None() };
+	let kind = if lone is Some {
+		evaluator.tree.nodes.try_index(*(lone as Some)).or_panic().kind
+	} else {
+		NONE
+	};
+	if kind != NAME && kind != FIELD {
+		evaluator.error(site, "a built `match` reads a parameter, a field of one or a payload");
+		return Option::None();
+	}
+	let subject = *lone.or_panic();
+	let tests = Vec<usize>::new();
+	let blocks = Vec<usize>::new();
+	let total = evaluator.store.len(arms);
+	for a in 0..total {
+		let arm = evaluator.store.item(arms, a);
+		let name = String::new();
+		let steps = step_part(evaluator, arm, "steps");
+		if !(arm is Struct)
+			|| !evaluator.bytes_into(step_part(evaluator, arm, "variant"), &mut name.bytes)
+			|| !(steps is List)
+		{
+			evaluator.error(
+				site,
+				"a built `match` arm is an `Arm`: a variant's name and its steps",
+			);
+			return Option::None();
+		}
+		let statements = Vec<usize>::new();
+		let reads = false;
+		for j in 0..evaluator.store.len(steps as List) {
+			let inner = evaluator.store.item(steps as List, j);
+			reads = reads || payload_read(evaluator, inner);
+			let made = former(evaluator, inner, "{k}~{a}~{j}", count, held, site, at);
+			if made is None {
+				return Option::None();
+			}
+			statements.push(made as Some);
+		}
+		let body = evaluator.tree.block(&statements, NONE, at);
+		let bound = if reads { "~payload" } else { "_" };
+		let last = a + 1 == total;
+		blocks.push(
+			evaluator.tree.arm(subject, name.leak().as_str(), bound, body, last, &mut tests, at)
+		);
+	}
+	Option::Some(evaluator.tree.arms(&mut tests, &mut blocks, at))
+}
+
+/// Whether a step passes an arm's payload to what it calls or makes.
+fn payload_read(evaluator: &Evaluator, step: Value) -> bool {
+	let given = step_part(evaluator, step, "arguments");
+	if !(given is List) {
+		return false;
+	}
+	for i in 0..evaluator.store.len(given as List) {
+		let from = step_part(evaluator, evaluator.store.item(given as List, i), "from");
+		if from.is_integer() && from.number().low == 7 {
+			return true;
+		}
+	}
+	false
 }
 
 /// The expression an `Argument` stands for.
@@ -231,6 +315,16 @@ fn argued(
 				at: at,
 				payload: Text { bytes: text.leak().as_str() },
 			})
+		);
+	}
+	if kind == 7 {
+		let payload = evaluator.tree.named("~payload", at);
+		return Option::Some(
+			if field.len() == 0 {
+				payload
+			} else {
+				evaluator.tree.part(payload, field.leak().as_str(), at)
+			}
 		);
 	}
 	if parameter >= count {

@@ -1,0 +1,38 @@
+use std::ideal::error::Error;
+
+/// Why a transfer stopped: each variant's message is its template, its holes the fields it holds.
+type TransferFault = Error(
+	[
+		("Closed", "the peer closed the connection", []),
+		("Short", "{got} of {wanted} bytes arrived, {got} in the last read", [usize, u64]),
+		("Unknown", "no peer is named {name}", [str]),
+		("Refused", "the peer refused with code {code}: {reason}", [u32, String]),
+	]
+);
+
+fn fault(n: usize) -> TransferFault {
+	if n == 0 {
+		return TransferFault::Closed();
+	}
+	if n == 1 {
+		return TransferFault::Short(3, 8);
+	}
+	if n == 2 {
+		return TransferFault::Unknown("bob");
+	}
+	TransferFault::Refused(403, "not today".into())
+}
+
+fn main() {
+	for n in 0..4 {
+		let f = fault(n);
+		print("{f}\n");
+		match f {
+			Short(short) => print("short by {short.wanted - short.got.into_u64()}\n"),
+			Refused(refusal) => print("code {refusal.code}\n"),
+			_ => {}
+		}
+	}
+	let unknown = TransferFault::Unknown("eve");
+	print("{unknown is Unknown} {(unknown as Unknown).name}\n");
+}

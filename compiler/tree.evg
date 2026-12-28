@@ -394,11 +394,74 @@ impl Tree {
 		self.list(&items)
 	}
 
+	/// One arm of a `match` on `subject`, the place it reads: the block that binds `bound` to the
+	/// payload of the variant `name` (unless it is `_`) and gives `body`, the last arm stating its
+	/// test so the match is proven to cover every variant. Its test, `NONE` for `_`, goes on
+	/// `tests`. Written and built matches are this one tree.
+	mut method& arm(
+		subject: usize,
+		name: str,
+		bound: str,
+		body: usize,
+		last: bool,
+		tests: &mut Vec<usize>,
+		at: usize,
+	) -> usize {
+		let rest = name == "_";
+		let test: usize = if rest { NONE } else { self.tested(subject, name, at) };
+		let statements = Vec<usize>::new();
+		if last && !rest {
+			statements.push(self.stated("match", test, at));
+		}
+		if bound != "_" {
+			let payload = self.cast(subject, self.named(name, at), at);
+			statements.push(
+				self.add(Node {
+					kind: LET,
+					at: at,
+					payload: Let {
+						name: bound,
+						annotation: NONE,
+						value: payload,
+						code: Symbol::of(bound).code,
+					},
+				})
+			);
+		}
+		tests.push(test);
+		self.block(&statements, body, at)
+	}
+
+	/// The `if` chain of a `match`'s arms, each taken when its test holds, the last when none
+	/// before it did.
+	mut method& arms(tests: &mut Vec<usize>, arms: &mut Vec<usize>, at: usize) -> usize {
+		let chain = arms.pop().or_panic();
+		tests.pop();
+		while arms.len != 0 {
+			chain = self.add(Node {
+				kind: IF,
+				at: at,
+				payload: If {
+					condition: tests.pop().or_panic(),
+					then: arms.pop().or_panic(),
+					otherwise: chain,
+				},
+			});
+		}
+		chain
+	}
+
 	/// The struct a `pattern { .. }` of `names` is, each holding the type at `payloads` or none
-	/// (`NONE`): its tag and payload, the facts tying them, and each variant's constructor, `is`,
+	/// (`NONE`), a variant whose `spreads` is a list of fields (not `Tree::EMPTY`) made by a
+	/// constructor taking those fields of its struct payload: its tag and payload, the facts tying them, and each variant's constructor, `is`,
 	/// `take` and `get`, and the drop when a variant holds something. The parser writes a declared
 	/// pattern with it and `PatternBuilder` a built one, so both are the same tree.
-	mut method& pattern(names: &Vec<Token>, payloads: &Vec<usize>, at: usize) -> usize {
+	mut method& pattern(
+		names: &Vec<Token>,
+		payloads: &Vec<usize>,
+		spreads: &Vec<usize>,
+		at: usize,
+	) -> usize {
 		let own = self.named("self", at);
 		let tag = self.part(own, "tag", at);
 		let payload = self.part(own, "payload", at);
@@ -442,8 +505,23 @@ impl Tree {
 			let take: usize = NONE;
 			let get: usize = NONE;
 			if carried != NONE {
-				parameters.push(self.bound("payload", carried, here));
-				given = self.named("payload", here);
+				let spread = *spreads.try_index(i).or_panic();
+				if spread == Tree::EMPTY {
+					parameters.push(self.bound("payload", carried, here));
+					given = self.named("payload", here);
+				} else {
+					let filled = Vec<usize>::new();
+					for f in 0..self.count(spread) {
+						let field = Binding::of(&self.expect(self.item(spread, f), BINDING));
+						parameters.push(self.bound(field.name, field.value, here));
+						filled.push(self.bound(field.name, self.named(field.name, here), here));
+					}
+					given = self.add(Node {
+						kind: LITERAL,
+						at: here,
+						payload: Literal { ty: carried, fields: self.list(&filled) },
+					});
+				}
 				let taker = Vec<usize>::new();
 				taker.push(self.own(false, here));
 				take = self.generated_function(
@@ -526,7 +604,12 @@ impl Tree {
 				self.block(&none, literal, here),
 				here,
 			);
-			if carried != NONE {
+			let spread: usize = if carried == NONE {
+				Tree::EMPTY
+			} else {
+				*spreads.try_index(i).or_panic()
+			};
+			if carried != NONE && spread == Tree::EMPTY {
 				self.ensure(
 					make,
 					self.joined(
@@ -535,6 +618,14 @@ impl Tree {
 						given,
 						here,
 					),
+				);
+			}
+			for f in 0..self.count(spread) {
+				let field = Binding::of(&self.expect(self.item(spread, f), BINDING)).name;
+				let made = self.cast(self.named("result", here), self.named(name, here), here);
+				self.ensure(
+					make,
+					self.joined(EQ, self.part(made, field, here), self.named(field, here), here),
 				);
 			}
 			let tester = Vec<usize>::new();

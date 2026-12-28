@@ -1,67 +1,64 @@
 use std::ideal::argument::Argument;
+use std::ideal::arm::Arm;
+use std::ideal::error_variant::ErrorVariant;
+use std::ideal::error_variant::holes_of;
 use std::ideal::fn_builder::FnBuilder;
-use std::ideal::struct_builder::StructBuilder;
+use std::ideal::pattern_builder::PatternBuilder;
 
-/// An error made from its message: a field for each hole of `template`, typed by `types` in the
-/// order the holes first appear, and a `Format` that writes the template's text with each hole's
-/// field in its place. `Error("`{name}` is not {wanted}", [String, str])` is a struct of `name`
-/// and `wanted`, made as any struct is.
-ideal fn Error(template: template, types: list(type)) -> type {
-	let holes: list(list(Byte)) = [];
-	for i in 0..template.len() {
-		if i % 2 == 1 && !names(holes, template[i]) {
-			holes = holes ++ [template[i]];
-		}
-	}
-	if holes.len() != types.len() {
-		fail(
-			"the template has ",
-			holes.len(),
-			" holes, and the list of their types holds ",
-			types.len(),
-		);
-	}
-	let ret = StructBuilder::new();
-	for i in 0..holes.len() {
-		if !implements(types[i], Format) {
-			fail("the hole `", holes[i], "` is a `", types[i], "`, which has no `Format`");
-		}
-		ret = ret.add_field(holes[i], types[i]);
-	}
-	let body = FnBuilder::new([], ());
-	for i in 0..template.len() {
-		if i % 2 == 0 && template[i].len() != 0 {
-			body = body.call(
-				String::push_str,
-				[Argument::parameter(1), Argument::text(template[i])],
+/// An error of several kinds, a pattern with a variant for each `(name, template, types)`: a
+/// variant whose template has holes holds an `ErrorVariant(template, types)`, a field per hole,
+/// and is made from the holes' values in order; one with none holds nothing. Its `Format` matches on the variant and writes that
+/// variant's template with its holes filled. `Error([("Closed", "the peer closed", []),
+/// ("Short", "{got} of {wanted} bytes", [usize, usize])])` makes `X::Short(3, 8)`, whose
+/// payload's `got` is 3, printing `3 of 8 bytes`.
+ideal fn Error(variants: list((list(Byte), template, list(type)))) -> type {
+	let shape = PatternBuilder::new();
+	let arms: list(Arm) = [];
+	for variant in variants {
+		let name = variant.0;
+		let template = variant.1;
+		let types = variant.2;
+		let holes = holes_of(template);
+		if holes.len() != types.len() {
+			fail(
+				"the variant `",
+				name,
+				"` has ",
+				holes.len(),
+				" holes and ",
+				types.len(),
+				" types",
 			);
 		}
-		if i % 2 == 1 {
-			let ty = types[position(holes, template[i])];
-			body = body.call(ty::format, [Argument::lent(0, template[i]), Argument::parameter(1)]);
+		for i in 0..holes.len() {
+			if !implements(types[i], Format) {
+				fail(
+					"the hole `",
+					holes[i],
+					"` of the variant `",
+					name,
+					"` is a `",
+					types[i],
+					"`, which has no `Format`",
+				);
+			}
 		}
+		let steps = FnBuilder::new([], ());
+		if holes.len() == 0 {
+			shape = shape.add_variant(name, []);
+			steps = steps.call(
+				String::push_str,
+				[Argument::parameter(1), Argument::text(template[0])],
+			);
+		} else {
+			let held = ErrorVariant(template, types);
+			shape = shape.add_variant_by_fields(name, held);
+			steps = steps.call(held::format, [Argument::payload([]), Argument::parameter(1)]);
+		}
+		arms = arms ++ [Arm { variant: name, steps: steps.steps }];
 	}
-	ret.build() impl Format {
+	let body = FnBuilder::new([], ()).match_on(0, arms);
+	shape.build() impl Format {
 		method& format(to: &mut String) = body.receiving([&Self, &mut String]).build();
 	}
-}
-
-/// Whether `holes` has `name`.
-ideal fn names(holes: list(list(Byte)), name: list(Byte)) -> Boolean {
-	let found = false;
-	for hole in holes {
-		found = found || hole == name;
-	}
-	found
-}
-
-/// Where `name` stands in `holes`, which has it.
-ideal fn position(holes: list(list(Byte)), name: list(Byte)) -> Integer {
-	let at = 0;
-	for i in 0..holes.len() {
-		if holes[i] == name {
-			at = i;
-		}
-	}
-	at
 }

@@ -52,6 +52,7 @@ use signature::Signature;
 use slot::Slot;
 use span::Span;
 use spelling::Spelling;
+use std::str::is_digit;
 use std::fs::is_directory;
 use std::collections::map::HashMap;
 use std::mem::replace;
@@ -4768,27 +4769,102 @@ impl Evaluator {
 		count
 	}
 
-	/// The arguments of a call of `declared`: a parameter declared `template` takes a literal's
-	/// text and holes as they are written, alternating text and hole names from text, so
-	/// `"{name} is not {wanted}"` is `["", "name", " is not ", "wanted", ""]`; the others are
-	/// evaluated.
-	mut method& templated_arguments(declared: Declaration, list: usize, scope: usize) -> usize {
+	/// The arguments of a call of `declared`, whose types are read in `home`: a parameter declared
+	/// `template` takes a literal's text and holes as they are written, alternating text and hole
+	/// names from text, so `"{name} is not {wanted}"` is `["", "name", " is not ", "wanted", ""]`,
+	/// and so does a `template` inside a list or tuple a parameter declares, written as a literal
+	/// there; the others are evaluated.
+	mut method& templated_arguments(
+		declared: Declaration,
+		home: usize,
+		list: usize,
+		scope: usize,
+	) -> usize {
 		let count = self.tree.count(list);
 		for i in 0..count {
 			let node = self.binding(list, i).value;
-			let kind = self.tree.nodes.try_index(node).or_panic().kind;
-			if (kind == FORMAT || kind == TEXT) && i < self.tree.count(declared.parameters) {
-				let wanted = self.tree.nodes
-					.try_index(self.binding(declared.parameters, i).value)
-					.or_panic();
-				if wanted.kind == NAME && Named::of(wanted).name == "template" {
-					self.pending.push(self.template(node));
-					continue;
-				}
+			if i < self.tree.count(declared.parameters) {
+				let wanted = self.binding(declared.parameters, i).value;
+				self.pending.push(self.shaped_argument(node, wanted, home, scope));
+			} else {
+				self.pending.push(self.argument(node, scope));
 			}
-			self.pending.push(self.argument(node, scope));
 		}
 		count
+	}
+
+	/// The argument `node` for a parameter of type `wanted`: a template when `wanted` is one, a
+	/// list or tuple literal taken item by item when `wanted` holds a template, so a tuple of ideal
+	/// values is made of the tuple type `wanted` names; otherwise its value.
+	mut method& shaped_argument(node: usize, wanted: usize, home: usize, scope: usize) -> Value {
+		let found = *self.tree.nodes.try_index(node).or_panic();
+		let shape = *self.tree.nodes.try_index(wanted).or_panic();
+		if shape.kind == NAME && Named::of(&shape).name == "template" {
+			if found.kind == FORMAT || found.kind == TEXT {
+				return self.template(node);
+			}
+			return self.argument(node, scope);
+		}
+		if !self.holds_template(wanted) {
+			return self.argument(node, scope);
+		}
+		if shape.kind == CALL
+			&& found.kind == LIST
+			&& self.tree.count(Call::of(&shape).arguments) == 1
+		{
+			let inner = self.binding(Call::of(&shape).arguments, 0).value;
+			let items = Items::of(&found).items;
+			let base = self.pending.len;
+			for i in 0..self.tree.count(items) {
+				let item = self.shaped_argument(self.tree.item(items, i), inner, home, scope);
+				self.pending.push(item);
+			}
+			return self.collect(base);
+		}
+		if shape.kind == LITERAL
+			&& found.kind == LITERAL
+			&& Literal::of(&found).ty == NONE
+			&& self.tree.count(Literal::of(&found).fields)
+				== self.tree.count(Literal::of(&shape).fields)
+		{
+			let ty = self.type_at(wanted, home);
+			let fields = Literal::of(&found).fields;
+			let base = self.pending.len;
+			for i in 0..self.tree.count(fields) {
+				let member = self.shaped_argument(
+					self.binding(fields, i).value,
+					self.binding(Literal::of(&shape).fields, i).value,
+					home,
+					scope,
+				);
+				self.pending.push(member);
+			}
+			let made = self.store.instance(ty, &self.pending, base);
+			self.pending.truncate(base);
+			return made;
+		}
+		self.argument(node, scope)
+	}
+
+	/// Whether the type written at `node` names `template` inside it.
+	method& holds_template(node: usize) -> bool {
+		let found = *self.tree.nodes.try_index(node).or_panic();
+		if found.kind == NAME {
+			return Named::of(&found).name == "template";
+		}
+		let parts = if found.kind == CALL {
+			Call::of(&found).arguments
+		} else if found.kind == LITERAL {
+			Literal::of(&found).fields
+		} else {
+			Tree::EMPTY
+		};
+		for i in 0..self.tree.count(parts) {
+			if self.holds_template(self.binding(parts, i).value) {
+				return true;
+			}
+		}
+		false
 	}
 
 	/// A literal held as a template: its pieces of text and the names in its holes, in turn.
@@ -6716,7 +6792,12 @@ impl Evaluator {
 				variants::made(self, callee as Function, call.arguments, scope, at)
 			};
 		}
-		let count = self.templated_arguments(declared, call.arguments, scope);
+		let count = self.templated_arguments(
+			declared,
+			self.functions.try_index(callee as Function).or_panic().scope,
+			call.arguments,
+			scope,
+		);
 		if self.flow != flow::RUNTIME && self.infers(callee.id(), count) {
 			self.pending.truncate(self.pending.len - count);
 			return self.actual(at);
@@ -7263,7 +7344,22 @@ impl Evaluator {
 	}
 
 	method& field_index(ty: usize, name: str) -> Option<usize> {
-		let body = self.types.all.try_index(ty).or_panic().body;
+		let info = self.types.all.try_index(ty).or_panic();
+		if info.is_tuple() {
+			let place: usize = 0;
+			for i in 0..name.len {
+				if !is_digit(name[i]) || place > info.count {
+					return Option::None();
+				}
+				place = place * 10 + (name[i] - 48).into_usize();
+			}
+			return if name.len != 0 && place < info.count {
+				Option::Some(place)
+			} else {
+				Option::None()
+			};
+		}
+		let body = info.body;
 		for i in 0..self.tree.count(body) {
 			if self.binding(body, i).name == name {
 				return Option::Some(i);

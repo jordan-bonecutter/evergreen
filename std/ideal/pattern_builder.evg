@@ -3,11 +3,12 @@
 type PatternBuilder = struct {
 	names: list(list(Byte));
 	payloads: list(list(type));
+	spreads: list(Boolean);
 };
 
 impl PatternBuilder {
 	ideal fn new() -> PatternBuilder {
-		PatternBuilder { names: [], payloads: [] }
+		PatternBuilder { names: [], payloads: [], spreads: [] }
 	}
 
 	/// The builder with a variant `name` after the others, holding the one type in `payload`,
@@ -15,7 +16,23 @@ impl PatternBuilder {
 	ideal fn add_variant(self: Self, name: list(Byte), payload: list(type)) -> PatternBuilder
 		where !self.has(name)
 	{
-		PatternBuilder { names: self.names ++ [name], payloads: self.payloads ++ [payload] }
+		PatternBuilder {
+			names: self.names ++ [name],
+			payloads: self.payloads ++ [payload],
+			spreads: self.spreads ++ [false],
+		}
+	}
+
+	/// The builder with a variant `name` after the others, holding a `payload` struct and made
+	/// by a constructor taking that struct's fields, in order, as `X::Refused(4, 9, text)`.
+	ideal fn add_variant_by_fields(self: Self, name: list(Byte), payload: type) -> PatternBuilder
+		where !self.has(name)
+	{
+		PatternBuilder {
+			names: self.names ++ [name],
+			payloads: self.payloads ++ [[payload]],
+			spreads: self.spreads ++ [true],
+		}
 	}
 
 	ideal fn has(self: Self, name: list(Byte)) -> Boolean {
@@ -27,6 +44,6 @@ impl PatternBuilder {
 	}
 
 	ideal fn build(self: Self) -> type {
-		pattern_from(self.names, self.payloads)
+		pattern_from(self.names, self.payloads, self.spreads)
 	}
 }

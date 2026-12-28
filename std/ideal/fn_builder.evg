@@ -1,9 +1,11 @@
 use std::ideal::argument::Argument;
+use std::ideal::arm::Arm;
 use std::ideal::step::Step;
 
 /// A function written in ideal code: its parameters and result are types, and its body a
-/// sequence of formers, each a call or the struct it gives, whose arguments are the function's
-/// parameters, their fields, or text. `build` makes it, checked as a written function is; a
+/// sequence of formers, each a call, the struct it gives, or a `match` whose arms run formers of
+/// their own, whose arguments are the function's parameters, their fields, a matched payload,
+/// or text. `build` makes it, checked as a written function is; a
 /// fold is an ideal `for` adding a former per item.
 type FnBuilder = struct {
 	parameters: list(type);
@@ -18,7 +20,7 @@ impl FnBuilder {
 
 	/// The builder with a call of `callee` with `arguments` after its other formers.
 	ideal fn call(self: Self, callee: fn, arguments: list(Argument)) -> FnBuilder {
-		let step = Step { callee: callee, arguments: arguments, made: (), fields: [] };
+		let step = Step { callee: callee, arguments: arguments, made: (), fields: [], arms: [] };
 		FnBuilder { parameters: self.parameters, result: self.result, steps: self.steps ++ [step] }
 	}
 
@@ -43,6 +45,20 @@ impl FnBuilder {
 			arguments: arguments,
 			made: made,
 			fields: fields,
+			arms: [],
+		};
+		FnBuilder { parameters: self.parameters, result: self.result, steps: self.steps ++ [step] }
+	}
+
+	/// The builder with a `match` on the parameter at `parameter` after its other formers, each
+	/// arm run for its variant, proven to cover every variant as a written `match` is.
+	ideal fn match_on(self: Self, parameter: Integer, arms: list(Arm)) -> FnBuilder {
+		let step = Step {
+			callee: FnBuilder::new,
+			arguments: [Argument::parameter(parameter)],
+			made: (),
+			fields: [],
+			arms: arms,
 		};
 		FnBuilder { parameters: self.parameters, result: self.result, steps: self.steps ++ [step] }
 	}

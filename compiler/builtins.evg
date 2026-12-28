@@ -295,28 +295,35 @@ fn struct_from(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: us
 
 /// The pattern whose variants are named by `names`, each holding the one type its list in
 /// `payloads` has or nothing, written as the tree `pattern \{ .. \}` writes so it is the declared
-/// pattern, node for node.
+/// pattern, node for node; a variant `spreads` marks holds a struct and is made by a constructor
+/// taking that struct's fields.
 fn pattern_from(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: usize) -> Value {
-	if evaluator.tree.count(arguments) != 2 {
+	if evaluator.tree.count(arguments) != 3 {
 		return evaluator.error(
 			evaluator.sited(at),
-			"`pattern_from` takes a list of names and a list of payloads",
+			"`pattern_from` takes a list of names, a list of payloads and a list of spreads",
 		);
 	}
 	let names = evaluator.eval(evaluator.binding(arguments, 0).value, scope);
 	let payloads = evaluator.eval(evaluator.binding(arguments, 1).value, scope);
+	let spreads = evaluator.eval(evaluator.binding(arguments, 2).value, scope);
 	if evaluator.flow == flow::RUNTIME {
 		return Value::Unit();
 	}
 	let site = evaluator.sited(at);
-	if !(names is List) || !(payloads is List) {
-		return evaluator.error(site, "`pattern_from` takes a list of names and a list of payloads");
-	}
-	let count = evaluator.store.len(names as List);
-	if evaluator.store.len(payloads as List) != count {
+	if !(names is List) || !(payloads is List) || !(spreads is List) {
 		return evaluator.error(
 			site,
-			"`pattern_from` has {count} names and {evaluator.store.len(payloads as List)} payloads",
+			"`pattern_from` takes a list of names, a list of payloads and a list of spreads",
+		);
+	}
+	let count = evaluator.store.len(names as List);
+	if evaluator.store.len(payloads as List) != count
+		|| evaluator.store.len(spreads as List) != count
+	{
+		return evaluator.error(
+			site,
+			"`pattern_from` has {count} names, {evaluator.store.len(payloads as List)} payloads and {evaluator.store.len(spreads as List)} spreads",
 		);
 	}
 	if count == 0 || count > 256 {
@@ -324,6 +331,7 @@ fn pattern_from(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: u
 	}
 	let variants = Vec<Token>::new();
 	let held = Vec<usize>::new();
+	let spread = Vec<usize>::new();
 	for i in 0..count {
 		let text = String::new();
 		if !evaluator.bytes_into(evaluator.store.item(names as List, i), &mut text.bytes)
@@ -347,6 +355,7 @@ fn pattern_from(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: u
 			);
 		}
 		let carried: usize = NONE;
+		let fields: usize = Tree::EMPTY;
 		if evaluator.store.len(payload as List) == 1 {
 			let ty = evaluator.store.item(payload as List, 0);
 			if !ty.is_type() {
@@ -357,12 +366,21 @@ fn pattern_from(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: u
 			}
 			let id = if ty is Unit { evaluator.types.unit } else { ty.id() };
 			carried = evaluator.tree.known(id, at);
+			let spreading = evaluator.store.item(spreads as List, i);
+			if spreading is Boolean && spreading.truth() {
+				let spread_fields = spread_of(evaluator, id, text.as_str(), site, at);
+				if spread_fields is None {
+					return Value::Unit();
+				}
+				fields = spread_fields as Some;
+			}
 		}
 		variants.push(Token::marker(WORD, at, text.leak().as_str()));
 		held.push(carried);
+		spread.push(fields);
 	}
 	let body = Body::of(
-		&evaluator.tree.expect(evaluator.tree.pattern(&variants, &held, at), STRUCT)
+		&evaluator.tree.expect(evaluator.tree.pattern(&variants, &held, &spread, at), STRUCT)
 	);
 	let made = evaluator.structure(body, scope);
 	if made is Type {
@@ -370,6 +388,39 @@ fn pattern_from(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: u
 		evaluator.types.all.try_index(made as Type).or_panic().written = body.items;
 	}
 	made
+}
+
+/// The fields of the struct `id` a variant `name` holds, as the bindings its constructor takes
+/// for parameters.
+fn spread_of(
+	evaluator: &mut Evaluator,
+	id: usize,
+	name: str,
+	site: usize,
+	at: usize,
+) -> Option<usize> {
+	let info = *evaluator.types.all.try_index(id).or_panic();
+	if info.kind != TypeInfo::STRUCT || info.body == 0 || info.is_tuple() {
+		evaluator.error(
+			site,
+			"the variant `{name}` is made from the fields of what it holds, and `{evaluator.types.show(id)}` is not a struct",
+		);
+		return Option::None();
+	}
+	let fields = evaluator.fields(id, at);
+	let bindings = Vec<usize>::new();
+	for f in 0..fields.count {
+		let field = evaluator.types.field(fields, f);
+		if field.name == "result" || field.name == "self" {
+			evaluator.error(
+				site,
+				"the variant `{name}` is made from its payload's fields, and a field named `{field.name}` cannot be a parameter of its constructor",
+			);
+			return Option::None();
+		}
+		bindings.push(evaluator.tree.bound(field.name, evaluator.tree.known(field.ty, at), at));
+	}
+	Option::Some(evaluator.tree.list(&bindings))
 }
 
 /// A builtin that reads a trait's members or a type's: each argument is evaluated, a type by

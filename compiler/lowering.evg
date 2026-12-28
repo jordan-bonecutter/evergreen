@@ -5413,10 +5413,29 @@ impl Lowering {
 		if signature.parameters.count != count {
 			self.fail(
 				at,
-				"`{self.typing.spoken(function, at)}` takes {signature.parameters.count} arguments, found {count}",
+				"`{self.typing.spoken(function, at)}` takes {signature.parameters.count} arguments{self.parameter_names(function)}, found {count}",
 			);
 		}
 		signature
+	}
+
+	/// The names of `function`'s parameters as an arity refusal lists them, as in ``, `got` and
+	/// `wanted``; nothing when one is unnamed.
+	method& parameter_names(function: usize) -> String {
+		let parameters = self.typing.evaluator.tree.declarations
+			.try_index(self.typing.evaluator.functions.try_index(function).or_panic().declaration)
+			.or_panic().parameters;
+		let count = self.typing.evaluator.tree.count(parameters);
+		let text = String::new();
+		for i in 0..count {
+			let name = self.typing.evaluator.binding(parameters, i).name;
+			if name.len == 0 {
+				return String::new();
+			}
+			text.push_str(if i == 0 { ", " } else if i + 1 == count { " and " } else { ", " });
+			text.push_str("`{name}`".as_str());
+		}
+		text
 	}
 
 	mut method& call(function: usize, count: usize, at: usize) -> Operand {
