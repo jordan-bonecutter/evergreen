@@ -2582,12 +2582,27 @@ impl Evaluator {
 			}
 			self.seals.push(wanted);
 		}
+		if self.closable(of) && !self.promises_close(bounds, scope) {
+			self.fail(
+				self.tree.declarations.try_index(declaration).or_panic().at,
+				"`{(self.tree.declarations.try_index(declaration) as Some).name}` returns a `{self.types.show(of)}`, which implements `Close`, so it has no implicit end: its caller must be able to close it, so say `+ Close` in the `impl` it returns",
+			);
+		}
 		let name = self.sealed_name(id);
 		self.types.all.try_index(made).or_panic().name = name;
 		self.seals.push(0);
 		self.sealed.insert(made, start);
 		self.opaques.insert(id, made);
 		made
+	}
+
+	mut method& promises_close(bounds: usize, scope: usize) -> bool {
+		for i in 0..self.tree.count(bounds) {
+			if self.closing(self.type_at(self.tree.item(bounds, i), scope)) {
+				return true;
+			}
+		}
+		false
 	}
 
 	mut method& sealed_name(id: usize) -> str {

@@ -1,0 +1,43 @@
+type Handle = struct {
+	fd: isize;
+};
+
+impl Close for Handle {
+	type Fault = isize;
+
+	method close() -> Result<(), isize> {
+		print("handle {self.fd} closed\n");
+		if self.fd < 0 { Result::Err(self.fd) } else { Result::Ok(()) }
+	}
+}
+
+trait Named {
+	method& name() -> str;
+}
+
+type Holder = struct {
+	handle: Handle;
+};
+
+impl Named for Holder {
+	method& name() -> str {
+		"holder"
+	}
+}
+
+fn make(fd: isize) -> impl Named + Close {
+	Holder { handle: Handle { fd: fd } }
+}
+
+fn finish<T: Close>(value: T) -> Result<(), T::Fault> {
+	value.close()
+}
+
+fn main() {
+	let first = make(3);
+	print("{first.name()}\n");
+	print("closed directly: {first.close() is Ok}\n");
+	let second = make(-4);
+	let closed = finish(second);
+	print("closed through a bound: {closed is Err && (closed as Err) == -4}\n");
+}
