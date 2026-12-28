@@ -13,5 +13,8 @@ for probe in "$here"/probes/*.evg; do
 	name=$(basename "$probe" .evg)
 	(cd "$here" && ! "$compiler" "probes/$name.evg" --root "$root" -o "$out/$name" 2>&1) | cmp - "$here/probes/$name.err"
 done
-(cd "$here/probes/three_states" && ! "$compiler" main.evg --root "$root" -o "$out/three_states" 2>&1) | cmp - "$here/probes/three_states.err"
-echo "esoteric ok: primes, busy beavers, squares and friends are proven, and the probes still refuse"
+for probe in "$here"/probes/*/; do
+	name=$(basename "$probe")
+	(cd "$probe" && ! "$compiler" main.evg --root "$root" -o "$out/$name" 2>&1) | cmp - "$here/probes/$name.err"
+done
+echo "esoteric ok: primes, squares and friends are proven, busy beavers meet their definition, and the probes still refuse"
