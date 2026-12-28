@@ -148,13 +148,15 @@ static word offered(const char *name) {
 }
 
 void *load(const char *path, const char *name) {
-	static char file[1 << 20];
+	static char file[8 << 20];
 	long descriptor = system(56, -100, (long)path, 0, 0, 0, 0);
 	if (descriptor < 0)
 		stop("cannot open", path);
 	long size = 0, got;
 	while ((got = system(63, descriptor, (long)file + size, sizeof file - size, 0, 0, 0)) > 0)
 		size += got;
+	if (size == sizeof file)
+		stop("the library is larger than the loader's buffer", path);
 	struct header *header = (struct header *)file;
 	struct segment *segments = (struct segment *)(file + header->segments_at);
 	word span = 0;

@@ -47,7 +47,8 @@ static int unsupported(void) {
 	return 38;
 }
 
-char **environ;
+static char *no_environment[] = { 0 };
+char **environ = no_environment;
 
 static unsigned long arena[4096];
 static unsigned long arena_used;
