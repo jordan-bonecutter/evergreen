@@ -20,7 +20,14 @@ impl FnBuilder {
 
 	/// The builder with a call of `callee` with `arguments` after its other formers.
 	ideal fn call(self: Self, callee: fn, arguments: list(Argument)) -> FnBuilder {
-		let step = Step { callee: callee, arguments: arguments, made: (), fields: [], arms: [] };
+		let step = Step {
+			callee: callee,
+			arguments: arguments,
+			made: (),
+			fields: [],
+			arms: [],
+			bound: [],
+		};
 		FnBuilder { parameters: self.parameters, result: self.result, steps: self.steps ++ [step] }
 	}
 
@@ -46,6 +53,7 @@ impl FnBuilder {
 			made: made,
 			fields: fields,
 			arms: [],
+			bound: [],
 		};
 		FnBuilder { parameters: self.parameters, result: self.result, steps: self.steps ++ [step] }
 	}
@@ -59,6 +67,41 @@ impl FnBuilder {
 			made: (),
 			fields: [],
 			arms: arms,
+			bound: [],
+		};
+		FnBuilder { parameters: self.parameters, result: self.result, steps: self.steps ++ [step] }
+	}
+
+	/// The builder with a call of `callee` with `arguments` whose value is the local `name`,
+	/// which later formers read as `Argument::local(name)`.
+	ideal fn bind(
+		self: Self,
+		name: list(Byte),
+		callee: fn,
+		arguments: list(Argument),
+	) -> FnBuilder {
+		let step = Step {
+			callee: callee,
+			arguments: arguments,
+			made: (),
+			fields: [],
+			arms: [],
+			bound: name,
+		};
+		FnBuilder { parameters: self.parameters, result: self.result, steps: self.steps ++ [step] }
+	}
+
+	/// The builder with a `match` on `subject` after its other formers: a parameter, a field of
+	/// one, a payload or a local; each arm is run for its variant, and one that returns ends the
+	/// function.
+	ideal fn match_value(self: Self, subject: Argument, arms: list(Arm)) -> FnBuilder {
+		let step = Step {
+			callee: FnBuilder::new,
+			arguments: [subject],
+			made: (),
+			fields: [],
+			arms: arms,
+			bound: [],
 		};
 		FnBuilder { parameters: self.parameters, result: self.result, steps: self.steps ++ [step] }
 	}

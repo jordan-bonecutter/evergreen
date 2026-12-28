@@ -2,6 +2,7 @@ use held::held;
 use evaluator::Evaluator;
 use flow;
 use node::*;
+use symbol::Symbol;
 use tree::Tree;
 use value::Value;
 
@@ -47,17 +48,18 @@ fn function_from(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: 
 			evaluator.tree.bound(name, evaluator.tree.known(evaluator.as_type(ty, at), at), at)
 		);
 	}
+	let returned = evaluator.as_type(result, at);
 	let statements = Vec<usize>::new();
+	let locals = Vec<String>::new();
 	let total = evaluator.store.len(steps as List);
 	for k in 0..total {
 		let step = evaluator.store.item(steps as List, k);
-		let made = former(evaluator, step, "{k}", count, held, site, at);
+		let made = former(evaluator, step, "{k}", count, held, &mut locals, returned, site, at);
 		if made is None {
 			return Value::Unit();
 		}
 		statements.push(made as Some);
 	}
-	let returned = evaluator.as_type(result, at);
 	let tail: usize = NONE;
 	if returned != evaluator.types.unit && statements.len != 0 {
 		tail = statements.pop().or_panic();
@@ -74,14 +76,56 @@ fn function_from(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: 
 	)
 }
 
-/// The expression of one step: the call it makes, the struct it gives, or its `match`. `k`
-/// tells it from every other step, so the names it binds are its own.
+/// The statement of one step: its expression, or, when the step is `bound` to a name, a `let`
+/// of that name a later step reads as `Argument::local`. `locals` holds the names bound so far.
 fn former(
 	evaluator: &mut Evaluator,
 	step: Value,
 	k: String,
 	count: usize,
 	held: usize,
+	locals: &mut Vec<String>,
+	returned: usize,
+	site: usize,
+	at: usize,
+) -> Option<usize> {
+	let made = expression(evaluator, step, k, count, held, locals, returned, site, at)?;
+	let name = String::new();
+	evaluator.bytes_into(step_part(evaluator, step, "bound"), &mut name.bytes);
+	if name.len() == 0 {
+		return Option::Some(made);
+	}
+	let spelled = local_name(name.as_str()).leak().as_str();
+	locals.push(name);
+	Option::Some(
+		evaluator.tree.add(Node {
+			kind: LET,
+			at: at,
+			payload: Let {
+				name: spelled,
+				annotation: NONE,
+				value: made,
+				code: Symbol::of(spelled).code,
+			},
+		})
+	)
+}
+
+/// The name a built function's local `name` has in the tree, which no source can spell.
+fn local_name(name: str) -> String {
+	"~local~{name}"
+}
+
+/// The expression of one step: the call it makes, the struct it gives, or its `match`. `k`
+/// tells it from every other step, so the names it binds are its own.
+fn expression(
+	evaluator: &mut Evaluator,
+	step: Value,
+	k: String,
+	count: usize,
+	held: usize,
+	locals: &mut Vec<String>,
+	returned: usize,
 	site: usize,
 	at: usize,
 ) -> Option<usize> {
@@ -104,6 +148,9 @@ fn former(
 		);
 		return Option::None();
 	}
+	if !lent_once(evaluator, given as List, site) {
+		return Option::None();
+	}
 	let values = Vec<usize>::new();
 	for i in 0..evaluator.store.len(given as List) {
 		let argument = argued(
@@ -111,6 +158,7 @@ fn former(
 			evaluator.store.item(given as List, i),
 			count,
 			held,
+			locals,
 			"~value{k}~{i}",
 			site,
 			at,
@@ -121,7 +169,18 @@ fn former(
 		values.push(argument as Some);
 	}
 	if evaluator.store.len(arms as List) != 0 {
-		return matched(evaluator, arms as List, &values, &k, count, held, site, at);
+		return matched(
+			evaluator,
+			arms as List,
+			&values,
+			&k,
+			count,
+			held,
+			locals,
+			returned,
+			site,
+			at,
+		);
 	}
 	let shape = evaluator.store.len(fields as List);
 	if shape != 0 {
@@ -175,7 +234,9 @@ fn former(
 }
 
 /// The `match` a step makes on its one value, each arm a block of its own steps, written as the
-/// tree a written `match` is, so it is checked and proven to cover every variant as one is.
+/// tree a written `match` is, so it is checked and proven to cover every variant as one is. An
+/// arm that `returns` ends the function with the value of its last step, as a written arm
+/// ending in `return` does; the locals an arm binds are its own.
 fn matched(
 	evaluator: &mut Evaluator,
 	arms: usize,
@@ -183,6 +244,8 @@ fn matched(
 	k: &String,
 	count: usize,
 	held: usize,
+	locals: &mut Vec<String>,
+	returned: usize,
 	site: usize,
 	at: usize,
 ) -> Option<usize> {
@@ -193,7 +256,10 @@ fn matched(
 		NONE
 	};
 	if kind != NAME && kind != FIELD {
-		evaluator.error(site, "a built `match` reads a parameter, a field of one or a payload");
+		evaluator.error(
+			site,
+			"a built `match` reads a parameter, a field of one, a payload or a local",
+		);
 		return Option::None();
 	}
 	let subject = *lone.or_panic();
@@ -216,14 +282,52 @@ fn matched(
 		}
 		let statements = Vec<usize>::new();
 		let reads = false;
+		let outer = locals.len;
 		for j in 0..evaluator.store.len(steps as List) {
 			let inner = evaluator.store.item(steps as List, j);
 			reads = reads || payload_read(evaluator, inner);
-			let made = former(evaluator, inner, "{k}~{a}~{j}", count, held, site, at);
+			let made = former(
+				evaluator,
+				inner,
+				"{k}~{a}~{j}",
+				count,
+				held,
+				locals,
+				returned,
+				site,
+				at,
+			);
 			if made is None {
 				return Option::None();
 			}
 			statements.push(made as Some);
+		}
+		while locals.len > outer {
+			locals.pop();
+		}
+		let returns = step_part(evaluator, arm, "returns");
+		if returns is Boolean && returns.truth() && evaluator.store.len(steps as List) != 0 {
+			let last = evaluator.store.item(steps as List, evaluator.store.len(steps as List) - 1);
+			if !returns_as(evaluator, last, returned, name.as_str(), site) {
+				return Option::None();
+			}
+		}
+		if returns is Boolean && returns.truth() {
+			let last = statements.pop();
+			if last is None {
+				evaluator.error(
+					site,
+					"the built `match` arm for `{name}` returns, so it needs a step whose value it returns",
+				);
+				return Option::None();
+			}
+			statements.push(
+				evaluator.tree.add(Node {
+					kind: RETURN,
+					at: at,
+					payload: Return { value: last as Some },
+				})
+			);
 		}
 		let body = evaluator.tree.block(&statements, NONE, at);
 		let bound = if reads { "~payload" } else { "_" };
@@ -233,6 +337,71 @@ fn matched(
 		);
 	}
 	Option::Some(evaluator.tree.arms(&mut tests, &mut blocks, at))
+}
+
+/// Whether the last step of the returning arm for `variant` gives the function's `returned`
+/// type, when the function it calls says what it gives; refused, naming both, when it does not.
+fn returns_as(
+	evaluator: &mut Evaluator,
+	step: Value,
+	returned: usize,
+	variant: str,
+	site: usize,
+) -> bool {
+	let callee = step_part(evaluator, step, "callee");
+	let fields = step_part(evaluator, step, "fields");
+	if !(callee is Function) || !(fields is List) || evaluator.store.len(fields as List) != 0 {
+		return true;
+	}
+	let id = callee.id();
+	let declaration = evaluator.functions.try_index(id).or_panic().declaration;
+	if evaluator.tree.declarations.try_index(declaration).or_panic().generic {
+		return true;
+	}
+	let signature = evaluator.signature(id);
+	if signature.result == 0 || signature.result == returned || signature.constant == returned {
+		return true;
+	}
+	evaluator.error(
+		site,
+		"the built `match` arm for `{variant}` returns what its last step gives, a `{evaluator.types.show(signature.result)}`, from a function that gives a `{evaluator.types.show(returned)}`",
+	);
+	false
+}
+
+/// Whether no field of a parameter that a step's `arguments` lend as `&mut` is passed to that
+/// step again; refused, naming the field, when one is.
+fn lent_once(evaluator: &mut Evaluator, arguments: usize, site: usize) -> bool {
+	let total = evaluator.store.len(arguments);
+	for i in 0..total {
+		let first = evaluator.store.item(arguments, i);
+		let from = step_part(evaluator, first, "from");
+		if from.is_integer() && from.number().low == 9 {
+			let index = step_part(evaluator, first, "parameter");
+			let field = String::new();
+			evaluator.bytes_into(step_part(evaluator, first, "field"), &mut field.bytes);
+			for j in 0..total {
+				let other = evaluator.store.item(arguments, j);
+				let kind = step_part(evaluator, other, "from");
+				let same = String::new();
+				evaluator.bytes_into(step_part(evaluator, other, "field"), &mut same.bytes);
+				let reads = kind.is_integer()
+					&& (kind.number().low == 1 || kind.number().low == 2 || kind.number().low == 9);
+				if j != i
+					&& reads
+					&& step_part(evaluator, other, "parameter").number().low == index.number().low
+					&& same.as_str() == field.as_str()
+				{
+					evaluator.error(
+						site,
+						"a built call lends the field `{field}` of parameter {index.number().low} as `&mut` and passes it again: a field lent as `&mut` goes to one argument of a call",
+					);
+					return false;
+				}
+			}
+		}
+	}
+	true
 }
 
 /// Whether a step passes an arm's payload to what it calls or makes.
@@ -256,6 +425,7 @@ fn argued(
 	given: Value,
 	count: usize,
 	held: usize,
+	locals: &Vec<String>,
 	name: String,
 	site: usize,
 	at: usize,
@@ -317,6 +487,16 @@ fn argued(
 			})
 		);
 	}
+	if kind == 8 {
+		if !locals.contains(&field) {
+			evaluator.error(
+				site,
+				"a built function's argument reads the local `{field}`, which no step before it binds: give that step `.bind(\"{field}\", ..)` first",
+			);
+			return Option::None();
+		}
+		return Option::Some(evaluator.tree.named(local_name(field.as_str()).leak().as_str(), at));
+	}
 	if kind == 7 {
 		let payload = evaluator.tree.named("~payload", at);
 		return Option::Some(
@@ -342,7 +522,7 @@ fn argued(
 	if kind == 1 {
 		return Option::Some(read);
 	}
-	Option::Some(evaluator.tree.lent(read, false, at))
+	Option::Some(evaluator.tree.lent(read, kind == 9, at))
 }
 
 fn step_part(evaluator: &Evaluator, value: Value, name: str) -> Value {

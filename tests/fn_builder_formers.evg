@@ -1,0 +1,68 @@
+use std::ideal::argument::Argument;
+use std::ideal::arm::Arm;
+use std::ideal::fn_builder::FnBuilder;
+
+type Pair = struct {
+	a: u64;
+	b: u64;
+};
+
+type Kind = pattern {
+	Count(u64),
+	Empty,
+};
+
+fn sum(a: u64, b: u64) -> u64 {
+	a + b
+}
+
+fn bump(slot: &mut u64) -> u64 {
+	*slot += 1;
+	*slot
+}
+
+fn zero() -> u64 {
+	0
+}
+
+fn kept(value: u64) -> u64 {
+	value
+}
+
+/// `a + b`, doubled through a local.
+fn doubled(a: u64, b: u64) -> u64
+	= FnBuilder::new([u64, u64], u64)
+		.bind("s", sum, [Argument::parameter(0), Argument::parameter(1)])
+		.call(sum, [Argument::local("s"), Argument::local("s")])
+		.build();
+
+/// The number held, or 0: the `Some` arm returns early.
+fn held(value: Option<u64>) -> u64
+	= FnBuilder::new([Option<u64>], u64)
+		.match_value(
+			Argument::parameter(0),
+			[
+				Arm::returning(
+					"Some",
+					FnBuilder::new([], ()).call(kept, [Argument::payload([])]).steps,
+				),
+				Arm::of("None", []),
+			],
+		)
+		.call(zero, [])
+		.build();
+
+/// Bumps `a` through a `&mut` lend, then wraps it as a `Kind::Count` made by its constructor.
+fn bumped(pair: &mut Pair) -> Kind
+	= FnBuilder::new([&mut Pair], Kind)
+		.bind("n", bump, [Argument::lent_mut(0, "a")])
+		.call(Kind::Count, [Argument::local("n")])
+		.build();
+
+fn main() {
+	print("{doubled(3, 4)}\n");
+	print("{held(Option<u64>::Some(9))} {held(Option<u64>::None())}\n");
+	let pair = Pair { a: 1, b: 2 };
+	let made = bumped(&mut pair);
+	print("{pair.a} {made is Count}\n");
+}
