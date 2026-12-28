@@ -81,10 +81,11 @@ program and target being checked. A program built for several targets
 | workspace symbols over the repository (3 MB) | none | 25 ms |
 | memory | | server 41 MB; the largest check child 207 MB (the compiler) |
 
-Everything runs in forked children of a single-threaded server that waits
-on stdin and the running check with `epoll`, so typing never waits for a
-check. A request costs a fork plus parsing the current file; requests are
-answered one at a time.
+Everything runs in forked children of a single-threaded server whose
+`std::async` executor waits on stdin, the running check and each request's
+child, so typing never waits for a check or a request. A request costs two
+forks (its own child, then one per attempt inside it) plus parsing the
+current file; requests are answered as their children finish.
 
 ## Bugs found and fixed
 
