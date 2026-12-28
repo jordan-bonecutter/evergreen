@@ -1,0 +1,703 @@
+use std::async::step::Step;
+use std::http::chunks::write_chunk;
+use std::http::event::Event;
+use std::http::framing::Framing;
+use std::http::framing::hexadecimal;
+use std::http::head::after;
+use std::http::head::is_token;
+use std::http::head::is_value;
+use std::http::head::is_visible;
+use std::http::head::line_of;
+use std::http::head::parse_status;
+use std::http::head::version;
+use std::http::http_wire_error::HttpWireError;
+use std::http::limits::Limits;
+use std::http::method::Method;
+use std::http::reading::Reading;
+use std::http::role::Role;
+use std::http::seen::Seen;
+use std::http::sending::Sending;
+use std::http::spool::Spool;
+use std::http::version::Version;
+use std::http::want::Want;
+use std::result::Result;
+use std::str::until;
+
+const LONGEST_LINE = 4096;
+
+/// One HTTP/1 connection without its socket, both ways. The peer's bytes come in through
+/// `received` and leave as `Event`s from `next`; events handed to `send` become bytes waiting in
+/// `unsent`. It owns the wire's rules: chunked bodies read and written, Content-Length counted,
+/// which message keeps the connection open. It holds the bytes last received and one line, never
+/// a body. `next` asks for a `Want` while it cannot go on, and gives `None` once no message more
+/// comes on this connection.
+type Session = struct {
+	role: Role;
+	limits: Limits;
+	inbox: Spool;
+	line: String;
+	whole: bool;
+	reading: Reading;
+	seen: Seen;
+	head: usize;
+	room: usize;
+	interim: bool;
+	empty: bool;
+	hung_up: bool;
+	outbox: Spool;
+	sending: Sending;
+	told: Seen;
+	quiet: bool;
+	closing: bool;
+	asked: Vec<String>;
+	answered: usize;
+};
+
+fn bare(line: str) -> str {
+	let text = if line.len != 0 && line.data[line.len - 1] == '\n' {
+		line.slice(0, line.len - 1)
+	} else {
+		line
+	};
+	line_of(text)
+}
+
+fn no_body(status: u16) -> bool {
+	status < 200 || status == 204 || status == 304
+}
+
+/// The status a response's `Began` text starts with, when the text is a status and a reason.
+fn status_of(text: str) -> Option<u16>
+	ensures result is Some => 100 <= (result as Some) && (result as Some) <= 999
+{
+	let code = parse_status(text.slice(0, until(text, " ")))?;
+	if code < 100 || code > 999 || !is_value(text) {
+		return Option::None();
+	}
+	Option::Some(code)
+}
+
+fn give(event: Event) -> Result<Option<Step<Want, Option<Event>>>, HttpWireError> {
+	Result::Ok(Option::Some(Step<Want, Option<Event>>::Done(Option<Event>::Some(event))))
+}
+
+fn wanting(want: Want) -> Result<Option<Step<Want, Option<Event>>>, HttpWireError> {
+	Result::Ok(Option::Some(Step<Want, Option<Event>>::Again(want)))
+}
+
+impl Session {
+	/// The server's end: it reads requests and writes their responses, in order.
+	fn server(limits: Limits) -> Self {
+		Self::new(Role::Server(), limits)
+	}
+
+	/// The client's end: it writes requests and reads their responses, in order.
+	fn client(limits: Limits) -> Self {
+		Self::new(Role::Client(), limits)
+	}
+
+	fn new(role: Role, limits: Limits) -> Self {
+		Self {
+			role: role,
+			limits: limits,
+			inbox: Spool::new(),
+			line: String::new(),
+			whole: false,
+			reading: Reading::Start(),
+			seen: Seen::new(Version::Http11()),
+			head: 0,
+			room: limits.body,
+			interim: false,
+			empty: false,
+			hung_up: false,
+			outbox: Spool::new(),
+			sending: Sending::Idle(),
+			told: Seen::new(Version::Http11()),
+			quiet: false,
+			closing: false,
+			asked: Vec<String>::new(),
+			answered: 0,
+		}
+	}
+
+	/// Caps each message's head and body at `limits` from the next message on.
+	mut method& limit(limits: Limits) {
+		self.limits = limits;
+		self.room = limits.body;
+	}
+
+	method& unsent() -> str {
+		self.outbox.rest()
+	}
+
+	mut method& sent(count: usize) {
+		self.outbox.used(count);
+	}
+
+	mut method& received(bytes: str) {
+		self.inbox.push(bytes);
+	}
+
+	/// The peer will send nothing more: a body running to the close ends, any other message
+	/// half read is `EndedEarly`.
+	mut method& peer_closed() {
+		self.hung_up = true;
+	}
+
+	/// How many received bytes no event has used yet: the start of a next message.
+	method& unread() -> usize {
+		self.inbox.len()
+	}
+
+	/// The bytes this session holds on the way in: the last bytes received and the line being
+	/// read. A body passes through as `Chunk`s of what was received and is never gathered.
+	method& held() -> usize {
+		self.inbox.bytes.len() + self.line.len()
+	}
+
+	/// Whether part of a message has come in and its `Ended` has not been given.
+	method& in_message() -> bool {
+		self.head != 0 || !(self.reading is Start || self.reading is Over)
+	}
+
+	/// Whether the connection stays open after the messages under way.
+	method& keeps_alive() -> bool {
+		!self.closing
+	}
+
+	/// Tells a client's session that a request for `method` went out some other way, so the
+	/// response to it is read as its answer.
+	mut method& awaiting(method: str) {
+		self.asked.push("{method}");
+	}
+
+	mut method& fail<T>(error: HttpWireError) -> Result<T, HttpWireError> {
+		self.reading = Reading::Over();
+		self.closing = true;
+		Result::Err(error)
+	}
+
+	method& reads_requests() -> bool {
+		self.role is Server
+	}
+
+	method& pending() -> Option<str> {
+		let asked = self.asked.try_index(self.answered)?;
+		Option::Some(asked.as_str())
+	}
+
+	mut method& answer() {
+		self.answered += 1;
+		if self.answered >= self.asked.len {
+			self.asked.clear();
+			self.answered = 0;
+		}
+	}
+
+	method& finished() -> bool {
+		self.closing
+			&& self.reading is Start
+			&& self.head == 0
+			&& (self.reads_requests() || self.pending() is None)
+	}
+
+	/// The next event of the message coming in, once what was sent is written and enough bytes
+	/// have come; `None` when no message more comes on this connection.
+	mut method& next() -> Result<Step<Want, Option<Event>>, HttpWireError> {
+		if self.outbox.len() != 0 {
+			return Result::Ok(Step<Want, Option<Event>>::Again(Want::Send()));
+		}
+		while true {
+			if self.finished() {
+				self.reading = Reading::Over();
+			}
+			let read = match self.reading {
+				Start => self.start(),
+				Heading => self.heading(),
+				Counted(left) => self.counted(left),
+				ToClose => self.to_close(),
+				ChunkSize => self.chunk_size(),
+				ChunkData(left) => self.chunk_data(left),
+				ChunkEnd => self.chunk_end(),
+				Trailers => self.trailers(),
+				Ending => self.ending(),
+				Over => Result::Ok(
+					Option::Some(Step<Want, Option<Event>>::Done(Option<Event>::None()))
+				),
+			}?;
+			if read is Some {
+				return Result::Ok(read as Some);
+			}
+		}
+		panic("a loop that never ends was left")
+	}
+
+	/// Takes received bytes into `line` up to its newline, at most `room` of them, and says how
+	/// many it took.
+	mut method& gather(room: usize) -> usize {
+		if self.whole {
+			self.line.clear();
+			self.whole = false;
+		}
+		let rest = self.inbox.rest();
+		let end = until(rest, "\n");
+		let taken = (end + 1).min(rest.len).min(room);
+		self.line.push_str(rest.slice(0, taken));
+		self.inbox.used(taken);
+		self.whole = taken == end + 1;
+		taken
+	}
+
+	/// Gathers a line of the head, `None` while it is not whole.
+	mut method& head_line() -> Result<Option<()>, HttpWireError> {
+		self.head += self.gather(self.limits.head - self.head.min(self.limits.head));
+		if self.whole {
+			return Result::Ok(Option::Some(()));
+		}
+		if self.head >= self.limits.head {
+			return self.fail(HttpWireError::HeadTooLarge());
+		}
+		Result::Ok(Option::None())
+	}
+
+	/// Gathers a line of a chunked body's framing, `None` while it is not whole.
+	mut method& body_line() -> Result<Option<()>, HttpWireError> {
+		let before: usize = if self.whole { 0 } else { self.line.len() };
+		let taken = self.gather(LONGEST_LINE + 1 - before.min(LONGEST_LINE));
+		if self.whole {
+			return Result::Ok(Option::Some(()));
+		}
+		if before + taken > LONGEST_LINE {
+			return self.fail(HttpWireError::BadChunk());
+		}
+		Result::Ok(Option::None())
+	}
+
+	mut method& starved() -> Result<Option<Step<Want, Option<Event>>>, HttpWireError> {
+		if !self.hung_up {
+			return wanting(Want::Receive());
+		}
+		return self.fail(HttpWireError::EndedEarly());
+		Result::Ok(Option::None())
+	}
+
+	mut method& start() -> Result<Option<Step<Want, Option<Event>>>, HttpWireError> {
+		if self.head == 0 && self.inbox.len() == 0 {
+			if self.hung_up {
+				self.reading = Reading::Over();
+				return Result::Ok(Option::None());
+			}
+			return wanting(Want::Receive());
+		}
+		let ready = self.head_line()?;
+		if ready is None {
+			return self.starved();
+		}
+		self.reading = Reading::Heading();
+		if self.reads_requests() {
+			return self.request_line();
+		}
+		self.status_line()
+	}
+
+	mut method& request_line() -> Result<Option<Step<Want, Option<Event>>>, HttpWireError> {
+		let line = bare(self.line.as_str());
+		let method = line.slice(0, until(line, " "));
+		let rest = after(line, method.len);
+		let target = rest.slice(0, until(rest, " "));
+		let minor = version(after(rest, target.len));
+		if !is_token(method) || target.len == 0 || !is_visible(target) {
+			return self.fail(HttpWireError::BadStartLine());
+		}
+		if minor is Err {
+			return self.fail(minor as Err);
+		}
+		self.seen = Seen::new(minor as Ok);
+		self.asked.push("{method}");
+		give(Event::Began((Method(method), target, minor as Ok)))
+	}
+
+	mut method& status_line() -> Result<Option<Step<Want, Option<Event>>>, HttpWireError> {
+		let line = bare(self.line.as_str());
+		let minor = version(line.slice(0, until(line, " ")));
+		let text = after(line, until(line, " "));
+		if minor is Err {
+			return self.fail(minor as Err);
+		}
+		let status = status_of(text);
+		if status is None {
+			return self.fail(HttpWireError::BadStartLine());
+		}
+		let code = status.or(200);
+		self.seen = Seen::new(minor.or(Version::Http11()));
+		self.interim = code < 200 && code != 101;
+		if self.interim {
+			return Result::Ok(Option::None());
+		}
+		let asked = self.pending();
+		if asked is None {
+			return self.fail(HttpWireError::Unasked());
+		}
+		self.empty = no_body(code) || asked.or("") == "HEAD";
+		if code == 101 {
+			self.closing = true;
+		}
+		give(Event::Began((Method(asked.or("")), text, minor.or(Version::Http11()))))
+	}
+
+	mut method& heading() -> Result<Option<Step<Want, Option<Event>>>, HttpWireError> {
+		let ready = self.head_line()?;
+		if ready is None {
+			return self.starved();
+		}
+		let line = bare(self.line.as_str());
+		if line.len == 0 {
+			self.open_in()?;
+			return Result::Ok(Option::None());
+		}
+		let colon = until(line, ":");
+		let name = line.slice(0, colon);
+		let value = after(line, colon).trim();
+		if colon == line.len || !is_token(name) || !is_value(value) {
+			return self.fail(HttpWireError::BadHeader());
+		}
+		if self.interim {
+			return Result::Ok(Option::None());
+		}
+		self.seen.note(name, value);
+		give(Event::Header((name, value)))
+	}
+
+	/// The head is read: what follows is the body its framing says, or the next message.
+	mut method& open_in() -> Result<(), HttpWireError> {
+		self.line.clear();
+		self.whole = true;
+		if self.interim {
+			self.renew();
+			return Result::Ok(());
+		}
+		let framing = self.seen.framing();
+		if framing is Err {
+			return self.fail(framing as Err);
+		}
+		let framed = framing.or(Framing { chunked: false, length: Option<usize>::None() });
+		if self.empty {
+			self.reading = Reading::Ending();
+		} else if framed.chunked {
+			self.reading = Reading::ChunkSize();
+		} else if framed.length is Some {
+			let length = framed.length as Some;
+			if length > self.room {
+				return self.fail(HttpWireError::BodyTooLarge());
+			}
+			self.reading = if length == 0 { Reading::Ending() } else { Reading::Counted(length) };
+		} else {
+			self.reading = if self.reads_requests() {
+				Reading::Ending()
+			} else {
+				Reading::ToClose()
+			};
+		}
+		Result::Ok(())
+	}
+
+	/// Up to `left` received bytes, at most what the body may still take.
+	mut method& piece(left: usize) -> Option<str> {
+		let rest = self.inbox.rest();
+		let count = rest.len.min(left);
+		if count == 0 || count > self.room {
+			return Option::None();
+		}
+		self.inbox.used(count);
+		self.room -= count;
+		Option::Some(rest.slice(0, count))
+	}
+
+	mut method& counted(left: usize) -> Result<Option<Step<Want, Option<Event>>>, HttpWireError> {
+		if self.inbox.len() == 0 {
+			return if self.hung_up {
+				self.fail(HttpWireError::EndedEarly())
+			} else {
+				wanting(Want::Receive())
+			};
+		}
+		let bytes = self.piece(left);
+		if bytes is None {
+			return self.fail(HttpWireError::BodyTooLarge());
+		}
+		let count = (bytes as Some).len;
+		self.reading = if count >= left {
+			Reading::Ending()
+		} else {
+			Reading::Counted(left - count)
+		};
+		give(Event::Chunk(bytes as Some))
+	}
+
+	mut method& to_close() -> Result<Option<Step<Want, Option<Event>>>, HttpWireError> {
+		if self.inbox.len() == 0 {
+			if self.hung_up {
+				self.reading = Reading::Ending();
+				return Result::Ok(Option::None());
+			}
+			return wanting(Want::Receive());
+		}
+		let bytes = self.piece(self.inbox.len());
+		if bytes is None {
+			return self.fail(HttpWireError::BodyTooLarge());
+		}
+		give(Event::Chunk(bytes.or("")))
+	}
+
+	mut method& chunk_size() -> Result<Option<Step<Want, Option<Event>>>, HttpWireError> {
+		let ready = self.body_line()?;
+		if ready is None {
+			return self.starved();
+		}
+		let text = bare(self.line.as_str());
+		let size = hexadecimal(text.slice(0, until(text, ";")).trim());
+		if size is None {
+			return self.fail(HttpWireError::BadChunk());
+		}
+		let length = size.or(0);
+		if length > self.room {
+			return self.fail(HttpWireError::BodyTooLarge());
+		}
+		self.reading = if length == 0 { Reading::Trailers() } else { Reading::ChunkData(length) };
+		Result::Ok(Option::None())
+	}
+
+	mut method& chunk_data(
+		left: usize
+	) -> Result<Option<Step<Want, Option<Event>>>, HttpWireError> {
+		if self.inbox.len() == 0 {
+			return if self.hung_up {
+				self.fail(HttpWireError::EndedEarly())
+			} else {
+				wanting(Want::Receive())
+			};
+		}
+		let bytes = self.piece(left);
+		if bytes is None {
+			return self.fail(HttpWireError::BodyTooLarge());
+		}
+		let count = (bytes as Some).len;
+		self.reading = if count >= left {
+			Reading::ChunkEnd()
+		} else {
+			Reading::ChunkData(left - count)
+		};
+		give(Event::Chunk(bytes as Some))
+	}
+
+	mut method& chunk_end() -> Result<Option<Step<Want, Option<Event>>>, HttpWireError> {
+		let ready = self.body_line()?;
+		if ready is None {
+			return self.starved();
+		}
+		if bare(self.line.as_str()).len != 0 {
+			return self.fail(HttpWireError::BadChunk());
+		}
+		self.reading = Reading::ChunkSize();
+		Result::Ok(Option::None())
+	}
+
+	mut method& trailers() -> Result<Option<Step<Want, Option<Event>>>, HttpWireError> {
+		let ready = self.body_line()?;
+		if ready is None {
+			return self.starved();
+		}
+		let line = bare(self.line.as_str());
+		if line.len == 0 {
+			self.reading = Reading::Ending();
+			return Result::Ok(Option::None());
+		}
+		if line.len > self.room {
+			return self.fail(HttpWireError::BadChunk());
+		}
+		self.room -= line.len.min(self.room);
+		let colon = until(line, ":");
+		let name = line.slice(0, colon);
+		let value = after(line, colon).trim();
+		if colon == line.len || !is_token(name) || !is_value(value) {
+			return self.fail(HttpWireError::BadTrailer());
+		}
+		give(Event::Trailer((name, value)))
+	}
+
+	/// The message coming in has ended: a request is waiting for its answer, a response has
+	/// answered its request, and either may have closed the connection.
+	mut method& ending() -> Result<Option<Step<Want, Option<Event>>>, HttpWireError> {
+		if !self.seen.keeps_alive() {
+			self.closing = true;
+		}
+		if !self.reads_requests() {
+			self.answer();
+		}
+		self.renew();
+		give(Event::Ended())
+	}
+
+	mut method& renew() {
+		self.reading = Reading::Start();
+		self.head = 0;
+		self.room = self.limits.body;
+		self.interim = false;
+		self.empty = false;
+		self.line.clear();
+		self.whole = true;
+	}
+
+	/// Writes `event` of the message going out into `unsent`. A message is `Began`, then
+	/// headers, chunks, trailers and `Ended`, in that order. Chunks with no `Content-Length` or
+	/// `Transfer-Encoding` among the headers go chunked over HTTP/1.1; a response to `HEAD`, a
+	/// 1xx, 204 or 304 drops its chunks.
+	mut method& send(event: Event) -> Result<(), HttpWireError> {
+		match event {
+			Began(start) => self.begin(start.0, start.1, start.2),
+			Header(field) => self.header(field.0, field.1),
+			Chunk(bytes) => self.chunk(bytes),
+			Trailer(field) => self.trailer(field.0, field.1),
+			Ended => self.end(),
+		}
+	}
+
+	mut method& begin(method: Method, text: str, minor: Version) -> Result<(), HttpWireError> {
+		if !(self.sending is Idle) {
+			return Result::Err(HttpWireError::OutOfOrder());
+		}
+		if self.reads_requests() {
+			let status = status_of(text);
+			if status is None {
+				return Result::Err(HttpWireError::BadStartLine());
+			}
+			self.quiet = no_body(status as Some) || self.pending().or("") == "HEAD";
+			self.outbox.push("{minor} {text}\r\n".as_str());
+		} else {
+			let name = *method.base();
+			if !is_token(name) || text.len == 0 || !is_visible(text) {
+				return Result::Err(HttpWireError::BadStartLine());
+			}
+			self.quiet = false;
+			self.asked.push("{name}");
+			self.outbox.push("{name} {text} {minor}\r\n".as_str());
+		}
+		self.told = Seen::new(minor);
+		self.sending = Sending::Heading();
+		Result::Ok(())
+	}
+
+	mut method& header(name: str, value: str) -> Result<(), HttpWireError> {
+		if !(self.sending is Heading) {
+			return Result::Err(HttpWireError::OutOfOrder());
+		}
+		if !is_token(name) || !is_value(value) {
+			return Result::Err(HttpWireError::BadHeader());
+		}
+		self.told.note(name, value);
+		self.outbox.push("{name}: {value}\r\n".as_str());
+		Result::Ok(())
+	}
+
+	/// Ends the head going out, framing the body from the headers sent; `empty` when the message
+	/// ends with no chunk.
+	mut method& open_out(empty: bool) -> Result<(), HttpWireError> {
+		let framed = self.told.framing()?;
+		if self.quiet {
+			self.sending = Sending::Bodiless();
+		} else if framed.chunked {
+			self.sending = Sending::Chunked();
+		} else if framed.length is Some {
+			self.sending = Sending::Counted(framed.length as Some);
+		} else if empty {
+			if self.reads_requests() {
+				self.outbox.push("Content-Length: 0\r\n");
+			}
+			self.sending = Sending::Counted(0);
+		} else if self.told.version is Http11 {
+			self.outbox.push("Transfer-Encoding: chunked\r\n");
+			self.sending = Sending::Chunked();
+		} else if self.reads_requests() {
+			self.closing = true;
+			self.sending = Sending::ToClose();
+		} else {
+			return Result::Err(HttpWireError::Unframed());
+		}
+		self.outbox.push("\r\n");
+		Result::Ok(())
+	}
+
+	mut method& chunk(bytes: str) -> Result<(), HttpWireError> {
+		if self.sending is Heading {
+			self.open_out(false)?;
+		}
+		match self.sending {
+			Counted(left) => {
+				if bytes.len > left {
+					return Result::Err(HttpWireError::Overrun());
+				}
+				self.outbox.push(bytes);
+				self.sending = Sending::Counted(left - bytes.len);
+			}
+			Chunked => {
+				let framed = String::new();
+				write_chunk(bytes, &mut framed);
+				self.outbox.push(framed.as_str());
+			}
+			ToClose => self.outbox.push(bytes),
+			Bodiless => {}
+			_ => {
+				return Result::Err(HttpWireError::OutOfOrder());
+			}
+		}
+		Result::Ok(())
+	}
+
+	mut method& trailer(name: str, value: str) -> Result<(), HttpWireError> {
+		if self.sending is Heading {
+			self.open_out(false)?;
+		}
+		if self.sending is Chunked {
+			self.outbox.push("0\r\n");
+			self.sending = Sending::Trailing();
+		}
+		if self.sending is Bodiless {
+			return Result::Ok(());
+		}
+		if !(self.sending is Trailing) {
+			return Result::Err(HttpWireError::OutOfOrder());
+		}
+		if !is_token(name) || !is_value(value) {
+			return Result::Err(HttpWireError::BadTrailer());
+		}
+		self.outbox.push("{name}: {value}\r\n".as_str());
+		Result::Ok(())
+	}
+
+	mut method& end() -> Result<(), HttpWireError> {
+		if self.sending is Heading {
+			self.open_out(true)?;
+		}
+		match self.sending {
+			Idle => {
+				return Result::Err(HttpWireError::OutOfOrder());
+			}
+			Counted(left) => {
+				if left != 0 {
+					return Result::Err(HttpWireError::Short());
+				}
+			}
+			Chunked => self.outbox.push("0\r\n\r\n"),
+			Trailing => self.outbox.push("\r\n"),
+			_ => {}
+		}
+		self.sending = Sending::Idle();
+		if !self.told.keeps_alive() {
+			self.closing = true;
+		}
+		if self.reads_requests() {
+			self.answer();
+		}
+		Result::Ok(())
+	}
+}

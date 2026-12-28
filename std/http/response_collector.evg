@@ -1,0 +1,53 @@
+use std::http::event::Event;
+use std::http::head::after;
+use std::http::http_wire_error::HttpWireError;
+use std::http::response::Response;
+use std::http::session::status_of;
+use std::result::Result;
+use std::str::until;
+
+/// A whole `Response` folded from a session's events: its body gathered from the chunks, its
+/// trailers dropped.
+type ResponseCollector = struct {
+	response: Option<Response>;
+};
+
+impl ResponseCollector {
+	fn new() -> Self {
+		Self { response: Option<Response>::None() }
+	}
+
+	/// Adds `event` to the response being collected, and gives the response at `Ended`; a
+	/// `Began` whose text is not a status and a reason is `BadStartLine`.
+	mut method& add(event: Event) -> Result<Option<Response>, HttpWireError> {
+		match event {
+			Began(start) => {
+				let status = status_of(start.1);
+				if status is None {
+					return Result::Err(HttpWireError::BadStartLine());
+				}
+				let response = Response::new(status as Some);
+				response.reason = "{after(start.1, until(start.1, " "))}";
+				response.minor = start.2.minor();
+				self.response = Option<Response>::Some(response);
+			}
+			Header(field) => {
+				if self.response is Some {
+					(&mut self.response as Some).headers.add(field.0, field.1);
+				}
+			}
+			Chunk(bytes) => {
+				if self.response is Some {
+					(&mut self.response as Some).body.push_str(bytes);
+				}
+			}
+			Trailer(field) => {}
+			Ended => {
+				if self.response is Some {
+					return Result::Ok(Option::Some(self.response.take()));
+				}
+			}
+		}
+		Result::Ok(Option::None())
+	}
+}

@@ -1,0 +1,47 @@
+use std::async::context::Context;
+use std::async::future::Future;
+use std::async::spawn::Spawn;
+use std::epoll::listener::Listener;
+use std::http::accepting::Accepting;
+use std::http::limits::Limits;
+use std::http::served::Served;
+use std::http::serving::Serving;
+use std::time::duration::Nanoseconds;
+
+/// A task of `serve_async`: the accept loop, or one connection's.
+type ServerTask = pattern {
+	Accepting(Accepting),
+	Serving(Serving),
+};
+
+impl ServerTask {
+	/// The accept loop over `listener`, spawning at most `room` connections, each with `limits`
+	/// and closed after `idle` without progress.
+	fn accepting(listener: Listener, limits: Limits, idle: Nanoseconds, room: usize) -> Self {
+		Self::Accepting(Accepting {
+			listener: Option<Listener>::Some(listener),
+			limits: limits,
+			idle: idle,
+			room: room,
+		})
+	}
+}
+
+impl Future for ServerTask {
+	type Out = Spawn<ServerTask, Served>;
+
+	mut method& poll(context: &mut Context) -> Option<Spawn<ServerTask, Served>> {
+		match self {
+			Accepting(accepting) => accepting.poll(context),
+			Serving(serving) => {
+				let asked = serving.poll(context)?;
+				let served = if asked is Some {
+					Served::Asked(asked as Some)
+				} else {
+					Served::Parted()
+				};
+				Option::Some(Spawn<ServerTask, Served>::Done(served))
+			}
+		}
+	}
+}

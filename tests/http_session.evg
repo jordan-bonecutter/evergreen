@@ -1,0 +1,272 @@
+use std::http::event::Event;
+use std::http::limits::Limits;
+use std::http::method::Method;
+use std::http::session::Session;
+use std::http::version::Version;
+
+fn visible(text: str) -> String {
+	let shown = String::new();
+	for at in 0..text.len {
+		let byte = text.data[at];
+		if byte == '\r' {
+			shown.push_str("\\r");
+		} else if byte == '\n' {
+			shown.push_str("\\n");
+		} else {
+			shown.push(byte);
+		}
+	}
+	shown
+}
+
+fn describe(event: &Event) -> String {
+	match event {
+		Began(start) => "began {*start.0.base()} `{start.1}` {start.2}",
+		Header(field) => "header {field.0}: {field.1}",
+		Chunk(bytes) => "chunk `{visible(*bytes)}`",
+		Trailer(field) => "trailer {field.0}: {field.1}",
+		Ended => "ended",
+	}
+}
+
+/// Hands `session` the transcript `step` bytes at a time, printing each event, until it asks to
+/// send, has no message more or fails; `close` hangs up once the transcript is given.
+fn read(session: &mut Session, transcript: str, step: usize, close: bool) where step > 0 {
+	let at: usize = 0;
+	fact inside = at <= transcript.len;
+	while true {
+		let next = session.next();
+		if next is Err {
+			print("    error: {next as Err} (unread {session.unread()})\n");
+			return;
+		}
+		let stepped = next as Ok;
+		if stepped is Done {
+			let got = stepped as Done;
+			if got is None {
+				print("    no message more (unread {session.unread()})\n");
+				return;
+			}
+			print("    {describe(&(got as Some))}\n");
+		} else if (stepped as Again) is Send {
+			print("    wants to send\n");
+			return;
+		} else if at < transcript.len {
+			let count = step.min(transcript.len - at);
+			session.received(transcript.slice(at, at + count));
+			at += count;
+		} else if close {
+			session.peer_closed();
+			close = false;
+		} else {
+			print("    wants more (unread {session.unread()})\n");
+			return;
+		}
+	}
+}
+
+fn served(transcript: str, limits: Limits, close: bool) {
+	print("server reads {visible(transcript)}\n");
+	let session = Session::server(limits);
+	read(&mut session, transcript, transcript.len.max(1), close);
+	let small = Session::server(limits);
+	print("  one byte at a time:\n");
+	read(&mut small, transcript, 1, close);
+}
+
+fn answered(transcript: str, method: str, close: bool) {
+	print("client reads {visible(transcript)} after {method}\n");
+	let session = Session::client(Limits { head: 200, body: 40 });
+	session.awaiting(method);
+	read(&mut session, transcript, transcript.len.max(1), close);
+}
+
+fn sent(session: &mut Session, event: Event) {
+	let done = session.send(event);
+	if done is Err {
+		print("    refused: {done as Err}\n");
+	}
+}
+
+fn flushed(session: &mut Session) {
+	print("    sends {visible(session.unsent())}\n");
+	session.sent(session.unsent().len);
+}
+
+fn keep_alive() {
+	print("a server answers two requests on one connection, the second chunked with trailers\n");
+	let session = Session::server(Limits::usual());
+	let first = "GET /a HTTP/1.1\r\nHost: x\r\n\r\n";
+	let second = "POST /b HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2;x=y\r\nde\r\n0\r\nGrpc-Status: 0\r\nGrpc-Message: ok\r\n\r\n";
+	read(&mut session, "{first}{second}".as_str(), 1000, false);
+	sent(&mut session, Event::Began((Method("GET"), "200 OK", Version::Http11())));
+	sent(&mut session, Event::Header(("Content-Length", "2")));
+	sent(&mut session, Event::Chunk("hi"));
+	sent(&mut session, Event::Ended());
+	read(&mut session, "", 1, false);
+	flushed(&mut session);
+	read(&mut session, "", 1, false);
+	sent(&mut session, Event::Began((Method("POST"), "200 OK", Version::Http11())));
+	sent(&mut session, Event::Header(("Content-Type", "application/grpc")));
+	sent(&mut session, Event::Chunk("stream"));
+	sent(&mut session, Event::Chunk("ed"));
+	sent(&mut session, Event::Trailer(("Grpc-Status", "0")));
+	sent(&mut session, Event::Ended());
+	flushed(&mut session);
+	print("    keeps alive {session.keeps_alive().into_usize()}\n");
+	read(
+		&mut session,
+		"GET /c HTTP/1.1\r\nConnection: close\r\n\r\nGET /never HTTP/1.1\r\n\r\n",
+		7,
+		false,
+	);
+	sent(&mut session, Event::Began((Method("GET"), "204 No Content", Version::Http11())));
+	sent(&mut session, Event::Chunk("dropped"));
+	sent(&mut session, Event::Ended());
+	flushed(&mut session);
+	print("    keeps alive {session.keeps_alive().into_usize()}\n");
+	read(&mut session, "", 1, false);
+}
+
+fn head_answer() {
+	print("a server answers HEAD with the head alone\n");
+	let session = Session::server(Limits::usual());
+	read(&mut session, "HEAD / HTTP/1.1\r\n\r\n", 100, false);
+	sent(&mut session, Event::Began((Method("HEAD"), "200 OK", Version::Http11())));
+	sent(&mut session, Event::Header(("Content-Length", "5")));
+	sent(&mut session, Event::Chunk("hello"));
+	sent(&mut session, Event::Ended());
+	flushed(&mut session);
+}
+
+fn client() {
+	print("a client sends a chunked upload with a trailer and reads the answer\n");
+	let session = Session::client(Limits::usual());
+	sent(&mut session, Event::Began((Method("PUT"), "/up", Version::Http11())));
+	sent(&mut session, Event::Header(("Host", "example.com")));
+	sent(&mut session, Event::Chunk("part one, "));
+	sent(&mut session, Event::Chunk("part two"));
+	sent(&mut session, Event::Trailer(("Checksum", "abc")));
+	sent(&mut session, Event::Ended());
+	read(&mut session, "", 1, false);
+	flushed(&mut session);
+	read(
+		&mut session,
+		"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 201 Created\r\nContent-Length: 4\r\n\r\ndone",
+		9,
+		false,
+	);
+	print("an HTTP/1.0 client's bodies need a length\n");
+	let old = Session::client(Limits::usual());
+	sent(&mut old, Event::Began((Method("POST"), "/", Version::Http10())));
+	sent(&mut old, Event::Chunk("x"));
+	sent(&mut old, Event::Began((Method("GET"), "/", Version::Http10())));
+	sent(&mut old, Event::Ended());
+	flushed(&mut old);
+	print("events out of order are refused\n");
+	let wrong = Session::client(Limits::usual());
+	sent(&mut wrong, Event::Header(("A", "b")));
+	sent(&mut wrong, Event::Began((Method("GET"), "/", Version::Http11())));
+	sent(&mut wrong, Event::Header(("Content-Length", "2")));
+	sent(&mut wrong, Event::Chunk("abc"));
+	sent(&mut wrong, Event::Trailer(("A", "b")));
+	sent(&mut wrong, Event::Ended());
+	sent(&mut wrong, Event::Header(("Bad Name", "b")));
+}
+
+fn streaming() {
+	print("a large body crosses in pieces and the session holds only what came last\n");
+	let session = Session::server(Limits { head: 1 << 10, body: 1 << 30 });
+	session.received("POST /upload HTTP/1.1\r\nContent-Length: 8388608\r\n\r\n");
+	let piece = String::new();
+	for at in 0..4096 {
+		piece.push(('a' + (at % 26).into_u8()));
+	}
+	let chunks: usize = 0;
+	let bytes: usize = 0;
+	let most: usize = 0;
+	let ended = false;
+	while !ended {
+		let next = session.next();
+		if next is Err {
+			print("    error: {next as Err}\n");
+			return;
+		}
+		let stepped = next as Ok;
+		most = most.max(session.held());
+		if stepped is Again {
+			session.received(piece.as_str());
+		} else {
+			let got = stepped as Done;
+			if got is None {
+				print("    no message\n");
+				return;
+			}
+			match got as Some {
+				Chunk(body) => {
+					chunks += 1;
+					bytes += body.len;
+				}
+				Ended => {
+					ended = true;
+				}
+				_ => {}
+			}
+		}
+	}
+	print("    {chunks} chunks, {bytes} bytes, at most {most} bytes held\n");
+}
+
+fn main() {
+	served(
+		"GET /index.html HTTP/1.1\r\nHost: example.com\r\nAccept: */*\r\n\r\nGET /next",
+		Limits::usual(),
+		false,
+	);
+	served(
+		"POST /a HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n1;name=value\r\n \r\n0\r\nTrailer: yes\r\n\r\n",
+		Limits::usual(),
+		false,
+	);
+	served("GET / HTTP/1.0\r\n\r\nGET /ignored HTTP/1.0\r\n\r\n", Limits::usual(), false);
+	served("POST /a HTTP/1.1\r\nContent-Length: 10\r\n\r\nhello", Limits::usual(), true);
+	served(
+		"POST /a HTTP/1.1\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\nhello!",
+		Limits::usual(),
+		false,
+	);
+	served("POST /a HTTP/1.1\r\nTransfer-Encoding: gzip\r\n\r\n", Limits::usual(), false);
+	served(
+		"POST /a HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhelloX\r\n",
+		Limits::usual(),
+		false,
+	);
+	served(
+		"POST /a HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\nno colon\r\n\r\n",
+		Limits::usual(),
+		false,
+	);
+	served("POST /a HTTP/1.1\r\nContent-Length: 41\r\n\r\n", Limits { head: 200, body: 40 }, false);
+	served(
+		"GET /a HTTP/1.1\r\nA: 0123456789012345678901234567890123456789\r\n\r\n",
+		Limits { head: 40, body: 40 },
+		false,
+	);
+	served("GET /a HTTP/2.0\r\n\r\n", Limits::usual(), false);
+	served("GET /a HTTP/1.1\r\nBad Name: x\r\n\r\n", Limits::usual(), false);
+	served("", Limits::usual(), true);
+	served("GET /a HTTP/1.1\r\nHost: x\r\n", Limits::usual(), true);
+	answered(
+		"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\nGrpc-Status: 0\r\n\r\n",
+		"POST",
+		false,
+	);
+	answered("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n", "HEAD", false);
+	answered("HTTP/1.0 200 OK\r\n\r\nuntil the peer closes", "GET", true);
+	answered("HTTP/1.1 304 Not Modified\r\nContent-Length: 10\r\n\r\n", "GET", false);
+	answered("HTTP/1.1 099 OK\r\n\r\n", "GET", false);
+	keep_alive();
+	head_answer();
+	client();
+	streaming();
+}

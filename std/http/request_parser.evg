@@ -1,111 +1,83 @@
-use std::http::body_decoder::BodyDecoder;
-use std::http::framing::Framing;
-use std::http::head::parse_request;
-use std::http::head_reader::HeadReader;
-use std::http::http_error::HttpError;
-use std::http::http_error::refuse;
+use std::http::http_wire_error::HttpWireError;
+use std::http::http_wire_error::refuse;
 use std::http::limits::Limits;
 use std::http::request::Request;
+use std::http::request_collector::RequestCollector;
+use std::http::session::Session;
 use std::result::Result;
 
+/// One request read from bytes handed over as they come: a server's `Session` and the
+/// `RequestCollector` folding its events. `feed` says how many bytes the request used.
 type RequestParser = struct {
-	limits: Limits;
-	head: HeadReader;
+	session: Session;
+	collector: RequestCollector;
 	request: Option<Request>;
-	body: BodyDecoder;
-	content: String;
-	error: Option<HttpError>;
+	error: Option<HttpWireError>;
 };
 
 impl RequestParser {
 	fn new(limits: Limits) -> Self {
 		Self {
-			limits: limits,
-			head: HeadReader::new(),
+			session: Session::server(limits),
+			collector: RequestCollector::new(),
 			request: Option<Request>::None(),
-			body: BodyDecoder::idle(),
-			content: String::new(),
-			error: Option<HttpError>::None(),
+			error: Option<HttpWireError>::None(),
 		}
 	}
 
 	method& has_started() -> bool {
-		self.head.text.len() != 0
+		self.request is Some || self.session.in_message()
 	}
 
 	method& is_done() -> bool {
-		self.request is Some && self.body.is_done()
+		self.request is Some
 	}
 
 	method& needs_more() -> bool {
-		self.error is None && !self.is_done()
+		self.error is None && self.request is None
 	}
 
-	mut method& fail(error: HttpError) {
-		self.error = Option<HttpError>::Some(error);
-	}
-
-	mut method& begin() {
-		let parsed = parse_request(self.head.text.as_str());
-		if parsed is Err {
-			self.fail((parsed as Err));
-			return;
+	mut method& advance() {
+		while self.needs_more() {
+			let next = self.session.next();
+			if next is Err {
+				self.error = Option<HttpWireError>::Some(next as Err);
+				return;
+			}
+			let stepped = next as Ok;
+			if stepped is Again {
+				return;
+			}
+			let event = stepped as Done;
+			if event is None {
+				self.error = Option<HttpWireError>::Some(HttpWireError::EndedEarly());
+				return;
+			}
+			self.request = self.collector.add(event as Some);
 		}
-		let request = parsed as Ok;
-		let framing = Framing::of(&request.headers);
-		if framing is Err {
-			self.fail((framing as Err));
-			return;
-		}
-		self.body = BodyDecoder::new(framing as Ok, false, self.limits.body);
-		self.request = Option<Request>::Some(request);
-	}
-
-	mut method& feed_body(bytes: str) -> usize ensures result <= bytes.len {
-		if self.error is Some || self.request is None {
-			return 0;
-		}
-		let used = self.body.feed(bytes, &mut self.content);
-		self.error = self.body.error;
-		used
 	}
 
 	mut method& feed(bytes: str) -> usize ensures result <= bytes.len {
-		if self.error is Some {
+		if !self.needs_more() {
 			return 0;
 		}
-		if self.request is Some {
-			return self.feed_body(bytes);
-		}
-		let used = self.head.feed(bytes, self.limits.head);
-		if self.head.is_full(self.limits.head) {
-			self.fail(HttpError::HeadTooLarge());
-		}
-		if !self.head.complete {
-			return used;
-		}
-		self.begin();
-		used + self.feed_body(bytes.after(used))
+		self.session.received(bytes);
+		self.advance();
+		bytes.len - self.session.unread().min(bytes.len)
 	}
 
 	mut method& end() {
-		self.body.end();
-		if self.request is None {
-			self.fail(HttpError::EndedEarly());
-		} else if self.error is None {
-			self.error = self.body.error;
-		}
+		self.session.peer_closed();
+		self.advance();
 	}
 
-	method finish() -> Result<Request, HttpError> {
+	method finish() -> Result<Request, HttpWireError> {
 		if self.error is Some {
 			return refuse<Request>(self.error as Some);
 		}
-		if !self.is_done() {
-			return refuse<Request>(HttpError::EndedEarly());
+		if self.request is None {
+			return refuse<Request>(HttpWireError::EndedEarly());
 		}
-		let request = self.request.or_panic();
-		request.body = self.content;
-		Result::Ok(request)
+		Result::Ok(self.request as Some)
 	}
 }
