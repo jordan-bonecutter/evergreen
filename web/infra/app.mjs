@@ -64,7 +64,11 @@ const distribution = new cloudfront.Distribution(stack, 'Cdn', {
   defaultRootObject: 'index.html',
   priceClass: cloudfront.PriceClass.PRICE_CLASS_100,
   defaultBehavior: {
-    origin: S3BucketOrigin.withOriginAccessControl(bucket),
+    origin: S3BucketOrigin.withOriginAccessControl(bucket, {
+      originAccessControl: cloudfront.S3OriginAccessControl.fromOriginAccessControlId(
+        stack, 'ExistingOac', 'E3JSOLUELKY40S',
+      ),
+    }),
     viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
     allowedMethods: cloudfront.AllowedMethods.ALLOW_GET_HEAD_OPTIONS,
     cachePolicy: cache,
