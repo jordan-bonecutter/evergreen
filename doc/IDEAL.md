@@ -109,7 +109,9 @@ struct being updated and the field `read` would reach had different types,
 and `ensures typeof(result) != Key<In: self>` was provable of a `Key`.
 Nothing is lost, because nothing can read an ideal parameter:
 
-- a fact, a `where` or an `ensures` that reads one is refused, and so is
+- a fact, a `where` or an `ensures` that reads one is refused (a
+  refinement's `where` is read only where a value takes the type, below),
+  and so is
   comparing or indexing one at compile time, or comparing two types that
   differ only in one;
 - a union written with two members that differ only in one is refused. A
@@ -120,6 +122,43 @@ Nothing is lost, because nothing can read an ideal parameter:
 
 `tests/tied_erased.evg`, and `tests/reject/tied_update_*.evg`,
 `tied_tag_*`, `tied_union_*`, `tied_result_*`.
+
+## A refinement over a named value
+
+A refinement's `where` may read an ideal parameter. It stays erased:
+the `where` is not a fact of the type, which the prover would share
+across every value named. It is proven where a value takes the type,
+with the path the type names put in for the parameter, and known there
+as any fact is, until the path is written:
+
+```evg
+type Square<Other: ideal u64> = u64 where self == Other * Other;
+
+fn square(n: u64, v: u64) -> Square<Other: n> where v == n * n { Square<Other: n>(v) }
+fn root(n: u64, of: Square<Other: n>) -> u64 ensures result * result == of.into_u64() { n }
+
+let s = square(k, 144);       // s: Square<Other: k>, and s.into_u64() == k * k
+root(k, s)                    // proven: the caller shows the `where`, `root` assumes it
+Square<Other: k>(145)         // refused: cannot prove the `where` of `Square<Other: k>`
+bump(&mut k); root(k, s)      // refused: `k` was written by the call to `bump`
+k = 13; root(k, s)            // refused: the two name different values
+```
+
+- `Square<Other: k>(v)` and a literal prove it; a parameter of the type
+  is a `where` of its function and a result an `ensures`, so a caller
+  proves what the callee assumes and the reverse.
+- A path through a reference reads what it points at.
+- A by-value `Copy` parameter that the result's `where` reads passes the
+  argument's path into the result, so `square(k, 144)` is a
+  `Square<Other: k>`. Any other by-value parameter still makes the
+  result name a value nobody can name, as above.
+- The value read is the one the path holds where the type is taken: a
+  later write to it ends the fact and changes nothing about the value.
+- Reading the parameter outside the `where`, a struct `fact` that reads
+  it, and a `where` behind a reference, in a `Vec` or a field, give
+  nothing: the first two are refused, the rest prove and know nothing.
+
+`tests/ideal_refinement.evg`, and the attacks `tests/reject/ideal_refinement_lent.evg` and the other `ideal_refinement_*` rejects.
 
 ## Not built
 

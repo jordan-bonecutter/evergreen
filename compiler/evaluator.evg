@@ -3288,7 +3288,11 @@ impl Evaluator {
 		for i in 0..self.tree.count(info.facts) {
 			let fact = Fact::of(&self.tree.expect(self.tree.item(info.facts, i), FACT));
 			self.broke = Option<Integer128>::None();
-			let held = self.truth(fact.value, scope);
+			let named = self.reads_named(info.scope, fact.value);
+			let held = named || self.truth(fact.value, scope);
+			if named {
+				self.flow = flow::RUNTIME;
+			}
 			if self.flow == flow::RUNTIME && textual {
 				self.flow = flow::NEXT;
 				self.pending.truncate(pending);
@@ -3334,6 +3338,10 @@ impl Evaluator {
 		let verdict = Option<bool>::Some(true);
 		for i in 0..self.tree.count(info.facts) {
 			let fact = Fact::of(&self.tree.expect(self.tree.item(info.facts, i), FACT));
+			if self.reads_named(info.scope, fact.value) {
+				verdict = Option<bool>::None();
+				continue;
+			}
 			let held = self.truth(fact.value, scope);
 			if self.flow == flow::RUNTIME {
 				self.flow = flow::NEXT;
@@ -3561,6 +3569,65 @@ impl Evaluator {
 		}
 		if kind == BLOCK {
 			return self.reads(Block::of(&found).tail, name);
+		}
+		false
+	}
+
+	method& named_in(scope: usize, name: str) -> usize {
+		let outer = scope;
+		while outer != 0 {
+			let local = self.scopes.local(outer, name);
+			if local != 0 {
+				return if self.scopes.locals.try_index(local).or_panic().value is Named {
+					local
+				} else {
+					0
+				};
+			}
+			outer = self.scopes.all.try_index(outer).or_panic().parent;
+		}
+		0
+	}
+
+	method& reads_named(scope: usize, node: usize) -> bool {
+		let found = *self.tree.nodes.try_index(node).or_panic();
+		let kind = found.kind;
+		if kind == NAME {
+			return self.named_in(scope, Named::of(&found).name) != 0;
+		}
+		if kind == FIELD {
+			return self.reads_named(scope, Access::of(&found).base);
+		}
+		if kind == BINARY {
+			let binary = Binary::of(&found);
+			return self.reads_named(scope, binary.left) || self.reads_named(scope, binary.right);
+		}
+		if kind == INDEX {
+			let index = Index::of(&found);
+			return self.reads_named(scope, index.base) || self.reads_named(scope, index.index);
+		}
+		if kind == FORALL {
+			let all = Forall::of(&found);
+			return (all.guard != NONE && self.reads_named(scope, all.guard))
+				|| self.reads_named(scope, all.body);
+		}
+		if kind == CALL {
+			let call = Call::of(&found);
+			for i in 0..self.tree.count(call.arguments) {
+				if self.reads_named(scope, self.binding(call.arguments, i).value) {
+					return true;
+				}
+			}
+			return false;
+		}
+		if kind == UNARY {
+			return self.reads_named(scope, Unary::of(&found).operand);
+		}
+		if kind == CAST {
+			return self.reads_named(scope, Cast::of(&found).value);
+		}
+		if kind == BLOCK {
+			return Block::of(&found).tail != 0 && self.reads_named(scope, Block::of(&found).tail);
 		}
 		false
 	}
