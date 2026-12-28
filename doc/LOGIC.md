@@ -1617,7 +1617,7 @@ assumes about the outside world:
   `egl::error` and the twelve GL calls that take only numbers.
 - `arguments` (x86_64-linux, aarch64-android): the stack the program
   started on holds a count and then that many pointers, each an
-  `std::ended::Ended`: the first byte of a run that ends in a zero byte,
+  `std::str::ended::Ended`: the first byte of a run that ends in a zero byte,
   is shorter than `usize::MAX` and lives as long as the program.
 - `arguments` (wasm32-wasi): its two cache words are zero or what `gather`
   put there, the address `reserve` gave and the count `args_sizes_get`

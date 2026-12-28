@@ -362,7 +362,7 @@ StaticStr` is the one `by {trustme}` of leaking: it consumes the owner and
 states that the global allocator never frees those bytes. A scoped allocator
 has no `keep`. `String::leak()` is `Global::keep(self.bytes.leak())`, proven,
 and exists for `String<Global>` only (`static_str_is_global`). A
-`StaticStr` (`std/static_str.evg`) is a `str`'s two fields with no owner and
+`StaticStr` (`std/str/static_str.evg`) is a `str`'s two fields with no owner and
 no lifetime: it is `Copy`, `as_str()` lends a `str` that borrows nothing, and
 it compares, hashes and prints as a `str` does. The compiler's made-up names
 use `.leak().as_str()`, because their tables hold literals, slices of the

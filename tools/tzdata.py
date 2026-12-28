@@ -110,7 +110,7 @@ def packed(zoneinfo):
 def evergreen(data, release, made):
     digits = data.hex()
     lines = [
-        "use std::static_str::StaticStr;",
+        "use std::str::static_str::StaticStr;",
         "",
         f'const TZDATA_VERSION = "{release}";',
         f'const TZDATA_FORM = "{made}";',

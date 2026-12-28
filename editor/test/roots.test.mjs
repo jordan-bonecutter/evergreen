@@ -158,9 +158,9 @@ await check('the platform modules a program imports choose its target, and hover
 });
 
 await check('a std file is checked alone, then with the whole library', async (session) => {
-  const path = `${root}/std/cut.evg`;
+  const path = `${root}/std/str/cut.evg`;
   assert.equal(await session.open(path), 'verified');
-  assert.deepEqual(session.checked, [`std/cut.evg for ${linux}`, `the whole library for ${linux}`]);
+  assert.deepEqual(session.checked, [`std/str/cut.evg for ${linux}`, `the whole library for ${linux}`]);
   const timing = session.timing();
   assert.notEqual(await session.change(path, readFileSync(path, 'utf8').replace('before', 'ahead')), 'verified');
   assert.deepEqual(session.on(path), []);
