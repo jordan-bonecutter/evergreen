@@ -1,0 +1,56 @@
+use std::alloc::Allocator;
+use std::alloc::Global;
+use std::alloc::out_of_memory;
+use cell::Cell;
+use std::alloc::exhausted::OutOfMemory;
+use std::result::Result;
+
+type Grid<T, A: Allocator = Global> = struct {
+	columns: usize;
+	rows: usize;
+	cells: Vec<T, A>;
+} where {
+	fact shaped = self.cells.len == self.columns * self.rows;
+};
+
+impl<T, A> Grid<T, A> {
+	/// The cell at `at`, which must be proven inside the grid; `grid[cell]` calls this.
+	method& index(at: Cell) -> &T where at.column < self.columns && at.row < self.rows {
+		&self.cells[at.row * self.columns + at.column]
+	}
+
+	/// The cell at `at`, or `None` when `at` is outside the grid.
+	method& try_index(at: Cell) -> Option<&T> {
+		if at.column < self.columns && at.row < self.rows {
+			Option<&T>::Some(self.index(at))
+		} else {
+			Option<&T>::None()
+		}
+	}
+}
+
+impl<T> Grid<T> {
+	/// `columns` by `rows` copies of `value`; out of memory is a panic.
+	const filled = fn(value: T, columns: usize, rows: usize) -> Self
+		ensures result.columns == columns && result.rows == rows
+	{
+		let made = Self::try_filled(value, columns, rows);
+		if made is Err {
+			out_of_memory();
+		}
+		made as Ok
+	};
+
+	/// `columns` by `rows` copies of `value`, or `OutOfMemory`, also when the cells outnumber a
+	/// `usize`.
+	const try_filled = fn(value: T, columns: usize, rows: usize) -> Result<Self, OutOfMemory>
+		ensures result is Ok => (result as Ok).columns == columns && (result as Ok).rows == rows
+	{
+		let count = columns.checked_mul(rows);
+		if count is None {
+			return Result::Err(OutOfMemory {});
+		}
+		let cells = Vec<T>::try_filled(value, count as Some)?;
+		Result::Ok(Self { columns: columns, rows: rows, cells: cells })
+	};
+}
