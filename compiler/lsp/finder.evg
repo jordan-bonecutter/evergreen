@@ -3,8 +3,6 @@ use lsp::binder::Binder;
 use lsp::documents::Documents;
 use lsp::frame::Frame;
 use lsp::location::Location;
-use lsp::message::json_array;
-use lsp::message::quoted;
 use lsp::receiver::Receiver;
 use lsp::root::Root;
 use lsp::scan::is_word_byte;
@@ -12,6 +10,7 @@ use lsp::scan::scan;
 use lsp::scan::word_length;
 use lsp::scan::word_position;
 use lsp::spot::Spot;
+use lsp::symbol::Symbol;
 use lsp::target::Target;
 use lsp::typed::Typed;
 use main::cfg::Cfg;
@@ -181,17 +180,19 @@ impl Finder {
 		lexer.tokens
 	}
 
-	mut method& definition(at: usize, analysis: &Analysis) -> String {
+	/// Where the name at `at` is declared: the function a call there reaches, or each
+	/// declaration the name may mean.
+	mut method& definition(at: usize, analysis: &Analysis) -> Vec<Location> {
 		let called = self.called(at, analysis);
 		if called is Some {
-			return "[{self.location((called as Some)).json()}]";
+			return Vec<Location>::filled(self.location(called as Some), 1);
 		}
 		let targets = self.definitions(at, analysis);
-		let locations = Vec<String>::new();
+		let locations = Vec<Location>::new();
 		for i in 0..targets.len {
-			locations.push(self.location(targets[i]).json());
+			locations.push(self.location(targets[i]));
 		}
-		json_array(&locations)
+		locations
 	}
 
 	mut method& hover(at: usize, analysis: &Analysis) -> String {
@@ -231,7 +232,8 @@ impl Finder {
 		shown
 	}
 
-	mut method& type_definition(at: usize, analysis: &Analysis) -> String {
+	/// Where the type of the value at `at` is declared.
+	mut method& type_definition(at: usize, analysis: &Analysis) -> Option<Location> {
 		let probes = self.probes(at);
 		for i in 0..probes.len {
 			let mapped = self.probed(probes[i], analysis);
@@ -251,10 +253,10 @@ impl Finder {
 				Option::None()
 			};
 			if found is Some {
-				return "[{self.location((found as Some)).json()}]";
+				return Option::Some(self.location(found as Some));
 			}
 		}
-		"null"
+		Option::None()
 	}
 
 	mut method& target_at(at: usize, analysis: &Analysis) -> Option<Target> {
@@ -454,8 +456,9 @@ impl Finder {
 		}
 	}
 
-	mut method& symbols() -> String {
-		let symbols = Vec<String>::new();
+	/// The file's outline: each item, and each member of a type it declares.
+	mut method& symbols() -> Vec<Symbol> {
+		let symbols = Vec<Symbol>::new();
 		let items = self.items();
 		for i in 0..items.len {
 			let item = items[i];
@@ -482,12 +485,16 @@ impl Finder {
 				}
 			}
 		}
-		json_array(&symbols)
+		symbols
 	}
 
-	method& symbol(node: usize, kind: usize, container: str) -> String {
-		let location = self.location(self.target(node));
-		"\{\"name\":{quoted(self.name_of(node))},\"kind\":{kind},\"location\":{location.json()},\"containerName\":{quoted(container)}\}"
+	method& symbol(node: usize, kind: usize, container: str) -> Symbol {
+		Symbol {
+			name: self.name_of(node),
+			kind: kind,
+			location: self.location(self.target(node)),
+			container: container,
+		}
 	}
 
 	method& location(target: Target) -> Location {

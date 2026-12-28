@@ -1,12 +1,13 @@
 use lsp::documents::Documents;
 use lsp::location::Location;
-use lsp::message::json_array;
 use lsp::root::Root;
 use lsp::root::in_library;
 use lsp::workspace::implemented;
 use lsp::workspace::keyword;
 use lsp::workspace::trimmed_start;
 use lsp::workspace::word_after;
+use std::json::to_json::ToJson;
+use std::json::value::Value;
 
 fn implementations(
 	path: str,
@@ -15,12 +16,12 @@ fn implementations(
 	name: str,
 	documents: &Documents,
 	root: &Root,
-) -> String {
+) -> Value {
 	let around = trait_around(text, at);
 	let trait = if around == name { "" } else { around };
 	let files = root.searched();
 	let shared = in_library(&root.homes, path);
-	let shown = Vec<String>::new();
+	let shown = Vec<Value>::new();
 	for i in 0..files.len {
 		let contents = documents.contents(files[i]);
 		if contents.as_str().find_str(if trait.len == 0 { name } else { trait }) is Some
@@ -29,10 +30,10 @@ fn implementations(
 			found_in(files[i], contents.as_str(), name, trait, &mut shown);
 		}
 	}
-	json_array(&shown)
+	Value::List(shown)
 }
 
-fn found_in(path: str, text: str, name: str, trait: str, shown: &mut Vec<String>) {
+fn found_in(path: str, text: str, name: str, trait: str, shown: &mut Vec<Value>) {
 	let start: usize = 0;
 	let inside = false;
 	while start < text.len {
@@ -45,7 +46,7 @@ fn found_in(path: str, text: str, name: str, trait: str, shown: &mut Vec<String>
 			let claimed = claimed_trait(line);
 			inside = trait.len != 0 && claimed == trait;
 			if trait.len == 0 && (claimed == name || implemented(line) == name) {
-				shown.push(Location::within(path, text, start, 4).json());
+				shown.push(Location::within(path, text, start, 4).to_json());
 			}
 		} else if line.starts_with("}") {
 			inside = false;
@@ -54,7 +55,7 @@ fn found_in(path: str, text: str, name: str, trait: str, shown: &mut Vec<String>
 			let opening = keyword(member);
 			if opening.len != 0 && word_after(member, opening.len) == name {
 				let column = line.len - member.len + opening.len;
-				shown.push(Location::within(path, text, start + column, name.len).json());
+				shown.push(Location::within(path, text, start + column, name.len).to_json());
 			}
 		}
 		start = end + 1;

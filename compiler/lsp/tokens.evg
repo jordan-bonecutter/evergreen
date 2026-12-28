@@ -8,6 +8,9 @@ use main::node::LET;
 use main::token::PUNCT;
 use main::token::Token;
 use main::token::WORD;
+use lsp::message::number;
+use lsp::message::texts;
+use std::json::value::Value;
 use std::map::HashMap;
 
 const PARAMETER_TOKEN: usize = 0;
@@ -19,13 +22,17 @@ const DECLARATION: usize = 1;
 const MUTABLE: usize = 2;
 const TRUSTED: usize = 4;
 const IDEAL: usize = 8;
-const LEGEND = "\"legend\":\{\"tokenTypes\":[\"parameter\",\"variable\",\"property\",\"function\",\"method\"],\"tokenModifiers\":[\"declaration\",\"mutable\",\"trusted\",\"ideal\"]\}";
+const TOKEN_TYPES = "parameter variable property function method";
+const TOKEN_MODIFIERS = "declaration mutable trusted ideal";
 
-fn legend() -> str {
-	LEGEND
+/// The names of the token types and modifiers, in the order their numbers count.
+fn legend() -> Value {
+	Value::object()
+		.with("tokenTypes", texts(TOKEN_TYPES, ' '))
+		.with("tokenModifiers", texts(TOKEN_MODIFIERS, ' '))
 }
 
-fn semantic_tokens(finder: &mut Finder, analysis: &Analysis) -> String {
+fn semantic_tokens(finder: &mut Finder, analysis: &Analysis) -> Value {
 	let lexer = Lexer {
 		sources: &finder.evaluator.modules.sources,
 		text: finder.live,
@@ -38,7 +45,7 @@ fn semantic_tokens(finder: &mut Finder, analysis: &Analysis) -> String {
 	let binders = binders_by_name(finder);
 	let mutated = mutated(finder, &tokens, &binders);
 	let mapping = analysis.mapping(finder.source.path, finder.live);
-	let data = String::new();
+	let data = Vec<Value>::new();
 	let line: usize = 0;
 	let column: usize = 0;
 	let row: usize = 0;
@@ -60,16 +67,17 @@ fn semantic_tokens(finder: &mut Finder, analysis: &Analysis) -> String {
 				let character = offset - row_start;
 				let delta_line = row - line;
 				let delta_start = if delta_line == 0 { character - column } else { character };
-				data.push_str(if data.len() == 0 { "" } else { "," });
-				data.push_str(
-					"{delta_line},{delta_start},{token.text.len},{(kind as Some) / 16},{(kind as Some) % 16}".as_str()
-				);
+				data.push(number(delta_line));
+				data.push(number(delta_start));
+				data.push(number(token.text.len));
+				data.push(number((kind as Some) / 16));
+				data.push(number((kind as Some) % 16));
 				line = row;
 				column = character;
 			}
 		}
 	}
-	"\{\"data\":[{data}]\}"
+	Value::object().with("data", Value::List(data))
 }
 
 fn binders_by_name(finder: &Finder) -> Chains {

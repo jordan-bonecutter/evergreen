@@ -1,6 +1,6 @@
 use std::json::value::Value;
-use std::json::value::quote;
 
+/// What `message` holds at the dotted `path` of object keys, such as `params.position.line`.
 fn at(message: &Value, path: str) -> Option<&Value> {
 	let found = Option<&Value>::Some(message);
 	for key in path.split('.') {
@@ -9,6 +9,7 @@ fn at(message: &Value, path: str) -> Option<&Value> {
 	found
 }
 
+/// The whole number at `path`, or 0 when there is none.
 fn count_at(message: &Value, path: str) -> usize {
 	at(message, path)
 		.and_then(fn(value: &Value) -> Option<u64> { value.as_u64() })
@@ -16,29 +17,36 @@ fn count_at(message: &Value, path: str) -> usize {
 		.or(0)
 }
 
+/// The string at `path`, or empty when there is none.
 fn text_at(message: &Value, path: str) -> str {
 	at(message, path).and_then(fn(value: &Value) -> Option<str> { value.as_str() }).or("")
 }
 
+/// The flag at `path`, or `otherwise` when there is none.
 fn flag_at(message: &Value, path: str, otherwise: bool) -> bool {
 	at(message, path).and_then(fn(value: &Value) -> Option<bool> { value.as_bool() }).or(otherwise)
 }
 
-fn quoted(text: str) -> String {
-	let result = String::new();
-	quote(text, &mut result);
-	result
+/// The whole number `count` as JSON.
+fn number(count: usize) -> Value {
+	Value::uint(count.into_u64())
 }
 
-fn json_array(items: &Vec<String>) -> String {
-	let result = String::new();
-	result.push('[');
-	for i in 0..items.len {
-		if i != 0 {
-			result.push(',');
-		}
-		result.push_str(items[i].as_str());
+/// The words of `spelled` between each `separator`, as a JSON list of strings.
+fn texts(spelled: str, separator: u8) -> Value {
+	let words = Vec<Value>::new();
+	for word in spelled.split(separator) {
+		words.push(Value::text(word));
 	}
-	result.push(']');
-	result
+	Value::List(words)
+}
+
+/// The LSP `TextEdit` putting `new_text` in place of `range`.
+fn text_edit(range: Value, new_text: str) -> Value {
+	Value::object().with("range", range).with("newText", Value::text(new_text))
+}
+
+/// The LSP `MarkupContent` showing `text` as markdown.
+fn markdown(text: str) -> Value {
+	Value::object().with("kind", Value::text("markdown")).with("value", Value::text(text))
 }

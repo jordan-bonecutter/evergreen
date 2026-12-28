@@ -1,17 +1,17 @@
 use lsp::analysis::Analysis;
 use lsp::finder::Finder;
-use lsp::message::json_array;
-use lsp::message::quoted;
+use lsp::message::number;
 use lsp::scan::is_word_byte;
 use lsp::scan::scan;
 use lsp::target::Target;
+use std::json::value::Value;
 
-fn signature_help(finder: &mut Finder, at: usize, analysis: &Analysis) -> String {
+fn signature_help(finder: &mut Finder, at: usize, analysis: &Analysis) -> Value {
 	let live = finder.live;
 	let cursor = at - finder.source.start;
 	let open = call_opening(live, cursor);
 	if open is None {
-		return "null";
+		return Value::Null();
 	}
 	let start = open as Some;
 	let end = start;
@@ -19,7 +19,7 @@ fn signature_help(finder: &mut Finder, at: usize, analysis: &Analysis) -> String
 		end -= 1;
 	}
 	if end == 0 || !is_word_byte(live, end - 1) {
-		return "null";
+		return Value::Null();
 	}
 	let target = finder.call_target(
 		finder.source.start + start,
@@ -27,16 +27,21 @@ fn signature_help(finder: &mut Finder, at: usize, analysis: &Analysis) -> String
 		analysis,
 	);
 	if target is None || (target as Some).is_module() {
-		return "null";
+		return Value::Null();
 	}
 	let declared = finder.declared(target as Some);
 	let parameters = parameters(declared, start > 0 && end > 0 && dotted(live, end));
-	let labels = Vec<String>::new();
+	let labels = Vec<Value>::new();
 	for i in 0..parameters.len {
-		labels.push("\{\"label\":{quoted(parameters[i])}\}");
+		labels.push(Value::object().with("label", Value::text(parameters[i])));
 	}
-	let active = commas(live, start + 1, cursor);
-	"\{\"signatures\":[\{\"label\":{quoted(declared)},\"parameters\":{json_array(&labels)}\}],\"activeSignature\":0,\"activeParameter\":{active}\}"
+	let signature = Value::object()
+		.with("label", Value::text(declared))
+		.with("parameters", Value::List(labels));
+	Value::object()
+		.with("signatures", Value::List(Vec<Value>::filled(signature, 1)))
+		.with("activeSignature", number(0))
+		.with("activeParameter", number(commas(live, start + 1, cursor)))
 }
 
 fn call_opening(text: str, cursor: usize) -> Option<usize> {

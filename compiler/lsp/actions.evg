@@ -2,15 +2,15 @@ use lsp::documents::Documents;
 use lsp::finder::Finder;
 use lsp::location::Location;
 use lsp::message::count_at;
-use lsp::message::json_array;
-use lsp::message::quoted;
 use lsp::message::text_at;
+use lsp::message::text_edit;
 use lsp::root::Root;
 use lsp::root::holding;
 use lsp::scan::is_word_byte;
 use lsp::scan::scan;
 use lsp::uri::uri_of;
 use main::node::BLOCK;
+use std::json::member::Member;
 use std::json::value::Value;
 use std::str::is_space;
 
@@ -20,7 +20,7 @@ type Actions = struct {
 	finder: &mut Finder;
 	documents: &Documents;
 	root: &Root;
-	shown: Vec<String>;
+	shown: Vec<Value>;
 };
 
 impl Actions {
@@ -164,7 +164,7 @@ impl Actions {
 		}
 		let spaces = self.finder.live.try_slice(indent, statement).or_panic();
 		let chosen = self.finder.live.try_slice(from, to).or_panic().trim();
-		let edits = Vec<String>::new();
+		let edits = Vec<Value>::new();
 		edits.push(
 			edit(
 				self.finder.source.path,
@@ -176,24 +176,41 @@ impl Actions {
 		);
 		edits.push(edit(self.finder.source.path, self.finder.live, from, to, "value"));
 		self.shown.push(
-			"\{\"title\":\"Extract into a `let`\",\"kind\":\"refactor.extract\",\"edit\":\{\"changes\":\{{quoted(uri_of(self.finder.source.path).as_str())}:{json_array(&edits)}\}\}\}"
+			Value::object()
+				.with("title", Value::text("Extract into a `let`"))
+				.with("kind", Value::text("refactor.extract"))
+				.with("edit", changes(self.finder.source.path, edits))
 		);
 	}
 
 	mut method& replaced(title: str, from: usize, to: usize, text: str, diagnostic: &Value) {
-		let edits = Vec<String>::new();
+		let edits = Vec<Value>::new();
 		edits.push(edit(self.finder.source.path, self.finder.live, from, to, text));
 		self.shown.push(
-			"\{\"title\":{quoted(title)},\"kind\":\"quickfix\",\"diagnostics\":[{diagnostic}],\"isPreferred\":{self.shown.len == 0},\"edit\":\{\"changes\":\{{quoted(uri_of(self.finder.source.path).as_str())}:{json_array(&edits)}\}\}\}"
+			Value::object()
+				.with("title", Value::text(title))
+				.with("kind", Value::text("quickfix"))
+				.with("diagnostics", Value::List(Vec<Value>::filled(diagnostic.clone(), 1)))
+				.with("isPreferred", Value::Bool(self.shown.len == 0))
+				.with("edit", changes(self.finder.source.path, edits))
 		);
 	}
 }
 
-fn edit(path: str, text: str, from: usize, to: usize, replacement: str) -> String {
+/// The LSP `TextEdit` putting `replacement` in place of the bytes from `from` to `to` of
+/// `text`.
+fn edit(path: str, text: str, from: usize, to: usize, replacement: str) -> Value {
 	let range = Location::within(path, text, from, 0).range_to(
 		&Location::within(path, text, to, 0)
 	);
-	"\{\"range\":{range},\"newText\":{quoted(replacement)}\}"
+	text_edit(range, replacement)
+}
+
+/// The LSP `WorkspaceEdit` making `edits` in the file `path`.
+fn changes(path: str, edits: Vec<Value>) -> Value {
+	let files = Vec<Member>::new();
+	files.push(Member { name: uri_of(path), value: Value::List(edits) });
+	Value::object().with("changes", Value::Object(files))
 }
 
 fn type_end(text: str, from: usize) -> usize {

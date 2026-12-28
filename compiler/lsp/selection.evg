@@ -1,18 +1,18 @@
 use lsp::location::Location;
-use lsp::message::json_array;
 use lsp::scan::is_word_byte;
 use lsp::scan::past;
+use std::json::value::Value;
 use std::str::is_space;
 
-fn selection_ranges(path: str, text: str, cursors: &Vec<usize>) -> String {
-	let shown = Vec<String>::new();
+fn selection_ranges(path: str, text: str, cursors: &Vec<usize>) -> Value {
+	let shown = Vec<Value>::new();
 	for i in 0..cursors.len {
 		shown.push(selection(path, text, cursors[i]));
 	}
-	json_array(&shown)
+	Value::List(shown)
 }
 
-fn selection(path: str, text: str, cursor: usize) -> String {
+fn selection(path: str, text: str, cursor: usize) -> Value {
 	let spans = Vec<usize>::new();
 	let start = cursor;
 	while start > 0 && is_word_byte(text, start - 1) {
@@ -45,7 +45,7 @@ fn selection(path: str, text: str, cursor: usize) -> String {
 	}
 	spans.push(0);
 	spans.push(text.len);
-	let nested = String::new();
+	let nested = Value::Null();
 	let last_start = text.len + 1;
 	let last_end: usize = 0;
 	let i = spans.len / 2;
@@ -57,11 +57,11 @@ fn selection(path: str, text: str, cursor: usize) -> String {
 			let range = Location::within(path, text, from, 0).range_to(
 				&Location::within(path, text, to, 0)
 			);
-			nested = if nested.len() == 0 {
-				"\{\"range\":{range}\}"
-			} else {
-				"\{\"range\":{range},\"parent\":{nested}\}"
-			};
+			let outer = nested;
+			nested = Value::object().with("range", range);
+			if outer is Object {
+				nested = nested.with("parent", outer);
+			}
 			last_start = from;
 			last_end = to;
 		}

@@ -1,0 +1,55 @@
+use lsp::message::texts;
+use lsp::tokens::legend;
+use std::json::value::Value;
+
+const TRIGGERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_.:";
+
+/// The answer to `initialize`: what the server offers and its name.
+fn initialized() -> Value {
+	Value::object()
+		.with("capabilities", capabilities())
+		.with("serverInfo", Value::object().with("name", Value::text("evergreen")))
+}
+
+/// Every request and notification the server handles, with the options of each.
+fn capabilities() -> Value {
+	Value::object()
+		.with("positionEncoding", Value::text("utf-8"))
+		.with(
+			"textDocumentSync",
+			Value::object().with("openClose", Value::Bool(true)).with("change", Value::uint(1)),
+		)
+		.with("definitionProvider", Value::Bool(true))
+		.with("hoverProvider", Value::Bool(true))
+		.with("documentSymbolProvider", Value::Bool(true))
+		.with("inlayHintProvider", Value::Bool(true))
+		.with(
+			"codeActionProvider",
+			Value::object().with("codeActionKinds", texts("quickfix refactor.extract", ' ')),
+		)
+		.with("workspaceSymbolProvider", Value::Bool(true))
+		.with("foldingRangeProvider", Value::Bool(true))
+		.with("documentFormattingProvider", Value::Bool(true))
+		.with("selectionRangeProvider", Value::Bool(true))
+		.with("typeDefinitionProvider", Value::Bool(true))
+		.with("implementationProvider", Value::Bool(true))
+		.with("callHierarchyProvider", Value::Bool(true))
+		.with("referencesProvider", Value::Bool(true))
+		.with("documentHighlightProvider", Value::Bool(true))
+		.with("renameProvider", Value::object().with("prepareProvider", Value::Bool(true)))
+		.with("signatureHelpProvider", Value::object().with("triggerCharacters", texts("( ,", ' ')))
+		.with(
+			"semanticTokensProvider",
+			Value::object().with("legend", legend()).with("full", Value::Bool(true)),
+		)
+		.with("completionProvider", Value::object().with("triggerCharacters", bytes(TRIGGERS)))
+}
+
+/// Each byte of `spelled` as a one-letter string, in a JSON list.
+fn bytes(spelled: str) -> Value {
+	let letters = Vec<Value>::new();
+	for i in 0..spelled.len {
+		letters.push(Value::text(spelled.try_slice(i, i + 1).or_panic()));
+	}
+	Value::List(letters)
+}

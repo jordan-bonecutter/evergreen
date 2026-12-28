@@ -4,17 +4,18 @@ use lsp::finder::FUNCTION_SYMBOL;
 use lsp::finder::METHOD_SYMBOL;
 use lsp::finder::STRUCT_SYMBOL;
 use lsp::location::Location;
-use lsp::message::json_array;
-use lsp::message::quoted;
 use lsp::ranked::Ranked;
 use lsp::scan::is_word_byte;
+use lsp::symbol::Symbol;
 use lsp::verdict::Verdict;
 use main::directory::evergreen_files;
+use std::json::to_json::ToJson;
+use std::json::value::Value;
 use std::str::is_space;
 
 const MOST = 256;
 
-fn workspace_symbols(verdicts: &Vec<Verdict>, query: str, documents: &Documents) -> String {
+fn workspace_symbols(verdicts: &Vec<Verdict>, query: str, documents: &Documents) -> Value {
 	let files = Vec<str>::new();
 	let directories = Vec<str>::new();
 	for i in 0..verdicts.len {
@@ -44,11 +45,11 @@ fn workspace_symbols(verdicts: &Vec<Verdict>, query: str, documents: &Documents)
 		declared_in(files[i], text.as_str(), query, &mut ranked);
 	}
 	ranked.sort_by(Ranked::before);
-	let shown = Vec<String>::new();
+	let shown = Vec<Value>::new();
 	for i in 0..usize::min(ranked.len, MOST) {
 		shown.push((ranked.try_index(i) as Some).shown.clone());
 	}
-	json_array(&shown)
+	Value::List(shown)
 }
 
 fn declared_in(path: str, text: str, query: str, ranked: &mut Vec<Ranked>) {
@@ -75,7 +76,12 @@ fn declared_in(path: str, text: str, query: str, ranked: &mut Vec<Ranked>) {
 			let place = Location::within(path, text, indent + opening.len, word.len);
 			ranked.push(Ranked {
 				score: score(word, query),
-				shown: "\{\"name\":{quoted(word)},\"kind\":{kind_of(opening)},\"location\":{place.json()},\"containerName\":{quoted(container)}\}",
+				shown: Symbol {
+					name: word,
+					kind: kind_of(opening),
+					location: place,
+					container: container,
+				}.to_json(),
 			});
 		}
 		start = end + 1;

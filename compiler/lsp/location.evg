@@ -1,6 +1,8 @@
-use lsp::message::quoted;
+use lsp::message::number;
 use lsp::uri::uri_of;
 use main::sources::Sources;
+use std::json::to_json::ToJson;
+use std::json::value::Value;
 
 type Location = struct {
 	path: str;
@@ -43,19 +45,31 @@ impl Location {
 		self.path == other.path && self.line == other.line && self.character == other.character
 	}
 
-	method& range() -> String {
-		"\{\"start\":{position(self.line, self.character)},\"end\":{position(self.line, self.character + self.length)}\}"
+	/// The LSP range from here to `length` bytes on.
+	method& range() -> Value {
+		Value::object()
+			.with("start", position(self.line, self.character))
+			.with("end", position(self.line, self.character + self.length))
 	}
 
-	method& range_to(end: &Location) -> String {
-		"\{\"start\":{position(self.line, self.character)},\"end\":{position(end.line, end.character)}\}"
-	}
-
-	method& json() -> String {
-		"\{\"uri\":{quoted(uri_of(self.path).as_str())},\"range\":{self.range()}\}"
+	/// The LSP range from here to where `end` starts.
+	method& range_to(end: &Location) -> Value {
+		Value::object()
+			.with("start", position(self.line, self.character))
+			.with("end", position(end.line, end.character))
 	}
 }
 
-fn position(line: usize, character: usize) -> String {
-	"\{\"line\":{line},\"character\":{character}\}"
+impl ToJson for Location {
+	/// The LSP location: the file's URI and the range.
+	method& to_json() -> Value {
+		Value::object()
+			.with("uri", Value::text(uri_of(self.path).as_str()))
+			.with("range", self.range())
+	}
+}
+
+/// The LSP position of `character` on the zero-based `line`.
+fn position(line: usize, character: usize) -> Value {
+	Value::object().with("line", number(line)).with("character", number(character))
 }

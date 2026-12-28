@@ -1,16 +1,18 @@
 use lsp::analysis::Analysis;
 use lsp::lines::Lines;
-use lsp::message::json_array;
-use lsp::message::quoted;
+use lsp::location::position;
+use lsp::message::number;
 use lsp::scan::scan;
 use lsp::scan::skip_space;
+use std::json::member::Member;
+use std::json::value::Value;
 use std::str::is_space;
 
 const TYPE_HINT = 1;
 const PARAMETER_HINT = 2;
 
-fn hints(path: str, live: str, analysis: &Analysis) -> String {
-	let shown = Vec<String>::new();
+fn hints(path: str, live: str, analysis: &Analysis) -> Value {
+	let shown = Vec<Value>::new();
 	let records = analysis.in_file(path);
 	let mapping = analysis.unmapping(path, live);
 	let lines = Lines::of(path, live);
@@ -36,10 +38,10 @@ fn hints(path: str, live: str, analysis: &Analysis) -> String {
 			}
 		}
 	}
-	json_array(&shown)
+	Value::List(shown)
 }
 
-fn arguments(shown: &mut Vec<String>, lines: &Lines, live: str, open: usize, names: str) {
+fn arguments(shown: &mut Vec<Value>, lines: &Lines, live: str, open: usize, names: str) {
 	let start = skip_space(live, open + 1);
 	for name in names.split(',') {
 		if start >= live.len || live[start] == ')' {
@@ -56,10 +58,18 @@ fn arguments(shown: &mut Vec<String>, lines: &Lines, live: str, open: usize, nam
 	}
 }
 
-fn hint(lines: &Lines, at: usize, label: str, kind: usize, before: bool) -> String {
+/// The LSP `InlayHint` showing `label` at `at`; a `kind` of 0 names none.
+fn hint(lines: &Lines, at: usize, label: str, kind: usize, before: bool) -> Value {
 	let place = lines.location(at, 0);
-	let kind_field = if kind == 0 { "" } else { ",\"kind\":{kind}".leak().as_str() };
-	"\{\"position\":\{\"line\":{place.line},\"character\":{place.character}\},\"label\":{quoted(label)}{kind_field},\"paddingLeft\":{before},\"paddingRight\":{kind == PARAMETER_HINT}\}"
+	let members = Vec<Member>::new();
+	members.push(Member { name: "position", value: position(place.line, place.character) });
+	members.push(Member { name: "label", value: Value::text(label) });
+	if kind != 0 {
+		members.push(Member { name: "kind", value: number(kind) });
+	}
+	members.push(Member { name: "paddingLeft", value: Value::Bool(before) });
+	members.push(Member { name: "paddingRight", value: Value::Bool(kind == PARAMETER_HINT) });
+	Value::Object(members)
 }
 
 fn content_end(text: str, from: usize) -> usize {

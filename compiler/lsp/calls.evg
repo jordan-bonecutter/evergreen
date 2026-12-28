@@ -2,8 +2,7 @@ use lsp::analysis::Analysis;
 use lsp::documents::Documents;
 use lsp::finder::Finder;
 use lsp::location::Location;
-use lsp::message::json_array;
-use lsp::message::quoted;
+use lsp::message::number;
 use lsp::references::References;
 use lsp::root::Root;
 use lsp::scan::is_word_byte;
@@ -17,19 +16,22 @@ use main::node::BLOCK;
 use main::node::FUNCTION;
 use main::node::Function;
 use std::fs::read_file;
+use std::json::value::Value;
 
 const FUNCTION_KIND: usize = 12;
 
-fn prepare_calls(finder: &mut Finder, at: usize, analysis: &Analysis) -> String {
+fn prepare_calls(finder: &mut Finder, at: usize, analysis: &Analysis) -> Value {
 	let target = finder.target_at(at, analysis);
 	if target is None
 		|| (target as Some).is_module()
 		|| finder.evaluator.tree.nodes.try_index((target as Some).node).or_panic().kind != FUNCTION
 	{
-		return "null";
+		return Value::Null();
 	}
 	let place = finder.location(target as Some);
-	"[{item(finder.name_of((target as Some).node), &place)}]"
+	Value::List(
+		Vec<Value>::filled(hierarchy_item(finder.name_of((target as Some).node), &place), 1)
+	)
 }
 
 fn incoming_calls(
@@ -38,16 +40,16 @@ fn incoming_calls(
 	analysis: &Analysis,
 	documents: &Documents,
 	root: &Root,
-) -> String {
+) -> Value {
 	let found = References::at(finder, at, analysis);
 	if found is None {
-		return "[]";
+		return Value::list();
 	}
 	let references = found as Some;
 	let places = references.everywhere(finder, analysis, documents, root);
 	let callers = Vec<Location>::new();
 	let names = Vec<str>::new();
-	let sites = Vec<Vec<String>>::new();
+	let sites = Vec<Vec<Value>>::new();
 	for i in 0..places.len {
 		let place = places[i];
 		if !place.same_place(&references.wanted) {
@@ -69,30 +71,35 @@ fn incoming_calls(
 				if known is None {
 					callers.push(caller);
 					names.push(word_after(text.try_after(header as Some).or_panic(), 0));
-					sites.push(Vec<String>::new());
+					sites.push(Vec<Value>::new());
 					known = Option<usize>::Some(callers.len - 1);
 				}
 				sites.try_index(known as Some).or_panic().push(place.range());
 			}
 		}
 	}
-	let shown = Vec<String>::new();
+	let shown = Vec<Value>::new();
 	for i in 0..callers.len {
 		shown.push(
-			"\{\"from\":{item(*names.try_index(i).or_panic(), callers.try_index(i) as Some)},\"fromRanges\":{json_array(sites.try_index(i).or_panic())}\}"
+			Value::object()
+				.with(
+					"from",
+					hierarchy_item(*names.try_index(i).or_panic(), callers.try_index(i) as Some),
+				)
+				.with("fromRanges", Value::List(sites.try_index(i).or_panic().clone()))
 		);
 	}
-	json_array(&shown)
+	Value::List(shown)
 }
 
-fn outgoing_calls(finder: &mut Finder, at: usize, analysis: &Analysis) -> String {
+fn outgoing_calls(finder: &mut Finder, at: usize, analysis: &Analysis) -> Value {
 	let target = finder.target_at(at, analysis);
 	if target is None || (target as Some).is_module() || !finder.holds((target as Some).node) {
-		return "[]";
+		return Value::list();
 	}
 	let found = *finder.evaluator.tree.nodes.try_index((target as Some).node).or_panic();
 	if found.kind != FUNCTION {
-		return "[]";
+		return Value::list();
 	}
 	let body = *finder.evaluator.tree.nodes
 		.try_index(
@@ -102,14 +109,14 @@ fn outgoing_calls(finder: &mut Finder, at: usize, analysis: &Analysis) -> String
 		)
 		.or_panic();
 	if body.kind != BLOCK {
-		return "[]";
+		return Value::list();
 	}
 	let start = body.at - finder.source.start;
 	let end = scan(finder.live, start + 1, "");
 	let mapping = analysis.mapping(finder.source.path, finder.live);
 	let callees = Vec<Location>::new();
 	let names = Vec<str>::new();
-	let sites = Vec<Vec<String>>::new();
+	let sites = Vec<Vec<Value>>::new();
 	for open in start..end {
 		let mapped: Option<usize> = if finder.live[open] == '(' {
 			mapping.apply(open)
@@ -136,7 +143,7 @@ fn outgoing_calls(finder: &mut Finder, at: usize, analysis: &Analysis) -> String
 			if known is None {
 				callees.push(callee);
 				names.push(name);
-				sites.push(Vec<String>::new());
+				sites.push(Vec<Value>::new());
 				known = Option<usize>::Some(callees.len - 1);
 			}
 			let word = open;
@@ -149,13 +156,18 @@ fn outgoing_calls(finder: &mut Finder, at: usize, analysis: &Analysis) -> String
 				.push(Location::within(finder.source.path, finder.live, word, open - word).range());
 		}
 	}
-	let shown = Vec<String>::new();
+	let shown = Vec<Value>::new();
 	for i in 0..callees.len {
 		shown.push(
-			"\{\"to\":{item(*names.try_index(i).or_panic(), callees.try_index(i) as Some)},\"fromRanges\":{json_array(sites.try_index(i).or_panic())}\}"
+			Value::object()
+				.with(
+					"to",
+					hierarchy_item(*names.try_index(i).or_panic(), callees.try_index(i) as Some),
+				)
+				.with("fromRanges", Value::List(sites.try_index(i).or_panic().clone()))
 		);
 	}
-	json_array(&shown)
+	Value::List(shown)
 }
 
 fn documents_text(analysis: &Analysis, path: str, fallback: str) -> str {
@@ -200,6 +212,12 @@ fn header_before(text: str, at: usize) -> Option<usize> {
 	Option::None()
 }
 
-fn item(name: str, place: &Location) -> String {
-	"\{\"name\":{quoted(name)},\"kind\":{FUNCTION_KIND},\"uri\":{quoted(uri_of(place.path).as_str())},\"range\":{place.range()},\"selectionRange\":{place.range()}\}"
+/// The LSP `CallHierarchyItem` for the function `name` declared at `place`.
+fn hierarchy_item(name: str, place: &Location) -> Value {
+	Value::object()
+		.with("name", Value::text(name))
+		.with("kind", number(FUNCTION_KIND))
+		.with("uri", Value::text(uri_of(place.path).as_str()))
+		.with("range", place.range())
+		.with("selectionRange", place.range())
 }

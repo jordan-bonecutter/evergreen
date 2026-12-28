@@ -1,5 +1,6 @@
 use lsp::actions::Actions;
 use lsp::analysis::Analysis;
+use lsp::capabilities::initialized;
 use lsp::calls::incoming_calls;
 use lsp::calls::outgoing_calls;
 use lsp::calls::prepare_calls;
@@ -17,15 +18,15 @@ use lsp::location::Location;
 use lsp::message::at;
 use lsp::message::count_at;
 use lsp::message::flag_at;
-use lsp::message::json_array;
-use lsp::message::quoted;
+use lsp::message::markdown;
+use lsp::message::number;
+use lsp::message::text_edit;
 use lsp::message::text_at;
 use lsp::references::References;
 use lsp::root::Root;
 use lsp::scan::is_word_byte;
 use lsp::selection::selection_ranges;
 use lsp::signature::signature_help;
-use lsp::tokens::legend;
 use lsp::tokens::semantic_tokens;
 use lsp::uri::path_of;
 use lsp::uri::uri_of;
@@ -34,13 +35,17 @@ use lsp::verdict::leading;
 use lsp::workspace::workspace_symbols;
 use platform::system::exit;
 use std::fs::read_file;
+use std::json::member::Member;
+use std::json::parser::parse_within;
+use std::json::to_json::ToJson;
 use std::json::value::Value;
 use std::str::is_digit;
 
 const PATIENCE: u64 = 10000;
 
-const TRIGGERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_.:";
-const SERVED = "\"positionEncoding\":\"utf-8\",\"textDocumentSync\":\{\"openClose\":true,\"change\":1\},\"definitionProvider\":true,\"hoverProvider\":true,\"documentSymbolProvider\":true,\"inlayHintProvider\":true,\"codeActionProvider\":\{\"codeActionKinds\":[\"quickfix\",\"refactor.extract\"]\},\"workspaceSymbolProvider\":true,\"foldingRangeProvider\":true,\"documentFormattingProvider\":true,\"selectionRangeProvider\":true,\"typeDefinitionProvider\":true,\"implementationProvider\":true,\"callHierarchyProvider\":true,\"referencesProvider\":true,\"documentHighlightProvider\":true,\"renameProvider\":\{\"prepareProvider\":true\},\"signatureHelpProvider\":\{\"triggerCharacters\":[\"(\",\",\"]\}";
+/// How deeply an answer may nest when it comes back from the child that worked it out: a
+/// selection range nests once for each bracket around the cursor.
+const DEEPEST_ANSWER = 1024;
 
 fn answer(
 	method: str,
@@ -48,9 +53,9 @@ fn answer(
 	documents: &Documents,
 	analysis: &Analysis,
 	verdicts: &Vec<Verdict>,
-) -> String {
+) -> Value {
 	if method == "initialize" {
-		return "\{\"capabilities\":\{{SERVED},\"semanticTokensProvider\":\{{legend()},\"full\":true\},\"completionProvider\":\{\"triggerCharacters\":{triggers()}\}\},\"serverInfo\":\{\"name\":\"evergreen\"\}\}";
+		return initialized();
 	}
 	if method == "workspace/symbol" {
 		return workspace_symbols(verdicts, text_at(message, "params.query"), documents);
@@ -59,7 +64,7 @@ fn answer(
 		let uri = at(message, "params.item.uri");
 		let start = at(message, "params.item.selectionRange.start");
 		if uri is None || start is None {
-			return "null";
+			return Value::Null();
 		}
 		let rewritten = Value::object().with(
 			"params",
@@ -70,14 +75,14 @@ fn answer(
 		return answer(method, &rewritten, documents, analysis, verdicts);
 	}
 	if at(message, "params.textDocument.uri") is None {
-		return "null";
+		return Value::Null();
 	}
 	let path = document_path(message);
 	let saved = read_file(path).or(String::new());
 	let live = documents.text(path).or(saved.as_str());
 	let found = attempt(method, message, documents, analysis, verdicts, live, live);
 	if method == "textDocument/formatting" {
-		return found.or("null");
+		return found.or(Value::Null());
 	}
 	if found is Some {
 		return found as Some;
@@ -116,15 +121,7 @@ fn answer(
 			return found as Some;
 		}
 	}
-	attempt(method, message, documents, analysis, verdicts, saved.as_str(), live).or("null")
-}
-
-fn triggers() -> String {
-	let shown = Vec<String>::new();
-	for i in 0..TRIGGERS.len {
-		shown.push(quoted(TRIGGERS.try_slice(i, i + 1).or_panic()));
-	}
-	json_array(&shown)
+	attempt(method, message, documents, analysis, verdicts, saved.as_str(), live).or(Value::Null())
 }
 
 fn attempt(
@@ -135,14 +132,17 @@ fn attempt(
 	verdicts: &Vec<Verdict>,
 	loaded: str,
 	live: str,
-) -> Option<String> {
+) -> Option<Value> {
 	let child = Child::start();
 	if child.is_inside() {
-		eprint(respond(method, message, documents, analysis, verdicts, loaded, live));
+		eprint("{respond(method, message, documents, analysis, verdicts, loaded, live)}");
 		exit(0);
 	}
 	let ended = child.collect(PATIENCE);
-	if ended is Ok { Option<String>::Some(ended as Ok) } else { Option<String>::None() }
+	if ended is Err {
+		return Option::None();
+	}
+	parse_within((ended as Ok).as_str(), DEEPEST_ANSWER).to_option()
 }
 
 fn respond(
@@ -153,7 +153,7 @@ fn respond(
 	verdicts: &Vec<Verdict>,
 	loaded: str,
 	live: str,
-) -> String {
+) -> Value {
 	if method == "textDocument/inlayHint" {
 		return hints(document_path(message), live, analysis);
 	}
@@ -183,7 +183,7 @@ fn respond(
 	let root = root_of(path, documents, verdicts);
 	let finder = Finder::open(path, loaded, live, documents, &root);
 	if method == "textDocument/documentSymbol" {
-		return finder.symbols();
+		return listed(&finder.symbols());
 	}
 	if method == "textDocument/semanticTokens/full" {
 		return semantic_tokens(&mut finder, analysis);
@@ -192,13 +192,13 @@ fn respond(
 		return code_actions(message, &mut finder, documents, &root);
 	}
 	if at(message, "params.position.line") is None {
-		return "null";
+		return Value::Null();
 	}
 	let line = count_at(message, "params.position.line");
 	let character = count_at(message, "params.position.character");
 	let at = finder.offset(line, character);
 	if method == "textDocument/definition" {
-		return finder.definition(at, analysis);
+		return listed(&finder.definition(at, analysis));
 	}
 	if method == "textDocument/hover" {
 		let shown = finder.hover(at, analysis);
@@ -221,11 +221,10 @@ fn respond(
 				shown.push_str(known.as_str());
 			}
 		}
-		return if shown.len() == 0 {
-			"null"
-		} else {
-			"\{\"contents\":\{\"kind\":\"markdown\",\"value\":{quoted(shown.as_str())}\}\}"
-		};
+		if shown.len() == 0 {
+			return Value::Null();
+		}
+		return Value::object().with("contents", markdown(shown.as_str()));
 	}
 	if method == "textDocument/references"
 		|| method == "textDocument/documentHighlight"
@@ -268,7 +267,11 @@ fn respond(
 		);
 	}
 	if method == "textDocument/typeDefinition" {
-		return finder.type_definition(at, analysis);
+		let declared = finder.type_definition(at, analysis);
+		if declared is None {
+			return Value::Null();
+		}
+		return Value::List(Vec<Value>::filled((declared as Some).to_json(), 1));
 	}
 	if method == "textDocument/signatureHelp" {
 		return signature_help(&mut finder, at, analysis);
@@ -276,7 +279,16 @@ fn respond(
 	if method == "textDocument/completion" {
 		return Completion::list(&mut finder, at, analysis, documents, &root);
 	}
-	"null"
+	Value::Null()
+}
+
+/// Each of `items` as JSON, in a list.
+fn listed<T: ToJson>(items: &Vec<T>) -> Value {
+	let shown = Vec<Value>::new();
+	for i in 0..items.len {
+		shown.push(items[i].to_json());
+	}
+	Value::List(shown)
 }
 
 fn root_of(path: str, documents: &Documents, verdicts: &Vec<Verdict>) -> Root {
@@ -291,17 +303,12 @@ fn names_main(finder: &Finder, at: usize) -> bool {
 		&& (start == 3 || finder.live[start - 4] == '\n')
 }
 
-fn code_actions(
-	message: &Value,
-	finder: &mut Finder,
-	documents: &Documents,
-	root: &Root,
-) -> String {
+fn code_actions(message: &Value, finder: &mut Finder, documents: &Documents, root: &Root) -> Value {
 	let actions = Actions {
 		finder: finder,
 		documents: documents,
 		root: root,
-		shown: Vec<String>::new(),
+		shown: Vec<Value>::new(),
 	};
 	let diagnostics = at(message, "params.context.diagnostics");
 	let count = if diagnostics is Some { (diagnostics as Some).len() } else { 0 };
@@ -323,7 +330,7 @@ fn code_actions(
 	if count == 0 {
 		actions.extracted(start.offset_in(actions.finder.live), end.offset_in(actions.finder.live));
 	}
-	json_array(&actions.shown)
+	Value::List(actions.shown)
 }
 
 fn referring(
@@ -334,10 +341,10 @@ fn referring(
 	analysis: &Analysis,
 	documents: &Documents,
 	root: &Root,
-) -> String {
+) -> Value {
 	let found = References::at(finder, at, analysis);
 	if found is None {
-		return "null";
+		return Value::Null();
 	}
 	let references = found as Some;
 	if method == "textDocument/prepareRename" {
@@ -346,7 +353,7 @@ fn referring(
 	}
 	if method == "textDocument/documentHighlight" {
 		let places = references.in_file(finder, analysis);
-		let shown = Vec<String>::new();
+		let shown = Vec<Value>::new();
 		for i in 0..places.len {
 			let kind: usize = if places[i].same_place(&references.wanted)
 				|| assigned(finder.live, places[i].offset_in(finder.live) + places[i].length)
@@ -355,29 +362,29 @@ fn referring(
 			} else {
 				2
 			};
-			shown.push("\{\"range\":{places[i].range()},\"kind\":{kind}\}");
+			shown.push(Value::object().with("range", places[i].range()).with("kind", number(kind)));
 		}
-		return json_array(&shown);
+		return Value::List(shown);
 	}
 	let places = references.everywhere(finder, analysis, documents, root);
 	if method == "textDocument/references" {
 		let declared = flag_at(message, "params.context.includeDeclaration", true);
-		let shown = Vec<String>::new();
+		let shown = Vec<Value>::new();
 		for i in 0..places.len {
 			if declared || !places[i].same_place(&references.wanted) {
-				shown.push(places[i].json());
+				shown.push(places[i].to_json());
 			}
 		}
-		return json_array(&shown);
+		return Value::List(shown);
 	}
 	let name = text_at(message, "params.newName");
 	if !is_name(name) {
-		return "null";
+		return Value::Null();
 	}
 	renamed(&places, name)
 }
 
-fn renamed(places: &Vec<Location>, name: str) -> String {
+fn renamed(places: &Vec<Location>, name: str) -> Value {
 	let uris = Vec<String>::new();
 	for i in 0..places.len {
 		let uri = uri_of(places[i].path);
@@ -389,22 +396,17 @@ fn renamed(places: &Vec<Location>, name: str) -> String {
 			uris.push(uri);
 		}
 	}
-	let files = Vec<String>::new();
+	let changes = Vec<Member>::new();
 	for i in 0..uris.len {
-		let edits = Vec<String>::new();
+		let edits = Vec<Value>::new();
 		for j in 0..places.len {
 			if uri_of(places[j].path) == uris[i] {
-				edits.push("\{\"range\":{places[j].range()},\"newText\":{quoted(name)}\}");
+				edits.push(text_edit(places[j].range(), name));
 			}
 		}
-		files.push("{quoted(uris[i].as_str())}:{json_array(&edits)}");
+		changes.push(Member { name: uris[i].clone(), value: Value::List(edits) });
 	}
-	let joined = String::new();
-	for i in 0..files.len {
-		joined.push_str(if i == 0 { "" } else { "," });
-		joined.push_str(files[i].as_str());
-	}
-	"\{\"changes\":\{{joined}\}\}"
+	Value::object().with("changes", Value::Object(changes))
 }
 
 fn is_name(text: str) -> bool {

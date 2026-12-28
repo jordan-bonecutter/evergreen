@@ -8,8 +8,8 @@ use lsp::finder::is_punct;
 use lsp::finder::is_word;
 use lsp::finder::opening;
 use lsp::finder::type_name;
-use lsp::message::json_array;
-use lsp::message::quoted;
+use lsp::message::markdown;
+use lsp::message::number;
 use lsp::receiver::Receiver;
 use lsp::root::Root;
 use lsp::scan::is_word_byte;
@@ -21,6 +21,7 @@ use main::packages::defines_main;
 use main::path::join;
 use main::path::name;
 use main::token::Token;
+use std::json::value::Value;
 use std::map::HashMap;
 
 const METHOD_ITEM = 2;
@@ -41,7 +42,7 @@ type Completion = struct {
 	analysis: &Analysis;
 	snippets: bool;
 	prefix: str;
-	items: Vec<String>;
+	items: Vec<Value>;
 	seen: HashMap(str, bool);
 };
 
@@ -52,7 +53,7 @@ impl Completion {
 		analysis: &Analysis,
 		documents: &Documents,
 		root: &Root,
-	) -> String {
+	) -> Value {
 		let tokens = finder.line_tokens(at, false);
 		let last = tokens.len - 2;
 		let typed = is_word(&tokens, last, "")
@@ -65,7 +66,7 @@ impl Completion {
 			analysis: analysis,
 			snippets: documents.snippets,
 			prefix: prefix,
-			items: Vec<String>::new(),
+			items: Vec<Value>::new(),
 			seen: HashMap(str, bool)::new(),
 		};
 		let literal = completion.literal_type(at);
@@ -87,7 +88,9 @@ impl Completion {
 		let incomplete = prefix.len < IMPORTED_AFTER
 			&& !is_punct(&tokens, before, ".")
 			&& !is_punct(&tokens, before, "::");
-		"\{\"isIncomplete\":{incomplete},\"items\":{json_array(&completion.items)}\}"
+		Value::object()
+			.with("isIncomplete", Value::Bool(incomplete))
+			.with("items", Value::List(completion.items))
 	}
 
 	mut method& after_dot(tokens: &Vec<Token>, dot: usize, at: usize) {
@@ -132,16 +135,14 @@ impl Completion {
 		} else {
 			snippet_of(name, signature)
 		};
-		let snippet = if method && self.snippets {
-			",\"insertText\":{quoted(call.as_str())},\"insertTextFormat\":2".leak().as_str()
-		} else {
-			""
-		};
-		let item: usize = if method { METHOD_ITEM } else { FIELD_ITEM };
-		let order = index + 10000;
-		self.items.push(
-			"\{\"label\":{quoted(name)},\"kind\":{item},\"detail\":{quoted(signature)},\"sortText\":\"{order}\",\"documentation\":\{\"kind\":\"markdown\",\"value\":{quoted(documentation.as_str())}\}{snippet}\}"
-		);
+		let kind: usize = if method { METHOD_ITEM } else { FIELD_ITEM };
+		let shown = completion_item(name, kind, signature)
+			.with("sortText", Value::text("{index + 10000}".as_str()))
+			.with("documentation", markdown(documentation.as_str()));
+		if method && self.snippets {
+			shown = with_snippet(shown, call.as_str());
+		}
+		self.items.push(shown);
 	}
 
 	mut method& literal_type(at: usize) -> usize {
@@ -199,9 +200,10 @@ impl Completion {
 						.lines()
 						.next()
 						.or("");
-					let kind: usize = FIELD_ITEM;
 					self.items.push(
-						"\{\"label\":{quoted(name)},\"kind\":{kind},\"detail\":{quoted(detail)},\"insertText\":{quoted("{name}: ".as_str())},\"sortText\":\"0\"\}"
+						completion_item(name, FIELD_ITEM, detail)
+							.with("insertText", Value::text("{name}: ".as_str()))
+							.with("sortText", Value::text("0"))
 					);
 				}
 			}
@@ -274,9 +276,14 @@ impl Completion {
 		for i in 0..module.len {
 			segments += if module[i] == ':' { 1 } else { 0 };
 		}
-		let kind: usize = STRUCT_ITEM;
 		self.items.push(
-			"\{\"label\":{quoted(name)},\"kind\":{kind},\"labelDetails\":\{\"description\":{quoted(module)}\},\"detail\":{quoted("use {module}::{name}".as_str())},\"sortText\":\"1{segments}{name}\",\"additionalTextEdits\":[{inserted}]\}"
+			Value::object()
+				.with("label", Value::text(name))
+				.with("kind", number(STRUCT_ITEM))
+				.with("labelDetails", Value::object().with("description", Value::text(module)))
+				.with("detail", Value::text("use {module}::{name}".as_str()))
+				.with("sortText", Value::text("1{segments}{name}".as_str()))
+				.with("additionalTextEdits", Value::List(Vec<Value>::filled(inserted, 1)))
 		);
 	}
 
@@ -422,14 +429,13 @@ impl Completion {
 			} else {
 				String::new()
 			};
-			let snippet = if insert.len() == 0 {
-				""
-			} else {
-				",\"insertText\":{quoted(insert.as_str())},\"insertTextFormat\":2".leak().as_str()
-			};
-			self.items.push(
-				"\{\"label\":{quoted(name)},\"kind\":{kind},\"detail\":{quoted(detail)},\"sortText\":\"0{name}\",\"documentation\":\{\"kind\":\"markdown\",\"value\":{quoted("```evergreen\n{declared}\n```".as_str())}\}{snippet}\}"
-			);
+			let shown = completion_item(name, kind, detail)
+				.with("sortText", Value::text("0{name}".as_str()))
+				.with("documentation", markdown("```evergreen\n{declared}\n```".as_str()));
+			if insert.len() != 0 {
+				shown = with_snippet(shown, insert.as_str());
+			}
+			self.items.push(shown);
 		}
 	}
 
@@ -473,9 +479,22 @@ impl Completion {
 
 	mut method& push(name: str, kind: usize, detail: str) {
 		self.items.push(
-			"\{\"label\":{quoted(name)},\"kind\":{kind},\"detail\":{quoted(detail)},\"sortText\":\"0{name}\"\}"
+			completion_item(name, kind, detail).with("sortText", Value::text("0{name}".as_str()))
 		);
 	}
+}
+
+/// The LSP `CompletionItem` offering `name`, a `kind`, described by `detail`.
+fn completion_item(name: str, kind: usize, detail: str) -> Value ensures result is Object {
+	Value::object()
+		.with("label", Value::text(name))
+		.with("kind", number(kind))
+		.with("detail", Value::text(detail))
+}
+
+/// `item` inserting the snippet `call` in place of its bare name.
+fn with_snippet(item: Value, call: str) -> Value where item is Object {
+	item.with("insertText", Value::text(call)).with("insertTextFormat", number(2))
 }
 
 fn use_kind(name: str, segments: usize) -> usize {

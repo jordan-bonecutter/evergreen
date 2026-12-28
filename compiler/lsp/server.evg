@@ -1,5 +1,8 @@
 use lsp::analysis::Analysis;
 use lsp::channel::Channel;
+use lsp::channel::notification;
+use lsp::channel::reply;
+use lsp::channel::request;
 use lsp::channel::send;
 use lsp::child::Child;
 use lsp::child::waited;
@@ -11,8 +14,6 @@ use lsp::flag::Flag;
 use lsp::location::Location;
 use lsp::message::at;
 use lsp::message::flag_at;
-use lsp::message::json_array;
-use lsp::message::quoted;
 use lsp::message::text_at;
 use lsp::report::Report;
 use lsp::request::answer;
@@ -156,9 +157,17 @@ impl Server {
 		} else if name == "textDocument/didClose" {
 			self.documents.close(document_path(message));
 		} else if id is Some {
-			reply(
-				(id as Some),
-				answer(name, message, &self.documents, self.analysis_for(message), &self.verdicts),
+			send(
+				reply(
+					(id as Some),
+					answer(
+						name,
+						message,
+						&self.documents,
+						self.analysis_for(message),
+						&self.verdicts,
+					),
+				)
 			);
 		}
 	}
@@ -307,7 +316,7 @@ impl Server {
 			repeated = repeated || run.reports[i].location.same_place(&report.location);
 		}
 		if !repeated {
-			run.reports.push(report);
+			run.reports.push(report.clone());
 			if root.kind != Root::LIBRARY && run.snapshot.text(report.location.path) is None {
 				for i in 0..usize::max(root.leads.len, 1) {
 					run.reports.push(
@@ -395,9 +404,7 @@ impl Server {
 	mut method& refresh() {
 		for i in 0..self.refreshes.len {
 			self.asked += 1;
-			send(
-				"\{\"jsonrpc\":\"2.0\",\"id\":\"refresh-{self.asked}\",\"method\":\"{*(self.refreshes.try_index(i) as Some)}\"\}"
-			);
+			send(request("refresh-{self.asked}".as_str(), *(self.refreshes.try_index(i) as Some)));
 		}
 	}
 
@@ -407,15 +414,22 @@ impl Server {
 		}
 		self.checking = true;
 		send(
-			"\{\"jsonrpc\":\"2.0\",\"id\":\"{PROGRESS}\",\"method\":\"window/workDoneProgress/create\",\"params\":\{\"token\":\"{PROGRESS}\"\}\}"
+			request(PROGRESS, "window/workDoneProgress/create").with(
+				"params",
+				Value::object().with("token", Value::text(PROGRESS)),
+			)
 		);
-		progressed("\"kind\":\"begin\",\"title\":\"checking\",\"message\":{quoted(name)}");
+		progressed(
+			progress("begin")
+				.with("title", Value::text("checking"))
+				.with("message", Value::text(name))
+		);
 	}
 
 	method& report_progress(run: &Run) {
 		if self.checking && run.at < run.roots.len {
 			let title = (run.roots.try_index(run.at) as Some).title();
-			progressed("\"kind\":\"report\",\"message\":{quoted(title.as_str())}");
+			progressed(progress("report").with("message", Value::text(title.as_str())));
 		}
 	}
 
@@ -429,9 +443,9 @@ impl Server {
 			let verdict = self.verdict_of(run.roots.try_index(i) as Some);
 			let asked = run.focuses.len != 0 && verdict.root.includes(run.focuses[0]);
 			for j in 0..verdict.reports.len {
-				let report = *(verdict.reports.try_index(j) as Some);
-				if asked && !agreed(&distinct, &report) {
-					distinct.push(report);
+				let report = verdict.reports.try_index(j) as Some;
+				if asked && !agreed(&distinct, report) {
+					distinct.push(report.clone());
 				}
 			}
 		}
@@ -440,7 +454,7 @@ impl Server {
 		} else {
 			"{distinct.len} errors".leak().as_str()
 		};
-		progressed("\"kind\":\"end\",\"message\":{quoted(ending)}");
+		progressed(progress("end").with("message", Value::text(ending)));
 	}
 
 	mut method& flag(path: str) -> &mut Flag {
@@ -462,36 +476,43 @@ impl Server {
 		}
 		for i in 0..self.flagged.len {
 			let flag = self.flagged.try_index(i) as Some;
-			let shown = json_array(&self.shown(flag.path));
-			if shown.as_str() != flag.diagnostics.as_str()
+			let shown = Value::List(self.shown(flag.path));
+			let spelled = "{shown}";
+			if spelled.as_str() != flag.diagnostics.as_str()
 				|| !flag.sent && root.includes(flag.path)
 			{
-				notify(uri_of(flag.path).as_str(), shown.as_str());
-				flag.diagnostics = shown;
+				send(
+					notification(
+						"textDocument/publishDiagnostics",
+						Value::object()
+							.with("uri", Value::text(uri_of(flag.path).as_str()))
+							.with("diagnostics", shown),
+					)
+				);
+				flag.diagnostics = spelled;
 				flag.sent = true;
 			}
 		}
 	}
 
-	method& shown(path: str) -> Vec<String> {
+	method& shown(path: str) -> Vec<Value> {
 		let renewed = false;
 		for i in 0..self.verdicts.len {
 			let verdict = self.verdicts.try_index(i) as Some;
 			renewed = renewed
 				|| verdict.fresh && (verdict.root.includes(path) || verdict.reports_on(path));
 		}
-		let shown = Vec<String>::new();
+		let shown = Vec<Value>::new();
 		let before = Vec<Report>::new();
 		for i in 0..self.verdicts.len {
 			let verdict = self.verdicts.try_index(i) as Some;
-			for j in 0..verdict.reports.len {
-				let report = verdict.reports[j];
-				if !agreed(&before, &report)
+			for report in &verdict.reports {
+				if !agreed(&before, report)
 					&& report.location.path == path
 					&& (verdict.fresh || !renewed)
 				{
-					before.push(report);
-					shown.push(report.json(self.note(&report).as_str()));
+					before.push(report.clone());
+					shown.push(report.diagnostic(self.note(report).as_str()));
 				}
 			}
 		}
@@ -525,9 +546,18 @@ fn kept(before: &mut Vec<StaticStr>, told: String) -> StaticStr {
 	kept
 }
 
-fn progressed(value: String) {
+/// The start of a work-done progress value of `kind`: `begin`, `report` or `end`.
+fn progress(kind: str) -> Value ensures result is Object {
+	Value::object().with("kind", Value::text(kind))
+}
+
+/// Tells the editor how the check is going.
+fn progressed(value: Value) {
 	send(
-		"\{\"jsonrpc\":\"2.0\",\"method\":\"$/progress\",\"params\":\{\"token\":\"{PROGRESS}\",\"value\":\{{value}\}\}\}"
+		notification(
+			"$/progress",
+			Value::object().with("token", Value::text(PROGRESS)).with("value", value),
+		)
 	);
 }
 
@@ -537,14 +567,4 @@ fn name_of(path: str) -> str {
 		slash -= 1;
 	}
 	path.try_after(slash).or_panic()
-}
-
-fn reply(id: &Value, result: String) {
-	send("\{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{result}\}");
-}
-
-fn notify(uri: str, diagnostics: str) {
-	send(
-		"\{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":\{\"uri\":{quoted(uri)},\"diagnostics\":{diagnostics}\}\}"
-	);
 }

@@ -1,8 +1,9 @@
-use lsp::message::json_array;
+use lsp::message::number;
 use lsp::scan::past;
+use std::json::value::Value;
 
-fn folding_ranges(text: str) -> String {
-	let shown = Vec<String>::new();
+fn folding_ranges(text: str) -> Value {
+	let shown = Vec<Value>::new();
 	let lines = Vec<usize>::new();
 	let line: usize = 0;
 	let uses = Option<usize>::None();
@@ -16,9 +17,7 @@ fn folding_ranges(text: str) -> String {
 				uses = Option<usize>::Some(line);
 			} else if !next.starts_with("use ") && uses is Some {
 				if line - 1 > (uses as Some) {
-					shown.push(
-						"\{\"startLine\":{uses as Some},\"endLine\":{line - 1},\"kind\":\"imports\"\}"
-					);
+					shown.push(fold(uses as Some, line - 1).with("kind", Value::text("imports")));
 				}
 				uses = Option<usize>::None();
 			}
@@ -27,10 +26,15 @@ fn folding_ranges(text: str) -> String {
 		} else if (byte == '}' || byte == ')' || byte == ']') && lines.len != 0 {
 			let start = lines.pop() as Some;
 			if line > start + 1 {
-				shown.push("\{\"startLine\":{start},\"endLine\":{line - 1}\}");
+				shown.push(fold(start, line - 1));
 			}
 		}
 		at = if byte == '"' || byte == '/' || byte == '\'' { past(text, at) } else { at + 1 };
 	}
-	json_array(&shown)
+	Value::List(shown)
+}
+
+/// The LSP `FoldingRange` folding the lines from `start` to `end`.
+fn fold(start: usize, end: usize) -> Value ensures result is Object {
+	Value::object().with("startLine", number(start)).with("endLine", number(end))
 }
