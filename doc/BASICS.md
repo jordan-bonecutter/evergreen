@@ -473,6 +473,14 @@ code too, `array(u8, sides(NOWHERE))`. A payload made at runtime (a `Vec`, a
 type may implement the same variants with
 `impl Shape for Other`. See `doc/PATTERNS.md`.
 
+A variant may declare the struct it holds in place of naming a type:
+`pattern { Refused { object: u32; code: u32; }, Io(IoError), Closed }`. Such a
+variant is made from its fields in order, `Fault::Refused(4, 9)`, and an arm
+binds the struct, `Refused(r) => r.code`; a refusal shows its type as
+`` `Refused { .. }` ``. Its fields are the constructor's parameters, so none is
+`ideal`, and `derive` asks for a named struct instead (`Refused(S)`). An `Error`
+built in ideal code makes the same constructors (`tests/inline_variant.evg`).
+
 A value takes the type its place names: a `return`, a field, a parameter or
 `let x: T`. Where the place gives `Option<u64>`, `Option::None()` and
 `Option::Some(3)` are its members, `Vec::new()` likewise, and a generic

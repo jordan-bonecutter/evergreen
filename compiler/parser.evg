@@ -1134,23 +1134,59 @@ impl Parser {
 		)
 	}
 
-	mut method& pattern(at: usize, names: &mut Vec<Token>, payloads: &mut Vec<usize>) -> usize {
+	mut method& pattern(
+		at: usize,
+		names: &mut Vec<Token>,
+		payloads: &mut Vec<usize>,
+		spreads: &mut Vec<usize>,
+	) -> usize {
 		self.at += 1;
 		let open = self.at;
 		self.expect("\{");
+		let declared = Vec<usize>::new();
 		while !self.eat("\}") {
 			let first = self.at;
-			names.push(*self.token());
+			let variant = *self.token();
+			names.push(variant);
 			self.name();
 			let payload: usize = NONE;
+			let spread: usize = Tree::EMPTY;
 			if self.is("(") {
 				self.marks.mark(Marks::GLUED, self.at, self.at + 1, 0);
 				self.at += 1;
 				payload = self.expression();
 				self.expect(")");
+				if self.is("\{") {
+					self.fail(
+						"the variant `{variant.text}` holds the type in `(..)` or declares its fields in `\{ .. \}`, not both"
+					);
+				}
+			} else if self.is("\{") {
+				let open = self.at;
+				let body = self.body();
+				spread = self.inline_fields(variant.text, body.fields, open);
+				let name = "{variant.text} \{ .. \}".leak().as_str();
+				declared.push(
+					self.tree.add(Node {
+						kind: CONST,
+						at: variant.at,
+						payload: Let {
+							name: name,
+							annotation: NONE,
+							value: self.tree.add(Node {
+								kind: STRUCT,
+								at: variant.at,
+								payload: body,
+							}),
+							code: Symbol::of(name).code,
+						},
+					})
+				);
+				payload = self.tree.named(name, variant.at);
 			}
 			self.marks.mark(Marks::ELEMENT, first, self.at, 0);
 			payloads.push(payload);
+			spreads.push(spread);
 			if !self.is("\}") {
 				self.expect(",");
 			}
@@ -1159,11 +1195,37 @@ impl Parser {
 		if names.len == 0 || names.len > 256 {
 			self.sources.fail(at, "a pattern has 1 to 256 variants");
 		}
-		let spreads = Vec<usize>::new();
-		while spreads.len < names.len {
-			spreads.push(Tree::EMPTY);
+		self.tree.pattern(names, payloads, spreads, &declared, at)
+	}
+
+	/// The fields an inline payload declares, as its variant's constructor takes them: each is a
+	/// parameter, so none is `ideal` or spelled `result` or `self`, and the payload's own facts
+	/// and members belong on a named struct.
+	method& inline_fields(variant: str, fields: usize, open: usize) -> usize {
+		let at = self.tokens.try_index(open).or_panic().at;
+		for i in 0..self.tree.count(fields) {
+			let field = Binding::of(&self.tree.expect(self.tree.item(fields, i), BINDING));
+			let stated = *self.tree.nodes.try_index(field.value).or_panic();
+			if stated.kind == UNARY && Unary::of(&stated).operator == ERASED {
+				self.sources.fail(
+					at,
+					"the fields `{variant} \{ .. \}` declares are its constructor's parameters, so `{field.name}` cannot be `ideal`; hold a named struct as `{variant}(S)` instead",
+				);
+			}
+			if field.name == "result" || field.name == "self" {
+				self.sources.fail(
+					at,
+					"the fields `{variant} \{ .. \}` declares are its constructor's parameters, so none is named `{field.name}`",
+				);
+			}
 		}
-		self.tree.pattern(names, payloads, &spreads, at)
+		if self.tree.count(fields) == 0 {
+			self.sources.fail(
+				at,
+				"`{variant} \{ \}` declares no fields; a variant that holds nothing is written `{variant}`",
+			);
+		}
+		fields
 	}
 
 	method& placed(node: usize) -> bool {
@@ -1639,15 +1701,26 @@ impl Parser {
 		if self.is("derive") && self.ahead_is(1, "(") {
 			return self.derived(name, generic);
 		}
-		self.shaped(&mut Vec<Token>::new(), &mut Vec<usize>::new())
+		self.shaped(&mut Vec<Token>::new(), &mut Vec<usize>::new(), &mut Vec<usize>::new())
 	}
 
-	mut method& shaped(names: &mut Vec<Token>, payloads: &mut Vec<usize>) -> usize {
+	mut method& shaped(
+		names: &mut Vec<Token>,
+		payloads: &mut Vec<usize>,
+		spreads: &mut Vec<usize>,
+	) -> usize {
 		let declares = self.is("pattern")
 			&& self.ahead_is(1, "\{")
 			&& self.ahead(2).kind == WORD
-			&& (self.ahead_is(3, "(") || self.ahead_is(3, ",") || self.ahead_is(3, "\}"));
-		if declares { self.pattern(self.position(), names, payloads) } else { self.expression() }
+			&& (self.ahead_is(3, "(")
+				|| self.ahead_is(3, ",")
+				|| self.ahead_is(3, "\}")
+				|| self.ahead_is(3, "\{"));
+		if declares {
+			self.pattern(self.position(), names, payloads, spreads)
+		} else {
+			self.expression()
+		}
 	}
 
 	mut method& derived(name: str, generic: bool) -> usize {
@@ -1685,7 +1758,18 @@ impl Parser {
 		let start = self.at;
 		let names = Vec<Token>::new();
 		let payloads = Vec<usize>::new();
-		let value = self.shaped(&mut names, &mut payloads);
+		let spreads = Vec<usize>::new();
+		let value = self.shaped(&mut names, &mut payloads, &mut spreads);
+		for i in 0..spreads.len {
+			let variant = names.try_index(i);
+			if spreads[i] != Tree::EMPTY && variant is Some {
+				let name = (variant as Some).text;
+				self.sources.fail(
+					(variant as Some).at,
+					"`derive` remakes each variant from its one payload, and `{name} \{ .. \}` is made from its fields; hold a struct that derives them, as `{name}(S)`",
+				);
+			}
+		}
 		if self.tree.nodes.try_index(value).or_panic().kind != STRUCT {
 			self.sources.fail(at, "`derive` marks a `struct` or a `pattern`");
 		}

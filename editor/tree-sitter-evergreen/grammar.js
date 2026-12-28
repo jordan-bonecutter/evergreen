@@ -347,12 +347,16 @@ module.exports = grammar({
     ),
 
     // `Parser::pattern`: `pattern { Some(T), None }`, a set of variants with
-    // at most one payload each.
+    // at most one payload each; `Refused { code: u32; }` declares its payload
+    // struct inline, made from its fields.
     pattern_type: ($) => seq('pattern', '{', sepTrailing($.variant, ','), '}'),
 
     variant: ($) => seq(
       field('name', $.identifier),
-      optional(seq('(', field('payload', $._expression), ')')),
+      optional(choice(
+        seq('(', field('payload', $._expression), ')'),
+        field('fields', $.field_declaration_list),
+      )),
     ),
 
     const_declaration: ($) => seq(
