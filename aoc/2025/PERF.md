@@ -600,7 +600,7 @@ term store is the top entry, `Terms::finish` interning every term in a
 then `insert`) and copies it; its probe is 10% of the phase. Then
 `combined`, `enlist`, `collect`, `add`, `eliminate`: the prover itself,
 which a jank-guard agent is changing, so nothing was cut. Day 10's
-`push_grown` (run 17) needs `std/vec.evg`, also being changed; left.
+`push_grown` (run 17) needs `std/collections/vec.evg`, also being changed; left.
 
 Run 19, verify over the 12 days' compiles: 473.6M -> 423.4M. `Terms`
 pushes a term's words onto the end of its children arena, hashes them

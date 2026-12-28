@@ -25,7 +25,7 @@ for home in . "$out"; do
 	for place in "" "$out/" ./std/../; do
 		"$compiler" --library --root "$home" "${place}std/calls/place.evg" std/calls/act.evg
 		"$compiler" --library --root "$home" "${place}std/calls/act.evg" std/calls/place.evg
-		"$compiler" --library --root "$home" "${place}std/vec.evg" "$out/std/vec.evg" library/vec.evg
+		"$compiler" --library --root "$home" "${place}std/collections/vec.evg" "$out/std/collections/vec.evg" library/collections/vec.evg
 		"$compiler" --library --root "$home" "${place}platforms/parts/linux_x86_64/system.evg"
 	done
 	"$compiler" --library --root "$home" --platform android/x86_64 platforms/parts/linux_x86_64/system.evg platforms/android/../parts/linux_x86_64/system.evg

@@ -686,7 +686,7 @@ section header table to the ELF the platform wrote, keeping its sections
 section fields, so the loaded bytes are those of a build without it. An
 address comes from the `PT_LOAD` holding the code, so no platform constant
 is repeated. A name is the module, the type and the function, with what a
-generic was made for: `main::Board::moved`, `std::vec::Vec<u8>::push`,
+generic was made for: `main::Board::moved`, `std::collections::vec::Vec<u8>::push`,
 `std::io::print<String>`. A platform that does not write a 64-bit ELF
 refuses the flag. `tests/symbols/check.sh` reads the names back with
 `readelf` and compares the bytes with a build without the flag.

@@ -797,7 +797,7 @@ fn main() {
     title: "Keys and values",
     topic: "Standard library",
     minutes: "2 min",
-    introduction: "`HashMap` from `std::map` stores values under keys; `insert`, `get`, `contains` and `remove` are the whole interface, and `len` counts entries by an invariant the compiler checks. `get` returns an `Option<&V>`, and `found as Some` takes the value only where the option is proven `Some`. The starter reads the option without checking it, so the compiler cannot prove it.",
+    introduction: "`HashMap` from `std::collections::map` stores values under keys; `insert`, `get`, `contains` and `remove` are the whole interface, and `len` counts entries by an invariant the compiler checks. `get` returns an `Option<&V>`, and `found as Some` takes the value only where the option is proven `Some`. The starter reads the option without checking it, so the compiler cannot prove it.",
     goal: "Check the option before reading it. Print the stored value when the key is present and 0 otherwise.",
     expected: {"output": "42\n", "result": "()"},
     hints: [
@@ -806,7 +806,7 @@ fn main() {
 ],
     takeaway: "A lookup can fail, so its result is an option. Reading through it is only allowed once the code has established that it holds a value.",
     refusal: "main.evg:8:18: cannot prove this is `Some`, which `as Some` needs to take its value; nothing known here implies it\n",
-    starter: `use std::map::HashMap;
+    starter: `use std::collections::map::HashMap;
 
 fn main() {
 	let ages = HashMap<str, usize>::new();
@@ -816,7 +816,7 @@ fn main() {
 	print("{*(found as Some)}\\n");
 }
 `,
-    solution: `use std::map::HashMap;
+    solution: `use std::collections::map::HashMap;
 
 fn main() {
 	let ages = HashMap<str, usize>::new();

@@ -69,7 +69,7 @@ program and target being checked. A program built for several targets
 | Action | Before | Now |
 |---|---|---|
 | first diagnostics, `aoc/2025/day08` | 70 ms | 23 ms |
-| first diagnostics, `std/vec.evg` | 28 ms (nothing verified) | 20 ms, the whole library after 0.45 s |
+| first diagnostics, `std/collections/vec.evg` | 28 ms (nothing verified) | 20 ms, the whole library after 0.45 s |
 | first diagnostics, `compiler/lowering.evg` (32k-line program) | 1.1 s | 0.8 s, its second program after 1.9 s |
 | finding the first program: a small one, `compiler/main.evg` | | 3 ms, 22 ms |
 | opening one of the 300 programs in `tests/` | | 19 ms |

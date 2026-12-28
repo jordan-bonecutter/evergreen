@@ -100,7 +100,7 @@ const imports = [
     const completion = await completed('\tlet table: HashM');
     const item = completion.items.find((i) => i.label === 'HashMap');
     assert.ok(item, completion.items.map((i) => i.label).join(' '));
-    assert.deepEqual(item.additionalTextEdits, [{ range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } }, newText: 'use std::map::HashMap;\n' }]);
+    assert.deepEqual(item.additionalTextEdits, [{ range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } }, newText: 'use std::collections::map::HashMap;\n' }]);
   }],
   ['expression position offers a std type, its use line placed among the others', async () => {
     const completion = await completed('\tlet when = Zone');
@@ -138,7 +138,7 @@ for (const [name, body] of imports) {
 }
 
 const definitions = [
-  { name: 'gd on a generic type at a use site lands on its declaration', needle: 'Vec<Counter>::new', offset: 1, file: 'std/vec.evg', line: 'type Vec<' },
+  { name: 'gd on a generic type at a use site lands on its declaration', needle: 'Vec<Counter>::new', offset: 1, file: 'std/collections/vec.evg', line: 'type Vec<' },
   { name: 'gd on a generic type in a signature', needle: '-> Result<usize, str> {\n\tif number', offset: 4, file: 'std/result.evg', line: 'type Result<' },
   { name: 'gd on a type argument', needle: 'Vec<Counter>::new', offset: 5, file: 'editor/test/methods/main.evg', line: 'type Counter' },
   { name: 'gd on a bound lands on the trait', needle: 'M: Clone', offset: 4, file: 'std/ops/clone.evg', line: 'trait Clone' },

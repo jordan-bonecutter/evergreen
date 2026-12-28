@@ -164,7 +164,7 @@ await check('code actions fix what the compiler names', async () => {
     const actions = await client.request('textDocument/codeAction', { textDocument: { uri: uri(fixes) }, range: diagnostic.range, context: { diagnostics: [diagnostic] } });
     titles.push(...actions.map((action) => action.title));
   }
-  assert.ok(titles.includes('Import `std::map::HashMap`'), titles.join(' | '));
+  assert.ok(titles.includes('Import `std::collections::map::HashMap`'), titles.join(' | '));
   assert.ok(titles.includes('Borrow with `&`'), titles.join(' | '));
   assert.ok(titles.includes('Write `.into_u8()`'), titles.join(' | '));
   const p = at(mainText, 'double(3)');

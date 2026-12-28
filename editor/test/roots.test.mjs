@@ -294,7 +294,7 @@ await check('a lone main.evg outside any checkout is checked with the library th
   const found = await session.client.at('textDocument/definition', path, at.line, at.character);
   const target = Array.isArray(found) ? found[0] : found;
   assert.ok(target.uri.startsWith(uri(`${away}/cache/library-`)), JSON.stringify(found));
-  assert.ok(target.uri.endsWith('/std/vec.evg'), JSON.stringify(found));
+  assert.ok(target.uri.endsWith('/std/collections/vec.evg'), JSON.stringify(found));
   assert.ok(!existsSync(`${away}/cache/library-0-0`));
   written = fileURLToPath(target.uri);
 }, carried());
@@ -331,7 +331,7 @@ await check('an overlay root named first in EVG_ROOT serves its modules and the 
   };
   assert.equal(await target('marked()'), uri(`${away}/overlay/std/marker.evg`));
   assert.equal(await target('solo()'), uri(`${away}/overlay/std/kernel/lone.evg`));
-  assert.equal(await target('push'), uri(`${root}/std/vec.evg`));
+  assert.equal(await target('push'), uri(`${root}/std/collections/vec.evg`));
   assert.equal(await session.change(path, `use std::kernel::body::Body;\n${text}\nfn hidden(body: &Body) -> bool {\n\ttrue\n}\n`), '1 errors');
   assert.match(session.on(path)[0], /no `body`/);
 }, layered());
