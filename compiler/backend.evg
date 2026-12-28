@@ -30,6 +30,7 @@ use transfer::Transfer;
 use value::Value;
 use code::Code;
 use frame::Frame;
+use plans::Plans;
 
 type Backend = struct {
 	evaluator: &mut Evaluator;
@@ -47,12 +48,9 @@ type Backend = struct {
 	encodings: HashMap(Transfer, Span);
 	encoded_bytes: Vec<u8>;
 	frames: Vec<usize>;
-	plans: Vec<Plan>;
-	operands: Vec<usize>;
-	pinned: Vec<bool>;
+	plans: Plans;
 	chosen: Vec<usize>;
 	moves: Vec<Move>;
-	taken: Vec<usize>;
 	frame: Frame;
 	homes: Homes;
 	returns: Vec<bool>;
@@ -128,12 +126,9 @@ impl Backend {
 			checking: checking,
 			encoded_bytes: Vec<u8>::new(),
 			frames: Vec<usize>::filled(0, program.routines.len),
-			plans: Vec<Plan>::new(),
-			operands: Vec<usize>::new(),
-			pinned: Vec<bool>::new(),
+			plans: Plans::new(),
 			chosen: Vec<usize>::new(),
 			moves: Vec<Move>::new(),
-			taken: Vec<usize>::new(),
 			frame: Frame::new(),
 			homes: Homes::new(),
 			returns: returns,
@@ -523,15 +518,15 @@ impl Backend {
 		for i in 0..self.evaluator.store.len(list) {
 			let value = self.evaluator.store.item(list, i);
 			if !(value is Unit) {
-				self.taken.push(self.register(value));
+				self.plans.taken.push(self.register(value));
 			}
 		}
 	}
 
 	mut method& free() -> usize {
 		for register in 0..self.allocatable {
-			if !self.taken.contains(&register) {
-				self.taken.push(register);
+			if !self.plans.taken.contains(&register) {
+				self.plans.taken.push(register);
 				return register;
 			}
 		}
@@ -540,8 +535,8 @@ impl Backend {
 
 	mut method& free_float() -> usize {
 		for register in self.allocatable..self.allocatable + Homes::SPARE {
-			if !self.taken.contains(&register) {
-				self.taken.push(register);
+			if !self.plans.taken.contains(&register) {
+				self.plans.taken.push(register);
 				return register;
 			}
 		}
@@ -560,20 +555,20 @@ impl Backend {
 	}
 
 	mut method& plan(op: usize) -> Plan {
-		while self.plans.len <= op {
-			self.plans.push(Plan::unknown());
+		while self.plans.known.len <= op {
+			self.plans.known.push(Plan::unknown());
 		}
-		if !self.plans[op].known {
-			self.plans[op] = self.planned(*self.evaluator.ops.try_index(op).or_panic());
+		if !self.plans.known[op].known {
+			self.plans.known[op] = self.planned(*self.evaluator.ops.try_index(op).or_panic());
 		}
-		*(self.plans.try_index(op) as Some)
+		*(self.plans.known.try_index(op) as Some)
 	}
 
 	mut method& planned(info: OpInfo) -> Plan {
-		self.taken.clear();
+		self.plans.taken.clear();
 		self.take(info.operands);
 		if !(info.result is Unit) {
-			self.taken.push(self.register(info.result));
+			self.plans.taken.push(self.register(info.result));
 		}
 		self.take(info.clobbers);
 		if info.count > MOST && info.emit is Function {
@@ -584,7 +579,7 @@ impl Backend {
 		let fixed = !(info.emit is Function);
 		let plan = Plan {
 			known: true,
-			operands: Span { start: self.operands.len, count: info.count },
+			operands: Span { start: self.plans.operands.len, count: info.count },
 			result: Option<usize>::None(),
 			emit: info.emit,
 			branch: info.branch,
@@ -605,19 +600,19 @@ impl Backend {
 			let float = info.function != 0 && self.floats(self.evaluator.parameter(signature, i));
 			first = first || (i == 0 && float);
 			let register = self.pinned_or_free(pin, float);
-			self.operands.push(register);
-			self.pinned.push(fixed || !(pin is Unit));
+			self.plans.operands.push(register);
+			self.plans.pinned.push(fixed || !(pin is Unit));
 		}
 		let float = info.function != 0 && self.floats(signature.result);
 		if info.has_result && !plan.fixed && info.count != 0 && float == first {
 			plan.result = Option<usize>::Some(
-				*self.operands.try_index(plan.operands.start).or_panic()
+				*self.plans.operands.try_index(plan.operands.start).or_panic()
 			);
 		} else if info.has_result {
 			plan.result = Option<usize>::Some(self.pinned_or_free(info.result, float));
 		}
-		for i in 0..self.taken.len {
-			plan.busy = plan.busy | bit(self.taken[i]);
+		for i in 0..self.plans.taken.len {
+			plan.busy = plan.busy | bit(self.plans.taken[i]);
 		}
 		plan
 	}
@@ -1028,7 +1023,7 @@ impl Backend {
 			first = self.fetch(
 				argument.place,
 				self.word(argument.size, argument.ty),
-				*self.operands.try_index(plan.operands.start).or_panic(),
+				*self.plans.operands.try_index(plan.operands.start).or_panic(),
 			);
 		} else if decided {
 			let plan = self.plan(inst.number);
@@ -1265,8 +1260,8 @@ impl Backend {
 		let inst = *routine.insts.try_index(at + 1).or_panic();
 		let plan = self.plan(inst.number);
 		let argument = *self.program.arguments.try_index(inst.list).or_panic();
-		let scratch = *self.operands.try_index(plan.operands.start).or_panic();
-		let from = if *self.pinned.try_index(plan.operands.start).or_panic() {
+		let scratch = *self.plans.operands.try_index(plan.operands.start).or_panic();
+		let from = if *self.plans.pinned.try_index(plan.operands.start).or_panic() {
 			scratch
 		} else {
 			self.suited(argument.place, scratch).or(scratch)
@@ -1753,9 +1748,9 @@ impl Backend {
 		self.chosen.clear();
 		for i in 0..inst.count {
 			let argument = *self.program.arguments.try_index(inst.list + i).or_panic();
-			let register = *self.operands.try_index(plan.operands.start + i).or_panic();
+			let register = *self.plans.operands.try_index(plan.operands.start + i).or_panic();
 			let suited = self.suited(argument.place, register);
-			if *self.pinned.try_index(plan.operands.start + i).or_panic()
+			if *self.plans.pinned.try_index(plan.operands.start + i).or_panic()
 				|| (suited is None && self.home(argument.place) is Some)
 			{
 				self.bring(argument.place, self.word(argument.size, argument.ty), register);
