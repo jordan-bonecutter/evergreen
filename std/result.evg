@@ -99,3 +99,16 @@ impl<T: IntoResponse, E: IntoResponse> IntoResponse for Result<T, E> {
 		}
 	}
 }
+
+impl<T, E> Close for Result<T, E> where implements(T, Close) && !implements(E, Close) {
+	type Fault = T::Fault;
+
+	/// Closes the `Ok` value; an `Err` is dropped and closes nothing.
+	method close() -> Result<(), T::Fault> {
+		if self is Ok {
+			return (self.payload as T).close();
+		}
+		let error = self.payload as E;
+		Result<(), T::Fault>::Ok(())
+	}
+}

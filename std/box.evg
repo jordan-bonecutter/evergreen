@@ -55,10 +55,19 @@ impl<T, A> Box<T, A> {
 	}
 }
 
-impl<T, A> Drop for Box<T, A> {
+impl<T, A> Drop for Box<T, A> where !implements(T, Close) {
 	method drop() {
 		let hole = emptied<T>(self.data as owned(T));
 		self.alloc.free(block(hole as owned(array_head(u8 | shape(u8))), size_of(T)));
+	}
+}
+
+impl<T, A> Close for Box<T, A> where implements(T, Close) {
+	type Fault = T::Fault;
+
+	/// Closes the boxed value and frees the memory.
+	method close() -> Result<(), T::Fault> {
+		self.unbox().close()
 	}
 }
 

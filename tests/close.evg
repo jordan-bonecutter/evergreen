@@ -1,0 +1,124 @@
+use std::box::Box;
+
+type File = struct {
+	fd: isize;
+};
+
+impl Close for File {
+	type Fault = isize;
+
+	method close() -> Result<(), isize> {
+		if self.fd < 0 { Result::Err(self.fd) } else { Result::Ok(()) }
+	}
+}
+
+type Pair = struct {
+	file: File;
+	label: usize;
+};
+
+impl Close for Pair {
+	type Fault = isize;
+
+	method close() -> Result<(), isize> {
+		self.file.close()
+	}
+}
+
+type Carried<T> = struct {
+	first: T;
+	label: usize;
+};
+
+type Loud = struct {
+	n: usize;
+};
+
+impl Drop for Loud {
+	method drop() {
+		print("drop {self.n}\n");
+	}
+}
+
+type Logged = struct {
+	fd: isize;
+};
+
+impl Close for Logged {
+	type Fault = isize;
+
+	method close() -> Result<(), isize> {
+		print("close {self.fd}\n");
+		if self.fd < 0 { Result::Err(self.fd) } else { Result::Ok(()) }
+	}
+}
+
+type Row = struct {
+	a: Loud;
+	b: Logged;
+	c: Loud;
+	d: Logged;
+	e: Loud;
+};
+
+fn open(fd: isize) -> Result<File, str> {
+	if fd == 0 { Result::Err("zero") } else { Result::Ok(File { fd: fd }) }
+}
+
+fn keep(file: File) -> File {
+	file
+}
+
+fn shut<T: Close>(value: T) -> Result<(), T::Fault> {
+	value.close()
+}
+
+fn said(closed: Result<(), isize>) {
+	if closed is Err {
+		print("error {closed as Err}\n");
+	} else {
+		print("closed\n");
+	}
+}
+
+fn main() {
+	said(keep(File { fd: 3 }).close());
+	said(File { fd: -2 }.close());
+	said(Pair { file: File { fd: -5 }, label: 1 }.close());
+	said(shut<File>(File { fd: 4 }));
+	let files = Vec<File>::new();
+	files.push(File { fd: 3 });
+	files.push(File { fd: -1 });
+	files.push(File { fd: -9 });
+	said(files.close());
+	said(Option<File>::Some(File { fd: 6 }).close());
+	Option<File>::None().none();
+	said(Box<File>::new(File { fd: -4 }).close());
+	said(open(5).close());
+	said(open(0).close());
+	let nested = Vec<Option<Box<File>>>::new();
+	nested.push(Option<Box<File>>::Some(Box<File>::new(File { fd: -7 })));
+	nested.push(Option<Box<File>>::None());
+	said(nested.close());
+	said(Carried<File> { first: File { fd: -8 }, label: 1 }.close());
+	said(shut<Carried<File>>(Carried<File> { first: File { fd: 2 }, label: 3 }));
+	let carried = Vec<Carried<File>>::new();
+	carried.push(Carried<File> { first: File { fd: -6 }, label: 4 });
+	said(carried.close());
+	said(
+		Row {
+			a: Loud { n: 1 },
+			b: Logged { fd: -2 },
+			c: Loud { n: 3 },
+			d: Logged { fd: -4 },
+			e: Loud { n: 5 },
+		}.close()
+	);
+	print(
+		"{implements(Carried<File>, Close)} {implements(Carried<usize>, Close)} {implements(Carried<usize>, Drop)}\n"
+	);
+	print(
+		"{implements(File, Close)} {implements(Vec<File>, Close)} {implements(Vec<File>, Drop)}\n"
+	);
+	print("{implements(Vec<usize>, Close)} {implements(Vec<usize>, Drop)}\n");
+}

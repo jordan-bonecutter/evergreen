@@ -92,8 +92,8 @@ U>` are refused at the second, which names `Pair<u16, u8>`. `!Copy` is for
 every instance or none.
 
 An `impl` header may end in `where`, and its members are then for the
-instances where the condition holds. The condition asks `needs_drop` or
-`writable`, or says which type an associated type is (`where I::Item ==
+instances where the condition holds. The condition asks `needs_drop`,
+`implements` or `writable`, or says which type an associated type is (`where I::Item ==
 usize`):
 
 ```evg
@@ -710,6 +710,33 @@ unknown `T` the proof is asked only if `needs_drop(T)`. A store into the
 function's own locals is not asked for it (board Q54), and
 `std::mem::forget` is that and no more: it widens the value to `T | shape(T)`,
 stores `shape(T)::uninit()` through a reference to it and says `as shape(T)`.
+
+A type may instead have to be closed: implementing `Close` (`type Fault;
+method close() -> Result<(), Self::Fault>;`, `close` taking `self`) means
+its values have no implicit end. Its going out of scope, being replaced or
+being discarded is an error (`` `file` is of type `File`, which implements
+`Close`, so it has no implicit end: call `close()` and handle its `Result`
+before its scope ends, or move it on ``); moving, returning and storing it
+move the obligation along. A type implements `Close` or `Drop`, not both. A
+struct that writes neither and has a field that must be closed must be closed
+itself, and its `close` is derived as drop glue is: each field in the order
+declared, closed or dropped as its own type ends, the first `Err` the result,
+and the `Fault` its closing fields share (two different ones are an error:
+write the `impl Close` and choose). So `Pair<File>` closes with no `impl`. A
+struct with a `drop` of its own and such a field must write `impl Close`
+instead. Inside
+the type's own `impl`, a `self` taken by value comes apart field by field, as
+in a `drop`. A panic exits the process without unwinding, so nothing is closed
+then. `implements(T, Trait)` asks whether a type implements a trait (the
+trait itself, not its name), and an `impl` may hold for those instances: its
+members then know `T` by that trait. Generic code gives both paths that way:
+`Vec<T>`, `Box<T>`, `Option<T>` and `Result<T, E>` implement `Drop` where
+`!implements(T, Close)` and `Close` where `implements(T, Close)` (a `Vec`
+closes its items last first and returns the first `Err`; an `Err` payload of
+a `Result` is dropped), and two impls of one trait whose `where`s are a
+condition and its `!` cover no instance in common. A generic that lets a `T`
+end has only a drop path, so applying it to a type that must be closed is
+refused there. `Option::none()` lets go of an `Option` proven `None`.
 
 A `&mut` slice lent to a call forgets the items inside it and no others. The
 callee's `ensures` says what they hold afterwards:
@@ -1616,7 +1643,7 @@ formatting once did.
 | `std::format` | `Format`: `method& format(to: &mut String)`, the one way a value is written into text; `"{x}"` sends it to each hole (see Statements). In the prelude |
 | `std::into`, `std::string_builder` | `Into<T>`: `into() -> T`, the value used up into a `T`. `Into<String>` is implemented by `str`, `String` and `StringBuilder<F>`, what a literal with holes is where an `M: Into<String>` is asked for (see Statements). `panic`, `Option::expect`, `Result::expect` and `Command` take one. A type with two `Into` impls is called through a bound, not as `x.into()` |
 | `std::static_str` | `StaticStr`: bytes never freed, so it borrows nothing and needs no owner. `String::leak()` and `Global::keep(leaked)` make one, as does a literal's (`StaticStr { data: "main".data, len: 4 }`); `Copy`, `as_str`, `==`, `hash`, prints. See `doc/ALLOCATORS.md`, "Leaking" |
-| `std::option` | `Option<T>`, a pattern of `Some(T)` and `None` (`held is Some`, `held as Some`, `match`): `held as Some` where `held is Some` is proven, `or_panic()` (aborts on `None`), `expect`, `or`, `map(f)`, `and_then(f)`, `or_else(f)`, `or_with(f)` (each `f` a `CallOnce`), `ok_or(error)` (a `Result`), `take`, and `get()` where `self is Some`: a `&T` to the payload, writable when the `Option` is (`get().push(x)`, `*o.get() += 1`) |
+| `std::option` | `Option<T>`, a pattern of `Some(T)` and `None` (`held is Some`, `held as Some`, `match`): `held as Some` where `held is Some` is proven, `or_panic()` (aborts on `None`), `expect`, `or`, `map(f)`, `and_then(f)`, `or_else(f)`, `or_with(f)` (each `f` a `CallOnce`), `ok_or(error)` (a `Result`), `take`, `none()` (lets go of an `Option` proven `None`), and `get()` where `self is Some`: a `&T` to the payload, writable when the `Option` is (`get().push(x)`, `*o.get() += 1`) |
 | `std::vec` | `Vec<T>`, which is `Vec<T, Global>`; `Vec<T, A>` for another `Allocator`, made with `new_in(alloc)` or `with_capacity_in(capacity, alloc)`. `new` allocates nothing; `with_capacity`, `filled` and `from_array` have `try_` siblings returning `Result<_, OutOfMemory>`. `filled`, `from_array([a, b])`, `push`, `pop`, `v[i]` (needs `i < v.len` proven; `try_index` checks at run time), `last`, `remove(at)` (needs `at < v.len`; `try_remove` gives `None` past the end), `insert(at, value)` (needs `at <= v.len`; `try_insert` gives `value` back as `Err`), `swap(a, b)` (needs `a < v.len && b < v.len`), `sort`, `sort_descending`, `sort_by(less)`, `sort_by_key(key)` (stable radix sort on a `u64` key, for `Copy` items), `binary_search`, `rposition(f)` and `rfind(f)` (the last item `f` accepts, scanning from the end), `sum`, `iter` (a `VecIter` as writable as the borrow written: `for item in &mut values`), `clone`, `dedup`, `==`, `hash`. `Vec<T>::leak()` gives up the vector for a `Leaked<T>`, the owner of its items with no `drop`, and `Vec<T>::adopt(kept)` takes one back; `part()` does the same and leaves the vector empty. `Leaked<u8>::as_str()` lends the bytes. See `doc/ALLOCATORS.md`, "Leaking" |
 | `std::arena`, `std::id` | `Arena<T>` and `Id<T, In: arena>`, an index whose type says which arena it belongs to (`In` is a path to the arena: a local, a parameter, `self.field`), so an id of one arena is not accepted by another. `push(value)` returns the id and `ensures` it is in range; `arena[id]` needs `id.at < arena.items.len` proven, as `v[i]` does, and `try_index(id)` tests it; `pop` is allowed and ends what was known. `id(at)`, `len`, `is_empty`, `iter`. A struct that keeps an arena and an id states `fact kept = self.root.at < self.nodes.items.len;`; an id kept in a `Vec` or in an item is read with `try_index`. See `doc/IDEAL.md` |
 | `std::search` | `partition_point(T, Key, before)`: a binary search of a `Vec<T>` for the first item that is not `before` a key; `partition_point_in(T, A, Key, before)` for a `Vec<T, A>` |
@@ -1680,7 +1707,7 @@ formatting once did.
 | `std::region` | x86_64 only. `log::Log` is an append-only byte log many threads share through a `&volatile Log`: `new()`, `append(log, data)` adds `data` unless another writer is at work or it does not fit, `read(log)` gives the published bytes as a `str`, `view(log, have)` at most `have` of them, `observed(log)` how many. Proven, no `trustme` |
 | `std::thread` | x86_64-linux only. `both(task, here)` runs `task` on a new thread and `here` on this one, waits for both and gives `(task's result, here's result)`; nothing can outlive the call. Neither may hold a `shared` pointer anywhere (`shares(T)` asks), and the borrow check refuses a writer one of them shares with the other. Each thread allocates from its own lists |
 | `std::async` | waiting without threads; see Async. `future::Future`, `map`, `then`, `join`, `select` (keeps the loser), `first` (drops it), `timeout`, `repeat` with `step::Step`, `either::Either` with `choose`, `sleep`, `executor::Executor`, `block_on`, `virtual_time::VirtualTime`, the `reactor::Reactor` trait |
-| `std::epoll` | Linux and Android: the `Reactor` on epoll, and the futures it waits for. `Epoll`, `Driven`, `listener::Listener`, `stream::Stream` (`Stream::connect(address)` without waiting: a refusal shows at the first write), `accept`, `fill`, `write_all` |
+| `std::epoll` | Linux and Android: the `Reactor` on epoll, and the futures it waits for. `Epoll`, `Driven` (it implements `Close`: `close()` closes its timer and returns the `IoError`), `listener::Listener`, `stream::Stream` (`Stream::connect(address)` without waiting: a refusal shows at the first write), `accept`, `fill`, `write_all` |
 | `std::epoll::datagram` | `Datagram::bind(address)`: a UDP socket on the reactor, `local_addr`. `receive_from::receive_from(datagram, buffer)` receives one datagram into `buffer`'s length and gives back `(datagram, buffer, Result<Received, IoError>)`; `send_to::send_to(datagram, bytes, to)` gives `(datagram, Result<usize, IoError>)`. Each waits on the socket while the kernel would block |
 | `std::http::async_server` | x86_64-linux only. `serve_async(listener, handler, limits, idle, most)`: the same `Handler` as `server::serve`, any number of connections on one thread, each closed after `idle` without progress, at most `most` at once |
 | `std::http::fetch` | x86_64-linux and Android. `fetch(link, headers, roots)`: a `Future` of a `Result<Response, TransferError>` for one `GET` of an `http://` or `https://` link; connecting, the handshake, sending and reading never block, so it runs as an `Outside::work()` or on any `Executor`. `headers` go with it (a `Range` asks for a piece), `roots` is an `Rc(Roots)` kept across fetches, `.timeout(span)` bounds it. `request(method, link, headers, body, roots)` is the same for any method, `body` sent with its `Content-Length`; `fetch` is its bodiless `GET`. A method, header name or value that could inject a line is refused as `ask` refuses it; `CONNECT` is `TransferError::Tunnel`; a `HEAD` reads no body |

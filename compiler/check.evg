@@ -33,6 +33,7 @@ type Check = struct {
 	patches: Vec<Patch>;
 	extra: Vec<Inst>;
 	ghost: bool;
+	replacing: bool;
 	hollow: Option<Inst>;
 };
 
@@ -57,6 +58,7 @@ impl Check {
 			patches: Vec<Patch>::new(),
 			extra: Vec<Inst>::new(),
 			ghost: false,
+			replacing: false,
 			hollow: Option<Inst>::None(),
 		}
 	}
@@ -170,7 +172,10 @@ impl Check {
 		while narrow != scope && narrow != home && narrow != 0 {
 			narrow = self.lowering.typing.evaluator.scopes.all.try_index(narrow).or_panic().parent;
 		}
-		home != 0 && scope != 0 && (scope == home || scope == narrow)
+		let glue = self.lowering.typing.evaluator.glues.get(&ty);
+		home != 0
+			&& scope != 0
+			&& (scope == home || scope == narrow || glue is Some && *(glue as Some) == scope)
 	}
 
 	mut method& assemble() {
@@ -541,7 +546,7 @@ impl Check {
 			let dead = self.same(parts, parts.count, 0, leaf) - self.alive(place.slot, leaf);
 			let over = dead;
 			while over < wanted {
-				self.dropped(place.slot, i, at);
+				self.overwritten(place.slot, i, at);
 				over += 1;
 			}
 			self.turn(place.slot, leaf, wanted.min(dead), true);
@@ -692,7 +697,7 @@ impl Check {
 				if *self.live
 					.try_index(*self.starts.try_index(place.slot).or_panic() + i)
 					.or_panic() {
-					self.dropped(place.slot, i, at);
+					self.overwritten(place.slot, i, at);
 				}
 				*self.live
 					.try_index(*(self.starts.try_index(place.slot) as Some) + i)
@@ -802,6 +807,12 @@ impl Check {
 		}
 	}
 
+	mut method& overwritten(slot: usize, part: usize, at: usize) {
+		self.replacing = true;
+		self.dropped(slot, part, at);
+		self.replacing = false;
+	}
+
 	mut method& dropped(slot: usize, part: usize, at: usize) {
 		let leaf = self.leaf(*self.parts.try_index(slot).or_panic(), part);
 		if self.kind(leaf.ty) == TypeInfo::OWNED {
@@ -831,6 +842,9 @@ impl Check {
 	}
 
 	mut method& ended(place: Place, size: usize, ty: usize, at: usize, ends: bool) {
+		if self.lowering.typing.evaluator.closable(ty) {
+			self.unclosed(place.slot, ty, at, !self.replacing);
+		}
 		if self.kind(ty) == TypeInfo::SHARED {
 			self.share(place, ty, Inst::DIED, at);
 		} else if self.kind(ty) != TypeInfo::UNION {
@@ -845,6 +859,35 @@ impl Check {
 				"{self.named(place.slot)} is still `{self.lowering.typing.show(ty)}` {when}; a union cannot go out of scope: say which member it holds or move it",
 			);
 		}
+	}
+
+	mut method& unclosed(slot: usize, ty: usize, at: usize, ends: bool) -> never {
+		let shown = self.lowering.typing.show(ty);
+		if self.slot(slot).name.len == 0 {
+			self.fail(
+				at,
+				"this value of type `{shown}` is dropped here, but `{shown}` implements `Close`, so it has no implicit end: keep it in a local and call `close()`, or move it on",
+			);
+		}
+		let is = if ty == self.slot(slot).ty { "is of type" } else { "holds a value of type" };
+		let when = if ends { "before its scope ends" } else { "before it is replaced" };
+		let function = *self.lowering.typing.evaluator.functions
+			.try_index(*self.lowering.queue.try_index(self.current).or_panic())
+			.or_panic();
+		let declaration = self.lowering.typing.evaluator.tree.declarations
+			.try_index(function.declaration)
+			.or_panic();
+		let generic = if self.lowering.typing.evaluator.templated_scope(function.scope)
+			&& !self.lowering.typing.evaluator.types.all.try_index(ty).or_panic().abstract
+		{
+			"; the generic `{declaration.name}` has only a drop path for it, and a type that must be closed needs a close path, such as a function bounded `T: Close` that calls `close()`"
+		} else {
+			""
+		};
+		self.fail(
+			at,
+			"{self.named(slot)} {is} `{shown}`, which implements `Close`, so it has no implicit end: call `close()` and handle its `Result` {when}, or move it on{generic}",
+		)
 	}
 
 	mut method& unmet() -> bool {

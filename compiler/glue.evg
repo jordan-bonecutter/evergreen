@@ -1,0 +1,158 @@
+use end_kind;
+use evaluator::Evaluator;
+use field::Field;
+use node::*;
+use operator::*;
+use tree::Tree;
+use type_info::TypeInfo;
+use value::Value;
+
+/// How a field of type `ty` ends when a derived `close` reaches it.
+fn end_of(evaluator: &mut Evaluator, ty: usize) -> usize {
+	if evaluator.closable(ty) {
+		end_kind::CLOSES
+	} else if evaluator.needs_drop(ty) {
+		end_kind::DROPS
+	} else {
+		end_kind::TRIVIAL
+	}
+}
+
+/// `Result<(), Fault>`.
+fn outcome(tree: &mut Tree, at: usize) -> usize {
+	let bound = Vec<usize>::new();
+	bound.push(tree.bound("", tree.add(Node { kind: UNIT, at: at, payload: () }), at));
+	bound.push(tree.bound("", tree.named("Fault", at), at));
+	let list = tree.list(&bound);
+	tree.add(Node {
+		kind: CALL,
+		at: at,
+		payload: Call { callee: library(tree, "result", "Result", at), arguments: list },
+	})
+}
+
+/// The scope holding the `close` and `Fault` a struct derives because a field must be closed:
+/// each field, in the order declared, ended its own way, `close` for one that must be closed and
+/// a drop for one that needs it, the first `Err` the result. 0 when `ty` derives none.
+fn close_glue(evaluator: &mut Evaluator, ty: usize) -> usize {
+	let known = evaluator.glues.get(&ty);
+	if known is Some {
+		return *(known as Some);
+	}
+	evaluator.glues.insert(ty, 0);
+	if !evaluator.derives_close(ty) {
+		return 0;
+	}
+	let info = *evaluator.types.all.try_index(ty).or_panic();
+	let at = if info.body != 0 && evaluator.tree.count(info.body) != 0 {
+		evaluator.at(evaluator.tree.item(info.body, 0))
+	} else {
+		evaluator.scopes.all.try_index(info.scope).or_panic().at
+	};
+	let fields = evaluator.fields(ty, 0);
+	let statements = Vec<usize>::new();
+	let tree = &mut evaluator.tree;
+	statements.push(
+		bind(
+			tree,
+			"close glue result",
+			call1(
+				tree,
+				step(tree, outcome(tree, at), "Ok", at),
+				tree.add(Node { kind: UNIT, at: at, payload: () }),
+				at,
+			),
+			at,
+		)
+	);
+	let closing = Vec<Field>::new();
+	for i in 0..fields.count {
+		let field = evaluator.types.field(fields, i);
+		if field.ideal {
+			continue;
+		}
+		let kind = end_of(evaluator, field.ty);
+		let tree = &mut evaluator.tree;
+		let reached = tree.part(tree.named("self", at), field.name, at);
+		if kind == end_kind::CLOSES {
+			if evaluator.types.all.try_index(field.ty).or_panic().kind == TypeInfo::ARRAY {
+				evaluator.fail(
+					at,
+					"`{evaluator.types.show(ty)}` has a field `{field.name}` of type `{evaluator.types.show(field.ty)}`, an array of values that must be closed, and a derived `close` closes fields one by one: write `impl Close for {evaluator.types.show(ty)}`",
+				);
+			}
+			closing.push(field);
+			let tree = &mut evaluator.tree;
+			let local = "close glue {field.name}".leak().as_str();
+			statements.push(
+				bind(
+					tree,
+					local,
+					call(tree, tree.part(reached, "close", at), &Vec<usize>::new(), at),
+					at,
+				)
+			);
+			let kept = Vec<usize>::new();
+			kept.push(
+				tree.add(Node {
+					kind: ASSIGN,
+					at: at,
+					payload: Assign {
+						target: tree.named("close glue result", at),
+						value: tree.named(local, at),
+					},
+				})
+			);
+			let dropped = Vec<usize>::new();
+			dropped.push(bind(tree, "close glue lost", tree.named(local, at), at));
+			statements.push(
+				tree.add(Node {
+					kind: IF,
+					at: at,
+					payload: If {
+						condition: tree.joined(
+							IS,
+							tree.named("close glue result", at),
+							tree.named("Ok", at),
+							at,
+						),
+						then: tree.block(&kept, NONE, at),
+						otherwise: tree.block(&dropped, NONE, at),
+					},
+				})
+			);
+		} else if kind == end_kind::DROPS {
+			let gone = Vec<usize>::new();
+			gone.push(bind(tree, "close glue dropped", reached, at));
+			statements.push(tree.block(&gone, NONE, at));
+		}
+	}
+	let fault: usize = 0;
+	let first = "";
+	for i in 0..closing.len {
+		let other = evaluator.fault_of(closing[i].ty);
+		if fault == 0 {
+			fault = other;
+			first = closing[i].name;
+		} else if other != fault {
+			evaluator.fail(
+				at,
+				"`{evaluator.types.show(ty)}` closes `{first}`, whose `Fault` is `{evaluator.types.show(fault)}`, and `{closing[i].name}`, whose `Fault` is `{evaluator.types.show(other)}`; a derived `close` has one `Fault`, so write `impl Close for {evaluator.types.show(ty)}` and choose how they combine",
+			);
+		}
+	}
+	let tree = &mut evaluator.tree;
+	let body = tree.block(&statements, tree.named("close glue result", at), at);
+	let parameters = Vec<usize>::new();
+	parameters.push(tree.bound("self", tree.named("Self", at), at));
+	let function = tree.generated_function("close", &parameters, outcome(tree, at), body, at);
+	let members = Vec<usize>::new();
+	members.push(function);
+	let list = tree.list(&members);
+	let table = evaluator.scopes.table(&evaluator.tree, list, false);
+	let scope = evaluator.scopes.open(info.scope, table);
+	evaluator.scopes.all.try_index(scope).or_panic().captured = true;
+	evaluator.scopes.bind(scope, "Fault", Value::Type(fault));
+	evaluator.glues.insert(ty, scope);
+	scope
+}
