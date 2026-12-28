@@ -1,0 +1,41 @@
+use std::ideal::method::Method;
+use std::ideal::struct_builder::StructBuilder;
+
+trait Shape {
+	method& area() -> u64;
+	method& scaled(by: u64) -> u64;
+}
+
+type Square = struct {
+	side: u64;
+};
+
+impl Shape for Square {
+	method& area() -> u64 {
+		self.side * self.side
+	}
+
+	method& scaled(by: u64) -> u64 {
+		self.side * by
+	}
+}
+
+/// The slots of `t` for `T`.
+ideal fn Slots(t: type, T: type) -> type {
+	let ret = StructBuilder::new();
+	for m in Method::of(t) {
+		ret = ret.add_field(m.name, m.replace(t, T));
+	}
+	ret.build()
+}
+
+type SquareSlots = Slots(Shape, Square);
+
+fn main() {
+	let slots = SquareSlots {
+		area: Square::area as fn(&Square) -> u64,
+		scaled: Square::scaled as fn(&Square, u64) -> u64,
+	};
+	let s = Square { side: 5 };
+	print("{slots.area(&s)} {slots.scaled(&s, 3)}\n");
+}

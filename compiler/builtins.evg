@@ -11,6 +11,10 @@ use node::UNARY;
 use node::Unary;
 use op_info::OpInfo;
 use operator::SEALED;
+use reflect::member_of;
+use reflect::method_signature;
+use reflect::replaced;
+use reflect::trait_methods;
 use span::Span;
 use std::map::HashMap;
 use std::str::is_digit;
@@ -54,6 +58,10 @@ fn builtin_table(types: &mut Types) -> HashMap(str, Value) {
 	table.insert("c_pointer", Value::Builtin(builtin::C_POINTER));
 	table.insert("export", Value::Builtin(builtin::EXPORT));
 	table.insert("struct_from", Value::Builtin(builtin::STRUCT_FROM));
+	table.insert("trait_methods", Value::Builtin(builtin::TRAIT_METHODS));
+	table.insert("method_signature", Value::Builtin(builtin::METHOD_SIGNATURE));
+	table.insert("replaced", Value::Builtin(builtin::REPLACED));
+	table.insert("member_of", Value::Builtin(builtin::MEMBER_OF));
 	table
 }
 
@@ -96,6 +104,13 @@ fn builtin_call(
 	}
 	if code == builtin::STRUCT_FROM {
 		return struct_from(evaluator, arguments, scope, at);
+	}
+	if code == builtin::TRAIT_METHODS
+		|| code == builtin::METHOD_SIGNATURE
+		|| code == builtin::REPLACED
+		|| code == builtin::MEMBER_OF
+	{
+		return reflected(evaluator, code, arguments, scope, at);
 	}
 	if evaluator.tree.count(arguments) == 0 {
 		return evaluator.error(at, "expected a type argument");
@@ -178,7 +193,10 @@ fn builtin_call(
 /// `struct { .. }` would be.
 fn struct_from(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: usize) -> Value {
 	if evaluator.tree.count(arguments) != 2 {
-		return evaluator.error(at, "`struct_from` takes a list of names and a list of types");
+		return evaluator.error(
+			evaluator.sited(at),
+			"`struct_from` takes a list of names and a list of types",
+		);
 	}
 	let names = evaluator.eval(evaluator.binding(arguments, 0).value, scope);
 	let types = evaluator.eval(evaluator.binding(arguments, 1).value, scope);
@@ -186,12 +204,15 @@ fn struct_from(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: us
 		return Value::Unit();
 	}
 	if !(names is List) || !(types is List) {
-		return evaluator.error(at, "`struct_from` takes a list of names and a list of types");
+		return evaluator.error(
+			evaluator.sited(at),
+			"`struct_from` takes a list of names and a list of types",
+		);
 	}
 	let count = evaluator.store.len(names as List);
 	if evaluator.store.len(types as List) != count {
 		return evaluator.error(
-			at,
+			evaluator.sited(at),
 			"`struct_from` has {count} names and {evaluator.store.len(types as List)} types",
 		);
 	}
@@ -200,19 +221,22 @@ fn struct_from(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: us
 		let text = String::new();
 		let name = evaluator.store.item(names as List, i);
 		if !evaluator.bytes_into(name, &mut text.bytes) || !is_identifier(&text.bytes) {
-			return evaluator.error(at, "a field's name is the bytes of a word, as in \"count\"");
+			return evaluator.error(
+				evaluator.sited(at),
+				"a field's name is the bytes of a word, as in \"count\"",
+			);
 		}
 		let ty = evaluator.store.item(types as List, i);
 		if !ty.is_type() {
 			return evaluator.error(
-				at,
+				evaluator.sited(at),
 				"the field `{text}` needs a type, found `{evaluator.shown(ty)}`",
 			);
 		}
 		let held = if ty is Unit { evaluator.types.unit } else { ty.id() };
 		for j in 0..fields.len {
 			if Binding::of(&evaluator.tree.expect(fields[j], BINDING)).name == text.as_str() {
-				return evaluator.error(at, "the field `{text}` is named twice");
+				return evaluator.error(evaluator.sited(at), "the field `{text}` is named twice");
 			}
 		}
 		let spelled = text.leak().as_str();
@@ -222,6 +246,61 @@ fn struct_from(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: us
 	let id = evaluator.nominal(TypeInfo::STRUCT, evaluator.tree.list(&fields), Tree::EMPTY, scope);
 	evaluator.types.all.try_index(id).or_panic().built = true;
 	Value::Type(id)
+}
+
+/// A builtin that reads a trait's members or a type's: each argument is evaluated, a type by
+/// its value.
+fn reflected(
+	evaluator: &mut Evaluator,
+	code: usize,
+	arguments: usize,
+	scope: usize,
+	at: usize,
+) -> Value {
+	let wanted: usize = if code == builtin::TRAIT_METHODS {
+		1
+	} else if code == builtin::REPLACED {
+		3
+	} else {
+		2
+	};
+	if evaluator.tree.count(arguments) != wanted {
+		return evaluator.error(evaluator.sited(at), "this takes {wanted} arguments");
+	}
+	let head = evaluator.eval(evaluator.binding(arguments, 0).value, scope);
+	let second = if wanted > 1 {
+		evaluator.eval(evaluator.binding(arguments, 1).value, scope)
+	} else {
+		Value::Unit()
+	};
+	let third = if wanted > 2 {
+		evaluator.eval(evaluator.binding(arguments, 2).value, scope)
+	} else {
+		Value::Unit()
+	};
+	if evaluator.flow == flow::RUNTIME {
+		return Value::Unit();
+	}
+	if !head.is_type() {
+		return evaluator.error(
+			evaluator.sited(at),
+			"expected a type, found `{evaluator.shown(head)}`",
+		);
+	}
+	let first = evaluator.as_type(head, at);
+	if code == builtin::TRAIT_METHODS {
+		return trait_methods(evaluator, first, at);
+	}
+	if code == builtin::METHOD_SIGNATURE {
+		return method_signature(evaluator, first, second, at);
+	}
+	if code == builtin::MEMBER_OF {
+		return member_of(evaluator, first, second, at);
+	}
+	if !second.is_type() || !third.is_type() {
+		return evaluator.error(evaluator.sited(at), "`replaced` takes three types");
+	}
+	replaced(evaluator, first, evaluator.as_type(second, at), evaluator.as_type(third, at), at)
 }
 
 fn is_identifier(bytes: &Vec<u8>) -> bool {

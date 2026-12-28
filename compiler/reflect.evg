@@ -1,0 +1,206 @@
+use evaluator::Evaluator;
+use node::FUNCTION;
+use node::Function;
+use type_info::TypeInfo;
+use value::Value;
+
+/// The names of the members of the trait `t` that take a receiver, in the order it writes them.
+fn trait_methods(evaluator: &mut Evaluator, t: usize, at: usize) -> Value {
+	if evaluator.types.all.try_index(t).or_panic().kind != TypeInfo::TRAIT {
+		return evaluator.error(
+			evaluator.sited(at),
+			"`trait_methods` takes a trait, found `{evaluator.types.show(t)}`",
+		);
+	}
+	let names = Vec<Value>::new();
+	let members = members(evaluator, t);
+	for i in 0..members.len {
+		let declaration = *evaluator.tree.declarations.try_index(members[i]).or_panic();
+		names.push(Value::List(evaluator.store.text(declaration.name)));
+	}
+	Value::List(evaluator.store.make(&names, 0))
+}
+
+/// The signature of the member `name` of the trait `t`, as a `fn` type taking the receiver first,
+/// with `t` itself where the type that implements it goes.
+fn method_signature(evaluator: &mut Evaluator, t: usize, name: Value, at: usize) -> Value {
+	let text = String::new();
+	if !evaluator.bytes_into(name, &mut text.bytes) {
+		return evaluator.error(evaluator.sited(at), "a member is named by text, as in \"area\"");
+	}
+	if evaluator.types.all.try_index(t).or_panic().kind != TypeInfo::TRAIT {
+		return evaluator.error(
+			evaluator.sited(at),
+			"`method_signature` takes a trait, found `{evaluator.types.show(t)}`",
+		);
+	}
+	let members = members(evaluator, t);
+	for i in 0..members.len {
+		let declaration = *evaluator.tree.declarations.try_index(members[i]).or_panic();
+		if declaration.name == text.as_str() {
+			if declaration.generic {
+				return evaluator.error(
+					evaluator.sited(at),
+					"`{text}` of `{evaluator.types.show(t)}` takes type parameters of its own, so it has no one signature",
+				);
+			}
+			let scope = evaluator.types.all.try_index(t).or_panic().scope;
+			let function = evaluator.function(members[i], scope);
+			let signature = evaluator.signature(function);
+			let parameters = Vec<usize>::new();
+			for j in 0..signature.parameters.count {
+				parameters.push(evaluator.parameter(signature, j));
+			}
+			return Value::Type(evaluator.types.routine(&parameters, signature.result));
+		}
+	}
+	evaluator.error(
+		evaluator.sited(at),
+		"`{evaluator.types.show(t)}` has no member `{text}` that takes a receiver",
+	)
+}
+
+/// The declarations of the members of `t` whose first parameter is `self`, and of its generic
+/// members, which `method_signature` refuses.
+fn members(evaluator: &Evaluator, t: usize) -> Vec<usize> {
+	let found = Vec<usize>::new();
+	let scope = evaluator.types.all.try_index(t).or_panic().scope;
+	let list = evaluator.scopes.tables
+		.try_index(evaluator.scopes.all.try_index(scope).or_panic().table)
+		.or_panic().list;
+	for i in 0..evaluator.tree.count(list) {
+		let node = *evaluator.tree.nodes.try_index(evaluator.tree.item(list, i)).or_panic();
+		if node.kind != FUNCTION {
+			continue;
+		}
+		let declaration = Function::of(&node).declaration;
+		let declared = *evaluator.tree.declarations.try_index(declaration).or_panic();
+		let receives = evaluator.tree.count(declared.parameters) != 0
+			&& evaluator.binding(declared.parameters, 0).name == "self";
+		if declared.generic || receives {
+			found.push(declaration);
+		}
+	}
+	found
+}
+
+/// `ty` with `with` in each place `from` stands: in a reference, an owner, a `fn` type and a
+/// tuple. A type made from `from` some other way is refused, since it cannot be made again.
+fn replaced(evaluator: &mut Evaluator, ty: usize, from: usize, with: usize, at: usize) -> Value {
+	if !stands_in(evaluator, ty, from) {
+		return evaluator.error(
+			evaluator.sited(at),
+			"`{evaluator.types.show(ty)}` does not mention `{evaluator.types.show(from)}`, so there is nothing to replace",
+		);
+	}
+	let made = remade(evaluator, ty, from, with, at);
+	if made is None {
+		return Value::Unit();
+	}
+	Value::Type(made as Some)
+}
+
+fn stands_in(evaluator: &Evaluator, ty: usize, from: usize) -> bool {
+	if ty == from {
+		return true;
+	}
+	let info = *evaluator.types.all.try_index(ty).or_panic();
+	if info.is_pointer() || info.kind == TypeInfo::ARRAY {
+		return stands_in(evaluator, info.of, from);
+	}
+	if info.is_routine() || info.is_tuple() {
+		for i in 0..info.count {
+			if stands_in(
+				evaluator,
+				*evaluator.types.members.try_index(info.of + i).or_panic(),
+				from,
+			) {
+				return true;
+			}
+		}
+	}
+	false
+}
+
+fn remade(
+	evaluator: &mut Evaluator,
+	ty: usize,
+	from: usize,
+	with: usize,
+	at: usize,
+) -> Option<usize> {
+	if ty == from {
+		return Option::Some(with);
+	}
+	let info = *evaluator.types.all.try_index(ty).or_panic();
+	if !stands_in(evaluator, ty, from) {
+		return Option::Some(ty);
+	}
+	if info.kind == TypeInfo::REF {
+		let inner = remade(evaluator, info.of, from, with, at);
+		return if inner is None {
+			inner
+		} else {
+			Option::Some(evaluator.types.lent(inner as Some, info.grant()))
+		};
+	}
+	if info.kind == TypeInfo::OWNED || info.kind == TypeInfo::SHARED {
+		let inner = remade(evaluator, info.of, from, with, at);
+		return if inner is None {
+			inner
+		} else {
+			Option::Some(evaluator.types.pointer(info.kind, inner as Some, info.mutable))
+		};
+	}
+	if info.is_routine() || info.is_tuple() {
+		let first: usize = if info.is_routine() { 1 } else { 0 };
+		let parts = Vec<usize>::new();
+		for i in first..info.count {
+			let part = remade(
+				evaluator,
+				*evaluator.types.members.try_index(info.of + i).or_panic(),
+				from,
+				with,
+				at,
+			);
+			if part is None {
+				return part;
+			}
+			parts.push(part as Some);
+		}
+		if info.is_tuple() {
+			evaluator.types.key.clear();
+			evaluator.types.key.push(TypeInfo::STRUCT);
+			evaluator.types.key.extend(&parts);
+			return Option::Some(evaluator.types.tuple());
+		}
+		let result = remade(evaluator, evaluator.types.returned(ty), from, with, at);
+		return if result is None {
+			result
+		} else {
+			Option::Some(evaluator.types.routine(&parts, result as Some))
+		};
+	}
+	evaluator.error(
+		evaluator.sited(at),
+		"`{evaluator.types.show(ty)}` is made from `{evaluator.types.show(from)}` in a way `replace` cannot make again",
+	);
+	Option::None()
+}
+
+/// The function `name` of `ty`: a member written in its `impl`, or one a trait gives it.
+fn member_of(evaluator: &mut Evaluator, ty: usize, name: Value, at: usize) -> Value {
+	let text = String::new();
+	if !evaluator.bytes_into(name, &mut text.bytes) {
+		return evaluator.error(evaluator.sited(at), "a member is named by text, as in \"area\"");
+	}
+	let spelled = text.leak().as_str();
+	let found = evaluator.method_named(ty, spelled, at);
+	if found is None {
+		return evaluator.error(
+			evaluator.sited(at),
+			"`{evaluator.types.show(ty)}` has no member `{spelled}`",
+		);
+	}
+	Value::Function(found as Some)
+}
