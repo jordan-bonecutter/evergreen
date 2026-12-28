@@ -13,9 +13,12 @@
 
 (inferred_type) @type.builtin
 
+; The kind of an ideal fn's parameter that takes a trait.
+(parameter_kind) @keyword
+
 ((identifier) @type.builtin
   (#any-of? @type.builtin
-    "Integer" "Boolean" "Byte" "type" "fn" "never"
+    "Integer" "Boolean" "Byte" "type" "template" "fn" "never"
     "u8" "u16" "u32" "u64" "usize" "i8" "i16" "i32" "i64" "isize"
     "f32" "f64" "bool" "str"))
 

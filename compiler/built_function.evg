@@ -22,6 +22,7 @@ fn function_from(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: 
 		return Value::Unit();
 	}
 	let site = evaluator.sited(at);
+	let at = site;
 	if !(parameters is List) || !result.is_type() || !(steps is List) {
 		return evaluator.error(
 			site,
@@ -99,7 +100,15 @@ fn former(
 	}
 	let values = Vec<usize>::new();
 	for i in 0..evaluator.store.len(given as List) {
-		let argument = argued(evaluator, evaluator.store.item(given as List, i), count, site, at);
+		let argument = argued(
+			evaluator,
+			evaluator.store.item(given as List, i),
+			count,
+			held,
+			"~value{k}~{i}",
+			site,
+			at,
+		);
 		if argument is None {
 			return Option::None();
 		}
@@ -161,6 +170,8 @@ fn argued(
 	evaluator: &mut Evaluator,
 	given: Value,
 	count: usize,
+	held: usize,
+	name: String,
 	site: usize,
 	at: usize,
 ) -> Option<usize> {
@@ -183,6 +194,35 @@ fn argued(
 	}
 	let kind = from.number().low;
 	let parameter = index.number().low.into_usize();
+	if kind == 4 {
+		let spelled = name.leak().as_str();
+		evaluator.scopes.bind(held, spelled, step_part(evaluator, given, "function"));
+		return Option::Some(evaluator.tree.named(spelled, at));
+	}
+	if kind == 5 {
+		let number = step_part(evaluator, given, "number");
+		if !(number is Integer) {
+			evaluator.error(site, "a number argument holds an `Integer` that fits 128 bits");
+			return Option::None();
+		}
+		return Option::Some(
+			evaluator.tree.add(Node {
+				kind: NUMBER,
+				at: at,
+				payload: Number { value: number as Integer },
+			})
+		);
+	}
+	if kind == 6 {
+		let truth = step_part(evaluator, given, "truth");
+		return Option::Some(
+			evaluator.tree.add(Node {
+				kind: BOOLEAN,
+				at: at,
+				payload: Flag { value: truth is Boolean && truth.truth() },
+			})
+		);
+	}
 	if kind == 3 {
 		return Option::Some(
 			evaluator.tree.add(Node {

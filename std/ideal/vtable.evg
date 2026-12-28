@@ -1,24 +1,24 @@
+use std::ideal::argument::Argument;
+use std::ideal::fn_builder::FnBuilder;
 use std::ideal::method::Method;
 use std::ideal::struct_builder::StructBuilder;
 
 /// The table of `t`'s members for `T`: a field for each, holding `T`'s own with the receiver
-/// spelled first. `new` makes it from `T`'s members by name, each taken as a `fn(..)` the way `as`
-/// takes one, so each `T` has its own table as select's glue does; a `T` that does not implement
+/// spelled first. `new` is a built constructor putting `T`'s members, by name, in the fields, each
+/// taken as a `fn(..)` the way `as` takes one, so each `T` has its own table as select's glue does; a `T` that does not implement
 /// `t`, such as the type a `dynamic` holds, gives the table's type alone.
 ideal fn vtable(t: trait, T: type) -> type {
 	let ret = StructBuilder::new();
 	let names: list(list(Byte)) = [];
-	let slots: list(fn) = [];
+	let slots: list(Argument) = [];
 	for m in Method::of(t) {
 		ret = ret.add_field(m.name, m.replace(t, T));
 		if implements(T, t) {
 			names = names ++ [m.name];
-			slots = slots ++ [member_of(T, m.name)];
+			slots = slots ++ [Argument::function(member_of(T, m.name))];
 		}
 	}
 	ret.build() impl {
-		fn new() -> Self {
-			construct(Self, names, slots)
-		}
+		fn new() -> Self = FnBuilder::new([], Self).construct(Self, names, slots).build();
 	}
 }

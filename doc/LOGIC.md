@@ -1327,6 +1327,16 @@ is sound because `T` is proof-only and every value's fields are laid out and
 called the same whatever type it holds, so nothing the program does can
 depend on which (`tests/dynamic.evg`).
 
+That last clause is enforced, not assumed: a field's layout may not depend on
+`T`. A reference or other pointer to `T` and a `fn(..)` taking one are a word
+whatever `T` is; a type made from `T` is measured with `T` standing for no
+type at all, and anything that asks its size, which holding a `T` inline does
+(`t: T`, `Option<T>`, a struct some ideal fn makes holding one,
+`size_of(T)`), is refused, as is a value of `T` in a local (`*d.t`). Without
+this, two values holding an 8-byte and a 24-byte `T` would share one layout
+and read each other's bytes (`tests/reject/ideal_field_*.evg`,
+`tests/reject/ideal_type_value.evg`).
+
 Limits: an ideal field that holds a number is an `Integer`. The items of an array of structs
 are not followed one by one, as for their stored fields. A call that writes
 any part of a struct through a `&mut` to it forgets its ideal fields, and

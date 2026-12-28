@@ -157,6 +157,7 @@ type Evaluator = struct {
 	held: usize;
 	held_scopes: HashMap(usize, usize);
 	built_bodies: HashMap(usize, usize);
+	held_site: usize;
 	homes: Vec<Home>;
 	housings: HashMap(Applied, usize);
 	home_scopes: HashMap(Applied, usize);
@@ -246,6 +247,7 @@ impl Evaluator {
 			held: 0,
 			held_scopes: HashMap(usize, usize)::new(),
 			built_bodies: HashMap(usize, usize)::new(),
+			held_site: 0,
 			homes: Vec<Home>::new(),
 			housings: HashMap(Applied, usize)::new(),
 			home_scopes: HashMap(Applied, usize)::new(),
@@ -4113,6 +4115,18 @@ impl Evaluator {
 			fields.push(Field { name: member.name, ty: ty, offset: 0, ideal: ideal });
 		}
 		self.lending = lending;
+		if scope != info.scope {
+			for i in 0..fields.len {
+				if !fields[i].ideal {
+					let site = replace(usize)(
+						&mut self.held_site,
+						self.at(self.binding(body, i).value),
+					);
+					self.layout(fields[i].ty, self.held_site);
+					self.held_site = site;
+				}
+			}
+		}
 		self.types.fields.extend(&fields);
 		Span { start: self.types.fields.len - fields.len, count: fields.len }
 	}
@@ -4177,6 +4191,16 @@ impl Evaluator {
 		}
 		self.held_scopes.insert(id, inner);
 		inner
+	}
+
+	/// Whether `id` is a `Held<Of: ..>`, the type a proof-only type field holds: it has no size.
+	mut method& is_held(id: usize) -> bool {
+		if self.held == 0 {
+			return false;
+		}
+		let home = self.template_of(id);
+		let function = self.templates.get(&home);
+		home != 0 && function is Some && *(function as Some) == self.held
 	}
 
 	/// `std::ideal::held::Held`, the type an `ideal T: type` field holds read through a path.
@@ -4276,6 +4300,12 @@ impl Evaluator {
 	}
 
 	mut method& measure(id: usize) -> bool {
+		if self.is_held(id) && self.held_site != 0 {
+			self.fail(
+				self.held_site,
+				"this needs the size of the type a proof-only field holds, and that type is a different one for every value, which all share one layout: hold it as `&T` or behind a pointer",
+			);
+		}
 		let state = self.types.all.try_index(id).or_panic().state;
 		let kind = (self.types.all.try_index(id) as Some).kind;
 		if state == TypeInfo::SIZED {
@@ -5761,6 +5791,10 @@ impl Evaluator {
 			if id == self.held && self.held != 0 {
 				name = name.try_after(9).or(name);
 				name = name.try_slice(0, name.len - 1).or(name);
+				let dot = name.find('.');
+				if name.starts_with("Self~") && dot is Some {
+					name = name.try_after((dot as Some) + 1).or(name);
+				}
 			}
 			let old = self.types.all.try_index(value as Type).or_panic().name;
 			if (value as Type) >= fresh && old.ends_with(")") {

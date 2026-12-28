@@ -431,11 +431,15 @@ module.exports = grammar({
 
     parameters: ($) => seq('(', sepTrailing($.parameter, ','), ')'),
 
+    // `t: trait` takes a trait, as `T: type` takes a type and `m: template` a literal's pieces;
+    // `type` and `template` are names the highlights know, `trait` a keyword.
     parameter: ($) => seq(
       field('name', $.identifier),
       ':',
-      field('type', $._expression),
+      field('type', choice($.parameter_kind, $._expression)),
     ),
+
+    parameter_kind: (_) => 'trait',
 
     requires_clause: ($) => seq('where', field('condition', choice($._bare_expression, $.where_bound))),
 
