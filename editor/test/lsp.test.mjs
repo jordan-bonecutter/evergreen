@@ -492,6 +492,25 @@ await check('the server survives truncated and garbled buffers', async () => {
   await restored;
 });
 
+await check('a call reaches the callable, a built type its attached members, a builtin its registration', async () => {
+  const dynamic = `${root}/std/ideal/dynamic.evg`;
+  const vtable = `${root}/std/ideal/vtable.evg`;
+  const dynamicText = readFileSync(dynamic, 'utf8');
+  const vtableText = readFileSync(vtable, 'utf8');
+  client.open(dynamic, dynamicText);
+  client.open(vtable, vtableText);
+  const called = await request(client, 'textDocument/definition', dynamic, dynamicText, 'vtable(t, T)', 1);
+  assert.equal(called[0].uri, uri(vtable));
+  assert.equal(called[0].range.start.line, at(vtableText, 'ideal fn vtable').line);
+  const built = await request(client, 'textDocument/definition', dynamic, dynamicText, 'new()', 1);
+  assert.equal(built[0].uri, uri(vtable));
+  assert.equal(built[0].range.start.line, at(vtableText, 'fn new()').line);
+  const registered = await request(client, 'textDocument/definition', vtable, vtableText, 'construct(', 1);
+  assert.ok(registered[0].uri.endsWith('/compiler/builtins.evg'), JSON.stringify(registered));
+  const hover = await request(client, 'textDocument/hover', vtable, vtableText, 'construct(', 1);
+  assert.match(hover.contents.value, /`construct` is built into the compiler/);
+});
+
 await check('shutdown and exit', async () => {
   const ended = await client.shutdown();
   assert.equal(ended.code, 0);

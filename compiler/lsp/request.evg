@@ -1,5 +1,7 @@
 use lsp::actions::Actions;
 use lsp::analysis::Analysis;
+use lsp::builtin_place::builtin_note;
+use lsp::builtin_place::registered;
 use lsp::calls::incoming_calls;
 use lsp::calls::outgoing_calls;
 use lsp::calls::prepare_calls;
@@ -181,7 +183,7 @@ impl Request {
 		cursor.path = finder.source.path;
 		let at = finder.offset(cursor.line, cursor.character);
 		if self.method == "textDocument/definition" {
-			return finder.definition(at, self.analysis).serialize();
+			return self.definition(finder, root, at);
 		}
 		if self.method == "textDocument/hover" {
 			return self.hover(finder, root, at, cursor);
@@ -217,10 +219,25 @@ impl Request {
 		Data::Unit()
 	}
 
-	/// The hover at `at`: the declarations the name may mean, the platform a program's `main`
+	/// Where the name at `at` is declared; for a builtin no source declares, where the
+	/// compiler registers it.
+	method& definition(finder: &mut Finder, root: &Root, at: usize) -> Data {
+		let found = finder.definition(at, self.analysis);
+		let builtin = finder.builtin_at(at);
+		if found.len == 0 && builtin is Some {
+			return registered(builtin as Some, &root.homes).serialize();
+		}
+		found.serialize()
+	}
+
+	/// The hover at `at`: the declarations the name may mean (or that it is a builtin), the platform a program's `main`
 	/// was checked for, and what the prover knew at `cursor` inside a function.
 	method& hover(finder: &mut Finder, root: &Root, at: usize, cursor: Location) -> Data {
 		let shown = finder.hover(at, self.analysis);
+		let builtin = finder.builtin_at(at);
+		if shown.len() == 0 && builtin is Some {
+			shown.push_str(builtin_note(builtin as Some, &root.homes).as_str());
+		}
 		if root.kind == Root::PROGRAM && root.path == finder.source.path && names_main(finder, at) {
 			shown.push_str(
 				"checked for {root.pairing.platform} on {root.pairing.machine}\n\n".as_str()

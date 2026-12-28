@@ -557,6 +557,8 @@ impl Finder {
 		}
 		let target = if is_punct(&tokens, index - 1, "::") {
 			self.path(&tokens, index, at)
+		} else if is_punct(&tokens, index + 1, "(") {
+			self.callable(name, at)
 		} else {
 			self.named(name, at)
 		};
@@ -614,7 +616,36 @@ impl Finder {
 		if !is_word(tokens, callee, "") {
 			return Option::None();
 		}
-		self.named(tokens.try_index(callee).or_panic().text, at)
+		self.callable(tokens.try_index(callee).or_panic().text, at)
+	}
+
+	/// What a call of the bare `name` at `at` reaches: as `named`, but never a field of the
+	/// type around it, which a bare call cannot mean.
+	mut method& callable(name: str, at: usize) -> Option<Target> {
+		let found = self.named(name, at);
+		if found is None || (found as Some).is_module() {
+			return found;
+		}
+		let node = *self.evaluator.tree.nodes.try_index((found as Some).node).or_panic();
+		if node.kind != BINDING || self.local(name, at) is Some {
+			return found;
+		}
+		self.global(self.module, name)
+	}
+
+	/// The builtin the bare word at `at` names, when no source declares it: the compiler
+	/// provides it itself.
+	mut method& builtin_at(at: usize) -> Option<str> {
+		let tokens = self.line_tokens(at, true);
+		let index = word_index(&tokens, at)?;
+		if is_punct(&tokens, index - 1, ".") || is_punct(&tokens, index - 1, "::") {
+			return Option::None();
+		}
+		let name = tokens.try_index(index).or_panic().text;
+		if self.named(name, at) is Some || self.evaluator.builtins.get(&name) is None {
+			return Option::None();
+		}
+		Option::Some(name)
 	}
 
 	mut method& named(name: str, at: usize) -> Option<Target> {
@@ -1319,6 +1350,9 @@ impl Finder {
 		}
 		if found.kind == CALL {
 			return self.type_body(Call::of(&found).callee);
+		}
+		if found.kind == ATTACH {
+			return Attach::of(&found).body;
 		}
 		if found.kind == NAME {
 			let named = self.global(self.scope_at(found.at), Named::of(&found).name);

@@ -1,0 +1,31 @@
+use lsp::location::Location;
+use main::path::join;
+use std::fs::read_file;
+
+/// Where the compiler registers the builtin `name`: its entry in `compiler/builtins.evg` in
+/// the first of `homes` holding the compiler's sources; none when no home does.
+fn registered(name: str, homes: &Vec<str>) -> Vec<Location> {
+	let found = Vec<Location>::new();
+	for i in 0..homes.len {
+		let path = join(homes[i], "compiler/builtins.evg");
+		let text = read_file(path).or(String::new()).leak().as_str();
+		let entry = text.find_str("table.insert(\"{name}\"".as_str());
+		if entry is Some {
+			let at = (entry as Some) + "table.insert(\"".len;
+			found.push(Location::within(path, text, at, name.len));
+			return found;
+		}
+	}
+	found
+}
+
+/// The hover of a builtin `name`: no `.evg` file declares it, and where the compiler
+/// registers it, when its sources are at hand.
+fn builtin_note(name: str, homes: &Vec<str>) -> String {
+	let places = registered(name, homes);
+	if places.len == 0 {
+		return "`{name}` is built into the compiler: no `.evg` file declares it\n\n";
+	}
+	let place = places[0];
+	"`{name}` is built into the compiler: no `.evg` file declares it; the compiler registers it at `{place.path}:{place.line + 1}`\n\n"
+}
