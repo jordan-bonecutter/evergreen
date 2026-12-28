@@ -22,41 +22,45 @@ ideal fn Counted(T: type) -> type {
 use std::mem::box::Box;
 use std::mem::counted::Counted;
 
-ideal fn Rc(T: type) -> type {
-    struct {
-        payload: shared(Counted(T));
-    } where {
-        fact count_is_accurate = self.payload.count == share_count(self.payload);
-    } impl {
-        fn new(value: T) -> Self {
-            let fresh = Box<Counted(T)>::new(Counted(T) { data: value, count: 1 }).leak();
-            fresh.count = 1;
-            Self { payload: fresh as shared(Counted(T)) }
-        }
+type Rc<T> = struct {
+    payload: shared(Counted(T));
+} where {
+    fact count_is_accurate = self.payload.count == share_count(self.payload);
+};
 
-        method& get() -> &const T {
-            &self.payload.data
-        }
-    } impl Drop {
-        method drop() {
-            if self.payload.count > 1 {
-                update self.count_is_accurate by {
-                    self.payload.count -= 1;
-                    let gone = self.payload;
-                }
-            } else {
-                let last = Box<Counted(T)>::adopt(self.payload as owned(Counted(T)));
-            }
-        }
-    } impl Clone {
-        method& clone() -> Self ensures result.payload == self.payload {
+impl<T> Rc<T> {
+    fn new(value: T) -> Self {
+        let fresh = Box<Counted(T)>::new(Counted(T) { data: value, count: 1 }).leak();
+        fresh.count = 1;
+        Self { payload: fresh as shared(Counted(T)) }
+    }
+
+    method& get() -> &const T {
+        &self.payload.data
+    }
+}
+
+impl<T> Drop for Rc<T> {
+    method drop() {
+        if self.payload.count > 1 {
             update self.count_is_accurate by {
-                if self.payload.count == usize::MAX {
-                    panic("an Rc cannot be shared more than {usize::MAX} times");
-                }
-                self.payload.count += 1;
-                Self { payload: self.payload }
+                self.payload.count -= 1;
+                let gone = self.payload;
             }
+        } else {
+            let last = Box<Counted(T)>::adopt(self.payload as owned(Counted(T)));
+        }
+    }
+}
+
+impl<T> Clone for Rc<T> where !lends_mut(T) {
+    method& clone() -> Self ensures result.payload == self.payload {
+        update self.count_is_accurate by {
+            if self.payload.count == usize::MAX {
+                panic("an Rc cannot be shared more than {usize::MAX} times");
+            }
+            self.payload.count += 1;
+            Self { payload: self.payload }
         }
     }
 }
@@ -67,6 +71,8 @@ attached to data, as we see with the `update` clause calling out
 `count_is_accurate` on a specific `Rc`. `Counted` states nothing and its
 fields are open: the fact on `Rc` claims the `count` behind every
 `shared(Counted(T))`, so a write through any of them answers to it.
+`Clone` holds only where `!lends_mut(T)`: the clone copies `self.payload` from behind
+`&self`, and were a `T` to hold a `&mut`, the two handles would both reach it.
 
 A refinement, `type Unlocked = u8 where self != 0;`, is checked as a struct
 of one unnamed field whose only fact is the `where`, with `self` standing
@@ -1195,7 +1201,7 @@ nothing else; a chain starts with a field held by value.
 
 ```evg
 type Part = struct {
-    file: Rc(String);
+    file: Rc<String>;
     start: usize;
     len: usize;
 } where {
@@ -1203,7 +1209,7 @@ type Part = struct {
 };
 ```
 
-Other `Part`s, and every other `Rc(String)`, share the file. So the rule is
+Other `Part`s, and every other `Rc<String>`, share the file. So the rule is
 
 > the bytes a chain fact reads behind a `shared` pointer are frozen.
 

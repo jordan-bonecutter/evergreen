@@ -4,6 +4,7 @@ use arithmetic::operate;
 use arithmetic::same;
 use arithmetic::unknown;
 use builtins::builtin_call;
+use builtins::lending;
 use builtins::builtin_table;
 use builtins::writes;
 use cfg::Cfg;
@@ -2151,6 +2152,7 @@ impl Evaluator {
 				== BOOLEAN
 			{
 				self.grant(self.tree.item(fixed, next), outer);
+				self.lendless(self.tree.item(fixed, next), outer);
 			}
 			next += 2;
 		}
@@ -2312,6 +2314,42 @@ impl Evaluator {
 			}
 		}
 		self.tree.list(&claims)
+	}
+
+	/// Marks a parameter an `impl`'s `where !lends_mut(T)` names, so its members know a `T` reaches no `&mut`.
+	mut method& lendless(condition: usize, scope: usize) {
+		let node = *self.tree.nodes.try_index(condition).or_panic();
+		if node.kind == BINARY && Binary::of(&node).operator == AND {
+			self.lendless(Binary::of(&node).left, scope);
+			self.lendless(Binary::of(&node).right, scope);
+			return;
+		}
+		let asked = self.lends_mut_asked(condition, scope);
+		if asked == 0 {
+			return;
+		}
+		let ty = self.type_at(asked, scope);
+		let info = self.types.all.try_index(ty).or_panic();
+		if info.abstract && info.scope == scope {
+			info.lendless = true;
+		}
+	}
+
+	/// The argument of a condition written `!lends_mut(T)`, or 0 when it is not one.
+	mut method& lends_mut_asked(condition: usize, scope: usize) -> usize {
+		let node = *self.tree.nodes.try_index(condition).or_panic();
+		if node.kind != UNARY || Unary::of(&node).operator != NOT {
+			return 0;
+		}
+		let call = *self.tree.nodes.try_index(Unary::of(&node).operand).or_panic();
+		if call.kind != CALL || self.tree.count(Call::of(&call).arguments) != 1 {
+			return 0;
+		}
+		let callee = self.eval(Call::of(&call).callee, scope);
+		if !(callee is Builtin) || (callee as Builtin) != builtin::LENDS_MUT {
+			return 0;
+		}
+		self.binding(Call::of(&call).arguments, 0).value
 	}
 
 	mut method& dropless(condition: usize, scope: usize) -> bool {
@@ -6487,6 +6525,20 @@ impl Evaluator {
 		} else {
 			node
 		};
+		let lent = self.lends_mut_asked(condition, outer);
+		if lent != 0 {
+			let param = self.path_spelling(lent);
+			let value = self.type_at(lent, outer);
+			let seen = Vec<usize>::new();
+			let path = lending(self, value, &mut seen);
+			let field = path.or(String::new());
+			let holds = if field.len() != 0 {
+				"whose field `{field}` is a `&mut`"
+			} else {
+				"which is a `&mut`".into()
+			};
+			return "{header} needs `!lends_mut({param})`, and here `{param}` is `{self.types.show(value)}`, {holds}: a copy made by this impl would leave two values that both reach that one `&mut`";
+		}
 		let asks = node.kind == CALL
 			&& self.tree.count(Call::of(&node).arguments) == 2
 			&& callee.kind == NAME

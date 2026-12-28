@@ -426,7 +426,7 @@ allocator as `Vec` does; `String` is `String<Global>` by its bare name. Not:
   `==` on a `K` no bound describes; a generic cannot. It also holds three
   vectors, so it needs `A: Copy`, which only an `impl` that asks more than
   the type could say.
-- `Rc(T)`. `shared` has no allocator and `Box::leak` and `Box::adopt` are `Global`'s;
+- `Rc<T>`. `shared` has no allocator and `Box::leak` and `Box::adopt` are `Global`'s;
   this is question 1.
 - `std::iter`'s collectors, and `sort_by_key`, whose radix sort swaps the
   vector with its scratch. `sort` works in any allocator with a `Global`

@@ -5,62 +5,66 @@ use std::alloc::exhausted::OutOfMemory;
 use std::result::Result;
 
 /// A shared, counted `T` on the heap: copies are cheap and the value is dropped with the last one.
-ideal fn Rc(T: type) -> type {
-	struct {
-		payload: shared(Counted(T));
-	} where {
-		fact count_is_accurate = self.payload.count == share_count(self.payload);
-	} impl {
-		/// Moves `value` onto the heap with a count of one; out of memory is a panic.
-		fn new(value: T) -> Self {
-			let fresh = Box<Counted(T)>::new(Counted(T) { data: value, count: 1 }).leak();
-			fresh.count = 1;
-			Self { payload: fresh as shared(Counted(T)) }
-		}
+type Rc<T> = struct {
+	payload: shared(Counted(T));
+} where {
+	fact count_is_accurate = self.payload.count == share_count(self.payload);
+};
 
-		/// Moves `value` onto the heap with a count of one, or drops it and returns `OutOfMemory`.
-		fn try_new(value: T) -> Result<Self, OutOfMemory> {
-			let boxed = Box<Counted(T)>::try_new(Counted(T) { data: value, count: 1 })?;
-			let fresh = boxed.leak();
-			fresh.count = 1;
-			Result::Ok(Self { payload: fresh as shared(Counted(T)) })
-		}
+impl<T> Rc<T> {
+	/// Moves `value` onto the heap with a count of one; out of memory is a panic.
+	fn new(value: T) -> Self {
+		let fresh = Box<Counted(T)>::new(Counted(T) { data: value, count: 1 }).leak();
+		fresh.count = 1;
+		Self { payload: fresh as shared(Counted(T)) }
+	}
 
-		/// Where the shared value lives, for telling handles apart.
-		method& address() -> usize {
-			address(self.get())
-		}
+	/// Moves `value` onto the heap with a count of one, or drops it and returns `OutOfMemory`.
+	fn try_new(value: T) -> Result<Self, OutOfMemory> {
+		let boxed = Box<Counted(T)>::try_new(Counted(T) { data: value, count: 1 })?;
+		let fresh = boxed.leak();
+		fresh.count = 1;
+		Result::Ok(Self { payload: fresh as shared(Counted(T)) })
+	}
 
-		/// Whether both handles share one value.
-		method& same(other: &const Self) -> bool {
-			self.address() == other.address()
-		}
+	/// Where the shared value lives, for telling handles apart.
+	method& address() -> usize {
+		address(self.get())
+	}
 
-		/// The shared value, read only.
-		method& get() -> &const T {
-			&self.payload.data
-		}
-	} impl Drop {
-		method drop() {
-			if self.payload.count > 1 {
-				update self.count_is_accurate by {
-					self.payload.count -= 1;
-					let gone = self.payload;
-				}
-			} else {
-				let last = Box<Counted(T)>::adopt(self.payload as owned(Counted(T)));
-			}
-		}
-	} impl Clone {
-		/// Another handle to the same value, counted: a clone costs a count, not a copy of the value.
-		method& clone() -> Self ensures result.payload == self.payload {
+	/// Whether both handles share one value.
+	method& same(other: &const Self) -> bool {
+		self.address() == other.address()
+	}
+
+	/// The shared value, read only.
+	method& get() -> &const T {
+		&self.payload.data
+	}
+}
+
+impl<T> Drop for Rc<T> {
+	method drop() {
+		if self.payload.count > 1 {
 			update self.count_is_accurate by {
-				if self.payload.count == usize::MAX {
-					panic("an Rc cannot be shared more than {usize::MAX} times");
-				}
-				self.payload.count += 1;
-				Self { payload: self.payload }
+				self.payload.count -= 1;
+				let gone = self.payload;
 			}
+		} else {
+			let last = Box<Counted(T)>::adopt(self.payload as owned(Counted(T)));
+		}
+	}
+}
+
+impl<T> Clone for Rc<T> where !lends_mut(T) {
+	/// Another handle to the same value, counted: a clone costs a count, not a copy of the value.
+	method& clone() -> Self ensures result.payload == self.payload {
+		update self.count_is_accurate by {
+			if self.payload.count == usize::MAX {
+				panic("an Rc cannot be shared more than {usize::MAX} times");
+			}
+			self.payload.count += 1;
+			Self { payload: self.payload }
 		}
 	}
 }

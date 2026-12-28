@@ -90,7 +90,7 @@ handler under a press when it starts are one clone; a click, a hold, the end
 of a drag or touch, `map` and a `work()` result move. Pressed, ticking and
 dropped pages drop the messages they held. An expensive clone is the author's
 choice; use `Rc` for big data: `examples/ui/downloaded` downloads a body into
-an `Rc(String)`, and each of the page's handlers holding it costs a count, not
+an `Rc<String>`, and each of the page's handlers holding it costs a count, not
 a copy.
 
 What the language makes awkward is in Gaps below.
@@ -1216,7 +1216,7 @@ is the byte length when the image is RGBA, its sides 1 to 4096 and its bytes
 `premultiplied(image)` is a copy with each colour times alpha, rounded; and
 `colour(image, x, y)` one pixel, checked.
 
-**`std::ui::picture::Picture`** is `struct { image: Rc(Image); }`.
+**`std::ui::picture::Picture`** is `struct { image: Rc<Image>; }`.
 `Picture::new(image)` shares it; `clone()` is the same picture; `==` is
 `Rc::same`, never the pixels, so the same pixels made into a picture twice
 are two pictures. `address()` is the `Rc`'s. An app keeps its pictures in
@@ -1565,7 +1565,7 @@ reader (per component of a compound glyph); it checks the range against the
 file again, a second line of defence that panics with the range and the
 file's size, because the fields are open and the fact cannot be stated (a
 struct's fact does not read through the `Rc`). The advances of `hmtx` are
-copied once into an `Rc(Vec<u16>)`, so `advance` reads no `Part`.
+copied once into an `Rc<Vec<u16>>`, so `advance` reads no `Part`.
 `varied`, `featured` and `clone` share the file and the advances through
 their `Rc`s; dropping the last `Font` frees them. Nothing borrows the file
 and nothing leaks it.

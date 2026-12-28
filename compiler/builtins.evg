@@ -56,6 +56,7 @@ fn builtin_table(types: &mut Types) -> HashMap(str, Value) {
 	table.insert("writable", Value::Builtin(builtin::WRITABLE));
 	table.insert("shares", Value::Builtin(builtin::SHARES));
 	table.insert("copyable", Value::Builtin(builtin::COPIES));
+	table.insert("lends_mut", Value::Builtin(builtin::LENDS_MUT));
 	table.insert("returnof", Value::Builtin(builtin::RESULT));
 	table.insert("Volatile", Value::Builtin(builtin::VOLATILE));
 	table.insert("address", Value::Builtin(builtin::ADDRESS));
@@ -169,6 +170,10 @@ fn builtin_call(
 	if code == builtin::SHARES {
 		let seen = Vec<usize>::new();
 		return Value::Boolean(shares(evaluator, of, &mut seen));
+	}
+	if code == builtin::LENDS_MUT {
+		let seen = Vec<usize>::new();
+		return Value::Boolean(lending(evaluator, of, &mut seen) is Some);
 	}
 	if code == builtin::NEEDS_DROP && !evaluator.moves(of) {
 		return Value::Boolean(false);
@@ -540,6 +545,60 @@ fn pointer_free(evaluator: &mut Evaluator, ty: usize) -> bool {
 		|| info.kind == TypeInfo::BOOLEAN
 		|| info.kind == TypeInfo::INTEGER
 		|| info.kind == TypeInfo::BYTE
+}
+
+/// Where a `ty` reaches a `&mut` through its owners and fields but not through a `&`: `Some("")`
+/// when it is one, `Some("f.g")` naming the field path that holds it, `None` when it reaches none.
+/// A type parameter is taken to reach one unless it is copied or an `impl` says `!lends_mut`.
+fn lending(evaluator: &mut Evaluator, ty: usize, seen: &mut Vec<usize>) -> Option<String> {
+	if seen.contains(&ty) {
+		return Option::None();
+	}
+	seen.push(ty);
+	let info = *evaluator.types.all.try_index(ty).or_panic();
+	if info.kind == TypeInfo::REF {
+		return if info.mutable { Option::Some(String::new()) } else { Option::None() };
+	}
+	if info.abstract {
+		return if info.lendless || !evaluator.moves(ty) {
+			Option::None()
+		} else {
+			Option::Some(String::new())
+		};
+	}
+	let hidden = evaluator.unsealed(ty);
+	if hidden != 0 {
+		return lending(evaluator, hidden, seen);
+	}
+	if info.is_pointer() || info.wraps() {
+		return lending(evaluator, info.of, seen);
+	}
+	let fields = if info.kind == TypeInfo::STRUCT {
+		evaluator.fields(ty, 0)
+	} else {
+		Span { start: 0, count: 0 }
+	};
+	for i in 0..fields.count {
+		let field = evaluator.types.field(fields, i);
+		let found = lending(evaluator, field.ty, seen);
+		if found is Some {
+			let rest = found as Some;
+			return Option::Some(
+				if rest.len() == 0 { field.name.into() } else { "{field.name}.{rest}" }
+			);
+		}
+	}
+	for i in 0..(if info.kind == TypeInfo::UNION { info.count } else { 0 }) {
+		let found = lending(
+			evaluator,
+			*evaluator.types.members.try_index(info.of + i).or_panic(),
+			seen,
+		);
+		if found is Some {
+			return found;
+		}
+	}
+	Option::None()
 }
 
 fn shares(evaluator: &mut Evaluator, ty: usize, seen: &mut Vec<usize>) -> bool {
