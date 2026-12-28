@@ -505,10 +505,13 @@ await check('a call reaches the callable, a built type its attached members, a b
   const built = await request(client, 'textDocument/definition', dynamic, dynamicText, 'new()', 1);
   assert.equal(built[0].uri, uri(vtable));
   assert.equal(built[0].range.start.line, at(vtableText, 'fn new()').line);
-  const registered = await request(client, 'textDocument/definition', vtable, vtableText, 'construct(', 1);
+  const builder = `${root}/std/ideal/struct_builder.evg`;
+  const builderText = readFileSync(builder, 'utf8');
+  client.open(builder, builderText);
+  const registered = await request(client, 'textDocument/definition', builder, builderText, 'struct_from(', 1);
   assert.ok(registered[0].uri.endsWith('/compiler/builtins.evg'), JSON.stringify(registered));
-  const hover = await request(client, 'textDocument/hover', vtable, vtableText, 'construct(', 1);
-  assert.match(hover.contents.value, /`construct` is built into the compiler/);
+  const hover = await request(client, 'textDocument/hover', builder, builderText, 'struct_from(', 1);
+  assert.match(hover.contents.value, /`struct_from` is built into the compiler/);
 });
 
 await check('shutdown and exit', async () => {
