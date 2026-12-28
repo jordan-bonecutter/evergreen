@@ -529,7 +529,10 @@ to `Name(text)` moves in. A literal where an `Unlocked` is wanted is the base's
 literal, proven the same way: `let state: Unlocked = 1;`. Nothing else makes
 one: no `as`, no cast of a reference, of bytes or of owned memory. A generic
 refinement, `type Few<T> = Vec<T> where self.len != 0;`, has a `where` that says
-`self`; one that does not is a bound on its parameters.
+`self`; one that does not is a bound on its parameters. Its `where` may read an
+ideal parameter, `type Square<Other: ideal u64> = u64 where self == Other * Other;`,
+proven where a `Square<Other: k>` is made or passed, with `k` put in, and known
+until `k` is written (`doc/IDEAL.md`).
 
 A `type` that names a type already there, with no `where`, is a new type too:
 after `type UserId = usize;` a `usize` is not a `UserId`, nor the reverse. It is
