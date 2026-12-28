@@ -41,132 +41,186 @@ because the push may invalidate v1 and v2. So how do we fix this?
 
 ## Evergreen
 
-At a certain level evergreen is an incredibly simple language because it has 1
-rule:
-
-1. You may never misinterpret the type of a variable.
-
-That's it. If your types check then your code is guaranteed to be safe. So how
-do we get good behavior with only one rule? Let's take a look at how vec might
-be implemented in Evergreen:
+Today both of those compile the way they should. This is Evergreen:
 
 ```evg
-type Vec<T> struct {
-    cap: isize,
-    len: isize,
-    data: &linear_plane(len, T) | null where len == 0 <=> typeof(data) == null // compiler checks this is true at all times or code doesn't compile. if it can't easily check this it must be proven by the programmer
-} where (pub fact len_at_most_cap = len <= cap; len_at_most_cap);
-
-impl<T> Vec<T> {
-    fn new() -> Self {
-        Self{cap: 0, len: 0, data: null}
-    }
-
-    // code won't compile unless this is true.
-    pub fact length_returns_len = self.length() == self.len;
-    
-    fn length() -> isize {
-        // if we returned anything other than self.len here the above fact
-        // would not be true and the code wouldn't compile.
-        // probably need to think of some way to be able to prove these lean
-        // style but that's up 2 u mr ai.
-        self.len
-    } where length_returns_len;
-}
-
-impl<T> Index<isize> for Vec<T> {
-    fact index_in_range = index < self.length();
-
-    fn index(&self, index: isize) -> T {
-        fact index_less_than_len = 
-            // lean style proof to combine Vec::length_returns_len and index_in_range. idk how to do that but you'll figure it out!!
-        ; // we need to prove this because the built in linear plane type (which describes an array layout in memory) requires it to be true to call get
-        // the footprint of linear_plane.get is:
-        //
-        // type linear_plane<Len: depends(const isize), T> builtin; // depends == dependent types! types can depend on values! here we've said the value is const. which doesn't mean the value must be a constant it just means that if it changes then the linear plane is dropped/invalidated
-        // impl<Len, T> linear_plane<Len, T> {
-        //   fn get(&self, idx: isize) -> &T where idx < Len {...}
-        //}
-        self.linear_plane.get(index)
-    } where index_in_range;
-
-    // we could also provide a method that takes in a non-proven index but it'd
-    // have to return an option.
+fn vec_stuff(v: &mut Vec<Thing>) where v.len >= 3 {
+	let v1 = &mut v[1];
+	let v2 = &mut v[2];
+	v1.add(v2);
 }
 ```
 
-I think you get it now. Some other thoughts:
+compiles, and putting `v.push(Thing { n: 4 });` between the borrows and the call
+does not:
 
-- Memory model is in a tree of "planes". The stack is a tree. Each function is
-  a node. Each variable is another node. If it's a struct then it's also a node.
-  Down to the most atomic types, which are just the integers.
-- linear_plane is a user-defined plane. Rather, people should use the built in
-  const generic array type.
-- When a plane is dropped then anything in that plane is now not referencable 
-  which fixes the vec problem from above, the type of anything in a dropped
-  plane is never. So the variable's type changes.
-- When a variable is moved out (i reassign a vec or smth) the old variable is
-  of type shape(T) where T is the type that was moved out. You can upgrade it
-  back to a T by assinging a T. Moving a shape(T) out of a plane drops it, but
-  the drop method does nothing. There is no shape(shape(T)).
-- I also wanted to bring up `patterns` which are like Rust enums but better.
+```
+main.evg:16:8: `v1` refers to `v`, whose storage has been moved, dropped, reallocated or freed
+```
+
+A reference is tied to the storage it points into, not to a lifetime: two
+`&mut` into one vector are fine until something may move that storage, and then
+the stale one is dead.
+
+The one rule still holds: you may never misinterpret the type of a variable.
+Everything else is the compiler proving that.
+
+- **Types carry facts.** A struct states what is true of its fields
+  (`where { fact ... }`), a refinement states what is true of its value
+  (`type NonZero = usize where self != 0;`), and every function has a `where`
+  its callers prove and an `ensures` it proves. The prover checks all of it
+  while compiling, and none of it is in the executable.
+- **Updates are transitions.** An invariant may break for a moment inside
+  `update fact by { ... }`, and at its end the compiler proves the fact again
+  from the fact as it held before: the step is what is proven, not the world.
+  This is the answer to the question this README used to end on (how do you set
+  a payload and its tag when the invariant breaks in between?), and it is how
+  `Vec`, `Rc` and `Mutex` are written.
+- **Proof stays small.** If more than about a fifth of a program is proof, the
+  types are wrong: put the invariant in a small type with a fact instead of
+  repeating it.
+- **Nothing is taken on faith silently.** Everything is proven, checked at run
+  time, or a greppable `by {trustme}` function with a `where` its callers
+  prove.
+
+Read `doc/BASICS.md` for the language, `doc/LOGIC.md` for the prover, and
+`jordans_super_awesome_code_guide_of_awesomeness.md` for how code here is
+written. The website (`web/`, [evergreenlang.net](https://evergreenlang.net))
+runs the compiler itself in your browser: a playground, a course, and a
+showcase whose every program is live.
+
+## What it looks like
+
+**Indexing with no bounds check.** `Vec` states its storage as facts:
 
 ```evg
-type Option<T> pattern {
-    None,
-    Some(T)
-}
+type Vec<T, A: Allocator = Global> = struct {
+	capacity: usize;
+	len: usize;
+	data: Null | owned(array_head(T | shape(T), n: ideal self.capacity));
+	alloc: A;
+} where {
+	fact length_fits = self.len <= self.capacity;
+	fact empty_is_null = self.capacity == 0 <=> typeof(self.data) == Null;
+	fact initialized_up_to_length = forall(i: Integer) where 0 <= i && i < self.capacity {
+		(i < self.len => typeof(self.data[i]) == T)
+			&& (needs_drop(T) && self.len <= i => typeof(self.data[i]) != T)
+	};
+};
+```
 
-// if we don't implement drop, we don't compile. raw union types (| syntax gives a raw union) cannot be dropped.
-type MaybeNullPtr<T> = &T | null whre self == null <=> typeof(self) == null;
+so `v[i]` compiles only where `i < v.len` is proven (a loop's range, a `where`,
+a `fact`), and is then a plain load. The fields are open: writing `items.len`
+directly is allowed, and raising it before the new slot holds a `T` is refused
+naming `initialized_up_to_length`. Inside an `update` the same writes compile:
 
-impl<T> Drop for MaybeNullPtr<T> {
-    fn drop(self) {
-        // looks a little silly. maybe we find way to make better
-        if self != null {
-            self.drop();
-        } else {
-            self.drop();
-        }
-    }
-}
-
-impl<T> Option<Self> with &T | null where self == null <=> typeof(self) == null { // type unions don't represent tagged unions, they're untagged. types must be non-overlapping. But by the rule of evg we must have some way to distinguish between them by looking at the value. They can also not be dropped, user must implement drop for raw unions.
-    fn make_None() -> &T | null {
-        null
-    }
-
-    fn make_Some(t: &T) -> &T | null {
-        t
-    }
-
-    // i think u get the pt
-}
-
-// by default we use a Rust-enum implementation. But in evg that looks like:
-
-type OptionImpl<T> struct {
-    payload: never | T,
-    is_some: bool where is_some <=> typeof(payload) == T
+```evg
+fn push_within(items: &mut Vec<u64>, value: u64)
+	where items.len < items.capacity
+	ensures items.len == old(items.len) + 1
+{
+	update items.initialized_up_to_length by {
+		items.len += 1;
+		items.data[items.len - 1] = value;
+	}
 }
 ```
 
-Some things I haven't figured out are doing updates. Like to the above OptionImpl
-there will be some loc where you set payload and another where is_some is set.
-In that brief moment the invariant is technically not held. We must figure this out.
-I think we could do this by allowing assingment for the whole struct at once.
-Similar problem for RC type:
-
+**`Rc` with no `trustme`.** `std/rc.evg` is ordinary Evergreen. Its one fact,
+`count_is_accurate`, ties the stored count to `share_count(self.payload)`, the
+handles the compiler sees, and `clone` and `drop` each prove their own step:
 
 ```evg
-type RCPayload<T> struct {
-    data: T,
-    count: isize
+method& clone() -> Self ensures result.payload == self.payload {
+	update self.count_is_accurate by {
+		if self.payload.count == usize::MAX {
+			panic("an Rc cannot be shared more than {usize::MAX} times");
+		}
+		self.payload.count += 1;
+		Self { payload: self.payload }
+	}
 }
-
-type RC<T> struct {
-    data: lone_plane(RCPayload<T>) 
-} where pointees(data) == data.count
 ```
 
-But you can figure that out perhaps.
+`std/sync/mutex.evg` has none either: the lock word is 0 exactly when no thread
+holds a consistent view of the data, `lock` and `unlock` are `atomic update`s of
+that fact, and reaching the data without the lock does not compile. What it
+trusts is the machine's compare-and-swap, store and load, each `by {trustme}`
+with the guarantee it states.
+
+**Types are data.** At compile time traits, types and functions are values.
+Dynamic traits are library code in `std/ideal/`, not a compiler feature:
+
+```evg
+ideal fn vtable(t: type, T: type) -> type {
+	let ret = StructBuilder::new();
+	let slots: list(fn) = [];
+	for m in Method::of(t) {
+		ret = ret.add_field(m.name, m.replace(t, T));
+		if implements(T, t) {
+			slots = slots ++ [member_of(T, m.name)];
+		}
+	}
+	ret.build() impl {
+		fn new() -> Self {
+			from_functions(Self, slots)
+		}
+	}
+}
+```
+
+It reflects the trait's methods, maps each to a field, builds a struct type and
+attaches an `impl`, and what it makes is checked like code you wrote. One
+`trustme` remains, `forgotten` in `std/ideal/dynamic.evg`, and its doc comment
+names the proof that will retire it.
+
+**Linear types.** A type that implements `Close` has no implicit end. Letting
+one go out of scope is an error, so the `Result` of closing a file or a socket
+is always handled:
+
+```
+main.evg:19:22: `socket` is of type `Socket`, which implements `Close`, so it has no implicit end: call `close()` and handle its `Result` before its scope ends, or move it on
+```
+
+**Perfect references.** `&T` in a signature is as writable in the result as the
+arguments the caller gave, so one `fn longest(a: &String, b: &String) -> &String`
+serves readers and writers, and std has no `get`/`get_mut` twins.
+
+**Values that cannot exist.** `examples/esoteric/` is types whose `where` is
+mathematics. A literal is judged by the compiler, a value made by a proven
+function needs no check, and only a number that arrives at run time gets an
+`Option`:
+
+```evg
+let twelve = Multiple(3) { value: 12 };
+let fifteen = Multiple(3)::times(5);
+let read = Multiple(3)::of(n);
+```
+
+`Multiple(3) { value: 7 }` does not compile. `Square::of` finds a root by
+Newton's method and proves the square through an erased lemma that costs
+nothing at run time. `BusyBeaver(steps)` is a type whose `where` is the
+definition of a busy beaver number, so naming it runs every Turing machine of
+one and two states; `BusyBeaver(5)` is refused with "`is_busy_beaver(5)` is
+false".
+
+## Building
+
+The compiler is written in Evergreen. A small Rust seed (`seed/`) compiles it
+once; after that it compiles itself:
+
+```sh
+cargo build --release --manifest-path seed/Cargo.toml
+./seed/target/release/seed compiler/main.evg -o build/stage1
+./build/stage1 compiler/bundler -o build/bundler
+./build/bundler . build/library.bundle
+./build/stage1 compiler/main.evg --bundle build/library.bundle -o build/stage2
+./build/stage2 program.evg -o program
+```
+
+`tools/install.sh` does the same and installs `evg` and `evergreen-lsp` into
+`~/.local/bin` with the standard library carried inside. `./verify.sh` builds
+the stages and runs every test, the Advent of Code solutions, the wasm32 tests
+and the examples. Targets are x86_64 (Linux, Windows), aarch64 (Android, iOS) and
+wasm32 (WASI and the web); the compiler builds itself for wasm32 too, which is
+how the website runs it.
