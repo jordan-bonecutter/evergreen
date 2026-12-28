@@ -114,6 +114,8 @@ type Evaluator = struct {
 	filling: bool;
 	carrying: usize;
 	keeping: bool;
+	broke: Option<Integer128>;
+	broke_name: str;
 	expected: usize;
 	placed: Placed;
 	standing: bool;
@@ -185,6 +187,8 @@ impl Evaluator {
 			filling: false,
 			carrying: 0,
 			keeping: false,
+			broke: Option<Integer128>::None(),
+			broke_name: "",
 			expected: 0,
 			placed: Placed::nowhere(),
 			standing: false,
@@ -3283,6 +3287,7 @@ impl Evaluator {
 		self.tentative = true;
 		for i in 0..self.tree.count(info.facts) {
 			let fact = Fact::of(&self.tree.expect(self.tree.item(info.facts, i), FACT));
+			self.broke = Option<Integer128>::None();
 			let held = self.truth(fact.value, scope);
 			if self.flow == flow::RUNTIME && textual {
 				self.flow = flow::NEXT;
@@ -3301,12 +3306,76 @@ impl Evaluator {
 				);
 			}
 			if !held {
-				self.fail(at, "this constant breaks the {named} of `{self.types.show(ty)}`");
+				self.fail(
+					at,
+					"this constant breaks the {named} of `{self.types.show(ty)}`{self.breaking(value, textual)}",
+				);
 			}
 		}
 		self.tentative = tentative;
 		self.keeping = keeping;
 		self.scopes.close(scope, mark);
+	}
+
+	mut method& judge(value: Value, ty: usize, at: usize) -> Option<bool> {
+		let info = *self.types.all.try_index(ty).or_panic();
+		let whole = value;
+		if !(value is Struct) || (value as Struct).of != ty {
+			self.values.push(value);
+			whole = Value::instance(ty, self.values.len - 1);
+		}
+		let textual = self.textual(ty, at);
+		let mark = self.scopes.locals.len;
+		let pending = self.pending.len;
+		let scope = self.scopes.open(info.scope, 0);
+		self.scopes.bind(scope, "self", if textual { self.measured(whole, ty, at) } else { whole });
+		let tentative = replace(bool)(&mut self.tentative, true);
+		let keeping = replace(bool)(&mut self.keeping, true);
+		let verdict = Option<bool>::Some(true);
+		for i in 0..self.tree.count(info.facts) {
+			let fact = Fact::of(&self.tree.expect(self.tree.item(info.facts, i), FACT));
+			let held = self.truth(fact.value, scope);
+			if self.flow == flow::RUNTIME {
+				self.flow = flow::NEXT;
+				self.pending.truncate(pending);
+				verdict = Option<bool>::None();
+			} else if !held {
+				verdict = Option<bool>::Some(false);
+			}
+		}
+		self.tentative = tentative;
+		self.keeping = keeping;
+		self.scopes.close(scope, mark);
+		verdict
+	}
+
+	method& breaking(value: Value, textual: bool) -> String {
+		if self.broke is None {
+			return "";
+		}
+		let index = self.broke as Some;
+		let text = if value is Struct { *self.values.try_index(value.instance_of().fields).or_panic() } else { value };
+		let byte = if text is List && index < Integer128::from(text.span().count.into_u64()) {
+			*self.values.try_index(text.span().start + index.low.into_usize()).or_panic()
+		} else {
+			Value::Unit()
+		};
+		if byte is Integer && !textual {
+			return ": at `{self.broke_name}` == {index.low} the item is {(byte as Integer).low}";
+		}
+		if byte is Integer {
+			let code = (byte as Integer).low;
+			if code == 32 {
+				return ": at `{self.broke_name}` == {index.low} the byte is a space";
+			}
+			if code > 32 && code < 127 {
+				let glyph = String::new();
+				glyph.push(code.into_u8());
+				return ": at `{self.broke_name}` == {index.low} the byte is `{glyph}`";
+			}
+			return ": at `{self.broke_name}` == {index.low} the byte is {code}";
+		}
+		": at `{self.broke_name}` == {index.low}"
 	}
 
 	mut method& sound(value: Value, ty: usize, at: usize) {
@@ -4799,7 +4868,7 @@ impl Evaluator {
 		let declaration = *self.tree.declarations
 			.try_index(self.functions.try_index(id).or_panic().declaration)
 			.or_panic();
-		if !declaration.ideal {
+		if !declaration.ideal && !(declaration.prop && self.keeping) {
 			return self.actual(at);
 		}
 		let wanted = self.tree.count(declaration.parameters);
@@ -4911,10 +4980,12 @@ impl Evaluator {
 		let expected = self.expected;
 		self.lending = TypeInfo::PERFECT;
 		self.expected = 0;
-		let value = self.block(
-			self.tree.declarations.try_index(declaration).or_panic().body,
-			scope,
-		);
+		let body = self.tree.declarations.try_index(declaration).or_panic().body;
+		let value = if self.tree.nodes.try_index(body).or_panic().kind == BLOCK {
+			self.block(body, scope)
+		} else {
+			self.eval(body, scope)
+		};
 		self.expected = expected;
 		self.applied = applied;
 		self.lending = lending;
@@ -5057,6 +5128,60 @@ impl Evaluator {
 		} else if Fact::of(&found).name == "match" && !self.truth(Fact::of(&found).value, scope) {
 			self.error(self.at(node), "this `match` does not cover every variant");
 		}
+	}
+
+	mut method& every(all: Forall, scope: usize, at: usize) -> Value {
+		let low = self.edge(all.guard, all.name, scope, true);
+		let high = self.edge(all.guard, all.name, scope, false);
+		if low is None || high is None {
+			return self.actual(at);
+		}
+		let index = low as Some;
+		let limit = high as Some;
+		while index < limit {
+			self.scopes.bind(scope, all.name, Value::Integer(index));
+			if self.truth(all.guard, scope) && !self.truth(all.body, scope) {
+				if self.broke is None {
+					self.broke = Option<Integer128>::Some(index);
+					self.broke_name = all.name;
+				}
+				return Value::Boolean(false);
+			}
+			if self.flow == flow::RUNTIME {
+				return Value::Unit();
+			}
+			index = index + 1;
+		}
+		Value::Boolean(true)
+	}
+
+	mut method& edge(guard: usize, name: str, scope: usize, low: bool) -> Option<Integer128> {
+		let found = *self.tree.nodes.try_index(guard).or_panic();
+		if found.kind != BINARY {
+			return Option<Integer128>::None();
+		}
+		let binary = Binary::of(&found);
+		if binary.operator == AND {
+			let left = self.edge(binary.left, name, scope, low);
+			return if left is Some { left } else { self.edge(binary.right, name, scope, low) };
+		}
+		let bound = if low { binary.right } else { binary.left };
+		let other = if low { binary.left } else { binary.right };
+		let named = *self.tree.nodes.try_index(bound).or_panic();
+		if named.kind != NAME || Named::of(&named).name != name {
+			return Option<Integer128>::None();
+		}
+		if binary.operator != LE && binary.operator != LT {
+			return Option<Integer128>::None();
+		}
+		let value = self.eval(other, scope);
+		if !(value is Integer) {
+			return Option<Integer128>::None();
+		}
+		let edge = value as Integer;
+		Option<Integer128>::Some(
+			if low && binary.operator == LT || !low && binary.operator == LE { edge + 1 } else { edge }
+		)
 	}
 
 	mut method& let_statement(binding: Let, scope: usize) {
@@ -5211,7 +5336,7 @@ impl Evaluator {
 			return Value::Function(self.function(Function::of(&found).declaration, scope));
 		}
 		if kind == FORALL {
-			return self.actual(at);
+			return self.every(Forall::of(&found), scope, at);
 		}
 		if kind == KNOWN {
 			return Value::Type(Known::of(&found).ty);
@@ -5639,9 +5764,10 @@ impl Evaluator {
 		if !(callee is Function) {
 			return self.error(at, "`{self.shown(callee)}` cannot be called");
 		}
-		if !self.tree.declarations
+		let declared = *self.tree.declarations
 			.try_index(self.functions.try_index(callee as Function).or_panic().declaration)
-			.or_panic().ideal {
+			.or_panic();
+		if !declared.ideal && !(declared.prop && self.keeping) {
 			return if (self.tentative && !self.filling)
 				|| variants::literal(self, callee as Function) is None
 			{

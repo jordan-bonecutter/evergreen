@@ -449,6 +449,7 @@ impl Verifier {
 		if self.walk.heeding {
 			self.admit(index);
 		}
+		self.walk.entered = self.walk.wiped.len;
 		let limit: usize = Walk::PRUNED;
 		let stop: usize = if self.probe != 0 { self.stop(index) } else { usize::MAX };
 		for i in 0..self.lowering.program.routines.try_index(index).or_panic().insts.len {
@@ -674,7 +675,8 @@ impl Verifier {
 			return;
 		}
 		let handed = inst.number == Inst::HANDED;
-		let given = inst.number == Inst::GIVEN || entered || handed;
+		let judged = inst.number == Inst::JUDGED;
+		let given = inst.number == Inst::GIVEN || entered || handed || judged;
 		let pointed = self.lowering.typing.kind(inst.ty) == TypeInfo::SHARED;
 		if given
 			&& !self.walk.trusting
@@ -694,6 +696,7 @@ impl Verifier {
 		}
 		if given
 			&& !handed
+			&& !judged
 			&& self.lowering.is_view(inst.ty)
 			&& (self.framed(instance.spot, inst.ty) || self.aliased(instance.spot.region))
 		{
@@ -3385,6 +3388,29 @@ impl Verifier {
 			}
 			self.blame(inst.at, message, goal);
 		}
+		let spot = self.instance(inst).spot;
+		if self.walk.heeding
+			&& !self.written_since_entry()
+			&& spot.region < self.walk.locals
+			&& self.lowering.program.routines
+				.try_index(self.walk.current)
+				.or_panic().slots
+				.try_index(spot.region)
+				.or_panic().incoming is Some
+		{
+			self.vouch(spot, inst.number, true, inst.at);
+		}
+	}
+
+	method& written_since_entry() -> bool {
+		for i in self.walk.entered..self.walk.wiped.len {
+			let region = self.walk.wiped.try_index(i).or_panic().region;
+			let exposure = self.walk.exposed.try_index(region);
+			if region < self.walk.locals || exposure is None || (exposure as Some).shared {
+				return true;
+			}
+		}
+		false
 	}
 
 	mut method& recall() {
