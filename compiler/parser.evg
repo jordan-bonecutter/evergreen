@@ -3333,11 +3333,12 @@ impl Parser {
 		let arguments = self.arguments();
 		let node = self.tree.nodes.try_index(callee).or_panic();
 		if node.kind != NAME || Named::of(node).name != "make_type" {
-			return self.tree.add(Node {
+			let made = self.tree.add(Node {
 				kind: CALL,
 				at: at,
 				payload: Call { callee: callee, arguments: arguments },
 			});
+			return if self.claims_after() { self.attached(made, at) } else { made };
 		}
 		let items: usize = if self.is("impl") && self.ahead_is(1, "\{") {
 			self.at += 1;
@@ -3356,6 +3357,39 @@ impl Parser {
 			at: at,
 			payload: MakeType { arguments: arguments, items: items, traits: traits },
 		})
+	}
+
+	method& claims_after() -> bool {
+		self.is("impl")
+			&& (self.ahead_is(1, "\{") || self.ahead(1).kind == WORD || self.ahead_is(1, "!"))
+	}
+
+	/// `made impl { .. } impl Trait { .. }`: members for the struct a call built.
+	mut method& attached(made: usize, at: usize) -> usize {
+		let items: usize = if self.ahead_is(1, "\{") {
+			self.at += 1;
+			self.claiming(Tree::EMPTY, false)
+		} else {
+			Tree::EMPTY
+		};
+		let body = self.tree.add(Node {
+			kind: STRUCT,
+			at: at,
+			payload: Body {
+				fields: Tree::EMPTY,
+				items: items,
+				facts: Tree::EMPTY,
+				traits: Tree::EMPTY,
+				only: Tree::EMPTY,
+			},
+		});
+		while self.is("impl") && (self.ahead(1).kind == WORD || self.ahead_is(1, "!")) {
+			self.at += 1;
+			let first = self.binary(UNION, false);
+			let gathered = self.gather(body, first, true);
+			*self.tree.nodes.try_index(body).or_panic() = gathered;
+		}
+		self.tree.add(Node { kind: ATTACH, at: at, payload: Attach { base: made, body: body } })
 	}
 
 	method& starts_literal(value: usize) -> bool {

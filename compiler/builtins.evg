@@ -1,14 +1,20 @@
 use held::held;
 use builtin;
 use evaluator::Evaluator;
-use integer::Integer128;
+use flow;
 use ideals::Ideals;
+use integer::Integer128;
+use lexer::is_letter;
+use node::BINDING;
+use node::Binding;
 use node::UNARY;
 use node::Unary;
 use op_info::OpInfo;
 use operator::SEALED;
 use span::Span;
 use std::map::HashMap;
+use std::str::is_digit;
+use tree::Tree;
 use type_info::TypeInfo;
 use types::Types;
 use value::Value;
@@ -47,6 +53,7 @@ fn builtin_table(types: &mut Types) -> HashMap(str, Value) {
 	table.insert("forge", Value::Builtin(builtin::FORGE));
 	table.insert("c_pointer", Value::Builtin(builtin::C_POINTER));
 	table.insert("export", Value::Builtin(builtin::EXPORT));
+	table.insert("struct_from", Value::Builtin(builtin::STRUCT_FROM));
 	table
 }
 
@@ -86,6 +93,9 @@ fn builtin_call(
 			at,
 			"a C entry is an address the program has when it runs, so it is not known while compiling",
 		);
+	}
+	if code == builtin::STRUCT_FROM {
+		return struct_from(evaluator, arguments, scope, at);
 	}
 	if evaluator.tree.count(arguments) == 0 {
 		return evaluator.error(at, "expected a type argument");
@@ -162,6 +172,68 @@ fn builtin_call(
 		return Value::Boolean(needed);
 	}
 	of_type(evaluator, code, of, at)
+}
+
+/// The struct whose fields are named by `names` and typed by `types`, written as the fields of a
+/// `struct { .. }` would be.
+fn struct_from(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: usize) -> Value {
+	if evaluator.tree.count(arguments) != 2 {
+		return evaluator.error(at, "`struct_from` takes a list of names and a list of types");
+	}
+	let names = evaluator.eval(evaluator.binding(arguments, 0).value, scope);
+	let types = evaluator.eval(evaluator.binding(arguments, 1).value, scope);
+	if evaluator.flow == flow::RUNTIME {
+		return Value::Unit();
+	}
+	if !(names is List) || !(types is List) {
+		return evaluator.error(at, "`struct_from` takes a list of names and a list of types");
+	}
+	let count = evaluator.store.len(names as List);
+	if evaluator.store.len(types as List) != count {
+		return evaluator.error(
+			at,
+			"`struct_from` has {count} names and {evaluator.store.len(types as List)} types",
+		);
+	}
+	let fields = Vec<usize>::new();
+	for i in 0..count {
+		let text = String::new();
+		let name = evaluator.store.item(names as List, i);
+		if !evaluator.bytes_into(name, &mut text.bytes) || !is_identifier(&text.bytes) {
+			return evaluator.error(at, "a field's name is the bytes of a word, as in \"count\"");
+		}
+		let ty = evaluator.store.item(types as List, i);
+		if !ty.is_type() {
+			return evaluator.error(
+				at,
+				"the field `{text}` needs a type, found `{evaluator.shown(ty)}`",
+			);
+		}
+		let held = if ty is Unit { evaluator.types.unit } else { ty.id() };
+		for j in 0..fields.len {
+			if Binding::of(&evaluator.tree.expect(fields[j], BINDING)).name == text.as_str() {
+				return evaluator.error(at, "the field `{text}` is named twice");
+			}
+		}
+		let spelled = text.leak().as_str();
+		let known = evaluator.tree.known(held, at);
+		fields.push(evaluator.tree.bound(spelled, known, at));
+	}
+	let id = evaluator.nominal(TypeInfo::STRUCT, evaluator.tree.list(&fields), Tree::EMPTY, scope);
+	evaluator.types.all.try_index(id).or_panic().built = true;
+	Value::Type(id)
+}
+
+fn is_identifier(bytes: &Vec<u8>) -> bool {
+	if bytes.len == 0 || !is_letter(bytes[0]) {
+		return false;
+	}
+	for i in 0..bytes.len {
+		if !is_letter(bytes[i]) && !is_digit(bytes[i]) {
+			return false;
+		}
+	}
+	true
 }
 
 fn of_type(evaluator: &mut Evaluator, code: usize, of: usize, at: usize) -> Value {

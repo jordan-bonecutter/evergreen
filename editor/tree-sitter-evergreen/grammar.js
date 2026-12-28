@@ -174,10 +174,13 @@ function expressions(bare) {
       $._primary,
     ),
 
-    [name('call_expression')]: ($) => seq(
+    // `ret.build() impl { .. } impl Trait { .. }`: members for a built struct.
+    [name('call_expression')]: ($) => prec.right(seq(
       field('function', postfix($)),
       field('arguments', $.arguments),
-    ),
+      optional(seq('impl', field('members', $.member_list))),
+      repeat($.trait_claim),
+    )),
 
     [name('field_expression')]: ($) => seq(
       field('value', postfix($)),

@@ -4403,6 +4403,15 @@ impl Evaluator {
 
 	mut method& unequal(condition: usize, scope: usize) -> String {
 		let node = *self.tree.nodes.try_index(condition).or_panic();
+		if node.kind == UNARY && Unary::of(&node).operator == NOT {
+			let asked = self.tree.nodes.try_index(Unary::of(&node).operand).or_panic();
+			if asked.kind == CALL {
+				return ": `{self.asked_call(Call::of(asked), scope)}` is true";
+			}
+		}
+		if node.kind == CALL {
+			return ": `{self.asked_call(Call::of(&node), scope)}` is false";
+		}
 		if node.kind != BINARY {
 			return "";
 		}
@@ -4415,6 +4424,36 @@ impl Evaluator {
 			return ": the first is `{self.types.show(right.id())}` and the second `{self.types.show(left.id())}`";
 		}
 		": the first is `{self.types.show(left.id())}` and the second `{self.types.show(right.id())}`"
+	}
+
+	/// A call a `where` makes, its arguments shown as they were given, text as text.
+	mut method& asked_call(call: Call, scope: usize) -> String {
+		let callee = *self.tree.nodes.try_index(call.callee).or_panic();
+		let shown = String::new();
+		shown.push_str(
+			if callee.kind == FIELD || callee.kind == PATH {
+				Access::of(&callee).name
+			} else if callee.kind == NAME {
+				Named::of(&callee).name
+			} else {
+				"_"
+			}
+		);
+		shown.push('(');
+		for i in 0..self.tree.count(call.arguments) {
+			if i != 0 {
+				shown.push_str(", ");
+			}
+			let value = self.eval(self.binding(call.arguments, i).value, scope);
+			let text = String::new();
+			if self.bytes_into(value, &mut text.bytes) {
+				shown.push_str("\"{text}\"".as_str());
+			} else {
+				self.show(value, &mut shown);
+			}
+		}
+		shown.push(')');
+		shown
 	}
 
 	mut method& plain(value: Value, at: usize) -> Value {
@@ -5292,6 +5331,11 @@ impl Evaluator {
 		}
 		let declaration = self.functions.try_index(id).or_panic().declaration;
 		let parameters = self.tree.declarations.try_index(declaration).or_panic().parameters;
+		let untyped = self.untyped(declaration, base);
+		if untyped is Some {
+			self.memo.words.truncate(start);
+			return self.error(at, untyped as Some);
+		}
 		let mark = self.scopes.locals.len;
 		let scope = self.scopes.open((self.functions.try_index(id) as Some).scope, 0);
 		for i in base..self.pending.len {
@@ -5398,6 +5442,22 @@ impl Evaluator {
 			self.memo.insert(key, hash, value, self.types.merges != merges);
 		}
 		value
+	}
+
+	/// Why an argument of a non-generic ideal fn cannot be the type its parameter asks for.
+	mut method& untyped(declaration: usize, base: usize) -> Option<String> {
+		let declared = *self.tree.declarations.try_index(declaration).or_panic();
+		for i in base..self.pending.len {
+			if !declared.generic && !self.pending[i].is_type() {
+				let wanted = self.binding(declared.parameters, i - base);
+				if !self.is_ideal(wanted) {
+					return Option::Some(
+						"`{wanted.name}` of `{declared.name}` takes a type, found `{self.shown(self.pending[i])}`"
+					);
+				}
+			}
+		}
+		Option::None()
 	}
 
 	mut method& kinds(declaration: usize, parameters: usize, base: usize, at: usize) {
@@ -5725,6 +5785,9 @@ impl Evaluator {
 		if kind == MAKE_TYPE {
 			return self.make_type(MakeType::of(&found), scope, at);
 		}
+		if kind == ATTACH {
+			return self.attach(Attach::of(&found), scope, at);
+		}
 		if kind == FUNCTION {
 			if self.tree.declarations
 				.try_index(Function::of(&found).declaration)
@@ -5871,6 +5934,33 @@ impl Evaluator {
 			}
 		}
 		Value::Type(id)
+	}
+
+	/// A struct `struct_from` built, made again with the members after it: each `impl` after a
+	/// call makes its own type, so the call around it, by its arguments, is what names the type.
+	mut method& attach(attach: Attach, scope: usize, at: usize) -> Value {
+		let base = self.eval(attach.base, scope);
+		if self.flow == flow::RUNTIME {
+			return base;
+		}
+		if !(base is Type) || !self.types.all.try_index(base as Type).or_panic().built {
+			return self.error(
+				at,
+				"an `impl` after a call gives members to the struct a `StructBuilder` built; `{self.shown(base)}` was not built, so its members go in an `impl` in its own file",
+			);
+		}
+		let made = *self.types.all.try_index(base as Type).or_panic();
+		let members = Body::of(&self.tree.expect(attach.body, STRUCT));
+		self.structure(
+			Body {
+				fields: made.body,
+				items: members.items,
+				facts: made.facts,
+				traits: members.traits,
+				only: members.only,
+			},
+			scope,
+		)
 	}
 
 	mut method& built(body: Body, scope: usize) -> usize {
