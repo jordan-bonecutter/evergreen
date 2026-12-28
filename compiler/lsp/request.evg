@@ -21,7 +21,6 @@ use lsp::message::cursor_at;
 use lsp::message::cursor_of;
 use lsp::message::flag_at;
 use lsp::message::markdown;
-use lsp::message::number;
 use lsp::message::text_at;
 use lsp::message::text_edit;
 use lsp::references::References;
@@ -37,10 +36,13 @@ use lsp::verdict::leading;
 use lsp::workspace::workspace_symbols;
 use platform::system::exit;
 use std::fs::read_file;
-use std::json::member::Member;
 use std::json::parser::parse_within;
-use std::json::to_json::ToJson;
+use std::json::serde::data_of;
+use std::json::serde::encode;
 use std::json::value::Value;
+use std::serde::data::Data;
+use std::serde::field::Field;
+use std::serde::serialize::Serialize;
 use std::str::is_digit;
 
 const PATIENCE: u64 = 10000;
@@ -60,7 +62,7 @@ type Request = struct {
 
 impl Request {
 	/// The result to send back.
-	method& answer() -> Value {
+	method& answer() -> Data {
 		if self.method == "initialize" {
 			return initialized();
 		}
@@ -75,17 +77,17 @@ impl Request {
 			return self.answer_item();
 		}
 		if at(self.message, "params.textDocument.uri") is None {
-			return Value::Null();
+			return Data::Unit();
 		}
 		self.answer_document()
 	}
 
 	/// The answer to a call hierarchy request, asked again about the place its item names.
-	method& answer_item() -> Value {
+	method& answer_item() -> Data {
 		let uri = at(self.message, "params.item.uri");
 		let start = at(self.message, "params.item.selectionRange.start");
 		if uri is None || start is None {
-			return Value::Null();
+			return Data::Unit();
 		}
 		let rewritten = Value::object().with(
 			"params",
@@ -104,13 +106,13 @@ impl Request {
 
 	/// The answer about an open file: worked out on the text the editor shows, then, when
 	/// that fails, on the same text repaired around the cursor, then on the saved file.
-	method& answer_document() -> Value {
+	method& answer_document() -> Data {
 		let path = document_path(self.message);
 		let saved = read_file(path).or(String::new());
 		let live = self.documents.text(path).or(saved.as_str());
 		let found = self.attempt(live, live);
 		if found is Some || self.method == "textDocument/formatting" {
-			return found.or(Value::Null());
+			return found.or(Data::Unit());
 		}
 		let repaired = repairs(self.message, live);
 		for i in 0..repaired.len {
@@ -119,26 +121,30 @@ impl Request {
 				return fixed as Some;
 			}
 		}
-		self.attempt(saved.as_str(), live).or(Value::Null())
+		self.attempt(saved.as_str(), live).or(Data::Unit())
 	}
 
 	/// The answer a child works out on `loaded`, or nothing when it fails or takes too long.
-	method& attempt(loaded: str, live: str) -> Option<Value> {
+	method& attempt(loaded: str, live: str) -> Option<Data> {
 		let child = Child::start();
 		if child.is_inside() {
-			eprint("{self.respond(loaded, live)}");
+			eprint(encode(&self.respond(loaded, live)));
 			exit(0);
 		}
 		let ended = child.collect(PATIENCE);
 		if ended is Err {
 			return Option::None();
 		}
-		parse_within((ended as Ok).as_str(), DEEPEST_ANSWER).to_option()
+		let parsed = parse_within((ended as Ok).as_str(), DEEPEST_ANSWER);
+		if parsed is Err {
+			return Option::None();
+		}
+		Option::Some(data_of(&(parsed as Ok)))
 	}
 
 	/// The answer worked out on `loaded`, the file's text parsed, while `live` is the text the
 	/// editor shows.
-	method& respond(loaded: str, live: str) -> Value {
+	method& respond(loaded: str, live: str) -> Data {
 		let path = document_path(self.message);
 		if self.method == "textDocument/inlayHint" {
 			return hints(path, live, self.analysis);
@@ -155,7 +161,7 @@ impl Request {
 		let root = root_of(path, self.documents, self.verdicts);
 		let finder = Finder::open(path, loaded, live, self.documents, &root);
 		if self.method == "textDocument/documentSymbol" {
-			return listed(&finder.symbols());
+			return finder.symbols().serialize();
 		}
 		if self.method == "textDocument/semanticTokens/full" {
 			return semantic_tokens(&mut finder, self.analysis);
@@ -164,18 +170,18 @@ impl Request {
 			return self.code_actions(&mut finder, &root);
 		}
 		if at(self.message, "params.position.line") is None {
-			return Value::Null();
+			return Data::Unit();
 		}
 		self.respond_at(&mut finder, &root)
 	}
 
 	/// The answer to a request about the cursor's place in the file `finder` opened.
-	method& respond_at(finder: &mut Finder, root: &Root) -> Value {
+	method& respond_at(finder: &mut Finder, root: &Root) -> Data {
 		let cursor = cursor_at(self.message, "params.position");
 		cursor.path = finder.source.path;
 		let at = finder.offset(cursor.line, cursor.character);
 		if self.method == "textDocument/definition" {
-			return listed(&finder.definition(at, self.analysis));
+			return finder.definition(at, self.analysis).serialize();
 		}
 		if self.method == "textDocument/hover" {
 			return self.hover(finder, root, at, cursor);
@@ -200,7 +206,7 @@ impl Request {
 			return self.implementations(finder, at, root);
 		}
 		if self.method == "textDocument/typeDefinition" {
-			return listed(&finder.type_definition(at, self.analysis));
+			return finder.type_definition(at, self.analysis).serialize();
 		}
 		if self.method == "textDocument/signatureHelp" {
 			return signature_help(finder, at, self.analysis);
@@ -208,12 +214,12 @@ impl Request {
 		if self.method == "textDocument/completion" {
 			return Completion::list(finder, at, self.analysis, self.documents, root);
 		}
-		Value::Null()
+		Data::Unit()
 	}
 
 	/// The hover at `at`: the declarations the name may mean, the platform a program's `main`
 	/// was checked for, and what the prover knew at `cursor` inside a function.
-	method& hover(finder: &mut Finder, root: &Root, at: usize, cursor: Location) -> Value {
+	method& hover(finder: &mut Finder, root: &Root, at: usize, cursor: Location) -> Data {
 		let shown = finder.hover(at, self.analysis);
 		if root.kind == Root::PROGRAM && root.path == finder.source.path && names_main(finder, at) {
 			shown.push_str(
@@ -230,13 +236,13 @@ impl Request {
 			}
 		}
 		if shown.len() == 0 {
-			return Value::Null();
+			return Data::Unit();
 		}
-		Value::object().with("contents", markdown(shown.as_str()))
+		Hover { contents: markdown(shown.as_str()) }.serialize()
 	}
 
 	/// The `impl` blocks and trait members implementing what the name at `at` declares.
-	method& implementations(finder: &mut Finder, at: usize, root: &Root) -> Value {
+	method& implementations(finder: &mut Finder, at: usize, root: &Root) -> Data {
 		let target = finder.target_at(at, self.analysis);
 		if target is Some && !(target as Some).is_module() {
 			let declared = finder.location(target as Some);
@@ -263,12 +269,12 @@ impl Request {
 
 	/// The fixes the diagnostics the editor sends offer, or, when it sends none, the
 	/// selection extracted into a `let`.
-	method& code_actions(finder: &mut Finder, root: &Root) -> Value {
+	method& code_actions(finder: &mut Finder, root: &Root) -> Data {
 		let actions = Actions {
 			finder: finder,
 			documents: self.documents,
 			root: root,
-			shown: Vec<Value>::new(),
+			shown: Vec<Data>::new(),
 		};
 		let diagnostics = at(self.message, "params.context.diagnostics");
 		let count = if diagnostics is Some { (diagnostics as Some).len() } else { 0 };
@@ -282,24 +288,21 @@ impl Request {
 				cursor_at(self.message, "params.range.end").offset_in(live),
 			);
 		}
-		Value::List(actions.shown)
+		Data::Sequence(actions.shown)
 	}
 
 	/// The answer to a request about every mention of the name at `at`.
-	method& referring(finder: &mut Finder, at: usize, root: &Root) -> Value {
+	method& referring(finder: &mut Finder, at: usize, root: &Root) -> Data {
 		let found = References::at(finder, at, self.analysis);
 		if found is None {
-			return Value::Null();
+			return Data::Unit();
 		}
 		let references = found as Some;
 		if self.method == "textDocument/prepareRename" {
 			let word = finder.word_span(at);
-			return Location::within(
-				finder.source.path,
-				finder.live,
-				word.start,
-				word.count,
-			).range();
+			return Location::within(finder.source.path, finder.live, word.start, word.count)
+				.range()
+				.serialize();
 		}
 		if self.method == "textDocument/documentHighlight" {
 			return highlights(
@@ -311,29 +314,20 @@ impl Request {
 		let places = references.everywhere(finder, self.analysis, self.documents, root);
 		if self.method == "textDocument/references" {
 			let declared = flag_at(self.message, "params.context.includeDeclaration", true);
-			let shown = Vec<Value>::new();
+			let shown = Vec<Data>::new();
 			for i in 0..places.len {
 				if declared || !places[i].same_place(&references.wanted) {
-					shown.push(places[i].to_json());
+					shown.push(places[i].serialize());
 				}
 			}
-			return Value::List(shown);
+			return Data::Sequence(shown);
 		}
 		let name = text_at(self.message, "params.newName");
 		if !is_name(name) {
-			return Value::Null();
+			return Data::Unit();
 		}
 		renamed(&places, name)
 	}
-}
-
-/// Each of `items` as JSON, in a list.
-fn listed<T: ToJson>(items: &Vec<T>) -> Value {
-	let shown = Vec<Value>::new();
-	for i in 0..items.len {
-		shown.push(items[i].to_json());
-	}
-	Value::List(shown)
 }
 
 /// The byte offsets in `live` of the positions a selection range request lists.
@@ -361,18 +355,20 @@ fn names_main(finder: &Finder, at: usize) -> bool {
 
 /// The LSP `DocumentHighlight`s of `places`: a write where the name is declared or assigned,
 /// a read elsewhere.
-fn highlights(places: &Vec<Location>, declared: &Location, live: str) -> Value {
-	let shown = Vec<Value>::new();
+fn highlights(places: &Vec<Location>, declared: &Location, live: str) -> Data {
+	let shown = Vec<Data>::new();
 	for i in 0..places.len {
 		let written = places[i].same_place(declared)
 			|| assigned(live, places[i].offset_in(live) + places[i].length);
 		let kind: usize = if written { 3 } else { 2 };
-		shown.push(Value::object().with("range", places[i].range()).with("kind", number(kind)));
+		shown.push(Highlight { range: places[i].range(), kind: kind }.serialize());
 	}
-	Value::List(shown)
+	Data::Sequence(shown)
 }
 
-fn renamed(places: &Vec<Location>, name: str) -> Value {
+/// Built by hand: `changes` is keyed by URI, a map written as an object, and `derive` writes a
+/// map as a list of pairs.
+fn renamed(places: &Vec<Location>, name: str) -> Data {
 	let uris = Vec<String>::new();
 	for i in 0..places.len {
 		let uri = uri_of(places[i].path);
@@ -384,17 +380,17 @@ fn renamed(places: &Vec<Location>, name: str) -> Value {
 			uris.push(uri);
 		}
 	}
-	let changes = Vec<Member>::new();
+	let changes = Vec<Field>::new();
 	for i in 0..uris.len {
-		let edits = Vec<Value>::new();
+		let edits = Vec<Data>::new();
 		for j in 0..places.len {
 			if uri_of(places[j].path) == uris[i] {
 				edits.push(text_edit(places[j].range(), name));
 			}
 		}
-		changes.push(Member { name: uris[i].clone(), value: Value::List(edits) });
+		changes.push(Field { name: uris[i].clone(), value: Data::Sequence(edits) });
 	}
-	Value::object().with("changes", Value::Object(changes))
+	Data::record().field("changes", Data::Struct(changes))
 }
 
 fn is_name(text: str) -> bool {

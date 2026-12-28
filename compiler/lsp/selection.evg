@@ -1,20 +1,20 @@
 use lsp::location::Location;
 use lsp::scan::is_word_byte;
 use lsp::scan::past;
-use std::json::value::Value;
+use std::serde::data::Data;
 use std::str::is_space;
 
-fn selection_ranges(path: str, text: str, cursors: &Vec<usize>) -> Value {
-	let shown = Vec<Value>::new();
+fn selection_ranges(path: str, text: str, cursors: &Vec<usize>) -> Data {
+	let shown = Vec<Data>::new();
 	for i in 0..cursors.len {
 		shown.push(selection(path, text, cursors[i]));
 	}
-	Value::List(shown)
+	Data::Sequence(shown)
 }
 
 /// The LSP `SelectionRange` at `cursor`: its word, then each bracket pair around it, inside
 /// and out, then the whole file.
-fn selection(path: str, text: str, cursor: usize) -> Value {
+fn selection(path: str, text: str, cursor: usize) -> Data {
 	nested(path, text, &spans_around(text, cursor))
 }
 
@@ -57,8 +57,10 @@ fn spans_around(text: str, cursor: usize) -> Vec<usize> {
 
 /// The `spans` as LSP selection ranges, each but the outermost inside its `parent`, the
 /// same span twice in a row once.
-fn nested(path: str, text: str, spans: &Vec<usize>) -> Value {
-	let nested = Value::Null();
+/// Built by hand: the outermost range has no `parent` key at all, and `derive` writes an absent
+/// value as `null`, not as a missing key.
+fn nested(path: str, text: str, spans: &Vec<usize>) -> Data {
+	let nested = Data::Unit();
 	let last_start = text.len + 1;
 	let last_end: usize = 0;
 	let i = spans.len / 2;
@@ -71,9 +73,9 @@ fn nested(path: str, text: str, spans: &Vec<usize>) -> Value {
 				&Location::within(path, text, to, 0)
 			);
 			let outer = nested;
-			nested = Value::object().with("range", range);
-			if outer is Object {
-				nested = nested.with("parent", outer);
+			nested = Data::record().field("range", range.serialize());
+			if outer is Struct {
+				nested = nested.field("parent", outer);
 			}
 			last_start = from;
 			last_end = to;

@@ -1,8 +1,11 @@
 use lsp::analysis::Analysis;
+use lsp::ask::Ask;
+use lsp::ask_with::AskWith;
+use lsp::begun::Begun;
 use lsp::channel::Channel;
-use lsp::channel::notification;
+use lsp::channel::JSONRPC;
+use lsp::channel::notice;
 use lsp::channel::reply;
-use lsp::channel::request;
 use lsp::channel::send;
 use lsp::child::Child;
 use lsp::child::waited;
@@ -15,11 +18,15 @@ use lsp::location::Location;
 use lsp::message::at;
 use lsp::message::flag_at;
 use lsp::message::text_at;
+use lsp::progress::Progress;
+use lsp::progress_token::ProgressToken;
+use lsp::published::Published;
 use lsp::report::Report;
 use lsp::request::Request;
 use lsp::request::document_path;
 use lsp::root::Root;
 use lsp::run::Run;
+use lsp::stepped::Stepped;
 use lsp::uri::path_of;
 use lsp::uri::uri_of;
 use lsp::verdict::Verdict;
@@ -29,7 +36,10 @@ use main::options::default_homes;
 use platform::system::exit;
 use platform::system::monotonic;
 use std::json::parser::parse;
+use std::json::serde::encode;
 use std::json::value::Value;
+use std::serde::data::Data;
+use std::serde::serialize::Serialize;
 use std::static_str::StaticStr;
 
 const INPUT = 0;
@@ -139,7 +149,7 @@ impl Server {
 				analysis: self.analysis_for(message),
 				verdicts: &self.verdicts,
 			};
-			send(reply((id as Some), request.answer()));
+			send(reply((id as Some), request.answer()).serialize());
 		}
 	}
 
@@ -418,7 +428,14 @@ impl Server {
 	mut method& refresh() {
 		for i in 0..self.refreshes.len {
 			self.asked += 1;
-			send(request("refresh-{self.asked}".as_str(), *(self.refreshes.try_index(i) as Some)));
+			let id = "refresh-{self.asked}";
+			send(
+				Ask {
+					jsonrpc: JSONRPC,
+					id: id.as_str(),
+					method: *(self.refreshes.try_index(i) as Some),
+				}.serialize()
+			);
 		}
 	}
 
@@ -428,22 +445,20 @@ impl Server {
 		}
 		self.checking = true;
 		send(
-			request(PROGRESS, "window/workDoneProgress/create").with(
-				"params",
-				Value::object().with("token", Value::text(PROGRESS)),
-			)
+			AskWith<ProgressToken> {
+				jsonrpc: JSONRPC,
+				id: PROGRESS,
+				method: "window/workDoneProgress/create",
+				params: ProgressToken { token: PROGRESS },
+			}.serialize()
 		);
-		progressed(
-			progress("begin")
-				.with("title", Value::text("checking"))
-				.with("message", Value::text(name))
-		);
+		progressed(Begun { kind: "begin", title: "checking", message: name }.serialize());
 	}
 
 	method& report_progress(run: &Run) {
 		if self.checking && run.at < run.roots.len {
 			let title = (run.roots.try_index(run.at) as Some).title();
-			progressed(progress("report").with("message", Value::text(title.as_str())));
+			progressed(Stepped { kind: "report", message: title.as_str() }.serialize());
 		}
 	}
 
@@ -468,7 +483,7 @@ impl Server {
 		} else {
 			"{distinct.len} errors".leak().as_str()
 		};
-		progressed(progress("end").with("message", Value::text(ending)));
+		progressed(Stepped { kind: "end", message: ending }.serialize());
 	}
 
 	mut method& flag(path: str) -> &mut Flag {
@@ -490,18 +505,16 @@ impl Server {
 		}
 		for i in 0..self.flagged.len {
 			let flag = self.flagged.try_index(i) as Some;
-			let shown = Value::List(self.shown(flag.path));
-			let spelled = "{shown}";
+			let shown = Data::Sequence(self.shown(flag.path));
+			let spelled = encode(&shown);
 			if spelled.as_str() != flag.diagnostics.as_str()
 				|| !flag.sent && root.includes(flag.path)
 			{
 				send(
-					notification(
+					notice(
 						"textDocument/publishDiagnostics",
-						Value::object()
-							.with("uri", Value::text(uri_of(flag.path).as_str()))
-							.with("diagnostics", shown),
-					)
+						Published { uri: uri_of(flag.path), diagnostics: shown },
+					).serialize()
 				);
 				flag.diagnostics = spelled;
 				flag.sent = true;
@@ -509,14 +522,14 @@ impl Server {
 		}
 	}
 
-	method& shown(path: str) -> Vec<Value> {
+	method& shown(path: str) -> Vec<Data> {
 		let renewed = false;
 		for i in 0..self.verdicts.len {
 			let verdict = self.verdicts.try_index(i) as Some;
 			renewed = renewed
 				|| verdict.fresh && (verdict.root.includes(path) || verdict.reports_on(path));
 		}
-		let shown = Vec<Value>::new();
+		let shown = Vec<Data>::new();
 		let before = Vec<Report>::new();
 		for i in 0..self.verdicts.len {
 			let verdict = self.verdicts.try_index(i) as Some;
@@ -560,19 +573,9 @@ fn kept(before: &mut Vec<StaticStr>, told: String) -> StaticStr {
 	kept
 }
 
-/// The start of a work-done progress value of `kind`: `begin`, `report` or `end`.
-fn progress(kind: str) -> Value ensures result is Object {
-	Value::object().with("kind", Value::text(kind))
-}
-
-/// Tells the editor how the check is going.
-fn progressed(value: Value) {
-	send(
-		notification(
-			"$/progress",
-			Value::object().with("token", Value::text(PROGRESS)).with("value", value),
-		)
-	);
+/// Tells the editor how the check is going: `value` is a `Begun` or a `Stepped`.
+fn progressed(value: Data) {
+	send(notice("$/progress", Progress { token: PROGRESS, value: value }).serialize());
 }
 
 fn name_of(path: str) -> str {

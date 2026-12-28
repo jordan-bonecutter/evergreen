@@ -1,9 +1,9 @@
 use lsp::message::number;
 use lsp::scan::past;
-use std::json::value::Value;
+use std::serde::data::Data;
 
-fn folding_ranges(text: str) -> Value {
-	let shown = Vec<Value>::new();
+fn folding_ranges(text: str) -> Data {
+	let shown = Vec<Data>::new();
 	let lines = Vec<usize>::new();
 	let line: usize = 0;
 	let uses = Option<usize>::None();
@@ -17,7 +17,7 @@ fn folding_ranges(text: str) -> Value {
 				uses = Option<usize>::Some(line);
 			} else if !next.starts_with("use ") && uses is Some {
 				if line - 1 > (uses as Some) {
-					shown.push(fold(uses as Some, line - 1).with("kind", Value::text("imports")));
+					shown.push(fold(uses as Some, line - 1).field("kind", Data::Text("imports")));
 				}
 				uses = Option<usize>::None();
 			}
@@ -31,10 +31,12 @@ fn folding_ranges(text: str) -> Value {
 		}
 		at = if byte == '"' || byte == '/' || byte == '\'' { past(text, at) } else { at + 1 };
 	}
-	Value::List(shown)
+	Data::Sequence(shown)
 }
 
 /// The LSP `FoldingRange` folding the lines from `start` to `end`.
-fn fold(start: usize, end: usize) -> Value ensures result is Object {
-	Value::object().with("startLine", number(start)).with("endLine", number(end))
+/// Built by hand, serde gap: its keys are camelCase and `derive(Serialize)` writes field names
+/// as they are (`startLine`), and `kind` is left out when absent, which `derive` cannot say.
+fn fold(start: usize, end: usize) -> Data ensures result is Struct {
+	Data::record().field("startLine", number(start)).field("endLine", number(end))
 }

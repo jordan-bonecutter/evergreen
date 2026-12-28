@@ -1,8 +1,10 @@
-use lsp::message::number;
+use lsp::link::Link;
+use lsp::position::Position;
+use lsp::text_range::TextRange;
 use lsp::uri::uri_of;
 use main::sources::Sources;
-use std::json::to_json::ToJson;
-use std::json::value::Value;
+use std::serde::data::Data;
+use std::serde::serialize::Serialize;
 
 type Location = struct {
 	path: str;
@@ -46,30 +48,30 @@ impl Location {
 	}
 
 	/// The LSP range from here to `length` bytes on.
-	method& range() -> Value {
-		Value::object()
-			.with("start", position(self.line, self.character))
-			.with("end", position(self.line, self.character + self.length))
+	method& range() -> TextRange {
+		TextRange {
+			start: Position { line: self.line, character: self.character },
+			end: Position { line: self.line, character: self.character + self.length },
+		}
 	}
 
 	/// The LSP range from here to where `end` starts.
-	method& range_to(end: &Location) -> Value {
-		Value::object()
-			.with("start", position(self.line, self.character))
-			.with("end", position(end.line, end.character))
+	method& range_to(end: &Location) -> TextRange {
+		TextRange {
+			start: Position { line: self.line, character: self.character },
+			end: Position { line: end.line, character: end.character },
+		}
+	}
+
+	/// The LSP location of this place.
+	method& link() -> Link {
+		Link { uri: uri_of(self.path), range: self.range() }
 	}
 }
 
-impl ToJson for Location {
+impl Serialize for Location {
 	/// The LSP location: the file's URI and the range.
-	method& to_json() -> Value {
-		Value::object()
-			.with("uri", Value::text(uri_of(self.path).as_str()))
-			.with("range", self.range())
+	method& serialize() -> Data {
+		self.link().serialize()
 	}
-}
-
-/// The LSP position of `character` on the zero-based `line`.
-fn position(line: usize, character: usize) -> Value {
-	Value::object().with("line", number(line)).with("character", number(character))
 }

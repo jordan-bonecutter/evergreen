@@ -1,16 +1,20 @@
 use lsp::analysis::Analysis;
 use lsp::finder::Finder;
+use lsp::labeled::Labeled;
 use lsp::message::number;
 use lsp::scan::is_word_byte;
 use lsp::scan::scan;
-use std::json::value::Value;
+use std::serde::data::Data;
+use std::serde::serialize::Serialize;
 
-fn signature_help(finder: &mut Finder, at: usize, analysis: &Analysis) -> Value {
+/// Built by hand, serde gap: its keys are camelCase and `derive(Serialize)` writes field names
+/// as they are (`activeSignature`).
+fn signature_help(finder: &mut Finder, at: usize, analysis: &Analysis) -> Data {
 	let live = finder.live;
 	let cursor = at - finder.source.start;
 	let open = call_opening(live, cursor);
 	if open is None {
-		return Value::Null();
+		return Data::Unit();
 	}
 	let start = open as Some;
 	let end = start;
@@ -18,7 +22,7 @@ fn signature_help(finder: &mut Finder, at: usize, analysis: &Analysis) -> Value 
 		end -= 1;
 	}
 	if end == 0 || !is_word_byte(live, end - 1) {
-		return Value::Null();
+		return Data::Unit();
 	}
 	let target = finder.call_target(
 		finder.source.start + start,
@@ -26,21 +30,21 @@ fn signature_help(finder: &mut Finder, at: usize, analysis: &Analysis) -> Value 
 		analysis,
 	);
 	if target is None || (target as Some).is_module() {
-		return Value::Null();
+		return Data::Unit();
 	}
 	let declared = finder.declared(target as Some);
 	let parameters = parameters(declared, start > 0 && end > 0 && dotted(live, end));
-	let labels = Vec<Value>::new();
+	let labels = Vec<Labeled>::new();
 	for i in 0..parameters.len {
-		labels.push(Value::object().with("label", Value::text(parameters[i])));
+		labels.push(Labeled { label: parameters[i] });
 	}
-	let signature = Value::object()
-		.with("label", Value::text(declared))
-		.with("parameters", Value::List(labels));
-	Value::object()
-		.with("signatures", Value::List(Vec<Value>::filled(signature, 1)))
-		.with("activeSignature", number(0))
-		.with("activeParameter", number(commas(live, start + 1, cursor)))
+	let signature = Data::record()
+		.field("label", Data::Text("{declared}"))
+		.field("parameters", labels.serialize());
+	Data::record()
+		.field("signatures", Data::Sequence(Vec<Data>::filled(signature, 1)))
+		.field("activeSignature", number(0))
+		.field("activeParameter", number(commas(live, start + 1, cursor)))
 }
 
 fn call_opening(text: str, cursor: usize) -> Option<usize> {

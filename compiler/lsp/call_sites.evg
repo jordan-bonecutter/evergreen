@@ -1,7 +1,7 @@
 use lsp::location::Location;
 use lsp::message::number;
 use lsp::uri::uri_of;
-use std::json::value::Value;
+use std::serde::data::Data;
 
 const FUNCTION_KIND: usize = 12;
 
@@ -10,7 +10,7 @@ const FUNCTION_KIND: usize = 12;
 type CallSites = struct {
 	functions: Vec<Location>;
 	names: Vec<str>;
-	sites: Vec<Vec<Value>>;
+	sites: Vec<Vec<Data>>;
 };
 
 impl CallSites {
@@ -18,12 +18,12 @@ impl CallSites {
 		Self {
 			functions: Vec<Location>::new(),
 			names: Vec<str>::new(),
-			sites: Vec<Vec<Value>>::new(),
+			sites: Vec<Vec<Data>>::new(),
 		}
 	}
 
 	/// Adds a call met at `site` to the function `name` declared at `function`.
-	mut method& add(function: Location, name: str, site: Value) {
+	mut method& add(function: Location, name: str, site: Data) {
 		for i in 0..self.functions.len {
 			if self.functions[i].same_place(&function) {
 				self.sites.try_index(i).or_panic().push(site);
@@ -32,33 +32,37 @@ impl CallSites {
 		}
 		self.functions.push(function);
 		self.names.push(name);
-		self.sites.push(Vec<Value>::filled(site, 1));
+		self.sites.push(Vec<Data>::filled(site, 1));
 	}
 
 	/// The LSP incoming or outgoing calls, the function at the other end under `end`:
 	/// `from` or `to`.
-	method& calls(end: str) -> Value {
-		let shown = Vec<Value>::new();
+	/// Built by hand, serde gap: its keys are camelCase and `derive(Serialize)` writes field names
+	/// as they are (`fromRanges`), and the key of the other end is `from` or `to`.
+	method& calls(end: str) -> Data {
+		let shown = Vec<Data>::new();
 		for i in 0..self.functions.len {
 			shown.push(
-				Value::object()
-					.with(
+				Data::record()
+					.field(
 						end,
 						hierarchy_item(*self.names.try_index(i).or_panic(), &self.functions[i]),
 					)
-					.with("fromRanges", Value::List(self.sites.try_index(i).or_panic().clone()))
+					.field("fromRanges", Data::Sequence(self.sites.try_index(i).or_panic().clone()))
 			);
 		}
-		Value::List(shown)
+		Data::Sequence(shown)
 	}
 }
 
 /// The LSP `CallHierarchyItem` for the function `name` declared at `place`.
-fn hierarchy_item(name: str, place: &Location) -> Value {
-	Value::object()
-		.with("name", Value::text(name))
-		.with("kind", number(FUNCTION_KIND))
-		.with("uri", Value::text(uri_of(place.path).as_str()))
-		.with("range", place.range())
-		.with("selectionRange", place.range())
+/// Built by hand, serde gap: its keys are camelCase and `derive(Serialize)` writes field names
+/// as they are (`selectionRange`).
+fn hierarchy_item(name: str, place: &Location) -> Data {
+	Data::record()
+		.field("name", Data::Text("{name}"))
+		.field("kind", number(FUNCTION_KIND))
+		.field("uri", Data::Text("{uri_of(place.path).as_str()}"))
+		.field("range", place.range().serialize())
+		.field("selectionRange", place.range().serialize())
 }

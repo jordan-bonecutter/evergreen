@@ -1,5 +1,12 @@
 use lsp::location::Location;
+use lsp::markup::Markup;
+use lsp::position::Position;
+use lsp::text_range::TextRange;
+use std::json::serde::data_of;
 use std::json::value::Value;
+use std::serde::data::Data;
+use std::serde::deserialize::Deserialize;
+use std::serde::serialize::Serialize;
 
 /// What `message` holds at the dotted `path` of object keys, such as `params.position.line`.
 fn at(message: &Value, path: str) -> Option<&Value> {
@@ -29,27 +36,29 @@ fn flag_at(message: &Value, path: str, otherwise: bool) -> bool {
 }
 
 /// The whole number `count` as JSON.
-fn number(count: usize) -> Value {
-	Value::uint(count.into_u64())
+fn number(count: usize) -> Data {
+	Data::Unsigned(count.into_u64())
 }
 
 /// The words of `spelled` between each `separator`, as a JSON list of strings.
-fn texts(spelled: str, separator: u8) -> Value {
-	let words = Vec<Value>::new();
+fn texts(spelled: str, separator: u8) -> Data {
+	let words = Vec<Data>::new();
 	for word in spelled.split(separator) {
-		words.push(Value::text(word));
+		words.push(Data::Text("{word}"));
 	}
-	Value::List(words)
+	Data::Sequence(words)
 }
 
 /// The LSP `TextEdit` putting `new_text` in place of `range`.
-fn text_edit(range: Value, new_text: str) -> Value {
-	Value::object().with("range", range).with("newText", Value::text(new_text))
+/// Built by hand, serde gap: its keys are camelCase and `derive(Serialize)` writes field names
+/// as they are (`newText`).
+fn text_edit(range: TextRange, new_text: str) -> Data {
+	Data::record().field("range", range.serialize()).field("newText", Data::Text("{new_text}"))
 }
 
 /// The LSP `MarkupContent` showing `text` as markdown.
-fn markdown(text: str) -> Value {
-	Value::object().with("kind", Value::text("markdown")).with("value", Value::text(text))
+fn markdown(text: str) -> Markup {
+	Markup { kind: "markdown", value: "{text}" }
 }
 
 /// The place the LSP `Position` at `path` of `message` names, in no file yet: the top of
@@ -64,10 +73,6 @@ fn cursor_at(message: &Value, path: str) -> Location {
 
 /// The place the LSP `Position` `position` names, in no file yet.
 fn cursor_of(position: &Value) -> Location {
-	Location {
-		path: "",
-		line: count_at(position, "line"),
-		character: count_at(position, "character"),
-		length: 0,
-	}
+	let read = Position::deserialize(&data_of(position)).or(Position { line: 0, character: 0 });
+	Location { path: "", line: read.line, character: read.character, length: 0 }
 }

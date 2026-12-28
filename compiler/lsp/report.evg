@@ -2,8 +2,8 @@ use lsp::documents::Documents;
 use lsp::location::Location;
 use lsp::related::Related;
 use lsp::scan::word_length;
-use std::json::to_json::ToJson;
-use std::json::value::Value;
+use std::serde::data::Data;
+use std::serde::serialize::Serialize;
 use std::str::is_digit;
 
 type Report = struct {
@@ -70,22 +70,24 @@ impl Report {
 	}
 
 	/// This report as an LSP error diagnostic, `note` added to its message.
-	method& diagnostic(note: str) -> Value {
+	/// Built by hand, serde gap: its keys are camelCase and `derive(Serialize)` writes field names
+	/// as they are (`relatedInformation`).
+	method& diagnostic(note: str) -> Data {
 		let shown = if self.known.len == 0 {
 			"{self.message}{note}"
 		} else {
 			"{self.message}{note}\nknown here:{self.known}"
 		};
-		let related = Vec<Value>::new();
+		let related = Vec<Data>::new();
 		for i in 0..self.related.len {
-			related.push(self.related[i].to_json());
+			related.push(self.related[i].serialize());
 		}
-		Value::object()
-			.with("range", self.location.range())
-			.with("severity", Value::uint(1))
-			.with("source", Value::text("evergreen"))
-			.with("message", Value::text(shown.as_str()))
-			.with("relatedInformation", Value::List(related))
+		Data::record()
+			.field("range", self.location.range().serialize())
+			.field("severity", Data::Unsigned(1))
+			.field("source", Data::Text("evergreen"))
+			.field("message", Data::Text("{shown.as_str()}"))
+			.field("relatedInformation", Data::Sequence(related))
 	}
 }
 

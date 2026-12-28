@@ -10,8 +10,10 @@ use lsp::scan::is_word_byte;
 use lsp::scan::scan;
 use lsp::uri::uri_of;
 use main::node::BLOCK;
-use std::json::member::Member;
+use std::json::serde::data_of;
 use std::json::value::Value;
+use std::serde::data::Data;
+use std::serde::field::Field;
 use std::str::is_space;
 
 const MOST_IMPORTS = 6;
@@ -20,7 +22,7 @@ type Actions = struct {
 	finder: &mut Finder;
 	documents: &Documents;
 	root: &Root;
-	shown: Vec<Value>;
+	shown: Vec<Data>;
 };
 
 impl Actions {
@@ -158,7 +160,7 @@ impl Actions {
 		}
 		let spaces = self.finder.live.try_slice(indent, statement).or_panic();
 		let chosen = self.finder.live.try_slice(from, to).or_panic().trim();
-		let edits = Vec<Value>::new();
+		let edits = Vec<Data>::new();
 		edits.push(
 			edit(
 				self.finder.source.path,
@@ -170,30 +172,32 @@ impl Actions {
 		);
 		edits.push(edit(self.finder.source.path, self.finder.live, from, to, "value"));
 		self.shown.push(
-			Value::object()
-				.with("title", Value::text("Extract into a `let`"))
-				.with("kind", Value::text("refactor.extract"))
-				.with("edit", changes(self.finder.source.path, edits))
+			Data::record()
+				.field("title", Data::Text("Extract into a `let`"))
+				.field("kind", Data::Text("refactor.extract"))
+				.field("edit", changes(self.finder.source.path, edits))
 		);
 	}
 
+	/// Built by hand, serde gap: its keys are camelCase and `derive(Serialize)` writes field names
+	/// as they are (`isPreferred`).
 	mut method& replaced(title: str, from: usize, to: usize, text: str, diagnostic: &Value) {
-		let edits = Vec<Value>::new();
+		let edits = Vec<Data>::new();
 		edits.push(edit(self.finder.source.path, self.finder.live, from, to, text));
 		self.shown.push(
-			Value::object()
-				.with("title", Value::text(title))
-				.with("kind", Value::text("quickfix"))
-				.with("diagnostics", Value::List(Vec<Value>::filled(diagnostic.clone(), 1)))
-				.with("isPreferred", Value::Bool(self.shown.len == 0))
-				.with("edit", changes(self.finder.source.path, edits))
+			Data::record()
+				.field("title", Data::Text("{title}"))
+				.field("kind", Data::Text("quickfix"))
+				.field("diagnostics", Data::Sequence(Vec<Data>::filled(data_of(diagnostic), 1)))
+				.field("isPreferred", Data::Bool(self.shown.len == 0))
+				.field("edit", changes(self.finder.source.path, edits))
 		);
 	}
 }
 
 /// The LSP `TextEdit` putting `replacement` in place of the bytes from `from` to `to` of
 /// `text`.
-fn edit(path: str, text: str, from: usize, to: usize, replacement: str) -> Value {
+fn edit(path: str, text: str, from: usize, to: usize, replacement: str) -> Data {
 	let range = Location::within(path, text, from, 0).range_to(
 		&Location::within(path, text, to, 0)
 	);
@@ -201,10 +205,12 @@ fn edit(path: str, text: str, from: usize, to: usize, replacement: str) -> Value
 }
 
 /// The LSP `WorkspaceEdit` making `edits` in the file `path`.
-fn changes(path: str, edits: Vec<Value>) -> Value {
-	let files = Vec<Member>::new();
-	files.push(Member { name: uri_of(path), value: Value::List(edits) });
-	Value::object().with("changes", Value::Object(files))
+/// Built by hand: `changes` is keyed by URI, a map written as an object, and `derive` writes a
+/// map as a list of pairs.
+fn changes(path: str, edits: Vec<Data>) -> Data {
+	let files = Vec<Field>::new();
+	files.push(Field { name: uri_of(path), value: Data::Sequence(edits) });
+	Data::record().field("changes", Data::Struct(files))
 }
 
 fn type_end(text: str, from: usize) -> usize {

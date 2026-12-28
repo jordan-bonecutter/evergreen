@@ -1,5 +1,10 @@
+use lsp::notice::Notice;
+use lsp::reply::Reply;
 use std::fs::read_more;
+use std::json::serde::data_of;
+use std::json::serde::encode;
 use std::json::value::Value;
+use std::serde::data::Data;
 
 const HEADER_END = "\r\n\r\n";
 const LENGTH = "Content-Length:";
@@ -50,32 +55,21 @@ impl Channel {
 	}
 }
 
+/// The JSON-RPC version every message names.
+const JSONRPC = "2.0";
+
 /// Writes `message` to the editor, framed by its `Content-Length` header.
-fn send(message: Value) {
-	let body = "{message}";
+fn send(message: Data) {
+	let body = encode(&message);
 	print("Content-Length: {body.len()}\r\n\r\n{body}");
 }
 
-/// The JSON-RPC request `method` the server asks of the editor under `id`.
-fn request(id: str, method: str) -> Value ensures result is Object {
-	Value::object()
-		.with("jsonrpc", Value::text("2.0"))
-		.with("id", Value::text(id))
-		.with("method", Value::text(method))
+/// The answer `result` to the editor's request `id`.
+fn reply<T>(id: &Value, result: T) -> Reply<T> {
+	Reply<T> { jsonrpc: JSONRPC, id: data_of(id), result: result }
 }
 
-/// The JSON-RPC notification `method` carrying `params`.
-fn notification(method: str, params: Value) -> Value {
-	Value::object()
-		.with("jsonrpc", Value::text("2.0"))
-		.with("method", Value::text(method))
-		.with("params", params)
-}
-
-/// The JSON-RPC answer `result` to the request `id`.
-fn reply(id: &Value, result: Value) -> Value {
-	Value::object()
-		.with("jsonrpc", Value::text("2.0"))
-		.with("id", id.clone())
-		.with("result", result)
+/// The notification `method` carrying `params`.
+fn notice<T>(method: str, params: T) -> Notice<T> {
+	Notice<T> { jsonrpc: JSONRPC, method: method, params: params }
 }

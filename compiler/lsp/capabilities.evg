@@ -1,55 +1,60 @@
 use lsp::message::texts;
 use lsp::tokens::legend;
-use std::json::value::Value;
+use std::serde::data::Data;
 
 const TRIGGERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_.:";
 
 /// The answer to `initialize`: what the server offers and its name.
-fn initialized() -> Value {
-	Value::object()
-		.with("capabilities", capabilities())
-		.with("serverInfo", Value::object().with("name", Value::text("evergreen")))
+fn initialized() -> Data {
+	Data::record()
+		.field("capabilities", capabilities())
+		.field("serverInfo", Data::record().field("name", Data::Text("evergreen")))
 }
 
 /// Every request and notification the server handles, with the options of each.
-fn capabilities() -> Value {
-	Value::object()
-		.with("positionEncoding", Value::text("utf-8"))
-		.with(
+/// Built by hand, serde gap: its keys are camelCase and `derive(Serialize)` writes field names
+/// as they are throughout.
+fn capabilities() -> Data {
+	Data::record()
+		.field("positionEncoding", Data::Text("utf-8"))
+		.field(
 			"textDocumentSync",
-			Value::object().with("openClose", Value::Bool(true)).with("change", Value::uint(1)),
+			Data::record().field("openClose", Data::Bool(true)).field("change", Data::Unsigned(1)),
 		)
-		.with("definitionProvider", Value::Bool(true))
-		.with("hoverProvider", Value::Bool(true))
-		.with("documentSymbolProvider", Value::Bool(true))
-		.with("inlayHintProvider", Value::Bool(true))
-		.with(
+		.field("definitionProvider", Data::Bool(true))
+		.field("hoverProvider", Data::Bool(true))
+		.field("documentSymbolProvider", Data::Bool(true))
+		.field("inlayHintProvider", Data::Bool(true))
+		.field(
 			"codeActionProvider",
-			Value::object().with("codeActionKinds", texts("quickfix refactor.extract", ' ')),
+			Data::record().field("codeActionKinds", texts("quickfix refactor.extract", ' ')),
 		)
-		.with("workspaceSymbolProvider", Value::Bool(true))
-		.with("foldingRangeProvider", Value::Bool(true))
-		.with("documentFormattingProvider", Value::Bool(true))
-		.with("selectionRangeProvider", Value::Bool(true))
-		.with("typeDefinitionProvider", Value::Bool(true))
-		.with("implementationProvider", Value::Bool(true))
-		.with("callHierarchyProvider", Value::Bool(true))
-		.with("referencesProvider", Value::Bool(true))
-		.with("documentHighlightProvider", Value::Bool(true))
-		.with("renameProvider", Value::object().with("prepareProvider", Value::Bool(true)))
-		.with("signatureHelpProvider", Value::object().with("triggerCharacters", texts("( ,", ' ')))
-		.with(
+		.field("workspaceSymbolProvider", Data::Bool(true))
+		.field("foldingRangeProvider", Data::Bool(true))
+		.field("documentFormattingProvider", Data::Bool(true))
+		.field("selectionRangeProvider", Data::Bool(true))
+		.field("typeDefinitionProvider", Data::Bool(true))
+		.field("implementationProvider", Data::Bool(true))
+		.field("callHierarchyProvider", Data::Bool(true))
+		.field("referencesProvider", Data::Bool(true))
+		.field("documentHighlightProvider", Data::Bool(true))
+		.field("renameProvider", Data::record().field("prepareProvider", Data::Bool(true)))
+		.field(
+			"signatureHelpProvider",
+			Data::record().field("triggerCharacters", texts("( ,", ' ')),
+		)
+		.field(
 			"semanticTokensProvider",
-			Value::object().with("legend", legend()).with("full", Value::Bool(true)),
+			Data::record().field("legend", legend()).field("full", Data::Bool(true)),
 		)
-		.with("completionProvider", Value::object().with("triggerCharacters", bytes(TRIGGERS)))
+		.field("completionProvider", Data::record().field("triggerCharacters", bytes(TRIGGERS)))
 }
 
 /// Each byte of `spelled` as a one-letter string, in a JSON list.
-fn bytes(spelled: str) -> Value {
-	let letters = Vec<Value>::new();
+fn bytes(spelled: str) -> Data {
+	let letters = Vec<Data>::new();
 	for i in 0..spelled.len {
-		letters.push(Value::text(spelled.try_slice(i, i + 1).or_panic()));
+		letters.push(Data::Text("{spelled.try_slice(i, i + 1).or_panic()}"));
 	}
-	Value::List(letters)
+	Data::Sequence(letters)
 }

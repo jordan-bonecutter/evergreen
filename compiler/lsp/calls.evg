@@ -16,19 +16,19 @@ use main::node::BLOCK;
 use main::node::FUNCTION;
 use main::node::Function;
 use std::fs::read_file;
-use std::json::value::Value;
+use std::serde::data::Data;
 
-fn prepare_calls(finder: &mut Finder, at: usize, analysis: &Analysis) -> Value {
+fn prepare_calls(finder: &mut Finder, at: usize, analysis: &Analysis) -> Data {
 	let target = finder.target_at(at, analysis);
 	if target is None
 		|| (target as Some).is_module()
 		|| finder.evaluator.tree.nodes.try_index((target as Some).node).or_panic().kind != FUNCTION
 	{
-		return Value::Null();
+		return Data::Unit();
 	}
 	let place = finder.location(target as Some);
-	Value::List(
-		Vec<Value>::filled(hierarchy_item(finder.name_of((target as Some).node), &place), 1)
+	Data::Sequence(
+		Vec<Data>::filled(hierarchy_item(finder.name_of((target as Some).node), &place), 1)
 	)
 }
 
@@ -40,10 +40,10 @@ fn incoming_calls(
 	analysis: &Analysis,
 	documents: &Documents,
 	root: &Root,
-) -> Value {
+) -> Data {
 	let found = References::at(finder, at, analysis);
 	if found is None {
-		return Value::list();
+		return Data::Sequence(Vec<Data>::new());
 	}
 	let references = found as Some;
 	let places = references.everywhere(finder, analysis, documents, root);
@@ -56,7 +56,7 @@ fn incoming_calls(
 			if header is Some {
 				let name = word_after(text.try_after(header as Some).or_panic(), 0);
 				let caller = Location::within(place.path, text, header as Some, name.len);
-				callers.add(caller, name, place.range());
+				callers.add(caller, name, place.range().serialize());
 			}
 		}
 	}
@@ -65,10 +65,10 @@ fn incoming_calls(
 
 /// The LSP outgoing calls of the function named at `at`: every function its body calls,
 /// with where.
-fn outgoing_calls(finder: &mut Finder, at: usize, analysis: &Analysis) -> Value {
+fn outgoing_calls(finder: &mut Finder, at: usize, analysis: &Analysis) -> Data {
 	let opening = body_start(finder, at, analysis);
 	if opening is None {
-		return Value::list();
+		return Data::Sequence(Vec<Data>::new());
 	}
 	let start = opening as Some;
 	let end = scan(finder.live, start + 1, "");
@@ -90,7 +90,9 @@ fn outgoing_calls(finder: &mut Finder, at: usize, analysis: &Analysis) -> Value 
 			while word > 0 && is_word_byte(finder.live, word - 1) {
 				word -= 1;
 			}
-			let site = Location::within(finder.source.path, finder.live, word, open - word).range();
+			let site = Location::within(finder.source.path, finder.live, word, open - word)
+				.range()
+				.serialize();
 			add_callee(&mut callees, analysis, spot as Some, site);
 		}
 	}
@@ -122,7 +124,7 @@ fn body_start(finder: &mut Finder, at: usize, analysis: &Analysis) -> Option<usi
 }
 
 /// Adds a call met at `site` to the function declared at `spot`.
-fn add_callee(callees: &mut CallSites, analysis: &Analysis, spot: Spot, site: Value) {
+fn add_callee(callees: &mut CallSites, analysis: &Analysis, spot: Spot, site: Data) {
 	let text = read_file(spot.path).or(String::new()).leak().as_str();
 	let opened = documents_text(analysis, spot.path, text);
 	let name_at = name_after_keyword(opened, spot.at);

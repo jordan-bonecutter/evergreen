@@ -19,8 +19,8 @@ use main::packages::defines_main;
 use main::path::join;
 use main::path::name;
 use main::token::Token;
-use std::json::value::Value;
 use std::map::HashMap;
+use std::serde::data::Data;
 
 const METHOD_ITEM = 2;
 const FUNCTION_ITEM = 3;
@@ -40,7 +40,7 @@ type Completion = struct {
 	analysis: &Analysis;
 	snippets: bool;
 	prefix: str;
-	items: Vec<Value>;
+	items: Vec<Data>;
 	seen: HashMap(str, bool);
 };
 
@@ -52,7 +52,7 @@ impl Completion {
 		analysis: &Analysis,
 		documents: &Documents,
 		root: &Root,
-	) -> Value {
+	) -> Data {
 		let tokens = finder.line_tokens(at, false);
 		let last = tokens.len - 2;
 		let typed = is_word(&tokens, last, "")
@@ -65,16 +65,16 @@ impl Completion {
 			analysis: analysis,
 			snippets: documents.snippets,
 			prefix: prefix,
-			items: Vec<Value>::new(),
+			items: Vec<Data>::new(),
 			seen: HashMap(str, bool)::new(),
 		};
 		completion.offer(&tokens, before, at, documents, root);
 		let incomplete = prefix.len < IMPORTED_AFTER
 			&& !is_punct(&tokens, before, ".")
 			&& !is_punct(&tokens, before, "::");
-		Value::object()
-			.with("isIncomplete", Value::Bool(incomplete))
-			.with("items", Value::List(completion.items))
+		Data::record()
+			.field("isIncomplete", Data::Bool(incomplete))
+			.field("items", Data::Sequence(completion.items))
 	}
 
 	/// Adds the items that fit at `at`, the token `before` being the last one before the
@@ -149,8 +149,8 @@ impl Completion {
 		};
 		let kind: usize = if method { METHOD_ITEM } else { FIELD_ITEM };
 		let shown = completion_item(name, kind, signature)
-			.with("sortText", Value::text("{index + 10000}".as_str()))
-			.with("documentation", markdown(documentation.as_str()));
+			.field("sortText", Data::Text("{index + 10000}"))
+			.field("documentation", markdown(documentation.as_str()).serialize());
 		if method && self.snippets {
 			shown = with_snippet(shown, call.as_str());
 		}
@@ -214,8 +214,8 @@ impl Completion {
 						.or("");
 					self.items.push(
 						completion_item(name, FIELD_ITEM, detail)
-							.with("insertText", Value::text("{name}: ".as_str()))
-							.with("sortText", Value::text("0"))
+							.field("insertText", Data::Text("{name}: "))
+							.field("sortText", Data::Text("0"))
 					);
 				}
 			}
@@ -289,13 +289,13 @@ impl Completion {
 			segments += if module[i] == ':' { 1 } else { 0 };
 		}
 		self.items.push(
-			Value::object()
-				.with("label", Value::text(name))
-				.with("kind", number(STRUCT_ITEM))
-				.with("labelDetails", Value::object().with("description", Value::text(module)))
-				.with("detail", Value::text("use {module}::{name}".as_str()))
-				.with("sortText", Value::text("1{segments}{name}".as_str()))
-				.with("additionalTextEdits", Value::List(Vec<Value>::filled(inserted, 1)))
+			Data::record()
+				.field("label", Data::Text("{name}"))
+				.field("kind", number(STRUCT_ITEM))
+				.field("labelDetails", Data::record().field("description", Data::Text("{module}")))
+				.field("detail", Data::Text("use {module}::{name}"))
+				.field("sortText", Data::Text("1{segments}{name}"))
+				.field("additionalTextEdits", Data::Sequence(Vec<Data>::filled(inserted, 1)))
 		);
 	}
 
@@ -442,8 +442,11 @@ impl Completion {
 				String::new()
 			};
 			let shown = completion_item(name, kind, detail)
-				.with("sortText", Value::text("0{name}".as_str()))
-				.with("documentation", markdown("```evergreen\n{declared}\n```".as_str()));
+				.field("sortText", Data::Text("0{name}"))
+				.field(
+					"documentation",
+					markdown("```evergreen\n{declared}\n```".as_str()).serialize(),
+				);
 			if insert.len() != 0 {
 				shown = with_snippet(shown, insert.as_str());
 			}
@@ -491,22 +494,25 @@ impl Completion {
 
 	mut method& push(name: str, kind: usize, detail: str) {
 		self.items.push(
-			completion_item(name, kind, detail).with("sortText", Value::text("0{name}".as_str()))
+			completion_item(name, kind, detail).field("sortText", Data::Text("0{name}"))
 		);
 	}
 }
 
 /// The LSP `CompletionItem` offering `name`, a `kind`, described by `detail`.
-fn completion_item(name: str, kind: usize, detail: str) -> Value ensures result is Object {
-	Value::object()
-		.with("label", Value::text(name))
-		.with("kind", number(kind))
-		.with("detail", Value::text(detail))
+/// Built by hand, serde gap: its keys are camelCase and `derive(Serialize)` writes field names
+/// as they are (`sortText`, `insertText`), and the snippet keys are left out when absent, which
+/// `derive` cannot say.
+fn completion_item(name: str, kind: usize, detail: str) -> Data ensures result is Struct {
+	Data::record()
+		.field("label", Data::Text("{name}"))
+		.field("kind", number(kind))
+		.field("detail", Data::Text("{detail}"))
 }
 
 /// `item` inserting the snippet `call` in place of its bare name.
-fn with_snippet(item: Value, call: str) -> Value where item is Object {
-	item.with("insertText", Value::text(call)).with("insertTextFormat", number(2))
+fn with_snippet(item: Data, call: str) -> Data where item is Struct {
+	item.field("insertText", Data::Text("{call}")).field("insertTextFormat", number(2))
 }
 
 fn use_kind(name: str, segments: usize) -> usize {
