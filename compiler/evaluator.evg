@@ -149,7 +149,7 @@ type Evaluator = struct {
 	constant_scope: usize;
 	blame: usize;
 	applied: usize;
-	site: usize;
+	calls: Vec<usize>;
 	homes: Vec<Home>;
 	housings: HashMap(Applied, usize);
 	home_scopes: HashMap(Applied, usize);
@@ -233,7 +233,7 @@ impl Evaluator {
 			constant_scope: 0,
 			blame: 0,
 			applied: 0,
-			site: 0,
+			calls: Vec<usize>::new(),
 			homes: Vec<Home>::new(),
 			housings: HashMap(Applied, usize)::new(),
 			home_scopes: HashMap(Applied, usize)::new(),
@@ -5395,10 +5395,7 @@ impl Evaluator {
 		if applied == 0 {
 			self.applied = at;
 		}
-		let site = self.site;
-		if self.modules.roots.owns(self.modules.sources.file_at(at).path) {
-			self.site = at;
-		}
+		self.calls.push(at);
 		let lending = self.lending;
 		let expected = self.expected;
 		self.lending = TypeInfo::PERFECT;
@@ -5411,7 +5408,7 @@ impl Evaluator {
 		};
 		self.expected = expected;
 		self.applied = applied;
-		self.site = site;
+		self.calls.pop();
 		self.lending = lending;
 		if self.flow == flow::RETURNING {
 			value = self.returned;
@@ -5478,11 +5475,13 @@ impl Evaluator {
 	/// Where a refusal at `at` is told: there, in the program's own files, or else at the call
 	/// from them that reached it.
 	method& sited(at: usize) -> usize {
-		if self.site == 0 || self.modules.roots.owns(self.modules.sources.file_at(at).path) {
-			at
-		} else {
-			self.site
+		let i = self.calls.len;
+		let site = at;
+		while !self.modules.roots.owns(self.modules.sources.file_at(site).path) && i > 0 {
+			i -= 1;
+			site = *self.calls.try_index(i).or_panic();
 		}
+		if self.modules.roots.owns(self.modules.sources.file_at(site).path) { site } else { at }
 	}
 
 	mut method& kinds(declaration: usize, parameters: usize, base: usize, at: usize) {
