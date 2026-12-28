@@ -1,3 +1,11 @@
+import { highlight } from './highlight.js';
+
+// Where the compiler puts a refusal: `main.evg:line:column: message`.
+const located = /^main\.evg:(\d+):(\d+): (.*)$/gm;
+export function diagnosticsOf(text) {
+  return [...text.matchAll(located)].map(([, line, column, message]) => ({ line: Number(line), column: Number(column), message }));
+}
+
 export function mountPlayground({ initialSource, onEdit = () => {}, onResult = () => {}, onRunningChange = () => {} }) {
   const $ = id => document.getElementById(id);
   const source = $('source');
@@ -15,10 +23,66 @@ export function mountPlayground({ initialSource, onEdit = () => {}, onResult = (
   let snapshot = '';
   let downloadUrl;
   let failedLoad = false;
+  let diagnostics = [];
+  let checkTimer;
+  let checking = false;
+  let recheck = false;
+
+  // The editor paints its text underneath a transparent textarea: highlighting, and a wavy line
+  // under each place the compiler refuses.
+  const layer = document.createElement('div');
+  layer.className = 'editor-layer';
+  const painted = document.createElement('pre');
+  painted.className = 'editor-highlight';
+  painted.setAttribute('aria-hidden', 'true');
+  source.replaceWith(layer);
+  layer.append(painted, source);
+
+  function offsetOf(line, column) {
+    const lines = source.value.split('\n');
+    if (line < 1 || line > lines.length) return -1;
+    return lines.slice(0, line - 1).reduce((sum, text) => sum + text.length + 1, 0) + Math.min(column - 1, lines[line - 1].length);
+  }
+
+  function paint() {
+    const marks = diagnostics.flatMap(({ line, column }) => {
+      const start = offsetOf(line, column);
+      if (start < 0) return [];
+      const word = /^[\w@]+|^[^\s]/.exec(source.value.slice(start));
+      return [[start, start + (word ? word[0].length : 1), 'diagnostic']];
+    });
+    painted.innerHTML = `${highlight(source.value, marks)}\n`;
+    painted.scrollTop = source.scrollTop;
+    painted.scrollLeft = source.scrollLeft;
+  }
 
   function countLines() {
-    $('line-numbers').textContent = Array.from({ length: source.value.split('\n').length }, (_, i) => i + 1).join('\n');
+    const flagged = new Set(diagnostics.map(({ line }) => line));
+    $('line-numbers').innerHTML = Array.from({ length: source.value.split('\n').length }, (_, i) =>
+      flagged.has(i + 1) ? `<span class="has-diagnostic">${i + 1}</span>` : String(i + 1)).join('\n');
     $('line-numbers').scrollTop = source.scrollTop;
+    paint();
+  }
+
+  function showDiagnostics(found) {
+    diagnostics = found;
+    countLines();
+    if (!running && found.length) {
+      status.textContent = `⚠ line ${found[0].line}: ${found[0].message}${found.length > 1 ? ` · ${found.length - 1} more` : ''}`;
+    }
+  }
+
+  // Checks the source a moment after typing stops, with the same compiler, without running it.
+  function scheduleCheck() {
+    clearTimeout(checkTimer);
+    checkTimer = setTimeout(requestCheck, 400);
+  }
+
+  function requestCheck() {
+    if (!ready || running) return;
+    if (checking) { recheck = true; return; }
+    checking = true;
+    worker.postMessage({ type: 'check', source: source.value });
   }
 
   function clearDownload() {
@@ -55,6 +119,8 @@ export function mountPlayground({ initialSource, onEdit = () => {}, onResult = (
 
   function display(data) {
     output.className = 'has-output';
+    diagnostics = data.ok ? [] : diagnosticsOf(data.error ?? '');
+    countLines();
     if (!data.ok) {
       output.classList.add('is-error');
       output.textContent = `${data.stage === 'verify' ? 'Verification failed' : data.stage === 'compile' ? 'Wasm compilation failed' : 'Compiler error'}\n\n${data.error}`;
@@ -88,6 +154,7 @@ export function mountPlayground({ initialSource, onEdit = () => {}, onResult = (
     run.disabled = true;
     runLabel.textContent = 'Loading compiler…';
     try {
+      checking = false;
       worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
       worker.onmessage = ({ data }) => {
         if (data.type === 'ready') {
@@ -95,6 +162,14 @@ export function mountPlayground({ initialSource, onEdit = () => {}, onResult = (
           run.disabled = false;
           runLabel.textContent = 'Run code';
           if (!running) status.textContent = 'Compiler ready · runs locally in WebAssembly';
+          scheduleCheck();
+        } else if (data.type === 'diagnostics') {
+          checking = false;
+          if (data.source === source.value && !running) {
+            showDiagnostics(diagnosticsOf(data.error ?? ''));
+            if (!data.error) status.textContent = 'Checked as you type · no refusals';
+          }
+          if (recheck) { recheck = false; requestCheck(); }
         } else if (data.type === 'phase' && running) status.textContent = data.message;
         else if (data.type === 'result' && running) display(data);
         else if (data.type === 'load-error') loadError(data.error);
@@ -148,10 +223,14 @@ export function mountPlayground({ initialSource, onEdit = () => {}, onResult = (
   countLines();
 
   source.addEventListener('input', () => {
-    countLines(); onEdit(source.value); clearDownload();
+    countLines(); onEdit(source.value); clearDownload(); scheduleCheck();
     if (ready && !running) status.textContent = 'Source edited · run to update output';
   });
-  source.addEventListener('scroll', () => { $('line-numbers').scrollTop = source.scrollTop; });
+  source.addEventListener('scroll', () => {
+    $('line-numbers').scrollTop = source.scrollTop;
+    painted.scrollTop = source.scrollTop;
+    painted.scrollLeft = source.scrollLeft;
+  });
   source.addEventListener('keydown', event => {
     // Tab indents in the editor; Shift+Tab keeps keyboard navigation available.
     if (event.key === 'Tab' && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
@@ -180,7 +259,8 @@ export function mountPlayground({ initialSource, onEdit = () => {}, onResult = (
     setSource(value) {
       if (running) cancel();
       source.value = value;
-      countLines(); clearConsole();
+      diagnostics = [];
+      countLines(); clearConsole(); scheduleCheck();
       if (ready) status.textContent = 'Ready to run · code stays in your browser';
     },
   };

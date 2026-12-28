@@ -15,6 +15,15 @@ async function loadCompiler() {
 }
 
 self.onmessage = async ({ data }) => {
+  if (data.type === 'check') {
+    let error;
+    try {
+      const compiled = await compileSource(compiler, library, new TextEncoder().encode(data.source));
+      error = compiled.ok ? '' : compiled.error;
+    } catch (failure) { error = failure.message ?? String(failure); }
+    self.postMessage({ type: 'diagnostics', source: data.source, error });
+    return;
+  }
   if (data.type !== 'run') return;
   const started = performance.now();
   try {

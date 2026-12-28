@@ -755,7 +755,7 @@ fn main() {
     expected: {"output": "6\n", "result": "()"},
     hints: ["Some two-state machine halts after 6 steps, later than 5, so 5 falls short.", "Write `let six = BusyBeaver(6) { steps: 6 };` and print `six.steps`."],
     takeaway: "The compiler derived BB(2) = 6 by running machines, and a wrong number does not compile. Past two states the deciders here cannot settle every machine; examples/esoteric carries on to five states and names exactly what it cites.",
-    refusal: "main.evg:208:23: this does not meet the `where` of `BusyBeaver`\n",
+    refusal: "main.evg:208:23: this does not meet the `where` of `BusyBeaver`: `is_busy_beaver(5)` is false\n",
     starter: `/// \`steps\` is a busy beaver number: for some number of states, one two-symbol machine of that
 /// many states halts from a blank tape after exactly \`steps\` steps, and none halts later. A
 /// proposition cannot range over machines, so this is ideal code, and only running every machine

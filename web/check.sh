@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# inputs: web/public/lessons.js web/public/esoteric.js web/public/examples.js web/check.sh
+# inputs: web/public/lessons.js web/public/esoteric.js web/public/examples.js web/public/showcase.js web/check.sh std/**
 set -eu
 set -o pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -11,9 +11,9 @@ root=$(cd "$here/.." && pwd)
 out=$root/build/web/lessons
 rm -rf "$out"
 mkdir -p "$out"
-node --input-type=module - "$here/public" "$out" <<'EOF'
-import { writeFileSync, mkdirSync } from 'node:fs';
-const [from, to] = process.argv.slice(2);
+node --input-type=module - "$here/public" "$out" "$root" <<'EOF'
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+const [from, to, root] = process.argv.slice(2);
 function program(folder, source, outputs, refusal) {
 	mkdirSync(folder, { recursive: true });
 	writeFileSync(`${folder}/main.evg`, source);
@@ -33,6 +33,15 @@ for (const track of ['lessons', 'esoteric']) {
 		const started = lesson.starterOutput === undefined ? outputs : [lesson.starterOutput];
 		program(`${to}/${track}/${lesson.id}/starter`, lesson.starter, started, lesson.refusal);
 		program(`${to}/${track}/${lesson.id}/solution`, lesson.solution, outputs);
+	}
+}
+const { exhibits } = await import(`${from}/showcase.js`);
+for (const exhibit of exhibits) {
+	program(`${to}/showcase/${exhibit.id}/source`, exhibit.source, [exhibit.expected.output]);
+	if (exhibit.broken !== undefined) program(`${to}/showcase/${exhibit.id}/broken`, exhibit.broken, undefined, exhibit.refusal);
+	if (exhibit.library && !readFileSync(`${root}/${exhibit.library.path}`, 'utf8').includes(exhibit.library.excerpt)) {
+		console.log(`showcase/${exhibit.id}: its excerpt is no longer the text of ${exhibit.library.path}`);
+		process.exitCode = 1;
 	}
 }
 const { examples, refusals } = await import(`${from}/examples.js`);

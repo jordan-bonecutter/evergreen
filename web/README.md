@@ -12,10 +12,19 @@ python3 -m http.server 4173 --directory web/dist
 Open http://localhost:4173. The separate [Learn page](http://localhost:4173/learn.html)
 has two tracks: the course, twenty-three examples and exercises from a first program to induction,
 and the esoteric track, thirteen lessons from `examples/esoteric` on types whose `where` is a piece of
-mathematics. Both have progressive hints, solutions, per-lesson drafts and progress. Both pages share the real compiler Worker, run/stop
+mathematics. Both have progressive hints, solutions, per-lesson drafts and progress. The
+[Showcase](http://localhost:4173/showcase.html) sets short whole programs beside a plain comparison
+with Rust; each opens in the playground, and so does the broken version whose refusal it shows.
+
+Code areas are highlighted by `public/highlight.js`, a tokenizer that follows the keyword groups and
+spelling rules of `editor/tree-sitter-evergreen/queries/evergreen/highlights.scm`, and the editor is
+checked as you type: about 400 ms after typing stops the same compiler runs without running the
+program, and each refusal is underlined where the compiler places it, its line number marked and the
+first message in the status bar. Both pages share the real compiler Worker, run/stop
 controls, diagnostics, and resource limits. `web/check.sh` compiles every lesson's starter and
-solution and every playground example, natively and with the page's own compiler, and holds each
-to the output or the exact refusal the site shows.
+solution, every playground example and every showcase exhibit (with its broken version and its std
+excerpt, which must still be the library's text), natively and with the page's own compiler, and
+holds each to the output or the exact refusal the site shows.
 
 Open http://localhost:4173. Node 22+ and a built Evergreen compiler are required for development.
 The build compiles the compiler itself for `--machine wasm32 --platform wasm32-wasi` (with the
