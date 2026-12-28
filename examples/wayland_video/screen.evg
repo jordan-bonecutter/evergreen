@@ -1,0 +1,321 @@
+use player::Player;
+use std::async::source::Source;
+use std::epoll::Epoll;
+use std::image::Image;
+use std::result::Result;
+use std::sync::mutex::Mutex;
+use std::time::duration::Nanoseconds;
+use std::time::instant::Instant;
+use std::ui::wayland::canvas::Canvas;
+use std::ui::wayland::canvas::LARGEST;
+use std::ui::wayland::window::discover;
+use std::ui::wayland::window::refused;
+use std::ui::wayland::window::wait;
+use std::wayland::buffer::Buffer;
+use std::wayland::callback::Callback;
+use std::wayland::compositor::Compositor;
+use std::wayland::connection::Connection;
+use std::wayland::decorations::Decorations;
+use std::wayland::display::DISPLAY;
+use std::wayland::message::Message;
+use std::wayland::shm::Shm;
+use std::wayland::surface::Surface;
+use std::wayland::toplevel::Toplevel;
+use std::wayland::wayland_error::WaylandError;
+use std::wayland::wm_base::WmBase;
+use std::wayland::xdg_surface::XdgSurface;
+
+const BUFFERS = 2;
+const ZERO: u8 = 0;
+
+/// A window showing one picture at a time, scaled up by the largest whole factor that fits and centred on black.
+type Screen = struct {
+	wire: Connection;
+	epoll: Epoll;
+	wm_base: WmBase;
+	shm: Shm;
+	surface: Surface;
+	shell: XdgSurface;
+	toplevel: Toplevel;
+	canvases: Vec<Canvas>;
+	width: usize;
+	height: usize;
+	configured: bool;
+	waiting: Option<Callback>;
+	open: bool;
+};
+
+fn side(size: i32, fallback: usize) -> usize {
+	if size <= 0 {
+		return fallback;
+	}
+	size.into_usize().min(LARGEST)
+}
+
+fn row(image: &Image, y: usize, width: usize, left: usize, factor: usize) -> Vec<u8> {
+	let bytes = Vec<u8>::new();
+	bytes.reserve(width * 4);
+	for x in 0..width {
+		let red: u8 = 0;
+		let green: u8 = 0;
+		let blue: u8 = 0;
+		if x >= left && factor > 0 && (x - left) / factor < image.width {
+			let at = (y * image.width + (x - left) / factor) * 4;
+			red = *image.bytes.try_index(at).or(&ZERO);
+			green = *image.bytes.try_index(at + 1).or(&ZERO);
+			blue = *image.bytes.try_index(at + 2).or(&ZERO);
+		}
+		bytes.push(blue);
+		bytes.push(green);
+		bytes.push(red);
+		bytes.push(255);
+	}
+	bytes
+}
+
+fn copy(line: &Vec<u8>, canvas: &mut Canvas, y: usize) {
+	let start = y * line.len;
+	if line.len == 0 || start > canvas.memory.len || canvas.memory.len - start < line.len {
+		return;
+	}
+	let at: usize = 0;
+	fact inside = at <= line.len;
+	while line.len - at >= 8 {
+		u64::read_le(&line.data[at..at + 8]).write_le(
+			&mut canvas.memory.bytes[start + at..start + at + 8]
+		);
+		at += 8;
+	}
+	if line.len - at >= 4 {
+		u32::read_le(&line.data[at..at + 4]).write_le(
+			&mut canvas.memory.bytes[start + at..start + at + 4]
+		);
+		at += 4;
+	}
+}
+
+fn compose(image: &Image, canvas: &mut Canvas) {
+	let width = canvas.width;
+	let height = canvas.height;
+	if image.width == 0 || image.height == 0 {
+		return;
+	}
+	let factor = (width / image.width).min(height / image.height).max(1);
+	let left = (width - (image.width * factor).min(width)) / 2;
+	let top = (height - (image.height * factor).min(height)) / 2;
+	let blank = row(image, image.height, width, width, factor);
+	let y: usize = 0;
+	while y < height {
+		if y < top || (y - top) / factor >= image.height {
+			copy(&blank, canvas, y);
+			y += 1;
+		} else {
+			let line = row(image, (y - top) / factor, width, left, factor);
+			for repeat in 0..factor {
+				if y < height {
+					copy(&line, canvas, y);
+					y += 1;
+				}
+			}
+		}
+	}
+}
+
+impl Screen {
+	/// A window titled `title` on the compositor named by `WAYLAND_DISPLAY`, first sized for `width` by `height` pixels.
+	fn open(title: str, width: usize, height: usize) -> Result<Screen, WaylandError> {
+		let wire = Connection::open()?;
+		let made = Epoll::new();
+		if made is Err {
+			return Result::Err(WaylandError::Io(made as Err));
+		}
+		let epoll = made as Ok;
+		epoll.watch(Source(wire.descriptor()), 0);
+		let discovered = discover(&mut wire, &mut epoll)?;
+		let (registry, globals) = discovered;
+		if globals.compositor is None || globals.shm is None || globals.wm_base is None {
+			return Result::Err(WaylandError::Missing("wl_compositor, wl_shm or xdg_wm_base"));
+		}
+		let compositor = Compositor {
+			id: registry.bind((globals.compositor as Some).0, "wl_compositor", 4, &mut wire)
+		};
+		let shm = Shm { id: registry.bind((globals.shm as Some).0, "wl_shm", 1, &mut wire) };
+		let wm_base = WmBase {
+			id: registry.bind((globals.wm_base as Some).0, "xdg_wm_base", 1, &mut wire)
+		};
+		let surface = compositor.create_surface(&mut wire);
+		let shell = wm_base.get_xdg_surface(&surface, &mut wire);
+		let toplevel = shell.get_toplevel(&mut wire);
+		if globals.decorations is Some {
+			let decorations = Decorations {
+				id: registry.bind(
+					(globals.decorations as Some).0,
+					"zxdg_decoration_manager_v1",
+					1,
+					&mut wire,
+				)
+			};
+			decorations.get_toplevel_decoration(&toplevel, &mut wire).set_server_side(&mut wire);
+		}
+		toplevel.set_title(title, &mut wire);
+		toplevel.set_app_id(title, &mut wire);
+		surface.commit(&mut wire);
+		Result::Ok(Screen {
+			wire: wire,
+			epoll: epoll,
+			wm_base: wm_base,
+			shm: shm,
+			surface: surface,
+			shell: shell,
+			toplevel: toplevel,
+			canvases: Vec<Canvas>::new(),
+			width: width.min(LARGEST),
+			height: height.min(LARGEST),
+			configured: false,
+			waiting: Option<Callback>::None(),
+			open: true,
+		})
+	}
+
+	/// Shows `player`'s frames on the compositor's frame callbacks until the movie ends or the window is closed.
+	/// Once `heard` holds when the sound began, the frames follow it.
+	mut method& play(
+		player: &mut Player,
+		heard: &volatile Mutex<Option<Instant>>,
+	) -> Result<(), WaylandError> {
+		let drained = true;
+		let following = false;
+		while self.open && !player.finished {
+			if self.configured && self.waiting is None {
+				if !following {
+					let start = Mutex<Option<Instant>>::with(heard, fn(
+						start: &mut Option<Instant>
+					) -> Option<Instant> {
+						*start
+					});
+					if start is Some {
+						player.start = start;
+						following = true;
+					}
+				}
+				player.tick(Instant::now());
+				self.show(player);
+			}
+			let waited = wait(
+				&mut self.wire,
+				&mut self.epoll,
+				Option<Nanoseconds>::None(),
+				drained,
+			)?;
+			drained = waited;
+			let next = self.wire.next();
+			while next is Some {
+				let heard = self.heard((next as Some)?);
+				if heard is Err {
+					return heard;
+				}
+				next = self.wire.next();
+			}
+		}
+		self.wire.flush()
+	}
+
+	mut method& show(player: &Player) {
+		let width = self.width.min(LARGEST);
+		let height = self.height.min(LARGEST);
+		let found = self.canvas(width, height);
+		if found is None {
+			return;
+		}
+		let at = found as Some;
+		let picked = self.canvases.try_index(at);
+		if picked is None {
+			return;
+		}
+		let canvas = picked as Some;
+		compose(&player.picture, canvas);
+		canvas.busy = true;
+		self.surface.attach(&canvas.buffer, &mut self.wire);
+		self.surface.damage_buffer(
+			0,
+			0,
+			width.into_i32_trunc(),
+			height.into_i32_trunc(),
+			&mut self.wire,
+		);
+		self.waiting = Option::Some(self.surface.frame(&mut self.wire));
+		self.surface.commit(&mut self.wire);
+	}
+
+	mut method& canvas(width: usize, height: usize) -> Option<usize>
+		where width <= LARGEST && height <= LARGEST
+	{
+		let at: usize = 0;
+		while at < self.canvases.len {
+			if self.canvases[at].width != width || self.canvases[at].height != height {
+				self.canvases.remove(at).destroy(&mut self.wire);
+			} else if !self.canvases[at].busy {
+				return Option::Some(at);
+			} else {
+				at += 1;
+			}
+		}
+		if self.canvases.len >= BUFFERS {
+			return Option::None();
+		}
+		let made = Canvas::new(width, height, &self.shm, &mut self.wire);
+		if made is Err {
+			return Option::None();
+		}
+		self.canvases.push(made as Ok);
+		Option::Some(self.canvases.len - 1)
+	}
+
+	mut method& heard(message: Message) -> Result<(), WaylandError> {
+		let object = message.object;
+		if object == DISPLAY {
+			return refused(&message);
+		}
+		if object == self.wm_base.id {
+			let serial = WmBase::ping(&message);
+			if serial is Some {
+				self.wm_base.pong(serial as Some, &mut self.wire);
+			}
+		} else if object == self.shell.id {
+			let serial = XdgSurface::configure(&message);
+			if serial is Some {
+				self.shell.ack_configure(serial as Some, &mut self.wire);
+				self.configured = true;
+			}
+		} else if object == self.toplevel.id {
+			self.resized(&message);
+		} else if self.waiting is Some && object == self.waiting.get().id {
+			self.waiting = Option::None();
+		} else {
+			for at in 0..self.canvases.len {
+				if self.canvases[at].buffer.id == object && Buffer::released(&message) {
+					self.canvases[at].busy = false;
+				}
+			}
+		}
+		Result::Ok(())
+	}
+
+	mut method& resized(message: &Message) {
+		let event = Toplevel::event(message);
+		if event is None {
+			return;
+		}
+		match (event as Some) {
+			Configured(size) => {
+				let (width, height) = size;
+				self.width = side(width, self.width);
+				self.height = side(height, self.height);
+			}
+			Closed => {
+				self.open = false;
+			}
+			Ignored => {}
+		}
+	}
+}

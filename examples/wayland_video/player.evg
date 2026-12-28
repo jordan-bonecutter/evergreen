@@ -1,0 +1,108 @@
+use std::image::Image;
+use std::static_str::StaticStr;
+use std::time::duration::Nanoseconds;
+use std::time::instant::Instant;
+use std::video::colour::to_rgba;
+use std::video::error::Error;
+use std::video::mp4::decoder::Decoder;
+
+/// A movie shown on the compositor's frames: frame `shown` is on screen, and frame `n` is due `n` periods after `start`.
+type Player = struct {
+	movie: StaticStr;
+	decoder: Decoder;
+	period: Nanoseconds;
+	picture: Image;
+	shown: usize;
+	start: Option<Instant>;
+	dropped: usize;
+	finished: bool;
+};
+
+fn period(decoder: &Decoder) -> Nanoseconds {
+	let samples = &decoder.movie.video.samples;
+	let scale = decoder.movie.video.timescale.into_u64();
+	if samples.len < 2 || scale == 0 {
+		return Nanoseconds { count: 41666667 };
+	}
+	let span = samples[samples.len - 1].decode - samples[0].decode;
+	let frames = (samples.len - 1).into_u64();
+	Nanoseconds { count: (span * 1000000000 / scale / frames).into_i64_trunc() }
+}
+
+fn picture(decoder: &mut Decoder) -> Option<Result<Image, Error>> {
+	let shown = decoder.next()?;
+	if shown is Err {
+		return Option::Some(Result<Image, Error>::Err(shown as Err));
+	}
+	let image = match &(shown as Ok) {
+		Eight(frame) => to_rgba(frame),
+		Deep(frame) => to_rgba(&frame.narrowed()),
+	};
+	if image is None {
+		return Option::Some(Result<Image, Error>::Err(Error::DATA));
+	}
+	Option::Some(Result<Image, Error>::Ok(image as Some))
+}
+
+impl Player {
+	/// A player at the first frame of the MP4 bytes `movie`, or the `Error` met decoding it.
+	fn open(movie: StaticStr) -> Result<Player, Error> {
+		let decoder = Decoder::new(movie.as_str())?;
+		let first = picture(&mut decoder).or(Result<Image, Error>::Err(Error::NOT_VIDEO))?;
+		let every = period(&decoder);
+		Result::Ok(Player {
+			movie: movie,
+			decoder: decoder,
+			period: every,
+			picture: first,
+			shown: 0,
+			start: Option<Instant>::None(),
+			dropped: 0,
+			finished: false,
+		})
+	}
+
+	method& due(now: Instant) -> usize {
+		if self.start is None || self.period.count <= 0 {
+			return 0;
+		}
+		let elapsed = (now - (self.start as Some)).count;
+		if elapsed < 0 {
+			return 0;
+		}
+		(elapsed / self.period.count).into_usize()
+	}
+
+	/// Decodes up to the frame due at `now`, skipping the pictures of frames already late.
+	mut method& tick(now: Instant) {
+		if self.start is None {
+			self.start = Option<Instant>::Some(now);
+			return;
+		}
+		let due = self.due(now);
+		while !self.finished && self.shown < due {
+			let late = self.shown + 1 < due;
+			if late {
+				let skipped = self.decoder.next();
+				self.finished = skipped is None || (skipped as Some) is Err;
+				self.dropped += 1;
+			} else {
+				let next = picture(&mut self.decoder);
+				if next is None {
+					self.finished = true;
+				} else {
+					let made = next as Some;
+					if made is Err {
+						self.finished = true;
+					} else {
+						self.picture = made as Ok;
+					}
+				}
+			}
+			self.shown += 1;
+		}
+		if self.finished {
+			eprint("played {self.shown} frames, {self.dropped} dropped to stay on time\n");
+		}
+	}
+}

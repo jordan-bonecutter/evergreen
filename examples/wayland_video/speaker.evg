@@ -1,0 +1,98 @@
+use std::audio::Frames;
+use std::audio::aac::Aac;
+use std::audio::mp4::track::Track;
+use std::audio::pulse::client::Client;
+use std::audio::pulse::playback::Playback;
+use std::sync::mutex::Mutex;
+use std::time::duration::Nanoseconds;
+use std::time::instant::Instant;
+
+const CHUNK = 4800;
+const SETTLED = 4;
+
+fn stopped(stop: &volatile Mutex<bool>) -> bool {
+	Mutex<bool>::with(stop, fn(flag: &mut bool) -> bool { *flag })
+}
+
+/// Plays the AAC sound track of the MP4 bytes `movie` through the pulse server, decoding a tenth of a second ahead of the speaker, until it ends or `stop` is set; the reason it could not, if any.
+/// Once four seconds are written, long enough for the server to be playing, it sets `heard` to when the first sample reached the speaker, for the picture to follow.
+fn speak(
+	movie: str,
+	stop: &volatile Mutex<bool>,
+	heard: &volatile Mutex<Option<Instant>>,
+) -> Option<String> {
+	let track = Track::parse(movie);
+	if track is Err {
+		return Option::Some("no sound track the player reads: {track as Err}");
+	}
+	let sound = track as Ok;
+	if !(sound.codec is Aac) {
+		return Option::Some("the sound track is Apple Lossless; the player plays AAC");
+	}
+	let config = sound.codec as Aac;
+	let made = Aac::new(config.rate, config.channels);
+	if made is Err {
+		return Option::Some("the AAC track cannot be decoded: {made as Err}");
+	}
+	let decoder = made as Ok;
+	let client = Client::builder("Evergreen video").open();
+	if client is Err {
+		return Option::Some("no pulse server: {client as Err}");
+	}
+	let opened = Playback::open(
+		client as Ok,
+		"Evergreen video",
+		decoder.layout(),
+		decoder.hertz,
+		false,
+	);
+	if opened is Err {
+		return Option::Some("the pulse server refused a stream: {opened as Err}");
+	}
+	let playback = opened as Ok;
+	let skip = (sound.skip.into_usize_trunc() * config.channels);
+	let samples = Vec<f32>::new();
+	let written: usize = 0;
+	let measured = false;
+	let hertz = decoder.hertz.hertz.into_usize();
+	for index in 0..sound.samples.len {
+		if stopped(stop) {
+			return Option::None();
+		}
+		let decoded = decoder.block(sound.samples[index], &mut samples);
+		if decoded is Err {
+			return Option::Some("the sound broke off: {decoded as Err}");
+		}
+		if samples.len >= CHUNK * config.channels || index + 1 == sound.samples.len {
+			let kept = Vec<f32>::new();
+			for at in skip.min(samples.len)..samples.len {
+				kept.push(samples[at]);
+			}
+			skip -= skip.min(samples.len);
+			samples.clear();
+			let frames = Frames<f32>::interleaved(kept, decoder.layout(), decoder.hertz);
+			if frames is Some {
+				let chunk = (frames as Some).to_i16();
+				let wrote = playback.write(&chunk);
+				if wrote is Err {
+					return Option::Some("the pulse server dropped the stream: {wrote as Err}");
+				}
+				written += chunk.count;
+			}
+			if !measured && written >= hertz * SETTLED {
+				measured = true;
+				let latency = playback.latency();
+				if latency is Ok {
+					let ahead = (latency as Ok).into_i64_trunc() * 1000
+						- (written * 1000000000 / hertz).into_i64_trunc();
+					let first = Instant::now() + Nanoseconds { count: ahead };
+					Mutex<Option<Instant>>::with(heard, fn(start: &mut Option<Instant>) {
+						*start = Option<Instant>::Some(first);
+					});
+				}
+			}
+		}
+	}
+	playback.drain();
+	Option::None()
+}

@@ -1,0 +1,155 @@
+use loud::Loud;
+use platform::system::variable;
+use player::Player;
+use screen::Screen;
+use speaker::speak;
+use std::async::block_on::block_on;
+use std::env::argument;
+use std::epoll::Epoll;
+use std::fs::is_file;
+use std::fs::make_directory_path;
+use std::fs::read_file;
+use std::fs::rename;
+use std::fs::write_file;
+use std::http::fetch::fetch;
+use std::io_error::IoError;
+use std::http::headers::Headers;
+use std::http::limits::Limits;
+use std::rc::Rc;
+use std::sync::mutex::Mutex;
+use std::thread::both;
+use std::time::instant::Instant;
+use std::wayland::wayland_error::WaylandError;
+use std::result::Result;
+use std::x509::roots::Roots;
+use std::x509::system_roots::system_roots;
+use stored::stored;
+
+const MOVIE = "https://download.blender.org/peach/bigbuckbunny_movies/BigBuckBunny_320x180.mp4.zip";
+
+fn cache() -> String {
+	let base = variable("XDG_CACHE_HOME");
+	if base is Some {
+		return "{base as Some}/evergreen-video";
+	}
+	"{variable("HOME").or(".")}/.cache/evergreen-video"
+}
+
+fn name(link: str) -> str {
+	let last = link;
+	let rest = link;
+	let cut = rest.cut(47);
+	while cut is Some {
+		rest = (cut as Some).after;
+		last = rest;
+		cut = rest.cut(47);
+	}
+	if last.ends_with(".zip") { last.slice(0, last.len - 4) } else { last }
+}
+
+fn downloaded(link: str) -> Result<String, String> {
+	let roots = system_roots();
+	if roots is None {
+		return Result::Err("no certificate authorities found under /etc/ssl");
+	}
+	let made = Epoll::new();
+	if made is Err {
+		return Result::Err("epoll: {made as Err}");
+	}
+	let epoll = made as Ok;
+	eprint("fetching {link}\n");
+	let asked = fetch(link, Headers::new(), Rc(Roots)::new(roots as Some)).limits(Limits {
+		head: 1 << 20,
+		body: 1 << 28,
+	});
+	let answered = block_on(Loud { fetch: asked, told: 0 }, &mut epoll);
+	if answered is Err {
+		return Result::Err("{link}: {answered as Err}");
+	}
+	let response = answered as Ok;
+	if response.status != 200 {
+		return Result::Err("{link}: the server answered {response.status} {response.reason}");
+	}
+	unpacked(link, response.body)
+}
+
+fn unpacked(name: str, bytes: String) -> Result<String, String> {
+	if !name.ends_with(".zip") {
+		return Result::Ok(bytes);
+	}
+	let movie = stored(bytes.as_str()).map_error(fn(reason: String) -> String {
+		"{name}: {reason}"
+	})?;
+	Result::Ok(movie.into())
+}
+
+fn online(source: str) -> bool {
+	let scheme = source.cut(58);
+	scheme is Some && ((scheme as Some).before == "http" || (scheme as Some).before == "https")
+}
+
+fn fetched(link: str) -> Result<String, String> {
+	let folder = cache();
+	let path = "{folder}/{name(link)}";
+	if is_file(path.as_str()) {
+		eprint("playing the copy cached at {path}\n");
+		return read_file(path.as_str()).map_error(fn(error: IoError) -> String {
+			"{path}: {error}"
+		});
+	}
+	let movie = downloaded(link)?;
+	make_directory_path(folder.as_str());
+	let part = "{path}.part";
+	let kept = write_file(part.as_str(), movie.as_str());
+	if kept is Ok && rename(part.as_str(), path.as_str()) is Ok {
+		eprint("cached at {path}\n");
+	} else {
+		eprint("could not cache the movie at {path}; the next run fetches it again\n");
+	}
+	Result::Ok(movie)
+}
+
+fn main() -> Result<(), String> {
+	let source = argument(1).or(MOVIE);
+	let online = online(source);
+	let bytes = if online {
+		fetched(source)?
+	} else {
+		let read = read_file(source).map_error(fn(error: IoError) -> String {
+			"{source}: {error}"
+		})?;
+		unpacked(source, read)?
+	};
+	let movie = bytes.leak();
+	let sound = movie.as_str();
+	let opened = Player::open(movie);
+	if opened is Err {
+		return Result::Err("{source}: {opened as Err}");
+	}
+	let player = opened as Ok;
+	let opening = Screen::open("Evergreen video", 960, 540);
+	if opening is Err {
+		return Result::Err("{opening as Err}");
+	}
+	let screen = opening as Ok;
+	let stop = Mutex<bool>::new(false);
+	let shared = &volatile stop;
+	let started = Mutex<Option<Instant>>::new(Option<Instant>::None());
+	let heard = &volatile started;
+	let (spoken, played) = both(fn() {
+		let silent = speak(sound, shared, heard);
+		if silent is Some {
+			eprint("playing without sound: {silent as Some}\n");
+		}
+	}, fn() -> Result<(), WaylandError> {
+		let done = screen.play(&mut player, heard);
+		Mutex<bool>::with(shared, fn(flag: &mut bool) {
+			*flag = true;
+		});
+		done
+	});
+	if played is Err {
+		return Result::Err("{played as Err}");
+	}
+	Result::Ok(())
+}

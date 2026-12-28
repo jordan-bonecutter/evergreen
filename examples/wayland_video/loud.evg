@@ -1,0 +1,45 @@
+use std::async::context::Context;
+use std::async::future::Future;
+use std::http::fetch::Fetch;
+use std::http::response::Response;
+use std::http::transfer_error::TransferError;
+
+const MEBIBYTE: usize = 1048576;
+const EVERY: usize = 4194304;
+
+/// A fetch that says on stderr how many mebibytes of its body have come in.
+type Loud = struct {
+	fetch: Fetch;
+	told: usize;
+};
+
+impl Loud {
+	method& total() -> String {
+		let response = &self.fetch.parser.response;
+		if response is None {
+			return "?".into();
+		}
+		let length = (response as Some).headers.get("Content-Length");
+		if length is None {
+			return "?".into();
+		}
+		let bytes = usize::parse(length as Some);
+		if bytes is None {
+			return "?".into();
+		}
+		"{(bytes as Some) / MEBIBYTE}"
+	}
+}
+
+impl Future for Loud {
+	type Out = Result<Response, TransferError>;
+
+	mut method& poll(context: &mut Context) -> Option<Result<Response, TransferError>> {
+		let got = self.fetch.parser.content.len();
+		if got >= self.told + EVERY {
+			self.told = got;
+			eprint("fetched {got / MEBIBYTE} of {self.total()} MiB\n");
+		}
+		self.fetch.poll(context)
+	}
+}

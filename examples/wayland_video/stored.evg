@@ -1,0 +1,37 @@
+const HEADER = 30;
+const LARGEST: usize = 4294967295;
+
+fn little(bytes: str, at: usize, width: usize) -> usize where at + width <= bytes.len {
+	let value: usize = 0;
+	for step in 0..width {
+		value = value | bytes.data[at + step].into_usize() << (8 * step);
+	}
+	value
+}
+
+/// The movie a zip holds as its first entry, the bytes after the entry's local file header, or why the player cannot take it.
+fn stored(zip: str) -> Result<str, String> {
+	if zip.len < HEADER || little(zip, 0, 4) != 67324752 {
+		return Result::Err("the download is not a zip: it does not start with a local file header");
+	}
+	let method = little(zip, 8, 2);
+	let size = little(zip, 18, 4);
+	let start = HEADER + little(zip, 26, 2) + little(zip, 28, 2);
+	if method != 0 {
+		return Result::Err("this zip compresses its entry; the player reads stored ones");
+	}
+	if size == 0 || size == LARGEST {
+		return Result::Err(
+			"this zip gives its entry's size after the data or in a zip64 field; the player reads sizes in the header"
+		);
+	}
+	let name = zip.try_slice(HEADER, HEADER + little(zip, 26, 2));
+	if name is None || !(name as Some).ends_with(".mp4") {
+		return Result::Err("the zip's first entry is not an .mp4");
+	}
+	let movie = zip.try_slice(start, start + size);
+	if movie is None {
+		return Result::Err("the zip ends {start + size - zip.len} bytes before its entry does");
+	}
+	Result::Ok(movie as Some)
+}

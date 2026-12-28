@@ -146,7 +146,8 @@ class Compositor:
             else:
                 self.configured = True
                 self.configure(WIDTH, 1)
-                self.send(self.surface, 0, word(self.output))
+                if hasattr(self, "output"):
+                    self.send(self.surface, 0, word(self.output))
         elif kind == "wl_seat" and opcode == 0:
             self.pointer = args(1)[0]
             self.objects[self.pointer] = "wl_pointer"
@@ -226,7 +227,13 @@ while True:
         failed = True
         break
     if step == "showing" and compositor.commits:
-        if mode == "pulse":
+        if mode == "video":
+            step = "playing"
+            compositor.ahead = 0
+            seen = len(compositor.commits)
+            pictures = [compositor.pixels()[1]]
+            playing_until = now + 2
+        elif mode == "pulse":
             step = "pulsing"
             compositor.ahead = 0
             seen = len(compositor.commits)
@@ -235,6 +242,19 @@ while True:
                             + fixed(plus_button(compositor)))
             step = "clicking"
             waking = now + 0.2
+    elif step == "playing" and len(compositor.commits) > seen:
+        seen = len(compositor.commits)
+        if compositor.pixels()[1] != pictures[-1]:
+            pictures.append(compositor.pixels()[1])
+        if now >= playing_until:
+            if 40 <= len(pictures) <= 56 and compositor.ahead == 0:
+                print("a 24 frames a second movie showed about 48 pictures in 2 seconds of frame callbacks")
+            else:
+                print("a 24 frames a second movie showed %d pictures in 2 seconds, %d commits ahead of their callbacks, %d commits"
+                      % (len(pictures), compositor.ahead, len(compositor.commits)))
+                failed = True
+            compositor.send(compositor.toplevel, 1)
+            step = "closing"
     elif step == "pulsing" and pulses >= PULSES:
         drawn = len(compositor.commits) - seen
         if compositor.ahead == 0 and dones - 2 <= drawn <= dones + 1:
