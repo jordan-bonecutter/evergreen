@@ -1,0 +1,141 @@
+use std::async::future::Future;
+use std::async::repeat::repeat;
+use std::async::sleep::sleep;
+use std::async::step::Step;
+use std::epoll::datagram::Datagram;
+use std::epoll::driven::Driven;
+use std::epoll::receive_from::receive_from;
+use std::epoll::send_to::send_to;
+use std::io_error::IoError;
+use std::net::received::Received;
+use std::net::socket_addr_v4::SocketAddrV4;
+use std::net::udp_socket::UdpSocket;
+use std::time::duration::Nanoseconds;
+use std::time::instant::Instant;
+
+const PATIENCE: i64 = 200000000;
+const GAP: i64 = 2000000;
+const ROUNDS = 6;
+const LARGEST = 65507;
+
+fn waited(since: Instant) -> str {
+	if since.elapsed().count >= PATIENCE * 3 / 4 { "after the wait" } else { "too early" }
+}
+
+fn bound() -> UdpSocket {
+	UdpSocket::bind(SocketAddrV4::loopback(0)).expect("a UDP socket binds to loopback")
+}
+
+fn address(socket: &UdpSocket) -> SocketAddrV4 {
+	socket.local_addr().expect("a bound socket has an address")
+}
+
+fn exchanges() {
+	let left = bound();
+	let right = bound();
+	let room: array(u8, 16) = [0; 16];
+	print("sent {left.send_to("ping", address(&right)).or(0)} bytes\n");
+	let got = right.receive_from(&mut room[0..16], 16).expect("ping arrives");
+	print(
+		"received {got.length} of {got.whole} bytes from the sender {got.from == address(&left)}\n"
+	);
+	print("connected {right.connect(got.from) is None}, sent {right.send("pong").or(0)} bytes\n");
+	got = left.receive_from(&mut room[0..16], 16).expect("pong arrives");
+	print("the reply came from the connected peer {got.from == address(&right)}\n");
+	let large = String::new();
+	for at in 0..LARGEST {
+		large.push('x');
+	}
+	print("sent {left.send_to(large.as_str(), address(&right)).or(0)} bytes\n");
+	got = right.receive_from(&mut room[0..16], 16).expect("the large datagram arrives");
+	print("kept {got.length} of {got.whole} bytes, truncated {got.truncated()}\n");
+	large.push('x');
+	print(
+		"a datagram past the IPv4 limit is refused {left.send_to(large.as_str(), address(&right)) is Err}\n"
+	);
+	print(
+		"timeout set {left.set_read_timeout(Option<Nanoseconds>::Some(Nanoseconds { count: PATIENCE })) is None}\n"
+	);
+	let since = Instant::now();
+	let silent = left.receive_from(&mut room[0..16], 16);
+	print(
+		"a receive with no sender times out {silent is Err && (silent as Err).timed_out()} {waited(since)}\n"
+	);
+}
+
+fn digit(buffer: &Vec<u8>) -> usize {
+	let first = buffer.try_index(0);
+	if first is None {
+		return 0;
+	}
+	(*(first as Some) - '0').into_usize()
+}
+
+fn turn(player: (Datagram, Vec<u8>, str)) -> impl Future {
+	let (datagram, buffer, name) = player;
+	receive_from(datagram, buffer).then(fn(
+		arrived: (Datagram, Vec<u8>, Result<Received, IoError>)
+	) -> infer {
+		let (datagram, buffer, received) = arrived;
+		let from = received.expect("a datagram arrives").from;
+		let count = digit(&buffer);
+		print("{name} received {count}\n");
+		sleep(Nanoseconds { count: GAP }).then(fn(woke: Instant) -> infer {
+			send_to(datagram, "{count + 1}", from).map(fn(
+				sent: (Datagram, Result<usize, IoError>)
+			) -> infer {
+				let (datagram, written) = sent;
+				if count + 1 >= ROUNDS {
+					return Step<(Datagram, Vec<u8>, str), bool>::Done(written is Ok);
+				}
+				Step<(Datagram, Vec<u8>, str), bool>::Again((datagram, buffer, name))
+			})
+		})
+	})
+}
+
+fn play<E: Future>(left: E, right: E) {
+	let driven = Driven<E>::new().expect("an epoll executor starts");
+	driven.spawn(left);
+	driven.spawn(right);
+	let finished = driven.executor.next();
+	while finished is Some {
+		print("a player finished\n");
+		finished = driven.executor.next();
+	}
+}
+
+fn datagram() -> Datagram {
+	Datagram::bind(SocketAddrV4::loopback(0)).expect("a datagram socket binds to loopback")
+}
+
+fn ping_pong() {
+	let left = datagram();
+	let right = datagram();
+	let to = right.local_addr().expect("a bound socket has an address");
+	print("served {left.watched.socket.send_to("0", to).or(0)} byte\n");
+	play(
+		repeat((right, Vec<u8>::filled(0, 4), "right"), turn),
+		repeat((left, Vec<u8>::filled(0, 4), "left"), turn),
+	);
+}
+
+fn alone<E: Future>(future: E) -> E::Out {
+	let driven = Driven<E>::new().expect("an epoll executor starts");
+	driven.spawn(future);
+	driven.executor.next().expect("a lone task settles")
+}
+
+fn lonely() {
+	let since = Instant::now();
+	let ended = alone(
+		receive_from(datagram(), Vec<u8>::filled(0, 4)).timeout(Nanoseconds { count: PATIENCE })
+	);
+	print("an async receive with no sender times out {ended is None} {waited(since)}\n");
+}
+
+fn main() {
+	exchanges();
+	ping_pong();
+	lonely();
+}

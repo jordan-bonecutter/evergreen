@@ -1,0 +1,59 @@
+use platform::sockets::RECEIVE_TIMEOUT;
+use std::io_error::IoError;
+use std::net::received::Received;
+use std::net::socket::Socket;
+use std::net::socket_addr_v4::SocketAddrV4;
+use std::net::tcp_stream::expired;
+use std::result::Result;
+use std::time::duration::Nanoseconds;
+
+/// A UDP socket: each send is one datagram to an address, each receive one datagram and who
+/// sent it. `connect` fixes the peer so `send` and `receive` need no address.
+type UdpSocket = struct {
+	socket: Socket;
+};
+
+impl UdpSocket {
+	fn bind(address: SocketAddrV4) -> Result<UdpSocket, IoError> {
+		let socket = Socket::datagram()?;
+		let failed = socket.bind(address);
+		if failed is Some {
+			return Result::Err(failed as Some);
+		}
+		Result::Ok(Self { socket: socket })
+	}
+
+	method& local_addr() -> Result<SocketAddrV4, IoError> {
+		self.socket.local_addr()
+	}
+
+	method& connect(peer: SocketAddrV4) -> Option<IoError> {
+		self.socket.connect(peer)
+	}
+
+	method& set_read_timeout(patience: Option<Nanoseconds>) -> Option<IoError> {
+		self.socket.limit(RECEIVE_TIMEOUT, patience)
+	}
+
+	method& send_to(bytes: str, to: SocketAddrV4) -> Result<usize, IoError> {
+		self.socket.send_to(bytes, to)
+	}
+
+	method& receive_from(
+		into: &mut array_head(u8, n: ideal room),
+		room: usize,
+	) -> Result<Received, IoError> {
+		expired<Received>(self.socket.receive_from(into, room))
+	}
+
+	method& send(bytes: str) -> Result<usize, IoError> {
+		self.socket.send(bytes)
+	}
+
+	method& receive(
+		into: &mut array_head(u8, n: ideal room),
+		room: usize,
+	) -> Result<usize, IoError> {
+		expired<usize>(self.socket.receive(into, room))
+	}
+}

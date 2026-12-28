@@ -5,6 +5,8 @@ use platform::message_header::MessageHeader;
 
 const INTERNET = 2;
 const STREAM = 1;
+const DATAGRAM = 2;
+const TRUNCATE = 0x20;
 const SOCKET_LEVEL = 1;
 const REUSE_ADDRESS = 2;
 const NO_SIGNAL = 0x4000;
@@ -58,6 +60,36 @@ fn recvfrom(
 	ensures result <= count
 	by {trustme}
 	= register_op(system_call(207), operands: [X0, X1, X2, X3, X4, X5], result: X0);
+
+fn sendto_internet(
+	socket: isize,
+	buffer: &array_head(u8, n: ideal count),
+	count: usize,
+	flags: isize,
+	address: &array(u8, 16),
+	length: usize,
+) -> isize
+	where length == 16
+	by {trustme}
+	= register_op(system_call(206), operands: [X0, X1, X2, X3, X4, X5], result: X0);
+
+/// recvfrom with TRUNCATE (MSG_TRUNC): at most `count` bytes land in `buffer`, the sender's
+/// address in `address`, and the result is the datagram's whole size, which may pass `count`.
+fn recvfrom_internet(
+	socket: isize,
+	buffer: &mut array_head(u8, n: ideal count),
+	count: usize,
+	address: &mut array(u8, 16),
+	length: &mut u32,
+) -> isize
+	where *length <= 16
+	by {trustme}
+	= register_op(
+		mov_ri(X3, TRUNCATE) ++ system_call(207),
+		operands: [X0, X1, X2, X4, X5],
+		result: X0,
+		clobbers: [X3],
+	);
 
 fn shutdown(socket: isize, how: isize) -> isize
 	by {trustme}
