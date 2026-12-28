@@ -20,9 +20,17 @@ struct table {
 	long (*plain)(long);
 	long (*steps)(long);
 	long (*deep)(int *, long);
+	long (*crossing)(long (*)(long), long);
 };
 
 static struct table *shared;
+static char *stack_top;
+
+static long on_thread_stack(long depth) {
+	char *here = __builtin_frame_address(0);
+	long inside = here < stack_top && here > stack_top - (1 << 20);
+	return depth == 0 ? inside : inside + shared->crossing(on_thread_stack, depth - 1);
+}
 
 static long sum(long a, long b, long c, long d, long e, long f) {
 	return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f;
@@ -42,8 +50,10 @@ static double blend(long a, long b, long c, long d, long e, long f, long g, long
 
 static void *foreign(void *unused) {
 	int items[5] = {4, -2, 9, 1, 0};
+	stack_top = __builtin_frame_address(0);
 	say("thread grow %d plain %d steps %d", (int)shared->grow(100), (int)shared->plain(7), (int)shared->steps(27));
-	say(" deep %d\n", (int)shared->deep(items, 5));
+	say(" deep %d", (int)shared->deep(items, 5));
+	say(" crossing %d\n", (int)shared->crossing(on_thread_stack, 3));
 	return unused;
 }
 
@@ -52,6 +62,7 @@ int main(int argc, char **argv) {
 	struct table table = {7};
 	int items[9] = {5, -3, 9, 0, -8, 2, 7, -1, 4};
 	char text[128];
+	stack_top = __builtin_frame_address(0);
 	say("open %d\n", (int)evergreen(&table));
 	say("refused %d\n", (int)evergreen(0));
 	say("add %d\n", (int)table.add(40, 2));
@@ -74,6 +85,7 @@ int main(int argc, char **argv) {
 	say(" %.1f\n", table.kept);
 	say("fake %.1f\n", table.fake());
 	say("grow %d steps %d\n", (int)table.grow(10), (int)table.steps(97));
+	say("crossing %d\n", (int)table.crossing(on_thread_stack, 3));
 	on_thread(foreign);
 	return 0;
 }

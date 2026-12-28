@@ -1,6 +1,7 @@
 use machine::asm::*;
 use machine::machine::call;
 use machine::machine::copy;
+use machine::machine::jump;
 use machine::register::*;
 use machine::types::*;
 
@@ -19,11 +20,13 @@ const FLOAT: Register = V0;
 const RUNTIME_AT: Integer = 0;
 const NOTHING_AT: Integer = 8;
 const STORAGE_AT: Integer = 16;
-const CONTEXT: Integer = 24;
+const HOST_AT: Integer = 24;
+const CONTEXT: Integer = 32;
 const SAVES: Integer = 16 * IN_REGISTERS;
 const KEPT: Integer = 88;
 const STACK_TOP_AT: Integer = 512;
-const STACK_ENTERED_AT: Integer = 520;
+const STACK_RESUME_AT: Integer = 520;
+const RUNNING: Integer = 1;
 
 const CALL_X16: list(Byte) = [0x00, 0x02, 0x3F, 0xD6];
 
@@ -71,9 +74,38 @@ ideal fn convention(target: list(Byte), kinds: list(Byte)) -> list(Byte) {
 	}
 	let room = (stacked + 1) / 2 * 16;
 	if room == 0 {
-		return target ++ CALL_X16;
+		return crossed(target ++ CALL_X16);
 	}
-	add_ri(SP, SP, -room) ++ stores ++ target ++ CALL_X16 ++ add_ri(SP, SP, room)
+	crossed(add_ri(SP, SP, -room) ++ stores ++ target ++ CALL_X16 ++ add_ri(SP, SP, room))
+}
+
+/// A call into C, run on the stack of the thread C entered on when the crossing it is made in
+/// moved onto Evergreen's own stack: C, and the Java a JNI call runs, check that they run
+/// inside the thread's own stack. The crossing's context names the thread's stack pointer at
+/// the crossing; the stack it leaves is kept as where a crossing C makes during this call goes on
+/// Evergreen's own stack, and is running again after.
+ideal fn crossed(body: list(Byte)) -> list(Byte) {
+	let stay = add_ri(X16, SP, 0);
+	let away = add_ri(X16, SP, 0)
+		++ add_ri(SP, X17, 0)
+		++ access(true, X17, X28, STORAGE_AT, 8)
+		++ access(false, X16, X17, STACK_RESUME_AT, 8)
+		++ jump(stay.len());
+	let back = access(true, X17, X28, STORAGE_AT, 8)
+		++ mov_ri(X16, RUNNING)
+		++ access(false, X16, X17, STACK_RESUME_AT, 8);
+	access(true, X17, X28, HOST_AT, 8)
+		++ jump_on_zero(X17, away.len())
+		++ away
+		++ stay
+		++ add_ri(SP, SP, -16)
+		++ access(false, X16, SP, 0, 8)
+		++ body
+		++ access(true, X16, SP, 0, 8)
+		++ add_ri(SP, X16, 0)
+		++ access(true, X17, X28, HOST_AT, 8)
+		++ jump_on_zero(X17, back.len())
+		++ back
 }
 
 ideal fn foreign(function: Integer, kinds: list(Byte)) -> list(Byte) {
@@ -180,13 +212,18 @@ ideal fn arguments_moved(
 }
 
 ideal fn switched(entered: Integer, room: Integer) -> list(Byte) {
-	let away = access(true, X16, X0, STACK_TOP_AT, 8) ++ add_ri(SP, X16, 0);
+	let top = access(true, X17, X0, STACK_TOP_AT, 8);
+	let away = jump_on_set(X17, top.len())
+		++ top
+		++ add_ri(SP, X17, 0)
+		++ access(false, X19, X28, HOST_AT, 8);
 	add_ri(X19, SP, 0)
-		++ access(true, X17, X0, STACK_ENTERED_AT, 8)
+		++ access(true, X17, X0, STACK_RESUME_AT, 8)
 		++ access(false, X17, X19, entered, 8)
-		++ mov_ri(X16, 1)
-		++ access(false, X16, X0, STACK_ENTERED_AT, 8)
-		++ jump_on_set(X17, away.len())
+		++ mov_ri(X16, RUNNING)
+		++ access(false, X16, X0, STACK_RESUME_AT, 8)
+		++ compare_constant(X17, RUNNING)
+		++ jump_on(EQUAL, away.len())
 		++ away
 		++ add_ri(SP, SP, -room)
 }
@@ -194,7 +231,7 @@ ideal fn switched(entered: Integer, room: Integer) -> list(Byte) {
 ideal fn returned(entered: Integer) -> list(Byte) {
 	access(true, X16, X28, STORAGE_AT, 8)
 		++ access(true, X17, X19, entered, 8)
-		++ access(false, X17, X16, STACK_ENTERED_AT, 8)
+		++ access(false, X17, X16, STACK_RESUME_AT, 8)
 		++ add_ri(SP, X19, 0)
 }
 
@@ -229,7 +266,8 @@ ideal fn entry(
 		++ found
 		++ access(false, X17, X28, RUNTIME_AT, 8)
 		++ access(false, ZR, X28, NOTHING_AT, 8)
-		++ access(false, ZR, X28, STORAGE_AT, 8);
+		++ access(false, ZR, X28, STORAGE_AT, 8)
+		++ access(false, ZR, X28, HOST_AT, 8);
 	let ready = if context.len() == 0 {
 		known
 	} else {

@@ -38,7 +38,8 @@ fn context_key_made() by {trustme} {
 /// The context of the thread C entered on, made the first time that thread enters a function
 /// that needs one and released when the thread ends: the allocator's storage in its first
 /// `STORAGE_WORDS` context_words, then the top of a stack of Evergreen's own, or 0 before one is asked for,
-/// and whether that stack is in use.
+/// and where a crossing goes on that stack: 0 at its top when nothing runs on it, 1 where it is
+/// when Evergreen runs on it, or the stack pointer Evergreen left it at to call C.
 fn thread_storage() -> usize by {trustme} {
 	pthread_once(context_base() + ONCE_AT, c_pointer(context_key_made));
 	let key = *forge(&const usize, context_base() + KEY_AT);
@@ -55,6 +56,15 @@ fn thread_storage() -> usize by {trustme} {
 
 /// `thread_storage`, with a stack of Evergreen's own under a page nothing may touch, for a
 /// function whose stack has no bound C could know.
+///
+/// Evergreen code runs on this stack, so recursion that overflows it faults on the guard page
+/// rather than on memory C owns. C runs on the thread's own stack: every call Evergreen makes
+/// into C from such a crossing goes back to the stack pointer the crossing arrived with, below
+/// everything C had in use there, because C, and the Java a JNI call enters, may check that it
+/// runs inside the thread's stack bounds. The thread's stack then holds only C frames, whose
+/// bound is C's own concern as it was before Evergreen was called; a crossing C makes from such
+/// a call continues Evergreen's stack below where the outer one left it, so nested crossings
+/// share one guard-paged stack and each puts back what it found when it returns.
 fn thread_stack() -> usize by {trustme} {
 	let block = thread_storage();
 	if context_words(block)[TOP_WORD] == 0 {

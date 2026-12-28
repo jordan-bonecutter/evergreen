@@ -1,6 +1,7 @@
 use machine::asm::*;
 use machine::machine::call;
 use machine::machine::copy;
+use machine::machine::jump;
 use machine::machine::load;
 use machine::machine::store;
 use machine::register::*;
@@ -20,13 +21,16 @@ const FLOAT: Register = XMM0;
 const RUNTIME_AT: Integer = 0;
 const NOTHING_AT: Integer = 8;
 const STORAGE_AT: Integer = 16;
-const CONTEXT: Integer = 24;
+const HOST_AT: Integer = 24;
+const CONTEXT: Integer = 32;
 const SAVES: Integer = 8 * (WORDS_IN_REGISTERS + FLOATS_IN_REGISTERS);
 const STACK_TOP_AT: Integer = 512;
-const STACK_ENTERED_AT: Integer = 520;
+const STACK_RESUME_AT: Integer = 520;
+const RUNNING: Integer = 1;
 
 const POP_RSP: list(Byte) = [0x5C];
 const CALL_R11: list(Byte) = [0x41, 0xFF, 0xD3];
+const SWAP_R11_RSP: list(Byte) = [0x4C, 0x87, 0xDC];
 
 ideal fn floating(kinds: list(Byte), index: Integer) -> Boolean {
 	kinds[index] == "f"[0]
@@ -85,14 +89,42 @@ ideal fn convention(target: list(Byte), kinds: list(Byte)) -> list(Byte) {
 	let even = 1 - stacked % 2;
 	let padding: list(Byte) = if even == 1 { push_r(R11) } else { [] };
 	let call = target ++ mov_ri(RAX, floats) ++ CALL_R11;
-	mov_rr(R11, RSP)
-		++ alu_ri(AND, RSP, 0xFFFFFFF0)
-		++ push_r(R11)
-		++ padding
-		++ pushes
-		++ call
-		++ lea(RSP, RSP, 8 * (stacked + even))
-		++ POP_RSP
+	crossed(
+		alu_ri(AND, RSP, 0xFFFFFFF0)
+			++ push_r(R11)
+			++ padding
+			++ pushes
+			++ call
+			++ lea(RSP, RSP, 8 * (stacked + even))
+			++ POP_RSP
+	)
+}
+
+/// A call into C, run on the stack of the thread C entered on when the crossing it is made in
+/// moved onto Evergreen's own stack: C, and the Java a JNI call runs, check that they run
+/// inside the thread's own stack. The crossing's context names the thread's stack pointer at
+/// the crossing; the stack it leaves is kept as where a crossing C makes during this call goes on
+/// Evergreen's own stack, and is running again after. `body` finds the stack it left in R11 and
+/// puts it back before it ends.
+ideal fn crossed(body: list(Byte)) -> list(Byte) {
+	let stay = mov_rr(R11, RSP);
+	let away = SWAP_R11_RSP
+		++ push_r(RAX)
+		++ load(RAX, R15, STORAGE_AT, 8)
+		++ store(R11, RAX, STACK_RESUME_AT, 8)
+		++ pop_r(RAX)
+		++ jump(stay.len());
+	let back = load(R11, R15, STORAGE_AT, 8) ++ store_constant_at(R11, STACK_RESUME_AT, 8, RUNNING);
+	load(R11, R15, HOST_AT, 8)
+		++ alu(TEST, R11, R11)
+		++ jump_on(EQUAL, away.len())
+		++ away
+		++ stay
+		++ body
+		++ load(R11, R15, HOST_AT, 8)
+		++ alu(TEST, R11, R11)
+		++ jump_on(EQUAL, back.len())
+		++ back
 }
 
 ideal fn foreign(function: Integer, kinds: list(Byte)) -> list(Byte) {
@@ -188,13 +220,19 @@ ideal fn arguments_moved(
 }
 
 ideal fn switched(entered: Integer, room: Integer) -> list(Byte) {
-	let away = load(RSP, RAX, STACK_TOP_AT, 8);
+	let top = load(R11, RAX, STACK_TOP_AT, 8);
+	let away = alu(TEST, R11, R11)
+		++ jump_on(UNEQUAL, top.len())
+		++ top
+		++ mov_rr(RSP, R11)
+		++ alu_ri(AND, RSP, 0xFFFFFFF0)
+		++ store(R12, R15, HOST_AT, 8);
 	mov_rr(R12, RSP)
-		++ load(R11, RAX, STACK_ENTERED_AT, 8)
+		++ load(R11, RAX, STACK_RESUME_AT, 8)
 		++ store(R11, R12, entered, 8)
-		++ store_constant_at(RAX, STACK_ENTERED_AT, 8, 1)
-		++ alu(TEST, R11, R11)
-		++ jump_on(UNEQUAL, away.len())
+		++ store_constant_at(RAX, STACK_RESUME_AT, 8, RUNNING)
+		++ alu_ri(CMP, R11, RUNNING)
+		++ jump_on(EQUAL, away.len())
 		++ away
 		++ lea(RSP, RSP, -room)
 }
@@ -202,7 +240,7 @@ ideal fn switched(entered: Integer, room: Integer) -> list(Byte) {
 ideal fn returned(entered: Integer) -> list(Byte) {
 	load(R10, R15, STORAGE_AT, 8)
 		++ load(R11, R12, entered, 8)
-		++ store(R11, R10, STACK_ENTERED_AT, 8)
+		++ store(R11, R10, STACK_RESUME_AT, 8)
 		++ mov_rr(RSP, R12)
 }
 
@@ -237,7 +275,8 @@ ideal fn entry(
 	let known = base
 		++ store(R11, R15, RUNTIME_AT, 8)
 		++ store_constant_at(R15, NOTHING_AT, 8, 0)
-		++ store_constant_at(R15, STORAGE_AT, 8, 0);
+		++ store_constant_at(R15, STORAGE_AT, 8, 0)
+		++ store_constant_at(R15, HOST_AT, 8, 0);
 	let ready = if context.len() == 0 {
 		known
 	} else {
