@@ -1,3 +1,4 @@
+use std::close::abandon;
 use std::crypto::digest::Digest;
 use std::crypto::x25519::x25519;
 use std::tls::aead::AES_128_GCM_SHA256;
@@ -407,11 +408,12 @@ impl Handshake {
 	}
 }
 
-impl<S> Client<S> {
+impl<S: Read + Write + Close> Client<S> {
 	fn start(stream: S, host: str) -> Result<Client<S>, TlsError> {
 		let random: array(u8, 32) = [0; 32];
 		let secret: array(u8, 32) = [0; 32];
 		if !fill_random(&mut random[0..32], 32) || !fill_random(&mut secret[0..32], 32) {
+			abandon(stream);
 			return refuse<Client<S>>(TlsError::NoRandomness());
 		}
 		Result::Ok(
@@ -419,6 +421,26 @@ impl<S> Client<S> {
 		)
 	}
 
+	fn over(stream: S, host: str, roots: &Roots) -> Result<Client<S>, TlsError> {
+		let started = Self::start(stream, host);
+		if started is Err {
+			return started;
+		}
+		(started as Ok).shaken(roots)
+	}
+
+	/// The client once its handshake is done; a failed handshake abandons the stream.
+	method shaken(roots: &Roots) -> Result<Client<S>, TlsError> {
+		let advanced = self.advance(roots);
+		if advanced is Err {
+			abandon(self);
+			return Result::Err(advanced as Err);
+		}
+		Result::Ok(self)
+	}
+}
+
+impl<S> Client<S> {
 	fn begin(stream: S, hello: ClientHello, host: str, now: Timestamp) -> Self {
 		let records = Records<S>::new(stream);
 		records.queue(HANDSHAKE, hello.message.as_str());
@@ -436,19 +458,6 @@ impl<S> Client<S> {
 	}
 
 	/// Runs a TLS 1.3 handshake for `host` over `stream`, checking the server's chain against `roots`.
-	fn over(stream: S, host: str, roots: &Roots) -> Result<Client<S>, TlsError> {
-		let started = Self::start(stream, host);
-		if started is Err {
-			return started;
-		}
-		(started as Ok).shaken(roots)
-	}
-
-	method shaken(roots: &Roots) -> Result<Client<S>, TlsError> {
-		self.advance(roots)?;
-		Result::Ok(self)
-	}
-
 	mut method& advance(roots: &Roots) -> Result<(), TlsError> {
 		if self.failure is Some {
 			return refuse<()>(TlsError::FailedBefore());
@@ -595,8 +604,9 @@ impl<S> Client<S> {
 		"TLS_CHACHA20_POLY1305_SHA256"
 	}
 
-	/// Sends close_notify, telling the server nothing more will be written.
-	mut method& close() -> Result<(), TlsError> {
+	/// Sends close_notify, telling the server nothing more will be written; called again while
+	/// the stream would block. `close()` then closes the stream under the connection.
+	mut method& notify_close() -> Result<(), TlsError> {
 		if self.failure is Some {
 			return refuse<()>(TlsError::FailedBefore());
 		}

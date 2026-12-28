@@ -1,3 +1,4 @@
+use std::close::abandon;
 use std::env::try_argument;
 use std::fs::read_file;
 use std::io_error::IoError;
@@ -58,18 +59,30 @@ fn main() -> Result<(), String> {
 	let port = u16::parse(try_argument(1).or("0")).or(0);
 	let roots = Roots::from_pem(read_file(try_argument(2).or("")).or(String::new()).as_str());
 	let host = try_argument(3).or("localhost");
-	let stream = TcpStream::connect(SocketAddrV4::loopback(port));
-	if stream is Err {
-		return Result::Err("connect: {(stream as Err)}");
+	let stream = match TcpStream::connect(SocketAddrV4::loopback(port)) {
+		Ok(stream) => stream,
+		Err(error) => {
+			return Result::Err("connect: {error}");
+		}
+	};
+	let client = match Client<Stutter>::start(Stutter { stream: stream, turn: 0 }, host) {
+		Ok(client) => client,
+		Err(error) => {
+			return Result::Err("{error}");
+		}
+	};
+	let talked = talk(&mut client, &roots);
+	if talked is Err {
+		abandon(client);
+		return talked;
 	}
-	let started = Client<Stutter>::start(Stutter { stream: stream as Ok, turn: 0 }, host);
-	if started is Err {
-		return Result::Err("{(started as Err)}");
-	}
-	let client = started as Ok;
-	let done = client.advance(&roots);
+	client.close().map_error(fn(error: IoError) -> String { "closing: {error}" })
+}
+
+fn talk(client: &mut Client<Stutter>, roots: &Roots) -> Result<(), String> {
+	let done = client.advance(roots);
 	while done is Err && (done as Err) is Io && ((done as Err) as Io).code == STALLED {
-		done = client.advance(&roots);
+		done = client.advance(roots);
 	}
 	if done is Err {
 		return Result::Err("{(done as Err)}");
@@ -97,9 +110,9 @@ fn main() -> Result<(), String> {
 	if got is Err {
 		return Result::Err("reading failed");
 	}
-	let closed = client.close();
+	let closed = client.notify_close();
 	while closed is Err && (closed as Err) is Io && ((closed as Err) as Io).code == STALLED {
-		closed = client.close();
+		closed = client.notify_close();
 	}
 	print("{line.as_str().trim()} with {client.suite()}, stuttering, closed {closed is Ok}\n");
 	Result::Ok(())

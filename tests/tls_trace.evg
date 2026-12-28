@@ -355,12 +355,12 @@ fn engine_replay() {
 		server_name: "rsa",
 	};
 	let now = Timestamp::from_unix(1577836800, 0).expect("2020");
-	let opened = Client<Replay>::begin(Replay::of(incoming), hello, "rsa", now).shaken(&roots);
+	let client = Client<Replay>::begin(Replay::of(incoming), hello, "rsa", now);
+	let opened = client.advance(&roots);
 	if opened is Err {
 		print("the RFC 8448 handshake failed: {(opened as Err)}\n");
 		return;
 	}
-	let client = opened as Ok;
 	let wanted = bytes(CLIENT_HELLO_RECORD);
 	wanted.push_str(bytes(CLIENT_FINISHED_RECORD).as_str());
 	same(
@@ -387,7 +387,7 @@ fn engine_replay() {
 	same("the server's application data", received.as_str(), APPLICATION_PAYLOAD);
 	print("then the server closed: {got is Ok}\n");
 	client.records.reader.source.sent = String::new();
-	client.close();
+	client.notify_close();
 	same(
 		"the client's close_notify",
 		client.records.reader.source.sent.as_str(),
@@ -411,12 +411,12 @@ fn dropped_after_data() {
 		server_name: "rsa",
 	};
 	let now = Timestamp::from_unix(1577836800, 0).expect("2020");
-	let opened = Client<Replay>::begin(Replay::of(incoming), hello, "rsa", now).shaken(&roots);
+	let client = Client<Replay>::begin(Replay::of(incoming), hello, "rsa", now);
+	let opened = client.advance(&roots);
 	if opened is Err {
 		print("the handshake before the drop failed: {(opened as Err)}\n");
 		return;
 	}
-	let client = opened as Ok;
 	let received: usize = 0;
 	let room: array(u8, 16) = [0; 16];
 	let got = client.read(&mut room[0..16], 16);
@@ -498,9 +498,9 @@ fn engine_stuttering() {
 	same("the stuttering server's application data", received.as_str(), APPLICATION_PAYLOAD);
 	print("then the stuttering server closed: {got is Ok}\n");
 	client.records.reader.source.sent = String::new();
-	let closed = client.close();
+	let closed = client.notify_close();
 	while closed is Err && (closed as Err) is Io && ((closed as Err) as Io).code == STALLED {
-		closed = client.close();
+		closed = client.notify_close();
 	}
 	same(
 		"the stuttering client's one close_notify",
@@ -620,12 +620,12 @@ fn updates(count: usize, jammed: bool) {
 		server_name: "rsa",
 	};
 	let now = Timestamp::from_unix(1577836800, 0).expect("2020");
-	let opened = Client<Replay>::begin(Replay::of(incoming), hello, "rsa", now).shaken(&roots);
+	let client = Client<Replay>::begin(Replay::of(incoming), hello, "rsa", now);
+	let opened = client.advance(&roots);
 	if opened is Err {
 		print("{count} key updates: the handshake failed: {(opened as Err)}\n");
 		return;
 	}
-	let client = opened as Ok;
 	client.records.reader.source.sent = String::new();
 	client.records.reader.source.jammed = jammed;
 	let room: array(u8, 64) = [0; 64];
@@ -677,9 +677,8 @@ fn update_before_data() {
 		server_name: "rsa",
 	};
 	let now = Timestamp::from_unix(1577836800, 0).expect("2020");
-	let client = Client<Replay>::begin(Replay::of(incoming), hello, "rsa", now)
-		.shaken(&roots)
-		.expect("the RFC handshake");
+	let client = Client<Replay>::begin(Replay::of(incoming), hello, "rsa", now);
+	client.advance(&roots).expect("the RFC handshake");
 	client.records.reader.source.sent = String::new();
 	client.records.reader.source.jammed = true;
 	let first = client.write("a");
@@ -743,7 +742,8 @@ fn engine_refused(name: str, incoming: String, host: str) {
 		server_name: "rsa",
 	};
 	let now = Timestamp::from_unix(1577836800, 0).expect("2020");
-	let opened = Client<Replay>::begin(Replay::of(incoming), hello, host, now).shaken(&roots);
+	let client = Client<Replay>::begin(Replay::of(incoming), hello, host, now);
+	let opened = client.advance(&roots);
 	if opened is Ok {
 		print("{name}: accepted\n");
 		return;
