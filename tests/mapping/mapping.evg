@@ -6,9 +6,21 @@ use std::result::Result;
 use std::shared_memory::Mapping;
 use std::shared_memory::SharedMemory;
 
-/// Counts distinct ranges, because growing the string while reading can
-/// insert a VMA under the kernel's cursor and show a line twice.
+/// Counts until two reads agree, because growing the string while reading
+/// moves VMAs under the kernel's cursor, duplicating or skipping a line.
 fn mapped() -> usize {
+	let last = counted();
+	for try in 0..5 {
+		let again = counted();
+		if again == last {
+			return last;
+		}
+		last = again;
+	}
+	last
+}
+
+fn counted() -> usize {
 	let maps = read_file("/proc/self/maps").expect("/proc/self/maps reads");
 	let seen = Vec<String>::new();
 	for line in maps.as_str().lines() {
