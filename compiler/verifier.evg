@@ -2609,12 +2609,29 @@ impl Verifier {
 		if count * stride != origin.size || spot.offset + self.extent(ty) > stride {
 			return 0;
 		}
-		self.alike_cells(
+		let same = self.alike_cells(
 			Spot { region: origin.array.region, offset: origin.array.offset + spot.offset },
 			stride,
 			count,
 			ty,
-		)
+		);
+		let at = self.walk.prover.figure(origin.index);
+		if same != 0 || at is None || (at as Some) < 0 || (at as Some).into_usize() >= count {
+			return same;
+		}
+		let cell = self.walk.found(
+			Spot {
+				region: origin.array.region,
+				offset: origin.array.offset + (at as Some).into_usize() * stride + spot.offset,
+			},
+			self.extent(ty),
+			Cell::VALUE,
+		);
+		if cell is None || self.model((cell as Some).ty) != self.model(ty) {
+			0
+		} else {
+			(cell as Some).term
+		}
 	}
 
 	mut method& unvalued(spot: Spot, ty: usize) -> bool {
@@ -4492,6 +4509,19 @@ impl Verifier {
 	}
 
 	mut method& spelled(whole: Inst) {
+		let info = *self.lowering.typing.evaluator.types.all.try_index(whole.ty).or_panic();
+		if info.kind == TypeInfo::ARRAY {
+			let stride = self.extent(info.of);
+			for i in 0..whole.count / stride {
+				let part = whole;
+				part.ty = info.of;
+				part.to.offset += i * stride;
+				part.list += i * stride;
+				part.count = stride;
+				self.literal(part);
+			}
+			return;
+		}
 		if self.model(whole.ty) != COMPOUND {
 			return;
 		}

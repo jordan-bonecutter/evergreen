@@ -4484,6 +4484,10 @@ impl Lowering {
 		if verdict is Some && (verdict as Some) {
 			return self.vouched(self.materialize(value, base, at), expected, at);
 		}
+		if verdict is Some && self.typing.evaluator.deep {
+			let textual = self.typing.evaluator.textual(expected, at);
+			self.fail(at, self.typing.evaluator.judged_refusal(value, expected, textual));
+		}
 		if base != 0 {
 			return self.refine(self.materialize(value, base, at), expected, at);
 		}
@@ -7244,9 +7248,14 @@ impl Lowering {
 		}
 		for i in 0..count {
 			let ty = self.operands.try_index(base + i).or_panic().ty;
-			if self.typing.kind(ty) != TypeInfo::REF
-				|| !self.typing.leafy(self.typing.pointee(ty))
-			{
+			let leafy = if self.typing.kind(ty) == TypeInfo::REF {
+				self.typing.leafy(self.typing.pointee(ty))
+			} else {
+				self.typing.leafy(ty)
+					&& (self.typing.kind(ty) != TypeInfo::STRUCT
+						|| self.typing.evaluator.copies(ty))
+			};
+			if !leafy {
 				return false;
 			}
 		}
