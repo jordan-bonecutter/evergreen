@@ -133,7 +133,7 @@ fn declared_here(verifier: &Verifier, slot: usize, at: usize) -> bool {
 		.or_panic().slots
 		.try_index(slot)
 		.or_panic();
-	let sources = &verifier.lowering.typing.evaluator.sources;
+	let sources = &verifier.lowering.typing.evaluator.modules.sources;
 	storage.at == 0
 		|| sources.place(storage.at).as_str().starts_with(line_of(sources.place(at).as_str()))
 }
@@ -240,7 +240,7 @@ fn told(verifier: &mut Verifier, spot: Spot, size: usize, step: usize) -> String
 		return "; nothing known here implies it";
 	}
 	let inst = *(found as Some);
-	let place = verifier.lowering.typing.evaluator.sources.place(located(verifier, step));
+	let place = verifier.lowering.typing.evaluator.modules.sources.place(located(verifier, step));
 	let named = spot_named(verifier, spot, size);
 	let what = if named.len() == 0 { "what it reads" } else { named.as_str() };
 	if inst.kind == Inst::CALL {
@@ -248,7 +248,7 @@ fn told(verifier: &mut Verifier, spot: Spot, size: usize, step: usize) -> String
 		let callee = if function is Some {
 			verifier.lowering.typing.spoken(*(function as Some), inst.at)
 		} else {
-			spoken_at(&verifier.lowering.typing.evaluator.sources, inst.at)
+			spoken_at(&verifier.lowering.typing.evaluator.modules.sources, inst.at)
 		};
 		if spot.region == inst.to.slot {
 			return "; {what} comes from the call to `{callee}` at {place}, and only its `ensures` says what that is";
@@ -262,11 +262,11 @@ fn told(verifier: &mut Verifier, spot: Spot, size: usize, step: usize) -> String
 		return "; {what} was written by the call to `{callee}` at {place}{note}";
 	}
 	let inside = written_inside(verifier, step, spot.region);
-	let there = verifier.lowering.typing.evaluator.sources.place(
+	let there = verifier.lowering.typing.evaluator.modules.sources.place(
 		if inside != 0 { inside } else { located(verifier, step) }
 	);
 	if inst.kind == Inst::IF {
-		let condition = verifier.lowering.typing.evaluator.sources.place(
+		let condition = verifier.lowering.typing.evaluator.modules.sources.place(
 			located_before(verifier, step)
 		);
 		return "; {what} differs between the branches of the `if` at {condition}";
@@ -411,8 +411,8 @@ fn followed(verifier: &mut Verifier, callee: usize, plot: Plot) -> String {
 }
 
 fn owned(verifier: &Verifier, at: usize) -> bool {
-	verifier.lowering.typing.evaluator.roots.owns(
-		verifier.lowering.typing.evaluator.sources.file_at(at).path
+	verifier.lowering.typing.evaluator.modules.roots.owns(
+		verifier.lowering.typing.evaluator.modules.sources.file_at(at).path
 	)
 }
 
@@ -435,7 +435,7 @@ fn noted(
 	} else {
 		""
 	};
-	"\n{verifier.lowering.typing.evaluator.sources.place(at)}: note: `{writer}` writes it here{how}"
+	"\n{verifier.lowering.typing.evaluator.modules.sources.place(at)}: note: `{writer}` writes it here{how}"
 }
 
 fn spot_named(verifier: &mut Verifier, spot: Spot, size: usize) -> String {
@@ -728,7 +728,7 @@ fn contracted(verifier: &mut Verifier, contract: usize, known: &mut Vec<KnownTer
 }
 
 fn written(verifier: &Verifier, name: str, at: usize, site: usize) -> bool {
-	let sources = &verifier.lowering.typing.evaluator.sources;
+	let sources = &verifier.lowering.typing.evaluator.modules.sources;
 	if name.len == 0 || at == 0 || sources.file_at(at).start != sources.file_at(site).start {
 		return false;
 	}
@@ -736,7 +736,7 @@ fn written(verifier: &Verifier, name: str, at: usize, site: usize) -> bool {
 }
 
 fn stated_at(verifier: &Verifier, at: usize) -> String {
-	let file = verifier.lowering.typing.evaluator.sources.file_at(at);
+	let file = verifier.lowering.typing.evaluator.modules.sources.file_at(at);
 	let start = at - file.start;
 	while start != 0 && file.text.try_slice(start - 1, start).or_panic()[0] != '\n' {
 		start -= 1;
@@ -905,7 +905,7 @@ fn meaning(verifier: &mut Verifier, at: usize, holder: usize) -> String {
 }
 
 fn patterned_at(verifier: &Verifier, at: usize) -> bool {
-	let file = verifier.lowering.typing.evaluator.sources.file_at(at);
+	let file = verifier.lowering.typing.evaluator.modules.sources.file_at(at);
 	let before = file.text.try_slice(0, at - file.start).or_panic();
 	let k = before.len;
 	while k != 0 {

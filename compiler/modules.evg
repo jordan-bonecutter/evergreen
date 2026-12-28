@@ -1,0 +1,59 @@
+use inputs::consumed;
+use packages::Packages;
+use path::join;
+use roots::Roots;
+use sources::Sources;
+use std::map::HashMap;
+
+type Modules = struct {
+	sources: Sources;
+	roots: Roots;
+	packages: Packages;
+	by_path: HashMap(str, usize);
+	own: Vec<usize>;
+	prelude: usize;
+	unsaved: HashMap(str, str);
+};
+
+impl Modules {
+	fn new(roots: Roots) -> Self {
+		Self {
+			sources: Sources::new(),
+			roots: roots,
+			packages: Packages::new(),
+			by_path: HashMap(str, usize)::new(),
+			own: Vec<usize>::new(),
+			prelude: 0,
+			unsaved: HashMap(str, str)::new(),
+		}
+	}
+
+	method& package_files(home: str) -> Vec<str> {
+		let files = Vec<str>::new();
+		let named = HashMap(str, bool)::new();
+		let directory = Option<str>::Some(home);
+		while directory is Some {
+			let shelves = self.roots.shelves((directory as Some));
+			for i in 0..shelves.len {
+				self.shelf_files(shelves[i], &mut named, &mut files);
+			}
+			directory = self.roots.after((directory as Some));
+		}
+		files
+	}
+
+	method& shelf_files(shelf: str, named: &mut HashMap(str, bool), files: &mut Vec<str>) {
+		let listed = if shelf.len == 0 { "." } else { shelf };
+		let found = Vec<str>::new();
+		consumed("folder", listed);
+		self.roots.files_in(listed, &mut found);
+		found.sort();
+		for i in 0..found.len {
+			let name = found[i].after(usize::min(listed.len + 1, found[i].len));
+			if !named.contains(&name) {
+				named.insert(name, true);
+				files.push(join(shelf, name));
+			}
+		}
+	}
+}

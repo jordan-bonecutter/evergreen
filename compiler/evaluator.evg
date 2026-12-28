@@ -1,7 +1,6 @@
 use arithmetic::operate;
 use arithmetic::same;
 use arithmetic::unknown;
-use builtin;
 use builtins::builtin_call;
 use builtins::builtin_table;
 use builtins::writes;
@@ -14,7 +13,6 @@ use declared::Declared;
 use doc_comment::DocComment;
 use encode::encode;
 use field::Field;
-use flow;
 use folds::computed;
 use head::Head;
 use inputs::consumed;
@@ -35,12 +33,10 @@ use module_hint::module_name;
 use node::*;
 use op_info::OpInfo;
 use operator::*;
-use packages::Packages;
 use packages::defines_main;
 use parser::Parser;
 use path::join;
 use path::parent;
-use path::real;
 use placed::Placed;
 use remembered::Remembered;
 use roots::Roots;
@@ -49,7 +45,6 @@ use scopes::item_name;
 use signature::Signature;
 use slot::Slot;
 use spelling::Spelling;
-use sources::Sources;
 use span::Span;
 use std::fs::is_directory;
 use std::map::HashMap;
@@ -59,7 +54,6 @@ use tree::Tree;
 use type_info::TypeInfo;
 use types::Types;
 use value::Value;
-use variants;
 use whole::Whole;
 use glue::close_glue;
 use home::Home;
@@ -69,13 +63,14 @@ use trait_homes::home_member;
 use trait_homes::home_uncovered;
 use trait_homes::housed;
 use trait_homes::register_homes;
+use modules::Modules;
 
 const UNUSUAL = 1;
 
 const LITERAL_STEPS: usize = 1 << 20;
 
 type Evaluator = struct {
-	sources: Sources;
+	modules: Modules;
 	tree: Tree;
 	types: Types;
 	scopes: Scopes;
@@ -114,14 +109,9 @@ type Evaluator = struct {
 	templates: HashMap(usize, usize);
 	canonical: bool;
 	ops: Vec<OpInfo>;
-	modules: HashMap(str, usize);
-	own: Vec<usize>;
-	packages: Packages;
 	builtins: HashMap(str, Value);
 	memo: Memo;
 	resolved: HashMap(Mention, Remembered);
-	roots: Roots;
-	prelude: usize;
 	flow: usize;
 	returned: Value;
 	tentative: bool;
@@ -149,7 +139,6 @@ type Evaluator = struct {
 	constant_scope: usize;
 	blame: usize;
 	applied: usize;
-	unsaved: HashMap(str, str);
 	homes: Vec<Home>;
 	housings: HashMap(Applied, usize);
 	home_scopes: HashMap(Applied, usize);
@@ -164,7 +153,7 @@ impl Evaluator {
 		let types = Types::new();
 		let builtins = builtin_table(&mut types);
 		let evaluator = Self {
-			sources: Sources::new(),
+			modules: Modules::new(roots),
 			tree: Tree::new(),
 			ideals: 0,
 			frame: 0,
@@ -203,14 +192,9 @@ impl Evaluator {
 			templates: HashMap(usize, usize)::new(),
 			canonical: false,
 			ops: Vec<OpInfo>::new(),
-			modules: HashMap(str, usize)::new(),
-			own: Vec<usize>::new(),
-			packages: Packages::new(),
 			builtins: builtins,
 			memo: Memo::new(),
 			resolved: HashMap(Mention, Remembered)::new(),
-			roots: roots,
-			prelude: 0,
 			flow: flow::NEXT,
 			returned: Value::Unit(),
 			tentative: false,
@@ -238,7 +222,6 @@ impl Evaluator {
 			constant_scope: 0,
 			blame: 0,
 			applied: 0,
-			unsaved: HashMap(str, str)::new(),
 			homes: Vec<Home>::new(),
 			housings: HashMap(Applied, usize)::new(),
 			home_scopes: HashMap(Applied, usize)::new(),
@@ -273,7 +256,7 @@ impl Evaluator {
 	}
 
 	method& fail(at: usize, message: String) -> never {
-		self.sources.fail(if self.blame == 0 { at } else { self.blame }, message)
+		self.modules.sources.fail(if self.blame == 0 { at } else { self.blame }, message)
 	}
 
 	mut method& error(at: usize, message: String) -> Value {
@@ -419,8 +402,8 @@ impl Evaluator {
 
 	mut method& load(path: str, at: usize) -> usize {
 		let scope = self.opened(path, at);
-		if self.roots.owns(path) && !self.own.contains(&scope) {
-			self.own.push(scope);
+		if self.modules.roots.owns(path) && !self.modules.own.contains(&scope) {
+			self.modules.own.push(scope);
 		}
 		scope
 	}
@@ -432,78 +415,52 @@ impl Evaluator {
 	}
 
 	mut method& used(scope: usize) {
-		let ideal = self.packages.ideal.get(&scope);
+		let ideal = self.modules.packages.ideal.get(&scope);
 		if ideal is Some && *(ideal as Some) {
 			self.ideals += 1;
-			self.packages.ideal.insert(scope, false);
+			self.modules.packages.ideal.insert(scope, false);
 		}
 	}
 
 	mut method& unused(path: str, at: usize) -> usize {
-		let found = self.modules.get(&path);
+		let found = self.modules.by_path.get(&path);
 		if found is Some {
 			return *(found as Some);
 		}
-		let place = self.roots.located(path);
-		let known = self.modules.get(&place);
+		let place = self.modules.roots.located(path);
+		let known = self.modules.by_path.get(&place);
 		let scope = if known is Some { *(known as Some) } else { self.parsed(path, at) };
-		self.modules.insert(path, scope);
-		self.modules.insert(place, scope);
-		if !self.packages.paths.contains(&scope) {
-			self.packages.paths.insert(scope, path);
+		self.modules.by_path.insert(path, scope);
+		self.modules.by_path.insert(place, scope);
+		if !self.modules.packages.paths.contains(&scope) {
+			self.modules.packages.paths.insert(scope, path);
 		}
 		scope
 	}
 
 	mut method& package(directory: str, at: usize) -> usize {
-		let home = self.roots.package_home(directory);
-		let known = self.packages.numbers.get(&home);
+		let home = self.modules.roots.package_home(directory);
+		let known = self.modules.packages.numbers.get(&home);
 		if known is Some {
 			return *(known as Some);
 		}
-		let package = self.packages.numbers.len() + 1;
-		self.packages.numbers.insert(home, package);
-		let files = self.package_files(home);
+		let package = self.modules.packages.numbers.len() + 1;
+		self.modules.packages.numbers.insert(home, package);
+		let files = self.modules.package_files(home);
 		for i in 0..files.len {
 			if !defines_main(self.unnoted_text_of(files[i], at)) {
 				let scope = self.unused(files[i], at);
-				if !self.roots.library && self.roots.owns(files[i]) && !self.own.contains(&scope) {
+				if !self.modules.roots.library
+					&& self.modules.roots.owns(files[i])
+					&& !self.modules.own.contains(&scope)
+				{
 					self.used(scope);
-					self.own.push(scope);
+					self.modules.own.push(scope);
 				}
 				self.declare(package, scope);
 			}
 		}
 		package
-	}
-
-	method& package_files(home: str) -> Vec<str> {
-		let files = Vec<str>::new();
-		let named = HashMap(str, bool)::new();
-		let directory = Option<str>::Some(home);
-		while directory is Some {
-			let shelves = self.roots.shelves((directory as Some));
-			for i in 0..shelves.len {
-				self.shelf_files(shelves[i], &mut named, &mut files);
-			}
-			directory = self.roots.after((directory as Some));
-		}
-		files
-	}
-
-	method& shelf_files(shelf: str, named: &mut HashMap(str, bool), files: &mut Vec<str>) {
-		let listed = if shelf.len == 0 { "." } else { shelf };
-		let found = Vec<str>::new();
-		consumed("folder", listed);
-		self.roots.files_in(listed, &mut found);
-		found.sort();
-		for i in 0..found.len {
-			let name = found[i].after(usize::min(listed.len + 1, found[i].len));
-			if !named.contains(&name) {
-				named.insert(name, true);
-				files.push(join(shelf, name));
-			}
-		}
 	}
 
 	mut method& declare(package: usize, scope: usize) {
@@ -515,30 +472,30 @@ impl Evaluator {
 			if self.tree.nodes.try_index(item).or_panic().kind != USE {
 				let name = item_name(&self.tree, item);
 				let key = Declared { package: package, name: name };
-				let earlier = self.packages.items.get(&key);
+				let earlier = self.modules.packages.items.get(&key);
 				if earlier is Some {
-					let first = *self.packages.paths.index(earlier as Some);
+					let first = *self.modules.packages.paths.index(earlier as Some);
 					self.fail(
 						self.at(item),
 						"`{name}` is declared in {first} and again here; the files of a directory are one module, with one item of each name",
 					);
 				}
-				self.packages.items.insert(key, scope);
+				self.modules.packages.items.insert(key, scope);
 			}
 		}
 	}
 
 	mut method& package_member(file: usize, name: str, at: usize) -> Option<Value> {
-		let known = self.packages.homes.get(&file);
+		let known = self.modules.packages.homes.get(&file);
 		if known is Some {
 			return self.package_item(*(known as Some), name, file, at);
 		}
-		let path = self.packages.paths.get(&file);
-		if path is None || *(path as Some) == self.roots.lone {
+		let path = self.modules.packages.paths.get(&file);
+		if path is None || *(path as Some) == self.modules.roots.lone {
 			return Option::None();
 		}
 		let package = self.package(parent(*(path as Some)), at);
-		self.packages.homes.insert(file, package);
+		self.modules.packages.homes.insert(file, package);
 		self.package_item(package, name, file, at)
 	}
 
@@ -558,7 +515,7 @@ impl Evaluator {
 		besides: usize,
 		at: usize,
 	) -> Option<Value> {
-		let found = self.packages.items.get(&Declared { package: package, name: name });
+		let found = self.modules.packages.items.get(&Declared { package: package, name: name });
 		let declaring = if found is Some { *(found as Some) } else { 0 };
 		if declaring == 0 || declaring == besides || self.is_qualified(declaring, name) {
 			return Option::None();
@@ -569,9 +526,9 @@ impl Evaluator {
 
 	mut method& parsed(path: str, at: usize) -> usize {
 		let text = self.text_of(path, at);
-		let start = self.sources.add(path, text);
+		let start = self.modules.sources.add(path, text);
 		let lexer = Lexer {
-			sources: &self.sources,
+			sources: &self.modules.sources,
 			text: text,
 			start: start,
 			tokens: Vec<Token>::new(),
@@ -579,7 +536,7 @@ impl Evaluator {
 		};
 		lexer.all();
 		let parser = Parser {
-			sources: &self.sources,
+			sources: &self.modules.sources,
 			tree: &mut self.tree,
 			tokens: lexer.tokens,
 			docs: lexer.docs,
@@ -594,15 +551,15 @@ impl Evaluator {
 			holed: false,
 			origins: Vec<usize>::new(),
 			marks: Marks::off(),
-			cfg: Option<Cfg>::Some(Cfg::of(&self.roots)),
+			cfg: Option<Cfg>::Some(Cfg::of(&self.modules.roots)),
 		};
 		let first = self.tree.nodes.len;
 		let items = parser.file();
 		let table = self.unrepeated(self.scopes.table(&self.tree, items, false));
 		let scope = self.scopes.open(0, table);
-		self.packages.ideal.insert(scope, parser.ideal);
+		self.modules.packages.ideal.insert(scope, parser.ideal);
 		register_homes(self, items, scope);
-		if self.roots.owns(path) {
+		if self.modules.roots.owns(path) {
 			self.named_results(first, items, scope);
 		}
 		scope
@@ -719,7 +676,9 @@ impl Evaluator {
 			value = self.enter(directory, name, at);
 			if value is None {
 				let package = self.package(directory, at);
-				let found = self.packages.items.get(&Declared { package: package, name: name });
+				let found = self.modules.packages.items.get(
+					&Declared { package: package, name: name }
+				);
 				return if found is Some { *(found as Some) } else { 0 };
 			}
 			i += 1;
@@ -732,18 +691,18 @@ impl Evaluator {
 	}
 
 	method& text_of(path: str, at: usize) -> str {
-		if !self.unsaved.contains(&path) {
+		if !self.modules.unsaved.contains(&path) {
 			consumed("file", path);
 		}
 		self.unnoted_text_of(path, at)
 	}
 
 	method& unnoted_text_of(path: str, at: usize) -> str {
-		let unsaved = self.unsaved.get(&path);
+		let unsaved = self.modules.unsaved.get(&path);
 		if unsaved is Some {
 			return *(unsaved as Some);
 		}
-		let file = self.roots.text(path);
+		let file = self.modules.roots.text(path);
 		if file is Err {
 			self.fail(at, "cannot read {path}: {(file as Err)}");
 		}
@@ -1466,21 +1425,21 @@ impl Evaluator {
 
 	mut method& root(name: str, at: usize) -> Option<Value> {
 		if name == "core" {
-			return Option::Some(Value::Directory(self.roots.core));
+			return Option::Some(Value::Directory(self.modules.roots.core));
 		}
 		if name == "std" {
-			return Option::Some(Value::Directory(self.roots.std));
+			return Option::Some(Value::Directory(self.modules.roots.std));
 		}
 		if name == "machine" {
-			return Option::Some(Value::Directory(self.roots.machine));
+			return Option::Some(Value::Directory(self.modules.roots.machine));
 		}
 		if name == "platform" {
-			return Option::Some(Value::Directory(self.roots.platform));
+			return Option::Some(Value::Directory(self.modules.roots.platform));
 		}
 		if name == "main" {
 			return Option::Some(self.root_package(at));
 		}
-		let found = self.enter(self.roots.program, name, at);
+		let found = self.enter(self.modules.roots.program, name, at);
 		if at != 0 && found is Some && (found as Some) is Module {
 			self.outside_root(name, at);
 		}
@@ -1491,11 +1450,11 @@ impl Evaluator {
 	}
 
 	mut method& requirement_root(name: str, at: usize) -> Option<Value> {
-		let requirement = self.roots.requirement(name);
+		let requirement = self.modules.roots.requirement(name);
 		if requirement is None {
 			return Option::None();
 		}
-		let folder = (requirement as Some).folder(self.roots.cache).leak().as_str();
+		let folder = (requirement as Some).folder(self.modules.roots.cache).leak().as_str();
 		if !is_directory(folder) {
 			return Option::Some(
 				self.error(
@@ -1509,48 +1468,48 @@ impl Evaluator {
 
 	mut method& root_package(at: usize) -> Value {
 		if at == 0 {
-			return Value::Directory(self.roots.program);
+			return Value::Directory(self.modules.roots.program);
 		}
-		if self.roots.library {
+		if self.modules.roots.library {
 			self.fail(at, "a library has no root package for `main::` to name");
 		}
-		if self.roots.lone.len != 0 {
+		if self.modules.roots.lone.len != 0 {
 			self.fail(
 				at,
 				"`main::` names a program's root package, and a lone file has none: make the program a directory whose entry is `main.evg`",
 			);
 		}
-		let directory = join(self.roots.program, "main");
-		if self.roots.has_folder(directory) {
+		let directory = join(self.modules.roots.program, "main");
+		if self.modules.roots.has_folder(directory) {
 			self.fail(
 				at,
 				"`main` names the root package, so the directory {directory} can never be reached: rename it",
 			);
 		}
-		if parent(self.sources.file_at(at).path) == self.roots.program {
+		if parent(self.modules.sources.file_at(at).path) == self.modules.roots.program {
 			self.fail(
 				at,
 				"this file is in the root package, where `main::` names its own package: write the path without it",
 			);
 		}
-		Value::Directory(self.roots.program)
+		Value::Directory(self.modules.roots.program)
 	}
 
 	mut method& outside_root(name: str, at: usize) {
-		if self.roots.library {
+		if self.modules.roots.library {
 			return;
 		}
-		let from = self.sources.file_at(at).path;
-		if !self.roots.owns(from) {
+		let from = self.modules.sources.file_at(at).path;
+		if !self.modules.roots.owns(from) {
 			return;
 		}
-		if self.roots.lone.len != 0 {
+		if self.modules.roots.lone.len != 0 {
 			self.fail(
 				at,
-				"`{name}` is a file beside the lone program {self.roots.lone}, which takes in nothing of its directory: make the program a directory whose entry is `main.evg`",
+				"`{name}` is a file beside the lone program {self.modules.roots.lone}, which takes in nothing of its directory: make the program a directory whose entry is `main.evg`",
 			);
 		}
-		if parent(from) != self.roots.program {
+		if parent(from) != self.modules.roots.program {
 			self.fail(
 				at,
 				"`{name}` is in the root package, which a subdirectory names as `main::{name}`",
@@ -1563,7 +1522,7 @@ impl Evaluator {
 			return;
 		}
 		let name = self.name_of(self.tree.item(path, 1));
-		let found = self.enter(self.roots.program, name, at);
+		let found = self.enter(self.modules.roots.program, name, at);
 		if found is None {
 			return;
 		}
@@ -1573,7 +1532,7 @@ impl Evaluator {
 				"`main` names only the root package's own items; the directory `{name}` is written `{name}::` from anywhere in the program",
 			);
 		}
-		let file = self.packages.paths.get(&(found as Some).id());
+		let file = self.modules.packages.paths.get(&(found as Some).id());
 		if file is Some && defines_main(self.unnoted_text_of(*(file as Some), at)) {
 			self.fail(
 				at,
@@ -1583,23 +1542,23 @@ impl Evaluator {
 	}
 
 	mut method& enter(directory: str, name: str, at: usize) -> Option<Value> {
-		let shelves = self.roots.shelves(directory);
+		let shelves = self.modules.roots.shelves(directory);
 		for i in 0..shelves.len {
 			let inner = join(shelves[i], name);
 			let file = "{inner}.evg".leak().as_str();
 			consumed("probe", file);
 			consumed("probe", inner);
-			if self.modules.contains(&file)
-				|| self.unsaved.contains(&file)
-				|| self.roots.has_file(file)
+			if self.modules.by_path.contains(&file)
+				|| self.modules.unsaved.contains(&file)
+				|| self.modules.roots.has_file(file)
 			{
 				return Option::Some(Value::Module(self.load(file, at)));
 			}
-			if self.roots.has_folder(inner) {
+			if self.modules.roots.has_folder(inner) {
 				return Option::Some(Value::Directory(inner));
 			}
 		}
-		let next = self.roots.after(directory);
+		let next = self.modules.roots.after(directory);
 		if next is Some {
 			return self.enter((next as Some), name, at);
 		}
@@ -1636,8 +1595,8 @@ impl Evaluator {
 
 	method& unoffered(value: Value, name: str) -> String {
 		if value is Directory
-			&& parent(value as Directory) == self.roots.program
-			&& self.roots.requirement(path::name(value as Directory)) is Some
+			&& parent(value as Directory) == self.modules.roots.program
+			&& self.modules.roots.requirement(path::name(value as Directory)) is Some
 		{
 			return "there is no `{name}` here: the folder {value as Directory} beside the program hides the module `{path::name(value as Directory)}` that evg.mod requires";
 		}
@@ -1676,7 +1635,7 @@ impl Evaluator {
 		while self.scopes.all.try_index(outer).or_panic().parent != 0 {
 			outer = (self.scopes.all.try_index(outer) as Some).parent;
 		}
-		self.own.contains(&outer)
+		self.modules.own.contains(&outer)
 	}
 
 	method& hidden(id: usize, name: str) -> bool {
@@ -3336,7 +3295,7 @@ impl Evaluator {
 
 	/// `platform::file::name`, when the platform has that file and it has that function.
 	mut method& platform_function(file: str, name: str) -> Option<usize> {
-		let found = self.enter(self.roots.platform, file, 0);
+		let found = self.enter(self.modules.roots.platform, file, 0);
 		if !(found is Some && (found as Some) is Module) {
 			return Option::None();
 		}
@@ -3346,12 +3305,12 @@ impl Evaluator {
 	/// `platform::name`'s scope when the program lowered one of its operations; a module the
 	/// program never reached, or reached without lowering an operation of it, does not count.
 	method& operating_module(name: str) -> Option<usize> {
-		let directory = self.roots.platform;
+		let directory = self.modules.roots.platform;
 		while true {
-			let shelves = self.roots.shelves(directory);
+			let shelves = self.modules.roots.shelves(directory);
 			for i in 0..shelves.len {
 				let file = "{join(shelves[i], name)}.evg";
-				let found = self.modules.get(&file.as_str());
+				let found = self.modules.by_path.get(&file.as_str());
 				if found is Some {
 					let scope = *(found as Some);
 					for at in 0..self.ops.len {
@@ -3363,7 +3322,7 @@ impl Evaluator {
 					return Option::None();
 				}
 			}
-			let next = self.roots.after(directory);
+			let next = self.modules.roots.after(directory);
 			if next is None {
 				return Option::None();
 			}
@@ -3517,10 +3476,13 @@ impl Evaluator {
 	}
 
 	mut method& prelude_scope(at: usize) -> usize {
-		if self.prelude == 0 {
-			self.prelude = self.load(self.roots.file_in(self.roots.core, "prelude.evg"), at);
+		if self.modules.prelude == 0 {
+			self.modules.prelude = self.load(
+				self.modules.roots.file_in(self.modules.roots.core, "prelude.evg"),
+				at,
+			);
 		}
-		self.prelude
+		self.modules.prelude
 	}
 
 	method& unrepeated(table: usize) -> usize {
@@ -4317,8 +4279,8 @@ impl Evaluator {
 					"nothing proves an operation's `ensures`, so the operation says `by \{trustme\}`",
 				);
 			}
-			let home = self.roots.homed(self.sources.file_at(self.at(body)).path);
-			if !self.roots.targets(home) {
+			let home = self.modules.roots.homed(self.modules.sources.file_at(self.at(body)).path);
+			if !self.modules.roots.targets(home) {
 				self.fail(
 					self.at(body),
 					"an operation is declared under `machines/` or `platforms/`, not here",
@@ -4337,7 +4299,7 @@ impl Evaluator {
 					"nothing proves an operation's `corners:`, so the operation says `by \{trustme\}`",
 				);
 			}
-			(self.ops.try_index(op) as Some).raw = self.roots.outside(home)
+			(self.ops.try_index(op) as Some).raw = self.modules.roots.outside(home)
 				&& !self.tree.declarations.try_index(declaration).or_panic().trusted;
 		}
 		self.functions.try_index(id).or_panic().op = Option<usize>::Some(op);
@@ -5219,8 +5181,8 @@ impl Evaluator {
 				.try_index(self.scopes.all.try_index(scope).or_panic().table)
 				.or_panic().list;
 			if self.tree.count(list) != 0 {
-				return self.roots.spoken(
-					self.sources.file_at(self.at(self.tree.item(list, 0))).path
+				return self.modules.roots.spoken(
+					self.modules.sources.file_at(self.at(self.tree.item(list, 0))).path
 				);
 			}
 			scope = (self.scopes.all.try_index(scope) as Some).parent;
@@ -6197,7 +6159,8 @@ impl Evaluator {
 		}
 		let told = self.keeping
 			&& (declared.prop
-				|| (declared.ideal && self.roots.owns(self.sources.file_at(at).path)));
+				|| (declared.ideal
+					&& self.modules.roots.owns(self.modules.sources.file_at(at).path)));
 		let named = if told { self.spelled_call(declared.name, count) } else { String::new() };
 		let made = self.call(callee.id(), count, at);
 		if told {

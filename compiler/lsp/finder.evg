@@ -56,16 +56,16 @@ impl Finder {
 	fn open(path: str, loaded: str, live: str, documents: &Documents, root: &Root) -> Self {
 		let evaluator = root.evaluator();
 		for i in 0..documents.paths.len {
-			evaluator.unsaved.insert(
+			evaluator.modules.unsaved.insert(
 				documents.paths[i],
 				documents.texts.try_index(i).or_panic().as_str(),
 			);
 		}
 		let nodes = evaluator.tree.nodes.len;
 		let declarations = evaluator.tree.declarations.len;
-		let start = evaluator.sources.add(path, loaded);
+		let start = evaluator.modules.sources.add(path, loaded);
 		let lexer = Lexer {
-			sources: &evaluator.sources,
+			sources: &evaluator.modules.sources,
 			text: loaded,
 			start: start,
 			tokens: Vec<Token>::new(),
@@ -73,7 +73,7 @@ impl Finder {
 		};
 		lexer.all();
 		let parser = Parser {
-			sources: &evaluator.sources,
+			sources: &evaluator.modules.sources,
 			tree: &mut evaluator.tree,
 			tokens: lexer.tokens,
 			docs: lexer.docs,
@@ -88,14 +88,14 @@ impl Finder {
 			holed: false,
 			origins: Vec<usize>::new(),
 			marks: Marks::off(),
-			cfg: Option<Cfg>::Some(Cfg::of(&evaluator.roots)),
+			cfg: Option<Cfg>::Some(Cfg::of(&evaluator.modules.roots)),
 		};
 		let items = parser.file();
 		let table = evaluator.scopes.table(&evaluator.tree, items, false);
 		let module = evaluator.scopes.open(0, table);
-		evaluator.modules.insert(path, module);
-		evaluator.packages.paths.insert(module, path);
-		let source = *evaluator.sources.files.last();
+		evaluator.modules.by_path.insert(path, module);
+		evaluator.modules.packages.paths.insert(module, path);
+		let source = *evaluator.modules.sources.files.last();
 		let node_count = evaluator.tree.nodes.len - nodes;
 		let declaration_count = evaluator.tree.declarations.len - declarations;
 		let finder = Self {
@@ -171,7 +171,7 @@ impl Finder {
 			to += 1;
 		}
 		let lexer = Lexer {
-			sources: &self.evaluator.sources,
+			sources: &self.evaluator.modules.sources,
 			text: self.live.try_slice(from, to).or_panic(),
 			start: self.source.start + from,
 			tokens: Vec<Token>::new(),
@@ -299,7 +299,7 @@ impl Finder {
 		let declared = self.evaluator.tree.declarations
 			.try_index(Function::of(&found).declaration)
 			.or_panic().at;
-		let file = *self.evaluator.sources.file_at(declared);
+		let file = *self.evaluator.modules.sources.file_at(declared);
 		let mapped = analysis.mapped(file.path, file.text, declared - file.start)?;
 		analysis.writes_at(file.path, mapped)
 	}
@@ -394,7 +394,7 @@ impl Finder {
 	}
 
 	mut method& declared_at(spot: Spot, analysis: &Analysis) -> Option<Target> {
-		let live = self.evaluator.unsaved.get(&spot.path);
+		let live = self.evaluator.modules.unsaved.get(&spot.path);
 		let at: Option<usize> = if live is Some {
 			analysis.unmapped(spot.path, *(live as Some), spot.at)
 		} else {
@@ -492,16 +492,16 @@ impl Finder {
 
 	method& location(target: Target) -> Location {
 		if target.is_module() {
-			return Location::of(&self.evaluator.sources, target.at, 0);
+			return Location::of(&self.evaluator.modules.sources, target.at, 0);
 		}
 		let name = self.name_of(target.node);
-		let file = *self.evaluator.sources.file_at(target.at);
+		let file = *self.evaluator.modules.sources.file_at(target.at);
 		let at = file.start + word_position(file.text, target.at - file.start, name);
-		Location::of(&self.evaluator.sources, at, name.len)
+		Location::of(&self.evaluator.modules.sources, at, name.len)
 	}
 
 	method& declared(target: Target) -> str {
-		let file = *self.evaluator.sources.file_at(target.at);
+		let file = *self.evaluator.modules.sources.file_at(target.at);
 		if target.is_module() {
 			return file.path;
 		}
@@ -523,14 +523,14 @@ impl Finder {
 			let directory = self.directory_of(target);
 			return "module `{name(directory)}`, the directory `{directory}`\n\n";
 		}
-		let file = self.evaluator.sources.file_at(target.at).path;
+		let file = self.evaluator.modules.sources.file_at(target.at).path;
 		let called = name(file);
 		let stem = if called.ends_with(".evg") { called.slice(0, called.len - 4) } else { called };
 		"module `{stem}`, the file `{file}`\n\n"
 	}
 
 	method& doc_of(target: Target) -> String {
-		let file = *self.evaluator.sources.file_at(target.at);
+		let file = *self.evaluator.modules.sources.file_at(target.at);
 		let found = *self.evaluator.tree.nodes.try_index(target.node).or_panic();
 		doc_text(file.text, found.at - file.start)
 	}
@@ -1243,7 +1243,9 @@ impl Finder {
 	}
 
 	mut method& directory_target(directory: str) -> Option<Target> {
-		let listed = self.evaluator.package_files(self.evaluator.roots.package_home(directory));
+		let listed = self.evaluator.modules.package_files(
+			self.evaluator.modules.roots.package_home(directory)
+		);
 		let files = Vec<str>::new();
 		for i in 0..listed.len {
 			if !defines_main(self.evaluator.unnoted_text_of(listed[i], 0)) {
@@ -1268,17 +1270,17 @@ impl Finder {
 	}
 
 	method& directory_of(target: Target) -> str {
-		parent(self.evaluator.sources.file_at(target.at).path)
+		parent(self.evaluator.modules.sources.file_at(target.at).path)
 	}
 
 	mut method& sibling(file: usize, name: str) -> Option<Target> {
-		let path = self.evaluator.packages.paths.get(&file)?;
+		let path = self.evaluator.modules.packages.paths.get(&file)?;
 		self.package_item(parent(*path), name)
 	}
 
 	mut method& package_item(directory: str, name: str) -> Option<Target> {
 		let package = self.evaluator.package(directory, 0);
-		let declaring = self.evaluator.packages.items.get(
+		let declaring = self.evaluator.modules.packages.items.get(
 			&Declared { package: package, name: name }
 		)?;
 		self.lookup(*declaring, name)
@@ -1460,9 +1462,9 @@ impl Finder {
 	}
 
 	method& module_target(scope: usize) -> Target {
-		for i in 0..self.evaluator.sources.files.len {
-			let file = self.evaluator.sources.files[i];
-			let found = self.evaluator.modules.get(&file.path);
+		for i in 0..self.evaluator.modules.sources.files.len {
+			let file = self.evaluator.modules.sources.files[i];
+			let found = self.evaluator.modules.by_path.get(&file.path);
 			if found is Some && *(found as Some) == scope {
 				return Target::module(file.start);
 			}
@@ -1471,8 +1473,8 @@ impl Finder {
 	}
 
 	method& scope_at(at: usize) -> usize {
-		let path = self.evaluator.sources.file_at(at).path;
-		*self.evaluator.modules.get(&path).or_panic()
+		let path = self.evaluator.modules.sources.file_at(at).path;
+		*self.evaluator.modules.by_path.get(&path).or_panic()
 	}
 
 	method& holds(node: usize) -> bool {

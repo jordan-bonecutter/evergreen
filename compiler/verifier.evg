@@ -160,7 +160,7 @@ impl Verifier {
 				let name = self.lowering.typing.spoken(named.function, named.at);
 				self.lowering.fail(
 					named.at,
-					"`{name}` is named in a proposition, so it must be quiet: given the same arguments it gives the same answer and changes nothing; at {self.lowering.typing.evaluator.sources.place(quiet.broken)} it stores, drops, or calls what is not quiet",
+					"`{name}` is named in a proposition, so it must be quiet: given the same arguments it gives the same answer and changes nothing; at {self.lowering.typing.evaluator.modules.sources.place(quiet.broken)} it stores, drops, or calls what is not quiet",
 				);
 			}
 			*told.try_index(routine).or_panic() = true;
@@ -180,7 +180,7 @@ impl Verifier {
 	method& probed() -> Option<usize> {
 		let found = Option<usize>::None();
 		let closest: usize = 0;
-		let file = self.lowering.typing.evaluator.sources.file_at(self.probe).start;
+		let file = self.lowering.typing.evaluator.modules.sources.file_at(self.probe).start;
 		for index in 0..self.lowering.program.routines.len {
 			let function = *self.lowering.queue.try_index(index).or_panic();
 			let declared = self.lowering.typing.evaluator.tree.declarations
@@ -204,7 +204,7 @@ impl Verifier {
 
 	method& stop(index: usize) -> usize {
 		let insts = &self.lowering.program.routines.try_index(index).or_panic().insts;
-		let file = self.lowering.typing.evaluator.sources.file_at(self.probe);
+		let file = self.lowering.typing.evaluator.modules.sources.file_at(self.probe);
 		let end = file.start + file.text.len;
 		let stop: usize = usize::MAX;
 		let nearest = end + 1;
@@ -1354,7 +1354,7 @@ impl Verifier {
 		{
 			self.lowering.fail(
 				self.walk.site,
-				"cannot prove the `ensures` at {self.lowering.typing.evaluator.sources.place(inst.at)}",
+				"cannot prove the `ensures` at {self.lowering.typing.evaluator.modules.sources.place(inst.at)}",
 			);
 		}
 	}
@@ -3440,7 +3440,7 @@ impl Verifier {
 		let goal = self.narrows(inst);
 		if !self.walk.prover.prove(goal) {
 			let instead = held_instead(self, inst);
-			let message = "cannot prove this holds a `{cast_named(&self.lowering.typing.evaluator.sources, inst.at, self.lowering.typing.show(inst.number))}`";
+			let message = "cannot prove this holds a `{cast_named(&self.lowering.typing.evaluator.modules.sources, inst.at, self.lowering.typing.show(inst.number))}`";
 			if instead.len() != 0 {
 				self.lowering.fail(inst.at, "{message}{instead}");
 			}
@@ -4696,7 +4696,7 @@ impl Verifier {
 			if self.walk.leaving != 0 {
 				self.lowering.fail(
 					self.walk.site,
-					"cannot prove this `{self.lowering.typing.show(self.walk.leaving)}` still holds the fact at {self.lowering.typing.evaluator.sources.place(inst.at)}, which is held until what it borrows is written",
+					"cannot prove this `{self.lowering.typing.show(self.walk.leaving)}` still holds the fact at {self.lowering.typing.evaluator.modules.sources.place(inst.at)}, which is held until what it borrows is written",
 				);
 			}
 			if inst.number == Inst::KEPT {
@@ -4704,7 +4704,7 @@ impl Verifier {
 				if item is Some {
 					self.lowering.fail(
 						inst.at,
-						"the loop does not keep this fact: the item at {self.lowering.typing.evaluator.sources.place(item as Some)} is not known to be below the length where the loop writes past it",
+						"the loop does not keep this fact: the item at {self.lowering.typing.evaluator.modules.sources.place(item as Some)} is not known to be below the length where the loop writes past it",
 					);
 				}
 				self.blame(inst.at, "the loop does not keep this fact", fact);
@@ -4775,14 +4775,17 @@ impl Verifier {
 			}
 			if self.walk.checking == Walk::WHERE {
 				let message = unmet(
-					&self.lowering.typing.evaluator.sources,
+					&self.lowering.typing.evaluator.modules.sources,
 					inst.at,
 					self.walk.site,
 				);
 				if message is Some {
 					self.blame(self.walk.site, message as Some, fact);
 				}
-				let variant = variant_cast(&self.lowering.typing.evaluator.sources, self.walk.site);
+				let variant = variant_cast(
+					&self.lowering.typing.evaluator.modules.sources,
+					self.walk.site,
+				);
 				if variant is Some {
 					self.blame(
 						self.walk.site,
@@ -4824,7 +4827,7 @@ impl Verifier {
 				);
 			}
 			let named = if self.walk.checking == Walk::FACT && self.walk.holding.len != 0 {
-				fact_named(&self.lowering.typing.evaluator.sources, inst.at)
+				fact_named(&self.lowering.typing.evaluator.modules.sources, inst.at)
 			} else {
 				""
 			};
@@ -4854,7 +4857,7 @@ impl Verifier {
 			{
 				self.lowering.fail(
 					self.walk.site,
-					"`{self.lowering.typing.name(*(relayed as Some))}` states no `ensures`, so it cannot give the one at {self.lowering.typing.evaluator.sources.place(inst.at)}",
+					"`{self.lowering.typing.name(*(relayed as Some))}` states no `ensures`, so it cannot give the one at {self.lowering.typing.evaluator.modules.sources.place(inst.at)}",
 				);
 			}
 			let said = if self.walk.checking == Walk::FACT {
@@ -4868,7 +4871,7 @@ impl Verifier {
 			};
 			self.blame(
 				self.walk.site,
-				"cannot prove the `{spoken(self.walk.checking)}` at {self.lowering.typing.evaluator.sources.place(inst.at)}{said}",
+				"cannot prove the `{spoken(self.walk.checking)}` at {self.lowering.typing.evaluator.modules.sources.place(inst.at)}{said}",
 				fact,
 			);
 		}
@@ -4937,7 +4940,7 @@ impl Verifier {
 			{
 				self.lowering.fail(
 					at,
-					"cannot prove the `modifies` at {self.lowering.typing.evaluator.sources.place(inst.at)}: an item below its start may be written, or the length may shrink",
+					"cannot prove the `modifies` at {self.lowering.typing.evaluator.modules.sources.place(inst.at)}: an item below its start may be written, or the length may shrink",
 				);
 			}
 			i += 1;
@@ -5437,7 +5440,7 @@ impl Verifier {
 		let wrap = *self.walk.wraps.try_index(found as Some).or_panic();
 		self.lowering.fail(
 			at,
-			"{message}; the operation at {self.lowering.typing.evaluator.sources.place(wrap.at)} may not fit in `{self.lowering.typing.show(wrap.ty)}`, and then nothing is known of its result",
+			"{message}; the operation at {self.lowering.typing.evaluator.modules.sources.place(wrap.at)} may not fit in `{self.lowering.typing.show(wrap.ty)}`, and then nothing is known of its result",
 		)
 	}
 
