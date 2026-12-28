@@ -150,8 +150,14 @@ impl Shape for Square {
 }
 ```
 
-An `impl Trait for Type` sits in the type's file, like any `impl`. The
-struct an `ideal fn` returns claims a trait with `impl Trait { ... }` after
+An `impl Trait for Type` sits after the type in the type's file, like any
+`impl`, or after the trait in the trait's file, so a trait can be given to a
+type declared elsewhere (`impl Describe for usize`, `impl<T: Shape> Describe
+for Vec<T>`); its header repeats the type's parameter names, as in the
+type's file. `implements` sees it everywhere, but its members are called
+with `x.member()` only where the trait is in sight: in its file, or in one
+that `use`s the trait or its module. A type has one `impl` of a trait across
+both files. The struct an `ideal fn` returns claims a trait with `impl Trait { ... }` after
 its own `impl`, as `Rc(T)` claims `Clone`: each instance, `Rc(String)`,
 implements it and is checked where it is made. Each
 member must have the declared signature, and is proven against the trait's

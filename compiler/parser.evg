@@ -170,6 +170,7 @@ impl Parser {
 		let first = self.binary(UNION, false);
 		let claimed = self.eat("for");
 		let named = if claimed { self.binary(UNION, false) } else { first };
+		let written = named;
 		let given: usize = Tree::EMPTY;
 		let node = *self.tree.nodes.try_index(named).or_panic();
 		if node.kind == CALL {
@@ -183,6 +184,10 @@ impl Parser {
 		}
 		let name = Named::of(&node).name;
 		let target = self.implemented(items, name);
+		if target == NONE && claimed {
+			self.house(items, &names, &bounds, first, written, kept);
+			return;
+		}
 		let found = *self.tree.nodes.try_index(target).or_panic();
 		if found.kind != STRUCT && found.kind != MAKE_TYPE {
 			if !kept {
@@ -269,6 +274,88 @@ impl Parser {
 		if kept {
 			*self.tree.nodes.try_index(target).or_panic() = made;
 		}
+	}
+
+	/// Reads an `impl Trait for Type` whose type this file does not declare: it belongs to the
+	/// trait, which must be declared above it here, and joins the trait's list of such impls.
+	mut method& house(
+		items: &Vec<usize>,
+		names: &Vec<usize>,
+		bounds: &Vec<usize>,
+		claim: usize,
+		written: usize,
+		kept: bool,
+	) {
+		let trait = self.trait_named(items, claim);
+		if trait == NONE && kept {
+			let ty = self.spelled(written);
+			self.sources.fail(
+				self.tree.nodes.try_index(written).or_panic().at,
+				"`impl {self.spelled(claim)} for {ty}` goes after `{ty}` in the file that declares it or after `{self.spelled(claim)}` in the file that declares it, and neither is declared above it here",
+			);
+		}
+		let clauses = self.at;
+		let conditions = Vec<usize>::new();
+		while self.is("where") {
+			let clause = self.at;
+			self.at += 1;
+			conditions.push(self.condition());
+			self.marks.mark(Marks::CLAUSE, clause, self.at, 0);
+		}
+		self.bounding(names, bounds, &mut conditions);
+		self.marks.mark(Marks::CLAUSES, clauses, self.at, 0);
+		let members = self.claiming(Tree::EMPTY, true);
+		if !kept {
+			return;
+		}
+		let entry = Vec<usize>::new();
+		entry.push(members);
+		entry.push(written);
+		entry.push(claim);
+		entry.push(self.tree.list(&conditions));
+		entry.push(self.tree.list(names));
+		let found = self.tree.expect(trait, TRAIT);
+		*self.tree.nodes.try_index(trait).or_panic() = Node {
+			kind: TRAIT,
+			at: found.at,
+			payload: Trait {
+				items: Trait::of(&found).items,
+				homes: self.with(Trait::of(&found).homes, self.tree.list(&entry)),
+			},
+		};
+	}
+
+	/// The `trait` node an `impl`'s claim names when the trait is declared above it in this file.
+	method& trait_named(items: &Vec<usize>, claim: usize) -> usize {
+		let node = self.tree.nodes.try_index(claim).or_panic();
+		let named = if node.kind == CALL { Call::of(node).callee } else { claim };
+		let found = self.tree.nodes.try_index(named).or_panic();
+		if found.kind != NAME {
+			return NONE;
+		}
+		let trait = self.implemented(items, Named::of(found).name);
+		if trait != NONE && self.tree.nodes.try_index(trait).or_panic().kind == TRAIT {
+			trait
+		} else {
+			NONE
+		}
+	}
+
+	/// A name or path as written, or `this` for anything else.
+	method& spelled(node: usize) -> str {
+		let found = self.tree.nodes.try_index(node).or_panic();
+		if found.kind == NAME {
+			return Named::of(found).name;
+		}
+		if found.kind == CALL {
+			return self.spelled(Call::of(found).callee);
+		}
+		if found.kind == PATH {
+			return "{self.spelled(Access::of(found).base)}::{Access::of(found).name}"
+				.leak()
+				.as_str();
+		}
+		"this"
 	}
 
 	/// Turns each bound in an `impl`'s `<>` into the `where implements(T, Bound)` it means.
@@ -527,7 +614,11 @@ impl Parser {
 		self.bodiless = true;
 		let items = self.members(Tree::EMPTY);
 		self.bodiless = false;
-		let made = self.tree.add(Node { kind: TRAIT, at: at, payload: Trait { items: items } });
+		let made = self.tree.add(Node {
+			kind: TRAIT,
+			at: at,
+			payload: Trait { items: items, homes: Tree::EMPTY },
+		});
 		if names.len == 0 {
 			return self.tree.add(Node {
 				kind: CONST,

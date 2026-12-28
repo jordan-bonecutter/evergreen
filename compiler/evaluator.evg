@@ -62,6 +62,13 @@ use value::Value;
 use variants;
 use whole::Whole;
 use glue::close_glue;
+use home::Home;
+use trait_homes::gives_home;
+use trait_homes::home_gives;
+use trait_homes::home_member;
+use trait_homes::home_uncovered;
+use trait_homes::housed;
+use trait_homes::register_homes;
 
 const UNUSUAL = 1;
 
@@ -143,6 +150,11 @@ type Evaluator = struct {
 	blame: usize;
 	applied: usize;
 	unsaved: HashMap(str, str);
+	homes: Vec<Home>;
+	housings: HashMap(Applied, usize);
+	home_scopes: HashMap(Applied, usize);
+	homed: Vec<Applied>;
+	home_functions: HashMap(usize, usize);
 };
 
 impl Evaluator {
@@ -227,6 +239,11 @@ impl Evaluator {
 			blame: 0,
 			applied: 0,
 			unsaved: HashMap(str, str)::new(),
+			homes: Vec<Home>::new(),
+			housings: HashMap(Applied, usize)::new(),
+			home_scopes: HashMap(Applied, usize)::new(),
+			homed: Vec<Applied>::new(),
+			home_functions: HashMap(usize, usize)::new(),
 		};
 		evaluator.functions.push(FnInfo::new(0, 0));
 		evaluator.ops.push(OpInfo {
@@ -584,6 +601,7 @@ impl Evaluator {
 		let table = self.unrepeated(self.scopes.table(&self.tree, items, false));
 		let scope = self.scopes.open(0, table);
 		self.packages.ideal.insert(scope, parser.ideal);
+		register_homes(self, items, scope);
 		if self.roots.owns(path) {
 			self.named_results(first, items, scope);
 		}
@@ -1891,7 +1909,7 @@ impl Evaluator {
 		}
 		let scope = (self.types.all.try_index(id) as Some).scope;
 		if scope == 0 {
-			return Option::None();
+			return home_member(self, id, name, at);
 		}
 		let abstract = (self.types.all.try_index(id) as Some).abstract;
 		let own = if abstract { Option<Value>::None() } else { self.member(scope, name, at) };
@@ -1931,7 +1949,7 @@ impl Evaluator {
 			}
 		}
 		if first is Some {
-			return first;
+			return if home_gives(self, id, name) { Option::None() } else { first };
 		}
 		let only = self.types.all.try_index(id).or_panic().only;
 		for i in 0..self.tree.count(only) {
@@ -1950,7 +1968,7 @@ impl Evaluator {
 			}
 		}
 		if !abstract {
-			return Option::None();
+			return home_member(self, id, name, at);
 		}
 		let dropping = self.member(self.prelude_scope(at), "Drop", at);
 		if dropping is None || !((dropping as Some) is Type) {
@@ -1993,6 +2011,12 @@ impl Evaluator {
 		}
 		if close_glue(self, id) != 0 {
 			found.push(close_glue(self, id));
+		}
+		for i in 0..self.homes.len {
+			let home = housed(self, id, i);
+			if home != 0 {
+				found.push(home);
+			}
 		}
 		found
 	}
@@ -2806,6 +2830,7 @@ impl Evaluator {
 		self.stated(ty, wanted, denied)
 			|| (!denied && self.pledges(ty, wanted))
 			|| (!denied && self.closing(wanted) && self.derives_close(ty))
+			|| (!denied && gives_home(self, ty, wanted))
 	}
 
 	/// Whether a struct with no `drop` and no `impl Close` of its own ends by closing because a
@@ -2904,7 +2929,7 @@ impl Evaluator {
 				return true;
 			}
 		}
-		false
+		gives_home(self, ty, wanted)
 	}
 
 	/// Refuses a derived `close` whose `Fault` would be defined through itself.
@@ -5939,7 +5964,7 @@ impl Evaluator {
 				}
 			}
 		}
-		String::new()
+		home_uncovered(self, ty, wanted)
 	}
 
 	/// Why the `impl` written `fixed` leaves `id` out: the first bound or `where` it fails, or nothing when it names other instances.

@@ -1,0 +1,614 @@
+use applied::Applied;
+use evaluator::Evaluator;
+use home::Home;
+use node::*;
+use path;
+use scopes::item_name;
+use tree::Tree;
+use value::Value;
+
+/// Records each `impl` the traits of a freshly parsed file hold for types declared elsewhere.
+fn register_homes(evaluator: &mut Evaluator, items: usize, module: usize) {
+	for i in 0..evaluator.tree.count(items) {
+		let trait = trait_node(&evaluator.tree, evaluator.tree.item(items, i));
+		if trait == NONE {
+			continue;
+		}
+		let homes = Trait::of(&evaluator.tree.expect(trait, TRAIT)).homes;
+		for j in 0..evaluator.tree.count(homes) {
+			evaluator.homes.push(Home {
+				entry: evaluator.tree.item(homes, j),
+				module: module,
+				settled: false,
+				function: 0,
+				ty: 0,
+				fixed: 0,
+			});
+		}
+	}
+}
+
+/// The `trait` node an item declares, or `NONE`.
+fn trait_node(tree: &Tree, item: usize) -> usize {
+	let node = *tree.nodes.try_index(item).or_panic();
+	let value = if node.kind == CONST {
+		Let::of(&node).value
+	} else if node.kind == FUNCTION {
+		let body = tree.declarations.try_index(Function::of(&node).declaration).or_panic().body;
+		let block = *tree.nodes.try_index(body).or_panic();
+		if block.kind == BLOCK { Block::of(&block).tail } else { NONE }
+	} else {
+		NONE
+	};
+	if value != NONE && tree.nodes.try_index(value).or_panic().kind == TRAIT { value } else { NONE }
+}
+
+/// Learns what type a home names and writes its header in that type's terms, once.
+fn settle_home(evaluator: &mut Evaluator, index: usize) {
+	let home = *evaluator.homes.try_index(index).or_panic();
+	if home.settled {
+		return;
+	}
+	evaluator.homes.try_index(index).or_panic().settled = true;
+	let target = evaluator.tree.item(home.entry, 1);
+	let names = evaluator.tree.item(home.entry, 4);
+	let node = *evaluator.tree.nodes.try_index(target).or_panic();
+	let callee = if node.kind == CALL { Call::of(&node).callee } else { target };
+	let given = if node.kind == CALL { Call::of(&node).arguments } else { Tree::EMPTY };
+	let value = evaluator.eval(callee, home.module);
+	let entries = Vec<usize>::new();
+	entries.push(evaluator.tree.item(home.entry, 0));
+	let parameters = Vec<str>::new();
+	if value is Type && node.kind != CALL {
+		if evaluator.tree.count(names) != 0 {
+			evaluator.fail(
+				node.at,
+				"`{evaluator.types.show(value as Type)}` takes no type parameters, so its `impl` names none",
+			);
+		}
+		evaluator.homes.try_index(index).or_panic().ty = value as Type;
+	} else if value is Function && made_type(evaluator, value as Function) {
+		evaluator.homes.try_index(index).or_panic().function = value as Function;
+		fixing(evaluator, index, given, &mut entries, &mut parameters);
+	} else {
+		evaluator.fail(node.at, "`{header(evaluator, index)}` names something that is not a type");
+	}
+	let conditions = evaluator.tree.item(home.entry, 3);
+	for i in 0..evaluator.tree.count(conditions) {
+		entries.push(
+			carried(evaluator, evaluator.tree.item(conditions, i), home.module, &parameters)
+		);
+		entries.push(
+			evaluator.tree.add(Node { kind: BOOLEAN, at: node.at, payload: Flag { value: true } })
+		);
+	}
+	entries.push(carried(evaluator, evaluator.tree.item(home.entry, 2), home.module, &parameters));
+	evaluator.homes.try_index(index).or_panic().fixed = evaluator.tree.list(&entries);
+}
+
+/// Whether a function is a generic type: its body ends in a struct, a pattern or `make_type`.
+fn made_type(evaluator: &Evaluator, function: usize) -> bool {
+	let declaration = *evaluator.tree.declarations
+		.try_index(evaluator.functions.try_index(function).or_panic().declaration)
+		.or_panic();
+	let body = *evaluator.tree.nodes.try_index(declaration.body).or_panic();
+	if !declaration.generic || body.kind != BLOCK {
+		return false;
+	}
+	let kind = evaluator.tree.nodes.try_index(Block::of(&body).tail).or_panic().kind;
+	kind == STRUCT || kind == MAKE_TYPE
+}
+
+/// The parameters a home's type arguments fix, as an `impl` in the type's file writes them: the
+/// header repeats the type's own parameter names in order, and an argument that is not one of them
+/// fixes that parameter.
+fn fixing(
+	evaluator: &mut Evaluator,
+	index: usize,
+	given: usize,
+	entries: &mut Vec<usize>,
+	parameters: &mut Vec<str>,
+) {
+	let home = *evaluator.homes.try_index(index).or_panic();
+	let names = evaluator.tree.item(home.entry, 4);
+	let declaration = *evaluator.tree.declarations
+		.try_index(evaluator.functions.try_index(home.function).or_panic().declaration)
+		.or_panic();
+	let wanted = evaluator.tree.count(declaration.parameters);
+	let written = evaluator.tree.count(given);
+	let own: usize = 0;
+	let matched = written <= wanted;
+	for i in 0..wanted {
+		let declared = *evaluator.tree.nodes
+			.try_index(evaluator.tree.item(declaration.parameters, i))
+			.or_panic();
+		let value = argument(&evaluator.tree, declaration.defaults, given, i, wanted);
+		if declared.kind != BINDING || value == NONE {
+			matched = matched && i < written;
+			own += 1;
+			continue;
+		}
+		let formal = Binding::of(&declared).name;
+		parameters.push(formal);
+		let written_here = *evaluator.tree.nodes.try_index(value).or_panic();
+		if i < written && written_here.kind == NAME && Named::of(&written_here).name == formal {
+			matched = matched && name_at(&evaluator.tree, names, own) == formal;
+			own += 1;
+		} else {
+			entries.push(evaluator.tree.named(formal, written_here.at));
+			entries.push(
+				if i < written { carried(evaluator, value, home.module, parameters) } else { value }
+			);
+		}
+	}
+	if !matched || own != evaluator.tree.count(names) {
+		evaluator.fail(
+			evaluator.at(evaluator.tree.item(home.entry, 1)),
+			"`impl` gives `{declaration.name}` the parameters it declares, in order",
+		);
+	}
+}
+
+/// The argument written at `index`, the parameter's default past the written ones, or `NONE`.
+fn argument(tree: &Tree, usual: usize, given: usize, index: usize, wanted: usize) -> usize {
+	if index >= tree.count(given) {
+		let defaults = tree.count(usual);
+		return if index + defaults >= wanted {
+			tree.item(usual, index + defaults - wanted)
+		} else {
+			NONE
+		};
+	}
+	let item = tree.nodes.try_index(tree.item(given, index)).or_panic();
+	if item.kind == BINDING { Binding::of(item).value } else { NONE }
+}
+
+/// The name of the header's parameter at `index`, or nothing.
+fn name_at(tree: &Tree, names: usize, index: usize) -> str {
+	if index >= tree.count(names) {
+		return "";
+	}
+	let node = tree.nodes.try_index(tree.item(names, index)).or_panic();
+	if node.kind == BINDING { Binding::of(node).name } else { "" }
+}
+
+/// A copy of `node` in which each name the trait's file gives a type is that type, so it reads
+/// the same wherever it is evaluated; the type's parameters and `Self` stay names.
+fn carried(evaluator: &mut Evaluator, node: usize, module: usize, parameters: &Vec<str>) -> usize {
+	let found = *evaluator.tree.nodes.try_index(node).or_panic();
+	if found.kind == NAME {
+		let name = Named::of(&found).name;
+		if name == "Self" || parameters.contains(&name) {
+			return node;
+		}
+		let value = named_in(evaluator, module, name, found.at);
+		return if value is Some && (value as Some) is Type {
+			evaluator.tree.known((value as Some) as Type, found.at)
+		} else {
+			node
+		};
+	}
+	if found.kind == CALL && !mentions_parameter(&evaluator.tree, node, parameters) {
+		let callee = *evaluator.tree.nodes.try_index(Call::of(&found).callee).or_panic();
+		let generic = if callee.kind == NAME {
+			named_in(evaluator, module, Named::of(&callee).name, callee.at)
+		} else {
+			Option<Value>::None()
+		};
+		if generic is Some && (generic as Some) is Function {
+			let made = evaluator.eval(node, module);
+			if made is Type {
+				return evaluator.tree.known(made as Type, found.at);
+			}
+		}
+	}
+	if found.kind == CALL {
+		let arguments = Vec<usize>::new();
+		for i in 0..evaluator.tree.count(Call::of(&found).arguments) {
+			arguments.push(
+				carried(
+					evaluator,
+					evaluator.tree.item(Call::of(&found).arguments, i),
+					module,
+					parameters,
+				)
+			);
+		}
+		let callee = carried(evaluator, Call::of(&found).callee, module, parameters);
+		let list = evaluator.tree.list(&arguments);
+		return evaluator.tree.add(Node {
+			kind: CALL,
+			at: found.at,
+			payload: Call { callee: callee, arguments: list },
+		});
+	}
+	if found.kind == BINDING {
+		let value = carried(evaluator, Binding::of(&found).value, module, parameters);
+		return evaluator.tree.bound(Binding::of(&found).name, value, found.at);
+	}
+	if found.kind == BINARY {
+		let left = carried(evaluator, Binary::of(&found).left, module, parameters);
+		let right = carried(evaluator, Binary::of(&found).right, module, parameters);
+		return evaluator.tree.joined(Binary::of(&found).operator, left, right, found.at);
+	}
+	if found.kind == UNARY {
+		let operand = carried(evaluator, Unary::of(&found).operand, module, parameters);
+		return evaluator.tree.add(Node {
+			kind: UNARY,
+			at: found.at,
+			payload: Unary { operator: Unary::of(&found).operator, operand: operand },
+		});
+	}
+	if found.kind == BORROW {
+		let lent = Borrow::of(&found);
+		lent.operand = carried(evaluator, lent.operand, module, parameters);
+		return evaluator.tree.add(Node { kind: BORROW, at: found.at, payload: lent });
+	}
+	node
+}
+
+/// Whether `node` names one of the type's parameters or `Self` anywhere inside it.
+fn mentions_parameter(tree: &Tree, node: usize, parameters: &Vec<str>) -> bool {
+	let found = *tree.nodes.try_index(node).or_panic();
+	if found.kind == NAME {
+		return Named::of(&found).name == "Self" || parameters.contains(&Named::of(&found).name);
+	}
+	if found.kind == PATH {
+		return mentions_parameter(tree, Access::of(&found).base, parameters);
+	}
+	if found.kind == BINDING {
+		return mentions_parameter(tree, Binding::of(&found).value, parameters);
+	}
+	if found.kind == BORROW {
+		return mentions_parameter(tree, Borrow::of(&found).operand, parameters);
+	}
+	if found.kind != CALL {
+		return false;
+	}
+	if mentions_parameter(tree, Call::of(&found).callee, parameters) {
+		return true;
+	}
+	for i in 0..tree.count(Call::of(&found).arguments) {
+		if mentions_parameter(tree, tree.item(Call::of(&found).arguments, i), parameters) {
+			return true;
+		}
+	}
+	false
+}
+
+/// What `name` is in a module: its own item or import, or an item of a sibling file in its package.
+fn named_in(evaluator: &mut Evaluator, module: usize, name: str, at: usize) -> Option<Value> {
+	let own = evaluator.member(module, name, at);
+	if own is Some { own } else { evaluator.package_member(module, name, at) }
+}
+
+/// The declaration of the generic type `ty` is an instance of.
+fn origin(evaluator: &Evaluator, ty: usize) -> Option<usize> {
+	let scope = evaluator.types.all.try_index(evaluator.types.root(ty)).or_panic().scope;
+	if scope == 0 {
+		return Option::None();
+	}
+	let at = evaluator.scopes.all.try_index(scope).or_panic().parent;
+	while at != 0 && evaluator.templates.get(&at) is None {
+		at = evaluator.scopes.all.try_index(at).or_panic().parent;
+	}
+	if at == 0 {
+		return Option::None();
+	}
+	Option::Some(
+		evaluator.functions
+			.try_index(*evaluator.templates.get(&at).or_panic())
+			.or_panic().declaration
+	)
+}
+
+/// Whether the home at `index` names `ty`'s type, whatever its header's conditions say.
+fn names_type(evaluator: &mut Evaluator, ty: usize, index: usize) -> bool {
+	settle_home(evaluator, index);
+	let home = *evaluator.homes.try_index(index).or_panic();
+	if evaluator.types.all.try_index(ty).or_panic().abstract {
+		return false;
+	}
+	if home.function == 0 {
+		return evaluator.types.root(ty) == home.ty;
+	}
+	let from = origin(evaluator, ty);
+	from is Some
+		&& (from as Some) == evaluator.functions.try_index(home.function).or_panic().declaration
+}
+
+/// The scope a home's members are found in for `ty`, when its `impl` covers `ty`; 0 when not.
+fn housed(evaluator: &mut Evaluator, ty: usize, index: usize) -> usize {
+	let key = Applied { of: index, with: ty };
+	let known = evaluator.housings.get(&key);
+	if known is Some {
+		return *(known as Some);
+	}
+	evaluator.housings.insert(key, 0);
+	if !names_type(evaluator, ty, index) || !home_holds(evaluator, ty, index) {
+		return 0;
+	}
+	let scope = home_members(evaluator, ty, index);
+	evaluator.housings.insert(key, scope);
+	if evaluator.types.all.try_index(ty).or_panic().root == 0 {
+		evaluator.homed.push(key);
+	}
+	scope
+}
+
+/// Whether the fixed parameters and conditions of the home at `index` stand for `ty`.
+fn home_holds(evaluator: &mut Evaluator, ty: usize, index: usize) -> bool {
+	let home = *evaluator.homes.try_index(index).or_panic();
+	if home.function != 0 {
+		return evaluator.stands(home.fixed, ty);
+	}
+	let next: usize = 1;
+	while next + 1 < evaluator.tree.count(home.fixed) {
+		if !evaluator.asked(evaluator.tree.item(home.fixed, next), home.module, ty) {
+			return false;
+		}
+		next += 2;
+	}
+	true
+}
+
+/// The scope holding a home's members for `ty`: the trait's file around them, with the type's
+/// parameters and `Self` as `ty` has them.
+fn home_members(evaluator: &mut Evaluator, ty: usize, index: usize) -> usize {
+	let key = Applied { of: index, with: ty };
+	let known = evaluator.home_scopes.get(&key);
+	if known is Some {
+		return *(known as Some);
+	}
+	settle_home(evaluator, index);
+	let home = *evaluator.homes.try_index(index).or_panic();
+	let at = evaluator.at(evaluator.tree.item(home.entry, 1));
+	let frame = evaluator.scopes.open(home.module, 0);
+	evaluator.scopes.all.try_index(frame).or_panic().captured = true;
+	evaluator.scopes.all.try_index(frame).or_panic().at = at;
+	if home.function != 0 {
+		let outer = evaluator.scopes.all
+			.try_index(evaluator.types.all.try_index(ty).or_panic().scope)
+			.or_panic().parent;
+		let parameters = evaluator.tree.declarations
+			.try_index(evaluator.functions.try_index(home.function).or_panic().declaration)
+			.or_panic().parameters;
+		for i in 0..evaluator.tree.count(parameters) {
+			let declared = *evaluator.tree.nodes
+				.try_index(evaluator.tree.item(parameters, i))
+				.or_panic();
+			if declared.kind == BINDING {
+				let name = Binding::of(&declared).name;
+				let value = evaluator.argument(evaluator.tree.named(name, at), outer);
+				evaluator.scopes.bind(frame, name, value);
+			}
+		}
+	}
+	evaluator.scopes.bind(frame, "Self", Value::Type(ty));
+	let members = evaluator.tree.item(home.entry, 0);
+	let table = evaluator.unrepeated(evaluator.scopes.table(&evaluator.tree, members, false));
+	let inner = evaluator.scopes.open(frame, table);
+	evaluator.scopes.all.try_index(inner).or_panic().captured = true;
+	evaluator.scopes.all.try_index(inner).or_panic().at = at;
+	evaluator.home_scopes.insert(key, inner);
+	inner
+}
+
+/// The trait the home at `index` gives `ty`.
+fn home_claim(evaluator: &mut Evaluator, ty: usize, index: usize) -> usize {
+	settle_home(evaluator, index);
+	let home = *evaluator.homes.try_index(index).or_panic();
+	let claim = evaluator.tree.item(home.fixed, evaluator.tree.count(home.fixed) - 1);
+	let scope = if home.function == 0 {
+		home.module
+	} else {
+		evaluator.scopes.all
+			.try_index(evaluator.types.all.try_index(ty).or_panic().scope)
+			.or_panic().parent
+	};
+	evaluator.type_at(claim, scope)
+}
+
+/// Whether an `impl` in a trait's file gives `wanted` to `ty`.
+fn gives_home(evaluator: &mut Evaluator, ty: usize, wanted: usize) -> bool {
+	for i in 0..evaluator.homes.len {
+		if housed(evaluator, ty, i) != 0 && home_claim(evaluator, ty, i) == wanted {
+			return true;
+		}
+	}
+	false
+}
+
+/// The member `name` an `impl` in a trait's file gives `ty`: its own, or the trait's for it.
+/// `None` when none does, and when two such impls each give one.
+fn home_member(evaluator: &mut Evaluator, ty: usize, name: str, at: usize) -> Option<Value> {
+	let found = Option<Value>::None();
+	let from: usize = 0;
+	for i in 0..evaluator.homes.len {
+		let scope = housed(evaluator, ty, i);
+		if scope == 0 {
+			continue;
+		}
+		let given = evaluator.member(scope, name, at);
+		if given is None {
+			given = evaluator.member(
+				evaluator.instance(home_claim(evaluator, ty, i), ty),
+				name,
+				at,
+			);
+		}
+		if given is Some && found is Some {
+			return Option::None();
+		}
+		if given is Some {
+			found = given;
+			from = i;
+		}
+	}
+	if found is Some && (found as Some) is Function {
+		evaluator.home_functions.insert((found as Some) as Function, from);
+	}
+	found
+}
+
+/// Whether an `impl` in a trait's file gives `ty` a member called `name`.
+fn home_gives(evaluator: &mut Evaluator, ty: usize, name: str) -> bool {
+	for i in 0..evaluator.homes.len {
+		let scope = housed(evaluator, ty, i);
+		if scope != 0
+			&& (evaluator.member(scope, name, 0) is Some
+				|| evaluator.member(
+					evaluator.instance(home_claim(evaluator, ty, i), ty),
+					name,
+					0,
+				) is Some)
+		{
+			return true;
+		}
+	}
+	false
+}
+
+/// Why no `impl` in a trait's file gives `wanted` to `ty` when one names it, or nothing.
+fn home_uncovered(evaluator: &mut Evaluator, ty: usize, wanted: usize) -> String {
+	for i in 0..evaluator.homes.len {
+		if !names_type(evaluator, ty, i) || home_claim(evaluator, ty, i) != wanted {
+			continue;
+		}
+		let reason = evaluator.unmet(evaluator.homes.try_index(i).or_panic().fixed, ty);
+		if reason.len() != 0 {
+			return reason;
+		}
+	}
+	String::new()
+}
+
+/// The abstract instance of the type a home names, its parameters granted what the header asks.
+fn home_instance(evaluator: &mut Evaluator, index: usize) -> usize {
+	settle_home(evaluator, index);
+	let home = *evaluator.homes.try_index(index).or_panic();
+	if home.function == 0 {
+		return home.ty;
+	}
+	let function = *evaluator.functions.try_index(home.function).or_panic();
+	evaluator.abstract(function.declaration, function.scope, home.fixed).id()
+}
+
+/// The module scope `scope` sits in.
+fn module_around(evaluator: &Evaluator, scope: usize) -> usize {
+	let inner = scope;
+	while inner != 0 && evaluator.scopes.all.try_index(inner).or_panic().parent != 0 {
+		inner = evaluator.scopes.all.try_index(inner).or_panic().parent;
+	}
+	inner
+}
+
+/// Whether code in `scope` sees the trait of the home at `index`: it is in the trait's file, or
+/// its file names the trait or the trait's module through a `use`, or a sibling file of its
+/// package declares the trait.
+fn sighted(evaluator: &mut Evaluator, scope: usize, index: usize) -> bool {
+	let module = module_around(evaluator, scope);
+	let home = *evaluator.homes.try_index(index).or_panic();
+	if module == home.module || module == 0 {
+		return true;
+	}
+	let name = trait_name(evaluator, index);
+	let trait = evaluator.member(home.module, name, 0);
+	if trait is None {
+		return true;
+	}
+	let file = evaluator.packages.paths.get(&home.module);
+	let stem = if file is Some { path::name(*(file as Some)) } else { "" };
+	if stem.ends_with(".evg") {
+		stem = stem.slice(0, stem.len - 4);
+	}
+	let list = evaluator.scopes.tables
+		.try_index(evaluator.scopes.all.try_index(module).or_panic().table)
+		.or_panic().list;
+	for i in 0..evaluator.tree.count(list) {
+		let item = evaluator.tree.item(list, i);
+		let node = *evaluator.tree.nodes.try_index(item).or_panic();
+		if node.kind != USE {
+			continue;
+		}
+		let path = Use::of(&node).path;
+		let last = evaluator.name_of(evaluator.tree.item(path, evaluator.tree.count(path) - 1));
+		if Use::of(&node).glob {
+			if last == stem && evaluator.glob_target(item) == home.module {
+				return true;
+			}
+			continue;
+		}
+		if last != name && last != stem {
+			continue;
+		}
+		let used = evaluator.member(module, item_name(&evaluator.tree, item), 0);
+		if used is Some
+			&& (same_value(used as Some, trait as Some)
+				|| ((used as Some) is Module && (used as Some).id() == home.module))
+		{
+			return true;
+		}
+	}
+	let sibling = evaluator.package_member(module, name, 0);
+	sibling is Some && same_value(sibling as Some, trait as Some)
+}
+
+/// The name of a home's trait as its file writes it.
+fn trait_name(evaluator: &Evaluator, index: usize) -> str {
+	home_written(
+		evaluator,
+		evaluator.tree.item(evaluator.homes.try_index(index).or_panic().entry, 2),
+	)
+}
+
+/// A home's header as its file writes it: `impl Trait for Type`.
+fn header(evaluator: &Evaluator, index: usize) -> String {
+	let entry = evaluator.homes.try_index(index).or_panic().entry;
+	"impl {trait_name(evaluator, index)} for {home_written(evaluator, evaluator.tree.item(entry, 1))}"
+}
+
+/// The name a type or trait is written with, without its arguments.
+fn home_written(evaluator: &Evaluator, node: usize) -> str {
+	let found = *evaluator.tree.nodes.try_index(node).or_panic();
+	if found.kind == CALL {
+		return home_written(evaluator, Call::of(&found).callee);
+	}
+	if found.kind == PATH {
+		return Access::of(&found).name;
+	}
+	if found.kind == NAME { Named::of(&found).name } else { "" }
+}
+
+/// Whether two values are the same type, function or module.
+fn same_value(one: Value, other: Value) -> bool {
+	((one is Type && other is Type)
+		|| (one is Function && other is Function)
+		|| (one is Module && other is Module))
+		&& one.id() == other.id()
+}
+
+/// Resolves every `use` of the module `scope` sits in, so each trait file it imports is read
+/// and the impls it holds are known; whether that made any new ones known.
+fn reveal_uses(evaluator: &mut Evaluator, scope: usize) -> bool {
+	let before = evaluator.homes.len;
+	let module = module_around(evaluator, scope);
+	if module == 0 {
+		return false;
+	}
+	let list = evaluator.scopes.tables
+		.try_index(evaluator.scopes.all.try_index(module).or_panic().table)
+		.or_panic().list;
+	for i in 0..evaluator.tree.count(list) {
+		let item = evaluator.tree.item(list, i);
+		if evaluator.tree.nodes.try_index(item).or_panic().kind != USE {
+			continue;
+		}
+		if Use::of(&evaluator.tree.expect(item, USE)).glob {
+			evaluator.glob_target(item);
+		} else {
+			evaluator.member(module, item_name(&evaluator.tree, item), 0);
+		}
+	}
+	evaluator.homes.len != before
+}

@@ -238,6 +238,16 @@ where the condition evaluates to `true`; `needs_drop` of an abstract type
 answers there (it needs one unless `Copy` or said `!needs_drop`), so the
 members are swept in the abstract instance.
 
+An `impl` in a trait's file for a type declared elsewhere (`trait_homes`)
+is kept on the trait's node and registered when that file is parsed. When
+first asked about, its header is written in the type's terms: the same list
+an `impl` in the type's file has, each name borrowed from the trait's file
+carried in as the type it names, so `stands`, `covers`, `unmet` and
+`abstract` read it unchanged. Its members sit in a scope of the trait's file
+that holds the type's parameters and `Self`. `claimed`, `type_member`,
+`derives_close` and `uncovered` ask these impls after the type's own; a
+method call checks the trait is in sight where the call is written.
+
 ### A bound's member
 
 A member of a bound, called on an abstract type, has no body. Its summary is

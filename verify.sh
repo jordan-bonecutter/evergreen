@@ -239,7 +239,7 @@ lane suite tests/library.sh
 for example in examples/rattle/*/check.sh examples/*/check.sh; do
 	lane example "$example"
 done
-for check in shared net mapping main root zone process twice ios windows returnof_std module_where trait_identity ml_dsa teaching symbols; do
+for check in shared net mapping main root zone process twice ios windows returnof_std module_where trait_identity trait_home ml_dsa teaching symbols; do
 	lane cached_script "tests/$check/check.sh" bash "tests/$check/check.sh" "$PWD/build/stage2"
 done
 lane lsp

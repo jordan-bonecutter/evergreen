@@ -15,6 +15,14 @@ use form::Form;
 use freezes::Freezes;
 use frozen::Frozen;
 use guard::Guard;
+use trait_homes::home_claim;
+use trait_homes::home_instance;
+use trait_homes::home_members;
+use trait_homes::housed;
+use trait_homes::names_type;
+use trait_homes::reveal_uses;
+use trait_homes::sighted;
+use trait_homes::header;
 use notes::Notes;
 use inst::Inst;
 use instance_key::InstanceKey;
@@ -93,6 +101,7 @@ type Lowering = struct {
 	claimed: usize;
 	conformed: usize;
 	adopted: usize;
+	homed: usize;
 	relays: HashMap(usize, usize);
 	formats: HashMap(usize, bool);
 	generalized: HashMap(usize, bool);
@@ -195,6 +204,7 @@ impl Lowering {
 			claimed: 0,
 			conformed: 0,
 			adopted: 0,
+			homed: 0,
 			relays: HashMap(usize, usize)::new(),
 			formats: HashMap(usize, bool)::new(),
 			generalized: HashMap(usize, bool)::new(),
@@ -257,6 +267,7 @@ impl Lowering {
 			|| self.freezes.stated < self.typing.evaluator.types.chained.len
 			|| self.conformed < self.typing.evaluator.implementers.len
 			|| self.adopted < self.typing.evaluator.adopted.len
+			|| self.homed < self.typing.evaluator.homed.len
 			|| self.swept < self.typing.evaluator.own.len
 		{
 			if self.conformed < self.typing.evaluator.implementers.len {
@@ -265,6 +276,9 @@ impl Lowering {
 			} else if self.adopted < self.typing.evaluator.adopted.len {
 				self.adopt(*(self.typing.evaluator.adopted.try_index(self.adopted) as Some));
 				self.adopted += 1;
+			} else if self.homed < self.typing.evaluator.homed.len {
+				self.met_home(*(self.typing.evaluator.homed.try_index(self.homed) as Some));
+				self.homed += 1;
 			} else if self.program.routines.len < self.queue.len {
 				let id = self.queue[self.program.routines.len];
 				self.serving = self.program.routines.len;
@@ -289,7 +303,9 @@ impl Lowering {
 				}
 				self.freezes.stated += 1;
 			} else {
-				self.sweep(self.typing.evaluator.own[self.swept]);
+				let module = self.typing.evaluator.own[self.swept];
+				self.sweep(module);
+				self.homes(module);
 				self.swept += 1;
 			}
 		}
@@ -878,6 +894,91 @@ impl Lowering {
 			);
 			self.request(declared);
 		}
+	}
+
+	/// Checks an `impl` in a trait's file against the trait for a type it covers, as `conform`
+	/// checks the type's own.
+	mut method& met_home(pair: Applied) {
+		let home = *self.typing.evaluator.homes.try_index(pair.of).or_panic();
+		self.one_home(pair.with, pair.of);
+		self.meet(
+			pair.with,
+			home_claim(self.typing.evaluator, pair.with, pair.of),
+			self.typing.evaluator.at(self.typing.evaluator.tree.item(home.entry, 2)),
+		);
+	}
+
+	/// Sweeps the members of each `impl` a module's traits hold for types declared elsewhere, in
+	/// an abstract instance of the type, and refuses one that a second `impl` of the trait covers.
+	mut method& homes(module: usize) {
+		for i in 0..self.typing.evaluator.homes.len {
+			if self.typing.evaluator.homes.try_index(i).or_panic().module != module {
+				continue;
+			}
+			let ty = home_instance(self.typing.evaluator, i);
+			self.one_home(ty, i);
+			self.sweep(home_members(self.typing.evaluator, ty, i));
+			housed(self.typing.evaluator, ty, i);
+		}
+	}
+
+	/// Refuses a home `impl` when the type's own file, or another home, gives the same trait to an
+	/// instance it covers too.
+	mut method& one_home(ty: usize, index: usize) {
+		let home = *self.typing.evaluator.homes.try_index(index).or_panic();
+		let claim = home_claim(self.typing.evaluator, ty, index);
+		let info = *self.typing.evaluator.types.all.try_index(ty).or_panic();
+		let outer = if home.function == 0 || info.scope == 0 {
+			home.module
+		} else {
+			self.typing.evaluator.scopes.all.try_index(info.scope).or_panic().parent
+		};
+		let other: usize = 0;
+		for i in 0..self.typing.evaluator.tree.count(info.traits) {
+			let stated = self.typing.evaluator.tree.item(info.traits, i);
+			if self.typing.evaluator.tree.nodes.try_index(stated).or_panic().kind != UNARY
+				&& self.typing.evaluator.type_at(stated, info.scope) == claim
+			{
+				other = stated;
+			}
+		}
+		for i in 0..self.typing.evaluator.tree.count(info.only) {
+			let fixed = self.typing.evaluator.tree.item(info.only, i);
+			let pledged = self.typing.evaluator.pledged(fixed);
+			if pledged != 0
+				&& self.typing.evaluator.type_at(pledged, info.scope) == claim
+				&& self.typing.evaluator.covers(home.fixed, fixed, outer)
+			{
+				other = pledged;
+			}
+		}
+		let at = self.typing.evaluator.at(self.typing.evaluator.tree.item(home.entry, 2));
+		for i in 0..self.typing.evaluator.homes.len {
+			let rival = *self.typing.evaluator.homes.try_index(i).or_panic();
+			if i != index
+				&& names_type(self.typing.evaluator, ty, i)
+				&& home_claim(self.typing.evaluator, ty, i) == claim
+				&& self.typing.evaluator.covers(home.fixed, rival.fixed, outer)
+			{
+				let theirs = self.typing.evaluator.tree.item(rival.entry, 2);
+				other = if i < index {
+					theirs
+				} else {
+					self.typing.evaluator.tree.item(home.entry, 2)
+				};
+				at = self.typing.evaluator.at(
+					if i < index { self.typing.evaluator.tree.item(home.entry, 2) } else { theirs }
+				);
+			}
+		}
+		if other == 0 {
+			return;
+		}
+		let there = self.typing.evaluator.sources.file_at(self.typing.evaluator.at(other)).path;
+		self.fail(
+			at,
+			"{if there == self.typing.evaluator.sources.file_at(at).path { "an earlier `impl`".into() } else { "an `impl` in {there}" }} already gives `{self.typing.show(claim)}` to `{self.typing.show(ty)}`; a type has one `impl` of a trait, in the type's file or in the trait's",
+		);
 	}
 
 	mut method& meet(ty: usize, wanted: usize, at: usize) {
@@ -5429,6 +5530,21 @@ impl Lowering {
 
 	mut method& find_method(ty: usize, name: str, at: usize) -> usize {
 		let method = self.find(ty, name, at);
+		if method == 0 && reveal_uses(self.typing.evaluator, self.draft.scope) {
+			method = self.find(ty, name, at);
+		}
+		let homed = self.typing.evaluator.home_functions.get(&method);
+		let home = if method != 0 && homed is Some { *(homed as Some) } else { 0 };
+		if method != 0 && homed is Some && !sighted(self.typing.evaluator, self.draft.scope, home) {
+			let claim = self.typing.evaluator.tree.item(
+				self.typing.evaluator.homes.try_index(home).or_panic().entry,
+				2,
+			);
+			self.fail(
+				at,
+				"`{name}` comes from `{header(self.typing.evaluator, home)}` in {self.typing.evaluator.sources.file_at(self.typing.evaluator.at(claim)).path}, the trait's file, and such a method is called where its trait is in sight: `use` the trait or its module here",
+			);
+		}
 		if method == 0 {
 			let inner = ty;
 			while self.typing.pointee(inner) != 0 {
