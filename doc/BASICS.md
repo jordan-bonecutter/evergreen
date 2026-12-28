@@ -214,7 +214,9 @@ the same `where`.
 What is proven for the body holds for every type, so the proofs are not
 repeated for `Vec<usize>`, `Vec<Token>` and the rest. They are repeated for a
 type that holds a `shared` pointer or is itself a union, and for a body that
-calls a bound's member, because those proofs do depend on the type.
+calls a bound's member, because those proofs do depend on the type. Borrows
+are checked for each type's copy of the body, against the member that type
+gives, so what a member reads or keeps of a reference it is handed counts.
 
 On a function, a struct or an `impl`, `where A::Item == B::Item` tells the
 body that the two are one type, and each application is refused where they are
