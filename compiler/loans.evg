@@ -1,0 +1,138 @@
+use area::Area;
+use borrows::Borrows;
+use std::arena::Arena;
+use holder::Holder;
+use level::Level;
+use loan::Loan;
+use std::id::Id;
+use word_set::WordSet;
+
+type Loans<Home: ideal Arena<Area<Home>>> = struct {
+	loans: Vec<Loan<Home: Home>>;
+	state: Vec<u8>;
+	held: Vec<usize>;
+	consulted: Vec<usize>;
+	wholes: Vec<Id<Area<Home: Home>, In: Home>>;
+	holders: Vec<Holder<Home: Home>>;
+	into: Vec<usize>;
+	levels: Vec<Level>;
+	deaths: usize;
+	cast: Vec<usize>;
+	moved_from: Vec<usize>;
+	kept: Vec<WordSet>;
+	guard: usize;
+	reachable: bool;
+	ghost: bool;
+	writable: usize;
+};
+
+impl<Home: ideal Arena<Area<Home>>> Loans<Home> {
+	fn new(none: Id<Area<Home: Home>, In: Home>) -> Self {
+		let loans = Vec<Loan<Home: Home>>::new();
+		loans.push(Loan<Home: Home> {
+			holder: none,
+			origin: none,
+			next: 0,
+			also: 0,
+			alike: 0,
+			tied: false,
+			linked: false,
+		});
+		let state = Vec<u8>::new();
+		state.push(Borrows::ABSENT);
+		let holders = Vec<Holder<Home: Home>>::new();
+		holders.push(Holder<Home: Home> { area: none, loans: 0, next: 0 });
+		Self {
+			loans: loans,
+			state: state,
+			held: Vec<usize>::new(),
+			consulted: Vec<usize>::new(),
+			wholes: Vec<Id<Area<Home: Home>, In: Home>>::new(),
+			holders: holders,
+			into: Vec<usize>::new(),
+			levels: Vec<Level>::new(),
+			deaths: 0,
+			cast: Vec<usize>::new(),
+			moved_from: Vec<usize>::new(),
+			kept: Vec<WordSet>::new(),
+			guard: 0,
+			reachable: true,
+			ghost: false,
+			writable: 0,
+		}
+	}
+
+	mut method& reset(none: Id<Area<Home: Home>, In: Home>) {
+		self.loans.clear();
+		self.loans.push(Loan<Home: Home> {
+			holder: none,
+			origin: none,
+			next: 0,
+			also: 0,
+			alike: 0,
+			tied: false,
+			linked: false,
+		});
+		self.state.clear();
+		self.state.push(Borrows::ABSENT);
+		self.held.clear();
+		self.consulted.clear();
+		self.wholes.clear();
+		self.holders.clear();
+		self.holders.push(Holder<Home: Home> { area: none, loans: 0, next: 0 });
+		self.into.clear();
+		self.levels.clear();
+		self.deaths = 0;
+		self.cast.clear();
+		self.moved_from.clear();
+		self.kept.clear();
+		self.guard = 0;
+		self.reachable = true;
+		self.ghost = false;
+		self.writable = 0;
+	}
+
+	mut method& merge(target: usize) {
+		while self.levels.try_index(target).or_panic().merged.len < self.state.len {
+			(self.levels.try_index(target) as Some).merged.push(Borrows::ABSENT);
+		}
+		for i in 0..self.state.len {
+			if self.state[i]
+				> *(self.levels.try_index(target) as Some).merged.try_index(i).or_panic()
+			{
+				*(self.levels.try_index(target) as Some).merged
+					.try_index(i)
+					.or_panic() = self.state[i];
+			}
+		}
+		(self.levels.try_index(target) as Some).any = true;
+	}
+
+	method& grows(top: usize) -> bool {
+		for i in 0..self.levels.try_index(top).or_panic().merged.len {
+			let before: u8 = if i < (self.levels.try_index(top) as Some).saved.len {
+				*(self.levels.try_index(top) as Some).saved.try_index(i).or_panic()
+			} else {
+				Borrows::ABSENT
+			};
+			if *(self.levels.try_index(top) as Some).merged.try_index(i).or_panic() > before {
+				return true;
+			}
+		}
+		false
+	}
+
+	method& moved_into(from: usize, to: usize) -> bool {
+		let at = to;
+		for i in 0..self.moved_from.len {
+			if at == from {
+				return true;
+			}
+			if at >= self.moved_from.len || self.moved_from[at] == 0 {
+				return false;
+			}
+			at = self.moved_from[at] - 1;
+		}
+		at == from
+	}
+}
