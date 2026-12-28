@@ -3,6 +3,14 @@ use machine::register::*;
 fn raw_compare_and_swap(x: &volatile usize, old_value: usize, new_value: usize) -> usize
 	= register_op([0xF0, 0x48, 0x0F, 0xB1, 0x0F], operands: [RDI, RAX, RCX], result: RAX);
 
+/// Writes `new_value` where `x` holds `old_value`, in one instant, and gives what `x` held.
+/// Ordered as every atomic operation here is, sequentially consistent: every write this thread
+/// made before the call is readable by any thread whose later atomic operation on the same word
+/// sees this call's effect, and every write made before an operation whose effect this call sees
+/// is readable here after it. On x86_64 the instruction gives this alone: a `lock`ed instruction
+/// and `xchg` are full fences, and an aligned `mov` load is an acquire under total store order.
+/// A port to a weakly ordered machine must give it too, as aarch64's `ldaxr`/`stlxr` or
+/// `ldar`/`stlr` do; plain exclusives (`ldxr`/`stxr`) do not.
 fn compare_and_swap(x: &volatile usize, old_value: usize, new_value: usize) -> usize
 	ensures atomic(
 		result == old(*x)
@@ -17,10 +25,26 @@ fn compare_and_swap(x: &volatile usize, old_value: usize, new_value: usize) -> u
 fn raw_atomic_store(x: &volatile usize, value: usize)
 	= register_op([0x48, 0x87, 0x37], operands: [RDI, RSI], clobbers: [RSI]);
 
+/// Writes `value` in one instant.
+/// Ordered as every atomic operation here is, sequentially consistent: every write this thread
+/// made before the call is readable by any thread whose later atomic operation on the same word
+/// sees this call's effect, and every write made before an operation whose effect this call sees
+/// is readable here after it. On x86_64 the instruction gives this alone: a `lock`ed instruction
+/// and `xchg` are full fences, and an aligned `mov` load is an acquire under total store order.
+/// A port to a weakly ordered machine must give it too, as aarch64's `ldaxr`/`stlxr` or
+/// `ldar`/`stlr` do; plain exclusives (`ldxr`/`stxr`) do not.
 fn atomic_store(x: &volatile usize, value: usize) ensures atomic(*x == value) by {trustme} {
 	raw_atomic_store(x, value);
 }
 
+/// Reads `x` in one instant.
+/// Ordered as every atomic operation here is, sequentially consistent: every write this thread
+/// made before the call is readable by any thread whose later atomic operation on the same word
+/// sees this call's effect, and every write made before an operation whose effect this call sees
+/// is readable here after it. On x86_64 the instruction gives this alone: a `lock`ed instruction
+/// and `xchg` are full fences, and an aligned `mov` load is an acquire under total store order.
+/// A port to a weakly ordered machine must give it too, as aarch64's `ldaxr`/`stlxr` or
+/// `ldar`/`stlr` do; plain exclusives (`ldxr`/`stxr`) do not.
 fn atomic_load(x: &volatile usize) -> usize
 	ensures atomic(result == old(*x) && *x == old(*x))
 	by {trustme}
@@ -31,6 +55,14 @@ fn atomic_load(x: &volatile usize) -> usize
 fn raw_fetch_add(x: &volatile usize, value: usize) -> usize
 	= register_op([0xF0, 0x48, 0x0F, 0xC1, 0x07], operands: [RDI, RAX], result: RAX);
 
+/// Adds `value` in one instant and gives what `x` held; the sum is promised only where it fits.
+/// Ordered as every atomic operation here is, sequentially consistent: every write this thread
+/// made before the call is readable by any thread whose later atomic operation on the same word
+/// sees this call's effect, and every write made before an operation whose effect this call sees
+/// is readable here after it. On x86_64 the instruction gives this alone: a `lock`ed instruction
+/// and `xchg` are full fences, and an aligned `mov` load is an acquire under total store order.
+/// A port to a weakly ordered machine must give it too, as aarch64's `ldaxr`/`stlxr` or
+/// `ldar`/`stlr` do; plain exclusives (`ldxr`/`stxr`) do not.
 fn fetch_add(x: &volatile usize, value: usize) -> usize
 	ensures atomic(result == old(*x) && (old(*x) + value <= usize::MAX => *x == old(*x) + value))
 	by {trustme}
@@ -45,6 +77,15 @@ fn raw_fetch_sub(x: &volatile usize, value: usize) -> usize
 		result: RAX,
 	);
 
+/// Takes `value` away in one instant and gives what `x` held; the difference is promised only
+/// where it is not negative.
+/// Ordered as every atomic operation here is, sequentially consistent: every write this thread
+/// made before the call is readable by any thread whose later atomic operation on the same word
+/// sees this call's effect, and every write made before an operation whose effect this call sees
+/// is readable here after it. On x86_64 the instruction gives this alone: a `lock`ed instruction
+/// and `xchg` are full fences, and an aligned `mov` load is an acquire under total store order.
+/// A port to a weakly ordered machine must give it too, as aarch64's `ldaxr`/`stlxr` or
+/// `ldar`/`stlr` do; plain exclusives (`ldxr`/`stxr`) do not.
 fn fetch_sub(x: &volatile usize, value: usize) -> usize
 	ensures atomic(result == old(*x) && (value <= old(*x) => *x == old(*x) - value))
 	by {trustme}

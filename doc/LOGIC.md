@@ -790,12 +790,28 @@ make a transition. The words admit more than one consistent view at once, as
 a reader-writer lock or a word-sized atomic could grant while no thread
 writes; today one view at a time is all a transition grants, which is what
 `Mutex` needs, since it lends a `&mut T`.
+
+A consistent view is a claim about bytes other threads wrote, so assuming it
+at an instant is a visibility claim as well as an atomicity one. Every atomic
+operation promises, beside its `atomic(...)`, that the writes a thread made
+before it are readable by any thread whose later operation on the same word
+sees its effect (`platform::atomic`'s `///`). That is what carries a view
+across threads: the thread giving one up writes the `T` and then makes its
+operation (`Mutex::unlock`'s `atomic_store`), and the thread taking one makes
+its operation, sees that effect (`take`'s `compare_and_swap` from 0), and so
+reads every write the last holder made. Nothing here leans on the machine's
+own ordering; on a weakly ordered one the operations must be built to keep the
+promise, not the proofs rewritten.
 A `shared(volatile T)`'s count is transitioned too: `atomic update` of the
 fact that claims it, with no line, its `by` making exactly one atomic
 operation (`fetch_add`, `fetch_sub`) and the copies, deaths and cast to
 `owned` that go with it. The compiler forgets the count and the shares, assumes
 the fact at the instant, and proves it after on every path that returns; once
 the last pointer is cast to `owned` nothing is claimed, so nothing is owed.
+The count alone needs only the instant. Freeing needs the visibility promise:
+each drop's `fetch_sub` comes after every read its thread made of the value,
+and the drop that sees one handle left sees every earlier drop's effect, so
+it reads, drops and frees after all of them.
 A field of `T | shape(T)` may be transitioned the same way, with
 the line `typeof(place) == T`: the place holds the `T` while no thread does,
 and a `shape(T)` while one does.
@@ -852,7 +868,10 @@ operation did from the facts, which hold whether or not it took effect:
   and gives the rest of its range up;
 - `inconsistent(r)` covering all it holds gives the range up unpublished.
 
-The published mark only grows, so what a thread has seen stays consistent. A
+The published mark only grows, so what a thread has seen stays consistent.
+Publishing and looking are the same visibility promise as a `Mutex`'s: the
+writer's `atomic_store` of the mark comes after its writes into the range, and
+a reader whose `atomic_load` sees that mark reads those bytes. A
 call that may make a transition forgets this thread's view of what it is given,
 and borrows into the array end at the next transition, as at a `Mutex`'s
 unlock.
@@ -1648,7 +1667,13 @@ assumes about the outside world:
   `Ended` as above.
 - `compare_and_swap`, `atomic_store`, `atomic_load`, `fetch_add`, `fetch_sub`
   (x86_64-linux, `platform::atomic`): `lock cmpxchg`, `xchg`, an aligned
-  `mov` and `lock xadd` do what their `atomic(...)` says, at one instant.
+  `mov` and `lock xadd` do what their `atomic(...)` says, at one instant, and
+  are sequentially consistent: writes made before one are readable by a
+  thread whose later operation on the same word sees its effect. x86's total
+  store order gives that with no fence. aarch64 has no `platform::atomic`
+  yet, so `use platform::atomic` is refused there; its port owes the same
+  promise from `ldaxr`/`stlxr` (or `ldar`/`stlr`), and plain `ldxr`/`stxr`
+  would keep the `atomic(...)` but break it.
 - A target has at most `usize::MAX / size_of(usize)` `shared` pointers: each
   is a word of memory. So a count that equals `share_count` never wraps when
   one more is made.
@@ -1657,6 +1682,9 @@ assumes about the outside world:
   behind `FS`; it runs only `task` through a pointer to the parent's record,
   and leaves; the parent waits on the cleared thread id before it reads the
   result, moves the thread's free lists into its own and unmaps the stack.
+  The thread reads every write the parent made before `clone`, and the parent
+  reads every write the thread made once it sees the id cleared: the kernel
+  orders `clone`, the clearing store and the futex wake.
   `futex_wait`: the kernel only reads the word.
 - `read` (both): the first `result` bytes of the buffer are bytes, and the
   rest are as they were. That `result` is no more than the room is not

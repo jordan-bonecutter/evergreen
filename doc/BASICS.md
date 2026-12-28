@@ -1061,6 +1061,13 @@ fn fetch_sub(x: &volatile usize, value: usize) -> usize
 `fetch_add` and `fetch_sub` give the old value and promise the new one only
 where it does not wrap.
 
+There is one ordering, the strongest: each operation is sequentially
+consistent, so the writes a thread made before one are readable by any thread
+whose later operation on the same word sees its effect. That promise, not the
+instant alone, is what lets a `Mutex`'s next holder read what the last one
+wrote. Each operation's `///` states it, and a port to another machine
+(aarch64 has none yet) owes it: `ldaxr`/`stlxr`, not plain exclusives.
+
 ### Owned const storage
 
 `owned(const T)` owns storage that checked code may only read, such as pages
