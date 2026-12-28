@@ -1701,6 +1701,8 @@ formatting once did.
 
 `bash examples/docs/check.sh build/stage2` writes this library's documentation to `build/docs/`: a page per module with every name in a signature linked to its declaration, trait implementers, source pages and a search box.
 
+Only `std::option` and `std::result` sit at the library's root; every other file lives in the module its charter names: `std::ops` the operation traits (`Clone`, `Copy`, `Drop`, `Eq`, `Hash`, `Format`, `Into`, `Close`, `Lift`), `std::functional` calling (`Call`, `CallOnce`, `bind`), `std::collections` (`Vec`, `HashMap`, `Arena`), `std::str` text (`String`, `StaticStr`, `Split`), `std::fmt` the `StringBuilder` a literal with holes becomes, `std::iter` (`Iterator`, `Range`), `std::io` (`Read`, `Write`, `IoError`, buffers, `Bits`), `std::mem` (`Box`, `Rc`, `Slice`, `Null`, `zeroed`), `std::alloc` (`Allocator`, `Block`, `OutOfMemory`), `std::hash` (`crc32`, FNV), `std::math`, `std::uuid`, `std::process` (`finish`, which ends a `main` that returns a `Result`) and `std::download` (`fetch`).
+
 | Module | Holds |
 |--------|-------|
 | `std::str` | `str`: borrowed bytes. `len`, `slice` and `after` (proven bounds), `try_slice`, `try_after`, `find`, `find_str`, `cut`, `trim`, `split`, `split_str`, `lines`, `starts_with`, `==`, `<`, `hash`; `until(text, stops)`, `same_ignoring_case`, `is_digit`, `is_space`, `hex_value` |
