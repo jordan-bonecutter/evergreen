@@ -514,6 +514,24 @@ await check('a call reaches the callable, a built type its attached members, a b
   assert.match(hover.contents.value, /`struct_from` is built into the compiler/);
 });
 
+await check('an edit to a library file is verified as the library is, its refusal underlined where it stands', async () => {
+  const vec = `${root}/std/collections/vec.evg`;
+  const original = readFileSync(vec, 'utf8');
+  const opening = '\t{\n\t\tif extra <= self.capacity - self.len {';
+  assert.ok(original.includes(opening), 'reserve no longer opens as the sabotage expects');
+  const broken = original.replace(opening, '\t{\n\t\tself.len += 1;\n\t\tif extra <= self.capacity - self.len {');
+  const wrote = at(broken, 'self.len += 1;');
+  const waiting = settled(client, vec, (d) => d.some((each) => each.message.includes('length_fits')));
+  client.open(vec, broken);
+  const diagnostics = await waiting;
+  const refused = diagnostics.find((each) => each.message.includes('length_fits'));
+  assert.equal(refused.range.start.line, wrote.line);
+  assert.equal(refused.range.start.character, wrote.character);
+  const restored = settled(client, vec, (d) => !d.some((each) => each.message.includes('length_fits')));
+  client.change(vec, original);
+  await restored;
+});
+
 await check('shutdown and exit', async () => {
   const ended = await client.shutdown();
   assert.equal(ended.code, 0);

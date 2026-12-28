@@ -16,6 +16,7 @@ use main::launch::pointer_size;
 use main::lowering::Lowering;
 use main::node::BLOCK;
 use main::path::join;
+use main::options::own_path;
 use main::proofs::Proofs;
 use main::source::Source;
 use main::verifier::Verifier;
@@ -23,25 +24,39 @@ use std::collections::map::HashMap;
 
 /// Checks `root` as the editor's `documents` have it, writing to standard error what the
 /// check found, or stopping at the first error; with a `probe`, only what the prover knew
-/// there is written. The declarations around `spots`, errors already shown, are skipped.
-fn diagnose(root: &Root, documents: &Documents, spots: &Vec<Location>, probe: Option<Location>) {
+/// there is written. The declarations around `spots`, errors already shown, are skipped; the
+/// library, or a file of it, is verified as `--library` verifies it, through the proof cache,
+/// marking the function each refusal of the prover blames and skipping the functions `skips`
+/// names, its `spots` only the errors found before proving.
+fn diagnose(
+	root: &Root,
+	documents: &Documents,
+	spots: &Vec<Location>,
+	skips: &Vec<usize>,
+	probe: Option<Location>,
+) {
+	let library = root.kind == Root::LIBRARY || root.library_file();
 	let evaluator = loaded(root, documents);
 	let lowering = Lowering::new(&mut evaluator);
 	lowering.watch.on = true;
+	lowering.reporting = library;
 	skip(&mut lowering, spots, probe);
 	if root.kind == Root::PROGRAM {
 		enter_main(&mut lowering, root.path);
 	}
 	let check = Check::new(&mut lowering);
 	check.all();
-	let proofs = Proofs::closed();
-	let verifier = Verifier::new(&mut lowering, &mut check.borrows, &mut proofs, Vec<usize>::new());
+	let proofs = if library { Proofs::open(own_path()) } else { Proofs::closed() };
+	let verifier = Verifier::new(&mut lowering, &mut check.borrows, &mut proofs, skips.clone());
 	if probe is Some {
 		verifier.probe = absolute(verifier.lowering.typing.evaluator, &(probe as Some));
 		verifier.all();
 		return;
 	}
 	verifier.all();
+	if library {
+		proofs.proven.save();
+	}
 	eprint(findings(&mut lowering, &check.borrows, documents));
 }
 

@@ -26,6 +26,7 @@ use lsp::reading::INPUT;
 use lsp::reading::Reading;
 use lsp::reading::reading;
 use lsp::report::Report;
+use lsp::report::blamed;
 use lsp::request::Request;
 use lsp::request::document_path;
 use lsp::root::Root;
@@ -332,6 +333,8 @@ impl Server {
 			roots: Vec<Root>::new(),
 			at: 0,
 			reports: Vec<Report>::new(),
+			skips: Vec<usize>::new(),
+			passed_over: Vec<Location>::new(),
 		});
 	}
 
@@ -368,7 +371,10 @@ impl Server {
 			for i in 0..run.reports.len {
 				spots.push(run.reports[i].location);
 			}
-			diagnose(root, &run.snapshot, &spots, Option<Location>::None());
+			if root.kind == Root::LIBRARY || root.library_file() {
+				spots = run.passed_over.clone();
+			}
+			diagnose(root, &run.snapshot, &spots, &run.skips, Option<Location>::None());
 			exit(0);
 		}
 		self.watch(run, child);
@@ -438,8 +444,14 @@ impl Server {
 	/// The run's root stopped at the error `errors` describes: it is shown, and the root is
 	/// checked again past it until the errors repeat or run out.
 	mut method& failed(run: Run, errors: String) {
+		let blame = blamed(errors.as_str());
 		let path = run.roots.try_index(run.at).or_panic().path;
 		let report = Report::parse(errors.leak().as_str(), path, &run.snapshot);
+		if blame is Some {
+			run.skips.push(blame as Some);
+		} else {
+			run.passed_over.push(report.location);
+		}
 		let repeated = !run.record(&report);
 		let root = run.roots.try_index(run.at).or_panic();
 		let verdict = self.verdict_of(root);
@@ -459,6 +471,8 @@ impl Server {
 	mut method& next(run: Run) {
 		run.at += 1;
 		run.reports = Vec<Report>::new();
+		run.skips = Vec<usize>::new();
+		run.passed_over = Vec<Location>::new();
 		self.report_progress(&run);
 		self.attempt(run);
 	}
