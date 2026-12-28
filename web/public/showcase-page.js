@@ -1,5 +1,6 @@
 import { exhibits } from './showcase.js';
 import { highlight } from './highlight.js';
+import { liveEditor } from './live.js';
 
 // Inline code in the prose, without treating it as HTML.
 function inline(element, text) {
@@ -51,23 +52,21 @@ for (const [i, exhibit] of exhibits.entries()) {
   const prose = element('p');
   inline(prose, exhibit.prose);
   words.append(prose);
-  if (exhibit.refusal) {
-    const change = element('p', 'exhibit-change');
-    inline(change, `${exhibit.change}, and the compiler says:`);
-    const refusal = element('pre', 'exhibit-refusal', exhibit.refusal.trimEnd());
-    const open = element('a', 'exhibit-open', 'Open the broken one ↗');
-    open.href = './#playground';
-    open.addEventListener('click', () => {
-      try { localStorage.setItem('evergreen.playground.v2', JSON.stringify({ source: exhibit.broken, example: 'hello' })); } catch { /* As above. */ }
-    });
-    words.append(change, refusal, open);
-  }
   const shown = element('div', 'exhibit-shown');
-  shown.append(codeBlock('main.evg', exhibit.source, opener(exhibit.source)));
-  const result = element('div', 'example-result');
-  result.append(element('span', '', '✓'), element('p', '', exhibit.expected.output.trimEnd()));
-  result.firstChild.setAttribute('aria-hidden', 'true');
-  shown.append(result);
+  const editor = liveEditor(shown, exhibit.source, 'main.evg');
+  if (exhibit.refusal) {
+    const change = element('button', 'exhibit-change');
+    change.type = 'button';
+    inline(change, `${exhibit.change} ↘`);
+    change.addEventListener('click', () => editor.set(exhibit.broken, exhibit.refusal));
+    const note = element('p', 'exhibit-note', 'Try it: the button makes the change in the editor, and the compiler answers there.');
+    words.append(change, note);
+  }
+  const open = opener(exhibit.source);
+  open.addEventListener('click', () => {
+    try { localStorage.setItem('evergreen.playground.v2', JSON.stringify({ source: editor.value(), example: 'hello' })); } catch { /* As above. */ }
+  });
+  words.append(open);
   if (exhibit.library) shown.append(codeBlock(exhibit.library.path, exhibit.library.excerpt));
   article.append(words, shown);
   list.append(article);

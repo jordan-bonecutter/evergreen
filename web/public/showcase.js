@@ -2,6 +2,248 @@
 // excerpts it shows held to the compiler's words and the library's text.
 export const exhibits = [
   {
+    id: "vec",
+    title: "Indexing with no bounds check",
+    prose: "`values[i]` compiles only where `i < values.len` is proven: by a loop's range, by a `where`, or by a `fact`. Once proven, the read is a plain load. Rust checks every `v[i]` at run time and panics, or skips the check inside `unsafe { get_unchecked(i) }` and leaves the proof to you. When a proof is missing, the refusal names what the prover could not rule out.",
+    expected: {"output": "12 5\n", "result": "()"},
+    source: `/// The sum of \`values\`: the loop's bound proves every \`values[i]\` is inside.
+fn total(values: &Vec<u64>) -> u64 {
+	let sum: u64 = 0;
+	for i in 0..values.len {
+		sum += values[i];
+	}
+	sum
+}
+
+/// The item at \`at\`, where the caller has proven it is there.
+fn at(values: &Vec<u64>, at: usize) -> u64 where at < values.len {
+	values[at]
+}
+
+fn main() {
+	let values = Vec<u64>::new();
+	values.push(3);
+	values.push(4);
+	values.push(5);
+	fact three = values.len == 3;
+	print("{total(&values)} {at(&values, 2)}\\n");
+}
+`,
+    change: "Take the `where` off `at`",
+    broken: `/// The sum of \`values\`: the loop's bound proves every \`values[i]\` is inside.
+fn total(values: &Vec<u64>) -> u64 {
+	let sum: u64 = 0;
+	for i in 0..values.len {
+		sum += values[i];
+	}
+	sum
+}
+
+/// The item at \`at\`, where the caller has proven it is there.
+fn at(values: &Vec<u64>, at: usize) -> u64 {
+	values[at]
+}
+
+fn main() {
+	let values = Vec<u64>::new();
+	values.push(3);
+	values.push(4);
+	values.push(5);
+	fact three = values.len == 3;
+	print("{total(&values)} {at(&values, 2)}\\n");
+}
+`,
+    refusal: "main.evg:12:8: cannot prove `at < self.len` for `[]`; nothing known rules out `values.len` == 0 and `at` == 0\n",
+  },
+  {
+    id: "rc",
+    title: "Rc with no unsafe",
+    prose: "std's `Rc` is about sixty lines of ordinary Evergreen with no `trustme`. Its count is a fact, `count_is_accurate`, and every `clone` and `drop` proves it again inside an `update`. Rust's `Rc` is built from raw pointers and `unsafe` blocks that its compiler takes on trust.",
+    expected: {"output": "shared and shared are one value: true\n", "result": "()"},
+    source: `use std::rc::Rc;
+
+fn main() {
+	let first = Rc<String>::new("shared" as String);
+	let second = first.clone();
+	print("{first.get()} and {second.get()} are one value: {first.same(&second)}\\n");
+}
+`,
+    library: { path: "std/rc.evg", excerpt: `ideal fn Rc(T: type) -> type {
+	struct {
+		payload: shared(Counted(T));
+	} where {
+		fact count_is_accurate = self.payload.count == share_count(self.payload);
+	}` },
+  },
+  {
+    id: "vtable",
+    title: "Dynamic traits as library code",
+    prose: "A `Vec<Forgotten(Shape)>` holds circles and squares, each calling through its own table. The tables are built by ideal code in std, not by the compiler, while Rust builds `dyn Trait` into its compiler. Witness types make `a.vtable.area(b.t)` a compile error. One `trustme` remains, `forgotten` in `std/ideal/dynamic.evg`, and its doc comment names the proof that will retire it.",
+    expected: {"output": "12\n25\n", "result": "()"},
+    source: `use std::ideal::dynamic::dynamic;
+use std::ideal::forgotten::Forgotten;
+
+trait Shape {
+	method& area() -> u64;
+}
+
+type Circle = struct {
+	radius: u64;
+};
+
+impl Shape for Circle {
+	method& area() -> u64 {
+		3 * self.radius * self.radius
+	}
+}
+
+type Square = struct {
+	side: u64;
+};
+
+impl Shape for Square {
+	method& area() -> u64 {
+		self.side * self.side
+	}
+}
+
+/// The area of a shape whose type is forgotten, through the table it carries.
+fn area(shape: &Forgotten(Shape)) -> u64 {
+	shape.vtable.area(shape.t)
+}
+
+fn main() {
+	let circle = Circle { radius: 2 };
+	let square = Square { side: 5 };
+	let shapes = Vec<Forgotten(Shape)>::new();
+	shapes.push(dynamic(Shape, Circle)::new(&circle).forgotten());
+	shapes.push(dynamic(Shape, Square)::new(&square).forgotten());
+	for i in 0..shapes.len {
+		print("{area(&shapes[i])}\\n");
+	}
+}
+`,
+    library: { path: "std/ideal/vtable.evg", excerpt: `ideal fn vtable(t: type, T: type) -> type {
+	let ret = StructBuilder::new();
+	let slots: list(fn) = [];
+	for m in Method::of(t) {
+		ret = ret.add_field(m.name, m.replace(t, T));
+		if implements(T, t) {
+			slots = slots ++ [member_of(T, m.name)];
+		}
+	}
+	ret.build() impl {
+		fn new() -> Self {
+			from_functions(Self, slots)
+		}
+	}
+}` },
+  },
+  {
+    id: "close",
+    title: "A leaked socket is a compile error",
+    prose: "A type that implements `Close` has no implicit end, so letting one go out of scope is refused and the `Result` of closing is always handled. In Rust, `Drop` runs implicitly and cannot report failure (`File` drops an error from closing), and `#[must_use]` is a warning, not a rule. std's `File` and `Socket` implement `Close` the same way.",
+    expected: {"output": "connected on 7\nclosed\n", "result": "()"},
+    source: `/// A connection that must be closed: closing can fail, and the failure is the caller's to handle.
+type Socket = struct {
+	descriptor: u32;
+};
+
+impl Close for Socket {
+	type Fault = String;
+
+	method close() -> Result<(), String> {
+		if self.descriptor == 0 { Result::Err("closed twice") } else { Result::Ok(()) }
+	}
+}
+
+fn connect() -> Socket {
+	Socket { descriptor: 7 }
+}
+
+fn main() -> Result<(), String> {
+	let socket = connect();
+	print("connected on {socket.descriptor}\\n");
+	socket.close()?;
+	print("closed\\n");
+	Result::Ok(())
+}
+`,
+    change: "Forget `socket.close()?`",
+    broken: `/// A connection that must be closed: closing can fail, and the failure is the caller's to handle.
+type Socket = struct {
+	descriptor: u32;
+};
+
+impl Close for Socket {
+	type Fault = String;
+
+	method close() -> Result<(), String> {
+		if self.descriptor == 0 { Result::Err("closed twice") } else { Result::Ok(()) }
+	}
+}
+
+fn connect() -> Socket {
+	Socket { descriptor: 7 }
+}
+
+fn main() -> Result<(), String> {
+	let socket = connect();
+	print("connected on {socket.descriptor}\\n");
+	print("closed\\n");
+	Result::Ok(())
+}
+`,
+    refusal: "main.evg:19:22: `socket` is of type `Socket`, which implements `Close`, so it has no implicit end: call `close()` and handle its `Result` before its scope ends, or move it on\n",
+  },
+  {
+    id: "refs",
+    title: "One accessor for readers and writers",
+    prose: "`&T` is perfect: a function's result is as writable as the arguments its caller passed, so `longest` serves a reader and a writer. Rust writes such functions twice, `get` and `get_mut`, `iter` and `iter_mut`, `as_ref` and `as_mut`, because a signature fixes its mutability.",
+    expected: {"output": "9\nevergreen! oak\n", "result": "()"},
+    source: `/// The longer of two strings. One function serves readers and writers: the result is as writable
+/// as the arguments the caller gave.
+fn longest(a: &String, b: &String) -> &String {
+	if a.len() >= b.len() { a } else { b }
+}
+
+fn main() {
+	let x = "evergreen" as String;
+	let y = "oak" as String;
+	print("{longest(&x, &y).len()}\\n");
+	longest(&mut x, &mut y).push_str("!");
+	print("{x} {y}\\n");
+}
+`,
+  },
+  {
+    id: "limit",
+    title: "Mathematics in the standard library",
+    prose: "std proves that 1/n converges to 0 in five lemmas with no axiom, and a program can lean on that proof in a `where` and an `ensures`. Rust has no way to state a theorem; that takes a separate proof assistant such as Coq or Lean.",
+    expected: {"output": "lim 1/n = 0 is proven where this compiles\n", "result": "()"},
+    source: `use std::math::ideal::limit::converges;
+use std::math::ideal::limit::reciprocal;
+use std::math::ideal::limit::reciprocal_vanishes;
+
+/// Any \`s\` that is \`1 / n\` converges to 0: the proof is std's, five lemmas and no axiom.
+fn vanishing<S: Call<Integer, Rational>>(s: S) where reciprocal(s) ensures converges(s, 0) {
+	reciprocal_vanishes(s);
+}
+
+fn main() {
+	print("lim 1/n = 0 is proven where this compiles\\n");
+}
+`,
+    library: { path: "std/math/ideal/limit.evg", excerpt: `/// \`1 / n\` converges to 0.
+fn reciprocal_vanishes<S: Call<Integer, Rational>>(s: S)
+	where reciprocal(s)
+	ensures converges(s, 0)
+{
+	reciprocal_tail(s, k);
+	reciprocal_place(s, k, k + 1);
+}` },
+  },
+  {
     id: "multiple",
     title: "A value that cannot exist",
     prose: "`Multiple(3) { value: 7 }` does not compile: the compiler judges the literal against the type's fact. In Rust, a newtype with an invariant checks it at run time, in a constructor that returns a `Result`. Here only `of`, for a number that arrives while the program runs, returns an `Option`, and even its `Some` is proven; `times` needs no check at all.",
@@ -502,247 +744,5 @@ fn main() {
 }
 `,
     refusal: "main.evg:208:23: this does not meet the `where` of `BusyBeaver`: `is_busy_beaver(5)` is false\n",
-  },
-  {
-    id: "vec",
-    title: "Indexing with no bounds check",
-    prose: "`values[i]` compiles only where `i < values.len` is proven: by a loop's range, by a `where`, or by a `fact`. Once proven, the read is a plain load. Rust checks every `v[i]` at run time and panics, or skips the check inside `unsafe { get_unchecked(i) }` and leaves the proof to you. When a proof is missing, the refusal names what the prover could not rule out.",
-    expected: {"output": "12 5\n", "result": "()"},
-    source: `/// The sum of \`values\`: the loop's bound proves every \`values[i]\` is inside.
-fn total(values: &Vec<u64>) -> u64 {
-	let sum: u64 = 0;
-	for i in 0..values.len {
-		sum += values[i];
-	}
-	sum
-}
-
-/// The item at \`at\`, where the caller has proven it is there.
-fn at(values: &Vec<u64>, at: usize) -> u64 where at < values.len {
-	values[at]
-}
-
-fn main() {
-	let values = Vec<u64>::new();
-	values.push(3);
-	values.push(4);
-	values.push(5);
-	fact three = values.len == 3;
-	print("{total(&values)} {at(&values, 2)}\\n");
-}
-`,
-    change: "Take the `where` off `at`",
-    broken: `/// The sum of \`values\`: the loop's bound proves every \`values[i]\` is inside.
-fn total(values: &Vec<u64>) -> u64 {
-	let sum: u64 = 0;
-	for i in 0..values.len {
-		sum += values[i];
-	}
-	sum
-}
-
-/// The item at \`at\`, where the caller has proven it is there.
-fn at(values: &Vec<u64>, at: usize) -> u64 {
-	values[at]
-}
-
-fn main() {
-	let values = Vec<u64>::new();
-	values.push(3);
-	values.push(4);
-	values.push(5);
-	fact three = values.len == 3;
-	print("{total(&values)} {at(&values, 2)}\\n");
-}
-`,
-    refusal: "main.evg:12:8: cannot prove `at < self.len` for `[]`; nothing known rules out `values.len` == 0 and `at` == 0\n",
-  },
-  {
-    id: "rc",
-    title: "Rc with no unsafe",
-    prose: "std's `Rc` is about sixty lines of ordinary Evergreen with no `trustme`. Its count is a fact, `count_is_accurate`, and every `clone` and `drop` proves it again inside an `update`. Rust's `Rc` is built from raw pointers and `unsafe` blocks that its compiler takes on trust.",
-    expected: {"output": "shared and shared are one value: true\n", "result": "()"},
-    source: `use std::rc::Rc;
-
-fn main() {
-	let first = Rc<String>::new("shared" as String);
-	let second = first.clone();
-	print("{first.get()} and {second.get()} are one value: {first.same(&second)}\\n");
-}
-`,
-    library: { path: "std/rc.evg", excerpt: `ideal fn Rc(T: type) -> type {
-	struct {
-		payload: shared(Counted(T));
-	} where {
-		fact count_is_accurate = self.payload.count == share_count(self.payload);
-	}` },
-  },
-  {
-    id: "vtable",
-    title: "Dynamic traits as library code",
-    prose: "A `Vec<Forgotten(Shape)>` holds circles and squares, each calling through its own table. The tables are built by ideal code in std, not by the compiler, while Rust builds `dyn Trait` into its compiler. Witness types make `a.vtable.area(b.t)` a compile error. One `trustme` remains, `forgotten` in `std/ideal/dynamic.evg`, and its doc comment names the proof that will retire it.",
-    expected: {"output": "12\n25\n", "result": "()"},
-    source: `use std::ideal::dynamic::dynamic;
-use std::ideal::forgotten::Forgotten;
-
-trait Shape {
-	method& area() -> u64;
-}
-
-type Circle = struct {
-	radius: u64;
-};
-
-impl Shape for Circle {
-	method& area() -> u64 {
-		3 * self.radius * self.radius
-	}
-}
-
-type Square = struct {
-	side: u64;
-};
-
-impl Shape for Square {
-	method& area() -> u64 {
-		self.side * self.side
-	}
-}
-
-/// The area of a shape whose type is forgotten, through the table it carries.
-fn area(shape: &Forgotten(Shape)) -> u64 {
-	shape.vtable.area(shape.t)
-}
-
-fn main() {
-	let circle = Circle { radius: 2 };
-	let square = Square { side: 5 };
-	let shapes = Vec<Forgotten(Shape)>::new();
-	shapes.push(dynamic(Shape, Circle)::new(&circle).forgotten());
-	shapes.push(dynamic(Shape, Square)::new(&square).forgotten());
-	for i in 0..shapes.len {
-		print("{area(&shapes[i])}\\n");
-	}
-}
-`,
-    library: { path: "std/ideal/vtable.evg", excerpt: `ideal fn vtable(t: type, T: type) -> type {
-	let ret = StructBuilder::new();
-	let slots: list(fn) = [];
-	for m in Method::of(t) {
-		ret = ret.add_field(m.name, m.replace(t, T));
-		if implements(T, t) {
-			slots = slots ++ [member_of(T, m.name)];
-		}
-	}
-	ret.build() impl {
-		fn new() -> Self {
-			from_functions(Self, slots)
-		}
-	}
-}` },
-  },
-  {
-    id: "close",
-    title: "A leaked socket is a compile error",
-    prose: "A type that implements `Close` has no implicit end, so letting one go out of scope is refused and the `Result` of closing is always handled. In Rust, `Drop` runs implicitly and cannot report failure (`File` drops an error from closing), and `#[must_use]` is a warning, not a rule. std's `File` and `Socket` implement `Close` the same way.",
-    expected: {"output": "connected on 7\nclosed\n", "result": "()"},
-    source: `/// A connection that must be closed: closing can fail, and the failure is the caller's to handle.
-type Socket = struct {
-	descriptor: u32;
-};
-
-impl Close for Socket {
-	type Fault = String;
-
-	method close() -> Result<(), String> {
-		if self.descriptor == 0 { Result::Err("closed twice") } else { Result::Ok(()) }
-	}
-}
-
-fn connect() -> Socket {
-	Socket { descriptor: 7 }
-}
-
-fn main() -> Result<(), String> {
-	let socket = connect();
-	print("connected on {socket.descriptor}\\n");
-	socket.close()?;
-	print("closed\\n");
-	Result::Ok(())
-}
-`,
-    change: "Forget `socket.close()?`",
-    broken: `/// A connection that must be closed: closing can fail, and the failure is the caller's to handle.
-type Socket = struct {
-	descriptor: u32;
-};
-
-impl Close for Socket {
-	type Fault = String;
-
-	method close() -> Result<(), String> {
-		if self.descriptor == 0 { Result::Err("closed twice") } else { Result::Ok(()) }
-	}
-}
-
-fn connect() -> Socket {
-	Socket { descriptor: 7 }
-}
-
-fn main() -> Result<(), String> {
-	let socket = connect();
-	print("connected on {socket.descriptor}\\n");
-	print("closed\\n");
-	Result::Ok(())
-}
-`,
-    refusal: "main.evg:19:22: `socket` is of type `Socket`, which implements `Close`, so it has no implicit end: call `close()` and handle its `Result` before its scope ends, or move it on\n",
-  },
-  {
-    id: "refs",
-    title: "One accessor for readers and writers",
-    prose: "`&T` is perfect: a function's result is as writable as the arguments its caller passed, so `longest` serves a reader and a writer. Rust writes such functions twice, `get` and `get_mut`, `iter` and `iter_mut`, `as_ref` and `as_mut`, because a signature fixes its mutability.",
-    expected: {"output": "9\nevergreen! oak\n", "result": "()"},
-    source: `/// The longer of two strings. One function serves readers and writers: the result is as writable
-/// as the arguments the caller gave.
-fn longest(a: &String, b: &String) -> &String {
-	if a.len() >= b.len() { a } else { b }
-}
-
-fn main() {
-	let x = "evergreen" as String;
-	let y = "oak" as String;
-	print("{longest(&x, &y).len()}\\n");
-	longest(&mut x, &mut y).push_str("!");
-	print("{x} {y}\\n");
-}
-`,
-  },
-  {
-    id: "limit",
-    title: "Mathematics in the standard library",
-    prose: "std proves that 1/n converges to 0 in five lemmas with no axiom, and a program can lean on that proof in a `where` and an `ensures`. Rust has no way to state a theorem; that takes a separate proof assistant such as Coq or Lean.",
-    expected: {"output": "lim 1/n = 0 is proven where this compiles\n", "result": "()"},
-    source: `use std::math::ideal::limit::converges;
-use std::math::ideal::limit::reciprocal;
-use std::math::ideal::limit::reciprocal_vanishes;
-
-/// Any \`s\` that is \`1 / n\` converges to 0: the proof is std's, five lemmas and no axiom.
-fn vanishing<S: Call<Integer, Rational>>(s: S) where reciprocal(s) ensures converges(s, 0) {
-	reciprocal_vanishes(s);
-}
-
-fn main() {
-	print("lim 1/n = 0 is proven where this compiles\\n");
-}
-`,
-    library: { path: "std/math/ideal/limit.evg", excerpt: `/// \`1 / n\` converges to 0.
-fn reciprocal_vanishes<S: Call<Integer, Rational>>(s: S)
-	where reciprocal(s)
-	ensures converges(s, 0)
-{
-	reciprocal_tail(s, k);
-	reciprocal_place(s, k, k + 1);
-}` },
   },
 ];

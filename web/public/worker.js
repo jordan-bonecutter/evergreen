@@ -21,7 +21,7 @@ self.onmessage = async ({ data }) => {
       const compiled = await compileSource(compiler, library, new TextEncoder().encode(data.source));
       error = compiled.ok ? '' : compiled.error;
     } catch (failure) { error = failure.message ?? String(failure); }
-    self.postMessage({ type: 'diagnostics', source: data.source, error });
+    self.postMessage({ type: 'diagnostics', id: data.id, source: data.source, error });
     return;
   }
   if (data.type !== 'run') return;
@@ -32,7 +32,7 @@ self.onmessage = async ({ data }) => {
     self.postMessage({ type: 'phase', message: 'Checking proofs and compiling to Wasm…' });
     // Each compilation starts with fresh memory, even after a panic or failure.
     const compiled = await compileSource(compiler, library, source);
-    if (!compiled.ok) { self.postMessage({ type: 'result', ok: false, stage: 'verify', error: compiled.error }); return; }
+    if (!compiled.ok) { self.postMessage({ type: 'result', id: data.id, ok: false, stage: 'verify', error: compiled.error }); return; }
     const checked = Math.round(performance.now() - started);
     self.postMessage({ type: 'phase', message: 'Running compiled WebAssembly…' });
     let execution;
@@ -40,11 +40,11 @@ self.onmessage = async ({ data }) => {
     catch (error) { execution = { runtimeError: error.message, output: error.output ?? '' }; }
     const module = compiled.module.slice();
     self.postMessage({
-      type: 'result', ok: true, ...execution, checked,
+      type: 'result', id: data.id, ok: true, ...execution, checked,
       elapsed: Math.round(performance.now() - started), module: module.buffer,
     }, [module.buffer]);
   } catch (error) {
-    self.postMessage({ type: 'result', ok: false, stage: 'compiler', error: error.message ?? String(error) });
+    self.postMessage({ type: 'result', id: data.id, ok: false, stage: 'compiler', error: error.message ?? String(error) });
   }
 };
 

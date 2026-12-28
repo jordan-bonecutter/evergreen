@@ -13,7 +13,9 @@ Open http://localhost:4173. The separate [Learn page](http://localhost:4173/lear
 has twenty-three examples and exercises from a first program to induction, with progressive hints,
 solutions, per-lesson drafts and progress. The
 [Showcase](http://localhost:4173/showcase.html) sets short whole programs beside a plain comparison
-with Rust; each opens in the playground, and so does the broken version whose refusal it shows.
+with Rust; each program is a live editor on the page, checked as you type over one shared compiler
+worker (a program is first checked when it scrolls into view), and a button makes the one-line
+change whose refusal the exhibit is about.
 
 Code areas are highlighted by `public/highlight.js`, a tokenizer that follows the keyword groups and
 spelling rules of `editor/tree-sitter-evergreen/queries/evergreen/highlights.scm`, and the editor is
