@@ -1,0 +1,40 @@
+use std::result::Result;
+use std::ui::wayland::accelerated::gpu::Gpu;
+
+/// Who draws a window's frames: the GPU, or the CPU and why, or neither before the first frame.
+type Drawer = struct {
+	gpu: Option<Gpu>;
+	cpu: Option<str>;
+} where {
+	fact one = self.gpu is None || self.cpu is None;
+};
+
+impl Drawer {
+	fn new() -> Self {
+		Self { gpu: Option::None(), cpu: Option::None() }
+	}
+
+	method& chosen() -> bool {
+		self.gpu is Some || self.cpu is Some
+	}
+
+	/// The GPU when it opened, else the CPU, saying why on standard error.
+	mut method& choose(opened: Result<Gpu, str>) {
+		if opened is Ok {
+			if self.cpu is None {
+				self.gpu = Option::Some(opened as Ok);
+			}
+			return;
+		}
+		self.refuse(opened as Err);
+	}
+
+	/// Gives the GPU up for good, saying why on standard error.
+	mut method& refuse(why: str) {
+		if self.gpu is Some {
+			self.gpu.take().release();
+		}
+		self.cpu = Option::Some(why);
+		eprint("std::ui::wayland: drawing on the CPU into shared memory: {why}\n");
+	}
+}

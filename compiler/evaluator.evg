@@ -3343,6 +3343,35 @@ impl Evaluator {
 		self.function_named((found as Some).id(), name, 0)
 	}
 
+	/// `platform::name`'s scope when the program lowered one of its operations; a module the
+	/// program never reached, or reached without lowering an operation of it, does not count.
+	method& operating_module(name: str) -> Option<usize> {
+		let directory = self.roots.platform;
+		while true {
+			let shelves = self.roots.shelves(directory);
+			for i in 0..shelves.len {
+				let file = "{join(shelves[i], name)}.evg";
+				let found = self.modules.get(&file.as_str());
+				if found is Some {
+					let scope = *(found as Some);
+					for at in 0..self.ops.len {
+						let function = self.functions.try_index(self.ops[at].function);
+						if function is Some && (function as Some).scope == scope {
+							return Option::Some(scope);
+						}
+					}
+					return Option::None();
+				}
+			}
+			let next = self.roots.after(directory);
+			if next is None {
+				return Option::None();
+			}
+			directory = next as Some;
+		}
+		Option::None()
+	}
+
 	mut method& target_function(scope: usize, name: str) -> usize {
 		let found = self.function_named(scope, name, 0);
 		if found is None {

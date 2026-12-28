@@ -1,0 +1,40 @@
+use std::wayland::arguments::Arguments;
+use std::wayland::buffer_params::BufferParams;
+use std::wayland::connection::Connection;
+use std::wayland::dmabuf_event::DmabufEvent;
+use std::wayland::message::Message;
+use std::wayland::reader::Reader;
+
+/// `zwp_linux_dmabuf_v1`, bound at version 3: the compositor lists each format and modifier it
+/// takes as events right after the bind.
+type LinuxDmabuf = struct {
+	id: u32;
+};
+
+impl LinuxDmabuf {
+	method& create_params(wire: &mut Connection) -> BufferParams {
+		let params = BufferParams { id: wire.new_id() };
+		wire.send(self.id, 1, Arguments::new().uint(params.id));
+		params
+	}
+
+	fn event(message: &Message) -> Option<DmabufEvent> {
+		let reader = Reader::of(message);
+		if message.opcode == 0 {
+			return reader
+				.uint()
+				.map(fn(format: u32) -> DmabufEvent { DmabufEvent::Format(format) });
+		}
+		if message.opcode == 1 {
+			let format = reader.uint();
+			let high = reader.uint();
+			let low = reader.uint();
+			if format is None || high is None || low is None {
+				return Option::None();
+			}
+			let modifier = (high as Some).into_u64() << 32 | (low as Some).into_u64();
+			return Option::Some(DmabufEvent::Modifier(((format as Some), modifier)));
+		}
+		Option::Some(DmabufEvent::Ignored())
+	}
+}

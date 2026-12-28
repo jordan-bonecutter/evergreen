@@ -6,7 +6,7 @@ compiler=${1:?usage: check.sh path/to/evergreen-compiler}
 root=$(cd "$here/../.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-for program in main wire probe pulse fonts; do
+for program in main wire probe pulse fonts dmabuf_probe; do
 	(cd "$here" && "$compiler" "$program.evg" --root "$root" ${CHECK:+--check} -o "$work/$program")
 done
 "$work/wire" | cmp - "$here/wire.out"
@@ -34,18 +34,21 @@ cp "$font" "$fixture/plain/FooSans-Bold.ttf"
 cp "$font" "$fixture/plain/FooSans.otf"
 cp "$font" "$fixture/plain/BarSerif.ttf"
 "$work/fonts" "$fixture" | cmp - "$here/fonts.out" || { "$work/fonts" "$fixture"; exit 1; }
-socket=$work/stand_in.sock
-python3 -I "$here/stand_in.py" "$socket" > "$work/selected.server" &
-server=$!
-for try in $(seq 1 100); do
-	[ -S "$socket" ] && break
-	sleep 0.05
-done
-status=0
-WAYLAND_DISPLAY="$socket" "$work/main" > "$work/selected.app" 2>&1 || status=$?
-wait "$server"
-echo "exit $status" >> "$work/selected.app"
-cat "$work/selected.server" "$work/selected.app" | cmp - "$here/selected" || { cat "$work/selected.server" "$work/selected.app"; exit 1; }
+stand_in() {
+	local program=$1 mode=$2 socket=$work/stand_in.sock status=0
+	rm -f "$socket"
+	python3 -I "$here/stand_in.py" "$socket" "$mode" > "$work/$mode.server" &
+	local server=$!
+	for try in $(seq 1 100); do
+		[ -S "$socket" ] && break
+		sleep 0.05
+	done
+	WAYLAND_DISPLAY="$socket" "$work/$program" > "$work/$mode.app" 2>&1 || status=$?
+	wait "$server"
+	echo "exit $status" >> "$work/$mode.app"
+	cat "$work/$mode.server" "$work/$mode.app"
+}
+stand_in main shm | cmp - "$here/selected" || { stand_in main shm; exit 1; }
 echo "wayland ok: a stand-in compositor sees the paragraph dragged and highlighted, control with the keymap's c set the selection, its text pasted through a pipe, image/png refused, the source cancelled and destroyed, escape clearing the highlight and then closing"
 paced() {
 	local program=$1 mode=$2 socket=$work/paced.sock
@@ -61,6 +64,24 @@ paced() {
 }
 paced main click
 paced pulse pulse
+interpreter() {
+	python3 -I -c 'import struct, sys
+data = open(sys.argv[1], "rb").read()
+at, size, count = struct.unpack_from("<Q", data, 32)[0], *struct.unpack_from("<HH", data, 54)
+print("dynamic" if any(struct.unpack_from("<I", data, at + i * size)[0] == 3 for i in range(count)) else "static")' "$1"
+}
+[ "$(interpreter "$work/pulse")" = static ] && [ "$(interpreter "$work/main")" = dynamic ]
+echo "wayland ok: a window drawn on the CPU links static, one that may draw with the GPU for glibc's loader"
+stand_in main dmabuf > "$work/dmabuf.seen"
+if grep -E -q "drawing on the CPU into shared memory: (lib(EGL|gbm)\.so\.1 cannot be loaded|no render node)" "$work/dmabuf.seen"; then
+	echo "wayland GPU paths skipped: $(grep 'std::ui::wayland:' "$work/dmabuf.seen")"
+else
+	cmp "$work/dmabuf.seen" "$here/selected.dmabuf" || { cat "$work/dmabuf.seen"; exit 1; }
+	echo "wayland ok: GLES draws into a linear dmabuf and the stand-in reads every frame upright from it"
+	stand_in main foreign | cmp - "$here/selected.foreign" || { stand_in main foreign; exit 1; }
+	stand_in main refuse | cmp - "$here/selected.refused" || { stand_in main refuse; exit 1; }
+	echo "wayland ok: the window draws in shared memory, saying why, when the compositor lists no layout the GPU draws into or refuses the dmabuf"
+fi
 display=${WAYLAND_DISPLAY:-wayland-0}
 case "$display" in
 /*) socket=$display ;;
@@ -68,7 +89,8 @@ case "$display" in
 esac
 if [ "${EVG_WINDOWS:-}" = 1 ] && [ -S "$socket" ]; then
 	"$work/probe" | cmp - <(echo "the compositor took a shared buffer passed over the socket")
-	echo "wayland ok: the wire transcript, and a live compositor took a shared buffer"
+	"$work/dmabuf_probe"
+	echo "wayland ok: the wire transcript, and a live compositor took a shared buffer and a dmabuf"
 else
-	echo "wayland live probe skipped: set EVG_WINDOWS=1 with a compositor at $socket"
+	echo "wayland live probes skipped: set EVG_WINDOWS=1 with a compositor at $socket"
 fi

@@ -1,0 +1,149 @@
+use platform::egl;
+use platform::egl_display::EglDisplay;
+use platform::egl_image::EglImage;
+use platform::framebuffer;
+use platform::gbm;
+use platform::gbm_buffer::GbmBuffer;
+use platform::gbm_device::GbmDevice;
+use platform::gl_framebuffer::GlFramebuffer;
+use platform::gl_renderbuffer::GlRenderbuffer;
+use platform::gles;
+use platform::system::close;
+use std::ui::wayland::accelerated::plane::Plane;
+
+const LINEAR: u64 = 0;
+
+/// An XRGB8888 dmabuf the GPU draws into through a framebuffer, with the layout and planes that
+/// hand it to the compositor.
+type GpuBuffer = struct {
+	buffer: GbmBuffer;
+	modifier: u64;
+	planes: Vec<Plane>;
+	image: EglImage;
+	renderbuffer: GlRenderbuffer;
+	framebuffer: GlFramebuffer;
+};
+
+fn closed(planes: &Vec<Plane>) {
+	for plane in planes.iter() {
+		close(plane.descriptor);
+	}
+}
+
+fn offers(offered: &Vec<u64>, wanted: u64) -> bool {
+	for modifier in offered.iter() {
+		if *modifier == wanted {
+			return true;
+		}
+	}
+	false
+}
+
+/// The buffer in a layout the compositor listed, and its modifier: of the named modifiers the GPU
+/// draws into, the one the driver likes best, else linear when listed, else the driver's own
+/// unnamed layout when the compositor takes that.
+fn allocated(
+	device: GbmDevice,
+	width: u32,
+	height: u32,
+	offered: &Vec<u64>,
+	drawable: &Vec<u64>,
+) -> Option<(GbmBuffer, u64)> {
+	let named = Vec<u64>::new();
+	for modifier in offered.iter() {
+		if offers(drawable, *modifier) {
+			named.push(*modifier);
+		}
+	}
+	if named.len > 0 {
+		let chosen = gbm::bo_create_with_modifiers(
+			device,
+			width,
+			height,
+			&named.data[0..named.len],
+			named.len,
+		);
+		if chosen is Some {
+			let buffer = chosen as Some;
+			let modifier = gbm::bo_get_modifier(&buffer);
+			return Option::Some((buffer, modifier));
+		}
+	}
+	let linear = offers(offered, LINEAR);
+	if !linear && !offers(offered, IMPLICIT) {
+		return Option::None();
+	}
+	let buffer = gbm::bo_create(device, width, height, linear)?;
+	Option::Some((buffer, if linear { LINEAR } else { IMPLICIT }))
+}
+
+fn planes(buffer: &GbmBuffer) -> Option<Vec<Plane>> {
+	let count = gbm::bo_get_plane_count(buffer)?;
+	let planes = Vec<Plane>::new();
+	for at in 0..count {
+		let descriptor = gbm::bo_get_fd_for_plane(buffer, at);
+		if descriptor < 0 {
+			closed(&planes);
+			return Option::None();
+		}
+		planes.push(Plane {
+			descriptor: descriptor,
+			offset: gbm::bo_get_offset(buffer, at),
+			stride: gbm::bo_get_stride_for_plane(buffer, at),
+		});
+	}
+	Option::Some(planes)
+}
+
+impl GpuBuffer {
+	/// A `width` by `height` buffer in a layout of `offered`, drawable through its framebuffer,
+	/// or none when the driver makes none or GL cannot draw into it.
+	fn new(
+		device: GbmDevice,
+		display: EglDisplay,
+		width: u32,
+		height: u32,
+		offered: &Vec<u64>,
+		drawable: &Vec<u64>,
+	) -> Option<GpuBuffer> {
+		let (buffer, modifier) = allocated(device, width, height, offered, drawable)?;
+		let exported = planes(&buffer);
+		if exported is None {
+			gbm::bo_destroy(buffer);
+			return Option::None();
+		}
+		let image = egl::buffer_image(display, &buffer);
+		if image is None {
+			closed(&(exported as Some));
+			gbm::bo_destroy(buffer);
+			return Option::None();
+		}
+		let drawn = GpuBuffer {
+			buffer: buffer,
+			modifier: modifier,
+			planes: exported as Some,
+			image: image as Some,
+			renderbuffer: GlRenderbuffer { name: 0 },
+			framebuffer: GlFramebuffer { name: 0 },
+		};
+		framebuffer::generate_renderbuffer(&mut drawn.renderbuffer);
+		framebuffer::bind_renderbuffer(drawn.renderbuffer);
+		egl::image_storage(drawn.image);
+		gles::generate_framebuffer(&mut drawn.framebuffer);
+		gles::bind_framebuffer(drawn.framebuffer);
+		framebuffer::attach(drawn.renderbuffer);
+		if !gles::framebuffer_complete() {
+			drawn.destroy(display);
+			return Option::None();
+		}
+		Option::Some(drawn)
+	}
+
+	method destroy(display: EglDisplay) {
+		gles::delete_framebuffer(self.framebuffer);
+		egl::delete_renderbuffer(self.renderbuffer);
+		egl::destroy_image(display, self.image);
+		gbm::bo_destroy(self.buffer);
+		closed(&self.planes);
+	}
+}

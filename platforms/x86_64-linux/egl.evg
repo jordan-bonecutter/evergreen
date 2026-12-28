@@ -1,0 +1,246 @@
+use platform::egl_context::EglContext;
+use platform::egl_display::EglDisplay;
+use platform::egl_image::EglImage;
+use platform::foreign::*;
+use platform::gbm_buffer::GbmBuffer;
+use platform::gbm_device::GbmDevice;
+use platform::gl_renderbuffer::GlRenderbuffer;
+use platform::imports::imported;
+
+const PLATFORM_GBM: usize = 0x31D7;
+const OPENGL_ES: usize = 0x30A0;
+const CONTEXT_CLIENT_VERSION: usize = 0x3098;
+const EGL_NONE: usize = 0x3038;
+const NATIVE_PIXMAP: usize = 0x30B0;
+const GL_RENDERBUFFER: usize = 0x8D41;
+
+fn raw_proc_address(name: usize) -> usize
+	= register_op(
+		foreign(imported("eglGetProcAddress"), "w"),
+		operands: places("w"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+/// The address of the GL or EGL function `name`, or none when EGL does not know it.
+fn proc_address(name: str) -> Option<usize>
+	where name.len != 0 && name.data[name.len - 1] == 0
+	by {trustme}
+{
+	let address = raw_proc_address(name.data as usize);
+	if address == 0 { Option::None() } else { Option::Some(address) }
+}
+
+fn raw_platform_display(platform: usize, native: usize, attributes: usize) -> usize
+	= register_op(
+		foreign(imported("eglGetPlatformDisplay"), "www"),
+		operands: places("www"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn gbm_display(device: GbmDevice) -> Option<EglDisplay> by {trustme} {
+	let address = raw_platform_display(PLATFORM_GBM, device.address, 0);
+	if address == 0 {
+		return Option::None();
+	}
+	Option::Some(EglDisplay { address: address })
+}
+
+fn raw_initialize(display: usize, major: usize, minor: usize) -> u32
+	= register_op(
+		foreign(imported("eglInitialize"), "www"),
+		operands: places("www"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn initialize(display: EglDisplay) -> bool by {trustme} {
+	raw_initialize(display.address, 0, 0) != 0
+}
+
+fn raw_terminate(display: usize) -> u32
+	= register_op(
+		foreign(imported("eglTerminate"), "w"),
+		operands: places("w"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn terminate(display: EglDisplay) by {trustme} {
+	raw_terminate(display.address);
+}
+
+fn raw_bind_api(api: usize) -> u32
+	= register_op(
+		foreign(imported("eglBindAPI"), "w"),
+		operands: places("w"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn bind_gles() -> bool by {trustme} {
+	raw_bind_api(OPENGL_ES) != 0
+}
+
+fn raw_create_context(display: usize, config: usize, shared: usize, attributes: usize) -> usize
+	= register_op(
+		foreign(imported("eglCreateContext"), "wwww"),
+		operands: places("wwww"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn context(display: EglDisplay) -> Option<EglContext> by {trustme} {
+	let attributes: array(i32, 3) = [
+		CONTEXT_CLIENT_VERSION.into_i32_trunc(),
+		2,
+		EGL_NONE.into_i32_trunc(),
+	];
+	let address = raw_create_context(display.address, 0, 0, &attributes as usize);
+	if address == 0 {
+		return Option::None();
+	}
+	Option::Some(EglContext { address: address })
+}
+
+fn raw_destroy_context(display: usize, context: usize) -> u32
+	= register_op(
+		foreign(imported("eglDestroyContext"), "ww"),
+		operands: places("ww"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn destroy_context(display: EglDisplay, context: EglContext) by {trustme} {
+	raw_destroy_context(display.address, context.address);
+}
+
+fn raw_make_current(display: usize, draw: usize, read: usize, context: usize) -> u32
+	= register_op(
+		foreign(imported("eglMakeCurrent"), "wwww"),
+		operands: places("wwww"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn make_current(display: EglDisplay, context: EglContext) -> bool by {trustme} {
+	raw_make_current(display.address, 0, 0, context.address) != 0
+}
+
+fn release_current(display: EglDisplay) by {trustme} {
+	raw_make_current(display.address, 0, 0, 0);
+}
+
+fn raw_create_image(
+	display: usize,
+	context: usize,
+	target: usize,
+	client: usize,
+	attributes: usize,
+) -> usize
+	= register_op(
+		foreign(imported("eglCreateImage"), "wwwww"),
+		operands: places("wwwww"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+/// An image of the GBM buffer, which must outlive it, on a display of the GBM platform: EGL reads
+/// its format, modifier and planes from GBM itself.
+fn buffer_image(display: EglDisplay, buffer: &GbmBuffer) -> Option<EglImage> by {trustme} {
+	let attributes: array(usize, 1) = [EGL_NONE];
+	let address = raw_create_image(
+		display.address,
+		0,
+		NATIVE_PIXMAP,
+		buffer.address,
+		&attributes as usize,
+	);
+	if address == 0 {
+		return Option::None();
+	}
+	Option::Some(EglImage { address: address })
+}
+
+fn raw_query_dma_buf_modifiers(
+	display: usize,
+	format: u32,
+	most: i32,
+	modifiers: usize,
+	external_only: usize,
+	count: usize,
+) -> u32
+	= register_op(
+		foreign(imported("eglQueryDmaBufModifiersEXT"), "wwwwww"),
+		operands: places("wwwwww"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+/// The modifiers of `format` the GPU can draw into (`EGL_EXT_image_dma_buf_import_modifiers`,
+/// leaving out those it only samples), at most 64; empty when EGL lists none.
+fn query_dma_buf_modifiers(display: EglDisplay, format: u32) -> Vec<u64> by {trustme} {
+	let modifiers: array(u64, 64) = [0; 64];
+	let external: array(u32, 64) = [0; 64];
+	let count: i32 = 0;
+	let listed = Vec<u64>::new();
+	if raw_query_dma_buf_modifiers(
+		display.address,
+		format,
+		64,
+		&mut modifiers as usize,
+		&mut external as usize,
+		&mut count as usize,
+	)
+		== 0
+	{
+		return listed;
+	}
+	for at in 0..count.max(0).into_usize().min(64) {
+		if external[at] == 0 {
+			listed.push(modifiers[at]);
+		}
+	}
+	listed
+}
+
+fn raw_destroy_image(display: usize, image: usize) -> u32
+	= register_op(
+		foreign(imported("eglDestroyImage"), "ww"),
+		operands: places("ww"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn destroy_image(display: EglDisplay, image: EglImage) by {trustme} {
+	raw_destroy_image(display.address, image.address);
+}
+
+fn raw_image_storage(target: usize, image: usize)
+	= register_op(
+		foreign(imported("glEGLImageTargetRenderbufferStorageOES"), "ww"),
+		operands: places("ww"),
+		clobbers: CLOBBERED,
+	);
+
+/// Backs the bound renderbuffer with `image`.
+fn image_storage(image: EglImage) by {trustme} {
+	raw_image_storage(GL_RENDERBUFFER, image.address);
+}
+
+fn flush() by {trustme} = register_op(foreign(imported("glFlush"), ""), clobbers: CLOBBERED);
+
+fn finish() by {trustme} = register_op(foreign(imported("glFinish"), ""), clobbers: CLOBBERED);
+
+fn raw_delete_renderbuffers(count: i32, names: usize)
+	= register_op(
+		foreign(imported("glDeleteRenderbuffers"), "ww"),
+		operands: places("ww"),
+		clobbers: CLOBBERED,
+	);
+
+fn delete_renderbuffer(renderbuffer: GlRenderbuffer) by {trustme} {
+	let name = renderbuffer.name;
+	raw_delete_renderbuffers(1, &name as usize);
+}

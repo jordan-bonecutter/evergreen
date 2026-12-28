@@ -1,0 +1,194 @@
+use platform::foreign::*;
+use platform::gbm_buffer::GbmBuffer;
+use platform::gbm_device::GbmDevice;
+use platform::imports::imported;
+
+const XRGB8888: u32 = 0x34325258;
+const USE_RENDERING: u32 = 4;
+const USE_LINEAR: u32 = 16;
+const MOST_PLANES: usize = 4;
+
+fn raw_create_device(descriptor: isize) -> usize
+	= register_op(
+		foreign(imported("gbm_create_device"), "w"),
+		operands: places("w"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+/// A GBM device on an open render node; the node stays open while the device lives.
+fn create_device(descriptor: isize) -> Option<GbmDevice> by {trustme} {
+	let address = raw_create_device(descriptor);
+	if address == 0 {
+		return Option::None();
+	}
+	Option::Some(GbmDevice { address: address })
+}
+
+fn raw_device_destroy(device: usize)
+	= register_op(
+		foreign(imported("gbm_device_destroy"), "w"),
+		operands: places("w"),
+		clobbers: CLOBBERED,
+	);
+
+fn device_destroy(device: GbmDevice) by {trustme} {
+	raw_device_destroy(device.address);
+}
+
+fn raw_bo_create(device: usize, width: u32, height: u32, format: u32, flags: u32) -> usize
+	= register_op(
+		foreign(imported("gbm_bo_create"), "wwwww"),
+		operands: places("wwwww"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn made(address: usize, width: u32, height: u32) -> Option<GbmBuffer> {
+	if address == 0 {
+		return Option::None();
+	}
+	Option::Some(GbmBuffer {
+		address: address,
+		width: width.into_usize(),
+		height: height.into_usize(),
+	})
+}
+
+/// An XRGB8888 buffer the GPU renders into, laid out as the driver likes (the compositor takes
+/// it with no modifier named), or linear when `linear` holds.
+fn bo_create(device: GbmDevice, width: u32, height: u32, linear: bool) -> Option<GbmBuffer>
+	by {trustme}
+{
+	let flags = if linear { USE_RENDERING | USE_LINEAR } else { USE_RENDERING };
+	made(raw_bo_create(device.address, width, height, XRGB8888, flags), width, height)
+}
+
+fn raw_bo_create_with_modifiers2(
+	device: usize,
+	width: u32,
+	height: u32,
+	format: u32,
+	modifiers: usize,
+	count: u32,
+	flags: u32,
+) -> usize
+	= register_op(
+		foreign(imported("gbm_bo_create_with_modifiers2"), "wwwwwww"),
+		operands: places("wwwwwww"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+/// An XRGB8888 buffer the GPU renders into, in whichever of `modifiers` the driver likes best,
+/// or none when it can make none of them.
+fn bo_create_with_modifiers(
+	device: GbmDevice,
+	width: u32,
+	height: u32,
+	modifiers: &const array_head(u64, n: ideal count),
+	count: usize,
+) -> Option<GbmBuffer>
+	by {trustme}
+{
+	if count == 0 || count > 0xFFFFFFFF {
+		return Option::None();
+	}
+	let address = raw_bo_create_with_modifiers2(
+		device.address,
+		width,
+		height,
+		XRGB8888,
+		modifiers as usize,
+		count.into_u32_trunc(),
+		USE_RENDERING,
+	);
+	made(address, width, height)
+}
+
+fn raw_bo_destroy(buffer: usize)
+	= register_op(
+		foreign(imported("gbm_bo_destroy"), "w"),
+		operands: places("w"),
+		clobbers: CLOBBERED,
+	);
+
+fn bo_destroy(buffer: GbmBuffer) by {trustme} {
+	raw_bo_destroy(buffer.address);
+}
+
+fn raw_bo_get_modifier(buffer: usize) -> u64
+	= register_op(
+		foreign(imported("gbm_bo_get_modifier"), "w"),
+		operands: places("w"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+/// The buffer's layout; `DRM_FORMAT_MOD_INVALID` when the driver chose without naming one.
+fn bo_get_modifier(buffer: &GbmBuffer) -> u64 by {trustme} {
+	raw_bo_get_modifier(buffer.address)
+}
+
+fn raw_bo_get_plane_count(buffer: usize) -> i32
+	= register_op(
+		foreign(imported("gbm_bo_get_plane_count"), "w"),
+		operands: places("w"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+/// How many planes the buffer's layout has, 1 to 4, or none when GBM says something else.
+fn bo_get_plane_count(buffer: &GbmBuffer) -> Option<usize>
+	ensures result is Some => (result as Some) >= 1 && (result as Some) <= MOST_PLANES
+	by {trustme}
+{
+	let count = raw_bo_get_plane_count(buffer.address);
+	if count < 1 || count > MOST_PLANES.into_i32() {
+		return Option::None();
+	}
+	Option::Some(count.into_usize())
+}
+
+fn raw_bo_get_fd_for_plane(buffer: usize, plane: i32) -> i32
+	= register_op(
+		foreign(imported("gbm_bo_get_fd_for_plane"), "ww"),
+		operands: places("ww"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+/// A new descriptor of the dmabuf holding `plane`, which the caller closes, or a negative number.
+fn bo_get_fd_for_plane(buffer: &GbmBuffer, plane: usize) -> isize
+	where plane < MOST_PLANES
+	by {trustme}
+{
+	raw_bo_get_fd_for_plane(buffer.address, plane.into_i32()).into_isize()
+}
+
+fn raw_bo_get_stride_for_plane(buffer: usize, plane: i32) -> u32
+	= register_op(
+		foreign(imported("gbm_bo_get_stride_for_plane"), "ww"),
+		operands: places("ww"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn bo_get_stride_for_plane(buffer: &GbmBuffer, plane: usize) -> u32
+	where plane < MOST_PLANES
+	by {trustme}
+{
+	raw_bo_get_stride_for_plane(buffer.address, plane.into_i32())
+}
+
+fn raw_bo_get_offset(buffer: usize, plane: i32) -> u32
+	= register_op(
+		foreign(imported("gbm_bo_get_offset"), "ww"),
+		operands: places("ww"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn bo_get_offset(buffer: &GbmBuffer, plane: usize) -> u32 where plane < MOST_PLANES by {trustme} {
+	raw_bo_get_offset(buffer.address, plane.into_i32())
+}

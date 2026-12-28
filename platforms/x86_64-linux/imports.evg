@@ -1,0 +1,100 @@
+use platform::library::Library;
+use platform::loader::TABLE;
+use platform::loader::TABLE_SLOTS;
+use platform::loader::raw_set_slot;
+use std::terminated::terminated;
+
+const GL_NAMES = "glActiveTexture glAttachShader glBindAttribLocation glBindBuffer glBindFramebuffer glBindRenderbuffer glBindTexture glBlendFunc glBufferData glCheckFramebufferStatus glClear glClearColor glCompileShader glCreateProgram glCreateShader glDeleteFramebuffers glDeleteRenderbuffers glDeleteTextures glDisable glDrawElements glEnable glEnableVertexAttribArray glFinish glFlush glFramebufferRenderbuffer glFramebufferTexture2D glGenBuffers glGenFramebuffers glGenRenderbuffers glGenTextures glGetIntegerv glGetProgramiv glGetRenderbufferParameteriv glGetShaderiv glGetUniformLocation glLinkProgram glPixelStorei glReadPixels glScissor glShaderSource glTexImage2D glTexParameteri glTexSubImage2D glUniform1f glUniform1i glUniform2f glUseProgram glVertexAttribPointer glViewport glEGLImageTargetRenderbufferStorageOES eglQueryDmaBufModifiersEXT";
+const EGL_NAMES = "eglGetProcAddress eglGetPlatformDisplay eglInitialize eglTerminate eglBindAPI eglCreateContext eglDestroyContext eglMakeCurrent eglCreateImage eglDestroyImage";
+const GBM_NAMES = "gbm_create_device gbm_device_destroy gbm_bo_create gbm_bo_create_with_modifiers2 gbm_bo_destroy gbm_bo_get_modifier gbm_bo_get_plane_count gbm_bo_get_fd_for_plane gbm_bo_get_stride_for_plane gbm_bo_get_offset";
+
+ideal fn position(names: list(Byte), name: list(Byte)) -> Integer {
+	let index = 0;
+	let at = 0;
+	for i in 0..names.len() + 1 {
+		if i == names.len() || names[i] == " "[0] {
+			let same = i - at == name.len();
+			for k in 0..name.len() {
+				if same && names[at + k] != name[k] {
+					same = false;
+				}
+			}
+			if same {
+				return index;
+			}
+			index = index + 1;
+			at = i + 1;
+		}
+	}
+	-1
+}
+
+ideal fn counted(names: list(Byte)) -> Integer {
+	let count = 1;
+	for i in 0..names.len() {
+		if names[i] == " "[0] {
+			count = count + 1;
+		}
+	}
+	count
+}
+
+const EGL_FIRST: usize = counted(GL_NAMES);
+const GBM_FIRST: usize = counted(GL_NAMES) + counted(EGL_NAMES);
+const SLOTS: usize = counted(GL_NAMES) + counted(EGL_NAMES) + counted(GBM_NAMES);
+
+ideal fn imported(name: list(Byte)) -> Integer {
+	let gl = position(GL_NAMES, name);
+	let egl = position(EGL_NAMES, name);
+	let gbm = position(GBM_NAMES, name);
+	if SLOTS > TABLE_SLOTS {
+		fail("the loader's table holds ", TABLE_SLOTS, " functions");
+	}
+	if gl >= 0 {
+		return TABLE + 8 * gl;
+	}
+	if egl >= 0 {
+		return TABLE + 8 * (EGL_FIRST + egl);
+	}
+	if gbm >= 0 {
+		return TABLE + 8 * (GBM_FIRST + gbm);
+	}
+	fail("the loader's table has no `", name, "`")
+}
+
+fn slot(index: usize, address: Option<usize>) -> bool where index < SLOTS by {trustme} {
+	if address is None || (address as Some) == 0 {
+		return false;
+	}
+	raw_set_slot(TABLE + 8 * index, address as Some);
+	true
+}
+
+/// Fills the table that `platform::gles`, `platform::egl` and `platform::gbm` call through: EGL
+/// and GBM by `dlsym`, GL and EGL's extensions by `eglGetProcAddress`. False when any is missing, and then nothing may
+/// call them.
+fn bound(egl: &Library, gbm: &Library) -> bool by {trustme} {
+	let index: usize = EGL_FIRST;
+	for name in EGL_NAMES.split(' ') {
+		if index >= SLOTS || !slot(index, egl.symbol(name)) {
+			return false;
+		}
+		index += 1;
+	}
+	for name in GBM_NAMES.split(' ') {
+		if index >= SLOTS || !slot(index, gbm.symbol(name)) {
+			return false;
+		}
+		index += 1;
+	}
+	index = 0;
+	for name in GL_NAMES.split(' ') {
+		let named = "{name}\0";
+		let text = named.as_str();
+		if index >= SLOTS || !terminated(text) || !slot(index, proc_address(text)) {
+			return false;
+		}
+		index += 1;
+	}
+	true
+}

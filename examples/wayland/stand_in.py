@@ -1,4 +1,5 @@
 import array
+import fcntl
 import mmap
 import os
 import select
@@ -7,8 +8,13 @@ import struct
 import sys
 
 path = sys.argv[1]
+mode = sys.argv[2] if len(sys.argv) > 2 else "shm"
 globals_offered = [(1, "wl_compositor", 4), (2, "wl_shm", 1), (3, "xdg_wm_base", 1), (4, "wl_seat", 5),
                    (5, "wl_data_device_manager", 3)]
+if mode != "shm":
+    globals_offered.append((6, "zwp_linux_dmabuf_v1", 4))
+XRGB8888, ARGB8888, LINEAR, IMPLICIT, FOREIGN = 0x34325258, 0x34325241, 0, (1 << 56) - 1, (0x7f << 56) | 1
+DMA_BUF_SYNC = 0x40086200
 keymap = b"""xkb_keymap {
 xkb_keycodes "evdev+aliases(qwerty)" {
 	minimum = 8;
@@ -75,6 +81,9 @@ class Peer:
         self.device = 0
         self.selection = 0
         self.frames = 0
+        self.params = {}
+        self.made = 0
+        self.transform = 0
 
     def next_serial(self):
         self.serial += 1
@@ -111,14 +120,29 @@ class Peer:
         if buffer is None:
             return
         pool, offset, width, height, stride = buffer
-        pixels = self.pools[pool][offset:offset + stride * height]
+        if pool in self.pools:
+            pixels = self.pools[pool][offset:offset + stride * height]
+            source = "shared memory"
+        else:
+            fd, mapped = pool
+            fcntl.ioctl(fd, DMA_BUF_SYNC, struct.pack("<Q", 1))
+            rows = [mapped[offset + row * stride:offset + row * stride + width * 4] for row in range(height)]
+            fcntl.ioctl(fd, DMA_BUF_SYNC, struct.pack("<Q", 5))
+            if self.transform == 6:
+                rows.reverse()
+            pixels = b"".join(rows)
+            source = "a dmabuf"
         tinted = 0
         for at in range(0, len(pixels), 4):
             blue, green, red = pixels[at], pixels[at + 1], pixels[at + 2]
             if blue > red + 16:
                 tinted += 1
         self.frames += 1
-        print("frame", width, "x", height, "highlighted" if tinted else "not highlighted")
+        band = width * 4 * 40
+        top = any(pixels[at + 1] < 160 for at in range(0, band, 4))
+        bottom = any(pixels[at + 1] < 160 for at in range(len(pixels) - band, len(pixels), 4))
+        print("frame", width, "x", height, "highlighted" if tinted else "not highlighted", "from", source,
+              "upright" if top and not bottom else "upside down" if bottom and not top else "unreadable")
         if self.step == "drawing":
             self.step = "dragged"
             surface = self.surface
@@ -185,6 +209,13 @@ class Peer:
             print("bound", interface, "version", version)
             if interface == "wl_seat":
                 self.send(new, 0, word(3))
+            if interface == "zwp_linux_dmabuf_v1":
+                self.send(new, 0, word(ARGB8888))
+                self.send(new, 1, word(ARGB8888) + word(FOREIGN >> 32) + word(FOREIGN & 0xffffffff))
+                if mode != "foreign":
+                    self.send(new, 0, word(XRGB8888))
+                    self.send(new, 1, word(XRGB8888) + word(LINEAR >> 32) + word(LINEAR & 0xffffffff))
+                self.send(new, 1, word(XRGB8888) + word(FOREIGN >> 32) + word(FOREIGN & 0xffffffff))
         elif kind == "wl_compositor" and opcode == 0:
             self.surface = args(1)[0]
             self.objects[self.surface] = "wl_surface"
@@ -208,6 +239,36 @@ class Peer:
             print("the client destroyed its own surface")
         elif kind == "wl_surface" and opcode == 1:
             self.attached = args(1)[0]
+        elif kind == "wl_surface" and opcode == 7:
+            self.transform = args(1)[0]
+            print("buffer transform", self.transform)
+        elif kind == "zwp_linux_dmabuf_v1" and opcode == 1:
+            self.objects[args(1)[0]] = "zwp_linux_buffer_params_v1"
+            self.params[args(1)[0]] = []
+        elif kind == "zwp_linux_buffer_params_v1" and opcode == 1:
+            plane, offset, stride, high, low = args(5)
+            self.params[obj].append((self.fds.pop(0), plane, offset, stride, high << 32 | low))
+        elif kind == "zwp_linux_buffer_params_v1" and opcode == 2:
+            width, height, form, flags = args(4)
+            planes = self.params[obj]
+            fd, plane, offset, stride, modifier = planes[0]
+            print("dmabuf params: %d plane, %dx%d, %s, modifier %s, flags %d, stride %s" % (
+                len(planes), width, height, "XRGB8888" if form == XRGB8888 else hex(form),
+                "linear" if modifier == LINEAR else hex(modifier), flags,
+                "fits" if stride >= width * 4 else stride))
+            if mode == "refuse":
+                self.send(obj, 1)
+                print("refused the dmabuf")
+                os.close(fd)
+                return
+            self.made += 1
+            new = 0xff000100 + self.made
+            mapped = mmap.mmap(fd, offset + stride * height, mmap.MAP_SHARED, mmap.PROT_READ)
+            self.buffers[new] = ((fd, mapped), offset, width, height, stride)
+            self.objects[new] = "wl_buffer"
+            self.send(obj, 0, word(new))
+        elif kind == "zwp_linux_buffer_params_v1" and opcode == 0:
+            del self.params[obj]
         elif kind == "wl_surface" and opcode == 3:
             self.callbacks.append(args(1)[0])
         elif kind == "wl_surface" and opcode == 6:

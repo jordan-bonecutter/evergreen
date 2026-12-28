@@ -1,0 +1,345 @@
+use core::bytes::*;
+use core::shared_object;
+use machine::asm::*;
+use machine::machine::jump;
+use machine::machine::load;
+use machine::register::*;
+use platform::elf::BASE_ADDRESS;
+use platform::elf::CODE_OFFSET;
+
+const INTERPRETER: list(Byte) = "/lib64/ld-linux-x86-64.so.2";
+const NEEDED: list(Byte) = "libc.so.6";
+const LINKED_NAMES: list(list(Byte)) = ["dlopen", "dlsym"];
+
+const GLIBC_FS: Integer = 0x401500;
+const FAST: Integer = 0x401508;
+const LINKED: Integer = 0x401510;
+const TABLE: Integer = 0x401800;
+const TABLE_SLOTS: Integer = 256;
+
+const GET_FS: Integer = 0x1003;
+const SET_FS: Integer = 0x1002;
+const ARCH_PRCTL: Integer = 158;
+
+const WORDS: list(Register) = [RDI, RSI, RDX, RCX, R8, R9, R10, RAX, RBX];
+const FLOATS: list(Register) = [XMM0, XMM1, XMM2, XMM3, XMM4, XMM5, XMM6, XMM7];
+const IN_REGISTERS: Integer = 6;
+const CLOBBERED: list(Register) = [RAX, RCX, RDX, RSI, RDI, R8, R9, R10, R11, R12]
+	++ [
+		XMM0, XMM1, XMM2, XMM3, XMM4, XMM5, XMM6, XMM7, XMM8, XMM9, XMM10, XMM11, XMM12, XMM13,
+		XMM14, XMM15,
+	];
+const WORD: Register = RAX;
+
+const PHDR: Integer = 6;
+const INTERP: Integer = 3;
+const LOAD: Integer = 1;
+const DYNAMIC: Integer = 2;
+const GNU_STACK: Integer = 0x6474E551;
+const SEGMENTS: Integer = 5;
+const SYMBOLS_AT: Integer = 64 + 56 * SEGMENTS;
+const WEAK_FUNCTION: Integer = 0x22;
+const GLOB_DAT: Integer = 6;
+
+const READ_FS_INTO_R12: list(Byte) = [0xF3, 0x49, 0x0F, 0xAE, 0xC4];
+const WRITE_FS_FROM_R11: list(Byte) = [0xF3, 0x49, 0x0F, 0xAE, 0xD3];
+const WRITE_FS_FROM_R12: list(Byte) = [0xF3, 0x49, 0x0F, 0xAE, 0xD4];
+const CALL_R11: list(Byte) = [0x41, 0xFF, 0xD3];
+const POP_RSP: list(Byte) = [0x5C];
+
+ideal fn strings() -> list(Byte) {
+	let bytes = zeros(1) ++ NEEDED ++ zeros(1);
+	for i in 0..LINKED_NAMES.len() {
+		bytes = bytes ++ LINKED_NAMES[i] ++ zeros(1);
+	}
+	bytes ++ INTERPRETER ++ zeros(1)
+}
+
+ideal fn name_at(index: Integer) -> Integer {
+	let at = 2 + NEEDED.len();
+	for i in 0..index {
+		at = at + LINKED_NAMES[i].len() + 1;
+	}
+	at
+}
+
+ideal fn relocations_at() -> Integer {
+	SYMBOLS_AT + 24 * (1 + LINKED_NAMES.len())
+}
+
+ideal fn hash_at() -> Integer {
+	relocations_at() + 24 * LINKED_NAMES.len()
+}
+
+ideal fn dynamic_at() -> Integer {
+	hash_at() + 4 * (3 + 1 + LINKED_NAMES.len())
+}
+
+ideal fn strings_at() -> Integer {
+	dynamic_at() + 16 * 11
+}
+
+ideal fn tables() -> list(Byte) {
+	let count = LINKED_NAMES.len();
+	let symbols = zeros(24);
+	let relocations: list(Byte) = [];
+	for i in 0..count {
+		symbols = symbols ++ shared_object::symbol(name_at(i), WEAK_FUNCTION, 0, 0, 0);
+		relocations = relocations
+			++ little_endian(LINKED + 8 * i, 8)
+			++ little_endian(((1 + i) << 32) | GLOB_DAT, 8)
+			++ zeros(8);
+	}
+	let hashes = little_endian(1, 4) ++ little_endian(1 + count, 4) ++ zeros(4 * (2 + count));
+	let dynamic = shared_object::entry(1, 1)
+		++ shared_object::entry(4, BASE_ADDRESS + hash_at())
+		++ shared_object::entry(5, BASE_ADDRESS + strings_at())
+		++ shared_object::entry(6, BASE_ADDRESS + SYMBOLS_AT)
+		++ shared_object::entry(10, strings().len())
+		++ shared_object::entry(11, 24)
+		++ shared_object::entry(7, BASE_ADDRESS + relocations_at())
+		++ shared_object::entry(8, 24 * count)
+		++ shared_object::entry(9, 24)
+		++ shared_object::entry(0x6FFFFFFB, 1)
+		++ shared_object::entry(0, 0);
+	symbols ++ relocations ++ hashes ++ dynamic ++ strings()
+}
+
+/// A program that resolves this module is linked for glibc's dynamic loader: the same executable
+/// at the same address, with `PT_INTERP`, `PT_DYNAMIC`, `DT_NEEDED libc.so.6` and weak imports of
+/// `dlopen` and `dlsym`. A program that does not stays fully static.
+ideal fn linked_header(code_size: Integer) -> list(Byte) {
+	let size = CODE_OFFSET + code_size;
+	let interpreter = strings_at() + strings().len() - INTERPRETER.len() - 1;
+	let identity = [0x7F, 0x45, 0x4C, 0x46, 2, 1, 1, 0] ++ zeros(8);
+	let elf = little_endian(2, 2)
+		++ little_endian(0x3E, 2)
+		++ little_endian(1, 4)
+		++ little_endian(BASE_ADDRESS + CODE_OFFSET, 8)
+		++ little_endian(64, 8)
+		++ little_endian(0, 8)
+		++ little_endian(0, 4)
+		++ little_endian(64, 2)
+		++ little_endian(56, 2)
+		++ little_endian(SEGMENTS, 2)
+		++ little_endian(64, 2)
+		++ little_endian(0, 2)
+		++ little_endian(0, 2);
+	let segments = shared_object::segment(PHDR, 4, 64, BASE_ADDRESS + 64, 56 * SEGMENTS, 8)
+		++ shared_object::segment(
+			INTERP,
+			4,
+			interpreter,
+			BASE_ADDRESS + interpreter,
+			INTERPRETER.len() + 1,
+			1,
+		)
+		++ shared_object::segment(LOAD, 7, 0, BASE_ADDRESS, size, 0x1000)
+		++ shared_object::segment(DYNAMIC, 6, dynamic_at(), BASE_ADDRESS + dynamic_at(), 16 * 11, 8)
+		++ shared_object::segment(GNU_STACK, 6, 0, 0, 0, 16);
+	let headers = identity ++ elf ++ segments ++ tables();
+	if hash_at() % 4 != 0 || dynamic_at() % 8 != 0 || headers.len() > GLIBC_FS - BASE_ADDRESS {
+		fail("the dynamic tables do not fit below the runtime page");
+	}
+	headers ++ zeros(CODE_OFFSET - headers.len())
+}
+
+ideal fn linked_start(main: Integer) -> list(Byte) {
+	let saved = mov_ri(RDI, GET_FS) ++ mov_ri(RSI, GLIBC_FS) ++ system_call(ARCH_PRCTL);
+	saved ++ start(main - saved.len())
+}
+
+ideal fn places(kinds: list(Byte)) -> list(Register) {
+	let all: list(Register) = [];
+	let words = 0;
+	let floats = 0;
+	for i in 0..kinds.len() {
+		if kinds[i] == "f"[0] {
+			if floats >= FLOATS.len() {
+				fail("a C function takes at most ", FLOATS.len(), " floats here");
+			}
+			all = all ++ [FLOATS[floats]];
+			floats = floats + 1;
+		} else {
+			if words >= WORDS.len() {
+				fail("a C function takes at most ", WORDS.len(), " words here");
+			}
+			all = all ++ [WORDS[words]];
+			words = words + 1;
+		}
+	}
+	all
+}
+
+ideal fn chosen(fast: list(Byte), slow: list(Byte)) -> list(Byte) {
+	let skip = jump(slow.len());
+	mov_ri(R11, FAST)
+		++ load(R11, R11, 0, 8)
+		++ alu(TEST, R11, R11)
+		++ jump_on(EQUAL, fast.len() + skip.len())
+		++ fast
+		++ skip
+		++ slow
+}
+
+ideal fn leaving() -> list(Byte) {
+	let fast = READ_FS_INTO_R12
+		++ mov_ri(R11, GLIBC_FS)
+		++ load(R11, R11, 0, 8)
+		++ WRITE_FS_FROM_R11;
+	let slow = push_r(RDI)
+		++ push_r(RSI)
+		++ push_r(RAX)
+		++ push_r(RCX)
+		++ lea(RSP, RSP, -8)
+		++ mov_rr(RSI, RSP)
+		++ mov_ri(RDI, GET_FS)
+		++ system_call(ARCH_PRCTL)
+		++ pop_r(R12)
+		++ mov_ri(RSI, GLIBC_FS)
+		++ load(RSI, RSI, 0, 8)
+		++ mov_ri(RDI, SET_FS)
+		++ system_call(ARCH_PRCTL)
+		++ pop_r(RCX)
+		++ pop_r(RAX)
+		++ pop_r(RSI)
+		++ pop_r(RDI);
+	chosen(fast, slow)
+}
+
+ideal fn returning() -> list(Byte) {
+	let slow = push_r(RAX)
+		++ mov_rr(RSI, R12)
+		++ mov_ri(RDI, SET_FS)
+		++ system_call(ARCH_PRCTL)
+		++ pop_r(RAX);
+	chosen(WRITE_FS_FROM_R12, slow)
+}
+
+/// The one crossing into C. glibc keeps its thread in `FS` and Evergreen keeps its runtime there
+/// too, so `start` saves glibc's `FS` before taking it, and this gives glibc its `FS` for the call
+/// and takes ours back after: Evergreen code always runs under ours. Two rules follow. C is called
+/// only from the main thread, the one whose `FS` glibc set up. And nothing may hand C an address
+/// that C calls back: a callback would run Evergreen code under glibc's `FS`, so no door, no debug
+/// callback, no function pointer of ours ever crosses.
+ideal fn foreign(slot: Integer, kinds: list(Byte)) -> list(Byte) {
+	let all = places(kinds);
+	let pushes: list(Byte) = [];
+	let stacked = 0;
+	let words = 0;
+	let floats = 0;
+	for i in 0..kinds.len() {
+		if kinds[i] == "f"[0] {
+			floats = floats + 1;
+		} else {
+			if words >= IN_REGISTERS {
+				pushes = push_r(all[i]) ++ pushes;
+				stacked = stacked + 1;
+			}
+			words = words + 1;
+		}
+	}
+	let even = 1 - stacked % 2;
+	let padding: list(Byte) = if even == 1 { push_r(R11) } else { [] };
+	leaving()
+		++ mov_rr(R11, RSP)
+		++ alu_ri(AND, RSP, 0xFFFFFFF0)
+		++ push_r(R11)
+		++ padding
+		++ pushes
+		++ mov_ri(R11, slot)
+		++ load(R11, R11, 0, 8)
+		++ mov_ri(RAX, floats)
+		++ CALL_R11
+		++ lea(RSP, RSP, 8 * (stacked + even))
+		++ POP_RSP
+		++ returning()
+}
+
+ideal fn linked(name: list(Byte)) -> Integer {
+	for i in 0..LINKED_NAMES.len() {
+		if LINKED_NAMES[i] == name {
+			return LINKED + 8 * i;
+		}
+	}
+	fail("the loader links no `", name, "`")
+}
+
+ideal fn read_slot(result: Register, slot: Register) -> list(Byte) {
+	load(result, slot, 0, 8)
+}
+
+ideal fn write_slot(slot: Register, value: Register) -> list(Byte) {
+	machine::machine::store(value, slot, 0, 8)
+}
+
+fn raw_slot(slot: usize) -> usize = register_op(read_slot);
+
+fn raw_set_slot(slot: usize, value: usize) = register_op(write_slot);
+
+fn raw_dlopen(path: usize, flags: usize) -> usize
+	= register_op(
+		foreign(linked("dlopen"), "ww"),
+		operands: places("ww"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn raw_dlsym(library: usize, name: usize) -> usize
+	= register_op(
+		foreign(linked("dlsym"), "ww"),
+		operands: places("ww"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+const NOW: usize = 2;
+const HARDWARE_FEATURES: usize = 26;
+const FSGSBASE: usize = 2;
+
+/// Lets `foreign` swap `FS` with `wrfsbase` when the kernel allows it (`AT_HWCAP2`), and keeps
+/// the `arch_prctl` system calls when `EVG_FS_SYSCALL` is set or it does not.
+fn quicken() by {trustme} {
+	if variable("EVG_FS_SYSCALL") is Some {
+		return;
+	}
+	let words = forge(&const array_head(usize), startup_stack());
+	let at = words[0] + 2;
+	while words[at] != 0 {
+		at += 1;
+	}
+	at += 1;
+	while words[at] != 0 {
+		if words[at] == HARDWARE_FEATURES && words[at + 1] & FSGSBASE != 0 {
+			raw_set_slot(FAST, 1);
+		}
+		at += 2;
+	}
+}
+
+/// `dlopen(path, RTLD_NOW)`'s handle, or none when this glibc has no `dlopen` in libc.so.6 or the
+/// library cannot be loaded.
+fn dlopen(path: str) -> Option<usize>
+	where path.len != 0 && path.data[path.len - 1] == 0
+	ensures result is Some => (result as Some) != 0
+	by {trustme}
+{
+	if raw_slot(linked("dlopen")) == 0 {
+		return Option::None();
+	}
+	let handle = raw_dlopen(path.data as usize, NOW);
+	if handle == 0 { Option::None() } else { Option::Some(handle) }
+}
+
+/// `dlsym(library, name)`'s address, or none when the library has no such symbol.
+fn dlsym(library: usize, name: str) -> Option<usize>
+	where library != 0 && name.len != 0 && name.data[name.len - 1] == 0
+	ensures result is Some => (result as Some) != 0
+	by {trustme}
+{
+	if raw_slot(linked("dlsym")) == 0 {
+		return Option::None();
+	}
+	let address = raw_dlsym(library, name.data as usize);
+	if address == 0 { Option::None() } else { Option::Some(address) }
+}

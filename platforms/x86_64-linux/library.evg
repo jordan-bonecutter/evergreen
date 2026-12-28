@@ -1,0 +1,33 @@
+use platform::loader;
+use std::terminated::terminated;
+
+/// A shared library `dlopen` loaded; resolving `platform::library` links the program for glibc's
+/// loader (see `platform::loader`).
+type Library = struct {
+	handle: usize;
+};
+
+impl Library {
+	/// The library at `path` (or found by that name, as `dlopen` searches), or none when it cannot
+	/// be loaded.
+	fn open(path: str) -> Option<Library> {
+		loader::quicken();
+		let named = "{path}\0";
+		let text = named.as_str();
+		if !terminated(text) {
+			return Option::None();
+		}
+		let handle = loader::dlopen(text)?;
+		Option::Some(Library { handle: handle })
+	}
+
+	/// The address of the library's `name`, or none when it has none.
+	method& symbol(name: str) -> Option<usize> {
+		let named = "{name}\0";
+		let text = named.as_str();
+		if self.handle == 0 || !terminated(text) {
+			return Option::None();
+		}
+		loader::dlsym(self.handle, text)
+	}
+}

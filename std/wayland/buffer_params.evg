@@ -1,0 +1,57 @@
+use std::wayland::arguments::Arguments;
+use std::wayland::buffer::Buffer;
+use std::wayland::buffer_params_event::BufferParamsEvent;
+use std::wayland::connection::Connection;
+use std::wayland::message::Message;
+use std::wayland::reader::Reader;
+
+/// `zwp_linux_buffer_params_v1`: the planes of one dmabuf, then `create`, which the compositor
+/// answers with `Created` and a buffer of its own numbering, or `Failed`.
+type BufferParams = struct {
+	id: u32;
+};
+
+impl BufferParams {
+	method& destroy(wire: &mut Connection) {
+		wire.send(self.id, 0, Arguments::new());
+	}
+
+	method& add(
+		descriptor: i32,
+		plane: u32,
+		offset: u32,
+		stride: u32,
+		modifier: u64,
+		wire: &mut Connection,
+	) {
+		wire.pass(
+			self.id,
+			1,
+			Arguments::new()
+				.uint(plane)
+				.uint(offset)
+				.uint(stride)
+				.uint((modifier >> 32).into_u32_trunc())
+				.uint(modifier.into_u32_trunc()),
+			descriptor,
+		);
+	}
+
+	method& create(width: i32, height: i32, format: u32, flags: u32, wire: &mut Connection) {
+		wire.send(self.id, 2, Arguments::new().int(width).int(height).uint(format).uint(flags));
+	}
+
+	fn event(message: &Message) -> Option<BufferParamsEvent> {
+		if message.opcode == 1 {
+			return Option::Some(BufferParamsEvent::Failed());
+		}
+		if message.opcode != 0 {
+			return Option::None();
+		}
+		let id = Reader::of(message).uint()?;
+		if id < FIRST_SERVER_ID {
+			return Option::None();
+		}
+		Option::Some(BufferParamsEvent::Created(Buffer { id: id }))
+	}
+}

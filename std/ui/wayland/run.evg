@@ -8,6 +8,8 @@ use std::ui::environment::Environment;
 use std::ui::native::faces::Faces;
 use std::ui::native::loaded::Loaded;
 use std::ui::native::stage::Stage;
+use std::ui::wayland::painter::Painter;
+use std::ui::wayland::software::Software;
 use std::ui::wayland::window::Window;
 use std::wayland::connection::Connection;
 use std::wayland::wayland_error::WaylandError;
@@ -22,7 +24,16 @@ fn system_font() -> Result<Font, String> {
 	)
 }
 
+/// A window titled `title` drawn on the CPU into shared memory; `start` makes the app.
 fn run<M: Clone, A: App<M>, F: CallOnce<&mut Environment, A>>(
+	title: str,
+	start: F,
+) -> Result<(), WaylandError> {
+	painted<M, A, Software, F>(title, start)
+}
+
+/// A window titled `title` whose frames `P` draws; `start` makes the app.
+fn painted<M: Clone, A: App<M>, P: Painter, F: CallOnce<&mut Environment, A>>(
 	title: str,
 	start: F,
 ) -> Result<(), WaylandError> {
@@ -34,6 +45,6 @@ fn run<M: Clone, A: App<M>, F: CallOnce<&mut Environment, A>>(
 	let environment = Environment::new(Faces::new(font as Ok, Vec<Loaded>::new()), Assets::here());
 	let app = start(&mut environment);
 	let stage = Stage<M, A>::new(app, environment);
-	let window = Window<M, A>::open(wire, stage, title)?;
+	let window = Window<M, A, P>::open(wire, stage, title)?;
 	window.run()
 }

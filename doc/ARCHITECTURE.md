@@ -643,6 +643,27 @@ calls its own entries through a table it builds, on both machines.
 `examples/android_jni` ran on the emulator (Android 13); its log is in its
 README.
 
+### An executable that loads libraries
+
+A plain x86_64-linux executable is static. One that lowers an operation
+of `platform::loader` (`platforms/x86_64-linux/loader.evg`) is linked for
+glibc's `ld.so`: the backend takes `linked_start` and `linked_header` from
+that module instead of `start` and `header` from `platform::platform`
+(`Evaluator::operating_module`, 23 lines; a module parsed only because its
+directory is one package does not count, so every other program's bytes are
+unchanged). The header is the same `ET_EXEC` at 0x400000 with `PT_INTERP`,
+`PT_DYNAMIC`, `DT_NEEDED libc.so.6` and two weak `GLOB_DAT` imports,
+`dlopen` and `dlsym`, bound into the runtime page; the machine and the code
+do not change. Evergreen keeps its runtime in `FS` and glibc its thread, so
+`linked_start` saves glibc's `FS` before the usual start takes it, and the
+loader's `foreign` is the one crossing into C: it gives glibc its `FS`
+(`wrfsbase` when `AT_HWCAP2` has FSGSBASE, else two `arch_prctl`s) for the
+call and takes ours back. C runs on the main thread only and never calls
+back into Evergreen. `platform::gles` (Android's file, linked) calls through
+a table of 66 slots at 0x401800 that `platform::imports::bound` fills from
+`dlsym` (EGL, GBM) and `eglGetProcAddress` (GL); `std::ui::wayland::accelerated`
+is what uses it.
+
 ### iOS
 
 `--machine aarch64/shared --platform ios/aarch64` gives a Mach-O executable

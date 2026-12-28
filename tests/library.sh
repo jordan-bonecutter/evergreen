@@ -17,6 +17,7 @@ LINUX='/std/(net|epoll|http|wayland|audio/pulse|process|ui/desktop_font)/|/std/t
 STATIC='/std/(sync|region|kernel)/|/std/thread/'
 WEB='/std/(ui|html|download|event_field)/'
 OBJC='/std/objc/'
+LOADER='/platforms/x86_64-linux/(loader|library|egl|gbm)\.evg$|/platforms/parts/(gles|renderbuffer)/'
 ZONEINFO='/std/time/tz/files\.evg$'
 X11='/std/(ui/)?x11/'
 METAL='/std/(env|fs)/|/std/tls/(connect|handshaking)\.evg$|/std/x509/system_roots\.evg$'
@@ -55,7 +56,7 @@ library() {
 }
 library x86_64 x86_64-linux "$WEB|$JNI|$WIDE|$OBJC"
 library x86_64/v3 x86_64-linux "$WEB|$JNI|$OBJC"
-library x86_64/shared x86_64-linux/shared "$WEB|$JNI|$WIDE|$STATIC|$OBJC"
+library x86_64/shared x86_64-linux/shared "$WEB|$JNI|$WIDE|$STATIC|$OBJC|$LOADER"
 library aarch64 android/aarch64 "$X11|$WEB|$JNI|$ACTIVITY|$WIDE|$STATIC|$OBJC"
 library aarch64/shared android/aarch64/shared/native_activity "$X11|$WEB|$WIDE|$STATIC|$OBJC"
 library x86_64/shared android/x86_64/shared/native_activity "$X11|$WEB|$WIDE|$STATIC|$OBJC"

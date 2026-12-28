@@ -1,10 +1,12 @@
 use std::wayland::arguments::Arguments;
+use std::wayland::buffer_params::BufferParams;
 use std::wayland::callback::Callback;
 use std::wayland::data_device::DataDevice;
 use std::wayland::data_source::DataSource;
 use std::wayland::display::Display;
 use std::wayland::inbox::Inbox;
 use std::wayland::keyboard::Keyboard;
+use std::wayland::linux_dmabuf::LinuxDmabuf;
 use std::wayland::message::Message;
 use std::wayland::output::Output;
 use std::wayland::pointer::Pointer;
@@ -176,6 +178,27 @@ fn show(message: &Message) -> String {
 			})
 			.or("malformed data device event");
 	}
+	if object == 15 {
+		return LinuxDmabuf::event(message)
+			.map(fn(event: std::wayland::dmabuf_event::DmabufEvent) -> String {
+				match event {
+					Format(format) => "dmabuf format {format}",
+					Modifier(offered) => "dmabuf format {offered.0} modifier {offered.1}",
+					Ignored => "dmabuf ignored",
+				}
+			})
+			.or("malformed dmabuf event");
+	}
+	if object == 16 {
+		return BufferParams::event(message)
+			.map(fn(event: std::wayland::buffer_params_event::BufferParamsEvent) -> String {
+				match event {
+					Created(buffer) => "dmabuf buffer {buffer.id} created",
+					Failed => "dmabuf buffer failed",
+				}
+			})
+			.or("malformed buffer params event");
+	}
 	"object {object}"
 }
 
@@ -231,6 +254,12 @@ fn transcript() -> String {
 		.with(framed(11, 0, Arguments::new().uint(7)))
 		.with(framed(12, 0, Arguments::new().uint(10)))
 		.with(framed(12, 1, Arguments::new().uint(10)))
+		.with(framed(15, 0, Arguments::new().uint(0x34325258)))
+		.with(framed(15, 1, Arguments::new().uint(0x34325258).uint(0).uint(0)))
+		.with(framed(15, 1, Arguments::new().uint(0x34325241).uint(0x00FFFFFF).uint(0xFFFFFFFF)))
+		.with(framed(15, 2, Arguments::new().uint(3)))
+		.with(framed(16, 0, Arguments::new().uint(0xFF000101)))
+		.with(framed(16, 1, Arguments::new()))
 		.with(framed(1, 1, Arguments::new().uint(30)))
 		.with(framed(1, 0, Arguments::new().uint(12).uint(2).string("invalid arguments")));
 	for part in parts.iter() {
@@ -350,6 +379,11 @@ fn main() {
 	decoded("output scale cut short", message(10, 3, Arguments::new()));
 	decoded("seat capabilities cut short", message(11, 0, Arguments::new()));
 	decoded("surface enter cut short", message(12, 0, Arguments::new()));
+	decoded("dmabuf format cut short", message(15, 0, Arguments::new()));
+	decoded("dmabuf modifier cut short", message(15, 1, Arguments::new().uint(1).uint(0)));
+	decoded("dmabuf buffer cut short", message(16, 0, Arguments::new()));
+	decoded("dmabuf buffer naming one of ours", message(16, 0, Arguments::new().uint(7)));
+	decoded("buffer params opcode 2", message(16, 2, Arguments::new()));
 	let reader = Reader::of(&message(2, 0, Arguments::new().uint(3).string("ab")));
 	let first = reader.uint();
 	let text = reader.string();

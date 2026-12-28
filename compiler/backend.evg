@@ -91,6 +91,9 @@ impl Backend {
 	fn new(evaluator: &mut Evaluator, program: &Program, checking: bool) -> Self {
 		let machine = evaluator.target_module("machine");
 		let platform = evaluator.target_module("platform");
+		let loader = evaluator.operating_module("loader");
+		let linked = loader is Some;
+		let shape = loader.or(platform);
 		let lister = evaluator.target_function(machine, "registers");
 		let listed = evaluator.call(lister, 0, 0);
 		if !(listed is List) {
@@ -120,8 +123,11 @@ impl Backend {
 		}
 		Self {
 			encoders: Encoders::of(evaluator, machine),
-			start: evaluator.target_function(platform, "start"),
-			header: evaluator.target_function(platform, "header"),
+			start: evaluator.target_function(shape, if linked { "linked_start" } else { "start" }),
+			header: evaluator.target_function(
+				shape,
+				if linked { "linked_header" } else { "header" },
+			),
 			allocatable: allocatable,
 			floats: evaluator.store.len(floats.list()),
 			block: evaluator

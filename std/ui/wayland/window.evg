@@ -11,6 +11,7 @@ use std::ui::wayland::clipboard::Clipboard;
 use std::ui::wayland::globals::Globals;
 use std::ui::wayland::inputs::Inputs;
 use std::ui::wayland::outputs::Outputs;
+use std::ui::wayland::painter::Painter;
 use std::ui::wayland::pane::Pane;
 use std::wayland::compositor::Compositor;
 use std::wayland::connection::Connection;
@@ -34,7 +35,7 @@ use std::wayland::toplevel_event::ToplevelEvent;
 use std::wayland::wayland_error::WaylandError;
 use std::wayland::wm_base::WmBase;
 
-type Window<M: Clone, A: App<M>> = struct {
+type Window<M: Clone, A: App<M>, P: Painter> = struct {
 	wire: Connection;
 	epoll: Epoll;
 	stage: Stage<M, A>;
@@ -46,7 +47,7 @@ type Window<M: Clone, A: App<M>> = struct {
 	decorations: Option<Decorations>;
 	clipboard: Option<Clipboard>;
 	outputs: Outputs;
-	pane: Pane;
+	pane: Pane<P>;
 	inputs: Inputs;
 	scale: usize;
 	open: bool;
@@ -122,7 +123,7 @@ fn bound(
 	Option::Some(registry.bind(name, interface, version.min(most), wire))
 }
 
-impl<M, A> Window<M, A> {
+impl<M, A, P> Window<M, A, P> {
 	fn open(wire: Connection, stage: Stage<M, A>, title: str) -> Result<Self, WaylandError> {
 		let made = Epoll::new();
 		if made is Err {
@@ -197,7 +198,8 @@ impl<M, A> Window<M, A> {
 		for output in globals.outputs.iter() {
 			outputs.monitor(*output, &registry, &mut wire);
 		}
-		let pane = Pane::new(&compositor, &wm_base, shm, &decorations, title, &mut wire);
+		let painter = P::bound(&globals, &registry, shm, &mut wire);
+		let pane = Pane<P>::new(&compositor, &wm_base, painter, &decorations, title, &mut wire);
 		Result<Self, WaylandError>::Ok(Self {
 			wire: wire,
 			epoll: epoll,
@@ -346,8 +348,9 @@ impl<M, A> Window<M, A> {
 	}
 
 	mut method& others(message: &Message) -> bool {
-		if self.pane.released(message) {
-			return true;
+		let painted = self.pane.painter.heard(message, &mut self.wire);
+		if painted is Some {
+			return painted as Some;
 		}
 		let scaled = self.outputs.scaled(message);
 		self.rescale();

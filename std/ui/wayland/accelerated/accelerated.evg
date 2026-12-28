@@ -1,0 +1,263 @@
+use std::result::Result;
+use std::ui::native::atlas::Atlas;
+use std::ui::native::rect::Rect;
+use std::ui::wayland::accelerated::drawer::Drawer;
+use std::ui::wayland::accelerated::gpu::Gpu;
+use std::ui::wayland::accelerated::shown::Shown;
+use std::ui::wayland::globals::Globals;
+use std::ui::wayland::painter::Painter;
+use std::ui::wayland::presented::Presented;
+use std::ui::wayland::scene::Scene;
+use std::ui::wayland::software::Software;
+use std::wayland::buffer::Buffer;
+use std::wayland::buffer_params::BufferParams;
+use std::wayland::connection::Connection;
+use std::wayland::linux_dmabuf::LinuxDmabuf;
+use std::wayland::message::Message;
+use std::wayland::registry::Registry;
+use std::wayland::shm::Shm;
+
+const XRGB8888: u32 = 0x34325258;
+const IMPLICIT: u64 = 0x00FFFFFFFFFFFFFF;
+const BUFFERS = 2;
+const FLIPPED: i32 = 6;
+
+/// Draws with GLES into dmabufs the compositor takes through `zwp_linux_dmabuf_v1`, in the layouts
+/// it lists for XRGB8888, and on the CPU into shared memory when there is no GPU, no such protocol
+/// or layout the GPU can make, or the compositor refuses a buffer. It says once on standard error
+/// why it draws on the CPU.
+type Accelerated = struct {
+	software: Software;
+	dmabuf: Option<LinuxDmabuf>;
+	offered: Vec<u64>;
+	drawer: Drawer;
+	shown: Vec<Shown>;
+	behind: bool;
+};
+
+impl Accelerated {
+	/// Whether the GPU draws: opened at the first frame, by when the compositor has listed its
+	/// layouts; else why not, said once.
+	mut method& ready(atlas: &mut Atlas) -> bool {
+		if !self.drawer.chosen() {
+			self.drawer.choose(
+				if self.dmabuf is None {
+					Result<Gpu, str>::Err("the compositor has no zwp_linux_dmabuf_v1 version 3")
+				} else if self.offered.len == 0 {
+					Result<Gpu, str>::Err("the compositor lists no layout for XRGB8888 dmabufs")
+				} else {
+					Gpu::open(atlas)
+				}
+			);
+		}
+		self.drawer.gpu is Some
+	}
+
+	mut method& listen(message: &Message) -> bool {
+		let event = LinuxDmabuf::event(message);
+		if event is None {
+			return false;
+		}
+		if (event as Some) is Modifier {
+			let (format, modifier) = (event as Some) as Modifier;
+			if format == XRGB8888 {
+				self.offer(modifier);
+			}
+		}
+		true
+	}
+
+	mut method& offer(modifier: u64) {
+		for known in self.offered.iter() {
+			if *known == modifier {
+				return;
+			}
+		}
+		self.offered.push(modifier);
+	}
+
+	mut method& forget(at: usize, wire: &mut Connection) {
+		let gone = self.shown.try_remove(at);
+		if gone is None || self.drawer.gpu is None {
+			return;
+		}
+		let shown = gone as Some;
+		if shown.buffer is Some {
+			shown.buffer.get().destroy(wire);
+		}
+		if shown.params is Some {
+			shown.params.get().destroy(wire);
+		}
+		shown.drawn.destroy(self.drawer.gpu.get().display);
+	}
+
+	/// Gives up the GPU for good, saying why.
+	mut method& refuse(why: str, wire: &mut Connection) {
+		while self.shown.len > 0 {
+			self.forget(0, wire);
+		}
+		self.drawer.refuse(why);
+		self.behind = true;
+	}
+
+	mut method& made(width: usize, height: usize, wire: &mut Connection) {
+		if self.dmabuf is None || self.drawer.gpu is None {
+			return;
+		}
+		let made = self.drawer.gpu.get().buffer(width, height, &self.offered);
+		if made is None {
+			self.refuse("the GPU makes no XRGB8888 buffer in a layout the compositor lists", wire);
+			return;
+		}
+		let drawn = made as Some;
+		let params = self.dmabuf.get().create_params(wire);
+		for at in 0..drawn.planes.len {
+			let plane = &drawn.planes[at];
+			params.add(
+				plane.descriptor.into_i32_trunc(),
+				at.into_u32_trunc(),
+				plane.offset,
+				plane.stride,
+				drawn.modifier,
+				wire,
+			);
+		}
+		params.create(width.into_i32_trunc(), height.into_i32_trunc(), XRGB8888, 0, wire);
+		self.shown.push(Shown {
+			drawn: drawn,
+			params: Option::Some(params),
+			buffer: Option::None(),
+			busy: false,
+		});
+	}
+
+	mut method& answered(at: usize, message: &Message, wire: &mut Connection) -> bool {
+		let event = BufferParams::event(message);
+		if event is None {
+			return false;
+		}
+		match (event as Some) {
+			Created(buffer) => {
+				let found = self.shown.try_index(at);
+				if found is Some {
+					let shown = found as Some;
+					if shown.params is Some {
+						shown.params.get().destroy(wire);
+					}
+					shown.params = Option::None();
+					shown.buffer = Option::Some(buffer);
+				}
+			}
+			Failed => self.refuse("the compositor refused a dmabuf", wire),
+		}
+		true
+	}
+}
+
+impl Painter for Accelerated {
+	fn bound(globals: &Globals, registry: &Registry, shm: Shm, wire: &mut Connection) -> Self {
+		let dmabuf = Option<LinuxDmabuf>::None();
+		if globals.dmabuf is Some && globals.dmabuf.get().1 >= 3 {
+			dmabuf = Option::Some(LinuxDmabuf {
+				id: registry.bind(globals.dmabuf.get().0, "zwp_linux_dmabuf_v1", 3, wire)
+			});
+		}
+		Accelerated {
+			software: Software::new(shm),
+			dmabuf: dmabuf,
+			offered: Vec::new(),
+			drawer: Drawer::new(),
+			shown: Vec::new(),
+			behind: false,
+		}
+	}
+
+	mut method& heard(message: &Message, wire: &mut Connection) -> Option<bool> {
+		if self.dmabuf is Some && message.object == self.dmabuf.get().id {
+			return Option::Some(self.listen(message));
+		}
+		let asked = Option<usize>::None();
+		for at in 0..self.shown.len {
+			let shown = &self.shown[at];
+			if shown.params is Some && shown.params.get().id == message.object {
+				asked = Option::Some(at);
+			}
+			if shown.buffer is Some && shown.buffer.get().id == message.object {
+				if Buffer::released(message) {
+					self.shown[at].busy = false;
+				}
+				return Option::Some(true);
+			}
+		}
+		if asked is Some {
+			return Option::Some(self.answered(asked as Some, message, wire));
+		}
+		self.software.heard(message, wire)
+	}
+
+	method& partial() -> bool {
+		self.drawer.gpu is None
+	}
+
+	mut method& spoiled(width: usize, height: usize, area: Rect, scene: &Scene, atlas: &Atlas) {
+		if self.drawer.gpu is Some {
+			self.behind = true;
+			return;
+		}
+		self.software.spoiled(width, height, area, scene, atlas);
+	}
+
+	mut method& presented(
+		width: usize,
+		height: usize,
+		scene: &Scene,
+		atlas: &mut Atlas,
+		wire: &mut Connection,
+	) -> Option<Presented> {
+		if !self.ready(atlas) {
+			if self.behind {
+				self.behind = false;
+				let whole = Rect {
+					x: 0.0,
+					y: 0.0,
+					width: width.into_f32(),
+					height: height.into_f32(),
+				};
+				self.software.spoiled(width, height, whole, scene, atlas);
+			}
+			return self.software.presented(width, height, scene, atlas, wire);
+		}
+		let at: usize = 0;
+		while at < self.shown.len {
+			let shown = &self.shown[at];
+			if shown.drawn.buffer.width != width || shown.drawn.buffer.height != height {
+				self.forget(at, wire);
+			} else if shown.buffer is Some && !shown.busy && self.drawer.gpu is Some {
+				self.drawer.gpu.get().draw(&shown.drawn, scene, atlas);
+				self.shown[at].busy = true;
+				return Option::Some(Presented {
+					buffer: Buffer { id: shown.buffer.get().id },
+					transform: FLIPPED,
+					fresh: Rect {
+						x: 0.0,
+						y: 0.0,
+						width: width.into_f32(),
+						height: height.into_f32(),
+					},
+				});
+			} else {
+				at += 1;
+			}
+		}
+		let making = false;
+		for shown in self.shown.iter() {
+			if shown.params is Some {
+				making = true;
+			}
+		}
+		if self.shown.len < BUFFERS && !making {
+			self.made(width, height, wire);
+		}
+		Option::None()
+	}
+}

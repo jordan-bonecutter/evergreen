@@ -1,0 +1,167 @@
+use platform::egl;
+use platform::egl_context::EglContext;
+use platform::egl_display::EglDisplay;
+use platform::gbm;
+use platform::gbm_device::GbmDevice;
+use platform::gles;
+use platform::imports::bound;
+use platform::library::Library;
+use platform::system::close;
+use std::fs::open_flags::OpenFlags;
+use std::fs::open_path;
+use std::result::Result;
+use std::ui::frames::Frames;
+use std::ui::gles::area::Area;
+use std::ui::gles::external::External;
+use std::ui::gles::renderer::Renderer;
+use std::ui::native::atlas::Atlas;
+use std::ui::wayland::accelerated::gpu_buffer::GpuBuffer;
+use std::ui::wayland::scene::Scene;
+
+const FIRST_NODE: usize = 128;
+const NODES: usize = 8;
+const LARGEST: usize = 16384;
+
+/// GLES on a render node through GBM and EGL with no window system, drawing into dmabufs.
+type Gpu = struct {
+	node: isize;
+	device: GbmDevice;
+	display: EglDisplay;
+	context: EglContext;
+	renderer: Renderer;
+	drawable: Vec<u64>;
+};
+
+fn render_node() -> Option<isize> {
+	for at in 0..NODES {
+		let path = "/dev/dri/renderD{FIRST_NODE + at}";
+		let opened = open_path(path.as_str(), OpenFlags::ReadWrite());
+		if opened is Ok {
+			return Option::Some(opened as Ok);
+		}
+	}
+	Option::None()
+}
+
+fn abandoned(
+	node: isize,
+	device: GbmDevice,
+	display: Option<EglDisplay>,
+	why: str,
+) -> Result<Gpu, str> {
+	if display is Some {
+		egl::release_current(display as Some);
+		egl::terminate(display as Some);
+	}
+	gbm::device_destroy(device);
+	close(node);
+	Result::Err(why)
+}
+
+impl Gpu {
+	/// The GPU, or why there is none: libEGL or libgbm missing or lacking a function, no render
+	/// node, or no GLES 2 context without a surface.
+	fn open(atlas: &mut Atlas) -> Result<Gpu, str> {
+		let egl_library = Library::open("libEGL.so.1");
+		if egl_library is None {
+			return Result::Err("libEGL.so.1 cannot be loaded");
+		}
+		let gbm_library = Library::open("libgbm.so.1");
+		if gbm_library is None {
+			return Result::Err("libgbm.so.1 cannot be loaded");
+		}
+		if !bound(egl_library.get(), gbm_library.get()) {
+			return Result::Err("libEGL, libgbm or GLES lacks a function this needs");
+		}
+		let node = render_node();
+		if node is None {
+			return Result::Err("no render node opens under /dev/dri");
+		}
+		let device = gbm::create_device(node as Some);
+		if device is None {
+			close(node as Some);
+			return Result::Err("GBM makes no device of the render node");
+		}
+		let display = egl::gbm_display(device as Some);
+		if display is None || !egl::initialize(display as Some) {
+			return abandoned(
+				node as Some,
+				device as Some,
+				Option::None(),
+				"EGL has no GBM display",
+			);
+		}
+		let context = if egl::bind_gles() {
+			egl::context(display as Some)
+		} else {
+			Option::None()
+		};
+		if context is None || !egl::make_current(display as Some, context as Some) {
+			return abandoned(node as Some, device as Some, display, "EGL makes no GLES 2 context");
+		}
+		let renderer = Renderer::new(atlas);
+		if renderer is None {
+			egl::release_current(display as Some);
+			egl::destroy_context(display as Some, context as Some);
+			return abandoned(
+				node as Some,
+				device as Some,
+				display,
+				"the GLES renderer's shaders do not build",
+			);
+		}
+		let made = renderer as Some;
+		made.backdrop = 1.0;
+		Result::Ok(Gpu {
+			node: node as Some,
+			device: device as Some,
+			display: display as Some,
+			context: context as Some,
+			renderer: made,
+			drawable: egl::query_dma_buf_modifiers(display as Some, XRGB8888),
+		})
+	}
+
+	/// A `width` by `height` buffer in one of the `offered` layouts, or none when the size is
+	/// empty or past 16384 or the driver makes none.
+	method& buffer(width: usize, height: usize, offered: &Vec<u64>) -> Option<GpuBuffer> {
+		if width == 0 || height == 0 || width > LARGEST || height > LARGEST {
+			return Option::None();
+		}
+		GpuBuffer::new(
+			self.device,
+			self.display,
+			width.into_u32(),
+			height.into_u32(),
+			offered,
+			&self.drawable,
+		)
+	}
+
+	/// Draws the scene into `into`, bottom row first as GL does, and flushes; the dmabuf's
+	/// implicit fence tells the compositor when the drawing is done.
+	mut method& draw(into: &GpuBuffer, scene: &Scene, atlas: &mut Atlas) {
+		gles::bind_framebuffer(into.framebuffer);
+		let width = into.buffer.width;
+		let height = into.buffer.height;
+		self.renderer.draw(
+			scene.batch,
+			atlas,
+			&scene.list.pictures,
+			&Vec<Option<External>>::new(),
+			&scene.list.frames,
+			scene.feeds,
+			Area { x: 0, y: 0, width: width, height: height },
+			height,
+		);
+		egl::flush();
+	}
+
+	method release() {
+		egl::release_current(self.display);
+		egl::destroy_context(self.display, self.context);
+		egl::terminate(self.display);
+		gbm::device_destroy(self.device);
+		close(self.node);
+	}
+}

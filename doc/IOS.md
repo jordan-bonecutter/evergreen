@@ -107,7 +107,7 @@ Liberation Sans there. The session has no `Driven` tasks yet (those wait on
 handles live in `platforms/parts/gles`, a declared parent of both platforms,
 and take `imported` from `platform::imports` (a one-line module on each
 platform).
-`platforms/ios/framebuffer.evg` adds what EAGL needs and EGL did not: a
+`platforms/parts/renderbuffer/framebuffer.evg` (shared through `platforms/ios/parents`) adds what EAGL needs and EGL did not: a
 framebuffer and a renderbuffer. Metal is the next backend: the same `Batch`,
 its shaders as Metal source compiled on the device by `newLibraryWithSource:`.
 
