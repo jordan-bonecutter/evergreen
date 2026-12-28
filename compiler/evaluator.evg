@@ -5845,17 +5845,24 @@ impl Evaluator {
 			String::new()
 		};
 		if declared.prop && self.keeping {
-			self.deep = true;
 			self.steps += 1;
 			if self.steps > LITERAL_STEPS {
 				self.pending.truncate(self.pending.len - count);
 				return self.actual(at);
 			}
 		}
+		let told = self.keeping
+			&& (declared.prop
+				|| (declared.ideal && self.roots.owns(self.sources.file_at(at).path)));
+		let named = if told { self.spelled_call(declared.name, count) } else { String::new() };
 		let made = self.call(callee.id(), count, at);
-		if declared.prop && self.keeping && made is Boolean && !(made as Boolean) {
-			self.refused = named;
+		if told {
+			self.deep = true;
+			if made is Boolean && !(made as Boolean) {
+				self.refused = named;
+			}
 		}
+
 		if self.lending == TypeInfo::PERFECT
 			|| !(made is Type)
 			|| self.applied(made.id(), callee.id()) == 0

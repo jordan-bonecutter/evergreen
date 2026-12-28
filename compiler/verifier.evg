@@ -52,6 +52,9 @@ use wipe::Wipe;
 use wrap::Wrap;
 use word_set::WordSet;
 use walk::Walk;
+use flow;
+use term::Term;
+use value::Value;
 
 type Verifier = struct {
 	lowering: &mut Lowering;
@@ -4739,6 +4742,13 @@ impl Verifier {
 				&& self.walk.holding.len != 0
 				&& self.lowering.typing.evaluator.refined(self.walk.holding.last().ty) != 0
 			{
+				let ideal = self.lowering.ideal_in_where(self.walk.holding.last().ty);
+				if ideal.len != 0 {
+					self.lowering.fail(
+						self.walk.site,
+						"cannot prove the `where` of `{self.lowering.typing.show(self.walk.holding.last().ty)}`: `{ideal}` is ideal, so it decides a value known at compile time, and of any other value only what a fact states",
+					);
+				}
 				self.blame(
 					self.walk.site,
 					"cannot prove the `where` of `{self.lowering.typing.show(self.walk.holding.last().ty)}`",
@@ -5005,6 +5015,47 @@ impl Verifier {
 		if operator == DIV { quotient } else { remainder }
 	}
 
+	mut method& decided(atom: usize, chain: usize) {
+		let leaves = Vec<isize>::new();
+		let at = chain;
+		while self.walk.prover.terms.all.try_index(at).or_panic().kind == Term::APPLY
+			&& self.walk.prover.terms.child(at, 0) == self.walk.paired
+		{
+			let value = self.walk.prover.figure(self.walk.prover.terms.child(at, 2));
+			if value is None {
+				return;
+			}
+			leaves.push(value as Some);
+			at = self.walk.prover.terms.child(at, 1);
+		}
+		let function = self.walk.prover.figure(at);
+		if function is None || (function as Some) < 0 {
+			return;
+		}
+		let id = (function as Some).into_usize();
+		if id >= self.lowering.typing.evaluator.functions.len
+			|| !self.lowering.typing.is_ideal(id)
+		{
+			return;
+		}
+		let evaluator = &mut self.lowering.typing.evaluator;
+		let tentative = replace(bool)(&mut evaluator.tentative, true);
+		let i = leaves.len;
+		while i > 0 {
+			i -= 1;
+			evaluator.pending.push(
+				Value::Integer(Integer128::signed(*leaves.try_index(i).or_panic()))
+			);
+		}
+		let answer = evaluator.call(id, leaves.len, 0);
+		let ran = evaluator.flow != flow::RUNTIME;
+		evaluator.flow = flow::NEXT;
+		evaluator.tentative = tentative;
+		if ran && answer is Boolean {
+			self.walk.know(if (answer as Boolean) { atom } else { self.walk.prover.not(atom) });
+		}
+	}
+
 	mut method& related(operator: usize, ty: usize, left: usize, right: usize) -> usize {
 		let model = self.model(ty);
 		let logical = model == LOGICAL;
@@ -5016,6 +5067,9 @@ impl Verifier {
 				if operator == Inst::PREFIX { self.walk.prefix } else { self.walk.paired },
 				&arguments,
 			);
+			if operator == Inst::PAIRED && left == right {
+				self.decided(made, left);
+			}
 			if operator == Inst::PREFIX {
 				self.walk.prover.consider(made);
 				self.walk.atoms.push(Atom { values: left, length: right, made: made });

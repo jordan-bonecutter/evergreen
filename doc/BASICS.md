@@ -36,6 +36,28 @@ ideal fn larger(T: type) -> fn {
 An `ideal fn`'s `where` is evaluated at each application, and one that is
 false is an error there: `ideal fn Small(T: type) -> type where size_of(T) <= 8`.
 
+A `where`, a fact or a `requires` may call an `ideal fn` on actual values.
+Each argument's type says which ideal value it stands for through
+`std::lift::Lift` (in the prelude): `type Ideal` and `ideal fn lift(self:
+Self) -> Ideal`, whose `ensures` is the correspondence a proposition learns.
+A refined type lifts through its base.
+
+| Actual type | `Ideal` | `lift`'s `ensures` |
+|---|---|---|
+| `u8` ... `u64`, `usize` | `Integer` | `MIN <= result && result <= MAX && result == self` |
+| `i8` ... `i64`, `isize` | `Integer` | the same, the sign belonging to the value |
+| `bool` | `Boolean` | `result == self` |
+| a refined type | its base's | its base's, with its `where` |
+
+The integer and `bool` impls sit beside each machine's operations and say
+`by {trustme}`. A float lifts once Q39 decides its exact value, a `&T` never
+does (dereference it in the proposition), and a union does not. With every
+argument known at compile time the call runs, so `type BusyBeaver = u64
+where is_busy_beaver(self);` takes `1` and refuses `2` with "`is_busy_beaver(2)`
+is false". Of a value known only where the program runs, the call proves only
+what a fact or a `requires` states. A type with no `impl Lift` is refused,
+naming the impl to write.
+
 An actual expression that mentions no local variable is evaluated by the
 compiler. `if` on such a condition compiles only the branch taken, which is
 how a template asks about its type: `if has_member(T, "clone") { ... }`,
