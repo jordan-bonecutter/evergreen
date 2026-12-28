@@ -32,6 +32,12 @@ type Prover = struct {
 	depth: usize;
 	quotients: Vec<Quotient>;
 	definitions: Vec<usize>;
+	candidates: Vec<usize>;
+	domains: Vec<usize>;
+	eigen_at: Vec<usize>;
+	eigen_term: Vec<usize>;
+	integral: usize;
+	dense: usize;
 };
 
 impl Prover {
@@ -67,6 +73,12 @@ impl Prover {
 			plain: false,
 			depth: 0,
 			definitions: Vec<usize>::new(),
+			candidates: Vec<usize>::new(),
+			domains: Vec<usize>::new(),
+			eigen_at: Vec<usize>::new(),
+			eigen_term: Vec<usize>::new(),
+			integral: 0,
+			dense: 0,
 		};
 		prover.marks.push(prover.snapshot());
 		prover
@@ -146,6 +158,12 @@ impl Prover {
 
 	mut method& variable(binder: usize) -> usize {
 		self.terms.leaf(Term::BOUND, signed(binder))
+	}
+
+	mut method& dense_variable(binder: usize) -> usize {
+		let term = self.terms.leaf(Term::BOUND, signed(binder));
+		self.terms.all.try_index(term).or_panic().dense = true;
+		term
 	}
 
 	mut method& hub(name: str) -> usize {
@@ -517,6 +535,8 @@ impl Prover {
 			self.watch(fact);
 		} else if info.kind == Term::ALL {
 			self.quantify(fact);
+		} else if info.kind == Term::OPAQUE && !self.terms.some(fact) {
+			self.eliminate(fact, false);
 		}
 		self.wake(fact);
 	}
@@ -573,8 +593,119 @@ impl Prover {
 		*(self.mirrors.try_index(part) as Some)
 	}
 
+	mut method& sequence(function: usize, argument: usize, dense: bool) -> usize {
+		if self.integral == 0 {
+			self.integral = self.terms.unknown("integral");
+			self.dense = self.terms.rational("dense");
+		}
+		let arguments = Vec<usize>::new();
+		arguments.push(function);
+		let head = self.terms.apply(if dense { self.dense } else { self.integral }, &arguments);
+		arguments.clear();
+		arguments.push(argument);
+		self.terms.apply(head, &arguments)
+	}
+
+	method& taught(goal: usize) -> str {
+		let info = *self.terms.all.try_index(goal).or_panic();
+		if info.kind == Term::OPAQUE && self.terms.some(goal) {
+			return "; an `exists` is proven only at a lemma's own parameters and quantified variables, so pass the witness to a lemma that takes it";
+		}
+		let truth = self.classes.find(self.terms.truth);
+		for member in 0..self.classes.members.len {
+			if self.terms.all.try_index(member).or_panic().kind == Term::OPAQUE
+				&& !self.terms.some(member)
+				&& self.classes.find(member) == truth
+			{
+				return "; a `forall` over a whole domain is used only at a lemma's own parameters and quantified variables, so pass the value it is needed at to a lemma that takes it";
+			}
+		}
+		""
+	}
+
+	mut method& eigen(at: usize, domain: usize, dense: bool) -> usize {
+		for i in 0..self.eigen_at.len {
+			if *self.eigen_at.try_index(i).or_panic() == at {
+				return *self.eigen_term.try_index(i).or_panic();
+			}
+		}
+		let term = if dense { self.terms.rational("eigen") } else { self.terms.unknown("eigen") };
+		self.eigen_at.push(at);
+		self.eigen_term.push(term);
+		self.candidate(term, domain);
+		term
+	}
+
+	mut method& candidate(term: usize, domain: usize) {
+		self.candidates.push(term);
+		self.domains.push(domain);
+		let truth = self.classes.find(self.terms.truth);
+		let falsity = self.classes.find(self.terms.falsity);
+		let known = Vec<usize>::new();
+		for member in 0..self.classes.members.len {
+			let root = self.classes.find(member);
+			if self.terms.all.try_index(member).or_panic().kind == Term::OPAQUE
+				&& (root == truth && !self.terms.some(member)
+					|| root == falsity && self.terms.some(member))
+			{
+				known.push(member);
+			}
+		}
+		for i in 0..known.len {
+			self.instance(known[i], self.candidates.len - 1, self.terms.some(known[i]));
+		}
+		self.marks.push(self.snapshot());
+	}
+
+	mut method& eliminate(atom: usize, denied: bool) {
+		for i in 0..self.candidates.len {
+			self.instance(atom, i, denied);
+		}
+	}
+
+	mut method& instance(atom: usize, i: usize, denied: bool) {
+		if *self.domains.try_index(i).or_panic() != self.terms.domain(atom) {
+			return;
+		}
+		let opened = self.terms.opened(atom, *self.candidates.try_index(i).or_panic());
+		self.accept(if denied { self.terms.not(opened) } else { opened });
+	}
+
+	mut method& introduced(goal: usize) -> bool {
+		if self.terms.some(goal) {
+			for i in 0..self.candidates.len {
+				if *self.domains.try_index(i).or_panic() == self.terms.domain(goal) {
+					let mark = self.snapshot();
+					let proved = self.derive(
+						self.terms.opened(goal, *self.candidates.try_index(i).or_panic())
+					);
+					self.restore(mark);
+					if proved {
+						return true;
+					}
+				}
+			}
+			return false;
+		}
+		let binder = self.terms.child(goal, 0);
+		let arbitrary = if self.terms.all.try_index(binder).or_panic().dense {
+			self.terms.rational("arbitrary")
+		} else {
+			self.terms.unknown("arbitrary")
+		};
+		let mark = self.snapshot();
+		let proved = self.derive(self.terms.opened(goal, arbitrary));
+		self.restore(mark);
+		proved
+	}
+
 	mut method& deny(proposition: usize) {
 		self.unite(proposition, self.terms.falsity);
+		if self.terms.all.try_index(proposition).or_panic().kind == Term::OPAQUE
+			&& self.terms.some(proposition)
+		{
+			self.eliminate(proposition, true);
+		}
 		if self.terms.all.try_index(proposition).or_panic().kind == Term::EQUAL {
 			let apart = self.terms.apart(proposition);
 			self.accept(apart);
@@ -763,6 +894,9 @@ impl Prover {
 		}
 		if kind == Term::BOTH || kind == Term::IMPLIES || kind == Term::ALL {
 			return self.split(kind, self.terms.child(goal, 0), self.terms.child(goal, 1));
+		}
+		if kind == Term::OPAQUE && self.introduced(goal) {
+			return true;
 		}
 		let proved = self.direct(goal)
 			|| self.unit(goal)

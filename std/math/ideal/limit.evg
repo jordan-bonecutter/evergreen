@@ -1,0 +1,55 @@
+/// `s` converges to `l`: for every `k >= 1` there is a place past which `s` stays within `1 / k`
+/// of `l`. Over the rationals this is the limit with every `eps > 0`, since some `1 / k` lies below
+/// any positive rational; that equivalence is a theorem to come, from the fact that a positive
+/// rational's denominator bounds it below, and needs no axiom.
+prop converges(s, l) = forall(k: Integer) where k >= 1 {
+	exists(big: Integer) {
+		forall(n: Integer) where n >= big { k * (s(n) - l) < 1 && k * (l - s(n)) < 1 }
+	}
+};
+
+/// `s` is `1 / n` from `n == 1` on, said without dividing: `n * s(n) == 1`.
+prop reciprocal(s) = forall(n: Integer) where n >= 1 { n * s(n) == 1 };
+
+/// `1 / n` is positive.
+fn reciprocal_positive<S: Call<Integer, Rational>>(s: S, n: Integer)
+	where n >= 1 && reciprocal(s)
+	ensures s(n) > 0
+{
+	fact negated = n * (0 - s(n)) == 0 - 1;
+}
+
+/// Past `k`, `1 / n` is within `1 / k` of 0.
+fn reciprocal_small<S: Call<Integer, Rational>>(s: S, k: Integer, n: Integer)
+	where k >= 1 && n >= k + 1 && reciprocal(s)
+	ensures k * (s(n) - 0) < 1 && k * (0 - s(n)) < 1
+{
+	reciprocal_positive(s, n);
+	fact rest = (n - k - 1) * s(n) >= 0;
+	fact scaled = k * s(n) >= 0;
+}
+
+/// Every `n` from `k + 1` on.
+fn reciprocal_tail<S: Call<Integer, Rational>>(s: S, k: Integer)
+	where k >= 1 && reciprocal(s)
+	ensures forall(n: Integer) where n >= k + 1 { k * (s(n) - 0) < 1 && k * (0 - s(n)) < 1 }
+{
+	reciprocal_small(s, k, n);
+}
+
+/// `big` is the place the limit asks for.
+fn reciprocal_place<S: Call<Integer, Rational>>(s: S, k: Integer, big: Integer)
+	where forall(n: Integer) where n >= big { k * (s(n) - 0) < 1 && k * (0 - s(n)) < 1 }
+	ensures exists(place: Integer) {
+		forall(n: Integer) where n >= place { k * (s(n) - 0) < 1 && k * (0 - s(n)) < 1 }
+	}
+{}
+
+/// `1 / n` converges to 0.
+fn reciprocal_vanishes<S: Call<Integer, Rational>>(s: S)
+	where reciprocal(s)
+	ensures converges(s, 0)
+{
+	reciprocal_tail(s, k);
+	reciprocal_place(s, k, k + 1);
+}

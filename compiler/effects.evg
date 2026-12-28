@@ -1,4 +1,5 @@
 use inst::Inst;
+use ownership::destructor;
 use lowering::Lowering;
 use purity::Purity;
 use std::mem::replace;
@@ -38,6 +39,17 @@ impl Effects {
 		*(self.states.try_index(index) as Some) == TRACELESS
 	}
 
+	method& symbol_drop(lowering: &mut Lowering, index: usize) -> bool {
+		let function = *lowering.queue.try_index(index).or_panic();
+		let signature = lowering.typing.evaluator.signature(function);
+		if signature.parameters.count != 1 {
+			return false;
+		}
+		let ty = lowering.typing.evaluator.parameter(signature, 0);
+		lowering.typing.symbolic(ty, 0) != 0
+			&& destructor(lowering.typing.evaluator, ty) == function
+	}
+
 	mut method& quiet(lowering: &mut Lowering, index: usize) -> bool {
 		let function = *lowering.queue.try_index(index).or_panic();
 		if !lowering.erasable(function) {
@@ -52,9 +64,12 @@ impl Effects {
 				.or_panic();
 			next += 1;
 			let kind = inst.kind;
+			let proving = kind == Inst::CALL
+				&& ghost
+				&& lowering.typing.lemma(*lowering.queue.try_index(inst.number).or_panic());
 			if kind == Inst::GHOST || kind == Inst::REAL {
 				ghost = kind == Inst::GHOST;
-			} else if ghost || kind >= Inst::BUILT {
+			} else if (ghost && !proving) || kind >= Inst::BUILT {
 				claimed = claimed || (kind == Inst::CLAIM && inst.number == Inst::SMALLER);
 			} else if kind == Inst::LOOP || kind == Inst::STORE || kind == Inst::DROP {
 				return false;
@@ -64,7 +79,7 @@ impl Effects {
 				let fine = if inst.number == index {
 					replace(bool)(&mut claimed, false)
 				} else {
-					self.traceless(lowering, inst.number)
+					self.traceless(lowering, inst.number) || self.symbol_drop(lowering, inst.number)
 				};
 				if !fine {
 					return false;

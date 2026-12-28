@@ -693,6 +693,16 @@ update self.initialized_up_to_length with {
 A `forall` is used only where its body names an item: at the index of a
 read, a write or a cast.
 
+A `forall` with no such range (over a `Rational`, a `Boolean`, or an
+`Integer` without both bounds) and an `exists` speak of a whole domain. The
+solver keeps each as one truth and never instantiates it on its own: a
+lemma, an erased function that may take `Integer`, `Rational` and
+`S: Call<Integer, Rational>` parameters, does. A `forall` it knows is taken
+at its own parameters, an `exists` it proves is tried at them, and the
+variable of a `forall` in its `ensures` or an `exists` in its `where` is in
+scope in its body. `std::math::ideal::limit` proves `lim 1/n = 0` this way
+(LOGIC.md, section 7).
+
 A union that may own memory moves. Read out of a local, the local is gone.
 Read out through a `&mut`, the place is a `shape(T)` afterwards, so the read goes
 in the `update` that restores the fact. Through a `&` it is an error. This is

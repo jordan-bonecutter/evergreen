@@ -68,6 +68,7 @@ type Verifier = struct {
 	probe: usize;
 	erased: Vec<bool>;
 	unverified: Vec<usize>;
+	own: bool;
 };
 
 impl Verifier {
@@ -102,6 +103,7 @@ impl Verifier {
 			once: HashMap(usize, usize)::new(),
 			probe: 0,
 			erased: Vec<bool>::new(),
+			own: false,
 			unverified: unverified,
 		}
 	}
@@ -415,6 +417,23 @@ impl Verifier {
 
 	mut method& strip(index: usize) {
 		let insts = self.lowering.program.routines.try_index(index).or_panic().insts.take();
+		if index < self.lowering.queue.len
+			&& self.lowering.typing.lemma(*self.lowering.queue.try_index(index).or_panic())
+		{
+			if !*self.erased.try_index(index).or_panic() {
+				self.lowering.fail(
+					self.lowering.typing.evaluator.tree.declarations
+						.try_index(
+							self.lowering.typing.evaluator.functions
+								.try_index(*self.lowering.queue.try_index(index).or_panic())
+								.or_panic().declaration
+						)
+						.or_panic().at,
+					"a function that takes an `Integer` or a `Rational` is a lemma, and a lemma is erased: it returns nothing, states an `ensures`, writes nothing, loops nowhere and calls only lemmas and quiet functions",
+				);
+			}
+			return;
+		}
 		let output = Vec<Inst>::with_capacity(insts.len);
 		copy_real(&insts, 0, insts.len, &self.erased, &mut output);
 		(self.lowering.program.routines.try_index(index) as Some).insts = output;
@@ -446,6 +465,7 @@ impl Verifier {
 		if self.promised(index) {
 			self.enter();
 		}
+		self.ideal_candidates(index);
 		self.walk.viewers.clear();
 		self.walk.leaving = 0;
 		self.walk.heeding = self.lowering.heeds(index);
@@ -1959,6 +1979,21 @@ impl Verifier {
 		false
 	}
 
+	mut method& ideal_candidates(index: usize) {
+		let types = Vec<usize>::new();
+		let slots = &self.lowering.program.routines.try_index(index).or_panic().slots;
+		while types.len < slots.len && slots.try_index(types.len).or_panic().incoming is Some {
+			types.push(slots.try_index(types.len).or_panic().ty);
+		}
+		for i in 0..types.len {
+			let ty = types[i];
+			if self.lowering.typing.ideal_value(ty) {
+				let term = self.read(Spot { region: i, offset: 0 }, ty);
+				self.walk.prover.candidate(term, ty);
+			}
+		}
+	}
+
 	mut method& enter() {
 		self.walk.entry = self.walk.region(
 			self.lowering.program.contracts.try_index(self.walk.current).or_panic().slots.len,
@@ -1983,7 +2018,9 @@ impl Verifier {
 		}
 		self.frame(0);
 		self.walk.entering = true;
+		self.own = true;
 		self.promise(self.walk.current, false, true);
+		self.own = false;
 		self.walk.entering = false;
 		self.flush();
 		self.walk.base = 0;
@@ -3915,19 +3952,41 @@ impl Verifier {
 			};
 			self.write(self.walk.spot(inst.to), self.lowering.typing.integer, term);
 		} else if kind == Inst::BIND {
-			self.write(
-				self.walk.spot(inst.to),
-				self.lowering.typing.integer,
-				self.walk.prover.variable(inst.at),
-			);
+			let held = if inst.count == 0 { self.lowering.typing.integer } else { inst.count };
+			let term = if inst.number == Inst::EIGEN
+				&& (self.own || self.walk.checking == Walk::BODY)
+			{
+				self.walk.prover.eigen(
+					inst.at + (inst.list << 40),
+					held,
+					held == self.lowering.typing.rational,
+				)
+			} else if held == self.lowering.typing.rational {
+				self.walk.prover.dense_variable(inst.at)
+			} else {
+				self.walk.prover.variable(inst.at)
+			};
+			self.write(self.walk.spot(inst.to), held, term);
 		} else if kind == Inst::EVERY {
-			let variable = self.read(self.walk.spot(inst.from), self.lowering.typing.integer);
+			let held = if inst.count == 0 { self.lowering.typing.integer } else { inst.count };
+			let variable = self.read(self.walk.spot(inst.from), held);
 			let body = self.read(self.walk.spot(inst.pointer), self.lowering.typing.known.boolean);
-			self.write(
-				self.walk.spot(inst.to),
-				self.lowering.typing.known.boolean,
-				self.walk.prover.all(variable, body),
-			);
+			let made = if inst.number == 0 {
+				self.walk.prover.all(variable, body)
+			} else if self.walk.prover.terms.all.try_index(variable).or_panic().kind
+				!= Term::BOUND
+			{
+				body
+			} else {
+				self.walk.prover.terms.quantifier(
+					inst.number == Inst::SOME,
+					variable,
+					body,
+					held,
+					held == self.lowering.typing.rational,
+				)
+			};
+			self.write(self.walk.spot(inst.to), self.lowering.typing.known.boolean, made);
 		} else if kind == Inst::ADDRESSED {
 			self.located(inst);
 		} else if kind == Inst::COUNT {
@@ -4895,7 +4954,9 @@ impl Verifier {
 			self.walk.base = self.walk.entry;
 			self.walk.site = inst.at;
 			self.frame(inst.at);
+			self.own = true;
 			self.promise(self.walk.current, true, false);
+			self.own = false;
 			self.walk.base = 0;
 			self.walk.windows.clear();
 		}
@@ -5068,6 +5129,9 @@ impl Verifier {
 	mut method& related(operator: usize, ty: usize, left: usize, right: usize) -> usize {
 		let model = self.model(ty);
 		let logical = model == LOGICAL;
+		if operator == Inst::APPLIED || operator == Inst::DENSE_APPLIED {
+			return self.walk.prover.sequence(left, right, operator == Inst::DENSE_APPLIED);
+		}
 		if operator == Inst::PAIRED || operator == Inst::PREFIX {
 			let arguments = Vec<usize>::new();
 			arguments.push(left);
@@ -5367,7 +5431,8 @@ impl Verifier {
 		let found = self.walk.overflow(goal);
 		if found is None {
 			let cause = culprit(self, goal, at);
-			self.lowering.fail(at, "{message}{cause}");
+			let taught = self.walk.prover.taught(goal);
+			self.lowering.fail(at, "{message}{cause}{taught}");
 		}
 		let wrap = *self.walk.wraps.try_index(found as Some).or_panic();
 		self.lowering.fail(

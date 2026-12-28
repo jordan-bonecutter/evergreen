@@ -161,6 +161,9 @@ impl Terms {
 							.or_panic().dense);
 			}
 		}
+		if kind == Term::OPAQUE {
+			term.applies = false;
+		}
 		self.all.push(term);
 		self.argued.push(false);
 		self.hashes.push(hash);
@@ -583,6 +586,54 @@ impl Terms {
 		}
 	}
 
+	mut method& quantifier(
+		some: bool,
+		variable: usize,
+		body: usize,
+		domain: usize,
+		dense: bool,
+	) -> usize {
+		if self.all.try_index(body).or_panic().kind == Term::TRUTH {
+			return body;
+		}
+		self.fresh();
+		let level = self.deepest(body) + 1;
+		let binder = self.leaf(Term::BINDER, (level + (domain << 16)).into_isize_bits());
+		self.all.try_index(binder).or_panic().dense = dense;
+		let closed = self.replaced(body, variable, binder);
+		self.children.push(binder);
+		self.children.push(closed);
+		self.finish(Term::OPAQUE, if some { 1 } else { 0 }, 2)
+	}
+
+	mut method& deepest(term: usize) -> usize {
+		let info = *self.all.try_index(term).or_panic();
+		if *self.walked.try_index(term).or_panic() == self.walk {
+			return 0;
+		}
+		*(self.walked.try_index(term) as Some) = self.walk;
+		if info.kind == Term::BINDER {
+			return info.value.into_usize_bits() & 0xFFFF;
+		}
+		let most: usize = 0;
+		for i in 0..info.count {
+			most = most.max(self.deepest(*self.children.try_index(info.start + i).or_panic()));
+		}
+		most
+	}
+
+	method& domain(atom: usize) -> usize {
+		self.all.try_index(self.child(atom, 0)).or_panic().value.into_usize_bits() >> 16
+	}
+
+	method& some(atom: usize) -> bool {
+		self.all.try_index(atom).or_panic().value != 0
+	}
+
+	mut method& opened(atom: usize, value: usize) -> usize {
+		self.replaced(self.child(atom, 1), self.child(atom, 0), value)
+	}
+
 	mut method& rebuilt(info: Term, first: usize) -> usize {
 		let left = *self.stack.try_index(first).or_panic();
 		let right = *self.stack.last();
@@ -624,6 +675,13 @@ impl Terms {
 			self.either(left, right)
 		} else if info.kind == Term::IMPLIES {
 			self.implies(left, right)
+		} else if info.kind == Term::OPAQUE {
+			if self.all.try_index(right).or_panic().kind == Term::TRUTH {
+				return right;
+			}
+			self.children.push(left);
+			self.children.push(right);
+			self.finish(Term::OPAQUE, info.value, 2)
 		} else {
 			self.every(left, right)
 		}
@@ -718,11 +776,14 @@ impl Terms {
 			return;
 		}
 		*(self.walked.try_index(term) as Some) = self.walk;
-		let leaf = info.kind == Term::UNKNOWN || info.kind == Term::BOUND;
+		let leaf = info.kind == Term::UNKNOWN
+			|| info.kind == Term::BOUND
+			|| info.kind == Term::OPAQUE
+			|| info.kind == Term::BINDER;
 		if info.kind == Term::APPLY || (leaves && leaf) {
 			found.push(term);
 		}
-		if leaves && leaf {
+		if leaf {
 			return;
 		}
 		for i in 0..info.count {
@@ -796,6 +857,11 @@ impl Terms {
 			"!{self.show(self.child(term, 0))}"
 		} else if info.kind == Term::ALL {
 			"all {self.show(self.child(term, 0))}. {self.show(self.child(term, 1))}"
+		} else if info.kind == Term::BINDER {
+			"x{info.value.into_usize_bits() & 0xFFFF}"
+		} else if info.kind == Term::OPAQUE {
+			let word = if info.value != 0 { "exists" } else { "forall" };
+			"{word} {self.show(self.child(term, 0))}. {self.show(self.child(term, 1))}"
 		} else {
 			"({self.show(self.child(term, 0))} {symbol(info.kind)} {self.show(self.child(term, 1))})"
 		}

@@ -115,6 +115,8 @@ type Lowering = struct {
 	dependent: Notes;
 	calling: usize;
 	quantified: usize;
+	eigen: Vec<usize>;
+	eigen_ordinal: usize;
 	flipped: usize;
 	odd: bool;
 	mixed: usize;
@@ -215,6 +217,8 @@ impl Lowering {
 			dependent: Notes::new(),
 			calling: 0,
 			quantified: 0,
+			eigen: Vec<usize>::new(),
+			eigen_ordinal: 0,
 			flipped: 0,
 			odd: false,
 			mixed: 0,
@@ -2071,7 +2075,10 @@ impl Lowering {
 				self.typing.evaluator.parameter(signature, i)
 			};
 			let name = self.typing.evaluator.binding(declaration.parameters, i).name;
+			let ghostly = self.draft.ghost;
+			self.draft.ghost = ghostly || self.typing.ideal_value(ty);
 			let place = self.slot(ty, declaration.at);
+			self.draft.ghost = ghostly;
 			self.draft.slots.try_index(place.slot).or_panic().incoming = Option<usize>::Some(
 				incoming
 			);
@@ -2086,6 +2093,7 @@ impl Lowering {
 			let held = *self.draft.locals.try_index(i).or_panic();
 			self.formed(held.name, held.operand, declaration.at);
 		}
+		self.eigens(declaration);
 		self.draft.routine = id;
 		if self.captures.held.len != 0 {
 			self.enclose(id);
@@ -2116,6 +2124,188 @@ impl Lowering {
 			self.place_recalls(marked);
 		}
 		Routine { slots: self.draft.slots.take(), insts: self.draft.insts.take() }
+	}
+
+	method& lemma_shaped(declaration: Declaration) -> bool {
+		declaration.result == NONE
+			&& !declaration.trusted
+			&& self.typing.evaluator.tree.count(declaration.ensures) != 0
+	}
+
+	mut method& chain(
+		node: usize,
+		some: bool,
+		scope: usize,
+		shadowed: &Vec<str>,
+		found: &mut Vec<usize>,
+	) {
+		let given = *self.typing.evaluator.tree.nodes.try_index(node).or_panic();
+		if given.kind == CALL {
+			let target = *self.typing.evaluator.tree.nodes
+				.try_index(Call::of(&given).callee)
+				.or_panic();
+			if target.kind != NAME
+				|| shadowed.contains(&Named::of(&target).name)
+				|| self.local(Named::of(&target).name) is Some
+			{
+				return;
+			}
+			let resolved = self.typing.evaluator.visible(scope, Named::of(&target).name, given.at);
+			if resolved is None {
+				return;
+			}
+			let callee = resolved as Some;
+			if !(callee is Function) || !self.typing.is_prop(callee.id()) {
+				return;
+			}
+			for i in 0..found.len {
+				if found[i] == node {
+					return;
+				}
+			}
+			let info = *self.typing.evaluator.functions.try_index(callee.id()).or_panic();
+			let declaration = *self.typing.evaluator.tree.declarations
+				.try_index(info.declaration)
+				.or_panic();
+			let inner = Vec<str>::new();
+			for i in 0..self.typing.evaluator.tree.count(declaration.parameters) {
+				inner.push(self.typing.evaluator.binding(declaration.parameters, i).name);
+			}
+			found.push(node);
+			self.chain(declaration.body, some, info.scope, &inner, found);
+			return;
+		}
+		if given.kind != FORALL {
+			return;
+		}
+		let all = Forall::of(&given);
+		let domain = self.typing.evaluator.type_at(all.annotation, scope);
+		if all.some != some || (!some && self.bounded(domain, all.name, all.guard)) {
+			return;
+		}
+		found.push(node);
+		let block = Block::of(&self.typing.evaluator.tree.expect(all.body, BLOCK));
+		if block.tail != 0 {
+			let more = shadowed.clone();
+			more.push(all.name);
+			self.chain(block.tail, some, scope, &more, found);
+		}
+	}
+
+	mut method& eigen_ats(clause: usize, some: bool) -> Vec<usize> {
+		let found = Vec<usize>::new();
+		self.chain(clause, some, self.draft.scope, &Vec<str>::new(), &mut found);
+		let ats = Vec<usize>::new();
+		for i in 0..found.len {
+			if self.typing.evaluator.tree.nodes.try_index(found[i]).or_panic().kind == FORALL {
+				ats.push(self.typing.evaluator.at(found[i]));
+			}
+		}
+		ats
+	}
+
+	mut method& eigens(declaration: Declaration) {
+		if !self.lemma_shaped(declaration) {
+			return;
+		}
+		let ensures = self.typing.evaluator.tree.count(declaration.ensures);
+		for i in 0..ensures + self.typing.evaluator.tree.count(declaration.requires) {
+			let some = i >= ensures;
+			let clause = if some {
+				self.typing.evaluator.tree.item(declaration.requires, i - ensures)
+			} else {
+				self.typing.evaluator.tree.item(declaration.ensures, i)
+			};
+			let found = Vec<usize>::new();
+			self.chain(clause, some, self.draft.scope, &Vec<str>::new(), &mut found);
+			if found.len != 0 {
+				self.eigen_clause(&found, i + 1);
+			}
+		}
+	}
+
+	mut method& eigen_clause(found: &Vec<usize>, ordinal: usize) {
+		let scope = self.draft.scope;
+		let hidden = self.hidden;
+		let named = Vec<usize>::new();
+		self.draft.ghost = true;
+		self.draft.insts.push(Inst::mark(Inst::GHOST));
+		for i in 0..found.len {
+			let given = *self.typing.evaluator.tree.nodes.try_index(found[i]).or_panic();
+			if given.kind == CALL {
+				let call = Call::of(&given);
+				let prop = self.typing.evaluator.eval(call.callee, self.draft.scope).id();
+				let info = *self.typing.evaluator.functions.try_index(prop).or_panic();
+				let parameters = self.typing.evaluator.tree.declarations
+					.try_index(info.declaration)
+					.or_panic().parameters;
+				let count = self.typing.evaluator.tree.count(call.arguments);
+				if self.typing.evaluator.tree.count(parameters) != count {
+					self.fail(
+						self.typing.evaluator.at(found[i]),
+						"this `prop` takes {self.typing.evaluator.tree.count(parameters)} arguments, found {count}",
+					);
+				}
+				let values = Vec<Operand>::new();
+				for k in 0..count {
+					values.push(
+						self.expr(self.typing.evaluator.binding(call.arguments, k).value, 0)
+					);
+				}
+				let base = self.draft.locals.len;
+				for k in 0..values.len {
+					named.push(self.draft.locals.len);
+					self.draft.locals.push(Variable {
+						name: self.typing.evaluator.binding(parameters, k).name,
+						operand: values[k],
+					});
+				}
+				self.hidden = base;
+				self.draft.scope = info.scope;
+				continue;
+			}
+			let all = Forall::of(&self.typing.evaluator.tree.expect(found[i], FORALL));
+			let at = self.typing.evaluator.at(found[i]);
+			for k in self.hidden..self.draft.locals.len {
+				if self.draft.locals.try_index(k).or_panic().name == all.name {
+					self.fail(
+						at,
+						"`{all.name}` already names something here, and the variable of this quantifier is named in the lemma's body",
+					);
+				}
+			}
+			let held = self.domain_of(
+				self.typing.evaluator.type_at(all.annotation, self.draft.scope)
+			);
+			if held == 0 {
+				self.fail(at, "a quantified variable is an `Integer`, a `Rational` or a `Boolean`");
+			}
+			let variable = self.slot(held, at);
+			let bind = Inst::bind(variable, at);
+			bind.number = Inst::EIGEN;
+			bind.count = held;
+			bind.list = ordinal;
+			self.draft.insts.push(bind);
+			self.draft.locals.push(Variable {
+				name: all.name,
+				operand: Operand::frame(held, variable, false),
+			});
+			if !all.some && all.guard != NONE {
+				let guard = self.proposition(all.guard);
+				self.draft.emit(Inst::claim(self.frame(guard, at), Inst::GIVEN), guard.ty, at);
+			}
+		}
+		self.draft.insts.push(Inst::mark(Inst::REAL));
+		self.draft.ghost = false;
+		self.draft.scope = scope;
+		self.hidden = hidden;
+		let kept = Vec<Variable>::new();
+		for k in 0..self.draft.locals.len {
+			if !named.contains(&k) {
+				kept.push(*self.draft.locals.try_index(k).or_panic());
+			}
+		}
+		self.draft.locals = kept;
 	}
 
 	method& apart() -> Vec<bool> {
@@ -2177,6 +2367,7 @@ impl Lowering {
 			return Routine::empty();
 		}
 		self.begin(self.typing.evaluator.functions.try_index(id).or_panic().scope);
+		let shaped = self.lemma_shaped(declaration);
 		self.draft.ghost = true;
 		let result = self.slot(signature.result, declaration.at);
 		for i in 0..signature.parameters.count {
@@ -2210,8 +2401,15 @@ impl Lowering {
 				self.typing.evaluator.binding(declaration.parameters, i).value,
 			);
 		}
+		let ensures = self.typing.evaluator.tree.count(declaration.ensures);
 		for i in 0..self.typing.evaluator.tree.count(declaration.requires) {
-			self.claim(self.typing.evaluator.tree.item(declaration.requires, i), Inst::PROVEN);
+			let clause = self.typing.evaluator.tree.item(declaration.requires, i);
+			if shaped {
+				self.eigen = self.eigen_ats(clause, true);
+				self.eigen_ordinal = ensures + i + 1;
+			}
+			self.claim(clause, Inst::PROVEN);
+			self.eigen.clear();
 		}
 		for i in 0..signature.parameters.count {
 			self.named_facts(
@@ -2241,7 +2439,12 @@ impl Lowering {
 				let first = self.draft.insts.len;
 				self.itemizing = false;
 				self.promising = true;
+				if shaped {
+					self.eigen = self.eigen_ats(clause, false);
+					self.eigen_ordinal = i + 1;
+				}
 				self.claim(clause, Inst::PROVEN);
+				self.eigen.clear();
 				self.promising = false;
 				if self.itemizing {
 					self.draft.items(first);
@@ -2528,37 +2731,103 @@ impl Lowering {
 		if !self.draft.ghost {
 			self.fail(at, "a `forall` belongs in a proposition");
 		}
-		if self.typing.evaluator.type_at(all.annotation, self.draft.scope) != self.typing.integer {
-			self.fail(at, "a `forall` variable is an `Integer`");
+		let word = if all.some { "exists" } else { "forall" };
+		let domain = self.typing.evaluator.type_at(all.annotation, self.draft.scope);
+		let held = self.domain_of(domain);
+		if held == 0 {
+			self.fail(at, "a `{word}` variable is an `Integer`, a `Rational` or a `Boolean`");
 		}
 		let block = Block::of(&self.typing.evaluator.tree.expect(all.body, BLOCK));
 		if self.typing.evaluator.tree.count(block.statements) != 0 || block.tail == 0 {
-			self.fail(at, "the body of a `forall` is one proposition");
+			self.fail(at, "the body of a `{word}` is one proposition");
 		}
-		let variable = self.slot(self.typing.integer, at);
+		let opaque = all.some || !self.bounded(domain, all.name, all.guard);
+		let variable = self.slot(held, at);
 		self.quantified += 1;
+		let bind = Inst::bind(variable, at);
+		bind.count = held;
+		if opaque && self.eigen.len != 0 && self.eigen[0] == at {
+			bind.number = Inst::EIGEN;
+			bind.list = self.eigen_ordinal;
+			self.eigen.remove(0);
+		}
 		if self.draft.late {
-			self.draft.held.push(Inst::bind(variable, at));
+			self.draft.held.push(bind);
 		} else {
-			self.draft.insts.push(Inst::bind(variable, at));
+			self.draft.insts.push(bind);
 		}
 		self.draft.locals.push(Variable {
 			name: all.name,
-			operand: Operand::frame(self.typing.integer, variable, false),
+			operand: Operand::frame(held, variable, false),
 		});
 		let body = self.proposition(block.tail);
 		if all.guard != NONE {
-			self.flipped += 1;
-			self.odd = !self.odd;
+			let flips = !opaque || !all.some;
+			if flips {
+				self.flipped += 1;
+				self.odd = !self.odd;
+			}
 			let guard = self.proposition(all.guard);
-			self.odd = !self.odd;
-			self.flipped -= 1;
-			body = self.related(IMPLIES, guard, body, at);
+			if flips {
+				self.odd = !self.odd;
+				self.flipped -= 1;
+			}
+			body = self.related(if all.some { AND } else { IMPLIES }, guard, body, at);
 		}
 		self.draft.locals.pop();
 		let to = self.temp(self.typing.known.boolean, at);
-		self.draft.emit(Inst::every(to.place, variable, self.frame(body, at)), to.ty, at);
+		let every = Inst::every(to.place, variable, self.frame(body, at));
+		if opaque {
+			every.number = if all.some { Inst::SOME } else { Inst::EACH };
+			every.count = held;
+		}
+		self.draft.emit(every, to.ty, at);
 		to
+	}
+
+	mut method& domain_of(domain: usize) -> usize {
+		if domain == self.typing.integer || domain == self.typing.rational {
+			domain
+		} else if self.typing.kind(domain) == TypeInfo::BOOLEAN {
+			self.typing.known.boolean
+		} else {
+			0
+		}
+	}
+
+	mut method& bounded(domain: usize, name: str, guard: usize) -> bool {
+		domain == self.typing.integer
+			&& guard != NONE
+			&& self.edged(guard, name, true)
+			&& self.edged(guard, name, false)
+	}
+
+	mut method& edged(guard: usize, name: str, low: bool) -> bool {
+		let found = *self.typing.evaluator.tree.nodes.try_index(guard).or_panic();
+		if found.kind != BINARY {
+			return false;
+		}
+		let binary = Binary::of(&found);
+		if binary.operator == AND {
+			return self.edged(binary.left, name, low) || self.edged(binary.right, name, low);
+		}
+		let below = binary.operator == LT || binary.operator == LE;
+		let above = binary.operator == GT || binary.operator == GE;
+		if !below && !above {
+			return false;
+		}
+		let variable_left = self.names(binary.left, name);
+		let variable_right = self.names(binary.right, name);
+		if low {
+			(below && variable_right) || (above && variable_left)
+		} else {
+			(below && variable_left) || (above && variable_right)
+		}
+	}
+
+	method& names(node: usize, name: str) -> bool {
+		let found = *self.typing.evaluator.tree.nodes.try_index(node).or_panic();
+		found.kind == NAME && Named::of(&found).name == name
 	}
 
 	mut method& fact(node: usize, how: usize) {
@@ -4174,7 +4443,13 @@ impl Lowering {
 	}
 
 	mut method& passed(value: Operand, want: usize, at: usize) -> Place {
+		if self.draft.ghost && want == self.typing.rational && value.ty == self.typing.integer {
+			return self.frame(value, at);
+		}
 		self.fits(value.ty, want, at);
+		if self.draft.ghost && self.typing.ideal_value(want) {
+			return self.frame(value, at);
+		}
 		if self.typing.size(value.ty, at) == self.typing.size(want, at) {
 			let place = self.frame(value, at);
 			self.label(Operand::frame(want, place, false), value.ty, at);
@@ -4979,7 +5254,7 @@ impl Lowering {
 			let place = self.passed(argument, want, at);
 			self.program.arguments.push(Sized {
 				place: place,
-				size: self.typing.size(want, at),
+				size: if self.typing.ideal_value(want) { 0 } else { self.typing.size(want, at) },
 				ty: want,
 			});
 			if argument.guard != 0 && (argument.lent || (carried && grant == TypeInfo::PERFECT)) {
@@ -5019,7 +5294,7 @@ impl Lowering {
 				at,
 				"`{self.typing.spoken(function, at)}` is ideal, so its arguments must be known at compile time",
 			);
-		} else if self.draft.ghost {
+		} else if self.draft.ghost && !self.typing.lemma(function) {
 			self.fail(at, "a proposition cannot call `{self.typing.spoken(function, at)}`");
 		} else {
 			self.descends(function, base, at);
@@ -5224,7 +5499,8 @@ impl Lowering {
 		}
 		let signature = self.typing.evaluator.signature(function);
 		for i in 0..signature.parameters.count {
-			if self.typing.writes(self.typing.evaluator.parameter(signature, i)) {
+			let ty = self.typing.evaluator.parameter(signature, i);
+			if self.typing.writes(ty) && self.typing.symbolic(ty, declaration.at) == 0 {
 				return false;
 			}
 		}
@@ -5246,8 +5522,11 @@ impl Lowering {
 		}
 		let passed = *self.operands.try_index(base).or_panic();
 		let measure = self.draft.locals.try_index(0).or_panic().operand;
+		let ghostly = self.draft.ghost;
 		self.draft.ghost = true;
-		self.draft.insts.push(Inst::mark(Inst::GHOST));
+		if !ghostly {
+			self.draft.insts.push(Inst::mark(Inst::GHOST));
+		}
 		let zero = self.constant(Value::count(0), at);
 		let smaller = self.related(
 			AND,
@@ -5256,8 +5535,10 @@ impl Lowering {
 			at,
 		);
 		self.draft.emit(Inst::claim(self.frame(smaller, at), Inst::SMALLER), smaller.ty, at);
-		self.draft.insts.push(Inst::mark(Inst::REAL));
-		self.draft.ghost = false;
+		if !ghostly {
+			self.draft.insts.push(Inst::mark(Inst::REAL));
+			self.draft.ghost = false;
+		}
 	}
 
 	mut method& direct(function: usize, arguments: usize, at: usize) -> Operand {
@@ -6318,6 +6599,17 @@ impl Lowering {
 	}
 
 	mut method& condition(node: usize) -> Operand {
+		if !self.draft.ghost
+			&& self.draft.routine < self.typing.evaluator.functions.len
+			&& self.typing.lemma(self.draft.routine)
+		{
+			self.draft.ghost = true;
+			self.draft.insts.push(Inst::mark(Inst::GHOST));
+			let value = self.proposition(node);
+			self.draft.insts.push(Inst::mark(Inst::REAL));
+			self.draft.ghost = false;
+			return value;
+		}
 		let value = self.expr(node, self.typing.known.boolean);
 		self.fits(value.ty, self.typing.known.boolean, self.typing.evaluator.at(node));
 		value
@@ -7300,6 +7592,9 @@ impl Lowering {
 		} else {
 			Option::None()
 		};
+		if held is Some && self.draft.ghost && self.typing.symbolic((held as Some).ty, at) != 0 {
+			return self.symbol_applied(held as Some, call.arguments, at);
+		}
 		if held is Some
 			&& (self.typing.item((held as Some).ty) is Some
 				|| self.find((held as Some).ty, "call", at) != 0)
@@ -7366,10 +7661,38 @@ impl Lowering {
 			self.reached(callee.id(), self.typing.evaluator.at(call.callee));
 			return self.unfold(callee.id(), call.arguments, at);
 		}
-		if self.typing.evaluator.templated(callee.id()) is Some {
-			return self.inferred(callee.id(), self.draft.nothing, 0, call.arguments, expected, at);
+		let proving = !self.draft.ghost && self.typing.lemma(callee.id());
+		if proving {
+			self.draft.ghost = true;
+			self.draft.insts.push(Inst::mark(Inst::GHOST));
 		}
-		self.direct(callee.id(), call.arguments, at)
+		let given = if self.typing.evaluator.templated(callee.id()) is Some {
+			self.inferred(callee.id(), self.draft.nothing, 0, call.arguments, expected, at)
+		} else {
+			self.direct(callee.id(), call.arguments, at)
+		};
+		if proving {
+			self.draft.insts.push(Inst::mark(Inst::REAL));
+			self.draft.ghost = false;
+		}
+		given
+	}
+
+	mut method& symbol_applied(held: Operand, arguments: usize, at: usize) -> Operand {
+		let result = self.typing.symbolic(held.ty, at);
+		if self.typing.evaluator.tree.count(arguments) != 1 {
+			self.fail(
+				at,
+				"a quantified function is applied to one value, the `A` of its `Call<A, R>`",
+			);
+		}
+		let given = self.expr(self.typing.evaluator.binding(arguments, 0).value, 0);
+		let operator: usize = if result == self.typing.rational {
+			Inst::DENSE_APPLIED
+		} else {
+			Inst::APPLIED
+		};
+		self.paired(operator, held, given, result, at)
 	}
 
 	mut method& reached(prop: usize, at: usize) {

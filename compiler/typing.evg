@@ -1422,6 +1422,94 @@ impl Typing {
 		false
 	}
 
+	method& ideal_value(ty: usize) -> bool {
+		ty == self.integer || ty == self.rational
+	}
+
+	mut method& symbolic(ty: usize, at: usize) -> usize {
+		if !self.evaluator.types.all.try_index(ty).or_panic().abstract {
+			return 0;
+		}
+		let call = self.member_fn(ty, "call", at);
+		if call == 0 {
+			return 0;
+		}
+		let signature = self.evaluator.signature(call);
+		if signature.parameters.count != 2
+			|| !self.ideal_value(self.evaluator.parameter(signature, 1))
+		{
+			return 0;
+		}
+		let result = signature.result;
+		if self.ideal_value(result) || result == self.known.boolean { result } else { 0 }
+	}
+
+	method& names_ideal(node: usize) -> bool {
+		let found = *self.evaluator.tree.nodes.try_index(node).or_panic();
+		if found.kind != NAME {
+			return false;
+		}
+		let name = Named::of(&found).name;
+		name == "Integer" || name == "Rational"
+	}
+
+	method& calls_ideal(node: usize) -> bool {
+		let found = *self.evaluator.tree.nodes.try_index(node).or_panic();
+		if found.kind != CALL || self.evaluator.tree.count(Call::of(&found).arguments) == 0 {
+			return false;
+		}
+		let call = Call::of(&found);
+		let callee = *self.evaluator.tree.nodes.try_index(call.callee).or_panic();
+		callee.kind == NAME
+			&& Named::of(&callee).name == "Call"
+			&& self.names_ideal(self.evaluator.binding(call.arguments, 0).value)
+	}
+
+	mut method& lemma(function: usize) -> bool {
+		let template = self.evaluator.templated(function);
+		if template is Some {
+			let bounds = self.evaluator.tree.declarations
+				.try_index(self.evaluator.functions.try_index(function).or_panic().declaration)
+				.or_panic().bounds;
+			for i in 0..self.evaluator.tree.count(bounds) {
+				let listed = self.evaluator.tree.item(bounds, i);
+				for j in 0..self.evaluator.tree.count(listed) {
+					if self.calls_ideal(self.evaluator.tree.item(listed, j)) {
+						return true;
+					}
+				}
+			}
+			let parameters = self.evaluator.tree.declarations
+				.try_index(template as Some)
+				.or_panic().parameters;
+			for i in 0..self.evaluator.tree.count(parameters) {
+				let annotation = *self.evaluator.tree.nodes
+					.try_index(self.evaluator.binding(parameters, i).value)
+					.or_panic();
+				if annotation.kind == NAME
+					&& self.names_ideal(self.evaluator.binding(parameters, i).value)
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+		let signature = self.evaluator.signature(function);
+		for i in 0..signature.parameters.count {
+			let ty = self.evaluator.parameter(signature, i);
+			if self.ideal_value(ty) {
+				return true;
+			}
+			if self.symbolic(ty, 0) != 0 {
+				let dropping = self.evaluator.destructor(ty);
+				if !(dropping is Some && (dropping as Some).id() == function) {
+					return true;
+				}
+			}
+		}
+		false
+	}
+
 	mut method& comparing(function: usize, count: usize) -> bool {
 		count != 0
 			&& self.evaluator.op_of(function) == 0

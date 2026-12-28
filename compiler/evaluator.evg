@@ -3356,6 +3356,26 @@ impl Evaluator {
 		value
 	}
 
+	mut method& visible(scope: usize, name: str, at: usize) -> Option<Value> {
+		let inner = scope;
+		let file: usize = 0;
+		while inner != 0 {
+			if !self.is_qualified(inner, name) {
+				let found = self.member(inner, name, at);
+				if found is Some {
+					return found;
+				}
+			}
+			file = inner;
+			inner = self.scopes.all.try_index(inner).or_panic().parent;
+		}
+		let shared = self.package_member(file, name, at);
+		if shared is Some {
+			return shared;
+		}
+		self.member(self.prelude_scope(at), name, at)
+	}
+
 	mut method& lookup(scope: usize, name: str, at: usize) -> Value {
 		let inner = scope;
 		let file: usize = 0;
@@ -5444,6 +5464,12 @@ impl Evaluator {
 	}
 
 	mut method& every(all: Forall, scope: usize, at: usize) -> Value {
+		if all.some
+			|| self.types.all.try_index(self.type_at(all.annotation, scope)).or_panic().kind
+				!= TypeInfo::INTEGER
+		{
+			return self.actual(at);
+		}
 		let low = self.edge(all.guard, all.name, scope, true);
 		let high = self.edge(all.guard, all.name, scope, false);
 		if low is None || high is None {

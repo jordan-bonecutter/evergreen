@@ -912,10 +912,107 @@ valid run is right where it stands, so a cut at a scalar's start, a pushed
 scalar and two runs joined are proven from the fact itself (section 4),
 with no induction.
 
-Not there yet: `Integer` parameters, and an `if` on a proposition. The
-parameters are machine numbers and the `if`s are ordinary conditions.
+A function may also take `Integer` and `Rational` parameters:
+it is then a lemma, must be erased, and an `if` in its body tests a
+proposition (section 7).
 
-### 7. `trustme`
+### 7. Quantifiers over a whole domain
+
+```evg
+prop converges(s, l) = forall(k: Integer) where k >= 1 {
+	exists(big: Integer) {
+		forall(n: Integer) where n >= big { k * (s(n) - l) < 1 && k * (l - s(n)) < 1 }
+	}
+};
+```
+
+A `forall` over an `Integer` whose `where` gives its variable a lower and
+an upper bound (`0 <= i && i < n`) is section 4's: a range, used at the
+indices it reads. Any other `forall` (no `where`, one bound, over a
+`Rational` or a `Boolean`) and every `exists` (same shape, `exists(x: D)
+where g { p }`) quantifies over the whole domain. Every `forall` in the
+tree when these arrived was of the first kind (291 of them), so none
+changed meaning.
+
+A quantified proposition over a whole domain is an atom to the solver: a
+truth it knows or does not, compared by its text up to the names of its
+variables. It is never split, never searched and never instantiated by
+itself. It is used only through five rules, each one step at a lemma, a
+function erased as section 6 says. A lemma may take an `Integer` or a
+`Rational` (a function that takes one must be erased, and is refused
+otherwise), and a `Call<A, R>` generic whose `A` is one of those and whose
+`R` is one of those or `bool`: `s(n)` on such an `s` is a symbol applied to `n`, the
+same value wherever the same `s` meets the same `n`, which the solver
+never runs. A call to a lemma is proof only and makes no code; its
+arguments are propositions' expressions, so `at(k + 1)` passes `k + 1`.
+
+- **forall-intro.** A lemma whose `ensures` is `forall(x: D) where g { p }`
+  (or a `prop` that is one) has `x` in scope in its body, a fresh value of
+  `D` of which `g` is known and nothing else; the body proves `p` of it.
+  Several `forall`s nested at the top of the `ensures` name several.
+- **forall-elim.** Inside a lemma, a `forall` it knows (from its `where`,
+  a call's `ensures`, a fact) is taken at each of the lemma's own
+  parameters of the domain and its variables from the rules here, and at
+  nothing else. To use one at a term, call a lemma that takes the term.
+- **exists-intro.** An `exists` goal is tried at the same values: one of
+  them that meets the body is the witness. `fn some(n: Integer) where p(n)
+  ensures exists(m: Integer) { p(m) } {}` is the shape.
+- **exists-elim.** A lemma whose `where` is `exists(x: D) where g { p }` has
+  `x` in scope in its body, a fresh value of which `g` and `p` are known.
+- **Induction** is derived: `std::math::ideal::induction::induction` concludes
+  `forall(n: Integer) where n >= 0 { p(n) }` from `p(0)` and `p(n) => p(n +
+  1)`, by forall-intro and an erased recursive lemma `reached(n, p)` that
+  steps `n` down to 0 with an `if n == 0`. An `if` in a lemma's body tests a
+  proposition: both arms are checked, each knowing its side.
+
+A goal that needs a `forall` at a value no lemma names is refused, and the
+error says to pass the value to a lemma that takes it; an `exists` with no
+named witness is refused the same way (`tests/reject/quantifier_*.evg`).
+`std::math::ideal::limit` proves `lim 1/n = 0` in five lemmas with no
+`trustme` (`tests/quantifiers.evg`).
+
+The limit is said with `1 / k` for every `k >= 1` instead of every rational
+`eps > 0`. Over the rationals the two agree, since some `1 / k` lies below
+any positive rational. That is a theorem about rationals, from the fact
+that a positive rational's denominator bounds it below; once the solver
+knows a rational as a numerator over a denominator, the `eps` limit arrives
+as a theorem with its equivalence proof, and no axiom is ever needed.
+
+Why this is sound. Each rule is a rule of natural deduction, and the lemma
+gives each its side condition.
+
+- An atom is a closed proposition: its variable is renamed to a binder that
+  appears nowhere else, so what the solver learns of the atom as a whole
+  says nothing of any particular value. Two atoms equal as text up to the
+  names of their variables are the same proposition.
+- Intro and exists-elim are the two rules with an eigenvariable: the value
+  must be fresh, mentioned by no hypothesis and not by the conclusion. The
+  variable is in scope only in the lemma's body, so the `where` and the
+  other `ensures`, written outside that scope, cannot name it; it is a new
+  unknown of the solver, equal to nothing. The lemma scope gives the
+  eigenvariable condition for free. A body that proves `p` of a value
+  nothing is known of but `g` proves it of every value meeting `g`; a body
+  that proves a goal from `p` of a witness it knows nothing else of proves
+  it from the `exists`. Each clause binds its own variables, so two
+  `exists` in one `where` never share a witness, and a call of the lemma,
+  also a recursive one, sees the quantifiers as atoms.
+- Elim and exists-intro instantiate at a value of the domain: `forall x.
+  p(x)` gives `p(t)`, and `p(t)` gives `exists x. p(x)`. A known false
+  `exists` is a `forall` of the negation and is used the same way. The
+  values are terms of the right domain: an `Integer` atom is never taken
+  at a `Rational`.
+- A symbol `s(n)` is a function of its arguments and nothing else: equal
+  arguments give equal values, which is all the solver assumes.
+- A lemma is erased, so its proof is checked and never run: it returns
+  nothing, writes nothing, loops nowhere and calls only lemmas and quiet
+  functions, also through its proof-only calls, so two lemmas proving each
+  other are refused (`tests/reject/lemma_mutual.evg`); one that calls
+  itself passes a smaller first argument that is not negative, the
+  induction section 6 states. Its parameters are proof-only slots that hold
+  no bytes; its calls sit in proof-only code, which nothing emits, and its
+  body is emptied once proven, so no ideal value reaches the machine.
+
+### 8. `trustme`
 
 ```evg
 fact held = typeof(*slot) == T by {trustme};
