@@ -219,6 +219,7 @@
   "fact"
   "prop"
   "forall"
+  "exists"
   "update"
   (atomic)
   "with"

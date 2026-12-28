@@ -925,7 +925,7 @@ module.exports = grammar({
     )),
 
     forall_expression: ($) => seq(
-      'forall',
+      choice('forall', 'exists'),
       '(',
       field('name', $.identifier),
       ':',
