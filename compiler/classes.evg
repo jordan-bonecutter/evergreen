@@ -1,5 +1,6 @@
 use postings::Postings;
 use member::Member;
+use numbers::Numbers;
 use step::Step;
 use term::Term;
 use terms::Terms;
@@ -92,6 +93,32 @@ impl Classes {
 			self.parts.truncate(first);
 			self.merge(terms, user, made);
 			return;
+		}
+		let function = *self.parts.try_index(first).or_panic();
+		if (function == terms.over || function == terms.modulo) && info.count == 3 {
+			let numerator = *terms.all
+				.try_index(*self.parts.try_index(first + 1).or_panic())
+				.or_panic();
+			let divisor = *terms.all
+				.try_index(*self.parts.try_index(first + 2).or_panic())
+				.or_panic();
+			if numerator.kind == Term::NUMBER
+				&& divisor.kind == Term::NUMBER
+				&& numerator.value >= 0
+				&& divisor.value > 0
+				&& numerator.value < Numbers::BASE
+				&& divisor.value < Numbers::BASE
+			{
+				self.parts.truncate(first);
+				let value = if function == terms.over {
+					numerator.value / divisor.value
+				} else {
+					numerator.value % divisor.value
+				};
+				let made = terms.number(value);
+				self.merge(terms, user, made);
+				return;
+			}
 		}
 		for i in first..self.parts.len {
 			terms.children.push(*(self.parts.try_index(i) as Some));
