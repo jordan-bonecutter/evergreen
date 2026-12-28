@@ -707,6 +707,23 @@ impl Lowering {
 		if ty == 0 && self.ideal(self.typing.root(place)) is Some {
 			ty = self.typing.evaluator.told(place, self.draft.scope);
 		}
+		if ty == 0 && found.kind == CALL {
+			let callee = *self.typing.evaluator.tree.nodes
+				.try_index(Call::of(&found).callee)
+				.or_panic();
+			let named = callee.kind == NAME && self.local(Named::of(&callee).name) is None;
+			if (named || callee.kind == PATH)
+				&& self.typing.evaluator.hollow(Call::of(&found), self.draft.scope) == 0
+			{
+				let called = self.typing.evaluator.eval(Call::of(&found).callee, self.draft.scope);
+				if called is Function
+					&& self.typing.evaluator.templated(called.id()) is None
+					&& !self.typing.is_prop(called.id())
+				{
+					ty = self.typing.bare(self.typing.given(called.id()));
+				}
+			}
+		}
 		let make: usize = if ty == 0 {
 			0
 		} else {
