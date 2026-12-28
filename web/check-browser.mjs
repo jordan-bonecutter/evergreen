@@ -14,10 +14,12 @@ for (const track of readdirSync(out)) {
 			const expected = readdirSync(folder)
 				.filter(name => name.startsWith('expected.'))
 				.map(name => readFileSync(`${folder}/${name}`, 'utf8'));
-			const compiled = await compileSource(compiler, library, readFileSync(`${folder}/main.evg`));
+			const native = existsSync(`${folder}/native`);
+			const compiled = await compileSource(compiler, library, readFileSync(`${folder}/main.evg`), native ? 'x86_64-linux' : undefined);
 			let said;
 			if (existsSync(`${folder}/refuses`)) said = compiled.ok ? '(it compiled)' : `${compiled.error}\n`;
 			else if (!compiled.ok) said = compiled.error;
+			else if (native) said = null;
 			else {
 				const ran = await runProgram(compiled.module).catch(error => ({ output: error.message, runtimeError: 'stopped' }));
 				said = ran.runtimeError ? `${ran.output}${ran.runtimeError}` : existsSync(`${folder}/runs`) ? null : ran.output;

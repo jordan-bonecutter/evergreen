@@ -8,10 +8,13 @@ export const MAX_OUTPUT = 100_000;
 // compiler's retries; the page shows only the refusal.
 const blame = /^\x01.*\n/gm;
 
-export async function compileSource(compiler, library, source) {
+// `target` is the platform to compile for: the page runs only wasm32-wasi, but it can check a
+// program for another, such as one that starts threads.
+export async function compileSource(compiler, library, source, target = 'wasm32-wasi') {
   const files = new Map([['evergreen', library], ['main.evg', source]]);
+  const machine = target === 'x86_64-linux' ? 'x86_64' : 'wasm32';
   const host = wasi({
-    args: ['evergreen', 'main.evg', '--machine', 'wasm32', '--platform', 'wasm32-wasi', '-o', 'main.wasm'],
+    args: ['evergreen', 'main.evg', '--machine', machine, '--platform', target, '-o', 'main.wasm'],
     files,
   });
   const instance = await WebAssembly.instantiate(compiler, host.imports);

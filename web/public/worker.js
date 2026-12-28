@@ -18,7 +18,7 @@ self.onmessage = async ({ data }) => {
   if (data.type === 'check') {
     let error;
     try {
-      const compiled = await compileSource(compiler, library, new TextEncoder().encode(data.source));
+      const compiled = await compileSource(compiler, library, new TextEncoder().encode(data.source), data.target);
       error = compiled.ok ? '' : compiled.error;
     } catch (failure) { error = failure.message ?? String(failure); }
     self.postMessage({ type: 'diagnostics', id: data.id, source: data.source, error });

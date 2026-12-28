@@ -14,9 +14,10 @@ mkdir -p "$out"
 node --input-type=module - "$here/public" "$out" "$root" <<'EOF'
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 const [from, to, root] = process.argv.slice(2);
-function program(folder, source, outputs, refusal) {
+function program(folder, source, outputs, refusal, target) {
 	mkdirSync(folder, { recursive: true });
 	writeFileSync(`${folder}/main.evg`, source);
+	if (target === 'x86_64-linux') writeFileSync(`${folder}/native`, '');
 	if (refusal !== undefined) {
 		writeFileSync(`${folder}/refuses`, '');
 		writeFileSync(`${folder}/expected.0`, refusal);
@@ -37,11 +38,23 @@ for (const track of ['lessons']) {
 }
 const { exhibits } = await import(`${from}/showcase.js`);
 for (const exhibit of exhibits) {
-	program(`${to}/showcase/${exhibit.id}/source`, exhibit.source, [exhibit.expected.output]);
-	if (exhibit.broken !== undefined) program(`${to}/showcase/${exhibit.id}/broken`, exhibit.broken, undefined, exhibit.refusal);
-	if (exhibit.library && !readFileSync(`${root}/${exhibit.library.path}`, 'utf8').includes(exhibit.library.excerpt)) {
-		console.log(`showcase/${exhibit.id}: its excerpt is no longer the text of ${exhibit.library.path}`);
-		process.exitCode = 1;
+	for (const [i, part] of exhibit.parts.entries()) {
+		const shown = part.program;
+		const folder = `${to}/showcase/${exhibit.id}-${i + 1}`;
+		if (shown) {
+			const outputs = shown.output === undefined ? undefined : [shown.output];
+			program(`${folder}/shown`, shown.source, outputs, shown.refusal, shown.target);
+			if (shown.twin !== undefined) {
+				const twinned = shown.twinOutput === undefined ? undefined : [shown.twinOutput];
+				program(`${folder}/twin`, shown.twin, twinned, shown.twinRefusal, shown.target);
+			}
+		}
+		for (const { path, excerpt } of part.library ?? []) {
+			if (!readFileSync(`${root}/${path}`, 'utf8').includes(excerpt)) {
+				console.log(`showcase/${exhibit.id}: its excerpt is no longer the text of ${path}`);
+				process.exitCode = 1;
+			}
+		}
 	}
 }
 const { examples, refusals } = await import(`${from}/examples.js`);
@@ -62,16 +75,22 @@ for folder in "$out"/*/*/*/; do
 	name=${folder#"$out"/}
 	name=${name%/}
 	count=$((count + 1))
+	aimed=("${target[@]}")
+	running=("${run[@]}" program)
+	if [ -e "$folder/native" ]; then
+		aimed=(--machine x86_64 --platform x86_64-linux)
+		running=(./program)
+	fi
 	if [ -e "$folder/refuses" ]; then
-		if (cd "$folder" && ! "$compiler" main.evg --root "$root" "${target[@]}" -o program > said 2>&1) &&
+		if (cd "$folder" && ! "$compiler" main.evg --root "$root" "${aimed[@]}" -o program > said 2>&1) &&
 			matches "$folder/said" "$folder"; then
 			continue
 		fi
 		echo "$name: expected the refusal"
 		cat "$folder"/expected.*
 	else
-		if (cd "$folder" && "$compiler" main.evg --root "$root" "${target[@]}" -o program > said 2>&1) &&
-			(cd "$folder" && "${run[@]}" program > printed 2>&1) &&
+		if (cd "$folder" && "$compiler" main.evg --root "$root" "${aimed[@]}" -o program > said 2>&1) &&
+			(cd "$folder" && "${running[@]}" > printed 2>&1) &&
 			{ [ -e "$folder/runs" ] || matches "$folder/printed" "$folder"; }; then
 			continue
 		fi

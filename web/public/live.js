@@ -36,16 +36,16 @@ async function pump() {
     startWorker();
     finish({ ok: false, error: 'Stopped after 20 seconds.' });
   }, 20_000);
-  worker.postMessage({ type: current.type, id: current.id, source: current.source });
+  worker.postMessage({ type: current.type, id: current.id, source: current.source, target: current.target });
 }
 
 // Asks the shared compiler to `check` or `run` a source; a newer ask from the same editor replaces
 // one still waiting.
-function ask(owner, type, source) {
+function ask(owner, type, source, target) {
   if (!worker) startWorker();
   for (let i = queue.length - 1; i >= 0; i--) if (queue[i].owner === owner) queue.splice(i, 1)[0].resolve(null);
   return new Promise(resolve => {
-    queue.push({ owner, type, source, id: ++counter, resolve });
+    queue.push({ owner, type, source, target, id: ++counter, resolve });
     pump();
   });
 }
@@ -59,7 +59,8 @@ function element(tag, className, text) {
 
 // An editor over `source` inside `host`, with Run below it. Returns `set(text, pending)`, which
 // replaces the text and shows `pending` until the compiler's own answer arrives.
-export function liveEditor(host, source, caption) {
+// A `target` other than wasm32-wasi is checked but not run, since the page runs only wasm32.
+export function liveEditor(host, source, caption, target) {
   const frame = element('div', 'live-editor playground');
   const toolbar = element('div', 'toolbar');
   const title = element('span', 'live-caption');
@@ -68,7 +69,8 @@ export function liveEditor(host, source, caption) {
   const reset = element('button', 'button quiet', 'Reset');
   const run = element('button', 'button primary', '▶ Run');
   reset.type = run.type = 'button';
-  controls.append(reset, run);
+  controls.append(reset);
+  if (!target) controls.append(run);
   toolbar.append(title, controls);
   const wrap = element('div', 'editor-wrap');
   const numbers = element('pre');
@@ -131,7 +133,7 @@ export function liveEditor(host, source, caption) {
 
   async function check() {
     const asked = text.value;
-    const answer = await ask(frame, 'check', asked);
+    const answer = await ask(frame, 'check', asked, target);
     if (answer && asked === text.value) show(answer.error ?? '');
   }
 
