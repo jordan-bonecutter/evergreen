@@ -39,7 +39,7 @@ impl Inline {
 		let returns = Vec<bool>::new();
 		let reached = reachable(program);
 		for i in 0..program.routines.len {
-			returns.push(program.routines[i].returns());
+			returns.push(program.returns(i));
 			let insts = &program.routines[i].insts;
 			for j in 0..insts.len {
 				if insts[j].kind == Inst::CALL && *reached.try_index(i).or_panic() {
@@ -106,6 +106,7 @@ impl Inline {
 			&& length * *self.sites.try_index(index).or_panic() <= length + GROWTH
 			&& self.leaf(index);
 		*(self.states.try_index(index) as Some) = if *self.called.try_index(index).or_panic()
+			|| self.program.is_indirect(index)
 			|| !*self.returns.try_index(index).or_panic()
 			|| *self.apart.try_index(index).or_panic()
 		{
@@ -365,6 +366,12 @@ impl Inline {
 			}
 		}
 		routines.truncate(kept);
+		let pointers = self.program.pointers.take();
+		for i in 0..pointers.len {
+			if *self.called.try_index(pointers[i]).or_panic() {
+				self.program.pointers.push(pointers[i]);
+			}
+		}
 		self.program.renumber(&numbers);
 		let data = self.program.data.take();
 		let moved = Vec<usize>::new();

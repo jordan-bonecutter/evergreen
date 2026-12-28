@@ -268,6 +268,7 @@ module.exports = grammar({
     [$._bare_operand, $._bare_generic_expression],
     [$.struct_type, $._plain_struct_type],
     [$._type_postfix, $._primary],
+    [$.parameters, $.function_type],
   ],
 
   rules: {
@@ -818,6 +819,7 @@ module.exports = grammar({
       $.match_expression,
       $.struct_type,
       $.make_type_expression,
+      $.function_type,
       $.forall_expression,
       $.identifier,
       // `fn` and `type` are also the names of builtin types, and `ideal`
@@ -832,6 +834,15 @@ module.exports = grammar({
       prec(1, alias('update', $.identifier)),
       prec(1, alias('atomic', $.identifier)),
     ),
+
+    // `fn(&T, u8) -> R`: the type of a function pointer, its parameters unnamed.
+    function_type: ($) => prec.right(seq(
+      'fn',
+      '(',
+      sepTrailing($._expression, ','),
+      ')',
+      optional(seq('->', field('result', $._type_postfix))),
+    )),
 
     parenthesized_expression: ($) => seq('(', $._expression, ')'),
 

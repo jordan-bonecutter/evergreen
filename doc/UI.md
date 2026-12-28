@@ -73,7 +73,7 @@ Why this and not the others, with the language as it is today:
 | | What it needs | Verdict |
 |---|---|---|
 | **Model, message, view** (Elm) | a tree of plain values | Chosen. The view is a pure function, a handler is data, and a page can be tested by the GL calls it makes |
-| **Signals** (Solid, Svelte) | each binding is a closure that outlives the function that made it, stored next to closures of other types | A closure cannot own what it captures, has no type a struct could name, and there is no function pointer to store many kinds in one list |
+| **Signals** (Solid, Svelte) | each binding is a closure that outlives the function that made it, stored next to closures of other types | A closure cannot own what it captures and has no type a struct could name, and a function pointer (`doc/LAMBDAS.md`) carries no captures |
 | **Immediate mode** (`if ui.button("+") { count += 1; }`) | nothing the language lacks | The shortest code, but the view writes the model while it draws, so it is not a function, every event draws twice, and a list needs `open`/`close` calls kept in step by hand |
 
 **Handlers are messages, not closures**, for the same reason signals are out:

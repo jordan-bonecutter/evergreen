@@ -5,9 +5,11 @@ const MAGIC: list(Byte) = [0x00, 0x61, 0x73, 0x6D, 1, 0, 0, 0];
 const TYPES: Integer = 1;
 const IMPORTS: Integer = 2;
 const FUNCTIONS: Integer = 3;
+const TABLES: Integer = 4;
 const MEMORIES: Integer = 5;
 const GLOBALS: Integer = 6;
 const EXPORTS: Integer = 7;
+const ELEMENTS: Integer = 9;
 const CODE: Integer = 10;
 const DATA: Integer = 11;
 
@@ -32,4 +34,24 @@ ideal fn import(from: list(Byte), name: list(Byte), signature: Integer) -> list(
 
 ideal fn export(name: list(Byte), kind: Integer, index: Integer) -> list(Byte) {
 	counted(name) ++ [Byte::from(kind)] ++ leb128(index)
+}
+
+/// The table a `fn(..)` indexes, one slot per routine, when the program holds any `fn(..)`.
+ideal fn table(routines: Integer, pointed: Boolean) -> list(Byte) {
+	if !pointed {
+		return [];
+	}
+	section(TABLES, [1, 0x70, 0] ++ leb128(routines))
+}
+
+/// Slot `i` of the table holds routine `i`, the function after the `first - 1` imports.
+ideal fn elements(first: Integer, routines: Integer, pointed: Boolean) -> list(Byte) {
+	if !pointed {
+		return [];
+	}
+	let slots = leb128(routines);
+	for i in 0..routines {
+		slots = slots ++ leb128(first + i);
+	}
+	section(ELEMENTS, [1, 0, 0x41, 0, 0x0B] ++ slots)
 }

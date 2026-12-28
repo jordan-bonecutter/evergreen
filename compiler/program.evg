@@ -17,6 +17,7 @@ type Program = struct {
 	exports: Vec<Export>;
 	context: Option<usize>;
 	stack: Option<usize>;
+	pointers: Vec<usize>;
 };
 
 impl Program {
@@ -35,6 +36,7 @@ impl Program {
 			exports: Vec<Export>::new(),
 			context: Option::None(),
 			stack: Option::None(),
+			pointers: Vec<usize>::new(),
 		}
 	}
 
@@ -55,7 +57,25 @@ impl Program {
 		roots
 	}
 
+	/// Whether a call to `routine` comes back: a call through a `fn(..)` is taken to.
+	method& returns(routine: usize) -> bool {
+		self.routines.try_index(routine).or_panic().returns() || self.is_indirect(routine)
+	}
+
+	/// Whether a call to `routine` goes through the `fn(..)` it is given last.
+	method& is_indirect(routine: usize) -> bool {
+		for i in 0..self.pointers.len {
+			if self.pointers[i] == routine {
+				return true;
+			}
+		}
+		false
+	}
+
 	mut method& renumber(numbers: &Vec<usize>) {
+		for i in 0..self.pointers.len {
+			self.pointers[i] = *numbers.try_index(self.pointers[i]).or_panic();
+		}
 		for i in 0..self.exports.len {
 			self.exports[i].routine = *numbers.try_index(self.exports[i].routine).or_panic();
 		}
@@ -70,4 +90,12 @@ impl Program {
 
 fn padded(size: usize) -> usize {
 	(size + 7) / 8 * 8
+}
+
+fn returners(program: &Program) -> Vec<bool> {
+	let returns = Vec<bool>::with_capacity(program.routines.len);
+	for index in 0..program.routines.len {
+		returns.push(program.returns(index));
+	}
+	returns
 }

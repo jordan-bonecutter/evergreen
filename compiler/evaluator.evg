@@ -5788,6 +5788,9 @@ impl Evaluator {
 		if kind == ATTACH {
 			return self.attach(Attach::of(&found), scope, at);
 		}
+		if kind == FN_POINTER {
+			return self.fn_pointer(FnPointer::of(&found), scope);
+		}
 		if kind == FUNCTION {
 			if self.tree.declarations
 				.try_index(Function::of(&found).declaration)
@@ -5934,6 +5937,24 @@ impl Evaluator {
 			}
 		}
 		Value::Type(id)
+	}
+
+	mut method& fn_pointer(pointer: FnPointer, scope: usize) -> Value {
+		let lending = replace(usize)(&mut self.lending, TypeInfo::PERFECT);
+		let parameters = Vec<usize>::new();
+		for i in 0..self.tree.count(pointer.parameters) {
+			parameters.push(self.value_type(self.tree.item(pointer.parameters, i), scope));
+		}
+		let result = if pointer.result == NONE {
+			self.types.unit
+		} else {
+			self.value_type(pointer.result, scope)
+		};
+		self.lending = lending;
+		if self.flow == flow::RUNTIME {
+			return Value::Unit();
+		}
+		Value::Type(self.types.routine(&parameters, result))
 	}
 
 	/// A struct `struct_from` built, made again with the members after it: each `impl` after a

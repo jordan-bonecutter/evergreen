@@ -54,21 +54,29 @@ impl Words {
 		}
 	}
 
+	/// How each routine takes its parameters and gives its result. A routine a `fn(..)` may
+	/// hold keeps them whole, as a call through the pointer passes them.
 	mut method& survey(evaluator: &mut Evaluator, program: &Program) {
+		let pointed = addressed(program);
 		for index in 0..program.routines.len {
 			let routine = program.routines.index(index);
+			let whole = *pointed.try_index(index).or_panic();
 			self.first.push(self.given.len);
 			let apart = false;
 			let slot: usize = 0;
 			while slot < routine.slots.len && routine.slots[slot].incoming is Some {
 				self.given.push(
-					self.split(evaluator, routine.slots[slot].ty, routine.slots[slot].size)
+					if whole {
+						0
+					} else {
+						self.split(evaluator, routine.slots[slot].ty, routine.slots[slot].size)
+					}
 				);
 				apart = apart || *self.given.last() != 0;
 				slot += 1;
 			}
 			self.apart.push(apart);
-			self.results.push(self.returned(evaluator, routine));
+			self.results.push(if whole { 0 } else { self.returned(evaluator, routine) });
 		}
 		self.first.push(self.given.len);
 	}
@@ -306,6 +314,20 @@ fn covered(evaluator: &mut Evaluator, ty: usize, base: usize) -> u64 {
 		cover = cover | covered(evaluator, field.ty, base + field.offset);
 	}
 	cover
+}
+
+/// Which routines a `fn(..)` holds the address of.
+fn addressed(program: &Program) -> Vec<bool> {
+	let pointed = Vec<bool>::filled(false, program.routines.len);
+	for index in 0..program.routines.len {
+		let insts = &program.routines.index(index).insts;
+		for i in 0..insts.len {
+			if insts[i].is_routine_address() {
+				*pointed.try_index(insts[i].number).or_panic() = true;
+			}
+		}
+	}
+	pointed
 }
 
 fn part(evaluator: &mut Evaluator, program: &mut Program) {

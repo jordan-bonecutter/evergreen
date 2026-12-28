@@ -174,6 +174,12 @@ impl StackBackend {
 			self.push_frame();
 			self.shift(self.at(inst.from));
 			self.save_pointer(inst.to);
+		} else if inst.is_routine_address() {
+			self.push_frame();
+			self.number(inst.number);
+			self.number(self.evaluator.types.pointer_size);
+			self.put(self.encoders.constant, 2);
+			self.save_pointer(inst.to);
 		} else if kind == Inst::ENTRY {
 			self.evaluator.fail(
 				inst.at,
@@ -285,13 +291,22 @@ impl StackBackend {
 
 	mut method& call(inst: Inst) {
 		let offset = padded(inst.size);
+		let indirect = self.program.is_indirect(inst.number);
 		for i in 0..inst.count {
 			let argument = *self.program.arguments.try_index(inst.list + i).or_panic();
-			self.copy(offset, self.at(argument.place), argument.size);
-			offset += padded(argument.size);
+			if !indirect || i + 1 < inst.count {
+				self.copy(offset, self.at(argument.place), argument.size);
+				offset += padded(argument.size);
+			}
 		}
-		self.number(self.first_routine + inst.number);
-		self.put(self.encoders.call, 1);
+		if indirect {
+			let pointer = *self.program.arguments.try_index(inst.list + inst.count - 1).or_panic();
+			self.push_pointer(pointer.place);
+			self.put(self.encoders.call_indirect, 0);
+		} else {
+			self.number(self.first_routine + inst.number);
+			self.put(self.encoders.call, 1);
+		}
 		self.copy(self.at(inst.to), 0, inst.size);
 	}
 
@@ -334,7 +349,8 @@ impl StackBackend {
 		self.number(self.program.routines.len);
 		self.number(bodies.len);
 		self.number(data.len);
-		self.put(self.encoders.header, 3);
+		self.evaluator.pending.push(Value::Boolean(self.program.pointers.len != 0));
+		self.put(self.encoders.header, 4);
 		self.code.extend(bodies);
 		self.number(data.len);
 		self.put(self.encoders.data, 1);

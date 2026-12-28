@@ -33,7 +33,12 @@ ideal fn wasi(name: list(Byte), index: Integer) -> list(Byte) {
 	import("wasi_snapshot_preview1", name, 1 + index)
 }
 
-ideal fn header(routines: Integer, code_size: Integer, data_size: Integer) -> list(Byte) {
+ideal fn header(
+	routines: Integer,
+	code_size: Integer,
+	data_size: Integer,
+	pointed: Boolean,
+) -> list(Byte) {
 	let types = function_type([], [])
 		++ function_type([I32, I32], [I32])
 		++ function_type([I32, I32], [I32])
@@ -59,12 +64,14 @@ ideal fn header(routines: Integer, code_size: Integer, data_size: Integer) -> li
 		++ section(TYPES, leb128(1 + IMPORTED) ++ types)
 		++ section(IMPORTS, leb128(IMPORTED) ++ imports)
 		++ section(FUNCTIONS, count ++ zeros(routines))
+		++ table(routines, pointed)
 		++ section(MEMORIES, [1, 0] ++ leb128(pages))
 		++ section(GLOBALS, [1, I32, 1] ++ constant(STACK_TOP, 4) ++ end())
 		++ section(
 			EXPORTS,
 			[2] ++ export("memory", MEMORY, 0) ++ export("_start", FUNCTION, IMPORTED),
 		)
+		++ elements(IMPORTED, routines, pointed)
 		++ [Byte::from(CODE)]
 		++ leb128(count.len() + code_size)
 		++ count

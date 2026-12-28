@@ -16,6 +16,7 @@ type Types = struct {
 	unit: usize;
 	never: usize;
 	pointer_size: usize;
+	routines: usize;
 };
 
 impl Types {
@@ -33,6 +34,7 @@ impl Types {
 			unit: 0,
 			never: 0,
 			pointer_size: 0,
+			routines: 0,
 		};
 		types.all.push(TypeInfo::new(TypeInfo::NEVER));
 		types.unit = types.simple(TypeInfo::UNIT);
@@ -79,6 +81,38 @@ impl Types {
 		info.alignment = self.pointer_size;
 		info.state = TypeInfo::SIZED;
 		self.intern(info)
+	}
+
+	/// The type of a pointer to a routine taking `parameters` and giving `result`: one word, held
+	/// as a machine value, with the result and then the parameters in `members` from `of`.
+	mut method& routine(parameters: &Vec<usize>, result: usize) -> usize {
+		self.key.clear();
+		self.key.push(TypeInfo::MADE);
+		self.key.push(usize::MAX);
+		self.key.push(result);
+		self.key.extend(parameters);
+		let found = self.interned.get(&self.key);
+		if found is Some {
+			return *(found as Some);
+		}
+		let info = TypeInfo::new(TypeInfo::MADE);
+		info.of = self.members.len;
+		info.count = parameters.len + 1;
+		info.size = self.pointer_size;
+		info.alignment = self.pointer_size;
+		info.state = TypeInfo::SIZED;
+		self.members.push(result);
+		self.members.extend(parameters);
+		self.routines += 1;
+		self.add_keyed(info)
+	}
+
+	method& returned(routine: usize) -> usize {
+		*self.members.try_index(self.all.try_index(routine).or_panic().of).or_panic()
+	}
+
+	method& taken(routine: usize, index: usize) -> usize {
+		*self.members.try_index(self.all.try_index(routine).or_panic().of + 1 + index).or_panic()
 	}
 
 	mut method& sealed(to: usize) -> usize {
@@ -300,6 +334,21 @@ impl Types {
 		let kind = info.kind;
 		if info.root != 0 {
 			return "{self.show(info.root)}` built from `{if info.mutable { "&mut" } else { "&const" }}";
+		}
+		if info.is_routine() {
+			let shown = String::new();
+			shown.push_str("fn(");
+			for i in 0..info.count - 1 {
+				if i != 0 {
+					shown.push_str(", ");
+				}
+				shown.push_str(self.show(self.taken(id, i)).as_str());
+			}
+			shown.push_str(")");
+			if self.returned(id) != self.unit {
+				shown.push_str(" -> {self.show(self.returned(id))}".as_str());
+			}
+			return shown;
 		}
 		if info.name.len != 0 {
 			return "{info.name}";

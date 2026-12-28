@@ -105,6 +105,7 @@ type Lowering = struct {
 	adopted: usize;
 	homed: usize;
 	relays: HashMap(usize, usize);
+	pointer_callees: HashMap(usize, usize);
 	formats: HashMap(usize, bool);
 	generalized: HashMap(usize, bool);
 	waiting: Vec<usize>;
@@ -200,6 +201,7 @@ impl Lowering {
 			adopted: 0,
 			homed: 0,
 			relays: HashMap(usize, usize)::new(),
+			pointer_callees: HashMap(usize, usize)::new(),
 			formats: HashMap(usize, bool)::new(),
 			generalized: HashMap(usize, bool)::new(),
 			waiting: Vec<usize>::new(),
@@ -5670,6 +5672,88 @@ impl Lowering {
 		}
 	}
 
+	/// A call through `pointer`, a `fn(..)` value: to the routine it holds, whose signature is
+	/// all the caller knows of it.
+	mut method& indirect(pointer: Operand, arguments: usize, at: usize) -> Operand {
+		let callee = self.pointer_callee(pointer.ty, at);
+		let count = self.typing.evaluator.tree.count(arguments);
+		let wanted = self.typing.evaluator.types.all.try_index(pointer.ty).or_panic().count - 1;
+		if count != wanted {
+			self.fail(
+				at,
+				"a `{self.typing.show(pointer.ty)}` takes {wanted} arguments, found {count}",
+			);
+		}
+		let signature = self.signature(callee, count + 1, at);
+		self.arguments(arguments, signature, 0);
+		self.operands.push(
+			Operand::frame(pointer.ty, self.passed(pointer, pointer.ty, at), pointer.fresh).guarded(
+				pointer
+			)
+		);
+		self.dispatch(callee, signature, count + 1, at)
+	}
+
+	/// The function a call through a `fn(..)` of type `ty` reaches: bodiless, taking the
+	/// pointer's parameters and the pointer last, so a caller assumes it writes what its
+	/// arguments let it write.
+	mut method& pointer_callee(ty: usize, at: usize) -> usize {
+		let known = self.pointer_callees.get(&ty);
+		if known is Some {
+			return *(known as Some);
+		}
+		let parameters = Vec<usize>::new();
+		let count = self.typing.evaluator.types.all.try_index(ty).or_panic().count;
+		for i in 0..count - 1 {
+			let taken = self.typing.evaluator.types.taken(ty, i);
+			let known = self.typing.evaluator.tree.known(taken, at);
+			let name = "argument{i}".leak().as_str();
+			parameters.push(self.typing.evaluator.tree.bound(name, known, at));
+		}
+		let held = self.typing.evaluator.tree.known(ty, at);
+		parameters.push(self.typing.evaluator.tree.bound("pointer", held, at));
+		let returned = self.typing.evaluator.types.returned(ty);
+		let result: usize = if returned == self.typing.evaluator.types.unit {
+			NONE
+		} else {
+			self.typing.evaluator.tree.known(returned, at)
+		};
+		let name = self.typing.show(ty).leak().as_str();
+		let made = self.typing.evaluator.tree.generated_function(
+			name,
+			&parameters,
+			result,
+			NONE,
+			at,
+		);
+		let function = self.typing.evaluator.function(
+			Function::of(&self.typing.evaluator.tree.expect(made, FUNCTION)).declaration,
+			self.draft.scope,
+		);
+		self.pointer_callees.insert(ty, function);
+		self.program.pointers.push(self.request(function));
+		function
+	}
+
+	/// Whether the struct behind `ty` has a field `name` holding a `fn(..)`.
+	mut method& holds_pointer(ty: usize, name: str, at: usize) -> bool {
+		let inner = ty;
+		while self.typing.pointee(inner) != 0 {
+			inner = self.typing.pointee(inner);
+		}
+		if self.typing.kind(inner) != TypeInfo::STRUCT {
+			return false;
+		}
+		let fields = self.typing.evaluator.fields(inner, at);
+		for i in 0..fields.count {
+			let field = self.typing.evaluator.types.field(fields, i);
+			if field.name == name {
+				return self.typing.evaluator.types.all.try_index(field.ty).or_panic().is_routine();
+			}
+		}
+		false
+	}
+
 	mut method& direct(function: usize, arguments: usize, at: usize) -> Operand {
 		let count = self.typing.evaluator.tree.count(arguments);
 		let signature = self.signature(function, count, at);
@@ -6835,6 +6919,9 @@ impl Lowering {
 		if target == self.typing.rational {
 			return self.exact(cast.value, at);
 		}
+		if self.typing.evaluator.types.all.try_index(target).or_panic().is_routine() {
+			return self.routine_address(cast.value, target, at);
+		}
 		let base = self.typing.evaluator.refined(target);
 		let claiming = replace(usize)(
 			&mut self.claiming,
@@ -6858,6 +6945,68 @@ impl Lowering {
 			);
 		}
 		self.recast(value, target, cast.target, self.typing.borrowing(cast.value), at)
+	}
+
+	/// `f as fn(..)`: the address of the routine of `f`, a function that captures nothing, whose
+	/// parameters and result are the pointer's and which needs no `where`.
+	mut method& routine_address(given: usize, target: usize, at: usize) -> Operand {
+		let value = self.expr(given, 0);
+		let to = self.temp(target, at);
+		if self.typing.evaluator.tainted(value.ty) {
+			return to;
+		}
+		let named = self.typing.evaluator.named.get(&value.ty);
+		if named is None {
+			self.fail(
+				at,
+				"a `{self.typing.show(target)}` holds the address of a function, and this is a `{self.typing.show(value.ty)}`",
+			);
+		}
+		if self.typing.size(value.ty, at) != 0 {
+			let captured = self.typing.evaluator.types.field(
+				self.typing.evaluator.fields(value.ty, at),
+				0,
+			).name;
+			self.fail(
+				at,
+				"a `{self.typing.show(target)}` holds an address alone, so it cannot carry `{captured}`, which this closure captures; give it a function that captures nothing",
+			);
+		}
+		let function = *(named as Some);
+		let declaration = *self.typing.evaluator.tree.declarations
+			.try_index(self.typing.evaluator.functions.try_index(function).or_panic().declaration)
+			.or_panic();
+		if self.typing.evaluator.tree.count(declaration.requires) != 0 {
+			self.fail(
+				at,
+				"`{declaration.name}` has a `where`, and a call through a `{self.typing.show(target)}` proves none, so it cannot be one",
+			);
+		}
+		let signature = self.signed(function, at);
+		let count = self.typing.evaluator.types.all.try_index(target).or_panic().count - 1;
+		let matches = signature.parameters.count == count
+			&& signature.result == self.typing.evaluator.types.returned(target);
+		for i in 0..usize::min(count, signature.parameters.count) {
+			matches = matches
+				&& self.typing.evaluator.parameter(signature, i)
+					== self.typing.evaluator.types.taken(target, i);
+		}
+		if !matches {
+			self.fail(
+				at,
+				"`{declaration.name}` is a `{self.typing.show(self.signed_type(signature))}`, not a `{self.typing.show(target)}`",
+			);
+		}
+		self.draft.emit(Inst::routine_address(to.place, self.request(function)), to.ty, at);
+		to
+	}
+
+	mut method& signed_type(signature: Signature) -> usize {
+		let parameters = Vec<usize>::new();
+		for i in 0..signature.parameters.count {
+			parameters.push(self.typing.evaluator.parameter(signature, i));
+		}
+		self.typing.evaluator.types.routine(&parameters, signature.result)
 	}
 
 	mut method& forged(call: Call, at: usize) -> Operand {
@@ -7691,6 +7840,13 @@ impl Lowering {
 					at,
 				);
 			}
+			if self.typing.evaluator.types.routines != 0
+				&& self.holds_pointer(receiver.ty, access.name, at)
+				&& self.find(receiver.ty, access.name, at) == 0
+			{
+				let pointer = self.field(receiver, access.name, false, at);
+				return self.indirect(pointer, call.arguments, at);
+			}
 			return self.method(receiver, access.name, call.arguments, expected, at);
 		}
 		if target.kind == CALL {
@@ -7734,6 +7890,12 @@ impl Lowering {
 			)
 				.or_panic();
 			return self.method(callee, "call", call.arguments, 0, at);
+		}
+		if held is Some
+			&& self.typing.evaluator.types.all.try_index((held as Some).ty).or_panic().is_routine()
+		{
+			let pointer = self.expr(call.callee, 0);
+			return self.indirect(pointer, call.arguments, at);
 		}
 		let callee = self.typing.evaluator.eval(call.callee, self.draft.scope);
 		if callee is Builtin && (callee as Builtin) == builtin::ADDRESS {

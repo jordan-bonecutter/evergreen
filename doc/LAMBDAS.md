@@ -233,6 +233,23 @@ Everything else is a struct's:
   usual rule. A closure is as large as its captures and lives where it is
   put; nothing allocates.
 
+## Function pointers
+
+`fn(&T, u8) -> R` is a type: one word holding the address of a routine.
+`f as fn(&T, u8) -> R` makes one from a function that captures nothing, a
+generic one's instance or a member (`Circle::area as fn(&Circle) -> u64`,
+`T::area as fn(&T) -> u64` in a generic). The parameters and result must be
+the function's own; a closure is refused, naming what it captures, and so is
+a function with a `where`, which a call through the pointer cannot prove.
+`as` is the only way in.
+
+`p(x)` on a local and `s.p(x)` on a field call the routine it holds, with
+the convention of a direct call. What the callee is is not known, so the
+caller assumes what a generic body assumes of a bound's member: every
+argument that can be written is written, whole. On wasm32 the pointer is a
+slot of a table of the routines, and the call is `call_indirect`
+(`tests/fn_pointer.evg`; refusals `tests/reject/fn_pointer_*.evg`).
+
 ## Open
 
 1. **The type of a closure has no name.** A function returns one with
@@ -240,9 +257,11 @@ Everything else is a struct's:
    a generic function that takes the type as a parameter
    (`examples/async_http/echo/`). `-> impl Call<usize, usize>` returns one that shows only
    its trait; see `doc/RESULTS.md`.
-2. **`fn(A, B) -> R`**, the function pointer, is not built. It needs an
-   address-of-routine and an indirect call in both backends, a table in the
-   wasm module, and a rule for what an unknown callee writes.
+2. **A `fn(A, B) -> R` carries no contract.** `as` refuses a function with
+   a `where`, and an `ensures` is not known through the pointer. The call
+   already goes through a bodiless function whose contract a caller proves
+   and assumes, so a pointer type with `where` and `ensures` needs only the
+   clauses parsed, kept with the type, and checked at the `as`.
 3. **`type Out;`** in a trait is built; `Iterator` and `Future` use it, and
    `where A::Out == B::Out` says two of them are the same. See
    `doc/RESULTS.md`.

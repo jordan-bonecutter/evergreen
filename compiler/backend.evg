@@ -106,7 +106,7 @@ impl Backend {
 		}
 		let returns = Vec<bool>::new();
 		for i in 0..program.routines.len {
-			returns.push(program.routines.index(i).returns());
+			returns.push(program.returns(i));
 		}
 		Self {
 			encoders: Encoders::of(evaluator, machine),
@@ -662,7 +662,7 @@ impl Backend {
 		for index in 0..self.program.routines.len {
 			let insts = &self.program.routines.try_index(index).or_panic().insts;
 			for i in 0..insts.len {
-				if insts[i].kind == Inst::ENTRY {
+				if insts[i].kind == Inst::ENTRY && !insts[i].is_routine_address() {
 					let site = sites.try_index(insts[i].number).or_panic();
 					if *site is None {
 						*site = Option::Some(insts[i].at);
@@ -840,6 +840,7 @@ impl Backend {
 		}
 		for i in 0..spans.len {
 			self.land(*self.code.call_fixups.try_index(i).or_panic(), spans[i].start);
+			self.land(*self.code.address_fixups.try_index(i).or_panic(), spans[i].start);
 		}
 		spans
 	}
@@ -1645,6 +1646,16 @@ impl Backend {
 
 	mut method& entry_address(inst: Inst) {
 		let register = self.target(inst.to);
+		if inst.is_routine_address() {
+			*self.code.address_fixups.try_index(inst.number).or_panic() = self.placeholder(
+				self.encoders.data_address,
+				Option::Some(register),
+				Option::None(),
+				*self.code.address_fixups.try_index(inst.number).or_panic(),
+			);
+			self.keep(inst.to, 8, register);
+			return;
+		}
 		*self.code.entry_fixups.try_index(inst.number).or_panic() = self.placeholder(
 			self.encoders.data_address,
 			Option::Some(register),
@@ -1850,8 +1861,13 @@ impl Backend {
 	mut method& call(inst: Inst) {
 		let offset = self.frame.outgoing + signed64(padded(inst.size));
 		let rank: usize = 0;
+		let indirect = self.program.is_indirect(inst.number);
 		for i in 0..inst.count {
 			let argument = *self.program.arguments.try_index(inst.list + i).or_panic();
+			if indirect && i + 1 == inst.count {
+				self.into_carrier(SECOND, argument);
+				continue;
+			}
 			let carrier = Option<usize>::None();
 			if whole(argument.size) {
 				carrier = self.homes.carrier(rank);
@@ -1865,12 +1881,17 @@ impl Backend {
 			offset += signed64(padded(argument.size));
 		}
 		self.deliver();
-		*self.code.call_fixups.try_index(inst.number).or_panic() = self.placeholder(
-			self.encoders.call,
-			Option<usize>::None(),
-			Option<usize>::None(),
-			*(self.code.call_fixups.try_index(inst.number) as Some),
-		);
+		if indirect {
+			self.pass(*self.registers.try_index(SECOND).or_panic());
+			self.put(self.encoders.call_register, 1);
+		} else {
+			*self.code.call_fixups.try_index(inst.number).or_panic() = self.placeholder(
+				self.encoders.call,
+				Option<usize>::None(),
+				Option<usize>::None(),
+				*(self.code.call_fixups.try_index(inst.number) as Some),
+			);
+		}
 		if whole(inst.size) {
 			self.keep(inst.to, inst.size, FIRST);
 		} else {

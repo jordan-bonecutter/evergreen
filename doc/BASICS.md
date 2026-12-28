@@ -833,7 +833,8 @@ it the shared object's symbol `name`. `f` captures nothing, and takes and
 gives numbers, `bool`s or references; taking anything C could forge, or
 having a `where`, needs a `by {trustme}` function. It needs a platform C can
 call into (a shared object, iOS). See `doc/ARCHITECTURE.md`, "A shared
-object".
+object". For Evergreen's own calls, `f as fn(A, B) -> R` is a function
+pointer, called as `p(a, b)`; see `doc/LAMBDAS.md`, "Function pointers".
 
 A value behind a `&mut` is moved out only when the next thing done writes the
 same place back: `let old = *slot; *slot = value;`, or a field, `let old =
