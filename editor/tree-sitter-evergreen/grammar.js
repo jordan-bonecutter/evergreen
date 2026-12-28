@@ -317,7 +317,7 @@ module.exports = grammar({
           choice(
             field('value', choice($._expression, $.pattern_type, $.derived_type)),
             seq(
-              field('value', choice(alias($._plain_struct_type, $.struct_type), $.generic_expression)),
+              field('value', choice(alias($._plain_struct_type, $.struct_type), $.generic_expression, $.identifier)),
               repeat1(seq('where', field('same', choice($._bare_expression, $.where_bound)))),
             ),
           ),
