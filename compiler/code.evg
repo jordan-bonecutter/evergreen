@@ -1,0 +1,69 @@
+use fixup::Fixup;
+use inst::Inst;
+use label::Label;
+use routine::Routine;
+use shape::repeat;
+use span::Span;
+use std::map::HashMap;
+
+type Code = struct {
+	bytes: Vec<u8>;
+	labels: Vec<Label>;
+	landed: Vec<usize>;
+	landed_at: usize;
+	ended_at: usize;
+	fixups: Vec<Fixup>;
+	call_fixups: Vec<usize>;
+	data_fixups: Vec<usize>;
+	entry_fixups: Vec<usize>;
+	starts: Vec<usize>;
+	begun: usize;
+	pool: Vec<Span>;
+	pool_fixups: Vec<usize>;
+	pooled: HashMap(u64, usize);
+};
+
+impl Code {
+	fn new(routines: usize, data: usize) -> Self {
+		Self {
+			bytes: Vec<u8>::new(),
+			labels: Vec<Label>::new(),
+			landed: Vec<usize>::new(),
+			landed_at: 0,
+			ended_at: 0,
+			fixups: Vec<Fixup>::filled(Fixup::none(), 1),
+			call_fixups: Vec<usize>::filled(0, routines),
+			data_fixups: Vec<usize>::filled(0, data),
+			entry_fixups: Vec<usize>::filled(0, routines),
+			starts: Vec<usize>::new(),
+			begun: 0,
+			pool: Vec<Span>::new(),
+			pool_fixups: Vec<usize>::new(),
+			pooled: HashMap(u64, usize)::new(),
+		}
+	}
+
+	mut method& repeat(earlier: Span) {
+		repeat(&mut self.bytes, earlier);
+	}
+
+	method& falls(routine: &Routine, at: usize) -> bool {
+		let depth = routine.insts.try_index(at).or_panic().number;
+		if depth >= self.labels.len
+			|| self.labels[self.labels.len - 1 - depth].kind == Inst::LOOP
+			|| at + depth + 1 >= routine.insts.len
+		{
+			return false;
+		}
+		for i in at + 1..at + depth + 2 {
+			if routine.insts.try_index(i).or_panic().kind != Inst::END {
+				return false;
+			}
+		}
+		true
+	}
+
+	mut method& open(kind: usize, pending: usize) {
+		self.labels.push(Label { kind: kind, start: self.bytes.len, pending: pending, exits: 0 });
+	}
+}

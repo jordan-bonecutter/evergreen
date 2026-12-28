@@ -12,7 +12,6 @@ use homes::whole;
 use inst::Inst;
 use integer::Integer128;
 use integer::signed;
-use label::Label;
 use layout::framed;
 use layout::round_up;
 use move::Move;
@@ -29,14 +28,12 @@ use span::Span;
 use std::map::HashMap;
 use transfer::Transfer;
 use value::Value;
+use code::Code;
 
 type Backend = struct {
 	evaluator: &mut Evaluator;
 	program: &const Program;
-	labels: Vec<Label>;
-	landed: Vec<usize>;
-	landed_at: usize;
-	ended_at: usize;
+	code: Code;
 	encoders: Encoders;
 	start: usize;
 	header: usize;
@@ -44,21 +41,11 @@ type Backend = struct {
 	allocatable: usize;
 	floats: usize;
 	block: usize;
-	code: Vec<u8>;
 	transfers: HashMap(Transfer, Span);
 	forms: HashMap(u64, Span);
 	encodings: HashMap(Transfer, Span);
 	encoded_bytes: Vec<u8>;
-	fixups: Vec<Fixup>;
-	call_fixups: Vec<usize>;
-	data_fixups: Vec<usize>;
-	entry_fixups: Vec<usize>;
-	starts: Vec<usize>;
 	frames: Vec<usize>;
-	begun: usize;
-	pool: Vec<Span>;
-	pool_fixups: Vec<usize>;
-	pooled: HashMap(u64, usize);
 	plans: Vec<Plan>;
 	operands: Vec<usize>;
 	pinned: Vec<bool>;
@@ -138,7 +125,7 @@ impl Backend {
 			registers: registers,
 			evaluator: evaluator,
 			program: program,
-			code: Vec<u8>::new(),
+			code: Code::new(program.routines.len, program.data.len),
 			transfers: HashMap(Transfer, Span)::new(),
 			forms: HashMap(u64, Span)::new(),
 			encodings: HashMap(Transfer, Span)::new(),
@@ -146,20 +133,7 @@ impl Backend {
 			encoded_shapes: HashMap(Transfer, Shape)::new(),
 			checking: checking,
 			encoded_bytes: Vec<u8>::new(),
-			fixups: Vec<Fixup>::filled(Fixup::none(), 1),
-			call_fixups: Vec<usize>::filled(0, program.routines.len),
-			data_fixups: Vec<usize>::filled(0, program.data.len),
-			entry_fixups: Vec<usize>::filled(0, program.routines.len),
-			starts: Vec<usize>::new(),
 			frames: Vec<usize>::filled(0, program.routines.len),
-			begun: 0,
-			pool: Vec<Span>::new(),
-			pool_fixups: Vec<usize>::new(),
-			pooled: HashMap(u64, usize)::new(),
-			labels: Vec<Label>::new(),
-			landed: Vec<usize>::new(),
-			landed_at: 0,
-			ended_at: 0,
 			plans: Vec<Plan>::new(),
 			operands: Vec<usize>::new(),
 			pinned: Vec<bool>::new(),
@@ -196,7 +170,7 @@ impl Backend {
 	}
 
 	mut method& append(bytes: Value) {
-		if !self.evaluator.bytes_into(bytes, &mut self.code) {
+		if !self.evaluator.bytes_into(bytes, &mut self.code.bytes) {
 			self.fail("expected a list of bytes");
 		}
 	}
@@ -209,21 +183,21 @@ impl Backend {
 	mut method& known(transfer: Transfer) -> bool {
 		let known = self.transfers.get(&transfer);
 		if known is Some {
-			self.repeat(*(known as Some));
+			self.code.repeat(*(known as Some));
 			return true;
 		}
 		let shape = usable(&self.shapes, transfer, self.checking);
 		if shape is None {
 			return false;
 		}
-		(shape as Some).fill(&mut self.code, transfer.offset);
+		(shape as Some).fill(&mut self.code.bytes, transfer.offset);
 		true
 	}
 
 	mut method& learn(transfer: Transfer, start: usize) {
-		let span = Span { start: start, count: self.code.len - start };
+		let span = Span { start: start, count: self.code.bytes.len - start };
 		self.transfers.insert(transfer, span);
-		if !study(&mut self.shapes, &self.code, transfer, span) {
+		if !study(&mut self.shapes, &self.code.bytes, transfer, span) {
 			self.mismatch(transfer.encoder);
 		}
 	}
@@ -244,7 +218,7 @@ impl Backend {
 		if self.known(transfer) {
 			return;
 		}
-		let start = self.code.len;
+		let start = self.code.bytes.len;
 		self.pass(*self.registers.try_index(register).or_panic());
 		self.number(offset);
 		self.count(size);
@@ -265,16 +239,12 @@ impl Backend {
 		if self.known(transfer) {
 			return;
 		}
-		let start = self.code.len;
+		let start = self.code.bytes.len;
 		self.pass(*self.registers.try_index(to).or_panic());
 		self.pass(*self.registers.try_index(from).or_panic());
 		self.count(size);
 		self.put(self.encoders.copy, 3);
 		self.learn(transfer, start);
-	}
-
-	mut method& repeat(earlier: Span) {
-		repeat(&mut self.code, earlier);
 	}
 
 	mut method& memory(encoder: usize, value: usize, pointer: usize, offset: usize, size: usize) {
@@ -287,7 +257,7 @@ impl Backend {
 		if self.known(transfer) {
 			return;
 		}
-		let start = self.code.len;
+		let start = self.code.bytes.len;
 		self.pass(*self.registers.try_index(value).or_panic());
 		self.pass(*self.registers.try_index(pointer).or_panic());
 		self.count(offset);
@@ -301,7 +271,7 @@ impl Backend {
 		if self.known(transfer) {
 			return;
 		}
-		let start = self.code.len;
+		let start = self.code.bytes.len;
 		if encoder == self.encoders.enter {
 			self.number(number);
 			self.put(encoder, 1);
@@ -316,7 +286,7 @@ impl Backend {
 		if self.known(transfer) {
 			return;
 		}
-		let start = self.code.len;
+		let start = self.code.bytes.len;
 		self.pass(*self.registers.try_index(register).or_panic());
 		self.number(offset);
 		self.put(encoder, 2);
@@ -461,7 +431,7 @@ impl Backend {
 
 	mut method& paste(span: Span) {
 		for i in 0..span.count {
-			self.code.push(*self.encoded_bytes.try_index(span.start + i).or_panic());
+			self.code.bytes.push(*self.encoded_bytes.try_index(span.start + i).or_panic());
 		}
 	}
 
@@ -482,11 +452,11 @@ impl Backend {
 		size: usize,
 		next: usize,
 	) -> usize {
-		let at = self.code.len;
+		let at = self.code.bytes.len;
 		self.paste(self.encoding(encoder, first, second, constant, size, 0));
-		self.fixups.push(Fixup {
+		self.code.fixups.push(Fixup {
 			at: at,
-			length: self.code.len - at,
+			length: self.code.bytes.len - at,
 			encoder: encoder,
 			first: first,
 			second: second,
@@ -494,7 +464,7 @@ impl Backend {
 			size: size,
 			next: next,
 		});
-		self.fixups.len - 1
+		self.code.fixups.len - 1
 	}
 
 	mut method& patch(fixup: Fixup, to: usize) {
@@ -512,7 +482,7 @@ impl Backend {
 			);
 		}
 		for i in 0..fixup.length {
-			*self.code.try_index(fixup.at + i).or_panic() = *self.encoded_bytes
+			*self.code.bytes.try_index(fixup.at + i).or_panic() = *self.encoded_bytes
 				.try_index(span.start + i)
 				.or_panic();
 		}
@@ -521,8 +491,8 @@ impl Backend {
 	mut method& land(chain: usize, to: usize) {
 		let at = chain;
 		while at != 0 {
-			self.patch(*self.fixups.try_index(at).or_panic(), to);
-			at = (self.fixups.try_index(at) as Some).next;
+			self.patch(*self.code.fixups.try_index(at).or_panic(), to);
+			at = (self.code.fixups.try_index(at) as Some).next;
 		}
 	}
 
@@ -746,17 +716,17 @@ impl Backend {
 					"this function reaches the allocator or has no bound on its stack, and this platform gives a thread C made neither allocator storage nor a stack",
 				);
 			}
-			let start = self.code.len;
+			let start = self.code.bytes.len;
 			self.stub(index, made, owned);
 			*stubs.try_index(index).or_panic() = Span {
 				start: start,
-				count: self.code.len - start,
+				count: self.code.bytes.len - start,
 			};
 		}
 		for index in 0..count {
 			if *sites.try_index(index).or_panic() is Some {
 				self.land(
-					*self.entry_fixups.try_index(index).or_panic(),
+					*self.code.entry_fixups.try_index(index).or_panic(),
 					stubs.try_index(index).or_panic().start,
 				);
 			}
@@ -783,9 +753,9 @@ impl Backend {
 				incoming.insert(place, slot);
 			}
 		}
-		let at = self.code.len;
+		let at = self.code.bytes.len;
 		let base = self.evaluator.pending.len;
-		self.count(at - self.begun);
+		self.count(at - self.code.begun);
 		self.exported_names();
 		let kinds = self.evaluator.pending.len;
 		for i in 0..incoming.len {
@@ -824,11 +794,11 @@ impl Backend {
 		self.pass(self.evaluator.collect(floated));
 		let context = self.evaluator.pending.len;
 		if made is Some {
-			self.number(signed(*self.starts.try_index(made as Some).or_panic()) - signed(at));
+			self.number(signed(*self.code.starts.try_index(made as Some).or_panic()) - signed(at));
 		}
 		self.pass(self.evaluator.collect(context));
 		self.pass(Value::Boolean(owned));
-		self.number(signed(*self.starts.try_index(index).or_panic()) - signed(at));
+		self.number(signed(*self.code.starts.try_index(index).or_panic()) - signed(at));
 		let platform = self.evaluator.target_module("platform");
 		let entry = self.evaluator.function_named(platform, "entry", 0);
 		if entry is None {
@@ -871,13 +841,13 @@ impl Backend {
 	mut method& routines() -> Vec<Span> {
 		let spans = Vec<Span>::new();
 		for i in 0..self.program.routines.len {
-			let start = self.code.len;
-			self.starts.push(start);
+			let start = self.code.bytes.len;
+			self.code.starts.push(start);
 			self.routine(i);
-			spans.push(Span { start: start, count: self.code.len - start });
+			spans.push(Span { start: start, count: self.code.bytes.len - start });
 		}
 		for i in 0..spans.len {
-			self.land(*self.call_fixups.try_index(i).or_panic(), spans[i].start);
+			self.land(*self.code.call_fixups.try_index(i).or_panic(), spans[i].start);
 		}
 		spans
 	}
@@ -934,7 +904,7 @@ impl Backend {
 				(routine.slots.try_index(i) as Some).size,
 			);
 		}
-		self.labels.clear();
+		self.code.labels.clear();
 		let at: usize = 0;
 		while at < routine.insts.len {
 			if at > self.rescue {
@@ -1055,7 +1025,7 @@ impl Backend {
 			if inst.kind == Inst::OP && !self.paired(routine, at) {
 				self.fail("a result word was parted from its call or its return");
 			}
-			if inst.kind != Inst::BRANCH || !self.falls(routine, at) {
+			if inst.kind != Inst::BRANCH || !self.code.falls(routine, at) {
 				self.inst(inst);
 			}
 			return 1;
@@ -1118,7 +1088,7 @@ impl Backend {
 			return test + 3 - start;
 		}
 		let pending = self.compare(encoder, Option<usize>::Some(first), second, constant, size, 0);
-		self.open(Inst::IF, pending);
+		self.code.open(Inst::IF, pending);
 		test + 1 - start
 	}
 
@@ -1183,7 +1153,7 @@ impl Backend {
 			return false;
 		}
 		let pointer = self.fetch(store.pointer, 8, FIRST);
-		let before = self.code.len;
+		let before = self.code.bytes.len;
 		self.fixed_store(
 			self.encoders.store_constant,
 			pointer,
@@ -1191,7 +1161,7 @@ impl Backend {
 			store.size,
 			value,
 		);
-		self.code.len != before
+		self.code.bytes.len != before
 	}
 
 	mut method& fixed_store(
@@ -1210,7 +1180,7 @@ impl Backend {
 		if self.known(transfer) {
 			return;
 		}
-		let start = self.code.len;
+		let start = self.code.bytes.len;
 		if encoder == self.encoders.store_constant {
 			self.pass(*self.registers.try_index(pointer).or_panic());
 		}
@@ -1229,22 +1199,6 @@ impl Backend {
 		}
 		routine.insts.try_index(if number == takes { at - 1 } else { at + 1 }).or_panic().kind
 			== (if number == takes { Inst::CALL } else { Inst::RETURN })
-	}
-
-	method& falls(routine: &Routine, at: usize) -> bool {
-		let depth = routine.insts.try_index(at).or_panic().number;
-		if depth >= self.labels.len
-			|| self.labels[self.labels.len - 1 - depth].kind == Inst::LOOP
-			|| at + depth + 1 >= routine.insts.len
-		{
-			return false;
-		}
-		for i in at + 1..at + depth + 2 {
-			if routine.insts.try_index(i).or_panic().kind != Inst::END {
-				return false;
-			}
-		}
-		true
 	}
 
 	mut method& compared(routine: &Routine, at: usize) -> Option<u64> {
@@ -1459,26 +1413,26 @@ impl Backend {
 
 	mut method& data() {
 		for i in 0..self.program.data.len {
-			while self.code.len % 8 != 0 {
-				self.code.push(0);
+			while self.code.bytes.len % 8 != 0 {
+				self.code.bytes.push(0);
 			}
-			self.land(*self.data_fixups.try_index(i).or_panic(), self.code.len);
+			self.land(*self.code.data_fixups.try_index(i).or_panic(), self.code.bytes.len);
 			let blob = *self.program.data.try_index(i).or_panic();
 			for j in 0..blob.len {
-				self.code.push(blob[j]);
+				self.code.bytes.push(blob[j]);
 			}
 		}
-		while self.code.len % 8 != 0 {
-			self.code.push(0);
+		while self.code.bytes.len % 8 != 0 {
+			self.code.bytes.push(0);
 		}
-		for i in 0..self.pool.len {
-			let constant = *self.pool.try_index(i).or_panic();
-			while constant.count > 8 && self.code.len % 16 != 0 {
-				self.code.push(0);
+		for i in 0..self.code.pool.len {
+			let constant = *self.code.pool.try_index(i).or_panic();
+			while constant.count > 8 && self.code.bytes.len % 16 != 0 {
+				self.code.bytes.push(0);
 			}
-			self.land(*self.pool_fixups.try_index(i).or_panic(), self.code.len);
+			self.land(*self.code.pool_fixups.try_index(i).or_panic(), self.code.bytes.len);
 			for j in 0..constant.count {
-				self.code.push(*self.program.bytes.try_index(constant.start + j).or_panic());
+				self.code.bytes.push(*self.program.bytes.try_index(constant.start + j).or_panic());
 			}
 		}
 	}
@@ -1489,29 +1443,29 @@ impl Backend {
 			key = (key ^ (*self.program.bytes.try_index(constant.start + i).or_panic()).into_u64())
 				* 0x100000001B3;
 		}
-		let known = self.pooled.get(&key);
+		let known = self.code.pooled.get(&key);
 		let id = if known is Some && self.pooled_at(*(known as Some), constant) {
 			*(known as Some)
 		} else {
-			self.pool.len
+			self.code.pool.len
 		};
-		if id == self.pool.len {
-			self.pool.push(constant);
-			self.pool_fixups.push(0);
-			self.pooled.insert(key, id);
+		if id == self.code.pool.len {
+			self.code.pool.push(constant);
+			self.code.pool_fixups.push(0);
+			self.code.pooled.insert(key, id);
 		}
-		*self.pool_fixups.try_index(id).or_panic() = self.compare(
+		*self.code.pool_fixups.try_index(id).or_panic() = self.compare(
 			self.encoders.constant_ahead,
 			Option<usize>::Some(register),
 			Option<usize>::None(),
 			Option<u64>::Some(constant.count.into_u64()),
 			0,
-			*(self.pool_fixups.try_index(id) as Some),
+			*(self.code.pool_fixups.try_index(id) as Some),
 		);
 	}
 
 	method& pooled_at(id: usize, constant: Span) -> bool {
-		let other = *self.pool.try_index(id).or_panic();
+		let other = *self.code.pool.try_index(id).or_panic();
 		if other.count != constant.count {
 			return false;
 		}
@@ -1559,7 +1513,7 @@ impl Backend {
 		} else if kind == Inst::CALL {
 			self.call(inst);
 		} else if kind == Inst::BLOCK || kind == Inst::LOOP {
-			self.open(kind, 0);
+			self.code.open(kind, 0);
 		} else if kind == Inst::ELSE {
 			self.otherwise();
 		} else if kind == Inst::END {
@@ -1568,7 +1522,7 @@ impl Backend {
 			self.escape(inst.number);
 		} else if kind == Inst::RETURN {
 			self.leave(inst);
-			self.ended_at = self.code.len;
+			self.code.ended_at = self.code.bytes.len;
 		} else if kind == Inst::SELECT {
 			self.select(inst);
 		} else {
@@ -1587,7 +1541,7 @@ impl Backend {
 				0,
 			);
 			self.send(self.at(inst.to), inst.from, inst.size);
-			self.patch(*self.fixups.try_index(skip).or_panic(), self.code.len);
+			self.patch(*self.code.fixups.try_index(skip).or_panic(), self.code.bytes.len);
 			return;
 		}
 		let from = self.fetch(inst.from, inst.size, SECOND);
@@ -1600,7 +1554,7 @@ impl Backend {
 		if self.known(transfer) {
 			return;
 		}
-		let start = self.code.len;
+		let start = self.code.bytes.len;
 		self.pass(*self.registers.try_index(home as Some).or_panic());
 		self.pass(*self.registers.try_index(from).or_panic());
 		self.pass(*self.registers.try_index(test).or_panic());
@@ -1651,9 +1605,9 @@ impl Backend {
 		if value >= 0x80000000 {
 			return false;
 		}
-		let before = self.code.len;
+		let before = self.code.bytes.len;
 		self.fixed_store(self.encoders.store_frame_constant, 0, offset, size, value);
-		self.code.len != before
+		self.code.bytes.len != before
 	}
 
 	mut method& constant(register: usize, bits: u64) {
@@ -1666,7 +1620,7 @@ impl Backend {
 		if self.known(transfer) {
 			return;
 		}
-		let start = self.code.len;
+		let start = self.code.bytes.len;
 		self.pass(*self.registers.try_index(register).or_panic());
 		self.pass(Value::Integer(Integer128::from(bits)));
 		self.put(self.encoders.constant, 2);
@@ -1690,22 +1644,22 @@ impl Backend {
 
 	mut method& data_address(inst: Inst) {
 		let register = self.target(inst.to);
-		*self.data_fixups.try_index(inst.number).or_panic() = self.placeholder(
+		*self.code.data_fixups.try_index(inst.number).or_panic() = self.placeholder(
 			self.encoders.data_address,
 			Option<usize>::Some(register),
 			Option<usize>::None(),
-			*(self.data_fixups.try_index(inst.number) as Some),
+			*(self.code.data_fixups.try_index(inst.number) as Some),
 		);
 		self.keep(inst.to, 8, register);
 	}
 
 	mut method& entry_address(inst: Inst) {
 		let register = self.target(inst.to);
-		*self.entry_fixups.try_index(inst.number).or_panic() = self.placeholder(
+		*self.code.entry_fixups.try_index(inst.number).or_panic() = self.placeholder(
 			self.encoders.data_address,
 			Option::Some(register),
 			Option::None(),
-			*self.entry_fixups.try_index(inst.number).or_panic(),
+			*self.code.entry_fixups.try_index(inst.number).or_panic(),
 		);
 		self.keep(inst.to, 8, register);
 	}
@@ -1766,7 +1720,7 @@ impl Backend {
 			size: whole(inst.number).into_usize(),
 		};
 		if !self.known(transfer) {
-			let start = self.code.len;
+			let start = self.code.bytes.len;
 			self.pass(*self.registers.try_index(into).or_panic());
 			self.pass(*self.registers.try_index(pointer).or_panic());
 			self.pass(*self.registers.try_index(index).or_panic());
@@ -1787,7 +1741,7 @@ impl Backend {
 			size: 0,
 		};
 		if !self.known(transfer) {
-			let start = self.code.len;
+			let start = self.code.bytes.len;
 			self.pass(*self.registers.try_index(register).or_panic());
 			self.pass(*self.registers.try_index(pointer).or_panic());
 			self.count(inst.offset);
@@ -1870,10 +1824,10 @@ impl Backend {
 		}
 		let known = self.forms.get(&form);
 		if known is Some {
-			self.repeat(*(known as Some));
+			self.code.repeat(*(known as Some));
 			return;
 		}
-		let start = self.code.len;
+		let start = self.code.bytes.len;
 		if plan.result is Some {
 			self.pass(*self.registers.try_index(result).or_panic());
 		}
@@ -1881,7 +1835,7 @@ impl Backend {
 			self.pass(*self.registers.try_index(*(self.chosen.try_index(i) as Some)).or_panic());
 		}
 		self.put(plan.emit.id(), self.chosen.len + (plan.result is Some).into_usize());
-		self.forms.insert(form, Span { start: start, count: self.code.len - start });
+		self.forms.insert(form, Span { start: start, count: self.code.bytes.len - start });
 	}
 
 	mut method& word(size: usize, ty: usize) -> usize {
@@ -1911,11 +1865,11 @@ impl Backend {
 			offset += signed(padded(argument.size));
 		}
 		self.deliver();
-		*self.call_fixups.try_index(inst.number).or_panic() = self.placeholder(
+		*self.code.call_fixups.try_index(inst.number).or_panic() = self.placeholder(
 			self.encoders.call,
 			Option<usize>::None(),
 			Option<usize>::None(),
-			*(self.call_fixups.try_index(inst.number) as Some),
+			*(self.code.call_fixups.try_index(inst.number) as Some),
 		);
 		if whole(inst.size) {
 			self.keep(inst.to, inst.size, FIRST);
@@ -1980,31 +1934,27 @@ impl Backend {
 		}
 	}
 
-	mut method& open(kind: usize, pending: usize) {
-		self.labels.push(Label { kind: kind, start: self.code.len, pending: pending, exits: 0 });
-	}
-
 	mut method& otherwise() {
-		if self.labels.len == 0 || self.labels.last().kind != Inst::IF {
+		if self.code.labels.len == 0 || self.code.labels.last().kind != Inst::IF {
 			self.fail("`else` without `if`");
 		}
-		let last = self.labels.len - 1;
+		let last = self.code.labels.len - 1;
 		let exits = self.placeholder(
 			self.encoders.jump,
 			Option<usize>::None(),
 			Option<usize>::None(),
-			self.labels[last].exits,
+			self.code.labels[last].exits,
 		);
-		self.land(self.labels[last].pending, self.code.len);
-		self.labels[last].exits = exits;
-		self.labels[last].pending = 0;
+		self.land(self.code.labels[last].pending, self.code.bytes.len);
+		self.code.labels[last].exits = exits;
+		self.code.labels[last].pending = 0;
 	}
 
 	mut method& close() {
-		let label = self.labels.pop().expect("`end` without a block");
-		if self.landed_at != self.code.len {
-			self.landed.clear();
-			self.landed_at = self.code.len;
+		let label = self.code.labels.pop().expect("`end` without a block");
+		if self.code.landed_at != self.code.bytes.len {
+			self.code.landed.clear();
+			self.code.landed_at = self.code.bytes.len;
 		}
 		self.arrive_at(label.pending);
 		self.arrive_at(label.exits);
@@ -2013,34 +1963,34 @@ impl Backend {
 	mut method& arrive_at(chain: usize) {
 		let at = chain;
 		while at != 0 {
-			self.patch(*self.fixups.try_index(at).or_panic(), self.code.len);
-			self.landed.push(at);
-			at = (self.fixups.try_index(at) as Some).next;
+			self.patch(*self.code.fixups.try_index(at).or_panic(), self.code.bytes.len);
+			self.code.landed.push(at);
+			at = (self.code.fixups.try_index(at) as Some).next;
 		}
 	}
 
 	mut method& escape(depth: usize) {
-		if self.landed_at == self.code.len && !self.landed.is_empty() {
-			let target = self.labels.len - 1 - depth;
-			let label = *self.labels.try_index(target).or_panic();
-			for i in 0..self.landed.len {
-				let jump = *(self.landed.try_index(i) as Some);
+		if self.code.landed_at == self.code.bytes.len && !self.code.landed.is_empty() {
+			let target = self.code.labels.len - 1 - depth;
+			let label = *self.code.labels.try_index(target).or_panic();
+			for i in 0..self.code.landed.len {
+				let jump = *(self.code.landed.try_index(i) as Some);
 				if label.kind == Inst::LOOP {
-					self.patch(*self.fixups.try_index(jump).or_panic(), label.start);
+					self.patch(*self.code.fixups.try_index(jump).or_panic(), label.start);
 				} else {
-					self.fixups.try_index(jump).or_panic().next = (self.labels.try_index(
+					self.code.fixups.try_index(jump).or_panic().next = (self.code.labels.try_index(
 						target
 					) as Some).exits;
-					(self.labels.try_index(target) as Some).exits = jump;
+					(self.code.labels.try_index(target) as Some).exits = jump;
 				}
 			}
-			self.landed.clear();
-			if self.ended_at == self.code.len {
+			self.code.landed.clear();
+			if self.code.ended_at == self.code.bytes.len {
 				return;
 			}
 		}
 		self.branch(self.encoders.jump, Option<usize>::None(), Option<usize>::None(), depth);
-		self.ended_at = self.code.len;
+		self.code.ended_at = self.code.bytes.len;
 	}
 
 	mut method& branch(encoder: usize, first: Option<usize>, second: Option<usize>, depth: usize) {
@@ -2055,13 +2005,13 @@ impl Backend {
 		size: usize,
 		depth: usize,
 	) {
-		let target = self.labels.len - 1 - depth;
-		let label = *self.labels.try_index(target).or_panic();
+		let target = self.code.labels.len - 1 - depth;
+		let label = *self.code.labels.try_index(target).or_panic();
 		let jump = self.compare(encoder, first, second, constant, size, label.exits);
 		if label.kind == Inst::LOOP {
-			self.patch(*self.fixups.try_index(jump).or_panic(), label.start);
+			self.patch(*self.code.fixups.try_index(jump).or_panic(), label.start);
 		} else {
-			(self.labels.try_index(target) as Some).exits = jump;
+			(self.code.labels.try_index(target) as Some).exits = jump;
 		}
 	}
 
@@ -2176,30 +2126,33 @@ fn emit_registers(evaluator: &mut Evaluator, program: &Program, checking: bool) 
 	} else {
 		backend.placeholder(backend.header, Option::None(), Option::None(), 0)
 	};
-	backend.begun = backend.code.len;
+	backend.code.begun = backend.code.bytes.len;
 	backend.entry();
-	let start = Span { start: backend.begun, count: backend.code.len - backend.begun };
+	let start = Span {
+		start: backend.code.begun,
+		count: backend.code.bytes.len - backend.code.begun,
+	};
 	let routines = backend.routines();
 	let entries = backend.entries();
 	backend.data();
-	let size = backend.code.len - backend.begun;
+	let size = backend.code.bytes.len - backend.code.begun;
 	if exporting {
 		let addresses = Vec<usize>::new();
 		for i in 0..program.exports.len {
 			let routine = program.exports[i].routine;
-			addresses.push(entries.try_index(routine).or_panic().start - backend.begun);
+			addresses.push(entries.try_index(routine).or_panic().start - backend.code.begun);
 		}
-		let written = backend.code.take();
+		let written = backend.code.bytes.take();
 		backend.headed(size, &addresses);
-		if backend.code.len != backend.begun {
+		if backend.code.bytes.len != backend.code.begun {
 			backend.fail("the platform's `header` must be as long for every code size");
 		}
-		for i in backend.begun..written.len {
-			backend.code.push(written[i]);
+		for i in backend.code.begun..written.len {
+			backend.code.bytes.push(written[i]);
 		}
 	} else {
-		backend.land(header, backend.code.len);
+		backend.land(header, backend.code.bytes.len);
 	}
 	backend.trail(size);
-	Emitted { bytes: backend.code.take(), start: start, routines: routines, entries: entries }
+	Emitted { bytes: backend.code.bytes.take(), start: start, routines: routines, entries: entries }
 }
