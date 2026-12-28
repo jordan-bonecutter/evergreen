@@ -62,6 +62,8 @@ use glue::close_glue;
 
 const UNUSUAL = 1;
 
+const LITERAL_STEPS: usize = 1 << 20;
+
 type Evaluator = struct {
 	sources: Sources;
 	tree: Tree;
@@ -119,6 +121,10 @@ type Evaluator = struct {
 	keeping: bool;
 	broke: Option<Integer128>;
 	broke_name: str;
+	steps: usize;
+	fact_name: str;
+	deep: bool;
+	refused: String;
 	expected: usize;
 	placed: Placed;
 	standing: bool;
@@ -200,6 +206,10 @@ impl Evaluator {
 			keeping: false,
 			broke: Option<Integer128>::None(),
 			broke_name: "",
+			steps: 0,
+			fact_name: "",
+			deep: false,
+			refused: String::new(),
 			expected: 0,
 			placed: Placed::nowhere(),
 			standing: false,
@@ -3538,6 +3548,8 @@ impl Evaluator {
 		for i in 0..self.tree.count(info.facts) {
 			let fact = Fact::of(&self.tree.expect(self.tree.item(info.facts, i), FACT));
 			self.broke = Option<Integer128>::None();
+			self.refused = String::new();
+			self.steps = 0;
 			let named = self.reads_named(info.scope, fact.value);
 			let held = named || self.truth(fact.value, scope);
 			if named {
@@ -3571,6 +3583,15 @@ impl Evaluator {
 		self.scopes.close(scope, mark);
 	}
 
+	method& judged_refusal(value: Value, ty: usize, textual: bool) -> String {
+		let named = if self.fact_name.len == 0 {
+			"`where`"
+		} else {
+			"fact `{self.fact_name}`".leak().as_str()
+		};
+		"this literal breaks the {named} of `{self.types.show(ty)}`{self.breaking(value, textual)}"
+	}
+
 	mut method& judge(value: Value, ty: usize, at: usize) -> Option<bool> {
 		let info = *self.types.all.try_index(ty).or_panic();
 		let whole = value;
@@ -3585,6 +3606,10 @@ impl Evaluator {
 		self.scopes.bind(scope, "self", if textual { self.measured(whole, ty, at) } else { whole });
 		let tentative = replace(bool)(&mut self.tentative, true);
 		let keeping = replace(bool)(&mut self.keeping, true);
+		self.steps = 0;
+		self.deep = false;
+		self.refused = String::new();
+		self.broke = Option<Integer128>::None();
 		let verdict = Option<bool>::Some(true);
 		for i in 0..self.tree.count(info.facts) {
 			let fact = Fact::of(&self.tree.expect(self.tree.item(info.facts, i), FACT));
@@ -3597,8 +3622,9 @@ impl Evaluator {
 				self.flow = flow::NEXT;
 				self.pending.truncate(pending);
 				verdict = Option<bool>::None();
-			} else if !held {
+			} else if !held && verdict is Some {
 				verdict = Option<bool>::Some(false);
+				self.fact_name = fact.name;
 			}
 		}
 		self.tentative = tentative;
@@ -3608,6 +3634,9 @@ impl Evaluator {
 	}
 
 	method& breaking(value: Value, textual: bool) -> String {
+		if self.broke is None && self.refused.len() != 0 {
+			return ": `{self.refused}` is false";
+		}
 		if self.broke is None {
 			return "";
 		}
@@ -5473,6 +5502,22 @@ impl Evaluator {
 		}
 	}
 
+	method& spelled_call(name: str, count: usize) -> String {
+		let shown = String::new();
+		for i in self.pending.len - count..self.pending.len {
+			let value = *self.pending.try_index(i).or_panic();
+			if shown.len() != 0 {
+				shown.push_str(", ");
+			}
+			if value is Integer {
+				shown.push_str("{(value as Integer).low}".as_str());
+			} else {
+				shown.push_str("_");
+			}
+		}
+		"{name}({shown})"
+	}
+
 	mut method& every(all: Forall, scope: usize, at: usize) -> Value {
 		let low = self.edge(all.guard, all.name, scope, true);
 		let high = self.edge(all.guard, all.name, scope, false);
@@ -5481,7 +5526,12 @@ impl Evaluator {
 		}
 		let index = low as Some;
 		let limit = high as Some;
+		self.deep = true;
 		while index < limit {
+			self.steps += 1;
+			if self.steps > LITERAL_STEPS {
+				return self.actual(at);
+			}
 			self.scopes.bind(scope, all.name, Value::Integer(index));
 			if self.truth(all.guard, scope) && !self.truth(all.body, scope) {
 				if self.broke is None {
@@ -6129,7 +6179,30 @@ impl Evaluator {
 			self.pending.truncate(self.pending.len - count);
 			return self.actual(at);
 		}
+		let named = if declared.prop && self.keeping {
+			self.spelled_call(declared.name, count)
+		} else {
+			String::new()
+		};
+		if declared.prop && self.keeping {
+			self.steps += 1;
+			if self.steps > LITERAL_STEPS {
+				self.pending.truncate(self.pending.len - count);
+				return self.actual(at);
+			}
+		}
+		let told = self.keeping
+			&& (declared.prop
+				|| (declared.ideal && self.roots.owns(self.sources.file_at(at).path)));
+		let named = if told { self.spelled_call(declared.name, count) } else { String::new() };
 		let made = self.call(callee.id(), count, at);
+		if told {
+			self.deep = true;
+			if made is Boolean && !(made as Boolean) {
+				self.refused = named;
+			}
+		}
+
 		if self.lending == TypeInfo::PERFECT
 			|| !(made is Type)
 			|| self.applied(made.id(), callee.id()) == 0

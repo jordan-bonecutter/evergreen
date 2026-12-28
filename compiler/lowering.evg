@@ -1998,6 +1998,9 @@ impl Lowering {
 		if declaration.body == NONE && self.relays.get(&id) is None {
 			return Routine::empty();
 		}
+		if declaration.ideal {
+			return Routine::empty();
+		}
 		if signature.result != 0 && self.watch.skips(declaration.at) {
 			return Routine::empty();
 		}
@@ -4716,6 +4719,10 @@ impl Lowering {
 		if verdict is Some && (verdict as Some) {
 			return self.vouched(self.materialize(value, base, at), expected, at);
 		}
+		if verdict is Some && self.typing.evaluator.deep {
+			let textual = self.typing.evaluator.textual(expected, at);
+			self.fail(at, self.typing.evaluator.judged_refusal(value, expected, textual));
+		}
 		if base != 0 {
 			return self.refine(self.materialize(value, base, at), expected, at);
 		}
@@ -4973,6 +4980,9 @@ impl Lowering {
 				returned,
 				at,
 			);
+		} else if self.typing.is_ideal(function) && self.draft.ghost {
+			let atom = self.ideal_atom(function, base, count, returned, at);
+			self.store(result, atom, at);
 		} else if self.typing.is_ideal(function) {
 			self.fail(
 				at,
@@ -7471,15 +7481,111 @@ impl Lowering {
 		named
 	}
 
+	mut method& ideal_atom(
+		function: usize,
+		base: usize,
+		count: usize,
+		returned: usize,
+		at: usize,
+	) -> Operand {
+		let name = self.typing.spoken(function, at);
+		if returned != self.typing.known.boolean {
+			self.fail(
+				at,
+				"a proposition names `{name}` with values known only where the program runs, so it answers a `bool`, true or false of them",
+			);
+		}
+		let given = Vec<Operand>::new();
+		for i in 0..count {
+			let argument = *self.operands.try_index(base + i).or_panic();
+			let ty = if self.typing.kind(argument.ty) == TypeInfo::REF {
+				self.typing.pointee(argument.ty)
+			} else {
+				argument.ty
+			};
+			if !self.lifts(ty) {
+				self.fail(
+					at,
+					"`{name}` is ideal, and a `{self.typing.show(ty)}` has no `impl Lift` saying which ideal value it stands for: write `impl Lift for {self.typing.show(ty)} \{ type Ideal = ...; ideal fn lift(self: Self) -> ... ensures ... \}`",
+				);
+			}
+			if !self.typing.leafy(ty) {
+				self.fail(
+					at,
+					"`{name}` is ideal and is given a `{self.typing.show(ty)}`, which a proposition reads only when it is known at compile time",
+				);
+			}
+			given.push(argument);
+		}
+		self.opaque(function, &given, at)
+	}
+
+	mut method& ideal_in_where(ty: usize) -> str {
+		let facts = self.typing.evaluator.types.all.try_index(ty).or_panic().facts;
+		let scope = (self.typing.evaluator.types.all.try_index(ty) as Some).scope;
+		for i in 0..self.typing.evaluator.tree.count(facts) {
+			let found = self.ideal_called(self.typing.struct_fact(facts, i).value, scope);
+			if found.len != 0 {
+				return found;
+			}
+		}
+		""
+	}
+
+	mut method& ideal_called(node: usize, scope: usize) -> str {
+		let found = *self.typing.evaluator.tree.nodes.try_index(node).or_panic();
+		if found.kind == CALL {
+			let callee = *self.typing.evaluator.tree.nodes
+				.try_index(Call::of(&found).callee)
+				.or_panic();
+			if callee.kind == NAME {
+				let value = self.typing.evaluator.eval(Call::of(&found).callee, scope);
+				if value is Function && self.typing.is_ideal(value.id()) {
+					return Named::of(&callee).name;
+				}
+			}
+			return "";
+		}
+		if found.kind == BINARY {
+			let left = self.ideal_called(Binary::of(&found).left, scope);
+			return if left.len != 0 {
+				left
+			} else {
+				self.ideal_called(Binary::of(&found).right, scope)
+			};
+		}
+		if found.kind == UNARY {
+			return self.ideal_called(Unary::of(&found).operand, scope);
+		}
+		""
+	}
+
+	mut method& lifts(ty: usize) -> bool {
+		let lift = self.typing.evaluator.member(self.typing.evaluator.prelude_scope(0), "Lift", 0);
+		if lift is None || !((lift as Some) is Type) {
+			return false;
+		}
+		if self.typing.evaluator.implements(ty, (lift as Some).id()) {
+			return true;
+		}
+		let base = self.typing.evaluator.refined(ty);
+		base != 0 && self.lifts(base)
+	}
+
 	mut method& tells(function: usize, base: usize, count: usize) -> bool {
 		if self.captures.closures.get(&function) is Some {
 			return false;
 		}
 		for i in 0..count {
 			let ty = self.operands.try_index(base + i).or_panic().ty;
-			if self.typing.kind(ty) != TypeInfo::REF
-				|| !self.typing.leafy(self.typing.pointee(ty))
-			{
+			let leafy = if self.typing.kind(ty) == TypeInfo::REF {
+				self.typing.leafy(self.typing.pointee(ty))
+			} else {
+				self.typing.leafy(ty)
+					&& (self.typing.kind(ty) != TypeInfo::STRUCT
+						|| self.typing.evaluator.copies(ty))
+			};
+			if !leafy {
 				return false;
 			}
 		}
