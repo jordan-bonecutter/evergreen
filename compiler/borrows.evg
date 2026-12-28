@@ -44,7 +44,7 @@ type Borrows = struct {
 	word_size: usize;
 	summaries: Vec<Summary>;
 	order: Vec<usize>;
-	depth: usize;
+	discovered: usize;
 	lowest: usize;
 	growth: usize;
 	loans: Vec<Loan<Home: self.areas.all>>;
@@ -131,7 +131,7 @@ impl Borrows {
 			word_size: word_size,
 			summaries: Vec<Summary>::new(),
 			order: Vec<usize>::new(),
-			depth: 0,
+			discovered: 0,
 			lowest: usize::MAX,
 			growth: 0,
 			loans: Vec<Loan<Home: areas.all>>::new(),
@@ -213,31 +213,99 @@ impl Borrows {
 			}
 			return;
 		}
-		let depth = self.depth;
+		let number = self.discovered;
 		let mark = self.order.len;
 		let outer = self.lowest;
-		self.depth = depth + 1;
+		self.discovered = number + 1;
 		(self.summaries.try_index(index) as Some).status = Summary::ACTIVE;
-		(self.summaries.try_index(index) as Some).low = depth;
+		(self.summaries.try_index(index) as Some).low = number;
 		self.lowest = usize::MAX;
 		self.callees(lowering, index);
-		self.examine(lowering, index);
-		if self.lowest < depth {
+		if self.lowest < number {
 			self.summaries.try_index(index).or_panic().status = Summary::WAITING;
 			(self.summaries.try_index(index) as Some).low = self.lowest;
 			self.order.push(index);
 		} else {
 			self.order.push(index);
-			if self.lowest == depth {
+			self.ranked(lowering, mark);
+			for i in mark..self.order.len {
+				self.examine(lowering, *self.order.try_index(i).or_panic());
+			}
+			if self.lowest == number {
 				self.settle(lowering, mark);
 			}
 			self.finish(mark, Summary::DONE);
 			self.lowest = usize::MAX;
 		}
-		self.depth = depth;
 		if outer < self.lowest {
 			self.lowest = outer;
 		}
+	}
+
+	mut method& ranked(lowering: &mut Lowering, mark: usize) {
+		if self.order.len <= mark + 1 {
+			return;
+		}
+		let inside = HashMap(usize, bool)::new();
+		let start = *self.order.try_index(mark).or_panic();
+		let least = self.keyed(lowering, start);
+		for i in mark..self.order.len {
+			let member = *self.order.try_index(i).or_panic();
+			inside.insert(member, false);
+			let key = self.keyed(lowering, member);
+			if key.as_str() < least.as_str() {
+				start = member;
+				least = key;
+			}
+		}
+		let ranked = Vec<usize>::new();
+		self.post(lowering, start, &mut inside, &mut ranked);
+		for i in 0..ranked.len {
+			if mark + i < self.order.len {
+				*self.order.try_index(mark + i).or_panic() = *ranked.try_index(i).or_panic();
+			}
+		}
+	}
+
+	mut method& post(
+		lowering: &Lowering,
+		index: usize,
+		inside: &mut HashMap(usize, bool),
+		ranked: &mut Vec<usize>,
+	) {
+		inside.insert(index, true);
+		let ghost = false;
+		let insts = &lowering.program.routines.try_index(index).or_panic().insts;
+		for next in 0..insts.len {
+			let inst = insts[next];
+			if inst.kind == Inst::GHOST || inst.kind == Inst::REAL {
+				ghost = inst.kind == Inst::GHOST;
+			} else if !ghost && inst.kind == Inst::CALL {
+				let seen = inside.get(&inst.number);
+				if seen is Some && !*(seen as Some) {
+					self.post(lowering, inst.number, inside, ranked);
+				}
+			}
+		}
+		ranked.push(index);
+	}
+
+	mut method& keyed(lowering: &mut Lowering, index: usize) -> String {
+		let function = *lowering.queue.try_index(index).or_panic();
+		let declaration = lowering.typing.evaluator.functions
+			.try_index(function)
+			.or_panic().declaration;
+		let at = lowering.typing.evaluator.tree.declarations.try_index(declaration).or_panic().at;
+		let key = String::new();
+		key.push_str(lowering.typing.evaluator.sources.place(at).as_str());
+		let slots = &lowering.program.routines.try_index(index).or_panic().slots;
+		for i in 0..slots.len {
+			if slots.try_index(i).or_panic().incoming is Some {
+				key.push_str(" ");
+				key.push_str(lowering.typing.show(slots.try_index(i).or_panic().ty).as_str());
+			}
+		}
+		key
 	}
 
 	mut method& settle(lowering: &mut Lowering, mark: usize) {
