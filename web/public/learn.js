@@ -1,36 +1,27 @@
-import { lessons as course, meetsGoal } from './lessons.js';
-import { lessons as esoteric } from './esoteric.js';
+import { lessons, meetsGoal } from './lessons.js';
 import { mountPlayground } from './playground.js';
 
 const $ = id => document.getElementById(id);
 const storageKey = 'evergreen.learn.v1';
 const drafts = {};
 const completed = {};
-// Two tracks share one page; lesson ids are unique across both, so the hash names the track too.
-const tracks = { course, esoteric };
-const trackOf = id => Object.keys(tracks).find(name => tracks[name].some(lesson => lesson.id === id));
-let track = 'course';
-let lessons = tracks[track];
 let index = 0;
 let hintCount = 0;
 let playground;
 try {
   const saved = JSON.parse(localStorage.getItem(storageKey));
-  for (const lesson of [...course, ...esoteric]) {
+  for (const lesson of lessons) {
     if ((saved?.revisions?.[lesson.id] ?? 1) !== (lesson.revision ?? 1)) continue;
     const draft = saved?.drafts?.[lesson.id];
     if (typeof draft === 'string' && draft.length <= 100_000) drafts[lesson.id] = draft;
     if (saved?.completed?.[lesson.id] === drafts[lesson.id]) completed[lesson.id] = drafts[lesson.id];
   }
-  if (trackOf(saved?.lesson)) {
-    track = trackOf(saved.lesson);
-    lessons = tracks[track];
-    index = lessons.findIndex(lesson => lesson.id === saved.lesson);
-  }
+  const savedIndex = lessons.findIndex(lesson => lesson.id === saved?.lesson);
+  if (savedIndex >= 0) index = savedIndex;
 } catch { /* Start fresh when storage is disabled, missing, or corrupt. */ }
 
 function save() {
-  try { localStorage.setItem(storageKey, JSON.stringify({ drafts, completed, lesson: lessons[index].id, revisions: Object.fromEntries([...course, ...esoteric].map(lesson => [lesson.id, lesson.revision ?? 1])) })); } catch { /* Lessons work without storage. */ }
+  try { localStorage.setItem(storageKey, JSON.stringify({ drafts, completed, lesson: lessons[index].id, revisions: Object.fromEntries(lessons.map(lesson => [lesson.id, lesson.revision ?? 1])) })); } catch { /* Lessons work without storage. */ }
 }
 function draft(lesson) { return drafts[lesson.id] ?? lesson.starter; }
 function isComplete(lesson) { return typeof completed[lesson.id] === 'string' && completed[lesson.id] === draft(lesson); }
@@ -83,8 +74,6 @@ function renderLesson(focus = false) {
   renderInline($('goal'), lesson.goal);
   const output = lesson.expected.output ?? lesson.expected.outputs?.map(text => text.trimEnd()).join('  or  ');
   $('expected').textContent = output ? `Output: ${output.trimEnd()}` : `main → ${lesson.expected.result}`;
-  $('refused-label').hidden = track !== 'esoteric' || !lesson.refusal;
-  $('refused').textContent = lesson.refusal?.trimEnd() ?? '';
   $('hints').replaceChildren();
   $('hints').hidden = true;
   $('hint').disabled = false;
@@ -103,33 +92,8 @@ function renderLesson(focus = false) {
   updateOutline();
   if (focus) $('lesson-title').focus({ preventScroll: false });
 }
-function outline() {
-  $('lesson-list').replaceChildren();
-  for (const [i, lesson] of lessons.entries()) {
-    const link = document.createElement('a');
-    link.href = `#${lesson.id}`;
-    link.className = 'lesson-link';
-    const number = document.createElement('span');
-    number.className = 'lesson-number';
-    number.setAttribute('aria-hidden', 'true');
-    const title = document.createElement('span');
-    title.textContent = lesson.title;
-    link.append(number, title);
-    $('lesson-list').append(link);
-  }
-  for (const button of document.querySelectorAll('.track-switch button')) {
-    button.setAttribute('aria-pressed', String(button.dataset.track === track));
-  }
-}
 function navigate() {
   const id = location.hash.slice(1);
-  const named = trackOf(id);
-  if (named && named !== track) {
-    track = named;
-    lessons = tracks[track];
-    index = -1;
-    outline();
-  }
   const next = lessons.findIndex(lesson => lesson.id === id);
   if (next < 0 || next === index) return;
   index = next;
@@ -139,12 +103,20 @@ function navigate() {
 }
 function goTo(next) { location.hash = lessons[next].id; }
 
-if (trackOf(location.hash.slice(1))) {
-  track = trackOf(location.hash.slice(1));
-  lessons = tracks[track];
-  index = lessons.findIndex(lesson => lesson.id === location.hash.slice(1));
+for (const [i, lesson] of lessons.entries()) {
+  const link = document.createElement('a');
+  link.href = `#${lesson.id}`;
+  link.className = 'lesson-link';
+  const number = document.createElement('span');
+  number.className = 'lesson-number';
+  number.setAttribute('aria-hidden', 'true');
+  const title = document.createElement('span');
+  title.textContent = lesson.title;
+  link.append(number, title);
+  $('lesson-list').append(link);
 }
-outline();
+const hashIndex = lessons.findIndex(lesson => lesson.id === location.hash.slice(1));
+if (hashIndex >= 0) index = hashIndex;
 history.replaceState(null, '', `#${lessons[index].id}`);
 renderLesson();
 playground = mountPlayground({
@@ -210,10 +182,3 @@ $('reset').addEventListener('click', () => {
 $('previous').addEventListener('click', () => { if (index > 0) goTo(index - 1); });
 $('next').addEventListener('click', () => { if (index < lessons.length - 1) goTo(index + 1); });
 window.addEventListener('hashchange', navigate);
-for (const button of document.querySelectorAll('.track-switch button')) {
-  button.addEventListener('click', () => {
-    if (button.dataset.track === track) return;
-    const chosen = tracks[button.dataset.track];
-    location.hash = (chosen.find(lesson => !isComplete(lesson)) ?? chosen[0]).id;
-  });
-}

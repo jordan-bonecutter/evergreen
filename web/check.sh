@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# inputs: web/public/lessons.js web/public/esoteric.js web/public/examples.js web/public/showcase.js web/check.sh std/**
+# inputs: web/public/lessons.js web/public/examples.js web/public/showcase.js web/check.sh std/**
 set -eu
 set -o pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -26,7 +26,7 @@ function program(folder, source, outputs, refusal) {
 		outputs.forEach((text, i) => writeFileSync(`${folder}/expected.${i}`, text));
 	}
 }
-for (const track of ['lessons', 'esoteric']) {
+for (const track of ['lessons']) {
 	const { lessons } = await import(`${from}/${track}.js`);
 	for (const lesson of lessons) {
 		const outputs = lesson.expected.outputs ?? [lesson.expected.output];

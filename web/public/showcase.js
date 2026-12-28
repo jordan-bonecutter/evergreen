@@ -4,7 +4,7 @@ export const exhibits = [
   {
     id: "multiple",
     title: "A value that cannot exist",
-    prose: "`Multiple(3) { value: 7 }` does not compile: the compiler judges the literal against the type's fact. In Rust, a newtype with an invariant checks it at run time, in a constructor that returns a `Result`. Here only `of`, for a number that arrives while the program runs, returns an `Option`, and `times` needs no check at all.",
+    prose: "`Multiple(3) { value: 7 }` does not compile: the compiler judges the literal against the type's fact. In Rust, a newtype with an invariant checks it at run time, in a constructor that returns a `Result`. Here only `of`, for a number that arrives while the program runs, returns an `Option`, and even its `Some` is proven; `times` needs no check at all.",
     expected: {"output": "12 15 false\n", "result": "()"},
     source: `/// A multiple of \`D\`, its fact a proposition written inside the ideal fn, so each \`D\` makes its own.
 ideal fn Multiple(D: Integer) -> type {
@@ -81,7 +81,7 @@ fn main() {
     source: `/// \`steps\` is a busy beaver number: for some number of states, one two-symbol machine of that
 /// many states halts from a blank tape after exactly \`steps\` steps, and none halts later. A
 /// proposition cannot range over machines, so this is ideal code, and only running every machine
-/// can check it. Past two states the deciders below cannot settle every machine, so this lesson
+/// can check it. Past two states the deciders below cannot settle every machine, so this program
 /// stops there; examples/esoteric/busy_beaver.evg carries on, citing what it cannot run.
 ideal fn is_busy_beaver(steps: Integer) -> Boolean {
 	for states in 1..3 {
@@ -92,7 +92,7 @@ ideal fn is_busy_beaver(steps: Integer) -> Boolean {
 			return true;
 		}
 	}
-	fail("past two states this lesson settles nothing")
+	fail("past two states this program settles nothing")
 }
 
 /// A busy beaver number. Naming the type runs \`is_busy_beaver\` on its steps, so only a number
@@ -293,7 +293,7 @@ fn main() {
     broken: `/// \`steps\` is a busy beaver number: for some number of states, one two-symbol machine of that
 /// many states halts from a blank tape after exactly \`steps\` steps, and none halts later. A
 /// proposition cannot range over machines, so this is ideal code, and only running every machine
-/// can check it. Past two states the deciders below cannot settle every machine, so this lesson
+/// can check it. Past two states the deciders below cannot settle every machine, so this program
 /// stops there; examples/esoteric/busy_beaver.evg carries on, citing what it cannot run.
 ideal fn is_busy_beaver(steps: Integer) -> Boolean {
 	for states in 1..3 {
@@ -304,7 +304,7 @@ ideal fn is_busy_beaver(steps: Integer) -> Boolean {
 			return true;
 		}
 	}
-	fail("past two states this lesson settles nothing")
+	fail("past two states this program settles nothing")
 }
 
 /// A busy beaver number. Naming the type runs \`is_busy_beaver\` on its steps, so only a number
@@ -506,7 +506,7 @@ fn main() {
   {
     id: "vec",
     title: "Indexing with no bounds check",
-    prose: "`values[i]` compiles only where `i < values.len` is proven: by a loop's range, by a `where`, or by a `fact`. Once proven, the read is a plain load. Rust checks every `v[i]` at run time and panics, or skips the check inside `unsafe { get_unchecked(i) }` and leaves the proof to you.",
+    prose: "`values[i]` compiles only where `i < values.len` is proven: by a loop's range, by a `where`, or by a `fact`. Once proven, the read is a plain load. Rust checks every `v[i]` at run time and panics, or skips the check inside `unsafe { get_unchecked(i) }` and leaves the proof to you. When a proof is missing, the refusal names what the prover could not rule out.",
     expected: {"output": "12 5\n", "result": "()"},
     source: `/// The sum of \`values\`: the loop's bound proves every \`values[i]\` is inside.
 fn total(values: &Vec<u64>) -> u64 {

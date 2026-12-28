@@ -10,9 +10,8 @@ python3 -m http.server 4173 --directory web/dist
 ```
 
 Open http://localhost:4173. The separate [Learn page](http://localhost:4173/learn.html)
-has two tracks: the course, twenty-three examples and exercises from a first program to induction,
-and the esoteric track, thirteen lessons from `examples/esoteric` on types whose `where` is a piece of
-mathematics. Both have progressive hints, solutions, per-lesson drafts and progress. The
+has twenty-three examples and exercises from a first program to induction, with progressive hints,
+solutions, per-lesson drafts and progress. The
 [Showcase](http://localhost:4173/showcase.html) sets short whole programs beside a plain comparison
 with Rust; each opens in the playground, and so does the broken version whose refusal it shows.
 
