@@ -230,6 +230,10 @@ union of the parts it holds; and `replace` promises `*slot == value` and
 `address(&*((slot as Some).memory))` is the `address(&*frame.memory)` read
 before (`tests/address_moves.evg`).
 
+`typeof(x) == U` with `U` a union says `x` holds one of `U`'s members, and
+is true outright when every member of `x`'s own type is one, as `T` is in a
+`Vec<T>`'s storage when `T` is `u8 | shape(u8)`.
+
 `x as T` in a proposition is the `T` inside `x`, and it means something
 only where `x` holds a `T`. A comparison that reads through one is proven
 only together with `typeof(x) == T`, and under a `!` or before a `=>` it is

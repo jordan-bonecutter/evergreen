@@ -53,6 +53,10 @@ nodes.items.len;` before it, an `if`.
   the field's type with `self` replaced by `tree`; a call replaces the
   callee's parameter names by the paths of the arguments; `let x = f()`
   replaces `result` by `x`.
+- A path means what it meant where it is written, and travels with the
+  type. `Vec<Id<T, In: self.pool.all>>` in a method of `Keys` names that
+  method's `self` even as the `T` of `Vec`'s own members, whose `self` is
+  the vector: only the declaring function's call or body renames it.
 - A name is one value. Declaring a name again, leaving its scope,
   assigning the whole local (`nodes = Arena::new()`), moving it to
   another local, or lending the local `&mut` to a function that sees it

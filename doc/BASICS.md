@@ -394,7 +394,8 @@ value ``), and the first assignment gives all of it, not one field.
 
 `shape(T)` is what a place is before it holds a `T` and after its `T` has
 left: the same bytes, nothing known of them. It has no facts, no members and
-no drop, `shape(shape(T))` is `shape(T)`, and it is not `()`, which is
+no drop, `shape(shape(T))` and `shape(T | shape(T))` are `shape(T)` (so
+`Vec<u8 | shape(u8)>` keeps its items in `u8 | shape(u8)`), and it is not `()`, which is
 nothing at all and has no size. Nothing reads a `shape(T)` as a `T` (`` a
 `shape(u64)` promises nothing about its bytes, so it is not read as a `u64` ``).
 `shape(T)::uninit()` is one, and storing it stores nothing. A `T` that needs no drop becomes one freely, `x as shape(T)`; one
