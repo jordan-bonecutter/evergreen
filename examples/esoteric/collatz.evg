@@ -1,0 +1,49 @@
+use step::Step;
+
+/// A number with its whole Collatz trajectory down to 1, each step checked by `Step`.
+type Collatz = struct {
+	start: u64;
+	steps: Vec<Step>;
+} where {
+	fact first = self.steps.len == 0 || self.steps[0].from == self.start;
+	fact chained = forall(i: Integer) where 1 <= i && i < self.steps.len {
+		self.steps[i].from == self.steps[i - 1].to
+	};
+	fact ends = (self.steps.len == 0 && self.start == 1)
+		|| (self.steps.len > 0 && self.steps[self.steps.len - 1].to == 1);
+};
+
+impl Collatz {
+	/// The trajectory of `start`, if it reaches 1 within `budget` steps without passing `u64`.
+	fn of(start: u64, budget: usize) -> Option<Collatz> {
+		let steps = Vec<Step>::new();
+		let at = start;
+		fact first = steps.len == 0 || steps[0].from == start;
+		fact chained = forall(i: Integer) where 1 <= i && i < steps.len {
+			steps[i].from == steps[i - 1].to
+		};
+		fact last = (steps.len == 0 && at == start)
+			|| (steps.len > 0 && steps[steps.len - 1].to == at);
+		while at != 1 {
+			if steps.len >= budget {
+				return Option::None();
+			}
+			let made = Step::from(at);
+			if made is None {
+				return Option::None();
+			}
+			let step = made as Some;
+			at = step.to;
+			steps.push(step);
+		}
+		Option::Some(Collatz { start: start, steps: steps })
+	}
+
+	method& highest() -> u64 {
+		let most = self.start;
+		for i in 0..self.steps.len {
+			most = most.max(self.steps[i].to);
+		}
+		most
+	}
+}

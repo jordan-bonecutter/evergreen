@@ -1,0 +1,58 @@
+use turing::none_halt_later;
+use turing::some_halt_after;
+use turing::halted_after;
+
+/// The three-state machine that halts after 21 steps (Lin and Rado, 1965).
+const THREE_STATE_CHAMPION = [112, 110, 102, 13, 103, 101];
+/// The four-state machine that halts after 107 steps (Brady, 1983).
+const FOUR_STATE_CHAMPION = [112, 102, 101, 3, 110, 104, 114, 11];
+
+/// `steps` is a busy beaver number: for some number of states, one two-symbol machine of that
+/// many states halts from a blank tape after exactly `steps` steps, and none halts later.
+///
+/// A proposition cannot range over machines, so this is ideal code, and nothing but running
+/// machines can check it. State counts are taken in order: one where some machine halts later
+/// means `steps` falls short of it and of every larger count, one where some machine halts after
+/// exactly `steps` and none later means `steps` is its number.
+///
+/// One and two states are checked by running every machine (`turing.evg`). The deciders there do
+/// not settle every machine of three states (`probes/three_states`), so from three states on part
+/// of the definition is taken on authority, each part named below: for three and four states that
+/// none halts later is cited, while that the champion halts after exactly that many steps is still
+/// run here. For five states both halves are cited, the one claim this file takes whole on
+/// authority: the champion of Marxen and Buntrock (1989) halts after 47176870 steps and no
+/// five-state machine halts later (bbchallenge, 2024, proven in Coq). Running the champion here
+/// runs out of memory, so not even its halting is checked.
+ideal fn is_busy_beaver(steps: Integer) -> Boolean {
+	for states in 1..3 {
+		if !none_halt_later(states, steps) {
+			return false;
+		}
+		if some_halt_after(states, steps) {
+			return true;
+		}
+	}
+	if steps != 21 && steps != 107 && steps != 47176870 {
+		if steps > 47176870 {
+			fail("nothing is known of machines past five states");
+		}
+		return false;
+	}
+	if steps == 21 {
+		return halted_after(THREE_STATE_CHAMPION, 100) == 21;
+	}
+	if steps == 107 {
+		return halted_after(FOUR_STATE_CHAMPION, 1000) == 107;
+	}
+	true
+}
+
+/// A busy beaver number. Naming the type runs `is_busy_beaver` on its steps, so only a number
+/// that meets the definition names one.
+ideal fn BusyBeaver(steps: Integer) -> type where is_busy_beaver(steps) {
+	struct {
+		steps: u64;
+	} where {
+		fact counted = self.steps == steps;
+	}
+}
