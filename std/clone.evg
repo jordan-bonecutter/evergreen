@@ -4,9 +4,14 @@ trait Clone {
 	method& clone() -> Self;
 }
 
-/// How `derive(Clone)` copies the field `field`, a `T` that is not `Copy`, by its `clone`.
-/// When the type's fact `fact` reads the field there is no such copy: `clone` promises
-/// nothing about what it makes, so the fact could not be proven of it.
+/// The function that copies one field for `derive(Clone)`, when the field's type `T` is not
+/// `Copy`. `derive(Clone)` writes `clone` as a struct literal of copied fields: a `Copy` field
+/// is read as it is, so the copy is known equal and every fact holds of it; any other field
+/// goes through `copier(T, field, fact)(&self.field)`, which calls `T`'s own `clone`.
+/// It exists so the derive, which runs before types are known, can hand each field's type to
+/// an `ideal fn` that checks it and refuses in words: `field` names the field and `fact` the
+/// type's fact that reads it, or is empty. Such a fact cannot be kept, because `clone`
+/// promises nothing about the value it makes.
 ideal fn copier(T: type, field: list(Byte), fact: list(Byte)) -> fn {
 	if fact != "" {
 		fail(
@@ -19,13 +24,15 @@ ideal fn copier(T: type, field: list(Byte), fact: list(Byte)) -> fn {
 			"`, and `clone()` promises nothing about the value it makes, so the fact cannot be proven of the copy. Write `Clone` by hand with the `ensures` the fact needs",
 		);
 	}
-	if !has_member(T, "clone") {
+	if !implements(T, Clone) {
 		fail(
 			"`derive(Clone)`: the field `",
 			field,
 			"` is a `",
 			T,
-			"`, which is not `Copy` and has no `clone`",
+			"`, which is not `Copy` and does not implement `std::clone::Clone`; `impl Clone for ",
+			T,
+			" \{ ... \}` gives it a `clone`",
 		);
 	}
 	fn(value: &T) -> T { value.clone() }
