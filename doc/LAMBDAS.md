@@ -246,7 +246,10 @@ a function with a `where`, which a call through the pointer cannot prove.
 `p(x)` on a local and `s.p(x)` on a field call the routine it holds, with
 the convention of a direct call. What the callee is is not known, so the
 caller assumes what a generic body assumes of a bound's member: every
-argument that can be written is written, whole. On wasm32 the pointer is a
+argument that can be written is written, whole, and every reference it is
+given is read through. A call that could leave a borrow the caller cannot
+see is refused for now: one whose result holds a reference, and one that
+could keep a reference behind a `&mut`. On wasm32 the pointer is a
 slot of a table of the routines, and the call is `call_indirect`
 (`tests/fn_pointer.evg`; refusals `tests/reject/fn_pointer_*.evg`).
 

@@ -5684,6 +5684,7 @@ impl Lowering {
 				"a `{self.typing.show(pointer.ty)}` takes {wanted} arguments, found {count}",
 			);
 		}
+		self.untied(pointer.ty, at);
 		let signature = self.signature(callee, count + 1, at);
 		self.arguments(arguments, signature, 0);
 		self.operands.push(
@@ -5692,6 +5693,34 @@ impl Lowering {
 			)
 		);
 		self.dispatch(callee, signature, count + 1, at)
+	}
+
+	/// Refuses a call through a `fn(..)` that could leave a borrow nobody can see: the caller
+	/// knows nothing of the body, so it cannot tell what a returned reference borrows, nor which
+	/// reference the callee keeps behind a `&mut`.
+	mut method& untied(ty: usize, at: usize) {
+		let returned = self.typing.evaluator.types.returned(ty);
+		if self.typing.lends(returned) {
+			self.fail(
+				at,
+				"a call through a `{self.typing.show(ty)}` cannot tell what the `{self.typing.show(returned)}` it gives borrows, so such a pointer is not called yet",
+			);
+		}
+		let count = self.typing.evaluator.types.all.try_index(ty).or_panic().count - 1;
+		let lent = false;
+		for i in 0..count {
+			lent = lent || self.typing.lends(self.typing.evaluator.types.taken(ty, i));
+		}
+		for i in 0..count {
+			let taken = self.typing.evaluator.types.taken(ty, i);
+			let inner = self.typing.pointee(taken);
+			if lent && self.typing.writes(taken) && inner != 0 && self.typing.lends(inner) {
+				self.fail(
+					at,
+					"a call through a `{self.typing.show(ty)}` cannot tell which reference it keeps in the `{self.typing.show(inner)}` behind `{self.typing.show(taken)}`, so such a pointer is not called yet",
+				);
+			}
+		}
 	}
 
 	/// The function a call through a `fn(..)` of type `ty` reaches: bodiless, taking the
