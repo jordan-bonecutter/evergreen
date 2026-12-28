@@ -8,6 +8,9 @@ use integer::Integer128;
 use lexer::is_letter;
 use node::BINDING;
 use node::Binding;
+use node::Body;
+use node::NONE;
+use node::STRUCT;
 use node::UNARY;
 use node::Unary;
 use op_info::OpInfo;
@@ -20,6 +23,8 @@ use reflect::trait_methods;
 use span::Span;
 use std::collections::map::HashMap;
 use std::str::is_digit;
+use token::Token;
+use token::WORD;
 use tree::Tree;
 use type_info::TypeInfo;
 use types::Types;
@@ -70,6 +75,7 @@ fn builtin_table(types: &mut Types) -> HashMap(str, Value) {
 	table.insert("replaced", Value::Builtin(builtin::REPLACED));
 	table.insert("member_of", Value::Builtin(builtin::MEMBER_OF));
 	table.insert("function_from", Value::Builtin(builtin::FUNCTION_FROM));
+	table.insert("pattern_from", Value::Builtin(builtin::PATTERN_FROM));
 	table
 }
 
@@ -112,6 +118,9 @@ fn builtin_call(
 	}
 	if code == builtin::STRUCT_FROM {
 		return struct_from(evaluator, arguments, scope, at);
+	}
+	if code == builtin::PATTERN_FROM {
+		return pattern_from(evaluator, arguments, scope, at);
 	}
 	if code == builtin::FUNCTION_FROM {
 		return function_from(evaluator, arguments, scope, at);
@@ -282,6 +291,85 @@ fn struct_from(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: us
 	let id = evaluator.nominal(TypeInfo::STRUCT, evaluator.tree.list(&fields), Tree::EMPTY, scope);
 	evaluator.types.all.try_index(id).or_panic().built = true;
 	Value::Type(id)
+}
+
+/// The pattern whose variants are named by `names`, each holding the one type its list in
+/// `payloads` has or nothing, written as the tree `pattern \{ .. \}` writes so it is the declared
+/// pattern, node for node.
+fn pattern_from(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: usize) -> Value {
+	if evaluator.tree.count(arguments) != 2 {
+		return evaluator.error(
+			evaluator.sited(at),
+			"`pattern_from` takes a list of names and a list of payloads",
+		);
+	}
+	let names = evaluator.eval(evaluator.binding(arguments, 0).value, scope);
+	let payloads = evaluator.eval(evaluator.binding(arguments, 1).value, scope);
+	if evaluator.flow == flow::RUNTIME {
+		return Value::Unit();
+	}
+	let site = evaluator.sited(at);
+	if !(names is List) || !(payloads is List) {
+		return evaluator.error(site, "`pattern_from` takes a list of names and a list of payloads");
+	}
+	let count = evaluator.store.len(names as List);
+	if evaluator.store.len(payloads as List) != count {
+		return evaluator.error(
+			site,
+			"`pattern_from` has {count} names and {evaluator.store.len(payloads as List)} payloads",
+		);
+	}
+	if count == 0 || count > 256 {
+		return evaluator.error(site, "a pattern has 1 to 256 variants, and this one has {count}");
+	}
+	let variants = Vec<Token>::new();
+	let held = Vec<usize>::new();
+	for i in 0..count {
+		let text = String::new();
+		if !evaluator.bytes_into(evaluator.store.item(names as List, i), &mut text.bytes)
+			|| !is_identifier(&text.bytes)
+		{
+			return evaluator.error(
+				site,
+				"a variant's name is the bytes of a word, as in \"Closed\"",
+			);
+		}
+		for j in 0..variants.len {
+			if variants[j].text == text.as_str() {
+				return evaluator.error(site, "the variant `{text}` is named twice");
+			}
+		}
+		let payload = evaluator.store.item(payloads as List, i);
+		if !(payload is List) || evaluator.store.len(payload as List) > 1 {
+			return evaluator.error(
+				site,
+				"the variant `{text}` holds a list of one type or none, as in [u32] or []; several are held as one tuple, as in [(u32, String)]",
+			);
+		}
+		let carried: usize = NONE;
+		if evaluator.store.len(payload as List) == 1 {
+			let ty = evaluator.store.item(payload as List, 0);
+			if !ty.is_type() {
+				return evaluator.error(
+					site,
+					"the variant `{text}` needs a type to hold, found `{evaluator.shown(ty)}`",
+				);
+			}
+			let id = if ty is Unit { evaluator.types.unit } else { ty.id() };
+			carried = evaluator.tree.known(id, at);
+		}
+		variants.push(Token::marker(WORD, at, text.leak().as_str()));
+		held.push(carried);
+	}
+	let body = Body::of(
+		&evaluator.tree.expect(evaluator.tree.pattern(&variants, &held, at), STRUCT)
+	);
+	let made = evaluator.structure(body, scope);
+	if made is Type {
+		evaluator.types.all.try_index(made as Type).or_panic().built = true;
+		evaluator.types.all.try_index(made as Type).or_panic().written = body.items;
+	}
+	made
 }
 
 /// A builtin that reads a trait's members or a type's: each argument is evaluated, a type by

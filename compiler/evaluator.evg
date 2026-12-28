@@ -761,12 +761,14 @@ impl Evaluator {
 		let slot = self.scopes.all.try_index(scope).or_panic().slots + index;
 		let state = self.scopes.slots.try_index(slot).or_panic().state;
 		if state == Slot::DONE {
-			self.constant = self.tree.item(
-				self.scopes.tables
-					.try_index((self.scopes.all.try_index(scope) as Some).table)
-					.or_panic().list,
-				index,
-			);
+			let list = self.scopes.tables
+				.try_index((self.scopes.all.try_index(scope) as Some).table)
+				.or_panic().list;
+			self.constant = if index < self.tree.count(list) {
+				self.tree.item(list, index)
+			} else {
+				0
+			};
 			self.constant_scope = scope;
 			let known = (self.scopes.slots.try_index(slot) as Some).value;
 			return if self.lending == TypeInfo::PERFECT {
@@ -6365,7 +6367,7 @@ impl Evaluator {
 		Value::Type(self.types.routine(&parameters, result))
 	}
 
-	/// A struct `struct_from` built, made again with the members after it: each `impl` after a
+	/// A type `struct_from` or `pattern_from` built, made again with the members after it: each `impl` after a
 	/// call makes its own type, so the call around it, by its arguments, is what names the type.
 	mut method& attach(attach: Attach, scope: usize, at: usize) -> Value {
 		let base = self.eval(attach.base, scope);
@@ -6375,15 +6377,23 @@ impl Evaluator {
 		if !(base is Type) || !self.types.all.try_index(base as Type).or_panic().built {
 			return self.error(
 				at,
-				"an `impl` after a call gives members to the struct a `StructBuilder` built; `{self.shown(base)}` was not built, so its members go in an `impl` in its own file",
+				"an `impl` after a call gives members to the type a `StructBuilder` or `PatternBuilder` built; `{self.shown(base)}` was not built, so its members go in an `impl` in its own file",
 			);
 		}
 		let made = *self.types.all.try_index(base as Type).or_panic();
 		let members = Body::of(&self.tree.expect(attach.body, STRUCT));
+		let all = Vec<usize>::new();
+		for i in 0..self.tree.count(made.written) {
+			all.push(self.tree.item(made.written, i));
+		}
+		for i in 0..self.tree.count(members.items) {
+			all.push(self.tree.item(members.items, i));
+		}
+		let items = self.tree.list(&all);
 		self.structure(
 			Body {
 				fields: made.body,
-				items: members.items,
+				items: items,
 				facts: made.facts,
 				traits: members.traits,
 				only: members.only,
