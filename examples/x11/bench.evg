@@ -2,12 +2,14 @@ use platform::assets::Assets;
 use std::async::reactor::Reactor;
 use std::async::source::Source;
 use std::async::task::Task;
+use std::close::abandon;
 use std::env::try_argument;
 use std::epoll::Epoll;
 use std::font::Font;
 use std::fs::read_file;
 use std::image::Image;
 use std::image::format::Format;
+use std::io_error::IoError;
 use std::result::Result;
 use std::time::duration::Nanoseconds;
 use std::time::instant::Instant;
@@ -118,13 +120,23 @@ fn main() -> Result<(), String> {
 	if font is None {
 		return Result::Err("usage: bench [frames] [font.ttf]");
 	}
-	let opened = Connection::open();
-	if opened is Err {
-		return Result::Err("{(opened as Err)}");
+	let connection = match Connection::open() {
+		Ok(connection) => connection,
+		Err(error) => {
+			return Result::Err("{error}");
+		}
+	};
+	let benched = bench(&mut connection, frames, font.or_panic());
+	if benched is Err {
+		abandon(connection);
+		return benched;
 	}
-	let connection = opened.or_panic();
+	connection.close().map_error(fn(error: IoError) -> String { "closing the X connection: {error}" })
+}
+
+fn bench(connection: &mut Connection, frames: usize, font: Font) -> Result<(), String> {
 	let made = Window::open(
-		&mut connection,
+		connection,
 		"Evergreen bench",
 		WIDTH.into_u16_trunc(),
 		HEIGHT.into_u16_trunc(),
@@ -133,13 +145,13 @@ fn main() -> Result<(), String> {
 		return Result::Err("{(made as Err)}");
 	}
 	let window = made.or_panic();
-	let shared = extension(&mut connection);
+	let shared = extension(connection);
 	if shared is None {
 		return Result::Err("the X server has no MIT-SHM");
 	}
 	let (opcode, first_event) = shared.or_panic();
 	connection.completion = first_event;
-	let shm = Shm::open(&mut connection, opcode, WIDTH * HEIGHT * 4);
+	let shm = Shm::open(connection, opcode, WIDTH * HEIGHT * 4);
 	let reactor = Epoll::new();
 	if shm is None || reactor is Err {
 		return Result::Err("MIT-SHM refused a segment");
@@ -150,7 +162,7 @@ fn main() -> Result<(), String> {
 	let image = Image::new(WIDTH, HEIGHT, Format::RGBA).expect("a frame fits in memory");
 	let stage = Stage<usize, Board>::new(
 		Board { frame: 0 },
-		Environment::new(Faces::new(font.or_panic(), Vec<Loaded>::new()), Assets::here()),
+		Environment::new(Faces::new(font, Vec<Loaded>::new()), Assets::here()),
 	);
 	let visual = connection.setup.screen.visual;
 	let (built, drawn, copied, put) = (
@@ -172,7 +184,7 @@ fn main() -> Result<(), String> {
 		painted(&image, &mut segment.memory, &visual);
 		let painting = Instant::now();
 		let sent = segment.put(
-			&mut connection,
+			connection,
 			&window,
 			WIDTH.into_u16_trunc(),
 			HEIGHT.into_u16_trunc(),
@@ -180,7 +192,7 @@ fn main() -> Result<(), String> {
 		if sent is Err {
 			return Result::Err("{(sent as Err)}");
 		}
-		let done = shown(&mut connection, &mut epoll);
+		let done = shown(connection, &mut epoll);
 		if done is Err {
 			return done;
 		}

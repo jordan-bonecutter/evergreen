@@ -1,8 +1,10 @@
 use std::async::reactor::Reactor;
 use std::async::task::Task;
+use std::close::abandon;
 use std::env::arguments;
 use std::env::try_argument;
 use std::epoll::Epoll;
+use std::io_error::IoError;
 use std::time::duration::Milliseconds;
 use std::time::duration::Nanoseconds;
 use std::x11::connection::Connection;
@@ -137,16 +139,26 @@ fn number(at: usize) -> usize {
 }
 
 fn main() -> Result<(), String> {
-	let opened = Connection::open();
-	if opened is Err {
-		return Result::Err("{(opened as Err)}");
+	let connection = match Connection::open() {
+		Ok(connection) => connection,
+		Err(error) => {
+			return Result::Err("{error}");
+		}
+	};
+	let poked = poke(&mut connection);
+	if poked is Err {
+		abandon(connection);
+		return poked;
 	}
-	let connection = opened as Ok;
+	connection.close().map_error(fn(error: IoError) -> String { "closing the X connection: {error}" })
+}
+
+fn poke(connection: &mut Connection) -> Result<(), String> {
 	if try_argument(1) is None {
 		return Result::Ok(());
 	}
 	let title = try_argument(1).or("");
-	let name = atom(&mut connection, "_NET_WM_NAME");
+	let name = atom(connection, "_NET_WM_NAME");
 	let root = connection.setup.screen.root;
 	let pause = Epoll::new();
 	if pause is Err {
@@ -154,18 +166,18 @@ fn main() -> Result<(), String> {
 	}
 	let idle = pause as Ok;
 	let woken = Vec<Task>::new();
-	let found = search(&mut connection, root, name, title, DEEPEST);
+	let found = search(connection, root, name, title, DEEPEST);
 	let tries: usize = 0;
 	while found is None && tries < TRIES {
 		idle.wait(Option<Nanoseconds>::Some(Milliseconds { count: 50 }.into_nanos()), &mut woken);
-		found = search(&mut connection, root, name, title, DEEPEST);
+		found = search(connection, root, name, title, DEEPEST);
 		tries += 1;
 	}
 	if found is None {
 		return Result::Err("no window titled {title}");
 	}
 	let window = found as Some;
-	while !viewable(&mut connection, window) && tries < TRIES {
+	while !viewable(connection, window) && tries < TRIES {
 		idle.wait(Option<Nanoseconds>::Some(Milliseconds { count: 50 }.into_nanos()), &mut woken);
 		tries += 1;
 	}
@@ -176,14 +188,14 @@ fn main() -> Result<(), String> {
 		let command = all.argument(at);
 		if command == "click" {
 			let (x, y) = (number(at + 1), number(at + 2));
-			sent(&mut connection, window, POINTER_EVENTS, pointer(BUTTON_PRESS, window, x, y));
-			sent(&mut connection, window, POINTER_EVENTS, pointer(BUTTON_RELEASE, window, x, y));
+			sent(connection, window, POINTER_EVENTS, pointer(BUTTON_PRESS, window, x, y));
+			sent(connection, window, POINTER_EVENTS, pointer(BUTTON_RELEASE, window, x, y));
 			at += 3;
 		} else if command == "close" {
-			let protocols = atom(&mut connection, "WM_PROTOCOLS");
-			let delete = atom(&mut connection, "WM_DELETE_WINDOW");
+			let protocols = atom(connection, "WM_PROTOCOLS");
+			let delete = atom(connection, "WM_DELETE_WINDOW");
 			sent(
-				&mut connection,
+				connection,
 				window,
 				0,
 				Request { bytes: String::new() }
@@ -202,7 +214,7 @@ fn main() -> Result<(), String> {
 		} else {
 			return Result::Err("unknown command {command}");
 		}
-		atom(&mut connection, "WM_PROTOCOLS");
+		atom(connection, "WM_PROTOCOLS");
 	}
 	Result::Ok(())
 }

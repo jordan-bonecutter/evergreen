@@ -3,9 +3,11 @@ use std::async::reactor::Reactor;
 use std::async::source::Source;
 use std::async::task::Task;
 use std::call_once::CallOnce;
+use std::close::abandon;
 use std::epoll::Epoll;
 use std::font::Font;
 use std::font::floor::floor;
+use std::io_error::IoError;
 use std::result::Result;
 use std::time::instant::Instant;
 use std::ui::app::App;
@@ -58,45 +60,20 @@ fn run<M: Clone, A: App<M>, F: CallOnce<&mut Environment, A>>(
 	title: str,
 	start: F,
 ) -> Result<(), X11Error> {
-	let opened = Connection::open();
-	if opened is Err {
-		return Result<(), X11Error>::Err((opened as Err));
-	}
-	let connection = (opened as Ok);
 	let face = desktop_font();
 	if face is None {
 		return Result<(), X11Error>::Err(X11Error::NoFont());
 	}
-	let scaled = scale(&connection.setup.screen);
-	let width = (WIDTH * scaled).into_usize_trunc();
-	let height = (HEIGHT * scaled).into_usize_trunc();
-	let made = Window::open(
-		&mut connection,
-		title,
-		width.into_u16_trunc(),
-		height.into_u16_trunc(),
-	);
-	if made is Err {
-		return Result<(), X11Error>::Err((made as Err));
+	let connection = Connection::open()?;
+	let prepared = prepare(&mut connection, title);
+	if prepared is Err {
+		abandon(connection);
+		return Result<(), X11Error>::Err(prepared as Err);
 	}
-	let shared = extension(&mut connection);
-	let shm = Option<Shm>::None();
-	if shared is Some {
-		let (opcode, first_event) = (shared as Some);
-		connection.completion = first_event;
-		shm = Shm::open(&mut connection, opcode, width * height * 4);
-	}
-	if shm is None {
-		print("no MIT-SHM: sending pixels with PutImage\n");
-	}
-	let window = made.or_panic();
-	let clipboard = Clipboard::open(&mut connection, window.id);
-	if clipboard is Err {
-		return Result<(), X11Error>::Err((clipboard as Err));
-	}
-	let mapped = keys(&mut connection);
+	let (window, shm, clipboard, mapped, scaled, width, height) = prepared as Ok;
 	let reactor = Epoll::new();
 	if reactor is Err {
+		abandon(connection);
 		return Result<(), X11Error>::Err(X11Error::Waiting((reactor as Err)));
 	}
 	let epoll = (reactor as Ok);
@@ -111,23 +88,50 @@ fn run<M: Clone, A: App<M>, F: CallOnce<&mut Environment, A>>(
 		stage,
 		connection,
 		window,
-		clipboard.or_panic(),
+		clipboard,
 		mapped,
 		scaled,
 		width,
 		height,
 	);
 	session.shm = shm;
+	let ran = served<M, A>(&mut session, &mut epoll);
+	if ran is Err {
+		abandon(session);
+		return ran;
+	}
+	session.close().map_error(fn(error: IoError) -> X11Error { X11Error::Closing(error) })
+}
+
+/// The window, shared memory, clipboard, keyboard map and size a session starts with.
+fn prepare(
+	connection: &mut Connection,
+	title: str,
+) -> Result<(Window, Option<Shm>, Clipboard, Keys, f32, usize, usize), X11Error> {
+	let scaled = scale(&connection.setup.screen);
+	let width = (WIDTH * scaled).into_usize_trunc();
+	let height = (HEIGHT * scaled).into_usize_trunc();
+	let window = Window::open(connection, title, width.into_u16_trunc(), height.into_u16_trunc())?;
+	let shared = extension(connection);
+	let shm = Option<Shm>::None();
+	if shared is Some {
+		let (opcode, first_event) = (shared as Some);
+		connection.completion = first_event;
+		shm = Shm::open(connection, opcode, width * height * 4);
+	}
+	if shm is None {
+		print("no MIT-SHM: sending pixels with PutImage\n");
+	}
+	let clipboard = Clipboard::open(connection, window.id)?;
+	let mapped = keys(connection);
+	Result::Ok((window, shm, clipboard, mapped, scaled, width, height))
+}
+
+fn served<M: Clone, A: App<M>>(session: &mut Session<M, A>, epoll: &mut Epoll) -> Result<(), X11Error> {
 	let woken = Vec<Task>::new();
 	while session.open {
-		let heard = session.heard();
-		if heard is Err {
-			return heard;
-		}
-		let ticked = session.tick(Instant::now());
-		if ticked is Err {
-			return ticked;
-		}
+		session.heard()?;
+		session.tick(Instant::now())?;
 		if session.open {
 			epoll.wait(session.patience(Instant::now()), &mut woken);
 			woken.clear();

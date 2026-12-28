@@ -1,5 +1,6 @@
 use platform::sockets::recvfrom;
 use platform::system::variable;
+use std::close::abandon;
 use std::fs::read_file;
 use std::net::local::connect;
 use std::net::socket::Socket;
@@ -93,33 +94,18 @@ impl Connection {
 			return Result::Err(X11Error::UnknownDisplay((display as Some).into()));
 		}
 		let address = found as Some;
-		let opened = connect(address.path.as_str());
-		if opened is Err {
-			return Result::Err(X11Error::Unreachable((address.path.clone(), (opened as Err))));
-		}
-		let socket = opened as Ok;
-		let hello = written(&socket, greeting(&cookie(&address)).as_str());
-		if hello is Err {
-			return Result::Err(hello as Err);
-		}
+		let socket = match connect(address.path.as_str()) {
+			Ok(socket) => socket,
+			Err(error) => {
+				return Result::Err(X11Error::Unreachable((address.path.clone(), error)));
+			}
+		};
 		let inbox = Inbox::new();
-		let length: usize = HEAD;
-		while inbox.waiting().len < length {
-			let read = Self::read(&socket, &mut inbox, WAITING);
-			if read is Err {
-				return Result::Err(read as Err);
-			}
-			let head = inbox.waiting();
-			if head.len >= HEAD {
-				length = HEAD + 4 * card16(head, 6).into_usize();
-			}
-		}
-		let answer = inbox.waiting().try_slice(0, length).or("");
-		let setup = parse(answer, address.screen);
+		let setup = Self::greeted(&socket, &address, &mut inbox);
 		if setup is Err {
+			abandon(socket);
 			return Result::Err(setup as Err);
 		}
-		inbox.consume(length);
 		Result::Ok(Self {
 			socket: socket,
 			setup: setup as Ok,
@@ -129,6 +115,22 @@ impl Connection {
 			made: 0,
 			completion: 0,
 		})
+	}
+
+	fn greeted(socket: &Socket, address: &Address, inbox: &mut Inbox) -> Result<Setup, X11Error> {
+		written(socket, greeting(&cookie(address)).as_str())?;
+		let length: usize = HEAD;
+		while inbox.waiting().len < length {
+			Self::read(socket, inbox, WAITING)?;
+			let head = inbox.waiting();
+			if head.len >= HEAD {
+				length = HEAD + 4 * card16(head, 6).into_usize();
+			}
+		}
+		let answer = inbox.waiting().try_slice(0, length).or("");
+		let setup = parse(answer, address.screen)?;
+		inbox.consume(length);
+		Result::Ok(setup)
 	}
 
 	fn read(socket: &Socket, inbox: &mut Inbox, flags: isize) -> Result<bool, X11Error> {
