@@ -765,7 +765,7 @@ module.exports = grammar({
     ...expressions(false),
     ...expressions(true),
 
-    // `Parser::expression`: `low..high` is a `std::range::Range`, and inside
+    // `Parser::expression`: `low..high` is a `std::iter::range::Range`, and inside
     // `x[...]` a slice. Never in a bare expression, and never chained.
     range: ($) => seq(
       field('start', $._formula),

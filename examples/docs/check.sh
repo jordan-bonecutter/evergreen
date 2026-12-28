@@ -14,7 +14,7 @@ fail() {
 	exit 1
 }
 grep -q 'href="std.ui.html#Node"' "$out/std.ui.native.html" || fail "std::ui::native does not link std::ui's Node"
-grep -q 'href="std.html#VecIter.Iterator"' "$out/std.html" || fail "Iterator does not list VecIter among its implementers"
+grep -q 'href="std.html#VecIter.Iterator"' "$out/std.iter.html" || fail "Iterator does not list VecIter among its implementers"
 grep -q 'href="std.ui.html"' "$out/index.html" || fail "the index does not list std::ui"
 grep -q '<i>use</i> std::ui::native::[A-Za-z_]*;' "$out/std.ui.native.html" || fail "std::ui::native's use line is not Evergreen"
 grep -q '^\["Vec::push",' "$out/search.js" || fail "the search index does not spell Vec::push"

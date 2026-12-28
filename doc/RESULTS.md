@@ -237,7 +237,7 @@ fn fold<I: Iterator, A, F: Call<(A, I::Item), A>>(items: I, start: A, f: F) -> A
   an instance is checked again only when what it gives for `Item` is a
   union or shared, the rule its type arguments already follow.
 
-`std::iterator::Iterator` and `std::async::future::Future` use it.
+`std::iter::iterator::Iterator` and `std::async::future::Future` use it.
 
 Cost: the parser reads `type Name;` in a trait only; the evaluator looks
 the name up in the implementer when it is asked for.
