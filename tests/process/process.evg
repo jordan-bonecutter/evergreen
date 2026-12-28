@@ -52,6 +52,7 @@ fn report(label: str, child: Child) {
 	finish(&mut child, &mut out, &mut err);
 	let exit = child.wait().expect("the child is reaped");
 	print("{label}: {exit}, stdout \"{out.as_str().trim()}\", stderr \"{err.as_str().trim()}\"\n");
+	child.close().expect("a reaped child's pipes close");
 }
 
 fn state(id: isize) -> u8 {
@@ -75,8 +76,10 @@ fn zombie() -> isize {
 	finish(&mut exited, &mut String::new(), &mut String::new());
 	let deadline = monotonic() + 20000000000;
 	while state(exited.id) != 90 && monotonic() < deadline {}
-	print("an exited child is a zombie before the drop: {state(exited.id) == 90}\n");
-	exited.id
+	print("an exited child is a zombie before the close: {state(exited.id) == 90}\n");
+	let id = exited.id;
+	exited.close().expect("an exited child's pipes close");
+	id
 }
 
 fn refused(label: str, made: Command) {
@@ -85,6 +88,7 @@ fn refused(label: str, made: Command) {
 		print("{label}: {spawned as Err}\n");
 	} else {
 		print("{label}: spawned\n");
+		(spawned as Ok).close().expect("a spawned child's pipes close");
 	}
 }
 
@@ -121,6 +125,7 @@ fn checked() {
 	print(
 		"drained {out.bytes.len} bytes before the wait, then {big.wait().expect("head is reaped")}\n"
 	);
+	big.close().expect("head's pipes close");
 
 	let sleeper = run("exec sleep 30");
 	print("try_wait while it sleeps is none: {sleeper.try_wait() is None}\n");
@@ -131,6 +136,7 @@ fn checked() {
 	print("killed sleep gives {sleeper.wait().expect("sleep is reaped")}\n");
 	print("try_wait after: {sleeper.try_wait().expect("it ended")}\n");
 	print("kill after reaping is quiet: {sleeper.kill() is None}\n");
+	sleeper.close().expect("a killed child's pipes close");
 
 	let quick = run("exit 5");
 	let deadline = monotonic() + 20000000000;
@@ -143,17 +149,19 @@ fn checked() {
 	} else {
 		print("polled exit never came\n");
 	}
+	quick.close().expect("a polled child's pipes close");
 
 	let exited_id = zombie();
-	print("and is reaped by the drop: {state(exited_id) == 0}\n");
+	print("and is reaped by the close: {state(exited_id) == 0}\n");
 
 	let running_id: isize = 0;
 	{
 		let running = run("exec sleep 30");
 		running_id = running.id;
+		running.close().expect("a running child's pipes close");
 	}
 	let after = state(running_id);
-	print("a dropped running child still runs: {after != 0 && after != 90}\n");
+	print("a closed running child still runs: {after != 0 && after != 90}\n");
 	kill(running_id, 9);
 	let status: i32 = 0;
 	print("and is reaped by hand: {wait4(running_id, &mut status, 0, 0) == running_id}\n");

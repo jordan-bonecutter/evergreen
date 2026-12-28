@@ -31,11 +31,15 @@ fn name(path: str) -> str {
 
 fn real(path: str) -> str {
 	let opened = Path { text: path }.open(OpenFlags::Read());
-	if opened is Err {
-		return path;
-	}
-	let file = opened as Ok;
-	target("/proc/self/fd/{file.descriptor}\0".as_str()).or(path)
+	let file = match opened {
+		Ok(file) => file,
+		Err(error) => {
+			return path;
+		}
+	};
+	let resolved = target("/proc/self/fd/{file.descriptor}\0".as_str()).or(path);
+	file.close().expect("a file opened to learn its real path closes");
+	resolved
 }
 
 fn target(link: str) -> Option<str> {

@@ -23,10 +23,12 @@ fn library_tree(root: str, found: &mut Vec<str>) {
 
 fn walk(root: str, found: &mut Vec<str>, deep: bool, links: bool, parents: bool) {
 	let opened = Path { text: root }.open(OpenFlags::Directory());
-	if opened is Err {
-		return;
-	}
-	let folder = opened as Ok;
+	let folder = match opened {
+		Ok(folder) => folder,
+		Err(error) => {
+			return;
+		}
+	};
 	let buffer = Vec<u8>::filled(0, LISTING_BYTES);
 	let count = read_entries(folder.descriptor, &mut buffer);
 	while count > 0 {
@@ -57,6 +59,7 @@ fn walk(root: str, found: &mut Vec<str>, deep: bool, links: bool, parents: bool)
 		}
 		count = read_entries(folder.descriptor, &mut buffer);
 	}
+	folder.close().expect("a directory read for its listing closes");
 }
 
 fn read_entries(folder: isize, buffer: &mut Vec<u8>) -> isize where buffer.len == LISTING_BYTES {
