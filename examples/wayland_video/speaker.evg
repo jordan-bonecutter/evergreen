@@ -4,6 +4,7 @@ use std::audio::Frames;
 use std::audio::aac::Aac;
 use std::audio::pulse::client::Client;
 use std::audio::pulse::playback::Playback;
+use std::close::abandon;
 use std::epoll::Epoll;
 use std::sync::mutex::Mutex;
 use std::time::duration::Nanoseconds;
@@ -104,21 +105,38 @@ fn speak(mailbox: &volatile Mutex<Mailbox>) -> Option<String> {
 		return Option::Some("the AAC track cannot be decoded: {decoding as Err}");
 	}
 	let decoder = decoding as Ok;
-	let client = Client::builder("Evergreen video").open();
-	if client is Err {
-		return Option::Some("no pulse server: {client as Err}");
+	let client = match Client::builder("Evergreen video").open() {
+		Ok(client) => client,
+		Err(error) => {
+			return Option::Some("no pulse server: {error}");
+		}
+	};
+	let opened = Playback::open(client, "Evergreen video", decoder.layout(), decoder.hertz, false);
+	let playback = match opened {
+		Ok(playback) => playback,
+		Err(error) => {
+			return Option::Some("the pulse server refused a stream: {error}");
+		}
+	};
+	let problem = streamed(&mut playback, &mut epoll, &mut decoder, &track, mailbox);
+	if problem is Some {
+		abandon(playback);
+		return problem;
 	}
-	let opened = Playback::open(
-		client as Ok,
-		"Evergreen video",
-		decoder.layout(),
-		decoder.hertz,
-		false,
-	);
-	if opened is Err {
-		return Option::Some("the pulse server refused a stream: {opened as Err}");
+	let closed = playback.close();
+	if closed is Err {
+		return Option::Some("the pulse stream did not close: {closed as Err}");
 	}
-	let playback = opened as Ok;
+	Option::None()
+}
+
+fn streamed(
+	playback: &mut Playback,
+	epoll: &mut Epoll,
+	decoder: &mut Aac,
+	track: &Voice,
+	mailbox: &volatile Mutex<Mailbox>,
+) -> Option<String> {
 	let skip = track.skip * track.channels;
 	let samples = Vec<f32>::new();
 	let written: usize = 0;
@@ -134,7 +152,7 @@ fn speak(mailbox: &volatile Mutex<Mailbox>) -> Option<String> {
 			return Option::None();
 		}
 		if packets.len == 0 {
-			nap(&mut epoll);
+			nap(epoll);
 		}
 		for packet in packets.iter() {
 			let decoded = decoder.block(packet.as_str(), &mut samples);
@@ -142,7 +160,7 @@ fn speak(mailbox: &volatile Mutex<Mailbox>) -> Option<String> {
 				return Option::Some("the sound broke off: {decoded as Err}");
 			}
 			if samples.len >= CHUNK * track.channels {
-				let wrote = play(&mut playback, &mut samples, &mut skip, &decoder);
+				let wrote = play(playback, &mut samples, &mut skip, decoder);
 				if wrote is Err {
 					return Option::Some(wrote as Err);
 				}
@@ -152,12 +170,12 @@ fn speak(mailbox: &volatile Mutex<Mailbox>) -> Option<String> {
 				}
 				if written >= hertz * SETTLED && written >= measured + hertz {
 					measured = written;
-					measure(&mut playback, written, hertz, mailbox);
+					measure(playback, written, hertz, mailbox);
 				}
 			}
 		}
 		if ended && samples.len > 0 {
-			let wrote = play(&mut playback, &mut samples, &mut skip, &decoder);
+			let wrote = play(playback, &mut samples, &mut skip, decoder);
 			if wrote is Err {
 				return Option::Some(wrote as Err);
 			}
@@ -165,7 +183,7 @@ fn speak(mailbox: &volatile Mutex<Mailbox>) -> Option<String> {
 		}
 		if written >= hertz * SETTLED && written >= measured + hertz {
 			measured = written;
-			measure(&mut playback, written, hertz, mailbox);
+			measure(playback, written, hertz, mailbox);
 		}
 	}
 	Option::None()

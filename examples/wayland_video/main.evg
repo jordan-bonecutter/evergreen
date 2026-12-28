@@ -3,6 +3,7 @@ use mailbox::Mailbox;
 use platform::system::variable;
 use screen::Screen;
 use speaker::speak;
+use std::close::abandon;
 use std::env::try_argument;
 use std::fs::is_file;
 use std::fs::make_directory_path;
@@ -81,16 +82,26 @@ fn watched(
 	local: Option<String>,
 	mailbox: &volatile Mutex<Mailbox>,
 ) -> Result<(), String> {
-	let opening = Screen::open("Evergreen video", 960, 540);
-	if opening is Err {
-		return Result::Err("{opening as Err}");
+	let screen = match Screen::open("Evergreen video", 960, 540) {
+		Ok(screen) => screen,
+		Err(error) => {
+			return Result::Err("{error}");
+		}
+	};
+	let feed = opened(source, local);
+	if feed is Err {
+		abandon(screen);
+		return Result::Err(feed as Err);
 	}
-	let screen = opening as Ok;
-	let feed = opened(source, local)?;
-	let watch = Watch::new(feed);
+	let watch = Watch::new(feed as Ok);
 	let played = screen.play(&mut watch, mailbox);
 	if played is Err {
+		abandon(screen);
 		return Result::Err("{played as Err}");
+	}
+	let closed = screen.close();
+	if closed is Err {
+		return Result::Err("closing the window: {closed as Err}");
 	}
 	if watch.failure is Some {
 		return Result::Err("{source}: {watch.failure as Some}");

@@ -1,5 +1,6 @@
 use mailbox::Mailbox;
 use std::async::source::Source;
+use std::close::abandon;
 use std::epoll::Epoll;
 use std::image::Image;
 use std::result::Result;
@@ -155,15 +156,22 @@ impl Screen {
 	/// A window titled `title` on the compositor named by `WAYLAND_DISPLAY`, first sized for `width` by `height` pixels.
 	fn open(title: str, width: usize, height: usize) -> Result<Screen, WaylandError> {
 		let wire = Connection::open()?;
-		let made = Epoll::new();
-		if made is Err {
-			return Result::Err(WaylandError::Io(made as Err));
-		}
-		let epoll = made as Ok;
+		let epoll = match Epoll::new() {
+			Ok(epoll) => epoll,
+			Err(error) => {
+				abandon(wire);
+				return Result::Err(WaylandError::Io(error));
+			}
+		};
 		epoll.watch(Source(wire.descriptor()), 0);
-		let discovered = discover(&mut wire, &mut epoll)?;
-		let (registry, globals) = discovered;
+		let discovered = discover(&mut wire, &mut epoll);
+		if discovered is Err {
+			abandon(wire);
+			return Result::Err(discovered as Err);
+		}
+		let (registry, globals) = discovered as Ok;
 		if globals.compositor is None || globals.shm is None || globals.wm_base is None {
+			abandon(wire);
 			return Result::Err(WaylandError::Missing("wl_compositor, wl_shm or xdg_wm_base"));
 		}
 		let compositor = Compositor {
@@ -354,13 +362,17 @@ impl Screen {
 		self.surface.commit(&mut self.wire);
 	}
 
+	/// The index of a free canvas of this size; a canvas of another size is abandoned, since the
+	/// player keeps drawing and its `Option` has no place for a close fault.
 	mut method& canvas(width: usize, height: usize) -> Option<usize>
 		where width <= LARGEST && height <= LARGEST
 	{
 		let at: usize = 0;
 		while at < self.canvases.len {
 			if self.canvases[at].width != width || self.canvases[at].height != height {
-				self.canvases.remove(at).destroy(&mut self.wire);
+				let stale = self.canvases.remove(at);
+				stale.unbind(&mut self.wire);
+				abandon(stale);
 				self.drawn.try_remove(at);
 			} else if !self.canvases[at].busy {
 				return Option::Some(at);
@@ -371,11 +383,12 @@ impl Screen {
 		if self.canvases.len >= BUFFERS {
 			return Option::None();
 		}
-		let made = Canvas::new(width, height, &self.shm, &mut self.wire);
-		if made is Err {
-			return Option::None();
+		match Canvas::new(width, height, &self.shm, &mut self.wire) {
+			Ok(made) => self.canvases.push(made),
+			Err(error) => {
+				return Option::None();
+			}
 		}
-		self.canvases.push(made as Ok);
 		self.drawn.push(Option<usize>::None());
 		Option::Some(self.canvases.len - 1)
 	}
