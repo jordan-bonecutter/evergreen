@@ -292,10 +292,11 @@ impl Lowering {
 	}
 
 	mut method& lowered(id: usize) -> Routine {
-		if self.early.len == 0 || !self.earlier.contains(&id) {
+		let early = self.earlier.get(&id);
+		if self.early.len == 0 || early is None {
 			return self.function(id);
 		}
-		let ready = self.early.try_index(*self.earlier.get(&id).or_panic()).or_panic();
+		let ready = self.early.try_index(*(early as Some)).or_panic();
 		Routine { slots: ready.slots.take(), insts: ready.insts.take() }
 	}
 
@@ -9434,12 +9435,14 @@ impl Lowering {
 
 	mut method& replacing(node: usize, at: usize) {
 		let found = *self.typing.evaluator.tree.nodes.try_index(node).or_panic();
-		if found.kind == NAME
-			&& self.local(Named::of(&found).name) is Some
-			&& self.typing.pointee(self.local(Named::of(&found).name).or_panic().ty) == 0
-		{
-			self.typing.renewed(Named::of(&found).name, at);
-			self.looped(Named::of(&found).name, at);
+		if found.kind != NAME {
+			return;
+		}
+		let name = Named::of(&found).name;
+		let held = self.local(name);
+		if held is Some && self.typing.pointee((held as Some).ty) == 0 {
+			self.typing.renewed(name, at);
+			self.looped(name, at);
 		}
 	}
 

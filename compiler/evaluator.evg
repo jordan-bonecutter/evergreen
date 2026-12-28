@@ -1562,7 +1562,7 @@ impl Evaluator {
 				"`main` names only the root package's own items; the directory `{name}` is written `{name}::` from anywhere in the program",
 			);
 		}
-		let file = self.packages.paths.get(&found.or_panic().id());
+		let file = self.packages.paths.get(&(found as Some).id());
 		if file is Some && defines_main(self.unnoted_text_of(*(file as Some), at)) {
 			self.fail(
 				at,
@@ -1691,16 +1691,18 @@ impl Evaluator {
 				continue;
 			}
 			let key = Applied { of: id, with: group };
-			if self.instances.get(&key) is None {
-				let inner = self.scopes.open(
+			let known = self.instances.get(&key);
+			let instance = if known is Some { *(known as Some) } else { 0 };
+			if known is None {
+				instance = self.scopes.open(
 					scope,
 					self.unrepeated(self.scopes.table(&self.tree, self.tree.item(group, 1), false)),
 				);
-				self.scopes.all.try_index(inner).or_panic().captured = true;
-				self.instances.insert(key, inner);
-				self.choose(inner, id, trait);
+				self.scopes.all.try_index(instance).or_panic().captured = true;
+				self.instances.insert(key, instance);
+				self.choose(instance, id, trait);
 			}
-			let given = self.member(*self.instances.get(&key).or_panic(), name, at);
+			let given = self.member(instance, name, at);
 			if given is Some && found is Some {
 				self.fail(
 					at,
