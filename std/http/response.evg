@@ -1,9 +1,8 @@
 use std::http::chunks::write_chunks;
-use std::http::event::Event;
 use std::http::headers::Headers;
 use std::http::headers::is_framing;
 use std::http::http_wire_error::HttpWireError;
-use std::http::method::Method;
+use std::http::ready::Ready;
 use std::http::session::Session;
 use std::http::version::Version;
 use std::result::Result;
@@ -133,24 +132,21 @@ impl Response {
 		self.write_body(to);
 	}
 
-	/// Hands this response to `session` as events, framed by its `Content-Length` as
-	/// `write_to` writes it.
-	method& send(session: &mut Session) -> Result<(), HttpWireError> {
+	/// Writes this response into `session` on its turn `ready`, framed by its `Content-Length`
+	/// as `write_to` writes it, and gives the turn back.
+	method& send(session: &mut Session, ready: Ready) -> Result<Ready, HttpWireError> {
 		let version = if self.minor == 0 { Version::Http10() } else { Version::Http11() };
-		let asked = "{session.pending().or("")}";
-		session.send(
-			Event::Began((Method(asked.as_str()), "{self.status} {self.reason}".as_str(), version))
-		)?;
+		let heading = ready.respond(session, "{self.status} {self.reason}".as_str(), version)?;
 		for field in self.headers.fields.iter() {
 			if !is_framing(field.name.as_str()) {
-				session.send(Event::Header((field.name.as_str(), field.value.as_str())))?;
+				heading = heading.add(session, field.name.as_str(), field.value.as_str())?;
 			}
 		}
-		if !self.has_no_body() {
-			session.send(Event::Header(("Content-Length", "{self.body.len()}".as_str())))?;
-			session.send(Event::Chunk(self.body.as_str()))?;
+		if self.has_no_body() {
+			return heading.end(session);
 		}
-		session.send(Event::Ended())
+		heading = heading.add(session, "Content-Length", "{self.body.len()}".as_str())?;
+		heading.body(session)?.chunk(session, self.body.as_str())?.end(session)
 	}
 
 	method& write_chunked(size: usize, to: &mut String) where size > 0 {

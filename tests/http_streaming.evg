@@ -1,13 +1,15 @@
 use std::buf_reader::BufReader;
+use std::http::body::Body;
 use std::http::event::Event;
 use std::http::event_handler::EventHandler;
 use std::http::exchange::serve_events;
 use std::http::http_wire_error::HttpWireError;
 use std::http::limits::Limits;
-use std::http::method::Method;
+use std::http::ready::Ready;
 use std::http::session::Session;
 use std::http::version::Version;
 use std::io_error::IoError;
+use std::mem::replace;
 use std::read::Read;
 use std::result::Result;
 use std::write::Write;
@@ -51,13 +53,15 @@ impl Write for Wire {
 }
 
 /// Counts each request's body as it passes and answers with `DOWNLOAD` bytes sent `PIECE` at a
-/// time, never holding either body.
+/// time, never holding either body: `left` of them still to send, and the response's `body`
+/// while one is under way.
 type Tally = struct {
 	chunks: usize;
 	bytes: usize;
 	trailers: usize;
 	held: usize;
 	left: Option<usize>;
+	body: Option<Body>;
 	piece: String;
 };
 
@@ -85,24 +89,32 @@ impl EventHandler for Tally {
 		}
 	}
 
-	mut method& reply(session: &mut Session) -> Result<bool, HttpWireError> {
+	mut method& reply(
+		session: &mut Session,
+		ready: Option<Ready>,
+	) -> Result<Option<Ready>, HttpWireError> {
 		self.held = self.held.max(session.held());
 		if self.left is None {
-			return Result::Ok(false);
+			return Result::Ok(ready);
 		}
 		let left = self.left as Some;
-		if left == DOWNLOAD {
-			session.send(Event::Began((Method("GET"), "200 OK", Version::Http11())))?;
-		}
+		let held = replace(Option<Body>)(&mut self.body, Option<Body>::None());
+		let body = if held is Some {
+			held.or_panic()
+		} else {
+			held.none();
+			let turn = ready.expect("a response begins on the turn to send");
+			turn.respond(session, "200 OK", Version::Http11())?.body(session)?
+		};
 		if left == 0 {
 			self.left = Option<usize>::None();
-			session.send(Event::Ended())?;
-			return Result::Ok(false);
+			return Result::Ok(Option::Some(body.end(session)?));
 		}
 		let count = left.min(PIECE).min(self.piece.len());
-		session.send(Event::Chunk(self.piece.as_str().slice(0, count)))?;
+		body = body.chunk(session, self.piece.as_str().slice(0, count))?;
 		self.left = Option<usize>::Some(left - count);
-		Result::Ok(true)
+		replace(Option<Body>)(&mut self.body, Option<Body>::Some(body)).none();
+		Result::Ok(Option::None())
 	}
 }
 
@@ -137,6 +149,7 @@ fn main() {
 		trailers: 0,
 		held: 0,
 		left: Option<usize>::None(),
+		body: Option<Body>::None(),
 		piece: piece,
 	};
 	let left = serve_events<Wire, Tally>(
@@ -148,4 +161,5 @@ fn main() {
 	print("sent {wire.sent} bytes, {left} unread, starting {wire.start.len()} bytes:\n");
 	print("{wire.start}\n");
 	print("the session held at most {tally.held} bytes, one read and a line\n");
+	tally.close().expect("no response is left under way");
 }

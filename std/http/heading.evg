@@ -1,0 +1,80 @@
+use std::http::body::Body;
+use std::http::head::is_token;
+use std::http::head::is_value;
+use std::http::http_wire_error::HttpWireError;
+use std::http::ready::Ready;
+use std::http::seen::Seen;
+use std::http::sending::Sending;
+use std::http::session::Session;
+use std::result::Result;
+
+/// The head of a message going out, its start line written: the headers written so far, as
+/// `told` gathered their framing and connection, and whether the message may carry no body
+/// (`quiet`: a response to `HEAD`, a 1xx, 204 or 304). A header goes after it with `add`; `body`
+/// ends the head, and `end` ends a message with no body. It must be ended: dropping it is refused,
+/// and `close` abandons the message half written and its turn with it, so nothing more goes out on
+/// the connection.
+type Heading = struct {
+	told: Seen;
+	quiet: bool;
+};
+
+impl Close for Heading {
+	type Fault = HttpWireError;
+
+	/// Abandons the message half written: `Abandoned`, and the session sends nothing more.
+	method close() -> Result<(), HttpWireError> {
+		Result::Err(HttpWireError::Abandoned())
+	}
+}
+
+impl Heading {
+	/// Writes the header `name: value`.
+	method add(session: &mut Session, name: str, value: str) -> Result<Heading, HttpWireError> {
+		if !is_token(name) || !is_value(value) {
+			return Result::Err(HttpWireError::BadHeader());
+		}
+		let told = self.told;
+		told.note(name, value);
+		session.outbox.push("{name}: {value}\r\n".as_str());
+		Result::Ok(Heading { told: told, quiet: self.quiet })
+	}
+
+	/// Ends the head and begins the body, framed by the headers written: their `Content-Length`
+	/// or `Transfer-Encoding`, else chunked over HTTP/1.1, else a response running to the close.
+	method body(session: &mut Session) -> Result<Body, HttpWireError> {
+		self.open(session, false)
+	}
+
+	/// Ends a message with no body, a `Content-Length: 0` added to a response that needs one.
+	method end(session: &mut Session) -> Result<Ready, HttpWireError> {
+		self.open(session, true)?.end(session)
+	}
+
+	method open(session: &mut Session, empty: bool) -> Result<Body, HttpWireError> {
+		let framed = self.told.framing()?;
+		let closes = !self.told.keeps_alive();
+		let sending = if self.quiet {
+			Sending::Bodiless()
+		} else if framed.chunked {
+			Sending::Chunked()
+		} else if framed.length is Some {
+			Sending::Counted(framed.length as Some)
+		} else if empty {
+			if session.reads_requests() {
+				session.outbox.push("Content-Length: 0\r\n");
+			}
+			Sending::Counted(0)
+		} else if self.told.version is Http11 {
+			session.outbox.push("Transfer-Encoding: chunked\r\n");
+			Sending::Chunked()
+		} else if session.reads_requests() {
+			session.closing = true;
+			Sending::ToClose()
+		} else {
+			return Result::Err(HttpWireError::Unframed());
+		};
+		session.outbox.push("\r\n");
+		Result::Ok(Body { sending: sending, closes: closes })
+	}
+}

@@ -1,0 +1,80 @@
+use std::http::chunks::write_chunk;
+use std::http::http_wire_error::HttpWireError;
+use std::http::ready::Ready;
+use std::http::sending::Sending;
+use std::http::session::Session;
+use std::http::trailing::Trailing;
+use std::result::Result;
+
+/// The body of a message going out, its head written: how it is carried, and whether the
+/// connection closes after the message. Bytes go out with `chunk`; `trail` ends a chunked body
+/// and begins its trailers, and `end` ends the message. It must be ended: dropping it is refused,
+/// and `close` abandons the message half written and its turn with it, so nothing more goes out on
+/// the connection.
+type Body = struct {
+	sending: Sending;
+	closes: bool;
+};
+
+impl Close for Body {
+	type Fault = HttpWireError;
+
+	/// Abandons the message half written: `Abandoned`, and the session sends nothing more.
+	method close() -> Result<(), HttpWireError> {
+		Result::Err(HttpWireError::Abandoned())
+	}
+}
+
+impl Body {
+	/// Writes `bytes` of the body, as a chunk when it is chunked; a body that may carry none
+	/// drops them.
+	method chunk(session: &mut Session, bytes: str) -> Result<Body, HttpWireError> {
+		let sending = match self.sending {
+			Counted(left) => {
+				if bytes.len > left {
+					return Result::Err(HttpWireError::Overrun());
+				}
+				session.outbox.push(bytes);
+				Sending::Counted(left - bytes.len)
+			}
+			Chunked => {
+				let framed = String::new();
+				write_chunk(bytes, &mut framed);
+				session.outbox.push(framed.as_str());
+				Sending::Chunked()
+			}
+			ToClose => {
+				session.outbox.push(bytes);
+				Sending::ToClose()
+			}
+			Bodiless => Sending::Bodiless(),
+		};
+		Result::Ok(Body { sending: sending, closes: self.closes })
+	}
+
+	/// Ends a chunked body and begins its trailers; a body that may carry none drops them.
+	method trail(session: &mut Session) -> Result<Trailing, HttpWireError> {
+		if self.sending is Bodiless {
+			return Result::Ok(Trailing { dropped: true, closes: self.closes });
+		}
+		if !(self.sending is Chunked) {
+			return Result::Err(HttpWireError::Untrailed());
+		}
+		session.outbox.push("0\r\n");
+		Result::Ok(Trailing { dropped: false, closes: self.closes })
+	}
+
+	/// Ends the message: the turn to send comes back.
+	method end(session: &mut Session) -> Result<Ready, HttpWireError> {
+		match self.sending {
+			Counted(left) => {
+				if left != 0 {
+					return Result::Err(HttpWireError::Short());
+				}
+			}
+			Chunked => session.outbox.push("0\r\n\r\n"),
+			_ => {}
+		}
+		Result::Ok(session.sent_whole(self.closes))
+	}
+}

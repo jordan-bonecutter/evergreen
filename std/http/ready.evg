@@ -1,0 +1,61 @@
+use std::http::heading::Heading;
+use std::http::head::is_token;
+use std::http::head::is_visible;
+use std::http::http_wire_error::HttpWireError;
+use std::http::method::Method;
+use std::http::seen::Seen;
+use std::http::session::Session;
+use std::http::session::no_body;
+use std::http::session::status_of;
+use std::http::version::Version;
+use std::result::Result;
+
+/// A session's turn to send: there is one per `Session`, born with it, and a message going out
+/// takes it and gives it back only at its end, so one message goes out at a time and in order.
+/// A token belongs to the session that issued it; today that is a stated truth, and an ideal
+/// field tying it to its session will make it a typed one. Dropping it is allowed and means the
+/// connection sends nothing more: a driver holding no `Ready` (a message abandoned, or a write
+/// refused) closes the connection, as `serve_connection`, `serve_events` and `Connection` do.
+type Ready = struct {};
+
+impl !Copy for Ready {}
+
+impl Ready {
+	/// Begins the response to the oldest request not yet answered, its status line `text` after
+	/// the version (`200 OK`). A response to `HEAD`, a 1xx, 204 or 304 carries no body.
+	method respond(
+		session: &mut Session,
+		text: str,
+		minor: Version,
+	) -> Result<Heading, HttpWireError> {
+		if !session.reads_requests() {
+			return Result::Err(HttpWireError::WrongEnd());
+		}
+		let status = status_of(text);
+		if status is None {
+			return Result::Err(HttpWireError::BadStartLine());
+		}
+		let quiet = no_body(status as Some) || session.pending().or("") == "HEAD";
+		session.outbox.push("{minor} {text}\r\n".as_str());
+		Result::Ok(Heading { told: Seen::new(minor), quiet: quiet })
+	}
+
+	/// Begins a request for `target` with `method`; its response is read as its answer.
+	method request(
+		session: &mut Session,
+		method: Method,
+		target: str,
+		minor: Version,
+	) -> Result<Heading, HttpWireError> {
+		if session.reads_requests() {
+			return Result::Err(HttpWireError::WrongEnd());
+		}
+		let name = *method.base();
+		if !is_token(name) || target.len == 0 || !is_visible(target) {
+			return Result::Err(HttpWireError::BadStartLine());
+		}
+		session.asked.push("{name}");
+		session.outbox.push("{name} {target} {minor}\r\n".as_str());
+		Result::Ok(Heading { told: Seen::new(minor), quiet: false })
+	}
+}

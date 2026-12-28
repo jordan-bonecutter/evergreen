@@ -1,5 +1,4 @@
 use std::async::step::Step;
-use std::http::chunks::write_chunk;
 use std::http::event::Event;
 use std::http::framing::Framing;
 use std::http::framing::hexadecimal;
@@ -14,9 +13,9 @@ use std::http::http_wire_error::HttpWireError;
 use std::http::limits::Limits;
 use std::http::method::Method;
 use std::http::reading::Reading;
+use std::http::ready::Ready;
 use std::http::role::Role;
 use std::http::seen::Seen;
-use std::http::sending::Sending;
 use std::http::spool::Spool;
 use std::http::version::Version;
 use std::http::want::Want;
@@ -25,11 +24,18 @@ use std::str::until;
 
 const LONGEST_LINE = 4096;
 
-/// One HTTP/1 connection without its socket, both ways. The peer's bytes come in through
-/// `received` and leave as `Event`s from `next`; events handed to `send` become bytes waiting in
-/// `unsent`. It owns the wire's rules: chunked bodies read and written, Content-Length counted,
-/// which message keeps the connection open. It holds the bytes last received and one line, never
-/// a body. `next` asks for a `Want` while it cannot go on, and gives `None` once no message more
+/// One HTTP/1 connection without its socket, both ways: born with the connection, together with its
+/// `Ready`, the one turn to send that the sending chain hands on, and ends with it. The peer's
+/// bytes come in through `received` and leave as `Event`s from `next`; what the sending chain
+/// writes waits in `unsent`. It holds only what the wire decides at run time and what both ways
+/// share: where the message coming in stands (the bytes last received and one line, never a body),
+/// the bytes waiting to go out, the methods asked and not yet answered, and whether the connection
+/// closes after the messages under way. It guards that what comes in is read by the wire's rules, a
+/// peer out of order being an `HttpWireError`, and that a connection either side said to close is
+/// closed. Where the message going out stands is not here: that is the type of its section
+/// (`Ready`, `Heading`, `Body`, `Trailing`), so a message sent out of order is not written at all.
+/// It owns no socket and performs no io, so a blocking `fetch` and the async server drive the same
+/// events. `next` asks for a `Want` while it cannot go on, and gives `None` once no message more
 /// comes on this connection.
 type Session = struct {
 	role: Role;
@@ -45,9 +51,6 @@ type Session = struct {
 	empty: bool;
 	hung_up: bool;
 	outbox: Spool;
-	sending: Sending;
-	told: Seen;
-	quiet: bool;
 	closing: bool;
 	asked: Vec<String>;
 	answered: usize;
@@ -86,14 +89,16 @@ fn wanting(want: Want) -> Result<Option<Step<Want, Option<Event>>>, HttpWireErro
 }
 
 impl Session {
-	/// The server's end: it reads requests and writes their responses, in order.
-	fn server(limits: Limits) -> Self {
-		Self::new(Role::Server(), limits)
+	/// The server's end, and its turn to send: it reads requests and writes their responses, in
+	/// order.
+	fn server(limits: Limits) -> (Self, Ready) {
+		(Self::new(Role::Server(), limits), Ready {})
 	}
 
-	/// The client's end: it writes requests and reads their responses, in order.
-	fn client(limits: Limits) -> Self {
-		Self::new(Role::Client(), limits)
+	/// The client's end, and its turn to send: it writes requests and reads their responses, in
+	/// order.
+	fn client(limits: Limits) -> (Self, Ready) {
+		(Self::new(Role::Client(), limits), Ready {})
 	}
 
 	fn new(role: Role, limits: Limits) -> Self {
@@ -111,9 +116,6 @@ impl Session {
 			empty: false,
 			hung_up: false,
 			outbox: Spool::new(),
-			sending: Sending::Idle(),
-			told: Seen::new(Version::Http11()),
-			quiet: false,
 			closing: false,
 			asked: Vec<String>::new(),
 			answered: 0,
@@ -192,6 +194,18 @@ impl Session {
 			self.asked.clear();
 			self.answered = 0;
 		}
+	}
+
+	/// The message going out has ended, closing the connection after it when `closes`, a response
+	/// answering its request: the turn to send comes back.
+	mut method& sent_whole(closes: bool) -> Ready {
+		if closes {
+			self.closing = true;
+		}
+		if self.reads_requests() {
+			self.answer();
+		}
+		Ready {}
 	}
 
 	method& finished() -> bool {
@@ -546,158 +560,5 @@ impl Session {
 		self.empty = false;
 		self.line.clear();
 		self.whole = true;
-	}
-
-	/// Writes `event` of the message going out into `unsent`. A message is `Began`, then
-	/// headers, chunks, trailers and `Ended`, in that order. Chunks with no `Content-Length` or
-	/// `Transfer-Encoding` among the headers go chunked over HTTP/1.1; a response to `HEAD`, a
-	/// 1xx, 204 or 304 drops its chunks.
-	mut method& send(event: Event) -> Result<(), HttpWireError> {
-		match event {
-			Began(start) => self.begin(start.0, start.1, start.2),
-			Header(field) => self.header(field.0, field.1),
-			Chunk(bytes) => self.chunk(bytes),
-			Trailer(field) => self.trailer(field.0, field.1),
-			Ended => self.end(),
-		}
-	}
-
-	mut method& begin(method: Method, text: str, minor: Version) -> Result<(), HttpWireError> {
-		if !(self.sending is Idle) {
-			return Result::Err(HttpWireError::OutOfOrder());
-		}
-		if self.reads_requests() {
-			let status = status_of(text);
-			if status is None {
-				return Result::Err(HttpWireError::BadStartLine());
-			}
-			self.quiet = no_body(status as Some) || self.pending().or("") == "HEAD";
-			self.outbox.push("{minor} {text}\r\n".as_str());
-		} else {
-			let name = *method.base();
-			if !is_token(name) || text.len == 0 || !is_visible(text) {
-				return Result::Err(HttpWireError::BadStartLine());
-			}
-			self.quiet = false;
-			self.asked.push("{name}");
-			self.outbox.push("{name} {text} {minor}\r\n".as_str());
-		}
-		self.told = Seen::new(minor);
-		self.sending = Sending::Heading();
-		Result::Ok(())
-	}
-
-	mut method& header(name: str, value: str) -> Result<(), HttpWireError> {
-		if !(self.sending is Heading) {
-			return Result::Err(HttpWireError::OutOfOrder());
-		}
-		if !is_token(name) || !is_value(value) {
-			return Result::Err(HttpWireError::BadHeader());
-		}
-		self.told.note(name, value);
-		self.outbox.push("{name}: {value}\r\n".as_str());
-		Result::Ok(())
-	}
-
-	/// Ends the head going out, framing the body from the headers sent; `empty` when the message
-	/// ends with no chunk.
-	mut method& open_out(empty: bool) -> Result<(), HttpWireError> {
-		let framed = self.told.framing()?;
-		if self.quiet {
-			self.sending = Sending::Bodiless();
-		} else if framed.chunked {
-			self.sending = Sending::Chunked();
-		} else if framed.length is Some {
-			self.sending = Sending::Counted(framed.length as Some);
-		} else if empty {
-			if self.reads_requests() {
-				self.outbox.push("Content-Length: 0\r\n");
-			}
-			self.sending = Sending::Counted(0);
-		} else if self.told.version is Http11 {
-			self.outbox.push("Transfer-Encoding: chunked\r\n");
-			self.sending = Sending::Chunked();
-		} else if self.reads_requests() {
-			self.closing = true;
-			self.sending = Sending::ToClose();
-		} else {
-			return Result::Err(HttpWireError::Unframed());
-		}
-		self.outbox.push("\r\n");
-		Result::Ok(())
-	}
-
-	mut method& chunk(bytes: str) -> Result<(), HttpWireError> {
-		if self.sending is Heading {
-			self.open_out(false)?;
-		}
-		match self.sending {
-			Counted(left) => {
-				if bytes.len > left {
-					return Result::Err(HttpWireError::Overrun());
-				}
-				self.outbox.push(bytes);
-				self.sending = Sending::Counted(left - bytes.len);
-			}
-			Chunked => {
-				let framed = String::new();
-				write_chunk(bytes, &mut framed);
-				self.outbox.push(framed.as_str());
-			}
-			ToClose => self.outbox.push(bytes),
-			Bodiless => {}
-			_ => {
-				return Result::Err(HttpWireError::OutOfOrder());
-			}
-		}
-		Result::Ok(())
-	}
-
-	mut method& trailer(name: str, value: str) -> Result<(), HttpWireError> {
-		if self.sending is Heading {
-			self.open_out(false)?;
-		}
-		if self.sending is Chunked {
-			self.outbox.push("0\r\n");
-			self.sending = Sending::Trailing();
-		}
-		if self.sending is Bodiless {
-			return Result::Ok(());
-		}
-		if !(self.sending is Trailing) {
-			return Result::Err(HttpWireError::OutOfOrder());
-		}
-		if !is_token(name) || !is_value(value) {
-			return Result::Err(HttpWireError::BadTrailer());
-		}
-		self.outbox.push("{name}: {value}\r\n".as_str());
-		Result::Ok(())
-	}
-
-	mut method& end() -> Result<(), HttpWireError> {
-		if self.sending is Heading {
-			self.open_out(true)?;
-		}
-		match self.sending {
-			Idle => {
-				return Result::Err(HttpWireError::OutOfOrder());
-			}
-			Counted(left) => {
-				if left != 0 {
-					return Result::Err(HttpWireError::Short());
-				}
-			}
-			Chunked => self.outbox.push("0\r\n\r\n"),
-			Trailing => self.outbox.push("\r\n"),
-			_ => {}
-		}
-		self.sending = Sending::Idle();
-		if !self.told.keeps_alive() {
-			self.closing = true;
-		}
-		if self.reads_requests() {
-			self.answer();
-		}
-		Result::Ok(())
 	}
 }

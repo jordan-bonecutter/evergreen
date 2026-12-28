@@ -1,8 +1,9 @@
 use std::result::Result;
 
-/// What was wrong with a message on the wire, read or written. The first ten are the peer's
-/// bytes; `OutOfOrder`, `Overrun`, `Short`, `Unframed` and `Unasked` are events handed to
-/// `Session::send` that no message could carry.
+/// What was wrong with a message on the wire, read or written. The first ten and `Unasked` are
+/// the peer's bytes; the rest are writes a message going out could not carry, or its abandoning.
+/// Writing out of order has no error: the sections (`Heading`, `Body`, `Trailing`) have no
+/// method for it.
 type HttpWireError = pattern {
 	BadStartLine,
 	BadVersion,
@@ -14,11 +15,13 @@ type HttpWireError = pattern {
 	BadTrailer,
 	BodyTooLarge,
 	EndedEarly,
-	OutOfOrder,
+	Unasked,
 	Overrun,
 	Short,
 	Unframed,
-	Unasked,
+	Untrailed,
+	WrongEnd,
+	Abandoned,
 };
 
 fn refuse<T>(error: HttpWireError) -> Result<T, HttpWireError> ensures result is Err {
@@ -38,11 +41,13 @@ impl HttpWireError {
 			BadTrailer => "a trailer line is not `name: value`",
 			BodyTooLarge => "the body is larger than the limit",
 			EndedEarly => "the message ended early",
-			OutOfOrder => "an event was sent where its message cannot take it: a message is `Began`, headers, chunks, trailers, `Ended`",
+			Unasked => "a response came that no request asked for",
 			Overrun => "a chunk was sent past the Content-Length",
 			Short => "the message was ended before its Content-Length was sent",
 			Unframed => "an HTTP/1.0 request with a body needs a Content-Length",
-			Unasked => "a response came that no request asked for",
+			Untrailed => "trailers follow only a chunked body",
+			WrongEnd => "a server sends responses and a client sends requests",
+			Abandoned => "a message going out was abandoned half written, so the connection sends nothing more",
 		}
 	}
 

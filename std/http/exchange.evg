@@ -3,6 +3,7 @@ use std::http::event_handler::EventHandler;
 use std::http::handler::Handler;
 use std::http::http_wire_error::HttpWireError;
 use std::http::limits::Limits;
+use std::http::ready::Ready;
 use std::http::request::Request;
 use std::http::request_collector::RequestCollector;
 use std::http::response::Response;
@@ -47,8 +48,8 @@ fn send<S: Read + Write>(
 	request: &Request,
 	limits: Limits,
 ) -> Result<Response, TransferError> {
-	let session = Session::client(limits);
-	let sent = request.send(&mut session);
+	let (session, ready) = Session::client(limits);
+	let sent = request.send(&mut session, ready);
 	if sent is Err {
 		return Result::Err(TransferError::Http(sent as Err));
 	}
@@ -90,14 +91,19 @@ fn refusal(error: TransferError) -> Response {
 	response
 }
 
-/// Answers `request` with what `handler` makes of it, closing the connection after when either
-/// says so.
-fn answer<H: Handler>(session: &mut Session, handler: &mut H, request: &Request) -> bool {
+/// Answers `request` with what `handler` makes of it on the turn `ready`, closing the connection
+/// after when either says so; the turn comes back unless the response could not be written.
+fn answer<H: Handler>(
+	session: &mut Session,
+	handler: &mut H,
+	request: &Request,
+	ready: Ready,
+) -> Option<Ready> {
 	let response = handler.handle(request);
 	if !request.keeps_alive() || !response.keeps_alive() {
 		response.headers.set("Connection", "close");
 	}
-	response.send(session) is Ok
+	response.send(session, ready).to_option()
 }
 
 /// Serves the requests coming over `reader`'s connection one after another with `handler`,
@@ -108,12 +114,12 @@ fn serve_connection<S: Read + Write, H: Handler>(
 	handler: &mut H,
 	limits: Limits,
 ) -> usize {
-	let session = Session::server(limits);
+	let (session, ready) = Session::server(limits);
 	let collector = RequestCollector::new();
 	while true {
 		let next = session.next();
 		if next is Err {
-			refusal(TransferError::Http(next as Err)).send(&mut session);
+			refusal(TransferError::Http(next as Err)).send(&mut session, ready);
 			serve_want<S>(reader, &mut session, Want::Send());
 			return session.unread();
 		}
@@ -128,8 +134,12 @@ fn serve_connection<S: Read + Write, H: Handler>(
 					return session.unread();
 				}
 				let request = collector.add(event as Some);
-				if request is Some && !answer<H>(&mut session, handler, &(request as Some)) {
-					return session.unread();
+				if request is Some {
+					let answered = answer<H>(&mut session, handler, &(request as Some), ready);
+					if answered is None {
+						return session.unread();
+					}
+					ready = answered as Some;
 				}
 			}
 		}
@@ -137,19 +147,44 @@ fn serve_connection<S: Read + Write, H: Handler>(
 	panic("a loop that never ends was left")
 }
 
+/// Lets `handler` write what it will of its response, beginning on `turn`, writing each piece
+/// before asking for the next; the turn back, or `None` when it was lost or the connection failed.
+fn replying<S: Read + Write, H: EventHandler>(
+	reader: &mut BufReader<S>,
+	session: &mut Session,
+	handler: &mut H,
+	turn: Option<Ready>,
+) -> Option<Ready> {
+	let replied = handler.reply(session, turn);
+	while replied is Ok {
+		let back = replied as Ok;
+		if back is Some {
+			return back;
+		}
+		if serve_want<S>(reader, session, Want::Send()) is Some {
+			return Option::None();
+		}
+		replied = handler.reply(session, Option<Ready>::None());
+	}
+	Option::None()
+}
+
 /// Serves the requests coming over `reader`'s connection with `handler`, which takes each event
 /// as it comes and sends its responses in pieces; a malformed message is refused, and a handler
-/// failing to send closes the connection. Gives how many bytes came that no request used.
+/// failing to send, which loses the turn to send, closes the connection. Gives how many bytes came that no request used.
 fn serve_events<S: Read + Write, H: EventHandler>(
 	reader: &mut BufReader<S>,
 	handler: &mut H,
 	limits: Limits,
 ) -> usize {
-	let session = Session::server(limits);
+	let (session, ready) = Session::server(limits);
+	let turn = Option<Ready>::Some(ready);
 	while true {
 		let next = session.next();
 		if next is Err {
-			refusal(TransferError::Http(next as Err)).send(&mut session);
+			if turn is Some {
+				refusal(TransferError::Http(next as Err)).send(&mut session, turn.take());
+			}
 			serve_want<S>(reader, &mut session, Want::Send());
 			return session.unread();
 		}
@@ -164,16 +199,9 @@ fn serve_events<S: Read + Write, H: EventHandler>(
 					return session.unread();
 				}
 				handler.take(event as Some);
-				let more = true;
-				while more {
-					let replied = handler.reply(&mut session);
-					if replied is Err {
-						return session.unread();
-					}
-					more = replied as Ok;
-					if more && serve_want<S>(reader, &mut session, Want::Send()) is Some {
-						return session.unread();
-					}
+				turn = replying<S, H>(reader, &mut session, handler, turn);
+				if turn is None {
+					return session.unread();
 				}
 			}
 		}

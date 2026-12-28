@@ -1,0 +1,47 @@
+use std::http::head::is_token;
+use std::http::head::is_value;
+use std::http::http_wire_error::HttpWireError;
+use std::http::ready::Ready;
+use std::http::session::Session;
+use std::result::Result;
+
+/// The trailers after a chunked body going out, the last chunk written: whether they are dropped
+/// (the message may carry no body), and whether the connection closes after the message. A
+/// trailer goes after it with `add`, and `end` ends the message. It must be ended: dropping it is
+/// refused, and `close` abandons the message half written and its turn with it, so nothing more goes
+/// out on the connection.
+type Trailing = struct {
+	dropped: bool;
+	closes: bool;
+};
+
+impl Close for Trailing {
+	type Fault = HttpWireError;
+
+	/// Abandons the message half written: `Abandoned`, and the session sends nothing more.
+	method close() -> Result<(), HttpWireError> {
+		Result::Err(HttpWireError::Abandoned())
+	}
+}
+
+impl Trailing {
+	/// Writes the trailer `name: value`.
+	method add(session: &mut Session, name: str, value: str) -> Result<Trailing, HttpWireError> {
+		if self.dropped {
+			return Result::Ok(Trailing { dropped: true, closes: self.closes });
+		}
+		if !is_token(name) || !is_value(value) {
+			return Result::Err(HttpWireError::BadTrailer());
+		}
+		session.outbox.push("{name}: {value}\r\n".as_str());
+		Result::Ok(Trailing { dropped: false, closes: self.closes })
+	}
+
+	/// Ends the message: the turn to send comes back.
+	method end(session: &mut Session) -> Ready {
+		if !self.dropped {
+			session.outbox.push("\r\n");
+		}
+		session.sent_whole(self.closes)
+	}
+}
