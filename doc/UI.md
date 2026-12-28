@@ -1985,7 +1985,7 @@ with the shortest name, then the old fixed paths. On a desktop whose
 | | |
 |---|---|
 | Window | `xdg_wm_base` → `xdg_surface` → `xdg_toplevel`, server-side decorations when offered; the size the compositor configures, 800×480 when it leaves it to us |
-| Pixels | `software::render` into an RGBA `Image`, copied into one of two `wl_shm` XRGB buffers in a sealed memfd (`std::shared_memory`), the memfd passed with `SCM_RIGHTS`; a buffer is reused only after `wl_buffer.release` |
+| Pixels | `software::render` into an RGBA `Image`, copied into one of two `wl_shm` XRGB buffers in a sealed memfd (`std::mem::shared_memory`), the memfd passed with `SCM_RIGHTS`; a buffer is reused only after `wl_buffer.release` |
 | Frames | a frame is drawn after a change, and the next only when the compositor's frame callback is done, so an idle window does nothing and an `on_frame` page runs at its pace |
 | Input | `wl_pointer` left button and motion, and `wl_touch`, go to `Stage::press`, `move`, `lift` in buffer pixels; a hold's or an `every`'s deadline is the wait's timeout. Escape clears a selection, or closes when there is none; Control-Q closes. The cursor is the compositor's arrow (`wp_cursor_shape_v1`) |
 | Keys | the seat's keymap (`xkb_v1`, read from its descriptor, at most 1 MB) is read only for the keys whose first symbol is `c`, `q` and `Escape` (`std::wayland::keymap`), from its `xkb_keycodes` names and aliases and the first level of group 1 of its `xkb_symbols` keys; a symbol it does not find keeps the evdev key of a US keyboard (`KEY_C`, `KEY_Q`, `KEY_ESC`). Control is bit 2 of `wl_keyboard.modifiers` (depressed or latched), as xkbcommon puts the eight real modifiers first in every keymap |

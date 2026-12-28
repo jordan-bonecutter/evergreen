@@ -19,8 +19,8 @@ ideal fn Counted(T: type) -> type {
 ```
 
 ```evg
-use std::box::Box;
-use std::counted::Counted;
+use std::mem::box::Box;
+use std::mem::counted::Counted;
 
 ideal fn Rc(T: type) -> type {
     struct {
@@ -709,7 +709,7 @@ which the prover's depth may not reach.
 
 **`update`.** An invariant has to break for a moment: in `Rc::clone` the
 count is bumped before the new share exists. `update` marks that window
-(`std/rc.evg`):
+(`std/mem/rc.evg`):
 
 ```evg
 method& clone() -> Self {
@@ -1512,7 +1512,7 @@ of the allocator: the cast is refused unless the machine says
 read would need the allocator's alignment as a fact of `Block`, and the cast
 to prove it.
 
-`std::box::Box` and `std::alloc::free` are these casts and nothing else.
+`std::mem::box::Box` and `std::alloc::free` are these casts and nothing else.
 
 ## Floats
 

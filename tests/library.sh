@@ -13,7 +13,7 @@ fi
 WIDE='/std/jpeg/(colour32|packing|ycc32)\.evg$'
 JNI='/std/jni/(arguments|arrival|attachment|callbacks|env|field|frame|global|loader|local|method|returned|value|vm)\.evg$'
 ACTIVITY='/platforms/(android|parts/gles)/[a-z_]+\.evg$'
-LINUX='/std/(net|epoll|http|wayland|audio/pulse|process|ui/desktop_font)/|/std/tls/(connect|handshaking)\.evg$|/std/shared_memory\.evg$|/std/web/serve\.evg$'
+LINUX='/std/(net|epoll|http|wayland|audio/pulse|process|ui/desktop_font)/|/std/tls/(connect|handshaking)\.evg$|/std/mem/shared_memory\.evg$|/std/web/serve\.evg$'
 STATIC='/std/(sync|region|kernel)/|/std/thread/'
 WEB='/std/(ui|html|download|event_field)/'
 OBJC='/std/objc/'

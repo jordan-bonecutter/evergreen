@@ -173,7 +173,7 @@ heap each, or arenas, may bring it back.
 
 ## Box
 
-`Box<T, A>` (`std/box.evg`) owns one `T` in a block of `size_of(T)` bytes
+`Box<T, A>` (`std/mem/box.evg`) owns one `T` in a block of `size_of(T)` bytes
 from its `alloc: A`. `Box<T>::new(value)` and `Box<T, A>::new_in(value,
 alloc)` make one, `get()` lends the `T` in its three forms, and `unbox()`
 gives the `T` back and frees the block. Its `drop` drops the `T`, then frees
@@ -330,7 +330,7 @@ written, so a `trustme` there covers nothing.
 ## Leaking
 
 `Vec<T>::leak()` consumes the vector and returns a `Leaked<T>`
-(`std/leaked.evg`): its capacity, length and `owned` items, with the
+(`std/mem/leaked.evg`): its capacity, length and `owned` items, with the
 vector's facts and no `drop`. It is proven: `part()` moves the pointer out
 of `data` and writes `()`, zero and zero in one `update` of the three facts,
 and the emptied vector's `drop` frees nothing. `Vec<T>::adopt(kept)` is the

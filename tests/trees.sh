@@ -14,7 +14,7 @@ each() {
 }
 
 tree() {
-	printf 'use std::box::Box;\n\ntype By0 = struct {\n\tsize: u64;\n};\n\n'
+	printf 'use std::mem::box::Box;\n\ntype By0 = struct {\n\tsize: u64;\n};\n\n'
 	for ((i = 1; i <= $1; i++)); do
 		printf 'type By%d = struct {\n\tby: By%d;\n\tsize: u64;\n};\n\n' "$i" $((i - 1))
 	done
