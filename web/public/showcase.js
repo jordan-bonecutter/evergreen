@@ -11,7 +11,7 @@ export const exhibits = [
         prose: "`initialized_up_to_length` says every slot below `len` holds a `T`. Every caller inherits it: `values[i]` needs only `i < values.len`, proven by a loop's range, a `where` or a `fact`, and then the read is a plain load, because the fact already says a `T` is there. Rust checks `v[i]` at run time and panics, or skips the check inside `unsafe { get_unchecked(i) }` and leaves the proof to you.",
         library: [
           {
-            path: "std/vec.evg",
+            path: "std/collections/vec.evg",
             excerpt: `type Vec<T, A: Allocator = Global> = struct {
 	capacity: usize;
 	len: usize;
@@ -169,17 +169,16 @@ fn main() {
         prose: "`count_is_accurate` ties the count stored beside the value to `share_count(self.payload)`, the number of handles the compiler sees sharing it. Because the fact holds of every `Rc`, the count can be trusted when the last handle frees the value.",
         library: [
           {
-            path: "std/rc.evg",
-            excerpt: `ideal fn Rc(T: type) -> type {
-	struct {
-		payload: shared(Counted(T));
-	} where {
-		fact count_is_accurate = self.payload.count == share_count(self.payload);
-	}`,
+            path: "std/mem/rc.evg",
+            excerpt: `type Rc<T> = struct {
+	payload: shared(Counted(T));
+} where {
+	fact count_is_accurate = self.payload.count == share_count(self.payload);
+};`,
           },
         ],
         program: {
-          source: `use std::rc::Rc;
+          source: `use std::mem::rc::Rc;
 
 fn main() {
 	let first = Rc<String>::new("shared" as String);
@@ -195,7 +194,7 @@ fn main() {
         heading: "A write that breaks it",
         prose: "Bumping the count by hand is a write the fact covers, so outside an `update` it is refused: for a moment the count says two while one handle exists.",
         program: {
-          source: `use std::rc::Rc;
+          source: `use std::mem::rc::Rc;
 
 /// Another handle to the same string, counted by hand: the count goes up inside the \`update\`
 /// that proves \`count_is_accurate\` again.
@@ -222,33 +221,36 @@ fn main() {
         prose: "Inside `update … by { }` the count goes up and the new handle is made, and at the end the count and the share count agree again. std's `clone` and `drop` are this pair exactly: one adds a handle and a count, the other takes both away, and each proves only its own step.",
         library: [
           {
-            path: "std/rc.evg",
-            excerpt: `	} impl Drop {
-		method drop() {
-			if self.payload.count > 1 {
-				update self.count_is_accurate by {
-					self.payload.count -= 1;
-					let gone = self.payload;
-				}
-			} else {
-				let last = Box<Counted(T)>::adopt(self.payload as owned(Counted(T)));
-			}
-		}
-	} impl Clone {
-		/// Another handle to the same value, counted: a clone costs a count, not a copy of the value.
-		method& clone() -> Self ensures result.payload == self.payload {
+            path: "std/mem/rc.evg",
+            excerpt: `impl<T> Drop for Rc<T> {
+	method drop() {
+		if self.payload.count > 1 {
 			update self.count_is_accurate by {
-				if self.payload.count == usize::MAX {
-					panic("an Rc cannot be shared more than {usize::MAX} times");
-				}
-				self.payload.count += 1;
-				Self { payload: self.payload }
+				self.payload.count -= 1;
+				let gone = self.payload;
 			}
-		}`,
+		} else {
+			let last = Box<Counted(T)>::adopt(self.payload as owned(Counted(T)));
+		}
+	}
+}
+
+impl<T> Clone for Rc<T> where !lends_mut(T) {
+	/// Another handle to the same value, counted: a clone costs a count, not a copy of the value.
+	method& clone() -> Self ensures result.payload == self.payload {
+		update self.count_is_accurate by {
+			if self.payload.count == usize::MAX {
+				panic("an Rc cannot be shared more than {usize::MAX} times");
+			}
+			self.payload.count += 1;
+			Self { payload: self.payload }
+		}
+	}
+}`,
           },
         ],
         program: {
-          source: `use std::rc::Rc;
+          source: `use std::mem::rc::Rc;
 
 /// Another handle to the same string, counted by hand: the count goes up inside the \`update\`
 /// that proves \`count_is_accurate\` again.
@@ -271,7 +273,7 @@ fn main() {
           output: `shared: true
 `,
           change: "Take the `update` away",
-          twin: `use std::rc::Rc;
+          twin: `use std::mem::rc::Rc;
 
 /// Another handle to the same string, counted by hand: the count goes up inside the \`update\`
 /// that proves \`count_is_accurate\` again.
@@ -302,7 +304,7 @@ fn main() {
     parts: [
       {
         heading: "The whole implementation",
-        prose: "`vtable(t, T)` is an `ideal fn` that returns a type. It reflects: `Method::of(t)` is the trait's methods as a list. It maps: each method becomes a field whose signature `m.replace(t, T)` rewrites to take a `T`. It builds: `StructBuilder` makes the struct type from those fields. It attaches an `impl` whose `new` fills the slots with `T`'s own methods. `dynamic(t, T)` pairs a reference with that table. This is the reach of Rust's procedural macros with the type checker still on: no token streams and no separate build step. One `trustme` remains, `forgotten`, and its doc comment names the proof that will retire it.",
+        prose: "`vtable(t, T)` is an `ideal fn` that returns a type. It reflects: `Method::of(t)` is the trait's methods as a list. It maps: each method becomes a field whose signature `m.replace(t, T)` rewrites to take a `T`. It builds: `StructBuilder` makes the struct type from those fields. It attaches an `impl` whose `new` fills the slots with `T`'s own methods. `dynamic(t)` pairs a reference with that table, and its `ideal T` field, which exists only for the proof, keeps the two speaking of the same value. This is the reach of Rust's procedural macros with the type checker still on: no token streams and no separate build step. Nothing here is trusted: there is no `trustme` in either file.",
         library: [
           {
             path: "std/ideal/vtable.evg",
@@ -310,20 +312,23 @@ fn main() {
 use std::ideal::struct_builder::StructBuilder;
 
 /// The table of \`t\`'s members for \`T\`: a field for each, holding \`T\`'s own with the receiver
-/// spelled first. Each \`T\` makes its own table and its own \`new\`, as select's glue does; a \`T\`
-/// that does not implement \`t\`, such as a witness, gives the table's type alone.
-ideal fn vtable(t: type, T: type) -> type {
+/// spelled first. \`new\` makes it from \`T\`'s members by name, each taken as a \`fn(..)\` the way \`as\`
+/// takes one, so each \`T\` has its own table as select's glue does; a \`T\` that does not implement
+/// \`t\`, such as the type a \`dynamic\` holds, gives the table's type alone.
+ideal fn vtable(t: trait, T: type) -> type {
 	let ret = StructBuilder::new();
+	let names: list(list(Byte)) = [];
 	let slots: list(fn) = [];
 	for m in Method::of(t) {
 		ret = ret.add_field(m.name, m.replace(t, T));
 		if implements(T, t) {
+			names = names ++ [m.name];
 			slots = slots ++ [member_of(T, m.name)];
 		}
 	}
 	ret.build() impl {
 		fn new() -> Self {
-			from_functions(Self, slots)
+			construct(Self, names, slots)
 		}
 	}
 }
@@ -331,27 +336,19 @@ ideal fn vtable(t: type, T: type) -> type {
           },
           {
             path: "std/ideal/dynamic.evg",
-            excerpt: `use std::ideal::forgotten::Forgotten;
-use std::ideal::vtable::vtable;
+            excerpt: `use std::ideal::vtable::vtable;
 
-/// A \`T\` seen only as a \`t\`: a reference to it beside \`t\`'s table for \`T\`.
-ideal fn dynamic(t: type, T: type) -> type {
+/// A value seen only as a \`t\`: its type \`T\` is proof-only, and the reference and the table are
+/// both read as that \`T\`, so only this value's table takes this value's reference. Every
+/// \`dynamic(t)\` is the same two words, whatever \`T\` each one holds.
+ideal fn dynamic(t: trait) -> type {
 	struct {
+		ideal T: t;
 		t: &T;
 		vtable: vtable(t, T);
 	} impl {
-		fn new(of: &T) -> Self {
-			Self { t: of, vtable: vtable(t, T)::new() }
-		}
-
-		/// The same two words with \`T\` forgotten. The witness types both fields to one origin:
-		/// the table was made for the very \`T\` the reference points at, so every slot's receiver
-		/// is the referent's type, which is what lets a call through it pass the reference. No
-		/// literal can say that, since \`Forgotten(t)\`'s fields name the value that holds them, so
-		/// this is trusted. When the quantifier kernel takes types as a domain of \`exists\`, this
-		/// becomes the existential's introduction, proven, and the \`trustme\` goes.
-		method& forgotten() -> Forgotten(t) by {trustme} {
-			*self as Forgotten(t)
+		fn new<Of: t>(of: &Of) -> Self {
+			Self { T: Of, t: of, vtable: vtable(t, Of)::new() }
 		}
 	}
 }
@@ -361,10 +358,9 @@ ideal fn dynamic(t: type, T: type) -> type {
       },
       {
         heading: "Using it",
-        prose: "A `Vec<Forgotten(Shape)>` holds circles and squares, each calling through its own table. Witness types make `a.vtable.area(b.t)` a compile error, so a table never receives another value's reference.",
+        prose: "A `Vec<dynamic(Shape)>` holds circles and squares, each calling through its own table. Every `dynamic(Shape)` is the same two words whatever it holds, and the proof-only `T` makes a table take only its own value's reference.",
         program: {
           source: `use std::ideal::dynamic::dynamic;
-use std::ideal::forgotten::Forgotten;
 
 trait Shape {
 	method& area() -> u64;
@@ -390,17 +386,17 @@ impl Shape for Square {
 	}
 }
 
-/// The area of a shape whose type is forgotten, through the table it carries.
-fn area(shape: &Forgotten(Shape)) -> u64 {
+/// The area of a shape whose type only its table knows.
+fn area(shape: &dynamic(Shape)) -> u64 {
 	shape.vtable.area(shape.t)
 }
 
 fn main() {
 	let circle = Circle { radius: 2 };
 	let square = Square { side: 5 };
-	let shapes = Vec<Forgotten(Shape)>::new();
-	shapes.push(dynamic(Shape, Circle)::new(&circle).forgotten());
-	shapes.push(dynamic(Shape, Square)::new(&square).forgotten());
+	let shapes = Vec<dynamic(Shape)>::new();
+	shapes.push(dynamic(Shape)::new(&circle));
+	shapes.push(dynamic(Shape)::new(&square));
 	for i in 0..shapes.len {
 		print("{area(&shapes[i])}\\n");
 	}
@@ -734,6 +730,464 @@ fn main() {
 }
 `,
           twinRefusal: `main.evg:27:28: cannot prove the fact \`divided\` of \`Multiple(3)\`; it is false here
+`,
+        },
+      },
+    ],
+  },
+  {
+    id: "prime",
+    title: "A prime of any size, and a prime with its certificate",
+    intro: "`Prime` is defined the way a mathematician would: no number from 2 to one below it divides it. A proposition divides only by constants, so the compiler judges that definition on a literal by unfolding it, and 91 is refused because 7 divides it. A number that arrives at run time cannot be judged that way, so `CertifiedPrime` carries a certificate instead: one `Indivisible` per trial divisor up to the square root, each a struct whose fact shows a nonzero remainder. The compiler checks the certificate's shape, so nothing about primality is taken on a function's word. Rust would return a `bool` from a test and leave the caller to believe it.",
+    parts: [
+      {
+        program: {
+          source: `/// No number from 2 to \`d\` divides \`n\`.
+prop coprime_below(n, d) = d < 2 || (n % d != 0 && coprime_below(n, d - 1));
+
+/// A prime of any size: no number from 2 up to one below it divides it. A proposition divides only
+/// by a constant, so this holds only of a literal, which the compiler judges by unfolding.
+type Prime = u64 where self >= 2 && coprime_below(self, self - 1);
+
+impl Prime {
+	method below() -> u64 {
+		self.into_u64() - 1
+	}
+}
+
+/// \`d\` does not divide \`n\`: \`n\` is \`quotient\` whole \`d\`s and a \`rest\` between 1 and \`d - 1\`.
+type Indivisible = struct {
+	n: u64;
+	d: u64;
+	quotient: u64;
+	rest: u64;
+} where {
+	fact leaves = self.n == self.quotient * self.d + self.rest
+		&& 0 < self.rest
+		&& self.rest < self.d;
+};
+
+impl Indivisible {
+	fn of(n: u64, d: u64) -> Option<Indivisible>
+		ensures result is Some => (result as Some).n == n && (result as Some).d == d
+		where d != 0
+	{
+		let quotient = n / d;
+		let rest = n - quotient * d;
+		if rest == 0 {
+			return Option::None();
+		}
+		Option::Some(Indivisible { n: n, d: d, quotient: quotient, rest: rest })
+	}
+}
+
+/// A prime of any size carrying its proof: for each \`d\` from 2 while \`d * d\` is at most the value,
+/// the \`Indivisible\` that shows \`d\` leaves it a remainder. A divisor past the square root would
+/// pair with one below it, so these are all the trials there are.
+type CertifiedPrime = struct {
+	value: u64;
+	bound: u64;
+	trials: Vec<Indivisible>;
+} where {
+	fact big = self.value >= 2;
+	fact tried = forall(i: Integer) where 0 <= i && i < self.trials.len {
+		self.trials[i].n == self.value && self.trials[i].d == i + 2
+	};
+	fact counted = self.bound == self.trials.len + 2;
+	fact enough = self.bound * self.bound > self.value;
+};
+
+impl CertifiedPrime {
+	fn of(value: u64) -> Option<CertifiedPrime> {
+		if value < 2 {
+			return Option::None();
+		}
+		let trials = Vec<Indivisible>::new();
+		let d: u64 = 2;
+		fact counted = d == trials.len + 2;
+		fact tried = forall(i: Integer) where 0 <= i && i < trials.len {
+			trials[i].n == value && trials[i].d == i + 2
+		};
+		while true {
+			let quotient = value / d;
+			if d > quotient {
+				fact past = d * (d - quotient - 1) >= 0;
+				return Option::Some(CertifiedPrime { value: value, bound: d, trials: trials });
+			}
+			let trial = Indivisible::of(value, d);
+			if trial is None || d == u64::MAX {
+				return Option::None();
+			}
+			trials.push(trial as Some);
+			d += 1;
+		}
+		Option::None()
+	}
+}
+
+fn main() {
+	let written: Prime = 97;
+	print("{written.into_u64()} is prime, judged while compiling\\n");
+	let big = CertifiedPrime::of(1000000007);
+	if big is Some {
+		let certified = big as Some;
+		print("{certified.value} is prime by {certified.trials.len} witnesses\\n");
+	}
+	print("1000000008 certified: {CertifiedPrime::of(1000000008) is Some}\\n");
+}
+`,
+          output: `97 is prime, judged while compiling
+1000000007 is prime by 31621 witnesses
+1000000008 certified: false
+`,
+          change: "Write `let written: Prime = 91;`",
+          twin: `/// No number from 2 to \`d\` divides \`n\`.
+prop coprime_below(n, d) = d < 2 || (n % d != 0 && coprime_below(n, d - 1));
+
+/// A prime of any size: no number from 2 up to one below it divides it. A proposition divides only
+/// by a constant, so this holds only of a literal, which the compiler judges by unfolding.
+type Prime = u64 where self >= 2 && coprime_below(self, self - 1);
+
+impl Prime {
+	method below() -> u64 {
+		self.into_u64() - 1
+	}
+}
+
+/// \`d\` does not divide \`n\`: \`n\` is \`quotient\` whole \`d\`s and a \`rest\` between 1 and \`d - 1\`.
+type Indivisible = struct {
+	n: u64;
+	d: u64;
+	quotient: u64;
+	rest: u64;
+} where {
+	fact leaves = self.n == self.quotient * self.d + self.rest
+		&& 0 < self.rest
+		&& self.rest < self.d;
+};
+
+impl Indivisible {
+	fn of(n: u64, d: u64) -> Option<Indivisible>
+		ensures result is Some => (result as Some).n == n && (result as Some).d == d
+		where d != 0
+	{
+		let quotient = n / d;
+		let rest = n - quotient * d;
+		if rest == 0 {
+			return Option::None();
+		}
+		Option::Some(Indivisible { n: n, d: d, quotient: quotient, rest: rest })
+	}
+}
+
+/// A prime of any size carrying its proof: for each \`d\` from 2 while \`d * d\` is at most the value,
+/// the \`Indivisible\` that shows \`d\` leaves it a remainder. A divisor past the square root would
+/// pair with one below it, so these are all the trials there are.
+type CertifiedPrime = struct {
+	value: u64;
+	bound: u64;
+	trials: Vec<Indivisible>;
+} where {
+	fact big = self.value >= 2;
+	fact tried = forall(i: Integer) where 0 <= i && i < self.trials.len {
+		self.trials[i].n == self.value && self.trials[i].d == i + 2
+	};
+	fact counted = self.bound == self.trials.len + 2;
+	fact enough = self.bound * self.bound > self.value;
+};
+
+impl CertifiedPrime {
+	fn of(value: u64) -> Option<CertifiedPrime> {
+		if value < 2 {
+			return Option::None();
+		}
+		let trials = Vec<Indivisible>::new();
+		let d: u64 = 2;
+		fact counted = d == trials.len + 2;
+		fact tried = forall(i: Integer) where 0 <= i && i < trials.len {
+			trials[i].n == value && trials[i].d == i + 2
+		};
+		while true {
+			let quotient = value / d;
+			if d > quotient {
+				fact past = d * (d - quotient - 1) >= 0;
+				return Option::Some(CertifiedPrime { value: value, bound: d, trials: trials });
+			}
+			let trial = Indivisible::of(value, d);
+			if trial is None || d == u64::MAX {
+				return Option::None();
+			}
+			trials.push(trial as Some);
+			d += 1;
+		}
+		Option::None()
+	}
+}
+
+fn main() {
+	let written: Prime = 91;
+	print("{written.into_u64()} is prime, judged while compiling\\n");
+	let big = CertifiedPrime::of(1000000007);
+	if big is Some {
+		let certified = big as Some;
+		print("{certified.value} is prime by {certified.trials.len} witnesses\\n");
+	}
+	print("1000000008 certified: {CertifiedPrime::of(1000000008) is Some}\\n");
+}
+`,
+          twinRefusal: `main.evg:85:23: this literal breaks the \`where\` of \`Prime\`: \`coprime_below(91, 90)\` is false
+`,
+        },
+      },
+    ],
+  },
+  {
+    id: "square",
+    title: "A square that knows its root",
+    intro: "`SquareOf<Other: three>` is a number that is the square of whatever `three` holds, a value the program names while it runs, and `root(three, nine)` reads the root back off the type. The type names the value `three` held when the square was made. `Square::forgotten` is the honest way out: it gives the root up and keeps only `is_square`, which an erased lemma, `found`, proves from it at no run-time cost. `Square::of` checks a number met at run time by Newton's method, and the same lemma turns the check into the proof. Rust's types cannot mention a run-time value at all.",
+    parts: [
+      {
+        prose: "Write to `three` after the square is made and the old square no longer matches it: the refusal names two `three`s, the one the square was made from and the one there is now.",
+        program: {
+          source: `/// Some number from \`r\` up squares to \`n\`: the search for a root climbs while the square is below.
+prop square_from(n, r) = r * r == n || (r * r < n && square_from(n, r + 1));
+/// \`n\` is a perfect square: some whole number squares to it.
+prop is_square(n) = square_from(n, 0);
+
+/// Any perfect square: some whole number squares to it, said with no root in sight.
+type Square = u64 where is_square(self);
+
+/// A number that is the square of \`Other\`, a value the program names when it runs.
+type SquareOf<Other: ideal u64> = u64 where self == Other * Other;
+
+/// The root of a square of \`n\`, read off its type.
+fn root(n: u64, of: SquareOf<Other: n>) -> u64 ensures result * result == of.into_u64() {
+	n
+}
+
+/// A root found at \`r\` is a root found climbing from 0: every rung below \`r\` squares below \`n\`.
+fn found(r: u64, n: u64) where r * r <= n && square_from(n, r) ensures square_from(n, 0) {
+	if r == 0 {
+		return;
+	}
+	found(r - 1, n);
+}
+
+/// The whole square root of \`n\`, by Newton's steps down from \`n\`.
+fn newton_root(n: u64) -> u64 {
+	if n < 2 {
+		return n;
+	}
+	let r = n;
+	let next = (r + n / r) / 2;
+	while next < r && next > 0 {
+		r = next;
+		next = (r + n / r) / 2;
+	}
+	r
+}
+
+impl Square {
+	/// \`n\`, if its root squares back to it.
+	fn of(n: u64) -> Option<Square> {
+		let r = newton_root(n);
+		let square = r.checked_mul(r);
+		if square is None || (square as Some) != n {
+			return Option::None();
+		}
+		found(r, n);
+		Option::Some(Square(n))
+	}
+
+	/// The square of \`k\`, forgetting \`k\`: the root its type names is the one \`is_square\` wants.
+	fn forgotten(k: u64, of: SquareOf<Other: k>) -> Square {
+		let n = of.into_u64();
+		found(k, n);
+		Square(n)
+	}
+}
+
+fn main() {
+	let sixteen: Square = 16;
+	let three: u64 = 3;
+	let nine: SquareOf<Other: three> = 9;
+	print("{sixteen.into_u64()}, and {nine.into_u64()} has root {root(three, nine)}\\n");
+	let any = Square::forgotten(three, nine);
+	print(
+		"{any.into_u64()} with its root forgotten; 1000000 by Newton: {Square::of(1000000) is Some}\\n"
+	);
+}
+`,
+          output: `16, and 9 has root 3
+9 with its root forgotten; 1000000 by Newton: true
+`,
+          change: "Write `three = 4;` after the square is made",
+          twin: `/// Some number from \`r\` up squares to \`n\`: the search for a root climbs while the square is below.
+prop square_from(n, r) = r * r == n || (r * r < n && square_from(n, r + 1));
+/// \`n\` is a perfect square: some whole number squares to it.
+prop is_square(n) = square_from(n, 0);
+
+/// Any perfect square: some whole number squares to it, said with no root in sight.
+type Square = u64 where is_square(self);
+
+/// A number that is the square of \`Other\`, a value the program names when it runs.
+type SquareOf<Other: ideal u64> = u64 where self == Other * Other;
+
+/// The root of a square of \`n\`, read off its type.
+fn root(n: u64, of: SquareOf<Other: n>) -> u64 ensures result * result == of.into_u64() {
+	n
+}
+
+/// A root found at \`r\` is a root found climbing from 0: every rung below \`r\` squares below \`n\`.
+fn found(r: u64, n: u64) where r * r <= n && square_from(n, r) ensures square_from(n, 0) {
+	if r == 0 {
+		return;
+	}
+	found(r - 1, n);
+}
+
+/// The whole square root of \`n\`, by Newton's steps down from \`n\`.
+fn newton_root(n: u64) -> u64 {
+	if n < 2 {
+		return n;
+	}
+	let r = n;
+	let next = (r + n / r) / 2;
+	while next < r && next > 0 {
+		r = next;
+		next = (r + n / r) / 2;
+	}
+	r
+}
+
+impl Square {
+	/// \`n\`, if its root squares back to it.
+	fn of(n: u64) -> Option<Square> {
+		let r = newton_root(n);
+		let square = r.checked_mul(r);
+		if square is None || (square as Some) != n {
+			return Option::None();
+		}
+		found(r, n);
+		Option::Some(Square(n))
+	}
+
+	/// The square of \`k\`, forgetting \`k\`: the root its type names is the one \`is_square\` wants.
+	fn forgotten(k: u64, of: SquareOf<Other: k>) -> Square {
+		let n = of.into_u64();
+		found(k, n);
+		Square(n)
+	}
+}
+
+fn main() {
+	let sixteen: Square = 16;
+	let three: u64 = 3;
+	let nine: SquareOf<Other: three> = 9;
+	three = 4;
+	print("{sixteen.into_u64()}, and {nine.into_u64()} has root {root(three, nine)}\\n");
+	let any = Square::forgotten(three, nine);
+	print(
+		"{any.into_u64()} with its root forgotten; 1000000 by Newton: {Square::of(1000000) is Some}\\n"
+	);
+}
+`,
+          twinRefusal: `main.evg:64:75: expected \`SquareOf<Other: three>\`, found \`SquareOf<Other: three>\`: the two name different values, because the one named was replaced or declared again
+`,
+        },
+      },
+    ],
+  },
+  {
+    id: "even",
+    title: "Proven when it is made",
+    intro: "`Even` is defined by two propositions that call each other, with no division in sight. `next` adds 2 and its `ensures` carries the fact through the arithmetic: the compiler unfolds `even(n + 2)` twice, back to `even(n)`, which `self` already holds. What it cannot know on its own is that `n + 2` fits in a `u64`, so the `where` says so, and `zero.next().next()` is proven 4 with nothing checked when it runs.",
+    parts: [
+      {
+        program: {
+          source: `prop even(n) = n == 0 || (n > 0 && odd(n - 1));
+prop odd(n) = n > 0 && even(n - 1);
+
+type Even = u64 where even(self);
+
+impl Even {
+	/// The even number two past this one: two flips land back on even.
+	method next() -> Even
+		where self.into_u64() < u64::MAX - 1
+		ensures result.into_u64() == self.into_u64() + 2
+	{
+		Even(self.into_u64() + 2)
+	}
+}
+
+fn main() {
+	let zero: Even = 0;
+	print("{zero.next().next().into_u64()}\\n");
+}
+`,
+          output: `4
+`,
+          change: "Take the `where` off `next`",
+          twin: `prop even(n) = n == 0 || (n > 0 && odd(n - 1));
+prop odd(n) = n > 0 && even(n - 1);
+
+type Even = u64 where even(self);
+
+impl Even {
+	/// The even number two past this one: two flips land back on even.
+	method next() -> Even ensures result.into_u64() == self.into_u64() + 2 {
+		Even(self.into_u64() + 2)
+	}
+}
+
+fn main() {
+	let zero: Even = 0;
+	print("{zero.next().next().into_u64()}\\n");
+}
+`,
+          twinRefusal: `main.evg:9:3: cannot prove the \`where\` of \`Even\`; the operation at main.evg:9:24 may not fit in \`u64\`, and then nothing is known of its result
+`,
+        },
+      },
+    ],
+  },
+  {
+    id: "collatz",
+    title: "Open mathematics, within a budget",
+    intro: "Whether every Collatz walk reaches 1 is unknown, so no type can promise it. `ReachesOne` asks a question that can be settled: does the walk reach 1 within a thousand steps? Each unfolding of `reaches` is one step of the walk, and the compiler walks it while compiling: from 27 it climbs to 9232 and comes down in 111 steps.",
+    parts: [
+      {
+        program: {
+          source: `/// The Collatz walk from \`n\` comes down to 1 within \`k\` steps.
+prop reaches(n, k) = n == 1
+	|| (k > 0
+		&& ((n % 2 == 0 && reaches(n / 2, k - 1)) || (n % 2 == 1 && reaches(3 * n + 1, k - 1))));
+
+/// A number whose Collatz walk comes down to 1 within a thousand steps.
+type ReachesOne = u64 where reaches(self, 1000);
+
+fn main() {
+	let written: ReachesOne = 27;
+	print("{written.into_u64()}\\n");
+}
+`,
+          output: `27
+`,
+          change: "Give the budget a hundred steps",
+          twin: `/// The Collatz walk from \`n\` comes down to 1 within \`k\` steps.
+prop reaches(n, k) = n == 1
+	|| (k > 0
+		&& ((n % 2 == 0 && reaches(n / 2, k - 1)) || (n % 2 == 1 && reaches(3 * n + 1, k - 1))));
+
+/// A number whose Collatz walk comes down to 1 within a hundred steps.
+type ReachesOne = u64 where reaches(self, 100);
+
+fn main() {
+	let written: ReachesOne = 27;
+	print("{written.into_u64()}\\n");
+}
+`,
+          twinRefusal: `main.evg:10:28: this literal breaks the \`where\` of \`ReachesOne\`: \`reaches(27, 100)\` is false
 `,
         },
       },

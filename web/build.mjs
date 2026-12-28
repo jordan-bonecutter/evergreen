@@ -56,6 +56,24 @@ carried.writeBigUInt64LE(BigInt(bundle.length), bundle.length);
 carried.writeBigUInt64LE(0x4C444E5542475645n, bundle.length + 8);
 writeFileSync(path.join(dist, 'evergreen-library.bin'), carried);
 
+// The standard library's reference, made by examples/docs from this very tree; its check fails the
+// build when a page or link is broken. Each page gains a way back to the site beside its brand.
+run(path.join(root, 'examples/docs/check.sh'), compiler);
+cpSync(path.join(root, 'build/docs'), path.join(dist, 'std'), { recursive: true });
+for (const [folder, back] of [['std', '../'], ['std/src', '../../']]) {
+  for (const name of readdirSync(path.join(dist, folder)).filter(name => name.endsWith('.html'))) {
+    const page = path.join(dist, folder, name);
+    const text = readFileSync(page, 'utf8');
+    const marked = text.replace(/(<a class="brand" href="[^"]*">Evergreen <span>std<\/span><\/a>)/, `$1<a class="site-back" href="${back}">← evergreenlang.net</a>`);
+    if (marked === text) throw new Error(`${folder}/${name} no longer has the brand link the site's way back follows`);
+    writeFileSync(page, marked);
+  }
+}
+writeFileSync(path.join(dist, 'std/style.css'), `${readFileSync(path.join(dist, 'std/style.css'), 'utf8')}
+.site-back { margin-left: 1.25rem; font-size: .85rem; opacity: .75; color: inherit; text-decoration: none; }
+.site-back:hover { opacity: 1; text-decoration: underline; }
+`);
+
 // Crop only the SVG page bounds; preserve the original drawing and its colors.
 const logo = readFileSync(path.join(root, 'logo.svg'), 'utf8')
   .replace('viewBox="0 0 210 297"', 'viewBox="20 28 160 222"');
