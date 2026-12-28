@@ -128,7 +128,7 @@ fn push_within(items: &mut Vec<u64>, value: u64)
 }
 ```
 
-**`Rc` with no `trustme`.** `std/rc.evg` is ordinary Evergreen. Its one fact,
+**`Rc` with no `trustme`.** `std/mem/rc.evg` is ordinary Evergreen. Its one fact,
 `count_is_accurate`, ties the stored count to `share_count(self.payload)`, the
 handles the compiler sees, and `clone` and `drop` each prove their own step:
 
