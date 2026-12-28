@@ -4794,8 +4794,8 @@ impl Evaluator {
 	}
 
 	/// The argument `node` for a parameter of type `wanted`: a template when `wanted` is one, a
-	/// list or tuple literal taken item by item when `wanted` holds a template, so a tuple of ideal
-	/// values is made of the tuple type `wanted` names; otherwise its value.
+	/// list or tuple literal taken item by item when `wanted` holds a template or a tuple, so a
+	/// tuple of ideal values is made of the tuple type `wanted` names; otherwise its value.
 	mut method& shaped_argument(node: usize, wanted: usize, home: usize, scope: usize) -> Value {
 		let found = *self.tree.nodes.try_index(node).or_panic();
 		let shape = *self.tree.nodes.try_index(wanted).or_panic();
@@ -4805,7 +4805,7 @@ impl Evaluator {
 			}
 			return self.argument(node, scope);
 		}
-		if !self.holds_template(wanted) {
+		if !self.holds_template(wanted) && !self.holds_tuple(wanted) {
 			return self.argument(node, scope);
 		}
 		if shape.kind == CALL
@@ -4844,6 +4844,18 @@ impl Evaluator {
 			return made;
 		}
 		self.argument(node, scope)
+	}
+
+	/// Whether the type written at `node` is a tuple or a list of them, whose literal is taken
+	/// item by item, as ideal values, the way a template's is.
+	method& holds_tuple(node: usize) -> bool {
+		let found = *self.tree.nodes.try_index(node).or_panic();
+		if found.kind == LITERAL {
+			return true;
+		}
+		found.kind == CALL
+			&& self.tree.count(Call::of(&found).arguments) == 1
+			&& self.holds_tuple(self.binding(Call::of(&found).arguments, 0).value)
 	}
 
 	/// Whether the type written at `node` names `template` inside it.
