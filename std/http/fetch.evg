@@ -6,7 +6,7 @@ use std::http::connection::BUFFER;
 use std::http::head::is_token;
 use std::http::head::is_value;
 use std::http::headers::Headers;
-use std::http::http_error::HttpError;
+use std::http::http_wire_error::HttpWireError;
 use std::http::limits::Limits;
 use std::http::request::Request;
 use std::http::response::Response;
@@ -105,9 +105,9 @@ impl Fetch {
 		fetch
 	}
 
-	/// Caps the response's head and body at `limits`; without it they are `Limits::usual()`, 1 MiB of head and 64 MiB of body. A `Content-Length` over the cap fails before the body is read, and otherwise reading stops at the first byte past it; the error is the `HttpError` `HEAD_TOO_LARGE` or `BODY_TOO_LARGE`.
+	/// Caps the response's head and body at `limits`; without it they are `Limits::usual()`, 1 MiB of head and 64 MiB of body. A `Content-Length` over the cap fails before the body is read, and otherwise reading stops at the first byte past it; the error is the `HttpWireError` `HeadTooLarge` or `BodyTooLarge`.
 	method limits(limits: Limits) -> Self {
-		self.parser.limits = limits;
+		self.parser.limit(limits);
 		self
 	}
 
@@ -186,7 +186,7 @@ fn fetch(link: str, headers: Headers, roots: Rc(Roots)) -> Fetch {
 /// One `method` request for an `http://` or `https://` `link`, `body` sent with its `Content-Length`; `headers` go out after `Host` and `Connection: close`, replacing either. A method or header that is not a token, or a value holding a control byte, is refused before connecting, as is `CONNECT`, whose answer is a tunnel and not a response; a `HEAD` reads no body.
 fn request(method: str, link: str, headers: Headers, body: str, roots: Rc(Roots)) -> Fetch {
 	if !is_token(method) {
-		return Fetch::failed(TransferError::Http(HttpError::BadStartLine()));
+		return Fetch::failed(TransferError::Http(HttpWireError::BadStartLine()));
 	}
 	if method == "CONNECT" {
 		return Fetch::failed(TransferError::Tunnel());
@@ -195,7 +195,7 @@ fn request(method: str, link: str, headers: Headers, body: str, roots: Rc(Roots)
 		if !is_token(headers.fields[at].name.as_str())
 			|| !is_value(headers.fields[at].value.as_str())
 		{
-			return Fetch::failed(TransferError::Http(HttpError::BadHeader()));
+			return Fetch::failed(TransferError::Http(HttpWireError::BadHeader()));
 		}
 	}
 	let parsed = Url::parse(link);

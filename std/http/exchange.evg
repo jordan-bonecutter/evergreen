@@ -1,88 +1,86 @@
 use std::buf_reader::BufReader;
+use std::http::event_handler::EventHandler;
 use std::http::handler::Handler;
+use std::http::http_wire_error::HttpWireError;
 use std::http::limits::Limits;
 use std::http::request::Request;
-use std::http::request_parser::RequestParser;
+use std::http::request_collector::RequestCollector;
 use std::http::response::Response;
-use std::http::response_parser::ResponseParser;
+use std::http::response_collector::ResponseCollector;
+use std::http::session::Session;
 use std::http::transfer_error::TransferError;
-use std::result::Result;
+use std::http::want::Want;
+use std::io_error::IoError;
 use std::read::Read;
+use std::result::Result;
 use std::write::Write;
 
-fn read_request<S: Read>(
+/// Meets what `session` wants of the connection `reader` reads: its unsent bytes written, or
+/// the next bytes read and handed to it, telling it when the peer closed.
+fn serve_want<S: Read + Write>(
 	reader: &mut BufReader<S>,
-	limits: Limits,
-) -> Result<Option<Request>, TransferError> {
-	let parser = RequestParser::new(limits);
-	while parser.needs_more() {
-		if reader.buffered().len == 0 {
-			let filled = reader.fill();
-			if filled is Err {
-				return Result::Err(TransferError::Io((filled as Err)));
-			}
-			if (filled as Ok) == 0 && !parser.has_started() {
-				return Result::Ok(Option<Request>::None());
-			}
-			if reader.buffered().len == 0 {
-				parser.end();
-			}
+	session: &mut Session,
+	want: Want,
+) -> Option<IoError> {
+	if want is Send {
+		let failed = reader.source.write_all(session.unsent());
+		session.sent(session.unsent().len);
+		return failed;
+	}
+	if reader.buffered().len == 0 {
+		let filled = reader.fill();
+		if filled is Err {
+			return Option::Some(filled as Err);
 		}
-		reader.consume(parser.feed(reader.buffered()));
 	}
-	let parsed = parser.finish();
-	if parsed is Err {
-		return Result::Err(TransferError::Http((parsed as Err)));
+	if reader.buffered().len == 0 {
+		session.peer_closed();
 	}
-	Result::Ok(Option<Request>::Some(parsed as Ok))
+	session.received(reader.buffered());
+	reader.consume(reader.buffered().len);
+	Option::None()
 }
 
-fn read_response<S: Read>(
-	reader: &mut BufReader<S>,
-	limits: Limits,
-	to_head: bool,
-) -> Result<Response, TransferError> {
-	let parser = ResponseParser::new(limits, to_head);
-	while parser.needs_more() {
-		if reader.buffered().len == 0 {
-			let filled = reader.fill();
-			if filled is Err {
-				return Result::Err(TransferError::Io((filled as Err)));
-			}
-			if reader.buffered().len == 0 {
-				parser.end();
-			}
-		}
-		reader.consume(parser.feed(reader.buffered()));
-	}
-	let parsed = parser.finish();
-	if parsed is Err {
-		return Result::Err(TransferError::Http((parsed as Err)));
-	}
-	Result::Ok(parsed as Ok)
-}
-
+/// Sends `request` over `reader`'s connection and reads the response to it.
 fn send<S: Read + Write>(
 	reader: &mut BufReader<S>,
 	request: &Request,
 	limits: Limits,
 ) -> Result<Response, TransferError> {
-	let bytes = String::new();
-	request.write_to(&mut bytes);
-	let failed = reader.source.write_all(bytes.as_str());
-	if failed is Some {
-		return Result::Err(TransferError::Io(failed as Some));
+	let session = Session::client(limits);
+	let sent = request.send(&mut session);
+	if sent is Err {
+		return Result::Err(TransferError::Http(sent as Err));
 	}
-	read_response<S>(reader, limits, request.method.as_str() == "HEAD")
-}
-
-fn answer<S: Read + Write>(reader: &mut BufReader<S>, response: &Response, to_head: bool) -> bool {
-	let bytes = String::new();
-	response.write_head(&mut bytes);
-	if !to_head {
-		response.write_body(&mut bytes);
+	let collector = ResponseCollector::new();
+	while true {
+		let next = session.next();
+		if next is Err {
+			return Result::Err(TransferError::Http(next as Err));
+		}
+		match next as Ok {
+			Again(want) => {
+				let failed = serve_want<S>(reader, &mut session, want);
+				if failed is Some {
+					return Result::Err(TransferError::Io(failed as Some));
+				}
+			}
+			Done(event) => {
+				if event is None {
+					return Result::Err(TransferError::Http(HttpWireError::EndedEarly()));
+				}
+				let added = collector.add(event as Some);
+				if added is Err {
+					return Result::Err(TransferError::Http(added as Err));
+				}
+				let response = added as Ok;
+				if response is Some {
+					return Result::Ok(response as Some);
+				}
+			}
+		}
 	}
-	(reader.source.write_all(bytes.as_str()) is None)
+	panic("a loop that never ends was left")
 }
 
 fn refusal(error: TransferError) -> Response {
@@ -92,31 +90,93 @@ fn refusal(error: TransferError) -> Response {
 	response
 }
 
+/// Answers `request` with what `handler` makes of it, closing the connection after when either
+/// says so.
+fn answer<H: Handler>(session: &mut Session, handler: &mut H, request: &Request) -> bool {
+	let response = handler.handle(request);
+	if !request.keeps_alive() || !response.keeps_alive() {
+		response.headers.set("Connection", "close");
+	}
+	response.send(session) is Ok
+}
+
+/// Serves the requests coming over `reader`'s connection one after another with `handler`,
+/// a server's `Session` folding each into a `Request`, until the connection closes or a message
+/// is malformed, which is refused. Gives how many bytes came that no request used.
 fn serve_connection<S: Read + Write, H: Handler>(
 	reader: &mut BufReader<S>,
 	handler: &mut H,
 	limits: Limits,
-) {
-	let open = true;
-	while open {
-		let read = read_request<S>(reader, limits);
-		if read is Err {
-			let error = (read as Err);
-			if error is Http {
-				answer<S>(reader, &refusal(error), false);
+) -> usize {
+	let session = Session::server(limits);
+	let collector = RequestCollector::new();
+	while true {
+		let next = session.next();
+		if next is Err {
+			refusal(TransferError::Http(next as Err)).send(&mut session);
+			serve_want<S>(reader, &mut session, Want::Send());
+			return session.unread();
+		}
+		match next as Ok {
+			Again(want) => {
+				if serve_want<S>(reader, &mut session, want) is Some {
+					return session.unread();
+				}
 			}
-			return;
+			Done(event) => {
+				if event is None {
+					return session.unread();
+				}
+				let request = collector.add(event as Some);
+				if request is Some && !answer<H>(&mut session, handler, &(request as Some)) {
+					return session.unread();
+				}
+			}
 		}
-		let asked = read as Ok;
-		if asked is None {
-			return;
-		}
-		let request = asked as Some;
-		let response = handler.handle(&request);
-		open = request.keeps_alive() && response.keeps_alive();
-		if !open {
-			response.headers.set("Connection", "close");
-		}
-		open = answer<S>(reader, &response, request.method.as_str() == "HEAD") && open;
 	}
+	panic("a loop that never ends was left")
+}
+
+/// Serves the requests coming over `reader`'s connection with `handler`, which takes each event
+/// as it comes and sends its responses in pieces; a malformed message is refused, and a handler
+/// failing to send closes the connection. Gives how many bytes came that no request used.
+fn serve_events<S: Read + Write, H: EventHandler>(
+	reader: &mut BufReader<S>,
+	handler: &mut H,
+	limits: Limits,
+) -> usize {
+	let session = Session::server(limits);
+	while true {
+		let next = session.next();
+		if next is Err {
+			refusal(TransferError::Http(next as Err)).send(&mut session);
+			serve_want<S>(reader, &mut session, Want::Send());
+			return session.unread();
+		}
+		match next as Ok {
+			Again(want) => {
+				if serve_want<S>(reader, &mut session, want) is Some {
+					return session.unread();
+				}
+			}
+			Done(event) => {
+				if event is None {
+					return session.unread();
+				}
+				handler.take(event as Some);
+				let more = true;
+				while more {
+					let replied = handler.reply(&mut session);
+					if replied is Err {
+						return session.unread();
+					}
+					more = replied as Ok;
+					if more && serve_want<S>(reader, &mut session, Want::Send()) is Some {
+						return session.unread();
+					}
+				}
+			}
+		}
+	}
+	panic("a loop that never ends was left")
 }

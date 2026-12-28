@@ -1,0 +1,42 @@
+use std::http::event::Event;
+use std::http::request::Request;
+
+/// A whole `Request` folded from a session's events: its body gathered from the chunks, its
+/// trailers dropped.
+type RequestCollector = struct {
+	request: Option<Request>;
+};
+
+impl RequestCollector {
+	fn new() -> Self {
+		Self { request: Option<Request>::None() }
+	}
+
+	/// Adds `event` to the request being collected, and gives the request at `Ended`.
+	mut method& add(event: Event) -> Option<Request> {
+		match event {
+			Began(start) => {
+				let request = Request::new(*start.0.base(), start.1);
+				request.minor = start.2.minor();
+				self.request = Option<Request>::Some(request);
+			}
+			Header(field) => {
+				if self.request is Some {
+					(&mut self.request as Some).headers.add(field.0, field.1);
+				}
+			}
+			Chunk(bytes) => {
+				if self.request is Some {
+					(&mut self.request as Some).body.push_str(bytes);
+				}
+			}
+			Trailer(field) => {}
+			Ended => {
+				if self.request is Some {
+					return Option::Some(self.request.take());
+				}
+			}
+		}
+		Option::None()
+	}
+}

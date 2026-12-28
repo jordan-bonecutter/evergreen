@@ -47,10 +47,25 @@ impl<F, R> Executor<F, R> {
 			task.arm(key, &mut self.timers);
 		}
 		self.context.register(&mut self.reactor);
-		if ready is Some {
-			self.tasks.remove(key);
-		}
 		ready
+	}
+
+	/// The next woken task's value, `None` once every task is done; the task that gave it is
+	/// still filed under `key`.
+	mut method& turn() -> Option<(Task, F::Out)> {
+		while self.tasks.len() != 0 {
+			if self.next >= self.woken.len {
+				self.gather(self.context.until(self.timers.first()));
+			} else {
+				self.next += 1;
+				let key = self.woken[self.next - 1];
+				let ready = self.poll(key);
+				if ready is Some {
+					return Option::Some((key, ready as Some));
+				}
+			}
+		}
+		Option::None()
 	}
 
 	mut method& expire() {
@@ -76,18 +91,9 @@ impl<F, R> Executor<F, R> {
 	}
 
 	mut method& next() -> Option<F::Out> {
-		while self.tasks.len() != 0 {
-			if self.next >= self.woken.len {
-				self.gather(self.context.until(self.timers.first()));
-			} else {
-				self.next += 1;
-				let ready = self.poll(self.woken[self.next - 1]);
-				if ready is Some {
-					return ready;
-				}
-			}
-		}
-		Option::None()
+		let (key, out) = self.turn()?;
+		self.tasks.remove(key);
+		Option::Some(out)
 	}
 
 	mut method& ready() -> Option<F::Out> {
@@ -98,8 +104,10 @@ impl<F, R> Executor<F, R> {
 				gathered = true;
 			} else {
 				self.next += 1;
-				let ready = self.poll(self.woken[self.next - 1]);
+				let key = self.woken[self.next - 1];
+				let ready = self.poll(key);
 				if ready is Some {
+					self.tasks.remove(key);
 					return ready;
 				}
 			}

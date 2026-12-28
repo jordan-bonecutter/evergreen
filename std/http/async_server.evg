@@ -1,20 +1,18 @@
-use std::async::executor::Executor;
-use std::async::either::Either;
-use std::epoll::accept::Accept;
-use std::epoll::accept::accept;
+use std::async::spawning::Spawning;
 use std::epoll::Epoll;
 use std::epoll::listener::Listener;
-use std::epoll::stream::Stream;
-use std::http::connection::Connection;
 use std::http::handler::Handler;
 use std::http::limits::Limits;
-use std::http::request::Request;
-use std::http::serving::Serving;
+use std::http::served::Served;
+use std::http::server_task::ServerTask;
 use std::http::serving::serving;
 use std::io_error::IoError;
-use std::result::Result;
 use std::time::duration::Nanoseconds;
 
+/// Serves every connection `listener` accepts with `handler` on one thread: the accept loop is
+/// a task spawning one task per connection, each folding its session's events into requests
+/// answered here. At most `most` tasks run at once; each connection closes after `idle` without
+/// progress. Returns the error accepting gave once nothing else is running.
 fn serve_async<H: Handler>(
 	listener: Listener,
 	handler: &mut H,
@@ -26,41 +24,33 @@ fn serve_async<H: Handler>(
 	if made is Err {
 		return made as Err;
 	}
-	let executor = Executor<Either<Accept, Serving>, Epoll>::new((made as Ok));
-	let parked = Option<Listener>::None();
-	executor.spawn(Either<Accept, Serving>::Left(accept(listener)));
-	let failed = Option<IoError>::None();
-	while failed is None {
-		let event = executor.next().expect("a server always has a task or has returned");
-		if event is Left {
-			let (listener, accepted) = event as Left;
-			if accepted is Err && executor.len() == 0 {
-				failed = Option<IoError>::Some(accepted as Err);
-				continue;
-			}
-			if accepted is Ok && executor.len() + 1 < most {
-				executor.spawn(Either<Accept, Serving>::Left(accept(listener)));
-			} else {
-				parked = Option<Listener>::Some(listener);
-			}
-			if accepted is Ok {
-				executor.spawn(
-					Either<Accept, Serving>::Right(
-						serving(Connection::new((accepted as Ok), limits, idle))
-					)
-				);
-			}
-		} else {
-			let asked = event as Right;
-			if asked is Some {
-				let (connection, request) = asked as Some;
+	let executor = Spawning<ServerTask, Epoll, Served>::new(made as Ok);
+	executor.spawn(ServerTask::accepting(listener, limits, idle, most.max(2) - 1));
+	let full = Option<Listener>::None();
+	while true {
+		let served = executor.next().expect("a server always has a task or has returned");
+		match served {
+			Asked(asked) => {
+				let (connection, request) = asked;
 				connection.answer(&request, handler.handle(&request));
-				executor.spawn(Either<Accept, Serving>::Right(serving(connection)));
+				executor.spawn(ServerTask::Serving(serving(connection)));
 			}
-			if parked is Some && executor.len() < most {
-				executor.spawn(Either<Accept, Serving>::Left(accept(parked.take())));
+			Parted => {}
+			Full(listener) => {
+				full = Option<Listener>::Some(listener);
+			}
+			Refused(refused) => {
+				let (listener, error) = refused;
+				if executor.len() == 0 {
+					return error;
+				}
+				full = Option<Listener>::Some(listener);
 			}
 		}
+		if full is Some && executor.len() < most {
+			let room = (most - executor.len()).max(2) - 1;
+			executor.spawn(ServerTask::accepting(full.take(), limits, idle, room));
+		}
 	}
-	failed as Some
+	panic("a loop that never ends was left")
 }

@@ -1,0 +1,151 @@
+use std::buf_reader::BufReader;
+use std::http::event::Event;
+use std::http::event_handler::EventHandler;
+use std::http::exchange::serve_events;
+use std::http::http_wire_error::HttpWireError;
+use std::http::limits::Limits;
+use std::http::method::Method;
+use std::http::session::Session;
+use std::http::version::Version;
+use std::io_error::IoError;
+use std::read::Read;
+use std::result::Result;
+use std::write::Write;
+
+const READ: usize = 1 << 14;
+const UPLOAD: usize = 1 << 23;
+const DOWNLOAD: usize = 1 << 20;
+const PIECE: usize = 1 << 16;
+
+/// A connection in memory: what the client sent, read `READ` bytes at a time, and a count of
+/// what the server wrote, with its first bytes kept to show.
+type Wire = struct {
+	arriving: String;
+	at: usize;
+	sent: usize;
+	start: String;
+};
+
+impl Read for Wire {
+	mut method& read(
+		into: &mut array_head(u8, n: ideal room),
+		room: usize,
+	) -> Result<usize, IoError> {
+		let arriving = self.arriving.as_str().after(self.at.min(self.arriving.len()));
+		let count = READ.min(room).min(arriving.len);
+		for i in 0..count {
+			into[i] = arriving.data[i];
+		}
+		self.at += count;
+		Result::Ok(count)
+	}
+}
+
+impl Write for Wire {
+	mut method& write(bytes: str) -> Result<usize, IoError> {
+		let kept = (120 - self.start.len().min(120)).min(bytes.len);
+		self.start.push_str(bytes.slice(0, kept));
+		self.sent += bytes.len;
+		Result::Ok(bytes.len)
+	}
+}
+
+/// Counts each request's body as it passes and answers with `DOWNLOAD` bytes sent `PIECE` at a
+/// time, never holding either body.
+type Tally = struct {
+	chunks: usize;
+	bytes: usize;
+	trailers: usize;
+	held: usize;
+	left: Option<usize>;
+	piece: String;
+};
+
+impl EventHandler for Tally {
+	mut method& take(event: Event) {
+		match event {
+			Began(start) => {
+				print("{*start.0.base()} {start.1}\n");
+				self.chunks = 0;
+				self.bytes = 0;
+				self.trailers = 0;
+			}
+			Header(field) => {}
+			Chunk(bytes) => {
+				self.chunks += 1;
+				self.bytes += bytes.len;
+			}
+			Trailer(field) => {
+				self.trailers += 1;
+			}
+			Ended => {
+				print("  {self.chunks} chunks, {self.bytes} bytes, {self.trailers} trailers\n");
+				self.left = Option<usize>::Some(DOWNLOAD);
+			}
+		}
+	}
+
+	mut method& reply(session: &mut Session) -> Result<bool, HttpWireError> {
+		self.held = self.held.max(session.held());
+		if self.left is None {
+			return Result::Ok(false);
+		}
+		let left = self.left as Some;
+		if left == DOWNLOAD {
+			session.send(Event::Began((Method("GET"), "200 OK", Version::Http11())))?;
+		}
+		if left == 0 {
+			self.left = Option<usize>::None();
+			session.send(Event::Ended())?;
+			return Result::Ok(false);
+		}
+		let count = left.min(PIECE).min(self.piece.len());
+		session.send(Event::Chunk(self.piece.as_str().slice(0, count)))?;
+		self.left = Option<usize>::Some(left - count);
+		Result::Ok(true)
+	}
+}
+
+fn main() {
+	let arriving = String::new();
+	arriving.push_str("PUT /upload HTTP/1.1\r\nContent-Length: {UPLOAD}\r\n\r\n");
+	for at in 0..UPLOAD {
+		arriving.push('a' + (at % 26).into_u8());
+	}
+	arriving.push_str(
+		"POST /stream HTTP/1.1\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+	);
+	for at in 0..300 {
+		arriving.push_str("4000\r\n");
+		for byte in 0..(1 << 14) {
+			arriving.push('z');
+		}
+		arriving.push_str("\r\n");
+	}
+	arriving.push_str("0\r\nGrpc-Status: 0\r\n\r\n");
+	let piece = String::new();
+	for at in 0..PIECE {
+		piece.push('d');
+	}
+	let reader = BufReader<Wire>::new(
+		Wire { arriving: arriving, at: 0, sent: 0, start: String::new() },
+		READ,
+	);
+	let tally = Tally {
+		chunks: 0,
+		bytes: 0,
+		trailers: 0,
+		held: 0,
+		left: Option<usize>::None(),
+		piece: piece,
+	};
+	let left = serve_events<Wire, Tally>(
+		&mut reader,
+		&mut tally,
+		Limits { head: 1 << 10, body: 1 << 30 },
+	);
+	let wire = &reader.source;
+	print("sent {wire.sent} bytes, {left} unread, starting {wire.start.len()} bytes:\n");
+	print("{wire.start}\n");
+	print("the session held at most {tally.held} bytes, one read and a line\n");
+}

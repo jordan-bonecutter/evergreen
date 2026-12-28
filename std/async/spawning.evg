@@ -1,0 +1,44 @@
+use std::async::executor::Executor;
+use std::async::future::Future;
+use std::async::reactor::Reactor;
+use std::async::spawn::Spawn;
+
+/// An `Executor` whose tasks spawn their siblings. Each task gives a `Spawn` at each step:
+/// `Child(future)` spawns `future` beside it and polls the task again after it, and
+/// `Done(value)` ends the task, `next` returning `value`. A spawned task is like any other: it
+/// lives in the executor until it is done, and closes with it.
+type Spawning<F: Future, R: Reactor, T> = struct {
+	executor: Executor<F, R>;
+} where F::Out == Spawn<F, T>;
+
+impl<F, R, T> Spawning<F, R, T> {
+	fn new(reactor: R) -> Self {
+		Self { executor: Executor<F, R>::new(reactor) }
+	}
+
+	method& len() -> usize {
+		self.executor.len()
+	}
+
+	mut method& spawn(future: F) {
+		self.executor.spawn(future);
+	}
+
+	/// Runs the tasks until one is done and gives its value, `None` once none is left.
+	mut method& next() -> Option<T> {
+		while true {
+			let (key, out) = self.executor.turn()?;
+			match out {
+				Child(future) => {
+					self.executor.spawn(future);
+					self.executor.woken.push(key);
+				}
+				Done(value) => {
+					self.executor.tasks.remove(key);
+					return Option::Some(value);
+				}
+			}
+		}
+		panic("a loop that never ends was left")
+	}
+}

@@ -1,0 +1,79 @@
+use std::http::framing::Framing;
+use std::http::framing::decimal;
+use std::http::http_wire_error::HttpWireError;
+use std::http::http_wire_error::refuse;
+use std::http::version::Version;
+use std::result::Result;
+use std::str::same_ignoring_case;
+
+/// What one message's head said about its framing and its connection, gathered header by header
+/// so no header is kept: the `Transfer-Encoding`s, whether the last was `chunked`, the
+/// `Content-Length`s and whether they agreed on one number, and the `Connection` tokens.
+type Seen = struct {
+	version: Version;
+	encodings: usize;
+	chunked: bool;
+	lengths: usize;
+	length: Option<usize>;
+	close: bool;
+	keep_alive: bool;
+};
+
+fn has_token(value: str, token: str) -> bool {
+	for piece in value.split(',') {
+		if same_ignoring_case(piece.trim(), token) {
+			return true;
+		}
+	}
+	false
+}
+
+impl Seen {
+	fn new(version: Version) -> Self {
+		Self {
+			version: version,
+			encodings: 0,
+			chunked: false,
+			lengths: 0,
+			length: Option<usize>::None(),
+			close: false,
+			keep_alive: false,
+		}
+	}
+
+	mut method& note(name: str, value: str) {
+		if same_ignoring_case(name, "Transfer-Encoding") {
+			self.encodings += 1;
+			self.chunked = same_ignoring_case(value.trim(), "chunked");
+		} else if same_ignoring_case(name, "Content-Length") {
+			let length = decimal(value.trim());
+			let agrees = self.lengths == 0
+				|| (length is Some && self.length is Some && length.or(0) == self.length.or(0));
+			self.length = if agrees { length } else { Option<usize>::None() };
+			self.lengths += 1;
+		} else if same_ignoring_case(name, "Connection") {
+			self.close = self.close || has_token(value, "close");
+			self.keep_alive = self.keep_alive || has_token(value, "keep-alive");
+		}
+	}
+
+	method& framing() -> Result<Framing, HttpWireError> {
+		if self.encodings != 0 {
+			if self.encodings != 1 || !self.chunked {
+				return refuse<Framing>(HttpWireError::BadEncoding());
+			}
+			return Result::Ok(Framing { chunked: true, length: Option<usize>::None() });
+		}
+		if self.lengths == 0 {
+			return Result::Ok(Framing { chunked: false, length: Option<usize>::None() });
+		}
+		if self.length is None {
+			return refuse<Framing>(HttpWireError::BadLength());
+		}
+		Result::Ok(Framing { chunked: false, length: self.length })
+	}
+
+	method& keeps_alive() -> bool {
+		!self.close && (self.version is Http11 || self.keep_alive)
+	}
+}

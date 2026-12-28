@@ -1,8 +1,3 @@
-use std::http::headers::Headers;
-use std::http::http_error::HttpError;
-use std::http::http_error::refuse;
-use std::result::Result;
-use std::str::same_ignoring_case;
 use std::str::hex_value;
 use std::str::is_digit;
 
@@ -35,41 +30,4 @@ fn hexadecimal(text: str) -> Option<usize> {
 		value = value * 16 + (digit as Some).into_usize();
 	}
 	if text.len == 0 { Option<usize>::None() } else { Option<usize>::Some(value) }
-}
-
-fn agreed_length(headers: &Headers) -> Result<usize, HttpError> {
-	let length = decimal(headers.get("Content-Length").or("").trim());
-	if length is None {
-		return refuse<usize>(HttpError::BadLength());
-	}
-	for at in 0..headers.fields.len {
-		let field = &headers.fields[at];
-		if same_ignoring_case(field.name.as_str(), "Content-Length")
-			&& decimal(field.value.as_str().trim()).or(usize::MAX) != length.or(0)
-		{
-			return refuse<usize>(HttpError::BadLength());
-		}
-	}
-	Result::Ok(length as Some)
-}
-
-impl Framing {
-	fn of(headers: &Headers) -> Result<Framing, HttpError> {
-		if headers.count("Transfer-Encoding") != 0 {
-			if headers.count("Transfer-Encoding") != 1
-				|| !same_ignoring_case(headers.get("Transfer-Encoding").or("").trim(), "chunked")
-			{
-				return refuse<Framing>(HttpError::BadEncoding());
-			}
-			return Result::Ok(Self { chunked: true, length: Option<usize>::None() });
-		}
-		if headers.count("Content-Length") == 0 {
-			return Result::Ok(Self { chunked: false, length: Option<usize>::None() });
-		}
-		let length = agreed_length(headers);
-		if length is Err {
-			return refuse<Framing>((length as Err));
-		}
-		Result::Ok(Self { chunked: false, length: Option<usize>::Some(length as Ok) })
-	}
 }

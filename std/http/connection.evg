@@ -1,67 +1,52 @@
 use std::async::context::Context;
-use std::buf_reader::BufReader;
-use std::epoll::outbox::Outbox;
 use std::epoll::stream::Stream;
-use std::epoll::stream::poll_fill;
 use std::http::exchange::refusal;
-use std::http::http_error::HttpError;
 use std::http::limits::Limits;
 use std::http::request::Request;
-use std::http::request_parser::RequestParser;
+use std::http::request_collector::RequestCollector;
 use std::http::response::Response;
+use std::http::session::Session;
 use std::http::transfer_error::TransferError;
-use std::mem::replace;
+use std::http::want::Want;
 use std::time::duration::Nanoseconds;
 use std::time::instant::Instant;
 
 const BUFFER = 1 << 14;
 const UNREAD = 1 << 20;
 
+/// A server's `Session` over a stream a reactor watches, folding its events into requests. It
+/// closes after `idle` without progress, and on closing reads on until the peer closes too, at
+/// most `unread` bytes more, so the peer sees the last response rather than a reset.
 type Connection = struct {
-	reader: BufReader<Stream>;
-	parser: RequestParser;
-	limits: Limits;
+	stream: Stream;
+	session: Session;
+	collector: RequestCollector;
 	idle: Nanoseconds;
 	deadline: Option<Instant>;
-	output: Outbox;
-	closing: bool;
 	unread: Option<usize>;
 };
 
 impl Connection {
 	fn new(stream: Stream, limits: Limits, idle: Nanoseconds) -> Self {
 		Self {
-			reader: BufReader<Stream>::new(stream, BUFFER),
-			parser: RequestParser::new(limits),
-			limits: limits,
+			stream: stream,
+			session: Session::server(limits),
+			collector: RequestCollector::new(),
 			idle: idle,
 			deadline: Option<Instant>::None(),
-			output: Outbox::new(String::new()),
-			closing: false,
 			unread: Option<usize>::None(),
 		}
 	}
 
+	/// Sends `response` to `request`, closing the connection after when either says so.
 	mut method& answer(request: &Request, response: Response) {
-		self.closing = !request.keeps_alive() || !response.keeps_alive();
-		if self.closing {
+		if !request.keeps_alive() || !response.keeps_alive() {
 			response.headers.set("Connection", "close");
 		}
-		let bytes = String::new();
-		response.write_head(&mut bytes);
-		if request.method.as_str() != "HEAD" {
-			response.write_body(&mut bytes);
-		}
-		self.output = Outbox::new(bytes);
+		response.send(&mut self.session);
 	}
 
-	mut method& refuse(error: HttpError) {
-		let bytes = String::new();
-		refusal(TransferError::Http(error)).write_to(&mut bytes);
-		self.output = Outbox::new(bytes);
-		self.closing = true;
-	}
-
+	/// `None` while there is time left to wait, having asked to be woken when it runs out.
 	mut method& rest(context: &mut Context) -> Option<Option<Request>> {
 		if self.deadline is None {
 			self.deadline = Option<Instant>::Some(context.now + self.idle);
@@ -73,84 +58,83 @@ impl Connection {
 		Option::None()
 	}
 
-	mut method& flush(context: &mut Context) -> Option<bool> {
-		let unsent = self.output.unsent().len;
-		let flushed = self.output.flush(&mut self.reader.source, context);
-		if self.output.unsent().len != unsent {
-			self.deadline = Option<Instant>::None();
-		}
-		if flushed is None {
-			return Option::None();
-		}
-		Option::Some((flushed as Some) is None)
-	}
-
-	mut method& receive(context: &mut Context) -> Option<bool> {
-		while self.parser.needs_more() {
-			if self.reader.buffered().len == 0 {
-				let filled = poll_fill(&mut self.reader, context)?;
-				let count = filled.or(0);
-				if count == 0 && !self.parser.has_started() {
-					return Option::Some(false);
-				}
-				self.deadline = Option<Instant>::None();
-				if count == 0 {
-					self.parser.end();
-				}
+	/// Meets what the session wants: `Some(false)` when the connection failed.
+	mut method& serve(context: &mut Context, want: Want) -> Option<bool> {
+		if want is Send {
+			let sent = self.stream.send(context, self.session.unsent())?;
+			if sent is Err {
+				return Option::Some(false);
 			}
-			self.reader.consume(self.parser.feed(self.reader.buffered()));
+			self.session.sent(sent as Ok);
+		} else {
+			let room: array(u8, BUFFER) = [0; BUFFER];
+			let received = self.stream.watched.receive(context, &mut room[0..BUFFER], BUFFER)?;
+			if received is Err {
+				return Option::Some(false);
+			}
+			let count = (received as Ok).min(BUFFER);
+			if count == 0 {
+				self.session.peer_closed();
+			}
+			self.session.received(str { data: &room[0..count], len: count });
 		}
+		self.deadline = Option<Instant>::None();
 		Option::Some(true)
 	}
 
-	mut method& part(context: &mut Context) -> Option<bool> {
+	/// Reads and drops what the peer still sends once the last response is out.
+	mut method& part(context: &mut Context) -> Option<Option<Request>> {
 		if self.unread is None {
-			if self.reader.source.stop_writing() is Some {
-				return Option::Some(false);
+			if self.stream.stop_writing() is Some {
+				return Option::Some(Option<Request>::None());
 			}
 			self.unread = Option<usize>::Some(UNREAD);
 		}
 		let left = self.unread as Some;
 		while left != 0 {
-			self.reader.consume(self.reader.buffered().len);
-			let filled = poll_fill(&mut self.reader, context);
-			if filled is None {
+			let room: array(u8, BUFFER) = [0; BUFFER];
+			let received = self.stream.watched.receive(context, &mut room[0..BUFFER], BUFFER);
+			if received is None {
 				self.unread = Option<usize>::Some(left);
 				return Option::None();
 			}
-			let count = (filled as Some).or(0);
+			let count = (received as Some).or(0);
 			left = if count == 0 { 0 } else { left - count.min(left) };
 		}
-		Option::Some(false)
+		Option::Some(Option<Request>::None())
 	}
 
-	mut method& step(context: &mut Context) -> Option<bool> {
-		let flushed = self.flush(context);
-		if flushed is None || !(flushed as Some) {
-			return flushed;
-		}
-		if self.closing {
-			return self.part(context);
-		}
-		self.receive(context)
-	}
-
+	/// The next request whole, or `None` once the connection is over; a malformed message is
+	/// refused and ends it.
 	mut method& advance(context: &mut Context) -> Option<Option<Request>> {
-		let stepped = self.step(context);
-		if stepped is None {
-			return self.rest(context);
+		while true {
+			let next = self.session.next();
+			if next is Err {
+				refusal(TransferError::Http(next as Err)).send(&mut self.session);
+				continue;
+			}
+			match next as Ok {
+				Again(want) => {
+					let served = self.serve(context, want);
+					if served is None {
+						return self.rest(context);
+					}
+					if !(served as Some) {
+						return Option::Some(Option<Request>::None());
+					}
+				}
+				Done(event) => {
+					if event is None {
+						let parted = self.part(context);
+						return if parted is None { self.rest(context) } else { parted };
+					}
+					let request = self.collector.add(event as Some);
+					if request is Some {
+						return Option::Some(request);
+					}
+				}
+			}
 		}
-		if !(stepped as Some) {
-			return Option::Some(Option<Request>::None());
-		}
-		let parsed = replace(RequestParser)(
-			&mut self.parser,
-			RequestParser::new(self.limits),
-		).finish();
-		if parsed is Ok {
-			return Option::Some(Option<Request>::Some(parsed as Ok));
-		}
-		self.refuse(parsed as Err);
-		self.advance(context)
+		panic("a loop that never ends was left")
 	}
 }

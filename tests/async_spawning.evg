@@ -1,0 +1,55 @@
+use std::async::context::Context;
+use std::async::future::Future;
+use std::async::sleep::Sleep;
+use std::async::sleep::sleep;
+use std::async::spawn::Spawn;
+use std::async::spawning::Spawning;
+use std::async::virtual_time::VirtualTime;
+use std::time::duration::Nanoseconds;
+
+/// Spawns `left` children, one each poll, each sleeping less than the one before, then sleeps
+/// itself.
+type Launcher = struct {
+	left: usize;
+	rest: Sleep;
+};
+
+/// A task of the test: the launcher, or a numbered child asleep.
+type Job = pattern {
+	Launching(Launcher),
+	Sleeping((usize, Sleep)),
+};
+
+impl Future for Job {
+	type Out = Spawn<Job, (usize, u64)>;
+
+	mut method& poll(context: &mut Context) -> Option<Spawn<Job, (usize, u64)>> {
+		match self {
+			Launching(launcher) => {
+				if launcher.left != 0 {
+					launcher.left -= 1;
+					let span = Nanoseconds { count: 10 + 10 * launcher.left.into_i64_trunc() };
+					let child = Job::Sleeping((launcher.left + 1, sleep(span)));
+					return Option::Some(Spawn<Job, (usize, u64)>::Child(child));
+				}
+				let woke = launcher.rest.poll(context)?;
+				Option::Some(Spawn<Job, (usize, u64)>::Done((0, woke.nanoseconds)))
+			}
+			Sleeping(child) => {
+				let woke = child.1.poll(context)?;
+				Option::Some(Spawn<Job, (usize, u64)>::Done((child.0, woke.nanoseconds)))
+			}
+		}
+	}
+}
+
+fn main() {
+	let tasks = Spawning<Job, VirtualTime, (usize, u64)>::new(VirtualTime::new());
+	tasks.spawn(Job::Launching(Launcher { left: 3, rest: sleep(Nanoseconds { count: 25 }) }));
+	let done = tasks.next();
+	while done is Some {
+		let (task, woke) = done as Some;
+		print("task {task} done at {woke}, {tasks.len()} left\n");
+		done = tasks.next();
+	}
+}
