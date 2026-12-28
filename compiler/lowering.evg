@@ -292,10 +292,11 @@ impl Lowering {
 	}
 
 	mut method& lowered(id: usize) -> Routine {
-		if self.early.len == 0 || !self.earlier.contains(&id) {
+		let early = self.earlier.get(&id);
+		if self.early.len == 0 || early is None {
 			return self.function(id);
 		}
-		let ready = self.early.try_index(*self.earlier.get(&id).or_panic()).or_panic();
+		let ready = self.early.try_index(*(early as Some)).or_panic();
 		Routine { slots: ready.slots.take(), insts: ready.insts.take() }
 	}
 
@@ -707,6 +708,23 @@ impl Lowering {
 		if ty == 0 && self.ideal(self.typing.root(place)) is Some {
 			ty = self.typing.evaluator.told(place, self.draft.scope);
 		}
+		if ty == 0 && found.kind == CALL {
+			let callee = *self.typing.evaluator.tree.nodes
+				.try_index(Call::of(&found).callee)
+				.or_panic();
+			let named = callee.kind == NAME && self.local(Named::of(&callee).name) is None;
+			if (named || callee.kind == PATH)
+				&& self.typing.evaluator.hollow(Call::of(&found), self.draft.scope) == 0
+			{
+				let called = self.typing.evaluator.eval(Call::of(&found).callee, self.draft.scope);
+				if called is Function
+					&& self.typing.evaluator.templated(called.id()) is None
+					&& !self.typing.is_prop(called.id())
+				{
+					ty = self.typing.bare(self.typing.given(called.id()));
+				}
+			}
+		}
 		let make: usize = if ty == 0 {
 			0
 		} else {
@@ -984,9 +1002,29 @@ impl Lowering {
 			let at = self.typing.evaluator.tree.declarations
 				.try_index(self.typing.evaluator.functions.try_index(found).or_panic().declaration)
 				.or_panic().at;
+			let trait = self.typing.show(wanted);
+			let why = "it returns `{self.typing.show(have.result)}` and `{trait}` declares `{self.typing.show(want.result)}`";
+			let i: usize = 0;
+			while i < want.parameters.count
+				&& i < have.parameters.count
+				&& self.typing.evaluator.parameter(want, i)
+					== self.typing.evaluator.parameter(have, i)
+			{
+				i += 1;
+			}
+			if want.parameters.count != have.parameters.count {
+				why = "it takes {have.parameters.count} parameters and `{trait}` declares {want.parameters.count}";
+			} else if i < want.parameters.count {
+				let stated = self.typing.evaluator.tree.declarations
+					.try_index(
+						self.typing.evaluator.functions.try_index(declared).or_panic().declaration
+					)
+					.or_panic().parameters;
+				why = "it takes `{self.typing.evaluator.binding(stated, i).name}` as `{self.typing.show(self.typing.evaluator.parameter(have, i))}` and `{trait}` declares `{self.typing.show(self.typing.evaluator.parameter(want, i))}`";
+			}
 			self.fail(
 				at,
-				"`{self.typing.name(found)}` does not have the signature `{self.typing.show(wanted)}` declares",
+				"`{self.typing.name(declared)}` does not have the signature `{trait}` declares: {why}",
 			);
 		}
 	}
@@ -9397,12 +9435,14 @@ impl Lowering {
 
 	mut method& replacing(node: usize, at: usize) {
 		let found = *self.typing.evaluator.tree.nodes.try_index(node).or_panic();
-		if found.kind == NAME
-			&& self.local(Named::of(&found).name) is Some
-			&& self.typing.pointee(self.local(Named::of(&found).name).or_panic().ty) == 0
-		{
-			self.typing.renewed(Named::of(&found).name, at);
-			self.looped(Named::of(&found).name, at);
+		if found.kind != NAME {
+			return;
+		}
+		let name = Named::of(&found).name;
+		let held = self.local(name);
+		if held is Some && self.typing.pointee((held as Some).ty) == 0 {
+			self.typing.renewed(name, at);
+			self.looped(name, at);
 		}
 	}
 

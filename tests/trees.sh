@@ -115,25 +115,46 @@ kept='	let found = Vec<str>::new();
 	for name in found.iter() {
 		print("{*name}\n");
 	};'
-tree 32 "$used" > build/tests/tree.evg
-if ! timeout 60 "$compiler" build/tests/tree.evg --check -o build/tests/tree; then
-	echo "FAIL trees: a tree of 32 variants does not compile within a minute"
+written() {
+	local file=$1
+	shift
+	"$@" > "$file.next" && mv "$file.next" "$file"
+}
+
+minute() {
+	local what=$1 code
+	shift
+	timeout 60 "$compiler" "$@"
+	code=$?
+	if [ "$code" = 124 ]; then
+		echo "FAIL trees: compiling $what takes more than a minute"
+	elif [ "$code" != 0 ]; then
+		echo "FAIL trees: compiling $what fails"
+	fi
+	return "$code"
+}
+
+written build/tests/tree.evg tree 32 "$used"
+if ! minute "a tree of 32 variants" build/tests/tree.evg --check -o build/tests/tree; then
 	failed=1
 elif [ "$(build/tests/tree)" != $'last 8\nnode 29\nnode 15\nnode 8' ]; then
 	echo "FAIL trees: wrong output"
 	failed=1
 fi
 
-tree 32 "$kept" > build/tests/tree_kept.evg
+written build/tests/tree_kept.evg tree 32 "$kept"
 line=$(grep -n '^	for name in' build/tests/tree_kept.evg | cut -d: -f1)
 expected="build/tests/tree_kept.evg:$line:2: this reference refers to \`tree\`, whose storage has been moved, dropped, reallocated or freed"
-if [ "$(timeout 60 "$compiler" build/tests/tree_kept.evg -o build/tests/tree_kept 2>&1)" != "$expected" ]; then
+refused=$(timeout 60 "$compiler" build/tests/tree_kept.evg -o build/tests/tree_kept 2>&1)
+if [ "$?" = 124 ]; then
+	echo "FAIL trees: refusing names kept over a rename takes more than a minute"
+	failed=1
+elif [ "$refused" != "$expected" ]; then
 	echo "FAIL trees: names kept over a rename are not refused with: $expected"
 	failed=1
 fi
-cycle 8 > build/tests/cycle.evg
-if ! timeout 60 "$compiler" build/tests/cycle.evg --check -o build/tests/cycle; then
-	echo "FAIL trees: 8 types that hold each other do not compile within a minute"
+written build/tests/cycle.evg cycle 8
+if ! minute "8 types that hold each other" build/tests/cycle.evg --check -o build/tests/cycle; then
 	failed=1
 fi
 [ "$failed" = 0 ] && echo "trees of 32 variants compile"
