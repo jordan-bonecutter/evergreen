@@ -707,8 +707,14 @@ its values have no implicit end. Its going out of scope, being replaced or
 being discarded is an error (`` `file` is of type `File`, which implements
 `Close`, so it has no implicit end: call `close()` and handle its `Result`
 before its scope ends, or move it on ``); moving, returning and storing it
-move the obligation along. A type implements `Close` or `Drop`, not both, and
-a struct with a field that must be closed implements `Close` itself. Inside
+move the obligation along. A type implements `Close` or `Drop`, not both. A
+struct that writes neither and has a field that must be closed must be closed
+itself, and its `close` is derived as drop glue is: each field in the order
+declared, closed or dropped as its own type ends, the first `Err` the result,
+and the `Fault` its closing fields share (two different ones are an error:
+write the `impl Close` and choose). So `Pair<File>` closes with no `impl`. A
+struct with a `drop` of its own and such a field must write `impl Close`
+instead. Inside
 the type's own `impl`, a `self` taken by value comes apart field by field, as
 in a `drop`. A panic exits the process without unwinding, so nothing is closed
 then. `implements(T, Trait)` asks whether a type implements a trait (the

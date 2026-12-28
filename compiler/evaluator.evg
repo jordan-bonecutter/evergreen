@@ -57,6 +57,7 @@ use types::Types;
 use value::Value;
 use variants;
 use whole::Whole;
+use glue::close_glue;
 
 const UNUSUAL = 1;
 
@@ -117,6 +118,10 @@ type Evaluator = struct {
 	expected: usize;
 	placed: Placed;
 	standing: bool;
+	glues: HashMap(usize, usize);
+	closings: HashMap(usize, bool);
+	ending: Vec<usize>;
+	end_cycles: usize;
 	lending: usize;
 	constant: usize;
 	constant_scope: usize;
@@ -188,6 +193,10 @@ impl Evaluator {
 			expected: 0,
 			placed: Placed::nowhere(),
 			standing: false,
+			glues: HashMap(usize, usize)::new(),
+			closings: HashMap(usize, bool)::new(),
+			ending: Vec<usize>::new(),
+			end_cycles: 0,
 			lending: TypeInfo::PERFECT,
 			constant: 0,
 			constant_scope: 0,
@@ -1342,7 +1351,11 @@ impl Evaluator {
 			}
 			narrow = self.scopes.all.try_index(narrow).or_panic().parent;
 		}
-		self.member(home, name, at)
+		let own = self.member(home, name, at);
+		if own is None && name == "Fault" && close_glue(self, ty) != 0 {
+			return self.member(close_glue(self, ty), name, at);
+		}
+		own
 	}
 
 	mut method& gives(ty: usize, name: str, at: usize) -> bool {
@@ -1879,6 +1892,9 @@ impl Evaluator {
 			}
 			narrow = self.scopes.all.try_index(narrow).or_panic().parent;
 		}
+		if (name == "close" || name == "Fault") && close_glue(self, id) != 0 {
+			return self.member(close_glue(self, id), name, at);
+		}
 		let claims = self.types.all.try_index(id).or_panic().traits;
 		let first = Option<Value>::None();
 		for i in 0..self.tree.count(claims) {
@@ -1957,6 +1973,9 @@ impl Evaluator {
 		let dropping = self.member(self.prelude_scope(0), "Drop", 0);
 		if info.abstract && dropping is Some && (dropping as Some) is Type {
 			found.push(self.instance((dropping as Some).id(), id));
+		}
+		if close_glue(self, id) != 0 {
+			found.push(close_glue(self, id));
 		}
 		found
 	}
@@ -2767,7 +2786,78 @@ impl Evaluator {
 		if self.unsealed(ty) != 0 {
 			return !denied && self.promised(ty, wanted);
 		}
-		self.stated(ty, wanted, denied) || (!denied && self.pledges(ty, wanted))
+		self.stated(ty, wanted, denied)
+			|| (!denied && self.pledges(ty, wanted))
+			|| (!denied && self.closing(wanted) && self.derives_close(ty))
+	}
+
+	/// Whether a struct with no `drop` and no `impl Close` of its own ends by closing because a
+	/// field must be closed: it then has a derived `close`, as one with a field to drop has
+	/// derived drop glue.
+	mut method& derives_close(ty: usize) -> bool {
+		let known = self.closings.get(&ty);
+		if known is Some {
+			return *(known as Some);
+		}
+		let info = *self.types.all.try_index(ty).or_panic();
+		if info.kind != TypeInfo::STRUCT
+			|| info.abstract
+			|| info.scope == 0
+			|| info.is_tuple()
+			|| self.named.get(&ty) is Some
+			|| self.unsealed(ty) != 0
+		{
+			return false;
+		}
+		if self.ending.contains(&ty) {
+			self.end_cycles += 1;
+			return false;
+		}
+		let trait = self.close_trait();
+		if trait is None
+			|| self.stated(ty, trait as Some, false)
+			|| self.pledges(ty, trait as Some)
+		{
+			return false;
+		}
+		let drop = self.type_member(ty, "drop", 0);
+		if drop is Some && (drop as Some) is Function {
+			return false;
+		}
+		let cycles = self.end_cycles;
+		self.ending.push(ty);
+		let fields = self.fields(ty, 0);
+		let found = false;
+		for i in 0..fields.count {
+			let field = self.types.field(fields, i);
+			found = found || !field.ideal && self.closable(field.ty);
+		}
+		self.ending.pop();
+		if self.end_cycles == cycles {
+			self.closings.insert(ty, found);
+		}
+		found
+	}
+
+	mut method& closing(wanted: usize) -> bool {
+		let trait = self.close_trait();
+		trait is Some && (trait as Some) == wanted
+	}
+
+	/// The `Fault` of a type that must be closed.
+	mut method& fault_of(ty: usize) -> usize {
+		let mark = self.scopes.locals.len;
+		let scope = self.scopes.open(self.types.all.try_index(ty).or_panic().scope, 0);
+		self.scopes.bind(scope, "close glue field", Value::Type(ty));
+		let named = self.tree.named("close glue field", 0);
+		let asked = self.tree.add(Node {
+			kind: PATH,
+			at: 0,
+			payload: Access { base: named, name: "Fault" },
+		});
+		let fault = self.type_at(asked, scope);
+		self.scopes.close(scope, mark);
+		fault
 	}
 
 	mut method& stated(ty: usize, wanted: usize, denied: bool) -> bool {
