@@ -1,4 +1,5 @@
-use held::held;
+use anchor::anchor;
+use applied::Applied;
 use arithmetic::operate;
 use arithmetic::same;
 use arithmetic::unknown;
@@ -14,24 +15,27 @@ use declared::Declared;
 use doc_comment::DocComment;
 use encode::encode;
 use field::Field;
-use folds::computed;
-use head::Head;
-use inputs::consumed;
-use marks::Marks;
-use notes::Notes;
 use fn_info::FnInfo;
+use folds::computed;
+use given::Given;
+use glue::close_glue;
+use head::Head;
+use held::held;
+use home::Home;
+use ideals::Ideals;
+use inputs::consumed;
 use inst::little_endian;
 use integer::Integer128;
 use layout::round_up;
-use ideals::Ideals;
 use lexer::Lexer;
-use anchor::anchor;
-use applied::Applied;
+use marks::Marks;
 use memo::Memo;
 use mention::Mention;
 use module_hint::module_hint;
 use module_hint::module_name;
+use modules::Modules;
 use node::*;
+use notes::Notes;
 use op_info::OpInfo;
 use operator::*;
 use packages::defines_main;
@@ -45,26 +49,23 @@ use scopes::Scopes;
 use scopes::item_name;
 use signature::Signature;
 use slot::Slot;
-use spelling::Spelling;
 use span::Span;
+use spelling::Spelling;
 use std::fs::is_directory;
 use std::map::HashMap;
 use std::mem::replace;
 use token::Token;
-use tree::Tree;
-use type_info::TypeInfo;
-use types::Types;
-use value::Value;
-use whole::Whole;
-use glue::close_glue;
-use home::Home;
 use trait_homes::gives_home;
 use trait_homes::home_gives;
 use trait_homes::home_member;
 use trait_homes::home_uncovered;
 use trait_homes::housed;
 use trait_homes::register_homes;
-use modules::Modules;
+use tree::Tree;
+use type_info::TypeInfo;
+use types::Types;
+use value::Value;
+use whole::Whole;
 
 const UNUSUAL = 1;
 
@@ -150,6 +151,9 @@ type Evaluator = struct {
 	blame: usize;
 	applied: usize;
 	calls: Vec<usize>;
+	given: Vec<Given>;
+	held: usize;
+	held_scopes: HashMap(usize, usize);
 	homes: Vec<Home>;
 	housings: HashMap(Applied, usize);
 	home_scopes: HashMap(Applied, usize);
@@ -234,6 +238,9 @@ impl Evaluator {
 			blame: 0,
 			applied: 0,
 			calls: Vec<usize>::new(),
+			given: Vec<Given>::new(),
+			held: 0,
+			held_scopes: HashMap(usize, usize)::new(),
 			homes: Vec<Home>::new(),
 			housings: HashMap(Applied, usize)::new(),
 			home_scopes: HashMap(Applied, usize)::new(),
@@ -921,7 +928,10 @@ impl Evaluator {
 		for i in 0..usize::min(fields.count, self.tree.count(info.body)) {
 			held = held
 				|| (self.carries(self.types.field(fields, i).ty)
-					&& self.type_at(self.binding(info.body, i).value, info.scope)
+					&& self.type_at(
+						self.binding(info.body, i).value,
+						self.held_types(id, info.scope),
+					)
 						!= self.types.field(fields, i).ty);
 		}
 		self.lending = lending;
@@ -1168,6 +1178,9 @@ impl Evaluator {
 
 	mut method& textual(ty: usize, at: usize) -> bool {
 		let info = *self.types.all.try_index(ty).or_panic();
+		if info.is_routine() {
+			return true;
+		}
 		if info.kind == TypeInfo::ARRAY {
 			return self.textual(info.of, at);
 		}
@@ -3983,14 +3996,11 @@ impl Evaluator {
 
 	mut method& resolve_fields(id: usize) -> Span {
 		let body = self.types.all.try_index(id).or_panic().body;
-		let scope = (self.types.all.try_index(id) as Some).scope;
+		let info = *self.types.all.try_index(id).or_panic();
+		let scope = self.held_types(id, info.scope);
 		let fields = Vec<Field>::new();
 		let lending = self.lending;
-		self.lending = if (self.types.all.try_index(id) as Some).root == 0 {
-			TypeInfo::PERFECT
-		} else {
-			(self.types.all.try_index(id) as Some).grant()
-		};
+		self.lending = if info.root == 0 { TypeInfo::PERFECT } else { info.grant() };
 		for i in 0..self.tree.count(body) {
 			let member = self.binding(body, i);
 			let stated = *self.tree.nodes.try_index(member.value).or_panic();
@@ -4005,10 +4015,13 @@ impl Evaluator {
 			);
 			self.frame = frame;
 			self.fielding = fielding;
-			if ideal && self.types.all.try_index(ty).or_panic().kind != TypeInfo::INTEGER {
+			if ideal
+				&& self.types.all.try_index(ty).or_panic().kind != TypeInfo::INTEGER
+				&& !self.holds_type(ty)
+			{
 				self.fail(
 					self.at(member.value),
-					"an `ideal` field is an `Integer`, found `{self.types.show(ty)}`",
+					"an `ideal` field is an `Integer`, or a `type` (or a trait its type implements), found `{self.types.show(ty)}`",
 				);
 			}
 			self.types.ideals += ideal.into_usize();
@@ -4017,6 +4030,83 @@ impl Evaluator {
 		self.lending = lending;
 		self.types.fields.extend(&fields);
 		Span { start: self.types.fields.len - fields.len, count: fields.len }
+	}
+
+	/// Whether an `ideal` field declared as `ty` holds a type: `type`, or a trait the type held
+	/// implements.
+	method& holds_type_field(field: Field) -> bool {
+		field.ideal && self.holds_type(field.ty)
+	}
+
+	method& holds_type(ty: usize) -> bool {
+		let kind = self.types.all.try_index(ty).or_panic().kind;
+		kind == TypeInfo::TYPE || kind == TypeInfo::TRAIT
+	}
+
+	/// `scope` with each `ideal T: type` field of `id` named as the type it holds read through
+	/// the value: `T` in a sibling field's type is `Held<Of: self.T>`, one type for each path.
+	mut method& held_types(id: usize, scope: usize) -> usize {
+		let known = self.held_scopes.get(&id);
+		if known is Some {
+			return *(known as Some);
+		}
+		let body = self.types.all.try_index(id).or_panic().body;
+		let inner = scope;
+		for i in 0..self.tree.count(body) {
+			let member = self.binding(body, i);
+			let stated = *self.tree.nodes.try_index(member.value).or_panic();
+			if stated.kind != UNARY || Unary::of(&stated).operator != ERASED {
+				continue;
+			}
+			let declared = self.eval(Unary::of(&stated).operand, scope);
+			if !(declared is Type) || !self.holds_type(declared as Type) {
+				continue;
+			}
+			if inner == scope {
+				inner = self.scopes.open(scope, 0);
+				self.scopes.all.try_index(inner).or_panic().captured = true;
+				let held = self.held_template(member.value);
+				self.scopes.bind(inner, "~held", held);
+			}
+			let at = self.at(member.value);
+			let path = self.tree.add(Node {
+				kind: IDEAL,
+				at: at,
+				payload: Marker { name: "Self.{member.name}".leak().as_str() },
+			});
+			let arguments = Vec<usize>::new();
+			arguments.push(self.tree.bound("Of", path, at));
+			let callee = self.tree.named("~held", at);
+			let list = self.tree.list(&arguments);
+			let applied = self.tree.add(Node {
+				kind: CALL,
+				at: at,
+				payload: Call { callee: callee, arguments: list },
+			});
+			let fielding = replace(usize)(&mut self.fielding, id);
+			let frame = replace(usize)(&mut self.frame, 0);
+			let made = self.eval(applied, inner);
+			self.fielding = fielding;
+			self.frame = frame;
+			self.scopes.bind(inner, member.name, made);
+		}
+		self.held_scopes.insert(id, inner);
+		inner
+	}
+
+	/// `std::ideal::held::Held`, the type an `ideal T: type` field holds read through a path.
+	mut method& held_template(node: usize) -> Value {
+		let at = self.at(node);
+		let found = self.root("std", at);
+		if found is None {
+			self.fail(at, "an `ideal` type field needs `std::ideal::held`");
+		}
+		let module = self.step(self.step(found as Some, "ideal", at), "held", at);
+		let held = self.step(module, "Held", at);
+		if held is Function {
+			self.held = held as Function;
+		}
+		held
 	}
 
 	mut method& members(id: usize) -> Span {
@@ -4758,7 +4848,7 @@ impl Evaluator {
 		if info.is_pointer() || info.wraps() {
 			return self.tied(info.of);
 		}
-		if info.kind == TypeInfo::UNION || info.is_tuple() {
+		if info.kind == TypeInfo::UNION || info.is_tuple() || info.is_routine() {
 			for i in 0..info.count {
 				if self.tied(*self.types.members.try_index(info.of + i).or_panic()) {
 					return true;
@@ -4768,6 +4858,9 @@ impl Evaluator {
 		}
 		if info.kind != TypeInfo::STRUCT {
 			return false;
+		}
+		if info.root != 0 {
+			return self.tied(info.root);
 		}
 		let home = self.template_of(ty);
 		let local = if home == 0 {
@@ -4790,7 +4883,10 @@ impl Evaluator {
 		if info.is_pointer() || info.wraps() {
 			return self.touched(info.of, froms);
 		}
-		if info.kind == TypeInfo::UNION || info.is_tuple() {
+		if info.root != 0 && info.kind == TypeInfo::STRUCT {
+			return self.touched(info.root, froms);
+		}
+		if info.kind == TypeInfo::UNION || info.is_tuple() || info.is_routine() {
 			for i in 0..info.count {
 				if self.touched(*self.types.members.try_index(info.of + i).or_panic(), froms) {
 					return true;
@@ -4912,6 +5008,20 @@ impl Evaluator {
 				info.count,
 			);
 		}
+		if info.is_routine() {
+			let parameters = Vec<usize>::new();
+			for i in 0..info.count - 1 {
+				parameters.push(self.rebased(self.types.taken(ty, i), froms, tos, at));
+			}
+			let result = self.rebased(self.types.returned(ty), froms, tos, at);
+			return self.types.routine(&parameters, result);
+		}
+		if info.root != 0 && info.kind == TypeInfo::STRUCT && self.given.len != 0 {
+			let base = self.rebased(info.root, froms, tos, at);
+			if base != info.root {
+				return base;
+			}
+		}
 		if info.kind == TypeInfo::UNION || info.is_tuple() {
 			let members = Vec<usize>::new();
 			for i in 0..info.count {
@@ -4941,6 +5051,19 @@ impl Evaluator {
 			return ty;
 		}
 		let function = *self.templates.get(&home).or_panic();
+		if function == self.held && self.given.len != 0 {
+			let local = self.scopes.all.try_index(home).or_panic().locals;
+			let path = if local == 0 {
+				Value::Unit()
+			} else {
+				self.scopes.locals.try_index(local).or_panic().value
+			};
+			for i in 0..self.given.len {
+				if path is Named && self.spelled(path).as_str() == self.given[i].path {
+					return self.given[i].ty;
+				}
+			}
+		}
 		let bound = Vec<Value>::new();
 		let local = self.scopes.all.try_index(home).or_panic().locals;
 		while local != 0 {
@@ -5434,6 +5557,10 @@ impl Evaluator {
 		if value is Type {
 			let written = self.written(id, base);
 			let name = self.call_name(declaration, base, written);
+			if id == self.held && self.held != 0 {
+				name = name.try_after(9).or(name);
+				name = name.try_slice(0, name.len - 1).or(name);
+			}
 			let old = self.types.all.try_index(value as Type).or_panic().name;
 			if (value as Type) >= fresh && old.ends_with(")") {
 				self.types.all.try_index(value as Type).or_panic().name = "";
@@ -5459,14 +5586,33 @@ impl Evaluator {
 	/// Why an argument of a non-generic ideal fn cannot be the type its parameter asks for.
 	mut method& untyped(declaration: usize, base: usize) -> Option<String> {
 		let declared = *self.tree.declarations.try_index(declaration).or_panic();
+		if declared.generic {
+			return Option::None();
+		}
 		for i in base..self.pending.len {
-			if !declared.generic && !self.pending[i].is_type() {
-				let wanted = self.binding(declared.parameters, i - base);
-				if !self.is_ideal(wanted) {
-					return Option::Some(
-						"`{wanted.name}` of `{declared.name}` takes a type, found `{self.shown(self.pending[i])}`"
-					);
-				}
+			let given = self.pending[i];
+			let wanted = self.binding(declared.parameters, i - base);
+			let kind = self.tree.nodes.try_index(wanted.value).or_panic();
+			if kind.kind != NAME {
+				continue;
+			}
+			let named = Named::of(kind).name;
+			let trait = given is Type
+				&& self.types.all.try_index(given as Type).or_panic().kind == TypeInfo::TRAIT;
+			if named == "type" && trait {
+				return Option::Some(
+					"`{wanted.name}` of `{declared.name}` takes a type, and `{self.shown(given)}` is a trait: a trait is given to a `trait` parameter"
+				);
+			}
+			if named == "type" && !given.is_type() {
+				return Option::Some(
+					"`{wanted.name}` of `{declared.name}` takes a type, found `{self.shown(given)}`"
+				);
+			}
+			if named == "trait" && !trait {
+				return Option::Some(
+					"`{wanted.name}` of `{declared.name}` takes a trait, found `{self.shown(given)}`"
+				);
 			}
 		}
 		Option::None()

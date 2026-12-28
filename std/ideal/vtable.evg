@@ -2,20 +2,23 @@ use std::ideal::method::Method;
 use std::ideal::struct_builder::StructBuilder;
 
 /// The table of `t`'s members for `T`: a field for each, holding `T`'s own with the receiver
-/// spelled first. Each `T` makes its own table and its own `new`, as select's glue does; a `T`
-/// that does not implement `t`, such as a witness, gives the table's type alone.
-ideal fn vtable(t: type, T: type) -> type {
+/// spelled first. `new` makes it from `T`'s members by name, each taken as a `fn(..)` the way `as`
+/// takes one, so each `T` has its own table as select's glue does; a `T` that does not implement
+/// `t`, such as the type a `dynamic` holds, gives the table's type alone.
+ideal fn vtable(t: trait, T: type) -> type {
 	let ret = StructBuilder::new();
+	let names: list(list(Byte)) = [];
 	let slots: list(fn) = [];
 	for m in Method::of(t) {
 		ret = ret.add_field(m.name, m.replace(t, T));
 		if implements(T, t) {
+			names = names ++ [m.name];
 			slots = slots ++ [member_of(T, m.name)];
 		}
 	}
 	ret.build() impl {
 		fn new() -> Self {
-			from_functions(Self, slots)
+			construct(Self, names, slots)
 		}
 	}
 }

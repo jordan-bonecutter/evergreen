@@ -1,20 +1,51 @@
 use anchor::anchor;
 use applied::Applied;
-use called_at::CalledAt;
-use keyed::Keyed;
 use builtins::pointer_free;
+use called_at::CalledAt;
 use capture::Capture;
-use clause::cast_named;
-use reason::Reason;
 use captures::Captures;
+use clause::cast_named;
 use declaration::Declaration;
+use draft::Draft;
 use encode::encode;
 use evaluator::Evaluator;
 use export::Export;
 use form::Form;
 use freezes::Freezes;
 use frozen::Frozen;
+use given::Given;
 use guard::Guard;
+use inst::Inst;
+use inst::little_endian;
+use instance_key::InstanceKey;
+use integer::Integer128;
+use keyed::Keyed;
+use loop::Loop;
+use module_hint::module_hint;
+use node::*;
+use notes::Notes;
+use operand::Operand;
+use operator::*;
+use ownership::Ownership;
+use ownership::destructor;
+use pair::Pair;
+use place::Place;
+use placed::Placed;
+use program::Program;
+use program::padded;
+use reason::Reason;
+use routine::Routine;
+use shared_write::SharedWrite;
+use signature::Signature;
+use sized::Sized;
+use span::Span;
+use statement::Statement;
+use std::map::HashMap;
+use std::mem::replace;
+use storage::Storage;
+use stretch::Stretch;
+use suspended::Suspended;
+use trait_homes::header;
 use trait_homes::home_claim;
 use trait_homes::home_instance;
 use trait_homes::home_members;
@@ -22,40 +53,10 @@ use trait_homes::housed;
 use trait_homes::names_type;
 use trait_homes::reveal_uses;
 use trait_homes::sighted;
-use trait_homes::header;
-use notes::Notes;
-use inst::Inst;
-use instance_key::InstanceKey;
-use inst::little_endian;
-use integer::Integer128;
-use loop::Loop;
-use module_hint::module_hint;
-use node::*;
-use operand::Operand;
-use operator::*;
-use ownership::Ownership;
-use ownership::destructor;
-use pair::Pair;
-use draft::Draft;
-use place::Place;
-use placed::Placed;
-use program::Program;
-use shared_write::SharedWrite;
-use program::padded;
-use routine::Routine;
-use signature::Signature;
-use sized::Sized;
-use span::Span;
-use stretch::Stretch;
-use std::map::HashMap;
-use statement::Statement;
-use std::mem::replace;
-use storage::Storage;
-use suspended::Suspended;
 use tree::Tree;
-use typing::Typing;
 use type_info::TypeInfo;
 use typed_at::TypedAt;
+use typing::Typing;
 use value::Value;
 use variable::Variable;
 use views::Views;
@@ -5120,6 +5121,15 @@ impl Lowering {
 			self.fail(at, "`{name}` is a type; a value of it is `{name}::uninit()`");
 		}
 		if value is Function
+			&& expected != 0
+			&& self.typing.evaluator.types.all.try_index(expected).or_panic().is_routine()
+		{
+			let to = self.temp(expected, at);
+			let routine = self.held_routine(value as Function, expected, at);
+			self.draft.emit(Inst::routine_address(to.place, routine), expected, at);
+			return to;
+		}
+		if value is Function
 			&& !self.typing.is_ideal(value.id())
 			&& self.typing.evaluator.op_of(value.id()) == 0
 		{
@@ -6429,6 +6439,16 @@ impl Lowering {
 		let fields = self.typing.evaluator.fields(current.ty, at);
 		for i in 0..fields.count {
 			let field = self.typing.evaluator.types.field(fields, i);
+			if field.name == name && self.typing.evaluator.holds_type_field(field) {
+				self.fail(
+					at,
+					if aimed {
+						"`{name}` is the type the fields beside it are read as, so it changes only when the whole `{self.typing.show(current.ty)}` does: assign the whole value"
+					} else {
+						"`{name}` is a proof-only type, named only through the types of the fields beside it"
+					},
+				);
+			}
 			if field.name == name && field.ideal {
 				if !aimed && !self.draft.ghost {
 					self.fail(
@@ -7036,53 +7056,6 @@ impl Lowering {
 		self.request(function)
 	}
 
-	/// `from_functions(S, functions)`: an `S` whose fields hold, in order, the addresses of the
-	/// functions of an ideal list, each checked as `as` checks it.
-	mut method& from_functions(call: Call, at: usize) -> Operand {
-		if self.typing.evaluator.tree.count(call.arguments) != 2 {
-			self.fail(at, "`from_functions` takes a struct type and a list of functions");
-		}
-		let target = self.typing.evaluator.type_at(
-			self.typing.evaluator.binding(call.arguments, 0).value,
-			self.draft.scope,
-		);
-		let functions = self.typing.evaluator.eval(
-			self.typing.evaluator.binding(call.arguments, 1).value,
-			self.draft.scope,
-		);
-		if !(functions is List) || self.typing.kind(target) != TypeInfo::STRUCT {
-			self.fail(at, "`from_functions` takes a struct type and a list of functions");
-		}
-		let fields = self.typing.evaluator.fields(target, at);
-		let count = self.typing.evaluator.store.len(functions as List);
-		if count != fields.count {
-			self.fail(
-				at,
-				"`{self.typing.show(target)}` has {fields.count} fields to fill, and the list of functions holds {count}",
-			);
-		}
-		let to = self.temp(target, at);
-		for i in 0..count {
-			let field = self.typing.evaluator.types.field(fields, i);
-			let function = self.typing.evaluator.store.item(functions as List, i);
-			if !(function is Function)
-				|| !self.typing.evaluator.types.all.try_index(field.ty).or_panic().is_routine()
-			{
-				self.fail(
-					at,
-					"the field `{field.name}` of `{self.typing.show(target)}` is filled by a function, so it is a `fn(..)`",
-				);
-			}
-			let routine = self.held_routine(function as Function, field.ty, at);
-			self.draft.emit(
-				Inst::routine_address(to.part(field.ty, field.offset).place, routine),
-				field.ty,
-				at,
-			);
-		}
-		to
-	}
-
 	mut method& signed_type(signature: Signature) -> usize {
 		let parameters = Vec<usize>::new();
 		for i in 0..signature.parameters.count {
@@ -7418,6 +7391,7 @@ impl Lowering {
 	mut method& holder(literal: Literal, base: usize, at: usize) -> Operand {
 		let fields = self.typing.evaluator.fields(base, at);
 		let chosen = self.typing.evaluator.initializers(base, literal.fields, at);
+		let given = self.given_types(literal, base, fields, chosen);
 		let held = self.operands.len;
 		let grant: usize = TypeInfo::MUTABLE;
 		let told = false;
@@ -7427,16 +7401,22 @@ impl Lowering {
 				fields,
 				*self.typing.evaluator.chosen.try_index(chosen + i).or_panic(),
 			);
-			let operand = if field.ideal {
+			let wanted = self.given_type(field.ty, base, &given, initializer.value);
+			let operand = if self.typing.evaluator.holds_type_field(field) {
+				self.draft.nothing
+			} else if field.ideal {
 				self.erased(initializer.value, self.typing.evaluator.at(initializer.value))
 			} else {
 				self.settled(
-					self.expr(initializer.value, field.ty),
+					self.expr(initializer.value, wanted),
 					self.typing.evaluator.at(initializer.value),
 				)
 			};
-			if self.typing.lendable(operand.ty, field.ty) {
-				grant = usize::min(grant, self.typing.lease(operand.ty, field.ty));
+			if !field.ideal && wanted != field.ty {
+				self.given_fits(field.name, operand.ty, wanted, &given, initializer.value);
+			}
+			if self.typing.lendable(operand.ty, wanted) {
+				grant = usize::min(grant, self.typing.lease(operand.ty, wanted));
 				told = true;
 			}
 			self.operands.push(operand);
@@ -7456,6 +7436,7 @@ impl Lowering {
 			if field.ideal {
 				continue;
 			}
+			field.ty = self.given_type(field.ty, ty, &given, 0);
 			if self.typing.lendable(operand.ty, field.ty) {
 				operand.ty = field.ty;
 			}
@@ -7482,7 +7463,8 @@ impl Lowering {
 		);
 		for i in 0..self.operands.len - held {
 			let index = *self.typing.evaluator.chosen.try_index(chosen + i).or_panic();
-			if self.typing.evaluator.types.field(made, index).ideal {
+			let field = self.typing.evaluator.types.field(made, index);
+			if field.ideal && !self.typing.evaluator.holds_type_field(field) {
 				self.idealize(
 					result,
 					self.typing.rooted(ty, index),
@@ -7533,6 +7515,85 @@ impl Lowering {
 		);
 	}
 
+	/// The types a literal gives its `ideal T: type` fields, each a type that implements the
+	/// field's trait when it names one, beside the field's name.
+	mut method& given_types(
+		literal: Literal,
+		ty: usize,
+		fields: Span,
+		chosen: usize,
+	) -> Vec<Given> {
+		let given = Vec<Given>::new();
+		for i in 0..self.typing.evaluator.tree.count(literal.fields) {
+			let initializer = self.typing.evaluator.binding(literal.fields, i);
+			let field = self.typing.evaluator.types.field(
+				fields,
+				*self.typing.evaluator.chosen.try_index(chosen + i).or_panic(),
+			);
+			if !self.typing.evaluator.holds_type_field(field) {
+				continue;
+			}
+			let within = self.typing.evaluator.at(initializer.value);
+			let held = self.typing.evaluator.type_at(initializer.value, self.draft.scope);
+			let bound = field.ty;
+			if self.typing.kind(bound) == TypeInfo::TRAIT
+				&& !self.typing.evaluator.implements(held, bound)
+			{
+				self.fail(
+					within,
+					"`{field.name}` holds a type that implements `{self.typing.show(bound)}`, and `{self.typing.show(held)}` does not",
+				);
+			}
+			given.push(Given { path: field.name, ty: held });
+		}
+		given
+	}
+
+	/// `ty`, a field type of `holder`, with each type a literal gave an `ideal T: type` field put
+	/// where the field is named, as `Self~holder.T`.
+	mut method& given_type(ty: usize, holder: usize, given: &Vec<Given>, node: usize) -> usize {
+		if given.len == 0 || !self.typing.evaluator.tied(ty) {
+			return ty;
+		}
+		let froms = Vec<str>::new();
+		let tos = Vec<str>::new();
+		for i in 0..given.len {
+			let path = "Self~{holder}.{given[i].path}".leak().as_str();
+			froms.push(path);
+			tos.push(path);
+			self.typing.evaluator.given.push(Given { path: path, ty: given[i].ty });
+		}
+		let made = self.typing.evaluator.rebased(ty, &froms, &tos, self.typing.evaluator.at(node));
+		self.typing.evaluator.given.truncate(self.typing.evaluator.given.len - given.len);
+		made
+	}
+
+	/// Refuses a literal's field whose value is not what its type is once the literal's `ideal`
+	/// type fields are put in, naming the field, both types and what the type fields hold.
+	mut method& given_fits(
+		name: str,
+		found: usize,
+		wanted: usize,
+		given: &Vec<Given>,
+		node: usize,
+	) {
+		if found == wanted
+			|| self.typing.lendable(found, wanted)
+			|| self.typing.relaxed(found, wanted)
+		{
+			return;
+		}
+		let held = String::new();
+		for i in 0..given.len {
+			held.push_str(if i == 0 { "" } else { ", " });
+			held.push_str("`{given[i].path}` is `{self.typing.show(given[i].ty)}`".as_str());
+		}
+		self.fail(
+			self.typing.evaluator.at(node),
+			"the field `{name}` is a `{self.typing.show(wanted)}` here, since {held}, and this is a `{self.typing.show(found)}`",
+		);
+	}
+
 	mut method& omitted(result: Operand, fields: Span, chosen: usize, at: usize) {
 		for i in 0..fields.count {
 			let field = self.typing.evaluator.types.field(fields, i);
@@ -7560,6 +7621,7 @@ impl Lowering {
 		let fields = self.typing.evaluator.fields(ty, at);
 		let result = self.temp(ty, at);
 		let chosen = self.typing.evaluator.initializers(ty, literal.fields, at);
+		let given = self.given_types(literal, ty, fields, chosen);
 		let whole = self.typing.owning(ty) && destructor(self.typing.evaluator, ty) != 0;
 		let erased = self.operands.len;
 		let supposed: usize = if self.typing.evaluator.types.ideals == 0 {
@@ -7569,10 +7631,11 @@ impl Lowering {
 		};
 		for i in 0..supposed {
 			let initializer = self.typing.evaluator.binding(literal.fields, i);
-			if self.typing.evaluator.types.field(
+			let field = self.typing.evaluator.types.field(
 				fields,
 				*self.typing.evaluator.chosen.try_index(chosen + i).or_panic(),
-			).ideal {
+			);
+			if field.ideal && !self.typing.evaluator.holds_type_field(field) {
 				let value = self.erased(
 					initializer.value,
 					self.typing.evaluator.at(initializer.value),
@@ -7612,10 +7675,15 @@ impl Lowering {
 			if field.ideal {
 				continue;
 			}
+			let declared = field.ty;
+			field.ty = self.given_type(field.ty, ty, &given, 0);
 			if self.typing.evaluator.ideals != 0 && self.typing.evaluator.tied(field.ty) {
 				field.ty = self.typing.evaluator.rebased(field.ty, &froms, &tos, within);
 			}
 			let operand = self.expr(initializer.value, field.ty);
+			if field.ty != declared && given.len != 0 {
+				self.given_fits(field.name, operand.ty, field.ty, &given, initializer.value);
+			}
 			self.fits(operand.ty, field.ty, within);
 			self.keeps(operand, field.ty, within);
 			let target = result.part(field.ty, field.offset);
@@ -7638,7 +7706,8 @@ impl Lowering {
 		while self.operands.len != erased {
 			last -= 1;
 			let index = *self.typing.evaluator.chosen.try_index(chosen + last).or_panic();
-			if self.typing.evaluator.types.field(fields, index).ideal {
+			let field = self.typing.evaluator.types.field(fields, index);
+			if field.ideal && !self.typing.evaluator.holds_type_field(field) {
 				let value = self.operands.pop().or_panic();
 				self.idealize(result, self.typing.rooted(ty, index), value, at);
 			}
@@ -7926,6 +7995,7 @@ impl Lowering {
 				&& self.holds_pointer(receiver.ty, access.name, at)
 				&& self.find(receiver.ty, access.name, at) == 0
 			{
+				self.holder = access.base;
 				let pointer = self.field(receiver, access.name, false, at);
 				return self.indirect(pointer, call.arguments, at);
 			}
@@ -7988,9 +8058,6 @@ impl Lowering {
 		}
 		if callee is Builtin && (callee as Builtin) == builtin::C_POINTER {
 			return self.c_pointer(call, at);
-		}
-		if callee is Builtin && (callee as Builtin) == builtin::FROM_FUNCTIONS {
-			return self.from_functions(call, at);
 		}
 		if callee is Builtin && (callee as Builtin) == builtin::EXPORT {
 			return self.exported(call, at);

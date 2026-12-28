@@ -1303,7 +1303,19 @@ returns. Such a struct stores something, so two of them are two places
 (``has `ideal` fields and nothing stored``), and it is built where the
 program runs, not in a `const`.
 
-Limits: an ideal field is an `Integer`. The items of an array of structs
+A field may also hold a type: `ideal T: type;`, or `ideal T: Shape;` for a
+type that implements a trait. Its siblings' types may name it, `t: &T;`. A
+literal gives it a type, `Boxed { T: Square, t: &square }`, and its other
+fields are checked with that type put in; it is the only way to make one.
+Read through a value, `T` is a type of that value alone: `b.t` is a `&b.T`,
+another value's is a `&c.T`, and the two never meet, as two keys of two
+arenas never do. Reading or writing `b.T` itself is refused. To the prover
+every `x.T` is one type, as every key over one collection is: erasing them
+is sound because `T` is proof-only and every value's fields are laid out and
+called the same whatever type it holds, so nothing the program does can
+depend on which (`tests/dynamic.evg`).
+
+Limits: an ideal field that holds a number is an `Integer`. The items of an array of structs
 are not followed one by one, as for their stored fields. A call that writes
 any part of a struct through a `&mut` to it forgets its ideal fields, and
 so does a loop that stores into it through a pointer, until a fact or an

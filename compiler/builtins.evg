@@ -31,6 +31,7 @@ fn builtin_table(types: &mut Types) -> HashMap(str, Value) {
 	table.insert("Byte", Value::Type(types.simple(TypeInfo::BYTE)));
 	table.insert("type", Value::Type(types.simple(TypeInfo::TYPE)));
 	table.insert("fn", Value::Type(types.simple(TypeInfo::FN)));
+	table.insert("trait", Value::Type(types.simple(TypeInfo::TRAIT)));
 	table.insert("never", Value::Type(types.never));
 	table.insert("owned", Value::Builtin(builtin::OWNED));
 	table.insert("shared", Value::Builtin(builtin::SHARED));
@@ -62,7 +63,7 @@ fn builtin_table(types: &mut Types) -> HashMap(str, Value) {
 	table.insert("method_signature", Value::Builtin(builtin::METHOD_SIGNATURE));
 	table.insert("replaced", Value::Builtin(builtin::REPLACED));
 	table.insert("member_of", Value::Builtin(builtin::MEMBER_OF));
-	table.insert("from_functions", Value::Builtin(builtin::FROM_FUNCTIONS));
+	table.insert("construct", Value::Builtin(builtin::CONSTRUCT));
 	table
 }
 
@@ -94,7 +95,7 @@ fn builtin_call(
 			"`address(p)` reads where a reference points, so it runs with the program",
 		);
 	}
-	if code == builtin::C_POINTER || code == builtin::EXPORT || code == builtin::FROM_FUNCTIONS {
+	if code == builtin::C_POINTER || code == builtin::EXPORT {
 		if evaluator.tentative {
 			return evaluator.actual(at);
 		}
@@ -105,6 +106,9 @@ fn builtin_call(
 	}
 	if code == builtin::STRUCT_FROM {
 		return struct_from(evaluator, arguments, scope, at);
+	}
+	if code == builtin::CONSTRUCT {
+		return construct(evaluator, arguments, scope, at);
 	}
 	if code == builtin::TRAIT_METHODS
 		|| code == builtin::METHOD_SIGNATURE
@@ -302,6 +306,102 @@ fn reflected(
 		return evaluator.error(evaluator.sited(at), "`replaced` takes three types");
 	}
 	replaced(evaluator, first, evaluator.as_type(second, at), evaluator.as_type(third, at), at)
+}
+
+/// The `S` whose field named `names[i]` holds `values[i]`, each value judged against the field's
+/// type; every field is given once. A field that holds a `fn(..)` takes a function, whose address
+/// is taken where the value is used, as `as` takes it.
+fn construct(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: usize) -> Value {
+	if evaluator.tree.count(arguments) != 3 {
+		return evaluator.error(
+			at,
+			"`construct` takes a struct type, its field names and their values",
+		);
+	}
+	let made = evaluator.eval(evaluator.binding(arguments, 0).value, scope);
+	let names = evaluator.eval(evaluator.binding(arguments, 1).value, scope);
+	let values = evaluator.eval(evaluator.binding(arguments, 2).value, scope);
+	if evaluator.flow == flow::RUNTIME {
+		return Value::Unit();
+	}
+	let site = evaluator.sited(at);
+	if !(made is Type)
+		|| evaluator.types.all.try_index(made as Type).or_panic().kind != TypeInfo::STRUCT
+	{
+		return evaluator.error(
+			site,
+			"`construct` makes a struct, and `{evaluator.shown(made)}` is not one",
+		);
+	}
+	if !(names is List) || !(values is List) {
+		return evaluator.error(
+			site,
+			"`construct` takes the field names and their values as two lists",
+		);
+	}
+	let ty = made as Type;
+	let count = evaluator.store.len(names as List);
+	if evaluator.store.len(values as List) != count {
+		return evaluator.error(
+			site,
+			"`construct` has {count} names and {evaluator.store.len(values as List)} values",
+		);
+	}
+	let fields = evaluator.fields(ty, at);
+	let items = Vec<Value>::filled(Value::Unit(), fields.count);
+	let given = Vec<bool>::filled(false, fields.count);
+	for i in 0..count {
+		let text = String::new();
+		if !evaluator.bytes_into(evaluator.store.item(names as List, i), &mut text.bytes) {
+			return evaluator.error(site, "a field is named by text, as in \"count\"");
+		}
+		let index = Option<usize>::None();
+		for j in 0..fields.count {
+			if evaluator.types.field(fields, j).name == text.as_str() {
+				index = Option::Some(j);
+			}
+		}
+		if index is None {
+			return evaluator.error(site, "`{evaluator.types.show(ty)}` has no field `{text}`");
+		}
+		let at_field = index as Some;
+		let field = evaluator.types.field(fields, at_field);
+		if *given.try_index(at_field).or_panic() {
+			return evaluator.error(site, "the field `{text}` is given twice");
+		}
+		if field.ideal {
+			return evaluator.error(
+				site,
+				"`{text}` is an `ideal` field, so a `{evaluator.types.show(ty)}` is built where the program runs",
+			);
+		}
+		let value = evaluator.store.item(values as List, i);
+		let routine = evaluator.types.all.try_index(field.ty).or_panic().is_routine();
+		let truth = evaluator.types.show(field.ty) == "bool";
+		if routine != (value is Function)
+			|| (value is Boolean) != truth
+			|| (value.is_integer() && (truth || routine))
+		{
+			return evaluator.error(
+				site,
+				"the field `{text}` of `{evaluator.types.show(ty)}` is a `{evaluator.types.show(field.ty)}`, and this is `{evaluator.shown(value)}`",
+			);
+		}
+		if !routine {
+			evaluator.conforms(value, field.ty, site);
+		}
+		*given.try_index(at_field).or_panic() = true;
+		*items.try_index(at_field).or_panic() = value;
+	}
+	for j in 0..fields.count {
+		if !*given.try_index(j).or_panic() {
+			return evaluator.error(
+				site,
+				"the field `{evaluator.types.field(fields, j).name}` of `{evaluator.types.show(ty)}` is not given",
+			);
+		}
+	}
+	evaluator.store.instance(ty, &items, 0)
 }
 
 fn is_identifier(bytes: &Vec<u8>) -> bool {

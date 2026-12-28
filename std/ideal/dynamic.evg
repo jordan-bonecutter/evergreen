@@ -1,24 +1,16 @@
-use std::ideal::forgotten::Forgotten;
 use std::ideal::vtable::vtable;
 
-/// A `T` seen only as a `t`: a reference to it beside `t`'s table for `T`.
-ideal fn dynamic(t: type, T: type) -> type {
+/// A value seen only as a `t`: its type `T` is proof-only, and the reference and the table are
+/// both read as that `T`, so only this value's table takes this value's reference. Every
+/// `dynamic(t)` is the same two words, whatever `T` each one holds.
+ideal fn dynamic(t: trait) -> type {
 	struct {
+		ideal T: t;
 		t: &T;
 		vtable: vtable(t, T);
 	} impl {
-		fn new(of: &T) -> Self {
-			Self { t: of, vtable: vtable(t, T)::new() }
-		}
-
-		/// The same two words with `T` forgotten. The witness types both fields to one origin:
-		/// the table was made for the very `T` the reference points at, so every slot's receiver
-		/// is the referent's type, which is what lets a call through it pass the reference. No
-		/// literal can say that, since `Forgotten(t)`'s fields name the value that holds them, so
-		/// this is trusted. When the quantifier kernel takes types as a domain of `exists`, this
-		/// becomes the existential's introduction, proven, and the `trustme` goes.
-		method& forgotten() -> Forgotten(t) by {trustme} {
-			*self as Forgotten(t)
+		fn new<Of: t>(of: &Of) -> Self {
+			Self { T: Of, t: of, vtable: vtable(t, Of)::new() }
 		}
 	}
 }
