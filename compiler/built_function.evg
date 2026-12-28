@@ -1,0 +1,223 @@
+use evaluator::Evaluator;
+use flow;
+use node::*;
+use tree::Tree;
+use value::Value;
+
+/// The function `function_from(parameters, result, steps)` makes: parameters of the given types,
+/// and a body of a statement per step, the last the result when there is one, written as the
+/// tree a written function has so it is checked as one. Each callee is bound in a scope of its
+/// own under a name no source can spell.
+fn function_from(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: usize) -> Value {
+	if evaluator.tree.count(arguments) != 3 {
+		return evaluator.error(
+			at,
+			"`function_from` takes the parameter types, the result type and the steps",
+		);
+	}
+	let parameters = evaluator.eval(evaluator.binding(arguments, 0).value, scope);
+	let result = evaluator.eval(evaluator.binding(arguments, 1).value, scope);
+	let steps = evaluator.eval(evaluator.binding(arguments, 2).value, scope);
+	if evaluator.flow == flow::RUNTIME {
+		return Value::Unit();
+	}
+	let site = evaluator.sited(at);
+	if !(parameters is List) || !result.is_type() || !(steps is List) {
+		return evaluator.error(
+			site,
+			"`function_from` takes a list of types, a type and a list of steps",
+		);
+	}
+	let held = evaluator.scopes.open(scope, 0);
+	evaluator.scopes.all.try_index(held).or_panic().captured = true;
+	let named = Vec<usize>::new();
+	let count = evaluator.store.len(parameters as List);
+	for i in 0..count {
+		let ty = evaluator.store.item(parameters as List, i);
+		if !ty.is_type() {
+			return evaluator.error(
+				site,
+				"parameter {i} of a built function needs a type, found `{evaluator.shown(ty)}`",
+			);
+		}
+		let name = "p{i}".leak().as_str();
+		named.push(
+			evaluator.tree.bound(name, evaluator.tree.known(evaluator.as_type(ty, at), at), at)
+		);
+	}
+	let statements = Vec<usize>::new();
+	let total = evaluator.store.len(steps as List);
+	for k in 0..total {
+		let step = evaluator.store.item(steps as List, k);
+		let made = former(evaluator, step, k, count, held, site, at);
+		if made is None {
+			return Value::Unit();
+		}
+		statements.push(made as Some);
+	}
+	let returned = evaluator.as_type(result, at);
+	let tail: usize = NONE;
+	if returned != evaluator.types.unit && statements.len != 0 {
+		tail = statements.pop().or_panic();
+	}
+	let body = evaluator.tree.block(&statements, tail, at);
+	let declared: usize = if returned == evaluator.types.unit {
+		NONE
+	} else {
+		evaluator.tree.known(returned, at)
+	};
+	let made = evaluator.tree.generated_function("built", &named, declared, body, at);
+	Value::Function(
+		evaluator.function(Function::of(&evaluator.tree.expect(made, FUNCTION)).declaration, held)
+	)
+}
+
+/// The expression of one step: the call it makes, or the struct it gives.
+fn former(
+	evaluator: &mut Evaluator,
+	step: Value,
+	k: usize,
+	count: usize,
+	held: usize,
+	site: usize,
+	at: usize,
+) -> Option<usize> {
+	if !(step is Struct) {
+		evaluator.error(
+			site,
+			"a built function's step is a `Step`, found `{evaluator.shown(step)}`",
+		);
+		return Option::None();
+	}
+	let callee = step_part(evaluator, step, "callee");
+	let given = step_part(evaluator, step, "arguments");
+	let made = step_part(evaluator, step, "made");
+	let fields = step_part(evaluator, step, "fields");
+	if !(given is List) || !(fields is List) {
+		evaluator.error(site, "a built function's step holds its arguments and fields as lists");
+		return Option::None();
+	}
+	let values = Vec<usize>::new();
+	for i in 0..evaluator.store.len(given as List) {
+		let argument = argued(evaluator, evaluator.store.item(given as List, i), count, site, at);
+		if argument is None {
+			return Option::None();
+		}
+		values.push(argument as Some);
+	}
+	let shape = evaluator.store.len(fields as List);
+	if shape != 0 {
+		if shape != values.len || !made.is_type() {
+			evaluator.error(
+				site,
+				"a `construct` step names {shape} fields and gives {values.len} values",
+			);
+			return Option::None();
+		}
+		let bindings = Vec<usize>::new();
+		for i in 0..shape {
+			let text = String::new();
+			evaluator.bytes_into(evaluator.store.item(fields as List, i), &mut text.bytes);
+			bindings.push(
+				evaluator.tree.bound(text.leak().as_str(), *values.try_index(i).or_panic(), at)
+			);
+		}
+		let list = evaluator.tree.list(&bindings);
+		let ty = evaluator.tree.known(evaluator.as_type(made, at), at);
+		return Option::Some(
+			evaluator.tree.add(Node {
+				kind: LITERAL,
+				at: at,
+				payload: Literal { ty: ty, fields: list },
+			})
+		);
+	}
+	if !(callee is Function) {
+		evaluator.error(
+			site,
+			"a built function's call needs a function, found `{evaluator.shown(callee)}`",
+		);
+		return Option::None();
+	}
+	let name = "~call{k}".leak().as_str();
+	evaluator.scopes.bind(held, name, callee);
+	let bindings = Vec<usize>::new();
+	for i in 0..values.len {
+		bindings.push(evaluator.tree.bound("", values[i], at));
+	}
+	let list = evaluator.tree.list(&bindings);
+	let target = evaluator.tree.named(name, at);
+	Option::Some(
+		evaluator.tree.add(Node {
+			kind: CALL,
+			at: at,
+			payload: Call { callee: target, arguments: list },
+		})
+	)
+}
+
+/// The expression an `Argument` stands for.
+fn argued(
+	evaluator: &mut Evaluator,
+	given: Value,
+	count: usize,
+	site: usize,
+	at: usize,
+) -> Option<usize> {
+	if !(given is Struct) {
+		evaluator.error(
+			site,
+			"a built function's argument is an `Argument`, found `{evaluator.shown(given)}`",
+		);
+		return Option::None();
+	}
+	let from = step_part(evaluator, given, "from");
+	let index = step_part(evaluator, given, "parameter");
+	let field = String::new();
+	evaluator.bytes_into(step_part(evaluator, given, "field"), &mut field.bytes);
+	let text = String::new();
+	evaluator.bytes_into(step_part(evaluator, given, "text"), &mut text.bytes);
+	if !from.is_integer() || !index.is_integer() {
+		evaluator.error(site, "an `Argument` says where it comes from by numbers");
+		return Option::None();
+	}
+	let kind = from.number().low;
+	let parameter = index.number().low.into_usize();
+	if kind == 3 {
+		return Option::Some(
+			evaluator.tree.add(Node {
+				kind: TEXT,
+				at: at,
+				payload: Text { bytes: text.leak().as_str() },
+			})
+		);
+	}
+	if parameter >= count {
+		evaluator.error(
+			site,
+			"a built function of {count} parameters has no parameter {parameter}",
+		);
+		return Option::None();
+	}
+	let named = evaluator.tree.named("p{parameter}".leak().as_str(), at);
+	if kind == 0 {
+		return Option::Some(named);
+	}
+	let read = evaluator.tree.part(named, field.leak().as_str(), at);
+	if kind == 1 {
+		return Option::Some(read);
+	}
+	Option::Some(evaluator.tree.lent(read, false, at))
+}
+
+fn step_part(evaluator: &Evaluator, value: Value, name: str) -> Value {
+	if !(value is Struct) {
+		return Value::Unit();
+	}
+	let instance = value as Struct;
+	let index = evaluator.field_index(instance.of, name);
+	if index is None {
+		return Value::Unit();
+	}
+	evaluator.store.field(instance, index as Some)
+}

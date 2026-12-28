@@ -1,7 +1,8 @@
-use held::held;
+use built_function::function_from;
 use builtin;
 use evaluator::Evaluator;
 use flow;
+use held::held;
 use ideals::Ideals;
 use integer::Integer128;
 use lexer::is_letter;
@@ -32,6 +33,9 @@ fn builtin_table(types: &mut Types) -> HashMap(str, Value) {
 	table.insert("type", Value::Type(types.simple(TypeInfo::TYPE)));
 	table.insert("fn", Value::Type(types.simple(TypeInfo::FN)));
 	table.insert("trait", Value::Type(types.simple(TypeInfo::TRAIT)));
+	let byte = types.simple(TypeInfo::BYTE);
+	let text = types.sequence(TypeInfo::LIST, byte, 0);
+	table.insert("template", Value::Type(types.sequence(TypeInfo::LIST, text, 0)));
 	table.insert("never", Value::Type(types.never));
 	table.insert("owned", Value::Builtin(builtin::OWNED));
 	table.insert("shared", Value::Builtin(builtin::SHARED));
@@ -64,6 +68,7 @@ fn builtin_table(types: &mut Types) -> HashMap(str, Value) {
 	table.insert("replaced", Value::Builtin(builtin::REPLACED));
 	table.insert("member_of", Value::Builtin(builtin::MEMBER_OF));
 	table.insert("construct", Value::Builtin(builtin::CONSTRUCT));
+	table.insert("function_from", Value::Builtin(builtin::FUNCTION_FROM));
 	table
 }
 
@@ -109,6 +114,9 @@ fn builtin_call(
 	}
 	if code == builtin::CONSTRUCT {
 		return construct(evaluator, arguments, scope, at);
+	}
+	if code == builtin::FUNCTION_FROM {
+		return function_from(evaluator, arguments, scope, at);
 	}
 	if code == builtin::TRAIT_METHODS
 		|| code == builtin::METHOD_SIGNATURE
@@ -272,7 +280,8 @@ fn reflected(
 	if evaluator.tree.count(arguments) != wanted {
 		return evaluator.error(evaluator.sited(at), "this takes {wanted} arguments");
 	}
-	let head = evaluator.eval(evaluator.binding(arguments, 0).value, scope);
+	let found = evaluator.eval(evaluator.binding(arguments, 0).value, scope);
+	let head = evaluator.plain(found, at);
 	let second = if wanted > 1 {
 		evaluator.eval(evaluator.binding(arguments, 1).value, scope)
 	} else {

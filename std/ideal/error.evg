@@ -1,0 +1,70 @@
+use std::ideal::argument::Argument;
+use std::ideal::fn_builder::FnBuilder;
+use std::ideal::struct_builder::StructBuilder;
+
+/// An error made from its message: a field for each hole of `template`, typed by `types` in the
+/// order the holes first appear, and a `Format` that writes the template's text with each hole's
+/// field in its place. `Error("`{name}` is not {wanted}", [String, str])` is a struct of `name`
+/// and `wanted`, made as any struct is.
+ideal fn Error(template: template, types: list(type)) -> type {
+	let holes: list(list(Byte)) = [];
+	for i in 0..template.len() {
+		if i % 2 == 1 && !names(holes, template[i]) {
+			holes = holes ++ [template[i]];
+		}
+	}
+	if holes.len() != types.len() {
+		fail(
+			"the template has ",
+			holes.len(),
+			" holes, and the list of their types holds ",
+			types.len(),
+		);
+	}
+	let ret = StructBuilder::new();
+	for i in 0..holes.len() {
+		if !implements(types[i], Format) {
+			fail("the hole `", holes[i], "` is a `", types[i], "`, which has no `Format`");
+		}
+		ret = ret.add_field(holes[i], types[i]);
+	}
+	let body = FnBuilder::new([], ());
+	for i in 0..template.len() {
+		if i % 2 == 0 && template[i].len() != 0 {
+			body = body.call(
+				member_of(String, "push_str"),
+				[Argument::parameter(1), Argument::text(template[i])],
+			);
+		}
+		if i % 2 == 1 {
+			let ty = types[position(holes, template[i])];
+			body = body.call(
+				member_of(ty, "format"),
+				[Argument::lent(0, template[i]), Argument::parameter(1)],
+			);
+		}
+	}
+	ret.build() impl Format {
+		method& format(to: &mut String) = body.receiving([&Self, &mut String]).build();
+	}
+}
+
+/// Whether `holes` has `name`.
+ideal fn names(holes: list(list(Byte)), name: list(Byte)) -> Boolean {
+	let found = false;
+	for hole in holes {
+		found = found || hole == name;
+	}
+	found
+}
+
+/// Where `name` stands in `holes`, which has it.
+ideal fn position(holes: list(list(Byte)), name: list(Byte)) -> Integer {
+	let at = 0;
+	for i in 0..holes.len() {
+		if holes[i] == name {
+			at = i;
+		}
+	}
+	at
+}

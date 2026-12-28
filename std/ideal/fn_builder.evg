@@ -1,0 +1,59 @@
+use std::ideal::argument::Argument;
+use std::ideal::step::Step;
+
+/// A function written in ideal code: its parameters and result are types, and its body a
+/// sequence of formers, each a call or the struct it gives, whose arguments are the function's
+/// parameters, their fields, or text. `build` makes it, checked as a written function is; a
+/// fold is an ideal `for` adding a former per item.
+type FnBuilder = struct {
+	parameters: list(type);
+	result: type;
+	steps: list(Step);
+};
+
+impl FnBuilder {
+	ideal fn new(parameters: list(type), result: type) -> FnBuilder {
+		FnBuilder { parameters: parameters, result: result, steps: [] }
+	}
+
+	/// The builder with a call of `callee` with `arguments` after its other formers.
+	ideal fn call(self: Self, callee: fn, arguments: list(Argument)) -> FnBuilder {
+		let step = Step { callee: callee, arguments: arguments, made: (), fields: [] };
+		FnBuilder { parameters: self.parameters, result: self.result, steps: self.steps ++ [step] }
+	}
+
+	/// A call of `callee` with every parameter, in order.
+	ideal fn forward(self: Self, callee: fn) -> FnBuilder {
+		let arguments: list(Argument) = [];
+		for i in 0..self.parameters.len() {
+			arguments = arguments ++ [Argument::parameter(i)];
+		}
+		self.call(callee, arguments)
+	}
+
+	/// The builder ending in the `made` struct whose `fields` take `arguments`.
+	ideal fn construct(
+		self: Self,
+		made: type,
+		fields: list(list(Byte)),
+		arguments: list(Argument),
+	) -> FnBuilder {
+		let step = Step {
+			callee: FnBuilder::new,
+			arguments: arguments,
+			made: made,
+			fields: fields,
+		};
+		FnBuilder { parameters: self.parameters, result: self.result, steps: self.steps ++ [step] }
+	}
+
+	/// The builder with its formers taking `parameters` instead, as a member's body is written
+	/// before the type it receives is made.
+	ideal fn receiving(self: Self, parameters: list(type)) -> FnBuilder {
+		FnBuilder { parameters: parameters, result: self.result, steps: self.steps }
+	}
+
+	ideal fn build(self: Self) -> fn {
+		function_from(self.parameters, self.result, self.steps)
+	}
+}

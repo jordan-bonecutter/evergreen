@@ -154,6 +154,7 @@ type Evaluator = struct {
 	given: Vec<Given>;
 	held: usize;
 	held_scopes: HashMap(usize, usize);
+	built_bodies: HashMap(usize, usize);
 	homes: Vec<Home>;
 	housings: HashMap(Applied, usize);
 	home_scopes: HashMap(Applied, usize);
@@ -241,6 +242,7 @@ impl Evaluator {
 			given: Vec<Given>::new(),
 			held: 0,
 			held_scopes: HashMap(usize, usize)::new(),
+			built_bodies: HashMap(usize, usize)::new(),
 			homes: Vec<Home>::new(),
 			housings: HashMap(Applied, usize)::new(),
 			home_scopes: HashMap(Applied, usize)::new(),
@@ -4437,7 +4439,9 @@ impl Evaluator {
 		}
 		let declaration = (self.functions.try_index(id) as Some).declaration;
 		let op: usize = 0;
-		if self.tree.declarations.try_index(declaration).or_panic().is_op {
+		let built = self.tree.declarations.try_index(declaration).or_panic().is_op
+			&& self.built_body(id) is Some;
+		if self.tree.declarations.try_index(declaration).or_panic().is_op && !built {
 			let body = (self.tree.declarations.try_index(declaration) as Some).body;
 			if self.tree.count((self.tree.declarations.try_index(declaration) as Some).ensures) != 0
 				&& !(self.tree.declarations.try_index(declaration) as Some).trusted
@@ -4454,7 +4458,7 @@ impl Evaluator {
 					"an operation is declared under `machines/` or `platforms/`, not here",
 				);
 			}
-			let value = self.eval(body, (self.functions.try_index(id) as Some).scope);
+			let value = self.eval(body, self.functions.try_index(id).or_panic().scope);
 			if !(value is Operation) {
 				self.fail(self.at(body), "expected `register_op(...)` or `stack_op(...)`");
 			}
@@ -4472,6 +4476,38 @@ impl Evaluator {
 		}
 		self.functions.try_index(id).or_panic().op = Option<usize>::Some(op);
 		op
+	}
+
+	/// The function an `= value` body names when the value is a function, as an `FnBuilder`'s
+	/// `build()` gives one: the declared function is that one, called through.
+	mut method& built_body(id: usize) -> Option<usize> {
+		let known = self.built_bodies.get(&id);
+		if known is Some {
+			return if *(known as Some) == 0 {
+				Option::None()
+			} else {
+				Option::Some(*(known as Some))
+			};
+		}
+		let declaration = *self.tree.declarations
+			.try_index(self.functions.try_index(id).or_panic().declaration)
+			.or_panic();
+		let found: usize = 0;
+		if declaration.is_op
+			&& self.tree.nodes.try_index(declaration.body).or_panic().kind == CALL
+		{
+			let callee = Call::of(&self.tree.expect(declaration.body, CALL)).callee;
+			let scope = self.functions.try_index(id).or_panic().scope;
+			let named = self.tree.nodes.try_index(callee).or_panic().kind == NAME;
+			if !named || !(self.eval(callee, scope) is Builtin) {
+				let value = self.eval(declaration.body, scope);
+				if value is Function {
+					found = value as Function;
+				}
+			}
+		}
+		self.built_bodies.insert(id, found);
+		if found == 0 { Option::None() } else { Option::Some(found) }
 	}
 
 	mut method& op_for(registered: usize, function: usize, at: usize) -> usize {
@@ -4658,6 +4694,65 @@ impl Evaluator {
 			self.pending.push(self.argument(self.binding(list, i).value, scope));
 		}
 		count
+	}
+
+	/// The arguments of a call of `declared`: a parameter declared `template` takes a literal's
+	/// text and holes as they are written, alternating text and hole names from text, so
+	/// `"{name} is not {wanted}"` is `["", "name", " is not ", "wanted", ""]`; the others are
+	/// evaluated.
+	mut method& templated_arguments(declared: Declaration, list: usize, scope: usize) -> usize {
+		let count = self.tree.count(list);
+		for i in 0..count {
+			let node = self.binding(list, i).value;
+			let kind = self.tree.nodes.try_index(node).or_panic().kind;
+			if (kind == FORMAT || kind == TEXT) && i < self.tree.count(declared.parameters) {
+				let wanted = self.tree.nodes
+					.try_index(self.binding(declared.parameters, i).value)
+					.or_panic();
+				if wanted.kind == NAME && Named::of(wanted).name == "template" {
+					self.pending.push(self.template(node));
+					continue;
+				}
+			}
+			self.pending.push(self.argument(node, scope));
+		}
+		count
+	}
+
+	/// A literal held as a template: its pieces of text and the names in its holes, in turn.
+	mut method& template(node: usize) -> Value {
+		let found = *self.tree.nodes.try_index(node).or_panic();
+		let base = self.pending.len;
+		if found.kind == TEXT {
+			self.pending.push(self.list_of(Text::of(&found).bytes));
+			return self.collect(base);
+		}
+		if found.kind != FORMAT {
+			return self.error(
+				self.at(node),
+				"a template is a literal, as in \"\{name\} is not \{wanted\}\"",
+			);
+		}
+		let pieces = Items::of(&found).items;
+		let text = true;
+		for i in 0..self.tree.count(pieces) {
+			let piece = *self.tree.nodes.try_index(self.tree.item(pieces, i)).or_panic();
+			let is_text = piece.kind == PIECE;
+			if !is_text && piece.kind != NAME {
+				return self.error(piece.at, "a template's hole names a field, as in `\{name\}`");
+			}
+			if is_text != text {
+				self.pending.push(self.list_of(""));
+			}
+			self.pending.push(
+				self.list_of(if is_text { Text::of(&piece).bytes } else { Named::of(&piece).name })
+			);
+			text = !is_text;
+		}
+		if text {
+			self.pending.push(self.list_of(""));
+		}
+		self.collect(base)
 	}
 
 	mut method& argument(node: usize, scope: usize) -> Value {
@@ -5024,6 +5119,29 @@ impl Evaluator {
 			}
 		}
 		value
+	}
+
+	/// The type the ideal parameter `name` of the generic that made `ty` is declared to name, as
+	/// `u64` in `Square<Other: ideal u64>`; 0 when `ty` was not made so.
+	mut method& anchor_type(ty: usize, name: str) -> usize {
+		let home = self.template_of(ty);
+		if home == 0 {
+			return 0;
+		}
+		let function = self.templates.get(&home);
+		if function is None {
+			return 0;
+		}
+		let declaration = *self.tree.declarations
+			.try_index(self.functions.try_index(*(function as Some)).or_panic().declaration)
+			.or_panic();
+		for i in 0..self.tree.count(declaration.parameters) {
+			let parameter = self.binding(declaration.parameters, i);
+			if parameter.name == name {
+				return self.type_at(parameter.value, home);
+			}
+		}
+		0
 	}
 
 	mut method& rebased(ty: usize, froms: &Vec<str>, tos: &Vec<str>, at: usize) -> usize {
@@ -6089,6 +6207,9 @@ impl Evaluator {
 		let base = self.pending.len;
 		for i in 0..self.tree.count(items) {
 			let value = self.eval(self.tree.item(items, i), scope);
+			if value is Function && self.bare(value as Function) {
+				value = self.plain(value, self.at(self.tree.item(items, i)));
+			}
 			self.pending.push(value);
 		}
 		self.collect(base)
@@ -6497,7 +6618,7 @@ impl Evaluator {
 				variants::made(self, callee as Function, call.arguments, scope, at)
 			};
 		}
-		let count = self.arguments(call.arguments, scope);
+		let count = self.templated_arguments(declared, call.arguments, scope);
 		if self.flow != flow::RUNTIME && self.infers(callee.id(), count) {
 			self.pending.truncate(self.pending.len - count);
 			return self.actual(at);

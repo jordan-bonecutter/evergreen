@@ -1,0 +1,51 @@
+use std::ideal::argument::Argument;
+use std::ideal::fn_builder::FnBuilder;
+use std::ideal::error::Error;
+
+type Pair = struct {
+	a: u64;
+	b: u64;
+};
+
+/// How a `Pair` prints: each field after its name, the calls folded from the names.
+ideal fn shown(names: list(list(Byte))) -> fn {
+	let body = FnBuilder::new([&Pair, &mut String], ());
+	for name in names {
+		body = body.call(
+			member_of(String, "push_str"),
+			[Argument::parameter(1), Argument::text(name)],
+		)
+			.call(member_of(String, "push_str"), [Argument::parameter(1), Argument::text("=")])
+			.call(member_of(u64, "format"), [Argument::lent(0, name), Argument::parameter(1)])
+			.call(member_of(String, "push_str"), [Argument::parameter(1), Argument::text(";")]);
+	}
+	body.build()
+}
+
+impl Format for Pair {
+	method& format(to: &mut String) = shown(["a", "b"]);
+}
+
+fn sum(a: u64, b: u64) -> u64 {
+	a + b
+}
+
+/// `sum`, called through a built function that passes every parameter along.
+fn forwarded(a: u64, b: u64) -> u64 = FnBuilder::new([u64, u64], u64).forward(sum).build();
+
+/// A `Pair` made from two numbers by a built constructor.
+fn paired(a: u64, b: u64) -> Pair
+	= FnBuilder::new([u64, u64], Pair)
+		.construct(Pair, ["a", "b"], [Argument::parameter(0), Argument::parameter(1)])
+		.build();
+
+type Gone = Error("{name} vanished after {steps} steps", [str, u64]);
+
+fn main() {
+	let pair = Pair { a: 3, b: 4 };
+	print("{pair}\n");
+	print("{forwarded(5, 6)}\n");
+	print("{paired(7, 8)}\n");
+	let gone = Gone { name: "ghost", steps: 12 };
+	print("{gone}\n");
+}

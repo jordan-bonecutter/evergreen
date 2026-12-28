@@ -1740,6 +1740,9 @@ impl Lowering {
 					&& self.typing.evaluator.named_in(info.scope, held.name) == local
 				{
 					let path = self.path_operand(self.typing.evaluator.spelled(held.value), at);
+					if path is Some {
+						self.anchored(made.ty, held.name, path as Some, at);
+					}
 					whole = whole && path is Some;
 					if path is Some {
 						named.push(Variable {
@@ -1776,6 +1779,25 @@ impl Lowering {
 		if !ghost {
 			self.draft.insts.push(Inst::mark(Inst::REAL));
 			self.draft.ghost = false;
+		}
+	}
+
+	/// Refuses a path given to an ideal parameter whose place is not of the type the parameter
+	/// names: `Square<Other: ideal u64>` takes a `u64`, read through references.
+	mut method& anchored(ty: usize, name: str, place: Operand, at: usize) {
+		let declared = self.typing.evaluator.anchor_type(ty, name);
+		if declared == 0 {
+			return;
+		}
+		let found = place.ty;
+		while self.typing.pointee(found) != 0 {
+			found = self.typing.pointee(found);
+		}
+		if found != declared && self.typing.evaluator.refined(found) != declared {
+			self.fail(
+				at,
+				"`{name}` of `{self.typing.show(ty)}` names a `{self.typing.show(declared)}`, and this path is a `{self.typing.show(found)}`",
+			);
 		}
 	}
 
@@ -2138,7 +2160,12 @@ impl Lowering {
 		let signature = self.typing.evaluator.signature(id);
 		self.await_definers(id, declaration.at);
 		if declaration.is_op {
-			self.fail(declaration.at, "a machine operation cannot be called this way");
+			let built = self.typing.evaluator.built_body(id);
+			if built is None {
+				self.fail(declaration.at, "a machine operation cannot be called this way");
+			}
+			self.relays.insert(id, built as Some);
+			self.request(built as Some);
 		}
 		if declaration.body == NONE && self.relays.get(&id) is None {
 			return Routine::empty();
