@@ -1,0 +1,30 @@
+use std::async::any_of::AnyOf;
+use std::async::block_on::drive;
+use std::async::race::Race;
+use std::async::sleep::Sleep;
+use std::async::sleep::sleep;
+use std::async::virtual_time::VirtualTime;
+use std::time::duration::Nanoseconds;
+
+type Waits = Race([("tick", Sleep), ("jobs", AnyOf<Sleep>)]);
+
+fn after(count: i64) -> Sleep {
+	sleep(Nanoseconds { count: count })
+}
+
+fn main() {
+	let clock = VirtualTime::new();
+	let jobs = AnyOf<Sleep>::new();
+	jobs.push(after(30));
+	jobs.push(after(10));
+	let waits = Waits { tick: after(25), jobs: jobs };
+	for turn in 0..3 {
+		match drive(&mut waits, &mut clock) {
+			Tick(woke) => {
+				print("tick at {woke.nanoseconds}, {waits.jobs.len()} jobs still racing\n");
+				waits.tick = after(100);
+			}
+			Jobs(woke) => print("job at {woke.nanoseconds}, {waits.jobs.len()} left\n"),
+		}
+	}
+}

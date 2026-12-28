@@ -1,0 +1,74 @@
+use std::async::context::Context;
+use std::async::future::Future;
+use std::ideal::argument::Argument;
+use std::ideal::arm::Arm;
+use std::ideal::fn_builder::FnBuilder;
+use std::ideal::pattern_builder::PatternBuilder;
+use std::ideal::struct_builder::StructBuilder;
+
+/// `name` with its first letter capital: the variant a race's slot `name` finishes as.
+ideal fn capital(name: list(Byte)) -> list(Byte) {
+	let lower = "abcdefghijklmnopqrstuvwxyz";
+	let upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+	let made: list(Byte) = [name[0]];
+	for i in 0..lower.len() {
+		if lower[i] == name[0] {
+			made = [upper[i]];
+		}
+	}
+	for i in 1..name.len() {
+		made = made ++ [name[i]];
+	}
+	made
+}
+
+/// What a race of `slots` finishes with: a variant per slot, named for it with a capital
+/// letter, holding that slot's value.
+ideal fn Finished(slots: list((list(Byte), type))) -> type {
+	let made = PatternBuilder::new();
+	for slot in slots {
+		let F = slot.1;
+		made = made.add_variant(capital(slot.0), [F::Out]);
+	}
+	made.build()
+}
+
+/// Futures of any types raced in place, each a field named by its slot `(name, F)`: polled in
+/// order, the first ready finishes the race as the variant named for it, holding its value,
+/// and every slot stays in the race, the losers untouched, to race again. A finished future is
+/// polled again only if it is raced again, so a slot that finishes is refilled or ready to go
+/// on, as an `AnyOf` is.
+ideal fn Race(slots: list((list(Byte), type))) -> type {
+	let fields = StructBuilder::new();
+	let Done = Finished(slots);
+	let body = FnBuilder::new([&mut (), &mut Context], Option<Done>);
+	for slot in slots {
+		let F = slot.1;
+		let ready = "ready " ++ slot.0;
+		fields = fields.add_field(slot.0, F);
+		body = body.bind(
+			ready,
+			member_of(F, "poll"),
+			[Argument::lent_mut(0, slot.0), Argument::parameter(1)],
+		)
+			.match_value(
+				Argument::local(ready),
+				[
+					Arm::returning(
+						"Some",
+						FnBuilder::new([], ())
+							.bind("won", member_of(Done, capital(slot.0)), [Argument::payload([])])
+							.call(Option<Done>::Some, [Argument::local("won")]).steps,
+					),
+					Arm::of("None", []),
+				],
+			);
+	}
+	let polled = body.call(Option<Done>::None, []);
+	fields.build() impl Future {
+		type Out = Done;
+
+		mut method& poll(context: &mut Context) -> Option<Done>
+			= polled.receiving([&mut Self, &mut Context]).build();
+	}
+}

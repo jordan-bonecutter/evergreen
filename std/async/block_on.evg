@@ -3,10 +3,15 @@ use std::async::future::Future;
 use std::async::reactor::Reactor;
 use std::async::task::Task;
 
-/// Runs `future` alone on `reactor` until it is ready and gives its value. The watches asked for
-/// on the last poll are handed to `reactor` too, so a future given back unfinished, a select's
-/// loser, stays watched when it is raced again.
+/// Runs `future` alone on `reactor` until it is ready and gives its value.
 fn block_on<A: Future, R: Reactor>(future: A, reactor: &mut R) -> A::Out {
+	drive(&mut future, reactor)
+}
+
+/// Runs `future` in place on `reactor` until it is ready and gives its value, leaving it with
+/// its caller, as a `Race` whose other slots go on racing. The watches asked for on the last
+/// poll are handed to `reactor` too, so what is raced again stays watched.
+fn drive<A: Future, R: Reactor>(future: &mut A, reactor: &mut R) -> A::Out {
 	let context = Context::new(reactor.now());
 	let woken = Vec<Task>::new();
 	let ready = future.poll(&mut context);
