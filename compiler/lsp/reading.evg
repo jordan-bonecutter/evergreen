@@ -5,17 +5,28 @@ use std::async::source::Source;
 use std::async::task::Task;
 use std::fs::read_more;
 
-/// The editor's input, standard input, read until it holds a whole message; gives the channel
-/// back, or nothing once the editor has closed its end.
+/// The editor's input, standard input, read until it holds a whole message; gives itself back,
+/// its channel holding the messages and its watch kept, or nothing once the editor has closed
+/// its end.
 type Reading = struct {
 	channel: Option<Channel>;
 	watcher: Option<Task>;
 };
 
-impl Future for Reading {
-	type Out = Option<Channel>;
+impl Reading {
+	/// The next whole message the input holds.
+	mut method& message() -> Option<String> {
+		if self.channel is None {
+			return Option::None();
+		}
+		(&mut self.channel as Some).take()
+	}
+}
 
-	mut method& poll(context: &mut Context) -> Option<Option<Channel>> {
+impl Future for Reading {
+	type Out = Option<Reading>;
+
+	mut method& poll(context: &mut Context) -> Option<Option<Reading>> {
 		if self.channel is None {
 			return Option::None();
 		}
@@ -26,13 +37,18 @@ impl Future for Reading {
 		}
 		if count is Err && (count as Err).would_block() {
 			if channel.holds_message() {
-				return Option::Some(Option<Channel>::Some(channel));
+				return Option::Some(
+					Option<Reading>::Some(Reading {
+						channel: Option<Channel>::Some(channel),
+						watcher: self.watcher,
+					})
+				);
 			}
 			context.wake_on(Source(INPUT), &mut self.watcher);
 			self.channel = Option<Channel>::Some(channel);
 			return Option::None();
 		}
-		Option::Some(Option<Channel>::None())
+		Option::Some(Option<Reading>::None())
 	}
 }
 

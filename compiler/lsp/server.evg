@@ -7,31 +7,29 @@ use lsp::channel::Channel;
 use lsp::channel::JSONRPC;
 use lsp::channel::notice;
 use lsp::channel::reply;
-use std::json::serde::data_of;
 use lsp::channel::send;
-use lsp::checking::Checking;
 use lsp::child::Child;
-use lsp::child::KILL;
 use lsp::diagnose::diagnose;
-use lsp::draining::drain;
 use lsp::discovery::tell_roots;
 use lsp::documents::Documents;
+use lsp::draining::Draining;
+use lsp::draining::drain;
 use lsp::flag::Flag;
 use lsp::location::Location;
-use lsp::reading::INPUT;
-use lsp::reading::reading;
 use lsp::message::at;
 use lsp::message::flag_at;
 use lsp::message::text_at;
 use lsp::progress::Progress;
 use lsp::progress_token::ProgressToken;
 use lsp::published::Published;
+use lsp::reading::INPUT;
+use lsp::reading::Reading;
+use lsp::reading::reading;
 use lsp::report::Report;
 use lsp::request::Request;
 use lsp::request::document_path;
 use lsp::root::Root;
 use lsp::run::Run;
-use lsp::server_task::ServerTask;
 use lsp::stepped::Stepped;
 use lsp::uri::path_of;
 use lsp::uri::uri_of;
@@ -43,12 +41,16 @@ use platform::epoll::NON_BLOCKING;
 use platform::epoll::SET_STATUS;
 use platform::epoll::fcntl;
 use platform::system::exit;
-use platform::system::kill;
 use platform::system::monotonic;
-use std::async::executor::Executor;
+use std::async::any_of::AnyOf;
+use std::async::block_on::block_on;
+use std::async::future::Future;
+use std::async::select_of::SelectOf;
+use std::async::sleep::Sleep;
 use std::async::sleep::sleep;
 use std::epoll::Epoll;
 use std::json::parser::parse;
+use std::json::serde::data_of;
 use std::json::serde::encode;
 use std::json::value::Value;
 use std::serde::data::Data;
@@ -61,8 +63,9 @@ const MOST_REPORTS = 16;
 const PROGRESS = "evergreen/check";
 
 type Server = struct {
-	tasks: Executor<ServerTask, Epoll>;
-	serial: usize;
+	checks: AnyOf<Draining>;
+	answers: AnyOf<Answering>;
+	debounce: AnyOf<Sleep>;
 	documents: Documents;
 	queue: Vec<str>;
 	due: u64;
@@ -82,10 +85,9 @@ impl Server {
 		let documents = Documents::new();
 		documents.homes = default_homes();
 		Self {
-			tasks: Executor<ServerTask, Epoll>::new(
-				Epoll::new().expect("an epoll for the server's tasks")
-			),
-			serial: 0,
+			checks: AnyOf<Draining>::new(),
+			answers: AnyOf<Answering>::new(),
+			debounce: AnyOf<Sleep>::new(),
 			documents: documents,
 			queue: Vec<str>::new(),
 			due: 0,
@@ -101,45 +103,99 @@ impl Server {
 		}
 	}
 
-	/// Runs the server's tasks, reading the editor's input, until the editor closes it.
-	/// Async gap: there is no async reader for standard input, so it is set not to block by
-	/// hand, a flag of the open file the editor shares (its standard output too, when one
-	/// socket carries both); replies are written blocking, there being no async writer for it.
+	/// Runs the server until the editor closes its input: each turn races the input, the
+	/// check's child, the requests' children and the debounce, handles whichever is first, and
+	/// races the others again beside what that spawned. Async gap: there is no async reader
+	/// for standard input, so it is set not to block by hand, a flag of the open file the
+	/// editor shares (its standard output too, when one socket carries both); replies are
+	/// written blocking, there being no async writer for it.
 	mut method& serve() {
 		fcntl(INPUT, SET_STATUS, NON_BLOCKING);
-		self.tasks.spawn(ServerTask::Reading(reading(Channel::new())));
+		let epoll = Epoll::new().expect("an epoll to wait on");
+		let input = reading(Channel::new());
 		while true {
-			let woken = self.tasks.next().expect("the server always waits on its input");
-			match woken {
-				Read(channel) => {
-					self.read_input(&mut channel);
-					self.tasks.spawn(ServerTask::Reading(reading(channel)));
-				}
-				Closed => exit(0),
-				Checked(checked) => {
-					let (serial, child) = checked;
-					self.advance(serial, child);
-				}
-				Answered(answered) => {
-					let (id, child) = answered;
-					answer(&id, child);
-				}
-				Due => {}
-			}
+			let raced = input
+				.select(self.checks.take())
+				.select(self.answers.take())
+				.select(self.debounce.take());
+			input = self.settle(block_on(raced, &mut epoll));
 			self.begin_due();
 		}
 	}
 
-	/// Handles each whole message `channel` holds.
-	mut method& read_input(channel: &mut Channel) {
-		let message = channel.take();
-		while message is Some {
-			let text = (message as Some);
-			let parsed = parse(text.as_str());
-			if parsed is Ok {
-				self.handle(&(parsed as Ok));
+	/// Handles the first of a turn's race and keeps the others: the input, given back for the
+	/// next turn.
+	mut method& settle(
+		first: SelectOf([Reading, AnyOf<Draining>, AnyOf<Answering>, AnyOf<Sleep>])::Out
+	) -> Reading {
+		match first {
+			Left(one) => {
+				let (inner, debounce) = one;
+				self.debounce = debounce;
+				match inner {
+					Left(two) => {
+						let (inner, answers) = two;
+						self.answers = answers;
+						match inner {
+							Left(three) => {
+								let (read, checks) = three;
+								self.checks = checks;
+								self.read(read)
+							}
+							Right(three) => {
+								let (input, checked) = three;
+								let (child, checks) = checked;
+								self.checks = checks;
+								self.advance(child);
+								input
+							}
+						}
+					}
+					Right(two) => {
+						let (waiting, answered) = two;
+						let (finished, answers) = answered;
+						let (id, child) = finished;
+						self.answers = answers;
+						answer(&id, child);
+						let (input, checks) = waiting.parts();
+						self.checks = checks;
+						input
+					}
+				}
 			}
-			message = channel.take();
+			Right(one) => {
+				let (waiting, due) = one;
+				let (woke, debounce) = due;
+				self.debounce = debounce;
+				let (inner, answers) = waiting.parts();
+				self.answers = answers;
+				let (input, checks) = inner.parts();
+				self.checks = checks;
+				input
+			}
+		}
+	}
+
+	/// Handles the messages `read` holds and gives it back for the next turn, or exits when
+	/// the editor closed its input.
+	mut method& read(read: Option<Reading>) -> Reading {
+		if read is None {
+			exit(0);
+		}
+		let input = read as Some;
+		let message = input.message();
+		while message is Some {
+			self.handle_text((message as Some).as_str());
+			message = input.message();
+		}
+		input
+	}
+
+	/// Handles the message `text`, when it is JSON.
+	mut method& handle_text(text: str) {
+		let parsed = parse(text);
+		if parsed is Ok {
+			self.handle(&(parsed as Ok));
 		}
 	}
 
@@ -174,9 +230,7 @@ impl Server {
 			eprint("{encode(&request.answer())}");
 			exit(0);
 		}
-		self.tasks.spawn(
-			ServerTask::Answering(Answering { id: (id as Some).clone(), draining: drain(child) })
-		);
+		self.answers.push(Answering { id: (id as Some).clone(), draining: drain(child) });
 	}
 
 	/// Notes what the editor's `initialize` says it can do: progress, snippets and refreshes.
@@ -225,10 +279,8 @@ impl Server {
 		if found is Some { &(found as Some).analysis } else { &self.empty }
 	}
 
-	/// Queues `path` to be checked after `delay` nanoseconds, superseding the run going on.
-	/// Async gap: the executor cannot cancel a task, so the superseded run's child is killed
-	/// and its task, seeing the pipe end, reaps it; `advance` drops the answer of a run that
-	/// is gone.
+	/// Queues `path` to be checked after `delay` nanoseconds, superseding the run going on,
+	/// whose child is stopped.
 	mut method& schedule(path: str, delay: u64) {
 		let queue = Vec<str>::new();
 		queue.push(path);
@@ -246,14 +298,24 @@ impl Server {
 					queue.push(run.focuses[i]);
 				}
 			}
-			kill(run.pid, KILL);
+			self.cancel_checks();
 		}
 		self.queue = queue;
 		self.due = monotonic() + delay;
 		if delay != 0 {
-			self.tasks.spawn(
-				ServerTask::Waiting(sleep(Nanoseconds { count: delay.into_i64_trunc() }))
-			);
+			self.debounce.push(sleep(Nanoseconds { count: delay.into_i64_trunc() }));
+		}
+	}
+
+	/// Drops the running run's check from the race and stops its child: a future dropped
+	/// between turns is cancelled.
+	mut method& cancel_checks() {
+		let checks = self.checks.take();
+		while checks.futures.len != 0 {
+			let draining = checks.futures.pop();
+			if draining is Some {
+				(draining as Some).stop();
+			}
 		}
 	}
 
@@ -270,8 +332,6 @@ impl Server {
 			roots: Vec<Root>::new(),
 			at: 0,
 			reports: Vec<Report>::new(),
-			serial: 0,
-			pid: 0,
 		});
 	}
 
@@ -285,14 +345,9 @@ impl Server {
 		self.watch(run, child);
 	}
 
-	/// Makes `run` the one running, `child` working for it under a new serial number.
+	/// Makes `run` the one running, `child` working for it.
 	mut method& watch(run: Run, child: Child) {
-		self.serial += 1;
-		run.serial = self.serial;
-		run.pid = child.id;
-		self.tasks.spawn(
-			ServerTask::Checking(Checking { serial: self.serial, draining: drain(child) })
-		);
+		self.checks.push(drain(child));
 		self.running = Option<Run>::Some(run);
 	}
 
@@ -319,11 +374,10 @@ impl Server {
 		self.watch(run, child);
 	}
 
-	/// The child of the run numbered `serial` is done: its answer moves the run on, unless
-	/// that run was superseded.
-	mut method& advance(serial: usize, child: Child) {
+	/// The running run's child is done: its answer moves the run on.
+	mut method& advance(child: Child) {
 		let ended = child.end();
-		if self.running is None || (&self.running as Some).serial != serial {
+		if self.running is None {
 			return;
 		}
 		let run = self.running.take();
