@@ -5,50 +5,36 @@ use std::async::source::Source;
 use std::async::task::Task;
 use std::fs::read_more;
 
-/// The editor's input, standard input, read until it holds a whole message; gives itself back,
-/// its channel holding the messages and its watch kept, or nothing once the editor has closed
-/// its end.
+/// The editor's input, standard input, read in place until it holds a whole message: ready
+/// with `true` when it does, `false` once the editor has closed its end.
 type Reading = struct {
-	channel: Option<Channel>;
+	channel: Channel;
 	watcher: Option<Task>;
 };
 
 impl Reading {
 	/// The next whole message the input holds.
 	mut method& message() -> Option<String> {
-		if self.channel is None {
-			return Option::None();
-		}
-		(&mut self.channel as Some).take()
+		self.channel.take()
 	}
 }
 
 impl Future for Reading {
-	type Out = Option<Reading>;
+	type Out = bool;
 
-	mut method& poll(context: &mut Context) -> Option<Option<Reading>> {
-		if self.channel is None {
-			return Option::None();
-		}
-		let channel = self.channel.take();
-		let count = read_more(INPUT, &mut channel.pending);
+	mut method& poll(context: &mut Context) -> Option<bool> {
+		let count = read_more(INPUT, &mut self.channel.pending);
 		while count is Ok && (count as Ok) != 0 {
-			count = read_more(INPUT, &mut channel.pending);
+			count = read_more(INPUT, &mut self.channel.pending);
 		}
 		if count is Err && (count as Err).would_block() {
-			if channel.holds_message() {
-				return Option::Some(
-					Option<Reading>::Some(Reading {
-						channel: Option<Channel>::Some(channel),
-						watcher: self.watcher,
-					})
-				);
+			if self.channel.holds_message() {
+				return Option::Some(true);
 			}
 			context.wake_on(Source(INPUT), &mut self.watcher);
-			self.channel = Option<Channel>::Some(channel);
 			return Option::None();
 		}
-		Option::Some(Option<Reading>::None())
+		Option::Some(false)
 	}
 }
 
@@ -57,5 +43,5 @@ const INPUT: isize = 0;
 
 /// Waits for the editor's next message on `channel`.
 fn reading(channel: Channel) -> Reading {
-	Reading { channel: Option<Channel>::Some(channel), watcher: Option<Task>::None() }
+	Reading { channel: channel, watcher: Option<Task>::None() }
 }

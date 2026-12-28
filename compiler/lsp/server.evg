@@ -23,7 +23,6 @@ use lsp::progress::Progress;
 use lsp::progress_token::ProgressToken;
 use lsp::published::Published;
 use lsp::reading::INPUT;
-use lsp::reading::Reading;
 use lsp::reading::reading;
 use lsp::report::Report;
 use lsp::report::blamed;
@@ -37,6 +36,7 @@ use lsp::uri::uri_of;
 use lsp::verdict::Verdict;
 use lsp::verdict::agreed;
 use lsp::verdict::leading;
+use lsp::waits::Waits;
 use main::options::default_homes;
 use platform::epoll::NON_BLOCKING;
 use platform::epoll::SET_STATUS;
@@ -44,9 +44,8 @@ use platform::epoll::fcntl;
 use platform::system::exit;
 use platform::system::monotonic;
 use std::async::any_of::AnyOf;
-use std::async::block_on::block_on;
+use std::async::block_on::drive;
 use std::async::future::Future;
-use std::async::select_of::SelectOf;
 use std::async::sleep::Sleep;
 use std::async::sleep::sleep;
 use std::epoll::Epoll;
@@ -64,9 +63,7 @@ const MOST_REPORTS = 16;
 const PROGRESS = "evergreen/check";
 
 type Server = struct {
-	checks: AnyOf<Draining>;
-	answers: AnyOf<Answering>;
-	debounce: AnyOf<Sleep>;
+	waits: Waits;
 	documents: Documents;
 	queue: Vec<str>;
 	due: u64;
@@ -86,9 +83,12 @@ impl Server {
 		let documents = Documents::new();
 		documents.homes = default_homes();
 		Self {
-			checks: AnyOf<Draining>::new(),
-			answers: AnyOf<Answering>::new(),
-			debounce: AnyOf<Sleep>::new(),
+			waits: Waits {
+				input: reading(Channel::new()),
+				checks: AnyOf<Draining>::new(),
+				answers: AnyOf<Answering>::new(),
+				due: AnyOf<Sleep>::new(),
+			},
 			documents: documents,
 			queue: Vec<str>::new(),
 			due: 0,
@@ -104,92 +104,38 @@ impl Server {
 		}
 	}
 
-	/// Runs the server until the editor closes its input: each turn races the input, the
-	/// check's child, the requests' children and the debounce, handles whichever is first, and
-	/// races the others again beside what that spawned. Async gap: there is no async reader
-	/// for standard input, so it is set not to block by hand, a flag of the open file the
-	/// editor shares (its standard output too, when one socket carries both); replies are
-	/// written blocking, there being no async writer for it.
+	/// Runs the server until the editor closes its input: each turn races what it waits on,
+	/// handles whichever is first, and races them all again beside what that spawned. Async
+	/// gap: there is no async reader for standard input, so it is set not to block by hand, a
+	/// flag of the open file the editor shares (its standard output too, when one socket
+	/// carries both); replies are written blocking, there being no async writer for it.
 	mut method& serve() {
 		fcntl(INPUT, SET_STATUS, NON_BLOCKING);
 		let epoll = Epoll::new().expect("an epoll to wait on");
-		let input = reading(Channel::new());
 		while true {
-			let raced = input
-				.select(self.checks.take())
-				.select(self.answers.take())
-				.select(self.debounce.take());
-			input = self.settle(block_on(raced, &mut epoll));
+			match drive(&mut self.waits, &mut epoll) {
+				Input(open) => self.read(open),
+				Checks(child) => self.advance(child),
+				Answers(answered) => {
+					let (id, child) = answered;
+					answer(&id, child);
+				}
+				Due(woke) => {}
+			}
 			self.begin_due();
 		}
 	}
 
-	/// Handles the first of a turn's race and keeps the others: the input, given back for the
-	/// next turn.
-	mut method& settle(
-		first: SelectOf([Reading, AnyOf<Draining>, AnyOf<Answering>, AnyOf<Sleep>])::Out
-	) -> Reading {
-		match first {
-			Left(one) => {
-				let (inner, debounce) = one;
-				self.debounce = debounce;
-				match inner {
-					Left(two) => {
-						let (inner, answers) = two;
-						self.answers = answers;
-						match inner {
-							Left(three) => {
-								let (read, checks) = three;
-								self.checks = checks;
-								self.read(read)
-							}
-							Right(three) => {
-								let (input, checked) = three;
-								let (child, checks) = checked;
-								self.checks = checks;
-								self.advance(child);
-								input
-							}
-						}
-					}
-					Right(two) => {
-						let (waiting, answered) = two;
-						let (finished, answers) = answered;
-						let (id, child) = finished;
-						self.answers = answers;
-						answer(&id, child);
-						let (input, checks) = waiting.parts();
-						self.checks = checks;
-						input
-					}
-				}
-			}
-			Right(one) => {
-				let (waiting, due) = one;
-				let (woke, debounce) = due;
-				self.debounce = debounce;
-				let (inner, answers) = waiting.parts();
-				self.answers = answers;
-				let (input, checks) = inner.parts();
-				self.checks = checks;
-				input
-			}
-		}
-	}
-
-	/// Handles the messages `read` holds and gives it back for the next turn, or exits when
-	/// the editor closed its input.
-	mut method& read(read: Option<Reading>) -> Reading {
-		if read is None {
+	/// Handles the messages the input holds, or exits when the editor closed it.
+	mut method& read(open: bool) {
+		if !open {
 			exit(0);
 		}
-		let input = read as Some;
-		let message = input.message();
+		let message = self.waits.input.message();
 		while message is Some {
 			self.handle_text((message as Some).as_str());
-			message = input.message();
+			message = self.waits.input.message();
 		}
-		input
 	}
 
 	/// Handles the message `text`, when it is JSON.
@@ -231,7 +177,7 @@ impl Server {
 			eprint("{encode(&request.answer())}");
 			exit(0);
 		}
-		self.answers.push(Answering { id: (id as Some).clone(), draining: drain(child) });
+		self.waits.answers.push(Answering { id: (id as Some).clone(), draining: drain(child) });
 	}
 
 	/// Notes what the editor's `initialize` says it can do: progress, snippets and refreshes.
@@ -304,14 +250,14 @@ impl Server {
 		self.queue = queue;
 		self.due = monotonic() + delay;
 		if delay != 0 {
-			self.debounce.push(sleep(Nanoseconds { count: delay.into_i64_trunc() }));
+			self.waits.due.push(sleep(Nanoseconds { count: delay.into_i64_trunc() }));
 		}
 	}
 
 	/// Drops the running run's check from the race and stops its child: a future dropped
 	/// between turns is cancelled.
 	mut method& cancel_checks() {
-		let checks = self.checks.take();
+		let checks = self.waits.checks.take();
 		while checks.futures.len != 0 {
 			let draining = checks.futures.pop();
 			if draining is Some {
@@ -350,7 +296,7 @@ impl Server {
 
 	/// Makes `run` the one running, `child` working for it.
 	mut method& watch(run: Run, child: Child) {
-		self.checks.push(drain(child));
+		self.waits.checks.push(drain(child));
 		self.running = Option<Run>::Some(run);
 	}
 
