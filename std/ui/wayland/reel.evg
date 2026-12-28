@@ -1,0 +1,65 @@
+use std::ui::colour::Colour;
+use std::ui::feeds::Feeds;
+use std::ui::fit::Fit;
+use std::ui::frame::Frame;
+use std::ui::frames::Frames;
+use std::ui::native::atlas::Atlas;
+use std::ui::native::batch::Batch;
+use std::ui::native::display_list::DisplayList;
+use std::ui::native::drawn_picture::DrawnPicture;
+use std::ui::native::fitted::Fitted;
+use std::ui::native::rect::Rect;
+use std::ui::paint::Paint;
+use std::ui::wayland::scene::Scene;
+
+const ATLAS = 64;
+
+/// A video's pictures on a window, with no font and no app: each frame is copied in by `show`,
+/// laid out by `placed` and drawn by a `Painter` from `scene`, scaled by a `Fit` over black. On
+/// the GPU a frame is one texture upload and one quad.
+type Reel = struct {
+	feeds: Feeds;
+	feed: Frames;
+	list: DisplayList;
+	batch: Batch;
+	atlas: Atlas;
+};
+
+impl Reel {
+	fn new() -> Self {
+		let feeds = Feeds::new();
+		let feed = feeds.open();
+		let list = DisplayList::new();
+		list.frames.push(feed);
+		Self { feeds: feeds, feed: feed, list: list, batch: Batch::new(), atlas: Atlas::new(ATLAS) }
+	}
+
+	/// Copies `frame` in to be drawn next; false, copying nothing, for a frame `Feeds::show`
+	/// refuses.
+	mut method& show(frame: Frame) -> bool {
+		self.feeds.show(self.feed, frame)
+	}
+
+	/// Lays the newest frame out by `fit` on a `width` by `height` window; false before the first.
+	mut method& placed(width: usize, height: usize, fit: Fit) -> bool {
+		let shot = self.feeds.newest(self.feed);
+		if shot is None {
+			return false;
+		}
+		let (wide, high) = ((shot as Some).width, (shot as Some).height);
+		let screen = Rect { x: 0.0, y: 0.0, width: width.into_f32(), height: height.into_f32() };
+		let fitted = Fitted::of(fit, screen, wide, high);
+		self.batch.screened(
+			screen,
+			Paint::Solid(Colour::BLACK),
+			self.atlas.white(),
+			DrawnPicture { index: 0, rect: fitted.rect, uv: fitted.uv, shape: screen, radius: 0.0 },
+		);
+		true
+	}
+
+	/// What a painter draws: the last frame `placed` laid out.
+	method& scene() -> Scene {
+		Scene { batch: &self.batch, list: &self.list, feeds: Option::Some(&self.feeds) }
+	}
+}

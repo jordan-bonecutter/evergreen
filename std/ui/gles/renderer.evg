@@ -61,6 +61,7 @@ type Feeding = struct {
 	pairs: GlUniform;
 	shown: GlUniform;
 	mirrored: GlUniform;
+	rgba: GlUniform;
 };
 
 type Shading = struct {
@@ -219,6 +220,7 @@ fn feeding(vertex: str, fragment: str) -> Option<Feeding> {
 		pairs: uniform(made, "u_pairs\0"),
 		shown: uniform(made, "u_shown\0"),
 		mirrored: uniform(made, "u_mirrored\0"),
+		rgba: uniform(made, "u_rgba\0"),
 	})
 }
 
@@ -674,7 +676,13 @@ impl Renderer {
 			gles::generate_texture(&mut made);
 			self.bind(made);
 			sampled(gles::NEAREST);
-			self.planes.push(Plane { frames: frames, texture: made, serial: 0, drawn: false });
+			self.planes.push(Plane {
+				frames: frames,
+				texture: made,
+				serial: 0,
+				drawn: false,
+				filter: gles::NEAREST,
+			});
 		}
 		let plane = self.planes.try_index(at).or_panic();
 		plane.drawn = true;
@@ -682,6 +690,11 @@ impl Renderer {
 		if plane.serial != shot.serial {
 			plane.serial = shot.serial;
 			self.bind(texture);
+			let filter = if shot.packing is Rgbx { gles::LINEAR } else { gles::NEAREST };
+			if plane.filter != filter {
+				plane.filter = filter;
+				sampled(filter);
+			}
 			gles::rgba_image(pairs, height, &shot.pixels.data[0..count], count);
 		}
 		Option::Some(texture)
@@ -713,8 +726,11 @@ impl Renderer {
 		}
 		let feeding = chosen as Some;
 		gles::uniform_1f(feeding.pairs, (held.stride / 4).into_f32());
-		gles::uniform_1f(feeding.shown, (held.width * 2).into_f32() / held.stride.into_f32());
+		let rgbx = held.packing is Rgbx;
+		let row = if rgbx { held.width * 4 } else { held.width * 2 };
+		gles::uniform_1f(feeding.shown, row.into_f32() / held.stride.into_f32());
 		gles::uniform_1f(feeding.mirrored, if held.mirrored { 1.0 } else { 0.0 });
+		gles::uniform_1f(feeding.rgba, if rgbx { 1.0 } else { 0.0 });
 		self.bind(texture as Some);
 		drawn(draw, self.frame(area, window_height));
 	}

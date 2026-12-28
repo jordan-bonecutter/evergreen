@@ -1,0 +1,234 @@
+use std::async::source::Source;
+use std::epoll::Epoll;
+use std::result::Result;
+use std::slice::Slice;
+use std::time::duration::Nanoseconds;
+use std::time::instant::Instant;
+use std::ui::fit::Fit;
+use std::ui::frame::Frame;
+use std::ui::native::rect::Rect;
+use std::ui::rgbx::Rgbx;
+use std::ui::wayland::accelerated::accelerated::Accelerated;
+use std::ui::wayland::canvas::LARGEST;
+use std::ui::wayland::painter::Painter;
+use std::ui::wayland::reel::Reel;
+use std::ui::wayland::window::discover;
+use std::ui::wayland::window::refused;
+use std::ui::wayland::window::wait;
+use std::wayland::callback::Callback;
+use std::wayland::compositor::Compositor;
+use std::wayland::connection::Connection;
+use std::wayland::display::DISPLAY;
+use std::wayland::message::Message;
+use std::wayland::shm::Shm;
+use std::wayland::surface::Surface;
+use std::wayland::toplevel::Toplevel;
+use std::wayland::wayland_error::WaylandError;
+use std::wayland::wm_base::WmBase;
+use std::wayland::xdg_surface::XdgSurface;
+
+const MOVIE_WIDTH = 1920;
+const MOVIE_HEIGHT = 1080;
+
+/// A window showing a video's frames through a `Reel`, drawn by `Accelerated`: with GLES into
+/// dmabufs where the GPU and compositor allow, else on the CPU into shared memory.
+type Screen = struct {
+	wire: Connection;
+	epoll: Epoll;
+	wm_base: WmBase;
+	surface: Surface;
+	shell: XdgSurface;
+	toplevel: Toplevel;
+	painter: Accelerated;
+	reel: Reel;
+	width: usize;
+	height: usize;
+	transform: i32;
+	configured: bool;
+	waiting: Option<Callback>;
+	open: bool;
+};
+
+fn side(size: i32, fallback: usize) -> usize {
+	if size <= 0 {
+		return fallback;
+	}
+	size.into_usize().min(LARGEST)
+}
+
+fn rgbx(bytes: &Vec<u8>) -> Option<Frame> {
+	if bytes.len == 0 {
+		return Option::None();
+	}
+	Option::Some(
+		Frame::Rgbx(Rgbx {
+			pixels: Slice<u8> { data: &bytes.data[0..bytes.len], len: bytes.len },
+			width: MOVIE_WIDTH,
+			height: MOVIE_HEIGHT,
+			stride: MOVIE_WIDTH * 4,
+			mirrored: false,
+		})
+	)
+}
+
+impl Screen {
+	/// A window titled `title` on the compositor named by `WAYLAND_DISPLAY`, first sized `width`
+	/// by `height`.
+	fn open(title: str, width: usize, height: usize) -> Result<Screen, WaylandError> {
+		let wire = Connection::open()?;
+		let made = Epoll::new();
+		if made is Err {
+			return Result::Err(WaylandError::Io(made as Err));
+		}
+		let epoll = made as Ok;
+		epoll.watch(Source(wire.descriptor()), 0);
+		let (registry, globals) = discover(&mut wire, &mut epoll)?;
+		if globals.compositor is None || globals.shm is None || globals.wm_base is None {
+			return Result::Err(WaylandError::Missing("wl_compositor, wl_shm or xdg_wm_base"));
+		}
+		let compositor = Compositor {
+			id: registry.bind(globals.compositor.get().0, "wl_compositor", 4, &mut wire)
+		};
+		let shm = Shm { id: registry.bind(globals.shm.get().0, "wl_shm", 1, &mut wire) };
+		let wm_base = WmBase {
+			id: registry.bind(globals.wm_base.get().0, "xdg_wm_base", 1, &mut wire)
+		};
+		let painter = Accelerated::bound(&globals, &registry, shm, &mut wire);
+		let surface = compositor.create_surface(&mut wire);
+		let shell = wm_base.get_xdg_surface(&surface, &mut wire);
+		let toplevel = shell.get_toplevel(&mut wire);
+		toplevel.set_title(title, &mut wire);
+		toplevel.set_app_id(title, &mut wire);
+		surface.commit(&mut wire);
+		Result::Ok(Screen {
+			wire: wire,
+			epoll: epoll,
+			wm_base: wm_base,
+			surface: surface,
+			shell: shell,
+			toplevel: toplevel,
+			painter: painter,
+			reel: Reel::new(),
+			width: width.min(LARGEST),
+			height: height.min(LARGEST),
+			transform: 0,
+			configured: false,
+			waiting: Option::None(),
+			open: true,
+		})
+	}
+
+	/// Shows `frames` in turn, one on each frame callback, until the window closes or `count` are
+	/// shown, then prints how long a frame took on average.
+	mut method& play(frames: &Vec<Vec<u8>>, count: usize) -> Result<(), WaylandError> {
+		let drained = true;
+		let shown: usize = 0;
+		let started = Instant::now();
+		while self.open && shown < count {
+			if self.configured && self.waiting is None && frames.len > 0 {
+				let bytes = frames.try_index(shown % frames.len);
+				if bytes is Some && self.show(bytes as Some) {
+					shown += 1;
+				}
+			}
+			drained = wait(&mut self.wire, &mut self.epoll, Option<Nanoseconds>::None(), drained)?;
+			let next = self.wire.next();
+			while next is Some {
+				self.heard((next as Some)?)?;
+				next = self.wire.next();
+			}
+		}
+		let spent = (Instant::now() - started).count / shown.max(1).min(1 << 30).into_i64();
+		print("{shown} frames shown, {spent / 1000} µs each from show to show\n");
+		self.wire.flush()
+	}
+
+	/// Copies `bytes` in as the next frame, has the painter draw it scaled to the window and
+	/// commits it; false while no buffer is free.
+	mut method& show(bytes: &Vec<u8>) -> bool {
+		let frame = rgbx(bytes);
+		if frame is None || !self.reel.show(frame as Some) {
+			return false;
+		}
+		let (width, height) = (self.width, self.height);
+		if !self.reel.placed(width, height, Fit::Contain()) {
+			return false;
+		}
+		let whole = Rect { x: 0.0, y: 0.0, width: width.into_f32(), height: height.into_f32() };
+		let scene = self.reel.scene();
+		self.painter.spoiled(width, height, whole, &scene, &self.reel.atlas);
+		let presented = self.painter.presented(
+			width,
+			height,
+			&scene,
+			&mut self.reel.atlas,
+			&mut self.wire,
+		);
+		if presented is None {
+			return false;
+		}
+		let given = presented as Some;
+		if given.transform != self.transform {
+			self.transform = given.transform;
+			self.surface.set_buffer_transform(given.transform, &mut self.wire);
+		}
+		self.surface.attach(&given.buffer, &mut self.wire);
+		self.surface.damage_buffer(
+			0,
+			0,
+			width.into_i32_trunc(),
+			height.into_i32_trunc(),
+			&mut self.wire,
+		);
+		self.waiting = Option::Some(self.surface.frame(&mut self.wire));
+		self.surface.commit(&mut self.wire);
+		true
+	}
+
+	mut method& heard(message: Message) -> Result<(), WaylandError> {
+		let object = message.object;
+		if object == DISPLAY {
+			return refused(&message);
+		}
+		if object == self.wm_base.id {
+			let serial = WmBase::ping(&message);
+			if serial is Some {
+				self.wm_base.pong(serial as Some, &mut self.wire);
+			}
+		} else if object == self.shell.id {
+			let serial = XdgSurface::configure(&message);
+			if serial is Some {
+				self.shell.ack_configure(serial as Some, &mut self.wire);
+				self.configured = true;
+			}
+		} else if object == self.toplevel.id {
+			self.resized(&message);
+		} else if self.waiting is Some && object == self.waiting.get().id {
+			self.waiting = Option::None();
+		} else {
+			let painted = self.painter.heard(&message, &mut self.wire);
+			if painted is Some && !(painted as Some) {
+				return Result::Err(WaylandError::Malformed(object));
+			}
+		}
+		Result::Ok(())
+	}
+
+	mut method& resized(message: &Message) {
+		let event = Toplevel::event(message);
+		if event is None {
+			return;
+		}
+		match (event as Some) {
+			Configured(size) => {
+				let (width, height) = size;
+				self.width = side(width, self.width);
+				self.height = side(height, self.height);
+			}
+			Closed => {
+				self.open = false;
+			}
+			Ignored => {}
+		}
+	}
+}

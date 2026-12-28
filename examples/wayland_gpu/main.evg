@@ -1,0 +1,283 @@
+use gallery::Gallery;
+use platform::assets::Assets;
+use platform::egl;
+use platform::gles;
+use screen::Screen;
+use std::env::try_argument;
+use std::font::Font;
+use std::fs::read_file;
+use std::image::format::Format;
+use std::image::Image;
+use std::result::Result;
+use std::slice::Slice;
+use std::time::instant::Instant;
+use std::ui::environment::Environment;
+use std::ui::fit::Fit;
+use std::ui::frame::Frame;
+use std::ui::native::atlas::Atlas;
+use std::ui::native::faces::Faces;
+use std::ui::native::loaded::Loaded;
+use std::ui::native::software::render_fed;
+use std::ui::native::stage::Stage;
+use std::ui::rgbx::Rgbx;
+use std::ui::wayland::accelerated::gpu::Gpu;
+use std::ui::wayland::accelerated::gpu_buffer::GpuBuffer;
+use std::ui::wayland::accelerated::run::run;
+use std::ui::wayland::reel::Reel;
+use std::ui::wayland::run::system_font;
+use std::ui::wayland::scene::Scene;
+use std::wayland::wayland_error::WaylandError;
+
+const NEAR: i32 = 8;
+const LINEAR: u64 = 0;
+const MOVIE_WIDTH = 1920;
+const MOVIE_HEIGHT = 1080;
+const TIMED: usize = 90;
+const REEL = 8;
+const SHOWN: usize = 600;
+
+/// A 1920 by 1080 RGBA frame of smooth colour ramps, moved `step` pixels along, as a decoder
+/// would hand one over.
+fn movie(step: usize) -> Vec<u8> {
+	let bytes = Vec<u8>::filled(255, MOVIE_WIDTH * MOVIE_HEIGHT * 4);
+	for y in 0..MOVIE_HEIGHT {
+		for x in 0..MOVIE_WIDTH {
+			let at = (y * MOVIE_WIDTH + x) * 4;
+			if at + 2 < bytes.len {
+				bytes[at] = ((x + step) / 8 % 256).into_u8_trunc();
+				bytes[at + 1] = (y / 5 % 256).into_u8_trunc();
+				bytes[at + 2] = ((x + y + 2 * step) / 12 % 256).into_u8_trunc();
+			}
+		}
+	}
+	bytes
+}
+
+fn frame(bytes: &Vec<u8>) -> Frame {
+	if bytes.len == 0 {
+		panic("a frame of no bytes");
+	}
+	Frame::Rgbx(Rgbx {
+		pixels: Slice<u8> { data: &bytes.data[0..bytes.len], len: bytes.len },
+		width: MOVIE_WIDTH,
+		height: MOVIE_HEIGHT,
+		stride: MOVIE_WIDTH * 4,
+		mirrored: false,
+	})
+}
+
+fn byte(bytes: &Vec<u8>, at: usize) -> i32 {
+	(*bytes.try_index(at).or(&0)).into_i32()
+}
+
+/// How many pixels of the GPU's bottom-up rows are within `NEAR` of the CPU's top-down image.
+fn agreeing(gpu: &Vec<u8>, cpu: &Image) -> usize {
+	let (width, height) = (cpu.width, cpu.height);
+	let count: usize = 0;
+	for y in 0..height {
+		for x in 0..width {
+			let drawn = ((height - 1 - y) * width + x) * 4;
+			let shown = (y * width + x) * 4;
+			let near = true;
+			for channel in 0..3 {
+				let apart = byte(gpu, drawn + channel) - byte(&cpu.bytes, shown + channel);
+				near = near && apart <= NEAR && apart >= -NEAR;
+			}
+			if near {
+				count += 1;
+			}
+		}
+	}
+	count
+}
+
+/// The scene drawn on the CPU and with GLES into a linear dmabuf, and whether at least 99.9% of
+/// the pixels agree.
+fn compared(
+	name: str,
+	gpu: &mut Gpu,
+	scene: &Scene,
+	atlas: &mut Atlas,
+	width: usize,
+	height: usize,
+) -> bool {
+	let image = Image::new(width, height, Format::RGBA).expect("the frame fits in memory");
+	for at in &mut image.bytes {
+		*at = 255;
+	}
+	render_fed(
+		&mut image,
+		scene.batch,
+		atlas,
+		&scene.list.pictures,
+		&scene.list.frames,
+		scene.feeds,
+	);
+	let made = gpu.buffer(width, height, &Vec<u64>::new().with(LINEAR));
+	if made is None {
+		print("{name}: the GPU made no linear buffer\n");
+		return false;
+	}
+	let buffer = made as Some;
+	gpu.draw(&buffer, scene, atlas);
+	let area = width.checked_mul(height);
+	if width == 0 || height == 0 || width > 16384 || height > 16384 || area is None {
+		return false;
+	}
+	let size = (area as Some).checked_mul(4);
+	if size is None {
+		return false;
+	}
+	let pixels = Vec<u8>::filled(0, size as Some);
+	if pixels.len == 0 {
+		return false;
+	}
+	gles::read_pixels(width, height, &mut pixels.data[0..pixels.len], pixels.len);
+	buffer.destroy(gpu.display);
+	let all = width * height;
+	let same = agreeing(&pixels, &image);
+	let agreed = same * 1000 >= all * 999;
+	if agreed {
+		print(
+			"{name}, {width} by {height}: GLES and the CPU agree within {NEAR} on at least 99.9% of pixels\n"
+		);
+	} else {
+		print("{name}, {width} by {height}: only {same} of {all} pixels agree within {NEAR}\n");
+	}
+	agreed
+}
+
+/// Draws the gallery and two video frames on the CPU and with GLES and compares them.
+fn agree(font: Font) -> Result<(), String> {
+	let environment = Environment::new(Faces::new(font, Vec<Loaded>::new()), Assets::here());
+	let stage = Stage<isize, Gallery>::new(Gallery::new(), environment);
+	stage.frame(640, 480, 1.0);
+	let opened = Gpu::open(&mut stage.glyphs.atlas);
+	if opened is Err {
+		print("skipped: {opened as Err}\n");
+		return Result::Ok(());
+	}
+	let gpu = opened as Ok;
+	let gallery = Scene {
+		batch: &stage.batch,
+		list: &stage.list,
+		feeds: Option<&const std::ui::feeds::Feeds>::None(),
+	};
+	let fine = compared("the gallery", &mut gpu, &gallery, &mut stage.glyphs.atlas, 640, 480);
+	gpu.release();
+	let reel = Reel::new();
+	let reopened = Gpu::open(&mut reel.atlas);
+	if reopened is Err {
+		return Result::Err("the GPU went away: {reopened as Err}".into());
+	}
+	let video = reopened as Ok;
+	let bytes = movie(0);
+	reel.show(frame(&bytes));
+	reel.placed(MOVIE_WIDTH, MOVIE_HEIGHT, Fit::Contain());
+	fine = compared(
+		"a 1080p video frame shown whole",
+		&mut video,
+		&reel.scene(),
+		&mut reel.atlas,
+		MOVIE_WIDTH,
+		MOVIE_HEIGHT,
+	)
+		&& fine;
+	reel.placed(1280, 800, Fit::Contain());
+	fine = compared(
+		"the frame scaled into 1280 by 800 over black",
+		&mut video,
+		&reel.scene(),
+		&mut reel.atlas,
+		1280,
+		800,
+	)
+		&& fine;
+	video.release();
+	if fine { Result::Ok(()) } else { Result::Err("GLES and the CPU disagree".into()) }
+}
+
+fn milliseconds(nanoseconds: i64) -> String {
+	"{nanoseconds / 1000000}.{nanoseconds / 10000 % 100 / 10}{nanoseconds / 10000 % 10}"
+}
+
+/// Times the video path at 1080p: copying each new frame in, then uploading it and drawing it
+/// scaled into a 2560 by 1440 dmabuf, waiting for the GPU to finish each.
+fn timed() -> Result<(), String> {
+	let reel = Reel::new();
+	let opened = Gpu::open(&mut reel.atlas);
+	if opened is Err {
+		print("skipped: {opened as Err}\n");
+		return Result::Ok(());
+	}
+	let gpu = opened as Ok;
+	let made = gpu.buffer(2560, 1440, &Vec<u64>::new().with(LINEAR));
+	if made is None {
+		gpu.release();
+		return Result::Err("the GPU made no 2560 by 1440 buffer".into());
+	}
+	let buffer = made as Some;
+	let frames = Vec<Vec<u8>>::new().with(movie(0)).with(movie(16));
+	let copying: i64 = 0;
+	let drawing: i64 = 0;
+	for at in 0..TIMED {
+		let started = Instant::now();
+		reel.show(frame(frames.try_index(at % 2).or_panic()));
+		reel.placed(2560, 1440, Fit::Contain());
+		let copied = Instant::now();
+		gpu.draw(&buffer, &reel.scene(), &mut reel.atlas);
+		egl::finish();
+		let drawn = Instant::now();
+		copying += (copied - started).count;
+		drawing += (drawn - copied).count;
+	}
+	buffer.destroy(gpu.display);
+	gpu.release();
+	let count = TIMED.into_i64();
+	print(
+		"1080p RGBA frames into 2560 by 1440: {milliseconds(copying / count)} ms copying each in, {milliseconds(drawing / count)} ms uploading and drawing it (of 33.3 ms at 30 frames a second)\n"
+	);
+	Result::Ok(())
+}
+
+fn font() -> Result<Font, String> {
+	let given = try_argument(2);
+	if given is None {
+		return system_font();
+	}
+	let file = read_file(given as Some).map_error(fn(error: std::io_error::IoError) -> String {
+		"cannot read the font: {error}"
+	})?;
+	Font::parse(file).map_error(fn(error: std::font::font_error::FontError) -> String {
+		"the font does not parse"
+	})
+}
+
+fn shown(error: WaylandError) -> String {
+	"{error}"
+}
+
+/// `wayland_gpu` opens the gallery in a window drawn with the GPU; `wayland_gpu video [count]`
+/// plays `count` (600) moving 1080p frames through `Reel`; `agree [font]` compares GLES with the CPU and `time`
+/// measures the video path, both with no window.
+fn main() -> Result<(), String> {
+	let mode = try_argument(1).or("");
+	if mode == "agree" {
+		return agree(font()?);
+	}
+	if mode == "time" {
+		return timed();
+	}
+	if mode == "video" {
+		let screen = Screen::open("Evergreen video on the GPU", 1280, 720).map_error(shown)?;
+		let reel = Vec<Vec<u8>>::new();
+		for at in 0..REEL {
+			reel.push(movie(12 * at));
+		}
+		let count = try_argument(2).map(fn(text: str) -> usize { usize::parse(text).or(0) });
+		return screen.play(&reel, count.or(SHOWN)).map_error(shown);
+	}
+	run("Evergreen on the GPU", fn(environment: &mut Environment) -> Gallery {
+		Gallery::new()
+	}).map_error(shown)
+}

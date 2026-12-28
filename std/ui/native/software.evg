@@ -368,9 +368,36 @@ fn sample(texture: Texture, u: f32, v: f32, source: &Source) -> Texel {
 			if shot is None {
 				return Texel::grey(0.0);
 			}
-			uyvy((shot as Some), u, v)
+			let held = shot as Some;
+			if held.packing is Rgbx { rgbx(held, u, v) } else { uyvy(held, u, v) }
 		}
 		_ => Texel::grey(0.0),
+	}
+}
+
+fn rgbx(shot: &Shot, u: f32, v: f32) -> Texel {
+	let width = shot.width.into_f32();
+	let height = shot.height.into_f32();
+	if !(width > 0.0) || !(height > 0.0) {
+		return Texel::grey(0.0);
+	}
+	let x = (if shot.mirrored { 1.0 - u } else { u }) * width;
+	let column = clamp(floor(x), 0.0, width - 1.0).into_usize_trunc();
+	let row = clamp(floor(v * height), 0.0, height - 1.0).into_usize_trunc();
+	let at = row * shot.stride + column * 4;
+	let (red, green, blue) = (
+		shot.pixels.try_index(at),
+		shot.pixels.try_index(at + 1),
+		shot.pixels.try_index(at + 2),
+	);
+	if red is None || green is None || blue is None {
+		return Texel::grey(0.0);
+	}
+	Texel {
+		red: (*(red as Some)).into_f32() / 255.0,
+		green: (*(green as Some)).into_f32() / 255.0,
+		blue: (*(blue as Some)).into_f32() / 255.0,
+		alpha: 1.0,
 	}
 }
 

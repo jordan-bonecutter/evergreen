@@ -4,6 +4,8 @@ use std::ui::frame::Frame;
 use std::ui::frames::Frames;
 use std::ui::framing::Framing;
 use std::ui::image::MOST_SIDE;
+use std::ui::packing::Packing;
+use std::ui::rgbx::Rgbx;
 use std::ui::shot::Shot;
 use std::ui::uyvy::Uyvy;
 
@@ -19,26 +21,49 @@ type Feeds = struct {
 };
 
 fn empty() -> Shot {
-	Shot { pixels: Vec::new(), width: 0, height: 0, stride: 0, mirrored: false, serial: 0 }
+	Shot {
+		packing: Packing::Uyvy(),
+		pixels: Vec::new(),
+		width: 0,
+		height: 0,
+		stride: 0,
+		mirrored: false,
+		serial: 0,
+	}
 }
 
-fn bytes(frame: &Uyvy) -> Option<usize>
-	ensures result is Some => (result as Some) <= frame.pixels.len
+/// The bytes a frame of `width` by `height` in rows of `stride`, `row` bytes of them pixels per
+/// pixel of width, takes from `pixels`; none past `MOST_SIDE`, for a stride not a multiple of 4,
+/// past 16384 or narrower than a row, or too few pixels.
+fn bytes(pixels: Slice<u8>, width: usize, height: usize, stride: usize, row: usize) -> Option<usize>
+	ensures result is Some => (result as Some) <= pixels.len
 {
-	let count = frame.stride.checked_mul(frame.height);
+	let count = stride.checked_mul(height);
 	if count is None
-		|| frame.width == 0
-		|| frame.height == 0
-		|| frame.width > MOST_SIDE
-		|| frame.height > MOST_SIDE
-		|| frame.stride % 4 != 0
-		|| frame.stride > 4 * MOST_SIDE
-		|| frame.width * 2 > frame.stride
-		|| (count as Some) > frame.pixels.len
+		|| width == 0
+		|| height == 0
+		|| width > MOST_SIDE
+		|| height > MOST_SIDE
+		|| stride % 4 != 0
+		|| stride > 4 * MOST_SIDE
+		|| width * row > stride
+		|| (count as Some) > pixels.len
 	{
 		return Option::None();
 	}
 	count
+}
+
+fn uyvy_count(frame: &Uyvy) -> Option<usize>
+	ensures result is Some => (result as Some) <= frame.pixels.len
+{
+	bytes(frame.pixels, frame.width, frame.height, frame.stride, 2)
+}
+
+fn rgbx_count(frame: &Rgbx) -> Option<usize>
+	ensures result is Some => (result as Some) <= frame.pixels.len
+{
+	bytes(frame.pixels, frame.width, frame.height, frame.stride, 4)
 }
 
 fn holds(feed: &Feed, frames: Frames) -> bool {
@@ -96,13 +121,55 @@ impl Feeds {
 	}
 
 	mut method& show(frames: Frames, frame: Frame) -> bool {
-		if !(frame is Uyvy) {
-			return false;
+		match frame {
+			Uyvy(given) => {
+				let count = uyvy_count(&given);
+				if count is None {
+					return false;
+				}
+				let wanted = count as Some;
+				self.stored(
+					frames,
+					Shot {
+						packing: Packing::Uyvy(),
+						pixels: Vec::new(),
+						width: given.width,
+						height: given.height,
+						stride: given.stride,
+						mirrored: given.mirrored,
+						serial: 0,
+					},
+					Slice<u8> { data: &given.pixels.data[0..wanted], len: wanted },
+				)
+			}
+			Rgbx(given) => {
+				let count = rgbx_count(&given);
+				if count is None {
+					return false;
+				}
+				let wanted = count as Some;
+				self.stored(
+					frames,
+					Shot {
+						packing: Packing::Rgbx(),
+						pixels: Vec::new(),
+						width: given.width,
+						height: given.height,
+						stride: given.stride,
+						mirrored: given.mirrored,
+						serial: 0,
+					},
+					Slice<u8> { data: &given.pixels.data[0..wanted], len: wanted },
+				)
+			}
 		}
-		let given = frame as Uyvy;
-		let count = bytes(&given);
+	}
+
+	/// Copies `pixels` into the feed's back buffer, which becomes its newest with `shape`'s sides,
+	/// stride, mirroring and packing; false for a dropped or stale handle.
+	mut method& stored(frames: Frames, shape: Shot, pixels: Slice<u8>) -> bool {
 		let found = self.opened(frames);
-		if count is None || found is None {
+		if found is None {
 			return false;
 		}
 		let feed = found as Some;
@@ -117,12 +184,12 @@ impl Feeds {
 			return false;
 		}
 		let shot = slot as Some;
-		let wanted = count as Some;
-		copied(&mut shot.pixels, Slice<u8> { data: &given.pixels.data[0..wanted], len: wanted });
-		shot.width = given.width;
-		shot.height = given.height;
-		shot.stride = given.stride;
-		shot.mirrored = given.mirrored;
+		copied(&mut shot.pixels, pixels);
+		shot.packing = shape.packing;
+		shot.width = shape.width;
+		shot.height = shape.height;
+		shot.stride = shape.stride;
+		shot.mirrored = shape.mirrored;
 		shot.serial = serial;
 		feed.newest = back;
 		true

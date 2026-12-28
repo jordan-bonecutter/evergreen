@@ -20,6 +20,7 @@ use std::ui::native::shape::Shape;
 use std::ui::native::texture::Texture;
 use std::ui::native::tile::Tile;
 use std::ui::native::vertex::Vertex;
+use std::ui::paint::Paint;
 use std::ui::stop::Stop;
 
 const UNCLIPPED_REACH: f32 = 16384.0;
@@ -227,6 +228,37 @@ impl Batch {
 		true
 	}
 
+	/// Empties the batch for a frame of `area` at `scale`, the whole area its clip.
+	mut method& reset(area: Rect, scale: f32) {
+		self.scale = scale;
+		self.vertices.clear();
+		self.indices.clear();
+		self.draws.clear();
+		self.clips.clear();
+		self.cuts.clear();
+		self.screen = area;
+		self.clips.push(self.screen);
+		self.opacities.clear();
+		self.opacities.push(1.0);
+		self.masks.clear();
+		self.stops.clear();
+		self.masking.clear();
+		self.sets.clear();
+		self.set = Masks::NONE;
+		self.layers.clear();
+		self.layering.clear();
+		self.floors.clear();
+	}
+
+	/// Only the newest frame of feed 0 drawn as `drawn` places it, over `backdrop` on all of
+	/// `screen`: a video's frame, which needs no faces or glyphs. `white` is the atlas's white texel.
+	mut method& screened(screen: Rect, backdrop: Paint, white: f32, drawn: DrawnPicture) {
+		self.reset(screen, 1.0);
+		self.inks.clear();
+		self.shape(Shape { rect: screen, radius: 0.0, paint: backdrop }, white);
+		self.picture(Texture::Frames(0), drawn);
+	}
+
 	mut method& fill(
 		list: &DisplayList,
 		faces: &mut Faces,
@@ -235,31 +267,14 @@ impl Batch {
 		inked: bool,
 		scale: f32,
 	) -> bool {
-		self.scale = scale;
-		self.vertices.clear();
-		self.indices.clear();
-		self.draws.clear();
-		self.clips.clear();
-		self.cuts.clear();
-		self.screen = area;
+		self.reset(area, scale);
 		if !inked {
 			self.inks.clear();
 		}
 		let runs: usize = 0;
-		self.clips.push(self.screen);
-		self.opacities.clear();
-		self.opacities.push(1.0);
-		self.masks.clear();
-		self.stops.clear();
 		for stop in list.stops.iter() {
 			self.stops.push(*stop);
 		}
-		self.masking.clear();
-		self.sets.clear();
-		self.set = Masks::NONE;
-		self.layers.clear();
-		self.layering.clear();
-		self.floors.clear();
 		let fitted = true;
 		for command in list.commands.iter() {
 			match *command {

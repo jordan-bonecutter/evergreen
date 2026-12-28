@@ -14,6 +14,7 @@ use std::ui::native::loaded::Loaded;
 use std::ui::node::Node;
 use std::ui::paint::Paint;
 use std::ui::place::Place;
+use std::ui::rgbx::Rgbx;
 use std::ui::uyvy::Uyvy;
 
 const START = Place { across: Align::Start(), down: Align::Start() };
@@ -61,6 +62,33 @@ fn uyvy(pixels: &Vec<u8>, mirrored: bool) -> Frame {
 	Frame::Uyvy(Uyvy {
 		pixels: Slice<u8> { data: &pixels.data[0..pixels.len], len: pixels.len },
 		width: 4,
+		height: 2,
+		stride: 12,
+		mirrored: mirrored,
+	})
+}
+
+/// A 2 by 2 RGBX frame, red and green over blue and white, its rows 12 bytes with bright padding
+/// past the width and a fourth byte that is not alpha.
+fn squares() -> Vec<u8> {
+	let rows: array(u8, 24) = [
+		255, 0, 0, 7, 0, 255, 0, 7, 255, 255, 0, 0,
+		0, 0, 255, 7, 255, 255, 255, 7, 255, 255, 0, 0,
+	];
+	let bytes = Vec<u8>::new();
+	for at in 0..24 {
+		bytes.push(rows[at]);
+	}
+	bytes
+}
+
+fn rgbx(pixels: &Vec<u8>, width: usize, mirrored: bool) -> Frame {
+	if pixels.len == 0 {
+		panic("a frame of no bytes");
+	}
+	Frame::Rgbx(Rgbx {
+		pixels: Slice<u8> { data: &pixels.data[0..pixels.len], len: pixels.len },
+		width: width,
 		height: 2,
 		stride: 12,
 		mirrored: mirrored,
@@ -180,6 +208,34 @@ fn main() {
 		covered.push(right);
 	}
 	shown(&drawn(feed, Fit::Cover(), 4, 4, &feeds, &mut faces), &covered, 4);
+
+	print("a 2 by 2 RGBX frame in a stride of 12, filling 4 by 4, drawn opaque\n");
+	let rgb = feeds.open();
+	let squared = squares();
+	print("  shown: {feeds.show(rgb, rgbx(&squared, 2, false))}\n");
+	let quarters = Vec<(u8, u8, u8)>::new();
+	for row in 0..4 {
+		let (left, right) = if row < 2 { (red(), green()) } else { (blue(), white()) };
+		quarters.push(left);
+		quarters.push(left);
+		quarters.push(right);
+		quarters.push(right);
+	}
+	shown(&drawn(rgb, Fit::Fill(), 4, 4, &feeds, &mut faces), &quarters, 4);
+	print("mirrored\n");
+	feeds.show(rgb, rgbx(&squared, 2, true));
+	let swapped = Vec<(u8, u8, u8)>::new();
+	for row in 0..4 {
+		let (left, right) = if row < 2 { (green(), red()) } else { (white(), blue()) };
+		swapped.push(left);
+		swapped.push(left);
+		swapped.push(right);
+		swapped.push(right);
+	}
+	shown(&drawn(rgb, Fit::Fill(), 4, 4, &feeds, &mut faces), &swapped, 4);
+	print(
+		"  a stride narrower than the row is refused: {!feeds.show(rgb, rgbx(&squared, 4, false))}\n"
+	);
 
 	print("a feed never shown and a closed one draw nothing\n");
 	let unshown = feeds.open();

@@ -1,0 +1,134 @@
+use std::image::format::Format;
+use std::image::Image;
+use std::ui::app::App;
+use std::ui::axis::Axis;
+use std::ui::colour::Colour;
+use std::ui::edges::Edges;
+use std::ui::environment::Environment;
+use std::ui::event::Event;
+use std::ui::face::Face;
+use std::ui::fit::Fit;
+use std::ui::gradient::Gradient;
+use std::ui::line::Line;
+use std::ui::node::Node;
+use std::ui::paint::Paint;
+use std::ui::picture::Picture;
+use std::ui::text_style::TextStyle;
+
+const SAMPLE = "The quick brown fox jumps over the lazy dog. 0123456789";
+
+/// A page of what the renderer draws: text at six sizes, solid and shaded rounded boxes, a picture
+/// contained and covered, and a counter whose buttons redraw it.
+type Gallery = struct {
+	count: isize;
+	picture: Picture;
+};
+
+fn lettering(size: f32, colour: Colour) -> TextStyle {
+	TextStyle { face: Face::PLATFORM, size: size, colour: colour, tracking: 0.0 }
+}
+
+/// A 64 by 48 picture of soft diagonal bands, made here so the example needs no file.
+fn bands() -> Picture {
+	let image = Image::new(64, 48, Format::RGBA).expect("a 64 by 48 image fits");
+	for y in 0..48 {
+		for x in 0..64 {
+			let at = (y * 64 + x) * 4;
+			let band = ((x + y) / 8) % 3;
+			let shade = (x * 4).into_u8_trunc();
+			if at + 3 < image.bytes.len {
+				image.bytes[at] = if band == 0 { 240 } else { shade };
+				image.bytes[at + 1] = if band == 1 { 200 } else { 64 };
+				image.bytes[at + 2] = if band == 2 { 255 } else { 96 };
+				image.bytes[at + 3] = 255;
+			}
+		}
+	}
+	Picture::new(image)
+}
+
+fn button(label: str, step: isize) -> Node<isize> {
+	Node<isize>::text("{label}", lettering(18.0, Colour::WHITE))
+		.margin(Edges::all(10.0))
+		.rounded(
+			Paint::Shade(Gradient {
+				from: Colour::rgb(64, 160, 255),
+				to: Colour::rgb(32, 96, 208),
+				axis: Axis::Column(),
+			}),
+			8.0,
+		)
+		.on_click(step)
+}
+
+fn swatch(paint: Paint, radius: f32) -> Node<isize> {
+	Node<isize>::empty().width(72.0).height(48.0).rounded(paint, radius)
+}
+
+impl Gallery {
+	fn new() -> Self {
+		Self { count: 0, picture: bands() }
+	}
+
+	method& sample() -> Node<isize> {
+		let lines = Vec<Node<isize>>::new();
+		let sizes: array(f32, 6) = [10.0, 12.0, 16.0, 20.0, 28.0, 40.0];
+		for at in 0..6 {
+			lines.push(Node<isize>::text(SAMPLE, lettering(sizes[at], Colour::rgb(16, 24, 40))));
+		}
+		Node<isize>::column(Line::start(2.0), lines)
+	}
+
+	method& swatches() -> Node<isize> {
+		Node<isize>::row(
+			Line::start(12.0),
+			Vec<Node<isize>>::new()
+				.with(swatch(Paint::Solid(Colour::rgb(232, 64, 72)), 0.0))
+				.with(swatch(Paint::Solid(Colour::rgba(32, 160, 96, 160)), 12.0))
+				.with(
+					swatch(
+						Paint::Shade(Gradient {
+							from: Colour::rgb(255, 200, 64),
+							to: Colour::rgb(200, 64, 160),
+							axis: Axis::Row(),
+						}),
+						24.0,
+					)
+				)
+				.with(
+					Node<isize>::picture(self.picture.clone(), Fit::Contain())
+						.width(96.0)
+						.height(48.0)
+				)
+				.with(
+					Node<isize>::picture(self.picture.clone(), Fit::Cover())
+						.width(48.0)
+						.height(48.0)
+						.clip_rounded(24.0)
+				),
+		)
+	}
+
+	method& counter() -> Node<isize> {
+		Node<isize>::row(
+			Line::start(12.0),
+			Vec<Node<isize>>::new()
+				.with(button("-", -1))
+				.with(Node<isize>::text("{self.count}", lettering(28.0, Colour::BLACK)))
+				.with(button("+", 1)),
+		)
+	}
+}
+
+impl App<isize> for Gallery {
+	mut method& update(step: isize, event: &Event, environment: &mut Environment) {
+		self.count += step;
+	}
+
+	method& view() -> Node<isize> {
+		Node<isize>::column(
+			Line::start(16.0),
+			Vec<Node<isize>>::new().with(self.sample()).with(self.swatches()).with(self.counter()),
+		).margin(Edges::all(16.0))
+	}
+}
