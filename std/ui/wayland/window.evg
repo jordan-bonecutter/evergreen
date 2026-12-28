@@ -141,6 +141,20 @@ fn required(
 	Result::Ok((registry, globals, compositor_name, shm_name, wm_base_name))
 }
 
+/// The clipboard of `seat`, when there is one and the compositor offers data devices.
+fn clipboard_of(
+	globals: &Globals,
+	registry: &Registry,
+	seat: &Option<Seat>,
+	wire: &mut Connection,
+) -> Option<Clipboard> {
+	if seat is None {
+		return Option::None();
+	}
+	let devices = bound(globals.data_devices, "wl_data_device_manager", 3, registry, wire)?;
+	Option::Some(Clipboard::new(DataDeviceManager { id: devices }, seat.get(), wire))
+}
+
 impl<M, A, P> Window<M, A, P> {
 	fn open(wire: Connection, stage: Stage<M, A>, title: str) -> Result<Self, WaylandError> {
 		let epoll = match Epoll::new() {
@@ -179,25 +193,7 @@ impl<M, A, P> Window<M, A, P> {
 			&registry,
 			&mut wire,
 		).map(fn(id: u32) -> Decorations { Decorations { id: id } });
-		let clipboard = Option<Clipboard>::None();
-		if seat is Some {
-			let devices = bound(
-				globals.data_devices,
-				"wl_data_device_manager",
-				3,
-				&registry,
-				&mut wire,
-			);
-			if devices is Some {
-				clipboard = Option::Some(
-					Clipboard::new(
-						DataDeviceManager { id: (devices as Some) },
-						seat.get(),
-						&mut wire,
-					)
-				);
-			}
-		}
+		let clipboard = clipboard_of(&globals, &registry, &seat, &mut wire);
 		let outputs = Outputs::new();
 		for output in globals.outputs.iter() {
 			outputs.monitor(*output, &registry, &mut wire);
