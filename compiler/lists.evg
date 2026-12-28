@@ -1,0 +1,117 @@
+use instance::Instance;
+use span::Span;
+use value::Value;
+
+type Lists = struct {
+	values: Vec<Value>;
+};
+
+impl Lists {
+	fn new() -> Self {
+		Self { values: Vec<Value>::new() }
+	}
+
+	fn empty() -> Span {
+		Span { start: 0, count: 0 }
+	}
+
+	method& len(list: Span) -> usize {
+		list.count
+	}
+
+	method& item(list: Span, index: usize) -> Value {
+		*self.values.try_index(list.start + index).or_panic()
+	}
+
+	method& field(instance: Instance, index: usize) -> Value {
+		*self.values.try_index(instance.fields + index).or_panic()
+	}
+
+	mut method& make(items: &Vec<Value>, from: usize) -> Span {
+		let start = self.values.len;
+		for i in from..items.len {
+			self.values.push(items[i]);
+		}
+		Span { start: start, count: self.values.len - start }
+	}
+
+	mut method& instance(of: usize, items: &Vec<Value>, from: usize) -> Value {
+		Value::instance(of, self.make(items, from).start)
+	}
+
+	mut method& one(of: usize, value: Value) -> Value {
+		self.values.push(value);
+		Value::instance(of, self.values.len - 1)
+	}
+
+	mut method& pair(of: usize, first: Value, second: Value) -> Value {
+		self.values.push(first);
+		self.values.push(second);
+		Value::instance(of, self.values.len - 2)
+	}
+
+	mut method& text(bytes: str) -> Span {
+		let start = self.values.len;
+		for i in 0..bytes.len {
+			self.values.push(Value::count(bytes[i].into_usize()));
+		}
+		Span { start: start, count: bytes.len }
+	}
+
+	mut method& repeated(value: Value, count: usize) -> Span {
+		let start = self.values.len;
+		self.values.reserve(count);
+		for i in 0..count {
+			self.values.push(value);
+		}
+		Span { start: start, count: count }
+	}
+
+	method& sub(list: Span, from: usize, count: usize) -> Span {
+		Span { start: list.start + from, count: count }
+	}
+
+	mut method& concat(left: Span, right: Span) -> Span {
+		let end = self.values.len;
+		if right.start + right.count == end && left.start + left.count == right.start {
+			return Span { start: left.start, count: left.count + right.count };
+		}
+		if left.start + left.count != end {
+			for i in 0..left.count {
+				self.values.push(*self.values.try_index(left.start + i).or_panic());
+			}
+		}
+		for i in 0..right.count {
+			self.values.push(*self.values.try_index(right.start + i).or_panic());
+		}
+		Span { start: self.values.len - left.count - right.count, count: left.count + right.count }
+	}
+
+	method& is_bytes(list: Span) -> bool {
+		for i in 0..list.count {
+			if !self.values.try_index(list.start + i).or_panic().is_byte() {
+				return false;
+			}
+		}
+		true
+	}
+
+	method& bytes_into(list: Span, to: &mut Vec<u8>) -> bool {
+		let base = to.len;
+		to.reserve(list.count);
+		for i in 0..list.count {
+			let item = self.values.try_index(list.start + i).or_panic();
+			if !(item is Integer) {
+				to.truncate(base);
+				return false;
+			}
+			let number = (*item) as Integer;
+			if number.high != 0 || number.low >= 256 {
+				to.truncate(base);
+				return false;
+			}
+			to.push(number.low.into_u8());
+		}
+		true
+	}
+}

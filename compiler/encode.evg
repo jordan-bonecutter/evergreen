@@ -33,29 +33,17 @@ fn encode(evaluator: &mut Evaluator, value: Value, ty: usize, at: usize, to: &mu
 				);
 			}
 			pad(to, start + field.offset);
-			encode(
-				evaluator,
-				*evaluator.values.try_index(value.instance_of().fields + i).or_panic(),
-				field.ty,
-				at,
-				to,
-			);
+			encode(evaluator, evaluator.lists.field(value.instance_of(), i), field.ty, at, to);
 		}
 		pad(to, start + size);
 		evaluator.kept(value, ty, at);
 	} else if kind == TypeInfo::ARRAY
 		&& value is List
-		&& value.span().count == evaluator.types.all.try_index(ty).or_panic().count
+		&& evaluator.lists.len(value.list()) == evaluator.types.all.try_index(ty).or_panic().count
 	{
 		let element = (evaluator.types.all.try_index(ty) as Some).of;
-		for i in 0..value.span().count {
-			encode(
-				evaluator,
-				*evaluator.values.try_index(value.span().start + i).or_panic(),
-				element,
-				at,
-				to,
-			);
+		for i in 0..evaluator.lists.len(value.list()) {
+			encode(evaluator, evaluator.lists.item(value.list(), i), element, at, to);
 		}
 	} else if evaluator.sources.quoted(at) {
 		evaluator.error(at, "this string literal is a `str`, not a `{evaluator.types.show(ty)}`");
@@ -75,7 +63,7 @@ fn pad(to: &mut Vec<u8>, len: usize) {
 
 fn from_literal(evaluator: &mut Evaluator, value: Value, ty: usize, at: usize, to: &mut Vec<u8>) {
 	if evaluator.float_of(value) == ty {
-		let bits = evaluator.values.try_index(value.instance_of().fields).or_panic().number().low;
+		let bits = evaluator.lists.field(value.instance_of(), 0).number().low;
 		for i in 0..evaluator.layout(ty, at) {
 			to.push((bits >> (8 * i.into_u64())).into_u8_trunc());
 		}

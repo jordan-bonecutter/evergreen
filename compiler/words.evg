@@ -2,10 +2,12 @@ use evaluator::Evaluator;
 use homes::Homes;
 use homes::bit;
 use inst::Inst;
+use lists::Lists;
 use op_info::OpInfo;
 use place::Place;
 use program::Program;
 use routine::Routine;
+use span::Span;
 use sized::Sized;
 use storage::Storage;
 use type_info::TypeInfo;
@@ -223,12 +225,16 @@ fn shifted_words(place: Place, words: usize) -> Place {
 	Place { slot: place.slot, offset: place.offset + words * Homes::WORD }
 }
 
-fn second_word(evaluator: &mut Evaluator, register: usize, take: bool) -> OpInfo {
+fn second_word(evaluator: &mut Evaluator, registers: Span, take: bool) -> OpInfo {
 	OpInfo {
-		emit: Value::list(0, 0),
-		operands: if take { Value::list(0, 0) } else { Value::list(register, 1) },
-		result: if take { *evaluator.values.try_index(register).or_panic() } else { Value::Unit() },
-		clobbers: Value::list(0, 0),
+		emit: Value::List(Lists::empty()),
+		operands: if take {
+			Value::List(Lists::empty())
+		} else {
+			Value::List(evaluator.lists.sub(registers, 1, 1))
+		},
+		result: if take { evaluator.lists.item(registers, 1) } else { Value::Unit() },
+		clobbers: Value::List(Lists::empty()),
 		branch: Option<usize>::None(),
 		immediate: Option<usize>::None(),
 		branch_immediate: Option<usize>::None(),
@@ -306,11 +312,11 @@ fn covered(evaluator: &mut Evaluator, ty: usize, base: usize) -> u64 {
 fn part(evaluator: &mut Evaluator, program: &mut Program) {
 	let words = Words::new();
 	let machine = evaluator.target_module("machine");
-	let registers = evaluator.call(evaluator.target_function(machine, "registers"), 0, 0).span();
+	let registers = evaluator.call(evaluator.target_function(machine, "registers"), 0, 0).list();
 	words.takes = evaluator.ops.len;
 	program.takes = words.takes;
-	evaluator.ops.push(second_word(evaluator, registers.start + 1, true));
-	evaluator.ops.push(second_word(evaluator, registers.start + 1, false));
+	evaluator.ops.push(second_word(evaluator, registers, true));
+	evaluator.ops.push(second_word(evaluator, registers, false));
 	words.survey(evaluator, program);
 	for index in 0..program.routines.len {
 		let own = *words.results.try_index(index).or_panic();

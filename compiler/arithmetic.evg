@@ -1,5 +1,7 @@
 use evaluator::Evaluator;
+use instance::Instance;
 use integer::Integer128;
+use lists::Lists;
 use operator::*;
 use span::Span;
 use type_info::TypeInfo;
@@ -38,7 +40,7 @@ fn operate(
 		return Value::Boolean(!same(evaluator, left, right, at));
 	}
 	if operator == CONCAT && left is List && right is List {
-		return concat(evaluator, left.span(), right.span());
+		return Value::List(evaluator.lists.concat(left.list(), right.list()));
 	}
 	if (operator == BIT_OR || operator == CARRIED) && left.is_type() && right.is_type() {
 		let whole = evaluator.types.union(
@@ -75,8 +77,8 @@ fn operate(
 		return Value::Boolean(
 			ordered(
 				operator,
-				less(evaluator, left.span(), right.span()),
-				less(evaluator, right.span(), left.span()),
+				less(evaluator, left.list(), right.list()),
+				less(evaluator, right.list(), left.list()),
 			)
 		);
 	}
@@ -229,9 +231,9 @@ fn unknown(evaluator: &Evaluator, value: Value) -> bool {
 	if value is Type {
 		return evaluator.tainted(value as Type);
 	}
-	let span = if value is List { (value as List) } else { Span { start: 0, count: 0 } };
-	for i in 0..span.count {
-		if unknown(evaluator, *evaluator.values.try_index(span.start + i).or_panic()) {
+	let list = if value is List { (value as List) } else { Lists::empty() };
+	for i in 0..evaluator.lists.len(list) {
+		if unknown(evaluator, evaluator.lists.item(list, i)) {
 			return true;
 		}
 	}
@@ -241,10 +243,7 @@ fn unknown(evaluator: &Evaluator, value: Value) -> bool {
 		0
 	};
 	for i in 0..fields {
-		if unknown(
-			evaluator,
-			*evaluator.values.try_index(value.instance_of().fields + i).or_panic(),
-		) {
+		if unknown(evaluator, evaluator.lists.field(value.instance_of(), i)) {
 			return true;
 		}
 	}
@@ -260,13 +259,9 @@ fn same(evaluator: &mut Evaluator, left: Value, right: Value, at: usize) -> bool
 		Huge => evaluator.whole_of(left).order(&evaluator.whole_of(right)) == 0,
 		Boolean(truth) => truth == right.truth(),
 		Unit => true,
-		List(span) => span.count == right.span().count
-			&& same_run(evaluator, span.start, right.span().start, span.count, at),
-		Struct(instance) => {
-			let count = evaluator.held(instance.of);
-			instance.of == right.instance_of().of
-				&& same_run(evaluator, instance.fields, right.instance_of().fields, count, at)
-		}
+		List(list) => same_list(evaluator, list, right.list(), at),
+		Struct(instance) => instance.of == right.instance_of().of
+			&& same_fields(evaluator, instance, right.instance_of(), at),
 		Directory(path) => path == (right as Directory),
 		Type(id) => {
 			if id != right.id() && evaluator.erased(id) == evaluator.erased(right.id()) {
@@ -281,14 +276,22 @@ fn same(evaluator: &mut Evaluator, left: Value, right: Value, at: usize) -> bool
 	}
 }
 
-fn same_run(evaluator: &mut Evaluator, left: usize, right: usize, count: usize, at: usize) -> bool {
+fn same_list(evaluator: &mut Evaluator, left: Span, right: Span, at: usize) -> bool {
+	let count = evaluator.lists.len(left);
+	if count != evaluator.lists.len(right) {
+		return false;
+	}
 	for i in 0..count {
-		if !same(
-			evaluator,
-			*evaluator.values.try_index(left + i).or_panic(),
-			*evaluator.values.try_index(right + i).or_panic(),
-			at,
-		) {
+		if !same(evaluator, evaluator.lists.item(left, i), evaluator.lists.item(right, i), at) {
+			return false;
+		}
+	}
+	true
+}
+
+fn same_fields(evaluator: &mut Evaluator, left: Instance, right: Instance, at: usize) -> bool {
+	for i in 0..evaluator.held(left.of) {
+		if !same(evaluator, evaluator.lists.field(left, i), evaluator.lists.field(right, i), at) {
 			return false;
 		}
 	}
@@ -296,30 +299,15 @@ fn same_run(evaluator: &mut Evaluator, left: usize, right: usize, count: usize, 
 }
 
 fn less(evaluator: &Evaluator, left: Span, right: Span) -> bool {
-	for i in 0..usize::min(left.count, right.count) {
-		let a = evaluator.values.try_index(left.start + i).or_panic().number().low;
-		let b = evaluator.values.try_index(right.start + i).or_panic().number().low;
+	let shorter = usize::min(evaluator.lists.len(left), evaluator.lists.len(right));
+	for i in 0..shorter {
+		let a = evaluator.lists.item(left, i).number().low;
+		let b = evaluator.lists.item(right, i).number().low;
 		if a != b {
 			return a < b;
 		}
 	}
-	left.count < right.count
-}
-
-fn concat(evaluator: &mut Evaluator, left: Span, right: Span) -> Value {
-	let end = evaluator.values.len;
-	if right.start + right.count == end && left.start + left.count == right.start {
-		return Value::list(left.start, left.count + right.count);
-	}
-	if left.start + left.count != end {
-		for i in 0..left.count {
-			evaluator.values.push(*evaluator.values.try_index(left.start + i).or_panic());
-		}
-	}
-	for i in 0..right.count {
-		evaluator.values.push(*evaluator.values.try_index(right.start + i).or_panic());
-	}
-	Value::list(evaluator.values.len - left.count - right.count, left.count + right.count)
+	evaluator.lists.len(left) < evaluator.lists.len(right)
 }
 
 fn absent_pointer(evaluator: &Evaluator, union: usize) -> bool {
