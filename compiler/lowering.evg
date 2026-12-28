@@ -3174,12 +3174,61 @@ impl Lowering {
 		if !related {
 			self.unrelated(left.ty, right.ty, at);
 		}
+		let union = if equality && alike && left.ty == self.typing.meta {
+			self.union_named(right)
+		} else {
+			0
+		};
+		if union != 0 {
+			return self.settle(self.among(operator == EQ, left, union, at), at);
+		}
 		if left.ty == self.typing.meta && self.typing.evaluator.ideals != 0 {
 			self.settle_rank(left, right);
 			self.settle_rank(right, left);
 		}
 		let made = self.related(operator, left, right, at);
 		self.settle(made, at)
+	}
+
+	method& union_named(ty: Operand) -> usize {
+		let maker = self.draft.maker(ty);
+		if maker == self.draft.insts.len
+			|| self.draft.insts.try_index(maker).or_panic().kind != Inst::NUMBER
+		{
+			return 0;
+		}
+		let named = (self.draft.insts.try_index(maker) as Some).number;
+		if named < self.typing.evaluator.types.all.len
+			&& self.typing.kind(named) == TypeInfo::UNION
+		{
+			named
+		} else {
+			0
+		}
+	}
+
+	mut method& among(holds: bool, tag: Operand, union: usize, at: usize) -> Operand {
+		let maker = self.draft.maker(tag);
+		if maker < self.draft.insts.len
+			&& self.draft.insts.try_index(maker).or_panic().kind == Inst::TYPEOF
+			&& self.typing.within((self.draft.insts.try_index(maker) as Some).ty, union)
+		{
+			return self.constant(Value::Boolean(holds), at);
+		}
+		let info = *self.typing.evaluator.types.all.try_index(union).or_panic();
+		let any = self.draft.nothing;
+		for i in 0..info.count {
+			let member = self.constant(
+				Value::Type(*self.typing.evaluator.types.members.try_index(info.of + i).or_panic()),
+				at,
+			);
+			if self.typing.evaluator.ideals != 0 {
+				self.settle_rank(member, tag);
+			}
+			let one = self.related(EQ, tag, member, at);
+			any = if i == 0 { one } else { self.related(OR, any, one, at) };
+		}
+		if holds { any } else { self.negate(any, at) }
 	}
 
 	mut method& settle_rank(named: Operand, found: Operand) {

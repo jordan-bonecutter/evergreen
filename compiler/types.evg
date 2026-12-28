@@ -139,12 +139,47 @@ impl Types {
 		self.intern(info)
 	}
 
+	/// The bytes of an `of` with nothing known of them. A shape forgets what it was a shape of,
+	/// so `shape(shape(T))` is `shape(T)`, and a union that already pairs `T` with `shape(T)` has
+	/// `T`'s bytes, so `shape(T | shape(T))` is `shape(T)` too.
 	mut method& shape(of: usize) -> usize {
-		if self.all.try_index(of).or_panic().kind == TypeInfo::SHAPE {
-			of
-		} else {
-			self.sequence(TypeInfo::SHAPE, of, 0)
+		let info = *self.all.try_index(of).or_panic();
+		if info.kind == TypeInfo::SHAPE {
+			return of;
 		}
+		let paired = if info.kind == TypeInfo::UNION { self.paired(of) } else { 0 };
+		if paired != 0 { paired } else { self.sequence(TypeInfo::SHAPE, of, 0) }
+	}
+
+	/// The member `shape(T)` of `union` when the other members together are `T`, else 0.
+	method& paired(union: usize) -> usize {
+		let info = self.all.try_index(union).or_panic();
+		for i in 0..info.count {
+			let member = *self.members.try_index(info.of + i).or_panic();
+			let spare = self.all.try_index(member).or_panic();
+			if spare.kind == TypeInfo::SHAPE && self.rest_is(union, member, spare.of) {
+				return member;
+			}
+		}
+		0
+	}
+
+	/// Whether the members of `union` other than `left` make up exactly `rest`.
+	method& rest_is(union: usize, left: usize, rest: usize) -> bool {
+		let info = self.all.try_index(union).or_panic();
+		let kept = self.all.try_index(rest).or_panic();
+		if kept.kind != TypeInfo::UNION {
+			return info.count == 2 && self.has_member(union, rest) && rest != left;
+		}
+		if kept.count + 1 != info.count || self.has_member(rest, left) {
+			return false;
+		}
+		for i in 0..kept.count {
+			if !self.has_member(union, *self.members.try_index(kept.of + i).or_panic()) {
+				return false;
+			}
+		}
+		true
 	}
 
 	method& spare(ty: usize) -> usize {
