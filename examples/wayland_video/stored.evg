@@ -9,14 +9,13 @@ fn little(bytes: str, at: usize, width: usize) -> usize where at + width <= byte
 	value
 }
 
-/// The movie a zip holds as its first entry, the bytes after the entry's local file header, or why the player cannot take it.
-fn stored(zip: str) -> Result<str, String> {
+/// Where a zip's first entry starts and how long it is, read from the local file header at the front of `zip`, or why the player cannot take it.
+fn entry(zip: str) -> Result<(usize, usize), String> {
 	if zip.len < HEADER || little(zip, 0, 4) != 67324752 {
 		return Result::Err("the download is not a zip: it does not start with a local file header");
 	}
 	let method = little(zip, 8, 2);
 	let size = little(zip, 18, 4);
-	let start = HEADER + little(zip, 26, 2) + little(zip, 28, 2);
 	if method != 0 {
 		return Result::Err("this zip compresses its entry; the player reads stored ones");
 	}
@@ -26,9 +25,15 @@ fn stored(zip: str) -> Result<str, String> {
 		);
 	}
 	let name = zip.try_slice(HEADER, HEADER + little(zip, 26, 2));
-	if name is None || !(name as Some).ends_with(".mp4") {
-		return Result::Err("the zip's first entry is not an .mp4");
+	if name is None || !((name as Some).ends_with(".mp4") || (name as Some).ends_with(".m4v")) {
+		return Result::Err("the zip's first entry is not an .mp4 or .m4v");
 	}
+	Result::Ok((HEADER + little(zip, 26, 2) + little(zip, 28, 2), size))
+}
+
+/// The movie a whole zip holds as its first entry, or why the player cannot take it.
+fn stored(zip: str) -> Result<str, String> {
+	let (start, size) = entry(zip)?;
 	let movie = zip.try_slice(start, start + size);
 	if movie is None {
 		return Result::Err("the zip ends {start + size - zip.len} bytes before its entry does");

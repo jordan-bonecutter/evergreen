@@ -1,0 +1,326 @@
+use std::async::context::Context;
+use std::async::future::Future;
+use std::async::task::Task;
+use std::epoll::Epoll;
+use std::fs::append_file;
+use std::fs::is_file;
+use std::fs::read_file;
+use std::fs::remove;
+use std::fs::rename;
+use std::http::fetch::Fetch;
+use std::http::fetch::fetch;
+use std::http::headers::Headers;
+use std::http::limits::Limits;
+use std::http::response::Response;
+use std::http::transfer_error::TransferError;
+use std::rc::Rc;
+use std::result::Result;
+use std::time::duration::Nanoseconds;
+use std::video::mp4::kinds::MOOV;
+use std::video::mp4::reader::Reader;
+use std::x509::roots::Roots;
+use step::Step;
+use stored::entry;
+
+const HEAD = 65536;
+
+/// A movie arriving over https with ranges, or already whole: its first bytes, the `moov` past its samples, and the
+/// samples front to back, each written through to the cache file `path` so a finished stream is a cached movie and a
+/// stopped one resumes.
+type Feed = struct {
+	link: String;
+	roots: Rc(Roots);
+	epoll: Epoll;
+	context: Context;
+	fetch: Option<Fetch>;
+	taken: usize;
+	step: Step;
+	zipped: bool;
+	entry: usize;
+	size: usize;
+	head: String;
+	tail_at: usize;
+	tail: String;
+	movie: String;
+	path: String;
+	failure: Option<String>;
+};
+
+fn ranged(link: str, from: usize, to: Option<usize>, roots: Rc(Roots)) -> Fetch {
+	let headers = Headers::new();
+	if to is Some {
+		headers.add("Range", "bytes={from}-{(to as Some) - 1}".as_str());
+	} else {
+		headers.add("Range", "bytes={from}-".as_str());
+	}
+	fetch(link, headers, roots).limits(Limits { head: 1 << 20, body: 1 << 31 })
+}
+
+fn total(response: &Response) -> Option<usize> {
+	let range = response.headers.get("Content-Range")?;
+	usize::parse(range.cut(47)?.after)
+}
+
+/// Where the `moov` lies, as a range still to fetch from the movie's first bytes `head`: the `moov` itself when its
+/// header is there, otherwise everything after the last atom `head` reaches; `None` when `head` holds it whole.
+fn index(head: str, size: usize) -> Result<Option<(usize, usize)>, String> {
+	let at: usize = 0;
+	while at < size {
+		if at > head.len || head.len - at < 16 {
+			return Result::Ok(Option::Some((at, size)));
+		}
+		let reader = Reader::over(head.after(at));
+		let length = reader.u32().into_usize();
+		let kind = reader.u32();
+		if length == 1 {
+			length = reader.u64().into_usize_trunc();
+		}
+		if length < 8 {
+			return Result::Err("the movie's atoms run to its end without a moov");
+		}
+		if kind == MOOV {
+			if at + length <= head.len {
+				return Result::Ok(Option::None());
+			}
+			return Result::Ok(Option::Some((at, at + length)));
+		}
+		at += length;
+	}
+	Result::Err("the movie has no moov")
+}
+
+impl Feed {
+	/// A feed over the movie at `link`, a stored zip when it ends in `.zip`, cached at `path`; a `{path}.part` left by an
+	/// earlier run is taken as the front of the movie.
+	fn start(link: str, roots: Rc(Roots), path: String) -> Result<Feed, String> {
+		let made = Epoll::new();
+		if made is Err {
+			return Result::Err("epoll: {made as Err}");
+		}
+		let part = read_file("{path}.part".as_str()).or(String::new());
+		let feed = Feed {
+			link: link.into(),
+			roots: roots,
+			epoll: made as Ok,
+			context: Context::new(std::time::instant::Instant::now()),
+			fetch: Option<Fetch>::None(),
+			taken: 0,
+			step: Step::Head(),
+			zipped: link.ends_with(".zip"),
+			entry: 0,
+			size: 0,
+			head: String::new(),
+			tail_at: 0,
+			tail: String::new(),
+			movie: part,
+			path: path,
+			failure: Option<String>::None(),
+		};
+		feed.ask(0, Option::Some(HEAD));
+		Result::Ok(feed)
+	}
+
+	/// A feed whose movie is already whole.
+	fn whole(movie: String) -> Result<Feed, String> {
+		let made = Epoll::new();
+		if made is Err {
+			return Result::Err("epoll: {made as Err}");
+		}
+		let size = movie.len();
+		Result::Ok(Feed {
+			link: String::new(),
+			roots: Rc(Roots)::new(Roots::new()),
+			epoll: made as Ok,
+			context: Context::new(std::time::instant::Instant::now()),
+			fetch: Option<Fetch>::None(),
+			taken: 0,
+			step: Step::Done(),
+			zipped: false,
+			entry: 0,
+			size: size,
+			head: String::new(),
+			tail_at: 0,
+			tail: String::new(),
+			movie: movie,
+			path: String::new(),
+			failure: Option<String>::None(),
+		})
+	}
+
+	mut method& ask(from: usize, to: Option<usize>) {
+		self.fetch = Option::Some(ranged(self.link.as_str(), from, to, self.roots.clone()));
+		self.context = Context::new(self.epoll.now());
+		self.taken = 0;
+	}
+
+	method& busy() -> bool {
+		self.fetch is Some
+	}
+
+	/// Whether the `moov` is in hand, so the movie's layout can be read.
+	method& indexed() -> bool {
+		self.step is Body || self.step is Done
+	}
+
+	/// How many bytes from the movie's front are here.
+	method& have() -> usize {
+		self.movie.len()
+	}
+
+	/// The movie with its `moov` in place and zeros where samples have yet to arrive, to read the layout from.
+	method& skeleton() -> String {
+		if self.movie.len() >= self.size {
+			return self.movie.clone();
+		}
+		let front = if self.movie.len() > self.head.len() {
+			self.movie.as_str()
+		} else {
+			self.head.as_str()
+		};
+		let made = String::new();
+		made.push_str(front.slice(0, front.len.min(self.tail_at)));
+		while made.len() < self.tail_at {
+			made.push(0);
+		}
+		made.push_str(self.tail.as_str());
+		if front.len > made.len() {
+			made.push_str(front.after(made.len()));
+		}
+		while made.len() < self.size {
+			made.push(0);
+		}
+		made
+	}
+
+	/// Moves the download along without waiting, keeping any newly arrived samples.
+	mut method& pump() {
+		if self.fetch is None {
+			return;
+		}
+		let woken = Vec<Task>::new();
+		self.context.register(&mut self.epoll);
+		self.epoll.wait(Option::Some(Nanoseconds { count: 0 }), &mut woken);
+		self.context.now = self.epoll.now();
+		self.context.begin(0);
+		let polled = (&mut self.fetch as Some).poll(&mut self.context);
+		if self.step is Body {
+			let collected = &(&self.fetch as Some).parser.collector.response;
+			if collected is Some {
+				let arrived = &(collected as Some).body;
+				if arrived.len() > self.taken {
+					let fresh: String = arrived.as_str().after(self.taken).into();
+					self.taken = arrived.len();
+					self.keep(fresh.as_str());
+				}
+			}
+		}
+		if polled is Some {
+			self.fetch = Option<Fetch>::None();
+			self.answered(polled as Some);
+		}
+	}
+
+	mut method& keep(bytes: str) {
+		let room = self.size - self.movie.len().min(self.size);
+		let kept = bytes.slice(0, bytes.len.min(room));
+		self.movie.push_str(kept);
+		if self.path.len() > 0 {
+			append_file("{self.path}.part".as_str(), kept);
+		}
+	}
+
+	mut method& fail(reason: String) {
+		self.failure = Option::Some(reason);
+		self.fetch = Option<Fetch>::None();
+	}
+
+	mut method& answered(answer: Result<Response, TransferError>) {
+		if answer is Err {
+			self.fail("{self.link}: {answer as Err}");
+			return;
+		}
+		let response = answer as Ok;
+		if response.status != 206 {
+			self.fail("{self.link}: the server answered {response.status} to a range request");
+			return;
+		}
+		match self.step {
+			Head => self.headed(response),
+			Index => {
+				self.tail = response.body;
+				self.body();
+			}
+			Body => {
+				let body = response.body.as_str();
+				if body.len > self.taken {
+					self.keep(body.after(self.taken));
+				}
+				self.finish();
+			}
+			Done => {}
+		}
+	}
+
+	mut method& headed(response: Response) {
+		let remote = total(&response);
+		if remote is None {
+			self.fail("{self.link}: the server gave no Content-Range total".into());
+			return;
+		}
+		if self.zipped {
+			let found = entry(response.body.as_str());
+			if found is Err {
+				self.fail("{self.link}: {found as Err}");
+				return;
+			}
+			let (start, size) = found as Ok;
+			self.entry = start;
+			self.size = size;
+		} else {
+			self.size = remote as Some;
+		}
+		let body = response.body.as_str();
+		self.head = body.slice(self.entry.min(body.len), body.len).into();
+		if self.movie.len() > self.size {
+			self.movie = String::new();
+			remove("{self.path}.part".as_str());
+		}
+		let wanted = index(self.head.as_str(), self.size);
+		if wanted is Err {
+			self.fail(wanted as Err);
+			return;
+		}
+		let range = wanted as Ok;
+		if range is None {
+			self.tail_at = self.head.len();
+			self.body();
+			return;
+		}
+		let (from, to) = range as Some;
+		self.tail_at = from;
+		self.step = Step::Index();
+		self.ask(self.entry + from, Option::Some(self.entry + to));
+	}
+
+	mut method& body() {
+		self.step = Step::Body();
+		if self.movie.len() >= self.size {
+			self.finish();
+			return;
+		}
+		self.ask(self.entry + self.movie.len(), Option::Some(self.entry + self.size));
+	}
+
+	mut method& finish() {
+		self.step = Step::Done();
+		if self.movie.len() < self.size {
+			self.fail(
+				"{self.link}: the download ended {self.size - self.movie.len()} bytes short".into()
+			);
+			return;
+		}
+		if self.path.len() > 0 && !is_file(self.path.as_str()) {
+			rename("{self.path}.part".as_str(), self.path.as_str());
+		}
+	}
+}

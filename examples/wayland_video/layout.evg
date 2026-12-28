@@ -1,0 +1,158 @@
+use sound_track::SoundTrack;
+use span::Span;
+use std::audio::mp4::track::Track;
+use std::time::duration::Nanoseconds;
+use std::video::h264::decoder::Decoder;
+use std::video::mp4::atom::Atom;
+use std::video::mp4::atoms::Atoms;
+use std::video::mp4::kinds::CO64;
+use std::video::mp4::kinds::HDLR;
+use std::video::mp4::kinds::MDIA;
+use std::video::mp4::kinds::MINF;
+use std::video::mp4::kinds::MOOV;
+use std::video::mp4::kinds::STBL;
+use std::video::mp4::kinds::STCO;
+use std::video::mp4::kinds::STSC;
+use std::video::mp4::kinds::TRAK;
+use std::video::mp4::kinds::VIDE;
+use std::video::mp4::movie::Movie;
+use std::video::mp4::reader::Reader;
+use std::video::mp4::samples::sizes;
+use std::video::mp4::samples::table;
+use voice::Voice;
+
+const SOUN: u32 = 0x736F756E;
+
+/// What playing a movie needs from its `moov`: a picture decoder holding the parameter sets, where every picture and
+/// sound packet sits, and the picture period.
+type Layout = struct {
+	pictures: Decoder;
+	video: Vec<Span>;
+	period: Nanoseconds;
+	sound: Option<SoundTrack>;
+};
+
+fn handled(trak: str) -> u32 {
+	let mdia = Atoms::of_kind(trak, MDIA);
+	if mdia is None {
+		return 0;
+	}
+	let hdlr = Atoms::of_kind((mdia as Some).body, HDLR);
+	if hdlr is None {
+		return 0;
+	}
+	let reader = Reader::over((hdlr as Some).body);
+	reader.skip(8);
+	reader.u32()
+}
+
+fn stbl(moov: str, kind: u32) -> Option<str> {
+	for trak in Atoms::over(moov) {
+		if trak.kind == TRAK && handled(trak.body) == kind {
+			let mdia = Atoms::of_kind(trak.body, MDIA)?;
+			let minf = Atoms::of_kind(mdia.body, MINF)?;
+			return Option::Some(Atoms::of_kind(minf.body, STBL)?.body);
+		}
+	}
+	Option::None()
+}
+
+/// Every sample's place in the file, from its sizes, the chunk offsets and the samples-per-chunk runs.
+fn spans(stbl: str) -> Option<Vec<Span>> {
+	let lengths = sizes(stbl)?;
+	let wide = table(stbl, CO64, 8);
+	let width: usize = if wide is Some { 8 } else { 4 };
+	let offsets = if wide is Some { wide? } else { table(stbl, STCO, 4)? };
+	let runs = table(stbl, STSC, 12)?;
+	let found = Vec<Span>::new();
+	let per_chunk: usize = 0;
+	let next_first = runs.entries.u32().into_usize();
+	let run: usize = 0;
+	for chunk in 1..offsets.count + 1 {
+		while run < runs.count && chunk == next_first {
+			per_chunk = runs.entries.u32().into_usize();
+			runs.entries.skip(4);
+			run += 1;
+			next_first = if run < runs.count { runs.entries.u32().into_usize() } else { 0 };
+		}
+		let at = offsets.entries.sized(width).into_usize_trunc();
+		for step in 0..per_chunk {
+			let size = lengths.try_index(found.len);
+			if size is None {
+				return Option::None();
+			}
+			found.push(Span { at: at, len: *(size as Some) });
+			at += *(size as Some);
+		}
+	}
+	if found.len != lengths.len || runs.entries.short || offsets.entries.short {
+		return Option::None();
+	}
+	Option::Some(found)
+}
+
+fn period(movie: &Movie) -> Nanoseconds {
+	let samples = &movie.video.samples;
+	let scale = movie.video.timescale.into_u64();
+	if samples.len < 2 || scale == 0 {
+		return Nanoseconds { count: 41666667 };
+	}
+	let span = samples[samples.len - 1].decode - samples[0].decode;
+	let frames = (samples.len - 1).into_u64();
+	Nanoseconds { count: (span * 1000000000 / scale / frames).into_i64_trunc().max(1) }
+}
+
+fn sound(file: str, moov: str) -> Option<SoundTrack> {
+	let track = Track::parse(file);
+	if track is Err {
+		return Option::None();
+	}
+	let found = track as Ok;
+	if !(found.codec is Aac) {
+		return Option::None();
+	}
+	let config = found.codec as Aac;
+	let placed = spans(stbl(moov, SOUN)?)?;
+	Option::Some(SoundTrack {
+		voice: Voice {
+			rate: config.rate,
+			channels: config.channels,
+			skip: found.skip.into_usize_trunc(),
+		},
+		spans: placed,
+	})
+}
+
+impl Layout {
+	/// The layout of `file`, a movie whose `moov` is in place; the bytes of its samples need not have arrived.
+	fn read(file: str) -> Result<Layout, String> {
+		let moov = Atoms::of_kind(file, MOOV);
+		let parsed = Movie::parse(file);
+		if parsed is Err {
+			return Result::Err("not a movie the player reads: {parsed as Err}");
+		}
+		if moov is None {
+			return Result::Err("not a movie the player reads: it has no moov".into());
+		}
+		let movie = parsed as Ok;
+		let pictures = Decoder::new(&movie.video.config);
+		if pictures is Err {
+			return Result::Err("the picture track's parameter sets: {pictures as Err}");
+		}
+		let video = stbl((moov as Some).body, VIDE);
+		let placed = if video is Some { spans(video as Some) } else { Option<Vec<Span>>::None() };
+		if placed is None {
+			return Result::Err("the picture track's sample tables do not agree");
+		}
+		let found = placed as Some;
+		if found.len != movie.video.samples.len {
+			return Result::Err("the picture track's sample tables do not agree");
+		}
+		Result::Ok(Layout {
+			pictures: pictures as Ok,
+			video: found,
+			period: period(&movie),
+			sound: sound(file, (moov as Some).body),
+		})
+	}
+}

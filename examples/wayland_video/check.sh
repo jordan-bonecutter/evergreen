@@ -8,7 +8,8 @@ work=$root/build/wayland-video-check
 rm -rf "$work"
 mkdir -p "$work/runtime"
 (cd "$here" && "$compiler" main.evg --root "$root" ${CHECK:+--check} -o "$work/wayland_video")
-if ! command -v ffmpeg > /dev/null || ! ffmpeg -hide_banner -encoders 2> /dev/null | grep -q libx264; then
+encoders=$(ffmpeg -hide_banner -encoders 2> /dev/null || true)
+if [[ "$encoders" != *libx264* ]]; then
 	echo "wayland video ok: built; no ffmpeg with libx264 here to make a movie"
 	exit 0
 fi
@@ -25,7 +26,15 @@ refused=$(XDG_RUNTIME_DIR="$work/runtime" ./wayland_video deflated.zip 2>&1 || t
 	echo "$refused"
 	exit 1
 }
-for movie in movie.mp4 stored.zip; do
+python3 -I "$here/ranges.py" "$work/stored.zip" "$work/port" &
+ranges=$!
+trap 'kill $ranges 2> /dev/null || true' EXIT
+for try in $(seq 1 100); do
+	[ -f "$work/port" ] && break
+	sleep 0.05
+done
+link=http://127.0.0.1:$(cat "$work/port")/stored.zip
+for movie in movie.mp4 stored.zip "$link"; do
 	socket=$work/paced.sock
 	rm -f "$socket"
 	python3 -I "$root/examples/wayland/paced.py" "$socket" video > paced.out &
@@ -34,7 +43,8 @@ for movie in movie.mp4 stored.zip; do
 		[ -S "$socket" ] && break
 		sleep 0.05
 	done
-	WAYLAND_DISPLAY="$socket" XDG_RUNTIME_DIR="$work/runtime" PULSE_SERVER= ./wayland_video "$movie" > app.out 2>&1 || {
+	WAYLAND_DISPLAY="$socket" XDG_RUNTIME_DIR="$work/runtime" XDG_CACHE_HOME="$work/cache" PULSE_SERVER= \
+		./wayland_video "$movie" > app.out 2>&1 || {
 		cat app.out paced.out
 		exit 1
 	}
@@ -44,4 +54,5 @@ for movie in movie.mp4 stored.zip; do
 	}
 	grep -q "about 48 pictures" paced.out
 done
-echo "wayland video ok: a stand-in compositor saw a 24 frames a second movie, bare and inside a stored zip, show about 48 pictures over 2 seconds of 60 Hz frame callbacks, and a deflated zip was refused"
+cmp "$work/cache/evergreen-video/stored" movie.mp4
+echo "wayland video ok: a stand-in compositor saw a 24 frames a second movie, bare, inside a stored zip, and streamed with ranges from a local server into the cache, show about 48 pictures over 2 seconds of 60 Hz frame callbacks, and a deflated zip was refused"

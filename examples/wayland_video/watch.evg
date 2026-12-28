@@ -1,0 +1,173 @@
+use board::board;
+use feed::Feed;
+use layout::Layout;
+use mailbox::Mailbox;
+use player::Player;
+use span::Span;
+use std::image::Image;
+use std::sync::mutex::Mutex;
+use std::time::instant::Instant;
+use voice::Voice;
+
+const AHEAD: i64 = 3000000000;
+
+/// A movie being watched: a progress board until its `moov` and the first seconds of samples have arrived, then its
+/// pictures, with its sound packets posted to the sound thread as they arrive.
+type Watch = struct {
+	feed: Feed;
+	board: Image;
+	player: Option<Player>;
+	sound: Vec<Span>;
+	sound_next: usize;
+	playing: bool;
+	version: usize;
+	heard: Option<Instant>;
+	finished: bool;
+	failure: Option<String>;
+};
+
+fn post(
+	mailbox: &volatile Mutex<Mailbox>,
+	voice: Option<Voice>,
+	packets: Vec<String>,
+	ended: bool,
+) -> Option<Instant> {
+	Mutex<Mailbox>::with(mailbox, fn(inside: &mut Mailbox) -> Option<Instant> {
+		if voice is Some {
+			inside.voice = voice;
+		}
+		for packet in packets.iter() {
+			inside.packets.push(packet.clone());
+		}
+		inside.ended = inside.ended || ended;
+		inside.heard
+	})
+}
+
+impl Watch {
+	fn new(feed: Feed) -> Watch {
+		let loaded = feed.have();
+		let total = feed.size;
+		Watch {
+			feed: feed,
+			board: board(loaded, total),
+			player: Option<Player>::None(),
+			sound: Vec<Span>::new(),
+			sound_next: 0,
+			playing: false,
+			version: 0,
+			heard: Option<Instant>::None(),
+			finished: false,
+			failure: Option<String>::None(),
+		}
+	}
+
+	method& busy() -> bool {
+		self.feed.busy()
+	}
+
+	method& picture() -> &Image {
+		if self.playing && self.player is Some {
+			return &(&self.player as Some).picture;
+		}
+		&self.board
+	}
+
+	mut method& fail(reason: String, mailbox: &volatile Mutex<Mailbox>) {
+		self.failure = Option::Some(reason);
+		self.finished = true;
+		post(mailbox, Option<Voice>::None(), Vec<String>::new(), true);
+	}
+
+	/// Whether the samples of the first seconds have arrived, or all of them.
+	method& enough(player: &Player) -> bool {
+		let frames = (AHEAD / player.layout.period.count.max(1)).into_usize_trunc();
+		let video = &player.layout.video;
+		if video.len == 0 || self.feed.step is Done {
+			return true;
+		}
+		let last = video.try_index(frames.min(video.len - 1));
+		last is None || (last as Some).end() <= self.feed.have()
+	}
+
+	mut method& laid(mailbox: &volatile Mutex<Mailbox>) {
+		let read = Layout::read(self.feed.skeleton().as_str());
+		if read is Err {
+			self.fail(read as Err, mailbox);
+			return;
+		}
+		let layout = read as Ok;
+		let voice = Option<Voice>::None();
+		if layout.sound is Some {
+			let found = layout.sound.take();
+			voice = Option::Some(found.voice);
+			self.sound = found.spans;
+		}
+		post(mailbox, voice, Vec<String>::new(), voice is None);
+		self.player = Option::Some(Player::new(layout, board(self.feed.have(), self.feed.size)));
+	}
+
+	/// The packets that have arrived since the last call and have not been posted.
+	mut method& packets() -> Vec<String> {
+		let found = Vec<String>::new();
+		let movie = self.feed.movie.as_str();
+		while self.sound_next < self.sound.len {
+			let span = self.sound[self.sound_next];
+			let bytes = movie.try_slice(span.at, span.end());
+			if bytes is None {
+				return found;
+			}
+			found.push((bytes as Some).into());
+			self.sound_next += 1;
+		}
+		found
+	}
+
+	/// Moves the download along and the pictures to the one due at `now`.
+	mut method& tick(now: Instant, mailbox: &volatile Mutex<Mailbox>) {
+		self.feed.pump();
+		if self.feed.failure is Some {
+			self.fail(self.feed.failure.take(), mailbox);
+			return;
+		}
+		if self.player is None && self.feed.indexed() {
+			self.laid(mailbox);
+		}
+		if self.player is None {
+			self.board = board(self.feed.have(), self.feed.size);
+			self.version += 1;
+			return;
+		}
+		let packets = self.packets();
+		let heard = post(
+			mailbox,
+			Option<Voice>::None(),
+			packets,
+			self.sound_next >= self.sound.len,
+		);
+		let player = &mut self.player as Some;
+		if !self.playing {
+			self.playing = self.enough(player);
+			if !self.playing {
+				self.board = board(self.feed.have(), self.feed.size);
+				self.version += 1;
+				return;
+			}
+		}
+		if heard is Some && (self.heard is None || !((heard as Some) == (self.heard as Some))) {
+			player.start = heard;
+			self.heard = heard;
+		}
+		let before = player.shown - player.dropped;
+		player.tick(now, self.feed.movie.as_str(), self.feed.have());
+		if player.shown - player.dropped != before {
+			self.version += 1;
+		}
+		if player.finished {
+			self.finished = true;
+			if player.failure is Some {
+				self.failure = Option::Some(player.failure.take());
+			}
+		}
+	}
+}

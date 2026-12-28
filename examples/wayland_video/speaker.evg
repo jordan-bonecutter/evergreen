@@ -1,40 +1,109 @@
+use mailbox::Mailbox;
+use std::async::task::Task;
 use std::audio::Frames;
 use std::audio::aac::Aac;
-use std::audio::mp4::track::Track;
 use std::audio::pulse::client::Client;
 use std::audio::pulse::playback::Playback;
+use std::epoll::Epoll;
 use std::sync::mutex::Mutex;
 use std::time::duration::Nanoseconds;
 use std::time::instant::Instant;
+use voice::Voice;
 
 const CHUNK = 4800;
 const SETTLED = 4;
+const NAP: i64 = 10000000;
 
-fn stopped(stop: &volatile Mutex<bool>) -> bool {
-	Mutex<bool>::with(stop, fn(flag: &mut bool) -> bool { *flag })
+fn voice(mailbox: &volatile Mutex<Mailbox>) -> Option<Option<Voice>> {
+	Mutex<Mailbox>::with(mailbox, fn(inside: &mut Mailbox) -> Option<Option<Voice>> {
+		if inside.voice is Some {
+			return Option::Some(inside.voice);
+		}
+		if inside.ended || inside.stopped {
+			return Option::Some(Option<Voice>::None());
+		}
+		Option::None()
+	})
 }
 
-/// Plays the AAC sound track of the MP4 bytes `movie` through the pulse server, decoding a tenth of a second ahead of the speaker, until it ends or `stop` is set; the reason it could not, if any.
-/// Once four seconds are written, long enough for the server to be playing, it sets `heard` to when the first sample reached the speaker, for the picture to follow.
-fn speak(
-	movie: str,
-	stop: &volatile Mutex<bool>,
-	heard: &volatile Mutex<Option<Instant>>,
-) -> Option<String> {
-	let track = Track::parse(movie);
-	if track is Err {
-		return Option::Some("no sound track the player reads: {track as Err}");
+fn taken(mailbox: &volatile Mutex<Mailbox>) -> (Vec<String>, bool, bool) {
+	Mutex<Mailbox>::with(mailbox, fn(inside: &mut Mailbox) -> (Vec<String>, bool, bool) {
+		(inside.packets.take(), inside.ended, inside.stopped)
+	})
+}
+
+fn stopped(mailbox: &volatile Mutex<Mailbox>) -> bool {
+	Mutex<Mailbox>::with(mailbox, fn(inside: &mut Mailbox) -> bool { inside.stopped })
+}
+
+fn play(
+	playback: &mut Playback,
+	samples: &mut Vec<f32>,
+	skip: &mut usize,
+	decoder: &Aac,
+) -> Result<usize, String> {
+	let kept = Vec<f32>::new();
+	for at in (*skip).min(samples.len)..samples.len {
+		kept.push(samples[at]);
 	}
-	let sound = track as Ok;
-	if !(sound.codec is Aac) {
-		return Option::Some("the sound track is Apple Lossless; the player plays AAC");
+	*skip -= (*skip).min(samples.len);
+	samples.clear();
+	let frames = Frames<f32>::interleaved(kept, decoder.layout(), decoder.hertz);
+	if frames is None {
+		return Result::Ok(0);
 	}
-	let config = sound.codec as Aac;
-	let made = Aac::new(config.rate, config.channels);
+	let chunk = (frames as Some).to_i16();
+	let wrote = playback.write(&chunk);
+	if wrote is Err {
+		return Result::Err("the pulse server dropped the stream: {wrote as Err}");
+	}
+	Result::Ok(chunk.count)
+}
+
+fn measure(playback: &mut Playback, written: usize, hertz: usize, mailbox: &volatile Mutex<Mailbox>)
+	where hertz > 0
+{
+	let latency = playback.latency();
+	if latency is Err {
+		return;
+	}
+	let ahead = (latency as Ok).into_i64_trunc() * 1000
+		- (written * 1000000000 / hertz).into_i64_trunc();
+	let first = Instant::now() + Nanoseconds { count: ahead };
+	Mutex<Mailbox>::with(mailbox, fn(inside: &mut Mailbox) {
+		inside.heard = Option<Instant>::Some(first);
+	});
+}
+
+fn nap(epoll: &mut Epoll) {
+	let woken = Vec<Task>::new();
+	epoll.wait(Option::Some(Nanoseconds { count: NAP }), &mut woken);
+}
+
+/// Plays the AAC packets the picture thread posts to `mailbox` through the pulse server until they end or the window
+/// closes; the reason it could not, if any. Every second after the first four it sets `heard` to when the first sample
+/// reached the speaker, which moves later when the packets ran dry, for the pictures to follow.
+fn speak(mailbox: &volatile Mutex<Mailbox>) -> Option<String> {
+	let made = Epoll::new();
 	if made is Err {
-		return Option::Some("the AAC track cannot be decoded: {made as Err}");
+		return Option::Some("epoll: {made as Err}");
 	}
-	let decoder = made as Ok;
+	let epoll = made as Ok;
+	let known = voice(mailbox);
+	while known is None {
+		nap(&mut epoll);
+		known = voice(mailbox);
+	}
+	let found = known as Some;
+	if found is None {
+		return Option::Some("the movie has no AAC sound track");
+	}
+	let track = found as Some;
+	let decoding = Aac::new(track.rate, track.channels);
+	if decoding is Err {
+		return Option::Some("the AAC track cannot be decoded: {decoding as Err}");
+	}
+	let decoder = decoding as Ok;
 	let client = Client::builder("Evergreen video").open();
 	if client is Err {
 		return Option::Some("no pulse server: {client as Err}");
@@ -50,49 +119,54 @@ fn speak(
 		return Option::Some("the pulse server refused a stream: {opened as Err}");
 	}
 	let playback = opened as Ok;
-	let skip = (sound.skip.into_usize_trunc() * config.channels);
+	let skip = track.skip * track.channels;
 	let samples = Vec<f32>::new();
 	let written: usize = 0;
-	let measured = false;
+	let measured: usize = 0;
 	let hertz = decoder.hertz.hertz.into_usize();
-	for index in 0..sound.samples.len {
-		if stopped(stop) {
+	while true {
+		let (packets, ended, stopped) = taken(mailbox);
+		if stopped {
 			return Option::None();
 		}
-		let decoded = decoder.block(sound.samples[index], &mut samples);
-		if decoded is Err {
-			return Option::Some("the sound broke off: {decoded as Err}");
+		if packets.len == 0 && ended {
+			playback.drain();
+			return Option::None();
 		}
-		if samples.len >= CHUNK * config.channels || index + 1 == sound.samples.len {
-			let kept = Vec<f32>::new();
-			for at in skip.min(samples.len)..samples.len {
-				kept.push(samples[at]);
+		if packets.len == 0 {
+			nap(&mut epoll);
+		}
+		for packet in packets.iter() {
+			let decoded = decoder.block(packet.as_str(), &mut samples);
+			if decoded is Err {
+				return Option::Some("the sound broke off: {decoded as Err}");
 			}
-			skip -= skip.min(samples.len);
-			samples.clear();
-			let frames = Frames<f32>::interleaved(kept, decoder.layout(), decoder.hertz);
-			if frames is Some {
-				let chunk = (frames as Some).to_i16();
-				let wrote = playback.write(&chunk);
+			if samples.len >= CHUNK * track.channels {
+				let wrote = play(&mut playback, &mut samples, &mut skip, &decoder);
 				if wrote is Err {
-					return Option::Some("the pulse server dropped the stream: {wrote as Err}");
+					return Option::Some(wrote as Err);
 				}
-				written += chunk.count;
-			}
-			if !measured && written >= hertz * SETTLED {
-				measured = true;
-				let latency = playback.latency();
-				if latency is Ok {
-					let ahead = (latency as Ok).into_i64_trunc() * 1000
-						- (written * 1000000000 / hertz).into_i64_trunc();
-					let first = Instant::now() + Nanoseconds { count: ahead };
-					Mutex<Option<Instant>>::with(heard, fn(start: &mut Option<Instant>) {
-						*start = Option<Instant>::Some(first);
-					});
+				written += wrote as Ok;
+				if stopped(mailbox) {
+					return Option::None();
+				}
+				if written >= hertz * SETTLED && written >= measured + hertz {
+					measured = written;
+					measure(&mut playback, written, hertz, mailbox);
 				}
 			}
+		}
+		if ended && samples.len > 0 {
+			let wrote = play(&mut playback, &mut samples, &mut skip, &decoder);
+			if wrote is Err {
+				return Option::Some(wrote as Err);
+			}
+			written += wrote as Ok;
+		}
+		if written >= hertz * SETTLED && written >= measured + hertz {
+			measured = written;
+			measure(&mut playback, written, hertz, mailbox);
 		}
 	}
-	playback.drain();
 	Option::None()
 }

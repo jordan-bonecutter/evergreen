@@ -1,4 +1,4 @@
-use player::Player;
+use mailbox::Mailbox;
 use std::async::source::Source;
 use std::epoll::Epoll;
 use std::image::Image;
@@ -24,8 +24,10 @@ use std::wayland::toplevel::Toplevel;
 use std::wayland::wayland_error::WaylandError;
 use std::wayland::wm_base::WmBase;
 use std::wayland::xdg_surface::XdgSurface;
+use watch::Watch;
 
 const BUFFERS = 2;
+const PUMP: i64 = 2000000;
 const ZERO: u8 = 0;
 
 /// A window showing one picture at a time, scaled up by the largest whole factor that fits and centred on black.
@@ -38,6 +40,7 @@ type Screen = struct {
 	shell: XdgSurface;
 	toplevel: Toplevel;
 	canvases: Vec<Canvas>;
+	drawn: Vec<Option<usize>>;
 	width: usize;
 	height: usize;
 	configured: bool;
@@ -52,24 +55,38 @@ fn side(size: i32, fallback: usize) -> usize {
 	size.into_usize().min(LARGEST)
 }
 
+fn black(bytes: &mut Vec<u8>, count: usize) {
+	for step in 0..count {
+		bytes.push(0);
+		bytes.push(0);
+		bytes.push(0);
+		bytes.push(255);
+	}
+}
+
+/// Row `y` of `image` as `width` pixels of `XRGB8888`, each source pixel `factor` wide from column `left`, black around.
 fn row(image: &Image, y: usize, width: usize, left: usize, factor: usize) -> Vec<u8> {
 	let bytes = Vec<u8>::new();
 	bytes.reserve(width * 4);
-	for x in 0..width {
-		let red: u8 = 0;
-		let green: u8 = 0;
-		let blue: u8 = 0;
-		if x >= left && factor > 0 && (x - left) / factor < image.width {
-			let at = (y * image.width + (x - left) / factor) * 4;
-			red = *image.bytes.try_index(at).or(&ZERO);
-			green = *image.bytes.try_index(at + 1).or(&ZERO);
-			blue = *image.bytes.try_index(at + 2).or(&ZERO);
-		}
-		bytes.push(blue);
-		bytes.push(green);
-		bytes.push(red);
-		bytes.push(255);
+	if y >= image.height {
+		black(&mut bytes, width);
+		return bytes;
 	}
+	let shown = image.width.min((width - left.min(width)) / factor.max(1));
+	black(&mut bytes, left.min(width));
+	let source = image.row(y);
+	for x in 0..shown {
+		let at = x * 4;
+		if at < source.len && source.len - at >= 3 {
+			for repeat in 0..factor {
+				bytes.push(source.data[at + 2]);
+				bytes.push(source.data[at + 1]);
+				bytes.push(source.data[at]);
+				bytes.push(255);
+			}
+		}
+	}
+	black(&mut bytes, width - (bytes.len / 4).min(width));
 	bytes
 }
 
@@ -169,6 +186,7 @@ impl Screen {
 			shell: shell,
 			toplevel: toplevel,
 			canvases: Vec<Canvas>::new(),
+			drawn: Vec<Option<usize>>::new(),
 			width: width.min(LARGEST),
 			height: height.min(LARGEST),
 			configured: false,
@@ -177,36 +195,26 @@ impl Screen {
 		})
 	}
 
-	/// Shows `player`'s frames on the compositor's frame callbacks until the movie ends or the window is closed.
-	/// Once `heard` holds when the sound began, the frames follow it.
+	/// Shows what `watch` has on the compositor's frame callbacks until the movie ends or the window is closed, moving
+	/// its download along between them.
 	mut method& play(
-		player: &mut Player,
-		heard: &volatile Mutex<Option<Instant>>,
+		watch: &mut Watch,
+		mailbox: &volatile Mutex<Mailbox>,
 	) -> Result<(), WaylandError> {
 		let drained = true;
-		let following = false;
-		while self.open && !player.finished {
+		while self.open && !watch.finished {
 			if self.configured && self.waiting is None {
-				if !following {
-					let start = Mutex<Option<Instant>>::with(heard, fn(
-						start: &mut Option<Instant>
-					) -> Option<Instant> {
-						*start
-					});
-					if start is Some {
-						player.start = start;
-						following = true;
-					}
-				}
-				player.tick(Instant::now());
-				self.show(player);
+				watch.tick(Instant::now(), mailbox);
+				self.show(watch.picture(), watch.version);
+			} else if watch.busy() {
+				watch.feed.pump();
 			}
-			let waited = wait(
-				&mut self.wire,
-				&mut self.epoll,
-				Option<Nanoseconds>::None(),
-				drained,
-			)?;
+			let patience = if watch.busy() {
+				Option<Nanoseconds>::Some(Nanoseconds { count: PUMP })
+			} else {
+				Option<Nanoseconds>::None()
+			};
+			let waited = wait(&mut self.wire, &mut self.epoll, patience, drained)?;
 			drained = waited;
 			let next = self.wire.next();
 			while next is Some {
@@ -220,7 +228,8 @@ impl Screen {
 		self.wire.flush()
 	}
 
-	mut method& show(player: &Player) {
+	/// Attaches a free buffer holding `picture`, drawing it there unless that buffer already holds `version`.
+	mut method& show(picture: &Image, version: usize) {
 		let width = self.width.min(LARGEST);
 		let height = self.height.min(LARGEST);
 		let found = self.canvas(width, height);
@@ -233,16 +242,32 @@ impl Screen {
 			return;
 		}
 		let canvas = picked as Some;
-		compose(&player.picture, canvas);
+		let fresh = true;
+		let slot = self.drawn.try_index(at);
+		if slot is Some {
+			let held = *(slot as Some);
+			fresh = held is None || (held as Some) != version;
+		}
+		if fresh {
+			compose(picture, canvas);
+		}
 		canvas.busy = true;
 		self.surface.attach(&canvas.buffer, &mut self.wire);
-		self.surface.damage_buffer(
-			0,
-			0,
-			width.into_i32_trunc(),
-			height.into_i32_trunc(),
-			&mut self.wire,
-		);
+		if fresh {
+			self.surface.damage_buffer(
+				0,
+				0,
+				width.into_i32_trunc(),
+				height.into_i32_trunc(),
+				&mut self.wire,
+			);
+		} else {
+			self.surface.damage_buffer(0, 0, 1, 1, &mut self.wire);
+		}
+		let marked = self.drawn.try_index(at);
+		if marked is Some {
+			*(marked as Some) = Option<usize>::Some(version);
+		}
 		self.waiting = Option::Some(self.surface.frame(&mut self.wire));
 		self.surface.commit(&mut self.wire);
 	}
@@ -254,6 +279,7 @@ impl Screen {
 		while at < self.canvases.len {
 			if self.canvases[at].width != width || self.canvases[at].height != height {
 				self.canvases.remove(at).destroy(&mut self.wire);
+				self.drawn.try_remove(at);
 			} else if !self.canvases[at].busy {
 				return Option::Some(at);
 			} else {
@@ -268,6 +294,7 @@ impl Screen {
 			return Option::None();
 		}
 		self.canvases.push(made as Ok);
+		self.drawn.push(Option<usize>::None());
 		Option::Some(self.canvases.len - 1)
 	}
 
