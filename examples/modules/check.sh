@@ -12,6 +12,8 @@ cd "$root"
 "$out/main" | cmp - "$here/main.out"
 "$compiler" examples/modules/shapes/perimeter ${CHECK:+--check} -o "$out/perimeter"
 "$out/perimeter" | cmp - "$here/perimeter.out"
+"$compiler" examples/modules/unused ${CHECK:+--check} -o "$out/unused"
+"$out/unused" | cmp - "$here/unused.out"
 for program in nest nest/middle nest/middle/inner; do
 	"$compiler" "examples/modules/$program" ${CHECK:+--check} -o "$out/nest"
 	"$out/nest"
@@ -35,4 +37,4 @@ if "$compiler" mod init 2> /dev/null; then
 	echo "FAIL modules: mod init wrote over a main.evg"
 	exit 1
 fi
-echo "modules ok: the files of a directory are one module, main.evg runs when the directory is named, a subdirectory names the root package main::, a nested main.evg is rooted at the outermost one, a lone file takes in nothing of its directory, a name declared twice is refused, and mod init starts a program"
+echo "modules ok: the files of a directory are one module, main.evg runs when the directory is named, a subdirectory names the root package main::, a nested main.evg is rooted at the outermost one, a file main never calls into is still checked, a lone file takes in nothing of its directory, a name declared twice is refused, and mod init starts a program"
