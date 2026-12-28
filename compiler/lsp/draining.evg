@@ -1,0 +1,38 @@
+use lsp::child::Child;
+use std::async::context::Context;
+use std::async::future::Future;
+use std::async::source::Source;
+use std::async::task::Task;
+use std::fs::read_more;
+
+/// A forked child's answer pipe read to its end; gives the child back holding all it wrote.
+type Draining = struct {
+	child: Option<Child>;
+	watcher: Option<Task>;
+};
+
+impl Future for Draining {
+	type Out = Child;
+
+	mut method& poll(context: &mut Context) -> Option<Child> {
+		if self.child is None {
+			return Option::None();
+		}
+		let child = self.child.take();
+		let count = read_more(child.errors, &mut child.output);
+		while count is Ok && (count as Ok) != 0 {
+			count = read_more(child.errors, &mut child.output);
+		}
+		if count is Err && (count as Err).would_block() {
+			context.wake_on(Source(child.errors), &mut self.watcher);
+			self.child = Option<Child>::Some(child);
+			return Option::None();
+		}
+		Option::Some(child)
+	}
+}
+
+/// Waits for `child` to write its answer and close its end.
+fn drain(child: Child) -> Draining {
+	Draining { child: Option<Child>::Some(child), watcher: Option<Task>::None() }
+}

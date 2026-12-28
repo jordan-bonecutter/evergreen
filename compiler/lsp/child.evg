@@ -1,15 +1,23 @@
-use lsp::events::Events;
+use lsp::draining::drain;
+use platform::epoll::NON_BLOCKING;
+use platform::epoll::SET_STATUS;
+use platform::epoll::fcntl;
 use platform::system::close;
 use platform::system::dup2;
 use platform::system::fork;
 use platform::system::kill;
-use platform::system::monotonic;
 use platform::system::pipe2;
 use platform::system::wait4;
-use std::fs::read_more;
+use std::async::block_on::block_on;
+use std::async::future::Future;
+use std::epoll::Epoll;
+use std::time::duration::Nanoseconds;
 
 const KILL = 9;
 
+/// A forked copy of the server working something out: `id` is its process, `errors` the
+/// end of the pipe its standard error writes to, `output` what it wrote so far. Inside the
+/// copy, `id` is 0.
 type Child = struct {
 	id: isize;
 	errors: isize;
@@ -17,6 +25,7 @@ type Child = struct {
 };
 
 impl Child {
+	/// Forks the server; the parent's end of the pipe does not block, for the reactor.
 	fn start() -> Self {
 		let ends: array(i32, 2) = [0, 0];
 		pipe2(&mut ends, 0);
@@ -24,6 +33,8 @@ impl Child {
 		if id == 0 {
 			dup2(ends[1].into_isize(), 2);
 			close(ends[0].into_isize());
+		} else {
+			fcntl(ends[0].into_isize(), SET_STATUS, NON_BLOCKING);
 		}
 		close(ends[1].into_isize());
 		Self { id: id, errors: ends[0].into_isize(), output: String::new() }
@@ -33,29 +44,24 @@ impl Child {
 		self.id == 0
 	}
 
+	/// What the child wrote, waiting at most `milliseconds` for it to finish: `Err` when it
+	/// failed or took longer, when it is stopped. Async gap: `timeout` drops the future it
+	/// gives up on, and the child that future owned with it, so the child is stopped from its
+	/// numbers kept aside.
 	method collect(milliseconds: u64) -> Result<String, String> {
-		let events = Events::new();
-		events.watch(self.errors, 0);
-		let deadline = monotonic() + milliseconds * 1000000;
-		while true {
-			let now = monotonic();
-			if now >= deadline {
-				self.stop();
-				return Result::Err("the request took longer than {milliseconds} ms");
-			}
-			let woken = events.wait(waited(deadline - now));
-			if woken.len != 0 && self.gather() {
-				return self.end();
-			}
+		let reactor = Epoll::new().expect("an epoll to wait for a child on");
+		let id = self.id;
+		let errors = self.errors;
+		let span = Nanoseconds { count: (milliseconds * 1000000).into_i64_trunc() };
+		let drained = block_on(drain(self).timeout(span), &mut reactor);
+		if drained is None {
+			Child { id: id, errors: errors, output: String::new() }.stop();
+			return Result::Err("the request took longer than {milliseconds} ms");
 		}
-		self.end()
+		(drained as Some).end()
 	}
 
-	mut method& gather() -> bool {
-		let count = read_more(self.errors, &mut self.output);
-		count is Err || (count as Ok) == 0
-	}
-
+	/// What the child wrote, once it is done: `Ok` when it exited cleanly.
 	mut method& end() -> Result<String, String> {
 		let output = self.output.clone();
 		if self.passed() {
@@ -72,13 +78,9 @@ impl Child {
 		status == 0
 	}
 
+	/// Kills the child and reaps it.
 	method stop() {
 		kill(self.id, KILL);
 		self.passed();
 	}
-}
-
-fn waited(nanoseconds: u64) -> isize {
-	let milliseconds = nanoseconds / 1000000 + 1;
-	if milliseconds < 1000000 { milliseconds.into_isize() } else { 1000000 }
 }

@@ -1,0 +1,45 @@
+use lsp::channel::Channel;
+use std::async::context::Context;
+use std::async::future::Future;
+use std::async::source::Source;
+use std::async::task::Task;
+use std::fs::read_more;
+
+/// The editor's input, standard input, read until it holds a whole message; gives the channel
+/// back, or nothing once the editor has closed its end.
+type Reading = struct {
+	channel: Option<Channel>;
+	watcher: Option<Task>;
+};
+
+impl Future for Reading {
+	type Out = Option<Channel>;
+
+	mut method& poll(context: &mut Context) -> Option<Option<Channel>> {
+		if self.channel is None {
+			return Option::None();
+		}
+		let channel = self.channel.take();
+		let count = read_more(INPUT, &mut channel.pending);
+		while count is Ok && (count as Ok) != 0 {
+			count = read_more(INPUT, &mut channel.pending);
+		}
+		if count is Err && (count as Err).would_block() {
+			if channel.holds_message() {
+				return Option::Some(Option<Channel>::Some(channel));
+			}
+			context.wake_on(Source(INPUT), &mut self.watcher);
+			self.channel = Option<Channel>::Some(channel);
+			return Option::None();
+		}
+		Option::Some(Option<Channel>::None())
+	}
+}
+
+/// The descriptor the editor writes to.
+const INPUT: isize = 0;
+
+/// Waits for the editor's next message on `channel`.
+fn reading(channel: Channel) -> Reading {
+	Reading { channel: Option<Channel>::Some(channel), watcher: Option<Task>::None() }
+}

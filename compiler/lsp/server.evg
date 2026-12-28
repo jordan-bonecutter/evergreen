@@ -1,4 +1,5 @@
 use lsp::analysis::Analysis;
+use lsp::answering::Answering;
 use lsp::ask::Ask;
 use lsp::ask_with::AskWith;
 use lsp::begun::Begun;
@@ -7,14 +8,17 @@ use lsp::channel::JSONRPC;
 use lsp::channel::notice;
 use lsp::channel::reply;
 use lsp::channel::send;
+use lsp::checking::Checking;
 use lsp::child::Child;
-use lsp::child::waited;
+use lsp::child::KILL;
 use lsp::diagnose::diagnose;
+use lsp::draining::drain;
 use lsp::discovery::tell_roots;
 use lsp::documents::Documents;
-use lsp::events::Events;
 use lsp::flag::Flag;
 use lsp::location::Location;
+use lsp::reading::INPUT;
+use lsp::reading::reading;
 use lsp::message::at;
 use lsp::message::flag_at;
 use lsp::message::text_at;
@@ -26,6 +30,7 @@ use lsp::request::Request;
 use lsp::request::document_path;
 use lsp::root::Root;
 use lsp::run::Run;
+use lsp::server_task::ServerTask;
 use lsp::stepped::Stepped;
 use lsp::uri::path_of;
 use lsp::uri::uri_of;
@@ -33,24 +38,30 @@ use lsp::verdict::Verdict;
 use lsp::verdict::agreed;
 use lsp::verdict::leading;
 use main::options::default_homes;
+use platform::epoll::NON_BLOCKING;
+use platform::epoll::SET_STATUS;
+use platform::epoll::fcntl;
 use platform::system::exit;
+use platform::system::kill;
 use platform::system::monotonic;
+use std::async::executor::Executor;
+use std::async::sleep::sleep;
+use std::epoll::Epoll;
 use std::json::parser::parse;
 use std::json::serde::encode;
 use std::json::value::Value;
 use std::serde::data::Data;
 use std::serde::serialize::Serialize;
 use std::static_str::StaticStr;
+use std::time::duration::Nanoseconds;
 
-const INPUT = 0;
-const ANALYSIS = 1;
 const DEBOUNCE = 150000000;
 const MOST_REPORTS = 16;
 const PROGRESS = "evergreen/check";
 
 type Server = struct {
-	channel: Channel;
-	events: Events;
+	tasks: Executor<ServerTask, Epoll>;
+	serial: usize;
 	documents: Documents;
 	queue: Vec<str>;
 	due: u64;
@@ -70,8 +81,10 @@ impl Server {
 		let documents = Documents::new();
 		documents.homes = default_homes();
 		Self {
-			channel: Channel::new(),
-			events: Events::new(),
+			tasks: Executor<ServerTask, Epoll>::new(
+				Epoll::new().expect("an epoll for the server's tasks")
+			),
+			serial: 0,
 			documents: documents,
 			queue: Vec<str>::new(),
 			due: 0,
@@ -87,41 +100,45 @@ impl Server {
 		}
 	}
 
+	/// Runs the server's tasks, reading the editor's input, until the editor closes it.
+	/// Async gap: there is no async reader for standard input, so it is set not to block by
+	/// hand, a flag of the open file the editor shares (its standard output too, when one
+	/// socket carries both); replies are written blocking, there being no async writer for it.
 	mut method& serve() {
-		self.events.watch(0, INPUT);
+		fcntl(INPUT, SET_STATUS, NON_BLOCKING);
+		self.tasks.spawn(ServerTask::Reading(reading(Channel::new())));
 		while true {
-			let woken = self.events.wait(self.patience());
-			for i in 0..woken.len {
-				if woken[i] == INPUT {
-					self.read_input();
-				} else {
-					self.advance();
+			let woken = self.tasks.next().expect("the server always waits on its input");
+			match woken {
+				Read(channel) => {
+					self.read_input(&mut channel);
+					self.tasks.spawn(ServerTask::Reading(reading(channel)));
 				}
+				Closed => exit(0),
+				Checked(checked) => {
+					let (serial, child) = checked;
+					self.advance(serial, child);
+				}
+				Answered(answered) => {
+					let (id, child) = answered;
+					answer(&id, child);
+				}
+				Due => {}
 			}
 			self.begin_due();
 		}
 	}
 
-	method& patience() -> isize {
-		if self.running is Some || self.queue.len == 0 {
-			return -1;
-		}
-		let now = monotonic();
-		if now >= self.due { 0 } else { waited(self.due - now) }
-	}
-
-	mut method& read_input() {
-		if !self.channel.fill() {
-			exit(0);
-		}
-		let message = self.channel.take();
+	/// Handles each whole message `channel` holds.
+	mut method& read_input(channel: &mut Channel) {
+		let message = channel.take();
 		while message is Some {
 			let text = (message as Some);
 			let parsed = parse(text.as_str());
 			if parsed is Ok {
 				self.handle(&(parsed as Ok));
 			}
-			message = self.channel.take();
+			message = channel.take();
 		}
 	}
 
@@ -141,7 +158,11 @@ impl Server {
 			return;
 		}
 		let id = at(message, "id");
-		if id is Some {
+		if id is None {
+			return;
+		}
+		let child = Child::start();
+		if child.is_inside() {
 			let request = Request {
 				method: name,
 				message: message,
@@ -149,8 +170,12 @@ impl Server {
 				analysis: self.analysis_for(message),
 				verdicts: &self.verdicts,
 			};
-			send(reply((id as Some), request.answer()).serialize());
+			eprint("{request.answer()}");
+			exit(0);
 		}
+		self.tasks.spawn(
+			ServerTask::Answering(Answering { id: (id as Some).clone(), draining: drain(child) })
+		);
 	}
 
 	/// Notes what the editor's `initialize` says it can do: progress, snippets and refreshes.
@@ -199,6 +224,10 @@ impl Server {
 		if found is Some { &(found as Some).analysis } else { &self.empty }
 	}
 
+	/// Queues `path` to be checked after `delay` nanoseconds, superseding the run going on.
+	/// Async gap: the executor cannot cancel a task, so the superseded run's child is killed
+	/// and its task, seeing the pipe end, reaps it; `advance` drops the answer of a run that
+	/// is gone.
 	mut method& schedule(path: str, delay: u64) {
 		let queue = Vec<str>::new();
 		queue.push(path);
@@ -216,10 +245,15 @@ impl Server {
 					queue.push(run.focuses[i]);
 				}
 			}
-			run.child.stop();
+			kill(run.pid, KILL);
 		}
 		self.queue = queue;
 		self.due = monotonic() + delay;
+		if delay != 0 {
+			self.tasks.spawn(
+				ServerTask::Waiting(sleep(Nanoseconds { count: delay.into_i64_trunc() }))
+			);
+		}
 	}
 
 	mut method& begin_due() {
@@ -235,20 +269,29 @@ impl Server {
 			roots: Vec<Root>::new(),
 			at: 0,
 			reports: Vec<Report>::new(),
-			child: Child::start(),
+			serial: 0,
+			pid: 0,
 		});
 	}
 
+	/// Forks a child telling which roots the run's files belong to.
 	mut method& find(run: Run) {
-		if run.child.is_inside() {
+		let child = Child::start();
+		if child.is_inside() {
 			tell_roots(&run.focuses, &run.snapshot, run.roots.len != 0);
 			exit(0);
 		}
-		self.watch(run);
+		self.watch(run, child);
 	}
 
-	mut method& watch(run: Run) {
-		self.events.watch(run.child.errors, ANALYSIS);
+	/// Makes `run` the one running, `child` working for it under a new serial number.
+	mut method& watch(run: Run, child: Child) {
+		self.serial += 1;
+		run.serial = self.serial;
+		run.pid = child.id;
+		self.tasks.spawn(
+			ServerTask::Checking(Checking { serial: self.serial, draining: drain(child) })
+		);
 		self.running = Option<Run>::Some(run);
 	}
 
@@ -259,13 +302,12 @@ impl Server {
 				return;
 			}
 			run.finding = true;
-			run.child = Child::start();
 			self.find(run);
 			return;
 		}
 		let root = run.roots.try_index(run.at) as Some;
-		run.child = Child::start();
-		if run.child.is_inside() {
+		let child = Child::start();
+		if child.is_inside() {
 			let spots = Vec<Location>::new();
 			for i in 0..run.reports.len {
 				spots.push(run.reports[i].location);
@@ -273,19 +315,17 @@ impl Server {
 			diagnose(root, &run.snapshot, &spots, Option<Location>::None());
 			exit(0);
 		}
-		self.watch(run);
+		self.watch(run, child);
 	}
 
-	mut method& advance() {
-		if self.running is None {
+	/// The child of the run numbered `serial` is done: its answer moves the run on, unless
+	/// that run was superseded.
+	mut method& advance(serial: usize, child: Child) {
+		let ended = child.end();
+		if self.running is None || (&self.running as Some).serial != serial {
 			return;
 		}
 		let run = self.running.take();
-		if !run.child.gather() {
-			self.running = Option<Run>::Some(run);
-			return;
-		}
-		let ended = run.child.end();
 		if run.finding {
 			self.found(run, ended.or(String::new()));
 		} else if ended is Ok {
@@ -584,4 +624,12 @@ fn name_of(path: str) -> str {
 		slash -= 1;
 	}
 	path.try_after(slash).or_panic()
+}
+
+/// Sends the answer the request's `child` wrote to the request `id`; `null` when the child
+/// failed.
+fn answer(id: &Value, child: Child) {
+	let ended = child.end();
+	let parsed = if ended is Ok { parse((ended as Ok).as_str()) } else { parse("null") };
+	send(reply(id, parsed.or(Value::Null())));
 }
