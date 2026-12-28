@@ -174,7 +174,7 @@ the rest.
 ```evg
 fn announced(listener: Listener) -> Result<Listener, String> {
     listener.local_addr()
-        .map(fn(address: SocketAddr) -> Listener { print("listening on {address}\n"); listener })
+        .map(fn(address: SocketAddrV4) -> Listener { print("listening on {address}\n"); listener })
         .map_error(fn(error: IoError) -> String { "cannot tell the port: {error}" })
 }
 ```

@@ -14,7 +14,7 @@ use std::audio::tagstruct::reader::Reader;
 use std::audio::tagstruct::writer::Writer;
 use std::epoll::Epoll;
 use std::net::socket::Socket;
-use std::net::socket_addr::SocketAddr;
+use std::net::socket_addr_v4::SocketAddrV4;
 use std::net::tcp_listener::TcpListener;
 use std::thread::both;
 
@@ -127,7 +127,7 @@ fn ramp() -> Frames<i16> {
 	Frames<i16>::interleaved(samples, Channels::STEREO, Rate::DVD).expect("whole frames")
 }
 
-fn connected(address: SocketAddr) -> Socket {
+fn connected(address: SocketAddrV4) -> Socket {
 	let socket = Socket::stream().expect("a socket");
 	let failed = socket.connect(address);
 	if failed is Some {
@@ -136,7 +136,7 @@ fn connected(address: SocketAddr) -> Socket {
 	socket
 }
 
-fn blocking(address: SocketAddr) -> Result<u64, PulseError> {
+fn blocking(address: SocketAddrV4) -> Result<u64, PulseError> {
 	let client = Client::start(
 		connected(address),
 		Session::greeting(&[0; 256]),
@@ -149,7 +149,7 @@ fn blocking(address: SocketAddr) -> Result<u64, PulseError> {
 	Result::Ok(latency)
 }
 
-fn nonblocking(address: SocketAddr, reactor: &mut Epoll) -> Result<(), PulseError> {
+fn nonblocking(address: SocketAddrV4, reactor: &mut Epoll) -> Result<(), PulseError> {
 	let client = AsyncClient::watch(connected(address), Session::greeting(&[0; 256])).expect(
 		"a watched socket"
 	);
@@ -164,7 +164,7 @@ fn nonblocking(address: SocketAddr, reactor: &mut Epoll) -> Result<(), PulseErro
 	done
 }
 
-fn refused(address: SocketAddr, reactor: &mut Epoll) -> String {
+fn refused(address: SocketAddrV4, reactor: &mut Epoll) -> String {
 	let client = AsyncClient::watch(connected(address), Session::greeting(&[0; 256])).expect(
 		"a watched socket"
 	);
@@ -175,7 +175,7 @@ fn refused(address: SocketAddr, reactor: &mut Epoll) -> String {
 	"{opened as Err}"
 }
 
-fn client(address: SocketAddr) {
+fn client(address: SocketAddrV4) {
 	let latency = blocking(address);
 	if latency is Err {
 		print("blocking client: {latency as Err}\n");
@@ -193,7 +193,7 @@ fn client(address: SocketAddr) {
 }
 
 fn standin() {
-	let listener = TcpListener::bind(SocketAddr::loopback(0)).expect("a listener");
+	let listener = TcpListener::bind(SocketAddrV4::loopback(0)).expect("a listener");
 	let address = listener.local_addr().expect("an address");
 	let (counts, nothing) = both(fn() -> (usize, usize, usize) {
 		(serve_one(&listener, false), serve_one(&listener, false), serve_one(&listener, true))

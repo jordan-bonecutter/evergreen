@@ -29,12 +29,14 @@ fn serve_async<H: Handler>(
 	let executor = Executor<OneOf<Accept, Serving>, Epoll>::new((made as Ok));
 	let parked = Option<Listener>::None();
 	executor.spawn(OneOf<Accept, Serving>::Left(accept(listener)));
-	while true {
+	let failed = Option<IoError>::None();
+	while failed is None {
 		let event = executor.next().expect("a server always has a task or has returned");
 		if event is Left {
 			let (listener, accepted) = event as Left;
 			if accepted is Err && executor.len() == 0 {
-				return accepted as Err;
+				failed = Option<IoError>::Some(accepted as Err);
+				continue;
 			}
 			if accepted is Ok && executor.len() + 1 < most {
 				executor.spawn(OneOf<Accept, Serving>::Left(accept(listener)));
@@ -60,5 +62,5 @@ fn serve_async<H: Handler>(
 			}
 		}
 	}
-	panic("a loop that never ends was left")
+	failed as Some
 }

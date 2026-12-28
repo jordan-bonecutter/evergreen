@@ -1,9 +1,8 @@
 use path::join;
-use platform::system::DIRECTORY;
-use platform::system::close;
 use platform::system::getdents64;
 use std::fs::is_file;
-use std::fs::open_path;
+use std::fs::open_flags::OpenFlags;
+use std::fs::path::Path;
 
 const LISTING_BYTES = 16384;
 const FOLDER = 4;
@@ -23,13 +22,13 @@ fn library_tree(root: str, found: &mut Vec<str>) {
 }
 
 fn walk(root: str, found: &mut Vec<str>, deep: bool, links: bool, parents: bool) {
-	let opened = open_path(root, DIRECTORY, 0);
+	let opened = Path { text: root }.open(OpenFlags::Directory());
 	if opened is Err {
 		return;
 	}
 	let folder = opened as Ok;
 	let buffer = Vec<u8>::filled(0, LISTING_BYTES);
-	let count = read_entries(folder, &mut buffer);
+	let count = read_entries(folder.descriptor, &mut buffer);
 	while count > 0 {
 		let at: usize = 0;
 		while at < count.into_usize() {
@@ -56,9 +55,8 @@ fn walk(root: str, found: &mut Vec<str>, deep: bool, links: bool, parents: bool)
 				at + length
 			};
 		}
-		count = read_entries(folder, &mut buffer);
+		count = read_entries(folder.descriptor, &mut buffer);
 	}
-	close(folder);
 }
 
 fn read_entries(folder: isize, buffer: &mut Vec<u8>) -> isize where buffer.len == LISTING_BYTES {

@@ -1,7 +1,3 @@
-use platform::system::CREATE;
-use platform::system::APPEND;
-use platform::system::DIRECTORY;
-use platform::system::READ;
 use platform::system::close;
 use platform::system::getdents64;
 use platform::system::make_directory;
@@ -9,6 +5,8 @@ use platform::system::open;
 use platform::system::read;
 use platform::system::unlink;
 use platform::system::write;
+use std::fs::mode::Mode;
+use std::fs::open_flags::OpenFlags;
 use std::io_error::IoError;
 
 const CHUNK = 1 << 16;
@@ -35,14 +33,12 @@ fn receive(
 	count.into_usize()
 }
 
-fn open_path(path: str, flags: isize, mode: isize) -> Result<isize, IoError> {
+fn open_path(path: str, how: OpenFlags) -> Result<isize, IoError>
+	ensures result is Ok => (result as Ok) >= 0
+{
 	let name = "{path}\0";
-	open_terminated(name.as_str(), flags, mode)
-}
-
-fn open_terminated(path: str, flags: isize, mode: isize) -> Result<isize, IoError> {
-	let named = terminated(path);
-	let file = open(named.data, named.len, flags, mode);
+	let named = terminated(name.as_str());
+	let file = open(named.data, named.len, how.flags(), how.mode());
 	if file < 0 {
 		return Result<isize, IoError>::Err(IoError::of(file));
 	}
@@ -50,7 +46,7 @@ fn open_terminated(path: str, flags: isize, mode: isize) -> Result<isize, IoErro
 }
 
 fn read_file(path: str) -> Result<String, IoError> {
-	let opened = open_path(path, READ, 0);
+	let opened = open_path(path, OpenFlags::Read());
 	if opened is Err {
 		return Result<String, IoError>::Err((opened as Err));
 	}
@@ -91,15 +87,15 @@ fn read_more(file: isize, text: &mut String) -> Result<usize, IoError> {
 }
 
 fn write_executable(path: str, bytes: str) -> Result<(), IoError> {
-	written(open_path(path, CREATE, 0x1ED), bytes)
+	written(open_path(path, OpenFlags::Create(Mode::EXECUTABLE)), bytes)
 }
 
 fn write_file(path: str, bytes: str) -> Result<(), IoError> {
-	written(open_path(path, CREATE, 0x1A4), bytes)
+	written(open_path(path, OpenFlags::Create(Mode::FILE)), bytes)
 }
 
 fn append_file(path: str, bytes: str) -> Result<(), IoError> {
-	written(open_path(path, APPEND, 0x1A4), bytes)
+	written(open_path(path, OpenFlags::Append(Mode::FILE)), bytes)
 }
 
 fn written(opened: Result<isize, IoError>, bytes: str) -> Result<(), IoError> {
@@ -162,8 +158,9 @@ fn make_directory_path(path: str) -> bool {
 fn make_one(path: str) {
 	let name = "{path}\0";
 	let terminated = name.as_str();
+	let mode: Mode = Mode::EXECUTABLE;
 	if terminated.len != 0 && terminated.data[terminated.len - 1] == 0 {
-		make_directory(terminated.data, terminated.len, 0x1ED);
+		make_directory(terminated.data, terminated.len, mode.bits.into_isize());
 	}
 }
 
@@ -179,7 +176,7 @@ fn file_size(path: str) -> Result<u64, IoError> {
 }
 
 fn list_directory(path: str) -> Result<Vec<String>, IoError> {
-	let opened = open_path(path, DIRECTORY, 0);
+	let opened = open_path(path, OpenFlags::Directory());
 	if opened is Err {
 		return Result<Vec<String>, IoError>::Err((opened as Err));
 	}
@@ -226,15 +223,15 @@ fn entry_byte(buffer: &Vec<u8>, at: usize) -> u8 {
 }
 
 fn is_directory(path: str) -> bool {
-	opens(path, DIRECTORY)
+	opens(path, OpenFlags::Directory())
 }
 
 fn is_file(path: str) -> bool {
-	opens(path, READ) && !is_directory(path)
+	opens(path, OpenFlags::Read()) && !is_directory(path)
 }
 
-fn opens(path: str, flags: isize) -> bool {
-	let file = open_path(path, flags, 0);
+fn opens(path: str, how: OpenFlags) -> bool {
+	let file = open_path(path, how);
 	if file is Err {
 		return false;
 	}
