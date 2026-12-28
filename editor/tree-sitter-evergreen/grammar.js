@@ -461,6 +461,7 @@ module.exports = grammar({
       optional(field('type_parameters', $.type_parameters)),
       optional(seq(
         optional('!'),
+        repeat(seq(field('trait_home', $.identifier), '::')),
         field('trait', $.identifier),
         optional(field('trait_arguments', $.type_arguments)),
         'for',
