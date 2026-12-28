@@ -1001,9 +1001,29 @@ impl Lowering {
 			let at = self.typing.evaluator.tree.declarations
 				.try_index(self.typing.evaluator.functions.try_index(found).or_panic().declaration)
 				.or_panic().at;
+			let trait = self.typing.show(wanted);
+			let why = "it returns `{self.typing.show(have.result)}` and `{trait}` declares `{self.typing.show(want.result)}`";
+			let i: usize = 0;
+			while i < want.parameters.count
+				&& i < have.parameters.count
+				&& self.typing.evaluator.parameter(want, i)
+					== self.typing.evaluator.parameter(have, i)
+			{
+				i += 1;
+			}
+			if want.parameters.count != have.parameters.count {
+				why = "it takes {have.parameters.count} parameters and `{trait}` declares {want.parameters.count}";
+			} else if i < want.parameters.count {
+				let stated = self.typing.evaluator.tree.declarations
+					.try_index(
+						self.typing.evaluator.functions.try_index(declared).or_panic().declaration
+					)
+					.or_panic().parameters;
+				why = "it takes `{self.typing.evaluator.binding(stated, i).name}` as `{self.typing.show(self.typing.evaluator.parameter(have, i))}` and `{trait}` declares `{self.typing.show(self.typing.evaluator.parameter(want, i))}`";
+			}
 			self.fail(
 				at,
-				"`{self.typing.name(found)}` does not have the signature `{self.typing.show(wanted)}` declares",
+				"`{self.typing.name(declared)}` does not have the signature `{trait}` declares: {why}",
 			);
 		}
 	}
