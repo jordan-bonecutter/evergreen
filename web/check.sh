@@ -11,7 +11,7 @@ root=$(cd "$here/.." && pwd)
 out=$root/build/web/lessons
 rm -rf "$out"
 mkdir -p "$out"
-node --input-type=module - "$here/public" "$out" "$root" <<'EOF'
+node --input-type=module - "$here/public" "$out" "$root" <<'EOF' || exit 1
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 const [from, to, root] = process.argv.slice(2);
 function program(folder, source, outputs, refusal, target) {
