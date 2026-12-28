@@ -6,7 +6,15 @@ use std::result::Result;
 use std::sync::mutex::Mutex;
 use std::time::duration::Nanoseconds;
 use std::time::instant::Instant;
+use std::slice::Slice;
+use std::ui::fit::Fit;
+use std::ui::frame::Frame;
+use std::ui::native::rect::Rect;
+use std::ui::rgbx::Rgbx;
+use std::ui::wayland::accelerated::accelerated::Accelerated;
 use std::ui::wayland::canvas::Canvas;
+use std::ui::wayland::painter::Painter;
+use std::ui::wayland::reel::Reel;
 use std::ui::wayland::canvas::LARGEST;
 use std::ui::wayland::window::discover;
 use std::ui::wayland::window::refused;
@@ -30,7 +38,8 @@ const BUFFERS = 2;
 const PUMP: i64 = 2000000;
 const ZERO: u8 = 0;
 
-/// A window showing one picture at a time, scaled up by the largest whole factor that fits and centred on black.
+/// A window showing one picture at a time, centred on black: scaled by the GPU through a `Reel` where the compositor
+/// takes dmabufs, else scaled up on the CPU by the largest whole factor that fits.
 type Screen = struct {
 	wire: Connection;
 	epoll: Epoll;
@@ -39,6 +48,10 @@ type Screen = struct {
 	surface: Surface;
 	shell: XdgSurface;
 	toplevel: Toplevel;
+	painter: Accelerated;
+	reel: Reel;
+	transform: i32;
+	version: Option<usize>;
 	canvases: Vec<Canvas>;
 	drawn: Vec<Option<usize>>;
 	width: usize;
@@ -157,6 +170,7 @@ impl Screen {
 			id: registry.bind((globals.compositor as Some).0, "wl_compositor", 4, &mut wire)
 		};
 		let shm = Shm { id: registry.bind((globals.shm as Some).0, "wl_shm", 1, &mut wire) };
+		let painter = Accelerated::bound(&globals, &registry, Shm { id: shm.id }, &mut wire);
 		let wm_base = WmBase {
 			id: registry.bind((globals.wm_base as Some).0, "xdg_wm_base", 1, &mut wire)
 		};
@@ -185,6 +199,10 @@ impl Screen {
 			surface: surface,
 			shell: shell,
 			toplevel: toplevel,
+			painter: painter,
+			reel: Reel::new(),
+			transform: 0,
+			version: Option<usize>::None(),
 			canvases: Vec<Canvas>::new(),
 			drawn: Vec<Option<usize>>::new(),
 			width: width.min(LARGEST),
@@ -228,8 +246,72 @@ impl Screen {
 		self.wire.flush()
 	}
 
-	/// Attaches a free buffer holding `picture`, drawing it there unless that buffer already holds `version`.
+	/// Shows `picture`, numbered `version`, on the GPU when it draws, else on the CPU.
 	mut method& show(picture: &Image, version: usize) {
+		if self.painter.ready(&mut self.reel.atlas) {
+			self.drawn_by_gpu(picture, version);
+		} else {
+			self.drawn_by_cpu(picture, version);
+		}
+	}
+
+	mut method& turned(transform: i32) {
+		if transform != self.transform {
+			self.transform = transform;
+			self.surface.set_buffer_transform(transform, &mut self.wire);
+		}
+	}
+
+	/// Copies `picture` into the reel unless it already holds `version`, and has the GPU draw it scaled to the window.
+	mut method& drawn_by_gpu(picture: &Image, version: usize) {
+		let bytes = &picture.bytes;
+		if (self.version is None || (self.version as Some) != version) && bytes.len > 0 {
+			let frame = Frame::Rgbx(Rgbx {
+				pixels: Slice<u8> { data: &bytes.data[0..bytes.len], len: bytes.len },
+				width: picture.width,
+				height: picture.height,
+				stride: picture.width * 4,
+				mirrored: false,
+			});
+			if self.reel.show(frame) {
+				self.version = Option::Some(version);
+			}
+		}
+		let (width, height) = (self.width, self.height);
+		if !self.reel.placed(width, height, Fit::Contain()) {
+			return;
+		}
+		let whole = Rect { x: 0.0, y: 0.0, width: width.into_f32(), height: height.into_f32() };
+		let scene = self.reel.scene();
+		self.painter.spoiled(width, height, whole, &scene, &self.reel.atlas);
+		let presented = self.painter.presented(
+			width,
+			height,
+			&scene,
+			&mut self.reel.atlas,
+			&mut self.wire,
+		);
+		if presented is None {
+			return;
+		}
+		let given = presented as Some;
+		self.turned(given.transform);
+		self.surface.attach(&given.buffer, &mut self.wire);
+		self.surface.damage_buffer(
+			0,
+			0,
+			width.into_i32_trunc(),
+			height.into_i32_trunc(),
+			&mut self.wire,
+		);
+		self.waiting = Option::Some(self.surface.frame(&mut self.wire));
+		self.surface.commit(&mut self.wire);
+	}
+
+	/// Attaches a free shared-memory buffer holding `picture`, drawing it there unless that buffer already holds
+	/// `version`.
+	mut method& drawn_by_cpu(picture: &Image, version: usize) {
+		self.turned(0);
 		let width = self.width.min(LARGEST);
 		let height = self.height.min(LARGEST);
 		let found = self.canvas(width, height);
@@ -323,6 +405,10 @@ impl Screen {
 				if self.canvases[at].buffer.id == object && Buffer::released(&message) {
 					self.canvases[at].busy = false;
 				}
+			}
+			let painted = self.painter.heard(&message, &mut self.wire);
+			if painted is Some && !(painted as Some) {
+				return Result::Err(WaylandError::Malformed(object));
 			}
 		}
 		Result::Ok(())

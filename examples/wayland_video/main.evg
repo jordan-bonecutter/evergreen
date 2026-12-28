@@ -3,7 +3,7 @@ use mailbox::Mailbox;
 use platform::system::variable;
 use screen::Screen;
 use speaker::speak;
-use std::env::argument;
+use std::env::try_argument;
 use std::fs::is_file;
 use std::fs::make_directory_path;
 use std::fs::read_file;
@@ -79,9 +79,13 @@ fn opened(source: str, local: Option<String>) -> Result<Feed, String> {
 fn watched(
 	source: str,
 	local: Option<String>,
-	screen: Screen,
 	mailbox: &volatile Mutex<Mailbox>,
 ) -> Result<(), String> {
+	let opening = Screen::open("Evergreen video", 960, 540);
+	if opening is Err {
+		return Result::Err("{opening as Err}");
+	}
+	let screen = opening as Ok;
 	let feed = opened(source, local)?;
 	let watch = Watch::new(feed);
 	let played = screen.play(&mut watch, mailbox);
@@ -95,17 +99,12 @@ fn watched(
 }
 
 fn main() -> Result<(), String> {
-	let source = argument(1).or(MOVIE);
+	let source = try_argument(1).or(MOVIE);
 	let local = if online(source) {
 		Option<String>::None()
 	} else {
 		Option::Some(unpacked(source, read(source)?)?)
 	};
-	let opening = Screen::open("Evergreen video", 960, 540);
-	if opening is Err {
-		return Result::Err("{opening as Err}");
-	}
-	let screen = opening as Ok;
 	let shared = Mutex<Mailbox>::new(Mailbox::new());
 	let mailbox = &volatile shared;
 	let (spoken, watching) = both(fn() {
@@ -114,7 +113,7 @@ fn main() -> Result<(), String> {
 			eprint("playing without sound: {silent as Some}\n");
 		}
 	}, fn() -> Result<(), String> {
-		let done = watched(source, local, screen, mailbox);
+		let done = watched(source, local, mailbox);
 		Mutex<Mailbox>::with(mailbox, fn(inside: &mut Mailbox) {
 			inside.stopped = true;
 		});
