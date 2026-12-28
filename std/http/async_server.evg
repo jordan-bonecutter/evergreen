@@ -1,5 +1,5 @@
 use std::async::executor::Executor;
-use std::async::one_of::OneOf;
+use std::async::either::Either;
 use std::epoll::accept::Accept;
 use std::epoll::accept::accept;
 use std::epoll::Epoll;
@@ -26,9 +26,9 @@ fn serve_async<H: Handler>(
 	if made is Err {
 		return made as Err;
 	}
-	let executor = Executor<OneOf<Accept, Serving>, Epoll>::new((made as Ok));
+	let executor = Executor<Either<Accept, Serving>, Epoll>::new((made as Ok));
 	let parked = Option<Listener>::None();
-	executor.spawn(OneOf<Accept, Serving>::Left(accept(listener)));
+	executor.spawn(Either<Accept, Serving>::Left(accept(listener)));
 	let failed = Option<IoError>::None();
 	while failed is None {
 		let event = executor.next().expect("a server always has a task or has returned");
@@ -39,13 +39,13 @@ fn serve_async<H: Handler>(
 				continue;
 			}
 			if accepted is Ok && executor.len() + 1 < most {
-				executor.spawn(OneOf<Accept, Serving>::Left(accept(listener)));
+				executor.spawn(Either<Accept, Serving>::Left(accept(listener)));
 			} else {
 				parked = Option<Listener>::Some(listener);
 			}
 			if accepted is Ok {
 				executor.spawn(
-					OneOf<Accept, Serving>::Right(
+					Either<Accept, Serving>::Right(
 						serving(Connection::new((accepted as Ok), limits, idle))
 					)
 				);
@@ -55,10 +55,10 @@ fn serve_async<H: Handler>(
 			if asked is Some {
 				let (connection, request) = asked as Some;
 				connection.answer(&request, handler.handle(&request));
-				executor.spawn(OneOf<Accept, Serving>::Right(serving(connection)));
+				executor.spawn(Either<Accept, Serving>::Right(serving(connection)));
 			}
 			if parked is Some && executor.len() < most {
-				executor.spawn(OneOf<Accept, Serving>::Left(accept(parked.take())));
+				executor.spawn(Either<Accept, Serving>::Left(accept(parked.take())));
 			}
 		}
 	}

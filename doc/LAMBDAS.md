@@ -148,7 +148,7 @@ the callee itself, so a generic function that asks for `F: CallOnce<A, R>`
 can call its `f` at most once: a second `f(x)` is `` `f` is used after it was
 moved ``, and one in a loop is `` `f` is moved here, but the loop needs it
 again ``. `Option`'s and `Result`'s `map`, `map_error`, `and_then`, `or_else`
-and `or_with` ask for it, as does `std::async::one_of::choose`. An iterator's
+and `or_with` ask for it, as does `std::async::either::choose`. An iterator's
 `map`, `filter` and `fold` call again and ask for `Call`.
 
 A body that uses an owning local by value (returns it, hands it to a

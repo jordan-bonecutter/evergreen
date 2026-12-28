@@ -2,7 +2,7 @@ use std::async::block_on::block_on;
 use std::async::context::Context;
 use std::async::executor::Executor;
 use std::async::future::Future;
-use std::async::one_of::OneOf;
+use std::async::either::Either;
 use std::async::repeat::repeat;
 use std::async::sleep::Sleep;
 use std::async::sleep::sleep;
@@ -59,11 +59,11 @@ fn elapsed(woke: Instant) -> u64 {
 }
 
 fn race<B: Future, F: Copy + Call<usize, B>>(built: F) where B::Out == u64 {
-	let executor = Executor<OneOf<B, Timeout<Written>>, VirtualTime>::new(VirtualTime::new());
+	let executor = Executor<Either<B, Timeout<Written>>, VirtualTime>::new(VirtualTime::new());
 	for tries in 1..6 {
-		executor.spawn(OneOf<B, Timeout<Written>>::Left(built(tries)));
+		executor.spawn(Either<B, Timeout<Written>>::Left(built(tries)));
 		executor.spawn(
-			OneOf<B, Timeout<Written>>::Right(written(tries).timeout(Nanoseconds { count: 100 }))
+			Either<B, Timeout<Written>>::Right(written(tries).timeout(Nanoseconds { count: 100 }))
 		);
 	}
 	let finished = executor.next();

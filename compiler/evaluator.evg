@@ -1307,7 +1307,7 @@ impl Evaluator {
 		if info.root != 0 {
 			self.lending = info.grant();
 		}
-		let given = self.member(info.scope, name, at).or_panic();
+		let given = self.own_member((own as Some).id(), name, at).or_panic();
 		self.lending = lending;
 		given
 	}
@@ -1326,9 +1326,20 @@ impl Evaluator {
 		self.tree.list(&claims)
 	}
 
-	mut method& gives(ty: usize, name: str, at: usize) -> bool {
+	/// A member `ty`'s own `impl` gives, or the `impl` that names the instances `ty` is among.
+	mut method& own_member(ty: usize, name: str, at: usize) -> Option<Value> {
 		let scope = self.types.all.try_index(ty).or_panic().scope;
 		let given = if scope == 0 { Option<Value>::None() } else { self.member(scope, name, at) };
+		let narrow = if given is None { self.narrowed(ty) } else { 0 };
+		while given is None && narrow != 0 && narrow != scope {
+			given = self.member(narrow, name, at);
+			narrow = self.scopes.all.try_index(narrow).or_panic().parent;
+		}
+		given
+	}
+
+	mut method& gives(ty: usize, name: str, at: usize) -> bool {
+		let given = self.own_member(ty, name, at);
 		given is Some
 			&& ((given as Some) is Type
 				|| (given as Some) is Unit
@@ -1734,7 +1745,10 @@ impl Evaluator {
 				&& self.types.all.try_index((trait as Some).id()).or_panic().kind == TypeInfo::TRAIT
 			{
 				if !self.implements(id, (trait as Some).id()) {
-					return self.error(at, "`{self.types.show(id)}` does not implement `{name}`");
+					return self.error(
+						at,
+						"`{self.types.show(id)}` does not implement `{name}`{self.because(id, (trait as Some).id())}",
+					);
 				}
 				return Value::Module(self.instance((trait as Some).id(), id));
 			}
@@ -1823,6 +1837,10 @@ impl Evaluator {
 				false,
 			);
 			if self.scopes.tables.try_index(table).or_panic().names.contains(&name) {
+				let reason = self.unmet(self.tree.item(only, i), id);
+				if reason.len() != 0 {
+					return ": {reason}".leak().as_str();
+				}
 				return if self.holds(self.types.root(id)) {
 					": it is a member only where the `&T` this holds is a `&mut`, and here it is not"
 				} else {
@@ -2048,6 +2066,15 @@ impl Evaluator {
 			self.scopes.bind(outer, info.name, Value::Type(ty));
 			self.pending.push(Value::Type(ty));
 		}
+		let next: usize = 1;
+		while next + 1 < self.tree.count(fixed) {
+			if self.tree.nodes.try_index(self.tree.item(fixed, next + 1)).or_panic().kind
+				== BOOLEAN
+			{
+				self.grant(self.tree.item(fixed, next), outer);
+			}
+			next += 2;
+		}
 		let equal = Vec<usize>::new();
 		self.equations(
 			self.tree.declarations.try_index(declaration).or_panic().requires,
@@ -2132,7 +2159,7 @@ impl Evaluator {
 			{
 				self.error(
 					at,
-					"`{name}` has `where {self.bound_spelling(bound, scope)}`, and here `{self.path_spelling(bound.ty)}` is `{self.shown(value)}`, which does not implement `{self.types.show(wanted)}`",
+					"`{name}` has `where {self.bound_spelling(bound, scope)}`, and here `{self.path_spelling(bound.ty)}` is `{self.shown(value)}`, which does not implement `{self.types.show(wanted)}`{self.because(value as Type, wanted)}",
 				);
 				return;
 			}
@@ -2160,6 +2187,34 @@ impl Evaluator {
 			return String::new();
 		}
 		"{self.path_spelling(Access::of(found).base)}::{Access::of(found).name}"
+	}
+
+	/// Gives a parameter the trait an `impl`'s `where implements(T, Trait)` says it has, so the members know it.
+	mut method& grant(condition: usize, scope: usize) {
+		let node = *self.tree.nodes.try_index(condition).or_panic();
+		if node.kind == BINARY && Binary::of(&node).operator == AND {
+			self.grant(Binary::of(&node).left, scope);
+			self.grant(Binary::of(&node).right, scope);
+			return;
+		}
+		if node.kind != CALL || self.tree.count(Call::of(&node).arguments) != 2 {
+			return;
+		}
+		let callee = self.eval(Call::of(&node).callee, scope);
+		if !(callee is Builtin) || (callee as Builtin) != builtin::IMPLEMENTS {
+			return;
+		}
+		let ty = self.type_at(self.binding(Call::of(&node).arguments, 0).value, scope);
+		let info = *self.types.all.try_index(ty).or_panic();
+		if !info.abstract || info.scope != scope {
+			return;
+		}
+		let claims = Vec<usize>::new();
+		for i in 0..self.tree.count(info.traits) {
+			claims.push(self.tree.item(info.traits, i));
+		}
+		claims.push(self.binding(Call::of(&node).arguments, 1).value);
+		self.types.all.try_index(ty).or_panic().traits = self.tree.list(&claims);
 	}
 
 	mut method& dropless(condition: usize, scope: usize) -> bool {
@@ -2924,7 +2979,9 @@ impl Evaluator {
 				&& self.types.all.try_index(value.id()).or_panic().scope != 0
 				&& self.named.get(&value.id()) is Some
 				&& !self.lends(*self.named.get(&value.id()).or_panic());
-			let why = if once {
+			let why = if value is Type && self.uncovered(value as Type, wanted).len() != 0 {
+				": {self.uncovered(value as Type, wanted)}"
+			} else if once {
 				"; its body moves a local out of the closure, so it is called once".into()
 			} else if self.cloning(wanted) && self.made_by(value) != "" {
 				"; every `Copy` type is, and `impl Clone \{ ... \}` after the struct `{self.made_by(value)}` returns gives another its `clone`"
@@ -5385,6 +5442,104 @@ impl Evaluator {
 		}
 		self.standing = false;
 		held
+	}
+
+	/// `uncovered` after a colon, or nothing.
+	mut method& because(ty: usize, wanted: usize) -> String {
+		let reason = self.uncovered(ty, wanted);
+		if reason.len() == 0 { reason } else { ": {reason}" }
+	}
+
+	/// Why no `impl` of `wanted` covers `ty` when one names it: the bound or `where` it fails, or nothing.
+	mut method& uncovered(ty: usize, wanted: usize) -> String {
+		let info = *self.types.all.try_index(ty).or_panic();
+		if info.abstract || info.scope == 0 {
+			return String::new();
+		}
+		for i in 0..self.tree.count(info.only) {
+			let fixed = self.tree.item(info.only, i);
+			let claim = self.pledged(fixed);
+			if claim != 0 && self.type_at(claim, info.scope) == wanted {
+				let reason = self.unmet(fixed, ty);
+				if reason.len() != 0 {
+					return reason;
+				}
+			}
+		}
+		String::new()
+	}
+
+	/// Why the `impl` written `fixed` leaves `id` out: the first bound or `where` it fails, or nothing when it names other instances.
+	mut method& unmet(fixed: usize, id: usize) -> String {
+		let scope = self.types.all.try_index(id).or_panic().scope;
+		let outer = self.scopes.all.try_index(scope).or_panic().parent;
+		let claim = self.pledged(fixed);
+		let header = if claim == 0 {
+			"its `impl`".into_string()
+		} else {
+			"its `impl {self.types.show(self.type_at(claim, scope))}`"
+		};
+		let reason = String::new();
+		let next: usize = 1;
+		self.standing = true;
+		while reason.len() == 0 && next + 1 < self.tree.count(fixed) {
+			let condition = self.tree.item(fixed, next);
+			if self.tree.nodes.try_index(self.tree.item(fixed, next + 1)).or_panic().kind
+				!= BOOLEAN
+			{
+				if !same(
+					self,
+					self.argument(condition, outer),
+					self.argument(self.tree.item(fixed, next + 1), outer),
+					self.at(condition),
+				) {
+					break;
+				}
+			} else if !self.asked(condition, outer, id) {
+				reason = self.failing(condition, outer, id, header.as_str());
+			}
+			next += 2;
+		}
+		self.standing = false;
+		reason
+	}
+
+	/// The bound in an `impl`'s condition that is false for `id`, or nothing when what fails is not a bound.
+	mut method& failing(condition: usize, outer: usize, id: usize, header: str) -> String {
+		let node = *self.tree.nodes.try_index(condition).or_panic();
+		if node.kind == BINARY && Binary::of(&node).operator == AND {
+			let joined = Binary::of(&node);
+			return if self.asked(joined.left, outer, id) {
+				self.failing(joined.right, outer, id, header)
+			} else {
+				self.failing(joined.left, outer, id, header)
+			};
+		}
+		let callee = if node.kind == CALL {
+			*self.tree.nodes.try_index(Call::of(&node).callee).or_panic()
+		} else {
+			node
+		};
+		let asks = node.kind == CALL
+			&& self.tree.count(Call::of(&node).arguments) == 2
+			&& callee.kind == NAME
+			&& Named::of(&callee).name == "implements";
+		if !asks {
+			return String::new();
+		}
+		let named = self.binding(Call::of(&node).arguments, 0).value;
+		let param = self.path_spelling(named);
+		let value = self.eval(named, outer);
+		let trait = self.type_at(self.binding(Call::of(&node).arguments, 1).value, outer);
+		let reason = "{header} needs `{param}: {self.types.show(trait)}`, and here `{param}` is `{self.shown(value)}`, which does not implement `{self.types.show(trait)}`";
+		if value is Type {
+			let inner = self.uncovered(value as Type, trait);
+			if inner.len() != 0 {
+				reason.push_str(": ");
+				reason.push_str(inner.as_str());
+			}
+		}
+		reason
 	}
 
 	mut method& asked(condition: usize, outer: usize, id: usize) -> bool {

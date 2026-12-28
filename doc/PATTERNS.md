@@ -281,7 +281,7 @@ Some` where they borrowed the field.
 | `examples/html/{shuffle,stopwatch,todo}/message.evg` | 54 lines | 11 |
 | the three `update`s that read them | 47 | 53, each a `match` that covers every message |
 | `std/async/step.evg`, `either.evg` | 68 | 2 |
-| `std/async/one_of.evg` | 40 | 20 |
+| `OneOf`, since folded into `impl Future for Either` | 40 | 20 |
 
 | `std/option.evg` | 117 | 93: `type Option<T> = pattern { Some(T), None };` and its methods |
 | `std/result.evg` | 104 | 83: `type Result<T, E> = pattern { Ok(T), Err(E) };` |

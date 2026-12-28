@@ -508,10 +508,31 @@ impl Lowering {
 			scope,
 			self.typing.evaluator.tree.list(&both),
 		);
+		let rule = if self.conditioned(one) || self.conditioned(other) {
+			"a type has one `impl` of a trait, and its bounds and `where` say which instances it covers"
+		} else {
+			"two impls of a trait cover no instance in common"
+		};
 		self.fail(
 			self.typing.evaluator.at(claim),
-			"an earlier `impl` already gives `{self.typing.show(wanted)}` to `{self.typing.evaluator.shown(covered)}`; two impls of a trait cover no instance in common",
+			"an earlier `impl` already gives `{self.typing.show(wanted)}` to `{self.typing.evaluator.shown(covered)}`; {rule}",
 		);
+	}
+
+	/// Whether an `impl` header has a bound or a `where`, which picks the instances it covers.
+	method& conditioned(fixed: usize) -> bool {
+		let next: usize = 2;
+		while next < self.typing.evaluator.tree.count(fixed) {
+			if self.typing.evaluator.tree.nodes
+				.try_index(self.typing.evaluator.tree.item(fixed, next))
+				.or_panic().kind
+				== BOOLEAN
+			{
+				return true;
+			}
+			next += 2;
+		}
+		false
 	}
 
 	mut method& shows(ty: usize, wanted: usize, at: usize) -> bool {
@@ -5544,6 +5565,13 @@ impl Lowering {
 				"`{shown}` does not implement `Format`, so `\"\{...\}\"` cannot write it: a generic writes a `{shown}` only when its bound says `{shown}: Format`",
 			);
 		}
+		let reason = self.typing.evaluator.uncovered(inner, trait);
+		if reason.len() != 0 {
+			self.fail(
+				at,
+				"`{shown}` does not implement `Format`, so `\"\{...\}\"` cannot write it: {reason}",
+			);
+		}
 		self.fail(
 			at,
 			"`{shown}` does not implement `Format`, so `\"\{...\}\"` cannot write it: a type is written through `impl Format for {shown} \{ method& format(to: &mut String) \{ ... \} \}`",
@@ -7008,13 +7036,15 @@ impl Lowering {
 				|| callee.id() == builtin::ALIGN_OF
 				|| callee.id() == builtin::TYPE_ID);
 		let tests = callee is Builtin
-			&& (callee.id() == builtin::NEEDS_DROP || callee.id() == builtin::HAS_MEMBER);
+			&& (callee.id() == builtin::NEEDS_DROP
+				|| callee.id() == builtin::HAS_MEMBER
+				|| callee.id() == builtin::IMPLEMENTS && !self.bounded_by(call.arguments));
 		if (sizes || tests) && self.asked(call.arguments) {
 			let answer = self.temp(
 				if sizes { self.typing.known.word } else { self.typing.known.boolean },
 				at,
 			);
-			if callee.id() != builtin::HAS_MEMBER {
+			if callee.id() != builtin::HAS_MEMBER && callee.id() != builtin::IMPLEMENTS {
 				let of = self.typing.evaluator.type_at(
 					self.typing.evaluator.binding(call.arguments, 0).value,
 					self.draft.scope,
@@ -7584,6 +7614,22 @@ impl Lowering {
 		let to = self.temp(ty, at);
 		self.draft.emit(Inst::relate(to.place, operator, first, second), ty, at);
 		to
+	}
+
+	mut method& bounded_by(arguments: usize) -> bool {
+		if self.typing.evaluator.tree.count(arguments) != 2 {
+			return false;
+		}
+		let of = self.typing.evaluator.type_at(
+			self.typing.evaluator.binding(arguments, 0).value,
+			self.draft.scope,
+		);
+		let trait = self.typing.evaluator.type_at(
+			self.typing.evaluator.binding(arguments, 1).value,
+			self.draft.scope,
+		);
+		self.typing.evaluator.types.all.try_index(trait).or_panic().kind == TypeInfo::TRAIT
+			&& self.typing.evaluator.implements(of, trait)
 	}
 
 	mut method& asked(arguments: usize) -> bool {

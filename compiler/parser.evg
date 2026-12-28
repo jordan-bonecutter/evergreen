@@ -167,14 +167,6 @@ impl Parser {
 				"an `impl` repeats the type's parameter names; a default goes on the type",
 			);
 		}
-		for i in 0..bounds.len {
-			if self.tree.count(bounds[i]) != 0 {
-				self.sources.fail(
-					self.tree.nodes.try_index(self.tree.item(bounds[i], 0)).or_panic().at,
-					"an `impl` repeats the type's parameter names; a bound goes on the type",
-				);
-			}
-		}
 		let first = self.binary(UNION, false);
 		let claimed = self.eat("for");
 		let named = if claimed { self.binary(UNION, false) } else { first };
@@ -220,6 +212,7 @@ impl Parser {
 				same.push(rest);
 			}
 		}
+		self.bounding(&names, &bounds, &mut same);
 		for i in 0..same.len {
 			fixed.push(*(same.try_index(i) as Some));
 			fixed.push(
@@ -275,6 +268,30 @@ impl Parser {
 		}
 		if kept {
 			*self.tree.nodes.try_index(target).or_panic() = made;
+		}
+	}
+
+	/// Turns each bound in an `impl`'s `<>` into the `where implements(T, Bound)` it means.
+	mut method& bounding(names: &Vec<usize>, bounds: &Vec<usize>, same: &mut Vec<usize>) {
+		for i in 0..bounds.len {
+			let name = self.mine(names, i);
+			for j in 0..self.tree.count(bounds[i]) {
+				let bound = self.tree.item(bounds[i], j);
+				let at = self.tree.nodes.try_index(bound).or_panic().at;
+				let asked = Vec<usize>::new();
+				asked.push(self.tree.bound("", self.tree.named(name, at), at));
+				asked.push(self.tree.bound("", bound, at));
+				same.push(
+					self.tree.add(Node {
+						kind: CALL,
+						at: at,
+						payload: Call {
+							callee: self.tree.named("implements", at),
+							arguments: self.tree.list(&asked),
+						},
+					})
+				);
+			}
 		}
 	}
 
@@ -699,7 +716,7 @@ impl Parser {
 		if self.is(":") {
 			self.sources.fail(
 				self.tree.nodes.try_index(stated).or_panic().at,
-				"an `impl`'s `where` says which instances its members are for; a bound goes on the type or on a member",
+				"an `impl`'s `where` says which instances its members are for; a bound goes in the `impl`'s `<>`, on the type or on a member",
 			);
 		}
 		stated
