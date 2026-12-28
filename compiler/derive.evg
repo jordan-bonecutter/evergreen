@@ -25,6 +25,11 @@ fn library(tree: &mut Tree, module: str, item: str, at: usize) -> usize {
 	step(tree, step(tree, root, module, at), item, at)
 }
 
+fn operation(tree: &mut Tree, module: str, item: str, at: usize) -> usize {
+	let root = tree.named("core::std", at);
+	step(tree, step(tree, step(tree, root, "ops", at), module, at), item, at)
+}
+
 fn serde(tree: &mut Tree, module: str, item: str, at: usize) -> usize {
 	let root = tree.named("core::std", at);
 	step(tree, step(tree, step(tree, root, "serde", at), module, at), item, at)
@@ -117,7 +122,7 @@ fn picked(tree: &mut Tree, maker: usize, part: &Component, at: usize) -> usize {
 /// that read it hold of the copy; otherwise what `copier` makes of `lent`.
 fn copied(tree: &mut Tree, part: &Component, held: usize, lent: usize) -> usize {
 	let at = part.at;
-	let copy = picked(tree, library(tree, "clone", "copier", at), part, at);
+	let copy = picked(tree, operation(tree, "clone", "copier", at), part, at);
 	conditional(
 		tree,
 		call1(tree, tree.named("core::copyable", at), part.ty, at),
@@ -225,13 +230,13 @@ impl Derive {
 	mut method& claim(tree: &mut Tree, wanted: str) -> usize {
 		let at = self.at;
 		if wanted == "Clone" {
-			return library(tree, "clone", "Clone", at);
+			return operation(tree, "clone", "Clone", at);
 		}
 		if wanted == "Eq" {
-			return library(tree, "eq", "Eq", at);
+			return operation(tree, "eq", "Eq", at);
 		}
 		if wanted == "Hash" {
-			return library(tree, "hash", "Hash", at);
+			return operation(tree, "hash", "Hash", at);
 		}
 		if wanted == "Serialize" {
 			return serde(tree, "serialize", "Serialize", at);
@@ -340,7 +345,7 @@ impl Derive {
 				if part.ty != NONE {
 					let equal = helper(
 						tree,
-						library(tree, "eq", "equality", part.at),
+						operation(tree, "eq", "equality", part.at),
 						&part,
 						part.at,
 					);
@@ -367,7 +372,7 @@ impl Derive {
 			if part.ideal {
 				continue;
 			}
-			let equal = helper(tree, library(tree, "eq", "equality", part.at), &part, part.at);
+			let equal = helper(tree, operation(tree, "eq", "equality", part.at), &part, part.at);
 			let theirs = tree.part(tree.named("other", part.at), part.name, part.at);
 			let same = call2(
 				tree,
@@ -387,10 +392,10 @@ impl Derive {
 			let values = Vec<usize>::new();
 			for i in 0..self.parts.len {
 				let part = self.parts[i];
-				let start = library(tree, "hash", "START", part.at);
+				let start = operation(tree, "hash", "START", part.at);
 				let hash = call2(
 					tree,
-					library(tree, "hash", "mixed", part.at),
+					operation(tree, "hash", "mixed", part.at),
 					start,
 					tree.number(i, part.at),
 					part.at,
@@ -398,13 +403,13 @@ impl Derive {
 				if part.ty != NONE {
 					let hashing = helper(
 						tree,
-						library(tree, "hash", "hashing", part.at),
+						operation(tree, "hash", "hashing", part.at),
 						&part,
 						part.at,
 					);
 					hash = call2(
 						tree,
-						library(tree, "hash", "mixed", part.at),
+						operation(tree, "hash", "mixed", part.at),
 						hash,
 						call1(tree, hashing, self.payload(tree, "self", &part), part.at),
 						part.at,
@@ -414,16 +419,16 @@ impl Derive {
 			}
 			return self.arms(tree, &values);
 		}
-		let hash = library(tree, "hash", "START", at);
+		let hash = operation(tree, "hash", "START", at);
 		for i in 0..self.parts.len {
 			let part = self.parts[i];
 			if part.ideal {
 				continue;
 			}
-			let hashing = helper(tree, library(tree, "hash", "hashing", part.at), &part, part.at);
+			let hashing = helper(tree, operation(tree, "hash", "hashing", part.at), &part, part.at);
 			hash = call2(
 				tree,
-				library(tree, "hash", "mixed", part.at),
+				operation(tree, "hash", "mixed", part.at),
 				hash,
 				call1(
 					tree,

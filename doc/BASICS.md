@@ -38,7 +38,7 @@ false is an error there: `ideal fn Small(T: type) -> type where size_of(T) <= 8`
 
 A `where`, a fact or a `requires` may call an `ideal fn` on actual values.
 Each argument's type says which ideal value it stands for through
-`std::lift::Lift` (in the prelude): `type Ideal` and `ideal fn lift(self:
+`std::ops::lift::Lift` (in the prelude): `type Ideal` and `ideal fn lift(self:
 Self) -> Ideal`, whose `ensures` is the correspondence a proposition learns.
 A refined type lifts through its base.
 
@@ -298,9 +298,9 @@ type Shape = derive(Clone, Eq, Serialize) pattern { Circle(u32), Span(Range), Em
 
 | Trait | Member | Written as |
 |---|---|---|
-| `std::clone::Clone` | `method& clone() -> Self` | a `Copy` field copied as it is, any other by its `clone` |
-| `std::eq::Eq` | `method& eq(other: &Self) -> bool`, so `==` | every field's `==`; a pattern compares the variant, then the payload |
-| `std::hash::Hash` | `method& hash() -> u64`, what a `HashMap` key needs | the fields' hashes folded FNV-style; a `bool` hashes as 0 or 1; a pattern folds in its variant's index |
+| `std::ops::clone::Clone` | `method& clone() -> Self` | a `Copy` field copied as it is, any other by its `clone` |
+| `std::ops::eq::Eq` | `method& eq(other: &Self) -> bool`, so `==` | every field's `==`; a pattern compares the variant, then the payload |
+| `std::ops::hash::Hash` | `method& hash() -> u64`, what a `HashMap` key needs | the fields' hashes folded FNV-style; a `bool` hashes as 0 or 1; a pattern folds in its variant's index |
 | `std::serde::serialize::Serialize` | `method& serialize() -> Data` | a struct of the fields by name; a pattern a variant of its name holding the payload (`Unit` for none) |
 | `std::serde::deserialize::Deserialize` | `fn deserialize(from: &Data) -> Result<Self, DataError>` | each field decoded, then each fact checked, then the ordinary literal |
 
@@ -783,7 +783,7 @@ a `Result` is dropped), and two impls of one trait whose `where`s are a
 condition and its `!` cover no instance in common. A generic that lets a `T`
 end has only a drop path, so applying it to a type that must be closed is
 refused there. `Option::none()` lets go of an `Option` proven `None`.
-`std::close::abandon(value)` closes a value and loses its `Fault`, for an
+`std::ops::close::abandon(value)` closes a value and loses its `Fault`, for an
 error path that already carries the primary error and nowhere else. An
 `impl Trait` hiding a type that must be closed must be closed too, so it says
 `impl Trait + Close`.
@@ -1595,7 +1595,7 @@ builder) and in an `-> infer` function before a `return` has given the type.
 
 `"{a} and {b.len()}"` builds a `String` by sending each hole the `format`
 of its `impl Format for T { method& format(to: &mut String) { ... } }`
-(`std::format`, in the prelude). As with `Drop`, the compiler finds it through
+(`std::ops::format`, in the prelude). As with `Drop`, the compiler finds it through
 the trait, never by the name: a `format` in any other `impl` is refused, and a
 hole whose type does not implement `Format` is an error that shows the `impl`
 to write. A generic writes a `T` when its bound says `T: Format`. Numbers,
@@ -1706,8 +1706,8 @@ formatting once did.
 | `std::str` | `str`: borrowed bytes. `len`, `slice` and `after` (proven bounds), `try_slice`, `try_after`, `find`, `find_str`, `cut`, `trim`, `split`, `split_str`, `lines`, `starts_with`, `==`, `<`, `hash`; `until(text, stops)`, `same_ignoring_case`, `is_digit`, `is_space`, `hex_value` |
 | `std::string` | `String`, which is `String<Global>`: owned, growable. `push`, `push_str`, `as_str`, `leak` (a `StaticStr`); `String<A>::new_in(alloc)` in another allocator |
 | `std::string_like` | `StringLike`: `get() -> str`, the text read in place, implemented by `str`, `String` and `StaticStr`. `print` and `eprint` take one |
-| `std::format` | `Format`: `method& format(to: &mut String)`, the one way a value is written into text; `"{x}"` sends it to each hole (see Statements). In the prelude |
-| `std::into`, `std::string_builder` | `Into<T>`: `into() -> T`, the value used up into a `T`. `Into<String>` is implemented by `str`, `String` and `StringBuilder<F>`, what a literal with holes is where an `M: Into<String>` is asked for (see Statements). `panic`, `Option::expect`, `Result::expect` and `Command` take one. A type with two `Into` impls is called through a bound, not as `x.into()` |
+| `std::ops::format` | `Format`: `method& format(to: &mut String)`, the one way a value is written into text; `"{x}"` sends it to each hole (see Statements). In the prelude |
+| `std::ops::into`, `std::string_builder` | `Into<T>`: `into() -> T`, the value used up into a `T`. `Into<String>` is implemented by `str`, `String` and `StringBuilder<F>`, what a literal with holes is where an `M: Into<String>` is asked for (see Statements). `panic`, `Option::expect`, `Result::expect` and `Command` take one. A type with two `Into` impls is called through a bound, not as `x.into()` |
 | `std::static_str` | `StaticStr`: bytes never freed, so it borrows nothing and needs no owner. `String::leak()` and `Global::keep(leaked)` make one, as does a literal's (`StaticStr { data: "main".data, len: 4 }`); `Copy`, `as_str`, `==`, `hash`, prints. See `doc/ALLOCATORS.md`, "Leaking" |
 | `std::option` | `Option<T>`, a pattern of `Some(T)` and `None` (`held is Some`, `held as Some`, `match`): `held as Some` where `held is Some` is proven, `or_panic()` (aborts on `None`), `expect`, `or`, `map(f)`, `and_then(f)`, `or_else(f)`, `or_with(f)` (each `f` a `CallOnce`), `ok_or(error)` (a `Result`), `take`, `none()` (lets go of an `Option` proven `None`), and `get()` where `self is Some`: a `&T` to the payload, writable when the `Option` is (`get().push(x)`, `*o.get() += 1`) |
 | `std::vec` | `Vec<T>`, which is `Vec<T, Global>`; `Vec<T, A>` for another `Allocator`, made with `new_in(alloc)` or `with_capacity_in(capacity, alloc)`. `new` allocates nothing; `with_capacity`, `filled` and `from_array` have `try_` siblings returning `Result<_, OutOfMemory>`. `filled`, `from_array([a, b])`, `push`, `pop`, `v[i]` (needs `i < v.len` proven; `try_index` checks at run time), `last`, `remove(at)` (needs `at < v.len`; `try_remove` gives `None` past the end), `insert(at, value)` (needs `at <= v.len`; `try_insert` gives `value` back as `Err`), `swap(a, b)` (needs `a < v.len && b < v.len`), `sort`, `sort_descending`, `sort_by(less)`, `sort_by_key(key)` (stable radix sort on a `u64` key, for `Copy` items), `binary_search`, `rposition(f)` and `rfind(f)` (the last item `f` accepts, scanning from the end), `sum`, `iter` (a `VecIter` as writable as the borrow written: `for item in &mut values`), `clone`, `dedup`, `==`, `hash`. `Vec<T>::leak()` gives up the vector for a `Leaked<T>`, the owner of its items with no `drop`, and `Vec<T>::adopt(kept)` takes one back; `part()` does the same and leaves the vector empty. `Leaked<u8>::as_str()` lends the bytes. See `doc/ALLOCATORS.md`, "Leaking" |

@@ -150,7 +150,7 @@ time, so their time limits see an idle machine.
 
 `derive(...)` is written out by the parser too, as patterns are: `derive`
 builds each member from the fields (or variants) and calls into
-`std::clone`, `std::eq`, `std::hash` and `std::serde` for the per-field work.
+`std::ops::clone`, `std::ops::eq`, `std::ops::hash` and `std::serde` for the per-field work.
 Each of those is an `ideal fn` of the field's type that returns the function
 to call and `fail`s, naming the field, for a type that cannot do it.
 `derive(Deserialize)` parses each fact again with `self.x` read from the

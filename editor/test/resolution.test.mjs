@@ -141,7 +141,7 @@ const definitions = [
   { name: 'gd on a generic type at a use site lands on its declaration', needle: 'Vec<Counter>::new', offset: 1, file: 'std/vec.evg', line: 'type Vec<' },
   { name: 'gd on a generic type in a signature', needle: '-> Result<usize, str> {\n\tif number', offset: 4, file: 'std/result.evg', line: 'type Result<' },
   { name: 'gd on a type argument', needle: 'Vec<Counter>::new', offset: 5, file: 'editor/test/methods/main.evg', line: 'type Counter' },
-  { name: 'gd on a bound lands on the trait', needle: 'M: Clone', offset: 4, file: 'std/clone.evg', line: 'trait Clone' },
+  { name: 'gd on a bound lands on the trait', needle: 'M: Clone', offset: 4, file: 'std/ops/clone.evg', line: 'trait Clone' },
   { name: 'gd on a type parameter lands on the parameter', needle: '&M) -> M', offset: 7, file: 'editor/test/methods/main.evg', line: 'fn twice<M', column: 9 },
   { name: 'gd on a method of a generic receiver', needle: 'outcome.map_error', offset: 9, file: 'std/result.evg', line: '\tmethod map_error' },
   { name: 'gd on a type an ideal fn makes', needle: 'spent: Nanoseconds', offset: 8, file: 'std/time/duration.evg', line: 'type Nanoseconds' },

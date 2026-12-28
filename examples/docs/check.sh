@@ -32,7 +32,7 @@ grep -q 'href="src/std.html#vec.evg-L' "$out/std.html" || fail "Vec's members do
 grep -q 'id="vec.evg-L1"' "$out/src/std.html" || fail "std's source page does not hold std/vec.evg"
 grep 'id="Vec.push"' "$out/std.html" | grep -q '<b>push</b>(value: T)' || fail "Vec::push links its generic parameter T"
 grep 'id="Vec.try_index"' "$out/std.html" | grep -q '<b>try_index</b>(at: <a href="machine.html#usize">usize</a>)' || fail "Vec::try_index's usize does not link to the machine's usize"
-grep -q '<i>trait</i> <b>App</b>&lt;M: <a href="std.html#Clone">Clone</a>&gt;' "$out/std.ui.html" || fail "std::ui's App does not link std's Clone, or links its parameter M"
+grep -q '<i>trait</i> <b>App</b>&lt;M: <a href="std.ops.html#Clone">Clone</a>&gt;' "$out/std.ui.html" || fail "std::ui's App does not link std::ops's Clone, or links its parameter M"
 grep -q '<b>decimal</b>(digits: <a href="core.html#Integer">Integer</a>' "$out/core.html" || fail "core::decimal's Integer does not link to the built-in type"
 grep -q '^pre a { color: inherit; }' "$out/style.css" || fail "signature links do not keep the code colour"
 read -r links signed missed < <(cd "$out" && find . -name '*.html' | sed 's|^\./||' | sort | xargs awk '
