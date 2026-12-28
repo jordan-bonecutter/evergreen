@@ -5,7 +5,6 @@ use lsp::finder::is_word;
 use lsp::finder::opening;
 use lsp::scan::is_word_byte;
 use lsp::spot::Spot;
-use lsp::target::Target;
 use main::node::*;
 use main::token::Token;
 
@@ -115,12 +114,23 @@ impl Receiver {
 		Option::None()
 	}
 
+	/// The type of the local `name` the code at `at` sees.
 	mut method& local_type(name: str, at: usize) -> Option<String> {
 		let local = self.finder.local(name, at);
 		if local is None || (local as Some).is_module() {
 			return Option::None();
 		}
 		let binder = (local as Some).node;
+		let mentioned = self.mentioned_type(name, at, binder);
+		if mentioned is Some {
+			return Option::Some((mentioned as Some).into());
+		}
+		self.declared_type(name, binder)
+	}
+
+	/// The type the check gave another mention of `name` that `binder` holds, besides the one
+	/// at `at`.
+	method& mentioned_type(name: str, at: usize, binder: usize) -> Option<str> {
 		let seen = self.finder.seen_from(binder);
 		for node in self.finder.nodes.start..self.finder.nodes.start + self.finder.nodes.count {
 			let found = *self.finder.evaluator.tree.nodes.try_index(node).or_panic();
@@ -132,10 +142,16 @@ impl Receiver {
 			if mention && self.same_binder(name, found.at, binder) {
 				let typed = self.word_type(found.at, name);
 				if typed is Some {
-					return Option::Some((typed as Some).into());
+					return typed;
 				}
 			}
 		}
+		Option::None()
+	}
+
+	/// The type `binder` declares `name` with: a field's or annotated `let`'s written type, or
+	/// the type the check gave a `let` where it is declared.
+	method& declared_type(name: str, binder: usize) -> Option<String> {
 		let found = *self.finder.evaluator.tree.nodes.try_index(binder).or_panic();
 		if found.kind == BINDING {
 			return self.spelled(Binding::of(&found).value);
@@ -251,17 +267,7 @@ fn chain_start(tokens: &Vec<Token>, end: usize) -> usize {
 
 /// The key the check lists members under: the type shown without borrows, generic arguments in `<>`.
 fn key_of(shown: str) -> String {
-	let text = shown.trim();
-	let stripped = true;
-	while stripped {
-		stripped = false;
-		for prefix in "&mut &const &volatile &".split(' ') {
-			if !stripped && text.starts_with(prefix) {
-				text = text.try_after(prefix.len).or_panic().trim();
-				stripped = true;
-			}
-		}
-	}
+	let text = unborrowed(shown);
 	let key = String::new();
 	let closers = Vec<u8>::new();
 	let i: usize = 0;
@@ -289,6 +295,22 @@ fn key_of(shown: str) -> String {
 		}
 	}
 	key
+}
+
+/// `shown` without the borrows in front of it.
+fn unborrowed(shown: str) -> str {
+	let text = shown.trim();
+	let stripped = true;
+	while stripped {
+		stripped = false;
+		for prefix in "&mut &const &volatile &".split(' ') {
+			if !stripped && text.starts_with(prefix) {
+				text = text.try_after(prefix.len).or_panic().trim();
+				stripped = true;
+			}
+		}
+	}
+	text
 }
 
 fn word_capital(text: str, end: usize) -> bool {

@@ -1,13 +1,14 @@
 use lsp::actions::Actions;
 use lsp::analysis::Analysis;
-use lsp::capabilities::initialized;
 use lsp::calls::incoming_calls;
 use lsp::calls::outgoing_calls;
 use lsp::calls::prepare_calls;
+use lsp::capabilities::initialized;
 use lsp::child::Child;
 use lsp::completion::Completion;
 use lsp::discovery::first_root;
 use lsp::documents::Documents;
+use lsp::drafts::repairs;
 use lsp::finder::Finder;
 use lsp::folding::folding_ranges;
 use lsp::formatting::formatting;
@@ -16,12 +17,13 @@ use lsp::implementations::implementations;
 use lsp::knowing::known_at;
 use lsp::location::Location;
 use lsp::message::at;
-use lsp::message::count_at;
+use lsp::message::cursor_at;
+use lsp::message::cursor_of;
 use lsp::message::flag_at;
 use lsp::message::markdown;
 use lsp::message::number;
-use lsp::message::text_edit;
 use lsp::message::text_at;
+use lsp::message::text_edit;
 use lsp::references::References;
 use lsp::root::Root;
 use lsp::scan::is_word_byte;
@@ -47,22 +49,41 @@ const PATIENCE: u64 = 10000;
 /// selection range nests once for each bracket around the cursor.
 const DEEPEST_ANSWER = 1024;
 
-fn answer(
-	method: str,
-	message: &Value,
-	documents: &Documents,
-	analysis: &Analysis,
-	verdicts: &Vec<Verdict>,
-) -> Value {
-	if method == "initialize" {
-		return initialized();
+/// A request from the editor, named `method`, and what the server knows as it arrives.
+type Request = struct {
+	method: str;
+	message: &Value;
+	documents: &Documents;
+	analysis: &Analysis;
+	verdicts: &Vec<Verdict>;
+};
+
+impl Request {
+	/// The result to send back.
+	method& answer() -> Value {
+		if self.method == "initialize" {
+			return initialized();
+		}
+		if self.method == "workspace/symbol" {
+			return workspace_symbols(
+				self.verdicts,
+				text_at(self.message, "params.query"),
+				self.documents,
+			);
+		}
+		if at(self.message, "params.item.uri") is Some {
+			return self.answer_item();
+		}
+		if at(self.message, "params.textDocument.uri") is None {
+			return Value::Null();
+		}
+		self.answer_document()
 	}
-	if method == "workspace/symbol" {
-		return workspace_symbols(verdicts, text_at(message, "params.query"), documents);
-	}
-	if at(message, "params.item.uri") is Some {
-		let uri = at(message, "params.item.uri");
-		let start = at(message, "params.item.selectionRange.start");
+
+	/// The answer to a call hierarchy request, asked again about the place its item names.
+	method& answer_item() -> Value {
+		let uri = at(self.message, "params.item.uri");
+		let start = at(self.message, "params.item.selectionRange.start");
 		if uri is None || start is None {
 			return Value::Null();
 		}
@@ -72,148 +93,135 @@ fn answer(
 				.with("textDocument", Value::object().with("uri", (uri as Some).clone()))
 				.with("position", (start as Some).clone()),
 		);
-		return answer(method, &rewritten, documents, analysis, verdicts);
+		Request {
+			method: self.method,
+			message: &rewritten,
+			documents: self.documents,
+			analysis: self.analysis,
+			verdicts: self.verdicts,
+		}.answer()
 	}
-	if at(message, "params.textDocument.uri") is None {
-		return Value::Null();
-	}
-	let path = document_path(message);
-	let saved = read_file(path).or(String::new());
-	let live = documents.text(path).or(saved.as_str());
-	let found = attempt(method, message, documents, analysis, verdicts, live, live);
-	if method == "textDocument/formatting" {
-		return found.or(Value::Null());
-	}
-	if found is Some {
-		return found as Some;
-	}
-	let line = at(message, "params.position.line");
-	let character = at(message, "params.position.character");
-	if line is Some && character is Some {
-		found = attempt(
-			method,
-			message,
-			documents,
-			analysis,
-			verdicts,
-			patched(
-				live,
-				count_at(message, "params.position.line"),
-				count_at(message, "params.position.character"),
-			).as_str(),
-			live,
-		);
-		if found is Some {
-			return found as Some;
-		}
-	}
-	if line is Some {
-		found = attempt(
-			method,
-			message,
-			documents,
-			analysis,
-			verdicts,
-			blanked(live, count_at(message, "params.position.line")).as_str(),
-			live,
-		);
-		if found is Some {
-			return found as Some;
-		}
-	}
-	attempt(method, message, documents, analysis, verdicts, saved.as_str(), live).or(Value::Null())
-}
 
-fn attempt(
-	method: str,
-	message: &Value,
-	documents: &Documents,
-	analysis: &Analysis,
-	verdicts: &Vec<Verdict>,
-	loaded: str,
-	live: str,
-) -> Option<Value> {
-	let child = Child::start();
-	if child.is_inside() {
-		eprint("{respond(method, message, documents, analysis, verdicts, loaded, live)}");
-		exit(0);
-	}
-	let ended = child.collect(PATIENCE);
-	if ended is Err {
-		return Option::None();
-	}
-	parse_within((ended as Ok).as_str(), DEEPEST_ANSWER).to_option()
-}
-
-fn respond(
-	method: str,
-	message: &Value,
-	documents: &Documents,
-	analysis: &Analysis,
-	verdicts: &Vec<Verdict>,
-	loaded: str,
-	live: str,
-) -> Value {
-	if method == "textDocument/inlayHint" {
-		return hints(document_path(message), live, analysis);
-	}
-	if method == "textDocument/foldingRange" {
-		return folding_ranges(live);
-	}
-	if method == "textDocument/formatting" {
-		return formatting(document_path(message), live);
-	}
-	if method == "textDocument/selectionRange" {
-		let cursors = Vec<usize>::new();
-		let positions = at(message, "params.positions");
-		let count = if positions is Some { (positions as Some).len() } else { 0 };
-		for i in 0..count {
-			let position = (positions as Some).at(i).or_panic();
-			let place = Location {
-				path: "",
-				line: count_at(position, "line"),
-				character: count_at(position, "character"),
-				length: 0,
-			};
-			cursors.push(place.offset_in(live));
+	/// The answer about an open file: worked out on the text the editor shows, then, when
+	/// that fails, on the same text repaired around the cursor, then on the saved file.
+	method& answer_document() -> Value {
+		let path = document_path(self.message);
+		let saved = read_file(path).or(String::new());
+		let live = self.documents.text(path).or(saved.as_str());
+		let found = self.attempt(live, live);
+		if found is Some || self.method == "textDocument/formatting" {
+			return found.or(Value::Null());
 		}
-		return selection_ranges(document_path(message), live, &cursors);
+		let repaired = repairs(self.message, live);
+		for i in 0..repaired.len {
+			let fixed = self.attempt(repaired[i].as_str(), live);
+			if fixed is Some {
+				return fixed as Some;
+			}
+		}
+		self.attempt(saved.as_str(), live).or(Value::Null())
 	}
-	let path = document_path(message);
-	let root = root_of(path, documents, verdicts);
-	let finder = Finder::open(path, loaded, live, documents, &root);
-	if method == "textDocument/documentSymbol" {
-		return listed(&finder.symbols());
+
+	/// The answer a child works out on `loaded`, or nothing when it fails or takes too long.
+	method& attempt(loaded: str, live: str) -> Option<Value> {
+		let child = Child::start();
+		if child.is_inside() {
+			eprint("{self.respond(loaded, live)}");
+			exit(0);
+		}
+		let ended = child.collect(PATIENCE);
+		if ended is Err {
+			return Option::None();
+		}
+		parse_within((ended as Ok).as_str(), DEEPEST_ANSWER).to_option()
 	}
-	if method == "textDocument/semanticTokens/full" {
-		return semantic_tokens(&mut finder, analysis);
+
+	/// The answer worked out on `loaded`, the file's text parsed, while `live` is the text the
+	/// editor shows.
+	method& respond(loaded: str, live: str) -> Value {
+		let path = document_path(self.message);
+		if self.method == "textDocument/inlayHint" {
+			return hints(path, live, self.analysis);
+		}
+		if self.method == "textDocument/foldingRange" {
+			return folding_ranges(live);
+		}
+		if self.method == "textDocument/formatting" {
+			return formatting(path, live);
+		}
+		if self.method == "textDocument/selectionRange" {
+			return selection_ranges(path, live, &cursors(self.message, live));
+		}
+		let root = root_of(path, self.documents, self.verdicts);
+		let finder = Finder::open(path, loaded, live, self.documents, &root);
+		if self.method == "textDocument/documentSymbol" {
+			return listed(&finder.symbols());
+		}
+		if self.method == "textDocument/semanticTokens/full" {
+			return semantic_tokens(&mut finder, self.analysis);
+		}
+		if self.method == "textDocument/codeAction" {
+			return self.code_actions(&mut finder, &root);
+		}
+		if at(self.message, "params.position.line") is None {
+			return Value::Null();
+		}
+		self.respond_at(&mut finder, &root)
 	}
-	if method == "textDocument/codeAction" {
-		return code_actions(message, &mut finder, documents, &root);
+
+	/// The answer to a request about the cursor's place in the file `finder` opened.
+	method& respond_at(finder: &mut Finder, root: &Root) -> Value {
+		let cursor = cursor_at(self.message, "params.position");
+		cursor.path = finder.source.path;
+		let at = finder.offset(cursor.line, cursor.character);
+		if self.method == "textDocument/definition" {
+			return listed(&finder.definition(at, self.analysis));
+		}
+		if self.method == "textDocument/hover" {
+			return self.hover(finder, root, at, cursor);
+		}
+		if self.method == "textDocument/references"
+			|| self.method == "textDocument/documentHighlight"
+			|| self.method == "textDocument/rename"
+			|| self.method == "textDocument/prepareRename"
+		{
+			return self.referring(finder, at, root);
+		}
+		if self.method == "textDocument/prepareCallHierarchy" {
+			return prepare_calls(finder, at, self.analysis);
+		}
+		if self.method == "callHierarchy/incomingCalls" {
+			return incoming_calls(finder, at, self.analysis, self.documents, root);
+		}
+		if self.method == "callHierarchy/outgoingCalls" {
+			return outgoing_calls(finder, at, self.analysis);
+		}
+		if self.method == "textDocument/implementation" {
+			return self.implementations(finder, at, root);
+		}
+		if self.method == "textDocument/typeDefinition" {
+			return listed(&finder.type_definition(at, self.analysis));
+		}
+		if self.method == "textDocument/signatureHelp" {
+			return signature_help(finder, at, self.analysis);
+		}
+		if self.method == "textDocument/completion" {
+			return Completion::list(finder, at, self.analysis, self.documents, root);
+		}
+		Value::Null()
 	}
-	if at(message, "params.position.line") is None {
-		return Value::Null();
-	}
-	let line = count_at(message, "params.position.line");
-	let character = count_at(message, "params.position.character");
-	let at = finder.offset(line, character);
-	if method == "textDocument/definition" {
-		return listed(&finder.definition(at, analysis));
-	}
-	if method == "textDocument/hover" {
-		let shown = finder.hover(at, analysis);
-		if root.kind == Root::PROGRAM && root.path == path && names_main(&finder, at) {
+
+	/// The hover at `at`: the declarations the name may mean, the platform a program's `main`
+	/// was checked for, and what the prover knew at `cursor` inside a function.
+	method& hover(finder: &mut Finder, root: &Root, at: usize, cursor: Location) -> Value {
+		let shown = finder.hover(at, self.analysis);
+		if root.kind == Root::PROGRAM && root.path == finder.source.path && names_main(finder, at) {
 			shown.push_str(
 				"checked for {root.pairing.platform} on {root.pairing.machine}\n\n".as_str()
 			);
 		}
 		if finder.declaration_at(at) is Some {
-			let known = known_at(
-				Location { path: finder.source.path, line: line, character: character, length: 0 },
-				documents,
-				analysis,
-				&root,
-			);
+			let known = known_at(cursor, self.documents, self.analysis, root);
 			if known.len() != 0 {
 				shown.push_str(
 					if shown.len() == 0 { "known here:\n" } else { "---\nknown here:\n" }
@@ -224,62 +232,99 @@ fn respond(
 		if shown.len() == 0 {
 			return Value::Null();
 		}
-		return Value::object().with("contents", markdown(shown.as_str()));
+		Value::object().with("contents", markdown(shown.as_str()))
 	}
-	if method == "textDocument/references"
-		|| method == "textDocument/documentHighlight"
-		|| method == "textDocument/rename"
-		|| method == "textDocument/prepareRename"
-	{
-		return referring(method, message, &mut finder, at, analysis, documents, &root);
-	}
-	if method == "textDocument/prepareCallHierarchy" {
-		return prepare_calls(&mut finder, at, analysis);
-	}
-	if method == "callHierarchy/incomingCalls" {
-		return incoming_calls(&mut finder, at, analysis, documents, &root);
-	}
-	if method == "callHierarchy/outgoingCalls" {
-		return outgoing_calls(&mut finder, at, analysis);
-	}
-	if method == "textDocument/implementation" {
-		let target = finder.target_at(at, analysis);
+
+	/// The `impl` blocks and trait members implementing what the name at `at` declares.
+	method& implementations(finder: &mut Finder, at: usize, root: &Root) -> Value {
+		let target = finder.target_at(at, self.analysis);
 		if target is Some && !(target as Some).is_module() {
 			let declared = finder.location(target as Some);
-			let text = documents.contents(declared.path);
+			let text = self.documents.contents(declared.path);
 			return implementations(
 				declared.path,
 				text.as_str(),
 				declared.offset_in(text.as_str()),
 				finder.name_of((target as Some).node),
-				documents,
-				&root,
+				self.documents,
+				root,
 			);
 		}
 		let word = finder.word_span(at);
-		return implementations(
+		implementations(
 			finder.source.path,
 			finder.live,
 			word.start,
 			finder.live.try_slice(word.start, word.start + word.count).or_panic(),
-			documents,
-			&root,
-		);
+			self.documents,
+			root,
+		)
 	}
-	if method == "textDocument/typeDefinition" {
-		let declared = finder.type_definition(at, analysis);
-		if declared is None {
+
+	/// The fixes the diagnostics the editor sends offer, or, when it sends none, the
+	/// selection extracted into a `let`.
+	method& code_actions(finder: &mut Finder, root: &Root) -> Value {
+		let actions = Actions {
+			finder: finder,
+			documents: self.documents,
+			root: root,
+			shown: Vec<Value>::new(),
+		};
+		let diagnostics = at(self.message, "params.context.diagnostics");
+		let count = if diagnostics is Some { (diagnostics as Some).len() } else { 0 };
+		for i in 0..count {
+			actions.diagnosed((diagnostics as Some).at(i).or_panic());
+		}
+		if count == 0 {
+			let live = actions.finder.live;
+			actions.extracted(
+				cursor_at(self.message, "params.range.start").offset_in(live),
+				cursor_at(self.message, "params.range.end").offset_in(live),
+			);
+		}
+		Value::List(actions.shown)
+	}
+
+	/// The answer to a request about every mention of the name at `at`.
+	method& referring(finder: &mut Finder, at: usize, root: &Root) -> Value {
+		let found = References::at(finder, at, self.analysis);
+		if found is None {
 			return Value::Null();
 		}
-		return Value::List(Vec<Value>::filled((declared as Some).to_json(), 1));
+		let references = found as Some;
+		if self.method == "textDocument/prepareRename" {
+			let word = finder.word_span(at);
+			return Location::within(
+				finder.source.path,
+				finder.live,
+				word.start,
+				word.count,
+			).range();
+		}
+		if self.method == "textDocument/documentHighlight" {
+			return highlights(
+				&references.in_file(finder, self.analysis),
+				&references.wanted,
+				finder.live,
+			);
+		}
+		let places = references.everywhere(finder, self.analysis, self.documents, root);
+		if self.method == "textDocument/references" {
+			let declared = flag_at(self.message, "params.context.includeDeclaration", true);
+			let shown = Vec<Value>::new();
+			for i in 0..places.len {
+				if declared || !places[i].same_place(&references.wanted) {
+					shown.push(places[i].to_json());
+				}
+			}
+			return Value::List(shown);
+		}
+		let name = text_at(self.message, "params.newName");
+		if !is_name(name) {
+			return Value::Null();
+		}
+		renamed(&places, name)
 	}
-	if method == "textDocument/signatureHelp" {
-		return signature_help(&mut finder, at, analysis);
-	}
-	if method == "textDocument/completion" {
-		return Completion::list(&mut finder, at, analysis, documents, &root);
-	}
-	Value::Null()
 }
 
 /// Each of `items` as JSON, in a list.
@@ -289,6 +334,17 @@ fn listed<T: ToJson>(items: &Vec<T>) -> Value {
 		shown.push(items[i].to_json());
 	}
 	Value::List(shown)
+}
+
+/// The byte offsets in `live` of the positions a selection range request lists.
+fn cursors(message: &Value, live: str) -> Vec<usize> {
+	let found = Vec<usize>::new();
+	let positions = at(message, "params.positions");
+	let count = if positions is Some { (positions as Some).len() } else { 0 };
+	for i in 0..count {
+		found.push(cursor_of((positions as Some).at(i).or_panic()).offset_in(live));
+	}
+	found
 }
 
 fn root_of(path: str, documents: &Documents, verdicts: &Vec<Verdict>) -> Root {
@@ -303,85 +359,17 @@ fn names_main(finder: &Finder, at: usize) -> bool {
 		&& (start == 3 || finder.live[start - 4] == '\n')
 }
 
-fn code_actions(message: &Value, finder: &mut Finder, documents: &Documents, root: &Root) -> Value {
-	let actions = Actions {
-		finder: finder,
-		documents: documents,
-		root: root,
-		shown: Vec<Value>::new(),
-	};
-	let diagnostics = at(message, "params.context.diagnostics");
-	let count = if diagnostics is Some { (diagnostics as Some).len() } else { 0 };
-	for i in 0..count {
-		actions.diagnosed((diagnostics as Some).at(i).or_panic());
+/// The LSP `DocumentHighlight`s of `places`: a write where the name is declared or assigned,
+/// a read elsewhere.
+fn highlights(places: &Vec<Location>, declared: &Location, live: str) -> Value {
+	let shown = Vec<Value>::new();
+	for i in 0..places.len {
+		let written = places[i].same_place(declared)
+			|| assigned(live, places[i].offset_in(live) + places[i].length);
+		let kind: usize = if written { 3 } else { 2 };
+		shown.push(Value::object().with("range", places[i].range()).with("kind", number(kind)));
 	}
-	let start = Location {
-		path: "",
-		line: count_at(message, "params.range.start.line"),
-		character: count_at(message, "params.range.start.character"),
-		length: 0,
-	};
-	let end = Location {
-		path: "",
-		line: count_at(message, "params.range.end.line"),
-		character: count_at(message, "params.range.end.character"),
-		length: 0,
-	};
-	if count == 0 {
-		actions.extracted(start.offset_in(actions.finder.live), end.offset_in(actions.finder.live));
-	}
-	Value::List(actions.shown)
-}
-
-fn referring(
-	method: str,
-	message: &Value,
-	finder: &mut Finder,
-	at: usize,
-	analysis: &Analysis,
-	documents: &Documents,
-	root: &Root,
-) -> Value {
-	let found = References::at(finder, at, analysis);
-	if found is None {
-		return Value::Null();
-	}
-	let references = found as Some;
-	if method == "textDocument/prepareRename" {
-		let word = finder.word_span(at);
-		return Location::within(finder.source.path, finder.live, word.start, word.count).range();
-	}
-	if method == "textDocument/documentHighlight" {
-		let places = references.in_file(finder, analysis);
-		let shown = Vec<Value>::new();
-		for i in 0..places.len {
-			let kind: usize = if places[i].same_place(&references.wanted)
-				|| assigned(finder.live, places[i].offset_in(finder.live) + places[i].length)
-			{
-				3
-			} else {
-				2
-			};
-			shown.push(Value::object().with("range", places[i].range()).with("kind", number(kind)));
-		}
-		return Value::List(shown);
-	}
-	let places = references.everywhere(finder, analysis, documents, root);
-	if method == "textDocument/references" {
-		let declared = flag_at(message, "params.context.includeDeclaration", true);
-		let shown = Vec<Value>::new();
-		for i in 0..places.len {
-			if declared || !places[i].same_place(&references.wanted) {
-				shown.push(places[i].to_json());
-			}
-		}
-		return Value::List(shown);
-	}
-	let name = text_at(message, "params.newName");
-	if !is_name(name) {
-		return Value::Null();
-	}
-	renamed(&places, name)
+	Value::List(shown)
 }
 
 fn renamed(places: &Vec<Location>, name: str) -> Value {
@@ -437,60 +425,6 @@ fn assigned(text: str, end: usize) -> bool {
 		|| pair == "|="
 		|| pair == "&="
 		|| text[at] == '=' && text[at + 1] != '='
-}
-
-fn patched(text: str, line: usize, character: usize) -> String {
-	let start: usize = 0;
-	let row: usize = 0;
-	while row < line && start < text.len {
-		if text[start] == '\n' {
-			row += 1;
-		}
-		start += 1;
-	}
-	let end = start;
-	while end < text.len && text[end] != '\n' {
-		end += 1;
-	}
-	let cursor = usize::min(start + character, end);
-	let before = text.try_slice(start, cursor).or_panic();
-	let result = String::new();
-	result.push_str(text.try_slice(0, cursor).or_panic());
-	if before.ends_with(".") || before.ends_with(":") {
-		result.push('_');
-	}
-	result.push_str(closers(before).as_str());
-	result.push(';');
-	result.push_str(text.try_after(end).or_panic());
-	result
-}
-
-fn closers(line: str) -> String {
-	let open = Vec<u8>::new();
-	for i in 0..line.len {
-		if line[i] == '(' || line[i] == '[' {
-			open.push(line[i]);
-		} else if (line[i] == ')' || line[i] == ']') && open.len != 0 {
-			open.pop();
-		}
-	}
-	let result = String::new();
-	while open.len != 0 {
-		result.push(if (open.pop() as Some) == '(' { ')' } else { ']' });
-	}
-	result
-}
-
-fn blanked(text: str, line: usize) -> String {
-	let result = String::new();
-	let row: usize = 0;
-	for i in 0..text.len {
-		if text[i] == '\n' {
-			row += 1;
-		}
-		result.push(if row == line && text[i] != '\n' { ' ' } else { text[i] });
-	}
-	result
 }
 
 fn document_path(message: &Value) -> str {

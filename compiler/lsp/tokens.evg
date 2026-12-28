@@ -1,15 +1,14 @@
 use lsp::analysis::Analysis;
 use lsp::chains::Chains;
+use lsp::classifier::Classifier;
 use lsp::finder::Finder;
-use lsp::mapping::Mapping;
+use lsp::message::texts;
+use lsp::token_data::TokenData;
 use main::doc_comment::DocComment;
 use main::lexer::Lexer;
-use main::node::LET;
 use main::token::PUNCT;
 use main::token::Token;
 use main::token::WORD;
-use lsp::message::number;
-use lsp::message::texts;
 use std::json::value::Value;
 use std::map::HashMap;
 
@@ -32,6 +31,8 @@ fn legend() -> Value {
 		.with("tokenModifiers", texts(TOKEN_MODIFIERS, ' '))
 }
 
+/// The LSP semantic tokens of the file `finder` opened: each name the analysis can tell
+/// apart, by kind.
 fn semantic_tokens(finder: &mut Finder, analysis: &Analysis) -> Value {
 	let lexer = Lexer {
 		sources: &finder.evaluator.modules.sources,
@@ -41,43 +42,24 @@ fn semantic_tokens(finder: &mut Finder, analysis: &Analysis) -> Value {
 		docs: Vec<DocComment>::new(),
 	};
 	lexer.all();
-	let tokens = lexer.tokens;
 	let binders = binders_by_name(finder);
-	let mutated = mutated(finder, &tokens, &binders);
-	let mapping = analysis.mapping(finder.source.path, finder.live);
-	let data = Vec<Value>::new();
-	let line: usize = 0;
-	let column: usize = 0;
-	let row: usize = 0;
-	let row_start: usize = 0;
-	let scanned: usize = 0;
-	for i in 0..tokens.len {
-		let token = tokens[i];
-		if token.kind == WORD {
-			let kind = classify(finder, analysis, &mapping, &tokens, i, &binders, &mutated);
-			if kind is Some {
-				let offset = token.at - finder.source.start;
-				while scanned < offset {
-					if finder.live[scanned] == '\n' {
-						row += 1;
-						row_start = scanned + 1;
-					}
-					scanned += 1;
-				}
-				let character = offset - row_start;
-				let delta_line = row - line;
-				let delta_start = if delta_line == 0 { character - column } else { character };
-				data.push(number(delta_line));
-				data.push(number(delta_start));
-				data.push(number(token.text.len));
-				data.push(number((kind as Some) / 16));
-				data.push(number((kind as Some) % 16));
-				line = row;
-				column = character;
-			}
+	let classifier = Classifier {
+		finder: finder,
+		analysis: analysis,
+		mapping: analysis.mapping(finder.source.path, finder.live),
+		mutated: mutated(finder, &lexer.tokens, &binders),
+		tokens: lexer.tokens,
+		binders: binders,
+	};
+	let data = TokenData::over(finder.live);
+	for i in 0..classifier.tokens.len {
+		let token = classifier.tokens[i];
+		let kind = if token.kind == WORD { classifier.classify(i) } else { Option<usize>::None() };
+		if kind is Some {
+			data.push(token.at - finder.source.start, token.text.len, kind as Some);
 		}
 	}
-	Value::object().with("data", Value::List(data))
+	Value::object().with("data", Value::List(data.data))
 }
 
 fn binders_by_name(finder: &Finder) -> Chains {
@@ -125,69 +107,6 @@ fn mutated(finder: &Finder, tokens: &Vec<Token>, binders: &Chains) -> Vec<bool> 
 		}
 	}
 	marks
-}
-
-fn classify(
-	finder: &Finder,
-	analysis: &Analysis,
-	mapping: &Mapping,
-	tokens: &Vec<Token>,
-	i: usize,
-	binders: &Chains,
-	mutated: &Vec<bool>,
-) -> Option<usize> {
-	let token = *tokens.try_index(i).or_panic();
-	let after_dot = token_is(tokens, i - 1, ".");
-	let called = token_is(tokens, i + 1, "(");
-	if token.text[0] >= 'A' && token.text[0] <= 'Z' {
-		return Option::None();
-	}
-	if token_is(tokens, i - 1, "fn") {
-		return Option::Some(FUNCTION_TOKEN * 16 + DECLARATION);
-	}
-	if token_is(tokens, i - 1, "method")
-		|| token_is(tokens, i - 2, "method") && token_is(tokens, i - 1, "&")
-	{
-		return Option::Some(METHOD_TOKEN * 16 + DECLARATION);
-	}
-	if called {
-		let open = tokens.try_index(i + 1).or_panic().at - finder.source.start;
-		let mapped = mapping.apply(open);
-		let flags = if mapped is Some {
-			analysis.flags_at(finder.source.path, mapped as Some)
-		} else {
-			""
-		};
-		let modifiers = if flags == "trusted" {
-			TRUSTED
-		} else if flags == "ideal" {
-			IDEAL
-		} else {
-			0
-		};
-		return Option::Some(
-			(if after_dot { METHOD_TOKEN } else { FUNCTION_TOKEN }) * 16 + modifiers
-		);
-	}
-	if after_dot {
-		return Option::Some(PROPERTY_TOKEN * 16);
-	}
-	if token_is(tokens, i - 1, "::") || token_is(tokens, i + 1, "::") {
-		return Option::None();
-	}
-	let binder = binder_at(finder, binders, token.text, token.at)?;
-	let found = *finder.binders.try_index(binder).or_panic();
-	let node = *finder.evaluator.tree.nodes.try_index(found.node).or_panic();
-	let kind = if node.kind == LET || finder.binds(found.node) {
-		VARIABLE_TOKEN
-	} else {
-		PARAMETER_TOKEN
-	};
-	let declaring = token.at <= found.named && token.at + token.text.len >= found.named
-		|| node.kind != LET && token.at == node.at;
-	let modifiers = (if declaring { DECLARATION } else { 0 })
-		+ (if *mutated.try_index(binder).or_panic() { MUTABLE } else { 0 });
-	Option::Some(kind * 16 + modifiers)
 }
 
 fn token_is(tokens: &Vec<Token>, index: usize, text: str) -> bool {

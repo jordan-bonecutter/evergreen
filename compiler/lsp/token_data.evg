@@ -1,0 +1,50 @@
+use lsp::message::number;
+use std::json::value::Value;
+
+/// The LSP semantic token numbers for `text`, five to a token, each placed relative to the
+/// token before: `line` and `column` where that one began, `row` and `row_start` the line
+/// `scanned` has reached.
+type TokenData = struct {
+	text: str;
+	data: Vec<Value>;
+	line: usize;
+	column: usize;
+	row: usize;
+	row_start: usize;
+	scanned: usize;
+};
+
+impl TokenData {
+	fn over(text: str) -> Self {
+		Self {
+			text: text,
+			data: Vec<Value>::new(),
+			line: 0,
+			column: 0,
+			row: 0,
+			row_start: 0,
+			scanned: 0,
+		}
+	}
+
+	/// Adds the token `length` bytes long at `offset`, of `kind`: its type times 16 plus its
+	/// modifiers. Tokens come in the order of the text.
+	mut method& push(offset: usize, length: usize, kind: usize) {
+		while self.scanned < offset {
+			if self.text[self.scanned] == '\n' {
+				self.row += 1;
+				self.row_start = self.scanned + 1;
+			}
+			self.scanned += 1;
+		}
+		let character = offset - self.row_start;
+		let delta_line = self.row - self.line;
+		self.data.push(number(delta_line));
+		self.data.push(number(if delta_line == 0 { character - self.column } else { character }));
+		self.data.push(number(length));
+		self.data.push(number(kind / 16));
+		self.data.push(number(kind % 16));
+		self.line = self.row;
+		self.column = character;
+	}
+}

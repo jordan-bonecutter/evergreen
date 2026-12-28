@@ -21,14 +21,34 @@ use main::source::Source;
 use main::verifier::Verifier;
 use std::map::HashMap;
 
+/// Checks `root` as the editor's `documents` have it, writing to standard error what the
+/// check found, or stopping at the first error; with a `probe`, only what the prover knew
+/// there is written. The declarations around `spots`, errors already shown, are skipped.
 fn diagnose(root: &Root, documents: &Documents, spots: &Vec<Location>, probe: Option<Location>) {
-	let evaluator = root.evaluator();
-	for i in 0..documents.paths.len {
-		evaluator.modules.unsaved.insert(
-			documents.paths[i],
-			documents.texts.try_index(i).or_panic().as_str(),
-		);
+	let evaluator = loaded(root, documents);
+	let lowering = Lowering::new(&mut evaluator);
+	lowering.watch.on = true;
+	skip(&mut lowering, spots, probe);
+	if root.kind == Root::PROGRAM {
+		enter_main(&mut lowering, root.path);
 	}
+	let check = Check::new(&mut lowering);
+	check.all();
+	let proofs = Proofs::closed();
+	let verifier = Verifier::new(&mut lowering, &mut check.borrows, &mut proofs, Vec<usize>::new());
+	if probe is Some {
+		verifier.probe = absolute(verifier.lowering.typing.evaluator, &(probe as Some));
+		verifier.all();
+		return;
+	}
+	verifier.all();
+	eprint(findings(&mut lowering, &check.borrows, documents));
+}
+
+/// An evaluator holding `root`'s files, the open ones as the editor has them.
+fn loaded(root: &Root, documents: &Documents) -> Evaluator {
+	let evaluator = root.evaluator();
+	documents.lend(&mut evaluator);
 	if root.kind == Root::LIBRARY {
 		let files = library_files(root, documents);
 		for i in 0..files.len {
@@ -44,8 +64,11 @@ fn diagnose(root: &Root, documents: &Documents, spots: &Vec<Location>, probe: Op
 			evaluator.load(documents.paths[i], 0);
 		}
 	}
-	let lowering = Lowering::new(&mut evaluator);
-	lowering.watch.on = true;
+	evaluator
+}
+
+/// Marks the declarations around `spots` skipped, but not the one around `probe`.
+fn skip(lowering: &mut Lowering, spots: &Vec<Location>, probe: Option<Location>) {
 	let probed: Option<usize> = if probe is Some {
 		enclosing(lowering.typing.evaluator, &(probe as Some))
 	} else {
@@ -57,25 +80,16 @@ fn diagnose(root: &Root, documents: &Documents, spots: &Vec<Location>, probe: Op
 			lowering.watch.skipped.push(skipped as Some);
 		}
 	}
-	if root.kind == Root::PROGRAM {
-		let program = lowering.typing.evaluator.load(root.path, 0);
-		lowering.typing.evaluator.preload(program);
-		let main = lowering.typing.evaluator.function_named(program, "main", 0);
-		if main is Some {
-			lowering.start(entered(&mut lowering, main as Some));
-		}
+}
+
+/// Starts lowering at the `main` of the program at `path`, when it has one.
+fn enter_main(lowering: &mut Lowering, path: str) {
+	let program = lowering.typing.evaluator.load(path, 0);
+	lowering.typing.evaluator.preload(program);
+	let main = lowering.typing.evaluator.function_named(program, "main", 0);
+	if main is Some {
+		lowering.start(entered(lowering, main as Some));
 	}
-	let check = Check::new(&mut lowering);
-	check.all();
-	let proofs = Proofs::closed();
-	let verifier = Verifier::new(&mut lowering, &mut check.borrows, &mut proofs, Vec<usize>::new());
-	if probe is Some {
-		verifier.probe = absolute(verifier.lowering.typing.evaluator, &(probe as Some));
-		verifier.all();
-		return;
-	}
-	verifier.all();
-	eprint(findings(&mut lowering, &check.borrows, documents));
 }
 
 fn absolute(evaluator: &Evaluator, spot: &Location) -> usize {

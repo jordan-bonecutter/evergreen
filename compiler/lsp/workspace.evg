@@ -15,7 +15,26 @@ use std::str::is_space;
 
 const MOST = 256;
 
+/// The LSP workspace symbols matching `query`, best first, in every file of the roots
+/// checked so far.
 fn workspace_symbols(verdicts: &Vec<Verdict>, query: str, documents: &Documents) -> Value {
+	let files = searched_files(verdicts, documents);
+	let ranked = Vec<Ranked>::new();
+	for i in 0..files.len {
+		let text = documents.contents(files[i]);
+		declared_in(files[i], text.as_str(), query, &mut ranked);
+	}
+	ranked.sort_by(Ranked::before);
+	let shown = Vec<Value>::new();
+	for i in 0..usize::min(ranked.len, MOST) {
+		shown.push((ranked.try_index(i) as Some).shown.clone());
+	}
+	Value::List(shown)
+}
+
+/// The Evergreen files under the homes and programs of the roots checked so far, or under
+/// the editor's homes before any root is.
+fn searched_files(verdicts: &Vec<Verdict>, documents: &Documents) -> Vec<str> {
 	let files = Vec<str>::new();
 	let directories = Vec<str>::new();
 	for i in 0..verdicts.len {
@@ -39,17 +58,7 @@ fn workspace_symbols(verdicts: &Vec<Verdict>, query: str, documents: &Documents)
 	}
 	files.sort();
 	files.dedup();
-	let ranked = Vec<Ranked>::new();
-	for i in 0..files.len {
-		let text = documents.contents(files[i]);
-		declared_in(files[i], text.as_str(), query, &mut ranked);
-	}
-	ranked.sort_by(Ranked::before);
-	let shown = Vec<Value>::new();
-	for i in 0..usize::min(ranked.len, MOST) {
-		shown.push((ranked.try_index(i) as Some).shown.clone());
-	}
-	Value::List(shown)
+	files
 }
 
 fn declared_in(path: str, text: str, query: str, ranked: &mut Vec<Ranked>) {

@@ -35,4 +35,26 @@ impl Run {
 		}
 		false
 	}
+
+	/// Adds `report` on the root being checked and, when it stopped in a file the editor does
+	/// not show, its mirror at the top of each open file the root leads to; false when the
+	/// run had already reported that place.
+	mut method& record(report: &Report) -> bool {
+		for i in 0..self.reports.len {
+			if self.reports[i].location.same_place(&report.location) {
+				return false;
+			}
+		}
+		self.reports.push(report.clone());
+		let root = self.roots.try_index(self.at).or_panic();
+		if root.kind == Root::LIBRARY || self.snapshot.text(report.location.path) is Some {
+			return true;
+		}
+		for i in 0..usize::max(root.leads.len, 1) {
+			self.reports.push(
+				report.mirrored(if root.leads.len == 0 { root.path } else { root.leads[i] })
+			);
+		}
+		true
+	}
 }

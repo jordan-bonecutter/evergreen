@@ -1,14 +1,14 @@
 use lsp::analysis::Analysis;
+use lsp::call_sites::CallSites;
+use lsp::call_sites::hierarchy_item;
 use lsp::documents::Documents;
 use lsp::finder::Finder;
 use lsp::location::Location;
-use lsp::message::number;
 use lsp::references::References;
 use lsp::root::Root;
 use lsp::scan::is_word_byte;
 use lsp::scan::scan;
 use lsp::spot::Spot;
-use lsp::uri::uri_of;
 use lsp::workspace::keyword;
 use lsp::workspace::trimmed_start;
 use lsp::workspace::word_after;
@@ -17,8 +17,6 @@ use main::node::FUNCTION;
 use main::node::Function;
 use std::fs::read_file;
 use std::json::value::Value;
-
-const FUNCTION_KIND: usize = 12;
 
 fn prepare_calls(finder: &mut Finder, at: usize, analysis: &Analysis) -> Value {
 	let target = finder.target_at(at, analysis);
@@ -34,6 +32,8 @@ fn prepare_calls(finder: &mut Finder, at: usize, analysis: &Analysis) -> Value {
 	)
 }
 
+/// The LSP incoming calls of the function named at `at`: every function that calls it,
+/// with where.
 fn incoming_calls(
 	finder: &mut Finder,
 	at: usize,
@@ -47,76 +47,33 @@ fn incoming_calls(
 	}
 	let references = found as Some;
 	let places = references.everywhere(finder, analysis, documents, root);
-	let callers = Vec<Location>::new();
-	let names = Vec<str>::new();
-	let sites = Vec<Vec<Value>>::new();
+	let callers = CallSites::new();
 	for i in 0..places.len {
 		let place = places[i];
 		if !place.same_place(&references.wanted) {
 			let text = documents.contents(place.path).leak().as_str();
 			let header = header_before(text, place.offset_in(text));
 			if header is Some {
-				let caller = Location::within(
-					place.path,
-					text,
-					header as Some,
-					word_after(text.try_after(header as Some).or_panic(), 0).len,
-				);
-				let known = Option<usize>::None();
-				for j in 0..callers.len {
-					if callers[j].same_place(&caller) {
-						known = Option<usize>::Some(j);
-					}
-				}
-				if known is None {
-					callers.push(caller);
-					names.push(word_after(text.try_after(header as Some).or_panic(), 0));
-					sites.push(Vec<Value>::new());
-					known = Option<usize>::Some(callers.len - 1);
-				}
-				sites.try_index(known as Some).or_panic().push(place.range());
+				let name = word_after(text.try_after(header as Some).or_panic(), 0);
+				let caller = Location::within(place.path, text, header as Some, name.len);
+				callers.add(caller, name, place.range());
 			}
 		}
 	}
-	let shown = Vec<Value>::new();
-	for i in 0..callers.len {
-		shown.push(
-			Value::object()
-				.with(
-					"from",
-					hierarchy_item(*names.try_index(i).or_panic(), callers.try_index(i) as Some),
-				)
-				.with("fromRanges", Value::List(sites.try_index(i).or_panic().clone()))
-		);
-	}
-	Value::List(shown)
+	callers.calls("from")
 }
 
+/// The LSP outgoing calls of the function named at `at`: every function its body calls,
+/// with where.
 fn outgoing_calls(finder: &mut Finder, at: usize, analysis: &Analysis) -> Value {
-	let target = finder.target_at(at, analysis);
-	if target is None || (target as Some).is_module() || !finder.holds((target as Some).node) {
+	let opening = body_start(finder, at, analysis);
+	if opening is None {
 		return Value::list();
 	}
-	let found = *finder.evaluator.tree.nodes.try_index((target as Some).node).or_panic();
-	if found.kind != FUNCTION {
-		return Value::list();
-	}
-	let body = *finder.evaluator.tree.nodes
-		.try_index(
-			finder.evaluator.tree.declarations
-				.try_index(Function::of(&found).declaration)
-				.or_panic().body
-		)
-		.or_panic();
-	if body.kind != BLOCK {
-		return Value::list();
-	}
-	let start = body.at - finder.source.start;
+	let start = opening as Some;
 	let end = scan(finder.live, start + 1, "");
 	let mapping = analysis.mapping(finder.source.path, finder.live);
-	let callees = Vec<Location>::new();
-	let names = Vec<str>::new();
-	let sites = Vec<Vec<Value>>::new();
+	let callees = CallSites::new();
 	for open in start..end {
 		let mapped: Option<usize> = if finder.live[open] == '(' {
 			mapping.apply(open)
@@ -129,45 +86,48 @@ fn outgoing_calls(finder: &mut Finder, at: usize, analysis: &Analysis) -> Value 
 			Option::None()
 		};
 		if spot is Some {
-			let text = read_file((spot as Some).path).or(String::new()).leak().as_str();
-			let opened = documents_text(analysis, (spot as Some).path, text);
-			let name_at = name_after_keyword(opened, (spot as Some).at);
-			let name = word_after(opened.try_after(name_at).or_panic(), 0);
-			let callee = Location::within((spot as Some).path, opened, name_at, name.len);
-			let known = Option<usize>::None();
-			for j in 0..callees.len {
-				if callees[j].same_place(&callee) {
-					known = Option<usize>::Some(j);
-				}
-			}
-			if known is None {
-				callees.push(callee);
-				names.push(name);
-				sites.push(Vec<Value>::new());
-				known = Option<usize>::Some(callees.len - 1);
-			}
 			let word = open;
 			while word > 0 && is_word_byte(finder.live, word - 1) {
 				word -= 1;
 			}
-			sites
-				.try_index(known as Some)
-				.or_panic()
-				.push(Location::within(finder.source.path, finder.live, word, open - word).range());
+			let site = Location::within(finder.source.path, finder.live, word, open - word).range();
+			add_callee(&mut callees, analysis, spot as Some, site);
 		}
 	}
-	let shown = Vec<Value>::new();
-	for i in 0..callees.len {
-		shown.push(
-			Value::object()
-				.with(
-					"to",
-					hierarchy_item(*names.try_index(i).or_panic(), callees.try_index(i) as Some),
-				)
-				.with("fromRanges", Value::List(sites.try_index(i).or_panic().clone()))
-		);
+	callees.calls("to")
+}
+
+/// Where in the file the block body of the function named at `at` opens, when the file
+/// declares that function.
+fn body_start(finder: &mut Finder, at: usize, analysis: &Analysis) -> Option<usize> {
+	let target = finder.target_at(at, analysis)?;
+	if target.is_module() || !finder.holds(target.node) {
+		return Option::None();
 	}
-	Value::List(shown)
+	let found = *finder.evaluator.tree.nodes.try_index(target.node).or_panic();
+	if found.kind != FUNCTION {
+		return Option::None();
+	}
+	let body = *finder.evaluator.tree.nodes
+		.try_index(
+			finder.evaluator.tree.declarations
+				.try_index(Function::of(&found).declaration)
+				.or_panic().body
+		)
+		.or_panic();
+	if body.kind != BLOCK {
+		return Option::None();
+	}
+	Option::Some(body.at - finder.source.start)
+}
+
+/// Adds a call met at `site` to the function declared at `spot`.
+fn add_callee(callees: &mut CallSites, analysis: &Analysis, spot: Spot, site: Value) {
+	let text = read_file(spot.path).or(String::new()).leak().as_str();
+	let opened = documents_text(analysis, spot.path, text);
+	let name_at = name_after_keyword(opened, spot.at);
+	let name = word_after(opened.try_after(name_at).or_panic(), 0);
+	callees.add(Location::within(spot.path, opened, name_at, name.len), name, site);
 }
 
 fn documents_text(analysis: &Analysis, path: str, fallback: str) -> str {
@@ -210,14 +170,4 @@ fn header_before(text: str, at: usize) -> Option<usize> {
 		end = if start == 0 { 0 } else { start - 1 };
 	}
 	Option::None()
-}
-
-/// The LSP `CallHierarchyItem` for the function `name` declared at `place`.
-fn hierarchy_item(name: str, place: &Location) -> Value {
-	Value::object()
-		.with("name", Value::text(name))
-		.with("kind", number(FUNCTION_KIND))
-		.with("uri", Value::text(uri_of(place.path).as_str()))
-		.with("range", place.range())
-		.with("selectionRange", place.range())
 }

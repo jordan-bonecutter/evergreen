@@ -4,7 +4,6 @@ use lsp::mentions::word_end;
 use lsp::pairing::Pairing;
 use lsp::reached::Reached;
 use lsp::root::serving;
-use lsp::scan::is_word_byte;
 use lsp::scan::word_position;
 use main::directory::evergreen_files_in;
 use main::packages::defines_main;
@@ -194,6 +193,7 @@ impl Imports {
 		mention
 	}
 
+	/// Reaches the file the `use` path `mention` names, from the program in `program`.
 	mut method& enter(mention: str, program: str, pairing: Pairing, reached: &mut Reached) {
 		let first = head(mention);
 		let directory = program;
@@ -208,6 +208,13 @@ impl Imports {
 			directory = join(top, pairing.platform);
 		}
 		let rest = if is_shared(first) || first == "main" { tail(mention) } else { mention };
+		self.descend(first, rest, directory, top, reached);
+	}
+
+	/// Follows the path `rest` down from `directory`, reaching the file it ends in or the file
+	/// declaring its item; under a machine or platform `top`, a name not found is reported
+	/// missing as `first::name`.
+	mut method& descend(first: str, rest: str, directory: str, top: str, reached: &mut Reached) {
 		while rest.len != 0 && rest != "*" {
 			let found = self.looked(directory, head(rest), top);
 			if found is None {

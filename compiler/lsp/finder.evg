@@ -52,47 +52,18 @@ type Finder = struct {
 };
 
 impl Finder {
+	/// The file at `path` parsed from `loaded` into the evaluator of `root`, the other open
+	/// files as the editor has them, while `live` is the text the editor shows.
 	fn open(path: str, loaded: str, live: str, documents: &Documents, root: &Root) -> Self {
 		let evaluator = root.evaluator();
-		for i in 0..documents.paths.len {
-			evaluator.modules.unsaved.insert(
-				documents.paths[i],
-				documents.texts.try_index(i).or_panic().as_str(),
-			);
-		}
+		documents.lend(&mut evaluator);
 		let nodes = evaluator.tree.nodes.len;
 		let declarations = evaluator.tree.declarations.len;
 		let start = evaluator.modules.sources.add(path, loaded);
-		let lexer = Lexer {
-			sources: &evaluator.modules.sources,
-			text: loaded,
-			start: start,
-			tokens: Vec<Token>::new(),
-			docs: Vec<DocComment>::new(),
-		};
-		lexer.all();
-		let parser = Parser {
-			sources: &evaluator.modules.sources,
-			tree: &mut evaluator.tree,
-			tokens: lexer.tokens,
-			docs: lexer.docs,
-			doc: 0,
-			at: 0,
-			angled: false,
-			fielding: false,
-			ideal: false,
-			bodiless: false,
-			idealized: false,
-			apart: false,
-			holed: false,
-			origins: Vec<usize>::new(),
-			marks: Marks::off(),
-			cfg: Option<Cfg>::Some(Cfg::of(&evaluator.modules.roots)),
-		};
-		let items = parser.file();
+		let items = parsed_items(&mut evaluator, start, loaded);
 		let table = evaluator.scopes.table(&evaluator.tree, items, false);
 		let module = evaluator.scopes.open(0, table);
-		evaluator.modules.by_path.insert(path, module);
+		evaluator.modules.insert(path, module);
 		evaluator.modules.packages.paths.insert(module, path);
 		let source = *evaluator.modules.sources.files.last();
 		let node_count = evaluator.tree.nodes.len - nodes;
@@ -233,7 +204,7 @@ impl Finder {
 	}
 
 	/// Where the type of the value at `at` is declared.
-	mut method& type_definition(at: usize, analysis: &Analysis) -> Option<Location> {
+	mut method& type_definition(at: usize, analysis: &Analysis) -> Vec<Location> {
 		let probes = self.probes(at);
 		for i in 0..probes.len {
 			let mapped = self.probed(probes[i], analysis);
@@ -253,10 +224,10 @@ impl Finder {
 				Option::None()
 			};
 			if found is Some {
-				return Option::Some(self.location(found as Some));
+				return Vec<Location>::filled(self.location(found as Some), 1);
 			}
 		}
-		Option::None()
+		Vec<Location>::new()
 	}
 
 	mut method& target_at(at: usize, analysis: &Analysis) -> Option<Target> {
@@ -1018,6 +989,7 @@ impl Finder {
 		self.member_in(body.node, name)
 	}
 
+	/// The type declaration `start` comes to, through constants, names and type functions.
 	mut method& resolve(start: Typed) -> Typed {
 		let shape = self.stripped(start);
 		if !shape.is_known() {
@@ -1038,6 +1010,13 @@ impl Finder {
 				self.resolve(Typed { node: (named as Some).node, env: 0 })
 			};
 		}
+		self.made(shape, found)
+	}
+
+	/// The type `shape` names when it is a call of an `ideal fn` that makes a type, or names
+	/// one: the tail of that function's body, resolved in a frame holding the call's
+	/// arguments.
+	mut method& made(shape: Typed, found: Node) -> Typed {
 		let template: Option<Target> = if found.kind == CALL {
 			self.path_target(Call::of(&found).callee)
 		} else {
@@ -1250,9 +1229,7 @@ impl Finder {
 	}
 
 	mut method& directory_target(directory: str) -> Option<Target> {
-		let listed = self.evaluator.modules.package_files(
-			self.evaluator.modules.roots.package_home(directory)
-		);
+		let listed = self.evaluator.package_files(self.evaluator.modules.roots.package_home(directory));
 		let files = Vec<str>::new();
 		for i in 0..listed.len {
 			if !defines_main(self.evaluator.unnoted_text_of(listed[i], 0)) {
@@ -1471,7 +1448,7 @@ impl Finder {
 	method& module_target(scope: usize) -> Target {
 		for i in 0..self.evaluator.modules.sources.files.len {
 			let file = self.evaluator.modules.sources.files[i];
-			let found = self.evaluator.modules.by_path.get(&file.path);
+			let found = self.evaluator.modules.get(&file.path);
 			if found is Some && *(found as Some) == scope {
 				return Target::module(file.start);
 			}
@@ -1481,7 +1458,7 @@ impl Finder {
 
 	method& scope_at(at: usize) -> usize {
 		let path = self.evaluator.modules.sources.file_at(at).path;
-		*self.evaluator.modules.by_path.get(&path).or_panic()
+		*self.evaluator.modules.get(&path).or_panic()
 	}
 
 	method& holds(node: usize) -> bool {
@@ -1583,4 +1560,35 @@ fn doc_text(text: str, from: usize) -> String {
 		shown.push('\n');
 	}
 	shown
+}
+
+/// The items of the file added to `evaluator` at `start`, parsed from `text`.
+fn parsed_items(evaluator: &mut Evaluator, start: usize, text: str) -> usize {
+	let lexer = Lexer {
+		sources: &evaluator.modules.sources,
+		text: text,
+		start: start,
+		tokens: Vec<Token>::new(),
+		docs: Vec<DocComment>::new(),
+	};
+	lexer.all();
+	let parser = Parser {
+		sources: &evaluator.modules.sources,
+		tree: &mut evaluator.tree,
+		tokens: lexer.tokens,
+		docs: lexer.docs,
+		doc: 0,
+		at: 0,
+		angled: false,
+		fielding: false,
+		ideal: false,
+		bodiless: false,
+		idealized: false,
+		apart: false,
+		holed: false,
+		origins: Vec<usize>::new(),
+		marks: Marks::off(),
+		cfg: Option<Cfg>::Some(Cfg::of(&evaluator.modules.roots)),
+	};
+	parser.file()
 }

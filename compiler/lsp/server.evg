@@ -16,7 +16,7 @@ use lsp::message::at;
 use lsp::message::flag_at;
 use lsp::message::text_at;
 use lsp::report::Report;
-use lsp::request::answer;
+use lsp::request::Request;
 use lsp::request::document_path;
 use lsp::root::Root;
 use lsp::run::Run;
@@ -121,28 +121,46 @@ impl Server {
 			return;
 		}
 		let name = (method as Some).as_str().or_panic();
-		let id = at(message, "id");
 		if name == "exit" {
 			exit(0);
 		}
 		if name == "initialize" {
-			self.progress = flag_at(message, "params.capabilities.window.workDoneProgress", false);
-			self.documents.snippets = flag_at(
-				message,
-				"params.capabilities.textDocument.completion.completionItem.snippetSupport",
-				false,
-			);
-			if flag_at(message, "params.capabilities.workspace.inlayHint.refreshSupport", false) {
-				self.refreshes.push("workspace/inlayHint/refresh");
-			}
-			if flag_at(
-				message,
-				"params.capabilities.workspace.semanticTokens.refreshSupport",
-				false,
-			) {
-				self.refreshes.push("workspace/semanticTokens/refresh");
-			}
+			self.initialize(message);
 		}
+		if self.synchronized(name, message) {
+			return;
+		}
+		let id = at(message, "id");
+		if id is Some {
+			let request = Request {
+				method: name,
+				message: message,
+				documents: &self.documents,
+				analysis: self.analysis_for(message),
+				verdicts: &self.verdicts,
+			};
+			send(reply((id as Some), request.answer()));
+		}
+	}
+
+	/// Notes what the editor's `initialize` says it can do: progress, snippets and refreshes.
+	mut method& initialize(message: &Value) {
+		self.progress = flag_at(message, "params.capabilities.window.workDoneProgress", false);
+		self.documents.snippets = flag_at(
+			message,
+			"params.capabilities.textDocument.completion.completionItem.snippetSupport",
+			false,
+		);
+		if flag_at(message, "params.capabilities.workspace.inlayHint.refreshSupport", false) {
+			self.refreshes.push("workspace/inlayHint/refresh");
+		}
+		if flag_at(message, "params.capabilities.workspace.semanticTokens.refreshSupport", false) {
+			self.refreshes.push("workspace/semanticTokens/refresh");
+		}
+	}
+
+	/// Follows the editor opening, changing or closing a file; whether `name` was one of those.
+	mut method& synchronized(name: str, message: &Value) -> bool {
 		if name == "textDocument/didOpen" {
 			let path = document_path(message);
 			self.documents.put(path, "{text_at(message, "params.textDocument.text")}");
@@ -156,20 +174,10 @@ impl Server {
 			self.schedule(path, DEBOUNCE);
 		} else if name == "textDocument/didClose" {
 			self.documents.close(document_path(message));
-		} else if id is Some {
-			send(
-				reply(
-					(id as Some),
-					answer(
-						name,
-						message,
-						&self.documents,
-						self.analysis_for(message),
-						&self.verdicts,
-					),
-				)
-			);
+		} else {
+			return false;
 		}
+		true
 	}
 
 	method& analysis_for(message: &Value) -> &Analysis {
@@ -269,62 +277,68 @@ impl Server {
 		}
 		let ended = run.child.end();
 		if run.finding {
-			run.finding = false;
-			let before = self.told.take();
-			let told = kept(&mut before, ended.or(String::new()));
-			self.told = before;
-			let found = Root::all_in(told.as_str());
-			if run.roots.len == 0 {
-				self.renew(&run.focuses);
-				run.complete = found.len == 0;
-			} else {
-				run.complete = true;
-				if found.len != 0 {
-					self.forget(&run.focuses, &found);
-					self.publish(run.roots.last());
-				}
-			}
-			for i in 0..found.len {
-				self.adopt(found.try_index(i) as Some);
-				run.extend((found.try_index(i) as Some).clone());
-			}
-			self.report_progress(&run);
-			self.attempt(run);
-			return;
+			self.found(run, ended.or(String::new()));
+		} else if ended is Ok {
+			self.passed(run, ended as Ok);
+		} else {
+			self.failed(run, ended as Err);
 		}
+	}
+
+	/// Takes the roots the finding child `told` of, then checks the first of them.
+	mut method& found(run: Run, told: String) {
+		run.finding = false;
+		let before = self.told.take();
+		let spelled = kept(&mut before, told);
+		self.told = before;
+		let found = Root::all_in(spelled.as_str());
+		if run.roots.len == 0 {
+			self.renew(&run.focuses);
+			run.complete = found.len == 0;
+		} else {
+			run.complete = true;
+			if found.len != 0 {
+				self.forget(&run.focuses, &found);
+				self.publish(run.roots.last());
+			}
+		}
+		for i in 0..found.len {
+			self.adopt(found.try_index(i) as Some);
+			run.extend((found.try_index(i) as Some).clone());
+		}
+		self.report_progress(&run);
+		self.attempt(run);
+	}
+
+	/// The run's root checked to the end, `output` the analysis it wrote: its verdict is
+	/// final, and the next root is checked.
+	mut method& passed(run: Run, output: String) {
 		let root = run.roots.try_index(run.at).or_panic();
 		let verdict = self.verdict_of(root);
 		verdict.fresh = true;
-		if ended is Ok {
-			verdict.finished = true;
-			verdict.reports = run.reports.take();
-			if root.leads.len != 0 {
-				let analysis = Analysis::of(run.snapshot.clone(), ended as Ok);
-				for i in 0..verdict.reports.len {
-					analysis.spots.push(verdict.reports[i].location);
-				}
-				verdict.analysis = analysis;
-				self.refresh();
+		verdict.finished = true;
+		verdict.reports = run.reports.take();
+		if root.leads.len != 0 {
+			let analysis = Analysis::of(run.snapshot.clone(), output);
+			for i in 0..verdict.reports.len {
+				analysis.spots.push(verdict.reports[i].location);
 			}
-			self.publish(root);
-			self.next(run);
-			return;
+			verdict.analysis = analysis;
+			self.refresh();
 		}
-		let report = Report::parse((ended as Err).leak().as_str(), root.path, &run.snapshot);
-		let repeated = false;
-		for i in 0..run.reports.len {
-			repeated = repeated || run.reports[i].location.same_place(&report.location);
-		}
-		if !repeated {
-			run.reports.push(report.clone());
-			if root.kind != Root::LIBRARY && run.snapshot.text(report.location.path) is None {
-				for i in 0..usize::max(root.leads.len, 1) {
-					run.reports.push(
-						report.mirrored(if root.leads.len == 0 { root.path } else { root.leads[i] })
-					);
-				}
-			}
-		}
+		self.publish(root);
+		self.next(run);
+	}
+
+	/// The run's root stopped at the error `errors` describes: it is shown, and the root is
+	/// checked again past it until the errors repeat or run out.
+	mut method& failed(run: Run, errors: String) {
+		let path = run.roots.try_index(run.at).or_panic().path;
+		let report = Report::parse(errors.leak().as_str(), path, &run.snapshot);
+		let repeated = !run.record(&report);
+		let root = run.roots.try_index(run.at).or_panic();
+		let verdict = self.verdict_of(root);
+		verdict.fresh = true;
 		verdict.reports = run.reports.clone();
 		self.publish(root);
 		if repeated

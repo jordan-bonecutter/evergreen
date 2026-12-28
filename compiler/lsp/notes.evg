@@ -1,7 +1,6 @@
 use lsp::documents::Documents;
 use lsp::finder::doc_text;
 use lsp::receiver::key_of;
-use lsp::scan::scan;
 use lsp::scan::word_position;
 use main::borrows::Borrows;
 use main::declaration::Declaration;
@@ -13,7 +12,6 @@ use main::slot::Slot;
 use main::spelled::spelled;
 use main::tree::Tree;
 use main::type_info::TypeInfo;
-use main::value::Value;
 use std::map::HashMap;
 
 const REACH = 1;
@@ -42,9 +40,7 @@ impl Notes {
 
 	method& watched(at: usize) -> bool {
 		at != 0
-			&& self.documents.find(
-				self.lowering.typing.evaluator.modules.sources.file_at(at).path
-			) is Some
+			&& self.documents.find(self.lowering.typing.evaluator.modules.sources.file_at(at).path) is Some
 	}
 
 	method& place(at: usize) -> String {
@@ -170,63 +166,88 @@ impl Notes {
 		reached
 	}
 
+	/// Lists the methods and computed constants of the member table `scope` under `key`, the
+	/// type that shows as `shown`, adding the types they result in to `reached`.
 	mut method& scope_members(key: str, shown: str, scope: usize, reached: &mut Vec<usize>) {
 		let held = *self.lowering.typing.evaluator.scopes.all.try_index(scope).or_panic();
 		let list = self.lowering.typing.evaluator.scopes.tables
 			.try_index(held.table)
 			.or_panic().list;
 		for i in 0..self.lowering.typing.evaluator.tree.count(list) {
-			let declaration = self.method(self.lowering.typing.evaluator.tree.item(list, i));
-			let header = if declaration is Some {
-				self.header((declaration as Some).at)
-			} else {
-				Option::None()
-			};
-			if header is Some {
-				let declared = (declaration as Some);
-				let signature = self.instantiated(scope, shown, (header as Some).as_str());
-				let slot = *self.lowering.typing.evaluator.scopes.slots
-					.try_index(held.slots + i)
-					.or_panic();
-				let result = self.result_of(slot);
-				let written = key_of(returned(signature.as_str()));
-				if result != 0 {
-					reached.push(result);
-				}
-				let resulting = if result != 0
-					&& self.lowering.typing.show(self.bottom(result)).as_str() == written.as_str()
-				{
-					self.key(self.bottom(result)).into()
-				} else {
-					written
-				};
-				self.member(
-					key,
-					"method\t{declared.name}\t{resulting}\t{signature}\t{self.place(declared.at)}\t{self.doc(declared.at)}",
-				);
-			}
 			let item = self.lowering.typing.evaluator.tree.item(list, i);
-			let constant = self.computed(item);
-			if constant is Some {
-				let at = self.lowering.typing.evaluator.tree.nodes.try_index(item).or_panic().at;
-				let written = self.header(at);
-				let slot = *self.lowering.typing.evaluator.scopes.slots
-					.try_index(held.slots + i)
-					.or_panic();
-				let result = self.result_of(slot);
-				if result != 0 {
-					reached.push(result);
-				}
-				let resulting = if result != 0 { self.key(self.bottom(result)) } else { "" };
-				if written is Some {
-					let name = constant.or_panic();
-					let signature = self.instantiated(scope, shown, (written as Some).as_str());
-					self.member(
-						key,
-						"method\t{name}\t{resulting}\t{signature}\t{self.place(at)}\t{self.doc(at)}",
-					);
-				}
-			}
+			let slot = *self.lowering.typing.evaluator.scopes.slots
+				.try_index(held.slots + i)
+				.or_panic();
+			let result = self.result_of(slot);
+			self.method_member(key, shown, scope, item, result, reached);
+			self.constant_member(key, shown, scope, item, result, reached);
+		}
+	}
+
+	/// Lists `item` under `key` when it is a method, its `result` filed under its own key when
+	/// the signature names the type the compiler gave, and adds that type to `reached`.
+	mut method& method_member(
+		key: str,
+		shown: str,
+		scope: usize,
+		item: usize,
+		result: usize,
+		reached: &mut Vec<usize>,
+	) {
+		let declaration = self.method(item);
+		if declaration is None {
+			return;
+		}
+		let declared = declaration as Some;
+		let header = self.header(declared.at);
+		if header is None {
+			return;
+		}
+		if result != 0 {
+			reached.push(result);
+		}
+		let signature = self.instantiated(scope, shown, (header as Some).as_str());
+		let written = key_of(returned(signature.as_str()));
+		let resulting = if result != 0
+			&& self.lowering.typing.show(self.bottom(result)).as_str() == written.as_str()
+		{
+			self.key(self.bottom(result)).into()
+		} else {
+			written
+		};
+		self.member(
+			key,
+			"method\t{declared.name}\t{resulting}\t{signature}\t{self.place(declared.at)}\t{self.doc(declared.at)}",
+		);
+	}
+
+	/// Lists `item` under `key` when it is a constant computed by a call, as a method
+	/// without arguments, and adds the type of its `result` to `reached`.
+	mut method& constant_member(
+		key: str,
+		shown: str,
+		scope: usize,
+		item: usize,
+		result: usize,
+		reached: &mut Vec<usize>,
+	) {
+		let constant = self.computed(item);
+		if constant is None {
+			return;
+		}
+		if result != 0 {
+			reached.push(result);
+		}
+		let at = self.lowering.typing.evaluator.tree.nodes.try_index(item).or_panic().at;
+		let written = self.header(at);
+		let resulting = if result != 0 { self.key(self.bottom(result)) } else { "" };
+		if written is Some {
+			let name = constant.or_panic();
+			let signature = self.instantiated(scope, shown, (written as Some).as_str());
+			self.member(
+				key,
+				"method\t{name}\t{resulting}\t{signature}\t{self.place(at)}\t{self.doc(at)}",
+			);
 		}
 	}
 
@@ -312,21 +333,12 @@ impl Notes {
 		Option::Some(declared)
 	}
 
+	/// The signature of the function or constant declared at `at`, on one line with single
+	/// spaces, or nothing when no function or constant is declared there.
 	method& header(at: usize) -> Option<String> {
 		let file = self.lowering.typing.evaluator.modules.sources.file_at(at);
-		let text = file.text;
-		let shown = String::new();
-		let i = at - file.start;
-		while text.try_after(i).or("").starts_with("#[") {
-			while i < text.len && text[i] != ']' {
-				i += 1;
-			}
-			i += 1;
-			while i < text.len && (text[i] == ' ' || text[i] == '\n' || text[i] == '\t') {
-				i += 1;
-			}
-		}
-		let rest = text.try_after(i).or("");
+		let start = past_attributes(file.text, at - file.start);
+		let rest = file.text.try_after(start).or("");
 		if !rest.starts_with("fn ")
 			&& !rest.starts_with("method")
 			&& !rest.starts_with("mut method")
@@ -335,50 +347,7 @@ impl Notes {
 		{
 			return Option::None();
 		}
-		let assigned = rest.starts_with("const ");
-		let depth: usize = 0;
-		let space = false;
-		let comma = false;
-		while i < text.len {
-			let byte = text[i];
-			let lone = !assigned && byte == '=' && is_space(text, i + 1) && is_space(text, i - 1);
-			if depth == 0
-				&& (byte == '{'
-					|| byte == ';'
-					|| lone
-					|| starts_word(text, i, "where")
-					|| starts_word(text, i, "ensures")
-					|| starts_word(text, i, "by"))
-			{
-				break;
-			}
-			if byte == '(' || byte == '[' {
-				depth += 1;
-			} else if (byte == ')' || byte == ']') && depth > 0 {
-				depth -= 1;
-			}
-			let closing = byte == ')' || byte == ']';
-			if byte == ' ' || byte == '\n' || byte == '\t' {
-				space = true;
-			} else if byte == ',' {
-				comma = true;
-			} else {
-				let opened = shown.len() != 0
-					&& (shown.as_str()[shown.len() - 1] == '('
-						|| shown.as_str()[shown.len() - 1] == '[');
-				if comma && !closing {
-					shown.push(',');
-				}
-				if (space || comma) && shown.len() != 0 && !closing && !opened {
-					shown.push(' ');
-				}
-				space = false;
-				comma = false;
-				shown.push(byte);
-			}
-			i += 1;
-		}
-		Option::Some(shown)
+		Option::Some(one_line(file.text, start, rest.starts_with("const ")))
 	}
 
 	method& instantiated(scope: usize, key: str, header: str) -> String {
@@ -636,4 +605,75 @@ fn returned(signature: str) -> str {
 
 fn is_space(text: str, at: usize) -> bool {
 	at < text.len && (text[at] == ' ' || text[at] == '\n' || text[at] == '\t')
+}
+
+/// Whether the signature stops at `i`, outside brackets: at a body, a `;`, a contract or,
+/// unless it is a constant's (`assigned`), a lone `=`.
+fn ends_signature(text: str, i: usize, assigned: bool) -> bool where i < text.len {
+	let byte = text[i];
+	let lone = !assigned && byte == '=' && is_space(text, i + 1) && is_space(text, i - 1);
+	byte == '{'
+		|| byte == ';'
+		|| lone
+		|| starts_word(text, i, "where")
+		|| starts_word(text, i, "ensures")
+		|| starts_word(text, i, "by")
+}
+
+/// Where the declaration at `at` starts, past any `#[...]` attributes.
+fn past_attributes(text: str, at: usize) -> usize {
+	let i = at;
+	while text.try_after(i).or("").starts_with("#[") {
+		while i < text.len && text[i] != ']' {
+			i += 1;
+		}
+		i += 1;
+		while i < text.len && (text[i] == ' ' || text[i] == '\n' || text[i] == '\t') {
+			i += 1;
+		}
+	}
+	i
+}
+
+/// The declaration's signature from `from` up to its body, contract or `;`, on one line:
+/// spaces and line breaks squeezed to one space, none just inside brackets, one after each
+/// comma. A constant (`assigned`) keeps its `=`.
+fn one_line(text: str, from: usize, assigned: bool) -> String {
+	let shown = String::new();
+	let i = from;
+	let depth: usize = 0;
+	let space = false;
+	let comma = false;
+	while i < text.len {
+		let byte = text[i];
+		if depth == 0 && ends_signature(text, i, assigned) {
+			break;
+		}
+		if byte == '(' || byte == '[' {
+			depth += 1;
+		} else if (byte == ')' || byte == ']') && depth > 0 {
+			depth -= 1;
+		}
+		let closing = byte == ')' || byte == ']';
+		if byte == ' ' || byte == '\n' || byte == '\t' {
+			space = true;
+		} else if byte == ',' {
+			comma = true;
+		} else {
+			let opened = shown.len() != 0
+				&& (shown.as_str()[shown.len() - 1] == '('
+					|| shown.as_str()[shown.len() - 1] == '[');
+			if comma && !closing {
+				shown.push(',');
+			}
+			if (space || comma) && shown.len() != 0 && !closing && !opened {
+				shown.push(' ');
+			}
+			space = false;
+			comma = false;
+			shown.push(byte);
+		}
+		i += 1;
+	}
+	shown
 }

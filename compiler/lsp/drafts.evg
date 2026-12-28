@@ -1,0 +1,73 @@
+use lsp::message::at;
+use lsp::message::count_at;
+use std::json::value::Value;
+
+/// The texts to try when the editor's text cannot answer the request: the cursor's line
+/// closed where the cursor stands, then the cursor's line blanked out.
+fn repairs(message: &Value, live: str) -> Vec<String> {
+	let found = Vec<String>::new();
+	let line = at(message, "params.position.line");
+	let character = at(message, "params.position.character");
+	let row = count_at(message, "params.position.line");
+	if line is Some && character is Some {
+		found.push(patched(live, row, count_at(message, "params.position.character")));
+	}
+	if line is Some {
+		found.push(blanked(live, row));
+	}
+	found
+}
+
+fn patched(text: str, line: usize, character: usize) -> String {
+	let start: usize = 0;
+	let row: usize = 0;
+	while row < line && start < text.len {
+		if text[start] == '\n' {
+			row += 1;
+		}
+		start += 1;
+	}
+	let end = start;
+	while end < text.len && text[end] != '\n' {
+		end += 1;
+	}
+	let cursor = usize::min(start + character, end);
+	let before = text.try_slice(start, cursor).or_panic();
+	let result = String::new();
+	result.push_str(text.try_slice(0, cursor).or_panic());
+	if before.ends_with(".") || before.ends_with(":") {
+		result.push('_');
+	}
+	result.push_str(closers(before).as_str());
+	result.push(';');
+	result.push_str(text.try_after(end).or_panic());
+	result
+}
+
+fn closers(line: str) -> String {
+	let open = Vec<u8>::new();
+	for i in 0..line.len {
+		if line[i] == '(' || line[i] == '[' {
+			open.push(line[i]);
+		} else if (line[i] == ')' || line[i] == ']') && open.len != 0 {
+			open.pop();
+		}
+	}
+	let result = String::new();
+	while open.len != 0 {
+		result.push(if (open.pop() as Some) == '(' { ')' } else { ']' });
+	}
+	result
+}
+
+fn blanked(text: str, line: usize) -> String {
+	let result = String::new();
+	let row: usize = 0;
+	for i in 0..text.len {
+		if text[i] == '\n' {
+			row += 1;
+		}
+		result.push(if row == line && text[i] != '\n' { ' ' } else { text[i] });
+	}
+	result
+}

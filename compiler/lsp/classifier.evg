@@ -1,0 +1,97 @@
+use lsp::analysis::Analysis;
+use lsp::chains::Chains;
+use lsp::finder::Finder;
+use lsp::mapping::Mapping;
+use lsp::tokens::DECLARATION;
+use lsp::tokens::FUNCTION_TOKEN;
+use lsp::tokens::IDEAL;
+use lsp::tokens::METHOD_TOKEN;
+use lsp::tokens::MUTABLE;
+use lsp::tokens::PARAMETER_TOKEN;
+use lsp::tokens::PROPERTY_TOKEN;
+use lsp::tokens::TRUSTED;
+use lsp::tokens::VARIABLE_TOKEN;
+use lsp::tokens::binder_at;
+use lsp::tokens::token_is;
+use main::node::LET;
+use main::token::Token;
+
+/// What the semantic tokens of one file are told apart by: the file's `tokens`, the
+/// `binders` of each name, which binders are `mutated`, and the analysis reached through
+/// `mapping`.
+type Classifier = struct {
+	finder: &Finder;
+	analysis: &Analysis;
+	mapping: Mapping;
+	tokens: Vec<Token>;
+	binders: Chains;
+	mutated: Vec<bool>;
+};
+
+impl Classifier {
+	/// The kind of the word token `i`, its type times 16 plus its modifiers, or nothing for
+	/// a type, a path or a name no binder holds.
+	method& classify(i: usize) -> Option<usize> {
+		let token = *self.tokens.try_index(i).or_panic();
+		if token.text[0] >= 'A' && token.text[0] <= 'Z' {
+			return Option::None();
+		}
+		if token_is(&self.tokens, i - 1, "fn") {
+			return Option::Some(FUNCTION_TOKEN * 16 + DECLARATION);
+		}
+		if token_is(&self.tokens, i - 1, "method")
+			|| token_is(&self.tokens, i - 2, "method") && token_is(&self.tokens, i - 1, "&")
+		{
+			return Option::Some(METHOD_TOKEN * 16 + DECLARATION);
+		}
+		let after_dot = token_is(&self.tokens, i - 1, ".");
+		if token_is(&self.tokens, i + 1, "(") {
+			return Option::Some(self.call(i, after_dot));
+		}
+		if after_dot {
+			return Option::Some(PROPERTY_TOKEN * 16);
+		}
+		if token_is(&self.tokens, i - 1, "::") || token_is(&self.tokens, i + 1, "::") {
+			return Option::None();
+		}
+		self.binding(token)
+	}
+
+	/// The kind of the name token `i` calls: a method after a dot, a function otherwise,
+	/// marked trusted or ideal as the analysis says.
+	method& call(i: usize, after_dot: bool) -> usize {
+		let open = self.tokens.try_index(i + 1).or_panic().at - self.finder.source.start;
+		let mapped = self.mapping.apply(open);
+		let flags = if mapped is Some {
+			self.analysis.flags_at(self.finder.source.path, mapped as Some)
+		} else {
+			""
+		};
+		let modifiers = if flags == "trusted" {
+			TRUSTED
+		} else if flags == "ideal" {
+			IDEAL
+		} else {
+			0
+		};
+		(if after_dot { METHOD_TOKEN } else { FUNCTION_TOKEN }) * 16 + modifiers
+	}
+
+	/// The kind of the variable or parameter `token` names, marked where it is declared and
+	/// when it is ever written.
+	method& binding(token: Token) -> Option<usize> {
+		let binder = binder_at(self.finder, &self.binders, token.text, token.at)?;
+		let found = *self.finder.binders.try_index(binder).or_panic();
+		let node = *self.finder.evaluator.tree.nodes.try_index(found.node).or_panic();
+		let kind = if node.kind == LET || self.finder.binds(found.node) {
+			VARIABLE_TOKEN
+		} else {
+			PARAMETER_TOKEN
+		};
+		let declaring = token.at <= found.named && token.at + token.text.len >= found.named
+			|| node.kind != LET && token.at == node.at;
+		let modifiers = (if declaring { DECLARATION } else { 0 })
+			+ (if *self.mutated.try_index(binder).or_panic() { MUTABLE } else { 0 });
+		Option::Some(kind * 16 + modifiers)
+	}
+}

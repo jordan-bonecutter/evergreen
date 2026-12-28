@@ -12,7 +12,14 @@ fn selection_ranges(path: str, text: str, cursors: &Vec<usize>) -> Value {
 	Value::List(shown)
 }
 
+/// The LSP `SelectionRange` at `cursor`: its word, then each bracket pair around it, inside
+/// and out, then the whole file.
 fn selection(path: str, text: str, cursor: usize) -> Value {
+	nested(path, text, &spans_around(text, cursor))
+}
+
+/// The spans to select at `cursor`, innermost first, as start and end pairs.
+fn spans_around(text: str, cursor: usize) -> Vec<usize> {
 	let spans = Vec<usize>::new();
 	let start = cursor;
 	while start > 0 && is_word_byte(text, start - 1) {
@@ -45,6 +52,12 @@ fn selection(path: str, text: str, cursor: usize) -> Value {
 	}
 	spans.push(0);
 	spans.push(text.len);
+	spans
+}
+
+/// The `spans` as LSP selection ranges, each but the outermost inside its `parent`, the
+/// same span twice in a row once.
+fn nested(path: str, text: str, spans: &Vec<usize>) -> Value {
 	let nested = Value::Null();
 	let last_start = text.len + 1;
 	let last_end: usize = 0;

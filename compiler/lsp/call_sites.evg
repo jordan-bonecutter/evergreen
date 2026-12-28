@@ -1,0 +1,64 @@
+use lsp::location::Location;
+use lsp::message::number;
+use lsp::uri::uri_of;
+use std::json::value::Value;
+
+const FUNCTION_KIND: usize = 12;
+
+/// The calls between one function and others, grouped by the function at the other end:
+/// each named `names[i]`, declared at `functions[i]`, met at the ranges `sites[i]`.
+type CallSites = struct {
+	functions: Vec<Location>;
+	names: Vec<str>;
+	sites: Vec<Vec<Value>>;
+};
+
+impl CallSites {
+	fn new() -> Self {
+		Self {
+			functions: Vec<Location>::new(),
+			names: Vec<str>::new(),
+			sites: Vec<Vec<Value>>::new(),
+		}
+	}
+
+	/// Adds a call met at `site` to the function `name` declared at `function`.
+	mut method& add(function: Location, name: str, site: Value) {
+		for i in 0..self.functions.len {
+			if self.functions[i].same_place(&function) {
+				self.sites.try_index(i).or_panic().push(site);
+				return;
+			}
+		}
+		self.functions.push(function);
+		self.names.push(name);
+		self.sites.push(Vec<Value>::filled(site, 1));
+	}
+
+	/// The LSP incoming or outgoing calls, the function at the other end under `end`:
+	/// `from` or `to`.
+	method& calls(end: str) -> Value {
+		let shown = Vec<Value>::new();
+		for i in 0..self.functions.len {
+			shown.push(
+				Value::object()
+					.with(
+						end,
+						hierarchy_item(*self.names.try_index(i).or_panic(), &self.functions[i]),
+					)
+					.with("fromRanges", Value::List(self.sites.try_index(i).or_panic().clone()))
+			);
+		}
+		Value::List(shown)
+	}
+}
+
+/// The LSP `CallHierarchyItem` for the function `name` declared at `place`.
+fn hierarchy_item(name: str, place: &Location) -> Value {
+	Value::object()
+		.with("name", Value::text(name))
+		.with("kind", number(FUNCTION_KIND))
+		.with("uri", Value::text(uri_of(place.path).as_str()))
+		.with("range", place.range())
+		.with("selectionRange", place.range())
+}
