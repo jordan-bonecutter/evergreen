@@ -70,8 +70,15 @@ for (const [folder, back] of [['std', '../'], ['std/src', '../../']]) {
   }
 }
 writeFileSync(path.join(dist, 'std/style.css'), `${readFileSync(path.join(dist, 'std/style.css'), 'utf8')}
-.site-back { margin-left: 1.25rem; font-size: .85rem; opacity: .75; color: inherit; text-decoration: none; }
+.site-back { display: inline-flex; align-items: center; min-height: 44px; margin-left: 1.25rem; font-size: .85rem; opacity: .75; color: inherit; text-decoration: none; }
+header.top .brand { display: inline-flex; align-items: center; gap: .3em; min-height: 44px; }
 .site-back:hover { opacity: 1; text-decoration: underline; }
+@media (max-width: 640px) {
+  .site-back { margin-left: .75rem; }
+  main { overflow-wrap: anywhere; }
+  pre { max-width: 100%; overflow-x: auto; }
+  table.modules { display: block; overflow-x: auto; }
+}
 `);
 
 // Crop only the SVG page bounds; preserve the original drawing and its colors.
