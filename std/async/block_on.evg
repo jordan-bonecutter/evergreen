@@ -3,7 +3,9 @@ use std::async::future::Future;
 use std::async::reactor::Reactor;
 use std::async::task::Task;
 
-/// Runs `future` alone on `reactor` until it is ready and gives its value.
+/// Runs `future` alone on `reactor` until it is ready and gives its value. The watches asked for
+/// on the last poll are handed to `reactor` too, so a future given back unfinished, a select's
+/// loser, stays watched when it is raced again.
 fn block_on<A: Future, R: Reactor>(future: A, reactor: &mut R) -> A::Out {
 	let context = Context::new(reactor.now());
 	let woken = Vec<Task>::new();
@@ -16,5 +18,6 @@ fn block_on<A: Future, R: Reactor>(future: A, reactor: &mut R) -> A::Out {
 		context.begin(0);
 		ready = future.poll(&mut context);
 	}
+	context.register(reactor);
 	ready as Some
 }

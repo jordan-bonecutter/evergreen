@@ -1,0 +1,35 @@
+use std::async::any_of::AnyOf;
+use std::async::block_on::block_on;
+use std::async::future::Future;
+use std::async::sleep::Sleep;
+use std::async::sleep::sleep;
+use std::async::virtual_time::VirtualTime;
+use std::time::duration::Nanoseconds;
+
+fn after(count: i64) -> Sleep {
+	sleep(Nanoseconds { count: count })
+}
+
+fn main() {
+	let clock = VirtualTime::new();
+	let set = AnyOf<Sleep>::new();
+	set.push(after(30));
+	set.push(after(10));
+	set.push(after(20));
+	while set.len() != 0 {
+		let (woke, rest) = block_on(set.take(), &mut clock);
+		print("woke at {woke.nanoseconds}, {rest.len()} left\n");
+		set = rest;
+	}
+	let raced = block_on(after(5).select(AnyOf<Sleep>::new()), &mut clock);
+	print("an empty set never wins: {raced is Left}\n");
+	let three = after(50).select(after(60)).select(after(40));
+	let first = block_on(three, &mut clock);
+	if first is Right {
+		let (pair, woke) = first as Right;
+		let (left, right) = pair.parts();
+		print("the third woke at {woke.nanoseconds}, the pair given back whole\n");
+		let next = block_on(left.select(right), &mut clock);
+		print("then the first: {next is Left}\n");
+	}
+}

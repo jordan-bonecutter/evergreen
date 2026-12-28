@@ -2016,6 +2016,7 @@ chain (`sleep(span).map(f).timeout(limit)`). A function passed to one is any `Ca
 | `a.first(b)` | the same race over one output type, giving only the winner's value; the other is dropped |
 | `SelectOf([A, B, C])`, `FirstOf([A, B, C])` | the types `a.select(b).select(c)` and `a.first(b).first(c)` make, named from a list of any length; their `where` asks each to be a `Future` and, for `FirstOf`, one output type |
 | `a.timeout(span)` | `a`'s value, or none after `span` |
+| `AnyOf<F>` | any number of futures of one type (`push`, `take`, `len`): the first ready gives `(value, rest)`, `rest` the same set minus the winner to add to and race again; an empty set is never ready |
 | `repeat(start, body)` | the loop with a wait in it: `body(state)` is a future of a `Step`, `Step::Again(state)` or `Step::Done(value)`; a poll takes at most 32 turns and then yields, `.turns(n)` sets another `turns::Turns` (never 0) |
 | `Either<A, B>::Left(a)`, `Right(b)` | either of two types of future in one type, a pattern of `Left` and `Right` that is a `Future` when both are; gives an `Either<A::Out, B::Out>` |
 | `choose(right, state, left, other)` | the `Either` of `left(state)` or, when `right`, of `other(state)` |
@@ -2047,7 +2048,7 @@ gives `Spawn::Child(future)` to spawn one beside it and be polled again, or
 `Spawn::Done(value)`, which `next()` returns; `async_server` is the accept loop
 spawning a task per connection this way.
 
-`block_on(future, &mut reactor)` runs one. `examples/async_http/echo/` is
+`block_on(future, &mut reactor)` runs one, handing the reactor every watch asked for, the last poll's too, so a select's loser stays watched when it is raced again in the next `block_on`; `select.parts()` gives back both futures of a race that is not over (one handed back beside a winner further out). `examples/async_http/echo/` is
 the same loop written with `repeat` and by hand.
 
 Integers have `parse`, `format`, `hash`, `min`, `max`, `count_ones`, and

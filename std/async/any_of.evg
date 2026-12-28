@@ -1,0 +1,55 @@
+use std::async::context::Context;
+use std::async::future::Future;
+use std::mem::replace;
+
+/// Any number of futures of one type, raced: the first ready gives its value beside the set of
+/// the others, still unfinished, to add to and race again. An empty set is never ready, so it
+/// can stand in a `select` while it waits for its first future.
+type AnyOf<F: Future> = struct {
+	futures: Vec<F>;
+};
+
+impl<F> AnyOf<F> {
+	/// The empty set.
+	fn new() -> Self {
+		Self { futures: Vec<F>::new() }
+	}
+
+	/// Adds `future` to the race.
+	mut method& push(future: F) {
+		self.futures.push(future);
+	}
+
+	/// The set, leaving this one empty: for racing it in a `select` and getting it back after.
+	mut method& take() -> Self {
+		Self { futures: replace(Vec<F>)(&mut self.futures, Vec<F>::new()) }
+	}
+
+	method& len() -> usize {
+		self.futures.len
+	}
+}
+
+impl<F> Future for AnyOf<F> {
+	type Out = (F::Out, AnyOf<F>);
+
+	/// Polls each future in order; the first ready leaves the set, and the rest come back.
+	mut method& poll(context: &mut Context) -> Option<(F::Out, AnyOf<F>)> {
+		let won = Option<(usize, F::Out)>::None();
+		for i in 0..self.futures.len {
+			if won is None {
+				let ready = self.futures[i].poll(context);
+				if ready is Some {
+					won = Option<(usize, F::Out)>::Some((i, ready as Some));
+				}
+			}
+		}
+		if won is None {
+			return Option::None();
+		}
+		let (at, value) = won as Some;
+		let rest = self.take();
+		rest.futures.try_remove(at);
+		Option::Some((value, rest))
+	}
+}
