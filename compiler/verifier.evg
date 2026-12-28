@@ -700,6 +700,24 @@ impl Verifier {
 			self.poised(inst);
 			return;
 		}
+		if inst.number == Inst::FORGOT {
+			let object = self.instance(inst);
+			self.clear(
+				object.spot.region,
+				object.spot.offset,
+				object.spot.offset + self.reach(self.lowering.typing.pointee(inst.ty)),
+			);
+			let kept: usize = 0;
+			for i in 0..self.walk.settled.len {
+				if !self.one(self.walk.settled[i].object, object) {
+					*self.walk.settled.try_index(kept).or_panic() = self.walk.settled[i];
+					kept += 1;
+				}
+			}
+			self.walk.settled.truncate(kept);
+			self.shares(object.spot);
+			return;
+		}
 		let instance = self.instance(inst);
 		let entered = inst.number == Inst::ENTERED;
 		if entered && !(self.walk.trusting && self.walk.checking == Walk::WHERE) {
@@ -709,6 +727,9 @@ impl Verifier {
 		let judged = inst.number == Inst::JUDGED;
 		let given = inst.number == Inst::GIVEN || entered || handed || judged;
 		let pointed = self.lowering.typing.kind(inst.ty) == TypeInfo::SHARED;
+		if inst.number == Inst::PROVEN && pointed && self.vacated(instance) {
+			return;
+		}
 		if given
 			&& !self.walk.trusting
 			&& !self.walk.eager
@@ -1901,6 +1922,13 @@ impl Verifier {
 				);
 			}
 		}
+		let vacated = true;
+		for i in 0..self.walk.suspended.len {
+			vacated = vacated && self.vacated(*self.walk.suspended.try_index(i).or_panic());
+		}
+		if vacated {
+			return;
+		}
 		let seen = Vec<Object>::new();
 		let pooled = false;
 		for i in 0..self.walk.suspended.len {
@@ -1926,6 +1954,19 @@ impl Verifier {
 				);
 			}
 		}
+	}
+
+	/// Whether no `shared` pointer to what `object` claims is left, as after the last one is cast to
+	/// `owned`: its fact then speaks of nothing, so no callee can assume it.
+	mut method& vacated(object: Object) -> bool {
+		if self.lowering.typing.kind(object.ty) != TypeInfo::SHARED {
+			return false;
+		}
+		let at = self.walk.find(object.spot, 1, Cell::SHARES);
+		at < self.walk.cells.len
+			&& self.walk.prover.prove(
+				self.walk.prover.equal(self.walk.cells[at].term, self.walk.prover.number(0))
+			)
 	}
 
 	mut method& reaches(spot: Spot, ty: usize, far: bool, seen: &mut Vec<Object>) -> bool {
@@ -4186,6 +4227,7 @@ impl Verifier {
 		}
 		let term = self.walk.prover.fresh("shares");
 		self.walk.know(self.walk.prover.at_most(self.walk.prover.number(1), term));
+		self.walk.know(self.walk.prover.at_most(term, self.most_shares()));
 		self.note(Cell {
 			region: spot.region,
 			offset: spot.offset,
@@ -4197,6 +4239,15 @@ impl Verifier {
 		term
 	}
 
+	/// The most `shared` pointers one target can have: each is a word of memory, and memory holds
+	/// at most `usize::MAX / size_of(usize)` of them.
+	mut method& most_shares() -> usize {
+		let word = self.lowering.typing.known.word;
+		let high = self.lowering.typing.evaluator.type_member(word, "MAX", 0).or_panic().number();
+		let size = Integer128::from(self.lowering.typing.evaluator.types.pointer_size.into_u64());
+		self.walk.constant(high.div(size))
+	}
+
 	mut method& share(inst: Inst) {
 		let spot = self.instance(inst).spot;
 		let how = inst.number;
@@ -4206,8 +4257,42 @@ impl Verifier {
 		}
 		let count = self.shares(spot);
 		let one = self.walk.prover.number(1);
+		let held = false;
+		for i in 0..self.walk.suspended.len {
+			held = held || self.walk.suspended[i].spot == spot;
+		}
+		if (how == Inst::COPIED || how == Inst::DIED)
+			&& self.lowering.typing.evaluator.types.all.try_index(inst.ty).or_panic().volatile
+			&& !held
+		{
+			self.lowering.fail(
+				inst.at,
+				if how == Inst::COPIED {
+					"a `shared(volatile ...)` is copied only inside an `atomic update` of the fact that claims it, whose one atomic operation adds the copy to the count"
+				} else {
+					"a `shared(volatile ...)` dies only inside an `atomic update` of the fact that claims it, whose one atomic operation takes it from the count"
+				},
+			);
+		}
 		if how == Inst::POOLED {
-			self.walk.assume(self.walk.prover.equal(count, one));
+			self.note(Cell {
+				region: spot.region,
+				offset: spot.offset,
+				size: 1,
+				term: one,
+				ty: self.lowering.typing.integer,
+				kind: Cell::SHARES,
+			});
+			self.claimed(inst);
+			return;
+		}
+		if how == Inst::CROSSED {
+			if !self.walk.prover.prove(self.walk.prover.equal(count, one)) {
+				self.lowering.fail(
+					inst.at,
+					"cannot prove this is the only `shared` pointer to its target: another holder could still write the count without atomics, so only the last one becomes a `shared(volatile ...)`",
+				);
+			}
 			self.claimed(inst);
 			return;
 		}
@@ -4218,6 +4303,14 @@ impl Verifier {
 					"cannot prove this is the only `shared` pointer to its target",
 				);
 			}
+			self.note(Cell {
+				region: spot.region,
+				offset: spot.offset,
+				size: 1,
+				term: self.walk.prover.number(0),
+				ty: self.lowering.typing.integer,
+				kind: Cell::SHARES,
+			});
 			let owner = self.walk.prover.fresh("pointer");
 			self.walk.aim(owner, spot);
 			self.point(inst.pointer, owner);
@@ -4788,6 +4881,10 @@ impl Verifier {
 					inst.at,
 					self.walk.site,
 				);
+				let crossing = self.lowering.crossings.get(&self.walk.contract.or(usize::MAX));
+				if message is Some && crossing is Some {
+					self.lowering.fail(self.walk.site, "{message as Some}: {*(crossing as Some)}");
+				}
 				if message is Some {
 					self.blame(self.walk.site, message as Some, fact);
 				}
@@ -5570,9 +5667,83 @@ impl Verifier {
 		if self.walk.viewers.len != 0 {
 			self.handing(inst);
 		}
+		let counts = self.counts_before(inst);
 		self.returned(inst);
+		self.stepped(&counts, inst.at);
 		if self.walk.live && self.walk.heeding {
 			self.vouch(self.walk.spot(inst.to), inst.ty, true, inst.at);
+		}
+	}
+
+	/// What the counts behind `shared(volatile ...)` pointers that `inst` is handed through a
+	/// `&volatile` hold before it, while an `atomic update` of their claim is open. Inside one, a
+	/// `&volatile` goes only to that count.
+	mut method& counts_before(inst: Inst) -> Vec<Cell> {
+		let counts = Vec<Cell>::new();
+		let open = Vec<usize>::new();
+		for i in 0..self.walk.suspended.len {
+			let object = *self.walk.suspended.try_index(i).or_panic();
+			if self.lowering.typing.kind(object.ty) == TypeInfo::SHARED
+				&& self.lowering.typing.evaluator.types.all.try_index(object.ty).or_panic().volatile
+			{
+				open.push(object.spot.region);
+			}
+		}
+		if open.is_empty() {
+			return counts;
+		}
+		for j in 0..inst.count {
+			let argument = *self.lowering.program.arguments.try_index(inst.list + j).or_panic();
+			if !self.lowering.typing.volatile(argument.ty) {
+				continue;
+			}
+			let pointer = self.read(self.walk.spot(argument.place), self.lowering.typing.raw);
+			let target = if self.walk.aimed(pointer) {
+				Option<Spot>::Some(self.walk.target(pointer))
+			} else {
+				Option<Spot>::None()
+			};
+			if target is None || !open.contains(&(target as Some).region) {
+				self.lowering.fail(
+					inst.at,
+					"cannot prove this `&volatile` reaches the count this `atomic update` is of: its one atomic operation moves that count and no other",
+				);
+			}
+			let at = target as Some;
+			let of = self.lowering.typing.pointee(argument.ty);
+			counts.push(Cell {
+				region: at.region,
+				offset: at.offset,
+				size: self.extent(of),
+				term: self.read(at, of),
+				ty: of,
+				kind: Cell::VALUE,
+			});
+		}
+		counts
+	}
+
+	/// Proves each count moved by at most one: a thread that panics right after the step holds at
+	/// most the one handle the step was for, which it never uses again.
+	mut method& stepped(counts: &Vec<Cell>, at: usize) {
+		for i in 0..counts.len {
+			let count = *counts.try_index(i).or_panic();
+			let before = count.term;
+			let after = self.read(count.spot(), count.ty);
+			let one = self.walk.prover.number(1);
+			let step = self.walk.prover.either(
+				self.walk.prover.equal(after, before),
+				self.walk.prover.either(
+					self.walk.prover.equal(after, self.walk.prover.sum(before, one)),
+					self.walk.prover.equal(self.walk.prover.sum(after, one), before),
+				),
+			);
+			if !self.walk.prover.prove(step) {
+				self.lowering.fail(
+					at,
+					"cannot prove this atomic operation moves the count behind a `shared(volatile ...)` by at most one: a thread that panics after the step must hold no more than the handle it was for, which it never uses again",
+				);
+			}
 		}
 	}
 

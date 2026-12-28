@@ -790,6 +790,12 @@ make a transition. The words admit more than one consistent view at once, as
 a reader-writer lock or a word-sized atomic could grant while no thread
 writes; today one view at a time is all a transition grants, which is what
 `Mutex` needs, since it lends a `&mut T`.
+A `shared(volatile T)`'s count is transitioned too: `atomic update` of the
+fact that claims it, with no line, its `by` making exactly one atomic
+operation (`fetch_add`, `fetch_sub`) and the copies, deaths and cast to
+`owned` that go with it. The compiler forgets the count and the shares, assumes
+the fact at the instant, and proves it after on every path that returns; once
+the last pointer is cast to `owned` nothing is claimed, so nothing is owed.
 A field of `T | shape(T)` may be transitioned the same way, with
 the line `typeof(place) == T`: the place holds the `T` while no thread does,
 and a `shape(T)` while one does.
@@ -1629,8 +1635,12 @@ assumes about the outside world:
   put there, the address `reserve` gave and the count `args_sizes_get`
   gave, and `args_get` wrote that many pointers at that address, each an
   `Ended` as above.
-- `compare_and_swap`, `atomic_store` (x86_64-linux, `platform::atomic`):
-  `lock cmpxchg` and `xchg` do what their `atomic(...)` says, at one instant.
+- `compare_and_swap`, `atomic_store`, `atomic_load`, `fetch_add`, `fetch_sub`
+  (x86_64-linux, `platform::atomic`): `lock cmpxchg`, `xchg`, an aligned
+  `mov` and `lock xadd` do what their `atomic(...)` says, at one instant.
+- A target has at most `usize::MAX / size_of(usize)` `shared` pointers: each
+  is a word of memory. So a count that equals `share_count` never wraps when
+  one more is made.
 - `platform::thread::both` (x86_64-linux): `clone` with a copy of the
   caller's frame starts a thread on a fresh stack with its own allocator words
   behind `FS`; it runs only `task` through a pointer to the parent's record,

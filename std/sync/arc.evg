@@ -1,0 +1,68 @@
+use platform::atomic::atomic_load;
+use platform::atomic::fetch_add;
+use platform::atomic::fetch_sub;
+use std::mem::box::Box;
+use std::mem::counted::Counted;
+use std::ops::clone::Clone;
+
+/// A shared, counted `T` on the heap that threads may share: copies are cheap and the value is
+/// dropped with the last one, on whichever thread lets it go.
+///
+/// Trusted: `fetch_add`, `fetch_sub` and `atomic_load` do what their `atomic(...)` says at one
+/// instant, each one machine instruction. Proven above them: `count_is_accurate` holds at every
+/// instant, since a `shared(volatile ...)` is copied, dies or becomes `owned` only inside an
+/// `atomic update` whose one operation moves the count by the same step, and its count is read or
+/// written by nothing else. So two last drops cannot both free: only the drop whose `fetch_sub`
+/// saw one handle left may cast to `owned`. A clone cannot race the last drop: it borrows a live
+/// handle, which the borrow check keeps any thread from moving or dropping meanwhile, so the count
+/// it moves counts that handle. And `get` borrows from a handle, so nothing reads the value once
+/// it is freed.
+type Arc<T> = struct {
+	payload: shared(volatile Counted(T));
+} where {
+	fact count_is_accurate = self.payload.count == share_count(self.payload);
+};
+
+impl<T> Arc<T> {
+	/// Moves `value` onto the heap with a count of one; out of memory is a panic.
+	fn new(value: T) -> Self {
+		let fresh = Box<Counted(T)>::new(Counted(T) { data: value, count: 1 }).leak();
+		fresh.count = 1;
+		Self { payload: fresh as shared(volatile Counted(T)) }
+	}
+
+	/// How many handles share the value at one instant; another thread may change it right after.
+	method& count() -> usize ensures result >= 1 {
+		atomic update self.count_is_accurate by {
+			atomic_load(&volatile self.payload.count)
+		}
+	}
+
+	/// The shared value, read only.
+	method& get() -> &const T {
+		&self.payload.data
+	}
+}
+
+impl<T> Clone for Arc<T> where !lends_mut(T) {
+	/// Another handle to the same value: one atomic step adds it to the count.
+	method& clone() -> Self {
+		atomic update self.count_is_accurate by {
+			fetch_add(&volatile self.payload.count, 1);
+			Self { payload: self.payload }
+		}
+	}
+}
+
+impl<T> Drop for Arc<T> {
+	/// Takes this handle from the count in one atomic step; the step that takes it to zero frees.
+	method drop() {
+		atomic update self.count_is_accurate by {
+			if fetch_sub(&volatile self.payload.count, 1) > 1 {
+				let gone = self.payload;
+			} else {
+				let last = Box<Counted(T)>::adopt(self.payload as owned(Counted(T)));
+			}
+		}
+	}
+}

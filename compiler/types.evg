@@ -125,6 +125,18 @@ impl Types {
 		self.intern(info)
 	}
 
+	/// A `shared(volatile T)`: a counted pointer other threads may hold, so its target is written
+	/// only by an atomic operation.
+	mut method& crossing(to: usize) -> usize {
+		let info = TypeInfo::new(TypeInfo::SHARED);
+		info.of = to;
+		info.volatile = true;
+		info.size = self.pointer_size;
+		info.alignment = self.pointer_size;
+		info.state = TypeInfo::SIZED;
+		self.intern(info)
+	}
+
 	mut method& lent(to: usize, grant: usize) -> usize {
 		let info = TypeInfo::new(TypeInfo::REF);
 		info.of = to;
@@ -404,7 +416,11 @@ impl Types {
 			};
 		}
 		if kind == TypeInfo::SHARED {
-			return "shared({self.show(info.of)})";
+			return if info.volatile {
+				"shared(volatile {self.show(info.of)})"
+			} else {
+				"shared({self.show(info.of)})"
+			};
 		}
 		if kind == TypeInfo::ARRAY_HEAD {
 			return "array_head({self.show(info.of)})";

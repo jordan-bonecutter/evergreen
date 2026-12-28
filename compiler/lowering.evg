@@ -124,6 +124,8 @@ type Lowering = struct {
 	promising: bool;
 	claiming: usize;
 	transiting: bool;
+	counting: Option<usize>;
+	instants: usize;
 	itemizing: bool;
 	facts: Vec<usize>;
 	trying: Vec<usize>;
@@ -177,6 +179,7 @@ type Lowering = struct {
 	earlier: HashMap(usize, usize);
 	kin: HashMap(str, usize);
 	named_wheres: HashMap(usize, usize);
+	crossings: HashMap(usize, String);
 	watch: Watch;
 };
 
@@ -220,6 +223,8 @@ impl Lowering {
 			promising: false,
 			claiming: 0,
 			transiting: false,
+			counting: Option<usize>::None(),
+			instants: 0,
 			itemizing: false,
 			facts: Vec<usize>::new(),
 			trying: Vec<usize>::new(),
@@ -273,6 +278,7 @@ impl Lowering {
 			earlier: HashMap(usize, usize)::new(),
 			kin: HashMap(str, usize)::new(),
 			named_wheres: HashMap(usize, usize)::new(),
+			crossings: HashMap(usize, String)::new(),
 			watch: Watch::new(),
 		}
 	}
@@ -2562,6 +2568,7 @@ impl Lowering {
 			);
 		}
 		let ensures = self.typing.evaluator.tree.count(declaration.ensures);
+		self.typing.evaluator.crossing.clear();
 		for i in 0..self.typing.evaluator.tree.count(declaration.requires) {
 			let clause = self.typing.evaluator.tree.item(declaration.requires, i);
 			if shaped {
@@ -2570,6 +2577,12 @@ impl Lowering {
 			}
 			self.claim(clause, Inst::PROVEN);
 			self.eigen.clear();
+		}
+		if self.typing.evaluator.crossing.len() != 0 {
+			self.crossings.insert(
+				self.serving,
+				replace(String)(&mut self.typing.evaluator.crossing, String::new()),
+			);
 		}
 		for i in 0..signature.parameters.count {
 			self.named_facts(
@@ -4685,6 +4698,7 @@ impl Lowering {
 
 	mut method& loading(to: Place, operand: Operand, size: usize, at: usize) -> Inst {
 		self.frozen(operand, size);
+		self.crossed(operand, size, false, at);
 		let inst = Inst::load(to, operand.place, operand.offset, size);
 		inst.list = operand.root;
 		if !operand.volatile || self.draft.ghost {
@@ -4802,6 +4816,12 @@ impl Lowering {
 			if !target.shared || target.volatile {
 				self.fail(at, self.typing.unassignable(target));
 			}
+			if target.crossing {
+				self.fail(
+					at,
+					"this is behind a `shared(volatile ...)`, which other threads may hold, so nothing is assigned through it: its count changes only by an atomic operation in an `atomic update` of the fact that claims it",
+				);
+			}
 			let kept = self.typing.innermost(target.ty);
 			if !self.typing.numeric(kept, at) && kept != self.typing.known.boolean {
 				self.fail(
@@ -4861,7 +4881,73 @@ impl Lowering {
 		self.freezes.reads.push(read);
 	}
 
+	/// Notes a touch of the bytes behind a `shared(volatile ...)`: what its claiming fact reads is
+	/// the count, which only an atomic operation reads or writes; everything else there is read-only.
+	mut method& crossed(operand: Operand, size: usize, atomic: bool, at: usize) {
+		if !operand.crossing || !operand.indirect || operand.root == 0 {
+			return;
+		}
+		let touch = SharedWrite { root: operand.root, offset: operand.offset, size: size, at: at };
+		if atomic && self.counting is None && !self.draft.ghost && !self.statement.stating {
+			self.fail(
+				at,
+				"a `&volatile` behind a `shared(volatile ...)` is taken only in the `by` of an `atomic update` of the fact that claims it, which proves the count and the shares agree after its one atomic operation",
+			);
+		}
+		if self.statement.stating {
+			self.freezes.counted.push(touch);
+		} else if atomic {
+			self.freezes.atomics.push(touch);
+		} else if !self.draft.ghost {
+			self.freezes.loads.push(touch);
+		}
+	}
+
+	mut method& counted_in(touch: SharedWrite, whole: bool) -> bool {
+		for i in 0..self.freezes.counted.len {
+			let count = self.freezes.counted[i];
+			let same = count.root == touch.root
+				&& if whole {
+					count.offset <= touch.offset
+						&& touch.offset + touch.size <= count.offset + count.size
+				} else {
+					touch.offset < count.offset + count.size
+						&& count.offset < touch.offset + touch.size
+				};
+			let kin = count.root != touch.root
+				&& self.typing.kindred(count.root, touch.root)
+				&& self.typing.nested(
+					self.typing.field_path(count.root, count.offset, count.size),
+					self.typing.field_path(touch.root, touch.offset, touch.size),
+				);
+			if same || kin {
+				return true;
+			}
+		}
+		false
+	}
+
+	mut method& check_counts() {
+		for i in 0..self.freezes.atomics.len {
+			if !self.counted_in(self.freezes.atomics[i], true) {
+				self.fail(
+					self.freezes.atomics[i].at,
+					"behind a `shared(volatile ...)` only the count its claiming fact reads is written by an atomic operation; every holder reads the rest at once, so it is never written",
+				);
+			}
+		}
+		for i in 0..self.freezes.loads.len {
+			if self.counted_in(self.freezes.loads[i], false) {
+				self.fail(
+					self.freezes.loads[i].at,
+					"this reads the count behind a `shared(volatile ...)` without an atomic operation: another thread may change it at any instant, so it is read only by the atomic operation of an `atomic update` of the fact that claims it",
+				);
+			}
+		}
+	}
+
 	mut method& mark_frozen() {
+		self.check_counts();
 		for i in 0..self.program.routines.len {
 			self.freezes.mark(&mut (self.program.routines.try_index(i) as Some).insts);
 		}
@@ -4992,7 +5078,7 @@ impl Lowering {
 		let through = (info.kind == TypeInfo::OWNED && !sealed) || info.mutable;
 		let perfect = operand.perfect && (through || info.is_perfect());
 		let inner = Operand::behind(ty, behind, 0, operand.mutable && through, perfect);
-		inner.volatile = operand.volatile || info.volatile;
+		inner.volatile = operand.volatile || (info.volatile && info.kind != TypeInfo::SHARED);
 		inner.sealed = operand.sealed || sealed;
 		if operand.lent
 			|| info.kind == TypeInfo::OWNED
@@ -5002,10 +5088,11 @@ impl Lowering {
 			inner.guard = operand.guard;
 		}
 		inner.shared = self.typing.kind(operand.ty) == TypeInfo::SHARED;
+		inner.crossing = inner.shared && info.volatile;
 		if inner.shared {
 			inner.root = ty;
 		}
-		if inner.shared && !self.statement.stating {
+		if inner.shared && !inner.crossing && !self.statement.stating {
 			let claim = inner.retyped(operand.ty);
 			self.about(Inst::HOLD, claim, Inst::GIVEN, at);
 			self.draft.guards.push(Guard { place: claim, next: 0, quiet: false });
@@ -5385,6 +5472,15 @@ impl Lowering {
 		count: usize,
 		at: usize,
 	) -> Operand {
+		if self.counting is Some && self.instant_of(function) {
+			if self.draft.loops.len != (self.counting as Some) {
+				self.fail(
+					at,
+					"the atomic operation of an `atomic update` runs once, so it is not inside a loop of its `by`",
+				);
+			}
+			self.instants += 1;
+		}
 		if self.watch.on {
 			self.watch.called.push(CalledAt { at: at, function: function });
 		}
@@ -7242,6 +7338,11 @@ impl Lowering {
 		let united = same
 			&& self.typing.kind(value.ty) == TypeInfo::SHARED
 			&& self.typing.kind(target) == TypeInfo::OWNED;
+		let crossed = same
+			&& self.typing.kind(value.ty) == TypeInfo::SHARED
+			&& self.typing.kind(target) == TypeInfo::SHARED
+			&& !self.typing.evaluator.types.all.try_index(value.ty).or_panic().volatile
+			&& self.typing.evaluator.types.all.try_index(target).or_panic().volatile;
 		if self.typing.rehouses(value.ty, target) {
 			return self.rehouse(value, target, written, at);
 		}
@@ -7252,6 +7353,7 @@ impl Lowering {
 			|| (lent && same)
 			|| pooled
 			|| united
+			|| crossed
 			|| self.typing.widens(value.ty, target)
 			|| self.typing.widens(target, value.ty);
 		if !checked && !self.draft.trusted {
@@ -7316,7 +7418,14 @@ impl Lowering {
 		}
 		let changed = self.temp(target, at);
 		self.store(changed, value, at);
-		if pooled || united {
+		if pooled || united || crossed {
+			let how: usize = if pooled {
+				Inst::POOLED
+			} else if united {
+				Inst::UNITED
+			} else {
+				Inst::CROSSED
+			};
 			let whole = Operand::behind(
 				self.typing.pointee(target),
 				self.peek(changed, at),
@@ -7325,8 +7434,8 @@ impl Lowering {
 				false,
 			);
 			self.draft.emit(
-				Inst::about(Inst::SHARE, whole, if pooled { Inst::POOLED } else { Inst::UNITED }),
-				if pooled { target } else { value.ty },
+				Inst::about(Inst::SHARE, whole, how),
+				if united { value.ty } else { target },
 				at,
 			);
 		}
@@ -9036,6 +9145,7 @@ impl Lowering {
 			};
 			if grant == TypeInfo::VOLATILE {
 				self.unfenced(inner, at);
+				self.crossed(inner, self.typing.size(inner.ty, at), true, at);
 				if inner.indirect && inner.root != 0 {
 					self.thawed(SharedWrite {
 						root: inner.root,
@@ -10016,16 +10126,28 @@ impl Lowering {
 				"this place is behind a `&volatile`, so other threads see it: write `atomic update`, whose `by` is one atomic operation",
 			);
 		}
-		if update.atomic && !place.volatile {
+		let field = self.typing.evaluator.through(place.ty, (fact as Some).value);
+		let counted = field is Some
+			&& self.typing.evaluator.types.all.try_index((field as Some).ty).or_panic().volatile;
+		if counted && !update.atomic {
+			self.fail(
+				at,
+				"`{access.name}` claims a `shared(volatile ...)`, which other threads may hold: write `atomic update`, whose `by` makes one atomic operation on the count",
+			);
+		}
+		if update.atomic && !place.volatile && !counted {
 			self.fail(at, "nothing shares this place; write `update`");
 		}
 		if place.volatile {
 			return self.transition(update, place, at);
 		}
-		let field = self.typing.evaluator.through(place.ty, (fact as Some).value);
 		if field is Some {
 			let pointer = self.field(place, (field as Some).name, false, at);
 			place = self.deref(pointer, at).retyped(pointer.ty);
+		}
+		if counted {
+			self.about(Inst::HOLD, place, Inst::FORGOT, at);
+			self.about(Inst::HOLD, place, Inst::GIVEN, at);
 		}
 		self.draft.insts.push(Inst::mark(Inst::GHOST));
 		self.draft.held = self.draft.insts.take();
@@ -10041,7 +10163,21 @@ impl Lowering {
 		self.draft.insts.push(Inst::mark(Inst::REAL));
 		self.about(Inst::SUSPEND, place, 0, at);
 		self.draft.updating.push(Suspended { loops: self.draft.loops.len });
+		let outer = self.counting;
+		let made = self.instants;
+		if counted {
+			self.counting = Option::Some(self.draft.loops.len);
+			self.instants = 0;
+		}
 		let value = self.expr(update.body, 0);
+		if counted && self.instants != 1 {
+			self.fail(
+				at,
+				"the `by` of an `atomic update` of a `shared(volatile ...)` count makes exactly one atomic operation, the instant the count and the shares change together",
+			);
+		}
+		self.counting = outer;
+		self.instants = made;
 		self.draft.updating.pop();
 		self.draft.insts.push(Inst::mark(Inst::GHOST));
 		for i in 0..lines.len {
@@ -10050,6 +10186,9 @@ impl Lowering {
 		self.draft.insts.push(Inst::mark(Inst::REAL));
 		self.about(Inst::RESUME, place, 0, at);
 		self.about(Inst::HOLD, place, Inst::PROVEN, at);
+		if counted {
+			self.about(Inst::HOLD, place, Inst::FORGOT, at);
+		}
 		value
 	}
 
@@ -10207,11 +10346,13 @@ impl Lowering {
 
 	mut method& atomic(callee: usize) -> bool {
 		let found = self.typing.evaluator.eval(callee, self.draft.scope);
-		if !(found is Function) {
-			return false;
-		}
+		found is Function && self.instant_of(found as Function)
+	}
+
+	/// Whether `function` is an atomic operation, one whose `ensures` is `atomic(...)`.
+	method& instant_of(function: usize) -> bool {
 		let declaration = self.typing.evaluator.functions
-			.try_index(found as Function)
+			.try_index(function)
 			.or_panic().declaration;
 		let ensures = self.typing.evaluator.tree.declarations
 			.try_index(declaration)

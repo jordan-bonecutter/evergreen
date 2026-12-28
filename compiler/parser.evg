@@ -2614,7 +2614,9 @@ impl Parser {
 		if node.kind == BORROW {
 			self.counted(Borrow::of(&node).operand);
 		}
-		if node.kind == UNARY && Unary::of(&node).operator == SEALED {
+		if node.kind == UNARY
+			&& (Unary::of(&node).operator == SEALED || Unary::of(&node).operator == CROSSING)
+		{
 			self.counted(Unary::of(&node).operand);
 		}
 		if node.kind == BINARY {
@@ -3210,12 +3212,17 @@ impl Parser {
 					self.at += 1;
 				}
 			}
-			let value = if !named && self.eat("const") {
+			let crossing = !named && self.is("volatile") && self.ahead(1).kind == WORD;
+			let value = if !named && (crossing || self.is("const")) {
+				self.at += 1;
 				let operand = self.expression();
 				self.tree.add(Node {
 					kind: UNARY,
 					at: at,
-					payload: Unary { operator: SEALED, operand: operand },
+					payload: Unary {
+						operator: if crossing { CROSSING } else { SEALED },
+						operand: operand,
+					},
 				})
 			} else {
 				self.expression()

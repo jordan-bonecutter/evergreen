@@ -349,6 +349,7 @@ not by trait claim, and `Pair<Opaque>` is refused at the `==` that needs
 | `owned(T)` | a pointer that owns what it points at |
 | `owned(const T)` | owns it, reads it, never writes it; see Owned const storage |
 | `shared(T)` | one of several pointers that own it together |
+| `shared(volatile T)` | one of several pointers, on any threads, that own it together; see Shared across threads |
 | `array_head(T, n: ideal E)` | the first of `E` `T`s; only useful behind a pointer |
 | `array(T, n)` | `n` `T`s in place; a type, and the locals of one function, are smaller than 2 GiB |
 | `shape(T)` | storage with `T`'s size and alignment and no promise about its bytes; see below |
@@ -903,6 +904,41 @@ is not shared and is kept: after `self.stage.frame()`, where `stage` holds an
 `Rc`, `self.drawing is Some` still holds. The claimed fact is given again at
 the next use of the pointer.
 
+### Shared across threads
+
+`shared(volatile T)` is to `shared(T)` what `owned(const T)` is to `owned(T)`:
+the same pointer with less allowed through it, so more may hold it. Its
+holders may be on other threads, so nothing is assigned through it, the count
+its claiming fact reads is read and written only by an atomic operation (a
+plain read of it is refused, and a `&volatile` of any other byte behind it),
+and that fact is never assumed at a plain use. A copy, a death and the cast
+to `owned` sit in an `atomic update` of the claiming fact whose `by` makes
+exactly one atomic operation: the compiler forgets the count and the shares,
+assumes the fact at that instant, and proves it after, as `std::sync::arc`'s
+drop does:
+
+```evg
+atomic update self.count_is_accurate by {
+    if fetch_sub(&volatile self.payload.count, 1) > 1 {
+        let gone = self.payload;
+    } else {
+        let last = Box<Counted(T)>::adopt(self.payload as owned(Counted(T)));
+    }
+}
+```
+
+`owned(T) as shared(volatile T)` makes the first one, and `shared(T) as
+shared(volatile T)` is the obligation `share_count == 1`, since another
+holder could still write the count without atomics. `shares(T)`, and so
+`std::thread::both`, lets one through when its value holds no plain `shared`
+and reaches no `&mut` (`lends_mut`).
+
+Why a plane and not something the compiler infers from how the pointer is
+used: a function's type is all its callers read, never its body, so what must
+hold across a call is written in a type. A pointer that may cross threads has
+to say so at birth, where `Arc::new` makes it, and at the bound of `both`, and
+the plane is the one place both read.
+
 ## Borrows
 
 A reference dies with the storage it refers to. Storage dies when its value
@@ -1001,7 +1037,7 @@ struct, a vector or a pointer is refused), and only an atomic operation
 writes through it. It is never given where a `&const T` or `&T` is asked,
 nor taken into a struct with facts outside an `atomic update`, a transition (see `doc/LOGIC.md`).
 
-On x86_64-linux `platform::atomic` has the two atomic operations, each one
+On x86_64-linux `platform::atomic` has the atomic operations, each one
 trusted machine instruction whose `ensures` is `atomic(...)`: everything
 inside holds at one instant of the call, `old(e)` just before it and `e`
 just after.
@@ -1009,7 +1045,13 @@ just after.
 ```evg
 fn compare_and_swap(x: &volatile usize, old_value: usize, new_value: usize) -> usize
 fn atomic_store(x: &volatile usize, value: usize)
+fn atomic_load(x: &volatile usize) -> usize
+fn fetch_add(x: &volatile usize, value: usize) -> usize
+fn fetch_sub(x: &volatile usize, value: usize) -> usize
 ```
+
+`fetch_add` and `fetch_sub` give the old value and promise the new one only
+where it does not wrap.
 
 ### Owned const storage
 
@@ -1783,11 +1825,14 @@ Only `std::option` and `std::result` sit at the library's root; every other file
 | `std::wayland` | Linux only. The Wayland wire protocol over the socket, no libwayland: `connection::Connection` (`open()` from `WAYLAND_DISPLAY`, `new_id`, `send`, `pass` with a descriptor, `flush`, `fill`, `next`, `close()` closing the socket and descriptors received and not taken), `inbox::Inbox` (a byte stream into `Message`s, a lying size refused), `reader::Reader` (`uint`, `int`, `fixed`, `string`, `array`, each an `Option`), and one type per interface used (`Display`, `Registry`, `Compositor`, `Surface`, `Shm`, `ShmPool`, `Buffer`, `WmBase`, `XdgSurface`, `Toplevel`, `Seat`, `Pointer`, `Keyboard`, `Touch`, `Output`, `CursorShapes`, `Decorations`, `DataDeviceManager`, `DataDevice`, `DataSource`, and `LinuxDmabuf` and `BufferParams` of `zwp_linux_dmabuf_v1`): requests are methods, `X::event(message)` decodes, `None` when malformed. Errors are `WaylandError`. `keymap::Keymap::parse(text)`: the evdev keys of `c`, `q` and `Escape` in an xkb keymap, the US ones where it says nothing |
 | `std::json` | `parser::parse(text)`: a `Result<Value, JsonError>` (its `kind`, a `JsonFault` pattern, and the byte `at`; RFC 8259, UTF-8 checked, nesting at most 64 deep, `parse_within(text, depth)` for another limit); never panics. `value::Value` is a pattern of `Null`, `Bool`, `Number` (its text, so `as_u64`, `as_i64` and `as_f64` read it exactly), `Text`, `List`, `Object`: `get(name)`, `at(i)`, `read_text(name)`, `read_u64`, `read_i64`, `read_f64`, `read_bool` (a `ShapeError` naming the member), and `Value::object().with(name, value)` to build; `"{value}"` writes it. Traits `FromJson` and `ToJson`. `serde::encode(&data)` writes a `std::serde` `Data` as JSON text (a struct is an object, a variant `{"Name": payload}`, a sequence, bytes or a map of `[key, value]` pairs an array, `Unit` and a float that is not finite `null`), and `serde::decode(text)` reads it back: `encode(&value.serialize())`, then `T::deserialize(&data)` on what `decode` gives |
 | `std::url` | `url_str::UrlStr`: a valid URL string, absolute or relative to the page, no space or control byte and every `%` escape whole, from `UrlStr::parse(text)` (a `Result<_, UrlError>`); `url::Url::parse`, `url.join(reference)` (RFC 3986 §5.2: a relative reference resolved against `url`, dot segments removed; a reference with no `//` host, `g:h`, is the error a URL with no host is), `query::Query` (`parse`, `get`), `escape::escape`, `unescape` |
+| `std::http::session` | no I/O, both ends of HTTP/1: `Session::server(limits)` or `client(limits)`, the pulse recipe. `received(bytes)`, `peer_closed()`, then `next()`: `Ok(Again(Want::Send))` until `unsent()` is written (`sent(count)`), `Again(Receive)` for more bytes, `Done(Some(event))` or `Done(None)` once no message more comes. `event::Event`: `Began((Method, str, Version))` (a request's method, target, version; a response's answered method, `200 OK`, version), `Header((name, value))`, `Chunk(str)`, after a chunked body `Trailer((name, value))`, `Ended`. `send(event)` writes the other way, framing chunks by the headers sent (chunked over 1.1 when none; a `HEAD` answer, 204 or 304 drops them). It reads chunked bodies and Content-Length, decides keep-alive (`keeps_alive()`), and holds the last bytes received and one line (`held()`), never a body. A malformed message is an `http_wire_error::HttpWireError` pattern |
+| `std::http` | no I/O: `Request`, `Response`, `Headers`, `Limits`; `RequestCollector`/`ResponseCollector` fold a session's events into one (`add(event)` gives it at `Ended`; trailers are dropped); `RequestParser` and `ResponseParser` are a session and a collector over bytes (`feed(bytes)` returns how many it used, `needs_more`, `end`, `finish`); `request.send(&mut session)`, `response.send(&mut session)`. Over any `Read + Write`: `exchange::send`, `serve_connection` with a `Handler`, `serve_events` with an `event_handler::EventHandler` (`take(event)` as each comes, `reply(&mut session)` sends the response a piece at a time, `true` while more is to come), for bodies too large to gather. Over TCP: `server::serve(listener, handler, limits)`, `client::get(url)`, `post(url, kind, body)`, `ask(method, url, &headers, body)` (the headers go after `Host` and `Connection: close`, and a `Host` or `Connection` among them replaces that one) |
+| `std::sync` | x86_64-linux only. `mutex::Mutex<T>` holds a `Volatile(T)`: `new(value)`, then through a `&volatile Mutex<T>`: `lock(m)` spins until this thread's view is consistent, `try_lock(m)`, `get(m)` gives the `&mut T` while it is, `unlock(m)`, `with(m, f)` runs `f` on the `&mut T` between the two; by value, `into_inner()` gives the `T` back and a drop drops it, locked or not. A function may return with it locked: nobody can lock it again. `arc::Arc<T>` holds a `shared(volatile Counted(T))`: `new(value)`, `get()` the `&const T`, `clone()` (where `!lends_mut(T)`) and a drop each one atomic step on the count, the drop that takes it to zero frees on whichever thread that is, `count()` the handles at one instant; Proven, no `trustme` above the atomic operations |
 | `std::http::session` | no I/O, both ends of HTTP/1: `Session::server(limits)` or `client(limits)` gives `(Session, Ready)`, the pulse recipe; sync `exchange` and the async server drive the same events. `received(bytes)`, `peer_closed()`, then `next()`: `Ok(Again(Want::Send))` until `unsent()` is written (`sent(count)`), `Again(Receive)` for more bytes, `Done(Some(event))` or `Done(None)` once no message more comes. `event::Event`: `Began((Method, str, Version))` (a request's method, target, version; a response's answered method, `200 OK`, version), `Header((name, value))`, `Chunk(str)`, after a chunked body `Trailer((name, value))`, `Ended`. Sending is a chain of sections, each method taking `self` and `&mut session` and giving the next: `ready.respond(s, "200 OK", version)` or `ready.request(s, method, target, version)` → `Heading` (`add(s, name, value)`, `end(s)`) → `.body(s)` → `Body` (`chunk(s, bytes)`, `end(s)`) → `.trail(s)` → `Trailing` (`add`, `end(s)`), each `end` giving the `Ready` back; a header after `.body()` does not compile. The body is framed by the headers written (chunked over 1.1 when none; a `HEAD` answer, 204 or 304 drops it). `Heading`, `Body`, `Trailing` implement `Close`: dropping one is refused, and `close()` abandons the message (`Err(Abandoned)`) with its turn, so nothing more is sent and the driver closes the connection; a refused write loses the turn too. It reads chunked bodies and Content-Length, decides keep-alive (`keeps_alive()`), and holds the last bytes received and one line (`held()`), never a body. A malformed message is an `http_wire_error::HttpWireError` pattern |
 | `std::http` | no I/O: `Request`, `Response`, `Headers`, `Limits`; `RequestCollector`/`ResponseCollector` fold a session's events into one (`add(event)` gives it at `Ended`; trailers are dropped); `RequestParser` and `ResponseParser` are a session and a collector over bytes (`feed(bytes)` returns how many it used, `needs_more`, `end`, `finish`); `request.send(&mut session, ready)`, `response.send(&mut session, ready)` give the `Ready` back. Over any `Read + Write`: `exchange::send`, `serve_connection` with a `Handler`, `serve_events` with an `event_handler::EventHandler` (`take(event)` as each comes, `reply(&mut session, Option<Ready>)` sends the response a piece at a time holding its section, giving the `Ready` back when done or idle, `None` while more is to come), for bodies too large to gather. Over TCP: `server::serve(listener, handler, limits)`, `client::get(url)`, `post(url, kind, body)`, `ask(method, url, &headers, body)` (the headers go after `Host` and `Connection: close`, and a `Host` or `Connection` among them replaces that one) |
 | `std::sync` | x86_64-linux only. `mutex::Mutex<T>` holds a `Volatile(T)`: `new(value)`, then through a `&volatile Mutex<T>`: `lock(m)` spins until this thread's view is consistent, `try_lock(m)`, `get(m)` gives the `&mut T` while it is, `unlock(m)`, `with(m, f)` runs `f` on the `&mut T` between the two; by value, `into_inner()` gives the `T` back and a drop drops it, locked or not. A function may return with it locked: nobody can lock it again |
 | `std::region` | x86_64 only. `log::Log` is an append-only byte log many threads share through a `&volatile Log`: `new()`, `append(log, data)` adds `data` unless another writer is at work or it does not fit, `read(log)` gives the published bytes as a `str`, `view(log, have)` at most `have` of them, `observed(log)` how many. Proven, no `trustme` |
-| `std::thread` | x86_64-linux only. `both(task, here)` runs `task` on a new thread and `here` on this one, waits for both and gives `(task's result, here's result)`; nothing can outlive the call. Neither may hold a `shared` pointer anywhere (`shares(T)` asks), and the borrow check refuses a writer one of them shares with the other. Each thread allocates from its own lists |
+| `std::thread` | x86_64-linux only. `both(task, here)` runs `task` on a new thread and `here` on this one, waits for both and gives `(task's result, here's result)`; nothing can outlive the call. Neither may hold a plain `shared` pointer anywhere, nor a `shared(volatile T)` whose value reaches a `&mut` (`shares(T)` asks; the refusal names the field), and the borrow check refuses a writer one of them shares with the other. Each thread allocates from its own lists |
 | `std::async` | waiting without threads; see Async. `future::Future`, `map`, `then`, `join`, `select` (keeps the loser), `first` (drops it), `timeout`, `repeat` with `step::Step`, `either::Either` with `choose`, `sleep`, `executor::Executor`, `spawning::Spawning` (an executor whose tasks give `spawn::Spawn`: `Child(future)` spawns a sibling, `Done(value)` ends the task), `block_on`, `virtual_time::VirtualTime`, the `reactor::Reactor` trait |
 | `std::epoll` | Linux and Android: the `Reactor` on epoll, and the futures it waits for. `Epoll`, `Driven` (it implements `Close`: `close()` closes its timer and returns the `IoError`), `listener::Listener`, `stream::Stream` (`Stream::connect(address)` without waiting: a refusal shows at the first write), `accept`, `fill`, `write_all` |
 | `std::epoll::datagram` | `Datagram::bind(address)`: a UDP socket on the reactor, `local_addr`. `receive_from::receive_from(datagram, buffer)` receives one datagram into `buffer`'s length and gives back `(datagram, buffer, Result<Received, IoError>)`; `send_to::send_to(datagram, bytes, to)` gives `(datagram, Result<usize, IoError>)`. Each waits on the socket while the kernel would block |

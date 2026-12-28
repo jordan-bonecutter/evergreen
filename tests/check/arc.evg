@@ -1,0 +1,51 @@
+use std::mem::box::Box;
+use std::mem::counted::Counted;
+use std::sync::arc::Arc;
+use std::thread::thread::both;
+
+type Local = struct {
+	payload: shared(Counted(u32));
+} where {
+	fact count_is_accurate = self.payload.count == share_count(self.payload);
+};
+
+type Loud = struct {
+	name: usize;
+};
+
+impl Drop for Loud {
+	method drop() {
+		print("dropped {self.name}\n");
+	}
+}
+
+fn churn(shared: Arc<Loud>, rounds: usize) -> usize {
+	let total: usize = 0;
+	for i in 0..rounds {
+		let copy = shared.clone();
+		total += copy.get().name;
+	}
+	total
+}
+
+fn main() {
+	let kept = Arc<Loud>::new(Loud { name: 7 });
+	let first = kept.clone();
+	let second = kept.clone();
+	print("{kept.count()} handles\n");
+	let (a, b) = both(fn() -> usize { churn(first, 100000) }, fn() -> usize {
+		churn(second, 100000)
+	});
+	print("{a} {b}, {kept.count()} handle left\n");
+	let lone = Arc<Loud>::new(Loud { name: 8 });
+	let other = lone.clone();
+	let (c, d) = both(fn() -> usize { churn(lone, 1000) }, fn() -> usize { churn(other, 1000) });
+	print("{c} {d}, the last thread freed it\n");
+	let made = Box<Counted(u32)>::new(Counted(u32) { data: 10, count: 1 }).leak();
+	made.count = 1;
+	let alone = Local { payload: made as shared(Counted(u32)) };
+	let crossing = Arc<u32> { payload: alone.payload as shared(volatile Counted(u32)) };
+	let copy = crossing.clone();
+	let (e, f) = both(fn() -> u32 { *copy.get() }, fn() -> u32 { *crossing.get() });
+	print("{e} {f}\n");
+}

@@ -11,6 +11,7 @@ use node::Binding;
 use node::UNARY;
 use node::Unary;
 use op_info::OpInfo;
+use operator::CROSSING;
 use operator::SEALED;
 use reflect::member_of;
 use reflect::method_signature;
@@ -150,6 +151,11 @@ fn builtin_call(
 		}
 		return Value::Type(evaluator.types.sealed(held));
 	}
+	if code == builtin::SHARED && node.kind == UNARY && Unary::of(&node).operator == CROSSING {
+		return Value::Type(
+			evaluator.types.crossing(evaluator.type_at(Unary::of(&node).operand, scope))
+		);
+	}
 	let of = evaluator.type_at(first, scope);
 	if code == builtin::IMPLEMENTS {
 		return builtin_implements(evaluator, of, arguments, scope, at);
@@ -169,7 +175,23 @@ fn builtin_call(
 	}
 	if code == builtin::SHARES {
 		let seen = Vec<usize>::new();
-		return Value::Boolean(shares(evaluator, of, &mut seen));
+		let path = Vec<str>::new();
+		let found = sharing(evaluator, of, &mut seen, &mut path);
+		let crosses = found is None;
+		if found is Some && evaluator.crossing.len() == 0 {
+			let named = String::new();
+			while path.len != 0 {
+				named.push_str(path.pop().or_panic());
+				if path.len != 0 {
+					named.push('.');
+				}
+			}
+			let shown = evaluator.types.show(of);
+			let whole = if shown == "fn" { "the closure".into() } else { "`{shown}`" };
+			let holder: String = if named.len() == 0 { "is".into() } else { "holds at `{named}`" };
+			evaluator.crossing = "{whole} {holder} {found as Some}";
+		}
+		return Value::Boolean(!crosses);
 	}
 	if code == builtin::LENDS_MUT {
 		let seen = Vec<usize>::new();
@@ -601,24 +623,46 @@ fn lending(evaluator: &mut Evaluator, ty: usize, seen: &mut Vec<usize>) -> Optio
 	Option::None()
 }
 
-fn shares(evaluator: &mut Evaluator, ty: usize, seen: &mut Vec<usize>) -> bool {
+/// Why a `ty` may not cross to another thread, or `None` when it may: it holds a plain `shared`,
+/// whose count is written without atomics, or a `shared(volatile ...)` whose value reaches a `&mut`.
+/// `path` gets the fields on the way, innermost first.
+fn sharing(
+	evaluator: &mut Evaluator,
+	ty: usize,
+	seen: &mut Vec<usize>,
+	path: &mut Vec<str>,
+) -> Option<String> {
 	if seen.contains(&ty) {
-		return false;
+		return Option::None();
 	}
 	seen.push(ty);
 	let info = *evaluator.types.all.try_index(ty).or_panic();
-	if info.kind == TypeInfo::SHARED {
-		return true;
+	if info.kind == TypeInfo::SHARED && !info.volatile {
+		return Option::Some(
+			"a `{evaluator.types.show(ty)}`, whose count is written without atomics, so two threads holding one would race on it (a `shared(volatile ...)`, as `std::sync::arc::Arc` holds, may cross)"
+		);
 	}
 	if info.abstract {
-		return false;
+		return Option::None();
+	}
+	if info.kind == TypeInfo::SHARED {
+		let looked = Vec<usize>::new();
+		let lent = lending(evaluator, info.of, &mut looked);
+		if lent is Some {
+			let at = lent as Some;
+			let reached: String = if at.len() == 0 { "is".into() } else { "holds at `{at}`" };
+			return Option::Some(
+				"a `{evaluator.types.show(ty)}`, whose value {reached} a `&mut`: every holder reads the value at once, so two threads would reach that one `&mut`"
+			);
+		}
+		return sharing(evaluator, info.of, seen, path);
 	}
 	let hidden = evaluator.unsealed(ty);
 	if hidden != 0 {
-		return shares(evaluator, hidden, seen);
+		return sharing(evaluator, hidden, seen, path);
 	}
 	if info.is_pointer() || info.wraps() {
-		return shares(evaluator, info.of, seen);
+		return sharing(evaluator, info.of, seen, path);
 	}
 	let fields = if info.kind == TypeInfo::STRUCT {
 		evaluator.fields(ty, 0)
@@ -626,16 +670,25 @@ fn shares(evaluator: &mut Evaluator, ty: usize, seen: &mut Vec<usize>) -> bool {
 		Span { start: 0, count: 0 }
 	};
 	for i in 0..fields.count {
-		if shares(evaluator, evaluator.types.field(fields, i).ty, seen) {
-			return true;
+		let field = evaluator.types.field(fields, i);
+		let found = sharing(evaluator, field.ty, seen, path);
+		if found is Some {
+			path.push(field.name);
+			return found;
 		}
 	}
 	for i in 0..(if info.kind == TypeInfo::UNION { info.count } else { 0 }) {
-		if shares(evaluator, *evaluator.types.members.try_index(info.of + i).or_panic(), seen) {
-			return true;
+		let found = sharing(
+			evaluator,
+			*evaluator.types.members.try_index(info.of + i).or_panic(),
+			seen,
+			path,
+		);
+		if found is Some {
+			return found;
 		}
 	}
-	false
+	Option::None()
 }
 
 fn builtin_has_member(

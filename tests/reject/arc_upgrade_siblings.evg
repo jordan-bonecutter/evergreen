@@ -1,0 +1,36 @@
+use std::mem::box::Box;
+use std::mem::counted::Counted;
+
+type Local = struct {
+	payload: shared(Counted(usize));
+} where {
+	fact count_is_accurate = self.payload.count == share_count(self.payload);
+};
+
+type Handle = struct {
+	payload: shared(volatile Counted(usize));
+} where {
+	fact count_is_accurate = self.payload.count == share_count(self.payload);
+};
+
+fn fresh() -> Local {
+	let made = Box<Counted(usize)>::new(Counted(usize) { data: 5, count: 1 }).leak();
+	made.count = 1;
+	Local { payload: made as shared(Counted(usize)) }
+}
+
+fn twin(local: &Local) -> Local {
+	update local.count_is_accurate by {
+		if local.payload.count == usize::MAX {
+			panic("full");
+		}
+		local.payload.count += 1;
+		Local { payload: local.payload }
+	}
+}
+
+fn main() {
+	let one = fresh();
+	let other = twin(&one);
+	let crossing = Handle { payload: one.payload as shared(volatile Counted(usize)) };
+}

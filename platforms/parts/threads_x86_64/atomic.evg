@@ -27,3 +27,27 @@ fn atomic_load(x: &volatile usize) -> usize
 {
 	*x
 }
+
+fn raw_fetch_add(x: &volatile usize, value: usize) -> usize
+	= register_op([0xF0, 0x48, 0x0F, 0xC1, 0x07], operands: [RDI, RAX], result: RAX);
+
+fn fetch_add(x: &volatile usize, value: usize) -> usize
+	ensures atomic(result == old(*x) && (old(*x) + value <= usize::MAX => *x == old(*x) + value))
+	by {trustme}
+{
+	raw_fetch_add(x, value)
+}
+
+fn raw_fetch_sub(x: &volatile usize, value: usize) -> usize
+	= register_op(
+		[0x48, 0xF7, 0xD8, 0xF0, 0x48, 0x0F, 0xC1, 0x07],
+		operands: [RDI, RAX],
+		result: RAX,
+	);
+
+fn fetch_sub(x: &volatile usize, value: usize) -> usize
+	ensures atomic(result == old(*x) && (value <= old(*x) => *x == old(*x) - value))
+	by {trustme}
+{
+	raw_fetch_sub(x, value)
+}
