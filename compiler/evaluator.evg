@@ -1802,6 +1802,8 @@ impl Evaluator {
 		let scope = (self.types.all.try_index(id) as Some).scope;
 		let listed = String::new();
 		let claims = (self.types.all.try_index(id) as Some).traits;
+		let traits = Vec<usize>::new();
+		let members = Vec<usize>::new();
 		for i in 0..self.tree.count(claims) {
 			if subs != 0
 				|| self.tree.nodes.try_index(self.tree.item(claims, i)).or_panic().kind == UNARY
@@ -1809,13 +1811,36 @@ impl Evaluator {
 				continue;
 			}
 			let claimed = self.type_at(self.tree.item(claims, i), scope);
-			if self.types.all.try_index(claimed).or_panic().kind == TypeInfo::TRAIT
-				&& self.member(self.instance(claimed, id), name, 0) is Some
-			{
-				if listed.len() != 0 {
-					listed.push_str(", ");
-				}
-				listed.push_str("`{self.types.show(claimed)}`".as_str());
+			if self.types.all.try_index(claimed).or_panic().kind != TypeInfo::TRAIT {
+				continue;
+			}
+			let provided = self.member(self.instance(claimed, id), name, 0);
+			if provided is Some && (provided as Some) is Function {
+				traits.push(claimed);
+				members.push((provided as Some).id());
+			}
+		}
+		for i in 0..traits.len {
+			let shown = self.types.show(traits[i]);
+			let twin = false;
+			for j in 0..traits.len {
+				twin = twin || (j != i && self.types.show(traits[j]) == shown);
+			}
+			if listed.len() != 0 {
+				listed.push_str(", ");
+			}
+			listed.push_str("`{shown}`".as_str());
+			if twin {
+				let declared = self.tree.declarations
+					.try_index(
+						self.functions
+							.try_index(*members.try_index(i).or_panic())
+							.or_panic().declaration
+					)
+					.or_panic().at;
+				listed.push_str(
+					" (in `{used_as(self.modules.sources.file_at(declared).path)}`)".as_str()
+				);
 			}
 		}
 		for i in 0..self.tree.count(subs) {
@@ -2174,21 +2199,18 @@ impl Evaluator {
 			return;
 		}
 		let info = *self.types.all.try_index(value.id()).or_panic();
-		let claims = Vec<usize>::new();
-		for i in 0..self.tree.count(info.traits) {
-			claims.push(self.tree.item(info.traits, i));
-		}
-		let added = self.bounded(
+		let bounded = self.bounded(
 			bound.traits,
 			scope,
 			"where {condition}".leak().as_str(),
 			info.scope,
 		);
-		for i in 0..self.tree.count(added) {
-			claims.push(self.tree.item(added, i));
+		let added = Vec<usize>::new();
+		for i in 0..self.tree.count(bounded) {
+			added.push(self.tree.item(bounded, i));
 		}
 		let made = info;
-		made.traits = self.tree.list(&claims);
+		made.traits = self.claimed_too(info.traits, &added, info.scope);
 		let ty = self.types.add(made);
 		self.types.set_size(ty, 8, 8);
 		self.becomes(bound.ty, value.id(), ty, scope);
@@ -2261,12 +2283,33 @@ impl Evaluator {
 		if !info.abstract || info.scope != scope {
 			return;
 		}
+		let added = Vec<usize>::new();
+		added.push(self.binding(Call::of(&node).arguments, 1).value);
+		let traits = self.claimed_too(info.traits, &added, scope);
+		self.types.all.try_index(ty).or_panic().traits = traits;
+	}
+
+	/// The claims `traits` of an abstract type with `added` after them, each trait once: a bound
+	/// stated by the type and again by an `impl` or a `where` is one bound, so its members are
+	/// found once. `added` is read in `scope`, `traits` in the type's own.
+	mut method& claimed_too(traits: usize, added: &Vec<usize>, scope: usize) -> usize {
 		let claims = Vec<usize>::new();
-		for i in 0..self.tree.count(info.traits) {
-			claims.push(self.tree.item(info.traits, i));
+		let seen = Vec<usize>::new();
+		for i in 0..self.tree.count(traits) {
+			claims.push(self.tree.item(traits, i));
+			if self.tree.nodes.try_index(self.tree.item(traits, i)).or_panic().kind != UNARY {
+				seen.push(self.type_at(self.tree.item(traits, i), scope));
+			}
 		}
-		claims.push(self.binding(Call::of(&node).arguments, 1).value);
-		self.types.all.try_index(ty).or_panic().traits = self.tree.list(&claims);
+		for i in 0..added.len {
+			let negated = self.tree.nodes.try_index(added[i]).or_panic().kind == UNARY;
+			let trait: usize = if negated { 0 } else { self.type_at(added[i], scope) };
+			if negated || !seen.contains(&trait) {
+				claims.push(added[i]);
+				seen.push(trait);
+			}
+		}
+		self.tree.list(&claims)
 	}
 
 	mut method& dropless(condition: usize, scope: usize) -> bool {
@@ -7298,4 +7341,30 @@ fn function_id(found: Option<Value>) -> Option<usize> {
 		return Option::Some((found as Some).id());
 	}
 	Option::None()
+}
+
+/// The module a file is, as a `use` names it: `std::close` for `.../std/close.evg`, and a
+/// program's file by its name, `main` for `main.evg`.
+fn used_as(path: str) -> String {
+	let start = path.find_str("/std/");
+	let from: usize = 0;
+	if start is Some {
+		from = (start as Some) + 1;
+	} else {
+		for i in 0..path.len {
+			if path[i] == '/' {
+				from = i + 1;
+			}
+		}
+	}
+	let shown = String::new();
+	let end = if path.ends_with(".evg") { path.len - 4 } else { path.len };
+	for i in from..end {
+		if path[i] == '/' {
+			shown.push_str("::");
+		} else {
+			shown.push(path[i]);
+		}
+	}
+	shown
 }

@@ -1,0 +1,61 @@
+use std::close::Close;
+use std::result::Result;
+
+type Thing = struct {
+	n: u64;
+} impl Close {
+	type Fault = u64;
+
+	fn close(self: Self) -> Result<(), u64> {
+		print("closed {self.n}\n");
+		Result::Ok(())
+	}
+};
+
+/// A `T` that must be closed, held; closing the holder closes it.
+type Holder<T: Close> = struct {
+	t: T;
+};
+
+impl<T: Close> Close for Holder<T> {
+	type Fault = T::Fault;
+
+	method close() -> Result<(), T::Fault> {
+		let inner = self.t;
+		inner.close()
+	}
+}
+
+/// A `T` that may or may not have to be closed: closed when it must be, dropped otherwise.
+type Maybe<T> = struct {
+	t: T;
+};
+
+impl<T> Close for Maybe<T> where implements(T, Close) {
+	type Fault = T::Fault;
+
+	method close() -> Result<(), T::Fault> {
+		let inner = self.t;
+		inner.close()
+	}
+}
+
+impl<T> Drop for Maybe<T> where !implements(T, Close) {
+	method drop() {}
+}
+
+/// Gives up a holder on an error path, through the bound's `close`.
+fn given_up<T: Close>(held: Holder<T>) {
+	std::close::abandon(held);
+}
+
+fn main() {
+	let first = Holder<Thing> { t: Thing { n: 1 } };
+	let closed = first.close();
+	print("{closed is Ok}\n");
+	given_up(Holder<Thing> { t: Thing { n: 2 } });
+	let maybe = Maybe<Thing> { t: Thing { n: 3 } };
+	let done = maybe.close();
+	let plain = Maybe<u64> { t: 4 };
+	print("{done is Ok} {plain.t}\n");
+}
