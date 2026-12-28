@@ -1,0 +1,50 @@
+use remainder::remainder;
+
+/// The Collatz walk from `n` comes down to 1 within `k` steps.
+prop reaches(n, k) = n == 1
+	|| (k > 0
+		&& ((n % 2 == 0 && reaches(n / 2, k - 1)) || (n % 2 == 1 && reaches(3 * n + 1, k - 1))));
+
+/// A number whose Collatz walk comes down to 1 within a thousand steps, with no trajectory kept:
+/// the walk is checked once, one unfolding of `reaches` per step.
+type ReachesOne = u64 where reaches(self, 1000);
+
+/// An even step back: reaching 1 from `at / 2` in `rest` steps is reaching it from `at` in one more.
+fn halved(at: u64, left: u64, next: u64, rest: u64)
+	where rest == left - 1 && left > 0 && at % 2 == 0 && next == at / 2
+	ensures reaches(next, rest) => reaches(at, left)
+{}
+
+/// An odd step back, through `3 * at + 1`.
+fn tripled(at: u64, left: u64, next: u64, rest: u64)
+	where rest == left - 1 && left > 0 && at % 2 == 1 && next == 3 * at + 1
+	ensures reaches(next, rest) => reaches(at, left)
+{}
+
+impl ReachesOne {
+	/// `start`, if its walk comes down to 1 within a thousand steps without passing a billion.
+	fn of(start: u64) -> Option<ReachesOne> {
+		let at = start;
+		let left: u64 = 1000;
+		fact back = reaches(at, left) => reaches(start, 1000);
+		while at != 1 {
+			if left == 0 || at > 1000000000 {
+				return Option::None();
+			}
+			let rest = left - 1;
+			if remainder(2)(at) == 0 {
+				let next = at / 2;
+				fact exact = next == at / 2;
+				halved(at, left, next, rest);
+				at = next;
+				left = rest;
+				continue;
+			}
+			let next = 3 * at + 1;
+			tripled(at, left, next, rest);
+			at = next;
+			left = rest;
+		}
+		Option::Some(ReachesOne(start))
+	}
+}
