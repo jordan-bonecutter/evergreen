@@ -107,6 +107,7 @@ You rarely ask for a proof yourself. Obligations show up on their own:
 | a value of `type T = ... where p` | `p` for that value |
 | a machine operation, such as `a / b` | its `where`: for integer `/` and `%`, `b != 0`, and on a signed type not `MIN / -1` |
 | `x / 2` or `x % 2` in a proposition | that `x` is not negative: the divisor is a positive constant, and the two mean what they mean when they run |
+| `x / d` or `x % d` with a variable `d` | nothing: the two are opaque, and where `d > 0` and `x >= 0` are known the solver learns only `0 <= x % d < d` and `x == x / d * d + x % d`; with both literal they are computed |
 | `let x: u8 = 300` | nothing: the type's `from_literal` runs at compile time and refuses it |
 | `x + y` on `f64` | nothing: the result is defined, even when it is infinity or NaN, and unknown to the solver |
 | `data[i]` | `i` is in bounds and the plane is alive |
