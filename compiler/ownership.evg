@@ -360,9 +360,19 @@ impl Ownership {
 			return Span { start: 0, count: 0 };
 		}
 		let kind = evaluator.types.all.try_index(ty).or_panic().kind;
+		let closes = kind == TypeInfo::STRUCT && evaluator.closable(ty);
+		if closes && destructor(evaluator, ty) != 0 {
+			evaluator.fail(
+				at,
+				"`{evaluator.types.show(ty)}` implements both `Close` and `Drop`; a type that must be closed has no implicit end, so its work goes in `close`",
+			);
+		}
+		if kind == TypeInfo::STRUCT && !apart && !closes && declared(evaluator, ty) {
+			self.unclosed_field(evaluator, ty, at);
+		}
 		let whole = kind == TypeInfo::STRUCT
 			&& !apart
-			&& (destructor(evaluator, ty) != 0 || !self.inherits(evaluator, ty));
+			&& (closes || destructor(evaluator, ty) != 0 || !self.inherits(evaluator, ty));
 		if kind == TypeInfo::OWNED
 			|| kind == TypeInfo::SHARED
 			|| kind == TypeInfo::UNION
@@ -410,6 +420,19 @@ impl Ownership {
 		Span { start: start, count: self.leaves.len - start }
 	}
 
+	mut method& unclosed_field(evaluator: &mut Evaluator, ty: usize, at: usize) {
+		let fields = evaluator.fields(ty, 0);
+		for i in 0..fields.count {
+			let field = evaluator.types.field(fields, i).ty;
+			if evaluator.closable(field) {
+				evaluator.fail(
+					at,
+					"`{evaluator.types.show(ty)}` has a field of type `{evaluator.types.show(field)}`, which implements `Close`, so `{evaluator.types.show(ty)}` must implement `Close` too and close the field there",
+				);
+			}
+		}
+	}
+
 	mut method& inherits(evaluator: &mut Evaluator, ty: usize) -> bool {
 		let fields = evaluator.fields(ty, 0);
 		for i in 0..fields.count {
@@ -426,6 +449,12 @@ impl Ownership {
 			self.leaves.push(Leaf { offset: leaf.offset + by, size: leaf.size, ty: leaf.ty });
 		}
 	}
+}
+
+/// Whether `ty` is a struct a program declares, which can be given an `impl`, rather than a tuple or a closure.
+fn declared(evaluator: &mut Evaluator, ty: usize) -> bool {
+	let info = *evaluator.types.all.try_index(ty).or_panic();
+	info.scope != 0 && !info.is_tuple() && evaluator.named.get(&ty) is None
 }
 
 fn destructor(evaluator: &mut Evaluator, ty: usize) -> usize {

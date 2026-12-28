@@ -89,6 +89,12 @@ impl<T> Option<T> {
 		Result::Err(error)
 	}
 
+	/// Ends an `Option` proven `None`, which holds nothing, so code generic over a `T` that must
+	/// be closed can let go of an empty one.
+	method none() where self is None {
+		let empty = self.payload as shape(T);
+	}
+
 	/// Moves the held value out, where `self is Some` is proven, leaving `None`.
 	mut method& take() -> T where self is Some ensures self is None {
 		update self.Some with {
@@ -99,5 +105,18 @@ impl<T> Option<T> {
 			self.tag = 1;
 			value
 		}
+	}
+}
+
+impl<T> Close for Option<T> where implements(T, Close) {
+	type Fault = T::Fault;
+
+	/// Closes the value held; `None` closes nothing.
+	method close() -> Result<(), T::Fault> {
+		if self is Some {
+			return (self.payload as T).close();
+		}
+		let empty = self.payload as shape(T);
+		Result::Ok(())
 	}
 }

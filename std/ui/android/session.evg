@@ -7,6 +7,7 @@ use platform::hosting::Host;
 use platform::input_event::InputEvent;
 use std::async::future::Future;
 use std::epoll::driven::Driven;
+use std::io_error::IoError;
 use std::time::instant::Instant;
 use std::ui::android::drawing::Drawing;
 use std::ui::android::outside::Outside;
@@ -46,7 +47,7 @@ impl<M, A> Session<M, A> {
 	}
 
 	mut method& open(host: &mut Host) {
-		self.close();
+		self.close_drawing();
 		let window = host.window();
 		if window is None {
 			return;
@@ -64,7 +65,7 @@ impl<M, A> Session<M, A> {
 		host.frame();
 	}
 
-	mut method& close() {
+	mut method& close_drawing() {
 		if self.drawing is Some {
 			let drawing = self.drawing.take();
 			let lives = self.stage.app.lives();
@@ -76,7 +77,7 @@ impl<M, A> Session<M, A> {
 	}
 
 	mut method& closed(host: &mut Host) {
-		self.close();
+		self.close_drawing();
 		self.lose(host);
 	}
 
@@ -324,6 +325,15 @@ impl<M, A> Session<M, A> {
 		self.stage.app.heard(descriptor);
 		self.stage.changed = true;
 		self.settle(host);
+	}
+}
+
+impl<M, A> Close for Session<M, A> {
+	type Fault = IoError;
+
+	/// Closes the tasks; by now Android has destroyed the activity and its window.
+	method close() -> Result<(), IoError> {
+		self.tasks.close()
 	}
 }
 

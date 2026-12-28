@@ -390,10 +390,27 @@ impl<T, A> Vec<T, A> {
 	};
 }
 
-impl<T, A> Drop for Vec<T, A> {
+impl<T, A> Drop for Vec<T, A> where !implements(T, Close) {
 	method drop() {
 		self.truncate(0);
 		free<T, A>(self.alloc, self.data, self.capacity);
+	}
+}
+
+impl<T, A> Close for Vec<T, A> where implements(T, Close) {
+	type Fault = T::Fault;
+
+	/// Closes every item, last first, and frees the storage; the first `Err` is the result.
+	method close() -> Result<(), T::Fault> {
+		let first = Result<(), T::Fault>::Ok(());
+		while self.len > 0 {
+			let closed = self.pop_last().close();
+			if first is Ok {
+				first = closed;
+			}
+		}
+		free<T, A>(self.alloc, self.data, self.capacity);
+		first
 	}
 }
 

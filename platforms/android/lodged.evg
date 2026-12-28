@@ -1,4 +1,7 @@
 use platform::head::Head;
+use platform::log;
+use platform::release::Release;
+use std::terminated::terminated;
 
 /// An activity's record: the platform's `Head`, then the app's state. `ANativeActivity.instance`
 /// and every callback the platform asks for point here.
@@ -6,3 +9,28 @@ type Lodged<T> = struct {
 	head: Head;
 	value: T;
 };
+
+impl<T> Release for Lodged<T> where !implements(T, Close) {
+	method release() {}
+}
+
+impl<T> Release for Lodged<T> where implements(T, Close) {
+	/// Closes the value. Android's destroy callback returns nothing, so a failure is logged.
+	method release() {
+		let closed = self.close();
+		let tag = "evergreen\0";
+		let line = "an activity's state did not close cleanly\0";
+		if closed is Err && terminated(tag) && terminated(line) {
+			log::write_log(log::INFO, tag, line);
+		}
+	}
+}
+
+impl<T> Close for Lodged<T> where implements(T, Close) {
+	type Fault = T::Fault;
+
+	/// Closes the value and drops the platform's head.
+	method close() -> Result<(), T::Fault> {
+		self.value.close()
+	}
+}

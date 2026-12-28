@@ -1307,7 +1307,7 @@ impl Evaluator {
 		if info.root != 0 {
 			self.lending = info.grant();
 		}
-		let given = self.member(info.scope, name, at).or_panic();
+		let given = self.own_member((own as Some).id(), name, at).or_panic();
 		self.lending = lending;
 		given
 	}
@@ -1326,9 +1326,27 @@ impl Evaluator {
 		self.tree.list(&claims)
 	}
 
+	/// The member `name` of `ty`'s own scope or of an `impl` whose `where` holds for it.
+	mut method& own_member(ty: usize, name: str, at: usize) -> Option<Value> {
+		let home = self.types.all.try_index(ty).or_panic().scope;
+		if home == 0 {
+			return Option::None();
+		}
+		let root = self.types.all.try_index(ty).or_panic().root;
+		let stop = if root == 0 { home } else { self.types.all.try_index(root).or_panic().scope };
+		let narrow = self.narrowed(ty);
+		while narrow != 0 && narrow != home && narrow != stop {
+			let found = self.member(narrow, name, at);
+			if found is Some {
+				return found;
+			}
+			narrow = self.scopes.all.try_index(narrow).or_panic().parent;
+		}
+		self.member(home, name, at)
+	}
+
 	mut method& gives(ty: usize, name: str, at: usize) -> bool {
-		let scope = self.types.all.try_index(ty).or_panic().scope;
-		let given = if scope == 0 { Option<Value>::None() } else { self.member(scope, name, at) };
+		let given = self.own_member(ty, name, at);
 		given is Some
 			&& ((given as Some) is Type
 				|| (given as Some) is Unit
@@ -2368,6 +2386,15 @@ impl Evaluator {
 		if inner == 0 { 0 } else { (self.scopes.all.try_index(inner) as Some).at }
 	}
 
+	/// Whether `scope` lies inside an application of a generic, where its type parameters are bound.
+	method& templated_scope(scope: usize) -> bool {
+		let inner = scope;
+		while inner != 0 && !self.templates.contains(&inner) {
+			inner = self.scopes.all.try_index(inner).or_panic().parent;
+		}
+		inner != 0
+	}
+
 	method& merging(scope: usize) -> bool {
 		let inner = scope;
 		while inner != 0
@@ -2776,6 +2803,9 @@ impl Evaluator {
 	}
 
 	mut method& covers(one: usize, other: usize, scope: usize) -> bool {
+		if self.opposed(one, other) {
+			return false;
+		}
 		let next: usize = 1;
 		while next + 1 < self.tree.count(one) {
 			let formal = *self.tree.nodes.try_index(self.tree.item(one, next)).or_panic();
@@ -2795,6 +2825,59 @@ impl Evaluator {
 				return false;
 			}
 			next += 2;
+		}
+		true
+	}
+
+	/// Whether one `impl` asks a condition the other asks with `!`, as a drop path and a close path do.
+	method& opposed(one: usize, other: usize) -> bool {
+		let i: usize = 1;
+		while i + 1 < self.tree.count(one) {
+			let j: usize = 1;
+			while j + 1 < self.tree.count(other) {
+				if self.tree.nodes.try_index(self.tree.item(one, i + 1)).or_panic().kind == BOOLEAN
+					&& self.tree.nodes.try_index(self.tree.item(other, j + 1)).or_panic().kind
+						== BOOLEAN
+					&& (self.negates(self.tree.item(one, i), self.tree.item(other, j))
+						|| self.negates(self.tree.item(other, j), self.tree.item(one, i)))
+				{
+					return true;
+				}
+				j += 2;
+			}
+			i += 2;
+		}
+		false
+	}
+
+	method& negates(denied: usize, asked: usize) -> bool {
+		let node = *self.tree.nodes.try_index(denied).or_panic();
+		node.kind == UNARY
+			&& Unary::of(&node).operator == NOT
+			&& self.same_question(Unary::of(&node).operand, asked)
+	}
+
+	method& same_question(left: usize, right: usize) -> bool {
+		let one = *self.tree.nodes.try_index(left).or_panic();
+		let other = *self.tree.nodes.try_index(right).or_panic();
+		if one.kind != CALL || other.kind != CALL {
+			return false;
+		}
+		let count = self.tree.count(Call::of(&one).arguments);
+		if count != self.tree.count(Call::of(&other).arguments)
+			|| self.path_spelling(Call::of(&one).callee) == ""
+			|| self.path_spelling(Call::of(&one).callee)
+				!= self.path_spelling(Call::of(&other).callee)
+		{
+			return false;
+		}
+		for k in 0..count {
+			let a = self.path_spelling(self.binding(Call::of(&one).arguments, k).value);
+			if a == ""
+				|| a != self.path_spelling(self.binding(Call::of(&other).arguments, k).value)
+			{
+				return false;
+			}
 		}
 		true
 	}
@@ -2882,12 +2965,15 @@ impl Evaluator {
 			}
 		}
 		let drop = self.destructor(ty);
-		drop is Some && !self.patterned(drop as Some)
+		drop is Some && !self.patterned(drop as Some) || self.closable(ty)
 	}
 
 	mut method& destructor(ty: usize) -> Option<Value> {
 		let found = self.type_member(ty, "drop", 0);
 		if found is None || !((found as Some) is Function) {
+			return Option::None();
+		}
+		if self.patterned(found as Some) && self.closable(ty) {
 			return Option::None();
 		}
 		if self.types.all.try_index(ty).or_panic().abstract || self.patterned(found as Some) {
@@ -2897,6 +2983,25 @@ impl Evaluator {
 		let trait = self.drop_trait();
 		if trait is Some && self.claimed(owner, trait as Some, false) {
 			found
+		} else {
+			Option::None()
+		}
+	}
+
+	/// Whether a `ty` implements `Close`, so it has no implicit end.
+	mut method& closable(ty: usize) -> bool {
+		let trait = self.close_trait();
+		if trait is None {
+			return false;
+		}
+		let owner = if self.unsealed(ty) != 0 { self.unsealed(ty) } else { ty };
+		self.claimed(owner, trait as Some, false)
+	}
+
+	mut method& close_trait() -> Option<usize> {
+		let found = self.member(self.prelude_scope(0), "Close", 0);
+		if found is Some && (found as Some) is Type {
+			Option::Some((found as Some).id())
 		} else {
 			Option::None()
 		}
@@ -5404,6 +5509,7 @@ impl Evaluator {
 		let outer = self.scopes.all
 			.try_index(self.types.all.try_index(id).or_panic().scope)
 			.or_panic().parent;
+		let standing = self.standing;
 		self.standing = true;
 		while held && next + 1 < self.tree.count(only) {
 			let asked = self.tree.nodes.try_index(self.tree.item(only, next + 1)).or_panic().kind
@@ -5420,7 +5526,7 @@ impl Evaluator {
 			};
 			next += 2;
 		}
-		self.standing = false;
+		self.standing = standing;
 		held
 	}
 
