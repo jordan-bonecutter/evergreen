@@ -15,7 +15,8 @@ const READ_WRITE = 3;
 const SHARED_MAPPING = 1;
 const UNFIT = 22;
 
-/// `len` bytes of a sealed memfd mapped for writing, unmapped and closed when dropped.
+/// `len` bytes of a sealed memfd mapped for writing, which must be closed: `close()` unmaps them
+/// and closes the memfd.
 /// A process given `descriptor` writes the same bytes, so a fact proven from a read holds only
 /// while the two agree, by their protocol, that the other is not writing.
 type SharedMemory = struct {
@@ -55,10 +56,15 @@ impl SharedMemory {
 	}
 }
 
-impl Drop for SharedMemory {
-	method drop() {
-		unmap(self.bytes, self.len);
-		close(self.descriptor);
+impl Close for SharedMemory {
+	type Fault = IoError;
+
+	/// Unmaps the bytes and closes the memfd; the first failure is the result.
+	method close() -> Result<(), IoError> {
+		let unmapped = IoError::status(unmap(self.bytes, self.len));
+		let closed = IoError::status(close(self.descriptor));
+		unmapped?;
+		closed
 	}
 }
 

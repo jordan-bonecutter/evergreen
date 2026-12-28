@@ -4,6 +4,8 @@ use std::audio::Rate;
 use std::audio::pulse::client::Client;
 use std::audio::pulse::playback::Playback;
 use std::audio::pulse::pulse_error::PulseError;
+use std::close::abandon;
+use std::io_error::IoError;
 use std::trig::sin;
 
 fn tone(seconds: usize, hertz: f64) -> Frames<f32> {
@@ -26,6 +28,17 @@ fn playing(name: str, audio: Frames<f32>, muted: bool) -> Result<(), PulseError>
 	let channels = audio.channels;
 	let rate = audio.rate;
 	let stream = Playback::open(Client::builder(name).open()?, name, channels, rate, muted)?;
+	let fed = feed(&mut stream, audio);
+	if fed is Err {
+		abandon(stream);
+		return fed;
+	}
+	stream.close().map_error(fn(error: IoError) -> PulseError { PulseError::Closing(error) })
+}
+
+fn feed(stream: &mut Playback, audio: Frames<f32>) -> Result<(), PulseError> {
+	let channels = audio.channels;
+	let rate = audio.rate;
 	let pcm = audio.to_i16();
 	let step = rate.hertz.into_usize() / 10;
 	let at: usize = 0;

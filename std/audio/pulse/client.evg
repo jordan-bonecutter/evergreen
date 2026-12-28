@@ -3,6 +3,7 @@ use std::audio::pulse::pulse_error::PulseError;
 use std::audio::pulse::reply::Reply;
 use std::audio::pulse::session::Session;
 use std::audio::pulse::want::Want;
+use std::close::abandon;
 use std::net::socket::Socket;
 use std::result::Result;
 
@@ -28,10 +29,19 @@ impl Client {
 	/// replies.
 	fn start(socket: Socket, session: Session, name: str) -> Result<Client, PulseError> {
 		let client = Client { socket: socket, session: session };
-		client.call()?;
-		client.session.name(name);
-		client.call()?;
+		let greeted = client.greet(name);
+		if greeted is Err {
+			abandon(client);
+			return Result::Err(greeted as Err);
+		}
 		Result::Ok(client)
+	}
+
+	mut method& greet(name: str) -> Result<(), PulseError> {
+		self.call()?;
+		self.session.name(name);
+		self.call()?;
+		Result::Ok(())
 	}
 
 	/// Sends what the session holds and waits for the reply to its last request.

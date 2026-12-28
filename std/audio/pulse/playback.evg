@@ -4,6 +4,7 @@ use std::audio::Rate;
 use std::audio::pulse::client::Client;
 use std::audio::pulse::pulse_error::PulseError;
 use std::audio::pulse::stream::Stream;
+use std::close::abandon;
 use std::result::Result;
 
 /// A playback stream on the default sink over a blocking `Client`.
@@ -22,9 +23,17 @@ impl Playback {
 		muted: bool,
 	) -> Result<Playback, PulseError> {
 		Stream::ask(&mut client.session, name, channels, rate, muted);
+		let made = Self::made(&mut client, channels, rate);
+		if made is Err {
+			abandon(client);
+			return Result::Err(made as Err);
+		}
+		Result::Ok(Playback { client: client, stream: made as Ok })
+	}
+
+	fn made(client: &mut Client, channels: Channels, rate: Rate) -> Result<Stream, PulseError> {
 		let reply = client.call()?;
-		let stream = Stream::made(&reply, &mut client.session, channels, rate)?;
-		Result::Ok(Playback { client: client, stream: stream })
+		Stream::made(&reply, &mut client.session, channels, rate)
 	}
 
 	/// Writes `frames`, blocking while the server has no room for them.

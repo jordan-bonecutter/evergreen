@@ -1,3 +1,4 @@
+use std::close::abandon;
 use std::image::format::Format;
 use std::image::Image;
 use std::ui::colour::Colour;
@@ -41,7 +42,9 @@ impl Software {
 		let at: usize = 0;
 		while at < self.canvases.len {
 			if self.canvases[at].width != width || self.canvases[at].height != height {
-				self.canvases.remove(at).destroy(wire);
+				let stale = self.canvases.remove(at);
+				stale.unbind(wire);
+				abandon(stale);
 			} else if !self.canvases[at].busy {
 				return Option::Some(at);
 			} else {
@@ -51,11 +54,12 @@ impl Software {
 		if self.canvases.len >= BUFFERS {
 			return Option::None();
 		}
-		let made = Canvas::new(width, height, &self.shm, wire);
-		if made is Err {
-			return Option::None();
+		match Canvas::new(width, height, &self.shm, wire) {
+			Ok(made) => self.canvases.push(made),
+			Err(error) => {
+				return Option::None();
+			}
 		}
-		self.canvases.push((made as Ok));
 		Option::Some(self.canvases.len - 1)
 	}
 }
