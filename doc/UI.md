@@ -1466,8 +1466,17 @@ same per pixel, which is how it is tested: that checks the formula, the
 parity, the crop, the mirror and the fit, but not the GLSL itself or GL's
 choice of nearest texel. The web and iOS draw nothing.
 
+`Frame::Rgbx(Rgbx)` is a decoded video's picture: the same fields, each
+pixel four bytes, red, green, blue and one that is ignored, so it is drawn
+opaque. `show` refuses it as a UYVY frame but for a row of `width * 4`. Its
+`Plane` is `width` texels of `stride / 4` wide, uploaded the same way but
+sampled `GL_LINEAR`, so a scaled video is smooth; the frames program takes
+the texel as it is when `u_rgba` is 1 (`u_shown` is then `width * 4 /
+stride`), and the software renderer samples the nearest pixel. A shot keeps
+its `Packing`, `Uyvy` or `Rgbx`, beside its bytes.
+
 Later: zero copy from an owned mapped region, so a camera's buffer is
-uploaded without the copy, and `Rgba` and `Nv12` variants of `Frame`.
+uploaded without the copy, and an `Nv12` variant of `Frame`.
 
 Tests: `tests/ui_feeds.evg` opens a feed, shows frames into it (a copy:
 the bytes changed after a show do not reach it; the two buffers alternate
@@ -1954,7 +1963,8 @@ cuts a glyph, differ by up to 226, and every other pixel by at most 8.
 ### Wayland
 
 `examples/wayland` is the counter as a Linux desktop window, all Evergreen
-and no libwayland: `std::ui::wayland::run::run(title, start)` connects
+and no libwayland, drawn on the GPU when it can (below) and otherwise as
+`std::ui::wayland::run::run(title, start)` draws: that connects
 to `$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY`, speaks the wire protocol
 (`std::wayland`, one type per interface) and loops until the window closes,
 Control-Q is pressed, or Escape with nothing selected. The platform font is
@@ -2000,6 +2010,56 @@ source destroyed, and Escape clears the highlight and then closes.
 At 1280×720 the counter renders in 4 ms a frame (2 ms of it clearing and
 copying), the dashboard in 166 ms: the software renderer, not the protocol,
 is the cost.
+
+**On the GPU.** `std::ui::wayland::accelerated::run::run(title, start)` is
+the same window drawn by the GLES renderer (`std::ui::gles`, Android's) with
+no window system and no libwayland: it opens libEGL and libgbm with `dlopen`
+(which links the program for glibc's loader, `doc/ARCHITECTURE.md`), the
+first render node under `/dev/dri`, a GBM device, an EGL display of the GBM
+platform and a GLES 2 context. Each window buffer is a GBM buffer object in
+a layout both sides take: of the `zwp_linux_dmabuf_v1` (version 3)
+modifiers the compositor lists for XRGB8888, those
+`eglQueryDmaBufModifiersEXT` says the GPU draws into, the one GBM likes best
+(`gbm_bo_create_with_modifiers2`), else linear, else the driver's unnamed
+layout when the compositor lists `DRM_FORMAT_MOD_INVALID`. An `EGLImage` of
+it (`EGL_NATIVE_PIXMAP_KHR`) backs a renderbuffer the frame is drawn into;
+its planes' descriptors, offsets and strides and its modifier go to
+`zwp_linux_buffer_params_v1`, and the `wl_buffer` the compositor makes is
+attached with transform `flipped_180`, since GL draws bottom row first. Two
+buffers are kept, each redrawn whole (`Painter::partial` is false, so the
+stage builds full batches) and handed over after `glFlush`: the dmabuf's
+implicit fence tells the compositor when it is done. With no libEGL,
+libgbm, render node or context, no such protocol, no layout both take, or a
+buffer the compositor refuses, it draws on the CPU into shared memory as
+`run` does, from then on, and says why once on standard error, e.g.
+`std::ui::wayland: drawing on the CPU into shared memory: the compositor
+has no zwp_linux_dmabuf_v1 version 3`. A window's `Painter`
+(`std::ui::wayland::painter`) is `Software` or `Accelerated`.
+
+`Reel` (`std::ui::wayland::reel`) puts a video on any painter with no font
+and no app: `show(frame)` copies a `Frame` in through `Feeds`,
+`placed(width, height, fit)` builds a batch of one black fill and one quad
+(`Batch::screened`), and `scene()` is what `Painter::spoiled` and
+`presented` draw. `examples/wayland_gpu` uses it in `screen.evg`, a window
+of its own showing 1080p frames on each frame callback.
+
+The GPU and the CPU are compared where they meet: `examples/wayland_gpu`'s
+`agree` draws its gallery (text at six sizes, solid, translucent and shaded
+rounded boxes, a contained and a covered picture) at 640×480, a 1080p RGBX
+frame whole and the frame scaled into 1280×800, each on the CPU and with
+GLES into a linear dmabuf read back, and at least 99.9% of the pixels agree
+within 8 per channel; pictures and video sampled linearly differ from the
+CPU's nearest pixel where they are scaled, which the smooth frames keep
+within that. `examples/wayland/check.sh` runs the counter against the
+stand-in compositor in four modes: no dmabuf protocol, a protocol whose only
+XRGB8888 layout no GPU makes, one that refuses the buffer (each falling back
+and saying so) and one listing linear, where it reads every frame upright
+from the dmabufs; the GPU modes are skipped where there is no libEGL, libgbm
+or render node. `examples/wayland_gpu/check.sh` plays 60 frames on a
+headless sway in a runtime directory of its own when sway is installed.
+On this machine (Iris Xe, Mesa) a 1080p RGBX frame costs about 2 ms to
+copy in and 5 to 8 ms to upload and draw scaled into 2560×1440, waiting for
+the GPU each frame; the headless sway shows 600 such frames at its 60 Hz.
 
 ### X11
 
