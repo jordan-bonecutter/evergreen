@@ -950,7 +950,8 @@ impl Parser {
 		let defaults = Vec<usize>::new();
 		self.generics(&mut names, &mut bounds, &mut defaults);
 		self.expect("=");
-		let value = self.defined(name, true);
+		let parameters = self.parametric(&names, &bounds, &defaults);
+		let value = self.defined(name, parameters);
 		let same = Vec<usize>::new();
 		let clauses = self.at;
 		let refines = false;
@@ -1443,7 +1444,7 @@ impl Parser {
 			self.at += 1;
 			let word = self.word();
 			self.at += 1;
-			let value = self.defined(word.text, false);
+			let value = self.defined(word.text, Option<Vec<usize>>::None());
 			if self.is("where") {
 				value = self.refined(value, at);
 			} else if !member {
@@ -1462,7 +1463,9 @@ impl Parser {
 			});
 		}
 		if self.eat("type") || self.eat("const") {
-			return self.tree.add(Node { kind: CONST, at: at, payload: self.binding(false) });
+			let held = self.binding(false);
+			self.unwrapped(held, member, at);
+			return self.tree.add(Node { kind: CONST, at: at, payload: held });
 		}
 		if self.eat("#") {
 			self.expect("[");
@@ -1507,6 +1510,33 @@ impl Parser {
 			at: at,
 			payload: Function { declaration: declaration },
 		})
+	}
+
+	/// Refuses `const name = fn(..) { .. };`, a function hidden in a constant so that nothing says
+	/// which types it is for.
+	method& unwrapped(held: Let, member: bool, at: usize) {
+		if held.value == NONE {
+			return;
+		}
+		let node = self.tree.nodes.try_index(held.value).or_panic();
+		if node.kind != FUNCTION {
+			return;
+		}
+		let written = if self.tree.declarations
+			.try_index(Function::of(node).declaration)
+			.or_panic().ideal {
+			"ideal fn"
+		} else {
+			"fn"
+		};
+		self.sources.fail(
+			at,
+			if member {
+				"`{held.name}` is a member, so it is written `{written} {held.name}(..)`, or `method {held.name}(..)` when it takes `self`; one that works only for some types goes in an `impl` that says which, as in `impl<T: Eq> Vec<T> \{ .. \}`"
+			} else {
+				"`{held.name}` is a function, so it is written `{written} {held.name}(..)`"
+			},
+		);
 	}
 
 	mut method& refined(base: usize, at: usize) -> usize {
@@ -1692,14 +1722,14 @@ impl Parser {
 			return Let { name: name, annotation: annotation, value: value, code: code };
 		}
 		self.expect("=");
-		let value = self.defined(name, false);
+		let value = self.defined(name, Option<Vec<usize>>::None());
 		self.expect(";");
 		Let { name: name, annotation: annotation, value: value, code: code }
 	}
 
-	mut method& defined(name: str, generic: bool) -> usize {
+	mut method& defined(name: str, parameters: Option<Vec<usize>>) -> usize {
 		if self.is("derive") && self.ahead_is(1, "(") {
-			return self.derived(name, generic);
+			return self.derived(name, parameters);
 		}
 		self.shaped(&mut Vec<Token>::new(), &mut Vec<usize>::new(), &mut Vec<usize>::new())
 	}
@@ -1723,12 +1753,13 @@ impl Parser {
 		}
 	}
 
-	mut method& derived(name: str, generic: bool) -> usize {
+	mut method& derived(name: str, parameters: Option<Vec<usize>>) -> usize {
 		let at = self.position();
 		self.at += 1;
 		let open = self.at;
 		self.expect("(");
 		let wanted = Vec<str>::new();
+		let places = Vec<usize>::new();
 		while !self.eat(")") {
 			let first = self.at;
 			let here = self.position();
@@ -1743,6 +1774,7 @@ impl Parser {
 				self.sources.fail(here, "`{word}` is derived once");
 			}
 			wanted.push(word);
+			places.push(here);
 			self.marks.mark(Marks::ELEMENT, first, self.at, 0);
 			if !self.is(")") {
 				self.expect(",");
@@ -1776,7 +1808,7 @@ impl Parser {
 		let body = Body::of(&self.tree.expect(value, STRUCT));
 		let request = Derive {
 			name: name,
-			generic: generic,
+			generic: parameters is Some,
 			pattern: names.len != 0,
 			at: at,
 			parts: Vec<Component>::new(),
@@ -1803,8 +1835,14 @@ impl Parser {
 		if wanted.contains(&"Deserialize") {
 			self.decodable(&request);
 		}
+		let owners = parameters.or(Vec<usize>::new());
 		for i in 0..wanted.len {
-			self.given(value, &mut request, wanted[i]);
+			if request.generic {
+				request.at = *places.try_index(i).or_panic();
+				self.given_where(value, &mut request, wanted[i], &owners);
+			} else {
+				self.given(value, &mut request, wanted[i]);
+			}
 		}
 		value
 	}
@@ -1850,14 +1888,16 @@ impl Parser {
 		let body = Body::of(&found);
 		let member = request.member(self.tree, wanted);
 		let before = self.tree.count(body.items);
-		let members = self.tree.with(body.items, member);
-		let traits = body.traits;
 		let subs = self.half(body.only, 1);
-		if !request.generic {
-			let claim = request.claim(self.tree, wanted);
-			traits = self.tree.with(body.traits, claim);
-			members = self.subscoped(members, before, claim, target, &mut subs);
-		}
+		let claim = request.claim(self.tree, wanted);
+		let traits = self.tree.with(body.traits, claim);
+		let members = self.subscoped(
+			self.tree.with(body.items, member),
+			before,
+			claim,
+			target,
+			&mut subs,
+		);
 		*self.tree.nodes.try_index(target).or_panic() = Node {
 			kind: STRUCT,
 			at: found.at,
@@ -1873,6 +1913,78 @@ impl Parser {
 				},
 			},
 		};
+	}
+
+	/// The `impl` of `wanted` a generic type derives, for the instances whose every parameter of
+	/// `parameters` has the trait too: `impl<T: Eq> Eq for Pair<T>`.
+	mut method& given_where(
+		target: usize,
+		request: &mut Derive,
+		wanted: str,
+		parameters: &Vec<usize>,
+	) {
+		let found = self.tree.expect(target, STRUCT);
+		let body = Body::of(&found);
+		let entries = Vec<usize>::new();
+		entries.push(self.tree.with(Tree::EMPTY, request.member(self.tree, wanted)));
+		for i in 0..parameters.len {
+			let asked = Vec<usize>::new();
+			let name = self.mine(parameters, i);
+			asked.push(self.tree.bound("", self.tree.named(name, request.at), request.at));
+			asked.push(self.tree.bound("", request.claim(self.tree, wanted), request.at));
+			let callee = self.tree.named("implements", request.at);
+			entries.push(
+				self.tree.add(Node {
+					kind: CALL,
+					at: request.at,
+					payload: Call { callee: callee, arguments: self.tree.list(&asked) },
+				})
+			);
+			entries.push(
+				self.tree.add(Node { kind: BOOLEAN, at: request.at, payload: Flag { value: true } })
+			);
+		}
+		entries.push(request.claim(self.tree, wanted));
+		*self.tree.nodes.try_index(target).or_panic() = Node {
+			kind: STRUCT,
+			at: found.at,
+			payload: Body {
+				fields: body.fields,
+				items: body.items,
+				facts: body.facts,
+				traits: body.traits,
+				only: self.both(
+					self.tree.with(self.half(body.only, 0), self.tree.list(&entries)),
+					self.half(body.only, 1),
+				),
+			},
+		};
+	}
+
+	/// The type parameters a derived `impl` asks its trait of: each one that is a type and has no
+	/// default.
+	method& parametric(
+		names: &Vec<usize>,
+		bounds: &Vec<usize>,
+		defaults: &Vec<usize>,
+	) -> Option<Vec<usize>> {
+		let found = Vec<usize>::new();
+		for i in 0..names.len {
+			let kind = self.tree.nodes
+				.try_index(Binding::of(&self.tree.expect(names[i], BINDING)).value)
+				.or_panic();
+			let counts = i < bounds.len
+				&& self.tree.count(bounds[i]) == 1
+				&& self.spelled(self.tree.item(bounds[i], 0)) == "Integer";
+			if i + defaults.len < names.len
+				&& kind.kind == NAME
+				&& Named::of(kind).name == "type"
+				&& !counts
+			{
+				found.push(names[i]);
+			}
+		}
+		Option::Some(found)
 	}
 
 	/// The fact `fact` parsed again with each `self.field` read from the local `self.field`,

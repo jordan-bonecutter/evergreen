@@ -42,6 +42,7 @@ pub enum Builtin {
     IntegerFrom,
     HasMember,
     NeedsDrop,
+    Copyable,
     PointerFree,
 }
 
@@ -62,6 +63,7 @@ pub enum Kind {
     Byte,
     Type,
     Fn,
+    Item(FnId),
     List(TypeId),
 }
 
@@ -546,6 +548,7 @@ impl Eval {
             "register_op" => return Some(Value::Builtin(Builtin::RegisterOp)),
             "has_member" => return Some(Value::Builtin(Builtin::HasMember)),
             "needs_drop" => return Some(Value::Builtin(Builtin::NeedsDrop)),
+            "copyable" => return Some(Value::Builtin(Builtin::Copyable)),
             "pointer_free" => return Some(Value::Builtin(Builtin::PointerFree)),
             _ => return None,
         };
@@ -562,7 +565,7 @@ impl Eval {
         }
         let layout = match &kind {
             Kind::Ref(..) | Kind::Owned(_) => Some((8, 8)),
-            Kind::Unit | Kind::Never => Some((0, 1)),
+            Kind::Unit | Kind::Never | Kind::Item(_) => Some((0, 1)),
             _ => None,
         };
         self.types.push(TypeInfo { kind: kind.clone(), name: String::new(), scope: None, origin: None, body: None, layout, fields: None, busy: false });
@@ -608,6 +611,7 @@ impl Eval {
             Kind::Array(of, count) => format!("array({}, {count})", self.show(*of)),
             Kind::Shape(of) => format!("shape({})", self.show(*of)),
             Kind::Unit => "()".to_owned(),
+            Kind::Item(_) => "fn".to_owned(),
             Kind::Never => "never".to_owned(),
             Kind::Integer => "Integer".to_owned(),
             Kind::Boolean => "Boolean".to_owned(),
@@ -668,7 +672,7 @@ impl Eval {
 
     fn pointer_free(&mut self, id: TypeId, span: Span) -> Res<bool> {
         Ok(match self.types[id as usize].kind.clone() {
-            Kind::Made | Kind::Unit | Kind::Boolean | Kind::Integer | Kind::Byte => true,
+            Kind::Made | Kind::Unit | Kind::Item(_) | Kind::Boolean | Kind::Integer | Kind::Byte => true,
             Kind::Array(of, _) => self.pointer_free(of, span)?,
             Kind::Struct => {
                 for field in self.fields(id, span)?.iter() {
@@ -1126,6 +1130,10 @@ impl Eval {
             Builtin::NeedsDrop => {
                 self.type_argument(arguments, scope, span)?;
                 Ok(Value::Bool(false))
+            }
+            Builtin::Copyable => {
+                let of = self.type_argument(arguments, scope, span)?;
+                Ok(Value::Bool(self.type_member(of, "clone", span)?.is_none()))
             }
             Builtin::PointerFree => {
                 let of = self.type_argument(arguments, scope, span)?;

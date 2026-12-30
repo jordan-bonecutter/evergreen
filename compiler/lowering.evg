@@ -50,6 +50,7 @@ use trait_homes::home_instance;
 use trait_homes::home_members;
 use trait_homes::housed;
 use trait_homes::names_type;
+use trait_homes::rely;
 use trait_homes::reveal_uses;
 use trait_homes::sighted;
 use tree::Tree;
@@ -920,7 +921,9 @@ impl Lowering {
 			let ty = home_instance(self.typing.evaluator, i);
 			self.one_home(ty, i);
 			self.sweep(home_members(self.typing.evaluator, ty, i));
-			housed(self.typing.evaluator, ty, i);
+			if housed(self.typing.evaluator, ty, i) != 0 {
+				rely(self.typing.evaluator, ty, i);
+			}
 		}
 	}
 
@@ -1098,14 +1101,25 @@ impl Lowering {
 		}
 	}
 
+	/// Whether a member that takes a `have` stands where its trait declares a `want`: they are one
+	/// type, or the trait lends what the member takes a copy of, as a number's own `eq` does.
+	mut method& copied_in(want: usize, have: usize) -> bool {
+		want == have
+			|| (self.typing.pointee(want) == have
+				&& have != 0
+				&& self.typing.evaluator.copies_out(have))
+	}
+
 	mut method& matches(declared: usize, found: usize, wanted: usize) {
 		let want = self.typing.evaluator.signature(declared);
 		let have = self.signed(found, 0);
 		let same = want.parameters.count == have.parameters.count && want.result == have.result;
 		for i in 0..usize::min(want.parameters.count, have.parameters.count) {
 			same = same
-				&& self.typing.evaluator.parameter(want, i)
-					== self.typing.evaluator.parameter(have, i);
+				&& self.copied_in(
+					self.typing.evaluator.parameter(want, i),
+					self.typing.evaluator.parameter(have, i),
+				);
 		}
 		if !same {
 			let at = self.typing.evaluator.tree.declarations
@@ -1116,8 +1130,10 @@ impl Lowering {
 			let i: usize = 0;
 			while i < want.parameters.count
 				&& i < have.parameters.count
-				&& self.typing.evaluator.parameter(want, i)
-					== self.typing.evaluator.parameter(have, i)
+				&& self.copied_in(
+					self.typing.evaluator.parameter(want, i),
+					self.typing.evaluator.parameter(have, i),
+				)
 			{
 				i += 1;
 			}
@@ -1158,7 +1174,9 @@ impl Lowering {
 			&& (self.typing.evaluator.parameter(have, 0)
 				== self.typing.evaluator.parameter(signature, 0)
 				|| self.typing.pointee(self.typing.evaluator.parameter(have, 0))
-					== self.typing.evaluator.parameter(signature, 0))
+					== self.typing.evaluator.parameter(signature, 0)
+				|| self.typing.pointee(self.typing.evaluator.parameter(signature, 0))
+					== self.typing.evaluator.parameter(have, 0))
 		{
 			1
 		} else {
@@ -1173,9 +1191,11 @@ impl Lowering {
 		if signature.parameters.count != 2 || taken == own + 1 {
 			for i in signature.parameters.count - taken..signature.parameters.count {
 				let given = self.draft.locals.try_index(i).or_panic().operand;
+				let position = i - (signature.parameters.count - taken);
+				let taking = self.typing.evaluator.parameter(have, position);
 				self.operands.push(
-					if i < own {
-						self.receiver(given, self.typing.evaluator.parameter(have, 0), at)
+					if i < own || self.typing.pointee(given.ty) == taking {
+						self.receiver(given, taking, at)
 					} else {
 						given
 					}
@@ -5721,6 +5741,10 @@ impl Lowering {
 					at,
 				);
 			}
+			let promised = self.typing.evaluator.bound_member(inner, name, self.draft.scope, at);
+			if promised is Some {
+				return promised as Some;
+			}
 			let method = self.typing.member_fn(inner, name, at);
 			if method != 0 {
 				return method;
@@ -6998,7 +7022,10 @@ impl Lowering {
 		if operator == GE {
 			return self.negate(self.operate(LT, left, right, at), at);
 		}
-		self.fail(at, "`{self.typing.show(left.ty)}` has no `{member_name(operator)}`")
+		self.fail(
+			at,
+			"`{self.typing.show(left.ty)}` has no `{member_name(operator)}`{self.typing.evaluator.elsewhere(left.ty, member_name(operator))}",
+		)
 	}
 
 	mut method& pair(left: usize, right: usize, operator: usize, expected: usize) -> Pair {
@@ -7549,17 +7576,17 @@ impl Lowering {
 		Option::Some(copy)
 	}
 
+	/// `clone` of a `Copy` value is a copy of its bytes: of the value itself, or of what a
+	/// reference to it points at, one reference deep, so a lent `&T` clones to the `&T`.
 	mut method& copied(receiver: Operand, name: str, given: usize, at: usize) -> Option<Operand> {
-		if name != "clone"
-			|| self.typing.evaluator.tree.count(given) != 0
-			|| self.find(receiver.ty, name, at) != 0
-		{
+		if name != "clone" || self.typing.evaluator.tree.count(given) != 0 {
 			return Option::None();
 		}
-		let place = receiver;
-		while self.typing.pointee(place.ty) != 0 {
-			place = self.deref(place, at);
+		let lent = self.typing.pointee(receiver.ty);
+		if (lent == 0 || self.typing.pointee(lent) == 0) && self.find(receiver.ty, name, at) != 0 {
+			return Option::None();
 		}
+		let place = if lent == 0 { receiver } else { self.deref(receiver, at) };
 		let copy = self.typing.evaluator.copying();
 		if copy is None || !self.typing.evaluator.implements(place.ty, copy as Some) {
 			return Option::None();
@@ -8282,6 +8309,7 @@ impl Lowering {
 				|| callee.id() == builtin::TYPE_ID);
 		let tests = callee is Builtin
 			&& (callee.id() == builtin::NEEDS_DROP
+				|| callee.id() == builtin::COPIES
 				|| callee.id() == builtin::HAS_MEMBER
 				|| callee.id() == builtin::IMPLEMENTS && !self.bounded_by(call.arguments));
 		if (sizes || tests) && self.asked(call.arguments) {

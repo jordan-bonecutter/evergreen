@@ -202,7 +202,7 @@ trait's member, and one `impl Trait for X` gives each name once.
 
 A generic body is checked once, knowing `T` only by its bounds: it may call
 the bounds' members and `drop`, and cannot read its fields or compare it with
-another type. `size_of(T)`, `align_of(T)`, `needs_drop(T)` and
+another type. `size_of(T)`, `align_of(T)`, `needs_drop(T)`, `copyable(T)` and
 `has_member(T, ...)` and `implements(T, ...)` are unknown there, so both arms of an `if` on one are
 checked; only the arm a type takes is compiled for it. A `T` moves;
 `<T: Copy>` lets the body copy it.
@@ -236,15 +236,23 @@ Inside the body two types that are one this way compare equal in ideal code,
 so it may apply an `ideal fn` whose `where` compares them, as
 `FirstOf([A, B])` does; any other comparison of its parameters is refused.
 
-A member that only works for some types, such as `sum` or `sort`, is a
-`const` holding a function. It is checked for each type that uses it, and
-nothing else in the generic can call it unless it checks for every `T`:
+A member that only works for some types, such as `sum` or `sort`, goes in an
+`impl` that says which, by a bound or a `where`:
 
 ```evg
-impl<T> Vec<T> {
-    const sum = fn(self: &Self) -> T { ... };
+impl<T: Eq, A> Vec<T, A> {
+    method& contains(value: &T) -> bool { ... }
 }
 ```
+
+It is checked once, knowing `T` by its bound, and a generic that knows as much
+of its own `T` can call it. An instance outside the `impl` is refused where the
+member is used, saying what it lacks: `` `Vec<Opaque>` has no method `contains`:
+its `impl` needs `T: Eq`, and here `T` is `Opaque`, which does not implement
+`Eq` ``. The operators ask the same way: `<` on a `T: Ord` is `Ord`'s `lt`, `==`
+on a `T: Eq` is `Eq`'s `eq`. Where a trait lends a parameter, a `Copy` type's
+member may take it by value, as `eq(other: Self)`. A constant that holds a
+written function, `const sum = fn(..) { .. };`, is refused.
 
 A function is a value that implements `Call<A, R>`, where `A` is its
 argument, or the tuple of them when it has none or several: `fn(a: A, b: B)
@@ -334,11 +342,10 @@ stores them. `clone()` promises nothing about the value it makes, so a fact
 that reads a field that is not `Copy` refuses `derive(Clone)`; write that
 `Clone` by hand with the `ensures` the fact needs.
 
-On a generic type the members are `const`s holding functions, as `Vec`'s
-`eq` and `hash` are: each instance is checked where it is used, and the type
-claims no trait. So a generic derived type satisfies a bound per instance,
-not by trait claim, and `Pair<Opaque>` is refused at the `==` that needs
-`Opaque`'s `eq`.
+On a generic type each trait is claimed for the instances whose type parameters
+have it too, leaving out a parameter with a default: `Pair<T>` with
+`derive(Eq)` has `impl<T: Eq> Eq for Pair<T>`, so `Pair<String>` is an `Eq` and
+the `==` on a `Pair<Opaque>` is refused, saying that `Opaque` is not one.
 
 ## Types
 
@@ -1779,7 +1786,7 @@ formatting once did.
 
 `bash examples/docs/check.sh build/stage2` writes this library's documentation to `build/docs/`: a page per module with every name in a signature linked to its declaration, trait implementers, source pages and a search box.
 
-Only `std::option` and `std::result` sit at the library's root; every other file lives in the module its charter names: `std::ops` the operation traits (`Clone`, `Copy`, `Drop`, `Eq`, `Hash`, `Format`, `Into`, `Close`, `Lift`), `std::functional` calling (`Call`, `CallOnce`, `bind`), `std::collections` (`Vec`, `HashMap`, `Arena`), `std::str` text (`String`, `StaticStr`, `Split`), `std::fmt` the `StringBuilder` a literal with holes becomes, `std::iter` (`Iterator`, `Range`), `std::io` (`Read`, `Write`, `IoError`, buffers, `Bits`), `std::mem` (`Box`, `Rc`, `Slice`, `Null`, `zeroed`), `std::alloc` (`Allocator`, `Block`, `OutOfMemory`), `std::hash` (`crc32`, FNV), `std::math`, `std::uuid`, `std::process` (`finish`, which ends a `main` that returns a `Result`) and `std::download` (`fetch`).
+Only `std::option` and `std::result` sit at the library's root; every other file lives in the module its charter names: `std::ops` the operation traits (`Clone`, `Copy`, `Drop`, `Eq`, `Ord`, `Sum`, `Hash`, `Format`, `Into`, `Close`, `Lift`), `std::functional` calling (`Call`, `CallOnce`, `bind`), `std::collections` (`Vec`, `HashMap`, `Arena`), `std::str` text (`String`, `StaticStr`, `Split`), `std::fmt` the `StringBuilder` a literal with holes becomes, `std::iter` (`Iterator`, `Range`), `std::io` (`Read`, `Write`, `IoError`, buffers, `Bits`), `std::mem` (`Box`, `Rc`, `Slice`, `Null`, `zeroed`), `std::alloc` (`Allocator`, `Block`, `OutOfMemory`), `std::hash` (`crc32`, FNV), `std::math`, `std::uuid`, `std::process` (`finish`, which ends a `main` that returns a `Result`) and `std::download` (`fetch`).
 
 | Module | Holds |
 |--------|-------|
@@ -1787,9 +1794,10 @@ Only `std::option` and `std::result` sit at the library's root; every other file
 | `std::str::string` | `String`, which is `String<Global>`: owned, growable. `push`, `push_str`, `as_str`, `leak` (a `StaticStr`); `String<A>::new_in(alloc)` in another allocator |
 | `std::str::string_like` | `StringLike`: `get() -> str`, the text read in place, implemented by `str`, `String` and `StaticStr`. `print` and `eprint` take one |
 | `std::ops::format` | `Format`: `method& format(to: &mut String)`, the one way a value is written into text; `"{x}"` sends it to each hole (see Statements). In the prelude |
+| `std::ops::ord`, `sum` | `Ord`: `method& lt(other: &Self) -> bool`, which `<`, `>`, `<=` and `>=` ask; a `Vec` of them has `sort`, `sort_descending` and `binary_search`. `Sum`: `fn zero() -> Self` and `method add(other: Self) -> Self`; a `Vec` of them (`Copy` too) and an iterator over them have `sum`. Numbers are both, and with `bool`, `str` and `String` are `Eq`; a `Vec<T: Eq>` is `Eq` and has `contains` and `dedup` (`tests/bounded_members.evg`) |
 | `std::ops::into`, `std::fmt::string_builder` | `Into<T>`: `into() -> T`, the value used up into a `T`. `Into<String>` is implemented by `str`, `String` and `StringBuilder<F>`, what a literal with holes is where an `M: Into<String>` is asked for (see Statements). `panic`, `Option::expect`, `Result::expect` and `Command` take one. A type with two `Into` impls is called through a bound, not as `x.into()` |
 | `std::str::static_str` | `StaticStr`: bytes never freed, so it borrows nothing and needs no owner. `String::leak()` and `Global::keep(leaked)` make one, as does a literal's (`StaticStr { data: "main".data, len: 4 }`); `Copy`, `as_str`, `==`, `hash`, prints. See `doc/ALLOCATORS.md`, "Leaking" |
-| `std::option` | `Option<T>`, a pattern of `Some(T)` and `None` (`held is Some`, `held as Some`, `match`): `held as Some` where `held is Some` is proven, `or_panic()` (aborts on `None`), `expect`, `or`, `map(f)`, `and_then(f)`, `or_else(f)`, `or_with(f)` (each `f` a `CallOnce`), `ok_or(error)` (a `Result`), `take`, `none()` (lets go of an `Option` proven `None`), and `get()` where `self is Some`: a `&T` to the payload, writable when the `Option` is (`get().push(x)`, `*o.get() += 1`) |
+| `std::option` | `Option<T>`, a pattern of `Some(T)` and `None` (`held is Some`, `held as Some`, `match`): `held as Some` where `held is Some` is proven, `or_panic()` (aborts on `None`), `expect`, `or`, `map(f)`, `and_then(f)`, `or_else(f)`, `or_with(f)`, `is_some_and(f)` (whether it holds a value `f` accepts) (each `f` a `CallOnce`), `ok_or(error)` (a `Result`), `take`, `none()` (lets go of an `Option` proven `None`), and `get()` where `self is Some`: a `&T` to the payload, writable when the `Option` is (`get().push(x)`, `*o.get() += 1`) |
 | `std::collections::vec` | `Vec<T>`, which is `Vec<T, Global>`; `Vec<T, A>` for another `Allocator`, made with `new_in(alloc)` or `with_capacity_in(capacity, alloc)`. `new` allocates nothing; `with_capacity`, `filled` and `from_array` have `try_` siblings returning `Result<_, OutOfMemory>`. `filled`, `from_array([a, b])`, `push`, `pop`, `v[i]` (needs `i < v.len` proven; `try_index` checks at run time), `last`, `remove(at)` (needs `at < v.len`; `try_remove` gives `None` past the end), `insert(at, value)` (needs `at <= v.len`; `try_insert` gives `value` back as `Err`), `swap(a, b)` (needs `a < v.len && b < v.len`), `sort`, `sort_descending`, `sort_by(less)`, `sort_by_key(key)` (stable radix sort on a `u64` key, for `Copy` items), `binary_search`, `rposition(f)` and `rfind(f)` (the last item `f` accepts, scanning from the end), `sum`, `iter` (a `VecIter` as writable as the borrow written: `for item in &mut values`), `clone`, `dedup`, `==`, `hash`. `Vec<T>::leak()` gives up the vector for a `Leaked<T>`, the owner of its items with no `drop`, and `Vec<T>::adopt(kept)` takes one back; `part()` does the same and leaves the vector empty. `Leaked<u8>::as_str()` lends the bytes. See `doc/ALLOCATORS.md`, "Leaking" |
 | `std::collections::arena`, `std::collections::id` | `Arena<T>` and `Id<T, In: arena>`, an index whose type says which arena it belongs to (`In` is a path to the arena: a local, a parameter, `self.field`), so an id of one arena is not accepted by another. `push(value)` returns the id and `ensures` it is in range; `arena[id]` needs `id.at < arena.items.len` proven, as `v[i]` does, and `try_index(id)` tests it; `pop` is allowed and ends what was known. `id(at)`, `len`, `is_empty`, `iter`. A struct that keeps an arena and an id states `fact kept = self.root.at < self.nodes.items.len;`; an id kept in a `Vec` or in an item is read with `try_index`. See `doc/IDEAL.md` |
 | `std::search` | `partition_point(T, Key, before)`: a binary search of a `Vec<T>` for the first item that is not `before` a key; `partition_point_in(T, A, Key, before)` for a `Vec<T, A>` |

@@ -284,6 +284,10 @@ impl Cx<'_, '_> {
         {
             return self.temp(ty, span);
         }
+        if let Value::Fn(function) = value {
+            let item = self.eval().intern(Kind::Item(function));
+            return self.temp(item, span);
+        }
         if let (Value::List(_), None) = (&value, expected) {
             let text = self.low.well_known("str", span)?;
             return self.string(&value, text, span);
@@ -393,6 +397,14 @@ impl Cx<'_, '_> {
             let word = self.low.well_known("usize", span)?;
             let zero = self.materialize(Value::Int(0), Some(word), span)?;
             return self.operate(Binary::Eq, Operand { ty: word, ..held }, zero, span);
+        }
+        if name == "clone" && known.is_empty() && given.is_empty() {
+            let copied = if self.pointee(receiver.ty).is_some() { self.deref(receiver, span)? } else { receiver };
+            if self.pointee(copied.ty).is_some() || self.member_fn(copied.ty, name, span)?.is_none() {
+                let made = self.temp(copied.ty, span)?;
+                self.store(made.loc, copied, span)?;
+                return Ok(made);
+            }
         }
         let mut method = self.find_method(receiver.ty, name, span)?;
         if given.is_empty() && self.told(method, known.len() + 1) {
@@ -826,7 +838,14 @@ impl Cx<'_, '_> {
                     return self.cast(&arguments[1].value, &arguments[0].value, span);
                 }
                 let scope = self.scope;
-                let called = self.eval().eval(callee, scope)?;
+                let held = match &callee.kind {
+                    ExprKind::Name(name) => self.local(name).map(|local| self.low.eval.kind(local.ty).clone()),
+                    _ => None,
+                };
+                let called = match held {
+                    Some(Kind::Item(function)) => Value::Fn(function),
+                    _ => self.eval().eval(callee, scope)?,
+                };
                 if let (Value::Type(refinement), [base]) = (&called, arguments.as_slice()) {
                     let made = self.expr(&base.value, Some(*refinement))?;
                     return Ok(Operand { ty: *refinement, ..made });

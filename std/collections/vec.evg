@@ -12,6 +12,10 @@ use std::mem::leaked::Leaked;
 use std::mem::fill;
 use std::mem::replace;
 use std::mem::null::Null;
+use std::ops::eq::Eq;
+use std::ops::hash::Hash;
+use std::ops::ord::Ord;
+use std::ops::sum::Sum;
 use std::alloc::exhausted::OutOfMemory;
 use std::radix::radix_sorter;
 use std::search::partition_point_in;
@@ -26,19 +30,6 @@ fn grown(capacity: usize, len: usize, extra: usize) -> usize
 	}
 	let doubled: usize = if capacity < 2 { 4 } else { capacity * 2 };
 	doubled.max(len + extra)
-}
-
-fn copies<T: Copy>(items: &mut Vec<T>, value: T, count: usize)
-	where count <= items.capacity && items.len <= count
-	ensures items.len == count
-{
-	fact room = items.len <= count && count <= items.capacity;
-	while items.len < count {
-		update items.initialized_up_to_length by {
-			items.data[items.len] = value;
-			items.len += 1;
-		}
-	}
 }
 
 /// An owned, growable run of `T` in the allocator `A`, `Global` unless named.
@@ -269,56 +260,6 @@ impl<T, A> Vec<T, A> {
 		if at < self.len { Option::Some(self.remove(at)) } else { Option::None() }
 	}
 
-	/// Appends a copy of every item of `other`.
-	const extend = fn(self: &mut Self, other: &Self) {
-		self.reserve(other.len);
-		for i in 0..other.len {
-			self.push(
-				if has_member(T, "clone") && !copyable(T) {
-					other.index(i).clone()
-				} else {
-					*other.index(i)
-				}
-			);
-		}
-	};
-
-	/// Drops each item equal to the one kept before it, so a sorted vector keeps one of each.
-	const dedup = fn(self: &mut Self) {
-		let kept: usize = 0;
-		for i in 0..self.len {
-			if kept == 0 || *(self.try_index(i) as Some) != *self.try_index(kept - 1).or_panic() {
-				if kept < i {
-					self.swap(kept, i);
-				}
-				kept += 1;
-			}
-		}
-		self.truncate(kept);
-	};
-
-	/// Whether both hold equal items in the same order.
-	const eq = fn(self: &Self, other: &Self) -> bool {
-		if self.len != other.len {
-			return false;
-		}
-		for i in 0..self.len {
-			if *self.index(i) != *other.index(i) {
-				return false;
-			}
-		}
-		true
-	};
-
-	/// An FNV-1a hash of the items' hashes, in order.
-	const hash = fn(self: &Self) -> u64 {
-		let hash: u64 = BASIS;
-		for i in 0..self.len {
-			hash = (hash ^ self.index(i).hash()) * PRIME;
-		}
-		hash
-	};
-
 	/// An iterator over the items, as writable as the borrow it is called on.
 	method& iter() -> VecIter<T, A> {
 		VecIter<T, A> { items: self, at: 0 }
@@ -343,27 +284,100 @@ impl<T, A> Vec<T, A> {
 		self.try_index(found)
 	}
 
+	/// Sorts in place by `less`, a function saying whether its first argument goes before its second.
+	ideal fn sort_by(less: fn) -> fn {
+		sorter(T, A, less)
+	}
+}
+
+impl<T: Clone, A> Vec<T, A> {
+	/// Appends a copy of every item of `other`.
+	mut method& extend(other: &Self) {
+		self.reserve(other.len);
+		for i in 0..other.len {
+			self.push(other.index(i).clone());
+		}
+	}
+}
+
+impl<T: Eq, A> Vec<T, A> {
+	/// Drops each item equal to the one kept before it, so a sorted vector keeps one of each.
+	mut method& dedup() {
+		let kept: usize = 0;
+		for i in 0..self.len {
+			if kept == 0 || *(self.try_index(i) as Some) != *self.try_index(kept - 1).or_panic() {
+				if kept < i {
+					self.swap(kept, i);
+				}
+				kept += 1;
+			}
+		}
+		self.truncate(kept);
+	}
+
 	/// Whether some item equals `value`, by a linear search.
-	const contains = fn(self: &Self, value: &T) -> bool {
+	method& contains(value: &T) -> bool {
 		for i in 0..self.len {
 			if *self.index(i) == *value {
 				return true;
 			}
 		}
 		false
-	};
+	}
+}
 
+impl<T: Eq, A> Eq for Vec<T, A> {
+	/// Whether both hold equal items in the same order.
+	method& eq(other: &Self) -> bool {
+		if self.len != other.len {
+			return false;
+		}
+		for i in 0..self.len {
+			if *self.index(i) != *other.index(i) {
+				return false;
+			}
+		}
+		true
+	}
+}
+
+impl<T: Hash, A> Hash for Vec<T, A> {
+	/// An FNV-1a hash of the items' hashes, in order.
+	method& hash() -> u64 {
+		let hash: u64 = BASIS;
+		for i in 0..self.len {
+			hash = (hash ^ self.index(i).hash()) * PRIME;
+		}
+		hash
+	}
+}
+
+impl<T: Sum + Copy, A> Vec<T, A> {
 	/// The items added together, starting from zero.
-	const sum = fn(self: &Self) -> T {
-		let total: T = 0;
+	method& sum() -> T {
+		let total = T::zero();
 		for i in 0..self.len {
 			total += *self.index(i);
 		}
 		total
-	};
+	}
+}
 
+impl<T: Ord, A> Vec<T, A> {
+	/// Sorts in place, smallest first.
+	mut method& sort() {
+		self.sort_by(fn(a: &T, b: &T) -> bool { *a < *b });
+	}
+
+	/// Sorts in place, largest first.
+	mut method& sort_descending() {
+		self.sort_by(fn(a: &T, b: &T) -> bool { *b < *a });
+	}
+}
+
+impl<T: Ord + Eq, A> Vec<T, A> {
 	/// The position of an item equal to `wanted` in a sorted vector, or `None`.
-	const binary_search = fn(self: &Self, wanted: &T) -> Option<usize> {
+	method& binary_search(wanted: &T) -> Option<usize> {
 		let at = partition_point_in(T, A, &const T, fn(item: &T, wanted: &T) -> bool {
 			*item < *wanted
 		})(self, wanted);
@@ -372,22 +386,7 @@ impl<T, A> Vec<T, A> {
 		} else {
 			Option::None()
 		}
-	};
-
-	/// Sorts in place by `less`, a function saying whether its first argument goes before its second.
-	ideal fn sort_by(less: fn) -> fn {
-		sorter(T, A, less)
 	}
-
-	/// Sorts in place, smallest first.
-	const sort = fn(self: &mut Self) {
-		self.sort_by(fn(a: &T, b: &T) -> bool { *a < *b });
-	};
-
-	/// Sorts in place, largest first.
-	const sort_descending = fn(self: &mut Self) {
-		self.sort_by(fn(a: &T, b: &T) -> bool { *b < *a });
-	};
 }
 
 impl<T, A> Drop for Vec<T, A> where !implements(T, Close) {
@@ -460,47 +459,6 @@ impl<T> Vec<T> {
 		Result::Ok(made)
 	}
 
-	/// A vector of `count` copies of `value`; out of memory is a panic.
-	const filled = fn(value: T, count: usize) -> Self ensures result.len == count {
-		let made = Self::try_filled(value, count);
-		if made is Err {
-			out_of_memory();
-		}
-		made as Ok
-	};
-
-	/// A vector of `count` copies of `value`, or `OutOfMemory`.
-	const try_filled = fn(value: T, count: usize) -> Result<Self, OutOfMemory>
-		ensures result is Ok => (result as Ok).len == count
-	{
-		let room = Self::try_with_capacity(count);
-		if room is Err {
-			return Result::Err(room as Err);
-		}
-		let items = room as Ok;
-		if has_member(T, "clone") && !copyable(T) {
-			fact room = items.len <= count && count <= items.capacity;
-			while items.len < count {
-				update items.initialized_up_to_length by {
-					items.data[items.len] = value.clone();
-					items.len += 1;
-				}
-			}
-		} else if size_of(T) == 1
-			|| (WORD_FILL && (size_of(T) == 2 || size_of(T) == 4 || size_of(T) == 8))
-		{
-			if count > 0 {
-				update items.initialized_up_to_length by {
-					fill(T)(&mut items.data[0..items.capacity], items.capacity, &value, count);
-					items.len = count;
-				}
-			}
-		} else {
-			copies<T>(&mut items, value, count);
-		}
-		Result::Ok(items)
-	};
-
 	/// Gives up the storage as a `Leaked<T>` that owns the items, leaving the vector empty.
 	mut method& part() -> Leaked<T> where self.capacity != 0 ensures result.len == old(self.len) {
 		let capacity = self.capacity;
@@ -535,15 +493,59 @@ impl<T> Vec<T> {
 		replace(Self)(self, Self::new())
 	}
 
-	/// A new vector holding a copy of every item.
-	const clone = fn(self: &Self) -> Self {
-		let items = Self::new();
-		items.extend(self);
-		items
-	};
-
 	/// A stable radix sort on the `u64` that `key` gives each item, for `Copy` items.
 	ideal fn sort_by_key(key: fn) -> fn {
 		radix_sorter(T, key)
+	}
+}
+
+impl<T: Clone> Vec<T> {
+	/// A vector of `count` copies of `value`; out of memory is a panic.
+	fn filled(value: T, count: usize) -> Self ensures result.len == count {
+		let made = Self::try_filled(value, count);
+		if made is Err {
+			out_of_memory();
+		}
+		made as Ok
+	}
+
+	/// A vector of `count` copies of `value`, or `OutOfMemory`.
+	fn try_filled(value: T, count: usize) -> Result<Self, OutOfMemory>
+		ensures result is Ok => (result as Ok).len == count
+	{
+		let room = Self::try_with_capacity(count);
+		if room is Err {
+			return Result::Err(room as Err);
+		}
+		let items = room as Ok;
+		if copyable(T)
+			&& (size_of(T) == 1
+				|| (WORD_FILL && (size_of(T) == 2 || size_of(T) == 4 || size_of(T) == 8)))
+		{
+			if count > 0 {
+				update items.initialized_up_to_length by {
+					fill(T)(&mut items.data[0..items.capacity], items.capacity, &value, count);
+					items.len = count;
+				}
+			}
+		} else {
+			fact room = items.len <= count && count <= items.capacity;
+			while items.len < count {
+				update items.initialized_up_to_length by {
+					items.data[items.len] = (&value).clone();
+					items.len += 1;
+				}
+			}
+		}
+		Result::Ok(items)
+	}
+}
+
+impl<T: Clone> Clone for Vec<T> {
+	/// A new vector holding a copy of every item.
+	method& clone() -> Self {
+		let items = Self::new();
+		items.extend(self);
+		items
 	}
 }

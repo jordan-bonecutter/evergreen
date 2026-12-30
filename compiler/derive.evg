@@ -119,10 +119,14 @@ fn picked(tree: &mut Tree, maker: usize, part: &Component, at: usize) -> usize {
 }
 
 /// `held` itself when the part's type is `Copy`, so the copy is known equal and the facts
-/// that read it hold of the copy; otherwise what `copier` makes of `lent`.
-fn copied(tree: &mut Tree, part: &Component, held: usize, lent: usize) -> usize {
+/// that read it hold of the copy; otherwise what `copier` makes of `lent`, as in a `generic`
+/// type, whose parts are known only by their `Clone`.
+fn copied(tree: &mut Tree, part: &Component, held: usize, lent: usize, generic: bool) -> usize {
 	let at = part.at;
 	let copy = picked(tree, operation(tree, "clone", "copier", at), part, at);
+	if generic {
+		return call1(tree, copy, lent, at);
+	}
 	conditional(
 		tree,
 		call1(tree, tree.named("core::copyable", at), part.ty, at),
@@ -147,8 +151,7 @@ fn failed(tree: &mut Tree, error: usize, at: usize) -> usize {
 }
 
 impl Derive {
-	/// The member a marker's `wanted` trait asks for: a method in the trait's `impl`, or for a
-	/// generic type a `const` holding the function, as `Vec`'s `eq` and `hash` are.
+	/// The member a marker's `wanted` trait asks for, a method in the trait's `impl`.
 	mut method& member(tree: &mut Tree, wanted: str) -> usize {
 		let at = self.at;
 		let parameters = Vec<usize>::new();
@@ -185,7 +188,7 @@ impl Derive {
 			body = self.read(tree);
 		}
 		let declaration = tree.declare(Declaration {
-			name: if self.generic { "" } else { name },
+			name: name,
 			ideal: false,
 			parameters: tree.list(&parameters),
 			result: result,
@@ -206,24 +209,7 @@ impl Derive {
 			inferred: NONE,
 			quiet: false,
 		});
-		let function = tree.add(Node {
-			kind: FUNCTION,
-			at: at,
-			payload: Function { declaration: declaration },
-		});
-		if !self.generic {
-			return function;
-		}
-		tree.add(Node {
-			kind: CONST,
-			at: at,
-			payload: Let {
-				name: name,
-				annotation: NONE,
-				value: function,
-				code: Symbol::of(name).code,
-			},
-		})
+		tree.add(Node { kind: FUNCTION, at: at, payload: Function { declaration: declaration } })
 	}
 
 	/// The trait `wanted` names, as the `impl` that claims it would.
@@ -306,7 +292,13 @@ impl Derive {
 							operand: self.payload(tree, "self", &part),
 						},
 					});
-					payload = copied(tree, &part, held, self.payload(tree, "self", &part));
+					payload = copied(
+						tree,
+						&part,
+						held,
+						self.payload(tree, "self", &part),
+						self.generic,
+					);
 				}
 				values.push(self.made(tree, &part, payload));
 			}
@@ -323,6 +315,7 @@ impl Derive {
 					&part,
 					self.own_part(tree, &part),
 					tree.lent(self.own_part(tree, &part), false, part.at),
+					self.generic,
 				)
 			};
 			fields.push(tree.bound(part.name, value, part.at));

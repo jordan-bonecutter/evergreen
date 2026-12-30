@@ -58,11 +58,13 @@ use std::fs::is_directory;
 use std::collections::map::HashMap;
 use std::mem::replace;
 use token::Token;
+use trait_homes::first_home;
 use trait_homes::gives_home;
 use trait_homes::home_gives;
 use trait_homes::home_member;
 use trait_homes::home_uncovered;
 use trait_homes::housed;
+use trait_homes::next_home;
 use trait_homes::register_homes;
 use tree::Tree;
 use type_info::TypeInfo;
@@ -121,6 +123,10 @@ type Evaluator = struct {
 	adopted: Vec<Applied>;
 	marks: HashMap(usize, bool);
 	templates: HashMap(usize, usize);
+	filed: usize;
+	first_homes: HashMap(usize, usize);
+	last_homes: HashMap(usize, usize);
+	lent_by: HashMap(usize, bool);
 	canonical: bool;
 	ops: Vec<OpInfo>;
 	builtins: HashMap(str, Value);
@@ -162,6 +168,7 @@ type Evaluator = struct {
 	held_site: usize;
 	homes: Vec<Home>;
 	housings: HashMap(Applied, usize);
+	relied: HashMap(Applied, bool);
 	home_scopes: HashMap(Applied, usize);
 	homed: Vec<Applied>;
 	home_functions: HashMap(usize, usize);
@@ -211,6 +218,10 @@ impl Evaluator {
 			adopted: Vec<Applied>::new(),
 			marks: HashMap(usize, bool)::new(),
 			templates: HashMap(usize, usize)::new(),
+			filed: 0,
+			first_homes: HashMap(usize, usize)::new(),
+			last_homes: HashMap(usize, usize)::new(),
+			lent_by: HashMap(usize, bool)::new(),
 			canonical: false,
 			ops: Vec<OpInfo>::new(),
 			builtins: builtins,
@@ -252,6 +263,7 @@ impl Evaluator {
 			held_site: 0,
 			homes: Vec<Home>::new(),
 			housings: HashMap(Applied, usize)::new(),
+			relied: HashMap(Applied, bool)::new(),
 			home_scopes: HashMap(Applied, usize)::new(),
 			homed: Vec<Applied>::new(),
 			home_functions: HashMap(usize, usize)::new(),
@@ -2042,8 +2054,10 @@ impl Evaluator {
 		if close_glue(self, id) != 0 {
 			found.push(close_glue(self, id));
 		}
-		for i in 0..self.homes.len {
-			let home = housed(self, id, i);
+		let next = first_home(self, id);
+		while next != 0 {
+			let home = housed(self, id, next - 1);
+			next = next_home(self, next - 1);
 			if home != 0 {
 				found.push(home);
 			}
@@ -2129,7 +2143,7 @@ impl Evaluator {
 		(self.scopes.all.try_index(outer) as Some).at = if self.tree.count(fixed) < 2 {
 			(self.tree.declarations.try_index(declaration) as Some).at
 		} else {
-			self.at(self.tree.item(fixed, 1))
+			self.at(self.tree.item(fixed, self.tree.count(fixed) - 1))
 		};
 		let count = self.tree.count(parameters);
 		for i in 0..count {
@@ -3391,7 +3405,68 @@ impl Evaluator {
 			self.choose(scope, value.id(), wanted);
 		} else {
 			self.bounds_met(value.id(), wanted, at);
+			if self.copies_out(value.id()) {
+				self.choose(scope, value.id(), wanted);
+				self.lent_by.insert(value.id(), true);
+			}
 		}
+	}
+
+	/// Whether a `ty` is copied out of a reference to it.
+	mut method& copies_out(ty: usize) -> bool {
+		let copy = self.copying();
+		copy is Some && self.implements(ty, copy as Some)
+	}
+
+	/// The member `name` of the trait a bound around `scope` promised of the `Copy` type `id`, when
+	/// the type's own member of that name takes copies where the trait lends: code that knows the
+	/// type by its bound calls the trait's. `None` when the two are called alike.
+	mut method& bound_member(id: usize, name: str, scope: usize, at: usize) -> Option<usize> {
+		if !self.lent_by.contains(&id) {
+			return Option::None();
+		}
+		let own = self.method_named(id, name, at)?;
+		let inner = scope;
+		while inner != 0 {
+			let next: usize = 0;
+			while next < self.bounding.len {
+				if *self.bounding.try_index(next).or_panic() == inner
+					&& *self.bounding.try_index(next + 1).or_panic() == id
+				{
+					let trait = *self.bounding.try_index(next + 2).or_panic();
+					let declared = function_id(self.member(self.instance(trait, id), name, at));
+					if declared is Some
+						&& (declared as Some) != own
+						&& self.takes_copies(own, declared as Some)
+					{
+						return declared;
+					}
+				}
+				next += 3;
+			}
+			inner = self.scopes.all.try_index(inner).or_panic().parent;
+		}
+		Option::None()
+	}
+
+	/// Whether `own` takes by value, past its receiver, something the trait's `declared` lends.
+	mut method& takes_copies(own: usize, declared: usize) -> bool {
+		if self.tree.declarations
+			.try_index(self.functions.try_index(declared).or_panic().declaration)
+			.or_panic().generic {
+			return false;
+		}
+		let have = self.signature(own);
+		let want = self.signature(declared);
+		if have.parameters.count != want.parameters.count {
+			return false;
+		}
+		for i in 1..have.parameters.count {
+			if self.parameter(have, i) != self.parameter(want, i) {
+				return true;
+			}
+		}
+		false
 	}
 
 	mut method& bounds_met(ty: usize, wanted: usize, at: usize) {
