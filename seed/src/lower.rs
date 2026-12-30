@@ -35,7 +35,7 @@ struct Cx<'a, 'b> {
     insts: Vec<Inst>,
     locals: Vec<(String, Operand)>,
     labels: u32,
-    loops: Vec<(u32, u32)>,
+    loops: Vec<(u32, u32, bool)>,
     result: TypeId,
 }
 
@@ -945,7 +945,7 @@ impl Cx<'_, '_> {
             StmtKind::While(condition, body) => {
                 let boolean = self.low.well_known("bool", span)?;
                 self.insts.extend([Inst::Block, Inst::Loop]);
-                self.loops.push((self.labels, self.labels + 1));
+                self.loops.push((self.labels, self.labels + 1, false));
                 self.labels += 2;
                 let condition_value = self.expr(condition, Some(boolean))?;
                 self.fits(condition_value.ty, boolean, condition.span)?;
@@ -953,8 +953,8 @@ impl Cx<'_, '_> {
                 self.block(body, None)?;
                 self.insts.extend([Inst::Branch(0), Inst::End, Inst::End]);
                 self.labels -= 2;
-                self.loops.pop();
-                Ok(false)
+                let left = self.loops.pop().is_some_and(|(_, _, left)| left);
+                Ok(matches!(condition.kind, ExprKind::Bool(true)) && !left)
             }
             StmtKind::For(name, from, to, body) => {
                 let (start, end) = match (self.ideal(from)?, self.ideal(to)?) {
@@ -973,7 +973,7 @@ impl Cx<'_, '_> {
                 let more = self.operate(Binary::Lt, index, limit, span)?;
                 self.open_loop(more, span)?;
                 self.insts.push(Inst::Block);
-                self.loops.push((self.labels - 2, self.labels));
+                self.loops.push((self.labels - 2, self.labels, false));
                 self.labels += 1;
                 self.locals.push((name.clone(), Operand { fresh: false, ..index }));
                 self.block(body, None)?;
@@ -997,7 +997,7 @@ impl Cx<'_, '_> {
                 let more = self.send(next, "Some.is", Vec::new(), span)?;
                 self.open_loop(more, span)?;
                 self.insts.push(Inst::Block);
-                self.loops.push((self.labels - 2, self.labels));
+                self.loops.push((self.labels - 2, self.labels, false));
                 self.labels += 1;
                 let item = self.send(next, "Some.take", Vec::new(), span)?;
                 let item = self.settled(item, span)?;
@@ -1010,8 +1010,10 @@ impl Cx<'_, '_> {
                 Ok(false)
             }
             StmtKind::Break | StmtKind::Continue => {
-                let Some((exit, next)) = self.loops.last().copied() else { return fail(span, "this is not inside a loop") };
-                let target = if matches!(stmt.kind, StmtKind::Break) { exit } else { next };
+                let Some((exit, next, left)) = self.loops.last_mut() else { return fail(span, "this is not inside a loop") };
+                let breaks = matches!(stmt.kind, StmtKind::Break);
+                *left |= breaks;
+                let target = if breaks { *exit } else { *next };
                 self.insts.push(Inst::Branch(self.labels - 1 - target));
                 Ok(true)
             }

@@ -9966,7 +9966,7 @@ impl Lowering {
 		self.draft.typed.clone()
 	}
 
-	mut method& loop_body(node: usize, first: usize, restated: bool) {
+	mut method& loop_body(node: usize, first: usize, restated: bool) -> bool {
 		let named: usize = if restated { 0 } else { 1 };
 		self.draft.loops.push(Loop {
 			exit: self.draft.labels - 2,
@@ -9976,11 +9976,12 @@ impl Lowering {
 			tried: *self.trying.last(),
 			own: first,
 			locals: self.draft.locals.len - named,
+			left: false,
 		});
 		self.draft.open(Inst::open(Inst::BLOCK, self.draft.slots.len));
 		self.block(node, 0);
 		self.draft.close();
-		self.draft.loops.pop();
+		self.draft.loops.pop().or_panic().left
 	}
 
 	mut method& again(first: usize, forms: Vec<Form>) {
@@ -10042,8 +10043,7 @@ impl Lowering {
 			return false;
 		}
 		if kind == WHILE {
-			self.repeat(While::of(&found), at);
-			return false;
+			return self.repeat(While::of(&found), at);
 		}
 		if kind == FOR {
 			self.count(For::of(&found), at);
@@ -10096,6 +10096,9 @@ impl Lowering {
 			self.loop_facts(entered.carried, entered.own, entered.tried, Inst::KEPT);
 			self.draft.insts.push(Inst::branch(self.draft.labels - entered.next));
 			return true;
+		}
+		if kind == BREAK {
+			self.draft.loops.last().left = true;
 		}
 		let target = if kind == BREAK { entered.exit } else { entered.next };
 		self.draft.insts.push(Inst::branch(self.draft.labels - 1 - target));
@@ -10496,12 +10499,24 @@ impl Lowering {
 		diverged
 	}
 
-	mut method& repeat(repeat: While, at: usize) {
+	method& endless(condition: usize) -> bool {
+		let found = self.typing.evaluator.tree.nodes.try_index(condition).or_panic();
+		found.kind == BOOLEAN && Flag::of(found).value
+	}
+
+	/// Whether the loop never falls through: its condition is `true` and no `break` leaves it.
+	mut method& repeat(repeat: While, at: usize) -> bool {
 		let facts = self.enter_loop();
-		let condition = self.condition(repeat.condition);
-		let forms = self.exit_unless(condition, at);
-		self.loop_body(repeat.body, facts, true);
+		let endless = self.endless(repeat.condition);
+		let forms = if endless {
+			self.draft.typed.clone()
+		} else {
+			let condition = self.condition(repeat.condition);
+			self.exit_unless(condition, at)
+		};
+		let left = self.loop_body(repeat.body, facts, true);
 		self.again(facts, forms);
+		endless && !left
 	}
 
 	mut method& bounds(range: For) -> Pair {

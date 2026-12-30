@@ -518,6 +518,10 @@ pointer it stores through, or a reference it hands to a call that writes it,
 can reach. So `v.len` survives a loop that writes `v`'s items or pushes to
 another `Vec`, and not one that calls `v.pop()`.
 
+A `while true` that no `break` leaves never falls through, so it can end a
+function: nothing is owed after it, neither a value nor the `ensures`, which
+each `return` inside proves (`tests/endless_loop.evg`).
+
 A pointer to an `array_head` is indexed the same way once its type gives the
 length. `E` names a field of the same struct or a parameter of the same
 function:
