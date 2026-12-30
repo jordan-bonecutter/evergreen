@@ -291,7 +291,8 @@ lines; the old source +0.015%).
 
 ```evg
 type First<A: Future, B: Future> = struct {
-    racing: Select<A, B>;
+    left: Option<A>;
+    right: Option<B>;
 } where A::Out == B::Out;
 
 method first<B: Future>(right: B) -> First<Self, B> where B::Out == Self::Out

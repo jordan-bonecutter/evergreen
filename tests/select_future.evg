@@ -45,6 +45,30 @@ impl Future for Alarm {
 	}
 }
 
+/// A wait that says when it is dropped.
+type Held = struct {
+	wait: Sleep;
+	name: usize;
+};
+
+impl Drop for Held {
+	method drop() {
+		print("dropped {self.name}\n");
+	}
+}
+
+impl Future for Held {
+	type Out = usize;
+
+	mut method& poll(context: &mut Context) -> Option<usize> {
+		self.wait.poll(context).map(fn(woke: Instant) -> usize { self.name })
+	}
+}
+
+fn held(name: usize, count: i64) -> Held {
+	Held { wait: after(count), name: name }
+}
+
 fn main() {
 	let clock = VirtualTime::new();
 	let x = after(4);
@@ -84,4 +108,12 @@ fn main() {
 	});
 	block_on(counted, &mut clock);
 	print("{hits}\n");
+	let long = select(quick = held(1, 1) => quick, slow = held(2, 9) => slow).then(fn(
+		won: usize
+	) -> infer {
+		print("{won} won, now waiting\n");
+		after(5)
+	});
+	block_on(long, &mut clock);
+	print("done\n");
 }

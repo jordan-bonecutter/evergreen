@@ -1,7 +1,6 @@
-use std::async::block_on::drive;
 use std::async::context::Context;
 use std::async::future::Future;
-use std::async::race::Race;
+use std::async::select::select;
 use std::async::sleep::Sleep;
 use std::async::sleep::sleep;
 use std::async::any_of::AnyOf;
@@ -80,29 +79,25 @@ impl CallOnce<(), usize> for Grind {
 	}
 }
 
-type Frame = Race([("tick", Sleep), ("done", AnyOf<Heavy<Grind, usize>>)]);
-
 fn drawing(threads: usize) -> (usize, bool) where threads != 0 {
 	Pool<Grind, usize>::run(threads, fn(pool: &const Pool<Grind, usize>) -> (usize, bool) {
 		let reactor = Epoll::new().or_panic();
-		let frame = Frame {
-			tick: sleep(Nanoseconds { count: 1000000 }),
-			done: AnyOf<Heavy<Grind, usize>>::new(),
-		};
+		let tick = sleep(Nanoseconds { count: 1000000 });
+		let done = AnyOf<Heavy<Grind, usize>>::new();
 		for i in 0..200 {
-			frame.done.push(pool.heavy(Grind { rounds: 200000, from: i }).or_panic());
+			done.push(pool.heavy(Grind { rounds: 200000, from: i }).or_panic());
 		}
 		let right: usize = 0;
 		let ticks: usize = 0;
-		while frame.done.len() != 0 {
-			match drive(&mut frame, &mut reactor) {
-				Tick(woke) => {
+		while done.len() != 0 {
+			select {
+				woke = tick => {
 					if ticks < 1000000 {
 						ticks += 1;
 					}
-					frame.tick = sleep(Nanoseconds { count: 1000000 });
+					tick = sleep(Nanoseconds { count: 1000000 });
 				}
-				Done(value) => {
+				value = done => {
 					if value is Some && right < 1000 {
 						right += 1;
 					}
