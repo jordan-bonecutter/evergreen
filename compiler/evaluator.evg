@@ -44,6 +44,7 @@ use parser::Parser;
 use path::join;
 use path::parent;
 use placed::Placed;
+use plea::Plea;
 use raw_process::guard_process;
 use remembered::Remembered;
 use roots::Roots;
@@ -126,12 +127,9 @@ type Evaluator = struct {
 	templates: HashMap(usize, usize);
 	filed: usize;
 	splices: Vec<Splice>;
-	hosts: HashMap(usize, bool);
 	hosting: bool;
-	reasons: HashMap(usize, str);
-	first_homes: HashMap(usize, usize);
-	last_homes: HashMap(usize, usize);
-	lent_by: HashMap(usize, bool);
+	pleas: Vec<Plea>;
+	home_chains: HashMap(usize, usize);
 	canonical: bool;
 	ops: Vec<OpInfo>;
 	builtins: HashMap(str, Value);
@@ -173,7 +171,6 @@ type Evaluator = struct {
 	held_site: usize;
 	homes: Vec<Home>;
 	housings: HashMap(Applied, usize);
-	relied: HashMap(Applied, bool);
 	home_scopes: HashMap(Applied, usize);
 	homed: Vec<Applied>;
 	home_functions: HashMap(usize, usize);
@@ -225,12 +222,9 @@ impl Evaluator {
 			templates: HashMap(usize, usize)::new(),
 			filed: 0,
 			splices: Vec<Splice>::new(),
-			hosts: HashMap(usize, bool)::new(),
 			hosting: false,
-			reasons: HashMap(usize, str)::new(),
-			first_homes: HashMap(usize, usize)::new(),
-			last_homes: HashMap(usize, usize)::new(),
-			lent_by: HashMap(usize, bool)::new(),
+			pleas: Vec<Plea>::new(),
+			home_chains: HashMap(usize, usize)::new(),
 			canonical: false,
 			ops: Vec<OpInfo>::new(),
 			builtins: builtins,
@@ -272,7 +266,6 @@ impl Evaluator {
 			held_site: 0,
 			homes: Vec<Home>::new(),
 			housings: HashMap(Applied, usize)::new(),
-			relied: HashMap(Applied, bool)::new(),
 			home_scopes: HashMap(Applied, usize)::new(),
 			homed: Vec<Applied>::new(),
 			home_functions: HashMap(usize, usize)::new(),
@@ -3419,7 +3412,7 @@ impl Evaluator {
 			self.bounds_met(value.id(), wanted, at);
 			if self.copies_out(value.id()) {
 				self.choose(scope, value.id(), wanted);
-				self.lent_by.insert(value.id(), true);
+				self.types.all.try_index(value.id()).or_panic().lent = true;
 			}
 		}
 	}
@@ -3434,7 +3427,7 @@ impl Evaluator {
 	/// the type's own member of that name takes copies where the trait lends: code that knows the
 	/// type by its bound calls the trait's. `None` when the two are called alike.
 	mut method& bound_member(id: usize, name: str, scope: usize, at: usize) -> Option<usize> {
-		if !self.lent_by.contains(&id) {
+		if !self.types.all.try_index(id).or_panic().lent {
 			return Option::None();
 		}
 		let own = self.method_named(id, name, at)?;
@@ -3579,7 +3572,7 @@ impl Evaluator {
 		let outer = scope;
 		self.hosting = false;
 		while outer != 0 && self.scopes.all.try_index(outer).or_panic().table == 0 {
-			self.hosting = self.hosting || (self.hosts.len() != 0 && self.hosts.contains(&outer));
+			self.hosting = self.hosting || self.scopes.all.try_index(outer).or_panic().host;
 			let local = self.scopes.found(outer, named.name, named.code);
 			if local != 0 {
 				return self.relent(self.scopes.locals.try_index(local).or_panic().value);
@@ -5032,6 +5025,16 @@ impl Evaluator {
 			}
 		}
 		false
+	}
+
+	/// What to say when a receiver lacks the method the field `callee` names, or nothing.
+	method& plea(callee: usize) -> str {
+		for i in 0..self.pleas.len {
+			if self.pleas[i].node == callee {
+				return self.pleas[i].reason;
+			}
+		}
+		""
 	}
 
 	/// Whether `function` gives a `codeblock`: a call of it stands for the code it gives, which is

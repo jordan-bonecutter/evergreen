@@ -304,7 +304,8 @@ fn origin(evaluator: &Evaluator, ty: usize) -> Option<usize> {
 }
 
 /// One past the first home that names `ty`'s type, whatever its header's conditions say, or 0; each
-/// home's `next` is the one after it. Homes learnt since the last call are filed first.
+/// home's `next` is the one after it. `home_chains` holds, by type or generic declaration, the first
+/// and two past that the last. Homes learnt since the last call are filed first.
 fn first_home(evaluator: &mut Evaluator, ty: usize) -> usize {
 	while evaluator.filed < evaluator.homes.len {
 		let index = evaluator.filed;
@@ -312,22 +313,22 @@ fn first_home(evaluator: &mut Evaluator, ty: usize) -> usize {
 		settle_home(evaluator, index);
 		let home = *evaluator.homes.try_index(index).or_panic();
 		let key = if home.function == 0 {
-			home.ty * 2
+			home.ty * 4
 		} else {
-			evaluator.functions.try_index(home.function).or_panic().declaration * 2 + 1
+			evaluator.functions.try_index(home.function).or_panic().declaration * 4 + 1
 		};
-		let last = evaluator.last_homes.get(&key);
+		let last = evaluator.home_chains.get(&(key + 2));
 		if last is Some {
 			evaluator.homes.try_index(*(last as Some) - 1).or_panic().next = index + 1;
 		} else {
-			evaluator.first_homes.insert(key, index + 1);
+			evaluator.home_chains.insert(key, index + 1);
 		}
-		evaluator.last_homes.insert(key, index + 1);
+		evaluator.home_chains.insert(key + 2, index + 1);
 	}
 	if evaluator.types.all.try_index(ty).or_panic().abstract {
 		return 0;
 	}
-	let plain = evaluator.first_homes.get(&(evaluator.types.root(ty) * 2));
+	let plain = evaluator.home_chains.get(&(evaluator.types.root(ty) * 4));
 	if plain is Some {
 		return *(plain as Some);
 	}
@@ -335,7 +336,7 @@ fn first_home(evaluator: &mut Evaluator, ty: usize) -> usize {
 	if from is None {
 		return 0;
 	}
-	let generic = evaluator.first_homes.get(&((from as Some) * 2 + 1));
+	let generic = evaluator.home_chains.get(&((from as Some) * 4 + 1));
 	if generic is Some { *(generic as Some) } else { 0 }
 }
 
@@ -382,10 +383,12 @@ fn rely(evaluator: &mut Evaluator, ty: usize, index: usize) {
 		return;
 	}
 	let key = Applied { of: index, with: ty };
-	if !evaluator.relied.contains(&key) {
-		evaluator.relied.insert(key, true);
-		evaluator.homed.push(key);
+	for i in 0..evaluator.homed.len {
+		if evaluator.homed[i] == key {
+			return;
+		}
 	}
+	evaluator.homed.push(key);
 }
 
 /// Whether the fixed parameters and conditions of the home at `index` stand for `ty`.
