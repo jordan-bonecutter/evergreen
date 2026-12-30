@@ -9772,10 +9772,17 @@ impl Lowering {
 		let mark = self.draft.locals.len;
 		let first = self.draft.slots.len;
 		let diverged = false;
+		let endless = false;
 		let at = self.typing.evaluator.at(if block.tail != 0 { block.tail } else { node });
 		for i in 0..self.typing.evaluator.tree.count(block.statements) {
 			let statement = self.typing.evaluator.tree.item(block.statements, i);
+			self.falls_to(endless, statement);
 			diverged = self.statement(statement);
+			endless = diverged
+				&& self.typing.evaluator.tree.nodes.try_index(statement).or_panic().kind == WHILE;
+		}
+		if block.tail != 0 {
+			self.falls_to(endless, block.tail);
 		}
 		self.facts.truncate(self.facts.len - self.draft.stated);
 		self.draft.stated = 0;
@@ -9787,6 +9794,15 @@ impl Lowering {
 			self.draft.nothing
 		};
 		self.closed(mark, first, value, at)
+	}
+
+	mut method& falls_to(endless: bool, node: usize) {
+		if endless {
+			self.fail(
+				self.typing.evaluator.at(node),
+				"this is never reached: the loop above never falls through",
+			);
+		}
 	}
 
 	mut method& closed(mark: usize, first: usize, value: Operand, at: usize) -> Operand {
