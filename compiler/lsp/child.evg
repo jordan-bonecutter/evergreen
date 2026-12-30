@@ -1,9 +1,14 @@
 use lsp::draining::drain;
+use platform::child_bounds::die_with_parent;
+use platform::child_bounds::limit_memory;
+use platform::child_bounds::parent_id;
+use platform::child_bounds::process_id;
 use platform::epoll::NON_BLOCKING;
 use platform::epoll::SET_STATUS;
 use platform::epoll::fcntl;
 use platform::system::close;
 use platform::system::dup2;
+use platform::system::exit;
 use platform::system::fork;
 use platform::system::kill;
 use platform::system::pipe2;
@@ -15,6 +20,14 @@ use std::time::duration::Nanoseconds;
 
 const KILL = 9;
 
+/// The most memory a check may map: twice the 1.4 GB the whole library's check peaks at, so
+/// one that runs away ends alone.
+const CHECK_MEMORY: u64 = 3 * 1024 * 1024 * 1024;
+
+/// The most memory a request's child, and each child it forks, may map: twice the 0.8 GB
+/// checking the compiler for a hover's facts peaks at.
+const REQUEST_MEMORY: u64 = 3 * 512 * 1024 * 1024;
+
 /// A forked copy of the server working something out: `id` is its process, `errors` the
 /// end of the pipe its standard error writes to, `output` what it wrote so far. Inside the
 /// copy, `id` is 0.
@@ -25,12 +38,19 @@ type Child = struct {
 };
 
 impl Child {
-	/// Forks the server; the parent's end of the pipe does not block, for the reactor.
-	fn start() -> Self {
+	/// Forks the server; the parent's end of the pipe does not block, for the reactor. The
+	/// child maps at most `memory` bytes, and the kernel kills it when its parent ends.
+	fn start(memory: u64) -> Self {
 		let ends: array(i32, 2) = [0, 0];
 		pipe2(&mut ends, 0);
+		let parent = process_id();
 		let id = fork();
 		if id == 0 {
+			die_with_parent();
+			if parent_id() != parent {
+				exit(1);
+			}
+			limit_memory(memory);
 			dup2(ends[1].into_isize(), 2);
 			close(ends[0].into_isize());
 		} else {
