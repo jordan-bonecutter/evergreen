@@ -126,6 +126,7 @@ type Lowering = struct {
 	hidden: usize;
 	frames: usize;
 	receiving: usize;
+	reason: str;
 	holder: usize;
 	dependent: Notes;
 	calling: usize;
@@ -225,6 +226,7 @@ impl Lowering {
 			hidden: 0,
 			frames: 0,
 			receiving: 0,
+			reason: "",
 			holder: 0,
 			dependent: Notes::new(),
 			calling: 0,
@@ -5802,7 +5804,11 @@ impl Lowering {
 			}
 			self.fail(
 				at,
-				"`{self.typing.show(ty)}` has no method `{name}`{self.typing.evaluator.elsewhere(inner, name)}{self.since(inner)}",
+				if self.reason.len != 0 {
+					"`{self.typing.show(inner)}` {self.reason}".into()
+				} else {
+					"`{self.typing.show(ty)}` has no method `{name}`{self.typing.evaluator.elsewhere(inner, name)}{self.since(inner)}"
+				},
 			);
 		}
 		method
@@ -8224,6 +8230,8 @@ impl Lowering {
 		if target.kind == FIELD {
 			let access = Access::of(&target);
 			let receiver = self.expr(access.base, 0);
+			let reason = self.typing.evaluator.reasons.get(&call.callee);
+			self.reason = if reason is Some { *(reason as Some) } else { "" };
 			self.receiving = access.base;
 			if self.formats.get(&call.callee) is Some {
 				return self.sent(
@@ -8343,6 +8351,16 @@ impl Lowering {
 		if !(callee is Function) {
 			self.fail(at, "this cannot be called");
 		}
+		if self.typing.evaluator.expands(callee.id()) {
+			let made = self.typing.evaluator.eval_call(call, self.draft.scope, at);
+			if !(made is Code) {
+				self.fail(
+					at,
+					"`{self.typing.name(callee.id())}` gives code, and what it is given here is known only when the program runs",
+				);
+			}
+			return self.expanded(made.id(), expected, at);
+		}
 		if self.typing.is_prop(callee.id()) {
 			self.reached(callee.id(), self.typing.evaluator.at(call.callee));
 			return self.unfold(callee.id(), call.arguments, at);
@@ -8362,6 +8380,27 @@ impl Lowering {
 			self.draft.ghost = false;
 		}
 		given
+	}
+
+	/// The code a call of an ideal fn that gives a `codeblock` stands for, lowered here as if it were
+	/// written here: the locals of this function are in its sight, and what it borrows, moves and
+	/// proves is checked as theirs.
+	mut method& expanded(code: usize, expected: usize, at: usize) -> Operand {
+		if self.draft.ghost {
+			self.fail(at, "code an ideal fn gives cannot stand in a proposition");
+		}
+		let splice = *self.typing.evaluator.splices.try_index(code).or_panic();
+		if !splice.built {
+			return self.expr(splice.node, expected);
+		}
+		let outer = self.draft.scope;
+		self.typing.evaluator.scopes.all.try_index(splice.scope).or_panic().parent = outer;
+		self.draft.scope = splice.scope;
+		let noted = self.watch.called.len;
+		let value = self.expr(splice.node, expected);
+		self.unwatch(noted, at);
+		self.draft.scope = outer;
+		value
 	}
 
 	mut method& symbol_applied(held: Operand, arguments: usize, at: usize) -> Operand {
@@ -9048,13 +9087,33 @@ impl Lowering {
 		if found.kind == CALL {
 			self.typing.evaluator.placed = Placed { path: Call::of(found).callee, ty: expected };
 		}
+		let noted = self.watch.called.len;
 		let value = self.lower(node, expected);
 		self.typing.evaluator.placed = placed;
 		self.depth -= 1;
-		if self.watch.on {
+		if self.watch.on && self.typing.evaluator.unwritten_node(node) {
+			if self.typing.evaluator.tree.nodes.try_index(node).or_panic().kind == CALL {
+				self.unwatch(noted, self.typing.evaluator.at(node));
+			}
+		} else if self.watch.on {
 			self.watch.typed.push(TypedAt { at: self.typing.evaluator.at(node), ty: value.ty });
 		}
 		value
+	}
+
+	/// Forgets the calls at `at` noted since there were `first`, which ideal code made: the
+	/// language server tells of what is written.
+	mut method& unwatch(first: usize, at: usize) {
+		let kept = Vec<CalledAt>::new();
+		while self.watch.called.len > first {
+			let called = self.watch.called.pop();
+			if called is Some && (called as Some).at != at {
+				kept.push(called as Some);
+			}
+		}
+		while kept.len != 0 {
+			self.watch.called.push(kept.pop().or_panic());
+		}
 	}
 
 	mut method& lower(node: usize, expected: usize) -> Operand {
@@ -9092,6 +9151,9 @@ impl Lowering {
 		}
 		if !pieces {
 			let known = self.ideal(node);
+			if known is Some && (known as Some) is Code {
+				return self.expanded((known as Some).id(), expected, at);
+			}
 			if known is Some && self.draft.ghost {
 				if (known as Some) is Function {
 					return self.constant(self.typing.evaluator.plain(known as Some, at), at);

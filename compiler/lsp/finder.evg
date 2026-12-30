@@ -100,6 +100,9 @@ impl Finder {
 				});
 			}
 		}
+		for node in self.nodes.start..self.nodes.start + self.nodes.count {
+			self.bind_arm(node);
+		}
 		for declaration in self.declarations.start..self.declarations.start
 			+ self.declarations.count
 		{
@@ -116,6 +119,27 @@ impl Finder {
 				}
 			}
 		}
+	}
+
+	/// Binds the name of the arm at `node`, `name = given => code` after a call, over its code.
+	mut method& bind_arm(node: usize) {
+		let found = *self.evaluator.tree.nodes.try_index(node).or_panic();
+		if found.kind != LITERAL || self.evaluator.tree.count(Literal::of(&found).fields) != 3 {
+			return;
+		}
+		let named = self.evaluator.binding(Literal::of(&found).fields, 0).value;
+		let marker = *self.evaluator.tree.nodes.try_index(named).or_panic();
+		if marker.kind != MARKER {
+			return;
+		}
+		let body = self.evaluator.binding(Literal::of(&found).fields, 2).value;
+		let code = *self.evaluator.tree.nodes.try_index(body).or_panic();
+		let end = if code.kind == BLOCK {
+			self.block_end(body)
+		} else {
+			self.source.start + scan(self.source.text, code.at - self.source.start, ",\}")
+		};
+		self.binders.push(Binder { node: named, named: marker.at, from: marker.at, to: end });
 	}
 
 	method& offset(line: usize, character: usize) -> usize {
@@ -486,7 +510,9 @@ impl Finder {
 		let found = *self.evaluator.tree.nodes.try_index(target.node).or_panic();
 		let from = found.at - file.start;
 		let body = self.body_of(target.node);
-		let to = if body != NONE {
+		let to = if found.kind == MARKER {
+			from + file.text.try_after(from).or("").find_str("=>").or(0)
+		} else if body != NONE {
 			self.evaluator.tree.nodes.try_index(body).or_panic().at - file.start
 		} else if found.kind == BINDING {
 			scan(file.text, from, ";,\{")
@@ -1469,6 +1495,9 @@ impl Finder {
 		}
 		if found.kind == FORALL {
 			return Forall::of(&found).name;
+		}
+		if found.kind == MARKER {
+			return Marker::of(&found).name;
 		}
 		""
 	}

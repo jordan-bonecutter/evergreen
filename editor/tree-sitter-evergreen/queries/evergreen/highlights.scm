@@ -168,6 +168,10 @@
 (make_type_expression
   function: (identifier) @function.builtin)
 
+; `select(..) { woke = tick => .., }`: each arm names what its code reads.
+(arm
+  name: (identifier) @variable.parameter)
+
 ; ------------------------------------------------------------ keywords
 
 "use" @keyword.import
@@ -189,6 +193,7 @@
 [
   "fn"
   "method"
+  "codeblock"
 ] @keyword.function
 
 [

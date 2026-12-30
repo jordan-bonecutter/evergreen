@@ -1,10 +1,7 @@
 use std::ideal::argument::Argument;
 use std::ideal::arm::Arm;
 
-/// One former of a built function's body: a call of the function whose own type is `callee` with
-/// `arguments`; when `fields` is
-/// not empty, the `made` struct whose fields `fields` take `arguments` in turn; when `arms` is not
-/// empty, a `match` on the one argument, each arm run for its variant. When `bound` is not
+/// One former of a body written in ideal code, made by the constructors below. When `bound` is not
 /// empty, what the former gives is a local of that name, which later formers read as
 /// `Argument::local(bound)`.
 type Step = struct {
@@ -14,4 +11,84 @@ type Step = struct {
 	fields: list(list(Byte));
 	arms: list(Arm);
 	bound: list(Byte);
+	method: list(Byte);
+	reason: list(Byte);
+	block: list(codeblock());
+	holes: list(list(Byte));
+	lends: Boolean;
 };
+
+impl Step {
+	/// A call of the function whose own type is `callee`; or, when `fields` is not empty, the
+	/// `made` struct whose fields `fields` take `arguments` in turn; or, when `arms` is not empty,
+	/// a `match` on the one argument, each arm run for its variant.
+	ideal fn of(
+		callee: type,
+		arguments: list(Argument),
+		made: type,
+		fields: list(list(Byte)),
+		arms: list(Arm),
+		bound: list(Byte),
+	) -> Step {
+		Step {
+			callee: callee,
+			arguments: arguments,
+			made: made,
+			fields: fields,
+			arms: arms,
+			bound: bound,
+			method: [],
+			reason: [],
+			block: [],
+			holes: [],
+			lends: false,
+		}
+	}
+
+	/// The method `method` of the first of `arguments`, sent the others; when its type has none,
+	/// that type `reason` is what the refusal says.
+	ideal fn sent(
+		method: list(Byte),
+		arguments: list(Argument),
+		bound: list(Byte),
+		reason: list(Byte),
+	) -> Step {
+		Step {
+			callee: (),
+			arguments: arguments,
+			made: (),
+			fields: [],
+			arms: [],
+			bound: bound,
+			method: method,
+			reason: reason,
+			block: [],
+			holes: [],
+			lends: false,
+		}
+	}
+
+	/// The code of `block`, its holes named `holes`, or as it names them when that is empty, and
+	/// filled by `arguments`; `lends` for a place it writes to be read where it is.
+	ideal fn written(
+		block: codeblock(),
+		holes: list(list(Byte)),
+		arguments: list(Argument),
+		bound: list(Byte),
+		lends: Boolean,
+	) -> Step {
+		Step {
+			callee: (),
+			arguments: arguments,
+			made: (),
+			fields: [],
+			arms: [],
+			bound: bound,
+			method: [],
+			reason: [],
+			block: [block],
+			holes: holes,
+			lends: lends,
+		}
+	}
+}

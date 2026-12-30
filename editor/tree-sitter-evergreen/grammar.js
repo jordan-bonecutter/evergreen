@@ -170,7 +170,7 @@ function expressions(bare) {
       node($, 'marker_expression'),
       node($, 'try_expression'),
       node($, 'generic_expression'),
-      ...(bare ? [] : [$.struct_expression]),
+      ...(bare ? [] : [$.struct_expression, $.arms_expression]),
       $._primary,
     ),
 
@@ -457,7 +457,7 @@ module.exports = grammar({
     parameter: ($) => seq(
       field('name', $.identifier),
       ':',
-      field('type', choice($.parameter_kind, $._expression)),
+      field('type', choice($.parameter_kind, $.inferred_type, $._expression)),
     ),
 
     parameter_kind: (_) => 'trait',
@@ -784,7 +784,10 @@ module.exports = grammar({
       ';',
     ),
 
-    expression_statement: ($) => seq($._expression, ';'),
+    expression_statement: ($) => choice(
+      seq($._expression, ';'),
+      prec(PREC.statement, $.arms_expression),
+    ),
 
     // --------------------------------------------------------- expressions
 
@@ -847,6 +850,7 @@ module.exports = grammar({
       $.struct_type,
       $.make_type_expression,
       $.function_type,
+      $.codeblock_type,
       $.forall_expression,
       $.identifier,
       // `type` is also the name of a builtin type, and `ideal` not followed
@@ -866,6 +870,32 @@ module.exports = grammar({
     function_type: ($) => choice(
       prec.right(functionType($)),
       prec.dynamic(1, prec.right(seq($.ideal, functionType($)))),
+    ),
+
+    // `codeblock(a: A) -> V`: the kind of a parameter that takes a block of code with a hole
+    // for each name, and of the code an ideal fn gives.
+    codeblock_type: ($) => prec.right(seq(
+      'codeblock',
+      field('holes', $.parameters),
+      optional(seq('->', field('result', choice($.inferred_type, $._type_postfix)))),
+    )),
+
+    // `Parser::arms`: `select(..) { name = future => code, }`, the arms the last argument of the
+    // call. Never in a bare expression.
+    arms_expression: ($) => seq(
+      field('call', $._postfix),
+      field('arms', $.arm_block),
+    ),
+
+    arm_block: ($) => seq('{', repeat1($.arm), '}'),
+
+    arm: ($) => seq(
+      field('name', $.identifier),
+      '=',
+      field('given', $._operand),
+      '=>',
+      field('value', $._expression),
+      optional(','),
     ),
 
     parenthesized_expression: ($) => seq('(', $._expression, ')'),

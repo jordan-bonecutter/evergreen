@@ -72,6 +72,22 @@ impl Tree {
 		self.add(Node { kind: KNOWN, at: at, payload: Known { ty: ty } })
 	}
 
+	/// Whether the expression at `node` is a place the program holds: a local, or a field, an item
+	/// or what a pointer in one points at.
+	method& is_place(node: usize) -> bool {
+		let found = self.nodes.try_index(node).or_panic();
+		if found.kind == FIELD {
+			return self.is_place(Access::of(found).base);
+		}
+		if found.kind == INDEX {
+			return self.is_place(Index::of(found).base);
+		}
+		if found.kind == UNARY {
+			return Unary::of(found).operator == DEREF && self.is_place(Unary::of(found).operand);
+		}
+		found.kind == NAME
+	}
+
 	mut method& holding(name: str, value: usize, at: usize) -> usize {
 		self.add(Node {
 			kind: LET,

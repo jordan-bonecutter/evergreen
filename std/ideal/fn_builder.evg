@@ -33,15 +33,7 @@ impl<Signature> FnBuilder<Signature> {
 
 	/// The builder with a call of `callee` with `arguments` after its other formers.
 	ideal fn call<F>(self: Self, callee: F, arguments: list(Argument)) -> FnBuilder<Signature> {
-		let step = Step {
-			callee: F,
-			arguments: arguments,
-			made: (),
-			fields: [],
-			arms: [],
-			bound: [],
-		};
-		FnBuilder<Signature> { steps: self.steps ++ [step] }
+		self.with(Step::of(F, arguments, (), [], [], []))
 	}
 
 	/// A call of `callee` with every argument the builder has by now, in order.
@@ -60,29 +52,13 @@ impl<Signature> FnBuilder<Signature> {
 		fields: list(list(Byte)),
 		arguments: list(Argument),
 	) -> FnBuilder<Signature> {
-		let step = Step {
-			callee: (),
-			arguments: arguments,
-			made: made,
-			fields: fields,
-			arms: [],
-			bound: [],
-		};
-		FnBuilder<Signature> { steps: self.steps ++ [step] }
+		self.with(Step::of((), arguments, made, fields, [], []))
 	}
 
 	/// The builder with a `match` on the parameter at `parameter` after its other formers, each
 	/// arm run for its variant, proven to cover every variant as a written `match` is.
 	ideal fn match_on(self: Self, parameter: Integer, arms: list(Arm)) -> FnBuilder<Signature> {
-		let step = Step {
-			callee: (),
-			arguments: [Argument::parameter(parameter)],
-			made: (),
-			fields: [],
-			arms: arms,
-			bound: [],
-		};
-		FnBuilder<Signature> { steps: self.steps ++ [step] }
+		self.with(Step::of((), [Argument::parameter(parameter)], (), [], arms, []))
 	}
 
 	/// The builder with a call of `callee` with `arguments` whose value is the local `name`,
@@ -93,30 +69,68 @@ impl<Signature> FnBuilder<Signature> {
 		callee: F,
 		arguments: list(Argument),
 	) -> FnBuilder<Signature> {
-		let step = Step {
-			callee: F,
-			arguments: arguments,
-			made: (),
-			fields: [],
-			arms: [],
-			bound: name,
-		};
-		FnBuilder<Signature> { steps: self.steps ++ [step] }
+		self.with(Step::of(F, arguments, (), [], [], name))
 	}
 
 	/// The builder with a `match` on `subject` after its other formers: a parameter, a field of
 	/// one, a payload or a local; each arm is run for its variant, and one that returns ends the
 	/// function.
 	ideal fn match_value(self: Self, subject: Argument, arms: list(Arm)) -> FnBuilder<Signature> {
-		let step = Step {
-			callee: (),
-			arguments: [subject],
-			made: (),
-			fields: [],
-			arms: arms,
-			bound: [],
-		};
+		self.with(Step::of((), [subject], (), [], arms, []))
+	}
+
+	/// The builder with the code of `block` after its other formers, each hole filled by the
+	/// argument in its place. A function `build` makes is a function of its own, so there the
+	/// block sees only its holes; code `expanded` gives stands where the call is written, so there
+	/// it sees the locals of that place too.
+	ideal fn splice(
+		self: Self,
+		block: codeblock(),
+		arguments: list(Argument),
+	) -> FnBuilder<Signature> {
+		self.with(Step::written(block, [], arguments, [], false))
+	}
+
+	/// As `splice`, the holes named by `names` instead of as the block's kind names them.
+	ideal fn splice_as(
+		self: Self,
+		block: codeblock(),
+		names: list(list(Byte)),
+		arguments: list(Argument),
+	) -> FnBuilder<Signature> {
+		self.with(Step::written(block, names, arguments, [], false))
+	}
+
+	/// The builder with what the expression `block` gives held as the local `name`: the very place
+	/// when it writes one, a local or a field, and otherwise the value, until the code ends.
+	ideal fn hold(self: Self, name: list(Byte), block: codeblock()) -> FnBuilder<Signature> {
+		self.with(Step::written(block, [], [], name, true))
+	}
+
+	/// The builder with the method `method` of `receiver` called with `arguments`, its value the
+	/// local `name`. A receiver without one is refused where it is written, by its type and then
+	/// `reason`, as in "is not a `Future`".
+	ideal fn send(
+		self: Self,
+		name: list(Byte),
+		receiver: Argument,
+		method: list(Byte),
+		arguments: list(Argument),
+		reason: list(Byte),
+	) -> FnBuilder<Signature> {
+		self.with(Step::sent(method, [receiver] ++ arguments, name, reason))
+	}
+
+	/// The builder with `step` after its other formers.
+	ideal fn with(self: Self, step: Step) -> FnBuilder<Signature> {
 		FnBuilder<Signature> { steps: self.steps ++ [step] }
+	}
+
+	/// The formers as a block of code, its value that of the last. An `ideal fn` that gives it is
+	/// expanded: a call of it is this code, checked where the call is written as if it were
+	/// written there, and the names the formers bind are ones no source can spell.
+	ideal fn expanded(self: Self) -> codeblock() -> infer {
+		block_from(self.steps)
 	}
 
 	/// The function, checked as a written one is.

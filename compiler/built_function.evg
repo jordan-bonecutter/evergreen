@@ -1,10 +1,15 @@
+use built_local::BuiltLocal;
 use held::held;
 use evaluator::Evaluator;
 use flow;
 use node::*;
+use splice::Splice;
 use symbol::Symbol;
 use tree::Tree;
 use value::Value;
+
+/// What stands for the result type of code that is expanded at a call, which has none to state.
+const EXPANDED: usize = usize::MAX;
 
 /// The function `function_from(F, steps)` makes: parameters and a result of the `fn` type `F`,
 /// and a body of a statement per step, the last the result when there is one, written as the
@@ -35,7 +40,7 @@ fn function_from(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: 
 	}
 	let returned = evaluator.types.returned(shape);
 	let statements = Vec<usize>::new();
-	let locals = Vec<String>::new();
+	let locals = Vec<BuiltLocal>::new();
 	let total = evaluator.store.len(steps as List);
 	for k in 0..total {
 		let step = evaluator.store.item(steps as List, k);
@@ -69,7 +74,7 @@ fn former(
 	k: String,
 	count: usize,
 	held: usize,
-	locals: &mut Vec<String>,
+	locals: &mut Vec<BuiltLocal>,
 	returned: usize,
 	site: usize,
 	at: usize,
@@ -80,25 +85,194 @@ fn former(
 	if name.len() == 0 {
 		return Option::Some(made);
 	}
-	let spelled = local_name(name.as_str()).leak().as_str();
-	locals.push(name);
-	Option::Some(
-		evaluator.tree.add(Node {
-			kind: LET,
-			at: at,
-			payload: Let {
-				name: spelled,
-				annotation: NONE,
-				value: made,
-				code: Symbol::of(spelled).code,
-			},
-		})
-	)
+	let lends = step_part(evaluator, step, "lends");
+	if lends is Boolean && lends.truth() && evaluator.tree.is_place(made) {
+		locals.push(BuiltLocal { name: name, read: made });
+		return Option::Some(evaluator.tree.block(&Vec<usize>::new(), NONE, at));
+	}
+	let spelled = local_name(name.as_str(), held).leak().as_str();
+	locals.push(BuiltLocal { name: name, read: evaluator.tree.named(spelled, evaluator.at(made)) });
+	Option::Some(evaluator.tree.holding(spelled, made, at))
 }
 
-/// The name a built function's local `name` has in the tree, which no source can spell.
-fn local_name(name: str) -> String {
-	"~local~{name}"
+/// The name the local `name` of the code built in the scope `held` has in the tree, which no source
+/// can spell and no other built code has.
+fn local_name(name: str, held: usize) -> String {
+	"~local~{held}~{name}"
+}
+
+/// What an argument that reads the local `name` stands for, when a step has bound it.
+fn bound_local(locals: &Vec<BuiltLocal>, name: &String) -> Option<usize> {
+	let found = Option<usize>::None();
+	for i in 0..locals.len {
+		if locals[i].name == *name {
+			found = Option<usize>::Some(locals[i].read);
+		}
+	}
+	found
+}
+
+/// The code `block_from(steps)` makes: a block of a statement per step, the last its value, to be
+/// expanded where the call that gives it is written. What its steps call is bound in a scope of its
+/// own, under names no source can spell.
+fn block_from(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: usize) -> Value {
+	if evaluator.tree.count(arguments) != 1 {
+		return evaluator.error(at, "`block_from` takes the steps");
+	}
+	let steps = evaluator.eval(evaluator.binding(arguments, 0).value, scope);
+	if evaluator.flow == flow::RUNTIME {
+		return Value::Unit();
+	}
+	let site = evaluator.sited(at);
+	if !(steps is List) {
+		return evaluator.error(site, "`block_from` takes a list of steps");
+	}
+	let held = evaluator.scopes.open(scope, 0);
+	evaluator.scopes.all.try_index(held).or_panic().captured = true;
+	let locals = Vec<BuiltLocal>::new();
+	let first = evaluator.tree.nodes.len;
+	let made = body(evaluator, steps as List, "", 0, held, &mut locals, EXPANDED, site);
+	if made is None {
+		return Value::Unit();
+	}
+	evaluator.splices.push(Splice {
+		node: made as Some,
+		kind: NONE,
+		home: scope,
+		scope: held,
+		built: true,
+		first: first,
+		last: evaluator.tree.nodes.len,
+	});
+	Value::Code(evaluator.splices.len - 1)
+}
+
+/// The block of the steps `steps`, a statement each, its value the last one's.
+fn body(
+	evaluator: &mut Evaluator,
+	steps: usize,
+	k: str,
+	count: usize,
+	held: usize,
+	locals: &mut Vec<BuiltLocal>,
+	returned: usize,
+	site: usize,
+) -> Option<usize> {
+	let statements = Vec<usize>::new();
+	for i in 0..evaluator.store.len(steps) {
+		let step = evaluator.store.item(steps, i);
+		let made = former(evaluator, step, "{k}{i}", count, held, locals, returned, site, site)?;
+		statements.push(made);
+	}
+	let tail: usize = NONE;
+	if statements.len != 0 {
+		let last = statements[statements.len - 1];
+		if evaluator.tree.nodes.try_index(last).or_panic().kind != LET {
+			statements.pop();
+			tail = last;
+		}
+	}
+	Option::Some(evaluator.tree.block(&statements, tail, site))
+}
+
+/// The code of the block a step holds, its holes `let` to `values` before it.
+fn spliced(
+	evaluator: &mut Evaluator,
+	step: Value,
+	block: Value,
+	values: &Vec<usize>,
+	held: usize,
+	returned: usize,
+	site: usize,
+	at: usize,
+) -> Option<usize> {
+	let splice = *evaluator.splices.try_index(block.id()).or_panic();
+	if splice.built {
+		evaluator.error(
+			site,
+			"this block was made by ideal code, so it is the code of the call that gives it, not a part of other code",
+		);
+		return Option::None();
+	}
+	if returned != EXPANDED {
+		evaluator.scopes.all.try_index(held).or_panic().parent = splice.scope;
+		evaluator.hosts.insert(held, true);
+	}
+	let kind = Codeblock::of(&evaluator.tree.expect(splice.kind, CODEBLOCK));
+	let names = step_part(evaluator, step, "holes");
+	let named = names is List && evaluator.store.len(names as List) != 0;
+	let wanted = if named {
+		evaluator.store.len(names as List)
+	} else {
+		evaluator.tree.count(kind.holes)
+	};
+	if wanted != values.len || evaluator.tree.count(kind.holes) != wanted {
+		evaluator.error(
+			site,
+			"a `codeblock` with {evaluator.tree.count(kind.holes)} holes is filled by {values.len} arguments",
+		);
+		return Option::None();
+	}
+	let statements = Vec<usize>::new();
+	for i in 0..values.len {
+		let hole = evaluator.binding(kind.holes, i);
+		let name = hole.name;
+		if named {
+			let text = String::new();
+			evaluator.bytes_into(evaluator.store.item(names as List, i), &mut text.bytes);
+			name = text.leak().as_str();
+		}
+		let ty = stated(evaluator, hole.value, splice.home);
+		statements.push(
+			evaluator.tree.add(Node {
+				kind: LET,
+				at: at,
+				payload: Let {
+					name: name,
+					annotation: ty,
+					value: *values.try_index(i).or_panic(),
+					code: Symbol::of(name).code,
+				},
+			})
+		);
+	}
+	let given = if kind.result == NONE {
+		evaluator.tree.known(evaluator.types.unit, at)
+	} else {
+		stated(evaluator, kind.result, splice.home)
+	};
+	if given == NONE && statements.len == 0 {
+		return Option::Some(splice.node);
+	}
+	if given == NONE {
+		return Option::Some(evaluator.tree.block(&statements, splice.node, at));
+	}
+	let value = local_name("value", held).leak().as_str();
+	statements.push(
+		evaluator.tree.add(Node {
+			kind: LET,
+			at: evaluator.at(splice.node),
+			payload: Let {
+				name: value,
+				annotation: given,
+				value: splice.node,
+				code: Symbol::of(value).code,
+			},
+		})
+	);
+	let read = evaluator.tree.named(value, at);
+	Option::Some(evaluator.tree.block(&statements, read, at))
+}
+
+/// The type written at `annotation` in `home` as a node any scope reads the same, or `NONE` for
+/// `infer`, which leaves it to be worked out.
+fn stated(evaluator: &mut Evaluator, annotation: usize, home: usize) -> usize {
+	let found = *evaluator.tree.nodes.try_index(annotation).or_panic();
+	if found.kind == NAME && Named::of(&found).name == "infer" {
+		return NONE;
+	}
+	let ty = evaluator.value_type(annotation, home);
+	evaluator.tree.known(ty, found.at)
 }
 
 /// The expression of one step: the call it makes, the struct it gives, or its `match`. `k`
@@ -109,7 +283,7 @@ fn expression(
 	k: String,
 	count: usize,
 	held: usize,
-	locals: &mut Vec<String>,
+	locals: &mut Vec<BuiltLocal>,
 	returned: usize,
 	site: usize,
 	at: usize,
@@ -123,6 +297,9 @@ fn expression(
 	}
 	let callee = step_part(evaluator, step, "callee");
 	let given = step_part(evaluator, step, "arguments");
+	let block = step_part(evaluator, step, "block");
+	let method = String::new();
+	evaluator.bytes_into(step_part(evaluator, step, "method"), &mut method.bytes);
 	let made = step_part(evaluator, step, "made");
 	let fields = step_part(evaluator, step, "fields");
 	let arms = step_part(evaluator, step, "arms");
@@ -145,6 +322,7 @@ fn expression(
 			held,
 			locals,
 			"~value{k}~{i}",
+			returned,
 			site,
 			at,
 		);
@@ -152,6 +330,31 @@ fn expression(
 			return Option::None();
 		}
 		values.push(argument as Some);
+	}
+	if block is List && evaluator.store.len(block as List) != 0 {
+		let code = evaluator.store.item(block as List, 0);
+		return spliced(evaluator, step, code, &values, held, returned, site, at);
+	}
+	if method.len() != 0 && values.len != 0 {
+		let bindings = Vec<usize>::new();
+		for i in 1..values.len {
+			bindings.push(evaluator.tree.bound("", values[i], at));
+		}
+		let list = evaluator.tree.list(&bindings);
+		let place = evaluator.at(values[0]);
+		let target = evaluator.tree.part(values[0], method.leak().as_str(), place);
+		let reason = String::new();
+		evaluator.bytes_into(step_part(evaluator, step, "reason"), &mut reason.bytes);
+		if reason.len() != 0 {
+			evaluator.reasons.insert(target, reason.leak().as_str());
+		}
+		return Option::Some(
+			evaluator.tree.add(Node {
+				kind: CALL,
+				at: place,
+				payload: Call { callee: target, arguments: list },
+			})
+		);
 	}
 	if evaluator.store.len(arms as List) != 0 {
 		return matched(
@@ -230,7 +433,7 @@ fn matched(
 	k: &String,
 	count: usize,
 	held: usize,
-	locals: &mut Vec<String>,
+	locals: &mut Vec<BuiltLocal>,
 	returned: usize,
 	site: usize,
 	at: usize,
@@ -292,6 +495,13 @@ fn matched(
 			locals.pop();
 		}
 		let returns = step_part(evaluator, arm, "returns");
+		if returned == EXPANDED && returns is Boolean && returns.truth() {
+			evaluator.error(
+				site,
+				"the built `match` arm for `{name}` returns, and expanded code is no function of its own to return from",
+			);
+			return Option::None();
+		}
 		if returns is Boolean && returns.truth() && evaluator.store.len(steps as List) != 0 {
 			let last = evaluator.store.item(steps as List, evaluator.store.len(steps as List) - 1);
 			if !returns_as(evaluator, last, returned, name.as_str(), site) {
@@ -315,7 +525,15 @@ fn matched(
 				})
 			);
 		}
-		let body = evaluator.tree.block(&statements, NONE, at);
+		let tail: usize = NONE;
+		let last = statements.len;
+		if returned == EXPANDED
+			&& last != 0
+			&& evaluator.tree.nodes.try_index(statements[last - 1]).or_panic().kind != LET
+		{
+			tail = statements.pop().or_panic();
+		}
+		let body = evaluator.tree.block(&statements, tail, at);
 		let bound = if reads { "~payload" } else { "_" };
 		let last = a + 1 == total;
 		blocks.push(
@@ -412,8 +630,9 @@ fn argued(
 	given: Value,
 	count: usize,
 	held: usize,
-	locals: &Vec<String>,
+	locals: &Vec<BuiltLocal>,
 	name: String,
+	returned: usize,
 	site: usize,
 	at: usize,
 ) -> Option<usize> {
@@ -475,15 +694,26 @@ fn argued(
 			})
 		);
 	}
-	if kind == 8 {
-		if !locals.contains(&field) {
+	if kind == 10 {
+		let block = step_part(evaluator, given, "block");
+		if !(block is List) || evaluator.store.len(block as List) == 0 {
+			evaluator.error(site, "a block argument holds a `codeblock`");
+			return Option::None();
+		}
+		let code = evaluator.store.item(block as List, 0);
+		return spliced(evaluator, given, code, &Vec<usize>::new(), held, returned, site, at);
+	}
+	if kind == 8 || kind == 11 {
+		let bound = bound_local(locals, &field);
+		if bound is None {
 			evaluator.error(
 				site,
 				"a built function's argument reads the local `{field}`, which no step before it binds: give that step `.bind(\"{field}\", ..)` first",
 			);
 			return Option::None();
 		}
-		return Option::Some(evaluator.tree.named(local_name(field.as_str()).leak().as_str(), at));
+		let read = bound as Some;
+		return Option::Some(if kind == 11 { evaluator.tree.lent(read, true, at) } else { read });
 	}
 	if kind == 7 {
 		let payload = evaluator.tree.named("~payload", at);

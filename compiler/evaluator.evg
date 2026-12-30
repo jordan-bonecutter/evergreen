@@ -53,6 +53,7 @@ use signature::Signature;
 use slot::Slot;
 use span::Span;
 use spelling::Spelling;
+use splice::Splice;
 use std::str::is_digit;
 use std::fs::is_directory;
 use std::collections::map::HashMap;
@@ -124,6 +125,10 @@ type Evaluator = struct {
 	marks: HashMap(usize, bool);
 	templates: HashMap(usize, usize);
 	filed: usize;
+	splices: Vec<Splice>;
+	hosts: HashMap(usize, bool);
+	hosting: bool;
+	reasons: HashMap(usize, str);
 	first_homes: HashMap(usize, usize);
 	last_homes: HashMap(usize, usize);
 	lent_by: HashMap(usize, bool);
@@ -219,6 +224,10 @@ impl Evaluator {
 			marks: HashMap(usize, bool)::new(),
 			templates: HashMap(usize, usize)::new(),
 			filed: 0,
+			splices: Vec<Splice>::new(),
+			hosts: HashMap(usize, bool)::new(),
+			hosting: false,
+			reasons: HashMap(usize, str)::new(),
 			first_homes: HashMap(usize, usize)::new(),
 			last_homes: HashMap(usize, usize)::new(),
 			lent_by: HashMap(usize, bool)::new(),
@@ -1287,6 +1296,9 @@ impl Evaluator {
 		}
 		if kind == TypeInfo::FN {
 			return value is Function;
+		}
+		if kind == TypeInfo::CODE {
+			return value is Code;
 		}
 		value is List && self.all_are((value as List), (self.types.all.try_index(ty) as Some).of)
 	}
@@ -3565,7 +3577,9 @@ impl Evaluator {
 
 	mut method& mentioned(node: usize, named: Named, at: usize, scope: usize) -> Value {
 		let outer = scope;
+		self.hosting = false;
 		while outer != 0 && self.scopes.all.try_index(outer).or_panic().table == 0 {
+			self.hosting = self.hosting || (self.hosts.len() != 0 && self.hosts.contains(&outer));
 			let local = self.scopes.found(outer, named.name, named.code);
 			if local != 0 {
 				return self.relent(self.scopes.locals.try_index(local).or_panic().value);
@@ -3653,9 +3667,17 @@ impl Evaluator {
 					"`{name}` is imported as `{renamed as Some}` in this file, and only that name is bound",
 				);
 			}
-			return self.error(at, "there is no `{name}` in scope");
+			return self.error(at, self.missing(name));
 		}
 		root as Some
+	}
+
+	/// That nothing is called `name`: in a block a built function holds, that it is not there to see.
+	method& missing(name: str) -> String {
+		if self.hosting {
+			return "the block is spliced into a built function, which has no `{name}`: pass it through a hole";
+		}
+		"there is no `{name}` in scope"
 	}
 
 	method& renamed_as(file: usize, name: str) -> Option<str> {
@@ -4879,6 +4901,31 @@ impl Evaluator {
 		count
 	}
 
+	/// The arguments `list` of a call of `function` after the `first` it already has, each taken as
+	/// the parameter it goes to asks.
+	mut method& shaped_arguments(
+		function: usize,
+		first: usize,
+		list: usize,
+		scope: usize,
+	) -> usize {
+		let inner = self.templated(function);
+		let called = *self.functions.try_index(function).or_panic();
+		let declared = *self.tree.declarations.try_index(inner.or(called.declaration)).or_panic();
+		let count = self.tree.count(list);
+		for i in 0..count {
+			let node = self.binding(list, i).value;
+			let shaped = declared.ideal && first + i < self.tree.count(declared.parameters);
+			self.pending.push(if shaped {
+				let wanted = self.binding(declared.parameters, first + i).value;
+				self.shaped_argument(node, wanted, called.scope, scope)
+			} else {
+				self.argument(node, scope)
+			});
+		}
+		count
+	}
+
 	/// The argument `node` for a parameter of type `wanted`: a template when `wanted` is one, a
 	/// list or tuple literal taken item by item when `wanted` holds a template or a tuple, so a
 	/// tuple of ideal values is made of the tuple type `wanted` names; otherwise its value.
@@ -4893,6 +4940,9 @@ impl Evaluator {
 		}
 		if shape.kind == NAME && Named::of(&shape).name == NAME_KIND {
 			return self.unquoted(node);
+		}
+		if shape.kind == CODEBLOCK {
+			return self.written_block(node, wanted, home, scope);
 		}
 		if !self.holds_template(wanted) && !self.holds_tuple(wanted) {
 			return self.argument(node, scope);
@@ -4947,9 +4997,60 @@ impl Evaluator {
 			&& self.holds_tuple(self.binding(Call::of(&found).arguments, 0).value)
 	}
 
-	/// Whether the type written at `node` names `template` or `name` inside it.
+	/// The block of code written at `node`, for a parameter whose kind is the `codeblock(..)` at
+	/// `wanted`: held as it is written, not run. In ideal code only `{ .. }` writes one, and any
+	/// other expression is evaluated to one that code already holds.
+	mut method& written_block(node: usize, wanted: usize, home: usize, scope: usize) -> Value {
+		if self.calls.len != 0 && self.tree.nodes.try_index(node).or_panic().kind != BLOCK {
+			let held = self.argument(node, scope);
+			if self.flow == flow::NEXT && !(held is Code) {
+				return self.error(
+					self.at(node),
+					"expected a `codeblock`, found `{self.shown(held)}`",
+				);
+			}
+			return held;
+		}
+		self.splices.push(Splice {
+			node: node,
+			kind: wanted,
+			home: home,
+			scope: scope,
+			built: false,
+			first: 0,
+			last: 0,
+		});
+		Value::Code(self.splices.len - 1)
+	}
+
+	/// Whether ideal code made the node at `node`, a part of what a call expands to.
+	method& unwritten_node(node: usize) -> bool {
+		for i in 0..self.splices.len {
+			let splice = self.splices.try_index(i).or_panic();
+			if splice.first <= node && node < splice.last {
+				return true;
+			}
+		}
+		false
+	}
+
+	/// Whether `function` gives a `codeblock`: a call of it stands for the code it gives, which is
+	/// checked where the call is written.
+	method& expands(function: usize) -> bool {
+		let declaration = self.tree.declarations
+			.try_index(self.functions.try_index(function).or_panic().declaration)
+			.or_panic();
+		declaration.ideal
+			&& declaration.result != NONE
+			&& self.tree.nodes.try_index(declaration.result).or_panic().kind == CODEBLOCK
+	}
+
+	/// Whether the type written at `node` names `template`, `name` or `codeblock` inside it.
 	method& holds_template(node: usize) -> bool {
 		let found = *self.tree.nodes.try_index(node).or_panic();
+		if found.kind == CODEBLOCK {
+			return true;
+		}
 		if found.kind == NAME {
 			return Named::of(&found).name == "template" || Named::of(&found).name == NAME_KIND;
 		}
@@ -4975,6 +5076,9 @@ impl Evaluator {
 		let found = *self.tree.nodes.try_index(node).or_panic();
 		if found.kind == NAME {
 			return self.list_of(Named::of(&found).name);
+		}
+		if found.kind == MARKER {
+			return self.list_of(Marker::of(&found).name);
 		}
 		if found.kind == TEXT {
 			return self.error(
@@ -5568,6 +5672,7 @@ impl Evaluator {
 					.try_index(self.functions.try_index(id).or_panic().declaration)
 					.or_panic().name
 			),
+			Code => to.push_str("a codeblock"),
 			Module => to.push_str(module_name(self, value)),
 			Directory => to.push_str(module_name(self, value)),
 			_ => to.push('_'),
@@ -6412,6 +6517,9 @@ impl Evaluator {
 		}
 		if kind == FN_POINTER {
 			return self.fn_pointer(FnPointer::of(&found), scope);
+		}
+		if kind == CODEBLOCK {
+			return Value::Type(self.types.simple(TypeInfo::CODE));
 		}
 		if kind == FUNCTION {
 			if self.tree.declarations
@@ -7600,7 +7708,7 @@ impl Evaluator {
 			);
 		}
 		self.pending.push(receiver);
-		let count = self.arguments(arguments, scope);
+		let count = self.shaped_arguments(found as Some, 1, arguments, scope);
 		if self.flow != flow::RUNTIME && self.infers(found as Some, count + 1) {
 			let told = self.told_ideal(found as Some, count + 1, at);
 			if told is Some {
