@@ -8,7 +8,9 @@ use lsp::channel::JSONRPC;
 use lsp::channel::notice;
 use lsp::channel::reply;
 use lsp::channel::send;
+use lsp::child::CHECK_MEMORY;
 use lsp::child::Child;
+use lsp::child::REQUEST_MEMORY;
 use lsp::discovery::tell_roots;
 use lsp::documents::Documents;
 use lsp::draining::Draining;
@@ -23,6 +25,8 @@ use lsp::progress_token::ProgressToken;
 use lsp::published::Published;
 use lsp::reading::INPUT;
 use lsp::reading::reading;
+use lsp::refusal::Refusal;
+use lsp::refused::Refused;
 use lsp::report::Report;
 use lsp::report::blamed;
 use lsp::request::Request;
@@ -37,6 +41,7 @@ use lsp::verdict::agreed;
 use lsp::verdict::leading;
 use lsp::waits::Waits;
 use main::options::default_homes;
+use platform::child_bounds::give_way;
 use platform::epoll::NON_BLOCKING;
 use platform::epoll::SET_STATUS;
 use platform::epoll::fcntl;
@@ -58,11 +63,27 @@ use std::str::static_str::StaticStr;
 use std::time::duration::Nanoseconds;
 
 const DEBOUNCE = 150000000;
+
+/// How long the editor must be quiet before the whole library is checked, in nanoseconds.
+const QUIET: u64 = 3000000000;
+
+/// How far the whole library's check gives way to other processes.
+const LIBRARY_NICE = 10;
+
+/// How many requests are answered at once, and how many of them may be hovers.
+const MOST_ANSWERS = 5;
+const MOST_HOVERS = 2;
+const HOVER = "textDocument/hover";
+
+/// The JSON-RPC code of a request the editor cancelled.
+const CANCELLED = -32800;
 const MOST_REPORTS = 16;
 const PROGRESS = "evergreen/check";
 
 type Server = struct {
 	waits: Waits;
+	asking: Vec<Value>;
+	edited: u64;
 	documents: Documents;
 	queue: Vec<str>;
 	due: u64;
@@ -88,6 +109,8 @@ impl Server {
 				answers: AnyOf<Answering>::new(),
 				due: AnyOf<Sleep>::new(),
 			},
+			asking: Vec<Value>::new(),
+			edited: 0,
 			documents: documents,
 			queue: Vec<str>::new(),
 			due: 0,
@@ -121,7 +144,9 @@ impl Server {
 				}
 				Due(woke) => {}
 			}
+			self.begin_answers();
 			self.begin_due();
+			self.unpark();
 		}
 	}
 
@@ -160,21 +185,91 @@ impl Server {
 		if self.synchronized(name, message) {
 			return;
 		}
-		let id = at(message, "id");
+		if name == "$/cancelRequest" {
+			self.cancel(at(message, "params.id"));
+		} else if at(message, "id") is Some {
+			if name == HOVER {
+				self.drop_hovers();
+			}
+			self.asking.push(message.clone());
+		}
+	}
+
+	/// Answers the requests asked, oldest first, each in a child of its own and at most
+	/// `MOST_ANSWERS` at once, `MOST_HOVERS` of them hovers, whose facts may take a check of
+	/// the program: a burst waits its turn instead of forking without bound.
+	mut method& begin_answers() {
+		let hovers: usize = 0;
+		for i in 0..self.waits.answers.futures.len {
+			hovers += if self.waits.answers.futures[i].hover { 1 } else { 0 };
+		}
+		let later = Vec<Value>::new();
+		while self.asking.len != 0 && self.waits.answers.len() < MOST_ANSWERS {
+			let message = self.asking.remove(0);
+			let hover = text_at(&message, "method") == HOVER;
+			if hover && hovers >= MOST_HOVERS {
+				later.push(message);
+				continue;
+			}
+			hovers += if hover { 1 } else { 0 };
+			let child = Child::start(REQUEST_MEMORY, fn() {
+				let request = Request {
+					method: text_at(&message, "method"),
+					message: &message,
+					documents: &self.documents,
+					analysis: self.analysis_for(&message),
+					verdicts: &self.verdicts,
+				};
+				eprint("{encode(&request.answer())}");
+			});
+			let id = at(&message, "id").or_panic().clone();
+			self.waits.answers.push(Answering { id: id, hover: hover, draining: drain(child) });
+		}
+		while self.asking.len != 0 {
+			later.push(self.asking.remove(0));
+		}
+		self.asking = later;
+	}
+
+	/// Refuses the hovers still waiting their turn: a newer one is asked, the one to show.
+	mut method& drop_hovers() {
+		let asking = self.asking.take();
+		while asking.len != 0 {
+			let message = asking.remove(0);
+			let id = at(&message, "id");
+			if id is Some && text_at(&message, "method") == HOVER {
+				refuse(id as Some);
+			} else {
+				self.asking.push(message);
+			}
+		}
+	}
+
+	/// Refuses the request `id` the editor no longer wants, stopping its child when it has one.
+	mut method& cancel(id: Option<&Value>) {
 		if id is None {
 			return;
 		}
-		let child = Child::start(fn() {
-			let request = Request {
-				method: name,
-				message: message,
-				documents: &self.documents,
-				analysis: self.analysis_for(message),
-				verdicts: &self.verdicts,
-			};
-			eprint("{encode(&request.answer())}");
-		});
-		self.waits.answers.push(Answering { id: (id as Some).clone(), draining: drain(child) });
+		let wanted = "{id as Some}";
+		let asking = self.asking.take();
+		while asking.len != 0 {
+			let message = asking.remove(0);
+			if spelled_id(&message) == wanted {
+				refuse(id as Some);
+			} else {
+				self.asking.push(message);
+			}
+		}
+		let answers = self.waits.answers.take();
+		while answers.futures.len != 0 {
+			let answering = answers.futures.remove(0);
+			if "{answering.id}" == wanted {
+				answering.draining.stop();
+				refuse(id as Some);
+			} else {
+				self.waits.answers.push(answering);
+			}
+		}
 	}
 
 	/// Notes what the editor's `initialize` says it can do: progress, snippets and refreshes.
@@ -245,7 +340,8 @@ impl Server {
 			self.cancel_checks();
 		}
 		self.queue = queue;
-		self.due = monotonic() + delay;
+		self.edited = monotonic();
+		self.due = self.edited + delay;
 		if delay != 0 {
 			self.waits.due.push(sleep(Nanoseconds { count: delay.into_i64_trunc() }));
 		}
@@ -278,12 +374,13 @@ impl Server {
 			reports: Vec<Report>::new(),
 			skips: Vec<usize>::new(),
 			passed_over: Vec<Location>::new(),
+			parked: false,
 		});
 	}
 
 	/// Forks a child telling which roots the run's files belong to.
 	mut method& find(run: Run) {
-		let child = Child::start(fn() {
+		let child = Child::start(CHECK_MEMORY, fn() {
 			tell_roots(&run.focuses, &run.snapshot, run.roots.len != 0);
 		});
 		self.watch(run, child);
@@ -305,10 +402,44 @@ impl Server {
 			self.find(run);
 			return;
 		}
-		let child = Child::start(fn() {
+		let library = (run.roots.try_index(run.at) as Some).kind == Root::LIBRARY;
+		if library && !self.quiet() {
+			self.park(run);
+			return;
+		}
+		let child = Child::start(CHECK_MEMORY, fn() {
+			if library {
+				give_way(LIBRARY_NICE);
+			}
 			run.check();
 		});
 		self.watch(run, child);
+	}
+
+	/// Whether nothing was edited for `QUIET`, so the whole library, a check of seconds and of
+	/// more than a gigabyte, may begin.
+	method& quiet() -> bool {
+		monotonic() >= self.edited + QUIET
+	}
+
+	/// Keeps `run`, its next root the whole library, until the editor has been quiet.
+	mut method& park(run: Run) {
+		let now = monotonic();
+		let until = self.edited + QUIET;
+		let left = if until > now { until - now } else { 0 };
+		run.parked = true;
+		self.running = Option<Run>::Some(run);
+		self.waits.due.push(sleep(Nanoseconds { count: left.into_i64_trunc() }));
+	}
+
+	/// Goes on with the run waiting for quiet, once it is.
+	mut method& unpark() {
+		if self.running is None || !(&self.running as Some).parked || !self.quiet() {
+			return;
+		}
+		let run = self.running.take();
+		run.parked = false;
+		self.attempt(run);
 	}
 
 	/// The running run's child is done: its answer moves the run on.
@@ -376,7 +507,12 @@ impl Server {
 	/// checked again past it until the errors repeat or run out.
 	mut method& failed(run: Run, errors: String) {
 		let blame = blamed(errors.as_str());
-		let path = run.roots.try_index(run.at).or_panic().path;
+		let checked = run.roots.try_index(run.at).or_panic();
+		let path = if checked.kind == Root::LIBRARY && run.focuses.len != 0 {
+			run.focuses[0]
+		} else {
+			checked.path
+		};
 		let report = Report::parse(errors.leak().as_str(), path, &run.snapshot);
 		if blame is Some {
 			run.skips.push(blame as Some);
@@ -632,4 +768,21 @@ fn answer(id: &Value, child: Child) {
 	let ended = child.end();
 	let parsed = if ended is Ok { parse((ended as Ok).as_str()) } else { parse("null") };
 	send(reply(id, data_of(&parsed.or(Value::Null()))).serialize());
+}
+
+/// Tells the editor the request `id` was cancelled, as it asked.
+fn refuse(id: &Value) {
+	send(
+		Refused {
+			jsonrpc: JSONRPC,
+			id: data_of(id),
+			error: Refusal { code: CANCELLED, message: "cancelled" },
+		}.serialize()
+	);
+}
+
+/// The id of the request `message` as JSON writes it; empty when it has none.
+fn spelled_id(message: &Value) -> String {
+	let id = at(message, "id");
+	if id is None { "" } else { "{id as Some}" }
 }

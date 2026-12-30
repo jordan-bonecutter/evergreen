@@ -128,7 +128,8 @@ lsp() {
 editor() {
 	env -u EVG_INPUTS node editor/test/lsp.test.mjs build/evergreen-lsp &&
 		env -u EVG_INPUTS node editor/test/roots.test.mjs build/evergreen-lsp &&
-		env -u EVG_INPUTS node editor/test/resolution.test.mjs build/evergreen-lsp
+		env -u EVG_INPUTS node editor/test/resolution.test.mjs build/evergreen-lsp &&
+		env -u EVG_INPUTS node editor/test/bounds.test.mjs build/evergreen-lsp
 }
 grammar() {
 	if command -v tree-sitter > /dev/null; then

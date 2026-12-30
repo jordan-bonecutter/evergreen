@@ -79,13 +79,22 @@ program and target being checked. A program built for several targets
 | references to `expr` (55 sites), to `Vec::try_index` (3,676 sites, whole repository) | none | 65 ms, 1.4 s |
 | inlay hints, semantic tokens for `lowering.evg` | none | 20 ms, 44 ms |
 | workspace symbols over the repository (3 MB) | none | 25 ms |
-| memory | | server 41 MB; the largest check child 207 MB (the compiler) |
+| memory | | server 41 MB; the largest check child 1.3 GB resident, 1.4 GB mapped (the whole library), 0.7 GB for the compiler |
 
 Everything runs in forked children of a single-threaded server whose
 `std::async` executor waits on stdin, the running check and each request's
 child, so typing never waits for a check or a request. A request costs two
 forks (its own child, then one per attempt inside it) plus parsing the
 current file; requests are answered as their children finish.
+
+What one server may use is bounded (`editor/test/bounds.test.mjs`): one check
+runs at a time and an edit kills it; the whole library, 1.3 GB and six
+seconds, is checked only after three seconds without an edit, at nice 10; at
+most five requests are answered at once, two of them hovers, the rest wait, and
+`$/cancelRequest` stops one. A check may map 3 GB and a request's child 1.5 GB
+(`RLIMIT_AS`), so a runaway dies alone and is reported as `out of memory`; the
+kernel kills every child when its server ends, however it ends. Each editor
+window starts its own server, so the bounds are per window.
 
 ## Bugs found and fixed
 
