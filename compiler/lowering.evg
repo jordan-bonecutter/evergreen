@@ -993,8 +993,35 @@ impl Lowering {
 		);
 	}
 
+	/// Whether the program being checked declares the type or trait `id`.
+	method& owns(id: usize) -> bool {
+		let scope = self.typing.evaluator.types.all.try_index(id).or_panic().scope;
+		scope != 0 && self.typing.evaluator.owned(scope)
+	}
+
+	/// Whether `found` stands for the trait's `declared` with nothing to prove: the trait promises
+	/// its callers nothing, no `ensures` and no `modifies`, and the member asks nothing of them, no
+	/// `where`, so the signature already checked is the whole of the contract, whatever the type.
+	method& nothing_owed(declared: usize, found: usize) -> bool {
+		let tree = &self.typing.evaluator.tree;
+		let asked = tree.declarations
+			.try_index(self.typing.evaluator.functions.try_index(declared).or_panic().declaration)
+			.or_panic();
+		let given = tree.declarations
+			.try_index(self.typing.evaluator.functions.try_index(found).or_panic().declaration)
+			.or_panic();
+		tree.count(asked.ensures) == 0
+			&& tree.count(asked.modifies) == 0
+			&& tree.count(given.requires) == 0
+	}
+
+	/// Checks that `ty` gives what the trait `wanted` asks: each member has the signature declared,
+	/// and is proven against the trait's contract. One a library type gives a library trait with
+	/// nothing owed is lowered where it is called and not here, so a type costs nothing for the
+	/// traits it has and does not use.
 	mut method& meet(ty: usize, wanted: usize, at: usize) {
 		let instance = self.typing.evaluator.instance(wanted, ty);
+		let mine = self.owns(ty) || self.owns(wanted);
 		let list = self.typing.evaluator.scopes.tables
 			.try_index(self.typing.evaluator.scopes.all.try_index(instance).or_panic().table)
 			.or_panic().list;
@@ -1065,7 +1092,8 @@ impl Lowering {
 				self.matches(declared, found as Some, wanted);
 				self.relays.insert(declared, found as Some);
 				let drop = self.typing.evaluator.drop_trait();
-				if drop is None || wanted != drop as Some {
+				let proven = !mine && self.nothing_owed(declared, found as Some);
+				if !proven && (drop is None || wanted != drop as Some) {
 					self.request(declared);
 				}
 			}
