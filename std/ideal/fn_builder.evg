@@ -2,39 +2,52 @@ use std::ideal::argument::Argument;
 use std::ideal::arm::Arm;
 use std::ideal::step::Step;
 
-/// A function written in ideal code: its parameters and result are types, and its body a
+/// A function written in ideal code: its arguments and result are types, and its body a
 /// sequence of formers, each a call, the struct it gives, or a `match` whose arms run formers of
 /// their own, whose arguments are the function's parameters, their fields, a matched payload,
 /// or text. `build` makes it, checked as a written function is; a
 /// fold is an ideal `for` adding a former per item.
-type FnBuilder = struct {
-	parameters: list(type);
-	result: type;
+///
+/// Its type says what the function it will build takes and gives, and grows as the function does:
+/// `FnBuilder::new().with_argument(u64).returning(bool)` is a `FnBuilder<fn(u64) -> bool>`, whose
+/// `build` gives a `fn(u64) -> bool`. The formers may come before or after the arguments.
+type FnBuilder<Signature = fn()> = struct {
 	steps: list(Step);
 };
 
-impl FnBuilder {
-	ideal fn new(parameters: list(type), result: type) -> FnBuilder {
-		FnBuilder { parameters: parameters, result: result, steps: [] }
+impl<Signature> FnBuilder<Signature> {
+	/// The builder of a function that does nothing.
+	ideal fn new() -> FnBuilder<Signature> {
+		FnBuilder<Signature> { steps: [] }
+	}
+
+	/// The builder of the same function taking an `A` after its other arguments.
+	ideal fn with_argument(self: Self, A: type) -> FnBuilder<with_parameter(Signature, A)> {
+		FnBuilder<with_parameter(Signature, A)> { steps: self.steps }
+	}
+
+	/// The builder of the same function giving an `R`, the value of its last former.
+	ideal fn returning(self: Self, R: type) -> FnBuilder<with_result(Signature, R)> {
+		FnBuilder<with_result(Signature, R)> { steps: self.steps }
 	}
 
 	/// The builder with a call of `callee` with `arguments` after its other formers.
-	ideal fn call(self: Self, callee: fn, arguments: list(Argument)) -> FnBuilder {
+	ideal fn call<F>(self: Self, callee: F, arguments: list(Argument)) -> FnBuilder<Signature> {
 		let step = Step {
-			callee: callee,
+			callee: F,
 			arguments: arguments,
 			made: (),
 			fields: [],
 			arms: [],
 			bound: [],
 		};
-		FnBuilder { parameters: self.parameters, result: self.result, steps: self.steps ++ [step] }
+		FnBuilder<Signature> { steps: self.steps ++ [step] }
 	}
 
-	/// A call of `callee` with every parameter, in order.
-	ideal fn forward(self: Self, callee: fn) -> FnBuilder {
+	/// A call of `callee` with every argument the builder has by now, in order.
+	ideal fn forward<F>(self: Self, callee: F) -> FnBuilder<Signature> {
 		let arguments: list(Argument) = [];
-		for i in 0..self.parameters.len() {
+		for i in 0..parameters_of(Signature).len() {
 			arguments = arguments ++ [Argument::parameter(i)];
 		}
 		self.call(callee, arguments)
@@ -46,73 +59,68 @@ impl FnBuilder {
 		made: type,
 		fields: list(list(Byte)),
 		arguments: list(Argument),
-	) -> FnBuilder {
+	) -> FnBuilder<Signature> {
 		let step = Step {
-			callee: FnBuilder::new,
+			callee: (),
 			arguments: arguments,
 			made: made,
 			fields: fields,
 			arms: [],
 			bound: [],
 		};
-		FnBuilder { parameters: self.parameters, result: self.result, steps: self.steps ++ [step] }
+		FnBuilder<Signature> { steps: self.steps ++ [step] }
 	}
 
 	/// The builder with a `match` on the parameter at `parameter` after its other formers, each
 	/// arm run for its variant, proven to cover every variant as a written `match` is.
-	ideal fn match_on(self: Self, parameter: Integer, arms: list(Arm)) -> FnBuilder {
+	ideal fn match_on(self: Self, parameter: Integer, arms: list(Arm)) -> FnBuilder<Signature> {
 		let step = Step {
-			callee: FnBuilder::new,
+			callee: (),
 			arguments: [Argument::parameter(parameter)],
 			made: (),
 			fields: [],
 			arms: arms,
 			bound: [],
 		};
-		FnBuilder { parameters: self.parameters, result: self.result, steps: self.steps ++ [step] }
+		FnBuilder<Signature> { steps: self.steps ++ [step] }
 	}
 
 	/// The builder with a call of `callee` with `arguments` whose value is the local `name`,
 	/// which later formers read as `Argument::local(name)`.
-	ideal fn bind(
+	ideal fn bind<F>(
 		self: Self,
 		name: list(Byte),
-		callee: fn,
+		callee: F,
 		arguments: list(Argument),
-	) -> FnBuilder {
+	) -> FnBuilder<Signature> {
 		let step = Step {
-			callee: callee,
+			callee: F,
 			arguments: arguments,
 			made: (),
 			fields: [],
 			arms: [],
 			bound: name,
 		};
-		FnBuilder { parameters: self.parameters, result: self.result, steps: self.steps ++ [step] }
+		FnBuilder<Signature> { steps: self.steps ++ [step] }
 	}
 
 	/// The builder with a `match` on `subject` after its other formers: a parameter, a field of
 	/// one, a payload or a local; each arm is run for its variant, and one that returns ends the
 	/// function.
-	ideal fn match_value(self: Self, subject: Argument, arms: list(Arm)) -> FnBuilder {
+	ideal fn match_value(self: Self, subject: Argument, arms: list(Arm)) -> FnBuilder<Signature> {
 		let step = Step {
-			callee: FnBuilder::new,
+			callee: (),
 			arguments: [subject],
 			made: (),
 			fields: [],
 			arms: arms,
 			bound: [],
 		};
-		FnBuilder { parameters: self.parameters, result: self.result, steps: self.steps ++ [step] }
+		FnBuilder<Signature> { steps: self.steps ++ [step] }
 	}
 
-	/// The builder with its formers taking `parameters` instead, as a member's body is written
-	/// before the type it receives is made.
-	ideal fn receiving(self: Self, parameters: list(type)) -> FnBuilder {
-		FnBuilder { parameters: parameters, result: self.result, steps: self.steps }
-	}
-
-	ideal fn build(self: Self) -> fn {
-		function_from(self.parameters, self.result, self.steps)
+	/// The function, checked as a written one is.
+	ideal fn build(self: Self) -> Signature {
+		function_from(Signature, self.steps)
 	}
 }

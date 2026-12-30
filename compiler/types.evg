@@ -85,6 +85,26 @@ impl Types {
 
 	/// The type of a pointer to a routine taking `parameters` and giving `result`: one word, held
 	/// as a machine value, with the result and then the parameters in `members` from `of`.
+	/// The type of the ideal functions taking `parameters` and giving `result`: kept as a
+	/// `routine` is, and of no size, since its values exist only in the compiler.
+	mut method& ideal_fn(parameters: &Vec<usize>, result: usize) -> usize {
+		self.key.clear();
+		self.key.push(TypeInfo::FN);
+		self.key.push(usize::MAX);
+		self.key.push(result);
+		self.key.extend(parameters);
+		let found = self.interned.get(&self.key);
+		if found is Some {
+			return *(found as Some);
+		}
+		let info = TypeInfo::new(TypeInfo::FN);
+		info.of = self.members.len;
+		info.count = parameters.len + 1;
+		self.members.push(result);
+		self.members.extend(parameters);
+		self.add_keyed(info)
+	}
+
 	mut method& routine(parameters: &Vec<usize>, result: usize) -> usize {
 		self.key.clear();
 		self.key.push(TypeInfo::MADE);
@@ -347,9 +367,9 @@ impl Types {
 		if info.root != 0 {
 			return "{self.show(info.root)}` built from `{if info.mutable { "&mut" } else { "&const" }}";
 		}
-		if info.is_routine() {
+		if info.is_signature() {
 			let shown = String::new();
-			shown.push_str("fn(");
+			shown.push_str(if info.is_routine() { "fn(" } else { "ideal fn(" });
 			for i in 0..info.count - 1 {
 				if i != 0 {
 					shown.push_str(", ");
@@ -362,7 +382,7 @@ impl Types {
 			}
 			return shown;
 		}
-		if info.name.len != 0 {
+		if info.name.len != 0 && (!info.is_ideal() || info.kind == TypeInfo::LIST) {
 			return "{info.name}";
 		}
 		if kind == TypeInfo::MADE {

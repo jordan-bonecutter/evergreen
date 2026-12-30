@@ -17,7 +17,7 @@ ideal fn signed_literal(value: Integer, bytes: Integer) -> list(Byte) {
 	little_endian(value, bytes)
 }
 
-ideal fn integer_formatter(T: type) -> fn {
+ideal fn integer_formatter(T: type) -> fn(&T, &mut String) {
 	fn(value: &T, to: &mut String) {
 		let digits: array(u8, 20) = [0; 20];
 		let negative = *value < 0;
@@ -36,7 +36,7 @@ ideal fn integer_formatter(T: type) -> fn {
 	}
 }
 
-ideal fn integer_parser(T: type) -> fn {
+ideal fn integer_parser(T: type) -> fn(str) -> Option<T> {
 	fn(text: str) -> Option<T> {
 		let negative = T::MIN < 0 && text.starts_with("-");
 		let from: usize = if negative || text.starts_with("+") { 1 } else { 0 };
@@ -66,7 +66,7 @@ ideal fn integer_parser(T: type) -> fn {
 	}
 }
 
-ideal fn hasher(T: type) -> fn {
+ideal fn hasher(T: type) -> fn(T) -> u64 {
 	if T::MIN != 0 {
 		return fn(value: T) -> u64 {
 			let mixed = (value.into_u64_trunc() ^ 0x9E3779B97F4A7C15) * 0xBF58476D1CE4E5B9;
@@ -79,7 +79,7 @@ ideal fn hasher(T: type) -> fn {
 	}
 }
 
-ideal fn smaller(T: type) -> fn {
+ideal fn smaller(T: type) -> fn(T, T) -> T {
 	fn(a: T, b: T) -> T
 		ensures result <= a && result <= b
 		ensures result == a || result == b
@@ -88,7 +88,7 @@ ideal fn smaller(T: type) -> fn {
 	}
 }
 
-ideal fn larger(T: type) -> fn {
+ideal fn larger(T: type) -> fn(T, T) -> T {
 	fn(a: T, b: T) -> T
 		ensures result >= a && result >= b
 		ensures result == a || result == b
@@ -97,7 +97,7 @@ ideal fn larger(T: type) -> fn {
 	}
 }
 
-ideal fn bit_counter(T: type) -> fn {
+ideal fn bit_counter(T: type) -> fn(T) -> T {
 	fn(value: T) -> T {
 		let rest = value;
 		let count: T = 0;
@@ -110,14 +110,14 @@ ideal fn bit_counter(T: type) -> fn {
 }
 
 /// The place of a nonzero value's highest set bit: the floor of its base-two logarithm.
-ideal fn logarithm(T: type, bytes: Integer) -> fn {
+ideal fn logarithm(T: type, bytes: Integer) -> fn(T) -> T {
 	fn(value: T) -> T where value != 0 ensures result < 8 * bytes {
 		let top: T = 8 * bytes - 1;
 		top - value.leading_zeros().min(top)
 	}
 }
 
-ideal fn power(T: type) -> fn {
+ideal fn power(T: type) -> fn(T, T) -> T {
 	fn(base: T, exponent: T) -> T {
 		let power: T = 1;
 		for i in 0..exponent {
@@ -127,7 +127,7 @@ ideal fn power(T: type) -> fn {
 	}
 }
 
-ideal fn digit_counter(T: type) -> fn {
+ideal fn digit_counter(T: type) -> fn(T) -> T {
 	fn(value: T) -> T {
 		let count: T = 1;
 		let rest = value / 10;
@@ -139,7 +139,7 @@ ideal fn digit_counter(T: type) -> fn {
 	}
 }
 
-ideal fn checked(T: type, remainder: Boolean) -> fn {
+ideal fn checked(T: type, remainder: Boolean) -> fn(T, T) -> Option<T> {
 	fn(value: T, by: T) -> Option<T> {
 		if by == 0 {
 			return Option::None();
@@ -153,7 +153,7 @@ ideal fn checked(T: type, remainder: Boolean) -> fn {
 	}
 }
 
-ideal fn multiplied(T: type) -> fn {
+ideal fn multiplied(T: type) -> fn(T, T) -> Option<T> {
 	fn(value: T, by: T) -> Option<T> ensures result is Some => (result as Some) == value * by {
 		if by == 0 {
 			return Option::Some(0);
@@ -166,7 +166,7 @@ ideal fn multiplied(T: type) -> fn {
 	}
 }
 
-ideal fn multiplied_signed(T: type) -> fn {
+ideal fn multiplied_signed(T: type) -> fn(T, T) -> Option<T> {
 	fn(value: T, by: T) -> Option<T> ensures result is Some => (result as Some) == value * by {
 		if by == 0 {
 			return Option::Some(0);
@@ -187,7 +187,7 @@ ideal fn multiplied_signed(T: type) -> fn {
 	}
 }
 
-ideal fn magnitude(T: type) -> fn {
+ideal fn magnitude(T: type) -> fn(T) -> u64 {
 	if T::MIN < 0 {
 		return fn(value: T) -> u64 {
 			if value < 0 {
@@ -201,7 +201,7 @@ ideal fn magnitude(T: type) -> fn {
 	}
 }
 
-ideal fn unfit(S: type, T: type) -> fn {
+ideal fn unfit(S: type, T: type) -> fn(S) -> OutOfRange {
 	fn(value: S) -> OutOfRange {
 		OutOfRange {
 			negative: value < 0,
@@ -211,7 +211,7 @@ ideal fn unfit(S: type, T: type) -> fn {
 		}
 	}
 }
-ideal fn attempted(S: type, T: type) -> fn {
+ideal fn attempted(S: type, T: type) -> fn(S) -> Result<T, OutOfRange> {
 	if T::MIN <= S::MIN && S::MAX <= T::MAX {
 		return fn(value: S) -> Result<T, OutOfRange>
 			ensures result is Ok && (result as Ok) == value

@@ -617,7 +617,7 @@ functions, never by the order instances were made (`tests/fn_props.evg`,
 `tests/reject/fn_prop_*.evg`).
 
 ```evg
-ideal fn ordered(T: type, less: fn) -> fn {
+ideal fn ordered(T: type, less: fn(&T, &T) -> bool) -> fn(&array_head(T), usize) -> bool {
 	prop sorted(run, n) = n < 2 || (!less(&run[n - 1], &run[n - 2]) && sorted(run, n - 1));
 	fn(items: &array_head(T, n: ideal len), len: usize) -> bool ensures result => sorted(items, len) {
 		...

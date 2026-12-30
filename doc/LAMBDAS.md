@@ -241,7 +241,9 @@ generic one's instance or a member (`Circle::area as fn(&Circle) -> u64`,
 `T::area as fn(&T) -> u64` in a generic). The parameters and result must be
 the function's own; a closure is refused, naming what it captures, and so is
 a function with a `where`, which a call through the pointer cannot prove.
-`as` is the only way in.
+`as` is the only way in for a value the program holds. In ideal code the same
+type says which functions an `ideal fn` takes or gives, there with any `where`
+and `ensures`, since the function itself is known (`doc/BASICS.md`).
 
 `p(x)` on a local and `s.p(x)` on a field call the routine it holds, with
 the convention of a direct call. What the callee is is not known, so the

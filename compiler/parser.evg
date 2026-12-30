@@ -2129,7 +2129,7 @@ impl Parser {
 				}
 			);
 		}
-		let result: usize = if self.eat("->") { self.bare() } else { NONE };
+		let result: usize = if self.eat("->") { self.given_back() } else { NONE };
 		if result != NONE {
 			self.counted(result);
 		}
@@ -3159,7 +3159,18 @@ impl Parser {
 		true
 	}
 
-	mut method& fn_pointer(at: usize) -> usize {
+	/// The type after a `->`: a `fn(` there is always a function's type, since no body can be meant.
+	mut method& given_back() -> usize {
+		let at = self.position();
+		let ideal = self.is("ideal") && self.ahead_is(1, "fn");
+		if !ideal && !(self.is("fn") && self.ahead_is(1, "(")) {
+			return self.bare();
+		}
+		self.at += if ideal { 2 } else { 1 };
+		self.fn_pointer(ideal, at)
+	}
+
+	mut method& fn_pointer(ideal: bool, at: usize) -> usize {
 		let open = self.at;
 		self.expect("(");
 		let parameters = Vec<usize>::new();
@@ -3172,12 +3183,21 @@ impl Parser {
 			}
 		}
 		self.marks.mark(Marks::PARAMS, open, self.at, 0);
-		let result: usize = if self.eat("->") { self.binary(TIGHTEST, false) } else { NONE };
+		let nested = self.is("->")
+			&& (self.ahead_is(1, "fn") || (self.ahead_is(1, "ideal") && self.ahead_is(2, "fn")));
+		let result: usize = if nested {
+			self.at += 1;
+			self.given_back()
+		} else if self.eat("->") {
+			self.binary(TIGHTEST, false)
+		} else {
+			NONE
+		};
 		let list = self.tree.list(&parameters);
 		self.tree.add(Node {
 			kind: FN_POINTER,
 			at: at,
-			payload: FnPointer { parameters: list, result: result },
+			payload: FnPointer { parameters: list, result: result, ideal: ideal },
 		})
 	}
 
@@ -3426,7 +3446,20 @@ impl Parser {
 		}
 		let first = self.at - 1;
 		if word == "fn" && self.is("(") && self.pointer_ahead() {
-			return self.fn_pointer(at);
+			return self.fn_pointer(false, at);
+		}
+		if word == "ideal" && self.is("fn") && self.ahead_is(1, "(") {
+			self.at += 1;
+			if self.pointer_ahead() {
+				return self.fn_pointer(true, at);
+			}
+			self.at -= 1;
+		}
+		if word == "fn" && !self.is("(") {
+			self.sources.fail(
+				at,
+				"the type of a function says what it takes and gives: `fn(A, B) -> R`, or `ideal fn(A) -> R` for one that runs in the compiler",
+			);
 		}
 		if (word == "fn" && self.is("(")) || (word == "ideal" && self.eat("fn")) {
 			let declaration = self.function(word == "ideal", NONE, at);
@@ -3526,6 +3559,7 @@ fn in_arguments(token: &Token) -> bool {
 		|| symbol == "("
 		|| symbol == ")"
 		|| symbol == ":"
+		|| symbol == "->"
 }
 
 fn follows_arguments(symbol: Symbol) -> bool {

@@ -24,7 +24,7 @@ ideal fn lane_sub(lane: Integer) -> Byte {
 	if lane == 8 { 0xFB } else { Byte::from(0xF8 + lane / 2) }
 }
 
-ideal fn lanewise(opcode: Byte) -> fn {
+ideal fn lanewise(opcode: Byte) -> ideal fn(Register, Register, Register) -> list(Byte) {
 	ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
 		combined(LANES, opcode, result, a, b)
 	}
@@ -34,7 +34,7 @@ ideal fn zeroed(to: Register) -> list(Byte) {
 	combined(LANES, VECTOR_XOR, to, to, to)
 }
 
-ideal fn against_zero(opcode: Byte) -> fn {
+ideal fn against_zero(opcode: Byte) -> ideal fn(Register, Register) -> list(Byte) {
 	ideal fn(result: Register, a: Register) -> list(Byte) {
 		zeroed(XMM1) ++ combined(LANES, opcode, result, a, XMM1)
 	}
@@ -44,7 +44,7 @@ ideal fn doubled(opcode: Byte, lanes: Register) -> list(Byte) {
 	combined(LANES, opcode, lanes, lanes, lanes)
 }
 
-ideal fn spread(lane: Integer) -> fn {
+ideal fn spread(lane: Integer) -> ideal fn(Register, Register) -> list(Byte) {
 	ideal fn(result: Register, value: Register) -> list(Byte) {
 		let bytes: list(Byte) = if lane == 1 { doubled(BYTES_TO_WORDS, result) } else { [] };
 		let words: list(Byte) = if lane <= 2 { doubled(WORDS_TO_PAIRS, result) } else { [] };
@@ -96,13 +96,17 @@ ideal fn retyped(result: Register, a: Register) -> list(Byte) {
 	moved(result, a, 16)
 }
 
-ideal fn lane_shift(opcode: Byte) -> fn {
+ideal fn lane_shift(opcode: Byte) -> ideal fn(Register, Register, Register) -> list(Byte) {
 	ideal fn(result: Register, a: Register, count: Register) -> list(Byte) {
 		to_float(XMM1, count, 8) ++ combined(LANES, opcode, result, a, XMM1)
 	}
 }
 
-ideal fn lane_shift_constant(group: Byte, way: Integer, bits: Integer) -> fn {
+ideal fn lane_shift_constant(group: Byte, way: Integer, bits: Integer) -> ideal fn(
+	Register,
+	Register,
+	Integer,
+) -> list(Byte) {
 	ideal fn(result: Register, a: Register, count: Integer) -> list(Byte) {
 		if count >= bits {
 			return [];

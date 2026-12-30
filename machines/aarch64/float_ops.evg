@@ -35,13 +35,19 @@ ideal fn float_constant(to: Register, value: Integer) -> list(Byte) {
 	mov_ri(X16, value) ++ float_copy(to, X16, 8)
 }
 
-ideal fn float_arithmetic(opcode: Integer, bytes: Integer) -> fn {
+ideal fn float_arithmetic(opcode: Integer, bytes: Integer) -> ideal fn(
+	Register,
+	Register,
+	Register,
+) -> list(Byte) {
 	ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
 		three(opcode | precision(bytes), result, a, b)
 	}
 }
 
-ideal fn float_alone(opcode: Integer, bytes: Integer) -> fn {
+ideal fn float_alone(opcode: Integer, bytes: Integer) -> ideal fn(Register, Register) -> list(
+	Byte
+) {
 	ideal fn(result: Register, a: Register) -> list(Byte) {
 		two(opcode | precision(bytes), result, a)
 	}
@@ -51,32 +57,47 @@ ideal fn float_compare(a: Register, b: Register, bytes: Integer) -> list(Byte) {
 	three(0x1E202000 | precision(bytes), V0, a, b)
 }
 
-ideal fn float_pick(condition: Integer, bytes: Integer) -> fn {
+ideal fn float_pick(condition: Integer, bytes: Integer) -> ideal fn(
+	Register,
+	Register,
+	Register,
+) -> list(Byte) {
 	ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
 		float_compare(a, b, bytes)
 			++ three(0x1E200C00 | precision(bytes) | (condition << 12), result, a, b)
 	}
 }
 
-ideal fn float_order(condition: Integer, bytes: Integer) -> fn {
+ideal fn float_order(condition: Integer, bytes: Integer) -> ideal fn(
+	Register,
+	Register,
+	Register,
+) -> list(Byte) {
 	ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
 		float_compare(a, b, bytes) ++ set(condition, result)
 	}
 }
 
-ideal fn float_unless(condition: Integer, bytes: Integer) -> fn {
+ideal fn float_unless(condition: Integer, bytes: Integer) -> ideal fn(
+	Register,
+	Register,
+	Integer,
+) -> list(Byte) {
 	ideal fn(a: Register, b: Register, distance: Integer) -> list(Byte) {
 		float_compare(a, b, bytes) ++ jump_on(condition ^ 1, distance)
 	}
 }
 
-ideal fn float_to_integer(bytes: Integer, T: type) -> fn {
+ideal fn float_to_integer(bytes: Integer, T: type) -> ideal fn(Register, Register) -> list(Byte) {
 	ideal fn(result: Register, a: Register) -> list(Byte) {
 		two(0x9E380000 | precision(bytes), result, a)
 	}
 }
 
-ideal fn integer_to_float(from: Integer, signed: Boolean, bytes: Integer) -> fn {
+ideal fn integer_to_float(from: Integer, signed: Boolean, bytes: Integer) -> ideal fn(
+	Register,
+	Register,
+) -> list(Byte) {
 	ideal fn(result: Register, a: Register) -> list(Byte) {
 		if signed {
 			return sign_extend(X16, a, from) ++ two(0x9E220000 | precision(bytes), result, X16);
@@ -85,7 +106,7 @@ ideal fn integer_to_float(from: Integer, signed: Boolean, bytes: Integer) -> fn 
 	}
 }
 
-ideal fn float_resize(bytes: Integer) -> fn {
+ideal fn float_resize(bytes: Integer) -> ideal fn(Register, Register) -> list(Byte) {
 	ideal fn(result: Register, a: Register) -> list(Byte) {
 		two(if bytes == 8 { 0x1E624000 } else { 0x1E22C000 }, result, a)
 	}

@@ -33,13 +33,17 @@ ideal fn float_constant(to: Register, value: Integer) -> list(Byte) {
 	mov_ri(RAX, value) ++ to_float(to, RAX, 8)
 }
 
-ideal fn float_arithmetic(opcode: Byte, bytes: Integer) -> fn {
+ideal fn float_arithmetic(opcode: Byte, bytes: Integer) -> ideal fn(
+	Register,
+	Register,
+	Register,
+) -> list(Byte) {
 	ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
 		combined(scalar(bytes), opcode, result, a, b)
 	}
 }
 
-ideal fn float_root(bytes: Integer) -> fn {
+ideal fn float_root(bytes: Integer) -> ideal fn(Register, Register) -> list(Byte) {
 	ideal fn(result: Register, a: Register) -> list(Byte) {
 		merged(scalar(bytes), FLOAT_ROOT, result, a)
 	}
@@ -55,13 +59,17 @@ ideal fn sign_mask(opcode: Byte, bytes: Integer) -> list(Byte) {
 	}
 }
 
-ideal fn float_sign(opcode: Byte, bytes: Integer) -> fn {
+ideal fn float_sign(opcode: Byte, bytes: Integer) -> ideal fn(Register, Register) -> list(Byte) {
 	ideal fn(result: Register, a: Register) -> list(Byte) {
 		sign_mask(opcode, bytes) ++ combined(PACKED, opcode, result, a, XMM1)
 	}
 }
 
-ideal fn float_equality(kind: Byte, bytes: Integer) -> fn {
+ideal fn float_equality(kind: Byte, bytes: Integer) -> ideal fn(
+	Register,
+	Register,
+	Register,
+) -> list(Byte) {
 	ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
 		combined(scalar(bytes), 0xC2, XMM0, a, b)
 			++ [kind]
@@ -75,19 +83,31 @@ ideal fn float_compare(a: Register, b: Register, bytes: Integer, swapped: Boolea
 	if swapped { plain(kind, 0x2E, b, a) } else { plain(kind, 0x2E, a, b) }
 }
 
-ideal fn float_order(condition: Integer, bytes: Integer, swapped: Boolean) -> fn {
+ideal fn float_order(condition: Integer, bytes: Integer, swapped: Boolean) -> ideal fn(
+	Register,
+	Register,
+	Register,
+) -> list(Byte) {
 	ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
 		float_compare(a, b, bytes, swapped) ++ set(condition, result)
 	}
 }
 
-ideal fn float_unless(condition: Integer, bytes: Integer, swapped: Boolean) -> fn {
+ideal fn float_unless(condition: Integer, bytes: Integer, swapped: Boolean) -> ideal fn(
+	Register,
+	Register,
+	Integer,
+) -> list(Byte) {
 	ideal fn(a: Register, b: Register, distance: Integer) -> list(Byte) {
 		float_compare(a, b, bytes, swapped) ++ jump_on(condition ^ 1, distance)
 	}
 }
 
-ideal fn float_unless_equal(bytes: Integer, wanted: Boolean) -> fn {
+ideal fn float_unless_equal(bytes: Integer, wanted: Boolean) -> ideal fn(
+	Register,
+	Register,
+	Integer,
+) -> list(Byte) {
 	ideal fn(a: Register, b: Register, distance: Integer) -> list(Byte) {
 		if wanted {
 			return float_compare(a, b, bytes, false)
@@ -98,7 +118,7 @@ ideal fn float_unless_equal(bytes: Integer, wanted: Boolean) -> fn {
 	}
 }
 
-ideal fn float_to_integer(bytes: Integer, T: type) -> fn {
+ideal fn float_to_integer(bytes: Integer, T: type) -> ideal fn(Register, Register) -> list(Byte) {
 	ideal fn(result: Register, a: Register) -> list(Byte) {
 		let whole = to_integer(scalar(bytes), result, a);
 		if is_signed(T) {
@@ -108,7 +128,10 @@ ideal fn float_to_integer(bytes: Integer, T: type) -> fn {
 	}
 }
 
-ideal fn integer_to_float(from: Integer, signed: Boolean, bytes: Integer) -> fn {
+ideal fn integer_to_float(from: Integer, signed: Boolean, bytes: Integer) -> ideal fn(
+	Register,
+	Register,
+) -> list(Byte) {
 	ideal fn(result: Register, a: Register) -> list(Byte) {
 		if !signed && from == 8 {
 			return unsigned_to_float(result, a, bytes);
@@ -137,7 +160,7 @@ ideal fn unsigned_to_float(result: Register, a: Register, bytes: Integer) -> lis
 		++ large
 }
 
-ideal fn float_resize(bytes: Integer) -> fn {
+ideal fn float_resize(bytes: Integer) -> ideal fn(Register, Register) -> list(Byte) {
 	ideal fn(result: Register, a: Register) -> list(Byte) {
 		merged(scalar(bytes), 0x5A, result, a)
 	}

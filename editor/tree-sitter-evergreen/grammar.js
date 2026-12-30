@@ -245,6 +245,21 @@ function declared($, method, bodiless) {
 }
 
 /**
+ * `fn(A, B) -> R`, the type of a function, after an `ideal` of its own if it has one.
+ *
+ * @param {any} $
+ */
+function functionType($) {
+  return seq(
+    'fn',
+    '(',
+    sepTrailing($._type_argument, ','),
+    ')',
+    optional(seq('->', field('result', $._type_postfix))),
+  );
+}
+
+/**
  * @param {RuleOrLiteral} rule
  * @param {RuleOrLiteral} separator
  */
@@ -268,7 +283,9 @@ module.exports = grammar({
     [$._bare_operand, $._bare_generic_expression],
     [$.struct_type, $._plain_struct_type],
     [$._type_postfix, $._primary],
+    [$._type_operand, $._primary],
     [$.parameters, $.function_type],
+    [$.function_type],
   ],
 
   rules: {
@@ -596,6 +613,7 @@ module.exports = grammar({
 
     _type_operand: ($) => choice(
       alias($._type_borrow, $.borrow_expression),
+      $.function_type,
       $._type_postfix,
     ),
 
@@ -831,9 +849,8 @@ module.exports = grammar({
       $.function_type,
       $.forall_expression,
       $.identifier,
-      // `fn` and `type` are also the names of builtin types, and `ideal`
-      // not followed by `fn` is a plain name.
-      prec(-2, alias('fn', $.identifier)),
+      // `type` is also the name of a builtin type, and `ideal` not followed
+      // by `fn` is a plain name.
       alias('type', $.identifier),
       prec(-2, alias('ideal', $.identifier)),
       prec(-2, alias('pattern', $.identifier)),
@@ -844,14 +861,12 @@ module.exports = grammar({
       prec(1, alias('atomic', $.identifier)),
     ),
 
-    // `fn(&T, u8) -> R`: the type of a function pointer, its parameters unnamed.
-    function_type: ($) => prec.right(seq(
-      'fn',
-      '(',
-      sepTrailing($._expression, ','),
-      ')',
-      optional(seq('->', field('result', $._type_postfix))),
-    )),
+    // `fn(&T, u8) -> R`: the type of a function, its parameters unnamed; `ideal fn(..)` is
+    // that of one that runs in the compiler.
+    function_type: ($) => choice(
+      prec.right(functionType($)),
+      prec.dynamic(1, prec.right(seq($.ideal, functionType($)))),
+    ),
 
     parenthesized_expression: ($) => seq('(', $._expression, ')'),
 

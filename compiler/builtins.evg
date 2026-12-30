@@ -77,6 +77,9 @@ fn builtin_table(types: &mut Types) -> HashMap(str, Value) {
 	table.insert("member_of", Value::Builtin(builtin::MEMBER_OF));
 	table.insert("function_from", Value::Builtin(builtin::FUNCTION_FROM));
 	table.insert("pattern_from", Value::Builtin(builtin::PATTERN_FROM));
+	table.insert("with_parameter", Value::Builtin(builtin::WITH_PARAMETER));
+	table.insert("with_result", Value::Builtin(builtin::WITH_RESULT));
+	table.insert("parameters_of", Value::Builtin(builtin::PARAMETERS_OF));
 	table
 }
 
@@ -122,6 +125,12 @@ fn builtin_call(
 	}
 	if code == builtin::PATTERN_FROM {
 		return pattern_from(evaluator, arguments, scope, at);
+	}
+	if code == builtin::WITH_PARAMETER
+		|| code == builtin::WITH_RESULT
+		|| code == builtin::PARAMETERS_OF
+	{
+		return resigned(evaluator, code, arguments, scope, at);
 	}
 	if code == builtin::FUNCTION_FROM {
 		return function_from(evaluator, arguments, scope, at);
@@ -236,6 +245,53 @@ fn builtin_call(
 		return Value::Boolean(needed);
 	}
 	of_type(evaluator, code, of, at)
+}
+
+/// `with_parameter(F, A)` is the `fn` type `F` taking an `A` after its other parameters,
+/// `with_result(F, R)` the one giving an `R`, and `parameters_of(F)` the types it takes.
+fn resigned(
+	evaluator: &mut Evaluator,
+	code: usize,
+	arguments: usize,
+	scope: usize,
+	at: usize,
+) -> Value {
+	let wanted: usize = if code == builtin::PARAMETERS_OF { 1 } else { 2 };
+	if evaluator.tree.count(arguments) != wanted {
+		return evaluator.error(at, "a `fn` type is changed by one type, and read alone");
+	}
+	let given = evaluator.type_at(evaluator.binding(arguments, 0).value, scope);
+	if evaluator.flow == flow::RUNTIME {
+		return Value::Unit();
+	}
+	if !evaluator.types.all.try_index(given).or_panic().is_routine() {
+		return evaluator.error(
+			evaluator.sited(at),
+			"expected the type of a function, `fn(A, B) -> R`, found `{evaluator.types.show(given)}`",
+		);
+	}
+	let taken = Vec<usize>::new();
+	for i in 0..evaluator.types.all.try_index(given).or_panic().count - 1 {
+		taken.push(evaluator.types.taken(given, i));
+	}
+	if code == builtin::PARAMETERS_OF {
+		let base = evaluator.pending.len;
+		for i in 0..taken.len {
+			evaluator.pending.push(Value::Type(taken[i]));
+		}
+		return evaluator.collect(base);
+	}
+	let with = evaluator.type_at(evaluator.binding(arguments, 1).value, scope);
+	if evaluator.flow == flow::RUNTIME {
+		return Value::Unit();
+	}
+	let result = evaluator.types.returned(given);
+	if code == builtin::WITH_RESULT {
+		result = with;
+	} else {
+		taken.push(with);
+	}
+	Value::Type(evaluator.types.routine(&taken, result))
 }
 
 /// The struct whose fields are named by `names` and typed by `types`, written as the fields of a

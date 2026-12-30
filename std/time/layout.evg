@@ -67,7 +67,7 @@ ideal fn complete(T: type, layout: list(Byte)) -> Boolean {
 	(date || T == TimeOfDay) && (time || T == Date)
 }
 
-ideal fn load(letter: Byte) -> fn {
+ideal fn load(letter: Byte) -> fn(&Fields) -> usize {
 	if letter == 'Y' {
 		return fn(fields: &Fields) -> usize { fields.year };
 	}
@@ -89,7 +89,7 @@ ideal fn load(letter: Byte) -> fn {
 	fn(fields: &Fields) -> usize { fields.nanosecond }
 }
 
-ideal fn store(letter: Byte) -> fn {
+ideal fn store(letter: Byte) -> fn(&mut Fields, usize) {
 	if letter == 'Y' {
 		return fn(fields: &mut Fields, value: usize) {
 			fields.year = value;
@@ -138,7 +138,10 @@ ideal fn blank(layout: list(Byte), at: Integer) -> list(Byte) {
 	zeros(digits(layout[at + 1])) ++ blank(layout, at + 2)
 }
 
-ideal fn writer(size: Integer, layout: list(Byte), at: Integer, to: Integer) -> fn {
+ideal fn writer(size: Integer, layout: list(Byte), at: Integer, to: Integer) -> fn(
+	&Fields,
+	&mut array(u8, size),
+) {
 	if at == layout.len() {
 		return fn(fields: &Fields, text: &mut array(u8, size)) {};
 	}
@@ -155,7 +158,10 @@ ideal fn writer(size: Integer, layout: list(Byte), at: Integer, to: Integer) -> 
 	}
 }
 
-ideal fn digit_writer(size: Integer, last: Integer, count: Integer) -> fn {
+ideal fn digit_writer(size: Integer, last: Integer, count: Integer) -> fn(
+	&mut array(u8, size),
+	usize,
+) {
 	if count == 1 {
 		return fn(text: &mut array(u8, size), value: usize) {
 			text[last] = '0' + (value % 10).into_u8();
@@ -169,7 +175,7 @@ ideal fn digit_writer(size: Integer, last: Integer, count: Integer) -> fn {
 	}
 }
 
-ideal fn digit_reader(size: Integer, from: Integer, count: Integer) -> fn {
+ideal fn digit_reader(size: Integer, from: Integer, count: Integer) -> fn(str, &mut usize) -> bool {
 	if count == 0 {
 		return fn(text: str, value: &mut usize) -> bool where text.len == size { true };
 	}
@@ -184,7 +190,10 @@ ideal fn digit_reader(size: Integer, from: Integer, count: Integer) -> fn {
 	}
 }
 
-ideal fn reader(size: Integer, layout: list(Byte), at: Integer, from: Integer) -> fn {
+ideal fn reader(size: Integer, layout: list(Byte), at: Integer, from: Integer) -> fn(
+	str,
+	&mut Fields,
+) -> bool {
 	if at == layout.len() {
 		return fn(text: str, fields: &mut Fields) -> bool where text.len == size { true };
 	}
@@ -208,7 +217,7 @@ ideal fn reader(size: Integer, layout: list(Byte), at: Integer, from: Integer) -
 	}
 }
 
-ideal fn formatter(T: type, layout: list(Byte)) -> fn {
+ideal fn formatter(T: type, layout: list(Byte)) -> fn(&T, &mut String) {
 	let size = width(T, layout, 0);
 	let write = writer(size, layout, 0, 0);
 	fn(value: &T, to: &mut String) {
@@ -218,7 +227,7 @@ ideal fn formatter(T: type, layout: list(Byte)) -> fn {
 	}
 }
 
-ideal fn parser(T: type, layout: list(Byte)) -> fn {
+ideal fn parser(T: type, layout: list(Byte)) -> fn(str) -> Option<T> {
 	let size = width(T, layout, 0);
 	if !complete(T, layout) {
 		fail("the layout `", layout, "` leaves part of this type unread");

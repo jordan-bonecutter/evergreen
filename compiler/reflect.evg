@@ -108,7 +108,7 @@ fn stands_in(evaluator: &Evaluator, ty: usize, from: usize) -> bool {
 	if info.is_pointer() || info.kind == TypeInfo::ARRAY {
 		return stands_in(evaluator, info.of, from);
 	}
-	if info.is_routine() || info.is_tuple() {
+	if info.is_signature() || info.is_tuple() {
 		for i in 0..info.count {
 			if stands_in(
 				evaluator,
@@ -152,8 +152,8 @@ fn remade(
 			Option::Some(evaluator.types.pointer(info.kind, inner as Some, info.mutable))
 		};
 	}
-	if info.is_routine() || info.is_tuple() {
-		let first: usize = if info.is_routine() { 1 } else { 0 };
+	if info.is_signature() || info.is_tuple() {
+		let first: usize = if info.is_signature() { 1 } else { 0 };
 		let parts = Vec<usize>::new();
 		for i in first..info.count {
 			let part = remade(
@@ -175,11 +175,16 @@ fn remade(
 			return Option::Some(evaluator.types.tuple());
 		}
 		let result = remade(evaluator, evaluator.types.returned(ty), from, with, at);
-		return if result is None {
-			result
-		} else {
-			Option::Some(evaluator.types.routine(&parts, result as Some))
-		};
+		if result is None {
+			return result;
+		}
+		return Option::Some(
+			if info.is_routine() {
+				evaluator.types.routine(&parts, result as Some)
+			} else {
+				evaluator.types.ideal_fn(&parts, result as Some)
+			}
+		);
 	}
 	evaluator.error(
 		evaluator.sited(at),

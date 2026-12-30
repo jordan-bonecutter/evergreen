@@ -231,7 +231,7 @@ impl Parser {
                     }
                 }
                 Tok::Ident(word) if !["where", "ensures", "modifies", "as", "by", "if", "else"].contains(&word.as_str()) => {}
-                Tok::Int(_) | Tok::Punct("::" | "," | "&" | "|" | "(" | ")" | ":") => {}
+                Tok::Int(_) | Tok::Punct("::" | "," | "&" | "|" | "(" | ")" | ":" | "->") => {}
                 _ => return false,
             }
         }
@@ -392,7 +392,7 @@ impl Parser {
                 self.expect(",")?;
             }
         }
-        let result = if self.eat("->") { Some(self.bare_expr()?) } else { None };
+        let result = if self.eat("->") { Some(self.given_back()?) } else { None };
         loop {
             let listed = self.eat_word("modifies");
             if !listed && !self.eat_word("where") && !self.eat_word("ensures") {
@@ -698,6 +698,56 @@ impl Parser {
         self.binary(0, true)
     }
 
+    fn typed_from(&self, from: usize) -> bool {
+        if matches!(self.ahead(from + 1), Tok::Ident(_)) && matches!(self.ahead(from + 2), Tok::Punct(":")) {
+            return false;
+        }
+        if !matches!(self.ahead(from + 1), Tok::Punct(")")) {
+            return true;
+        }
+        let mut depth = 0;
+        let mut at = from + 2;
+        loop {
+            match self.ahead(at) {
+                Tok::Punct("(" | "[" | "<") => depth += 1,
+                Tok::Punct(")" | "]" | ">") if depth == 0 => return true,
+                Tok::Punct(")" | "]" | ">") => depth -= 1,
+                Tok::Punct(";" | "," | "=") if depth == 0 => return true,
+                Tok::Punct("{") if depth == 0 => return false,
+                Tok::Ident(word) if depth == 0 && matches!(word.as_str(), "where" | "ensures" | "modifies" | "by") => return false,
+                Tok::End => return true,
+                _ => {}
+            }
+            at += 1;
+        }
+    }
+
+    fn signature(&mut self) -> Res<()> {
+        self.expect("(")?;
+        while !self.eat(")") {
+            self.bare_expr()?;
+            if !self.is(")") {
+                self.expect(",")?;
+            }
+        }
+        if self.eat("->") {
+            self.given_back()?;
+        }
+        Ok(())
+    }
+
+    fn given_back(&mut self) -> Res<Expr> {
+        let span = self.span();
+        let ideal = self.word("ideal") && matches!(self.ahead(1), Tok::Ident(word) if word == "fn");
+        let from = self.at + ideal as usize;
+        if !matches!(&self.tokens[from].tok, Tok::Ident(word) if word == "fn") || !matches!(self.tokens[from + 1].tok, Tok::Punct("(")) {
+            return self.bare_expr();
+        }
+        self.at = from + 1;
+        self.signature()?;
+        Ok(Expr { kind: ExprKind::Name("fn".to_owned()), span })
+    }
+
     fn bare_expr(&mut self) -> Res<Expr> {
         self.binary(0, false)
     }
@@ -916,6 +966,15 @@ impl Parser {
                     "struct" => {
                         let body = self.body()?;
                         own(ExprKind::Struct(Rc::new(body)))
+                    }
+                    "fn" if self.is("(") && self.typed_from(0) => {
+                        self.signature()?;
+                        own(ExprKind::Name("fn".to_owned()))
+                    }
+                    "ideal" if self.word("fn") && matches!(self.ahead(1), Tok::Punct("(")) && self.typed_from(1) => {
+                        self.at += 1;
+                        self.signature()?;
+                        own(ExprKind::Name("fn".to_owned()))
                     }
                     "fn" if self.is("(") => own(ExprKind::Fn(Rc::new(self.function(false, None, span)?))),
                     "ideal" if self.eat_word("fn") => own(ExprKind::Fn(Rc::new(self.function(true, None, span)?))),

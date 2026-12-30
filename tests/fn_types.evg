@@ -1,0 +1,53 @@
+use std::ideal::argument::Argument;
+use std::ideal::fn_builder::FnBuilder;
+
+ideal fn applied(change: ideal fn(Integer) -> Integer, times: Integer) -> Integer {
+	let value = 1;
+	for i in 0..times {
+		value = change(value);
+	}
+	value
+}
+
+ideal fn plus(by: Integer) -> ideal fn(Integer) -> Integer {
+	ideal fn(value: Integer) -> Integer { value + by }
+}
+
+/// A chain of two functions, what the first gives being what the second takes.
+ideal fn chained(A: type, B: type, C: type, first: fn(A) -> B, second: fn(B) -> C) -> fn(A) -> C {
+	fn(value: A) -> C { second(first(value)) }
+}
+
+ideal fn constant(value: Integer) -> fn() -> u64 {
+	fn() -> u64 { value }
+}
+
+fn wide(value: u8) -> u64 {
+	value.into_u64()
+}
+
+fn big(value: u64) -> bool {
+	value > 100
+}
+
+fn sum(a: u64, b: u64) -> u64 {
+	a + b
+}
+
+/// The builder's type follows the function it is making, whose arguments may come after its body.
+ideal fn summed() -> FnBuilder<fn(u64, u64) -> u64> {
+	FnBuilder::new()
+		.returning(u64)
+		.call(sum, [Argument::parameter(0), Argument::parameter(1)])
+		.with_argument(u64)
+		.with_argument(u64)
+}
+
+fn total(a: u64, b: u64) -> u64 = summed().build();
+
+const TEN = applied(plus(3), 3);
+
+fn main() {
+	let ten: u64 = TEN;
+	print("{ten} {chained(u8, u64, bool, wide, big)(101)} {constant(9)()} {total(3, 4)}\n");
+}

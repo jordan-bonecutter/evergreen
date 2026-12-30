@@ -3,7 +3,7 @@ use machine::asm::*;
 use machine::register::*;
 use machine::types::is_integer;
 
-ideal fn arithmetic(opcode: Integer) -> fn {
+ideal fn arithmetic(opcode: Integer) -> ideal fn(Register, Register, Register) -> list(Byte) {
 	ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
 		three(opcode, result, a, b)
 	}
@@ -21,7 +21,7 @@ ideal fn difference_constant(result: Register, a: Register, value: Integer) -> l
 	sum_constant(result, a, (0x10000000000000000 - value) & 0xFFFFFFFFFFFFFFFF)
 }
 
-ideal fn masked(opcode: Integer) -> fn {
+ideal fn masked(opcode: Integer) -> ideal fn(Register, Register, Integer) -> list(Byte) {
 	ideal fn(result: Register, a: Register, value: Integer) -> list(Byte) {
 		with_mask(opcode, result, a, value)
 	}
@@ -49,7 +49,11 @@ ideal fn remainder(result: Register, a: Register, b: Register) -> list(Byte) {
 		++ three(MULTIPLY_SUBTRACT | (a.code << 10), result, X16, b)
 }
 
-ideal fn divide_signed(bytes: Integer, remaining: Boolean) -> fn {
+ideal fn divide_signed(bytes: Integer, remaining: Boolean) -> ideal fn(
+	Register,
+	Register,
+	Register,
+) -> list(Byte) {
 	ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
 		let quotient = unless_zero(b)
 			++ sign_extend(X16, a, bytes)
@@ -67,13 +71,19 @@ ideal fn sized(opcode: Integer, bytes: Integer) -> Integer {
 	if bytes == 8 { opcode | WIDE } else { opcode }
 }
 
-ideal fn shift_by(opcode: Integer, bytes: Integer) -> fn {
+ideal fn shift_by(opcode: Integer, bytes: Integer) -> ideal fn(
+	Register,
+	Register,
+	Register,
+) -> list(Byte) {
 	ideal fn(result: Register, a: Register, count: Register) -> list(Byte) {
 		three(sized(opcode, bytes), result, a, count)
 	}
 }
 
-ideal fn shift_right_signed(bytes: Integer) -> fn {
+ideal fn shift_right_signed(bytes: Integer) -> ideal fn(Register, Register, Register) -> list(
+	Byte
+) {
 	ideal fn(result: Register, a: Register, count: Register) -> list(Byte) {
 		sign_extend(X16, a, bytes) ++ three(sized(SHIFT_RIGHT_SIGNED, bytes), result, X16, count)
 	}
@@ -84,7 +94,9 @@ ideal fn bitfield(signed: Boolean, bytes: Integer, turn: Integer, last: Integer)
 	(if signed { base ^ 0x40000000 } else { base }) | (turn << 16) | (last << 10)
 }
 
-ideal fn shift_left_constant(bytes: Integer) -> fn {
+ideal fn shift_left_constant(bytes: Integer) -> ideal fn(Register, Register, Integer) -> list(
+	Byte
+) {
 	ideal fn(result: Register, a: Register, count: Integer) -> list(Byte) {
 		if count > 63 {
 			return [];
@@ -95,7 +107,9 @@ ideal fn shift_left_constant(bytes: Integer) -> fn {
 	}
 }
 
-ideal fn shift_right_constant(bytes: Integer) -> fn {
+ideal fn shift_right_constant(bytes: Integer) -> ideal fn(Register, Register, Integer) -> list(
+	Byte
+) {
 	ideal fn(result: Register, a: Register, count: Integer) -> list(Byte) {
 		if count > 63 {
 			return [];
@@ -105,7 +119,11 @@ ideal fn shift_right_constant(bytes: Integer) -> fn {
 	}
 }
 
-ideal fn shift_right_signed_constant(bytes: Integer) -> fn {
+ideal fn shift_right_signed_constant(bytes: Integer) -> ideal fn(
+	Register,
+	Register,
+	Integer,
+) -> list(Byte) {
 	ideal fn(result: Register, a: Register, count: Integer) -> list(Byte) {
 		if count > 63 {
 			return [];
@@ -132,13 +150,21 @@ ideal fn unless_clear(a: Register, distance: Integer) -> list(Byte) {
 	jump_on_set(a, distance)
 }
 
-ideal fn comparison(condition: Integer, bytes: Integer) -> fn {
+ideal fn comparison(condition: Integer, bytes: Integer) -> ideal fn(
+	Register,
+	Register,
+	Register,
+) -> list(Byte) {
 	ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
 		compare(a, b, bytes) ++ set(condition, result)
 	}
 }
 
-ideal fn comparison_constant(condition: Integer, bytes: Integer) -> fn {
+ideal fn comparison_constant(condition: Integer, bytes: Integer) -> ideal fn(
+	Register,
+	Register,
+	Integer,
+) -> list(Byte) {
 	ideal fn(result: Register, a: Register, value: Integer) -> list(Byte) {
 		let flags = compare_constant(a, value);
 		if bytes != 8 || flags.len() == 0 {
@@ -148,13 +174,21 @@ ideal fn comparison_constant(condition: Integer, bytes: Integer) -> fn {
 	}
 }
 
-ideal fn unless(condition: Integer, bytes: Integer) -> fn {
+ideal fn unless(condition: Integer, bytes: Integer) -> ideal fn(
+	Register,
+	Register,
+	Integer,
+) -> list(Byte) {
 	ideal fn(a: Register, b: Register, distance: Integer) -> list(Byte) {
 		compare(a, b, bytes) ++ jump_on(condition ^ 1, distance)
 	}
 }
 
-ideal fn unless_constant(condition: Integer, bytes: Integer) -> fn {
+ideal fn unless_constant(condition: Integer, bytes: Integer) -> ideal fn(
+	Register,
+	Integer,
+	Integer,
+) -> list(Byte) {
 	ideal fn(a: Register, value: Integer, distance: Integer) -> list(Byte) {
 		let flags = compare_constant(a, value);
 		if bytes != 8 || flags.len() == 0 {
@@ -174,13 +208,15 @@ ideal fn move(result: Register, a: Register) -> list(Byte) {
 	mov_rr(result, a)
 }
 
-ideal fn widen_signed(bytes: Integer) -> fn {
+ideal fn widen_signed(bytes: Integer) -> ideal fn(Register, Register) -> list(Byte) {
 	ideal fn(result: Register, a: Register) -> list(Byte) {
 		sign_extend(result, a, bytes)
 	}
 }
 
-ideal fn rotation(bytes: Integer, left: Boolean) -> fn {
+ideal fn rotation(bytes: Integer, left: Boolean) -> ideal fn(Register, Register, Register) -> list(
+	Byte
+) {
 	ideal fn(result: Register, a: Register, count: Register) -> list(Byte) {
 		if !left {
 			return three(sized(ROTATE_RIGHT, bytes), result, a, count);
@@ -189,7 +225,11 @@ ideal fn rotation(bytes: Integer, left: Boolean) -> fn {
 	}
 }
 
-ideal fn rotation_constant(bytes: Integer, left: Boolean) -> fn {
+ideal fn rotation_constant(bytes: Integer, left: Boolean) -> ideal fn(
+	Register,
+	Register,
+	Integer,
+) -> list(Byte) {
 	ideal fn(result: Register, a: Register, count: Integer) -> list(Byte) {
 		let bits = 8 * bytes;
 		let turn = if left { (bits - count % bits) % bits } else { count % bits };
@@ -198,7 +238,7 @@ ideal fn rotation_constant(bytes: Integer, left: Boolean) -> fn {
 	}
 }
 
-ideal fn rotator(T: type, bytes: Integer, left: Boolean) -> fn {
+ideal fn rotator(T: type, bytes: Integer, left: Boolean) -> fn(T, T) -> T {
 	if !is_integer(T) || bytes < 4 {
 		fail("only a 32 or 64 bit integer rotates");
 	}

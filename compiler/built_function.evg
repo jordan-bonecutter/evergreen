@@ -6,49 +6,34 @@ use symbol::Symbol;
 use tree::Tree;
 use value::Value;
 
-/// The function `function_from(parameters, result, steps)` makes: parameters of the given types,
+/// The function `function_from(F, steps)` makes: parameters and a result of the `fn` type `F`,
 /// and a body of a statement per step, the last the result when there is one, written as the
 /// tree a written function has so it is checked as one. Each callee is bound in a scope of its
 /// own under a name no source can spell.
 fn function_from(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: usize) -> Value {
-	if evaluator.tree.count(arguments) != 3 {
-		return evaluator.error(
-			at,
-			"`function_from` takes the parameter types, the result type and the steps",
-		);
+	if evaluator.tree.count(arguments) != 2 {
+		return evaluator.error(at, "`function_from` takes the function's type and the steps");
 	}
-	let parameters = evaluator.eval(evaluator.binding(arguments, 0).value, scope);
-	let result = evaluator.eval(evaluator.binding(arguments, 1).value, scope);
-	let steps = evaluator.eval(evaluator.binding(arguments, 2).value, scope);
+	let shape = evaluator.type_at(evaluator.binding(arguments, 0).value, scope);
+	let steps = evaluator.eval(evaluator.binding(arguments, 1).value, scope);
 	if evaluator.flow == flow::RUNTIME {
 		return Value::Unit();
 	}
 	let site = evaluator.sited(at);
 	let at = site;
-	if !(parameters is List) || !result.is_type() || !(steps is List) {
-		return evaluator.error(
-			site,
-			"`function_from` takes a list of types, a type and a list of steps",
-		);
+	if !evaluator.types.all.try_index(shape).or_panic().is_routine() || !(steps is List) {
+		return evaluator.error(site, "`function_from` takes a `fn` type and a list of steps");
 	}
 	let held = evaluator.scopes.open(scope, 0);
 	evaluator.scopes.all.try_index(held).or_panic().captured = true;
 	let named = Vec<usize>::new();
-	let count = evaluator.store.len(parameters as List);
+	let count = evaluator.types.all.try_index(shape).or_panic().count - 1;
 	for i in 0..count {
-		let ty = evaluator.store.item(parameters as List, i);
-		if !ty.is_type() {
-			return evaluator.error(
-				site,
-				"parameter {i} of a built function needs a type, found `{evaluator.shown(ty)}`",
-			);
-		}
 		let name = "p{i}".leak().as_str();
-		named.push(
-			evaluator.tree.bound(name, evaluator.tree.known(evaluator.as_type(ty, at), at), at)
-		);
+		let ty = evaluator.types.taken(shape, i);
+		named.push(evaluator.tree.bound(name, evaluator.tree.known(ty, at), at));
 	}
-	let returned = evaluator.as_type(result, at);
+	let returned = evaluator.types.returned(shape);
 	let statements = Vec<usize>::new();
 	let locals = Vec<String>::new();
 	let total = evaluator.store.len(steps as List);
@@ -209,7 +194,8 @@ fn expression(
 			})
 		);
 	}
-	if !(callee is Function) {
+	let called = own_function(evaluator, callee);
+	if called is None {
 		evaluator.error(
 			site,
 			"a built function's call needs a function, found `{evaluator.shown(callee)}`",
@@ -217,7 +203,7 @@ fn expression(
 		return Option::None();
 	}
 	let name = "~call{k}".leak().as_str();
-	evaluator.scopes.bind(held, name, callee);
+	evaluator.scopes.bind(held, name, called as Some);
 	let bindings = Vec<usize>::new();
 	for i in 0..values.len {
 		bindings.push(evaluator.tree.bound("", values[i], at));
@@ -350,10 +336,11 @@ fn returns_as(
 ) -> bool {
 	let callee = step_part(evaluator, step, "callee");
 	let fields = step_part(evaluator, step, "fields");
-	if !(callee is Function) || !(fields is List) || evaluator.store.len(fields as List) != 0 {
+	let called = own_function(evaluator, callee);
+	if called is None || !(fields is List) || evaluator.store.len(fields as List) != 0 {
 		return true;
 	}
-	let id = callee.id();
+	let id = (called as Some).id();
 	let declaration = evaluator.functions.try_index(id).or_panic().declaration;
 	if evaluator.tree.declarations.try_index(declaration).or_panic().generic {
 		return true;
@@ -451,7 +438,8 @@ fn argued(
 	let parameter = held(index.number().low, "an `Argument`'s parameter");
 	if kind == 4 {
 		let spelled = name.leak().as_str();
-		evaluator.scopes.bind(held, spelled, step_part(evaluator, given, "function"));
+		let function = step_part(evaluator, given, "function");
+		evaluator.scopes.bind(held, spelled, own_function(evaluator, function).or(function));
 		return Option::Some(evaluator.tree.named(spelled, at));
 	}
 	if kind == 5 {
@@ -523,6 +511,15 @@ fn argued(
 		return Option::Some(read);
 	}
 	Option::Some(evaluator.tree.lent(read, kind == 9, at))
+}
+
+/// The function whose own type `ty` is, as a step or an argument holds the function it was given.
+fn own_function(evaluator: &Evaluator, ty: Value) -> Option<Value> {
+	if !(ty is Type) {
+		return Option::None();
+	}
+	let named = evaluator.named.get(&(ty as Type));
+	if named is Some { Option::Some(Value::Function(*(named as Some))) } else { Option::None() }
 }
 
 fn step_part(evaluator: &Evaluator, value: Value, name: str) -> Value {

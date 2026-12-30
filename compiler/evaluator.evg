@@ -5909,7 +5909,15 @@ impl Evaluator {
 		if self.ideals != 0 {
 			self.kinds(declaration, parameters, base, at);
 		}
-		let bounds = (self.tree.declarations.try_index(declaration) as Some).bounds;
+		for i in base..self.pending.len {
+			let wanted = self.binding(parameters, i - base);
+			let wrong = self.misfits(*self.pending.try_index(i).or_panic(), wanted.value, scope);
+			if wrong is Some {
+				let name = self.tree.declarations.try_index(declaration).or_panic().name;
+				self.fail(at, "`{wanted.name}` of `{name}` takes {wrong as Some}");
+			}
+		}
+		let bounds = self.tree.declarations.try_index(declaration).or_panic().bounds;
 		let canonical = self.canonical;
 		let merges = self.types.merges;
 		self.canonical = false;
@@ -5968,6 +5976,16 @@ impl Evaluator {
 			self.flow = flow::NEXT;
 		}
 		if self.flow == flow::NEXT {
+			let given = self.tree.declarations.try_index(declaration).or_panic().result;
+			let wrong = if given == NONE {
+				Option<String>::None()
+			} else {
+				self.misfits(value, given, scope)
+			};
+			if wrong is Some {
+				let name = self.tree.declarations.try_index(declaration).or_panic().name;
+				self.fail(at, "`{name}` gives {wrong as Some}");
+			}
 			self.ensure(declaration, scope, value, at);
 		}
 		if scope < self.scopes.all.len && self.scopes.all[scope].captured {
@@ -6561,7 +6579,91 @@ impl Evaluator {
 		if self.flow == flow::RUNTIME {
 			return Value::Unit();
 		}
-		Value::Type(self.types.routine(&parameters, result))
+		Value::Type(
+			if pointer.ideal {
+				self.types.ideal_fn(&parameters, result)
+			} else {
+				self.types.routine(&parameters, result)
+			}
+		)
+	}
+
+	/// The `fn` type of `function`, as it is written: `ideal fn(..) -> R` for one that runs in the
+	/// compiler. `None` when it has none to state: it takes type parameters, or its result is
+	/// worked out from its body.
+	mut method& signature_type(function: usize) -> Option<usize> {
+		let declaration = *self.tree.declarations
+			.try_index(self.functions.try_index(function).or_panic().declaration)
+			.or_panic();
+		if declaration.generic || declaration.inferred != NONE {
+			return Option::None();
+		}
+		let parameters = Vec<usize>::new();
+		if !declaration.ideal {
+			let signature = self.signature(function);
+			for i in 0..signature.parameters.count {
+				parameters.push(self.parameter(signature, i));
+			}
+			return Option::Some(self.types.routine(&parameters, signature.result));
+		}
+		let scope = self.functions.try_index(function).or_panic().scope;
+		for i in 0..self.tree.count(declaration.parameters) {
+			parameters.push(self.type_at(self.binding(declaration.parameters, i).value, scope));
+		}
+		let result = if declaration.result == NONE {
+			self.types.unit
+		} else {
+			self.type_at(declaration.result, scope)
+		};
+		Option::Some(self.types.ideal_fn(&parameters, result))
+	}
+
+	/// Whether a function of the type `found` may be called as one of the type `wanted`: they are
+	/// one type, or differ only where `found` takes a `&T` and is handed a `&const T` or `&mut T`.
+	method& serves(found: usize, wanted: usize) -> bool {
+		if found == wanted {
+			return true;
+		}
+		let have = self.types.all.try_index(found).or_panic();
+		let want = self.types.all.try_index(wanted).or_panic();
+		if have.kind != want.kind
+			|| have.count != want.count
+			|| self.types.returned(found) != self.types.returned(wanted)
+		{
+			return false;
+		}
+		for i in 0..have.count.max(1) - 1 {
+			if !self.takes(self.types.taken(found, i), self.types.taken(wanted, i)) {
+				return false;
+			}
+		}
+		true
+	}
+
+	/// A function's type as a message names it: `a fn(..)` or `an ideal fn(..)`.
+	method& articled(ty: usize) -> String {
+		let routine = self.types.all.try_index(ty).or_panic().is_routine();
+		"{if routine { "a" } else { "an" }} `{self.types.show(ty)}`"
+	}
+
+	/// Whether the function `given` is not what the `fn` type written at `annotation` says, and
+	/// then what it is.
+	mut method& misfits(given: Value, annotation: usize, scope: usize) -> Option<String> {
+		let kind = self.tree.nodes.try_index(annotation).or_panic().kind;
+		if kind != FN_POINTER || self.flow != flow::NEXT {
+			return Option::None();
+		}
+		let wanted = self.type_at(annotation, scope);
+		if !(given is Function) {
+			return Option::Some("{self.articled(wanted)}, found `{self.shown(given)}`");
+		}
+		let found = self.signature_type(given as Function);
+		if found is None || self.serves(found as Some, wanted) {
+			return Option::None();
+		}
+		let name = self.titled(given as Function);
+		let called = if name.len == 0 { "".into() } else { "`{name}`, " };
+		Option::Some("{self.articled(wanted)}, found {called}{self.articled(found as Some)}")
 	}
 
 	/// A type `struct_from` or `pattern_from` built, made again with the members after it: each `impl` after a
@@ -6920,8 +7022,12 @@ impl Evaluator {
 			scope,
 		);
 		if self.flow != flow::RUNTIME && self.infers(callee.id(), count) {
+			let told = self.told_ideal(callee.id(), count, at);
+			if told is Some {
+				return self.call(told as Some, count, at);
+			}
 			self.pending.truncate(self.pending.len - count);
-			return self.actual(at);
+			return if self.flow == flow::NEXT { self.actual(at) } else { Value::Unit() };
 		}
 		let named = if declared.prop && self.keeping {
 			self.spelled_call(declared.name, count)
@@ -6970,6 +7076,60 @@ impl Evaluator {
 			Option::Some(Function::of(&made).declaration)
 		} else {
 			Option::None()
+		}
+	}
+
+	/// The ideal function the generic one `template` gives for the `count` arguments last pushed:
+	/// each type parameter is the type of the argument whose annotation is that parameter, a
+	/// function's being the type of its own that it has as a value. `None` when `template` gives a
+	/// function that runs with the program.
+	mut method& told_ideal(template: usize, count: usize, at: usize) -> Option<usize> {
+		let inner = *self.tree.declarations
+			.try_index(self.templated(template).or_panic())
+			.or_panic();
+		if !inner.ideal {
+			return Option::None();
+		}
+		let declaration = *self.tree.declarations
+			.try_index(self.functions.try_index(template).or_panic().declaration)
+			.or_panic();
+		let base = self.pending.len - count;
+		let types = self.tree.count(declaration.parameters);
+		for i in 0..types {
+			let name = self.binding(declaration.parameters, i).name;
+			let told = Option<usize>::None();
+			for j in 0..usize::min(self.tree.count(inner.parameters), count) {
+				let wanted = *self.tree.nodes
+					.try_index(self.binding(inner.parameters, j).value)
+					.or_panic();
+				if told is None && wanted.kind == NAME && Named::of(&wanted).name == name {
+					told = self.type_of(*self.pending.try_index(base + j).or_panic());
+				}
+			}
+			if told is None {
+				self.error(
+					at,
+					"`{name}` of `{declaration.name}` cannot be told from the arguments",
+				);
+				return Option::None();
+			}
+			self.pending.push(Value::Type(told as Some));
+		}
+		let made = self.call(template, types, at);
+		if made is Function { Option::Some(made as Function) } else { Option::None() }
+	}
+
+	/// The type of an ideal value, a function's being its own; `None` for a list, whose items may
+	/// be none.
+	mut method& type_of(value: Value) -> Option<usize> {
+		match value {
+			Function(function) => Option::Some(self.item_type(function)),
+			Struct(instance) => Option::Some(instance.of),
+			Integer(number) => Option::Some(self.types.simple(TypeInfo::INTEGER)),
+			Boolean(truth) => Option::Some(self.types.simple(TypeInfo::BOOLEAN)),
+			Type(ty) => Option::Some(self.types.simple(TypeInfo::TYPE)),
+			Unit => Option::Some(self.types.simple(TypeInfo::TYPE)),
+			_ => Option::None(),
 		}
 	}
 
@@ -7442,8 +7602,12 @@ impl Evaluator {
 		self.pending.push(receiver);
 		let count = self.arguments(arguments, scope);
 		if self.flow != flow::RUNTIME && self.infers(found as Some, count + 1) {
+			let told = self.told_ideal(found as Some, count + 1, at);
+			if told is Some {
+				return self.call(told as Some, count + 1, at);
+			}
 			self.pending.truncate(self.pending.len - count - 1);
-			return self.actual(at);
+			return if self.flow == flow::NEXT { self.actual(at) } else { Value::Unit() };
 		}
 		self.call(found as Some, count + 1, at)
 	}
