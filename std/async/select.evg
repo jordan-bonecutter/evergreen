@@ -2,6 +2,7 @@ use std::async::block_on::drive;
 use std::async::context::Context;
 use std::async::either::Either;
 use std::async::future::Future;
+use std::async::reactor::Reactor;
 use std::ideal::argument::Argument;
 use std::ideal::arm::Arm;
 use std::ideal::fn_builder::FnBuilder;
@@ -34,26 +35,35 @@ impl<A, B> Future for Select<A, B> {
 	}
 }
 
-/// Waits on `reactor` for the first of several futures and runs the code beside it:
+/// The first of several futures to be ready, and the code beside it:
 ///
 /// ```evg
-/// select(&mut reactor) {
+/// select {
 ///     message = self.input => self.handle(message),
 ///     child = self.checks => self.advance(child),
 /// }
 /// ```
 ///
-/// Each arm names what its future gives, for its own code to read. A future that is a place, a
-/// local or a field, is waited on where it is and left there, so the next `select` goes on with
-/// it; any other is made when the `select` begins and dropped when it ends. They are polled in
-/// the order written, so an earlier arm wins a tie. The code of an arm is the code of the function
-/// around it: it reads and writes its locals, and `return`, `break` and `?` leave what they would
-/// leave there. The futures are no longer lent when it runs. The value is that of the arm taken.
+/// Each arm names what its future gives, for its own code to read; `job => ..`, for a local `job`,
+/// is `job = job => ..`. An arm's future stands where a method's receiver does, so it is written
+/// bare. They are polled in the order written, an earlier arm winning a tie.
+///
+/// What a `select` is depends on where it stands, as whether anything takes its value does:
+///
+/// - **A statement waits.** It runs on the `Reactor` in sight, or the one given, `select(&mut
+///   reactor) { .. }`, until an arm is ready, and then runs its code, which is the code of the
+///   function around it: `self` and the locals are its own, and `return`, `break` and `?` leave
+///   what they leave there. A future that is a place, a local or a field, is waited on where it is
+///   and stays for the next turn; one made in the arm lives until the `select` ends. In a `poll`,
+///   where a `Context` is in sight and no reactor, it polls each once and returns when none is
+///   ready. One given a reactor waits wherever it stands, and gives the value of the arm taken.
+/// - **A value is a future.** Nothing runs until it is polled, and it needs no reactor. It takes
+///   its futures over and gives the value of the arm taken, one type for all, and its arms run
+///   then: each holds what it uses of the place it is written, as a closure does.
 ideal fn select(
-	reactor: codeblock() -> infer,
+	reactor: list(codeblock() -> infer),
 	arms: list((name, codeblock() -> infer, codeblock(ready: infer) -> infer)),
 ) -> codeblock() -> infer {
-	let waits = FnBuilder::new();
 	let names: list(list(Byte)) = [];
 	for arm in arms {
 		for name in names {
@@ -62,19 +72,84 @@ ideal fn select(
 			}
 		}
 		names = names ++ [arm.0];
+	}
+	if reactor.len() > 1 {
+		fail("a `select` waits on one reactor");
+	}
+	if reactor.len() == 1 {
+		return waited(names, arms, Argument::block(reactor[0]));
+	}
+	if !stands_alone() {
+		return selected(names, arms);
+	}
+	let reactors = locals_of(Reactor);
+	let contexts = locals_of(Context);
+	if reactors.len() + contexts.len() == 0 {
+		fail(
+			"this `select` blocks: it needs a reactor in scope or as an argument, as in `select(&mut reactor) \{ .. \}`"
+		);
+	}
+	if reactors.len() + contexts.len() > 1 {
+		let both = reactors ++ contexts;
+		fail(
+			"this `select` could wait on `",
+			both[0],
+			"` or `",
+			both[1],
+			"`: say which, as in `select(&mut reactor) \{ .. \}`",
+		);
+	}
+	if contexts.len() == 1 {
+		return polled(names, arms, Argument::site(contexts[0]));
+	}
+	waited(names, arms, Argument::site(reactors[0]))
+}
+
+/// The `select` that waits on `reactor`.
+ideal fn waited(
+	names: list(list(Byte)),
+	arms: list((list(Byte), codeblock(), codeblock())),
+	reactor: Argument,
+) -> codeblock() -> infer {
+	let won = beside(names, arms).bind(
+		"won",
+		drive,
+		[Argument::lent_local("all from " ++ names[0]), reactor],
+	);
+	taken(won, names, arms)
+}
+
+/// The `select` in a `poll`, which polls its futures once with `context`.
+ideal fn polled(
+	names: list(list(Byte)),
+	arms: list((list(Byte), codeblock(), codeblock())),
+	context: Argument,
+) -> codeblock() -> infer {
+	for arm in arms {
+		if !is_place(arm.1) {
+			fail(
+				"the future of the arm `",
+				arm.0,
+				"` is made again at every poll, so it would never be ready: keep it in a field and name that",
+			);
+		}
+	}
+	let first = Argument::local("all from " ++ names[0]);
+	let won = beside(names, arms).send_or_return("won", first, "poll", [context]);
+	taken(won, names, arms)
+}
+
+/// The arms' futures, each where it is, waited on as one.
+ideal fn beside(
+	names: list(list(Byte)),
+	arms: list((list(Byte), codeblock(), codeblock())),
+) -> FnBuilder<fn()> {
+	let waits = FnBuilder::new();
+	for arm in arms {
 		waits = waits.hold(arm.0, arm.1);
 	}
 	let last = arms.len() - 1;
-	let reason = "is not a `Future`, so a `select` has nothing to wait for";
-	waits = waits.send(
-		"all from " ++ names[last],
-		Argument::local(names[last]),
-		"lent",
-		[],
-		reason,
-	);
-	let taken = arms[last].2;
-	let ends = FnBuilder::new().splice_as(taken, [names[last]], [Argument::payload([])]);
+	waits = waits.send("all from " ++ names[last], Argument::local(names[last]), "lent", [], WHY);
 	for i in 0..last {
 		let at = last - 1 - i;
 		waits = waits.send(
@@ -82,27 +157,68 @@ ideal fn select(
 			Argument::local(names[at]),
 			"beside",
 			[Argument::local("all from " ++ names[at + 1])],
-			reason,
+			WHY,
 		);
 	}
-	let raced = waits.bind(
-		"won",
-		drive,
-		[Argument::lent_local("all from " ++ names[0]), Argument::block(reactor)],
-	);
+	waits
+}
+
+/// What `won` is followed by: the code of the arm its value is of.
+ideal fn taken(
+	won: FnBuilder<fn()>,
+	names: list(list(Byte)),
+	arms: list((list(Byte), codeblock(), codeblock())),
+) -> codeblock() -> infer {
+	let last = arms.len() - 1;
 	if last == 0 {
-		return raced.splice_as(taken, [names[0]], [Argument::local("won")]).expanded();
+		return won.splice_as(arms[0].2, [names[0]], [Argument::local("won")]).expanded();
 	}
+	let rest = FnBuilder::new().splice_as(arms[last].2, [names[last]], [Argument::payload([])]);
 	for i in 0..last {
 		let at = last - 1 - i;
-		let won = FnBuilder::new().splice_as(arms[at].2, [names[at]], [Argument::payload([])]);
-		let subject = if at == 0 { Argument::local("won") } else { Argument::payload([]) };
-		let choice = [Arm::of("Left", won.steps), Arm::of("Right", ends.steps)];
-		ends = if at == 0 {
-			raced.match_value(subject, choice)
+		let code = FnBuilder::new().splice_as(arms[at].2, [names[at]], [Argument::payload([])]);
+		let choice = [Arm::of("Left", code.steps), Arm::of("Right", rest.steps)];
+		rest = if at == 0 {
+			won.match_value(Argument::local("won"), choice)
 		} else {
-			FnBuilder::new().match_value(subject, choice)
+			FnBuilder::new().match_value(Argument::payload([]), choice)
 		};
 	}
-	ends.expanded()
+	rest.expanded()
 }
+
+/// The `select` that is a future: each arm's future with its code to run on the value, the first
+/// of them all.
+ideal fn selected(
+	names: list(list(Byte)),
+	arms: list((list(Byte), codeblock(), codeblock())),
+) -> codeblock() -> infer {
+	let made = FnBuilder::new();
+	for arm in arms {
+		made = made.keep(arm.0, arm.1);
+	}
+	for arm in arms {
+		let code = Argument::later(arm.2, arm.0, arm.0, LATER);
+		made = made.send("then " ++ arm.0, Argument::local(arm.0), "map", [code], WHY);
+	}
+	let last = arms.len() - 1;
+	let all = "then " ++ names[last];
+	for i in 0..last {
+		let at = last - 1 - i;
+		let both = "first of " ++ names[at];
+		made = made.send(
+			both,
+			Argument::local("then " ++ names[at]),
+			"first",
+			[Argument::local(all)],
+			WHY,
+		);
+		all = both;
+	}
+	made.value(Argument::local(all)).expanded()
+}
+
+const WHY: list(Byte) = "is not a `Future`, so a `select` has nothing to wait for";
+const LATER: list(
+	Byte
+) = "this `select` builds a future; its arms run later, so end the arm with the value instead of leaving with it";

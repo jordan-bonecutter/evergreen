@@ -172,6 +172,9 @@
 (arm
   name: (identifier) @variable.parameter)
 
+(arm_argument
+  name: (identifier) @variable.parameter)
+
 ; ------------------------------------------------------------ keywords
 
 "use" @keyword.import

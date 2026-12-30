@@ -1623,9 +1623,12 @@ Nothing about that code is trusted, and no rule is special to it: ideal code
 makes the same tree a parser makes, a `let`, a call, a `match`, with the blocks
 the call was given in their places, and that tree is lowered in the function
 around the call. So the prover and the borrow checker see one function, the
-one that would be there had the code been written out. In a `select`, the arms
-are the arms of a `match` on what the wait gave: the futures were lent to the
-wait, which is over, and `self` is whole again.
+one that would be there had the code been written out. In a `select` that is a
+statement, the arms are the arms of a `match` on what the wait gave: the futures
+were lent to the wait, which is over, and `self` is whole again. In one that is
+a value they are anonymous functions, `x.map(fn(x) { .. }).first(..)` written
+out, and are checked as closures are: what one holds of the function around it
+is held until the future is gone.
 
 - A block's own names mean what they mean where it is written, since it is
   lowered there. A name a former binds holds a `~`, which no source can spell:
@@ -1635,6 +1638,8 @@ wait, which is over, and `self` is whole again.
 - A block written once and spliced twice is code twice, checked twice.
 - An error in a block is told where the block is written; one in what ideal
   code made is told at the call.
+- What ideal code asks of the place (`stands_alone`, `locals_of`) only chooses
+  which code to give; whatever it gives is checked the same.
 - Such a call is not a proposition, and the same block in a built function
   (`FnBuilder::build`) is in another function, where the locals of this one
   are not: it is refused by name (`tests/reject/codeblock_outer_local.evg`).

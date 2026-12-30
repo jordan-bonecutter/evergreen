@@ -1,0 +1,80 @@
+use std::async::block_on::block_on;
+use std::async::select::select;
+use std::async::sleep::sleep;
+use std::async::system_reactor::SystemReactor;
+use std::async::threaded::pool::Pool;
+use std::functional::call_once::CallOnce;
+use std::sync::channel::Channel;
+use std::sync::channel::sender::Sender;
+use std::thread::both;
+use std::time::duration::Nanoseconds;
+use std::time::instant::Instant;
+
+const LONG: i64 = 20000000000;
+
+/// The sum of the numbers below `below`, work enough for a thread of its own.
+type Summing = struct {
+	below: u64;
+};
+
+impl CallOnce<(), u64> for Summing {
+	method call(nothing: ()) -> u64 {
+		let total: u64 = 0;
+		for i in 0..self.below.into_usize() {
+			total += i.into_u64();
+		}
+		total
+	}
+}
+
+fn tell(to: Sender<u64>) {
+	for word in 0..3 {
+		to.send(word.into_u64() * 10);
+	}
+}
+
+/// A computation on another thread raced as a value: nothing runs until it is waited on.
+fn computed(pool: &const Pool<Summing, u64>, reactor: &mut SystemReactor) -> u64 {
+	let sum = pool.heavy(Summing { below: 1001 }).or_panic();
+	let raced = select {
+		total = sum => total.or(0),
+		late = sleep(Nanoseconds { count: LONG }) => late.nanoseconds,
+	};
+	block_on(raced.map(fn(total: u64) -> u64 { total + 1 }), reactor)
+}
+
+fn main() {
+	let reactor = SystemReactor::new().or_panic();
+	print(
+		"{Pool<Summing, u64>::run(1, fn(pool: &const Pool<Summing, u64>) -> u64 { computed(pool, &mut reactor) })}\n"
+	);
+	let (to, from) = Channel<u64>::bounded(1);
+	let words = from.incoming().or_panic();
+	let (told, heard) = both(fn() {
+		tell(to);
+	}, fn() -> u64 {
+		let reactor = SystemReactor::new().or_panic();
+		let heard: u64 = 0;
+		let open = true;
+		while open {
+			select {
+				word = words => {
+					open = word is Some;
+					heard += word.or(5);
+				}
+				late = sleep(Nanoseconds { count: LONG }) => {
+					break;
+				}
+			}
+		}
+		heard
+	});
+	print("{heard}\n");
+	let (last, sent) = Channel<u64>::bounded(1);
+	last.send(7);
+	let word = sent.incoming().or_panic();
+	let next = select(word => word.or(0)).then(fn(first: u64) -> infer {
+		sleep(Nanoseconds { count: 1000 }).map(fn(woke: Instant) -> u64 { first * 2 })
+	});
+	print("{block_on(next, &mut reactor)}\n");
+}

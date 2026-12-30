@@ -34,6 +34,7 @@ use program::Program;
 use program::padded;
 use reason::Reason;
 use routine::Routine;
+use site_local::SiteLocal;
 use shared_write::SharedWrite;
 use signature::Signature;
 use sized::Sized;
@@ -126,6 +127,7 @@ type Lowering = struct {
 	hidden: usize;
 	frames: usize;
 	receiving: usize;
+	arms: usize;
 	reason: str;
 	holder: usize;
 	dependent: Notes;
@@ -226,6 +228,7 @@ impl Lowering {
 			hidden: 0,
 			frames: 0,
 			receiving: 0,
+			arms: 0,
 			reason: "",
 			holder: 0,
 			dependent: Notes::new(),
@@ -8351,6 +8354,8 @@ impl Lowering {
 			self.fail(at, "this cannot be called");
 		}
 		if self.typing.evaluator.expands(callee.id()) {
+			self.sight(call.arguments);
+			let arms = replace(usize)(&mut self.arms, call.callee);
 			let made = self.typing.evaluator.eval_call(call, self.draft.scope, at);
 			if !(made is Code) {
 				self.fail(
@@ -8358,7 +8363,9 @@ impl Lowering {
 					"`{self.typing.name(callee.id())}` gives code, and what it is given here is known only when the program runs",
 				);
 			}
-			return self.expanded(made.id(), expected, at);
+			let value = self.expanded(made.id(), expected, at);
+			self.arms = arms;
+			return value;
 		}
 		if self.typing.is_prop(callee.id()) {
 			self.reached(callee.id(), self.typing.evaluator.at(call.callee));
@@ -8379,6 +8386,27 @@ impl Lowering {
 			self.draft.ghost = false;
 		}
 		given
+	}
+
+	/// Tells ideal code of the place a call it expands is written: whether the call given the
+	/// arguments `list` is a statement, and the locals in sight, the nearest of each name.
+	mut method& sight(list: usize) {
+		self.typing.evaluator.standing_alone = self.typing.evaluator.tree.alone.contains(&list);
+		self.typing.evaluator.sighted.clear();
+		let i = self.draft.locals.len;
+		while i != 0 {
+			i -= 1;
+			let local = self.draft.locals.try_index(i).or_panic();
+			let site = SiteLocal { name: local.name, ty: local.operand.ty };
+			let near = true;
+			for j in 0..self.typing.evaluator.sighted.len {
+				near = near
+					&& self.typing.evaluator.sighted.try_index(j).or_panic().name != site.name;
+			}
+			if near && site.name.len != 0 && site.name[0] != '~' {
+				self.typing.evaluator.sighted.push(site);
+			}
+		}
 	}
 
 	/// The code a call of an ideal fn that gives a `codeblock` stands for, lowered here as if it were
@@ -9148,6 +9176,9 @@ impl Lowering {
 		if kind == UPDATE {
 			return self.update(Update::of(&found), at);
 		}
+		if kind == CALL && self.typing.evaluator.tree.has_arms(Call::of(&found).arguments) {
+			return self.invoke(Call::of(&found), expected, at);
+		}
 		if !pieces {
 			let known = self.ideal(node);
 			if known is Some && (known as Some) is Code {
@@ -9484,7 +9515,13 @@ impl Lowering {
 				self.typing.evaluator.functions.try_index(self.draft.routine).or_panic().declaration
 			)
 			.or_panic().body;
-		for i in node + 1..limit {
+		let code = if node < limit { node } else { self.written_in(node) };
+		let own = self.typing.evaluator.arm_after(code);
+		let first = if node < limit { node + 1 } else { self.arms };
+		for i in first..limit {
+			if own < i && i <= code {
+				continue;
+			}
 			let found = self.typing.evaluator.tree.nodes.try_index(i).or_panic();
 			if found.kind == NAME && Named::of(found).name == capture.name {
 				let later = found.at;
@@ -9505,6 +9542,19 @@ impl Lowering {
 				at: at,
 			});
 		}
+	}
+
+	/// The node the program wrote that the function at `node`, which ideal code made, runs: what
+	/// comes after it in the program comes after the function.
+	method& written_in(node: usize) -> usize {
+		let tree = &self.typing.evaluator.tree;
+		let found = tree.nodes.try_index(node).or_panic();
+		if found.kind != FUNCTION {
+			return node;
+		}
+		let body = tree.declarations.try_index(Function::of(found).declaration).or_panic().body;
+		let block = tree.nodes.try_index(body).or_panic();
+		if block.kind == BLOCK { Block::of(block).tail } else { node }
 	}
 
 	mut method& catches(declaration: usize) -> bool {
@@ -10651,6 +10701,10 @@ impl Lowering {
 			self.draft.emit(Inst::about(Inst::CHANGED, local, Inst::UNSET), ty, at);
 		}
 		self.formed(binding.name, local, at);
+		if binding.name.len != 0 && binding.name[0] == '~' {
+			let kind = self.typing.evaluator.typed_name(binding.name);
+			self.typing.evaluator.scopes.bind(self.draft.scope, kind, Value::Type(local.ty));
+		}
 		self.typing.is_never(value.ty)
 	}
 

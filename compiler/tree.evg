@@ -9,6 +9,7 @@ type Tree = struct {
 	nodes: Vec<Node>;
 	lists: Vec<usize>;
 	declarations: Vec<Declaration>;
+	alone: Vec<usize>;
 };
 
 impl Tree {
@@ -19,6 +20,7 @@ impl Tree {
 			nodes: Vec<Node>::new(),
 			lists: Vec<usize>::new(),
 			declarations: Vec<Declaration>::new(),
+			alone: Vec<usize>::new(),
 		};
 		tree.add(Node { kind: NONE, at: 0, payload: () });
 		tree.lists.push(0);
@@ -70,6 +72,90 @@ impl Tree {
 
 	mut method& known(ty: usize, at: usize) -> usize {
 		self.add(Node { kind: KNOWN, at: at, payload: Known { ty: ty } })
+	}
+
+	/// Whether the expression at `node` is an arm written among a call's arguments: `name = given =>
+	/// code`, or `name => code`, an implication anywhere else.
+	method& is_arm(node: usize) -> bool {
+		let found = self.nodes.try_index(node).or_panic();
+		if found.kind == BINARY {
+			let binary = Binary::of(found);
+			return binary.operator == IMPLIES
+				&& self.nodes.try_index(binary.left).or_panic().kind == NAME;
+		}
+		if found.kind != LITERAL || self.count(Literal::of(found).fields) != 3 {
+			return false;
+		}
+		let first = self.expect(self.item(Literal::of(found).fields, 0), BINDING);
+		self.nodes.try_index(Binding::of(&first).value).or_panic().kind == MARKER
+	}
+
+	/// Whether the expression at `node` is a list of arms, as `{ .. }` after a call gives it.
+	method& is_arms(node: usize) -> bool {
+		let found = self.nodes.try_index(node).or_panic();
+		if found.kind != LIST {
+			return false;
+		}
+		let items = Items::of(found).items;
+		self.count(items) != 0
+			&& self.nodes.try_index(self.item(items, 0)).or_panic().kind == LITERAL
+	}
+
+	/// Whether the last of a call's arguments `list` is an arm or a list of them.
+	method& has_arms(list: usize) -> bool {
+		let count = self.count(list);
+		if count == 0 {
+			return false;
+		}
+		let last = Binding::of(&self.expect(self.item(list, count - 1), BINDING)).value;
+		self.is_arm(last) || self.is_arms(last)
+	}
+
+	/// Notes that nothing takes the value of the expression at `node`, so each call given arms that
+	/// it ends in stands as a statement: `alone` keeps their argument lists.
+	mut method& discard(node: usize) {
+		if node == NONE {
+			return;
+		}
+		let found = *self.nodes.try_index(node).or_panic();
+		if found.kind == BLOCK {
+			self.discard(Block::of(&found).tail);
+		} else if found.kind == IF {
+			self.discard(If::of(&found).then);
+			self.discard(If::of(&found).otherwise);
+		} else if found.kind == WHILE {
+			self.discard(While::of(&found).body);
+		} else if found.kind == FOR {
+			self.discard(For::of(&found).body);
+		} else if found.kind == EACH {
+			self.discard(Each::of(&found).body);
+		} else if found.kind == CALL {
+			let list = Call::of(&found).arguments;
+			if !self.has_arms(list) {
+				return;
+			}
+			self.alone.push(list);
+			for i in 0..self.count(list) {
+				let argument = self.expect(self.item(list, i), BINDING);
+				self.discard_arms(Binding::of(&argument).value);
+			}
+		}
+	}
+
+	/// The code of an arm of a statement is one too.
+	mut method& discard_arms(node: usize) {
+		let found = *self.nodes.try_index(node).or_panic();
+		if self.is_arms(node) {
+			let items = Items::of(&self.expect(node, LIST)).items;
+			for i in 0..self.count(items) {
+				self.discard_arms(self.item(items, i));
+			}
+		} else if self.is_arm(node) && found.kind == BINARY {
+			self.discard(Binary::of(&found).right);
+		} else if self.is_arm(node) && found.kind == LITERAL {
+			let code = self.expect(self.item(Literal::of(&found).fields, 2), BINDING);
+			self.discard(Binding::of(&code).value);
+		}
 	}
 
 	/// Whether the expression at `node` is a place the program holds: a local, or a field, an item

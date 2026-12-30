@@ -85,9 +85,12 @@ written there would be: its types, borrows, moves and proofs (`doc/LOGIC.md`).
 It is built from formers with types, never from text, and the names the
 formers bind (`"first"`) are ones no source can spell, so none is seen by a
 block or hides a local; the one way to give a block a new name is one the
-call wrote, through a `name` (`splice_as`). A parameter that is a list of
-`(name, codeblock(), codeblock(..))`, last, may be written as arms after the call,
-`f(..) { woke = tick => code, }` (`tests/codeblock.evg`, `tests/select.evg`).
+call wrote, through a `name` (`splice_as`). A parameter that is a list of blocks
+takes each one written; a list of `(name, codeblock(), codeblock(..))` takes
+arms, `f(woke = tick => code)` or `f { woke = tick => code, }`. The ideal code of
+an expanded call may ask about the place it is written: `stands_alone()`, whether
+it is a statement; `locals_of(T)`, the names of the locals in sight that are a
+`T` or implement it; `is_place(block)` (`tests/codeblock.evg`, `tests/select.evg`).
 
 An `ideal fn`'s `where` is evaluated at each application, and one that is
 false is an error there: `ideal fn Small(T: type) -> type where size_of(T) <= 8`.
@@ -2106,7 +2109,7 @@ To wait on several things and act on the first, write a `select`:
 ```evg
 let reactor = SystemReactor::new()?;
 while running {
-    select(&mut reactor) {
+    select {
         message = self.input => self.handle(message),
         child = self.checks => self.advance(child),
         late = sleep(second) => { return Result::Err(late); }
@@ -2114,14 +2117,37 @@ while running {
 }
 ```
 
-An arm is a name, a future and the code to run with its value. A future that
-is a place, a local or a field, is waited on where it is and stays there, so
-the next turn goes on with it; one made in the arm lives until the `select`
-ends. They are polled in the order written. The code is this function's own:
-it uses `self` and the locals, and `return`, `break` and `?` mean what they mean
-around it. The arms' values are the `select`'s, as a `match`'s are. No type is
-named or made by hand, and an arm that is not a `Future`, or two of one name,
-is refused at the arm.
+An arm is a name, a future and the code to run with its value. The future is
+written bare, `self.input` and not `&mut self.input`: it stands where a method's
+receiver does, and `v.push(x)` spells no `&mut` either. `job => ..`, for a local
+`job`, is `job = job => ..`. They are polled in the order written, an earlier
+arm winning a tie. The braces may be parentheses, `select(x => .., y => ..)`.
+
+What a `select` is depends on where it stands:
+
+| | a statement: it waits | a value: it is a future |
+|---|---|---|
+| runs | there and then, on the reactor in sight | when it is polled; it needs no reactor |
+| its arms are | the code of the function around them: `self`, the locals, `return`, `break` and `?` are its own | run later, holding what they use as a closure does; one that would `return`, `break` or `?` is refused |
+| a future that is a place | is waited on where it is, and stays for the next turn | is moved in |
+| a future made in the arm | lives until the `select` ends | is moved in |
+| gives | nothing takes it | the value of the arm taken, one type for all |
+
+```evg
+let x = fetch(near, headers, roots);
+let y = fetch(far, headers, roots);
+block_on(select(x => "near", y => "far").then(announce), &mut reactor)
+```
+
+The reactor in sight is the one local that is a `Reactor`; with none the
+statement is refused, since it blocks, and with two it asks which. `select(&mut
+reactor) { .. }` says which, and waits wherever it stands, so as a value it is
+that of the arm taken. In a `poll`, where the `Context` is what is in sight, a
+`select` statement polls each future once and returns `None` when none is ready,
+so its futures are places that outlive the poll, not ones made in an arm.
+
+In a value the arms are closures side by side: two may read one local, and only
+one may write it (`tests/reject/select_future_both_write.evg`).
 
 Work that must not hold the loop up runs on another thread and sends what it
 finds through a `Channel`, whose `receiver.incoming()?` is a future like any
@@ -2141,7 +2167,7 @@ chain (`sleep(span).map(f).timeout(limit)`). A function passed to one is any `Ca
 | `a.map(f)` | `f` of `a`'s value |
 | `a.then(f)` | `a`, then the future `f` makes from its value |
 | `a.join(b)` | both, as a tuple |
-| `a.select(b)` | whichever is first, beside the other still unfinished: `Either<(A::Out, B), (A, B::Out)>`; `block_on` or poll the loser to keep waiting on it |
+| `a.select(b)` | the race a `select` is written instead of, for a caller that wants the loser back: whichever is first, beside the other still unfinished: `Either<(A::Out, B), (A, B::Out)>`; `block_on` or poll the loser to keep waiting on it |
 | `a.first(b)` | the same race over one output type, giving only the winner's value; the other is dropped |
 | `SelectOf([A, B, C])`, `FirstOf([A, B, C])` | the types `a.select(b).select(c)` and `a.first(b).first(c)` make, named from a list of any length; their `where` asks each to be a `Future` and, for `FirstOf`, one output type |
 | `a.timeout(span)` | `a`'s value, or none after `span` |

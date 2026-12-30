@@ -820,7 +820,7 @@ module.exports = grammar({
       field('value', $._expression),
     ),
 
-    arguments: ($) => seq('(', sepTrailing(choice($._expression, $.named_argument, $.const_argument), ','), ')'),
+    arguments: ($) => seq('(', sepTrailing(choice($._expression, $.named_argument, $.const_argument, $.arm_argument), ','), ')'),
 
     // `owned(const T)`: the owner reads and frees the `T`, never writes it.
     // `shared(volatile T)`: holders on any thread, touched only through atomic steps.
@@ -887,12 +887,20 @@ module.exports = grammar({
       field('arms', $.arm_block),
     ),
 
+    // `select(woke = tick => ..)`: an arm among the arguments. `tick => ..` is there an implication.
+    arm_argument: ($) => seq(
+      field('name', $.identifier),
+      '=',
+      field('given', $._operand),
+      '=>',
+      field('value', $._expression),
+    ),
+
     arm_block: ($) => seq('{', repeat1($.arm), '}'),
 
     arm: ($) => seq(
       field('name', $.identifier),
-      '=',
-      field('given', $._operand),
+      optional(seq('=', field('given', $._operand))),
       '=>',
       field('value', $._expression),
       optional(','),

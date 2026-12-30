@@ -1,0 +1,87 @@
+use std::async::block_on::block_on;
+use std::async::context::Context;
+use std::async::future::Future;
+use std::async::select::select;
+use std::async::sleep::Sleep;
+use std::async::sleep::sleep;
+use std::async::virtual_time::VirtualTime;
+use std::time::duration::Nanoseconds;
+use std::time::instant::Instant;
+
+fn after(count: i64) -> Sleep {
+	sleep(Nanoseconds { count: count })
+}
+
+/// A `select` whose value is taken is a future: this one is given back, holding `by`.
+fn sooner(by: u64) -> infer {
+	let quick = after(3);
+	let slow = after(8);
+	select(quick => by + quick.nanoseconds, slow => slow.nanoseconds)
+}
+
+/// Two alarms as one future of its own: in a `poll`, a `select` waits on the `Context`.
+type Alarm = struct {
+	short: Sleep;
+	long: Sleep;
+	rung: usize;
+};
+
+impl Future for Alarm {
+	type Out = usize;
+
+	mut method& poll(context: &mut Context) -> Option<usize> {
+		while self.rung < 3 {
+			select {
+				woke = self.short => {
+					self.rung += 1;
+					self.short = after(2);
+				}
+				late = self.long => {
+					return Option::Some(100);
+				}
+			}
+		}
+		Option::Some(self.rung)
+	}
+}
+
+fn main() {
+	let clock = VirtualTime::new();
+	let x = after(4);
+	let y = after(2);
+	let told = select(x => "x", y => "y").then(fn(first: str) -> infer {
+		after(5).map(fn(woke: Instant) -> infer { "{first}, then {woke.nanoseconds}" })
+	});
+	print("{block_on(told, &mut clock)}\n");
+	print("{block_on(sooner(1000), &mut clock)}\n");
+	let name: String = "Ada";
+	let greeted = select {
+		morning = after(1) => "good morning {name}",
+		night = after(2) => "good night {name}",
+	};
+	let both = greeted.join(select {
+		only = after(6) => only.nanoseconds,
+	});
+	let (greeting, at) = block_on(both, &mut clock);
+	print("{greeting} {at}\n");
+	print("{block_on(Alarm { short: after(1), long: after(50), rung: 0 }, &mut clock)}\n");
+	print("{block_on(Alarm { short: after(9), long: after(3), rung: 0 }, &mut clock)}\n");
+	let left: usize = 3;
+	while left != 0 {
+		select {
+			woke = after(1) => {
+				left -= 1;
+			}
+			late = after(2) => {}
+		}
+	}
+	print("{left}\n");
+	let hits: usize = 0;
+	let none: usize = 0;
+	let counted = select(a = after(2) => none, b = after(1) => {
+		hits += 1;
+		hits
+	});
+	block_on(counted, &mut clock);
+	print("{hits}\n");
+}

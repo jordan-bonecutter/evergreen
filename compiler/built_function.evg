@@ -1,8 +1,10 @@
 use built_local::BuiltLocal;
 use held::held;
+use leaving::leaving;
 use evaluator::Evaluator;
 use flow;
 use node::*;
+use operator::*;
 use plea::Plea;
 use splice::Splice;
 use symbol::Symbol;
@@ -144,6 +146,7 @@ fn block_from(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: usi
 		built: true,
 		first: first,
 		last: evaluator.tree.nodes.len,
+		after: 0,
 	});
 	Value::Code(evaluator.splices.len - 1)
 }
@@ -265,6 +268,49 @@ fn spliced(
 	Option::Some(evaluator.tree.block(&statements, read, at))
 }
 
+/// The code of a block argument as a function of its one hole, `name`, to be run later: an
+/// anonymous function that holds what it uses of the place it is written, as any closure does.
+/// The hole is what the type of the local `of` calls its `Out`. What would leave the function
+/// around the call is refused with `reason`, since that function is over when this runs.
+fn deferred_code(
+	evaluator: &mut Evaluator,
+	given: Value,
+	name: String,
+	reason: String,
+	held: usize,
+	site: usize,
+	at: usize,
+) -> Option<usize> {
+	let block = step_part(evaluator, given, "block");
+	let of = String::new();
+	evaluator.bytes_into(step_part(evaluator, given, "of"), &mut of.bytes);
+	if !(block is List) || evaluator.store.len(block as List) == 0 {
+		evaluator.error(site, "a block argument holds a `codeblock`");
+		return Option::None();
+	}
+	let code = evaluator.store.item(block as List, 0);
+	let written = *evaluator.splices.try_index(code.id()).or_panic();
+	let leaves = leaving(&evaluator.tree, written.node, false);
+	if leaves is Some {
+		evaluator.error(leaves as Some, reason);
+		return Option::None();
+	}
+	let kind = evaluator.typed_name(local_name(of.as_str(), held).as_str());
+	let typed = evaluator.tree.add(Node {
+		kind: PATH,
+		at: at,
+		payload: Access { base: evaluator.tree.named(kind, at), name: "Out" },
+	});
+	let parameters = Vec<usize>::new();
+	parameters.push(evaluator.tree.bound(name.leak().as_str(), typed, evaluator.at(written.node)));
+	let body = evaluator.tree.block(&Vec<usize>::new(), written.node, at);
+	let made = evaluator.tree.generated_function("", &parameters, NONE, body, at);
+	let declaration = Function::of(&evaluator.tree.expect(made, FUNCTION)).declaration;
+	let none = evaluator.tree.list(&Vec<usize>::new());
+	evaluator.tree.declarations.try_index(declaration).or_panic().inferred = none;
+	Option::Some(made)
+}
+
 /// The type written at `annotation` in `home` as a node any scope reads the same, or `NONE` for
 /// `infer`, which leaves it to be worked out.
 fn stated(evaluator: &mut Evaluator, annotation: usize, home: usize) -> usize {
@@ -349,11 +395,20 @@ fn expression(
 		if reason.len() != 0 {
 			evaluator.pleas.push(Plea { node: target, reason: reason.leak().as_str() });
 		}
+		let sent = evaluator.tree.add(Node {
+			kind: CALL,
+			at: place,
+			payload: Call { callee: target, arguments: list },
+		});
+		let tries = step_part(evaluator, step, "tries");
+		if !(tries is Boolean) || !tries.truth() {
+			return Option::Some(sent);
+		}
 		return Option::Some(
 			evaluator.tree.add(Node {
-				kind: CALL,
+				kind: UNARY,
 				at: place,
-				payload: Call { callee: target, arguments: list },
+				payload: Unary { operator: TRY, operand: sent },
 			})
 		);
 	}
@@ -397,6 +452,9 @@ fn expression(
 				payload: Literal { ty: ty, fields: list },
 			})
 		);
+	}
+	if callee is Unit && values.len == 1 {
+		return Option::Some(values[0]);
 	}
 	let called = own_function(evaluator, callee);
 	if called is None {
@@ -703,6 +761,18 @@ fn argued(
 		}
 		let code = evaluator.store.item(block as List, 0);
 		return spliced(evaluator, given, code, &Vec<usize>::new(), held, returned, site, at);
+	}
+	if kind == 12 {
+		return deferred_code(evaluator, given, field, text, held, site, at);
+	}
+	if kind == 13 {
+		let lent = evaluator.sighted_lent(field.as_str());
+		let read = evaluator.tree.named(field.leak().as_str(), at);
+		return Option::Some(if lent {
+			read
+		} else {
+			evaluator.tree.lent(read, true, at)
+		});
 	}
 	if kind == 8 || kind == 11 {
 		let bound = bound_local(locals, &field);

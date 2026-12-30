@@ -54,6 +54,7 @@ use signature::Signature;
 use slot::Slot;
 use span::Span;
 use spelling::Spelling;
+use site_local::SiteLocal;
 use splice::Splice;
 use std::str::is_digit;
 use std::fs::is_directory;
@@ -128,6 +129,8 @@ type Evaluator = struct {
 	filed: usize;
 	splices: Vec<Splice>;
 	hosting: bool;
+	standing_alone: bool;
+	sighted: Vec<SiteLocal>;
 	pleas: Vec<Plea>;
 	home_chains: HashMap(usize, usize);
 	canonical: bool;
@@ -223,6 +226,8 @@ impl Evaluator {
 			filed: 0,
 			splices: Vec<Splice>::new(),
 			hosting: false,
+			standing_alone: false,
+			sighted: Vec<SiteLocal>::new(),
 			pleas: Vec<Plea>::new(),
 			home_chains: HashMap(usize, usize)::new(),
 			canonical: false,
@@ -4881,6 +4886,38 @@ impl Evaluator {
 		list: usize,
 		scope: usize,
 	) -> usize {
+		let groups = if self.calls.len == 0 {
+			self.gathered(declared.parameters, list)
+		} else {
+			Option<Vec<Vec<usize>>>::None()
+		};
+		if groups is Some {
+			let gathered = groups as Some;
+			let pushed: usize = 0;
+			for i in 0..gathered.len {
+				let wanted = self.binding(declared.parameters, i).value;
+				if self.gathers(wanted) == NONE {
+					if gathered[i].len != 0 {
+						self.pending.push(
+							self.shaped_argument(gathered[i][0], wanted, home, scope)
+						);
+						pushed += 1;
+					}
+					continue;
+				}
+				let annotation = Call::of(&self.tree.expect(wanted, CALL)).arguments;
+				let inner = self.binding(annotation, 0).value;
+				let base = self.pending.len;
+				for j in 0..gathered[i].len {
+					let item = self.gathered_item(gathered[i][j], inner, home, scope);
+					self.pending.push(item);
+				}
+				let whole = self.collect(base);
+				self.pending.push(whole);
+				pushed += 1;
+			}
+			return pushed;
+		}
 		let count = self.tree.count(list);
 		for i in 0..count {
 			let node = self.binding(list, i).value;
@@ -4892,6 +4929,98 @@ impl Evaluator {
 			}
 		}
 		count
+	}
+
+	/// The arguments of a call of an ideal fn that takes lists of blocks or of arms, one group for
+	/// each of its `parameters`: blocks and arms written one by one are gathered into the list
+	/// they go to. `None` when it takes none, or a list is given whole.
+	mut method& gathered(parameters: usize, list: usize) -> Option<Vec<Vec<usize>>> {
+		let count = self.tree.count(list);
+		let next: usize = 0;
+		let groups = Vec<Vec<usize>>::new();
+		let any = false;
+		for i in 0..self.tree.count(parameters) {
+			let taken = Vec<usize>::new();
+			let wanted = self.gathers(self.binding(parameters, i).value);
+			if wanted == NONE {
+				if next < count {
+					taken.push(self.binding(list, next).value);
+					next += 1;
+				}
+				groups.push(taken);
+				continue;
+			}
+			any = true;
+			let arms = wanted == LITERAL;
+			let whole = next < count
+				&& self.tree.nodes.try_index(self.binding(list, next).value).or_panic().kind == LIST
+				&& self.tree.is_arms(self.binding(list, next).value) == arms;
+			if whole {
+				let items = Items::of(
+					&self.tree.expect(self.binding(list, next).value, LIST)
+				).items;
+				for j in 0..self.tree.count(items) {
+					taken.push(self.tree.item(items, j));
+				}
+				next += 1;
+				groups.push(taken);
+				continue;
+			}
+			while next < count
+				&& !self.tree.is_arms(self.binding(list, next).value)
+				&& self.tree.is_arm(self.binding(list, next).value) == arms
+			{
+				taken.push(self.binding(list, next).value);
+				next += 1;
+			}
+			groups.push(taken);
+		}
+		if any && next == count { Option::Some(groups) } else { Option::None() }
+	}
+
+	/// What a parameter of the type at `node` gathers: `CODEBLOCK` for a list of blocks, `LITERAL`
+	/// for one of arms, a name and two blocks, or `NONE`.
+	method& gathers(node: usize) -> usize {
+		let found = self.tree.nodes.try_index(node).or_panic();
+		if found.kind != CALL || self.tree.count(Call::of(found).arguments) != 1 {
+			return NONE;
+		}
+		let inner = self.binding(Call::of(found).arguments, 0).value;
+		let item = self.tree.nodes.try_index(inner).or_panic();
+		if item.kind == CODEBLOCK {
+			return CODEBLOCK;
+		}
+		let named = item.kind == LITERAL
+			&& self.tree.count(Literal::of(item).fields) == 3
+			&& self.holds_template(self.binding(Literal::of(item).fields, 0).value);
+		if named { LITERAL } else { NONE }
+	}
+
+	/// The value of one gathered item for a parameter whose list holds the type at `inner`: an arm
+	/// written `name => code` is the tuple of the name, the local of that name and the code.
+	mut method& gathered_item(node: usize, inner: usize, home: usize, scope: usize) -> Value {
+		let found = *self.tree.nodes.try_index(node).or_panic();
+		if found.kind != BINARY || !self.tree.is_arm(node) {
+			return self.shaped_argument(node, inner, home, scope);
+		}
+		let arm = Binary::of(&found);
+		let name = Named::of(&self.tree.expect(arm.left, NAME)).name;
+		let marker = self.tree.add(Node {
+			kind: MARKER,
+			at: self.at(arm.left),
+			payload: Marker { name: name },
+		});
+		let parts = Vec<usize>::new();
+		parts.push(self.tree.bound("0", marker, found.at));
+		parts.push(self.tree.bound("1", arm.left, found.at));
+		parts.push(self.tree.bound("2", arm.right, found.at));
+		let fields = self.tree.list(&parts);
+		let tuple = self.tree.add(Node {
+			kind: LITERAL,
+			at: found.at,
+			payload: Literal { ty: NONE, fields: fields },
+		});
+		self.shaped_argument(tuple, inner, home, scope)
 	}
 
 	/// The arguments `list` of a call of `function` after the `first` it already has, each taken as
@@ -4969,6 +5098,12 @@ impl Evaluator {
 					home,
 					scope,
 				);
+				if member is Code && i != 0 {
+					self.splices.try_index(member.id()).or_panic().after = self.binding(
+						fields,
+						i - 1,
+					).value;
+				}
 				self.pending.push(member);
 			}
 			let made = self.store.instance(ty, &self.pending, base);
@@ -5012,6 +5147,7 @@ impl Evaluator {
 			built: false,
 			first: 0,
 			last: 0,
+			after: 0,
 		});
 		Value::Code(self.splices.len - 1)
 	}
@@ -5022,6 +5158,36 @@ impl Evaluator {
 			let splice = self.splices.try_index(i).or_panic();
 			if splice.first <= node && node < splice.last {
 				return true;
+			}
+		}
+		false
+	}
+
+	/// The node the code at `node`, given to a call as a block, comes after; `node` itself when it
+	/// was no arm's.
+	method& arm_after(node: usize) -> usize {
+		let i = self.splices.len;
+		while i != 0 {
+			i -= 1;
+			let splice = self.splices.try_index(i).or_panic();
+			if splice.node == node && splice.after != 0 {
+				return splice.after;
+			}
+		}
+		node
+	}
+
+	/// The name the type of the generated local `name` is bound to, once the local is made.
+	mut method& typed_name(name: str) -> str {
+		"{name}~type".leak().as_str()
+	}
+
+	/// Whether the local `name` in sight of the call being expanded is a `&mut` already.
+	method& sighted_lent(name: str) -> bool {
+		for i in 0..self.sighted.len {
+			let local = *self.sighted.try_index(i).or_panic();
+			if local.name == name {
+				return self.types.all.try_index(local.ty).or_panic().kind == TypeInfo::REF;
 			}
 		}
 		false
