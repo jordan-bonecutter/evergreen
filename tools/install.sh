@@ -19,6 +19,17 @@ place() {
 }
 place build/stage2 evg
 place build/evergreen-lsp evergreen-lsp
+if command -v tree-sitter > /dev/null && command -v cc > /dev/null; then
+	(
+		cd editor/tree-sitter-evergreen
+		tree-sitter generate
+		cc -shared -fPIC -O2 -I src src/parser.c -o parser/evergreen.so.next
+		mv parser/evergreen.so.next parser/evergreen.so
+		echo "installed editor/tree-sitter-evergreen/parser/evergreen.so"
+	)
+else
+	echo "editor parser not rebuilt: tree-sitter or cc missing"
+fi
 if [ -n "$commit" ]; then
 	echo "commit $(git rev-parse HEAD)"
 else
