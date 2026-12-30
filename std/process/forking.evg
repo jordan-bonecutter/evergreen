@@ -1,0 +1,50 @@
+use std::io::io_error::IoError;
+use std::process::forked::Forked;
+use std::result::Result;
+
+/// Which of the two processes a `fork` returned in: `Parent` in the one that asked, holding the
+/// copy it made, or `Child` in that copy, holding its duty to end.
+type Fork = pattern { Parent(Forked), Child(Snapshot) };
+
+impl Close for Fork {
+	type Fault = IoError;
+
+	/// In the parent, lets the copy go on alone; in the copy, ends it.
+	method close() -> Result<(), IoError> {
+		if self is Parent {
+			return (self.payload as Forked).close();
+		}
+		(self.payload as Snapshot).close()
+	}
+}
+
+/// Splits the process in two, both going on from here: `Parent` in the one that asked, `Child` in
+/// a copy of it.
+///
+/// One forks for the copy's memory: a snapshot of everything the parent holds at this moment, as
+/// it was, however the parent changes it afterwards. Making it costs page tables, not a copy of
+/// the bytes, since the two share each page until one of them writes it. So work on a large state
+/// goes on beside the parent with nothing locked, cloned or sent; a panic or a runaway allocation
+/// in it ends the copy alone; and it can be stopped at any point with `kill`, which no thread can.
+/// The answer comes back as bytes, through a `PipeEnds` made before the fork. To run another
+/// program, use `Command`.
+///
+/// The copy never returns into what the parent was doing: `Child` holds a `Snapshot`, which has no
+/// implicit end, so an arm that would run on past the `match` is refused. The rest is not checked:
+/// - A descriptor is shared, not copied, so each process keeps one end of a pipe (`PipeEnds`).
+/// - A buffer not yet flushed is written by both.
+///
+/// Only the thread that forks is in the copy. Inside `std::thread::both` the other thread is
+/// missing there: `both` would wait for it forever, and a `Mutex` it held stays locked. So fork
+/// before or after `both`, or end the copy without leaving it or taking a lock.
+///
+/// A shared object has no `fork`, so a call is refused: C and Java own its process and its threads,
+/// whose locks (libc's allocator's first) the copy would find held by threads it does not have.
+#[cfg(not(any(machine = "x86_64/shared", machine = "aarch64/shared")))]
+fn fork() -> Result<Fork, IoError> {
+	let id = platform::system::fork();
+	if id < 0 {
+		return Result::Err(IoError::of(id));
+	}
+	Result::Ok(if id == 0 { Fork::Child(Snapshot {}) } else { Fork::Parent(Forked { id: id }) })
+}

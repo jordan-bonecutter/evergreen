@@ -1,0 +1,45 @@
+use platform::system::kill;
+use std::io::io_error::IoError;
+use std::result::Result;
+
+/// The copy of this process a `fork` made, which has not been waited for: its `id` stays its own
+/// until then, so `kill` never reaches a stranger.
+type Forked = struct {
+	id: isize;
+} where {
+	fact other = self.id > 0;
+};
+
+impl Forked {
+	/// Stops the copy wherever it is; it is still to be waited for.
+	method& kill() -> Option<IoError> {
+		IoError::check(kill(self.id, KILL))
+	}
+
+	/// Waits for the copy to end and reaps it. Read what it writes first: a pipe holds 64 KiB, and
+	/// a copy that fills one waits for its reader.
+	method wait() -> Result<Exit, IoError> {
+		let status: i32 = 0;
+		let reaped = waited(self.id, &mut status, 0);
+		if reaped < 0 {
+			return Result::Err(IoError::of(reaped));
+		}
+		Result::Ok(Exit::of(status))
+	}
+
+	/// The copy's id, handed to an owner that waits for it itself; nothing reaps it here.
+	method released() -> isize ensures result > 0 {
+		self.id
+	}
+}
+
+impl Close for Forked {
+	type Fault = IoError;
+
+	/// Lets the copy go on alone: reaps it if it has ended, and neither stops nor waits for it.
+	/// One still running becomes a zombie when it ends, until this process does.
+	method close() -> Result<(), IoError> {
+		let status: i32 = 0;
+		IoError::status(waited(self.id, &mut status, NO_HANG))
+	}
+}
