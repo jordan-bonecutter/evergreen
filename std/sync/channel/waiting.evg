@@ -1,0 +1,53 @@
+use platform::atomic::fetch_add;
+use platform::futex::futex_wake;
+use std::collections::vec::Vec;
+use std::mem::replace;
+use std::sync::arc::Arc;
+use std::sync::channel::event::Event;
+use std::sync::channel::parks::Parks;
+
+/// Who waits for one side of a channel to change: threads asleep on that side's word, and tasks.
+type Waiting = struct {
+	threads: bool;
+	tasks: Vec<Arc<Event>>;
+};
+
+impl Waiting {
+	fn new() -> Self {
+		Self { threads: false, tasks: Vec<Arc<Event>>::new() }
+	}
+
+	mut method& park(parks: Parks) {
+		match parks {
+			Nobody => {}
+			Thread => {
+				self.threads = true;
+			}
+			Task(event) => {
+				for task in self.tasks.iter() {
+					if task.get().descriptor == event.get().descriptor {
+						return;
+					}
+				}
+				self.tasks.push(event);
+			}
+		}
+	}
+
+	/// Everyone who waits, to `wake` once the channel is unlocked, leaving nobody.
+	mut method& take() -> Self {
+		replace(Self)(self, Self::new())
+	}
+
+	/// Wakes them all. `word` moves before the threads are woken, so one that read it while it held
+	/// the lock and is not asleep yet does not fall asleep.
+	method wake(word: &volatile usize) {
+		if self.threads {
+			fetch_add(word, 1);
+			futex_wake(word);
+		}
+		for task in self.tasks.iter() {
+			task.get().ring();
+		}
+	}
+}

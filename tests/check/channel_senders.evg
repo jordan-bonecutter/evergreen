@@ -1,0 +1,48 @@
+use std::sync::channel::Channel;
+use std::sync::channel::receiver::Receiver;
+use std::sync::channel::sender::Sender;
+use std::thread::both;
+
+const EACH: usize = 50000;
+
+fn produce(sender: Sender<(usize, usize)>, name: usize) {
+	for i in 0..EACH {
+		sender.send((name, i));
+	}
+}
+
+fn consume(receiver: Receiver<(usize, usize)>) -> usize {
+	let seen: array(usize, 3) = [0; 3];
+	let next = receiver.recv();
+	let total: usize = 0;
+	while next is Some {
+		let (name, i) = next as Some;
+		if name >= 3 || seen[name] != i {
+			return 0;
+		}
+		seen[name] = i + 1;
+		total += 1;
+		next = receiver.recv();
+	}
+	total
+}
+
+fn main() {
+	for room in 1..5 {
+		let (sender, receiver) = Channel<(usize, usize)>::bounded(room * 3);
+		let second = sender.clone();
+		let third = sender.clone();
+		let (got, rest) = both(fn() -> usize { consume(receiver) }, fn() {
+			both(fn() {
+				produce(sender, 0);
+			}, fn() {
+				both(fn() {
+					produce(second, 1);
+				}, fn() {
+					produce(third, 2);
+				});
+			});
+		});
+		print("{got}\n");
+	}
+}

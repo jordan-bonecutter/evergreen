@@ -1,0 +1,100 @@
+use std::mem::rc::Rc;
+use std::sync::arc::Arc;
+use std::sync::channel::Channel;
+use std::sync::channel::receiver::Receiver;
+use std::sync::channel::sender::Sender;
+use std::sync::mutex::Mutex;
+use std::thread::both;
+
+type Loud = struct {
+	name: usize;
+};
+
+impl Drop for Loud {
+	method drop() {
+		print("dropped {self.name}\n");
+	}
+}
+
+fn echo(from: Receiver<usize>, to: Sender<usize>) -> usize {
+	let turns: usize = 0;
+	let next = from.recv();
+	while next is Some {
+		to.send((next as Some) * 2 % 1000);
+		turns += 1;
+		next = from.recv();
+	}
+	turns
+}
+
+fn ask(to: Sender<usize>, from: Receiver<usize>) -> usize {
+	let right: usize = 0;
+	for i in 0..10000 {
+		to.send(i % 500);
+		let back = from.recv();
+		if back is Some && back as Some == i % 500 * 2 {
+			right += 1;
+		}
+	}
+	right
+}
+
+fn dropped<T>(value: T) {}
+
+fn ends() {
+	let (sender, receiver) = Channel<Loud>::bounded(2);
+	print("empty {receiver.try_recv() is Err}\n");
+	sender.send(Loud { name: 1 });
+	let second = sender.clone();
+	second.send(Loud { name: 2 });
+	let full = second.try_send(Loud { name: 3 });
+	print("full {full is Err && (full as Err) is Full}\n");
+	dropped(sender);
+	dropped(second);
+	print("drains {receiver.recv().or_panic().name}\n");
+	print("drains {receiver.recv().or_panic().name}\n");
+	print("ends {receiver.recv() is None}\n");
+}
+
+fn hung_up() {
+	let (sender, receiver) = Channel<Loud>::bounded(2);
+	sender.send(Loud { name: 4 });
+	dropped(receiver);
+	let back = sender.send(Loud { name: 5 });
+	if back is Err {
+		print("back {(back as Err).name}\n");
+	}
+}
+
+fn add(shared: Arc<Mutex<usize>>) {
+	for i in 0..50000 {
+		Mutex<usize>::with(shared.view(), fn(total: &mut usize) {
+			*total = (*total + 1) % 1000000;
+		});
+	}
+}
+
+fn main() {
+	let (there, heard) = Channel<usize>::bounded(1);
+	let (back, answered) = Channel<usize>::bounded(1);
+	let (turns, right) = both(fn() -> usize { echo(heard, back) }, fn() -> usize {
+		ask(there, answered)
+	});
+	print("{turns} turns, {right} right\n");
+	ends();
+	hung_up();
+	let total = Arc<Mutex<usize>>::new(Mutex<usize>::new(0));
+	let other = total.clone();
+	let kept = total.clone();
+	both(fn() {
+		add(total);
+	}, fn() {
+		add(other);
+	});
+	Mutex<usize>::with(kept.view(), fn(total: &mut usize) {
+		print("{*total}\n");
+	});
+	let nested = Arc<Arc<Loud>>::new(Arc<Loud>::new(Loud { name: 6 }));
+	let same = nested.clone();
+	print("{nested.count()} {nested.get().count()}\n");
+}

@@ -4345,6 +4345,13 @@ impl Verifier {
 		self.hold(kept);
 	}
 
+	/// Whether `cell` counts the shares of a target whose last `shared` pointer became its owner while
+	/// an `update` of its claim is open: no callee can share it again without taking that owner.
+	mut method& ended(cell: Cell) -> bool {
+		self.walk.suspended.len != 0
+			&& self.walk.prover.prove(self.walk.prover.equal(cell.term, self.walk.prover.number(0)))
+	}
+
 	mut method& stale(own: usize, counts: bool, handed: usize) {
 		let kept: usize = 0;
 		for i in 0..self.walk.cells.len {
@@ -4354,6 +4361,7 @@ impl Verifier {
 			let wanted = if counts { cell.kind == Cell::SHARES } else { number };
 			if wanted
 				&& cell.region != own
+				&& !(counts && self.ended(cell))
 				&& self.walk.exposed.try_index(cell.region).or_panic().remote
 				&& (counts || !self.unshared(cell.region, handed))
 			{

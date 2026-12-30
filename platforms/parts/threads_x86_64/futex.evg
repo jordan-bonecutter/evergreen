@@ -1,0 +1,35 @@
+use machine::asm::*;
+use machine::register::*;
+
+const SLEEP = 0x80;
+const WAKE = 0x81;
+const EVERYONE = 0x7FFFFFFF;
+
+fn raw_sleep(word: usize, seen: usize) -> isize
+	= register_op(
+		mov_ri(RSI, SLEEP) ++ mov_ri(R10, 0) ++ system_call(202),
+		operands: [RDI, RDX],
+		result: RAX,
+		clobbers: [RCX, R11, RSI, R10],
+	);
+
+fn raw_wake(word: usize) -> isize
+	= register_op(
+		mov_ri(RSI, WAKE) ++ mov_ri(RDX, EVERYONE) ++ system_call(202),
+		operands: [RDI],
+		result: RAX,
+		clobbers: [RCX, R11, RSI, RDX],
+	);
+
+/// Sleeps while the low 32 bits of `word` are those of `seen`, until a `futex_wake` of it. It may
+/// return early, so its caller asks again whatever it waits for: it promises nothing. The kernel
+/// compares and falls asleep in one step as `futex_wake` sees it, so a change made before the wake
+/// is never slept through.
+fn futex_sleep(word: &volatile usize, seen: usize) by {trustme} {
+	raw_sleep(word as usize, seen);
+}
+
+/// Wakes every thread of this process asleep on `word`, which it only reads.
+fn futex_wake(word: &volatile usize) by {trustme} {
+	raw_wake(word as usize);
+}

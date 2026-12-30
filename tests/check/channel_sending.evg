@@ -1,0 +1,40 @@
+use std::async::block_on::block_on;
+use std::epoll::Epoll;
+use std::sync::channel::Channel;
+use std::sync::channel::outgoing::Outgoing;
+use std::sync::channel::receiver::Receiver;
+use std::thread::both;
+
+fn produce(outgoing: Outgoing<usize>) -> usize {
+	let reactor = Epoll::new().or_panic();
+	for i in 0..50000 {
+		let (back, sent) = block_on(outgoing.send(i), &mut reactor);
+		if sent is Err {
+			return i;
+		}
+		outgoing = back;
+	}
+	50000
+}
+
+fn consume(receiver: Receiver<usize>, most: usize) -> usize {
+	for i in 0..most {
+		let next = receiver.recv();
+		if next is None || next as Some != i {
+			return i;
+		}
+	}
+	most
+}
+
+fn main() {
+	for most in 0..3 {
+		let (sender, receiver) = Channel<usize>::bounded(2);
+		let outgoing = sender.outgoing().or_panic();
+		let wanted = 1000000 - most * 499995;
+		let (sent, got) = both(fn() -> usize { produce(outgoing) }, fn() -> usize {
+			consume(receiver, wanted)
+		});
+		print("{sent <= 50000 && got == sent.min(wanted)} {got}\n");
+	}
+}

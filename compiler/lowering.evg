@@ -4857,16 +4857,21 @@ impl Lowering {
 	}
 
 	/// Notes a touch of the bytes behind a `shared(volatile ...)`: what its claiming fact reads is
-	/// the count, which only an atomic operation reads or writes; everything else there is read-only.
+	/// the count, which only an atomic operation reads or writes; a field that holds a `Volatile` is
+	/// lent only whole and only as a `&volatile`; everything else there is read-only.
 	mut method& crossed(operand: Operand, size: usize, atomic: bool, at: usize) {
 		if !operand.crossing || !operand.indirect || operand.root == 0 {
 			return;
 		}
 		let touch = SharedWrite { root: operand.root, offset: operand.offset, size: size, at: at };
+		if atomic && self.counting is None && self.guarded_field(operand) {
+			self.freezes.views.push(touch);
+			return;
+		}
 		if atomic && self.counting is None && !self.draft.ghost && !self.statement.stating {
 			self.fail(
 				at,
-				"a `&volatile` behind a `shared(volatile ...)` is taken only in the `by` of an `atomic update` of the fact that claims it, which proves the count and the shares agree after its one atomic operation",
+				"a `&volatile` behind a `shared(volatile ...)` lends a whole field that holds a `Volatile`, as a `Mutex` does, or the count, and that only in the `by` of an `atomic update` of the fact that claims it, which proves the count and the shares agree after its one atomic operation",
 			);
 		}
 		if self.statement.stating {
@@ -4876,6 +4881,32 @@ impl Lowering {
 		} else if !self.draft.ghost {
 			self.freezes.loads.push(touch);
 		}
+	}
+
+	/// Whether `operand` is a whole field of what a `shared(volatile ...)` points at, of a type that
+	/// holds a `Volatile`. A type parameter's instances are each asked again.
+	mut method& guarded_field(operand: Operand) -> bool {
+		let found = self.field_at(operand.root, operand.offset);
+		found is Some
+			&& (found as Some).ty == operand.ty
+			&& (found as Some).offset == operand.offset
+			&& (self.typing.guarded(operand.ty)
+				|| self.typing.evaluator.types.all.try_index(operand.ty).or_panic().abstract)
+	}
+
+	mut method& field_at(root: usize, offset: usize) -> Option<Field> {
+		if self.typing.kind(root) != TypeInfo::STRUCT {
+			return Option::None();
+		}
+		let fields = self.typing.evaluator.fields(root, 0);
+		for i in 0..fields.count {
+			let field = self.typing.evaluator.types.field(fields, i);
+			let size = self.typing.evaluator.types.all.try_index(field.ty).or_panic().size;
+			if !field.ideal && field.offset <= offset && offset < field.offset + size {
+				return Option::Some(field);
+			}
+		}
+		Option::None()
 	}
 
 	mut method& counted_in(touch: SharedWrite, whole: bool) -> bool {
@@ -4903,6 +4934,15 @@ impl Lowering {
 	}
 
 	mut method& check_counts() {
+		for i in 0..self.freezes.views.len {
+			let view = *self.freezes.views.try_index(i).or_panic();
+			for j in 0..self.freezes.reads.len {
+				let read = *self.freezes.reads.try_index(j).or_panic();
+				if read.root == view.root {
+					self.thaws(view, read);
+				}
+			}
+		}
 		for i in 0..self.freezes.atomics.len {
 			if !self.counted_in(self.freezes.atomics[i], true) {
 				self.fail(
@@ -4912,9 +4952,17 @@ impl Lowering {
 			}
 		}
 		for i in 0..self.freezes.loads.len {
-			if self.counted_in(self.freezes.loads[i], false) {
+			let load = *self.freezes.loads.try_index(i).or_panic();
+			let field = self.field_at(load.root, load.offset);
+			if field is Some && self.typing.guarded((field as Some).ty) {
 				self.fail(
-					self.freezes.loads[i].at,
+					load.at,
+					"behind a `shared(volatile ...)` a `{self.typing.show((field as Some).ty)}` holds a `Volatile` that one thread at a time may use, so it is not read or lent as a `&const`: `&volatile` lends it whole, as `Arc::view` does",
+				);
+			}
+			if self.counted_in(load, false) {
+				self.fail(
+					load.at,
 					"this reads the count behind a `shared(volatile ...)` without an atomic operation: another thread may change it at any instant, so it is read only by the atomic operation of an `atomic update` of the fact that claims it",
 				);
 			}
@@ -5006,6 +5054,9 @@ impl Lowering {
 	}
 
 	mut method& address(operand: Operand, at: usize) -> Place {
+		if operand.crossing {
+			self.crossed(operand, self.typing.size(operand.ty, at), false, at);
+		}
 		if operand.indirect && operand.offset == 0 && !operand.view {
 			return operand.place;
 		}
@@ -9127,7 +9178,9 @@ impl Lowering {
 			if borrow.mutable {
 				self.keeps(inner, inner.ty, at);
 			}
-			let pointer = self.address(inner, at);
+			let aimed = inner;
+			aimed.crossing = false;
+			let pointer = self.address(aimed, at);
 			let grant: usize = if borrow.mutable {
 				TypeInfo::MUTABLE
 			} else if borrow.volatile || inner.volatile {
@@ -9137,10 +9190,17 @@ impl Lowering {
 			} else {
 				TypeInfo::CONSTANT
 			};
+			if inner.crossing {
+				self.crossed(
+					inner,
+					self.typing.size(inner.ty, at),
+					grant == TypeInfo::VOLATILE,
+					at,
+				);
+			}
 			if grant == TypeInfo::VOLATILE {
 				self.unfenced(inner, at);
-				self.crossed(inner, self.typing.size(inner.ty, at), true, at);
-				if inner.indirect && inner.root != 0 {
+				if inner.indirect && inner.root != 0 && (!inner.crossing || self.counting is Some) {
 					self.thawed(SharedWrite {
 						root: inner.root,
 						offset: inner.offset,

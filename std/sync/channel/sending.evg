@@ -1,0 +1,40 @@
+use std::async::context::Context;
+use std::async::future::Future;
+use std::async::source::Source;
+use std::result::Result;
+use std::sync::channel::outgoing::Outgoing;
+use std::sync::channel::parks::Parks;
+
+/// A value on its way into a channel: gives back the `Outgoing`, and the value too when the
+/// receiver is gone.
+type Sending<T> = struct {
+	outgoing: Option<Outgoing<T>>;
+	value: Option<T>;
+};
+
+impl<T> Future for Sending<T> where !lends_mut(T) {
+	type Out = (Outgoing<T>, Result<(), T>);
+
+	mut method& poll(context: &mut Context) -> Option<(Outgoing<T>, Result<(), T>)> {
+		if self.outgoing is None || self.value is None {
+			return Option::None();
+		}
+		let outgoing = &mut self.outgoing as Some;
+		let value = self.value.take();
+		let seen: usize = 0;
+		let sent = outgoing.sender.end
+			.get()
+			.push(value, Parks::Task(outgoing.event.clone()), &mut seen);
+		if sent is Ok {
+			return Option::Some((self.outgoing.take(), Result<(), T>::Ok(())));
+		}
+		match sent as Err {
+			Closed(back) => Option::Some((self.outgoing.take(), Result<(), T>::Err(back))),
+			Full(back) => {
+				self.value = Option<T>::Some(back);
+				context.wake_on(Source(outgoing.event.get().descriptor), &mut outgoing.watcher);
+				Option::None()
+			}
+		}
+	}
+}

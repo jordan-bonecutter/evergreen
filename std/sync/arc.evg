@@ -38,6 +38,13 @@ impl<T> Arc<T> {
 		}
 	}
 
+	/// A view of a value that holds a `Volatile`, as a `Mutex` does: every holder may take one, and
+	/// the value's own transitions say which thread may use what is inside. A `T` that holds none is
+	/// read through `get`, and one that does only through this, so nobody reads what another writes.
+	method& view() -> &volatile T {
+		&volatile self.payload.data
+	}
+
 	/// The shared value, read only.
 	method& get() -> &const T {
 		&self.payload.data
@@ -57,12 +64,16 @@ impl<T> Clone for Arc<T> where !lends_mut(T) {
 impl<T> Drop for Arc<T> {
 	/// Takes this handle from the count in one atomic step; the step that takes it to zero frees.
 	method drop() {
-		atomic update self.count_is_accurate by {
-			if fetch_sub(&volatile self.payload.count, 1) > 1 {
-				let gone = self.payload;
-			} else {
-				let last = Box<Counted(T)>::adopt(self.payload as owned(Counted(T)));
+		let last = {
+			atomic update self.count_is_accurate by {
+				if fetch_sub(&volatile self.payload.count, 1) > 1 {
+					let gone = self.payload;
+					Option<Box<Counted(T)>>::None()
+				} else {
+					let owner = self.payload as owned(Counted(T));
+					Option<Box<Counted(T)>>::Some(Box<Counted(T)>::adopt(owner))
+				}
 			}
-		}
+		};
 	}
 }

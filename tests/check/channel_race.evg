@@ -1,0 +1,52 @@
+use std::async::block_on::drive;
+use std::async::race::Race;
+use std::async::sleep::Sleep;
+use std::async::sleep::sleep;
+use std::epoll::Epoll;
+use std::sync::channel::Channel;
+use std::sync::channel::incoming::Incoming;
+use std::sync::channel::sender::Sender;
+use std::thread::both;
+use std::time::duration::Nanoseconds;
+
+type Turn = Race([("message", Incoming<usize>), ("tick", Sleep)]);
+
+fn produce(sender: Sender<usize>) -> usize {
+	for i in 0..20000 {
+		if sender.send(i) is Err {
+			return i;
+		}
+	}
+	20000
+}
+
+fn soon() -> Sleep {
+	sleep(Nanoseconds { count: 1000000 })
+}
+
+fn main() {
+	let (sender, receiver) = Channel<usize>::bounded(8);
+	let incoming = receiver.incoming().or_panic();
+	let (sent, got) = both(fn() -> usize { produce(sender) }, fn() -> usize {
+		let reactor = Epoll::new().or_panic();
+		let turn = Turn { message: incoming, tick: soon() };
+		let count: usize = 0;
+		let open = true;
+		while open {
+			match drive(&mut turn, &mut reactor) {
+				Message(value) => {
+					if value is Some && value as Some == count {
+						count += 1;
+					} else {
+						open = false;
+					}
+				}
+				Tick(woke) => {
+					turn.tick = soon();
+				}
+			}
+		}
+		count
+	});
+	print("{sent} {got}\n");
+}

@@ -812,6 +812,13 @@ The count alone needs only the instant. Freeing needs the visibility promise:
 each drop's `fetch_sub` comes after every read its thread made of the value,
 and the drop that sees one handle left sees every earlier drop's effect, so
 it reads, drops and frees after all of them.
+A field behind a `shared(volatile T)` whose type holds a `Volatile` in its own
+bytes is reached only by a `&volatile` of the whole field. Every holder then
+meets it as the rest of this section says, by its own transitions, and no
+`&const` of it exists to assume facts another holder breaks. The rest of the
+target has no `&volatile` but the count's, so nothing writes what a `&const`
+reads. Which rule a field is under depends on its type alone, so all holders
+agree; a generic is asked again for each type it is made for.
 A field of `T | shape(T)` may be transitioned the same way, with
 the line `typeof(place) == T`: the place holds the `T` while no thread does,
 and a `shape(T)` while one does.
@@ -1674,6 +1681,9 @@ assumes about the outside world:
   yet, so `use platform::atomic` is refused there; its port owes the same
   promise from `ldaxr`/`stlxr` (or `ldar`/`stlr`), and plain `ldxr`/`stxr`
   would keep the `atomic(...)` but break it.
+- `futex_sleep`, `futex_wake`, `eventfd2` (x86_64-linux): the kernel only reads
+  the word, and the call writes no memory. Neither promises anything: a caller
+  asks again after either.
 - A target has at most `usize::MAX / size_of(usize)` `shared` pointers: each
   is a word of memory. So a count that equals `share_count` never wraps when
   one more is made.

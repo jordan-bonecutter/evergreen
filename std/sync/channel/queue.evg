@@ -1,0 +1,70 @@
+use std::collections::vec::Vec;
+use std::result::Result;
+use std::sync::channel::parks::Parks;
+use std::sync::channel::unsent::Unsent;
+use std::sync::channel::vacant::Vacant;
+use std::sync::channel::waiting::Waiting;
+
+/// What a channel holds, for the one thread that has it locked: a ring of values, `len` of them
+/// from `head` on, whether each side is still there, and who waits for the other.
+type Queue<T> = struct {
+	items: Vec<Option<T>>;
+	head: usize;
+	len: usize;
+	sending: bool;
+	receiving: bool;
+	receivers: Waiting;
+	senders: Waiting;
+} where {
+	fact inside = self.head < self.items.len;
+	fact fits = self.len <= self.items.len;
+};
+
+impl<T> Queue<T> where !lends_mut(T) {
+	fn new(room: usize) -> Self where room != 0 {
+		let items = Vec<Option<T>>::with_capacity(room);
+		while items.len < room {
+			items.push(Option<T>::None());
+		}
+		Self {
+			items: items,
+			head: 0,
+			len: 0,
+			sending: true,
+			receiving: true,
+			receivers: Waiting::new(),
+			senders: Waiting::new(),
+		}
+	}
+
+	/// Adds `value` and gives who to wake for it.
+	mut method& push(value: T, parks: Parks) -> Result<Waiting, Unsent<T>> {
+		if !self.receiving {
+			return Result::Err(Unsent<T>::Closed(value));
+		}
+		if self.len == self.items.len {
+			self.senders.park(parks);
+			return Result::Err(Unsent<T>::Full(value));
+		}
+		let left = self.items.len - self.head;
+		let at = if self.len < left { self.head + self.len } else { self.len - left };
+		self.items[at] = Option<T>::Some(value);
+		self.len += 1;
+		Result::Ok(self.receivers.take())
+	}
+
+	/// Takes the oldest value and gives who to wake for its place.
+	mut method& pop(parks: Parks) -> Result<(T, Waiting), Vacant> {
+		if self.len == 0 || self.items[self.head] is None {
+			if !self.sending {
+				return Result::Err(Vacant::Closed());
+			}
+			self.receivers.park(parks);
+			return Result::Err(Vacant::Empty());
+		}
+		let first = self.items[self.head].take();
+		self.len -= 1;
+		self.head = if self.head + 1 < self.items.len { self.head + 1 } else { 0 };
+		Result::Ok((first, self.senders.take()))
+	}
+}

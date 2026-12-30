@@ -1,0 +1,54 @@
+use platform::futex::futex_sleep;
+use std::io::io_error::IoError;
+use std::ops::clone::Clone;
+use std::result::Result;
+use std::sync::arc::Arc;
+use std::sync::channel::event::Event;
+use std::sync::channel::outgoing::Outgoing;
+use std::sync::channel::parks::Parks;
+use std::sync::channel::sending_end::SendingEnd;
+use std::sync::channel::unsent::Unsent;
+
+/// The end of a channel values go into. A clone sends into the same channel, from any thread; the
+/// receiver sees the end once the last one is dropped.
+type Sender<T> = struct {
+	end: Arc<SendingEnd<T>>;
+};
+
+impl<T> Sender<T> where !lends_mut(T) {
+	/// Sends `value`, asleep while the channel is full; gives it back when the receiver is gone.
+	method& send(value: T) -> Result<(), T> {
+		let seen: usize = 0;
+		let sent = self.end.get().push(value, Parks::Thread(), &mut seen);
+		if sent is Ok {
+			return Result::Ok(());
+		}
+		let unsent = sent as Err;
+		while unsent is Full {
+			futex_sleep(&volatile self.end.get().channel.view().freed, seen);
+			sent = self.end.get().push(unsent.back(), Parks::Thread(), &mut seen);
+			if sent is Ok {
+				return Result::Ok(());
+			}
+			unsent = sent as Err;
+		}
+		Result::Err(unsent.back())
+	}
+
+	/// Sends `value` if there is room now, or gives it back saying why not.
+	method& try_send(value: T) -> Result<(), Unsent<T>> {
+		let seen: usize = 0;
+		self.end.get().push(value, Parks::Nobody(), &mut seen)
+	}
+
+	/// This sender for a task that waits on a reactor instead of a thread that sleeps.
+	method outgoing() -> Result<Outgoing<T>, IoError> {
+		Result::Ok(Outgoing<T>::new(self, Event::new()?))
+	}
+}
+
+impl<T> Clone for Sender<T> where !lends_mut(T) {
+	method& clone() -> Self {
+		Self { end: self.end.clone() }
+	}
+}

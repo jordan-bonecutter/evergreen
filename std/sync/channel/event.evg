@@ -1,0 +1,36 @@
+use platform::eventfd::NON_BLOCKING_CLOSED_ON_EXEC;
+use platform::eventfd::eventfd2;
+use platform::system::close;
+use platform::system::write;
+use std::io::io_error::IoError;
+use std::result::Result;
+
+/// A descriptor any thread can make ready, for a reactor to watch. Its count is never read back:
+/// a reactor watches for edges, and each `ring` is one.
+type Event = struct {
+	descriptor: isize;
+} where {
+	fact open = self.descriptor >= 0;
+};
+
+impl Event {
+	fn new() -> Result<Event, IoError> {
+		let descriptor = eventfd2(0, NON_BLOCKING_CLOSED_ON_EXEC);
+		if descriptor < 0 {
+			return Result::Err(IoError::of(descriptor));
+		}
+		Result::Ok(Self { descriptor: descriptor })
+	}
+
+	/// Wakes the task that watches this event, on whichever thread its reactor waits.
+	method& ring() {
+		let one: array(u8, 8) = [1, 0, 0, 0, 0, 0, 0, 0];
+		write(self.descriptor, &one[0..8], 8);
+	}
+}
+
+impl Drop for Event {
+	method drop() {
+		close(self.descriptor);
+	}
+}

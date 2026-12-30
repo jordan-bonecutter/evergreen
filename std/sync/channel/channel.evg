@@ -1,0 +1,36 @@
+use std::sync::arc::Arc;
+use std::sync::channel::queue::Queue;
+use std::sync::channel::receiver::Receiver;
+use std::sync::channel::sender::Sender;
+use std::sync::channel::sending_end::SendingEnd;
+use std::sync::mutex::Mutex;
+
+/// What the ends of a channel share: its queue, and a word for each side that moves when the
+/// threads asleep on it are woken.
+///
+/// A value crosses under the queue's `Mutex`, so the ordering is that lock's: `unlock`'s
+/// `atomic_store` comes after the sender's writes, and the receiver's `compare_and_swap` that sees
+/// it reads them. Two receivers cannot be: `Receiver` has no `clone` and receives through a `&mut`.
+/// No wake is lost: an end that finds nothing to do says so and reads its word before it unlocks.
+/// Whoever changes the queue after that sees it waits, and moves the word before waking it, so
+/// `futex_sleep` on the old value returns; and an event rung before a reactor watches it is ready
+/// when it does. Values are dropped, and tasks and threads woken, with the queue unlocked. That a
+/// wake comes is argued here, not proven: a lost one would hang a program, never break it.
+type Channel<T> = struct {
+	queue: Mutex<Queue<T>>;
+	arrived: usize;
+	freed: usize;
+};
+
+impl<T> Channel<T> where !lends_mut(T) {
+	/// The two ends of a channel that holds up to `room` values.
+	fn bounded(room: usize) -> (Sender<T>, Receiver<T>) where room != 0 {
+		let shared = Arc<Self>::new(Self {
+			queue: Mutex<Queue<T>>::new(Queue<T>::new(room)),
+			arrived: 0,
+			freed: 0,
+		});
+		let end = Arc<SendingEnd<T>>::new(SendingEnd<T> { channel: shared.clone() });
+		(Sender<T> { end: end }, Receiver<T> { channel: shared })
+	}
+}

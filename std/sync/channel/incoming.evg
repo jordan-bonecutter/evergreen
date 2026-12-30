@@ -1,0 +1,50 @@
+use std::async::context::Context;
+use std::async::future::Future;
+use std::async::source::Source;
+use std::async::task::Task;
+use std::sync::arc::Arc;
+use std::sync::channel::event::Event;
+use std::sync::channel::parks::Parks;
+use std::sync::channel::receiver::Receiver;
+
+/// A `Receiver` a task waits on: a future of the next value that goes on being one, so it stands
+/// in a `Race` turn after turn. It gives `None` once, when every sender is gone and all they sent
+/// was received, and is never ready after.
+type Incoming<T> = struct {
+	receiver: Receiver<T>;
+	event: Arc<Event>;
+	watcher: Option<Task>;
+	ended: bool;
+};
+
+impl<T> Incoming<T> where !lends_mut(T) {
+	fn new(receiver: Receiver<T>, event: Event) -> Self {
+		Self {
+			receiver: receiver,
+			event: Arc<Event>::new(event),
+			watcher: Option<Task>::None(),
+			ended: false,
+		}
+	}
+}
+
+impl<T> Future for Incoming<T> where !lends_mut(T) {
+	type Out = Option<T>;
+
+	mut method& poll(context: &mut Context) -> Option<Option<T>> {
+		if self.ended {
+			return Option::None();
+		}
+		let seen: usize = 0;
+		let pulled = self.receiver.pull(Parks::Task(self.event.clone()), &mut seen);
+		if pulled is Ok {
+			return Option::Some(Option<T>::Some(pulled as Ok));
+		}
+		if (pulled as Err) is Closed {
+			self.ended = true;
+			return Option::Some(Option<T>::None());
+		}
+		context.wake_on(Source(self.event.get().descriptor), &mut self.watcher);
+		Option::None()
+	}
+}

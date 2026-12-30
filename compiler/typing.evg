@@ -446,6 +446,35 @@ impl Typing {
 		self.seated(ty) && self.kind(self.sole(ty)) == TypeInfo::ARRAY
 	}
 
+	/// Whether a `ty` holds a `Volatile` in its own bytes, not behind a pointer.
+	mut method& guarded(ty: usize) -> bool {
+		let info = *self.evaluator.types.all.try_index(ty).or_panic();
+		let hidden = self.evaluator.unsealed(ty);
+		if hidden != 0 {
+			return self.guarded(hidden);
+		}
+		if info.wraps() {
+			return self.guarded(info.of);
+		}
+		if info.kind == TypeInfo::STRUCT {
+			let fields = self.evaluator.fields(ty, 0);
+			for i in 0..fields.count {
+				if self.guarded(self.evaluator.types.field(fields, i).ty) {
+					return true;
+				}
+			}
+		}
+		if info.kind != TypeInfo::UNION || info.volatile {
+			return info.kind == TypeInfo::UNION;
+		}
+		for i in 0..info.count {
+			if self.guarded(*self.evaluator.types.members.try_index(info.of + i).or_panic()) {
+				return true;
+			}
+		}
+		false
+	}
+
 	method& seated(ty: usize) -> bool {
 		let info = self.evaluator.types.all.try_index(ty).or_panic();
 		info.kind == TypeInfo::UNION && info.volatile
