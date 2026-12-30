@@ -1,0 +1,48 @@
+use std::async::block_on::block_on;
+use std::async::executor::Executor;
+use std::async::future::Future;
+use std::async::sleep::Sleep;
+use std::async::sleep::sleep;
+use std::async::virtual_time::VirtualTime;
+use std::time::duration::Nanoseconds;
+use std::time::instant::Instant;
+
+type News = pattern { Woke(u64), Told(String) };
+
+fn after(count: i64) -> Sleep {
+	sleep(Nanoseconds { count: count })
+}
+
+fn waking(count: i64) -> infer {
+	after(count).map(fn(woke: Instant) -> News { News::Woke(woke.nanoseconds) })
+}
+
+fn telling(name: String, count: i64) -> infer {
+	after(count)
+		.then(fn(woke: Instant) -> Sleep { after(1) })
+		.map(fn(woke: Instant) -> News { News::Told("{name} at {woke.nanoseconds}") })
+}
+
+/// Every task the program runs: each named by the function that makes it, none by its type.
+type Task = derive(Future) pattern { Wake(returnof(waking)), Tell(returnof(telling)) };
+
+/// One of two futures of one type, whatever they are.
+type Pick<A, B> = derive(Future) pattern { One(A), Other(B) };
+
+fn main() {
+	let tasks = Executor<Task, VirtualTime>::new(VirtualTime::new());
+	tasks.spawn(Task::Wake(waking(5)));
+	tasks.spawn(Task::Tell(telling("Ada", 2)));
+	tasks.spawn(Task::Tell(telling("Grace", 7)));
+	let news = tasks.next();
+	while news is Some {
+		match news as Some {
+			Woke(at) => print("woke at {at}\n"),
+			Told(text) => print("{text}\n"),
+		}
+		news = tasks.next();
+	}
+	let clock = VirtualTime::new();
+	let pick = Pick<Sleep, Sleep>::Other(after(3));
+	print("{block_on(pick, &mut clock).nanoseconds}\n");
+}

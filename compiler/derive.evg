@@ -150,7 +150,62 @@ fn failed(tree: &mut Tree, error: usize, at: usize) -> usize {
 	returned(tree, call1(tree, step(tree, result_type(tree, at), "Err", at), error, at), at)
 }
 
+fn waiting(tree: &mut Tree, item: str, at: usize) -> usize {
+	let root = tree.named("core::std", at);
+	step(tree, step(tree, step(tree, root, "async", at), "future", at), item, at)
+}
+
 impl Derive {
+	/// The items a marker's `wanted` trait asks for: its one member, and for `Future` the type it
+	/// gives as well.
+	mut method& items(tree: &mut Tree, wanted: str) -> Vec<usize> {
+		let items = Vec<usize>::new();
+		if wanted == "Future" {
+			let at = self.at;
+			let out = self.out(tree);
+			items.push(
+				tree.add(Node {
+					kind: CONST,
+					at: at,
+					payload: Let {
+						name: "Out",
+						annotation: NONE,
+						value: out,
+						code: Symbol::of("Out").code,
+					},
+				})
+			);
+		}
+		items.push(self.member(tree, wanted));
+		items
+	}
+
+	/// What a pattern of futures gives: what its first does, which the others must too.
+	mut method& out(tree: &mut Tree) -> usize {
+		let first = *self.parts.try_index(0).or_panic();
+		let given = waiting(tree, "given_by", first.at);
+		helper(tree, given, &first, first.at)
+	}
+
+	/// The poll of whichever future the pattern holds.
+	mut method& polled(tree: &mut Tree) -> usize {
+		let first = *self.parts.try_index(0).or_panic();
+		let values = Vec<usize>::new();
+		for i in 0..self.parts.len {
+			let part = self.parts[i];
+			let at = part.at;
+			let asked = Vec<usize>::new();
+			asked.push(part.ty);
+			asked.push(text(tree, part.name, at));
+			asked.push(first.ty);
+			asked.push(text(tree, first.name, at));
+			let poll = call(tree, waiting(tree, "polling", at), &asked, at);
+			let held = self.payload(tree, "self", &part);
+			values.push(call2(tree, poll, held, tree.named("context", at), at));
+		}
+		self.arms(tree, &values)
+	}
+
 	/// The member a marker's `wanted` trait asks for, a method in the trait's `impl`.
 	mut method& member(tree: &mut Tree, wanted: str) -> usize {
 		let at = self.at;
@@ -175,6 +230,21 @@ impl Derive {
 			parameters.push(own(tree, at));
 			result = tree.named("core::u64", at);
 			body = self.hashed(tree);
+		} else if wanted == "Future" {
+			name = "poll";
+			let whole = tree.named("Self", at);
+			parameters.push(tree.bound("self", tree.lent(whole, true, at), at));
+			let root = tree.named("core::std", at);
+			let context = step(
+				tree,
+				step(tree, step(tree, root, "async", at), "context", at),
+				"Context",
+				at,
+			);
+			parameters.push(tree.bound("context", tree.lent(context, true, at), at));
+			let out = self.out(tree);
+			result = call1(tree, library(tree, "option", "Option", at), out, at);
+			body = self.polled(tree);
 		} else if wanted == "Serialize" {
 			name = "serialize";
 			parameters.push(own(tree, at));
@@ -223,6 +293,9 @@ impl Derive {
 		}
 		if wanted == "Hash" {
 			return operation(tree, "hash", "Hash", at);
+		}
+		if wanted == "Future" {
+			return waiting(tree, "Future", at);
 		}
 		if wanted == "Serialize" {
 			return serde(tree, "serialize", "Serialize", at);
@@ -632,4 +705,5 @@ fn derivable(name: str) -> bool {
 		|| name == "Hash"
 		|| name == "Serialize"
 		|| name == "Deserialize"
+		|| name == "Future"
 }

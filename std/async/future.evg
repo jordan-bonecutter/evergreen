@@ -58,3 +58,40 @@ trait Future {
 		Timeout<Self> { inner: self, span: span, until: Option<Instant>::None() }
 	}
 }
+
+/// What a pattern with `derive(Future)` gives: what `T`, the future its first variant `variant`
+/// holds, does.
+ideal fn given_by(T: type, variant: list(Byte)) -> type {
+	if !implements(T, Future) {
+		fail(
+			"`derive(Future)`: the variant `",
+			variant,
+			"` holds a `",
+			T,
+			"`, which is not a `Future`",
+		);
+	}
+	T::Out
+}
+
+/// How `derive(Future)` polls the `T` the variant `variant` holds, which must give what `First`,
+/// held by the variant `first`, does: a pattern of futures is one future, of one type.
+ideal fn polling(T: type, variant: list(Byte), First: type, first: list(Byte)) -> fn(
+	&mut T,
+	&mut Context,
+) -> Option<given_by(T, variant)> {
+	if given_by(T, variant) != given_by(First, first) {
+		fail(
+			"`derive(Future)`: the variant `",
+			variant,
+			"` gives a `",
+			T::Out,
+			"` and `",
+			first,
+			"` a `",
+			First::Out,
+			"`; `map` them to one type",
+		);
+	}
+	fn(future: &mut T, context: &mut Context) -> Option<T::Out> { future.poll(context) }
+}
