@@ -8,7 +8,7 @@ use std::async::step::Step;
 use std::io::buf_reader::BufReader;
 use std::epoll::accept::Accept;
 use std::epoll::accept::accept;
-use std::epoll::Epoll;
+use std::async::system_reactor::SystemReactor;
 use std::epoll::fill::fill;
 use std::epoll::listener::Listener;
 use std::epoll::stream::Stream;
@@ -50,10 +50,10 @@ fn echo(stream: Stream, by_hand: bool) -> infer {
 
 fn serve<E: Future, F: Copy + Call<(Stream, bool), E>>(
 	listener: Listener,
-	reactor: Epoll,
+	reactor: SystemReactor,
 	echo: F,
 ) {
-	let executor = Executor<Either<Accept, E>, Epoll>::new(reactor);
+	let executor = Executor<Either<Accept, E>, SystemReactor>::new(reactor);
 	let accepted: usize = 0;
 	executor.spawn(Either<Accept, E>::Left(accept(listener)));
 	let event = executor.next();
@@ -73,7 +73,7 @@ fn serve<E: Future, F: Copy + Call<(Stream, bool), E>>(
 
 fn main() {
 	let bound = Listener::bind(SocketAddrV4::loopback(0));
-	let reactor = Epoll::new();
+	let reactor = SystemReactor::new();
 	if bound is Err || reactor is Err {
 		panic("cannot listen");
 	}
