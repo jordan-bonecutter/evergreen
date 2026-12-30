@@ -3555,7 +3555,7 @@ impl Evaluator {
 		if shared is Some {
 			return shared as Some;
 		}
-		if name.starts_with(CORE) {
+		if name.starts_with(CORE) && name != NAME_KIND {
 			return self.lookup(0, name.after(CORE.len), at);
 		}
 		let builtin = self.builtins.get(&name);
@@ -4784,7 +4784,7 @@ impl Evaluator {
 	/// `template` takes a literal's text and holes as they are written, alternating text and hole
 	/// names from text, so `"{name} is not {wanted}"` is `["", "name", " is not ", "wanted", ""]`,
 	/// and so does a `template` inside a list or tuple a parameter declares, written as a literal
-	/// there; the others are evaluated.
+	/// there; one declared `name` takes the identifier written there; the others are evaluated.
 	mut method& templated_arguments(
 		declared: Declaration,
 		home: usize,
@@ -4815,6 +4815,9 @@ impl Evaluator {
 				return self.template(node);
 			}
 			return self.argument(node, scope);
+		}
+		if shape.kind == NAME && Named::of(&shape).name == NAME_KIND {
+			return self.unquoted(node);
 		}
 		if !self.holds_template(wanted) && !self.holds_tuple(wanted) {
 			return self.argument(node, scope);
@@ -4869,11 +4872,11 @@ impl Evaluator {
 			&& self.holds_tuple(self.binding(Call::of(&found).arguments, 0).value)
 	}
 
-	/// Whether the type written at `node` names `template` inside it.
+	/// Whether the type written at `node` names `template` or `name` inside it.
 	method& holds_template(node: usize) -> bool {
 		let found = *self.tree.nodes.try_index(node).or_panic();
 		if found.kind == NAME {
-			return Named::of(&found).name == "template";
+			return Named::of(&found).name == "template" || Named::of(&found).name == NAME_KIND;
 		}
 		let parts = if found.kind == CALL {
 			Call::of(&found).arguments
@@ -4888,6 +4891,26 @@ impl Evaluator {
 			}
 		}
 		false
+	}
+
+	/// The identifier written at `node`, held as its text: what a `name` parameter takes. It is the
+	/// name itself and never what a local of that name holds, so a name that is data is given to a
+	/// `list(Byte)` parameter.
+	mut method& unquoted(node: usize) -> Value {
+		let found = *self.tree.nodes.try_index(node).or_panic();
+		if found.kind == NAME {
+			return self.list_of(Named::of(&found).name);
+		}
+		if found.kind == TEXT {
+			return self.error(
+				self.at(node),
+				"a `name` is written without quotes: `{Text::of(&found).bytes}`, not \"{Text::of(&found).bytes}\"",
+			);
+		}
+		self.error(
+			self.at(node),
+			"a `name` is one identifier, as in `input`; a name worked out by ideal code goes to a `list(Byte)` parameter",
+		)
 	}
 
 	/// A literal held as a template: its pieces of text and the names in its holes, in turn.

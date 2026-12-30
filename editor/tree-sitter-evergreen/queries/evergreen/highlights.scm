@@ -28,6 +28,25 @@
 ((identifier) @variable.builtin
   (#any-of? @variable.builtin "self" "result"))
 
+; The kind of an ideal fn's parameter that takes an unquoted identifier, alone or in a list or
+; tuple; anywhere else `name` is a plain name.
+(parameter
+  type: (identifier) @type.builtin
+  (#eq? @type.builtin "name"))
+
+(parameter
+  type: (_
+    (arguments
+      (identifier) @type.builtin
+      (#eq? @type.builtin "name"))))
+
+(parameter
+  type: (_
+    (arguments
+      (tuple_expression
+        (identifier) @type.builtin
+        (#eq? @type.builtin "name")))))
+
 (field_identifier) @variable.member
 
 (parameter

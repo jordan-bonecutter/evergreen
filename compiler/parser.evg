@@ -1984,7 +1984,11 @@ impl Parser {
 		}
 		while !self.eat(")") {
 			let first = self.at;
-			parameters.push(self.parameter());
+			let parameter = self.parameter();
+			if ideal {
+				self.kinded(Binding::of(&self.tree.expect(parameter, BINDING)).value);
+			}
+			parameters.push(parameter);
 			self.marks.mark(Marks::ELEMENT, first, self.at, 0);
 			if !self.is(")") {
 				self.expect(",");
@@ -2254,6 +2258,28 @@ impl Parser {
 				callee.at,
 				"an `array_head` in a signature or a field says how many items it has: `array_head(T, n: ideal len)`",
 			);
+		}
+	}
+
+	/// Spells the kind `name` in an ideal fn's parameter type `annotation`, alone or inside a list
+	/// or tuple, as `NAME_KIND`.
+	mut method& kinded(annotation: usize) {
+		let node = *self.tree.nodes.try_index(annotation).or_panic();
+		if node.kind == NAME && Named::of(&node).name == "name" {
+			let kind = self.tree.named(NAME_KIND, node.at);
+			*self.tree.nodes.try_index(annotation).or_panic() = *self.tree.nodes
+				.try_index(kind)
+				.or_panic();
+		}
+		let parts = if node.kind == CALL {
+			Call::of(&node).arguments
+		} else if node.kind == LITERAL {
+			Literal::of(&node).fields
+		} else {
+			Tree::EMPTY
+		};
+		for i in 0..self.tree.count(parts) {
+			self.kinded(Binding::of(&self.tree.expect(self.tree.item(parts, i), BINDING)).value);
 		}
 	}
 

@@ -33,6 +33,15 @@ ideal fn larger(T: type) -> fn {
 }
 ```
 
+A parameter declared `name` takes an identifier written without quotes, to
+name something new: with `ideal fn Single(field: name, T: type) -> type`,
+`Single(port, u16)` hands `field` the text `port`. The word written is always
+the name itself, never what a local of that name holds, and anything but one
+identifier is refused. Inside, it is a `list(Byte)`, which the builders below
+take as a field's, variant's or local's name; a name worked out by ideal code
+goes to a parameter declared `list(Byte)`. `list((name, type))` takes
+`[(width, u32), (height, u32)]`.
+
 An `ideal fn`'s `where` is evaluated at each application, and one that is
 false is an error there: `ideal fn Small(T: type) -> type where size_of(T) <= 8`.
 
