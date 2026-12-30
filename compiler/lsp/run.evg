@@ -1,3 +1,4 @@
+use lsp::diagnose::diagnose;
 use lsp::documents::Documents;
 use lsp::location::Location;
 use lsp::report::Report;
@@ -35,6 +36,20 @@ impl Run {
 			}
 		}
 		false
+	}
+
+	/// Checks the root the run is at, past the places it already reported, writing what is found
+	/// to standard error.
+	method& check() {
+		let root = self.roots.try_index(self.at).or_panic();
+		let spots = Vec<Location>::new();
+		for i in 0..self.reports.len {
+			spots.push(self.reports[i].location);
+		}
+		if root.kind == Root::LIBRARY || root.library_file() {
+			spots = self.passed_over.clone();
+		}
+		diagnose(root, &self.snapshot, &spots, &self.skips, Option<Location>::None());
 	}
 
 	/// Adds `report` on the root being checked and, when it stopped in a file the editor does

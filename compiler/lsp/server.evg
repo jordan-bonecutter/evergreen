@@ -9,7 +9,6 @@ use lsp::channel::notice;
 use lsp::channel::reply;
 use lsp::channel::send;
 use lsp::child::Child;
-use lsp::diagnose::diagnose;
 use lsp::discovery::tell_roots;
 use lsp::documents::Documents;
 use lsp::draining::Draining;
@@ -165,8 +164,7 @@ impl Server {
 		if id is None {
 			return;
 		}
-		let child = Child::start();
-		if child.is_inside() {
+		let child = Child::start(fn() {
 			let request = Request {
 				method: name,
 				message: message,
@@ -175,8 +173,7 @@ impl Server {
 				verdicts: &self.verdicts,
 			};
 			eprint("{encode(&request.answer())}");
-			exit(0);
-		}
+		});
 		self.waits.answers.push(Answering { id: (id as Some).clone(), draining: drain(child) });
 	}
 
@@ -286,11 +283,9 @@ impl Server {
 
 	/// Forks a child telling which roots the run's files belong to.
 	mut method& find(run: Run) {
-		let child = Child::start();
-		if child.is_inside() {
+		let child = Child::start(fn() {
 			tell_roots(&run.focuses, &run.snapshot, run.roots.len != 0);
-			exit(0);
-		}
+		});
 		self.watch(run, child);
 	}
 
@@ -310,19 +305,9 @@ impl Server {
 			self.find(run);
 			return;
 		}
-		let root = run.roots.try_index(run.at) as Some;
-		let child = Child::start();
-		if child.is_inside() {
-			let spots = Vec<Location>::new();
-			for i in 0..run.reports.len {
-				spots.push(run.reports[i].location);
-			}
-			if root.kind == Root::LIBRARY || root.library_file() {
-				spots = run.passed_over.clone();
-			}
-			diagnose(root, &run.snapshot, &spots, &run.skips, Option<Location>::None());
-			exit(0);
-		}
+		let child = Child::start(fn() {
+			run.check();
+		});
 		self.watch(run, child);
 	}
 
