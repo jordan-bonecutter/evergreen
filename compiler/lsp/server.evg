@@ -11,7 +11,6 @@ use lsp::channel::send;
 use lsp::child::CHECK_MEMORY;
 use lsp::child::Child;
 use lsp::child::REQUEST_MEMORY;
-use lsp::diagnose::diagnose;
 use lsp::discovery::tell_roots;
 use lsp::documents::Documents;
 use lsp::draining::Draining;
@@ -213,8 +212,7 @@ impl Server {
 				continue;
 			}
 			hovers += if hover { 1 } else { 0 };
-			let child = Child::start(REQUEST_MEMORY);
-			if child.is_inside() {
+			let child = Child::start(REQUEST_MEMORY, fn() {
 				let request = Request {
 					method: text_at(&message, "method"),
 					message: &message,
@@ -223,8 +221,7 @@ impl Server {
 					verdicts: &self.verdicts,
 				};
 				eprint("{encode(&request.answer())}");
-				exit(0);
-			}
+			});
 			let id = at(&message, "id").or_panic().clone();
 			self.waits.answers.push(Answering { id: id, hover: hover, draining: drain(child) });
 		}
@@ -383,11 +380,9 @@ impl Server {
 
 	/// Forks a child telling which roots the run's files belong to.
 	mut method& find(run: Run) {
-		let child = Child::start(CHECK_MEMORY);
-		if child.is_inside() {
+		let child = Child::start(CHECK_MEMORY, fn() {
 			tell_roots(&run.focuses, &run.snapshot, run.roots.len != 0);
-			exit(0);
-		}
+		});
 		self.watch(run, child);
 	}
 
@@ -407,26 +402,17 @@ impl Server {
 			self.find(run);
 			return;
 		}
-		let root = run.roots.try_index(run.at) as Some;
-		if root.kind == Root::LIBRARY && !self.quiet() {
+		let library = (run.roots.try_index(run.at) as Some).kind == Root::LIBRARY;
+		if library && !self.quiet() {
 			self.park(run);
 			return;
 		}
-		let child = Child::start(CHECK_MEMORY);
-		if child.is_inside() {
-			if root.kind == Root::LIBRARY {
+		let child = Child::start(CHECK_MEMORY, fn() {
+			if library {
 				give_way(LIBRARY_NICE);
 			}
-			let spots = Vec<Location>::new();
-			for i in 0..run.reports.len {
-				spots.push(run.reports[i].location);
-			}
-			if root.kind == Root::LIBRARY || root.library_file() {
-				spots = run.passed_over.clone();
-			}
-			diagnose(root, &run.snapshot, &spots, &run.skips, Option<Location>::None());
-			exit(0);
-		}
+			run.check();
+		});
 		self.watch(run, child);
 	}
 

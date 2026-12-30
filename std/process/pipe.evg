@@ -1,14 +1,31 @@
+use platform::epoll::NON_BLOCKING;
+use platform::epoll::SET_STATUS;
+use platform::epoll::fcntl;
 use platform::system::close;
 use platform::system::read_bytes;
 use std::io::io_error::IoError;
 use std::io::read::Read;
 use std::result::Result;
 
+/// The end of a pipe that is read.
 type Pipe = struct {
 	descriptor: isize;
 } where {
 	fact open = self.descriptor >= 0;
 };
+
+impl Pipe {
+	/// Makes a read of the empty pipe an `Err` whose `would_block()` is true, for a reactor to
+	/// watch, rather than a wait.
+	method& without_waiting() -> Option<IoError> {
+		IoError::check(fcntl(self.descriptor, SET_STATUS, NON_BLOCKING))
+	}
+
+	/// The descriptor, handed to an owner that closes it itself; nothing closes it here.
+	method released() -> isize ensures result >= 0 {
+		self.descriptor
+	}
+}
 
 impl Close for Pipe {
 	type Fault = IoError;

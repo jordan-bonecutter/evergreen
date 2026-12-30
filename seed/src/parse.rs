@@ -1,14 +1,21 @@
+use std::path::Path;
 use std::rc::Rc;
 
 use crate::ast::{Arg, Binary, Block, Body, Expr, ExprKind, FnBody, FnDecl, Item, Piece, Stmt, StmtKind, Unary};
 use crate::fault::{Res, Span, fail};
 use crate::lex::{Part, Tok, Token};
 
+pub struct Target {
+    pub machine: String,
+    pub platform: String,
+}
+
 pub struct Parser {
     tokens: Vec<Token>,
     at: usize,
     angled: bool,
     erased: Vec<String>,
+    target: Rc<Target>,
 }
 
 const LEVELS: [&[(&str, Binary)]; 10] = [
@@ -30,8 +37,8 @@ const FACTORS: &[(&str, Binary)] = &[("*", Binary::Mul), ("/", Binary::Div), ("%
 
 const COMPOUND: [(&str, Binary); 5] = [("+=", Binary::Add), ("-=", Binary::Sub), ("*=", Binary::Mul), ("/=", Binary::Div), ("%=", Binary::Rem)];
 
-pub fn parse(tokens: Vec<Token>) -> Res<Vec<Rc<Item>>> {
-    let mut parser = Parser { tokens, at: 0, angled: false, erased: Vec::new() };
+pub fn parse(tokens: Vec<Token>, target: Rc<Target>) -> Res<Vec<Rc<Item>>> {
+    let mut parser = Parser { tokens, at: 0, angled: false, erased: Vec::new(), target };
     let mut items = Vec::new();
     while parser.peek() != &Tok::End {
         parser.erased.clear();
@@ -258,7 +265,39 @@ impl Parser {
         self.function(false, Some(receiver), span)
     }
 
+    fn condition(&mut self) -> Res<bool> {
+        let key = self.ident()?;
+        if self.eat("=") {
+            let Tok::Str(value) = self.peek().clone() else { return fail(self.span(), format!("expected a string, found {}", self.shown())) };
+            self.at += 1;
+            let target = if key == "machine" { &self.target.machine } else { &self.target.platform };
+            return Ok(Path::new(target).starts_with(String::from_utf8_lossy(&value).as_ref()));
+        }
+        self.expect("(")?;
+        let mut held = Vec::new();
+        while !self.eat(")") {
+            held.push(self.condition()?);
+            if !self.is(")") {
+                self.expect(",")?;
+            }
+        }
+        Ok(match key.as_str() {
+            "any" => held.contains(&true),
+            "all" => !held.contains(&false),
+            _ => !held.contains(&true),
+        })
+    }
+
     fn item(&mut self, member: bool) -> Res<Option<Rc<Item>>> {
+        if self.is("#") && matches!(self.ahead(2), Tok::Ident(name) if name == "cfg") {
+            self.at += 3;
+            self.expect("(")?;
+            let kept = self.condition()?;
+            self.expect(")")?;
+            self.expect("]")?;
+            let item = self.item(member)?;
+            return Ok(item.filter(|_| kept));
+        }
         let span = self.span();
         if self.eat_word("use") {
             let mut path = vec![self.ident()?];
@@ -824,7 +863,7 @@ impl Parser {
                 let piece = |part| match part {
                     Part::Text(text) => Ok(Piece::Text(Rc::new(text))),
                     Part::Hole(tokens) => {
-                        let mut parser = Parser { tokens, at: 0, angled: false, erased: Vec::new() };
+                        let mut parser = Parser { tokens, at: 0, angled: false, erased: Vec::new(), target: self.target.clone() };
                         let hole = parser.expr()?;
                         if parser.peek() == &Tok::End { Ok(Piece::Hole(hole)) } else { fail(parser.span(), format!("expected `}}`, found {}", parser.shown())) }
                     }

@@ -1,7 +1,4 @@
-use platform::system::exit;
-use platform::system::fork;
 use platform::system::make_directory;
-use platform::system::wait4;
 use std::fs::append_file;
 use std::fs::file_size;
 use std::fs::list_directory;
@@ -20,6 +17,9 @@ use std::net::dns::resolve;
 use std::net::socket_addr_v4::SocketAddrV4;
 use std::net::tcp_listener::TcpListener;
 use std::net::tcp_stream::TcpStream;
+use std::process::Fork;
+use std::process::Snapshot;
+use std::process::fork;
 use std::io::read::Read;
 use std::time::duration::Nanoseconds;
 use std::time::instant::Instant;
@@ -272,30 +272,37 @@ fn injected(address: SocketAddrV4) {
 
 fn headers(address: SocketAddrV4, listener: &TcpListener) {
 	injected(address);
-	let child = fork();
-	if child == 0 {
-		let extra = Headers::new();
-		extra.add("Host", "example.test");
-		extra.add("Range", "bytes=5-");
-		extra.add("Accept", "text/plain");
-		let fetched = ask("GET", "http://{address}/file".as_str(), &extra, "");
-		if fetched is Err {
-			print("the request failed: {fetched as Err}\n");
-			exit(1);
+	match fork().expect("a process for the client") {
+		Child(snapshot) => requested(address, snapshot),
+		Parent(copy) => {
+			answered(listener);
+			print("the client left with {copy.wait().expect("the client is waited for")}\n");
 		}
-		let response = fetched as Ok;
-		print("{response.status} {response.reason}, the server saw:\n{response.body}");
-		exit(0);
 	}
+}
+
+fn requested(address: SocketAddrV4, snapshot: Snapshot) -> never {
+	let extra = Headers::new();
+	extra.add("Host", "example.test");
+	extra.add("Range", "bytes=5-");
+	extra.add("Accept", "text/plain");
+	let fetched = ask("GET", "http://{address}/file".as_str(), &extra, "");
+	if fetched is Err {
+		print("the request failed: {fetched as Err}\n");
+		snapshot.exit(1);
+	}
+	let response = fetched as Ok;
+	print("{response.status} {response.reason}, the server saw:\n{response.body}");
+	snapshot.exit(0)
+}
+
+fn answered(listener: &TcpListener) {
 	let stream = listener.accept().expect("the forked client's connection is accepted");
 	let seen = head(&mut stream);
 	stream.write(
 		"HTTP/1.1 206 Partial Content\r\nContent-Length: {seen.len()}\r\n\r\n{seen}".as_str()
 	);
 	stream.close().expect("the stream answering the forked client closes");
-	let status: i32 = 0;
-	wait4(child, &mut status, 0, 0);
-	print("the client left with {status >> 8}\n");
 }
 
 fn main() {

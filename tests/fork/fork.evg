@@ -1,0 +1,130 @@
+use std::io::print;
+use std::io::read::Read;
+use std::io::write::Write;
+use std::process::Fork;
+use std::process::Pipe;
+use std::process::PipeEnds;
+use std::process::PipeWriter;
+use std::process::fork;
+
+fn gathered(pipe: Pipe) -> String {
+	let into = String::new();
+	let room: array(u8, 4096) = [0; 4096];
+	while true {
+		let count = pipe.read(&mut room[0..4096], 4096).expect("the pipe reads").min(4096);
+		if count == 0 {
+			break;
+		}
+		into.push_str(str { data: &room[0..count], len: count });
+	}
+	pipe.close().expect("the end read closes");
+	into
+}
+
+fn piped() -> PipeEnds {
+	PipeEnds::new().expect("a pipe")
+}
+
+fn read(ends: PipeEnds) -> String {
+	gathered(ends.reading().expect("the end to read is kept"))
+}
+
+fn write(ends: PipeEnds) -> PipeWriter {
+	ends.writing().expect("the end to write is kept")
+}
+
+/// The copy keeps the numbers as they were when it was made, though the parent changes them
+/// before the copy reads them.
+fn snapshot() {
+	let numbers = Vec<u64>::from_array([1, 2, 3]);
+	let told = piped();
+	let start = piped();
+	match fork().expect("a copy") {
+		Child(snapshot) => {
+			read(start);
+			write(told).into_stdout().expect("the pipe becomes standard output");
+			print("{numbers[0]} {numbers[1]} {numbers[2]}");
+			snapshot.exit(0)
+		}
+		Parent(copy) => {
+			numbers[0] = 100;
+			write(start).close().expect("the copy may start");
+			print("the copy still sees {read(told)}, the parent {numbers[0]}\n");
+			print("it ended with {copy.wait().expect("the copy is reaped")}\n");
+		}
+	}
+}
+
+fn panicking() {
+	let told = piped();
+	match fork().expect("a copy") {
+		Child(snapshot) => {
+			write(told).into_stderr().expect("the pipe becomes standard error");
+			panic("only the copy");
+		}
+		Parent(copy) => {
+			print("the copy said {read(told).as_str().trim()}\n");
+			let ended = copy.wait().expect("the copy is reaped");
+			print("it ended with {ended}, succeeded {ended.succeeded()}\n");
+		}
+	}
+}
+
+fn written() {
+	let told = piped();
+	match fork().expect("a copy") {
+		Child(snapshot) => {
+			let tell = write(told);
+			let failed = tell.write_all("bytes, no redirect");
+			tell.close().expect("the end written closes");
+			snapshot.exit(if failed is None { 0 } else { 1 })
+		}
+		Parent(copy) => {
+			print("written: {read(told)}\n");
+			print("succeeded {copy.wait().expect("the copy is reaped").succeeded()}\n");
+		}
+	}
+}
+
+/// A copy that waits forever is stopped; the pipe it waits on says it would block.
+fn killed() {
+	let ends = piped();
+	print("no waiting: {ends.reader.without_waiting() is None}\n");
+	match fork().expect("a copy") {
+		Child(snapshot) => {
+			while true {}
+		}
+		Parent(copy) => {
+			let room: array(u8, 16) = [0; 16];
+			let empty = ends.reader.read(&mut room[0..16], 16);
+			print("an empty pipe would block: {empty is Err && (empty as Err).would_block()}\n");
+			print("kill succeeds: {copy.kill() is None}\n");
+			print("it ended with {copy.wait().expect("the copy is reaped")}\n");
+		}
+	}
+	ends.close().expect("both ends close");
+}
+
+/// A copy let go of goes on, and still answers.
+fn abandoned() {
+	let told = piped();
+	match fork().expect("a copy") {
+		Child(snapshot) => {
+			write(told).into_stdout().expect("the pipe becomes standard output");
+			print("still here");
+			snapshot.exit(0)
+		}
+		Parent(copy) => {
+			copy.close().expect("the copy is let go");
+			print("abandoned: {read(told)}\n");
+		}
+	}
+}
+
+fn main() {
+	snapshot();
+	panicking();
+	written();
+	killed();
+	abandoned();
+}

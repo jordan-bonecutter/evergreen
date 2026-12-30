@@ -5,7 +5,7 @@ use std::rc::Rc;
 use crate::ast::{Arg, Binary, Block, Body, Expr, ExprKind, FnBody, FnDecl, Item, Piece, Stmt, StmtKind, Unary};
 use crate::fault::{Fault, Res, Span, fail};
 use crate::lex::lex;
-use crate::parse::parse;
+use crate::parse::{Target, parse};
 
 pub type ScopeId = u32;
 pub type TypeId = u32;
@@ -152,6 +152,7 @@ pub struct Eval {
     fn_ids: HashMap<(usize, ScopeId), FnId>,
     memo: HashMap<(FnId, Vec<Value>), Value>,
     roots: Roots,
+    target: Rc<Target>,
     chains: [Vec<PathBuf>; 2],
     flow: Flow,
 }
@@ -216,6 +217,7 @@ impl Eval {
             interned: HashMap::new(),
             fn_ids: HashMap::new(),
             memo: HashMap::new(),
+            target: Rc::new(Target { machine: roots.machine.clone(), platform: roots.platform.clone() }),
             roots,
             chains,
             flow: Flow::Next,
@@ -229,7 +231,7 @@ impl Eval {
         let text = std::fs::read_to_string(&path).map_err(|error| Fault::new(span, format!("cannot read {}: {error}", path.display())))?;
         let file = self.files.len() as u32;
         self.files.push((path.display().to_string(), text));
-        let items = parse(lex(file, &self.files[file as usize].1)?)?;
+        let items = parse(lex(file, &self.files[file as usize].1)?, self.target.clone())?;
         let scope = self.scope(None, &items);
         let declared = items.iter().filter(|item| !matches!(&***item, Item::Use { .. })).filter_map(|item| item.name().map(str::to_owned)).collect();
         let program = items.iter().any(|item| matches!(&**item, Item::Fn(decl) if decl.name == "main"));

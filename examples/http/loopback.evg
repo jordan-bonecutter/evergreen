@@ -1,11 +1,10 @@
-use platform::system::exit;
-use platform::system::fork;
-use platform::system::wait4;
 use std::io::buf_reader::BufReader;
 use std::io::io_error::IoError;
 use std::net::socket_addr_v4::SocketAddrV4;
 use std::net::tcp_listener::TcpListener;
 use std::net::tcp_stream::TcpStream;
+use std::process::Fork;
+use std::process::fork;
 use std::io::read::Read;
 use std::io::write::Write;
 
@@ -93,14 +92,14 @@ fn free_port() -> SocketAddrV4 {
 
 fn exchanged(listener: TcpListener) {
 	let address = listener.local_addr().or(SocketAddrV4::loopback(0));
-	let child = fork();
-	if child == 0 {
-		exit(client(address));
+	match fork().expect("a process for the client") {
+		Child(snapshot) => snapshot.exit(client(address)),
+		Parent(copy) => {
+			let served = serve(&listener);
+			let left = copy.wait().expect("the client is waited for");
+			print("served {served.into_usize()}, the client left with {left}\n");
+		}
 	}
-	let served = serve(&listener);
-	let status: i32 = 0;
-	wait4(child, &mut status, 0, 0);
-	print("served {served.into_usize()}, the client left with {status >> 8}\n");
 	match TcpStream::connect(free_port()) {
 		Ok(stream) => stream.close().expect("a stream to a closed port, had it connected, closes"),
 		Err(error) => print("a closed port refuses: {error}\n"),

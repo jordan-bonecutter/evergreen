@@ -1,0 +1,45 @@
+use std::io::io_error::IoError;
+use std::ops::close::abandon;
+use std::process::pipe::Pipe;
+use std::process::pipe_writer::PipeWriter;
+use std::result::Result;
+
+/// The two ends of one pipe: what `writer` is given, `reader` reads. Made before a `fork`, both
+/// ends are open in both processes, and a reader sees the end only once every writer is closed, so
+/// each process keeps one: `reading` in the one that reads, `writing` in the one that writes.
+type PipeEnds = struct {
+	reader: Pipe;
+	writer: PipeWriter;
+};
+
+impl PipeEnds {
+	/// A new pipe. Both ends close on `execve` and are above 2, so neither is mistaken for a
+	/// standard stream. Reading waits for bytes, unless `without_waiting`.
+	fn new() -> Result<Self, IoError> {
+		let made = ends()?;
+		Result::Ok(Self {
+			reader: Pipe { descriptor: made.reading },
+			writer: PipeWriter { descriptor: made.writing },
+		})
+	}
+
+	/// Keeps the end to read and closes the other.
+	method reading() -> Result<Pipe, IoError> {
+		let closed = self.writer.close();
+		if closed is Err {
+			abandon(self.reader);
+			return Result::Err(closed as Err);
+		}
+		Result::Ok(self.reader)
+	}
+
+	/// Keeps the end to write and closes the other.
+	method writing() -> Result<PipeWriter, IoError> {
+		let closed = self.reader.close();
+		if closed is Err {
+			abandon(self.writer);
+			return Result::Err(closed as Err);
+		}
+		Result::Ok(self.writer)
+	}
+}

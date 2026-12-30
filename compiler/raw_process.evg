@@ -1,0 +1,60 @@
+use evaluator::Evaluator;
+use roots::Roots;
+use value::Value;
+
+/// Refuses `found`, reached at `at` as `name`, when it is one of the platform's raw operations on
+/// processes and the file there is neither the platform's nor `std::process`'s.
+fn guard_process(evaluator: &Evaluator, found: Value, name: str, at: usize) {
+	let instead = surface_of(name);
+	if instead.len == 0 || at == 0 || !(found is Function) {
+		return;
+	}
+	let declaration = evaluator.functions.try_index(found as Function).or_panic().declaration;
+	let declared = evaluator.tree.declarations.try_index(declaration).or_panic().at;
+	let sources = &evaluator.modules.sources;
+	let roots = &evaluator.modules.roots;
+	let from = sources.file_at(at).path;
+	if roots.below("platforms", sources.file_at(declared).path) is None
+		|| within(roots, "platforms", "", from)
+		|| within(roots, "std", "process/", from)
+	{
+		return;
+	}
+	evaluator.fail(
+		at,
+		"`{name}` is the platform's raw operation, and processes are made through `std::process`: use {instead}",
+	);
+}
+
+/// Whether `path` is under `folder` of a root's `top` or, when a library is being checked, under
+/// that folder of whatever checkout it is in, which need not be a root.
+fn within(roots: &Roots, top: str, folder: str, path: str) -> bool {
+	let below = roots.below(top, path);
+	if below is Some {
+		return (below as Some).starts_with(folder);
+	}
+	roots.library && "/{path}".as_str().find_str("/{top}/{folder}".as_str()) is Some
+}
+
+/// What `std::process` has in place of the raw operation `name`; empty for any other name.
+fn surface_of(name: str) -> str {
+	if name == "fork" {
+		return "`std::process::fork()`, whose `Forked` must be waited for and whose copy must end";
+	}
+	if name == "pipe2" {
+		return "`PipeEnds::new()`, whose two ends must be closed";
+	}
+	if name == "dup2" {
+		return "`into_stdout()` or `into_stderr()` on a `PipeWriter`";
+	}
+	if name == "wait4" {
+		return "`wait()` on the `Child` a `Command` spawned or the `Forked` a `fork()` gave";
+	}
+	if name == "kill" {
+		return "`kill()` on the `Child` a `Command` spawned or the `Forked` a `fork()` gave";
+	}
+	if name == "execve" {
+		return "`Command::new(program).spawn()`";
+	}
+	""
+}

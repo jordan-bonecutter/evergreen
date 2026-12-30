@@ -44,6 +44,7 @@ use parser::Parser;
 use path::join;
 use path::parent;
 use placed::Placed;
+use raw_process::guard_process;
 use remembered::Remembered;
 use roots::Roots;
 use scopes::Scopes;
@@ -1410,6 +1411,7 @@ impl Evaluator {
 			}
 			let found = self.member(target, name, at);
 			if found is Some {
+				guard_process(self, found as Some, name, at);
 				return found;
 			}
 		}
@@ -1630,6 +1632,7 @@ impl Evaluator {
 		if found is None {
 			return self.error(at, self.unoffered(value, name));
 		}
+		guard_process(self, found as Some, name, at);
 		found as Some
 	}
 
@@ -3279,6 +3282,16 @@ impl Evaluator {
 		} else {
 			Option::None()
 		}
+	}
+
+	/// Whether `function` is the `drop` a pattern's parser wrote for a pattern that must be closed,
+	/// which nothing calls.
+	mut method& closed_instead(function: usize) -> bool {
+		if !self.patterned(Value::Function(function)) {
+			return false;
+		}
+		let signature = self.signature(function);
+		signature.parameters.count == 1 && self.closable(self.parameter(signature, 0))
 	}
 
 	/// Whether a `ty` implements `Close`, so it has no implicit end.
