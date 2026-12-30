@@ -8391,6 +8391,7 @@ impl Lowering {
 					"`{self.typing.name(callee.id())}` gives code, and what it is given here is known only when the program runs",
 				);
 			}
+			self.replaced_among(call);
 			let value = self.expanded(made.id(), expected, at);
 			self.arms = arms;
 			return value;
@@ -8414,6 +8415,18 @@ impl Lowering {
 			self.draft.ghost = false;
 		}
 		given
+	}
+
+	/// Forgets whether each node of the arguments of `call` mentions a local: what a call expands to
+	/// may put them where there are others, a hole or an arm's name.
+	mut method& replaced_among(call: Call) {
+		let last = call.callee;
+		for i in 0..self.typing.evaluator.tree.count(call.arguments) {
+			last = last.max(self.typing.evaluator.binding(call.arguments, i).value);
+		}
+		for node in call.callee + 1..(last + 1).min(self.mentions.len) {
+			*self.mentions.try_index(node).or_panic() = UNSEEN;
+		}
 	}
 
 	/// Tells ideal code of the place a call it expands is written: whether the call given the
@@ -9209,9 +9222,6 @@ impl Lowering {
 		}
 		if !pieces {
 			let known = self.ideal(node);
-			if known is Some && (known as Some) is Code {
-				return self.expanded((known as Some).id(), expected, at);
-			}
 			if known is Some && self.draft.ghost {
 				if (known as Some) is Function {
 					return self.constant(self.typing.evaluator.plain(known as Some, at), at);
