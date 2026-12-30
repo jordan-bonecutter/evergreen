@@ -24,6 +24,7 @@ use lsp::progress::Progress;
 use lsp::progress_token::ProgressToken;
 use lsp::published::Published;
 use lsp::reading::INPUT;
+use lsp::reading::Reading;
 use lsp::reading::reading;
 use lsp::refusal::Refusal;
 use lsp::refused::Refused;
@@ -39,7 +40,6 @@ use lsp::uri::uri_of;
 use lsp::verdict::Verdict;
 use lsp::verdict::agreed;
 use lsp::verdict::leading;
-use lsp::waits::Waits;
 use main::options::default_homes;
 use platform::child_bounds::give_way;
 use platform::epoll::NON_BLOCKING;
@@ -48,11 +48,11 @@ use platform::epoll::fcntl;
 use platform::system::exit;
 use platform::system::monotonic;
 use std::async::any_of::AnyOf;
-use std::async::block_on::drive;
 use std::async::future::Future;
+use std::async::select::select;
 use std::async::sleep::Sleep;
 use std::async::sleep::sleep;
-use std::epoll::Epoll;
+use std::async::system_reactor::SystemReactor;
 use std::json::parser::parse;
 use std::json::serde::data_of;
 use std::json::serde::encode;
@@ -81,7 +81,10 @@ const MOST_REPORTS = 16;
 const PROGRESS = "evergreen/check";
 
 type Server = struct {
-	waits: Waits;
+	input: Reading;
+	checks: AnyOf<Draining>;
+	answers: AnyOf<Answering>;
+	debounce: AnyOf<Sleep>;
 	asking: Vec<Value>;
 	edited: u64;
 	documents: Documents;
@@ -103,12 +106,10 @@ impl Server {
 		let documents = Documents::new();
 		documents.homes = default_homes();
 		Self {
-			waits: Waits {
-				input: reading(Channel::new()),
-				checks: AnyOf<Draining>::new(),
-				answers: AnyOf<Answering>::new(),
-				due: AnyOf<Sleep>::new(),
-			},
+			input: reading(Channel::new()),
+			checks: AnyOf<Draining>::new(),
+			answers: AnyOf<Answering>::new(),
+			debounce: AnyOf<Sleep>::new(),
 			asking: Vec<Value>::new(),
 			edited: 0,
 			documents: documents,
@@ -126,23 +127,21 @@ impl Server {
 		}
 	}
 
-	/// Runs the server until the editor closes its input: each turn races what it waits on,
-	/// handles whichever is first, and races them all again beside what that spawned. Async
-	/// gap: there is no async reader for standard input, so it is set not to block by hand, a
-	/// flag of the open file the editor shares (its standard output too, when one socket
-	/// carries both); replies are written blocking, there being no async writer for it.
+	/// Runs the server until the editor closes its input: each turn waits for the first of the
+	/// editor's input, the check's child, the requests' children and the debounce, handles it, and
+	/// waits again beside what that began. Async gap: there is no async reader for standard
+	/// input, so it is set not to block by hand, a flag of the open file the editor shares (its
+	/// standard output too, when one socket carries both); replies are written blocking, there
+	/// being no async writer for it.
 	mut method& serve() {
 		fcntl(INPUT, SET_STATUS, NON_BLOCKING);
-		let epoll = Epoll::new().expect("an epoll to wait on");
+		let reactor = SystemReactor::new().expect("a reactor to wait on");
 		while true {
-			match drive(&mut self.waits, &mut epoll) {
-				Input(open) => self.read(open),
-				Checks(child) => self.advance(child),
-				Answers(answered) => {
-					let (id, child) = answered;
-					answer(&id, child);
-				}
-				Due(woke) => {}
+			select(&mut reactor) {
+				open = self.input => self.read(open),
+				child = self.checks => self.advance(child),
+				answered = self.answers => answer(answered),
+				woke = self.debounce => {}
 			}
 			self.begin_answers();
 			self.begin_due();
@@ -155,10 +154,10 @@ impl Server {
 		if !open {
 			exit(0);
 		}
-		let message = self.waits.input.message();
+		let message = self.input.message();
 		while message is Some {
 			self.handle_text((message as Some).as_str());
-			message = self.waits.input.message();
+			message = self.input.message();
 		}
 	}
 
@@ -200,11 +199,11 @@ impl Server {
 	/// the program: a burst waits its turn instead of forking without bound.
 	mut method& begin_answers() {
 		let hovers: usize = 0;
-		for i in 0..self.waits.answers.futures.len {
-			hovers += if self.waits.answers.futures[i].hover { 1 } else { 0 };
+		for i in 0..self.answers.futures.len {
+			hovers += if self.answers.futures[i].hover { 1 } else { 0 };
 		}
 		let later = Vec<Value>::new();
-		while self.asking.len != 0 && self.waits.answers.len() < MOST_ANSWERS {
+		while self.asking.len != 0 && self.answers.len() < MOST_ANSWERS {
 			let message = self.asking.remove(0);
 			let hover = text_at(&message, "method") == HOVER;
 			if hover && hovers >= MOST_HOVERS {
@@ -223,7 +222,7 @@ impl Server {
 				eprint("{encode(&request.answer())}");
 			});
 			let id = at(&message, "id").or_panic().clone();
-			self.waits.answers.push(Answering { id: id, hover: hover, draining: drain(child) });
+			self.answers.push(Answering { id: id, hover: hover, draining: drain(child) });
 		}
 		while self.asking.len != 0 {
 			later.push(self.asking.remove(0));
@@ -260,14 +259,14 @@ impl Server {
 				self.asking.push(message);
 			}
 		}
-		let answers = self.waits.answers.take();
+		let answers = self.answers.take();
 		while answers.futures.len != 0 {
 			let answering = answers.futures.remove(0);
 			if "{answering.id}" == wanted {
 				answering.draining.stop();
 				refuse(id as Some);
 			} else {
-				self.waits.answers.push(answering);
+				self.answers.push(answering);
 			}
 		}
 	}
@@ -343,14 +342,14 @@ impl Server {
 		self.edited = monotonic();
 		self.due = self.edited + delay;
 		if delay != 0 {
-			self.waits.due.push(sleep(Nanoseconds { count: delay.into_i64_trunc() }));
+			self.debounce.push(sleep(Nanoseconds { count: delay.into_i64_trunc() }));
 		}
 	}
 
 	/// Drops the running run's check from the race and stops its child: a future dropped
 	/// between turns is cancelled.
 	mut method& cancel_checks() {
-		let checks = self.waits.checks.take();
+		let checks = self.checks.take();
 		while checks.futures.len != 0 {
 			let draining = checks.futures.pop();
 			if draining is Some {
@@ -388,7 +387,7 @@ impl Server {
 
 	/// Makes `run` the one running, `child` working for it.
 	mut method& watch(run: Run, child: Child) {
-		self.waits.checks.push(drain(child));
+		self.checks.push(drain(child));
 		self.running = Option<Run>::Some(run);
 	}
 
@@ -429,7 +428,7 @@ impl Server {
 		let left = if until > now { until - now } else { 0 };
 		run.parked = true;
 		self.running = Option<Run>::Some(run);
-		self.waits.due.push(sleep(Nanoseconds { count: left.into_i64_trunc() }));
+		self.debounce.push(sleep(Nanoseconds { count: left.into_i64_trunc() }));
 	}
 
 	/// Goes on with the run waiting for quiet, once it is.
@@ -762,12 +761,12 @@ fn name_of(path: str) -> str {
 	path.try_after(slash).or_panic()
 }
 
-/// Sends the answer the request's `child` wrote to the request `id`; `null` when the child
-/// failed.
-fn answer(id: &Value, child: Child) {
+/// Sends the answer a request's child wrote to the request; `null` when the child failed.
+fn answer(answered: (Value, Child)) {
+	let (id, child) = answered;
 	let ended = child.end();
 	let parsed = if ended is Ok { parse((ended as Ok).as_str()) } else { parse("null") };
-	send(reply(id, data_of(&parsed.or(Value::Null()))).serialize());
+	send(reply(&id, data_of(&parsed.or(Value::Null()))).serialize());
 }
 
 /// Tells the editor the request `id` was cancelled, as it asked.

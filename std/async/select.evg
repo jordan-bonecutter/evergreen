@@ -1,6 +1,10 @@
+use std::async::block_on::drive;
 use std::async::context::Context;
 use std::async::either::Either;
 use std::async::future::Future;
+use std::ideal::argument::Argument;
+use std::ideal::arm::Arm;
+use std::ideal::fn_builder::FnBuilder;
 
 /// Two futures raced: the first ready gives its value beside the other, still unfinished, so the
 /// caller can keep waiting on it. Both sides are `Some` until one is ready, and both `None` after,
@@ -28,4 +32,77 @@ impl<A, B> Future for Select<A, B> {
 		self.right = Option<B>::None();
 		Option::Some(Either<(A::Out, B), (A, B::Out)>::Right((other, second)))
 	}
+}
+
+/// Waits on `reactor` for the first of several futures and runs the code beside it:
+///
+/// ```evg
+/// select(&mut reactor) {
+///     message = self.input => self.handle(message),
+///     child = self.checks => self.advance(child),
+/// }
+/// ```
+///
+/// Each arm names what its future gives, for its own code to read. A future that is a place, a
+/// local or a field, is waited on where it is and left there, so the next `select` goes on with
+/// it; any other is made when the `select` begins and dropped when it ends. They are polled in
+/// the order written, so an earlier arm wins a tie. The code of an arm is the code of the function
+/// around it: it reads and writes its locals, and `return`, `break` and `?` leave what they would
+/// leave there. The futures are no longer lent when it runs. The value is that of the arm taken.
+ideal fn select(
+	reactor: codeblock() -> infer,
+	arms: list((name, codeblock() -> infer, codeblock(ready: infer) -> infer)),
+) -> codeblock() -> infer {
+	let waits = FnBuilder::new();
+	let names: list(list(Byte)) = [];
+	for arm in arms {
+		for name in names {
+			if name == arm.0 {
+				fail("two arms of this `select` are named `", name, "`");
+			}
+		}
+		names = names ++ [arm.0];
+		waits = waits.hold(arm.0, arm.1);
+	}
+	let last = arms.len() - 1;
+	let reason = "is not a `Future`, so a `select` has nothing to wait for";
+	waits = waits.send(
+		"all from " ++ names[last],
+		Argument::local(names[last]),
+		"lent",
+		[],
+		reason,
+	);
+	let taken = arms[last].2;
+	let ends = FnBuilder::new().splice_as(taken, [names[last]], [Argument::payload([])]);
+	for i in 0..last {
+		let at = last - 1 - i;
+		waits = waits.send(
+			"all from " ++ names[at],
+			Argument::local(names[at]),
+			"beside",
+			[Argument::local("all from " ++ names[at + 1])],
+			reason,
+		);
+	}
+	let raced = waits.bind(
+		"won",
+		drive,
+		[Argument::lent_local("all from " ++ names[0]), Argument::block(reactor)],
+	);
+	if last == 0 {
+		return raced.splice_as(taken, [names[0]], [Argument::local("won")]).expanded();
+	}
+	for i in 0..last {
+		let at = last - 1 - i;
+		let won = FnBuilder::new().splice_as(arms[at].2, [names[at]], [Argument::payload([])]);
+		let subject = if at == 0 { Argument::local("won") } else { Argument::payload([]) };
+		let choice = [Arm::of("Left", won.steps), Arm::of("Right", ends.steps)];
+		ends = if at == 0 {
+			raced.match_value(subject, choice)
+		} else {
+			FnBuilder::new().match_value(subject, choice)
+		};
+	}
+	ends.expanded()
 }

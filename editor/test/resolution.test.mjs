@@ -100,13 +100,13 @@ const imports = [
     const completion = await completed('\tlet table: HashM');
     const item = completion.items.find((i) => i.label === 'HashMap');
     assert.ok(item, completion.items.map((i) => i.label).join(' '));
-    assert.deepEqual(item.additionalTextEdits, [{ range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } }, newText: 'use std::collections::map::HashMap;\n' }]);
+    assert.deepEqual(item.additionalTextEdits, [{ range: { start: { line: 3, character: 0 }, end: { line: 3, character: 0 } }, newText: 'use std::collections::map::HashMap;\n' }]);
   }],
   ['expression position offers a std type, its use line placed among the others', async () => {
     const completion = await completed('\tlet when = Zone');
     const item = completion.items.find((i) => i.label === 'Zoned');
     assert.ok(item, completion.items.map((i) => i.label).join(' '));
-    assert.deepEqual(item.additionalTextEdits, [{ range: { start: { line: 3, character: 0 }, end: { line: 3, character: 0 } }, newText: 'use std::time::zoned::Zoned;\n' }]);
+    assert.deepEqual(item.additionalTextEdits, [{ range: { start: { line: 6, character: 0 }, end: { line: 6, character: 0 } }, newText: 'use std::time::zoned::Zoned;\n' }]);
   }],
   ['an imported type comes first and adds nothing', async () => {
     const completion = await completed('\tlet when: Insta');
@@ -152,6 +152,9 @@ const definitions = [
   { name: 'gd on print', needle: 'print("', offset: 1, file: 'std/io/io.evg', line: 'fn print<' },
   { name: 'gd on size_of lands in core/builtin/builtin.evg', needle: 'size_of(Counter)', offset: 1, file: 'core/builtin/builtin.evg', line: 'ideal fn size_of' },
   { name: 'gd on address lands in core/builtin/builtin.evg', needle: 'address(&counter)', offset: 1, file: 'core/builtin/builtin.evg', line: 'ideal fn address' },
+  { name: 'gd on select lands on the ideal fn, not on what it expands to', needle: 'select(&mut clock)', offset: 1, file: 'std/async/select.evg', line: 'ideal fn select' },
+  { name: 'gd in an arm lands on the name the arm gives', needle: 'woke.elapsed()', offset: 1, file: 'editor/test/methods/main.evg', line: '\t\twoke = sleep' },
+  { name: 'gd on a method called in an arm', needle: 'woke.elapsed()', offset: 6, file: 'std/time/instant.evg', line: '\tmethod& elapsed' },
   { name: 'gd on panic', needle: 'panic("nowhere")', offset: 1, file: 'std/io/io.evg', line: 'fn panic<' },
 ];
 

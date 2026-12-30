@@ -1,0 +1,74 @@
+use std::async::any_of::AnyOf;
+use std::async::select::select;
+use std::async::sleep::Sleep;
+use std::async::sleep::sleep;
+use std::async::virtual_time::VirtualTime;
+use std::time::duration::Nanoseconds;
+
+type Server = struct {
+	tick: Sleep;
+	jobs: AnyOf<Sleep>;
+	log: Vec<String>;
+};
+
+fn after(count: i64) -> Sleep {
+	sleep(Nanoseconds { count: count })
+}
+
+impl Server {
+	mut method& note(what: str, at: u64) {
+		self.log.push("{what} at {at}");
+	}
+
+	/// Waits on its own fields turn by turn, the arms writing them, until the log is long enough.
+	mut method& serve(clock: &mut VirtualTime, most: usize) -> usize {
+		for turn in 0..100 {
+			select(clock) {
+				woke = self.tick => {
+					self.note("tick", woke.nanoseconds);
+					self.tick = after(100);
+				}
+				job = self.jobs => self.note("job", job.nanoseconds),
+				late = after(40) => {
+					self.note("nothing for 40, now", late.nanoseconds);
+					if self.log.len >= most {
+						return turn;
+					}
+				}
+			}
+		}
+		0
+	}
+}
+
+fn main() {
+	let clock = VirtualTime::new();
+	let jobs = AnyOf<Sleep>::new();
+	jobs.push(after(30));
+	jobs.push(after(10));
+	let server = Server { tick: after(25), jobs: jobs, log: Vec<String>::new() };
+	let turns = server.serve(&mut clock, 5);
+	for line in server.log.iter() {
+		print("{*line}\n");
+	}
+	let won = select(&mut clock) {
+		only = after(5) => only.nanoseconds,
+	};
+	let quick = after(1);
+	let named = select(&mut clock) {
+		slow = after(9) => "slow",
+		fast = quick => "fast",
+	};
+	print("{turns} turns, {won}, {named}\n");
+	for round in 0..5 {
+		select(&mut clock) {
+			first = after(1) => {
+				if round == 2 {
+					break;
+				}
+			}
+			second = after(2) => {}
+		}
+		print("round {round}\n");
+	}
+}

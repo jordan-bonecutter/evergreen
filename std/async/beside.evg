@@ -1,0 +1,22 @@
+use std::async::context::Context;
+use std::async::either::Either;
+use std::async::future::Future;
+
+/// A future waited on where it is beside `rest`, polled first: whichever is ready first gives its
+/// value, `Left` for the future and `Right` for the rest, and the other is left as it was.
+type Beside<F: Future, Rest: Future> = struct {
+	future: &mut F;
+	rest: Rest;
+};
+
+impl<F, Rest> Future for Beside<F, Rest> {
+	type Out = Either<F::Out, Rest::Out>;
+
+	mut method& poll(context: &mut Context) -> Option<Either<F::Out, Rest::Out>> {
+		let ready = self.future.poll(context);
+		if ready is Some {
+			return Option::Some(Either<F::Out, Rest::Out>::Left(ready as Some));
+		}
+		Option::Some(Either<F::Out, Rest::Out>::Right(self.rest.poll(context)?))
+	}
+}

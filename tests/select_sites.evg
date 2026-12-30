@@ -1,0 +1,66 @@
+use std::async::future::Future;
+use std::async::reactor::Reactor;
+use std::async::select::select;
+use std::async::sleep::Sleep;
+use std::async::sleep::sleep;
+use std::async::virtual_time::VirtualTime;
+use std::time::duration::Nanoseconds;
+
+fn after(count: i64) -> Sleep {
+	sleep(Nanoseconds { count: count })
+}
+
+/// In a generic: the reactor and the futures are known by their bounds alone.
+fn sooner<R: Reactor, A: Future, B: Future>(reactor: &mut R, a: A, b: B) -> usize {
+	select(reactor) {
+		first = a => 1,
+		second = b => 2,
+	}
+}
+
+/// `?` in an arm leaves the function, and a local of the caller's called `won` is its own.
+fn checked(clock: &mut VirtualTime, held: Option<u64>) -> Option<u64> {
+	let won: u64 = 7;
+	let got = select(clock) {
+		woke = after(3) => held? + won,
+		late = after(4) => 0,
+	};
+	Option::Some(got)
+}
+
+/// One `select` in the arm of another, on a future both wait for.
+fn nested(clock: &mut VirtualTime) -> String {
+	let long = after(50);
+	select(clock) {
+		early = after(5) => select(clock) {
+			woke = long => "long at {woke.nanoseconds}",
+			soon = after(10) => "soon at {soon.nanoseconds}",
+		},
+		woke = long => "long first",
+	}
+}
+
+fn run<F: Call<i64, u64>>(f: F) -> u64 {
+	f(2) + f(8)
+}
+
+fn main() {
+	let clock = VirtualTime::new();
+	print("{sooner(&mut clock, after(9), after(2))} {sooner(&mut clock, after(2), after(9))}\n");
+	print(
+		"{checked(&mut clock, Option::Some(1)).or(0)} {checked(&mut clock, Option::None()) is None}\n"
+	);
+	print("{nested(&mut clock)}\n");
+	let offset: u64 = 100;
+	let total = run(fn(count: i64) -> u64 {
+		select(&mut clock) {
+			woke = after(count) => offset,
+			other = after(5) => 1,
+		}
+	});
+	print("{total}\n");
+	let listed = select(&mut clock, [(woke, after(1), {
+		woke.nanoseconds > 0
+	})]);
+	print("{listed}\n");
+}
