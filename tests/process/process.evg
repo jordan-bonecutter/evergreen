@@ -1,11 +1,10 @@
-use platform::system::kill;
 use platform::system::monotonic;
-use platform::system::wait4;
 use std::fs::is_file;
 use std::fs::read_file;
 use std::io::print;
 use std::process::Child;
 use std::process::Command;
+use std::process::Forked;
 use std::process::Pipe;
 use std::io::read::Read;
 
@@ -161,9 +160,11 @@ fn checked() {
 	}
 	let after = state(running_id);
 	print("a closed running child still runs: {after != 0 && after != 90}\n");
-	kill(running_id, 9);
-	let status: i32 = 0;
-	print("and is reaped by hand: {wait4(running_id, &mut status, 0, 0) == running_id}\n");
+	if running_id > 0 {
+		let taken_up = Forked { id: running_id };
+		print("killed by its id: {taken_up.kill() is None}\n");
+		print("and is reaped by hand: {taken_up.wait().expect("the child is reaped")}\n");
+	}
 
 	refused("a missing program", Command::new("/nonexistent/program").arg("x"));
 	refused("a device as the program", Command::new("/dev/null"));
