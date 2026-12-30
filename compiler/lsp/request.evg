@@ -26,6 +26,9 @@ use lsp::message::flag_at;
 use lsp::message::markdown;
 use lsp::message::text_at;
 use lsp::message::text_edit;
+use lsp::pairing::Pairing;
+use lsp::per_target::PerTarget;
+use lsp::provider::Provider;
 use lsp::references::References;
 use lsp::root::Root;
 use lsp::scan::is_word_byte;
@@ -220,10 +223,86 @@ impl Request {
 		Data::Unit()
 	}
 
-	/// Where the name at `at` is declared; for a builtin no source declares, where the
+	/// The other targets that declare the name at `at`, reached through `platform::` or
+	/// `machine::`, which the target the file is checked for lacks: each place once, under the
+	/// first target that has it.
+	method& providers(finder: &Finder, root: &Root, at: usize) -> Vec<Provider> {
+		let found = Vec<Provider>::new();
+		let cursor = at - finder.source.start;
+		if PerTarget::at(finder.live, cursor) is None {
+			return found;
+		}
+		let seen = Vec<Location>::new();
+		for i in 0..Pairing::COUNT {
+			let other = root.clone();
+			other.pairing = Pairing::ALL[i];
+			if !other.pairing.is_same(&root.pairing) {
+				let there = Finder::open(
+					finder.source.path,
+					finder.source.text,
+					finder.live,
+					self.documents,
+					&other,
+				);
+				let spot = there.source.start + cursor;
+				let places = there.definition(spot, self.analysis);
+				let first = places.len != 0;
+				for j in 0..seen.len {
+					first = first && !(places.len != 0 && seen[j].same_place(&places[0]));
+				}
+				if first {
+					seen.extend(&places);
+					found.push(Provider {
+						pairing: other.pairing,
+						places: places,
+						hover: there.hover(spot, self.analysis),
+					});
+				}
+			}
+		}
+		found
+	}
+
+	/// What the hover at `at` says of a name each target resolves for itself: whose
+	/// declaration is `shown` when that target is not the default, or the declaration of
+	/// another target when the file's own has none, and the rest that have one.
+	method& per_target(finder: &Finder, root: &Root, at: usize, shown: &mut String) {
+		let path = PerTarget::at(finder.live, at - finder.source.start);
+		if path is None {
+			return;
+		}
+		let reached = path as Some;
+		if shown.len() != 0 {
+			if reached.target(root.pairing) != reached.target(Pairing::LINUX) {
+				shown.push_str("{reached.note(root.pairing)}\n\n".as_str());
+			}
+			return;
+		}
+		let providers = self.providers(finder, root, at);
+		for i in 0..providers.len {
+			let provider = providers.try_index(i).or_panic();
+			if i == 0 {
+				shown.push_str(provider.hover.as_str());
+				shown.push_str(reached.note(provider.pairing).as_str());
+			} else {
+				shown.push_str(if i == 1 { "; also declared for " } else { ", " });
+				shown.push_str(reached.target(provider.pairing));
+			}
+		}
+		shown.push_str(if providers.len == 0 { "" } else { "\n\n" });
+	}
+
+	/// Where the name at `at` is declared, on each target that has it when the file's own lacks
+	/// a `platform::` or `machine::` name; for a builtin no source declares, where the
 	/// compiler registers it.
 	method& definition(finder: &mut Finder, root: &Root, at: usize) -> Data {
 		let found = finder.definition(at, self.analysis);
+		if found.len == 0 {
+			let providers = self.providers(finder, root, at);
+			for i in 0..providers.len {
+				found.extend(&providers.try_index(i).or_panic().places);
+			}
+		}
 		let builtin = finder.builtin_at(at);
 		if found.len == 0 && builtin is Some {
 			return registered(builtin as Some, &root.homes).serialize();
@@ -235,6 +314,7 @@ impl Request {
 	/// was checked for, and what the prover knew at `cursor` inside a function.
 	method& hover(finder: &mut Finder, root: &Root, at: usize, cursor: Location) -> Data {
 		let shown = finder.hover(at, self.analysis);
+		self.per_target(finder, root, at, &mut shown);
 		let builtin = finder.builtin_at(at);
 		if shown.len() == 0 && builtin is Some {
 			shown.push_str(builtin_note(builtin as Some, &root.homes).as_str());

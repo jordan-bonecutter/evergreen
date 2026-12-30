@@ -1,0 +1,87 @@
+use lsp::pairing::Pairing;
+use lsp::scan::is_word_byte;
+use lsp::workspace::word_after;
+
+/// A name reached through `platform::` or `machine::`, which each target resolves to a file of
+/// its own: `module` is the path up to the module, such as `platform::objc`.
+type PerTarget = struct {
+	module: str;
+};
+
+impl PerTarget {
+	/// The per-target path the name at `cursor` in `text` is reached by, spelled there or bound
+	/// by a `use` line of the file, whatever `#[cfg]` stands over it; none for a member after a
+	/// dot or a name reached another way.
+	fn at(text: str, cursor: usize) -> Option<Self> {
+		let end = usize::min(cursor, text.len);
+		while is_word_byte(text, end) {
+			end += 1;
+		}
+		let start = end;
+		while start > 0
+			&& (is_word_byte(text, start - 1)
+				|| text[start - 1] == ':'
+					&& start > 1
+					&& (text[start - 2] == ':' || text[start] == ':'))
+		{
+			start -= 1;
+		}
+		if start == end || start > 0 && text[start - 1] == '.' {
+			return Option::None();
+		}
+		let path = text.try_slice(start, end).or_panic();
+		if is_per_target(path) {
+			return Option::Some(Self { module: module_of(path) });
+		}
+		let head = word_after(path, 0);
+		for line in text.lines() {
+			if line.starts_with("use ") && line.ends_with(";") {
+				let used = line.try_slice(4, line.len - 1).or("");
+				let renamed = used.find_str(" as ");
+				let named = if renamed is Some {
+					used.try_slice(0, renamed as Some).or("")
+				} else {
+					used
+				};
+				let bound = if renamed is Some {
+					used.try_after((renamed as Some) + 4).or("")
+				} else {
+					last_of(named)
+				};
+				if bound == head && is_per_target(named) {
+					return Option::Some(Self { module: module_of(named) });
+				}
+			}
+		}
+		Option::None()
+	}
+
+	/// Says that the path is each target's own, and that `pairing`'s is the one shown.
+	method& note(pairing: Pairing) -> String {
+		"`{self.module}` resolves per target; this is {self.target(pairing)}'s"
+	}
+
+	/// The target of `pairing` this path is resolved by: its machine or its platform.
+	method& target(pairing: Pairing) -> str {
+		if self.module.starts_with("machine") { pairing.machine } else { pairing.platform }
+	}
+}
+
+fn is_per_target(path: str) -> bool {
+	path.starts_with("platform::") || path.starts_with("machine::")
+}
+
+/// The first two names of `path`.
+fn module_of(path: str) -> str {
+	let from = path.find_str("::").or(0) + 2;
+	let next = path.try_after(from).or("").find_str("::");
+	if next is Some { path.slice(0, usize::min(from + (next as Some), path.len)) } else { path }
+}
+
+fn last_of(path: str) -> str {
+	let start = path.len;
+	while start > 0 && path[start - 1] != ':' {
+		start -= 1;
+	}
+	path.try_after(start).or_panic()
+}

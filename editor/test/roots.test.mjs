@@ -157,6 +157,33 @@ await check('the platform modules a program imports choose its target, and hover
   assert.deepEqual(session.checked, titles(['examples/html/counter/main.evg'], web));
 });
 
+await check('a name reached through platform:: or machine:: is found on the target that has it', async (session) => {
+  const ask = async (method, file, needle, offset) => {
+    const path = `${root}/${file}`;
+    const at = position(readFileSync(path, 'utf8'), needle, offset);
+    return session.client.at(`textDocument/${method}`, path, at.line, at.character);
+  };
+  const places = async (file, needle, offset) =>
+    ((await ask('definition', file, needle, offset)) ?? []).map((place) => {
+      const line = readFileSync(new URL(place.uri), 'utf8').split('\n')[place.range.start.line];
+      return [place.uri.replace(`${uri(root)}/`, ''), line.trim()];
+    });
+  const id = 'std/objc/id.evg';
+  assert.deepEqual(await places(id, 'release(self.word())', 1), [['platforms/ios/objc.evg', 'fn release(object: usize)']]);
+  assert.match((await ask('hover', id, 'release(self.word())', 1)).contents.value, /`platform::objc` resolves per target; this is ios\/aarch64's/);
+  const shared = 'platforms/parts/linux/shared/state.evg';
+  assert.equal((await places(shared, 'platform::elf::imported', 17))[0][0], 'platforms/parts/linux_x86_64/shared/elf.evg');
+  assert.equal((await places(shared, 'machine::foreign', 10))[0][0], 'machines/x86_64/shared/foreign.evg');
+  assert.equal((await places('platforms/ios/aarch64/instance.evg', 'machine::foreign::runtime', 20))[0][0], 'machines/aarch64/shared/foreign.evg');
+  assert.equal((await places('std/download/fetch.evg', 'request(text.data', 1))[0][0], 'platforms/wasm32-web/fetch.evg');
+  const several = 'platforms/android/aarch64/state.evg';
+  assert.deepEqual((await places(several, 'INITIAL_STACK', 1)).map(([file]) => file), ['platforms/parts/linux_x86_64/elf.evg', 'platforms/android/aarch64/elf.evg']);
+  assert.match((await ask('hover', several, 'INITIAL_STACK', 1)).contents.value, /this is x86_64-linux's; also declared for android\/aarch64/);
+  assert.equal(await session.open(`${root}/${id}`), 'verified');
+  assert.equal(session.checked[0], `${id} for ios/aarch64 on aarch64/shared`);
+  assert.deepEqual(await places(id, 'self.word()', 6), [[id, 'method& word() -> usize by {trustme} {']]);
+});
+
 await check('a std file is checked alone, then with the whole library', async (session) => {
   const path = `${root}/std/str/cut.evg`;
   assert.equal(await session.open(path), 'verified');
