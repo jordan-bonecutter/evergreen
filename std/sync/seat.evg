@@ -1,0 +1,39 @@
+use platform::atomic::atomic_store;
+use platform::atomic::compare_and_swap;
+
+/// A `T` one thread at a time may use, and the word that says whether one does: what a `Mutex`
+/// proves, without how it waits.
+type Seat<T> = struct {
+	data: Volatile(T);
+	word: usize;
+} where {
+	fact unlocked = self.word == 0 <=> inconsistent(self.data);
+};
+
+impl<T> Seat<T> {
+	fn take(seat: &volatile Self) -> usize ensures result == 0 => consistent(seat.data) {
+		atomic update seat.unlocked with {
+			consistent(seat.data);
+		} by {
+			compare_and_swap(&seat.word, 0, 1)
+		}
+	}
+
+	fn give(seat: &volatile Self) where consistent(seat.data) {
+		atomic update seat.unlocked with {
+			inconsistent(seat.data);
+		} by {
+			atomic_store(&seat.word, 0)
+		}
+	}
+
+	method into_inner() -> T {
+		self.data as T
+	}
+}
+
+impl<T> Drop for Seat<T> {
+	method drop() {
+		let held = self.data as T;
+	}
+}

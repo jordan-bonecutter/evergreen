@@ -1,0 +1,65 @@
+use platform::futex::futex_sleep;
+use std::result::Result;
+use std::sync::arc::Arc;
+use std::sync::channel::Channel;
+use std::sync::channel::parks::Parks;
+use std::sync::channel::queue::Queue;
+use std::sync::channel::vacant::Vacant;
+use std::sync::channel::waiting::Waiting;
+use std::sync::mutex::Mutex;
+
+/// The end of a channel values come out of. Threads that share one each take different values, as a
+/// pool's workers do; a `Receiver` is the one that is not shared, so its values come in order.
+type ReceivingEnd<T> = struct {
+	channel: Arc<Channel<T>>;
+};
+
+impl<T> ReceivingEnd<T> where !lends_mut(T) {
+	/// Takes the oldest value and wakes who waits for its place, or parks this end as `parks` says
+	/// while there is none; `seen` is then what `arrived` held, to sleep on.
+	method& pull(parks: Parks, seen: &mut usize) -> Result<T, Vacant> {
+		let channel = self.channel.view();
+		let pulled = Mutex<Queue<T>>::with(&volatile channel.queue, fn(
+			queue: &mut Queue<T>
+		) -> Result<(T, Waiting), Vacant> {
+			*seen = channel.arrived;
+			queue.pop(parks)
+		});
+		let (value, waiting) = pulled?;
+		waiting.wake(&volatile channel.freed);
+		Result::Ok(value)
+	}
+
+	/// The next value, asleep while there is none; `None` once every sender is gone and all they
+	/// sent was received.
+	method& recv() -> Option<T> {
+		let seen: usize = 0;
+		let pulled = self.pull(Parks::Thread(), &mut seen);
+		if pulled is Ok {
+			return Option::Some(pulled as Ok);
+		}
+		let vacant = pulled as Err;
+		while vacant is Empty {
+			futex_sleep(&volatile self.channel.view().arrived, seen);
+			pulled = self.pull(Parks::Thread(), &mut seen);
+			if pulled is Ok {
+				return Option::Some(pulled as Ok);
+			}
+			vacant = pulled as Err;
+		}
+		Option::None()
+	}
+}
+
+impl<T> Drop for ReceivingEnd<T> where !lends_mut(T) {
+	method drop() {
+		let channel = self.channel.view();
+		let waiting = Mutex<Queue<T>>::with(&volatile channel.queue, fn(
+			queue: &mut Queue<T>
+		) -> Waiting {
+			queue.receiving = false;
+			queue.senders.take()
+		});
+		waiting.wake(&volatile channel.freed);
+	}
+}

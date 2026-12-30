@@ -1,6 +1,7 @@
 use std::sync::arc::Arc;
 use std::sync::channel::queue::Queue;
 use std::sync::channel::receiver::Receiver;
+use std::sync::channel::receiving_end::ReceivingEnd;
 use std::sync::channel::sender::Sender;
 use std::sync::channel::sending_end::SendingEnd;
 use std::sync::mutex::Mutex;
@@ -25,12 +26,18 @@ type Channel<T> = struct {
 impl<T> Channel<T> where !lends_mut(T) {
 	/// The two ends of a channel that holds up to `room` values.
 	fn bounded(room: usize) -> (Sender<T>, Receiver<T>) where room != 0 {
+		let (sender, end) = Self::ends(room);
+		(sender, Receiver<T> { end: end })
+	}
+
+	/// The ends of a channel whose values any thread that shares the second takes, as workers do.
+	fn ends(room: usize) -> (Sender<T>, ReceivingEnd<T>) where room != 0 {
 		let shared = Arc<Self>::new(Self {
 			queue: Mutex<Queue<T>>::new(Queue<T>::new(room)),
 			arrived: 0,
 			freed: 0,
 		});
 		let end = Arc<SendingEnd<T>>::new(SendingEnd<T> { channel: shared.clone() });
-		(Sender<T> { end: end }, Receiver<T> { channel: shared })
+		(Sender<T> { end: end }, ReceivingEnd<T> { channel: shared })
 	}
 }

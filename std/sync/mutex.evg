@@ -1,49 +1,67 @@
-use platform::atomic::atomic_store;
-use platform::atomic::compare_and_swap;
+use platform::atomic::atomic_load;
+use platform::atomic::fetch_add;
+use platform::atomic::fetch_sub;
+use platform::futex::futex_sleep;
+use platform::futex::futex_wake;
 use std::functional::call_once::CallOnce;
+use std::sync::seat::Seat;
 
+/// The looks a thread takes at a lock another holds before it sleeps: most are held for less than
+/// a sleep and a wake cost.
+const LOOKS: usize = 200;
+
+/// A `T` one thread at a time may use, through a `&volatile` of this that any of them may have.
+/// `sleepers` counts the threads that found it locked too long, and `turn` moves to wake one.
+///
+/// Who may use the `T` is `Seat`'s to prove; that a sleeper is woken is argued. It counts itself
+/// before it tries the lock a last time, and whoever unlocks looks at the count after. The atomic
+/// operations fall in one order that every thread agrees on, so either the count is seen, or the
+/// lock is found free; and `turn` was read before that try, so a wake in between is not slept
+/// through.
 type Mutex<T> = struct {
-	data: Volatile(T);
-	word: usize;
-} where {
-	fact unlocked = self.word == 0 <=> inconsistent(self.data);
+	seat: Seat<T>;
+	sleepers: usize;
+	turn: usize;
 };
 
 impl<T> Mutex<T> {
 	fn new(value: T) -> Self {
-		Self { data: value, word: 0 }
+		Self { seat: Seat<T> { data: value, word: 0 }, sleepers: 0, turn: 0 }
 	}
 
-	fn try_lock(mutex: &volatile Self) -> bool ensures result => consistent(mutex.data) {
-		Self::take(mutex) == 0
+	fn try_lock(mutex: &volatile Self) -> bool ensures result => consistent(mutex.seat.data) {
+		Seat<T>::take(&volatile mutex.seat) == 0
 	}
 
-	fn take(mutex: &volatile Self) -> usize ensures result == 0 => consistent(mutex.data) {
-		atomic update mutex.unlocked with {
-			consistent(mutex.data);
-		} by {
-			compare_and_swap(&mutex.word, 0, 1)
+	fn lock(mutex: &volatile Self) ensures consistent(mutex.seat.data) {
+		for look in 0..LOOKS {
+			if mutex.seat.word == 0 {
+				if Self::try_lock(mutex) {
+					return;
+				}
+			}
 		}
-	}
-
-	fn lock(mutex: &volatile Self) ensures consistent(mutex.data) {
+		fetch_add(&volatile mutex.sleepers, 1);
+		let seen = atomic_load(&volatile mutex.turn);
 		while !Self::try_lock(mutex) {
-			while mutex.word != 0 {}
+			futex_sleep(&volatile mutex.turn, seen);
+			seen = atomic_load(&volatile mutex.turn);
 		}
+		fetch_sub(&volatile mutex.sleepers, 1);
 	}
 
 	fn get(mutex: &volatile Self) -> &mut T
-		where consistent(mutex.data)
-		ensures plane(result) == plane(mutex.data)
+		where consistent(mutex.seat.data)
+		ensures plane(result) == plane(mutex.seat.data)
 	{
-		&mut mutex.data as &mut T
+		&mut mutex.seat.data as &mut T
 	}
 
-	fn unlock(mutex: &volatile Self) where consistent(mutex.data) {
-		atomic update mutex.unlocked with {
-			inconsistent(mutex.data);
-		} by {
-			atomic_store(&mutex.word, 0)
+	fn unlock(mutex: &volatile Self) where consistent(mutex.seat.data) {
+		Seat<T>::give(&volatile mutex.seat);
+		if atomic_load(&volatile mutex.sleepers) != 0 {
+			fetch_add(&volatile mutex.turn, 1);
+			futex_wake(&volatile mutex.turn, 1);
 		}
 	}
 
@@ -55,12 +73,6 @@ impl<T> Mutex<T> {
 	}
 
 	method into_inner() -> T {
-		self.data as T
-	}
-}
-
-impl<T> Drop for Mutex<T> {
-	method drop() {
-		let held = self.data as T;
+		self.seat.into_inner()
 	}
 }

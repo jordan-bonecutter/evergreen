@@ -1,0 +1,216 @@
+use std::async::context::Context;
+use std::async::future::Future;
+use std::async::reactor::Reactor;
+use std::async::slab::Slab;
+use std::async::source::Source;
+use std::async::spawned::Spawned;
+use std::async::task::Task;
+use std::async::threaded::job::Job;
+use std::async::threaded::outcome::Outcome;
+use std::async::threaded::resting::Resting;
+use std::async::threaded::watchers::Watchers;
+use std::async::threaded::worker::Worker;
+use std::async::timers::Timers;
+use std::functional::call_once::CallOnce;
+use std::io::io_error::IoError;
+use std::mem::box::Box;
+use std::mem::replace;
+use std::result::Result;
+use std::sync::arc::Arc;
+use std::sync::channel::Channel;
+use std::sync::channel::event::Event;
+use std::sync::channel::parks::Parks;
+use std::sync::channel::receiving_end::ReceivingEnd;
+use std::sync::channel::sender::Sender;
+use std::sync::channel::unsent::Unsent;
+use std::thread::crew::crew;
+use std::time::instant::Instant;
+
+/// The jobs, and the outcomes, that wait to be taken up at once.
+const ROOM: usize = 64;
+
+/// An executor whose tasks are polled on other threads, so a task may compute for as long as it
+/// likes between its waits while the others go on. The thread that has this keeps the reactor to
+/// itself: a due task goes to a worker by value, and comes back with its value or with what will
+/// wake it, which this thread watches. So a task is always one thread's, and no wake is lost: one
+/// that comes while a worker has the task is remembered and polls it again when it is back.
+type Threaded<F: Future, R: Reactor> = struct {
+	reactor: R;
+	context: Context;
+	tasks: Slab<Spawned<Resting<F>>>;
+	timers: Timers;
+	watchers: Watchers;
+	due: Vec<Task>;
+	woken: Vec<Task>;
+	jobs: Sender<Job<F>>;
+	outcomes: ReceivingEnd<Outcome<F>>;
+	news: Arc<Event>;
+};
+
+impl<F, R> Threaded<F, R> where !lends_mut(F) && !lends_mut(F::Out) {
+	/// Runs `body` on this thread with an executor whose tasks `threads` others poll, and gives
+	/// what `body` gives; tasks not done by then are dropped. A task goes from thread to thread,
+	/// so it may hold no plain `shared` and reach no `&mut`.
+	fn run<T, B: CallOnce<&mut Self, T>>(threads: usize, reactor: R, body: B) -> Result<T, IoError>
+		where threads != 0 && !shares(F) && !shares(F::Out) && !shares(R) && !shares(B)
+	{
+		let news = Event::new()?;
+		let (jobs, taken) = Channel<Job<F>>::ends(ROOM);
+		let (outcomes, collected) = Channel<Outcome<F>>::ends(ROOM);
+		let worker = Worker<F> { jobs: Arc<ReceivingEnd<Job<F>>>::new(taken), outcomes: outcomes };
+		Result::Ok(crew(threads, worker, fn() -> T {
+			let executor = Threaded<F, R>::new(reactor, jobs, collected, news);
+			body(&mut executor)
+		}))
+	}
+
+	fn new(
+		reactor: R,
+		jobs: Sender<Job<F>>,
+		outcomes: ReceivingEnd<Outcome<F>>,
+		news: Event,
+	) -> Self {
+		reactor.watch(Source(news.descriptor), Task(0));
+		let now = reactor.now();
+		Self {
+			reactor: reactor,
+			context: Context::new(now),
+			tasks: Slab<Spawned<Resting<F>>>::new(),
+			timers: Timers::new(),
+			watchers: Watchers::new(),
+			due: Vec<Task>::new(),
+			woken: Vec<Task>::new(),
+			jobs: jobs,
+			outcomes: outcomes,
+			news: Arc<Event>::new(news),
+		}
+	}
+
+	method& len() -> usize {
+		self.tasks.len()
+	}
+
+	mut method& spawn(future: F) {
+		let resting = Resting<F> {
+			future: Option<Box<F>>::Some(Box<F>::new(future)),
+			again: false,
+		};
+		self.due.push(self.tasks.insert(Spawned<Resting<F>>::new(resting)));
+	}
+
+	/// Runs the tasks until one is done and gives its value, `None` once none is left.
+	mut method& next() -> Option<F::Out> {
+		while self.tasks.len() != 0 {
+			let ready = self.collect();
+			if ready is Some {
+				return ready;
+			}
+			self.hand_out();
+			self.gather();
+		}
+		Option::None()
+	}
+
+	/// Takes back what workers are done with, up to the first task that is ready.
+	mut method& collect() -> Option<F::Out> {
+		let seen: usize = 0;
+		let pulled = self.outcomes.pull(Parks::Task(self.news.clone()), &mut seen);
+		while pulled is Ok {
+			let outcome = pulled as Ok;
+			if outcome.ready is Some {
+				self.tasks.remove(outcome.task);
+				return outcome.ready;
+			}
+			self.rest(outcome);
+			pulled = self.outcomes.pull(Parks::Task(self.news.clone()), &mut seen);
+		}
+		Option::None()
+	}
+
+	mut method& rest(outcome: Outcome<F>) {
+		for source in outcome.sources.iter() {
+			self.watchers.add(*source, outcome.task);
+			self.reactor.watch(*source, Task(source.into_isize().max(0).into_usize()));
+		}
+		let found = self.tasks.get(outcome.task);
+		if found is None {
+			return;
+		}
+		let task = found as Some;
+		task.future.future = outcome.future;
+		task.deadline = outcome.deadline;
+		task.arm(outcome.task, &mut self.timers);
+		if task.future.again {
+			task.future.again = false;
+			self.due.push(outcome.task);
+		}
+	}
+
+	/// Sends the due tasks to the workers, as many as there is room for.
+	mut method& hand_out() {
+		let due = replace(Vec<Task>)(&mut self.due, Vec<Task>::new());
+		for key in due.iter() {
+			let found = self.tasks.get(*key);
+			if found is Some {
+				let held = replace(Option<Box<F>>)(
+					&mut (found as Some).future.future,
+					Option<Box<F>>::None(),
+				);
+				if held is Some {
+					self.send(*key, held as Some);
+				}
+			}
+		}
+	}
+
+	/// Sends one task to the workers, or keeps it due when they have enough.
+	mut method& send(key: Task, future: Box<F>) {
+		let sent = self.jobs.try_send(Job<F> { task: key, future: future, now: self.context.now });
+		let found = self.tasks.get(key);
+		if found is None {
+			return;
+		}
+		if sent is Err {
+			(found as Some).future.future = Option<Box<F>>::Some((sent as Err).back().future);
+			self.due.push(key);
+		} else {
+			(found as Some).deadline = Option<Instant>::None();
+		}
+	}
+
+	mut method& wake(key: Task) {
+		let found = self.tasks.get(key);
+		if found is None {
+			return;
+		}
+		let task = found as Some;
+		if task.future.future is Some {
+			self.due.push(key);
+		} else {
+			task.future.again = true;
+		}
+	}
+
+	/// Waits for an outcome, a source or a deadline, and marks the tasks they wake.
+	mut method& gather() {
+		self.woken.clear();
+		self.reactor.wait(self.context.until(self.timers.first()), &mut self.woken);
+		self.context.now = self.reactor.now();
+		for source in self.woken.take().iter() {
+			for key in self.watchers.of(*source).iter() {
+				self.wake(*key);
+			}
+		}
+		let due = self.timers.pop_due(self.context.now);
+		while due is Some {
+			let (time, key) = due as Some;
+			let found = self.tasks.get(key);
+			if found is Some
+				&& (found as Some).expire(key, time, self.context.now, &mut self.timers)
+			{
+				self.wake(key);
+			}
+			due = self.timers.pop_due(self.context.now);
+		}
+	}
+}

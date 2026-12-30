@@ -1,0 +1,52 @@
+use std::async::context::Context;
+use std::async::future::Future;
+use std::async::source::Source;
+use std::async::threaded::job::Job;
+use std::async::threaded::outcome::Outcome;
+use std::functional::call_once::CallOnce;
+use std::mem::box::Box;
+use std::mem::replace;
+use std::ops::clone::Clone;
+use std::sync::arc::Arc;
+use std::sync::channel::receiving_end::ReceivingEnd;
+use std::sync::channel::sender::Sender;
+use std::time::instant::Instant;
+
+/// A thread that polls the tasks it is sent and sends back what came of each, until the executor
+/// is gone.
+type Worker<F: Future> = struct {
+	jobs: Arc<ReceivingEnd<Job<F>>>;
+	outcomes: Sender<Outcome<F>>;
+};
+
+impl<F> CallOnce<(), ()> for Worker<F> where !lends_mut(F) && !lends_mut(F::Out) {
+	method call(argument: ()) {
+		let context = Context::new(Instant { nanoseconds: 0 });
+		let next = self.jobs.get().recv();
+		while next is Some {
+			let job = next as Some;
+			context.now = job.now;
+			context.begin(job.task);
+			let future = job.future;
+			let ready = future.get().poll(&mut context);
+			let pending = ready is None;
+			let sent = self.outcomes.send(Outcome<F> {
+				task: job.task,
+				ready: ready,
+				future: if pending { Option<Box<F>>::Some(future) } else { Option<Box<F>>::None() },
+				sources: replace(Vec<Source>)(&mut context.unwatched, Vec<Source>::new()),
+				deadline: context.deadline,
+			});
+			if sent is Err {
+				return;
+			}
+			next = self.jobs.get().recv();
+		}
+	}
+}
+
+impl<F> Clone for Worker<F> where !lends_mut(F) && !lends_mut(F::Out) {
+	method& clone() -> Self {
+		Self { jobs: self.jobs.clone(), outcomes: self.outcomes.clone() }
+	}
+}

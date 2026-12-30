@@ -1,0 +1,41 @@
+use std::async::context::Context;
+use std::async::future::Future;
+use std::async::source::Source;
+use std::async::threaded::work::Work;
+use std::functional::call_once::CallOnce;
+use std::sync::channel::incoming::Incoming;
+use std::sync::channel::parks::Parks;
+use std::sync::channel::sender::Sender;
+
+/// The value of a computation a `Pool` runs, as a future: it is sent when first polled, waiting for
+/// room without holding the thread, and gives `None` if the pool ends before running it. Dropping
+/// it gives the computation up: it is not run, or its value is dropped.
+type Heavy<F: CallOnce<(), T>, T> = struct {
+	jobs: Sender<Work<F, T>>;
+	waiting: Option<Work<F, T>>;
+	answer: Incoming<T>;
+};
+
+impl<F, T> Future for Heavy<F, T> where !lends_mut(F) && !lends_mut(T) {
+	type Out = Option<T>;
+
+	mut method& poll(context: &mut Context) -> Option<Option<T>> {
+		if self.waiting is Some {
+			let seen: usize = 0;
+			let parks = Parks::Task(self.answer.event.clone());
+			let sent = self.jobs.end.get().push(self.waiting.take(), parks, &mut seen);
+			if sent is Err {
+				match sent as Err {
+					Full(back) => {
+						self.waiting = Option<Work<F, T>>::Some(back);
+						let source = Source(self.answer.event.get().descriptor);
+						context.wake_on(source, &mut self.answer.watcher);
+						return Option::None();
+					}
+					Closed(back) => {}
+				}
+			}
+		}
+		self.answer.poll(context)
+	}
+}

@@ -1,0 +1,43 @@
+use std::async::threaded::heavy::Heavy;
+use std::async::threaded::pool_worker::PoolWorker;
+use std::async::threaded::ROOM;
+use std::async::threaded::work::Work;
+use std::functional::call_once::CallOnce;
+use std::io::io_error::IoError;
+use std::result::Result;
+use std::sync::arc::Arc;
+use std::sync::channel::Channel;
+use std::sync::channel::receiving_end::ReceivingEnd;
+use std::sync::channel::sender::Sender;
+use std::thread::crew::crew;
+
+/// Threads that run computations of one type `F` for a thread that must not stop, such as one that
+/// draws: each is a `Heavy`, a future to race beside the rest.
+type Pool<F: CallOnce<(), T>, T> = struct {
+	jobs: Sender<Work<F, T>>;
+};
+
+impl<F, T> Pool<F, T> where !lends_mut(F) && !lends_mut(T) {
+	/// Runs `body` on this thread with a pool of `threads` others, and gives what `body` gives once
+	/// they have finished what they were running.
+	fn run<U, B: CallOnce<&const Self, U>>(threads: usize, body: B) -> U
+		where threads != 0 && !shares(F) && !shares(T) && !shares(B)
+	{
+		let (jobs, taken) = Channel<Work<F, T>>::ends(ROOM);
+		let worker = PoolWorker<F, T> { jobs: Arc<ReceivingEnd<Work<F, T>>>::new(taken) };
+		crew(threads, worker, fn() -> U {
+			let pool = Pool<F, T> { jobs: jobs };
+			body(&pool)
+		})
+	}
+
+	/// The value of `compute`, run on one of the threads.
+	method& heavy(compute: F) -> Result<Heavy<F, T>, IoError> {
+		let (answer, receiver) = Channel<T>::bounded(1);
+		Result::Ok(Heavy<F, T> {
+			jobs: self.jobs.clone(),
+			waiting: Option<Work<F, T>>::Some(Work<F, T> { compute: compute, answer: answer }),
+			answer: receiver.incoming()?,
+		})
+	}
+}

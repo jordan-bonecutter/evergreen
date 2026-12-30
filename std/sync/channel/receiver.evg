@@ -1,81 +1,34 @@
-use platform::futex::futex_sleep;
 use std::io::io_error::IoError;
 use std::result::Result;
-use std::sync::arc::Arc;
 use std::sync::channel::event::Event;
-use std::sync::channel::Channel;
 use std::sync::channel::incoming::Incoming;
 use std::sync::channel::parks::Parks;
-use std::sync::channel::queue::Queue;
+use std::sync::channel::receiving_end::ReceivingEnd;
 use std::sync::channel::vacant::Vacant;
-use std::sync::channel::waiting::Waiting;
-use std::sync::mutex::Mutex;
 
 /// The one end of a channel values come out of, in the order they went in. It has no `clone`, and
 /// receiving takes a `&mut`, so one thread at a time receives. Dropping it hangs up: a sender gets
 /// its next value back. Values sent and never received are dropped with the last end, so one that
 /// itself holds a sender of this channel keeps it alive.
 type Receiver<T> = struct {
-	channel: Arc<Channel<T>>;
+	end: ReceivingEnd<T>;
 };
 
 impl<T> Receiver<T> where !lends_mut(T) {
-	/// Takes the oldest value and wakes who waits for its place, or parks this end as `parks` says
-	/// while there is none; `seen` is then what `arrived` held, to sleep on.
-	mut method& pull(parks: Parks, seen: &mut usize) -> Result<T, Vacant> {
-		let channel = self.channel.view();
-		let pulled = Mutex<Queue<T>>::with(&volatile channel.queue, fn(
-			queue: &mut Queue<T>
-		) -> Result<(T, Waiting), Vacant> {
-			*seen = channel.arrived;
-			queue.pop(parks)
-		});
-		let (value, waiting) = pulled?;
-		waiting.wake(&volatile channel.freed);
-		Result::Ok(value)
-	}
-
 	/// The next value, asleep while there is none; `None` once every sender is gone and all they
 	/// sent was received.
 	mut method& recv() -> Option<T> {
-		let seen: usize = 0;
-		let pulled = self.pull(Parks::Thread(), &mut seen);
-		if pulled is Ok {
-			return Option::Some(pulled as Ok);
-		}
-		let vacant = pulled as Err;
-		while vacant is Empty {
-			futex_sleep(&volatile self.channel.view().arrived, seen);
-			pulled = self.pull(Parks::Thread(), &mut seen);
-			if pulled is Ok {
-				return Option::Some(pulled as Ok);
-			}
-			vacant = pulled as Err;
-		}
-		Option::None()
+		self.end.recv()
 	}
 
 	/// The next value if one is here now, or whether one may still come.
 	mut method& try_recv() -> Result<T, Vacant> {
 		let seen: usize = 0;
-		self.pull(Parks::Nobody(), &mut seen)
+		self.end.pull(Parks::Nobody(), &mut seen)
 	}
 
 	/// This receiver as a future of its next value, to wait on a reactor beside other futures.
 	method incoming() -> Result<Incoming<T>, IoError> {
 		Result::Ok(Incoming<T>::new(self, Event::new()?))
-	}
-}
-
-impl<T> Drop for Receiver<T> where !lends_mut(T) {
-	method drop() {
-		let channel = self.channel.view();
-		let waiting = Mutex<Queue<T>>::with(&volatile channel.queue, fn(
-			queue: &mut Queue<T>
-		) -> Waiting {
-			queue.receiving = false;
-			queue.senders.take()
-		});
-		waiting.wake(&volatile channel.freed);
 	}
 }

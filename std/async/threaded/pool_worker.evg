@@ -1,0 +1,30 @@
+use std::async::threaded::work::Work;
+use std::functional::call_once::CallOnce;
+use std::ops::clone::Clone;
+use std::sync::arc::Arc;
+use std::sync::channel::receiving_end::ReceivingEnd;
+
+/// A thread that runs the computations it is sent, until its pool is gone. One nobody waits for any
+/// more is dropped without being run.
+type PoolWorker<F: CallOnce<(), T>, T> = struct {
+	jobs: Arc<ReceivingEnd<Work<F, T>>>;
+};
+
+impl<F, T> CallOnce<(), ()> for PoolWorker<F, T> where !lends_mut(F) && !lends_mut(T) {
+	method call(argument: ()) {
+		let next = self.jobs.get().recv();
+		while next is Some {
+			let work = next as Some;
+			if !work.answer.is_closed() {
+				work.answer.send(work.compute.call(()));
+			}
+			next = self.jobs.get().recv();
+		}
+	}
+}
+
+impl<F, T> Clone for PoolWorker<F, T> where !lends_mut(F) && !lends_mut(T) {
+	method& clone() -> Self {
+		Self { jobs: self.jobs.clone() }
+	}
+}

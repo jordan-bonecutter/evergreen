@@ -1,0 +1,122 @@
+use std::async::block_on::drive;
+use std::async::context::Context;
+use std::async::future::Future;
+use std::async::race::Race;
+use std::async::sleep::Sleep;
+use std::async::sleep::sleep;
+use std::async::any_of::AnyOf;
+use std::async::threaded::Threaded;
+use std::async::threaded::heavy::Heavy;
+use std::async::threaded::pool::Pool;
+use std::epoll::Epoll;
+use std::functional::call_once::CallOnce;
+use std::sync::channel::Channel;
+use std::sync::channel::incoming::Incoming;
+use std::sync::channel::sender::Sender;
+use std::time::duration::Nanoseconds;
+
+fn grind(rounds: usize, from: usize) -> usize {
+	let at = from % 1000003;
+	for i in 0..rounds {
+		at = (at * 48271 + 11) % 1000003;
+	}
+	at
+}
+
+/// Waits for its number, computes on it, and sends it on until it has gone round enough.
+type Relay = struct {
+	from: Incoming<usize>;
+	to: Sender<usize>;
+	left: usize;
+};
+
+impl Future for Relay {
+	type Out = usize;
+
+	mut method& poll(context: &mut Context) -> Option<usize> {
+		while self.left != 0 {
+			let came = self.from.poll(context)?;
+			if came is None {
+				return Option::Some(0);
+			}
+			self.to.send(grind(2000, came as Some));
+			self.left -= 1;
+		}
+		Option::Some(1)
+	}
+}
+
+fn relays(threads: usize) -> usize where threads != 0 {
+	Threaded<Relay, Epoll>::run(threads, Epoll::new().or_panic(), fn(
+		tasks: &mut Threaded<Relay, Epoll>
+	) -> usize {
+		for i in 0..32 {
+			let (there, heard) = Channel<usize>::bounded(2);
+			let (back, answered) = Channel<usize>::bounded(2);
+			there.send(i);
+			tasks.spawn(Relay { from: heard.incoming().or_panic(), to: back, left: 300 });
+			tasks.spawn(Relay { from: answered.incoming().or_panic(), to: there, left: 300 });
+		}
+		let whole: usize = 0;
+		let next = tasks.next();
+		while next is Some {
+			if whole < 1000 {
+				whole += next as Some;
+			}
+			next = tasks.next();
+		}
+		whole
+	}).or_panic()
+}
+
+type Grind = struct {
+	rounds: usize;
+	from: usize;
+};
+
+impl CallOnce<(), usize> for Grind {
+	method call(argument: ()) -> usize {
+		grind(self.rounds, self.from)
+	}
+}
+
+type Frame = Race([("tick", Sleep), ("done", AnyOf<Heavy<Grind, usize>>)]);
+
+fn drawing(threads: usize) -> (usize, bool) where threads != 0 {
+	Pool<Grind, usize>::run(threads, fn(pool: &const Pool<Grind, usize>) -> (usize, bool) {
+		let reactor = Epoll::new().or_panic();
+		let frame = Frame {
+			tick: sleep(Nanoseconds { count: 1000000 }),
+			done: AnyOf<Heavy<Grind, usize>>::new(),
+		};
+		for i in 0..200 {
+			frame.done.push(pool.heavy(Grind { rounds: 200000, from: i }).or_panic());
+		}
+		let right: usize = 0;
+		let ticks: usize = 0;
+		while frame.done.len() != 0 {
+			match drive(&mut frame, &mut reactor) {
+				Tick(woke) => {
+					if ticks < 1000000 {
+						ticks += 1;
+					}
+					frame.tick = sleep(Nanoseconds { count: 1000000 });
+				}
+				Done(value) => {
+					if value is Some && right < 1000 {
+						right += 1;
+					}
+				}
+			}
+		}
+		(right, ticks > 3)
+	})
+}
+
+fn main() {
+	for threads in 1..4 {
+		let whole = relays(threads);
+		let (right, ticked) = drawing(threads);
+		print("{whole} relays, {right} computed, ticking {ticked}\n");
+	}
+}

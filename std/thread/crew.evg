@@ -1,0 +1,21 @@
+use std::functional::call_once::CallOnce;
+use std::ops::clone::Clone;
+use std::thread::both;
+
+/// Runs `body` on this thread while `count` others each run a clone of `work`, and waits for them
+/// all: `body` ends the work by letting go of what it waits on.
+fn crew<W: Clone + CallOnce<(), ()>, T, B: CallOnce<(), T>>(count: usize, work: W, body: B) -> T
+	where !shares(W) && !shares(B)
+{
+	if count == 0 {
+		drop_work<W>(work);
+		return body.call(());
+	}
+	let mine = work.clone();
+	let (done, made) = both(fn() {
+		mine.call(());
+	}, fn() -> T { crew<W, T, B>(count - 1, work, body) });
+	made
+}
+
+fn drop_work<W>(work: W) {}

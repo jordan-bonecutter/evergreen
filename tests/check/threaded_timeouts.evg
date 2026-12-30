@@ -1,0 +1,60 @@
+use std::async::context::Context;
+use std::async::future::Future;
+use std::async::threaded::Threaded;
+use std::async::timeout::Timeout;
+use std::epoll::Epoll;
+use std::sync::channel::Channel;
+use std::sync::channel::incoming::Incoming;
+use std::sync::channel::sender::Sender;
+use std::time::duration::Nanoseconds;
+
+type Again = struct {
+	held: Option<Sender<usize>>;
+	waiting: Timeout<Incoming<usize>>;
+	turn: usize;
+};
+
+fn quiet(turn: usize) -> (Option<Sender<usize>>, Timeout<Incoming<usize>>) {
+	let (sender, receiver) = Channel<usize>::bounded(1);
+	if turn % 3 == 0 {
+		sender.send(turn);
+	}
+	(
+		Option<Sender<usize>>::Some(sender),
+		receiver.incoming().or_panic().timeout(Nanoseconds { count: 300000 }),
+	)
+}
+
+impl Future for Again {
+	type Out = usize;
+
+	mut method& poll(context: &mut Context) -> Option<usize> {
+		while self.turn < 50 {
+			self.waiting.poll(context)?;
+			self.turn += 1;
+			let (held, waiting) = quiet(self.turn);
+			self.waiting = waiting;
+			self.held = held;
+		}
+		Option::Some(1)
+	}
+}
+
+fn main() {
+	let done = Threaded<Again, Epoll>::run(4, Epoll::new().or_panic(), fn(
+		tasks: &mut Threaded<Again, Epoll>
+	) -> usize {
+		for i in 0..100 {
+			let (held, waiting) = quiet(i);
+			tasks.spawn(Again { held: held, waiting: waiting, turn: 0 });
+		}
+		let count: usize = 0;
+		while tasks.next() is Some {
+			if count < 1000 {
+				count += 1;
+			}
+		}
+		count
+	});
+	print("{done.or_panic()}\n");
+}

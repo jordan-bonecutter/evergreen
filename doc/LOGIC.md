@@ -754,19 +754,21 @@ is whether it is the one thread that may use a `Volatile(T)`. A plain
 no `&volatile` reaches.
 
 ```evg
-type Mutex<T> = struct {
+type Seat<T> = struct {
     data: Volatile(T);
     word: usize;
 } where {
     fact unlocked = self.word == 0 <=> inconsistent(self.data);
 };
 
-fn take(mutex: &volatile Self) -> usize ensures result == 0 => consistent(mutex.data) {
-    atomic update mutex.unlocked with { consistent(mutex.data); } by {
-        compare_and_swap(&mutex.word, 0, 1)
+fn take(seat: &volatile Self) -> usize ensures result == 0 => consistent(seat.data) {
+    atomic update seat.unlocked with { consistent(seat.data); } by {
+        compare_and_swap(&seat.word, 0, 1)
     }
 }
 ```
+
+This is what a `Mutex` holds its value in; the words it sleeps on are beside it.
 
 A `Volatile(T)` always holds a whole `T`; what changes is whether a thread's
 view of it is consistent, a whole `T` that keeps its facts. It is made from a
@@ -797,11 +799,18 @@ operation promises, beside its `atomic(...)`, that the writes a thread made
 before it are readable by any thread whose later operation on the same word
 sees its effect (`platform::atomic`'s `///`). That is what carries a view
 across threads: the thread giving one up writes the `T` and then makes its
-operation (`Mutex::unlock`'s `atomic_store`), and the thread taking one makes
+operation (`Seat::give`'s `atomic_store`, in `Mutex::unlock`), and the thread taking one makes
 its operation, sees that effect (`take`'s `compare_and_swap` from 0), and so
 reads every write the last holder made. Nothing here leans on the machine's
 own ordering; on a weakly ordered one the operations must be built to keep the
 promise, not the proofs rewritten.
+
+Being woken leans on more, and is argued, not proven, since a wake that never
+comes hangs a program without breaking it. A `Mutex`'s unlocker writes one word
+and reads another, and its sleeper does the same the other way round; one of
+them sees the other's write only because sequential consistency puts every
+atomic operation, on any word, in one order all threads agree on. A port owes
+that too. A channel's waits do not need it: both sides meet under its lock.
 A `shared(volatile T)`'s count is transitioned too: `atomic update` of the
 fact that claims it, with no line, its `by` making exactly one atomic
 operation (`fetch_add`, `fetch_sub`) and the copies, deaths and cast to
@@ -1676,7 +1685,8 @@ assumes about the outside world:
   (x86_64-linux, `platform::atomic`): `lock cmpxchg`, `xchg`, an aligned
   `mov` and `lock xadd` do what their `atomic(...)` says, at one instant, and
   are sequentially consistent: writes made before one are readable by a
-  thread whose later operation on the same word sees its effect. x86's total
+  thread whose later operation on the same word sees its effect, and all of
+  them, on every word, fall in one order threads agree on. x86's total
   store order gives that with no fence. aarch64 has no `platform::atomic`
   yet, so `use platform::atomic` is refused there; its port owes the same
   promise from `ldaxr`/`stlxr` (or `ldar`/`stlr`), and plain `ldxr`/`stxr`

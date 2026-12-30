@@ -3,7 +3,7 @@ use machine::register::*;
 
 const SLEEP = 0x80;
 const WAKE = 0x81;
-const EVERYONE = 0x7FFFFFFF;
+const EVERYONE: usize = 0x7FFFFFFF;
 
 fn raw_sleep(word: usize, seen: usize) -> isize
 	= register_op(
@@ -13,12 +13,12 @@ fn raw_sleep(word: usize, seen: usize) -> isize
 		clobbers: [RCX, R11, RSI, R10],
 	);
 
-fn raw_wake(word: usize) -> isize
+fn raw_wake(word: usize, most: usize) -> isize
 	= register_op(
-		mov_ri(RSI, WAKE) ++ mov_ri(RDX, EVERYONE) ++ system_call(202),
-		operands: [RDI],
+		mov_ri(RSI, WAKE) ++ system_call(202),
+		operands: [RDI, RDX],
 		result: RAX,
-		clobbers: [RCX, R11, RSI, RDX],
+		clobbers: [RCX, R11, RSI],
 	);
 
 /// Sleeps while the low 32 bits of `word` are those of `seen`, until a `futex_wake` of it. It may
@@ -29,7 +29,7 @@ fn futex_sleep(word: &volatile usize, seen: usize) by {trustme} {
 	raw_sleep(word as usize, seen);
 }
 
-/// Wakes every thread of this process asleep on `word`, which it only reads.
-fn futex_wake(word: &volatile usize) by {trustme} {
-	raw_wake(word as usize);
+/// Wakes up to `most` of this process's threads asleep on `word`, which it only reads.
+fn futex_wake(word: &volatile usize, most: usize) by {trustme} {
+	raw_wake(word as usize, most);
 }

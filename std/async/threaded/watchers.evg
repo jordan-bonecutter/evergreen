@@ -1,0 +1,43 @@
+use std::async::source::Source;
+use std::async::task::Task;
+
+/// The tasks each source wakes, by the source's number. Several, because workers send their polls
+/// back in any order: a source closed in one poll and opened again as another task's in the next
+/// may be asked for by both, and waking the first for nothing costs a poll.
+type Watchers = struct {
+	tasks: Vec<Vec<Task>>;
+};
+
+impl Watchers {
+	fn new() -> Self {
+		Self { tasks: Vec<Vec<Task>>::new() }
+	}
+
+	mut method& add(source: Source, task: Task) {
+		let at = source.into_isize();
+		if at < 0 {
+			return;
+		}
+		while self.tasks.len <= at.into_usize() {
+			self.tasks.push(Vec<Task>::new());
+		}
+		let held = &mut self.tasks[at.into_usize()];
+		for other in held.iter() {
+			if *other == task {
+				return;
+			}
+		}
+		held.push(task);
+	}
+
+	/// The tasks the source of this number wakes.
+	method& of(source: Task) -> Vec<Task> {
+		let made = Vec<Task>::new();
+		if source.into_usize() < self.tasks.len {
+			for task in self.tasks[source.into_usize()].iter() {
+				made.push(*task);
+			}
+		}
+		made
+	}
+}
