@@ -7,6 +7,15 @@ use std::async::task::Task;
 use std::async::timers::Timers;
 use std::time::duration::Nanoseconds;
 
+/// Any number of tasks of one type `F` run over the reactor `R`, on the thread that asks for the next
+/// to finish. Tasks of several kinds are one type by a pattern of the functions that make them, whose
+/// own types nobody writes:
+///
+/// ```evg
+/// type Task = derive(Future) pattern { Meet(returnof(meeting)), Echo(returnof(echoing)) };
+///
+/// let tasks = executor(reactor, Task::Meet(meeting(listener)));
+/// ```
 type Executor<F: Future, R: Reactor> = struct {
 	reactor: R;
 	tasks: Slab<Spawned<F>>;
@@ -114,4 +123,11 @@ impl<F, R> Executor<F, R> {
 		}
 		Option::None()
 	}
+}
+
+/// An `Executor` on `reactor` running `first`, whose type is that of every task.
+fn executor<F: Future, R: Reactor>(reactor: R, first: F) -> Executor<F, R> {
+	let made = Executor<F, R>::new(reactor);
+	made.spawn(first);
+	made
 }

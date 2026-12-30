@@ -350,7 +350,7 @@ variant is proven, and `x.or_panic()` takes it and aborts otherwise.
 `derive(...)` before `struct` or `pattern` in a type definition asks the
 compiler to write those traits' members, field by field (variant by variant
 for a pattern). It is not a macro, and the list is fixed: `Clone`, `Eq`,
-`Hash`, `Serialize`, `Deserialize`.
+`Hash`, `Serialize`, `Deserialize`, `Future`.
 
 ```evg
 type Range = derive(Clone, Eq, Hash, Serialize, Deserialize) struct {
@@ -370,6 +370,7 @@ type Shape = derive(Clone, Eq, Serialize) pattern { Circle(u32), Span(Range), Em
 | `std::ops::hash::Hash` | `method& hash() -> u64`, what a `HashMap` key needs | the fields' hashes folded FNV-style; a `bool` hashes as 0 or 1; a pattern folds in its variant's index |
 | `std::serde::serialize::Serialize` | `method& serialize() -> Data` | a struct of the fields by name; a pattern a variant of its name holding the payload (`Unit` for none) |
 | `std::serde::deserialize::Deserialize` | `fn deserialize(from: &Data) -> Result<Self, DataError>` | each field decoded, then each fact checked, then the ordinary literal |
+| `std::async::future::Future` | `mut method& poll(context: &mut Context) -> Option<Out>` | on a pattern with a future in each variant: the poll of the one it holds. `Out` is what they all give; one that gives another type, or holds no future, is refused by name |
 
 A field whose type cannot do it is an error that names it: `` `derive(Eq)`:
 the field `secret` is a `Opaque`, which has no `eq` ``. Numbers, `bool`,
@@ -2185,27 +2186,45 @@ for a `BufReader<Stream>`; `accept(listener)` gives `(listener, stream)`.
 A future written by hand is a struct with a `poll`; inside it, `poll_fill`,
 `Stream::send` and `Listener::accept` are the same waits without the moves.
 
-`Executor<F, R>` runs any number of tasks of one type `F` over a reactor
-`R`: a `SystemReactor`, or `VirtualTime` in a test. `spawn(future)` adds one and
-`next()` runs them all until one finishes and returns its value, so the
-program is a loop that owns whatever the tasks share:
+`Executor<F, R>` runs any number of tasks of one type `F` over a reactor `R`: a
+`SystemReactor`, or `VirtualTime` in a test. `spawn(future)` adds one and `next()`
+runs them all until one finishes and returns its value, so the program is a loop
+that owns whatever the tasks share. What waits on a few things known beforehand
+is a `select`; an executor is for tasks that come and go.
+
+Tasks of several kinds are one type by a pattern of the functions that make
+them. `returnof` names what a function gives, so no `Map`, `Then` or `Timeout` is
+written, `derive(Future)` makes the pattern a future, and `executor(reactor,
+first)` tells the rest from the first task. Nothing is allocated for a task but
+its place among the others:
 
 ```evg
-let event = executor.next();
+type Event = pattern { Met((Listener, Result<Stream, IoError>)), Parted(bool) };
+
+fn meeting(listener: Listener) -> infer { accept(listener).map(Event::Met) }
+fn echoing(stream: Stream) -> infer { repeat(stream, turn).map(Event::Parted) }
+
+type Task = derive(Future) pattern { Meet(returnof(meeting)), Echo(returnof(echoing)) };
+
+let tasks = executor(reactor, Task::Meet(meeting(listener)));
+let event = tasks.next();
 while event is Some {
-    ...
-    executor.spawn(...);
-    event = executor.next();
+    match event as Some {
+        Met(met) => { ... tasks.spawn(Task::Echo(echoing(stream))); }
+        Parted(whole) => {}
+    }
+    event = tasks.next();
 }
 ```
+
+`examples/async_http/echo/` is this program.
 
 A task that spawns siblings runs on `Spawning<F, R, T>` instead: its `poll`
 gives `Spawn::Child(future)` to spawn one beside it and be polled again, or
 `Spawn::Done(value)`, which `next()` returns; `async_server` is the accept loop
 spawning a task per connection this way.
 
-`block_on(future, &mut reactor)` runs one, and `drive(&mut future, &mut reactor)` runs one in place, leaving it with its caller, as a `Race` raced again each turn is; both hand the reactor every watch asked for, the last poll's too, so what is raced again stays watched. `examples/async_http/echo/` is
-the same loop written with `repeat` and by hand.
+`block_on(future, &mut reactor)` runs one, and `drive(&mut future, &mut reactor)` runs one in place, leaving it with its caller, as a `Race` raced again each turn is; both hand the reactor every watch asked for, the last poll's too, so what is raced again stays watched. 
 
 Work that would hold the thread goes to others. `Threaded` runs a whole program
 of tasks on workers, each one thread's at a time: it is sent to a worker by
