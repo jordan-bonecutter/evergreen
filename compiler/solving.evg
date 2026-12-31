@@ -14,6 +14,7 @@ type Solving = struct {
 	held: Vec<Typed>;
 	scope: usize;
 	result: usize;
+	since: usize;
 };
 
 impl Solving {
@@ -24,6 +25,7 @@ impl Solving {
 			held: Vec<Typed>::new(),
 			scope: 0,
 			result: 0,
+			since: 0,
 		}
 	}
 
@@ -73,12 +75,25 @@ impl Solving {
 		}
 	}
 
+	/// Whether an `as` is written in the code at `node`, which may change what a local is. The
+	/// tree is written parts before wholes, so that code is among the nodes after the last one
+	/// the walk finished, `since`.
+	method& casts(typing: &Typing, node: usize) -> bool {
+		for at in self.since + 1..node + 1 {
+			if typing.evaluator.tree.nodes.try_index(at).or_panic().kind == CAST {
+				return true;
+			}
+		}
+		false
+	}
+
 	/// What the expression at `node` gives where a `expected` is wanted, 0 for nothing wanted.
 	mut method& expr(typing: &mut Typing, node: usize, expected: usize) -> Typed {
 		let solved = self.read(typing, node, expected);
 		if solved.ty != 0 {
 			self.found.insert(node, solved);
 		}
+		self.since = usize::max(self.since, node);
 		solved
 	}
 
@@ -126,7 +141,7 @@ impl Solving {
 		if found.kind == FIELD {
 			return self.field(typing, Access::of(&found), typing.evaluator.at(node));
 		}
-		if found.kind == CAST || found.kind == FUNCTION || found.kind >= LET {
+		if found.kind == FUNCTION || found.kind >= LET || self.casts(typing, node) {
 			self.forget();
 		}
 		Self::unsolved()
