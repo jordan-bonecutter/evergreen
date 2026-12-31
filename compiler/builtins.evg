@@ -81,9 +81,6 @@ fn builtin_table(types: &mut Types) -> HashMap(str, Value) {
 	table.insert("with_parameter", Value::Builtin(builtin::WITH_PARAMETER));
 	table.insert("with_result", Value::Builtin(builtin::WITH_RESULT));
 	table.insert("block_from", Value::Builtin(builtin::BLOCK_FROM));
-	table.insert("stands_alone", Value::Builtin(builtin::STANDS_ALONE));
-	table.insert("locals_of", Value::Builtin(builtin::LOCALS_OF));
-	table.insert("is_place", Value::Builtin(builtin::IS_PLACE));
 	table.insert("parameters_of", Value::Builtin(builtin::PARAMETERS_OF));
 	table
 }
@@ -136,9 +133,6 @@ fn builtin_call(
 		|| code == builtin::PARAMETERS_OF
 	{
 		return resigned(evaluator, code, arguments, scope, at);
-	}
-	if code == builtin::STANDS_ALONE || code == builtin::LOCALS_OF || code == builtin::IS_PLACE {
-		return of_site(evaluator, code, arguments, scope, at);
 	}
 	if code == builtin::BLOCK_FROM {
 		return block_from(evaluator, arguments, scope, at);
@@ -303,55 +297,6 @@ fn resigned(
 		taken.push(with);
 	}
 	Value::Type(evaluator.types.routine(&taken, result))
-}
-
-/// What an ideal fn that is expanded asks of the place its call is written: `stands_alone()`,
-/// whether the call is a statement, whose value nothing takes; `locals_of(T)`, the names of the
-/// locals in sight there that are a `T`, or implement it when it is a trait, or lend one to be
-/// written; and `is_place(block)`, whether a block it was given only names a place.
-fn of_site(
-	evaluator: &mut Evaluator,
-	code: usize,
-	arguments: usize,
-	scope: usize,
-	at: usize,
-) -> Value {
-	if code == builtin::STANDS_ALONE {
-		return Value::Boolean(evaluator.standing_alone);
-	}
-	if evaluator.tree.count(arguments) != 1 {
-		return evaluator.error(at, "this takes one argument");
-	}
-	let given = evaluator.eval(evaluator.binding(arguments, 0).value, scope);
-	if evaluator.flow == flow::RUNTIME {
-		return Value::Unit();
-	}
-	if code == builtin::IS_PLACE {
-		if !(given is Code) {
-			return evaluator.error(at, "`is_place` takes a `codeblock`");
-		}
-		let node = evaluator.splices.try_index(given.id()).or_panic().node;
-		return Value::Boolean(evaluator.tree.is_place(node));
-	}
-	if !given.is_type() {
-		return evaluator.error(at, "`locals_of` takes a type or a trait");
-	}
-	let wanted = evaluator.as_type(given, at);
-	let trait = evaluator.types.all.try_index(wanted).or_panic().kind == TypeInfo::TRAIT;
-	let base = evaluator.pending.len;
-	for i in 0..evaluator.sighted.len {
-		let local = *evaluator.sighted.try_index(i).or_panic();
-		let info = *evaluator.types.all.try_index(local.ty).or_panic();
-		let ty = if info.kind == TypeInfo::REF && info.mutable { info.of } else { local.ty };
-		let held = *evaluator.types.all.try_index(ty).or_panic();
-		if held.kind != TypeInfo::STRUCT && held.kind != TypeInfo::MADE {
-			continue;
-		}
-		if if trait { evaluator.implements(ty, wanted) } else { ty == wanted } {
-			evaluator.pending.push(evaluator.list_of(local.name));
-		}
-	}
-	evaluator.collect(base)
 }
 
 /// The struct whose fields are named by `names` and typed by `types`, written as the fields of a

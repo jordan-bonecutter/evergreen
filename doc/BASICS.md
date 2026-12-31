@@ -53,45 +53,6 @@ take as a field's, variant's or local's name; a name worked out by ideal code
 goes to a parameter declared `list(Byte)`. `list((name, type))` takes
 `[(width, u32), (height, u32)]`.
 
-A parameter declared `codeblock(a: A, b: B) -> V` takes a block of code, held
-as it is written and not run: `{ value + 1 }`, or any expression. Its holes
-are `a` and `b`, and what it gives is a `V`; `infer` in the place of a type
-leaves it to be worked out where the code ends up. There are two places that
-can be, and they differ in what the block sees:
-
-- **A built function.** `FnBuilder`'s `splice(block, arguments)` puts it in a
-  function of its own, so it sees its holes and what its file declares, and
-  no local: `` the block is spliced into a built function, which has no
-  `self`: pass it through a hole ``.
-- **The call itself.** An `ideal fn` that gives a `codeblock` is *expanded*: a
-  call of it stands for the code it gives. The block then sees its holes and
-  every local where the call is written, and `return`, `break` and `?` in it
-  leave what they would leave there.
-
-```evg
-ideal fn both(first: codeblock() -> u64, second: codeblock() -> u64) -> codeblock() -> u64 {
-    FnBuilder::new()
-        .hold("first", first)
-        .hold("second", second)
-        .call(sum, [Argument::local("first"), Argument::local("second")])
-        .expanded()
-}
-
-both({ self.total += by; self.total }, self.total + 1)
-```
-
-What a call expands to is checked where the call is written, as the same code
-written there would be: its types, borrows, moves and proofs (`doc/LOGIC.md`).
-It is built from formers with types, never from text, and the names the
-formers bind (`"first"`) are ones no source can spell, so none is seen by a
-block or hides a local; the one way to give a block a new name is one the
-call wrote, through a `name` (`splice_as`). A parameter that is a list of blocks
-takes each one written; a list of `(name, codeblock(), codeblock(..))` takes
-arms, `f(woke = tick => code)` or `f { woke = tick => code, }`. The ideal code of
-an expanded call may ask about the place it is written: `stands_alone()`, whether
-it is a statement; `locals_of(T)`, the names of the locals in sight that are a
-`T` or implement it; `is_place(block)` (`tests/codeblock.evg`, `tests/select.evg`).
-
 An `ideal fn`'s `where` is evaluated at each application, and one that is
 false is an error there: `ideal fn Small(T: type) -> type where size_of(T) <= 8`.
 
@@ -1902,7 +1863,7 @@ Only `std::option` and `std::result` sit at the library's root; every other file
 | `std::buf_reader`, `std::buf_writer` | `BufReader<R>`, or `BufReader<R, A>`: `fill`, `buffered`, `consume`, `read_byte`, `read_until`. `BufWriter<W>`, or `BufWriter<W, A>`: `write`, `flush` |
 | `std::ideal::error` | `Error([("Closed", "the peer closed", []), ("Short", "{got} of {wanted} bytes", [usize, u64])])`: a pattern with a variant per `(name, template, types)`. A variant with holes holds an `ErrorVariant` of its template and is made from the holes' values in order (`X::Short(3, 8)`, matched as `Short(s) => s.got`); one without holds nothing. Its `Format` matches on the variant and writes its template. A count of types that does not match its holes, or a hole type with no `Format`, is refused naming the variant (`tests/error_variants.evg`) |
 | `std::ideal::error_variant` | `ErrorVariant("{name} is not {wanted}", [String, str])`: a struct of a field per hole, typed in the order the holes first appear, and a `Format` that writes the template with each field in its place, built with `FnBuilder`. A parameter declared `template`, or a `template` inside a list or tuple it declares, takes a literal's text and hole names as they are written. A hole that is not a name, a hole type with no `Format`, and a count of types that does not match are refused (`std::json::shape_error::ShapeError` is one) |
-| `std::ideal::fn_builder`, `argument`, `step`, `arm` | `FnBuilder<fn(A, B) -> R>`: a function written in ideal code, its type growing with it. `FnBuilder::new()` is a `FnBuilder<fn()>`; `with_argument(A)` gives the builder of the same function taking an `A` more, `returning(R)` the one giving an `R`, before or after the body's formers: `call(f, arguments)`, `forward(f)` (every parameter, in order), `construct(S, fields, arguments)` (the struct it gives, each argument judged against its field's type, a `fn(..)` field taking a function as `as` would; the settings record of `tests/construct.evg`), `match_on(i, arms)` (a `match` on parameter `i`, each `Arm::of(variant, steps)` running its own formers, proven to cover every variant as a written `match` is), `match_value(argument, arms)` (the same on any argument, a local included), `bind(name, f, arguments)` (a call whose value is the local `name`, read later as `Argument::local(name)`; an arm's locals are its own); an `Arm::returning(variant, steps)` ends the function with its last former's value, as a written arm ending in `return` does, and a variant constructor (`Kind::Count`) is a callee like any function (`tests/fn_builder_formers.evg`). Reading a local no former binds, lending a field `&mut` to a call that is passed it again, and a returning arm whose last call gives another type than the function are refused; a fold is an ideal `for` adding a former per item. An `Argument` is a parameter, a field of one read (`field`) or lent (`lent`, `lent_mut`), a local (`local`), an arm's payload or a field of it (`payload`), text, a number, a truth or a function. `splice(block, arguments)` and `splice_as(block, names, arguments)` put a `codeblock` in, `hold(name, block)` keeps what an expression gives, or the place it writes, as a local, `send(name, receiver, method, arguments, reason)` calls a method, and `expanded()` gives the formers as code for an expanded call. `build()` gives the function, of the type the builder names, checked as a written one is; `fn f(..) -> R = builder.build();` (and a member's `= ...`) makes it the body (`tests/fn_builder.evg`) |
+| `std::ideal::fn_builder`, `argument`, `step`, `arm` | `FnBuilder<fn(A, B) -> R>`: a function written in ideal code, its type growing with it. `FnBuilder::new()` is a `FnBuilder<fn()>`; `with_argument(A)` gives the builder of the same function taking an `A` more, `returning(R)` the one giving an `R`, before or after the body's formers: `call(f, arguments)`, `forward(f)` (every parameter, in order), `construct(S, fields, arguments)` (the struct it gives, each argument judged against its field's type, a `fn(..)` field taking a function as `as` would; the settings record of `tests/construct.evg`), `match_on(i, arms)` (a `match` on parameter `i`, each `Arm::of(variant, steps)` running its own formers, proven to cover every variant as a written `match` is), `match_value(argument, arms)` (the same on any argument, a local included), `bind(name, f, arguments)` (a call whose value is the local `name`, read later as `Argument::local(name)`; an arm's locals are its own); an `Arm::returning(variant, steps)` ends the function with its last former's value, as a written arm ending in `return` does, and a variant constructor (`Kind::Count`) is a callee like any function (`tests/fn_builder_formers.evg`). Reading a local no former binds, lending a field `&mut` to a call that is passed it again, and a returning arm whose last call gives another type than the function are refused; a fold is an ideal `for` adding a former per item. An `Argument` is a parameter, a field of one read (`field`) or lent (`lent`, `lent_mut`), a local (`local`), an arm's payload or a field of it (`payload`), text, a number, a truth or a function. `build()` gives the function, of the type the builder names, checked as a written one is; `fn f(..) -> R = builder.build();` (and a member's `= ...`) makes it the body (`tests/fn_builder.evg`) |
 | `std::ideal::method` | `Method`: a trait's member as ideal code sees it, `name` and `signature`, a `fn` type taking the receiver first with the trait where its implementer goes (`fn(&Shape, u64) -> u64`). `Method::of(t)` lists them, a generic member refused there; `m.replace(t, T)` is the signature for `T`, refused when it does not mention `t`. A trait is passed to a parameter declared `t: trait`; a `type` parameter refuses one, and the reverse. Beneath: the builtins `trait_methods(t)`, `method_signature(t, name)`, `replaced(ty, from, with)` and `member_of(T, name)`, the function value of `T`'s member (`tests/trait_methods.evg`) |
 | `std::ideal::method` | `Method`: a trait's member as ideal code sees it, `name` and `signature`, a `fn` type taking the receiver first with the trait where its implementer goes (`fn(&Shape, u64) -> u64`). `Method::of(t)` lists them, a generic member refused there; `m.replace(t, T)` is the signature for `T`, refused when it does not mention `t`. Beneath: the builtins `trait_methods(t)`, `method_signature(t, name)`, `replaced(ty, from, with)`, `member_of(T, name)` (the function value of `T`'s member), and, where the program runs, `from_functions(S, functions)`, an `S` whose fields hold the functions' addresses as `as` makes them. `std::ideal::vtable` is built from them (`tests/trait_methods.evg`) |
 | `std::ideal::vtable`, `dynamic` | Dynamic traits as ideal library code, with no `trustme`. `vtable(t, T)`: a struct with a `fn` field per member of `t`, typed by `Method::replace`, whose `new()` is a built constructor, `FnBuilder::new([], Self).construct(Self, names, members)`. `dynamic(t)`: `ideal T: t` (the proof-only type it holds), `t: &T` and `vtable: vtable(t, T)`; `dynamic(Shape)::new(&circle)`; call `d.vtable.area(d.t)`. Every `dynamic(Shape)` is the same two words, so a `Vec<dynamic(Shape)>` holds circles and squares and each calls through its own table; `a.vtable.area(b.t)` is refused, since `a.t` is a `&a.T` and `b.t` a `&b.T` (`tests/dynamic.evg`, `tests/reject/dynamic_*.evg`) |
@@ -2104,60 +2065,6 @@ end the wait: `wake_at(time)`, or `wake_on(source, &mut watcher)` for a
 `Option<Task>`, remembers which task the source is already watched for, since a
 watch lasts. A future is polled again only when one of those happens.
 
-To wait on several things and act on the first, write a `select`:
-
-```evg
-let reactor = SystemReactor::new()?;
-while running {
-    select {
-        message = self.input => self.handle(message),
-        child = self.checks => self.advance(child),
-        late = sleep(second) => { return Result::Err(late); }
-    }
-}
-```
-
-An arm is a name, a future and the code to run with its value. The future is
-written bare, `self.input` and not `&mut self.input`: it stands where a method's
-receiver does, and `v.push(x)` spells no `&mut` either. `job => ..`, for a local
-`job`, is `job = job => ..`. They are polled in the order written, an earlier
-arm winning a tie. The braces may be parentheses, `select(x => .., y => ..)`.
-
-What a `select` is depends on where it stands:
-
-| | a statement: it waits | a value: it is a future |
-|---|---|---|
-| runs | there and then, on the reactor in sight | when it is polled; it needs no reactor |
-| its arms are | the code of the function around them: `self`, the locals, `return`, `break` and `?` are its own | run later, holding what they use as a closure does; one that would `return`, `break` or `?` is refused |
-| a future that is a place | is waited on where it is, and stays for the next turn | is moved in |
-| a future made in the arm | lives until the `select` ends | is moved in |
-| gives | nothing takes it | the value of the arm taken, one type for all |
-
-```evg
-let x = fetch(near, headers, roots);
-let y = fetch(far, headers, roots);
-block_on(select(x => "near", y => "far").then(announce), &mut reactor)
-```
-
-The reactor in sight is the one local that is a `Reactor`; with none the
-statement is refused, since it blocks, and with two it asks which. `select(&mut
-reactor) { .. }` says which, and waits wherever it stands, so as a value it is
-that of the arm taken. In a `poll`, where the `Context` is what is in sight, a
-`select` statement polls each future once and returns `None` when none is ready,
-so its futures are places that outlive the poll, not ones made in an arm.
-
-In a value the arms are closures side by side: two may read one local, and only
-one may write it (`tests/reject/select_future_both_write.evg`).
-
-Work that must not hold the loop up runs on another thread and sends what it
-finds through a `Channel`, whose `receiver.incoming()?` is a future like any
-other: `found = results => { .. }` (`tests/check/select_channel.evg`).
-
-`SystemReactor` is the reactor of the platform the program is built for, epoll
-on Linux and Android; a platform std has none for says so. `VirtualTime` is one
-for tests, whose clock moves only when everything waits. `std::epoll::Epoll` is
-named only in code written for those systems.
-
 Futures are built from others, as plain generic structs with no allocation
 and no dynamic dispatch. The first five are `Future`'s own methods, so they
 chain (`sleep(span).map(f).timeout(limit)`). A function passed to one is any `Call`:
@@ -2167,7 +2074,7 @@ chain (`sleep(span).map(f).timeout(limit)`). A function passed to one is any `Ca
 | `a.map(f)` | `f` of `a`'s value |
 | `a.then(f)` | `a`, then the future `f` makes from its value |
 | `a.join(b)` | both, as a tuple |
-| `a.select(b)` | the race a `select` is written instead of, for a caller that wants the loser back: whichever is first, beside the other still unfinished: `Either<(A::Out, B), (A, B::Out)>`; `block_on` or poll the loser to keep waiting on it |
+| `a.select(b)` | whichever is first, beside the other still unfinished: `Either<(A::Out, B), (A, B::Out)>`; `block_on` or poll the loser to keep waiting on it |
 | `a.first(b)` | the same race over one output type, giving only the winner's value; the other is dropped |
 | `SelectOf([A, B, C])`, `FirstOf([A, B, C])` | the types `a.select(b).select(c)` and `a.first(b).first(c)` make, named from a list of any length; their `where` asks each to be a `Future` and, for `FirstOf`, one output type |
 | `a.timeout(span)` | `a`'s value, or none after `span` |
@@ -2186,7 +2093,7 @@ A future written by hand is a struct with a `poll`; inside it, `poll_fill`,
 `Stream::send` and `Listener::accept` are the same waits without the moves.
 
 `Executor<F, R>` runs any number of tasks of one type `F` over a reactor
-`R`: a `SystemReactor`, or `VirtualTime` in a test. `spawn(future)` adds one and
+`R`: `Epoll`, or `VirtualTime` in a test. `spawn(future)` adds one and
 `next()` runs them all until one finishes and returns its value, so the
 program is a loop that owns whatever the tasks share:
 

@@ -2182,9 +2182,6 @@ impl Parser {
 		};
 		self.holed = holed;
 		self.idealized = idealized;
-		if !is_op && body != NONE && result == NONE && inferred == NONE {
-			self.tree.discard(body);
-		}
 		if is_op {
 			self.marks.mark(Marks::CLAUSE, operation, self.at, 0);
 		}
@@ -2567,7 +2564,6 @@ impl Parser {
 				break;
 			}
 			self.marks.mark(Marks::STATEMENT, start, self.at, 0);
-			self.tree.discard(statement);
 			statements.push(statement);
 		}
 		self.marks.mark(Marks::BLOCK, first, self.at, 0);
@@ -2972,15 +2968,6 @@ impl Parser {
 					self.at += 1;
 				}
 			}
-			if self.token().kind == WORD && self.ahead_is(1, "=") {
-				let arm = self.arm();
-				self.marks.mark(Marks::ELEMENT, first, self.at, 0);
-				arguments.push(self.tree.bound("", arm, at));
-				if !self.is(")") {
-					self.expect(",");
-				}
-				continue;
-			}
 			let crossing = !named && self.is("volatile") && self.ahead(1).kind == WORD;
 			let value = if !named && (crossing || self.is("const")) {
 				self.at += 1;
@@ -3081,9 +3068,7 @@ impl Parser {
 				});
 			} else if literals && self.starts_arms(value) {
 				value = self.arms(value);
-				if !self.is(".") {
-					break;
-				}
+				break;
 			} else if literals && self.starts_literal(value) {
 				value = self.literal(value, at);
 			} else if symbol == "@" {
@@ -3247,73 +3232,61 @@ impl Parser {
 
 	/// Whether `{` starts the arms of a call, `f(..) { open = input => .., }`.
 	method& starts_arms(value: usize) -> bool {
-		let kind = self.tree.nodes.try_index(value).or_panic().kind;
 		self.is("\{")
-			&& (kind == CALL || kind == NAME)
-			&& self.ahead(1).kind == WORD
-			&& (self.ahead_is(2, "=") || self.ahead_is(2, "=>"))
+			&& self.tree.nodes.try_index(value).or_panic().kind == CALL
+			&& (self.ahead(1).kind == WORD && self.ahead_is(2, "="))
 	}
 
-	/// An arm, `name = given => code`: a tuple of the name and the two blocks. `name => code`, for a
-	/// local `name`, is `name = name => code`.
-	mut method& arm() -> usize {
-		let at = self.position();
-		let name = self.name();
-		let given = if self.eat("=") {
-			self.binary(level(IMPLIES) + 1, true)
-		} else {
-			self.tree.named(name, at)
-		};
-		self.expect("=>");
-		let code = self.expression();
-		let named = self.tree.add(Node { kind: MARKER, at: at, payload: Marker { name: name } });
-		let parts = Vec<usize>::new();
-		parts.push(self.tree.bound("0", named, at));
-		parts.push(self.tree.bound("1", given, at));
-		parts.push(self.tree.bound("2", code, at));
-		self.tree.add(Node {
-			kind: LITERAL,
-			at: at,
-			payload: Literal { ty: NONE, fields: self.tree.list(&parts) },
-		})
-	}
-
-	/// The call `value`, or the call of the name `value`, with the arms after it for its last
-	/// argument, a list.
+	/// The call `value` with the arms after it for its last argument: a list holding, for each
+	/// `name = first => then`, the name and the two blocks.
 	mut method& arms(value: usize) -> usize {
-		let head = *self.tree.nodes.try_index(value).or_panic();
-		let given = if head.kind == CALL {
-			Call::of(&head)
-		} else {
-			Call { callee: value, arguments: self.tree.list(&Vec<usize>::new()) }
-		};
+		let call = self.tree.expect(value, CALL);
 		let open = self.at;
 		self.expect("\{");
 		let arms = Vec<usize>::new();
 		while !self.eat("\}") {
+			let at = self.position();
 			let first = self.at;
-			let arm = self.arm();
+			let name = self.name();
+			self.expect("=");
+			let waited = self.binary(level(IMPLIES) + 1, true);
+			self.expect("=>");
+			let then = self.expression();
 			self.marks.mark(Marks::ARM, first, self.at, 0);
-			let code = Literal::of(&self.tree.expect(arm, LITERAL)).fields;
-			let then = Binding::of(&self.tree.expect(self.tree.item(code, 2), BINDING)).value;
 			if !self.eat(",")
 				&& !self.is("\}")
 				&& self.tree.nodes.try_index(then).or_panic().kind != BLOCK
 			{
 				self.fail("expected `,`, found {self.shown()}");
 			}
-			arms.push(arm);
+			let named = self.tree.add(Node {
+				kind: MARKER,
+				at: at,
+				payload: Marker { name: name },
+			});
+			let parts = Vec<usize>::new();
+			parts.push(self.tree.bound("0", named, at));
+			parts.push(self.tree.bound("1", waited, at));
+			parts.push(self.tree.bound("2", then, at));
+			arms.push(
+				self.tree.add(Node {
+					kind: LITERAL,
+					at: at,
+					payload: Literal { ty: NONE, fields: self.tree.list(&parts) },
+				})
+			);
 		}
 		self.marks.mark(Marks::ARMS, open, self.at, 0);
 		let list = self.tree.add(Node {
 			kind: LIST,
-			at: head.at,
+			at: call.at,
 			payload: Items { items: self.tree.list(&arms) },
 		});
-		let last = self.tree.bound("", list, head.at);
+		let last = self.tree.bound("", list, call.at);
+		let given = Call::of(&call);
 		self.tree.add(Node {
 			kind: CALL,
-			at: head.at,
+			at: call.at,
 			payload: Call { callee: given.callee, arguments: self.tree.with(given.arguments, last) },
 		})
 	}
