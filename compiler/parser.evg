@@ -1086,7 +1086,7 @@ impl Parser {
 			let first = variants.try_index(0).or_panic().text;
 			self.sources.fail(
 				at,
-				"a type that implements a pattern tells its variants apart by number: write `method& variant() -> usize` beside the variants, giving 0 for `{first}`, 1 for the next written and so on".into(),
+				"a type that implements a pattern says which variant a value is: write `method& variant() -> Pattern::variant` beside the variants, giving `Pattern::variant(Pattern::variant::{first})` where `{first}` is the active one, and so on".into(),
 			);
 		}
 		self.tree.tells(teller, variants, items);
@@ -1100,7 +1100,6 @@ impl Parser {
 		self.expect("\{");
 		let active: usize = NONE;
 		let make: usize = NONE;
-		let is: usize = NONE;
 		let take: usize = NONE;
 		let get: usize = NONE;
 		while !self.eat("\}") {
@@ -1121,8 +1120,6 @@ impl Parser {
 			};
 			if called == "make" {
 				make = item;
-			} else if called == "is" {
-				is = item;
 			} else if called == "take" {
 				take = item;
 			} else if called == "get" {
@@ -1130,15 +1127,15 @@ impl Parser {
 			} else {
 				self.sources.fail(
 					member,
-					"a variant holds `fact active`, `make`, `is`, `take` and `get`",
+					"a variant holds `fact active`, `make`, `take` and `get`; `variant`, beside the variants, says which one a value is",
 				);
 			}
 		}
 		self.marks.mark(Marks::MEMBERS, open, self.at, 0);
-		if active == NONE || make == NONE || is == NONE {
-			self.sources.fail(at, "`impl {name}` needs `fact active`, `make` and `is`".into());
+		if active == NONE || make == NONE {
+			self.sources.fail(at, "`impl {name}` needs `fact active` and `make`".into());
 		}
-		self.tree.sealed(name, at, active, make, is, take, get, false, items);
+		self.tree.sealed(name, at, active, make, take, get, false, items);
 	}
 
 	mut method& exclusive(variants: Vec<Token>) -> usize {

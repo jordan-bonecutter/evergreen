@@ -157,7 +157,7 @@ shape(T)`. A test of a byte against 0 is a test of the byte itself, so it
 costs what a test of a `bool` does.
 
 On the default representation `value is V` in code is the tag test
-itself, not a call to `is`: the parser wrote both from one expression. The fields are open: `figure.tag` and
+itself, not a call: the parser wrote both from one expression. The fields are open: `figure.tag` and
 `figure.payload` are ordinary fields, and a write to either is checked
 against the facts like any other. The type is `Copy` when its payloads
 are: the `drop` the parser wrote does not by itself make the type an owner,
@@ -173,24 +173,22 @@ type Slot = struct {
 };
 
 impl Option<Id> for Slot {
-    method& variant() -> usize {
+    method& variant() -> Option<Id>::variant {
         if self.raw != 0 {
-            return 0;
+            return Option<Id>::variant(Option<Id>::variant::Some);
         }
-        1
+        Option<Id>::variant(Option<Id>::variant::None)
     }
 
     impl Some {
         fact active = self.raw != 0;
         fn make(id: Id) -> Self { Self { raw: id.number } }
-        method& is() -> bool { self.raw != 0 }
         method take() -> Id { Id { number: self.raw } }
     }
 
     impl None {
         fact active = self.raw == 0;
         fn make() -> Self { Self { raw: 0 } }
-        method& is() -> bool { self.raw == 0 }
     }
 }
 ```
@@ -199,15 +197,18 @@ impl Option<Id> for Slot {
 |---|---|---|
 | `fact active = p;` | a proposition about `self` | |
 | `make` | `fn make(payload: P) -> Self` | `ensures result is V` |
-| `is` | `method& is() -> bool` | `ensures result <=> self is V` |
 | `take` | `method take() -> P` | `where self is V` |
 | `get` | `method& get() -> &P` | `where self is V` |
-| `variant` | `method& variant() -> usize`, once, beside the variants | `ensures result == i <=> self is V` for each variant, `i` counting from 0 as they are written |
+| `variant` | `method& variant() -> Pattern::variant`, once, beside the variants | `ensures result == Pattern::variant::V <=> self is V` for each variant |
 
-`active`, `make`, `is` and `variant` are required. `variant` tells the
-variants apart by one number, so a `match` can read it once and jump; the
-default representation's is its tag. A type that implements two patterns
-writes one in each `impl`. `take` is what `as` and a `match`
+`active`, `make` and `variant` are required. A pattern declares the type
+`variant` among its members: a `usize` that is one of the constants it holds,
+one named for each variant and numbered from 0 as they are declared
+(`Option<T>::variant::Some` is 0, `Option<T>::variant::None` is 1).
+`variant()` says which one a value is, so `value is V` is that number
+compared with `V`'s, and a `match` can read it once and jump; the default
+representation's is its tag. A type that implements two patterns writes
+one in each `impl`. A pattern's own members cannot be named `variant`. `take` is what `as` and a `match`
 by value call, `get` what they call through a reference; a representation
 gives the ones it can (`Slot` holds no `Id` to lend, so it has no `get`),
 and a use of one it lacks is an error at the use. The added clauses are
@@ -235,7 +236,7 @@ written by the parser, and proves nothing more.
 
 ## What the verifier sees
 
-Calls to `is`, `take` and `get` with their `where` and `ensures`, struct
+Calls to `variant`, `take` and `get` with their `where` and `ensures`, struct
 facts, and `if`. There is no pattern in the lowered program, no new
 instruction and no new term in the prover. A variant's `active` is a
 `prop` of one argument, unfolded where `is` appears in a proposition.
@@ -251,8 +252,8 @@ afterwards. A `&mut P` handed to a call was already treated this way.
 | File | What |
 |---|---|
 | `parser` | `pattern { … }` to a `STRUCT` node and its members; `match` to `if`, `is`, `as` and one obligation; `impl Variant { … }` inside an `impl`; the added clauses |
-| `declaration` | a variant's `make` lists its `active`, `is`, `take` and `get` |
-| `lowering` | `is` (a call, or `active` unfolded in a proposition), `as Variant` (`take` or `get`), `impl Pattern for Type` checked in `conform` |
+| `declaration` | a variant's `make` lists its `active`, `take` and `get`, and the `variant` that numbers it with its constant there |
+| `lowering` | `is` (`variant()` compared with the variant's constant, or `active` unfolded in a proposition), `as Variant` (`take` or `get`), `impl Pattern for Type` checked in `conform` |
 | `verifier` | two messages, and the rule above |
 
 | `variants` | a constant of a pattern: the default `make` of constants, and `is` and `as` computed from the members above |

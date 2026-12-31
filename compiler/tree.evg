@@ -329,16 +329,83 @@ impl Tree {
 		(self.declarations.try_index(declaration) as Some).ensures = self.with(ensures, clause);
 	}
 
-	/// Makes `teller` the function that tells the variants `names` of one pattern apart by
-	/// number, as they are implemented among `items`: it promises the number of each exactly when
-	/// that variant is the active one, counting from 0 in the order of `names`, and each
-	/// variant's `make` lists it and its own number after its other members. It is named for
-	/// the first variant, so a type that implements two patterns has one for each.
+	/// The type `variant` of a pattern of `names`: a `usize` that is one of the constants it
+	/// holds, each variant's name for its number, counting from 0 as they are declared.
+	mut method& variants(names: &Vec<Token>, at: usize) -> usize {
+		let consts = Vec<usize>::new();
+		for i in 0..names.len {
+			let name = (names.try_index(i) as Some).text;
+			let here = (names.try_index(i) as Some).at;
+			consts.push(
+				self.add(Node {
+					kind: CONST,
+					at: here,
+					payload: Let {
+						name: name,
+						annotation: self.named("core::usize", here),
+						value: self.number(i, here),
+						code: Symbol::of(name).code,
+					},
+				})
+			);
+		}
+		let whole = self.named("self", at);
+		let own = self.add(Node { kind: FIELD, at: at, payload: Access { base: whole, name: "" } });
+		let facts = Vec<usize>::new();
+		facts.push(self.stated("", self.joined(LT, own, self.number(names.len, at), at), at));
+		let fields = Vec<usize>::new();
+		fields.push(self.bound("", self.named("core::usize", at), at));
+		let made = self.add(Node {
+			kind: STRUCT,
+			at: at,
+			payload: Body {
+				fields: self.list(&fields),
+				items: self.list(&consts),
+				facts: self.list(&facts),
+				traits: Tree::EMPTY,
+				only: Tree::EMPTY,
+			},
+		});
+		self.add(Node {
+			kind: CONST,
+			at: at,
+			payload: Let {
+				name: "variant",
+				annotation: NONE,
+				value: made,
+				code: Symbol::of("variant").code,
+			},
+		})
+	}
+
+	/// The call of the type or function `callee` with the one `argument`.
+	mut method& applied(callee: usize, argument: usize, at: usize) -> usize {
+		let arguments = Vec<usize>::new();
+		arguments.push(self.bound("", argument, at));
+		let list = self.list(&arguments);
+		self.add(Node { kind: CALL, at: at, payload: Call { callee: callee, arguments: list } })
+	}
+
+	/// Makes `teller` the function that says which of the variants `names` of one pattern a
+	/// value is, as they are implemented among `items`: it gives the pattern's `variant`, and
+	/// promises that to be each variant's constant there exactly when that variant is the active
+	/// one. Each variant's `make` lists it and that constant after its other members. It is
+	/// named for the first variant, so a type that implements two patterns has one for each.
 	mut method& tells(teller: usize, names: &Vec<Token>, items: &Vec<usize>) {
+		let kind = self.declarations.try_index(self.declaring(teller)).or_panic().result;
 		for i in 0..names.len {
 			let name = (names.try_index(i) as Some).text;
 			let at = (names.try_index(i) as Some).at;
-			let told = self.joined(EQ, self.named("result", at), self.number(i, at), at);
+			let told = self.joined(
+				EQ,
+				self.add(Node {
+					kind: FIELD,
+					at: at,
+					payload: Access { base: self.named("result", at), name: "" },
+				}),
+				self.add(Node { kind: PATH, at: at, payload: Access { base: kind, name: name } }),
+				at,
+			);
 			let held = self.tested(self.named("self", at), name, at);
 			self.ensure(teller, self.joined(IFF, told, held, at));
 			for j in 0..items.len {
@@ -349,7 +416,12 @@ impl Tree {
 				let made = Function::of(&found).declaration;
 				let declared = *self.declarations.try_index(made).or_panic();
 				if declared.name == name && declared.variant != Tree::EMPTY {
-					let listed = self.with(self.with(declared.variant, teller), self.number(i, at));
+					let constant = self.add(Node {
+						kind: PATH,
+						at: at,
+						payload: Access { base: kind, name: name },
+					});
+					let listed = self.with(self.with(declared.variant, teller), constant);
 					(self.declarations.try_index(made) as Some).variant = listed;
 				}
 			}
@@ -407,7 +479,6 @@ impl Tree {
 		at: usize,
 		active: usize,
 		make: usize,
-		is: usize,
 		take: usize,
 		get: usize,
 		plain: bool,
@@ -421,23 +492,17 @@ impl Tree {
 		let result = self.named("result", at);
 		let held = self.tested(own, name, at);
 		self.promise(make, self.tested(result, name, at), name);
-		self.promise(
-			is,
-			self.joined(IFF, result, held, at),
-			String::from("{name}.is").leak().as_str(),
-		);
 		self.require(take, held, "{name}.take".into());
 		self.require(get, held, "{name}.get".into());
 		let parts = Vec<usize>::new();
 		parts.push(stated);
-		parts.push(is);
+		parts.push(NONE);
 		parts.push(take);
 		parts.push(get);
 		parts.push(self.payload(take, &parameters, at));
 		parts.push(if plain { stated } else { NONE });
 		self.declarations.try_index(self.declaring(make)).or_panic().variant = self.list(&parts);
 		items.push(make);
-		items.push(is);
 		if take != NONE {
 			items.push(take);
 		}
@@ -622,7 +687,7 @@ impl Tree {
 		let owners = Vec<usize>::new();
 		let none = Vec<usize>::new();
 		let bare: usize = NONE;
-		if names.len > 2 {
+		if names.len != 2 {
 			facts.push(
 				self.stated("tagged", self.joined(LT, tag, self.number(names.len, at), at), at)
 			);
@@ -760,41 +825,38 @@ impl Tree {
 					self.joined(EQ, self.part(made, field, here), self.named(field, here), here),
 				);
 			}
-			let tester = Vec<usize>::new();
-			tester.push(self.own(true, here));
-			let is = self.generated_function(
-				"is",
-				&tester,
-				self.named("core::bool", here),
-				self.block(&none, active, here),
-				here,
-			);
-			self.declarations.try_index(self.declaring(is)).or_panic().quiet = true;
-			self.sealed(name, here, active, make, is, take, get, true, &mut items);
+			self.sealed(name, here, active, make, take, get, true, &mut items);
 		}
 		let teller = Vec<usize>::new();
 		teller.push(self.own(true, at));
-		let number = if names.len <= 2 {
+		items.push(self.variants(names, at));
+		let kind = self.add(Node {
+			kind: PATH,
+			at: at,
+			payload: Access { base: self.named("Self", at), name: "variant" },
+		});
+		let number = if names.len == 2 {
 			self.add(Node {
 				kind: IF,
 				at: at,
 				payload: If {
 					condition: self.tagged(tag, 0, names.len, true, at),
-					then: self.block(&none, self.number(0, at), at),
-					otherwise: self.block(&none, self.number(1, at), at),
+					then: self.block(&none, self.applied(kind, self.number(0, at), at), at),
+					otherwise: self.block(&none, self.applied(kind, self.number(1, at), at), at),
 				},
 			})
 		} else {
-			self.add(Node {
+			let widened = self.add(Node {
 				kind: CALL,
 				at: at,
 				payload: Call { callee: self.part(tag, "into_usize", at), arguments: Tree::EMPTY },
-			})
+			});
+			self.applied(kind, widened, at)
 		};
 		let variant = self.generated_function(
 			"variant",
 			&teller,
-			self.named("core::usize", at),
+			kind,
 			self.block(&none, number, at),
 			at,
 		);
