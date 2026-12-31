@@ -195,7 +195,7 @@ impl Solving {
 			return self.field(typing, Access::of(&found), typing.evaluator.at(node));
 		}
 		if found.kind == BINARY {
-			return self.related(typing, Binary::of(&found));
+			return self.related(typing, Binary::of(&found), typing.evaluator.at(node));
 		}
 		if found.kind == CALL {
 			return self.asked_of(typing, Call::of(&found));
@@ -261,13 +261,26 @@ impl Solving {
 		Self::unsolved()
 	}
 
+	/// `x is V`: a truth, whether `V` names a member of a union or a variant of a pattern.
+	mut method& tested(typing: &mut Typing, binary: Binary, at: usize) -> Option<Typed> {
+		let subject = self.expr(typing, binary.left, Self::any());
+		let right = *typing.evaluator.tree.nodes.try_index(binary.right).or_panic();
+		if subject is Some
+			&& right.kind == NAME
+			&& typing.kind(typing.bare((subject as Some).ty.into_usize())) != TypeInfo::UNION
+		{
+			typing.tested_variant((subject as Some).ty.into_usize(), Named::of(&right).name, at);
+		}
+		Self::solved(typing.known.boolean)
+	}
+
 	/// Two values related in a proposition: a truth for a comparison or a connective, and for
 	/// arithmetic an exact integer, or an exact fraction when either side is one. A number with
 	/// a fraction and no type is read again as what the other side is, and is not solved yet.
-	mut method& related(typing: &mut Typing, binary: Binary) -> Option<Typed> {
+	mut method& related(typing: &mut Typing, binary: Binary, at: usize) -> Option<Typed> {
 		let operator = binary.operator;
 		if operator == IS {
-			return Self::unsolved();
+			return self.tested(typing, binary, at);
 		}
 		let left = self.expr(typing, binary.left, Self::any())?;
 		if (operator == EQ || operator == NE)
@@ -739,6 +752,12 @@ impl Solving {
 		}
 		if found.kind == IF {
 			return self.branch(typing, If::of(&found), expected);
+		}
+		if found.kind == FACT {
+			let stated = replace(bool)(&mut self.stated, true);
+			self.expr(typing, Fact::of(&found).value, Self::any());
+			self.stated = stated;
+			return Self::solved(typing.evaluator.types.unit);
 		}
 		if found.kind == WHILE {
 			let repeat = While::of(&found);
@@ -1641,19 +1660,7 @@ impl Solving {
 			return Self::solved(typing.known.boolean);
 		}
 		if binary.operator == IS {
-			let subject = self.expr(typing, binary.left, Self::any());
-			let right = *typing.evaluator.tree.nodes.try_index(binary.right).or_panic();
-			if subject is Some
-				&& right.kind == NAME
-				&& typing.kind(typing.bare((subject as Some).ty.into_usize())) != TypeInfo::UNION
-			{
-				typing.tested_variant(
-					(subject as Some).ty.into_usize(),
-					Named::of(&right).name,
-					at,
-				);
-			}
-			return Self::solved(typing.known.boolean);
+			return self.tested(typing, binary, at);
 		}
 		if member_name(binary.operator).len == 0 {
 			return Self::unsolved();
@@ -1694,7 +1701,9 @@ impl Solving {
 	}
 
 	/// An `as`. `place as Variant` reads the payload a pattern holds: what the variant's `take`
-	/// gives, or its `get` when the pattern is behind a reference. `x as Base`, of a local whose
+	/// gives, or its `get` when the pattern is behind a reference. A proposition reads the
+	/// payload another way, as what the body of the `take` says of it, and that is not solved
+	/// yet. `x as Base`, of a local whose
 	/// type is made from `Base`, changes what `x` is from here on. Any other `as` gives what
 	/// `Typing::recast_found` says it does, and changes no local.
 	mut method& cast(typing: &mut Typing, cast: Cast, at: usize) -> Option<Typed> {
@@ -1721,6 +1730,9 @@ impl Solving {
 			let lent = typing.pointee(whole) != 0;
 			let held = if lent { typing.pointee(whole) } else { whole };
 			let make = typing.variant(typing.bare(held), Named::of(&target).name, at);
+			if make != 0 && self.stated {
+				return Self::unsolved();
+			}
 			if make != 0 {
 				let method = function_named(
 					typing.part(make, if lent { Declaration::GET } else { Declaration::TAKE })
