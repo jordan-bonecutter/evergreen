@@ -1,3 +1,4 @@
+use builtin;
 use called::Called;
 use declaration::Declaration;
 use evaluator::Evaluator;
@@ -1583,7 +1584,8 @@ impl Solving {
 	}
 
 	/// A call of a function by its name: what it gives, each argument asked to be what it takes.
-	/// A call of an ideal fn that gives code is that code.
+	/// A call of an ideal fn that gives code is that code. `forge(&T, n)` is the address `n`
+	/// cast to the reference type written.
 	mut method& direct(
 		typing: &mut Typing,
 		call: Call,
@@ -1600,6 +1602,21 @@ impl Solving {
 			return Self::solved(later);
 		}
 		let count = typing.evaluator.tree.count(call.arguments);
+		if callee is Builtin && (callee as Builtin) == builtin::FORGE && count == 2 {
+			let value = self.expr(
+				typing,
+				typing.evaluator.binding(call.arguments, 1).value,
+				type_named(typing.known.word),
+			)?;
+			return typing.recast_found(
+				value,
+				typing.evaluator.type_at(
+					typing.evaluator.binding(call.arguments, 0).value,
+					self.scope,
+				),
+				at,
+			);
+		}
 		if callee is Type && typing.evaluator.refined(callee.id()) != 0 && count == 1 {
 			self.expr(
 				typing,
