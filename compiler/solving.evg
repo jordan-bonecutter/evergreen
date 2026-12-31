@@ -1765,16 +1765,50 @@ impl Solving {
 		if member_name(binary.operator).len == 0 {
 			return Self::unsolved();
 		}
-		let left = self.expr(
-			typing,
-			binary.left,
-			if binary.operator <= REM { expected } else { Self::any() },
-		)?;
+		let wanted = if binary.operator <= REM { expected } else { Self::any() };
+		let known = self.ideal(typing, binary.left);
+		let own = if known is Some {
+			typing.evaluator.settled(binary.left, self.scope)
+		} else {
+			Option<usize>::None()
+		};
+		if own is Some && (own as Some) == 0 {
+			let right = self.expr(typing, binary.right, wanted)?.ty.into_usize();
+			return self.between(
+				typing,
+				binary.operator,
+				typing.materialized(known as Some, right),
+				right,
+				at,
+			);
+		}
+		let left = self.expr(typing, binary.left, wanted)?;
 		self.operated(typing, left, binary, at)
 	}
 
+	/// What `operator` gives between a `left` and a `right`.
+	mut method& between(
+		typing: &mut Typing,
+		operator: usize,
+		left: usize,
+		right: usize,
+		at: usize,
+	) -> Option<Typed> {
+		if left == 0 {
+			return Self::unsolved();
+		}
+		let found = typing.operator_found(operator, left, right, at);
+		let method = function_named(found.method)?;
+		if typing.depends(method.into_usize()) {
+			return Self::unsolved();
+		}
+		self.plain(typing, method)
+	}
+
 	/// What the operator of `binary` gives between a `left` and its right side, which is asked
-	/// to be the partner the left side's type wants.
+	/// to be the partner the left side's type wants. A left side that is a number worked out as
+	/// the program is compiled, with no type of its own, is the other way about: the right side
+	/// is read first, and the number is of its type.
 	mut method& operated(
 		typing: &mut Typing,
 		left: Typed,
@@ -1792,12 +1826,7 @@ impl Solving {
 				typing.partner_wanted(ty, binary.operator, typing.evaluator.at(binary.right))
 			),
 		)?;
-		let found = typing.operator_found(binary.operator, ty, right.ty.into_usize(), at);
-		let method = function_named(found.method)?;
-		if typing.depends(method.into_usize()) {
-			return Self::unsolved();
-		}
-		self.plain(typing, method)
+		self.between(typing, binary.operator, ty, right.ty.into_usize(), at)
 	}
 
 	/// An `as`. `place as Variant` reads the payload a pattern holds: what the variant's `take`
