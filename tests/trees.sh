@@ -65,7 +65,7 @@ fn names(node: &Node, into: &mut Vec<str>) {
 }
 
 fn rename(node: &mut Node) {
-	node.name = "node {node.count}";
+	node.name = "node {node.count}".into();
 	let inside = node.within();
 	if inside is Some {
 		rename(inside as Some);
