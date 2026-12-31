@@ -123,7 +123,7 @@ impl Parser {
         if let ExprKind::Call(callee, _) = named.kind {
             named = *callee;
         }
-        if claimed && self.is("{") && matches!(self.ahead(1), Tok::Ident(word) if word == "impl") && matches!(self.ahead(3), Tok::Punct("{")) {
+        if claimed && self.is("{") && self.holds_variants() {
             let mut depth = 0usize;
             loop {
                 if self.is("{") {
@@ -159,6 +159,26 @@ impl Parser {
             }
         }
         fail(span, format!("`impl {name}` needs `type {name} = struct` above it in this file"))
+    }
+
+    fn holds_variants(&self) -> bool {
+        let mut depth = 0usize;
+        let mut ahead = 0usize;
+        loop {
+            match self.ahead(ahead) {
+                Tok::Punct("{") => depth += 1,
+                Tok::Punct("}") => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return false;
+                    }
+                }
+                Tok::Ident(word) if depth == 1 && word == "impl" && matches!(self.ahead(ahead + 2), Tok::Punct("{")) => return true,
+                Tok::End => return false,
+                _ => {}
+            }
+            ahead += 1;
+        }
     }
 
     fn closes(&mut self) -> bool {

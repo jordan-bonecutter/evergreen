@@ -1031,6 +1031,7 @@ impl Parser {
 			items.push(self.tree.item(before, i));
 		}
 		let variants = Vec<Token>::new();
+		let whole = self.position();
 		let open = self.at;
 		self.expect("\{");
 		while !self.eat("\}") {
@@ -1059,9 +1060,36 @@ impl Parser {
 		}
 		self.marks.mark(Marks::MEMBERS, open, self.at, 0);
 		if variants.len != 0 {
+			self.numbered(&items, &variants, whole);
 			items.push(self.exclusive(variants));
 		}
 		self.tree.list(&items)
+	}
+
+	/// The promises of the `variant` a type that implements a pattern writes among `items`: the
+	/// number of each of `variants` exactly when it is the active one, numbered from 0 as they
+	/// are written.
+	mut method& numbered(items: &Vec<usize>, variants: &Vec<Token>, at: usize) {
+		let teller: usize = NONE;
+		for i in 0..items.len {
+			let found = *self.tree.nodes.try_index(items[i]).or_panic();
+			if found.kind == FUNCTION
+				&& self.tree.declarations
+					.try_index(Function::of(&found).declaration)
+					.or_panic().name
+					== "variant"
+			{
+				teller = items[i];
+			}
+		}
+		if teller == NONE {
+			let first = variants.try_index(0).or_panic().text;
+			self.sources.fail(
+				at,
+				"a type that implements a pattern tells its variants apart by number: write `method& variant() -> usize` beside the variants, giving 0 for `{first}`, 1 for the next written and so on".into(),
+			);
+		}
+		self.tree.tells(teller, variants, items);
 	}
 
 	mut method& variant(items: &mut Vec<usize>) {

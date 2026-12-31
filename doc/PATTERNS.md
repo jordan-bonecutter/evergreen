@@ -173,6 +173,13 @@ type Slot = struct {
 };
 
 impl Option<Id> for Slot {
+    method& variant() -> usize {
+        if self.raw != 0 {
+            return 0;
+        }
+        1
+    }
+
     impl Some {
         fact active = self.raw != 0;
         fn make(id: Id) -> Self { Self { raw: id.number } }
@@ -195,8 +202,12 @@ impl Option<Id> for Slot {
 | `is` | `method& is() -> bool` | `ensures result <=> self is V` |
 | `take` | `method take() -> P` | `where self is V` |
 | `get` | `method& get() -> &P` | `where self is V` |
+| `variant` | `method& variant() -> usize`, once, beside the variants | `ensures result == i <=> self is V` for each variant, `i` counting from 0 as they are written |
 
-`active`, `make` and `is` are required. `take` is what `as` and a `match`
+`active`, `make`, `is` and `variant` are required. `variant` tells the
+variants apart by one number, so a `match` can read it once and jump; the
+default representation's is its tag. A type that implements two patterns
+writes one in each `impl`. `take` is what `as` and a `match`
 by value call, `get` what they call through a reference; a representation
 gives the ones it can (`Slot` holds no `Id` to lend, so it has no `get`),
 and a use of one it lacks is an error at the use. The added clauses are

@@ -329,6 +329,41 @@ impl Tree {
 		(self.declarations.try_index(declaration) as Some).ensures = self.with(ensures, clause);
 	}
 
+	/// Makes `teller` the function that tells the variants `names` of one pattern apart by
+	/// number, as they are implemented among `items`: it promises the number of each exactly when
+	/// that variant is the active one, counting from 0 in the order of `names`, and each
+	/// variant's `make` lists it and its own number after its other members. It is named for
+	/// the first variant, so a type that implements two patterns has one for each.
+	mut method& tells(teller: usize, names: &Vec<Token>, items: &Vec<usize>) {
+		for i in 0..names.len {
+			let name = (names.try_index(i) as Some).text;
+			let at = (names.try_index(i) as Some).at;
+			let told = self.joined(EQ, self.named("result", at), self.number(i, at), at);
+			let held = self.tested(self.named("self", at), name, at);
+			self.ensure(teller, self.joined(IFF, told, held, at));
+			for j in 0..items.len {
+				let found = *self.nodes.try_index(items[j]).or_panic();
+				if found.kind != FUNCTION {
+					continue;
+				}
+				let made = Function::of(&found).declaration;
+				let declared = *self.declarations.try_index(made).or_panic();
+				if declared.name == name && declared.variant != Tree::EMPTY {
+					let listed = self.with(self.with(declared.variant, teller), self.number(i, at));
+					(self.declarations.try_index(made) as Some).variant = listed;
+				}
+			}
+		}
+		if names.len != 0 {
+			let first = (names.try_index(0) as Some).text;
+			self.declarations.try_index(self.declaring(teller)).or_panic().name = String::from(
+				"{first}.variant"
+			)
+				.leak()
+				.as_str();
+		}
+	}
+
 	mut method& promise(function: usize, clause: usize, name: str) {
 		self.ensure(function, clause);
 		self.declarations.try_index(self.declaring(function)).or_panic().name = name;
@@ -737,6 +772,34 @@ impl Tree {
 			self.declarations.try_index(self.declaring(is)).or_panic().quiet = true;
 			self.sealed(name, here, active, make, is, take, get, true, &mut items);
 		}
+		let teller = Vec<usize>::new();
+		teller.push(self.own(true, at));
+		let number = if names.len <= 2 {
+			self.add(Node {
+				kind: IF,
+				at: at,
+				payload: If {
+					condition: self.tagged(tag, 0, names.len, true, at),
+					then: self.block(&none, self.number(0, at), at),
+					otherwise: self.block(&none, self.number(1, at), at),
+				},
+			})
+		} else {
+			self.add(Node {
+				kind: CALL,
+				at: at,
+				payload: Call { callee: self.part(tag, "into_usize", at), arguments: Tree::EMPTY },
+			})
+		};
+		let variant = self.generated_function(
+			"variant",
+			&teller,
+			self.named("core::usize", at),
+			self.block(&none, number, at),
+			at,
+		);
+		self.tells(variant, names, &items);
+		items.push(variant);
 		if dropped.len != 0 {
 			let dropper = Vec<usize>::new();
 			dropper.push(self.own(false, at));
