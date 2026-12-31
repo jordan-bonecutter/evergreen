@@ -16,6 +16,7 @@ use freezes::Freezes;
 use frozen::Frozen;
 use given::Given;
 use guard::Guard;
+use head::Head;
 use inst::Inst;
 use inst::little_endian;
 use instance_key::InstanceKey;
@@ -408,6 +409,10 @@ impl Lowering {
 			&mut self.typing.evaluator.turns,
 			HashMap(usize, usize)::new(),
 		);
+		let bound = replace(HashMap(u64, Head))(
+			&mut self.typing.evaluator.bound,
+			HashMap(u64, Head)::new(),
+		);
 		let nested = self.draft.nested();
 		let paused = replace(Draft)(&mut self.draft, nested);
 		let made = self.function(function);
@@ -417,6 +422,7 @@ impl Lowering {
 		self.typing.evaluator.frame = frame;
 		self.typing.evaluator.heads = heads;
 		self.typing.evaluator.turns = turns;
+		self.typing.evaluator.bound = bound;
 	}
 
 	mut method& decide(id: usize, signature: Signature, at: usize) {
@@ -1284,6 +1290,7 @@ impl Lowering {
 		self.typing.evaluator.frame = scope;
 		self.typing.evaluator.heads.clear();
 		self.typing.evaluator.turns = HashMap(usize, usize)::new();
+		self.typing.evaluator.bound = HashMap(u64, Head)::new();
 		self.draft.scope = scope;
 		self.draft.locals.clear();
 		self.draft.typed.clear();
@@ -2192,9 +2199,6 @@ impl Lowering {
 
 	/// The locals from `mark` on go out of scope as the code at `scope` ends.
 	mut method& leaving(mark: usize, scope: usize) {
-		if self.typing.evaluator.heads.len == 0 {
-			return;
-		}
 		for i in mark..self.draft.locals.len {
 			self.typing.evaluator.renew((self.draft.locals.try_index(i) as Some).name, scope);
 		}
@@ -10040,9 +10044,7 @@ impl Lowering {
 		scope: usize,
 		at: usize,
 	) -> Operand {
-		if self.typing.evaluator.heads.len != 0 {
-			self.leaving(mark, scope);
-		}
+		self.leaving(mark, scope);
 		self.draft.locals.truncate(mark);
 		while self.draft.typed.len != 0 && self.draft.typed.last().declared >= first {
 			self.draft.typed.pop();
@@ -10674,9 +10676,7 @@ impl Lowering {
 		} else {
 			""
 		};
-		if self.typing.evaluator.heads.len != 0 {
-			self.typing.renewed(binding.name, node);
-		}
+		self.typing.renewed(binding.name, node);
 		if self.typing.evaluator.ideals != 0
 			&& self.typing.evaluator.tied(ty)
 			&& (fore != "" || self.typing.resulting(ty))
@@ -10792,9 +10792,7 @@ impl Lowering {
 		self.draft.slots.try_index(index.place.slot).or_panic().name = range.name;
 		self.draft.locals.push(Variable { name: range.name, operand: index.named() });
 		self.loop_body(range.body, facts, false);
-		if self.typing.evaluator.heads.len != 0 {
-			self.leaving(self.draft.locals.len - 1, range.body);
-		}
+		self.leaving(self.draft.locals.len - 1, range.body);
 		self.draft.locals.pop();
 		if !risen && self.draft.touched(index.place.slot, past) {
 			*self.draft.insts.try_index(past).or_panic() = Inst::mark(Inst::GHOST);
@@ -10849,9 +10847,7 @@ impl Lowering {
 		self.draft.locals.push(Variable { name: each.name, operand: given });
 		self.formed(each.name, given, at);
 		self.loop_body(each.body, facts, false);
-		if self.typing.evaluator.heads.len != 0 {
-			self.leaving(self.draft.locals.len - 1, each.body);
-		}
+		self.leaving(self.draft.locals.len - 1, each.body);
 		self.draft.locals.pop();
 		self.again(facts, forms);
 	}

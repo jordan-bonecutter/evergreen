@@ -104,6 +104,7 @@ type Evaluator = struct {
 	alike: HashMap(Vec<usize>, usize);
 	spot: usize;
 	turns: HashMap(usize, usize);
+	bound: HashMap(u64, Head);
 	chosen: Vec<usize>;
 	functions: Vec<FnInfo>;
 	parameter_types: Vec<usize>;
@@ -197,6 +198,7 @@ impl Evaluator {
 			alike: HashMap(Vec<usize>, usize)::new(),
 			spot: 0,
 			turns: HashMap(usize, usize)::new(),
+			bound: HashMap(u64, Head)::new(),
 			types: types,
 			scopes: Scopes::new(),
 			store: Ideals::new(),
@@ -5237,7 +5239,12 @@ impl Evaluator {
 				return self.stamp(name, self.heads[i]);
 			}
 		}
-		let head = Head { hash: name.hash(), event: 0, turn: 0 };
+		let last = self.bound.get(&name.hash());
+		let head = if last is Some {
+			*(last as Some)
+		} else {
+			Head { hash: name.hash(), event: 0, turn: 0 }
+		};
 		self.heads.push(head);
 		self.stamp(name, head)
 	}
@@ -5270,13 +5277,15 @@ impl Evaluator {
 	}
 
 	/// The local `name` is another value from the code at `event` on, or out of scope: a type
-	/// that named it before no longer names it. False when no type names `name`.
+	/// that named it before no longer names it. Which value a name has is kept for every local,
+	/// named by a type yet or not, so what a type calls it depends only on where it was last
+	/// bound. False when no type names `name`.
 	mut method& renew(name: str, event: usize) -> bool {
+		let head = Head { hash: name.hash(), event: event, turn: self.names_given(event) };
+		self.bound.insert(head.hash, head);
 		for i in 0..self.heads.len {
-			if self.heads[i].hash == name.hash() {
-				let turn = self.names_given(event);
-				self.heads[i].event = event;
-				self.heads[i].turn = turn;
+			if self.heads[i].hash == head.hash {
+				self.heads[i] = head;
 				return true;
 			}
 		}
