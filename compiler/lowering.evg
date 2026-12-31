@@ -1303,6 +1303,8 @@ impl Lowering {
 		let owner = if claim == 0 { ty } else { claim };
 		let info = *self.typing.evaluator.types.all.try_index(owner).or_panic();
 		self.begin(info.scope);
+		let facts = Solving::invariant(&mut self.typing, ty);
+		let outer = replace(Solving)(&mut self.solving, facts);
 		self.draft.ghost = true;
 		let this = self.slot(ty, 0);
 		self.statement = Statement::of(this.slot);
@@ -1352,6 +1354,7 @@ impl Lowering {
 		if stated.lent {
 			self.views.add(self.typing.evaluator.erased(ty));
 		}
+		self.solving = outer;
 		Routine { slots: self.draft.slots.take(), insts: self.draft.insts.take() }
 	}
 
@@ -2471,6 +2474,8 @@ impl Lowering {
 				self.typing.evaluator.binding(declaration.parameters, i).value,
 			);
 		}
+		let stated = Solving::contract(&mut self.typing, function_named(id).or_panic());
+		let outer = replace(Solving)(&mut self.solving, stated);
 		let ensures = self.typing.evaluator.tree.count(declaration.ensures);
 		self.typing.evaluator.crossing.clear();
 		for i in 0..self.typing.evaluator.tree.count(declaration.requires) {
@@ -2541,6 +2546,7 @@ impl Lowering {
 		for i in 0..promised.len {
 			insts.push(promised[i]);
 		}
+		self.solving = outer;
 		Routine { slots: self.draft.slots.take(), insts: insts }
 	}
 
@@ -8965,7 +8971,8 @@ impl Lowering {
 		}
 		if solved is Some {
 			self.solved += 1;
-			if !self.draft.ghost && !ending && (solved as Some).ty.into_usize() != value.ty {
+			let checked = !self.draft.ghost || (self.solving.stated && self.unfolding.len == 0);
+			if checked && !ending && (solved as Some).ty.into_usize() != value.ty {
 				self.typing.evaluator.fail(
 					self.typing.evaluator.at(node),
 					"the type solver gives `{self.typing.show((solved as Some).ty.into_usize())}` here, and lowering `{self.typing.show(value.ty)}`",

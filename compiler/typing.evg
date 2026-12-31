@@ -639,6 +639,35 @@ impl Typing {
 		tos.push(self.evaluator.unknown());
 	}
 
+	/// The type a `value` worked out as the program is compiled has in a proposition where an
+	/// `expected` is wanted, 0 for nothing wanted: an exact integer for a whole number, whatever
+	/// width it would have in code, and the type of types for a type. 0 for a value a
+	/// proposition cannot hold, or one not solved yet.
+	mut method& stated_type(value: Value, expected: usize) -> usize {
+		if value is Function || value is Code || value is Named {
+			return 0;
+		}
+		if expected != 0 && expected == self.rational {
+			return 0;
+		}
+		if self.float(expected) && self.evaluator.float_of(value) == 0 {
+			return self.materialized(value, expected);
+		}
+		if value is Type || value is Unit {
+			return self.meta;
+		}
+		if value is Struct && (value as Struct).of == self.known.decimal {
+			return self.known.decimal;
+		}
+		if self.evaluator.float_of(value) != 0 {
+			return self.materialized(value, 0);
+		}
+		if value is Boolean {
+			return self.known.boolean;
+		}
+		if value.is_integer() { self.integer } else { 0 }
+	}
+
 	/// Whether passing `&mut x` as the parameter `index` of `function` leaves `x` another value:
 	/// the function says it writes there, in terms a caller cannot follow.
 	mut method& replaces(function: usize, signature: Signature, index: usize) -> bool {

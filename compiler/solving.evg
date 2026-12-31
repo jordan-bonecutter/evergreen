@@ -44,6 +44,8 @@ type Solving = struct {
 	lost: bool;
 	walked: bool;
 	adrift: bool;
+	stated: bool;
+	through: str;
 	calls: HashMap(usize, Called);
 	passed: Vec<usize>;
 	argued: usize;
@@ -66,6 +68,8 @@ impl Solving {
 			lost: false,
 			walked: false,
 			adrift: false,
+			stated: false,
+			through: "",
 			calls: HashMap(usize, Called)::new(),
 			passed: Vec<usize>::new(),
 			argued: 0,
@@ -111,6 +115,128 @@ impl Solving {
 			solving.result = Option::None();
 		}
 		solving
+	}
+
+	/// Solves what the function `id` states of itself: its `where`, read with its parameters in
+	/// scope, and its `ensures`, read with `result` beside them. These are propositions, which
+	/// have rules of their own.
+	fn contract(typing: &mut Typing, id: FunctionId) -> Self {
+		let declaration = *typing.evaluator.tree.declarations
+			.try_index(typing.evaluator.functions.try_index(id.into_usize()).or_panic().declaration)
+			.or_panic();
+		let signature = typing.evaluator.signature(id.into_usize());
+		let solving = Self::new();
+		solving.walked = true;
+		solving.stated = true;
+		solving.adrift = true;
+		solving.scope = typing.evaluator.functions.try_index(id.into_usize()).or_panic().scope;
+		for i in 0..signature.parameters.count {
+			let parameter = typing.evaluator.parameter(signature, i);
+			solving.give(
+				typing.evaluator.binding(declaration.parameters, i).name,
+				solving.bound(typing, parameter),
+			);
+		}
+		for i in 0..typing.evaluator.tree.count(declaration.requires) {
+			solving.expr(typing, typing.evaluator.tree.item(declaration.requires, i), Self::any());
+		}
+		solving.give("result", solving.bound(typing, signature.result));
+		for i in 0..typing.evaluator.tree.count(declaration.ensures) {
+			solving.expr(typing, typing.evaluator.tree.item(declaration.ensures, i), Self::any());
+		}
+		solving
+	}
+
+	/// Solves the facts of the type `ty`, read with `self` in scope. In a fact about what one
+	/// field holds, when what it holds is itself a `ty`, the path to it reads as `self`.
+	fn invariant(typing: &mut Typing, ty: usize) -> Self {
+		let claim = typing.evaluator.types.all.try_index(ty).or_panic().claim;
+		let owner = if claim == 0 { ty } else { claim };
+		let info = *typing.evaluator.types.all.try_index(owner).or_panic();
+		let solving = Self::new();
+		solving.walked = true;
+		solving.stated = true;
+		solving.adrift = true;
+		solving.scope = info.scope;
+		solving.give("self", solving.bound(typing, ty));
+		for i in 0..typing.evaluator.tree.count(info.facts) {
+			let fact = typing.struct_fact(info.facts, i);
+			let field = typing.evaluator.through(owner, fact.value);
+			if field is Some && (field as Some).ty == ty {
+				solving.through = (field as Some).name;
+			}
+			solving.expr(typing, fact.value, Self::any());
+			solving.through = "";
+		}
+		solving
+	}
+
+	/// What the expression at `node` of a proposition gives. A value worked out as the program
+	/// is compiled is exact there, and a local is what it is; the rest is not solved yet.
+	mut method& claimed(
+		typing: &mut Typing,
+		node: usize,
+		expected: Option<TypeId>,
+	) -> Option<Typed> {
+		let found = *typing.evaluator.tree.nodes.try_index(node).or_panic();
+		if found.kind == IF || found.kind == BLOCK || found.kind >= LET {
+			return Self::unsolved();
+		}
+		let known = self.ideal(typing, node);
+		if known is Some {
+			let ty = typing.stated_type(known as Some, Self::raw(expected));
+			return if ty == typing.known.decimal { Self::unsolved() } else { Self::solved(ty) };
+		}
+		if found.kind == NAME {
+			return self.named(Named::of(&found).name);
+		}
+		if found.kind == FIELD {
+			if self.through != "" && typing.evaluator.own(node, self.through) {
+				return self.named("self");
+			}
+			return self.field(typing, Access::of(&found), typing.evaluator.at(node));
+		}
+		if found.kind == BINARY {
+			return self.related(typing, Binary::of(&found));
+		}
+		Self::unsolved()
+	}
+
+	/// Two values related in a proposition: a truth for a comparison or a connective, and for
+	/// arithmetic an exact integer, or an exact fraction when either side is one. A number with
+	/// a fraction and no type is read again as what the other side is, and is not solved yet.
+	mut method& related(typing: &mut Typing, binary: Binary) -> Option<Typed> {
+		let operator = binary.operator;
+		if operator == IS {
+			return Self::unsolved();
+		}
+		let left = self.expr(typing, binary.left, Self::any())?;
+		if (operator == EQ || operator == NE)
+			&& typing.listed(binary.right) != NONE
+			&& left.ty.into_usize() != typing.meta
+		{
+			return Self::solved(typing.known.boolean);
+		}
+		let hint = if typing.float(left.ty.into_usize())
+			|| left.ty.into_usize() == typing.rational
+		{
+			Option<TypeId>::Some(left.ty)
+		} else {
+			Self::any()
+		};
+		let right = self.expr(typing, binary.right, hint)?;
+		let arithmetic = operator == ADD
+			|| operator == SUB
+			|| operator == MUL
+			|| operator == DIV
+			|| operator == REM;
+		if !arithmetic {
+			return Self::solved(typing.known.boolean);
+		}
+		if left.ty.into_usize() == typing.rational || right.ty.into_usize() == typing.rational {
+			return Self::solved(typing.rational);
+		}
+		Self::solved(typing.integer)
 	}
 
 	/// The function gives a `given` here, none for one not solved. Where its result is written
@@ -325,7 +451,11 @@ impl Solving {
 			};
 		}
 		let spot = replace(usize)(&mut typing.evaluator.spot, node);
-		let solved = self.read(typing, node, expected);
+		let solved = if self.stated {
+			self.claimed(typing, node, expected)
+		} else {
+			self.read(typing, node, expected)
+		};
 		typing.evaluator.spot = spot;
 		typing.evaluator.placed = placed;
 		if found.kind == CALL && Call::of(&found).arguments != self.argued {
