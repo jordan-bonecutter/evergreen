@@ -119,7 +119,8 @@ impl Solving {
 
 	/// Solves what the function `id` states of itself: its `where`, read with its parameters in
 	/// scope, and its `ensures`, read with `result` beside them. These are propositions, which
-	/// have rules of their own.
+	/// have rules of their own. Of a `modifies x.items[old(x.len)..]` it reads the items and the
+	/// length.
 	fn contract(typing: &mut Typing, id: FunctionId) -> Self {
 		let declaration = *typing.evaluator.tree.declarations
 			.try_index(typing.evaluator.functions.try_index(id.into_usize()).or_panic().declaration)
@@ -135,6 +136,23 @@ impl Solving {
 				typing.evaluator.binding(declaration.parameters, i).name,
 				solving.bound(typing, parameter),
 			);
+		}
+		for i in 0..typing.evaluator.tree.count(declaration.modifies) {
+			let entry = *typing.evaluator.tree.nodes
+				.try_index(typing.evaluator.tree.item(declaration.modifies, i))
+				.or_panic();
+			let range = if entry.kind == INDEX {
+				typing.range(Index::of(&entry).index)
+			} else {
+				Option::None()
+			};
+			if entry.kind == INDEX && range is Some {
+				let count = typing.wrapped((range as Some).left, "old");
+				solving.expr(typing, Index::of(&entry).base, Self::any());
+				if count != NONE {
+					solving.expr(typing, count, Self::any());
+				}
+			}
 		}
 		for i in 0..typing.evaluator.tree.count(declaration.requires) {
 			solving.expr(typing, typing.evaluator.tree.item(declaration.requires, i), Self::any());

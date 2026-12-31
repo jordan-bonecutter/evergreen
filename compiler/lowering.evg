@@ -1307,6 +1307,8 @@ impl Lowering {
 		self.begin(info.scope);
 		let facts = Solving::invariant(&mut self.typing, ty);
 		let outer = replace(Solving)(&mut self.solving, facts);
+		self.typing.evaluator.turns = HashMap(usize, usize)::new();
+		self.typing.evaluator.bound = HashMap(u64, Head)::new();
 		self.draft.ghost = true;
 		let this = self.slot(ty, 0);
 		self.statement = Statement::of(this.slot);
@@ -2435,6 +2437,10 @@ impl Lowering {
 			return Routine::empty();
 		}
 		self.begin(self.typing.evaluator.functions.try_index(id).or_panic().scope);
+		let stated = Solving::contract(&mut self.typing, function_named(id).or_panic());
+		let outer = replace(Solving)(&mut self.solving, stated);
+		self.typing.evaluator.turns = HashMap(usize, usize)::new();
+		self.typing.evaluator.bound = HashMap(u64, Head)::new();
 		let shaped = self.lemma_shaped(declaration);
 		self.draft.ghost = true;
 		let result = self.slot(signature.result, declaration.at);
@@ -2469,8 +2475,6 @@ impl Lowering {
 				self.typing.evaluator.binding(declaration.parameters, i).value,
 			);
 		}
-		let stated = Solving::contract(&mut self.typing, function_named(id).or_panic());
-		let outer = replace(Solving)(&mut self.solving, stated);
 		let ensures = self.typing.evaluator.tree.count(declaration.ensures);
 		self.typing.evaluator.crossing.clear();
 		for i in 0..self.typing.evaluator.tree.count(declaration.requires) {
