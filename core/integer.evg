@@ -17,22 +17,38 @@ ideal fn signed_literal(value: Integer, bytes: Integer) -> list(Byte) {
 	little_endian(value, bytes)
 }
 
-ideal fn integer_formatter(T: type) -> fn(&T, &mut String) {
-	fn(value: &T, to: &mut String) {
-		let digits: array(u8, 20) = [0; 20];
+/// The text of a machine integer, written at the end of `bytes`: `bytes[from..21]`.
+type Digits = struct {
+	bytes: array(u8, 21);
+	from: usize;
+} where {
+	fact inside = self.from <= 21;
+};
+
+impl Digits {
+	/// The digits, and the sign before them when there is one.
+	method& text() -> str {
+		str { data: &self.bytes[self.from..21], len: 21 - self.from }
+	}
+}
+
+ideal fn integer_digits(T: type) -> fn(&T) -> Digits {
+	fn(value: &T) -> Digits {
+		let digits: array(u8, 21) = [0; 21];
 		let negative = *value < 0;
 		let rest = magnitude(T)(*value);
-		let at: usize = 20;
-		fact inside = at <= 20;
-		while at != 0 && (at == 20 || rest != 0) {
+		let at: usize = 21;
+		fact inside = 1 <= at && at <= 21;
+		while at != 1 && (at == 21 || rest != 0) {
 			at -= 1;
 			digits[at] = '0' + (rest % 10).into_u8();
 			rest /= 10;
 		}
 		if negative {
-			to.push('-');
+			at -= 1;
+			digits[at] = '-';
 		}
-		to.push_str(str { data: &digits[at..20], len: 20 - at });
+		Digits { bytes: digits, from: at }
 	}
 }
 

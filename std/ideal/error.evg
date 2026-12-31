@@ -2,6 +2,7 @@ use std::ideal::argument::Argument;
 use std::ideal::arm::Arm;
 use std::ideal::error_variant::ErrorVariant;
 use std::ideal::error_variant::holes_of;
+use std::ideal::error_variant::written;
 use std::ideal::fn_builder::FnBuilder;
 use std::ideal::pattern_builder::PatternBuilder;
 
@@ -46,20 +47,34 @@ ideal fn Error(variants: list((list(Byte), template, list(type)))) -> type {
 		let steps = FnBuilder::new();
 		if holes.len() == 0 {
 			shape = shape.add_variant(name, []);
-			steps = steps.call(
-				String::push_str,
-				[Argument::parameter(1), Argument::text(template[0])],
+			steps = steps.send(
+				"",
+				Argument::local("to"),
+				"push_str",
+				[Argument::text(template[0])],
+				"is not a `Sink`",
 			);
 		} else {
 			let held = ErrorVariant(template, types);
 			shape = shape.add_variant_by_fields(name, held);
-			steps = steps.call(held::format, [Argument::payload([]), Argument::parameter(1)]);
+			steps = steps.send(
+				"",
+				Argument::payload([]),
+				"format",
+				[Argument::local("to")],
+				"has no `Format`",
+			);
 		}
 		arms = arms ++ [Arm::of(name, steps.steps)];
 	}
-	let body = FnBuilder::new().match_on(0, arms);
+	let body = FnBuilder::new().match_value(Argument::local("this"), arms);
 	shape.build() impl Format {
-		method& format(to: &mut String)
-			= body.with_argument(&Self).with_argument(&mut String).build();
+		method& format<S: Sink>(to: &mut S) {
+			written(body.steps, {
+				self
+			}, {
+				to
+			})
+		}
 	}
 }

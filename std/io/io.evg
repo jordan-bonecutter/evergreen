@@ -14,18 +14,66 @@ fn write_all(file: isize, bytes: str) -> bool {
 	true
 }
 
+/// The open file `file` as a `Sink`: what it is given is gathered in `held`, and sent on when
+/// that is full and by `flush`. Text too long to gather is sent as it is.
+type Output = struct {
+	file: isize;
+	held: array(u8, 256);
+	len: usize;
+} where {
+	fact inside = self.len <= 256;
+};
+
+impl Output {
+	/// A sink to the open file `file`, with nothing gathered.
+	fn to(file: isize) -> Self {
+		Self { file: file, held: [0; 256], len: 0 }
+	}
+
+	/// Sends on what is gathered.
+	mut method& flush() ensures self.len == 0 {
+		if self.len != 0 {
+			write_all(self.file, str { data: &self.held[0..self.len], len: self.len });
+			self.len = 0;
+		}
+	}
+}
+
+impl Sink for Output {
+	mut method& push(byte: u8) {
+		if self.len == 256 {
+			self.flush();
+		}
+		self.held[self.len] = byte;
+		self.len += 1;
+	}
+
+	mut method& push_str(text: str) {
+		if text.len > 256 - self.len {
+			self.flush();
+		}
+		if text.len >= 256 {
+			write_all(self.file, text);
+			return;
+		}
+		for i in 0..text.len {
+			self.push(text.data[i]);
+		}
+	}
+}
+
 /// Writes `text` to standard output.
 fn print<M: StringBuilder>(text: M) {
-	let whole = String::new();
-	text.write(&mut whole);
-	write_all(1, whole.as_str());
+	let out = Output::to(1);
+	text.write(&mut out);
+	out.flush();
 }
 
 /// Writes `text` to standard error.
 fn eprint<M: StringBuilder>(text: M) {
-	let whole = String::new();
-	text.write(&mut whole);
-	write_all(2, whole.as_str());
+	let out = Output::to(2);
+	text.write(&mut out);
+	out.flush();
 }
 
 /// Writes `panic: message` to standard error and exits with status 1.

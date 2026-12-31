@@ -1,5 +1,6 @@
 use std::ideal::argument::Argument;
 use std::ideal::fn_builder::FnBuilder;
+use std::ideal::step::Step;
 use std::ideal::struct_builder::StructBuilder;
 
 /// One kind of error made from its message: a field for each hole of `template`, typed by `types`
@@ -26,20 +27,47 @@ ideal fn ErrorVariant(template: template, types: list(type)) -> type {
 	let body = FnBuilder::new();
 	for i in 0..template.len() {
 		if i % 2 == 0 && template[i].len() != 0 {
-			body = body.call(
-				String::push_str,
-				[Argument::parameter(1), Argument::text(template[i])],
+			body = body.send(
+				"",
+				Argument::local("to"),
+				"push_str",
+				[Argument::text(template[i])],
+				"is not a `Sink`",
 			);
 		}
 		if i % 2 == 1 {
-			let ty = types[position(holes, template[i])];
-			body = body.call(ty::format, [Argument::lent(0, template[i]), Argument::parameter(1)]);
+			body = body.send(
+				"",
+				Argument::lent_field("this", template[i]),
+				"format",
+				[Argument::local("to")],
+				"has no `Format`",
+			);
 		}
 	}
 	ret.build() impl Format {
-		method& format(to: &mut String)
-			= body.with_argument(&Self).with_argument(&mut String).build();
+		method& format<S: Sink>(to: &mut S) {
+			written(body.steps, {
+				self
+			}, {
+				to
+			})
+		}
 	}
+}
+
+/// The formers `steps` as code where a value writes itself: `this` is the local they read as
+/// `this`, and `to` the sink they write to as `to`.
+ideal fn written<T, S>(
+	steps: list(Step),
+	this: codeblock() -> T,
+	to: codeblock() -> S,
+) -> codeblock() -> infer {
+	let made = FnBuilder::new().hold("this", this).hold("to", to);
+	for step in steps {
+		made = made.with(step);
+	}
+	made.expanded()
 }
 
 /// The names in `template`'s holes, each once, in the order they first appear.

@@ -445,9 +445,15 @@ impl Cx<'_, '_> {
         }
         let mut types = Vec::new();
         for (name, _) in &decl.params {
-            let takes = inner.params[receiver.is_some() as usize..].iter().position(|(_, annotation)| matches!(&annotation.kind, ExprKind::Name(found) if found == name));
-            let Some(at) = takes else { return fail(span, format!("`{name}` cannot be told from the arguments; write `{}<...>(...)`", decl.name)) };
-            types.push(Value::Type(operands[at].ty));
+            let named = |annotation: &Expr| matches!(&annotation.kind, ExprKind::Name(found) if found == name);
+            let offered = &inner.params[receiver.is_some() as usize..];
+            if let Some(at) = offered.iter().position(|(_, annotation)| named(annotation)) {
+                types.push(Value::Type(operands[at].ty));
+                continue;
+            }
+            let lent = offered.iter().position(|(_, annotation)| matches!(&annotation.kind, ExprKind::Ref(_, behind) if named(behind)));
+            let Some(behind) = lent.and_then(|at| self.pointee(operands[at].ty)) else { return fail(span, format!("`{name}` cannot be told from the arguments; write `{}<...>(...)`", decl.name)) };
+            types.push(Value::Type(behind));
         }
         let Value::Fn(function) = self.eval().call(template, types, span)? else { return fail(span, "this cannot be called") };
         if let Some(receiver) = receiver {
@@ -489,7 +495,15 @@ impl Cx<'_, '_> {
                 }
                 Piece::Hole(hole) => {
                     let value = self.expr(hole, None)?;
-                    self.send(value, "format", vec![target], hole.span)?;
+                    let method = self.find_method(value.ty, "format", hole.span)?;
+                    if self.low.eval.fns[method as usize].decl.generic {
+                        let Value::Fn(function) = self.eval().call(method, vec![Value::Type(string)], hole.span)? else { return fail(hole.span, "this cannot be called") };
+                        let signature = self.eval().signature(function)?;
+                        let receiver = self.receiver(value, signature.params[0], hole.span)?;
+                        self.call(function, vec![receiver, target], hole.span)?;
+                    } else {
+                        self.send(value, "format", vec![target], hole.span)?;
+                    }
                 }
             }
         }
