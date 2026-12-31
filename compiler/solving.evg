@@ -109,6 +109,9 @@ impl Solving {
 		if found.kind == CALL {
 			return self.call(typing, Call::of(&found), typing.evaluator.at(node));
 		}
+		if found.kind == NUMBER && expected != 0 && typing.numeric(expected, typing.evaluator.at(node)) {
+			return Self::owned(expected);
+		}
 		if found.kind == CAST {
 			return self.cast(typing, Cast::of(&found), node, typing.evaluator.at(node));
 		}
@@ -296,10 +299,6 @@ impl Solving {
 	/// what it is on both ways through.
 	mut method& branch(typing: &mut Typing, branch: If, expected: usize) -> Typed {
 		let condition = self.expr(typing, branch.condition, typing.known.boolean);
-		if condition.ty == 0 {
-			self.forget();
-			return Self::unsolved();
-		}
 		let before = self.held.clone();
 		let then = self.expr(
 			typing,
@@ -312,28 +311,36 @@ impl Solving {
 		);
 		let ours = replace(Vec<Typed>)(&mut self.held, before);
 		if branch.otherwise == 0 {
-			return Self::owned(typing.evaluator.types.unit);
+			self.join(&ours);
+			return if condition.ty == 0 {
+				Self::unsolved()
+			} else {
+				Self::owned(typing.evaluator.types.unit)
+			};
 		}
-		if then.ty == 0 {
-			self.forget();
+		if then.ty == 0 && expected == 0 {
+			if self.casts(typing, branch.otherwise) {
+				self.forget();
+			}
+			self.join(&ours);
 			return Self::unsolved();
 		}
-		if typing.is_never(then.ty) {
-			return self.expr(typing, branch.otherwise, expected);
+		if then.ty != 0 && typing.is_never(then.ty) {
+			let otherwise = self.expr(typing, branch.otherwise, expected);
+			return if condition.ty == 0 { Self::unsolved() } else { otherwise };
 		}
 		let otherwise = self.expr(
 			typing,
 			branch.otherwise,
 			if expected == 0 { then.ty } else { expected },
 		);
-		if otherwise.ty == 0 {
-			self.forget();
-			return Self::unsolved();
-		}
-		if typing.is_never(otherwise.ty) {
+		if otherwise.ty != 0 && typing.is_never(otherwise.ty) {
 			self.held = ours;
 		} else {
 			self.join(&ours);
+		}
+		if condition.ty == 0 || then.ty == 0 || otherwise.ty == 0 {
+			return Self::unsolved();
 		}
 		Self::owned(then.ty)
 	}
