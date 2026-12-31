@@ -449,14 +449,14 @@ impl Evaluator {
 	}
 
 	mut method& load(path: str, at: usize) -> usize {
-		let scope = self.opened(path, at);
+		let scope = self.open_module(path, at);
 		if self.modules.roots.owns(path) && !self.modules.own.contains(&scope) {
 			self.modules.own.push(scope);
 		}
 		scope
 	}
 
-	mut method& opened(path: str, at: usize) -> usize {
+	mut method& open_module(path: str, at: usize) -> usize {
 		let scope = self.unused(path, at);
 		self.used(scope);
 		scope
@@ -2629,7 +2629,7 @@ impl Evaluator {
 		found
 	}
 
-	mut method& calls(ty: usize, function: usize, wanted: usize) -> bool {
+	mut method& calls_as(ty: usize, function: usize, wanted: usize) -> bool {
 		let declared = self.required(wanted, ty);
 		if declared is None {
 			return false;
@@ -2900,7 +2900,7 @@ impl Evaluator {
 		}
 		let function = self.named.get(&ty);
 		if function is Some {
-			return self.calls(ty, *(function as Some), wanted);
+			return self.calls_as(ty, *(function as Some), wanted);
 		}
 		self.claimed(ty, wanted, false) || self.recalled(ty, wanted)
 	}
@@ -3741,7 +3741,37 @@ impl Evaluator {
 		table
 	}
 
+	/// Fails for a method of a struct named as one of its fields is: `x.name(..)` would then be
+	/// the method while `x.name` is the field.
+	method& apart_from_fields(fields: usize, items: usize) {
+		for i in 0..self.tree.count(items) {
+			let item = *self.tree.nodes.try_index(self.tree.item(items, i)).or_panic();
+			if item.kind != FUNCTION {
+				continue;
+			}
+			let declaration = *self.tree.declarations
+				.try_index(Function::of(&item).declaration)
+				.or_panic();
+			if self.tree.count(declaration.parameters) == 0
+				|| self.binding(declaration.parameters, 0).name != "self"
+			{
+				continue;
+			}
+			for j in 0..self.tree.count(fields) {
+				if self.binding(fields, j).name == declaration.name {
+					self.fail(
+						declaration.at,
+						"`{declaration.name}` is a field of this struct, so no method of it is named `{declaration.name}`: `x.{declaration.name}` reads the field, and `x.{declaration.name}(..)` would be something else",
+					);
+				}
+			}
+		}
+	}
+
 	mut method& nominal(kind: usize, fields: usize, items: usize, scope: usize) -> usize {
+		if kind == TypeInfo::STRUCT {
+			self.apart_from_fields(fields, items);
+		}
 		let table = self.unrepeated(self.scopes.table(&self.tree, items, true));
 		let inner = self.scopes.open(scope, table);
 		self.scopes.all.try_index(scope).or_panic().captured = true;
@@ -4526,8 +4556,8 @@ impl Evaluator {
 			types.push(self.value_type(self.binding(parameters, i).value, scope));
 		}
 		let result = self.tree.declarations.try_index(declaration).or_panic().result;
-		let perfect = self.returned(result, scope, TypeInfo::PERFECT);
-		let constant = self.returned(result, scope, TypeInfo::CONSTANT);
+		let perfect = self.return_type(result, scope, TypeInfo::PERFECT);
+		let constant = self.return_type(result, scope, TypeInfo::CONSTANT);
 		let signature = Signature {
 			parameters: Span { start: self.parameter_types.len, count: types.len },
 			result: perfect,
@@ -4559,7 +4589,7 @@ impl Evaluator {
 		let signing = self.signing;
 		self.frame = 0;
 		self.signing = Option<usize>::Some(id);
-		signature.mutable = self.returned(
+		signature.mutable = self.return_type(
 			self.tree.declarations.try_index(declaration).or_panic().result,
 			self.functions.try_index(id).or_panic().scope,
 			TypeInfo::MUTABLE,
@@ -4599,7 +4629,7 @@ impl Evaluator {
 		true
 	}
 
-	mut method& returned(result: usize, scope: usize, grant: usize) -> usize {
+	mut method& return_type(result: usize, scope: usize, grant: usize) -> usize {
 		if result == NONE {
 			return self.types.unit;
 		}
@@ -5192,7 +5222,7 @@ impl Evaluator {
 		text
 	}
 
-	mut method& named(path: str, scope: usize) -> Value {
+	mut method& named_at(path: str, scope: usize) -> Value {
 		let dot = path.find('.');
 		let first = if dot is Some { path.slice(0, dot as Some) } else { path };
 		let rest = if dot is Some { path.after(dot as Some) } else { "" };
@@ -5520,13 +5550,13 @@ impl Evaluator {
 		next.is_byte() && next.number().low == '.' as u64
 	}
 
-	mut method& spellings(ty: usize, found: &mut Vec<str>) {
+	mut method& spell_parts(ty: usize, found: &mut Vec<str>) {
 		let info = *self.types.all.try_index(ty).or_panic();
 		if info.is_pointer() || info.wraps() {
-			self.spellings(info.of, found);
+			self.spell_parts(info.of, found);
 		} else if info.kind == TypeInfo::UNION || info.is_tuple() {
 			for i in 0..info.count {
-				self.spellings(*self.types.members.try_index(info.of + i).or_panic(), found);
+				self.spell_parts(*self.types.members.try_index(info.of + i).or_panic(), found);
 			}
 		} else if info.kind == TypeInfo::STRUCT {
 			let home = self.template_of(ty);
@@ -5538,7 +5568,7 @@ impl Evaluator {
 			while local != 0 {
 				let bound = *self.scopes.locals.try_index(local).or_panic();
 				if bound.value is Type && self.tied(bound.value as Type) {
-					self.spellings(bound.value.id(), found);
+					self.spell_parts(bound.value.id(), found);
 				} else if bound.value is Named {
 					found.push(self.spelled(bound.value).leak().as_str());
 				}
@@ -5795,7 +5825,7 @@ impl Evaluator {
 		true
 	}
 
-	method& held(ty: usize) -> usize {
+	method& held_count(ty: usize) -> usize {
 		let info = self.types.all.try_index(ty).or_panic();
 		if info.kind == TypeInfo::MADE {
 			1
@@ -6605,7 +6635,7 @@ impl Evaluator {
 			return Value::Type(Known::of(&found).ty);
 		}
 		if kind == IDEAL {
-			return self.named(Marker::of(&found).name, scope);
+			return self.named_at(Marker::of(&found).name, scope);
 		}
 		self.fail(at, "this cannot be evaluated")
 	}
@@ -6639,7 +6669,7 @@ impl Evaluator {
 	mut method& placed_type(node: usize, template: usize, member: str, at: usize) -> Value {
 		if self.placed.path == node
 			&& self.placed.ty != 0
-			&& self.applied(self.placed.ty, template) != 0
+			&& self.applied_from(self.placed.ty, template) != 0
 		{
 			return Value::Type(self.placed.ty);
 		}
@@ -7236,7 +7266,7 @@ impl Evaluator {
 
 		if self.lending == TypeInfo::PERFECT
 			|| !(made is Type)
-			|| self.applied(made.id(), callee.id()) == 0
+			|| self.applied_from(made.id(), callee.id()) == 0
 		{
 			return made;
 		}
@@ -7458,7 +7488,7 @@ impl Evaluator {
 		false
 	}
 
-	method& applied(ty: usize, template: usize) -> usize {
+	method& applied_from(ty: usize, template: usize) -> usize {
 		let inner = self.types.all.try_index(ty).or_panic().scope;
 		while inner != 0 {
 			let made = self.templates.get(&inner);
@@ -7527,7 +7557,7 @@ impl Evaluator {
 			);
 			return;
 		}
-		let run = self.applied(ty, callee.id());
+		let run = self.applied_from(ty, callee.id());
 		let names = self.tree.declarations
 			.try_index(self.functions.try_index(callee.id()).or_panic().declaration)
 			.or_panic().parameters;

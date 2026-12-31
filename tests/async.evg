@@ -75,7 +75,7 @@ fn race<B: Future, F: Copy + Call<usize, B>>(built: F) where B::Out == u64 {
 				print("task by hand finished at {woke.or(0)}");
 			}
 		}
-		print(", {executor.len()} left, time {executor.reactor.now.nanoseconds}\n");
+		print(", {executor.len()} left, time {executor.reactor.now().nanoseconds}\n");
 		finished = executor.next();
 	}
 }
@@ -84,7 +84,7 @@ fn idle() {
 	let executor = Executor<Sleep, VirtualTime>::new(VirtualTime::new());
 	executor.spawn(pause(0));
 	let first = executor.next();
-	executor.reactor.now = executor.reactor.now + Nanoseconds { count: 1000 };
+	executor.reactor.current = executor.reactor.current + Nanoseconds { count: 1000 };
 	executor.spawn(pause(0));
 	let early = executor.ready();
 	let woke = executor.next();
@@ -101,7 +101,7 @@ fn busy(limit: usize, turns: Turns) -> infer {
 			}
 			Step<usize, usize>::Again(count + 1)
 		})
-	}).turns(turns)
+	}).with_turns(turns)
 }
 
 fn yielding<B: Future>(turns: usize, long: B, short: B) where B::Out == usize {
@@ -114,7 +114,7 @@ fn yielding<B: Future>(turns: usize, long: B, short: B) where B::Out == usize {
 }
 
 fn resumed(clock: &mut VirtualTime) {
-	let start = clock.now.nanoseconds;
+	let start = clock.now().nanoseconds;
 	let raced = block_on(pause(3).select(pause(1).map(elapsed)), clock);
 	match raced {
 		Left(won) => {
@@ -152,14 +152,14 @@ fn main() {
 	let apart = VirtualTime::new();
 	print("a future that owns: {block_on(owning, &mut apart)}\n");
 	let (long, short) = block_on(pause(3).map(elapsed).join(pause(1).map(elapsed)), &mut clock);
-	print("join: {long} and {short} at {clock.now.nanoseconds}\n");
+	print("join: {long} and {short} at {clock.now().nanoseconds}\n");
 	let first = block_on(pause(5).map(elapsed).first(pause(2).map(elapsed)), &mut clock);
 	print("first: {first}\n");
 	resumed(&mut clock);
 	let late = block_on(pause(4).timeout(Nanoseconds { count: 100 }), &mut clock);
 	let soon = block_on(pause(4).timeout(Nanoseconds { count: 200 }), &mut clock);
 	print(
-		"timeout: {(late is Some).into_usize()} then {(soon is Some).into_usize()} at {clock.now.nanoseconds}\n"
+		"timeout: {(late is Some).into_usize()} then {(soon is Some).into_usize()} at {clock.now().nanoseconds}\n"
 	);
 	race(built);
 	idle();

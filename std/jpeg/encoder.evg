@@ -69,10 +69,6 @@ fn standard(which: usize) -> Codes {
 }
 
 impl Encoder {
-	method& components() -> usize ensures 1 <= result && result <= 3 {
-		self.components
-	}
-
 	method& band(component: usize, top: usize) -> Band {
 		let at = component & 3;
 		self.rasters
@@ -113,7 +109,7 @@ impl Encoder {
 	method& full_row(mcu_row: usize, blocks: &mut Blocks) {
 		let luma = self.band(0, 8 * mcu_row);
 		let x: usize = 0;
-		if self.components() < 3 {
+		if self.components < 3 {
 			while x <= luma.width && luma.width - x >= 8 {
 				self.coded(&luma, x, &self.luma, blocks);
 				x += 8;
@@ -137,7 +133,7 @@ impl Encoder {
 	}
 
 	method& halved_row(mcu_row: usize, last: &mut i64, blocks: &mut Blocks) {
-		if self.components() < 3 {
+		if self.components < 3 {
 			return;
 		}
 		let upper = self.band(0, 16 * mcu_row);
@@ -198,7 +194,7 @@ impl Encoder {
 	method& index_of(component: usize, row: usize, column: usize) -> usize {
 		let across = (self.width + self.side() - 1) / self.side();
 		if !self.halved {
-			return (row * across + column) * self.components() + component;
+			return (row * across + column) * self.components + component;
 		}
 		if component > 0 {
 			return (row * across + column) * 6 + 3 + component;
@@ -249,7 +245,7 @@ impl Encoder {
 			return Option::Some(markers);
 		}
 		let first: usize = if stage.all { 0 } else { stage.component.min(1) };
-		let last = if stage.all { self.components().min(2) - 1 } else { first };
+		let last = if stage.all { self.components.min(2) - 1 } else { first };
 		let ac = !stage.is_dc();
 		fact paired = last <= 1;
 		for table in first..last + 1 {
@@ -268,7 +264,7 @@ impl Encoder {
 
 	method& start_of_scan(stage: &Stage) -> String {
 		let scan = String::new();
-		let count = if stage.all { self.components() } else { 1 };
+		let count = if stage.all { self.components } else { 1 };
 		scan.push(count.into_u8());
 		for at in 0..count {
 			let component = if stage.all { at } else { stage.component };
@@ -288,7 +284,7 @@ impl Encoder {
 
 	method& progressive(blocks: &Vec<Coded>, room: usize) -> Option<String> {
 		let coder = Coder::new(Sink::after(self.frame(true), room));
-		let stages = script(self.components());
+		let stages = script(self.components);
 		for at in 0..stages.len {
 			let stage = &stages[at];
 			coder.counting = true;
@@ -310,7 +306,7 @@ impl Encoder {
 	}
 
 	method& per_mcu() -> usize {
-		if self.halved { 6 } else { self.components() }
+		if self.halved { 6 } else { self.components }
 	}
 
 	method& count(blocks: &Vec<Coded>) -> Option<Vec<Codes>> {
@@ -380,7 +376,7 @@ impl Encoder {
 
 	method& header(codes: &Vec<Codes>) -> String {
 		let out = self.frame(false);
-		for table in 0..self.components().min(2) {
+		for table in 0..self.components.min(2) {
 			for class in 0..2 {
 				let payload = String::new();
 				payload.push((class * 16 + table).into_u8());
@@ -389,8 +385,8 @@ impl Encoder {
 			}
 		}
 		let scan = String::new();
-		scan.push(self.components().into_u8());
-		for component in 0..self.components() {
+		scan.push(self.components.into_u8());
+		for component in 0..self.components {
 			scan.push(component.into_u8() + 1);
 			scan.push(if component == 0 { 0x00 } else { 0x11 });
 		}
@@ -408,7 +404,7 @@ impl Encoder {
 		let jfif: array(u8, 14) = [0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0];
 		put_marker(&mut out, 0xe0, str { data: &jfif[0..14], len: 14 });
 		let extended = false;
-		for table in 0..self.components().min(2) {
+		for table in 0..self.components.min(2) {
 			let steps = self.steps.try_index(table).or_panic();
 			let wide = false;
 			for at in 0..steps.len {
@@ -432,8 +428,8 @@ impl Encoder {
 		frame.push(self.height.into_u8_trunc());
 		frame.push((self.width >> 8).into_u8_trunc());
 		frame.push(self.width.into_u8_trunc());
-		frame.push(self.components().into_u8());
-		for component in 0..self.components() {
+		frame.push(self.components.into_u8());
+		for component in 0..self.components {
 			frame.push(component.into_u8() + 1);
 			frame.push(if self.halved && component == 0 { 0x22 } else { 0x11 });
 			frame.push(if component == 0 { 0 } else { 1 });

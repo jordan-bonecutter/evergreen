@@ -74,7 +74,7 @@ impl Close for SharedMemory {
 /// Anything a caller proves from a read holds for that one read only.
 /// The pages are mapped without write permission, so `bytes` is an `owned(const ...)`: read and unmapped, never written.
 type Mapping = struct {
-	bytes: owned(const array_head(u8, n: ideal self.len));
+	pages: owned(const array_head(u8, n: ideal self.len));
 	len: usize;
 };
 
@@ -93,19 +93,19 @@ impl Mapping {
 			return Result::Err(IoError::of(address));
 		}
 		Result::Ok(Self {
-			bytes: forge(owned(const array_head(u8)), address.into_usize()),
+			pages: forge(owned(const array_head(u8)), address.into_usize()),
 			len: len,
 		})
 	}
 
 	/// A view of the mapped bytes.
 	method& bytes() -> str ensures result.len == self.len {
-		str { data: &self.bytes[0..self.len], len: self.len }
+		str { data: &self.pages[0..self.len], len: self.len }
 	}
 }
 
 impl Drop for Mapping {
 	method drop() {
-		unmap(self.bytes, self.len);
+		unmap(self.pages, self.len);
 	}
 }

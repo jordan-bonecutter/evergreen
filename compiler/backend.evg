@@ -196,7 +196,7 @@ impl Backend {
 		)
 	}
 
-	mut method& frame(encoder: usize, register: usize, offset: i64, size: usize) {
+	mut method& move_frame(encoder: usize, register: usize, offset: i64, size: usize) {
 		let transfer = Transfer {
 			encoder: encoder,
 			register: register.into_u64(),
@@ -312,7 +312,7 @@ impl Backend {
 		if home is Some {
 			return home as Some;
 		}
-		self.frame(self.encoders.load_frame, scratch, self.frame.at(place), size);
+		self.move_frame(self.encoders.load_frame, scratch, self.frame.at(place), size);
 		scratch
 	}
 
@@ -326,7 +326,7 @@ impl Backend {
 		if home is Some {
 			self.carry(home as Some, register, size);
 		} else {
-			self.frame(self.encoders.store_frame, register, self.frame.at(place), size);
+			self.move_frame(self.encoders.store_frame, register, self.frame.at(place), size);
 		}
 	}
 
@@ -336,7 +336,7 @@ impl Backend {
 		}
 		let home = self.home(from);
 		if home is Some {
-			self.frame(self.encoders.store_frame, home as Some, to, size);
+			self.move_frame(self.encoders.store_frame, home as Some, to, size);
 		} else {
 			self.copy(to, self.frame.at(from), size);
 		}
@@ -348,13 +348,13 @@ impl Backend {
 		}
 		let home = self.home(to);
 		if home is Some {
-			self.frame(self.encoders.load_frame, home as Some, from, size);
+			self.move_frame(self.encoders.load_frame, home as Some, from, size);
 		} else {
 			self.copy(self.frame.at(to), from, size);
 		}
 	}
 
-	mut method& encoded(
+	mut method& run_encoder(
 		encoder: usize,
 		first: Option<usize>,
 		second: Option<usize>,
@@ -410,7 +410,7 @@ impl Backend {
 		if shape is Some {
 			return (shape as Some).fill(&mut self.encoded.bytes, distance);
 		}
-		let value = self.encoded(encoder, first, second, constant, size, distance);
+		let value = self.run_encoder(encoder, first, second, constant, size, distance);
 		let start = self.encoded.bytes.len;
 		if !self.evaluator.bytes_into(value, &mut self.encoded.bytes) {
 			self.fail("expected a list of bytes");
@@ -498,8 +498,8 @@ impl Backend {
 		while done < size {
 			let step = self.piece(size - done);
 			let register = self.scratch(step, FIRST);
-			self.frame(self.encoders.load_frame, register, from + signed64(done), step);
-			self.frame(self.encoders.store_frame, register, to + signed64(done), step);
+			self.move_frame(self.encoders.load_frame, register, from + signed64(done), step);
+			self.move_frame(self.encoders.store_frame, register, to + signed64(done), step);
 			done += step;
 		}
 	}
@@ -562,7 +562,7 @@ impl Backend {
 		if float { self.free_float() } else { self.free() }
 	}
 
-	mut method& floats(ty: usize) -> bool {
+	mut method& is_float(ty: usize) -> bool {
 		self.evaluator.types.all.try_index(ty).or_panic().float
 	}
 
@@ -609,13 +609,13 @@ impl Backend {
 			} else {
 				Value::Unit()
 			};
-			let float = info.function != 0 && self.floats(self.evaluator.parameter(signature, i));
+			let float = info.function != 0 && self.is_float(self.evaluator.parameter(signature, i));
 			first = first || (i == 0 && float);
 			let register = self.pinned_or_free(pin, float);
 			self.plans.operands.push(register);
 			self.plans.pinned.push(fixed || !(pin is Unit));
 		}
-		let float = info.function != 0 && self.floats(signature.result);
+		let float = info.function != 0 && self.is_float(signature.result);
 		if info.has_result && !plan.fixed && info.count != 0 && float == first {
 			plan.result = Option<usize>::Some(
 				*self.plans.operands.try_index(plan.operands.start).or_panic()
@@ -749,7 +749,7 @@ impl Backend {
 		self.exported_names();
 		let kinds = self.evaluator.pending.len;
 		for i in 0..incoming.len {
-			let float = self.floats(routine.slots.try_index(incoming[i]).or_panic().ty);
+			let float = self.is_float(routine.slots.try_index(incoming[i]).or_panic().ty);
 			self.count((if float { "f" } else { "w" })[0].into_usize());
 		}
 		self.pass(self.evaluator.collect(kinds));
@@ -775,7 +775,7 @@ impl Backend {
 		for i in 0..routine.insts.len {
 			let inst = *routine.insts.try_index(i).or_panic();
 			if inst.kind == Inst::RETURN
-				&& self.floats(routine.slots.try_index(inst.from.slot).or_panic().ty)
+				&& self.is_float(routine.slots.try_index(inst.from.slot).or_panic().ty)
 				&& self.evaluator.pending.len == floated
 			{
 				self.count(inst.size);
@@ -928,7 +928,7 @@ impl Backend {
 			if home is None || self.kept & bit(home as Some) != 0 || !born || held.last < at {
 				continue;
 			}
-			self.frame(
+			self.move_frame(
 				self.encoders.store_frame,
 				home as Some,
 				*self.frame.offsets.try_index(slot).or_panic(),
@@ -980,14 +980,14 @@ impl Backend {
 		} else if carrier is Some && home is Some {
 			self.carry(home as Some, carrier as Some, 8);
 		} else if carrier is Some {
-			self.frame(
+			self.move_frame(
 				self.encoders.store_frame,
 				carrier as Some,
 				*self.frame.offsets.try_index(slot).or_panic(),
 				size,
 			);
 		} else if given && home is Some {
-			self.frame(
+			self.move_frame(
 				self.encoders.load_frame,
 				home as Some,
 				*self.frame.offsets.try_index(slot).or_panic(),
@@ -1357,7 +1357,7 @@ impl Backend {
 		for register in 0..self.allocatable {
 			if self.frame.saved & bit(register) != 0 {
 				offset -= Homes::WORD as i64;
-				self.frame(encoder, register, offset, Homes::WORD);
+				self.move_frame(encoder, register, offset, Homes::WORD);
 			}
 		}
 	}
@@ -1581,7 +1581,7 @@ impl Backend {
 				self.constant(register, value);
 			} else if !self.framed(self.frame.at(inst.to.after(done)), step, value) {
 				self.constant(register, value);
-				self.frame(
+				self.move_frame(
 					self.encoders.store_frame,
 					FIRST,
 					self.frame.at(inst.to.after(done)),
@@ -1681,7 +1681,7 @@ impl Backend {
 			let register = self.scratch(step, SECOND);
 			if self.homes.needed(inst.to.after(done), step) {
 				self.memory(self.encoders.load, register, pointer, inst.offset + done, step);
-				self.frame(
+				self.move_frame(
 					self.encoders.store_frame,
 					register,
 					self.frame.at(inst.to.after(done)),
@@ -1706,7 +1706,7 @@ impl Backend {
 		while done < inst.size {
 			let step = self.piece(inst.size - done);
 			let register = self.scratch(step, SECOND);
-			self.frame(
+			self.move_frame(
 				self.encoders.load_frame,
 				register,
 				self.frame.at(inst.from.after(done)),
@@ -1850,7 +1850,7 @@ impl Backend {
 	}
 
 	mut method& word(size: usize, ty: usize) -> usize {
-		if !whole(size) && !self.floats(ty) {
+		if !whole(size) && !self.is_float(ty) {
 			self.fail(
 				"a machine operation takes values of 1, 2, 4 or 8 bytes, or of a type that lives in a float register"
 			);
@@ -1923,7 +1923,7 @@ impl Backend {
 				if move.from is Some {
 					self.carry(move.to, move.from as Some, 8);
 				} else {
-					self.frame(
+					self.move_frame(
 						self.encoders.load_frame,
 						move.to,
 						self.frame.at(move.argument.place),

@@ -304,7 +304,7 @@ impl Lowering {
 			} else if self.program.routines.len < self.queue.len {
 				let id = self.queue[self.program.routines.len];
 				self.serving = self.program.routines.len;
-				let routine = self.lowered(id);
+				let routine = self.lowered_routine(id);
 				self.program.routines.push(routine);
 				let contract = self.contract(id);
 				self.program.contracts.push(contract);
@@ -333,7 +333,7 @@ impl Lowering {
 		}
 	}
 
-	mut method& lowered(id: usize) -> Routine {
+	mut method& lowered_routine(id: usize) -> Routine {
 		let early = self.earlier.get(&id);
 		if self.early.len == 0 || early is None {
 			return self.function(id);
@@ -7498,7 +7498,7 @@ impl Lowering {
 		made
 	}
 
-	mut method& holder(literal: Literal, base: usize, at: usize) -> Operand {
+	mut method& holder_literal(literal: Literal, base: usize, at: usize) -> Operand {
 		let fields = self.typing.evaluator.fields(base, at);
 		let chosen = self.typing.evaluator.initializers(base, literal.fields, at);
 		let given = self.given_types(literal, base, fields, chosen);
@@ -7726,7 +7726,7 @@ impl Lowering {
 			);
 		}
 		if self.typing.evaluator.holds(ty) {
-			return self.holder(literal, ty, at);
+			return self.holder_literal(literal, ty, at);
 		}
 		let fields = self.typing.evaluator.fields(ty, at);
 		let result = self.temp(ty, at);
@@ -9465,7 +9465,7 @@ impl Lowering {
 		} else if how == Capture::SCOPE {
 			self.scope(node);
 		} else if node != NONE {
-			self.used(node, how);
+			self.mark_used(node, how);
 		}
 	}
 
@@ -9562,7 +9562,7 @@ impl Lowering {
 		);
 	}
 
-	mut method& used(node: usize, how: usize) {
+	mut method& mark_used(node: usize, how: usize) {
 		let found = self.typing.evaluator.tree.nodes.try_index(node).or_panic();
 		let kind = found.kind;
 		let place = usize::max(how, Capture::READ);
@@ -9717,7 +9717,7 @@ impl Lowering {
 
 	mut method& receives(call: Call, how: usize) -> usize {
 		let access = Access::of(&self.typing.evaluator.tree.expect(call.callee, FIELD));
-		let method = self.target(call);
+		let method = self.target_of(call);
 		let reads = method == 0 && self.typing.unwraps(self.shape(access.base), access.name);
 		if reads { Capture::READ } else { self.typing.received(method, how) }
 	}
@@ -9733,7 +9733,7 @@ impl Lowering {
 		}
 	}
 
-	mut method& target(call: Call) -> usize {
+	mut method& target_of(call: Call) -> usize {
 		let callee = *self.typing.evaluator.tree.nodes.try_index(call.callee).or_panic();
 		if callee.kind != FIELD {
 			return 0;
@@ -9824,7 +9824,7 @@ impl Lowering {
 					self.typing.evaluator.binding(Call::of(&found).arguments, 0).value
 				);
 			}
-			let method = self.target(Call::of(&found));
+			let method = self.target_of(Call::of(&found));
 			return if method == 0 || self.typing.is_ideal(method) {
 				0
 			} else {
@@ -9862,7 +9862,7 @@ impl Lowering {
 		for i in 0..self.typing.evaluator.tree.count(block.statements) {
 			let statement = self.typing.evaluator.tree.item(block.statements, i);
 			self.falls_to(endless, statement);
-			diverged = self.statement(statement);
+			diverged = self.lower_statement(statement);
 			endless = diverged
 				&& self.typing.evaluator.tree.nodes.try_index(statement).or_panic().kind == WHILE;
 		}
@@ -9928,12 +9928,12 @@ impl Lowering {
 				kept: NONE,
 			}
 		};
-		self.statement(tried.hold);
+		self.lower_statement(tried.hold);
 		let failing = self.failing(self.local("?").or_panic().ty, at);
 		if tried.test == NONE {
 			tried = self.typing.evaluator.tree.tried(tried.hold, failing, self.draft.result, at);
 		}
-		self.statement(tried.test);
+		self.lower_statement(tried.test);
 		let value = self.expr(tried.kept, expected);
 		self.closed(mark, first, value, node, at)
 	}
@@ -10060,7 +10060,7 @@ impl Lowering {
 		self.draft.close();
 	}
 
-	mut method& statement(node: usize) -> bool {
+	mut method& lower_statement(node: usize) -> bool {
 		let found = *self.typing.evaluator.tree.nodes.try_index(node).or_panic();
 		let kind = found.kind;
 		let at = self.typing.evaluator.at(node);
@@ -10540,7 +10540,7 @@ impl Lowering {
 	}
 
 	mut method& unpack(unpack: Unpack, at: usize) -> bool {
-		let diverged = self.statement(unpack.whole);
+		let diverged = self.lower_statement(unpack.whole);
 		let ty = self.draft.locals.last().operand.ty;
 		let info = *self.typing.evaluator.types.all.try_index(ty).or_panic();
 		let count = self.typing.evaluator.tree.count(unpack.parts);
@@ -10548,7 +10548,7 @@ impl Lowering {
 			self.fail(at, "expected a tuple of {count}, found `{self.typing.show(ty)}`");
 		}
 		for i in 0..count {
-			self.statement(self.typing.evaluator.tree.item(unpack.parts, i));
+			self.lower_statement(self.typing.evaluator.tree.item(unpack.parts, i));
 		}
 		diverged
 	}

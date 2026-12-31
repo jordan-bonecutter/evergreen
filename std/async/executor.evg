@@ -13,7 +13,7 @@ type Executor<F: Future, R: Reactor> = struct {
 	timers: Timers;
 	context: Context;
 	woken: Vec<Task>;
-	next: usize;
+	upcoming: usize;
 };
 
 impl<F, R> Executor<F, R> {
@@ -25,7 +25,7 @@ impl<F, R> Executor<F, R> {
 			timers: Timers::new(),
 			context: Context::new(now),
 			woken: Vec<Task>::new(),
-			next: 0,
+			upcoming: 0,
 		}
 	}
 
@@ -54,11 +54,11 @@ impl<F, R> Executor<F, R> {
 	/// still filed under `key`.
 	mut method& turn() -> Option<(Task, F::Out)> {
 		while self.tasks.len() != 0 {
-			if self.next >= self.woken.len {
+			if self.upcoming >= self.woken.len {
 				self.gather(self.context.until(self.timers.first()));
 			} else {
-				self.next += 1;
-				let key = self.woken[self.next - 1];
+				self.upcoming += 1;
+				let key = self.woken[self.upcoming - 1];
 				let ready = self.poll(key);
 				if ready is Some {
 					return Option::Some((key, ready as Some));
@@ -84,7 +84,7 @@ impl<F, R> Executor<F, R> {
 
 	mut method& gather(patience: Option<Nanoseconds>) {
 		self.woken.clear();
-		self.next = 0;
+		self.upcoming = 0;
 		self.reactor.wait(patience, &mut self.woken);
 		self.context.now = self.reactor.now();
 		self.expire();
@@ -98,13 +98,13 @@ impl<F, R> Executor<F, R> {
 
 	mut method& ready() -> Option<F::Out> {
 		let gathered = false;
-		while !gathered || self.next < self.woken.len {
-			if self.next >= self.woken.len {
+		while !gathered || self.upcoming < self.woken.len {
+			if self.upcoming >= self.woken.len {
 				self.gather(Option<Nanoseconds>::Some(Nanoseconds { count: 0 }));
 				gathered = true;
 			} else {
-				self.next += 1;
-				let key = self.woken[self.next - 1];
+				self.upcoming += 1;
+				let key = self.woken[self.upcoming - 1];
 				let ready = self.poll(key);
 				if ready is Some {
 					self.tasks.remove(key);
