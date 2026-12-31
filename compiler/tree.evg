@@ -36,6 +36,91 @@ impl Tree {
 		self.lists.len - 1 - items.len
 	}
 
+	/// Pushes onto `into` the code the node `node` is written from, in the order it is written:
+	/// the expressions and statements inside it. The code of a nested function is its own, and
+	/// a type is not code.
+	method& parts(node: usize, into: &mut Vec<usize>) {
+		let found = *self.nodes.try_index(node).or_panic();
+		let kind = found.kind;
+		if kind == PATH || kind == FIELD {
+			Self::put(Access::of(&found).base, into);
+		} else if kind == CALL {
+			Self::put(Call::of(&found).callee, into);
+			self.put_all(Call::of(&found).arguments, into);
+		} else if kind == BINDING {
+			Self::put(Binding::of(&found).value, into);
+		} else if kind == INDEX {
+			Self::put(Index::of(&found).base, into);
+			Self::put(Index::of(&found).index, into);
+		} else if kind == UNARY {
+			Self::put(Unary::of(&found).operand, into);
+		} else if kind == BORROW {
+			Self::put(Borrow::of(&found).operand, into);
+		} else if kind == BINARY {
+			Self::put(Binary::of(&found).left, into);
+			Self::put(Binary::of(&found).right, into);
+		} else if kind == CAST {
+			Self::put(Cast::of(&found).value, into);
+		} else if kind == LITERAL {
+			self.put_all(Literal::of(&found).fields, into);
+		} else if kind == LIST || kind == FORMAT {
+			self.put_all(Items::of(&found).items, into);
+		} else if kind == REPEAT {
+			Self::put(Repeat::of(&found).value, into);
+			Self::put(Repeat::of(&found).count, into);
+		} else if kind == IF {
+			Self::put(If::of(&found).condition, into);
+			Self::put(If::of(&found).then, into);
+			Self::put(If::of(&found).otherwise, into);
+		} else if kind == BLOCK {
+			self.put_all(Block::of(&found).statements, into);
+			Self::put(Block::of(&found).tail, into);
+		} else if kind == LET {
+			Self::put(Let::of(&found).value, into);
+		} else if kind == ASSIGN {
+			Self::put(Assign::of(&found).target, into);
+			Self::put(Assign::of(&found).value, into);
+		} else if kind == WHILE {
+			Self::put(While::of(&found).condition, into);
+			Self::put(While::of(&found).body, into);
+		} else if kind == FOR {
+			Self::put(For::of(&found).from, into);
+			Self::put(For::of(&found).to, into);
+			Self::put(For::of(&found).body, into);
+		} else if kind == EACH {
+			Self::put(Each::of(&found).iterable, into);
+			Self::put(Each::of(&found).body, into);
+		} else if kind == RETURN {
+			Self::put(Return::of(&found).value, into);
+		} else if kind == FACT {
+			Self::put(Fact::of(&found).value, into);
+		} else if kind == FORALL {
+			Self::put(Forall::of(&found).guard, into);
+			Self::put(Forall::of(&found).body, into);
+		} else if kind == UPDATE {
+			Self::put(Update::of(&found).target, into);
+			self.put_all(Update::of(&found).lines, into);
+			Self::put(Update::of(&found).body, into);
+		} else if kind == UNPACK {
+			Self::put(Unpack::of(&found).whole, into);
+			self.put_all(Unpack::of(&found).parts, into);
+		} else if kind == HOLED {
+			Self::put(Holed::of(&found).body, into);
+		}
+	}
+
+	fn put(node: usize, into: &mut Vec<usize>) {
+		if node != NONE {
+			into.push(node);
+		}
+	}
+
+	method& put_all(list: usize, into: &mut Vec<usize>) {
+		for i in 0..self.count(list) {
+			Self::put(self.item(list, i), into);
+		}
+	}
+
 	method& expect(node: usize, kind: usize) -> Node ensures result.kind == kind {
 		let found = *self.nodes.try_index(node).or_panic();
 		if found.kind != kind {
