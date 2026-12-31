@@ -9,6 +9,7 @@ use integer::Integer128;
 use local::Local;
 use typed::Typed;
 use node::*;
+use notes::Notes;
 use operand::Operand;
 use operator::*;
 use operator_found::OperatorFound;
@@ -34,6 +35,8 @@ type Typing = struct {
 	rational: usize;
 	meta: usize;
 	raw: usize;
+	relays: HashMap(usize, usize);
+	dependent: Notes;
 };
 
 impl Typing {
@@ -42,6 +45,8 @@ impl Typing {
 			known: WellKnown::find(evaluator),
 			ownership: Ownership::new(),
 			aliased: HashMap(u64, bool)::new(),
+			relays: HashMap(usize, usize)::new(),
+			dependent: Notes::new(),
 			integer: evaluator.types.simple(TypeInfo::INTEGER),
 			rational: evaluator.types.simple(TypeInfo::RATIONAL),
 			meta: evaluator.types.simple(TypeInfo::TYPE),
@@ -918,6 +923,72 @@ impl Typing {
 		} else {
 			"this is behind a `&`, so it cannot be assigned"
 		}
+	}
+
+	/// The method `name` of a `ty`, looked for on it and through the pointers to what it points at,
+	/// as code in `scope` sees it; 0 when there is none.
+	mut method& find(ty: usize, name: str, scope: usize, at: usize) -> usize {
+		let inner = ty;
+		while inner != 0 {
+			let hidden = self.evaluator.unsealed(inner);
+			if hidden != 0 {
+				return self.offered(inner, hidden, self.evaluator.offering(inner, name), name, at);
+			}
+			let promised = self.evaluator.bound_member(inner, name, scope, at);
+			if promised is Some {
+				return promised as Some;
+			}
+			let method = self.member_fn(inner, name, at);
+			if method != 0 {
+				return method;
+			}
+			inner = self.pointee(inner);
+		}
+		self.sought(ty, name, scope, at)
+	}
+
+	mut method& sought(ty: usize, name: str, scope: usize, at: usize) -> usize {
+		let inner = ty;
+		while inner != 0 {
+			let found = self.evaluator.sought(inner, name, scope, at);
+			if found is Some && (found as Some) is Function {
+				return (found as Some).id();
+			}
+			inner = self.pointee(inner);
+		}
+		0
+	}
+
+	/// The method a sealed type offers through the trait that declares it. The declared method
+	/// relays to the hidden type's own, which `relays` records.
+	mut method& offered(sealed: usize, hidden: usize, trait: usize, name: str, at: usize) -> usize {
+		if trait == 0 || !self.evaluator.claimed(hidden, trait, false) {
+			return if trait == 0 { 0 } else { self.member_fn(hidden, name, at) };
+		}
+		let declared = self.evaluator
+			.member(self.evaluator.instance(trait, sealed), name, at)
+			.or_panic()
+			.id();
+		self.relays.insert(declared, self.member_fn(hidden, name, at));
+		declared
+	}
+
+	/// Whether the types of `function` name its own parameters, so each call of it has its own.
+	mut method& depends(function: usize) -> bool {
+		if self.evaluator.ideals == 0 {
+			return false;
+		}
+		let known = self.dependent.get(function);
+		if known is Some {
+			return (known as Some) != 0;
+		}
+		let found = self.mentioned(function);
+		let any = false;
+		for i in 0..found.len {
+			any = any || (found[i].find('@') is None && !found[i].starts_with("?"));
+		}
+		self.dependent.set(function, any.into_usize());
+		any
 	}
 
 	/// How `operator` between a `left` and a `right` is carried out, which is all the types say of

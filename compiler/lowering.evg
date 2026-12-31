@@ -109,7 +109,6 @@ type Lowering = struct {
 	conformed: usize;
 	adopted: usize;
 	homed: usize;
-	relays: HashMap(usize, usize);
 	pointer_callees: HashMap(usize, usize);
 	formats: HashMap(usize, bool);
 	generalized: HashMap(usize, bool);
@@ -135,7 +134,6 @@ type Lowering = struct {
 	lowered: usize;
 	reason: str;
 	holder: usize;
-	dependent: Notes;
 	calling: usize;
 	quantified: usize;
 	eigen: Vec<usize>;
@@ -214,7 +212,6 @@ impl Lowering {
 			conformed: 0,
 			adopted: 0,
 			homed: 0,
-			relays: HashMap(usize, usize)::new(),
 			pointer_callees: HashMap(usize, usize)::new(),
 			formats: HashMap(usize, bool)::new(),
 			generalized: HashMap(usize, bool)::new(),
@@ -240,7 +237,6 @@ impl Lowering {
 			lowered: 0,
 			reason: "",
 			holder: 0,
-			dependent: Notes::new(),
 			calling: 0,
 			quantified: 0,
 			eigen: Vec<usize>::new(),
@@ -892,9 +888,9 @@ impl Lowering {
 		let declared = self.typing.evaluator
 			.required(claim.of, claim.with)
 			.expect("an adopted trait asks for `call`");
-		if self.relays.get(&declared) is None {
+		if self.typing.relays.get(&declared) is None {
 			let named = self.typing.evaluator.named.get(&claim.with);
-			self.relays.insert(
+			self.typing.relays.insert(
 				declared,
 				if named is Some {
 					*(named as Some)
@@ -1099,7 +1095,7 @@ impl Lowering {
 			}
 			if (found as Some) != declared {
 				self.matches(declared, found as Some, wanted);
-				self.relays.insert(declared, found as Some);
+				self.typing.relays.insert(declared, found as Some);
 				let drop = self.typing.evaluator.drop_trait();
 				let proven = !mine && self.nothing_owed(declared, found as Some);
 				if !proven && (drop is None || wanted != drop as Some) {
@@ -1197,7 +1193,7 @@ impl Lowering {
 	}
 
 	method& relayed_at(id: usize, otherwise: usize) -> usize {
-		let relayed = self.relays.get(&id);
+		let relayed = self.typing.relays.get(&id);
 		if relayed is None {
 			return otherwise;
 		}
@@ -1209,7 +1205,7 @@ impl Lowering {
 	}
 
 	mut method& relay(id: usize, signature: Signature, at: usize) -> Operand {
-		let target = *self.relays.get(&id).expect("a relay has a target");
+		let target = *self.typing.relays.get(&id).expect("a relay has a target");
 		let have = self.typing.evaluator.signature(target);
 		let taken = have.parameters.count;
 		let own: usize = if taken != 0
@@ -2096,20 +2092,7 @@ impl Lowering {
 	}
 
 	mut method& depends(function: usize) -> bool {
-		if self.typing.evaluator.ideals == 0 {
-			return false;
-		}
-		let known = self.dependent.get(function);
-		if known is Some {
-			return (known as Some) != 0;
-		}
-		let found = self.typing.mentioned(function);
-		let any = false;
-		for i in 0..found.len {
-			any = any || (found[i].find('@') is None && !found[i].starts_with("?"));
-		}
-		self.dependent.set(function, any.into_usize());
-		any
+		self.typing.depends(function)
 	}
 
 	mut method& tied_to(
@@ -2234,10 +2217,10 @@ impl Lowering {
 			if built is None {
 				self.fail(declaration.at, "a machine operation cannot be called this way");
 			}
-			self.relays.insert(id, built as Some);
+			self.typing.relays.insert(id, built as Some);
 			self.request(built as Some);
 		}
-		if declaration.body == NONE && self.relays.get(&id) is None {
+		if declaration.body == NONE && self.typing.relays.get(&id) is None {
 			return Routine::empty();
 		}
 		if declaration.ideal {
@@ -2300,7 +2283,7 @@ impl Lowering {
 		}
 		self.draft.nothing.place = self.slot(self.draft.nothing.ty, declaration.at);
 		self.draft.diverged.place = self.slot(self.draft.diverged.ty, declaration.at);
-		let relayed = self.relays.get(&id) is Some;
+		let relayed = self.typing.relays.get(&id) is Some;
 		let end = if relayed { self.relayed_at(id, declaration.at) } else { declaration.at };
 		self.draft.last = if relayed || self.typing.evaluator.tree.count(declaration.ensures) == 0 {
 			0
@@ -4160,7 +4143,7 @@ impl Lowering {
 
 	mut method& differs(instance: usize, function: usize, canonical: bool) -> bool {
 		let own = self.typing.evaluator.implementor(instance);
-		self.relays.get(&function) is Some
+		self.typing.relays.get(&function) is Some
 			|| self.typing.varies(Value::Type(own))
 			|| (canonical && !self.typing.evaluator.types.all.try_index(own).or_panic().abstract)
 	}
@@ -5784,53 +5767,7 @@ impl Lowering {
 	}
 
 	mut method& find(ty: usize, name: str, at: usize) -> usize {
-		let inner = ty;
-		while inner != 0 {
-			let hidden = self.typing.evaluator.unsealed(inner);
-			if hidden != 0 {
-				return self.offered(
-					inner,
-					hidden,
-					self.typing.evaluator.offering(inner, name),
-					name,
-					at,
-				);
-			}
-			let promised = self.typing.evaluator.bound_member(inner, name, self.draft.scope, at);
-			if promised is Some {
-				return promised as Some;
-			}
-			let method = self.typing.member_fn(inner, name, at);
-			if method != 0 {
-				return method;
-			}
-			inner = self.typing.pointee(inner);
-		}
-		self.sought(ty, name, at)
-	}
-
-	mut method& sought(ty: usize, name: str, at: usize) -> usize {
-		let inner = ty;
-		while inner != 0 {
-			let found = self.typing.evaluator.sought(inner, name, self.draft.scope, at);
-			if found is Some && (found as Some) is Function {
-				return (found as Some).id();
-			}
-			inner = self.typing.pointee(inner);
-		}
-		0
-	}
-
-	mut method& offered(sealed: usize, hidden: usize, trait: usize, name: str, at: usize) -> usize {
-		if trait == 0 || !self.typing.evaluator.claimed(hidden, trait, false) {
-			return if trait == 0 { 0 } else { self.typing.member_fn(hidden, name, at) };
-		}
-		let declared = self.typing.evaluator
-			.member(self.typing.evaluator.instance(trait, sealed), name, at)
-			.or_panic()
-			.id();
-		self.relays.insert(declared, self.typing.member_fn(hidden, name, at));
-		declared
+		self.typing.find(ty, name, self.draft.scope, at)
 	}
 
 	mut method& find_method(ty: usize, name: str, at: usize) -> usize {
@@ -5918,7 +5855,7 @@ impl Lowering {
 			|| self.typing.evaluator.tree.count(declaration.ensures) == 0
 			|| self.typing.evaluator.tree.count(declaration.modifies) != 0
 			|| self.typing.evaluator.op_of(function) != 0
-			|| self.relays.get(&function) is Some
+			|| self.typing.relays.get(&function) is Some
 		{
 			return false;
 		}
@@ -6640,7 +6577,7 @@ impl Lowering {
 			if self.typing.evaluator.implements(inner, trait) {
 				let hidden = self.typing.evaluator.unsealed(inner);
 				if hidden != 0 {
-					return self.offered(inner, hidden, trait, "format", at);
+					return self.typing.offered(inner, hidden, trait, "format", at);
 				}
 				let own = self.typing.evaluator.sub_method(inner, trait, "format", at);
 				return if own is Some {

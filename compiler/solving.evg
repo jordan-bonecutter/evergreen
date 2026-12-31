@@ -87,6 +87,9 @@ impl Solving {
 		if found.kind == BLOCK {
 			return self.block(typing, Block::of(&found), expected);
 		}
+		if found.kind == CALL {
+			return self.call(typing, Call::of(&found), typing.evaluator.at(node));
+		}
 		if found.kind == FIELD {
 			return self.field(typing, Access::of(&found), typing.evaluator.at(node));
 		}
@@ -99,6 +102,53 @@ impl Solving {
 			self.forget();
 		}
 		Self::unsolved()
+	}
+
+	/// A call of a method: what the method the receiver's type has by that name gives, each
+	/// argument asked to be what the method takes there.
+	mut method& call(typing: &mut Typing, call: Call, at: usize) -> Typed {
+		let target = *typing.evaluator.tree.nodes.try_index(call.callee).or_panic();
+		if target.kind != FIELD {
+			return Self::unsolved();
+		}
+		let access = Access::of(&target);
+		let receiver = self.expr(typing, access.base, 0);
+		if receiver.ty == 0
+			|| typing.item(receiver.ty) is Some
+			|| typing.unwraps(receiver.ty, access.name)
+			|| access.name == "clone"
+			|| typing.field_found(receiver.ty, access.name, at).index is Some
+		{
+			return Self::unsolved();
+		}
+		let method = typing.find(receiver.ty, access.name, self.scope, at);
+		if method == 0 || typing.is_ideal(method) || typing.depends(method) {
+			return Self::unsolved();
+		}
+		let signature = typing.evaluator.signature(method);
+		let count = typing.evaluator.tree.count(call.arguments);
+		if signature.parameters.count != count + 1 {
+			return Self::unsolved();
+		}
+		for i in 0..count {
+			self.expr(
+				typing,
+				typing.evaluator.binding(call.arguments, i).value,
+				typing.evaluator.parameter(signature, i + 1),
+			);
+		}
+		let mutable = if signature.mutable == 0 {
+			typing.evaluator.mutable_result(method)
+		} else {
+			signature.mutable
+		};
+		if signature.result == 0
+			|| mutable != signature.result
+			|| signature.constant != signature.result
+		{
+			return Self::unsolved();
+		}
+		Self::owned(signature.result)
 	}
 
 	/// A field of a value: the field's type, in a place as the value's is.
