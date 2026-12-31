@@ -128,7 +128,6 @@ type Lowering = struct {
 	swept: usize;
 	unfolding: Vec<usize>;
 	hidden: usize;
-	frames: usize;
 	receiving: usize;
 	expanding: usize;
 	settling: usize;
@@ -234,7 +233,6 @@ impl Lowering {
 			swept: 0,
 			unfolding: Vec<usize>::new(),
 			hidden: 0,
-			frames: 0,
 			receiving: 0,
 			expanding: 0,
 			settling: 0,
@@ -406,6 +404,10 @@ impl Lowering {
 		self.request(function);
 		let frame = self.typing.evaluator.frame;
 		let heads = self.typing.evaluator.heads.take();
+		let turns = replace(HashMap(usize, usize))(
+			&mut self.typing.evaluator.turns,
+			HashMap(usize, usize)::new(),
+		);
 		let nested = self.draft.nested();
 		let paused = replace(Draft)(&mut self.draft, nested);
 		let made = self.function(function);
@@ -414,6 +416,7 @@ impl Lowering {
 		self.draft = paused;
 		self.typing.evaluator.frame = frame;
 		self.typing.evaluator.heads = heads;
+		self.typing.evaluator.turns = turns;
 	}
 
 	mut method& decide(id: usize, signature: Signature, at: usize) {
@@ -1278,9 +1281,9 @@ impl Lowering {
 	}
 
 	mut method& begin(scope: usize) {
-		self.frames += 1;
-		self.typing.evaluator.frame = self.frames;
+		self.typing.evaluator.frame = scope;
 		self.typing.evaluator.heads.clear();
+		self.typing.evaluator.turns = HashMap(usize, usize)::new();
 		self.draft.scope = scope;
 		self.draft.locals.clear();
 		self.draft.typed.clear();
@@ -2187,12 +2190,13 @@ impl Lowering {
 		texts
 	}
 
-	mut method& leaving(mark: usize) {
+	/// The locals from `mark` on go out of scope as the code at `scope` ends.
+	mut method& leaving(mark: usize, scope: usize) {
 		if self.typing.evaluator.heads.len == 0 {
 			return;
 		}
 		for i in mark..self.draft.locals.len {
-			self.typing.evaluator.renew((self.draft.locals.try_index(i) as Some).name);
+			self.typing.evaluator.renew((self.draft.locals.try_index(i) as Some).name, scope);
 		}
 	}
 
@@ -9073,7 +9077,9 @@ impl Lowering {
 		}
 		let noted = self.watch.called.len;
 		let ending = node == self.draft.last;
+		let spot = replace(usize)(&mut self.typing.evaluator.spot, node);
 		let value = self.lower(node, expected);
+		self.typing.evaluator.spot = spot;
 		self.typing.evaluator.placed = placed;
 		self.depth -= 1;
 		self.lowered += 1;
@@ -10016,7 +10022,7 @@ impl Lowering {
 		} else {
 			self.draft.nothing
 		};
-		self.closed(mark, first, value, at)
+		self.closed(mark, first, value, node, at)
 	}
 
 	mut method& falls_to(endless: bool, node: usize) {
@@ -10028,9 +10034,15 @@ impl Lowering {
 		}
 	}
 
-	mut method& closed(mark: usize, first: usize, value: Operand, at: usize) -> Operand {
+	mut method& closed(
+		mark: usize,
+		first: usize,
+		value: Operand,
+		scope: usize,
+		at: usize,
+	) -> Operand {
 		if self.typing.evaluator.heads.len != 0 {
-			self.leaving(mark);
+			self.leaving(mark, scope);
 		}
 		self.draft.locals.truncate(mark);
 		while self.draft.typed.len != 0 && self.draft.typed.last().declared >= first {
@@ -10069,7 +10081,7 @@ impl Lowering {
 		}
 		self.statement(tried.test);
 		let value = self.expr(tried.kept, expected);
-		self.closed(mark, first, value, at)
+		self.closed(mark, first, value, node, at)
 	}
 
 	mut method& blames(routine: usize) {
@@ -10207,7 +10219,7 @@ impl Lowering {
 			return self.typing.is_never(value.ty);
 		}
 		if kind == LET {
-			return self.bind(Let::of(&found));
+			return self.bind(node, Let::of(&found));
 		}
 		if kind == UNPACK {
 			return self.unpack(Unpack::of(&found), at);
@@ -10247,11 +10259,11 @@ impl Lowering {
 			return self.repeat(While::of(&found), at);
 		}
 		if kind == FOR {
-			self.count(For::of(&found), at);
+			self.count(node, For::of(&found), at);
 			return false;
 		}
 		if kind == EACH {
-			self.each(Each::of(&found), at);
+			self.each(node, Each::of(&found), at);
 			return false;
 		}
 		if kind == FACT {
@@ -10598,7 +10610,7 @@ impl Lowering {
 		let name = Named::of(&found).name;
 		let held = self.local(name);
 		if held is Some && self.typing.pointee((held as Some).ty) == 0 {
-			self.typing.renewed(name, at);
+			self.typing.renewed(name, node);
 			self.looped(name, at);
 		}
 	}
@@ -10636,7 +10648,7 @@ impl Lowering {
 		self.operate(binary.operator, target, operand, self.typing.evaluator.at(assign.value))
 	}
 
-	mut method& bind(binding: Let) -> bool {
+	mut method& bind(node: usize, binding: Let) -> bool {
 		let at = self.typing.evaluator.at(binding.value);
 		let annotation: usize = 0;
 		if binding.annotation != 0 {
@@ -10664,7 +10676,7 @@ impl Lowering {
 			""
 		};
 		if self.typing.evaluator.heads.len != 0 {
-			self.typing.renewed(binding.name, at);
+			self.typing.renewed(binding.name, node);
 		}
 		if self.typing.evaluator.ideals != 0
 			&& self.typing.evaluator.tied(ty)
@@ -10756,7 +10768,7 @@ impl Lowering {
 		}
 	}
 
-	mut method& count(range: For, at: usize) {
+	mut method& count(node: usize, range: For, at: usize) {
 		let bounds = self.bounds(range);
 		if !self.typing.numeric(bounds.left.ty, at) {
 			self.fail(
@@ -10777,12 +10789,12 @@ impl Lowering {
 		let past: usize = if risen { 0 } else { self.past(start, index, at) };
 		let more = self.operate(LT, index, limit, at);
 		let forms = self.exit_unless(more, at);
-		self.typing.renewed(range.name, at);
+		self.typing.renewed(range.name, node);
 		self.draft.slots.try_index(index.place.slot).or_panic().name = range.name;
 		self.draft.locals.push(Variable { name: range.name, operand: index.named() });
 		self.loop_body(range.body, facts, false);
 		if self.typing.evaluator.heads.len != 0 {
-			self.leaving(self.draft.locals.len - 1);
+			self.leaving(self.draft.locals.len - 1, range.body);
 		}
 		self.draft.locals.pop();
 		if !risen && self.draft.touched(index.place.slot, past) {
@@ -10816,7 +10828,7 @@ impl Lowering {
 		claim
 	}
 
-	mut method& each(each: Each, at: usize) {
+	mut method& each(node: usize, each: Each, at: usize) {
 		let iterable = self.expr(each.iterable, 0);
 		if self.find(iterable.ty, "next", at) == 0 && self.find(iterable.ty, "iter", at) != 0 {
 			iterable = self.send(iterable, "iter", at);
@@ -10833,13 +10845,13 @@ impl Lowering {
 			next.ty,
 			at,
 		);
-		self.typing.renewed(each.name, at);
+		self.typing.renewed(each.name, node);
 		let given = self.settled(item, at);
 		self.draft.locals.push(Variable { name: each.name, operand: given });
 		self.formed(each.name, given, at);
 		self.loop_body(each.body, facts, false);
 		if self.typing.evaluator.heads.len != 0 {
-			self.leaving(self.draft.locals.len - 1);
+			self.leaving(self.draft.locals.len - 1, each.body);
 		}
 		self.draft.locals.pop();
 		self.again(facts, forms);

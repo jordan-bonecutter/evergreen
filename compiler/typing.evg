@@ -10,6 +10,7 @@ use local::Local;
 use function_id::FunctionId;
 use type_id::TypeId;
 use type_id::type_named;
+use std::mem::replace;
 use typed::Typed;
 use node::*;
 use notes::Notes;
@@ -285,21 +286,50 @@ impl Typing {
 		Option::None()
 	}
 
+	/// Which of the unknown places a shown type names `place` is, counted from 1 in the order
+	/// they are first named. `place` is what stands after its `?`.
+	fn ordinal(places: &mut Vec<String>, place: String) -> usize {
+		for i in 0..places.len {
+			if places.try_index(i).or_panic().as_str() == place.as_str() {
+				return i + 1;
+			}
+		}
+		places.push(place);
+		places.len
+	}
+
+	/// The type `ty` as a message shows it: a local a type names is shown by its name alone,
+	/// without what tells one value of it from another, and a place nothing is known of as `?1`,
+	/// `?2` and so on in the order the type names them.
 	method& show(ty: usize) -> String {
 		let shown = self.evaluator.types.show(ty);
 		if self.evaluator.ideals == 0 {
 			return shown;
 		}
 		let plain = String::new();
+		let places = Vec<String>::new();
+		let place = String::new();
 		let stamp = false;
+		let unknown = false;
 		for i in 0..shown.len() {
 			let byte = shown.as_str()[i];
-			stamp = (stamp && (byte == '#' || (byte >= '0' && byte <= '9')))
-				|| byte == '@'
-				|| byte == '~';
+			let numbering = byte == '#' || (byte >= '0' && byte <= '9');
+			if unknown && numbering {
+				place.push(byte);
+				continue;
+			}
+			if unknown {
+				let named = replace(String)(&mut place, String::new());
+				plain.push_str("{Self::ordinal(&mut places, named)}".as_str());
+			}
+			unknown = byte == '?';
+			stamp = (stamp && numbering) || byte == '@' || byte == '~';
 			if !stamp {
 				plain.push(byte);
 			}
+		}
+		if unknown {
+			plain.push_str("{Self::ordinal(&mut places, place)}".as_str());
 		}
 		plain
 	}
@@ -354,10 +384,9 @@ impl Typing {
 		if ty == 0 { 0 } else { self.evaluator.rebased(ty, froms, tos, at) }
 	}
 
-	mut method& renewed(name: str, at: usize) {
-		if self.evaluator.heads.len != 0 {
-			self.evaluator.renew(name);
-		}
+	/// The local `name` is rebound by the code at `event`; whether a type names it.
+	mut method& renewed(name: str, event: usize) -> bool {
+		self.evaluator.heads.len != 0 && self.evaluator.renew(name, event)
 	}
 
 	mut method& framed(ty: usize, function: usize, at: usize) -> usize {

@@ -102,7 +102,8 @@ type Evaluator = struct {
 	ties: Notes;
 	plains: Notes;
 	alike: HashMap(Vec<usize>, usize);
-	unknowns: usize;
+	spot: usize;
+	turns: HashMap(usize, usize);
 	chosen: Vec<usize>;
 	functions: Vec<FnInfo>;
 	parameter_types: Vec<usize>;
@@ -194,7 +195,8 @@ impl Evaluator {
 			ties: Notes::new(),
 			plains: Notes::new(),
 			alike: HashMap(Vec<usize>, usize)::new(),
-			unknowns: 0,
+			spot: 0,
+			turns: HashMap(usize, usize)::new(),
 			types: types,
 			scopes: Scopes::new(),
 			store: Ideals::new(),
@@ -5232,39 +5234,59 @@ impl Evaluator {
 	mut method& rooted(name: str) -> String {
 		for i in 0..self.heads.len {
 			if self.heads[i].hash == name.hash() {
-				return self.stamp(name, self.heads[i].era);
+				return self.stamp(name, self.heads[i]);
 			}
 		}
-		self.heads.push(Head { hash: name.hash(), era: 0 });
-		self.stamp(name, 0)
+		let head = Head { hash: name.hash(), event: 0, turn: 0 };
+		self.heads.push(head);
+		self.stamp(name, head)
 	}
 
-	method& stamp(name: str, era: usize) -> String {
-		if era == 0 { "{name}@{self.frame}" } else { "{name}@{self.frame}#{era}" }
+	method& stamp(name: str, head: Head) -> String {
+		if head.event == 0 {
+			"{name}@{self.frame}"
+		} else {
+			"{name}@{self.frame}#{head.event}#{head.turn}"
+		}
+	}
+
+	/// How many names the code at `node` has given in the function being worked on, this one
+	/// counted. With the node it tells one name from every other, and it is the same whoever
+	/// walks the function, as long as they walk that node as often.
+	mut method& names_given(node: usize) -> usize {
+		let known = self.turns.get(&node);
+		let next = if known is Some { *(known as Some) + 1 } else { 1 };
+		self.turns.insert(node, next);
+		next
 	}
 
 	method& peeked(name: str) -> str {
 		for i in 0..self.heads.len {
 			if self.heads[i].hash == name.hash() {
-				return self.stamp(name, self.heads[i].era).leak().as_str();
+				return self.stamp(name, self.heads[i]).leak().as_str();
 			}
 		}
 		""
 	}
 
-	mut method& renew(name: str) -> bool {
+	/// The local `name` is another value from the code at `event` on, or out of scope: a type
+	/// that named it before no longer names it. False when no type names `name`.
+	mut method& renew(name: str, event: usize) -> bool {
 		for i in 0..self.heads.len {
 			if self.heads[i].hash == name.hash() {
-				self.heads[i].era += 1;
+				let turn = self.names_given(event);
+				self.heads[i].event = event;
+				self.heads[i].turn = turn;
 				return true;
 			}
 		}
 		false
 	}
 
+	/// A name for a place nothing is known of, given by the node being worked on, `spot`.
 	mut method& unknown() -> str {
-		self.unknowns += 1;
-		"?{self.unknowns}".leak().as_str()
+		let turn = self.names_given(self.spot);
+		"?{self.spot}#{turn}".leak().as_str()
 	}
 
 	method& template_of(ty: usize) -> usize {
