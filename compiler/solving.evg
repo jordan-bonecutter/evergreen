@@ -1701,6 +1701,22 @@ impl Solving {
 		if item is None && typing.find(pointer, "call", self.scope, at) == 0 {
 			return self.direct(typing, call, expected, at);
 		}
+		if item is None {
+			let method = function_named(typing.find(pointer, "call", self.scope, at))?;
+			let sent = method.into_usize();
+			if typing.evaluator.templated(sent) is Some
+				|| typing.is_ideal(sent)
+				|| typing.depends(sent)
+			{
+				return Self::unsolved();
+			}
+			let signature = Self::signed(typing, method);
+			if signature.parameters.count != typing.evaluator.tree.count(call.arguments) + 1 {
+				return Self::unsolved();
+			}
+			let first = Self::aimed(typing, holder, method);
+			return self.called(typing, method, signature, call.arguments, first);
+		}
 		let function = function_named(item?)?;
 		let id = function.into_usize();
 		if typing.evaluator.templated(id) is Some
