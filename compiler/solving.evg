@@ -1,3 +1,4 @@
+use declaration::Declaration;
 use node::*;
 use operator::*;
 use std::collections::map::HashMap;
@@ -108,6 +109,9 @@ impl Solving {
 		if found.kind == CALL {
 			return self.call(typing, Call::of(&found), typing.evaluator.at(node));
 		}
+		if found.kind == CAST {
+			return self.cast(typing, Cast::of(&found), node, typing.evaluator.at(node));
+		}
 		if found.kind == IF {
 			return self.branch(typing, If::of(&found), expected);
 		}
@@ -204,10 +208,13 @@ impl Solving {
 			self.held = before;
 			return Self::owned(typing.known.boolean);
 		}
-		if binary.operator == IS || member_name(binary.operator).len == 0 {
-			if binary.operator == IS {
+		if binary.operator == IS {
+			if self.casts(typing, binary.left) {
 				self.forget();
 			}
+			return Self::owned(typing.known.boolean);
+		}
+		if member_name(binary.operator).len == 0 {
 			return Self::unsolved();
 		}
 		let left = self.expr(
@@ -240,6 +247,46 @@ impl Solving {
 			|| mutable != signature.result
 			|| signature.constant != signature.result
 		{
+			return Self::unsolved();
+		}
+		Self::owned(signature.result)
+	}
+
+	/// `place as Variant`, which reads the payload a pattern holds: what the variant's `take`
+	/// gives, or its `get` when the pattern is behind a reference. Any other `as` may change what
+	/// a local is, and is not read yet.
+	mut method& cast(typing: &mut Typing, cast: Cast, node: usize, at: usize) -> Typed {
+		let target = *typing.evaluator.tree.nodes.try_index(cast.target).or_panic();
+		let place = *typing.evaluator.tree.nodes.try_index(cast.value).or_panic();
+		if target.kind != NAME || (place.kind != NAME && place.kind != FIELD) {
+			self.forget();
+			return Self::unsolved();
+		}
+		let value = self.expr(typing, cast.value, 0);
+		let lent = value.ty != 0 && typing.pointee(value.ty) != 0;
+		let held = if lent { typing.pointee(value.ty) } else { value.ty };
+		let ty: usize = if held == 0 { 0 } else { typing.bare(held) };
+		let make: usize = if ty == 0 { 0 } else { typing.variant(ty, Named::of(&target).name, at) };
+		if make == 0 {
+			self.forget();
+			return Self::unsolved();
+		}
+		let method = typing.part(make, if lent { Declaration::GET } else { Declaration::TAKE });
+		if method == 0 || typing.depends(method) {
+			return Self::unsolved();
+		}
+		self.plain(typing, method)
+	}
+
+	/// What a call of `method` gives when that does not depend on the grant of what it is given.
+	mut method& plain(typing: &mut Typing, method: usize) -> Typed {
+		let signature = typing.evaluator.signature(method);
+		let mutable = if signature.mutable == 0 {
+			typing.evaluator.mutable_result(method)
+		} else {
+			signature.mutable
+		};
+		if signature.result == 0 || mutable != signature.result || signature.constant != signature.result {
 			return Self::unsolved();
 		}
 		Self::owned(signature.result)
