@@ -1,4 +1,5 @@
 use declaration::Declaration;
+use flow;
 use node::*;
 use operator::*;
 use std::collections::map::HashMap;
@@ -39,6 +40,11 @@ impl Solving {
 	mut method& give(name: str, typed: Typed) {
 		self.names.push(name);
 		self.held.push(typed);
+	}
+
+	/// Whether `name` is a local in scope, solved or not.
+	method& holds(name: str) -> bool {
+		self.names.contains(&name)
 	}
 
 	method& named(name: str) -> Typed {
@@ -93,7 +99,10 @@ impl Solving {
 		if found.kind == CALL {
 			return self.call(typing, Call::of(&found), typing.evaluator.at(node));
 		}
-		if found.kind == NUMBER && expected != 0 && typing.numeric(expected, typing.evaluator.at(node)) {
+		if found.kind == NUMBER
+			&& expected != 0
+			&& typing.numeric(expected, typing.evaluator.at(node))
+		{
 			return Typed::owned(expected);
 		}
 		if found.kind == CAST {
@@ -123,6 +132,14 @@ impl Solving {
 			}
 			self.since = usize::max(self.since, each.iterable);
 			self.looped(typing, each.name, Self::unsolved(), each.body);
+			return Self::unsolved();
+		}
+		if found.kind == UNPACK {
+			let unpack = Unpack::of(&found);
+			self.statement(typing, unpack.whole);
+			for i in 0..typing.evaluator.tree.count(unpack.parts) {
+				self.statement(typing, typing.evaluator.tree.item(unpack.parts, i));
+			}
 			return Self::unsolved();
 		}
 		if found.kind == RETURN {
@@ -157,6 +174,9 @@ impl Solving {
 	/// argument asked to be what the method takes there.
 	mut method& call(typing: &mut Typing, call: Call, at: usize) -> Typed {
 		let target = *typing.evaluator.tree.nodes.try_index(call.callee).or_panic();
+		if target.kind == PATH || (target.kind == NAME && !self.holds(Named::of(&target).name)) {
+			return self.direct(typing, call);
+		}
 		if target.kind != FIELD {
 			return Self::unsolved();
 		}
@@ -196,7 +216,11 @@ impl Solving {
 		let all = this.found;
 		for i in 0..count {
 			let wanted = typing.evaluator.parameter(signature, i + 1);
-			let argument = self.expr(typing, typing.evaluator.binding(call.arguments, i).value, wanted);
+			let argument = self.expr(
+				typing,
+				typing.evaluator.binding(call.arguments, i).value,
+				wanted,
+			);
 			let apart = typing.pointee(wanted) == 0 && !typing.evaluator.carries(wanted);
 			all = all && (argument.ty != 0 || apart);
 			given.push(
@@ -207,6 +231,59 @@ impl Solving {
 			return Self::unsolved();
 		}
 		Typed::owned(typing.returned(method, signature, &given))
+	}
+
+	/// A call of a function by its name: what it gives, each argument asked to be what it takes.
+	/// One with no argument that reads a local may be worked out as the program is compiled, which
+	/// is not read yet.
+	mut method& direct(typing: &mut Typing, call: Call) -> Typed {
+		let mark = typing.evaluator.pending.len;
+		typing.evaluator.tentative = true;
+		typing.evaluator.constant = 0;
+		let callee = typing.evaluator.eval(call.callee, self.scope);
+		typing.evaluator.tentative = false;
+		if typing.evaluator.flow == flow::RUNTIME {
+			typing.evaluator.flow = flow::NEXT;
+			typing.evaluator.pending.truncate(mark);
+			return Self::unsolved();
+		}
+		if !(callee is Function) {
+			return Self::unsolved();
+		}
+		let function = callee.id();
+		let count = typing.evaluator.tree.count(call.arguments);
+		if typing.evaluator.expands(function)
+			|| typing.is_prop(function)
+			|| typing.lemma(function)
+			|| typing.is_ideal(function)
+			|| typing.evaluator.templated(function) is Some
+			|| typing.depends(function)
+			|| typing.evaluator.signature(function).parameters.count != count
+		{
+			return Self::unsolved();
+		}
+		let signature = typing.evaluator.signature(function);
+		let given = Vec<usize>::new();
+		let all = true;
+		let rooted = false;
+		for i in 0..count {
+			let wanted = typing.evaluator.parameter(signature, i);
+			let argument = self.expr(
+				typing,
+				typing.evaluator.binding(call.arguments, i).value,
+				wanted,
+			);
+			let apart = typing.pointee(wanted) == 0 && !typing.evaluator.carries(wanted);
+			all = all && (argument.ty != 0 || apart);
+			rooted = rooted || argument.ty != 0;
+			given.push(
+				if argument.ty == 0 { wanted } else { typing.passed_as(argument.ty, wanted, false) }
+			);
+		}
+		if !all || !rooted || signature.result == 0 {
+			return Self::unsolved();
+		}
+		Typed::owned(typing.returned(function, signature, &given))
 	}
 
 	/// An operator between two values: what the method that carries it out gives. The right side
@@ -297,7 +374,10 @@ impl Solving {
 		} else {
 			signature.mutable
 		};
-		if signature.result == 0 || mutable != signature.result || signature.constant != signature.result {
+		if signature.result == 0
+			|| mutable != signature.result
+			|| signature.constant != signature.result
+		{
 			return Self::unsolved();
 		}
 		Typed::owned(signature.result)
@@ -416,7 +496,10 @@ impl Solving {
 			typing.evaluator.fields(found.of, at),
 			found.index as Some,
 		);
-		if field.ideal || typing.evaluator.holds_type_field(field) || typing.evaluator.tied(field.ty) {
+		if field.ideal
+			|| typing.evaluator.holds_type_field(field)
+			|| typing.evaluator.tied(field.ty)
+		{
 			return Self::unsolved();
 		}
 		let whole = base;
