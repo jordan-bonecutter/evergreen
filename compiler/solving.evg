@@ -269,9 +269,84 @@ impl Solving {
 			&& right.kind == NAME
 			&& typing.kind(typing.bare((subject as Some).ty.into_usize())) != TypeInfo::UNION
 		{
-			typing.tested_variant((subject as Some).ty.into_usize(), Named::of(&right).name, at);
+			let held = (subject as Some).ty.into_usize();
+			let make = typing.tested_variant(held, Named::of(&right).name, at);
+			let active = typing.part(make, Declaration::ACTIVE);
+			if active != 0 && (self.stated || typing.part(make, Declaration::PLAIN) != 0) {
+				self.unfolded(typing, active, held, binary.left);
+			}
 		}
 		Self::solved(typing.known.boolean)
+	}
+
+	/// What the body of `function` gives where a use unfolds it with a `given` for its one
+	/// parameter, the value at `place`. The body is read once for each type it is given, with
+	/// nothing in scope but the parameter. A type named by a place stays unsolved in it: such a
+	/// name is made anew at each use. A body that changes what its parameter is changes what
+	/// `place` is, and the solver does not follow that yet, so `place` is unsolved from there.
+	mut method& unfolded(
+		typing: &mut Typing,
+		function: usize,
+		given: usize,
+		place: usize,
+	) -> Option<Typed> {
+		let types = Vec<usize>::new();
+		types.push(given);
+		let known = typing.unfolded.find(function, &types, self.stated);
+		if known == 0 {
+			known = self.unfold(typing, function, &types);
+		}
+		if known == 0 {
+			return Self::unsolved();
+		}
+		let reading = *typing.unfolded.readings.try_index(known - 1).or_panic();
+		if reading.changes {
+			self.disown(typing, place);
+		}
+		reading.result
+	}
+
+	/// Reads the body of `function` with `types` for its parameters, and gives the reading. 0
+	/// for a function that does not take as many.
+	mut method& unfold(typing: &mut Typing, function: usize, types: &Vec<usize>) -> usize {
+		let info = *typing.evaluator.functions.try_index(function).or_panic();
+		let declaration = *typing.evaluator.tree.declarations
+			.try_index(info.declaration)
+			.or_panic();
+		if typing.evaluator.tree.count(declaration.parameters) != types.len {
+			return 0;
+		}
+		let reading = typing.unfolded.begin(function, types, self.stated);
+		let solving = Self::new();
+		solving.walked = true;
+		solving.stated = self.stated;
+		solving.adrift = true;
+		solving.scope = info.scope;
+		for i in 0..types.len {
+			solving.give(
+				typing.evaluator.binding(declaration.parameters, i).name,
+				solving.bound(typing, *types.try_index(i).or_panic()),
+			);
+		}
+		let before = solving.held.clone();
+		typing.unfolded.open.push(function);
+		let result = solving.expr(typing, declaration.body, Self::any());
+		typing.unfolded.open.pop();
+		let changes = false;
+		for i in 0..types.len {
+			changes = changes
+				|| Self::raw(Self::type_of(*solving.held.try_index(i).or_panic()))
+					!= Self::raw(Self::type_of(*before.try_index(i).or_panic()));
+		}
+		let kept = typing.unfolded.readings.try_index(reading - 1).or_panic();
+		kept.changes = changes;
+		if !changes {
+			kept.result = result;
+			*typing.unfolded.found.try_index(reading - 1).or_panic() = replace(
+				HashMap(usize, Typed)
+			)(&mut solving.found, HashMap(usize, Typed)::new());
+		}
+		reading
 	}
 
 	/// Two values related in a proposition: a truth for a comparison or a connective, and for
@@ -1702,8 +1777,7 @@ impl Solving {
 
 	/// An `as`. `place as Variant` reads the payload a pattern holds: what the variant's `take`
 	/// gives, or its `get` when the pattern is behind a reference. A proposition reads the
-	/// payload another way, as what the body of the `take` says of it, and that is not solved
-	/// yet. `x as Base`, of a local whose
+	/// payload another way, as what the body of the `take` says of it. `x as Base`, of a local whose
 	/// type is made from `Base`, changes what `x` is from here on. Any other `as` gives what
 	/// `Typing::recast_found` says it does, and changes no local.
 	mut method& cast(typing: &mut Typing, cast: Cast, at: usize) -> Option<Typed> {
@@ -1731,7 +1805,11 @@ impl Solving {
 			let held = if lent { typing.pointee(whole) } else { whole };
 			let make = typing.variant(typing.bare(held), Named::of(&target).name, at);
 			if make != 0 && self.stated {
-				return Self::unsolved();
+				let read = typing.part(make, Declaration::PAYLOAD);
+				if read == 0 {
+					return Self::unsolved();
+				}
+				return self.unfolded(typing, read, held, cast.value);
 			}
 			if make != 0 {
 				let method = function_named(

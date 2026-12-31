@@ -129,6 +129,7 @@ type Lowering = struct {
 	recalled: Vec<usize>;
 	swept: usize;
 	unfolding: Vec<usize>;
+	reading: usize;
 	hidden: usize;
 	receiving: usize;
 	expanding: usize;
@@ -233,6 +234,7 @@ impl Lowering {
 			recalled: Vec<usize>::new(),
 			swept: 0,
 			unfolding: Vec<usize>::new(),
+			reading: 0,
 			hidden: 0,
 			receiving: 0,
 			expanding: 0,
@@ -8364,7 +8366,25 @@ impl Lowering {
 		self.sure(value, first, cast, at)
 	}
 
+	/// The type the solver gives the expression at `node` as it is lowered here: in its reading
+	/// of the body being unfolded, or in the function being lowered. 0 for none.
+	method& answered(node: usize) -> usize {
+		if self.unfolding.len != 0 {
+			return self.typing.unfolded.answer(self.reading, node);
+		}
+		let found = self.solving.found.get(&node);
+		if found is Some { (found as Some).ty.into_usize() } else { 0 }
+	}
+
 	mut method& expand(prop: usize, given: &Vec<Operand>, truth: bool, at: usize) -> Operand {
+		let types = Vec<usize>::new();
+		for i in 0..given.len {
+			types.push(given[i].ty);
+		}
+		let reading = replace(usize)(
+			&mut self.reading,
+			self.typing.unfolded.find(prop, &types, self.draft.ghost),
+		);
 		let info = *self.typing.evaluator.functions.try_index(prop).or_panic();
 		let declaration = *self.typing.evaluator.tree.declarations
 			.try_index(info.declaration)
@@ -8394,6 +8414,7 @@ impl Lowering {
 			self.expr(declaration.body, 0)
 		};
 		let stray = self.strays.pop().or_panic();
+		self.reading = reading;
 		if casts != self.casts && self.recurring.contains(&prop) {
 			self.fail(
 				at,
@@ -8940,24 +8961,24 @@ impl Lowering {
 		self.typing.evaluator.placed = placed;
 		self.depth -= 1;
 		self.lowered += 1;
-		let solved = self.solving.found.get(&node);
-		if solved is None && (self.draft.ghost || self.unfolding.len != 0) {
+		let solved = self.answered(node);
+		if solved == 0 && (self.draft.ghost || self.unfolding.len != 0) {
 			self.stated += 1;
-		} else if solved is None && !self.solving.walked {
+		} else if solved == 0 && !self.solving.walked {
 			self.unwalked += 1;
-		} else if solved is None {
+		} else if solved == 0 {
 			let kind = self.typing.evaluator.tree.nodes.try_index(node).or_panic().kind;
 			while self.unsolved.len <= kind {
 				self.unsolved.push(0);
 			}
 			*self.unsolved.try_index(kind).or_panic() += 1;
 		}
-		if solved is Some {
+		if solved != 0 {
 			self.solved += 1;
-			if self.unfolding.len == 0 && !ending && (solved as Some).ty.into_usize() != value.ty {
+			if !ending && solved != value.ty {
 				self.typing.evaluator.fail(
 					self.typing.evaluator.at(node),
-					"the type solver gives `{self.typing.show((solved as Some).ty.into_usize())}` here, and lowering `{self.typing.show(value.ty)}`",
+					"the type solver gives `{self.typing.show(solved)}` here, and lowering `{self.typing.show(value.ty)}`",
 				);
 			}
 		}
