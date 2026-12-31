@@ -127,6 +127,7 @@ type Evaluator = struct {
 	templates: HashMap(usize, usize);
 	filed: usize;
 	splices: Vec<Splice>;
+	opened: HashMap(usize, usize);
 	hosting: bool;
 	pleas: Vec<Plea>;
 	home_chains: HashMap(usize, usize);
@@ -222,6 +223,7 @@ impl Evaluator {
 			templates: HashMap(usize, usize)::new(),
 			filed: 0,
 			splices: Vec<Splice>::new(),
+			opened: HashMap(usize, usize)::new(),
 			hosting: false,
 			pleas: Vec<Plea>::new(),
 			home_chains: HashMap(usize, usize)::new(),
@@ -5068,8 +5070,9 @@ impl Evaluator {
 	/// Whether `function` gives a `codeblock`: a call of it stands for the code it gives, which is
 	/// checked where the call is written.
 	method& expands(function: usize) -> bool {
+		let inner = self.templated(function);
 		let declaration = self.tree.declarations
-			.try_index(self.functions.try_index(function).or_panic().declaration)
+			.try_index(inner.or(self.functions.try_index(function).or_panic().declaration))
 			.or_panic();
 		declaration.ideal
 			&& declaration.result != NONE
@@ -7154,8 +7157,9 @@ impl Evaluator {
 				variants::made(self, callee as Function, call.arguments, scope, at)
 			};
 		}
+		let written = self.splices.len;
 		let count = self.templated_arguments(
-			declared,
+			self.taking(callee.id(), declared, self.tree.count(call.arguments)),
 			self.functions.try_index(callee as Function).or_panic().scope,
 			call.arguments,
 			scope,
@@ -7163,6 +7167,11 @@ impl Evaluator {
 		if self.flow != flow::RUNTIME && self.infers(callee.id(), count) {
 			let told = self.told_ideal(callee.id(), count, at);
 			if told is Some {
+				for i in written..self.splices.len {
+					self.splices.try_index(i).or_panic().home = self.functions
+						.try_index(told as Some)
+						.or_panic().scope;
+				}
 				return self.call(told as Some, count, at);
 			}
 			self.pending.truncate(self.pending.len - count);
@@ -7245,6 +7254,9 @@ impl Evaluator {
 					told = self.type_of(*self.pending.try_index(base + j).or_panic());
 				}
 			}
+			if told is None && self.given_by_block(inner.parameters, name) {
+				told = Option::Some(self.open_type(name));
+			}
 			if told is None {
 				self.error(
 					at,
@@ -7256,6 +7268,70 @@ impl Evaluator {
 		}
 		let made = self.call(template, types, at);
 		if made is Function { Option::Some(made as Function) } else { Option::None() }
+	}
+
+	/// The declaration whose parameters say how the `count` arguments of a call of `function` are
+	/// read: for an ideal fn with type parameters that is given its own arguments, and not those
+	/// types, the one inside, so a block it takes stays a block.
+	method& taking(function: usize, declared: Declaration, count: usize) -> Declaration {
+		let inner = self.templated(function);
+		if inner is None {
+			return declared;
+		}
+		let within = *self.tree.declarations.try_index(inner as Some).or_panic();
+		let blocks = false;
+		for i in 0..self.tree.count(within.parameters) {
+			blocks = blocks || self.holds_template(self.binding(within.parameters, i).value);
+		}
+		if within.ideal && blocks && count == self.tree.count(within.parameters) {
+			within
+		} else {
+			declared
+		}
+	}
+
+	/// Whether the type parameter `name` is what a block among `parameters` gives or is given: it
+	/// is told when that block is typed, not from the arguments.
+	method& given_by_block(parameters: usize, name: str) -> bool {
+		for i in 0..self.tree.count(parameters) {
+			if self.block_names(self.binding(parameters, i).value, name) {
+				return true;
+			}
+		}
+		false
+	}
+
+	method& block_names(node: usize, name: str) -> bool {
+		let found = *self.tree.nodes.try_index(node).or_panic();
+		if found.kind == CODEBLOCK {
+			let kind = Codeblock::of(&found);
+			for i in 0..self.tree.count(kind.holes) {
+				if self.names_type(self.binding(kind.holes, i).value, name) {
+					return true;
+				}
+			}
+			return kind.result != NONE && self.names_type(kind.result, name);
+		}
+		if found.kind == CALL {
+			return self.given_by_block(Call::of(&found).arguments, name);
+		}
+		found.kind == LITERAL && self.given_by_block(Literal::of(&found).fields, name)
+	}
+
+	method& names_type(node: usize, name: str) -> bool {
+		let found = *self.tree.nodes.try_index(node).or_panic();
+		found.kind == NAME && Named::of(&found).name == name
+	}
+
+	/// A type left open: what a type parameter told by a block stands for until the first block
+	/// that gives it is typed, which `opened` then holds.
+	mut method& open_type(name: str) -> usize {
+		let none = self.tree.list(&Vec<usize>::new());
+		let scope = self.scopes.open(0, 0);
+		let id = self.nominal(TypeInfo::STRUCT, none, none, scope);
+		self.types.all.try_index(id).or_panic().name = name;
+		self.opened.insert(id, 0);
+		id
 	}
 
 	/// The type of an ideal value, a function's being its own; `None` for a list, whose items may
