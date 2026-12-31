@@ -45,6 +45,7 @@ type Solving = struct {
 	walked: bool;
 	adrift: bool;
 	stated: bool;
+	claiming: usize;
 	through: str;
 	calls: HashMap(usize, Called);
 	passed: Vec<usize>;
@@ -69,6 +70,7 @@ impl Solving {
 			walked: false,
 			adrift: false,
 			stated: false,
+			claiming: 0,
 			through: "",
 			calls: HashMap(usize, Called)::new(),
 			passed: Vec<usize>::new(),
@@ -1527,7 +1529,7 @@ impl Solving {
 		);
 		let lent = Typed::owned(type_named(ty)?);
 		lent.lent = borrow.mutable;
-		if wanted != 0 && ty != wanted && typing.inward(ty, wanted) {
+		if wanted != 0 && wanted != self.claiming && ty != wanted && typing.inward(ty, wanted) {
 			return typing.recast_found(lent, wanted, at);
 		}
 		Option::Some(lent)
@@ -1910,10 +1912,11 @@ impl Solving {
 				|| place.kind == INDEX
 				|| place.kind == UNARY
 				|| place.kind == CAST);
-		if place.kind == BORROW {
+		if place.kind == BORROW && target.kind == NAME {
 			return Self::unsolved();
 		}
 		let value = Self::unsolved();
+		payload = payload && self.untyped(typing, cast.value) is None;
 		if payload {
 			value = self.expr(typing, cast.value, Self::any());
 			if value is None {
@@ -1950,6 +1953,8 @@ impl Solving {
 		}
 		if !payload {
 			let base = typing.evaluator.refined(wanted);
+			let claiming = self.claiming;
+			self.claiming = if typing.borrowing(cast.value) { wanted } else { 0 };
 			value = self.expr(
 				typing,
 				cast.value,
@@ -1963,6 +1968,7 @@ impl Solving {
 					}
 				),
 			);
+			self.claiming = claiming;
 			if value is None {
 				self.disown(typing, cast.value);
 				return value;
