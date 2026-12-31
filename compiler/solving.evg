@@ -1047,8 +1047,11 @@ impl Solving {
 		if typing.evaluator.templated(method.into_usize()) is Some {
 			return self.inferred(typing, method, Option::Some(receiver), call, expected, at);
 		}
+		if typing.is_ideal(method.into_usize()) {
+			return self.made(typing, receiver, method, call, at);
+		}
 		let tying = typing.evaluator.ideals != 0 && typing.depends(method.into_usize());
-		if typing.is_ideal(method.into_usize()) || (tying && self.adrift) {
+		if tying && self.adrift {
 			return Self::unsolved();
 		}
 		let signature = Self::signed(typing, method);
@@ -1063,6 +1066,33 @@ impl Solving {
 			signature = typing.tied_to(method.into_usize(), signature, &texts, at);
 		}
 		self.called(typing, method, signature, call.arguments, first)
+	}
+
+	/// `x.name(a, b)` where `name` is ideal: the arguments are compile-time values, the method
+	/// is run on them now and gives the function to call, and that function is sent to `x` with
+	/// nothing else. Unsolved when what it gives is not a function of one parameter.
+	mut method& made(
+		typing: &mut Typing,
+		receiver: Typed,
+		method: FunctionId,
+		call: Call,
+		at: usize,
+	) -> Option<Typed> {
+		let values = typing.evaluator.arguments(call.arguments, self.scope);
+		let made = typing.evaluator.call(method.into_usize(), values, at);
+		if !(made is Function) {
+			return Self::unsolved();
+		}
+		let run = function_named(made.id())?;
+		if typing.depends(run.into_usize()) {
+			return Self::unsolved();
+		}
+		let signature = Self::signed(typing, run);
+		if signature.parameters.count != 1 {
+			return Self::unsolved();
+		}
+		let first = Self::aimed(typing, receiver, run);
+		self.called(typing, run, signature, Tree::EMPTY, first)
 	}
 
 	/// What a type calls the place the expression at `node` is, empty when it is not a place
