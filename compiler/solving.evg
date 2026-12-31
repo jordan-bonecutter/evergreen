@@ -886,8 +886,11 @@ impl Solving {
 		}
 		if found.kind == EACH {
 			let each = Each::of(&found);
-			self.pass(typing, each.iterable);
-			self.looped(typing, node, each.name, Self::unsolved(), each.body);
+			let item = self.item(typing, each.iterable, typing.evaluator.at(node));
+			if item is None {
+				self.pass(typing, each.iterable);
+			}
+			self.looped(typing, node, each.name, item, each.body);
 			return Self::unsolved();
 		}
 		if found.kind == UNPACK {
@@ -2018,6 +2021,35 @@ impl Solving {
 			),
 		);
 		Option::Some(Typed::owned(counted))
+	}
+
+	/// What the variable of `for x in items` holds: the payload of the `Some` that `next` gives
+	/// when it is sent to the items, or to what `iter` gives of them when they have no `next`.
+	mut method& item(typing: &mut Typing, iterable: usize, at: usize) -> Option<Typed> {
+		let items = self.expr(typing, iterable, Self::any())?;
+		let ty = items.ty.into_usize();
+		if typing.find(ty, "next", self.scope, at) == 0
+			&& typing.find(ty, "iter", self.scope, at) != 0
+		{
+			items = self.sent(typing, items, "iter", at)?;
+		}
+		let held = self.bound(typing, items.ty.into_usize())?;
+		let next = self.sent(typing, held, "next", at)?.ty.into_usize();
+		let make = typing.variant(typing.bare(next), "Some", at);
+		if make == 0 {
+			return Self::unsolved();
+		}
+		let method = function_named(
+			typing.part(
+				make,
+				if typing.pointee(next) != 0 { Declaration::GET } else { Declaration::TAKE },
+			)
+		)?;
+		if typing.depends(method.into_usize()) {
+			return Self::unsolved();
+		}
+		let given = self.plain(typing, method)?.ty.into_usize();
+		self.bound(typing, given)
 	}
 
 	/// The body of a loop whose variable `name` is a `counted`. A local is afterwards only what
