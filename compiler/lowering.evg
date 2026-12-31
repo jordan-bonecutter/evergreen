@@ -7051,32 +7051,21 @@ impl Lowering {
 	}
 
 	mut method& operate(operator: usize, left: Operand, right: Operand, at: usize) -> Operand {
-		let method = self.typing.member_fn(left.ty, member_name(operator), at);
-		if method != 0 {
-			self.typing.oppose(operator, left.ty, method, at);
-			self.typing.unsigned(operator, left.ty, method, at);
-			let signature = self.aim(method, left, 2, at);
-			let second = self.receive(right, self.typing.evaluator.parameter(signature, 1), at)
-				.or(right);
-			self.operands.push(second);
-			return self.call(method, 2, at);
+		let found = self.typing.operator_found(operator, left.ty, right.ty, at);
+		let first = if found.swapped { right } else { left };
+		let other = if found.swapped { left } else { right };
+		if found.method == 0 {
+			self.fail(
+				at,
+				"`{self.typing.show(first.ty)}` has no `{member_name(found.operator)}`{self.typing.evaluator.elsewhere(first.ty, member_name(found.operator))}",
+			);
 		}
-		if operator == GT {
-			return self.operate(LT, right, left, at);
-		}
-		if operator == NE {
-			return self.negate(self.operate(EQ, left, right, at), at);
-		}
-		if operator == LE {
-			return self.negate(self.operate(LT, right, left, at), at);
-		}
-		if operator == GE {
-			return self.negate(self.operate(LT, left, right, at), at);
-		}
-		self.fail(
-			at,
-			"`{self.typing.show(left.ty)}` has no `{member_name(operator)}`{self.typing.evaluator.elsewhere(left.ty, member_name(operator))}",
-		)
+		let signature = self.aim(found.method, first, 2, at);
+		let second = self.receive(other, self.typing.evaluator.parameter(signature, 1), at)
+			.or(other);
+		self.operands.push(second);
+		let made = self.call(found.method, 2, at);
+		if found.negated { self.negate(made, at) } else { made }
 	}
 
 	mut method& pair(left: usize, right: usize, operator: usize, expected: usize) -> Pair {
@@ -7104,18 +7093,7 @@ impl Lowering {
 	}
 
 	mut method& partner(ty: usize, right: usize, operator: usize) -> Operand {
-		let want = ty;
-		let method = self.typing.member_fn(
-			ty,
-			member_name(operator),
-			self.typing.evaluator.at(right),
-		);
-		if method != 0 && self.typing.evaluator.signature(method).parameters.count > 1 {
-			want = self.typing.evaluator.parameter(self.typing.evaluator.signature(method), 1);
-		}
-		if self.typing.kind(want) == TypeInfo::REF {
-			want = self.typing.evaluator.types.all.try_index(want).or_panic().of;
-		}
+		let want = self.typing.partner_wanted(ty, operator, self.typing.evaluator.at(right));
 		self.expr(right, want)
 	}
 

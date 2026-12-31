@@ -11,6 +11,7 @@ use typed::Typed;
 use node::*;
 use operand::Operand;
 use operator::*;
+use operator_found::OperatorFound;
 use ownership::Ownership;
 use signature::Signature;
 use std::collections::map::HashMap;
@@ -917,6 +918,59 @@ impl Typing {
 		} else {
 			"this is behind a `&`, so it cannot be assigned"
 		}
+	}
+
+	/// How `operator` between a `left` and a `right` is carried out, which is all the types say of
+	/// a binary operator.
+	mut method& operator_found(
+		operator: usize,
+		left: usize,
+		right: usize,
+		at: usize,
+	) -> OperatorFound {
+		let method = self.member_fn(left, member_name(operator), at);
+		if method != 0 {
+			self.oppose(operator, left, method, at);
+			self.unsigned(operator, left, method, at);
+			return OperatorFound {
+				method: method,
+				operator: operator,
+				swapped: false,
+				negated: false,
+			};
+		}
+		if operator == GT || operator == LE {
+			let other = self.operator_found(LT, right, left, at);
+			return OperatorFound {
+				method: other.method,
+				operator: other.operator,
+				swapped: !other.swapped,
+				negated: other.negated != (operator == LE),
+			};
+		}
+		if operator == NE || operator == GE {
+			let other = self.operator_found(if operator == NE { EQ } else { LT }, left, right, at);
+			return OperatorFound {
+				method: other.method,
+				operator: other.operator,
+				swapped: other.swapped,
+				negated: !other.negated,
+			};
+		}
+		OperatorFound { method: 0, operator: operator, swapped: false, negated: false }
+	}
+
+	/// The type the right side of `operator` is asked to be when its left side is a `ty`.
+	mut method& partner_wanted(ty: usize, operator: usize, at: usize) -> usize {
+		let want = ty;
+		let method = self.member_fn(ty, member_name(operator), at);
+		if method != 0 && self.evaluator.signature(method).parameters.count > 1 {
+			want = self.evaluator.parameter(self.evaluator.signature(method), 1);
+		}
+		if self.kind(want) == TypeInfo::REF {
+			want = self.evaluator.types.all.try_index(want).or_panic().of;
+		}
+		want
 	}
 
 	/// Why the place `inner` is not lent as `borrow` asks, or nothing when it is. `claimed` says a
