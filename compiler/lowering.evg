@@ -5866,7 +5866,7 @@ impl Lowering {
 			);
 		}
 		if self.typing.evaluator.types.all.try_index(want).or_panic().mutable && !current.mutable {
-			self.fail(at, self.typing.unborrowable(current));
+			self.fail(at, self.typing.unborrowable(current.typed()));
 		}
 		let pointer = self.address(current, at);
 		let lent = Operand::frame(self.typing.lending(current, want), pointer, false);
@@ -9309,24 +9309,9 @@ impl Lowering {
 			}
 			let inner = self.expr(borrow.operand, self.typing.pointee(expected));
 			let claimed = borrow.mutable && self.claimable(inner);
-			if borrow.mutable && !inner.mutable && !claimed {
-				self.fail(at, self.typing.unborrowable(inner));
-			}
-			if borrow.volatile && inner.sealed {
-				self.fail(
-					at,
-					"this is behind an `owned(const …)`: its owner frees it but never writes it, so it is not lent as a `&volatile`, which an atomic operation writes; reads are free",
-				);
-			}
-			if borrow.volatile && !inner.mutable && !inner.volatile && !inner.shared {
-				self.fail(
-					at,
-					if inner.perfect {
-						"`&volatile` writes its place one atomic word at a time, so it never comes from a `&`"
-					} else {
-						"`&volatile` writes its place one atomic word at a time, so it never comes from a `&const`"
-					},
-				);
+			let refused = self.typing.borrow_refused(borrow, inner.typed(), claimed);
+			if refused.len() != 0 {
+				self.fail(at, refused);
 			}
 			if borrow.mutable {
 				self.keeps(inner, inner.ty, at);
@@ -9334,15 +9319,7 @@ impl Lowering {
 			let aimed = inner;
 			aimed.crossing = false;
 			let pointer = self.address(aimed, at);
-			let grant: usize = if borrow.mutable {
-				TypeInfo::MUTABLE
-			} else if borrow.volatile || inner.volatile {
-				TypeInfo::VOLATILE
-			} else if inner.perfect && !inner.mutable {
-				TypeInfo::PERFECT
-			} else {
-				TypeInfo::CONSTANT
-			};
+			let grant = self.typing.borrow_grant(borrow, inner.typed());
 			if inner.crossing {
 				self.crossed(
 					inner,

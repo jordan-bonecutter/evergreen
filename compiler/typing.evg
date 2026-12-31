@@ -7,6 +7,7 @@ use evaluator::Evaluator;
 use inst::Inst;
 use integer::Integer128;
 use local::Local;
+use typed::Typed;
 use node::*;
 use operand::Operand;
 use operator::*;
@@ -918,7 +919,42 @@ impl Typing {
 		}
 	}
 
-	method& unborrowable(place: Operand) -> String {
+	/// Why the place `inner` is not lent as `borrow` asks, or nothing when it is. `claimed` says a
+	/// `&mut` of it is taken by claiming it.
+	method& borrow_refused(borrow: Borrow, inner: Typed, claimed: bool) -> String {
+		if borrow.constant {
+			return "`&const T` is a type; a value is borrowed with `&` or `&mut`";
+		}
+		if borrow.mutable && !inner.mutable && !claimed {
+			return self.unborrowable(inner);
+		}
+		if borrow.volatile && inner.sealed {
+			return "this is behind an `owned(const …)`: its owner frees it but never writes it, so it is not lent as a `&volatile`, which an atomic operation writes; reads are free";
+		}
+		if borrow.volatile && !inner.mutable && !inner.volatile && !inner.shared {
+			return if inner.perfect {
+				"`&volatile` writes its place one atomic word at a time, so it never comes from a `&`"
+			} else {
+				"`&volatile` writes its place one atomic word at a time, so it never comes from a `&const`"
+			};
+		}
+		String::new()
+	}
+
+	/// The grant of the reference `borrow` makes to the place `inner`.
+	method& borrow_grant(borrow: Borrow, inner: Typed) -> usize {
+		if borrow.mutable {
+			TypeInfo::MUTABLE
+		} else if borrow.volatile || inner.volatile {
+			TypeInfo::VOLATILE
+		} else if inner.perfect && !inner.mutable {
+			TypeInfo::PERFECT
+		} else {
+			TypeInfo::CONSTANT
+		}
+	}
+
+	method& unborrowable(place: Typed) -> String {
 		if place.sealed {
 			"this is behind an `owned(const …)`: its owner frees it but never writes it, so it cannot be borrowed as `&mut`; reads are free"
 		} else {
