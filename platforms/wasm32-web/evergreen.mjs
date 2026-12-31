@@ -18,7 +18,7 @@ export async function run(program, root, host = globalThis) {
     let downloaded = 0;
     const numbers = new WeakMap();
     const name = (object) => {
-        const number = freed.try_pop() ?? ++named;
+        const number = freed.pop() ?? ++named;
         objects.set(number, object);
         numbers.set(object, number);
         return number;
@@ -34,7 +34,7 @@ export async function run(program, root, host = globalThis) {
     const queue = (id, happened) => {
         const last = events.at(-1)?.happened;
         const { type, pointerId } = happened;
-        if ((type === 'pointermove' || type === 'size') && last?.type === type && last.pointerId === pointerId) events.try_pop();
+        if ((type === 'pointermove' || type === 'size') && last?.type === type && last.pointerId === pointerId) events.pop();
         events.push({ id, happened });
         wake?.();
     };
@@ -66,7 +66,7 @@ export async function run(program, root, host = globalThis) {
     const web = {
         write(fd, at, len) {
             const lines = (line + text(at, len)).split('\n');
-            line = lines.try_pop();
+            line = lines.pop();
             lines.forEach((whole) => (fd === 2 ? console.error : console.log)(whole));
             return len;
         },
