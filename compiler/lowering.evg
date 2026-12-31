@@ -1132,8 +1132,16 @@ impl Lowering {
 	}
 
 	mut method& provided(ty: usize, wanted: usize, declared: usize, at: usize) {
-		self.bodied(declared, wanted);
 		let found = self.typing.evaluator.method_named(ty, self.typing.name(declared), at);
+		if self.left_open(declared) {
+			if found is None || (found as Some) == declared {
+				self.fail(
+					at,
+					"`{self.typing.show(ty)}` implements `{self.typing.show(wanted)}`, which needs `{self.typing.name(declared)}`",
+				);
+			}
+			return;
+		}
 		if found is Some && (found as Some) != declared {
 			self.fail(
 				self.typing.evaluator.tree.declarations
@@ -1148,21 +1156,13 @@ impl Lowering {
 		}
 	}
 
-	mut method& bodied(declared: usize, trait: usize) {
+	/// Whether the trait function `declared` takes type parameters and has no body: each type
+	/// that implements the trait writes its own.
+	method& left_open(declared: usize) -> bool {
 		let inner = self.typing.evaluator.templated(declared);
-		if inner is None
-			|| self.typing.evaluator.tree.declarations.try_index(inner as Some).or_panic().body
+		inner is Some
+			&& self.typing.evaluator.tree.declarations.try_index(inner as Some).or_panic().body
 				== NONE
-		{
-			self.fail(
-				self.typing.evaluator.tree.declarations
-					.try_index(
-						self.typing.evaluator.functions.try_index(declared).or_panic().declaration
-					)
-					.or_panic().at,
-				"`{self.typing.name(declared)}` takes type parameters, so `{self.typing.show(trait)}` gives its body",
-			);
-		}
 	}
 
 	/// Whether a member that takes a `have` stands where its trait declares a `want`: they are one
@@ -4111,7 +4111,9 @@ impl Lowering {
 		}
 		let instance = self.typing.evaluator.any(trait, declaration);
 		if found.generic {
-			self.bodied(self.typing.evaluator.function(declaration, instance), trait);
+			if self.left_open(self.typing.evaluator.function(declaration, instance)) {
+				return;
+			}
 			self.abstracted(declaration, instance);
 		} else {
 			self.used = !self.typing.evaluator.owned(instance);

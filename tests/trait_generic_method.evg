@@ -1,0 +1,57 @@
+trait Sink {
+	mut method& text(part: str);
+}
+
+impl Sink for String {
+	mut method& text(part: str) {
+		self.push_str(part);
+	}
+}
+
+type Counted = struct { bytes: usize; };
+
+impl Sink for Counted {
+	mut method& text(part: str) {
+		self.bytes += part.len;
+	}
+}
+
+trait Shown {
+	method& show<S: Sink>(to: &mut S);
+}
+
+type Point = struct { x: usize; };
+
+impl Shown for Point {
+	method& show<S: Sink>(to: &mut S) {
+		to.text("point ");
+		to.text(if self.x == 0 { "origin" } else { "elsewhere" });
+	}
+}
+
+type Pair<A: Shown, B: Shown> = struct { first: A; second: B; };
+
+impl<A, B> Shown for Pair<A, B> {
+	method& show<S: Sink>(to: &mut S) {
+		self.first.show(to);
+		to.text(", ");
+		self.second.show(to);
+	}
+}
+
+fn written<M: Shown>(value: &M) -> String {
+	let text = String::new();
+	value.show(&mut text);
+	text
+}
+
+fn length<M: Shown>(value: &M) -> usize {
+	let counted = Counted { bytes: 0 };
+	value.show(&mut counted);
+	counted.bytes
+}
+
+fn main() {
+	let pair = Pair<Point, Point> { first: Point { x: 0 }, second: Point { x: 7 } };
+	print("{written(&pair)} {length(&pair)}\n");
+}
