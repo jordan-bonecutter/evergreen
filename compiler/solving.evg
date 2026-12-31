@@ -881,13 +881,17 @@ impl Solving {
 			let before = self.held.clone();
 			self.expr(typing, repeat.body, Self::any());
 			self.join(&before);
-			return Self::unsolved();
+			return if typing.endless(repeat.condition) {
+				Self::unsolved()
+			} else {
+				Self::solved(typing.evaluator.types.unit)
+			};
 		}
 		if found.kind == FOR {
 			let range = For::of(&found);
 			let counted = self.bounds(typing, range);
 			self.looped(typing, node, range.name, counted, range.body);
-			return Self::unsolved();
+			return Self::solved(typing.evaluator.types.unit);
 		}
 		if found.kind == EACH {
 			let each = Each::of(&found);
@@ -896,7 +900,7 @@ impl Solving {
 				self.pass(typing, each.iterable);
 			}
 			self.looped(typing, node, each.name, item, each.body);
-			return Self::unsolved();
+			return Self::solved(typing.evaluator.types.unit);
 		}
 		if found.kind == UNPACK {
 			let unpack = Unpack::of(&found);
