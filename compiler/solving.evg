@@ -273,6 +273,12 @@ impl Solving {
 		if found.kind == CALL {
 			return self.call(typing, Call::of(&found), typing.evaluator.at(node));
 		}
+		if found.kind == UNARY {
+			return self.unary(typing, Unary::of(&found), expected, typing.evaluator.at(node));
+		}
+		if found.kind == BORROW {
+			return self.borrow(typing, Borrow::of(&found), expected);
+		}
 		if found.kind == CAST {
 			return self.cast(typing, Cast::of(&found), node, typing.evaluator.at(node));
 		}
@@ -391,21 +397,10 @@ impl Solving {
 		if signature.parameters.count != count + 1 {
 			return Self::unsolved();
 		}
-		let want = typing.evaluator.parameter(signature, 0);
-		let this = typing.taken_as(receiver, want);
 		let given = Vec<usize>::new();
-		let first = this.typed.ty;
-		if this.found
-			&& typing.kind(receiver.ty) != TypeInfo::REF
-			&& typing.evaluator.types.all.try_index(first).or_panic().mutable
-			&& typing.evaluator.types.all.try_index(want).or_panic().is_perfect()
-			&& signature.constant != signature.result
-			&& typing.evaluator.wields(typing.evaluator.mutable_result(method))
-		{
-			first = typing.evaluator.types.lent(typing.pointee(first), TypeInfo::CONSTANT);
-		}
+		let first = Self::aimed(typing, receiver, method);
 		given.push(first);
-		let all = this.found;
+		let all = first != 0;
 		for i in 0..count {
 			let wanted = typing.evaluator.parameter(signature, i + 1);
 			let argument = self.expr(
@@ -423,6 +418,84 @@ impl Solving {
 			return Self::unsolved();
 		}
 		Typed::owned(typing.returned(method, signature, &given))
+	}
+
+	/// The type the receiver `receiver` is passed as to `method`, 0 when it is not what the
+	/// method takes.
+	fn aimed(typing: &mut Typing, receiver: Typed, method: usize) -> usize {
+		let signature = typing.evaluator.signature(method);
+		let want = typing.evaluator.parameter(signature, 0);
+		let this = typing.taken_as(receiver, want);
+		if !this.found {
+			return 0;
+		}
+		let first = this.typed.ty;
+		if typing.kind(receiver.ty) != TypeInfo::REF
+			&& typing.evaluator.types.all.try_index(first).or_panic().mutable
+			&& typing.evaluator.types.all.try_index(want).or_panic().is_perfect()
+			&& signature.constant != signature.result
+			&& typing.evaluator.wields(typing.evaluator.mutable_result(method))
+		{
+			first = typing.evaluator.types.lent(typing.pointee(first), TypeInfo::CONSTANT);
+		}
+		first
+	}
+
+	/// What the method `name` gives when `receiver` is sent it with nothing else, as `-x` sends
+	/// `neg` and `!x` sends `not`.
+	mut method& sent(typing: &mut Typing, receiver: Typed, name: str, at: usize) -> Typed {
+		if receiver.ty == 0 || typing.item(receiver.ty) is Some {
+			return Self::unsolved();
+		}
+		let method = typing.find(receiver.ty, name, self.scope, at);
+		if method == 0 || typing.is_ideal(method) || typing.depends(method) {
+			return Self::unsolved();
+		}
+		let signature = typing.evaluator.signature(method);
+		let first = Self::aimed(typing, receiver, method);
+		if signature.parameters.count != 1 || first == 0 || signature.result == 0 {
+			return Self::unsolved();
+		}
+		let given = Vec<usize>::new();
+		given.push(first);
+		Typed::owned(typing.returned(method, signature, &given))
+	}
+
+	/// `*p`, what is behind the pointer; `-x` and `!x`, what the method they send gives.
+	mut method& unary(typing: &mut Typing, unary: Unary, expected: usize, at: usize) -> Typed {
+		if unary.operator != DEREF && unary.operator != NEG && unary.operator != NOT {
+			return Self::unsolved();
+		}
+		if unary.operator == DEREF {
+			let pointer = self.expr(typing, unary.operand, 0);
+			if pointer.ty == 0
+				|| typing.pointee(pointer.ty) == 0
+				|| typing.evaluator.unsealed(pointer.ty) != 0
+			{
+				return Self::unsolved();
+			}
+			return typing.behind(pointer);
+		}
+		let inner = self.expr(typing, unary.operand, expected);
+		self.sent(typing, inner, if unary.operator == NEG { "neg" } else { "not" }, at)
+	}
+
+	/// `&x` and `&mut x`: a reference to what the place is, with the grant the place allows.
+	mut method& borrow(typing: &mut Typing, borrow: Borrow, expected: usize) -> Typed {
+		let inner = self.expr(typing, borrow.operand, typing.pointee(expected));
+		if inner.ty == 0
+			|| borrow.constant
+			|| typing.borrow_refused(borrow, inner, false).len() != 0
+		{
+			return Self::unsolved();
+		}
+		let ty = typing.evaluator.types.lent(inner.ty, typing.borrow_grant(borrow, inner));
+		if expected != 0 && ty != expected && typing.inward(ty, expected) {
+			return Self::unsolved();
+		}
+		let lent = Typed::owned(ty);
+		lent.lent = borrow.mutable;
+		lent
 	}
 
 	/// A call of a function by its name: what it gives, each argument asked to be what it takes.
