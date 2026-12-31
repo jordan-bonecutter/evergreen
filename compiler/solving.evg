@@ -126,6 +126,21 @@ impl Solving {
 			self.join(&before);
 			return Self::unsolved();
 		}
+		if found.kind == FOR {
+			let range = For::of(&found);
+			let counted = self.bounds(typing, range);
+			self.looped(typing, range.name, counted, range.body);
+			return Self::unsolved();
+		}
+		if found.kind == EACH {
+			let each = Each::of(&found);
+			if self.casts(typing, each.iterable) {
+				self.forget();
+			}
+			self.since = usize::max(self.since, each.iterable);
+			self.looped(typing, each.name, Self::unsolved(), each.body);
+			return Self::unsolved();
+		}
 		if found.kind == RETURN {
 			if Return::of(&found).value != 0 {
 				self.expr(typing, Return::of(&found).value, self.result);
@@ -293,6 +308,44 @@ impl Solving {
 			return Self::unsolved();
 		}
 		Self::owned(signature.result)
+	}
+
+	/// What a `for` counts in: a word between two bare numbers, else what its bounds are, the
+	/// one written as a bare number taking the other's type.
+	mut method& bounds(typing: &mut Typing, range: For) -> Typed {
+		let from = typing.evaluator.tree.nodes.try_index(range.from).or_panic().kind == NUMBER;
+		let to = typing.evaluator.tree.nodes.try_index(range.to).or_panic().kind == NUMBER;
+		if from && to {
+			return Self::owned(typing.known.word);
+		}
+		if from {
+			return self.expr(typing, range.to, 0);
+		}
+		let left = self.expr(typing, range.from, 0);
+		if left.ty == 0 {
+			if self.casts(typing, range.to) {
+				self.forget();
+			}
+			self.since = usize::max(self.since, range.to);
+			return left;
+		}
+		self.expr(
+			typing,
+			range.to,
+			typing.partner_wanted(left.ty, LT, typing.evaluator.at(range.to)),
+		);
+		Self::owned(left.ty)
+	}
+
+	/// The body of a loop whose variable `name` is a `counted`. A local is afterwards only what
+	/// it also was before the loop, which may not run.
+	mut method& looped(typing: &mut Typing, name: str, counted: Typed, body: usize) {
+		let before = self.held.clone();
+		self.give(name, counted);
+		self.expr(typing, body, 0);
+		self.names.pop();
+		self.held.pop();
+		self.join(&before);
 	}
 
 	/// An `if`: what its first arm gives, the other asked to be the same. A local is afterwards
