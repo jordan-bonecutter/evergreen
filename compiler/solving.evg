@@ -276,6 +276,9 @@ impl Solving {
 		if found.kind == UNARY {
 			return self.unary(typing, Unary::of(&found), expected, typing.evaluator.at(node));
 		}
+		if found.kind == INDEX {
+			return self.index(typing, Index::of(&found), typing.evaluator.at(node));
+		}
 		if found.kind == BORROW {
 			return self.borrow(typing, Borrow::of(&found), expected);
 		}
@@ -478,6 +481,81 @@ impl Solving {
 		}
 		let inner = self.expr(typing, unary.operand, expected);
 		self.sent(typing, inner, if unary.operator == NEG { "neg" } else { "not" }, at)
+	}
+
+	/// `base[index]`: an item of an array, in a place as the array's is, or what is behind the
+	/// reference the `index` method of the base gives. A slice and an item of a table known as
+	/// the program is compiled are not read yet.
+	mut method& index(typing: &mut Typing, index: Index, at: usize) -> Typed {
+		let kind = typing.evaluator.tree.nodes.try_index(index.base).or_panic().kind;
+		if (kind == NAME || kind == PATH) && self.ideal(typing, index.base) is Some {
+			return Self::unsolved();
+		}
+		let current = self.expr(typing, index.base, 0);
+		if current.ty == 0 || typing.range(index.index) is Some {
+			return Self::unsolved();
+		}
+		while typing.kind(current.ty) != TypeInfo::ARRAY {
+			if (current.volatile && typing.ranged(current.ty))
+				|| typing.kind(current.ty) == TypeInfo::UNION
+			{
+				return Self::unsolved();
+			}
+			let to = typing.pointee(current.ty);
+			if to == 0 {
+				return self.indexed(typing, current, index.index, at);
+			}
+			if typing.evaluator.unsealed(current.ty) != 0 {
+				return Self::unsolved();
+			}
+			current = typing.behind(current);
+			if typing.kind(to) == TypeInfo::ARRAY_HEAD {
+				break;
+			}
+		}
+		let position = self.expr(typing, index.index, typing.known.word);
+		if position.ty == 0 {
+			return Self::unsolved();
+		}
+		let of = typing.evaluator.types.all.try_index(current.ty).or_panic().of;
+		let found = Typed::owned(of);
+		found.indirect = true;
+		found.mutable = current.mutable;
+		found.perfect = current.perfect;
+		found.sealed = current.sealed;
+		found.lent = current.lent && typing.writes(of);
+		found.volatile = current.volatile;
+		found.fenced = current.fenced;
+		found
+	}
+
+	/// `base[index]` where the base has an `index` method: what is behind the reference it gives.
+	mut method& indexed(typing: &mut Typing, base: Typed, index: usize, at: usize) -> Typed {
+		if typing.item(base.ty) is Some {
+			return Self::unsolved();
+		}
+		let method = typing.find(base.ty, "index", self.scope, at);
+		if method == 0 || typing.is_ideal(method) || typing.depends(method) {
+			return Self::unsolved();
+		}
+		let signature = typing.evaluator.signature(method);
+		let first = Self::aimed(typing, base, method);
+		if signature.parameters.count != 2 || first == 0 || signature.result == 0 {
+			return Self::unsolved();
+		}
+		let wanted = typing.evaluator.parameter(signature, 1);
+		let position = self.expr(typing, index, wanted);
+		if position.ty == 0 {
+			return Self::unsolved();
+		}
+		let given = Vec<usize>::new();
+		given.push(first);
+		given.push(typing.passed_as(position.ty, wanted, false));
+		let found = typing.returned(method, signature, &given);
+		if typing.pointee(found) == 0 || typing.evaluator.unsealed(found) != 0 {
+			return Self::unsolved();
+		}
+		typing.behind(Typed::owned(found))
 	}
 
 	/// `&x` and `&mut x`: a reference to what the place is, with the grant the place allows.
