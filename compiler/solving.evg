@@ -505,7 +505,35 @@ impl Solving {
 		if found.kind == FIELD {
 			return self.field(typing, Access::of(&found), typing.evaluator.at(node));
 		}
+		if found.kind == UPDATE {
+			return self.update(typing, Update::of(&found), typing.evaluator.at(node));
+		}
 		Self::unsolved()
+	}
+
+	/// `update x.fact with { .. } by { .. }` gives what its `by` gives. One of a place other
+	/// threads see is a transition between what the place is known to be, and is not solved yet.
+	mut method& update(typing: &mut Typing, update: Update, at: usize) -> Option<Typed> {
+		let target = *typing.evaluator.tree.nodes.try_index(update.target).or_panic();
+		if target.kind != FIELD {
+			return Self::unsolved();
+		}
+		let access = Access::of(&target);
+		let place = self.expr(typing, access.base, Self::any())?;
+		let found = typing.field_found(place.ty.into_usize(), access.name, at);
+		for i in 0..found.derefs {
+			place = typing.behind(place);
+		}
+		if found.of == 0 {
+			if typing.pointee(place.ty.into_usize()) == 0 {
+				return Self::unsolved();
+			}
+			place = typing.behind(place);
+		}
+		if place.volatile {
+			return Self::unsolved();
+		}
+		self.expr(typing, update.body, Self::any())
 	}
 
 	/// `target = value`: the value is asked to be what the target is. `x += y` is the operator's
