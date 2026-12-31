@@ -738,6 +738,17 @@ impl Solving {
 		Option::Some(value)
 	}
 
+	/// The value of the expression at `node` when it is a number worked out as the program is
+	/// compiled, with no type of its own: it is of the type of what it stands beside.
+	mut method& untyped(typing: &mut Typing, node: usize) -> Option<Value> {
+		let known = self.ideal(typing, node)?;
+		if typing.evaluator.settled(node, self.scope)? == 0 {
+			Option::Some(known)
+		} else {
+			Option::None()
+		}
+	}
+
 	/// Passes over code that is never lowered, as the arm not taken of an `if` decided as the
 	/// program is compiled: nothing in it happens.
 	mut method& discard(typing: &Typing, node: usize) {
@@ -1259,10 +1270,16 @@ impl Solving {
 	/// the program is compiled are not read yet.
 	mut method& index(typing: &mut Typing, index: Index, at: usize) -> Option<Typed> {
 		let kind = typing.evaluator.tree.nodes.try_index(index.base).or_panic().kind;
-		if (kind == NAME || kind == PATH) && self.ideal(typing, index.base) is Some {
-			return Self::unsolved();
-		}
-		let current = self.expr(typing, index.base, Self::any())?;
+		let table = if !self.stated && (kind == NAME || kind == PATH) {
+			self.table(typing, index.base, at)
+		} else {
+			Option::None()
+		};
+		let current = if table is Some {
+			table as Some
+		} else {
+			self.expr(typing, index.base, Self::any())?
+		};
 		let range = typing.range(index.index);
 		while typing.kind(current.ty.into_usize()) != TypeInfo::ARRAY {
 			if current.volatile && typing.ranged(current.ty.into_usize()) {
@@ -1303,6 +1320,19 @@ impl Solving {
 		found.lent = current.lent && typing.writes(of);
 		found.volatile = current.volatile;
 		found.fenced = current.fenced;
+		Option::Some(found)
+	}
+
+	/// The constant named at `base` when it is an array of numbers: it is kept with the
+	/// program's data, and an item of it is read there.
+	mut method& table(typing: &mut Typing, base: usize, at: usize) -> Option<Typed> {
+		self.ideal(typing, base)?;
+		let ty = typing.evaluator.declared();
+		if ty == 0 || typing.kind(ty) != TypeInfo::ARRAY || typing.evaluator.textual(ty, at) {
+			return Option::None();
+		}
+		let found = Typed::owned(type_named(ty)?);
+		found.indirect = true;
 		Option::Some(found)
 	}
 
@@ -1804,13 +1834,8 @@ impl Solving {
 			return Self::unsolved();
 		}
 		let wanted = if binary.operator <= REM { expected } else { Self::any() };
-		let known = self.ideal(typing, binary.left);
-		let own = if known is Some {
-			typing.evaluator.settled(binary.left, self.scope)
-		} else {
-			Option<usize>::None()
-		};
-		if own is Some && (own as Some) == 0 {
+		let known = self.untyped(typing, binary.left);
+		if known is Some {
 			let right = self.expr(typing, binary.right, wanted)?.ty.into_usize();
 			return self.between(
 				typing,
@@ -1971,13 +1996,13 @@ impl Solving {
 	/// What a `for` counts in: a word between two bare numbers, else what its bounds are, the
 	/// one written as a bare number taking the other's type.
 	mut method& bounds(typing: &mut Typing, range: For) -> Option<Typed> {
-		let from = typing.evaluator.tree.nodes.try_index(range.from).or_panic().kind == NUMBER;
-		let to = typing.evaluator.tree.nodes.try_index(range.to).or_panic().kind == NUMBER;
-		if from && to {
+		let from = self.untyped(typing, range.from);
+		if from is Some && self.untyped(typing, range.to) is Some {
 			return Self::solved(typing.known.word);
 		}
-		if from {
-			return self.expr(typing, range.to, Self::any());
+		if from is Some {
+			let to = self.expr(typing, range.to, Self::any())?.ty.into_usize();
+			return Self::solved(typing.materialized(from as Some, to));
 		}
 		let left = self.expr(typing, range.from, Self::any());
 		if left is None {
