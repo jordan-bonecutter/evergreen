@@ -39,6 +39,7 @@ use shared_write::SharedWrite;
 use signature::Signature;
 use sized::Sized;
 use solving::Solving;
+use tried::Tried;
 use function_id::function_named;
 use span::Span;
 use statement::Statement;
@@ -9232,7 +9233,7 @@ impl Lowering {
 		if kind == UNARY {
 			let unary = Unary::of(&found);
 			if unary.operator == TRY {
-				return self.tried(unary.operand, expected, at);
+				return self.tried(node, unary.operand, expected, at);
 			}
 			if unary.operator == DEREF {
 				let pointer = self.expr(unary.operand, 0);
@@ -10034,68 +10035,30 @@ impl Lowering {
 		value
 	}
 
-	mut method& tried(operand: usize, expected: usize, at: usize) -> Operand {
+	/// `x?`, as the solver wrote it out, or written out here when the solver did not.
+	mut method& tried(node: usize, operand: usize, expected: usize, at: usize) -> Operand {
 		if self.draft.ghost {
 			self.fail(at, "a `?` returns early, which a proposition cannot");
 		}
 		let mark = self.draft.locals.len;
 		let first = self.draft.slots.len;
-		self.statement(self.typing.evaluator.tree.holding("?", operand, at));
+		let solved = self.solving.tries.get(&node);
+		let tried = if solved is Some {
+			*(solved as Some)
+		} else {
+			Tried {
+				hold: self.typing.evaluator.tree.holding("?", operand, at),
+				test: NONE,
+				kept: NONE,
+			}
+		};
+		self.statement(tried.hold);
 		let failing = self.failing(self.local("?").or_panic().ty, at);
-		let keeping = if failing == "Err" { "Ok" } else { "Some" };
-		let given = Vec<usize>::new();
-		if failing == "Err" {
-			let payload = self.typing.evaluator.tree.cast(
-				self.typing.evaluator.tree.named("?", at),
-				self.typing.evaluator.tree.named(failing, at),
-				at,
-			);
-			given.push(self.typing.evaluator.tree.bound("", payload, at));
+		if tried.test == NONE {
+			tried = self.typing.evaluator.tree.tried(tried.hold, failing, self.draft.result, at);
 		}
-		let maker = self.typing.evaluator.tree.add(Node {
-			kind: PATH,
-			at: at,
-			payload: Access {
-				base: self.typing.evaluator.tree.known(self.draft.result, at),
-				name: failing,
-			},
-		});
-		let made = self.typing.evaluator.tree.add(Node {
-			kind: CALL,
-			at: at,
-			payload: Call { callee: maker, arguments: self.typing.evaluator.tree.list(&given) },
-		});
-		let leave = Vec<usize>::new();
-		leave.push(
-			self.typing.evaluator.tree.add(Node {
-				kind: RETURN,
-				at: at,
-				payload: Return { value: made },
-			})
-		);
-		let test = self.typing.evaluator.tree.joined(
-			IS,
-			self.typing.evaluator.tree.named("?", at),
-			self.typing.evaluator.tree.named(failing, at),
-			at,
-		);
-		self.statement(
-			self.typing.evaluator.tree.add(Node {
-				kind: IF,
-				at: at,
-				payload: If {
-					condition: test,
-					then: self.typing.evaluator.tree.block(&leave, NONE, at),
-					otherwise: NONE,
-				},
-			})
-		);
-		let kept = self.typing.evaluator.tree.cast(
-			self.typing.evaluator.tree.named("?", at),
-			self.typing.evaluator.tree.named(keeping, at),
-			at,
-		);
-		let value = self.expr(kept, expected);
+		self.statement(tried.test);
+		let value = self.expr(tried.kept, expected);
 		self.closed(mark, first, value, at)
 	}
 

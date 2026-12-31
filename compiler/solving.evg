@@ -8,6 +8,7 @@ use placed::Placed;
 use signature::Signature;
 use std::collections::map::HashMap;
 use std::mem::replace;
+use tried::Tried;
 use type_id::TypeId;
 use type_id::type_named;
 use type_info::TypeInfo;
@@ -23,7 +24,7 @@ use value::Value;
 /// declared type changes it back. `seen` holds the nodes the walk has been over, read or not,
 /// and `pending` those it has yet to pass over. `result` is what the function gives; where that
 /// is written `infer` it is `open`, found from what the body returns, and `lost` once something
-/// the body returns is not solved.
+/// the body returns is not solved. `tries` holds what each `x?` the walk solved is written as.
 type Solving = struct {
 	found: HashMap(usize, Typed);
 	names: Vec<str>;
@@ -31,6 +32,7 @@ type Solving = struct {
 	declared: Vec<Option<TypeId>>;
 	seen: HashMap(usize, bool);
 	pending: Vec<usize>;
+	tries: HashMap(usize, Tried);
 	scope: usize;
 	result: Option<TypeId>;
 	open: bool;
@@ -47,6 +49,7 @@ impl Solving {
 			declared: Vec<Option<TypeId>>::new(),
 			seen: HashMap(usize, bool)::new(),
 			pending: Vec<usize>::new(),
+			tries: HashMap(usize, Tried)::new(),
 			scope: 0,
 			result: Option::None(),
 			open: false,
@@ -388,6 +391,9 @@ impl Solving {
 			return self.call(typing, Call::of(&found), typing.evaluator.at(node));
 		}
 		if found.kind == UNARY {
+			if Unary::of(&found).operator == TRY {
+				return self.tried(typing, node, Unary::of(&found).operand, expected);
+			}
 			return self.unary(typing, Unary::of(&found), expected, typing.evaluator.at(node));
 		}
 		if found.kind == INDEX {
@@ -646,37 +652,56 @@ impl Solving {
 		Self::solved(typing.returned(method.into_usize(), signature, &given))
 	}
 
-	/// `*p`, what is behind the pointer; `-x` and `!x`, what the method they send gives; `x?`,
-	/// the payload of the variant that does not return early.
+	/// `x?` at `node`, where `x` is a `Result` or an `Option` and the function returns one that
+	/// has the variant `x` fails with: it is written out as a local that holds `x`, an early
+	/// return of that variant, and a read of the other's payload, which is what it gives.
+	/// Lowering lowers what is written here.
+	mut method& tried(
+		typing: &mut Typing,
+		node: usize,
+		operand: usize,
+		expected: Option<TypeId>,
+	) -> Option<Typed> {
+		let at = typing.evaluator.at(node);
+		let held = self.expr(typing, operand, Self::any())?.ty;
+		let result = self.result?.into_usize();
+		let failing = typing.passed_on(held.into_usize(), at);
+		if failing == "" || typing.passed_on(result, at) != failing {
+			return Self::unsolved();
+		}
+		let tried = typing.evaluator.tree.tried(
+			typing.evaluator.tree.holding("?", operand, at),
+			failing,
+			result,
+			at,
+		);
+		self.tries.insert(node, tried);
+		self.seen.insert(tried.hold, true);
+		self.give("?", Self::bound(typing, held.into_usize()));
+		self.statement(typing, tried.test);
+		let value = self.expr(typing, tried.kept, expected);
+		self.names.pop();
+		self.held.pop();
+		self.declared.pop();
+		value
+	}
+
+	/// What a local bound to a value of the type `ty` is: that type in a place of its own. Not
+	/// solved for no type, and for one opened or tied to a place.
+	fn bound(typing: &mut Typing, ty: usize) -> Option<Typed> {
+		if ty == 0 || typing.evaluator.opened.get(&ty) is Some || typing.evaluator.tied(ty) {
+			return Self::unsolved();
+		}
+		Self::solved(ty)
+	}
+
+	/// `*p`, what is behind the pointer; `-x` and `!x`, what the method they send gives.
 	mut method& unary(
 		typing: &mut Typing,
 		unary: Unary,
 		expected: Option<TypeId>,
 		at: usize,
 	) -> Option<Typed> {
-		if unary.operator == TRY {
-			let held = self.expr(typing, unary.operand, Self::any())?.ty.into_usize();
-			if self.result is None {
-				return Self::unsolved();
-			}
-			let failing = typing.passed_on(held, at);
-			if failing == "" {
-				return Self::unsolved();
-			}
-			let make = typing.variant(
-				typing.bare(held),
-				if failing == "Err" { "Ok" } else { "Some" },
-				at,
-			);
-			if make == 0 {
-				return Self::unsolved();
-			}
-			let method = function_named(typing.part(make, Declaration::TAKE))?;
-			if typing.depends(method.into_usize()) {
-				return Self::unsolved();
-			}
-			return self.plain(typing, method);
-		}
 		if unary.operator != DEREF && unary.operator != NEG && unary.operator != NOT {
 			return Self::unsolved();
 		}
@@ -1280,10 +1305,7 @@ impl Solving {
 		}
 		let value = self.expr(typing, binding.value, annotation);
 		let ty = Self::raw(if annotation is None { Self::type_of(value) } else { annotation });
-		let known = ty != 0
-			&& typing.evaluator.opened.get(&ty) is None
-			&& !typing.evaluator.tied(ty);
-		self.give(binding.name, if known { Self::solved(ty) } else { Self::unsolved() });
+		self.give(binding.name, Self::bound(typing, ty));
 		if Self::is_never(typing, value) {
 			value
 		} else {
