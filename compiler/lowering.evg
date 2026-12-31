@@ -8329,7 +8329,12 @@ impl Lowering {
 		}
 		if self.typing.evaluator.expands(callee.id()) {
 			let outer = replace(usize)(&mut self.expanding, call.callee);
-			let made = self.typing.evaluator.eval_call(call, self.draft.scope, at);
+			let code = self.solving.code(call.callee);
+			let made = if code is Some {
+				Value::Code(code as Some)
+			} else {
+				self.typing.evaluator.eval_call(call, self.draft.scope, at)
+			};
 			if !(made is Code) {
 				self.fail(
 					at,
@@ -9155,7 +9160,12 @@ impl Lowering {
 			self.settling = self.opens(node);
 		}
 		if !pieces {
-			let known = self.ideal(node);
+			let code = self.solving.code(if kind == CALL { Call::of(&found).callee } else { node });
+			let known = if code is Some {
+				Option<Value>::Some(Value::Code(code as Some))
+			} else {
+				self.ideal(node)
+			};
 			if self.settling != 0 && known is Some && (known as Some) is Function {
 				let result = self.signed((known as Some).id(), at).result;
 				self.typing.evaluator.opened.insert(self.settling, result);

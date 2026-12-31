@@ -24,7 +24,8 @@ use value::Value;
 /// declared type changes it back. `seen` holds the nodes the walk has been over, read or not,
 /// and `pending` those it has yet to pass over. `result` is what the function gives; where that
 /// is written `infer` it is `open`, found from what the body returns, and `lost` once something
-/// the body returns is not solved. `tries` holds what each `x?` the walk solved is written as.
+/// the body returns is not solved. `tries` holds what each `x?` the walk solved is written as,
+/// and `codes` the code each call of an ideal fn that gives code stands for, by the call's callee.
 type Solving = struct {
 	found: HashMap(usize, Typed);
 	names: Vec<str>;
@@ -33,6 +34,7 @@ type Solving = struct {
 	seen: HashMap(usize, bool);
 	pending: Vec<usize>;
 	tries: HashMap(usize, Tried);
+	codes: HashMap(usize, usize);
 	scope: usize;
 	result: Option<TypeId>;
 	open: bool;
@@ -50,6 +52,7 @@ impl Solving {
 			seen: HashMap(usize, bool)::new(),
 			pending: Vec<usize>::new(),
 			tries: HashMap(usize, Tried)::new(),
+			codes: HashMap(usize, usize)::new(),
 			scope: 0,
 			result: Option::None(),
 			open: false,
@@ -359,7 +362,9 @@ impl Solving {
 	) -> Option<Option<Typed>> {
 		let value = self.ideal(typing, node)?;
 		if value is Code {
-			return Option::Some(Self::unsolved());
+			let found = *typing.evaluator.tree.nodes.try_index(node).or_panic();
+			let from = if found.kind == CALL { Call::of(&found).callee } else { node };
+			return Option::Some(self.expanded(typing, from, value.id(), expected));
 		}
 		let own = typing.evaluator.settled(node, self.scope)?;
 		Option::Some(
@@ -367,6 +372,33 @@ impl Solving {
 				typing.materialized(value, if own == 0 { Self::raw(expected) } else { own })
 			)
 		)
+	}
+
+	/// The code the ideal fn called at `from` gave, when the walk read it.
+	method& code(from: usize) -> Option<usize> {
+		Option::Some(*self.codes.get(&from)?)
+	}
+
+	/// The code `code`, which the ideal fn called at `from` gave, read as if it were written
+	/// there: the locals in scope are in its sight. Lowering lowers this code, not what a
+	/// second call of the ideal fn would give.
+	mut method& expanded(
+		typing: &mut Typing,
+		from: usize,
+		code: usize,
+		expected: Option<TypeId>,
+	) -> Option<Typed> {
+		self.codes.insert(from, code);
+		let splice = *typing.evaluator.splices.try_index(code).or_panic();
+		if !splice.built {
+			return self.expr(typing, splice.node, expected);
+		}
+		let outer = self.scope;
+		typing.evaluator.scopes.all.try_index(splice.scope).or_panic().parent = outer;
+		self.scope = splice.scope;
+		let value = self.expr(typing, splice.node, expected);
+		self.scope = outer;
+		value
 	}
 
 	mut method& read(typing: &mut Typing, node: usize, expected: Option<TypeId>) -> Option<Typed> {
@@ -388,7 +420,7 @@ impl Solving {
 			return self.block(typing, Block::of(&found), expected);
 		}
 		if found.kind == CALL {
-			return self.call(typing, Call::of(&found), typing.evaluator.at(node));
+			return self.call(typing, Call::of(&found), expected, typing.evaluator.at(node));
 		}
 		if found.kind == UNARY {
 			if Unary::of(&found).operator == TRY {
@@ -515,13 +547,18 @@ impl Solving {
 
 	/// A call of a method: what the method the receiver's type has by that name gives, each
 	/// argument asked to be what the method takes there.
-	mut method& call(typing: &mut Typing, call: Call, at: usize) -> Option<Typed> {
+	mut method& call(
+		typing: &mut Typing,
+		call: Call,
+		expected: Option<TypeId>,
+		at: usize,
+	) -> Option<Typed> {
 		let target = *typing.evaluator.tree.nodes.try_index(call.callee).or_panic();
 		if target.kind != FIELD {
 			return if self.mentions(typing, call.callee) {
 				Self::unsolved()
 			} else {
-				self.direct(typing, call)
+				self.direct(typing, call, expected, at)
 			};
 		}
 		let access = Access::of(&target);
@@ -915,7 +952,13 @@ impl Solving {
 	}
 
 	/// A call of a function by its name: what it gives, each argument asked to be what it takes.
-	mut method& direct(typing: &mut Typing, call: Call) -> Option<Typed> {
+	/// A call of an ideal fn that gives code is that code.
+	mut method& direct(
+		typing: &mut Typing,
+		call: Call,
+		expected: Option<TypeId>,
+		at: usize,
+	) -> Option<Typed> {
 		let hollow = typing.evaluator.hollow(call, self.scope);
 		if hollow != 0 {
 			return Self::solved(hollow);
@@ -944,8 +987,14 @@ impl Solving {
 		}
 		let function = function_named(callee.id())?;
 		let id = function.into_usize();
-		if typing.evaluator.expands(id)
-			|| typing.is_prop(id)
+		if typing.evaluator.expands(id) {
+			let made = typing.evaluator.eval_call(call, self.scope, at);
+			if !(made is Code) {
+				return Self::unsolved();
+			}
+			return self.expanded(typing, call.callee, made.id(), expected);
+		}
+		if typing.is_prop(id)
 			|| typing.lemma(id)
 			|| typing.is_ideal(id)
 			|| typing.evaluator.templated(id) is Some
