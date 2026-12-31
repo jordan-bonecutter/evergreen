@@ -386,7 +386,92 @@ impl Typing {
 
 	/// The local `name` is rebound by the code at `event`; whether a type names it.
 	mut method& renewed(name: str, event: usize) -> bool {
-		self.evaluator.renew(name, event)
+		let turn = self.evaluator.names_given(event);
+		self.evaluator.renew(name, event, turn)
+	}
+
+	/// The name at the root of the place the expression at `node` is: `x` of `x.a.b`, `&x.a` and
+	/// `*x`. Empty when it is not a place under a name.
+	method& root_of(node: usize) -> str {
+		let found = *self.evaluator.tree.nodes.try_index(node).or_panic();
+		if found.kind == NAME {
+			return Named::of(&found).name;
+		}
+		if found.kind == FIELD {
+			return self.root_of(Access::of(&found).base);
+		}
+		if found.kind == BORROW {
+			return self.root_of(Borrow::of(&found).operand);
+		}
+		if found.kind == UNARY && Unary::of(&found).operator == DEREF {
+			return self.root_of(Unary::of(&found).operand);
+		}
+		""
+	}
+
+	/// What a type calls the place the expression at `node` is, whose `root_of` is a local: the
+	/// local as it is now, and the fields read from it.
+	mut method& spelled(node: usize) -> str {
+		let found = *self.evaluator.tree.nodes.try_index(node).or_panic();
+		if found.kind == NAME {
+			return self.evaluator.rooted(Named::of(&found).name).leak().as_str();
+		}
+		if found.kind == FIELD {
+			let base = self.spelled(Access::of(&found).base);
+			return "{base}.{Access::of(&found).name}".leak().as_str();
+		}
+		if found.kind == BORROW {
+			return self.spelled(Borrow::of(&found).operand);
+		}
+		if found.kind == UNARY {
+			return self.spelled(Unary::of(&found).operand);
+		}
+		""
+	}
+
+	/// The type `ty` of a field as it is read from a struct of the type `of`: where it names the
+	/// struct it is in, it names the place `holder` instead, or a place nothing is known of when
+	/// `holder` is empty.
+	mut method& housed(ty: usize, of: usize, holder: str, at: usize) -> usize {
+		let froms = Vec<str>::new();
+		let tos = Vec<str>::new();
+		froms.push("Self~{of}".leak().as_str());
+		tos.push(self.known_as(holder));
+		self.evaluator.rebased(ty, &froms, &tos, at)
+	}
+
+	/// The type `ty` of the value a `let` binds as `name`. Where it names the value a call gave,
+	/// or the local of that name the `let` shadows, which was called `fore`, it names the new
+	/// local.
+	mut method& bound_as(ty: usize, name: str, fore: str, at: usize) -> usize {
+		if self.evaluator.ideals == 0
+			|| !self.evaluator.tied(ty)
+			|| (fore == "" && !self.resulting(ty))
+		{
+			return ty;
+		}
+		let froms = Vec<str>::new();
+		froms.push("result");
+		let tos = Vec<str>::new();
+		tos.push(self.evaluator.rooted(name).leak().as_str());
+		if fore != "" {
+			froms.push(fore);
+			tos.push(self.evaluator.rooted(name).leak().as_str());
+		}
+		self.evaluator.rebased(ty, &froms, &tos, at)
+	}
+
+	/// Whether passing `&mut x` as the parameter `index` of `function` leaves `x` another value:
+	/// the function says it writes there, in terms a caller cannot follow.
+	mut method& replaces(function: usize, signature: Signature, index: usize) -> bool {
+		let info = *self.evaluator.types.all
+			.try_index(self.evaluator.parameter(signature, index))
+			.or_panic();
+		let written = self.annotation(function, signature, index);
+		info.kind == TypeInfo::REF
+			&& info.mutable
+			&& written != 0
+			&& self.abstractly(function, written)
 	}
 
 	mut method& framed(ty: usize, function: usize, at: usize) -> usize {

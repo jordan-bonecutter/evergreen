@@ -13,6 +13,7 @@ use tried::Tried;
 use type_id::TypeId;
 use type_id::type_named;
 use type_info::TypeInfo;
+use head::Head;
 use typed::Typed;
 use typing::Typing;
 use value::Value;
@@ -41,6 +42,7 @@ type Solving = struct {
 	open: bool;
 	lost: bool;
 	walked: bool;
+	adrift: bool;
 };
 
 impl Solving {
@@ -59,6 +61,7 @@ impl Solving {
 			open: false,
 			lost: false,
 			walked: false,
+			adrift: false,
 		}
 	}
 
@@ -72,13 +75,22 @@ impl Solving {
 		let solving = Self::new();
 		solving.walked = true;
 		solving.scope = typing.evaluator.functions.try_index(id.into_usize()).or_panic().scope;
-		solving.result = Self::type_of(Self::bound(typing, signature.result));
+		let framing = typing.evaluator.ideals != 0 && typing.depends(id.into_usize());
+		let result = if framing {
+			typing.framed(signature.result, id.into_usize(), declaration.at)
+		} else {
+			signature.result
+		};
+		solving.result = Self::type_of(solving.bound(typing, result));
 		solving.open = signature.result == 0;
 		for i in 0..signature.parameters.count {
 			let parameter = typing.evaluator.parameter(signature, i);
+			if framing {
+				parameter = typing.framed(parameter, id.into_usize(), declaration.at);
+			}
 			solving.give(
 				typing.evaluator.binding(declaration.parameters, i).name,
-				Self::bound(typing, parameter),
+				solving.bound(typing, parameter),
 			);
 		}
 		let body = solving.expr(typing, declaration.body, solving.result);
@@ -139,8 +151,25 @@ impl Solving {
 		}
 		typing.solving.push(function);
 		let heads = typing.evaluator.heads.take();
+		let turns = replace(HashMap(usize, usize))(
+			&mut typing.evaluator.turns,
+			HashMap(usize, usize)::new(),
+		);
+		let bound = replace(HashMap(u64, Head))(
+			&mut typing.evaluator.bound,
+			HashMap(u64, Head)::new(),
+		);
+		let frame = replace(usize)(
+			&mut typing.evaluator.frame,
+			typing.evaluator.functions.try_index(id).or_panic().scope,
+		);
+		let spot = typing.evaluator.spot;
 		let solved = Self::function(typing, function);
 		typing.evaluator.heads = heads;
+		typing.evaluator.turns = turns;
+		typing.evaluator.bound = bound;
+		typing.evaluator.frame = frame;
+		typing.evaluator.spot = spot;
 		typing.solving.pop();
 		if solved.result is Some || typing.solving.len == 0 {
 			typing.inferred.insert(function, solved.result);
@@ -266,6 +295,12 @@ impl Solving {
 				if found.kind == CAST {
 					self.disown(typing, Cast::of(&found).value);
 				}
+				self.adrift = self.adrift
+					|| found.kind == LET
+					|| found.kind == ASSIGN
+					|| found.kind == FOR
+					|| found.kind == EACH
+					|| (found.kind == BORROW && Borrow::of(&found).mutable);
 				typing.evaluator.tree.parts(at, &mut self.pending);
 			}
 		}
@@ -282,9 +317,20 @@ impl Solving {
 				ty: Self::raw(expected),
 			};
 		}
+		let spot = replace(usize)(&mut typing.evaluator.spot, node);
 		let solved = self.read(typing, node, expected);
+		typing.evaluator.spot = spot;
 		typing.evaluator.placed = placed;
-		if solved is Some && typing.evaluator.tied((solved as Some).ty.into_usize()) {
+		if found.kind == BORROW
+			&& Borrow::of(&found).mutable
+			&& self.holds(typing.root_of(Borrow::of(&found).operand))
+		{
+			self.adrift = true;
+		}
+		if self.adrift
+			&& solved is Some
+			&& typing.evaluator.tied((solved as Some).ty.into_usize())
+		{
 			solved = Self::unsolved();
 		}
 		if solved is Some {
@@ -419,7 +465,7 @@ impl Solving {
 			return self.named(Named::of(&found).name);
 		}
 		if found.kind == BLOCK {
-			return self.block(typing, Block::of(&found), expected);
+			return self.block(typing, node, Block::of(&found), expected);
 		}
 		if found.kind == CALL {
 			return self.call(typing, Call::of(&found), expected, typing.evaluator.at(node));
@@ -466,13 +512,13 @@ impl Solving {
 		if found.kind == FOR {
 			let range = For::of(&found);
 			let counted = self.bounds(typing, range);
-			self.looped(typing, range.name, counted, range.body);
+			self.looped(typing, node, range.name, counted, range.body);
 			return Self::unsolved();
 		}
 		if found.kind == EACH {
 			let each = Each::of(&found);
 			self.pass(typing, each.iterable);
-			self.looped(typing, each.name, Self::unsolved(), each.body);
+			self.looped(typing, node, each.name, Self::unsolved(), each.body);
 			return Self::unsolved();
 		}
 		if found.kind == UNPACK {
@@ -554,6 +600,15 @@ impl Solving {
 			self.expr(typing, assign.value, Self::type_of(target))
 		};
 		self.restored(typing, assign.target, Self::type_of(given));
+		let onto = *typing.evaluator.tree.nodes.try_index(assign.target).or_panic();
+		if onto.kind != NAME || !self.holds(Named::of(&onto).name) {
+			return;
+		}
+		if target is None {
+			self.adrift = true;
+		} else if typing.pointee((target as Some).ty.into_usize()) == 0 {
+			typing.renewed(Named::of(&onto).name, assign.target);
+		}
 	}
 
 	/// An assignment to a local that an `as` changed: given a value of its declared type, the
@@ -781,7 +836,7 @@ impl Solving {
 		);
 		self.tries.insert(node, tried);
 		self.seen.insert(tried.hold, true);
-		self.give("?", Self::bound(typing, held.into_usize()));
+		self.give("?", self.bound(typing, held.into_usize()));
 		self.statement(typing, tried.test);
 		let value = self.expr(typing, tried.kept, expected);
 		self.names.pop();
@@ -792,8 +847,11 @@ impl Solving {
 
 	/// What a local bound to a value of the type `ty` is: that type in a place of its own. Not
 	/// solved for no type, and for one opened or tied to a place.
-	fn bound(typing: &mut Typing, ty: usize) -> Option<Typed> {
-		if ty == 0 || typing.evaluator.opened.get(&ty) is Some || typing.evaluator.tied(ty) {
+	method& bound(typing: &mut Typing, ty: usize) -> Option<Typed> {
+		if ty == 0
+			|| typing.evaluator.opened.get(&ty) is Some
+			|| (self.adrift && typing.evaluator.tied(ty))
+		{
 			return Self::unsolved();
 		}
 		Self::solved(ty)
@@ -1386,10 +1444,18 @@ impl Solving {
 
 	/// The body of a loop whose variable `name` is a `counted`. A local is afterwards only what
 	/// it also was before the loop, which may not run.
-	mut method& looped(typing: &mut Typing, name: str, counted: Option<Typed>, body: usize) {
+	mut method& looped(
+		typing: &mut Typing,
+		node: usize,
+		name: str,
+		counted: Option<Typed>,
+		body: usize,
+	) {
 		let before = self.held.clone();
+		typing.renewed(name, node);
 		self.give(name, counted);
 		self.expr(typing, body, Self::any());
+		typing.renewed(name, body);
 		self.names.pop();
 		self.held.pop();
 		self.declared.pop();
@@ -1490,7 +1556,7 @@ impl Solving {
 		);
 		if field.ideal
 			|| typing.evaluator.holds_type_field(field)
-			|| typing.evaluator.tied(field.ty)
+			|| (self.adrift && typing.evaluator.tied(field.ty))
 		{
 			return Self::unsolved();
 		}
@@ -1498,7 +1564,17 @@ impl Solving {
 		for i in 0..found.derefs {
 			whole = typing.behind(whole);
 		}
-		let part = whole.part(type_named(field.ty)?);
+		let ty = field.ty;
+		if typing.evaluator.ideals != 0 && typing.evaluator.tied(ty) {
+			let root = typing.root_of(access.base);
+			let holder = if root == "" || !self.holds(root) {
+				""
+			} else {
+				typing.spelled(access.base)
+			};
+			ty = typing.housed(ty, found.of, holder, at);
+		}
+		let part = whole.part(type_named(ty)?);
 		part.fenced = whole.fenced || typing.finds_facts(found.of);
 		part.lent = whole.lent && typing.writes(field.ty);
 		Option::Some(part)
@@ -1506,6 +1582,7 @@ impl Solving {
 
 	mut method& block(
 		typing: &mut Typing,
+		node: usize,
 		block: Block,
 		expected: Option<TypeId>,
 	) -> Option<Typed> {
@@ -1515,6 +1592,10 @@ impl Solving {
 			last = self.statement(typing, typing.evaluator.tree.item(block.statements, i));
 		}
 		let value = if block.tail != 0 { self.expr(typing, block.tail, expected) } else { last };
+		let turn = typing.evaluator.names_given(node);
+		for i in mark..self.names.len {
+			typing.evaluator.renew(*self.names.try_index(i).or_panic(), node, turn);
+		}
 		self.names.truncate(mark);
 		self.held.truncate(mark);
 		self.declared.truncate(mark);
@@ -1543,7 +1624,16 @@ impl Solving {
 		}
 		let value = self.expr(typing, binding.value, annotation);
 		let ty = Self::raw(if annotation is None { Self::type_of(value) } else { annotation });
-		self.give(binding.name, Self::bound(typing, ty));
+		let fore = if typing.evaluator.heads.len != 0 && !self.holds(binding.name) {
+			typing.evaluator.peeked(binding.name)
+		} else {
+			""
+		};
+		typing.renewed(binding.name, node);
+		if ty != 0 && !self.adrift {
+			ty = typing.bound_as(ty, binding.name, fore, typing.evaluator.at(node));
+		}
+		self.give(binding.name, self.bound(typing, ty));
 		if Self::is_never(typing, value) {
 			value
 		} else {

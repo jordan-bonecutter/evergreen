@@ -2078,26 +2078,8 @@ impl Lowering {
 	}
 
 	mut method& spelled(node: usize) -> str {
-		let found = *self.typing.evaluator.tree.nodes.try_index(node).or_panic();
-		if found.kind == NAME {
-			let name = Named::of(&found).name;
-			return if self.local(name) is Some {
-				self.typing.evaluator.rooted(name).leak().as_str()
-			} else {
-				""
-			};
-		}
-		if found.kind == FIELD {
-			let base = self.spelled(Access::of(&found).base);
-			return if base == "" { "" } else { "{base}.{Access::of(&found).name}".leak().as_str() };
-		}
-		if found.kind == BORROW {
-			return self.spelled(Borrow::of(&found).operand);
-		}
-		if found.kind == UNARY && Unary::of(&found).operator == DEREF {
-			return self.spelled(Unary::of(&found).operand);
-		}
-		""
+		let root = self.typing.root_of(node);
+		if root == "" || self.local(root) is None { "" } else { self.typing.spelled(node) }
 	}
 
 	mut method& depends(function: usize) -> bool {
@@ -2199,8 +2181,9 @@ impl Lowering {
 
 	/// The locals from `mark` on go out of scope as the code at `scope` ends.
 	mut method& leaving(mark: usize, scope: usize) {
+		let turn = self.typing.evaluator.names_given(scope);
 		for i in mark..self.draft.locals.len {
-			self.typing.evaluator.renew((self.draft.locals.try_index(i) as Some).name, scope);
+			self.typing.evaluator.renew((self.draft.locals.try_index(i) as Some).name, scope, turn);
 		}
 	}
 
@@ -2302,7 +2285,11 @@ impl Lowering {
 			&& !self.draft.ghost
 			&& !self.typing.lemma(id)
 		{
+			let heads = self.typing.evaluator.heads.clone();
 			self.solving = Solving::function(&mut self.typing, function_named(id).or_panic());
+			self.typing.evaluator.heads = heads;
+			self.typing.evaluator.turns = HashMap(usize, usize)::new();
+			self.typing.evaluator.bound = HashMap(u64, Head)::new();
 		}
 		let value = if relayed {
 			self.relay(id, signature, end)
@@ -6661,11 +6648,7 @@ impl Lowering {
 		}
 		let holder = if self.holder == 0 { "" } else { self.spelled(self.holder) };
 		self.holder = 0;
-		let froms = Vec<str>::new();
-		let tos = Vec<str>::new();
-		froms.push("Self~{of}".leak().as_str());
-		tos.push(self.typing.known_as(holder));
-		self.typing.evaluator.rebased(ty, &froms, &tos, at)
+		self.typing.housed(ty, of, holder, at)
 	}
 
 	mut method& field(base: Operand, name: str, aimed: bool, at: usize) -> Operand {
@@ -10244,9 +10227,7 @@ impl Lowering {
 				self.vacate(target, assign.value, at);
 				return false;
 			}
-			if self.typing.evaluator.heads.len != 0 {
-				self.replacing(assign.target, at);
-			}
+			self.replacing(assign.target, at);
 			let value = self.assigned(assign, target);
 			if self.draft.typed.len != 0 {
 				target = self.draft.retarget(target, value.ty, at);
@@ -10583,18 +10564,7 @@ impl Lowering {
 		node: usize,
 		at: usize,
 	) {
-		if self.typing.evaluator.heads.len == 0 {
-			return;
-		}
-		let info = *self.typing.evaluator.types.all
-			.try_index(self.typing.evaluator.parameter(signature, index))
-			.or_panic();
-		let written = self.typing.annotation(function, signature, index);
-		if info.kind != TypeInfo::REF
-			|| !info.mutable
-			|| written == 0
-			|| !self.typing.abstractly(function, written)
-		{
+		if !self.typing.replaces(function, signature, index) {
 			return;
 		}
 		let found = *self.typing.evaluator.tree.nodes.try_index(node).or_panic();
@@ -10677,20 +10647,7 @@ impl Lowering {
 			""
 		};
 		self.typing.renewed(binding.name, node);
-		if self.typing.evaluator.ideals != 0
-			&& self.typing.evaluator.tied(ty)
-			&& (fore != "" || self.typing.resulting(ty))
-		{
-			let froms = Vec<str>::new();
-			froms.push("result");
-			let tos = Vec<str>::new();
-			tos.push(self.typing.evaluator.rooted(binding.name).leak().as_str());
-			if fore != "" {
-				froms.push(fore);
-				tos.push(self.typing.evaluator.rooted(binding.name).leak().as_str());
-			}
-			ty = self.typing.evaluator.rebased(ty, &froms, &tos, at);
-		}
+		ty = self.typing.bound_as(ty, binding.name, fore, at);
 		let local = value;
 		if !value.fresh || value.ty != ty {
 			local = self.temp(ty, at);
