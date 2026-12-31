@@ -1,0 +1,45 @@
+trait Try: Into<Result<Kept, Failure>> {
+	type Kept;
+	type Failure;
+
+	fn fail(failure: Failure) -> Self;
+}
+
+type Maybe = struct {
+	value: usize;
+	there: bool;
+};
+
+impl Into<Result<usize, ()>> for Maybe {
+	method into() -> Result<usize, ()> {
+		if self.there { Result::Ok(self.value) } else { Result::Err(()) }
+	}
+}
+
+impl Try for Maybe {
+	type Kept = usize;
+	type Failure = ();
+
+	fn fail(failure: ()) -> Self {
+		Maybe { value: 0, there: false }
+	}
+}
+
+fn doubled(maybe: Maybe) -> Maybe {
+	let held: Result<Maybe::Kept, Maybe::Failure> = maybe.into();
+	if held is Err {
+		return Maybe::fail(held as Err);
+	}
+	Maybe { value: (held as Ok) * 2, there: true }
+}
+
+fn kept<T: Try>(value: T) -> bool {
+	let held: Result<T::Kept, T::Failure> = value.into();
+	held is Ok
+}
+
+fn main() {
+	let two = doubled(Maybe { value: 1, there: true });
+	let none = doubled(Maybe { value: 1, there: false });
+	print("{two.value} {two.there} {none.there} {kept(Maybe)(two)}\n");
+}

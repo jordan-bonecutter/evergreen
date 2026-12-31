@@ -1985,15 +1985,15 @@ impl Evaluator {
 		}
 		let claims = self.types.all.try_index(id).or_panic().traits;
 		let first = Option<Value>::None();
+		let traits = Vec<usize>::new();
 		for i in 0..self.tree.count(claims) {
 			if self.tree.nodes.try_index(self.tree.item(claims, i)).or_panic().kind == UNARY {
 				continue;
 			}
-			let claimed = self.type_at(self.tree.item(claims, i), scope);
-			if self.types.all.try_index(claimed).or_panic().kind != TypeInfo::TRAIT {
-				continue;
-			}
-			let provided = self.member(self.instance(claimed, id), name, at);
+			self.with_needs(self.type_at(self.tree.item(claims, i), scope), id, &mut traits);
+		}
+		for i in 0..traits.len {
+			let provided = self.member(self.instance(traits[i], id), name, at);
 			if provided is Some && first is Some {
 				return Option::None();
 			}
@@ -3099,6 +3099,48 @@ impl Evaluator {
 			let negated = claim.kind == UNARY;
 			let named = if negated { Unary::of(&claim).operand } else { self.tree.item(claims, i) };
 			if negated == denied && self.type_at(named, scope) == wanted {
+				return true;
+			}
+			if !negated
+				&& !denied
+				&& self.types.all.try_index(ty).or_panic().abstract
+				&& self.needed(self.type_at(named, scope), ty, wanted)
+			{
+				return true;
+			}
+		}
+		false
+	}
+
+	/// Adds `trait` to `traits`, and after it each trait it needs of an implementer `ty`, as
+	/// `trait Name: Other` needs `Other`. One already there is not added again.
+	mut method& with_needs(trait: usize, ty: usize, traits: &mut Vec<usize>) {
+		let info = *self.types.all.try_index(trait).or_panic();
+		if info.kind != TypeInfo::TRAIT || traits.contains(&trait) {
+			return;
+		}
+		traits.push(trait);
+		if self.tree.count(info.traits) == 0 {
+			return;
+		}
+		let scope = self.instance(trait, ty);
+		for i in 0..self.tree.count(info.traits) {
+			self.with_needs(self.type_at(self.tree.item(info.traits, i), scope), ty, traits);
+		}
+	}
+
+	/// Whether an implementer `ty` of `trait` is thereby a `wanted`: the trait is declared
+	/// `trait Name: Wanted`, or one it needs is. A type known only by its bounds is taken at this
+	/// word; a type with an `impl` is checked to have the other `impl` where it is written.
+	mut method& needed(trait: usize, ty: usize, wanted: usize) -> bool {
+		let info = *self.types.all.try_index(trait).or_panic();
+		if info.kind != TypeInfo::TRAIT || self.tree.count(info.traits) == 0 {
+			return false;
+		}
+		let scope = self.instance(trait, ty);
+		for i in 0..self.tree.count(info.traits) {
+			let need = self.type_at(self.tree.item(info.traits, i), scope);
+			if need == wanted || self.needed(need, ty, wanted) {
 				return true;
 			}
 		}
@@ -6604,7 +6646,9 @@ impl Evaluator {
 			return self.structure(Body::of(&found), scope);
 		}
 		if kind == TRAIT {
-			return Value::Type(self.nominal(TypeInfo::TRAIT, 0, Trait::of(&found).items, scope));
+			let id = self.nominal(TypeInfo::TRAIT, 0, Trait::of(&found).items, scope);
+			self.types.all.try_index(id).or_panic().traits = Trait::of(&found).needs;
+			return Value::Type(id);
 		}
 		if kind == MAKE_TYPE {
 			return self.make_type(MakeType::of(&found), scope, at);
